@@ -1,0 +1,119 @@
+// End-to-end sync tests ensuring that a model or runtime `runChanged` notice after a quota failure
+// suppresses `switchStation` and `stuck_refills_at` (refill countdown), while effort-only changes
+// and fresh quota failures after switching keep displaying normally.
+
+import "base_codec"
+import "effect"
+import "store"
+
+fn qms_cc_run_changed(was_rt : String, was_model : String, now_rt : String, now_model : String, was_effort : String = "medium", now_effort : String = "medium") -> String {
+  base_codec::json_stringify(base_codec::json_obj([
+    ("was", base_codec::json_obj([
+      ("runtime", base_codec::json_str(was_rt)),
+      ("model", base_codec::json_str(was_model)),
+      ("effort", base_codec::json_str(was_effort)),
+    ])),
+    ("now", base_codec::json_obj([
+      ("runtime", base_codec::json_str(now_rt)),
+      ("model", base_codec::json_str(now_model)),
+      ("effort", base_codec::json_str(now_effort)),
+    ])),
+  ]))
+}
+
+fn qms_cc_page(
+  key : String,
+  detail : String,
+  entries : Array[(Int, String)],
+  runtime : String = "claude",
+  model : String = "claude-sonnet-4-6",
+  about_seq : Int = 1,
+) -> String {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  sim_db.user_version = Some(store::schema_version())
+  let peer = "[{\"id\":\"peer-p1\",\"runtimes\":[\"claude\",\"codex\"],\"models\":[\"claude-sonnet-4-6\",\"claude-opus-5-5\"],\"check\":{\"state\":\"ok\",\"checkedAt\":9000},\"quota\":{\"state\":\"ok\",\"checkedAt\":9000,\"windows\":[{\"usedPercent\":10,\"resetsAt\":" + SWS_LATER.to_string() + "}]}}]"
+  let core = sws_core_with_peer(rt, FileStation::new(), sim_db, OPS_WS, true, peer)
+  let _ = store::upsert_station_doc(
+    core.db,
+    OPS_WS + "/st1",
+    "overview",
+    "{\"id\":\"st1\",\"name\":\"Willow\",\"features\":[\"terminal\",\"projects\",\"folders\",\"stationMove\",\"scheduling\",\"rateLimitActions\"],\"profiles\":[" + sws_account("p1", [(100, SWS_LATER)]) + "]}",
+    confirmed=Some(1000L),
+  )
+  sim_db.threads.set(DL_ST + ":1", "{\"id\":1,\"session\":\"" + key + "\",\"sessions\":[{\"session\":\"" + key + "\"}],\"title\":\"Stuck chat\",\"read\":0,\"last\":" + entries.length().to_string() + "}")
+  for e in entries {
+    sim_db.put_entry_row(DL_ST, 1, e.0, e.1)
+  }
+  let agent = sws_stuck(
+    key,
+    ",\"profile\":\"p1\",\"runtime\":\"" + runtime + "\",\"model\":\"" + model + "\"",
+    detail=detail,
+    about=",\"about\":{\"thread\":1,\"seq\":" + about_seq.to_string() + ",\"ts\":\"" + about_seq.to_string() + ".0\"}",
+  )
+  sws_seed_chat(core, DL_ST, key, agent)
+  lt_page(core, 71, "{\"topic\":\"chat\",\"station\":\"" + DL_ST + "\",\"session\":\"" + key + "\"}")
+}
+
+fn qms_cc_entry_rl(n : Int) -> (Int, String) {
+  (n, "{\"thread\":1,\"n\":" + n.to_string() + ",\"kind\":\"message\",\"ts\":\"" + n.to_string() + ".0\",\"authorKind\":\"ember\",\"author\":\"station\",\"at\":" + (n * 1000).to_string() + ",\"text\":\"quota exhausted\",\"noticeCode\":{\"key\":\"station.notice.rateLimit\",\"failed\":true}}")
+}
+
+fn qms_cc_entry_rc(n : Int, change_json : String) -> (Int, String) {
+  (n, "{\"thread\":1,\"n\":" + n.to_string() + ",\"kind\":\"message\",\"ts\":\"" + n.to_string() + ".0\",\"authorKind\":\"ember\",\"author\":\"station\",\"at\":" + (n * 1000).to_string() + ",\"text\":\"switched\",\"noticeCode\":{\"key\":\"station.notice.runChanged\",\"args\":{\"was\":\"a\",\"now\":\"b\"}},\"change\":" + change_json + "}")
+}
+
+test "quota_model_switch sync: model/runtime runChanged suppresses switchStation and refill countdown; effort-only and fresh failures keep them" {
+  // 1) Model switch after rate_limit and limit: clears switchStation and refill countdown (no `at` on notice).
+  for detail in ["rate_limit: quota exhausted", "limit:claude-opus-5-5: quota exceeded"] {
+    let page = qms_cc_page("k-sw", detail, [
+      qms_cc_entry_rl(1),
+      qms_cc_entry_rc(2, qms_cc_run_changed("claude", "claude-opus-5-5", "claude", "claude-sonnet-4-6")),
+    ])
+    sws_must(!page.contains("\"switchStation\":{"), detail + ": switchStation suppressed: " + page)
+    sws_must(!page.contains("\"refillAt\":"), detail + ": refill countdown suppressed: " + page)
+    sws_must(!page.contains("\"standing\":{"), detail + ": stale standing cleared: " + page)
+  }
+
+  // 2) Stringified `change` JSON (as station emits in EntryNotice.change) also clears stale quota UI.
+  let str_change = base_codec::json_stringify(base_codec::json_str(qms_cc_run_changed("claude", "claude-opus-5-5", "codex", "claude-opus-5-5")))
+  let page_str = qms_cc_page("k-sw-str", "rate_limit: 429", [
+    qms_cc_entry_rl(1),
+    qms_cc_entry_rc(2, str_change),
+  ], runtime="codex", model="claude-opus-5-5")
+  sws_must(!page_str.contains("\"switchStation\":{"), "stringified runtime change clears switchStation: " + page_str)
+
+  // 3) Effort-only runChanged keeps switchStation and standing.
+  let page_eff = qms_cc_page("k-sw-eff", "rate_limit: 429", [
+    qms_cc_entry_rl(1),
+    qms_cc_entry_rc(2, qms_cc_run_changed("claude", "claude-sonnet-4-6", "claude", "claude-sonnet-4-6", was_effort="medium", now_effort="high")),
+  ])
+  sws_must(page_eff.contains("\"switchStation\":{"), "effort-only change keeps switchStation: " + page_eff)
+  sws_must(page_eff.contains("\"standing\":{"), "effort-only change keeps standing: " + page_eff)
+
+  // 4) Fresh quota failure after model switch shows switchStation and standing normally.
+  let page_fresh = qms_cc_page("k-sw-fresh", "limit:claude-sonnet-4-6: quota exceeded", [
+    qms_cc_entry_rl(1),
+    qms_cc_entry_rc(2, qms_cc_run_changed("claude", "claude-opus-5-5", "claude", "claude-sonnet-4-6")),
+    qms_cc_entry_rl(3),
+  ], about_seq=3)
+  sws_must(page_fresh.contains("\"switchStation\":{"), "fresh limit failure after switch shows switchStation: " + page_fresh)
+  sws_must(page_fresh.contains("\"standing\":{"), "fresh limit failure after switch shows standing: " + page_fresh)
+
+  // 5) accountChosen with a different profile suppresses switchStation and standing on a single-agent chat.
+  let acct_change = "{\"was\":{\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"profile\":\"p1\"},\"now\":{\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"profile\":\"p2\"}}"
+  let page_acct = qms_cc_page("k-sw-acct", "rate_limit: 429", [
+    qms_cc_entry_rl(1),
+    (2, "{\"thread\":1,\"n\":2,\"kind\":\"message\",\"ts\":\"2.0\",\"authorKind\":\"ember\",\"author\":\"station\",\"at\":2000,\"text\":\"account switched\",\"noticeCode\":{\"key\":\"station.notice.accountChosen\",\"args\":{\"was\":\"p1\",\"now\":\"p2\"}},\"change\":" + acct_change + "}"),
+  ])
+  sws_must(!page_acct.contains("\"switchStation\":{"), "accountChosen suppresses switchStation: " + page_acct)
+  sws_must(!page_acct.contains("\"standing\":{"), "accountChosen clears standing: " + page_acct)
+
+  // 6) accountChosen WITHOUT a `change` field also suppresses switchStation and standing.
+  let page_acct_bare = qms_cc_page("k-sw-acct-bare", "rate_limit: 429", [
+    qms_cc_entry_rl(1),
+    (2, "{\"thread\":1,\"n\":2,\"kind\":\"message\",\"ts\":\"2.0\",\"authorKind\":\"ember\",\"author\":\"station\",\"at\":2000,\"text\":\"account switched\",\"noticeCode\":{\"key\":\"station.notice.accountChosen\",\"args\":{\"was\":\"p1\",\"now\":\"p2\"}}}"),
+  ])
+  sws_must(!page_acct_bare.contains("\"switchStation\":{"), "bare accountChosen suppresses switchStation: " + page_acct_bare)
+  sws_must(!page_acct_bare.contains("\"standing\":{"), "bare accountChosen clears standing: " + page_acct_bare)
+}

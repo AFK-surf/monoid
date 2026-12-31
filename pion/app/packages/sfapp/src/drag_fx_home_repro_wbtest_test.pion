@@ -375,7 +375,7 @@ test "drag_fx repro: Small 351x805 Android Comma hidden Home under Chat" {
   if ui::platform() != 2 { panic("expected platform=2 (Android), got \{ui::platform()}") }
   if !sf::comma_look_now() { panic("expected Comma look enabled") }
   let home_serial = sfbase::app.nav.top_stay().0
-  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "Bench Chat", station_name: "Willow" }
+  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "Bench Chat", station_name: "Willow", chat_id: "" }
   sfbase::open_page(.Chat(r))
   t.draw()
   t.run_for(ui::move_most_ms + 100.0)
@@ -444,7 +444,7 @@ test "drag_fx repro: Medium 692x763@2.25 Android Comma TapePane::Page peeking Si
   if ui::platform() != 2 { panic("expected platform=2 (Android)") }
   if !sf::comma_look_now() { panic("expected Comma look enabled") }
   if !sfdesk::wide.tape.get() { panic("expected 692x763 Medium to use taped_shell") }
-  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "Bench Chat", station_name: "Willow" }
+  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "Bench Chat", station_name: "Willow", chat_id: "" }
   sfbase::open_page(.Chat(r))
   sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Page))
   t.draw()
@@ -484,7 +484,7 @@ test "drag_fx repro: Medium 692x763@2.25 Android Comma TapePane::Panel pauses ba
   if ui::platform() != 2 { panic("expected platform=2 (Android)") }
   if !sf::comma_look_now() { panic("expected Comma look enabled") }
   if !sfdesk::wide.tape.get() { panic("expected 692x763 Medium to use taped_shell") }
-  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "Bench Chat", station_name: "Willow" }
+  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "Bench Chat", station_name: "Willow", chat_id: "" }
   sfbase::open_page(.Chat(r))
   sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Page))
   t.draw()
@@ -557,7 +557,7 @@ test "drag_fx repro: Folded desktop pauses sidebar band and foot" {
   t.set_frame_period(1000.0 / 60.0)
   t.run_for(first_page_ms + ui::move_most_ms + 50.0)
   if !sf::comma_look_now() { panic("expected Comma look enabled") }
-  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "Bench Chat", station_name: "Willow" }
+  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "Bench Chat", station_name: "Willow", chat_id: "" }
   sfbase::open_page(.Chat(r))
   sfdesk::wide.folded.set(true)
   t.draw()
@@ -629,7 +629,7 @@ test "drag_fx repro: paused sidebar keeps chats subscriptions alive across all 8
       sfbase::set_filter_of(src, "ws1", filter)
       t.draw()
       t.run_for(ui::move_most_ms + 50.0)
-      let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "Bench Chat", station_name: "Willow" }
+      let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "Bench Chat", station_name: "Willow", chat_id: "" }
       sfbase::open_page(.Chat(r))
       if is_panel {
         sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Page))
@@ -712,7 +712,7 @@ test "drag_fx repro: inbox=true foot trouble and interrupted stay paused and wak
     if !sfbase::inbox_on((p.src)()) {
       panic("\{label}: expected inbox_on=true")
     }
-    let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "Bench Chat", station_name: "Willow" }
+    let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "Bench Chat", station_name: "Willow", chat_id: "" }
     sfbase::open_page(.Chat(r))
     if is_panel {
       sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Page))
@@ -791,7 +791,7 @@ test "drag_fx repro: hidden syncing preserves 400ms start delay without spurious
   t1.set_frame_period(1000.0 / 120.0)
   t1.run_for(first_page_ms + ui::move_most_ms + 50.0)
   let base_new_w_1 = new_chat_w(t1)
-  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "Bench Chat", station_name: "Willow" }
+  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "Bench Chat", station_name: "Willow", chat_id: "" }
   sfbase::open_page(.Chat(r))
   sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Page))
   t1.draw()
@@ -1047,7 +1047,7 @@ test "drag_fx repro: same-batch tape_ask and syncing order matches baseline" {
     )
     t.set_frame_period(1000.0 / 120.0)
     t.run_for(first_page_ms + ui::move_most_ms + 50.0)
-    let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "Bench Chat", station_name: "Willow" }
+    let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "Bench Chat", station_name: "Willow", chat_id: "" }
     sfbase::open_page(.Chat(r))
     sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Page))
     t.draw()
@@ -1204,13 +1204,13 @@ test "drag_fx repro: folded foot restart popup auto-closes when interrupted clea
   }
   t.tap(hdr.0, hdr.1)
   t.run_for(ui::move_most_ms)
-  if t.query(.Button, label="全部拉起") is None {
+  if t.query(.Button, label="全部继续") is None {
     panic("expected restart popup open before folding sidebar")
   }
   sfdesk::wide.folded.set(true)
   t.draw()
   t.run_for(ui::move_most_ms * 2.0)
-  if t.query(.Button, label="全部拉起") is None {
+  if t.query(.Button, label="全部继续") is None {
     panic("expected restart popup still open after folding sidebar before clearing interrupted")
   }
   signals::start_batch()
@@ -1218,7 +1218,7 @@ test "drag_fx repro: folded foot restart popup auto-closes when interrupted clea
   dfx_push(p)
   signals::end_batch()
   t.run_for(ui::move_most_ms)
-  let closed = t.query(.Button, label="全部拉起") is None
+  let closed = t.query(.Button, label="全部继续") is None
   t.dispose()
   if !closed {
     panic("expected open restart popup to auto-close when interrupted cleared while folded")

@@ -16,6 +16,16 @@ fn test_target_json() -> base_codec::Json {
   ])
 }
 
+fn test_target_json_for(t : station_replica::NormalizedS3Target) -> base_codec::Json {
+  base_codec::json_obj([
+    ("id",base_codec::json_str(t.id)), ("name",base_codec::json_str(t.name)),
+    ("endpoint",base_codec::json_str(t.endpoint)), ("bucket",base_codec::json_str(t.bucket)),
+    ("prefix",base_codec::json_str(t.prefix)),
+    ("accessKeyId",base_codec::json_str(t.access_key_id)), ("secretAccessKey",base_codec::json_str(t.secret_access_key)),
+    ("encryptionKey",base_codec::json_str(t.encryption_key)),
+  ])
+}
+
 fn test_s3_target() -> station_replica::NormalizedS3Target {
   match station_replica::normalize_s3_target(test_target_json(),0) { Ok(t) => station_replica::NormalizedS3Target::{ ..t, ws: "w1", legacy: true }; Err(e) => panic(e) }
 }

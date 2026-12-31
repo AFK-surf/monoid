@@ -10,7 +10,7 @@ test "reports_start wires chat_open_sub_id to active chat subscription and omits
   let _ = core::serve(fn(s) { sent.push(s) })
   sfpages::reset()
   reports_start()
-  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-open-1", title: "t", station_name: "Willow" }
+  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-open-1", title: "t", station_name: "Willow", chat_id: "" }
   let lookup = match sfpages::chat_open_sub_id.v {
     Some(f) => f
     Option::None => {
@@ -132,7 +132,7 @@ test "a chat open's stages are said: its lags rounded, its first value's wait an
   cor_must(lags.contains("\"mount_lag_ms\":12") && lags.contains("\"recv_lag_ms\":4"), "lags rounded: " + lags)
   cor_must(!lags.contains("\"sub_to_recv_ms\"") && !lags.contains("\"via_frame\""), "no subscription, no wait: " + lags)
   // (2) a chat's first value taken by receive_said: not via the frame
-  let said = sfbase::ChatRef::{ station: "ws1/st1", session: "s-said", title: "t", station_name: "Willow" }
+  let said = sfbase::ChatRef::{ station: "ws1/st1", session: "s-said", title: "t", station_name: "Willow", chat_id: "" }
   let a = core::follow_topic("chat", params=sfbase::core_topic_params("chat", sfbase::chat_params(said)))
   cor_must(core::receive_said("{\"id\":\{a.id},\"value\":{}}", Option::None), "a chat's value is taken as it comes")
   let m1 = cor_tell(sent, a.id, -1.0, -1.0)
@@ -142,7 +142,7 @@ test "a chat open's stages are said: its lags rounded, its first value's wait an
   let again = cor_tell(sent, a.id, -1.0, -1.0)
   cor_must(!again.contains("\"sub_to_recv_ms\"") && !again.contains("\"via_frame\""), "told once: " + again)
   // (3) a chat's first value taken in receive: via the frame
-  let framed = sfbase::ChatRef::{ station: "ws1/st1", session: "s-framed", title: "t", station_name: "Willow" }
+  let framed = sfbase::ChatRef::{ station: "ws1/st1", session: "s-framed", title: "t", station_name: "Willow", chat_id: "" }
   let b = core::follow_topic("chat", params=sfbase::core_topic_params("chat", sfbase::chat_params(framed)))
   core::receive("{\"id\":\{b.id},\"value\":{}}", Option::None)
   let m2 = cor_tell(sent, b.id, -1.0, -1.0)
@@ -160,7 +160,7 @@ test "a chat open says how long its press was and how far ahead its chat was rea
   sfpages::reset()
   reports_start()
   let pressed = fn(press_ms : Double, ahead_ms : Double, ready : Bool) {
-    sfpages::ChatPress::{ chat: sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "Private title", station_name: "Willow" }, at: 0.0, press_ms: press_ms, ahead_ms: ahead_ms, ahead_ready: ready }
+    sfpages::ChatPress::{ chat: sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "Private title", station_name: "Willow", chat_id: "" }, at: 0.0, press_ms: press_ms, ahead_ms: ahead_ms, ahead_ready: ready }
   }
   let ready = cor_tell(sent, 0, -1.0, -1.0, press=pressed(142.4, 41.6, true))
   let partial = cor_tell(sent, 0, -1.0, -1.0, press=pressed(110.0, 9.0, false))

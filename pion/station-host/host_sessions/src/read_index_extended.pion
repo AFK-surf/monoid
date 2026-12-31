@@ -620,11 +620,18 @@ fn ReadIndexBuilder::run_worker_loop(
         host_runtime::trim_thread_if_due()
         // Never yield while a foreground reader is waiting on this builder or after a foreground-urgent index step.
         if self.should_yield_for_fg_reads() {
-          let _ = host_upkeep::yield_for_fg_reads(
+          let waited = host_upkeep::yield_for_fg_reads(
             fn() -> Bool { host_runtime::cancelled(stop_tok) || self.has_fg_waiters() },
             // timer: cooperative short slice yield while foreground member HTTP reads are active (immediately cancelled by stop_tok)
             fn(ms : Int64) -> Unit { let _ = stop_tok.wait_ms(ms) },
           )
+          if waited >= host_upkeep::BG_READ_YIELD_MAX_MS && host_upkeep::active_fg_reads() > 0 {
+            history_sidecar_state.fg_yield_grace_until_ms = host_shim::now_ms() + host_upkeep::BG_READ_YIELD_MAX_MS
+          } else {
+            history_sidecar_state.fg_yield_grace_until_ms = 0L
+          }
+        } else if host_upkeep::active_fg_reads() == 0 {
+          history_sidecar_state.fg_yield_grace_until_ms = 0L
         }
         continue
       }

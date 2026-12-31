@@ -110,6 +110,11 @@
   add a trigger or default writing them and it must again. Name only the thread or session every row the statement and
   its triggers write of `threads`, `thread_sessions`, `sessions` and `handed_over` is of; another process's writes are
   told by none (the reader checks the file stamp before patching).
+- Isolated opens (`Db::attach_isolated`, `Db::attach_readonly_isolated`, `Db::attach_readonly_immutable_isolated`,
+  `Db::create_isolated`) default to counting against the process-wide derived SQLite slot cap (`STQ_MAX_DERIVED_DBS = 64`,
+  leaving `STQ_RESERVED_PRIMARY_DBS = 64` of `STQ_MAX_DBS = 256` for primary reads/writes, returning `SQLITE_NOMEM` when
+  saturated; in-memory paths without `%` or NUL are exempt). Pass `derived=false` only for authoritative primary stores
+  that must not share the derived cap.
 - Set a connection's own settings (`PRAGMA cache_size`, `busy_timeout`, `query_only`, `journal_mode`, `synchronous`,
   …) through `Db::set_*`, never `Db::exec` or `Db::run` (`station/test/pion-static-guards.test.ts`): a statement naming
   no table is taken as a write to every one, and every cache the process keeps by its shared write generations is let

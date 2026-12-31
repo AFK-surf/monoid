@@ -1,0 +1,91 @@
+// Real-SQLite regression test: deferred `topic:profiles` yields immediately to a waiting chat open
+// (`opening_waits()`), keeps anti-starvation bound (`LIST_GIVES_MOST`), and still advances for non-open messages.
+
+import "base_codec"
+import "crypto"
+import "sql"
+import "sync"
+
+fn w7op_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    cgr_quiet()
+    panic("w7_t13b open preempt: " + msg)
+  }
+}
+
+fn w7op_settle_rt(f : PfFix) -> Unit {
+  let mut k = 0
+  while !f.h.rt.idle() && k < 16 {
+    let _ = f.h.rt.run_ready()
+    k += 1
+  }
+  w7op_must(f.h.rt.idle(), "runtime idle before testing deferred_subs")
+}
+
+test "w7_t13b deferred profiles yields to opening_waits with anti-starvation bound and exact parity" {
+  let alone = py_open()
+  pf_send(py_sub("profiles"))
+  let want = py_hash(alone)
+  pf_close(alone, "alone")
+
+  let f = py_open()
+  py_pause(f, "profiles")
+  w7op_settle_rt(f)
+  w7op_must(f.sess.deferred_subs.length() == 1, "profiles deferred after first chunk")
+
+  // While a chat open waits, wake_device must defer `deferred_subs` with 0 SQL work up to LIST_GIVES_MOST times.
+  cgr_wait(1L, 1L)
+  for k in 0..<LIST_GIVES_MOST {
+    let ran_before = f.s.ran.length()
+    let delay = on_wake_now()
+    let ran_after = f.s.ran.length()
+    w7op_must(delay == 0L, "deferral " + k.to_string() + " schedules immediate next wake")
+    w7op_must(f.sess.deferred_subs.length() == 1, "deferral " + k.to_string() + " keeps profiles deferred")
+    w7op_must(ran_after == ran_before, "deferral " + k.to_string() + " ran " + (ran_after - ran_before).to_string() + " SQL queries")
+    w7op_must(pf_frames(71) == 0, "deferral " + k.to_string() + " emits no partial frame")
+    w7op_must(f.sess.slots.wake.open_gave == k + 1, "open_gave increments")
+  }
+
+  // Once opening_waits clears (chat.open dispatched), open_gave resets and profiles completes with exact parity.
+  cgr_wait(0L, 0L)
+  let mut turns = 0
+  while f.sess.deferred_subs.length() > 0 && turns < 100 {
+    let _ = on_wake_now()
+    turns += 1
+  }
+  w7op_must(f.sess.deferred_subs.is_empty(), "profiles finished after opening_waits cleared")
+  w7op_must(f.sess.slots.wake.open_gave == 0, "open_gave reset after completion")
+  w7op_must(py_hash(f) == want, "resumed output matches uninterrupted idle build byte-for-byte")
+  cgr_quiet()
+  pf_close(f, "resumed")
+}
+
+test "w7_t13b deferred profiles hits LIST_GIVES_MOST anti-starvation bound under continuous opens" {
+  let f = py_open()
+  py_pause(f, "profiles")
+  w7op_settle_rt(f)
+  cgr_wait(1L, 1L)
+  for _ in 0..<LIST_GIVES_MOST {
+    let _ = on_wake_now()
+  }
+  w7op_must(f.sess.slots.wake.open_gave == LIST_GIVES_MOST, "reached LIST_GIVES_MOST")
+  // The next wake must force forward progress instead of starving forever.
+  let _ = on_wake_now()
+  w7op_must(f.sess.slots.wake.open_gave == 0, "open_gave reset when forcing progress")
+  w7op_must(f.s.ran.length() > 0, "profiles ran a slice after hitting anti-starvation bound")
+  cgr_quiet()
+  pf_close(f, "bound")
+}
+
+test "w7_t13b deferred profiles still advances immediately for non-open queued messages" {
+  let f = py_open()
+  py_pause(f, "profiles")
+  w7op_settle_rt(f)
+  let before = f.s.ran.length()
+  cgr_wait(1L, 0L)
+  let _ = on_wake_now()
+  w7op_must(f.s.ran.length() > before, "non-open queued message does not block deferred profiles slice")
+  w7op_must(f.sess.slots.wake.open_gave == 0, "open_gave stays 0 without opening_waits")
+  cgr_quiet()
+  pf_close(f, "non-open")
+}

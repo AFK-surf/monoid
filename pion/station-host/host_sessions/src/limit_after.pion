@@ -114,23 +114,26 @@ fn limit_checks_left(owner : TurnOwner) -> Array[(String, String, Option[String]
   left
 }
 
-fn limit_window_full(ws : Array[station_drivers::QuotaWindow], now_ms : Int64) -> Option[station_drivers::QuotaWindow] {
-  for w in ws { if w.used_percent >= 100 && !(w.resets_at is Some(at) && at <= now_ms) { return Some(w) } }
+fn limit_window_full(ws : Array[station_drivers::QuotaWindow], non_recurring : Bool, now_ms : Int64) -> Option[station_drivers::QuotaWindow] {
+  for w in ws { if w.used_percent >= 100 && (non_recurring || !(w.resets_at is Some(at) && at <= now_ms)) { return Some(w) } }
   None
 }
 
 // The limit profile `id`'s allowance shows for what session `key` runs: "" the account's, else the model's by its name.
 fn limit_shown_on(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, id : String, now_ms : Int64) -> Option[String] {
   let q = match ProfileStatusSnapshot::load_one(db, id).health_at(id, None, now_ms).quota { Some(v) if v.state == "ok" => v; _ => return None }
+  // Usable overage credits cover both base and scoped limits across runtimes.
+  if station_drivers::quota_overage_credits(Some(q)) { return None }
+  if station_drivers::quota_pool_expiry_used_pct(Some(q), now_ms).unwrap_or(0) >= 100 { return Some("") }
   let model = match db.first("SELECT model FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => optional(text_column(r, "model")); _ => None }
   match station_drivers::quota_for_model(Some(station_drivers::ProfileQuota::{ ..q, scoped: [] }), model) {
-    Some(own) if limit_window_full(own.windows, now_ms).is_some() => return Some("")
+    Some(own) if own.windows.length() > 0 && station_drivers::quota_used_max(Some(own), now_ms) >= 100 => return Some("")
     _ => ()
   }
   let runs = match model { Some(m) => Some(m); None => match profile_from_config(w_opt, owner.data, id) { Some(p) => optional(field(p, "model")); None => None } }
   if runs.is_none() { return None }
   match station_drivers::quota_for_model(Some(station_drivers::ProfileQuota::{ ..q, windows: [] }), runs) {
-    Some(own) => match limit_window_full(own.windows, now_ms) { Some(w) => w.model_scope; None => None }
+    Some(own) => match limit_window_full(own.windows, own.non_recurring, now_ms) { Some(w) => w.model_scope; None => None }
     None => None
   }
 }

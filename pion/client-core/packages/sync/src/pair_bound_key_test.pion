@@ -37,7 +37,7 @@ fn bk_world(name : String, named : Option[Bytes]) -> PtWorld {
   w.rt.advance(2000)
   let seen = w.fresh.safe_mode_view_for(PT_WS)
   lw_must(w.fresh.personal_standing() == "member" && w.fresh.personal_bound_in(w.fresh.held_effective_lock(PT_WS)), "her own lock is kept here and bound there")
-  lw_must(seen.locked && seen.me.confirmed && !seen.me.waiting, "the phone is on the workspace's lock")
+  lw_must(seen.locked && seen.me.unwrap_or(core_bus::TypedLockMe::empty()).confirmed && !seen.me.unwrap_or(core_bus::TypedLockMe::empty()).waiting, "the phone is on the workspace's lock")
   w
 }
 
@@ -46,7 +46,7 @@ test "pair: a bound member's app whose workspace lock names a key it lost is app
   let k1 = ed25519_key_id(w.k.n_sign)
   let phone = lw_pub_hex(w.k.n_base)
   let before = w.fresh.safe_mode_view_for(PT_WS)
-  lw_must(!before.signs && before.me.unsigned, "it does not sign, and the page has it paired again")
+  lw_must(!before.signs && (before.me.unwrap_or(core_bus::TypedLockMe::empty()).unsigned == Some(true)), "it does not sign, and the page has it paired again")
   let (waiting, approvers) = w.fresh.pair_waiting_in(phone)
   let ids = approvers.get(PT_WS).unwrap_or([])
   lw_must(waiting == [PT_WS] && ids.contains(lw_pub_hex(w.k.a1_base)) && !ids.contains(phone) && !ids.contains(lw_pub_hex(w.k.b_base)), "her own other devices approve it")
@@ -65,7 +65,7 @@ test "pair: a bound member's app whose workspace lock names a key it lost is app
   lw_must(posted.length() == 1 && form_str(posted[0], "kind") == Some("device") && form_str(body, "id") == Some(phone) && form_str(body, "sign_key") == Some(k1), "one entry, naming the key it has")
   lw_must(pt_signed_in(w) is Some(d) && d.sign_key == Some(k1), "the trusted device's lock names it")
   let after = w.fresh.safe_mode_view_for(PT_WS)
-  lw_must(after.signs && !after.me.unsigned, "it signs again, nothing more asked")
+  lw_must(after.signs && !(after.me.unwrap_or(core_bus::TypedLockMe::empty()).unsigned == Some(true)), "it signs again, nothing more asked")
   lw_must(w.fresh.pair_waiting_in(phone).0.length() == 0, "it waits nowhere")
 }
 
@@ -73,7 +73,7 @@ test "pair: a bound member's app the workspace lock names no key of, or the one 
   for named in [None, Some(pt_keys().n_sign)] {
     let w = bk_world("bk-none-" + named.is_some().to_string(), named)
     let seen = w.fresh.safe_mode_view_for(PT_WS)
-    lw_must(!seen.me.unsigned && seen.signs == named.is_some(), "nothing asked on the page")
+    lw_must(!(seen.me.unwrap_or(core_bus::TypedLockMe::empty()).unsigned == Some(true)) && seen.signs == named.is_some(), "nothing asked on the page")
     lw_must(w.fresh.pair_waiting_in(lw_pub_hex(w.k.n_base)).0.length() == 0, "nor of another device")
   }
 }

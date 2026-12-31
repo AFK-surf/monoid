@@ -1,0 +1,146 @@
+// Built-in Slack plugin toggle and verified Wasm loader.
+// Opt-in via `STILLFAIL_SLACK_PLUGIN=1` (default off). Optional override via
+// `STILLFAIL_SLACK_PLUGIN_WASM=<path>`; otherwise decodes the embedded bytes from
+// `builtin_slack_wasm.pion` and verifies `BUILTIN_SLACK_WASM_SHA256`.
+
+import "base_codec"
+import "crypto"
+import "host_runtime"
+import "http"
+import "station_sys"
+
+struct SlackWasmCache {
+  mut loaded : Bool
+  mut ok : Bool
+  mut bytes : ImmBytes
+  mut err : String
+}
+
+let BUILTIN_SLACK_WASM_CACHE : Mutex[SlackWasmCache] = Mutex::new(SlackWasmCache::{
+  loaded: false,
+  ok: false,
+  bytes: Bytes::new(0).to_imm(),
+  err: "",
+})
+
+let BUILTIN_SLACK_FALLBACK_LOGGED : AtomicInt = AtomicInt::new(0)
+
+pub fn slack_plugin_enabled() -> Bool {
+  match station_sys::env_get("STILLFAIL_SLACK_PLUGIN") {
+    Some(v) => {
+      let t = v.trim()
+      t == "1" || t == "true"
+    }
+    None => false
+  }
+}
+
+pub fn load_builtin_slack_wasm() -> Result[Bytes, String] {
+  match station_sys::env_get("STILLFAIL_SLACK_PLUGIN_WASM") {
+    Some(p) if p.trim() != "" => {
+      let path = p.trim()
+      let bytes = match station_sys::read_file_strict(path) {
+        Ok(b) => b
+        Err(_) => return Err("cannot read STILLFAIL_SLACK_PLUGIN_WASM: " + path)
+      }
+      let got = crypto::sha256_hex(bytes)
+      if got != BUILTIN_SLACK_WASM_SHA256 {
+        return Err("builtin slack wasm sha256 mismatch: got " + got + " expected " + BUILTIN_SLACK_WASM_SHA256)
+      }
+      return Ok(bytes)
+    }
+    _ => ()
+  }
+  let cached : Option[Result[ImmBytes, String]] = BUILTIN_SLACK_WASM_CACHE.with_lock(fn(c) {
+    if !c.loaded {
+      None
+    } else if c.ok {
+      Some(Ok(c.bytes))
+    } else {
+      Some(Err(c.err))
+    }
+  })
+  match cached {
+    Some(Ok(b)) => return Ok(b.to_bytes())
+    Some(Err(e)) => return Err(e)
+    None => ()
+  }
+  let res : Result[ImmBytes, String] = match base_codec::base64_decode(builtin_slack_wasm_b64()) {
+    Some(bytes) => {
+      let got = crypto::sha256_hex(bytes)
+      if got == BUILTIN_SLACK_WASM_SHA256 {
+        Ok(bytes.to_imm())
+      } else {
+        Err("embedded builtin slack wasm sha256 mismatch: got " + got)
+      }
+    }
+    None => Err("embedded builtin slack wasm base64 invalid")
+  }
+  BUILTIN_SLACK_WASM_CACHE.with_lock(fn(c) {
+    c.loaded = true
+    match res {
+      Ok(b) => {
+        c.ok = true
+        c.bytes = b
+        c.err = ""
+      }
+      Err(e) => {
+        c.ok = false
+        c.err = e
+      }
+    }
+  })
+  match res {
+    Ok(b) => Ok(b.to_bytes())
+    Err(e) => Err(e)
+  }
+}
+
+pub fn slack_plugin_active() -> Bool {
+  if !slack_plugin_enabled() {
+    return false
+  }
+  match load_builtin_slack_wasm() {
+    Ok(_) => true
+    Err(e) => {
+      if BUILTIN_SLACK_FALLBACK_LOGGED.fetch_add(1) == 0 {
+        host_runtime::log_out("builtin slack: falling back to native worker: " + e + "\n")
+      }
+      false
+    }
+  }
+}
+
+/// Validates a `STILLFAIL_SLACK_API` test override strictly as a loopback origin (`127.0.0.1`, `localhost`, or `[::1]`)
+/// with no userinfo, query, fragment, backslash, or control bytes.
+pub fn slack_api_override(raw : String) -> Option[String] {
+  let mut s = raw.trim()
+  if s == "" { return None }
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i) & 0xFF
+    if c <= 32 || c == 127 || c == 92 || c == 64 || c == 63 || c == 35 {
+      return None
+    }
+  }
+  while s.ends_with("/") { s = s.slice(0, s.length() - 1) }
+  let sep = s.index_of("://")
+  if sep <= 0 { return None }
+  let scheme = http::ascii_lower(s.slice(0, sep))
+  if scheme != "http" && scheme != "https" { return None }
+  let rest = s.slice(sep + 3, s.length())
+  let slash = rest.index_of("/")
+  let auth = if slash >= 0 { rest.slice(0, slash) } else { rest }
+  let host = if auth.starts_with("[") {
+    let close = auth.index_of("]")
+    if close < 0 { return None }
+    http::ascii_lower(auth.slice(0, close + 1))
+  } else {
+    let colon = auth.index_of(":")
+    http::ascii_lower(if colon >= 0 { auth.slice(0, colon) } else { auth })
+  }
+  if host == "127.0.0.1" || host == "localhost" || host == "[::1]" {
+    Some(s)
+  } else {
+    None
+  }
+}

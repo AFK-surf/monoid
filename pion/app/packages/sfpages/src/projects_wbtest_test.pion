@@ -42,7 +42,7 @@ test "sidebar hover: a collapsed project keeps the active chat visible without r
   sf::set_words(sfbase::fill)
   sffixture::fx_projects_on.v = true
   let src_grp = sffixture::fixture("projects-arc")
-  sfbase::app.nav.push(.Chat({ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }))
+  sfbase::app.nav.push(.Chat({ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }))
   sfbase::set_group_collapsed(src_grp, "ws1", "folder:monoid", true)
   let hovered = signals::signal(false)
   let t_side = ui::Tester::new(fn(c) {
@@ -93,7 +93,7 @@ test "sidebar hover: a collapsed project keeps the active chat visible without r
   if !(collections::arr_filter(t_side.audit(), fn(f) { !folder_line_room(f) }) == []) { panic("assert_eq failed at projects_wbtest.mbt:1120") }
   // Another chat opened in its place (as a row pressed on 中屏/大屏 replaces it, no page sliding) lets the kept row
   // go as a row gone does (its line closing over a motion), not at once
-  sfbase::app.nav.replace(.Chat({ station: "ws1/st1", session: "s-other", title: "别的对话", station_name: "Willow" }))
+  sfbase::app.nav.replace(.Chat({ station: "ws1/st1", session: "s-other", title: "别的对话", station_name: "Willow", chat_id: "" }))
   t_side.run_for(ui::frame_period_default)
   if !(t_side.find("整理发布清单") is Some(_)) { panic("assertion failed at projects_wbtest.mbt:1125: the kept row must still be making its way out a frame after another chat opens") }
   t_side.run_for(ui::move_most_ms)
@@ -587,7 +587,7 @@ test "archiving the active chat inside a collapsed project group keeps its undo 
   let ws = "ws-collapsed-undo"
   let chats_ver = signals::signal(1)
   let archived = signals::signal(false)
-  let active_chat = sfbase::ChatRef::{ station: "s1", session: "b-open", title: "Beta Open Chat", station_name: "st1" }
+  let active_chat = sfbase::ChatRef::{ station: "s1", session: "b-open", title: "Beta Open Chat", station_name: "st1", chat_id: "" }
   sfbase::nav_over_home([sfbase::Page::Chat(active_chat)])
   let grouped_json = fn() {
     let _ = chats_ver.get()
@@ -1010,7 +1010,7 @@ fn arc_retained_chat(active : Bool, remaining~ : Int = 0) -> Unit {
   let kept = if active { 1 } else { 13 }
   let label = "M Chat " + kept.to_string()
   if active {
-    sfbase::nav_over_home([sfbase::Page::Chat(sfbase::ChatRef::{ station: "ws/s1", session: "c-mid1", title: label, station_name: "S1" })])
+    sfbase::nav_over_home([sfbase::Page::Chat(sfbase::ChatRef::{ station: "ws/s1", session: "c-mid1", title: label, station_name: "S1", chat_id: "" })])
   }
   let closed = signals::signal(["folder:mid"])
   let (t, src) = hg_tester(ws, signals::signal(false), closed, signals::signal(false), if active { 3 } else { 35 }, arc=true, kept=kept, remaining=remaining)
@@ -1110,7 +1110,7 @@ test "Arc curtain: opening around the active fourteenth chat keeps the tail behi
   sf::set_words(sfbase::fill)
   let ws = "ws-arc-active-long"
   let label = "M Chat 13"
-  sfbase::nav_over_home([sfbase::Page::Chat(sfbase::ChatRef::{ station: "ws/s1", session: "c-mid13", title: label, station_name: "S1" })])
+  sfbase::nav_over_home([sfbase::Page::Chat(sfbase::ChatRef::{ station: "ws/s1", session: "c-mid13", title: label, station_name: "S1", chat_id: "" })])
   let closed = signals::signal(["folder:mid"])
   let (t, src) = hg_tester(ws, signals::signal(false), closed, signals::signal(false), 35, arc=true, kept=13)
   t.run_for(ui::move_most_ms)

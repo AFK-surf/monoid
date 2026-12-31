@@ -1962,6 +1962,13 @@ pub fn ActiveQuery::history_sidecar_telemetry(self : ActiveQuery) -> (String, Bo
   }
 }
 
+fn ActiveQuery::release_history_cold(self : ActiveQuery) -> Unit {
+  match self.history_sidecar_reader {
+    Some(r) => r.release_cold_handles()
+    None => ()
+  }
+}
+
 pub fn ActiveQuery::cleanup(self : ActiveQuery, client : builders_core::ShellClient) -> Unit {
   match self.stage {
     QueryStage::History(_, hist) => {
@@ -1971,6 +1978,7 @@ pub fn ActiveQuery::cleanup(self : ActiveQuery, client : builders_core::ShellCli
     }
     QueryStage::Reading => ()
   }
+  self.release_history_cold()
 }
 
 pub fn ActiveQuery::step(
@@ -1993,6 +2001,7 @@ pub fn ActiveQuery::step(
     QueryStage::Reading => {
       // Check cancel on resume from a Reading pause (P8: `match.mbt:341`), or live stop_fn anytime.
       if is_stopped || (self.reading_yielded && is_cancelled) {
+        self.release_history_cold()
         return QueryStepResult::Failed("the search took too long")
       }
       // A bounded reading stops each part at its own deadline and says which kinds it left (`result_raw`).
@@ -2001,15 +2010,20 @@ pub fn ActiveQuery::step(
           self.reading_yielded = true
           QueryStepResult::Yielded
         }
-        ReadStepResult::Failed(e) => QueryStepResult::Failed(e)
+        ReadStepResult::Failed(e) => {
+          self.release_history_cold()
+          QueryStepResult::Failed(e)
+        }
         ReadStepResult::Finished => {
           let groups = self.reading.result_raw()
           if !self.wants_history {
+            self.release_history_cold()
             return QueryStepResult::Done(stringify_raw_array(groups))
           }
           match self.until_ms {
             Some(at) if (self.now_ms)() >= at => {
               self.history_deadline_truncated = true
+              self.release_history_cold()
               return QueryStepResult::Done(stringify_raw_array(groups))
             }
             _ => ()
@@ -2036,11 +2050,13 @@ pub fn ActiveQuery::step(
             HistStepResult::Yielded => QueryStepResult::Yielded
             HistStepResult::Failed(e) => {
               hist_close_text_handle(hist, client)
+              self.release_history_cold()
               QueryStepResult::Failed(e)
             }
             HistStepResult::Finished(grp_opt) => {
               if hist.expired { self.history_deadline_truncated = true }
               hist_close_text_handle(hist, client)
+              self.release_history_cold()
               match grp_opt {
                 Some(g) => groups.push(g)
                 None => ()
@@ -2060,11 +2076,13 @@ pub fn ActiveQuery::step(
         HistStepResult::Yielded => QueryStepResult::Yielded
         HistStepResult::Failed(e) => {
           hist_close_text_handle(hist, client)
+          self.release_history_cold()
           QueryStepResult::Failed(e)
         }
         HistStepResult::Finished(grp_opt) => {
           if hist.expired { self.history_deadline_truncated = true }
           hist_close_text_handle(hist, client)
+          self.release_history_cold()
           match grp_opt {
             Some(g) => groups.push(g)
             None => ()

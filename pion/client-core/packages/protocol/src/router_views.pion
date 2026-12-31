@@ -125,7 +125,7 @@ fn rv_chats_as_json_from(pv : core_bus::TypedChatsView, pj : base_codec::Json, n
   if !meta_same { return view_as_json(core_bus::TypedView::Chats(nv)) }
   let ck = fn(x : core_bus::TypedChatItem) { x.station + "\u{0}" + x.id }
   let ceq = fn(a : core_bus::TypedChatItem, b : core_bus::TypedChatItem) { physical_equal(a, b) }
-  let no_patch = fn(_a : core_bus::TypedChatItem, _j : base_codec::Json, _b : core_bus::TypedChatItem) { None }
+  let no_patch = fn(_a : core_bus::TypedChatItem, _j : base_codec::Json, _b : core_bus::TypedChatItem) -> Option[base_codec::Json] { None }
   let out = pfields.copy()
   if !physical_equal(pv.days.items, nv.days.items) {
     let di = obj_find_key(out, "days")
@@ -370,6 +370,20 @@ pub fn view_as_json_from(prev : Option[(core_bus::TypedView, base_codec::Json)],
             j
           } else { view_as_json(now) }
         }
+        (core_bus::TypedView::Vaults(pv), core_bus::TypedView::Vaults(nv)) => {
+          if pv == core_bus::TypedVaultsView::{ ..nv, vaults: pv.vaults, requests: pv.requests } {
+            let j1 = if physical_equal(pv.vaults.items, nv.vaults.items) { Some(pj) } else {
+              rv_share_field(pj, "vaults", pv.vaults.items, nv.vaults.items, fn(r) { r.id }, rv_eq, fn(_a, _j, _b) { None }, core_bus::vault_row_to_json)
+            }
+            let j2 = match j1 {
+              Some(cur) => if physical_equal(pv.requests.items, nv.requests.items) { Some(cur) } else {
+                rv_share_field(cur, "requests", pv.requests.items, nv.requests.items, fn(q) { q.id }, rv_eq, fn(_a, _j, _b) { None }, core_bus::vault_req_to_json)
+              }
+              None => None
+            }
+            if j2 is Some(j) { j } else { view_as_json(now) }
+          } else { view_as_json(now) }
+        }
         _ => view_as_json(now)
       }
     }
@@ -379,9 +393,9 @@ pub fn view_as_json_from(prev : Option[(core_bus::TypedView, base_codec::Json)],
 
 /// Whether off-bus `CoreEvent::View` for `topic_name` should normalize to `CoreEvent::Value`
 /// so wire clients (Web Wasm / TUI / `core_gate`) reuse `diff` / `diff_keyed` / `diff_at` + `CoreEvent::Delta`.
-/// `chats`, `search`, `chatSearch`, `station`, `stations`, `history`, `chatOutline`, `profileModels`, `chatSubchats`, `driveTransfers`, `status`, `imageNear`, `connection`, `boardDrafts`, `workspaceWays`, `folders`, `folder`, `chatRow`, `chatPeek`, `terminals`, `projects`, `project`, `live`, `filesTabs`, `drivePlace`, `fonts`, `settings`, `filePeek`, `driveBrowse`, `lockDraft`, `lockLive`, `shareIn`, `notify`, `lockPrompts`, `stationRates`, `agentCard`, `accounts`, `job`, `chatJobs`, `longJobs`, `workspaceMarks` and `composer` also normalize unkeyed; `jobLog` keeps its unkeyed `CoreEvent::View` framing.
+/// `chats`, `search`, `chatSearch`, `station`, `stations`, `history`, `chatOutline`, `profileModels`, `chatSubchats`, `driveTransfers`, `status`, `imageNear`, `connection`, `boardDrafts`, `workspaceWays`, `folders`, `folder`, `chatRow`, `chatPeek`, `terminals`, `projects`, `project`, `live`, `filesTabs`, `drivePlace`, `fonts`, `settings`, `filePeek`, `driveBrowse`, `lockDraft`, `lockLive`, `shareIn`, `notify`, `lockPrompts`, `stationRates`, `agentCard`, `accounts`, `job`, `chatJobs`, `longJobs`, `workspaceMarks`, `composer` and `vaults` also normalize unkeyed; `jobLog` keeps its unkeyed `CoreEvent::View` framing.
 pub fn wire_delta_view(topic_name : String, keyed : Bool) -> Bool {
-  if topic_name == "chats" || topic_name == "search" || topic_name == "chatSearch" || topic_name == "station" || topic_name == "stations" || topic_name == "history" || topic_name == "chatOutline" || topic_name == "profileModels" || topic_name == "chatSubchats" || topic_name == "driveTransfers" || topic_name == "status" || topic_name == "imageNear" || topic_name == "connection" || topic_name == "boardDrafts" || topic_name == "workspaceWays" || topic_name == "folders" || topic_name == "folder" || topic_name == "chatRow" || topic_name == "chatPeek" || topic_name == "terminals" || topic_name == "projects" || topic_name == "project" || topic_name == "live" || topic_name == "filesTabs" || topic_name == "drivePlace" || topic_name == "fonts" || topic_name == "settings" || topic_name == "filePeek" || topic_name == "driveBrowse" || topic_name == "lockDraft" || topic_name == "lockLive" || topic_name == "shareIn" || topic_name == "notify" || topic_name == "lockPrompts" || topic_name == "stationRates" || topic_name == "agentCard" || topic_name == "accounts" || topic_name == "job" || topic_name == "chatJobs" || topic_name == "longJobs" || topic_name == "workspaceMarks" || topic_name == "rigs" || topic_name == "devices" || topic_name == "passwords" || topic_name == "composer" {
+  if topic_name == "chats" || topic_name == "search" || topic_name == "chatSearch" || topic_name == "station" || topic_name == "stations" || topic_name == "history" || topic_name == "chatOutline" || topic_name == "profileModels" || topic_name == "chatSubchats" || topic_name == "driveTransfers" || topic_name == "status" || topic_name == "imageNear" || topic_name == "connection" || topic_name == "boardDrafts" || topic_name == "workspaceWays" || topic_name == "folders" || topic_name == "folder" || topic_name == "chatRow" || topic_name == "chatPeek" || topic_name == "terminals" || topic_name == "projects" || topic_name == "project" || topic_name == "live" || topic_name == "filesTabs" || topic_name == "drivePlace" || topic_name == "fonts" || topic_name == "settings" || topic_name == "filePeek" || topic_name == "driveBrowse" || topic_name == "lockDraft" || topic_name == "lockLive" || topic_name == "shareIn" || topic_name == "notify" || topic_name == "lockPrompts" || topic_name == "stationRates" || topic_name == "agentCard" || topic_name == "accounts" || topic_name == "job" || topic_name == "chatJobs" || topic_name == "longJobs" || topic_name == "workspaceMarks" || topic_name == "rigs" || topic_name == "devices" || topic_name == "passwords" || topic_name == "composer" || topic_name == "vaults" || topic_name == "lock" || topic_name == "plugins" || topic_name == "plugin" {
     true
   } else {
     keyed && spec_for_topic(topic_name).is_some()

@@ -85,7 +85,7 @@ pub fn is_valid_thread_entries_payload_i64(payload : base_codec::Json, expected_
       if strict_non_neg_json_int_bounded(tv, 9223372036854775807L) != Some(expected_thread) { return false }
     } else { return false }
     if base_codec::json_get(item, "n") is Some(nv) {
-      if strict_non_neg_json_int_bounded(nv, MAX_I32_JSON_INT).is_none() { return false }
+      if strict_non_neg_json_int_bounded(nv, MAX_SAFE_JSON_INT).is_none() { return false }
     } else { return false }
   }
   true
@@ -95,29 +95,7 @@ pub fn is_valid_thread_entries_payload(payload : base_codec::Json, expected_thre
   if expected_thread < 0 {
     return false
   }
-  match payload {
-    base_codec::Json::Obj(_) => ()
-    _ => return false
-  }
-  match base_codec::json_get(payload, "last") {
-    Some(lv) => if strict_non_neg_json_int_bounded(lv, MAX_SAFE_JSON_INT).is_none() { return false }
-    None => return false
-  }
-  let entries = match base_codec::json_get(payload, "entries") {
-    Some(base_codec::Json::Arr(xs)) => xs
-    _ => return false
-  }
-  let expected_i64 = expected_thread.to_int64()
-  for item in entries {
-    if !(item is base_codec::Json::Obj(_)) { return false }
-    if base_codec::json_get(item, "thread") is Some(tv) {
-      if strict_non_neg_json_int_bounded(tv, MAX_I32_JSON_INT) != Some(expected_i64) { return false }
-    } else { return false }
-    if base_codec::json_get(item, "n") is Some(nv) {
-      if strict_non_neg_json_int_bounded(nv, MAX_I32_JSON_INT).is_none() { return false }
-    } else { return false }
-  }
-  true
+  is_valid_thread_entries_payload_i64(payload, expected_thread.to_int64())
 }
 
 /// Strictly validate a `GET /jobs?chats=0` response payload:
@@ -472,24 +450,26 @@ pub fn StationEvents::apply_thread_entries_in_burst(
   }
   let added_entries : Array[(Int, store::Entry, Option[String])] = []
   if entries.length() == 0 { return sql::SqlResult::Ok((0, [], [], 0)) }
-  let pending : Array[(String, Int64, Int, String, Option[String])] = []
+  let pending : Array[(String, Int64, Int64, String, Option[String])] = []
   // Only around_reply's Found has strictly increasing keys in one span of at most 2 * CHAT_PAGE.
   // Take the write lock before comparing with the rows kept by this same transaction.
   let held = if around_found {
     if b.begin() is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
-    let lo = j_int(entries[0], "n")
-    let hi = j_int(entries[entries.length() - 1], "n")
-    match store::log_range(b.db, "entry", self.station, expected_thread, lo, hi) {
+    let lo = j_opt_int64(entries[0], "n").unwrap_or(0L)
+    let hi = j_opt_int64(entries[entries.length() - 1], "n").unwrap_or(-1L)
+    match store::log_range_i64(b.db, "entry", self.station, expected_thread.to_int64(), lo, hi) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(rows) => Some(rows)
     }
   } else { None }
   let written : Array[base_codec::Json] = if around_found { [] } else { entries }
+  let changed : Array[base_codec::Json] = []
   let mut cursor = 0
   for original in entries {
-    let n = j_int(original, "n")
+    let n = j_opt_int64(original, "n").unwrap_or(0L)
+    let n_i32 = n >= -2147483648L && n <= 2147483647L
     // Compare the stored form. Its preview markers include the digests of the originals.
-    let (item, sources) = split_entry(original, n)
+    let (item, sources) = split_entry_i64(original, n)
     let raw = base_codec::json_stringify(item)
     let same = match held {
       Some(rows) => {
@@ -499,6 +479,7 @@ pub fn StationEvents::apply_thread_entries_in_burst(
       None => false
     }
     if !same {
+      changed.push(item)
       if !around_found && entries.length() == 1 {
         if put_entry(b, self.station, expected_thread.to_int64(), n, raw, sources) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
       } else {
@@ -511,17 +492,21 @@ pub fn StationEvents::apply_thread_entries_in_burst(
       Some(k) => Some(k)
       None => j_opt_str(item, "idem")
     }
-    if ck is Some(key) {
-      if (self.on_entry_client_key)(b, expected_thread, n, key) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
-    }
-    if !quiet && !same {
-      added_entries.push((expected_thread, store::Entry::of_json(n, item), ck))
+    if n_i32 {
+      if ck is Some(key) {
+        if (self.on_entry_client_key)(b, expected_thread, n.to_int(), key) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+      }
+      if !quiet && !same {
+        added_entries.push((expected_thread, store::Entry::of_json(n.to_int(), item), ck))
+      }
+    } else if ck is Some(key) {
+      if (self.on_entry_client_key_i64)(b, expected_thread.to_int64(), n, key) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
     }
   }
   let result = if around_found { put_entries_in_burst(b, pending) } else if entries.length() == 1 { sql::SqlResult::Ok(1) } else { put_page_rows(b, pending) }
   match result {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(writes) => sql::SqlResult::Ok((written.length(), written, added_entries, writes))
+    sql::SqlResult::Ok(writes) => sql::SqlResult::Ok((written.length(), changed, added_entries, writes))
   }
 }
 
@@ -553,7 +538,16 @@ pub fn StationEvents::commit_thread_entries_side_effects(
     }
     _ => ()
   }
-  for item in entries { (self.on_entry_written)(expected_thread, j_int(item, "n"), Some(store::entry_edits(item))) }
+  if !quiet || entries.length() > 0 {
+    for item in entries {
+      let n64 = j_opt_int64(item, "n").unwrap_or(0L)
+      if n64 >= -2147483648L && n64 <= 2147483647L {
+        (self.on_entry_written)(expected_thread, n64.to_int(), Some(store::entry_edits(item)))
+      } else {
+        (self.on_entry_written_i64)(expected_thread.to_int64(), n64, Some(store::entry_edits(item)))
+      }
+    }
+  }
   self.dirty_threads.remove(expected_thread.to_int64())
   if !quiet {
     for ae in added_entries {
@@ -602,17 +596,23 @@ pub fn StationEvents::apply_thread_entries_i64(
   let pre_entry = store::DbGuard::new(["entry"], require_trusted=false)
   let _ = pre_entry.settle(write_db)
   let before_entry = pre_entry.gen_at(0)
+  let written_meta : Array[(Int64, Int)] = []
   let res = self.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
-    let pending : Array[(String, Int64, Int, String, Option[String])] = []
+    let pending : Array[(String, Int64, Int64, String, Option[String])] = []
     for original in entries {
-      let n = j_int(original, "n")
-      let (item, sources) = split_entry(original, n)
+      let n = j_opt_int64(original, "n").unwrap_or(0L)
+      let (item, sources) = split_entry_i64(original, n)
       let raw = base_codec::json_stringify(item)
       if entries.length() == 1 {
         if put_entry(b, self.station, expected_thread, n, raw, sources) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
       } else {
         pending.push((self.station, expected_thread, n, raw, sources))
       }
+      let ck = match j_opt_str(item, "clientKey") { Some(k) => Some(k); None => j_opt_str(item, "idem") }
+      if ck is Some(key) {
+        if (self.on_entry_client_key_i64)(b, expected_thread, n, key) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+      }
+      written_meta.push((n, store::entry_edits(item)))
     }
     if entries.length() == 1 { sql::SqlResult::Ok(1) } else { put_page_rows(b, pending) }
   })
@@ -630,6 +630,11 @@ pub fn StationEvents::apply_thread_entries_i64(
         return sql::SqlResult::Err(shell::ShellError::{ message: "entry_write_invalidated" })
       }
       self.burst_committed()
+      if writes > 0 {
+        for wm in written_meta {
+          (self.on_entry_written_i64)(expected_thread, wm.0, Some(wm.1))
+        }
+      }
       self.dirty_threads.remove(expected_thread)
       sql::SqlResult::Ok(entries.length())
     }
@@ -691,7 +696,8 @@ pub fn StationEvents::apply_thread_entries(
           (self.on_entries_committed)(before_entry, after_entry, [expected_thread])
         })
       }
-      self.commit_thread_entries_side_effects(expected_thread, entries, before, write_db.write_generation(), quiet, added_entries, write_db=Some(write_db), tbl_before=before_entry, tbl_after=after_entry)
+      let side_entries = if writes == 0 && !around_found { [] } else { entries }
+      self.commit_thread_entries_side_effects(expected_thread, side_entries, before, write_db.write_generation(), quiet, added_entries, write_db=Some(write_db), tbl_before=before_entry, tbl_after=after_entry)
       sql::SqlResult::Ok(count)
     }
   }
@@ -715,10 +721,7 @@ fn StationEvents::listing_skip(self : StationEvents, viewer : SharedViewer, targ
   let skip = SharedListingSkip::{ viewer, dirty_sessions: Map::new(), dirty_threads: Map::new(), dirty_ids: Map::new() }
   for key in targets.sessions { skip.dirty_sessions.set(key, true) }
   for th in targets.threads { skip.dirty_threads.set(th, true) }
-  for th in self.woke.reads_confirmed.keys() { skip.dirty_threads.set(th, true) }
-  for th in self.woke.reads_confirmed_i64.keys() { skip.dirty_threads.set(th, true) }
   for th in self.woke.reads_asked.keys() { skip.dirty_threads.set(th, true) }
-  for th in self.woke.reads_asked_i64.keys() { skip.dirty_threads.set(th, true) }
   for id in self.shared_events.keys() { skip.dirty_ids.set(id, true) }
   skip
 }
@@ -734,6 +737,7 @@ let listing_meta_sql : String = "SELECT s.id, s.digest, c.ord, c.made, c.thread,
 let listing_moved_sql : String = "SELECT session FROM moved WHERE station = ?"
 
 fn SharedListingSkip::unchanged(self : SharedListingSkip, row : base_codec::Json, id : String, old : SharedListingRow) -> Bool {
+  if !is_shared_chat_row(row) { return false }
   // Pins use the row id. Hidden may use the origin thread of a row without a thread.
   if id == "" || self.dirty_ids.contains(id) || self.dirty_sessions.contains(id) ||
   old.digest == "" || j_opt_str(row, "digest") != Some(old.digest) || peek_row_archived(row) ||
@@ -829,6 +833,18 @@ fn StationEvents::write_chat_listing_in_burst(
   // Even a row without a clientKey can confirm a pending chat by id. Keep
   // callbacks in wire order and stop skipping if one moves other chat rows.
   let chat_guard = store::DbGuard::new(["chat"], require_trusted=false)
+  let non_shared_ids : Array[String] = []
+  for i in 0..<chats.length() {
+    if (skipped.length() == 0 || !skipped[i]) && !is_shared_chat_row(chats[i]) && chat_archive_key(chats[i]) == 0 {
+      let nid = j_str(chats[i], "id")
+      if nid.length() > 0 { non_shared_ids.push(nid); self.touch_shared_slice(nid) }
+    }
+  }
+  if non_shared_ids.length() > 0 {
+    if let sql::SqlResult::Err(e) = drop_shared_sidecars_in_burst(b, self.station, non_shared_ids, Some(self.rd.hot_chats)) { return sql::SqlResult::Err(e) }
+    for nid in non_shared_ids { self.shared_events.remove(nid); self.woke.shared_dirty_ids.remove(nid) }
+  }
+  let mark_cache : Map[Int64, Option[Int64]] = Map::new()
   for i in 0..<chats.length() {
     let item = chats[i]
     let id = if skipped.length() > 0 && skipped[i] {
@@ -848,7 +864,7 @@ fn StationEvents::write_chat_listing_in_burst(
               Some(marks) => project_plain_held_marks(item, marks)
               None => item
             }
-            upsert_chat_change_in_burst(b, self.station, projected, self.kept_docs, known=Some(known), need_counts=self.old_columns(), diffs=Some(self.rd.hot_chats), source~)
+            upsert_chat_change_in_burst(b, self.station, projected, self.kept_docs, known=Some(known), need_counts=self.old_columns(), diffs=Some(self.rd.hot_chats), source~, reads_asked=Some(self.woke.reads_asked), reads_confirmed=Some(self.woke.reads_confirmed), reads_local_only=Some(self.woke.reads_local_only), reads_local_only_sigs=Some(self.woke.reads_local_only_sigs), reads_clicked_sigs=Some(self.woke.reads_clicked_sigs), confirmed_null_sig_match=Some(fn(th : Int64, id : String, sig : String) -> Bool { self.confirmed_null_sig_matches(th, id, sig) }), mark_cache=Some(mark_cache))
           }
         }
       }
@@ -1039,27 +1055,36 @@ pub fn StationEvents::apply_snapshot(
       }
     }
     if base_codec::json_get(snapshot, "entries") is Some(base_codec::Json::Arr(entries)) {
-      let pending = []
+      let pending : Array[(String, Int64, Int64, String, Option[String])] = []
       for original in entries {
-        let th = j_int(original, "thread")
-        let n = j_int(original, "n")
-        let (item, sources) = split_entry(original, n)
+        let th = j_opt_int64(original, "thread").unwrap_or(0L)
+        let n = j_opt_int64(original, "n").unwrap_or(0L)
+        let (item, sources) = split_entry_i64(original, n)
         let raw = base_codec::json_stringify(item)
         if entries.length() == 1 {
-          if put_entry(b, self.station, th.to_int64(), n, raw, sources) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+          if put_entry(b, self.station, th, n, raw, sources) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
           entry_writes[0] = 1
         } else {
-          pending.push((self.station, th.to_int64(), n, raw, sources))
+          pending.push((self.station, th, n, raw, sources))
         }
         let ck = match j_opt_str(item, "clientKey") {
           Some(k) => Some(k)
           None => j_opt_str(item, "idem")
         }
-        if ck is Some(key) {
-          let cb = self.on_entry_client_key
-          if cb(b, th, n, key) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+        if th >= -2147483648L && th <= 2147483647L && n >= -2147483648L && n <= 2147483647L {
+          let th32 = th.to_int()
+          let n32 = n.to_int()
+          if ck is Some(key) {
+            let cb = self.on_entry_client_key
+            if cb(b, th32, n32, key) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+          }
+          added_entries.push((th32, store::Entry::of_json(n32, item), ck))
+        } else {
+          if ck is Some(key) {
+            if (self.on_entry_client_key_i64)(b, th, n, key) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+          }
+          self.woke.pending_wide_entries.push((th, n, store::entry_edits(item)))
         }
-        added_entries.push((th, store::Entry::of_json(n, item), ck))
         count += 1
       }
       if pending.length() > 0 {
@@ -1149,6 +1174,7 @@ pub fn StationEvents::apply_snapshot(
   let count = match res {
     sql::SqlResult::Err(e) => {
       self.burst_rolled_back()
+      self.woke.pending_wide_entries.clear()
       self.rows_told_clear()
       return sql::SqlResult::Err(e)
     }
@@ -1187,10 +1213,20 @@ pub fn StationEvents::apply_snapshot(
     }
   }
   self.publish_changed_rows(changed_chats, first[0], listed_now=first[0])
-  if reconcile { self.read_committed(OverlayDomain::Shared, archive_epoch) }
+  if reconcile {
+    self.woke.shared_list_committed = true
+    self.read_committed(OverlayDomain::Shared, archive_epoch)
+  }
   for ae in added_entries {
     (self.on_entry_written)(ae.0, ae.1.n, Some(ae.1.edits))
     self.outbox.tell(CoreEvent::EntryAdded(self.station, ae.0, ae.1, ae.2))
+  }
+  if self.woke.pending_wide_entries.length() > 0 {
+    let wide = self.woke.pending_wide_entries.copy()
+    self.woke.pending_wide_entries.clear()
+    for we in wide {
+      (self.on_entry_written_i64)(we.0, we.1, Some(we.2))
+    }
   }
   for ev in snap_events { self.outbox.tell(ev) }
   sql::SqlResult::Ok(count)
@@ -1444,6 +1480,7 @@ pub fn StationEvents::apply_shared_changed_delta(
       self.advance_shared_watermark(shared_wm.advance)
       self.settle_shared_unwritten(effective_gen)
       self.publish_changed_rows(affected, false)
+      self.woke.shared_list_committed = true
       self.read_committed(OverlayDomain::Shared, archive_epoch)
       if rows.length() == 0 && gone_ids.length() == 0 {
         match self.woke.on_shared_clean { Some(f) => f(self.station); None => () }

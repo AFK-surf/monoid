@@ -1,6 +1,7 @@
 // Failure classification for Claude Code and shared runtimes
 // (1:1 port of `station/mb/src/claude/outcome.mbt`).
 
+import "account_rules"
 import "js_json"
 import "jscase"
 import "live_wire"
@@ -136,6 +137,9 @@ fn any_contains(haystack : String, needles : Array[String]) -> Bool {
 
 /// runtime.ts `failureRest`: the network, the conversation's size, else the model.
 fn failure_rest(text : String, lower : String) -> String {
+  if account_rules::is_request_body_too_large(text) {
+    return "context"
+  }
   let context : Array[String] = [
     "context window",
     "context_window",

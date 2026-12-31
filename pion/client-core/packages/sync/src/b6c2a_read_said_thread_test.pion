@@ -256,15 +256,10 @@ test "b6c2a read-recovery [2]: after an interrupted PUT /threads/7/read and rest
   core2.attach_station_transport(st, make_tr(), workspace="ws", event_stream=Some(es2))
   core2.start()
   b6c2a_rst_pump(rt, 400)
-  b6c2a_rst_must(b6c2a_rst_chat_unread(db, st, "k1"), "after restart and marks reload (reads:{7:2}), chat is unread again")
-  b6c2a_rst_must(core2.effective_read_position(st, 7) == Some(2), "effective_read_position == 2 before focus retry")
-
-  // Subscribe to chat 7 and focus at end -> `attend_check_due_read` automatically retries `PUT /threads/7/read`!
-  let _ = core2.handle_wire("{\"id\":1,\"subscribe\":{\"topic\":\"chat\",\"station\":\"ws/st\",\"thread\":7}}")
-  let _ = core2.handle_wire("{\"id\":2,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"chat\":{\"station\":\"ws/st\",\"thread\":7,\"end\":true}}}")
-  b6c2a_rst_pump(rt, 300)
-  b6c2a_rst_must(puts_7[0] == 2, "showing and focusing chat retried PUT /threads/7/read (puts=" + puts_7[0].to_string() + ")")
-  b6c2a_rst_must(!b6c2a_rst_chat_unread(db, st, "k1"), "unread cleared to false after focus retry")
+  b6c2a_rst_must(!b6c2a_rst_chat_unread(db, st, "k1"), "after restart and marks reload (reads:{7:2}), persisted read stays read")
+  b6c2a_rst_must(core2.effective_read_position(st, 7) == Some(3), "effective_read_position stays optimistically at 3")
+  b6c2a_rst_must(puts_7[0] == 2, "restarted core automatically replayed PUT /threads/7/read (puts=" + puts_7[0].to_string() + ")")
+  b6c2a_rst_must(!b6c2a_rst_chat_unread(db, st, "k1"), "unread stays false after replay 200")
 
   core2.stop()
   let _ = rt.run_ready()

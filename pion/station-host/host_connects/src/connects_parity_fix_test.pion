@@ -12,7 +12,7 @@ fn cpf_make_handle(data : String, said : Array[(String, connects_proto::ConnectK
   let screen_views = ScreenViews::new()
   let simulator_types : Mutex[Map[String,SimDeviceType]] = Mutex::new(Map::new())
   let handle = ConnectsHandle::{
-    links: Mutex::new(Map::new()),
+    state: Mutex::new(ChannelLinksState::new()),
     browser,
     browser_archives: Mutex::new(Map::new()),
     running_browsers: Mutex::new([]),

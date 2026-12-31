@@ -35,7 +35,15 @@ struct MarkPick {
 }
 
 ///|
+/// The sides of the mark picker: monochrome icons, colour icons, emoji, picture.
+let mark_side_mono : Int = 0
+let mark_side_color : Int = 1
+let mark_side_emoji : Int = 2
+let mark_side_picture : Int = 3
+
+///|
 /// A glyph's name and colour of an icon (glyph:<name>[:<colour>]); None for another.
+/// Colour glyphs (`color-*`) never carry a monochrome colour suffix.
 fn glyph_of(icon : String) -> Option[(String, String)] {
   if !icon.starts_with("glyph:") {
     return Option::None
@@ -44,6 +52,14 @@ fn glyph_of(icon : String) -> Option[(String, String)] {
   let (name, colour) = match utf16::find(rest, ":") {
     Some(i) => (utf16::substr(rest, start=0, end=i), utf16::substr(rest, start=i + 1, end=utf16::len(rest)))
     None => (rest, "")
+  }
+  if name.starts_with("color-") {
+    for g in color_glyph_list {
+      if g.0 == name {
+        return Some((name, ""))
+      }
+    }
+    return Option::None
   }
   let mut has_glyph = false
   for g in glyph_list {
@@ -219,19 +235,28 @@ pub fn open_folder_mark_pick(name : String, icon : String, say : (String) -> Uni
         Err(why) => say(why)
       }
     })
-  })
+  }, colors=false)
 }
 
 ///|
 /// The mark picker opened for `name` (its mark `emoji` and `icon` now), `set(emoji, icon)` what it picks; a picture's side
-/// only with `pictures` (whose core asks for one), `say` saying what failed.
-fn mark_pick_open(say : (String) -> Unit, pictures : Option[Core], name : String, emoji : String, icon : String, set : (String, String) -> Unit) -> Unit {
+/// only with `pictures` (whose core asks for one), the colour icons' side only when `colors`, `say` saying what failed.
+fn mark_pick_open(say : (String) -> Unit, pictures : Option[Core], name : String, emoji : String, icon : String, set : (String, String) -> Unit, colors~ : Bool = true) -> Unit {
   let glyph = glyph_of(icon)
   let picture = icon.starts_with("data:image/") ||
   icon.starts_with("https://") ||
   icon.starts_with("http://")
+  let initial_side = if picture && pictures is Some(_) {
+    mark_side_picture
+  } else {
+    match glyph {
+      Some((gname, _)) if gname.starts_with("color-") && colors => mark_side_color
+      Option::None if emoji != "" => mark_side_emoji
+      _ => mark_side_mono
+    }
+  }
   let st : MarkPick = MarkPick::{
-    side: signals::signal(if picture { 2 } else if glyph is Option::None && emoji != "" { 1 } else { 0 }),
+    side: signals::signal(initial_side),
     color: signals::signal(match glyph {
       Some((_, col)) => col
       Option::None => ""
@@ -247,13 +272,13 @@ fn mark_pick_open(say : (String) -> Unit, pictures : Option[Core], name : String
       st.up.v = false
       close()
     }
-    mark_pick_body(v, say, pictures, st, emoji, icon, glyph, picture, set, close)
+    mark_pick_body(v, say, pictures, st, emoji, icon, glyph, picture, set, close, colors=colors)
   }, from=.Unanchored, tall=mark_tall, close_on_words=true, gone=fn() { st.up.v = false })
 }
 
 ///|
 /// What the picker holds, in node `v`, given what sets a mark and what closes it.
-fn mark_pick_body(v : view::View, say : (String) -> Unit, pictures : Option[Core], st : MarkPick, emoji : String, icon : String, glyph : Option[(String, String)], picture : Bool, set : (String, String) -> Unit, close : () -> Unit) -> Unit {
+fn mark_pick_body(v : view::View, say : (String) -> Unit, pictures : Option[Core], st : MarkPick, emoji : String, icon : String, glyph : Option[(String, String)], picture : Bool, set : (String, String) -> Unit, close : () -> Unit, colors~ : Bool = true) -> Unit {
   let pick = fn(e : String, i : String) {
     close()
     set(e, i)
@@ -287,23 +312,22 @@ fn mark_pick_body(v : view::View, say : (String) -> Unit, pictures : Option[Core
   v.box(fn(b) {
     let wide = sf::look_node(b) == .Wide
     sf::style_node(b, fn() { if wide { mark_body_wide() } else { mark_body_narrow() } }, loc="src/sfapp/settings/station_mark.pion@stillfail")
-    mark_head_node(b, st, pictures=pictures is Some(_))
+    mark_head_node(b, st, pictures=pictures is Some(_), colors=colors)
     // each side all of what is under the sides, one in the other's place at once (a tab's): its field, the icons'
     // colours, the grid; a picture's its own. None is the grid's first cell on Icons and Emoji, drawn as a neutral
     // circle-slash symbol so it is distinct from selectable icons; Picture also offers a clear action when set.
     b.pick(fn() { st.side.get() }, fn(room, side) {
       room.grow(.Is(1.0), loc="src/sfapp/settings/station_mark.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/settings/station_mark.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/settings/station_mark.pion@stillfail") |> ignore
-      if side == 2 {
+      if side == mark_side_picture {
         match pictures {
           Some(core) => mark_picture_node(room, core, st, icon, picture, pick)
           Option::None => ()
         }
         return
       }
-      mark_field_node(room, st, side == 1, pick)
-      // the icons' colour: the words' own first, then the marks'; the one picked ringed; it colours the grid, and the
-      // icon it has, at once
-      if side == 0 {
+      mark_field_node(room, st, side == mark_side_emoji, pick)
+      // the icons' colour: the words' own first, then the marks'; shown for monochrome icons only
+      if side == mark_side_mono {
         room.box(fn(row) { mark_colours_node(row, st, glyph, set) }, loc="src/sfapp/settings/station_mark.pion@stillfail") |> ignore
       }
       mark_grid_node(room, st, emoji, icon, glyph, picture, pick)
@@ -313,14 +337,47 @@ fn mark_pick_body(v : view::View, say : (String) -> Unit, pictures : Option[Core
 }
 
 ///|
-/// The sides across node `v`: the icons', the emoji's, a picture's.
-fn mark_head_node(v : view::View, st : MarkPick, pictures~ : Bool = true) -> Unit {
+/// The sides across node `v`: the icons', optionally the colour icons', the emoji's, optionally a picture's.
+fn mark_head_node(v : view::View, st : MarkPick, pictures~ : Bool = true, colors~ : Bool = true) -> Unit {
+  let side_ids : Array[Int] = [mark_side_mono]
+  if colors {
+    side_ids.push(mark_side_color)
+  }
+  side_ids.push(mark_side_emoji)
+  if pictures {
+    side_ids.push(mark_side_picture)
+  }
+  let side_label = fn(side : Int) -> String {
+    if side == mark_side_color {
+      tr("android-settings.station.colorGlyphs")
+    } else if side == mark_side_emoji {
+      "Emoji"
+    } else if side == mark_side_picture {
+      tr("android-settings.station.pictures")
+    } else {
+      tr("android-settings.station.glyphs")
+    }
+  }
+  let side_index = fn(side : Int) -> Int {
+    let mut idx = 0
+    for i in 0..<side_ids.length() {
+      if side_ids[i] == side {
+        idx = i
+        break
+      }
+    }
+    idx
+  }
   v.box(fn(h) {
     sf::style_node(h, fn() { mark_head() }, loc="src/sfapp/settings/station_mark.pion@stillfail")
     h.box(fn(line) {
       line.row(.Is(true), loc="src/sfapp/settings/station_mark.pion@stillfail") |> ignore
       line.box(fn(slot) {
-        sf::segmented_node(slot, fn() { if pictures { [tr("android-settings.station.glyphs"), "Emoji", tr("android-settings.station.pictures")] } else { [tr("android-settings.station.glyphs"), "Emoji"] } }, fn() { st.side.get() }, fn(i) { st.side.set(i) }, loc="src/sfapp/settings/station_mark.pion@stillfail")
+        sf::segmented_node(slot, fn() { collections::arr_map(side_ids, side_label) }, fn() { side_index(st.side.get()) }, fn(i) {
+          if i >= 0 && i < side_ids.length() {
+            st.side.set(side_ids[i])
+          }
+        }, loc="src/sfapp/settings/station_mark.pion@stillfail")
       }, loc="src/sfapp/settings/station_mark.pion@stillfail")
       |> ignore
     }, loc="src/sfapp/settings/station_mark.pion@stillfail")
@@ -369,8 +426,8 @@ fn mark_colours_node(row : view::View, st : MarkPick, glyph : Option[(String, St
     sf::action_box_node(row, label, selected=on, fn(_) {
       st.color.set(col)
       match glyph {
-        Some((g, _)) => set(glyph_emoji(g), "glyph:" + g + (if col == "" { "" } else { ":" + col }))
-        Option::None => ()
+        Some((g, _)) if !g.starts_with("color-") => set(glyph_emoji(g), "glyph:" + g + (if col == "" { "" } else { ":" + col }))
+        _ => ()
       }
     }, fn(ring) {
       sf::style_node(ring, fn() { mark_colour() }, in_row=true, loc="src/sfapp/settings/station_mark.pion@stillfail")
@@ -393,27 +450,39 @@ fn mark_colours_node(row : view::View, st : MarkPick, glyph : Option[(String, St
 /// the new made at once, as the list's are as it scrolls.
 fn mark_grid_node(v : view::View, st : MarkPick, emoji : String, icon : String, glyph : Option[(String, String)], picture : Bool, pick : (String, String) -> Unit) -> Unit {
   // the one it has, on the accent's wash; none's cell where it has none
-  let kept = fn(emojis : Bool) {
+  let kept = fn(side : Int) {
     if !sf::has_station_mark(emoji, icon) {
       mark_none_cell
-    } else if emojis {
+    } else if side == mark_side_emoji {
       if glyph is Option::None && !picture && emoji != "" { bare_emoji(emoji) } else { "" }
+    } else if side == mark_side_color {
+      match glyph {
+        Some((g, _)) if g.starts_with("color-") => g
+        _ => ""
+      }
     } else {
       match glyph {
-        Some((g, _)) => g
-        Option::None => ""
+        Some((g, _)) if !g.starts_with("color-") => g
+        _ => ""
       }
     }
   }
   // none first; then the icons found by every word typed (in their names, English or Chinese), all of them for none;
   // or the emoji, the mark's own first where it is none of them
   let offered = signals::computed(fn(_) {
-    let emojis = st.side.get() == 1
-    let k = kept(emojis)
+    let side = st.side.get()
+    let k = kept(side)
     let l : Array[String] = [mark_none_cell]
-    if !emojis {
+    if side == mark_side_mono {
       let terms = (collections::arr_filter(collections::arr_map(utf16::to_lower(st.query.text()).split(" "), fn(x) { x }), fn(x) { x != "" }))
       for g in glyph_list {
+        if collections::arr_iter(terms).all(fn(term) { g.2.contains(term) }) {
+          l.push(g.0)
+        }
+      }
+    } else if side == mark_side_color {
+      let terms = (collections::arr_filter(collections::arr_map(utf16::to_lower(st.query.text()).split(" "), fn(x) { x }), fn(x) { x != "" }))
+      for g in color_glyph_list {
         if collections::arr_iter(terms).all(fn(term) { g.2.contains(term) }) {
           l.push(g.0)
         }
@@ -433,7 +502,10 @@ fn mark_grid_node(v : view::View, st : MarkPick, emoji : String, icon : String, 
   let wide = sf::look_node(v) == .Wide
   let across = if wide { mark_across_wide } else { mark_across }
   // (a block's key: what it shows of, the side and the words typed, then which; where none was found, say so)
-  let of = fn() { if st.side.get() == 1 { "e//" } else { "g/" + st.query.text() + "/" } }
+  let of = fn() {
+    let side = st.side.get()
+    if side == mark_side_emoji { "e//" } else if side == mark_side_color { "c/" + st.query.text() + "/" } else { "g/" + st.query.text() + "/" }
+  }
   let keys = fn() {
     let at = of()
     let n = offered.get().length()
@@ -449,7 +521,7 @@ fn mark_grid_node(v : view::View, st : MarkPick, emoji : String, icon : String, 
   v.box(fn(room) {
     sf::style_node(room, fn() { if wide { mark_grid_room_wide() } else { mark_grid_room_narrow() } }, loc="src/sfapp/settings/station_mark.pion@stillfail")
     // (the other side's list another, from its top, as the old one's key was the side's)
-    room.pick(fn() { st.side.get() == 1 }, fn(list, _) {
+    room.pick(fn() { st.side.get() }, fn(list, side) {
       list.grow(.Is(1.0), loc="src/sfapp/settings/station_mark.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/settings/station_mark.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/settings/station_mark.pion@stillfail") |> ignore
       sf::panel_list_node(list, keys, fn(r, k) {
         if k.ends_with("/none") {
@@ -467,7 +539,7 @@ fn mark_grid_node(v : view::View, st : MarkPick, emoji : String, icon : String, 
         for i in (row * across)..<(if end < all.length() { end } else { all.length() }) {
           cells.push(all[i])
         }
-        mark_row_node(r, st, cells, across, wide, emojis, kept(emojis), pick)
+        mark_row_node(r, st, cells, across, wide, emojis, kept(side), pick)
       }, est=mark_row_est, bleed=false, loc="src/sfapp/settings/station_mark.pion@stillfail")
       |> ignore
     }, loc="src/sfapp/settings/station_mark.pion@stillfail")
@@ -513,6 +585,9 @@ fn mark_row_node(v : view::View, st : MarkPick, cells : Array[String], across : 
           pick("", "")
         } else if emojis {
           pick(key, "")
+        } else if key.starts_with("color-") {
+          // Colour glyphs never carry a monochrome `:colour` suffix.
+          pick(glyph_emoji(key), "glyph:" + key)
         } else {
           let col = st.color.get()
           pick(glyph_emoji(key), "glyph:" + key + (if col == "" { "" } else { ":" + col }))
@@ -692,8 +767,14 @@ fn mark_picture_node(v : view::View, core : Core, st : MarkPick, icon : String, 
 // moved to 00_init_order.pion: mark_picture_icon
 
 ///|
-/// The emoji a glyph keeps beside it.
+/// The emoji a glyph keeps beside it (covers both monochrome and colour glyph tables).
 fn glyph_emoji(name : String) -> String {
+  if name.starts_with("color-") {
+    return match collections::arr_iter(color_glyph_list).find_first(fn(g) { g.0 == name }) {
+      Some(g) => g.1
+      None => ""
+    }
+  }
   match collections::arr_iter(glyph_list).find_first(fn(g) { g.0 == name }) {
     Some(g) => g.1
     None => ""

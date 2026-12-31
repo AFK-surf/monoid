@@ -219,7 +219,7 @@ fn landing_column(b : view::View) -> Unit {
 }
 
 ///|
-/// An invitation in `row` (landing_page_of's card): on the surface, a card's words in (card_pad), its name and who sent it to whom as what, its
+/// An invitation in `row` (landing_page_of's card): on the surface (in Comma's look a card with its thin edge), a card's words in (card_pad), its name and who sent it to whom as what, its
 /// 加入 across its foot (in its foot corners, concentric with its corner: @sf.card_foot_in), 12 apart; joined as it is
 /// pressed, one at a time.
 fn invitation_node(row : view::View, src : sfbase::Source, p : () -> (core_bus::TypedWorkspaceAccountInfo, core_bus::TypedWorkspaceInvitation)) -> Unit {
@@ -231,9 +231,12 @@ fn invitation_node(row : view::View, src : sfbase::Source, p : () -> (core_bus::
   .width_share(.Is(1.0), loc="src/sfpages/landing_node.pion@stillfail")
   .padding(.Is((0.0, card_in, 0.0, foot_in)), loc="src/sfpages/landing_node.pion@stillfail")
   .gap(.Is(ui::Space::px(.S3)), loc="src/sfpages/landing_node.pion@stillfail")
-  .radius(.By(fn() { if sf::comma_look_now() { sf::comma_card_corner } else { th().corner(.Xl3) } }), loc="src/sfpages/landing_node.pion@stillfail")
-  .ground(.By(fn() { th().color(.Surface) }), loc="src/sfpages/landing_node.pion@stillfail")
   |> ignore
+  if sf::comma_look_now() {
+    sf::raised_card_decorate(row, radius=sf::comma_card_corner) |> ignore
+  } else {
+    row.radius(.By(fn() { th().corner(.Xl3) }), loc="src/sfpages/landing_node.pion@stillfail").ground(.By(fn() { th().color(.Surface) }), loc="src/sfpages/landing_node.pion@stillfail") |> ignore
+  }
   let id = fn() { p().1.id }
   row.box(fn(words) {
     words.width_share(.Is(1.0), loc="src/sfpages/landing_node.pion@stillfail").padding(.Is((card_in, 0.0, card_in, 0.0)), loc="src/sfpages/landing_node.pion@stillfail") |> ignore

@@ -31,25 +31,31 @@ fn arc_filter_lead(row : view::View, icon : () -> String, title : () -> String, 
 }
 
 ///|
-/// The clear target reaches 22pt past its center, the visible cross only 4.5pt.
-let arc_filter_outset : Double = 17.5
+/// How far a row's ground reaches out past the words' line. In Comma's look it stands 8 in from the sheet's sides, as in
+/// every sheet. In the old one it ends with the clear target, which reaches 22pt past its center, its cross only 4.5pt.
+fn arc_filter_outset() -> Double {
+  if sf::comma_look_now() { 8.0 } else { 17.5 }
+}
 
 ///|
 /// Keep the clear button beside the link so that it never opens the picker. `chosen`: one of a choice, checked where its
 /// icon would be.
 fn arc_filter_row(col : view::View, icon : () -> String, title : () -> String, open : () -> Unit, value? : () -> String, active? : () -> Bool, clear? : (String, () -> Unit), action? : Bool, chosen? : () -> Bool, last~ : Bool = false) -> Unit {
+  let comma = sf::comma_look_now()
   // The last row follows the sheet’s bottom inset on both sides.
-  let outset = if last { 0.0 } else { arc_filter_outset }
+  let outset = if last && !comma { 0.0 } else { arc_filter_outset() }
   let active = active.unwrap_or(fn() { false })
   let action = action.unwrap_or(false)
   col.box(fn(line) {
     line.row(.Is(true)).lines_up(.Is(Some(.Middle))) |> ignore
-    line.margin(.Is((-outset, 0.0, -outset, 0.0))) |> ignore
+    line.margin(.Is((-outset, 0.0, -outset, if last && comma { -outset } else { 0.0 }))) |> ignore
     let said = fn() { match value { Some(words) if words() != "" => title() + ", " + words(); _ => title() } }
     sf::panel_content_row_node(line, said, fn(_) { open() }, fn(row) {
-      sf::concentric_radius_node(row, fn() { sf::quiet_row_corner }, loc="src/sfpages/arc_filter_list.pion@stillfail")
+      // (in Comma's look its scale's, concentric with the sheet's foot corners where the last row stands 8 in from them)
+      sf::concentric_radius_node(row, fn() { sf::look_corner(sf::quiet_row_corner) }, loc="src/sfpages/arc_filter_list.pion@stillfail")
       row.grow(.Is(1.0)).basis(.Is(Some(0.0))).min_width(.Is(Some(0.0))).focus_ring_theme() |> ignore
-      row.padding(.Is((outset, 0.0, if last { 0.0 } else { 8.0 }, 0.0))) |> ignore
+      // (the values end on one line, beside a clear target too)
+      row.padding(if comma { .By(fn() { (outset, 0.0, if clear is Some(_) && active() { 8.0 } else { 0.0 }, 0.0) }) } else { .Is((outset, 0.0, if last { 0.0 } else { 8.0 }, 0.0)) }) |> ignore
       row.min_height(.Is(Some(48.0))).lies_along(.Is(.Middle)) |> ignore
       row.box(fn(content) {
         content.width_share(.Is(1.0)) |> ignore
@@ -67,7 +73,8 @@ fn arc_filter_row(col : view::View, icon : () -> String, title : () -> String, o
         if !action {
           content.show(at_once=true, fn() { !active() }, fn(end) {
             // The chevron reaches 3.25pt past center on the same edge.
-            end.width(.Is(Some(32.0))).padding(.Is((if last { 21.25 } else { 11.75 }, 0.0, if last { -4.25 } else { 5.25 }, 0.0))) |> ignore
+            let after = if comma { 3.75 } else if last { -4.25 } else { 5.25 }
+            end.width(.Is(Some(32.0))).padding(.Is((17.0 - after, 0.0, after, 0.0))) |> ignore
             sf::first_line_node(end, .Ui, fn(arrow) {
               sf::icon_node(arrow, "chevron-right", 15.0, .By(fn() { sf::theme().p.subtle }), loc="src/sfpages/arc_filter_list.pion@stillfail") |> ignore
             }, loc="src/sfpages/arc_filter_list.pion@stillfail") |> ignore
@@ -77,7 +84,13 @@ fn arc_filter_row(col : view::View, icon : () -> String, title : () -> String, o
     }, loc="src/sfpages/arc_filter_list.pion@stillfail")
     match clear {
       Some(pair) => line.show(at_once=true, active, fn(end) {
-        sf::icon_button_node(end, "close", fn() { sf::t(pair.0) }, pair.1, size=44.0, icon_size=16.0, loc="src/sfpages/arc_filter_list.pion@stillfail") |> ignore
+        // (in Comma's look the target ends at the sheet's side, its cross on the words' line there: past the middle of
+        // the target, so no ground is drawn)
+        let key = sf::icon_button_node(end, "close", fn() { sf::t(pair.0) }, pair.1, size=44.0, icon_size=16.0, grounded=!comma, loc="src/sfpages/arc_filter_list.pion@stillfail")
+        if comma {
+          end.margin(.Is((0.0, 0.0, -outset, 0.0))) |> ignore
+          key.padding(.Is((15.67, 14.0, 12.33, 14.0))) |> ignore
+        }
       })
       None => ()
     }
@@ -184,7 +197,7 @@ fn arc_filter_list(col : view::View, src : sfbase::Source, ws : String, scope_no
   let can_collapse = fn() { sfbase::has_grouped_collapse_hook(ws) }
   // The reveal clips to its own bounds, including the row's press tint.
   sf::reveal_part_node(col, can_collapse, look=fn(_) {
-    ui::style(mx=sf::room_of(-arc_filter_outset), px=sf::room_of(arc_filter_outset))
+    ui::style(mx=sf::room_of(-arc_filter_outset()), px=sf::room_of(arc_filter_outset()))
   }, fn(slot) {
     slot.presses(.By(can_collapse)).in_use(.By(can_collapse)).hides(.By(fn() { !can_collapse() }), loc="src/sfpages/arc_filter_list.pion@stillfail") |> ignore
     slot.width_share(.Is(1.0)) |> ignore

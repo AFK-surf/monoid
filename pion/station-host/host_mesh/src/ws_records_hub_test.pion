@@ -1,0 +1,497 @@
+// Zero-sleep deterministic tests for Hub records confirmation retention, seq-ordered put ack,
+// bounded in-flight batching, soft backpressure, retry backoff/refusal, and single-scan `state.sync.ok`.
+import "base_codec"
+import "host_shim"
+import "sql_db"
+import "station_mesh"
+import "station_sys"
+import "ws_records"
+
+fn wsr_record_puts(p : Plane) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for f in hp_drain_outbox(p) {
+    if hub_text(f, "type") == "state.put" && hub_text(f, "kind") == "records" { out.push(f) }
+  }
+  out
+}
+
+fn wsr_ack_puts(p : Plane, puts : Array[base_codec::Json], start_seq : Int64) -> Int64 {
+  let mut seq = start_seq
+  for f in puts {
+    seq += 1L
+    p.hub_state_put_answered(base_codec::json_obj([
+      ("id", base_codec::json_str(hub_text(f, "id"))),
+      ("seq", base_codec::json_int64(seq)),
+    ]), "state.put.ok")
+  }
+  seq
+}
+
+fn wsr_reconnect_sync_items(p : Plane, ws : String, head_seq : Int64, now : Int64, items : Array[base_codec::Json]) -> Int64 {
+  p.hub.handle = Some(2)
+  p.hub.sending = 2L
+  p.hub.announced = [ws]
+  p.hub.machine.welcomed = true
+  p.hub.machine.records = true
+  p.reset_records_on_hub_change()
+  p.hub_peer_welcome(now / 1000L)
+  let mut sync_id = ""
+  let mut sent_after = -1L
+  for f in hp_drain_outbox(p) {
+    if hub_text(f, "type") == "state.sync" && hub_text(f, "workspace") == ws {
+      sync_id = hub_text(f, "id")
+      sent_after = hub_number(f, "afterSeq")
+    }
+  }
+  wsr_must(sync_id != "", "reconnect emitted state.sync")
+  let frame = base_codec::json_obj([
+    ("type", base_codec::json_str("state.sync.ok")),
+    ("id", base_codec::json_str(sync_id)),
+    ("workspace", base_codec::json_str(ws)),
+    ("headSeq", base_codec::json_int64(head_seq)),
+    ("items", base_codec::json_arr(items)),
+  ])
+  p.hub_peer_frame(frame, now, now / 1000L)
+  sent_after
+}
+
+fn wsr_reconnect_sync(p : Plane, ws : String, head_seq : Int64, now : Int64) -> Int64 {
+  wsr_reconnect_sync_items(p, ws, head_seq, now, [])
+}
+
+fn wsr_seed_folders(p : Plane, count : Int, prefix : String) -> Unit {
+  let ops : Array[String] = []
+  for i in 0..<count {
+    ops.push(wsr_folder(prefix + i.to_string(), "F" + i.to_string(), "team"))
+  }
+  let (st, body) = p.ws_records_route(wsr_viewer("member", "ana@x"), "POST", "/ws-records/batch", "{\"ops\":[" + ops.join(",") + "]}")
+  wsr_must(st == 200, "seed folders: " + body)
+}
+
+fn wsr_put_item(from : String, put : base_codec::Json, seq : Int64) -> base_codec::Json {
+  base_codec::json_obj([
+    ("kind", base_codec::json_str("records")),
+    ("key", base_codec::json_str(hub_text(put, "key"))),
+    ("from", base_codec::json_str(from)),
+    ("seq", base_codec::json_int64(seq)),
+    ("value", base_codec::json_get(put, "value").unwrap_or(base_codec::json_null())),
+  ])
+}
+
+fn wsr_put_err(p : Plane, id : String, code : String, msg : String) -> Unit {
+  p.hub_state_put_answered(base_codec::json_obj([
+    ("id", base_codec::json_str(id)),
+    ("code", base_codec::json_str(code)),
+    ("error", base_codec::json_str(msg)),
+  ]), "state.put.err")
+}
+
+fn wsr_seed_merge(p : Plane, count : Int, prefix : String, by : String, at : Int64) -> Unit {
+  let chunk = ws_records::WS_RECORDS_READ_MOST
+  let mut i = 0
+  while i < count {
+    let end = if i + chunk < count { i + chunk } else { count }
+    let batch : Array[base_codec::Json] = []
+    for j in i..<end {
+      batch.push(ws_records::wire_json(ws_records::WireRow::{
+        kind: "remote_folder", realm: "team", owner: "", id: prefix + j.to_string(),
+        rank: "V", body_json: "{\"name\":\"N" + j.to_string() + "\"}",
+        updated_at: at, updated_by: by, deleted_at: None,
+      }))
+    }
+    match p.hub.records.store.merge(WSR_WS, batch) {
+      Ok((n, _)) => wsr_must(n == end - i, "seed merge chunk")
+      Err(e) => panic(e)
+    }
+    i = end
+  }
+}
+
+test "records: confirmed rows survive transient disconnect and incremental reconnect with echoed items without republishing" (w : World) {
+  station_sys::set_world(w)
+  let p = wsr_plane(141, 142, "hub-keep-confirmed")
+  p.hub.machine.records = true
+  p.hub.heads.set(WSR_WS, 40L)
+  let _ = hp_drain_outbox(p)
+  wsr_seed_folders(p, 40, "k")
+
+  // First batch <= 32, confirm, then tick remaining 8 and confirm all 40.
+  let batch1 = wsr_record_puts(p)
+  wsr_must(batch1.length() == RECORDS_PUBLISH_BATCH, "first batch capped at 32, got " + batch1.length().to_string())
+  let mut seq = wsr_ack_puts(p, batch1, 40L)
+  p.sync_records_tick(1000L, 1000L)
+  let batch2 = wsr_record_puts(p)
+  wsr_must(batch2.length() == 8, "second batch sent remaining 8, got " + batch2.length().to_string())
+  seq = wsr_ack_puts(p, batch2, seq)
+  wsr_must(p.hub.records.hub.length() == 40 && p.hub.records.hub_inflight.length() == 0, "all 40 confirmed")
+  p.hub.heads.set(WSR_WS, seq)
+
+  // Echo back confirmed rows in incremental state.sync.ok with advancing headSeq.
+  let echoed : Array[base_codec::Json] = []
+  let mut item_seq = 40L
+  for f in batch1 {
+    item_seq += 1L
+    echoed.push(wsr_put_item(p.client.key.id, f, item_seq))
+  }
+  for f in batch2 {
+    item_seq += 1L
+    echoed.push(wsr_put_item(p.client.key.id, f, item_seq))
+  }
+  let next_head = seq + 5L
+
+  // Disconnect and reconnect with incremental state.sync.ok carrying echoed items.
+  p.hub_disconnect(1001L, 1001L, "network flap")
+  wsr_must(p.hub.records.hub.length() == 40, "confirmed cache preserved across disconnect")
+  let sent_after = wsr_reconnect_sync_items(p, WSR_WS, next_head, 1002000L, echoed)
+  wsr_must(sent_after == seq, "reconnect sent incremental afterSeq")
+  wsr_must(p.hub.heads.get(WSR_WS) == Some(next_head), "headSeq advanced on reconnect")
+  let resent = wsr_record_puts(p)
+  wsr_must(resent.length() == 0, "0 records republished after incremental reconnect, got " + resent.length().to_string())
+  p.hub.records.store.close()
+}
+
+test "records: unconfirmed inflight row retries after disconnect, backs off 1s..2s on err, times out via hub_answers_tick, and honors permanent refusal" (w : World) {
+  station_sys::set_world(w)
+  let p = wsr_plane(143, 144, "hub-inflight-retry")
+  p.hub.machine.records = true
+  p.hub.heads.set(WSR_WS, 10L)
+  let _ = hp_drain_outbox(p)
+  wsr_seed_folders(p, 2, "u")
+  let puts = wsr_record_puts(p)
+  wsr_must(puts.length() == 2 && p.hub.records.hub_inflight.length() == 2, "2 inflight puts")
+
+  // Ack only first row; second stays inflight and is lost on disconnect.
+  let acked_key = hub_text(puts[0], "key")
+  let lost_key = hub_text(puts[1], "key")
+  let mut seq = wsr_ack_puts(p, [puts[0]], 10L)
+  p.hub.heads.set(WSR_WS, seq)
+  p.hub_disconnect(1001L, 1001L, "drop")
+  wsr_must(p.hub.records.hub_inflight.length() == 0 && p.hub.records.hub.length() == 1, "disconnect clears inflight only")
+  let _ = wsr_reconnect_sync(p, WSR_WS, seq, 2000L)
+  let r1 = wsr_record_puts(p)
+  wsr_must(r1.length() == 1 && hub_text(r1[0], "key") == lost_key && hub_text(r1[0], "key") != acked_key, "only unconfirmed row resent")
+
+  // 1st retryable err ("error") -> backoff 1000ms (anchored at next tick); ok clears backoff on the same connection.
+  wsr_put_err(p, hub_text(r1[0], "id"), "error", "transient 1")
+  wsr_must(p.hub.records.hub_inflight.length() == 0 && p.hub.records.publish_pending.contains(WSR_WS), "err queued publish_pending")
+  p.sync_records_tick(10000L, 10L)
+  wsr_must(wsr_record_puts(p).length() == 0, "anchored at 10000+1000, not sent immediately")
+  p.sync_records_tick(10999L, 10L)
+  wsr_must(wsr_record_puts(p).length() == 0, "still in 1s backoff at 10999")
+  p.sync_records_tick(11000L, 11L)
+  let r2 = wsr_record_puts(p)
+  wsr_must(r2.length() == 1 && hub_text(r2[0], "key") == lost_key && p.hub.records.put_retry.contains(WSR_WS), "resent at 11000 after 1s backoff with retry state kept")
+  seq = wsr_ack_puts(p, r2, seq)
+  wsr_must(p.hub.records.put_retry.length() == 0, "ok cleared retry backoff on same connection")
+
+  // Re-dirty row and verify 1s -> 2s -> 4s escalation with fresh backoff.
+  let _ = p.ws_records_route(wsr_viewer("member", "ana@x"), "POST", "/ws-records/batch", "{\"ops\":[" + wsr_folder("u1", "RetryA", "team") + "]}")
+  let r2b = wsr_record_puts(p)
+  wsr_put_err(p, hub_text(r2b[0], "id"), "error", "transient 1b")
+  p.sync_records_tick(11500L, 11L)
+  p.sync_records_tick(12500L, 12L)
+  let r2c = wsr_record_puts(p)
+  wsr_must(r2c.length() == 1, "resent at 12500 after fresh 1s backoff")
+
+  // 2nd retryable err -> doubles to 2000ms.
+  wsr_put_err(p, hub_text(r2c[0], "id"), "error", "transient 2")
+  p.sync_records_tick(13000L, 13L)
+  p.sync_records_tick(14999L, 14L)
+  wsr_must(wsr_record_puts(p).length() == 0, "still in 2s backoff at 14999")
+  p.sync_records_tick(15000L, 15L)
+  let r3 = wsr_record_puts(p)
+  wsr_must(r3.length() == 1 && hub_text(r3[0], "key") == lost_key, "resent at 15000 after 2s backoff")
+
+  // Timeout via real production entry `hub_answers_tick` (next backoff 4000ms).
+  let to_id = hub_text(r3[0], "id")
+  let to_deadline = match p.hub.puts.get(to_id) { Some(v) => v.deadline; None => panic("missing pending put") }
+  p.hub_answers_tick(to_deadline, 50L)
+  wsr_must(p.hub.records.hub_inflight.length() == 0 && p.hub.records.publish_pending.contains(WSR_WS), "hub_answers_tick timeout queued publish_pending")
+  p.sync_records_tick(to_deadline + 100L, 50L)
+  wsr_must(wsr_record_puts(p).length() == 0, "timeout anchored 4s backoff")
+  p.sync_records_tick(to_deadline + 4100L, 54L)
+  let r4 = wsr_record_puts(p)
+  wsr_must(r4.length() == 1 && hub_text(r4[0], "key") == lost_key, "resent after timeout backoff")
+
+  // Permanent refusal ("forbidden") skips this version even after 60s, resets on newer write or reconnect.
+  wsr_put_err(p, hub_text(r4[0], "id"), "forbidden", "nope")
+  wsr_must(p.hub.records.hub_inflight.length() == 0 && !p.hub.records.publish_pending.contains(WSR_WS), "forbidden does not queue publish_pending")
+  p.sync_records_tick(to_deadline + 65000L, 115L)
+  p.records_publish(WSR_WS)
+  wsr_must(wsr_record_puts(p).length() == 0, "forbidden version not resent even after 60s")
+  // Newer local update supersedes permanent refusal.
+  let _ = p.ws_records_route(wsr_viewer("member", "ana@x"), "POST", "/ws-records/batch", "{\"ops\":[" + wsr_folder("u1", "NewName", "team") + "]}")
+  let r5 = wsr_record_puts(p)
+  wsr_must(r5.length() == 1 && hub_text(r5[0], "key") == lost_key, "newer version bypasses old refusal")
+  wsr_put_err(p, hub_text(r5[0], "id"), "invalid", "bad schema")
+  p.sync_records_tick(to_deadline + 130000L, 180L)
+  wsr_must(wsr_record_puts(p).length() == 0, "invalid also permanently refused on same connection")
+  // Reconnect clears hub_refused and retries.
+  let _ = wsr_reconnect_sync(p, WSR_WS, seq, to_deadline + 131000L)
+  let r6 = wsr_record_puts(p)
+  wsr_must(r6.length() == 1 && hub_text(r6[0], "key") == lost_key, "reconnect clears refusal and resends")
+  let _ = wsr_ack_puts(p, r6, seq)
+  wsr_must(p.hub.records.hub.length() == 2 && p.hub.records.hub_refused.length() == 0, "both confirmed after reconnect")
+  p.hub.records.store.close()
+}
+
+test "records: multiple retryable errors in one batch do not double backoff past 1s" (w : World) {
+  station_sys::set_world(w)
+  let p = wsr_plane(153, 154, "hub-batch-backoff")
+  p.hub.machine.records = true
+  let _ = hp_drain_outbox(p)
+  wsr_seed_folders(p, 3, "m")
+  let puts = wsr_record_puts(p)
+  wsr_must(puts.length() == 3, "3 puts in one batch")
+  for i in 0..<3 {
+    wsr_put_err(p, hub_text(puts[i], "id"), "error", "transient " + i.to_string())
+    p.sync_records_tick(10000L + (i * 10).to_int64(), 10L)
+  }
+  wsr_must(wsr_record_puts(p).length() == 0, "still in 1s backoff after all 3 errors")
+  p.sync_records_tick(10999L, 10L)
+  wsr_must(wsr_record_puts(p).length() == 0, "not resent before 1s")
+  p.sync_records_tick(11000L, 11L)
+  wsr_must(wsr_record_puts(p).length() == 3, "all 3 resent at 11000 without doubling to 4s")
+  p.hub.records.store.close()
+}
+
+test "records: a hub event that repeats a row already here runs no digest" (w : World) {
+  station_sys::set_world(w)
+  let p = wsr_plane(155, 156, "hub-repeat-event")
+  let peer_id = md_id(md_seed(156))
+  p.hub.machine.records = true
+  let _ = hp_drain_outbox(p)
+  wsr_seed_merge(p, 1, "r", "zz", 100L)
+  let key = ws_records::record_key("remote_folder", "team", "", "r0")
+  let db = match p.hub.records.store.open() { Ok(d) => d; Err(e) => panic(e) }
+  let digests : Array[Int] = [0]
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _s : Int) -> Unit {
+    if sql.contains("SELECT kind, scope, owner, id, updated_at, updated_by, deleted_at FROM ws_records") {
+      digests[0] = digests[0] + 1
+    }
+  }))
+  for i in 0..<3 {
+    let ev = base_codec::json_obj([
+      ("type", base_codec::json_str("state.event")),
+      ("workspace", base_codec::json_str(WSR_WS)),
+      ("kind", base_codec::json_str("records")),
+      ("key", base_codec::json_str(key)),
+      ("from", base_codec::json_str(peer_id)),
+      ("seq", base_codec::json_int64((10 + i).to_int64())),
+      ("value", wsr_wire("r0", "team", "", 100)),
+    ])
+    p.hub_peer_frame(ev, 1000L + i.to_int64(), 1000L)
+    p.sync_records_tick(1000L + i.to_int64(), 1000L)
+  }
+  db.set_query_observer(None)
+  wsr_must(digests[0] == 0, "equal-stamp events ran 0 digests, got " + digests[0].to_string())
+  wsr_must(!p.hub.records.publish_pending.contains(WSR_WS), "publish_pending not set for equal-stamp repeat")
+  p.hub.records.store.close()
+}
+
+test "records: stale inflight ack that advances seq rolls back st.hub and queues republish of newer peer row; stale event queues publish_pending" (w : World) {
+  station_sys::set_world(w)
+  let p = wsr_plane(151, 152, "hub-seq-rollback")
+  let peer_id = md_id(md_seed(152))
+  p.hub.machine.records = true
+  let _ = hp_drain_outbox(p)
+  wsr_seed_merge(p, 1, "x", p.client.key.id, 100L)
+  p.records_publish(WSR_WS)
+  let old_puts = wsr_record_puts(p)
+  wsr_must(old_puts.length() == 1, "old k@100 put in flight")
+  let old_id = hub_text(old_puts[0], "id")
+  let key = hub_text(old_puts[0], "key")
+
+  // Peer writes k@200 at seq 10 first -> local DB and st.hub advance to 200, h.state advances to 10.
+  let ev_new = base_codec::json_obj([
+    ("type", base_codec::json_str("state.event")),
+    ("workspace", base_codec::json_str(WSR_WS)),
+    ("kind", base_codec::json_str("records")),
+    ("key", base_codec::json_str(key)),
+    ("from", base_codec::json_str(peer_id)),
+    ("seq", base_codec::json_int64(10L)),
+    ("value", wsr_wire("x0", "team", "", 200)),
+  ])
+  p.hub_peer_frame(ev_new, 1000L, 1000L)
+  wsr_must(p.hub.records.hub.get(WSR_WS + "\n" + key) == Some((200L, "zz")), "st.hub advanced to peer 200")
+
+  // Our stale k@100 put lands afterward at seq 11 (advanced=true) -> Hub now holds 100, so st.hub rolls back and queues republish!
+  p.hub_state_put_answered(base_codec::json_obj([
+    ("id", base_codec::json_str(old_id)),
+    ("seq", base_codec::json_int64(11L)),
+  ]), "state.put.ok")
+  wsr_must(p.hub.records.hub.get(WSR_WS + "\n" + key) == Some((100L, p.client.key.id)), "st.hub recorded seq-11 stamp 100")
+  wsr_must(p.hub.records.publish_pending.contains(WSR_WS), "queued republish after rollback")
+  p.sync_records_tick(1001L, 1001L)
+  let fix_puts = wsr_record_puts(p)
+  wsr_must(fix_puts.length() == 1 && hub_number(base_codec::json_get(fix_puts[0], "value").unwrap_or(base_codec::json_null()), "updatedAt") == 200L, "republished newer k@200")
+  let _ = wsr_ack_puts(p, fix_puts, 11L)
+
+  // Stale peer event (k@150, seq 13) loses to local k@200 -> queues publish_pending and republishes k@200.
+  let ev_old = base_codec::json_obj([
+    ("type", base_codec::json_str("state.event")),
+    ("workspace", base_codec::json_str(WSR_WS)),
+    ("kind", base_codec::json_str("records")),
+    ("key", base_codec::json_str(key)),
+    ("from", base_codec::json_str(peer_id)),
+    ("seq", base_codec::json_int64(13L)),
+    ("value", wsr_wire("x0", "team", "", 150)),
+  ])
+  p.hub_peer_frame(ev_old, 1002L, 1002L)
+  wsr_must(p.hub.records.publish_pending.contains(WSR_WS), "stale event queued publish_pending")
+  p.sync_records_tick(1003L, 1003L)
+  let repair = wsr_record_puts(p)
+  wsr_must(repair.length() == 1 && hub_number(base_codec::json_get(repair[0], "value").unwrap_or(base_codec::json_null()), "updatedAt") == 200L, "republished local k@200 after stale event")
+  p.hub.records.store.close()
+}
+
+test "records: hub switch, headSeq regression, and after==0 full sync clear confirmed cache and republish" (w : World) {
+  station_sys::set_world(w)
+  let fs = MemFs::{ files: Map::new() }
+  let id = md_id(md_seed(145))
+  let other = md_id(md_seed(146))
+  let peers = "[{\"id\":\"" + id + "\",\"name\":\"a\"},{\"id\":\"" + other + "\",\"name\":\"b\"}]"
+  let p = hp_make_plane(id, WSR_WS, peers, fs, "/wsr-hub-reset", "resident", true, true, env_url="ws://127.0.0.1:9001/v1/hub/ws")
+  p.hub.records.store = WsRecordsStore::new(wsr_dir("hub-reset"))
+  p.hub.machine.records = true
+  p.hub.heads.set(WSR_WS, 50L)
+  let _ = hp_drain_outbox(p)
+  wsr_seed_folders(p, 2, "r")
+  let puts0 = wsr_record_puts(p)
+  let seq0 = wsr_ack_puts(p, puts0, 50L)
+  p.hub.heads.set(WSR_WS, seq0)
+  let other_ws_key = "01OTHERWS00000000000000000\nremote_folder:team::x"
+  p.hub.records.hub.set(other_ws_key, (1L, "z"))
+
+  // (a) headSeq < prev_head clears this ws prefix and republishes.
+  let _ = wsr_reconnect_sync(p, WSR_WS, 5L, 1002000L)
+  wsr_must(p.hub.heads.get(WSR_WS) == Some(5L), "headSeq reset updated heads")
+  wsr_must(p.hub.records.hub.contains(other_ws_key), "other workspace cache untouched")
+  let puts_reg = wsr_record_puts(p)
+  wsr_must(puts_reg.length() == 2, "headSeq regression republished both rows")
+  let seq1 = wsr_ack_puts(p, puts_reg, 5L)
+  p.hub.heads.set(WSR_WS, seq1)
+
+  // (b) after == 0L full sync clears this ws prefix and republishes.
+  p.hub.heads.remove(WSR_WS)
+  let sent_after = wsr_reconnect_sync(p, WSR_WS, 0L, 1003000L)
+  wsr_must(sent_after == 0L, "full sync sent afterSeq 0")
+  wsr_must(p.hub.records.hub.contains(other_ws_key), "other workspace cache untouched on full sync")
+  let puts_full = wsr_record_puts(p)
+  wsr_must(puts_full.length() == 2, "after==0 full sync republished both rows")
+  let _ = wsr_ack_puts(p, puts_full, 0L)
+
+  // (c) Hub URL switch in hub_on_change clears heads, confirmed cache, refused, and retry state.
+  fs.files.set("/wsr-hub-reset/config.json", "{\"hub\":{\"url\":\"ws://127.0.0.1:9001/v1/hub/ws\"}}")
+  p.hub.outbox = []
+  p.hub.out_at = 0
+  p.hub.sending = 0L
+  p.hub_on_change(1003500L, 1003L)
+  let first_cursor = p.hub.cursor_path
+  let _ = wsr_reconnect_sync(p, WSR_WS, 0L, 1003600L)
+  let _ = wsr_ack_puts(p, wsr_record_puts(p), 0L)
+  p.hub.records.hub_refused.set(WSR_WS + "\nremote_folder:team::r0", (1L, "x"))
+  p.hub.records.put_retry.set(WSR_WS, (1000L, 9999L))
+  fs.files.set("/wsr-hub-reset/config.json", "{\"hub\":{\"url\":\"ws://127.0.0.1:9002/v1/hub/ws\"}}")
+  p.hub.outbox = []
+  p.hub.out_at = 0
+  p.hub.sending = 0L
+  p.hub_on_change(1004000L, 1004L)
+  wsr_must(p.hub.cursor_path != first_cursor, "hub URL switch rotated cursor path")
+  wsr_must(p.hub.records.hub.length() == 0 && p.hub.records.hub_refused.length() == 0 && p.hub.records.put_retry.length() == 0 && p.hub.heads.length() == 0, "hub switch cleared all hub record caches")
+  p.hub.records.store.close()
+}
+
+test "records: 2000-row publish caps inflight at 128, respects soft backpressure, and uses <=64 digests" (w : World) {
+  station_sys::set_world(w)
+  let p = wsr_plane(147, 148, "hub-batch-2000")
+  p.hub.machine.records = true
+  let _ = hp_drain_outbox(p)
+  wsr_seed_merge(p, 2000, "b", p.client.key.id, 100L)
+  let _ = hp_drain_outbox(p)
+
+  let db = match p.hub.records.store.open() { Ok(d) => d; Err(e) => panic(e) }
+  let digests : Array[Int] = [0]
+  let body_selects : Array[Int] = [0]
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _s : Int) -> Unit {
+    if sql.contains("SELECT kind, scope, owner, id, updated_at, updated_by, deleted_at FROM ws_records") {
+      digests[0] = digests[0] + 1
+    } else if sql.contains("IN (VALUES ") {
+      body_selects[0] = body_selects[0] + 1
+    }
+  }))
+
+  // Soft backpressure pauses publish without disconnecting or running digest.
+  for _ in 0..<HUB_OUTPUT_SOFT_FRAMES { p.hub.outbox.push(HubText("{}")) }
+  p.records_publish(WSR_WS)
+  wsr_must(p.hub.handle.is_some() && digests[0] == 0 && p.hub.records.publish_pending.contains(WSR_WS), "soft backpressure paused before digest")
+  p.hub.outbox = []
+  p.hub.out_at = 0
+  p.hub.out_bytes = 0
+
+  // Drive ticks + acks until all 2000 rows are confirmed.
+  let mut seq = 0L
+  let inflight_puts : Array[base_codec::Json] = []
+  let mut hit_cap = 0
+  let mut rounds = 0
+  while p.hub.records.hub.length() < 2000 && rounds < 200 {
+    rounds += 1
+    p.sync_records_tick(1000L + rounds.to_int64(), 1000L)
+    wsr_must(p.hub.handle.is_some(), "no disconnect under 2000-row publish")
+    wsr_must(p.hub.records.hub_inflight.length() <= RECORDS_INFLIGHT_MOST, "inflight exceeded cap: " + p.hub.records.hub_inflight.length().to_string())
+    for f in wsr_record_puts(p) { inflight_puts.push(f) }
+    // Once inflight hits 128, verify an extra tick runs 0 digests; then ack a batch of 32.
+    if p.hub.records.hub_inflight.length() == RECORDS_INFLIGHT_MOST {
+      hit_cap += 1
+      let d_before = digests[0]
+      p.sync_records_tick(1000L + rounds.to_int64(), 1000L)
+      wsr_must(digests[0] == d_before, "at inflight cap no digest ran")
+    }
+    if p.hub.records.hub_inflight.length() >= RECORDS_INFLIGHT_MOST || !p.hub.records.publish_pending.contains(WSR_WS) {
+      let take = if inflight_puts.length() < RECORDS_PUBLISH_BATCH { inflight_puts.length() } else { RECORDS_PUBLISH_BATCH }
+      let ack_now : Array[base_codec::Json] = []
+      let rest : Array[base_codec::Json] = []
+      for i in 0..<inflight_puts.length() {
+        if i < take { ack_now.push(inflight_puts[i]) } else { rest.push(inflight_puts[i]) }
+      }
+      inflight_puts.clear()
+      for r in rest { inflight_puts.push(r) }
+      seq = wsr_ack_puts(p, ack_now, seq)
+    }
+  }
+  db.set_query_observer(None)
+  wsr_must(hit_cap > 0, "actually hit inflight cap of 128")
+  wsr_must(p.hub.records.hub.length() == 2000 && p.hub.records.hub_inflight.length() == 0, "all 2000 confirmed, got " + p.hub.records.hub.length().to_string())
+  wsr_must(!p.hub.records.publish_pending.contains(WSR_WS), "publish_pending cleared")
+  wsr_must(digests[0] <= 64, "expected <=64 digests for 2000 rows, got " + digests[0].to_string())
+  wsr_must(body_selects[0] == digests[0], "1 batch IN (VALUES ...) select per digest: " + body_selects[0].to_string() + " vs " + digests[0].to_string())
+  p.hub.records.store.close()
+}
+
+test "records: state.sync.ok calls digest only once when new records arrive" (w : World) {
+  station_sys::set_world(w)
+  let p = wsr_plane(149, 150, "hub-single-digest")
+  let peer_id = md_id(md_seed(150))
+  p.hub.machine.records = true
+  let _ = hp_drain_outbox(p)
+  let db = match p.hub.records.store.open() { Ok(d) => d; Err(e) => panic(e) }
+  let digests : Array[Int] = [0]
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _s : Int) -> Unit {
+    if sql.contains("SELECT kind, scope, owner, id, updated_at, updated_by, deleted_at FROM ws_records") {
+      digests[0] = digests[0] + 1
+    }
+  }))
+  let items : Array[base_codec::Json] = []
+  for i in 0..<50 { items.push(wsr_sync_record_item(peer_id, i.to_string(), 100L, (i + 1).to_int64())) }
+  let frame = base_codec::json_obj([
+    ("type", base_codec::json_str("state.sync.ok")),
+    ("workspace", base_codec::json_str(WSR_WS)),
+    ("headSeq", base_codec::json_int64(50L)),
+    ("items", base_codec::json_arr(items)),
+  ])
+  p.hub_peer_frame(frame, 1000L, 1000L)
+  db.set_query_observer(None)
+  wsr_must(digests[0] == 1, "state.sync.ok ran digest exactly once, got " + digests[0].to_string())
+  wsr_must(wsr_record_puts(p).length() == 0, "rows already stamped by hub snapshot are not republished")
+  p.hub.records.store.close()
+}

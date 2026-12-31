@@ -243,7 +243,9 @@ fn wake_stopping(owner : TurnOwner, session : String, text : String, now_ms : In
 // and waits again: its agent may have read what it was woken for already, and would never hear of what came since.
 fn rung_again(owner : TurnOwner, session : String, text : String, now_ms : Int64) -> Option[Bool] {
   let (notices, run) = (owner.notices, owner.active.get(session))
-  for n in fresh_notices(run, notices.pending.get(session).unwrap_or([])) { if n.text == text { return Some(notices.told_again(session, n, now_ms)) } }
+  // (so has it what was written into it and is yet to be answered: Vibe says that it read a write before it answers that)
+  let sent = match run { Some(r) if !r.opening && r.pending is Some(p) => p.notices_upto; _ => 0L }
+  for n in fresh_notices(run, notices.pending.get(session).unwrap_or([])) { if n.id > sent && n.text == text { return Some(notices.told_again(session, n, now_ms)) } }
   let had = notices.unread_here(session, read=true)
   // (one that is kept nowhere is of the turn that read it alone, which may give it back: failed_input_requeue.pion)
   if run is Some(r) && owner.failover.turn_deliveries.get(session) is Some(l) && l.turn == r.turn { for b in l.batches { for n in b.notices { had.push(n) } } }

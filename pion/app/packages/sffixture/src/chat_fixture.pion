@@ -112,7 +112,7 @@ pub fn rich_chat(older : Int) -> codec::Json {
   let all = collections::arr_concat(early, messages)
   codec::Json::Object(collections::ordered_map_from_array([("archived", codec::Json::False), ("me", codec::Json::Object(collections::ordered_map_from_array([("email", codec::Json::String("lin@example.com"))]))), ("thread", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)), ("unread", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))]))), ("title", codec::Json::String("整理发布清单")), ("people", codec::Json::Array([me, ana_faced])), ("agents", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("session", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("s-c1")), ("runtime", codec::Json::String("claude")), ("maker", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("anthropic")), ("name", codec::Json::String("Anthropic"))]))), ("agentText", codec::Json::String("Claude")), (// (where it stands in words and its tone, as the core says an idle one: present.ts session, format.ts)
     "statusText", codec::Json::String("未开始")), ("tone", codec::Json::String("neutral"))]))), ("status", codec::Json::String("idle"))]))])), ("messages", codec::Json::Array(all)), ("more", (if (older < rich_chat_pages) { codec::Json::True } else { codec::Json::False })), ("newer", codec::Json::False), ("outbox", codec::Json::Array([])), ("offline", codec::Json::False), ("archivable", codec::Json::True), (// what waits to be decided: the two cards not answered (with_cards takes those answered here off)
-    "asks", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x4020000000000000UL.reinterpret_as_int64()), Option::None))])), codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x4024000000000000UL.reinterpret_as_int64()), Option::None))]))])), (// (posts after them: the end keeps clear of the bell to them)
+    "asks", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x4020000000000000UL.reinterpret_as_int64()), Option::None))])), codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x4024000000000000UL.reinterpret_as_int64()), Option::None))]))])), ("askBack", codec::Json::Number(10.0, Option::None)), (// (posts after them: the end keeps clear of the bell to them)
     "askClear", codec::Json::True)]))
 }
 
@@ -2208,6 +2208,7 @@ pub fn with_cards(f : Fixture, v : codec::Json, session : String) -> codec::Json
           _ => ()
         }
       }
+      let need = o.get("stateAsk")
       // what the chat's end says it needs, let go here: said let go at once, as the core says it (views.ts withLetGo)
       match o.get("stateAsk") {
         Some(codec::Json::Number(n, _)) if fix_decided.get(n.to_int()) is Some(codec::Json::Object(d)) && d.get("dismissed") == Some(codec::Json::True) => {
@@ -2339,7 +2340,14 @@ pub fn with_cards(f : Fixture, v : codec::Json, session : String) -> codec::Json
       }
       o.set("messages", codec::Json::Array(all))
       // what waits to be decided: the cards still not answered
-      o.set("asks", codec::Json::Array(collections::arr_map(collections::arr_filter(all, fn(x) { settings::field(settings::field(Some(x), "decision"), "resolved") is Some(codec::Json::False) }), fn(x) { codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(settings::number(Some(x), "seq"), Option::None))])) })))
+      let open = collections::arr_filter(all, fn(x) { settings::field(settings::field(Some(x), "decision"), "resolved") is Some(codec::Json::False) })
+      o.set("asks", codec::Json::Array(collections::arr_map(open, fn(x) { codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(settings::number(Some(x), "seq"), Option::None))])) })))
+      // (and what can be asked again once let go of: what the chat's end says it needs, else the last of them)
+      match (need, collections::arr_last(open)) {
+        (Some(n), _) => o.set("askBack", n)
+        (Option::None, Some(x)) => o.set("askBack", codec::Json::Number(settings::number(Some(x), "seq"), Option::None))
+        (Option::None, Option::None) => o.remove("askBack") |> ignore
+      }
       codec::Json::Object(o)
     }
     _ => v
@@ -2438,10 +2446,15 @@ pub fn fixture_card_call(f : Fixture, name : String, params : codec::Json) -> Op
       f.changed()
       Some(Ok(codec::Json::Object(collections::ordered_map_new())))
     }
+    // (its station takes it back too: `undo`, what `askBack` offers)
     "decision.dismiss" => {
-      fix_decided.set(seq, codec::Json::Object(collections::ordered_map_from_array([("resolved", codec::Json::False), ("dismissed", codec::Json::True)])))
+      if settings::flag(p, "undo") {
+        fix_decided.remove(seq) |> ignore
+      } else {
+        fix_decided.set(seq, codec::Json::Object(collections::ordered_map_from_array([("resolved", codec::Json::False), ("dismissed", codec::Json::True), ("text", codec::Json::String("已忽略"))])))
+      }
       f.changed()
-      Some(Ok(codec::Json::Object(collections::ordered_map_new())))
+      Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("undo", codec::Json::True)]))))
     }
     // chat-vault's request decided: how it went on its card at once, as the core puts it
     // chat-vault's request decided: how it went on its card at once, as the core puts it
@@ -3183,6 +3196,7 @@ pub fn with_need(v : codec::Json) -> codec::Json {
       o.set("stateLead", codec::Json::String(need_state.1))
       o.set("stateRest", codec::Json::String(need_state.2))
       o.set("stateAsk", codec::Json::Number(12.0, Option::None))
+      o.set("askBack", codec::Json::Number(12.0, Option::None))
       codec::Json::Object(o)
     }
     _ => v
@@ -3832,36 +3846,53 @@ fn approval_chat(mode : String) -> Bool {
 fn approval_topic(f : Fixture, name : String) -> Option[codec::Json] {
   let joined = f.device_approved
   let standing = settings::str(if joined { "member" } else { "outside" })
+  let z = codec::Json::Number(0.0, Option::None)
+  let e = settings::str("")
   let request = fn(id : String) {
     settings::obj([("id", settings::str(id)), ("station", settings::str("ws1/st1")), ("session", settings::str("s-c1")),
+      ("chat", e), ("reason", e), ("at", z),
       ("status", settings::str("pending")), ("sub", settings::str("u1")), ("join", if joined { codec::Json::False } else { codec::Json::True })])
   }
   match name {
     "lock" => {
       let device = settings::obj([("id", settings::str("d1")), ("key", settings::str("k1")), ("mine", codec::Json::True),
-        ("kind", settings::str("app")), ("machine", settings::str("phone")), ("signs", codec::Json::True),
-        ("nameText", settings::str("Pixel 9")), ("noteText", settings::str("still.fail Android"))])
+        ("kind", settings::str("app")), ("label", settings::str("still.fail Android · Pixel 9")), ("machine", settings::str("phone")), ("signs", codec::Json::True),
+        ("nameText", settings::str("Pixel 9")), ("fullText", settings::str("Pixel 9")),
+        ("noteText", settings::str("still.fail Android")), ("removable", codec::Json::False)])
       let approver = settings::obj([("id", settings::str("d2")), ("key", settings::str("k2")), ("mine", codec::Json::False),
-        ("kind", settings::str("app")), ("machine", settings::str("computer")), ("signs", codec::Json::True),
+        ("kind", settings::str("app")), ("label", settings::str("still.fail macOS · MacBook Pro")), ("machine", settings::str("computer")), ("signs", codec::Json::True),
         ("nameText", settings::str("MacBook Pro")), ("fullText", settings::str("MacBook Pro")),
         ("noteText", settings::str("still.fail macOS")), ("removable", codec::Json::True)])
       let own = settings::obj([("standing", standing), ("devices", codec::Json::Array(if joined { [device, approver] } else { [] }))])
-      Some(settings::obj([("available", codec::Json::True), ("locked", codec::Json::False), ("canSign", codec::Json::True),
-        ("me", settings::obj([("ownStep", if joined { codec::Json::False } else { codec::Json::True })])), ("own", own)]))
+      Some(settings::obj([("available", codec::Json::True), ("locked", codec::Json::False), ("notice", codec::Json::False),
+        ("role", settings::str("owner")), ("manages", codec::Json::True), ("owner", codec::Json::True), ("canSign", codec::Json::True),
+        ("signs", codec::Json::False), ("signers", z), ("members", codec::Json::Array([])), ("stations", codec::Json::Array([])),
+        ("protected", z), ("renew", codec::Json::Array([])), ("attention", z),
+        ("me", settings::obj([("kind", settings::str("app")), ("confirmed", codec::Json::False), ("waiting", codec::Json::False),
+          ("ownStep", if joined { codec::Json::False } else { codec::Json::True })])), ("own", own)]))
     }
     "adbShare" => {
       let pair = if fix_phone_join.v && !joined {
-        settings::obj([("state", settings::str("code")), ("showing", codec::Json::Array([settings::str("MacBook Pro")])), ("untilText", settings::str("14:05 前有效"))])
+        settings::obj([("state", settings::str("code")), ("devices", codec::Json::Number(1.0, Option::None)), ("showing", codec::Json::Array([settings::str("MacBook Pro")])), ("untilText", settings::str("14:05 前有效"))])
       } else { codec::Json::Null }
-      let account = settings::obj([("sub", settings::str("u1")), ("standing", standing), ("pair", pair)])
-      Some(settings::obj([("personal", codec::Json::Array([account])), ("on", codec::Json::True),
+      let account = settings::obj([("sub", settings::str("u1")), ("email", e), ("standing", standing), ("pair", pair)])
+      Some(settings::obj([("sharing", codec::Json::False), ("phase", settings::str("off")), ("tunnels", z),
+        ("personal", codec::Json::Array([account])), ("on", codec::Json::True),
         ("grants", codec::Json::Array(if f.mode == "chat-phone-outside" { [request("p-1")] } else { [] }))]))
     }
     "rigs" => {
       let rig = settings::obj([("requests", codec::Json::Array([request("r-1")])), ("reached", codec::Json::True)])
       Some(settings::obj([("locked", codec::Json::False), ("app", codec::Json::True), ("personal", standing), ("rigs", codec::Json::Array([rig]))]))
     }
-    _ => Some(settings::obj([("setUp", codec::Json::True), ("locked", if joined { codec::Json::False } else { codec::Json::True }), ("requests", codec::Json::Array(if f.mode == "chat-vault-outside" { [request("r-demo")] } else { [] }))]))
+    _ => {
+      // (whole, as the core says it: the app reads `vaults` typed and takes none that lacks a field)
+      let asked = settings::obj([("id", settings::str("r-demo")), ("vault", settings::str("v1")), ("vaultName", settings::str("")),
+        ("item", settings::str("")), ("session", settings::str("s-c1")), ("chat", settings::str("")), ("station", settings::str("ws1/st1")),
+        ("mode", settings::str("")), ("reason", settings::str("")), ("hosts", codec::Json::Array([])), ("at", codec::Json::Number(0.0, Option::None))])
+      Some(settings::obj([("available", codec::Json::True), ("locked", if joined { codec::Json::False } else { codec::Json::True }),
+        ("canSign", codec::Json::True), ("setUp", codec::Json::True), ("vaults", codec::Json::Array([])),
+        ("requests", codec::Json::Array(if f.mode == "chat-vault-outside" { [asked] } else { [] })), ("refused", codec::Json::Array([]))]))
+    }
   }
 }
 
@@ -3972,5 +4003,9 @@ fn fix_chat_gpus(mode : String) -> codec::Json {
 /// none and none to begin, as the cloud keeps none for an org's workspace.
 pub fn fix_org_lock(mode : String, params : collections::OrderedMap[String, codec::Json], value : Option[codec::Json]) -> Option[codec::Json] {
   guard (fix_org.v > 0 || fix_device_of_org(mode)) && params.get("workspace") is Some(codec::Json::String("ws1")) else { return value }
-  Some(codec::Json::Object(collections::ordered_map_from_array([("locked", codec::Json::False), ("available", codec::Json::False)])))
+  let z = codec::Json::Number(0.0, Option::None)
+  Some(settings::obj([("locked", codec::Json::False), ("available", codec::Json::False), ("notice", codec::Json::False),
+    ("role", settings::str("owner")), ("manages", codec::Json::True), ("owner", codec::Json::True), ("canSign", codec::Json::False),
+    ("signs", codec::Json::False), ("signers", z), ("members", codec::Json::Array([])), ("stations", codec::Json::Array([])),
+    ("protected", z), ("renew", codec::Json::Array([])), ("attention", z)]))
 }

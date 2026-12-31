@@ -212,8 +212,14 @@ fn ClientCore::page_things_merged(self : ClientCore, st : String, th : Int, summ
   }
 }
 
+/// Max queued media projections held between flushes; flushed in chunks of `PENDING_MEDIA_CHUNK`.
+let PENDING_MEDIA_CAP : Int = 4096
+let PENDING_MEDIA_CHUNK : Int = 512
+
 /// Cache placement only when neither membership nor the set of agents can
-/// change it. Use the projection immediately so the first draw parses once.
+/// change it (or carry `sentOpened` + `placedRest` under v=3 for `sent_head`
+/// so older cores fall back to raw safely while v=2 rows stay hot).
+/// Use the projection immediately so the first draw parses once.
 fn ClientCore::project_media(
   self : ClientCore,
   st : String,
@@ -223,32 +229,52 @@ fn ClientCore::project_media(
   snap : (sql::Sql, store::DbGuard, Bool),
 ) -> base_codec::Json {
   let pending = self.chat_page_reads.pending_media
-  if pending.length() >= 512 || !store::row_cache_trusted(self.db) { return e }
+  if pending.length() >= PENDING_MEDIA_CAP || !store::row_cache_trusted(self.db) { return e }
   let edit = present::cj_text(e, "kind") == Some("edit")
   if edit && present::cj_is_obj(present::cj_at(e, "card")) { return e }
-  let text = present::cj_text(e, "text").unwrap_or("")
-  if text.contains("<@") || present::sent_head(text).is_some() { return e }
   let files = present::image_files(present::public_entry(e))
-  let quotes : Array[base_codec::Json] = []
-  for q in present::cj_arr(e, "quotes") {
-    match present::cj_text(q, "file") {
-      Some(f) => quotes.push(base_codec::json_obj([("file", base_codec::json_str(f))]))
-      None => quotes.push(base_codec::json_obj([]))
+  let projected = if edit && files.length() == 0 {
+    if present::cj_num(e, "target").is_none() { return e }
+    base_codec::json_obj([
+      ("v", base_codec::json_int(2)),
+      ("kind", present::cj_at(e, "kind")),
+      ("target", present::cj_at(e, "target")),
+      ("text", base_codec::json_str("")),
+    ])
+  } else {
+    let text = present::cj_text(e, "text").unwrap_or("")
+    let card = present::cj_at(e, "card")
+    // `<@` only affects `imageNear` when mention expansion can alter placement (`present/src/things.pion`).
+    if (edit || present::cj_text(e, "authorKind") == Some("agent")) && text.contains("<@") && (text.contains("](") || present::cj_is_obj(card)) { return e }
+    let quotes : Array[base_codec::Json] = []
+    for q in present::cj_arr(e, "quotes") {
+      match present::cj_text(q, "file") {
+        Some(f) => quotes.push(base_codec::json_obj([("file", base_codec::json_str(f))]))
+        None => quotes.push(base_codec::json_obj([]))
+      }
     }
+    let head = present::sent_head(text)
+    let fields = [
+      ("v", base_codec::json_int(if head.is_some() { 3 } else { 2 })),
+      ("kind", present::cj_at(e, "kind")),
+      ("text", base_codec::json_str("")),
+      ("attachments", base_codec::json_arr(files)),
+      ("quotes", base_codec::json_arr(quotes)),
+      ("placed", present::image_placed_with_card(text, card, files)),
+    ]
+    match head {
+      Some((_, _, rest, opened)) => {
+        fields.push(("sentOpened", base_codec::json_bool(opened)))
+        fields.push(("placedRest", present::image_placed_with_card(rest, card, files)))
+      }
+      None => ()
+    }
+    if edit { fields.push(("target", present::cj_at(e, "target"))) } else {
+      fields.push(("hasCard", base_codec::json_bool(present::cj_is_obj(card))))
+      for k in ["ts", "author", "authorKind"] { fields.push((k, present::cj_at(e, k))) }
+    }
+    base_codec::json_obj(fields)
   }
-  let fields = [
-    ("v", base_codec::json_int(2)),
-    ("kind", present::cj_at(e, "kind")),
-    ("text", base_codec::json_str("")),
-    ("attachments", base_codec::json_arr(files)),
-    ("quotes", base_codec::json_arr(quotes)),
-    ("placed", present::image_placed_with_card(text, present::cj_at(e, "card"), files)),
-  ]
-  if edit { fields.push(("target", present::cj_at(e, "target"))) } else {
-    fields.push(("hasCard", base_codec::json_bool(present::cj_is_obj(present::cj_at(e, "card")))))
-    for k in ["ts", "author", "authorKind"] { fields.push((k, present::cj_at(e, k))) }
-  }
-  let projected = base_codec::json_obj(fields)
   let value = base_codec::json_stringify(projected)
   if value.length() <= 16384 {
     let row = base_codec::json_arr([base_codec::json_str(st), base_codec::json_int(th), base_codec::json_int(n), base_codec::json_str(value)])
@@ -274,9 +300,16 @@ pub fn ClientCore::flush_entry_media(self : ClientCore) -> Unit {
   }
   pending.clear()
   if batch.length() == 0 { return }
-  let _ = self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
-    b.run("UPDATE entry_media SET media = j.value->>3 FROM json_each(?) AS j WHERE station = j.value->>0 AND thread = j.value->>1 AND n = j.value->>2 AND (media IS NULL OR json_extract(media, '$.v') IS NOT 2 OR (json_extract(media, '$.kind') IS NOT 'edit' AND json_extract(media, '$.hasCard') IS NULL))", params=[base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(batch)))])
-  })
+  let mut at = 0
+  while at < batch.length() {
+    let end = if at + PENDING_MEDIA_CHUNK < batch.length() { at + PENDING_MEDIA_CHUNK } else { batch.length() }
+    let chunk : Array[base_codec::Json] = []
+    for i in at..<end { chunk.push(batch[i]) }
+    at = end
+    let _ = self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+      b.run("UPDATE entry_media SET media = j.value->>3 FROM json_each(?) AS j WHERE station = j.value->>0 AND thread = j.value->>1 AND n = j.value->>2 AND (media IS NULL OR (json_extract(media, '$.v') IS NOT 2 AND json_extract(media, '$.v') IS NOT 3) OR (json_extract(media, '$.v') = 3 AND json_extract(media, '$.sentOpened') IS NULL) OR (json_extract(media, '$.kind') IS NOT 'edit' AND json_extract(media, '$.hasCard') IS NULL))", params=[base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(chunk)))])
+    })
+  }
 }
 
 /// `images` (`imageNear`): only the messages with attachments are drawn, so its own read or else `chatThings`' is taken
@@ -349,7 +382,10 @@ fn ClientCore::page_things_read(self : ClientCore, st : String, th : Int, summar
     let stale_media : Array[Int] = []
     for i in 0..<entries.length() {
       let (n, e) = entries[i]
-      let stale = present::cj_num(e, "v") != Some(2.0) || (present::cj_text(e, "kind") != Some("edit") && present::cj_get(e, "hasCard").is_none())
+      let v = present::cj_num(e, "v")
+      let stale = (v != Some(2.0) && v != Some(3.0)) ||
+      (v == Some(3.0) && present::cj_bool(e, "sentOpened").is_none()) ||
+      (present::cj_text(e, "kind") != Some("edit") && present::cj_get(e, "hasCard").is_none())
       if !raw.contains(n) && stale {
         stale_media.push(n)
       }
@@ -389,6 +425,7 @@ fn ClientCore::page_things_read(self : ClientCore, st : String, th : Int, summar
       if is_card { has_card_row.set(n, true) }
     }
   }
+  let maybe_card_targets : Map[Int, Bool] = Map::new()
   for e in entries {
     if present::cj_text(e.1, "kind") != Some("edit") { continue }
     let card = media && present::cj_is_obj(present::cj_at(e.1, "card"))
@@ -397,8 +434,10 @@ fn ClientCore::page_things_read(self : ClientCore, st : String, th : Int, summar
     if present::cj_num(e.1, "target") is Some(t) {
       let n = t.to_int()
       if n < 1 || n > latest { continue }
-      if media && (card || (has_atts && (has_card_row.get(n).unwrap_or(false) || !have.contains(n)))) {
+      if media && (card || (has_atts && has_card_row.get(n).unwrap_or(false))) {
         restore_targets.set(n, e.0)
+      } else if media && has_atts && !have.contains(n) {
+        maybe_card_targets.set(n, true)
       }
       if !have.contains(n) {
         have.set(n, true)
@@ -406,14 +445,22 @@ fn ClientCore::page_things_read(self : ClientCore, st : String, th : Int, summar
       }
     }
   }
+  let deferred_project : Array[(Int, Int, base_codec::Json)] = []
   if media {
     for i in 0..<entries.length() {
       let (n, e) = entries[i]
-      let restore = restore_targets.contains(n) || (restore_targets.length() > 0 && present::cj_text(e, "kind") == Some("edit") &&
-        restore_targets.contains(present::cj_num(e, "target").unwrap_or(-1.0).to_int()))
+      let target = if present::cj_text(e, "kind") == Some("edit") { present::cj_num(e, "target").unwrap_or(-1.0).to_int() } else { -1 }
+      let restore = restore_targets.contains(n) || (restore_targets.length() > 0 && target >= 1 && restore_targets.contains(target))
       if raw.contains(n) {
         let clean = if present::cj_get(e, "placed").is_some() { present::cj_without(e, "placed") } else { e }
-        entries[i] = (n, if restore { clean } else { self.project_media(st, th, n, clean, (media_db, media_guard, media_ok)) })
+        if restore {
+          entries[i] = (n, clean)
+        } else if target >= 1 && maybe_card_targets.contains(target) {
+          entries[i] = (n, clean)
+          deferred_project.push((i, target, clean))
+        } else {
+          entries[i] = (n, self.project_media(st, th, n, clean, (media_db, media_guard, media_ok)))
+        }
       } else if restore { missing.push(n) }
     }
   }
@@ -428,13 +475,61 @@ fn ClientCore::page_things_read(self : ClientCore, st : String, th : Int, summar
       }
       sql::SqlResult::Err(_) => return None
     }
+    let late_card_targets : Map[Int, Bool] = Map::new()
     if media {
       for i in 0..<more.length() {
         let (n, e) = more[i]
+        if maybe_card_targets.contains(n) && present::cj_is_obj(present::cj_at(e, "card")) {
+          late_card_targets.set(n, true)
+        }
         if present::cj_get(e, "placed").is_some() { more[i] = (n, present::cj_without(e, "placed")) }
       }
     }
-    things_in_order(entries, more)
+    if late_card_targets.length() > 0 {
+      let late_missing : Array[Int] = []
+      for e in entries {
+        let (n, v) = e
+        if raw.contains(n) || present::cj_text(v, "kind") != Some("edit") { continue }
+        let target = present::cj_num(v, "target").unwrap_or(-1.0).to_int()
+        if target >= 1 && late_card_targets.contains(target) { late_missing.push(n) }
+      }
+      if late_missing.length() > 0 {
+        let late_more : Array[(Int, base_codec::Json)] = []
+        match store::entry_rows_at(self.db, st, th, late_missing) {
+          sql::SqlResult::Ok(rows) => {
+            pages.count_history("entry", rows.length())
+            things_parsed(rows, late_more)
+          }
+          sql::SqlResult::Err(_) => return None
+        }
+        for i in 0..<late_more.length() {
+          let (n, e) = late_more[i]
+          if present::cj_get(e, "placed").is_some() { late_more[i] = (n, present::cj_without(e, "placed")) }
+        }
+        let merged_more = things_in_order(more, late_more)
+        for d in deferred_project {
+          let (idx, target, clean) = d
+          if !late_card_targets.contains(target) {
+            entries[idx] = (entries[idx].0, self.project_media(st, th, entries[idx].0, clean, (media_db, media_guard, media_ok)))
+          }
+        }
+        things_in_order(entries, merged_more)
+      } else {
+        for d in deferred_project {
+          let (idx, target, clean) = d
+          if !late_card_targets.contains(target) {
+            entries[idx] = (entries[idx].0, self.project_media(st, th, entries[idx].0, clean, (media_db, media_guard, media_ok)))
+          }
+        }
+        things_in_order(entries, more)
+      }
+    } else {
+      for d in deferred_project {
+        let (idx, _, clean) = d
+        entries[idx] = (entries[idx].0, self.project_media(st, th, entries[idx].0, clean, (media_db, media_guard, media_ok)))
+      }
+      things_in_order(entries, more)
+    }
   }
   pages.count_work("thingsMerged", all.length())
   let some = present::things_merged(summary, all, self.lang, media~)

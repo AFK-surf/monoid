@@ -3,6 +3,7 @@
 // genesis is signed; what is kept and not read is no empty record; what failed shows from a cold start; and an unmoved
 // workspace says the person's own lock was begun anew while it still signs there.
 
+import "core_bus"
 import "base_codec"
 import "effect"
 import "form"
@@ -127,11 +128,8 @@ test "personal lock R3: a cold start's page shows the failed rows kept, and one 
   let _ = core.current_safe_mode_view()
   let sm = core.current_safe_mode_view()
   let mut shown = false
-  for i in 0..<sm.pending_rows.length() {
-    match base_codec::json_get(sm.pending_rows[i], "id") {
-      Some(base_codec::Json::Str(x)) => if x == "own:f1" { shown = true }
-      _ => ()
-    }
+  for row in sm.pending.items {
+    if row.id == "own:f1" { shown = true }
   }
   lw_must(shown, "the failed row of a cold start shown")
   // a second core, cold, dismissing it straight away: read first, then dropped of the disk
@@ -152,7 +150,7 @@ test "personal lock R3: an unmoved workspace says the person's own lock was begu
   core.lock_writes.personal.seen = [form_to_codec(pl_genesis(lw_seed(321), None))]
   let sm = core.current_safe_mode_view()
   lw_must(sm.signs, "signs by the workspace's own lock")
-  let text = base_codec::json_stringify(sm.to_json())
+  let text = core_bus::view_text(core_bus::TypedView::Lock(sm)).1
   lw_must(text.contains("\"forgetText\"") && text.contains("\"replacedTitleText\""), "the person's own lock's word shown, with the press that says it was them: " + text)
 }
 

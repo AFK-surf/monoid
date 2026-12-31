@@ -40,7 +40,7 @@ test "wide: a long account attention note beside an agent's history's control sh
       _ => got
     }
   } }
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/history_head_attention_wbtest.mbt:37:11-37:101@stillfail")
   t.run_for(ui::move_most_ms)
@@ -131,7 +131,7 @@ test "wide: a quota chip and a long account warning together keep the quota figu
       _ => got
     }
   } }
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1600.0, h=800.0, platform=0, loc="src/sfapp/history_head_attention_wbtest.mbt:144:11-144:101@stillfail")
   t.run_for(ui::move_most_ms)
@@ -213,7 +213,7 @@ test "wide: multiple quota chips in the history header drop excess chips cleanly
               _ => got
             }
           } }
-          let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+          let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
           sfbase::open_chat(r)
           src_ref.v = Some(s)
           s
@@ -244,6 +244,8 @@ test "wide: multiple quota chips in the history header drop excess chips cleanly
         s.rect.0 < only_io.0 &&
         s.rect.1 < head_y &&
         s.rect.1 + s.rect.3 > head_y &&
+        // (as high as the head's buttons: not a post's time in the chat beside it)
+        s.rect.3 >= 24.0 &&
         s.rect.0 > w / 2.0
       }))
       if !(model_btn.rect.2 >= 70.0) {
@@ -349,7 +351,7 @@ test "wide: an account warning keeps room and expands when excess quota chips dr
               _ => got
             }
           } }
-          let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+          let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
           sfbase::open_chat(r)
           src_ref.v = Some(s)
           s
@@ -380,6 +382,8 @@ test "wide: an account warning keeps room and expands when excess quota chips dr
         s.rect.0 < only_io.0 &&
         s.rect.1 < head_y &&
         s.rect.1 + s.rect.3 > head_y &&
+        // (as high as the head's buttons: not a post's time in the chat beside it)
+        s.rect.3 >= 24.0 &&
         s.rect.0 > w / 2.0
       }))
       if !(model_btn.rect.2 >= 70.0) {
@@ -475,7 +479,7 @@ test "wide: account and disk warnings paired with multiple quota chips in the hi
               _ => got
             }
           } }
-          let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+          let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
           sfbase::open_chat(r)
           src_ref.v = Some(s)
           s
@@ -504,6 +508,8 @@ test "wide: account and disk warnings paired with multiple quota chips in the hi
         s.rect.0 < only_io.0 &&
         s.rect.1 < head_y &&
         s.rect.1 + s.rect.3 > head_y &&
+        // (as high as the head's buttons: not a post's time in the chat beside it)
+        s.rect.3 >= 24.0 &&
         s.rect.0 > w / 2.0
       }))
       if !(model_btn.rect.2 >= 70.0) {
@@ -602,7 +608,7 @@ test "wide: an allowance the model's control shows and the attention says too is
     for more in [[], [account_note, disk_note]] {
       new_run()
       let src = dup_quota_source(more)
-      let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+      let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
       sfbase::open_chat(r)
       let env_list : Array[(String, String)] = if comma { [("STILLFAIL_LOOK", "comma")] } else { [] }
       let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1400.0, h=800.0, platform=0, corners_held=!comma, env=env_list, loc="src/sfapp/history_head_attention_wbtest_test.pion:620:7-620:170@stillfail")

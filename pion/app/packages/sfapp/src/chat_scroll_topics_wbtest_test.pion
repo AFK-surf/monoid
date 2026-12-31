@@ -12,7 +12,7 @@ test "scrolling an unchanged chat does not repeatedly read its topic" {
     if name == "chat" { reads.v += 1 }
     base.topic(name, params).get().snapshot()
   } }
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, corners_held=false, loc="src/sfapp/chat_scroll_topics_wbtest.mbt:14:11-14:120@stillfail")
   t.run_for(ui::move_most_ms)
   if !(t.find("发消息") is Some(_)) { panic("assertion failed at chat_scroll_topics_wbtest.mbt:16: the chat is open") }

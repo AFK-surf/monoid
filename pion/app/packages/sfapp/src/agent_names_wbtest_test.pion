@@ -63,7 +63,7 @@ fn alike_source(tabs~ : Array[String] = [], parts~ : Bool = true) -> sfbase::Sou
 ///|
 /// The app on that chat, `comma` its look, its words `scale` times their size.
 fn alike_app(src : sfbase::Source, w : Double, comma : Bool, scale~ : Double = 1.0) -> ui::Tester {
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=fn(root) {
     sf::set_comma_look(comma)
     app_tree(src)(root)

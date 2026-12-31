@@ -27,6 +27,10 @@ struct SearchHeld {
   mut asking : Int64
   /// The `authGen` of its station's workspace what it holds was asked in.
   mut gen : Int
+  /// `station_change_seq` captured when the current or most recent ask was scheduled; matches `refused` while set.
+  mut asked_change_seq : Int64
+  /// `station_change_seq` matching the cached `found` value; updated only when `found = Some(said)` is written.
+  mut found_change_seq : Int64
   mut stale : Bool
   mut refresh_after : Bool
   mut pending_while_hidden : Bool
@@ -46,6 +50,7 @@ struct StationSearches {
   local : Map[String, LocalSearch]
   ready : outbox::FrameOutbox[SearchReply]
   mut in_view : Bool
+  station_change_seq : Map[String, Int64]
   chat_table_gen : ChatGenCell
   session_table_gen : ChatGenCell
   moved_table_gen : ChatGenCell
@@ -121,6 +126,7 @@ fn StationSearches::new(wake : () -> Unit) -> StationSearches {
     held: Map::new(), subchats: Map::new(), readers: Map::new(), local: Map::new(),
     ready: outbox::FrameOutbox::new(wake),
     in_view: true,
+    station_change_seq: Map::new(),
     chat_table_gen: ChatGenCell::{ gen: 0L },
     session_table_gen: ChatGenCell::{ gen: 0L },
     moved_table_gen: ChatGenCell::{ gen: 0L },
@@ -179,6 +185,7 @@ fn StationSearches::clear(self : StationSearches) -> Unit {
   self.readers.clear()
   self.local.clear()
   self.ready.clear()
+  self.station_change_seq.clear()
   self.frecency_gen += 1L
   self.search_history_db = None
   self.search_history_soon_losses = -1L
@@ -249,6 +256,11 @@ fn ClientCore::drop_station_searches(self : ClientCore, owns : (String) -> Bool)
       _ => ()
     }
   }
+  for st in self.station_searches.station_change_seq.keys() {
+    if owns(st) {
+      self.station_searches.station_change_seq.remove(st)
+    }
+  }
   affected
 }
 
@@ -297,7 +309,7 @@ fn ClientCore::search_shown(self : ClientCore, topic : protocol::Topic, again : 
   let h = match self.station_searches.held.get(key) {
     Some(h) => h
     None => {
-      let h = SearchHeld::{ station: st, topic, found: None, refused: None, asking: 0L, gen: self.station_gen(st), stale: false, refresh_after: false, pending_while_hidden: false, flight: None }
+      let h = SearchHeld::{ station: st, topic, found: None, refused: None, asking: 0L, gen: self.station_gen(st), asked_change_seq: 0L, found_change_seq: 0L, stale: false, refresh_after: false, pending_while_hidden: false, flight: None }
       self.station_searches.held.set(key, h)
       h
     }
@@ -307,6 +319,8 @@ fn ClientCore::search_shown(self : ClientCore, topic : protocol::Topic, again : 
   if h.gen != gen {
     h.found = None
     h.refused = None
+    h.asked_change_seq = 0L
+    h.found_change_seq = 0L
     h.cancel()
     h.gen = gen
   }
@@ -335,6 +349,7 @@ fn ClientCore::search_shown(self : ClientCore, topic : protocol::Topic, again : 
   self.station_searches.next += 1L
   let n = self.station_searches.next
   h.asking = n
+  h.asked_change_seq = self.station_searches.station_change_seq.get(st).unwrap_or(0L)
   let _ = self.rt.fork_quiet_named("search-settle:" + st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     // timer: debounce search typing (`SEARCH_SETTLE_MS`)
     effect::sleep_k(SEARCH_SETTLE_MS, fn(ex : effect::Exit[Unit]) -> Unit {
@@ -414,6 +429,7 @@ fn ClientCore::search_replies(self : ClientCore) -> Unit {
           match base_codec::json_parse(text) {
             base_codec::JsonParseResult::Ok(said) => {
               h.found = Some(said)
+              h.found_change_seq = h.asked_change_seq
               h.refused = None
             }
             _ => h.refused = Some((0, host_failure(self.lang, "bad_response")))
@@ -520,6 +536,8 @@ fn ClientCore::search_on_view_changed(self : ClientCore, in_view : Bool) -> Unit
 }
 
 pub fn ClientCore::search_station_changed(self : ClientCore, station : String) -> Unit {
+  let next_seq = self.station_searches.station_change_seq.get(station).unwrap_or(0L) + 1L
+  self.station_searches.station_change_seq.set(station, next_seq)
   for key in self.station_searches.held.keys() {
     match self.station_searches.held.get(key) {
       Some(h) if h.station == station && !h.stale && self.topic_held_now(key) => {
@@ -545,7 +563,7 @@ pub fn ClientCore::search_station_changed(self : ClientCore, station : String) -
                   _ => ()
                 }
               }
-              _ => ()
+              _ => h.stale = false
             }
             done(effect::Exit::Succeeded(()))
           })

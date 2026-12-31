@@ -467,7 +467,7 @@ pub struct FilterPanelFit {
 pub fn filter_panel_fit(pv : view::View, col : view::View, top_pad? : Double) -> FilterPanelFit {
   let in_pop = sf::in_small_panel_node(pv)
   let comma = sf::comma_look_now()
-  let rule_bleed : Option[Double] = if comma { Some(if in_pop { sf::panel_pad } else { sf::panel_words }) } else { Option::None }
+  let rule_bleed : Option[Double] = if comma { Some(if in_pop { sf::panel_pad } else { sf::card_pad_now() }) } else { Option::None }
   let body_px = if in_pop { if comma { 6.0 } else { cvp_body_in } } else { 0.0 }
   col.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").gap(.Is(if comma { 8.0 } else { 10.0 }), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
   if in_pop {

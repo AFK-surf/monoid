@@ -1,3 +1,4 @@
+import "core_bus"
 import "codec"
 import "collections"
 import "settings"
@@ -280,14 +281,7 @@ test "bitwarden save on VaultItem when locked: shows unlock prompt and routes to
 
 ///|
 test "bitwarden on a secret_save approval card: one 存入, Bitwarden a place in its 存到 choice beside the vault; chosen, the core writes it from the request then the request is approved; disconnected, no choice" {
-  let ask = vault_request_asked(Some(settings::obj([
-    ("id", settings::str("req-ssh-1")),
-    ("itemName", settings::str("Deploy SSH Key")),
-    ("reason", settings::str("Deploy production worker")),
-    ("mode", settings::str("ssh")),
-    ("station", settings::str("st-1")),
-    ("save", settings::obj([("kind", settings::str("ssh_key"))])),
-  ])))
+  let ask = vault_request_asked(Some(bw_req("req-ssh-1", "Deploy SSH Key", mode="ssh", reason="Deploy production worker", station="st-1", save_kind="ssh_key")))
   let mount = fn(root : view::View, core : settings::Core) {
     settings::vault_card_node(
       root,
@@ -362,12 +356,7 @@ test "bitwarden on a secret_save approval card: one 存入, Bitwarden a place in
 ///|
 test "secret_save cards keep where it was last chosen: Bitwarden picked on one card is where the next card asked in the workspace goes, kept on the device (prefs saveTo)" {
   let ask_of = fn(id : String) {
-    vault_request_asked(Some(settings::obj([
-      ("id", settings::str(id)),
-      ("itemName", settings::str("Deploy SSH Key")),
-      ("mode", settings::str("ssh")),
-      ("save", settings::obj([("kind", settings::str("ssh_key"))])),
-    ])))
+    vault_request_asked(Some(bw_req(id, "Deploy SSH Key", mode="ssh", save_kind="ssh_key")))
   }
   let first = ask_of("req-a")
   let second = ask_of("req-b")
@@ -426,14 +415,7 @@ test "bitwarden save review fixes: initial URI normalization, Bitwarden in 存�
   // 2. Single-vault secret_save card: no button of its own for Bitwarden, Bitwarden a place in 存到; chosen and kept,
   //    the request's own host, about and the configured folder are the core's to give (no uri/notes/folder sent).
   let calls : Array[(String, codec::Json)] = []
-  let ask = vault_request_asked(Some(settings::obj([
-    ("id", settings::str("req-tok-1")),
-    ("itemName", settings::str("GitHub Token")),
-    ("reason", settings::str("Run CI check")),
-    ("mode", settings::str("proxy")),
-    ("hosts", codec::Json::Array([settings::str("api.github.com")])),
-    ("save", settings::obj([("kind", settings::str("token"))])),
-  ])))
+  let ask = vault_request_asked(Some(bw_req("req-tok-1", "GitHub Token", mode="proxy", reason="Run CI check", hosts=["api.github.com"], save_kind="token")))
   let t = bw_save_item_tester(bw_save_pw_topic(true, true, true, folder_name="", folders=["Work"]), calls, w=720.0, h=640.0, fn(root, core) {
     settings::vault_card_node(
       root,
@@ -479,12 +461,7 @@ test "bitwarden save review fixes: initial URI normalization, Bitwarden in 存�
   }
 
   // 3. Plaintext vault save request (vault="plain", typed=false): Bitwarden not offered
-  let plain_ask = vault_request_asked(Some(settings::obj([
-    ("id", settings::str("req-plain-1")),
-    ("itemName", settings::str("Plain Token")),
-    ("vault", settings::str("plain")),
-    ("save", settings::obj([("kind", settings::str("token"))])),
-  ])))
+  let plain_ask = vault_request_asked(Some(bw_req("req-plain-1", "Plain Token", vault="plain", save_kind="token")))
   let t_plain = bw_save_item_tester(bw_save_pw_topic(true, true, true), [], w=720.0, h=640.0, fn(root, core) {
     settings::vault_card_node(
       root,
@@ -528,5 +505,23 @@ test "bitwarden save review fixes: initial URI normalization, Bitwarden in 存�
   t_nf.draw()
   if !t_nf.get(.Button, label="保存到 Bitwarden").disabled {
     panic("expected confirm button disabled when New folder is chosen with empty name")
+  }
+}
+
+fn bw_req(id : String, item_name : String, mode? : String, reason? : String, station? : String, vault? : String, hosts? : Array[String], save_kind? : String) -> core_bus::TypedVaultRequest {
+  let mode = match mode { Some(x) => x; None => "" }
+  let reason = match reason { Some(x) => x; None => "" }
+  let vault = match vault { Some(x) => x; None => "" }
+  let hosts = match hosts { Some(x) => x; None => [] }
+  let save = match save_kind {
+    Some(k) => Some(core_bus::TypedVaultSave::{ kind: k, username: None, filename: None, typed: None, oauth: None, vault_name: None, shared: None })
+    None => None
+  }
+  core_bus::TypedVaultRequest::{
+    id, vault, vault_name: "", item: "", item_name: Some(item_name), lasts: None, session: "", chat: "",
+    station, mode, reason, timeout_kind: None, timeout_seconds: None, command: None,
+    hosts: core_bus::Rows::of(hosts), at: 0L, save, describe: None, remove: None, browse: None,
+    browse_workspaces: None, browse_items: None, cross: None, not_here: None, no_key: None,
+    mine: None, mine_ask: None, how_text: "",
   }
 }

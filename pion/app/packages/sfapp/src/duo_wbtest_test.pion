@@ -48,7 +48,7 @@ fn native_chat(w : Double, h : Double, able : Bool, side? : Double, mode? : Stri
 
   new_run()
   let src = sffixture::fixture(mode)
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, scale=scale, platform=platform, window_corner=corner, window_corners?=corners, nav_able=able, loc="src/sfapp/duo_wbtest.mbt:39:11-39:151@stillfail")
   t.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":20,\"left\":0,\"right\":\{dmath::format_double_shortest(side)}}}")
   t.run_for(ui::move_most_ms)
@@ -808,7 +808,7 @@ test "an iPhone Duo: the chat's info chosen in the system's column opens its pop
 ///|
 test "Duo side panel switch closes all tabs even when a job is in front of its history" {
   let t = native_chat(951.0, 669.0, true, side=84.0, mode="chat-tabs-side")
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   if !(side_now(r) == (["s-c1", "jobs"], "jobs")) { panic("assert_eq failed at duo_wbtest.mbt:745") }
   if !(nav_icon_of(t, "page/chat/history", field="title") == Some(sf::t("web-pages.chat.closePanel"))) { panic("assert_eq failed at duo_wbtest.mbt:746") }
   t.post(hostapi::system_channel, "{\"nav\":\"page/chat/history\"}")
@@ -848,7 +848,7 @@ test "an iPhone Duo: the workspace's button has a dot while another workspace ha
       base.topic(name, params).get().snapshot()
     }
   } }
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let q = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=951.0, h=669.0, platform=1, loc="src/sfapp/duo_wbtest.mbt:788:11-788:100@stillfail")
   q.set_nav_able(true)
   q.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":20,\"left\":0,\"right\":84}}")
@@ -922,7 +922,7 @@ test "an iPhone Duo on its side: the side panel closed while in use slides off a
   t.run_for(ui::move_most_ms)
   if !(sfdesk::wide.tape_at.get() == sfdesk::TapePane::Panel) { panic("assert_eq failed at duo_wbtest.mbt:859") }
   let (x0, _, _, _) = t.holes()[0]
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "", chat_id: "" }
   side_change(r, "clear", Option::None)
   t.run_for(ui::move_most_ms / 2.0)
   // on its way: the page coming back, the panel's page still drawn, further right
@@ -947,7 +947,7 @@ test "an iPhone Duo: switching workspace from an open chat never restores the ol
       base.topic(name, params).get().snapshot()
     }
   } }
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=951.0, h=669.0, platform=1, loc="src/sfapp/duo_wbtest.mbt:893:11-893:100@stillfail")
   t.set_nav_able(true)
   t.set_rows_on_pixels(true)
@@ -987,7 +987,7 @@ test "Duo HTML preview exposes close source and download in native bars" {
 test "Duo new chat with a long draft and attachment keeps send above the keyboard" {
   new_run()
   let src = sffixture::fixture("chat")
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=951.0, h=669.0, platform=1, loc="src/sfapp/duo_wbtest.mbt:933:11-933:100@stillfail")
   t.set_nav_able(true)
   t.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":20,\"left\":0,\"right\":84}}")
@@ -1225,7 +1225,7 @@ test "Duo short system column keeps the complete chat menu reachable" {
 ///|
 test "Duo's short column: the open side panel's close in the column, last of the page's, none of the panel's own" {
   let t = native_chat(466.0, 678.0, true, side=70.0)
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   let close = sf::t("web-pages.chat.closePanel")
   if !(nav_icon_of(t, "page/side/close") is Option::None) { panic("assertion failed at duo_wbtest.mbt:1154: expected true") }
   side_change(r, "open", Some("s-c1"))
@@ -1364,7 +1364,7 @@ test "an iPhone Duo on its side: another chat opened, its view read a while late
     }
     base.topic(name, params).get().snapshot()
   } }
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=951.0, h=669.0, platform=1, nav_able=true, loc="src/sfapp/duo_wbtest.mbt:1294:11-1294:115@stillfail")
   t.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":20,\"left\":0,\"right\":84}}")
   t.run_for(ui::move_most_ms)
@@ -1504,7 +1504,7 @@ test "a picture looked at on an iPhone Duo, the language changed while it is (th
       _ => got
     }
   } }
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=951.0, h=669.0, platform=1, nav_able=true, loc="src/sfapp/duo_wbtest.mbt:1437:11-1437:115@stillfail")
   t.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":20,\"left\":0,\"right\":84}}")
   t.run_for(ui::move_most_ms)
@@ -1650,7 +1650,7 @@ test "Duo background-only chat hides page/chat/jobs in the system's column" {
     }
     got
   } }
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=951.0, h=669.0, platform=1, nav_able=true, loc="src/sfapp/duo_wbtest.mbt:1578:11-1578:115@stillfail")
   t.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":20,\"left\":0,\"right\":84}}")
   t.run_for(ui::move_most_ms)
@@ -1742,7 +1742,7 @@ test "a new chat where the stations lend their files, no system's bars: its 文�
 test "an iPhone Duo upright: a picture waiting in the composer, rounder than a card at the screen's foot, keeps a block's corners, standing in concentric with it" {
   new_run()
   let src = sffixture::fixture("chat")
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=669.0, h=951.0, platform=1, window_corner=59.0, nav_able=true, loc="src/sfapp/duo_wbtest.mbt:1655:11-1655:135@stillfail")
   t.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":20,\"left\":0,\"right\":0}}")
   t.run_for(ui::move_most_ms)
@@ -1816,7 +1816,7 @@ fn duo_browser_tab() -> (ui::Tester, signals::Ref[Int], signals::Ref[Int]) {
     cancels.v += 1
     (base.cancel)(id)
   } }
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=951.0, h=669.0, platform=1, nav_able=true, loc="src/sfapp/duo_wbtest.mbt:1728:11-1728:115@stillfail")
   t.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":20,\"left\":0,\"right\":84}}")
   t.run_for(ui::move_most_ms)
@@ -2018,7 +2018,7 @@ test "an iPhone Duo upright: a web service over the whole window hands close and
       if !(sfdesk::wide.tape_at.get() == sfdesk::TapePane::Panel) { panic("assert_eq failed at duo_wbtest.mbt:1916") }
       if !(t.nav_said().contains("\"bare\":false")) { panic("assertion failed at duo_wbtest.mbt:1917: " + t.nav_said()) }
       // (re-opened in tab_full and closed via native close: restores the chat's bars)
-      let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+      let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
       sfbase::tab_full_open(r, "service:j-web")
       t.run_for(ui::move_most_ms)
       t.run_for(ui::move_most_ms)
@@ -2511,7 +2511,7 @@ test "Duo inbox bell saves previous tab stack, closes chat overlays, and slides 
     panic("expected an open chat under place/chats before tapping bell")
   }
   // Switch to s-c2 (distinct from actionable inbox item s-c1) so auto-land and stack restore are provably distinct.
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "修复回放", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "修复回放", station_name: "Willow", chat_id: "" })
   t.run_for(ui::move_most_ms)
   let saved_stack = sfbase::app.nav.pages()
   // Open chat info popover via real native bar action.
@@ -2745,4 +2745,703 @@ test "the settings' list beside a page: the places the rail has are left to it o
   let railed = sfdesk::rail_items(sffixture::fixture("settings-home"), "ws1")
   let left = collections::arr_filter([("stations", "Station"), ("connects", "连接"), ("profiles", "Profile"), ("usage", "用量")], fn(p) { !railed.contains(p.0) })
   if !(railed.contains("stations") && rows(desk) == collections::arr_map(left, fn(p) { p.1 })) { panic("desktop: " + rows(desk).join(",") + " beside " + railed.join(",")) }
+}
+
+///|
+test "tape layout keeps bar_actions for Members across Comma/classic looks, roles, org guest policy, and FPS matrix" {
+  let open_members_tape = fn(w : Double, h : Double, platform : Int, nav_able : Bool, comma : Bool, fps : Double, over_ws : (Option[codec::Json]) -> Option[codec::Json]) -> ui::Tester {
+    new_run()
+    let base = sffixture::fixture("settings")
+    let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      let got = base.topic(name, params).get().snapshot()
+      if name == "workspace" {
+        sfbase::Topic::{ ..got, value: over_ws(got.value) }
+      } else {
+        got
+      }
+    } }
+    let env : Array[(String, String)] = if comma {
+      [("STILLFAIL_LOCALE", "zh"), ("INVAR_REDUCE_MOTION", "1"), ("STILLFAIL_LOOK", "comma")]
+    } else {
+      [("STILLFAIL_LOCALE", "zh"), ("INVAR_REDUCE_MOTION", "1")]
+    }
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, nav_able=nav_able, corners_held=false, env=env, loc="src/sfapp/duo_wbtest_test.pion@stillfail")
+    t.set_frame_period(1000.0 / fps)
+    if nav_able {
+      t.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":20,\"left\":0,\"right\":84}}")
+    }
+    sfbase::open_setting("members")
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    let close_side = sf::t("web-main.sidebar.close")
+    match said_at(t, close_side) {
+      Some((x, y, cw, ch)) if x > 0.0 && x < w => {
+        t.tap(x + sf::dmin(cw, w - x) / 2.0, y + ch / 2.0)
+        t.run_for(ui::move_most_ms)
+      }
+      _ => ()
+    }
+    t
+  }
+  let with_field = fn(v : Option[codec::Json], key : String, value : codec::Json) -> Option[codec::Json] {
+    match v {
+      Some(codec::Json::Object(m)) => {
+        let o = m.copy()
+        o.set(key, value)
+        Some(codec::Json::Object(o))
+      }
+      _ => v
+    }
+  }
+  // Matrix: Comma and classic looks across 60 / 120 / 24 / 7 FPS at medium Tape width (820x680)
+  for comma in [true, false] {
+    for fps in [60.0, 120.0, 24.0, 7.0] {
+      let at = "comma=\{comma} fps=\{dmath::format_double_shortest(fps)}"
+      let t = open_members_tape(820.0, 680.0, 0, false, comma, fps, fn(v) { v })
+      let add_label = sf::t("web-pages.settings.members.add")
+      let link_label = sf::t("android-settings.add.linkCopy")
+      if t.query(.Button, label=add_label) is Option::None {
+        panic("Members on medium tape missing add button (" + at + "): " + t.drawn_text())
+      }
+      if !(t.audit() == []) {
+        panic("Members audit failed (" + at + "): " + t.audit().join(" | "))
+      }
+      if !(t.squeeze_faults() == []) {
+        panic("Members squeeze_faults failed (" + at + "): " + t.squeeze_faults().join(" | "))
+      }
+      if fps == 60.0 {
+        let emails_label = sf::t("android-settings.add.emails")
+        let link_tab_label = sf::t("android-settings.add.link")
+        let add_one_label = sf::t("android-settings.add.one")
+        t.click(.Button, label=add_label)
+        t.run_for(ui::move_most_ms)
+        if !(t.query(.Radio, label=emails_label) is Some(_) && t.query(.Radio, label=link_tab_label) is Some(_)) {
+          panic("clicking add button on medium tape did not show mode switcher (" + at + "): " + t.drawn_text())
+        }
+        if t.query(.Button, label=link_label) is Some(_) {
+          panic("email tab on medium tape should not show link CTA (" + at + "): " + t.drawn_text())
+        }
+        if t.query(.Button, label=add_one_label) is Option::None {
+          panic("email tab on medium tape missing footer add button (" + at + "): " + t.drawn_text())
+        }
+        if !(t.audit() == [] && t.squeeze_faults() == []) {
+          panic("Members add-people email tab audit/squeeze failed (" + at + "): " + t.audit().join(" | ") + " / " + t.squeeze_faults().join(" | "))
+        }
+        t.click(.Radio, label=link_tab_label)
+        t.run_for(ui::move_most_ms)
+        if t.query(.Button, label=link_label) is Option::None {
+          panic("link tab on medium tape missing footer invite-link button (" + at + "): " + t.drawn_text())
+        }
+        if !(t.audit() == [] && t.squeeze_faults() == []) {
+          panic("Members add-people link tab audit/squeeze failed (" + at + "): " + t.audit().join(" | ") + " / " + t.squeeze_faults().join(" | "))
+        }
+        sf::presenters_reset()
+      }
+      t.dispose()
+    }
+    let at = "comma=\{comma}"
+    // Admin sees add button too
+    let admin = open_members_tape(820.0, 680.0, 0, false, comma, 60.0, fn(v) {
+      with_field(v, "role", codec::Json::String("admin"))
+    })
+    let add_label = sf::t("web-pages.settings.members.add")
+    if admin.query(.Button, label=add_label) is Option::None {
+      panic("Members admin on medium tape missing add button (" + at + ")")
+    }
+    if !(admin.audit() == [] && admin.squeeze_faults() == []) {
+      panic("Members admin audit/squeeze failed (" + at + "): " + admin.audit().join(" | ") + " / " + admin.squeeze_faults().join(" | "))
+    }
+    admin.dispose()
+    // Ordinary member must not see add button
+    let mem = open_members_tape(820.0, 680.0, 0, false, comma, 60.0, fn(v) {
+      with_field(v, "role", codec::Json::String("member"))
+    })
+    if mem.query(.Button, label=add_label) is Some(_) {
+      panic("Members non-manager must not see add button on tape (" + at + ")")
+    }
+    if !(mem.audit() == [] && mem.squeeze_faults() == []) {
+      panic("Members non-manager audit/squeeze failed (" + at + "): " + mem.audit().join(" | ") + " / " + mem.squeeze_faults().join(" | "))
+    }
+    mem.dispose()
+    // Org with allow_guests: false must not see add button
+    let org_no_guest = open_members_tape(820.0, 680.0, 0, false, comma, 60.0, fn(v) {
+      with_field(v, "org", settings::obj([("id", settings::str("o1")), ("name", settings::str("Acme")), ("allow_guests", codec::Json::False)]))
+    })
+    if org_no_guest.query(.Button, label=add_label) is Some(_) {
+      panic("Members org allow_guests=false must not see add button on tape (" + at + ")")
+    }
+    if !(org_no_guest.audit() == [] && org_no_guest.squeeze_faults() == []) {
+      panic("Members org allow_guests=false audit/squeeze failed (" + at + "): " + org_no_guest.audit().join(" | ") + " / " + org_no_guest.squeeze_faults().join(" | "))
+    }
+    org_no_guest.dispose()
+  }
+}
+
+///|
+fn tape_remote_tester(mode : String, w : Double, h : Double, able : Bool, rw_on : Bool, comma? : Bool, corners_held? : Bool) -> (ui::Tester, sfbase::Source, Array[(String, Int, Int)]) {
+  let comma = comma.unwrap_or(false)
+  let corners_held = corners_held.unwrap_or(!comma)
+  let term_sizes : Array[(String, Int, Int)] = []
+  let src_ref : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+  let made = fn() -> sfbase::Source {
+    match src_ref.v {
+      Some(s) => s
+      Option::None => {
+        new_run()
+        let base = sffixture::fixture(mode)
+        let rec_size = fn(kind : String, params : codec::Json) {
+          let c = match settings::field(Some(params), "cols") {
+            Some(codec::Json::Number(v, _)) => v.to_int()
+            _ => 0
+          }
+          let r = match settings::field(Some(params), "rows") {
+            Some(codec::Json::Number(v, _)) => v.to_int()
+            _ => 0
+          }
+          if c > 0 && r > 0 {
+            term_sizes.push((kind, c, r))
+          }
+        }
+        let s = sfbase::Source::{
+          ..base,
+          call: fn(name, params, done) {
+            if name == "terminal.resize" {
+              rec_size("resize", params)
+            }
+            (base.call)(name, params, done)
+          },
+          stream: fn(name, params, bytes, on_val, done) {
+            if name == "terminal.view" {
+              rec_size("view", params)
+            }
+            (base.stream)(name, params, bytes, on_val, done)
+          },
+        }
+        open_fixture_over(mode, s)
+        src_ref.v = Some(s)
+        s
+      }
+    }
+  }
+  let env : Array[(String, String)] = if comma { [("STILLFAIL_LOOK", "comma")] } else { [] }
+  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=w, h=h, platform=1, nav_able=able, corners_held=corners_held, env=env, loc="src/sfapp/duo_wbtest_test.pion:2750@stillfail")
+  let src = made()
+  (src.call)("prefs.set", settings::obj([("experimental", settings::obj([("remoteWorkspace", if rw_on { codec::Json::True } else { codec::Json::Null })]))]), fn(_) { })
+  t.post(hostapi::system_channel, safe_port_bars())
+  t.run_for(ui::move_most_ms)
+  (t, src, term_sizes)
+}
+
+///|
+fn tape_remote_terminal_box(t : ui::Tester) -> (Double, Double) {
+  let near = fn(a : Double, b : Int) { (a - b.to_double() / 255.0).abs() < 0.005 }
+  let mut best_w = 0.0
+  let mut best_h = 0.0
+  for d in t.drawn_instances() {
+    if d[2] > 200.0 && d[3] > best_h && near(d[8], 0x16) && near(d[9], 0x17) && near(d[10], 0x1A) && near(d[11], 0xFF) {
+      best_w = d[2]
+      best_h = d[3]
+    }
+  }
+  (best_w, best_h)
+}
+
+///|
+fn tape_remote_terminal_box_h(t : ui::Tester) -> Double {
+  tape_remote_terminal_box(t).1
+}
+
+///|
+fn tape_remote_launchpad_inner_h(t : ui::Tester) -> (Int, Double) {
+  let mut cx = -1.0
+  let mut cy = -1.0
+  let mut best_area = 0.0
+  for d in t.drawn_instances() {
+    let area = d[2] * d[3]
+    if d[0] > 20.0 && d[2] > 200.0 && d[11] > 0.99 && area > best_area {
+      cx = d[0]
+      cy = d[1]
+      best_area = area
+    }
+  }
+  if best_area == 0.0 {
+    return (0, 0.0)
+  }
+  let mut count = 0
+  let mut min_h = 100000.0
+  for d in t.drawn_instances() {
+    if (d[0] - cx).abs() < 2.0 && (d[1] - cy).abs() < 2.0 && d[2] > 200.0 && d[11] > 0.99 {
+      count += 1
+      if d[3] < min_h {
+        min_h = d[3]
+      }
+    }
+  }
+  (count, min_h)
+}
+
+///|
+test "tape_remote_height: taped_shell Place(remote) fills card height for screen, terminal, and launchpad" {
+  let prev_comma = sf::comma_look_now()
+  let fail = fn(t : ui::Tester, msg : String) {
+    t.dispose()
+    sf::set_comma_look(prev_comma)
+    panic(msg)
+  }
+  let screen_at : sfbase::ScreenAt = sfbase::ScreenAt::{ station: "ws1/st1", screen: "desktop", title: "Willow 的桌面", until_gone: false }
+  // 1. Remote screen (.Screen) in both remoteWorkspace modes across Duo portrait and Comma widths
+  for sz in [(669.0, 951.0, true), (700.0, 844.0, false)] {
+    for rw_on in [false, true] {
+      let mode = if rw_on { "place-remote-folders" } else { "place-remote" }
+      let (t, src, _sizes) = tape_remote_tester(mode, sz.0, sz.1, sz.2, rw_on)
+      let control_btn = sf::t("web-pages.screen.panel")
+      let kb = sf::t("android-misc.screen.keyboard")
+      let paste = sf::t("android-misc.screen.paste")
+      let tag = "\{sz.0.to_int()}x\{sz.1.to_int()} rw=\{rw_on}"
+      if !sfdesk::is_wide(t.ctx()) || !sfdesk::wide.tape.get() { fail(t, "\{tag}: expected taped_shell") }
+      if !rw_on { sfbase::remote_tab_open(src, "ws1", .Screen(screen_at)) |> ignore }
+      sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Page))
+      t.run_for(ui::move_most_ms)
+      let mut top_bar_bottom = -1.0
+      let mut foot_y = -1.0
+      for s in t.semantics() {
+        if s.hidden { continue }
+        let (_, sy, _, sh) = s.rect
+        if s.label == control_btn && sy + sh > top_bar_bottom { top_bar_bottom = sy + sh }
+        if (s.label == kb || s.label == paste) && sy > foot_y { foot_y = sy }
+      }
+      if top_bar_bottom < 0.0 { fail(t, "\{tag}: top bar control button missing") }
+      if foot_y < sz.1 * 0.65 || foot_y >= sz.1 { fail(t, "\{tag}: foot controls outside card bottom y=\{foot_y} win_h=\{sz.1}") }
+      if foot_y - top_bar_bottom < 400.0 { fail(t, "\{tag}: screen stage collapsed gap=\{foot_y - top_bar_bottom}") }
+      t.dispose()
+      sf::set_comma_look(prev_comma)
+    }
+  }
+  // 2. Remote terminal (.Terminal): exact rows match actual terminal box height in both Comma and default looks
+  let term_cases : Array[(String, Double, Double, Bool, Bool, Bool, Int)] = [
+    ("place-remote-tabs", 700.0, 844.0, false, false, true, 37),
+    ("place-remote-tabs", 669.0, 844.0, true, false, true, 36),
+    ("place-remote-arc", 669.0, 844.0, true, true, true, 36),
+    ("place-remote-tabs", 669.0, 951.0, true, false, true, 41),
+    ("place-remote-tabs", 700.0, 844.0, false, false, false, 36),
+    ("place-remote-tabs", 669.0, 844.0, true, false, false, 35),
+    ("place-remote-arc", 669.0, 844.0, true, true, false, 35),
+    ("place-remote-tabs", 669.0, 951.0, true, false, false, 40),
+  ]
+  for tc in term_cases {
+    let (mode, w, h, able, rw_on, comma, want_rows) = tc
+    let tag = "term \{w.to_int()}x\{h.to_int()} rw=\{rw_on} comma=\{comma}"
+    let (t, _src, sizes) = tape_remote_tester(mode, w, h, able, rw_on, comma=comma)
+    if !sfdesk::is_wide(t.ctx()) || !sfdesk::wide.tape.get() { fail(t, "\{tag}: expected taped_shell") }
+    sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Page))
+    t.run_for(ui::move_most_ms)
+    let box_h = tape_remote_terminal_box_h(t)
+    if box_h < 400.0 {
+      fail(t, "\{tag}: terminal box collapsed h=\{box_h}")
+    }
+    if sizes.is_empty() {
+      fail(t, "\{tag}: no terminal.view/resize recorded")
+    }
+    let eff_rows = sizes[sizes.length() - 1].2
+    let fit_rows = ((box_h - 20.0) / 19.0).to_int()
+    if eff_rows.to_double() * 19.0 + 20.0 > box_h || eff_rows != fit_rows || eff_rows != want_rows {
+      fail(t, "\{tag}: rows=\{eff_rows} want=\{want_rows} fit=\{fit_rows} box_h=\{box_h} first=\{sizes[0].0}:\{sizes[0].1}x\{sizes[0].2} last=\{sizes[sizes.length() - 1].0}:\{sizes[sizes.length() - 1].1}x\{sizes[sizes.length() - 1].2}")
+    }
+    t.dispose()
+    sf::set_comma_look(prev_comma)
+  }
+  // 2b. Fresh terminal opened after bars are already known: initial terminal.view itself must send exact 36/35 rows
+  // (no resize fallback and no phantom 52pt takeover strip while state is still pending).
+  for pair in [(true, 36), (false, 35)] {
+    let (comma, want_rows) = pair
+    let (tf, _sf, f_sizes) = tape_remote_tester("place-remote", 669.0, 844.0, true, true, comma=comma, corners_held=false)
+    if !sfdesk::is_wide(tf.ctx()) || !sfdesk::wide.tape.get() { fail(tf, "fresh term: expected taped_shell") }
+    sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Page))
+    tf.run_for(ui::move_most_ms)
+    let before_open = f_sizes.length()
+    let tid = sfbase::remote_space_open("ws1", .Terminal(sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-2", watch: false, cwd: "~/still.fail" }))
+    sfbase::remote_space_select("ws1", tid)
+    tf.run_for(ui::move_most_ms)
+    if f_sizes.length() <= before_open { fail(tf, "fresh term comma=\{comma}: no terminal.view sent after opening tab") }
+    let init_req = f_sizes[before_open]
+    let fresh_box_h = tape_remote_terminal_box_h(tf)
+    if init_req.0 != "view" || init_req.2 != want_rows {
+      fail(tf, "fresh term 669x844 rw=true comma=\{comma}: initial \{init_req.0} rows=\{init_req.2} want=\{want_rows} box_h=\{fresh_box_h}")
+    }
+    tf.dispose()
+    sf::set_comma_look(prev_comma)
+  }
+  // 3. Empty / launchpad state (remoteWorkspace=true, no active tab): inner canvas rect fills card height
+  let (tl, _sl, _lsizes) = tape_remote_tester("place-remote", 700.0, 844.0, false, true, comma=true)
+  if !sfdesk::is_wide(tl.ctx()) || !sfdesk::wide.tape.get() { fail(tl, "launchpad: expected taped_shell") }
+  sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Page))
+  tl.run_for(ui::move_most_ms)
+  if tl.find("Willow") is Option::None { fail(tl, "launchpad missing station content") }
+  let (lp_layers, lp_min_h) = tape_remote_launchpad_inner_h(tl)
+  if lp_layers < 2 || lp_min_h < 400.0 {
+    fail(tl, "launchpad collapsed: layers=\{lp_layers} min_h=\{lp_min_h}")
+  }
+  tl.dispose()
+  sf::set_comma_look(prev_comma)
+  // 4. paned_shell (1194x834, nav_able=false, bars={47,34}) remote terminal rows match actual box height
+  let (tp, _sp, p_sizes) = tape_remote_tester("place-remote-tabs", 1194.0, 834.0, false, false, comma=true)
+  if !sfdesk::is_wide(tp.ctx()) || sfdesk::wide.tape.get() { fail(tp, "paned_shell: expected non-tape wide shell") }
+  let p_box_h = tape_remote_terminal_box_h(tp)
+  if p_box_h < 400.0 || p_sizes.is_empty() {
+    fail(tp, "paned_shell 1194x834: box_h=\{p_box_h} sizes=\{p_sizes.length()}")
+  }
+  let p_rows = p_sizes[p_sizes.length() - 1].2
+  let p_fit = ((p_box_h - 20.0) / 19.0).to_int()
+  if p_rows.to_double() * 19.0 + 20.0 > p_box_h || p_rows != p_fit {
+    fail(tp, "paned_shell 1194x834: rows=\{p_rows} fit=\{p_fit} box_h=\{p_box_h}")
+  }
+  tp.dispose()
+  sf::set_comma_look(prev_comma)
+}
+
+///|
+test "tape_remote_resize: switching reused terminal from taped_shell 700x844 to paned_shell 1194x620 sends matching cols and rows" {
+  let prev_comma = sf::comma_look_now()
+  let mut fail = ""
+  let (t, _src, sizes) = tape_remote_tester("place-remote-tabs", 700.0, 844.0, false, false, comma=true)
+  if !sfdesk::is_wide(t.ctx()) || !sfdesk::wide.tape.get() {
+    fail = "initial 700x844: expected taped_shell"
+  } else {
+    sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Page))
+    t.run_for(ui::move_most_ms)
+    if sizes.is_empty() {
+      fail = "initial 700x844: no terminal.view/resize recorded"
+    } else {
+      let init = sizes[sizes.length() - 1]
+      if init.1 != 80 || init.2 != 37 {
+        fail = "initial 700x844: got \{init.0} \{init.1}x\{init.2} want=80x37"
+      } else {
+        let before = sizes.length()
+        t.resize(1194.0, 620.0)
+        t.run_for(ui::move_most_ms)
+        if !sfdesk::is_wide(t.ctx()) || sfdesk::wide.tape.get() {
+          fail = "after resize 1194x620: expected paned_shell"
+        } else {
+          let (_box_w, box_h) = tape_remote_terminal_box(t)
+          let last = sizes[sizes.length() - 1]
+          let fit_rows = ((box_h - 20.0) / 19.0).to_int()
+          if sizes.length() <= before || last.0 != "resize" || last.1 != 116 || last.2 != 25 || last.2 != fit_rows {
+            fail = "after resize 1194x620: count \{before}->\{sizes.length()} last=\{last.0}:\{last.1}x\{last.2} want=resize:116x25 fit_rows=\{fit_rows} box_h=\{box_h}"
+          } else {
+            let before_back = sizes.length()
+            t.resize(700.0, 844.0)
+            t.run_for(ui::move_most_ms)
+            if !sfdesk::is_wide(t.ctx()) || !sfdesk::wide.tape.get() {
+              fail = "after resize back 700x844: expected taped_shell"
+            } else {
+              let (_back_w, back_h) = tape_remote_terminal_box(t)
+              let back = sizes[sizes.length() - 1]
+              let back_fit = ((back_h - 20.0) / 19.0).to_int()
+              if sizes.length() <= before_back || back.0 != "resize" || back.1 != 80 || back.2 != 37 || back.2 != back_fit {
+                fail = "after resize back 700x844: count \{before_back}->\{sizes.length()} last=\{back.0}:\{back.1}x\{back.2} want=resize:80x37 fit_rows=\{back_fit} box_h=\{back_h}"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  t.dispose()
+  sf::set_comma_look(prev_comma)
+  if fail != "" {
+    panic(fail)
+  }
+}
+
+///|
+test "side_terminal_full_window_roundtrip: opening side terminal full-window and popping back restores side cols and rows" {
+  let prev_comma = sf::comma_look_now()
+  let fail = fn(t : ui::Tester, msg : String) {
+    t.dispose()
+    sf::set_comma_look(prev_comma)
+    panic(msg)
+  }
+  new_run()
+  let sizes : Array[(String, Int, Int)] = []
+  let base = sffixture::fixture("chat-terminal-side")
+  let rec_size = fn(kind : String, params : codec::Json) {
+    let c = match settings::field(Some(params), "cols") {
+      Some(codec::Json::Number(v, _)) => v.to_int()
+      _ => 0
+    }
+    let r = match settings::field(Some(params), "rows") {
+      Some(codec::Json::Number(v, _)) => v.to_int()
+      _ => 0
+    }
+    if c > 0 && r > 0 {
+      sizes.push((kind, c, r))
+    }
+  }
+  let src = sfbase::Source::{
+    ..base,
+    call: fn(name, params, done) {
+      if name == "terminal.resize" {
+        rec_size("resize", params)
+      }
+      (base.call)(name, params, done)
+    },
+    stream: fn(name, params, bytes, on_val, done) {
+      if name == "terminal.view" {
+        rec_size("view", params)
+      }
+      (base.stream)(name, params, bytes, on_val, done)
+    },
+  }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
+  sfbase::open_chat(r)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/duo_wbtest_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  if sizes.is_empty() {
+    fail(t, "side terminal did not send initial terminal.view")
+  }
+  let side_init = sizes[sizes.length() - 1]
+  let side_cols = side_init.1
+  let side_rows = side_init.2
+  let after_side = sizes.length()
+  // Open the same terminal full-window while side panel stays mounted beneath.
+  sfbase::app.nav.push(.Terminal(sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-2", watch: false, cwd: "~/still.fail" }))
+  t.run_for(ui::move_most_ms)
+  if sizes.length() <= after_side {
+    fail(t, "full-window terminal did not send terminal.resize (count stayed \{after_side}, side=\{side_cols}x\{side_rows})")
+  }
+  let full_last = sizes[sizes.length() - 1]
+  if full_last.0 != "resize" || full_last.1 <= side_cols || full_last.2 < side_rows {
+    fail(t, "full-window terminal did not expand past side size: side=\{side_cols}x\{side_rows} full=\{full_last.0}:\{full_last.1}x\{full_last.2}")
+  }
+  let after_full = sizes.length()
+  // Pop back to chat: the still-mounted side terminal must automatically resize back to exact side dimensions.
+  sfbase::app.nav.pop() |> ignore
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::app.nav.top() == sfbase::Page::Chat(r)) {
+    fail(t, "expected nav.pop() to return to Chat(r)")
+  }
+  let back_last = sizes[sizes.length() - 1]
+  if sizes.length() <= after_full || back_last.0 != "resize" || back_last.1 != side_cols || back_last.2 != side_rows {
+    fail(t, "after nav.pop(), side terminal did not restore exact size: count \{after_full}->\{sizes.length()} back=\{back_last.0}:\{back_last.1}x\{back_last.2} want=resize:\{side_cols}x\{side_rows} (full=\{full_last.1}x\{full_last.2})")
+  }
+  t.dispose()
+  sf::set_comma_look(prev_comma)
+}
+
+///|
+test "parked_side_terminal_roundtrip: parked chat A restores size from remote, and parked chat B does not block A resize" {
+  let prev_comma = sf::comma_look_now()
+  let fail = fn(t : ui::Tester, msg : String) {
+    t.dispose()
+    sf::set_comma_look(prev_comma)
+    panic(msg)
+  }
+  // Counterexample A: Chat A side term-2 -> Remote place term-2 -> return to Chat A
+  new_run()
+  let sizes : Array[(String, Int, Int)] = []
+  let base = sffixture::fixture("chat-terminal-side")
+  let rec_size = fn(kind : String, params : codec::Json) {
+    let c = match settings::field(Some(params), "cols") {
+      Some(codec::Json::Number(v, _)) => v.to_int()
+      _ => 0
+    }
+    let r = match settings::field(Some(params), "rows") {
+      Some(codec::Json::Number(v, _)) => v.to_int()
+      _ => 0
+    }
+    if c > 0 && r > 0 {
+      sizes.push((kind, c, r))
+    }
+  }
+  let src = sfbase::Source::{
+    ..base,
+    call: fn(name, params, done) {
+      if name == "terminal.resize" {
+        rec_size("resize", params)
+      }
+      (base.call)(name, params, done)
+    },
+    stream: fn(name, params, bytes, on_val, done) {
+      if name == "terminal.view" {
+        rec_size("view", params)
+      }
+      (base.stream)(name, params, bytes, on_val, done)
+    },
+  }
+  let a : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
+  let b : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "修复回放", station_name: "Willow", chat_id: "" }
+  sfbase::open_chat(a)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/duo_wbtest_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  if sizes.is_empty() {
+    fail(t, "chat A side terminal missing initial terminal.view")
+  }
+  let (a_cols, a_rows) = (sizes[sizes.length() - 1].1, sizes[sizes.length() - 1].2)
+  // Go to Remote and open the same term-2 (parks Chat A in wide shell).
+  sfbase::open_page(.Place("remote"))
+  t.run_for(ui::move_most_ms)
+  sfbase::remote_tab_open(src, "ws1", .Terminal(sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-2", watch: false, cwd: "~/still.fail" })) |> ignore
+  t.run_for(ui::move_most_ms)
+  let remote_last = sizes[sizes.length() - 1]
+  if remote_last.0 != "resize" || remote_last.1 <= a_cols {
+    fail(t, "remote term-2 did not resize wider than chat A \{a_cols}x\{a_rows}: got \{remote_last.0}:\{remote_last.1}x\{remote_last.2}")
+  }
+  let after_remote = sizes.length()
+  // Return to parked Chat A: must wake and restore A's exact side size.
+  sfbase::open_chat(a)
+  t.run_for(ui::move_most_ms)
+  let back_a = sizes[sizes.length() - 1]
+  if sizes.length() <= after_remote || back_a.0 != "resize" || back_a.1 != a_cols || back_a.2 != a_rows {
+    fail(t, "returning to parked chat A did not restore \{a_cols}x\{a_rows}: count \{after_remote}->\{sizes.length()} back=\{back_a.0}:\{back_a.1}x\{back_a.2} (remote=\{remote_last.1}x\{remote_last.2})")
+  }
+  // Counterexample B: Chat B also opens side term-2, then return to A (parking B), then shrink window 800 -> 600.
+  sfbase::open_chat(b)
+  t.run_for(ui::move_most_ms)
+  sfdesk::station_page_beside(src, b, .Terminal(sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-2", watch: false, cwd: "~/still.fail" })) |> ignore
+  t.run_for(ui::move_most_ms)
+  sfbase::open_chat(a)
+  t.run_for(ui::move_most_ms)
+  let before_shrink = sizes.length()
+  t.resize(1280.0, 600.0)
+  t.run_for(ui::move_most_ms)
+  let shrunk = sizes[sizes.length() - 1]
+  if sizes.length() <= before_shrink || shrunk.0 != "resize" || shrunk.1 != a_cols || shrunk.2 >= a_rows {
+    fail(t, "parked chat B blocked visible chat A resize on 800->600: count \{before_shrink}->\{sizes.length()} last=\{shrunk.0}:\{shrunk.1}x\{shrunk.2} (a=\{a_cols}x\{a_rows})")
+  }
+  t.dispose()
+  sf::set_comma_look(prev_comma)
+}
+
+///|
+test "multi_window_minimize_focus: minimizing main window yields term-2 resize to focused chat window and restoring main reclaims it" {
+  let prev_comma = sf::comma_look_now()
+  let fail = fn(t : ui::Tester, msg : String) {
+    t.dispose()
+    sf::set_comma_look(prev_comma)
+    panic(msg)
+  }
+  new_run()
+  let sizes : Array[(String, Int, Int)] = []
+  let inputs : Array[String] = []
+  let base = sffixture::fixture("chat-terminal-side")
+  let rec_size = fn(kind : String, params : codec::Json) {
+    let c = match settings::field(Some(params), "cols") {
+      Some(codec::Json::Number(v, _)) => v.to_int()
+      _ => 0
+    }
+    let r = match settings::field(Some(params), "rows") {
+      Some(codec::Json::Number(v, _)) => v.to_int()
+      _ => 0
+    }
+    if c > 0 && r > 0 {
+      sizes.push((kind, c, r))
+    }
+  }
+  let src = sfbase::Source::{
+    ..base,
+    call: fn(name, params, done) {
+      if name == "terminal.resize" {
+        rec_size("resize", params)
+      } else if name == "terminal.input" {
+        inputs.push(settings::text(Some(params), "text"))
+      }
+      (base.call)(name, params, done)
+    },
+    stream: fn(name, params, bytes, on_val, done) {
+      if name == "terminal.view" {
+        rec_size("view", params)
+      }
+      (base.stream)(name, params, bytes, on_val, done)
+    },
+  }
+  let chat : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
+  let other : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "修复回放", station_name: "Willow", chat_id: "" }
+  let term_at = sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-2", watch: false, cwd: "~/still.fail" }
+  let term_tab = "terminal:[\"ws1/st1\",\"term-2\",\"~/still.fail\"]"
+  sfbase::open_chat(other)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1440.0, h=944.0, platform=0, loc="src/sfapp/duo_wbtest_test.pion@stillfail")
+  beside_windows(t, w=721.0, h=769.0)
+  t.run_for(ui::move_most_ms)
+  if !sfbase::chat_window_open(src, chat) {
+    fail(t, "failed to open detached chat window")
+  }
+  t.run_for(ui::move_most_ms)
+  let wid = match sfbase::chat_window_of(chat.station, chat.session) {
+    Some(id) => id
+    Option::None => {
+      fail(t, "chat_window_of returned None")
+      0
+    }
+  }
+  t.set_window_beside_size(wid, 721.0, 769.0)
+  t.set_window_state(0, true, false)
+  t.set_window_state(wid, true, true)
+  t.run_for(ui::move_most_ms)
+  t.in_window(wid, fn() {
+    sfdesk::side_tab_open(src, chat, term_tab) |> ignore
+  })
+  t.run_for(ui::move_most_ms)
+  if sizes.is_empty() {
+    fail(t, "detached chat window term-2 did not send initial terminal.view")
+  }
+  let (cw_cols, cw_rows) = (sizes[sizes.length() - 1].1, sizes[sizes.length() - 1].2)
+  // Main window opens the same terminal full-window and takes over with larger size.
+  t.set_window_state(wid, true, false)
+  t.set_window_state(0, true, true)
+  sfbase::app.nav.push(.Terminal(term_at))
+  t.run_for(ui::move_most_ms)
+  let main_last = sizes[sizes.length() - 1]
+  if main_last.1 <= cw_cols || main_last.2 <= cw_rows {
+    fail(t, "main 1440x944 did not take over larger size: chat=\{cw_cols}x\{cw_rows} main=\{main_last.0}:\{main_last.1}x\{main_last.2}")
+  }
+  let (main_cols, main_rows) = (main_last.1, main_last.2)
+  // Minimize main window and focus the detached chat window, then shrink height to 580.
+  t.set_window_state(0, false, false)
+  t.set_window_state(wid, true, true)
+  t.run_for(ui::move_most_ms)
+  t.set_window_beside_size(wid, 721.0, 580.0)
+  t.run_for(ui::move_most_ms)
+  let before_input = inputs.length()
+  let mut bx = 0.0
+  let mut by = 0.0
+  let mut bw = 0.0
+  let mut bh = 0.0
+  t.in_window(wid, fn() {
+    t.draw()
+    let near = fn(a : Double, b : Int) { (a - b.to_double() / 255.0).abs() < 0.005 }
+    for d in t.drawn_instances() {
+      if d[2] > 100.0 && d[3] > bh && near(d[8], 0x16) && near(d[9], 0x17) && near(d[10], 0x1A) && near(d[11], 0xFF) {
+        bx = d[0]
+        by = d[1]
+        bw = d[2]
+        bh = d[3]
+      }
+    }
+    t.tap(bx + bw / 2.0, by + bh / 2.0)
+    t.type_text("echo hi")
+  })
+  t.run_for(ui::move_most_ms)
+  let box_h = bh
+  if inputs.length() <= before_input {
+    fail(t, "typing in detached chat window did not emit terminal.input")
+  }
+  if box_h < 300.0 {
+    fail(t, "detached chat window 721x580 terminal box missing or collapsed: h=\{box_h}")
+  }
+  let want_rows = ((box_h - 20.0) / 19.0).to_int()
+  let last_after_min = sizes[sizes.length() - 1]
+  if last_after_min.0 != "resize" || last_after_min.2 != want_rows || last_after_min.2 == main_rows {
+    fail(t, "after minimizing main, detached window resize stayed \{last_after_min.0}:\{last_after_min.1}x\{last_after_min.2} (want rows=\{want_rows}, box_h=\{box_h}, main=\{main_cols}x\{main_rows})")
+  }
+  // Restore and focus main window: main must reclaim control and restore (main_cols, main_rows).
+  let before_restore = sizes.length()
+  t.set_window_state(wid, true, false)
+  t.set_window_state(0, true, true)
+  t.run_for(ui::move_most_ms)
+  let restored = sizes[sizes.length() - 1]
+  if sizes.length() <= before_restore || restored.0 != "resize" || restored.1 != main_cols || restored.2 != main_rows {
+    fail(t, "restoring main did not reclaim \{main_cols}x\{main_rows}: count \{before_restore}->\{sizes.length()} last=\{restored.0}:\{restored.1}x\{restored.2}")
+  }
+  t.dispose()
+  sf::set_comma_look(prev_comma)
 }

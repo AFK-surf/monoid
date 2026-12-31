@@ -980,13 +980,9 @@ fn ClientCore::adopt_commit_k(
 
 /// The `lock` topic's value with `replacedGenesis` where the stations reached say the root held was replaced
 /// (`lockView`): advisory, the way out being `lock.adoptNewRoot`.
-fn ClientCore::adopt_in_lock_view(self : ClientCore, ws : String, v : base_codec::Json) -> base_codec::Json {
-  match (self.replaced_genesis(ws), v) {
-    (Some(g), base_codec::Json::Obj(fs)) => {
-      let out = fs.copy()
-      out.push(("replacedGenesis", base_codec::json_str(g)))
-      base_codec::json_obj(out)
-    }
-    _ => v
+fn ClientCore::adopt_in_lock_view(self : ClientCore, ws : String, v : core_bus::TypedLockView) -> core_bus::TypedLockView {
+  match self.replaced_genesis(ws) {
+    Some(g) => core_bus::TypedLockView::{ ..v, replaced_genesis: Some(g) }
+    None => v
   }
 }

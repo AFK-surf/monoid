@@ -1,0 +1,498 @@
+// Real SQLite regression tests for `cc_switch_station.pion` batch preloading
+// (single `station_part_batch(..., "chat")` + single `preload_profiled_overviews(..., fit=true)`),
+// shared `(switch_chats, handoffs_active_jobs)` caching/invalidation, local early return,
+// and `move_overviews` leaving `kept_base` deferred when `station_part` is verified.
+
+import "base_codec"
+import "core_bus"
+import "effect"
+import "present"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+let SWB_CHAT_BATCH : String = "FROM json_each(?1) AS j LEFT JOIN station_part "
+let SWB_CHAT_ONE : String = "SELECT chat IS NOT NULL"
+let SWB_PROFILED_BATCH : String = "SELECT j.value, p.profiled IS NOT NULL"
+let SWB_PROFILED_ONE : String = "SELECT profiled IS NOT NULL, profiled"
+let SWB_FITS_BATCH : String = "SELECT f.address, f.readable FROM json_each(?1) AS a CROSS JOIN station_fit f"
+let SWB_FIT_ONE : String = "SELECT readable FROM station_fit "
+
+fn swb_must(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("switch_station_batch test: " + msg)
+  }
+}
+
+fn swb_asked(s : sqlite_shell::SqliteShell, from : Int, to : Int, needle : String) -> Int {
+  let mut n = 0
+  for i in from..<to {
+    if s.ran[i].contains(needle) { n += 1 }
+  }
+  n
+}
+
+fn swb_asked_peer(s : sqlite_shell::SqliteShell, from : Int, to : Int, needle : String, local_addr : String) -> Int {
+  let mut n = 0
+  for i in from..<to {
+    if !s.ran[i].contains(needle) { continue }
+    let is_local = i < s.ran_params.length() && s.ran_params[i].length() > 0 && match s.ran_params[i][0] {
+      base_codec::Json::Str(v) => v == local_addr
+      _ => false
+    }
+    if !is_local { n += 1 }
+  }
+  n
+}
+
+fn swb_profile(id : String, rt : String, model : String, used_pct : Int, resets_at : Int64) -> String {
+  "{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"runtime\":\"" + rt + "\",\"runtimes\":[\"" + rt + "\"],\"access\":{\"kind\":\"subscription\",\"key\":\"\"},\"home\":\"/h\",\"homeExists\":true,\"models\":[\"" + model +
+  "\"],\"env\":[],\"usedBy\":[],\"loginCommand\":\"\",\"check\":{\"state\":\"ok\",\"detail\":\"\",\"checkedAt\":1000},\"quota\":{\"state\":\"ok\",\"checkedAt\":1000,\"windows\":[{\"label\":\"5h\",\"minutes\":300,\"usedPercent\":" +
+  used_pct.to_string() + ",\"resetsAt\":" + resets_at.to_string() + "}]}}"
+}
+
+fn swb_profile_fresh(id : String, rt : String, model : String, used_pct : Int, checked_at : Int64, resets_at : Int64) -> String {
+  "{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"runtime\":\"" + rt + "\",\"runtimes\":[\"" + rt + "\"],\"access\":{\"kind\":\"subscription\",\"key\":\"\"},\"home\":\"/h\",\"homeExists\":true,\"models\":[\"" + model +
+  "\"],\"env\":[],\"usedBy\":[],\"loginCommand\":\"\",\"check\":{\"state\":\"ok\",\"detail\":\"\",\"checkedAt\":" + checked_at.to_string() + "},\"quota\":{\"state\":\"ok\",\"checkedAt\":" +
+  checked_at.to_string() + ",\"windows\":[{\"label\":\"5h\",\"minutes\":300,\"usedPercent\":" + used_pct.to_string() + ",\"resetsAt\":" + resets_at.to_string() + "}]}}"
+}
+
+fn swb_overview(id : String, name : String, features : String, profiles : String) -> String {
+  let _ = (id, name)
+  "{\"viewer\":{\"via\":\"local\"},\"processes\":[],\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"slackUsers\":[],\"slackTeams\":[],\"logins\":[],\"connects\":[],\"features\":" + features +
+  ",\"profiles\":[" + profiles + "]}"
+}
+
+fn swb_setup_cluster(n : Int, local_profiles : String) -> (ClientCore, sqlite_shell::SqliteShell) {
+  let (core, sh) = pool_open(n)
+  let rows : Array[base_codec::Json] = []
+  for i in 1..<(n + 1) {
+    let id = "st" + i.to_string()
+    let mode = if i == 12 { "tasks" } else { "default" }
+    rows.push(base_codec::json_obj([
+      ("id", base_codec::json_str(id)),
+      ("name", base_codec::json_str("Station " + i.to_string())),
+      ("online", base_codec::json_bool(true)),
+      ("mode", base_codec::json_str(mode)),
+    ]))
+  }
+  pool_roster(core, rows)
+  let local_feats = "[\"terminal\",\"scheduling\",\"authActions\",\"rateLimitActions\",\"handoffActiveJobs\"]"
+  ce_send(core, pcs_address(1), "overview", swb_overview("st1", "Station 1", local_feats, local_profiles))
+  core.station_links.set(pcs_address(1), sws_link("online"))
+  // Seed 12 peers (st2..st13):
+  // - st2, st3, st4: scheduling + handoffActiveJobs, ready claude (left 40, 80, 60)
+  // - st5, st6: scheduling only (no handoffActiveJobs), ready claude (left 95, 50)
+  // - st7: scheduling + handoffActiveJobs, exhausted claude resetting at 1500000 (triggers chat_again_in)
+  // - st8, st9, st10, st11: Node stations (no scheduling) -> excluded from switchable & profiled preload
+  // - st12: tasks mode -> skipped before candidate list
+  // - st13: scheduling only, ready claude (left 70)
+  for i in 2..<(n + 1) {
+    let id = "st" + i.to_string()
+    let addr = pcs_address(i)
+    let name = "Station " + i.to_string()
+    let feats = match i {
+      2 | 3 | 4 | 7 => "[\"terminal\",\"scheduling\",\"handoffActiveJobs\"]"
+      5 | 6 | 13 => "[\"terminal\",\"scheduling\"]"
+      _ => "[\"terminal\"]"
+    }
+    let prof = match i {
+      2 => swb_profile("p" + i.to_string(), "claude", "claude-sonnet-4-6", 60, 4000000000000L)
+      3 => swb_profile("p" + i.to_string(), "claude", "claude-sonnet-4-6", 20, 4000000000000L)
+      4 => swb_profile("p" + i.to_string(), "claude", "claude-sonnet-4-6", 40, 4000000000000L)
+      5 => swb_profile("p" + i.to_string(), "claude", "claude-sonnet-4-6", 5, 4000000000000L)
+      6 => swb_profile("p" + i.to_string(), "claude", "claude-sonnet-4-6", 50, 4000000000000L)
+      7 => swb_profile("p" + i.to_string(), "claude", "claude-sonnet-4-6", 100, 1500000L)
+      13 => swb_profile("p" + i.to_string(), "claude", "claude-sonnet-4-6", 30, 4000000000000L)
+      _ => swb_profile("p" + i.to_string(), "claude", "claude-sonnet-4-6", 10, 4000000000000L)
+    }
+    ce_send(core, addr, "overview", swb_overview(id, name, feats, prof))
+    core.station_links.set(addr, sws_link("online"))
+  }
+  swb_must(pcs_int(core, "SELECT count(*) FROM station_part_profiles WHERE profiles IS NULL AND json_type(profiled, '$.profiles') = 'integer'") == n, "all station parts kept slim")
+  swb_must(pcs_int(core, "SELECT count(*) FROM station_fit WHERE shapes = '" + store::OVERVIEW_FIT_KEY + "' AND readable = 1") == n, "all station overviews readable: got " + pcs_int(core, "SELECT count(*) FROM station_fit WHERE shapes = '" + store::OVERVIEW_FIT_KEY + "' AND readable = 1").to_string())
+  (core, sh)
+}
+
+fn swb_cold(core : ClientCore) -> Unit {
+  core.invalidate_overview_cache("")
+  core.db.row_caches.remove("station_part_hot_val")
+  core.db.row_caches.remove("station_part_cold_val")
+  core.overview_cache.reset_borrow("")
+}
+
+fn swb_target_summary(sw : core_bus::TypedChatSwitchStation) -> String {
+  let parts : Array[String] = []
+  for t in sw.targets.items {
+    let aj = if t.handoff_active_jobs == Some(true) { ":aj" } else { "" }
+    let left = match t.left { Some(l) => ":" + l.to_string(); None => "" }
+    parts.push(t.id + "(" + t.fit + left + aj + ")")
+  }
+  parts.join(",")
+}
+
+test "switch_station batch: 13 online slim stations batch chat and profiled queries, 0 peer point reads, warm 0 SQL, exact ranking and chat_again_in" {
+  let local_spent = swb_profile("p1", "claude", "claude-sonnet-4-6", 100, 4000000000000L)
+  let (core, sh) = swb_setup_cluster(13, local_spent)
+  let local_addr = pcs_address(1)
+  let agent_json = "{\"key\":\"k-rl\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":false,\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"rate_limit:quota exhausted\",\"startedAt\":4000,\"endedAt\":5000,\"activeJobs\":{\"total\":1,\"runningJobs\":1,\"portServices\":0,\"runningSchedules\":0,\"pausedSchedules\":0}}}"
+  let agent = match base_codec::json_parse(agent_json) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad agent json")
+  }
+  let out = st_view_of(base_codec::json_obj([
+    ("connect", base_codec::json_str("chat")),
+    ("agents", base_codec::json_arr([base_codec::json_obj([
+      ("stationAuto", base_codec::json_bool(false)),
+      ("session", agent),
+    ])])),
+  ]))
+  let host = TopicHost::{ ..core.own_topic_host(), now_ms: 1000000L, is_online: Some(fn(_) { true }) }
+
+  // Cold open: rate_limit with active jobs & active_jobs_handoff=true
+  swb_cold(core)
+  let from = sh.ran.length()
+  let (_, sw_opt) = core.switch_station_apply(local_addr, out, [agent], host, auth_actions=true, rate_limit_actions=true, active_jobs_handoff=true)
+  let to = sh.ran.length()
+  let chat_batches = swb_asked(sh, from, to, SWB_CHAT_BATCH)
+  let chat_ones = swb_asked_peer(sh, from, to, SWB_CHAT_ONE, local_addr)
+  let prof_batches = swb_asked(sh, from, to, SWB_PROFILED_BATCH)
+  let prof_ones = swb_asked_peer(sh, from, to, SWB_PROFILED_ONE, local_addr)
+  let fit_batches = swb_asked(sh, from, to, SWB_FITS_BATCH)
+  let fit_ones = swb_asked_peer(sh, from, to, SWB_FIT_ONE, local_addr)
+  let summary = match sw_opt {
+    Some(sw) => swb_target_summary(sw)
+    None => panic("expected switchStation: chat_batch=" + chat_batches.to_string() + " chat_one=" + chat_ones.to_string() + " prof_batch=" + prof_batches.to_string() + " prof_one=" + prof_ones.to_string() + " fit_batch=" + fit_batches.to_string() + " fit_one=" + fit_ones.to_string())
+  }
+  // Expected ranking:
+  // - activeJobs capable first (st3 left=80, st4 left=60, st2 left=40)
+  // - then non-activeJobs capable (st5 left=95, st13 left=70, st6 left=50)
+  // - st7 exhausted (excluded, triggers chat_again_in for 1500000 - 1000000 = 500000ms)
+  // - st8..st11 Node (excluded), st12 tasks (excluded)
+  let want = "st3(ready:80:aj),st4(ready:60:aj),st2(ready:40:aj),st5(ready:95),st13(ready:70),st6(ready:50)"
+  swb_must(summary == want, "ranking mismatch: got=" + summary + " want=" + want)
+  swb_must(
+    chat_batches == 1 && chat_ones == 0 && prof_batches == 1 && prof_ones == 0 && fit_batches == 1 && fit_ones == 0,
+    "cold sql counts: chat_batch=" + chat_batches.to_string() + " chat_one=" + chat_ones.to_string() +
+    " prof_batch=" + prof_batches.to_string() + " prof_one=" + prof_ones.to_string() +
+    " fit_batch=" + fit_batches.to_string() + " fit_one=" + fit_ones.to_string() + " ranking=" + summary,
+  )
+  // Verify st7 scheduled chat_again_in retry.
+  swb_must(core.device_pages.cold_at == Some(1500000L), "chat_again_in scheduled for st7 reset: " + match core.device_pages.cold_at { Some(v) => v.to_string(); None => "none" })
+
+  // Warm reopen: clear SQLite part row caches so 0 peer SQL strictly proves OverviewCache.switch_chats served the hit.
+  core.db.row_caches.remove("station_part_hot_val")
+  core.db.row_caches.remove("station_part_cold_val")
+  let warm_from = sh.ran.length()
+  let (_, warm_opt) = core.switch_station_apply(local_addr, out, [agent], host, auth_actions=true, rate_limit_actions=true, active_jobs_handoff=true)
+  let warm_to = sh.ran.length()
+  let warm_summary = match warm_opt { Some(sw) => swb_target_summary(sw); None => panic("expected warm switchStation") }
+  swb_must(warm_summary == want, "warm ranking mismatch: " + warm_summary)
+  swb_must(
+    swb_asked(sh, warm_from, warm_to, SWB_CHAT_BATCH) == 0 &&
+    swb_asked_peer(sh, warm_from, warm_to, SWB_CHAT_ONE, local_addr) == 0 &&
+    swb_asked(sh, warm_from, warm_to, SWB_PROFILED_BATCH) == 0 &&
+    swb_asked_peer(sh, warm_from, warm_to, SWB_PROFILED_ONE, local_addr) == 0 &&
+    swb_asked(sh, warm_from, warm_to, SWB_FITS_BATCH) == 0 &&
+    swb_asked_peer(sh, warm_from, warm_to, SWB_FIT_ONE, local_addr) == 0,
+    "warm reopen must run 0 peer SQL queries: chat_batch=" + swb_asked(sh, warm_from, warm_to, SWB_CHAT_BATCH).to_string() +
+    " chat_one=" + swb_asked_peer(sh, warm_from, warm_to, SWB_CHAT_ONE, local_addr).to_string() +
+    " prof_batch=" + swb_asked(sh, warm_from, warm_to, SWB_PROFILED_BATCH).to_string() +
+    " prof_one=" + swb_asked_peer(sh, warm_from, warm_to, SWB_PROFILED_ONE, local_addr).to_string() +
+    " fit_batch=" + swb_asked(sh, warm_from, warm_to, SWB_FITS_BATCH).to_string() +
+    " fit_one=" + swb_asked_peer(sh, warm_from, warm_to, SWB_FIT_ONE, local_addr).to_string(),
+  )
+
+  // Cold open: auth failure path also batches strictly with 0 peer point reads.
+  let auth_json = "{\"key\":\"k-auth\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":false,\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"auth:expired\",\"startedAt\":4000,\"endedAt\":5000}}"
+  let auth_agent = match base_codec::json_parse(auth_json) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad auth json")
+  }
+  let auth_out = st_view_of(base_codec::json_obj([
+    ("connect", base_codec::json_str("chat")),
+    ("agents", base_codec::json_arr([base_codec::json_obj([
+      ("stationAuto", base_codec::json_bool(false)),
+      ("session", auth_agent),
+    ])])),
+  ]))
+  swb_cold(core)
+  let af = sh.ran.length()
+  let (_, auth_sw) = core.switch_station_apply(local_addr, auth_out, [auth_agent], host, auth_actions=true)
+  let at = sh.ran.length()
+  swb_must(auth_sw is Some(sw) && sw.targets.items.length() == 6, "auth targets count")
+  swb_must(
+    swb_asked(sh, af, at, SWB_CHAT_BATCH) == 1 &&
+    swb_asked_peer(sh, af, at, SWB_CHAT_ONE, local_addr) == 0 &&
+    swb_asked(sh, af, at, SWB_PROFILED_BATCH) == 1 &&
+    swb_asked_peer(sh, af, at, SWB_PROFILED_ONE, local_addr) == 0,
+    "auth cold sql counts must batch cleanly with 0 peer point reads",
+  )
+  sh.dispose()
+}
+
+test "switch_station batch: local usable account early-return performs 0 peer SQL queries" {
+  let local_ok = swb_profile_fresh("p1", "claude", "claude-sonnet-4-6", 10, 9000L, 4000000000000L)
+  let (core, sh) = swb_setup_cluster(13, local_ok)
+  let local_addr = pcs_address(1)
+  let auth_json = "{\"key\":\"k-local\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":false,\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"auth:expired\",\"startedAt\":4000,\"endedAt\":5000}}"
+  let agent = match base_codec::json_parse(auth_json) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad agent json")
+  }
+  let out = st_view_of(base_codec::json_obj([
+    ("connect", base_codec::json_str("chat")),
+    ("agents", base_codec::json_arr([base_codec::json_obj([
+      ("stationAuto", base_codec::json_bool(false)),
+      ("session", agent),
+    ])])),
+  ]))
+  let host = TopicHost::{ ..core.own_topic_host(), now_ms: 1000000L, is_online: Some(fn(_) { true }) }
+  swb_cold(core)
+  let from = sh.ran.length()
+  let (_, sw_opt) = core.switch_station_apply(local_addr, out, [agent], host, auth_actions=true)
+  let to = sh.ran.length()
+  swb_must(sw_opt.is_none(), "local usable account hides switchStation")
+  swb_must(
+    swb_asked(sh, from, to, SWB_CHAT_BATCH) == 0 &&
+    swb_asked_peer(sh, from, to, SWB_CHAT_ONE, local_addr) == 0 &&
+    swb_asked(sh, from, to, SWB_PROFILED_BATCH) == 0 &&
+    swb_asked_peer(sh, from, to, SWB_PROFILED_ONE, local_addr) == 0 &&
+    swb_asked(sh, from, to, SWB_FITS_BATCH) == 0 &&
+    swb_asked_peer(sh, from, to, SWB_FIT_ONE, local_addr) == 0,
+    "local early return must run 0 peer SQL queries: chat_batch=" + swb_asked(sh, from, to, SWB_CHAT_BATCH).to_string() +
+    " chat_one=" + swb_asked_peer(sh, from, to, SWB_CHAT_ONE, local_addr).to_string() +
+    " prof_batch=" + swb_asked(sh, from, to, SWB_PROFILED_BATCH).to_string() +
+    " prof_one=" + swb_asked_peer(sh, from, to, SWB_PROFILED_ONE, local_addr).to_string() +
+    " fit_batch=" + swb_asked(sh, from, to, SWB_FITS_BATCH).to_string() +
+    " fit_one=" + swb_asked_peer(sh, from, to, SWB_FIT_ONE, local_addr).to_string(),
+  )
+  sh.dispose()
+}
+
+test "switch_station batch: handoffs_active_jobs shares switch_chats cache, invalidates cleanly, and read-only never caches" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let name = "switch-caps-slim"
+  let c = co_open(rt, sh, name, 0)
+  for i in 0..<4 {
+    let addr = "ws/s" + i.to_string()
+    let feat = match i {
+      0 => "[\"scheduling\",\"handoffActiveJobs\"]"
+      1 => "[\"scheduling\"]"
+      _ => "[]"
+    }
+    let _ = pcb_ok(c.db.run("INSERT OR REPLACE INTO station(address, kind, json) VALUES (?, 'overview', ?)", params=[base_codec::json_str(addr), base_codec::json_str("{\"features\":" + feat + "}")]))
+  }
+  let _ = pcb_ok(c.db.flush_soon())
+  // First read populates (switches, handoffs_active_jobs) from one chat-part read per station.
+  let c_start = sh.ran.length()
+  swb_must(c.station_switches_chats_cached("ws/s0"), "s0 switches")
+  c.db.row_caches.remove("station_part_hot_val")
+  swb_must(c.station_handoffs_active_jobs_of("ws/s0"), "s0 active jobs")
+  swb_must(c.station_switches_chats_cached("ws/s1"), "s1 switches")
+  c.db.row_caches.remove("station_part_hot_val")
+  swb_must(!c.station_handoffs_active_jobs_of("ws/s1"), "s1 no active jobs")
+  swb_must(!c.station_switches_chats_cached("ws/s2"), "s2 no switch")
+  c.db.row_caches.remove("station_part_hot_val")
+  swb_must(!c.station_handoffs_active_jobs_of("ws/s2"), "s2 no active jobs")
+  swb_must(swb_asked(sh, c_start, sh.ran.length(), SWB_CHAT_ONE) == 3, "one chat read per station, not two: got " + swb_asked(sh, c_start, sh.ran.length(), SWB_CHAT_ONE).to_string())
+
+  // Second pass runs 0 SQL.
+  let w_start = sh.ran.length()
+  swb_must(c.station_handoffs_active_jobs_of("ws/s0") && !c.station_handoffs_active_jobs_of("ws/s1"), "warm hit")
+  swb_must(sh.ran.length() == w_start, "warm handoffs_active_jobs runs 0 SQL")
+
+  // Direct SQL overview update invalidates via rows_tables generation bump.
+  om_run(c.db, "UPDATE station SET json='{\"features\":[\"scheduling\",\"handoffActiveJobs\"]}' WHERE address='ws/s1' AND kind='overview'")
+  swb_must(c.station_handoffs_active_jobs_of("ws/s1"), "direct SQL update refreshes handoffs_active_jobs")
+
+  // Accounted drop_borrow_delta clears only the affected station.
+  swb_must(c.station_handoffs_active_jobs_of("ws/s0") && c.station_handoffs_active_jobs_of("ws/s1"), "re-warm s0 and s1")
+  let d = OverviewDelta::{
+    pc_changed: false, updates_changed: false, settings_page_changed: false, scheduling_enforced_changed: false,
+    model_changed: false, agent_changed: false, fit_changed: false, profiled_changed: false, borrow_changed: false,
+    settings_changed: false, row_changed: true, connects_changed: false, trusted: true,
+  }
+  c.overview_cache.drop_borrow_delta("ws/s0", Some(d))
+  swb_must(!c.overview_cache.switch_chats.contains("ws/s0") && c.overview_cache.switch_chats.contains("ws/s1"), "drop_borrow_delta clears only s0")
+
+  // drop_stations clears only matching workspace entries.
+  let _ = pcb_ok(c.db.run("INSERT OR REPLACE INTO station(address, kind, json) VALUES ('other/s0', 'overview', '{\"features\":[\"scheduling\",\"handoffActiveJobs\"]}')"))
+  let _ = pcb_ok(c.db.flush_soon())
+  swb_must(c.station_handoffs_active_jobs_of("ws/s1") && c.station_handoffs_active_jobs_of("other/s0"), "warm two ws")
+  c.overview_cache.drop_stations(fn(st : String) -> Bool { st.starts_with("ws/") })
+  swb_must(!c.overview_cache.switch_chats.contains("ws/s1") && c.overview_cache.switch_chats.contains("other/s0"), "drop_stations clears only ws")
+
+  // Read-only handle never populates cross-call switch_chats cache.
+  let ro = co_open(rt, sh, name, 0)
+  ro.db.set_read_only(true)
+  swb_must(ro.station_handoffs_active_jobs_of("ws/s0") && !ro.overview_cache.switch_chats.contains("ws/s0"), "read-only never writes switch_chats")
+  ro.db.close()
+  sh.dispose()
+}
+
+test "move_overviews: kept_base deferred state with verified station_part skips STATION_PROFILES_LIST" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let warm = or_core(rt, sh, "move-kept-base")
+  owf_whole(warm, ofo_fields(ocs_profiles(40), -1))
+  or_patch(warm, [("builtAt", base_codec::json_int(2)), ("move", base_codec::json_obj([("offered", base_codec::json_bool(true))]))])
+  let c = ocs_reopen(rt, sh, "move-kept-base", warm)
+  or_patch(c, or_readings(3, 501, 2, []))
+  swb_must(c.db.verified_tables.contains("station_part") && c.events.rd.kept_base.is_some() && c.events.rd.kept.is_none(), "precondition: station_part verified and kept_base deferred")
+  let info = present::StationInfo::{
+    address: OR_ST,
+    id: "a",
+    name: "A",
+    emoji: None,
+    icon: None,
+    os_icon: false,
+    online: true,
+    last_seen: None,
+    version: base_codec::Json::Null,
+    joined: true,
+  }
+  let before = sh.ran.length()
+  let docs = c.move_overviews("ws/src", [info])
+  let end = sh.ran.length()
+  swb_must(docs.contains(OR_ST), "move_overviews still returns target overview")
+  swb_must(pcs_asked(sh, before, end, store::STATION_PROFILES_LIST) == 0, "move_overviews must not trigger STATION_PROFILES_LIST")
+  swb_must(c.events.rd.kept_base.is_some() && c.events.rd.kept.is_none(), "kept_base stays deferred")
+  sh.dispose()
+}
+
+test "switch_station batch: preload_switch_caps SQL Err falls back per station and recovers all candidates and chat_again_in" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, DK_ACCT)
+  let fail_batch : Array[Int] = [0]
+  let fail_one : Array[Int] = [0]
+  let fail_ov : Array[Int] = [0]
+  let wrapped_sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.all" {
+        let q = match base_codec::json_get(args, "sql") {
+          Some(base_codec::Json::Str(v)) => v
+          _ => ""
+        }
+        if fail_batch[0] > 0 && q.contains(SWB_CHAT_BATCH) {
+          fail_batch[0] = fail_batch[0] - 1
+          return shell::AskResult::Err(shell::ShellError::{ message: "SQLITE_BUSY: injected chat batch err" })
+        }
+        if fail_one[0] > 0 && q.contains(SWB_CHAT_ONE) {
+          fail_one[0] = fail_one[0] - 1
+          return shell::AskResult::Err(shell::ShellError::{ message: "SQLITE_BUSY: injected chat one err" })
+        }
+        if fail_ov[0] > 0 && q.contains("s.kind = 'overview' AND json_valid(s.json)") {
+          fail_ov[0] = fail_ov[0] - 1
+          return shell::AskResult::Err(shell::ShellError::{ message: "SQLITE_BUSY: injected overview fallback err" })
+        }
+      }
+      sh.sh.ask(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let h = match store::open_account_db(wrapped_sh, DK_ACCT) {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("switch_station_batch err test: open: " + e.message)
+  }
+  let st = FileStation::new()
+  let core = ClientCore::new(OPS_WS, DL_ST, rt, h.db, st.transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  core.attach_station_transport(DL_ST, st.transport(), workspace=OPS_WS)
+  let me = mt_make_me("u-alice", "lin@example.com", [(OPS_WS, "Core", "owner")])
+  ch_must(core.commit_cloud_me(me, req_seq=1L) is Ok(true), "membership")
+  core.set_viewer("lin@example.com", sub="u-alice", role="owner")
+  core.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { 1000000L })
+  core.set_online(true)
+  let n = 13
+  let rows : Array[base_codec::Json] = []
+  for i in 1..<(n + 1) {
+    let id = "st" + i.to_string()
+    let mode = if i == 12 { "tasks" } else { "default" }
+    rows.push(base_codec::json_obj([
+      ("id", base_codec::json_str(id)),
+      ("name", base_codec::json_str("Station " + i.to_string())),
+      ("online", base_codec::json_bool(true)),
+      ("mode", base_codec::json_str(mode)),
+    ]))
+    if pcs_address(i) != DL_ST { core.attach_station_transport(pcs_address(i), st.transport(), workspace=OPS_WS) }
+  }
+  pool_roster(core, rows)
+  let local_spent = swb_profile("p1", "claude", "claude-sonnet-4-6", 100, 4000000000000L)
+  let local_feats = "[\"terminal\",\"scheduling\",\"authActions\",\"rateLimitActions\",\"handoffActiveJobs\"]"
+  ce_send(core, pcs_address(1), "overview", swb_overview("st1", "Station 1", local_feats, local_spent))
+  core.station_links.set(pcs_address(1), sws_link("online"))
+  for i in 2..<(n + 1) {
+    let id = "st" + i.to_string()
+    let addr = pcs_address(i)
+    let name = "Station " + i.to_string()
+    let feats = match i {
+      2 | 3 | 4 | 7 => "[\"terminal\",\"scheduling\",\"handoffActiveJobs\"]"
+      5 | 6 | 13 => "[\"terminal\",\"scheduling\"]"
+      _ => "[\"terminal\"]"
+    }
+    let prof = match i {
+      2 => swb_profile("p" + i.to_string(), "claude", "claude-sonnet-4-6", 60, 4000000000000L)
+      3 => swb_profile("p" + i.to_string(), "claude", "claude-sonnet-4-6", 20, 4000000000000L)
+      4 => swb_profile("p" + i.to_string(), "claude", "claude-sonnet-4-6", 40, 4000000000000L)
+      5 => swb_profile("p" + i.to_string(), "claude", "claude-sonnet-4-6", 5, 4000000000000L)
+      6 => swb_profile("p" + i.to_string(), "claude", "claude-sonnet-4-6", 50, 4000000000000L)
+      7 => swb_profile("p" + i.to_string(), "claude", "claude-sonnet-4-6", 100, 1500000L)
+      13 => swb_profile("p" + i.to_string(), "claude", "claude-sonnet-4-6", 30, 4000000000000L)
+      _ => swb_profile("p" + i.to_string(), "claude", "claude-sonnet-4-6", 10, 4000000000000L)
+    }
+    ce_send(core, addr, "overview", swb_overview(id, name, feats, prof))
+    core.station_links.set(addr, sws_link("online"))
+  }
+  let local_addr = pcs_address(1)
+  let agent_json = "{\"key\":\"k-err\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":false,\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"rate_limit:quota exhausted\",\"startedAt\":4000,\"endedAt\":5000,\"activeJobs\":{\"total\":1,\"runningJobs\":1,\"portServices\":0,\"runningSchedules\":0,\"pausedSchedules\":0}}}"
+  let agent = match base_codec::json_parse(agent_json) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad agent json")
+  }
+  let out = st_view_of(base_codec::json_obj([
+    ("connect", base_codec::json_str("chat")),
+    ("agents", base_codec::json_arr([base_codec::json_obj([
+      ("stationAuto", base_codec::json_bool(false)),
+      ("session", agent),
+    ])])),
+  ]))
+  let host = TopicHost::{ ..core.own_topic_host(), now_ms: 1000000L, is_online: Some(fn(_) { true }) }
+
+  // Force preload_switch_caps -> station_part_batch to return SqlResult::Err (batch Err + one_by_one Err).
+  swb_cold(core)
+  fail_batch[0] = 1
+  fail_one[0] = 1
+  fail_ov[0] = 1
+  let (_, sw_opt) = core.switch_station_apply(local_addr, out, [agent], host, auth_actions=true, rate_limit_actions=true, active_jobs_handoff=true)
+  swb_must(fail_batch[0] == 0 && fail_one[0] == 0 && fail_ov[0] == 0, "injected batch + one_by_one + overview SQL Err must all fire")
+  let want = "st3(ready:80:aj),st4(ready:60:aj),st2(ready:40:aj),st5(ready:95),st13(ready:70),st6(ready:50)"
+  let summary = match sw_opt {
+    Some(sw) => swb_target_summary(sw)
+    None => panic("expected fallback switchStation after preload_switch_caps SQL Err")
+  }
+  swb_must(summary == want, "fallback ranking mismatch: got=" + summary + " want=" + want)
+  swb_must(core.device_pages.cold_at == Some(1500000L), "fallback must still schedule chat_again_in for st7")
+  // Warm reopen after clearing SQLite row caches runs 0 peer SQL.
+  core.db.row_caches.remove("station_part_hot_val")
+  core.db.row_caches.remove("station_part_cold_val")
+  let wf = sh.ran.length()
+  let (_, warm_opt) = core.switch_station_apply(local_addr, out, [agent], host, auth_actions=true, rate_limit_actions=true, active_jobs_handoff=true)
+  let wt = sh.ran.length()
+  swb_must(match warm_opt { Some(sw) => swb_target_summary(sw) == want; None => false }, "warm fallback ranking ok")
+  swb_must(
+    swb_asked(sh, wf, wt, SWB_CHAT_BATCH) == 0 &&
+    swb_asked_peer(sh, wf, wt, SWB_CHAT_ONE, local_addr) == 0 &&
+    swb_asked(sh, wf, wt, SWB_PROFILED_BATCH) == 0 &&
+    swb_asked_peer(sh, wf, wt, SWB_PROFILED_ONE, local_addr) == 0 &&
+    swb_asked(sh, wf, wt, SWB_FITS_BATCH) == 0 &&
+    swb_asked_peer(sh, wf, wt, SWB_FIT_ONE, local_addr) == 0,
+    "warm reopen after fallback must run 0 peer SQL",
+  )
+  sh.dispose()
+}

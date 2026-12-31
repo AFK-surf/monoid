@@ -1,0 +1,551 @@
+import "codec"
+import "collections"
+import "core_bus"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+
+fn mts_station_json(id : String, name : String, online : Bool, mode : String, labels : String, features~ : String = "[\"scheduling\"]") -> String {
+  "{\"station\":\"ws1/" + id + "\",\"id\":\"" + id + "\",\"name\":\"" + name + "\",\"online\":" + (if online { "true" } else { "false" }) + ",\"mode\":\"" + mode + "\",\"labels\":" + labels + ",\"summary\":\"\",\"host\":{\"meters\":[]},\"overview\":{\"features\":" + features + "}}"
+}
+
+fn mts_stations_topic(rows : Array[String]) -> Option[codec::Json] {
+  match codec::parse_json("[" + settings::join(rows, ",") + "]") {
+    Ok(j) => Some(j)
+    Err(_) => panic("bad stations fixture json")
+  }
+}
+
+fn mts_pick_json(scope_field : String) -> Option[codec::Json] {
+  let raw = "{\"options\":[{\"model\":\"claude-opus-4-6\",\"name\":\"Opus 4.6\",\"runtimes\":[\"claude\"],\"maker\":{\"id\":\"anthropic\",\"name\":\"Anthropic\"}}],\"combos\":[],\"liked\":[\"claude-opus-4-6\"],\"makers\":[{\"id\":\"anthropic\",\"title\":\"Anthropic\",\"count\":1}],\"runtimeFixed\":false,\"showRuntime\":false,\"value\":{\"model\":\"claude-opus-4-6\",\"runtime\":\"claude\",\"effort\":\"high\",\"profile\":\"p1\"},\"valueOption\":{\"model\":\"claude-opus-4-6\",\"name\":\"Opus 4.6\",\"runtimes\":[\"claude\"]},\"draft\":{\"model\":\"claude-opus-4-6\",\"runtime\":\"claude\",\"effort\":\"high\",\"profile\":\"p1\"},\"option\":\"claude-opus-4-6\",\"runtimes\":[\"claude\"],\"efforts\":[\"low\",\"medium\",\"high\"],\"contexts\":[],\"contextNow\":\"\",\"accounts\":[{\"id\":\"p1\",\"name\":\"Account Alpha\",\"runtime\":\"claude\",\"current\":true}],\"who\":\"Account Alpha\",\"autoNote\":\"Auto\",\"changed\":false,\"was\":[],\"becomes\":[],\"modelText\":\"Opus 4.6\",\"accountText\":\"\",\"accountNote\":\"\",\"accountWarn\":false,\"saveText\":\"\"" + scope_field + "}"
+  match codec::parse_json(raw) {
+    Ok(j) => Some(j)
+    Err(_) => panic("bad pick fixture json")
+  }
+}
+
+fn mts_sample_stations() -> Option[codec::Json] {
+  mts_stations_topic([
+    mts_station_json("st-a", "Station Alpha", true, "chat", "{\"工作区白名单\":\"true\",\"gpu\":\"true\"}"),
+    mts_station_json("st-b", "Station Beta", true, "chat", "{\"工作区白名单\":\"true\"}"),
+    mts_station_json("st-c", "Station Gamma", true, "chat", "{}"),
+    mts_station_json("st-d", "Station Rig", true, "tasks", "{\"gpu\":\"true\"}"),
+    mts_station_json("st-e", "Station Delta", false, "chat", "{}"),
+    mts_station_json("st-f", "Station Legacy", true, "chat", "{}", features="[]"),
+  ])
+}
+
+test "model_triple_stations: visibility gates and 4-state capsule labels" {
+  sf::set_words(sfbase::fill)
+  sf::set_language(Some("zh"))
+  let stations_val = mts_sample_stations()
+  let src = sfbase::made_source(
+    topic=fn(name, _) { if name == "stations" { stations_val } else { None } },
+    call=fn(_, _, k) { k(Ok(codec::Json::Object(collections::ordered_map_new()))) },
+  )
+  let p_all = mts_pick_json(",\"stationScope\":{\"auto\":true,\"stations\":[]},\"stationScopeWritable\":true")
+  let p_lbl = mts_pick_json(",\"stationScope\":{\"auto\":false,\"stations\":[],\"stationLabels\":{\"工作区白名单\":\"true\"}},\"stationScopeWritable\":true")
+  let p_multi = mts_pick_json(",\"stationScope\":{\"auto\":false,\"stations\":[\"st-a\",\"st-b\"]},\"stationScopeWritable\":true")
+  let p_lock = mts_pick_json(",\"stationScope\":{\"auto\":false,\"stations\":[]},\"stationScopeWritable\":true")
+  let p_none = mts_pick_json("")
+  // Hidden for new chat, hub, and missing stationScope
+  if triple_show_station_chip(src, "ws1/st-a", "new", p_all) { panic("must hide on new chat") }
+  if triple_show_station_chip(src, "ws1/hub", "session:s1", p_all) { panic("must hide on hub") }
+  if triple_show_station_chip(src, "ws1/st-a", "session:s1", p_none) { panic("must hide without stationScope") }
+  // Shown for existing native session
+  if !triple_show_station_chip(src, "ws1/st-a", "session:s1", p_all) { panic("must show on existing session") }
+  // 4-state labels
+  if triple_station_scope_text(src, "ws1/st-a", p_all) != "全部" { panic("all label mismatch") }
+  if triple_station_scope_text(src, "ws1/st-a", p_lbl) != "工作区白名单" { panic("labels summary mismatch") }
+  if triple_station_scope_text(src, "ws1/st-a", p_multi) != "2 台" { panic("multi count mismatch") }
+  if triple_station_scope_text(src, "ws1/st-a", p_lock) != "Station Alpha" { panic("locked current name mismatch") }
+  // Read-only old Pion station: shows current name rather than guessing All/labels
+  let p_ro = mts_pick_json(",\"stationScope\":{\"auto\":true,\"stations\":[]},\"stationScopeWritable\":false")
+  if triple_station_scope_text(src, "ws1/st-a", p_ro) != "Station Alpha" { panic("read-only label must show current station") }
+  // Only 1 online station: locked hides chip, non-locked still shows chip
+  let one_online = mts_stations_topic([mts_station_json("st-a", "Station Alpha", true, "chat", "{}")])
+  let src_one = sfbase::made_source(
+    topic=fn(name, _) { if name == "stations" { one_online } else { None } },
+    call=fn(_, _, k) { k(Ok(codec::Json::Object(collections::ordered_map_new()))) },
+  )
+  if triple_show_station_chip(src_one, "ws1/st-a", "session:s1", p_lock) { panic("locked single online hides chip") }
+  if !triple_show_station_chip(src_one, "ws1/st-a", "session:s1", p_all) { panic("non-locked single online keeps chip") }
+  // Check multi-station pool omitting current station st-a -> includes st-a (3 台) and unchecking st-b keeps [st-c, st-a]
+  let p_omit_cur = mts_pick_json(",\"stationScope\":{\"auto\":false,\"stations\":[\"st-b\",\"st-c\"]},\"stationScopeWritable\":true")
+  if triple_station_scope_text(src, "ws1/st-a", p_omit_cur) != "3 台" {
+    panic("multi-station omitting current must count current station as 3 台, got: " + triple_station_scope_text(src, "ws1/st-a", p_omit_cur))
+  }
+  sf::set_language(None)
+}
+
+test "model_triple_stations: multi-station omitting current station includes cur_id and stays unlocked on uncheck" {
+  sf::presenters_reset()
+  sfbase::reset()
+  triple_reset()
+  let calls : Array[(String, String)] = []
+  let pick_sig = signals::signal(mts_pick_json(",\"stationScope\":{\"auto\":false,\"stations\":[\"st-b\",\"st-c\"]},\"stationScopeWritable\":true"))
+  let stations_val = mts_sample_stations()
+  let src = sfbase::made_source(
+    topic=fn(name, _) {
+      if name == "pick" { pick_sig.get() } else if name == "stations" { stations_val } else { None }
+    },
+    call=fn(method, params, k) {
+      if method != "pick.set" { calls.push((method, params.stringify())) }
+      k(Ok(codec::Json::Object(collections::ordered_map_new())))
+    },
+  )
+  let t = ui::Tester::new(fn(_) { }, w=1280.0, h=800.0, platform=0)
+  sf::set_words(sfbase::fill)
+  sf::set_language(Some("zh"))
+  ui::set_tree_theme(sf::ui_theme_now)
+  ui::set_view_app(fn(root) { sf::presented_nodes(root) }, theme=sf::ui_theme_now)
+  t.draw()
+  open_triple_panel(src, "ws1/st-a", "session:s-1", .At(120.0, 500.0, 120.0, 36.0))
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="3 台")
+  t.run_for(ui::move_most_ms)
+  if t.query(.Button, label="Station Alpha", checked=.On).is_none() {
+    panic("current station st-a must be checked even when omitted from server stations array")
+  }
+  calls.clear()
+  t.click(.Button, label="Station Beta")
+  t.run_for(ui::move_most_ms)
+  if calls.length() != 1 || calls[0].0 != "session.stations" || !calls[0].1.contains("\"st-c\"") || !calls[0].1.contains("\"st-a\"") || calls[0].1.contains("\"st-b\"") {
+    let mut s = ""
+    for c in calls { s = s + " " + c.0 + ":" + c.1 }
+    panic("unchecking st-b must send [st-c, st-a] (not locked), got: " + calls.length().to_string() + s)
+  }
+  sf::close_all_presented()
+  t.run_for(ui::move_most_ms)
+  sf::set_language(None)
+  sfbase::reset()
+  triple_reset()
+}
+
+test "model_triple_stations: desktop edit scope, switch without bleed-through, and read-only fallback" {
+  sf::presenters_reset()
+  sfbase::reset()
+  triple_reset()
+  let calls : Array[(String, String)] = []
+  let pick_sig = signals::signal(mts_pick_json(",\"stationScope\":{\"auto\":true,\"stations\":[]},\"stationScopeWritable\":true"))
+  let stations_val = mts_sample_stations()
+  let src = sfbase::made_source(
+    topic=fn(name, _) {
+      if name == "pick" { pick_sig.get() } else if name == "stations" { stations_val } else { None }
+    },
+    call=fn(method, params, k) {
+      if method != "pick.set" {
+        calls.push((method, params.stringify()))
+      }
+      k(Ok(codec::Json::Object(collections::ordered_map_new())))
+    },
+  )
+  let t = ui::Tester::new(fn(_) { }, w=1280.0, h=800.0, platform=0)
+  sf::set_words(sfbase::fill)
+  sf::set_language(Some("zh"))
+  ui::set_tree_theme(sf::ui_theme_now)
+  ui::set_view_app(fn(root) { sf::presented_nodes(root) }, theme=sf::ui_theme_now)
+  t.draw()
+  open_triple_panel(src, "ws1/st-a", "session:s-1", .At(120.0, 500.0, 120.0, 36.0))
+  t.run_for(ui::move_most_ms)
+  calls.clear()
+  // Click Station chip in model panel footer
+  t.click(.Button, label="全部")
+  t.run_for(ui::move_most_ms)
+  // Verify non-scheduling online station displays 不可用 instead of 切换
+  if t.find("不可用").is_none() { panic("non-scheduling online station must show 不可用") }
+  // Clicking current station must NOT send reversed subset write
+  calls.clear()
+  t.click(.Button, label="Station Alpha")
+  t.run_for(ui::move_most_ms)
+  if !calls.is_empty() { panic("clicking current station must not send session.stations") }
+  // Uncheck Station Gamma from All -> subset [st-a, st-b, st-e, st-f] (st-e is offline)
+  t.click(.Button, label="Station Gamma")
+  t.run_for(ui::move_most_ms)
+  let mut saw_calls = ""
+  for c in calls {
+    saw_calls = saw_calls + " " + c.0 + ":" + c.1
+  }
+  if calls.length() != 1 || calls[0].0 != "session.stations" || !calls[0].1.contains("\"st-a\"") || !calls[0].1.contains("\"st-b\"") || calls[0].1.contains("\"st-c\"") {
+    panic("expected subset excluding st-c, got: " + calls.length().to_string() + saw_calls)
+  }
+  // Click Switch on Station Beta -> calls session.handoff with unlockAuto:false, includeTarget:true, no checkbox bleed-through, and closes parent model panel
+  calls.clear()
+  let sw1 = collections::arr_filter(t.words(), fn(w) { w.0 == "切换" && w.5 > 0.5 })[0]
+  t.tap(sw1.1 + sw1.3 / 2.0, sw1.2 + sw1.4 / 2.0)
+  t.run_for(ui::move_most_ms)
+  if calls.length() != 1 || calls[0].0 != "session.handoff" || !calls[0].1.contains("\"unlockAuto\":false") || !calls[0].1.contains("\"includeTarget\":true") {
+    let mut s = ""
+    for c in calls { s = s + " " + c.0 + ":" + c.1 }
+    panic("expected manual handoff without checkbox bleed-through, got: " + calls.length().to_string() + s)
+  }
+  if sf::presented_open_now(sf::last_presented()) || t.find("账号").is_some() {
+    panic("manual switch must close parent model panel too, got serial=" + sf::last_presented().to_string())
+  }
+  sf::close_all_presented()
+  t.run_for(ui::move_most_ms)
+  // Older Pion station read-only fallback: hides tag chips/checkboxes, blocks session.stations, still allows manual switch
+  pick_sig.set(mts_pick_json(",\"stationScope\":{\"auto\":true,\"stations\":[]},\"stationScopeWritable\":false"))
+  calls.clear()
+  open_triple_panel(src, "ws1/st-a", "session:s-1", .At(120.0, 500.0, 120.0, 36.0))
+  t.run_for(ui::move_most_ms)
+  calls.clear()
+  t.click(.Button, label="Station Alpha")
+  t.run_for(ui::move_most_ms)
+  if t.find("工作区白名单").is_some() {
+    panic("read-only fallback must hide auto-switch tag selector")
+  }
+  t.click(.Button, label="Station Beta")
+  t.run_for(ui::move_most_ms)
+  if calls.length() != 0 {
+    panic("read-only station must not send session.stations")
+  }
+  let sw2 = collections::arr_filter(t.words(), fn(w) { w.0 == "切换" && w.5 > 0.5 })[0]
+  t.tap(sw2.1 + sw2.3 / 2.0, sw2.2 + sw2.4 / 2.0)
+  t.run_for(ui::move_most_ms)
+  if calls.length() != 1 || calls[0].0 != "session.handoff" {
+    panic("read-only station must still allow manual switch")
+  }
+  if sf::presented_open_now(sf::last_presented()) || t.find("账号").is_some() {
+    panic("read-only manual switch must also close parent model panel")
+  }
+  sf::close_all_presented()
+  t.run_for(ui::move_most_ms)
+  sf::set_language(None)
+  sfbase::reset()
+  triple_reset()
+}
+
+test "model_triple_stations: single-flight queue, save failure rollback, and busy switch feedback" {
+  sf::presenters_reset()
+  sfbase::reset()
+  triple_reset()
+  let mut inflight = 0
+  let mut max_inflight = 0
+  let pending_cbs : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let sent : Array[(String, String)] = []
+  let pick_sig = signals::signal(mts_pick_json(",\"stationScope\":{\"auto\":false,\"stations\":[\"st-a\",\"st-b\"]},\"stationScopeWritable\":true"))
+  let stations_val = mts_stations_topic([
+    mts_station_json("st-a", "Station Alpha", true, "chat", "{\"工作区白名单\":\"true\"}"),
+    mts_station_json("st-b", "Station Beta", true, "chat", "{\"工作区白名单\":\"true\"}"),
+    mts_station_json("st-c", "Station Gamma", true, "chat", "{}"),
+  ])
+  let src = sfbase::made_source(
+    topic=fn(name, _) {
+      if name == "pick" { pick_sig.get() } else if name == "stations" { stations_val } else { None }
+    },
+    call=fn(method, params, k) {
+      if method == "pick.set" {
+        k(Ok(codec::Json::Object(collections::ordered_map_new())))
+        return
+      }
+      sent.push((method, params.stringify()))
+      inflight = inflight + 1
+      if inflight > max_inflight { max_inflight = inflight }
+      pending_cbs.push(k)
+    },
+  )
+  let t = ui::Tester::new(fn(_) { }, w=1280.0, h=800.0, platform=0)
+  sf::set_words(sfbase::fill)
+  sf::set_language(Some("zh"))
+  ui::set_tree_theme(sf::ui_theme_now)
+  ui::set_view_app(fn(root) { sf::presented_nodes(root) }, theme=sf::ui_theme_now)
+  t.draw()
+  open_triple_panel(src, "ws1/st-a", "session:s-1", .At(120.0, 500.0, 120.0, 36.0))
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="2 台")
+  t.run_for(ui::move_most_ms)
+  // Rapid double-toggle: first unchecks Beta (-> locked), second checks Gamma (-> [Alpha, Gamma])
+  t.click(.Button, label="Station Beta")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="Station Gamma")
+  t.run_for(ui::move_most_ms)
+  if max_inflight != 1 || sent.length() != 1 || pending_cbs.length() != 1 {
+    panic("expected single-flight=1, got max_inflight=" + max_inflight.to_string() + " sent=" + sent.length().to_string())
+  }
+  // Finish first request -> queued second request must now fire serially with exact payload [st-a, st-c]
+  let cb1 = pending_cbs[0]
+  inflight = inflight - 1
+  cb1(Ok(codec::Json::Object(collections::ordered_map_new())))
+  t.run_for(ui::move_most_ms)
+  if max_inflight != 1 || sent.length() != 2 {
+    panic("expected queued request to fire serially after first finishes, got sent=" + sent.length().to_string())
+  }
+  if sent[1].0 != "session.stations" || !sent[1].1.contains("\"st-a\"") || !sent[1].1.contains("\"st-c\"") || sent[1].1.contains("\"st-b\"") {
+    panic("queued second request must contain exact [st-a, st-c], got: " + sent[1].0 + ":" + sent[1].1)
+  }
+  // Fail second request -> optimistic overlay MUST roll back to server state [st-a, st-b]
+  let cb2 = pending_cbs[1]
+  inflight = inflight - 1
+  cb2(Err(settings::obj([("code", settings::str("bad")), ("message", settings::str("boom"))])))
+  t.run_for(ui::move_most_ms)
+  if t.query(.Button, label="Station Beta", checked=.On).is_none() || t.query(.Button, label="Station Gamma", checked=.Off).is_none() {
+    panic("failed session.stations must roll back checkboxes to server state [st-a, st-b]")
+  }
+  // Trigger manual switch on Beta, hold callback, press Gamma's 切换 -> must NOT send second handoff
+  sent.clear()
+  pending_cbs.clear()
+  let sws = collections::arr_filter(t.words(), fn(w) { w.0 == "切换" && w.5 > 0.5 })
+  t.tap(sws[0].1 + sws[0].3 / 2.0, sws[0].2 + sws[0].4 / 2.0)
+  t.run_for(ui::move_most_ms)
+  t.tap(sws[1].1 + sws[1].3 / 2.0, sws[1].2 + sws[1].4 / 2.0)
+  t.run_for(ui::move_most_ms)
+  if sent.length() != 1 || sent[0].0 != "session.handoff" {
+    panic("switching-in-progress must not dispatch a second session.handoff")
+  }
+  let ho_cb = pending_cbs[0]
+  ho_cb(Ok(codec::Json::Object(collections::ordered_map_new())))
+  t.run_for(ui::move_most_ms)
+  if sf::presented_open_now(sf::last_presented()) || t.find("账号").is_some() {
+    panic("handoff completion must close panels")
+  }
+  sf::close_all_presented()
+  t.run_for(ui::move_most_ms)
+  sf::set_language(None)
+  sfbase::reset()
+  triple_reset()
+}
+
+test "model_triple_stations: mobile sheet includes Station in run settings and opens secondary sheet" {
+  sf::presenters_reset()
+  sfbase::reset()
+  triple_reset()
+  let pick_val = mts_pick_json(",\"stationScope\":{\"auto\":false,\"stations\":[\"st-a\",\"st-b\"]},\"stationScopeWritable\":true")
+  let stations_val = mts_sample_stations()
+  let calls : Array[(String, String)] = []
+  let src = sfbase::made_source(
+    topic=fn(name, _) {
+      if name == "pick" { pick_val } else if name == "stations" { stations_val } else { None }
+    },
+    call=fn(method, params, k) {
+      if method != "pick.set" { calls.push((method, params.stringify())) }
+      k(Ok(codec::Json::Object(collections::ordered_map_new())))
+    },
+  )
+  let t = ui::Tester::new(fn(_) { }, w=390.0, h=844.0, platform=2)
+  sf::set_words(sfbase::fill)
+  sf::set_language(Some("zh"))
+  ui::set_tree_theme(sf::ui_theme_now)
+  ui::set_view_app(fn(root) { sf::presented_nodes(root) }, theme=sf::ui_theme_now)
+  t.draw()
+  open_triple_panel(src, "ws1/st-a", "session:s-1", .At(20.0, 740.0, 200.0, 36.0))
+  t.run_for(ui::move_most_ms)
+  let said = t.words()
+  let mut saw_station = false
+  let mut saw_count = false
+  for w in said {
+    if w.0 == "Station" { saw_station = true }
+    if w.0 == "2 台" { saw_count = true }
+  }
+  if !saw_station || !saw_count {
+    panic("mobile sheet must show Station and 2 台")
+  }
+  t.click(.Button, label="运行设置")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="Station 2 台")
+  t.run_for(ui::move_most_ms)
+  if t.find("工作区白名单").is_none() || t.find("Station Alpha").is_none() || t.find("Station Beta").is_none() {
+    panic("mobile secondary Station sheet must render tags and station rows")
+  }
+  sf::close_all_presented()
+  t.run_for(ui::move_most_ms)
+  sf::set_language(None)
+  sfbase::reset()
+  triple_reset()
+}
+
+test "model_triple_stations: in Comma's look a row's check box and end words stand on the panel's line, its ground out past it, in the sheet and in the popover" {
+  for wide in [false, true] {
+    let t = ui::Tester::new(fn(_) { }, w=if wide { 1280.0 } else { 390.0 }, h=844.0, platform=if wide { 0 } else { 2 })
+    sf::presenters_reset()
+    sfbase::reset()
+    triple_reset()
+    sf::set_comma_look(true)
+    let pick_val = mts_pick_json(",\"stationScope\":{\"auto\":false,\"stations\":[\"st-a\",\"st-b\"]},\"stationScopeWritable\":true")
+    let stations_val = mts_sample_stations()
+    let src = sfbase::made_source(
+      topic=fn(name, _) {
+        if name == "pick" { pick_val } else if name == "stations" { stations_val } else { None }
+      },
+      call=fn(_, _, k) { k(Ok(codec::Json::Object(collections::ordered_map_new()))) },
+    )
+    sf::set_words(sfbase::fill)
+    sf::set_language(Some("zh"))
+    ui::set_tree_theme(sf::ui_theme_now)
+    ui::set_view_app(fn(root) { sf::presented_nodes(root) }, theme=sf::ui_theme_now)
+    t.draw()
+    open_triple_panel(src, "ws1/st-a", "session:s-1", .At(120.0, 740.0, 200.0, 36.0))
+    t.run_for(ui::move_most_ms)
+    if !wide {
+      t.click(.Button, label="运行设置")
+      t.run_for(ui::move_most_ms)
+    }
+    t.click(.Button, label=if wide { "2 台" } else { "Station 2 台" })
+    t.run_for(ui::move_most_ms)
+    // (the sheet's words 16 in from its sides, its rows' grounds 8; a small panel's 22 and 6)
+    let (line, ground) = if wide { (22.0, 6.0) } else { (16.0, 8.0) }
+    let (sx, sy, sw, _) = t.get(.Dialog, label="Station").rect
+    for name in ["Station Alpha", "Station Beta", "Station Gamma", "Station Delta"] {
+      let row = t.get(.Button, label=name).rect
+      if (row.0 - sx - ground).abs() > 0.6 { panic("wide \{wide}, \{name}: its ground \{row.0 - sx} in from the panel, not \{ground}") }
+    }
+    let side = sf::theme().rows.check
+    let boxes = collections::arr_filter(t.drawn_rect_corners(), fn(r) { r.1 > sy && (r.2 - side).abs() < 0.01 && (r.3 - side).abs() < 0.01 })
+    if boxes.length() < 4 { panic("wide \{wide}: \{boxes.length()} check boxes") }
+    for b in boxes {
+      if (b.0 - sx - line).abs() > 0.6 { panic("wide \{wide}: a check box \{b.0 - sx} in from the panel, not \{line}") }
+    }
+    let mut ends = 0
+    for w in t.words() {
+      if w.2 > sy && (w.0 == "当前" || w.0 == "切换" || w.0 == "离线" || w.0 == "不可用") {
+        ends += 1
+        if (sx + sw - line - w.1 - w.3).abs() > 0.6 { panic("wide \{wide}, \{w.0}: ends \{sx + sw - w.1 - w.3} in from the panel, not \{line}") }
+      }
+    }
+    if ends != 5 { panic("wide \{wide}: \{ends} words at the rows' ends, not 5") }
+    sf::close_all_presented()
+    t.run_for(ui::move_most_ms)
+    sf::set_comma_look(false)
+    sf::set_language(None)
+    sfbase::reset()
+    triple_reset()
+  }
+}
+
+test "model_triple_stations: offline station included in all-state matching and toggle" {
+  sf::presenters_reset()
+  sfbase::reset()
+  triple_reset()
+  let calls : Array[(String, String)] = []
+  let pick_sig = signals::signal(mts_pick_json(",\"stationScope\":{\"auto\":false,\"stations\":[]},\"stationScopeWritable\":true"))
+  let stations_val = mts_stations_topic([
+    mts_station_json("st-a", "Station Alpha", true, "chat", "{}"),
+    mts_station_json("st-b", "Station Beta", true, "chat", "{}"),
+    mts_station_json("st-c", "Station Gamma", false, "chat", "{}"),
+  ])
+  let src = sfbase::made_source(
+    topic=fn(name, _) {
+      if name == "pick" { pick_sig.get() } else if name == "stations" { stations_val } else { None }
+    },
+    call=fn(method, params, k) {
+      if method != "pick.set" { calls.push((method, params.stringify())) }
+      k(Ok(codec::Json::Object(collections::ordered_map_new())))
+    },
+  )
+  let t = ui::Tester::new(fn(_) { }, w=1280.0, h=800.0, platform=0)
+  sf::set_words(sfbase::fill)
+  sf::set_language(Some("zh"))
+  ui::set_tree_theme(sf::ui_theme_now)
+  ui::set_view_app(fn(root) { sf::presented_nodes(root) }, theme=sf::ui_theme_now)
+  t.draw()
+  open_triple_panel(src, "ws1/st-a", "session:s-1", .At(120.0, 500.0, 120.0, 36.0))
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="Station Alpha")
+  t.run_for(ui::move_most_ms)
+  // 1) Selecting both online stations while st-c is offline must save fixed ["st-a","st-b"], NOT allStations
+  calls.clear()
+  t.click(.Button, label="Station Beta")
+  t.run_for(ui::move_most_ms)
+  if calls.length() != 1 || calls[0].0 != "session.stations" || calls[0].1.contains("\"allStations\":true") || !calls[0].1.contains("\"st-a\"") || !calls[0].1.contains("\"st-b\"") || calls[0].1.contains("\"st-c\"") {
+    let mut s = ""
+    for c in calls { s = s + " " + c.0 + ":" + c.1 }
+    panic("selecting all online stations with an offline row must send fixed [st-a, st-b], got: " + s)
+  }
+  // 2) Server confirms ["st-a","st-b"]; now checking offline st-c completes all 3 -> must send allStations:true
+  pick_sig.set(mts_pick_json(",\"stationScope\":{\"auto\":false,\"stations\":[\"st-a\",\"st-b\"]},\"stationScopeWritable\":true"))
+  t.run_for(ui::move_most_ms)
+  calls.clear()
+  t.click(.Button, label="Station Gamma")
+  t.run_for(ui::move_most_ms)
+  if calls.length() != 1 || calls[0].0 != "session.stations" || !calls[0].1.contains("\"allStations\":true") {
+    let mut s = ""
+    for c in calls { s = s + " " + c.0 + ":" + c.1 }
+    panic("checking the last offline station must send allStations:true, got: " + s)
+  }
+  // 3) Server confirms allStations:true -> offline st-c is checked; unchecking it must send fixed ["st-a","st-b"]
+  pick_sig.set(mts_pick_json(",\"stationScope\":{\"auto\":true,\"stations\":[]},\"stationScopeWritable\":true"))
+  t.run_for(ui::move_most_ms)
+  if t.query(.Button, label="Station Gamma", checked=.On).is_none() {
+    panic("offline station must appear checked under all-state scope")
+  }
+  calls.clear()
+  t.click(.Button, label="Station Gamma")
+  t.run_for(ui::move_most_ms)
+  if calls.length() != 1 || calls[0].0 != "session.stations" || calls[0].1.contains("\"allStations\":true") || !calls[0].1.contains("\"st-a\"") || !calls[0].1.contains("\"st-b\"") || calls[0].1.contains("\"st-c\"") {
+    let mut s = ""
+    for c in calls { s = s + " " + c.0 + ":" + c.1 }
+    panic("unchecking offline station from all-state must send fixed [st-a, st-b], got: " + s)
+  }
+  sf::close_all_presented()
+  t.run_for(ui::move_most_ms)
+  sf::set_language(None)
+  sfbase::reset()
+  triple_reset()
+}
+
+test "model_triple_stations: touch press on row hit lights outer row ground" {
+  sf::presenters_reset()
+  sfbase::reset()
+  triple_reset()
+  let pick_val = mts_pick_json(",\"stationScope\":{\"auto\":false,\"stations\":[\"st-a\",\"st-b\"]},\"stationScopeWritable\":true")
+  let stations_val = mts_sample_stations()
+  let src = sfbase::made_source(
+    topic=fn(name, _) {
+      if name == "pick" { pick_val } else if name == "stations" { stations_val } else { None }
+    },
+    call=fn(_, _, k) { k(Ok(codec::Json::Object(collections::ordered_map_new()))) },
+  )
+  let t = ui::Tester::new(fn(_) { }, w=390.0, h=844.0, platform=2)
+  sf::set_words(sfbase::fill)
+  sf::set_language(Some("zh"))
+  ui::set_tree_theme(sf::ui_theme_now)
+  ui::set_view_app(fn(root) { sf::presented_nodes(root) }, theme=sf::ui_theme_now)
+  t.draw()
+  open_triple_panel(src, "ws1/st-a", "session:s-1", .At(20.0, 740.0, 200.0, 36.0))
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="运行设置")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="Station 2 台")
+  t.run_for(ui::move_most_ms)
+  let (bx, by) = match t.find("Station Beta") {
+    Some(pt) => pt
+    None => panic("Station Beta row not found")
+  }
+  let hover_c = sf::theme().p.hover
+  let ch = fn(v : Double) { (v * 255.0).round().to_int64() }
+  let rgba_of = fn(a : Array[Double]) { (ch(a[8]) << 24) | (ch(a[9]) << 16) | (ch(a[10]) << 8) | ch(a[11]) }
+  let count_row_ground = fn() {
+    let mut n = 0
+    for a in t.drawn_instances() {
+      let rx = a[0]
+      let ry = a[1]
+      let rw = a[2]
+      let rh = a[3]
+      if rw > 200.0 && rh >= 30.0 && rh <= 60.0 && bx >= rx && bx <= rx + rw && by >= ry && by <= ry + rh && rgba_of(a) == hover_c {
+        n = n + 1
+      }
+    }
+    n
+  }
+  if count_row_ground() != 0 {
+    panic("row ground must start transparent before press")
+  }
+  t.press_at(bx, by)
+  t.run_for(ui::tap_indication_ms)
+  if count_row_ground() == 0 {
+    panic("pressing Station Beta hit must light outer row ground via sf::lit_node")
+  }
+  t.touch(3, bx, by)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if count_row_ground() != 0 {
+    panic("cancelling press must clear outer row ground")
+  }
+  sf::close_all_presented()
+  t.run_for(ui::move_most_ms)
+  sf::set_language(None)
+  sfbase::reset()
+  triple_reset()
+}

@@ -33,10 +33,32 @@ struct DeletePreparedMark {
   base_root_id : Option[String]
   dirty_edits : Map[String, Map[String, Option[String]]]
   non_empty_dirty : Map[String, Bool]
+  empty_dirty : Map[String, PrewrittenEmptyLeaf]
   root_rows : Map[String, String]
   root_dirty : Bool
   retired : Map[String, Bool]
   archive_mutated : Bool
+}
+
+struct PreparedCompact {
+  base_pin_hash : String
+  base_root_id : Option[String]
+  expected_heads : Map[String, String]
+  now_ms : Int64
+  force_flag : Bool
+  sweep_flag : Bool
+  sweep_start_after : String
+  sweep_effect : Int
+  sweep_complete : Bool
+  sweep_next_cursor : String
+  dirty_edits : Map[String, Map[String, Option[String]]]
+  non_empty_dirty : Map[String, Bool]
+  empty_dirty : Map[String, PrewrittenEmptyLeaf]
+  root_rows : Map[String, String]
+  root_dirty : Bool
+  retired : Array[String]
+  archive_mutated : Bool
+  adopted_uploads : Array[String]
 }
 
 struct PreparedSweep {
@@ -157,29 +179,9 @@ fn dcu_capture_expected_heads(cached_heads : Option[Map[String, LiveHead]]) -> O
   Some(expected_heads)
 }
 
-fn dcu_copy_dirty_edits(
-  snap : Catalog,
-) -> Option[(Map[String, Map[String, Option[String]]], Map[String, Bool])] {
-  let dirty_edits : Map[String, Map[String, Option[String]]] = Map::new()
-  let non_empty_dirty : Map[String, Bool] = Map::new()
-  for p in snap.dirty.keys() {
-    match snap.snapshot_leaf_is_empty(p) {
-      Some(false) => non_empty_dirty.set(p, true)
-      Some(true) => ()
-      None => return None
-    }
-    let edits = match snap.snap_edits.get(p) {
-      Some(m) => m.copy()
-      None => Map::new()
-    }
-    dirty_edits.set(p, edits)
-  }
-  Some((dirty_edits, non_empty_dirty))
-}
-
-fn dcu_edits_pages_ready(cat : Catalog, edits : Map[String, Map[String, Option[String]]]) -> Bool {
-  for p in edits.keys() {
-    if !cat.loaded.contains(p) && cat.pages.contains(p) { return false }
+fn dcu_adopted_paths_safe(cat : Catalog, paths : Array[String]) -> Bool {
+  for p in paths {
+    if cat.previous.contains(p) || cat.retired.contains(p) { return false }
   }
   true
 }
@@ -206,35 +208,14 @@ fn dcu_verify_expected_heads(
   Ok(true)
 }
 
-fn dcu_apply_dirty_edits(cat : Catalog, dirty_edits : Map[String, Map[String, Option[String]]]) -> Unit {
-  for p in dirty_edits.keys() {
-    let base = match cat.loaded.get(p) {
-      Some(m) => m
-      None => {
-        let m : Map[String, String] = Map::new()
-        let _ = cat.shared_leaves.remove(p)
-        cat.loaded.set(p, m)
-        m
-      }
-    }
-    let dst = cat.detach_leaf_for_write(p, base)
-    let edits = dirty_edits[p]
-    for k in edits.keys() {
-      match edits[k] {
-        Some(v) => dst.set(k, v)
-        None => { let _ = dst.remove(k) }
-      }
-    }
-    cat.dirty.set(p, true)
-  }
-}
-
 fn dcu_capture_prepared_mark(
   snap : Catalog,
   ready : Array[station_store::CloudDeleteItem],
   sim_failed : Map[Int64, String],
   cached_heads : Option[Map[String, LiveHead]],
   out : DeleteMarkOut,
+  leaves : Option[Map[String, PrewrittenLeaf]] = None,
+  prewritten_empty : Option[Map[String, PrewrittenEmptyLeaf]] = None,
 ) -> Option[DeletePreparedMark] {
   if out.touched_legacy_shared || out.receipt_digest == "" { return None }
   let (base_pin_hash, base_root_id) = match snap.state {
@@ -245,9 +226,9 @@ fn dcu_capture_prepared_mark(
     Some(m) => m
     None => return None
   }
-  let (dirty_edits, non_empty_dirty) = match dcu_copy_dirty_edits(snap) {
-    Some(pair) => pair
-    None => return None
+  let dirty_state = match snap.capture_prepared_dirty(leaves=leaves, prewritten_empty=prewritten_empty) {
+    Ok(Some(v)) => v
+    _ => return None
   }
   let ready_ids : Array[Int64] = []
   for job in ready { ready_ids.push(job.id) }
@@ -262,8 +243,9 @@ fn dcu_capture_prepared_mark(
     expected_heads: expected_heads,
     base_pin_hash: base_pin_hash,
     base_root_id: base_root_id,
-    dirty_edits: dirty_edits,
-    non_empty_dirty: non_empty_dirty,
+    dirty_edits: dirty_state.dirty_edits,
+    non_empty_dirty: dirty_state.non_empty_dirty,
+    empty_dirty: dirty_state.empty_dirty,
     root_rows: snap.root_rows.copy(),
     root_dirty: snap.root_dirty,
     retired: snap.retired.copy(),
@@ -288,21 +270,75 @@ fn dcu_capture_prepared_sweep(
     Some(m) => m
     None => return None
   }
-  let (sweep_edits, _) = match dcu_copy_dirty_edits(snap) {
-    Some(pair) => pair
-    None => return None
+  let dirty_state = match snap.capture_prepared_dirty() {
+    Ok(Some(v)) => v
+    _ => return None
   }
   Some(PreparedSweep::{
     base_pin_hash: base_pin_hash,
     base_root_id: base_root_id,
     expected_heads: expected_heads,
     sweep_start_after: sweep_start_after,
-    sweep_edits: sweep_edits,
+    sweep_edits: dirty_state.dirty_edits,
     sweep_retired: snap.retired.copy(),
     sweep_archive_mutated: snap.archive_mutated,
     sweep_effect: snap.sweep_effect,
     sweep_complete: sweep_complete,
     sweep_next_cursor: sweep_next_cursor,
+  })
+}
+
+fn dcu_capture_prepared_compact(
+  snap : Catalog,
+  cached_heads : Option[Map[String, LiveHead]],
+  has_legacy_head : Bool,
+  now_ms : Int64,
+  force_flag : Bool,
+  sweep_flag : Bool,
+  sweep_start_after : String,
+  sweep_complete : Bool,
+  sweep_next_cursor : String,
+  adopted_uploads : Array[String],
+  leaves : Map[String, PrewrittenLeaf],
+  prewritten_empty : Option[Map[String, PrewrittenEmptyLeaf]] = None,
+) -> Option[PreparedCompact] {
+  if has_legacy_head { return None }
+  if snap.released.length() > 0 || snap.allocated.length() > 0 { return None }
+  let (base_pin_hash, base_root_id) = match snap.state {
+    Some(s) if s.pin.hash != "" => (s.pin.hash, s.root)
+    _ => return None
+  }
+  let expected_heads = match dcu_capture_expected_heads(cached_heads) {
+    Some(m) => m
+    None => return None
+  }
+  let dirty_state = match snap.capture_prepared_dirty(leaves=Some(leaves), prewritten_empty=prewritten_empty) {
+    Ok(Some(v)) => v
+    _ => return None
+  }
+  let retired_list : Array[String] = []
+  for k in snap.retired.keys() { retired_list.push(k) }
+  let adopted_copy : Array[String] = []
+  for p in adopted_uploads { adopted_copy.push(p) }
+  Some(PreparedCompact::{
+    base_pin_hash: base_pin_hash,
+    base_root_id: base_root_id,
+    expected_heads: expected_heads,
+    now_ms: now_ms,
+    force_flag: force_flag,
+    sweep_flag: sweep_flag,
+    sweep_start_after: sweep_start_after,
+    sweep_effect: snap.sweep_effect,
+    sweep_complete: sweep_complete,
+    sweep_next_cursor: sweep_next_cursor,
+    dirty_edits: dirty_state.dirty_edits,
+    non_empty_dirty: dirty_state.non_empty_dirty,
+    empty_dirty: dirty_state.empty_dirty,
+    root_rows: snap.root_rows.copy(),
+    root_dirty: snap.root_dirty,
+    retired: retired_list,
+    archive_mutated: snap.archive_mutated,
+    adopted_uploads: adopted_copy,
   })
 }
 
@@ -331,6 +367,7 @@ fn dcu_delete_plan_matches_prewritten(
   let needs_root = plan.root_dirty || plan.dirty_edits.length() > 0 || plan.retired.length() > 0
   if needs_root && valid_pw_root.is_none() { return false }
   if catalog_stale_prewritten_count(cat, valid_pw) != 0 { return false }
+  if catalog_stale_prewritten_empty_count(cat, plan.empty_dirty) != 0 { return false }
   for p in plan.non_empty_dirty.keys() {
     if !valid_pw.contains(p) { return false }
   }
@@ -365,7 +402,6 @@ fn dcu_select_prepared_mark(
   if cat.root_rows.contains("v:pending") { return Ok(None) }
   if !dcu_delete_plan_matches_jobs(plan, ready, failed) { return Ok(None) }
   if !dcu_delete_plan_matches_prewritten(cat, plan, valid_pw, valid_pw_root) { return Ok(None) }
-  if !dcu_edits_pages_ready(cat, plan.dirty_edits) { return Ok(None) }
   // 2) Network `head/` LIST + `h:` overlay verifies no new/uncovered v1 head appeared;
   //    LIST/name errors MUST propagate as Err(e) instead of falling back to Ok(None).
   if !dcu_verify_expected_heads(cat, plan.expected_heads, mark_stats)? { return Ok(None) }
@@ -396,7 +432,7 @@ fn dcu_delete_retry_skip_reason(
 }
 
 fn dcu_apply_prepared_mark(cat : Catalog, plan : DeletePreparedMark) -> Unit {
-  dcu_apply_dirty_edits(cat, plan.dirty_edits)
+  cat.apply_dirty_edits_sparse(plan.dirty_edits)
   cat.root_rows.clear()
   for k in plan.root_rows.keys() {
     cat.root_rows.set(k, plan.root_rows[k])
@@ -432,7 +468,6 @@ fn dcu_select_prepared_sweep(
     _ => return Ok(None)
   }
   if plan.sweep_start_after != cursor0 { return Ok(None) }
-  if !dcu_edits_pages_ready(cat, plan.sweep_edits) { return Ok(None) }
   if !dcu_verify_expected_heads(cat, plan.expected_heads, mark_stats)? { return Ok(None) }
   if dcu_receipts_watermark(db, cat.client.target, cat.ws, cat.origin)? != receipts_watermark {
     return Ok(None)
@@ -446,12 +481,137 @@ fn dcu_apply_prepared_sweep(
   sweep_complete_out : Array[Bool],
   sweep_next_cursor_out : Array[String],
 ) -> Unit {
-  dcu_apply_dirty_edits(cat, plan.sweep_edits)
+  cat.apply_dirty_edits_sparse(plan.sweep_edits)
   for k in plan.sweep_retired.keys() { cat.retired.set(k, true) }
   cat.archive_mutated = cat.archive_mutated || plan.sweep_archive_mutated
   if plan.sweep_effect > cat.sweep_effect { cat.sweep_effect = plan.sweep_effect }
   sweep_complete_out[0] = plan.sweep_complete
   sweep_next_cursor_out[0] = plan.sweep_next_cursor
+}
+
+fn dcu_select_prepared_compact(
+  db : sql_db::Db,
+  cat : Catalog,
+  contended : Bool,
+  swept : Bool,
+  sweep : Bool,
+  pending : Bool,
+  force : Bool,
+  now_ms : Int64,
+  prelisted : Option[SweepPrelist],
+  mark_verified : Bool,
+  receipts_watermark : String,
+  prepared : Option[PreparedCompact],
+  cursor0 : String,
+  valid_pw : Map[String, PrewrittenLeaf],
+  valid_pw_root : Option[PrewrittenRoot],
+  mark_stats : ArchiveMarkStats,
+) -> Result[Option[PreparedCompact], String] {
+  if contended || swept || pending || !mark_verified || receipts_watermark == "" {
+    return Ok(None)
+  }
+  let pc = match prepared { Some(p) => p; None => return Ok(None) }
+  if pc.now_ms != now_ms || pc.force_flag != force || pc.sweep_flag != sweep || pc.sweep_start_after != cursor0 {
+    return Ok(None)
+  }
+  if sweep && cat.match_prelist(prelisted).is_none() { return Ok(None) }
+  match cat.state {
+    Some(st) if st.pin.hash != "" && st.pin.hash == pc.base_pin_hash && st.root == pc.base_root_id => ()
+    _ => return Ok(None)
+  }
+  if !dcu_adopted_paths_safe(cat, pc.adopted_uploads) { return Ok(None) }
+  let needs_root = pc.root_dirty || pc.dirty_edits.length() > 0 || pc.retired.length() > 0
+  if needs_root && valid_pw_root.is_none() { return Ok(None) }
+  if catalog_stale_prewritten_count(cat, valid_pw) != 0 { return Ok(None) }
+  if catalog_stale_prewritten_empty_count(cat, pc.empty_dirty) != 0 { return Ok(None) }
+  for p in pc.non_empty_dirty.keys() {
+    if !valid_pw.contains(p) { return Ok(None) }
+  }
+  if sweep && !dcu_verify_expected_heads(cat, pc.expected_heads, mark_stats)? { return Ok(None) }
+  if dcu_receipts_watermark(db, cat.client.target, cat.ws, cat.origin)? != receipts_watermark {
+    return Ok(None)
+  }
+  Ok(Some(pc))
+}
+
+fn dcu_arm_deferred_if_needed(cat : Catalog) -> Unit {
+  if let Some(st) = cat.state {
+    let unconf = cat.unconfirmed_previous(st.pin.hash)
+    if unconf.length() > 0 || (cat.previous.length() > 0 && cat.drained_previous_pin == st.pin.hash) {
+      cat.arm_deferred_delete(st, unconf, cat.base_pending_work(), clear_on_empty=true)
+    }
+  }
+}
+
+fn dcu_apply_prepared_compact(
+  cat : Catalog,
+  pc : PreparedCompact,
+  adopted_uploads : Array[String],
+  sweep_complete_out : Array[Bool],
+  sweep_next_cursor_out : Array[String],
+) -> Unit {
+  cat.apply_dirty_edits_sparse(pc.dirty_edits)
+  cat.root_rows.clear()
+  for k in pc.root_rows.keys() { cat.root_rows.set(k, pc.root_rows[k]) }
+  cat.root_dirty = pc.root_dirty
+  for r in pc.retired { cat.retired.set(r, true) }
+  cat.archive_mutated = cat.archive_mutated || pc.archive_mutated
+  if pc.sweep_effect > cat.sweep_effect { cat.sweep_effect = pc.sweep_effect }
+  for p in pc.adopted_uploads { adopted_uploads.push(p) }
+  sweep_complete_out[0] = pc.sweep_complete
+  sweep_next_cursor_out[0] = pc.sweep_next_cursor
+}
+
+/// Validates and commits `PreparedCompact` sparsely with zero leaf loads and zero `flush_bundles`.
+/// Returns `Ok(Some(res))` if prepared compact was selected (and executed), or `Ok(None)` to fall back.
+fn dcu_try_commit_prepared_compact(
+  db : sql_db::Db,
+  cat : Catalog,
+  contended : Bool,
+  swept : Bool,
+  sweep : Bool,
+  pending : Bool,
+  force : Bool,
+  now_ms : Int64,
+  warm : CompactWarmup,
+  cursor0 : String,
+  adopted_uploads : Array[String],
+  unpublished_pages : Array[String],
+  sweep_complete_out : Array[Bool],
+  sweep_next_cursor_out : Array[String],
+  mark_stats : ArchiveMarkStats,
+  publish : (() -> Result[Unit, String]) -> Result[Unit, String] = fn(step) { step() },
+) -> Result[Option[(Result[Unit, String], Bool)], String] {
+  let pw_now = cat.client.catalog_time()
+  let valid_pw = catalog_filter_prewritten(cat, warm.prewritten, pw_now, swept=swept)
+  let valid_pw_root = catalog_filter_prewritten_root(cat, warm.prewritten_root, pw_now, swept=swept)
+  let pc = match dcu_select_prepared_compact(db, cat, contended, swept, sweep, pending, force, now_ms,
+    warm.prelisted, warm.mark_verified, warm.receipts_watermark, warm.prepared_compact, cursor0, valid_pw, valid_pw_root, mark_stats)? {
+    Some(v) => v
+    None => return Ok(None)
+  }
+  cat.unpublished = Some([])
+  dcu_apply_prepared_compact(cat, pc, adopted_uploads, sweep_complete_out, sweep_next_cursor_out)
+  let finish = if cat.changed() {
+    cat.commit([], now_ms, prewritten=Some(valid_pw), prewritten_empty=Some(pc.empty_dirty),
+      on_adopt_prewritten=fn(p) { adopted_uploads.push(p) }, defer_delete=true,
+      prewritten_root=valid_pw_root, skip_flush_bundles=true, publish=publish)
+  } else {
+    dcu_arm_deferred_if_needed(cat)
+    Ok(())
+  }
+  let mut uncertain = false
+  if finish.is_err() {
+    if cat.unpublished.is_none() {
+      uncertain = true
+    } else if let Some(pages) = cat.unpublished {
+      for p in pages { unpublished_pages.push(p) }
+      cat.unpublished = None
+    }
+  } else {
+    cat.unpublished = None
+  }
+  Ok(Some((finish, uncertain)))
 }
 
 /// Checks whether a staged compaction's live entry mask still matches `cat`, skipping
@@ -474,23 +634,6 @@ fn dcu_staged_live_unchanged(cat : Catalog, s : StagedCompact) -> Result[Bool, S
     if is_live != (s.live_mask[i].to_int() != 0) { return Ok(false) }
   }
   Ok(true)
-}
-
-fn dcu_ensure_pages_loaded(cat : Catalog, keep : Map[String, Bool]) -> Result[Unit, String] {
-  if keep.length() == 0 { return Ok(()) }
-  let saved = cat.loaded_limit
-  let need = cat.loaded.length() + keep.length()
-  if need > cat.loaded_limit { cat.loaded_limit = need }
-  for p in keep.keys() {
-    if !cat.loaded.contains(p) {
-      if let Err(e) = cat.page(p) {
-        cat.loaded_limit = saved
-        return Err(e)
-      }
-    }
-  }
-  cat.loaded_limit = saved
-  Ok(())
 }
 
 /// Restores `DCU_LOADED_LIMIT` and runs a full unlocked warm-up when a bounded plan

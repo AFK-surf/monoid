@@ -304,6 +304,9 @@ fn stop_session_at(
       if again || run.opening { match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () } }
     }
     None => {
+      if !clears && owner.failover.staged_afresh.contains(key) {
+        let _ = rollback_staged_afresh_if_any(db, owner, key)
+      }
       // (one on its way to another station is stopped whatever the store takes of the rest, and the turn held for that is over,
       // both told so: handoff_subscription.pion)
       let moving = stop_moving_turn(owner, key)
@@ -775,7 +778,7 @@ fn afresh_go_on(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
 // started the next turn already, or its chat is no longer here. Not now (own_start.pion, its room held, its process may yet act
 // on what it holds, or its start was refused), it has a place, come to with the next look at the inbox: nothing in the store
 // need say that it goes on.
-fn go_on_with(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, thread : Int64, words : String, fail_on_plan_err~ : Bool = false, locked_target~ : Option[(String, Bool)] = None) -> Unit {
+fn go_on_with(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, thread : Int64, words : String, fail_on_plan_err~ : Bool = false, locked_target~ : Option[(String, Bool)] = None, failed_turn~ : String = "") -> Unit {
   if owner.active.contains(key) || has_suspended_turn(owner, key) { return }
   match own_turn(db, owner, key) {
     OwnTurn::Gone => {
@@ -788,7 +791,7 @@ fn go_on_with(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : 
         return
       }
     }
-    OwnTurn::May(row, _) if !begins_held(owner, key) => match resume_turn(w, s, e, db, owner, row, key, thread, words, fail_on_plan_err~, locked_target~) {
+    OwnTurn::May(row, _) if !begins_held(owner, key) => match resume_turn(w, s, e, db, owner, row, key, thread, words, fail_on_plan_err~, locked_target~, failed_turn~) {
       Err((_, err)) => {
         io_eprintln(w, "going on with " + key + " failed: " + err)
         if locked_target.is_some() {
@@ -804,7 +807,7 @@ fn go_on_with(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : 
     }
     _ => ()
   }
-  own_start_put_off(db, owner, key, "", ResumeWake(thread, words, fail_on_plan_err, None, "", locked_target))
+  own_start_put_off(db, owner, key, "", ResumeWake(thread, words, fail_on_plan_err, None, "", locked_target, failed_turn))
 }
 
 // The thread a session goes on in: its turn's, else, as a notice or a letter began that one, where its notices go
@@ -1106,7 +1109,7 @@ fn reassign_session(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     }
     return Ok(())
   }
-  let last = match db.first("SELECT id,outcome,detail,about_thread,about_n,ended_at FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1",[k]) {
+  let last = match db.first("SELECT id,outcome,detail,about_thread,about_n,ended_at FROM turns WHERE session_key=?1 AND " + STANDS_SQL + " ORDER BY started_at DESC, rowid DESC LIMIT 1",[k]) {
     Ok(Some(r)) => r
     Ok(None) => return if is_explicit { Err((409, "notice is not the latest failed turn")) } else { Ok(()) }
     Err(err) => return Err((500,err.message))
@@ -1143,7 +1146,7 @@ fn reassign_session(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     }
     if !is_explicit && matches_last && is_borrow {
       (false, match key_batch { Some(b) => Some(b.newest()); None => None })
-    } else if matches_last && (is_rate_limit || (wants_own && is_limit) || (is_explicit && is_borrow)) {
+    } else if matches_last && (is_rate_limit || is_limit || (is_explicit && is_borrow)) {
       match key_batch {
         Some(b) => {
           let no_extras = b.commands.length() == 0 && b.behind.length() == 0 && b.deferred_marks.length() == 0

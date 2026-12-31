@@ -31,12 +31,9 @@ fn StationEvents::apply_sse_thread(
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(v) => v
   }
-  let existing_last : Int = match existing_thread {
-    Some((_, before_view)) => match j_opt_u64(before_view, "last") {
-      Some(v) => v.to_int()
-      None => -1
-    }
-    None => -1
+  let existing_last : Int64 = match existing_thread {
+    Some((_, before_view)) => j_opt_int64(before_view, "last").unwrap_or(-1L)
+    None => -1L
   }
   let first = replaced.length()
   let newest = match self.apply_sse_entries(b, id, entries, existing_last, pending_events, replaced, entry_writes, merged=sub_ends.length() > 1) {
@@ -46,7 +43,7 @@ fn StationEvents::apply_sse_thread(
   match existing_thread {
     Some((listed, prior)) => {
       if let Some(m) = eligible_md_threads { m.set(id, listed != 0 && !j_bool(prior, "archived")) }
-      let before_view = if replaced.length() > first { revised_burst_message(prior, entries, existing_last.to_int64(), sub_ends, replaced, first) } else { prior }
+      let before_view = if replaced.length() > first { revised_burst_message(prior, entries, existing_last, sub_ends, replaced, first) } else { prior }
       if replaced.length() > first {
         if update_last_attachments_i64(b, self.station, id, prior, before_view) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
         if replaced.length() - first == entries.length() { return sql::SqlResult::Ok(1) }
@@ -74,16 +71,16 @@ fn StationEvents::apply_sse_thread(
       }
       // Strictly match `sync.ts:1888-1890`: when `thread_after` returns `None` (gap, card, delete, etc.),
       // NEVER blindly advance `thread.last`; only mark the thread dirty so its summary is refetched.
-      if !updated_via_after && newest >= 0 {
-        let cur_last = match j_opt_u64(before_view, "last") { Some(v) => v.to_int(); None => -1 }
-        if newest > cur_last || cur_last < 0 {
+      if !updated_via_after && newest >= 0L {
+        let cur_last = j_opt_int64(before_view, "last").unwrap_or(-1L)
+        if newest > cur_last || cur_last < 0L {
           self.dirty_threads.set(id, true)
           newly_dirty.push(id)
         }
       }
     }
     None => {
-      if newest >= 0 {
+      if newest >= 0L {
         self.dirty_threads.set(id, true)
         newly_dirty.push(id)
       }
@@ -246,6 +243,8 @@ fn StationEvents::apply_sse_session_removed(
                 sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
                 sql::SqlResult::Ok(_) => ()
               }
+              if read_asked_delete_in_burst(b, self.station, tid) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+              if read_asked_delete_legacy_thread_in_burst(b, self.station, tid) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
             } else {
               // (they keep their numbers, as its station says next)
               let numbers : Array[(String, base_codec::Json)] = []
@@ -418,6 +417,8 @@ fn StationEvents::apply_sse_thread_removed(
     sql::SqlResult::Ok(_) => ()
   }
   if self.drop_linked_deleted(b, [], thread_i64=Some(id)) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+  if read_asked_delete_in_burst(b, self.station, id) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+  if read_asked_delete_legacy_thread_in_burst(b, self.station, id) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
   match b.run_typed("DELETE FROM chat WHERE station = ? AND thread = ?", params=[
     sql::SqlParam::Text(self.station),
     sql::SqlParam::Int64(id),
@@ -522,6 +523,7 @@ fn StationEvents::apply_one_sse_event_untimed(
   held_marks : Option[HeldMarksCache] = None,
   raw : String = "",
   pending_told : Option[Array[(String, LeftTold)]] = None,
+  prior_read_past : Option[Bool] = None,
 ) -> sql::SqlResult[Int] {
   if ev_name == "thread" {
     let start = replaced.length()
@@ -544,7 +546,11 @@ fn StationEvents::apply_one_sse_event_untimed(
       Some(vj) => match parse_read_mark_json_i64(vj) { Some(v) => v; None => return sql::SqlResult::Ok(0) }
       None => return sql::SqlResult::Ok(0)
     }
-    match self.set_read_i64_in_burst(b, self.station, th, n, record_absent=true) {
+    if n > 0L {
+      if store::confirm_thread_read_mark_i64_seq(b, self.station, th, n) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+      if th >= -2147483648L && th <= 2147483647L && !self.told_reads.contains(th.to_int()) { self.told_reads.push(th.to_int()) }
+    }
+    match self.set_read_i64_in_burst(b, self.station, th, n, record_absent=true, prior_was_past=prior_read_past) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(pos_opt) => {
         match pos_opt {
@@ -556,6 +562,8 @@ fn StationEvents::apply_one_sse_event_untimed(
               let rn32 = if rn > 2147483647L { 2147483647 } else { rn.to_int() }
               pending_events.push(CoreEvent::ThreadReadChanged(self.station, th32, rn32, if un < 0 { 0 } else { un }))
               if un < 0 && !self.partial_reads.contains(th32) { self.partial_reads.push(th32) }
+            } else {
+              pending_events.push(CoreEvent::OverlayApplied(self.station, "thread:" + th.to_string(), "read"))
             }
           }
           None => if let Some(rs) = read_shared_mark_in_burst(b, self.station, "read", th.to_string()) {
@@ -616,10 +624,11 @@ fn StationEvents::apply_one_sse_event_untimed(
   if ev_name == "pin" {
     return self.apply_sse_pin(b, payload, changed_chats)
   }
-  if ev_name == "dismiss" {
+  if ev_name == "dismiss" || ev_name == "undismiss" {
+    let let_go = ev_name == "dismiss"
     let th = match j_opt_u64(payload, "thread") { Some(v) => v; None => return sql::SqlResult::Ok(0) }
     let n = match j_opt_u64(payload, "n") { Some(v) => v.to_int(); None => return sql::SqlResult::Ok(0) }
-    // Synchronously mark matching `card`/`decision`/`need` (`seq == n`) dismissed in `chat.json`
+    // Synchronously mark matching `card`/`decision`/`need` (`seq == n`) dismissed in `chat.json` (`undismiss`: asked again)
     // and recompute `chat.asks` in the same transaction (1:1 `decisions.ts:339-345` `withLetGo`).
     let chat_rows = match store::rows_typed(
       b.db,
@@ -644,7 +653,7 @@ fn StationEvents::apply_one_sse_event_untimed(
                 match j_opt_u64(sub, "seq") {
                   Some(sv) =>
                   if sv.to_int() == n {
-                    updated = j_set_field(updated, ak, j_set_field(sub, "dismissed", base_codec::json_bool(true)))
+                    updated = j_set_field(updated, ak, if let_go { j_set_field(sub, "dismissed", base_codec::json_bool(true)) } else { j_without_keys(sub, ["dismissed"]) })
                   }
                   None => ()
                 }
@@ -1477,19 +1486,5 @@ fn StationEvents::apply_shared_row(
       }
       return sql::SqlResult::Ok(1)
     }
-  }
-}
-
-fn SummaryPut::tell(self : SummaryPut, station : String, events : Array[CoreEvent]) -> Int {
-  match self {
-    SummaryPut::Written(key, running) => {
-      events.push(CoreEvent::SessionChanged(station, key, running))
-      1
-    }
-    SummaryPut::VolatileOnly(key, len, usage, needs_touch) => {
-      events.push(CoreEvent::SessionVolatile(station, key, len, usage, needs_touch))
-      0
-    }
-    SummaryPut::Skipped => 0
   }
 }

@@ -104,7 +104,7 @@ fn crp_open(w : World, name : String) -> (String, sql_db::Db, TurnOwner, Session
   let ev = crp_events(dir, db, sp, None)
   owner.active_put("s1", r2_make_run("cc1", "t1", ["cc1"]))
   sync_owner_read_procs(owner)
-  if !ev.submit_shared_job([], [], true, true) { panic("baseline") }
+  match ev.submit_shared_job([], [], true, true) { LaneAccepted => (); _ => panic("baseline") }
   let _ = crp_reads(ev, db)
   let _ = crp_round(ev, db, owner)
   (dir, db, owner, engine, sp, ev)

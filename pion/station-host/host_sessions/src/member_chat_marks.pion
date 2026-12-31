@@ -7,9 +7,11 @@ import "jscase"
 import "sql_db"
 
 // What a member marks on chats and sessions, written straight to the store (api/routes/marks.ts): keeping a chat,
-// dismissing a card, a chat or a session named by hand, a widget's state. Read positions, hiding, muting and pins are
-// `personal_mark`'s (member_marks.pion), a card closed `close_card`'s. Each told to the viewer's own streams as
-// events.ts tells the store's change (`kept`, `dismiss`, `chat-changed`).
+// dismissing a card (and taking that back), a chat or a session named by hand, a widget's state. Read positions,
+// hiding, muting and pins are `personal_mark`'s (member_marks.pion), a card closed `close_card`'s. Each told to the
+// viewer's own streams as events.ts tells the store's change (`kept`, `dismiss`, `chat-changed`). A dismissal taken
+// back is told by a name of its own (`undismiss`): a core from before it takes any `dismiss` for a card let go of, and
+// passes over a name it does not know.
 
 let WIDGET_STATE_MAX : Int = 16384
 let WIDGET_MODEL_MAX : Int = 4000
@@ -65,7 +67,7 @@ fn member_session_title(db : sql_db::Db, events : MemberEvents, key : String, i 
     // (once the session has a chat of its own, the list names it by that chat: the chat takes the name too)
     match t.first("SELECT id FROM threads WHERE home = COALESCE((SELECT NULLIF(conv, '') FROM sessions WHERE key = ?1), ?1) ORDER BY id LIMIT 1",[base_codec::json_str(anchor)])? {
       Some(row) => match sql_db::row_val(row,"id") {
-        Num(n,_) => { let _ = t.run_outflow_thread("UPDATE threads SET title=?1 WHERE id=?2",[name,sql_db::int64_to_json(n.to_int64())], n.to_int64())?; Ok(Some(n.to_int64())) }
+        Num(n,_) => { let tid_n = n.to_int64(); let _ = t.run_outflow_thread("UPDATE threads SET title=?1 WHERE id=?2",[name,sql_db::int64_to_json(tid_n)], tid_n)?; handoff_connect_mark_local_title_in_tx(t, tid_n)?; Ok(Some(tid_n)) }
         _ => Ok(None)
       }
       None => Ok(None)
@@ -112,7 +114,7 @@ fn chat_mark(w : World, db : sql_db::Db, events : MemberEvents, data : String, n
   let action = parts[3]
   let is_thread = parts[1] == "threads"
   let is_session = parts[1] == "sessions"
-  let mine = (is_thread && ((method == "PUT" && (action == "keep" || action == "dismissed" || action == "title")) || (method == "DELETE" && action == "keep"))) ||
+  let mine = (is_thread && ((method == "PUT" && (action == "keep" || action == "dismissed" || action == "title")) || (method == "DELETE" && (action == "keep" || action == "dismissed")))) ||
   (is_session && ((method == "POST" && action == "title") || (method == "PUT" && action == "widget-state")))
   if !mine { return None }
   let words = host_upkeep::config_lang(w,data).in_lang(station_ops::core_lang_of(headers))
@@ -154,19 +156,25 @@ fn chat_mark(w : World, db : sql_db::Db, events : MemberEvents, data : String, n
     }
     "dismissed" => {
       let n = match whole_of(base_codec::json_get(i,"n"),1L) { Some(n) => n; None => return Some(said_coded(words,400,"station.admin.badN")) }
+      let card = base_codec::json_obj([("thread",tid),("n",sql_db::int64_to_json(n))])
+      if method == "DELETE" {
+        match db.run("DELETE FROM dismissed WHERE viewer = ?1 AND thread = ?2 AND n = ?3",[email,tid,sql_db::int64_to_json(n)]) { Err(e) => return Some(said(500,e.message)); Ok(_) => () }
+        events.tell("undismiss",card,to,None)
+        return Some(reply(200,base_codec::json_stringify(base_codec::json_obj([("undismissed",card)]))))
+      }
       let waiting = match db.first("SELECT 1 FROM entries WHERE thread=?1 AND n=?2 AND (card IS NOT NULL OR options IS NOT NULL OR author_kind='agent')",[tid,sql_db::int64_to_json(n)]) {
         Ok(found) => found.is_some()
         Err(e) => return Some(said(500,e.message))
       }
       if !waiting { return Some(said_coded(words,404,"station.admin.nothingWaiting")) }
       match db.run("INSERT OR IGNORE INTO dismissed (viewer, thread, n, at) VALUES (?1, ?2, ?3, ?4)",[email,tid,sql_db::int64_to_json(n),now]) { Err(e) => return Some(said(500,e.message)); Ok(_) => () }
-      let card = base_codec::json_obj([("thread",tid),("n",sql_db::int64_to_json(n))])
       events.tell("dismiss",card,to,None)
       Some(reply(200,base_codec::json_stringify(base_codec::json_obj([("dismissed",card)]))))
     }
     _ => {
       if surface != "chat" { return Some(said_coded(words,400,"station.admin.renameOnlyStillfail")) }
       match db.run_outflow_thread_json("UPDATE threads SET title=?1 WHERE id=?2",[hand_title(i),tid], tid) { Err(e) => return Some(said(500,e.message)); Ok(_) => () }
+      let _ = handoff_connect_mark_local_title_in_tx(db, id)
       // (named by a person: a title being made meanwhile is not kept over it, member_infer.pion)
       retitled(id)
       events.changed([base_codec::json_obj([("type",base_codec::json_str("thread")),("id",tid)])])

@@ -20,7 +20,18 @@ import "ui"
 fn vault_row(more? : collections::OrderedMap[String, codec::Json]) -> codec::Json {
   let more = match more { Some(x) => x, None => collections::ordered_map_new() }
 
-  let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::String("r1"))])
+  let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
+    ("id", codec::Json::String("r1")),
+    ("vault", codec::Json::String("")),
+    ("vaultName", codec::Json::String("")),
+    ("item", codec::Json::String("")),
+    ("session", codec::Json::String("")),
+    ("chat", codec::Json::String("")),
+    ("mode", codec::Json::String("")),
+    ("reason", codec::Json::String("")),
+    ("hosts", codec::Json::Array([])),
+    ("at", codec::Json::Number(0.0, Option::None)),
+  ])
   { let it = collections::ordered_map_iter_lazy(more); while true { match (it.next)() { Some((k, v)) => {
     o.set(k, v)
   }, None => break } } }
@@ -34,7 +45,15 @@ fn vault_topic(rows : Array[codec::Json], available? : Bool, set_up? : Bool) -> 
   let available = match available { Some(v) => v, None => true }
   let set_up = match set_up { Some(v) => v, None => true }
 
-  codec::Json::Object(collections::ordered_map_from_array([("available", (if available { codec::Json::True } else { codec::Json::False })), ("locked", codec::Json::True), ("setUp", (if set_up { codec::Json::True } else { codec::Json::False })), ("requests", codec::Json::Array(rows))]))
+  codec::Json::Object(collections::ordered_map_from_array([
+    ("available", (if available { codec::Json::True } else { codec::Json::False })),
+    ("locked", codec::Json::True),
+    ("canSign", codec::Json::True),
+    ("setUp", (if set_up { codec::Json::True } else { codec::Json::False })),
+    ("vaults", codec::Json::Array([])),
+    ("requests", codec::Json::Array(rows)),
+    ("refused", codec::Json::Array([])),
+  ]))
 }
 
 ///|
@@ -502,10 +521,14 @@ fn vault_no_key_src(calls : Array[(String, codec::Json)], locked : Bool, outside
   let base = vault_src(None, calls=calls)
   sfbase::Source::{ ..base, topic_read: fn(name, params) {
     if name == "lock" {
-      let own = settings::obj([("standing", settings::str(if outside { "outside" } else { "member" }))])
-      let me = settings::obj([("confirmed", if locked && !outside { codec::Json::True } else { codec::Json::False })])
-      let lock = settings::obj([("locked", if locked { codec::Json::True } else { codec::Json::False }),
-        ("canSign", codec::Json::True), ("own", own), ("me", me)])
+      let own = settings::obj([("standing", settings::str(if outside { "outside" } else { "member" })), ("devices", codec::Json::Array([]))])
+      let me = settings::obj([("kind", settings::str("app")), ("confirmed", if locked && !outside { codec::Json::True } else { codec::Json::False }), ("waiting", codec::Json::False)])
+      let z = codec::Json::Number(0.0, Option::None)
+      let lock = settings::obj([("available", codec::Json::True), ("locked", if locked { codec::Json::True } else { codec::Json::False }),
+        ("notice", codec::Json::False), ("role", settings::str("owner")), ("manages", codec::Json::True), ("owner", codec::Json::True),
+        ("canSign", codec::Json::True), ("signs", codec::Json::False), ("signers", z), ("members", codec::Json::Array([])),
+        ("stations", codec::Json::Array([])), ("protected", z), ("renew", codec::Json::Array([])), ("attention", z),
+        ("own", own), ("me", me)])
       sfbase::Topic::{ value: Some(lock), error: None, version: 1 }
     } else { (base.topic_read)(name, params) }
   } }

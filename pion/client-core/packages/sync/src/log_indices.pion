@@ -172,6 +172,16 @@ fn log_extra_guard_ok(cur_db : sql::Sql, extra : Option[(sql::Sql, store::DbGuar
   }
 }
 
+fn log_json_int(v : base_codec::Json) -> Option[Int] {
+  match v {
+    base_codec::Json::Num(d, _) if d >= -2147483648.0 && d <= 2147483647.0 => {
+      let n = d.to_int()
+      if n.to_double() == d { Some(n) } else { None }
+    }
+    _ => None
+  }
+}
+
 /// A missing prefix is read only as far as the suffix already held. A disjoint historical page
 /// leaves the hot suffix in place. A failed or invalidated query returns `None` and never caches.
 fn ClientCore::log_numbers_between_checked(
@@ -206,19 +216,57 @@ fn ClientCore::log_numbers_between_checked(
     }
     None => ()
   }
-  let col = if entries { "n" } else { "i" }
-  let head = if entries { "SELECT n FROM entry WHERE station = ? AND thread = ?" } else { "SELECT i FROM transcript WHERE station = ? AND session = ?" }
-  let args = [base_codec::json_str(station), id]
-  let mut stmt = head
-  if from >= 0 || before != 2147483647 {
-    stmt += " AND " + col + " >= ? AND " + col + " <= ?"
-    args.push(base_codec::json_int(from))
-    args.push(base_codec::json_int(before))
-  }
   let ns : Array[Int] = []
-  match db0.all(stmt + " ORDER BY " + col, params=args) {
-    sql::SqlResult::Ok(rows) => { for row in rows { ns.push(sql::col_int(row, 0)) } }
-    sql::SqlResult::Err(_) => return None
+  let mut covered = false
+  if entries && db0.verified_tables.contains(store::ENTRY_SPAN_READY) && log_json_int(id).is_some() {
+    match db0.all(store::ENTRY_SPAN_COVERAGE, params=[base_codec::json_str(station), id]) {
+      sql::SqlResult::Err(_) => return None
+      sql::SqlResult::Ok(rows) => {
+        if rows.length() == 0 {
+          covered = true
+        } else {
+          let row = rows[0]
+          let cnt = sql::col_int(row, 0)
+          if cnt <= 0 {
+            covered = true
+          } else if row.length() >= 3 && !(row[1] is base_codec::Json::Null) && !(row[2] is base_codec::Json::Null) {
+            let min_n = sql::col_int(row, 1)
+            let max_n = sql::col_int(row, 2)
+            let bounded = from >= 0 || before != 2147483647
+            if bounded && (before < min_n || from > max_n) {
+              // Range is disjoint from all held entries (even if internal holes exist).
+              covered = true
+            } else if max_n >= min_n && (max_n.to_int64() - min_n.to_int64() + 1L) == cnt.to_int64() {
+              // Pigeonhole principle: every integer in [min_n, max_n] is present with zero holes.
+              let lo = if bounded && from > min_n { from } else { min_n }
+              let hi = if bounded && before < max_n { before } else { max_n }
+              let mut x = lo.to_int64()
+              let hi64 = hi.to_int64()
+              while x <= hi64 {
+                ns.push(x.to_int())
+                x += 1L
+              }
+              covered = true
+            }
+          }
+        }
+      }
+    }
+  }
+  if !covered {
+    let col = if entries { "n" } else { "i" }
+    let head = if entries { "SELECT n FROM entry WHERE station = ? AND thread = ?" } else { "SELECT i FROM transcript WHERE station = ? AND session = ?" }
+    let args = [base_codec::json_str(station), id]
+    let mut stmt = head
+    if from >= 0 || before != 2147483647 {
+      stmt += " AND " + col + " >= ? AND " + col + " <= ?"
+      args.push(base_codec::json_int(from))
+      args.push(base_codec::json_int(before))
+    }
+    match db0.all(stmt + " ORDER BY " + col, params=args) {
+      sql::SqlResult::Ok(rows) => { for row in rows { ns.push(sql::col_int(row, 0)) } }
+      sql::SqlResult::Err(_) => return None
+    }
   }
   if !physical_equal(db0, self.db) || db0.is_closed() || !log_extra_guard_ok(self.db, extra) {
     return None

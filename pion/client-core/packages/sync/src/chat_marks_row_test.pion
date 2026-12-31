@@ -6,7 +6,7 @@ import "views"
 
 fn cmr_plan(db : sql::Sql, q : String, arg : String) -> Unit {
   let plan = mbb_plan(db, q, arg)
-  mt_must(mbb_index_of(plan) == "chat_marks" && plan.contains("SEARCH m USING PRIMARY KEY") && plan.contains("LEFT-JOIN") &&
+  mt_must(mbb_index_of(plan) == "chat_marks" && (plan.contains("SEARCH m USING PRIMARY KEY") || plan.contains("SEARCH m USING INDEX sqlite_autoindex_chat_marks_row_1")) && plan.contains("LEFT-JOIN") &&
     !plan.contains("SCAN c") && !plan.contains("chat_listed"), plan)
   // The predicate mentions led, so 3.45.1 does not print COVERING. A DeferredSeek
   // alone reads no row. Identify the table cursor by root page, not cursor order.

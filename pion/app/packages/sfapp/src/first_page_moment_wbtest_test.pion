@@ -97,7 +97,7 @@ test "a chat opened over the first page before what it shows is answered: status
   t_ref.v = Some(t)
   t.run_for(first_slow_ms)
   // (a chat tapped on what shows of it: its own page waits for the chat too)
-  sfbase::open_page(.Chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }))
+  sfbase::open_page(.Chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }))
   t.run_for(first_short_ms)
   if !(!collections::arr_iter(let_go).any(fn(g) { g.0 == "status {}" })) { panic("assertion failed at first_page_moment_wbtest.mbt:97: status still read") }
   let at = t.time()
@@ -200,7 +200,7 @@ test "wide: a chat landed on over Home before what the first page shows is answe
     t.run_for(first_slow_ms)
     if case == "landed" {
       // (as sfdesk's land puts the chat it lands on over Home)
-      sfbase::app.nav.push(sfbase::Page::Chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }))
+      sfbase::app.nav.push(sfbase::Page::Chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }))
       t.run_for(first_short_ms)
       if !(!collections::arr_iter(let_go).any(fn(g) { g.0 == "status {}" })) { panic("assertion failed at first_page_moment_wbtest.mbt:212: landed: status still read") }
       if !(!first_shown.get()) { panic("assertion failed at first_page_moment_wbtest.mbt:213: landed: not shown") }

@@ -121,7 +121,7 @@ test "deleting a profile or removing a station in its place stays in the place i
     }
   } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/desk_profile_wbtest.mbt:111:11-111:101@stillfail")
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   t.run_for(ui::move_most_ms)
   if !(sfbase::app.nav.top() is .Chat(_)) { panic("assertion failed at desk_profile_wbtest.mbt:114: expected true") }
   sfbase::go_place("profiles") |> ignore
@@ -1144,7 +1144,11 @@ test "first station gate waits for stations, yields to safe mode, and lets rigs 
         "hub" if state == "hub" => Some(settings::obj([("host", settings::str("hub.example.com")), ("online", codec::Json::True)]))
         "hub" if state == "hub-mark" => Some(mark)
         "hub" => Some(codec::Json::Null)
-        "lock" if state == "lock" => Some(settings::obj([("me", settings::obj([("waiting", codec::Json::True)]))]))
+        "lock" if state == "lock" => {
+          let z = codec::Json::Number(0.0, Option::None)
+          let me = settings::obj([("kind", settings::str("app")), ("confirmed", codec::Json::False), ("waiting", codec::Json::True)])
+          Some(settings::obj([("available", codec::Json::True), ("locked", codec::Json::True), ("notice", codec::Json::False), ("role", settings::str("member")), ("manages", codec::Json::False), ("owner", codec::Json::False), ("canSign", codec::Json::True), ("signs", codec::Json::False), ("signers", z), ("members", codec::Json::Array([])), ("stations", codec::Json::Array([])), ("protected", z), ("renew", codec::Json::Array([])), ("attention", z), ("me", me)]))
+        }
         _ => t.value
       }
       sfbase::Topic::{ ..t, value: value }

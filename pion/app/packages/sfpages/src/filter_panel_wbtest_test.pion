@@ -35,6 +35,17 @@ fn fp_tree(body : (view::View) -> Unit) -> (view::View) -> Unit {
 }
 
 ///|
+/// `t` has no audit fault, or the test fails saying them: read before `cleanup` puts the look back, as a frame of the
+/// other look after it would be the fault told instead.
+fn fp_audited(t : ui::Tester, at : String, cleanup : () -> Unit) -> Unit {
+  let faults = t.audit()
+  if faults != [] {
+    cleanup()
+    panic(at + ": " + faults.join("; "))
+  }
+}
+
+///|
 test "filter_narrowed and filter_summary normalize chats to all and ignore project grouping" {
   sf::set_words(sfbase::fill)
   sfbase::projects_reset()
@@ -468,7 +479,7 @@ test "chats_view_panel in Comma look uses compact left-right rows, scope dropdow
   t.run_for_exact(ui::move_most_ms)
   t.click(.Button, label="open-comma-desk")
   t.run_for_exact(ui::move_most_ms)
-  if !(t.audit() == []) { cleanup(); panic("comma desktop popover audit faults: " + t.audit().join("; ")) }
+  fp_audited(t, "comma desktop popover audit faults", cleanup)
   // No redundant "筛选" label
   if t.rect_of(sf::t("web-main.projects.filter_section")) is Some(_) {
     cleanup()
@@ -515,7 +526,7 @@ test "chats_view_panel in Comma look uses compact left-right rows, scope dropdow
   tm.run_for_exact(ui::move_most_ms)
   tm.click(.Button, label="open-comma-mobile")
   tm.run_for_exact(ui::move_most_ms)
-  if !(tm.audit() == []) { cleanup(); panic("comma mobile sheet audit faults: " + tm.audit().join("; ")) }
+  fp_audited(tm, "comma mobile sheet audit faults", cleanup)
   if collections::arr_iter(tm.words()).any(fn(w) { w.0 == sf::t("web-main.projects.filter_section") }) {
     cleanup()
     panic("comma mobile sheet must omit redundant 筛选 section label")
@@ -697,7 +708,7 @@ test "arc_filter_list exposes organize entry, cancels when asking, and hides whi
   t.run_for_exact(ui::move_most_ms)
   t.click(.Button, label="open-arc-org")
   t.run_for_exact(ui::move_most_ms)
-  if !(t.audit() == []) { cleanup(); panic("arc_filter_list organize audit: " + t.audit().join("; ")) }
+  fp_audited(t, "arc_filter_list organize audit", cleanup)
   let org_btn = match t.query(.Button, label=sf::t("web-main.folders.organize")) {
     Some(b) => b
     Option::None => { cleanup(); panic("expected organize button in arc_filter_list") }
@@ -712,7 +723,7 @@ test "arc_filter_list exposes organize entry, cancels when asking, and hides whi
   // Reopening while Asking switches to Cancel with close icon and cancels cleanly.
   t.click(.Button, label="open-arc-org")
   t.run_for_exact(ui::move_most_ms)
-  if !(t.audit() == []) { cleanup(); panic("arc_filter_list Asking audit: " + t.audit().join("; ")) }
+  fp_audited(t, "arc_filter_list Asking audit", cleanup)
   let cancel_btn = match t.query(.Button, label=sf::t("web-main.folders.cancel")) {
     Some(b) => b
     Option::None => { cleanup(); panic("expected cancel button in arc_filter_list while Asking") }
@@ -729,7 +740,7 @@ test "arc_filter_list exposes organize entry, cancels when asking, and hides whi
   og().stage.set(.Applying)
   t.click(.Button, label="open-arc-org")
   t.run_for_exact(ui::move_most_ms)
-  if !(t.audit() == []) { cleanup(); panic("arc_filter_list Applying audit: " + t.audit().join("; ")) }
+  fp_audited(t, "arc_filter_list Applying audit", cleanup)
   if t.query(.Button, label=sf::t("web-main.folders.organize")) is Some(_) || t.query(.Button, label=sf::t("web-main.folders.cancel")) is Some(_) {
     cleanup()
     panic("expected organize row hidden in arc_filter_list while Applying")

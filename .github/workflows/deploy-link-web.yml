@@ -39,7 +39,7 @@ concurrency:
 
 env:
   # The compiler the source is tested with (its own CI pins it too).
-  PION_REV: 052cf6d59dfa2d7e75afd29a7776168c477fe9b7
+  PION_REV: df6a9e964020692f7adae99fbf1f4fcbc715ed92
 
 jobs:
   build:
@@ -108,12 +108,12 @@ jobs:
 
       - name: Fetch the pinned pionc
         id: pionc
-        uses: AFK-surf/pion/.github/actions/setup-pion@052cf6d59dfa2d7e75afd29a7776168c477fe9b7
+        uses: AFK-surf/pion/.github/actions/setup-pion@df6a9e964020692f7adae99fbf1f4fcbc715ed92
         with:
           mode: fetch
           pion-rev: ${{ env.PION_REV }}
           toolchain-sha256: |
-            linux-x86_64 5771d702d90caf15951a5ad352c03b690e950a0f71f5dc678bca4a1e33679c1f
+            linux-x86_64 14ada8800a4a3211356fb91d6ed186da929924690e8b6be811a7b0126f65f817
 
       - name: Require the pinned pionc
         shell: bash

@@ -179,14 +179,121 @@ test "sse omissions: a chat left tells its session and the thread it left" (w : 
   db.close()
 }
 
-test "sse omissions: an account's queue notice is told as the station's words, its thread once" (w : World) {
+test "sse omissions: an account's queue notice is told as the station's words, its thread once with real entry and noticeCode" (w : World) {
   station_sys::set_world(w)
   let (_, db, key, tid) = tc_chat(["first"])
   tc_must(open_station_said(db).is_ok(), "station_said")
   let info = CapPausedInfo::{ queued_auto: None, profile_id: "cc", profile_name: "cc", active: 1, cap: 1, protection: false, newest: "", turn: "cap:" + key, offered: false, choice: None, switch_wanted: None }
   tc_must(CapQueue::new().enqueue_and_notice(db, cap_words_from_cfg(base_codec::json_obj([])), key, tid, 2000L, info) is Ok(CapEnqueueOutcome::PostedNotice), "queued")
-  let rows = station_said_rows(take_station_said(db))
-  tc_must(cct_seen(rows) == "{\"type\":\"thread\",\"id\":" + tid.to_string() + "}", "its thread once, from the station's words: " + cct_seen(rows))
+  let rows = station_said_rows(db, take_station_said(db))
+  let s = cct_seen(rows)
+  tc_must(rows.length() == 1, "one thread row: " + s)
+  tc_must(s.contains("{\"type\":\"thread\",\"id\":" + tid.to_string() + ",\"entries\":[{"), "carries entries: " + s)
+  tc_must(s.contains("\"authorKind\":\"station\""), "station authorKind: " + s)
+  tc_must(s.contains("\"noticeCode\":{\"key\":"), "noticeCode key: " + s)
+  let nudged : Array[base_codec::Json] = []
+  let ev = cct_events(db, nudged)
+  let since = ev.log.at()
+  ev.changed(rows)
+  let told = ev.log.after(since)
+  tc_must(soe_count(told, "thread") == 1 && soe_count(told, "chat-changed") == 0, "emits SSE event: thread, not chat-changed")
+  db.close()
+}
+
+test "sse omissions: station_said_rows groups by thread in first-seen order, sorts and deduplicates n, and leaves no hole before agent_post_change" (w : World) {
+  station_sys::set_world(w)
+  let (_, db, key, tid) = tc_chat(["first"])
+  tc_must(open_station_said(db).is_ok(), "station_said")
+  let code = station_ops::notice_code("station.notice.failed", args=[("error", base_codec::json_str("boom"))], failed=true)
+  let n2 = match db.tx(fn(t : sql_db::Db) -> Result[Int64, sql_db::SqlError] {
+    let (n, _) = station_says_in_tx(t, key, tid, "coded notice", 2000L, notice=Some(station_store::EntryNotice::coded(code)))?
+    Ok(n)
+  }) { Ok(n) => n; Err(e) => panic(e.message) }
+  let n3 = match db.tx(fn(t : sql_db::Db) -> Result[Int64, sql_db::SqlError] {
+    let (n, _) = station_says_in_tx(t, key, tid, "plain notice", 2100L)?
+    Ok(n)
+  }) { Ok(n) => n; Err(e) => panic(e.message) }
+  // Out of order with a duplicate n2 and an invalid notice row check.
+  let rows = station_said_rows(db, [(tid, n3, key), (tid, n2, key), (tid, n2, key)])
+  tc_must(rows.length() == 1, "grouped into one thread row")
+  let entries = match base_codec::json_get(rows[0], "entries") { Some(Arr(xs)) => xs; _ => panic("missing entries") }
+  tc_must(entries.length() == 2, "deduplicated: " + entries.length().to_string())
+  tc_must(base_codec::json_stringify(prop(entries[0], "n")) == n2.to_string() && base_codec::json_stringify(prop(entries[1], "n")) == n3.to_string(), "sorted ascending by n")
+  tc_must(base_codec::json_stringify(prop(entries[0], "noticeCode")).contains("station.notice.failed"), "coded notice has noticeCode")
+  tc_must(base_codec::json_get(entries[1], "noticeCode").is_none(), "plain notice omits noticeCode")
+  // Following agent post starts right at n3 + 1 with no sequence hole.
+  let agent_msg = station_store::NewMessage::{
+    thread: tid, ts: None, author_kind: "agent", author: key, agent_identity: None, text: Some("done"),
+    attachments: None, quotes: None, declared: None, client: None, card: None, options: None, proposal: None, at: 2200L,
+  }
+  let n4 = match db.tx(fn(t : sql_db::Db) -> Result[Int64, sql_db::SqlError] {
+    let (n, _) = station_store::insert_message_in_tx(t, agent_msg)?
+    Ok(n)
+  }) { Ok(n) => n; Err(e) => panic(e.message) }
+  tc_must(n4 == n3 + 1L, "agent post immediately follows station notices")
+  let _ = agent_post_change(agent_msg, n4)
+  let nudged : Array[base_codec::Json] = []
+  let ev = cct_events(db, nudged)
+  let since = ev.log.at()
+  ev.changed([rows[0], agent_post_change(agent_msg, n4)])
+  let told = ev.log.after(since)
+  tc_must(soe_count(told, "thread") == 2 && soe_count(told, "chat-changed") == 0, "both emit event: thread with contiguous sequence numbers")
+  // Missing entry falls back cleanly to comma_thread_row.
+  let fallback = station_thread_entry_change(db, tid, 9999L)
+  tc_must(base_codec::json_stringify(fallback) == "{\"type\":\"thread\",\"id\":" + tid.to_string() + "}", "fallback to bare thread row")
+  db.close()
+}
+
+test "sse omissions: station notice change matches readops_views::thread_entry_view including change and noticeCode" (w : World) {
+  station_sys::set_world(w)
+  let (_, db, key, tid) = tc_chat(["first"])
+  let code = station_ops::notice_code("station.notice.runAccountChanged", args=[("was", base_codec::json_str("a")), ("now", base_codec::json_str("b"))])
+  let change_json = "{\"was\":{\"model\":\"a\"},\"now\":{\"model\":\"b\"}}"
+  let n_chg = match db.tx(fn(t : sql_db::Db) -> Result[Int64, sql_db::SqlError] {
+    let (n, _) = station_says_in_tx(t, key, tid, "model changed", 2500L, notice=Some(station_store::EntryNotice::coded(code)))?
+    let _ = t.run("UPDATE entries SET change=?1 WHERE thread=?2 AND n=?3", [base_codec::json_str(change_json), sql_db::int64_to_json(tid), sql_db::int64_to_json(n)])?
+    Ok(n)
+  }) { Ok(n) => n; Err(e) => panic(e.message) }
+  let pushed = station_thread_entry_change(db, tid, n_chg)
+  let raw_row = match db.first("SELECT * FROM entries WHERE thread=?1 AND n=?2", [sql_db::int64_to_json(tid), sql_db::int64_to_json(n_chg)]) {
+    Ok(Some(r)) => r
+    _ => panic("missing inserted row")
+  }
+  let want_entry = base_codec::json_stringify(readops_views::thread_entry_view(raw_row))
+  let got_entries = match base_codec::json_get(pushed, "entries") { Some(Arr(xs)) => xs; _ => panic("missing entries") }
+  tc_must(got_entries.length() == 1, "one pushed entry")
+  let got_entry = base_codec::json_stringify(got_entries[0])
+  tc_must(got_entry == want_entry, "matches readops_views::thread_entry_view exactly: " + got_entry)
+  tc_must(got_entry.contains("\"change\":{\"was\":{\"model\":\"a\"},\"now\":{\"model\":\"b\"}}"), "includes change field: " + got_entry)
+  tc_must(got_entry.contains("\"noticeCode\"") && got_entry.contains("station.notice.runAccountChanged"), "includes noticeCode field: " + got_entry)
+  db.close()
+}
+
+test "sse omissions: non-mirrored hourly_calls and cap_queue notices emit thread entries with noticeCode" (w : World) {
+  station_sys::set_world(w)
+  let (tmp, db, key, tid) = tc_chat(["first"])
+  let seen : Array[String] = []
+  let owner = dpe_owner(tmp, seen)
+  let cfg = base_codec::json_obj([])
+  rate_cap_pause_and_notice(db, owner, cfg, key, tid, "p1", "Acct A", "paused", 10, 10, "", 3000L, mirror=false)
+  let mut saw_hourly = false
+  for r in seen {
+    if r.contains("\"type\":\"thread\"") && r.contains("\"entries\":[") && r.contains("\"authorKind\":\"station\"") && r.contains("\"noticeCode\"") {
+      saw_hourly = true
+    }
+  }
+  tc_must(saw_hourly, "hourly_calls mirror=false emits thread entry: " + seen.join(" | "))
+  seen.clear()
+  let _ = owner.failover.cap_queue.remove(key)
+  let row = ma_row(db, "SELECT * FROM sessions WHERE key='" + key + "'")
+  cap_pause(db, owner, cfg, row, key, "p2", "Acct B", 1, Some(1), false, false, 4000L, None, mirror_external=false, trigger_thread=Some(tid))
+  let mut saw_cap = false
+  for r in seen {
+    if r.contains("\"type\":\"thread\"") && r.contains("\"entries\":[") && r.contains("\"authorKind\":\"station\"") && r.contains("\"noticeCode\"") {
+      saw_cap = true
+    }
+  }
+  tc_must(saw_cap, "cap_queue mirror_external=false emits thread entry: " + seen.join(" | "))
   db.close()
 }
 

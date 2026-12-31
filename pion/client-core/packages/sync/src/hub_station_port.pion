@@ -66,6 +66,8 @@ pub struct Transport {
   on_path : Option[(Array[(String, String)], String) -> Unit]
   /// Told as a request is asked again on another way, and why (`note_asked_again`).
   on_again : (Array[(String, String)], String) -> Unit
+  /// Whether a visible window currently focuses this station (`focus_shows_station`).
+  station_focused : () -> Bool
   /// What the station's answers say of it, on either way.
   pub said : StationBuildSaid
   mut hub_serves : Bool
@@ -102,6 +104,7 @@ pub fn Transport::new(
   said : StationBuildSaid = StationBuildSaid::new(),
   lang : () -> String = fn() -> String { "en" },
   serves_again : Option[() -> Unit] = None,
+  station_focused : () -> Bool = fn() -> Bool { false },
 ) -> Transport {
   let bound_trust = match trust {
     Some(t) => t
@@ -128,6 +131,7 @@ pub fn Transport::new(
     mesh_wrote_k,
     on_path,
     on_again,
+    station_focused,
     said,
     hub_serves: false,
     hub_gone_at: None,
@@ -218,6 +222,23 @@ fn Transport::note_hub_gone(self : Transport, link : SharedHubLink, opened_at : 
   }
 }
 
+/// Remove `target` from `fallen_back` and cancel the Hub-return timer when none remain.
+fn Transport::detach_fallen_back(self : Transport, target : effect::Deferred[Unit]) -> Unit {
+  let kept : Array[effect::Deferred[Unit]] = []
+  for d in self.fallen_back {
+    if !physical_equal(d, target) {
+      kept.push(d)
+    }
+  }
+  self.fallen_back.clear()
+  for d in kept {
+    self.fallen_back.push(d)
+  }
+  if kept.length() == 0 {
+    self.cancel_hub_return()
+  }
+}
+
 /// Every `/events` stream fallen back to the P2P link ends (as a station ends one), opened again from its cursor.
 fn Transport::end_fallen_back(self : Transport) -> Unit {
   let ended = self.fallen_back.copy()
@@ -297,6 +318,7 @@ fn Transport::fallback_events_k(
   on_fallback : () -> Unit,
   regained : Int,
   k : (effect::Exit[Unit]) -> Unit,
+  may_regain : () -> Bool = fn() -> Bool { true },
 ) -> Unit {
   let returns = header_said(sent, HUB_FALLBACK_HEADER) != Some("unsupported")
   let back : effect::Deferred[Unit] = effect::Deferred::new()
@@ -324,6 +346,7 @@ fn Transport::fallback_events_k(
       back.wait_k(fn(ex : effect::Exit[Unit]) -> Unit {
         match ex {
           effect::Exit::Succeeded(_) if headed.is_done() => rk(effect::Exit::Succeeded(Some(())))
+          effect::Exit::Succeeded(_) if !may_regain() => rk(effect::Exit::Interrupted)
           effect::Exit::Succeeded(_) if self.events_regain(headers, regained) => rk(effect::Exit::Succeeded(None))
           effect::Exit::Succeeded(_) => self.events_back_k(headed, mine, returns, rk)
           effect::Exit::Failed(e) => rk(effect::Exit::Failed(e))
@@ -332,25 +355,19 @@ fn Transport::fallback_events_k(
       })
     },
     fn(ex : effect::Exit[Option[Unit]]) -> Unit {
-      let kept : Array[effect::Deferred[Unit]] = []
-      for d in self.fallen_back {
-        if !physical_equal(d, mine[0]) {
-          kept.push(d)
-        }
-      }
-      self.fallen_back.clear()
-      for d in kept {
-        self.fallen_back.push(d)
-      }
-      if kept.length() == 0 {
-        self.cancel_hub_return()
-      }
+      self.detach_fallen_back(mine[0])
       match ex {
         effect::Exit::Succeeded(Some(_)) => {
           self.note_mesh_path(sent)
           k(effect::Exit::Succeeded(()))
         }
-        effect::Exit::Succeeded(None) => self.events_again_k(path, headers, on_headers, on_piece, on_live, on_fallback, regained + 1, k)
+        effect::Exit::Succeeded(None) => {
+          if !may_regain() {
+            k(effect::Exit::Interrupted)
+            return
+          }
+          self.events_again_k(path, headers, on_headers, on_piece, on_live, on_fallback, regained + 1, k)
+        }
         effect::Exit::Failed(e) => {
           self.note_mesh_path(sent)
           k(effect::Exit::Failed(e))
@@ -1352,6 +1369,9 @@ fn Transport::events_k(
   fallback : (Array[(String, String)]) -> Unit,
   on_live : () -> Unit,
   k : (effect::Exit[Unit]) -> Unit,
+  may : () -> Bool = fn() -> Bool { true },
+  pinned_cred : Option[Int64] = None,
+  on_status : (Int, Bool) -> Bool = fn(_code : Int, _too_old : Bool) -> Bool { true },
 ) -> Unit {
   let mut status = 0
   let mut too_old = false
@@ -1362,6 +1382,9 @@ fn Transport::events_k(
     fn(code : Int, hs : Array[(String, String)]) -> Bool {
       too_old = station_too_old(hs, path)
       status = if too_old { 426 } else { code }
+      if !on_status(status, too_old) {
+        return false
+      }
       if too_old {
         return false
       }
@@ -1404,7 +1427,7 @@ fn Transport::events_k(
         }
         _ => k(ex)
       }
-  })
+    }, may=may, pinned_cred=pinned_cred)
 }
 
 fn Transport::events_again_k(
@@ -1418,6 +1441,10 @@ fn Transport::events_again_k(
   regained : Int,
   k : (effect::Exit[Unit]) -> Unit,
 ) -> Unit {
+  if self.events_second_way(path, headers) && self.pool.route_link(self.workspace).is_some() {
+    self.events_second_way_k(path, headers, on_headers, on_piece, on_live, on_fallback, regained, k)
+    return
+  }
   self.events_k(path, headers, on_headers, on_piece, fn(sent) {
     self.note_mesh_path(sent)
     if header_said(sent, HUB_FALLBACK_HEADER).is_some() {

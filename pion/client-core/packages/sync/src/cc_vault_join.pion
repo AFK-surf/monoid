@@ -648,10 +648,16 @@ fn ClientCore::vault_read_joins(self : ClientCore, address : String, done : () -
       let fit = self.vault_fits(ws)
       let mut refresh = false
       let _ = self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit {
-        if preflight && !self.vault_joins_fit(got, h, fit.lock) {
-          refresh = true
-          return
+        if preflight {
+          let t_pf = self.fg_step_from()
+          let fits = self.vault_joins_fit(got, h, fit.lock)
+          self.fg_step_end("vault_joins", "preflight", t_pf)
+          if !fits {
+            refresh = true
+            return
+          }
         }
+        let t_merge = self.fg_step_from()
         for c in boxes {
           vault_merge_box(h, c, fit)
         }
@@ -661,6 +667,7 @@ fn ClientCore::vault_read_joins(self : ClientCore, address : String, done : () -
         for d in got.dismisses {
           self.vault_merge_join_dismiss(h, d, fit.lock, checked=preflight)
         }
+        self.fg_step_end("vault_joins", "merge", t_merge)
       })
       !refresh
     }
@@ -679,8 +686,11 @@ fn ClientCore::vault_read_joins(self : ClientCore, address : String, done : () -
         take([])
         return
       }
+      let t_rb = self.fg_step_from()
       let _ = self.vault_take_chains(ws, self.membership.effective_sub(), bx)
-      take(vj_arr(base_codec::json_get(bx, "boxes")))
+      let next_boxes = vj_arr(base_codec::json_get(bx, "boxes"))
+      self.fg_step_end("vault_joins", "refresh_boxes", t_rb)
+      take(next_boxes)
     }, on_drop=fn() -> Unit { take([]) }, may=ok)
     if !sent {
       take([])

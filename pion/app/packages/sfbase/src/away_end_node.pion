@@ -1,0 +1,16 @@
+import "sf"
+import "ui"
+import "view"
+
+// The word that puts a waiting card away (忽略, or the refusal in its place), at the end of its foot.
+
+///|
+/// `words` at the end of `foot`, a waiting card's last row (away_words), taking what the row's other parts leave of it;
+/// pressed, `press` given its node, while `on` and not `busy` (what it does under way, a spinner in its place:
+/// link_opens_node's). Its node.
+pub fn away_end_node(foot : view::View, words : () -> String, press : (view::View) -> Unit, on? : () -> Bool, busy? : () -> Bool, loc~ : String = "") -> view::View {
+  let end = foot.box(made_for=loc, fn(end) {
+    end.row(.Is(true), loc="src/sfbase/away_end_node.pion@stillfail").grow(.Is(1.0), loc="src/sfbase/away_end_node.pion@stillfail").lies_along(.Is(.End), loc="src/sfbase/away_end_node.pion@stillfail") |> ignore
+  }, loc="src/sfbase/away_end_node.pion@stillfail")
+  sf::link_opens_node(end, words, press, style=fn() { away_words }, on?=on, busy?=busy, loc="src/sfbase/away_end_node.pion@stillfail")
+}

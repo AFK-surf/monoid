@@ -83,9 +83,16 @@ test "parity(agent-env): agent_env_view sorts keys and masks secrets; check_agen
 }
 
 test "parity(agent-env): keep_local adds loopback NO_PROXY/no_proxy and clean_env scrubs STILLFAIL_MESH_FRONT and runtime secrets" {
-  // 1. Without proxy, env unchanged.
+  // 1. Without proxy env vars, loopback NO_PROXY/no_proxy is still set so OS system proxies cannot hijack local doors.
   let plain = station_drivers::keep_local([("PATH", "/bin")])
-  debug_assert(plain.length() == 1 && env_lookup(plain, "PATH") == Some("/bin"), "no proxy keeps env unchanged")
+  debug_assert(env_lookup(plain, "PATH") == Some("/bin"), "PATH preserved")
+  debug_assert(env_lookup(plain, "NO_PROXY") == Some("localhost,127.0.0.1,::1"), "NO_PROXY set without proxy env")
+  debug_assert(env_lookup(plain, "no_proxy") == Some("localhost,127.0.0.1,::1"), "no_proxy set without proxy env")
+
+  // 1b. Case-insensitive (Windows) sets a single NO_PROXY without duplicate lowercase no_proxy.
+  let win_plain = station_drivers::keep_local([("Path", "C:\\Windows"), ("no_proxy", "corp.example")], case_insensitive=true)
+  debug_assert(env_lookup(win_plain, "NO_PROXY") == Some("corp.example,localhost,127.0.0.1,::1"), "win32 NO_PROXY merged")
+  debug_assert(env_lookup(win_plain, "no_proxy").is_none(), "win32 omits duplicate no_proxy")
 
   // 2. With HTTPS_PROXY, both NO_PROXY and no_proxy receive localhost,127.0.0.1,::1.
   let with_proxy = station_drivers::keep_local([("HTTPS_PROXY", "http://p:1")])

@@ -528,9 +528,11 @@ struct ChatHead {
 /// the rest by value).
 fn chat_head_same(a : ChatView, b : ChatView) -> Bool {
   a.title == b.title &&
+  a.chat_id == b.chat_id &&
   a.thread_moved == b.thread_moved &&
   a.thread_station == b.thread_station &&
   a.thread == b.thread &&
+  a.thread_i64 == b.thread_i64 &&
   a.unread == b.unread &&
   physical_equal(a.people, b.people) &&
   physical_equal(a.agents, b.agents) &&
@@ -561,6 +563,7 @@ fn chat_head_same(a : ChatView, b : ChatView) -> Bool {
   a.cache_cold == b.cache_cold &&
   a.state == b.state &&
   a.state_ask == b.state_ask &&
+  a.ask_back == b.ask_back &&
   a.ask_clear == b.ask_clear &&
   a.archived == b.archived &&
   a.archivable == b.archivable &&
@@ -694,7 +697,7 @@ pub fn chat_sent_here(r : ChatRef, head : ChatView, ms : ChatMessages) -> (ChatV
   match chat_sent_card(r, ms) {
     Some((k, m)) => {
       let asks = collections::arr_filter(head.asks, fn(seq) { seq != m.seq })
-      (ChatView::{ ..head, asks: asks, ask_clear: head.ask_clear && !asks.is_empty(), state: Option::None, state_ask: Option::None }, Some((k, chat_card_answered(m))))
+      (ChatView::{ ..head, asks: asks, ask_clear: head.ask_clear && !asks.is_empty(), state: Option::None, state_ask: Option::None, ask_back: Option::None }, Some((k, chat_card_answered(m))))
     }
     Option::None =>
     // (new words sent from here end the turn before's line of where it stands (done, nothing asked of the viewer) at

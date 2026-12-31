@@ -1990,7 +1990,7 @@ fn found_line_node(b : view::View, src : sfbase::Source, combo : sf::SearchCombo
                 _ => it
               }
             }
-            sf::station_mark_node(m, fn() { station().station_emoji.unwrap_or("") }, fn() { station().station_icon.unwrap_or("") }, signals::untracked(fn() { sf::theme().chat_list.found.icon }), fn() {
+            sf::station_mark_node(m, fn() { station().station_emoji.unwrap_or("") }, fn() { sfbase::station_auto_os_display_icon(station().station, station().station_emoji.unwrap_or(""), station().station_icon.unwrap_or(""), station().station_name) }, signals::untracked(fn() { sf::theme().chat_list.found.icon }), fn() {
               sf::theme().p.muted
             }, fn() { 0 }, loc="src/sfpages/switcher.pion@stillfail")
           } else {

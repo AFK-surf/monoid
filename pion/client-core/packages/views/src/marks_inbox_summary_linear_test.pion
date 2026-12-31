@@ -152,7 +152,7 @@ fn MislRefProbe::ref_row(self : MislRefProbe, st_addr : String, row : MarkedRow)
     "chat:" + st_addr + "/thread:" + (match row.thread { Some(th) if th >= 0 => th.to_string(); _ => "" })
   }
   let seq : Option[Int64] = match marks_item_seq(tone, row) {
-    Some(sq) if sq >= 0 => Some(sq.to_int64())
+    Some(sq) if sq >= 0L => Some(sq)
     _ => None
   }
   self.out.push(MarksSummaryItem::{ kind: tone, dismiss_key, failure, seq })
@@ -168,7 +168,7 @@ fn MislRefProbe::ref_unsent(self : MislRefProbe, st_addr : String, th : Int) -> 
   match memo.stations.get(st_addr) {
     Some(st) => {
       let changing = memo.changing_by_station.get(st_addr).unwrap_or(memo.empty_changing)
-      match st.by_thread.get(th) {
+      match st.by_thread.get(th.to_int64()) {
         Some(rows) => {
           for row in rows {
             if row.thread == Some(th) && !changing.being_archived(row.id, row.session, row.change_thread) { return }
@@ -237,17 +237,21 @@ fn misl_row(
   MarkedRow::{
     id,
     session: id,
-    change_thread: thread,
+    change_thread: match thread { Some(t) => Some(t.to_int64()); None => None },
     title: "T-" + id,
     at: 1000L,
     wait_at: 1000L,
     alert_at: 1000L,
     thread,
+    thread_i64: match thread { Some(t) => Some(t.to_int64()); None => None },
     ask_key: None,
-    decision_seq,
+    decision_seq: match decision_seq { Some(d) => Some(d.to_int64()); None => None },
     login: None,
     quick: None,
     last_seq,
+    last_seq_i64: match last_seq { Some(s) => Some(s.to_int64()); None => None },
+    said_seq_i64: None,
+    said_seq_checked: false,
     waits,
     system: false,
     mine: true,

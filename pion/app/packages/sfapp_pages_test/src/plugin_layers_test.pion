@@ -19,7 +19,7 @@ let pvl_first : sfbase::Page = sfbase::Page::Setting(settings::Route::WorkspaceP
 
 let pvl_second : sfbase::Page = sfbase::Page::Setting(settings::Route::WorkspacePluginLayer("st1#monoid.example.view-list", "drafts"))
 
-let pvl_chat : sfbase::Page = sfbase::Page::Chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "" })
+let pvl_chat : sfbase::Page = sfbase::Page::Chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "", chat_id: "" })
 
 fn pvl_must(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -229,7 +229,7 @@ test "plugin layers: gone elsewhere from the second page in a browser's tab, tha
 }
 
 test "plugin layers: the view stopped under a chat in a browser's tab, the next chat is an entry more and the browser's back is one step" {
-  let other : sfbase::Page = sfbase::Page::Chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "", station_name: "" })
+  let other : sfbase::Page = sfbase::Page::Chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "", station_name: "", chat_id: "" })
   for c in [(true, false), (true, true), (false, false), (false, true)] {
     let (wide, back_first) = c
     let at = (if wide { "wide, " } else { "narrow, " }) + (if back_first { "back first: " } else { "a chat first: " })

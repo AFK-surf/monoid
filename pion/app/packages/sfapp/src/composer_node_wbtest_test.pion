@@ -188,7 +188,7 @@ test "made as nodes: winter snow crest tracks composer ground top and stops subm
       let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
         comma_snow_prefs(name, (base.topic_read)(name, params))
       } }
-      sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+      sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
       let meshes : Array[Int] = [0]
       let runs : Array[Int] = [0]
       let uploads : Array[Int] = [0]
@@ -288,7 +288,7 @@ test "made as nodes, keyboard and mouse: 抄送, named with what it copies to, o
     }
     (base.call)(name, params, done)
   } }
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, pointing=.Mouse, loc="src/sfapp/composer_node_wbtest.mbt:120:11-120:117@stillfail")
   t.run_for(ui::move_most_ms)
   if !(composed_field_made(t)) { panic("assertion failed at composer_node_wbtest.mbt:122: expected true") }
@@ -350,7 +350,7 @@ test "made as nodes, on a touch screen with an error under the composer: opened 
     m.set("error", codec::Json::String("无法发送消息：当前网络连接不稳定，请检查网络状态后重新尝试发送"))
     sfbase::Topic::{ value: Some(codec::Json::Object(m)), error: now.error, version: now.version + 1 }
   } }
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/composer_node_wbtest.mbt:186:11-186:100@stillfail")
   t.run_for(ui::move_most_ms)
@@ -378,7 +378,7 @@ test "made as nodes, on a touch screen with an error under the composer: opened 
 test "made as nodes, keyboard and mouse: 抄送's menu has each thread's platform mark before its place, none of a check's column, a ticked one's check at its end alone, ticked at once" {
   new_run()
   let src = sffixture::fixture("chat-cc")
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, pointing=.Mouse, loc="src/sfapp/composer_node_wbtest.mbt:213:11-213:117@stillfail")
   t.run_for(ui::move_most_ms)
   t.click(.Button, label=sf::t("web-main.composer.ccLabel") + " #still-fail")
@@ -434,7 +434,7 @@ test "made as nodes, keyboard and mouse: 抄送's menu has each thread's platfor
 test "made as nodes, keyboard and mouse: right click on composer field and its I-beam area opens edit menu (Select All, Cut, Copy, Paste text & PNG); right click on +/Send does not; clicking beside Send keeps focus" {
   new_run()
   let src = sffixture::fixture("chat")
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, pointing=.Mouse, loc="src/sfapp/composer_node_wbtest.mbt:260:11-260:117@stillfail")
   t.run_for(ui::move_most_ms)
@@ -494,7 +494,7 @@ test "made as nodes, keyboard and mouse: right click on composer field and its I
 test "made as nodes, keyboard and mouse: right click on composer while a message menu is open switches cleanly to the composer's edit menu (menu_behind)" {
   new_run()
   let src = sffixture::fixture("chat")
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, pointing=.Mouse, loc="src/sfapp/composer_node_wbtest.mbt:320:11-320:117@stillfail")
   t.run_for(ui::move_most_ms)
@@ -514,7 +514,7 @@ test "made as nodes, keyboard and mouse: right click on composer while a message
 test "made as nodes, offline chat: pasting an image into composer adds it with no offline toast" {
   new_run()
   let src = sffixture::fixture("chat-cold-offline")
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, pointing=.Mouse, loc="src/sfapp/composer_node_wbtest.mbt:340:11-340:117@stillfail")
   t.run_for(ui::move_most_ms)
@@ -548,7 +548,7 @@ test "made as nodes, updating chat: pasting an image into composer stages it as 
     o.set("updating", codec::Json::True)
     sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(o)) }
   } }
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, pointing=.Mouse, loc="src/sfapp/composer_node_wbtest.mbt:378:11-378:117@stillfail")
   t.run_for(ui::move_most_ms)
@@ -583,7 +583,7 @@ test "made as nodes: composer.take failing with auth_stale restores draft, shows
     }
     (base.call)(name, params, done)
   } }
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/composer_node_wbtest.mbt:416:11-416:100@stillfail")
   t.run_for(ui::move_most_ms)
@@ -627,7 +627,7 @@ test "made as nodes: chat.send failing with auth_stale restores draft (even when
     }
     (base.call)(name, params, done)
   } }
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/composer_node_wbtest.mbt:466:11-466:100@stillfail")
   t.run_for(ui::move_most_ms)
@@ -1092,8 +1092,8 @@ test "made as nodes: side_pane composer does not clobber main composer shown sta
   sf::set_words(sfbase::fill)
   let main_shows = signals::signal(true)
   let side_shows = signals::signal(false)
-  let r_main : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "主对话", station_name: "Willow" }
-  let r_side : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "侧对话", station_name: "Willow" }
+  let r_main : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "主对话", station_name: "Willow", chat_id: "" }
+  let r_side : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "侧对话", station_name: "Willow", chat_id: "" }
   let t = ui::Tester::tree(fn(root) {
     ui::set_tree_theme(sf::ui_theme_now)
     root.row(.Is(true), loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
@@ -1157,7 +1157,7 @@ test "made as nodes: failed focus_waits leaves no corner-radius and height desyn
     root.height(.Is(Some(400.0)), loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
     root.box(fn(host) {
       host.presses(.Is(false)) |> ignore
-      let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "主对话", station_name: "Willow" }
+      let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "主对话", station_name: "Willow", chat_id: "" }
       sfpages::chat_composer_node(host, src, r, shows=fn() { true }, tips=sf::window_tips())
     }, loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
   }, w=640.0, h=400.0, platform=0, fanout_limit=0, unseen_press_held=false, untracked_read_held=false, unnamed_press_held=false, scroll_each_limit=0, effect_in_view_held=false, loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail")
@@ -1184,7 +1184,7 @@ test "made as nodes: failed focus_waits leaves no corner-radius and height desyn
     ui::set_tree_theme(sf::ui_theme_now)
     root.width(.Is(Some(640.0)), loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
     root.height(.Is(Some(400.0)), loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
-    let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "主对话", station_name: "Willow" }
+    let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "主对话", station_name: "Willow", chat_id: "" }
     sfpages::chat_composer_node(root, src2, r, shows=fn() { true }, tips=sf::window_tips())
   }, w=640.0, h=400.0, platform=0, fanout_limit=0, unseen_press_held=false, untracked_read_held=false, unnamed_press_held=false, scroll_each_limit=0, effect_in_view_held=false, loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail")
   t2.ctx().blur()
@@ -1214,7 +1214,7 @@ test "made as nodes: quiet_focus on quote draft does not snap later quote-remove
     ui::set_tree_theme(sf::ui_theme_now)
     root.width(.Is(Some(640.0)), loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
     root.height(.Is(Some(400.0)), loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
-    let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "主对话", station_name: "Willow" }
+    let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "主对话", station_name: "Willow", chat_id: "" }
     sfpages::chat_composer_node(root, src, r, shows=fn() { true }, tips=sf::window_tips())
   }, w=640.0, h=400.0, platform=0, fanout_limit=0, unseen_press_held=false, untracked_read_held=false, unnamed_press_held=false, scroll_each_limit=0, effect_in_view_held=false, loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail")
   t.run_for(ui::move_most_ms)
@@ -1256,9 +1256,9 @@ test "made as nodes: composer_take_focus(drafts) isolates exact drafts without p
   let c1_shows = signals::signal(true)
   let c10_shows = signals::signal(true)
   let c2_shows = signals::signal(false)
-  let r1 : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "对话一", station_name: "Willow" }
-  let r10 : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c10", title: "对话十", station_name: "Willow" }
-  let r2 : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "对话二", station_name: "Willow" }
+  let r1 : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "对话一", station_name: "Willow", chat_id: "" }
+  let r10 : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c10", title: "对话十", station_name: "Willow", chat_id: "" }
+  let r2 : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "对话二", station_name: "Willow", chat_id: "" }
   let t = ui::Tester::tree(fn(root) {
     // Call inside the tree builder because Tester::tree bumps the WindowSlot epoch and clears any pre-tree window entry.
     sfpages::composer_take_focus(drafts="ws1/st1:s-c2")
@@ -1333,7 +1333,7 @@ test "made as nodes: composer.focus action and mounted shows toggle leave neithe
   // 1. Space (composer.focus) inside a single touch fake_core session focuses the composer without leaving wanted armed.
   let t = fake_core([], platform=2)
   t.run_for(ui::move_most_ms)
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "主对话", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "主对话", station_name: "Willow", chat_id: "" }
   let w = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writings, "ws1/st1:s-c1"))
   t.ctx().blur()
   t.run_for(sfpages::let_go_ms + sfpages::composer_shape_ms * 2.0)
@@ -1423,7 +1423,7 @@ test "made as nodes: side_pane composer collapses after resting and waking unfoc
   }
   let wait_settle = sfpages::let_go_ms + sfpages::composer_shape_ms + 120.0
   let r1 = side_parent()
-  let r2 : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow" }
+  let r2 : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow", chat_id: "" }
   new_run()
   let base = sffixture::fixture("chat")
   let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
@@ -1493,7 +1493,7 @@ test "made as nodes, keyboard and mouse: come to another chat with the composer 
   let base = sffixture::fixture("chat")
   let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) { comma_prefs(name, (base.topic_read)(name, params)) } }
   let r1 = side_parent()
-  let r2 : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow" }
+  let r2 : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r1)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, pointing=.Mouse, loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail")
   let settle = sfpages::let_go_ms + sfpages::composer_shape_ms + 120.0
@@ -1772,7 +1772,7 @@ test "made as nodes: duplicate composer unmount or parked taker keeps draft_give
   let src = sffixture::fixture("chat")
   let src2 : sfbase::Source = sfbase::Source::{ ..src }
   sf::set_words(sfbase::fill)
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "主对话", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "主对话", station_name: "Willow", chat_id: "" }
   let show1 = signals::signal(true)
   let show2 = signals::signal(false)
   let t = ui::Tester::tree(fn(root) {
@@ -1868,7 +1868,7 @@ test "made as nodes: duplicate composer unmount or parked taker keeps draft_give
   off1()
   // Covered park (narrow stack under Service): inner composer stays registered while outer stack_active stays true,
   // and unregisters when outer exits active (kept_left/pop).
-  let r_cov : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-cov", title: "覆盖对话", station_name: "Willow" }
+  let r_cov : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-cov", title: "覆盖对话", station_name: "Willow", chat_id: "" }
   let cov_key = "ws1/st1:s-cov"
   let outer_active = signals::signal(true)
   let cov_listeners : collections::OrderedMap[Int, (Bool) -> Unit] = collections::ordered_map_new()
@@ -1969,7 +1969,7 @@ test "made as nodes: composer.add failure surfaces toast error and clears local 
     }
     (base.call_bytes)(name, params, bytes, done)
   } }
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "主对话", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "主对话", station_name: "Willow", chat_id: "" }
   let t = ui::Tester::tree(fn(root) {
     ui::set_tree_theme(sf::ui_theme_now)
     root.width(.Is(Some(390.0)), loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore

@@ -1,0 +1,142 @@
+// PR-C1 core_runtime tests: fg_detail prefs_keys marker, sync/deferred/fallback prefs push steps, and slow core.fg attribution.
+import "base_codec"
+import "sql"
+import "store"
+
+fn pst_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("prefs_steps_test: " + msg)
+  }
+}
+
+fn pst_prefs_lang(view : base_codec::Json) -> String {
+  match base_codec::json_get(view, "language") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+}
+
+test "prefs steps: fg_detail omits empty prefs_keys and includes sanitized marker when set" {
+  let empty_steps = base_codec::json_arr([])
+  let report = fg_fixture("{\"top\":[]}")
+  let plain = fg_detail(1000L, 5000L, 0L, 0L, empty_steps, sql::SqlResult::Ok(report))
+  pst_must(base_codec::json_get(plain, "prefs_keys").is_none(), "empty prefs_keys omitted")
+  let with_keys = fg_detail(1000L, 5000L, 0L, 0L, empty_steps, sql::SqlResult::Ok(report), prefs_keys="language,workspace")
+  pst_must(match base_codec::json_get(with_keys, "prefs_keys") { Some(base_codec::Json::Str("language,workspace")) => true; _ => false }, "prefs_keys present")
+}
+
+test "prefs steps: runtime prefs.set times sync and deferred refresh:prefs and unauthenticated fallback push_prefs without double-count" {
+  let h = Harness::new()
+  let sess = fcst_session(h)
+  send(h, sess, "{\"id\":300,\"subscribe\":{\"topic\":\"prefs\"}}")
+  let steps = sess.telemetry.steps
+
+  // Synchronous runtime path (app_waits() == false): drain.pion executes prefs immediately as refresh:prefs.
+  unsafe { pion_rt_test_set_queued(0L, 0L) }
+  steps.turn_begin()
+  unsafe { pion_rt_test_set_mono_us(10_000L) }
+  unsafe { pion_rt_test_set_mono_step(1_000L) }
+  send(h, sess, "{\"id\":301,\"call\":\"prefs.set\",\"params\":{\"language\":\"zh\",\"appearance\":\"dark\"}}")
+  unsafe { pion_rt_test_set_mono_step(0L) }
+  unsafe { pion_rt_test_set_mono_us(0L) }
+  pst_must(emitted("\"id\":301,") == 1 && emitted("\"id\":301,\"error\":") == 0, "sync prefs.set ok")
+  pst_must(fcst_step_us(steps, "prefs", "patch") > 0L, "sync path recorded prefs:patch")
+  pst_must(fcst_step_us(steps, "prefs", "db_put") > 0L, "sync path recorded prefs:db_put")
+  pst_must(fcst_step_us(steps, "refresh", "prefs") > 0L, "sync path recorded refresh:prefs")
+  pst_must(fcst_step_us(steps, "prefs", "push_prefs") == -1L, "sync path must not double-count prefs:push_prefs")
+
+  // Deferred runtime path (app_waits() == true): prefs is queued and timed later when drain runs.
+  steps.turn_begin()
+  unsafe { pion_rt_test_set_queued(1L, 0L) }
+  unsafe { pion_rt_test_set_mono_us(50_000L) }
+  unsafe { pion_rt_test_set_mono_step(1_000L) }
+  send(h, sess, "{\"id\":302,\"call\":\"prefs.set\",\"params\":{\"language\":\"en\"}}")
+  pst_must(emitted("\"id\":302,") == 1 && emitted("\"id\":302,\"error\":") == 0, "deferred prefs.set ok")
+  pst_must(fcst_step_us(steps, "refresh", "prefs") == -1L, "deferred path skipped immediate refresh:prefs")
+  pst_must(fcst_step_us(steps, "prefs", "push_prefs") == -1L, "deferred path skipped sync prefs:push_prefs")
+  unsafe { pion_rt_test_set_queued(0L, 0L) }
+  let _ = run_frame_refreshes(sess)
+  unsafe { pion_rt_test_set_mono_step(0L) }
+  unsafe { pion_rt_test_set_mono_us(0L) }
+  pst_must(fcst_step_us(steps, "refresh", "prefs") > 0L, "deferred path recorded refresh:prefs")
+  pst_must(fcst_step_us(steps, "prefs", "push_prefs") == -1L, "deferred path must not double-count prefs:push_prefs")
+
+  // Real fallback dispatch.pion path (unauthenticated -> frame_refreshes_may == false) with a valid language change.
+  let sub_before = emitted("\"id\":300,")
+  sess.core.membership.set_unauthenticated(true)
+  steps.turn_begin()
+  unsafe { pion_rt_test_set_queued(0L, 0L) }
+  unsafe { pion_rt_test_set_mono_us(90_000L) }
+  unsafe { pion_rt_test_set_mono_step(1_000L) }
+  send(h, sess, "{\"id\":303,\"call\":\"prefs.set\",\"params\":{\"language\":\"zh\"}}")
+  unsafe { pion_rt_test_set_mono_step(0L) }
+  unsafe { pion_rt_test_set_mono_us(0L) }
+  sess.core.membership.set_unauthenticated(false)
+  pst_must(emitted("\"id\":303,") == 1 && emitted("\"id\":303,\"error\":") == 0, "fallback prefs.set succeeded: " + emitted_text())
+  let sub_after = emitted("\"id\":300,")
+  pst_must(sub_after == sub_before + 1, "expected 1 prefs subscriber update on fallback path, before=" + sub_before.to_string() + " after=" + sub_after.to_string())
+  pst_must(pst_prefs_lang(emitted_view(300L)) == "zh", "expected prefs subscriber view updated to zh, got: " + pst_prefs_lang(emitted_view(300L)))
+  pst_must(fcst_step_us(steps, "prefs", "push_prefs") > 0L, "fallback dispatch path recorded prefs:push_prefs")
+  pst_must(fcst_step_us(steps, "refresh", "prefs") == -1L, "fallback dispatch path must not double-count refresh:prefs")
+}
+
+test "prefs steps: slow prefs.set core.fg attaches allowlisted prefs_keys and lock.dismiss does not" {
+  let h = Harness::new()
+  let sess = hf_session(h)
+
+  // Window 1 peak: slow prefs.set with allowed, control, and unknown/PII-like keys.
+  hf_call_timed(
+    h,
+    sess,
+    "{\"id\":401,\"call\":\"prefs.set\",\"params\":{\"language\":\"zh-secret\",\"workspace\":\"ws-secret\",\"fill\":true,\"13800138000\":\"phone-secret\",\"tok_abc123\":\"tok-secret\"}}",
+    1_000_000L,
+    30_000L,
+  )
+  // Flush window 1 with a fast call at +61s so prefs.set remains window 1's peak.
+  h.rt.advance(61_000)
+  hf_call_timed(
+    h,
+    sess,
+    "{\"id\":402,\"call\":\"client.focus\",\"params\":{\"shown\":true}}",
+    62_000_000L,
+    5_000L,
+  )
+  let fg_prefs = hf_span(sess, "core.fg")
+  pst_must(fg_prefs.contains("\\\"prefs_keys\\\":\\\"<other>,fill,language,workspace\\\""), "expected allowlisted prefs_keys in core.fg, got: " + fg_prefs)
+  for forbidden in ["zh-secret", "ws-secret", "13800138000", "phone-secret", "tok_abc123", "tok-secret"] {
+    pst_must(!fg_prefs.contains(forbidden), "leaked forbidden text into core.fg: " + forbidden)
+  }
+
+  // Window 2 peak: valid slow lock.dismiss on mounted IT_WS1 that genuinely writes lockNotice via call_prefs_set.
+  hf_call_timed(
+    h,
+    sess,
+    "{\"id\":403,\"call\":\"lock.dismiss\",\"params\":{\"workspace\":\"" + IT_WS1 + "\"}}",
+    63_000_000L,
+    40_000L,
+  )
+  pst_must(emitted("\"id\":403,") == 1 && emitted("\"id\":403,\"error\":") == 0, "lock.dismiss must succeed: " + emitted_text())
+  let lock_notice = match store::get_account_doc_json(sess.db, "prefs") {
+    sql::SqlResult::Ok(Some(Ok(doc))) => match base_codec::json_get(doc, "lockNotice") {
+      Some(v) => match base_codec::json_get(v, IT_WS1) {
+        Some(base_codec::Json::Bool(b)) => b
+        _ => false
+      }
+      None => false
+    }
+    _ => false
+  }
+  pst_must(lock_notice, "lock.dismiss must persist lockNotice[" + IT_WS1 + "]=true in account_doc(prefs)")
+
+  h.rt.advance(61_000)
+  hf_call_timed(
+    h,
+    sess,
+    "{\"id\":404,\"call\":\"client.focus\",\"params\":{\"shown\":true}}",
+    124_000_000L,
+    5_000L,
+  )
+  let fg_lock = hf_span(sess, "core.fg")
+  pst_must(fg_lock.length() > 0 && fg_lock.contains("call:lock.dismiss"), "expected window 2 core.fg span for lock.dismiss, got: " + fg_lock)
+  pst_must(!fg_lock.contains("prefs_keys"), "lock.dismiss must not carry prefs_keys, got: " + fg_lock)
+}

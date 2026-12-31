@@ -129,18 +129,38 @@ test "plugin views: on a wide screen the applet is a rail's place, its sidebar t
   if !(pvw_audit(t) == []) { panic("audit: " + pvw_audit(t).join(" ; ")) }
 }
 
+fn pvw_detail_obj(id : String, enabled : Bool, state : String, views : Array[String], sha : String, epoch : Double) -> collections::OrderedMap[String, codec::Json] {
+  collections::ordered_map_from_array([
+    ("id", codec::Json::String(id)),
+    ("name", codec::Json::String("Counter")),
+    ("version", codec::Json::String("0.1.0")),
+    ("tier", codec::Json::String("Tier1PureWorkspace")),
+    ("enabled", if enabled { codec::Json::True } else { codec::Json::False }),
+    ("state", codec::Json::String(state)),
+    ("views", codec::Json::Array(collections::arr_map(views, fn(x) { codec::Json::String(x) }))),
+    ("station", codec::Json::String("st1")),
+    ("epoch", codec::Json::Number(1.0, Option::None)),
+    ("locked", codec::Json::False),
+    ("canWrite", codec::Json::True),
+    ("canSign", codec::Json::False),
+    ("headOk", codec::Json::True),
+    ("summary", codec::Json::String("")),
+    ("why", codec::Json::String("")),
+    ("wasmSha256", codec::Json::String(sha)),
+    ("wasmSize", codec::Json::Number(1.0, Option::None)),
+    ("installedBy", codec::Json::String("sub-lin")),
+    ("installedEpoch", codec::Json::Number(epoch, Option::None)),
+    ("permissions", codec::Json::Array([])),
+    ("permissionsTotal", codec::Json::Number(0.0, Option::None)),
+  ])
+}
+
 ///|
 test "plugin views: the plugin turned off, quarantined, needing approval or gone stops the view at once, its memory 0" {
   let (_, src) = pvw_tester("plugin-view-side", 1440.0, [], [])
   let v = pvw_view()
   let row = fn(enabled : Bool, state : String) -> sfbase::TopicState {
-    let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
-      ("id", codec::Json::String(pvw_plugin)),
-      ("enabled", if enabled { codec::Json::True } else { codec::Json::False }),
-      ("state", codec::Json::String(state)),
-      ("views", codec::Json::Array([codec::Json::String("counter")])),
-      ("wasmSha256", codec::Json::String(v.sha_now())),
-    ])
+    let o = pvw_detail_obj(pvw_plugin, enabled, state, ["counter"], v.sha_now(), 1.0)
     sfbase::TopicState::{ value: Some(codec::Json::Object(o)), error: Option::None, version: 2, waiting: false }
   }
   for c in [(false, "disabled", "disabled"), (true, "quarantined", "quarantined"), (true, "needs_reapproval", "needs_reapproval")] {
@@ -174,13 +194,7 @@ fn pvw_with_sha(v : Option[codec::Json], sha : String) -> codec::Json {
 test "plugin views: another module named, or the core refusing it as stale, stops the view before anything else runs" {
   let (_, src) = pvw_tester("plugin-view-side", 1440.0, [], [])
   let v = pvw_view()
-  let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
-    ("id", codec::Json::String(pvw_plugin)),
-    ("enabled", codec::Json::True),
-    ("state", codec::Json::String("ready")),
-    ("views", codec::Json::Array([codec::Json::String("counter")])),
-    ("wasmSha256", codec::Json::String("1111111111111111111111111111111111111111111111111111111111111111")),
-  ])
+  let o = pvw_detail_obj(pvw_plugin, true, "ready", ["counter"], "1111111111111111111111111111111111111111111111111111111111111111", 1.0)
   sfbase::plugin_view_follow(src, v, "ws1", "st1", sfbase::TopicState::{ value: Some(codec::Json::Object(o)), error: Option::None, version: 4, waiting: false })
   match v.state.untracked() {
     sfbase::PluginViewState::Stopped(why) => if !why.starts_with("refused:") { panic("refused: " + why) }
@@ -196,14 +210,7 @@ test "plugin views: the same module installed again with another manifest is loa
   let v = pvw_view()
   let sha = v.sha_now()
   let read = fn(epoch : Double) {
-    pvw_read(Some(codec::Json::Object(collections::ordered_map_from_array([
-      ("id", codec::Json::String(pvw_plugin)),
-      ("enabled", codec::Json::True),
-      ("state", codec::Json::String("ready")),
-      ("views", codec::Json::Array([codec::Json::String("counter")])),
-      ("wasmSha256", codec::Json::String(sha)),
-      ("installedEpoch", codec::Json::Number(epoch, Option::None)),
-    ]))), Option::None)
+    pvw_read(Some(codec::Json::Object(pvw_detail_obj(pvw_plugin, true, "ready", ["counter"], sha, epoch))), Option::None)
   }
   calls.clear()
   for c in [(41.0, 1), (41.0, 1), (42.0, 2)] {
@@ -256,13 +263,7 @@ test "plugin views: a plugin that cannot be read, or names no module, stops the 
   t.run_for(ui::move_most_ms)
   let sha = v.sha_now()
   let ready = fn(named : String) {
-    Some(codec::Json::Object(collections::ordered_map_from_array([
-      ("id", codec::Json::String(pvw_plugin)),
-      ("enabled", codec::Json::True),
-      ("state", codec::Json::String("ready")),
-      ("views", codec::Json::Array([codec::Json::String("counter")])),
-      ("wasmSha256", codec::Json::String(named)),
-    ])))
+    Some(codec::Json::Object(pvw_detail_obj(pvw_plugin, true, "ready", ["counter"], named, 1.0)))
   }
   let err = Some(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("offline"))])))
   for c in [(pvw_read(ready(sha), err), "away"), (pvw_read(Option::None, err), "away"), (pvw_read(ready(""), Option::None), "invalid")] {
@@ -350,12 +351,7 @@ test "plugin views: a module that comes once no page shows its view begins nothi
   let sha = pvw_view().sha_now()
   let v = sfbase::plugin_view_of("ws1", "st9", pvw_plugin, "counter")
   calls.clear()
-  sfbase::plugin_view_follow(src, v, "ws1", "st9", pvw_read(Some(codec::Json::Object(collections::ordered_map_from_array([
-    ("enabled", codec::Json::True),
-    ("state", codec::Json::String("ready")),
-    ("views", codec::Json::Array([codec::Json::String("counter")])),
-    ("wasmSha256", codec::Json::String(sha)),
-  ]))), Option::None))
+  sfbase::plugin_view_follow(src, v, "ws1", "st9", pvw_read(Some(codec::Json::Object(pvw_detail_obj(pvw_plugin, true, "ready", ["counter"], sha, 1.0))), Option::None))
   if !calls.contains("plugin.module") || sfbase::plugin_view_memory(v) != 0L || v.sha_now() != "" || v.state.untracked() != sfbase::PluginViewState::Loading { panic("begun: " + calls.join(",")) }
 }
 
@@ -384,14 +380,7 @@ test "plugin views: a module of an API this app does not speak stops the view wi
     },
   }
   sfbase::plugin_view_stop(v, "")
-  let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
-    ("id", codec::Json::String(pvw_plugin)),
-    ("enabled", codec::Json::True),
-    ("state", codec::Json::String("ready")),
-    ("views", codec::Json::Array([codec::Json::String("counter")])),
-    ("wasmSha256", codec::Json::String(sha)),
-    ("installedEpoch", codec::Json::Number(3.0, Option::None)),
-  ])
+  let o = pvw_detail_obj(pvw_plugin, true, "ready", ["counter"], sha, 3.0)
   let read = sfbase::TopicState::{ value: Some(codec::Json::Object(o)), error: Option::None, version: 5, waiting: false }
   sfbase::plugin_view_follow(src, v, "ws1", "st1", read)
   if !(v.state.untracked() == sfbase::PluginViewState::Stopped("api_host_too_old")) || sfbase::plugin_view_memory(v) != 0L { panic("stopped for its API") }
@@ -411,7 +400,7 @@ test "plugin views: a main_page view sits in the rail with its allowlisted icon,
   let rewrite_json = fn(j : codec::Json) -> codec::Json {
     let s = j.stringify()
     if !s.contains(pvw_plugin) { return j }
-    let s2 = s.replace("\"views\":[\"counter\"]", "\"views\":[],\"mainPages\":[{\"id\":\"counter\",\"icon\":\"chart\"}]")
+    let s2 = s.replace("\"views\":[\"counter\"]", "\"views\":[],\"mainPages\":[{\"id\":\"counter\",\"title\":\"计数视图\",\"icon\":\"chart\"}]")
     match codec::parse_json(s2) {
       Ok(v) => v
       Err(_) => j
@@ -480,7 +469,7 @@ test "plugin views: a main_page navigated before the plugins topic arrives switc
   let rewrite_json = fn(j : codec::Json) -> codec::Json {
     let s = j.stringify()
     if !s.contains(pvw_plugin) { return j }
-    let s2 = s.replace("\"views\":[\"counter\"]", "\"views\":[],\"mainPages\":[{\"id\":\"counter\",\"icon\":\"chart\"}]")
+    let s2 = s.replace("\"views\":[\"counter\"]", "\"views\":[],\"mainPages\":[{\"id\":\"counter\",\"title\":\"计数视图\",\"icon\":\"chart\"}]")
     match codec::parse_json(s2) {
       Ok(v) => v
       Err(_) => j
@@ -2085,7 +2074,7 @@ test "p2a-r1: wide plugin page notice opens Side Peek and updates selected_chat 
   let mut target_ref : Option[sfbase::ChatRef] = Option::None
   for it in v.authorized_chats.values() {
     if it.title == "整理发布清单" {
-      target_ref = Some(sfbase::ChatRef::{ station: it.station, session: it.session, title: it.title, station_name: it.station_name })
+      target_ref = Some(sfbase::ChatRef::{ station: it.station, session: it.session, title: it.title, station_name: it.station_name, chat_id: "" })
       break
     }
   }
@@ -2115,7 +2104,7 @@ test "p2a-r1: wide plugin page notice opens Side Peek and updates selected_chat 
     panic("duplicate notice must not toggle Side Peek closed")
   }
   // Cross-workspace notice falls back to full page (returns false)
-  let cross = sfbase::ChatRef::{ station: "other-ws/st9", session: "s9", title: "Other", station_name: "Other" }
+  let cross = sfbase::ChatRef::{ station: "other-ws/st9", session: "s9", title: "Other", station_name: "Other", chat_id: "" }
   if sfdesk::notice_on_board(src, cross, 1280.0) {
     panic("cross-workspace notice must fall through to full page open")
   }
@@ -5375,4 +5364,45 @@ test "p2a-r20: transient plugin_place_status change does not remount plugin_chat
     panic("composer draft lost after transient error cleared: [" + dw.field.text() + "]")
   }
   sfbase::plugin_views_clear()
+}
+
+///|
+test "plugin views: empty icon string in mainPages falls back to boxes" {
+  let rewrite_json = fn(j : codec::Json) -> codec::Json {
+    let s = j.stringify()
+    if !s.contains(pvw_plugin) { return j }
+    let s2 = s.replace("\"views\":[\"counter\"]", "\"views\":[],\"mainPages\":[{\"id\":\"counter\",\"title\":\"计数视图\",\"icon\":\"\"}]")
+    match codec::parse_json(s2) {
+      Ok(v) => v
+      Err(_) => j
+    }
+  }
+  let base_fx = sffixture::fixture("plugin-view-side")
+  let src : sfbase::Source = sfbase::Source::{
+    ..base_fx,
+    topic_read: fn(name, params) {
+      let r = (base_fx.topic_read)(name, params)
+      if name == "plugins" || name == "plugin" {
+        match r.value {
+          Some(v) => sfbase::Topic::{ ..r, value: Some(rewrite_json(v)) }
+          Option::None => r
+        }
+      } else {
+        r
+      }
+    },
+  }
+  sfapp::new_run()
+  sfbase::plugin_views_clear()
+  let place = "plugin:" + pvw_plugin + "/counter"
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1440.0, h=900.0, platform=0, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_views_test.pion@stillfail")
+  t.draw()
+  sfapp::open_fixture_over("plugin-view-side", src)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if !sfbase::plugin_place_is_main_page(src, "ws1", place) { panic("must hit main_page row") }
+  let got = sfbase::plugin_place_icon(src, "ws1", place)
+  if got != "boxes" {
+    panic("empty mainPages icon must fall back to boxes, got: " + got)
+  }
 }

@@ -63,7 +63,7 @@ test "on the tape the page brought over between frames goes from that moment: wh
 fn tape_turned(before : Array[Double], after : Array[Double]) -> ((Double, Double), sfdesk::TapePane, (Double, Double), (Double, Double)) {
   new_run()
   let src = sffixture::fixture("chat")
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=720.0, h=840.0, platform=0, loc="src/sfapp/tape_moment_wbtest.mbt:61:11-61:100@stillfail")
   t.run_for(ui::move_most_ms)
@@ -124,14 +124,14 @@ test "on the tape a page come on top waits anew each time: one waited for before
   let late = 10000.0
   let late_now = signals::ref_new(setup_answer_ms)
   let src = sffixture::round_trip_by(sffixture::fixture("chat"), fn() { late_now.v })
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=720.0, h=800.0, platform=0, loc="src/sfapp/tape_moment_wbtest.mbt:121:11-121:100@stillfail")
   t.draw()
   t.run_for(setup_answer_ms * 6.0 + ui::move_most_ms)
   late_now.v = late
   if !(sfdesk::wide.tape_at.get() == sfdesk::TapePane::Side) { panic("assert_eq failed at tape_moment_wbtest.mbt:125") }
-  let a : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow" }
-  let b : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st2", session: "s-c3", title: "夜里的构建又失败了", station_name: "Maple" }
+  let a : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow", chat_id: "" }
+  let b : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st2", session: "s-c3", title: "夜里的构建又失败了", station_name: "Maple", chat_id: "" }
   // a chat whose view is on its way: brought over once its wait is over (page_local_ms), its view not come
   sfbase::open_chat(a)
   sfdesk::bring_page()
@@ -157,12 +157,12 @@ test "on the tape a page waiting as the tape is made again (大屏 and back) wai
   let late = 10000.0
   let late_now = signals::ref_new(setup_answer_ms)
   let src = sffixture::round_trip_by(sffixture::fixture("chat"), fn() { late_now.v })
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=720.0, h=800.0, platform=0, loc="src/sfapp/tape_moment_wbtest.mbt:154:11-154:100@stillfail")
   t.draw()
   t.run_for(setup_answer_ms * 6.0 + ui::move_most_ms)
   late_now.v = late
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow", chat_id: "" })
   t.run_for(page_local_ms * 0.8)
   t.resize(1280.0, 800.0)
   t.run_for(ui::move_most_ms)
@@ -371,14 +371,14 @@ fn page_waited(late : Double, frames : Array[Double], at : Double, w? : Double) 
   new_run()
   let late_now = signals::ref_new(setup_answer_ms)
   let src = sffixture::round_trip_by(sffixture::fixture("chat"), fn() { late_now.v })
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=800.0, platform=0, loc="src/sfapp/tape_moment_wbtest.mbt:366:11-366:95@stillfail")
   t.draw()
   t.run_for(setup_answer_ms * 6.0 + ui::move_most_ms)
   late_now.v = late
   let t0 = t.time() + between_frames_ms
   t.advance(t0 - t.time())
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow", chat_id: "" })
   for f in frames {
     t.frame_at(t0 + f)
   }
@@ -411,14 +411,14 @@ fn page_waited_seen(late : Double, at : Array[Double]) -> Array[(Bool, Bool)] {
   new_run()
   let late_now = signals::ref_new(setup_answer_ms)
   let src = sffixture::round_trip_by(sffixture::fixture("chat"), fn() { late_now.v })
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=720.0, h=800.0, platform=0, loc="src/sfapp/tape_moment_wbtest.mbt:406:11-406:100@stillfail")
   t.draw()
   t.run_for(setup_answer_ms * 6.0 + ui::move_most_ms)
   late_now.v = late
   let t0 = t.time() + between_frames_ms
   t.advance(t0 - t.time())
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow", chat_id: "" })
   collections::arr_map(at, fn(a) {
     t.frame_at(t0 + a)
     (page_draws(t, "整理发布清单"), page_draws(t, "首页的列表改成按天分组"))
@@ -472,14 +472,14 @@ fn page_across_shells(stepped : Bool) -> Array[sfdesk::TapePane] {
   let late = 10000.0
   let late_now = signals::ref_new(setup_answer_ms)
   let src = sffixture::round_trip_by(sffixture::fixture("chat"), fn() { late_now.v })
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=720.0, h=800.0, platform=0, loc="src/sfapp/tape_moment_wbtest.mbt:467:11-467:100@stillfail")
   t.draw()
   t.run_for(setup_answer_ms * 6.0 + ui::move_most_ms)
   late_now.v = late
   let t0 = t.time() + between_frames_ms
   t.advance(t0 - t.time())
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow", chat_id: "" })
   let to = fn(at : Double) {
     if stepped {
       while t.time() + 16.0 < t0 + at {
@@ -699,7 +699,7 @@ fn back_changed_midway(framed : Bool) -> (sfdesk::TapePane, Int, sfdesk::TapePan
   let (t, t0, to) = tape_backs(framed)
   tap_page(t, t0, to, 0.0)
   to(back_tap_ms + ui::move_most_ms)
-  let other : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow" }
+  let other : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow", chat_id: "" }
   let e = gesture(t, t0, to, back_tap_ms + ui::move_most_ms + back_step_ms, between=fn() {
     sfbase::open_page(.Chat(other))
   })
@@ -882,7 +882,7 @@ test "on the tape a table with further to go takes a finger's swipe across it fi
   new_run()
   let src = sffixture::fixture("chat-md")
   // (a window narrow enough for the table to go past the page's words, the side panel open beside it)
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=600.0, h=840.0, platform=2, loc="src/sfapp/tape_moment_wbtest.mbt:886:11-886:100@stillfail")
   say_room(t, "medium", "medium")
   t.run_for(ui::move_most_ms)

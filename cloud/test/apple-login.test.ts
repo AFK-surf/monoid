@@ -107,7 +107,8 @@ test("Sign in with Apple via choosePage: Private Relay new user, name preserved 
     const b = await startBrowser(h, "10.20.0.1");
     assert.match(b.page, /name="via" value="google"/);
     assert.match(b.page, /name="via" value="apple"/);
-    assert.match(b.start.headers.get("content-security-policy")!, /form-action 'self' https:\/\/accounts\.google\.com https:\/\/appleid\.apple\.com;/);
+    // Chromium checks form-action across the entire 3xx redirect chain, so choosePage must allow the loopback callback too.
+    assert.match(b.start.headers.get("content-security-policy")!, /form-action 'self' https:\/\/accounts\.google\.com https:\/\/appleid\.apple\.com http:\/\/127\.0\.0\.1:32145;/);
 
     const gone = await b.post({ via: "apple" });
     assert.equal(gone.status, 302);

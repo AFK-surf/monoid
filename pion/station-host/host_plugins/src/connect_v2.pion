@@ -51,6 +51,8 @@ pub struct ConnectCardReq {
   pub choice : String
   pub reason : String
   pub by_name : String
+  pub body_text : String
+  pub body_v2 : Bool
 }
 
 /// Typing indicator request for `OP_CONNECT_TYPING` (`v1alpha2`).
@@ -166,7 +168,11 @@ fn ConnectDriver::release_instance(self : ConnectDriver) -> Unit {
 
 fn ConnectDriver::make_run(self : ConnectDriver, op : Int, budget : Int64, cls~ : proto::OpClass = proto::OpClass::Connect, max_media_bytes~ : Int64 = MAX_CONNECT_MEDIA_BYTES.to_int64()) -> Run {
   let seat = match self.chat { Some(c) => Some(c.seat); None => None }
-  let fx = ConnectFx::{ perform: fn(e) { self.perform(e) }, conns: fn() { self.conns.copy() } }
+  let fx = ConnectFx::{ perform: fn(e) { self.perform(e) }, conns: fn() { self.conns.copy() }, kv_hook: self.kv_hook, media_hook: self.media_hook }
+  let live_cfg = match self.refresh_config {
+    Some(f) => f()
+    None => self.config
+  }
   Run::{
     tools: self.tools,
     ws: self.ws,
@@ -180,7 +186,7 @@ fn ConnectDriver::make_run(self : ConnectDriver, op : Int, budget : Int64, cls~ 
     signalled: 0,
     fx: Some(fx),
     chat: seat,
-    config: self.config,
+    config: live_cfg,
     kv_store_id: self.kv_store_key(),
     media: self.media,
     max_media_bytes,
@@ -385,9 +391,13 @@ fn ConnectDriver::drive_v2_loop(self : ConnectDriver, inst : wasm_vm::WasmInstan
       return self.finish_op_ran(Ran::Answered(proto::InvokeResult::Done(proto::Json::Null)))
     }
     steps = steps + 1L
+    let live_cfg = match self.refresh_config {
+      Some(f) => f()
+      None => run.config
+    }
     let next = match proto::async_request_json(state, results, run.env.now_ms) {
       proto::Json::Obj(fs) => {
-        fs.push(("config", run.config))
+        fs.push(("config", live_cfg))
         proto::Json::Obj(fs)
       }
       j => j
@@ -486,7 +496,7 @@ fn ConnectDriver::dispatch_long_poll_tail(self : ConnectDriver, run : Run, effec
     match bg {
       Some(sc) if self.async_wake >= 0 => {
         self.inflight_async = self.inflight_async + req_count
-        let ca_pem = self.ca_pem
+        let ca_pem = if self.ca_pem != "" { self.ca_pem } else { env_ca().unwrap_or("") }
         let media_dir = self.media_dir
         spawn(sc, fn() -> Unit {
           run_async_http_job_shell(job, ca_pem, media_dir)
@@ -519,7 +529,10 @@ fn ConnectDriver::handle_async_done(self : ConnectDriver, gen : Int64, state : S
   self.trim_given()
   let results = decode_async_results(results_json)
   let (withheld, _) = proto::withhold_secret_echoes(self.given, results)
-  let _ = self.op_v2_resume(state, withheld, bg)
+  match self.op_v2_resume(state, withheld, bg) {
+    Ok(_) => ()
+    Err(e) => (self.said)("async_done resume failed: " + e)
+  }
   self.maybe_down()
 }
 
@@ -610,7 +623,7 @@ fn ConnectDriver::perform_connect_event(self : ConnectDriver, id : Int64, ev : p
 }
 
 /// Sends a `v1alpha2` outbound message (`OP_CONNECT_POST`) and returns `{ message_id, thread_id }`.
-pub fn ConnectDriver::post_v2(self : ConnectDriver, req : ConnectPostReq, bg~ : Option[Scope] = None) -> Result[ConnectPostResult, String] {
+pub fn ConnectDriver::post_v2(self : ConnectDriver, req : ConnectPostReq, bg~ : Option[Scope] = None, resume~ : Option[(Int, Int, String)] = None) -> Result[ConnectPostResult, String] {
   if self.auth_stopped {
     return Err(self.stopped_err())
   }
@@ -665,11 +678,21 @@ pub fn ConnectDriver::post_v2(self : ConnectDriver, req : ConnectPostReq, bg~ : 
     }
     msg.push(("attachments", proto::Json::Arr(atts)))
   }
+  match resume {
+    Some((skip_chunks, skip_atts, first_id)) => {
+      if skip_chunks > 0 { msg.push(("skipChunks", proto::ji(skip_chunks.to_int64()))) }
+      if skip_atts > 0 { msg.push(("skipAtts", proto::ji(skip_atts.to_int64()))) }
+      if first_id != "" { msg.push(("firstId", proto::js(first_id))) }
+    }
+    None => ()
+  }
   let fs = self.with_instance_id([("message", proto::obj(msg))])
-  let j = self.op_with_bg(proto::OP_CONNECT_POST, proto::obj(fs), CONNECT_OP_MS, bg, allow_bg=false)?
+  let op_ms = if req.attachments.length() > 0 { self.media_op_ms } else { CONNECT_OP_MS }
+  let j = self.op_with_bg(proto::OP_CONNECT_POST, proto::obj(fs), op_ms, bg, allow_bg=false)?
+  let (message_id, out_tid) = proto::check_connect_post_result(j)?
   Ok(ConnectPostResult::{
-    message_id: proto::jstr_or(j, "messageId", proto::jstr_or(j, "id", "")),
-    thread_id: proto::jstr_or(j, "threadId", req.thread_id),
+    message_id,
+    thread_id: if out_tid != "" { out_tid } else { req.thread_id },
   })
 }
 
@@ -765,6 +788,10 @@ pub fn ConnectDriver::card_v2(self : ConnectDriver, req : ConnectCardReq, bg~ : 
   if req.by_name != "" {
     body.push(("byName", proto::js(req.by_name)))
   }
+  if req.body_text != "" {
+    body.push(("text", proto::js(req.body_text)))
+    if req.body_v2 { body.push(("v2", proto::Json::Bool(true))) }
+  }
   let _ = self.op_with_bg(proto::OP_CONNECT_CARD, proto::obj(self.with_instance_id([("card", proto::obj(body))])), CONNECT_OP_MS, bg, allow_bg=false)?
   Ok(())
 }
@@ -794,19 +821,12 @@ pub fn ConnectDriver::media_download(self : ConnectDriver, file_json : String, m
     }
   }
   let fs = self.with_instance_id([("file", file_j), ("maxBytes", proto::ji(max_bytes))])
-  let j = self.op_v2(proto::OP_CONNECT_MEDIA_DOWNLOAD, proto::obj(fs), CONNECT_OP_MS, bg, allow_bg=false, max_media_bytes=max_bytes)?
-  let media_handle = proto::jstr_or(j, "mediaHandle", "")
-  if media_handle == "" {
-    return Err("bad_result: media_download missing mediaHandle")
-  }
-  let size = proto::jint_or(j, "size", 0L)
-  if size < 0L || size > max_bytes {
-    return Err("bad_result: media_download size out of range")
-  }
+  let j = self.op_v2(proto::OP_CONNECT_MEDIA_DOWNLOAD, proto::obj(fs), self.media_op_ms, bg, allow_bg=false, max_media_bytes=max_bytes)?
+  let (media_handle, size, sha256, content_type) = proto::check_connect_media_result(j, max_bytes)?
   Ok(ConnectMediaResult::{
     media_handle,
     size,
-    sha256: proto::jstr_or(j, "sha256", ""),
-    content_type: proto::jstr_or(j, "contentType", "application/octet-stream"),
+    sha256,
+    content_type,
   })
 }

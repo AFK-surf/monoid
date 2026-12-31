@@ -812,8 +812,12 @@ test "session-only client.focus clears attend_failed and retries PUT /read" {
   )
   rt.advance(5)
   let _ = rt.run_ready()
+  b6e1a_att_must(core.read_recovery.attend_failed.get(station + "\u{01}9").is_none(), "session-only client.focus cleared attend_failed")
+  b6e1a_att_must(st.count("PUT", "/threads/9/read") == 1, "session-only client.focus respects active 35s backoff")
+  rt.advance(35000)
+  let _ = rt.run_ready()
   b6e1a_att_must(st.count("PUT", "/threads/9/read") == 2,
-    "session-only client.focus must clear attend_failed and retry PUT /read")
+    "session-only client.focus must clear attend_failed and retry PUT /read once backoff expires")
 }
 
 test "b6e1a attend r3 P2-8: live message while hidden preserves visit unreadLine and stays un-animated on return" {

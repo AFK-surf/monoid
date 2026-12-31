@@ -91,7 +91,7 @@ pub fn open_cards_fixture(mode : String) -> Unit {
 ///|
 /// What a fixture mode of this slice opens over Home (sffix's main, as the app starts).
 pub fn open_fixture(mode : String) -> Unit {
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   match mode {
     "history" | "history-reading" | "history-failed" | "history-older" | "history-older-failed" | "history-details" => {
       sfbase::app.nav.push(sfbase::Page::Chat(r))
@@ -160,7 +160,7 @@ pub fn open_fixture(mode : String) -> Unit {
 /// What a fixture mode of this slice puts up over the chat once its source is made (open_fixture_src): the chat's
 /// sheet, its letters (one opened), an agent's card, its jobs, a job.
 fn open_decide_panels(mode : String, src : sfbase::Source) -> Unit {
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   match mode {
     "chat-info" | "chat-info-bare" | "chat-letters-info" | "chat-info-pulls" | "chat-opener-info" | "chat-opened-info" | "chat-colab-gpu-info" | "chat-colab-gpu-multi-info" =>
     open_info(src, r)
@@ -217,12 +217,12 @@ fn open_decide_panels(mode : String, src : sfbase::Source) -> Unit {
     // (sent: the chat it made shown in the new one's place beside it)
     "chat-side-sent" => {
       sf::set_words(sfbase::fill)
-      sfdesk::side_tab_open(src, r, sfpages::side_tab_of(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "", station_name: "Willow" }))
+      sfdesk::side_tab_open(src, r, sfpages::side_tab_of(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "", station_name: "Willow", chat_id: "" }))
     }
     // (the same on a phone: in the sheet over it)
     "chat-side-sheet-sent" => {
       sf::set_words(sfbase::fill)
-      (sfbase::side_chat_open.v)(src, r, sfpages::side_tab_of(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "", station_name: "Willow" }), 390.0)
+      (sfbase::side_chat_open.v)(src, r, sfpages::side_tab_of(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "", station_name: "Willow", chat_id: "" }), 390.0)
     }
     // (a notification's chat in the drawer over it on a phone: the chat itself; -long: one whose title runs past a line)
     "chat-notice-sheet" => {
@@ -231,7 +231,7 @@ fn open_decide_panels(mode : String, src : sfbase::Source) -> Unit {
     }
     "chat-notice-sheet-long" => {
       sf::set_words(sfbase::fill)
-      open_notice_chat_sheet(src, sfbase::ChatRef::{ station: "ws1/st1", session: "s-notice", title: "完善 Monoid Comma 风格 UI 贯彻与跨端视觉核对清单", station_name: "Willow" })
+      open_notice_chat_sheet(src, sfbase::ChatRef::{ station: "ws1/st1", session: "s-notice", title: "完善 Monoid Comma 风格 UI 贯彻与跨端视觉核对清单", station_name: "Willow", chat_id: "" })
       |> ignore
     }
     "chat-subchats-pop" | "chat-subchats-many" | "chat-subchats-watch" | "chat-subchats-one" | "chat-subchats-one-note" | "chat-subchats-tall" | "chat-subchats-done-only" | "chat-subchats-done-many" | "chat-subchats-idle" =>
@@ -381,7 +381,7 @@ pub fn open_fixture_mode(mode : String) -> Unit {
     station: "ws1/st1",
     session: "s-c1",
     title: "整理发布清单",
-    station_name: "Willow",
+    station_name: "Willow", chat_id: "",
   }
   if mode == "chat-flash" || mode == "chat-flash-mine" || mode == "chat-flash-notice" {
     // opened from a notification at a message (Ana's, yours, or still.fail's notice), its flash held at its peak
@@ -393,7 +393,7 @@ pub fn open_fixture_mode(mode : String) -> Unit {
     }
     open_chat_at(rich, seq, held=true)
   } else if mode == "chat-cold-deep-offline" || mode == "chat-cold-deep-network" {
-    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-cold-deep", title: "", station_name: "Willow" })
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-cold-deep", title: "", station_name: "Willow", chat_id: "" })
   } else if mode.starts_with("chat") {
     sfbase::open_chat(rich)
     // the cards' states (chat_fixture.mbt): chat-cards, chat-answering
@@ -787,7 +787,7 @@ let fixture_web_url : String = "https://developer.apple.com/documentation/webkit
 ///|
 /// A page of the open web tapped in the first row's chat, as `mode` puts it (open_fixture_src's chat-web-…).
 fn fixture_web(src : sfbase::Source, mode : String) -> Unit {
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   let owner = sfbase::workspace_owner_of("ws1")
   sfbase::workspace_owner_set("ws1", owner)
   let at = sfbase::web_page_new_at(fixture_web_url, owner)
@@ -912,7 +912,7 @@ pub fn fixture_json(json : String) -> sfbase::Source {
   for p in settings::items(Some(screen), "open") {
     let station = settings::text(Some(p), "station")
     let session = settings::text(Some(p), "session")
-    let r : sfbase::ChatRef = sfbase::ChatRef::{ station: station, session: session, title: "", station_name: "" }
+    let r : sfbase::ChatRef = sfbase::ChatRef::{ station: station, session: session, title: "", station_name: "", chat_id: "" }
     match settings::text(Some(p), "page") {
       "chat" => sfbase::open_chat(r)
       "history" => sfbase::app.nav.push(sfbase::Page::History(r, settings::text(Some(p), "key"), Option::None))
@@ -1083,7 +1083,7 @@ pub fn open_mode(mode : String) -> Unit {
     // (its card's chat opened from 待处理's place, the second of its four gone through)
     sfbase::app.nav.replace(.Place("attention"))
     let stop = fn(session : String, station : String, title : String, seq : Option[Double]) {
-      sfbase::ReviewStop::{ chat: sfbase::ChatRef::{ station, session, title, station_name: "" }, seq }
+      sfbase::ReviewStop::{ chat: sfbase::ChatRef::{ station, session, title, station_name: "", chat_id: "" }, seq }
     }
     let stops = [stop("thread:21", "ws1/st2", "夜里的备份", Option::None), stop("s-c1", "ws1/st1", "整理发布清单", Some(8.0)), stop("s-c1", "ws1/st1", "整理发布清单", Some(12.0)), stop("s-c4", "ws1/st1", "给设置页加一个深色模式开关", Option::None)]
     sfbase::app.nav.push(.Chat(stops[1].chat))
@@ -1188,7 +1188,7 @@ pub fn open_mode(mode : String) -> Unit {
     // the search pressed open with nothing typed (a phone's Home's key: what is under its field then)
     sfpages::search_summon(fn() { [] }, false)
   } else if mode == "projects-chat" || mode == "projects-chat-more" {
-    sfbase::app.nav.push(sfbase::Page::Chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }))
+    sfbase::app.nav.push(sfbase::Page::Chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }))
   } else if mode == "projects-tags" {
     open_fixture_setting(mode, "tags")
   } else if mode == "projects-filtered" {
@@ -1225,7 +1225,7 @@ fn open_service_fixture(mode : String) -> Unit {
   }
   match mode {
     "service" | "service-sized" | "service-restart" | "service-stopped" | "service-loading" | "service-unanswered" | "service-marks" | "service-marks-dark" => {
-      sfbase::app.nav.push(sfbase::Page::Chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }))
+      sfbase::app.nav.push(sfbase::Page::Chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }))
       sfbase::app.nav.push(sfbase::Page::Service("ws1/st1", "j-web"))
       if mode == "service-sized" {
         sfbase::svc_viewports.set(sfbase::service_key("ws1/st1", "j-web"), Some(sfbase::Viewport::{ width: 390, height: Some(844) }))
@@ -1390,7 +1390,7 @@ pub fn fixture_corner_modes() -> Array[String] {
 fn open_web_fixture(mode : String) -> Unit {
   guard mode == "webpage" else { return }
   let at = sfbase::web_page_new_at("https://example.com/docs/getting-started", sfbase::account_principal_now())
-  sfbase::app.nav.push(sfbase::Page::Chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }))
+  sfbase::app.nav.push(sfbase::Page::Chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }))
   sfbase::web_session(at) |> ignore
   sfbase::app.nav.push(sfbase::Page::WebPage(at))
 }

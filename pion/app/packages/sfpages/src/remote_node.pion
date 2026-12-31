@@ -110,6 +110,15 @@ fn remote_station_marks(src : sfbase::Source, ws : String, address : String) -> 
 }
 
 ///|
+/// Station `address`'s `(emoji, icon, os, name, os_icon)` in workspace `ws` for colour hardware icon resolution. Followed.
+fn remote_station_meta(src : sfbase::Source, ws : String, address : String) -> (String, String, String, String, Option[Bool]) {
+  match settings::station_row_find(sfbase::stations_view_of(sfbase::station_rows(src, ws).value), address) {
+    Some(r) => (r.emoji.unwrap_or(""), r.icon.unwrap_or(""), match r.host { Some(h) => h.os; Option::None => "" }, r.name, r.os_icon)
+    None => ("", "", "", "", Option::None)
+  }
+}
+
+///|
 /// Whether `r`'s backing station topic (`terminals` or `screens`) is fresh and confirmed by the station
 /// and still lists `r.id` as a real (non-ended / non-optimistic) target.
 fn remote_row_confirmed(src : sfbase::Source, r : RemoteRow) -> Bool {
@@ -208,7 +217,7 @@ fn remote_station_rows(src : sfbase::Source, address : String, asks_t : Bool, me
       station: address,
       kind: kind,
       id: id,
-      icon: if kind == "simulator" { "phone" } else { "monitor" },
+      icon: sfbase::remote_color_icon(id, title=title),
       title: title,
       // (a simulator's what it is, never its size and that no one watches it: its title names the device, and a card's
       // line after its machine's name has room for little more; a display's its size, as the core says it)
@@ -262,7 +271,7 @@ fn remote_station_rows(src : sfbase::Source, address : String, asks_t : Bool, me
       station: address,
       kind: "browser",
       id: id,
-      icon: "web",
+      icon: "color:chrome",
       title: title,
       under: under,
       machine: "",
@@ -660,7 +669,7 @@ fn remote_active_rows(src : sfbase::Source, name_of? : (String) -> String) -> Ar
       station: station,
       kind: kind,
       id: id,
-      icon: sfbase::remote_page_icon(p),
+      icon: sfbase::remote_page_color_icon(p),
       title: remote_screen_title(p, live_title),
       under: under,
       machine: name_at(station),

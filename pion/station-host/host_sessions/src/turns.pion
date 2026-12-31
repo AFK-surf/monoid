@@ -417,7 +417,7 @@ fn marks_running(e : SessionEngine, key : String, compact : Bool) -> Result[Unit
   if compact { e.store("setRunning", [k, base_codec::json_bool(true)]) } else { e.store("notify", [k]) }
 }
 
-fn finish_runner_launch(w : World, s : Scope, owner : TurnOwner, dl : DeferredRunnerLaunch) -> Result[Unit,String] {
+fn finish_runner_launch(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, dl : DeferredRunnerLaunch) -> Result[Unit,String] {
   if is_warm_kind(dl.spec.runtime) {
     match dl.bin {
       Some(bin) if bin != "" => {
@@ -428,6 +428,9 @@ fn finish_runner_launch(w : World, s : Scope, owner : TurnOwner, dl : DeferredRu
         owner.active_put(dl.key,if turn_cancel { dl.run } else { Running::{..dl.run,stop:owner.warm[dl.key].stop} })
         sync_owner_read_procs(owner)
         owner.borrow.sync_local_active(owner)
+        if let Err(err) = commit_staged_afresh_if_any(db, owner, dl.key, owner.wall_ms(w)) {
+          io_eprintln(w, "finish_runner_launch commit_staged_afresh " + dl.key + ": " + err)
+        }
         return Ok(())
       }
       _ => ()
@@ -443,6 +446,9 @@ fn finish_runner_launch(w : World, s : Scope, owner : TurnOwner, dl : DeferredRu
     owner.active_put(dl.key,dl.run)
     sync_owner_read_procs(owner)
     owner.borrow.sync_local_active(owner)
+    if let Err(err) = commit_staged_afresh_if_any(db, owner, dl.key, owner.wall_ms(w)) {
+      io_eprintln(w, "finish_runner_launch commit_staged_afresh " + dl.key + ": " + err)
+    }
     return Ok(())
   }
   if dl.spec.runtime is Mar { dl.steer.release(w); return Err("MAR needs the station runner") }
@@ -462,6 +468,9 @@ fn finish_runner_launch(w : World, s : Scope, owner : TurnOwner, dl : DeferredRu
   owner.active_put(key,dl.run)
   sync_owner_read_procs(owner)
   owner.borrow.sync_local_active(owner)
+  if let Err(err) = commit_staged_afresh_if_any(db, owner, key, owner.wall_ms(w)) {
+    io_eprintln(w, "finish_runner_launch commit_staged_afresh " + key + ": " + err)
+  }
   match spec.runtime {
     Dsh | Cursor | Copilot | Pi => {
       spawn(s,fn() -> Unit { host_upkeep::sessions_thread(s, "turn_bridge", fn(s : Scope) -> Unit {
@@ -486,13 +495,22 @@ fn finish_runner_launch(w : World, s : Scope, owner : TurnOwner, dl : DeferredRu
 /// Completes a deferred Windows cold-start launch on the sessions actor.
 /// Returns `Some(err_opt)` when the turn must be settled immediately via `settle_ended`
 /// (cancelled before launch or launch error), and `None` when launched or already settled.
-fn handle_runner_ready(w : World, s : Scope, owner : TurnOwner, key : String, turn : String, bin : Option[String]) -> Option[Option[String]] {
+fn handle_runner_ready(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, key : String, turn : String, bin : Option[String]) -> Option[Option[String]] {
   let (dl_opt, early) = take_cancelled_runner_ready(owner, key, turn, fn(mb : host_runtime::Mailbox[String]) -> Unit { mb.release(w) })
-  let dl = match dl_opt { Some(d) => d; None => return early }
+  let dl = match dl_opt {
+    Some(d) => d
+    None => {
+      if early.is_some() { let _ = rollback_staged_afresh_if_any(db, owner, key, w_opt=Some(w)) }
+      return early
+    }
+  }
   let spec = enforce_deferred_claude_artifacts(w, owner.data, dl.row, dl.org_artifacts_overridden, dl.org_artifacts_prior_env, dl.spec)
-  match finish_runner_launch(w, s, owner, DeferredRunnerLaunch::{ ..dl, spec, bin }) {
+  match finish_runner_launch(w, s, db, owner, DeferredRunnerLaunch::{ ..dl, spec, bin }) {
     Ok(_) => None
-    Err(e) => Some(Some(e))
+    Err(e) => {
+      let _ = rollback_staged_afresh_if_any(db, owner, key, w_opt=Some(w))
+      Some(Some(e))
+    }
   }
 }
 
@@ -743,6 +761,7 @@ fn start_runner_from_login_inner(w : World, s : Scope, e : SessionEngine, db : s
         match launch_res {
           Ok(_) => {
             if pending_long { owner.long_chat_pending.set(key, turn) }
+            let _ = commit_staged_afresh_if_any(db, owner, key, owner.wall_ms(w), w_opt=Some(w))
             return Ok(())
           }
           Err(e) => {
@@ -790,7 +809,7 @@ fn start_runner_from_login_inner(w : World, s : Scope, e : SessionEngine, db : s
   } else {
     None
   }
-  finish_runner_launch(w, s, owner, DeferredRunnerLaunch::{ row, key, turn, profile_id, spec, input, prompt, run, steer, stop, afresh_note, read_back, pending_long, bin: resolved_bin, mcp_mounts, org_artifacts_overridden: false, org_artifacts_prior_env: None })
+  finish_runner_launch(w, s, db, owner, DeferredRunnerLaunch::{ row, key, turn, profile_id, spec, input, prompt, run, steer, stop, afresh_note, read_back, pending_long, bin: resolved_bin, mcp_mounts, org_artifacts_overridden: false, org_artifacts_prior_env: None })
 }
 
 // Why a compact is not done now: said over HTTP as it always was (`text`), and in its chat by its words (`notice`) where
@@ -828,6 +847,41 @@ fn CompactRefusal::notice(self : CompactRefusal) -> Option[(String, Array[(Strin
   }
 }
 
+fn acp_profile_can_compact(
+  w_opt : Option[World],
+  data : String,
+  plugins : Option[host_plugins::PluginTools],
+  profile_id : String,
+  raw_ws : String,
+) -> Bool {
+  match profile_from_config(w_opt, data, profile_id) {
+    Some(prof) => match field(prop(prof, "acp"), "plugin") {
+      "" => false
+      plugin_id => match plugins {
+        Some(pt) => {
+          let eff_ws = plugin_runtime_workspace(w_opt, data, raw_ws)
+          match w_opt {
+            Some(ww) => match pt.policy(ww, eff_ws) {
+              Some(pol) => host_plugins::RuntimeDriver::new(pt).has_capability(eff_ws, plugin_id, "compact", policy=Some(pol))
+              None => false
+            }
+            None => host_plugins::RuntimeDriver::new(pt).has_capability(eff_ws, plugin_id, "compact")
+          }
+        }
+        None => false
+      }
+    }
+    None => false
+  }
+}
+
+fn session_can_compact(w_opt : Option[World], owner : TurnOwner, row : Map[String, base_codec::Json]) -> Bool {
+  let rt = text_column(row, "runtime")
+  if rt == "claude" || rt == "codex" || rt == "mar" || rt == "copilot" { return true }
+  if rt != "acp" { return false }
+  acp_profile_can_compact(w_opt, owner.data, owner.failover.handoff_plugins, text_column(row, "profile"), text_column(row, "ws"))
+}
+
 fn compact_chat_preflight(db : sql_db::Db, owner : TurnOwner, key : String, w_opt~ : Option[World] = None) -> Result[(Map[String,base_codec::Json], Option[CmftPrepared]),CompactRefusal] {
   if owner.rooms.held(key) { return Err(Held) }
   if owner.active.get(key).is_some() || has_suspended_turn(owner, key) || owner.cmft.has_settling(key) || owner.afresh_pending.contains(key) || owner.failover.held_runners.contains(key) { return Err(Busy) }
@@ -837,31 +891,7 @@ fn compact_chat_preflight(db : sql_db::Db, owner : TurnOwner, key : String, w_op
     _ => return Err(NoConversation)
   }
   let rt = text_column(row,"runtime")
-  let can_compact_acp = if rt == "acp" {
-    let pid_cfg = text_column(row, "profile")
-    match profile_from_config(w_opt, owner.data, pid_cfg) {
-      Some(prof) => match field(prop(prof, "acp"), "plugin") {
-        "" => false
-        plugin_id => match owner.failover.handoff_plugins {
-          Some(pt) => {
-            let eff_ws = plugin_runtime_workspace(w_opt, owner.data, text_column(row, "ws"))
-            match w_opt {
-              Some(ww) => match pt.policy(ww, eff_ws) {
-                Some(pol) => host_plugins::RuntimeDriver::new(pt).has_capability(eff_ws, plugin_id, "compact", policy=Some(pol))
-                None => false
-              }
-              None => host_plugins::RuntimeDriver::new(pt).has_capability(eff_ws, plugin_id, "compact")
-            }
-          }
-          None => false
-        }
-      }
-      None => false
-    }
-  } else {
-    false
-  }
-  if rt != "claude" && rt != "codex" && rt != "mar" && rt != "copilot" && !can_compact_acp { return Err(CannotCompact(runtime_title_of(rt))) }
+  if !session_can_compact(w_opt, owner, row) { return Err(CannotCompact(runtime_title_of(rt))) }
   let cmft_prep = match cmft_prepare_turn(db, owner.cmft, key) { Ok(p) => p; Err(e) => return Err(Other(e)) }
   Ok((row, cmft_prep))
 }
@@ -946,8 +976,8 @@ fn post_retry_failure_notice_in_tx(t : sql_db::Db, key : String, thread : Int64,
     if ended == "" { return Ok(()) }
     let detail = failure_detail(fail_kind, if err != "" && err != "other: session_cap" { err } else { "handoff_failed" }, ran=false) + (if said_unread(t, key) { WORDS_UNREAD } else { "" })
     let _ = t.run_outflow_session(
-      "UPDATE turns SET outcome='failed', detail=?2, about_thread=?3, about_n=?4, about_ts=?5 WHERE id=?1 AND session_key=?6 AND (outcome='aborted' OR detail IN " + CAP_PAUSE_DETAILS + ")",
-      [base_codec::json_str(ended), base_codec::json_str(detail), tid, sql_db::int64_to_json(n), base_codec::json_str(ts), base_codec::json_str(key)],
+      "UPDATE turns SET outcome='failed', detail=?2, about_thread=?3, about_n=?4, about_ts=?5, declared=NULL, wait_seconds=NULL, wait_for=NULL, wait_watch=NULL, need=NULL WHERE id=?1 AND session_key=?6 AND (outcome='aborted' OR detail IN " + CAP_PAUSE_DETAILS + " OR (?7<>'' AND outcome='failed' AND (detail LIKE 'rate_limit%' OR detail LIKE 'limit:%')))",
+      [base_codec::json_str(ended), base_codec::json_str(detail), tid, sql_db::int64_to_json(n), base_codec::json_str(ts), base_codec::json_str(key), base_codec::json_str(failed_turn)],
       key,
     )?
     Ok(())
@@ -960,7 +990,7 @@ fn post_retry_failure_notice_in_tx(t : sql_db::Db, key : String, thread : Int64,
     }
     _ => ()
   }
-  let duplicate = t.first("SELECT e.n,e.ts FROM (SELECT outcome,about_thread,about_n FROM turns WHERE session_key=?1 AND (?4='' OR id!=?4) AND ended_at IS NOT NULL ORDER BY started_at DESC,rowid DESC LIMIT 1) p JOIN entries e ON e.thread=p.about_thread AND e.n=p.about_n WHERE p.outcome='failed' AND e.thread=?2 AND e.author_kind='station' AND e.text=?3 AND NOT EXISTS (SELECT 1 FROM entries newer WHERE newer.thread=e.thread AND newer.n>e.n AND newer.author_kind!='station')",[base_codec::json_str(key),tid,base_codec::json_str(text),base_codec::json_str(failed_turn)])?
+  let duplicate = t.first("SELECT e.n,e.ts FROM (SELECT outcome,about_thread,about_n FROM turns WHERE session_key=?1 AND (?4='' OR id!=?4) AND ended_at IS NOT NULL ORDER BY started_at DESC,rowid DESC LIMIT 1) p JOIN entries e ON e.thread=p.about_thread AND e.n=p.about_n WHERE p.outcome='failed' AND e.thread=?2 AND e.author_kind='station' AND e.text=?3 AND NOT EXISTS (SELECT 1 FROM entries newer WHERE newer.thread=e.thread AND newer.n>e.n AND newer.author_kind!='station') AND NOT " + SWITCHED_AFTER_NOTICE_SQL,[base_codec::json_str(key),tid,base_codec::json_str(text),base_codec::json_str(failed_turn)])?
   match duplicate {
     Some(r) => {
       bind_failed_turn(int_column(r, "n"), text_column(r, "ts"))?
@@ -1096,6 +1126,108 @@ fn turn_gone(owner : TurnOwner, key : String, turn : String) -> Bool {
   if !owner.failover.held_late.contains(key) { return false }
   if !owner.failover.held_said.contains(key) { clear_failed_input(owner, key) }
   true
+}
+
+// Atomic `POST /sessions/:key/clear` with `{readBack: true, continue: true}`: validates every clear and
+// retry admission condition before touching session context, stages the fresh context, launches continuation
+// via `retry_failed_checked`, and commits (posting `station.notice.afreshContinuing`) or rolls back cleanly.
+fn afresh_continue_session(
+  w : World,
+  s : Scope,
+  e : SessionEngine,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  key : String,
+  raw_body : String,
+  lang : String,
+) -> Result[Unit, (Int, String)] {
+  if owner.leaving() { return Err((503, STATION_STOPPING)) }
+  let words = host_upkeep::config_lang(w, owner.data).in_lang(lang)
+  let busy = words.tr("station.context.busy", [])
+  let empty = words.tr("station.context.empty", [])
+  let row = match db.first("SELECT runtime_session_id FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => r
+    Ok(None) => return Err((404, "unknown session " + key))
+    Err(err) => return Err((500, err.message))
+  }
+  if owner.rooms.held(key) || owner.active.contains(key) || has_suspended_turn(owner, key) || owner.suspending.contains(key) || owner.clearing.contains(key) || owner.failover.held_runners.contains(key) || owner.failover.staged_afresh.contains(key) {
+    return Err((409, busy))
+  }
+  let left = text_column(row, "runtime_session_id")
+  if left == "" { return Err((409, empty)) }
+  let about = match retry_failed_preflight_checked(db, owner, key, raw_body) {
+    Ok(a) => a
+    Err(err) => return Err(err.to_pair())
+  }
+  let last = about.2
+  if was_left(last) && (begins_held(owner, key) || moving_here(owner, key)) {
+    return Err((409, "session is busy"))
+  }
+  let outcome = optional(text_column(last, "outcome"))
+  let detail = optional(text_column(last, "detail"))
+  let declared = optional(text_column(last, "declared"))
+  let cap_paused = station_sessions::is_cap_paused(outcome, detail)
+  let auth_failed = outcome == Some("failed") && declared is None && match detail { Some(d) => d.starts_with("auth:"); None => false }
+  let will_give_held = !cap_paused && (owner.failed_input.contains(key) || was_left(last) || was_asked(last) || (is_rate_limit_refill(last) && owner.waiting.contains(key))) && !held_unanswered(owner, key)
+  if !is_retrying_wait(last) && !will_give_held {
+    if !station_sessions::is_retryable_turn(outcome, declared, detail) && !auth_failed {
+      return Err((409, "turn is not retryable"))
+    }
+    let has_pending = match has_pending_delivery_checked(db, key) {
+      Ok(b) => b
+      Err(err) => return Err((500, err))
+    }
+    if !cap_paused && has_pending && !held_unanswered(owner, key) && !owner.failover.held_said.contains(key) {
+      return Err((409, "session has pending messages"))
+    }
+  }
+  let notice = "station.notice.afreshContinuing"
+  let said = host_upkeep::config_lang(w, owner.data).tr(notice, [])
+  let staged = stage_afresh_context(db, owner, key, left, empty, notice=notice, said=said, is_auto=false)?
+  owner.failover.staged_afresh.set(key, staged)
+  match retry_failed_checked(w, s, e, db, owner, key, raw_body) {
+    Ok(RetryFailedOutcome::Started) => {
+      if !has_pending_launch_hold(owner, key) && owner.failover.staged_afresh.contains(key) {
+        match commit_staged_afresh_if_any(db, owner, key, clock_now_ms(w), w_opt=Some(w)) {
+          Ok(_) => Ok(())
+          Err(err_msg) => Err((500, err_msg))
+        }
+      } else {
+        Ok(())
+      }
+    }
+    Ok(RetryFailedOutcome::ViaDeliverPending) | Ok(RetryFailedOutcome::Waiting) => {
+      if owner.failover.staged_afresh.contains(key) {
+        if owner.active.contains(key) && !has_pending_launch_hold(owner, key) {
+          match commit_staged_afresh_if_any(db, owner, key, clock_now_ms(w), w_opt=Some(w)) {
+            Ok(_) => Ok(())
+            Err(err_msg) => Err((500, err_msg))
+          }
+        } else if !owner.active.contains(key) && !has_pending_afresh_launch(owner, key) {
+          match rollback_staged_afresh_if_any(db, owner, key, w_opt=Some(w)) {
+            Ok(_) => Err((409, "could not start a new turn after clearing context"))
+            Err(err_msg) => Err((500, err_msg))
+          }
+        } else {
+          Ok(())
+        }
+      } else {
+        Ok(())
+      }
+    }
+    Ok(RetryFailedOutcome::TerminalNotice) => {
+      match rollback_staged_afresh_if_any(db, owner, key, w_opt=Some(w)) {
+        Ok(_) => Err((409, "could not start a new turn after clearing context"))
+        Err(err_msg) => Err((500, err_msg))
+      }
+    }
+    Err(err) => {
+      if let Err(re) = rollback_staged_afresh_if_any(db, owner, key, w_opt=Some(w)) {
+        return Err((500, re))
+      }
+      Err(err.to_pair())
+    }
+  }
 }
 
 // A person's 重试 (retry_now.pion: what it gives, and the station's own try). `replayed`: one kept for its login, asked
@@ -1274,7 +1406,7 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     }
   }
   if park_item.is_none() {
-    let intent = ResumeWake(thread, words, fail_on_plan_err, pending, restart_turn, locked_target)
+    let intent = ResumeWake(thread, words, fail_on_plan_err, pending, restart_turn, locked_target, failed_turn)
     let pinned_now = row_flag(srow, "profile_pinned").unwrap_or(false)
     if !admit_auto(w, db, owner, cfg, home, srow, key, pinned_now || locked_target.is_some(), owner.wall_ms(w), intent, forbid_enqueue=locked_target.is_some()) {
       if locked_target.is_some() { return Err((409, "selected account is busy")) }
@@ -1286,7 +1418,7 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
       return Ok(ResumeTurnOutcome::Waiting)
     }
   }
-  let park_work = park_item.unwrap_or(ParkedResume(key, ResumeInThread(thread, words, fail_on_plan_err, locked_target)))
+  let park_work = park_item.unwrap_or(ParkedResume(key, ResumeInThread(thread, words, fail_on_plan_err, locked_target, failed_turn)))
   let allow_async_login_wait = !fail_on_plan_err || locked_target.is_some()
   // (a borrowed login being lent: resumed in its thread as it comes, claude_handed.pion; the auto-resume keeps its own
   // entry before it gets here, adopt_turn.pion; its place not held, it is not kept: told in its thread as below)
@@ -1378,7 +1510,7 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
       if let Some(switched) = local_switched {
         if can_cross_station && skip_mark == "skip" { let _ = owner.failover.handoff_skip_preturn.remove(key) }
         active_srow = switched
-        let intent = ResumeWake(thread, words, fail_on_plan_err, pending, restart_turn, locked_target)
+        let intent = ResumeWake(thread, words, fail_on_plan_err, pending, restart_turn, locked_target, failed_turn)
         let pinned_now = row_flag(active_srow, "profile_pinned").unwrap_or(false)
         if !admit_auto(w, db, owner, cfg, home, active_srow, key, pinned_now || locked_target.is_some(), now_ms, intent, forbid_enqueue=locked_target.is_some()) {
           if locked_target.is_some() { return Err((409, "selected account is busy")) }
@@ -1489,8 +1621,8 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
   }
 }
 
-fn resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, srow : Map[String, base_codec::Json], key : String, thread : Int64, words : String, cmft_prepared : Option[CmftPrepared] = None, fail_on_plan_err~ : Bool = false, locked_target~ : Option[(String, Bool)] = None, pending~ : Option[PendingInput] = None, restart_turn~ : String = "") -> Result[ResumeTurnOutcome, (Int, String)] {
-  let result = resume_turn_checked(w, s, e, db, owner, srow, key, thread, words, cmft_prepared, fail_on_plan_err~, locked_target~, pending~, restart_turn~)
+fn resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, srow : Map[String, base_codec::Json], key : String, thread : Int64, words : String, cmft_prepared : Option[CmftPrepared] = None, fail_on_plan_err~ : Bool = false, locked_target~ : Option[(String, Bool)] = None, pending~ : Option[PendingInput] = None, restart_turn~ : String = "", failed_turn~ : String = "") -> Result[ResumeTurnOutcome, (Int, String)] {
+  let result = resume_turn_checked(w, s, e, db, owner, srow, key, thread, words, cmft_prepared, fail_on_plan_err~, locked_target~, pending~, restart_turn~, failed_turn~)
   match result {
     Ok(outcome) => Ok(outcome)
     Err((_, err)) if locked_target.is_none() && restart_turn != "" && is_share_not_lent_error(err) => {
@@ -1504,7 +1636,7 @@ fn resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner :
             let work = ParkedResume(key, ResumeAfterRestart(restart_turn, thread))
             if park_resume(owner, profile, ws, key, restart_turn, work) { return Ok(ResumeTurnOutcome::Waiting) }
           }
-          resume_turn_checked(w, s, e, db, owner, updated, key, thread, words, cmft_prepared, fail_on_plan_err~, pending~, restart_turn~)
+          resume_turn_checked(w, s, e, db, owner, updated, key, thread, words, cmft_prepared, fail_on_plan_err~, pending~, restart_turn~, failed_turn~)
         }
         None => Err((500, err))
       }

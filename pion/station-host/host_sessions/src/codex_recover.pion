@@ -46,7 +46,14 @@ fn codex_failure(error : base_codec::Json, generic : String) -> (String, TurnFai
     return (if message.trim() != "" { "model_unsupported: " + message.trim() } else { reason }, TurnFailKind::Other)
   }
   if bare_bad_request(message) { return ("{\"detail\":\"Bad Request\"}", TurnFailKind::Other) }
-  let words = if message.trim() != "" { message.trim() } else { generic }
+  let raw_words = if message.trim() != "" { message.trim() } else { generic }
+  // Preserve structured HTTP 413 so failover and notice projection recognize request-body-too-large
+  // even when Codex's free-text `message` does not mention 413 or payload size.
+  let words = if parse_codex::http_status_of(info) == Some(413) && !station_drivers::is_request_body_too_large(raw_words) {
+    if raw_words == "" { "HTTP 413" } else { "HTTP 413: " + raw_words }
+  } else {
+    raw_words
+  }
   let kind = if reason == "rate_limit" {
     TurnFailKind::RateLimit
   } else if reason == "overloaded" || ((reason == "model" || reason == "network" || reason == "other") && upstream_failed(TurnFailKind::Other, message + " " + info_raw)) {

@@ -5,6 +5,7 @@ import "base_codec"
 import "host_connects"
 import "host_mesh"
 import "host_native"
+import "host_plugins"
 import "host_runtime"
 import "sql_db"
 import "station_jobs"
@@ -80,6 +81,7 @@ fn handle_out_of_workspace(w : World, db : sql_db::Db, jobs : station_jobs::JobM
 // A workspace left or joined (agents.ts `follow`'s `along`): its connects stop or start, by the membership kept now.
 fn workspace_connects_changed(owner : TurnOwner, connects_reload : host_connects::ConnectsCtlQueue) -> Unit {
   let _ = connects_reload.send(host_connects::ConnectsCtl::Reload)
+  host_plugins::connects_changed()
   owner.comma_bridge.reconcile_connects()
   owner.group_bridge.reconcile_connects()
 }

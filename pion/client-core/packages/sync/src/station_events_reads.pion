@@ -151,3 +151,183 @@ pub fn StationEvents::clear_overview_fetch(self : StationEvents) -> Unit {
   self.overview_fetch = None
   self.handoff.overview_pending = false
 }
+
+fn StationEvents::apply_retold_shared_removals(self : StationEvents, b : sql::Burst, changed : Array[String], watermark~ : SharedWm = SharedWm::none()) -> sql::SqlResult[Unit] {
+  let events = self.uncovered_shared_events(watermark)
+  for id in events.keys() {
+    if events.get(id) is Some(None) {
+      match self.drop_shared_row_in_burst(b, id, changed) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+    }
+  }
+  sql::SqlResult::Ok(())
+}
+
+fn StationEvents::apply_retold_shared_rows(
+  self : StationEvents,
+  b : sql::Burst,
+  viewer : SharedViewer,
+  changed : Array[String],
+  watermark~ : SharedWm = SharedWm::none(),
+) -> sql::SqlResult[Unit] {
+  let events = self.uncovered_shared_events(watermark)
+  let before = changed.length()
+  // (the rows they will be written over, read once for all of them)
+  let rows : Array[base_codec::Json] = []
+  for id in events.keys() {
+    match events.get(id) {
+      Some(Some(row)) => rows.push(row)
+      _ => ()
+    }
+  }
+  let known = match self.chat_rows_known_in_burst(b, rows) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(k) => k
+  }
+  let held_marks = HeldMarksCache::for_rows(rows)
+  let chat_guard = store::DbGuard::new(["chat"], require_trusted=false)
+  for id in events.keys() {
+    match events.get(id) {
+      Some(Some(row)) => {
+        let marks = match held_marks.get(b, self.station, row) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(m) => m
+        }
+        match self.upsert_chat_shared_in_burst(b, row, ChatWriteSource::Live, held_marks=marks, viewer=Some(viewer), known=Some(known)) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(put) => {
+            self.note_chat_put(put)
+            if put.changed { changed.push(id) }
+            let cb = self.on_chat_client_key
+            let _ = chat_guard.settle(b.db)
+            match cb(b, id, j_opt_str(row, "clientKey").unwrap_or("")) {
+              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+              sql::SqlResult::Ok(_) => ()
+            }
+            if !chat_guard.is_current(b.db) { known.forget() }
+          }
+        }
+      }
+      Some(None) => match self.drop_shared_row_in_burst(b, id, changed) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+      None => ()
+    }
+  }
+  if changed.length() > before { return self.drop_shared_tag_in_burst(b) }
+  sql::SqlResult::Ok(())
+}
+
+/// 1:1 with `SessionsThreadsStore.setRead` + `ChatsStore.readRows` (`sessions-threads.ts:524-540`, `chats.ts:581-591`).
+/// Never inserts a synthetic/zeroed `thread` row if none exists.
+fn set_read_in_burst(
+  b : sql::Burst,
+  station : String,
+  thread : Int,
+  n : Int,
+  record_absent : Bool = false,
+  local_pending~ : Int64 = 0L,
+) -> sql::SqlResult[Option[(Int, Int)]] {
+  match set_read_counted(b, station, thread.to_int64(), n.to_int64(), record_absent, local_pending=local_pending) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok((pos, _, _)) => sql::SqlResult::Ok(match pos { Some((p, u)) => Some((p.to_int(), u)); None => None })
+  }
+}
+
+fn set_read_counted(
+  b : sql::Burst,
+  station : String,
+  thread : Int64,
+  n : Int64,
+  record_absent : Bool,
+  prior : Option[ReadPositions] = None,
+  local_pending~ : Int64,
+  skip_clear : Bool = false,
+  check_shared_mark : Bool = true,
+) -> sql::SqlResult[(Option[(Int64, Int)], store::ChatUnreadCleared, Bool)] {
+  let mut result_pos : Option[(Int64, Int)] = None
+  let mut was_past = false
+  let current = match prior {
+    Some(rows) => sql::SqlResult::Ok(rows.values.get(thread))
+    None => store::row_typed(b.db, "SELECT read, last FROM thread WHERE station = ? AND id = ?", [sql::SqlParam::Text(station), sql::SqlParam::Int64(thread)], fn(r : sql::SqlRow) -> (Option[Int64], Option[Int64]) {
+      (r.col_opt_int64(0), r.col_opt_int64(1))
+    })
+  }
+  match current {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(found) => {
+      if found is Some((cur_read, cur_last)) {
+        let already_past = match cur_read {
+          Some(r) => r >= n
+          None => false
+        }
+        was_past = already_past
+        if !already_past {
+          let covers_last = match cur_last {
+            None => true
+            Some(l) => n >= l
+          }
+          if covers_last {
+            match store::thread_run_i64(b, station, thread, "water", "UPDATE thread SET read = ?, unread = 0 WHERE station = ? AND id = ?", params=[
+              base_codec::json_int64(n),
+              base_codec::json_str(station),
+              base_codec::json_int64(thread),
+            ]) {
+              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+              sql::SqlResult::Ok(_) => ()
+            }
+            result_pos = Some((n, 0))
+          } else {
+            match store::thread_run_i64(b, station, thread, "water", "UPDATE thread SET read = ? WHERE station = ? AND id = ?", params=[
+              base_codec::json_int64(n),
+              base_codec::json_str(station),
+              base_codec::json_int64(thread),
+            ]) {
+              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+              sql::SqlResult::Ok(_) => ()
+            }
+            result_pos = Some((n, -1))
+          }
+        }
+      } else {
+        if check_shared_mark && shared_mark_was_past_in_burst(b, station, thread, n) { was_past = true }
+        if record_absent {
+          store::thread_missing_read_i64_seq(b.db, station, thread, n)
+        }
+      }
+    }
+  }
+  if skip_clear { return sql::SqlResult::Ok((result_pos, store::ChatUnreadCleared::{ changed: 0, legacy: 0, writes: 0L, gen_before: 0L, gen_after: 0L }, was_past)) }
+  match store::clear_thread_chat_unread_split_i64_seq(b, station, thread, n, local_pending=local_pending) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(c) => sql::SqlResult::Ok((result_pos, c, was_past))
+  }
+}
+
+fn shared_rows_viewer_and_sidecar(db : sql::Sql, station : String) -> sql::SqlResult[(Option[SharedViewer], Bool)] {
+  match store::row_typed(db, SHARED_META_VIEWER_AND_SIDECAR, [sql::SqlParam::Text(station)], fn(r : sql::SqlRow) -> (Option[String], Option[String], Int, Int, Int) {
+    (r.col_opt_text(0), r.col_opt_text(1), r.col_opt_int64(2).unwrap_or(0L).to_int(), r.col_opt_int64(3).unwrap_or(0L).to_int(), r.col_opt_int64(4).unwrap_or(0L).to_int())
+  }) {
+    sql::SqlResult::Err(e) if e.message.contains("no such table") => match shared_rows_viewer(db, station) {
+      sql::SqlResult::Err(e2) => sql::SqlResult::Err(e2)
+      sql::SqlResult::Ok(v) => sql::SqlResult::Ok((v, false))
+    }
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(Some((me_opt, selves_opt, hidden, muted, has_sc))) => {
+      let sc = has_sc != 0
+      let me = me_opt.unwrap_or("")
+      if me == "" { return sql::SqlResult::Ok((None, sc)) }
+      let selves_j = shared_object_of_text(selves_opt.unwrap_or(""))
+      let selves : Array[String] = []
+      match selves_j {
+        base_codec::Json::Arr(items) => { for item in items { if item is base_codec::Json::Str(alias) { selves.push(alias) } } }
+        _ => return sql::SqlResult::Ok((None, sc))
+      }
+      sql::SqlResult::Ok((Some(SharedViewer::{ me, selves, hidden_known: hidden != 0, muted_known: muted != 0 }), sc))
+    }
+    sql::SqlResult::Ok(None) => sql::SqlResult::Ok((None, false))
+  }
+}

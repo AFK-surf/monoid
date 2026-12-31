@@ -143,7 +143,7 @@ fn marks_read_sig(marks : ViewerMarks, stations : Array[String]) -> String {
   if ov.length() == 0 { return "" }
   let parts : Array[String] = []
   for item in ov {
-    parts.push(item.0 + "\u{0}" + item.1.to_string() + "\u{0}" + item.2.to_string())
+    parts.push(item.0 + "\u{0}" + item.1.to_string() + "\u{0}" + item.2.to_string() + "\u{0}" + item.3.to_string())
   }
   parts.sort()
   let sb = StringBuilder::new()
@@ -162,19 +162,6 @@ fn ListReads::shared_mark_holds(self : ListReads, db : sql::Sql, marks : ViewerM
       None => true
     }
     None => true
-  }
-}
-
-fn make_sm_guard(db : sql::Sql, rows : Array[(String, String, Option[Int64], Option[Int], String)]) -> Option[store::DbGuard] {
-  let mut need = false
-  for r in rows {
-    if r.3.is_none() && r.2.is_some() { need = true; break }
-  }
-  if !need { return None }
-  let g = store::DbGuard::new(["shared_mark"], require_trusted=false)
-  match g.settle(db) {
-    store::DbSettle::Kept | store::DbSettle::Reset => Some(g)
-    store::DbSettle::Unusable => None
   }
 }
 

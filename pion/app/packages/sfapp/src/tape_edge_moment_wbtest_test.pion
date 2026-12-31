@@ -214,7 +214,7 @@ test "中屏: the sidebar's edge held by a finger, the touch called off by the s
 fn edge_gap_pressed(nav_able : Bool, dx : Double) -> (Bool, sfdesk::TapePane) {
   new_run()
   let src = sffixture::fixture("chat")
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=720.0, h=840.0, platform=1, native=.Mouse, nav_able=nav_able, loc="src/sfapp/tape_edge_moment_wbtest.mbt:206:11-206:125@stillfail")
   t.run_for(ui::move_most_ms)
   if !(sfdesk::wide.tape_at.get() == sfdesk::TapePane::Side) { panic("assert_eq failed at tape_edge_moment_wbtest.mbt:208") }
@@ -259,7 +259,7 @@ test "中屏 (a finger's: its bar always shown): the sidebar's edge as the tape 
   for scale in [1.0, 2.0] {
     new_run()
     let src = sffixture::fixture("chat")
-    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
     let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=720.0, h=840.0, platform=2, scale=scale, loc="src/sfapp/tape_edge_moment_wbtest.mbt:250:13-250:110@stillfail")
     say_room(t, "medium", "medium")
     t.run_for(ui::move_most_ms)

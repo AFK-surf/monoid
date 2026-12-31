@@ -868,6 +868,7 @@ fn remote_hub_alias_for_thread(
   channel : String,
   thread_ts : String,
   relayed~ : Bool = false,
+  origin_session~ : String = "",
 ) -> Result[Option[String], sql_db::SqlError] {
   let aliases = remote_hub_aliases(data, ws, connect)
   if aliases.length() == 0 {
@@ -892,9 +893,27 @@ fn remote_hub_alias_for_thread(
       base_codec::json_str(home_ws),
       base_codec::json_str(ws),
     ]
-    let relay_only = if relayed { " AND m.left_at IS NULL AND h.session IS NULL" } else { "" }
+    if origin_session != "" { args.push(base_codec::json_str(origin_session)) }
+    let has_hi = db.has_schema("table", "handed_in")?
+    let ws_match = if relayed {
+      "(COALESCE(s.ws,?4)=?5 OR s.ws='coming:' || ?5)"
+    } else {
+      "COALESCE(s.ws,?4)=?5 AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%'))"
+    }
+    let left_or_went = if has_hi {
+      "(m.left_at IS NULL OR EXISTS (SELECT 1 FROM handed_in w WHERE w.handoff='connect_went:' || m.thread || ':' || m.session AND w.state='connect_went'))"
+    } else {
+      "m.left_at IS NULL"
+    }
+    let relay_only = if relayed { " AND ((h.session IS NULL AND m.left_at IS NULL) OR (h.session IS NOT NULL AND " + left_or_went + "))" } else { "" }
+    let orig_pref = if origin_session != "" { "(m.session<>?6), " } else { "" }
+    let order_by = if relayed {
+      " ORDER BY " + orig_pref + "(h.session IS NOT NULL), (m.left_at IS NOT NULL), (m.left_at IS NULL AND s.archived_at IS NOT NULL), COALESCE(m.left_at,m.joined_at) DESC, m.rowid DESC LIMIT 1"
+    } else {
+      " ORDER BY " + orig_pref + "(m.left_at IS NOT NULL), (m.left_at IS NULL AND s.archived_at IS NOT NULL), COALESCE(m.left_at,m.joined_at) DESC, m.rowid DESC LIMIT 1"
+    }
     match db.first(
-      "SELECT m.connect FROM threads t JOIN thread_sessions m ON m.thread=t.id JOIN sessions s ON s.key=m.session LEFT JOIN handed_over h ON h.session=m.session WHERE t.channel=?1 AND t.thread_ts=?2 AND m.connect IN (SELECT value FROM json_each(?3)) AND ((h.session IS NULL AND COALESCE(s.ws,?4)=?5 AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%'))) OR (h.session IS NOT NULL AND m.left_at IS NULL AND COALESCE(h.ws,?4)=?5) OR (h.session IS NULL AND m.left_at IS NOT NULL AND s.ws='handed:' || ?5))" + relay_only + " ORDER BY (m.left_at IS NOT NULL), (m.left_at IS NULL AND s.archived_at IS NOT NULL), COALESCE(m.left_at,m.joined_at) DESC, m.rowid DESC LIMIT 1",
+      "SELECT m.connect FROM threads t JOIN thread_sessions m ON m.thread=t.id JOIN sessions s ON s.key=m.session LEFT JOIN handed_over h ON h.session=m.session WHERE t.channel=?1 AND t.thread_ts=?2 AND m.connect IN (SELECT value FROM json_each(?3)) AND ((h.session IS NULL AND " + ws_match + ") OR (h.session IS NOT NULL AND " + left_or_went + " AND COALESCE(h.ws,?4)=?5) OR (h.session IS NULL AND m.left_at IS NOT NULL AND s.ws='handed:' || ?5))" + relay_only + order_by,
       args,
     ) {
       Ok(Some(row)) => {

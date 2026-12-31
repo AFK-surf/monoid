@@ -596,14 +596,14 @@ fn dialog_close_corner() -> ui::Style {
 /// How far from its padding's end the first row of an untitled or stepped dialog keeps clear of its 36pt close button
 /// (and 8pt gap).
 fn dialog_close_clear() -> Double {
-  dialog_corner_key_inset() - dialog_pad + dialog_corner_key_side + 8.0
+  dialog_corner_key_inset() - dialog_pad() + dialog_corner_key_side + 8.0
 }
 
 ///|
 /// An untitled dialog's body from under its 36pt close button (no title over it to stand 18 under): what it holds
 /// clear of the button in its corner, pressed where it is drawn (the user, 2026-11-04: 内容让开关闭按钮).
 fn dialog_untitled_top() -> ui::Style {
-  ui::style(pt=room(dialog_corner_key_inset() + dialog_corner_key_side - dialog_pad))
+  ui::style(pt=room(dialog_corner_key_inset() + dialog_corner_key_side - dialog_pad()))
 }
 
 ///|
@@ -616,7 +616,7 @@ fn dialog_close_at(drop? : Double, end? : Double) -> ui::Style {
 
   let d = dialog_corner_key_inset()
   let end = match end { Some(v) => v, None => d }
-  ui::style(mt=room(d - dialog_pad + drop), mr=room(end - dialog_pad))
+  ui::style(mt=room(d - dialog_pad() + drop), mr=room(end - dialog_pad()))
 }
 
 ///|
@@ -626,7 +626,7 @@ fn dialog_back_at(drop? : Double) -> ui::Style {
   let drop = match drop { Some(v) => v, None => 0.0 }
 
   let d = dialog_corner_key_inset()
-  ui::style(ml=room(d - panel_words), mt=room(d - dialog_pad + drop))
+  ui::style(ml=room(d - dialog_pad()), mt=room(d - dialog_pad() + drop))
 }
 
 ///|
@@ -652,7 +652,7 @@ fn dialog_back_at(drop? : Double) -> ui::Style {
 // moved to 00_init_order.pion: dialog_body
 
 ///|
-/// Its buttons: at its end, 8 apart, 24 under what it holds; the last in its foot corner concentric with it (a pane of
+/// Its buttons: at its end, 8 apart, foot_over under what it holds; the last in its foot corner concentric with it (a pane of
 /// the ladder's: dialog_corner_foot).
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: dialog_foot
@@ -662,15 +662,11 @@ fn dialog_back_at(drop? : Double) -> ui::Style {
 /// into it (panel_fades_past); none without a foot (its body's own padding at its foot the room then).
 fn dialog_foot_room(footed : Bool) -> Double {
   if footed {
-    ui::Space::S6.px()
+    foot_over().px()
   } else {
     0.0
   }
 }
-
-///|
-/// A dialog's sides' room (24).
-// moved to 00_init_order.pion: dialog_pad
 
 ///|
 // kept across runs: a value (no field of it changes)
@@ -1353,12 +1349,12 @@ fn coming_mark_box(size : Double) -> ui::Style {
 
 ///|
 fn dialog_corner_key_inset() -> Double {
-  if comma_look_now() { 12.0 } else { paint::capsule_in(dialog_r, dialog_corner_key_side) }
+  if comma_look_now() { dialog_pad() } else { paint::capsule_in(dialog_r, dialog_corner_key_side) }
 }
 
 ///|
 pub fn dialog_foot_inset() -> Double {
-  if comma_look_now() { dialog_pad } else { paint::capsule_in(dialog_r, button_height()) }
+  if comma_look_now() { dialog_pad() } else { paint::capsule_in(dialog_r, button_height()) }
 }
 
 ///|

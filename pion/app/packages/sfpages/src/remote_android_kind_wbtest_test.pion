@@ -52,7 +52,7 @@ test "remote sidebar labels android: screens as Android device, not iOS Simulato
   if a.under != android_word || a.under == sim_word {
     panic("titled android under mismatch: \{a.under}")
   }
-  if a.icon != "phone" {
+  if a.icon != "color:smartphone-android" {
     panic("titled android icon mismatch: \{a.icon}")
   }
   let b = rows[1]
@@ -69,7 +69,7 @@ test "remote sidebar labels android: screens as Android device, not iOS Simulato
   if c.under != sim_word {
     panic("ios simulator under mismatch: \{c.under}")
   }
-  if c.icon != "phone" {
+  if c.icon != "color:smartphone-island" {
     panic("ios simulator icon mismatch: \{c.icon}")
   }
 }
@@ -92,13 +92,14 @@ test "ritem_icon maps terminal, browser:, android:, simulator:, sim:, phone:, ad
   }
   let cases : Array[(String, core_bus::TypedRemoteItem, String)] = [
     ("terminal", item("terminal", ""), "terminal"),
-    ("browser", item("screen", "browser:T1"), "web"),
-    ("android", item("screen", "android:emulator-5554"), "phone"),
-    ("simulator", item("screen", "simulator:UDID-1"), "phone"),
-    ("sim fixture", item("screen", "sim:A1"), "phone"),
-    ("phone prefix", item("screen", "phone:1"), "phone"),
-    ("adb prefix", item("screen", "adb:1"), "phone"),
-    ("desktop", item("screen", "desktop"), "monitor"),
+    ("browser", item("screen", "browser:T1"), "color:chrome"),
+    ("android", item("screen", "android:emulator-5554"), "color:smartphone-android"),
+    ("simulator", item("screen", "simulator:UDID-1"), "color:smartphone-island"),
+    ("sim fixture", item("screen", "sim:A1"), "color:smartphone-island"),
+    ("phone prefix", item("screen", "phone:1"), "color:smartphone-island"),
+    ("adb prefix", item("screen", "adb:1"), "color:smartphone-android"),
+    ("duo", item("screen", "duo:1"), "color:foldable-phone"),
+    ("desktop", item("screen", "desktop"), "color:monitor"),
   ]
   for c in cases {
     let got = ritem_icon(c.1)

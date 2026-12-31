@@ -126,6 +126,25 @@ test "attention: quick read keeps the chat, acknowledges its own event and reads
   attention_reset()
 }
 
+test "attention r16 P1-1: done item without numeric seq/lastSeq but with session is readable and emits id/session/seq=0" {
+  attention_reset()
+  let item = apv_obj([("kind", apv_s("done")), ("station", apv_s("ws1/st1")), ("thread", apv_n(42.0)), ("session", apv_s("row-null-seq")), ("key", apv_s("done:42"))])
+  let ti = tmi(item)
+  if !attention_can_read(ti) { panic("expected no-seq done item with session to be readable") }
+  if attention_read_seq(ti) != Some(0L) { panic("expected default seq=0L") }
+  let s = apv_source([item])
+  if attention_unread_in([("ws1", "a", ti)]).length() != 1 { panic("expected unread count 1") }
+  let read = collections::opt_unwrap(attention_read_one(s.src, ti))
+  read()
+  let names = collections::arr_map(s.calls, fn(c) { c.0 })
+  if names != ["inbox.keep", "chat.read"] { panic("expected inbox.keep + chat.read, got " + names.join(",")) }
+  let p = Some(s.calls[1].1)
+  if settings::text(p, "id") != "row-null-seq" || settings::text(p, "session") != "row-null-seq" || settings::number(p, "seq") != 0.0 {
+    panic("unexpected chat.read params for no-seq done item")
+  }
+  attention_reset()
+}
+
 test "settings return: gear restores other places and cold links fall back to the current root" {
   sfbase::reset()
   wide_reset()

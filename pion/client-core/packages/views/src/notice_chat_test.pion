@@ -274,6 +274,66 @@ test "a notice tells the person what to do wherever its agent stopped, and histo
   nc_must(j_str(done, "continueSession") == "k" && j_opt_str(done, "compactSession").is_none() && base_codec::json_get(done, "note").is_none(), "then going on: " + base_codec::json_stringify(done))
   let not_done = said([nc_msg(3, "⚠️ 无法压缩上下文：暂无上下文", 3000, extra=",\"noticeCode\":" + nc_code("station.notice.compactFailed", args="{\"why\":{\"key\":\"station.context.empty\"}}"))])
   nc_must(j_str(not_done, "compactSession") == "k", "one that failed is offered again: " + base_codec::json_stringify(not_done))
+  // A non-compacting runtime or a request-body-too-large error offers afreshSession instead of compactSession
+  // only when the station advertises `afreshContinue`; older stations with only `afresh` fall back without
+  // showing misleading compaction copy.
+  let afreshes_only = ",\"runtimeSessionId\":\"r\",\"contextActions\":[\"afresh\",\"afreshContinue\",\"clear\"]"
+  let (afresh_non_compact, _) = nc_standing_of(long, nc_turn("failed", "context: too long"), more=afreshes_only, overview="{\"continueFailed\":true}")
+  nc_must(j_str(afresh_non_compact, "afreshSession") == "k" && j_opt_str(afresh_non_compact, "compactSession").is_none() && j_str(afresh_non_compact, "note") == "换新上下文后继续", "non-compacting runtime offers afreshSession: " + base_codec::json_stringify(afresh_non_compact))
+  let afresh_older_station = ",\"runtimeSessionId\":\"r\",\"contextActions\":[\"afresh\",\"clear\"]"
+  let (older_non_compact, _) = nc_standing_of(long, nc_turn("failed", "context: too long"), more=afresh_older_station, overview="{\"continueFailed\":true}")
+  nc_must(j_opt_str(older_non_compact, "afreshSession").is_none() && j_opt_str(older_non_compact, "compactSession").is_none() && j_str(older_non_compact, "continueSession") == "k" && base_codec::json_get(older_non_compact, "note").is_none(), "older station without afreshContinue does not offer afreshSession or compaction note: " + base_codec::json_stringify(older_non_compact))
+  let afresh_done = nc_notice(nc_messages(nc_chat([
+    nc_msg(1, "hi", 1000),
+    nc_msg(2, "⚠️ text", 2000, extra=",\"noticeCode\":" + long),
+    nc_msg(3, "已换新上下文", 3000, extra=",\"noticeCode\":" + nc_code("station.notice.afresh", failed=false)),
+  ], nc_agent(nc_turn("failed", "context: too long"), more=afreshes_only), "{\"continueFailed\":true}"))[1])
+  nc_must(j_str(afresh_done, "continueSession") == "k" && j_opt_str(afresh_done, "afreshSession").is_none() && base_codec::json_get(afresh_done, "note").is_none(), "after afresh offers continueSession: " + base_codec::json_stringify(afresh_done))
+  // A later failure (endedAt > afreshed_at_ms) must not be treated as already afreshed if an earlier notice seq was reused.
+  let afresh_stale_reuse = nc_notice(nc_messages(nc_chat([
+    nc_msg(1, "hi", 1000),
+    nc_msg(2, "⚠️ text", 2000, extra=",\"noticeCode\":" + long),
+    nc_msg(3, "已换新上下文并继续", 3000, extra=",\"noticeCode\":" + nc_code("station.notice.afreshContinuing", failed=false)),
+  ], nc_agent("{\"kind\":\"input\",\"outcome\":\"failed\",\"detail\":\"context: 400 request body too large\",\"startedAt\":3500,\"endedAt\":4000,\"about\":{\"thread\":42,\"seq\":2,\"ts\":\"t2\"}}", more=afreshes_only), "{\"continueFailed\":true}"))[1])
+  nc_must(j_str(afresh_stale_reuse, "afreshSession") == "k", "afresh notice older than failed turn endedAt does not hide afreshSession: " + base_codec::json_stringify(afresh_stale_reuse))
+  let both_actions = ",\"runtimeSessionId\":\"r\",\"contextActions\":[\"compact\",\"afresh\",\"afreshContinue\",\"clear\"]"
+  let (body_large, _) = nc_standing_of(long, nc_turn("failed", "context: 400 request body too large"), more=both_actions, overview="{\"continueFailed\":true}")
+  nc_must(j_str(body_large, "afreshSession") == "k" && j_opt_str(body_large, "compactSession").is_none() && j_str(body_large, "note") == "换新上下文后继续", "request body too large offers afreshSession even when compact exists: " + base_codec::json_stringify(body_large))
+  // Non-ASCII mixed-case details and em-dash / maximum-request-size phrases must still detect body-too-large.
+  for raw_detail in [
+    "context: 服务器返回 HTTP 413 Payload Too Large",
+    "context: 请求失败：413 — Content Too Large",
+    "context: 错误：EXCEEDS MAXIMUM REQUEST SIZE",
+    "context: Exceeded the Maximum Request Size",
+  ] {
+    let (utf8_large, _) = nc_standing_of(long, nc_turn("failed", raw_detail), more=both_actions, overview="{\"continueFailed\":true}")
+    nc_must(j_str(utf8_large, "afreshSession") == "k" && j_opt_str(utf8_large, "compactSession").is_none(), raw_detail + " offers afreshSession: " + base_codec::json_stringify(utf8_large))
+  }
+  for benign_413 in [
+    "context: prompt too long near line 413",
+    "context: code 413",
+    "context: error 413",
+    "context: 413 request items",
+    "context: status 413.5",
+  ] {
+    let (unrelated_413, _) = nc_standing_of(long, nc_turn("failed", benign_413), more=both_actions, overview="{\"continueFailed\":true}")
+    nc_must(j_str(unrelated_413, "compactSession") == "k" && j_opt_str(unrelated_413, "afreshSession").is_none(), benign_413 + " keeps compactSession: " + base_codec::json_stringify(unrelated_413))
+  }
+  // All afresh / cleared notice variants clear afreshSession when newer than the failed turn.
+  for af_key in [
+    "station.notice.afreshCold",
+    "station.notice.afreshCompactions",
+    "station.notice.afreshRefused",
+    "station.notice.afreshWaiting",
+    "station.notice.cleared",
+  ] {
+    let after_af = nc_notice(nc_messages(nc_chat([
+      nc_msg(1, "hi", 1000),
+      nc_msg(2, "⚠️ text", 2000, extra=",\"noticeCode\":" + long),
+      nc_msg(3, "已换新上下文", 3000, extra=",\"noticeCode\":" + nc_code(af_key, failed=false)),
+    ], nc_agent(nc_turn("failed", "context: too long"), more=afreshes_only), "{\"continueFailed\":true}"))[1])
+    nc_must(j_str(after_af, "continueSession") == "k" && j_opt_str(after_af, "afreshSession").is_none(), af_key + " clears afreshSession: " + base_codec::json_stringify(after_af))
+  }
   // (another account asked for and none taken: the notice it was asked at stands as it did, the answer says what else)
   let coded = fn(n : Int, key : String) -> (Int, String) { nc_msg(n, "⚠️ text", n * 1000, extra=",\"noticeCode\":" + nc_code(key)) }
   for answer in [("station.notice.reassignNone", "没有别的账号能接手", "可以换个模型，或者加个账号"), ("station.notice.reassignPinned", "这个对话固定用这个账号，没有换", "想换的话，把账号改成「自动分配」")] {

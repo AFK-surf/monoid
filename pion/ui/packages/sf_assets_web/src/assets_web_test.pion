@@ -5,6 +5,7 @@
 //   4. Graceful fallback on disconnect and on corrupt gzip payload
 
 import "sf"
+import "sf_assets_data"
 import "signals"
 
 fn check_web_assets(cond : Bool, msg : String) -> Unit {
@@ -119,4 +120,106 @@ test "sf_assets_web late math_glyphs arrival invalidates signals::computed readi
   check_web_assets(has_math.get(), "computed recomputes to true when math_glyphs arrives late")
   store.clear_on_disconnect()
   check_web_assets(!has_math.get(), "computed recomputes back to false on disconnect")
+}
+
+test "sf_assets_web unified color icons lifecycle: mono fallback -> corrupt/invalid rejected -> decompress + drop -> signal switch -> zero post-decode sub -> disconnect" {
+  sf::reset_assets()
+  let store = WebAssetStore::new()
+  let host_redraws = signals::ref_new(0)
+  store.on_redraw(fn() { host_redraws.v = host_redraws.v + 1 })
+  store.install()
+
+  let has_rocket = signals::computed(fn(_) {
+    sf::color_icon_shapes("color:rocket", 16.0).length() > 0
+  })
+  let monitor_shapes = signals::computed(fn(_) {
+    sf::color_icon_shapes("color:monitor", 16.0)
+  })
+  let device_keys = [
+    "color:server",
+    "color:monitor",
+    "color:mini-pc",
+    "color:mini-pc-studio",
+    "color:monitor-windows",
+    "color:laptop-pro",
+    "color:smartphone-island",
+    "color:smartphone-android",
+    "color:foldable-phone",
+    "color:foldable-phone-open",
+  ]
+
+  // 1. Initial absent state: all 10 automatic device icons return non-empty monochrome fallback; picker icon empty
+  let mono_monitor = monitor_shapes.get()
+  check_web_assets(mono_monitor.length() > 0, "monitor falls back to non-empty monochrome icon before arrival")
+  for k in device_keys {
+    check_web_assets(sf::color_icon_shapes(k, 16.0).length() > 0, "device icon fallback non-empty for " + k)
+  }
+  check_web_assets(!has_rocket.get(), "picker icon starts empty before arrival")
+  check_web_assets(!store.has_compressed_color_icons_cache(), "color icon cache initially empty")
+
+  // 2. Corrupt payload rejected cleanly without drop
+  store.provide_color_icons("not-a-gzip".to_bytes())
+  check_web_assets(host_redraws.v == 1, "corrupt color icon arrival triggered redraw")
+  check_web_assets(sf::color_icon_table() is None, "corrupt gzip stays in fallback")
+  check_web_assets(store.color_icons_drops() == 0, "corrupt color icon gzip not dropped")
+  check_web_assets(sf::color_icon_shapes("color:monitor", 16.0).length() > 0, "corrupt gzip keeps device fallback")
+
+  // 3. Valid gzip of plain text "OK" rejected by CICO header validation without drop
+  store.provide_color_icons(sample_gzip_text_ok())
+  check_web_assets(host_redraws.v == 2, "invalid CICO gzip triggered redraw")
+  check_web_assets(sf::color_icon_table() is None, "plain text OK gzip rejected as invalid color icon table")
+  check_web_assets(store.color_icons_drops() == 0, "invalid CICO gzip must not trigger drop")
+
+  // 4. Real color_icons.gz decompresses once, invalidates computed to full colour, and releases compressed cache
+  store.provide_color_icons(sf_assets_data::color_icons_gz())
+  check_web_assets(host_redraws.v == 3, "valid color icon arrival triggered redraw")
+  check_web_assets(store.has_compressed_color_icons_cache(), "compressed cache held before decompress")
+  // Evaluate monitor_shapes first so it triggers the None -> Some(tbl) decode and retains its subscription.
+  let color_monitor = monitor_shapes.get()
+  check_web_assets(color_monitor != mono_monitor, "monitor switches from monochrome fallback to full colour")
+  check_web_assets(store.color_icons_drops() == 1, "compressed color icon cache dropped once after decompress")
+  check_web_assets(!store.has_compressed_color_icons_cache(), "compressed color icon cache released")
+  let tbl = match sf::color_icon_table() {
+    Some(t) => t
+    None => panic("expected cached decoded color icon table")
+  }
+  check_web_assets(sf::color_icon_table_count(tbl) == 89, "decoded table has all 89 icons")
+  for k in device_keys {
+    check_web_assets(
+      sf::color_icon_shapes(k, 16.0) == sf::color_shapes_from_table(tbl, k, 16.0, dark=false),
+      "device icon switched to exact colour table shapes for " + k,
+    )
+  }
+  check_web_assets(has_rocket.get(), "picker icon renders after arrival")
+  check_web_assets(sf::color_icon_shapes("color:rocket", 16.0).length() > 0, "cached picker icon renders")
+  check_web_assets(store.color_icons_drops() == 1, "no duplicate drop on cached color icon read")
+
+  // 5. Post-decode computed must NOT subscribe to color_icons_ver (Guard 1)
+  let post_decode_runs = signals::ref_new(0)
+  let post_decode_comp = signals::computed(fn(_) {
+    post_decode_runs.v = post_decode_runs.v + 1
+    sf::color_icon_shapes("color:monitor", 16.0).length()
+  })
+  check_web_assets(post_decode_comp.get() == color_monitor.length(), "post-decode computed reads cached table")
+  check_web_assets(post_decode_runs.v == 1, "post-decode computed ran once")
+
+  // 6. Disconnect clears color icon table back to monochrome fallback; post-decode computed stayed unsubscribed
+  store.clear_on_disconnect()
+  check_web_assets(host_redraws.v == 4, "disconnect triggered redraw")
+  check_web_assets(!store.has_compressed_color_icons_cache(), "compressed color icon cache cleared on disconnect")
+  check_web_assets(sf::color_icon_table() is None, "color_icon_table returns None after disconnect")
+  check_web_assets(monitor_shapes.get() == mono_monitor, "monitor reverts cleanly to monochrome fallback on disconnect")
+  check_web_assets(sf::color_icon_shapes("color:monitor", 16.0) == mono_monitor, "direct call falls back to monochrome after disconnect")
+  check_web_assets(sf::color_icon_shapes("color:rocket", 16.0).length() == 0, "picker icon empty after disconnect")
+  let _ = post_decode_comp.get()
+  check_web_assets(post_decode_runs.v == 1, "post-decode computed must not subscribe to color_icons_ver")
+
+  // 7. After disconnect, a new computed re-subscribes to color_icons_ver and switches when asset returns
+  let after_evict = signals::computed(fn(_) {
+    sf::color_icon_shapes("color:monitor", 16.0)
+  })
+  check_web_assets(after_evict.get() == mono_monitor, "fresh computed after disconnect gets monochrome fallback")
+  store.provide_color_icons(sf_assets_data::color_icons_gz())
+  check_web_assets(after_evict.get() == color_monitor, "fresh computed after disconnect re-subscribes and upgrades on arrival")
+  check_web_assets(store.color_icons_drops() == 2, "re-provided color_icons.gz dropped once after decode")
 }

@@ -153,7 +153,7 @@ fn message_link_held_for(href : String, at : (Double, Double, Double, Double), t
         Option::None => ""
       }
       let win_page : sfbase::Page = .SideTab(sfbase::TabFull::{
-        chat: sfbase::ChatRef::{ station: to.station, session: session, title: title, station_name: "" },
+        chat: sfbase::ChatRef::{ station: to.station, session: session, title: title, station_name: "", chat_id: "" },
         tab: "service:" + to.job,
       })
       if sfbase::window_opens_for(win_page) {

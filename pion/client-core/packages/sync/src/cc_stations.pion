@@ -135,6 +135,10 @@ pub fn ClientCore::attach_station_transport(
     _ => ()
   }
   // (every request says this core's build, and a station older than it talks to is refused: `station_build.pion`)
+  let mut detached_read_waiters : Array[(Int64, Array[ReadCallWaiter])] = []
+  if self.local_outbox.station_transports.contains(station) {
+    detached_read_waiters = self.park_station_reads_on_detach_collect(station)
+  }
   self.sidebar_lanes.remove(station)
   self.folder_lanes.remove(station)
   let had_contact = self.station_contacts.contains(station)
@@ -175,9 +179,11 @@ pub fn ClientCore::attach_station_transport(
     }
     None => self.station_upload_writers.remove(station)
   }
+  let mut was_live_connected = false
   if station == self.station {
     self.default_is_placeholder = false
     let was_running = self.events.is_running()
+    was_live_connected = was_running && self.events.connection_state() is ConnectionState::Connected
     self.sync.set_transport(transport)
     self.events.set_reports(self.client_reports)
     self.events.set_transport(transport)
@@ -196,6 +202,7 @@ pub fn ClientCore::attach_station_transport(
     self.events.legacy_rates = false
     self.events.wants_logins = self.machine_login_screens_shown(station)
     self.events.wants_logs = self.job_logs_shown(station)
+    self.hydrate_station_reads_asked(station)
     if (self.live || was_running) && !self.events.is_running() {
       self.events.start(self.rt)
     }
@@ -207,6 +214,7 @@ pub fn ClientCore::attach_station_transport(
           reuse_existing = true
           ev.set_reports(self.client_reports)
           let was_running = ev.is_running()
+          was_live_connected = was_running && ev.connection_state() is ConnectionState::Connected
           sy.set_transport(transport)
           ev.set_transport(transport)
           ev.set_event_stream(event_stream, mesh_lock_retry_at=mesh_lock_retry_at, mesh_lock_wait_k=mesh_lock_wait_k)
@@ -224,6 +232,7 @@ pub fn ClientCore::attach_station_transport(
           ev.legacy_rates = false
           ev.wants_logins = self.machine_login_screens_shown(station)
           ev.wants_logs = self.job_logs_shown(station)
+          self.hydrate_station_reads_asked(station)
           if (self.live || was_running) && !ev.is_running() {
             ev.start(self.rt)
           }
@@ -250,6 +259,7 @@ pub fn ClientCore::attach_station_transport(
       ev.hub_alive = hub_alive
       ev.hub_established = hub_established
       ev.viewer_email = self.events.viewer_email
+      ev.viewer_id = self.events.viewer_id
       ev.viewer_selves = self.events.viewer_selves
       ev.shared_lang = self.lang
       ev.shared_origin = self.cloud_origin
@@ -265,6 +275,7 @@ pub fn ClientCore::attach_station_transport(
       ev.legacy_rates = false
       ev.wants_logins = self.machine_login_screens_shown(station)
       ev.wants_logs = self.job_logs_shown(station)
+      self.hydrate_station_reads_asked(station)
       if self.live {
         ev.start(self.rt)
       }
@@ -273,7 +284,13 @@ pub fn ClientCore::attach_station_transport(
   // (how it is reached read while what shows it is shown)
   if refresh_wants { self.way_samplers_again() }
   match self.station_events(station) {
-    Some(ev) => ev.set_cloud_online(!self.station_cloud_says_offline(station))
+    Some(ev) => {
+      ev.set_cloud_online(!self.station_cloud_says_offline(station))
+      if was_live_connected && !self.read_offline_now() && !self.station_down(station) {
+        self.bump_read_reconnect_gen(station)
+        self.send_parked_reads(station)
+      }
+    }
     None => ()
   }
   if self.local_outbox.has_unreached_for_station(station) {
@@ -284,6 +301,7 @@ pub fn ClientCore::attach_station_transport(
   self.search_station_attached(station)
   self.puts_rebind_station(station)
   self.jobs_station_attached(station)
+  for pair in detached_read_waiters { deliver_read_waiters(pair.1, Ok(pair.0.to_int64()), waiting=true) }
 }
 
 /// Attach a production `MeshStationTransport`, wiring its exact live serving-link identity
@@ -405,7 +423,7 @@ pub fn ClientCore::resume_workspace_streams(self : ClientCore, ws : String) -> U
     if !self.station_confirm_pending(self.station) &&
     self.events.link.state == "online" &&
     (self.events.heard_owes("threads") || self.events.heard_owes("sessions")) {
-      self.history_stream_opened(self.station)
+      self.history_stream_opened(self.station, cause="owes")
     }
   }
   let ks = self.extra_events.keys()
@@ -417,7 +435,7 @@ pub fn ClientCore::resume_workspace_streams(self : ClientCore, ws : String) -> U
         if !self.station_confirm_pending(st) &&
         ev.link.state == "online" &&
         (ev.heard_owes("threads") || ev.heard_owes("sessions")) {
-          self.history_stream_opened(st)
+          self.history_stream_opened(st, cause="owes")
         }
       }
       None => ()
@@ -433,8 +451,9 @@ pub fn ClientCore::ensure_confirmed_station_refresh(
   station : String,
   resource_key : String,
   thread : Option[Int] = None,
+  thread_i64 : Option[Int64] = None,
 ) -> Unit {
-  let _ = self.ensure_confirmed_station_refresh_started(station, resource_key, thread=thread)
+  let _ = self.ensure_confirmed_station_refresh_started(station, resource_key, thread=thread, thread_i64=thread_i64)
 }
 
 fn ClientCore::ensure_confirmed_station_refresh_started(
@@ -442,6 +461,7 @@ fn ClientCore::ensure_confirmed_station_refresh_started(
   station : String,
   resource_key : String,
   thread : Option[Int] = None,
+  thread_i64 : Option[Int64] = None,
 ) -> Bool {
   let sy = match self.station_sync(station) {
     Some(s) => s
@@ -559,10 +579,14 @@ fn ClientCore::ensure_confirmed_station_refresh_started(
       }
     }
   } else if resource_key.starts_with("chat:") {
-    match thread {
-      Some(th) => {
-        let _ = self.rt.fork_quiet_named("confirm-thread:" + station + ":" + th.to_string(), fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
-          sy.fetch_thread_k(th, effect::priority_shown(), false, fn(_ : effect::Exit[Int]) -> Unit {
+    let eff_th64 : Option[Int64] = match thread_i64 {
+      Some(t) => Some(t)
+      None => match thread { Some(t) => Some(t.to_int64()); None => None }
+    }
+    match eff_th64 {
+      Some(th64) => {
+        let _ = self.rt.fork_quiet_named("confirm-thread:" + station + ":" + th64.to_string(), fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+          sy.fetch_thread_k_i64(th64, effect::priority_shown(), false, fn(_ : effect::Exit[Int]) -> Unit {
             clear_flag()
             k(effect::Exit::Succeeded(()))
           })
@@ -676,7 +700,7 @@ fn ClientCore::refresh_active_station_topic_keys(self : ClientCore, station : St
     Some(req_ep) => if self.station_admitted_cred_epoch(station) < req_ep { return }
     None => return
   }
-  let chat_threads : Array[Int] = []
+  let chat_threads : Array[Int64] = []
   let chat_jobs_threads : Array[Int] = []
   let mut want_station_jobs = false
   let topics = self.all_active_topics()
@@ -684,30 +708,40 @@ fn ClientCore::refresh_active_station_topic_keys(self : ClientCore, station : St
     let topic = topics[i]
     if topic.name == "chat" || topic.name == "chatJobs" {
       let raw_st = topic.param_nonempty_str("station").unwrap_or(self.station)
-      let th_opt : Option[Int] = match topic.param_num("thread") {
-        Some(n) => Some(n.to_int())
-        None => None
+      let th_i64_opt : Option[Int64] = topic.param_int64("thread")
+      let th_opt : Option[Int] = match th_i64_opt {
+        Some(n) if n >= -2147483648L && n <= 2147483647L => Some(n.to_int())
+        _ => None
       }
       let sess_opt : Option[String] = match topic.param_str("session") {
         Some(s) => if s.length() > 0 { Some(s) } else { None }
         None => topic.param_nonempty_str("key")
       }
+      if let Some(th64) = th_i64_opt {
+        if th64 > 2147483647L || th64 < -2147483648L {
+          let (dst, dth) = self.resolve_wide_moved_target_i64(raw_st, th64, sess_opt)
+          if dst == station && dth > 0L && topic.name == "chat" && !chat_threads.contains(dth) {
+            chat_threads.push(dth)
+          }
+          continue
+        }
+      }
       match self.resolve_consistent_chat_target(raw_st, th_opt, sess_opt) {
         Ok((dest_st, dest_th_opt, dest_sess_opt)) => {
           if dest_st == station {
-            let eff_th_opt = match dest_th_opt {
-              Some(t) => Some(t)
+            let eff_th_opt : Option[Int64] = match dest_th_opt {
+              Some(t) => Some(t.to_int64())
               None => match dest_sess_opt {
-                Some(sk) => self.lookup_thread_for_session(dest_st, sk)
+                Some(sk) => self.lookup_thread_for_session_i64(dest_st, sk)
                 None => None
               }
             }
             match eff_th_opt {
-              Some(th) => {
+              Some(th64) => {
                 if topic.name == "chat" {
-                  push_unique_int_cc(chat_threads, th)
-                } else {
-                  push_unique_int_cc(chat_jobs_threads, th)
+                  if !chat_threads.contains(th64) { chat_threads.push(th64) }
+                } else if th64 >= -2147483648L && th64 <= 2147483647L {
+                  push_unique_int_cc(chat_jobs_threads, th64.to_int())
                 }
               }
               None => ()
@@ -724,8 +758,8 @@ fn ClientCore::refresh_active_station_topic_keys(self : ClientCore, station : St
     }
   }
   for i in 0..<chat_threads.length() {
-    let th = chat_threads[i]
-    self.ensure_confirmed_station_refresh(station, "chat:" + station + "/" + th.to_string(), thread=Some(th))
+    let th64 = chat_threads[i]
+    self.ensure_confirmed_station_refresh(station, "chat:" + station + "/" + th64.to_string(), thread_i64=Some(th64))
   }
   for i in 0..<chat_jobs_threads.length() {
     let th = chat_jobs_threads[i]
@@ -867,7 +901,7 @@ pub fn ClientCore::station_events(self : ClientCore, station : String) -> Option
 
 /// Detach a station-specific `StationTransport` from `local_outbox`, stop its SSE `/events` stream,
 /// and revert it to offline transport (removing extra stations from `extra_events`/`extra_sync`).
-pub fn ClientCore::detach_station_transport(self : ClientCore, station : String) -> Unit {
+pub fn ClientCore::detach_station_transport(self : ClientCore, station : String, park_reads : Bool = true) -> Unit {
   self.sidebar_lanes.remove(station)
   self.folder_lanes.remove(station)
   self.client_reports.cancel_station_read(station)
@@ -916,9 +950,12 @@ pub fn ClientCore::detach_station_transport(self : ClientCore, station : String)
   self.station_host.way_readers.remove(station)
   self.transcripts.drop_stations([station])
   self.history.drop_stations([station])
-  // (the rows a read asked of it showed read, never taken now: put back as it took it, before what is held is let go)
-  self.undo_read_asked_of(st=station)
-  self.read_recovery.drop_stations([station])
+  // Hand off any flushed/committed confirmed NULL-seq sigs to core before detaching / clearing station events (R18 P1-9).
+  self.sync_confirmed_null_sigs_from_events(station, [])
+  // Keep pending optimistic reads parked and persisted across temporary detach; drop `in_flight` so late 2xx/403 replies are rejected.
+  if park_reads {
+    self.park_station_reads_on_detach(station)
+  }
   self.chat_open_sync.drop_stations([station])
   self.jobs_kept.drop_stations([station])
   self.marks_let_go(station)
@@ -981,8 +1018,9 @@ pub fn ClientCore::start(self : ClientCore) -> Unit {
   }
   self.live = true
   self.run_epoch += 1L
-  // (rows a read asked in a run that ended before its station took it showed read: put back as the station took it)
-  let _ = self.undo_read_asked(left_over=true)
+  // Hydrate persisted optimistic reads (`target = Some(n)`) across restart; undo only legacy 3-tuple leftovers and refused-undo entries.
+  self.read_recovery.explicit_offline = false
+  self.restore_persisted_reads_on_start()
   // (times in words kept fresh as every host's core keeps them: `core.ts` `keepTime`)
   self.keep_time()
   self.resume_station_contacts()
@@ -1160,8 +1198,17 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
 
 /// Explicitly set online/offline state (used on network drop / recovery).
 pub fn ClientCore::set_online(self : ClientCore, online : Bool) -> Unit {
+  self.read_recovery.explicit_offline = !online
   self.local_outbox.set_online(online)
   if online {
     self.local_outbox.flush_offline(self.rt)
+    for st in self.station_event_keys() {
+      self.bump_read_reconnect_gen(st)
+      if self.station_transport_of(st).is_some() && !self.station_down(st) {
+        self.send_parked_reads(st)
+      }
+    }
+  } else {
+    for st in self.station_event_keys() { self.settle_parked_waiters_offline(st) }
   }
 }

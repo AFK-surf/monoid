@@ -1302,7 +1302,6 @@ extern void *sqlite3_wal_hook(sqlite3 *db, int (*cb)(void *, sqlite3 *, const ch
 #define STQ_SQLITE_NOMEM  7
 #define STQ_SQLITE_MISUSE 21
 
-#define STQ_MAX_DBS   256u
 #define STQ_MAX_STMTS 4096u
 
 #ifdef STQ_OWNER_CHECK
@@ -1337,6 +1336,7 @@ typedef struct stq_db_slot {
     sqlite3 *ptr; // atomic (relaxed), written under g_table_lock
     uint32_t gen; // atomic (relaxed), written under g_table_lock
     int32_t busy_timeout_ms; // atomic (relaxed), written under g_table_lock
+    int is_derived; // atomic (relaxed), written under g_table_lock
 #ifndef _WIN32
     int stamp_tracked; // atomic (relaxed): set in stq_open before publishing gen/ptr, cleared in stq_close after gen bump
     int shm_noted; // atomic (relaxed): 1 once this slot's inode entry has recorded its SHM (dev, ino)
@@ -1402,6 +1402,7 @@ static stq_db_slot_t g_dbs[STQ_MAX_DBS];
 static stq_stmt_slot_t g_stmts[STQ_MAX_STMTS];
 // The slots taken now and the most ever taken at once (under g_table_lock): `stq_table_use`.
 static int64_t g_dbs_used = 0, g_dbs_peak = 0, g_stmts_used = 0, g_stmts_peak = 0;
+static int64_t g_derived_dbs_used = 0, g_derived_dbs_peak = 0;
 
 // What each connection holds (its page cache, schema and statements: `SQLITE_DBSTATUS_{CACHE,SCHEMA,STMT}_USED`, which
 // SQLite counts with or without its allocator's statistics, so the bundled SQLite an app or release links answers
@@ -2641,6 +2642,23 @@ static void stq_search_match(sqlite3_context *ctx, int argc, sqlite3_value **arg
 #endif
 
 int64_t stq_open(const char *path, int32_t flags, int32_t busy_timeout_ms) {
+    int is_derived = (flags & STQ_OPEN_DERIVED) != 0;
+    int open_flags = (int)(flags & ~STQ_OPEN_DERIVED);
+    int derived_reserved = 0;
+    int64_t fail_rc = 0;
+    if (is_derived) {
+        stq_lock(&g_table_lock);
+        if (g_derived_dbs_used >= (int64_t)STQ_MAX_DERIVED_DBS ||
+            g_dbs_used >= (int64_t)(STQ_MAX_DBS - STQ_RESERVED_PRIMARY_DBS)) {
+            stq_unlock(&g_table_lock);
+            return -(int64_t)STQ_SQLITE_NOMEM;
+        }
+        if (++g_derived_dbs_used > g_derived_dbs_peak) {
+            g_derived_dbs_peak = g_derived_dbs_used;
+        }
+        stq_unlock(&g_table_lock);
+        derived_reserved = 1;
+    }
 #ifndef _WIN32
     int stamp_eligible = stq_stamp_path_eligible(path);
     int had_pre = 0;
@@ -2654,13 +2672,14 @@ int64_t stq_open(const char *path, int32_t flags, int32_t busy_timeout_ms) {
             g_stamp_opening--;
             stq_drain_opening_retired_locked();
             stq_unlock(&g_stamp_lock);
-            return -(int64_t)STQ_SQLITE_NOMEM;
+            fail_rc = -(int64_t)STQ_SQLITE_NOMEM;
+            goto release_derived;
         }
         stq_unlock(&g_stamp_lock);
     }
 #endif
     sqlite3 *db = NULL;
-    int rc = sqlite3_open_v2(path != NULL ? path : "", &db, (int)flags, NULL);
+    int rc = sqlite3_open_v2(path != NULL ? path : "", &db, open_flags, NULL);
     if (rc != 0) {
         if (db != NULL) {
             sqlite3_close_v2(db);
@@ -2676,7 +2695,8 @@ int64_t stq_open(const char *path, int32_t flags, int32_t busy_timeout_ms) {
             stq_unlock(&g_stamp_lock);
         }
 #endif
-        return -(int64_t)rc;
+        fail_rc = -(int64_t)rc;
+        goto release_derived;
     }
 #ifndef _WIN32
     int stamp_tracked = 0;
@@ -2698,7 +2718,8 @@ int64_t stq_open(const char *path, int32_t flags, int32_t busy_timeout_ms) {
                 stq_drain_opening_retired_locked();
                 stq_unlock(&g_stamp_lock);
                 sqlite3_close_v2(db);
-                return -(int64_t)STQ_SQLITE_NOMEM;
+                fail_rc = -(int64_t)STQ_SQLITE_NOMEM;
+                goto release_derived;
             }
             stamp_tracked = 1;
             stamp_dev = post_dev;
@@ -2710,7 +2731,8 @@ int64_t stq_open(const char *path, int32_t flags, int32_t busy_timeout_ms) {
             stq_drain_opening_retired_locked();
             stq_unlock(&g_stamp_lock);
             sqlite3_close_v2(db);
-            return -(int64_t)STQ_SQLITE_BUSY;
+            fail_rc = -(int64_t)STQ_SQLITE_BUSY;
+            goto release_derived;
         }
         if (stamp_tracked) {
             size_t sidx = stq_stamp_find_locked(stamp_dev, stamp_ino);
@@ -2741,31 +2763,37 @@ int64_t stq_open(const char *path, int32_t flags, int32_t busy_timeout_ms) {
             stq_unlock(&g_stamp_lock);
         }
 #endif
-        return -(int64_t)reg_rc;
+        fail_rc = -(int64_t)reg_rc;
+        goto release_derived;
     }
 #endif
     int64_t handle = -(int64_t)STQ_SQLITE_NOMEM;
     stq_lock(&g_table_lock);
-    for (uint32_t i = 0; i < STQ_MAX_DBS; i++) {
-        if (STQ_LOAD(g_dbs[i].ptr) == NULL) {
-            uint32_t gen = bump_gen(STQ_LOAD(g_dbs[i].gen));
-            STQ_STORE(g_dbs[i].busy_timeout_ms, busy_timeout_ms > 0 ? busy_timeout_ms : 0);
+    if (!is_derived ||
+        g_dbs_used < (int64_t)(STQ_MAX_DBS - STQ_RESERVED_PRIMARY_DBS)) {
+        for (uint32_t i = 0; i < STQ_MAX_DBS; i++) {
+            if (STQ_LOAD(g_dbs[i].ptr) == NULL) {
+                uint32_t gen = bump_gen(STQ_LOAD(g_dbs[i].gen));
+                STQ_STORE(g_dbs[i].busy_timeout_ms, busy_timeout_ms > 0 ? busy_timeout_ms : 0);
+                STQ_STORE(g_dbs[i].is_derived, is_derived);
 #ifndef _WIN32
-            STQ_STORE(g_dbs[i].stamp_tracked, stamp_tracked);
-            STQ_STORE(g_dbs[i].shm_noted, shm_noted);
-            STQ_STORE(g_dbs[i].stamp_dev, stamp_dev);
-            STQ_STORE(g_dbs[i].stamp_ino, stamp_ino);
+                STQ_STORE(g_dbs[i].stamp_tracked, stamp_tracked);
+                STQ_STORE(g_dbs[i].shm_noted, shm_noted);
+                STQ_STORE(g_dbs[i].stamp_dev, stamp_dev);
+                STQ_STORE(g_dbs[i].stamp_ino, stamp_ino);
 #endif
-            STQ_OWNER_SET(g_dbs[i]);
-            STQ_STORE(g_dbs[i].ptr, db);
-            STQ_STORE(g_dbs[i].gen, gen);
-            STQ_STORE(g_db_mem_ticks[i], 0u);
-            STQ_STORE(g_db_schema_stale[i], 0u);
-            STQ_STORE(g_db_rested[i], 0u);
-            STQ_STORE(g_db_stmt_stale[i], 0u);
-            handle = encode_handle(i, gen);
-            if (++g_dbs_used > g_dbs_peak) g_dbs_peak = g_dbs_used;
-            break;
+                STQ_OWNER_SET(g_dbs[i]);
+                STQ_STORE(g_dbs[i].ptr, db);
+                STQ_STORE(g_dbs[i].gen, gen);
+                STQ_STORE(g_db_mem_ticks[i], 0u);
+                STQ_STORE(g_db_schema_stale[i], 0u);
+                STQ_STORE(g_db_rested[i], 0u);
+                STQ_STORE(g_db_stmt_stale[i], 0u);
+                handle = encode_handle(i, gen);
+                if (++g_dbs_used > g_dbs_peak) g_dbs_peak = g_dbs_used;
+                derived_reserved = 0;
+                break;
+            }
         }
     }
     stq_unlock(&g_table_lock);
@@ -2780,10 +2808,19 @@ int64_t stq_open(const char *path, int32_t flags, int32_t busy_timeout_ms) {
             stq_unlock(&g_stamp_lock);
         }
 #endif
-    } else {
-        stq_refresh_db_mem(slot_of(handle), db, 1);
+        fail_rc = handle;
+        goto release_derived;
     }
+    stq_refresh_db_mem(slot_of(handle), db, 1);
     return handle;
+
+release_derived:
+    if (derived_reserved) {
+        stq_lock(&g_table_lock);
+        g_derived_dbs_used--;
+        stq_unlock(&g_table_lock);
+    }
+    return fail_rc;
 }
 
 // An idle connection let go of by its holder, for another thread to take over (`stq_take_over`) instead of a close: its
@@ -2833,10 +2870,17 @@ int32_t stq_take_over(int64_t db_h, int32_t busy_timeout_ms) {
     return db != NULL ? (int32_t)sqlite3_busy_timeout(db, (int)ms) : STQ_SQLITE_MISUSE;
 }
 
-// The handle tables' use (`what`: 0 connections now, 1 most at once, 2 statements now, 3 most at once): GET /status.
+// The handle tables' use (`what`: 0 connections now, 1 most at once, 2 statements now, 3 most at once,
+// 4 derived connections now incl. in-flight reservations, 5 most derived at once): GET /status.
 int64_t stq_table_use(int32_t what) {
     stq_lock(&g_table_lock);
-    int64_t n = what == 0 ? g_dbs_used : what == 1 ? g_dbs_peak : what == 2 ? g_stmts_used : what == 3 ? g_stmts_peak : -1;
+    int64_t n = what == 0 ? g_dbs_used
+        : what == 1 ? g_dbs_peak
+        : what == 2 ? g_stmts_used
+        : what == 3 ? g_stmts_peak
+        : what == 4 ? g_derived_dbs_used
+        : what == 5 ? g_derived_dbs_peak
+        : -1;
     stq_unlock(&g_table_lock);
     return n;
 }
@@ -2907,6 +2951,7 @@ int32_t stq_close(int64_t db_h) {
     dev_t stamp_dev = 0;
     ino_t stamp_ino = 0;
 #endif
+    int was_derived = 0;
     stq_lock(&g_table_lock);
     if (STQ_LOAD(g_dbs[slot].ptr) != NULL && STQ_LOAD(g_dbs[slot].gen) == gen) {
         db = STQ_LOAD(g_dbs[slot].ptr);
@@ -2932,6 +2977,8 @@ int32_t stq_close(int64_t db_h) {
         STQ_STORE(g_db_schema_bytes[slot], (int64_t)0);
         STQ_STORE(g_db_stmt_bytes[slot], (int64_t)0);
         memset(&g_budgets[slot], 0, sizeof g_budgets[slot]);
+        was_derived = STQ_LOAD(g_dbs[slot].is_derived);
+        STQ_STORE(g_dbs[slot].is_derived, 0);
         g_dbs_used--;
     }
     stq_unlock(&g_table_lock);
@@ -2954,6 +3001,11 @@ int32_t stq_close(int64_t db_h) {
         stq_unlock(&g_stamp_lock);
     }
 #endif
+    if (was_derived) {
+        stq_lock(&g_table_lock);
+        g_derived_dbs_used--;
+        stq_unlock(&g_table_lock);
+    }
     return close_rc;
 }
 

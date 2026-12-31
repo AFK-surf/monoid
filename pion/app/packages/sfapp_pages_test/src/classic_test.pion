@@ -475,8 +475,8 @@ test "classic escStop: side chat B handles Esc without stopping main chat A" {
     },
   }
   sfapp::open_fixture_over("chat-working", src)
-  let r_a = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
-  let r_b = sfbase::ChatRef::{ station: "ws1/st1", session: "s-side", title: "侧边排查", station_name: "Willow" }
+  let r_a = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
+  let r_b = sfbase::ChatRef::{ station: "ws1/st1", session: "s-side", title: "侧边排查", station_name: "Willow", chat_id: "" }
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/classic_test.pion@stillfail")
   t.run_for(ui::move_most_ms)
   cl_set(t, src, ["escStop"], true)
@@ -535,7 +535,7 @@ test "classic stop dedup: workingStop, stopOnEmpty and escStop share in-flight d
     },
   }
   sfapp::open_fixture_over("chat-working", src)
-  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/classic_test.pion@stillfail")
   t.run_for(ui::move_most_ms)
   cl_set(t, src, ["workingStop", "stopOnEmpty", "escStop"], true)
@@ -562,7 +562,7 @@ test "classic autoScroll: long reply caps top when off, follows bottom when on, 
     sfapp::new_run()
     sffixture::fix_clock.v = Some(fn() { clock.v })
     let src = sffixture::fixture("chat")
-    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
     let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp_pages_test/classic_test.pion@stillfail")
     t.set_rows_on_pixels(true)
     t.run_for(ui::move_most_ms)
@@ -634,7 +634,7 @@ test "classic instantReply: skips send flight barrier and agent spit hold" {
     sfapp::new_run()
     sffixture::fix_clock.v = Some(fn() { clock.v })
     let src = sffixture::fixture("chat")
-    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
     let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/classic_test.pion@stillfail")
     t.set_rows_on_pixels(true)
     t.run_for(ui::move_most_ms)

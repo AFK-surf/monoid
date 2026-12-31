@@ -380,6 +380,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     }
     starting.to(SUB_START_MCP)
     match owner.mcp { Some(m) => m.reconcile_startup(w, db, data); None => () }
+    sync_owner_compact_acp(Some(w), db, owner)
     signal_ready(true)
     // (what it starts for its agents in cgroup scopes of their own where config.json says so, read at each start:
     // host_upkeep agent_scope.pion; probed on its own thread, now and as starts ask, off their way)
@@ -687,7 +688,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       grants.start(w,s,runs,spawner=Some((sessions_spawner,slot_grants)))
       decisions.start(w,s,runs,spawner=Some((sessions_spawner,slot_decisions)))
       handoff_load_prepared_on_start(db, data, owner)
-      maybe_submit_handoff_recover(db, owner, field(remoting.cloud_state(), "station"), owner.mono_ms())
+      maybe_submit_handoff_recover(db, owner, field(remoting.cloud_state(), "station"), owner.mono_ms(), remoting=Some(remoting), home_ws=field(remoting.cloud_state(), "workspace"))
       comma_rpc_pool.start(w,s,None,spawner=Some((sessions_spawner,slot_comma_rpc)))
       // (the machine's logins read again: told the actor through a thread of its own, MachineLogins never waiting on it)
       match machine_logins {
@@ -858,8 +859,13 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       // It runs on a thread of its own, the actor serving meanwhile (`/overview` never refused for it); the connects start
       // as it says it is done (`ConnectsFenced`), at once where this station has no connect to start.
       let start_connects = fn(s : Scope) -> Unit {
+        let plugin_kinds_arr : Array[String] = []
+        if host_connects::telegram_plugin_active(w) { plugin_kinds_arr.push("telegram") }
+        if host_connects::weixin_plugin_active() { plugin_kinds_arr.push("weixin") }
+        if host_connects::slack_plugin_active() { plugin_kinds_arr.push("slack") }
+        let plugin_kinds : ImmArray[String] = plugin_kinds_arr.to_imm()
         match connects {
-          Some(ch) => host_connects::start_live_connects(w, s, data, ch.clone(), connect_inbound, overview_dirty, stop, connects_reload, comma_bridge=Some(comma_bridge.clone()), comma_host=Some(comma_host), group_bridge=Some(group_bridge.clone()), group_shell=Some(group_shell.clone()))
+          Some(ch) => host_connects::start_live_connects(w, s, data, ch.clone(), connect_inbound, overview_dirty, stop, connects_reload, comma_bridge=Some(comma_bridge.clone()), comma_host=Some(comma_host), group_bridge=Some(group_bridge.clone()), group_shell=Some(group_shell.clone()), plugin_handled_kinds=plugin_kinds)
           None => ()
         }
       }
@@ -872,9 +878,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         (Some(m), Some(p)) => spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "plugin_connects", fn(s : Scope) -> Unit {
           host_upkeep::sessions_pool_job(s, "plugin_connects", "fence", fn(s : Scope) -> Unit { m.fence(w, s, data, p, box) })
           if fenced_first && box.send(Request::ConnectsFenced) { wake() }
-          match plugins { Some(t) => serve_plugin_connects(w, data, t, p, connect_inbound, box, vault=vault, moves=Some(m)); None => () }
+          match plugins { Some(t) => serve_plugin_connects(w, data, t, p, connect_inbound, box, vault=vault, moves=Some(m), connects=connects, on_change=Some(overview_dirty)); None => () }
         }) })
-        (None, Some(p)) => match plugins { Some(t) => spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "plugin_connects", fn(s : Scope) -> Unit { serve_plugin_connects(w, data, t, p, connect_inbound, box, vault=vault) }) }); None => () }
+        (None, Some(p)) => match plugins { Some(t) => spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "plugin_connects", fn(s : Scope) -> Unit { serve_plugin_connects(w, data, t, p, connect_inbound, box, vault=vault, connects=connects, on_change=Some(overview_dirty)) }) }); None => () }
         _ => ()
       }
       if !fenced_first || moves is None || plane is None { start_connects(s) }
@@ -1082,12 +1088,14 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         watch.at_sub(SUB_PROFILES_HANDOFF)
         // timer: backoff retry for pending cross-station handoff recovery
         if owner.failover.handoff_recover_next_mono > 0L && now_mono >= owner.failover.handoff_recover_next_mono {
-          maybe_submit_handoff_recover(db, owner, field(remoting.cloud_state(), "station"), now_mono)
+          maybe_submit_handoff_recover(db, owner, field(remoting.cloud_state(), "station"), now_mono, remoting=Some(remoting), home_ws=field(remoting.cloud_state(), "workspace"))
         }
         // timer: deadline/backoff sweep for expired prepared handoffs
         if owner.failover.handoff_sweep_next_mono > 0L && now_mono >= owner.failover.handoff_sweep_next_mono {
           owner.failover.handoff_sweep_next_mono = 0L
-          let _ = handoff_sweep_stale_files(db, owner, data, now_tick)
+          let repaired : Array[String] = []
+          let _ = handoff_sweep_stale_files(db, owner, data, now_tick, remoting=Some(remoting), home_ws=field(remoting.cloud_state(), "workspace"), repaired_out=Some(repaired))
+          if repaired.length() > 0 { match deliver_pending(w, s, engine, db, owner, only_keys=Some(repaired)) { Err(e) => io_eprintln(w, e); _ => () } }
         }
         // timer: backoff retry for queued batch native chat handoffs after connect pool full
         if owner.failover.handoff_batch_queue.length() > 0 && owner.failover.handoff_batch_retry_next_mono > 0L && now_mono >= owner.failover.handoff_batch_retry_next_mono {
@@ -1406,7 +1414,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         let open_wait = open_deadline_delay(db, owner, owner.mono_ms())
         if open_wait == 0L {
           for item in open_deadlines_due(db, owner, owner.mono_ms()) { settle_ended(s, item.0, item.1, Some(OPEN_TIMED_OUT), TurnFailKind::OpenTimeout) }
-          drain_cancelled_deferred_launches(w, s, owner, settle_ended)
+          drain_cancelled_deferred_launches(w, s, db, owner, settle_ended)
           continue
         }
         if open_wait > 0L && (wait_ms < 0L || open_wait < wait_ms) { wait_ms = open_wait }
@@ -1719,15 +1727,18 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 route_intents_tidy_logged(w,db,data,plane)
                 // (a workspace left or joined: its connects stopped or started, connects/part.ts `left`/`changed`)
                 let _ = connects_reload.send(host_connects::ConnectsCtl::Reload)
+                host_plugins::connects_changed()
                 let cloud_here_rc = field(remoting.cloud_state(), "station")
                 if cloud_here_rc != "" {
                   owner.failover.handoff_here = cloud_here_rc
-                  maybe_submit_handoff_recover(db, owner, cloud_here_rc, owner.mono_ms())
+                  maybe_submit_handoff_recover(db, owner, cloud_here_rc, owner.mono_ms(), remoting=Some(remoting), home_ws=field(remoting.cloud_state(), "workspace"))
                 }
                 if owner.failover.handoff_prepared.length() > 0 {
                   owner.failover.handoff_sweep_backoff_ms = 0L
                   owner.failover.handoff_sweep_next_mono = 0L
-                  let _ = handoff_sweep_stale_files(db, owner, data, owner.wall_ms(w))
+                  let repaired : Array[String] = []
+                  let _ = handoff_sweep_stale_files(db, owner, data, owner.wall_ms(w), remoting=Some(remoting), home_ws=field(remoting.cloud_state(), "workspace"), repaired_out=Some(repaired))
+                  if repaired.length() > 0 { match deliver_pending(w, s, engine, db, owner, only_keys=Some(repaired)) { Err(e) => io_eprintln(w, e); _ => () } }
                 }
               }
               // (taken up above, as after any request)
@@ -1923,9 +1934,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               }
               Some(CrossStationHandoffRecovered(completed, aborted, went, back, remaining)) => handle_cross_station_handoff_recovered(w, s, engine, db, owner, completed, aborted, remaining, went~, back~, remoting=Some(remoting), passwords=passwords, devices=devices)
               Some(HandoffPreparedVerified(session_key, handoff_id, is_here, not_here, answer)) => handle_handoff_prepared_verified(w, s, engine, db, owner, data, session_key, handoff_id, is_here, not_here, answer=answer, remoting=Some(remoting))
-              Some(HandoffActivateDone(sk, ok)) => {
-                let _ = owner.failover.handoff_active_jobs.remove(sk)
-                if !ok { handoff_schedule_recover_backoff(owner, owner.mono_ms()) }
+              Some(HandoffActivateDone(sk, hid, ok, pr)) => handle_handoff_activate_done(owner, data, sk, hid, ok, pending_reply=pr)
+              Some(SlackWriteDone(sk)) => {
+                let n = owner.failover.slack_writes_in_flight.get(sk).unwrap_or(0) - 1
+                if n > 0 { owner.failover.slack_writes_in_flight.set(sk, n) } else { let _ = owner.failover.slack_writes_in_flight.remove(sk) }
               }
               Some(CommaRpc(rpc)) => handle_comma_rpc(w, s, engine, db, data, owner, remoting, rpc, rpc_pool=Some(comma_rpc_pool))
               Some(GroupRpc(rpc)) => handle_group_rpc(w, s, engine, db, data, owner, remoting, connects, plane, connect_pool, waits, stop, rpc)
@@ -2060,13 +2072,16 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   }
                 }
               }
-              Some(DeleteConnectFinish(done)) => { directory_soon(moves); publish(); let _ = done.send(admin_get_overview_full(w, db, data, None, connects, owner, profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation)) }
+              Some(DeleteConnectFinish(done)) => { host_plugins::connects_changed(); directory_soon(moves); publish(); let _ = done.send(admin_get_overview_full(w, db, data, None, connects, owner, profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation)) }
               Some(JobUpkeepDone) => upkeep_gate.poll(waits, box, data, jobs, clock_now_ms(w))
               Some(RemoteUpkeep(task)) => remoting.remote_upkeep(task)
               Some(RemoteJobsEndsDone(req_id, res)) => remoting.finish_jobs_ends(req_id, res)
               Some(PlaceDrain) => remoting.drain_place_checks()
               Some(PostFiled(pf)) => finish_post_filed(w, db, owner, pf)
-              Some(RunnerReady(key, turn, bin)) => if let Some(err_opt) = handle_runner_ready(w, s, owner, key, turn, bin) { settle_ended(s, key, turn, err_opt, TurnFailKind::Other) }
+              Some(RunnerReady(key, turn, bin)) => match handle_runner_ready(w, s, db, owner, key, turn, bin) {
+                Some(err_opt) => settle_ended(s, key, turn, err_opt, TurnFailKind::Other)
+                None => ()
+              }
               Some(RigDowngrade(due_csv, home_ws, rig_only, persons_json, reply_ch)) => {
                 let due_ws : Array[String] = []
                 for part in due_csv.split(",") { if part != "" { due_ws.push(part) } }
@@ -2193,6 +2208,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                     }
                     let res = admin_put_connect(w,db,data,cid,body,connects,owner,admin,events,member_events=Some(remoting.events),profile_logins=Some(profile_logins),machine_logins=machine_logins,pending=Some(profiles.pending_overviews),elevation=ops.elevation)
                     let _ = connects_reload.send(host_connects::ConnectsCtl::Reload)
+                    host_plugins::connects_changed()
                     directory_soon(moves)
                     owner.comma_bridge.reconcile_connects()
                     owner.comma_bridge.push_metadata_all()
@@ -2200,10 +2216,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                     res
                   }
                   DeleteConnect(cid) => {
-                    match admin_delete_connect_begin(w, db, data, cid, connects, owner, profiles.pending_overviews) {
+                    match admin_delete_connect_begin(w, s, db, data, cid, connects, owner, profiles.pending_overviews) {
                       Err(err_reply) => err_reply
                       Ok(grp_ended) => {
-                        let _ = db.run("DELETE FROM bindings WHERE connect = ?1", [base_codec::json_str(cid)])
                         let gb = owner.group_bridge.clone()
                         let cb = owner.comma_bridge.clone()
                         let cr = connects_reload
@@ -2217,6 +2232,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                             }
                             None => true
                           }
+                          host_plugins::connects_changed()
                           let sync_done : Channel[Bool] = Channel::new(1)
                           let sync_ok = if cr.send(host_connects::ConnectsCtl::ReloadSync(sync_done)) {
                             match sync_done.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }
@@ -2224,6 +2240,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                             true
                           }
                           if !grp_ok || !sync_ok {
+                            host_plugins::connects_changed()
                             let _ = done.send(reply(504, "{\"error\":\"timed out waiting for connect worker to stop\"}"))
                             return
                           }
@@ -2364,6 +2381,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(AccountLeaseDone(job)) => handle_account_lease_done(w, db, owner, job)
               Some(ProfilesConfigChanged) => {
                 retire_withdrawn_profiles_from_disk(w, db, owner)
+                sync_owner_compact_acp(Some(w), db, owner)
                 let keys = profiles_came(Some(w), db, owner)
                 if serving && keys.length() > 0 { match deliver_pending(w,s,engine,db,owner,only_keys=Some(keys)) { Err(e) => io_eprintln(w,e); _ => () } }
               }
@@ -2652,7 +2670,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(other) => { let _ = dispatch_actor_owner_request(owner, other) }
               None => ()
             }
-            drain_cancelled_deferred_launches(w, s, owner, settle_ended)
+            drain_cancelled_deferred_launches(w, s, db, owner, settle_ended)
             drain_waiting_login_starts(w, s, owner, settle_ended, db=Some(db))
             drain_link_starts(s)
           }

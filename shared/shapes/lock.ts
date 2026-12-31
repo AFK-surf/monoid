@@ -215,7 +215,7 @@ export const LOCK_SHAPES: Record<string, Shape> = {
     ["workspaces", vec("LockPromptWorkspace"), { doc: "Where it asked to be let in and this device approves it." }],
     ["created_at", "i64", { client: "I54", doc: "When its code was proved here (s)." }],
     ["expiresAt", "i64", { client: "I54", doc: "When it is no longer offered (ms)." }],
-    ["untilText", "String", { said: true, doc: "That, in words." }],
+    ["untilText", "String", { said: true, doc: "That, in words, as said after a label of its own (until 14:05 on 12 December)." }],
   ], { doc: "A new device whose code was proved here and whose approval did not finish (the person's prompt turned down or cut off, a part refused): approved on the person's press with no code typed again (views/pair.ts `pendingShown`)." }),
   LockPromptsView: struct([
     ["pairing", vec("LockPairing"), { doc: "The new devices showing this one's code now, wherever the person is." }],

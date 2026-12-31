@@ -1447,6 +1447,14 @@ fn ScreenSess::forget_device(self : ScreenSess) -> Unit {
 ///|
 /// Stops viewing (the app went out of sight); the last frame stays, `open` goes on from it.
 fn ScreenSess::pause(self : ScreenSess, src : sfbase::Source) -> Unit {
+  if self.is_active_principal() {
+    let (ws, st) = screen_workspace_and_station(self.station)
+    let key = self.principal + "\u{2}" + ws + "\u{2}" + st + "\u{2}" + self.screen
+    match collections::ordered_map_get_mapkey(screen_uis, key) {
+      Some(u) => screen_keys_let_go(self, u)
+      Option::None => ()
+    }
+  }
   self.audio_ready.set(false)
   match self.stream { Some(st) => st.audio(collections::bytes_make(0, 0.to_byte())); Option::None => () }
   if self.call != 0 {

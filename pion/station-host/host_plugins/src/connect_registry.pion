@@ -31,6 +31,15 @@ fn ConnectDriver::take_with_bg(self : ConnectDriver, it : InboxItem, bg : Option
       release_staged_media(media_dir, handles)
       let _ = reply.send(res)
     }
+    InboxItem::PostV2Owned(req, media_dir, handles, resume, slot) => {
+      if !slot.begin() {
+        release_staged_media(media_dir, handles)
+      } else {
+        let res = self.post_v2(req, bg=bg, resume=resume)
+        release_staged_media(media_dir, handles)
+        slot.deliver(res)
+      }
+    }
     InboxItem::Edit(channel, message_id, text, thread_id, reply) => {
       let _ = reply.send(self.edit(channel, message_id, text, thread_id=thread_id, bg=bg))
     }

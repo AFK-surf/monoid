@@ -1205,10 +1205,13 @@ pub fn group_node(parent : view::View, rows : (view::View) -> Unit, card? : Bool
   if parent.lent(panel_in_lent) is Some(p) && !p.small {
     let over = panel_part_over(parent)
     parent.box(made_for=loc, fn(k) {
-      style_node(k, fn() { panel_card_group().then(panel_card_rows()).then(panel_card_out_node(k)).then(ui::style(mt=room(over))) }, loc="src/controls/page_node.pion@ui")
+      let flush = comma_look_set.untracked()
+      let inset = if flush { 0.0 } else { corner_inset }
+      style_node(k, fn() { panel_card_group().then(if flush { ui::css("") } else { panel_card_rows() }).then(panel_card_out_node(k)).then(ui::style(mt=room(over))) }, loc="src/controls/page_node.pion@ui")
+      if flush { k.clips(.Is(true), loc="src/controls/page_node.pion@ui").lends(flush_list_lent, true) |> ignore }
       k.lends(on_card_lent, true).lends(part_at, PartAt::{ ..at, list: at.look is Look::Wide, card: false }) |> ignore
       corner_card_node(k, fn() { look_corner(dialog_card_corner) }, inset=fn() { corner_inset })
-      settings_rows_rule_node(k, corner_inset)
+      settings_rows_rule_node(k, inset)
       rows(k)
     }, loc="src/controls/page_node.pion@ui")
     |> ignore

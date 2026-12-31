@@ -148,5 +148,57 @@ test "parity(failure): failure_of classifies auth, denied, blocked, refused, rat
     failure_reason_to_str(failure_of("this model's maximum context length is 128000 tokens", fw)) == "context",
     "maximum context length",
   )
+  expect(
+    failure_reason_to_str(failure_of("400 request body too large", fw)) == "context" &&
+    is_request_body_too_large("400 request body too large"),
+    "400 request body too large classifies as context",
+  )
+  expect(
+    failure_reason_to_str(failure_of("HTTP 413 Payload Too Large", fw)) == "context" &&
+    is_request_body_too_large("HTTP 413 Payload Too Large"),
+    "HTTP 413 Payload Too Large classifies as context",
+  )
+  expect(
+    failure_reason_to_str(failure_of("413 Request Entity Too Large", fw)) == "context" &&
+    is_request_body_too_large("413 Request Entity Too Large"),
+    "413 Request Entity Too Large classifies as context",
+  )
+  expect(
+    failure_reason_to_str(failure_of("API Error: 413", fw)) == "context" &&
+    is_request_body_too_large("API Error: 413") &&
+    is_request_body_too_large("HTTP/1.1 413") &&
+    is_request_body_too_large("HTTP/2 413") &&
+    is_request_body_too_large("status_code: 413") &&
+    is_request_body_too_large("status code 413") &&
+    is_request_body_too_large("413 Content Too Large") &&
+    is_request_body_too_large("413 — Payload Too Large") &&
+    is_request_body_too_large("413 – Request Entity Too Large") &&
+    is_request_body_too_large("request is too large for the model") &&
+    is_request_body_too_large("request exceeds maximum request size") &&
+    is_request_body_too_large("input exceeded the maximum request size"),
+    "bounded HTTP 413 and prose body-too-large strings classify as context",
+  )
+  expect(
+    !is_request_body_too_large("prompt is too long: 210000 tokens > 200000 maximum") &&
+    !is_request_body_too_large("failed while checking PR #413") &&
+    !is_request_body_too_large("error at line 413 of app.ts") &&
+    !is_request_body_too_large("took 413ms on port 413") &&
+    !is_request_body_too_large("error 4130") &&
+    !is_request_body_too_large("error 413") &&
+    !is_request_body_too_large("code 413") &&
+    !is_request_body_too_large("err: 413") &&
+    !is_request_body_too_large("exit code 413") &&
+    !is_request_body_too_large("413 payload bytes") &&
+    !is_request_body_too_large("413 request items") &&
+    !is_request_body_too_large("status 413.5") &&
+    !is_request_body_too_large("port 413 too large") &&
+    !is_request_body_too_large("output content too large to display") &&
+    failure_reason_to_str(failure_of("error at line 413", fw)) != "context" &&
+    failure_reason_to_str(failure_of("code 413", fw)) != "context" &&
+    failure_reason_to_str(failure_of("error 413", fw)) != "context" &&
+    failure_reason_to_str(failure_of("413 payload bytes", fw)) != "context" &&
+    failure_reason_to_str(failure_of("took 413ms", fw)) != "context",
+    "token overflow and unrelated 413 numbers or prose do not classify as request body too large",
+  )
   expect(failure_reason_to_str(failure_of("the model failed", fw)) == "model", "generic model failure")
 }

@@ -1,0 +1,1391 @@
+// Multi-segment immutable-cold + bounded-hot reader layer (v3) over `HistorySidecarCore`.
+// Split from `history_sidecar_segments.pion` to isolate read-side handle pooling, single-pass
+// search-scoped owner caching, and zero-hit unchanged session fast-skipping.
+
+import "fs"
+import "host_shim"
+import "ioerr"
+import "sql_db"
+
+// ── Multi-segment Reader ──
+
+pub struct HistorySegmentHits {
+  priv seg_hits : Array[(Int64, HistorySidecarHits)]
+  priv query_grams : Int
+  priv used_grams : Int
+  priv candidate_blocks : Int
+  priv unindexed_blocks : Int
+  priv normalized_words : Array[String]
+}
+
+// Search-scoped lightweight owner record (zero large Bytes / end_read_state; cleared after search).
+struct HistorySegmentOwnerRec {
+  seg_idx : Int
+  has_hits : Bool
+  runtime : String
+  is_zst : Bool
+  dev : Int64
+  ino : Int64
+  observed_size : Int64
+  head_crc : Int64
+  mtime_ms : Int64
+  mtime_nsec : Int
+  ctime_ms : Int64
+  ctime_nsec : Int
+  total_entries : Int64
+  trust_level : Int
+}
+
+fn empty_tombstone_owner_rec() -> HistorySegmentOwnerRec {
+  HistorySegmentOwnerRec::{
+    seg_idx: -2,
+    has_hits: false,
+    runtime: "",
+    is_zst: false,
+    dev: 0L,
+    ino: 0L,
+    observed_size: 0L,
+    head_crc: 0L,
+    mtime_ms: 0L,
+    mtime_nsec: 0,
+    ctime_ms: 0L,
+    ctime_nsec: 0,
+    total_entries: 0L,
+    trust_level: 0,
+  }
+}
+
+fn meta_matches_owner_exact(m : fs::Metadata, rec : HistorySegmentOwnerRec) -> Bool {
+  m.kind == fs::FileKind::File &&
+  m.dev == rec.dev &&
+  m.ino != 0L &&
+  m.ino == rec.ino &&
+  m.mtime_ms == rec.mtime_ms &&
+  m.mtime_nsec == rec.mtime_nsec &&
+  m.ctime_ms == rec.ctime_ms &&
+  m.ctime_nsec == rec.ctime_nsec &&
+  (if rec.is_zst { m.size == rec.head_crc && m.size == rec.observed_size } else { m.size == rec.observed_size })
+}
+
+pub fn HistorySegmentHits::candidate_blocks(self : HistorySegmentHits) -> Int {
+  self.candidate_blocks
+}
+
+pub fn HistorySegmentHits::unindexed_blocks(self : HistorySegmentHits) -> Int {
+  self.unindexed_blocks
+}
+
+pub fn HistorySegmentHits::query_grams(self : HistorySegmentHits) -> Int {
+  self.query_grams
+}
+
+pub fn HistorySegmentHits::used_grams(self : HistorySegmentHits) -> Int {
+  self.used_grams
+}
+
+pub enum HistorySegmentLookup {
+  NoGrams
+  NotReady
+  Hits(HistorySegmentHits)
+}
+
+// Bounded LRU pool of open cold-segment SQLite readers so even hundreds of cold segments
+// never exhaust `STQ_MAX_DERIVED_DBS` (64) or `STQ_MAX_DBS` (256, 64 reserved for primary connections).
+struct V3ColdHandlePool {
+  data : String
+  mut max_open : Int
+  open_map : Map[Int64, HistorySidecarReader]
+  lru_order : Array[Int64]
+  mut peak_open : Int
+  mut open_count : Int
+}
+
+fn V3ColdHandlePool::new(data : String, max_open : Int) -> V3ColdHandlePool {
+  V3ColdHandlePool::{
+    data,
+    max_open: if max_open > 0 { max_open } else { 1 },
+    open_map: Map::new(),
+    lru_order: [],
+    peak_open: 0,
+    open_count: 0,
+  }
+}
+
+fn V3ColdHandlePool::touch(self : V3ColdHandlePool, id : Int64) -> Unit {
+  let mut idx = -1
+  for i in 0..<self.lru_order.length() {
+    if self.lru_order[i] == id {
+      idx = i
+      break
+    }
+  }
+  if idx >= 0 && idx < self.lru_order.length() - 1 {
+    let mut j = idx
+    while j + 1 < self.lru_order.length() {
+      self.lru_order[j] = self.lru_order[j + 1]
+      j = j + 1
+    }
+    self.lru_order[self.lru_order.length() - 1] = id
+  }
+}
+
+fn V3ColdHandlePool::evict_one_lru(self : V3ColdHandlePool) -> Unit {
+  if self.lru_order.length() == 0 {
+    return
+  }
+  let ev_id = self.lru_order[0]
+  let mut j = 0
+  while j + 1 < self.lru_order.length() {
+    self.lru_order[j] = self.lru_order[j + 1]
+    j = j + 1
+  }
+  let _ = self.lru_order.pop()
+  match self.open_map.get(ev_id) {
+    Some(r) => {
+      self.open_map.remove(ev_id)
+      close_v3_seg_reader(self.data, ev_id, r)
+    }
+    None => ()
+  }
+}
+
+fn V3ColdHandlePool::reserve_one_slot(self : V3ColdHandlePool) -> Unit {
+  while self.open_map.length() >= self.max_open && self.lru_order.length() > 0 {
+    self.evict_one_lru()
+  }
+}
+
+fn V3ColdHandlePool::insert_open(self : V3ColdHandlePool, id : Int64, r : HistorySidecarReader) -> Unit {
+  if self.open_map.contains(id) {
+    match self.open_map.get(id) {
+      Some(old_r) => {
+        self.open_map.remove(id)
+        close_v3_seg_reader(self.data, id, old_r)
+      }
+      None => ()
+    }
+    self.touch(id)
+  } else {
+    self.reserve_one_slot()
+    self.lru_order.push(id)
+  }
+  self.open_map.set(id, r)
+  let cur = self.open_map.length()
+  if cur > self.peak_open {
+    self.peak_open = cur
+  }
+}
+
+fn V3ColdHandlePool::acquire(
+  self : V3ColdHandlePool,
+  entry : HistoryV3SegmentEntry,
+  wall_ms : Int64,
+  opened : Option[(sql_db::Db) -> Bool],
+  allow_full_verify : Bool,
+) -> Result[HistorySidecarReader, String] {
+  match self.open_map.get(entry.id) {
+    Some(r) => {
+      self.touch(entry.id)
+      return Ok(r)
+    }
+    None => ()
+  }
+  self.reserve_one_slot()
+  let r = open_v3_seg_reader(self.data, entry, wall_ms, opened, allow_full_verify)?;
+  self.open_count = self.open_count + 1
+  self.open_map.set(entry.id, r)
+  self.lru_order.push(entry.id)
+  let cur = self.open_map.length()
+  if cur > self.peak_open {
+    self.peak_open = cur
+  }
+  Ok(r)
+}
+
+fn V3ColdHandlePool::evict_except(self : V3ColdHandlePool, keep_ids : Map[Int64, Bool]) -> Unit {
+  let kept : Array[Int64] = []
+  for id in self.lru_order {
+    if keep_ids.contains(id) {
+      kept.push(id)
+    } else {
+      match self.open_map.get(id) {
+        Some(r) => {
+          self.open_map.remove(id)
+          close_v3_seg_reader(self.data, id, r)
+        }
+        None => ()
+      }
+    }
+  }
+  self.lru_order.clear()
+  for id in kept { self.lru_order.push(id) }
+}
+
+fn V3ColdHandlePool::close_all(self : V3ColdHandlePool) -> Unit {
+  for id in self.lru_order {
+    match self.open_map.get(id) {
+      Some(r) => {
+        self.open_map.remove(id)
+        close_v3_seg_reader(self.data, id, r)
+      }
+      None => ()
+    }
+  }
+  self.lru_order.clear()
+  self.open_map.clear()
+}
+
+fn V3ColdHandlePool::refresh_cache_mem(self : V3ColdHandlePool) -> Unit {
+  for id in self.lru_order {
+    match self.open_map.get(id) {
+      Some(r) => r.refresh_cache_mem()
+      None => ()
+    }
+  }
+}
+
+fn V3ColdHandlePool::can_reuse_open(self : V3ColdHandlePool, entries : Array[HistoryV3SegmentEntry]) -> Bool {
+  for id in self.lru_order {
+    match self.open_map.get(id) {
+      Some(r) => {
+        let mut expected_fid = ""
+        for e in entries {
+          if e.id == id {
+            expected_fid = e.file_id
+            break
+          }
+        }
+        if expected_fid == "" {
+          expected_fid = r.opened_file_id().unwrap_or("")
+        }
+        if expected_fid == "" || !r.can_reuse(expected_fid) {
+          return false
+        }
+      }
+      None => ()
+    }
+  }
+  true
+}
+
+pub struct HistorySegmentReader {
+  priv data : String
+  priv manifest : HistoryV3Manifest
+  priv fingerprint : String
+  // Ordered oldest -> newest, matching `manifest.segments` (minus skipped empty tails).
+  priv entries : Array[HistoryV3SegmentEntry]
+  priv mut hot_reader : Option[(HistoryV3SegmentEntry, HistorySidecarReader)]
+  priv cold_pool : V3ColdHandlePool
+  priv mut search_owner_cache : Option[Map[String, HistorySegmentOwnerRec]]
+  priv mut owner_cache_words : Array[String]
+  priv opened : Option[(sql_db::Db) -> Bool]
+  priv mut closed : Bool
+}
+
+fn open_v3_seg_reader(
+  data : String,
+  entry : HistoryV3SegmentEntry,
+  wall_ms : Int64,
+  opened : Option[(sql_db::Db) -> Bool],
+  allow_full_verify : Bool,
+) -> Result[HistorySidecarReader, String] {
+  let p = history_v3_seg_db_path(data, entry.id)
+  if (entry.sealed || entry.files > 0 || entry.tombstones > 0 || entry.live_blocks > 0L || entry.chunks > 0L) && entry.file_id == "" {
+    return Err("corrupt_manifest")
+  }
+  // Acquire refcount BEFORE opening so concurrent compaction cleanup cannot unlink mid-open.
+  if entry.sealed && take_cold_open_err_once() {
+    return Err("database disk image is malformed")
+  }
+  v3_seg_ref_acquire(p)
+  let r_res = if entry.sealed {
+    // Sealed cold segments MUST have non-empty file_id, open SQLITE_OPEN_READONLY (`immutable_cold=true`),
+    // and validate via `.seal`.
+    HistorySidecarReader::open_fast(p, wall_ms=wall_ms, opened=opened, format_version=HISTORY_SIDECAR_FORMAT_V3, immutable_cold=true)
+  } else if allow_full_verify {
+    HistorySidecarReader::open(p, verify=true, wall_ms=wall_ms, opened=opened, format_version=HISTORY_SIDECAR_FORMAT_V3)
+  } else {
+    HistorySidecarReader::open_fast(p, wall_ms=wall_ms, opened=opened, format_version=HISTORY_SIDECAR_FORMAT_V3)
+  }
+  let r = match r_res {
+    Ok(x) => x
+    Err(e) => {
+      v3_seg_ref_release(p)
+      return Err(e)
+    }
+  }
+  if entry.file_id != "" {
+    match r.opened_file_id() {
+      Some(fid) if fid == entry.file_id => ()
+      Some(fid) if fid != "" => {
+        r.close()
+        v3_seg_ref_release(p)
+        return Err("sidecar_file_replaced")
+      }
+      _ => {
+        r.close()
+        v3_seg_ref_release(p)
+        return Err("sql_retryable:open_stat_io")
+      }
+    }
+  }
+  Ok(r)
+}
+
+fn close_v3_seg_reader(data : String, id : Int64, r : HistorySidecarReader) -> Unit {
+  r.close()
+  v3_seg_ref_release(history_v3_seg_db_path(data, id))
+}
+
+fn v3_stop_opened_cb(stop_word : Option[Int64]) -> Option[(sql_db::Db) -> Bool] {
+  match stop_word {
+    Some(sw) => {
+      let word = sql_db::stop_word_from_id(sw)
+      Some(fn(d : sql_db::Db) -> Bool {
+        if unsafe { sql_db::stop_word_said(word) } {
+          return false
+        }
+        unsafe { d.stop_on(word) }
+      })
+    }
+    None => None
+  }
+}
+
+fn is_v3_open_race_err(e : String) -> Bool {
+  e == "sidecar_missing" ||
+  e == "sidecar_file_replaced" ||
+  e.contains("unable to open database file") ||
+  e.contains("no such file")
+}
+
+pub fn HistorySegmentReader::open_fast(
+  data : String,
+  wall_ms~ : Int64 = 0L,
+  opened~ : Option[(sql_db::Db) -> Bool] = None,
+  stop_word~ : Option[Int64] = None,
+) -> Result[HistorySegmentReader, String] {
+  let stop_hit = fn() -> Bool {
+    match stop_word {
+      Some(sw) => unsafe { sql_db::stop_word_said(sql_db::stop_word_from_id(sw)) }
+      None => false
+    }
+  }
+  if stop_hit() {
+    return Err("cancelled")
+  }
+  let eff_opened = match (opened, v3_stop_opened_cb(stop_word)) {
+    (Some(f), Some(sw_cb)) => Some(fn(d : sql_db::Db) -> Bool { sw_cb(d) && f(d) })
+    (Some(f), None) => Some(f)
+    (None, Some(sw_cb)) => Some(sw_cb)
+    (None, None) => None
+  }
+  let mut attempt = 0
+  while attempt < 2 {
+    if stop_hit() {
+      return Err("cancelled")
+    }
+    let manifest = match read_history_v3_manifest_status(data) {
+      HistoryV3ManifestRead::Ok(m) => m
+      HistoryV3ManifestRead::Missing => return Err("no_sidecar")
+      HistoryV3ManifestRead::Corrupt(e) => return Err(e)
+    }
+    if manifest.segments.length() == 0 {
+      return Err("not_ready")
+    }
+    let fp = manifest_fingerprint(manifest, data=data)
+    let entries : Array[HistoryV3SegmentEntry] = []
+    let mut hot_reader : Option[(HistoryV3SegmentEntry, HistorySidecarReader)] = None
+    let cold_pool = V3ColdHandlePool::new(data, HISTORY_V3_READER_MAX_OPEN_COLD)
+    let mut open_err : Option[String] = None
+    for i in 0..<manifest.segments.length() {
+      if stop_hit() {
+        cold_pool.close_all()
+        match hot_reader {
+          Some(hp) => close_v3_seg_reader(data, hp.0.id, hp.1)
+          None => ()
+        }
+        return Err("cancelled")
+      }
+      let entry = manifest.segments[i]
+      // Even if manifest still reports an empty tail segment, peek disk size/WAL: if a crash
+      // happened between DB commit and manifest sync, still open it so committed rows are visible.
+      let manifest_empty_tail = !entry.sealed && entry.files == 0 && entry.tombstones == 0
+      if manifest_empty_tail {
+        let hp = history_v3_seg_db_path(data, entry.id)
+        let has_disk = match sql_db::file_stat_of(hp) {
+          Some((_, sz, _)) => sz > 0L || history_wal_size_status(hp) != Ok(0L)
+          None => false
+        }
+        if !has_disk {
+          continue
+        }
+      }
+      let open_res = if entry.sealed {
+        cold_pool.acquire(entry, wall_ms, eff_opened, false)
+      } else {
+        open_v3_seg_reader(data, entry, wall_ms, eff_opened, false)
+      }
+      match open_res {
+        Ok(r) => {
+          entries.push(seg_entry_copy(entry))
+          if !entry.sealed {
+            hot_reader = Some((seg_entry_copy(entry), r))
+          }
+        }
+        Err(e) => {
+          if manifest_empty_tail && (e == "not_ready" || e == "no_sidecar") {
+            continue
+          }
+          cold_pool.close_all()
+          match hot_reader {
+            Some(hp) => close_v3_seg_reader(data, hp.0.id, hp.1)
+            None => ()
+          }
+          hot_reader = None
+          open_err = Some(e)
+          break
+        }
+      }
+    }
+    match open_err {
+      Some(e) => {
+        if attempt == 0 && is_v3_open_race_err(e) {
+          match read_history_v3_manifest_status(data) {
+            HistoryV3ManifestRead::Ok(m2) if manifest_fingerprint(m2, data=data) != fp => {
+              attempt = attempt + 1
+              continue
+            }
+            _ => ()
+          }
+        }
+        return Err(e)
+      }
+      None => {
+        if entries.length() == 0 {
+          cold_pool.close_all()
+          return Err("not_ready")
+        }
+        // Pin refcounts for every sealed cold segment BEFORE the final manifest fingerprint
+        // re-check so evicted cold segments cannot be unlinked by compaction during the gap.
+        let pinned_paths : Array[String] = []
+        for e in entries {
+          if e.sealed {
+            let sp = history_v3_seg_db_path(data, e.id)
+            v3_seg_ref_acquire(sp)
+            pinned_paths.push(sp)
+          }
+        }
+        let release_pinned = fn() -> Unit {
+          for sp in pinned_paths {
+            v3_seg_ref_release(sp)
+          }
+        }
+        // Re-check manifest fingerprint after opening all segments on every round; any read
+        // error or mismatch releases all pinned refs and cold handles (retry once on attempt 0).
+        match read_history_v3_manifest_status(data) {
+          HistoryV3ManifestRead::Ok(m2) if manifest_fingerprint(m2, data=data) == fp => ()
+          read_res => {
+            cold_pool.close_all()
+            release_pinned()
+            match hot_reader {
+              Some(hp) => close_v3_seg_reader(data, hp.0.id, hp.1)
+              None => ()
+            }
+            if attempt == 0 {
+              attempt = attempt + 1
+              continue
+            }
+            return match read_res {
+              HistoryV3ManifestRead::Missing => Err("no_sidecar")
+              HistoryV3ManifestRead::Corrupt(e) => Err(e)
+              HistoryV3ManifestRead::Ok(_) => Err("sidecar_file_replaced")
+            }
+          }
+        }
+        // Release all cold handles after initial validation so idle SearchReadConns hold 0 cold DB fds,
+        // while keeping the already-acquired per-entry refcount pins alive until `close()`.
+        cold_pool.close_all()
+        if stop_hit() {
+          release_pinned()
+          match hot_reader {
+            Some(hp) => close_v3_seg_reader(data, hp.0.id, hp.1)
+            None => ()
+          }
+          return Err("cancelled")
+        }
+        return Ok(HistorySegmentReader::{
+          data,
+          fingerprint: fp,
+          manifest,
+          entries,
+          hot_reader,
+          cold_pool,
+          search_owner_cache: None,
+          owner_cache_words: [],
+          opened: eff_opened,
+          closed: false,
+        })
+      }
+    }
+  }
+  Err("sidecar_file_replaced")
+}
+
+fn HistorySegmentReader::acquire_seg_reader(
+  self : HistorySegmentReader,
+  si : Int,
+  wall_ms : Int64,
+  allow_full_verify : Bool,
+) -> Result[(HistoryV3SegmentEntry, HistorySidecarReader), String] {
+  let entry = self.entries[si]
+  if !entry.sealed {
+    match self.hot_reader {
+      Some(pair) if pair.0.id == entry.id => return Ok(pair)
+      _ => ()
+    }
+  }
+  let seg_allow_fv = if entry.sealed { false } else { allow_full_verify }
+  let r = self.cold_pool.acquire(entry, wall_ms, self.opened, seg_allow_fv)?;
+  Ok((entry, r))
+}
+
+pub fn HistorySegmentReader::close(self : HistorySegmentReader) -> Unit {
+  if self.closed { return }
+  self.closed = true
+  self.search_owner_cache = None
+  self.owner_cache_words = []
+  self.cold_pool.close_all()
+  for e in self.entries {
+    if e.sealed {
+      v3_seg_ref_release(history_v3_seg_db_path(self.data, e.id))
+    }
+  }
+  match self.hot_reader {
+    Some(pair) => {
+      close_v3_seg_reader(self.data, pair.0.id, pair.1)
+      self.hot_reader = None
+    }
+    None => ()
+  }
+}
+
+pub fn HistorySegmentReader::is_closed(self : HistorySegmentReader) -> Bool {
+  self.closed
+}
+
+pub fn HistorySegmentReader::segment_count(self : HistorySegmentReader) -> Int {
+  self.entries.length()
+}
+
+pub fn HistorySegmentReader::open_cold_count(self : HistorySegmentReader) -> Int {
+  self.cold_pool.open_map.length()
+}
+
+pub fn HistorySegmentReader::release_cold_handles(self : HistorySegmentReader) -> Unit {
+  self.search_owner_cache = None
+  self.owner_cache_words = []
+  self.cold_pool.close_all()
+}
+
+pub fn HistorySegmentReader::cold_open_count(self : HistorySegmentReader) -> Int {
+  self.cold_pool.open_count
+}
+
+pub fn HistorySegmentReader::peak_open_cold_count(self : HistorySegmentReader) -> Int {
+  self.cold_pool.peak_open
+}
+
+pub fn HistorySegmentReader::manifest_fingerprint(self : HistorySegmentReader) -> String {
+  self.fingerprint
+}
+
+pub fn HistorySegmentReader::can_reuse(self : HistorySegmentReader, data : String) -> Bool {
+  self.search_owner_cache = None
+  self.owner_cache_words = []
+  if self.closed || self.data != data {
+    return false
+  }
+  match read_history_v3_manifest_status(data) {
+    HistoryV3ManifestRead::Ok(m) => {
+      if manifest_fingerprint(m, data=data) != self.fingerprint {
+        return false
+      }
+      match self.hot_reader {
+        Some((entry, r)) => {
+          let expected_fid = if entry.file_id != "" {
+            entry.file_id
+          } else {
+            r.opened_file_id().unwrap_or("")
+          }
+          if expected_fid == "" || !r.can_reuse(expected_fid) {
+            return false
+          }
+        }
+        None => ()
+      }
+      self.cold_pool.can_reuse_open(self.entries)
+    }
+    _ => false
+  }
+}
+
+pub fn HistorySegmentReader::refresh_cache_mem(self : HistorySegmentReader) -> Unit {
+  if self.closed { return }
+  self.search_owner_cache = None
+  self.owner_cache_words = []
+  match self.hot_reader {
+    Some(pair) => pair.1.refresh_cache_mem()
+    None => ()
+  }
+  self.cold_pool.refresh_cache_mem()
+}
+
+fn HistorySidecarReader::collect_owner_recs_for_query(
+  self : HistorySidecarReader,
+  seg_idx : Int,
+  hits : HistorySidecarHits,
+  is_sealed : Bool,
+  now_ms : Option[() -> Int64],
+  deadline_ms : Int64,
+  is_cancelled : Option[() -> Bool],
+  allow_full_verify : Bool,
+  wall_ms : Int64,
+) -> Result[Array[(String, HistorySegmentOwnerRec)], String] {
+  let allow_tb = self.core.allows_tombstone()
+  let sql_text = if allow_tb {
+    "SELECT path, status, fid, runtime, is_zst, dev, ino, observed_size, head_crc, mtime_ms, mtime_nsec, ctime_ms, ctime_nsec, total_entries, trust_level FROM files WHERE status IN (0, 2)"
+  } else {
+    "SELECT path, status, fid, runtime, is_zst, dev, ino, observed_size, head_crc, mtime_ms, mtime_nsec, ctime_ms, ctime_nsec, total_entries, trust_level FROM files WHERE status = 0"
+  }
+  self.core.run_verified_read(
+    now_ms, deadline_ms, is_cancelled,
+    fn(m : HistorySidecarMeta) -> Result[Array[(String, HistorySegmentOwnerRec)], String] {
+      let cur_crc = if m.commit_gen == self.core.verified_commit_gen && self.core.verified_meta_crc != "" {
+        self.core.verified_meta_crc
+      } else {
+        compute_history_meta_crc(m).to_string()
+      }
+      // Guard against concurrent writes to an unsealed hot segment between query_prepared and owner read.
+      let snap_ok = is_sealed || (m.commit_gen == hits.snapshot_commit_gen && cur_crc == hits.snapshot_meta_crc)
+      let out : Array[(String, HistorySegmentOwnerRec)] = []
+      let mut row_err : Option[String] = None
+      match self.core.db.each_row_args_while(
+        sql_text,
+        [],
+        fn(cur : sql_db::RowCursor) -> Bool {
+          match history_check_stop(now_ms, deadline_ms, is_cancelled) {
+            Some(stop_r) => { row_err = Some(stop_r); return false }
+            None => ()
+          }
+          let p = cur.str(0)
+          if p == "" {
+            return true
+          }
+          match cur.strict_i64(1) {
+            Some(2L) if allow_tb => {
+              out.push((p, empty_tombstone_owner_rec()))
+              true
+            }
+            Some(0L) => {
+              match (
+                cur.strict_i64(2),
+                cur.strict_i64(4),
+                cur.strict_i64(5),
+                cur.strict_i64(6),
+                cur.strict_i64(7),
+                cur.strict_i64(8),
+                cur.strict_i64(9),
+                cur.strict_i64(10),
+                cur.strict_i64(11),
+                cur.strict_i64(12),
+                cur.strict_i64(13),
+                cur.strict_i64(14),
+              ) {
+                (Some(fid), Some(is_zst_i), Some(dev), Some(ino), Some(obs_sz), Some(head_crc), Some(mtime_ms), Some(mtime_ns_i), Some(ctime_ms), Some(ctime_ns_i), Some(tot_ent), Some(trust_i))
+                if (is_zst_i == 0L || is_zst_i == 1L) &&
+                obs_sz >= 0L &&
+                mtime_ns_i >= 0L && mtime_ns_i < 1000000000L &&
+                ctime_ns_i >= 0L && ctime_ns_i < 1000000000L &&
+                tot_ent >= 0L &&
+                (trust_i == 0L || trust_i == 1L) => {
+                  let has_hits = if !snap_ok {
+                    true
+                  } else {
+                    match hits.by_fid.get(fid) {
+                      Some(xs) => xs.length() > 0
+                      None => false
+                    }
+                  }
+                  out.push((p, HistorySegmentOwnerRec::{
+                    seg_idx,
+                    has_hits,
+                    runtime: cur.str(3),
+                    is_zst: is_zst_i == 1L,
+                    dev,
+                    ino,
+                    observed_size: obs_sz,
+                    head_crc,
+                    mtime_ms,
+                    mtime_nsec: mtime_ns_i.to_int(),
+                    ctime_ms,
+                    ctime_nsec: ctime_ns_i.to_int(),
+                    total_entries: tot_ent,
+                    trust_level: trust_i.to_int(),
+                  }))
+                  true
+                }
+                _ => {
+                  row_err = Some("corrupt_file_row")
+                  false
+                }
+              }
+            }
+            _ => {
+              row_err = Some("corrupt_file_row")
+              false
+            }
+          }
+        },
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
+      match row_err {
+        Some(e) => Err(e)
+        None => Ok(out)
+      }
+    },
+    allow_full_verify=allow_full_verify,
+    wall_ms=wall_ms,
+  )
+}
+
+fn is_fatal_owner_collect_err(e : String) -> Bool {
+  history_is_corrupt_err(e) ||
+  history_is_sqlite_corrupt_msg(e) ||
+  history_is_interrupt_msg(e) ||
+  e == "deadline_exceeded" ||
+  e == "sidecar_file_replaced" ||
+  e == "sidecar_closed"
+}
+
+pub fn HistorySegmentReader::query(
+  self : HistorySegmentReader,
+  words : Array[String],
+  max_candidate_blocks~ : Int = HISTORY_MAX_CANDIDATE_BLOCKS,
+  now_ms~ : Option[() -> Int64] = None,
+  deadline_ms~ : Int64 = 0L,
+  is_cancelled~ : Option[() -> Bool] = None,
+  allow_full_verify~ : Bool = false,
+  wall_ms~ : Int64 = 0L,
+) -> Result[HistorySegmentLookup, String] {
+  if self.closed { return Err("sidecar_closed") }
+  self.search_owner_cache = None
+  self.owner_cache_words = []
+  let stable_words = copy_words(words)
+  let (per_word, unique_grams) = sample_word_grams(stable_words)
+  if unique_grams.length() == 0 {
+    return Ok(HistorySegmentLookup::NoGrams)
+  }
+  let cap = history_normalize_cap(max_candidate_blocks)
+  let seg_hits : Array[(Int64, HistorySidecarHits)] = []
+  let built_owners : Map[String, HistorySegmentOwnerRec] = Map::new()
+  let mut cache_complete = true
+  let mut total_cand = 0
+  let mut total_rs = 0
+  let mut total_unidx = 0
+  let mut used_grams = 0
+  let mut any_ready = false
+  // Query newest -> oldest with shared candidate block & ReadState byte budgets, collecting
+  // search-scoped owner metadata on each already-open segment to avoid re-opening all cold DBs.
+  // Release all cold handles before returning so idle SearchReadConns hold 0 cold DB fds.
+  let mut si = self.entries.length() - 1
+  while si >= 0 {
+    match history_check_stop(now_ms, deadline_ms, is_cancelled) {
+      Some(r) => {
+        self.cold_pool.close_all()
+        return Err(r)
+      }
+      None => ()
+    }
+    let (entry, r) = match self.acquire_seg_reader(si, wall_ms, allow_full_verify) {
+      Ok(pair) => pair
+      Err(e) => {
+        self.cold_pool.close_all()
+        return Err(e)
+      }
+    }
+    let seg_allow_fv = if entry.sealed { false } else { allow_full_verify }
+    let rem_cap = if cap > total_cand { cap - total_cand } else { 1 }
+    let rem_rs = if HISTORY_MAX_CANDIDATE_RS_BYTES > total_rs {
+      HISTORY_MAX_CANDIDATE_RS_BYTES - total_rs
+    } else {
+      self.cold_pool.close_all()
+      return Err("candidate_budget_exceeded")
+    }
+    let q_res = r.query_prepared(
+      stable_words,
+      per_word,
+      unique_grams,
+      max_candidate_blocks=rem_cap,
+      max_rs_bytes=rem_rs,
+      now_ms=now_ms,
+      deadline_ms=deadline_ms,
+      is_cancelled=is_cancelled,
+      allow_full_verify=seg_allow_fv,
+      wall_ms=wall_ms,
+    )
+    match q_res {
+      Err(e) => {
+        self.cold_pool.close_all()
+        return Err(e)
+      }
+      Ok(HistorySidecarLookup::NoGrams) => {
+        self.cold_pool.close_all()
+        return Ok(HistorySegmentLookup::NoGrams)
+      }
+      Ok(HistorySidecarLookup::NotReady) => {
+        cache_complete = false
+      }
+      Ok(HistorySidecarLookup::Hits(h)) => {
+        any_ready = true
+        total_cand = total_cand + h.candidate_blocks()
+        total_rs = total_rs + h.rs_bytes()
+        total_unidx = total_unidx + h.unindexed_blocks()
+        if h.used_grams() > used_grams { used_grams = h.used_grams() }
+        seg_hits.push((entry.id, h))
+        if total_cand > cap || total_rs > HISTORY_MAX_CANDIDATE_RS_BYTES {
+          self.cold_pool.close_all()
+          return Err("candidate_budget_exceeded")
+        }
+        if cache_complete {
+          match r.collect_owner_recs_for_query(si, h, entry.sealed, now_ms, deadline_ms, is_cancelled, seg_allow_fv, wall_ms) {
+            Ok(rows) => {
+              for pair in rows {
+                if !built_owners.contains(pair.0) {
+                  built_owners.set(pair.0, pair.1)
+                }
+              }
+            }
+            Err(e) => {
+              if is_fatal_owner_collect_err(e) {
+                self.cold_pool.close_all()
+                return Err(e)
+              }
+              cache_complete = false
+            }
+          }
+        }
+      }
+    }
+    si = si - 1
+  }
+  self.cold_pool.close_all()
+  if !any_ready {
+    return Ok(HistorySegmentLookup::NotReady)
+  }
+  if cache_complete {
+    self.search_owner_cache = Some(built_owners)
+    self.owner_cache_words = stable_words.copy()
+  }
+  Ok(HistorySegmentLookup::Hits(HistorySegmentHits::{
+    seg_hits,
+    query_grams: unique_grams.length(),
+    used_grams,
+    candidate_blocks: total_cand,
+    unindexed_blocks: total_unidx,
+    normalized_words: stable_words,
+  }))
+}
+
+fn HistorySegmentReader::resolve_owners_for_paths(
+  self : HistorySegmentReader,
+  paths : Array[(String, String)],
+  now_ms : Option[() -> Int64],
+  deadline_ms : Int64,
+  is_cancelled : Option[() -> Bool],
+  allow_full_verify : Bool,
+  wall_ms : Int64,
+  sql_q : Array[Int],
+) -> Result[(Array[Int], Array[Bool]), String] {
+  let n = paths.length()
+  let cache = match self.search_owner_cache {
+    Some(c) => c
+    None => {
+      // Build a search-scoped owner map once by scanning S-1..0 through the cap-4 cold pool so
+      // thousands of per-session lookups within one search do O(1) map reads with 0 extra opens.
+      // Encoding: seg_idx >= 0 live segment index, -2 shadowed by tombstone. All live rows set
+      // has_hits=true and owner_cache_words=[] so lazy fallback caches never fast-skip.
+      let built : Map[String, HistorySegmentOwnerRec] = Map::new()
+      let mut si = self.entries.length() - 1
+      while si >= 0 {
+        match history_check_stop(now_ms, deadline_ms, is_cancelled) {
+          Some(r) => return Err(r)
+          None => ()
+        }
+        let (entry, r) = self.acquire_seg_reader(si, wall_ms, allow_full_verify)?
+        let seg_allow_fv = if entry.sealed { false } else { allow_full_verify }
+        let allow_tb = r.core.allows_tombstone()
+        let sql_text = if allow_tb {
+          "SELECT path, status FROM files WHERE status IN (0, 2)"
+        } else {
+          "SELECT path, status FROM files WHERE status = 0"
+        }
+        let rows = r.core.run_verified_read(
+          now_ms, deadline_ms, is_cancelled,
+          fn(_m : HistorySidecarMeta) -> Result[Array[(String, Int)], String] {
+            let out : Array[(String, Int)] = []
+            let mut row_err : Option[String] = None
+            match r.core.db.each_row_args_while(
+              sql_text,
+              [],
+              fn(cur : sql_db::RowCursor) -> Bool {
+                match history_check_stop(now_ms, deadline_ms, is_cancelled) {
+                  Some(stop_r) => { row_err = Some(stop_r); return false }
+                  None => ()
+                }
+                let p = cur.str(0)
+                let st = cur.raw_i64(1).to_int()
+                if p != "" {
+                  out.push((p, st))
+                }
+                true
+              },
+            ) {
+              Ok(_) => ()
+              Err(e) => return Err(e.message)
+            }
+            match row_err {
+              Some(e) => Err(e)
+              None => {
+                sql_q[0] = sql_q[0] + 1
+                Ok(out)
+              }
+            }
+          },
+          allow_full_verify=seg_allow_fv,
+          wall_ms=wall_ms,
+        )?
+        for row in rows {
+          if !built.contains(row.0) {
+            if row.1 == 2 {
+              built.set(row.0, empty_tombstone_owner_rec())
+            } else {
+              built.set(row.0, HistorySegmentOwnerRec::{
+                seg_idx: si,
+                has_hits: true,
+                runtime: "",
+                is_zst: false,
+                dev: 0L,
+                ino: 0L,
+                observed_size: 0L,
+                head_crc: 0L,
+                mtime_ms: 0L,
+                mtime_nsec: 0,
+                ctime_ms: 0L,
+                ctime_nsec: 0,
+                total_entries: 0L,
+                trust_level: 0,
+              })
+            }
+          }
+        }
+        si = si - 1
+      }
+      self.search_owner_cache = Some(built)
+      self.owner_cache_words = []
+      built
+    }
+  }
+  let owner_idx : Array[Int] = []
+  let tombstoned : Array[Bool] = []
+  for i in 0..<n {
+    let p = paths[i].0
+    match cache.get(p) {
+      Some(rec) if rec.seg_idx == -2 => {
+        owner_idx.push(-1)
+        tombstoned.push(true)
+      }
+      Some(rec) if rec.seg_idx >= 0 => {
+        owner_idx.push(rec.seg_idx)
+        tombstoned.push(false)
+      }
+      _ => {
+        owner_idx.push(-1)
+        tombstoned.push(false)
+      }
+    }
+  }
+  Ok((owner_idx, tombstoned))
+}
+
+enum ZeroHitSkipOutcome {
+  Skipped(Int64)
+  Empty
+  NotSkipped
+  Abort(String)
+}
+
+fn try_skip_unchanged_zero_hit_file(
+  w : World,
+  fpath : String,
+  rt : String,
+  rec : HistorySegmentOwnerRec,
+  trust_append_only : Bool,
+  eff_wall : Int64,
+  open_fn : (World, String) -> Result[fs::File, ioerr::IoError],
+) -> ZeroHitSkipOutcome {
+  if rec.seg_idx < 0 || rec.has_hits || rec.runtime != rt || (!trust_append_only && rec.trust_level != 0) {
+    return ZeroHitSkipOutcome::NotSkipped
+  }
+  match open_transcript_file_with(w, fpath, open_fn) {
+    Err(e) => ZeroHitSkipOutcome::Abort(e)
+    Ok(None) => ZeroHitSkipOutcome::NotSkipped
+    Ok(Some((f, meta, is_zst))) => {
+      let _ = fs::close(w, f)
+      if meta.size == 0L && !is_zst {
+        return ZeroHitSkipOutcome::Empty
+      }
+      if is_zst == rec.is_zst &&
+      meta_matches_owner_exact(meta, rec) &&
+      hist_stamp_is_stable(meta_to_stamp(meta, is_zst), eff_wall) {
+        ZeroHitSkipOutcome::Skipped(rec.total_entries)
+      } else {
+        ZeroHitSkipOutcome::NotSkipped
+      }
+    }
+  }
+}
+
+fn HistorySegmentReader::owner_cache_if_fresh(
+  self : HistorySegmentReader,
+  precomputed_lookup : Option[HistorySegmentHits],
+  words : Array[String],
+  max_candidate_blocks : Int,
+) -> Option[Map[String, HistorySegmentOwnerRec]] {
+  match (precomputed_lookup, self.search_owner_cache) {
+    (Some(sh), Some(cache)) => {
+      if self.owner_cache_words.length() == 0 {
+        return None
+      }
+      let req_words = copy_words(words)
+      if !words_equal(req_words, self.owner_cache_words) {
+        return None
+      }
+      if sh.query_grams() <= 0 || !words_equal(req_words, sh.normalized_words) {
+        return None
+      }
+      if sh.candidate_blocks() > history_normalize_cap(max_candidate_blocks) {
+        return None
+      }
+      Some(cache)
+    }
+    _ => None
+  }
+}
+
+fn try_fast_skip_zero_hit_session(
+  w : World,
+  paths : Array[(String, String)],
+  cache : Map[String, HistorySegmentOwnerRec],
+  trust_append_only : Bool,
+  eff_wall : Int64,
+  open_fn : (World, String) -> Result[fs::File, ioerr::IoError],
+  now_ms : Option[() -> Int64],
+  deadline_ms : Int64,
+  is_cancelled : Option[() -> Bool],
+) -> Option[HistorySidecarCollectResult] {
+  // Pure Map pre-check: bail before opening any transcript files if any path is absent,
+  // tombstoned, has candidate hits, or fails runtime/trust gates.
+  for pi in 0..<paths.length() {
+    let (fpath, rt) = paths[pi]
+    match cache.get(fpath) {
+      Some(rec) if rec.seg_idx >= 0 && !rec.has_hits && rec.runtime == rt && (trust_append_only || rec.trust_level == 0) => ()
+      _ => return None
+    }
+  }
+  let mut running_entries = 0L
+  let mut exact_count = 0
+  for pi in 0..<paths.length() {
+    match history_check_stop(now_ms, deadline_ms, is_cancelled) {
+      Some(r) => return Some(HistorySidecarCollectResult::Fallback(r))
+      None => ()
+    }
+    let (fpath, rt) = paths[pi]
+    match cache.get(fpath) {
+      Some(rec) => {
+        match try_skip_unchanged_zero_hit_file(w, fpath, rt, rec, trust_append_only, eff_wall, open_fn) {
+          ZeroHitSkipOutcome::Skipped(ent) => {
+            if running_entries > HISTORY_SIDECAR_MAX_BID || ent > HISTORY_SIDECAR_MAX_BID - running_entries {
+              return Some(HistorySidecarCollectResult::Fallback("entry_index_overflow"))
+            }
+            running_entries = running_entries + ent
+            exact_count = exact_count + 1
+          }
+          ZeroHitSkipOutcome::Empty => ()
+          ZeroHitSkipOutcome::NotSkipped => return None
+          ZeroHitSkipOutcome::Abort(e) => return Some(HistorySidecarCollectResult::Fallback(e))
+        }
+      }
+      None => return None
+    }
+  }
+  Some(HistorySidecarCollectResult::Collected([], HistorySidecarCollectStats::{
+    source_bytes_read: 0L,
+    logical_bytes_scanned: 0L,
+    blocks_read: 0,
+    tail_bytes_read: 0L,
+    zst_frames_decoded: 0,
+    zst_decompressed_bytes: 0L,
+    files_exact: exact_count,
+    files_appended: 0,
+    files_skipped: exact_count,
+    files_fallback: 0,
+    sql_queries: 0,
+    stopped_early: false,
+  }))
+}
+
+fn find_seg_hits(hits_opt : Option[HistorySegmentHits], seg_id : Int64) -> Option[HistorySidecarHits] {
+  match hits_opt {
+    Some(sh) => {
+      for pair in sh.seg_hits {
+        if pair.0 == seg_id { return Some(pair.1) }
+      }
+      None
+    }
+    None => None
+  }
+}
+
+pub fn HistorySegmentReader::collect_session_with_fallback(
+  self : HistorySegmentReader,
+  w : World,
+  paths : Array[(String, String)],
+  words : Array[String],
+  room : Int,
+  fallback_file : (String, String, Int, Int, Bool) -> Result[(Int64, Array[HistStep]), String],
+  zstd_unpack~ : Option[(Bytes, Int64) -> Result[Bytes, String]] = None,
+  precomputed_lookup~ : Option[HistorySegmentHits] = None,
+  trust_append_only~ : Bool = false,
+  wall_ms~ : Int64 = 0L,
+  now_ms~ : Option[() -> Int64] = None,
+  deadline_ms~ : Int64 = 0L,
+  is_cancelled~ : Option[() -> Bool] = None,
+  max_candidate_blocks~ : Int = HISTORY_MAX_CANDIDATE_BLOCKS,
+  open_file~ : Option[(World, String) -> Result[fs::File, ioerr::IoError]] = None,
+  allow_full_verify~ : Bool = false,
+) -> HistorySidecarCollectResult {
+  if self.closed {
+    return HistorySidecarCollectResult::Fallback("sidecar_closed")
+  }
+  if room <= 0 || paths.length() == 0 {
+    return HistorySidecarCollectResult::Collected([], HistorySidecarCollectStats::{
+      source_bytes_read: 0L, logical_bytes_scanned: 0L, blocks_read: 0, tail_bytes_read: 0L,
+      zst_frames_decoded: 0, zst_decompressed_bytes: 0L, files_exact: 0, files_appended: 0,
+      files_skipped: 0, files_fallback: 0, sql_queries: 0, stopped_early: false,
+    })
+  }
+  match history_check_stop(now_ms, deadline_ms, is_cancelled) {
+    Some(r) => return HistorySidecarCollectResult::Fallback(r)
+    None => ()
+  }
+  let eff_wall = if wall_ms > 0L { wall_ms } else { host_shim::wall_ms() }
+  let open_fn = match open_file { Some(f) => f; None => fs::open_read }
+  let fresh_cache = self.owner_cache_if_fresh(precomputed_lookup, words, max_candidate_blocks)
+  match fresh_cache {
+    Some(cache) => {
+      match try_fast_skip_zero_hit_session(
+        w, paths, cache, trust_append_only, eff_wall, open_fn, now_ms, deadline_ms, is_cancelled,
+      ) {
+        Some(res) => return res
+        None => ()
+      }
+    }
+    None => ()
+  }
+  let sql_q = [0]
+  let (owners, tombstoned) = match self.resolve_owners_for_paths(paths, now_ms, deadline_ms, is_cancelled, allow_full_verify, wall_ms, sql_q) {
+    Ok(v) => v
+    Err(r) => return HistorySidecarCollectResult::Fallback(r)
+  }
+  // Fast single-segment path is valid ONLY when no path is tombstoned and all live paths share one segment.
+  let mut unique_seg = -1
+  let mut multi_seg = false
+  let mut any_tomb = false
+  for pi in 0..<owners.length() {
+    if tombstoned[pi] {
+      any_tomb = true
+    } else {
+      let oi = owners[pi]
+      if oi >= 0 {
+        if unique_seg < 0 {
+          unique_seg = oi
+        } else if unique_seg != oi {
+          multi_seg = true
+        }
+      }
+    }
+  }
+  if !any_tomb && !multi_seg && unique_seg >= 0 {
+    let (entry, r) = match self.acquire_seg_reader(unique_seg, wall_ms, allow_full_verify) {
+      Ok(pair) => pair
+      Err(e) => return HistorySidecarCollectResult::Fallback(e)
+    }
+    let seg_pre = find_seg_hits(precomputed_lookup, entry.id)
+    let seg_fv = if entry.sealed { false } else { allow_full_verify }
+    return r.core.collect_session_inner(
+      w, paths, words, room, zstd_unpack, seg_pre, trust_append_only,
+      wall_ms, now_ms, deadline_ms, is_cancelled, max_candidate_blocks, open_file, Some(fallback_file),
+      allow_full_verify=seg_fv,
+    )
+  }
+  // Unified multi-segment / tombstoned / all-unindexed path:
+  // Strictly mirrors `history_sidecar.pion`'s 2-phase sequential traversal so every cross-segment
+  // hit receives the exact cumulative `entry_index_base` (with overflow checking), tombstoned
+  // paths are strictly excluded from all cold segments and fallbacks, and shadowed paths are never
+  // passed back to older segments.
+  let mut source_bytes_read = 0L
+  let mut logical_bytes_scanned = 0L
+  let mut blocks_read = 0
+  let mut tail_bytes_read = 0L
+  let mut zst_frames_decoded = 0
+  let mut zst_decompressed_bytes = 0L
+  let mut files_exact = 0
+  let mut files_appended = 0
+  let mut files_skipped = 0
+  let mut files_fallback = 0
+  let mut total_sql = sql_q[0]
+  let mut stopped_early = false
+  // Single forward pass (0..<n): each file is opened/read/fallen-back AT MOST ONCE, so concurrent
+  // appends can never cause mismatched entry indices between two passes.
+  // Tombstones mask older cold segments only (`oi = -1`): if the file is missing/0-byte it yields
+  // 0 hits; if it was recreated/appended after the tombstone, fallback scans the new file cleanly.
+  let per_file_hits : Array[Array[HistStep]] = []
+  let mut running_entries = 0L
+  for pi in 0..<paths.length() {
+    match history_check_stop(now_ms, deadline_ms, is_cancelled) {
+      Some(r) => return HistorySidecarCollectResult::Fallback(r)
+      None => ()
+    }
+    let (fpath, rt) = paths[pi]
+    let oi = if tombstoned[pi] { -1 } else { owners[pi] }
+    let is_tail = pi == paths.length() - 1
+    let base_idx = running_entries.to_int()
+    if oi < 0 {
+      match open_transcript_file_with(w, fpath, open_fn) {
+        Err(e) => return HistorySidecarCollectResult::Fallback(e)
+        Ok(None) => {
+          per_file_hits.push([])
+        }
+        Ok(Some((f, meta, is_zst))) => {
+          let _ = fs::close(w, f)
+          if meta.size == 0L && !is_zst {
+            per_file_hits.push([])
+          } else {
+            enqueue_history_sidecar_path(fpath, runtime=rt)
+            files_fallback = files_fallback + 1
+            match fallback_file(fpath, rt, base_idx, room, is_tail) {
+              Ok((cnt, hs)) => {
+                if cnt < 0L || running_entries > HISTORY_SIDECAR_MAX_BID || cnt > HISTORY_SIDECAR_MAX_BID - running_entries {
+                  return HistorySidecarCollectResult::Fallback("entry_index_overflow")
+                }
+                running_entries = running_entries + cnt
+                per_file_hits.push(hs)
+              }
+              Err(e) => return HistorySidecarCollectResult::Fallback(e)
+            }
+          }
+        }
+      }
+      continue
+    }
+    match fresh_cache {
+      Some(cache) => {
+        match cache.get(fpath) {
+          Some(rec) => {
+            match try_skip_unchanged_zero_hit_file(w, fpath, rt, rec, trust_append_only, eff_wall, open_fn) {
+              ZeroHitSkipOutcome::Skipped(ent) => {
+                if !is_tail {
+                  if running_entries > HISTORY_SIDECAR_MAX_BID || ent > HISTORY_SIDECAR_MAX_BID - running_entries {
+                    return HistorySidecarCollectResult::Fallback("entry_index_overflow")
+                  }
+                  running_entries = running_entries + ent
+                }
+                files_exact = files_exact + 1
+                files_skipped = files_skipped + 1
+                per_file_hits.push([])
+                continue
+              }
+              ZeroHitSkipOutcome::Empty => {
+                per_file_hits.push([])
+                continue
+              }
+              ZeroHitSkipOutcome::NotSkipped => ()
+              ZeroHitSkipOutcome::Abort(e) => return HistorySidecarCollectResult::Fallback(e)
+            }
+          }
+          None => ()
+        }
+      }
+      None => ()
+    }
+    let (entry, r) = match self.acquire_seg_reader(oi, wall_ms, allow_full_verify) {
+      Ok(pair) => pair
+      Err(e) => return HistorySidecarCollectResult::Fallback(e)
+    }
+    let seg_pre = find_seg_hits(precomputed_lookup, entry.id)
+    let seg_fv = if entry.sealed { false } else { allow_full_verify }
+    let eo : Array[Int64] = []
+    match r.core.collect_session_inner(
+      w, [(fpath, rt)], words, room, zstd_unpack, seg_pre, trust_append_only,
+      wall_ms, now_ms, deadline_ms, is_cancelled, max_candidate_blocks, open_file, Some(fallback_file),
+      allow_full_verify=seg_fv,
+      entry_index_base=base_idx,
+      require_tail_for_append=!is_tail,
+      entries_out=Some(eo),
+    ) {
+      HistorySidecarCollectResult::Collected(hs, st) => {
+        source_bytes_read = source_bytes_read + st.source_bytes_read
+        logical_bytes_scanned = logical_bytes_scanned + st.logical_bytes_scanned
+        blocks_read = blocks_read + st.blocks_read
+        tail_bytes_read = tail_bytes_read + st.tail_bytes_read
+        zst_frames_decoded = zst_frames_decoded + st.zst_frames_decoded
+        zst_decompressed_bytes = zst_decompressed_bytes + st.zst_decompressed_bytes
+        files_exact = files_exact + st.files_exact
+        files_appended = files_appended + st.files_appended
+        files_skipped = files_skipped + st.files_skipped
+        files_fallback = files_fallback + st.files_fallback
+        total_sql = total_sql + st.sql_queries
+        if !is_tail {
+          let file_cnt = if eo.length() > 0 && eo[0] >= 0L {
+            eo[0]
+          } else {
+            return HistorySidecarCollectResult::Fallback("missing_entry_count")
+          }
+          if running_entries > HISTORY_SIDECAR_MAX_BID || file_cnt > HISTORY_SIDECAR_MAX_BID - running_entries {
+            return HistorySidecarCollectResult::Fallback("entry_index_overflow")
+          }
+          running_entries = running_entries + file_cnt
+        }
+        per_file_hits.push(hs)
+      }
+      HistorySidecarCollectResult::Fallback(e) => return HistorySidecarCollectResult::Fallback(e)
+    }
+  }
+  let rev_hits : Array[HistStep] = []
+  let mut pi = per_file_hits.length() - 1
+  while pi >= 0 && !stopped_early {
+    for h in per_file_hits[pi] {
+      if rev_hits.length() >= room { stopped_early = true; break }
+      rev_hits.push(h)
+    }
+    pi = pi - 1
+  }
+  HistorySidecarCollectResult::Collected(rev_hits, HistorySidecarCollectStats::{
+    source_bytes_read, logical_bytes_scanned, blocks_read, tail_bytes_read,
+    zst_frames_decoded, zst_decompressed_bytes, files_exact, files_appended,
+    files_skipped, files_fallback, sql_queries: total_sql, stopped_early,
+  })
+}

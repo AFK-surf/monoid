@@ -114,14 +114,8 @@ fn ClientCore::newcomers_unanswered(self : ClientCore, ws : String) -> Unit {
     return
   }
   match self.evaluate_lock_topic(0L, protocol::Topic::{ name: "lock", params: [("workspace", base_codec::json_str(ws))] }) {
-    Some(protocol::CoreEvent::Value(_, v, _)) =>
-    match base_codec::json_get(v, "me") {
-      Some(me) =>
-      match base_codec::json_get(me, "newcomer") {
-        Some(base_codec::Json::Bool(true)) => self.newcomers_ask(ws, self.device_id)
-        _ => ()
-      }
-      None => ()
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Lock(v))) => {
+      if v.me is Some(me) && me.newcomer == Some(true) { self.newcomers_ask(ws, self.device_id) }
     }
     _ => ()
   }
@@ -238,10 +232,7 @@ fn ClientCore::newcomers_read_once(self : ClientCore, ws : String, key : String)
 /// Whether `ws` is in safe mode as its lock topic says it (`views/lock.ts` `safeNow`): its `locked`.
 fn ClientCore::newcomers_safe(self : ClientCore, ws : String) -> Bool {
   match self.evaluate_lock_topic(0L, protocol::Topic::{ name: "lock", params: [("workspace", base_codec::json_str(ws))] }) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => match base_codec::json_get(v, "locked") {
-      Some(base_codec::Json::Bool(true)) => true
-      _ => false
-    }
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Lock(v))) => v.locked
     _ => false
   }
 }
@@ -249,14 +240,7 @@ fn ClientCore::newcomers_safe(self : ClientCore, ws : String) -> Bool {
 /// Whether this device's person is a newcomer waiting to be let into `ws` (the `lock` topic's `me.newcomer`).
 fn ClientCore::newcomers_waiting(self : ClientCore, ws : String) -> Bool {
   match self.evaluate_lock_topic(0L, protocol::Topic::{ name: "lock", params: [("workspace", base_codec::json_str(ws))] }) {
-    Some(protocol::CoreEvent::Value(_, v, _)) =>
-    match base_codec::json_get(v, "me") {
-      Some(me) => match base_codec::json_get(me, "newcomer") {
-        Some(base_codec::Json::Bool(true)) => true
-        _ => false
-      }
-      None => false
-    }
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Lock(v))) => v.me is Some(me) && me.newcomer == Some(true)
     _ => false
   }
 }

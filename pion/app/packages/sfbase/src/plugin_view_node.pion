@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "signals"
@@ -182,54 +183,50 @@ pub fn plugin_place_answered(src : Source, ws : String) -> Bool {
 }
 
 ///|
-/// Whether `place` (`plugin:<id>/<view>`) is a full-width `main_page` plugin view in workspace `ws`.
-pub fn plugin_place_is_main_page(src : Source, ws : String, place : String) -> Bool {
-  guard plugins_on(ws) else { return false }
-  guard plugin_place_of(place) is Some((id, vid)) else { return false }
-  let station = plugin_views_station(src, ws)
-  guard station != "" else { return false }
-  let (name, params) = plugins_ask(ws, station, 0)
-  for row in settings::items(src.topic(name, params).get().value, "plugins") {
-    let r = Some(row)
-    if settings::text(r, "id") == id && settings::flag(r, "enabled") && settings::text(r, "state") == "ready" {
-      for mp in settings::items(r, "mainPages") {
-        if settings::text(Some(mp), "id") == vid {
-          return true
-        }
-      }
+fn plugin_slot_icon(slots : Option[core_bus::Rows[core_bus::TypedPluginSlotView]], vid : String) -> Option[String] {
+  if slots is Some(xs) {
+    for x in xs.items {
+      if x.id == vid { return Some(match x.icon { Some(ic) => if ic != "" { ic } else { "boxes" }; _ => "boxes" }) }
     }
   }
-  false
+  Option::None
+}
+
+fn plugin_ready_row(src : Source, ws : String, place : String) -> Option[(core_bus::TypedPluginRow, String)] {
+  guard plugins_on(ws) else { return Option::None }
+  guard plugin_place_of(place) is Some((id, vid)) else { return Option::None }
+  let station = plugin_views_station(src, ws)
+  guard station != "" else { return Option::None }
+  let (name, params) = plugins_ask(ws, station, 0)
+  guard plugins_view_of(src.topic(name, params).get().value) is Some(pv) else { return Option::None }
+  for row in pv.plugins.items {
+    if row.id == id && row.enabled && row.state == "ready" {
+      return Some((row, vid))
+    }
+  }
+  Option::None
+}
+
+///|
+/// Whether `place` (`plugin:<id>/<view>`) is a full-width `main_page` plugin view in workspace `ws`.
+pub fn plugin_place_is_main_page(src : Source, ws : String, place : String) -> Bool {
+  match plugin_ready_row(src, ws, place) {
+    Some((row, vid)) => plugin_slot_icon(row.main_pages, vid) is Some(_)
+    None => false
+  }
 }
 
 ///|
 /// The rail icon for `place` (`plugin:<id>/<view>`) in workspace `ws`, defaulting to `"boxes"`.
 pub fn plugin_place_icon(src : Source, ws : String, place : String) -> String {
-  guard plugins_on(ws) else { return "boxes" }
-  guard plugin_place_of(place) is Some((id, vid)) else { return "boxes" }
-  let station = plugin_views_station(src, ws)
-  guard station != "" else { return "boxes" }
-  let (name, params) = plugins_ask(ws, station, 0)
-  for row in settings::items(src.topic(name, params).get().value, "plugins") {
-    let r = Some(row)
-    if settings::text(r, "id") == id && settings::flag(r, "enabled") && settings::text(r, "state") == "ready" {
-      for mp in settings::items(r, "mainPages") {
-        let m = Some(mp)
-        if settings::text(m, "id") == vid {
-          let icon = settings::text(m, "icon")
-          return if icon != "" { icon } else { "boxes" }
-        }
-      }
-      for cl in settings::items(r, "chatListViews") {
-        let m = Some(cl)
-        if settings::text(m, "id") == vid {
-          let icon = settings::text(m, "icon")
-          return if icon != "" { icon } else { "boxes" }
-        }
-      }
+  match plugin_ready_row(src, ws, place) {
+    Some((row, vid)) =>
+    match plugin_slot_icon(row.main_pages, vid) {
+      Some(ic) => ic
+      None => plugin_slot_icon(row.chat_list_views, vid).unwrap_or("boxes")
     }
+    None => "boxes"
   }
-  "boxes"
 }
 
 ///|
@@ -243,33 +240,19 @@ pub fn plugin_rail_places(src : Source, ws : String) -> Array[(String, String)] 
   let station = plugin_views_station(src, ws)
   guard station != "" else { return out }
   let (name, params) = plugins_ask(ws, station, 0)
-  for row in settings::items(src.topic(name, params).get().value, "plugins") {
-    let r = Some(row)
-    if settings::flag(r, "enabled") && settings::text(r, "state") == "ready" {
-      let id = settings::text(r, "id")
-      let shown = if settings::text(r, "name") != "" { settings::text(r, "name") } else { id }
-      for view in settings::items(r, "views") {
-        match view {
-          codec::Json::String(vid) => out.push(("plugin:" + id + "/" + vid, shown))
-          _ => ()
+  guard plugins_view_of(src.topic(name, params).get().value) is Some(pv) else { return out }
+  for row in pv.plugins.items {
+    if row.enabled && row.state == "ready" {
+      let shown = if row.name != "" { row.name } else { row.id }
+      for vid in row.views.items { out.push(("plugin:" + row.id + "/" + vid, shown)) }
+      if row.main_pages is Some(mps) {
+        for mp in mps.items {
+          if mp.id != "" { out.push(("plugin:" + row.id + "/" + mp.id, if mp.title != "" { mp.title } else { shown })) }
         }
       }
-      for mp in settings::items(r, "mainPages") {
-        let m = Some(mp)
-        let vid = settings::text(m, "id")
-        if vid != "" {
-          let title = settings::text(m, "title")
-          let label = if title != "" { title } else { shown }
-          out.push(("plugin:" + id + "/" + vid, label))
-        }
-      }
-      for cl in settings::items(r, "chatListViews") {
-        let m = Some(cl)
-        let vid = settings::text(m, "id")
-        if vid != "" {
-          let title = settings::text(m, "title")
-          let label = if title != "" { title } else { shown }
-          out.push(("plugin:" + id + "/" + vid, label))
+      if row.chat_list_views is Some(cls) {
+        for cl in cls.items {
+          if cl.id != "" { out.push(("plugin:" + row.id + "/" + cl.id, if cl.title != "" { cl.title } else { shown })) }
         }
       }
     }
@@ -277,27 +260,29 @@ pub fn plugin_rail_places(src : Source, ws : String) -> Array[(String, String)] 
   out
 }
 
+fn plugin_entry_stops(
+  enabled : Bool,
+  state : String,
+  views : core_bus::Rows[String],
+  main_pages : Option[core_bus::Rows[core_bus::TypedPluginSlotView]],
+  chat_list_views : Option[core_bus::Rows[core_bus::TypedPluginSlotView]],
+  view : String,
+) -> String {
+  if !enabled { return "disabled" }
+  if state != "ready" { return state }
+  for vid in views.items {
+    if vid == view { return "" }
+  }
+  if plugin_slot_icon(main_pages, view) is Some(_) || plugin_slot_icon(chat_list_views, view) is Some(_) { "" } else { "removed" }
+}
+
 ///|
-/// Why the view's plugin may not run now, as the `plugin` topic's `pv` says it; "" where it may.
-pub fn plugin_view_stops(pv : Option[codec::Json], view : String) -> String {
+/// Why the view's plugin may not run now, as the `plugin` topic says it; "" where it may.
+pub fn plugin_view_stops(pv : Option[core_bus::TypedPluginView], view : String) -> String {
   match pv {
-    Some(codec::Json::Object(_)) => ()
-    _ => return "removed"
+    Some(p) => plugin_entry_stops(p.enabled, p.state, p.views, p.main_pages, p.chat_list_views, view)
+    None => "removed"
   }
-  if !settings::flag(pv, "enabled") {
-    return "disabled"
-  }
-  let state = settings::text(pv, "state")
-  if state != "ready" {
-    return state
-  }
-  let in_applets = collections::arr_iter(settings::items(pv, "views")).any(fn(x) { x == codec::Json::String(view) })
-  let in_pages = collections::arr_iter(settings::items(pv, "mainPages")).any(fn(x) { settings::text(Some(x), "id") == view })
-  let in_chat_lists = collections::arr_iter(settings::items(pv, "chatListViews")).any(fn(x) { settings::text(Some(x), "id") == view })
-  if !in_applets && !in_pages && !in_chat_lists {
-    return "removed"
-  }
-  ""
 }
 
 ///|
@@ -327,18 +312,20 @@ pub fn plugin_view_follow(src : Source, v : PluginView, ws : String, station : S
     return
   }
   v.detail_error_recoverable.set(false)
-  let why = plugin_view_stops(read.value, v.view)
+  let pv = plugin_detail_of(read.value)
+  let why = plugin_view_stops(pv, v.view)
   if why != "" {
     return stop(why)
   }
-  let sha = settings::text(read.value, "wasmSha256")
+  guard pv is Some(p) else { return stop("removed") }
+  let sha = p.wasm_sha256
   // (a plugin said to be ready with no module named: none to run)
   if sha == "" {
     return stop("invalid")
   }
   // (another manifest of the same module is another installed epoch, loaded anew: what a sign-in's panel names is the
   // manifest's. An entry refused for its API is not asked for again, nor its words said otherwise)
-  let entry = sha + ":" + pv_epoch_of(read.value)
+  let entry = sha + ":" + p.installed_epoch.to_string()
   if entry == v.entry {
     v.confirmed_entry = entry
     v.detail_confirmed.set(true)
@@ -385,19 +372,6 @@ pub fn plugin_view_follow(src : Source, v : PluginView, ws : String, station : S
       Err(e) => plugin_view_stop(v, "refused:" + settings::text(Some(e), "message"))
     }
   })
-}
-
-///|
-/// The installed epoch the `plugin` topic says of the view's plugin, as text ("": none).
-fn pv_epoch_of(pv : Option[codec::Json]) -> String {
-  match pv {
-    Some(codec::Json::Object(o)) =>
-    match collections::ordered_map_get_mapkey(o, "installedEpoch") {
-      Some(e) => e.stringify()
-      Option::None => ""
-    }
-    _ => ""
-  }
 }
 
 ///|
@@ -816,23 +790,15 @@ pub fn plugin_layer_opens_node(parent : view::View, v : PluginView, first : Page
 }
 
 ///|
-/// Whether `list_val` (a `plugins` topic page 0 object) proves that `view` of `plugin_id` may no longer run.
+/// Whether `list_val` (a `plugins` topic page 0 value) proves that `view` of `plugin_id` may no longer run.
 fn plugin_view_stops_in_list(list_val : Option[codec::Json], plugin_id : String, view_id : String) -> String {
-  let rows = settings::items(list_val, "plugins")
-  for row in rows {
-    if settings::text(Some(row), "id") == plugin_id {
-      return plugin_view_stops(Some(row), view_id)
+  guard plugins_view_of(list_val) is Some(pv) else { return "" }
+  for row in pv.plugins.items {
+    if row.id == plugin_id {
+      return plugin_entry_stops(row.enabled, row.state, row.views, row.main_pages, row.chat_list_views, view_id)
     }
   }
-  let total = match list_val {
-    Some(codec::Json::Object(o)) =>
-    match collections::ordered_map_get_mapkey(o, "total") {
-      Some(codec::Json::Number(n, _)) => n.to_int()
-      _ => 0
-    }
-    _ => 0
-  }
-  if total <= rows.length() { "removed" } else { "" }
+  if pv.total <= pv.plugins.items.length().to_int64() { "removed" } else { "" }
 }
 
 ///|

@@ -290,10 +290,10 @@ test "chat_opened_slim_json: what a chat's opened list shows of it is the same o
     for k in ["id", "thread", "title"] {
       om_must(base_codec::json_stringify(present::hw_at(whole_row, k)) == base_codec::json_stringify(present::hw_at(slim_row, k)), k + " kept as it stood")
     }
-    for k in ["seq", "text"] {
+    for k in ["seq", "text", "ts"] {
       om_must(base_codec::json_stringify(present::hw_at(present::hw_at(whole_row, "last"), k)) == base_codec::json_stringify(present::hw_at(present::hw_at(slim_row, "last"), k)), "last." + k + " kept as it stood")
     }
-    for k in ["quotes", "attachments", "author", "ts"] {
+    for k in ["quotes", "attachments", "author"] {
       om_must(base_codec::json_get(present::hw_at(slim_row, "last"), k).is_none(), "last." + k + " left out")
     }
     for k in ["opened", "people", "slack", "project", "tags", "clientKey", "pinnedAt", "hidden", "muted", "opener", "moved", "mine"] {

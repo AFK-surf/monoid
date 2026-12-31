@@ -26,6 +26,7 @@ pub struct NoticeGroupInfo {
   pub first_seq : Double
   pub last_seq : Double
   pub last_notice_seq : Double
+  pub last_notice_seq_i64 : Int64
   pub total : Int
   pub count : Int
   pub failed : Bool
@@ -448,7 +449,7 @@ fn sent_here_view(r : ChatRef, v : ChatView, list : Array[Entry]) -> (ChatView, 
   // (no more asked: letting it go is not offered under it)
   messages[at] = Message::{ ..m, asked: false, decision: Some(core_bus::TypedMessageDecision::{ resolved: true, dismissed: Some(false), text: Some(said), chosen: Option::None, chosen_options: Option::None, chosen_answers: Option::None, chosen_notes: Option::None }) }
   let asks = collections::arr_filter(v.asks, fn(seq) { seq != m.seq })
-  let made = ChatView::{ ..v, messages: messages, asks: asks, ask_clear: v.ask_clear && !asks.is_empty(), state: Option::None, state_ask: Option::None }
+  let made = ChatView::{ ..v, messages: messages, asks: asks, ask_clear: v.ask_clear && !asks.is_empty(), state: Option::None, state_ask: Option::None, ask_back: Option::None }
   let out = (made, chat_entries(made).0)
   // (of other words sent, or more than its readers are: let go)
   collections::arr_retain(kept, fn(m) { m.sending == sig })
@@ -513,7 +514,7 @@ pub fn notice_stands(m : Message) -> Bool {
   if !m.system {
     return false
   }
-  m.notice_standing is Some(_) || m.notice_note != "" || m.notice_said != "" || m.install is Some(_) || m.notice_software is Some(_) || m.notice_proxy_action != "" || (m.profile != "" && m.notice_profile_action != "") || m.notice_retry_session != "" || m.notice_again_session != "" || m.notice_continue_session != "" || m.notice_compact_session != "" || m.notice_reassign_session != ""
+  m.notice_standing is Some(_) || m.notice_note != "" || m.notice_said != "" || m.install is Some(_) || m.notice_software is Some(_) || m.notice_proxy_action != "" || (m.profile != "" && m.notice_profile_action != "") || m.notice_retry_session != "" || m.notice_again_session != "" || m.notice_continue_session != "" || m.notice_compact_session != "" || m.notice_afresh_session != "" || m.notice_reassign_session != ""
 }
 
 ///|
@@ -550,7 +551,7 @@ pub fn notice_fold_kind_raw(j : codec::Json) -> Int {
   if object(n, "standing") || object(n, "software") || object(s, "install") {
     return 0
   }
-  for key in ["note", "said", "proxyAction", "retrySession", "againSession", "continueSession", "compactSession", "reassignSession"] {
+  for key in ["note", "said", "proxyAction", "retrySession", "againSession", "continueSession", "compactSession", "afreshSession", "reassignSession"] {
     if settings::text(n, key) != "" {
       return 0
     }
@@ -590,7 +591,7 @@ fn chat_entry_message(out : Array[Entry], m : Message, unread : Option[Double]) 
           failed: m.notice_failed,
           last_said: m.said,
           opened_chats: kind == 2,
-          items: [prev, m],
+          items: [prev, m], last_notice_seq_i64: m.notice_last_seq_i64,
         })
       }
       Entry::NoticeGroup(g) if g.opened_chats == (kind == 2) => {
@@ -599,6 +600,7 @@ fn chat_entry_message(out : Array[Entry], m : Message, unread : Option[Double]) 
           ..g,
           last_seq: m.seq,
           last_notice_seq: m.notice_last_seq,
+          last_notice_seq_i64: m.notice_last_seq_i64,
           total: g.total + m_cnt,
           count: g.count + 1,
           failed: m.notice_failed,
@@ -765,9 +767,25 @@ struct ChatInput {
 }
 
 ///|
-/// A distinct key for each pair, without relying on a separator being absent from a station or session.
+/// Unified row identity key: stable across `ambiguous_chat_sessions` flips, distinguishing a row whose
+/// `chat_id` differs from its `session` (`X(id="X", session="B")`).
+pub fn chat_ref_key(r : ChatRef) -> String {
+  let base = chat_key_of(r.station, r.session)
+  if r.chat_id != "" && r.chat_id != r.session { base + "\u{0}" + r.chat_id } else { base }
+}
+
+///|
+/// Whether two `ChatRef`s refer to the same row: two named rows with different `chat_id` never match,
+/// while a bare notice/URL ref (`chat_id == ""`) matches an existing row on the same `(station, session)`.
+pub fn chat_same_row(a : ChatRef, b : ChatRef) -> Bool {
+  if a.station != b.station || a.session != b.session { return false }
+  if a.chat_id != "" && b.chat_id != "" { a.chat_id == b.chat_id } else { true }
+}
+
+///|
+/// A distinct key for each chat row identity (`chat_ref_key`).
 fn chat_inputs_key(r : ChatRef) -> String {
-  chat_key_of(r.station, r.session)
+  chat_ref_key(r)
 }
 
 ///|
@@ -778,11 +796,13 @@ fn chat_key_of(station : String, session : String) -> String {
 }
 
 ///|
-/// The key of the chat a `chat` topic's `params` (chat_params') ask for (chat_inputs_key's): what chat_seeds_put keeps
-/// what was read of it by.
+/// The key of the chat a `chat` topic's `params` (chat_params') ask for, strictly isomorphic to `chat_ref_key`.
 fn chat_params_key(params : collections::OrderedMap[String, codec::Json]) -> String {
   let p = Some(codec::Json::Object(params))
-  chat_key_of(settings::text(p, "station"), settings::text(p, "session"))
+  let sess = settings::text(p, "session")
+  let base = chat_key_of(settings::text(p, "station"), sess)
+  let cid = settings::text(p, "chatId")
+  if cid != "" && cid != sess { base + "\u{0}" + cid } else { base }
 }
 
 ///|
@@ -1228,7 +1248,7 @@ pub fn linger_tick(c : ui::Ctx, src : Source, in_front~ : Bool) -> Unit {
       Some(i) => (utf16::exact_view(rk, end=i), utf16::exact_view(rk, start=i + 1))
       None => continue
     }
-    let r : ChatRef = ChatRef::{ station: station, session: session, title: "", station_name: "" }
+    let r : ChatRef = ChatRef::{ station: station, session: session, title: "", station_name: "", chat_id: "" }
     let page_src = page_source_for_chat(src, r)
     if physical_equal(page_src, src) {
       continue
@@ -1848,10 +1868,20 @@ pub fn chat_latest_now(src : Source, r : ChatRef, v : ChatView, what : String, s
 
 ///|
 pub fn focus_chat(r : ChatRef, v : ChatView, end : Option[Bool]) -> codec::Json {
-  let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("session", codec::Json::String(r.session))])
-  match v.thread {
-    Some(th) if !v.thread_moved => o.set("thread", codec::Json::Number(th, Option::None))
-    _ => ()
+  let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(chat_thread_station(r, v))), ("session", codec::Json::String(r.session))])
+  let eff_id = match v.chat_id {
+    Some(cid) if cid != "" => cid
+    _ => r.chat_id
+  }
+  if eff_id != "" && (eff_id != r.session || chat_session_ambiguous(r.station, r.session)) {
+    o.set("id", codec::Json::String(eff_id))
+  }
+  match v.thread_i64 {
+    Some(th) => o.set("thread", codec::Json::Number(th.to_double(), Some(th.to_string())))
+    _ => match v.thread {
+      Some(th) => o.set("thread", codec::Json::Number(th, Some(th.to_int64().to_string())))
+      _ => ()
+    }
   }
   match end {
     Some(e) => o.set("end", (if e { codec::Json::True } else { codec::Json::False }))

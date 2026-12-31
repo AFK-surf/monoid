@@ -221,7 +221,7 @@ test "a text read: where it was left, a tap brings its bars, the contents go to 
 test "＋'s Station 文件: a file ticked in a folder lent goes into the chat's draft, named by its path" {
   new_run()
   let src = sffixture::fixture("chat")
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/drive_wbtest.mbt:204:11-204:100@stillfail")
   let log = t.drive("tap icon:plus\ntap Station 文件\nuntil 所有位置\nuntil 主目录\ntap =文档\nuntil 整个文件夹\ntap 发布清单.md\ntap 添加 1 个\ngone 所有位置\n")
   if !(log.contains("EXIT 0")) { panic("assertion failed at drive_wbtest.mbt:208: \{repr_array(collections::arr_map(log, fn(x) { utf16::debug_quote(x) }))}") }

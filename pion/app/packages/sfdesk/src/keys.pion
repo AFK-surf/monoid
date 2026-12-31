@@ -275,7 +275,7 @@ fn neighbour_of(src : sfbase::Source, w : sfbase::Workspace, way : Int) -> Optio
     }
   }
   collections::opt_map(row_beside(rows, fn(item) { sfbase::row_is(item, open) }, way), fn(item) {
-    fn() { sfbase::open_page(.Chat(sfbase::ChatRef::{ station: item.station, session: item.session, title: item.title, station_name: item.station_name })) }
+    fn() { sfbase::open_page(.Chat(sfbase::ChatRef::{ station: item.station, session: item.session, title: item.title, station_name: item.station_name, chat_id: item.id })) }
   })
 }
 

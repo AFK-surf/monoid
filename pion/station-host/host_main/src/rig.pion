@@ -519,7 +519,7 @@ fn serve_rig(
             }) })
           }
           let _ = plane.own_ports(own_ports(w, mcp, api, control))
-          spawn(owners, fn() -> Unit { host_mesh::owner_thread(owners, "presence", fn(owners : Scope) -> Unit { host_mesh::run_presence(w, data, ver, host_native::cloud_files(w), move key, plane, app=app) }) })
+          spawn(owners, fn() -> Unit { host_mesh::owner_thread(owners, "presence", fn(owners : Scope) -> Unit { host_mesh::run_presence(w, data, ver, host_native::cloud_files(w), move key, plane, app=app, async_disk=true) }) })
           let local_admin = env_get(w, "STILLFAIL_LOCAL_ADMIN") == Some("1")
           scope(w, fn(s : Scope) -> Unit {
             // (the local status's door, the last, only where its socket was had)

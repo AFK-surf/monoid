@@ -68,6 +68,7 @@ test "ops_request_equiv: session, chat and station admin ops" {
     ("session.compact", "{\"station\":\"ws1/st1\",\"key\":\"a/b?c#d\"}", "POST", "/sessions/a%2Fb%3Fc%23d/compact", "null", eff_sess),
     ("session.clear", "{\"station\":\"ws1/st1\",\"key\":\"a/b?c#d\"}", "POST", "/sessions/a%2Fb%3Fc%23d/clear", "null", eff_sess),
     ("session.clear", "{\"station\":\"ws1/st1\",\"key\":\"a/b?c#d\",\"readBack\":true}", "POST", "/sessions/a%2Fb%3Fc%23d/clear", "{\"readBack\":true}", eff_sess),
+    ("session.clear", "{\"station\":\"ws1/st1\",\"key\":\"a/b?c#d\",\"readBack\":true,\"continue\":true,\"thread\":3,\"seq\":4}", "POST", "/sessions/a%2Fb%3Fc%23d/clear", "{\"readBack\":true,\"continue\":true,\"thread\":3,\"seq\":4}", eff_sess),
     ("session.delete", "{\"station\":\"ws1/st1\",\"key\":\"a/b?c#d\"}", "DELETE", "/sessions/a%2Fb%3Fc%23d", "null", eff_sess),
     ("session.delete", "{\"station\":\"ws1/st1\",\"key\":\"a/b?c#d\",\"cascade\":true,\"targets\":[{\"station\":\"ws1/st1\",\"keys\":[\"k1\"]}]}", "POST", "/sessions/delete", "{\"root\":\"a/b?c#d\",\"subchats\":[\"k1\"]}", eff_sess),
     ("session.delete", "{\"station\":\"ws1/st1\",\"key\":\"a/b?c#d\",\"cascade\":true,\"keptByPreview\":true,\"targets\":[]}", "POST", "/sessions/delete", "{\"root\":\"a/b?c#d\",\"keepRoot\":true,\"subchats\":[]}", eff_sess),

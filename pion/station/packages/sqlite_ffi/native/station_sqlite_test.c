@@ -371,8 +371,18 @@ int sqlite3_config(int op, ...) {
     return 0;
 }
 
+static int64_t g_mock_open_calls = 0;
+static int64_t g_mock_close_calls = 0;
+static pthread_mutex_t g_derived_pause_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_derived_pause_cv = PTHREAD_COND_INITIALIZER;
+static const char *g_derived_pause_path = NULL;
+static int g_derived_pause_entered = 0;
+static int g_derived_pause_release = 0;
+
 int sqlite3_open_v2(const char *filename, sqlite3 **db, int flags, const char *vfs) {
     (void)vfs;
+    REQUIRE((flags & STQ_OPEN_DERIVED) == 0);
+    __atomic_add_fetch(&g_mock_open_calls, 1, __ATOMIC_RELAXED);
 #ifndef _WIN32
     pthread_mutex_lock(&g_open_barrier_mu);
     int hit_barrier = (g_open_barrier_path != NULL && filename != NULL && strcmp(filename, g_open_barrier_path) == 0);
@@ -385,6 +395,15 @@ int sqlite3_open_v2(const char *filename, sqlite3 **db, int flags, const char *v
     }
     pthread_mutex_unlock(&g_open_barrier_mu);
 #endif
+    pthread_mutex_lock(&g_derived_pause_mu);
+    if (g_derived_pause_path != NULL && filename != NULL && strcmp(filename, g_derived_pause_path) == 0) {
+        g_derived_pause_entered = 1;
+        pthread_cond_broadcast(&g_derived_pause_cv);
+        while (!g_derived_pause_release) {
+            pthread_cond_wait(&g_derived_pause_cv, &g_derived_pause_mu);
+        }
+    }
+    pthread_mutex_unlock(&g_derived_pause_mu);
     if (filename == NULL || strcmp(filename, "fail_open") == 0) {
         *db = NULL;
         return 14; // SQLITE_CANTOPEN
@@ -598,6 +617,7 @@ static _Thread_local int no_ckpt_at_close;
 
 int sqlite3_close_v2(sqlite3 *db) {
     no_ckpt_at_close = db != NULL ? db->no_ckpt : -1;
+    __atomic_add_fetch(&g_mock_close_calls, 1, __ATOMIC_RELAXED);
     closed++;
     free(db);
     return 0;
@@ -1687,6 +1707,377 @@ static void test_handover_close(void) {
     REQUIRE(stq_close(first) == 0 && no_ckpt_at_close == 1);
     stq_set_no_ckpt_on_close_all(0);
     REQUIRE(stq_close(second) == 0 && no_ckpt_at_close == 0);
+}
+
+typedef struct stq_takeover_job {
+    int64_t handle;
+    int32_t take_rc;
+    int64_t used_while_held;
+    int32_t close_rc;
+} stq_takeover_job_t;
+
+static void *stq_derived_takeover_worker(void *arg) {
+    stq_takeover_job_t *job = (stq_takeover_job_t *)arg;
+    job->take_rc = stq_take_over(job->handle, 100);
+    job->used_while_held = stq_table_use(4);
+    job->close_rc = stq_close(job->handle);
+    return NULL;
+}
+
+typedef struct stq_derived_race_shared {
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    int done_open;
+    int release_close;
+} stq_derived_race_shared_t;
+
+typedef struct stq_derived_race_job {
+    stq_derived_race_shared_t *shared;
+    const char *path;
+    int64_t handle;
+    int32_t close_rc;
+} stq_derived_race_job_t;
+
+static void *stq_derived_race_worker(void *arg) {
+    stq_derived_race_job_t *job = (stq_derived_race_job_t *)arg;
+    job->handle = stq_open(job->path, 6 | STQ_OPEN_DERIVED, 0);
+    pthread_mutex_lock(&job->shared->mu);
+    job->shared->done_open++;
+    pthread_cond_broadcast(&job->shared->cv);
+    while (!job->shared->release_close) {
+        pthread_cond_wait(&job->shared->cv, &job->shared->mu);
+    }
+    pthread_mutex_unlock(&job->shared->mu);
+    if (job->handle > 0) {
+        job->close_rc = stq_close(job->handle);
+    }
+    return NULL;
+}
+
+typedef struct stq_derived_stress_shared {
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    int done_open;
+    int release_close;
+    int total_threads;
+} stq_derived_stress_shared_t;
+
+typedef struct stq_derived_stress_job {
+    stq_derived_stress_shared_t *shared;
+    int ok_count;
+    int nomem_count;
+} stq_derived_stress_job_t;
+
+static void *stq_derived_stress_worker(void *arg) {
+    stq_derived_stress_job_t *job = (stq_derived_stress_job_t *)arg;
+    int64_t handles[16];
+    int n = 0;
+    for (int i = 0; i < 16; i++) {
+        int64_t h = stq_open(":memory:", 6 | STQ_OPEN_DERIVED, 0);
+        int64_t cur = stq_table_use(4);
+        int64_t peak = stq_table_use(5);
+        REQUIRE(cur <= (int64_t)STQ_MAX_DERIVED_DBS);
+        REQUIRE(peak <= (int64_t)STQ_MAX_DERIVED_DBS);
+        if (h > 0) {
+            handles[n++] = h;
+            job->ok_count++;
+        } else {
+            REQUIRE(h == -7);
+            job->nomem_count++;
+        }
+    }
+    pthread_mutex_lock(&job->shared->mu);
+    job->shared->done_open++;
+    if (job->shared->done_open >= job->shared->total_threads) {
+        pthread_cond_broadcast(&job->shared->cv);
+    }
+    while (!job->shared->release_close) {
+        pthread_cond_wait(&job->shared->cv, &job->shared->mu);
+    }
+    pthread_mutex_unlock(&job->shared->mu);
+    for (int i = 0; i < n; i++) {
+        REQUIRE(stq_close(handles[i]) == 0);
+    }
+    return NULL;
+}
+
+static void test_derived_slot_budget(void) {
+    REQUIRE(STQ_MAX_DBS == 256u);
+    REQUIRE(STQ_RESERVED_PRIMARY_DBS == 64u);
+    REQUIRE(STQ_MAX_DERIVED_DBS == 64u);
+    REQUIRE(STQ_OPEN_DERIVED == 0x40000000);
+    REQUIRE(stq_table_use(0) == 0);
+    REQUIRE(stq_table_use(4) == 0);
+    REQUIRE(stq_table_use(6) == -1);
+
+    // 0. Failure-path rollbacks: open error (-14) and missing-file BUSY (-5) release derived reservation.
+    {
+        REQUIRE(stq_open("fail_open", 6 | STQ_OPEN_DERIVED, 0) == -14);
+        REQUIRE(stq_table_use(0) == 0 && stq_table_use(4) == 0);
+#ifndef _WIN32
+        REQUIRE(stq_open("no_such_dir_stq_rb/missing.db", 6 | STQ_OPEN_DERIVED, 0) == -5);
+        REQUIRE(stq_table_use(0) == 0 && stq_table_use(4) == 0);
+#endif
+    }
+
+    // 1. Derived hard cap (64): 65th fast-rejects without calling sqlite3_open_v2; primary still succeeds.
+    {
+        int64_t derived[STQ_MAX_DERIVED_DBS];
+        for (uint32_t i = 0; i < STQ_MAX_DERIVED_DBS; i++) {
+            derived[i] = stq_open(":memory:", 6 | STQ_OPEN_DERIVED, 0);
+            REQUIRE(derived[i] > 0);
+            sqlite3 *conn = __atomic_load_n(&g_last_opened, __ATOMIC_RELAXED);
+            REQUIRE(conn != NULL && (conn->flags & STQ_OPEN_DERIVED) == 0);
+        }
+        REQUIRE(stq_table_use(4) == (int64_t)STQ_MAX_DERIVED_DBS);
+        REQUIRE(stq_table_use(5) == (int64_t)STQ_MAX_DERIVED_DBS);
+        int64_t calls_before = __atomic_load_n(&g_mock_open_calls, __ATOMIC_RELAXED);
+        REQUIRE(stq_open(":memory:", 6 | STQ_OPEN_DERIVED, 0) == -7);
+        REQUIRE(__atomic_load_n(&g_mock_open_calls, __ATOMIC_RELAXED) == calls_before);
+
+        int64_t primary = stq_open(":memory:", 6, 0);
+        REQUIRE(primary > 0);
+        REQUIRE(stq_table_use(4) == (int64_t)STQ_MAX_DERIVED_DBS);
+        REQUIRE(stq_close(primary) == 0);
+
+        // 2. let_go -> take_over -> close keeps derived count steady until close, then frees slot.
+        int64_t handed = stq_let_go(derived[0]);
+        REQUIRE(handed > 0);
+        REQUIRE(stq_table_use(4) == (int64_t)STQ_MAX_DERIVED_DBS);
+        REQUIRE(stq_open(":memory:", 6 | STQ_OPEN_DERIVED, 0) == -7);
+        stq_takeover_job_t tjob = { handed, -1, -1, -1 };
+        pthread_t tth;
+        REQUIRE(pthread_create(&tth, NULL, stq_derived_takeover_worker, &tjob) == 0);
+        REQUIRE(pthread_join(tth, NULL) == 0);
+        REQUIRE(tjob.take_rc == 0 && tjob.used_while_held == (int64_t)STQ_MAX_DERIVED_DBS && tjob.close_rc == 0);
+        REQUIRE(stq_table_use(4) == (int64_t)STQ_MAX_DERIVED_DBS - 1);
+        derived[0] = stq_open(":memory:", 6 | STQ_OPEN_DERIVED, 0);
+        REQUIRE(derived[0] > 0);
+        REQUIRE(stq_table_use(4) == (int64_t)STQ_MAX_DERIVED_DBS);
+        for (uint32_t i = 0; i < STQ_MAX_DERIVED_DBS; i++) {
+            REQUIRE(stq_close(derived[i]) == 0);
+        }
+        REQUIRE(stq_table_use(4) == 0);
+        REQUIRE(stq_table_use(5) == (int64_t)STQ_MAX_DERIVED_DBS);
+    }
+
+    // 3. Reserved primary slots (64): at 192 primaries derived fast-rejects; primaries fill to 256.
+    {
+        int64_t primaries[STQ_MAX_DBS];
+        uint32_t soft_limit = STQ_MAX_DBS - STQ_RESERVED_PRIMARY_DBS;
+        for (uint32_t i = 0; i < soft_limit; i++) {
+            primaries[i] = stq_open(":memory:", 6, 0);
+            REQUIRE(primaries[i] > 0);
+        }
+        int64_t calls_before = __atomic_load_n(&g_mock_open_calls, __ATOMIC_RELAXED);
+        REQUIRE(stq_open(":memory:", 6 | STQ_OPEN_DERIVED, 0) == -7);
+        REQUIRE(__atomic_load_n(&g_mock_open_calls, __ATOMIC_RELAXED) == calls_before);
+
+        for (uint32_t i = soft_limit; i < STQ_MAX_DBS; i++) {
+            primaries[i] = stq_open(":memory:", 6, 0);
+            REQUIRE(primaries[i] > 0);
+        }
+        REQUIRE(stq_table_use(0) == (int64_t)STQ_MAX_DBS);
+        REQUIRE(stq_open(":memory:", 6, 0) == -7);
+        REQUIRE(stq_close(primaries[STQ_MAX_DBS - 1]) == 0);
+        REQUIRE(stq_open(":memory:", 6 | STQ_OPEN_DERIVED, 0) == -7);
+        for (uint32_t i = soft_limit - 1; i < STQ_MAX_DBS - 1; i++) {
+            REQUIRE(stq_close(primaries[i]) == 0);
+        }
+        int64_t d = stq_open(":memory:", 6 | STQ_OPEN_DERIVED, 0);
+        REQUIRE(d > 0);
+        REQUIRE(stq_table_use(4) == 1);
+        REQUIRE(stq_close(d) == 0);
+        for (uint32_t i = 0; i < soft_limit - 1; i++) {
+            REQUIRE(stq_close(primaries[i]) == 0);
+        }
+        REQUIRE(stq_table_use(0) == 0 && stq_table_use(4) == 0);
+    }
+
+    // 4. In-flight derived reservation at 63/64: 64th paused inside sqlite3_open_v2 blocks 65th BEFORE open_v2.
+    {
+        int64_t held[STQ_MAX_DERIVED_DBS - 1];
+        for (uint32_t i = 0; i < STQ_MAX_DERIVED_DBS - 1; i++) {
+            held[i] = stq_open(":memory:", 6 | STQ_OPEN_DERIVED, 0);
+            REQUIRE(held[i] > 0);
+        }
+        const char *pause_path = ":memory:";
+#ifndef _WIN32
+        char rdir[] = "/tmp/stq_drv_pause_XXXXXX";
+        char rfile[256];
+        REQUIRE(mkdtemp(rdir) != NULL);
+        int fds_base = count_open_fds_bounded();
+        snprintf(rfile, sizeof(rfile), "%s/derived.db", rdir);
+        int fd = open(rfile, O_CREAT | O_RDWR, 0600);
+        REQUIRE(fd >= 0);
+        close(fd);
+        pause_path = rfile;
+#endif
+        pthread_mutex_lock(&g_derived_pause_mu);
+        g_derived_pause_path = pause_path;
+        g_derived_pause_entered = 0;
+        g_derived_pause_release = 0;
+        pthread_mutex_unlock(&g_derived_pause_mu);
+
+        stq_derived_race_shared_t rshared = { PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, 0 };
+        stq_derived_race_job_t rj = { &rshared, pause_path, 0, 0 };
+        pthread_t rth;
+        REQUIRE(pthread_create(&rth, NULL, stq_derived_race_worker, &rj) == 0);
+
+        pthread_mutex_lock(&g_derived_pause_mu);
+        while (!g_derived_pause_entered) {
+            pthread_cond_wait(&g_derived_pause_cv, &g_derived_pause_mu);
+        }
+        pthread_mutex_unlock(&g_derived_pause_mu);
+
+        REQUIRE(stq_table_use(4) == (int64_t)STQ_MAX_DERIVED_DBS);
+        REQUIRE(stq_table_use(5) == (int64_t)STQ_MAX_DERIVED_DBS);
+        int64_t calls_before = __atomic_load_n(&g_mock_open_calls, __ATOMIC_RELAXED);
+        REQUIRE(stq_open(":memory:", 6 | STQ_OPEN_DERIVED, 0) == -7);
+        REQUIRE(__atomic_load_n(&g_mock_open_calls, __ATOMIC_RELAXED) == calls_before);
+
+        pthread_mutex_lock(&g_derived_pause_mu);
+        g_derived_pause_release = 1;
+        pthread_cond_broadcast(&g_derived_pause_cv);
+        pthread_mutex_unlock(&g_derived_pause_mu);
+
+        pthread_mutex_lock(&rshared.mu);
+        while (rshared.done_open < 1) {
+            pthread_cond_wait(&rshared.cv, &rshared.mu);
+        }
+        pthread_mutex_unlock(&rshared.mu);
+
+        pthread_mutex_lock(&g_derived_pause_mu);
+        g_derived_pause_path = NULL;
+        pthread_mutex_unlock(&g_derived_pause_mu);
+
+        REQUIRE(rj.handle > 0);
+        REQUIRE(stq_table_use(4) == (int64_t)STQ_MAX_DERIVED_DBS);
+
+        pthread_mutex_lock(&rshared.mu);
+        rshared.release_close = 1;
+        pthread_cond_broadcast(&rshared.cv);
+        pthread_mutex_unlock(&rshared.mu);
+        REQUIRE(pthread_join(rth, NULL) == 0);
+        REQUIRE(rj.close_rc == 0);
+        for (uint32_t i = 0; i < STQ_MAX_DERIVED_DBS - 1; i++) {
+            REQUIRE(stq_close(held[i]) == 0);
+        }
+        REQUIRE(stq_table_use(0) == 0 && stq_table_use(4) == 0);
+        REQUIRE(stq_table_use(5) == (int64_t)STQ_MAX_DERIVED_DBS);
+#ifndef _WIN32
+        unlink(rfile);
+        rmdir(rdir);
+        REQUIRE(count_open_fds_bounded() == fds_base);
+#endif
+    }
+
+    // 5. Reserved-slot rollback on 191->192 race: in-flight derived fails recheck, closes db, rolls back count & stamp.
+    {
+        uint32_t soft_limit = STQ_MAX_DBS - STQ_RESERVED_PRIMARY_DBS;
+        int64_t primaries[STQ_MAX_DBS - STQ_RESERVED_PRIMARY_DBS];
+        for (uint32_t i = 0; i < soft_limit - 1; i++) {
+            primaries[i] = stq_open(":memory:", 6, 0);
+            REQUIRE(primaries[i] > 0);
+        }
+        const char *rb_path = "derived_rb.db";
+#ifndef _WIN32
+        char rdir[] = "/tmp/stq_drv_rb_XXXXXX";
+        char rfile[256];
+        REQUIRE(mkdtemp(rdir) != NULL);
+        int fds_base = count_open_fds_bounded();
+        snprintf(rfile, sizeof(rfile), "%s/rollback.db", rdir);
+        int fd = open(rfile, O_CREAT | O_RDWR, 0600);
+        REQUIRE(fd >= 0);
+        close(fd);
+        rb_path = rfile;
+#endif
+        int64_t closes_before = __atomic_load_n(&g_mock_close_calls, __ATOMIC_RELAXED);
+        pthread_mutex_lock(&g_derived_pause_mu);
+        g_derived_pause_path = rb_path;
+        g_derived_pause_entered = 0;
+        g_derived_pause_release = 0;
+        pthread_mutex_unlock(&g_derived_pause_mu);
+
+        stq_derived_race_shared_t rshared = { PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, 1 };
+        stq_derived_race_job_t rj = { &rshared, rb_path, 0, 0 };
+        pthread_t rth;
+        REQUIRE(pthread_create(&rth, NULL, stq_derived_race_worker, &rj) == 0);
+
+        pthread_mutex_lock(&g_derived_pause_mu);
+        while (!g_derived_pause_entered) {
+            pthread_cond_wait(&g_derived_pause_cv, &g_derived_pause_mu);
+        }
+        pthread_mutex_unlock(&g_derived_pause_mu);
+
+        REQUIRE(stq_table_use(4) == 1);
+        primaries[soft_limit - 1] = stq_open(":memory:", 6, 0);
+        REQUIRE(primaries[soft_limit - 1] > 0);
+        REQUIRE(stq_table_use(0) == (int64_t)soft_limit);
+
+        pthread_mutex_lock(&g_derived_pause_mu);
+        g_derived_pause_release = 1;
+        pthread_cond_broadcast(&g_derived_pause_cv);
+        pthread_mutex_unlock(&g_derived_pause_mu);
+
+        REQUIRE(pthread_join(rth, NULL) == 0);
+        pthread_mutex_lock(&g_derived_pause_mu);
+        g_derived_pause_path = NULL;
+        pthread_mutex_unlock(&g_derived_pause_mu);
+
+        REQUIRE(rj.handle == -7);
+        REQUIRE(__atomic_load_n(&g_mock_close_calls, __ATOMIC_RELAXED) == closes_before + 1);
+        REQUIRE(stq_table_use(4) == 0);
+        REQUIRE(stq_table_use(0) == (int64_t)soft_limit);
+        for (uint32_t i = 0; i < soft_limit; i++) {
+            REQUIRE(stq_close(primaries[i]) == 0);
+        }
+        REQUIRE(stq_table_use(0) == 0 && stq_table_use(4) == 0);
+#ifndef _WIN32
+        unlink(rfile);
+        rmdir(rdir);
+        REQUIRE(count_open_fds_bounded() == fds_base);
+#endif
+    }
+
+    // 6. Concurrent contention: 8 threads x 16 derived attempts (128 total), primary unblocked.
+    {
+        stq_derived_stress_shared_t shared = { PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, 0, 8 };
+        stq_derived_stress_job_t jobs[8];
+        pthread_t threads[8];
+        for (int i = 0; i < 8; i++) {
+            jobs[i].shared = &shared;
+            jobs[i].ok_count = 0;
+            jobs[i].nomem_count = 0;
+            REQUIRE(pthread_create(&threads[i], NULL, stq_derived_stress_worker, &jobs[i]) == 0);
+        }
+        pthread_mutex_lock(&shared.mu);
+        while (shared.done_open < shared.total_threads) {
+            pthread_cond_wait(&shared.cv, &shared.mu);
+        }
+        pthread_mutex_unlock(&shared.mu);
+        REQUIRE(stq_table_use(4) == (int64_t)STQ_MAX_DERIVED_DBS);
+        REQUIRE(stq_table_use(5) == (int64_t)STQ_MAX_DERIVED_DBS);
+        int64_t primary = stq_open(":memory:", 6, 0);
+        REQUIRE(primary > 0);
+        REQUIRE(stq_close(primary) == 0);
+
+        pthread_mutex_lock(&shared.mu);
+        shared.release_close = 1;
+        pthread_cond_broadcast(&shared.cv);
+        pthread_mutex_unlock(&shared.mu);
+
+        int total_ok = 0, total_nomem = 0;
+        for (int i = 0; i < 8; i++) {
+            REQUIRE(pthread_join(threads[i], NULL) == 0);
+            total_ok += jobs[i].ok_count;
+            total_nomem += jobs[i].nomem_count;
+        }
+        REQUIRE(total_ok == (int)STQ_MAX_DERIVED_DBS);
+        REQUIRE(total_nomem == 128 - (int)STQ_MAX_DERIVED_DBS);
+        REQUIRE(stq_table_use(0) == 0 && stq_table_use(4) == 0);
+        REQUIRE(stq_table_use(5) <= (int64_t)STQ_MAX_DERIVED_DBS);
+    }
 }
 
 int main(void) {
@@ -3386,6 +3777,8 @@ int main(void) {
         REQUIRE(stq_close(h2) == 0);
         REQUIRE(no_ckpt_at_close == 1);
     }
+
+    test_derived_slot_budget();
 
     printf("station_sqlite_test: ALL PASSED\n");
     return 0;

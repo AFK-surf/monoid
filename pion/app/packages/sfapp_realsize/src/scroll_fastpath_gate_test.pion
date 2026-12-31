@@ -451,6 +451,9 @@ test "scroll fastpath gate: 351×805 Home in Comma's look, edge blurs on" {
 // (measured 2026-12-18 at invar 8be56038: rest 518 drawn, 144 off the window, 6.01 MP other, 0.20 glass; dragged and
 // flung 528 avg insts/frame, at most 212 off it; 60 frames: 51 shifted, 7 whole, whole for diff 2, list 5, rebind 0,
 // capture 0; flattened for its cycle mark alone)
+// (most off the window 230 -> 250, 2026-12-31: how much of a frame is off it goes by where its rows' edges stand to the
+// window's as the ride begins. Begun at 16 places, each 3 further down, it was at most 242 both before and after the cards'
+// new look, which only made another of them this run's)
 test "scroll fastpath gate: 351×805 chat in Comma's look, edge blurs on" {
   let g = fp_run(true, 351.0, 805.0, "chat")
   let over : Array[String] = []
@@ -463,7 +466,7 @@ test "scroll fastpath gate: 351×805 chat in Comma's look, edge blurs on" {
   // (the view's cull keeps rows above the window drawn)
   fp_at_most(over, "rest off the window", g.off_l + g.off_r + g.off_t + g.off_b, 150)
   fp_at_most(over, "drawn a frame dragged", g.avg_insts, 550)
-  fp_at_most(over, "most off the window dragged or flung", g.max_drag_off, 230)
+  fp_at_most(over, "most off the window dragged or flung", g.max_drag_off, 250)
   fp_at_most_d(over, "rest MP painted (not glass)", g.mpx_other, 6.2)
   fp_at_most_d(over, "rest MP of glass", g.mpx_glass, 0.25)
   fp_at_least(over, "columns the scroll's fast path shifted", g.shifts, 48)

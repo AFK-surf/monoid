@@ -97,15 +97,17 @@ test "station_model_head: equivalence, zero duplicate profiles, sentinels/inline
   ch_must(res.get(s_bad) == Some(None) && res.get(s_arr) == Some(None), "invalid/non-object returns None")
   // Flush staged addresses: only s1..s5 + s_nul persist; NONE store profile object content (only integer placeholder).
   let _ = core.overview_cache.model_row_fills.flush_turn(db)
-  ch_must(smh_count(core) == 6, "only 6 split/no-profile stations persisted: " + smh_count(core).to_string())
-  for a in [s1, s2, s3, s4, s5, s_nul] {
+  ch_must(smh_count(core) == 7, "6 split/no-profile + 1 inline(profiles_n=-2) stations persisted: " + smh_count(core).to_string())
+  for a in [s1, s2, s3, s4, s5, s_nul, s_inl] {
     let (hjson, pn) = smh_row(db, a).unwrap_or(("", -99))
     ch_must(!hjson.contains("\"email\"") && !hjson.contains("\"quota\"") && !hjson.contains("\"loginCommand\""), "zero duplicate profile content in head json for " + a)
-    if a == s2 { ch_must(hjson == "{}" && pn == -1, "s2 empty head + profiles_n=-1") }
-    if a == s5 { ch_must(hjson == "{\"profiles\":1}" && pn == 1, "s5 only-profiles placeholder + profiles_n=1") }
-    if a == s_nul { ch_must(hjson == "{\"sharing\":true}" && pn == -1, "s_nul stores profiles_n=-1 without profiles key") }
+    ch_must(hjson.contains("\"ultraRuntimes\":"), "v4 head always persists explicit ultraRuntimes for " + a)
+    if a == s2 { ch_must(hjson == "{\"ultraRuntimes\":[]}" && pn == -1, "s2 empty head + explicit ultraRuntimes + profiles_n=-1") }
+    if a == s5 { ch_must(hjson == "{\"profiles\":1,\"ultraRuntimes\":[]}" && pn == 1, "s5 only-profiles placeholder + profiles_n=1") }
+    if a == s_nul { ch_must(hjson == "{\"sharing\":true,\"ultraRuntimes\":[]}" && pn == -1, "s_nul stores profiles_n=-1 without profiles key") }
+    if a == s_inl { ch_must(!hjson.contains("\"profiles\"") && pn == -2, "s_inl omits inline profiles with profiles_n=-2") }
   }
-  for a in [s_co1, s_co2, s_co3, s_co4, s_dup, s_dupp, s_inl, s_bad, s_arr] {
+  for a in [s_co1, s_co2, s_co3, s_co4, s_dup, s_dupp, s_bad, s_arr] {
     ch_must(smh_row(db, a).is_none(), "non-cacheable row never persisted: " + a)
   }
   smh_compare(db, addrs, "mixed hit/miss byte-exact")
@@ -290,7 +292,7 @@ test "station_model_head: zero-write first view, dual-connection & raw-SQL safe 
   // Conn B (external connection) mutates s1 (UPDATE), s2 (DELETE), s3 (pre-fill custom head row).
   mt_run(h2.db, "UPDATE station SET json = json_set(json, '$.sharing', json('false')) WHERE address = ? AND kind = 'overview'", params=[base_codec::json_str(s1)])
   mt_run(h2.db, "DELETE FROM station WHERE address = ? AND kind = 'overview'", params=[base_codec::json_str(s2)])
-  mt_run(h2.db, "INSERT OR REPLACE INTO station_model_head(address, json, profiles_n) VALUES(?, '{\"sharing\":false}', -1)", params=[base_codec::json_str(s3)])
+  mt_run(h2.db, "INSERT OR REPLACE INTO station_model_head(address, json, profiles_n) VALUES(?, '{\"sharing\":false,\"ultraRuntimes\":[]}', -1)", params=[base_codec::json_str(s3)])
   // Same-handle raw sql.exec bypass (no write_generation bump) mutates s4 (UPDATE) and s5 (DELETE).
   let raw_upd = base_codec::json_obj([("id", base_codec::json_int(db.id)), ("sql", base_codec::json_str("UPDATE station SET json = json_set(json, '$.sharing', json('false')) WHERE address = '" + s4 + "' AND kind = 'overview'"))])
   let raw_del = base_codec::json_obj([("id", base_codec::json_int(db.id)), ("sql", base_codec::json_str("DELETE FROM station WHERE address = '" + s5 + "' AND kind = 'overview'"))])
@@ -300,7 +302,7 @@ test "station_model_head: zero-write first view, dual-connection & raw-SQL safe 
   let _ = pcb_ok(db.flush_soon())
   ch_must(smh_row(db, s1).unwrap_or(("", -99)).0.contains("\"sharing\":false"), "conn B UPDATE reflected fresh (never stale)")
   ch_must(smh_row(db, s2).is_none(), "conn B DELETE never resurrected")
-  ch_must(smh_row(db, s3) == Some(("{\"sharing\":false}", -1)), "conn B pre-fill never overwritten by INSERT OR IGNORE")
+  ch_must(smh_row(db, s3) == Some(("{\"sharing\":false,\"ultraRuntimes\":[]}", -1)), "conn B v4 pre-fill never overwritten by guarded upsert")
   ch_must(smh_row(db, s4).unwrap_or(("", -99)).0.contains("\"sharing\":false"), "raw-SQL UPDATE reflected fresh")
   ch_must(smh_row(db, s5).is_none(), "raw-SQL DELETE never resurrected")
   // Flushing station_model_head does NOT evict already-warm model_overviews (pre-read BEFORE flush!).
@@ -471,7 +473,7 @@ test "station_model_head: write-through covers updates/skip_primary/clear_fields
   ord_add.set("updates", Some(base_codec::json_arr([])))
   ch_must(pcb_ok(wt_put(ord, "{\"profiles\":[],\"sharing\":true,\"updates\":[]}", true, true, Some(ord_add))) > 0, "ord re-add updates last")
   match smh_row(db, ord) {
-    Some((j, 0)) => ch_must(j == "{\"profiles\":0,\"updates\":[],\"sharing\":true}", "ord keeps updates before sharing: " + j)
+    Some((j, 0)) => ch_must(j == "{\"profiles\":0,\"updates\":[],\"sharing\":true,\"ultraRuntimes\":[]}", "ord keeps updates before sharing with explicit ultraRuntimes: " + j)
     other => panic("ord head missing or bad profiles_n after re-add: " + (match other { Some((j, n)) => j + ":" + n.to_string(); None => "None" }))
   }
   smh_compare(db, [ord], "ord after updates re-add byte-exact")
@@ -503,9 +505,9 @@ test "station_model_head: write-through covers updates/skip_primary/clear_fields
   ce_send(core, s4, "overview", base_codec::json_stringify(reord))
   // s5: no-profiles overview writes profiles_n == -1, then restore s5 with profiles for 20-station pool check.
   ch_must(pcb_ok(wt_put(s5, "{\"sharing\":true,\"notes\":\"no-prof\"}", true, false, None)) > 0, "s5 no-profiles write")
-  ch_must(smh_row(db, s5) == Some(("{\"sharing\":true}", -1)), "s5 no-profiles head row")
+  ch_must(smh_row(db, s5) == Some(("{\"sharing\":true,\"ultraRuntimes\":[]}", -1)), "s5 no-profiles head row")
   ch_must(pcb_ok(wt_put(s5, "{\"notes\":\"empty\"}", false, false, None)) > 0, "s5 empty head write")
-  ch_must(smh_row(db, s5) == Some(("{}", -1)), "s5 empty head row")
+  ch_must(smh_row(db, s5) == Some(("{\"ultraRuntimes\":[]}", -1)), "s5 empty head row")
   ce_send(core, s5, "overview", ns_overview(5, 1))
   // Verify all 20 heads hot WITHOUT flush_all_md_stores(), byte-exact vs miss, and cold newChat hits head batch only.
   ch_must(smh_count(core) == 20, "all 20 hot without flush: " + smh_count(core).to_string())
@@ -533,7 +535,11 @@ test "station_model_head: write-through covers updates/skip_primary/clear_fields
     ch_must(pcb_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
       store::upsert_overview_with_parts(b, fb, c.1, raw, Map::new(), None, None, sql_station_overview_upsert(), split=c.2)
     })) > 0, "fallback write succeeded: " + c.0)
-    ch_must(smh_row(db, fb).is_none(), "fallback did not write head for: " + c.0)
+    if c.0 == "inline split=false" {
+      ch_must(smh_row(db, fb) == Some(("{\"sharing\":true,\"ultraRuntimes\":[]}", -2)), "inline split=false stores profiles_n=-2 without profiles")
+    } else {
+      ch_must(smh_row(db, fb).is_none(), "fallback did not write head for: " + c.0)
+    }
   }
   // Unverified station_model_head and legacy station_overview_profiles guards.
   ch_must(pcb_ok(wt_put(fb, "{\"sharing\":true}", true, false, None)) > 0 && smh_row(db, fb).is_some(), "seed fb head before guard checks")

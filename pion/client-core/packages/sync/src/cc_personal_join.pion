@@ -457,9 +457,8 @@ fn ClientCore::personal_join_send_k(
 
 /// How far this device's try to join the person's own lock got (`personalPairState`, `adbShare`'s `personal.pair`):
 /// None where none is under way, or it was let in to the others on this code and not this one.
-fn ClientCore::personal_pair_state(self : ClientCore, display_ws : Option[String] = None) -> Option[base_codec::Json] {
-  let sub = self.membership.effective_sub()
-  let person = lock::person_ws(sub)
+fn ClientCore::personal_pair_state(self : ClientCore, display_ws : Option[String] = None) -> Option[core_bus::TypedLockPair] {
+  let person = lock::person_ws(self.membership.effective_sub())
   match self.pair.trying {
     Some(y) => match y.approved_in {
       Some(inn) => if y.state == "done" && !inn.contains(person) { return None }
@@ -467,42 +466,7 @@ fn ClientCore::personal_pair_state(self : ClientCore, display_ws : Option[String
     }
     None => return None
   }
-  let at = match self.pair_mine(person, display_ws=display_ws) {
-    Some(j) => j
-    None => return None
-  }
-  let known : Map[String, String] = Map::new()
-  let ds = self.personal_dialled()
-  for i in 0..<ds.length() {
-    known.set(ds[i].id, self.lock_device_text("app", ds[i].label, false))
-  }
-  let showing : Array[base_codec::Json] = []
-  match self.pair.trying {
-    Some(y) => {
-      let ms = y.met_list()
-      for i in 0..<ms.length() {
-        if ms[i].workspaces.contains(person) {
-          match known.get(ms[i].id) {
-            Some(n) => if n.length() > 0 { showing.push(base_codec::json_str(n)) }
-            None => ()
-          }
-        }
-      }
-    }
-    None => ()
-  }
-  let fs : Array[(String, base_codec::Json)] = []
-  match at {
-    base_codec::Json::Obj(xs) => { for i in 0..<xs.length() {
-      fs.push(xs[i])
-    } }
-    _ => ()
-  }
-  fs.push(("showing", base_codec::json_arr(showing)))
-  if self.personal_unverified_in() && showing.length() > 0 {
-    fs.push(("unverifiedText", base_codec::json_str(i18n::tr(self.lang, "core-misc.personal.elsewhereUnverified"))))
-  }
-  Some(base_codec::json_obj(fs))
+  self.pair_mine(person, display_ws=display_ws)
 }
 
 /// Approved (`approvedNow`'s personal part): each person's lock the device that let this one in brought pinned

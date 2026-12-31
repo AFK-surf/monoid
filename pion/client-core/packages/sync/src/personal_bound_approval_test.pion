@@ -83,6 +83,6 @@ test "personal call: face-to-face approval commits one bound workspace entry wit
     pr_must(th.asked.length() == 1 && nh.asked.length() == 0, "only the approving person is prompted once")
     pr_must(rg_posts(w.t_cloud) == 2, "only one entry per chain reaches Cloud")
     pr_must(w.t_station.posts() + (if station_answers { 1 } else { 0 }) == 1, "no second workspace append reaches the station")
-    pr_must(w.trusted.safe_mode_view_for(PT_WS).pending_rows.length() == 0, "approval leaves no failed workspace row")
+    pr_must(w.trusted.safe_mode_view_for(PT_WS).pending.items.length() == 0, "approval leaves no failed workspace row")
   }
 }

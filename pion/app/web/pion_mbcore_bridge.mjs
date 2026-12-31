@@ -12,7 +12,7 @@
 // bytes as each arrives (`carryAssets`), taken by `stillfail_web`.
 
 /// The carried files `stillfail_web` takes (`asset:<name>`), as `web/src/app/core.ts` fetches them.
-export const CARRIED = ["inter.woff2", "jetbrains_mono.ttf", "math_glyphs.gz", "share_400.gz", "share_600.gz"];
+export const CARRIED = ["inter.woff2", "jetbrains_mono.ttf", "math_glyphs.gz", "color_icons.gz", "share_400.gz", "share_600.gz"];
 
 /// Whether the browser is Google Chrome on a Mac: by its client hints alone, which Edge, Brave and Opera answer with
 /// names of their own, a phone (or one played in the developer tools) with `mobile`, and Safari and Firefox not at all.

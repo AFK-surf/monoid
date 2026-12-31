@@ -1,0 +1,473 @@
+import "base_codec"
+import "host_runtime"
+import "host_shim"
+import "mesh_door"
+import "station_cloud"
+import "station_common"
+import "station_mesh"
+import "station_sys"
+
+struct HsaCounts {
+  pending_exists : AtomicInt
+  pending_reads : AtomicInt
+  lock_reads : AtomicInt
+  w2_pending_exists : AtomicInt
+  w2_pending_reads : AtomicInt
+}
+
+fn hsa_counts() -> HsaCounts {
+  HsaCounts::{
+    pending_exists: AtomicInt::new(0),
+    pending_reads: AtomicInt::new(0),
+    lock_reads: AtomicInt::new(0),
+    w2_pending_exists: AtomicInt::new(0),
+    w2_pending_reads: AtomicInt::new(0),
+  }
+}
+
+fn hsa_reset_counts(c : HsaCounts) -> Unit {
+  c.pending_exists.store(0)
+  c.pending_reads.store(0)
+  c.lock_reads.store(0)
+  c.w2_pending_exists.store(0)
+  c.w2_pending_reads.store(0)
+}
+
+fn hsa_cloud_doc(
+  self_id : String,
+  peers : Array[String],
+  revocations : Array[base_codec::Json],
+  joined : Array[base_codec::Json],
+) -> String {
+  let peers_arr : Array[base_codec::Json] = []
+  for pid in peers {
+    peers_arr.push(base_codec::json_obj([
+      ("id", base_codec::json_str(pid)),
+      ("name", base_codec::json_str(pid)),
+      ("ips", base_codec::json_arr([])),
+    ]))
+  }
+  base_codec::json_stringify(base_codec::json_obj([
+    ("origin", base_codec::json_str("https://app.still.fail")),
+    ("station", base_codec::json_str(self_id)),
+    ("workspace", base_codec::json_str("w1")),
+    ("workspace_name", base_codec::json_str("Team")),
+    ("name", base_codec::json_str("self")),
+    ("relay_url", base_codec::json_str("")),
+    ("relay_urls", base_codec::json_arr([])),
+    ("stillfail_relays", base_codec::json_arr([])),
+    ("grant_keys", base_codec::json_obj([("keys", base_codec::json_arr([]))])),
+    ("peers", base_codec::json_arr(peers_arr)),
+    ("revocations", base_codec::json_arr(revocations)),
+    ("joined", base_codec::json_arr(joined)),
+  ]))
+}
+
+fn hsa_joined_w2(self_id : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("workspace", base_codec::json_str("w2")),
+    ("workspace_name", base_codec::json_str("Team w2")),
+    ("name", base_codec::json_str("self")),
+    ("peers", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str(self_id))])])),
+    ("revocations", base_codec::json_arr([])),
+  ])
+}
+
+fn hsa_counted_plane(
+  base_fs : FaultFs,
+  peers : Array[String],
+  revocations : Array[base_codec::Json],
+  peers_current : Bool,
+  self_id~ : String = "st-self",
+  joined~ : Array[base_codec::Json] = [],
+) -> (Plane, HsaCounts) {
+  base_fs.files.set("/d/mesh/cloud.json", hsa_cloud_doc(self_id, peers, revocations, joined))
+  let raw_fs = base_fs.as_fs()
+  let pending_path = station_cloud::pending_lock_path("/d")
+  let w2_pending_path = station_cloud::joined_pending_path("/d", "w2")
+  let lock_path = "/d/mesh/lock.json"
+  let counts = hsa_counts()
+  let counted_fs = station_cloud::CloudFs::{
+    ..raw_fs,
+    exists: fn(path : String) -> Bool {
+      if path == pending_path { let _ = counts.pending_exists.fetch_add(1) }
+      if path == w2_pending_path { let _ = counts.w2_pending_exists.fetch_add(1) }
+      (raw_fs.exists)(path)
+    },
+    read_text: fn(path : String) -> Result[Option[String], String] {
+      if path == pending_path { let _ = counts.pending_reads.fetch_add(1) }
+      if path == w2_pending_path { let _ = counts.w2_pending_reads.fetch_add(1) }
+      if path == lock_path { let _ = counts.lock_reads.fetch_add(1) }
+      (raw_fs.read_text)(path)
+    },
+  }
+  let store = station_cloud::CloudStore::open("/d", counted_fs)
+  store.peers_current = peers_current
+  let p = Plane::{
+    hub: HubRuntime::new("/d", "", "", store.fs, 0L),
+    mesh_ops: MeshOps::new(),
+    mesh_watch: None,
+    rescue: RescueSide::new(),
+    membership_token: None, disk_writer: None,
+    net: PeerTransport::new(),
+    front: None,
+    forwards: Forwards::new(),
+    members: Members::new(),
+    gate: Gate::new(),
+    inbox: PlaneInbox::new(),
+    client: station_cloud::PresenceClient::new(store, station_cloud::StationKey::{ seed: Bytes::new(32), id: self_id }),
+    version: "0.1.0",
+    serial: 0L,
+    dark_wake_paused: false,
+    stale_open: false,
+    opening: 0L,
+    reading: 0L,
+    sending: 0L,
+    queued: station_common::FifoQueue::new(),
+    next: 0L,
+    last: "",
+    said: [],
+    watchers: [],
+    roster_latches: [],
+    said_watchers: [],
+    synced_person_roots: Map::new(),
+    person_lock_retries: station_cloud::PersonLockRetries::new(),
+    lock_sync: LockSyncState::new(),
+    ways: load_ways_store("/d", self_id, store, 100L, counted_fs),
+    ways_sync: WaysSyncState::new(),
+    tools: PresenceTools::new("/d"),
+    cloud_entry: CloudEntryWatch::new("/d"),
+  }
+  p.hub.announced.push("w1")
+  p.hub.handle = Some(1)
+  p.hub.sending = 1L
+  (p, counts)
+}
+
+fn hsa_enable_hub_carried(p : Plane) -> Unit {
+  p.hub.settings = Some(station_mesh::HubSettings::{ url: "wss://hub.example/v1/hub/ws", mode: "resident", token: None, fallback: true })
+  p.hub.machine.welcomed = true
+  p.hub.workspaces.push("w1")
+}
+
+fn hsa_item(kind : String, key : String, from : String, seq : Int, value : base_codec::Json) -> base_codec::Json {
+  base_codec::json_obj([
+    ("kind", base_codec::json_str(kind)),
+    ("key", base_codec::json_str(key)),
+    ("from", base_codec::json_str(from)),
+    ("seq", base_codec::json_int(seq)),
+    ("value", value),
+  ])
+}
+
+fn hsa_sync_frame(seq : Int, items : Array[base_codec::Json]) -> base_codec::Json {
+  base_codec::json_obj([
+    ("type", base_codec::json_str("state.sync.ok")),
+    ("workspace", base_codec::json_str("w1")),
+    ("headSeq", base_codec::json_int(seq)),
+    ("items", base_codec::json_arr(items)),
+  ])
+}
+
+fn hsa_door(conn : Int64, sub : String, sid : String, ws : String, iat : Int64, exp : Int64) -> Door {
+  let viewer = Viewer::{
+    managed_by_org: false, org_mode: "", no_download: false,
+    sub, email: sub + "@example.com", name: sub, role: "member",
+    workspace: ws, device: "dev-" + conn.to_string(), home: ws == "w1",
+    lock_base: None, lock_proof: None,
+  }
+  Door::{
+    conn, device: "dev-" + conn.to_string(), state: mesh_door::DoorConn::new(conn),
+    control: 1L, writing: false, queue: station_common::FifoQueue::new(),
+    viewer: Some(viewer), lock_id: None, named: "member", exp, iat, sid,
+  }
+}
+
+test "hub_sync_admit: unlocked state.sync.ok checks lock in O(1) and coalesces dir notify across 200 mixed items" {
+  let peers = ["peer-0", "peer-1", "peer-2", "peer-3"]
+  let (p, counts) = hsa_counted_plane(FaultFs::new(), peers, [], true)
+  let dir_inbox = MeshDirInbox::new()
+  let _ = p.inbox.mesh_dir.lock()
+  p.inbox.mesh_dir.set(Some(dir_inbox))
+  p.inbox.mesh_dir.unlock()
+  hsa_enable_hub_carried(p)
+
+  let items : Array[base_codec::Json] = []
+  let mut seq = 1
+  for i in 0..<190 {
+    let from = peers[i % peers.length()]
+    let kind_idx = i % 5
+    if kind_idx == 0 {
+      items.push(hsa_item("describe", from, from, seq, base_codec::json_obj([("protocol", base_codec::json_int(1)), ("version", base_codec::json_str("0.1.99"))])))
+    } else if kind_idx == 1 {
+      items.push(hsa_item("scope", "scope-" + i.to_string(), from, seq, base_codec::json_obj([("body", base_codec::json_str("{}"))])))
+    } else if kind_idx == 2 {
+      items.push(hsa_item("relays", "relays-" + i.to_string(), from, seq, base_codec::json_obj([("body", base_codec::json_str("{}"))])))
+    } else if kind_idx == 3 {
+      items.push(hsa_item("marks", from, from, seq, base_codec::json_obj([("name", base_codec::json_str("Node " + i.to_string())), ("emoji", base_codec::json_str("")), ("icon", base_codec::json_str("")), ("at", base_codec::json_int(1000 + i))])))
+    } else {
+      items.push(hsa_item("memory", "mem-" + i.to_string(), from, seq, base_codec::json_obj([("rec", base_codec::json_obj([("hash", base_codec::json_str("h" + i.to_string()))]))])))
+    }
+    seq += 1
+  }
+  for i in 0..<4 {
+    items.push(hsa_item("describe", "st-self", "st-self", seq, base_codec::json_obj([("protocol", base_codec::json_int(1)), ("self", base_codec::json_bool(true))])))
+    seq += 1
+  }
+  for i in 0..<3 {
+    items.push(hsa_item("describe", "evil-" + i.to_string(), "evil-" + i.to_string(), seq, base_codec::json_obj([("evil", base_codec::json_bool(true))])))
+    seq += 1
+  }
+  for i in 0..<3 {
+    items.push(hsa_item("memory", "empty-" + i.to_string(), "", seq, base_codec::json_obj([("rec", base_codec::json_obj([]))])))
+    seq += 1
+  }
+  debug_assert(items.length() == 200, "200 items")
+
+  hsa_reset_counts(counts)
+  p.hub_peer_frame(hsa_sync_frame(seq, items), 1000L, 100L)
+
+  // 1 in state.sync.ok + 1 in admitted_full_membership + 1 in hub_sync_carried (never O(N)=400).
+  debug_assert(counts.pending_exists.load() == 3, "pending exists == 3: " + counts.pending_exists.load().to_string())
+  debug_assert(counts.lock_reads.load() == 3, "lock.json read == 3: " + counts.lock_reads.load().to_string())
+
+  for pid in peers {
+    debug_assert(p.hub.describes.contains("w1\ndescribe\n" + pid), "peer describe saved: " + pid)
+    debug_assert(p.hub.marks.contains(pid), "peer mark saved: " + pid)
+  }
+  debug_assert(p.hub.describes.contains("w1\ndescribe\nst-self"), "self describe saved")
+  debug_assert(p.hub.dir_state.length() == 76, "all 38 scope + 38 relays saved: " + p.hub.dir_state.length().to_string())
+  debug_assert(p.hub.memory_state.length() == 38, "all 38 peer memory items saved: " + p.hub.memory_state.length().to_string())
+  for i in 0..<3 {
+    debug_assert(!p.hub.describes.contains("w1\ndescribe\nevil-" + i.to_string()), "evil peer rejected")
+    debug_assert(!p.hub.memory_state.contains("w1\nmemory\nempty-" + i.to_string()), "empty from rejected")
+  }
+  debug_assert(dir_inbox.has_pending(), "dir notified once after batch")
+  let dirty = dir_inbox.take_hub_dirty()
+  debug_assert(dirty.length() == 1 && dirty[0] == "w1", "dir dirty has w1")
+  debug_assert(match dir_inbox.input.try_recv() { Ok(Some(MeshDirMsg::HubChanged)) => true; _ => false }, "one HubChanged queued")
+  debug_assert(match dir_inbox.input.try_recv() { Ok(Some(_)) => false; _ => true }, "no extra HubChanged queued")
+
+  let flag = [false]
+  let _ = p.hub_take_state(
+    "w1",
+    hsa_item("scope", "scope-deferred", "peer-0", seq + 1, base_codec::json_obj([("body", base_codec::json_str("{}"))])),
+    1001L,
+    100L,
+    notify_dir=false,
+    dir_changed=Some(flag),
+  )
+  debug_assert(flag[0], "deferred dir_changed flag set")
+  debug_assert(!dir_inbox.has_pending(), "notify_dir=false did not notify dir inbox")
+  debug_assert(p.hub.heads.get("w1") == Some(seq.to_int64()), "headSeq updated")
+  debug_assert(p.hub.memory_loaded.contains("w1"), "memory_loaded marked true")
+
+  // When peers_current == false, self items are still accepted while remote peer items are rejected.
+  let (p2, c2) = hsa_counted_plane(FaultFs::new(), peers, [], false)
+  let dir2 = MeshDirInbox::new()
+  let _ = p2.inbox.mesh_dir.lock()
+  p2.inbox.mesh_dir.set(Some(dir2))
+  p2.inbox.mesh_dir.unlock()
+  let mixed = [
+    hsa_item("scope", "self-scope", "st-self", 1, base_codec::json_obj([("body", base_codec::json_str("{}"))])),
+    hsa_item("scope", "remote-scope", "peer-0", 2, base_codec::json_obj([("body", base_codec::json_str("{}"))])),
+    hsa_item("describe", "st-self", "st-self", 3, base_codec::json_obj([("ok", base_codec::json_bool(true))])),
+  ]
+  hsa_reset_counts(c2)
+  p2.hub_peer_frame(hsa_sync_frame(3, mixed), 1000L, 100L)
+  // admitted_full_membership returns early on !peers_current without calling waiting_for_lock.
+  debug_assert(c2.pending_exists.load() == 1 && c2.lock_reads.load() == 1, "peers_current=false checks lock once")
+  debug_assert(p2.hub.describes.contains("w1\ndescribe\nst-self"), "self accepted with peers_current=false")
+  debug_assert(p2.hub.dir_state.contains("w1\nscope\nself-scope"), "self scope accepted with peers_current=false")
+  debug_assert(!p2.hub.dir_state.contains("w1\nscope\nremote-scope"), "remote rejected with peers_current=false")
+  debug_assert(!dir2.has_pending(), "self-only scope did not notify dir")
+}
+
+test "hub_sync_admit: waiting and active locks reject 200 items including self with O(1) disk checks" {
+  let items : Array[base_codec::Json] = []
+  for i in 0..<199 {
+    items.push(hsa_item("describe", "peer-" + i.to_string(), "peer-0", i + 1, base_codec::json_obj([("n", base_codec::json_int(i))])))
+  }
+  items.push(hsa_item("describe", "st-self", "st-self", 200, base_codec::json_obj([("self", base_codec::json_bool(true))])))
+
+  // Case 1: lock.json written after CloudStore::open (disk lock mismatch).
+  let fs = FaultFs::new()
+  let (p, counts) = hsa_counted_plane(fs, ["peer-0"], [], true)
+  hsa_enable_hub_carried(p)
+  fs.files.set("/d/mesh/lock.json", "{\"mismatch\":true}")
+  hsa_reset_counts(counts)
+  p.hub_peer_frame(hsa_sync_frame(200, items), 1000L, 100L)
+  debug_assert(counts.pending_exists.load() == 2, "mismatched lock pending exists == 2: " + counts.pending_exists.load().to_string())
+  debug_assert(counts.lock_reads.load() == 2, "mismatched lock read == 2: " + counts.lock_reads.load().to_string())
+  debug_assert(p.hub.describes.length() == 0, "all 200 items incl self rejected on lock mismatch")
+  debug_assert(p.hub.heads.get("w1") == Some(200L), "headSeq still updated when locked")
+  debug_assert(p.hub.memory_loaded.contains("w1"), "memory_loaded still set when locked")
+
+  // Case 2: lock-pending.json present.
+  let fs2 = FaultFs::new()
+  fs2.files.set(station_cloud::pending_lock_path("/d"), "{\"hash\":\"abc\"}")
+  let (p2, c2) = hsa_counted_plane(fs2, ["peer-0"], [], true)
+  hsa_enable_hub_carried(p2)
+  hsa_reset_counts(c2)
+  p2.hub_peer_frame(hsa_sync_frame(200, items), 1000L, 100L)
+  debug_assert(c2.pending_exists.load() == 2, "pending lock exists == 2: " + c2.pending_exists.load().to_string())
+  debug_assert(c2.lock_reads.load() == 0, "pending lock short-circuits lock.json read: " + c2.lock_reads.load().to_string())
+  debug_assert(p2.hub.describes.length() == 0, "all 200 items incl self rejected on pending lock")
+  debug_assert(p2.hub.heads.get("w1") == Some(200L), "headSeq updated on pending lock")
+  debug_assert(p2.hub.memory_loaded.contains("w1"), "memory_loaded set on pending lock")
+
+  // Case 3: truly active lock pinned via take_lock rejects both peer-0 and self items.
+  let now = 1700003000L
+  let st_id = times("a", 64)
+  let owner_s = lp_seed(3322)
+  let owner_pk = lp_pub_hex(owner_s)
+  let grant_s = lp_seed(3320)
+  let (p3, c3) = hsa_counted_plane(FaultFs::new(), ["peer-0"], [], true, self_id=st_id)
+  hsa_enable_hub_carried(p3)
+  let g = lmh_genesis_with_keys(
+    "w1",
+    [lrp_member_j("alice", "owner")],
+    [lrp_device_j(owner_pk, "alice", "ed25519:" + owner_pk)],
+    [st_id],
+    lmh_jwk_set("k-hsa", grant_s),
+    owner_s,
+  )
+  match p3.client.store.take_lock([g], Some(now.to_double())) {
+    Ok(_) => ()
+    Err(e) => panic("take_lock failed: " + e)
+  }
+  let active_items = [
+    hsa_item("describe", "peer-0", "peer-0", 1, base_codec::json_obj([("peer", base_codec::json_bool(true))])),
+    hsa_item("describe", st_id, st_id, 2, base_codec::json_obj([("self", base_codec::json_bool(true))])),
+  ]
+  hsa_reset_counts(c3)
+  p3.hub_peer_frame(hsa_sync_frame(2, active_items), 1000L, now)
+  debug_assert(c3.pending_exists.load() == 2, "active lock pending exists == 2: " + c3.pending_exists.load().to_string())
+  debug_assert(c3.lock_reads.load() == 2, "active lock read == 2: " + c3.lock_reads.load().to_string())
+  debug_assert(p3.hub.describes.length() == 0, "active lock rejects both peer-0 and self describe items")
+  debug_assert(p3.hub.heads.get("w1") == Some(2L), "headSeq updated on active lock")
+  debug_assert(p3.hub.memory_loaded.contains("w1"), "memory_loaded set on active lock")
+}
+
+test "hub_sync_admit: hub_recheck checks lock once per workspace across 30 Hub streams and isolates joined w2" {
+  let revocations = [
+    base_codec::json_obj([("kind", base_codec::json_str("sub")), ("id", base_codec::json_str("revoked-sub")), ("at", base_codec::json_int(50))]),
+    base_codec::json_obj([("kind", base_codec::json_str("sid")), ("id", base_codec::json_str("revoked-sid")), ("at", base_codec::json_int(50))]),
+  ]
+  let fs = FaultFs::new()
+  let (p, counts) = hsa_counted_plane(fs, ["peer-0"], revocations, true, joined=[hsa_joined_w2("st-self")])
+  for i in 1..<31 {
+    let st = hub_test_member(p, i.to_int64(), 1000L, "GET", ws="w1")
+    if i == 1 {
+      let id = i.to_int64()
+      p.hub.streams.set(id, HubMember::{ ..st, viewer: Viewer::{ ..st.viewer, sub: "revoked-sub" }, issued: 50L })
+    } else if i == 2 {
+      let id = i.to_int64()
+      p.hub.streams.set(id, HubMember::{ ..st, sid: "revoked-sid", issued: 49L })
+    } else if i == 3 {
+      let id = i.to_int64()
+      p.hub.streams.set(id, HubMember::{ ..st, viewer: Viewer::{ ..st.viewer, sub: "revoked-sub" }, issued: 51L })
+    }
+  }
+  for i in 31..<35 {
+    let st = hub_test_member(p, i.to_int64(), 1000L, "GET", ws="w2")
+    p.hub.streams.set(i.to_int64(), HubMember::{ ..st, viewer: Viewer::{ ..st.viewer, home: false } })
+  }
+  hsa_reset_counts(counts)
+  p.hub_recheck(100L)
+  debug_assert(counts.pending_exists.load() == 1, "hub_recheck w1 pending exists == 1: " + counts.pending_exists.load().to_string())
+  debug_assert(counts.lock_reads.load() == 1, "hub_recheck w1 lock read == 1: " + counts.lock_reads.load().to_string())
+  debug_assert(counts.w2_pending_exists.load() == 1, "hub_recheck w2 pending exists == 1: " + counts.w2_pending_exists.load().to_string())
+  debug_assert(!p.hub.streams.contains(1L), "revoked sub stream reset")
+  debug_assert(!p.hub.streams.contains(2L), "revoked sid stream reset")
+  debug_assert(p.hub.streams.contains(3L), "post-revocation stream kept")
+  debug_assert(p.hub.streams.length() == 32, "28 w1 + 4 w2 streams remain: " + p.hub.streams.length().to_string())
+
+  // Pending lock on home w1 resets all remaining w1 streams while keeping all joined w2 streams open.
+  fs.files.set(station_cloud::pending_lock_path("/d"), "{\"hash\":\"lock\"}")
+  hsa_reset_counts(counts)
+  p.hub_recheck(101L)
+  debug_assert(counts.pending_exists.load() == 1, "locked hub_recheck w1 pending exists == 1: " + counts.pending_exists.load().to_string())
+  debug_assert(counts.w2_pending_exists.load() == 1, "locked hub_recheck w2 pending exists == 1: " + counts.w2_pending_exists.load().to_string())
+  debug_assert(p.hub.streams.length() == 4, "all 4 joined w2 streams survive w1 pending lock: " + p.hub.streams.length().to_string())
+  for i in 31..<35 {
+    debug_assert(p.hub.streams.contains(i.to_int64()), "w2 stream kept: " + i.to_string())
+  }
+  debug_assert(match hub_test_last(p).payload { Reset(code, _) => code == station_mesh::HUB_WORKSPACE_LOCKED; _ => false }, "reset code HUB_WORKSPACE_LOCKED")
+}
+
+test "hub_sync_admit: members_changed builds memberships and reads pending once across 30 doors, isolates w2, and handles removed_at" {
+  let revocations = [
+    base_codec::json_obj([("kind", base_codec::json_str("sub")), ("id", base_codec::json_str("bob")), ("at", base_codec::json_int(50))]),
+    base_codec::json_obj([("kind", base_codec::json_str("sid")), ("id", base_codec::json_str("sid-cut")), ("at", base_codec::json_int(50))]),
+  ]
+  let fs = FaultFs::new()
+  let (p, counts) = hsa_counted_plane(fs, ["peer-0"], revocations, true, joined=[hsa_joined_w2("st-self")])
+  for i in 1..<31 {
+    let conn = i.to_int64()
+    let d = if i == 1 {
+      hsa_door(conn, "bob", "s1", "w1", 50L, 1000L)
+    } else if i == 2 {
+      hsa_door(conn, "alice", "sid-cut", "w1", 40L, 1000L)
+    } else if i == 3 {
+      hsa_door(conn, "carol", "s3", "w1", 10L, 100L)
+    } else if i == 4 {
+      hsa_door(conn, "dana", "s4", "w-other", 10L, 1000L)
+    } else {
+      hsa_door(conn, "u" + i.to_string(), "s" + i.to_string(), "w1", 10L, 1000L)
+    }
+    p.members.doors.set(conn, d)
+  }
+  for i in 31..<35 {
+    p.members.doors.set(i.to_int64(), hsa_door(i.to_int64(), "j" + i.to_string(), "js" + i.to_string(), "w2", 10L, 1000L))
+  }
+  hsa_reset_counts(counts)
+  p.members_changed(100L)
+  debug_assert(counts.pending_reads.load() == 1, "members_changed reads w1 lock-pending.json once: " + counts.pending_reads.load().to_string())
+  debug_assert(counts.w2_pending_reads.load() == 3, "members_changed reads w2 pending once in memberships + once in pending_cache + once in look_lock_events: " + counts.w2_pending_reads.load().to_string())
+  debug_assert(!p.members.doors.contains(1L), "revoked sub door closed")
+  debug_assert(!p.members.doors.contains(2L), "revoked sid door closed")
+  debug_assert(!p.members.doors.contains(3L), "expired door closed")
+  debug_assert(!p.members.doors.contains(4L), "non-member workspace door closed")
+  debug_assert(p.members.doors.length() == 30, "26 w1 + 4 w2 doors remain: " + p.members.doors.length().to_string())
+
+  // Pending lock on home w1 closes all 26 w1 doors while keeping all 4 joined w2 doors open.
+  fs.files.set(station_cloud::pending_lock_path("/d"), "{\"hash\":\"pending\"}")
+  hsa_reset_counts(counts)
+  p.members_changed(101L)
+  debug_assert(counts.pending_reads.load() == 1, "pending lock read once across 26 w1 doors: " + counts.pending_reads.load().to_string())
+  debug_assert(p.members.doors.length() == 4, "all 4 joined w2 doors survive w1 pending lock: " + p.members.doors.length().to_string())
+  for i in 31..<35 {
+    debug_assert(p.members.doors.contains(i.to_int64()), "w2 door kept: " + i.to_string())
+  }
+
+  // Compare joined_pending_path("/d", "w2") read/exists counts across 3 vs 30 doors to lock in single memberships() build.
+  let (pa, ca) = hsa_counted_plane(FaultFs::new(), ["peer-0"], [], true, joined=[hsa_joined_w2("st-self")])
+  for i in 1..<4 {
+    pa.members.doors.set(i.to_int64(), hsa_door(i.to_int64(), "u" + i.to_string(), "s" + i.to_string(), "w2", 10L, 1000L))
+  }
+  hsa_reset_counts(ca)
+  pa.members_changed(100L)
+
+  let (pb, cb) = hsa_counted_plane(FaultFs::new(), ["peer-0"], [], true, joined=[hsa_joined_w2("st-self")])
+  for i in 1..<31 {
+    pb.members.doors.set(i.to_int64(), hsa_door(i.to_int64(), "u" + i.to_string(), "s" + i.to_string(), "w2", 10L, 1000L))
+  }
+  hsa_reset_counts(cb)
+  pb.members_changed(100L)
+
+  debug_assert(ca.w2_pending_reads.load() == cb.w2_pending_reads.load(), "w2 pending reads equal for 3 vs 30 doors: " + ca.w2_pending_reads.load().to_string() + " vs " + cb.w2_pending_reads.load().to_string())
+  debug_assert(ca.w2_pending_exists.load() == cb.w2_pending_exists.load(), "w2 pending exists equal for 3 vs 30 doors: " + ca.w2_pending_exists.load().to_string() + " vs " + cb.w2_pending_exists.load().to_string())
+  debug_assert(ca.w2_pending_reads.load() == 3 && pb.members.doors.length() == 30, "all 30 w2 doors stay open with 3 O(1) w2 pending reads")
+
+  // Verify store.removed() (removed_at set, workspace kept) still closes open doors.
+  let (p2, c2) = hsa_counted_plane(FaultFs::new(), ["peer-0"], [], true)
+  p2.members.doors.set(1L, hsa_door(1L, "u1", "s1", "w1", 10L, 1000L))
+  p2.members.doors.set(2L, hsa_door(2L, "u2", "s2", "w1", 10L, 1000L))
+  match p2.client.store.state { Some(s) => s.removed_at = Some(1L); None => panic("state") }
+  debug_assert(p2.client.store.removed(), "store.removed() must be true")
+  hsa_reset_counts(c2)
+  p2.members_changed(100L)
+  debug_assert(c2.pending_reads.load() == 0, "removed station skips lock-pending read")
+  debug_assert(p2.members.doors.length() == 0, "removed station closes all open doors")
+}

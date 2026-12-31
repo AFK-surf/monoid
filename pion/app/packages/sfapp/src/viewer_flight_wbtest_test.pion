@@ -26,7 +26,7 @@ fn words_show(t : ui::Tester, s : String, over? : Bool) -> Bool {
 test "a picture of the chat opened on a phone: drawn in each frame from the tap on, its thumbnail's place never left empty" {
   new_run()
   let src = sffixture::fixture("chat-preview-named")
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   // (a phone's: a finger's tap, as a phone's host hands it on)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/viewer_flight_wbtest.mbt:21:11-21:100@stillfail")
   nav_rested(t)
@@ -156,7 +156,7 @@ test "a chat's picture whose own has not come, opened and read whole in the view
         (base.read_going)(call, params, heard, done)
       }
     }, images: images }
-    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
     let vh = if platform == 0 { 800.0 } else { 844.0 }
     let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=if platform == 0 { 1280.0 } else { 390.0 }, h=vh, platform=platform, loc="src/sfapp/viewer_flight_wbtest.mbt:148:13-155:6@stillfail")
     t.run_for(ui::move_most_ms)
@@ -208,7 +208,7 @@ fn flight_insts(t : ui::Tester) -> (Int, Int) {
 fn flight_chat_at_rest() -> (ui::Tester, Double, Double, Int, Int) {
   new_run()
   let src = sffixture::fixture("chat-preview-named")
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/viewer_flight_wbtest.pion:1@stillfail")
   nav_rested(t)
   let mut tries = 0

@@ -25,7 +25,7 @@
   alone stays in every world and summary with `circuit` "open", so a rule spills over on `circuit_open`; a station that
   refuses a connect's chat for its circuits alone stays in that placement with them open, as a full one stays in as full.
 - A native chat is handed to another station by itself (a limit, spent subscriptions, a failover) only where its opener
-  left it to automatic assignment or to several stations, and then only to those (`session_stations.pion`, carried
+  left it to automatic assignment or to several stations (or a member later updated it via `POST /sessions/:key/stations`), and then only to those (`session_stations.pion`, carried
   with it on every hop); one with no row, a store from before's too, stays where it is, and only a person moves it
   (a manual move or a model change in settings under an enforced policy). A model change still obeys a list of
   several stations. Never read the list from a chat's workspace: its agent writes there. Why: chats put on one
@@ -120,10 +120,13 @@
 - A Telegram message the actor fails to take is acked false and comes again, silent unless refused for good. It is
   passed (acked true, told once) only when not stopping, 5 own failures starting 10 min ago, no station error
   (`tg_failure_transient`), <5 passed/h, and a non-blocking 64 KiB write probe succeeds (`telegram_passed.pion`).
-- Plugin `v1alpha2` events hold their cursor via `ev.ack` (`Channel[InboundAck]`) under the same
-  refusal/hold/`telegram_pass_settled` rules. On permanent refusal, pass, or `finish_plugin_undelivered` (incl.
-  `GoneDrop`/`not_followed`), release `ev.ack` first (`Dropped` for `plugin-card`, else `Taken`, per delivery) before
-  non-blocking `plugin_away_key` notice enqueue so the driver never deadlocks.
+- Plugin `v1alpha2` `message`, `message.edited`, and Telegram `card.answered` persist atomically (`0600`) to
+  `<data>/replica/plugin-inbox/` (`plugin_inbound_spool.pion`: 16 FIFO lanes, backoff, 64/512 caps, adjacent-text
+  edit dedup for `v1->v2->v1`) before `on_event` returns `Ok(())`. Unreadable/corrupt spools fail closed untouched;
+  dequeue pops only after disk write/unlink succeeds; move refuses non-empty/unreadable spools; delete unlinks.
+  Sync `card.answered` (e.g. Discord) waits 2.5s (`PLUGIN_CARD_SYNC_ACK_WAIT_MS`). The actor releases `ev.ack`
+  (`Dropped` for `plugin-card`, else `Taken`) before `station_display_name`/notice enqueue under the same
+  refusal/`telegram_pass_settled`/`finish_plugin_undelivered` rules.
 - A local setup failure, agent disconnect, or stopped station or runner ends the turn on its account
   (`local_failure.pion`). Only explicit `model_unsupported` (`TurnFailKind::ModelUnsupported` or
   `model_unsupported:` prefix) switches accounts and caches negative model support; generic/unknown

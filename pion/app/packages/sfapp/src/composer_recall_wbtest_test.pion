@@ -36,7 +36,7 @@ fn recall_tester(calls : Array[Made], w? : Double, said? : (codec::Json) -> Opti
     }
     (base.call)(name, params, done)
   } }
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=800.0, loc="src/sfapp/composer_recall_wbtest.mbt:33:11-33:83@stillfail")
   t.run_for(ui::move_most_ms)
   t.draw()
@@ -51,7 +51,7 @@ fn recall_tester(calls : Array[Made], w? : Double, said? : (codec::Json) -> Opti
 ///|
 fn recall_field(src : sfbase::Source) -> ui::Field {
   // (the draft as its page reads it: by the source it keeps, page_source_for_chat)
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   let page = sfbase::page_source_for_chat(src, r)
   signals::untracked(fn() { sfbase::writing(page, recall_key).field })
 }
@@ -393,9 +393,9 @@ test "composer history: another chat in its pane lets it go, the draft back whol
   t.run_for(ui::move_most_ms)
   if !(f.text() == b2) { panic("assert_eq failed at composer_recall_wbtest.mbt:293") }
   // another chat in its pane, then back: the draft, its caret and its own edits to undo; the change kept
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow", chat_id: "" })
   t.run_for(ui::move_most_ms)
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   t.run_for(ui::move_most_ms)
   if !(f.text() == d) { panic("assert_eq failed at composer_recall_wbtest.mbt:299: back to the draft as the chat comes again") }
   if !(f.selection() == (utf16::len(d), utf16::len(d))) { panic("assert_eq failed at composer_recall_wbtest.mbt:300") }

@@ -165,8 +165,11 @@ pub fn window_text(p : Page, notice? : Bool, at_cursor? : Bool, from_window? : I
     .PreviewFile(station, key, path, name) if station != "" && path != "" =>
     (collections::ordered_map_from_array([("previewFile", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("key", codec::Json::String(key)), ("path", codec::Json::String(path)), ("name", codec::Json::String(name))])))]), window_title(p))
     // (a chat of its own: a window of this run alone, window_chat.pion)
-    .Chat(r) if r.station != "" && r.session != "" =>
-    (collections::ordered_map_from_array([("chat", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("session", codec::Json::String(r.session)), ("title", codec::Json::String(r.title))])))]), window_title(p))
+    .Chat(r) if r.station != "" && r.session != "" => {
+      let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station)), ("session", codec::Json::String(r.session)), ("title", codec::Json::String(r.title))]
+      if r.chat_id != "" { pairs.push(("chatId", codec::Json::String(r.chat_id))) }
+      (collections::ordered_map_from_array([("chat", codec::Json::Object(collections::ordered_map_from_array(pairs)))]), window_title(p))
+    }
     // (a page of the open web: its session, the account it is of)
     .WebPage(at) if at.url != "" =>
     (collections::ordered_map_from_array([("webPage", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(at.id)), ("url", codec::Json::String(at.url)), ("owner", codec::Json::String(at.owner))])))]), window_title(p))
@@ -277,7 +280,7 @@ fn window_page_read(v : codec::Json, apply_viewer : Bool) -> Option[Page] {
         guard collections::ordered_map_get_mapkey(at, "session") is Some(.String(session)) && session != "" else { return Option::None }
         guard collections::ordered_map_get_mapkey(at, "tab") is Some(.String(tab)) && tab != "" else { return Option::None }
         let title = match collections::ordered_map_get_mapkey(at, "chatTitle") { Some(.String(t)) => t; _ => "" }
-        let f = TabFull::{ chat: ChatRef::{ station: station, session: session, title: title, station_name: "" }, tab: tab }
+        let f = TabFull::{ chat: ChatRef::{ station: station, session: session, title: title, station_name: "", chat_id: "" }, tab: tab }
         // (one from the whole window's viewer: given back there, window_tab_viewing)
         if apply_viewer && collections::ordered_map_get_mapkey(at, "viewer") == Some(codec::Json::True) {
           tab_windows_viewing.set(window_key(.SideTab(f)).unwrap_or(""), true)
@@ -512,7 +515,7 @@ fn windows_here_untold(p : Page, wid : Int, owner : String) -> Unit {
 /// Whether a window of this run beside its first shows tab `tab` of the chat on `station` kept by session `session`
 /// now, followed: its view handed over as it opened, that window's to draw and to let go of.
 pub fn window_has_tab(station : String, session : String, tab : String) -> Bool {
-  tab_windows.contains(window_key(.SideTab(TabFull::{ chat: ChatRef::{ station: station, session: session, title: "", station_name: "" }, tab: tab })).unwrap_or(""))
+  tab_windows.contains(window_key(.SideTab(TabFull::{ chat: ChatRef::{ station: station, session: session, title: "", station_name: "", chat_id: "" }, tab: tab })).unwrap_or(""))
 }
 
 ///|
@@ -606,7 +609,14 @@ fn window_key_for_owner(p : Page, owner : String) -> Option[String] {
     .DrivePlay(at) => Some(owner + "\u{2}play\n" + at.station + "\n" + at.root.unwrap_or("") + "\n" + at.path)
     .Service(station, job) => Some(owner + "\u{2}service\n" + station + "\n" + job)
     .PreviewFile(station, key, path, _) => Some(owner + "\u{2}file\n" + station + "\n" + key + "\n" + path)
-    .Chat(r) if r.station != "" && r.session != "" => Some(owner + "\u{2}chat\n" + r.station + "\n" + r.session)
+    .Chat(r) if r.station != "" && r.session != "" => {
+      let base = owner + "\u{2}chat\n" + r.station + "\n" + r.session
+      if r.chat_id != "" && r.chat_id != r.session {
+        Some(base + "\n" + r.chat_id)
+      } else {
+        Some(base)
+      }
+    }
     // (its session's, of the account that opened it: another's never finds its window)
     .WebPage(at) if at.id != "" => Some(owner + "\u{2}web\n" + at.id)
     // (one of the run, whoever is signed in: closed as its account is left, monoid_link_window_close)
@@ -958,14 +968,40 @@ fn window_page_released(p : Page, owner : String) -> Unit {
   }
 }
 
+fn window_open_match(p : Page) -> Option[(String, WindowOpened)] {
+  guard window_key(p) is Some(key) else { return Option::None }
+  match collections::ordered_map_get_mapkey(windows_open, key) {
+    Some(opened) => Some((key, opened))
+    Option::None => match p {
+      .Chat(r) => {
+        if chat_session_ambiguous(r.station, r.session) { return Option::None }
+        let owner = window_page_owner(p)
+        for wid in windows_here_show.keys() {
+          match windows_here_show.get(wid) {
+            Some(.Chat(shown)) if (r.chat_id == "" || shown.chat_id == "") && chat_same_row(shown, r) && windows_here_owner.get(wid).unwrap_or("") == owner => {
+              if window_key_for_owner(.Chat(shown), owner) is Some(k2) {
+                if collections::ordered_map_get_mapkey(windows_open, k2) is Some(op) {
+                  return Some((k2, op))
+                }
+              }
+            }
+            _ => ()
+          }
+        }
+        Option::None
+      }
+      _ => Option::None
+    }
+  }
+}
+
 ///|
 /// The window showing `p`, where one is open, brought to the front and a toast here saying so: whether it was (the
 /// page is then not to be opened here as well). A window closed since is forgotten. (A chat's tab says no toast: the
 /// only words there are a screen's, and its window come to the front says it.)
 pub fn window_front(p : Page, told? : Bool) -> Bool {
   let told = told.unwrap_or(true)
-  guard window_opener_here(p) && window_key(p) is Some(key) else { return false }
-  guard collections::ordered_map_get_mapkey(windows_open, key) is Some(opened) else { return false }
+  guard window_opener_here(p) && window_open_match(p) is Some((key, opened)) else { return false }
   let there = match opened {
     .Here(wid) => ui::window_front_here(wid)
     .Run(what) => ui::window_front(what)
@@ -993,9 +1029,8 @@ pub fn window_front(p : Page, told? : Bool) -> Bool {
 /// closed): None where none does.
 pub fn window_showing(p : Page) -> Option[Int] {
   windows_here_version.get() |> ignore
-  guard window_key(p) is Some(key) else { return Option::None }
-  match collections::ordered_map_get_mapkey(windows_open, key) {
-    Some(.Here(wid)) if collections::ordered_map_contains_mapkey(windows_here_show, wid) => Some(wid)
+  match window_open_match(p) {
+    Some((_, .Here(wid))) if collections::ordered_map_contains_mapkey(windows_here_show, wid) => Some(wid)
     _ => Option::None
   }
 }

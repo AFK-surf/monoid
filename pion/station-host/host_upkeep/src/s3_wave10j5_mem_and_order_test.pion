@@ -136,7 +136,7 @@ test "s3_wave10j5: prewrite_dirty_leaves stores canonical digest without retaini
   live_ok(snap_ns.set(k1, Some("v2")))
   debug_assert(physical_equal(snap_ns.loaded[p_ns], ns_base_ref), "snap_ns loaded stays read-only on write")
   debug_assert(snap_ns.snap_edits.contains(p_ns) && snap_ns.snap_edits[p_ns].length() == 1, "snap_edits holds only 1 key")
-  let ns_mat = match snap_ns.materialize_snapshot_leaf(p_ns) { Some(m) => m; None => panic("missing ns mat") }
+  let ns_mat = match live_ok(snap_ns.materialize_snapshot_leaf(p_ns)) { Some((m, _)) => m; None => panic("missing ns mat") }
   let ns_digest_before = catalog_rows_digest(ns_mat)
   let ns_count_before = ns_mat.length()
   let leaves_ns = live_ok(snap_ns.prewrite_dirty_leaves(fn(_) {}, fn() { false }))
@@ -147,7 +147,7 @@ test "s3_wave10j5: prewrite_dirty_leaves stores canonical digest without retaini
   // Mutating snap after prewrite must never alter the captured PrewrittenLeaf digest or base map.
   live_ok(snap_ns.set(k1, Some("v3")))
   debug_assert(physical_equal(snap_ns.loaded[p_ns], ns_base_ref) && snap_ns.loaded[p_ns].get(k1) == Some("v1"), "base map untouched")
-  debug_assert(pw_ns.rows_digest == ns_digest_before && pw_ns.rows_digest != catalog_rows_digest(snap_ns.materialize_snapshot_leaf(p_ns).unwrap_or(Map::new())), "pw digest stays immutable after post-prewrite write")
+  debug_assert(pw_ns.rows_digest == ns_digest_before && pw_ns.rows_digest != catalog_rows_digest(match live_ok(snap_ns.materialize_snapshot_leaf(p_ns)) { Some((m, _)) => m; None => Map::new() }), "pw digest stays immutable after post-prewrite write")
   debug_assert(live_ok(snap_ns.get(k1)) == Some("v3"), "snap_ns sees new value")
   // Releasing snapshot caches leaves PrewrittenLeaf adoptable by a fresh Catalog::commit.
   snap_ns.release_caches()
@@ -177,7 +177,7 @@ test "s3_wave10j5: prewrite_dirty_leaves stores canonical digest without retaini
     let k = "f:" + crypto::sha256_hex(("w10j5-sp-" + i.to_string()).to_bytes())
     live_ok(snap_sp.set(k, Some(pad_s + i.to_string())))
   }
-  let sp_mat_before = match snap_sp.materialize_snapshot_leaf("") { Some(m) => m; None => panic("missing sp mat") }
+  let sp_mat_before = match live_ok(snap_sp.materialize_snapshot_leaf("")) { Some((m, _)) => m; None => panic("missing sp mat") }
   let sp_digest_before = catalog_rows_digest(sp_mat_before)
   let leaves_sp = live_ok(snap_sp.prewrite_dirty_leaves(fn(_) {}, fn() { false }))
   debug_assert(leaves_sp.contains(""), "expected prewritten leaf for split root")
@@ -187,7 +187,7 @@ test "s3_wave10j5: prewrite_dirty_leaves stores canonical digest without retaini
   debug_assert(physical_equal(snap_sp.loaded[""], sp_base_ref) && snap_sp.loaded[""].get(split_k0) == Some(pad_s + "0"), "snap_sp.loaded base intact after split")
   // Mutating snap_sp after split prewrite must leave pw_sp digest intact.
   live_ok(snap_sp.set(split_k0, Some("mutated-after-split")))
-  debug_assert(pw_sp.rows_digest == sp_digest_before && pw_sp.rows_digest != catalog_rows_digest(snap_sp.materialize_snapshot_leaf("").unwrap_or(Map::new())), "pw_sp digest immutable after split write")
+  debug_assert(pw_sp.rows_digest == sp_digest_before && pw_sp.rows_digest != catalog_rows_digest(match live_ok(snap_sp.materialize_snapshot_leaf("")) { Some((m, _)) => m; None => Map::new() }), "pw_sp digest immutable after split write")
   brd_rm_rf(rig.root)
 }
 
@@ -210,7 +210,7 @@ test "s3_wave10j5: seed_unchanged_leaves consume_snapshot transfers ownership an
   live_ok(snap1.set(k0_a, Some("snap1-v0")))
   debug_assert(snap1.loaded.contains("B0") && !snap1.shared_leaves.contains("B0") && snap1.snap_edits.contains("B0"), "lazy loaded B0 unshared with snap_edits")
   let orig_base = snap1.loaded["B0"]
-  let expected_b0_digest = catalog_rows_digest(match snap1.materialize_snapshot_leaf("B0") { Some(m) => m; None => panic("missing b0 mat") })
+  let expected_b0_digest = catalog_rows_digest(match live_ok(snap1.materialize_snapshot_leaf("B0")) { Some((m, _)) => m; None => panic("missing b0 mat") })
   let leaves1 = live_ok(snap1.prewrite_dirty_leaves(fn(_) {}, fn() { false }))
   debug_assert(leaves1.contains("B0") && leaves1["B0"].rows_digest == expected_b0_digest, "B0 prewritten digest matches")
   debug_assert(expected_b0_digest != catalog_rows_digest(orig_base), "pw digest distinct from orig_base")

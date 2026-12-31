@@ -32,7 +32,8 @@ fn chat_window_page(m : collections::OrderedMap[String, codec::Json]) -> Option[
   guard collections::ordered_map_get_mapkey(at, "station") is Some(.String(station)) && station != "" else { return Option::None }
   guard collections::ordered_map_get_mapkey(at, "session") is Some(.String(session)) && session != "" else { return Option::None }
   let title = match collections::ordered_map_get_mapkey(at, "title") { Some(.String(t)) => t; _ => "" }
-  Some(.Chat(ChatRef::{ station: station, session: session, title: title, station_name: "" }))
+  let chat_id = match collections::ordered_map_get_mapkey(at, "chatId") { Some(.String(c)) => c; _ => "" }
+  Some(.Chat(ChatRef::{ station: station, session: session, title: title, station_name: "", chat_id: chat_id }))
 }
 
 ///|
@@ -498,7 +499,7 @@ fn signals_untracked_window(r : ChatRef) -> Option[Int] {
 
 ///|
 fn board_selected_chat(r : ChatRef) -> Bool {
-  board_pick.untracked() is Some(t) && t.station == r.station && t.session == r.session
+  board_pick.untracked() is Some(t) && chat_same_row(t, r)
 }
 
 ///|
@@ -521,7 +522,7 @@ fn chat_window_on_top(src : Source, r : ChatRef) -> Unit {
   let pages = app.nav.pages()
   let mut at = -1
   for i in 0..<pages.length() {
-    if pages[i] is .Chat(t) && t.station == r.station && t.session == r.session {
+    if pages[i] is .Chat(t) && chat_same_row(t, r) {
       at = i
     }
   }
@@ -558,14 +559,14 @@ fn chat_window_gone(r : ChatRef, wid : Int) -> Unit {
   // A delayed close from the host must not release a replacement window's reader.
   if signals_untracked_window(r) is Some(_) { return }
   // A narrow board can keep just the selection. A board put away can keep just the old view.
-  let beside = if board_selected_chat(r) { active_chat_source(r) } else { None }
+  let beside = match board_pick.untracked() { Some(t) if chat_same_row(t, r) => active_chat_source(t); _ => None }
   let held_here = any_live_shell(fn() {
     if beside is Some(src) && app.nav.depth() == 1 && app.nav.top() is .Home {
       let ws = settings::workspace_of(r.station)
       if shell_workspace_now() == ws && signals::untracked(fn() { board_on_of(src, ws) }) { return true }
     }
     for p in app.nav.pages() {
-      if p is .Chat(t) && t.station == r.station && t.session == r.session { return true }
+      if p is .Chat(t) && chat_same_row(t, r) { return true }
     }
     false
   })

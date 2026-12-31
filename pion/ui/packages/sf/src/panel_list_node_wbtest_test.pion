@@ -368,3 +368,72 @@ test "panel_list_node: faded out towards an end it goes on past, as far as it do
     if !(lists_softs(t) == (panel_list_fade, 0.0)) { panic("assert_eq failed at panel_list_node_wbtest.mbt:363: long at its foot, platform \{platform}") }
   }
 }
+
+///|
+/// A window 400 wide holding a panel_list_node 180 wide in a room lists_room tall, its rows `keys` as they are, each
+/// lists_row_h tall saying its key; following its top where `follows`.
+fn lists_top_tester(keys : signals::Signal[Array[Int]], follows : Bool) -> ui::Tester {
+  let t = ui::Tester::new(fn(_c) { }, w=400.0, h=500.0, loc="src/controls/panel_list_node_wbtest.mbt:380:11@ui")
+  t.check_looks(false)
+  let top : Option[() -> Bool] = if follows { Some(fn() { true }) } else { Option::None }
+  ui::set_view_app(fn(root) {
+    root.box(fn(h) {
+      h.width(.Is(Some(180.0)), loc="src/controls/panel_list_node_wbtest.mbt:385:7@ui").height(.Is(Some(lists_room)), loc="src/controls/panel_list_node_wbtest.mbt:385:7@ui") |> ignore
+      panel_list_node(h, fn() { keys.get() }, fn(b, i) {
+        b.height(.Is(Some(lists_row_h(i))), loc="src/controls/panel_list_node_wbtest.mbt:387:9@ui") |> ignore
+        words_node(b, fn() { "row \{i}" }, fn() { lists_words }, loc="src/controls/panel_list_node_wbtest.mbt:388:9@ui") |> ignore
+      }, est=40.0, fills=true, follows_top?=top, loc="src/controls/panel_list_node_wbtest.mbt:386:7@ui")
+      |> ignore
+    }, loc="src/controls/panel_list_node_wbtest.mbt:384:5@ui")
+    |> ignore
+  })
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+/// Where row `i`'s words stand in the list's room, None where none of them shows in it.
+fn lists_top_at(t : ui::Tester, i : Int) -> Option[Double] {
+  for w in t.words() {
+    if w.0 == "row \{i}" && w.2 + w.4 > 0.0 && w.2 < lists_room {
+      return Some(w.2)
+    }
+  }
+  Option::None
+}
+
+///|
+test "panel_list_node: `follows_top`, at its top a row come over its first shows there; not told to, or scrolled off its top, what is read stays" {
+  let said = fn(at : Option[Double]) { match at { Some(y) => y.to_string(), Option::None => "not shown" } }
+  let rows = collections::arr_makei(40, fn(i) { i })
+  let over = fn(first : Array[Int]) {
+    let ks = first.copy()
+    ks.extend(rows)
+    ks
+  }
+  for follows in [true, false] {
+    let keys = signals::signal(rows)
+    let t = lists_top_tester(keys, follows)
+    let top = collections::opt_unwrap(lists_top_at(t, 0))
+    // (row 100, 40 tall, come over row 0)
+    keys.set(over([100]))
+    t.run_for(ui::move_most_ms)
+    let (came, first) = (lists_top_at(t, 100), lists_top_at(t, 0))
+    if follows {
+      if !(came is Some(y) && (y - top).abs() < 0.01) { panic("follows its top: row 100 come over row 0 is not at the top (\{top}): " + said(came)) }
+      if !(first is Some(y) && (y - top - lists_row_h(100)).abs() < 0.01) { panic("follows its top: row 0 is not under row 100: " + said(first)) }
+    } else {
+      if !(came is None && first is Some(y) && (y - top).abs() < 0.01) { panic("not following its top: what is read moved: row 100 " + said(came) + ", row 0 " + said(first) + ", was \{top}") }
+    }
+    // (scrolled off its top: a row come over the first moves nothing that is read)
+    t.wheel(90.0, 100.0, 200.0)
+    t.run_for(ui::move_most_ms)
+    let read = collections::arr_iter(rows).find_first(fn(i) { lists_top_at(t, i) is Some(y) && y >= 0.0 }).unwrap_or(-1)
+    let was = lists_top_at(t, read)
+    keys.set(over([101, 100]))
+    t.run_for(ui::move_most_ms)
+    let now = lists_top_at(t, read)
+    if !(read > 0 && lists_top_at(t, 101) is None && now is Some(a) && was is Some(b) && (a - b).abs() < 0.01) { panic("scrolled off its top (follows \{follows}): row \{read} read at " + said(was) + ", now " + said(now)) }
+  }
+}

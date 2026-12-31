@@ -90,7 +90,7 @@ fn settings_core_of(src : Source, w : Workspace, home~ : () -> Unit, share_card~
           Some(l) => collections::opt_bind(signals::untracked(fn() { l.follow() }), fn(t) { t.value })
           Option::None => Option::None
         }
-        let route = settings::vault_route_for_ask_value(v, request, is_setup, save_shared)
+        let route = settings::vault_route_for_ask_value(vaults_view_of(v), request, is_setup, save_shared)
         hand_over(leases, fn() { open_page(.Setting(route)) })
       }, let_go=fn() {
         collections::arr_each(leases, fn(l) { l.cancel() })
@@ -107,7 +107,7 @@ fn settings_core_of(src : Source, w : Workspace, home~ : () -> Unit, share_card~
         Some(x) => name = x.name
         None => ()
       }
-      open_page(.Chat(ChatRef::{ station: station, session: session, title: title, station_name: name }))
+      open_page(.Chat(ChatRef::{ station: station, session: session, title: title, station_name: name, chat_id: "" }))
     },
     open_drive: fn(station) { open_page(.Drive(DriveAt::{ station: station, root: Option::None, path: "" })) },
     open_folder: fn(station, root) { open_page(.Drive(DriveAt::{ station: station, root: Some(root), path: "" })) },

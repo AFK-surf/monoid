@@ -251,6 +251,9 @@ fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::
   if op == "sql.total" {
     return shell::AskResult::Ok(base_codec::json_obj([("calls", base_codec::json_int(0)), ("us", base_codec::json_int(0))]))
   }
+  if op == "sql.inTransaction" {
+    return shell::AskResult::Ok(base_codec::json_bool(false))
+  }
   if op == "sql.close" {
     self.closes.push(self.db_name_of(args))
     self.db_log.push("close:" + self.db_name_of(args))
@@ -354,9 +357,9 @@ fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::
       store::sql_chat_by_thread()
     } else if stmt == store::sql_chat_thread_by_id() {
       store::sql_chat_by_key()
-    } else if stmt == store::sql_chat_thread_by_session() {
+    } else if stmt == store::sql_chat_thread_by_session() || stmt == store::sql_chat_thread_by_session_all() {
       store::sql_chat_by_session()
-    } else if stmt == store::sql_chat_thread_by_session_any() {
+    } else if stmt == store::sql_chat_thread_by_session_any() || stmt == store::sql_chat_thread_by_session_all_any() {
       store::sql_chat_by_session_any()
     } else { "" }
     if full != "" {

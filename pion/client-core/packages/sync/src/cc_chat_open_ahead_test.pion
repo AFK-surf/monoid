@@ -57,7 +57,7 @@ fn coa_rig(name : String, held : Int, last : Int, read : Int) -> CoaRig {
   core.start()
   b6c2a_cor_pump(rt, 50)
   gets.clear()
-  core.read_recovery.attend_failed.set(rr_thread_key(COA_ST, 7), 5)
+  core.read_recovery.attend_failed.set(rr_thread_key(COA_ST, 7), 5L)
   let r = CoaRig::{ rt, core, gets, last: at }
   r.untouched("not asked yet")
   r
@@ -133,7 +133,7 @@ test "a chat read ahead is opened as its page shows, once" {
     plain.core.stop()
     coa_must(!r.failed_kept(), "its failed read may be asked again")
     coa_must(r.opened().unwrap_or(-1L) >= from, "taken as opened as its page shows")
-    r.core.read_recovery.attend_failed.set(rr_thread_key(COA_ST, 7), 5)
+    r.core.read_recovery.attend_failed.set(rr_thread_key(COA_ST, 7), 5L)
     let opened = r.opened()
     let asked = r.gets.length()
     r.shown(71)

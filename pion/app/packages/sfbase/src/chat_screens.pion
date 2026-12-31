@@ -33,6 +33,16 @@ pub fn chat_screen_icon(s : core_bus::TypedChatScreen) -> String {
 }
 
 ///|
+/// A screen's colour mark by its kind, id, and title.
+pub fn chat_screen_color_icon(s : core_bus::TypedChatScreen) -> String {
+  match s.kind {
+    "browser" => "color:chrome"
+    "simulator" => remote_color_icon(s.id, title=s.title)
+    _ => "color:monitor"
+  }
+}
+
+///|
 /// A screen's words in a menu of them: its title, and that an agent drives it while one does.
 pub fn chat_screen_label(s : core_bus::TypedChatScreen) -> String {
   if s.agent {

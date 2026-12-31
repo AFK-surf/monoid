@@ -39,7 +39,7 @@ test "linear web: pairing reads bound logs after a cloud GET or shared pull" {
       cloud.reply(200, base_codec::json_obj([("entries", lw_codec(chain))]))
       llw_must(done[0] == 1 && cloud.asked.length() == 1, "pairing settles without a duplicate cloud request")
       llw_must(station.count("GET /lock/logs") == (if bound { 1 } else { 0 }), "only a bound lock needs the station's logs: " + station.seen.join(", "))
-      llw_must(core.safe_mode_view_for(LW_WS).me.confirmed == bound, "the signed bound log confirms the page")
+      llw_must(core.safe_mode_view_for(LW_WS).me.unwrap_or(core_bus::TypedLockMe::empty()).confirmed == bound, "the signed bound log confirms the page")
       core.stop()
     }
   }
@@ -97,14 +97,14 @@ test "linear web: a signed pair wakes a parked station and retries a behind refu
     cloud.reply(200, base_codec::json_obj([("entries", lw_codec(chain))]))
     if bound {
       llw_must(h.dial_count[0] == 2 && transport.ordinary_lock_retry_at().is_some(), "approval wakes the parked station and the first refusal schedules a retry")
-      llw_must(!core.safe_mode_view_for(DA_WS1).me.confirmed, "the approval reply alone does not confirm standing")
+      llw_must(!core.safe_mode_view_for(DA_WS1).me.unwrap_or(core_bus::TypedLockMe::empty()).confirmed, "the approval reply alone does not confirm standing")
       let approved = lw_entry(seed, "person:sub-alice", 1, Some(lw_hash(person)), 1.0, "web",
         form::Json::Obj([("id", lw_s(page)), ("label", lw_s("Fixture browser")), ("exp", form::Json::Num(llw_now() + 86400.0))]))
       h.reject_extra_json[0] = h.reject_extra_json[0] + ",\"person\":" +
       base_codec::json_stringify(base_codec::json_arr([mv_log_json(lw_hash(person), [person, approved])]))
       h.rt.advance(3000)
       llw_must(h.dial_count[0] >= 3, "the pending retry dials: " + h.dial_count[0].to_string())
-      llw_must(core.safe_mode_view_for(DA_WS1).me.confirmed, "the verified person log confirms the page")
+      llw_must(core.safe_mode_view_for(DA_WS1).me.unwrap_or(core_bus::TypedLockMe::empty()).confirmed, "the verified person log confirms the page")
     } else {
       h.rt.advance(3000)
       llw_must(h.dial_count[0] == 1 && transport.is_admission_blocked_by_lock(), "ordinary unconfirmed pages remain parked")

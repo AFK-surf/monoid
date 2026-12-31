@@ -1,0 +1,256 @@
+// Real-SQLite upgrade tests for converting legacy `WITHOUT ROWID` `chat_opened_named` and `chat_opened_pack`
+// tables to normal rowid tables while keeping indexes, edge triggers, edge consistency, read-only 0-write safety,
+// and second-open 0-DDL stability.
+
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+import "store"
+
+let ORU_LEGACY_NAMED_DDL : String =
+"CREATE TABLE chat_opened_named (\n" +
+"  station TEXT NOT NULL, req_id TEXT NOT NULL, found INTEGER NOT NULL, archived INTEGER NOT NULL,\n" +
+"  id TEXT NOT NULL, title TEXT, thread INTEGER, archived_mark INTEGER NOT NULL, mine INTEGER NOT NULL,\n" +
+"  json TEXT, PRIMARY KEY (station, req_id)\n" +
+") WITHOUT ROWID;\n" +
+"CREATE INDEX chat_opened_named_id ON chat_opened_named (station, id);"
+
+let ORU_LEGACY_PACK_DDL : String =
+"CREATE TABLE chat_opened_pack (\n" +
+"  parent_station TEXT NOT NULL, parent_id TEXT NOT NULL, lang TEXT NOT NULL, brand TEXT NOT NULL,\n" +
+"  moved_ver INTEGER NOT NULL, ws_sig TEXT NOT NULL, raw_prefix_json TEXT NOT NULL, asked_json TEXT NOT NULL,\n" +
+"  targets_json TEXT NOT NULL, items_json TEXT NOT NULL, ranks_json TEXT NOT NULL, updated_at INTEGER NOT NULL,\n" +
+"  PRIMARY KEY (parent_station, parent_id)\n" +
+") WITHOUT ROWID;\n" +
+"CREATE INDEX chat_opened_pack_at ON chat_opened_pack (updated_at);"
+
+fn oru_ok[T](res : sql::SqlResult[T], what : String) -> T {
+  match res {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("opened_rowid_upgrade: " + what + ": " + e.message)
+  }
+}
+
+fn oru_must(cond : Bool, what : String) -> Unit {
+  if !cond { panic("opened_rowid_upgrade: " + what) }
+}
+
+fn oru_int(db : sql::Sql, q : String) -> Int {
+  let rows = oru_ok(db.all(q), q)
+  sql::col_int(rows[0], 0)
+}
+
+fn oru_ddl(db : sql::Sql, name : String) -> String {
+  let rows = oru_ok(
+    db.all("SELECT sql FROM sqlite_master WHERE type='table' AND name=?1", params=[base_codec::json_str(name)]),
+    "ddl " + name,
+  )
+  if rows.length() == 0 { return "" }
+  sql::col_text(rows[0], 0)
+}
+
+fn oru_has_obj(db : sql::Sql, typ : String, name : String) -> Bool {
+  let rows = oru_ok(
+    db.all(
+      "SELECT 1 FROM sqlite_master WHERE type=?1 AND name=?2 LIMIT 1",
+      params=[base_codec::json_str(typ), base_codec::json_str(name)],
+    ),
+    "has " + typ + " " + name,
+  )
+  rows.length() == 1
+}
+
+fn oru_query_only_shell(s : SqliteShell) -> shell::Shell {
+  shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let res = s.answer(op, args)
+      if op == "sql.open" && res is shell::AskResult::Ok(info) {
+        guard id_arg(info) is Some(id) else { panic("missing connection id") }
+        guard s.db_of(id) is Some(conn) else { panic("missing connection") }
+        if conn.exec("PRAGMA query_only=ON") is Err(e) { panic(e.message) }
+      }
+      res
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+}
+
+fn oru_downgrade_table(db : sql::Sql, drop_edge_trigs : Bool, legacy_named : Bool, legacy_pack : Bool) -> Unit {
+  if legacy_named {
+    oru_ok(db.exec("DROP TABLE IF EXISTS chat_opened_named;"), "drop named")
+    oru_ok(db.exec(ORU_LEGACY_NAMED_DDL), "make legacy named")
+    if !drop_edge_trigs {
+      oru_ok(db.exec(store::sql_create_chat_opened_pack_edge_triggers()), "restore edge trigs")
+    }
+  }
+  if legacy_pack {
+    oru_ok(db.exec("DROP TABLE IF EXISTS chat_opened_pack;"), "drop pack")
+    oru_ok(db.exec(ORU_LEGACY_PACK_DDL), "make legacy pack")
+  }
+}
+
+fn oru_seed_state(db : sql::Sql) -> Unit {
+  oru_ok(
+    db.exec(
+      "INSERT OR REPLACE INTO chat (station, archived, id, ord, thread, session, title, archived_mark, mine, made, json) " +
+      "VALUES ('ws/s0', 0, 'sub-1', 1.0, 10, 'sess-1', 'Sub 1', 0, 1, 1, '{\"id\":\"sub-1\"}');",
+    ),
+    "seed chat",
+  )
+  oru_ok(
+    db.exec(
+      "INSERT OR REPLACE INTO chat_opened_named (station, req_id, found, archived, id, title, thread, archived_mark, mine, json) " +
+      "VALUES ('ws/s0', 'sub-1', 1, 0, 'sub-1', 'Sub 1', 10, 0, 1, '{\"~slim\":1,\"id\":\"sub-1\"}');",
+    ),
+    "seed named",
+  )
+  oru_ok(
+    db.exec(
+      "INSERT OR REPLACE INTO chat_opened_pack (parent_station, parent_id, lang, brand, moved_ver, ws_sig, raw_prefix_json, asked_json, targets_json, items_json, ranks_json, updated_at) " +
+      "VALUES ('ws/s0', 'parent-1', 'zh', 'monoid', 0, 'sig', '[]', '[]', '[]', '[]', '[]', 1);",
+    ),
+    "seed pack",
+  )
+  oru_ok(
+    db.exec(
+      "INSERT OR REPLACE INTO chat_opened_edge (sub_station, sub_req_id, parent_station, parent_id, dirty) " +
+      "VALUES ('ws/s0', 'sub-1', 'ws/s0', 'parent-1', 0);",
+    ),
+    "seed edge",
+  )
+}
+
+fn oru_check_edge_trigger_live(db : sql::Sql) -> Unit {
+  oru_ok(
+    db.exec(
+      "INSERT OR REPLACE INTO chat_opened_named (station, req_id, found, archived, id, title, thread, archived_mark, mine, json) " +
+      "VALUES ('ws/s0', 'sub-1', 1, 0, 'sub-1', 'Sub 1', 10, 0, 1, '{\"~slim\":1,\"id\":\"sub-1\"}');",
+    ),
+    "reseed named",
+  )
+  oru_ok(
+    db.exec(
+      "INSERT OR REPLACE INTO chat_opened_pack (parent_station, parent_id, lang, brand, moved_ver, ws_sig, raw_prefix_json, asked_json, targets_json, items_json, ranks_json, updated_at) " +
+      "VALUES ('ws/s0', 'parent-1', 'zh', 'monoid', 0, 'sig', '[]', '[]', '[]', '[]', '[]', 2);",
+    ),
+    "reseed pack",
+  )
+  oru_ok(
+    db.exec(
+      "INSERT OR REPLACE INTO chat_opened_edge (sub_station, sub_req_id, parent_station, parent_id, dirty) " +
+      "VALUES ('ws/s0', 'sub-1', 'ws/s0', 'parent-1', 0);",
+    ),
+    "reseed edge",
+  )
+  oru_ok(
+    db.exec("UPDATE chat SET title = 'Sub 1 renamed' WHERE station = 'ws/s0' AND archived = 0 AND id = 'sub-1';"),
+    "update chat",
+  )
+  oru_must(oru_int(db, "SELECT count(*) FROM chat_opened_named") == 0, "chat UPDATE dropped chat_opened_named")
+  oru_must(oru_int(db, "SELECT dirty FROM chat_opened_edge WHERE parent_id='parent-1' AND sub_req_id='sub-1'") == 1, "edge trigger marked dirty=1")
+}
+
+fn oru_check_all_objects(db : sql::Sql, label : String) -> Unit {
+  oru_must(!store::sql_has_without_rowid(oru_ddl(db, "chat_opened_named")), label + ": chat_opened_named rowid")
+  oru_must(!store::sql_has_without_rowid(oru_ddl(db, "chat_opened_pack")), label + ": chat_opened_pack rowid")
+  oru_must(oru_has_obj(db, "index", "chat_opened_named_id"), label + ": chat_opened_named_id index")
+  oru_must(oru_has_obj(db, "index", "chat_opened_pack_at"), label + ": chat_opened_pack_at index")
+  for trig in [
+    "chat_opened_named_drop_ins",
+    "chat_opened_named_drop_upd_v2",
+    "chat_opened_named_drop_key",
+    "chat_opened_named_drop_del",
+    "chat_opened_pack_edge_del",
+    "chat_opened_pack_edge_ins",
+    "chat_opened_pack_edge_upd",
+    "chat_opened_pack_moved_ins",
+    "chat_opened_pack_moved_upd",
+    "chat_opened_pack_moved_del",
+  ] {
+    oru_must(oru_has_obj(db, "trigger", trig), label + ": missing trigger " + trig)
+  }
+}
+
+test "legacy WITHOUT ROWID opened_named and opened_pack upgrade safely (ro=0 writes, rw rebuilds, 2nd open=0 DDL)" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let name = "oru-both"
+  s.seed_empty_account(name)
+  let seed = oru_ok(store::open_account_db(s.sh, name), "initial open").db
+  oru_downgrade_table(seed, false, true, true)
+  oru_seed_state(seed)
+  let sv0 = oru_int(seed, "PRAGMA schema_version")
+  seed.close()
+
+  // 1. Read-only open does zero writes and leaves legacy tables intact.
+  let ro = oru_ok(store::open_account_db(oru_query_only_shell(s), name), "ro open").db
+  oru_must(ro.is_read_only(), "ro handle is read-only")
+  oru_must(store::sql_has_without_rowid(oru_ddl(ro, "chat_opened_named")), "ro kept legacy named")
+  oru_must(store::sql_has_without_rowid(oru_ddl(ro, "chat_opened_pack")), "ro kept legacy pack")
+  oru_must(oru_int(ro, "SELECT total_changes()") == 0, "ro made 0 writes")
+  oru_must(oru_int(ro, "PRAGMA schema_version") == sv0, "ro kept schema_version")
+  ro.close()
+
+  // 2. Writable open rebuilds both tables, clears orphan pack/edge, restores indexes and triggers.
+  let rw = oru_ok(store::open_account_db(s.sh, name), "rw open").db
+  oru_must(rw.verified_tables.contains(store::CHAT_OPENED_NAMED), "named verified")
+  oru_must(rw.verified_tables.contains(store::CHAT_OPENED_PACK), "pack verified")
+  oru_check_all_objects(rw, "after both upgrade")
+  oru_must(oru_int(rw, "SELECT count(*) FROM chat_opened_named") == 0, "named cleared")
+  oru_must(oru_int(rw, "SELECT count(*) FROM chat_opened_pack") == 0, "pack cleared")
+  oru_must(oru_int(rw, "SELECT count(*) FROM chat_opened_edge") == 0, "orphan edges cleared")
+  let sv1 = oru_int(rw, "PRAGMA schema_version")
+  oru_must(sv1 > sv0, "schema_version bumped once")
+  oru_check_edge_trigger_live(rw)
+  rw.close()
+
+  // 3. Second cold open performs zero DDL writes.
+  let rw2 = oru_ok(store::open_account_db(s.sh, name), "second open").db
+  oru_must(oru_int(rw2, "PRAGMA schema_version") == sv1, "second open 0 DDL")
+  oru_must(oru_int(rw2, "SELECT total_changes()") == 0, "second open 0 row writes")
+  rw2.close()
+  s.dispose()
+}
+
+test "standalone legacy chat_opened_pack or chat_opened_named upgrades keep edge consistency and triggers" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  // Case A: only chat_opened_pack is legacy WITHOUT ROWID.
+  s.seed_empty_account("oru-pack-only")
+  let d1 = oru_ok(store::open_account_db(s.sh, "oru-pack-only"), "open pack-only").db
+  oru_downgrade_table(d1, false, false, true)
+  oru_seed_state(d1)
+  d1.close()
+  let d1_up = oru_ok(store::open_account_db(s.sh, "oru-pack-only"), "upgrade pack-only").db
+  oru_check_all_objects(d1_up, "pack-only")
+  oru_must(oru_int(d1_up, "SELECT count(*) FROM chat_opened_pack") == 0, "pack-only cleared pack")
+  oru_must(oru_int(d1_up, "SELECT count(*) FROM chat_opened_edge") == 0, "pack-only cleared edge")
+  oru_check_edge_trigger_live(d1_up)
+  d1_up.close()
+
+  // Case B: only chat_opened_named is legacy WITHOUT ROWID (pack already rowid).
+  s.seed_empty_account("oru-named-only")
+  let d2 = oru_ok(store::open_account_db(s.sh, "oru-named-only"), "open named-only").db
+  oru_downgrade_table(d2, false, true, false)
+  oru_seed_state(d2)
+  d2.close()
+  let d2_up = oru_ok(store::open_account_db(s.sh, "oru-named-only"), "upgrade named-only").db
+  oru_check_all_objects(d2_up, "named-only")
+  oru_must(oru_int(d2_up, "SELECT count(*) FROM chat_opened_named") == 0, "named-only cleared named")
+  oru_must(oru_int(d2_up, "SELECT count(*) FROM chat_opened_pack") == 0, "named-only cleared pack")
+  oru_must(oru_int(d2_up, "SELECT count(*) FROM chat_opened_edge") == 0, "named-only cleared edge")
+  oru_check_edge_trigger_live(d2_up)
+  d2_up.close()
+
+  // Case C: legacy chat_opened_named missing its secondary index chat_opened_named_id.
+  s.seed_empty_account("oru-named-partial")
+  let d3 = oru_ok(store::open_account_db(s.sh, "oru-named-partial"), "open partial").db
+  oru_downgrade_table(d3, false, true, false)
+  oru_ok(d3.exec("DROP INDEX IF EXISTS chat_opened_named_id;"), "drop named idx")
+  d3.close()
+  let d3_up = oru_ok(store::open_account_db(s.sh, "oru-named-partial"), "upgrade partial").db
+  oru_check_all_objects(d3_up, "named-partial")
+  d3_up.close()
+  s.dispose()
+}

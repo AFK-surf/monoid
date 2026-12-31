@@ -784,7 +784,7 @@ pub fn catalog_access(db : sql_db::Db, target : station_replica::NormalizedS3Tar
         Err(e) => {
           if !clear && e != "The backup pin changed. Open the catalog again." &&
           e != "The backup endpoint changed. Restore its settings before cleanup." {
-            catalog_unsaved_pin_record(unsaved_key, domain, expected, pin, pending)
+            catalog_unsaved_pin_record(unsaved_key, domain, expected, pin, pending, db_key, ws, origin, target)
             catalog_note_mod(target, ws, origin)
           }
           return Err(e)

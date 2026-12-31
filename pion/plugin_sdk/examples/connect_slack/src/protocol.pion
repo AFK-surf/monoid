@@ -1,0 +1,676 @@
+// Pure float-free Slack Socket Mode & Web API helpers for `connect_slack` (`v1alpha2`).
+// Keeps Wasm binary small and avoids all `Double`/`Float` conversions (zero `pion_rt.*` imports).
+
+import "plugin_proto" as proto
+
+pub let SLACK_API_ORIGIN : String = "https://slack.com/api"
+pub let SLACK_NOTICE_MARK : String = "\u{2063}"
+pub let SLACK_MAX_SEEN_ENVELOPES : Int = 256
+pub let SLACK_MAX_TEXT_BYTES : Int = 60000
+pub let SLACK_UPDATE_TEXT_BYTES : Int = 3500
+pub let SLACK_UPDATE_FALLBACK_BYTES : Int = 200
+pub let SLACK_MAX_ATTACHMENTS : Int = 16
+pub let SLACK_MAX_UPLOAD_PER_CALL : Int = 4
+pub let SLACK_UPLOAD_TIMEOUT_MS : Int64 = 90000L
+pub let SLACK_DOWNLOAD_TIMEOUT_MS : Int64 = 90000L
+pub let SLACK_OPTION_CHARS : Int = 75
+pub let SLACK_DISCONNECT_REDIAL_MS : Int64 = 500L
+pub let SLACK_BACKOFF_FIRST_MS : Int64 = 1000L
+pub let SLACK_BACKOFF_MAX_MS : Int64 = 30000L
+
+pub fn sl_backoff_ms(attempt : Int) -> Int64 {
+  let mut delay = SLACK_BACKOFF_FIRST_MS
+  let mut i = 0
+  while i < attempt && delay < SLACK_BACKOFF_MAX_MS {
+    delay = delay * 2L
+    i = i + 1
+  }
+  if delay > SLACK_BACKOFF_MAX_MS { SLACK_BACKOFF_MAX_MS } else { delay }
+}
+
+pub fn sl_trim(s : String) -> String {
+  let n = s.length()
+  let mut a = 0
+  while a < n {
+    let c = s.code_unit_at(a) & 0xFF
+    if c == 32 || c == 9 || c == 10 || c == 13 { a = a + 1 } else { break }
+  }
+  let mut b = n
+  while b > a {
+    let c = s.code_unit_at(b - 1) & 0xFF
+    if c == 32 || c == 9 || c == 10 || c == 13 { b = b - 1 } else { break }
+  }
+  if a == 0 && b == n { s } else { s.slice(a, b) }
+}
+
+pub fn sl_is_fatal_auth(code : String) -> Bool {
+  let c = proto::ascii_lower(sl_trim(code))
+  c == "invalid_auth" ||
+  c == "account_inactive" ||
+  c == "token_revoked" ||
+  c == "not_authed" ||
+  c == "invalid_app_token" ||
+  c == "token_expired"
+}
+
+pub fn sl_is_no_status_error(code : String) -> Bool {
+  code.contains("missing_scope") ||
+  code.contains("unknown_method") ||
+  code.contains("not_allowed_token_type") ||
+  code.contains("feature_not_enabled") ||
+  code.contains("method_not_supported_for_channel_type") ||
+  code.contains("not_in_channel")
+}
+
+pub fn sl_is_slack_host(host : String) -> Bool {
+  let h = proto::ascii_lower(host)
+  h == "slack.com" || h.ends_with(".slack.com")
+}
+
+pub fn sl_is_download_host(host : String) -> Bool {
+  let h = proto::ascii_lower(host)
+  h == "slack.com" || h.ends_with(".slack.com") || h.ends_with(".slack-edge.com")
+}
+
+pub fn sl_validate_ws_url(raw : String) -> Result[String, String] {
+  let u = sl_trim(raw)
+  match proto::parse_url(u) {
+    Ok(p) if p.scheme == "wss" && sl_is_slack_host(p.host) => Ok(u)
+    Ok(_) => Err("untrusted slack socket url")
+    Err(e) => Err("invalid slack socket url: " + e)
+  }
+}
+
+pub fn sl_validate_upload_url(raw : String) -> Result[String, String] {
+  let u = sl_trim(raw)
+  match proto::parse_url(u) {
+    Ok(p) if p.scheme == "https" && sl_is_slack_host(p.host) => Ok(u)
+    Ok(_) => Err("untrusted slack upload url")
+    Err(e) => Err("invalid slack upload url: " + e)
+  }
+}
+
+pub fn sl_validate_download_url(raw : String) -> Result[String, String] {
+  let u = sl_trim(raw)
+  match proto::parse_url(u) {
+    Ok(p) if p.scheme == "https" && sl_is_download_host(p.host) => Ok(u)
+    Ok(_) => Err("untrusted slack download url")
+    Err(e) => Err("invalid slack download url: " + e)
+  }
+}
+
+pub fn sl_hex_digit(v : Int) -> Byte {
+  (if v < 10 { 48 + v } else { 55 + v }) as Byte
+}
+
+pub fn sl_url_encode(s : String) -> String {
+  let sb = StringBuilder::new()
+  let n = s.length()
+  for i in 0..<n {
+    let b = s.code_unit_at(i) & 0xFF
+    let unreserved = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 95 || b == 46 || b == 126
+    if unreserved {
+      sb.write_byte(b as Byte)
+    } else if b == 32 {
+      sb.write_byte(43 as Byte)
+    } else {
+      sb.write_byte(37 as Byte)
+      sb.write_byte(sl_hex_digit((b >> 4) & 0xF))
+      sb.write_byte(sl_hex_digit(b & 0xF))
+    }
+  }
+  sb.to_string()
+}
+
+pub fn sl_form_encode(pairs : Array[(String, String)]) -> String {
+  let sb = StringBuilder::new()
+  for i, kv in pairs {
+    if i > 0 { sb.write_byte(38 as Byte) }
+    sb.write_string(sl_url_encode(kv.0))
+    sb.write_byte(61 as Byte)
+    sb.write_string(sl_url_encode(kv.1))
+  }
+  sb.to_string()
+}
+
+pub fn sl_ack_json(envelope_id : String) -> String {
+  proto::json_text(proto::obj([("envelope_id", proto::js(envelope_id))]))
+}
+
+pub fn sl_has_seen_envelope(seen : Array[String], eid : String) -> Bool {
+  if eid == "" { return false }
+  for s in seen {
+    if s == eid { return true }
+  }
+  false
+}
+
+pub fn sl_record_envelope(seen : Array[String], eid : String) -> Unit {
+  if eid == "" || sl_has_seen_envelope(seen, eid) { return }
+  seen.push(eid)
+  while seen.length() > SLACK_MAX_SEEN_ENVELOPES {
+    let _ = seen.remove(0)
+  }
+}
+
+pub fn sl_cut_utf8_bytes(s : String, max_bytes : Int) -> String {
+  if max_bytes <= 0 { return "" }
+  if s.length() <= max_bytes { return s }
+  let mut end = max_bytes
+  // Walk back over UTF-8 continuation bytes (10xxxxxx).
+  while end > 0 && ((s.code_unit_at(end) & 0xC0) == 0x80) {
+    end = end - 1
+  }
+  s.slice(0, end)
+}
+
+fn sl_utf8_step(s : String, i : Int) -> (Int, Int) {
+  let b0 = s.code_unit_at(i) & 0xFF
+  let n = s.length()
+  if b0 < 0x80 { return (b0, 1) }
+  if (b0 & 0xE0) == 0xC0 && i + 1 < n {
+    return (((b0 & 0x1F) << 6) | (s.code_unit_at(i + 1) & 0x3F), 2)
+  }
+  if (b0 & 0xF0) == 0xE0 && i + 2 < n {
+    return (((b0 & 0x0F) << 12) | ((s.code_unit_at(i + 1) & 0x3F) << 6) | (s.code_unit_at(i + 2) & 0x3F), 3)
+  }
+  if (b0 & 0xF8) == 0xF0 && i + 3 < n {
+    return (((b0 & 0x07) << 18) | ((s.code_unit_at(i + 1) & 0x3F) << 12) | ((s.code_unit_at(i + 2) & 0x3F) << 6) | (s.code_unit_at(i + 3) & 0x3F), 4)
+  }
+  (0xFFFD, 1)
+}
+
+fn sl_slack_cp_bytes(cp : Int) -> Int {
+  if cp == 0x26 { 5 }
+  else if cp == 0x3C || cp == 0x3E { 4 }
+  else if cp <= 0x7F { 1 }
+  else if cp <= 0x7FF { 2 }
+  else if cp <= 0xFFFF { 3 }
+  else { 4 }
+}
+
+pub fn sl_update_text(said : String, max_bytes : Int) -> String {
+  let n = said.length()
+  let mut total = 0
+  let mut i = 0
+  while i < n {
+    let (cp, step) = sl_utf8_step(said, i)
+    total = total + sl_slack_cp_bytes(cp)
+    i = i + step
+  }
+  if total <= max_bytes { return said }
+  let budget = if max_bytes > 3 { max_bytes - 3 } else { 0 }
+  let mut used = 0
+  let mut end = 0
+  while end < n {
+    let (cp, step) = sl_utf8_step(said, end)
+    let cost = sl_slack_cp_bytes(cp)
+    if used + cost > budget { break }
+    used = used + cost
+    end = end + step
+  }
+  said.slice(0, end) + "…"
+}
+
+pub fn sl_cut_chars(s : String, max_chars : Int) -> String {
+  if max_chars <= 0 { return "" }
+  let n = s.length()
+  let mut chars = 0
+  let mut i = 0
+  while i < n {
+    let (_, step) = sl_utf8_step(s, i)
+    chars = chars + 1
+    i = i + step
+  }
+  if chars <= max_chars { return s }
+  let keep = max_chars - 1
+  let mut out = 0
+  let mut at = 0
+  while at < n && out < keep {
+    let (_, step) = sl_utf8_step(s, at)
+    at = at + step
+    out = out + 1
+  }
+  s.slice(0, at) + "…"
+}
+
+pub fn sl_sanitize_id(s : String, max_len : Int) -> String {
+  let sb = StringBuilder::new()
+  let n = if s.length() > max_len { max_len } else { s.length() }
+  for i in 0..<n {
+    let c = s.code_unit_at(i) & 0xFF
+    if c >= 32 && c != 127 {
+      sb.write_byte(c as Byte)
+    }
+  }
+  sb.to_string()
+}
+
+pub fn sl_sanitize_channel(s : String) -> String {
+  let sb = StringBuilder::new()
+  let n = if s.length() > 128 { 128 } else { s.length() }
+  for i in 0..<n {
+    let c = s.code_unit_at(i) & 0xFF
+    let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 46 || c == 95 || c == 58 || c == 45 || c == 47
+    if ok { sb.write_byte(c as Byte) }
+  }
+  let out = sb.to_string()
+  if out == "" { "unknown" } else { out }
+}
+
+pub fn sl_sanitize_filename(name : String, fallback : String) -> String {
+  let mut sep = -1
+  let n = name.length()
+  for i in 0..<n {
+    let c = name.code_unit_at(i) & 0xFF
+    if c == 47 || c == 92 { sep = i }
+  }
+  let base = if sep >= 0 { name.slice(sep + 1, n) } else { name }
+  let sb = StringBuilder::new()
+  let blen = base.length()
+  for i in 0..<blen {
+    let c = base.code_unit_at(i) & 0xFF
+    if c >= 32 && c != 127 && c != 47 && c != 92 { sb.write_byte(c as Byte) }
+  }
+  let cleaned = sb.to_string()
+  let out = if cleaned.length() <= 200 {
+    cleaned
+  } else {
+    let mut dot = -1
+    for i in 0..<cleaned.length() {
+      if (cleaned.code_unit_at(i) & 0xFF) == 46 { dot = i }
+    }
+    if dot > 0 && cleaned.length() - dot <= 32 {
+      let ext = cleaned.slice(dot, cleaned.length())
+      let stem = cleaned.slice(0, dot)
+      sl_cut_utf8_bytes(stem, 200 - ext.length()) + ext
+    } else {
+      sl_cut_utf8_bytes(cleaned, 200)
+    }
+  }
+  if out == "" || out == "." || out == ".." { fallback } else { out }
+}
+
+pub fn sl_sanitize_file_id(id : String) -> String {
+  let sb = StringBuilder::new()
+  let lim = if id.length() > 120 { 120 } else { id.length() }
+  for i in 0..<lim {
+    let c = id.code_unit_at(i) & 0xFF
+    let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 95
+    if ok { sb.write_byte(c as Byte) }
+  }
+  sb.to_string()
+}
+
+pub fn sl_is_notice(text : String) -> Bool {
+  sl_trim(text).ends_with(SLACK_NOTICE_MARK)
+}
+
+fn sl_rich_el(el : proto::Json) -> String {
+  match proto::jstr_or(el, "type", "") {
+    "text" => proto::jstr_or(el, "text", "")
+    "link" => {
+      let u = proto::jstr_or(el, "url", "")
+      let t = proto::jstr_or(el, "text", "")
+      if t != "" && t != u { "<" + u + "|" + t + ">" } else { u }
+    }
+    "user" => "<@" + proto::jstr_or(el, "user_id", "") + ">"
+    "channel" => "<#" + proto::jstr_or(el, "channel_id", "") + ">"
+    "emoji" => ":" + proto::jstr_or(el, "name", "") + ":"
+    "date" => proto::jstr_or(el, "fallback", "")
+    _ => proto::jstr_or(el, "text", "")
+  }
+}
+
+fn sl_rich_text(node : proto::Json) -> String {
+  let sb = StringBuilder::new()
+  for el in proto::jarr(node, "elements") {
+    let t = proto::jstr_or(el, "type", "")
+    if t == "rich_text_section" || t == "rich_text_list" || t == "rich_text_quote" || t == "rich_text_preformatted" {
+      sb.write_string(sl_rich_text(el))
+    } else {
+      sb.write_string(sl_rich_el(el))
+    }
+  }
+  sb.to_string()
+}
+
+fn sl_cell_text(cell : proto::Json) -> String {
+  let raw = match proto::jstr_or(cell, "type", "") {
+    "rich_text" => sl_rich_text(cell)
+    "raw_number" => proto::jstr_or(cell, "number", proto::jint_or(cell, "number", 0L).to_string())
+    _ => proto::jstr_or(cell, "text", "")
+  }
+  let sb = StringBuilder::new()
+  let mut in_angle = false
+  for i in 0..<raw.length() {
+    let c = raw.code_unit_at(i) & 0xFF
+    if c == 13 || c == 10 {
+      sb.write_byte(32 as Byte)
+    } else if c == 60 {
+      in_angle = true
+      sb.write_byte(60 as Byte)
+    } else if c == 62 {
+      in_angle = false
+      sb.write_byte(62 as Byte)
+    } else if c == 124 && !in_angle {
+      sb.write_string("\\|")
+    } else {
+      sb.write_byte(c as Byte)
+    }
+  }
+  sl_trim(sb.to_string())
+}
+
+fn sl_table_text(block : proto::Json) -> String {
+  let rows : Array[Array[String]] = []
+  let mut width = 0
+  for r in proto::jarr(block, "rows") {
+    let cells : Array[String] = []
+    match r {
+      proto::Json::Arr(cs) => { for c in cs { cells.push(sl_cell_text(c)) } }
+      _ => ()
+    }
+    if cells.length() > width { width = cells.length() }
+    rows.push(cells)
+  }
+  if rows.length() == 0 || width == 0 { return "" }
+  let sb = StringBuilder::new()
+  for ri, row in rows {
+    if ri > 0 { sb.write_byte(10 as Byte) }
+    sb.write_string("| ")
+    for ci in 0..<width {
+      if ci > 0 { sb.write_string(" | ") }
+      sb.write_string(if ci < row.length() { row[ci] } else { "" })
+    }
+    sb.write_string(" |")
+    if ri == 0 {
+      sb.write_string("\n| ")
+      for ci in 0..<width {
+        if ci > 0 { sb.write_string(" | ") }
+        sb.write_string("---")
+      }
+      sb.write_string(" |")
+    }
+  }
+  sb.to_string()
+}
+
+pub fn sl_message_text(m : proto::Json) -> String {
+  let parts : Array[String] = []
+  let base_text = proto::jstr_or(m, "text", "")
+  if base_text != "" { parts.push(base_text) }
+  for b in proto::jarr(m, "blocks") {
+    if proto::jstr_or(b, "type", "") == "table" {
+      let t = sl_table_text(b)
+      if t != "" { parts.push(t) }
+    }
+  }
+  for a in proto::jarr(m, "attachments") {
+    for b in proto::jarr(a, "blocks") {
+      if proto::jstr_or(b, "type", "") == "table" {
+        let t = sl_table_text(b)
+        if t != "" { parts.push(t) }
+      }
+    }
+  }
+  parts.join("\n\n")
+}
+
+/// Maps Slack `files[]` into `v1alpha2` `attachments[]` (up to `SLACK_MAX_ATTACHMENTS`)
+/// plus a flag indicating if any file needs `files.info` hydration (`check_file_info`).
+pub fn sl_extract_attachments(ev : proto::Json) -> (Array[proto::Json], Bool) {
+  let out : Array[proto::Json] = []
+  let mut need_hydrate = false
+  for f in proto::jarr(ev, "files") {
+    if out.length() >= SLACK_MAX_ATTACHMENTS { break }
+    let id = sl_sanitize_file_id(proto::jstr_or(f, "id", ""))
+    if id == "" { continue }
+    if proto::jstr_or(f, "file_access", "") == "check_file_info" {
+      need_hydrate = true
+    }
+    let mode = proto::jstr_or(f, "mode", "")
+    let held = mode != "tombstone" && mode != "hidden_by_limit" && mode != "external"
+    let dl = proto::jstr_or(f, "url_private_download", "")
+    let raw_url = if dl != "" { dl } else { proto::jstr_or(f, "url_private", "") }
+    let ref_url = if held && raw_url != "" && raw_url.length() <= 4000 {
+      raw_url
+    } else if proto::jstr_or(f, "file_access", "") == "check_file_info" {
+      "check_file_info:" + id
+    } else {
+      continue
+    }
+    let raw_name = {
+      let n = proto::jstr_or(f, "name", "")
+      if n != "" { n } else {
+        let t = proto::jstr_or(f, "title", "")
+        if t != "" { t } else { id }
+      }
+    }
+    let size = {
+      let n = proto::jint_or(f, "size", 0L)
+      if n < 0L { 0L } else { n }
+    }
+    out.push(proto::obj([
+      ("id", proto::js(id)),
+      ("name", proto::js(sl_sanitize_filename(raw_name, id))),
+      ("ref", proto::js(ref_url)),
+      ("size", proto::ji(size)),
+    ]))
+  }
+  (out, need_hydrate)
+}
+
+pub fn sl_plain_text(s : String) -> proto::Json {
+  proto::obj([("type", proto::js("plain_text")), ("text", proto::js(s)), ("emoji", proto::Json::Bool(true))])
+}
+
+pub fn sl_context_block(text : String) -> proto::Json {
+  proto::obj([
+    ("type", proto::js("context")),
+    ("elements", proto::Json::Arr([proto::obj([("type", proto::js("mrkdwn")), ("text", proto::js(text))])])),
+  ])
+}
+
+pub fn sl_escape_mrkdwn(s : String) -> String {
+  s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+}
+
+/// Builds Block Kit blocks for outbound `options` or `text` cards when the host did not
+/// already attach explicit `blocks`.
+pub fn sl_card_blocks(text : String, card : proto::Json) -> Option[proto::Json] {
+  match proto::jget(card, "blocks") {
+    Some(proto::Json::Arr(bs)) if bs.length() > 0 => return Some(proto::Json::Arr(bs))
+    _ => ()
+  }
+  let ctype = proto::jstr_or(card, "type", "")
+  let blocks : Array[proto::Json] = []
+  if ctype == "options" {
+    if sl_trim(text) != "" {
+      blocks.push(proto::obj([
+        ("type", proto::js("section")),
+        ("text", proto::obj([("type", proto::js("mrkdwn")), ("text", proto::js(sl_cut_utf8_bytes(text, 2900)))])),
+      ]))
+    }
+    let given = proto::jarr(card, "options")
+    let multiple = proto::jbool(card, "multiple").unwrap_or(false)
+    let opts : Array[proto::Json] = []
+    let labels : Array[proto::Json] = []
+    let mut chosen = -1
+    for i, o in given {
+      if i >= 10 { break }
+      let lbl = proto::jstr_or(o, "label", "")
+      let det = sl_trim(proto::jstr_or(o, "detail", ""))
+      let fs : Array[(String, proto::Json)] = [
+        ("text", sl_plain_text(sl_cut_chars(lbl, SLACK_OPTION_CHARS))),
+        ("value", proto::js(i.to_string())),
+      ]
+      if det != "" {
+        fs.push(("description", sl_plain_text(sl_cut_chars(det, SLACK_OPTION_CHARS))))
+      }
+      opts.push(proto::obj(fs))
+      labels.push(proto::js(lbl))
+      if !multiple && proto::jbool(o, "recommended").unwrap_or(false) { chosen = i }
+    }
+    if opts.length() == 0 { return None }
+    let pick_fs : Array[(String, proto::Json)] = [
+      ("type", proto::js(if multiple { "checkboxes" } else { "radio_buttons" })),
+      ("action_id", proto::js("sf_pick")),
+      ("options", proto::Json::Arr(opts)),
+    ]
+    if !multiple && chosen >= 0 { pick_fs.push(("initial_option", opts[chosen])) }
+    let sent = proto::json_text(proto::obj([("l", proto::Json::Arr(labels))]))
+    let btn_val = if sent.length() <= 2000 { sent } else { "{}" }
+    let btn = proto::obj([
+      ("type", proto::js("button")),
+      ("action_id", proto::js("sf_answer")),
+      ("text", sl_plain_text("Confirm")),
+      ("style", proto::js("primary")),
+      ("value", proto::js(btn_val)),
+    ])
+    blocks.push(proto::obj([("type", proto::js("actions")), ("elements", proto::Json::Arr([proto::obj(pick_fs), btn]))]))
+    Some(proto::Json::Arr(blocks))
+  } else if ctype == "text" {
+    if sl_trim(text) != "" {
+      blocks.push(proto::obj([
+        ("type", proto::js("section")),
+        ("text", proto::obj([("type", proto::js("mrkdwn")), ("text", proto::js(sl_cut_utf8_bytes(text, 2900)))])),
+      ]))
+    }
+    let ph = sl_trim(proto::jstr_or(card, "placeholder", ""))
+    let hint = if ph != "" { "Reply in thread · " + ph } else { "Reply in thread" }
+    blocks.push(sl_context_block(sl_escape_mrkdwn(hint)))
+    Some(proto::Json::Arr(blocks))
+  } else {
+    None
+  }
+}
+
+/// Parses Slack `block_actions` choice(s) into `(card_id, thread_id, channel, action_ts, choices, summary_text)`.
+pub fn sl_parse_block_actions(payload : proto::Json) -> (String, String, String, String, Array[String], String) {
+  let container = proto::jget(payload, "container").unwrap_or(proto::Json::Null)
+  let message = proto::jget(payload, "message").unwrap_or(proto::Json::Null)
+  let channel = {
+    let c = proto::jstr_or(proto::jget(payload, "channel").unwrap_or(proto::Json::Null), "id", "")
+    if c != "" { c } else { proto::jstr_or(container, "channel_id", "") }
+  }
+  let card_id = {
+    let t = proto::jstr_or(message, "ts", "")
+    if t != "" { t } else { proto::jstr_or(container, "message_ts", "") }
+  }
+  let thread_id = {
+    let t = proto::jstr_or(message, "thread_ts", "")
+    if t != "" { t } else {
+      let u = proto::jstr_or(container, "thread_ts", "")
+      if u != "" { u } else { card_id }
+    }
+  }
+  let mut action_ts = ""
+  let mut pressed_val = ""
+  let mut pressed_text = ""
+  let mut pressed_action_id = ""
+  for a in proto::jarr(payload, "actions") {
+    if action_ts == "" {
+      action_ts = proto::jstr_or(a, "action_ts", "")
+    }
+    if pressed_action_id == "" {
+      pressed_action_id = proto::jstr_or(a, "action_id", "")
+      pressed_val = proto::jstr_or(a, "value", "")
+      pressed_text = proto::jstr_or(proto::jget(a, "text").unwrap_or(proto::Json::Null), "text", "")
+    }
+  }
+  let choices : Array[String] = []
+  let sent = match proto::parse_json(pressed_val) { Ok(j) => j; Err(_) => proto::obj([]) }
+  let labels = proto::jarr(sent, "l")
+  let state_vals = proto::jget(proto::jget(payload, "state").unwrap_or(proto::Json::Null), "values").unwrap_or(proto::Json::Null)
+  match state_vals {
+    proto::Json::Obj(fs) => {
+      for kv in fs {
+        match proto::jget(kv.1, "sf_pick") {
+          Some(pick) => {
+            for opt in proto::jarr(pick, "selected_options") {
+              let lbl = sl_pick_option_label(opt, labels)
+              if lbl != "" && choices.length() < SLACK_MAX_ATTACHMENTS { choices.push(sl_cut_utf8_bytes(lbl, 250)) }
+            }
+            match proto::jget(pick, "selected_option") {
+              Some(opt) => {
+                let lbl = sl_pick_option_label(opt, labels)
+                if lbl != "" && choices.length() < SLACK_MAX_ATTACHMENTS { choices.push(sl_cut_utf8_bytes(lbl, 250)) }
+              }
+              None => ()
+            }
+          }
+          None => ()
+        }
+        match proto::jget(kv.1, "sf_text") {
+          Some(tf) => {
+            let v = sl_trim(proto::jstr_or(tf, "value", ""))
+            if v != "" && choices.length() == 0 {
+              choices.push(sl_cut_utf8_bytes(v, 250))
+            }
+          }
+          None => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  if choices.length() == 0 && pressed_text != "" {
+    choices.push(sl_cut_utf8_bytes(pressed_text, 250))
+  }
+  let summary = if choices.length() > 0 { choices.join(", ") } else { pressed_action_id }
+  (card_id, thread_id, channel, action_ts, choices, summary)
+}
+
+fn sl_pick_option_label(opt : proto::Json, labels : Array[proto::Json]) -> String {
+  let idx_s = proto::jstr_or(opt, "value", "")
+  match sl_parse_nonneg_int(idx_s) {
+    Some(i) if i < labels.length() =>
+    match labels[i] { proto::Json::Str(s) if s != "" => return s; _ => () }
+    _ => ()
+  }
+  proto::jstr_or(proto::jget(opt, "text").unwrap_or(proto::Json::Null), "text", "")
+}
+
+pub fn sl_parse_nonneg_int(s : String) -> Option[Int] {
+  let t = sl_trim(s)
+  if t == "" || t.length() > 9 { return None }
+  let mut v = 0
+  for i in 0..<t.length() {
+    let c = t.code_unit_at(i) & 0xFF
+    if c < 48 || c > 57 { return None }
+    v = v * 10 + (c - 48)
+  }
+  Some(v)
+}
+
+pub fn sl_check_api_ok(status : Int, body : String) -> Result[proto::Json, (String, Bool)] {
+  if status == 401 { return Err(("invalid_auth", true)) }
+  if status < 200 || status >= 300 {
+    return Err(("http_" + status.to_string(), false))
+  }
+  match proto::parse_json(body) {
+    Ok(j) =>
+    if proto::jbool(j, "ok").unwrap_or(false) {
+      Ok(j)
+    } else {
+      let code = proto::jstr_or(j, "error", "slack_api_error")
+      Err((code, sl_is_fatal_auth(code)))
+    }
+    Err(_) => Err(("invalid_json", false))
+  }
+}
+
+pub fn sl_is_valid_ts(s : String) -> Bool {
+  let t = sl_trim(s)
+  if t == "" || t.length() > 32 { return false }
+  let mut dots = 0
+  let mut digits = 0
+  for i in 0..<t.length() {
+    let c = t.code_unit_at(i) & 0xFF
+    if c >= 48 && c <= 57 { digits = digits + 1 }
+    else if c == 46 && dots == 0 { dots = 1 }
+    else { return false }
+  }
+  digits > 0
+}

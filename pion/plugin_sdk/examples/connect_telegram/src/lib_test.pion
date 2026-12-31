@@ -368,6 +368,8 @@ test "connect_telegram: VERIFY, long-poll lifecycle, offset persistence, and str
   "{\"update_id\":52,\"callback_query\":{\"id\":\"cbq9\",\"from\":{\"id\":42,\"first_name\":\"Alice\"},\"data\":\"sf:0\",\"message\":{\"message_id\":200,\"date\":1,\"chat\":{\"id\":42,\"type\":\"private\"},\"text\":\"Pick\",\"reply_markup\":{\"inline_keyboard\":[[{\"text\":\"Yes\",\"callback_data\":\"sf:0\"}]]}}}}" +
   "]}"
   hh.route("POST", tg_url("answerCallbackQuery"), 200, "{\"ok\":true,\"result\":true}")
+  hh.route("POST", tg_url("editMessageReplyMarkup"), 200, "{\"ok\":true,\"result\":true}")
+  hh.route("POST", tg_url("editMessageText"), 200, "{\"ok\":true,\"result\":true}")
   // First poll gets updates, second poll halts with 401 so harness loop terminates deterministically!
   hh.route_asked("POST", tg_url("getUpdates"), "\"offset\":50", 200, updates)
   hh.route_asked("POST", tg_url("getUpdates"), "\"offset\":53", 401, "{\"ok\":false,\"description\":\"Unauthorized\"}")
@@ -478,6 +480,8 @@ test "connect_telegram R2: unauthorized & multi callbacks, transient getMe retry
   hh.config = proto::obj([("allowedUserIds", proto::Json::Arr([proto::js("999")]))])
   hh.route("POST", tg_url("getMe"), 200, "{\"ok\":true,\"result\":{\"id\":123456,\"username\":\"monoid_test_bot\"}}")
   hh.route("POST", tg_url("answerCallbackQuery"), 200, "{\"ok\":true,\"result\":true}")
+  hh.route("POST", tg_url("editMessageReplyMarkup"), 200, "{\"ok\":true,\"result\":true}")
+  hh.route("POST", tg_url("editMessageText"), 200, "{\"ok\":true,\"result\":true}")
   let updates = "{\"ok\":true,\"result\":[" +
   "{\"update_id\":1,\"message\":{\"message_id\":10,\"from\":{\"id\":999,\"first_name\":\"Allowed\"},\"chat\":{\"id\":-1001,\"type\":\"supergroup\"},\"text\":\"hello\",\"photo\":[{\"file_id\":\"PHOTO-REF-1\",\"file_unique_id\":\"U1\",\"width\":10,\"height\":10,\"file_size\":21}]}}," +
   "{\"update_id\":2,\"callback_query\":{\"id\":\"cb-unauth\",\"from\":{\"id\":888,\"first_name\":\"Stranger\"},\"data\":\"sf:0\",\"message\":{\"message_id\":200,\"date\":1,\"chat\":{\"id\":-1001,\"type\":\"supergroup\"},\"text\":\"Pick\",\"reply_markup\":{\"inline_keyboard\":[[{\"text\":\"Yes\",\"callback_data\":\"sf:0\"}]]}}}}," +
@@ -569,9 +573,10 @@ test "connect_telegram R2: unauthorized & multi callbacks, transient getMe retry
   ck(lp.is_done() && hh_long.sent.length() == 2, "long text + attachment sent in 2 calls")
   ck(hh_long.sent[0].url == tg_url("sendMessage") && hh_long.sent[1].url == tg_url("sendPhoto"), "full text precedes photo")
 
-  // 5) cards.close (`action: "ended"`) clears inline_keyboard without sending a follow-up message.
+  // 5) cards.close (`action: "ended"`) without replacement text clears inline_keyboard ONLY without wiping message body.
   let hh_close = new_harness()
   hh_close.route("POST", tg_url("editMessageReplyMarkup"), 200, "{\"ok\":true,\"result\":true}")
+  hh_close.route("POST", tg_url("editMessageText"), 200, "{\"ok\":true,\"result\":true}")
   let cr = hh_close.call(proto::OP_CONNECT_CARD, proto::obj([
     ("card", proto::obj([
       ("thread", proto::js("tg_42")),
@@ -582,8 +587,84 @@ test "connect_telegram R2: unauthorized & multi callbacks, transient getMe retry
       ("choice", proto::js("")),
     ])),
   ]))
-  ck(cr.is_done() && hh_close.sent.length() == 1, "card close sends only editMessageReplyMarkup")
+  ck(cr.is_done() && hh_close.sent.length() == 1, "card close without text sends only editMessageReplyMarkup")
   ck(hh_close.sent[0].url == tg_url("editMessageReplyMarkup") && hh_close.sent[0].body.contains("\"inline_keyboard\":[]"), "card close clears inline_keyboard")
+
+  // 5b) Text card close without replacement text sends zero HTTP calls (never wipes original text).
+  let hh_tclose = new_harness()
+  let tcr = hh_tclose.call(proto::OP_CONNECT_CARD, proto::obj([
+    ("card", proto::obj([
+      ("thread", proto::js("tg_42")),
+      ("messageId", proto::js("906")),
+      ("action", proto::js("ended")),
+      ("reason", proto::js("superseded")),
+      ("card", proto::obj([("type", proto::js("text"))])),
+      ("choice", proto::js("")),
+    ])),
+  ]))
+  ck(tcr.is_done() && hh_tclose.sent.length() == 0, "text card close without text leaves body untouched")
+
+  // 5c) P1-3: chunk #2 hits 429 -> returns progress; retry skips chunk #1 (no duplicate).
+  let big2 = StringBuilder::new()
+  for _ in 0..<2500 { big2.write_byte(97 as Byte) }
+  big2.write_string("\n\n")
+  for _ in 0..<400 { big2.write_byte(98 as Byte) }
+  let long_two = big2.to_string()
+  let hh_rlc = new_harness()
+  hh_rlc.route_asked("POST", tg_url("sendMessage"), "aaaa", 200, "{\"ok\":true,\"result\":{\"message_id\":701}}")
+  hh_rlc.route_asked("POST", tg_url("sendMessage"), "bbbb", 429, "{\"ok\":false,\"description\":\"Too Many Requests\",\"parameters\":{\"retry_after\":2}}")
+  let rlc1 = hh_rlc.call(proto::OP_CONNECT_POST, proto::obj([("message", proto::obj([("thread", proto::js("tg_42")), ("text", proto::js(long_two))]))]))
+  ck(!rlc1.is_done() && rlc1.error_code() == "rate_limited:2:1:0:701", "chunk #2 429 reports progress: " + rlc1.error_code())
+  let hh_rlc2 = new_harness()
+  hh_rlc2.route_asked("POST", tg_url("sendMessage"), "bbbb", 200, "{\"ok\":true,\"result\":{\"message_id\":702}}")
+  let rlc2 = hh_rlc2.call(proto::OP_CONNECT_POST, proto::obj([("message", proto::obj([("thread", proto::js("tg_42")), ("text", proto::js(long_two)), ("skipChunks", proto::ji(1L)), ("firstId", proto::js("701"))]))]))
+  ck(rlc2.is_done() && hh_rlc2.sent.length() == 1 && hh_rlc2.sent[0].body.contains("bbbb") && !hh_rlc2.sent[0].body.contains("aaaa"), "retry skips chunk #1")
+  ck(proto::jstr_or(rlc2.data(), "messageId", "") == "701", "retry preserves firstId 701")
+
+  // 5d) P1-3: text + attachment where attachment hits 429 -> retry skips text and succeeds with attachment.
+  let hh_rla = new_harness()
+  hh_rla.stage_file("f_rl", "DATA", filename="doc.bin", content_type="application/octet-stream")
+  hh_rla.route("POST", tg_url("sendMessage"), 200, "{\"ok\":true,\"result\":{\"message_id\":801}}")
+  hh_rla.route("POST", tg_url("sendDocument"), 429, "{\"ok\":false,\"description\":\"Too Many Requests\",\"parameters\":{\"retry_after\":3}}")
+  let att_rl = proto::Json::Arr([proto::obj([("fileId", proto::js("f_rl")), ("name", proto::js("doc.bin")), ("contentType", proto::js("application/octet-stream")), ("size", proto::ji(4L))])])
+  let rla1 = hh_rla.call(proto::OP_CONNECT_POST, proto::obj([("message", proto::obj([("thread", proto::js("tg_42")), ("text", proto::js(sb.to_string())), ("attachments", att_rl)]))]))
+  ck(!rla1.is_done() && rla1.error_code() == "rate_limited:3:1:0:801", "att 429 reports text sent progress: " + rla1.error_code())
+  let hh_rla2 = new_harness()
+  hh_rla2.stage_file("f_rl", "DATA", filename="doc.bin", content_type="application/octet-stream")
+  hh_rla2.route("POST", tg_url("sendDocument"), 200, "{\"ok\":true,\"result\":{\"message_id\":802}}")
+  let rla2 = hh_rla2.call(proto::OP_CONNECT_POST, proto::obj([("message", proto::obj([("thread", proto::js("tg_42")), ("text", proto::js(sb.to_string())), ("attachments", att_rl), ("skipChunks", proto::ji(1L)), ("firstId", proto::js("801"))]))]))
+  ck(rla2.is_done() && hh_rla2.sent.length() == 1 && hh_rla2.sent[0].url == tg_url("sendDocument"), "att retry skips text and uploads file")
+  ck(proto::jstr_or(rla2.data(), "messageId", "") == "801", "att retry preserves firstId 801")
+
+  // 5e) P1-7: 4,000-char text card & 4,000-char options card use unified TG_MAX_CHUNK, return last chunk id,
+  //     and preserve every character of the last chunk when closed with full body.
+  let c4k_sb = StringBuilder::new()
+  for _ in 0..<3500 { c4k_sb.write_byte(120 as Byte) }
+  let tail_500_sb = StringBuilder::new()
+  for _ in 0..<500 { tail_500_sb.write_byte(121 as Byte) }
+  let body_4k = c4k_sb.to_string() + tail_500_sb.to_string()
+  let hh_c4t = new_harness()
+  hh_c4t.route("POST", tg_url("sendMessage"), 200, "{\"ok\":true,\"result\":{\"message_id\":911}}")
+  hh_c4t.route_asked("POST", tg_url("sendMessage"), "yyyy", 200, "{\"ok\":true,\"result\":{\"message_id\":912}}")
+  let tc_post = hh_c4t.call(proto::OP_CONNECT_POST, proto::obj([("message", proto::obj([("thread", proto::js("tg_42")), ("text", proto::js(body_4k)), ("card", proto::obj([("type", proto::js("text"))]))]))]))
+  ck(tc_post.is_done() && proto::jstr_or(tc_post.data(), "messageId", "") == "912", "4k text card returns last chunk id 912")
+  ck(hh_c4t.sent.length() == 2 && hh_c4t.sent[1].body.contains(tail_500_sb.to_string()), "4k text card last chunk holds all 500 tail chars")
+  let hh_c4te = new_harness()
+  hh_c4te.route("POST", tg_url("editMessageText"), 200, "{\"ok\":true,\"result\":true}")
+  let full_end = tail_500_sb.to_string() + "\n\nEnded"
+  let tce = hh_c4te.call(proto::OP_CONNECT_CARD, proto::obj([("card", proto::obj([("thread", proto::js("tg_42")), ("messageId", proto::js("912")), ("action", proto::js("ended")), ("reason", proto::js("Ended")), ("card", proto::obj([("type", proto::js("text"))])), ("choice", proto::js("")), ("text", proto::js(full_end))]))]))
+  ck(tce.is_done() && hh_c4te.sent.length() == 1 && hh_c4te.sent[0].url == tg_url("editMessageText") && hh_c4te.sent[0].body.contains(tail_500_sb.to_string()), "4k text card close preserves full body")
+
+  let hh_c4o = new_harness()
+  hh_c4o.route("POST", tg_url("sendMessage"), 200, "{\"ok\":true,\"result\":{\"message_id\":921}}")
+  hh_c4o.route_asked("POST", tg_url("sendMessage"), "yyyy", 200, "{\"ok\":true,\"result\":{\"message_id\":922}}")
+  let oc_post = hh_c4o.call(proto::OP_CONNECT_POST, proto::obj([("message", proto::obj([("thread", proto::js("tg_42")), ("text", proto::js(body_4k)), ("card", proto::obj([("type", proto::js("options")), ("options", proto::Json::Arr([proto::obj([("label", proto::js("OK"))])]))]))]))]))
+  ck(oc_post.is_done() && proto::jstr_or(oc_post.data(), "messageId", "") == "922", "4k options card returns last chunk id 922")
+  let hh_c4oe = new_harness()
+  hh_c4oe.route("POST", tg_url("editMessageReplyMarkup"), 200, "{\"ok\":true,\"result\":true}")
+  hh_c4oe.route("POST", tg_url("editMessageText"), 200, "{\"ok\":true,\"result\":true}")
+  let oce = hh_c4oe.call(proto::OP_CONNECT_CARD, proto::obj([("card", proto::obj([("thread", proto::js("tg_42")), ("messageId", proto::js("922")), ("action", proto::js("ended")), ("reason", proto::js("Ended")), ("card", proto::obj([("type", proto::js("options"))])), ("choice", proto::js("")), ("text", proto::js(full_end))]))]))
+  ck(oce.is_done() && hh_c4oe.sent.length() == 2 && hh_c4oe.sent[0].url == tg_url("editMessageReplyMarkup") && hh_c4oe.sent[1].body.contains(tail_500_sb.to_string()), "4k options card close clears kb and preserves full body")
 
   // 6) Unbound user sending /start CODE or /start gets user-ID guidance, emits NO connect_event (no allowlist bypass);
   //    bound user sending /start CODE is ignored without replying or emitting a message.
@@ -603,10 +684,10 @@ test "connect_telegram R2: unauthorized & multi callbacks, transient getMe retry
   let mut bound_replies = 0
   for s in hh_pair.sent {
     if s.url == tg_url("sendMessage") {
-      if (s.body.contains("999") || s.body.contains("998")) && s.body.contains("allowedUserIds") {
+      if (s.body.contains("999") || s.body.contains("998")) && s.body.contains("Telegram ID") && s.body.contains("allowedUserIds") {
         pair_replies = pair_replies + 1
       }
-      if s.body.contains("\"chat_id\":\"42\"") {
+      if s.body.contains("\"chat_id\":42") {
         bound_replies = bound_replies + 1
       }
     }
@@ -732,4 +813,277 @@ test "connect_telegram R5: a withheld answer is passed over only where Telegram 
   }
   ck(hh.kv.get("tg:offset") == Some("51") && last_status(hh) == "degraded" && hh.pending_timers() == 1, "a page in between moves no offset: " + hh.kv.get("tg:offset").unwrap_or("<none>"))
   ck(hh.assert_no_secret_leak().is_ok(), "clean")
+}
+
+test "connect_telegram: host pairing mode, strict empty allowlist, multi-select toggle+submit, first-start bad update" {
+  // 1) pairing:"host" emits messageId:"pair:<uid>" for /start CODE and bare CODE (and empty /start), truncating UTF-8 names safely.
+  let hh_p = new_harness()
+  hh_p.config = proto::obj([("allowedUserIds", proto::Json::Arr([])), ("pairing", proto::js("host"))])
+  hh_p.route("POST", tg_url("getMe"), 200, "{\"ok\":true,\"result\":{\"id\":123456,\"username\":\"monoid_test_bot\"}}")
+  let long_utf8_name = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa你好"
+  hh_p.route_asked("POST", tg_url("getUpdates"), "\"timeout\":50", 200, "{\"ok\":true,\"result\":[{\"update_id\":200,\"message\":{\"message_id\":1,\"from\":{\"id\":777,\"is_bot\":false,\"first_name\":\"Eve\"},\"chat\":{\"id\":777,\"type\":\"private\"},\"text\":\"/start k7q2m9xa\"}}]}")
+  hh_p.route_asked("POST", tg_url("getUpdates"), "\"offset\":201", 200, "{\"ok\":true,\"result\":[{\"update_id\":201,\"message\":{\"message_id\":2,\"from\":{\"id\":778,\"is_bot\":false,\"first_name\":\"Dan\"},\"chat\":{\"id\":778,\"type\":\"private\"},\"text\":\"HELLO\"}},{\"update_id\":202,\"message\":{\"message_id\":3,\"from\":{\"id\":779,\"is_bot\":false,\"first_name\":\"" + long_utf8_name + "\"},\"chat\":{\"id\":779,\"type\":\"private\"},\"text\":\"K7Q2M9XB\"}}]}")
+  hh_p.route_asked("POST", tg_url("getUpdates"), "\"offset\":203", 401, "{\"ok\":false,\"description\":\"Unauthorized\"}")
+  ck(hh_p.call(proto::OP_CONNECT_START, proto::obj([])).is_done(), "host pair start")
+  let mut saw_start_pair = false
+  let mut saw_bare_pair = false
+  let mut saw_stranger_msg = false
+  for ev in hh_p.connect_events {
+    if proto::jstr_or(ev, "type", "") == "message" {
+      let mid = proto::jstr_or(ev, "messageId", "")
+      if mid == "pair:777:1" && proto::jstr_or(ev, "text", "") == "K7Q2M9XA" && proto::jstr_or(ev, "replyTo", "") == "Eve" { saw_start_pair = true }
+      if mid == "pair:779:3" && proto::jstr_or(ev, "text", "") == "K7Q2M9XB" {
+        let nm = proto::jstr_or(ev, "replyTo", "")
+        if nm.length() == 199 && !nm.contains("你") { saw_bare_pair = true }
+      }
+      if mid == "2" { saw_stranger_msg = true }
+    }
+  }
+  ck(saw_start_pair && saw_bare_pair && !saw_stranger_msg, "host pairing emits pair events, truncates UTF-8 cleanly, and empty allowedUserIds blocks strangers")
+
+  // 2) multi-select toggle edits inline_keyboard; submit with checked bit emits card.answered with choices.
+  let hh_m = new_harness()
+  hh_m.config = proto::obj([("allowedUserIds", proto::Json::Arr([proto::js("42")]))])
+  hh_m.route("POST", tg_url("getMe"), 200, "{\"ok\":true,\"result\":{\"id\":123456,\"username\":\"monoid_test_bot\"}}")
+  hh_m.route("POST", tg_url("editMessageReplyMarkup"), 200, "{\"ok\":true,\"result\":true}")
+  hh_m.route("POST", tg_url("editMessageText"), 200, "{\"ok\":true,\"result\":true}")
+  hh_m.route("POST", tg_url("answerCallbackQuery"), 200, "{\"ok\":true,\"result\":true}")
+  hh_m.route_asked("POST", tg_url("getUpdates"), "\"timeout\":50", 200, "{\"ok\":true,\"result\":[{\"update_id\":300,\"callback_query\":{\"id\":\"cb-tog\",\"from\":{\"id\":42,\"first_name\":\"Lin\"},\"data\":\"sf:r:0:0\",\"message\":{\"message_id\":501,\"date\":1,\"chat\":{\"id\":42,\"type\":\"private\"},\"text\":\"Pick\",\"reply_markup\":{\"inline_keyboard\":[[{\"text\":\"☐ Alpha ⭐\",\"callback_data\":\"sf:r:0:0\"}],[{\"text\":\"☐ Beta\",\"callback_data\":\"sf:m:1:0\"}],[{\"text\":\"Submit\",\"callback_data\":\"sf:ok\"}]]}}}},{\"update_id\":301,\"callback_query\":{\"id\":\"cb-sub\",\"from\":{\"id\":42,\"first_name\":\"Lin\"},\"data\":\"sf:ok\",\"message\":{\"message_id\":501,\"date\":1,\"chat\":{\"id\":42,\"type\":\"private\"},\"text\":\"Pick\",\"reply_markup\":{\"inline_keyboard\":[[{\"text\":\"☑ Alpha ⭐\",\"callback_data\":\"sf:r:0:1\"}],[{\"text\":\"☐ Beta\",\"callback_data\":\"sf:m:1:0\"}],[{\"text\":\"Submit\",\"callback_data\":\"sf:ok\"}]]}}}}]}")
+  hh_m.route_asked("POST", tg_url("getUpdates"), "\"offset\":302", 401, "{\"ok\":false,\"description\":\"Unauthorized\"}")
+  ck(hh_m.call(proto::OP_CONNECT_START, proto::obj([])).is_done(), "multi callback start")
+  let mut saw_toggle_edit = false
+  let mut saw_multi_answer = false
+  for s in hh_m.sent {
+    if s.url == tg_url("editMessageReplyMarkup") && s.body.contains("sf:r:0:1") { saw_toggle_edit = true }
+  }
+  for ev in hh_m.connect_events {
+    if proto::jstr_or(ev, "type", "") == "card.answered" && proto::jstr_or(ev, "cardId", "") == "501" && proto::json_text(ev).contains("\"Alpha\"") {
+      saw_multi_answer = true
+    }
+  }
+  ck(saw_toggle_edit && saw_multi_answer, "multi-select toggled keyboard and submitted Alpha")
+
+  // 3) Picks vector keyboard output matches telegram-vectors.json `picks.keyboards`.
+  let kb0 = tg_pick_keyboard([TgPickOption::{ label: "Alpha", recommended: true }, TgPickOption::{ label: "Beta", recommended: false }], 1, "Submit")
+  ck(proto::json_text(kb0).contains("☑ Alpha ⭐") && proto::json_text(kb0).contains("sf:r:0:1") && proto::json_text(kb0).contains("sf:m:1:0"), "picks keyboard matches vector")
+
+  // 4) First-start bad JSON update (ST.offset == None, space before `:`, past byte 96) skips cleanly.
+  let pad = "                                                                                                    "
+  let bad_first = "{\"ok\":true,\"result\":[{" + pad + "\"update_id\" : 950, \"message\": {bad"
+  ck(head_update_id(bad_first) == Some(950L), "head_update_id parses space before colon past byte 96")
+  let hh_b = new_harness()
+  hh_b.config = proto::obj([("allowedUserIds", proto::Json::Arr([proto::js("42")]))])
+  hh_b.route("POST", tg_url("getMe"), 200, "{\"ok\":true,\"result\":{\"id\":123456,\"username\":\"monoid_test_bot\"}}")
+  hh_b.route_asked("POST", tg_url("getUpdates"), "\"timeout\":50", 200, bad_first)
+  hh_b.route_asked("POST", tg_url("getUpdates"), "\"offset\":951", 200, "{\"ok\":true,\"result\":[{\"update_id\":951,\"message\":{\"message_id\":9,\"from\":{\"id\":42,\"is_bot\":false,\"first_name\":\"Lin\"},\"chat\":{\"id\":42,\"type\":\"private\"},\"text\":\"after bad\"}}]}")
+  hh_b.route_asked("POST", tg_url("getUpdates"), "\"offset\":952", 401, "{\"ok\":false,\"description\":\"Unauthorized\"}")
+  ck(hh_b.call(proto::OP_CONNECT_START, proto::obj([])).is_done(), "first-start bad update")
+  let _ = hh_b.advance(2000L)
+  ck(hh_b.kv.get("tg:offset") == Some("952"), "first-start bad update skipped to 951 then delivered 951: " + hh_b.kv.get("tg:offset").unwrap_or("<none>"))
+  let mut saw_after_bad = false
+  for ev in hh_b.connect_events {
+    if proto::jstr_or(ev, "type", "") == "message" && proto::jstr_or(ev, "text", "") == "after bad" { saw_after_bad = true }
+  }
+  ck(saw_after_bad, "message after first-start bad update delivered")
+
+  // 5) 90-CJK-char button label (270 B > 256 B choice cap) emits `text` (no `choices`) without blocking next message.
+  let long_lbl = "选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选"
+  let hh_long_cb = new_harness()
+  hh_long_cb.config = proto::obj([("allowedUserIds", proto::Json::Arr([proto::js("42")]))])
+  hh_long_cb.route("POST", tg_url("getMe"), 200, "{\"ok\":true,\"result\":{\"id\":123456,\"username\":\"monoid_test_bot\"}}")
+  hh_long_cb.route("POST", tg_url("answerCallbackQuery"), 200, "{\"ok\":true,\"result\":true}")
+  hh_long_cb.route("POST", tg_url("editMessageReplyMarkup"), 200, "{\"ok\":true,\"result\":true}")
+  hh_long_cb.route("POST", tg_url("editMessageText"), 200, "{\"ok\":true,\"result\":true}")
+  hh_long_cb.route_asked("POST", tg_url("getUpdates"), "\"timeout\":50", 200, "{\"ok\":true,\"result\":[{\"update_id\":400,\"callback_query\":{\"id\":\"cb-long\",\"from\":{\"id\":42,\"first_name\":\"Lin\"},\"data\":\"sf:0\",\"message\":{\"message_id\":601,\"date\":1,\"chat\":{\"id\":42,\"type\":\"private\"},\"text\":\"Pick\",\"reply_markup\":{\"inline_keyboard\":[[{\"text\":\"" + long_lbl + "\",\"callback_data\":\"sf:0\"}]]}}}},{\"update_id\":401,\"message\":{\"message_id\":602,\"from\":{\"id\":42,\"is_bot\":false,\"first_name\":\"Lin\"},\"chat\":{\"id\":42,\"type\":\"private\"},\"text\":\"after long cb\"}}]}")
+  hh_long_cb.route_asked("POST", tg_url("getUpdates"), "\"offset\":402", 401, "{\"ok\":false,\"description\":\"Unauthorized\"}")
+  ck(hh_long_cb.call(proto::OP_CONNECT_START, proto::obj([])).is_done(), "long callback start")
+  let mut saw_long_text = false
+  let mut saw_after_long = false
+  for ev in hh_long_cb.connect_events {
+    if proto::jstr_or(ev, "type", "") == "card.answered" && proto::jget(ev, "choices").is_none() && proto::jstr_or(ev, "text", "") == long_lbl { saw_long_text = true }
+    if proto::jstr_or(ev, "type", "") == "message" && proto::jstr_or(ev, "text", "") == "after long cb" { saw_after_long = true }
+  }
+  ck(saw_long_text && saw_after_long, "long callback fell back to text and next message arrived")
+
+  // 6) R4 P1-3: attachment filename sanitization (>256 B CJK preserving .pdf, /, \, ctrl chars), newline card label -> text, deterministic host reject skips offset.
+  let mut cjk90 = ""
+  for _ in 0..<90 { cjk90 = cjk90 + "测" }
+  let san_cjk = clean_utf8(cjk90 + ".pdf", 256, true)
+  ck(san_cjk.length() == 256 && san_cjk.ends_with(".pdf") && !san_cjk.contains("/"), "cjk filename truncated on UTF-8 boundary keeping .pdf: " + san_cjk.length().to_string())
+  ck(clean_utf8("a/b\\c\nd\re\u{7f}f.txt", 256, true) == "a_b_c_d_e_f.txt", "filename strips slashes and control bytes")
+  ck(clean_utf8("line1\nline2\u{07}!", 12288, false, keep_nl=true) == "line1\nline2 !", "replyText keeps newlines and strips other control bytes")
+  let mut long_rep = ""
+  for _ in 0..<650 { long_rep = long_rep + "0123456789abcdefghij" }
+  ck(clean_utf8(long_rep, 12288, false, keep_nl=true).length() == 12288, "replyText allows up to 12288 bytes")
+  let big_f = TgFile::{ id: "big1", file_id: "FBIG", name: "big.bin", size: TG_MAX_DOWNLOAD_BYTES + 1L, url: None, width: None, height: None }
+  let big_j = tg_att_json(big_f)
+  ck(proto::jstr_or(big_j, "ref", "") == TG_FILE_SCHEME + "FBIG", "oversized file (>20MB) keeps non-empty ref for effect_policy")
+  let ok_f = TgFile::{ id: "ok1", file_id: "FOK", name: "ok.bin", size: TG_MAX_DOWNLOAD_BYTES, url: Some(TG_FILE_SCHEME + "FOK"), width: None, height: None }
+  let ok_j = tg_att_json(ok_f)
+  ck(proto::jstr_or(ok_j, "ref", "") == TG_FILE_SCHEME + "FOK", "file at 20MB cap keeps ref")
+  let hh_att = new_harness()
+  hh_att.config = proto::obj([("allowedUserIds", proto::Json::Arr([proto::js("42")]))])
+  hh_att.route("POST", tg_url("getMe"), 200, "{\"ok\":true,\"result\":{\"id\":123456,\"username\":\"monoid_test_bot\"}}")
+  hh_att.route("POST", tg_url("answerCallbackQuery"), 200, "{\"ok\":true,\"result\":true}")
+  hh_att.route("POST", tg_url("editMessageReplyMarkup"), 200, "{\"ok\":true,\"result\":true}")
+  hh_att.route("POST", tg_url("editMessageText"), 200, "{\"ok\":true,\"result\":true}")
+  hh_att.route_asked("POST", tg_url("getUpdates"), "\"timeout\":50", 200, "{\"ok\":true,\"result\":[{\"update_id\":500,\"message\":{\"message_id\":701,\"from\":{\"id\":42,\"is_bot\":false,\"first_name\":\"Lin\"},\"chat\":{\"id\":42,\"type\":\"private\"},\"document\":{\"file_id\":\"D1\",\"file_name\":\"dir/sub\\\\" + cjk90 + ".pdf\",\"file_size\":12}}},{\"update_id\":501,\"callback_query\":{\"id\":\"cb-nl\",\"from\":{\"id\":42,\"first_name\":\"Lin\"},\"data\":\"sf:0\",\"message\":{\"message_id\":702,\"date\":1,\"chat\":{\"id\":42,\"type\":\"private\"},\"text\":\"Pick\",\"reply_markup\":{\"inline_keyboard\":[[{\"text\":\"Line1\\nLine2\",\"callback_data\":\"sf:0\"}]]}}}},{\"update_id\":502,\"message\":{\"message_id\":703,\"from\":{\"id\":42,\"is_bot\":false,\"first_name\":\"Lin\"},\"chat\":{\"id\":42,\"type\":\"private\"},\"text\":\"after san\"}}]}")
+  hh_att.route_asked("POST", tg_url("getUpdates"), "\"offset\":503", 401, "{\"ok\":false,\"description\":\"Unauthorized\"}")
+  ck(hh_att.call(proto::OP_CONNECT_START, proto::obj([])).is_done(), "sanitized attachment start")
+  let mut saw_san_att = false
+  let mut saw_nl_text = false
+  let mut saw_after_san = false
+  for ev in hh_att.connect_events {
+    if proto::jstr_or(ev, "type", "") == "message" {
+      for a in proto::jarr(ev, "attachments") {
+        let nm = proto::jstr_or(a, "name", "")
+        if nm.length() <= 256 && nm.ends_with(".pdf") && !nm.contains("/") && !nm.contains("\\") { saw_san_att = true }
+      }
+      if proto::jstr_or(ev, "text", "") == "after san" { saw_after_san = true }
+    }
+    if proto::jstr_or(ev, "type", "") == "card.answered" && proto::jget(ev, "choices").is_none() && proto::jstr_or(ev, "text", "") == "Line1\nLine2" { saw_nl_text = true }
+  }
+  ck(saw_san_att && saw_nl_text && saw_after_san, "sanitized attachment, newline label fallback, and trailing DM all delivered")
+
+  // Deterministic host rejections advance offset so a poison event cannot stall polling; transient failures still hold offset.
+  let det_ctx = sdk::Ctx::{ now_ms: 1000L, config: proto::obj([]), request: proto::obj([]) }
+  let saved_off = ST.offset
+  let saved_pa = ST.pending_ack
+  let saved_stopped = ST.stopped
+  let saved_auth = ST.auth_stopped
+  let saved_ba = ST.backoff_attempts
+  ST.stopped = false
+  ST.auth_stopped = false
+  ST.backoff_attempts = 0L
+  ST.offset = Some(700L)
+  ST.pending_ack = [AckItem::{ uid: 700L, eid: 1L, chat_id: "", cb: None }, AckItem::{ uid: 701L, eid: 2L, chat_id: "", cb: None }]
+  let det_res = resume(det_ctx, "pa_ack", [proto::AsyncResult::Failed(1L, "connect_event_too_large", "too big"), proto::AsyncResult::Ack(2L)])
+  let det_ok = match det_res { proto::InvokeResult::Err(_, _) => false; _ => true }
+  ck(ST.offset == Some(702L) && det_ok, "deterministic reject skipped 700 and committed 702")
+  ST.offset = Some(800L)
+  ST.pending_ack = [AckItem::{ uid: 800L, eid: 1L, chat_id: "", cb: None }]
+  let _ = resume(det_ctx, "pa_ack", [proto::AsyncResult::Failed(1L, "delivery_failed", "busy")])
+  ck(ST.offset == Some(800L), "transient delivery_failed keeps offset 800")
+  ST.offset = saved_off
+  ST.pending_ack = saved_pa
+  ST.stopped = saved_stopped
+  ST.auth_stopped = saved_auth
+  ST.backoff_attempts = saved_ba
+  ck(hh_p.assert_no_secret_leak().is_ok() && hh_m.assert_no_secret_leak().is_ok() && hh_b.assert_no_secret_leak().is_ok() && hh_long_cb.assert_no_secret_leak().is_ok() && hh_att.assert_no_secret_leak().is_ok(), "clean")
+}
+
+test "connect_telegram: album hold-offset merges 3 photos and advances offset only after settle and ack" {
+  let hh = new_harness()
+  hh.config = proto::obj([("allowedUserIds", proto::Json::Arr([proto::js("42")])), ("pairing", proto::js("host"))])
+  hh.kv.set("tg:offset", "110")
+  let album_body = "{\"ok\":true,\"result\":[" +
+  "{\"update_id\":110,\"message\":{\"message_id\":20,\"date\":6,\"chat\":{\"id\":42,\"type\":\"private\"},\"from\":{\"id\":42,\"is_bot\":false,\"first_name\":\"Lin\"},\"media_group_id\":\"mg1\",\"caption\":\"three views\",\"photo\":[{\"file_id\":\"ph0\",\"file_unique_id\":\"up0\",\"width\":8,\"height\":8,\"file_size\":4}]}}," +
+  "{\"update_id\":111,\"message\":{\"message_id\":21,\"date\":6,\"chat\":{\"id\":42,\"type\":\"private\"},\"from\":{\"id\":42,\"is_bot\":false,\"first_name\":\"Lin\"},\"media_group_id\":\"mg1\",\"photo\":[{\"file_id\":\"ph1\",\"file_unique_id\":\"up1\",\"width\":8,\"height\":8,\"file_size\":4}]}}," +
+  "{\"update_id\":112,\"message\":{\"message_id\":22,\"date\":6,\"chat\":{\"id\":42,\"type\":\"private\"},\"from\":{\"id\":42,\"is_bot\":false,\"first_name\":\"Lin\"},\"media_group_id\":\"mg1\",\"photo\":[{\"file_id\":\"ph2\",\"file_unique_id\":\"up2\",\"width\":8,\"height\":8,\"file_size\":4}]}}]}"
+  hh.route("POST", tg_url("getMe"), 200, "{\"ok\":true,\"result\":{\"id\":123456,\"username\":\"monoid_test_bot\"}}")
+  hh.route_asked("POST", tg_url("getUpdates"), "\"offset\":110", 200, album_body)
+  hh.route_asked("POST", tg_url("getUpdates"), "\"offset\":113", 401, "{\"ok\":false,\"description\":\"Unauthorized\"}")
+  ck(hh.call(proto::OP_CONNECT_START, proto::obj([])).is_done(), "album start")
+  // First batch holds offset at 110 and arms a timer without emitting any event.
+  ck(hh.kv.get("tg:offset") == Some("110"), "offset held at 110 before idle settle")
+  let mut msg_count = 0
+  for ev in hh.connect_events { if proto::jstr_or(ev, "type", "") == "message" { msg_count = msg_count + 1 } }
+  ck(msg_count == 0, "no message emitted before album settles")
+  // Advance past 500ms idle window: re-polls offset 110, merges 3 photos into 1 event, advances offset to 113.
+  let _ = hh.advance(500L)
+  ck(hh.kv.get("tg:offset") == Some("113"), "offset advanced to 113 after album settle: " + hh.kv.get("tg:offset").unwrap_or("<none>"))
+  let mut saw_merged = false
+  msg_count = 0
+  for ev in hh.connect_events {
+    if proto::jstr_or(ev, "type", "") == "message" {
+      msg_count = msg_count + 1
+      let atts = proto::jarr(ev, "attachments")
+      if proto::jstr_or(ev, "text", "") == "three views" && atts.length() == 3 &&
+      proto::jstr_or(atts[0], "name", "") == "photo-20.jpg" &&
+      proto::jstr_or(atts[1], "name", "") == "photo-21.jpg" &&
+      proto::jstr_or(atts[2], "name", "") == "photo-22.jpg" {
+        saw_merged = true
+      }
+    }
+  }
+  ck(msg_count == 1 && saw_merged, "album emitted as 1 merged message with 3 photos")
+  ck(hh.assert_no_secret_leak().is_ok(), "clean")
+}
+
+test "connect_telegram R2: limit fallback, pair stops batch, album fwd dedup & quote, integer chat_id, reaction, old-markup multi" {
+  // P1-2: batch of 2 where response is malformed JSON falls back from limit=10 to limit=1 so good msg #1 is never skipped.
+  let hh_fb = new_harness()
+  hh_fb.config = proto::obj([("allowedUserIds", proto::Json::Arr([proto::js("42")])), ("pairing", proto::js("host"))])
+  hh_fb.kv.set("tg:offset", "10")
+  hh_fb.route("POST", tg_url("getMe"), 200, "{\"ok\":true,\"result\":{\"id\":1,\"username\":\"b\"}}")
+  hh_fb.route_asked("POST", tg_url("getUpdates"), "\"limit\":10", 200, "{\"ok\":true,\"result\":[{\"update_id\":10,\"message\":{\"message_id\":1,\"chat\":{\"id\":42,\"type\":\"private\"},\"from\":{\"id\":42,\"first_name\":\"L\"},\"text\":\"first good\"}},{bad")
+  hh_fb.route_asked("POST", tg_url("getUpdates"), "\"offset\":10,\"limit\":1,", 200, "{\"ok\":true,\"result\":[{\"update_id\":10,\"message\":{\"message_id\":1,\"chat\":{\"id\":42,\"type\":\"private\"},\"from\":{\"id\":42,\"first_name\":\"L\"},\"text\":\"first good\"}}]}")
+  hh_fb.route_asked("POST", tg_url("getUpdates"), "\"offset\":11", 401, "{\"ok\":false,\"description\":\"Unauthorized\"}")
+  ck(hh_fb.call(proto::OP_CONNECT_START, proto::obj([])).is_done(), "limit fallback start")
+  let mut got_first = false
+  for ev in hh_fb.connect_events {
+    if proto::jstr_or(ev, "type", "") == "message" && proto::jstr_or(ev, "text", "") == "first good" { got_first = true }
+  }
+  ck(got_first && hh_fb.kv.get("tg:offset") == Some("11"), "good message #1 delivered after limit:10 -> limit:1 fallback")
+
+  // P2-7: host pairing stops batch immediately after pairing update so next poll reloads updated allowlist.
+  let hh_pb = new_harness()
+  hh_pb.config = proto::obj([("allowedUserIds", proto::Json::Arr([])), ("pairing", proto::js("host"))])
+  hh_pb.route("POST", tg_url("getMe"), 200, "{\"ok\":true,\"result\":{\"id\":1,\"username\":\"b\"}}")
+  hh_pb.route_asked("POST", tg_url("getUpdates"), "\"timeout\":50", 200, "{\"ok\":true,\"result\":[{\"update_id\":20,\"message\":{\"message_id\":1,\"from\":{\"id\":77,\"first_name\":\"Eve\"},\"chat\":{\"id\":77,\"type\":\"private\"},\"text\":\"/start K7Q2M9XA\"}},{\"update_id\":21,\"message\":{\"message_id\":2,\"from\":{\"id\":77,\"first_name\":\"Eve\"},\"chat\":{\"id\":77,\"type\":\"private\"},\"text\":\"follow up\"}}]}")
+  hh_pb.route_asked("POST", tg_url("getUpdates"), "\"offset\":21", 401, "{\"ok\":false,\"description\":\"Unauthorized\"}")
+  ck(hh_pb.call(proto::OP_CONNECT_START, proto::obj([])).is_done(), "pair stops batch")
+  ck(hh_pb.kv.get("tg:offset") == Some("21"), "stopped right after pair update 20 -> offset 21")
+
+  // P2-8: forwarded album deduplicates repeated prefix and keeps quote from non-first member.
+  let hh_al = new_harness()
+  hh_al.config = proto::obj([("allowedUserIds", proto::Json::Arr([proto::js("42")])), ("pairing", proto::js("host"))])
+  hh_al.kv.set("tg:offset", "30")
+  let fwd_obj = "\"forward_origin\":{\"type\":\"user\",\"date\":1,\"sender_user\":{\"id\":55,\"first_name\":\"Bob\"}}"
+  let al_body = "{\"ok\":true,\"result\":[" +
+  "{\"update_id\":30,\"message\":{\"message_id\":10,\"chat\":{\"id\":42,\"type\":\"private\"},\"from\":{\"id\":42,\"first_name\":\"L\"},\"media_group_id\":\"g2\"," + fwd_obj + ",\"caption\":\"cap1\",\"photo\":[{\"file_id\":\"a1\",\"file_unique_id\":\"u1\",\"width\":8,\"height\":8,\"file_size\":4}]}}," +
+  "{\"update_id\":31,\"message\":{\"message_id\":11,\"chat\":{\"id\":42,\"type\":\"private\"},\"from\":{\"id\":42,\"first_name\":\"L\"},\"media_group_id\":\"g2\"," + fwd_obj + ",\"caption\":\"cap2\",\"reply_to_message\":{\"message_id\":9,\"from\":{\"id\":1,\"is_bot\":true},\"text\":\"orig\"},\"photo\":[{\"file_id\":\"a2\",\"file_unique_id\":\"u2\",\"width\":8,\"height\":8,\"file_size\":4}]}}]}"
+  hh_al.route("POST", tg_url("getMe"), 200, "{\"ok\":true,\"result\":{\"id\":1,\"username\":\"b\"}}")
+  hh_al.route_asked("POST", tg_url("getUpdates"), "\"offset\":30", 200, al_body)
+  hh_al.route_asked("POST", tg_url("getUpdates"), "\"offset\":32", 401, "{\"ok\":false,\"description\":\"Unauthorized\"}")
+  ck(hh_al.call(proto::OP_CONNECT_START, proto::obj([])).is_done(), "fwd album start")
+  let _ = hh_al.advance(500L)
+  let mut fwd_ok = false
+  for ev in hh_al.connect_events {
+    if proto::jstr_or(ev, "type", "") == "message" {
+      let t = proto::jstr_or(ev, "text", "")
+      if t == "Forwarded from Bob\ncap1\ncap2" && proto::jstr_or(ev, "replyTo", "") == "9" && proto::jstr_or(ev, "replyText", "") == "orig" {
+        fwd_ok = true
+      }
+    }
+  }
+  ck(fwd_ok, "forwarded album deduplicated prefix and kept quote from item 2")
+
+  // P0-1 & P0-2: integer chat_id, typing setMessageReaction, and multi-select m1/m2/m3 with old markup.
+  let hh_cb = new_harness()
+  hh_cb.config = proto::obj([("allowedUserIds", proto::Json::Arr([proto::js("555")])), ("pairing", proto::js("host"))])
+  hh_cb.route("POST", tg_url("setMessageReaction"), 200, "{\"ok\":true,\"result\":true}")
+  let tr = hh_cb.call(proto::OP_CONNECT_TYPING, proto::obj([("channel", proto::js("tg_555")), ("messageId", proto::js("2")), ("status", proto::js("typing"))]))
+  ck(tr.is_done() && hh_cb.sent[0].body.contains("\"chat_id\":555") && hh_cb.sent[0].body.contains("👀"), "typing reaction uses int chat_id")
+  let kb = "[[{\"text\":\"☐ Red ⭐\",\"callback_data\":\"sf:r:0:0\"}],[{\"text\":\"☐ Blue\",\"callback_data\":\"sf:m:1:0\"}],[{\"text\":\"Submit\",\"callback_data\":\"sf:ok\"}]]"
+  let cb_u = "{\"ok\":true,\"result\":[" +
+  "{\"update_id\":40,\"callback_query\":{\"id\":\"m1\",\"from\":{\"id\":555,\"first_name\":\"Alice\"},\"data\":\"sf:ok\",\"message\":{\"message_id\":90,\"date\":3,\"chat\":{\"id\":555,\"type\":\"private\"},\"text\":\"Pick any\",\"reply_markup\":{\"inline_keyboard\":" + kb + "}}}}," +
+  "{\"update_id\":41,\"callback_query\":{\"id\":\"m2\",\"from\":{\"id\":555,\"first_name\":\"Alice\"},\"data\":\"sf:r:0:0\",\"message\":{\"message_id\":90,\"date\":3,\"chat\":{\"id\":555,\"type\":\"private\"},\"text\":\"Pick any\",\"reply_markup\":{\"inline_keyboard\":" + kb + "}}}}," +
+  "{\"update_id\":42,\"callback_query\":{\"id\":\"m3\",\"from\":{\"id\":555,\"first_name\":\"Alice\"},\"data\":\"sf:ok\",\"message\":{\"message_id\":90,\"date\":3,\"chat\":{\"id\":555,\"type\":\"private\"},\"text\":\"Pick any\",\"reply_markup\":{\"inline_keyboard\":" + kb + "}}}}]}"
+  hh_cb.route("POST", tg_url("getMe"), 200, "{\"ok\":true,\"result\":{\"id\":1,\"username\":\"b\"}}")
+  hh_cb.route("POST", tg_url("answerCallbackQuery"), 200, "{\"ok\":true,\"result\":true}")
+  hh_cb.route("POST", tg_url("editMessageReplyMarkup"), 200, "{\"ok\":true,\"result\":true}")
+  hh_cb.route("POST", tg_url("editMessageText"), 200, "{\"ok\":true,\"result\":true}")
+  hh_cb.route_asked("POST", tg_url("getUpdates"), "\"timeout\":50", 200, cb_u)
+  hh_cb.route_asked("POST", tg_url("getUpdates"), "\"offset\":43", 401, "{\"ok\":false,\"description\":\"Unauthorized\"}")
+  ck(hh_cb.call(proto::OP_CONNECT_START, proto::obj([])).is_done(), "multi m1/m2/m3 start")
+  let mut saw_choose = false
+  let mut saw_sent = false
+  let mut saw_edit_ans = false
+  for s in hh_cb.sent {
+    if s.url == tg_url("answerCallbackQuery") && s.body.contains("Choose an option first") { saw_choose = true }
+    if s.url == tg_url("answerCallbackQuery") && s.body.contains("\"Sent\"") { saw_sent = true }
+    if s.url == tg_url("editMessageText") && s.body.contains("\"chat_id\":555") && s.body.contains("Pick any\\n\\n") && s.body.contains("Red") { saw_edit_ans = true }
+  }
+  ck(saw_choose && saw_sent && saw_edit_ans, "multi m1/m2/m3 old-markup flow verified inside Wasm")
 }

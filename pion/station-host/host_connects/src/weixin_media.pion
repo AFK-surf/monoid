@@ -2,6 +2,7 @@
 
 import "base_codec"
 import "crypto"
+import "host_runtime"
 import "station_connects"
 import "station_sys"
 
@@ -101,18 +102,12 @@ pub fn weixin_assert_thread_binding(
   }
 }
 
-// Re-reads `config.json` from disk (when `data` and `cfg.id` are provided) to guarantee an in-flight
-// outbound send aborts before committing if the connect was deleted, disabled, or rebound mid-flight.
-pub fn weixin_recheck_live_binding(
+// Re-reads `config.json` from disk (when `data` and `cfg.id` are provided) to verify that the
+// connect is still enabled and keeps the same bindingId, botId, and botToken.
+pub fn weixin_config_still_current(
   data : String,
   cfg : LiveConnectConfig,
-  channel : String,
-  thread_ts : String,
 ) -> Result[Unit, String] {
-  match weixin_assert_thread_binding(cfg, channel, thread_ts) {
-    Ok(_) => ()
-    Err(e) => return Err(e)
-  }
   if data.trim() == "" || cfg.id.trim() == "" {
     return Ok(())
   }
@@ -125,10 +120,25 @@ pub fn weixin_recheck_live_binding(
       c.weixin_bot_token.trim() != cfg.weixin_bot_token.trim() {
         return Err("WeChat connect binding was replaced; cannot send to old thread")
       }
-      return weixin_assert_thread_binding(c, channel, thread_ts)
+      return Ok(())
     }
   }
   Err("WeChat connect binding was replaced; cannot send to old thread")
+}
+
+// Re-reads `config.json` from disk (when `data` and `cfg.id` are provided) to guarantee an in-flight
+// outbound send aborts before committing if the connect was deleted, disabled, or rebound mid-flight.
+pub fn weixin_recheck_live_binding(
+  data : String,
+  cfg : LiveConnectConfig,
+  channel : String,
+  thread_ts : String,
+) -> Result[Unit, String] {
+  match weixin_assert_thread_binding(cfg, channel, thread_ts) {
+    Ok(_) => ()
+    Err(e) => return Err(e)
+  }
+  weixin_config_still_current(data, cfg)
 }
 
 // Returns true if `path` is absolute on POSIX (`/…`) or Windows (`C:\…`, `C:/…`, `\\…`,
@@ -285,16 +295,56 @@ fn weixin_send_item(
   }
 }
 
+pub fn wx_is_loopback_origin(raw : String) -> Bool {
+  let origin = match wx_url_origin_with_port(raw) {
+    Some(o) => o
+    None => return false
+  }
+  let rest = if origin.starts_with("http://") {
+    origin.slice(7, origin.length())
+  } else if origin.starts_with("https://") {
+    origin.slice(8, origin.length())
+  } else {
+    return false
+  }
+  let host = if rest.starts_with("[") {
+    let close = rest.index_of("]")
+    if close > 0 { rest.slice(0, close + 1) } else { return false }
+  } else {
+    let colon = rest.index_of(":")
+    if colon >= 0 { rest.slice(0, colon) } else { rest }
+  }
+  host == "127.0.0.1" || host == "[::1]" || host == "localhost"
+}
+
+/// Returns `STILLFAIL_WEIXIN_CDN_BASE_URL` ONLY when it points to a loopback origin.
+/// Non-loopback values are ignored so they can never bypass trusted CDN origin validation.
+pub fn wx_standin_cdn_override() -> Option[String] {
+  match station_sys::env_get("STILLFAIL_WEIXIN_CDN_BASE_URL") {
+    Some(v) if v.trim() != "" && wx_is_loopback_origin(v.trim()) => Some(v.trim())
+    _ => None
+  }
+}
+
+fn wx_remaining_timeout_ms(default_ms : Int, deadline_ms : Int64) -> Result[Int, String] {
+  if deadline_ms <= 0L {
+    return Ok(default_ms)
+  }
+  let left = deadline_ms - clock_monotonic_us() / 1000L
+  if left <= 0L {
+    return Err("weixin media deadline exceeded")
+  }
+  let def_l = default_ms.to_int64()
+  Ok((if left < def_l { left } else { def_l }).to_int())
+}
+
 fn weixin_resolve_upload_url(
   cfg : LiveConnectConfig,
   upload_full_url : String,
   upload_param : String,
   filekey : String,
 ) -> Result[String, String] {
-  let standin = match station_sys::env_get("STILLFAIL_WEIXIN_CDN_BASE_URL") {
-    Some(v) if v.trim() != "" => Some(v.trim())
-    _ => None
-  }
+  let standin = wx_standin_cdn_override()
   if upload_full_url.trim() != "" {
     match standin {
       Some(base) => {
@@ -329,6 +379,8 @@ fn weixin_upload_media_preflighted(
   hdrs : Array[(String, String)],
   to_user_id : String,
   file : WeixinOutboundFile,
+  deadline_ms~ : Int64 = 0L,
+  stop~ : Option[host_runtime::CancelToken] = None,
 ) -> Result[(String, String, Int, Int, String), String] {
   let raw_size = file.plain.length()
   let raw_md5 = crypto::md5_hex(file.plain)
@@ -362,13 +414,28 @@ fn weixin_upload_media_preflighted(
     ("aeskey", base_codec::json_str(aes_key_hex)),
     ("base_info", station_connects::weixin_base_info()),
   ]))
-  let (upload_full_url, upload_param) = match http_request(
-    "POST",
-    weixin_api_url(base_url, "/ilink/bot/getuploadurl", cfg.weixin_route_tag),
-    hdrs,
-    req_body,
-    15000,
-  ) {
+  let gu_timeout = match wx_remaining_timeout_ms(15000, deadline_ms) {
+    Ok(t) => t
+    Err(e) => return Err(e)
+  }
+  let gu_res = match stop {
+    Some(tok) => http_request_stop(
+      tok,
+      "POST",
+      weixin_api_url(base_url, "/ilink/bot/getuploadurl", cfg.weixin_route_tag),
+      hdrs,
+      req_body,
+      gu_timeout,
+    )
+    None => http_request(
+      "POST",
+      weixin_api_url(base_url, "/ilink/bot/getuploadurl", cfg.weixin_route_tag),
+      hdrs,
+      req_body,
+      gu_timeout,
+    )
+  }
+  let (upload_full_url, upload_param) = match gu_res {
     Ok((status, resp_body, _)) if status >= 200 && status < 300 => {
       match weixin_validate_getuploadurl_200(status, resp_body) {
         Ok(pair) => pair
@@ -386,15 +453,32 @@ fn weixin_upload_media_preflighted(
   let mut last_err = "weixin cdn_upload failed"
   while attempt < 3 {
     attempt = attempt + 1
-    match http_request_bytes_hdr(
-      "POST",
-      target_url,
-      [("Content-Type", "application/octet-stream")],
-      cipher,
-      30000,
-      1024 * 1024,
-      "x-encrypted-param",
-    ) {
+    let up_timeout = match wx_remaining_timeout_ms(30000, deadline_ms) {
+      Ok(t) => t
+      Err(e) => return Err(e)
+    }
+    let up_res = match stop {
+      Some(tok) => http_request_bytes_hdr_stop(
+        tok,
+        "POST",
+        target_url,
+        [("Content-Type", "application/octet-stream")],
+        cipher,
+        up_timeout,
+        1024 * 1024,
+        "x-encrypted-param",
+      )
+      None => http_request_bytes_hdr(
+        "POST",
+        target_url,
+        [("Content-Type", "application/octet-stream")],
+        cipher,
+        up_timeout,
+        1024 * 1024,
+        "x-encrypted-param",
+      )
+    }
+    match up_res {
       Ok((status, _, enc_param)) if status >= 200 && status < 300 => {
         if enc_param.trim() == "" {
           return Err("weixin cdn_upload missing x-encrypted-param header")
@@ -409,6 +493,10 @@ fn weixin_upload_media_preflighted(
       }
       Err(e) => {
         last_err = "weixin cdn_upload transport error: " + e
+        match stop {
+          Some(tok) if host_runtime::cancelled(tok) => return Err(last_err)
+          _ => ()
+        }
       }
     }
   }
@@ -659,6 +747,73 @@ pub fn weixin_resolve_media_download_url(
   }
 }
 
+/// Uploads plaintext bytes via WeChat iLink (`getuploadurl` -> AES-128-ECB encrypt -> CDN POST)
+/// and returns the JSON `item_list` entry ready for `/ilink/bot/sendmessage`.
+/// Keeps raw plaintext and ciphertext completely outside Wasm linear memory.
+pub fn weixin_upload_media_for_plugin(
+  cfg : LiveConnectConfig,
+  to_user_id : String,
+  name : String,
+  plain : Bytes,
+  deadline_ms~ : Int64 = 0L,
+  stop~ : Option[host_runtime::CancelToken] = None,
+) -> Result[String, String] {
+  if cfg.weixin_bot_token.trim() == "" {
+    return Err("weixin connect has no botToken")
+  }
+  match station_connects::weixin_validate_plaintext_size(plain.length().to_int64()) {
+    Ok(_) => ()
+    Err(_) => return Err("weixin outbound file exceeds max size: " + name)
+  }
+  let base_url = match weixin_resolve_base_url(cfg.weixin_base_url) {
+    Ok(u) => u
+    Err(e) => return Err(e)
+  }
+  let file_name = if name.trim() != "" { name.trim() } else { "file.bin" }
+  let file = WeixinOutboundFile::{
+    name: file_name,
+    path: "",
+    content_type: wx_content_type_for_name(file_name),
+    media_type: wx_media_type_for_name(file_name),
+    plain,
+  }
+  let hdrs = weixin_auth_headers(cfg.weixin_bot_token, cfg.weixin_route_tag)
+  let (enc_param, aes_key_b64, raw_size, cipher_size, raw_md5) = weixin_upload_media_preflighted(base_url, cfg, hdrs, to_user_id, file, deadline_ms=deadline_ms, stop=stop)?
+  let media_obj = base_codec::json_obj([
+    ("encrypt_query_param", base_codec::json_str(enc_param)),
+    ("aes_key", base_codec::json_str(aes_key_b64)),
+    ("encrypt_type", base_codec::json_num(1.0)),
+  ])
+  let item = if file.media_type == 1 {
+    base_codec::json_obj([
+      ("type", base_codec::json_num(2.0)),
+      ("image_item", base_codec::json_obj([
+        ("media", media_obj),
+        ("mid_size", base_codec::json_num(cipher_size.to_double())),
+      ])),
+    ])
+  } else if file.media_type == 2 {
+    base_codec::json_obj([
+      ("type", base_codec::json_num(5.0)),
+      ("video_item", base_codec::json_obj([
+        ("media", media_obj),
+        ("video_size", base_codec::json_num(cipher_size.to_double())),
+      ])),
+    ])
+  } else {
+    base_codec::json_obj([
+      ("type", base_codec::json_num(4.0)),
+      ("file_item", base_codec::json_obj([
+        ("media", media_obj),
+        ("file_name", base_codec::json_str(file.name)),
+        ("md5", base_codec::json_str(raw_md5)),
+        ("len", base_codec::json_str(raw_size.to_string())),
+      ])),
+    ])
+  }
+  Ok(base_codec::json_stringify(item))
+}
+
 // Downloads and AES-128-ECB decrypts a media attachment referenced by a `weixin-cdn://...` descriptor.
 // Enforces trusted HTTPS CDN origin pinning (or exact stand-in origin match) and separates
 // ciphertext wire cap (`aes_ecb_padded_size(max_plain_bytes)`) from decrypted plaintext cap (`max_plain_bytes`).
@@ -666,12 +821,14 @@ pub fn weixin_download_media_bounded(
   cfg : LiveConnectConfig,
   descriptor_url : String,
   max_plain_bytes : Int64,
+  deadline_ms~ : Int64 = 0L,
+  stop~ : Option[host_runtime::CancelToken] = None,
 ) -> Result[Bytes, String] {
   let desc = match station_connects::decode_weixin_cdn_descriptor(descriptor_url) {
     Some(d) => d
     None => return Err("invalid weixin-cdn descriptor")
   }
-  let target_url = match weixin_resolve_media_download_url(cfg, desc, station_sys::env_get("STILLFAIL_WEIXIN_CDN_BASE_URL")) {
+  let target_url = match weixin_resolve_media_download_url(cfg, desc, wx_standin_cdn_override()) {
     Ok(u) => u
     Err(e) => return Err(e)
   }
@@ -688,7 +845,15 @@ pub fn weixin_download_media_bounded(
     Some(_) => station_connects::weixin_aes_ecb_padded_size(max_plain_bytes)
     None => max_plain_bytes
   }
-  match http_request_bytes_most("GET", target_url, [], "", 30000, wire_max.to_int()) {
+  let dl_timeout = match wx_remaining_timeout_ms(30000, deadline_ms) {
+    Ok(t) => t
+    Err(e) => return Err(e)
+  }
+  let dl_res = match stop {
+    Some(tok) => http_request_bytes_most_stop(tok, "GET", target_url, [], "", dl_timeout, wire_max.to_int())
+    None => http_request_bytes_most("GET", target_url, [], "", dl_timeout, wire_max.to_int())
+  }
+  match dl_res {
     Ok((status, bytes)) if status >= 200 && status < 300 => {
       if bytes.length().to_int64() > wire_max {
         return Err("weixin media exceeds max size")

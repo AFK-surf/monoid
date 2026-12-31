@@ -431,7 +431,7 @@ fn coalesce_burst_sessions_and_shared(told : Array[Option[ParsedSseEvent]], head
         pending_for.clear()
         last_shared.clear()
       }
-      "chat-moved" | "pin" | "dismiss" | "read" | "mentioned" | "hidden" | "muted" | "kept" | "thread-removed" => last_shared.clear()
+      "chat-moved" | "pin" | "dismiss" | "undismiss" | "read" | "mentioned" | "hidden" | "muted" | "kept" | "thread-removed" => last_shared.clear()
       "session-removed" => {
         let key = match item.payload { Some(p) => j_str(p, "key"); None => "" }
         if key == "" {

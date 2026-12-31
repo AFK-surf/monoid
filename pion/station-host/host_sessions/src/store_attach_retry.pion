@@ -68,3 +68,7 @@ fn try_attach_store[T](
     }
   }
 }
+
+fn is_transient_read_503(status : Int, detail : String) -> Bool {
+  status == 503 && !detail.contains("station.refused.station.stopping") && !detail.contains("station stopping")
+}

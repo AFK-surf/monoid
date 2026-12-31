@@ -22,7 +22,7 @@ fn w5_overlays_open() -> Int {
 test "W5-M: viz_full_shown registers on @headless.overlays_open and dismisses on Escape and Back" {
   new_run()
   let src = sffixture::fixture("chat-viz")
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=1, loc="src/sfapp/w5_overlays_wbtest.mbt:17:11-17:100@stillfail")
   t.run_for(ui::move_most_ms)
   let base = w5_overlays_open()
@@ -53,7 +53,7 @@ test "W5-M: viz_full_shown registers on @headless.overlays_open and dismisses on
 test "W5-M: tab_full_node registers on @headless.overlays_open and dismisses on Escape and Back" {
   new_run()
   let src = sffixture::fixture("chat-viz")
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/w5_overlays_wbtest.mbt:48:11-48:101@stillfail")
   t.run_for(ui::move_most_ms)
   let base = w5_overlays_open()
@@ -84,7 +84,7 @@ test "W5-M: tab_full_node registers on @headless.overlays_open and dismisses on 
 test "W5-M: publish_layer_node registers on @headless.overlays_open and dismisses on Escape and Back" {
   new_run()
   let src = sffixture::fixture("chat-viz")
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/w5_overlays_wbtest.mbt:80:11-80:101@stillfail")
   t.run_for(ui::move_most_ms)

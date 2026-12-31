@@ -234,32 +234,53 @@ test "C5 R3 P1-1: plugin refusal/transient/pass settlement matches Telegram with
   db_err.close()
 }
 
+// Local offline plane responder: answers List/Roster with Err("offline") immediately so
+// plane_answer returns base_codec::json_null() without waiting 5000 ms for recv_timeout.
+fn hol_with_offline_plane(w : World, f : (host_mesh::PlaneInbox) -> Unit) -> Unit {
+  let plane = host_mesh::PlaneInbox::new()
+  let done = AtomicInt::new(0)
+  scope(w, fn(sc : Scope) -> Unit {
+    spawn(sc, fn() -> Unit {
+      while done.load() == 0 {
+        match plane.recv_next(5L) {
+          Ok(Some(host_mesh::PlaneMessage::List(_, _, reply))) => reply.tell(Err("offline"))
+          Ok(Some(host_mesh::PlaneMessage::Roster(_, reply))) => reply.tell(Err("offline"))
+          _ => ()
+        }
+      }
+    })
+    f(plane)
+    done.store(1)
+  })
+}
+
 // C5 R3 P1-2: offline station releases plugin ack=true FIRST and enqueues 1 non-blocking notice without config.json.
 test "C5 R3 P1-2: PeerConnectRouteJob::passed_on acks plugin true first and enqueues 1 non-blocking notice" (w : World) {
   station_sys::set_world(w)
   let dir = sched_scratch("hol-p1-2")
-  let plane = host_mesh::PlaneInbox::new()
-  let box : host_runtime::Mailbox[Request] = match host_runtime::Mailbox::new(64) { Ok(b) => b; Err(e) => panic(e) }
-  let forwards = PeerForwards::new()
-  forwards.open()
-  let inbox = host_plugins::ConnectInbox::new()
-  let key = plugin_connect_key("ws1", C5_TG_ID, "sha-hol", instance_id="hol-p1-2")
-  let serial = PLUGIN_CONNECT_SERIAL.fetch_add(1)
-  plugin_connect_meta_set(serial, true, ["threads", "reply_to"])
-  PLUGIN_CONNECTS.with_lock(fn(items) {
-    items.set(key, PluginConnectRun::{ serial, ws: "ws1", plugin_id: C5_TG_ID, instance_id: "hol-p1-2", media_dir: "", inbox, stop: host_runtime::CancelToken::new(), hard: host_runtime::CancelToken::new(), ended: Channel::new(1) })
+  hol_with_offline_plane(w, fn(plane : host_mesh::PlaneInbox) -> Unit {
+    let box : host_runtime::Mailbox[Request] = match host_runtime::Mailbox::new(64) { Ok(b) => b; Err(e) => panic(e) }
+    let forwards = PeerForwards::new()
+    forwards.open()
+    let inbox = host_plugins::ConnectInbox::new()
+    let key = plugin_connect_key("ws1", C5_TG_ID, "sha-hol", instance_id="hol-p1-2")
+    let serial = PLUGIN_CONNECT_SERIAL.fetch_add(1)
+    plugin_connect_meta_set(serial, true, ["threads", "reply_to"])
+    PLUGIN_CONNECTS.with_lock(fn(items) {
+      items.set(key, PluginConnectRun::{ serial, ws: "ws1", plugin_id: C5_TG_ID, instance_id: "hol-p1-2", media_dir: "", inbox, stop: host_runtime::CancelToken::new(), hard: host_runtime::CancelToken::new(), ended: Channel::new(1) })
+    })
+    away_told_clear(away_key_of("ws1", "hol-p1-2", "9001", "9001"))
+    for _ in 0..<5 {
+      let ack : Channel[host_connects::InboundAck] = Channel::new(1)
+      let ev = host_connects::ConnectInboundEvent::{ ..hol_msg("hol-p1-2", "ws1", "9001", "800", "hi"), ack: Some(ack), card_choices: [] }
+      let job = crr_job(plane, box, dir, ev, "station-a", [], "claude")
+      job.passed_on(w, cri_reply(Err("station-a is not connected"), true, false), forwards, host_plugins::CompiledSchedCache::new())
+      c5_ck(ack.try_recv() is Ok(Some(host_connects::InboundAck::Taken)), "offline station acked plugin true immediately")
+    }
+    c5_ck(inbox.waiting().length() == 1, "exactly 1 non-blocking notice enqueued across 5 retries without config.json")
+    PLUGIN_CONNECTS.with_lock(fn(items) { let _ = items.remove(key) })
+    plugin_connect_meta_clear(serial)
   })
-  away_told_clear(away_key_of("ws1", "hol-p1-2", "9001", "9001"))
-  for _ in 0..<5 {
-    let ack : Channel[host_connects::InboundAck] = Channel::new(1)
-    let ev = host_connects::ConnectInboundEvent::{ ..hol_msg("hol-p1-2", "ws1", "9001", "800", "hi"), ack: Some(ack), card_choices: [] }
-    let job = crr_job(plane, box, dir, ev, "station-a", [], "claude")
-    job.passed_on(w, cri_reply(Err("station-a is not connected"), true, false), forwards, host_plugins::CompiledSchedCache::new())
-    c5_ck(ack.try_recv() is Ok(Some(host_connects::InboundAck::Taken)), "offline station acked plugin true immediately")
-  }
-  c5_ck(inbox.waiting().length() == 1, "exactly 1 non-blocking notice enqueued across 5 retries without config.json")
-  PLUGIN_CONNECTS.with_lock(fn(items) { let _ = items.remove(key) })
-  plugin_connect_meta_clear(serial)
 }
 
 // C5 R3 P1-3: Discord rate_limited keeps socket open (0 redials) & delivery_failed caps retries at 3 then drops.
@@ -355,21 +376,23 @@ test "C5 R4 P1-A: plugin-card offline station emits delivery_dropped for Discord
   })
   let actor_in : Channel[host_connects::ConnectInboundEvent] = Channel::new(8)
   let stop = host_runtime::CancelToken::new()
-  let card_ev = host_plugins::ConnectEvent::{
-    plugin: C5_DISC_ID, instance_id: "r4-p1a", ws: "ws1", event_type: "card.answered", author: "plugin:" + C5_DISC_ID + ":333",
-    payload: proto::obj([("type", proto::js("card.answered")), ("channel", proto::js("222")), ("externalUid", proto::js("333")), ("cardId", proto::js("555")), ("choices", proto::Json::Arr([proto::js("Approve")]))]),
-    ts: "p-555",
-  }
   away_told_clear(away_key_of("ws1", "r4-p1a", "222", "222"))
   let res_ch : Channel[Result[Unit, (String, String)]] = Channel::new(1)
-  scope(w, fn(sc : Scope) -> Unit {
-    spawn(sc, fn() -> Unit {
-      let _ = res_ch.send(plugin_v2_deliver_event(move card_ev, false, "", "r4-p1a", 1700004000000L, serial, actor_in, stop, stop))
+  hol_with_offline_plane(w, fn(mock_plane : host_mesh::PlaneInbox) -> Unit {
+    let card_ev = host_plugins::ConnectEvent::{
+      plugin: C5_DISC_ID, instance_id: "r4-p1a", ws: "ws1", event_type: "card.answered", author: "plugin:" + C5_DISC_ID + ":333",
+      payload: proto::obj([("type", proto::js("card.answered")), ("channel", proto::js("222")), ("externalUid", proto::js("333")), ("cardId", proto::js("555")), ("choices", proto::Json::Arr([proto::js("Approve")]))]),
+      ts: "p-555",
+    }
+    scope(w, fn(sc : Scope) -> Unit {
+      spawn(sc, fn() -> Unit {
+        let _ = res_ch.send(plugin_v2_deliver_event(move card_ev, false, "", "r4-p1a", 1700004000000L, serial, actor_in, stop, stop))
+      })
+      let asked = match actor_in.recv() { Some(e) => e; None => panic("missing card event") }
+      let base = crr_job(mock_plane, box, dir, asked, "station-b", [], "claude")
+      let job = PeerConnectRouteJob::{ ..base, kind: "plugin", is_message: false, is_mention: false }
+      job.passed_on(w, cri_reply(Err("station-b is not connected"), true, false), forwards, host_plugins::CompiledSchedCache::new())
     })
-    let asked = match actor_in.recv() { Some(e) => e; None => panic("missing card event") }
-    let base = crr_job(plane, box, dir, asked, "station-b", [], "claude")
-    let job = PeerConnectRouteJob::{ ..base, kind: "plugin", is_message: false, is_mention: false }
-    job.passed_on(w, cri_reply(Err("station-b is not connected"), true, false), forwards, host_plugins::CompiledSchedCache::new())
   })
   match res_ch.try_recv() {
     Ok(Some(Err((code, _)))) => c5_ck(code == "delivery_dropped", "expected delivery_dropped, got " + code)
@@ -479,77 +502,78 @@ test "C5 R4 P1-A: plugin-card offline station emits delivery_dropped for Discord
 test "C5 R4 P1-B: rank_on, Single refused, place_by_policy, and @workspace plugin exits ack true first and notify once" (w : World) {
   station_sys::set_world(w)
   let dir = sched_scratch("r4-p1b")
-  let plane = host_mesh::PlaneInbox::new()
-  let box : host_runtime::Mailbox[Request] = match host_runtime::Mailbox::new(64) { Ok(b) => b; Err(e) => panic(e) }
-  let forwards = PeerForwards::new()
-  forwards.open()
-  let inbox = host_plugins::ConnectInbox::new()
-  let key = plugin_connect_key("ws1", C5_TG_ID, "sha-r4-p1b", instance_id="r4-p1b")
-  let serial = PLUGIN_CONNECT_SERIAL.fetch_add(1)
-  plugin_connect_meta_set(serial, true, ["threads", "reply_to"])
-  PLUGIN_CONNECTS.with_lock(fn(items) {
-    items.set(key, PluginConnectRun::{ serial, ws: "ws1", plugin_id: C5_TG_ID, instance_id: "r4-p1b", media_dir: "", inbox, stop: host_runtime::CancelToken::new(), hard: host_runtime::CancelToken::new(), ended: Channel::new(1) })
-  })
-  // 1. rank_on
-  away_told_clear(away_key_of("ws1", "r4-p1b", "9001", "9001"))
-  let a1 : Channel[host_connects::InboundAck] = Channel::new(1)
-  let j1 = PeerConnectRouteJob::{ ..crr_job(plane, box, dir, host_connects::ConnectInboundEvent::{ ..hol_msg("r4-p1b", "ws1", "9001", "1", "hi"), ack: Some(a1), card_choices: [] }, "", ["station-b", "station-c"], "claude"), kind: "plugin" }
-  j1.rank_on(w, [], ["station-b", "station-c"], ["station-b", "station-c"], false, false, "")
-  c5_ck(a1.try_recv() is Ok(Some(host_connects::InboundAck::Taken)), "rank_on acked true")
-  // 2. Single refused
-  away_told_clear(away_key_of("ws1", "r4-p1b", "9002", "9002"))
-  let a2 : Channel[host_connects::InboundAck] = Channel::new(1)
-  let j2 = PeerConnectRouteJob::{ ..crr_job(plane, box, dir, host_connects::ConnectInboundEvent::{ ..hol_msg("r4-p1b", "ws1", "9002", "2", "hi"), ack: Some(a2), card_choices: [] }, "", ["station-b"], "claude", hand_to="station-b", next=RouteNext::Single, attempt=1), kind: "plugin" }
-  j2.handed(w, cri_reply(Err(CONNECT_REFUSED + "no profile"), false, false), host_plugins::CompiledSchedCache::new())
-  c5_ck(a2.try_recv() is Ok(Some(host_connects::InboundAck::Taken)), "Single refused acked true")
-  // 3. place_by_policy (no remaining untried candidates)
-  away_told_clear(away_key_of("ws1", "r4-p1b", "9003", "9003"))
-  let a3 : Channel[host_connects::InboundAck] = Channel::new(1)
-  let j3 = PeerConnectRouteJob::{ ..crr_job(plane, box, dir, host_connects::ConnectInboundEvent::{ ..hol_msg("r4-p1b", "ws1", "9003", "3", "hi"), ack: Some(a3), card_choices: [] }, "", ["station-b"], "claude"), kind: "plugin" }
-  j3.place_among(w, base_codec::json_obj([]), ["station-b"], [], ["station-b"], None)
-  c5_ck(a3.try_recv() is Ok(Some(host_connects::InboundAck::Taken)), "place_by_policy acked true")
-  c5_ck(inbox.waiting().length() == 3, "exactly 1 non-blocking notice per exit, got " + inbox.waiting().length().to_string())
-
-  // 4. @workspace channel releases ack BEFORE calling post_v2 so driver responds immediately with 0 deadlock.
-  let _ = station_store::open_plugin_identities("ws1", [], ["owner@example.com"], trusted=[C5_TG_ID])
-  let ws_ev = host_connects::ConnectInboundEvent::{ ..hol_msg("r4-p1b", "ws1", "9004", "4", "hi"), thread_ts: station_store::WORKSPACE_THREAD, card_choices: [] }
-  away_told_clear(away_key_of("ws1", "r4-p1b", "9004", station_store::WORKSPACE_THREAD))
-  let ack_ws : Channel[host_connects::InboundAck] = Channel::new(1)
-  let ws_ev_a = host_connects::ConnectInboundEvent::{ ..ws_ev, ack: Some(ack_ws), card_choices: [] }
-  let j4 = PeerConnectRouteJob::{ ..crr_job(plane, box, dir, ws_ev_a, "", ["station-b"], "claude", hand_to="station-b", next=RouteNext::Single, attempt=1), kind: "plugin" }
-  let started_ms = clock_monotonic_us() / 1000L
-  let ws_notices = AtomicInt::new(0)
-  let ws_done : Channel[Bool] = Channel::new(1)
-  scope(w, fn(sc : Scope) -> Unit {
-    spawn(sc, fn() -> Unit {
-      // Simulates the driver blocked on ev.ack before it can serve run.inbox.post_v2!
-      c5_ck(ack_ws.recv_timeout(5000L) is Ok(Some(host_connects::InboundAck::Taken)), "@workspace ack released first")
-      let deadline = clock_monotonic_us() / 1000L + 5000L
-      let mut got = false
-      while !got && clock_monotonic_us() / 1000L < deadline {
-        for it in inbox.waiting() {
-          match it {
-            host_plugins::InboxItem::PostV2(_, reply) => {
-              let _ = ws_notices.fetch_add(1)
-              let _ = reply.send(Ok(host_plugins::ConnectPostResult::{ message_id: "m-ws-1", thread_id: "" }))
-              got = true
-            }
-            _ => ()
-          }
-        }
-        if !got { inbox.rest(20L) }
-      }
-      let _ = ws_done.send(got)
+  hol_with_offline_plane(w, fn(plane : host_mesh::PlaneInbox) -> Unit {
+    let box : host_runtime::Mailbox[Request] = match host_runtime::Mailbox::new(64) { Ok(b) => b; Err(e) => panic(e) }
+    let forwards = PeerForwards::new()
+    forwards.open()
+    let inbox = host_plugins::ConnectInbox::new()
+    let key = plugin_connect_key("ws1", C5_TG_ID, "sha-r4-p1b", instance_id="r4-p1b")
+    let serial = PLUGIN_CONNECT_SERIAL.fetch_add(1)
+    plugin_connect_meta_set(serial, true, ["threads", "reply_to"])
+    PLUGIN_CONNECTS.with_lock(fn(items) {
+      items.set(key, PluginConnectRun::{ serial, ws: "ws1", plugin_id: C5_TG_ID, instance_id: "r4-p1b", media_dir: "", inbox, stop: host_runtime::CancelToken::new(), hard: host_runtime::CancelToken::new(), ended: Channel::new(1) })
     })
-    j4.handed(w, cri_reply(Err(CONNECT_REFUSED + "no profile"), false, false), host_plugins::CompiledSchedCache::new())
-    c5_ck(ws_done.recv_timeout(5000L) is Ok(Some(true)), "driver answered post_v2 without deadlock")
+    // 1. rank_on
+    away_told_clear(away_key_of("ws1", "r4-p1b", "9001", "9001"))
+    let a1 : Channel[host_connects::InboundAck] = Channel::new(1)
+    let j1 = PeerConnectRouteJob::{ ..crr_job(plane, box, dir, host_connects::ConnectInboundEvent::{ ..hol_msg("r4-p1b", "ws1", "9001", "1", "hi"), ack: Some(a1), card_choices: [] }, "", ["station-b", "station-c"], "claude"), kind: "plugin" }
+    j1.rank_on(w, [], ["station-b", "station-c"], ["station-b", "station-c"], false, false, "")
+    c5_ck(a1.try_recv() is Ok(Some(host_connects::InboundAck::Taken)), "rank_on acked true")
+    // 2. Single refused
+    away_told_clear(away_key_of("ws1", "r4-p1b", "9002", "9002"))
+    let a2 : Channel[host_connects::InboundAck] = Channel::new(1)
+    let j2 = PeerConnectRouteJob::{ ..crr_job(plane, box, dir, host_connects::ConnectInboundEvent::{ ..hol_msg("r4-p1b", "ws1", "9002", "2", "hi"), ack: Some(a2), card_choices: [] }, "", ["station-b"], "claude", hand_to="station-b", next=RouteNext::Single, attempt=1), kind: "plugin" }
+    j2.handed(w, cri_reply(Err(CONNECT_REFUSED + "no profile"), false, false), host_plugins::CompiledSchedCache::new())
+    c5_ck(a2.try_recv() is Ok(Some(host_connects::InboundAck::Taken)), "Single refused acked true")
+    // 3. place_by_policy (no remaining untried candidates)
+    away_told_clear(away_key_of("ws1", "r4-p1b", "9003", "9003"))
+    let a3 : Channel[host_connects::InboundAck] = Channel::new(1)
+    let j3 = PeerConnectRouteJob::{ ..crr_job(plane, box, dir, host_connects::ConnectInboundEvent::{ ..hol_msg("r4-p1b", "ws1", "9003", "3", "hi"), ack: Some(a3), card_choices: [] }, "", ["station-b"], "claude"), kind: "plugin" }
+    j3.place_among(w, base_codec::json_obj([]), ["station-b"], [], ["station-b"], None)
+    c5_ck(a3.try_recv() is Ok(Some(host_connects::InboundAck::Taken)), "place_by_policy acked true")
+    c5_ck(inbox.waiting().length() == 3, "exactly 1 non-blocking notice per exit, got " + inbox.waiting().length().to_string())
+
+    // 4. @workspace channel releases ack BEFORE calling post_v2 so driver responds immediately with 0 deadlock.
+    let _ = station_store::open_plugin_identities("ws1", [], ["owner@example.com"], trusted=[C5_TG_ID])
+    let ws_ev = host_connects::ConnectInboundEvent::{ ..hol_msg("r4-p1b", "ws1", "9004", "4", "hi"), thread_ts: station_store::WORKSPACE_THREAD, card_choices: [] }
+    away_told_clear(away_key_of("ws1", "r4-p1b", "9004", station_store::WORKSPACE_THREAD))
+    let ack_ws : Channel[host_connects::InboundAck] = Channel::new(1)
+    let ws_ev_a = host_connects::ConnectInboundEvent::{ ..ws_ev, ack: Some(ack_ws), card_choices: [] }
+    let j4 = PeerConnectRouteJob::{ ..crr_job(plane, box, dir, ws_ev_a, "", ["station-b"], "claude", hand_to="station-b", next=RouteNext::Single, attempt=1), kind: "plugin" }
+    let started_ms = clock_monotonic_us() / 1000L
+    let ws_notices = AtomicInt::new(0)
+    let ws_done : Channel[Bool] = Channel::new(1)
+    scope(w, fn(sc : Scope) -> Unit {
+      spawn(sc, fn() -> Unit {
+        // Simulates the driver blocked on ev.ack before it can serve run.inbox.post_v2!
+        c5_ck(ack_ws.recv_timeout(5000L) is Ok(Some(host_connects::InboundAck::Taken)), "@workspace ack released first")
+        let deadline = clock_monotonic_us() / 1000L + 5000L
+        let mut got = false
+        while !got && clock_monotonic_us() / 1000L < deadline {
+          for it in inbox.waiting() {
+            match it {
+              host_plugins::InboxItem::PostV2(_, reply) => {
+                let _ = ws_notices.fetch_add(1)
+                let _ = reply.send(Ok(host_plugins::ConnectPostResult::{ message_id: "m-ws-1", thread_id: "" }))
+                got = true
+              }
+              _ => ()
+            }
+          }
+          if !got { inbox.rest(20L) }
+        }
+        let _ = ws_done.send(got)
+      })
+      j4.handed(w, cri_reply(Err(CONNECT_REFUSED + "no profile"), false, false), host_plugins::CompiledSchedCache::new())
+      c5_ck(ws_done.recv_timeout(5000L) is Ok(Some(true)), "driver answered post_v2 without deadlock")
+    })
+    let elapsed = clock_monotonic_us() / 1000L - started_ms
+    c5_ck(elapsed < 3000L, "@workspace notice finished fast without 30s deadlock, elapsed=" + elapsed.to_string())
+    c5_ck(ws_notices.load() == 1, "exactly 1 @workspace notice posted, got " + ws_notices.load().to_string())
+    let _ = station_store::open_plugin_identities("ws1", [], [])
+    PLUGIN_CONNECTS.with_lock(fn(items) { let _ = items.remove(key) })
+    plugin_connect_meta_clear(serial)
   })
-  let elapsed = clock_monotonic_us() / 1000L - started_ms
-  c5_ck(elapsed < 3000L, "@workspace notice finished fast without 30s deadlock, elapsed=" + elapsed.to_string())
-  c5_ck(ws_notices.load() == 1, "exactly 1 @workspace notice posted, got " + ws_notices.load().to_string())
-  let _ = station_store::open_plugin_identities("ws1", [], [])
-  PLUGIN_CONNECTS.with_lock(fn(items) { let _ = items.remove(key) })
-  plugin_connect_meta_clear(serial)
 }
 
 // C5 R4 P1-C: real Telegram wasm sends 1 rate-limit notice per chat per 60s when rate_limited skips updates.
@@ -843,13 +867,21 @@ test "C5 P2-4: run_plugin_connect threads secret_ref and waits for persistence a
         Ok(Some(e)) => e
         _ => panic("expected inbound message event from run_plugin_connect")
       }
-      // Kills C2-callback-not-used: event MUST carry an ack channel and MUST NOT have advanced to status before ack.
+      // With store-first disk spooling, the plugin receives Ok(()) once durably persisted to disk while
+      // the spool lane still delivers `ev.ack` to the actor and holds the entry on disk until Taken/Dropped.
       c5_ck(ev.ack.is_some(), "run_plugin_connect must deliver v2 events with persistence ack")
-      c5_ck(plugin_connect_status_get(ws, inst).is_none(), "plugin must not run follow-up before ack")
+      let spool_p = plugin_inbound_spool_path(dir, ws, inst)
+      c5_ck(match station_sys::read_file_strict(spool_p) { Ok(b) => b.to_string().contains("m-rpc-1"); Err(_) => false }, "event persisted to disk spool before ack")
       match ev.ack {
         Some(ch) => { let _ = ch.send(host_connects::InboundAck::Taken) }
         None => ()
       }
+      let mut sp_tries = 0
+      while station_sys::read_file_strict(spool_p) is Ok(_) && sp_tries < 200 {
+        let _ = stop.wait_ms(10L)
+        sp_tries = sp_tries + 1
+      }
+      c5_ck(station_sys::read_file_strict(spool_p) is Err(NotFound), "spool cleared after ack")
       let deadline = clock_monotonic_us() / 1000L + 5000L
       let mut got_detail = ""
       while got_detail == "" && clock_monotonic_us() / 1000L < deadline {

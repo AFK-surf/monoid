@@ -132,24 +132,86 @@ pub fn parse_kiro_quota(body : base_codec::Json, words : host_upkeep::Words, now
   let base_limit = match num_of(prop(item, "usageLimitWithPrecision")) { Some(n) => Some(n); None => num_of(prop(item, "usageLimit")) }
   let base_used = match num_of(prop(item, "currentUsageWithPrecision")) { Some(n) => n; None => num_of(prop(item, "currentUsage")).unwrap_or(0.0) }
   let resets_at = match quota_at(prop(item, "nextDateReset")) { Some(t) => Some(t); None => quota_at(prop(body, "nextDateReset")) }
+  let kiro_pool_pct = fn(lim : Double, used : Double) -> Int {
+    if lim <= 0.0 { return 100 }
+    let rem = if lim > used { lim - used } else { 0.0 }
+    if used <= 0.0 {
+      0
+    } else if rem <= 0.0 {
+      100
+    } else {
+      let p = quota_percent(base_codec::json_num(used / lim * 100.0))
+      if p >= 100 { 99 } else { p }
+    }
+  }
+  let overage_cfg = prop(body, "overageConfiguration")
+  let overage_on = station_common::ascii_lower(field(overage_cfg, "overageStatus")) == "enabled"
+  let overage_used = match num_of(prop(item, "currentOveragesWithPrecision")) { Some(n) => n; None => num_of(prop(item, "currentOverages")).unwrap_or(0.0) }
+  let overage_cap = match num_of(prop(overage_cfg, "overageLimit")) {
+    Some(n) => Some(n)
+    None => match num_of(prop(item, "overageCapWithPrecision")) { Some(n) => Some(n); None => num_of(prop(item, "overageCap")) }
+  }
+  let overage = overage_on && match overage_cap { Some(cap) => cap > 0.0 && overage_used < cap; None => true }
   let trial = prop(item, "freeTrialInfo")
-  let trial_active = station_common::ascii_lower(field(trial, "freeTrialStatus")) == "active"
-  let trial_limit = if trial_active { match num_of(prop(trial, "usageLimitWithPrecision")) { Some(n) => n; None => num_of(prop(trial, "usageLimit")).unwrap_or(0.0) } } else { 0.0 }
-  let trial_used = if trial_active { match num_of(prop(trial, "currentUsageWithPrecision")) { Some(n) => n; None => num_of(prop(trial, "currentUsage")).unwrap_or(0.0) } } else { 0.0 }
-  let trial_reset = if trial_active { quota_at(prop(trial, "freeTrialExpiry")) } else { None }
+  let trial_status = station_common::ascii_lower(field(trial, "freeTrialStatus"))
+  let trial_exp = quota_at(prop(trial, "freeTrialExpiry"))
+  let trial_unexpired = match trial_exp {
+    Some(exp) => exp > now
+    None => true
+  }
+  let trial_limit_any = match num_of(prop(trial, "usageLimitWithPrecision")) {
+    Some(n) => n
+    None => num_of(prop(trial, "usageLimit")).unwrap_or(0.0)
+  }
+  let saw_expired_trial = trial_limit_any > 0.0 && (trial_status == "expired" || (trial_status == "active" && !trial_unexpired))
+  let trial_active = trial_status == "active" && trial_unexpired
+  let trial_limit = if trial_active && trial_limit_any > 0.0 { trial_limit_any } else { 0.0 }
+  let trial_used = if trial_limit > 0.0 {
+    match num_of(prop(trial, "currentUsageWithPrecision")) {
+      Some(n) => n
+      None => num_of(prop(trial, "currentUsage")).unwrap_or(0.0)
+    }
+  } else {
+    0.0
+  }
+  let trial_u = if trial_limit > 0.0 && trial_used > 0.0 { trial_used } else { 0.0 }
+  let trial_reset = if trial_limit > 0.0 { trial_exp } else { None }
+  let buckets : Array[(Double, Double, Option[Int64])] = []
+  if trial_limit > 0.0 {
+    buckets.push((trial_limit, trial_u, trial_exp))
+  }
   let mut bonus_limit = 0.0
   let mut bonus_used = 0.0
   let mut bonus_reset : Option[Int64] = None
+  let mut saw_expired_bonus = false
   match prop(item, "bonuses") {
     Arr(bs) => {
       for b in bs {
-        if station_common::ascii_lower(field(b, "status")) != "active" { continue }
-        let bl_one = num_of(prop(b, "usageLimit")).unwrap_or(0.0)
-        let bu_one = num_of(prop(b, "currentUsage")).unwrap_or(0.0)
+        let b_status = station_common::ascii_lower(field(b, "status"))
+        let b_exp = quota_at(prop(b, "expiresAt"))
+        let bl_one = match num_of(prop(b, "usageLimitWithPrecision")) {
+          Some(n) => n
+          None => num_of(prop(b, "usageLimit")).unwrap_or(0.0)
+        }
+        let b_expired = match b_exp {
+          Some(exp) if exp <= now => true
+          _ => false
+        }
+        if b_status == "expired" || (b_status == "active" && b_expired) {
+          if bl_one > 0.0 { saw_expired_bonus = true }
+          continue
+        }
+        if b_status != "active" { continue }
+        let bu_one = match num_of(prop(b, "currentUsageWithPrecision")) {
+          Some(n) => n
+          None => num_of(prop(b, "currentUsage")).unwrap_or(0.0)
+        }
         if bl_one > 0.0 {
+          let bu_clamped = if bu_one > 0.0 { bu_one } else { 0.0 }
           bonus_limit = bonus_limit + bl_one
-          bonus_used = bonus_used + (if bu_one > 0.0 { bu_one } else { 0.0 })
-          match quota_at(prop(b, "expiresAt")) {
+          bonus_used = bonus_used + bu_clamped
+          buckets.push((bl_one, bu_clamped, b_exp))
+          match b_exp {
             Some(exp) => match bonus_reset {
               None => bonus_reset = Some(exp)
               Some(cur) if exp < cur => bonus_reset = Some(exp)
@@ -162,29 +224,120 @@ pub fn parse_kiro_quota(body : base_codec::Json, words : host_upkeep::Words, now
     }
     _ => ()
   }
-  let windows : Array[base_codec::Json] = []
   let bl = match base_limit { Some(l) if l > 0.0 => l; _ => 0.0 }
-  if bl > 0.0 {
-    windows.push(make_window("每月", "monthly", "", quota_percent(base_codec::json_num(base_used / bl * 100.0)), resets_at, Some(MONTH_MINUTES), "")) // non-ui: wire quota window label
-  }
-  if trial_limit > 0.0 {
-    windows.push(make_window("试用", "trial", "", quota_percent(base_codec::json_num(trial_used / trial_limit * 100.0)), trial_reset, None, "")) // non-ui: wire quota window label
-  }
-  if windows.length() == 0 && bonus_limit > 0.0 {
-    let br = match bonus_reset { Some(t) => Some(t); None => resets_at }
-    windows.push(make_window("赠送", "bonus", "", quota_percent(base_codec::json_num(bonus_used / bonus_limit * 100.0)), br, None, "")) // non-ui: wire quota window label
-  }
-  if windows.length() == 0 { return unavail() }
+  let lbl_monthly = "每月"
+  let lbl_trial = "试用"
+  let lbl_bonus = "赠送"
   let total_limit = bl + trial_limit + bonus_limit
-  let total_used = (if bl > 0.0 { base_used } else { 0.0 }) + trial_used + bonus_used
+  if total_limit <= 0.0 {
+    if !overage && !saw_expired_trial && !saw_expired_bonus {
+      return unavail()
+    }
+    let windows : Array[base_codec::Json] = []
+    if saw_expired_trial {
+      windows.push(make_window(lbl_trial, "trial", "", 100, None, None, ""))
+    } else if saw_expired_bonus {
+      windows.push(make_window(lbl_bonus, "bonus", "", 100, None, None, ""))
+    } else {
+      windows.push(make_window(lbl_monthly, "monthly", "", 100, resets_at, Some(MONTH_MINUTES), ""))
+    }
+    let fs = make_quota("ok", windows, None, now)
+    let credits_fields : Array[(String, base_codec::Json)] = [
+      ("hasCredits", base_codec::json_bool(overage)),
+      ("unlimited", base_codec::json_bool(false)),
+      ("balance", base_codec::json_str("0 / 0")),
+    ]
+    if overage { credits_fields.push(("overage", base_codec::json_bool(true))) }
+    fs.push(("credits", base_codec::json_obj(credits_fields)))
+    match kiro_plan_title(field(prop(body, "subscriptionInfo"), "subscriptionTitle")) {
+      Some(pl) => fs.push(("plan", base_codec::json_str(pl)))
+      None => ()
+    }
+    return base_codec::json_obj(fs)
+  }
+  let base_u = if bl > 0.0 && base_used > 0.0 { base_used } else { 0.0 }
+  let total_used = base_u + trial_u + bonus_used
   let remaining = if total_limit > total_used { total_limit - total_used } else { 0.0 }
-  let overage = station_common::ascii_lower(field(prop(body, "overageConfiguration"), "overageStatus")) == "enabled"
+  // Base, active trial, and active bonus credits form one additive pool in Kiro; keep usedPercent < 100 while credits remain.
+  let used_pct = kiro_pool_pct(total_limit, total_used)
+  let windows : Array[base_codec::Json] = []
+  if bl > 0.0 {
+    windows.push(make_window(lbl_monthly, "monthly", "", used_pct, resets_at, Some(MONTH_MINUTES), ""))
+  } else if trial_limit > 0.0 {
+    windows.push(make_window(lbl_trial, "trial", "", used_pct, trial_reset, None, ""))
+  } else if bonus_limit > 0.0 {
+    let br = match bonus_reset { Some(t) => Some(t); None => resets_at }
+    windows.push(make_window(lbl_bonus, "bonus", "", used_pct, br, None, ""))
+  }
+  // Precompute exact post-expiry usedPercent steps so partial or full bucket expiry stays accurate while cached.
+  let exp_times : Array[Int64] = []
+  for b in buckets {
+    match b.2 {
+      Some(exp) if exp > now => {
+        let before_monthly = if bl > 0.0 {
+          match resets_at {
+            Some(r) => exp < r
+            None => true
+          }
+        } else {
+          true
+        }
+        if before_monthly && !exp_times.contains(exp) {
+          exp_times.push(exp)
+        }
+      }
+      _ => ()
+    }
+  }
+  for i in 1..<exp_times.length() {
+    let key = exp_times[i]
+    let mut j = i
+    while j > 0 && exp_times[j - 1] > key {
+      exp_times[j] = exp_times[j - 1]
+      j -= 1
+    }
+    exp_times[j] = key
+  }
+  let pool_expiries : Array[base_codec::Json] = []
+  let mut prev_pct = used_pct
+  let mut prev_bal = format_kiro_credit(remaining) + " / " + format_kiro_credit(total_limit)
+  for t in exp_times {
+    let mut lim_t = bl
+    let mut used_t = base_u
+    for b in buckets {
+      let alive = match b.2 {
+        Some(e) => e > t
+        None => true
+      }
+      if alive {
+        lim_t = lim_t + b.0
+        used_t = used_t + b.1
+      }
+    }
+    let rem_t = if lim_t > used_t { lim_t - used_t } else { 0.0 }
+    let pct_t = kiro_pool_pct(lim_t, used_t)
+    let bal_t = format_kiro_credit(rem_t) + " / " + format_kiro_credit(lim_t)
+    if pct_t != prev_pct || bal_t != prev_bal || (bl <= 0.0 && pct_t == 100) {
+      pool_expiries.push(base_codec::json_obj([
+        ("at", base_codec::json_int64(t)),
+        ("usedPercent", base_codec::json_int(pct_t)),
+        ("balance", base_codec::json_str(bal_t)),
+      ]))
+      prev_pct = pct_t
+      prev_bal = bal_t
+    }
+  }
   let fs = make_quota("ok", windows, None, now)
-  fs.push(("credits", base_codec::json_obj([
+  if pool_expiries.length() > 0 {
+    fs.push(("poolExpiries", base_codec::json_arr(pool_expiries)))
+  }
+  let credits_fields : Array[(String, base_codec::Json)] = [
     ("hasCredits", base_codec::json_bool(remaining > 0.0 || overage)),
     ("unlimited", base_codec::json_bool(false)),
     ("balance", base_codec::json_str(format_kiro_credit(remaining) + " / " + format_kiro_credit(total_limit))),
-  ])))
+  ]
+  if overage { credits_fields.push(("overage", base_codec::json_bool(true))) }
+  fs.push(("credits", base_codec::json_obj(credits_fields)))
   match kiro_plan_title(field(prop(body, "subscriptionInfo"), "subscriptionTitle")) {
     Some(p) => fs.push(("plan", base_codec::json_str(p)))
     None => ()

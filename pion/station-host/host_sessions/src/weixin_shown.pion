@@ -20,6 +20,7 @@ fn WeixinTypingJob::refuse(self : WeixinTypingJob) -> Unit {
 }
 
 fn weixin_working_submit(pool : WaitPool, waits : WaitPool, data : String, connect_id : String, channel : String, thread_ts : String, status : String) -> Unit {
+  if host_connects::weixin_plugin_enabled() && builtin_wx_working(connect_id, channel, status) { return }
   if !host_connects::weixin_typing_want(connect_id, channel, status) { return }
   let job = WeixinTypingJob::{ data, connect_id, channel, thread_ts }
   match submit_routed_forward(pool, waits, Job::WeixinTyping(job)) {
@@ -30,5 +31,6 @@ fn weixin_working_submit(pool : WaitPool, waits : WaitPool, data : String, conne
 
 /// Another station's word of a WeChat connect this one holds, on a pool's thread already.
 fn weixin_peer_working(data : String, connect_id : String, channel : String, thread_ts : String, status : String) -> Unit {
+  if host_connects::weixin_plugin_enabled() && builtin_wx_working(connect_id, channel, status) { return }
   if host_connects::weixin_typing_want(connect_id, channel, status) { host_connects::weixin_typing_run(data, connect_id, channel, thread_ts) }
 }

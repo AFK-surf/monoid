@@ -97,22 +97,35 @@ fn load_hub_marks(fs : station_cloud::CloudFs, data : String) -> Map[String, bas
   marks
 }
 
-fn Plane::hub_take_mark(self : Plane, id : String, record : base_codec::Json, ws : String) -> Bool {
-  let h = self.hub
+fn hub_stage_mark(current : Map[String, base_codec::Json], pending : Map[String, base_codec::Json], id : String, record : base_codec::Json) -> Bool {
   let norm = match normalize_mark_record(record) {
     Some(n) => n
     None => return false
   }
-  let old = h.marks.get(id)
-  match old { Some(was) if hub_number(was, "at") >= hub_number(norm, "at") => return false; _ => () }
-  let change : Array[(String, base_codec::Json)] = [(id, norm)]
-  for other in h.marks.keys() { if other != id { change.push((other, h.marks[other])) } }
+  let prev = match pending.get(id) { Some(p) => Some(p); None => current.get(id) }
+  match prev { Some(was) if hub_number(was, "at") >= hub_number(norm, "at") => return false; _ => () }
+  pending.set(id, norm)
+  true
+}
+
+fn Plane::hub_commit_marks(self : Plane, pending : Map[String, base_codec::Json], ws : String) -> Bool {
+  if pending.length() == 0 { return false }
+  let h = self.hub
+  let change : Array[(String, base_codec::Json)] = []
+  for id in pending.keys() { change.push((id, pending[id])) }
+  for other in h.marks.keys() { if !pending.contains(other) { change.push((other, h.marks[other])) } }
   let body = base_codec::json_stringify(base_codec::json_obj(change))
   if (h.fs.write_private_text)(h.data + "/mesh/station-marks.json", body + "\n").is_err() { return false }
-  h.marks.set(id, norm)
+  for id in pending.keys() { h.marks.set(id, pending[id]) }
   self.mark_marks_sync_dirty()
   self.hub_tell_marks(ws)
   true
+}
+
+fn Plane::hub_take_mark(self : Plane, id : String, record : base_codec::Json, ws : String) -> Bool {
+  let pending : Map[String, base_codec::Json] = Map::new()
+  if !hub_stage_mark(self.hub.marks, pending, id, record) { return false }
+  self.hub_commit_marks(pending, ws)
 }
 
 fn Plane::hub_tell_marks(self : Plane, ws : String) -> Unit {
@@ -136,6 +149,7 @@ fn Plane::hub_marks_peer(self : Plane, ws : String, request : base_codec::Json, 
     "stationMarks.get" => Some(Ok(self.hub_workspace_marks(ws, secs)))
     "stationMarks.put" => {
       let taken : Array[String] = []
+      let pending : Map[String, base_codec::Json] = Map::new()
       match base_codec::json_get(request, "marks") {
         Some(Obj(marks)) => {
           let admitted_peers = match admitted_full_membership(self.client.store, ws, secs) {
@@ -144,14 +158,15 @@ fn Plane::hub_marks_peer(self : Plane, ws : String, request : base_codec::Json, 
           }
           for p in marks {
             let ok = p.0 == self.client.key.id || match admitted_peers { Some(ps) => ps.contains(p.0); None => false }
-            if ok && self.hub_take_mark(p.0, p.1, ws) {
+            if ok && hub_stage_mark(self.hub.marks, pending, p.0, p.1) {
               taken.push(p.0)
             }
           }
         }
         _ => ()
       }
-      Some(Ok(base_codec::json_obj([("taken", station_common::json_str_arr(taken))])))
+      let final_taken = if self.hub_commit_marks(pending, ws) { taken } else { [] }
+      Some(Ok(base_codec::json_obj([("taken", station_common::json_str_arr(final_taken))])))
     }
     _ => None
   }

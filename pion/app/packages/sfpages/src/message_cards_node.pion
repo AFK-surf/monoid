@@ -161,7 +161,7 @@ fn ask_in_place_node[T](v : view::View, decided : () -> Bool, now : () -> T, roo
 ///|
 /// A request's card's room under its post's head: as wide as what it says (ask_card_room's).
 fn ask_room_under(_ : () -> sfbase::Message) -> ui::Style {
-  sf::ask_card_room.then(ask_card_under_head())
+  ask_card_wide(sf::ask_card_room).then(ask_card_under_head())
 }
 
 ///|
@@ -496,7 +496,7 @@ fn password_ask_node(v : view::View, here : MessageNodeHere, core : Option[setti
   }
   let asking = signals::computed(fn(_) { ask_of(m()) }, loc="src/sfpages/message_cards_node.pion@stillfail")
   let ask = fn() { asking.get() }
-  ask_in_place_node(v, fn() { ask().status.unwrap_or("") != "" }, m, fn(_open_m) { sf::ask_card_room_compact.then(ask_card_under_head()) }, fn(r, open_m) {
+  ask_in_place_node(v, fn() { ask().status.unwrap_or("") != "" }, m, fn(_open_m) { ask_card_wide(sf::ask_card_room_compact).then(ask_card_under_head()) }, fn(r, open_m) {
     let open_asking = signals::computed(fn(_) { ask_of(open_m()) }, loc="src/sfpages/message_cards_node.pion@stillfail")
     let ask = fn() { open_asking.get() }
     let matched_name = fn() {
@@ -722,7 +722,7 @@ fn security_from_card(core : settings::Core, here : MessageNodeHere, kind : Stri
   let th_st = match signals::untracked(here.view).thread_station { Some(s) if s != "" => s; _ => here.station }
   let ws = settings::workspace_of(th_st)
   let account = signals::untracked(fn() { settings::here_of(core, ws, "") })
-  let chat = sfbase::ChatRef::{ station: here.station, session: here.session, title: signals::untracked(here.view).title, station_name: "" }
+  let chat = sfbase::ChatRef::{ station: here.station, session: here.session, title: signals::untracked(here.view).title, station_name: "", chat_id: "" }
   sfbase::security_return.set(Some(sfbase::SecurityReturn::{
     kind, chat, request, title: if title == "" { chat.title } else { title }, station: th_st, ws, sub: account.sub,
   }))

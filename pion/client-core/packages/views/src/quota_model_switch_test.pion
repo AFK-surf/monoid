@@ -1,0 +1,224 @@
+// Regression tests for clearing stale rate_limit / limit notices after model or runtime switch,
+// preserving effort-only notices, showing fresh quota failures after switching, and formatting `limit:` errors.
+
+import "base_codec"
+import "core_bus"
+import "session_state"
+import "sql"
+import "store"
+
+fn qms_run_changed_entry(n : Int, at : Int, was_rt : String, was_model : String, now_rt : String, now_model : String, was_effort : String = "medium", now_effort : String = "medium") -> (Int, String) {
+  let change = base_codec::json_obj([
+    ("was", base_codec::json_obj([
+      ("runtime", base_codec::json_str(was_rt)),
+      ("model", base_codec::json_str(was_model)),
+      ("effort", base_codec::json_str(was_effort)),
+    ])),
+    ("now", base_codec::json_obj([
+      ("runtime", base_codec::json_str(now_rt)),
+      ("model", base_codec::json_str(now_model)),
+      ("effort", base_codec::json_str(now_effort)),
+    ])),
+  ])
+  let code = base_codec::json_obj([
+    ("key", base_codec::json_str("station.notice.runChanged")),
+    ("args", base_codec::json_obj([("was", base_codec::json_str("a")), ("now", base_codec::json_str("b"))])),
+  ])
+  (n, base_codec::json_stringify(base_codec::json_obj([
+    ("kind", base_codec::json_str("message")),
+    ("authorKind", base_codec::json_str("ember")),
+    ("author", base_codec::json_str("station")),
+    ("ts", base_codec::json_str("t" + n.to_string())),
+    ("text", base_codec::json_str("switched")),
+    ("at", base_codec::json_int(at)),
+    ("noticeCode", code),
+    ("change", change),
+  ])))
+}
+
+fn qms_quota_agent(detail : String, about_seq : Int, runtime : String = "claude", model : String = "claude-sonnet-4-6") -> String {
+  base_codec::json_stringify(base_codec::json_obj([
+    ("key", base_codec::json_str("k-1")),
+    ("runtime", base_codec::json_str(runtime)),
+    ("model", base_codec::json_str(model)),
+    ("status", base_codec::json_str("failed")),
+    ("process", base_codec::json_str("warm")),
+    ("running", base_codec::json_bool(false)),
+    ("pending", base_codec::json_int(0)),
+    ("lastTurn", base_codec::json_obj([
+      ("outcome", base_codec::json_str("failed")),
+      ("detail", base_codec::json_str(detail)),
+      ("about", base_codec::json_obj([
+        ("thread", base_codec::json_int(42)),
+        ("seq", base_codec::json_int(about_seq)),
+        ("ts", base_codec::json_str("t" + about_seq.to_string())),
+      ])),
+    ])),
+  ]))
+}
+
+fn qms_find_msg(view : base_codec::Json, seq : Int) -> base_codec::Json {
+  for m in j_arr(view, "messages") {
+    if j_opt_int(m, "seq") == Some(seq) { return m }
+  }
+  panic("missing message seq " + seq.to_string())
+}
+
+test "quota_model_switch: model or runtime runChanged clears stale rate_limit/limit standing and failed agent badge" {
+  for detail in ["rate_limit: quota exhausted", "limit:claude-opus-5-5: quota exceeded"] {
+    let entries = [
+      nc_msg(1, "quota exhausted", 1000, extra=",\"noticeCode\":{\"key\":\"station.notice.rateLimit\",\"failed\":true}"),
+      qms_run_changed_entry(2, 2000, "claude", "claude-opus-5-5", "claude", "claude-sonnet-4-6"),
+    ]
+    let v = nc_chat(entries, "[" + qms_quota_agent(detail, 1) + "]", "{}")
+    let m1 = qms_find_msg(v, 1)
+    let notice = base_codec::json_get(m1, "notice").unwrap_or(base_codec::Json::Null)
+    nc_must(!(base_codec::json_get(notice, "standing") is Some(base_codec::Json::Obj(_))), detail + ": stale standing cleared")
+    let ag = j_arr(v, "agents")[0]
+    nc_must(j_str(ag, "status") != "failed", detail + ": agent badge no longer failed, got " + j_str(ag, "status"))
+  }
+
+  // Runtime change (same model name) also clears stale standing.
+  let entries_rt = [
+    nc_msg(1, "quota exhausted", 1000, extra=",\"noticeCode\":{\"key\":\"station.notice.rateLimit\",\"failed\":true}"),
+    qms_run_changed_entry(2, 2000, "claude", "claude-sonnet-4-6", "codex", "claude-sonnet-4-6"),
+  ]
+  let v_rt = nc_chat(entries_rt, "[" + qms_quota_agent("rate_limit: 429", 1, runtime="codex") + "]", "{}")
+  let n_rt = base_codec::json_get(qms_find_msg(v_rt, 1), "notice").unwrap_or(base_codec::Json::Null)
+  nc_must(!(base_codec::json_get(n_rt, "standing") is Some(base_codec::Json::Obj(_))), "runtime switch clears stale standing")
+  nc_must(j_str(j_arr(v_rt, "agents")[0], "status") != "failed", "runtime switch clears failed badge")
+}
+
+test "quota_model_switch: effort-only runChanged keeps standing and fresh failure after switch shows normally" {
+  // Effort-only change MUST NOT clear stale quota notice.
+  let eff_entries = [
+    nc_msg(1, "quota exhausted", 1000, extra=",\"noticeCode\":{\"key\":\"station.notice.rateLimit\",\"failed\":true}"),
+    qms_run_changed_entry(2, 2000, "claude", "claude-opus-5-5", "claude", "claude-opus-5-5", was_effort="medium", now_effort="high"),
+  ]
+  let v_eff = nc_chat(eff_entries, "[" + qms_quota_agent("rate_limit: 429", 1, model="claude-opus-5-5") + "]", "{}")
+  let n_eff = base_codec::json_get(qms_find_msg(v_eff, 1), "notice").unwrap_or(base_codec::Json::Null)
+  nc_must(base_codec::json_get(n_eff, "standing") is Some(base_codec::Json::Obj(_)), "effort-only change keeps standing")
+
+  // New quota failure AFTER model switch (about_seq > model_changed_seq) MUST display normally.
+  let fresh_entries = [
+    nc_msg(1, "old quota exhausted", 1000, extra=",\"noticeCode\":{\"key\":\"station.notice.rateLimit\",\"failed\":true}"),
+    qms_run_changed_entry(2, 2000, "claude", "claude-opus-5-5", "claude", "claude-sonnet-4-6"),
+    nc_msg(3, "new quota exhausted", 3000, extra=",\"noticeCode\":{\"key\":\"station.notice.rateLimit\",\"failed\":true}"),
+  ]
+  let v_fresh = nc_chat(fresh_entries, "[" + qms_quota_agent("limit:claude-sonnet-4-6: quota exceeded", 3) + "]", "{}")
+  let n3 = base_codec::json_get(qms_find_msg(v_fresh, 3), "notice").unwrap_or(base_codec::Json::Null)
+  nc_must(base_codec::json_get(n3, "standing") is Some(base_codec::Json::Obj(_)), "fresh limit failure after switch shows standing")
+}
+
+fn qms_account_chosen_entry(n : Int, at : Int, was_profile : String, now_profile : String) -> (Int, String) {
+  let change = base_codec::json_obj([
+    ("was", base_codec::json_obj([
+      ("runtime", base_codec::json_str("claude")),
+      ("model", base_codec::json_str("claude-opus-5-5")),
+      ("profile", base_codec::json_str(was_profile)),
+    ])),
+    ("now", base_codec::json_obj([
+      ("runtime", base_codec::json_str("claude")),
+      ("model", base_codec::json_str("claude-opus-5-5")),
+      ("profile", base_codec::json_str(now_profile)),
+    ])),
+  ])
+  let code = base_codec::json_obj([
+    ("key", base_codec::json_str("station.notice.accountChosen")),
+    ("args", base_codec::json_obj([("was", base_codec::json_str(was_profile)), ("now", base_codec::json_str(now_profile))])),
+  ])
+  (n, base_codec::json_stringify(base_codec::json_obj([
+    ("kind", base_codec::json_str("message")),
+    ("authorKind", base_codec::json_str("ember")),
+    ("author", base_codec::json_str("station")),
+    ("ts", base_codec::json_str("t" + n.to_string())),
+    ("text", base_codec::json_str("account switched")),
+    ("at", base_codec::json_int(at)),
+    ("noticeCode", code),
+    ("change", change),
+  ])))
+}
+
+fn qms_quota_agent_key(key : String, detail : String, about_seq : Int, runtime : String = "claude", model : String = "claude-sonnet-4-6") -> String {
+  base_codec::json_stringify(base_codec::json_obj([
+    ("key", base_codec::json_str(key)),
+    ("runtime", base_codec::json_str(runtime)),
+    ("model", base_codec::json_str(model)),
+    ("status", base_codec::json_str("failed")),
+    ("process", base_codec::json_str("warm")),
+    ("running", base_codec::json_bool(false)),
+    ("pending", base_codec::json_int(0)),
+    ("lastTurn", base_codec::json_obj([
+      ("outcome", base_codec::json_str("failed")),
+      ("detail", base_codec::json_str(detail)),
+      ("about", base_codec::json_obj([
+        ("thread", base_codec::json_int(42)),
+        ("seq", base_codec::json_int(about_seq)),
+        ("ts", base_codec::json_str("t" + about_seq.to_string())),
+      ])),
+    ])),
+  ]))
+}
+
+test "quota_model_switch: accountChosen clears stale quota standing; multi-agent chat keeps other agent standing" {
+  // 1) Switching profile (accountChosen) clears stale quota standing on a single-agent chat.
+  let acct_entries = [
+    nc_msg(1, "quota exhausted", 1000, extra=",\"noticeCode\":{\"key\":\"station.notice.rateLimit\",\"failed\":true}"),
+    qms_account_chosen_entry(2, 2000, "p1", "p2"),
+  ]
+  let v_acct = nc_chat(acct_entries, "[" + qms_quota_agent("rate_limit: 429", 1, model="claude-opus-5-5") + "]", "{}")
+  let n_acct = base_codec::json_get(qms_find_msg(v_acct, 1), "notice").unwrap_or(base_codec::Json::Null)
+  nc_must(!(base_codec::json_get(n_acct, "standing") is Some(base_codec::Json::Obj(_))), "accountChosen clears stale standing")
+  nc_must(j_str(j_arr(v_acct, "agents")[0], "status") != "failed", "accountChosen clears failed badge")
+
+  // 1b) accountChosen WITHOUT a `change` field (e.g. post_account_switch_notice asked=true) also clears stale standing.
+  let acct_bare = [
+    nc_msg(1, "quota exhausted", 1000, extra=",\"noticeCode\":{\"key\":\"station.notice.rateLimit\",\"failed\":true}"),
+    nc_msg(2, "account switched", 2000, extra=",\"noticeCode\":{\"key\":\"station.notice.accountChosen\",\"args\":{\"was\":\"p1\",\"now\":\"p2\"}}"),
+  ]
+  let v_bare = nc_chat(acct_bare, "[" + qms_quota_agent("rate_limit: 429", 1, model="claude-opus-5-5") + "]", "{}")
+  let n_bare = base_codec::json_get(qms_find_msg(v_bare, 1), "notice").unwrap_or(base_codec::Json::Null)
+  nc_must(!(base_codec::json_get(n_bare, "standing") is Some(base_codec::Json::Obj(_))), "accountChosen without change clears stale standing")
+  nc_must(j_str(j_arr(v_bare, "agents")[0], "status") != "failed", "accountChosen without change clears failed badge")
+
+  // Same-profile accountChosen does NOT clear standing.
+  let same_entries = [
+    nc_msg(1, "quota exhausted", 1000, extra=",\"noticeCode\":{\"key\":\"station.notice.rateLimit\",\"failed\":true}"),
+    qms_account_chosen_entry(2, 2000, "p1", "p1"),
+  ]
+  let v_same = nc_chat(same_entries, "[" + qms_quota_agent("rate_limit: 429", 1, model="claude-opus-5-5") + "]", "{}")
+  let n_same = base_codec::json_get(qms_find_msg(v_same, 1), "notice").unwrap_or(base_codec::Json::Null)
+  nc_must(base_codec::json_get(n_same, "standing") is Some(base_codec::Json::Obj(_)), "same-profile accountChosen keeps standing")
+
+  // 2) Multi-agent chat: Agent A switching model must NOT clear Agent B's quota standing or failed badge.
+  let multi_entries = [
+    nc_msg(1, "agent B quota exhausted", 1000, extra=",\"noticeCode\":{\"key\":\"station.notice.rateLimit\",\"failed\":true}"),
+    qms_run_changed_entry(2, 2000, "claude", "claude-opus-5-5", "claude", "claude-sonnet-4-6"),
+  ]
+  let agent_a = base_codec::json_stringify(base_codec::json_obj([
+    ("key", base_codec::json_str("k-a")),
+    ("runtime", base_codec::json_str("claude")),
+    ("model", base_codec::json_str("claude-sonnet-4-6")),
+    ("status", base_codec::json_str("idle")),
+    ("process", base_codec::json_str("warm")),
+    ("running", base_codec::json_bool(false)),
+    ("pending", base_codec::json_int(0)),
+  ]))
+  let agent_b = qms_quota_agent_key("k-b", "rate_limit: 429", 1, model="claude-opus-5-5")
+  let v_multi = nc_chat(multi_entries, "[" + agent_a + "," + agent_b + "]", "{}")
+  let n_multi = base_codec::json_get(qms_find_msg(v_multi, 1), "notice").unwrap_or(base_codec::Json::Null)
+  nc_must(base_codec::json_get(n_multi, "standing") is Some(base_codec::Json::Obj(_)), "multi-agent keeps Agent B standing after runChanged")
+  nc_must(j_str(j_arr(v_multi, "agents")[1], "status") == "failed", "multi-agent keeps Agent B failed badge")
+}
+
+test "quota_model_switch: failure_text handles limit:<model>: and limit::" {
+  let with_model = failure_text("limit:claude-opus-5-5: quota exceeded", "en")
+  let compact_model = failure_text("limit:q:429", "en")
+  let no_model = failure_text("limit:: quota exceeded", "en")
+  let compact_empty = failure_text("limit::", "en")
+  let other = failure_text("unknown: boom", "en")
+  nc_must(with_model.contains("claude-opus-5-5") && with_model != other, "limit:<model>: uses model_limit, got " + with_model)
+  nc_must(compact_model.contains("q") && compact_model != other, "limit:q:429 uses model_limit, got " + compact_model)
+  nc_must(no_model != other, "limit:: uses rate_limit, got " + no_model)
+  nc_must(compact_empty != other, "compact limit:: uses rate_limit, got " + compact_empty)
+}

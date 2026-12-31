@@ -19,7 +19,7 @@ test "activity: its ring steps round" {
   let clock : signals::Ref[Double] = signals::ref_new(0.0)
   sffixture::fix_clock.v = Some(fn() { clock.v })
   let src = sffixture::fixture("chat")
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/activity_wbtest.mbt:11:11-11:100@stillfail")
   t.run_for(ui::move_most_ms)
   t.tap_text("发消息")
@@ -60,7 +60,7 @@ fn activity_card_tester(w : Double, h : Double, platform : Int) -> ui::Tester {
       got
     }
   } }
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, loc="src/sfapp/activity_wbtest.mbt:55:11-55:89@stillfail")
   t.run_for(ui::move_most_ms)
   t
@@ -99,7 +99,7 @@ test "activity: the picture opens its agent's card under the pointer, and still 
     if !(t.find("共工作 1 小时 12 分") is Option::None) { panic("assertion failed at activity_wbtest.mbt:90: expected true") }
     t.tap(x, y)
     t.frame()
-    let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+    let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
     if w >= 600.0 {
       if !(side_now(r).1 == "s-c1") { panic("assert_eq failed at activity_wbtest.mbt:95: pressing the picture opens this agent's history") }
     } else {
@@ -133,7 +133,7 @@ test "activity: its line coming in at the list's end is followed, the list glidi
   let clock : signals::Ref[Double] = signals::ref_new(0.0)
   sffixture::fix_clock.v = Some(fn() { clock.v })
   let src = sffixture::fixture("chat")
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/activity_wbtest.mbt:128:11-128:100@stillfail")
   // (its line's first frame laid out twice, its room not opened yet at the first: a glide that set out then is under
   // way at the second, not over with the line still to open under the composer)
@@ -163,7 +163,7 @@ test "the viewer's own message taller than the list is followed to the end: its 
   let clock : signals::Ref[Double] = signals::ref_new(0.0)
   sffixture::fix_clock.v = Some(fn() { clock.v })
   let src = sffixture::fixture("chat")
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/activity_wbtest.mbt:158:11-158:100@stillfail")
   t.run_for(ui::move_most_ms)
   // a message of the viewer's taller than the list (sent from here, or from another of their devices), its agent at
@@ -233,7 +233,7 @@ test "activity: an agent given words it has yet to take is at work: its line the
   let clock : signals::Ref[Double] = signals::ref_new(0.0)
   sffixture::fix_clock.v = Some(fn() { clock.v })
   let src = sffixture::fixture("chat")
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/activity_wbtest.mbt:226:11-226:100@stillfail")
   t.run_for(ui::move_most_ms)
   t.tap_text("发消息")
@@ -265,7 +265,7 @@ fn activity_live_chat(live : signals::Signal[codec::Json]) -> ui::Tester {
     }
     base.topic(name, params).get().snapshot()
   } }
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/activity_wbtest.mbt:261:11-261:100@stillfail")
   t.run_for(ui::move_most_ms)
   t
@@ -318,7 +318,7 @@ test "activity: what its agent's stream changes beside the line builds nothing i
 
 ///|
 test "activity: opens execution history within open_hold_ms when session.transcript stalls, and a second press opens at once" {
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   for again in [false, true] {
     new_run()
     sfdesk::set_history_shut(false)
@@ -358,7 +358,7 @@ test "activity: opens execution history within open_hold_ms when session.transcr
 
 ///|
 test "activity: pressing the row right of its words or while its words narrow still opens execution history" {
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   new_run()
   let base = sffixture::fixture("chat-working")
   let live = signals::signal(({ let v : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("activity", codec::Json::Object(collections::ordered_map_from_array([("now", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("call:1")), ("text", codec::Json::String(sffixture::working_step)), ("mono", codec::Json::True)])))])))])); v }), same=fn(a, b) { physical_equal(a, b) })
@@ -391,7 +391,7 @@ test "activity: pressing the row right of its words or while its words narrow st
 
 ///|
 test "activity: on 中屏 tape with history already open off screen, pressing brings the side panel over instead of closing it" {
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   let t = activity_card_tester(760.0, 800.0, 0)
   if !(sfdesk::wide.tape.get()) { panic("assertion failed at activity_wbtest.mbt:404: 中屏 uses the tape") }
   page_over(t, 760.0)

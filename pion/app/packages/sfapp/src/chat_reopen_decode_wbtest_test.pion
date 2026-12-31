@@ -92,7 +92,7 @@ fn rd_login_active(id : String) -> Bool {
 ///|
 test "what opens waits on a chat, asked again and again with the chat's value the same, reads none of its posts as a Message and asks what it asked before" {
   fresh_app()
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-rd", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-rd", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   let v = rd_chat()
   let expected = rd_asks_before(r, v)
   let asked : Array[String] = []

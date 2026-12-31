@@ -306,7 +306,7 @@ fn ClientCore::inbox_auto_keep_created(
 fn ClientCore::inbox_auto_keep_plan_record(
   self : ClientCore,
   station : String,
-  thread : Int,
+  thread : Int64,
   ws : String,
   shown : InboxState,
   rec : store::ChatRecord,
@@ -337,7 +337,20 @@ fn ClientCore::inbox_auto_keep_plan_record(
   let mine = j_bool(raw, "mine")
   let unread = match rec.unread {
     Some(v) => v != 0
-    None => j_bool(raw, "unread")
+    None => {
+      let lseq = views::parse_strict_last_seq_i64(raw)
+      if lseq > 0L {
+        match views::viewer_read_of_i64(self.viewer_marks, station, thread.to_string()) {
+          Some(read_mark) if read_mark >= 0L => lseq > read_mark
+          _ => views::j_json_unread(raw)
+        }
+      } else {
+        match views::viewer_confirmed_read_of_i64(self.viewer_marks, station, thread.to_string()) {
+          Some(conf_mark) if conf_mark >= 0L => false
+          _ => views::j_json_unread(raw)
+        }
+      }
+    }
   }
   let mine_unread = mine && unread
   let has_wait = views::decision_for_viewer(raw, me).is_some()
@@ -349,7 +362,7 @@ fn ClientCore::inbox_auto_keep_plan_record(
   // chat already kept moves up as such a reply comes).
   let live_entry_at : Option[Int64] = if mine && !mine_unread && !has_wait && !has_alert && from_attend {
     match seq {
-      Some(s) if s > 0L => match store::get_entry_json(self.db, station, thread, s.to_int()) {
+      Some(s) if s > 0L => match store::row_typed(self.db, store::sql_entry_by_seq(), [sql::SqlParam::Text(station), sql::SqlParam::Int64(thread), sql::SqlParam::Int64(s)], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
         sql::SqlResult::Ok(Some(ej_str)) => match base_codec::json_parse(ej_str) {
           base_codec::JsonParseResult::Ok(ej) =>
           if present::cj_string(ej, "kind") == Some("message") && present::cj_string(ej, "authorKind") == Some("agent") {
@@ -406,7 +419,7 @@ fn ClientCore::inbox_auto_keep_plan_record(
 fn ClientCore::inbox_auto_keep_records_with_tx[T](
   self : ClientCore,
   station : String,
-  thread : Int,
+  thread : Int64,
   recs : Array[(store::ChatRecord, base_codec::Json)],
   beside : (sql::Burst) -> sql::SqlResult[T],
   seq~ : Option[Int64] = None,
@@ -419,8 +432,12 @@ fn ClientCore::inbox_auto_keep_records_with_tx[T](
   immediate : Bool = false,
 ) -> sql::SqlResult[(T, Array[String])] {
   let run_plain = fn(kept_ids : Array[String]) -> sql::SqlResult[(T, Array[String])] {
-    let burst = sql::Burst::new(self.db)
-    match burst.in_tx(beside) {
+    let tx_res = if immediate {
+      self.run_read_asked_tx(true, beside)
+    } else {
+      sql::Burst::new(self.db).in_tx(beside)
+    }
+    match tx_res {
       sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
       sql::SqlResult::Ok(out) => {
         match after_tx {
@@ -538,11 +555,18 @@ fn ClientCore::inbox_auto_keep_records_with_tx[T](
       }
       self.device_touch("workspaceMarks")
       let push = !(defer_marks_push || self.inbox_memo.defer_marks_push)
-      if push { self.push_topic_changes("workspaceMarks") }
+      if push {
+        self.push_topic_changes("workspaceMarks")
+      } else if defer_marks_push && !self.inbox_memo.defer_marks_push {
+        self.inbox_memo.pending_marks_push = true
+      }
       if moved.failure_changed() {
         for name in ["chat", "chats", "chatRow"] {
           self.device_touch(name)
           if push { self.push_topic_changes(name) }
+        }
+        if !push && defer_marks_push && !self.inbox_memo.defer_marks_push {
+          self.inbox_memo.pending_failure_push = true
         }
       }
       self.inbox_arm_wake()
@@ -592,7 +616,7 @@ fn ClientCore::inbox_auto_keep_thread_ids(
   }
   if recs.length() == 0 { return sql::SqlResult::Ok([]) }
   match self.inbox_auto_keep_records_with_tx(
-    station, thread, recs,
+    station, thread.to_int64(), recs,
     fn(_b : sql::Burst) -> sql::SqlResult[Unit] { sql::SqlResult::Ok(()) },
     seq~, only_if_marked~, only_if_relevant~, from_attend~,
     defer_marks_push=defer_marks_push,
@@ -635,7 +659,7 @@ fn ClientCore::inbox_auto_keep_chat_id(
     }
   }
   match self.inbox_auto_keep_records_with_tx(
-    station, thread, [(rec, raw)],
+    station, thread.to_int64(), [(rec, raw)],
     fn(_b : sql::Burst) -> sql::SqlResult[Unit] { sql::SqlResult::Ok(()) },
     seq~, only_if_marked~, only_if_relevant~, from_attend~,
     defer_marks_push=defer_marks_push,
@@ -644,6 +668,34 @@ fn ClientCore::inbox_auto_keep_chat_id(
     sql::SqlResult::Ok(_) => if rec.id.length() > 0 { Some(rec.id) } else { None }
     sql::SqlResult::Err(_) => if rec.id.length() > 0 { Some(rec.id) } else { None }
   }
+}
+
+fn ClientCore::inbox_auto_keep_chat_i64(
+  self : ClientCore,
+  station : String,
+  thread : Int64,
+  seq~ : Option[Int64] = None,
+  only_if_marked~ : Bool = false,
+  only_if_relevant~ : Bool = false,
+  from_attend~ : Bool = false,
+  defer_marks_push : Bool = false,
+) -> Unit {
+  if !self.inbox_feature_enabled() { return }
+  let rec = match store::get_chat_by_thread_any_i64(self.db, station, thread) {
+    sql::SqlResult::Ok(Some(r)) => r
+    _ => return
+  }
+  let raw = match base_codec::json_parse(rec.json) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => return
+  }
+  let _ = self.inbox_auto_keep_records_with_tx(
+    station, thread, [(rec, raw)],
+    fn(_b : sql::Burst) -> sql::SqlResult[Unit] { sql::SqlResult::Ok(()) },
+    seq~, only_if_marked~, only_if_relevant~, from_attend~,
+    defer_marks_push=defer_marks_push,
+    keep=true,
+  )
 }
 
 fn ClientCore::inbox_auto_keep_chat(

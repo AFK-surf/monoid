@@ -154,7 +154,7 @@ fn station_mark_at_held(src : Source, original : String, chat_row : () -> Option
         match typed_row {
           Some(r) =>
           if r.station_name != "" {
-            return Some(Station::{ address, name: r.station_name, emoji: r.station_emoji.unwrap_or(""), icon: r.station_icon.unwrap_or(""), via: "" })
+            return Some(Station::{ address, name: r.station_name, emoji: r.station_emoji.unwrap_or(""), icon: r.station_icon.unwrap_or(""), os: "", os_icon: Option::None, via: "" })
           }
           _ => ()
         }

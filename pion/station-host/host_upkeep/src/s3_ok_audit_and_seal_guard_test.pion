@@ -375,13 +375,15 @@ test "s3_ok_audit: seal_commit_pass defers cold leaf read when allow_contended_r
   let stager = live_ok(seal_run_stage(cloud, plan, rig.db, t, "ws", ["s1"], carry, None, last_cat))
   debug_assert(stager.staged_archives.length() == 1, "staged s1")
 
-  // Make the manifest/metadata leaf cold (evicted from loaded + round_leaves) while remaining in pages.
+  // Make the manifest/metadata leaf cold (evicted from loaded + round_leaves) while remaining in pages,
+  // and clear prepared state so this test exercises the non-prepared cold-leaf defer guard.
   let item = stager.staged_archives[0]
   let cold_bucket = plan.cat.bucket(item.receipt.manifest_key)
   let _ = plan.cat.loaded.remove(cold_bucket)
   if let Some(rl) = plan.cat.round_leaves { rl.blobs.clear() }
   if let Some(rl) = stager.cat_snapshot.round_leaves { rl.blobs.clear() }
   let _ = stager.cat_snapshot.loaded.remove(cold_bucket)
+  stager.prepared = None
 
   // With allow_contended_retry=true, seal_commit_pass must defer with 0 locked leaf reads and reset the flag.
   let stats_cat : Array[Option[Catalog]] = [None]

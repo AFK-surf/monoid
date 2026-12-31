@@ -4,6 +4,7 @@ import "core_bus"
 import "settings"
 import "sf"
 import "signals"
+import "ui"
 import "utf16"
 
 // A chat as its page shows it, read from the core's `chat` view (client/core-ts src/shapes/schema.ts: ChatView,
@@ -269,6 +270,7 @@ pub fn linked_chat_agents(c : core_bus::TypedLinkedChat) -> Array[(String, Strin
 #derive(Eq)
 pub struct Message {
   pub seq : Double
+  pub seq_i64 : Int64
   pub thread : Double
   pub ts : String
   pub author_kind : String
@@ -311,10 +313,12 @@ pub struct Message {
   pub notice_again_session : String
   pub notice_continue_session : String
   pub notice_compact_session : String
+  pub notice_afresh_session : String
   pub notice_reassign_session : String
   pub notice_detail : String
   pub notice_count : Int
   pub notice_last_seq : Double
+  pub notice_last_seq_i64 : Int64
   pub notice_opened_chat : Bool
   pub notice_lines : Array[String]
   pub notice_sides : Option[core_bus::TypedRunSides]
@@ -673,6 +677,7 @@ pub struct ChatView {
   /// Destination station owning `thread` when `thread_moved` is true (none when on the page's original station).
   pub thread_station : Option[String]
   pub thread : Option[Double]
+  pub thread_i64 : Option[Int64]
   pub unread : Double
   pub people : Array[Person]
   pub agents : Array[Agent]
@@ -686,6 +691,7 @@ pub struct ChatView {
   pub room : Option[Int]
   pub first_entry : Option[Double]
   pub last_entry : Option[Double]
+  pub last_entry_i64 : Option[Int64]
   pub older : String
   pub older_failed : String
   pub letters : Int
@@ -708,6 +714,9 @@ pub struct ChatView {
   pub cache_cold : Option[(String, String, String, Bool)]
   pub state : Option[(String, String, String)]
   pub state_ask : Option[Double]
+  /// The post this chat waits on that can be asked again once let go of (the core's `askBack`): asked still, or let go
+  /// of; none on a station that cannot take that back.
+  pub ask_back : Option[Double]
   pub ask_clear : Bool
   pub archived : Bool
   pub archivable : Bool
@@ -715,6 +724,7 @@ pub struct ChatView {
   pub muted : Bool
   pub pending : Bool
   pub key : String
+  pub chat_id : Option[String]
   pub asks : Array[Double]
   /// Those of `asks` the viewer is the one to decide (ChatAsk `mine`), the oldest first: where the chat opens
   /// (sfpages' chat_open_place).
@@ -780,6 +790,8 @@ pub struct Station {
   pub name : String
   pub emoji : String
   pub icon : String
+  pub os : String
+  pub os_icon : Option[Bool]
   pub via : String
 }
 
@@ -822,6 +834,8 @@ fn station_read(r : core_bus::TypedStationRow) -> Station {
     name: r.name,
     emoji: r.emoji.unwrap_or(""),
     icon: r.icon.unwrap_or(""),
+    os: match r.host { Some(h) => h.os; Option::None => "" },
+    os_icon: r.os_icon,
     via: settings::station_row_via(r),
   }
 }
@@ -860,10 +874,57 @@ pub fn station_marks(src : Source, scope_ : String) -> Array[Station] {
   }
 }
 
+let ambiguous_chat_sessions : ui::WindowSlot[Map[String, Bool]] = ui::WindowSlot::new(fn() { Map::new() })
+
+fn note_chat_session_id(seen : Map[String, String], station : String, session : String, chat_id : String) -> Unit {
+  if station == "" || session == "" || chat_id == "" { return }
+  let key = station + "\u{0}" + session
+  match seen.get(key) {
+    Some(prev) if prev != chat_id => ambiguous_chat_sessions.untracked().set(key, true)
+    Some(_) => ()
+    None => seen.set(key, chat_id)
+  }
+}
+
 ///|
-/// A chat's topics' params: its station and session.
+/// Record `(station, session)` pairs that map to more than one distinct row `id` in the same list,
+/// so `chat_params` only appends `chatId` when disambiguation is actually needed.
+pub fn note_chat_items_sessions(items : Array[ChatItem]) -> Unit {
+  if items.length() < 2 { return }
+  let seen : Map[String, String] = Map::new()
+  for item in items {
+    note_chat_session_id(seen, item.station, item.session, item.id)
+  }
+}
+
+///|
+/// Record ambiguous `(station, session)` pairs across all days/groups of a `ChatsView`.
+pub fn note_chat_list_sessions(days : Array[ChatDay]) -> Unit {
+  let seen : Map[String, String] = Map::new()
+  for day in days {
+    for item in day.items {
+      note_chat_session_id(seen, item.station, item.session, item.id)
+    }
+  }
+}
+
+pub fn chat_session_ambiguous(station : String, session : String) -> Bool {
+  station != "" && session != "" && ambiguous_chat_sessions.untracked().get(station + "\u{0}" + session).unwrap_or(false)
+}
+
+pub fn reset_ambiguous_chat_sessions() -> Unit {
+  ambiguous_chat_sessions.untracked().clear()
+}
+
+///|
+/// A chat's topics' params: its station, session, and `chatId` whenever `r.chat_id` differs from
+/// `r.session` or `(station, session)` is ambiguous across multiple rows (plain single-row chats keep `chatId` omitted).
 pub fn chat_params(r : ChatRef) -> collections::OrderedMap[String, codec::Json] {
-  ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station)), ("session", codec::Json::String(r.session))]; collections::ordered_map_from_array(pairs) })
+  let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station)), ("session", codec::Json::String(r.session))]
+  if r.chat_id != "" && (r.chat_id != r.session || chat_session_ambiguous(r.station, r.session)) {
+    pairs.push(("chatId", codec::Json::String(r.chat_id)))
+  }
+  collections::ordered_map_from_array(pairs)
 }
 
 ///|
@@ -876,7 +937,7 @@ pub fn job_chat(job : Option[core_bus::TypedJob]) -> Option[ChatRef] {
   let cs = c.station.unwrap_or("")
   let station = if cs != "" { cs } else { j.station.unwrap_or("") }
   if station != "" && c.id != "" {
-    Some(ChatRef::{ station, session: c.id, title: c.title.unwrap_or(""), station_name: "" })
+    Some(ChatRef::{ station, session: c.id, title: c.title.unwrap_or(""), station_name: "", chat_id: "" })
   } else {
     Option::None
   }

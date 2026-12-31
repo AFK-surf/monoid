@@ -33,11 +33,11 @@ pub fn sql_thread_set_read_keep_unread() -> String {
 }
 
 pub fn sql_chat_set_unread() -> String {
-  "UPDATE chat SET unread = 0, tone = CASE WHEN tone = 'done' THEN NULL ELSE tone END WHERE station = ?2 AND archived = 0 AND thread = ?3 AND thread IS NOT NULL AND +unread = 1 AND CASE WHEN json_valid(json) THEN (json_type(json, '$.unread') IS NULL AND (json_extract(json, '$.last.seq') IS NULL OR json_extract(json, '$.last.seq') <= ?1)) ELSE 0 END"
+  "UPDATE chat SET unread = 0, tone = CASE WHEN tone = 'done' THEN NULL ELSE tone END WHERE station = ?2 AND archived = 0 AND thread = ?3 AND thread IS NOT NULL AND +unread != 0 AND CASE WHEN json_valid(json) THEN (json_type(json, '$.unread') IS NULL AND (json_extract(json, '$.last.seq') IS NULL OR json_extract(json, '$.last.seq') <= 0 OR json_extract(json, '$.last.seq') <= ?1)) ELSE 0 END"
 }
 
 pub fn sql_chat_set_unread_legacy_json() -> String {
-  "UPDATE chat SET unread = 0, tone = CASE WHEN tone = 'done' THEN NULL ELSE tone END, made = CASE made WHEN 8 THEN -8 WHEN -8 THEN 8 ELSE made END, json = json_remove(json, '$.unread') WHERE station = ?2 AND archived = 0 AND thread = ?3 AND thread IS NOT NULL AND +unread = 1 AND CASE WHEN json_valid(json) THEN (json_type(json, '$.unread') IS NOT NULL AND (json_extract(json, '$.last.seq') IS NULL OR json_extract(json, '$.last.seq') <= ?1)) ELSE 0 END"
+  "UPDATE chat SET unread = 0, tone = CASE WHEN tone = 'done' THEN NULL ELSE tone END, made = CASE made WHEN 8 THEN -8 WHEN -8 THEN 8 ELSE made END, json = json_remove(json, '$.unread') WHERE station = ?2 AND archived = 0 AND thread = ?3 AND thread IS NOT NULL AND (+unread != 0 OR (+unread IS NULL AND json_valid(json) AND (json_type(json, '$.unread') IS 'true'))) AND CASE WHEN json_valid(json) THEN (json_type(json, '$.unread') IS NOT NULL AND (json_extract(json, '$.last.seq') IS NULL OR json_extract(json, '$.last.seq') <= 0 OR json_extract(json, '$.last.seq') <= ?1)) ELSE 0 END"
 }
 
 pub fn sql_chat_materialize_unread_null() -> String {
@@ -142,21 +142,27 @@ pub fn load_persisted_read_marks_i64(db : sql::Sql, pairs : Array[(String, Int64
   sql::SqlResult::Ok(out)
 }
 
-/// The live rows of a thread a read up to `?1` covers that are unread now, with their tone: what a read asked here
-/// clears at once (`chats.ts` `readRows`), kept so it can be put back if the station never takes the read.
+/// The live rows of a thread a read up to `?1` covers that are unread now, with their tone, `last.seq`, and `ord`:
+/// what a read asked here clears at once (`chats.ts` `readRows`), kept so rollback restores only exact matching rows.
 pub fn sql_chat_rows_read_asked() -> String {
-  "SELECT id, tone FROM chat WHERE station = ?2 AND archived = 0 AND thread = ?3 AND thread IS NOT NULL AND +unread = 1 AND CASE WHEN json_valid(json) THEN (json_type(json, '$.unread') IS NULL AND (json_extract(json, '$.last.seq') IS NULL OR json_extract(json, '$.last.seq') <= ?1)) ELSE 0 END"
+  "SELECT id, tone, CASE WHEN json_valid(json) AND typeof(json_extract(json, '$.last.seq')) IN ('integer', 'real') AND json_extract(json, '$.last.seq') > 0 THEN json_extract(json, '$.last.seq') ELSE NULL END, CAST(ord AS INTEGER), unread FROM chat WHERE station = ?2 AND archived = 0 AND thread = ?3 AND thread IS NOT NULL AND (+unread != 0 OR (+unread IS NULL AND json_valid(json) AND (json_type(json, '$.unread') IS 'true'))) AND CASE WHEN json_valid(json) THEN (json_extract(json, '$.last.seq') IS NULL OR json_extract(json, '$.last.seq') <= 0 OR json_extract(json, '$.last.seq') <= ?1) ELSE 0 END"
 }
 
-/// Live row IDs of thread `?3` covered by read cursor `?1` that still have `unread = 1` (ordinary or legacy `$.unread`).
+/// Live row IDs of thread `?3` covered by read cursor `?1` that still have `unread != 0` (ordinary or legacy `$.unread`).
 pub fn sql_chat_stale_unread_ids() -> String {
-  "SELECT id FROM chat WHERE station = ?2 AND archived = 0 AND thread = ?3 AND thread IS NOT NULL AND +unread = 1 AND CASE WHEN json_valid(json) THEN (json_extract(json, '$.last.seq') IS NULL OR json_extract(json, '$.last.seq') <= ?1) ELSE 0 END"
+  "SELECT id FROM chat WHERE station = ?2 AND archived = 0 AND thread = ?3 AND thread IS NOT NULL AND (+unread != 0 OR (+unread IS NULL AND json_valid(json) AND (json_type(json, '$.unread') IS 'true'))) AND CASE WHEN json_valid(json) THEN (json_extract(json, '$.last.seq') IS NULL OR json_extract(json, '$.last.seq') <= 0 OR json_extract(json, '$.last.seq') <= ?1) ELSE 0 END"
 }
 
-/// A row a read asked here cleared put back unread (its tone as it was) where its last message is past `?4`, how far
-/// the station took the viewer's read.
+/// Exact rollback for a row a read asked here cleared: restores unread (`?9`, defaulting to `1`) only when `thread` and `last.seq` match `?5`/`?6`
+/// (with true `NULL` requiring `?4 <= COALESCE(?8, 0)` and matching `ord` `?7`), and when `last.seq > ?4`.
+/// `?10` (`1` = SQL `NULL` + `$.unread=true`, `0` = explicit integer column including `-1`) cleanly separates `-1` from `NULL` (P2-3).
 pub fn sql_chat_row_unread_again() -> String {
-  "UPDATE chat SET unread = 1, tone = CASE WHEN tone IS NULL THEN ?1 ELSE tone END WHERE station = ?2 AND archived = 0 AND id = ?3 AND unread = 0 AND CASE WHEN json_valid(json) THEN (json_type(json, '$.unread') IS NULL AND (json_extract(json, '$.last.seq') IS NULL OR json_extract(json, '$.last.seq') > ?4)) ELSE 0 END"
+  "UPDATE chat SET unread = CASE WHEN ?10 = 1 THEN NULL ELSE COALESCE(?9, 1) END, tone = CASE WHEN tone IS NULL THEN ?1 ELSE tone END, json = CASE WHEN ?10 = 1 THEN json_set(json, '$.unread', json('true')) ELSE json END WHERE station = ?2 AND archived = 0 AND id = ?3 AND thread = ?5 AND unread = 0 AND CASE WHEN json_valid(json) THEN (json_type(json, '$.unread') IS NULL AND ((?6 IS NULL AND (json_extract(json, '$.last.seq') IS NULL OR json_extract(json, '$.last.seq') <= 0) AND ?4 <= COALESCE(?8, 0) AND (?7 IS NULL OR CAST(ord AS INTEGER) = ?7)) OR (?6 IS NOT NULL AND json_extract(json, '$.last.seq') = ?6 AND ?6 > ?4))) ELSE 0 END"
+}
+
+/// Legacy rollback for upgraded 3-tuple `read-asked` records that did not store `last.seq`.
+pub fn sql_chat_row_unread_again_legacy() -> String {
+  "UPDATE chat SET unread = CASE WHEN ?7 = 1 THEN NULL ELSE COALESCE(?6, 1) END, tone = CASE WHEN tone IS NULL THEN ?1 ELSE tone END, json = CASE WHEN ?7 = 1 THEN json_set(json, '$.unread', json('true')) ELSE json END WHERE station = ?2 AND archived = 0 AND id = ?3 AND thread = ?5 AND unread = 0 AND CASE WHEN json_valid(json) THEN (json_type(json, '$.unread') IS NULL AND (json_extract(json, '$.last.seq') IS NULL OR json_extract(json, '$.last.seq') <= 0 OR json_extract(json, '$.last.seq') > ?4)) ELSE 0 END"
 }
 
 /// What clearing a thread's rows' unread wrote of `chat`: the rows whose columns alone changed (`unread`, `tone`), those
@@ -168,14 +174,6 @@ pub struct ChatUnreadCleared {
   pub writes : Int64
   pub gen_before : Int64
   pub gen_after : Int64
-}
-
-/// Clear projected unread on the live rows the confirmed cursor covers.
-pub fn clear_thread_chat_unread(b : sql::Burst, station : String, thread : Int, n : Int) -> sql::SqlResult[Int] {
-  match clear_thread_chat_unread_split(b, station, thread, n) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(c) => sql::SqlResult::Ok(c.changed + c.legacy)
-  }
 }
 
 /// `clear_thread_chat_unread`, saying what it wrote of `chat` (`ChatUnreadCleared`).
@@ -261,7 +259,7 @@ pub fn sql_search_chats() -> String {
   "SELECT c.station, c.archived, c.id, c.thread, c.last_active, c.json " +
   "FROM chat AS c " +
   "WHERE c.archived = 0 AND instr(?1, char(1) || c.station || char(1)) > 0 " +
-  "AND (?2 = '' OR instr(lower(coalesce(json_extract(c.json, '$.title'), c.id)), lower(?2)) > 0) " +
+  "AND (?2 = '' OR instr(lower(coalesce(c.title, c.id)), lower(?2)) > 0) " +
   "ORDER BY c.pinned_at DESC, c.last_active DESC LIMIT ?3"
 }
 
@@ -312,11 +310,6 @@ pub fn delete_draft(db : sql::Sql, station : String, chat : String) -> sql::SqlR
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
   }
-}
-
-/// Advance a viewer mark from a station answer in the caller's transaction.
-pub fn confirm_thread_read_mark(b : sql::Burst, station : String, thread : Int, n : Int) -> sql::SqlResult[Int] {
-  confirm_thread_read_mark_i64(b, station, thread.to_int64(), n)
 }
 
 pub fn confirm_thread_read_mark_i64(b : sql::Burst, station : String, thread : Int64, n : Int) -> sql::SqlResult[Int] {
@@ -373,14 +366,25 @@ pub fn update_thread_read(
 }
 
 /// `update_thread_read`, saying too what it wrote of `chat` (`ChatUnreadCleared`, its last writes in the transaction).
+/// Optionally deletes/updates a per-thread `meta` key in the same atomic transaction (`meta_write`).
 pub fn update_thread_read_detailed(
   db : sql::Sql,
   station : String,
   thread : Int,
   read_seq : Int,
   unread_count : Int,
+  meta_write : Option[(String, Option[String])] = None,
+  clear_chat : Option[(sql::Burst, Int) -> sql::SqlResult[ChatUnreadCleared]] = None,
+  local_pending : Int64 = 0L,
 ) -> sql::SqlResult[((Int, Int, Bool), ChatUnreadCleared)] {
-  update_thread_read_detailed_i64(db, station, thread.to_int64(), read_seq, unread_count)
+  let clear64 : Option[(sql::Burst, Int64) -> sql::SqlResult[ChatUnreadCleared]] = match clear_chat {
+    Some(cb) => Some(fn(b : sql::Burst, mv : Int64) -> sql::SqlResult[ChatUnreadCleared] { cb(b, mv.to_int()) })
+    None => None
+  }
+  match update_thread_read_detailed_i64_seq(db, station, thread.to_int64(), read_seq.to_int64(), unread_count, local_pending=local_pending, meta_write=meta_write, clear_chat=clear64) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(((mv, un, ns), c)) => sql::SqlResult::Ok(((mv.to_int(), un, ns), c))
+  }
 }
 
 pub fn update_thread_read_detailed_i64(
@@ -403,6 +407,8 @@ pub fn update_thread_read_detailed_i64_seq(
   read_seq : Int64,
   unread_count : Int,
   local_pending~ : Int64,
+  meta_write : Option[(String, Option[String])] = None,
+  clear_chat : Option[(sql::Burst, Int64) -> sql::SqlResult[ChatUnreadCleared]] = None,
 ) -> sql::SqlResult[((Int64, Int, Bool), ChatUnreadCleared)] {
   let burst = sql::Burst::new(db)
   burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[((Int64, Int, Bool), ChatUnreadCleared)] {
@@ -479,10 +485,28 @@ pub fn update_thread_read_detailed_i64_seq(
         }
       }
     }
-    match clear_thread_chat_unread_split_i64_seq(b, station, thread, mark_val, local_pending=local_pending) {
-      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(c) => sql::SqlResult::Ok(((mark_val, next_thread_unread, needs_summary), c))
+    let cleared = match clear_chat {
+      Some(f) => match f(b, mark_val) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(c) => c
+      }
+      None => match clear_thread_chat_unread_split_i64_seq(b, station, thread, mark_val, local_pending=local_pending) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(c) => c
+      }
     }
+    match meta_write {
+      Some((mk, None)) => match b.run(sql_meta_delete(), params=[base_codec::json_str(mk)]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+      Some((mk, Some(mv))) => match b.run(sql_meta_put(), params=[base_codec::json_str(mk), base_codec::json_str(mv)]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+      None => ()
+    }
+    sql::SqlResult::Ok(((mark_val, next_thread_unread, needs_summary), cleared))
   })
 }
 

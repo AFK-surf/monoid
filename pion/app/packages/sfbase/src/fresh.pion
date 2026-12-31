@@ -203,9 +203,10 @@ pub fn fresh_picked_sig(sig : String, of? : FreshChat) -> Unit {
 
 ///|
 /// Picks for a new chat in the workspace (`newChat.pick`, the core keeps them): each given changes only that.
-pub fn pick_new(src : Source, ws : String, fill : collections::OrderedMap[String, codec::Json]) -> Unit {
+pub fn pick_new(src : Source, ws : String, fill : collections::OrderedMap[String, codec::Json], on_err? : () -> Unit) -> Unit {
   if src.read_only {
     toast_later(read_only_words)
+    if on_err is Some(cb) { cb() }
     return
   }
   fill.set("scope", codec::Json::String(ws))
@@ -213,6 +214,7 @@ pub fn pick_new(src : Source, ws : String, fill : collections::OrderedMap[String
     match res {
       Err(e) => {
         toast_later(sf::t("android-chat.pick.failed", args=[("error", settings::text(Some(e), "message"))]))
+        if on_err is Some(cb) { cb() }
       }
       _ => ()
     }

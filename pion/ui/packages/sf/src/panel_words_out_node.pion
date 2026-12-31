@@ -10,5 +10,5 @@ import "view"
 /// leaves its rows (panel_words_out_by's); none outside a panel.
 pub fn panel_words_out_by_node(v : view::View, by : Double) -> ui::Style {
   let at = panel_in_of(v)
-  ui::style(ml=room(dmax(at.words - by, -at.rows_out)))
+  ui::style(ml=room(dmax(at.words - by, -panel_rows_reach(at))))
 }

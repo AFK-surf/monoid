@@ -393,7 +393,7 @@ test "the last chat-row mark and its agent stand in the archive column for every
         sf::set_words(sfbase::fill)
         let base : sfbase::ChatItem = sfbase::ChatItem::{ ..sample_chat(0), title: "Alignment", station_name: "Station", agents: [sfbase::RowAgent::{ key: "a", maker: "openai", runtime: "codex", text: "Agent" }] }
         let opened : sfbase::Opener = sfbase::Opener::{
-          chat: sfbase::ChatRef::{ station: "s", session: "parent", title: "Parent", station_name: "Station" },
+          chat: sfbase::ChatRef::{ station: "s", session: "parent", title: "Parent", station_name: "Station", chat_id: "" },
           text: "Opened by Parent",
           archived: false,
           note: "",

@@ -375,6 +375,7 @@ pub let OPEN_CREATE : Int = 4
 pub let OPEN_URI : Int = 64
 pub let OPEN_NO_MUTEX : Int = 32768
 pub let OPEN_FULLMUTEX : Int = 65536
+pub let OPEN_DERIVED : Int = 0x40000000
 
 pub let COL_INTEGER : Int = 1
 pub let COL_FLOAT : Int = 2
@@ -882,6 +883,17 @@ pub unsafe fn Stmt::column_blob_with(self : Stmt, index : Int, out_len : Ptr) ->
 /// Number of SQLite connections currently open in this process (single lock acquisition).
 pub fn open_conns() -> Int64 {
   unsafe { stq_table_use(0) }
+}
+
+/// Number of derived SQLite connections currently open, opening, or closing (in-flight reservation) in this process;
+/// may transiently exceed `open_conns()` while an open or close is in progress.
+pub fn derived_db_count() -> Int64 {
+  unsafe { stq_table_use(4) }
+}
+
+/// Peak number of derived SQLite connections held simultaneously (including in-flight open/close) in this process.
+pub fn derived_db_peak() -> Int64 {
+  unsafe { stq_table_use(5) }
 }
 
 /// The handle tables' use: connections open now and the most at once, statements prepared now and the most at once

@@ -429,6 +429,261 @@ fn ClientCore::station_stream_no(self : ClientCore, st : String) -> Int {
   }
 }
 
+/// Reset any failed `chat.older` state on `st`'s open chat pages when its stream opens or resumes.
+fn ClientCore::wake_failed_chat_older_on_stream_open(self : ClientCore, st : String) -> Unit {
+  let pref = st + "\u{01}"
+  let ks = self.chat_pages.keys()
+  for i in 0..<ks.length() {
+    let k = ks[i]
+    if !k.starts_with(pref) { continue }
+    match self.chat_pages.get(k) {
+      Some(p) if p.older is ChatOlder::Failed(_) => {
+        p.older = ChatOlder::Ready(0)
+        match base_codec::parse_int64_str(k.slice(pref.length(), k.length())) {
+          Some(th) => self.refresh_open_chat_subs(st, th.to_int())
+          None => ()
+        }
+      }
+      _ => ()
+    }
+  }
+}
+
+let MAX_AUTO_HOLE_FILL : Int = 4 * CHAT_PAGE
+
+/// Cap an automatic read cursor before any unhealed skipped hole so unseen entries inside the hole are never marked read.
+fn ClientCore::cap_read_before_skipped_hole(self : ClientCore, st : String, th : Int, up_to : Int) -> Int {
+  match self.chat_pages.get(chat_page_key(st, th)) {
+    Some(p) => match p.skipped_holes {
+      Some((hlo, _)) if up_to >= hlo => hlo - 1
+      _ => up_to
+    }
+    None => up_to
+  }
+}
+
+/// Record a skipped hole `[hole_from, hole_to]` on both the page (`skipped_holes`, keeping the full skipped
+/// span so live refill never blanks the window) and the thread's open-chat slot (`pending_range`, capped to
+/// the newest `MAX_AUTO_HOLE_FILL` entries).
+fn ClientCore::record_skipped_hole_range(
+  self : ClientCore,
+  st : String,
+  th : Int,
+  hole_from : Int,
+  hole_to : Int,
+  weighted : Bool,
+) -> Unit {
+  if hole_from > hole_to { return }
+  match self.chat_pages.get(chat_page_key(st, th)) {
+    Some(page) => match page.skipped_holes {
+      Some((lo, hi)) => {
+        let nlo = if hole_from < lo { hole_from } else { lo }
+        let nhi = if hole_to > hi { hole_to } else { hi }
+        page.skipped_holes = Some((nlo, nhi))
+      }
+      None => page.skipped_holes = Some((hole_from, hole_to))
+    }
+    None => ()
+  }
+  match self.chat_open_sync.slots.get(cos_slot_key(st, th)) {
+    Some(slot) => {
+      let (nf0, nt, npw) = match slot.pending_range {
+        Some((pf, pt, pw)) => {
+          let lo = if hole_from < pf { hole_from } else { pf }
+          let hi = if hole_to > pt { hole_to } else { pt }
+          (lo, hi, pw || weighted)
+        }
+        None => (hole_from, hole_to, weighted)
+      }
+      let nf = if nt - nf0 + 1 > MAX_AUTO_HOLE_FILL { nt - MAX_AUTO_HOLE_FILL + 1 } else { nf0 }
+      slot.pending_range = Some((nf, nt, npw))
+    }
+    None => ()
+  }
+}
+
+/// Finalize `page.skipped_holes` once `pending_range` finishes or stops retrying.
+/// If the reader is anchored inside the current window, re-center around the anchor (aligned with `chat.around`)
+/// so reading position is kept and `chat_gap_mend` does not keep paging oversized holes; otherwise keep the latest end.
+fn ClientCore::finish_skipped_holes_on_page(self : ClientCore, st : String, th : Int) -> Unit {
+  let page = match self.chat_pages.get(chat_page_key(st, th)) {
+    Some(p) => p
+    None => return
+  }
+  if page.skipped_holes.is_none() { return }
+  page.skipped_holes = None
+  let anchor = self.chat_place_for(st, Some(th)).0
+  let cur_first = page.first.unwrap_or(1)
+  let cur_last = page.shown_last()
+  match anchor {
+    Some(seq) if seq >= cur_first && seq <= cur_last => {
+      let latest = self.chat_latest(st, th)
+      let lo = if seq > CHAT_PAGE { seq - CHAT_PAGE } else { 1 }
+      let hi = if latest - seq < CHAT_PAGE { latest } else { seq + CHAT_PAGE - 1 }
+      let held = self.entry_window_numbers(st, th, lo, hi, false)
+      let mut pos = -1
+      for idx in 0..<held.length() {
+        if held[idx] == seq {
+          pos = idx
+          break
+        }
+      }
+      if pos >= 0 {
+        let mut i = pos
+        while i > 0 && held[i - 1] == held[i] - 1 { i -= 1 }
+        let mut j = pos
+        while j + 1 < held.length() && held[j + 1] == held[j] + 1 { j += 1 }
+        let win_first = held[i]
+        let win_last = held[j]
+        let new_last = if win_last < latest { Some(win_last) } else { None }
+        self.chat_page_moved(st, th, win_first, new_last)
+        self.refresh_open_chat_subs(st, th)
+        return
+      }
+    }
+    _ => ()
+  }
+  match page.first {
+    Some(f) => match store::chat_entry_range(self.md_store_for(st), th, f, 2147483647) {
+      sql::SqlResult::Ok((raw, false)) => {
+        cap_chat_window(page, raw, false)
+        page.last = None
+        page.has_gap = false
+        page.tail_changed = false
+      }
+      _ => {
+        page.first = None
+        page.last = None
+        page.entries = None
+        page.has_gap = false
+      }
+    }
+    None => {
+      page.first = None
+      page.last = None
+      page.entries = None
+      page.has_gap = false
+    }
+  }
+  self.outbox.tell(CoreEvent::OverlayApplied(st, "thread:" + th.to_string(), "chat_window"))
+  self.refresh_open_chat_subs(st, th)
+}
+
+/// Drive one bounded (`<= CHAT_PAGE`) missing chunk of `slot.pending_range`, skipping already-held blocks
+/// and never issuing a single request larger than `CHAT_PAGE`.
+fn ClientCore::chat_pending_range_again(
+  self : ClientCore,
+  st : String,
+  th : Int,
+  slot : ChatOpenSlot,
+  held : Option[ChatOpenHeld] = None,
+) -> Unit {
+  let (pf0, pt, pw) = match slot.pending_range {
+    Some(r) => r
+    None => {
+      self.finish_skipped_holes_on_page(st, th)
+      return
+    }
+  }
+  let mut pf = pf0
+  while pf <= pt {
+    let chunk_hi = if pf + CHAT_PAGE - 1 < pt { pf + CHAT_PAGE - 1 } else { pt }
+    let window_numbers = self.entry_window_numbers(st, th, pf, chunk_hi, false)
+    let mut miss = pf
+    let mut wi = 0
+    while wi < window_numbers.length() {
+      let n = window_numbers[wi]
+      if n == miss {
+        miss += 1
+        wi += 1
+      } else if n > miss {
+        break
+      } else {
+        wi += 1
+      }
+    }
+    if miss > chunk_hi {
+      pf = chunk_hi + 1
+      slot.pending_range = if pf <= pt { Some((pf, pt, pw)) } else { None }
+      continue
+    }
+    slot.pending_range = Some((miss, pt, pw))
+    let req_to = if wi < window_numbers.length() && window_numbers[wi] - 1 < chunk_hi {
+      window_numbers[wi] - 1
+    } else {
+      chunk_hi
+    }
+    if slot.gap_tried != Some((miss, req_to, self.chat_latest(st, th, held~), self.station_stream_no(st))) {
+      self.schedule_chat_open_range(st, th, miss, req_to, pw, None, None, false, held~)
+    } else {
+      self.finish_skipped_holes_on_page(st, th)
+    }
+    return
+  }
+  slot.pending_range = None
+  self.finish_skipped_holes_on_page(st, th)
+}
+
+/// Record `gap_tried` on a non-advancing range reply and finalize `skipped_holes` if retrying stopped.
+fn ClientCore::chat_pending_range_stopped(
+  self : ClientCore,
+  st : String,
+  th : Int,
+  cur : ChatOpenSlot,
+  from : Int,
+  to : Int,
+  req_stream : Int,
+) -> Unit {
+  if req_stream == self.station_stream_no(st) {
+    cur.gap_tried = Some((from, to, self.chat_latest(st, th), req_stream))
+    self.finish_skipped_holes_on_page(st, th)
+  }
+}
+
+/// Advance `cur.pending_range` after a range reply `[from, to]` is applied, and catch up any newer tail
+/// advertised in `body.last` when the open chat follows its end.
+fn ClientCore::chat_pending_range_applied(
+  self : ClientCore,
+  st : String,
+  th : Int,
+  cur : ChatOpenSlot,
+  from : Int,
+  to : Int,
+  jump_to_latest : Bool,
+  body : base_codec::Json,
+) -> Unit {
+  match cur.pending_range {
+    Some((pf, pt, pw)) if from <= pf && to >= pf => {
+      let check_hi = if to < pt { to } else { pt }
+      if self.entry_window_numbers(st, th, pf, check_hi, false).length() >= check_hi - pf + 1 {
+        if check_hi < pt {
+          cur.pending_range = Some((check_hi + 1, pt, pw))
+        } else {
+          cur.pending_range = None
+          self.finish_skipped_holes_on_page(st, th)
+        }
+      }
+    }
+    _ => ()
+  }
+  if !jump_to_latest && cur.opened && !cur.capped_offline {
+    let at_end = match self.chat_pages.get(chat_page_key(st, th)) {
+      Some(p) => p.last.is_none()
+      None => false
+    }
+    if at_end {
+      let body_last = match base_codec::json_get(body, "last") {
+        Some(base_codec::Json::Num(n, _)) => n.to_int()
+        _ => 0
+      }
+      let held_max = self.held_entry_max_n(st, th)
+      if body_last > held_max && cur.after_in_flight.is_none() {
+        self.schedule_chat_open_after(st, th, held_max, min_target=body_last)
+      }
+    }
+  }
+}
+
 /// A stream of `st` opened, a seamless handover too (`live-rates-opened`), once a stream: each open chat's reads of the
 /// stream before let go of and what it misses asked again on this one (its range, its catch-up read, its gap); what
 /// the stream before answered without forgotten. Nothing else of a connect is done again here (no read said again).
@@ -449,17 +704,18 @@ fn ClientCore::chat_gaps_stream_opened(self : ClientCore, st : String, connected
         let had = slot.gap_tried.is_some() || slot.range_in_flight.is_some()
         slot.gap_stream = no
         slot.gap_tried = None
+        let th32 = if slot.thread >= -2147483648L && slot.thread <= 2147483647L { slot.thread.to_int() } else { continue }
         if slot.opened && !slot.capped_offline {
-          if self.chat_page_gapped(st, slot.thread) || slot.pending_range.is_some() || slot.pending_after || slot.range_in_flight.is_some() || slot.after_in_flight.is_some() {
+          if self.chat_page_gapped(st, th32) || slot.pending_range.is_some() || slot.pending_after || slot.range_in_flight.is_some() || slot.after_in_flight.is_some() {
             slot.drop_range()
             slot.drop_after()
-            self.refresh_open_chat_subs(st, slot.thread)
+            self.refresh_open_chat_subs(st, th32)
           }
         } else if !slot.opened {
           // (not open yet: its range of the stream before, or answered without on it, asked again on this one)
           slot.drop_range()
           if slot.cold_req == 0L && had {
-            self.refresh_open_chat_subs(st, slot.thread)
+            self.refresh_open_chat_subs(st, th32)
           }
         }
       }

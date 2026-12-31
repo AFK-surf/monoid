@@ -17,6 +17,14 @@ extern "C" {
 // only. Each SQLite connection handle and its prepared statement handles must be used
 // serially by a single owner thread (matching SQLITE_OPEN_NO_MUTEX).
 
+// Handle-table capacity and derived-index slot budget:
+// derived connections may hold at most STQ_MAX_DERIVED_DBS slots and may never
+// consume the last STQ_RESERVED_PRIMARY_DBS slots reserved for online reads/writes.
+#define STQ_MAX_DBS              256u
+#define STQ_RESERVED_PRIMARY_DBS 64u
+#define STQ_MAX_DERIVED_DBS      64u
+#define STQ_OPEN_DERIVED         0x40000000
+
 int32_t stq_file_id(const char *path, int64_t *out_dev, int64_t *out_ino);
 int32_t stq_file_stamp(const char *path, int64_t *out_w0, int64_t *out_w1, int64_t *out_w2, int64_t *out_w3);
 int32_t stq_file_stamp_handle(int64_t db, const char *path, int64_t *out_w0, int64_t *out_w1, int64_t *out_w2, int64_t *out_w3);

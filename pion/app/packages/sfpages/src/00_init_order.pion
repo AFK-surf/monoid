@@ -1907,7 +1907,10 @@ fn cn_narrow_state() -> ui::Style {
 }
 
 // origin: decision.mbt:15:5:46:46
-pub let dismissed : signals::Keyed[String] = signals::keyed()
+/// What the viewer did here last about what a post asks (its thread's `seq_key`), till the chat's view says the same
+/// (let_go_told).
+// monoid-process-global: what was let go of in one window is let go of in every window that shows the chat, by its post's key
+pub let let_go_said : sf::LiveMap[String, LetGoSaid] = sf::LiveMap::new()
 
 // origin: decision.mbt:20:1:32:32
 fn decision_box() -> ui::Style {
@@ -5295,6 +5298,35 @@ fn standing_card_words() -> ui::Style {
   style_kept("standing_card_words", fn() { ui::css("p=S3").then(ui::style(w=sf::grow, max_w=.Fixed(opened_card_max_w))) })
 }
 
+/// The same in Comma's look, 16 from each edge to what it holds, as every card that waits for a person: its mark in a
+/// box as wide as its ring, its words 12 after that; its words alone, less tall than their line.
+fn standing_waits() -> ui::Style {
+  style_kept("standing_waits", fn() { ui::css("row w=Full gap=S3 align=ABaseline p=S4").then(ui::style(max_w=.Fixed(opened_card_max_w))) })
+}
+
+fn standing_waits_words() -> ui::Style {
+  style_kept("standing_waits_words", fn() { ui::css("p=S4").then(ui::style(w=sf::grow, pt=sf::room_of(13.0), max_w=.Fixed(opened_card_max_w))) })
+}
+
+/// Its last line words, no button.
+fn standing_waits_low() -> ui::Style {
+  css_kept("pb=S3")
+}
+
+fn standing_waits_face() -> ui::Style {
+  css_kept("w=S6 h=S6 align=ACenter justify=JCenter")
+}
+
+/// When it was and what else there is to know of it, a line of its own under what happened.
+fn standing_since() -> ui::Style {
+  css_kept("row align=ACenter gap=S3 pt=S0_5")
+}
+
+/// What may be done of it, last, from the card's own edge: under its mark where that is in the card.
+fn standing_waits_foot() -> ui::Style {
+  css_kept("row align=ACenter gap=S4 pt=S3")
+}
+
 /// The room a card of the chat's own is in the middle of. Along a row: in a column, w=Full stretches from the left even at
 /// the width limit.
 fn chat_card_place() -> ui::Style {
@@ -5349,6 +5381,9 @@ let standing_note : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, colo
 let standing_act : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, weight=.Medium, color=.Fg, wrap=false)
 
 let standing_act_off : ui::TextStyle = standing_act.then(ui::text_style(color=.Muted))
+
+/// How far a card's foot is under the options over it, beside the room they keep under them.
+let ask_foot_over : Double = 4.0
 
 /// 详情 and 上报 beside what may be done of it.
 let standing_act_quiet : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, wrap=false)
@@ -6748,10 +6783,45 @@ fn monoid_card_foot() -> ui::Style {
   css_kept("row w=Full pt=S1_5 gap=S3 align=ACenter")
 }
 
-// A chat cut off's card's acts in Comma's look: in from the card's corner as far as makes their corners its own less that.
-fn restart_card_foot_in() -> ui::Style {
-  css_kept("px=S2_5 pb=S2_5")
+// The card of chats cut off in Comma's look: 16 from each edge to what it holds, its first words less tall than their
+// line; in a panel, the panel's own padding of it.
+fn restart_waits() -> ui::Style {
+  style_kept("restart_waits", fn() { ui::css("w=Full p=S4").then(ui::style(pt=sf::room_of(14.0))) })
 }
+
+fn restart_waits_panel() -> ui::Style {
+  style_kept("restart_waits_panel", fn() {
+    let in_ = sf::room_of(16.0 - sf::panel_pad)
+    ui::style(w=ui::Len::Full, px=in_, pt=sf::room_of(14.0 - sf::panel_pad), pb=in_)
+  })
+}
+
+// How many stopped and how long ago, its chevron after it.
+fn restart_waits_stands() -> ui::Style {
+  css_kept("row gap=S1 align=ACenter")
+}
+
+fn restart_waits_chats() -> ui::Style {
+  css_kept("w=Full pt=S2_5 gap=S2")
+}
+
+fn restart_waits_chat() -> ui::Style {
+  css_kept("row w=Full gap=S3 align=AStart")
+}
+
+fn restart_waits_chat_words() -> ui::Style {
+  style_kept("restart_waits_chat_words", fn() { ui::style(w=sf::grow, min_w=.S0) })
+}
+
+fn restart_waits_foot() -> ui::Style {
+  css_kept("row w=Full pt=S3 gap=S3 align=ACenter")
+}
+
+let restart_happened : ui::TextStyle = ui::text_style(size=.Ui, weight=.Semibold, color=.Fg, leading=.L5, w=.Full)
+
+let restart_stands : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, leading=.L5)
+
+let restart_stands_lit : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, leading=.L5)
 
 // origin: notifications.mbt:16:1:36:36
 let notify_kinds : Array[String] = ["wait", "failed", "done", "message", "billed"]
@@ -17907,16 +17977,6 @@ fn sp_narrow_search_wrap() -> ui::Style {
   css_kept("w=Full pb=S2")
 }
 
-// origin: station_picker_node.mbt:1120:1:32:32
-fn sp_auto_pill() -> ui::Style {
-  style_kept("sp_auto_pill", fn() { ui::css("row px=S3 gap=S1_5 align=ACenter bg=Tint").then(ui::style(radius=sf::word_key_radius())) })
-}
-
-// origin: station_picker_node.mbt:1124:1:35:35
-fn sp_auto_pill_on() -> ui::Style {
-  style_kept("sp_auto_pill_on", fn() { ui::css("row px=S3 gap=S1_5 align=ACenter bg=A(Accent,O10)").then(ui::style(radius=sf::word_key_radius())) })
-}
-
 // origin: station_picker_node.mbt:1128:1:32:32
 fn sp_table_row() -> ui::Style {
   style_kept("sp_table_row", fn() { ui::css("row w=Full px=S2 py=S1_5 gap=S2 align=ACenter").then(ui::style(radius=sf::menu_item_radius())) })
@@ -18608,7 +18668,7 @@ let terminal_foot_h : Double = 102.0
 let terminal_keys_narrow_h : Double = 402.0
 
 // origin: terminal_view_node.mbt:206:1:37:37
-let terminal_keys_wide_h : Double = 110.0
+let terminal_keys_wide_h : Double = 124.0
 
 // origin: terminal_view_node.mbt:209:1:35:35
 let terminal_tab_bar_h : Double = 42.0
@@ -18979,7 +19039,8 @@ fn vt_tofu_sec() -> ui::Style {
 
 // origin: vault.mbt:1486:1:33:33
 fn vt_tofu_prose() -> ui::Style {
-  css_kept("w=Full px=S2")
+  // (in Comma's look on the line of the dialog's other words)
+  if sf::comma_look_now() { css_kept("w=Full") } else { css_kept("w=Full px=S2") }
 }
 
 // origin: vault.mbt:1491:1:37:37
@@ -19057,6 +19118,31 @@ let vd_mine_note : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color
 fn vd_agent() -> ui::Style {
   css_kept("w=Full gap=S4 pt=S1")
 }
+
+// (its words 16 from its edges: its first line is taller than they are)
+fn vd_join_card() -> ui::Style {
+  style_kept("vd_join_card", fn() { ui::css("w=Full px=S4 pb=S4").then(ui::style(pt=sf::room_of(12.5))) })
+}
+
+fn vd_join_head() -> ui::Style {
+  css_kept("row w=Full gap=S3")
+}
+
+fn vd_join_code_row() -> ui::Style {
+  css_kept("row w=Full gap=S2")
+}
+
+fn vd_join_foot() -> ui::Style {
+  css_kept("row w=Full gap=S3 pt=S2_5 align=ACenter")
+}
+
+let vd_join_who : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.Fg, leading=.L6, wrap=false)
+
+let vd_join_when : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, leading=.L5, wrap=false)
+
+let vd_join_line : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, leading=.L5, w=.Full)
+
+let vd_join_code : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, leading=.L5, wrap=false)
 
 // origin: vault_dialogs.mbt:1212:1:37:37
 let vt_warn_lines : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.WarnInk, w=ui::Len::Full)

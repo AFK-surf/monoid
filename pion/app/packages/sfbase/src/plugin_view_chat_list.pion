@@ -204,8 +204,8 @@ pub fn plugin_view_bind_chat_slot(v : PluginView) -> Unit {
       guard collections::ordered_map_get_mapkey(v.authorized_chats, key) is Some(item) else { return }
       v.selected_chat.set(key)
       match v.on_chat_open {
-        Some(f) => f(ChatRef::{ station: item.station, session: item.session, title: item.title, station_name: item.station_name }, true)
-        Option::None => open_chat(ChatRef::{ station: item.station, session: item.session, title: item.title, station_name: item.station_name })
+        Some(f) => f(ChatRef::{ station: item.station, session: item.session, title: item.title, station_name: item.station_name, chat_id: item.id }, true)
+        Option::None => open_chat(ChatRef::{ station: item.station, session: item.session, title: item.title, station_name: item.station_name, chat_id: item.id })
       }
     },
     open_in: fn(instance_id : String, key : String) -> Unit {
@@ -213,8 +213,8 @@ pub fn plugin_view_bind_chat_slot(v : PluginView) -> Unit {
       v.clicked_card.v = Some((instance_id, key))
       v.selected_chat.set(key)
       match v.on_chat_open {
-        Some(f) => f(ChatRef::{ station: item.station, session: item.session, title: item.title, station_name: item.station_name }, true)
-        Option::None => open_chat(ChatRef::{ station: item.station, session: item.session, title: item.title, station_name: item.station_name })
+        Some(f) => f(ChatRef::{ station: item.station, session: item.session, title: item.title, station_name: item.station_name, chat_id: item.id }, true)
+        Option::None => open_chat(ChatRef::{ station: item.station, session: item.session, title: item.title, station_name: item.station_name, chat_id: item.id })
       }
     },
     selected: fn() -> String { v.selected_chat.get() },
@@ -1197,8 +1197,8 @@ fn pv_run_ui_action(v : PluginView, action : String, payload : proto::Json) -> U
         let _ = notify_action(payload)
         v.selected_chat.set(key)
         match v.on_chat_open {
-          Some(f) => f(ChatRef::{ station: item.station, session: item.session, title: item.title, station_name: item.station_name }, beside)
-          Option::None => open_chat(ChatRef::{ station: item.station, session: item.session, title: item.title, station_name: item.station_name })
+          Some(f) => f(ChatRef::{ station: item.station, session: item.session, title: item.title, station_name: item.station_name, chat_id: item.id }, beside)
+          Option::None => open_chat(ChatRef::{ station: item.station, session: item.session, title: item.title, station_name: item.station_name, chat_id: item.id })
         }
       })
     }
@@ -1329,7 +1329,7 @@ fn pv_run_ui_action(v : PluginView, action : String, payload : proto::Json) -> U
     "chat.mark_read" => {
       let key = p_str("key")
       pv_with_authorized_chat(v, "chat.mark_read", key, fn(item) {
-        guard (pv_item_thread_i64(item), pv_item_last_seq_i64(item)) is (Some(th), Some(seq)) else {
+        guard pv_item_thread_i64(item) is Some(th) && (pv_item_last_seq_i64(item).is_some() || item.unread) else {
           pv_keep(v.refused, "chat.mark_read: missing thread/seq")
           return
         }
@@ -1337,11 +1337,15 @@ fn pv_run_ui_action(v : PluginView, action : String, payload : proto::Json) -> U
           return
         }
         guard v.src is Some(src) else { return }
-        let body = collections::ordered_map_from_array([
+        let seq = pv_item_last_seq_i64(item).unwrap_or(0L)
+        let ps : Array[(String, codec::Json)] = [
           ("station", codec::Json::String(item.station)),
           ("thread", codec::Json::Number(th.to_double(), Some(th.to_string()))),
           ("seq", codec::Json::Number(seq.to_double(), Some(seq.to_string()))),
-        ])
+        ]
+        if item.id != "" { ps.push(("id", codec::Json::String(item.id))) }
+        if item.session != "" { ps.push(("session", codec::Json::String(item.session))) }
+        let body = collections::ordered_map_from_array(ps)
         (src.call)("chat.read", codec::Json::Object(body), fn(res) {
           match res {
             Err(e) => pv_report_action_error(v, "chat.mark_read: " + settings::text(Some(e), "message"))
@@ -1430,20 +1434,8 @@ fn pv_run_ui_action(v : PluginView, action : String, payload : proto::Json) -> U
 ///|
 /// Whether `place` (`plugin:<id>/<view>`) is a full-width `chat_list` plugin view in workspace `ws`.
 pub fn plugin_place_is_chat_list(src : Source, ws : String, place : String) -> Bool {
-  guard plugins_on(ws) else { return false }
-  guard plugin_place_of(place) is Some((id, vid)) else { return false }
-  let station = plugin_views_station(src, ws)
-  guard station != "" else { return false }
-  let (name, params) = plugins_ask(ws, station, 0)
-  for row in settings::items(src.topic(name, params).get().value, "plugins") {
-    let r = Some(row)
-    if settings::text(r, "id") == id && settings::flag(r, "enabled") && settings::text(r, "state") == "ready" {
-      for cl in settings::items(r, "chatListViews") {
-        if settings::text(Some(cl), "id") == vid {
-          return true
-        }
-      }
-    }
+  match plugin_ready_row(src, ws, place) {
+    Some((row, vid)) => plugin_slot_icon(row.chat_list_views, vid) is Some(_)
+    None => false
   }
-  false
 }

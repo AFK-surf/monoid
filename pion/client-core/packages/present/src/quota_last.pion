@@ -94,6 +94,15 @@ pub fn profile_clock_valid_before(profile : base_codec::Json, c : PresentClock, 
       None => ()
     }
   }
+  if quota_has_pool_expiries(quota) {
+    let nxt_q = quota_next_transition_after(quota, c.now)
+    if nxt_q > 0L && nxt_q < lim { lim = nxt_q }
+  }
+  let last_q = cj_at(quota, "last")
+  if quota_has_pool_expiries(last_q) {
+    let nxt_last = quota_next_transition_after(last_q, c.now)
+    if nxt_last > 0L && nxt_last < lim { lim = nxt_last }
+  }
   let last = cj_at(quota, "last")
   if !cj_is_obj(last) { return lim }
   let checked = match cj_num(last, "checkedAt") {

@@ -283,7 +283,7 @@ fn chat_move_pick(src : sfbase::Source, item : sfbase::ChatItem, targets : ImmAr
 /// begun (the station answers as it begins) and watched till it is there (sfbase::chat_move_watch), or why not. Not
 /// while it is asked already or goes somewhere now: a second press, or a picker left open as it began, asks nothing.
 fn chat_move_start(src : sfbase::Source, station : String, session : String, to : String, name : String, prev_at : Double, full : Bool) -> Unit {
-  guard !sfbase::chat_moving_refused(src, sfbase::ChatRef::{ station, session, title: "", station_name: "" }) else { return }
+  guard !sfbase::chat_moving_refused(src, sfbase::ChatRef::{ station, session, title: "", station_name: "", chat_id: "" }) else { return }
   let params = [("station", codec::Json::String(station)), ("to", codec::Json::String(to)), ("module", codec::Json::String("chats")), ("item", codec::Json::String(session)), ("files", codec::Json::String(if full { "with" } else { "without" }))]
   if full { params.push(("withNeeds", codec::Json::True)) }
   sfbase::chat_move_ask(src, station, session, to, name, prev_at, codec::Json::Object(collections::ordered_map_from_array(params)))

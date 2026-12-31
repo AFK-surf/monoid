@@ -271,7 +271,7 @@ fn finish_verified_auth_complete_k(
               sess.live_sync_enabled = true
               sess.core.start()
             }
-            let _ = sess.core.auth.bump_all()
+            let _ = sess.core.bump_auth_for_mount()
             // (one session an account: a slot of it that opened beside this one meanwhile let go of)
             retire_mounted_beside(sess, new_stored.sub)
             if mount_refresh { emit_account_mount_refresh(sess) } else { emit_account_switch_refresh(sess) }

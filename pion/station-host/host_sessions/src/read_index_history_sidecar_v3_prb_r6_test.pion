@@ -1,0 +1,738 @@
+// R6 regression tests for PR #18892:
+// - P1-2: `no_progress_sig` avoids re-opening unmergeable full cold segments across unchanged scans.
+// - P1-3: `fg_yield_streak >= 3` guarantees background indexing makes forward progress under
+//   continuous real-clock `with_fg_read` contention.
+// - P2-4a: Phase 1 + Phase 3 mid-seal cancellation preserves `verify_integrity` and exact query
+//   results with zero duplicates/gaps, and resume converges cleanly to `sealing_chunk == -1`.
+// - P2-4b: Real 512-block chunk-boundary seal under a pinned reader keeps pre-truncate peak WAL
+//   `<= 32 MiB`.
+
+import "base_codec"
+import "builders_core"
+import "builders_search"
+import "fs"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "host_upkeep"
+import "sql_db"
+import "station_sys"
+
+fn prb_r6_read_seal_state(ro : sql_db::Db) -> (Int64, Int64) {
+  let mut sc = -1L
+  let mut smc = -1L
+  let _ = ro.each_row_args(
+    "SELECT key, value FROM meta WHERE key IN ('sealing_chunk', 'sealed_max_chunk')",
+    [],
+    fn(c : sql_db::RowCursor) -> Unit {
+      let k = c.str(0)
+      let v = c.str(1)
+      match base_codec::parse_int64_str(v) {
+        Some(n) => {
+          if k == "sealing_chunk" { sc = n }
+          if k == "sealed_max_chunk" { smc = n }
+        }
+        None => ()
+      }
+    },
+  )
+  (sc, smc)
+}
+
+fn prb_r6_count_hits(
+  rd : builders_search::HistorySegmentReader,
+  w : World,
+  files : Array[(String, String)],
+  tok : String,
+  wall : Int64,
+) -> Int {
+  let no_fb = fn(_p : String, _rt : String, _b : Int, _r : Int, _t : Bool) -> Result[(Int64, Array[builders_search::HistStep]), String] {
+    Err("unexpected_fb")
+  }
+  match rd.collect_session_with_fallback(w, files, [tok], 20, no_fb, allow_full_verify=true, wall_ms=wall) {
+    builders_search::HistorySidecarCollectResult::Collected(hs, _) => hs.length()
+    builders_search::HistorySidecarCollectResult::Fallback(e) => panic("R6 query fallback for " + tok + ": " + e)
+  }
+}
+
+test "history_sidecar_v3_prb_r6: P1-2 unmergeable full cold segments avoid repeated opens" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("prb-r6-p12-noprog")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let _ = fs::create_dir_all(w, dir + "/search-index")
+  let (main_p, main_db) = rhs_open_db(dir)
+  let wall = host_shim::wall_ms() + 60000L
+
+  // Use a tiny max_bytes so every single cold segment is "full" and no window can merge.
+  let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=1L, max_bytes=1024L, wall_ms=wall) {
+    Ok(x) => x
+    Err(e) => panic("open wr: " + e)
+  }
+  let n_cold = 35
+  let paths : Array[String] = []
+  for i in 0..<n_cold {
+    let fp = dir + "/cold_" + i.to_string() + ".jsonl"
+    rhs_write(fp, rhs_make_line("2026-10-18T08:00:00Z", "r6noprog_" + i.to_string()))
+    paths.push(fp)
+    let cur_w = host_shim::wall_ms() + 60000L
+    debug_assert(wr.index_file(fp, "claude", now_ms=cur_w, world=Some(w), trust_append_only=true, wall_ms=cur_w).is_ok(), "index cold " + i.to_string())
+    if wr.has_hot() {
+      debug_assert(match wr.roll_hot_to_cold(wall_ms=cur_w) { Ok(true) => true; _ => false }, "roll cold " + i.to_string())
+    }
+  }
+  debug_assert(wr.cold_count() == n_cold, "expected 35 cold segs, got " + wr.cold_count().to_string())
+
+  // First compaction call scans the 35 segments once and records `no_progress_sig`.
+  let first_w = host_shim::wall_ms() + 60000L
+  debug_assert(match wr.compact_if_needed(wall_ms=first_w) { Ok(false) => true; _ => false }, "first compact must find no mergeable window")
+  let opens_after_first = wr.cold_open_count()
+
+  // Subsequent 50 unchanged checks must perform 0 additional cold-segment SQLite opens.
+  for _ in 0..<50 {
+    let cw = host_shim::wall_ms() + 60000L
+    debug_assert(match wr.compact_if_needed(wall_ms=cw) { Ok(false) => true; _ => false }, "cached no-progress compact must return false")
+  }
+  let opens_after_50 = wr.cold_open_count()
+  debug_assert(
+    opens_after_50 == opens_after_first,
+    "R6 P1-2 expected 0 extra cold opens across 50 unchanged checks, before=" + opens_after_first.to_string() + " after=" + opens_after_50.to_string(),
+  )
+
+  // Deleting a cold file invalidates `no_progress_sig` so compaction re-evaluates cleanly.
+  let del_w = host_shim::wall_ms() + 60000L
+  debug_assert(match wr.delete_file(paths[0], now_ms=del_w) { Ok(true) => true; _ => false }, "delete cold file")
+  let _ = wr.compact_if_needed(wall_ms=del_w)
+  debug_assert(
+    wr.cold_open_count() > opens_after_50,
+    "R6 P1-2 deleting a cold file must invalidate no_progress_sig and re-evaluate",
+  )
+  wr.close()
+  let _ = main_db.close()
+  host_native::release_shell()
+}
+
+test "history_sidecar_v3_prb_r6: P1-3 real-clock continuous fg_read never starves background scan" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("prb-r6-p13-nostarve")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let _ = fs::create_dir_all(w, dir + "/search-index")
+  let (main_p, main_db) = rhs_open_db(dir)
+  let wall = host_shim::wall_ms() + 60000L
+
+  let n_files = 4
+  let files : Array[(String, String)] = []
+  for i in 0..<n_files {
+    let fp = dir + "/ns_" + i.to_string() + ".jsonl"
+    let sb = StringBuilder::new()
+    for _ in 0..<40 {
+      sb.write_string(rhs_make_line("2026-10-18T08:00:00Z", prb_r5_unique_grams_line("r6ns" + i.to_string(), 24)))
+    }
+    rhs_write(fp, sb.to_string())
+    files.push((fp, "claude"))
+  }
+  let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=32L, wall_ms=wall) {
+    Ok(x) => x
+    Err(e) => panic("open wr: " + e)
+  }
+  let _ = wr.set_synchronous_normal()
+  let b = ReadIndexBuilder::new(main_p, host_runtime::CancelToken::new(), handover_open=true)
+  let st = HistorySidecarWorkerState::new()
+  st.writer = Some(wr)
+  st.scan_initialized = true
+  st.scan_done = false
+  st.scan_paths = files
+  st.scan_path_idx = 0
+  st.startup_seal_checked = true
+  st.opened_had_seal = true
+  st.rebuild_fid = sql_db::file_id_of(main_p).unwrap_or("")
+  let stop_fg = AtomicInt::new(0)
+  let fg_started : Channel[Bool] = Channel::new(1)
+  let fg_done : Channel[Bool] = Channel::new(1)
+
+  // Real-clock continuous `with_fg_read` contention (zero frozen clock, zero artificial delay).
+  scope(w, fn(s) {
+    spawn(s, fn() -> Unit {
+      let mut sent = false
+      while stop_fg.load() == 0 {
+        host_upkeep::with_fg_read(fn() -> Unit {
+          if !sent {
+            sent = true
+            let _ = fg_started.send(true)
+          }
+          // Brief busy work inside fg read window so active_fg_reads stays > 0 almost continuously.
+          let mut acc = 0
+          for k in 0..<20000 { acc = acc + k }
+          if acc < 0 { panic("unreachable") }
+        })
+      }
+      let _ = fg_done.send(true)
+    })
+    debug_assert(fg_started.recv_timeout(5000L) is Ok(Some(true)), "fg thread started")
+    // Match `v3_prb_test.pion:286` so foreground-read yielding actually engages until
+    // `fg_yield_streak >= 3` overrides it.
+    b.last_work_was_bg.store(1)
+    let mut steps = 0
+    let mut yields = 0
+    let mut max_streak = 0
+    let mut prev_streak = 0
+    let mut saw_override_reset = false
+    // Real ticking clock shifted ahead of freshly created file mtimes to avoid same-ms racy skip.
+    let wall_fn = fn() -> Int64 { host_shim::wall_ms() + 60000L }
+    while !st.scan_done && steps < 200 {
+      steps = steps + 1
+      match b.step_history_sidecar(Some(main_db), st, wall_override=Some(wall_fn), w_opt=Some(w)) {
+        Ok(_) => ()
+        Err(builders_core::StepError::Sql(se)) if se.code == 5 => ()
+        Err(_) => panic("R6 P1-3 step error")
+      }
+      if st.fg_yield_streak > prev_streak {
+        yields = yields + 1
+        if st.fg_yield_streak > max_streak {
+          max_streak = st.fg_yield_streak
+        }
+      } else if prev_streak >= 3 && st.fg_yield_streak == 0 {
+        saw_override_reset = true
+      }
+      prev_streak = st.fg_yield_streak
+    }
+    stop_fg.store(1)
+    debug_assert(fg_done.recv_timeout(5000L) is Ok(Some(true)), "fg thread stopped")
+    debug_assert(yields >= 3 && max_streak >= 3 && saw_override_reset, "R6 P1-3 expected >= 3 fg-read yields followed by override reset, got yields=" + yields.to_string() + " max_streak=" + max_streak.to_string() + " reset=" + saw_override_reset.to_string())
+  })
+  debug_assert(st.scan_done, "R6 P1-3 background scan starved under continuous real-clock fg_read")
+  match st.writer {
+    Some(wr) => { let _ = wr.seal_hot(wall_ms=wall); wr.close(); st.writer = None }
+    None => ()
+  }
+  let rd = match builders_search::HistorySegmentReader::open_fast(dir, wall_ms=wall) {
+    Ok(x) => x; Err(e) => panic("open rd: " + e)
+  }
+  for i in 0..<n_files {
+    debug_assert(prb_r6_count_hits(rd, w, files, "r6ns" + i.to_string(), wall) >= 1, "R6 P1-3 missing indexed file " + i.to_string())
+  }
+  rd.close()
+  let _ = main_db.close()
+  host_native::release_shell()
+}
+
+test "history_sidecar_v3_prb_r6: P2-4a mid-seal cancel in Phase 1 and Phase 3 preserves integrity and exact queries" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("prb-r6-p24a-midseal")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let _ = fs::create_dir_all(w, dir + "/search-index")
+  let (main_p, main_db) = rhs_open_db(dir)
+  let wall = host_shim::wall_ms() + 60000L
+
+  let fp_old = dir + "/old448.jsonl"
+  prb_write_dense(w, fp_old, 71, 448)
+  let fp_br = dir + "/br80.jsonl"
+  let bsb = StringBuilder::new()
+  for b in 0..<80 {
+    for e in 0..<32 {
+      let line_tok = if b == 0 && e == 0 {
+        prb_r5_unique_grams_line("r6brhead", 40)
+      } else if b == 79 && e == 0 {
+        prb_r5_unique_grams_line("r6brtail", 40)
+      } else {
+        prb_r5_unique_grams_line("r6bm" + b.to_string() + "e" + e.to_string(), 8)
+      }
+      bsb.write_string(rhs_make_line("2026-10-18T08:00:00Z", line_tok))
+    }
+  }
+  rhs_write(fp_br, bsb.to_string())
+
+  let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=32L, wall_ms=wall) {
+    Ok(x) => x; Err(e) => panic("open wr: " + e)
+  }
+  let _ = wr.set_synchronous_normal()
+  debug_assert(wr.index_file(fp_old, "claude", now_ms=wall, world=Some(w), wall_ms=wall).is_ok(), "idx old448")
+  let hp = wr.hot_db_path()
+  let ro = match sql_db::Db::attach_isolated(hp, 500) {
+    Ok(d) => d; Err(e) => panic("attach ro: " + e.message)
+  }
+  let rd = match builders_search::HistorySegmentReader::open_fast(dir, wall_ms=wall) {
+    Ok(x) => x; Err(e) => panic("open rd: " + e)
+  }
+  let pair_files = [(fp_old, "claude"), (fp_br, "claude")]
+
+  // 1) Cancel during Phase 1 (after slice 0 sets sealing_chunk = 0 while sealed_max_chunk = -1).
+  let p1_cancel = Some(fn() -> Bool {
+    let (sc, smc) = prb_r6_read_seal_state(ro)
+    sc == 0L && smc == -1L
+  })
+  let r1 = wr.index_file(fp_br, "claude", now_ms=wall, world=Some(w), wall_ms=wall, is_tx_cancelled=p1_cancel)
+  debug_assert(match r1 { Err("cancelled") => true; _ => false }, "R6 P2-4a expected Phase 1 Err(cancelled)")
+  let (sc1, smc1) = prb_r6_read_seal_state(ro)
+  debug_assert(sc1 == 0L && smc1 == -1L, "R6 P2-4a expected Phase 1 state sc=0 smc=-1, got sc=" + sc1.to_string() + " smc=" + smc1.to_string())
+  debug_assert(match wr.verify_integrity() { Ok(true) => true; _ => false }, "R6 P2-4a verify_integrity after Phase 1 cancel")
+  debug_assert(prb_r6_count_hits(rd, w, [(fp_old, "claude")], "prbsh71b0", wall) == 1, "R6 P2-4a old hit exact after Phase 1 cancel")
+  // Querying `fp_br` via HistorySidecarReader directly confirms partial Phase 1 postings are invisible.
+  let s_rd = match builders_search::HistorySidecarReader::open_fast(hp, wall_ms=wall, format_version=builders_search::HISTORY_SIDECAR_FORMAT_V3) {
+    Ok(x) => x; Err(e) => panic("R6 P2-4a open_fast after Phase 1 cancel: " + e)
+  }
+  match s_rd.query(["r6brhead"], allow_full_verify=true, wall_ms=wall) {
+    Ok(builders_search::HistorySidecarLookup::Hits(h)) => debug_assert(h.candidate_blocks() == 0, "R6 P2-4a partial bridge must be invisible after Phase 1 cancel")
+    Ok(builders_search::HistorySidecarLookup::NoGrams) => ()
+    Ok(builders_search::HistorySidecarLookup::NotReady) => ()
+    Err(e) => panic("R6 P2-4a sidecar query err after Phase 1 cancel: " + e)
+  }
+  s_rd.close()
+
+  // 2) Resume and cancel during Phase 3 (after Phase 2 flips sealed_max_chunk = 0 while sealing_chunk = 0).
+  let p3_cancel = Some(fn() -> Bool {
+    let (sc, smc) = prb_r6_read_seal_state(ro)
+    sc == 0L && smc == 0L
+  })
+  let r2 = wr.index_file(fp_br, "claude", now_ms=wall, world=Some(w), wall_ms=wall, is_tx_cancelled=p3_cancel)
+  debug_assert(match r2 { Err("cancelled") => true; _ => false }, "R6 P2-4a expected Phase 3 Err(cancelled)")
+  let (sc2, smc2) = prb_r6_read_seal_state(ro)
+  debug_assert(sc2 == 0L && smc2 == 0L, "R6 P2-4a expected Phase 3 state sc=0 smc=0, got sc=" + sc2.to_string() + " smc=" + smc2.to_string())
+  debug_assert(match wr.verify_integrity() { Ok(true) => true; _ => false }, "R6 P2-4a verify_integrity after Phase 3 cancel")
+  debug_assert(prb_r6_count_hits(rd, w, [(fp_old, "claude")], "prbsh71b0", wall) == 1, "R6 P2-4a old hit exact after Phase 3 cancel")
+  // While `fp_br` is still staged (status=1), its blocks must remain invisible to sidecar queries.
+  let s_rd3 = match builders_search::HistorySidecarReader::open_fast(hp, wall_ms=wall, format_version=builders_search::HISTORY_SIDECAR_FORMAT_V3) {
+    Ok(x) => x; Err(e) => panic("R6 P2-4a open_fast after Phase 3 cancel: " + e)
+  }
+  match s_rd3.query(["r6brhead"], allow_full_verify=true, wall_ms=wall) {
+    Ok(builders_search::HistorySidecarLookup::Hits(h)) => debug_assert(h.candidate_blocks() == 0, "R6 P2-4a staged bridge must stay invisible until status=0")
+    Ok(builders_search::HistorySidecarLookup::NoGrams) => ()
+    Ok(builders_search::HistorySidecarLookup::NotReady) => ()
+    Err(e) => panic("R6 P2-4a sidecar query err after Phase 3 cancel: " + e)
+  }
+  s_rd3.close()
+
+  // 3) Uninterrupted resume finishes Phase 3 drain and clears sealing_chunk == -1.
+  let w2 = host_shim::wall_ms() + 60000L
+  debug_assert(wr.index_file(fp_br, "claude", now_ms=w2, world=Some(w), wall_ms=w2).is_ok(), "R6 P2-4a resume completion")
+  let (sc3, smc3) = prb_r6_read_seal_state(ro)
+  debug_assert(sc3 == -1L && smc3 == 0L, "R6 P2-4a expected settled sc=-1 smc=0, got sc=" + sc3.to_string() + " smc=" + smc3.to_string())
+  debug_assert(match wr.verify_integrity() { Ok(true) => true; _ => false }, "R6 P2-4a verify_integrity after settle")
+  for tok in ["prbsh71b0", "r6brhead", "r6brtail"] {
+    debug_assert(prb_r6_count_hits(rd, w, pair_files, tok, w2) == 1, "R6 P2-4a settled hit exact for " + tok)
+  }
+
+  let _ = ro.close()
+  rd.close()
+  wr.close()
+  let _ = main_db.close()
+  host_native::release_shell()
+}
+
+test "history_sidecar_v3_prb_r6: P2-4b real 512-block seal under pinned reader keeps peak WAL <= 32 MiB" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let cap_bytes : Int64 = 32L * 1024L * 1024L
+  let dir = rhs_tmp("prb-r6-p24b-peakwal")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let _ = fs::create_dir_all(w, dir + "/search-index")
+  let (main_p, main_db) = rhs_open_db(dir)
+  let wall = host_shim::wall_ms() + 60000L
+
+  let fp_old = dir + "/old448.jsonl"
+  prb_write_dense(w, fp_old, 81, 448)
+  let fp_cross = dir + "/cross96.jsonl"
+  prb_write_dense(w, fp_cross, 82, 96)
+
+  let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=32L, wall_ms=wall) {
+    Ok(x) => x; Err(e) => panic("open wr: " + e)
+  }
+  let _ = wr.set_synchronous_normal()
+  debug_assert(wr.index_file(fp_old, "claude", now_ms=wall, world=Some(w), wall_ms=wall).is_ok(), "idx old448")
+  let hp = wr.hot_db_path()
+  let pin = match sql_db::Db::attach_isolated(hp, 250) { Ok(d) => d; Err(e) => panic("pin: " + e.message) }
+  let _ = pin.exec("BEGIN"); let _ = pin.exec("SELECT count(*) FROM meta")
+
+  let _ = wr.take_wal_telemetry()
+  let res = wr.index_file(fp_cross, "claude", now_ms=wall, world=Some(w), wall_ms=wall)
+  let (peak_wal, _, _) = wr.take_wal_telemetry()
+  let _ = pin.exec("ROLLBACK"); let _ = pin.close()
+
+  debug_assert(peak_wal > 0L && peak_wal <= cap_bytes, "R6 P2-4b pre-truncate peak WAL exceeded 32 MiB: " + peak_wal.to_string())
+  match res {
+    Ok(_) => ()
+    Err("seal_checkpoint_busy") => {
+      let w2 = host_shim::wall_ms() + 60000L
+      debug_assert(wr.index_file(fp_cross, "claude", now_ms=w2, world=Some(w), wall_ms=w2).is_ok(), "R6 P2-4b resume after unpin")
+    }
+    Err(e) => panic("R6 P2-4b unexpected err: " + e)
+  }
+  debug_assert(wr.seal_hot(wall_ms=wall).is_ok(), "seal_hot")
+  debug_assert(wr.verify_integrity() is Ok(true), "verify_integrity after unpin seal")
+  wr.close()
+  let _ = main_db.close()
+  host_native::release_shell()
+}
+
+fn prb_r7_shared_wide_line(e : Int) -> String {
+  // 32 lines x 350 distinct 3-letter tokens (~1,400 B/line, well under 4 KiB per-message text cap)
+  // yields ~12,728 unique trigrams per block (7 sub-tx slices of <= 2,048, strictly <= 16,384).
+  let alpha = "abcdefghijklmnopqrstuvwxy"
+  let sb = StringBuilder::new()
+  for j in 0..<350 {
+    let i = e * 350 + j
+    let c0 = alpha.slice(i % 25, (i % 25) + 1)
+    let c1 = alpha.slice((i / 25) % 25, ((i / 25) % 25) + 1)
+    let c2 = alpha.slice((i / 625) % 25, ((i / 625) % 25) + 1)
+    if j > 0 { sb.write_string(" ") }
+    sb.write_string(c0 + c1 + c2)
+  }
+  sb.to_string()
+}
+
+fn prb_r7_write_shared_wide_block(sb : StringBuilder, tag : String) -> Unit {
+  for e in 0..<32 {
+    let prefix = if e == 0 && tag != "" { tag + " " } else { "" }
+    sb.write_string(rhs_make_line("2026-10-18T08:00:00Z", prefix + prb_r7_shared_wide_line(e)))
+  }
+}
+
+test "history_sidecar_v3_prb_r7: P1-1 sentinel sb_trig with ~12.7k shared grams stays <= 32 MiB WAL" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let cap_bytes : Int64 = 32L * 1024L * 1024L
+  let dir = rhs_tmp("prb-r7-p11-trigcap")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let _ = fs::create_dir_all(w, dir + "/search-index")
+  let (main_p, main_db) = rhs_open_db(dir)
+  let wall = host_shim::wall_ms() + 60000L
+
+  let wide_lines : Array[String] = []
+  for e in 0..<32 { wide_lines.push(prb_r7_shared_wide_line(e)) }
+  let fp = dir + "/r7_p11_512.jsonl"
+  let sb = StringBuilder::new()
+  // 250 dense blocks sharing ~12.7k unique grams (32 wide lines each, < 4 KiB/line).
+  for b in 0..<250 {
+    for e in 0..<32 {
+      let prefix = if b == 0 && e == 0 { "r7p11head " } else { "" }
+      sb.write_string(rhs_make_line("2026-10-18T08:00:00Z", prefix + wide_lines[e]))
+    }
+  }
+  // 261 narrow blocks to finish chunk 0 (bids 1..511 total = 511 blocks).
+  for b in 0..<261 {
+    let tag = if b == 0 { "r7p11narrow" } else { "n" + b.to_string() }
+    sb.write_string(rhs_make_line("2026-10-18T08:00:00Z", tag))
+    for _ in 0..<31 {
+      sb.write_string(rhs_make_line("2026-10-18T08:00:00Z", "a"))
+    }
+  }
+  // Boundary sentinel block (`sb_trig`, bid 512) sharing the exact same ~12.7k unique grams.
+  for e in 0..<32 {
+    let prefix = if e == 0 { "r7p11trig " } else { "" }
+    sb.write_string(rhs_make_line("2026-10-18T08:00:00Z", prefix + wide_lines[e]))
+  }
+  rhs_write(fp, sb.to_string())
+
+  let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=32L, wall_ms=wall) {
+    Ok(x) => x; Err(e) => panic("open wr: " + e)
+  }
+  let _ = wr.set_synchronous_normal()
+  let _ = wr.take_wal_telemetry()
+  let idx_res = wr.index_file(fp, "claude", now_ms=wall, world=Some(w), wall_ms=wall)
+  let (peak_wal, _, _) = wr.take_wal_telemetry()
+  debug_assert(peak_wal > 0L && peak_wal <= cap_bytes, "R7 P1-1 peak WAL exceeded 32 MiB: " + peak_wal.to_string())
+  match idx_res {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, blks, _)) => {
+      debug_assert(blks == 512, "R7 P1-1 expected 512 blocks, got " + blks.to_string())
+    }
+    Ok(_) => panic("R7 P1-1 expected IndexedFull")
+    Err(e) => panic("R7 P1-1 index_file failed: " + e)
+  }
+  debug_assert(!wr.has_in_session_staged(), "R7 P1-1 expected no lingering in_session_staged_fids")
+  let hp = wr.hot_db_path()
+  let ro = match sql_db::Db::attach_isolated(hp, 500) {
+    Ok(d) => d; Err(e) => panic("attach ro: " + e.message)
+  }
+  let mut unidx_cnt = -1L
+  let _ = ro.each_row_args("SELECT count(*) FROM blocks WHERE unindexed = 1", [], fn(c : sql_db::RowCursor) -> Unit {
+    unidx_cnt = c.strict_i64(0).unwrap_or(-1L)
+  })
+  let _ = ro.close()
+  debug_assert(unidx_cnt == 0L, "R7 P1-1 expected 0 unindexed blocks after trig_slices finished, got " + unidx_cnt.to_string())
+  debug_assert(wr.verify_integrity() is Ok(true), "R7 P1-1 verify_integrity")
+  debug_assert(wr.seal_hot(wall_ms=wall).is_ok(), "R7 P1-1 seal_hot")
+  let rd = match builders_search::HistorySegmentReader::open_fast(dir, wall_ms=wall) {
+    Ok(x) => x; Err(e) => panic("open rd: " + e)
+  }
+  let files = [(fp, "claude")]
+  for tok in ["r7p11head", "r7p11narrow", "r7p11trig"] {
+    debug_assert(prb_r6_count_hits(rd, w, files, tok, wall) == 1, "R7 P1-1 expected hit for " + tok)
+  }
+  rd.close()
+  wr.close()
+  let _ = main_db.close()
+  host_native::release_shell()
+}
+
+test "history_sidecar_v3_prb_r7: P1-2 plain jsonl Phase 3 cancel resumes from indexed_size > 0 and rolls cold" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("prb-r7-p12-resume")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let _ = fs::create_dir_all(w, dir + "/search-index")
+  let (main_p, main_db) = rhs_open_db(dir)
+  let wall = host_shim::wall_ms() + 60000L
+
+  let fp_old = dir + "/old448.jsonl"
+  prb_write_dense(w, fp_old, 91, 448)
+  let fp_mb = dir + "/mb80.jsonl"
+  let mb_sb = StringBuilder::new()
+  for b in 0..<80 {
+    for e in 0..<32 {
+      let tok = if b == 0 && e == 0 {
+        prb_r5_unique_grams_line("r7p12head", 32)
+      } else if b == 63 && e == 0 {
+        prb_r5_unique_grams_line("r7p12mid", 32)
+      } else if b == 79 && e == 0 {
+        prb_r5_unique_grams_line("r7p12tail", 32)
+      } else {
+        prb_r5_unique_grams_line("r7pm" + b.to_string() + "e" + e.to_string(), 8)
+      }
+      mb_sb.write_string(rhs_make_line("2026-10-18T08:00:00Z", tok))
+    }
+  }
+  let mb_content = mb_sb.to_string()
+  let mb_size = mb_content.length().to_int64()
+  rhs_write(fp_mb, mb_content)
+
+  let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=32L, wall_ms=wall) {
+    Ok(x) => x; Err(e) => panic("open wr: " + e)
+  }
+  let _ = wr.set_synchronous_normal()
+  debug_assert(wr.index_file(fp_old, "claude", now_ms=wall, world=Some(w), wall_ms=wall).is_ok(), "idx old448")
+  let hp = wr.hot_db_path()
+  let ro = match sql_db::Db::attach_isolated(hp, 500) {
+    Ok(d) => d; Err(e) => panic("attach ro: " + e.message)
+  }
+
+  let p3_cancel = Some(fn() -> Bool {
+    let (sc, smc) = prb_r6_read_seal_state(ro)
+    sc == 0L && smc == 0L
+  })
+  let r1 = wr.index_file(fp_mb, "claude", now_ms=wall, world=Some(w), wall_ms=wall, is_tx_cancelled=p3_cancel)
+  debug_assert(match r1 { Err("cancelled") => true; _ => false }, "R7 P1-2 expected Phase 3 Err(cancelled)")
+  let (sc1, smc1) = prb_r6_read_seal_state(ro)
+  debug_assert(sc1 == 0L && smc1 == 0L, "R7 P1-2 expected sc=0 smc=0 after Phase 3 cancel, got sc=" + sc1.to_string() + " smc=" + smc1.to_string())
+
+  let mut st_status = -1L
+  let mut st_idx_sz = -1L
+  let _ = ro.each_row_args(
+    "SELECT status, indexed_size FROM files WHERE path = ?1",
+    [sql_db::SqlArg::Str(fp_mb)],
+    fn(c : sql_db::RowCursor) -> Unit {
+      st_status = c.strict_i64(0).unwrap_or(-1L)
+      st_idx_sz = c.strict_i64(1).unwrap_or(-1L)
+    },
+  )
+  debug_assert(st_status == 1L && st_idx_sz > 0L && st_idx_sz < mb_size, "R7 P1-2 expected valid staged row with 0 < indexed_size < file_size, got status=" + st_status.to_string() + " idx_sz=" + st_idx_sz.to_string() + " mb_size=" + mb_size.to_string())
+  debug_assert(wr.verify_integrity() is Ok(true), "R7 P1-2 verify_integrity after Phase 3 cancel")
+
+  // Retry must resume from `indexed_size > 0` (remaining 16 tail blocks), NOT rebuild from byte 0.
+  let w2 = host_shim::wall_ms() + 60000L
+  match wr.index_file(fp_mb, "claude", now_ms=w2, world=Some(w), wall_ms=w2) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, added, _)) => {
+      debug_assert(added == 16, "R7 P1-2 expected resume to add 16 tail blocks (not 80), got " + added.to_string())
+    }
+    Ok(_) => panic("R7 P1-2 expected IndexedFull on resume")
+    Err(e) => panic("R7 P1-2 resume failed: " + e)
+  }
+  let (sc2, smc2) = prb_r6_read_seal_state(ro)
+  debug_assert(sc2 == -1L && smc2 == 0L, "R7 P1-2 expected settled sc=-1 smc=0, got sc=" + sc2.to_string() + " smc=" + smc2.to_string())
+  debug_assert(!wr.has_in_session_staged(), "R7 P1-2 expected in_session_staged_fids cleared after final flip")
+  debug_assert(wr.verify_integrity() is Ok(true), "R7 P1-2 verify_integrity after resume")
+  let _ = ro.close()
+
+  // Roll hot to cold must NOT be blocked by lingering `in_session_staged_fids`.
+  match wr.roll_hot_to_cold(wall_ms=w2) {
+    Ok(rolled) => debug_assert(rolled, "R7 P1-2 expected roll_hot_to_cold to succeed")
+    Err(e) => panic("R7 P1-2 roll_hot_to_cold failed: " + e)
+  }
+  let rd = match builders_search::HistorySegmentReader::open_fast(dir, wall_ms=w2) {
+    Ok(x) => x; Err(e) => panic("open rd: " + e)
+  }
+  let pair_files = [(fp_old, "claude"), (fp_mb, "claude")]
+  for tok in ["prbsh91b0", "r7p12head", "r7p12mid", "r7p12tail"] {
+    debug_assert(prb_r6_count_hits(rd, w, pair_files, tok, w2) == 1, "R7 P1-2 exact hit missing for " + tok)
+  }
+  rd.close()
+  wr.close()
+  let _ = main_db.close()
+  host_native::release_shell()
+}
+
+test "history_sidecar_v3_prb_r8: P1 256KiB byte-capped boundary block snapshots and resumes" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("prb-r8-p1-256k")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let _ = fs::create_dir_all(w, dir + "/search-index")
+  let (main_p, main_db) = rhs_open_db(dir)
+  let wall = host_shim::wall_ms() + 60000L
+
+  let fp_old = dir + "/old448.jsonl"
+  prb_write_dense(w, fp_old, 93, 448)
+  // Build ~65 byte-capped blocks (12 lines x ~20.5 KiB each -> closes at ~246 KiB / 13th line,
+  // never reaching 32 lines) so bid 512 is a 256 KiB-shaped boundary block.
+  let pad_sb = StringBuilder::new()
+  for _ in 0..<2050 { pad_sb.write_string("0123456789") }
+  let pad_body = pad_sb.to_string()
+  let fp_big = dir + "/big_256k.jsonl"
+  let sb = StringBuilder::new()
+  for b in 0..<66 {
+    for e in 0..<12 {
+      let tag = if b == 0 && e == 0 {
+        "r8p1head "
+      } else if b == 63 && e == 0 {
+        "r8p1trig "
+      } else if b == 65 && e == 11 {
+        "r8p1tail "
+      } else {
+        "r8b" + b.to_string() + "e" + e.to_string() + " "
+      }
+      sb.write_string(rhs_make_line("2026-10-18T08:00:00Z", tag + pad_body))
+    }
+  }
+  let big_content = sb.to_string()
+  let big_size = big_content.length().to_int64()
+  rhs_write(fp_big, big_content)
+
+  let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=32L, wall_ms=wall) {
+    Ok(x) => x; Err(e) => panic("open wr: " + e)
+  }
+  let _ = wr.set_synchronous_normal()
+  debug_assert(wr.index_file(fp_old, "claude", now_ms=wall, world=Some(w), wall_ms=wall).is_ok(), "idx old448")
+  let hp = wr.hot_db_path()
+  let ro = match sql_db::Db::attach_isolated(hp, 500) {
+    Ok(d) => d; Err(e) => panic("attach ro: " + e.message)
+  }
+  let p3_cancel = Some(fn() -> Bool {
+    let (sc, smc) = prb_r6_read_seal_state(ro)
+    sc == 0L && smc == 0L
+  })
+  let r1 = wr.index_file(fp_big, "claude", now_ms=wall, world=Some(w), wall_ms=wall, is_tx_cancelled=p3_cancel)
+  debug_assert(match r1 { Err("cancelled") => true; _ => false }, "R8 P1 expected Phase 3 Err(cancelled)")
+  let mut st_status = -1L
+  let mut st_idx_sz = -1L
+  let _ = ro.each_row_args(
+    "SELECT status, indexed_size FROM files WHERE path = ?1",
+    [sql_db::SqlArg::Str(fp_big)],
+    fn(c : sql_db::RowCursor) -> Unit {
+      st_status = c.strict_i64(0).unwrap_or(-1L)
+      st_idx_sz = c.strict_i64(1).unwrap_or(-1L)
+    },
+  )
+  debug_assert(st_status == 1L && st_idx_sz > 0L && st_idx_sz < big_size, "R8 P1 expected valid 256KiB staged row with 0 < indexed_size < size, got status=" + st_status.to_string() + " idx_sz=" + st_idx_sz.to_string() + " size=" + big_size.to_string())
+  debug_assert(wr.verify_integrity() is Ok(true), "R8 P1 verify_integrity after Phase 3 cancel")
+
+  let w2 = host_shim::wall_ms() + 60000L
+  match wr.index_file(fp_big, "claude", now_ms=w2, world=Some(w), wall_ms=w2) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, added, _)) => {
+      debug_assert(added > 0 && added < 10, "R8 P1 expected resume to add only tail blocks after bid 512, got " + added.to_string())
+    }
+    Ok(_) => panic("R8 P1 expected IndexedFull on resume")
+    Err(e) => panic("R8 P1 resume failed: " + e)
+  }
+  let mut unidx_cnt = -1L
+  let _ = ro.each_row_args("SELECT count(*) FROM blocks WHERE unindexed = 1", [], fn(c : sql_db::RowCursor) -> Unit {
+    unidx_cnt = c.strict_i64(0).unwrap_or(-1L)
+  })
+  let _ = ro.close()
+  debug_assert(unidx_cnt == 0L, "R8 P1 expected 0 unindexed blocks after resume, got " + unidx_cnt.to_string())
+  debug_assert(!wr.has_in_session_staged(), "R8 P1 expected no lingering staged fid")
+  debug_assert(wr.verify_integrity() is Ok(true), "R8 P1 verify_integrity after resume")
+  let rd = match builders_search::HistorySegmentReader::open_fast(dir, wall_ms=w2) {
+    Ok(x) => x; Err(e) => panic("open rd: " + e)
+  }
+  let pair_files = [(fp_old, "claude"), (fp_big, "claude")]
+  for tok in ["prbsh93b0", "r8p1head", "r8p1trig", "r8p1tail"] {
+    debug_assert(prb_r6_count_hits(rd, w, pair_files, tok, w2) == 1, "R8 P1 exact hit missing for " + tok)
+  }
+  rd.close()
+  wr.close()
+  let _ = main_db.close()
+  host_native::release_shell()
+}
+
+test "history_sidecar_v3_prb_r8: P2-1 mid trig_slices cancel resumes with 0 unindexed blocks" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("prb-r8-p21-trigcancel")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let _ = fs::create_dir_all(w, dir + "/search-index")
+  let (main_p, main_db) = rhs_open_db(dir)
+  let wall = host_shim::wall_ms() + 60000L
+
+  let fp_old = dir + "/old448.jsonl"
+  prb_write_dense(w, fp_old, 95, 448)
+  let fp = dir + "/r8_p21_trig.jsonl"
+  let sb = StringBuilder::new()
+  // 63 narrow blocks fill bids 449..511; bid 512 (`sb_trig`) carries ~12.7k unique grams -> 7 slices.
+  for b in 0..<63 {
+    let tag = if b == 0 { "r8p21head" } else { "r8p21n" + b.to_string() }
+    sb.write_string(rhs_make_line("2026-10-18T08:00:00Z", tag))
+    for _ in 0..<31 {
+      sb.write_string(rhs_make_line("2026-10-18T08:00:00Z", "a"))
+    }
+  }
+  prb_r7_write_shared_wide_block(sb, "r8p21trig")
+  rhs_write(fp, sb.to_string())
+
+  let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=32L, wall_ms=wall) {
+    Ok(x) => x; Err(e) => panic("open wr: " + e)
+  }
+  let _ = wr.set_synchronous_normal()
+  debug_assert(wr.index_file(fp_old, "claude", now_ms=wall, world=Some(w), wall_ms=wall).is_ok(), "idx old448")
+  let hp = wr.hot_db_path()
+  let ro = match sql_db::Db::attach_isolated(hp, 500) {
+    Ok(d) => d; Err(e) => panic("attach ro: " + e.message)
+  }
+
+  let trig_cancel = Some(fn() -> Bool {
+    let mut u = 0L
+    let _ = ro.each_row_args("SELECT count(*) FROM blocks WHERE unindexed = 1", [], fn(c : sql_db::RowCursor) -> Unit {
+      u = c.strict_i64(0).unwrap_or(0L)
+    })
+    u > 0L
+  })
+  let r1 = wr.index_file(fp, "claude", now_ms=wall, world=Some(w), wall_ms=wall, is_tx_cancelled=trig_cancel)
+  let r1_tag = match r1 { Err(e) => "err:" + e; Ok(_) => "ok" }
+  let (sc_dbg, smc_dbg) = prb_r6_read_seal_state(ro)
+  debug_assert(match r1 { Err("cancelled") => true; _ => false }, "R8 P2-1 expected mid-trig_slices Err(cancelled), got " + r1_tag + " sc=" + sc_dbg.to_string() + " smc=" + smc_dbg.to_string())
+  let mut mid_unidx = -1L
+  let _ = ro.each_row_args("SELECT count(*) FROM blocks WHERE unindexed = 1", [], fn(c : sql_db::RowCursor) -> Unit {
+    mid_unidx = c.strict_i64(0).unwrap_or(-1L)
+  })
+  debug_assert(mid_unidx == 1L, "R8 P2-1 expected 1 deferred unindexed trig block at cancel point, got " + mid_unidx.to_string())
+  let mut mid_idx_sz = -1L
+  let mut mid_status = -1L
+  let _ = ro.each_row_args("SELECT indexed_size, status FROM files WHERE path = ?1", [sql_db::SqlArg::Str(fp)], fn(c : sql_db::RowCursor) -> Unit {
+    mid_idx_sz = c.strict_i64(0).unwrap_or(-1L)
+    mid_status = c.strict_i64(1).unwrap_or(-1L)
+  })
+  debug_assert(mid_status == 1L && mid_idx_sz > 0L, "R8 P2-1 expected staged files row covering t_blk mid-trig_slices, got status=" + mid_status.to_string() + " indexed_size=" + mid_idx_sz.to_string())
+  debug_assert(wr.verify_integrity() is Ok(true), "R8 P2-1 verify_integrity after mid-trig_slices cancel")
+
+  let w2 = host_shim::wall_ms() + 60000L
+  debug_assert(wr.index_file(fp, "claude", now_ms=w2, world=Some(w), wall_ms=w2).is_ok(), "R8 P2-1 resume failed")
+  let mut end_unidx = -1L
+  let _ = ro.each_row_args("SELECT count(*) FROM blocks WHERE unindexed = 1", [], fn(c : sql_db::RowCursor) -> Unit {
+    end_unidx = c.strict_i64(0).unwrap_or(-1L)
+  })
+  let _ = ro.close()
+  debug_assert(end_unidx == 0L, "R8 P2-1 expected 0 unindexed blocks after resume, got " + end_unidx.to_string())
+  debug_assert(!wr.has_in_session_staged(), "R8 P2-1 expected no lingering staged fid")
+  debug_assert(wr.verify_integrity() is Ok(true), "R8 P2-1 verify_integrity after resume")
+  let rd = match builders_search::HistorySegmentReader::open_fast(dir, wall_ms=w2) {
+    Ok(x) => x; Err(e) => panic("open rd: " + e)
+  }
+  let pair_files = [(fp_old, "claude"), (fp, "claude")]
+  for tok in ["prbsh95b0", "r8p21head", "r8p21trig"] {
+    debug_assert(prb_r6_count_hits(rd, w, pair_files, tok, w2) == 1, "R8 P2-1 exact hit missing for " + tok)
+  }
+  rd.close()
+  wr.close()
+  let _ = main_db.close()
+  host_native::release_shell()
+}

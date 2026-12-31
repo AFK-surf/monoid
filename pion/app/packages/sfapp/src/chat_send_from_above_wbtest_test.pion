@@ -42,7 +42,7 @@ fn csa_open(screen : (String, Double, Double, Int)) -> ui::Tester {
   new_run()
   sffixture::fix_pace.v = csa_pace
   let src = sffixture::fixture("chat")
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, loc="src/sfapp/chat_send_from_above_wbtest.mbt:39:11-39:89@stillfail")
   t.set_rows_on_pixels(true)
   nav_rested(t)

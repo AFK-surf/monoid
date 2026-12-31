@@ -7,37 +7,283 @@
 import "base_codec"
 import "core_bus"
 import "i18n"
-import "regex"
 import "views"
 
-// Unicode's White_Space (`client/core-ts/src/whitespace.ts`).
-let g_hp_ws : regex::Regex = ts_re("[\\t\\n\\x0B\\x0C\\r \\u{85}\\u{A0}\\u{1680}\\u{2000}-\\u{200A}\\u{2028}\\u{2029}\\u{202F}\\u{205F}\\u{3000}]+")
+// Shared UTF-8 and byte scanners used by `history_place` and `history_words`.
+/// Byte length (1..4) of a valid UTF-8 scalar at `i` within `[i, to)`, or 0 if invalid.
+fn hw_utf8_len(s : String, i : Int, to : Int) -> Int {
+  if i >= to { return 0 }
+  let b0 = s.code_unit_at(i)
+  if b0 < 0x80 { return 1 }
+  if b0 >= 0xC2 && b0 <= 0xDF { return if i + 1 < to && (s.code_unit_at(i + 1) & 0xC0) == 0x80 { 2 } else { 0 } }
+  if b0 >= 0xE0 && b0 <= 0xEF && i + 2 < to {
+    let b1 = s.code_unit_at(i + 1)
+    if (s.code_unit_at(i + 2) & 0xC0) != 0x80 { return 0 }
+    if b0 == 0xE0 { return if b1 >= 0xA0 && b1 <= 0xBF { 3 } else { 0 } }
+    if b0 == 0xED { return if b1 >= 0x80 && b1 <= 0x9F { 3 } else { 0 } }
+    return if (b1 & 0xC0) == 0x80 { 3 } else { 0 }
+  }
+  if b0 >= 0xF0 && b0 <= 0xF4 && i + 3 < to {
+    let b1 = s.code_unit_at(i + 1)
+    if (s.code_unit_at(i + 2) & 0xC0) != 0x80 || (s.code_unit_at(i + 3) & 0xC0) != 0x80 { return 0 }
+    if b0 == 0xF0 { return if b1 >= 0x90 && b1 <= 0xBF { 4 } else { 0 } }
+    if b0 == 0xF4 { return if b1 >= 0x80 && b1 <= 0x8F { 4 } else { 0 } }
+    return if (b1 & 0xC0) == 0x80 { 4 } else { 0 }
+  }
+  0
+}
 
-let g_hp_trim : regex::Regex = ts_re(
-  "^[\\t\\n\\x0B\\x0C\\r \\u{85}\\u{A0}\\u{1680}\\u{2000}-\\u{200A}\\u{2028}\\u{2029}\\u{202F}\\u{205F}\\u{3000}]+|[\\t\\n\\x0B\\x0C\\r \\u{85}\\u{A0}\\u{1680}\\u{2000}-\\u{200A}\\u{2028}\\u{2029}\\u{202F}\\u{205F}\\u{3000}]+$",
-)
+fn hw_all_utf8(s : String, from : Int, to : Int) -> Bool {
+  let mut i = from
+  while i < to {
+    let k = if s.code_unit_at(i) < 0x80 { 1 } else { hw_utf8_len(s, i, to) }
+    if k == 0 { return false }
+    i += k
+  }
+  true
+}
 
-let g_hp_feishu_ts : regex::Regex = ts_re("^[A-Za-z0-9_-]+$")
+fn hw_dot_len(s : String, i : Int, to : Int) -> Int {
+  if i >= to { return 0 }
+  let b0 = s.code_unit_at(i)
+  if b0 < 0x80 { return if b0 == 10 || b0 == 13 { 0 } else { 1 } }
+  if b0 == 0xE2 && i + 2 < to && s.code_unit_at(i + 1) == 0x80 && (s.code_unit_at(i + 2) == 0xA8 || s.code_unit_at(i + 2) == 0xA9) { return 0 }
+  hw_utf8_len(s, i, to)
+}
 
-let g_hp_weixin_ts : regex::Regex = ts_re("^[A-Za-z0-9._-]+$")
+fn hw_skip_ns(s : String, from : Int, to : Int) -> Int {
+  let mut i = from
+  while i < to && ts_space_at(s, i, to) == 0 {
+    let k = hw_utf8_len(s, i, to)
+    if k == 0 { break }
+    i += k
+  }
+  i
+}
 
-let g_hp_telegram_topic : regex::Regex = ts_re("^[0-9]{1,12}$")
+fn hw_is_digit(b : Int) -> Bool { b >= 48 && b <= 57 }
 
-let g_hp_channel : regex::Regex = ts_re("^[A-Z0-9]+$")
+fn hw_skip_digits(s : String, from : Int, to : Int) -> Int {
+  let mut i = from
+  while i < to && hw_is_digit(s.code_unit_at(i)) { i += 1 }
+  i
+}
 
-let g_hp_digits : regex::Regex = ts_re("^[0-9]+$")
+fn hw_is_ascii_word(b : Int) -> Bool { (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 }
 
-let g_hp_slack_team : regex::Regex = ts_re("^[TE][A-Z0-9]{6,}$")
+fn hw_match_lit_to(s : String, pos : Int, to : Int, lit : String) -> Bool {
+  let m = lit.length()
+  if pos < 0 || pos + m > to { return false }
+  for i in 0..<m { if s.code_unit_at(pos + i) != lit.code_unit_at(i) { return false } }
+  true
+}
 
-let g_hp_comma_web : regex::Regex = ts_re("^https://[A-Za-z0-9._-]+(?::[0-9]{1,5})?(?:[/?#][^" + TS_S_IN + "\\x00-\\x1f]*)?$")
+fn hw_find_byte(s : String, from : Int, to : Int, target : Int) -> Int {
+  for i in from..<to { if s.code_unit_at(i) == target { return i } }
+  -1
+}
 
-let g_hp_comma_app : regex::Regex = ts_re("^comma(?:-[a-z0-9-]+)?://task/?\\?[^" + TS_S_IN + "#\\x00-\\x1f]+$")
+// Unicode White_Space (`client/core-ts/src/whitespace.ts`): includes U+0085, excludes U+FEFF
+// (differs from `present_tool_step.pion`'s `ts_space_*`, which follows JS `\s`).
+fn hp_space3(b0 : Int, b1 : Int, b2 : Int) -> Bool {
+  if b0 == 0xE2 {
+    if b1 == 0x80 { (b2 >= 0x80 && b2 <= 0x8A) || b2 == 0xA8 || b2 == 0xA9 || b2 == 0xAF } else { b1 == 0x81 && b2 == 0x9F }
+  } else if b0 == 0xE3 {
+    b1 == 0x80 && b2 == 0x80
+  } else if b0 == 0xE1 {
+    b1 == 0x9A && b2 == 0x80
+  } else {
+    false
+  }
+}
 
-let g_hp_trailing_slashes : regex::Regex = ts_re("/+$")
+fn hp_space_at(s : String, i : Int, to : Int) -> Int {
+  let b = s.code_unit_at(i)
+  if b < 0x80 {
+    return if b == 32 || (b >= 9 && b <= 13) { 1 } else { 0 }
+  }
+  if b == 0xC2 {
+    if i + 1 < to {
+      let b1 = s.code_unit_at(i + 1)
+      return if b1 == 0x85 || b1 == 0xA0 { 2 } else { 0 }
+    }
+    return 0
+  }
+  if b < 0xE1 || b > 0xE3 || i + 2 >= to {
+    return 0
+  }
+  if hp_space3(b, s.code_unit_at(i + 1), s.code_unit_at(i + 2)) { 3 } else { 0 }
+}
+
+fn hp_space_before(s : String, lo : Int, e : Int) -> Int {
+  let b = s.code_unit_at(e - 1)
+  if b < 0x80 {
+    return if b == 32 || (b >= 9 && b <= 13) { 1 } else { 0 }
+  }
+  if (b == 0x85 || b == 0xA0) && e - 2 >= lo && s.code_unit_at(e - 2) == 0xC2 {
+    return 2
+  }
+  if e - 3 >= lo && hp_space3(s.code_unit_at(e - 3), s.code_unit_at(e - 2), b) { 3 } else { 0 }
+}
 
 /// `whitespace.ts` `trim`.
 pub fn ws_trim(s : String) -> String {
-  g_hp_trim.replace_all(s, "")
+  let n = s.length()
+  let mut a = 0
+  while a < n {
+    let k = hp_space_at(s, a, n)
+    if k == 0 { break }
+    a += k
+  }
+  let mut b = n
+  while b > a {
+    let k = hp_space_before(s, a, b)
+    if k == 0 { break }
+    b -= k
+  }
+  if a == 0 && b == n {
+    s
+  } else if a >= b {
+    ""
+  } else {
+    s.slice(a, b)
+  }
+}
+
+fn hp_is_alnum_ascii(b : Int) -> Bool {
+  (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57)
+}
+
+fn hp_is_upper_digit(b : Int) -> Bool {
+  (b >= 65 && b <= 90) || (b >= 48 && b <= 57)
+}
+
+/// `^[A-Za-z0-9_-]+$`
+fn hp_is_feishu_ts(s : String, from : Int, to : Int) -> Bool {
+  if from >= to { return false }
+  for i in from..<to {
+    let b = s.code_unit_at(i)
+    if !hp_is_alnum_ascii(b) && b != 95 && b != 45 { return false }
+  }
+  true
+}
+
+/// `^[A-Za-z0-9._-]+$`
+fn hp_is_weixin_ts(s : String, from : Int, to : Int) -> Bool {
+  if from >= to { return false }
+  for i in from..<to {
+    let b = s.code_unit_at(i)
+    if !hp_is_alnum_ascii(b) && b != 46 && b != 95 && b != 45 { return false }
+  }
+  true
+}
+
+/// `^[0-9]+$`
+fn hp_is_digits(s : String, from : Int, to : Int) -> Bool {
+  if from >= to { return false }
+  for i in from..<to {
+    if !hw_is_digit(s.code_unit_at(i)) { return false }
+  }
+  true
+}
+
+/// `^[0-9]{1,12}$`
+fn hp_is_telegram_topic(s : String, from : Int, to : Int) -> Bool {
+  let len = to - from
+  len >= 1 && len <= 12 && hp_is_digits(s, from, to)
+}
+
+/// `^[A-Z0-9]+$`
+fn hp_is_channel(s : String, from : Int, to : Int) -> Bool {
+  if from >= to { return false }
+  for i in from..<to {
+    if !hp_is_upper_digit(s.code_unit_at(i)) { return false }
+  }
+  true
+}
+
+/// `^[TE][A-Z0-9]{6,}$`
+fn hp_is_slack_team(s : String) -> Bool {
+  let n = s.length()
+  if n < 7 { return false }
+  let b0 = s.code_unit_at(0)
+  if b0 != 84 && b0 != 69 { return false }
+  for i in 1..<n {
+    if !hp_is_upper_digit(s.code_unit_at(i)) { return false }
+  }
+  true
+}
+
+fn hp_valid_comma_tail(s : String, from : Int, to : Int, forbid_hash : Bool) -> Bool {
+  let mut i = from
+  while i < to {
+    let b = s.code_unit_at(i)
+    if b < 0x20 || (forbid_hash && b == 35) || ts_space_at(s, i, to) > 0 {
+      return false
+    }
+    let k = hw_utf8_len(s, i, to)
+    if k == 0 { return false }
+    i += k
+  }
+  true
+}
+
+/// `^https://[A-Za-z0-9._-]+(?::[0-9]{1,5})?(?:[/?#][^TS_S_IN\x00-\x1f]*)?$`
+fn hp_is_comma_web(s : String) -> Bool {
+  let n = s.length()
+  if n < 9 || !hw_match_lit_to(s, 0, n, "https://") { return false }
+  let mut i = 8
+  while i < n {
+    let b = s.code_unit_at(i)
+    if !hp_is_alnum_ascii(b) && b != 46 && b != 95 && b != 45 { break }
+    i += 1
+  }
+  if i == 8 { return false }
+  if i < n && s.code_unit_at(i) == 58 {
+    i += 1
+    let ps = i
+    while i < n && hw_is_digit(s.code_unit_at(i)) {
+      i += 1
+    }
+    let plen = i - ps
+    if plen < 1 || plen > 5 { return false }
+  }
+  if i == n { return true }
+  let sep = s.code_unit_at(i)
+  if sep != 47 && sep != 63 && sep != 35 { return false }
+  hp_valid_comma_tail(s, i + 1, n, false)
+}
+
+/// `^comma(?:-[a-z0-9-]+)?://task/?\?[^TS_S_IN#\x00-\x1f]+$`
+fn hp_is_comma_app(s : String) -> Bool {
+  let n = s.length()
+  if n < 14 || !hw_match_lit_to(s, 0, n, "comma") { return false }
+  let mut i = 5
+  if i < n && s.code_unit_at(i) == 45 {
+    i += 1
+    let ss = i
+    while i < n {
+      let b = s.code_unit_at(i)
+      if !((b >= 97 && b <= 122) || hw_is_digit(b) || b == 45) { break }
+      i += 1
+    }
+    if i == ss { return false }
+  }
+  if !hw_match_lit_to(s, i, n, "://task") { return false }
+  i += 7
+  if i < n && s.code_unit_at(i) == 47 { i += 1 }
+  if i >= n || s.code_unit_at(i) != 63 { return false }
+  i += 1
+  i < n && hp_valid_comma_tail(s, i, n, true)
+}
+
+fn hp_trim_trailing_slashes(s : String) -> String {
+  let n = s.length()
+  let mut end = n
+  while end > 0 && s.code_unit_at(end - 1) == 47 {
+    end -= 1
+  }
+  if end == n { s } else { s.slice(0, end) }
 }
 
 /// `titles.ts` `isFeishuChat`: a Feishu chat's id (`oc_…`).
@@ -211,37 +457,40 @@ fn PlaceWorkspaces::get(self : PlaceWorkspaces, key : String, single : Bool) -> 
 
 /// `format.ts` `splitThread`: "C0OPS/1727.0001" → its channel and thread; a Feishu chat's "oc_…/om_…" too.
 pub fn split_thread(address : String) -> Option[(String, String)] {
-  let slash = address.index_of("/")
+  let n = address.length()
+  let slash = hw_find_byte(address, 0, n, 47)
   if slash < 0 {
     return None
   }
   let channel = address.slice(0, slash)
-  let ts = address.slice(slash + 1, address.length())
+  let ts_s = slash + 1
   if is_feishu_chat(channel) {
-    return if g_hp_feishu_ts.is_match(ts) { Some((channel, ts)) } else { None }
+    return if hp_is_feishu_ts(address, ts_s, n) { Some((channel, address.slice(ts_s, n))) } else { None }
   }
   if is_telegram_chat(channel) {
-    if ts == channel {
-      return Some((channel, ts))
+    if n - ts_s == slash && hw_match_lit_to(address, ts_s, n, channel) {
+      return Some((channel, address.slice(ts_s, n)))
     }
-    let prefix = channel + ".t"
-    return if ts.starts_with(prefix) && g_hp_telegram_topic.is_match(ts.slice(prefix.length(), ts.length())) { Some((channel, ts)) } else { None }
+    return if hw_match_lit_to(address, ts_s, n, channel) && hw_match_lit_to(address, ts_s + slash, n, ".t") && hp_is_telegram_topic(address, ts_s + slash + 2, n) {
+      Some((channel, address.slice(ts_s, n)))
+    } else {
+      None
+    }
   }
   if is_weixin_chat(channel) {
-    if ts == channel {
-      return Some((channel, ts))
+    if n - ts_s == slash && hw_match_lit_to(address, ts_s, n, channel) {
+      return Some((channel, address.slice(ts_s, n)))
     }
-    let prefix = channel + "."
-    if ts.starts_with(prefix) {
-      let rest = ts.slice(prefix.length(), ts.length())
-      return if g_hp_weixin_ts.is_match(rest) { Some((channel, ts)) } else { None }
+    if hw_match_lit_to(address, ts_s, n, channel) && ts_s + slash < n && address.code_unit_at(ts_s + slash) == 46 {
+      return if hp_is_weixin_ts(address, ts_s + slash + 1, n) { Some((channel, address.slice(ts_s, n))) } else { None }
     }
-    return if !is_weixin_chat(ts) && g_hp_weixin_ts.is_match(ts) { Some((channel, ts)) } else { None }
+    if !hp_is_weixin_ts(address, ts_s, n) { return None }
+    let ts = address.slice(ts_s, n)
+    return if !is_weixin_chat(ts) { Some((channel, ts)) } else { None }
   }
-  let dot = ts.index_of(".")
-  let valid = g_hp_channel.is_match(channel) && dot > 0 && dot < ts.length() - 1 && g_hp_digits.is_match(ts.slice(0, dot)) &&
-  g_hp_digits.is_match(ts.slice(dot + 1, ts.length()))
-  if valid { Some((channel, ts)) } else { None }
+  let dot = hw_find_byte(address, ts_s, n, 46)
+  let valid = hp_is_channel(address, 0, slash) && dot > ts_s && dot < n - 1 && hp_is_digits(address, ts_s, dot) && hp_is_digits(address, dot + 1, n)
+  if valid { Some((channel, address.slice(ts_s, n))) } else { None }
 }
 
 /// `titles.ts` `placeName`: where a Slack, Feishu, WeChat, Telegram, Comma or group thread is, in words; none for a still.fail chat.
@@ -364,11 +613,11 @@ fn hp_comma_links(raw : base_codec::Json) -> (Option[String], Option[String]) {
     _ => return (None, None)
   }
   let url = match hw_str(raw, "web") {
-    Some(w) => if js_len(w) <= 2048 && g_hp_comma_web.is_match(w) { Some(w) } else { None }
+    Some(w) => if js_len(w) <= 2048 && hp_is_comma_web(w) { Some(w) } else { None }
     None => None
   }
   let app = match hw_str(raw, "app") {
-    Some(a) => if js_len(a) <= 2048 && g_hp_comma_app.is_match(a) { Some(a) } else { None }
+    Some(a) => if js_len(a) <= 2048 && hp_is_comma_app(a) { Some(a) } else { None }
     None => None
   }
   (url, app)
@@ -477,10 +726,10 @@ fn ThreadPlaces::place(self : ThreadPlaces, address : String, message : Option[S
     Some(t) if t.name.length() > 0 => if n.starts_with("#") { t.name + n } else { t.name + " " + n }
     _ => n
   }
-  let known = team.is_some() || (match team_id { Some(t) => g_hp_slack_team.is_match(t); None => false })
+  let known = team.is_some() || (match team_id { Some(t) => hp_is_slack_team(t); None => false })
   let team_url = match team { Some(t) => match t.url { Some(u) if u.length() > 0 => Some(u); _ => None }; None => None }
   let url = match team_url {
-    Some(u) => Some(g_hp_trailing_slashes.replace(u, "") + "/archives/" + channel + "/p" + hw_replace(ts, ".", ""))
+    Some(u) => Some(hp_trim_trailing_slashes(u) + "/archives/" + channel + "/p" + hw_replace(ts, ".", ""))
     None => if known { Some("https://app.slack.com/client/" + team_id.unwrap_or("") + "/" + channel + "/thread/" + channel + "-" + ts) } else { None }
   }
   let app = if known {
@@ -546,6 +795,17 @@ fn js_slice(source : String, a : Int, b : Int) -> String {
   if head_a.length() > head_b.length() { "" } else { head_b.slice(head_a.length(), head_b.length()) }
 }
 
+fn hp_words_in_kids(xs : Array[base_codec::Json], source : String) -> String {
+  let n = xs.length()
+  if n == 0 { return "" }
+  if n == 1 { return hp_words_in(xs[0], source) }
+  let sb = StringBuilder::new()
+  for x in xs {
+    sb.write_string(hp_words_in(x, source))
+  }
+  sb.to_string()
+}
+
 /// `markdown.ts` `wordsIn`: a node's words without its marks.
 fn hp_words_in(node : base_codec::Json, source : String) -> String {
   match node {
@@ -556,10 +816,10 @@ fn hp_words_in(node : base_codec::Json, source : String) -> String {
   let kind = hp_md_kind(node).unwrap_or("")
   let attrs = hp_md_attrs(node)
   if kind == "pre" {
-    return match base_codec::json_get(attrs, "code") { Some(c) => hp_words_of(c, source); None => hw_join(hp_map_words(hp_md_kids(node), source), "") }
+    return match base_codec::json_get(attrs, "code") { Some(c) => hp_words_of(c, source); None => hp_words_in_kids(hp_md_kids(node), source) }
   }
   if kind == "code" {
-    return match base_codec::json_get(attrs, "content") { Some(c) => hp_words_of(c, source); None => hw_join(hp_map_words(hp_md_kids(node), source), "") }
+    return match base_codec::json_get(attrs, "content") { Some(c) => hp_words_of(c, source); None => hp_words_in_kids(hp_md_kids(node), source) }
   }
   if kind == "img" {
     return match base_codec::json_get(attrs, "alt") { Some(base_codec::Json::Str(a)) => a; _ => "" }
@@ -567,20 +827,7 @@ fn hp_words_in(node : base_codec::Json, source : String) -> String {
   if kind == "br" {
     return "\n"
   }
-  hw_join(hp_map_words(hp_md_kids(node), source), "")
-}
-
-fn hp_map_words(xs : Array[base_codec::Json], source : String) -> Array[String] {
-  let out : Array[String] = []
-  for n in xs {
-    out.push(hp_words_in(n, source))
-  }
-  out
-}
-
-/// `markdown.ts` `plainOf`.
-fn hp_plain_of(md : Array[base_codec::Json], source : String) -> String {
-  hw_join(hp_map_words(md, source), "\n\n")
+  hp_words_in_kids(hp_md_kids(node), source)
 }
 
 fn hp_any_block(xs : Array[base_codec::Json]) -> Bool {
@@ -608,29 +855,45 @@ pub fn md_line_of(md : base_codec::Json, source : String) -> String {
   }
 }
 
+fn hp_first_line_node(node : base_codec::Json, source : String) -> String {
+  let kind = hp_md_kind(node)
+  let words = if kind == Some("quote") || kind == Some("list") || (kind == Some("li") && hp_any_block(hp_md_kids(node))) {
+    hp_first_line(hp_md_kids(node), source)
+  } else if kind == Some("table") {
+    let rows = hp_md_kids(node)
+    let cells = if rows.length() > 0 { hp_md_kids(rows[0]) } else { [] }
+    let parts : Array[String] = []
+    for cell in cells {
+      parts.push(js_trim(hp_words_in_kids(hp_md_kids(cell), source)))
+    }
+    hw_join(parts, " | ")
+  } else if kind == Some("li") {
+    hp_words_in_kids(hp_md_kids(node), source)
+  } else {
+    hp_words_in(node, source)
+  }
+  let wn = words.length()
+  let mut from = 0
+  while from <= wn {
+    let mut i = from
+    while i < wn && words.code_unit_at(i) != 10 {
+      i += 1
+    }
+    let a = ts_skip_start(words, from, i)
+    let b = ts_skip_end(words, a, i)
+    if a < b {
+      return if a == 0 && b == wn { words } else { words.slice(a, b) }
+    }
+    from = i + 1
+  }
+  ""
+}
+
 fn hp_first_line(nodes : Array[base_codec::Json], source : String) -> String {
   for node in nodes {
-    let kind = hp_md_kind(node)
-    let words = if kind == Some("quote") || kind == Some("list") || (kind == Some("li") && hp_any_block(hp_md_kids(node))) {
-      hp_first_line(hp_md_kids(node), source)
-    } else if kind == Some("table") {
-      let rows = hp_md_kids(node)
-      let cells = if rows.length() > 0 { hp_md_kids(rows[0]) } else { [] }
-      let parts : Array[String] = []
-      for cell in cells {
-        parts.push(js_trim(hp_plain_of([base_codec::json_arr([base_codec::json_str("p"), base_codec::json_arr(hp_md_kids(cell))])], source)))
-      }
-      hw_join(parts, " | ")
-    } else if kind == Some("li") {
-      hp_plain_of([base_codec::json_arr([base_codec::json_str("p"), base_codec::json_arr(hp_md_kids(node))])], source)
-    } else {
-      hp_plain_of([node], source)
-    }
-    for l in words.split("\n") {
-      let t = js_trim(l)
-      if t.length() > 0 {
-        return t
-      }
+    let t = hp_first_line_node(node, source)
+    if t.length() > 0 {
+      return t
     }
   }
   ""
@@ -673,7 +936,7 @@ pub fn md_line_of_raw(raw_json : String, source : String) -> Option[String] {
     }
     if i >= n || start == i { return None }
     guard base_codec::json_parse(s.slice(start, i)) is base_codec::JsonParseResult::Ok(node) else { return None }
-    let line = hp_first_line([node], source)
+    let line = hp_first_line_node(node, source)
     let last = s.code_unit_at(i) == 93
     i = hp_skip_space(s, i + 1)
     if last { return if i == n { Some(line) } else { None } }

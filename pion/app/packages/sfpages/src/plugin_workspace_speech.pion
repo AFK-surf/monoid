@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -21,7 +22,7 @@ let speech_key_most : Int = 8192
 
 ///|
 /// 语音输入 of plugin `id` on station `station` of the workspace in view, whose `plugin` topic is `pv`.
-fn plugin_workspace_speech_node(b : view::View, core : settings::Core, here : () -> settings::Here, station : String, id : String, pv : () -> Option[codec::Json]) -> Unit {
+fn plugin_workspace_speech_node(b : view::View, core : settings::Core, here : () -> settings::Here, station : String, id : String, pv : () -> Option[core_bus::TypedPluginView]) -> Unit {
   let ws = fn() { here().workspace }
   let address = fn() { ws() + "/" + station }
   let can = sfbase::speech_can()
@@ -30,7 +31,9 @@ fn plugin_workspace_speech_node(b : view::View, core : settings::Core, here : ()
     let m = mode()
     (m == "device" || m == "station") && settings::pref(core, "speechPlugin") == id && settings::pref(core, "speechStation") == address()
   }
-  let ready = fn() { settings::flag(pv(), "enabled") && settings::text(pv(), "state") == "ready" }
+  let ready = fn() {
+    match pv() { Some(p) => p.enabled && p.state == "ready"; Option::None => false }
+  }
   // (where it runs: as the prefs say while it is the one heard, else as chosen here; a browser's core runs none)
   let picked : signals::Signal[String] = signals::signal(if can.device { "device" } else { "station" })
   let where_ = fn() {
@@ -48,9 +51,10 @@ fn plugin_workspace_speech_node(b : view::View, core : settings::Core, here : ()
   // (its injected keys: [key, label, hosts joined by commas])
   let keys = fn() -> Array[(String, String, String)] {
     let out : Array[(String, String, String)] = []
-    for g in settings::items(pv(), "permissions") {
-      let ps = settings::strings(Some(g), "params")
-      if settings::text(Some(g), "key") == "secret.inject" && ps.length() >= 3 && !collections::arr_any(out, fn(x) { x.0 == ps[0] }) {
+    guard pv() is Some(p) else { return out }
+    for g in p.permissions.items {
+      let ps = g.params.items
+      if g.key == "secret.inject" && ps.length() >= 3 && !collections::arr_any(out, fn(x) { x.0 == ps[0] }) {
         out.push((ps[0], if ps[1] != "" { ps[1] } else { ps[0] }, ps[2]))
       }
     }

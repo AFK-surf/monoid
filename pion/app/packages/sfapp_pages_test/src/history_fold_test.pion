@@ -42,7 +42,7 @@ test "an agent's history on 小屏 opens on a message longer than its fold, cut 
         base.topic(name, params).get().snapshot()
       }
     } }
-    let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+    let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
     sfbase::open_chat(r)
     let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp_pages_test/history_fold_test.mbt:48:13-48:102@stillfail")
     t.run_for(ui::move_most_ms)
@@ -94,7 +94,7 @@ fn pressed_tester(message? : String) -> ui::Tester {
       base.topic(name, params).get().snapshot()
     }
   } }
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp_pages_test/history_fold_test.mbt:130:11-130:100@stillfail")
   t.run_for(ui::move_most_ms)

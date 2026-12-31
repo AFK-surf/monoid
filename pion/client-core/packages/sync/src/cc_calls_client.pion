@@ -12,6 +12,7 @@ import "effect"
 import "present"
 import "protocol"
 import "shell"
+import "store"
 
 /// A line said within this of the same one is not said again (`execute.ts`'s minute).
 let CLIENT_ERROR_AGAIN_MS : Int64 = 60000L
@@ -66,12 +67,26 @@ struct ClientReports {
   station_builds : Map[String, String]
   /// Each station's first round under way (`station_first_round.pion`).
   first_rounds : Map[String, OpenFirstRound]
+  /// Last `first_round` start timestamp (ms) per station, bounded like `station_builds`.
+  prev_round_at : Map[String, Int64]
+  /// Optional fine-grained foreground sub-step timing sink `(kind, name, from_us, to_us)` and its clock.
+  mut on_fg_step : Option[(String, String, Int64, Int64) -> Unit]
+  mut on_fg_step_clock : Option[() -> Int64]
+  /// Random process-run identifier attached to OTLP resource, `chat.open`, and startup/open UI metrics.
+  mut app_run : String
   /// When this core took its first step (`inner.startedAt`): a first page says how long after it it was shown.
   started_at : Int64
 }
 
 fn ClientReports::new(clock : effect::Runtime, sh : shell::Shell) -> ClientReports {
-  ClientReports::{ on: None, device: ReportsConsent::new(), settled_off: false, settled_offs: 0, shell: sh, generation: 0L, random_fallback: 0L, current: None, answering: "", timer_who: "", calls: Map::new(), file_spans: Map::new(), span_paths: Map::new(), span_asks: Map::new(), span_ways: Map::new(), relay_numbers: Map::new(), station_traces: Map::new(), slot_bytes: None, enabled: false, refresh_unanswered: None, reported: Map::new(), bar_switches: 0, spans: [], sends: Map::new(), send_targets: Map::new(), late_sends: Map::new(), clock, trace_clock: None, send_seq: 0, backs: Map::new(), fresh: FreshWatch::new(), downs: StationDowns::new(), station_builds: Map::new(), first_rounds: Map::new(), started_at: clock.now() }
+  let r = ClientReports::{ on: None, device: ReportsConsent::new(), settled_off: false, settled_offs: 0, shell: sh, generation: 0L, random_fallback: 0L, current: None, answering: "", timer_who: "", calls: Map::new(), file_spans: Map::new(), span_paths: Map::new(), span_asks: Map::new(), span_ways: Map::new(), relay_numbers: Map::new(), station_traces: Map::new(), slot_bytes: None, enabled: false, refresh_unanswered: None, reported: Map::new(), bar_switches: 0, spans: [], sends: Map::new(), send_targets: Map::new(), late_sends: Map::new(), clock, trace_clock: None, send_seq: 0, backs: Map::new(), fresh: FreshWatch::new(), downs: StationDowns::new(), station_builds: Map::new(), first_rounds: Map::new(), prev_round_at: Map::new(), on_fg_step: None, on_fg_step_clock: None, app_run: "", started_at: clock.now() }
+  r.app_run = r.trace_random_hex(8)
+  r
+}
+
+/// Process-level random hex identifier tying OTLP resource, `chat.open`, and UI open/startup metrics together.
+pub fn ClientCore::client_app_run(self : ClientCore) -> String {
+  self.client_reports.app_run
 }
 
 pub fn ClientCore::client_span(self : ClientCore, name : String, attrs : Array[(String, base_codec::Json)]) -> Unit {
@@ -266,9 +281,10 @@ fn ClientCore::call_client_metric(self : ClientCore, id : Int64, params : base_c
       attrs_now.push(("stillfail.fresh_at_open", base_codec::json_bool(self.client_reports.fresh.are_active_stations_fresh())))
     }
     attrs_now.push(("stillfail.since_core_ms", base_codec::json_int64(self.rt.now() - self.client_reports.started_at)))
+    attrs_now.push(("stillfail.app_run", base_codec::json_str(self.client_reports.app_run)))
     let name = if kind == "first_page" { "app.first_page" } else if kind == "first_page_ready" { "app.first_page_ready" } else { "ui.chat_open" }
     self.client_span(name, attrs_now)
-  } else if count("stalls") > 0.0 || count("hangs") >= 3.0 || count("gpu_dropped") >= 3.0 || count("gpu_over_8") >= 5.0 ||
+  } else if count("stalls") > 0.0 || count("hangs") >= 3.0 || count("nf_over_200") > 0.0 || count("gpu_dropped") >= 3.0 || count("gpu_over_8") >= 5.0 ||
   count("present_jank") >= 3.0 || count("true_gpu_over_8") >= 5.0 || count("late_vsync") >= 3.0 ||
   count("moved_over_8") + count("moved_laid_over_8") >= 5.0 ||
   (flag("sampled") && count("moved_frames") + count("moved_laid_frames") > 0.0) {
@@ -670,4 +686,90 @@ fn ComposerManager::draft_file(self : ComposerManager, key : String, id : String
 /// same authorization and not being confirmed again (`file_answer_later`'s checks).
 fn ClientCore::file_fence_holds(self : ClientCore, epoch : Int64, gen : Int, st : String) -> Bool {
   self.account_epoch == epoch && self.station_is_accounts(st) && self.station_gen(st) == gen && self.station_read_open(st)
+}
+
+/// Max sanitized byte length emitted for `prefs.set` top-level patch key names.
+let PREFS_KEYS_MAX_LEN : Int = 96
+
+/// Register an optional sink for foreground sub-step timings `(kind, name, from_us, to_us)`.
+pub fn ClientCore::set_on_fg_step(
+  self : ClientCore,
+  sink : Option[(String, String, Int64, Int64) -> Unit],
+  clock : Option[() -> Int64] = None,
+) -> Unit {
+  self.client_reports.on_fg_step = sink
+  self.client_reports.on_fg_step_clock = clock
+}
+
+fn ClientCore::fg_step_clock(self : ClientCore) -> Option[() -> Int64] {
+  match self.client_reports.on_fg_step_clock {
+    Some(c) => Some(c)
+    None => self.spent_clock_us
+  }
+}
+
+fn ClientCore::fg_step_from(self : ClientCore) -> Int64 {
+  match (self.client_reports.on_fg_step, self.fg_step_clock()) {
+    (Some(_), Some(c)) => c()
+    _ => -1L
+  }
+}
+
+fn ClientCore::fg_step_end(self : ClientCore, kind : String, name : String, from : Int64) -> Unit {
+  if from < 0L { return }
+  match (self.client_reports.on_fg_step, self.fg_step_clock()) {
+    (Some(sink), Some(c)) => sink(kind, name, from, c())
+    _ => ()
+  }
+}
+
+fn prefs_key_safe(k : String) -> String {
+  if store::is_allowed_pref_field(k) || k == "fill" || k == "classic" || k == "account" {
+    k
+  } else {
+    "<other>"
+  }
+}
+
+/// Sorted, deduped, length-bounded comma list of allowed top-level `prefs.set` patch key names (never values or PII).
+pub fn prefs_patch_keys_label(params : base_codec::Json) -> String {
+  let seen : Map[String, Bool] = Map::new()
+  let keys : Array[String] = []
+  match params {
+    base_codec::Json::Obj(fs) => {
+      for i in 0..<fs.length() {
+        let safe = prefs_key_safe(fs[i].0)
+        if !seen.contains(safe) {
+          seen.set(safe, true)
+          keys.push(safe)
+        }
+      }
+    }
+    _ => return ""
+  }
+  for i in 1..<keys.length() {
+    let cur = keys[i]
+    let mut j = i
+    while j > 0 && keys[j - 1] > cur {
+      keys[j] = keys[j - 1]
+      j -= 1
+    }
+    keys[j] = cur
+  }
+  let out = StringBuilder::new()
+  let mut len = 0
+  for i in 0..<keys.length() {
+    let k = keys[i]
+    let sep = if i == 0 { 0 } else { 1 }
+    let need_more = i + 1 < keys.length()
+    let reserve = if need_more { 4 } else { 0 }
+    if len + sep + k.length() + reserve > PREFS_KEYS_MAX_LEN {
+      if len > 0 { out.write_string(",...") } else { out.write_string("...") }
+      break
+    }
+    if sep > 0 { out.write_string(",") }
+    out.write_string(k)
+    len += sep + k.length()
+  }
+  out.to_string()
 }

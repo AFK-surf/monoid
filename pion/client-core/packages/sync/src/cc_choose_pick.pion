@@ -52,6 +52,31 @@ fn ClientCore::pick_session_changed(self : ClientCore, st : String, key : Option
   })
 }
 
+/// The session's automatic station-switching scope for an existing native chat (`PickView.stationScope`).
+fn ClientCore::choose_session_station_scope(self : ClientCore, station : String, o : present::ChooseOf) -> (Option[base_codec::Json], Option[Bool]) {
+  if choose_hub_workspace(station) != "" { return (None, None) }
+  match o {
+    present::ChooseOf::Session(key) => {
+      if !self.station_read_open(station) { return (None, None) }
+      if !self.station_switches_chats_cached(station) { return (None, None) }
+      match self.agent_session(station, key) {
+        Some(s) => match base_codec::json_get(s, "stationScope") {
+          Some(base_codec::Json::Obj(_)) => (base_codec::json_get(s, "stationScope"), Some(true))
+          _ => match base_codec::json_get(s, "stationAuto") {
+            Some(base_codec::Json::Bool(auto_on)) => (
+              Some(base_codec::json_obj([("auto", base_codec::json_bool(auto_on)), ("stations", base_codec::json_arr([]))])),
+              Some(false),
+            )
+            _ => (None, None)
+          }
+        }
+        None => (None, None)
+      }
+    }
+    _ => (None, None)
+  }
+}
+
 /// The account a session names as a model control shows it where none of the profiles that could run it is that one.
 fn choose_agent_fallback_account(overview : base_codec::Json, session : base_codec::Json, now : Int64, lang : String) -> base_codec::Json {
   let profile = match cj_string(session, "profile") {
@@ -1304,6 +1329,7 @@ fn pick_choices_key(opt : base_codec::Json) -> String {
 
 struct ChooseBorrowMade {
   minute : Int64
+  valid_before : Int64
   lang : String
   runtime : Option[String]
   own : Array[String]
@@ -1410,7 +1436,7 @@ fn ClientCore::choose_borrowable_with(
   let keys : Array[String] = []
   for o in own { keys.push(present::model_key(match cj_string(o, "model") { Some(id) => id; None => "" })) }
   match self.choose.borrow_made.get(key) {
-    Some(m) => if m.minute == minute && m.lang == self.lang && m.runtime == runtime &&
+    Some(m) => if m.minute == minute && (m.valid_before == 0L || now < m.valid_before) && m.lang == self.lang && m.runtime == runtime &&
     m.own.length() == keys.length() && same_borrow_stations(m.stations, stations) {
       let mut same = true
       for i in 0..<keys.length() { if m.own[i] != keys[i] { same = false } }
@@ -1445,6 +1471,12 @@ fn ClientCore::choose_borrowable_with(
     station_prep=Some(fn(s : present::ChooseStation, ov : base_codec::Json) -> present::BorrowStationPrep { self.choose_borrow_station_prep_with(s, ov, edited) }),
   )
   if self.choose.borrow_made.length() >= 64 { self.choose.borrow_made.clear() }
-  self.choose.borrow_made.set(key, ChooseBorrowMade::{ minute, lang: self.lang, runtime, own: keys, stations, order, reads, list })
+  let mut valid_before = 0L
+  for pair in reads {
+    valid_before = sync_min_expiry(valid_before, sync_next_pool_expiry_overview(pair.1, now))
+  }
+  if valid_before == 0L || self.choose_now() < valid_before {
+    self.choose.borrow_made.set(key, ChooseBorrowMade::{ minute, valid_before, lang: self.lang, runtime, own: keys, stations, order, reads, list })
+  }
   list
 }

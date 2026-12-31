@@ -246,6 +246,17 @@ fn wake_device(sess : RuntimeSession) -> Int64 {
   }
   for s in all_slots(sess) {
     if s.stopped || s.deferred_subs.is_empty() { continue }
+    if opening_waits() {
+      let now = unsafe { pion_core_mono_us() }
+      if wake.open_gave == 0 { wake.open_gave_from = now }
+      if wake.open_gave < LIST_GIVES_MOST && now - wake.open_gave_from < LIST_GIVES_US {
+        wake.open_gave += 1
+        return 0L
+      }
+      wake.open_gave = 0
+    } else {
+      wake.open_gave = 0
+    }
     let req = s.deferred_subs.remove(0).1
     // (a step by its topic's name, as the message that asked it first is: `chat.open`'s `queued_by` names it so)
     let from = unsafe { pion_core_mono_us() }
@@ -254,6 +265,7 @@ fn wake_device(sess : RuntimeSession) -> Int64 {
     steps.note_part(kind, name, from, unsafe { pion_core_mono_us() })
     return 0L
   }
+  wake.open_gave = 0
   if app_waits() { 0L } else { wake_upkeep(sess, next_due) }
 }
 

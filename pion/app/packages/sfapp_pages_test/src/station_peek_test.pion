@@ -397,7 +397,7 @@ test "station tabs show their page beside the chat, preserve folders and release
     calls.push(sfapptest::Made::{ name: name, params: params, bytes: Option::None, done: done })
     (base.call)(name, params, done)
   } }
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/station_peek_test.mbt:263:11-263:101@stillfail")
   t.run_for(ui::move_most_ms)
@@ -443,7 +443,7 @@ test "on the Mac a screen beside a chat goes to a window of this run: its first 
     cancelled.v += 1
     (base.cancel)(id)
   } }
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/station_peek_test.mbt:312:11-312:101@stillfail")
   t.set_window_opens(true)
   t.set_windows_in_process(true)
@@ -497,7 +497,7 @@ test "on the Mac's video layer a screen beside a chat goes to a window of this r
     }
     (base.stream)(name, params, bytes, value, done)
   } }
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, h264=true, loc="src/sfapp_pages_test/station_peek_test.mbt:369:11-369:112@stillfail")
   t.set_stream_layers(true)
   t.set_window_opens(true)
@@ -546,7 +546,7 @@ test "a window of this run sized on its own: ⌘+ in it zooms it alone, the firs
     }
     (base.call)(name, params, done)
   } }
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/station_peek_test.mbt:421:11-421:101@stillfail")
   t.set_window_opens(true)
   t.set_windows_in_process(true)
@@ -577,7 +577,7 @@ test "a screen beside a chat goes to a window of its own from the panel's bar (a
   let src : sfbase::Source = sfbase::Source::{ ..base, stream: fn(name, params, bytes, value, done) {
     if name == "screen.view" { 7001 } else { (base.stream)(name, params, bytes, value, done) }
   }, cancel: fn(id) { cancelled.push(id); (base.cancel)(id) } }
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/station_peek_test.mbt:457:11-457:101@stillfail")
   t.run_for(ui::move_most_ms)
@@ -627,7 +627,7 @@ test "a screen beside a chat goes to a window of its own from the panel's bar (a
 test "共享调试 opened from a wide chat: beside it in a tab, the chats' sidebar and the chat staying as they are" {
   sfapp::new_run()
   let src = sffixture::fixture("chat")
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/station_peek_test.mbt:509:11-509:101@stillfail")
   t.native_answers("adb.phone", fn(_) { adb_phone_of(wireless=true) })
@@ -657,7 +657,7 @@ test "a login screen opened beside a chat closes its tab when the login browser 
       7001
     } else { (base.stream)(name, params, bytes, value, done) }
   } }
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/station_peek_test.mbt:542:11-542:101@stillfail")
   t.run_for(ui::move_most_ms)
@@ -688,7 +688,7 @@ test "大屏, windows of this run: a sign-in's screen from the chat's login card
       7001
     } else { (base.stream)(name, params, bytes, value, done) }
   } }
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, windows_beside=true, loc="src/sfapp_pages_test/station_peek_test.pion:540")
   // (实验性功能's remoteWorkspace on: the new 远程's)

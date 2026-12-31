@@ -11,6 +11,7 @@ let CHOOSE_AUTO_POOL_CACHE_CAP : Int = 16
 struct ChooseSourcedMade {
   minute : Int64
   now : Int64
+  valid_before : Int64
   lang : String
   station : String
   ws : String
@@ -35,6 +36,7 @@ struct ChooseAutoPoolLive {
 
 struct ChooseAutoPoolMade {
   minute : Int64
+  valid_before : Int64
   lang : String
   raws : Array[base_codec::Json]
   models_keys : Array[String]
@@ -124,11 +126,12 @@ fn ClientCore::choose_cached_sourced_entry(
   stations : Array[present::ChooseStation],
   allow_thin : Bool = true,
 ) -> Option[(Array[base_codec::Json], Bool, String, Int64, base_codec::Json, Option[present::AutoSourceCaps], Map[String, Array[base_codec::Json]])] {
+  let now = self.choose_now()
   let key = choose_sourced_cache_key(addr, ws, joined)
   match self.choose.sourced_made.get(key) {
-    Some(m) if (allow_thin || m.has_accounts) && m.models_key != "" && m.minute == minute && m.lang == self.lang && physical_equal(m.raw, raw) && (!m.used_stations || same_source_stations(m.stations, stations)) =>
+    Some(m) if (allow_thin || m.has_accounts) && m.models_key != "" && m.minute == minute && (m.valid_before == 0L || now < m.valid_before) && m.lang == self.lang && physical_equal(m.raw, raw) && (!m.used_stations || same_source_stations(m.stations, stations)) =>
     match self.choose.models_made.get(m.models_key) {
-      Some(mm) if (allow_thin || mm.has_accounts) && mm.minute == minute && mm.lang == self.lang && physical_equal(mm.raw, raw) && physical_equal(mm.list, m.opts) =>
+      Some(mm) if (allow_thin || mm.has_accounts) && mm.minute == minute && (mm.valid_before == 0L || now < mm.valid_before) && mm.lang == self.lang && physical_equal(mm.raw, raw) && physical_equal(mm.list, m.opts) =>
       Some((m.options, m.used_stations, m.models_key, m.now, m.served, m.caps, m.lazy_accounts))
       _ => None
     }
@@ -165,13 +168,14 @@ fn ClientCore::choose_auto_thin_source(
   let effective_joined = choose_effective_joined(raw, ws, Some(joined))
   let models_key = choose_models_key(addr, ws, effective_joined)
   let served = choose_served_overview(raw, ws, effective_joined)
+  let now = self.choose_now()
   // Reverse reuse: if full `models_made` is already warm and valid for this exact overview, derive sourced options from it.
   match self.choose.models_made.get(models_key) {
-    Some(m) if m.has_accounts && m.minute == minute && m.lang == self.lang => {
+    Some(m) if m.has_accounts && m.minute == minute && (m.valid_before == 0L || now < m.valid_before) && m.lang == self.lang => {
       let matched_full = if physical_equal(m.raw, raw) {
         true
       } else if json_text_same(m.raw, raw) {
-        self.choose.models_made.set(models_key, ChooseModelsMade::{ raw, minute: m.minute, now: m.now, lang: m.lang, has_accounts: true, list: m.list })
+        self.choose.models_made.set(models_key, ChooseModelsMade::{ raw, minute: m.minute, now: m.now, valid_before: m.valid_before, lang: m.lang, has_accounts: true, list: m.list })
         true
       } else {
         false
@@ -183,17 +187,16 @@ fn ClientCore::choose_auto_thin_source(
     }
     _ => ()
   }
-  let now = self.choose_now()
   let mut same_thin = false
   let skey = choose_sourced_cache_key(addr, ws, joined)
   match self.choose.models_made.get(models_key) {
-    Some(m) if !m.has_accounts && m.minute == minute && m.lang == self.lang && (physical_equal(m.raw, raw) || json_text_same(m.raw, raw)) => {
+    Some(m) if !m.has_accounts && m.minute == minute && (m.valid_before == 0L || now < m.valid_before) && m.lang == self.lang && (physical_equal(m.raw, raw) || json_text_same(m.raw, raw)) => {
       same_thin = true
       if !physical_equal(m.raw, raw) {
-        self.choose.models_made.set(models_key, ChooseModelsMade::{ raw, minute: m.minute, now: m.now, lang: m.lang, has_accounts: false, list: m.list })
+        self.choose.models_made.set(models_key, ChooseModelsMade::{ raw, minute: m.minute, now: m.now, valid_before: m.valid_before, lang: m.lang, has_accounts: false, list: m.list })
       }
       match self.choose.sourced_made.get(skey) {
-        Some(sm) if !sm.has_accounts && sm.models_key == models_key && sm.minute == minute && sm.lang == self.lang && physical_equal(sm.opts, m.list) && (physical_equal(sm.raw, raw) || json_text_same(sm.raw, raw)) && (!sm.used_stations || same_source_stations(sm.stations, stations)) => {
+        Some(sm) if !sm.has_accounts && sm.models_key == models_key && sm.minute == minute && (sm.valid_before == 0L || now < sm.valid_before) && sm.lang == self.lang && physical_equal(sm.opts, m.list) && (physical_equal(sm.raw, raw) || json_text_same(sm.raw, raw)) && (!sm.used_stations || same_source_stations(sm.stations, stations)) => {
           if !physical_equal(sm.raw, raw) {
             self.choose.sourced_made.set(skey, ChooseSourcedMade::{ ..sm, raw })
           }
@@ -212,13 +215,15 @@ fn ClientCore::choose_auto_thin_source(
   let (options, used_stations, caps_val) = present::station_models_sourced_caps(served, now, self.lang, stations, source_cap_index(ix), source_overview=Some(raw))
   let caps = Some(caps_val)
   let lazy_accounts : Map[String, Array[base_codec::Json]] = Map::new()
-  self.choose.models_made.set(models_key, ChooseModelsMade::{ raw, minute, now, lang: self.lang, has_accounts: false, list: options })
+  let valid_before = sync_next_pool_expiry_overview(served, now)
+  self.choose.models_made.set(models_key, ChooseModelsMade::{ raw, minute, now, valid_before, lang: self.lang, has_accounts: false, list: options })
   if !self.choose.sourced_made.contains(skey) && self.choose.sourced_made.length() >= CHOOSE_SOURCED_CACHE_CAP {
     self.choose.sourced_made.clear()
   }
   self.choose.sourced_made.set(skey, ChooseSourcedMade::{
     minute,
     now,
+    valid_before,
     lang: self.lang,
     station: addr,
     ws,
@@ -255,14 +260,14 @@ fn ClientCore::choose_sourced_options_tracked(
   } else {
     let k_eff = choose_models_key(addr, ws, eff)
     match self.choose.models_made.get(k_eff) {
-      Some(mm) if mm.has_accounts && mm.minute == minute && mm.lang == self.lang && physical_equal(mm.raw, raw) && physical_equal(mm.list, opts) => k_eff
+      Some(mm) if mm.has_accounts && mm.minute == minute && (mm.valid_before == 0L || now < mm.valid_before) && mm.lang == self.lang && physical_equal(mm.raw, raw) && physical_equal(mm.list, opts) => k_eff
       _ => ""
     }
   }
   let key = choose_sourced_cache_key(addr, ws, joined)
   match self.choose.sourced_made.get(key) {
     Some(m) => {
-      if m.has_accounts && m.minute == minute && m.lang == self.lang && physical_equal(m.raw, raw) && physical_equal(m.opts, opts) && (!m.used_stations || same_source_stations(m.stations, stations)) {
+      if m.has_accounts && m.minute == minute && (m.valid_before == 0L || now < m.valid_before) && m.lang == self.lang && physical_equal(m.raw, raw) && physical_equal(m.opts, opts) && (!m.used_stations || same_source_stations(m.stations, stations)) {
         if m.models_key == "" && effective_mk != "" { m.models_key = effective_mk }
         return (m.options, m.used_stations)
       }
@@ -272,12 +277,24 @@ fn ClientCore::choose_sourced_options_tracked(
   }
   let (options, used_stations) = present::sourced_options_tracked(opts, raw, stations, self.lang)
   let served = choose_served_overview(raw, ws, eff)
+  let mut valid_before = sync_next_pool_expiry_overview(served, now)
+  if effective_mk != "" {
+    match self.choose.models_made.get(effective_mk) {
+      Some(mm) if mm.valid_before > 0L => valid_before = sync_min_expiry(valid_before, mm.valid_before)
+      _ => ()
+    }
+  }
+  if valid_before > 0L && self.choose_now() >= valid_before {
+    self.choose.sourced_made.remove(key)
+    return (options, used_stations)
+  }
   if !self.choose.sourced_made.contains(key) && self.choose.sourced_made.length() >= CHOOSE_SOURCED_CACHE_CAP {
     self.choose.sourced_made.clear()
   }
   self.choose.sourced_made.set(key, ChooseSourcedMade::{
     minute,
     now,
+    valid_before,
     lang: self.lang,
     station: addr,
     ws,
@@ -321,7 +338,8 @@ fn ClientCore::choose_auto_pool_cache_get(
     Some(x) => x
     None => return None
   }
-  if m.minute != minute || m.lang != self.lang || m.raws.length() != live.length() {
+  let now = self.choose_now()
+  if m.minute != minute || (m.valid_before > 0L && now >= m.valid_before) || m.lang != self.lang || m.raws.length() != live.length() {
     self.choose.auto_pool_made.remove(pool_key)
     return None
   }
@@ -338,7 +356,7 @@ fn ClientCore::choose_auto_pool_cache_get(
     let mk = m.models_keys[i]
     if mk != "" {
       match self.choose.models_made.get(mk) {
-        Some(mm) if mm.minute == minute && mm.lang == self.lang && physical_equal(mm.raw, m.models_raws[i]) => ()
+        Some(mm) if mm.minute == minute && (mm.valid_before == 0L || now < mm.valid_before) && mm.lang == self.lang && physical_equal(mm.raw, m.models_raws[i]) => ()
         _ => {
           self.choose.auto_pool_made.remove(pool_key)
           return None
@@ -405,8 +423,29 @@ fn ClientCore::choose_auto_pool_cache_put(
   for mk in models_keys {
     if mk != "" { models_key_set.set(mk, true) }
   }
+  let now = self.choose_now()
+  let mut valid_before = 0L
+  for i in 0..<raws.length() {
+    valid_before = sync_min_expiry(valid_before, sync_next_pool_expiry_overview(raws[i], now))
+    if i < sources.length() {
+      valid_before = sync_min_expiry(valid_before, sync_next_pool_expiry_overview(raws[i], sources[i].now))
+    }
+  }
+  for mk in models_keys {
+    if mk != "" {
+      match self.choose.models_made.get(mk) {
+        Some(mm) if mm.valid_before > 0L => valid_before = sync_min_expiry(valid_before, mm.valid_before)
+        _ => ()
+      }
+    }
+  }
+  if valid_before > 0L && now >= valid_before {
+    self.choose.auto_pool_made.remove(pool_key)
+    return
+  }
   self.choose.auto_pool_made.set(pool_key, ChooseAutoPoolMade::{
     minute,
+    valid_before,
     lang: self.lang,
     raws,
     models_keys,

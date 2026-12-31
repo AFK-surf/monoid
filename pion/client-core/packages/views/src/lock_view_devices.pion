@@ -1,5 +1,6 @@
 // Device rows of the lock topic (views/lock.ts: device, byUse and byApp).
 import "base_codec"
+import "core_bus"
 import "form"
 import "i18n"
 import "lock"
@@ -171,13 +172,18 @@ pub struct LockDeviceSeen {
   pub at : Option[Double]
 }
 
+enum LockDeviceRowKind {
+  Own(core_bus::TypedLockOwnDevice)
+  Member(core_bus::TypedLockDevice)
+}
+
 struct LockDeviceRow {
   app : String
   group : String
   mine : Bool
   renew_soon : Bool
   at : Double
-  row : base_codec::Json
+  row : LockDeviceRowKind
 }
 
 fn seen_device_text(row : base_codec::Json, key : String) -> String {
@@ -324,52 +330,20 @@ fn lock_device_row(
   let full_text = if app.length() > 0 { name + " · " + app } else { name }
   let details = if app.length() == 0 { device_line(note) } else if note.length() == 0 { app } else { app + " · " + note.join(" · ") }
   let removable = signs && !mine && d.sub == inp.viewer_sub
-  // Fields are emitted in exact `LockOwnDevice` / `LockDevice` shape order so `as_shaped("LockView")`
-  // stays on `sh_walk_struct_ordered`'s zero-allocation fast path.
+  let last_seen = match seen.at { Some(at) => Some(at.to_int64()); None => None }
+  let app_text = if app.length() > 0 { Some(app) } else { None }
   let row = match own_key {
-    Some(ok) => {
-      let fields : Array[(String, base_codec::Json)] = [
-        ("id", base_codec::json_str(d.id)),
-        ("key", base_codec::json_str(ok)),
-        ("kind", base_codec::json_str(d.kind)),
-        ("label", base_codec::json_str(label)),
-        ("signs", base_codec::json_bool(trusted)),
-        ("mine", base_codec::json_bool(mine)),
-        ("machine", base_codec::json_str(machine)),
-        ("nameText", base_codec::json_str(name)),
-        ("fullText", base_codec::json_str(full_text)),
-        ("noteText", base_codec::json_str(details)),
-      ]
-      if app.length() > 0 { fields.push(("appText", base_codec::json_str(app))) }
-      match seen.at { Some(at) => fields.push(("lastSeen", base_codec::json_int64(at.to_int64()))); None => () }
-      match used { Some(u) => fields.push(("usedText", base_codec::json_str(u))); None => () }
-      fields.push(("removable", base_codec::json_bool(removable)))
-      base_codec::json_obj(fields)
-    }
-    None => {
-      let fields : Array[(String, base_codec::Json)] = [
-        ("id", base_codec::json_str(d.id)),
-        ("kind", base_codec::json_str(d.kind)),
-        ("label", base_codec::json_str(label)),
-        ("signs", base_codec::json_bool(trusted)),
-        ("older", base_codec::json_bool(older)),
-        ("mine", base_codec::json_bool(mine)),
-      ]
-      match days_left_opt { Some(left) => fields.push(("daysLeft", base_codec::json_int(left))); None => () }
-      fields.push(("renewSoon", base_codec::json_bool(renew_soon)))
-      fields.push(("recent", base_codec::json_bool(recent)))
-      match seen.at { Some(at) => fields.push(("lastSeen", base_codec::json_int64(at.to_int64()))); None => () }
-      match used { Some(u) => fields.push(("usedText", base_codec::json_str(u))); None => () }
-      fields.push(("removable", base_codec::json_bool(removable)))
-      fields.push(("nameText", base_codec::json_str(name)))
-      fields.push(("fullText", base_codec::json_str(full_text)))
-      fields.push(("metaText", base_codec::json_str(device_line(meta))))
-      if d.kind == "app" { fields.push(("machine", base_codec::json_str(machine))) }
-      if app.length() > 0 { fields.push(("appText", base_codec::json_str(app))) }
-      fields.push(("noteText", base_codec::json_str(details)))
-      match left_text_opt { Some(lt) => fields.push(("leftText", base_codec::json_str(lt))); None => () }
-      base_codec::json_obj(fields)
-    }
+    Some(ok) => LockDeviceRowKind::Own(core_bus::TypedLockOwnDevice::{
+      id: d.id, key: ok, kind: d.kind, label, signs: trusted, mine, machine,
+      name_text: name, full_text, note_text: details, app_text, last_seen, used_text: used, removable,
+    })
+    None => LockDeviceRowKind::Member(core_bus::TypedLockDevice::{
+      id: d.id, kind: d.kind, label, signs: trusted, older, mine,
+      days_left: match days_left_opt { Some(left) => Some(left.to_int64()); None => None },
+      renew_soon, recent, last_seen, used_text: used, removable, name_text: name, full_text,
+      meta_text: device_line(meta), machine: if d.kind == "app" { Some(machine) } else { None },
+      app_text, note_text: Some(details), left_text: left_text_opt,
+    })
   }
   LockDeviceRow::{ app, group, mine, renew_soon, at: seen.at.unwrap_or(-1.0), row }
 }
@@ -378,7 +352,7 @@ fn lock_device_row(
 pub fn lock_own(
   inp : SafeModeInput, standing : String, mine : Option[String], devices : Array[lock::PersonDevice],
   now : Double, lang : String, origin : String, metadata : Option[Array[base_codec::Json]], checking : Bool,
-) -> base_codec::Json {
+) -> core_bus::TypedLockOwn {
   let rows : Array[LockDeviceRow] = []
   if standing == "member" && devices.length() > 0 {
     let text = LockDeviceText::new(lang, origin)
@@ -390,14 +364,11 @@ pub fn lock_own(
         metadata.is_some(), Map::new(), own_key=Some(app.key), mine_key=mine))
     }
   }
-  let out : Array[base_codec::Json] = []
-  for row in device_by_use(rows) { out.push(row.row) }
-  // Emit in exact `LockOwn` shape order: `checking?`, `standing`, `devices`.
-  let fields : Array[(String, base_codec::Json)] = []
-  if checking { fields.push(("checking", base_codec::json_bool(true))) }
-  fields.push(("standing", base_codec::json_str(standing)))
-  fields.push(("devices", base_codec::json_arr(out)))
-  base_codec::json_obj(fields)
+  let out : Array[core_bus::TypedLockOwnDevice] = []
+  for row in device_by_use(rows) {
+    if row.row is LockDeviceRowKind::Own(od) { out.push(od) }
+  }
+  core_bus::TypedLockOwn::{ checking: if checking { Some(true) } else { None }, standing, devices: core_bus::Rows::of(out) }
 }
 
 fn device_by_use(rows : Array[LockDeviceRow]) -> Array[LockDeviceRow] {
@@ -426,7 +397,7 @@ fn device_by_use(rows : Array[LockDeviceRow]) -> Array[LockDeviceRow] {
   merged
 }
 
-fn lock_device_groups(rows : Array[LockDeviceRow], other_apps : String, renew : Array[base_codec::Json], mine : Bool) -> Array[base_codec::Json] {
+fn lock_device_groups(rows : Array[LockDeviceRow], other_apps : String, renew : Array[core_bus::TypedLockDevice], mine : Bool) -> Array[core_bus::TypedLockGroup] {
   let groups : Array[(String, Array[LockDeviceRow])] = []
   let by_group : Map[String, Int] = Map::new()
   for d in device_by_use(rows) {
@@ -439,17 +410,17 @@ fn lock_device_groups(rows : Array[LockDeviceRow], other_apps : String, renew : 
       }
     }
   }
-  let out : Array[base_codec::Json] = []
+  let out : Array[core_bus::TypedLockGroup] = []
   for group in groups {
     let (name, group_rows) = group
-    let devices : Array[base_codec::Json] = []
+    let devices : Array[core_bus::TypedLockDevice] = []
     for d in group_rows {
-      devices.push(d.row)
-      if mine && d.renew_soon {
-        renew.push(d.row)
+      if d.row is LockDeviceRowKind::Member(md) {
+        devices.push(md)
+        if mine && d.renew_soon { renew.push(md) }
       }
     }
-    out.push(base_codec::json_obj([("appText", base_codec::json_str(name)), ("devices", base_codec::json_arr(devices))]))
+    out.push(core_bus::TypedLockGroup::{ app_text: name, devices: core_bus::Rows::of(devices) })
   }
   out
 }
@@ -477,7 +448,7 @@ pub fn lock_device_uses(metadata : Array[base_codec::Json], may_see : (String) -
 fn lock_members_view(
   st : lock::LockState, inp : SafeModeInput, signs : Bool, now : Double, lang : String, origin : String, metadata : Option[Array[base_codec::Json]],
   people : Map[String, base_codec::Json], added : Map[String, Double],
-) -> (Array[base_codec::Json], Array[base_codec::Json]) {
+) -> (Array[core_bus::TypedLockPerson], Array[core_bus::TypedLockDevice]) {
   let text = LockDeviceText::new(lang, origin)
   let seen = lock_device_uses(metadata.unwrap_or([]), fn(sub) { sub == inp.viewer_sub || inp.viewer_role == "owner" || inp.viewer_role == "admin" })
   let devices : Map[String, Array[lock::Device]] = Map::new()
@@ -489,8 +460,8 @@ fn lock_members_view(
       None => devices.set(d.sub, [d])
     }
   }
-  let out : Array[base_codec::Json] = []
-  let renew : Array[base_codec::Json] = []
+  let out : Array[core_bus::TypedLockPerson] = []
+  let renew : Array[core_bus::TypedLockDevice] = []
   for m in st.members.values() {
     if m.sub.starts_with("pending:") { continue }
     let rows : Array[LockDeviceRow] = []
@@ -518,19 +489,13 @@ fn lock_members_view(
       }
     }
     let name = said("name").unwrap_or("")
-    // Emit in exact `LockPerson` shape order: `picture?` before `devicesText`.
-    let fields : Array[(String, base_codec::Json)] = [
-      ("sub", base_codec::json_str(m.sub)), ("email", base_codec::json_str(m.email)), ("name", base_codec::json_str(name)),
-      ("role", base_codec::json_str(m.role)), ("you", base_codec::json_bool(m.sub == inp.viewer_sub)),
-      ("nameText", base_codec::json_str(if name.length() > 0 { name } else { m.email })), ("roleText", base_codec::json_str(text.role_text_for(m.role))),
-      ("groups", base_codec::json_arr(groups)),
-    ]
-    match said("picture") {
-      Some(pic) if pic.length() > 0 => fields.push(("picture", base_codec::json_str(pic)))
-      _ => ()
-    }
-    fields.push(("devicesText", base_codec::json_str(summary)))
-    out.push(base_codec::json_obj(fields))
+    let picture = match said("picture") { Some(pic) => if pic.length() > 0 { Some(pic) } else { None }; None => None }
+    out.push(core_bus::TypedLockPerson::{
+      sub: m.sub, email: m.email, name, role: m.role, you: m.sub == inp.viewer_sub,
+      name_text: if name.length() > 0 { name } else { m.email },
+      role_text: text.role_text_for(m.role),
+      groups: core_bus::Rows::of(groups), picture, devices_text: Some(summary),
+    })
   }
   (out, renew)
 }

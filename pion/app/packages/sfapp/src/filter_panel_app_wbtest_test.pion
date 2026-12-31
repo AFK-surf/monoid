@@ -132,7 +132,7 @@ test "native sidebar/filter uses menu=[], tracks dot, and toggles chats_view_pan
   new_run()
   let subs : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
   let src = fp_app_source("chat", [codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("monoid")), ("chatCount", codec::Json::Number(Double::from_bits(0x4014000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", codec::Json::Number(Double::from_bits(0x407F400000000000UL.reinterpret_as_int64()), Option::None))]))], [codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("ios")), ("chatCount", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", codec::Json::Number(Double::from_bits(0x4079000000000000UL.reinterpret_as_int64()), Option::None))]))], subs)
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=951.0, h=669.0, platform=1, nav_able=true, loc="src/sfapp/filter_panel_app_wbtest.mbt:196:11-196:115@stillfail")
   t.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":20,\"left\":0,\"right\":84}}")
   t.run_for(ui::move_most_ms)

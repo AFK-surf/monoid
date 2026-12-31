@@ -472,11 +472,8 @@ test "personal lock R2: a failed row shows on the page and goes as it is read" {
   core.personal_let_be(core.personal_fence(), lost, None)
   let sm = core.current_safe_mode_view()
   let mut own = ""
-  for i in 0..<sm.pending_rows.length() {
-    match base_codec::json_get(sm.pending_rows[i], "id") {
-      Some(base_codec::Json::Str(x)) => if x.starts_with("own:") { own = x }
-      _ => ()
-    }
+  for row in sm.pending.items {
+    if row.id.starts_with("own:") { own = row.id }
   }
   lw_must(own.length() > 0, "shown on the workspace's page")
   let _ = lw_call(core, 49, "lock.pendingDismiss", "{\"workspace\":\"" + LW_WS + "\",\"id\":\"" + own + "\"}")

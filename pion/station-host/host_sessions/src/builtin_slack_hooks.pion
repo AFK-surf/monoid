@@ -1,0 +1,283 @@
+// Zero-copy media, loopback test network/WS adapters, and outbound bridges for the
+// built-in Slack plugin bridge (`builtin_slack.pion`).
+// Split from `builtin_slack.pion` to keep both files well under the 800-line guideline.
+
+import "base_codec"
+import "crypto"
+import "host_connects"
+import "host_native"
+import "host_plugins"
+import "host_runtime"
+import "plugin_proto" as proto
+import "station_sys"
+
+fn slack_is_trusted_plugin_host(host : String) -> Bool {
+  let h = proto::ascii_lower(host)
+  h == "slack.com" || h.ends_with(".slack.com") || h.ends_with(".slack-edge.com")
+}
+
+fn builtin_slack_api_override() -> Option[String] {
+  match station_sys::env_get("STILLFAIL_SLACK_API") {
+    Some(v) => host_connects::slack_api_override(v)
+    None => None
+  }
+}
+
+fn builtin_slack_rewrite_url(url : String, target_base : String) -> String {
+  let api_prefix = "https://slack.com/api"
+  if url.starts_with(api_prefix) {
+    return target_base + url.slice(api_prefix.length(), url.length())
+  }
+  match proto::parse_url(url) {
+    Ok(u) => {
+      let origin_end = match proto::parse_url(target_base) {
+        Ok(tb) => {
+          let port_s = if (tb.scheme == "http" && tb.port == 80) || (tb.scheme == "https" && tb.port == 443) { "" } else { ":" + tb.port.to_string() }
+          tb.scheme + "://" + tb.host + port_s
+        }
+        Err(_) => target_base
+      }
+      let q = if u.query != "" { "?" + u.query } else { "" }
+      origin_end + u.path + q
+    }
+    Err(_) => url
+  }
+}
+
+/// Net adapter for built-in Slack: uses `host_plugins::system_net` in production, or rewrites
+/// trusted Slack requests to validated loopback `STILLFAIL_SLACK_API` in tests.
+pub fn builtin_slack_net(wake : Int, via : (String) -> String) -> Result[host_plugins::Net, String] {
+  let base_origin = match builtin_slack_api_override() {
+    Some(u) => u
+    None => return host_plugins::system_net(wake, via)
+  }
+  if wake < 0 { return Err("the station cannot end this call's requests as it stops") }
+  Ok(host_plugins::Net::{
+    via: fn(_u) { "" },
+    resolve: fn(host, _ms) {
+      if slack_is_trusted_plugin_host(host) {
+        Ok(["23.21.0.1"])
+      } else {
+        Err("builtin slack only connects to trusted slack hosts")
+      }
+    },
+    send: fn(ask, _ms) {
+      match proto::parse_url(ask.url) {
+        Ok(u) if slack_is_trusted_plugin_host(u.host) => {
+          let rewritten = builtin_slack_rewrite_url(ask.url, base_origin)
+          host_plugins::shell_send(host_plugins::HttpAsk::{ ..ask, url: rewritten, ips: ["127.0.0.1"], proxy: "" }, "", wake)
+        }
+        _ => Err("builtin slack refused untrusted url")
+      }
+    },
+  })
+}
+
+/// WebSocket wire adapter for built-in Slack: uses `host_plugins::station_wire` in production
+/// (Web PKI + `env_ca()`), or dials the validated loopback stand-in when `STILLFAIL_SLACK_API` is set.
+pub fn builtin_slack_wire(
+  wake : Int,
+  via : (String) -> String,
+  secret : (String, String) -> Result[host_plugins::Secret, proto::PolicyError],
+  clock : () -> Int64,
+  reader : (Int64, Int64, String) -> Unit,
+) -> host_plugins::Wire {
+  let base_origin = match builtin_slack_api_override() {
+    Some(u) => u
+    None => return host_plugins::station_wire(wake, via, secret, clock, reader)
+  }
+  let (ov_scheme, ov_host, ov_port) = match proto::parse_url(base_origin) {
+    Ok(u) => (u.scheme, u.host, u.port)
+    Err(_) => return host_plugins::station_wire(wake, via, secret, clock, reader)
+  }
+  let ca = host_plugins::env_ca().unwrap_or("")
+  host_plugins::system_wire(
+    wake,
+    fn(_u) { "" },
+    fn(host, _ms) {
+      if slack_is_trusted_plugin_host(host) { Ok(["23.21.0.1"]) } else { Err("builtin slack only dials slack hosts") }
+    },
+    fn(_ip, port, sni, _proxy, ms) {
+      let target_port = if port == 443 { ov_port } else { port }
+      if ov_scheme == "https" {
+        host_native::sock_tls_dial(ov_host, target_port, sni, ca, wake, ms)
+      } else {
+        host_native::sock_dial(ov_host, target_port, wake, ms)
+      }
+    },
+    secret,
+    clock,
+    reader,
+  )
+}
+
+/// Zero-copy host `media_hook` for built-in Slack inbound private file downloads (`stage_media`).
+/// Reuses `host_connects::slack_download_private_bounded` so all `slack.com`, `*.slack.com`,
+/// `*.slack-edge.com` hosts and loopback `STILLFAIL_SLACK_API` overrides are validated identically,
+/// and streams bytes directly into `media_hooks.begin_stage` outside Wasm linear memory.
+pub fn builtin_slack_media_hook(
+  w : World,
+  data : String,
+  cfg : host_connects::LiveConnectConfig,
+  media_hooks : host_plugins::ConnectMediaHooks,
+) -> (Int64, proto::ConnectHttpReq, Int64, Int64, host_runtime::CancelToken) -> Option[proto::AsyncResult] {
+  fn(id : Int64, creq : proto::ConnectHttpReq, max_media_bytes : Int64, _deadline : Int64, stop : host_runtime::CancelToken) -> Option[proto::AsyncResult] {
+    if creq.response_mode != "stage_media" {
+      return None
+    }
+    if host_runtime::cancelled(stop) {
+      return Some(proto::AsyncResult::Failed(id, "cancelled", "slack media download cancelled"))
+    }
+    let api_base = host_connects::slack_base_url(w)
+    let raw_url = creq.url.trim()
+    let (dl_url, eff_base) = match builtin_slack_api_override() {
+      Some(ov) =>
+      match host_connects::validate_slack_download_url(raw_url, api_base) {
+        Ok(safe) => (builtin_slack_rewrite_url(safe, ov), ov)
+        Err(e) => return Some(proto::AsyncResult::Failed(id, "slack_download", e))
+      }
+      None => (raw_url, api_base)
+    }
+    let max_b = if max_media_bytes > 0L && max_media_bytes < host_plugins::MAX_CONNECT_MEDIA_BYTES.to_int64() {
+      max_media_bytes.to_int()
+    } else {
+      host_plugins::MAX_CONNECT_MEDIA_BYTES
+    }
+    let body = match host_connects::slack_download_private_bounded(
+      w,
+      data,
+      cfg.id,
+      cfg.workspace,
+      cfg.workspace,
+      dl_url,
+      eff_base,
+      max_b,
+      120000,
+    ) {
+      Ok(s) => s.to_bytes()
+      Err(e) => return Some(proto::AsyncResult::Failed(id, "slack_download", e))
+    }
+    let ct = "application/octet-stream"
+    let writer = match (media_hooks.begin_stage)(ct) {
+      Ok(wr) => wr
+      Err(pe) => return Some(proto::AsyncResult::Failed(id, pe.code, pe.message))
+    }
+    if let Err(pe) = (writer.write)(body) {
+      (writer.abort)()
+      return Some(proto::AsyncResult::Failed(id, pe.code, pe.message))
+    }
+    match (writer.finish)() {
+      Ok((handle, size, sha)) => Some(proto::AsyncResult::MediaStaged(id, 200, [], handle, size, sha, ct))
+      Err(pe) => {
+        (writer.abort)()
+        Some(proto::AsyncResult::Failed(id, pe.code, pe.message))
+      }
+    }
+  }
+}
+
+/// Outbound post bridge for built-in Slack (`text`, optional `thread_ts`, optional `card` JSON,
+/// and optional zero-copy staged files via `file_paths`: `(local_path, name)`).
+pub fn builtin_slack_post(
+  connect_id : String,
+  channel : String,
+  thread_ts : String,
+  text : String,
+  card_raw : Option[String],
+  files : Array[(String, String)],
+) -> Option[Result[String, String]] {
+  let (run, cur_inbox) = match BUILTIN_SLACK_REGISTRY.get_for_outbound(connect_id) {
+    Some(pair) => pair
+    None => match builtin_slack_run(connect_id) {
+      Some(_) => return Some(Err("slack connect is restarting"))
+      None => return None
+    }
+  }
+  let atts : Array[String] = []
+  let staged : Array[String] = []
+  for f in files {
+    let (path, name) = f
+    match station_sys::read_file_strict_capped(path, host_plugins::MAX_CONNECT_MEDIA_BYTES.to_int64()) {
+      Ok(bytes) => {
+        let fid = "sl-" + crypto::sha256_hex((path + "\n" + clock_monotonic_us().to_string()).to_bytes()).slice(0, 24)
+        let _ = station_sys::mkdir_p(run.media_dir)
+        let dst = run.media_dir + "/" + fid
+        if !station_sys::write_file_atomic(dst, bytes, mode=384) {
+          host_plugins::release_staged_media(run.media_dir, staged.to_imm())
+          return Some(Err("cannot stage outbound slack file"))
+        }
+        staged.push(fid)
+        atts.push(base_codec::json_stringify(base_codec::json_obj([
+          ("fileId", base_codec::json_str(fid)),
+          ("name", base_codec::json_str(name)),
+          ("size", base_codec::json_int64(bytes.length().to_int64())),
+        ])))
+      }
+      Err(_) => {
+        host_plugins::release_staged_media(run.media_dir, staged.to_imm())
+        return Some(Err("slack outbound file unreadable: " + name))
+      }
+    }
+  }
+  let reply : Channel[Result[host_plugins::ConnectPostResult, String]] = Channel::new(1)
+  cur_inbox.post_v2_with_media(
+    host_plugins::ConnectPostReq::{
+      channel,
+      thread_id: thread_ts,
+      reply_to: "",
+      text,
+      card: card_raw.unwrap_or(""),
+      attachments: atts.to_imm(),
+    },
+    reply,
+    run.media_dir,
+    staged.to_imm(),
+  )
+  let res = builtin_connect_wait_result(reply, run.stop, 60000L, "Slack connect did not answer in time", "Slack connect stopped")
+  Some(match res {
+    Ok(r) => Ok(r.message_id)
+    Err(e) => Err(e)
+  })
+}
+
+/// Outbound typing/status indicator bridge for built-in Slack.
+pub fn builtin_slack_working(connect_id : String, channel : String, thread_ts : String, message_ts : String, status : String) -> Bool {
+  let (_run, cur_inbox) = match BUILTIN_SLACK_REGISTRY.get_for_outbound(connect_id) {
+    Some(pair) => pair
+    None => return false
+  }
+  let reply : Channel[Result[Unit, String]] = Channel::new(1)
+  cur_inbox.typing(host_plugins::ConnectTypingReq::{
+    channel,
+    thread_id: thread_ts,
+    message_id: message_ts,
+    status: if status.trim() != "" { status } else { "stop" },
+  }, reply)
+  true
+}
+
+/// Inbound private file download bridge (zero-copy `stage_media`) for built-in Slack.
+pub fn builtin_slack_download_media(connect_id : String, url : String, max_bytes : Int64) -> Option[Result[Bytes, String]] {
+  let (run, cur_inbox) = match BUILTIN_SLACK_REGISTRY.get_for_outbound(connect_id) {
+    Some(pair) => pair
+    None => match builtin_slack_run(connect_id) {
+      Some(_) => return Some(Err("slack connect is restarting"))
+      None => return None
+    }
+  }
+  let file_json = base_codec::json_stringify(base_codec::json_obj([("url", base_codec::json_str(url))]))
+  let got = match host_plugins::media_download_owned(cur_inbox, file_json, max_bytes.to_string(), run.media_dir, 125000L) {
+    Ok(r) => r
+    Err(e) => return Some(Err(e))
+  }
+  if !is_valid_media_handle(got.media_handle) {
+    return Some(Err("invalid staged slack media handle"))
+  }
+  let path = run.media_dir + "/" + got.media_handle
+  let out = match station_sys::read_file_strict_capped(path, max_bytes) {
+    Ok(b) => Ok(b)
+    Err(_) => Err("staged slack media unreadable")
+  }
+  let _ = station_sys::unlink(path)
+  Some(out)
+}

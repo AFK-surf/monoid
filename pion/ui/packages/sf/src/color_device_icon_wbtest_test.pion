@@ -1,0 +1,376 @@
+import "collections"
+import "ui"
+import "view"
+
+// Colour device and brand icons (`color_device_icon.pion`, `glyph_known`, `station_mark_node`):
+// verifies explicit `glyph:color-*` stays full-colour with zero tint, unknown names are rejected,
+// and monochrome glyphs / emoji overrides remain untouched.
+
+///|
+test "color device icon helpers cover all 10 required device and brand marks" {
+  let devices = [
+    ("color-mini-pc", "color:mini-pc"),
+    ("color-mini-pc-studio", "color:mini-pc-studio"),
+    ("color-laptop-pro", "color:laptop-pro"),
+    ("color-monitor-windows", "color:monitor-windows"),
+    ("color-linux", "color:linux"),
+    ("color-chrome", "color:chrome"),
+    ("color-smartphone-island", "color:smartphone-island"),
+    ("color-smartphone-android", "color:smartphone-android"),
+    ("color-foldable-phone", "color:foldable-phone"),
+    ("color-foldable-phone-open", "color:foldable-phone-open"),
+  ]
+  for pair in devices {
+    let (gname, ckey) = pair
+    if !is_color_icon(ckey) {
+      panic("is_color_icon(\{ckey}) should be true")
+    }
+    if explicit_color_glyph(gname) != Some(ckey) {
+      panic("explicit_color_glyph(\{gname}) mismatch")
+    }
+    if color_glyph_of(gname) != Some(ckey) {
+      panic("color_glyph_of(\{gname}) mismatch")
+    }
+    if !glyph_known(gname) {
+      panic("glyph_known(\{gname}) should be true")
+    }
+  }
+  if is_color_icon("color:does-not-exist") || glyph_known("color-does-not-exist") {
+    panic("unknown colour icon must be rejected")
+  }
+  if explicit_color_glyph("laptop") is Some(_) {
+    panic("monochrome glyph name must not be treated as explicit colour glyph")
+  }
+  if !glyph_known("laptop") || !glyph_known("rocket") {
+    panic("existing monochrome glyphs must remain known")
+  }
+}
+
+///|
+test "station_mark_node draws explicit glyph:color-* without tint and leaves monochrome glyphs monochrome" {
+  let drawn = fn(emoji : String, icon : String) -> Array[String] {
+    let t = ui::Tester::new(fn(_c) { }, w=120.0, h=120.0, loc="src/controls/color_device_icon_wbtest_test.pion@ui")
+    ui::set_view_app(fn(root) {
+      root.box(fn(b) {
+        station_mark_node(b, fn() { emoji }, fn() { icon }, 20.0, fn() { theme().p.text }, fn() { 1 }, loc="src/controls/color_device_icon_wbtest_test.pion@ui")
+      }, loc="src/controls/color_device_icon_wbtest_test.pion@ui")
+      |> ignore
+    })
+    t.draw()
+    match ui::view_tree() {
+      Some(tree) => collections::arr_map(tree.drawn(), fn(d) { tree.drawn_name(d.id) })
+      Option::None => []
+    }
+  }
+  let c = drawn("", "glyph:color-mini-pc-studio")
+  if !collections::arr_iter(c).any(fn(s) { s == "/icon/color:mini-pc-studio/" }) {
+    panic("expected /icon/color:mini-pc-studio/ in drawn_as")
+  }
+  let c_logo = drawn("", "glyph:color-linux")
+  if !collections::arr_iter(c_logo).any(fn(s) { s == "/icon/color:linux/" }) {
+    panic("expected /icon/color:linux/ in drawn_as")
+  }
+  let m = drawn("", "glyph:laptop")
+  if !collections::arr_iter(m).any(fn(s) { s == "sf/pic/glyph/laptop" }) {
+    panic("monochrome glyph:laptop must remain monochrome in station_mark_node")
+  }
+  if collections::arr_iter(m).any(fn(s) { s.starts_with("/icon/color:") }) {
+    panic("monochrome glyph:laptop must not map to colour icon inside station_mark_node")
+  }
+}
+
+///|
+test "glyph_drawn_node preserves filled dot layers for fallback monochrome icons like dice-5" {
+  let prev = station_glyphs.v
+  let prev_lines = glyph_lines.v
+  register_station_glyph_lines("dice-5 🎲|M6 3h12a3 3 0 0 1 3 3v12a3 3 0 0 1 -3 3h-12a3 3 0 0 1 -3 -3v-12a3 3 0 0 1 3 -3Z|M6.15 7.5a1.35 1.35 0 1 0 2.7 0a1.35 1.35 0 1 0 -2.7 0Z;M15.15 7.5a1.35 1.35 0 1 0 2.7 0a1.35 1.35 0 1 0 -2.7 0Z;M10.65 12a1.35 1.35 0 1 0 2.7 0a1.35 1.35 0 1 0 -2.7 0Z;M6.15 16.5a1.35 1.35 0 1 0 2.7 0a1.35 1.35 0 1 0 -2.7 0Z;M15.15 16.5a1.35 1.35 0 1 0 2.7 0a1.35 1.35 0 1 0 -2.7 0Z")
+  let (lines, dots) = match glyph_paths("dice-5") {
+    Some(p) => p
+    Option::None => panic("dice-5 must exist in glyph_paths")
+  }
+  if dots.length() != 5 {
+    panic("dice-5 must have 5 dot layers")
+  }
+  let t = ui::Tester::new(fn(_c) { }, w=120.0, h=120.0, loc="src/controls/color_device_icon_wbtest_test.pion@ui")
+  ui::set_view_app(fn(root) {
+    root.box(fn(b) {
+      glyph_mark_node(b, "dice-5", 20.0, fn() { theme().p.text }, loc="src/controls/color_device_icon_wbtest_test.pion@ui")
+    }, loc="src/controls/color_device_icon_wbtest_test.pion@ui")
+    |> ignore
+  })
+  t.draw()
+  let mut shape_count = 0
+  match ui::view_tree() {
+    Some(tree) => {
+      for d in tree.drawn() {
+        if tree.drawn_name(d.id) == "sf/pic/glyph/dice-5" {
+          shape_count = d.shapes.length()
+        }
+      }
+    }
+    Option::None => ()
+  }
+  station_glyphs.v = prev
+  glyph_lines.v = prev_lines
+  glyphs_read.clear()
+  if shape_count < lines.length() + dots.length() {
+    panic("dice-5 lost dot shapes: got \{shape_count}, expected at least \{lines.length() + dots.length()}")
+  }
+}
+
+///|
+test "color icon unified table covers all 89 invar_icons_color keys plus linux and chrome without overlap" {
+  let device_keys = [
+    "color:mini-pc",
+    "color:mini-pc-studio",
+    "color:laptop-pro",
+    "color:monitor-windows",
+    "color:monitor",
+    "color:server",
+    "color:smartphone-island",
+    "color:smartphone-android",
+    "color:foldable-phone",
+    "color:foldable-phone-open",
+  ]
+  let all_asset_keys = [
+    "color:mail",
+    "color:chat",
+    "color:bell",
+    "color:inbox",
+    "color:phone",
+    "color:mic",
+    "color:headphones",
+    "color:megaphone",
+    "color:folder",
+    "color:package",
+    "color:file",
+    "color:book",
+    "color:bookmark",
+    "color:clipboard",
+    "color:archive",
+    "color:printer",
+    "color:calendar",
+    "color:clock",
+    "color:alarm-clock",
+    "color:hourglass",
+    "color:image",
+    "color:camera",
+    "color:music",
+    "color:music-album",
+    "color:palette",
+    "color:brush",
+    "color:lock",
+    "color:shield-check",
+    "color:credit-card",
+    "color:key",
+    "color:wallet",
+    "color:shopping-bag",
+    "color:gift",
+    "color:tag",
+    "color:receipt",
+    "color:coin",
+    "color:terminal",
+    "color:cpu",
+    "color:database",
+    "color:server",
+    "color:hard-drive",
+    "color:battery",
+    "color:laptop",
+    "color:monitor",
+    "color:smartphone",
+    "color:mini-pc",
+    "color:mini-pc-studio",
+    "color:monitor-windows",
+    "color:laptop-pro",
+    "color:smartphone-island",
+    "color:smartphone-android",
+    "color:calculator",
+    "color:foldable-phone",
+    "color:foldable-phone-back",
+    "color:foldable-phone-half",
+    "color:foldable-phone-open",
+    "color:foldable-phone-open-back",
+    "color:foldable-phone-laptop",
+    "color:foldable-phone-tent",
+    "color:search",
+    "color:settings",
+    "color:wrench",
+    "color:hammer",
+    "color:flask",
+    "color:magnet",
+    "color:map-pin",
+    "color:home",
+    "color:building",
+    "color:globe",
+    "color:compass",
+    "color:car",
+    "color:rocket",
+    "color:sun",
+    "color:moon",
+    "color:cloud",
+    "color:cloud-sun",
+    "color:flame",
+    "color:leaf",
+    "color:heart",
+    "color:star",
+    "color:trophy",
+    "color:medal",
+    "color:crown",
+    "color:light-bulb",
+    "color:puzzle",
+    "color:trash",
+    "color:user",
+    "color:comma-logo",
+    "color:comma-logo-tile",
+  ]
+  if device_keys.length() != 10 {
+    panic("expected 10 automatic device keys, got \{device_keys.length()}")
+  }
+  if all_asset_keys.length() != 89 {
+    panic("expected 89 asset keys, got \{all_asset_keys.length()}")
+  }
+  match color_icon_table() {
+    Some(tbl) => if color_icon_table_count(tbl) != 89 {
+      panic("expected 89 icons in color_icon_table, got \{color_icon_table_count(tbl)}")
+    }
+    None => panic("expected color_icon_table to decode")
+  }
+  for k in all_asset_keys {
+    if !is_color_asset_icon(k) {
+      panic("is_color_asset_icon(\{k}) must be true")
+    }
+    if is_color_logo(k) {
+      panic("asset key \{k} must not match is_color_logo")
+    }
+    if !is_color_icon(k) {
+      panic("is_color_icon(\{k}) must be true")
+    }
+    if color_icon_shapes(k, 16.0).length() == 0 {
+      panic("color_icon_shapes(\{k}, 16.0) must be non-empty")
+    }
+  }
+  let logos = ["color:linux", "color:chrome"]
+  for k in logos {
+    if !is_color_logo(k) || !is_color_icon(k) {
+      panic("logo \{k} must be recognized as color logo and color icon")
+    }
+    if is_color_asset_icon(k) {
+      panic("logo \{k} must not be classified as asset icon")
+    }
+    if color_icon_shapes(k, 16.0).length() == 0 {
+      panic("color_icon_shapes(\{k}, 16.0) must be non-empty")
+    }
+  }
+  let unknowns = ["color:does-not-exist", "laptop", ""]
+  for k in unknowns {
+    if is_color_icon(k) || is_color_asset_icon(k) || is_color_logo(k) {
+      panic("unknown key \{k} must not match any color icon predicate")
+    }
+    if color_icon_shapes(k, 16.0).length() != 0 {
+      panic("color_icon_shapes(\{k}, 16.0) must be empty")
+    }
+  }
+}
+
+///|
+test "color_icon_shapes avoids color_icons_ver subscription when native hook or decoded table is ready" {
+  // 1. Ensure table is already decoded (from 00_test_assets_test.pion)
+  let prev_fn = asset_state.v.color_icons_fn
+  let prev_provider = asset_state.v.color_icons_provider
+  let prev_drop = asset_state.v.color_icons_drop
+  let prev_table = asset_state.v.color_icons_table
+  let tbl = match color_icon_table() {
+    Some(t) => t
+    None => panic("expected pre-registered color_icon_table")
+  }
+  asset_state.v.color_icons_fn = None
+  asset_state.v.color_icons_table = Some(tbl)
+  let table_runs = signals::ref_new(0)
+  let table_comp = signals::computed(fn(_) {
+    table_runs.v = table_runs.v + 1
+    color_icon_shapes("color:monitor", 16.0).length()
+  })
+  if table_comp.get() == 0 || table_runs.v != 1 {
+    panic("expected decoded table computed to evaluate once")
+  }
+  color_icons_ver.update(fn(n) { n + 1 })
+  let _ = table_comp.get()
+  if table_runs.v != 1 {
+    panic("decoded table lookup must not subscribe to color_icons_ver (runs=\{table_runs.v})")
+  }
+
+  // 2. Native direct renderer must also avoid color_icons_ver subscription
+  let sample = color_shapes_from_table(tbl, "color:monitor", 16.0, dark=false)
+  register_color_icons(fn(_name, _size, _dark) { sample })
+  let native_runs = signals::ref_new(0)
+  let native_comp = signals::computed(fn(_) {
+    native_runs.v = native_runs.v + 1
+    color_icon_shapes("color:monitor", 16.0).length()
+  })
+  if native_comp.get() == 0 || native_runs.v != 1 {
+    panic("expected native hook computed to evaluate once")
+  }
+  color_icons_ver.update(fn(n) { n + 1 })
+  let _ = native_comp.get()
+  if native_runs.v != 1 {
+    panic("native hook lookup must not subscribe to color_icons_ver (runs=\{native_runs.v})")
+  }
+
+  // Restore previous asset state
+  asset_state.v.color_icons_fn = prev_fn
+  asset_state.v.color_icons_provider = prev_provider
+  asset_state.v.color_icons_drop = prev_drop
+  asset_state.v.color_icons_table = prev_table
+}
+
+///|
+test "color_icon_shapes falls back to non-empty monochrome icons for all 10 automatic device icons when asset is absent" {
+  let prev_fn = asset_state.v.color_icons_fn
+  let prev_provider = asset_state.v.color_icons_provider
+  let prev_drop = asset_state.v.color_icons_drop
+  let prev_table = asset_state.v.color_icons_table
+  let prev_ver = signals::untracked(fn() { color_icons_ver.get() })
+
+  asset_state.v.color_icons_fn = None
+  asset_state.v.color_icons_provider = empty_bytes
+  asset_state.v.color_icons_drop = noop_unit
+  asset_state.v.color_icons_table = None
+
+  let devices = [
+    ("color:server", "server"),
+    ("color:monitor", "monitor"),
+    ("color:mini-pc", "monitor"),
+    ("color:mini-pc-studio", "monitor"),
+    ("color:monitor-windows", "monitor"),
+    ("color:laptop-pro", "laptop"),
+    ("color:smartphone-island", "phone"),
+    ("color:smartphone-android", "phone"),
+    ("color:foldable-phone", "phone"),
+    ("color:foldable-phone-open", "phone"),
+  ]
+  for pair in devices {
+    let (ckey, mono) = pair
+    for dark in [false, true] {
+      let got = color_icon_shapes(ckey, 16.0, dark=dark)
+      if got.length() == 0 {
+        panic("absent color icon \{ckey} (dark=\{dark}) must return non-empty monochrome fallback")
+      }
+      let pal_ink = if dark { palette_dark().muted } else { palette_light().muted }
+      let ink = if pal_ink != 0L { pal_ink } else if dark { 0xA8AAAEFFL } else { 0x565B62FFL }
+      let want = icon_drawn(mono, 16.0, ink)
+      if got != want {
+        panic("absent color icon \{ckey} (dark=\{dark}) fallback must match icon_drawn(\{mono})")
+      }
+    }
+  }
+  if color_icon_shapes("color:rocket", 16.0).length() != 0 {
+    panic("picker-only icon color:rocket should stay empty when asset is absent")
+  }
+
+  // Restore previous asset state
+  asset_state.v.color_icons_fn = prev_fn
+  asset_state.v.color_icons_provider = prev_provider
+  asset_state.v.color_icons_drop = prev_drop
+  asset_state.v.color_icons_table = prev_table
+  color_icons_ver.set(prev_ver)
+}

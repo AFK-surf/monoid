@@ -21,6 +21,7 @@ pub enum InboxItem {
   // (v1alpha2 connect outbound operations and non-blocking async completions)
   PostV2(ConnectPostReq, Channel[Result[ConnectPostResult, String]])
   PostV2WithMedia(ConnectPostReq, Channel[Result[ConnectPostResult, String]], String, ImmArray[String])
+  PostV2Owned(ConnectPostReq, String, ImmArray[String], Option[(Int, Int, String)], PostSlot)
   Edit(String, String, String, String, Channel[Result[Unit, String]])
   Delete(String, String, String, Channel[Result[Unit, String]])
   Typing(ConnectTypingReq, Channel[Result[Unit, String]])
@@ -279,6 +280,89 @@ pub fn release_staged_media(media_dir : String, handles : ImmArray[String]) -> U
   }
 }
 
+struct PostSlotInner {
+  mut abandoned : Bool
+  mut started : Bool
+  mut result : Option[Result[ConnectPostResult, String]]
+}
+
+/// Hand-off slot for `post_v2_owned`: if a queued send times out before the driver starts executing it,
+/// `abandoned` causes the driver to skip sending and release staged media without creating a duplicate;
+/// once `started` is set, the caller waits until the in-flight send finishes and returns its real result.
+pub struct PostSlot {
+  inner : Mutex[PostSlotInner]
+  notify : Channel[Unit]
+}
+
+pub fn PostSlot::new() -> PostSlot {
+  PostSlot::{
+    inner: Mutex::new(PostSlotInner::{ abandoned: false, started: false, result: None }),
+    notify: Channel::new(1),
+  }
+}
+
+pub fn PostSlot::begin(self : PostSlot) -> Bool {
+  self.inner.with_lock(fn(st) {
+    if st.abandoned { return false }
+    st.started = true
+    true
+  })
+}
+
+pub fn PostSlot::deliver(self : PostSlot, res : Result[ConnectPostResult, String]) -> Unit {
+  self.inner.with_lock(fn(st) {
+    if st.result.is_none() { st.result = Some(res) }
+  })
+  let _ = self.notify.try_send(())
+}
+
+pub fn PostSlot::recv_timeout(self : PostSlot, timeout_ms : Int64, stop~ : Option[host_runtime::CancelToken] = None) -> Result[ConnectPostResult, String] {
+  let until = clock_monotonic_us() / 1000L + timeout_ms
+  while true {
+    let cancelled = match stop { Some(s) => host_runtime::cancelled(s); None => false }
+    let left = until - clock_monotonic_us() / 1000L
+    if cancelled || left <= 0L {
+      let (ready, wait_started) = self.inner.with_lock(fn(st) {
+        match st.result {
+          Some(r) => { st.result = None; (Some(r), false) }
+          None => if st.started { (None, true) } else { st.abandoned = true; (None, false) }
+        }
+      })
+      match ready {
+        Some(r) => return r
+        None =>
+        if wait_started {
+          let _ = self.notify.recv()
+          let done = self.inner.with_lock(fn(st) { let r = st.result; st.result = None; r })
+          return done.unwrap_or(Err("the plugin's connect stopped"))
+        } else {
+          return Err(if cancelled { "Telegram connect stopped; cannot send" } else { "the plugin's connect did not answer in time" })
+        }
+      }
+    }
+    let slice = if left > 100L { 100L } else { left }
+    match self.notify.recv_timeout(slice) {
+      Ok(Some(_)) => {
+        let done = self.inner.with_lock(fn(st) { let r = st.result; st.result = None; r })
+        return done.unwrap_or(Err("the plugin's connect stopped"))
+      }
+      Ok(None) => return Err("the plugin's connect stopped")
+      Err(_) => ()
+    }
+  }
+  Err("the plugin's connect stopped")
+}
+
+/// Runs `post_v2` with abandoned-before-start protection and optional 429 retry `resume` progress.
+pub fn post_v2_owned(inbox : ConnectInbox, req : ConnectPostReq, media_dir : String, handles : ImmArray[String], timeout_ms : Int64, resume~ : Option[(Int, Int, String)] = None, stop~ : Option[host_runtime::CancelToken] = None) -> Result[ConnectPostResult, String] {
+  let slot = PostSlot::new()
+  if !inbox.put(InboxItem::PostV2Owned(req, media_dir, handles, resume, slot)) {
+    release_staged_media(media_dir, handles)
+    return Err("the plugin's connect is not running here")
+  }
+  slot.recv_timeout(timeout_ms, stop=stop)
+}
+
 /// A v1alpha2 message send whose staged `handles` in `media_dir` are released once the driver finishes
 /// the send, rejects it on inbox full/closed, or drops it while closing (`reply_inbox_stopped`).
 /// Uses pure `Send` data (`String`, `ImmArray[String]`) so `ConnectInbox` stays strictly `Send`.
@@ -355,6 +439,10 @@ fn reply_inbox_stopped(it : InboxItem) -> Unit {
     InboxItem::PostV2WithMedia(_, reply, media_dir, handles) => {
       let _ = reply.send(Err("the plugin's connect stopped"))
       release_staged_media(media_dir, handles)
+    }
+    InboxItem::PostV2Owned(_, media_dir, handles, _, slot) => {
+      release_staged_media(media_dir, handles)
+      slot.deliver(Err("the plugin's connect stopped"))
     }
     InboxItem::Edit(_, _, _, _, reply) => {
       let _ = reply.send(Err("the plugin's connect stopped"))

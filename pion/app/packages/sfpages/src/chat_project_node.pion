@@ -25,7 +25,7 @@ fn pin_picker(body : view::View, close : () -> Unit, src : sfbase::Source, stati
     out
   }
   let change = fn(on : Bool, id : String) {
-    let chat = sfbase::ChatRef::{ station, session, title: "", station_name: "" }
+    let chat = sfbase::ChatRef::{ station, session, title: "", station_name: "", chat_id: "" }
     let acted = sfbase::acted_here_row("pin", chat, fn(row) {
       row.pin_folder.unwrap_or("") == id && (row.pinned == Some(true)) == (on && id == "")
     }, absent=!on)

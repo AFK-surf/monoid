@@ -140,6 +140,43 @@ fn ClientCore::page_confirm_source(self : ClientCore, ws : String, key : String)
   key
 }
 
+fn page_chat_key_i64(st : String, th : Option[Int64]) -> String {
+  match th {
+    Some(n) => "chat:" + st + "/" + n.to_string()
+    None => "chats:" + st
+  }
+}
+
+fn ClientCore::page_read_target_i64(self : ClientCore, st : String, th : Option[Int64], session : Option[String]) -> Unit {
+  let deps = self.chat_page_reads.deps
+  if deps.reading.is_none() { return }
+  let canon = self.page_station(st)
+  deps.read("auth:" + self.membership.station_workspace(canon, fallback_ws=self.workspace))
+  match th {
+    Some(n) => deps.read(chat_thread_key_i64(canon, n))
+    None => ()
+  }
+  match session {
+    Some(s) if s != "" => deps.read(page_session(canon, s))
+    _ => ()
+  }
+}
+
+fn ClientCore::page_chat_confirmed_i64(self : ClientCore, st : String, th : Option[Int64]) -> Bool {
+  let key = page_chat_key_i64(st, th)
+  let deps = self.chat_page_reads.deps
+  if deps.reading.is_some() { deps.read(page_chat_key_i64(self.page_station(st), th)) }
+  if !self.can_read_station_key(st, key) {
+    self.ensure_confirmed_station_refresh(st, key, thread_i64=th)
+    return false
+  }
+  match (deps.reading, th) {
+    (Some(reader), Some(n)) if reader.name == "imageNear" => deps.read("outbox:" + chat_thread_key_i64(self.page_station(st), n))
+    _ => ()
+  }
+  true
+}
+
 fn ClientCore::page_chat_confirmed(self : ClientCore, st : String, th : Option[Int]) -> Bool {
   let key = page_chat_key(st, th)
   let deps = self.chat_page_reads.deps

@@ -119,7 +119,7 @@ test "⌘K's 后台任务 of the chat open and the lists' foot's 运行中 none 
     if name == "longJobs" { Some(codec::Json::Object(collections::ordered_map_from_array([("groups", codec::Json::Array([group]))]))) } else { Option::None }
   })
   let w : sfbase::Workspace = sfbase::Workspace::{ id: "ws1", name: "W", emoji: "", icon: "", email: "" }
-  sfbase::app.nav.push(sfbase::Page::Chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s1", title: "", station_name: "" }))
+  sfbase::app.nav.push(sfbase::Page::Chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s1", title: "", station_name: "", chat_id: "" }))
   let jobs = fn() { collections::arr_iter(switcher_offered(src, w, true)).any(fn(o) { o.id == "chat.jobs" }) }
   hide([])
   let before = (jobs(), foot_jobs_of(src, fn() { Some(w) }), open_jobs_any(src, w))
@@ -146,7 +146,7 @@ test "后台任务 beside a chat whose workspace's org hid jobs: asked to open b
     asked.push(name)
     done(Ok(codec::Json::Null))
   })
-  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s1", title: "", station_name: "" }
+  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s1", title: "", station_name: "", chat_id: "" }
   asked.clear()
   side_tab_open(src, r, "jobs")
   let said = asked.copy()

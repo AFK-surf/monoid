@@ -41,6 +41,7 @@ test "parity(parts): read-only viewer writes only what own_mark and posted reads
   debug_assert(own_mark("PUT", "/threads/1/hidden".split("/")), "viewer may mark own hidden")
   debug_assert(own_mark("PUT", "/threads/1/muted".split("/")), "viewer may mark own muted")
   debug_assert(own_mark("PUT", "/threads/1/dismissed".split("/")), "viewer may mark own dismissed")
+  debug_assert(own_mark("DELETE", "/threads/1/dismissed".split("/")), "viewer may take own dismissed back")
   debug_assert(own_mark("PUT", "/threads/1/closed-card".split("/")), "viewer may close own card")
   debug_assert(!own_mark("DELETE", "/threads/1/read".split("/")), "DELETE not own_mark")
   debug_assert(!own_mark("POST", "/sessions".split("/")), "POST /sessions not own_mark")

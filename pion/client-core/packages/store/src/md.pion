@@ -63,26 +63,43 @@ fn u32_mask_md() -> Int64 {
   (0xFFFF.to_int64() << 16) | 0xFFFF.to_int64()
 }
 
-fn u32_to_base36(v : Int64) -> String {
+fn write_u32_base36(sb : StringBuilder, v : Int64) -> Unit {
   let u = v & u32_mask_md()
-  if u == 0.to_int64() {
-    return "0"
+  if u == 0L {
+    sb.write_byte(48 as Byte)
+    return
   }
-  let digits : Array[Byte] = []
-  let base = 36.to_int64()
+  // Base-36 of an unsigned 32-bit integer is at most 7 digits (36^7 > 2^32).
+  let mut packed = 0L
+  let mut len = 0
   let mut cur = u
-  while cur > 0.to_int64() {
-    let rem = (cur % base).to_int()
-    let ch = if rem < 10 { (48 + rem) as Byte } else { (87 + rem) as Byte }
-    digits.push(ch)
-    cur = cur / base
+  while cur > 0L {
+    let rem = cur % 36L
+    packed = (packed << 6) | rem
+    cur = cur / 36L
+    len += 1
   }
-  let sb = StringBuilder::new()
-  let mut idx = digits.length() - 1
-  while idx >= 0 {
-    sb.write_byte(digits[idx])
-    idx -= 1
+  for _ in 0..<len {
+    let rem = (packed & 63L).to_int()
+    sb.write_byte((if rem < 10 { 48 + rem } else { 87 + rem }) as Byte)
+    packed = packed >> 6
   }
+}
+
+fn format_md_key(ulen : Int, a : Int64, b : Int64) -> String {
+  let sb = StringBuilder::with_capacity(32)
+  sb.write_string(MD_READING_DOT)
+  sb.write_string(ulen.to_string())
+  sb.write_byte(46 as Byte)
+  write_u32_base36(sb, a)
+  sb.write_byte(46 as Byte)
+  write_u32_base36(sb, b)
+  sb.to_string()
+}
+
+fn u32_to_base36(v : Int64) -> String {
+  let sb = StringBuilder::with_capacity(7)
+  write_u32_base36(sb, v)
   sb.to_string()
 }
 
@@ -154,7 +171,7 @@ pub fn md_key(text : String) -> String {
     i += 1
   }
   if i == n {
-    return md_reading().to_string() + "." + n.to_string() + "." + u32_to_base36(a) + "." + u32_to_base36(b)
+    return format_md_key(n, a, b)
   }
   md_key_units(text, n, i, mask, a, pa, pb)
 }
@@ -193,7 +210,7 @@ fn md_key_units(text : String, n : Int, start : Int, mask : Int64, a0 : Int64, p
     a = ((a ^ c) * pa) & mask
     b = ((b ^ c) * pb) & mask
   }
-  md_reading().to_string() + "." + ulen.to_string() + "." + u32_to_base36(a) + "." + u32_to_base36(b)
+  format_md_key(ulen, a, b)
 }
 
 /// The second field of a Markdown key counts UTF-16 units, even for non-ASCII text.

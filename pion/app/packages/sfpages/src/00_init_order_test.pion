@@ -26,7 +26,7 @@ let agent_tile_h : Int = 55
 let agent_tile_room : ui::Style = ui::css("w=Full p=S2_5")
 
 // origin: chat_body_node_wbtest.mbt:17:1:26:34
-let body_ref : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+let body_ref : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
 
 // origin: chat_body_node_wbtest.mbt:21:1:27:35
 let body_ws : sfbase::Workspace = sfbase::Workspace::{ id: "ws1", name: "星火工作室", emoji: "", icon: "", email: "" }
@@ -60,7 +60,7 @@ let rpc_made_most : (Int, Int) = (2548, 2208)
 let rpc_said_made_most : (Int, Int) = (2550, 2208)
 
 // origin: chat_body_scale_wbtest.mbt:11:1:27:35
-let scale_ref : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-scale", title: "很长的对话", station_name: "Willow" }
+let scale_ref : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-scale", title: "很长的对话", station_name: "Willow", chat_id: "" }
 
 // origin: chat_body_scale_wbtest.mbt:53:1:30:30
 let scale_patched : String = "倒数第 0 条，已编辑"
@@ -85,7 +85,7 @@ let sight_bell_mid_ms : Double = float_ms / 2.0
 let sight_bell_end_ms : Double = float_ms + 200.0
 
 // origin: find_bar_node_wbtest.mbt:8:1:31:39
-let find_chat_ref : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+let find_chat_ref : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
 
 // origin: find_bar_node_wbtest.mbt:11:1:28:28
 let find_thread : Double = 1.0

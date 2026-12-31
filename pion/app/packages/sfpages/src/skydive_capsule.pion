@@ -49,6 +49,49 @@ fn cua_same_steps(a : Array[(String, String)], b : Array[(String, String)]) -> B
   true
 }
 
+/// Keep the floating stack above the composer concise (Codex-style): show at most one
+/// current/failed step bubble, hide completed `past` history, and suppress non-failed
+/// bubbles whose text is already shown in the single-line pill or speech card.
+fn cua_visible_steps(
+  steps : Array[(String, String)],
+  pill_words : String,
+  speech : String,
+) -> Array[(Int, String, String)] {
+  let mut pick = -1
+  for i in 0..<steps.length() {
+    if steps[i].1 == "failed" {
+      pick = i
+    }
+  }
+  if pick < 0 {
+    for i in 0..<steps.length() {
+      if steps[i].1 != "past" {
+        pick = i
+      }
+    }
+  }
+  if pick < 0 {
+    return []
+  }
+  let s = steps[pick]
+  if s.1 != "failed" && (s.0 == pill_words || (speech != "" && s.0 == speech)) {
+    return []
+  }
+  [(pick, s.0, s.1)]
+}
+
+fn cua_same_visible_steps(a : Array[(Int, String, String)], b : Array[(Int, String, String)]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if a[i].0 != b[i].0 || a[i].1 != b[i].1 || a[i].2 != b[i].2 {
+      return false
+    }
+  }
+  true
+}
+
 fn cua_same_rects(
   a : Array[(Double, Double, Double, Double)],
   b : Array[(Double, Double, Double, Double)],
@@ -316,7 +359,7 @@ fn cua_speech_card(parent : view::View, speech : () -> String, hit : (view::View
     |> ignore
     cua_dress(card, 2.0 * comma_tokens::radius_2xl)
     card.box(fn(outer : view::View) -> Unit {
-      outer.max_height(.Is(Some(200.0 - 2.0 * comma_tokens::space_lg)), loc="src/sfpages/skydive_capsule.pion@stillfail").clips(.Is(true), loc="src/sfpages/skydive_capsule.pion@stillfail") |> ignore
+      outer.max_height(.Is(Some(120.0 - 2.0 * comma_tokens::space_lg)), loc="src/sfpages/skydive_capsule.pion@stillfail").clips(.Is(true), loc="src/sfpages/skydive_capsule.pion@stillfail") |> ignore
       outer.scrolls(view::Scroll::new(), fn(body : view::View) -> Unit {
         cua_words_node(body, speech, comma_tokens::type_small, fn() { comma_ui::colors().text_primary }, weight=comma_tokens::weight_regular, wrap=true) |> ignore
       }, slop=ui::touch_slop(), bar=comma_ui::scroll_bar()) |> ignore
@@ -975,10 +1018,18 @@ pub fn skydive_capsule_node(
     close()
   }
   let active_c = signals::computed(fn(_) { cua_active(settings::skydive_state()) }, same=fn(a, b) { a == b })
+  let pill_words_c = signals::computed(fn(_) { cua_pill_words(settings::skydive_state()) }, same=fn(a, b) { a == b })
   let steps_c = signals::computed(fn(_) { settings::skydive_state().steps }, same=cua_same_steps)
-  let has_steps_c = signals::computed(fn(_) { steps_c.get().length() > 0 }, same=fn(a, b) { a == b })
   let speech_c = signals::computed(fn(_) { settings::skydive_state().speech }, same=fn(a, b) { a == b })
-  let has_speech_c = signals::computed(fn(_) { speech_c.get() != "" }, same=fn(a, b) { a == b })
+  let visible_steps_c = signals::computed(
+    fn(_) { cua_visible_steps(steps_c.get(), pill_words_c.get(), speech_c.get()) },
+    same=cua_same_visible_steps,
+  )
+  let has_steps_c = signals::computed(fn(_) { visible_steps_c.get().length() > 0 }, same=fn(a, b) { a == b })
+  let has_speech_c = signals::computed(fn(_) {
+    let sp = speech_c.get()
+    sp != "" && sp != pill_words_c.get()
+  }, same=fn(a, b) { a == b })
   let confirm_c = signals::computed(fn(_) {
     let s = settings::skydive_state()
     if s.confirm_id != "" { (s.confirm_id, s.confirm_action, s.confirm_total_ms) } else { ("", "", 0) }
@@ -1099,9 +1150,11 @@ pub fn skydive_capsule_node(
         .padding(.By(fn() { (cua_margin, if tight() { 8.0 } else { cua_margin }, cua_margin, cua_stack_bottom_pad) }), loc="src/sfpages/skydive_capsule.pion@stillfail")
         |> ignore
         stack.on_layout(fn(_, _, _, h) { stack_h.v = h; report(); sync_hits() }) |> ignore
-        stack.pick(fn() { (session_gen_c.get(), steps_c.get()) }, fn(col : view::View, pair : (Int, Array[(String, String)])) -> Unit {
+        stack.pick(fn() { (session_gen_c.get(), visible_steps_c.get()) }, fn(col : view::View, pair : (Int, Array[(Int, String, String)])) -> Unit {
           let cur_gen = pair.0
-          let steps = pair.1
+          let shown_steps = pair.1
+          let flat : Array[(String, String)] = []
+          for item in shown_steps { flat.push((item.1, item.2)) }
           col
           .lines_up(.Is(Some(.Middle)), loc="src/sfpages/skydive_capsule.pion@stillfail")
           .gap(.Is(comma_tokens::space_md), loc="src/sfpages/skydive_capsule.pion@stillfail")
@@ -1110,19 +1163,17 @@ pub fn skydive_capsule_node(
           let prev_gen = shown_gen.v
           let before = shown_before.v
           shown_gen.v = cur_gen
-          shown_before.v = steps
-          let max_start = if steps.length() > 3 { steps.length() - 3 } else { 0 }
-          for idx in max_start..<steps.length() {
-            let s = steps[idx]
-            let back = steps.length() - 1 - idx
-            let fresh = cua_is_step_fresh(prev_gen, before, cur_gen, steps, idx)
-            let captured_idx = idx
+          shown_before.v = flat
+          for pos in 0..<shown_steps.length() {
+            let item = shown_steps[pos]
+            let captured_idx = item.0
+            let fresh = cua_is_step_fresh(prev_gen, before, cur_gen, flat, pos)
             cua_bubble(
               col,
-              s.0,
-              s.1,
-              if back == 0 { 1.0 } else if back == 1 { 0.9 } else { 0.7 },
-              fresh && back == 0,
+              item.1,
+              item.2,
+              1.0,
+              fresh,
               hit_in_port,
               fn() {
                 let copies = settings::skydive_state_untracked().step_copies

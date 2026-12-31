@@ -49,6 +49,10 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::Composer(_)) => "composer;" + head.stringify()
     Some(core_bus::TypedView::JobLog(_)) => "jobLog;" + head.stringify()
     Some(core_bus::TypedView::VaultUses(_)) => "vaultUses;" + head.stringify()
+    Some(core_bus::TypedView::Vaults(_)) => "vaults;" + head.stringify()
+    Some(core_bus::TypedView::Lock(_)) => "lock;" + head.stringify()
+    Some(core_bus::TypedView::Plugins(_)) => "plugins;" + head.stringify()
+    Some(core_bus::TypedView::Plugin(_)) => "plugin;" + head.stringify()
     Some(core_bus::TypedView::Passwords(_)) => "passwords;" + head.stringify()
     Some(core_bus::TypedView::Terminals(_)) => "terminals;" + head.stringify()
     Some(core_bus::TypedView::Settings(_)) => "settings;" + head.stringify()
@@ -119,6 +123,7 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::ChatSubchats(_)) => "chatSubchats;" + head.stringify()
     Some(core_bus::TypedView::TerminalCard(_)) => "terminalCard;" + head.stringify()
     Some(core_bus::TypedView::AdbCard(_)) => "adbCard;" + head.stringify()
+    Some(core_bus::TypedView::AdbShare(_)) => "adbShare;" + head.stringify()
     Some(core_bus::TypedView::ImageNear(_)) => "imageNear;" + head.stringify()
     Some(core_bus::TypedView::ScreenCard(_)) => "screenCard;" + head.stringify()
     Some(core_bus::TypedView::Connection(_)) => "connection;" + head.stringify()
@@ -1134,6 +1139,30 @@ test "adbCard typed view: native view_mark head round-trips through typed_of pre
       }
     }
     _ => panic("adbCard not found by head")
+  }
+  tw_off()
+  serve_end()
+  client.reset()
+}
+
+test "adbShare typed view: native view_mark head round-trips through typed_of preserving all fields" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  let s = client.subscribe("adbShare")
+  let raw = "{\"sharing\":true,\"station\":\"ws1/st1\",\"phase\":\"offered\",\"serial\":\"127.0.0.1:37762\",\"adb\":\"connected\",\"tunnels\":1,\"connectPort\":41239,\"on\":true,\"grants\":[{\"station\":\"ws1/st1\",\"id\":\"g1\",\"session\":\"s1\",\"chat\":\"ws1/st1/c1\",\"reason\":\"check\",\"status\":\"granted\",\"at\":100}],\"wanted\":[\"ws1/st1\"],\"known\":true,\"lends\":[{\"station\":\"ws1/st1\",\"phase\":\"offered\",\"adb\":\"connected\",\"tunnels\":1}],\"screens\":[\"Chat 1\"],\"personal\":[{\"sub\":\"u1\",\"email\":\"lin@example.com\",\"standing\":\"outside\",\"devices\":[],\"approvers\":[],\"pending\":[],\"restartAppHintText\":\"hint\"}],\"toConfirm\":1}"
+  guard core_bus::view_read("adbShare", raw) is Some(core_bus::TypedView::AdbShare(snap)) else { panic("bad adbShare view") }
+  let mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(s.id.to_int64(), core_bus::TypedView::AdbShare(snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
+  if !receive_said(mark, Option::None) { panic("adbShare not taken") }
+  guard s.value is Some(head) else { panic("no adbShare value") }
+  if tw_rows(s.value) != "adbShare;" + head.stringify() { panic("tw_rows adbShare") }
+  match typed_of(head) {
+    Some(core_bus::TypedView::AdbShare(v)) => {
+      let (tname, wire) = core_bus::view_text(core_bus::TypedView::AdbShare(v))
+      if !physical_equal(v, snap) || tname != "adbShare" || wire != raw { panic("adbShare wire mismatch: " + wire) }
+      if !core_bus::same_view(core_bus::view_read("adbShare", wire), Some(core_bus::TypedView::AdbShare(v))) { panic("adbShare wire round-trip") }
+    }
+    _ => panic("adbShare not found by head")
   }
   tw_off()
   serve_end()
@@ -2937,6 +2966,65 @@ test "json_reads_prune skips O(1) while non_str_release_gen unchanged and drops 
   if !json_reads.is_empty() {
     panic("expected json_reads cleared after obj1 released, got " + json_reads.length().to_string())
   }
+  tw_off()
+  serve_end()
+  client.reset()
+}
+
+///|
+test "vaults crosses typed and JSON delta paths while rejecting plain:true, u32 overflow, malformed rows, and trailing garbage" {
+  let ok_v = "{\"available\":true,\"locked\":false,\"canSign\":true,\"setUp\":true,\"vaults\":[{\"id\":\"v1\",\"name\":\"My Vault\",\"owner\":\"u1\",\"ownerName\":\"Alice\",\"mine\":true,\"members\":[],\"station\":\"s1\",\"stationName\":\"S1\",\"items\":2,\"devices\":1,\"open\":true,\"keyed\":true,\"missing\":0,\"recoverable\":false}],\"requests\":[],\"refused\":[]}"
+  tw_whole("vaults", ok_v)
+  // JSON delta fallback path
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  let s = client.subscribe("vaults")
+  let frame_j = "{\"id\":" + s.id.to_string() + ",\"value\":" + ok_v + ",\"conn\":7,\"authGen\":2,\"vaultGen\":1}"
+  if !client.receive(frame_j) { panic("vaults JSON frame rejected") }
+  guard s.value is Some(jv) && core_bus::view_read("vaults", jv.stringify()) is Some(core_bus::TypedView::Vaults(dv)) else {
+    panic("vaults JSON value did not decode")
+  }
+  if dv.vaults.items.length() != 1 || dv.vaults.items[0].name != "My Vault" { panic("vaults JSON row mismatch") }
+  tw_off()
+  serve_end()
+  client.reset()
+  for bad in [
+    "{\"available\":true,\"locked\":false,\"canSign\":true,\"setUp\":true,\"plain\":true,\"vaults\":[],\"requests\":[],\"refused\":[]}",
+    "{\"available\":true,\"locked\":false,\"canSign\":true,\"setUp\":true,\"ownDeviceCount\":4294967296,\"vaults\":[],\"requests\":[],\"refused\":[]}",
+    "{\"available\":true,\"locked\":false,\"canSign\":true,\"setUp\":true,\"vaults\":[{\"id\":\"v1\"}],\"requests\":[],\"refused\":[]}",
+    ok_v + " x",
+  ] {
+    if core_bus::view_read("vaults", bad) is Some(_) { panic("invalid vaults accepted on core wire: " + bad) }
+  }
+}
+
+///|
+test "plugins and plugin cross typed, mark sensitivity, omit empty optional fields, and pass null when absent" {
+  let ps_raw = "{\"station\":\"st1\",\"epoch\":12,\"locked\":true,\"canWrite\":true,\"canSign\":true,\"headOk\":true,\"total\":1,\"page\":0,\"pageSize\":64,\"plugins\":[{\"id\":\"ex.p\",\"name\":\"Ex\",\"version\":\"1.0.0\",\"tier\":\"Tier2Networked\",\"enabled\":true,\"state\":\"ready\",\"views\":[\"v1\"],\"mainPages\":[{\"id\":\"m1\",\"title\":\"Main\",\"icon\":\"boxes\"}],\"stt\":{\"mode\":\"stream\",\"formats\":[\"pcm_s16le\"],\"maxDurationSec\":300},\"runtime\":{\"label\":\"Demo\",\"transports\":[\"http_sse\"],\"framing\":\"sse\",\"capabilities\":[\"cancel\"],\"apiIssue\":\"api_alpha_disabled\"}}]}"
+  let p_raw = "{\"id\":\"ex.p\",\"name\":\"Ex\",\"version\":\"1.0.0\",\"tier\":\"Tier2Networked\",\"enabled\":true,\"state\":\"ready\",\"views\":[\"v1\"],\"station\":\"st1\",\"epoch\":12,\"locked\":true,\"canWrite\":true,\"canSign\":true,\"headOk\":true,\"summary\":\"sum\",\"why\":\"\",\"wasmSha256\":\"00\",\"wasmSize\":128,\"installedBy\":\"u1\",\"installedEpoch\":2,\"permissions\":[{\"key\":\"net.http\",\"params\":[\"https://example.com/\"],\"tier\":\"Tier2Networked\",\"truncated\":true}],\"permissionsTotal\":1,\"quarantine\":{\"reason\":\"trap\",\"trapCount\":3,\"atMs\":1000}}"
+  guard core_bus::view_read("plugins", ps_raw) is Some(core_bus::TypedView::Plugins(ps)) else { panic("bad plugins view") }
+  guard core_bus::view_read("plugin", p_raw) is Some(core_bus::TypedView::Plugin(pv)) else { panic("bad plugin view") }
+  if !core_bus::view_is_sensitive(core_bus::TypedView::Plugins(ps)) || !core_bus::view_is_sensitive(core_bus::TypedView::Plugin(pv)) {
+    panic("plugins and plugin must be sensitive")
+  }
+  let (pn, pw) = core_bus::view_text(core_bus::TypedView::Plugins(ps))
+  if pn != "plugins" || pw != ps_raw || !core_bus::same_view(core_bus::view_read("plugins", pw), Some(core_bus::TypedView::Plugins(ps))) {
+    panic("plugins wire roundtrip mismatch: " + pw)
+  }
+  let (dn, dw) = core_bus::view_text(core_bus::TypedView::Plugin(pv))
+  if dn != "plugin" || dw != p_raw || !core_bus::same_view(core_bus::view_read("plugin", dw), Some(core_bus::TypedView::Plugin(pv))) {
+    panic("plugin wire roundtrip mismatch: " + dw)
+  }
+  if core_bus::view_read("plugin", "null") is Some(_) { panic("plugin null must decode to None") }
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  let s = client.subscribe("plugin")
+  if !client.receive("{\"id\":" + s.id.to_string() + ",\"value\":null,\"conn\":7,\"authGen\":2,\"vaultGen\":1}") {
+    panic("plugin null JSON frame rejected")
+  }
+  guard s.value is Some(codec::Json::Null) else { panic("expected Json::Null for absent plugin") }
   tw_off()
   serve_end()
   client.reset()

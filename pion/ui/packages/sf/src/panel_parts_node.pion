@@ -112,7 +112,7 @@ fn panel_row_at(at : PanelIn, own? : Double, card? : Bool) -> Option[PanelRowAt]
   let card = match card { Some(v) => v, None => false }
 
   guard !card else { return Option::None }
-  let out = if at.small { 0.0 } else { dmin(at.rows_out, own) }
+  let out = if at.small { 0.0 } else { dmin(panel_rows_reach(at), own) }
   if at.small {
     Some(PanelRowAt::{ out: out, side: text_in })
   } else if at.words > 0.0 {
@@ -121,6 +121,31 @@ fn panel_row_at(at : PanelIn, own? : Double, card? : Bool) -> Option[PanelRowAt]
     Some(PanelRowAt::{ out: out, side: out })
   } else {
     Option::None
+  }
+}
+
+///|
+/// How far a row of a panel's body laid out `at` reaches out of the column it is made in: across the room the panel
+/// leaves its rows (rows_out); in Comma's look in a sheet with no foot, its column on its words' line, as far as a
+/// drawer's rows there (panel_drawer_out), so what every row says stands on that line.
+fn panel_rows_reach(at : PanelIn) -> Double {
+  if comma_look_now() { dmax(at.rows_out, panel_drawer_out(at)) } else { at.rows_out }
+}
+
+///|
+/// Whether node `v` is made in the body of a sheet or a dialog drawn in Comma's look, whose words, icons and buttons all
+/// stand as far in from its sides as a card's from the card's (dialog_pad), its rows' grounds half as far (panel_rows_in);
+/// not in a small panel beside what opened it, nor outside a panel.
+pub fn in_even_panel_node(v : view::View) -> Bool {
+  comma_look_now() && v.lent(panel_in_lent) is Some(p) && !p.small
+}
+
+///|
+/// A control `key` with no ground of its own in such a body (in_even_panel_node): its words or its icon, `by` in from its
+/// side, on the line of the panel's words at its start, or at its end (`at_end`), its ground out past them.
+pub fn on_words_line_node(key : view::View, by~ : Double, at_end~ : Bool = false) -> Unit {
+  if in_even_panel_node(key) {
+    key.margin(.Is(if at_end { (0.0, 0.0, -by, 0.0) } else { (-by, 0.0, 0.0, 0.0) }), loc="src/controls/panel_parts_node.pion@ui") |> ignore
   }
 }
 
@@ -297,16 +322,12 @@ fn panel_label_in(l : view::View, label : () -> String, lead? : (view::View) -> 
 ///|
 /// How far a drawer's rows' ground reaches out past its words' line into the room at its sides (panel_row_by's): where
 /// its column stands on the words' line itself (a sheet floating, held by nothing or a press), a corner's inset, no
-/// further than a card's line (panel_card_in in from the sheet's sides); none where its rows stand in from it.
+/// further than its rows' line (panel_rows_in from the sheet's sides); none where its rows stand in from it.
 fn panel_drawer_out(at : PanelIn) -> Double {
-  let across = match panel_row_at(at) {
-    Some(p) => p.out
-    Option::None => 0.0
-  }
-  if at.small || at.words > 0.0 || across > 0.0 {
+  if at.small || at.words > 0.0 || at.rows_out > 0.0 {
     0.0
   } else {
-    dmin(corner_inset, dmax(0.0, at.sides - panel_card_in))
+    dmin(corner_inset, dmax(0.0, at.sides - panel_rows_in()))
   }
 }
 
@@ -457,24 +478,22 @@ fn panel_row_by(parent : view::View, label : () -> String, press : (view::View) 
     // room a large panel leaves, a card's corner there; else a capsule in a small panel's corners, past its padding to
     // where it is concentric with them: menu_item's)
     let reach = fn() { menu_row_reach(t().rows.pick) }
-    // (a row of a list in a sheet, its words said where the sheet's are and no room to reach: its ground panel_card_in in
-    // from the sheet's sides, as a card the body lays out itself is (panel_card_out_node: `sides`), its words on the
+    // (a row of a list in a sheet, its words said where the sheet's are and no room to reach: its ground panel_rows_in
+    // from the sheet's sides, its words on the
     // sheet's words' line; not a small panel's capsule at the list's edge)
     let sheet_listed = at.listed && !at.small && at.words > 0.0 && (match panel_row_at(at) {
       Some(p) => p.out == 0.0
       Option::None => false
     })
-    let sheet_in = if sheet_listed { dmax(0.0, panel_card_in - at.sides) } else { 0.0 }
-    // (its reach alone the rows' rule's, panel_row_at: where that is none, a small panel's or a sheet's, a menu's row's
-    // capsule, menu_item's own, not a page row's padding; at a dialog's foot, out to its foot corners: foot_rows_lent)
-    let across = match panel_row_at(at) {
-      Some(p) => p.out
-      Option::None => 0.0
-    }
+    let sheet_in = if sheet_listed { dmax(0.0, panel_rows_in() - at.sides) } else { 0.0 }
+    // (its reach alone the rows' rule's, as panel_row_at's: where that is none, a small panel's or a sheet's, a menu's
+    // row's capsule, menu_item's own, not a page row's padding; at a dialog's foot, out to its foot corners:
+    // foot_rows_lent)
+    let across = if at.small { 0.0 } else { at.rows_out }
     // (in a sheet or a dialog that lays out its own sides, its rows not reaching out: its words on the panel's words'
     // line, as its switches', labels' and notes' are. Its words in from its column, its ground at the column; its words
     // on the column's own line (a sheet floating, held by nothing or a press, footless), its ground out past them by a
-    // corner's inset into the room at its sides, as far as a card's line (panel_card_in in from the sheet's sides), a
+    // corner's inset into the room at its sides, as far as its rows' line (panel_rows_in from the sheet's sides), a
     // card's corner there (dialog_card_corner), so what it says stands a corner's inset in from its ground under the
     // hand and a row at the sheet's foot is concentric with it where its foot stands a card's room in)
     let drawer = !at.small && !sheet_listed && across == 0.0 && at.sides + at.words > 0.5
@@ -499,10 +518,11 @@ fn panel_row_by(parent : view::View, label : () -> String, press : (view::View) 
       menu_item_corner()
     } else if sheet_listed {
       row_corner
-    } else if across > 0.0 || drawer_out > 0.0 {
+    } else if !comma && (across > 0.0 || drawer_out > 0.0) {
       dialog_card_corner
     } else {
-      // (a drawer's whose ground stands at its column: drawer)
+      // (a drawer's whose ground stands at its column: drawer; in Comma's look every row's, panel_rows_in in from the
+      // panel's corners: concentric with them, as panel_row_corner's)
       dialog_row_corner
     }
     if foot is Some(_) {
@@ -522,7 +542,7 @@ fn panel_row_by(parent : view::View, label : () -> String, press : (view::View) 
     .margin(.By(fn() {
       // (read only where it moves it: a row elsewhere wakes for nothing as what is last changes)
       let foot = if foot is None && (drawer_out > 0.0 || at.centred && across > 0.0) && last() {
-        if at.centred { -(dialog_pad - panel_card_in) } else { -drawer_out * (at.round_foot)() }
+        if at.centred { -(dialog_pad() - panel_rows_in()) } else { -drawer_out * (at.round_foot)() }
       } else {
         0.0
       }

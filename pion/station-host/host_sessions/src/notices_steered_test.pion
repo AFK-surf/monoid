@@ -157,7 +157,7 @@ test "notices steered: a number of its process before says nothing of another tu
 }
 
 test "notices steered: one read while the store takes nothing was read all the same, and its run is that turn's once the store takes it, over by then or not" {
-  for refused in ["UPDATE ON station_notices", "UPDATE ON job_runs", "INSERT ON remote_schedule_runs"] { for over in ["", "refused still", "taken again"] {
+  for refused in ["UPDATE ON station_notices", "UPDATE ON job_runs", "INSERT ON remote_schedule_runs"] { for over in ["", "refused still", "refused still, and its chat gone", "taken again"] {
     let what = refused + ", its turn over: " + over + ": "
     let db = notices_store()
     debug_assert(ensure_left_job_tables(db).is_ok(), "tables")
@@ -175,10 +175,12 @@ test "notices steered: one read while the store takes nothing was read all the s
     debug_assert(owed_read_named(db, n, "live", "t1", "7", 1300L, numbered=true).is_ok(), refused)
     for g in n.given.get("live").unwrap_or([]) { debug_assert(g.kept is Some(k) && !k.written, what + g.text) }
     debug_assert(bound() == "0 0 0 of 2", what + "part of it is written: " + bound())
-    if over == "refused still" { n.kept_turn_over(db, "live", "t1") }
+    if over.starts_with("refused still") { n.kept_turn_over(db, "live", "t1") }
+    if over.contains("gone") { debug_assert(db.exec("DELETE FROM turns WHERE id='t1'").is_ok(), "gone"); n.forget_kept("live") }
     debug_assert(db.exec("DROP TRIGGER no_way").is_ok(), refused)
     if over == "taken again" { n.kept_turn_over(db, "live", "t1") } else { n.save_kept() }
-    debug_assert(bound() == if over == "" { "1 1 2 of 2" } else { "1 1 0 of 0" }, what + bound())
+    // (a store that took no run while that turn was there takes none for one that is gone)
+    debug_assert(bound() == (if over == "" { "1 1 2 of 2" } else if over.contains("gone") && !refused.contains("station_notices") { "0 0 0 of 0" } else { "1 1 0 of 0" }), what + bound())
     debug_assert(n.save_delay(0L) == -1L && !n.kept_look(db) && nk_waiting(n) == "", what + "nothing more is owed or told")
     db.close()
   } }

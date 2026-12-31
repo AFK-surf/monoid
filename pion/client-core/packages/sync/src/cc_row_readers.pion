@@ -15,7 +15,7 @@ struct RowReader {
 
 struct RowTarget {
   station : String
-  thread : Int
+  thread : Int64
   epoch : Int64
   auth : Int
 }
@@ -346,7 +346,7 @@ fn ClientCore::note_row_target(self : ClientCore, topic : protocol::Topic, stati
     Some(th) => {
       if th > 0L {
         targets.put(key, RowTarget::{
-          station, thread: th.to_int(), epoch: self.account_epoch, auth: self.auth.auth_gen_of(topic),
+          station, thread: th, epoch: self.account_epoch, auth: self.auth.auth_gen_of(topic),
         })
       } else {
         targets.remove(key)
@@ -356,7 +356,7 @@ fn ClientCore::note_row_target(self : ClientCore, topic : protocol::Topic, stati
   }
 }
 
-pub fn ClientCore::row_may_read_thread(self : ClientCore, topic : protocol::Topic, station : String, thread : Int) -> Bool {
+pub fn ClientCore::row_may_read_thread_i64(self : ClientCore, topic : protocol::Topic, station : String, thread : Int64) -> Bool {
   let session = topic_text(topic, "session")
   if session == "" || session.starts_with("new:") || !topic_text(topic, "station").contains("/") { return true }
   match self.holders.rows.targets.hit(self.db, row_target_key(topic)) {
@@ -364,4 +364,8 @@ pub fn ClientCore::row_may_read_thread(self : ClientCore, topic : protocol::Topi
     (t.station == station && t.thread == thread) || (t.station != station && topic_text(topic, "station") == station)
     _ => true
   }
+}
+
+pub fn ClientCore::row_may_read_thread(self : ClientCore, topic : protocol::Topic, station : String, thread : Int) -> Bool {
+  self.row_may_read_thread_i64(topic, station, thread.to_int64())
 }

@@ -34,3 +34,13 @@ pub fn confirm_review_wire(review : String) -> String {
 
 pub fn install(_w : World) -> Unit {
 }
+
+fn skydive_working_title(phase : String, activity : String) -> String {
+  if phase != "working" && phase != "confirming" {
+    return ""
+  }
+  match activity {
+    "" | "Paused" | "Paused (user took over)" | "Listening" | "Connecting" | "Connected" | "Working" | "Speaking…" | "Speaking..." | "Done" | "Idle timeout" => ""
+    _ => activity
+  }
+}

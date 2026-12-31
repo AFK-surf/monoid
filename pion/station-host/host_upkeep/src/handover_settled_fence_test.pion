@@ -1,0 +1,453 @@
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+import "station_replica"
+import "station_sys"
+
+fn hsf_read_headers(w : World, fd : Int) -> String {
+  let buf = StringBuilder::new()
+  while buf.length() < 16384 {
+    let chunk = tcp_read(w, fd, 4096)
+    if chunk == "" { break }
+    buf.write_string(chunk)
+    if buf.to_string().contains("\r\n\r\n") { break }
+  }
+  buf.to_string()
+}
+
+fn hsf_fence_rev(db : sql_db::Db, t : station_replica::NormalizedS3Target, ws : String, origin : String) -> Int64 {
+  match cpr_db_pin(db, t, ws, origin) {
+    Some(p) => p.revision
+    None => 0L
+  }
+}
+
+test "handover settled fence: in-flight PUT inside store.held completes HTTP 200 and writes SQLite after stop" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new_disk()
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  ca_round_must(lfd >= 0, "listen")
+  let url = "http://127.0.0.1:" + tcp_local_port(w, lfd).to_string() + "/fence.enc"
+  let stop = host_runtime::CancelToken::new()
+  let cancelled_ch : Channel[Bool] = Channel::new(1)
+  let mut got_res : Result[station_replica::S3HttpResponse, String] = Err("not run")
+  let mut sql_ok = false
+  let mut after_held_stopped = false
+  with_store_stop(w, stop, fn(store) {
+    let cloud = rig.cloud()
+    cloud.store_stop = Some(store)
+    let db = match cloud.open_store() { Ok(d) => d; Err(e) => panic(e) }
+    scope(w, fn(s) -> Unit {
+      spawn(s, fn() -> Unit {
+        let fd = tcp_accept(w, lfd)
+        let _ = hsf_read_headers(w, fd)
+        host_runtime::cancel(stop)
+        store.say()
+        let _ = cancelled_ch.send(true)
+        let _ = tcp_write(w, fd, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+        let _ = tcp_close(w, fd)
+      })
+      let held_res = store.held(fn() -> Result[station_replica::S3HttpResponse, String] {
+        ca_round_must(store.is_held(), "is_held inside held")
+        let res = s3_send_settled(w, stop, Some(store), "PUT", url, Map::new(), "fence".to_bytes())
+        if res.is_ok() {
+          sql_ok = db.run("CREATE TABLE settled_ok (n INTEGER)", []).is_ok() &&
+          db.run("INSERT INTO settled_ok VALUES (1)", []).is_ok()
+        }
+        res
+      })
+      got_res = match held_res { Some(r) => r; None => Err("held skipped") }
+    })
+    ca_round_must(!store.is_held(), "is_held false after held exits")
+    after_held_stopped = db.first(CS_ENDLESS, []).is_err()
+    db.close()
+  })
+  let _ = tcp_close(w, lfd)
+  let saw_said = cancelled_ch.recv().unwrap_or(false)
+  ca_round_must(saw_said, "watcher observed stop and called store.say while PUT was in flight")
+  ca_round_must(match got_res { Ok(r) => r.status == 200; Err(_) => false }, "expected Ok(200), got: " + (match got_res { Ok(r) => r.status.to_string(); Err(e) => e }))
+  ca_round_must(sql_ok, "SQLite write inside held succeeded after stop")
+  ca_round_must(cb_count(rig.db, "SELECT COUNT(*) AS c FROM settled_ok") == 1, "SQLite row persisted")
+  ca_round_must(after_held_stopped, "stop word took effect once held exited")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "handover settled fence: request outside store.held cancels immediately on stop" (w : World) {
+  station_sys::set_world(w)
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  ca_round_must(lfd >= 0, "listen")
+  let url = "http://127.0.0.1:" + tcp_local_port(w, lfd).to_string() + "/bulk.bin"
+  let stop = host_runtime::CancelToken::new()
+  let accepted : Channel[Unit] = Channel::new(1)
+  let done : Channel[Unit] = Channel::new(1)
+  let began = clock_monotonic_us()
+  let mut got : Result[station_replica::S3HttpResponse, String] = Err("not run")
+  with_store_stop(w, stop, fn(store) {
+    scope(w, fn(s) -> Unit {
+      spawn(s, fn() -> Unit {
+        let fd = tcp_accept(w, lfd)
+        let _ = hsf_read_headers(w, fd)
+        let _ = accepted.send(())
+        let _ = done.recv()
+        let _ = tcp_close(w, fd)
+      })
+      spawn(s, fn() -> Unit {
+        let _ = accepted.recv()
+        host_runtime::cancel(stop)
+      })
+      got = s3_send_settled(w, stop, Some(store), "PUT", url, Map::new(), "bulk".to_bytes())
+      let _ = done.send(())
+    })
+  })
+  let _ = tcp_close(w, lfd)
+  ca_round_must(clock_monotonic_us() - began < 4000000L, "cancelled promptly outside held")
+  ca_round_must(got is Err(e) && e == "S3 request cancelled", "expected cancelled outside held, got: " + (match got { Ok(r) => r.status.to_string(); Err(e) => e }))
+}
+
+test "handover settled fence: hung request inside store.held is cut by say_now" (w : World) {
+  station_sys::set_world(w)
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  ca_round_must(lfd >= 0, "listen")
+  let url = "http://127.0.0.1:" + tcp_local_port(w, lfd).to_string() + "/fence-hung.enc"
+  let stop = host_runtime::CancelToken::new()
+  let done : Channel[Unit] = Channel::new(1)
+  let began = clock_monotonic_us()
+  let mut got : Result[station_replica::S3HttpResponse, String] = Err("not run")
+  with_store_stop(w, stop, fn(store) {
+    scope(w, fn(s) -> Unit {
+      spawn(s, fn() -> Unit {
+        let fd = tcp_accept(w, lfd)
+        let _ = hsf_read_headers(w, fd)
+        store.say_now()
+        let _ = done.recv()
+        let _ = tcp_close(w, fd)
+      })
+      let held_res = store.held(fn() -> Result[station_replica::S3HttpResponse, String] {
+        s3_send_settled(w, stop, Some(store), "PUT", url, Map::new(), "fence".to_bytes())
+      })
+      got = match held_res { Some(r) => r; None => Err("held skipped") }
+      let _ = done.send(())
+    })
+  })
+  let _ = tcp_close(w, lfd)
+  ca_round_must(clock_monotonic_us() - began < 4000000L, "cut promptly by say_now")
+  ca_round_must(got is Err(e) && e == "S3 request cancelled", "expected cancelled by say_now, got: " + (match got { Ok(r) => r.status.to_string(); Err(e) => e }))
+}
+
+test "handover settled fence: CloudStoreStop::held refuses to start after outer stop is cancelled" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new_disk()
+  let stop = host_runtime::CancelToken::new()
+  let store = CloudStoreStop::new(stop=Some(stop))
+  let cloud = rig.cloud()
+  cloud.store_stop = Some(store)
+  let db = match cloud.open_store() { Ok(d) => d; Err(e) => panic(e) }
+  ca_round_must(!store.is_held(), "initially not held")
+  host_runtime::cancel(stop)
+  // Intentionally do NOT call store.say().
+  let mut ran = false
+  let res = store.held(fn() -> Int { ran = true; 42 })
+  ca_round_must(res is None, "held must return None once outer stop cancelled")
+  ca_round_must(!ran, "held body must not execute once outer stop cancelled")
+  ca_round_must(!store.is_held(), "still not held")
+  ca_round_must(db.first(CS_ENDLESS, []).is_err(), "entry rejection tripped stop word symmetrically")
+  db.close()
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "handover settled fence: archive_gc compaction updates cloud_fence_pins when stop arrives at fence PUT" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new_disk()
+  let _ = sequence_archive(rig, ["a", "b", "c"], current=true)
+  cb_run(rig.db, "UPDATE cloud_archives SET evicted_at=1001")
+  let _ = sequence_delete(rig, "a")
+  let _ = live_ok(rig.cloud().drain_delete_queue(rig.db))
+  let t = rig.cloud().targets(false)[0]
+  let rev_before = hsf_fence_rev(rig.db, t, "ws", CA_ORIGIN)
+  ca_round_must(rev_before > 0L, "baseline fence pin present before compact")
+  let mut saw_sweep_bump = false
+  let stop = host_runtime::CancelToken::new()
+  let store = CloudStoreStop::new(stop=Some(stop))
+  let mut saw_fence_put = false
+  let base = rig.cloud(is_stopping=fn() -> Bool { host_runtime::cancelled(stop) })
+  let cloud = ca_archive(CloudArchiveConfig::{
+    ..base.cfg,
+    send: fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+      let got = (base.cfg.send)(m, u, hs, b)
+      // Bump sweep_seq before fence PUT so dcu_try_commit_prepared_compact returns None and archive_gc.pion:474 runs.
+      if !saw_sweep_bump && m == "PUT" && !u.contains("fence.enc") {
+        saw_sweep_bump = true
+        catalog_note_sweep(t, "ws", CA_ORIGIN)
+      }
+      if !saw_fence_put && m == "PUT" && u.contains("fence.enc") {
+        saw_fence_put = true
+        host_runtime::cancel(stop)
+        store.say()
+      }
+      got
+    },
+  })
+  cloud.store_stop = Some(store)
+  let db = match cloud.open_store() { Ok(d) => d; Err(e) => panic(e) }
+  let cmp_res = cloud.compact(db, rig.now_ref[0], true, workspace="ws")
+  db.close()
+  ca_round_must(saw_sweep_bump, "sweep_seq bumped to force archive_gc.pion:474 fallback")
+  ca_round_must(saw_fence_put, "compact reached PUT fence.enc")
+  let rev_after = hsf_fence_rev(rig.db, t, "ws", CA_ORIGIN)
+  ca_round_must(rev_after > rev_before, "local cloud_fence_pins advanced despite stop at fence PUT: before=" + rev_before.to_string() + " after=" + rev_after.to_string() + " res=" + (match cmp_res { Ok(()) => "ok"; Err(e) => e }))
+  let client = station_replica::S3Client::new(t, fn() { rig.now_ref[0] }, rig.bucket.send("kept"))
+  let remote_pin = match live_ok(Catalog::open(client, "ws", CA_ORIGIN, None)).state {
+    Some(s) => s.pin
+    None => panic("expected remote fence pin")
+  }
+  ca_round_must(rev_after == remote_pin.revision, "local pin matches remote revision")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "handover settled fence: flush_unsaved_catalog_pins flushes matching db only and is idempotent" (w : World) {
+  station_sys::set_world(w)
+  cdr_clear_confirmed_cache()
+  let rig = CaRig::new_disk()
+  let (t, _, _, p0) = cpr_setup(rig)
+  let db_key = catalog_unsaved_db_key(rig.db)
+  let domain = cpr_domain(t, "ws", CA_ORIGIN)
+  let ukey = cpr_unsaved_key(rig.db, t, "ws", CA_ORIGIN)
+  let decoy_db_key = "f:/decoy-other-db/stillfail.db"
+  let decoy_key = catalog_unsaved_pin_key(decoy_db_key, t, "ws", CA_ORIGIN)
+  let p1 = station_replica::FencePin::{
+    owner: p0.owner,
+    epoch: p0.epoch,
+    revision: p0.revision + 1L,
+    hash: "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5",
+    ledger: p0.ledger,
+  }
+  let p_stale = station_replica::FencePin::{
+    owner: p0.owner,
+    epoch: p0.epoch,
+    revision: p0.revision + 2L,
+    hash: "f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6",
+    ledger: p0.ledger,
+  }
+  catalog_unsaved_pin_record(ukey, domain, Some(p0), p1, None, db_key, "ws", CA_ORIGIN, t)
+  catalog_unsaved_pin_record(decoy_key, domain, Some(p0), p1, None, decoy_db_key, "ws", CA_ORIGIN, t)
+  ca_round_must(cpr_has_unsaved(ukey) && cpr_has_unsaved(decoy_key), "both pins buffered")
+
+  flush_unsaved_catalog_pins(rig.db)
+  ca_round_must(same_catalog_pin(cpr_db_pin(rig.db, t, "ws", CA_ORIGIN), Some(p1)), "matching pin flushed to cloud_fence_pins")
+  ca_round_must(!cpr_has_unsaved(ukey), "matching cache entry cleared")
+  ca_round_must(cpr_has_unsaved(decoy_key), "different db_key entry untouched")
+
+  // Idempotent second call.
+  flush_unsaved_catalog_pins(rig.db)
+  ca_round_must(same_catalog_pin(cpr_db_pin(rig.db, t, "ws", CA_ORIGIN), Some(p1)), "pin unchanged after second flush")
+  ca_round_must(cpr_has_unsaved(decoy_key), "different db_key still untouched")
+
+  // Stale entry (expected p0 when DB is already at p1) clears cleanly without overwriting DB pin.
+  catalog_unsaved_pin_record(ukey, domain, Some(p0), p_stale, None, db_key, "ws", CA_ORIGIN, t)
+  flush_unsaved_catalog_pins(rig.db)
+  ca_round_must(same_catalog_pin(cpr_db_pin(rig.db, t, "ws", CA_ORIGIN), Some(p1)), "stale entry did not overwrite DB pin")
+  ca_round_must(!cpr_has_unsaved(ukey), "stale entry cleared on pin-changed")
+
+  catalog_unsaved_pin_clear(decoy_key)
+  rig.db.close()
+  ca_cleanup(rig.root)
+  cdr_clear_confirmed_cache()
+}
+
+test "handover settled fence: flush_unsaved_catalog_pins_at handles empty, missing path, and persists across connections" (w : World) {
+  station_sys::set_world(w)
+  cdr_clear_confirmed_cache()
+  let rig = CaRig::new_disk()
+  let db_path = rig.root + "/stillfail.db"
+  // Empty cache fast path (no error).
+  flush_unsaved_catalog_pins_at(db_path)
+
+  let (t, _, _, p0) = cpr_setup(rig)
+  let db_key = catalog_unsaved_db_key(rig.db)
+  let domain = cpr_domain(t, "ws", CA_ORIGIN)
+  let ukey = cpr_unsaved_key(rig.db, t, "ws", CA_ORIGIN)
+  let p1 = station_replica::FencePin::{
+    owner: p0.owner,
+    epoch: p0.epoch,
+    revision: p0.revision + 1L,
+    hash: "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    ledger: p0.ledger,
+  }
+  catalog_unsaved_pin_record(ukey, domain, Some(p0), p1, None, db_key, "ws", CA_ORIGIN, t)
+
+  // Missing path does not error and keeps cached pin intact.
+  flush_unsaved_catalog_pins_at(rig.root + "/missing-dir/stillfail.db")
+  ca_round_must(cpr_has_unsaved(ukey), "unsaved pin kept when target db path missing")
+
+  // Valid path flushes and persists across an independent SQLite connection.
+  flush_unsaved_catalog_pins_at(db_path)
+  ca_round_must(!cpr_has_unsaved(ukey), "unsaved pin cleared after flush_unsaved_catalog_pins_at")
+  let reader = match sql_db::Db::attach(db_path, wait_ms=1000) {
+    Ok(d) => d
+    Err(e) => panic("attach reader: " + e.message)
+  }
+  let persisted = same_catalog_pin(cpr_db_pin(reader, t, "ws", CA_ORIGIN), Some(p1))
+  reader.close()
+  ca_round_must(persisted, "flushed pin visible from independent Db::attach connection")
+
+  rig.db.close()
+  ca_cleanup(rig.root)
+  cdr_clear_confirmed_cache()
+}
+
+test "handover settled fence: s3_pace honors store.held on put_conditional and cancels outside" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let t = rig.cloud().targets(false)[0]
+  let stop = host_runtime::CancelToken::new()
+  let store = CloudStoreStop::new(stop=Some(stop))
+  let pace = UploadPace::new()
+  let paced = s3_pace(None, stop, pace, fn() { 8.0 }, fn() -> Array[station_replica::RttSample] { [] }, store=fn() { Some(store) })
+  let mut puts = 0
+  let client = station_replica::S3Client::new(
+    t,
+    fn() { rig.now_ref[0] },
+    fn(m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+      if m == "PUT" { puts += 1 }
+      let hs : Map[String, String] = Map::new()
+      hs.set("etag", "\"e1\"")
+      Ok(station_replica::S3HttpResponse::{ status: 200, headers: hs, body: Bytes::new(0) })
+    },
+    pace=Some(paced),
+  )
+
+  let held_res = store.held(fn() -> Result[String, station_replica::S3ErrorKind] {
+    host_runtime::cancel(stop)
+    store.say()
+    ca_round_must((paced.sleep)(0.0), "s3_pace.sleep stays open inside held after outer stop")
+    client.put_conditional("k/fence.enc", "fence-body".to_bytes(), None)
+  })
+  let tag_res = match held_res { Some(r) => r; None => panic("expected held to run") }
+  ca_round_must(tag_res.is_ok(), "put_conditional_tag succeeded inside held despite cancelled outer stop")
+  ca_round_must(puts == 1, "PUT actually sent inside held")
+
+  match (paced.reserve)(128, 1000000.0, 0.0, []) {
+    Err(station_replica::S3ErrorKind::Cancelled) => ()
+    _ => panic("expected Cancelled from s3_pace.reserve outside held")
+  }
+  ca_round_must(!(paced.sleep)(0.0), "s3_pace.sleep cancels immediately outside held")
+  rig.db.close()
+}
+
+test "handover settled fence: CloudArchive::sink_of BrokerClient honors store.held and aborts on say_now or outside held" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let brk = station_replica::NormalizedS3Target::{
+    ws: "ws", legacy: true, include_attachments: true, id: "brk-hsf", name: "Broker",
+    kind: "broker", endpoint: "https://broker.example.test", region: "auto", bucket: "",
+    broker_domain: "org.example.test", broker_token: "brktok_test_123456", prefix: "stillfail-hsf",
+    force_path_style: true, access_key_id: "", secret_access_key: "",
+    encryption_key: "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    include_transcripts: true,
+  }
+  let sends = [0]
+  let send_fn = fn(_m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    sends[0] = sends[0] + 1
+    Ok(station_replica::S3HttpResponse::{ status: 404, headers: Map::new(), body: Bytes::new(0) })
+  }
+  let stop = host_runtime::CancelToken::new()
+  let store = CloudStoreStop::new(stop=Some(stop))
+  let base = rig.cloud(is_stopping=fn() -> Bool { host_runtime::cancelled(stop) })
+  let cloud = ca_archive(CloudArchiveConfig::{ ..base.cfg, send: send_fn })
+  cloud.store_stop = Some(store)
+  let sink = live_ok(cloud.sink_of(brk))
+
+  let held_out = store.held(fn() -> (Result[Option[Int64], station_replica::S3ErrorKind], Result[Option[Int64], station_replica::S3ErrorKind]) {
+    host_runtime::cancel(stop)
+    store.say()
+    let during_held = (sink.head_object)("stillfail-hsf/k")
+    store.say_now()
+    let after_say_now = (sink.head_object)("stillfail-hsf/k")
+    (during_held, after_say_now)
+  })
+  match held_out {
+    Some((r1, r2)) => {
+      ca_round_must(match r1 { Ok(None) => true; _ => false }, "BrokerClient head_object succeeded inside held despite outer stop")
+      ca_round_must(sends[0] == 1, "BrokerClient sent 1 request inside held")
+      ca_round_must(match r2 { Err(station_replica::S3ErrorKind::Cancelled) => true; _ => false }, "BrokerClient aborted immediately after say_now")
+      ca_round_must(sends[0] == 1, "BrokerClient sent 0 requests after say_now")
+    }
+    None => panic("expected held to execute")
+  }
+
+  let stop2 = host_runtime::CancelToken::new()
+  let store2 = CloudStoreStop::new(stop=Some(stop2))
+  let sends2 = [0]
+  let cloud2 = ca_archive(CloudArchiveConfig::{
+    ..base.cfg,
+    is_stopping: fn() -> Bool { host_runtime::cancelled(stop2) },
+    send: fn(_m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+      sends2[0] = sends2[0] + 1
+      Ok(station_replica::S3HttpResponse::{ status: 404, headers: Map::new(), body: Bytes::new(0) })
+    },
+  })
+  cloud2.store_stop = Some(store2)
+  let sink2 = live_ok(cloud2.sink_of(brk))
+  host_runtime::cancel(stop2)
+  match (sink2.head_object)("stillfail-hsf/k") {
+    Err(station_replica::S3ErrorKind::Cancelled) => ()
+    _ => panic("expected BrokerClient Cancelled outside held when outer stop cancelled")
+  }
+  ca_round_must(sends2[0] == 0, "BrokerClient sent 0 requests outside held after stop")
+  rig.db.close()
+}
+
+test "handover settled fence: PreparedCompact path updates cloud_fence_pins when stop arrives at fence PUT" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new_disk()
+  let (t, _, _, _, _, _) = dbpr_seed_withdraw_rig(rig)
+  let seed_cat = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  let _ = sdb_expand_46_b_pages(seed_cat, rig.now_ref[0])
+  let _ = r2_seed_due_dirty_bundle_wide(rig, t, rig.now_ref[0], 26, 2)
+  cb_run(rig.db, "UPDATE cloud_catalog_upkeep SET swept_at=" + rig.now_ref[0].to_string())
+
+  // Verify this fixture genuinely triggers PreparedCompact (dcu_try_commit_prepared_compact).
+  let mod0 = catalog_mod_seq(t, "ws", CA_ORIGIN)
+  let warm = live_ok(dcu_warm_compact(rig.cloud(), rig.db, t, "ws", CA_ORIGIN, rig.now_ref[0], false, Map::new(), mod0, allow_yield=false))
+  ca_round_must(warm.prepared_compact.is_some(), "fixture must produce PreparedCompact for dcu_try_commit_prepared_compact")
+  if let Some(wc) = warm.cat { wc.release_caches() }
+  if let Some(ws) = warm.snap { ws.release_caches() }
+  dcu_delete_paths_best_effort(rig.cloud(), rig.db, t, "ws", CA_ORIGIN, warm.cat, warm.all_uploaded)
+
+  let rev_before = hsf_fence_rev(rig.db, t, "ws", CA_ORIGIN)
+  ca_round_must(rev_before > 0L, "baseline fence pin present before prepared compact")
+  let stop = host_runtime::CancelToken::new()
+  let store = CloudStoreStop::new(stop=Some(stop))
+  let mut saw_fence_put = false
+  let base = rig.cloud(is_stopping=fn() -> Bool { host_runtime::cancelled(stop) })
+  let cloud = ca_archive(CloudArchiveConfig::{
+    ..base.cfg,
+    send: fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+      let got = (base.cfg.send)(m, u, hs, b)
+      if !saw_fence_put && m == "PUT" && u.contains("fence.enc") {
+        saw_fence_put = true
+        host_runtime::cancel(stop)
+        store.say()
+      }
+      got
+    },
+  })
+  cloud.store_stop = Some(store)
+  let db = match cloud.open_store() { Ok(d) => d; Err(e) => panic(e) }
+  let cmp_res = cloud.compact(db, rig.now_ref[0], false, workspace="ws")
+  db.close()
+  ca_round_must(saw_fence_put, "prepared compact reached PUT fence.enc")
+  let rev_after = hsf_fence_rev(rig.db, t, "ws", CA_ORIGIN)
+  ca_round_must(rev_after > rev_before, "local cloud_fence_pins advanced on PreparedCompact despite stop at fence PUT: before=" + rev_before.to_string() + " after=" + rev_after.to_string() + " res=" + (match cmp_res { Ok(()) => "ok"; Err(e) => e }))
+  let client = station_replica::S3Client::new(t, fn() { rig.now_ref[0] }, rig.bucket.send("kept"))
+  let remote_pin = match live_ok(Catalog::open(client, "ws", CA_ORIGIN, None)).state {
+    Some(s) => s.pin
+    None => panic("expected remote fence pin")
+  }
+  ca_round_must(rev_after == remote_pin.revision, "local pin matches remote revision on PreparedCompact")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
