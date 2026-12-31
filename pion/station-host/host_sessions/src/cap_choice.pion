@@ -94,40 +94,30 @@ fn cap_action_code(code : Option[String]) -> Bool {
   cap_choice_code(code) || code == Some("station.notice.accountCapPaused") || code == Some("station.notice.accountCapProtectionPaused")
 }
 
-// Recover the pause without posting again. A legacy notice can wait but cannot
-// authorize a switch. Only a new reply after recovery can jump that queue.
-fn cap_choice_unavailable_after_checked(db : sql_db::Db, thread : Int64, after_n : Int64) -> Result[Bool, String] {
+// Whether a switch was asked in vain for the pause `turn`, which the entry `after_n` of `thread` tells of. Several agents may wait in one
+// chat, and what is told there names none: the pause that was answered says by which entry (`refused<n>`, cap_refusal_told). An answer
+// that no pause says was its own is of a station from before: it goes for each that waits there, as it went there.
+fn cap_switch_refused(db : sql_db::Db, turn : String, thread : Int64, after_n : Int64) -> Result[Bool, String] {
   if thread <= 0L || after_n <= 0L { return Ok(false) }
-  match db.all(
-    "SELECT notice FROM entries WHERE thread=?1 AND n>?2 AND author_kind='station' AND notice IS NOT NULL ORDER BY n DESC LIMIT 20",
-    [sql_db::int64_to_json(thread), sql_db::int64_to_json(after_n)],
-  ) {
-    Ok(rows) => {
-      for r in rows {
-        match base_codec::json_parse(text_column(r, "notice")) {
-          Ok(j) => if station_ops::notice_key(j) == Some("station.notice.accountCapChoiceUnavailable") { return Ok(true) }
-          Err(_) => ()
-        }
-      }
-      Ok(false)
+  let mut said = ""
+  if ix(db.has_column("turns", "posted"))? {
+    for r in ix(db.all(
+      "SELECT t.id,t.posted FROM thread_sessions m JOIN turns t ON t.session_key=m.session WHERE m.thread=?1 AND t.detail='other: session_cap' AND t.posted LIKE '%\"refused%'",
+      [sql_db::int64_to_json(thread)],
+    ))? {
+      if text_column(r, "id") == turn { return Ok(true) }
+      said = said + text_column(r, "posted")
     }
-    Err(e) => Err(e.message)
   }
-}
-
-// Whether the switch that the pause `turn` offers, told of by the entry `n` of `thread`, was asked for and refused: the pause says so
-// itself, as several agents may wait in one chat and a notice there tells of none by name. `offers`: its chat was told of it.
-// `refused`: the switch was refused since.
-// (One that a station from before told of says neither. It goes once by what its chat was told till now, as there, before anything is
-// answered here, and says so itself from then on. That goes, and with it `offers`, once no such pause can wait any more: 7 days after
-// this ships.)
-fn cap_switch_refused(db : sql_db::Db, turn : String, thread : Int64, n : Int64) -> Result[Bool, String] {
-  let says = match ix(db.first("SELECT * FROM turns WHERE id=?1", [base_codec::json_str(turn)]))? { Some(r) => text_column(r, "posted"); None => "" }
-  if says.contains("\"refused\"") { return Ok(true) }
-  if says.contains("\"offers\"") { return Ok(false) }
-  let refused = cap_choice_unavailable_after_checked(db, thread, n)?
-  ix(turn_says_in_tx(db, turn, if refused { "refused" } else { "offers" }))?
-  Ok(refused)
+  for r in ix(db.all(
+    "SELECT n,notice FROM entries WHERE thread=?1 AND n>?2 AND author_kind='station' AND notice IS NOT NULL ORDER BY n DESC LIMIT 20",
+    [sql_db::int64_to_json(thread), sql_db::int64_to_json(after_n)],
+  ))? {
+    if base_codec::json_parse(text_column(r, "notice")) is Ok(j) && station_ops::notice_key(j) == Some("station.notice.accountCapChoiceUnavailable") {
+      if !said.contains("\"refused" + int_column(r, "n").to_string() + "\"") { return Ok(true) }
+    }
+  }
+  Ok(false)
 }
 
 fn cap_restored_pause(db : sql_db::Db, key : String, profile : String, r : Map[String, base_codec::Json]) -> Result[CapPausedInfo, String] {
@@ -300,8 +290,10 @@ fn cap_refusal_told(db : sql_db::Db, cfg : base_codec::Json, key : String, info 
         }
       }
     }
-    turn_says_in_tx(t, info.turn, "refused")?
-    if !dup { let _ = post_session_notice_in_tx(t, text, key, code, false, now)? }
+    if !dup {
+      let (n, _) = station_says_in_tx(t, key, choice.thread, text, now, notice=Some(station_store::EntryNotice::coded(station_ops::notice_code(code))))?
+      turn_says_in_tx(t, info.turn, "refused" + n.to_string())?
+    }
     for item in choice.hub_actions {
       station_store::hub_inbox_mark_action_status_tx(t, item.0, "done", now, seq_idx=item.1)?
     }

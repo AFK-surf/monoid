@@ -233,7 +233,6 @@ fn CapQueue::enqueue_and_notice(
     let _ = t.run_outflow_session(
       "INSERT INTO turns(id, session_key, thread, kind, outcome, detail, started_at, ended_at, profile) VALUES(?1, ?2, ?3, ?6, 'failed', 'other: session_cap', ?4, ?4, ?5)",
       [base_codec::json_str(turn_id), base_codec::json_str(key), sql_db::int64_to_json(thread), sql_db::int64_to_json(now_ms), base_codec::json_str(info.profile_id), base_codec::json_str(kind)], key)?
-    if info.offered { turn_says_in_tx(t, turn_id, "offers")? }
     let (about_n, about_ts, outcome) = match reusable {
       Some((prev_n, prev_ts)) => (prev_n, prev_ts, CapEnqueueOutcome::ReusedNotice)
       None => {
