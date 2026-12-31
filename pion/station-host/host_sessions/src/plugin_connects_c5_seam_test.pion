@@ -777,3 +777,158 @@ test "C5 P1-7: cross-station explicit plugin directory claim suppresses legacy s
 
   let _ = (station_jobs::sys_fs().remove_dir_all)(data_b)
 }
+
+fn c5_disc_wire(sent : Mutex[Array[String]], closed : Mutex[Array[Int64]], next_conn : Mutex[Array[Int64]]) -> host_plugins::Wire {
+  host_plugins::Wire::{
+    open: fn(_m, _url, _secret_ref, _given, _d) {
+      Ok(next_conn.with_lock(fn(xs) { xs[0] = xs[0] + 1L; xs[0] }))
+    },
+    send: fn(_c, text, _binary) {
+      sent.with_lock(fn(xs) { xs.push(text) })
+      Ok(())
+    },
+    close: fn(c) {
+      closed.with_lock(fn(xs) { xs.push(c) })
+    },
+  }
+}
+
+// R2 P1 (Discord): MESSAGE_CREATE holds ST.seq on delivery_failed, closes socket for RESUME replay,
+// and advances ST.seq only after host returns Ack.
+test "C5 R2 P1: real discord wasm holds seq on MESSAGE_CREATE delivery_failed and advances after ack" (w : World) {
+  station_sys::set_world(w)
+  let (wasm, sha, _m_text, m) = c5_load_wasm("dc", "host_plugins/testdata/connect_discord.wasm", "../plugin_sdk/examples/connect_discord/manifest.json")
+  let data = c5_mkdata("r2-disc-msg")
+  let ws_sent : Mutex[Array[String]] = Mutex::new([])
+  let ws_closed : Mutex[Array[Int64]] = Mutex::new([])
+  let next_conn : Mutex[Array[Int64]] = Mutex::new([0L])
+  let allow_ack : Mutex[Array[Bool]] = Mutex::new([false])
+  let saw_degraded : Mutex[Array[Bool]] = Mutex::new([false])
+  let clock_ms : Mutex[Array[Int64]] = Mutex::new([10000L])
+  let stop = host_runtime::CancelToken::new()
+  let net = host_plugins::Net::{ via: fn(_u) { "" }, resolve: fn(_h, _ms) { Ok(["162.159.135.232"]) }, send: fn(_a, _ms) { Ok(c5_http_resp(204, "")) } }
+  let env = host_plugins::CallEnv::{ secret: c5_secret("bot_token", C5_DISC_TOK_A), net, stop, now_ms: 10000L, clock: fn() { clock_ms.with_lock(fn(xs) { xs[0] }) } }
+  let d = host_plugins::ConnectDriver::new(
+    host_plugins::PluginTools::new(data, host_plugins::SyncBox::new()),
+    "ws_c5_r2_msg", C5_DISC_ID, m, sha, wasm,
+    c5_disc_wire(ws_sent, ws_closed, next_conn), env, fn(_msg) { () },
+    on_event=Some(fn(ev) {
+      if ev.event_type == "status" {
+        if proto::jstr_or(ev.payload, "state", "") == "degraded" {
+          saw_degraded.with_lock(fn(xs) { xs[0] = true })
+        }
+        return Ok(())
+      }
+      if ev.event_type == "message" {
+        if allow_ack.with_lock(fn(xs) { xs[0] }) {
+          return Ok(())
+        }
+        return Err(("delivery_failed", "sqlite write failed"))
+      }
+      Ok(())
+    }),
+  )
+  c5_ck(d.start() is Ok(_), "discord start")
+  let c1 = d.conns()[0]
+  c5_ck(d.frame(c1, "{\"op\":10,\"d\":{\"heartbeat_interval\":4000}}") is Ok(_), "hello 1")
+  c5_ck(d.frame(c1, "{\"op\":0,\"s\":1,\"t\":\"READY\",\"d\":{\"session_id\":\"sess-r2-msg\",\"resume_gateway_url\":\"wss://gateway.discord.gg\",\"user\":{\"id\":\"111000111\"}}}") is Ok(_), "ready s=1")
+
+  // 1. delivery_failed on s=2 MUST NOT advance ST.seq and must degrade + close conn.
+  let msg2 = "{\"op\":0,\"s\":2,\"t\":\"MESSAGE_CREATE\",\"d\":{\"id\":\"5550002\",\"channel_id\":\"222333444\",\"author\":{\"id\":\"333444555\",\"bot\":false},\"content\":\"retry me\"}}"
+  c5_ck(d.frame(c1, msg2) is Ok(_), "msg s=2 failed delivery")
+  c5_ck(saw_degraded.with_lock(fn(xs) { xs[0] }), "degraded status emitted on delivery_failed")
+  c5_ck(ws_closed.with_lock(fn(xs) { xs.contains(c1) }), "socket closed to trigger RESUME replay")
+
+  // Advance past REDIAL_MS (5000ms) so the driver opens a new gateway connection `c2`, then HELLO -> RESUME seq=1.
+  let due = d.next_due()
+  c5_ck(due > 0L, "redial timer scheduled after delivery_failed")
+  clock_ms.with_lock(fn(xs) { xs[0] = 15010L })
+  d.fire_due()
+  let conns2 = d.conns()
+  c5_ck(conns2.length() == 1 && conns2[0] != c1, "new connection opened after redial")
+  let c2 = conns2[0]
+  c5_ck(d.frame(c2, "{\"op\":10,\"d\":{\"heartbeat_interval\":4000}}") is Ok(_), "hello resume 1")
+  let s1 = ws_sent.with_lock(fn(xs) { xs[xs.length() - 1] })
+  c5_ck(s1.contains("\"op\":6") && s1.contains("\"seq\":1") && !s1.contains("\"seq\":2"), "expected RESUME seq=1 after delivery_failed, got " + s1)
+
+  // 2. Host acks s=2 -> RESUME now carries seq=2.
+  allow_ack.with_lock(fn(xs) { xs[0] = true })
+  c5_ck(d.frame(c2, msg2) is Ok(_), "msg s=2 acked")
+  c5_ck(d.frame(c2, "{\"op\":10,\"d\":{\"heartbeat_interval\":4000}}") is Ok(_), "hello resume 2")
+  let s2 = ws_sent.with_lock(fn(xs) { xs[xs.length() - 1] })
+  c5_ck(s2.contains("\"op\":6") && s2.contains("\"seq\":2"), "expected RESUME seq=2 after ack, got " + s2)
+
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+// R2 P1 (Discord): INTERACTION_CREATE withholds checkmark callback on delivery_failed,
+// sends error callback, keeps ST.seq unadvanced, and only sends checkmark + commits ST.seq after ack.
+test "C5 R2 P1: real discord wasm withholds checkmark and holds seq on INTERACTION_CREATE delivery_failed" (w : World) {
+  station_sys::set_world(w)
+  let (wasm, sha, _m_text, m) = c5_load_wasm("dc", "host_plugins/testdata/connect_discord.wasm", "../plugin_sdk/examples/connect_discord/manifest.json")
+  let data = c5_mkdata("r2-disc-ix")
+  let ws_sent : Mutex[Array[String]] = Mutex::new([])
+  let ws_closed : Mutex[Array[Int64]] = Mutex::new([])
+  let next_conn : Mutex[Array[Int64]] = Mutex::new([0L])
+  let cb_bodies : Mutex[Array[String]] = Mutex::new([])
+  let allow_ack : Mutex[Array[Bool]] = Mutex::new([false])
+  let saw_degraded : Mutex[Array[Bool]] = Mutex::new([false])
+  let stop = host_runtime::CancelToken::new()
+  let net = host_plugins::Net::{
+    via: fn(_u) { "" },
+    resolve: fn(_h, _ms) { Ok(["162.159.135.232"]) },
+    send: fn(ask, _ms) {
+      if ask.url.ends_with("/callback") {
+        let b = match ask.body { Some(x) => x.to_string(); None => "" }
+        cb_bodies.with_lock(fn(xs) { xs.push(b) })
+      }
+      Ok(c5_http_resp(204, ""))
+    },
+  }
+  let env = host_plugins::CallEnv::{ secret: c5_secret("bot_token", C5_DISC_TOK_A), net, stop, now_ms: 10000L, clock: fn() { 10000L } }
+  let d = host_plugins::ConnectDriver::new(
+    host_plugins::PluginTools::new(data, host_plugins::SyncBox::new()),
+    "ws_c5_r2_ix", C5_DISC_ID, m, sha, wasm,
+    c5_disc_wire(ws_sent, ws_closed, next_conn), env, fn(_msg) { () },
+    on_event=Some(fn(ev) {
+      if ev.event_type == "status" {
+        if proto::jstr_or(ev.payload, "state", "") == "degraded" {
+          saw_degraded.with_lock(fn(xs) { xs[0] = true })
+        }
+        return Ok(())
+      }
+      if ev.event_type == "card.answered" {
+        if allow_ack.with_lock(fn(xs) { xs[0] }) {
+          return Ok(())
+        }
+        return Err(("delivery_failed", "db locked"))
+      }
+      Ok(())
+    }),
+  )
+  c5_ck(d.start() is Ok(_), "discord start")
+  let c1 = d.conns()[0]
+  c5_ck(d.frame(c1, "{\"op\":10,\"d\":{\"heartbeat_interval\":4000}}") is Ok(_), "hello 1")
+  c5_ck(d.frame(c1, "{\"op\":0,\"s\":1,\"t\":\"READY\",\"d\":{\"session_id\":\"sess-r2-ix\",\"resume_gateway_url\":\"wss://gateway.discord.gg\",\"user\":{\"id\":\"111000111\"}}}") is Ok(_), "ready s=1")
+
+  let ix2 = "{\"op\":0,\"s\":2,\"t\":\"INTERACTION_CREATE\",\"d\":{\"id\":\"777888902\",\"token\":\"tok_r2.xyz\",\"type\":3,\"channel_id\":\"222333444\",\"message\":{\"id\":\"555444\"},\"member\":{\"user\":{\"id\":\"333444555\"}},\"data\":{\"component_type\":2,\"custom_id\":\"sf:0:Approve\"}}}"
+  // 1. delivery_failed -> NO checkmark callback, error callback sent, ST.seq still 1.
+  c5_ck(d.frame(c1, ix2) is Ok(_), "ix s=2 failed delivery")
+  c5_ck(saw_degraded.with_lock(fn(xs) { xs[0] }), "degraded status emitted on ix delivery_failed")
+  let cbs1 = cb_bodies.with_lock(fn(xs) { xs.to_imm().to_array() })
+  c5_ck(cbs1.length() == 1 && !cbs1[0].contains("✓ ") && cbs1[0].contains("delivery_failed"), "expected error callback without checkmark, got " + cbs1.join(","))
+  c5_ck(d.frame(c1, "{\"op\":10,\"d\":{\"heartbeat_interval\":4000}}") is Ok(_), "hello resume 1")
+  let s1 = ws_sent.with_lock(fn(xs) { xs[xs.length() - 1] })
+  c5_ck(s1.contains("\"op\":6") && s1.contains("\"seq\":1") && !s1.contains("\"seq\":2"), "expected RESUME seq=1 after ix failure, got " + s1)
+
+  // 2. Host acks s=2 -> checkmark callback sent and ST.seq advances to 2.
+  allow_ack.with_lock(fn(xs) { xs[0] = true })
+  c5_ck(d.frame(c1, ix2) is Ok(_), "ix s=2 acked")
+  let cbs2 = cb_bodies.with_lock(fn(xs) { xs.to_imm().to_array() })
+  c5_ck(cbs2.length() == 2 && cbs2[1].contains("✓ Approve"), "expected checkmark callback after ack, got " + cbs2.join(","))
+  c5_ck(d.frame(c1, "{\"op\":10,\"d\":{\"heartbeat_interval\":4000}}") is Ok(_), "hello resume 2")
+  let s2 = ws_sent.with_lock(fn(xs) { xs[xs.length() - 1] })
+  c5_ck(s2.contains("\"op\":6") && s2.contains("\"seq\":2"), "expected RESUME seq=2 after ix ack, got " + s2)
+
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
