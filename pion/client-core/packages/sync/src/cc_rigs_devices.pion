@@ -353,10 +353,15 @@ fn ClientCore::evaluate_rigs_devices_topic(self : ClientCore, id : Int64, topic 
   if !self.can_read_confirmed_key(ws, "workspace:" + ws) {
     return Some(protocol::CoreEvent::Waiting(id))
   }
-  if topic.name == "rigs" {
-    return Some(if self.rigs_opt(ws) is Some(v) { protocol::CoreEvent::View(id, core_bus::TypedView::Rigs(v)) } else { protocol::CoreEvent::Value(id, base_codec::json_null(), None) })
+  let ev = if topic.name == "rigs" {
+    if self.rigs_opt(ws) is Some(v) { Some(core_bus::TypedView::Rigs(v)) } else { None }
+  } else {
+    if self.devices_opt(ws) is Some(v) { Some(core_bus::TypedView::Devices(v)) } else { None }
   }
-  Some(if self.devices_opt(ws) is Some(v) { protocol::CoreEvent::View(id, core_bus::TypedView::Devices(v)) } else { protocol::CoreEvent::Value(id, base_codec::json_null(), None) })
+  Some(match ev {
+    Some(v) => protocol::CoreEvent::View(id, v)
+    None => protocol::CoreEvent::Value(id, base_codec::json_null(), None)
+  })
 }
 
 fn ClientCore::rigs_said_of(self : ClientCore, ws : String) -> Array[present::RigsSaid] {

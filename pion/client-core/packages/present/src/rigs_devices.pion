@@ -76,14 +76,8 @@ fn rd_station_names(view : base_codec::Json) -> Map[String, String] {
 fn rd_grant_row(g : base_codec::Json, names : Map[String, String], whole : Option[Bool] = None) -> Option[core_bus::TypedDeviceGrant] {
   let station = rd_str(g, "station")
   let said_name = rd_str(g, "stationName")
-  let station_name = if said_name.length() > 0 {
-    said_name
-  } else {
-    match names.get(station) {
-      Some(n) => if n.length() > 0 { n } else { js_head(station, 12) }
-      None => js_head(station, 12)
-    }
-  }
+  let n = names.get(station).unwrap_or("")
+  let station_name = if said_name != "" { said_name } else if n != "" { n } else { js_head(station, 12) }
   let timeout = cj_at(g, "timeout")
   let ts = rd_u32_of(rd_i64(cj_get(timeout, "seconds")))?
   let exp = rd_i64(cj_get(g, "exp"))?
@@ -106,7 +100,7 @@ fn rd_request_row(q : base_codec::Json, address : String) -> Option[core_bus::Ty
     title: rd_str(q, "title"), by: rd_str(q, "by"), reason: rd_str(q, "reason"),
     timeout_kind: rd_str(timeout, "kind"), timeout_seconds: Some(ts_val),
     at: Some(at), status: rd_str(q, "status"),
-    target_station: if ts.length() > 0 { Some(ts) } else { None },
+    target_station: if ts != "" { Some(ts) } else { None },
   })
 }
 
@@ -164,28 +158,33 @@ fn rd_rig_rows_with(
       }
     }
     let is_org = rd_str(l, "managed") == "org"
-    let mine = if viewer.sub is Some(sub) { !is_org && cj_string(l, "owner") == Some(sub) } else { false }
-    let reached : Option[Bool] = if latest is Some(r) && !cj_none(cj_at(r, "reached")) { Some(cj_true(r, "reached")) } else { None }
-    let (open, known) = if latest is Some(r) && cj_bool(r, "open") is Some(b) { (b, true) } else { (false, false) }
-    let offline = if latest is Some(r) { cj_bool(r, "offline") } else { None }
+    let mine = !is_org && viewer.sub is Some(sub) && cj_string(l, "owner") == Some(sub)
+    let mut reached : Option[Bool] = None
+    let mut open = false
+    let mut known = false
+    let mut offline : Option[Bool] = None
     let grants : Array[core_bus::TypedDeviceGrant] = []
-    if words.is_some() && latest is Some(r) {
-      for g in cj_arr(r, "grants") { if !cj_in(g, "device") { grants.push(rd_grant_row(g, names)?) } }
-    }
     let mut host : Option[core_bus::TypedHostRow] = None
     let mut software : Option[core_bus::TypedSoftwareVersion] = None
-    if (latest, words) is (Some(r), Some((lang, name))) {
-      host = rig_host_row_typed(cj_at(r, "load"), lang, name)
-      if cj_get(r, "software") is Some(sw) && cj_is_obj(sw) {
-        let copy = cj_fields(sw).copy()
-        base_codec::json_obj_set(copy, "name", base_codec::json_str("Station"))
-        software = Some(software_shown(base_codec::json_obj(copy), lang))
+    let mut network : Option[core_bus::TypedRigNetwork] = None
+    if latest is Some(r) {
+      if !cj_none(cj_at(r, "reached")) { reached = Some(cj_true(r, "reached")) }
+      if cj_bool(r, "open") is Some(b) { open = b; known = true }
+      offline = cj_bool(r, "offline")
+      if words is Some((lang, name)) {
+        for g in cj_arr(r, "grants") { if !cj_in(g, "device") { grants.push(rd_grant_row(g, names)?) } }
+        host = rig_host_row_typed(cj_at(r, "load"), lang, name)
+        if cj_get(r, "software") is Some(sw) && cj_is_obj(sw) {
+          let copy = cj_fields(sw).copy()
+          base_codec::json_obj_set(copy, "name", base_codec::json_str("Station"))
+          software = Some(software_shown(base_codec::json_obj(copy), lang))
+        }
+      }
+      let net = cj_at(r, "network")
+      if cj_bool(net, "dht") is Some(dht) {
+        network = Some(core_bus::TypedRigNetwork::{ dht, dht_default: cj_bool(net, "dhtDefault"), dht_env_off: cj_bool(net, "dhtEnvOff") })
       }
     }
-    let network = if latest is Some(r) {
-      let net = cj_at(r, "network")
-      if cj_bool(net, "dht") is Some(dht) { Some(core_bus::TypedRigNetwork::{ dht, dht_default: cj_bool(net, "dhtDefault"), dht_env_off: cj_bool(net, "dhtEnvOff") }) } else { None }
-    } else { None }
     rows.push(core_bus::TypedRigRow::{
       id, name: rd_str(l, "name"), owner: rd_str(l, "owner"), owner_email: rd_str(l, "owner_email"),
       owner_name: rd_str(l, "owner_name"),
@@ -287,7 +286,7 @@ fn rd_whole_device(d : base_codec::Json, id : String, station_name : String, sub
     baud, model: cj_text(d, "model"), protocols, paired: cj_bool(d, "paired"),
     via: "station", station: id, station_name, owner: rd_str(d, "owner"), owner_email: rd_str(d, "owner_email"),
     owner_name: rd_str(d, "owner_name"),
-    mine: if sub is Some(s) { cj_string(d, "owner") == Some(s) } else { false },
+    mine: sub is Some(s) && cj_string(d, "owner") == Some(s),
     online: Some(true), open: true, own_open: false,
     grants: core_bus::Rows::of([]), requests: core_bus::Rows::of([]),
   })
@@ -357,7 +356,7 @@ pub fn devices_value(
       id: ph.id, name: rd_str(ph.first, "name"), kind: "adb", target: rd_str(ph.first, "target"),
       baud: None, model: None, protocols: None, paired: None,
       via: "phone", station: ph.at, station_name: ph.station_name, owner: owner_email, owner_email,
-      owner_name: rd_str(ph.first, "ownerName"), mine: email.length() > 0 && owner_email == email,
+      owner_name: rd_str(ph.first, "ownerName"), mine: email != "" && owner_email == email,
       online: Some(ph.online), open, own_open: open,
       grants: core_bus::Rows::of(ph.grants), requests: core_bus::Rows::of([]),
     })
