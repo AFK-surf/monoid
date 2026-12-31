@@ -390,13 +390,17 @@ fn live_build_plan(
   }))
 }
 
-fn live_same_page(cat : Catalog, key : String, pages : Map[String, String], hash : String) -> Bool {
+fn live_same_page_in(cat : Catalog, cur_pages : Map[String, String], key : String, pages : Map[String, String], hash : String) -> Bool {
   let bucket = cat.bucket(key)
   let pid = match pages.get(hash) {
     Some(p) => p
     None => pages.get("p:" + bucket).unwrap_or("")
   }
-  pid != "" && cat.pages.get(bucket) == Some(pid)
+  pid != "" && cur_pages.get(bucket) == Some(pid)
+}
+
+fn live_same_page(cat : Catalog, key : String, pages : Map[String, String], hash : String) -> Bool {
+  live_same_page_in(cat, cat.pages, key, pages, hash)
 }
 
 // Verify Phase 1B-relied entries under the contended Phase 2 write lock without bulk S3 LIST/HEAD/verify_small.
