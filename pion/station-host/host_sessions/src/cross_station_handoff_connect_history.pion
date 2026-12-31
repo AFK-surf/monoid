@@ -484,7 +484,18 @@ fn handoff_connect_insert_row_in_tx(
     handoff_chat_insert_row_in_tx(t, "entries", tid, session_key, row_to_insert, from~, here~, link~)?
     if inserted_n > 0L {
       match t.first("SELECT 1 FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, sql_db::int64_to_json(inserted_n)]) {
-        Ok(Some(_)) => { ins_entries.push(inserted_n); note_last_dst(entry_n_map, inserted_n, is_bf, is_edit) }
+        Ok(Some(_)) => {
+          ins_entries.push(inserted_n); note_last_dst(entry_n_map, inserted_n, is_bf, is_edit)
+          if is_edit && tgt_n > 0L {
+            let sp_n = if max_ed_n > 0L { entry_n_map.get(tid_s + ":_ed_imp:" + tgt_n.to_string()).unwrap_or(0L) } else { 0L }
+            let sp_opt = if sp_n > 0L {
+              match ix(t.first("SELECT text FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, sql_db::int64_to_json(sp_n)]))? { Some(pr) => Some(text_column(pr, "text")); None => None }
+            } else { None }
+            if handoff_connect_is_qedit_for_insert_in_tx(t, tid, tgt_n, row, raw_text, raw_q, sp_opt)? {
+              ix(handoff_connect_mark_qedit_in_tx(t, tid, tgt_n, inserted_n))?
+            }
+          }
+        }
         Ok(None) => return Err("connect handoff row was not inserted")
         Err(e) => return Err(e.message)
       }

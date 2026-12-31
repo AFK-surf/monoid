@@ -65,7 +65,7 @@ fn last_edit(db : sql_db::Db, thread : base_codec::Json, n : base_codec::Json) -
     Err(_) => false
   }
   db.first(
-    if edits_ready { "SELECT text, attachments, quotes FROM merged WHERE thread=?1 AND n=?2" } else { "SELECT text, attachments, quotes FROM entries WHERE thread=?1 AND target=?2 ORDER BY n DESC LIMIT 1" },
+    if edits_ready { "SELECT text, attachments, quotes, edited_at AS at FROM merged WHERE thread=?1 AND n=?2" } else { "SELECT text, attachments, quotes, at FROM entries WHERE thread=?1 AND target=?2 ORDER BY n DESC LIMIT 1" },
     [thread, n],
   )
 }
@@ -97,18 +97,16 @@ fn edit_message_in_tx(t : sql_db::Db, tid : Int64, row : Map[String, base_codec:
   } else { (0L, 0L, 0L, "", "", 0L, false, 0L) }
   let prev_real_at = match cached_real_at {
     Some(v) => v
-    None => if last.is_none() {
-      0L
-    } else {
-      let last_ed_at = match t.first("SELECT COALESCE(MAX(at), 0) AS max_at FROM entries WHERE thread=?1 AND target=?2 AND target IS NOT NULL AND kind='edit'", [tid_j, n_j])? {
-        Some(r) => int_column(r, "max_at")
-        None => 0L
-      }
-      let ver_max = if prev_ver > prev_la { prev_ver } else { prev_la }
-      if ver_max >= last_ed_at { 0L } else {
-        match handoff_connect_edit_chain_summary_in_tx(t, tid_j, n) {
-          Ok((_, _, _, hr, _, lra, _)) => if hr { lra } else { 0L }
-          Err(_) => 0L
+    None => match last {
+      None => 0L
+      Some(lr) => {
+        let last_ed_at = int_column(lr, "at")
+        let ver_max = if prev_ver > prev_la { prev_ver } else { prev_la }
+        if last_ed_at <= 0L || (ver_max > 0L && ver_max >= last_ed_at) { 0L } else {
+          match handoff_connect_edit_chain_summary_in_tx(t, tid_j, n) {
+            Ok((_, _, _, hr, _, lra, _)) => if hr { lra } else { 0L }
+            Err(_) => 0L
+          }
         }
       }
     }
@@ -394,7 +392,7 @@ fn complete_existing_entry_in_tx(
   if completed_text != cur_text || (cur_quotes == "" && completed_files_json != "") {
     let orig_kind = text_column(orig, "author_kind")
     let orig_author = text_column(orig, "author")
-    let _ = insert_edit_entry_in_tx(
+    let edit_n = insert_edit_entry_in_tx(
       t,
       tid,
       existing_n,
@@ -406,6 +404,7 @@ fn complete_existing_entry_in_tx(
       now,
     )?
     if completed_text != cur_text {
+      handoff_connect_mark_qedit_in_tx(t, tid, existing_n, edit_n)?
       sync_connect_edit_ver_text_if_present_in_tx(t, tid, text_column(orig, "ts"), completed_text, orig_author, at=0L)?
     }
   }
@@ -452,8 +451,19 @@ fn record_deferred_files_in_tx(
         }
         let eff_fid = deferred_file_effective_id(raw_fid, url)
         if eff_fid == "" { continue }
+        let name = optional(field(f, "name")).unwrap_or("file")
+        let size : Int64 = match prop(f, "size") { Num(n, _) => n.to_int64(); _ => 0L }
+        let thumb_url = optional(field(f, "thumbUrl")).unwrap_or(field(f, "thumb_url"))
+        let (m_res, m_name, m_size, m_thumb, _, _, _) = handoff_connect_promote_deferred_placeholder_in_tx(
+          t, tid, entry_n, raw_fid, url, base_codec::json_null(), name, size, nullable_text(thumb_url), base_codec::json_null(), base_codec::json_null(), base_codec::json_null(), true, false, false, false,
+        )?
         match t.first("SELECT 1 FROM deferred_files WHERE thread=?1 AND n=?2 AND file_id=?3 LIMIT 1", [tid_j, n_j, base_codec::json_str(eff_fid)])? {
-          Some(_) => continue
+          Some(_) => {
+            if !(m_res is Null) {
+              let _ = t.run("UPDATE deferred_files SET resolved_at=COALESCE(resolved_at, ?4), thumb_url=COALESCE(NULLIF(thumb_url,''), NULLIF(?5,'')) WHERE thread=?1 AND n=?2 AND file_id=?3", [tid_j, n_j, base_codec::json_str(eff_fid), m_res, m_thumb])?
+            }
+            continue
+          }
           None => ()
         }
         if raw_fid == "" && url != "" {
@@ -462,12 +472,9 @@ fn record_deferred_files_in_tx(
             None => ()
           }
         }
-        let name = optional(field(f, "name")).unwrap_or("file")
-        let size : Int64 = match prop(f, "size") { Num(n, _) => n.to_int64(); _ => 0L }
-        let thumb_url = optional(field(f, "thumbUrl")).unwrap_or(field(f, "thumb_url"))
         let _ = t.run(
-          "INSERT OR IGNORE INTO deferred_files(thread,n,file_id,name,size,url,ord,thumb_url) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
-          [tid_j, n_j, base_codec::json_str(eff_fid), base_codec::json_str(name), sql_db::int64_to_json(size), base_codec::json_str(url), base_codec::json_int(next_ord), nullable_text(thumb_url)],
+          "INSERT OR IGNORE INTO deferred_files(thread,n,file_id,name,size,url,ord,resolved_at,thumb_url) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+          [tid_j, n_j, base_codec::json_str(eff_fid), base_codec::json_str(m_name), sql_db::int64_to_json(m_size), base_codec::json_str(url), base_codec::json_int(next_ord), m_res, m_thumb],
         )?
         next_ord = next_ord + 1
       }
@@ -523,6 +530,7 @@ fn handoff_connect_fill_missing_attachments_in_tx(t : sql_db::Db, tid : Int64, e
   let merged = handoff_merge_attachments_json(has, base_codec::json_str(att))
   if handoff_connect_same_opt_val(has, merged) { return Ok(()) }
   let kind = { let s = text_column(orig, "author_kind"); if s != "" { s } else { "person" } }
-  let _ = insert_edit_entry_in_tx(t, tid, entry_n, kind, text_column(orig, "author"), text_column(last.unwrap_or(orig), "text"), merged, as_edited(orig, last, "quotes"), at)?
+  let last_at = match last { Some(lr) => int_column(lr, "at"); None => 0L }
+  let _ = insert_edit_entry_in_tx(t, tid, entry_n, kind, text_column(orig, "author"), text_column(last.unwrap_or(orig), "text"), merged, as_edited(orig, last, "quotes"), if last_at > at { last_at } else { at })?
   Ok(())
 }

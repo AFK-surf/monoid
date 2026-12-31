@@ -238,6 +238,7 @@ fn handoff_connect_stage_clear_in_tx(t : sql_db::Db, handoff_id : String, sessio
   }
   if session_key != "" {
     let _ = ix(t.run("DELETE FROM handed_in WHERE handoff=?1 AND state='connect_fref'", [base_codec::json_str(handoff_connect_fref_key(session_key))]))?
+    handoff_connect_clear_local_titles_in_tx(t, session_key)?
   }
   Ok(())
 }
@@ -308,15 +309,23 @@ fn handoff_connect_upsert_deferred_file_in_tx(t : sql_db::Db, tid : Int64, row :
   if !matched_existing && fid == "" { return Ok(()) }
   let cols : Map[String, Bool] = Map::new()
   for cr in ix(t.all("PRAGMA table_info(deferred_files)", []))? { cols.set(text_column(cr, "name"), true) }
+  let (m_res, m_name, m_size, m_thumb, m_w, m_h, m_up) = ix(handoff_connect_promote_deferred_placeholder_in_tx(
+    t, tid, n, raw_fid, raw_url, handoff_json_opt_val(row, "resolved_at"),
+    { let nm = field(row, "name"); if nm != "" { nm } else { "file" } },
+    handoff_json_i64(row, "size", 0L),
+    handoff_json_opt_val(row, "thumb_url"), handoff_json_opt_val(row, "width"),
+    handoff_json_opt_val(row, "height"), handoff_json_opt_val(row, "upload_name"),
+    cols.contains("thumb_url"), cols.contains("width"), cols.contains("height"), cols.contains("upload_name"),
+  ))?
   let names : Array[String] = ["thread", "n", "file_id", "name", "size", "url", "ord", "resolved_at"]
   let vals : Array[base_codec::Json] = [
     sql_db::int64_to_json(tid), sql_db::int64_to_json(n), base_codec::json_str(fid),
-    base_codec::json_str({ let nm = field(row, "name"); if nm != "" { nm } else { "file" } }),
-    sql_db::int64_to_json(handoff_json_i64(row, "size", 0L)),
-    handoff_json_opt_val(row, "url"),
-    sql_db::int64_to_json(handoff_json_i64(row, "ord", 0L)),
-    handoff_json_opt_val(row, "resolved_at"),
+    base_codec::json_str(m_name), sql_db::int64_to_json(m_size),
+    handoff_json_opt_val(row, "url"), sql_db::int64_to_json(handoff_json_i64(row, "ord", 0L)), m_res,
   ]
+  let merged_opt = fn(c : String) -> base_codec::Json {
+    match c { "thumb_url" => m_thumb; "width" => m_w; "height" => m_h; _ => m_up }
+  }
   let updates : Array[String] = [
     "url=COALESCE(NULLIF(deferred_files.url,''), NULLIF(excluded.url,''))",
     "resolved_at=COALESCE(deferred_files.resolved_at, excluded.resolved_at)",
@@ -324,7 +333,7 @@ fn handoff_connect_upsert_deferred_file_in_tx(t : sql_db::Db, tid : Int64, row :
   for opt_col in ["thumb_url", "width", "height", "upload_name"] {
     if cols.contains(opt_col) {
       names.push(opt_col)
-      vals.push(handoff_json_opt_val(row, opt_col))
+      vals.push(merged_opt(opt_col))
       if opt_col == "width" || opt_col == "height" {
         updates.push(opt_col + "=COALESCE(deferred_files." + opt_col + ", excluded." + opt_col + ")")
       } else {

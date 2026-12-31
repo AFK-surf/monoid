@@ -628,12 +628,17 @@ fn handoff_connect_imported_edit_wins_in_tx(
   let row_t_s = field(row, "text")
   let raw_q_s = match raw_q { Str(s) => s; _ => "" }
   let eff_q = if raw_q_s != "" { raw_q_s } else { src_prev_q }
-  let in_meta = if raw_t_s == src_prev_text || row_t_s == src_prev_text {
+  let qc_flag = prop(row, "_quoteCompletion")
+  let in_meta = if qc_flag is Bool(true) {
     true
+  } else if raw_t_s == src_prev_text || row_t_s == src_prev_text {
+    true
+  } else if qc_flag is Bool(false) {
+    false
   } else if src_prev_n == tgt_n && entry_n_map.get(tid_s + ":_src_bare:" + tgt_n.to_string()).unwrap_or(0L) == 1L && !raw_t_s.starts_with("> ") && handoff_connect_strip_quote_prefix(src_prev_text) == raw_t_s {
     true
   } else if eff_q != "" && !src_prev_text.starts_with("> ") && raw_t_s.starts_with("> ") && handoff_connect_strip_quote_prefix(raw_t_s) == src_prev_text {
-    ix(station_store::message_number_at(t, tid, eff_q))?.is_none()
+    handoff_connect_matches_parent_quote_in_tx(t, tid, eff_q, raw_t_s)?
   } else {
     false
   }
@@ -760,13 +765,8 @@ fn handoff_connect_settle_confirmed_in_tx(
     let orig_n = ix(row_id(orig, "n"))?
     let r_at = get_real_at(tid, orig_n)?
     let oh = field(ed, "originHop")
-    if (prop(ed, "fromPending") is Bool(true)) || ed_ea > 0L || oh != "" {
-      if handoff_connect_edit_is_stale_in_tx(t, tid, orig_n, ts, ed_at, ed_ea, ver_stream=field(ed, "verStream"), ver_seq=handoff_json_i64(ed, "verSeq", 0L), cached_real_at=Some(r_at))? { continue }
-    } else {
-      let (cv, _, _, _, _, _, _, _) = ix(load_connect_edit_ver_meta_in_tx(t, tid, ts))?
-      if cv > 0L && ed_at > 0L && ed_at < cv { continue }
-    }
-    let did = ix(edit_message_in_tx(t, tid, orig, field(ed, "text"), ed_at, author=field(ed, "author"), event_at=ed_ea, allow_equal_ver=(oh == ""), ver_hop=oh, ver_stream=field(ed, "verStream"), ver_seq=handoff_json_i64(ed, "verSeq", 0L), cached_real_at=Some(r_at)))?
+    if handoff_connect_edit_is_stale_in_tx(t, tid, orig_n, ts, ed_at, ed_ea, ver_stream=field(ed, "verStream"), ver_seq=handoff_json_i64(ed, "verSeq", 0L), cached_real_at=Some(r_at))? { continue }
+    let did = ix(edit_message_in_tx(t, tid, orig, field(ed, "text"), ed_at, author=field(ed, "author"), event_at=ed_ea, allow_equal_ver=(oh == ""), ver_hop=oh, ver_stream=field(ed, "verStream"), ver_seq=handoff_json_i64(ed, "verSeq", 0L), cached_real_at=Some(r_at), check_stale=true))?
     if did {
       if !touched.contains(tid) { touched.push(tid) }
       let eff_ts = if ed_ea > 0L { ed_ea } else { ed_at }

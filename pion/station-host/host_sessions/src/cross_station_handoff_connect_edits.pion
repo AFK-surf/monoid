@@ -114,6 +114,7 @@ fn handoff_connect_save_all_confirmed_in_tx(
     if handoff_connect_all_confirmed(rec) && ix(t.has_schema("table", "handed_in"))? {
       let _ = ix(t.run("DELETE FROM handed_in WHERE handoff=?1 AND state='connect_nmap'", [base_codec::json_str(handoff_connect_nmap_key(rec_hid))]))?
       let _ = ix(t.run("DELETE FROM handed_in WHERE handoff=?1 AND state='connect_live_edit'", [base_codec::json_str(handoff_connect_live_key(rec_hid))]))?
+      handoff_connect_clear_local_titles_in_tx(t, session_key)?
     }
   }
   for h in values(prop(rec, "chain")) {
@@ -376,40 +377,7 @@ fn handoff_connect_edit_hop_rank(rec : base_codec::Json, origin_hop : String) ->
 }
 
 fn handoff_connect_sort_edits(rec : base_codec::Json, edits : Array[base_codec::Json]) -> Array[base_codec::Json] {
-  if edits.length() <= 1 { return edits }
-  let out : Array[base_codec::Json] = []
-  for ed in edits {
-    let rank = handoff_connect_edit_hop_rank(rec, field(ed, "originHop"))
-    let ea = handoff_json_i64(ed, "eventAt", 0L)
-    let mut pos = out.length()
-    for i in 0..<out.length() {
-      let cur_rank = handoff_connect_edit_hop_rank(rec, field(out[i], "originHop"))
-      let cur_ea = handoff_json_i64(out[i], "eventAt", 0L)
-      let vs = field(ed, "verStream")
-      let sq = handoff_json_i64(ed, "verSeq", 0L)
-      let diff_kind = field(ed, "_kind") != "" && field(out[i], "_kind") != "" && field(ed, "_kind") != field(out[i], "_kind")
-      let cur_at = handoff_json_i64(out[i], "at", 0L)
-      let ed_at = handoff_json_i64(ed, "at", 0L)
-      let at_before = diff_kind && ed_at > 0L && cur_at > 0L && ed_at < cur_at
-      let same_seq_before = ea > 0L && cur_ea == ea && vs != "" && field(out[i], "verStream") == vs && sq > 0L && handoff_json_i64(out[i], "verSeq", 0L) > sq
-      if rank < cur_rank || (rank == cur_rank && ((ea > 0L && cur_ea > 0L && ea < cur_ea) || same_seq_before || (!(ea > 0L && cur_ea > 0L) && at_before))) {
-        pos = i
-        break
-      }
-    }
-    if pos == out.length() {
-      out.push(ed)
-    } else {
-      let next : Array[base_codec::Json] = []
-      for i in 0..<out.length() {
-        if i == pos { next.push(ed) }
-        next.push(out[i])
-      }
-      out.clear()
-      for x in next { out.push(x) }
-    }
-  }
-  out
+  handoff_connect_merge_sort_edits(rec, edits)
 }
 
 fn handoff_connect_hop_confirmed_in_chain(rec : base_codec::Json, hid : String) -> Bool {

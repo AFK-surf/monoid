@@ -249,6 +249,7 @@ fn handoff_connect_edit_chain_summary_in_tx(
     }
   } else { false }
   let tid_i = match tid_j { Num(d, _) => d.to_int64(); _ => 0L }
+  let qset = match handoff_connect_load_qedit_set_in_tx(t, tid_i) { Ok(s) => s; Err(e) => return Err(e.message) }
   let rows = match t.all(
     "SELECT n, text, attachments, quotes, author, at FROM entries WHERE thread=?1 AND target=?2 AND target IS NOT NULL AND kind='edit' ORDER BY n ASC",
     [tid_j, tgt_j],
@@ -269,7 +270,7 @@ fn handoff_connect_edit_chain_summary_in_tx(
         match station_store::message_number_at(t, tid_i, eff_q) { Ok(o) => o.is_none(); Err(e) => return Err(e.message) }
       } else { false }
     }
-    let same_body_q = parent_missing && !prev_text.starts_with("> ") && cur_t.starts_with("> ") && handoff_connect_strip_quote_prefix(cur_t) == prev_text
+    let same_body_q = qset.contains(cur_n) || (parent_missing && !prev_text.starts_with("> ") && cur_t.starts_with("> ") && handoff_connect_strip_quote_prefix(cur_t) == prev_text)
     if cur_t != prev_text && !same_body_q {
       has_real_edit = true
       last_real_n = cur_n

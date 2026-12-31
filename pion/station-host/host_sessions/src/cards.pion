@@ -452,9 +452,12 @@ fn close_card_in_tx_db_matched(db : sql_db::Db, tid_i64 : Int64, n_i64 : Int64, 
     if within is None && sched_card_ask(card) is Some(_) { return Err(reject("a scheduling policy is confirmed in the app alone")) }
     if within is None && label_share_card_ask(card) is Some(_) { return Err(reject("a labels and shares change is confirmed in the app alone")) }
     if t.first("SELECT 1 FROM closed_cards WHERE thread=?1 AND n=?2", [id, n])?.is_some() { return Ok(("", matched_label, matched_id)) }
+    let author = sql_db::row_val(row, "author")
+    let author_s = text_column(row, "author")
+    let res_n = handoff_connect_session_unconfirmed_reserve_in_tx(t, author_s, tid_i64)?
+    if res_n > 0L && n_i64 < res_n { return Err(reject("the card is still syncing from its previous station")) }
     if card_ended_after_in_tx(t, id, n)? || (check_closed_after && plugin_card_closed_after_in_tx(t, id, n)?) { return Err(reject("the card has changed")) }
     let now = sql_db::int64_to_json(now_ms)
-    let author = sql_db::row_val(row, "author")
     let card_ts = text_column(row, "ts")
     let who = base_codec::json_str(viewer)
     let _ = t.run_thread_entry("INSERT INTO closed_cards(thread,n,viewer,at) VALUES(?1,?2,?4,?3)", [id, n, now, who], tid_i64)?
@@ -462,7 +465,6 @@ fn close_card_in_tx_db_matched(db : sql_db::Db, tid_i64 : Int64, n_i64 : Int64, 
     let _ = t.run("INSERT OR REPLACE INTO card_choices(thread,n,session,ts,viewer,option,at) VALUES(?1,?2,?3,?4,?7,?5,?6)", [id, n, author, sql_db::row_val(row, "ts"), base_codec::json_str(matched_label), now, who])?
     // (store.ts `closeCard`: the turn that ended asking on it, or before it with no question named in its thread, is
     // final, the choice its need; the turn still asking on it has the choice as its need, final as it ends)
-    let author_s = text_column(row, "author")
     let chosen = base_codec::json_str(chosen_words(matched_label))
     let finals = t.run_outflow_session("UPDATE turns SET declared='final', need=?5, wait_seconds=NULL WHERE id=(SELECT id FROM turns WHERE session_key=?1 ORDER BY started_at DESC LIMIT 1) AND declared IN ('block','need_help','need_human','need_decision') AND ended_at IS NOT NULL AND ((about_thread=?2 AND about_n=?3) OR (about_n IS NULL AND thread=?2 AND started_at<=?4))", [author, id, n, sql_db::row_val(row, "at"), chosen], author_s)?
     let _ = t.run_outflow_session("UPDATE turns SET need=?4 WHERE id=(SELECT id FROM turns WHERE session_key=?1 ORDER BY started_at DESC LIMIT 1) AND ended_at IS NULL AND about_thread=?2 AND about_n=?3", [author, id, n, chosen], author_s)?
@@ -630,6 +632,8 @@ fn close_card(w : World, db : sql_db::Db, thread : String, body : String, viewer
         }
       }
       said_coded(words, 409, "station.admin.waitChanged")
+    } else if err.message == "the card is still syncing from its previous station" {
+      said(409, err.message)
     } else if sched_card.is_some() || label_card.is_some() {
       // (nothing was closed nor kept: the card can be pressed again)
       io_eprintln(w, (if label_card.is_some() { "label share" } else { "scheduling" }) + ": a proposal not saved: " + err.message)
