@@ -125,12 +125,12 @@ test "decision_card_header_node renders title/context/quote and stays empty for 
   let doing : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
   let calls : Array[(String, codec::Json)] = []
   let src = dec_src(doing, calls)
-  let t_bare = dec_new(390.0, fn() { dec_view() }, fn(v, here) {
+  let t_bare = dec_new(390.0, dec_still(), fn(v, here) {
     decision_options_node(v, src, here, fn() { bare })
   }, platform=2)
   let _ = t_bare.frame()
   ccn_must(t_bare.audit().is_empty(), "bare card audit faults: " + t_bare.audit().join(" | "))
-  let t_ctx = dec_new(390.0, fn() { dec_view() }, fn(v, here) {
+  let t_ctx = dec_new(390.0, dec_still(), fn(v, here) {
     decision_options_node(v, src, here, fn() { ctx })
   }, platform=2)
   let _ = t_ctx.frame()
@@ -160,7 +160,7 @@ test "decision_card_header_node invokes on_before_jump and settled contextual te
 
   // on_before_jump executes before jump callback when quote is clicked.
   let events : Array[String] = []
-  let t = dec_new(390.0, fn() { dec_view() }, fn(v, base_here) {
+  let t = dec_new(390.0, dec_still(), fn(v, base_here) {
     let here = MessageNodeHere::{
       ..base_here,
       jump: Some(fn(ts, _) { events.push("jump:" + ts) }),
@@ -221,7 +221,7 @@ test "settled contextual text card opens decision_history panel and clicking quo
     let calls : Array[(String, codec::Json)] = []
     let jumped : Array[String] = []
     let src = dec_src(doing, calls)
-    let t = dec_new(vw, fn() { dec_view() }, fn(v, base_here) {
+    let t = dec_new(vw, dec_still(), fn(v, base_here) {
       let here = MessageNodeHere::{
         ..base_here,
         jump: Some(fn(ts, _) { jumped.push(ts) }),
@@ -442,7 +442,7 @@ test "comma rich questions card: one left rail, optional deselect, inline note d
     let jumps : Array[(String, String)] = []
     let src = dec_src(signals::signal(Option::None), calls)
     let m = make_rich_msg(seq, false)
-    let t = dec_new(vw, fn() { dec_view() }, fn(v, base_here) {
+    let t = dec_new(vw, dec_still(), fn(v, base_here) {
       let here = MessageNodeHere::{ ..base_here, jump: Some(fn(ts, q) { jumps.push((ts, q)) }) }
       decision_rooms_node(v, src, here, fn() { m }, Option::None)
     }, platform=plat, begun=fn() { sf::set_comma_look(true) }, h=900.0)
@@ -502,7 +502,7 @@ test "comma rich questions card: one left rail, optional deselect, inline note d
   let h_jumps : Array[(String, String)] = []
   let h_msg = make_rich_msg(32.0, true)
   let h_src = dec_src(signals::signal(Option::None), [])
-  let t_hist = dec_new(1280.0, fn() { dec_view() }, fn(v, base_here) {
+  let t_hist = dec_new(1280.0, dec_still(), fn(v, base_here) {
     let here = MessageNodeHere::{ ..base_here, jump: Some(fn(ts, q) { h_jumps.push((ts, q)) }) }
     decision_rooms_node(v, h_src, here, fn() { h_msg }, Option::None)
   }, platform=0, begun=fn() { sf::set_comma_look(true) }, h=900.0)
@@ -553,7 +553,7 @@ test "comma rich questions card: one left rail, optional deselect, inline note d
   decision_reply_reset()
   let m_open = make_rich_msg(41.0, false)
   let ck41_ref : signals::Ref[String] = signals::ref_new("")
-  let t_open = dec_new(1280.0, fn() { dec_view() }, fn(v, here) {
+  let t_open = dec_new(1280.0, dec_still(), fn(v, here) {
     ck41_ref.v = decision_card_key(here, 41.0)
     decision_rooms_node(v, dec_src(signals::signal(Option::None), []), here, fn() { m_open }, Option::None)
   }, platform=0, begun=fn() { sf::set_comma_look(true) }, h=900.0)
@@ -566,7 +566,7 @@ test "comma rich questions card: one left rail, optional deselect, inline note d
   ccn_must(collections::ordered_map_get_mapkey(question_notes, ck41) is Some(_), "note draft stored before dispose: " + ck41)
   t_open.dispose()
   let m_ext = make_rich_msg(41.0, true)
-  let t_ext = dec_new(1280.0, fn() { dec_view() }, fn(v, here) {
+  let t_ext = dec_new(1280.0, dec_still(), fn(v, here) {
     decision_rooms_node(v, dec_src(signals::signal(Option::None), []), here, fn() { m_ext }, Option::None)
   }, platform=0, begun=fn() { sf::set_comma_look(true) }, h=900.0)
   t_ext.run_for(ui::move_most_ms)
@@ -622,7 +622,7 @@ test "comma rich questions card: one left rail, optional deselect, inline note d
     ]))),
     ("asked", codec::Json::False),
   ])))
-  let t_free = dec_new(1280.0, fn() { dec_view() }, fn(v, here) {
+  let t_free = dec_new(1280.0, dec_still(), fn(v, here) {
     decision_rooms_node(v, dec_src(signals::signal(Option::None), []), here, fn() { m_free_card }, Option::None)
   }, platform=0, begun=fn() { sf::set_comma_look(true) }, h=900.0)
   t_free.run_for(ui::move_most_ms)
@@ -638,7 +638,7 @@ test "comma rich questions card: one left rail, optional deselect, inline note d
   let dual_calls : Array[(String, codec::Json)] = []
   let dual_src = dec_src(signals::signal(Option::None), dual_calls)
   let m_dual = make_rich_msg(43.0, false)
-  let t_dual = dec_new(1280.0, fn() { dec_view() }, fn(v, here) {
+  let t_dual = dec_new(1280.0, dec_still(), fn(v, here) {
     v.row(.Is(true), loc="test@dual")
     v.width_share(.Is(1.0), loc="test@dual") |> ignore
     v.box(fn(main_pane) {
@@ -685,7 +685,7 @@ test "comma rich questions card: one left rail, optional deselect, inline note d
   let win_a_src = dec_src(signals::signal(Option::None), win_a_calls)
   let win_b_src = dec_src(signals::signal(Option::None), [])
   let m_mw = make_rich_msg(44.0, false)
-  let t_win_a = dec_new(640.0, fn() { dec_view() }, fn(v, here) {
+  let t_win_a = dec_new(640.0, dec_still(), fn(v, here) {
     decision_rooms_node(v, win_a_src, here, fn() { m_mw }, Option::None)
   }, platform=0, begun=fn() { sf::set_comma_look(true) }, h=900.0)
   t_win_a.run_for(ui::move_most_ms)
@@ -695,7 +695,7 @@ test "comma rich questions card: one left rail, optional deselect, inline note d
   t_win_a.draw()
   // Confirm Window A's field holds "上线" and focused state BEFORE Window B opens.
   ccn_must(t_win_a.all(.TextField)[0].value == "上线", "Window A initially holds 上线")
-  let t_win_b = dec_new(640.0, fn() { dec_view() }, fn(v, here) {
+  let t_win_b = dec_new(640.0, dec_still(), fn(v, here) {
     decision_rooms_node(v, win_b_src, here, fn() { m_mw }, Option::None)
   }, platform=0, begun=fn() { sf::set_comma_look(true) }, h=900.0)
   t_win_b.run_for(ui::move_most_ms)
@@ -723,7 +723,7 @@ test "comma rich questions card: one left rail, optional deselect, inline note d
   decision_reply_reset()
   let mw2_calls : Array[(String, codec::Json)] = []
   let mw2_src = dec_src(signals::signal(Option::None), mw2_calls)
-  let t_focused = dec_new(640.0, fn() { dec_view() }, fn(v, here) {
+  let t_focused = dec_new(640.0, dec_still(), fn(v, here) {
     decision_rooms_node(v, mw2_src, here, fn() { m_mw }, Option::None)
   }, platform=0, begun=fn() { sf::set_comma_look(true) }, h=900.0)
   t_focused.run_for(ui::move_most_ms)
@@ -820,7 +820,7 @@ test "comma rich questions card: one left rail, optional deselect, inline note d
     ("decision", codec::Json::Object(collections::ordered_map_from_array([("resolved", codec::Json::False)]))),
     ("asked", codec::Json::True),
   ])))
-  let t_img = dec_new(1280.0, fn() { dec_view() }, fn(v, here) {
+  let t_img = dec_new(1280.0, dec_still(), fn(v, here) {
     decision_rooms_node(v, dec_src(signals::signal(Option::None), []), here, fn() { opt_img_msg }, Option::None)
   }, platform=0, begun=fn() { sf::set_comma_look(true) }, h=900.0)
   t_img.run_for(ui::move_most_ms)
@@ -874,7 +874,7 @@ test "R8 card context regression checks (items 1-8)" {
     ])))
   }
   let m_r8_1 = r8_rich_msg(61.0)
-  let t_a = dec_new(640.0, fn() { dec_view() }, fn(v, here) {
+  let t_a = dec_new(640.0, dec_still(), fn(v, here) {
     decision_rooms_node(v, r8_1_src, here, fn() { m_r8_1 }, Option::None)
   }, platform=0, begun=fn() { sf::set_comma_look(true) }, h=900.0)
   t_a.run_for(ui::move_most_ms)
@@ -913,7 +913,7 @@ test "R8 card context regression checks (items 1-8)" {
   question_picks.set(k2, signals::signal([(r8_2_ks[0], ["Ship 10%"])]))
   question_notes.set(k2, signals::signal([(r8_2_ks[0], "private-draft-secret")]))
   // First verify the live pending card actually displays the private draft under the real `ws1/st1` key.
-  let t_live2 = dec_new(640.0, fn() { dec_view() }, fn(v, here) {
+  let t_live2 = dec_new(640.0, dec_still(), fn(v, here) {
     decision_rooms_node(v, dec_src(signals::signal(Option::None), []), here, fn() { m_r8_2 }, Option::None)
   }, platform=0, begun=fn() { sf::set_comma_look(true) }, h=900.0)
   t_live2.run_for(ui::move_most_ms)
@@ -1040,7 +1040,7 @@ test "R8 card context regression checks (items 1-8)" {
     ]))),
     ("asked", codec::Json::False),
   ])))
-  let t_m9 = dec_new(640.0, fn() { dec_view() }, fn(v, here) {
+  let t_m9 = dec_new(640.0, dec_still(), fn(v, here) {
     decision_rooms_node(v, dec_src(signals::signal(Option::None), []), here, fn() { m_missing_text_settled }, Option::None)
   }, platform=0, begun=fn() { sf::set_comma_look(true) }, h=900.0)
   t_m9.run_for(ui::move_most_ms)
@@ -1074,7 +1074,7 @@ test "R8 card context regression checks (items 1-8)" {
     ]))),
     ("asked", codec::Json::False),
   ])))
-  let t_m9_pos = dec_new(640.0, fn() { dec_view() }, fn(v, here) {
+  let t_m9_pos = dec_new(640.0, dec_still(), fn(v, here) {
     decision_rooms_node(v, dec_src(signals::signal(Option::None), []), here, fn() { m_valid_text_settled }, Option::None)
   }, platform=0, begun=fn() { sf::set_comma_look(true) }, h=900.0)
   t_m9_pos.run_for(ui::move_most_ms)
@@ -1123,7 +1123,7 @@ test "R8 card context regression checks (items 1-8)" {
     ])))
   }
   let m_live = signals::signal(make_att_msg("files/v1.png"))
-  let t_upd = dec_new(640.0, fn() { dec_view() }, fn(v, here) {
+  let t_upd = dec_new(640.0, dec_still(), fn(v, here) {
     decision_rooms_node(v, dec_src(signals::signal(Option::None), []), here, fn() { m_live.get() }, Option::None)
   }, platform=0, begun=fn() { sf::set_comma_look(true) }, h=900.0)
   t_upd.run_for(ui::move_most_ms)
@@ -1153,7 +1153,7 @@ test "R8 card context regression checks (items 1-8)" {
     viz: fn(slot, _ts, _att, draw) { draw(slot) },
   }
   let m_pic6 = make_att_msg("files/v1.png")
-  let t_p6 = dec_new(640.0, fn() { dec_view() }, fn(v, here) {
+  let t_p6 = dec_new(640.0, dec_still(), fn(v, here) {
     decision_rooms_node(v, dec_src(signals::signal(Option::None), []), MessageNodeHere::{ ..here, picture: Some(pic_prev) }, fn() { m_pic6 }, Option::None)
   }, platform=0, begun=fn() { sf::set_comma_look(true) }, h=900.0)
   t_p6.run_for(ui::move_most_ms)
@@ -1255,7 +1255,7 @@ test "R8 card context regression checks (items 1-8)" {
   let k7 = sfbase::seq_key("ws1/st1", 7.0, 67.0)
   let en3_ks = question_draft_keys(decision_questions(m_en3))
   question_picks.set(k7, signals::signal([(en3_ks[0], ["Ship now"])]))
-  let t_en = dec_new(320.0, fn() { dec_view() }, fn(v, here) {
+  let t_en = dec_new(320.0, dec_still(), fn(v, here) {
     decision_rooms_node(v, dec_src(signals::signal(Option::None), []), here, fn() { m_en3 }, Option::None)
   }, platform=0, begun=fn() {
     sf::set_comma_look(true)
@@ -1321,7 +1321,7 @@ test "R15 q_key draft migration: delete-first-item, duplicate-sig reset, cross-w
   // 1. Delete-first-item regression: [A] -> [A, B] -> [B] must keep B's own pick/note, never leak A's.
   let calls_del : Array[(String, codec::Json)] = []
   let msg_del = signals::signal(make_msg(101.0, [q_a]))
-  let t_del = dec_new(760.0, fn() { dec_view() }, fn(v, here) {
+  let t_del = dec_new(760.0, dec_still(), fn(v, here) {
     decision_rooms_node(v, dec_src(signals::signal(Option::None), calls_del), here, fn() { msg_del.get() }, Option::None)
   }, platform=0, begun=fn() {
     sf::set_comma_look(true)
@@ -1373,7 +1373,7 @@ test "R15 q_key draft migration: delete-first-item, duplicate-sig reset, cross-w
   let q_x = make_q("重复确认项")
   let calls_dup : Array[(String, codec::Json)] = []
   let msg_dup = signals::signal(make_msg(102.0, [q_x, q_x]))
-  let t_dup = dec_new(760.0, fn() { dec_view() }, fn(v, here) {
+  let t_dup = dec_new(760.0, dec_still(), fn(v, here) {
     decision_rooms_node(v, dec_src(signals::signal(Option::None), calls_dup), here, fn() { msg_dup.get() }, Option::None)
   }, platform=0, begun=fn() {
     sf::set_comma_look(true)
@@ -1409,7 +1409,7 @@ test "R15 q_key draft migration: delete-first-item, duplicate-sig reset, cross-w
   let ab_ks = question_draft_keys(decision_questions(m_ab))
   let k103 = sfbase::seq_key("ws1/st1", 7.0, 103.0)
   // Step 3a: Window A ([A, B]) switches to B and enters "暂缓" (kept mounted, not disposed).
-  let t_wa = dec_new(760.0, fn() { dec_view() }, fn(v, here) {
+  let t_wa = dec_new(760.0, dec_still(), fn(v, here) {
     decision_rooms_node(v, dec_src(signals::signal(Option::None), calls_wa), here, fn() { m_ab }, Option::None)
   }, platform=0, begun=fn() {
     sf::set_comma_look(true)
@@ -1426,7 +1426,7 @@ test "R15 q_key draft migration: delete-first-item, duplicate-sig reset, cross-w
   // (ui::Tester forbids reading an older Tester after another is created, so we verify the live shared draft here
   //  and then verify Window B after updating to [A, B].)
   let msg_wb = signals::signal(make_msg(103.0, [q_a]))
-  let t_wb = dec_new(760.0, fn() { dec_view() }, fn(v, here) {
+  let t_wb = dec_new(760.0, dec_still(), fn(v, here) {
     decision_rooms_node(v, dec_src(signals::signal(Option::None), calls_wb), here, fn() { msg_wb.get() }, Option::None)
   }, platform=0, begun=fn() {
     sf::set_comma_look(true)
@@ -1471,7 +1471,7 @@ test "R15 q_key draft migration: delete-first-item, duplicate-sig reset, cross-w
   let q_ctx_b = make_ctx_q("生产环境")
   let calls_ctx : Array[(String, codec::Json)] = []
   let msg_ctx = signals::signal(make_msg(104.0, [q_ctx_a]))
-  let t_ctx = dec_new(760.0, fn() { dec_view() }, fn(v, here) {
+  let t_ctx = dec_new(760.0, dec_still(), fn(v, here) {
     decision_rooms_node(v, dec_src(signals::signal(Option::None), calls_ctx), here, fn() { msg_ctx.get() }, Option::None)
   }, platform=0, begun=fn() {
     sf::set_comma_look(true)
@@ -1538,7 +1538,7 @@ test "R15 q_key draft migration: delete-first-item, duplicate-sig reset, cross-w
   let msg_other = signals::signal(make_other_msg(105.0, [q_a, q_b]))
   let k105 = sfbase::seq_key("ws1/st1", 7.0, 105.0)
   let other_ks = question_draft_keys(decision_questions(make_other_msg(105.0, [q_a, q_b])))
-  let t_other = dec_new(760.0, fn() { dec_view() }, fn(v, here) {
+  let t_other = dec_new(760.0, dec_still(), fn(v, here) {
     decision_rooms_node(v, dec_src(signals::signal(Option::None), calls_other), here, fn() { msg_other.get() }, Option::None)
   }, platform=0, begun=fn() {
     sf::set_comma_look(true)
@@ -1637,7 +1637,7 @@ test "R17 view-local dup drafts, single-tester dual-live views, recommended sig,
   let show_b_u = signals::signal(false)
   let msg_a_u = signals::signal(make_msg(111.0, [q_a, q_b], "", true))
   let msg_b_u = signals::signal(make_msg(111.0, [q_a], "", true))
-  let t_du = dec_new(900.0, fn() { dec_view() }, fn(v, here) {
+  let t_du = dec_new(900.0, dec_still(), fn(v, here) {
     v.box(fn(col) {
       col.box(fn(ba) {
         decision_rooms_node(ba, dec_src(signals::signal(Option::None), calls_u), here, fn() { msg_a_u.get() }, Option::None)
@@ -1687,7 +1687,7 @@ test "R17 view-local dup drafts, single-tester dual-live views, recommended sig,
   }
   let msg_a_d = signals::signal(m_xx)
   let msg_b_d = signals::signal(m_x)
-  let t_dd = dec_new(900.0, fn() { dec_view() }, fn(v, here) {
+  let t_dd = dec_new(900.0, dec_still(), fn(v, here) {
     v.box(fn(col) {
       col.box(fn(ba) {
         decision_rooms_node(ba, dec_src(signals::signal(Option::None), calls_d), here, fn() { msg_a_d.get() }, Option::None)
@@ -1731,7 +1731,7 @@ test "R17 view-local dup drafts, single-tester dual-live views, recommended sig,
   let m_ab_um = make_msg(113.0, [q_a, q_b], "", true)
   let ab_um_ks = question_draft_keys(decision_questions(m_ab_um))
   let k113 = sfbase::seq_key("ws1/st1", 7.0, 113.0)
-  let t_u1 = dec_new(760.0, fn() { dec_view() }, fn(v, here) {
+  let t_u1 = dec_new(760.0, dec_still(), fn(v, here) {
     decision_rooms_node(v, dec_src(signals::signal(Option::None), []), here, fn() { m_ab_um }, Option::None)
   }, platform=0, begun=fn() {
     sf::set_comma_look(true)
@@ -1744,7 +1744,7 @@ test "R17 view-local dup drafts, single-tester dual-live views, recommended sig,
   t_u1.type_text("唯一题草稿")
   t_u1.run_for(ui::move_most_ms)
   t_u1.dispose()
-  let t_u2 = dec_new(760.0, fn() { dec_view() }, fn(v, here) {
+  let t_u2 = dec_new(760.0, dec_still(), fn(v, here) {
     decision_rooms_node(v, dec_src(signals::signal(Option::None), []), here, fn() { m_ab_um }, Option::None)
   }, platform=0, begun=fn() {
     sf::set_comma_look(true)
@@ -1767,7 +1767,7 @@ test "R17 view-local dup drafts, single-tester dual-live views, recommended sig,
   let q_r2 = make_q_rec("选项推荐测试", false)
   let calls_rec : Array[(String, codec::Json)] = []
   let msg_rec = signals::signal(make_msg(114.0, [q_r1, q_r2], "lin@example.com", false))
-  let t_rec = dec_new(760.0, fn() { dec_view() }, fn(v, here) {
+  let t_rec = dec_new(760.0, dec_still(), fn(v, here) {
     decision_rooms_node(v, dec_src(signals::signal(Option::None), calls_rec), here, fn() { msg_rec.get() }, Option::None)
   }, platform=0, begun=fn() {
     sf::set_comma_look(true)
@@ -1804,7 +1804,7 @@ test "R17 view-local dup drafts, single-tester dual-live views, recommended sig,
   let msg_asg = signals::signal(make_msg(115.0, [q_a, q_b], "lin@example.com", false))
   let k115 = sfbase::seq_key("ws1/st1", 7.0, 115.0)
   let asg_ks = question_draft_keys(decision_questions(make_msg(115.0, [q_a, q_b], "lin@example.com", false)))
-  let t_asg = dec_new(760.0, fn() { dec_view() }, fn(v, here) {
+  let t_asg = dec_new(760.0, dec_still(), fn(v, here) {
     decision_rooms_node(v, dec_src(signals::signal(Option::None), calls_asg), here, fn() { msg_asg.get() }, Option::None)
   }, platform=0, begun=fn() {
     sf::set_comma_look(true)
@@ -1906,7 +1906,7 @@ test "R21 image by_room sizing (1/2/3 images + share wrapper) and static 16pt ra
       },
       viz: fn(slot, _ts, _att, draw) { draw(slot) },
     }
-    let t = dec_new(640.0, fn() { dec_view() }, fn(v, here) {
+    let t = dec_new(640.0, dec_still(), fn(v, here) {
       let ph = MessageNodeHere::{ ..here, picture: Some(pic) }
       decision_rooms_node(v, dec_src(signals::signal(Option::None), []), ph, fn() { m_pic }, Option::None)
     }, platform=0, begun=fn() {
@@ -2040,7 +2040,7 @@ test "R23 Cmd/Ctrl+Enter submit, IME preedit isolation, offline clear, cancel & 
   let m_ime = make_plain_msg(210.0, true, true)
   let k_ime = sfbase::seq_key("ws1/st1", 7.0, 210.0)
   let ime_ks = question_draft_keys(decision_questions(m_ime))
-  let t_ime = dec_new(900.0, fn() { dec_view() }, fn(v, here) {
+  let t_ime = dec_new(900.0, dec_still(), fn(v, here) {
     v.box(fn(col) {
       col.box(fn(ba) {
         let ha = MessageNodeHere::{ ..here, view: fn() { vw_a.get() } }
@@ -2298,7 +2298,7 @@ test "R24 focus-scoped Cmd/Ctrl+Enter across dual threads, IME partial commit & 
   let m_p1 = make_q_msg(501.0, 7.0, false, true, false)
   let k_p1 = sfbase::seq_key("ws1/st1", 7.0, 501.0)
   let ks_p1 = question_draft_keys(decision_questions(m_p1))
-  let t_p1 = dec_new(900.0, fn() { dec_view() }, fn(v, here) {
+  let t_p1 = dec_new(900.0, dec_still(), fn(v, here) {
     v.box(fn(col) {
       col.box(fn(ba) {
         let ha = MessageNodeHere::{ ..here, view: fn() { vw_a1.get() } }
@@ -2338,7 +2338,7 @@ test "R24 focus-scoped Cmd/Ctrl+Enter across dual threads, IME partial commit & 
   let m_p2 = make_q_msg(502.0, 7.0, false, true, false)
   let k_p2 = sfbase::seq_key("ws1/st1", 7.0, 502.0)
   let ks_p2 = question_draft_keys(decision_questions(m_p2))
-  let t_p2 = dec_new(900.0, fn() { dec_view() }, fn(v, here) {
+  let t_p2 = dec_new(900.0, dec_still(), fn(v, here) {
     v.box(fn(col) {
       col.box(fn(ba) {
         decision_rooms_node(ba, dec_src(signals::signal(Option::None), calls_p2), here, fn() { m_p2 }, Option::None)
@@ -2616,7 +2616,7 @@ test "R25 sole active card unfocused Cmd/Ctrl+Enter, IME re-mark ok preservation
   let m_ok = make_q_msg(801.0, 7.0, false, true, false)
   let k_ok = sfbase::seq_key("ws1/st1", 7.0, 801.0)
   let ks_ok = question_draft_keys(decision_questions(m_ok))
-  let t_ok = dec_new(900.0, fn() { dec_view() }, fn(v, here) {
+  let t_ok = dec_new(900.0, dec_still(), fn(v, here) {
     v.box(fn(col) {
       col.box(fn(ba) {
         let ha = MessageNodeHere::{ ..here, view: fn() { vw_ok_a.get() } }
@@ -2665,7 +2665,7 @@ test "R25 sole active card unfocused Cmd/Ctrl+Enter, IME re-mark ok preservation
   let s1001 = s1000 + "🚀"
   let calls_em : Array[(String, codec::Json)] = []
   let m_em = make_q_msg(802.0, 7.0, false, true, false)
-  let t_em = dec_new(900.0, fn() { dec_view() }, fn(v, here) {
+  let t_em = dec_new(900.0, dec_still(), fn(v, here) {
     decision_rooms_node(v, dec_src(signals::signal(Option::None), calls_em), here, fn() { m_em }, Option::None)
   }, platform=0, begun=fn() {
     sf::set_comma_look(true)
@@ -2868,7 +2868,7 @@ test "R26 shut card blocks unfocused shortcut, pick_kept parked card excluded vi
   let m_del = make_q_msg(921.0, 7.0, false, true)
   let k_del = sfbase::seq_key("ws1/st1", 7.0, 921.0)
   let ks_del = question_draft_keys(decision_questions(m_del))
-  let t_del = dec_new(900.0, fn() { dec_view() }, fn(v, here) {
+  let t_del = dec_new(900.0, dec_still(), fn(v, here) {
     v.box(fn(col) {
       col.box(fn(ba) {
         decision_rooms_node(ba, dec_src(signals::signal(Option::None), calls_del), here, fn() { m_del }, Option::None)
@@ -2916,7 +2916,7 @@ test "R26 shut card blocks unfocused shortcut, pick_kept parked card excluded vi
   let m_sr = make_q_msg(931.0, 7.0, false, true)
   let k_sr = sfbase::seq_key("ws1/st1", 7.0, 931.0)
   let ks_sr = question_draft_keys(decision_questions(m_sr))
-  let t_sr = dec_new(900.0, fn() { dec_view() }, fn(v, here) {
+  let t_sr = dec_new(900.0, dec_still(), fn(v, here) {
     v.box(fn(col) {
       col.box(fn(ba) {
         let ha = MessageNodeHere::{ ..here, view: fn() { vw_sr_a.get() } }
@@ -2967,7 +2967,7 @@ test "R26 shut card blocks unfocused shortcut, pick_kept parked card excluded vi
   let m_r28 = make_q_msg(941.0, 7.0, false, true)
   let k_r28 = sfbase::seq_key("ws1/st1", 7.0, 941.0)
   let ks_r28 = question_draft_keys(decision_questions(m_r28))
-  let t_r28 = dec_new(900.0, fn() { dec_view() }, fn(v, here) {
+  let t_r28 = dec_new(900.0, dec_still(), fn(v, here) {
     v.box(fn(col) {
       col.box(fn(ba) {
         decision_rooms_node(ba, dec_src(signals::signal(Option::None), calls_r28), here, fn() { m_r28 }, Option::None)

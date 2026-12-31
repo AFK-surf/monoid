@@ -227,7 +227,7 @@ test "an agent's name on its line folds into its picture with what it does, as a
 
 ///|
 test "an agent at work's segments as nodes: eight arcs in their strengths over the ground" {
-  let t = dec_new(390.0, fn() { dec_view() }, fn(f, _) {
+  let t = dec_new(390.0, dec_still(), fn(f, _) {
     sf::segments_node(f, ring_side, ring_stroke, fn() { sf::theme().p.accent }, fn() { sf::theme().p.bg }, loc="src/sfpages/message_working_node_wbtest.mbt:154:5-154:107@stillfail") |> ignore
   })
   t.draw()
@@ -353,7 +353,7 @@ test "an agent at work's picture inside its ring has no neutral disc of its own,
     if !(t.drawn_glyphs().length() + t.drawn_images().length() + t.drawn_shapes().length() > 0) { panic("assertion failed at message_working_node_wbtest.mbt:236: " + c.0) }
     if !(t.audit() == []) { panic("assert_eq failed at message_working_node_wbtest.mbt:237: " + c.0) }
   }
-  let t = dec_new(390.0, fn() { dec_view() }, fn(f, _) {
+  let t = dec_new(390.0, dec_still(), fn(f, _) {
     agent_avatar_node(f, fn() { "anthropic" }, fn() { "claude" }) |> ignore
   })
   t.run_for(ui::move_most_ms)

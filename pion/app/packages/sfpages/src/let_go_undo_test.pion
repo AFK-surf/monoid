@@ -46,7 +46,7 @@ test "a card let go of: 已忽略 and 撤销 in its place at the press; 撤销 b
     let calls : Array[(String, codec::Json)] = []
     let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
     let m = signals::signal(dec_multi_msg("asked"))
-    let t = dec_new_row(760.0, dec_src(signals::signal(Option::None), calls, held=held), fn() { m.get() }, comma=comma, view=fn() { dec_view(back=8.0) })
+    let t = dec_new_row(760.0, dec_src(signals::signal(Option::None), calls, held=held), fn() { m.get() }, comma=comma, view=dec_still(back=8.0))
     let settle = fn() { t.run_for(msg_part_leave_ms + ui::move_most_ms) }
     settle()
     t.click(.Checkbox, label=tick)
@@ -104,7 +104,7 @@ test "忽略, 撤销 and 忽略 before anything is heard of them: the last one s
   let calls : Array[(String, codec::Json)] = []
   let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
   let m = signals::signal(dec_msg("asked"))
-  let t = dec_new_row(390.0, dec_src(signals::signal(Option::None), calls, held=held), fn() { m.get() }, comma=true, view=fn() { dec_view(back=8.0) })
+  let t = dec_new_row(390.0, dec_src(signals::signal(Option::None), calls, held=held), fn() { m.get() }, comma=true, view=dec_still(back=8.0))
   let settle = fn() { t.run_for(msg_part_leave_ms + ui::move_most_ms) }
   settle()
   for label in ["忽略", "撤销", "忽略"] {
@@ -217,7 +217,7 @@ test "忽略 pressed in a window closed before its answer: that answer is taken 
     let calls : Array[(String, codec::Json)] = []
     let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
     let src = sfbase::shell_answers(dec_src(signals::signal(Option::None), calls, held=held))
-    let t = dec_new_row(390.0, src, fn() { dec_msg("asked") }, comma=true, view=fn() { dec_view(back=8.0) })
+    let t = dec_new_row(390.0, src, fn() { dec_msg("asked") }, comma=true, view=dec_still(back=8.0))
     let settle = fn() { t.run_for(msg_part_leave_ms + ui::move_most_ms) }
     settle()
     sfbase::window_shell_begin(1)
@@ -324,7 +324,7 @@ test "撤销 on a card let go of: the line in its place fades as it stood, sayin
     rows_reset()
     decision_reply_reset()
     let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
-    let t = dec_new_row(390.0, dec_src(signals::signal(Option::None), [], held=held), fn() { dec_msg("dismissed") }, comma=comma, view=fn() { dec_view(back=8.0) })
+    let t = dec_new_row(390.0, dec_src(signals::signal(Option::None), [], held=held), fn() { dec_msg("dismissed") }, comma=comma, view=dec_still(back=8.0))
     t.run_for(msg_part_leave_ms + ui::move_most_ms)
     let (x, _, _, _) = collections::opt_unwrap(t.rect_of("已忽略"))
     t.click(.Button, label="撤销")
@@ -380,7 +380,7 @@ test "忽略 where it cannot be taken back (an older station): what was ticked i
     rows_reset()
     decision_reply_reset()
     let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
-    let t = dec_new_row(760.0, dec_src(signals::signal(Option::None), [], held=held), fn() { dec_multi_msg("asked") }, comma=comma, view=fn() { dec_view() })
+    let t = dec_new_row(760.0, dec_src(signals::signal(Option::None), [], held=held), fn() { dec_multi_msg("asked") }, comma=comma, view=dec_still())
     let settle = fn() { t.run_for(msg_part_leave_ms + ui::move_most_ms) }
     settle()
     t.click(.Checkbox, label=tick)
@@ -413,7 +413,7 @@ test "what was pressed, done and never said by the view (another device pressed 
       rows_reset()
       decision_reply_reset()
       let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
-      let t = dec_new_row(390.0, dec_src(signals::signal(Option::None), [], held=held), fn() { dec_msg(if undo { "dismissed" } else { "asked" }) }, comma=comma, view=fn() { dec_view(back=8.0) })
+      let t = dec_new_row(390.0, dec_src(signals::signal(Option::None), [], held=held), fn() { dec_msg(if undo { "dismissed" } else { "asked" }) }, comma=comma, view=dec_still(back=8.0))
       t.run_for(settle_ms)
       t.click(.Button, label=press)
       t.run_for(settle_ms)
@@ -428,7 +428,7 @@ test "what was pressed, done and never said by the view (another device pressed 
     rows_reset()
     let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
     let need = dec_states()[0]
-    let t = dec_new_state(760.0, dec_src(signals::signal(Option::None), [], held=held), fn() { dec_view(state=Some(need.1), ask=need.2, back=12.0) }, comma=comma)
+    let t = dec_new_state(760.0, dec_src(signals::signal(Option::None), [], held=held), dec_still(state=Some(need.1), ask=need.2, back=12.0), comma=comma)
     t.run_for(settle_ms)
     t.click(.Button, label="忽略")
     (held[0])(lgu_done())
