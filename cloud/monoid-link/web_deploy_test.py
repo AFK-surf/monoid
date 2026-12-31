@@ -131,6 +131,18 @@ class WebDeployTests(unittest.TestCase):
     def test_the_same_policy_must_be_in_both_files_and_on_both_pages(self):
         new = web.PAGE_HEADERS[CSP]
         old = web.PREVIOUS_CSP
+        self.assertEqual(
+            old,
+            "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'none'; style-src 'self'; "
+            f"connect-src 'self' wss://{web.HOST} https://salix.comma.surf; img-src 'self' data:; font-src 'none'; object-src 'none'; "
+            "base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'",
+        )
+        self.assertEqual(
+            new,
+            "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'none'; style-src 'self'; "
+            f"connect-src 'self' wss://{web.HOST} https://salix.comma.surf https://monoid.stream wss://monoid.stream https://*.pop.monoid.stream wss://*.pop.monoid.stream; img-src 'self' data:; font-src 'none'; object-src 'none'; "
+            "base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'",
+        )
         for tag, policy, other in [("new", new, old), ("rollback", old, new)]:
             with self.subTest(tag=tag):
                 worker = WORKER.replace(new.encode(), policy.encode())
@@ -155,6 +167,7 @@ class WebDeployTests(unittest.TestCase):
             ("missing", policy.replace(b"object-src 'none'; ", b"")),
             ("source", policy.replace(b"img-src 'self'", b"img-src 'self' https:")),
             ("longer", policy + b"; media-src https:"),
+            ("retired", web.PREVIOUS_CSP.replace(" https://salix.comma.surf", "").encode()),
         ]:
             with self.subTest(tag=tag):
                 worker = WORKER.replace(policy, changed)
