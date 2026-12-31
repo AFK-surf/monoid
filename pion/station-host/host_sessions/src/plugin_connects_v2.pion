@@ -385,6 +385,7 @@ pub fn stage_outbound_media_tracked(media_dir : String, staged_files : Array[Str
     if !committed_lock[0] { plugin_media_quota_unreserve(media_dir, byte_len) }
     handles.push(handle)
     let desc = base_codec::json_obj([
+      ("fileId", base_codec::json_str(handle)),
       ("mediaHandle", base_codec::json_str(handle)),
       ("name", base_codec::json_str(name)),
       ("mime", base_codec::json_str(ct)),
@@ -655,28 +656,33 @@ pub fn plugin_event_to_inbound(
 /// Settles a pending card when a `v1alpha2` plugin emits `card.answered` (`kind: "plugin-card"`).
 /// Refuses any card not approved by `plugin_card_out` (internal vault/login/move/etc. cards can never be closed),
 /// and strictly scopes lookup to `(surface, channel, message_ts, connect_id, workspace, thread_ts)`.
-fn plugin_card_pressed(
+/// Returns `Ok(true)` when a card was closed/answered, `Ok(false)` when ignored/unmatched/duplicate,
+/// and `Err(msg)` on SQLite failures so callers avoid acknowledging failed persistence.
+fn plugin_card_pressed_checked(
   db : sql_db::Db,
   now_ms : Int64,
   ev : host_connects::ConnectInboundEvent,
   home_ws~ : String = "",
   hooks~ : Option[HookFeed] = None,
   told~ : Option[MemberEvents] = None,
-) -> Bool {
+) -> Result[Bool, String] {
   let pid = match plugin_target_of(ev.surface, ev.connect_id) {
     Some((id, _)) => id
-    None => return false
+    None => return Ok(false)
   }
-  if !ev.author.starts_with("plugin:" + pid + ":") {
-    return false
+  let is_ext_author = if ev.author.starts_with("plugin:" + pid + ":") {
+    let uid = ev.author.slice(("plugin:" + pid + ":").length(), ev.author.length())
+    proto::is_valid_external_uid(uid)
+  } else {
+    false
   }
-  let uid = ev.author.slice(("plugin:" + pid + ":").length(), ev.author.length())
-  if !proto::is_valid_external_uid(uid) || ev.message_ts == "" || (ev.card_choices.length() == 0 && ev.text.trim() == "") {
-    return false
+  let is_claimed_member = station_store::is_member_email(ev.author) && ev.thread_ts.starts_with("@") && ev.thread_ts.ends_with("/" + ev.author)
+  if (!is_ext_author && !is_claimed_member) || ev.message_ts == "" || (ev.card_choices.length() == 0 && ev.text.trim() == "") {
+    return Ok(false)
   }
   let ev_ws = if ev.workspace != "" { ev.workspace } else { home_ws }
   if ev_ws == "" {
-    return false
+    return Ok(false)
   }
   let surface = "plugin:" + pid
   let scoped_like = surface + "@%"
@@ -686,7 +692,8 @@ fn plugin_card_pressed(
       [base_codec::json_str(surface), base_codec::json_str(ev.channel), base_codec::json_str(ev.message_ts), base_codec::json_str(ev.connect_id), base_codec::json_str(home_ws), base_codec::json_str(ev_ws), base_codec::json_str(ev.thread_ts), base_codec::json_str(scoped_like)],
     ) {
       Ok(Some(r)) => r
-      _ => return false
+      Ok(None) => return Ok(false)
+      Err(e) => return Err(e.message)
     }
   } else {
     match db.first(
@@ -694,21 +701,22 @@ fn plugin_card_pressed(
       [base_codec::json_str(surface), base_codec::json_str(ev.channel), base_codec::json_str(ev.message_ts), base_codec::json_str(ev.connect_id), base_codec::json_str(home_ws), base_codec::json_str(ev_ws), base_codec::json_str(scoped_like)],
     ) {
       Ok(Some(r)) => r
-      _ => return false
+      Ok(None) => return Ok(false)
+      Err(e) => return Err(e.message)
     }
   }
   let card_raw = text_column(row, "card")
   // Gate strictly via `plugin_card_out` (refuses vault/login/move/etc.), then inspect `card_raw` so
   // `action: "close"` (intentionally stripped from outbound payloads) is still matched here.
   if plugin_card_out(card_raw).is_none() {
-    return false
+    return Ok(false)
   }
   let card = match base_codec::json_parse(card_raw) {
     Ok(c) => c
-    Err(_) => return false
+    Err(_) => return Ok(false)
   }
-  let tid = match sql_db::row_val(row, "thread") { Num(v, _) => v.to_int64(); _ => return false }
-  let n = match sql_db::row_val(row, "n") { Num(v, _) => v.to_int64(); _ => return false }
+  let tid = match sql_db::row_val(row, "thread") { Num(v, _) => v.to_int64(); _ => return Ok(false) }
+  let n = match sql_db::row_val(row, "n") { Num(v, _) => v.to_int64(); _ => return Ok(false) }
   let target_key = text_column(row, "session")
   let (ans_items, ans_display, ans_key) = if ev.card_choices.length() > 0 {
     let items : Array[String] = []
@@ -716,7 +724,7 @@ fn plugin_card_pressed(
       let t = c.trim()
       if t != "" { items.push(t) }
     }
-    if items.length() == 0 { return false }
+    if items.length() == 0 { return Ok(false) }
     let jarr : Array[base_codec::Json] = []
     for it in items { jarr.push(base_codec::json_str(it)) }
     (items, items.join(", "), base_codec::json_stringify(base_codec::json_arr(jarr)))
@@ -730,16 +738,18 @@ fn plugin_card_pressed(
     return match close_card_in_tx_db_matched(db, tid, n, ans_items[0], ev.author, now_ms, None, hooks=hooks, told=told, check_closed_after=true) {
       Ok((closed_by, _, _)) => {
         if closed_by != "" { plugin_card_answered(db, home_ws, tid, n, ans_items[0]) }
-        closed_by != ""
+        Ok(closed_by != "")
       }
-      Err(_) => false
+      Err(e) => Err(e.message)
     }
   }
   // Ordinary options, multi-select, and text card answers: validate, dedup by `(thread, n)`, persist person reply, and wake session (P1-06).
   let tid_j = sql_db::int64_to_json(tid)
   let n_j = sql_db::int64_to_json(n)
-  if db.first("SELECT 1 FROM closed_cards WHERE thread=?1 AND n=?2", [tid_j, n_j]) is Ok(Some(_)) {
-    return false
+  match db.first("SELECT 1 FROM closed_cards WHERE thread=?1 AND n=?2", [tid_j, n_j]) {
+    Ok(Some(_)) => return Ok(false)
+    Ok(None) => ()
+    Err(e) => return Err(e.message)
   }
   let kind = field(card, "type")
   if kind == "options" {
@@ -749,20 +759,22 @@ fn plugin_card_pressed(
       if lbl != "" { labels.push(lbl) }
     }
     if prop(card, "multiple") is Bool(true) {
-      if ans_items.length() == 0 { return false }
+      if ans_items.length() == 0 { return Ok(false) }
       for item in ans_items {
-        if !labels.contains(item) { return false }
+        if !labels.contains(item) { return Ok(false) }
       }
     } else if ans_items.length() != 1 || !labels.contains(ans_items[0]) {
-      return false
+      return Ok(false)
     }
   } else if kind != "text" {
-    return false
+    return Ok(false)
   }
   // Dedup strictly by target card row number `n` (`card-n-<n>-...`) so prefix-sharing card IDs (`m1-old` vs `m1`) never collide.
   let card_reply_prefix = "card-n-" + n.to_string() + "-"
-  if db.first("SELECT 1 FROM entries WHERE thread=?1 AND ts LIKE ?2 LIMIT 1", [tid_j, base_codec::json_str(card_reply_prefix + "%")]) is Ok(Some(_)) {
-    return false
+  match db.first("SELECT 1 FROM entries WHERE thread=?1 AND ts LIKE ?2 LIMIT 1", [tid_j, base_codec::json_str(card_reply_prefix + "%")]) {
+    Ok(Some(_)) => return Ok(false)
+    Ok(None) => ()
+    Err(e) => return Err(e.message)
   }
   let reply_ts = card_reply_prefix + crypto::sha256_hex((ev.author + "\n" + ans_key).to_bytes()).slice(0, 12)
   let inserted = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
@@ -792,8 +804,20 @@ fn plugin_card_pressed(
   match inserted {
     Ok(true) => {
       plugin_card_answered(db, home_ws, tid, n, ans)
-      true
+      Ok(true)
     }
-    _ => false
+    Ok(false) => Ok(false)
+    Err(e) => Err(e.message)
   }
+}
+
+fn plugin_card_pressed(
+  db : sql_db::Db,
+  now_ms : Int64,
+  ev : host_connects::ConnectInboundEvent,
+  home_ws~ : String = "",
+  hooks~ : Option[HookFeed] = None,
+  told~ : Option[MemberEvents] = None,
+) -> Bool {
+  plugin_card_pressed_checked(db, now_ms, ev, home_ws~, hooks~, told~).unwrap_or(false)
 }

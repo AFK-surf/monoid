@@ -103,7 +103,7 @@ fn settle_plugin_connects(w : World, s : Scope, data : String, tools : host_plug
       for f in tools.connect_plugins(ws, policy) {
         let (id, sha, signals) = f
         runnable.set(id, (sha, signals))
-        if signals || !explicit_plugins.contains(ws + "\n" + id) {
+        if signals || (!explicit_plugins.contains(ws + "\n" + id) && !host_upkeep::plugin_has_explicit_instance(data, ws, id)) {
           found.push((ws, id, sha, signals))
         }
       }
@@ -276,7 +276,7 @@ fn plugin_connects_apply(w : World, s : Scope, data : String, tools : host_plugi
       plugin_connect_ended(k, r)
       continue
     }
-    spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "plugin_connect", fn(_s : Scope) -> Unit { run_plugin_connect(w, tools, k, t.ws, t.plugin_id, r, inbound, vault, fn() { plugin_connect_may_run(data, here, t.ws, t.plugin_id, t.signals, plugin_connects_paused(), instance_id=t.instance_id, home~) }, instance_id=t.instance_id, config_json=t.config_json, data~, home~) }) })
+    spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "plugin_connect", fn(_s : Scope) -> Unit { run_plugin_connect(w, tools, k, t.ws, t.plugin_id, r, inbound, vault, fn() { plugin_connect_may_run(data, here, t.ws, t.plugin_id, t.signals, plugin_connects_paused(), instance_id=t.instance_id, home~) }, instance_id=t.instance_id, config_json=t.config_json, secret_ref=t.secret_ref, data~, home~) }) })
   }
   PLUGIN_CONNECTS_SETTLING.unlock()
 }
@@ -308,8 +308,12 @@ pub fn yield_plugin_connects(data : String, here : String, ws : String, ms : Int
   if drained_in(gone, ms) { Ok(()) } else { Err("a connect plugin held elsewhere now is still draining here") }
 }
 
-fn run_plugin_connect(w : World, tools : host_plugins::PluginTools, key : String, ws : String, id : String, r : PluginConnectRun, inbound : Channel[host_connects::ConnectInboundEvent], vault : Option[host_vault::VaultDoor], may_run : () -> Bool, instance_id~ : String = "", config_json~ : String = "{}", data~ : String = "", home~ : String = "") -> Unit {
+let PLUGIN_EVENT_ACK_WAIT_MS : Int64 = 30000L
+let PLUGIN_EVENT_ACK_SLICE_MS : Int64 = 100L
+
+fn run_plugin_connect(w : World, tools : host_plugins::PluginTools, key : String, ws : String, id : String, r : PluginConnectRun, inbound : Channel[host_connects::ConnectInboundEvent], vault : Option[host_vault::VaultDoor], may_run : () -> Bool, instance_id~ : String = "", config_json~ : String = "{}", secret_ref~ : String = "", data~ : String = "", home~ : String = "") -> Unit {
   let mut live_config_json = config_json
+  let mut live_secret_ref = secret_ref
   if instance_id != "" && data != "" {
     match host_connects::read_connects_config_path_strict(data) {
       Ok(cs) => {
@@ -318,6 +322,7 @@ fn run_plugin_connect(w : World, tools : host_plugins::PluginTools, key : String
           let c_ws = if c.workspace != "" { c.workspace } else { home }
           if c.kind == "plugin" && c.enabled && c.id == instance_id && c.plugin_id == id && c_ws == ws {
             live_config_json = merge_plugin_secret_ref_str(c.plugin_config_json, c.plugin_secret_ref)
+            live_secret_ref = c.plugin_secret_ref
             live_ok = true
             break
           }
@@ -365,12 +370,33 @@ fn run_plugin_connect(w : World, tools : host_plugins::PluginTools, key : String
   host_plugins::with_link_readers(w, host_plugins::LinkInbox::Connect(r.inbox), wake, fn(readers : host_plugins::LinkReaders) -> Unit {
     let (wire, env) = plugin_driver_ways(w, tools, ws, id, vault, r.hard, wake, fn() { may_run() && !host_runtime::cancelled(r.stop) && !host_runtime::cancelled(PLUGIN_CONNECTS_STOP) }, fn(conn : Int64, h : Int64, first : String) -> Unit {
       readers.hand(conn, h, first)
-    })
-    let on_event : Option[(host_plugins::ConnectEvent) -> Unit] = if is_v2 {
+    }, secret_ref=live_secret_ref)
+    let on_event : Option[(host_plugins::ConnectEvent) -> Result[Unit, (String, String)]] = if is_v2 {
       Some(fn(ev) {
         match plugin_event_to_inbound(ev, trusted~, media_dir=r.media_dir, connect_id~, now_ms=clock_now_ms(w), status_serial=r.serial) {
-          Some(iev) => { let _ = inbound.send(iev) }
-          None => ()
+          Some(iev) => {
+            let ack : Channel[Bool] = Channel::new(1)
+            let asked = host_connects::ConnectInboundEvent::{ ..iev, ack: Some(ack), card_choices: iev.card_choices }
+            if !inbound.send(move asked) {
+              return Err(("delivery_failed", "sessions inbound queue closed"))
+            }
+            let until = plugin_claim_now() + PLUGIN_EVENT_ACK_WAIT_MS
+            while !host_runtime::cancelled(r.stop) && !host_runtime::cancelled(PLUGIN_CONNECTS_STOP) {
+              let left = until - plugin_claim_now()
+              if left <= 0L {
+                return Err(("delivery_failed", "timed out waiting for session persistence"))
+              }
+              let wait = if left > PLUGIN_EVENT_ACK_SLICE_MS { PLUGIN_EVENT_ACK_SLICE_MS } else { left }
+              match ack.recv_timeout(wait) {
+                Ok(Some(true)) => return Ok(())
+                Ok(Some(false)) => return Err(("delivery_failed", "session persistence refused event"))
+                Ok(None) => return Err(("delivery_failed", "session persistence ack closed"))
+                Err(_) => ()
+              }
+            }
+            Err(("delivery_failed", "plugin connect stopping"))
+          }
+          None => Ok(())
         }
       })
     } else {
@@ -404,12 +430,12 @@ fn run_plugin_connect(w : World, tools : host_plugins::PluginTools, key : String
   }
 }
 
-fn plugin_driver_ways(w : World, tools : host_plugins::PluginTools, ws : String, id : String, vault : Option[host_vault::VaultDoor], hard : host_runtime::CancelToken, wake : Int, may_dial : () -> Bool, reader : (Int64, Int64, String) -> Unit) -> (host_plugins::Wire, host_plugins::CallEnv) {
+fn plugin_driver_ways(w : World, tools : host_plugins::PluginTools, ws : String, id : String, vault : Option[host_vault::VaultDoor], hard : host_runtime::CancelToken, wake : Int, may_dial : () -> Bool, reader : (Int64, Int64, String) -> Unit, secret_ref~ : String = "") -> (host_plugins::Wire, host_plugins::CallEnv) {
   let net = match host_plugins::system_net(wake, plugin_way_out) {
     Ok(n) => n
     Err(e) => host_plugins::Net::{ via: fn(_u) { "" }, resolve: fn(_h, _ms) { Err(e) }, send: fn(_a, _ms) { Err(e) } }
   }
-  let secret = fn(key : String, host : String) { tools.connect_secret(w, ws, id, key, host, fn(item, h) { connect_vault(w, vault, ws, item, h) }, net, hard, fn(words) { io_eprintln(w, "plugins: " + words) }) }
+  let secret = fn(key : String, host : String) { tools.connect_secret(w, ws, id, key, host, fn(item, h) { connect_vault(w, vault, ws, item, h) }, net, hard, fn(words) { io_eprintln(w, "plugins: " + words) }, secret_ref~) }
   let dialing = host_plugins::station_wire(wake, plugin_way_out, secret, host_plugins::wall_clock, reader)
   let wire = host_plugins::Wire::{
     open: fn(mm, url, secret_ref, given, dl) {

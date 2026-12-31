@@ -386,6 +386,7 @@ test "connect v2 (2): non-blocking long-poll allows concurrent post_v2 and >16 p
         fn(_m) { () },
         on_event=Some(fn(ev) {
           got_events.with_lock(fn(xs) { xs.push(ev.event_type + ":" + proto::jstr_or(ev.payload, "messageId", "")) })
+          Ok(())
         }),
         async_transport=Some(async_ch),
       )
@@ -473,7 +474,7 @@ test "connect v2 (3): binary WS, close code 4004, and stopped_auth halt reconnec
     FakeWire::new().wire(),
     cv2_env(FakeNet::new().net(), c, host_runtime::CancelToken::new()),
     fn(_m) { () },
-    on_event=Some(fn(ev) { if ev.event_type == "status" { statuses.push(proto::jstr_or(ev.payload, "state", "")) } }),
+    on_event=Some(fn(ev) { if ev.event_type == "status" { statuses.push(proto::jstr_or(ev.payload, "state", "")) }; Ok(()) }),
   )
   match d.start() {
     Ok(_) => ()
@@ -796,7 +797,7 @@ test "connect v2 (7): R2 no double-exec, sync RPC timeoutMs, trap reset, and asy
     FakeWire::new().wire(),
     cv2_env(FakeNet::new().net(), c_d, host_runtime::CancelToken::new()),
     fn(_m) { () },
-    on_event=Some(fn(_ev) { direct_evs = direct_evs + 1 }),
+    on_event=Some(fn(_ev) { direct_evs = direct_evs + 1; Ok(()) }),
     async_transport=Some(Channel::new(1)),
   )
   d_once.async_inbox = Some(ConnectInbox::new())
@@ -980,8 +981,8 @@ test "connect v2 (8): R2 stop budget, media caps/dotfile, init config/KV/ts, sto
   let mut ts_a1 = ""
   let mut ts_a2 = ""
   let mut ts_b1 = ""
-  let da = ConnectDriver::new(tools_i, WS, CV2_ID, kv_m, kv_sha, kv_wasm, FakeWire::new().wire(), cv2_env(FakeNet::new().net(), TestClock::{ now: 1000L }, host_runtime::CancelToken::new()), fn(_m) { () }, instance_id="inst-a", config=proto::obj([("bot", proto::js("A"))]), on_event=Some(fn(ev) { if ts_a1 == "" { ts_a1 = ev.ts } else { ts_a2 = ev.ts } }))
-  let db = ConnectDriver::new(tools_i, WS, CV2_ID, kv_m, kv_sha, kv_wasm, FakeWire::new().wire(), cv2_env(FakeNet::new().net(), TestClock::{ now: 1000L }, host_runtime::CancelToken::new()), fn(_m) { () }, instance_id="inst-b", config=proto::obj([("bot", proto::js("B"))]), on_event=Some(fn(ev) { ts_b1 = ev.ts }))
+  let da = ConnectDriver::new(tools_i, WS, CV2_ID, kv_m, kv_sha, kv_wasm, FakeWire::new().wire(), cv2_env(FakeNet::new().net(), TestClock::{ now: 1000L }, host_runtime::CancelToken::new()), fn(_m) { () }, instance_id="inst-a", config=proto::obj([("bot", proto::js("A"))]), on_event=Some(fn(ev) { if ts_a1 == "" { ts_a1 = ev.ts } else { ts_a2 = ev.ts }; Ok(()) }))
+  let db = ConnectDriver::new(tools_i, WS, CV2_ID, kv_m, kv_sha, kv_wasm, FakeWire::new().wire(), cv2_env(FakeNet::new().net(), TestClock::{ now: 1000L }, host_runtime::CancelToken::new()), fn(_m) { () }, instance_id="inst-b", config=proto::obj([("bot", proto::js("B"))]), on_event=Some(fn(ev) { ts_b1 = ev.ts; Ok(()) }))
   ck(da.start() is Ok(_) && db.start() is Ok(_), "both instances started")
   let lock_kv : Mutex[Map[String, Int]] = Mutex::new(Map::new())
   ck(kv_effect(lock_kv, data_kv, WS, kv_m, proto::Effect::KvGet(1L, "who"), store_id=CV2_ID + "\ninstance:inst-a") is proto::AsyncResult::KvValue(1L, Some("inst")), "inst-a wrote its own KV store")

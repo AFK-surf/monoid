@@ -1058,7 +1058,7 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
       return sdk::done(proto::obj([
         ("ok", proto::Json::Bool(false)),
         ("code", proto::js(code)),
-        ("message", proto::js(utf8_prefix(msg, 200))),
+        ("detail", proto::js(utf8_prefix(msg, 200))),
       ]))
       None => ()
     }
@@ -1071,17 +1071,20 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
             let un = proto::jstr_or(j, "username", "")
             if un.length() > 0 { un } else { proto::jstr_or(j, "global_name", id) }
           }
+          let fp = if id.length() > 0 { "discord:" + id } else { "" }
           return sdk::done(proto::obj([
             ("ok", proto::Json::Bool(true)),
-            ("account", proto::obj([("id", proto::js(id)), ("name", proto::js(name))])),
-            ("message", proto::js("ok")),
+            ("botId", proto::js(id)),
+            ("botName", proto::js(name)),
+            ("fingerprint", proto::js(fp)),
+            ("detail", proto::js("")),
           ]))
         }
         Err(_) =>
         return sdk::done(proto::obj([
           ("ok", proto::Json::Bool(false)),
           ("code", proto::js("bad_response")),
-          ("message", proto::js("invalid JSON from /users/@me")),
+          ("detail", proto::js("invalid JSON from /users/@me")),
         ]))
       }
       Some((status, body)) => {
@@ -1089,14 +1092,14 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
         return sdk::done(proto::obj([
           ("ok", proto::Json::Bool(false)),
           ("code", proto::js(code)),
-          ("message", proto::js("HTTP " + status.to_string() + ": " + utf8_prefix(body, 160))),
+          ("detail", proto::js("HTTP " + status.to_string() + ": " + utf8_prefix(body, 160))),
         ]))
       }
       None =>
       return sdk::done(proto::obj([
         ("ok", proto::Json::Bool(false)),
         ("code", proto::js("verify_failed")),
-        ("message", proto::js("no response")),
+        ("detail", proto::js("no response")),
       ]))
     }
   }

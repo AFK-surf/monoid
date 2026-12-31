@@ -189,6 +189,7 @@ fn r3_run_tg(
             })
           }
           evs.with_lock(fn(xs) { xs.push((ev.event_type, proto::json_text(ev.payload))) })
+          Ok(())
         }),
         media=Some(disk_media_hooks(data)),
         async_transport=Some(async_ch),
@@ -380,7 +381,7 @@ test "connect r3 (telegram P1-4): poll_ack holds offset on rate_limited and deli
         env_t,
         fn(_msg) { () },
         config=proto::obj([("allowedUserIds", proto::Json::Arr([proto::js("42")]))]),
-        on_event=Some(fn(ev) { evs.with_lock(fn(xs) { xs.push((ev.event_type, proto::json_text(ev.payload))) }) }),
+        on_event=Some(fn(ev) { evs.with_lock(fn(xs) { xs.push((ev.event_type, proto::json_text(ev.payload))) }); Ok(()) }),
         media=Some(disk_media_hooks(data)),
         async_transport=Some(async_ch),
       )
@@ -450,7 +451,7 @@ test "connect r3 (telegram P1-5): 409 conflict halts permanently with stopped_co
       let env_t = CallEnv::{ secret: e2e_secret("bot_token", E2E_TG_TOK), net: net_t, stop, now_ms: 10000L, clock: fn() { c.now } }
       let d = ConnectDriver::new(
         PluginTools::new(data, SyncBox::new()), WS, E2E_TG_ID, m_t, sha, wasm_imm.to_bytes(), FakeWire::new().wire(), env_t, fn(_m) { () },
-        on_event=Some(fn(ev) { if ev.event_type == "status" { states.with_lock(fn(xs) { xs.push(proto::jstr_or(ev.payload, "state", "")) }) } }),
+        on_event=Some(fn(ev) { if ev.event_type == "status" { states.with_lock(fn(xs) { xs.push(proto::jstr_or(ev.payload, "state", "")) }) }; Ok(()) }),
         async_transport=Some(ch),
       )
       d.run(inbox, stop, drained)
@@ -688,7 +689,7 @@ test "connect r3 (discord P1-6/P1-7/P2): GUILD_CREATE 32M, intents, RESUME, >95B
   let d = ConnectDriver::new(
     PluginTools::new(temp_data("r3-disc-main"), SyncBox::new()), WS, E2E_DISCORD_ID, m, sha, wasm,
     wire.wire(secret=fn(k, h) { sec(E2E_DISCORD_ID, k, h) }), env, fn(_m) { () },
-    on_event=Some(fn(ev) { events.push(ev) }),
+    on_event=Some(fn(ev) { events.push(ev); Ok(()) }),
   )
   ck(d.start() is Ok(_), "discord start")
   let conn = d.conns()[0]

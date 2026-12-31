@@ -305,21 +305,40 @@ fn merge_plugin_secret_ref_str(config_json : String, sref : String) -> String {
 
 fn normalize_plugin_verify_response(j : proto::Json) -> base_codec::Json {
   // Fail closed per contract when boolean `ok` is missing or non-boolean (P2-05).
+  let has_bool_ok = proto::jget(j, "ok") is Some(proto::Json::Bool(_))
   let ok = match proto::jget(j, "ok") {
     Some(proto::Json::Bool(b)) => b
     _ => false
   }
-  let detail = match (proto::jget(j, "ok"), proto::jstr_or(j, "detail", "")) {
-    (Some(proto::Json::Bool(_)), d) => d
-    (_, "") => "verify response missing boolean ok field"
-    (_, d) => d
+  // Support canonical v1alpha2 top-level fields, with fallback to legacy `account.{id,name}` and `message`.
+  let acct = proto::jget(j, "account").unwrap_or(proto::Json::Null)
+  let bot_id = {
+    let s = proto::jstr_or(j, "botId", "")
+    if s != "" { s } else { proto::jstr_or(acct, "id", "") }
+  }
+  let bot_name = {
+    let s = proto::jstr_or(j, "botName", "")
+    if s != "" { s } else { proto::jstr_or(acct, "name", "") }
+  }
+  let raw_detail = {
+    let d = proto::jstr_or(j, "detail", "")
+    if d != "" { d } else { proto::jstr_or(j, "message", "") }
+  }
+  let detail = if has_bool_ok {
+    raw_detail
+  } else if raw_detail == "" {
+    "verify response missing boolean ok field"
+  } else {
+    raw_detail
   }
   base_codec::json_obj([
     ("ok", base_codec::json_bool(ok)),
-    ("botId", base_codec::json_str(proto::jstr_or(j, "botId", ""))),
-    ("botName", base_codec::json_str(proto::jstr_or(j, "botName", ""))),
+    ("botId", base_codec::json_str(bot_id)),
+    ("botName", base_codec::json_str(bot_name)),
     ("team", base_codec::json_str(proto::jstr_or(j, "team", ""))),
+    ("fingerprint", base_codec::json_str(proto::jstr_or(j, "fingerprint", ""))),
     ("detail", base_codec::json_str(detail)),
+    ("code", base_codec::json_str(proto::jstr_or(j, "code", ""))),
   ])
 }
 
@@ -357,6 +376,9 @@ fn plugin_verify(w : World, job : MemberConnects, asker : Asker, input : base_co
     _ => return Err(refusal(400, "config must be an object"))
   }
   let sref = trimmed(input, "secretRef")
+  if !host_plugins::is_valid_secret_ref(sref) {
+    return Err(refusal(400, "secretRef contains invalid characters"))
+  }
   let cfg_with_ref = merge_plugin_secret_ref_obj(cfg_json, sref)
   let proto_cfg = match codec_to_proto_json(cfg_with_ref) {
     Ok(j) => j
@@ -365,7 +387,7 @@ fn plugin_verify(w : World, job : MemberConnects, asker : Asker, input : base_co
   let locale = if trimmed(input, "locale") != "" { trimmed(input, "locale") } else { job.call.lang }
   let hard = host_runtime::CancelToken::new()
   let wake = host_runtime::subscribe(hard)
-  let (wire_unused, env) = plugin_driver_ways(w, tools, ws, plugin_id, job.vault, hard, wake, fn() { false }, fn(_c, _h, _f) { () })
+  let (wire_unused, env) = plugin_driver_ways(w, tools, ws, plugin_id, job.vault, hard, wake, fn() { false }, fn(_c, _h, _f) { () }, secret_ref=sref)
   let _ = wire_unused
   let out = tools.connect_verify(ws, policy, plugin_id, proto_cfg, locale, env)
   if wake >= 0 {
@@ -382,7 +404,9 @@ fn plugin_verify(w : World, job : MemberConnects, asker : Asker, input : base_co
         ("botId", base_codec::json_str("")),
         ("botName", base_codec::json_str("")),
         ("team", base_codec::json_str("")),
+        ("fingerprint", base_codec::json_str("")),
         ("detail", base_codec::json_str(e)),
+        ("code", base_codec::json_str("verify_failed")),
       ]), "", false))
     }
   }

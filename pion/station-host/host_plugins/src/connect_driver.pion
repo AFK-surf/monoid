@@ -108,7 +108,7 @@ pub struct ConnectDriver {
   /// Instance config passed as `config` to op and continuation requests.
   config : proto::Json
   /// Optional structured event callback (`v1alpha2`). When `None`, `message` events bridge to `emit`.
-  on_event : Option[(ConnectEvent) -> Unit]
+  on_event : Option[(ConnectEvent) -> Result[Unit, (String, String)]]
   /// Optional zero-copy host media hooks (`v1alpha2`).
   media : Option[ConnectMediaHooks]
   // (resident Wasm instance for `v1alpha2` connects, owned strictly by the driver thread)
@@ -147,7 +147,7 @@ pub fn ConnectDriver::new(
   chat~ : Option[ChatSide] = None,
   instance_id~ : String = "",
   config~ : proto::Json = proto::obj([]),
-  on_event~ : Option[(ConnectEvent) -> Unit] = None,
+  on_event~ : Option[(ConnectEvent) -> Result[Unit, (String, String)]] = None,
   media~ : Option[ConnectMediaHooks] = None,
   async_transport~ : Option[Channel[AsyncHttpJob]] = None,
   async_wake~ : Int = -1,

@@ -1825,11 +1825,32 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(ConnectInbound(ev)) if ev.kind == "slack-stop" => take_slack_stop(w, db, data, owner, remoting, connects, plane, connect_pool, waits, stop, ev)
               Some(ConnectInbound(ev)) if ev.kind == "cap-action" => handle_feishu_cap_action_inbound(w, s, engine, db, owner, remoting, connects, plane, connect_pool, waits, stop, ev)
               Some(ConnectInbound(ev)) if ev.kind == "plugin-card" => {
+                let claimed_ev = plugin_claimed_event(db, ev, ev.workspace)
+                let fwd_ev = match plugin_target_of(ev.surface, ev.connect_id) {
+                  Some((_, "")) => ev
+                  _ => claimed_ev
+                }
                 // Route cross-station first so remote plugin-card answers reach the owning station (P1-06).
-                if maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, connect_pool, waits, stop, ev, owner_box=Some(owner.box), groups=Some(owner.group_bridge)) is ConnectInboundRoute::Local {
-                  if plugin_card_pressed(db, clock_now_ms(w), ev, home_ws=home_workspace(w, data).unwrap_or(""), told=Some(remoting.events)) {
-                    match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
+                match maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, connect_pool, waits, stop, fwd_ev, owner_box=Some(owner.box), groups=Some(owner.group_bridge)) {
+                  ConnectInboundRoute::Local => {
+                    let ok = match plugin_card_pressed_checked(db, clock_now_ms(w), claimed_ev, home_ws=home_workspace(w, data).unwrap_or(""), told=Some(remoting.events)) {
+                      Ok(pressed) => {
+                        if pressed {
+                          match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
+                        }
+                        true
+                      }
+                      Err(e) => {
+                        io_eprintln(w, "plugin card press error: " + e)
+                        false
+                      }
+                    }
+                    match ev.ack { Some(ch) => { let _ = ch.send(ok) }; None => () }
                   }
+                  ConnectInboundRoute::ForwardFailed => {
+                    match ev.ack { Some(ch) => { let _ = ch.send(false) }; None => () }
+                  }
+                  ConnectInboundRoute::Handled => ()
                 }
               }
               Some(ConnectInbound(ev)) if ev.kind == "slack-press" => {

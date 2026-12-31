@@ -366,6 +366,14 @@ fn ws_closed(ctx : sdk::Ctx, conn : Int64, code : Int64, reason : String) -> pro
   sdk::done(proto::Json::Null)
 }
 
+fn att_file_id(att : proto::Json) -> String {
+  let a = proto::jstr_or(att, "fileId", "")
+  if a.length() > 0 { return a }
+  let b = proto::jstr_or(att, "mediaHandle", "")
+  if b.length() > 0 { return b }
+  proto::jstr_or(att, "id", "")
+}
+
 fn emit_tg_upload(
   fx : sdk::Effects,
   chat_id : String,
@@ -375,7 +383,7 @@ fn emit_tg_upload(
   caption : String,
   cap_md : Bool,
 ) -> Unit {
-  let file_id = proto::jstr_or(att, "fileId", proto::jstr_or(att, "id", ""))
+  let file_id = att_file_id(att)
   let filename = proto::jstr_or(att, "name", "file")
   let ct = proto::jstr_or(att, "contentType", proto::jstr_or(att, "mime", "application/octet-stream"))
   let size = proto::jint_or(att, "size", 0L)
@@ -570,7 +578,7 @@ fn post(ctx : sdk::Ctx, msg : proto::Json) -> proto::InvokeResult {
   }
   let upload_atts : Array[proto::Json] = []
   for att in proto::jarr(msg, "attachments") {
-    let file_id = proto::jstr_or(att, "fileId", proto::jstr_or(att, "id", ""))
+    let file_id = att_file_id(att)
     if file_id.length() > 0 {
       upload_atts.push(att)
     }
@@ -755,7 +763,7 @@ fn ev_base(ty : String, ch : String, tts : String, uid : String, mid : String) -
 fn verify_res(results : Array[proto::AsyncResult]) -> proto::InvokeResult {
   match sdk::failure(results, 1L) {
     Some((code, msg)) =>
-    return sdk::done(proto::obj([("ok", proto::Json::Bool(false)), ("code", proto::js(code)), ("message", proto::js(msg))]))
+    return sdk::done(proto::obj([("ok", proto::Json::Bool(false)), ("code", proto::js(code)), ("detail", proto::js(msg))]))
     None => ()
   }
   match sdk::http_result(results, 1L) {
@@ -763,20 +771,23 @@ fn verify_res(results : Array[proto::AsyncResult]) -> proto::InvokeResult {
     match parse_bot_info(body) {
       Some((id, un)) => {
         let name = if un.length() > 0 { "@" + un } else { id }
+        let fp = if id.length() > 0 { "telegram:" + id } else { "" }
         return sdk::done(proto::obj([
           ("ok", proto::Json::Bool(true)),
-          ("account", proto::obj([("id", proto::js(id)), ("name", proto::js(name))])),
-          ("message", proto::js("ok")),
+          ("botId", proto::js(id)),
+          ("botName", proto::js(name)),
+          ("fingerprint", proto::js(fp)),
+          ("detail", proto::js("")),
         ]))
       }
-      None => sdk::done(proto::obj([("ok", proto::Json::Bool(false)), ("code", proto::js("bad_response")), ("message", proto::js("invalid getMe response"))]))
+      None => sdk::done(proto::obj([("ok", proto::Json::Bool(false)), ("code", proto::js("bad_response")), ("detail", proto::js("invalid getMe response"))]))
     }
     Some((status, body)) => {
       let (desc, _) = parse_tg_error(status, body)
       let code = if tg_token_refused("getMe", status) { "auth_failed" } else { "telegram_http" }
-      sdk::done(proto::obj([("ok", proto::Json::Bool(false)), ("code", proto::js(code)), ("message", proto::js(desc))]))
+      sdk::done(proto::obj([("ok", proto::Json::Bool(false)), ("code", proto::js(code)), ("detail", proto::js(desc))]))
     }
-    None => sdk::done(proto::obj([("ok", proto::Json::Bool(false)), ("code", proto::js("verify_failed")), ("message", proto::js("no response"))]))
+    None => sdk::done(proto::obj([("ok", proto::Json::Bool(false)), ("code", proto::js("verify_failed")), ("detail", proto::js("no response"))]))
   }
 }
 
@@ -974,6 +985,7 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
     let items = parse_arr_state(state.slice(9, state.length())).unwrap_or([])
     let mut committed = ST.offset
     let mut hit_rate_limit = false
+    let mut failed_msg = ""
     for item in items {
       let pair = match item { proto::Json::Arr(xs) => xs; _ => continue }
       if pair.length() < 2 { continue }
@@ -981,21 +993,39 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
       let eid = int_at(pair, 1)
       if eid != 0L {
         match sdk::failure(results, eid) {
-          Some((code, _)) if code == "rate_limited" => {
-            hit_rate_limit = true
+          Some((code, msg)) => {
+            if code == "rate_limited" {
+              hit_rate_limit = true
+            } else {
+              failed_msg = if msg.length() > 0 { code + ": " + msg } else { code }
+            }
             break
           }
-          _ => ()
+          None => ()
         }
       }
       committed = Some(uid + 1L)
     }
-    let fx = sdk::effects()
-    persist_offset(fx, committed)
     if hit_rate_limit {
+      let fx = sdk::effects()
+      persist_offset(fx, committed)
       let _ = fx.timer(TG_RATE_LIMIT_WAIT_MS)
       return fx.finish()
     }
+    if failed_msg.length() > 0 {
+      if committed != ST.offset {
+        let fx = sdk::effects()
+        persist_offset(fx, committed)
+        let delay = backoff_delay_ms()
+        ST.backoff_attempts = ST.backoff_attempts + 1L
+        emit_status(fx, "degraded", failed_msg)
+        let _ = fx.timer(delay)
+        return fx.finish()
+      }
+      return retry_later(failed_msg)
+    }
+    let fx = sdk::effects()
+    persist_offset(fx, committed)
     let pid = tg_poll_updates(fx)
     return fx.then("poll:" + pid.to_string())
   }
@@ -1104,10 +1134,12 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
         if rest.length() > 0 {
           return send_next_raw_step(chat_id, topic, reply_to, rest, next_open, first_id, keyboard, options, is_multiple, thread_out, atts)
         }
+        let cur_id = extracted_message_id(body)
+        let ret_id = if keyboard.is_some() && cur_id.length() > 0 { cur_id } else { first_id }
         if atts.length() > 0 {
-          return send_attachment_step(chat_id, topic, "", atts, 0, first_id, thread_out)
+          return send_attachment_step(chat_id, topic, "", atts, 0, ret_id, thread_out)
         }
-        return sdk::connect_post_done(first_id, thread_id=thread_out)
+        return sdk::connect_post_done(ret_id, thread_id=thread_out)
       }
       Ok((400, body)) => {
         let (desc, _) = parse_tg_error(400, body)

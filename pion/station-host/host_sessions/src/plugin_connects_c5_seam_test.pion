@@ -1,0 +1,779 @@
+// C5 Phase 1 cross-layer seam regression tests driving the REAL compiled `connect_telegram.wasm`
+// and `connect_discord.wasm` modules (`host_plugins/testdata/`, SHA-256 verified against manifests)
+// through real `host_sessions`, `host_plugins`, and `host_upkeep` entrypoints (zero fake JSON seams).
+
+import "base64"
+import "base_codec"
+import "crypto"
+import "host_connects"
+import "host_mesh"
+import "host_plugins"
+import "host_runtime"
+import "host_upkeep"
+import "plugin_proto" as proto
+import "plugin_registry" as reg
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+let C5_TG_ID : String = "monoid.connect.telegram"
+let C5_DISC_ID : String = "monoid.connect.discord"
+let C5_TG_TOK_DEF : String = "111000:TG-default-secret-000"
+let C5_TG_TOK_A : String = "111001:TG-inst-a-secret-AAA"
+let C5_TG_TOK_B : String = "111002:TG-inst-b-secret-BBB"
+let C5_DISC_TOK_DEF : String = "disc-default-secret-000"
+let C5_DISC_TOK_A : String = "disc-inst-a-secret-AAA"
+let C5_DISC_TOK_B : String = "disc-inst-b-secret-BBB"
+
+fn c5_repeat(s : String, n : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<n { sb.write_string(s) }
+  sb.to_string()
+}
+
+fn c5_ck(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+fn c5_mkdata(tag : String) -> String {
+  let dir = station_sys::tmpdir() + "/host-sessions-c5-" + tag + "-" + clock_monotonic_us().to_string()
+  c5_ck(station_sys::mkdir_p(dir), "mkdir " + dir)
+  c5_ck(station_sys::write_file_atomic(dir + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"enabled\":true}]}".to_bytes(), 384), "seed config")
+  dir
+}
+
+fn c5_db() -> sql_db::Db {
+  let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  c5_ck(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "schema")
+  c5_ck(station_store::ensure_plugin_identity_schema(db).is_ok(), "claims schema")
+  db
+}
+
+fn c5_load_wasm(dir : String, wasm_path : String, manifest_path : String) -> (Bytes, String, String, proto::Manifest) {
+  let wasm = pcx_file([wasm_path])
+  let sha = crypto::sha256_hex(wasm)
+  let m_text = pcx_file([manifest_path]).to_string()
+  let m = match proto::parse_manifest(m_text) { Ok(v) => v; Err(xs) => panic(xs[0].message) }
+  c5_ck(m.wasm.sha256 == sha, dir + " wasm sha256 mismatch")
+  (wasm, sha, m_text, m)
+}
+
+fn c5_install_many(data : String, ws : String, items : Array[(String, String, Bytes)]) -> Unit {
+  c5_ck(station_sys::mkdir_p(data + "/mesh"), "mkdir mesh")
+  let cloud_json = "{\"workspace\":\"" + ws + "\",\"station\":\"st-c5\",\"peers\":[]}"
+  c5_ck(station_sys::write_file_atomic(data + "/mesh/cloud.json", cloud_json.to_bytes(), 384), "write cloud.json")
+  let entries : Array[reg::InstalledPlugin] = []
+  let blob_fs : Array[(String, base_codec::Json)] = []
+  for item in items {
+    let (pid, m_text, wasm) = item
+    let m = match proto::parse_manifest(m_text) { Ok(v) => v; Err(xs) => panic(xs[0].message) }
+    let sha = crypto::sha256_hex(wasm)
+    entries.push(reg::InstalledPlugin::{
+      id: pid,
+      version: m.version,
+      enabled: true,
+      manifest_json: m_text,
+      manifest_sha256: crypto::sha256_hex(m_text.to_bytes()),
+      wasm_sha256: sha,
+      wasm_size: wasm.length().to_int64(),
+      tier: proto::classify_tier(m),
+      granted_caps: proto::grants_text(proto::permissions(m)),
+      installed_by: "owner@example.com",
+      installed_epoch: 1L,
+      approval_sig: None,
+    })
+    blob_fs.push((sha, base_codec::json_str(base64::encode(wasm))))
+  }
+  let registry = reg::PluginRegistry::{
+    schema: reg::REGISTRY_SCHEMA,
+    workspace: ws,
+    epoch: 1L,
+    entries,
+    head_sig: None,
+  }
+  let blobs = base_codec::json_stringify(base_codec::json_obj(blob_fs))
+  match host_plugins::install_here(data, ws, reg::canonical_json(registry), blobs, 0L, fn() { reg::SafeModePolicy::Open }, fn() { Ok(()) }, host_plugins::BlobCache::new()) {
+    Ok(_) => ()
+    Err((_, msg)) => panic("install_here failed: " + msg)
+  }
+}
+
+fn c5_http_resp(status : Int, body : String, ct : String = "application/json") -> host_plugins::HttpAnswer {
+  let bytes = body.to_bytes()
+  let headers = [
+    proto::Header::{ name: "content-type", value: ct },
+    proto::Header::{ name: "content-length", value: bytes.length().to_string() },
+  ]
+  let mut sent = false
+  host_plugins::HttpAnswer::{
+    head: fn(_ms : Int) { Ok(host_plugins::HttpHead::{ status, headers: headers.copy() }) },
+    read: fn(_ms : Int) {
+      if sent || bytes.length() == 0 { return Ok(None) }
+      sent = true
+      Ok(Some(bytes))
+    },
+    read_poll: fn(_ms : Int) {
+      if sent || bytes.length() == 0 { return Ok(None) }
+      sent = true
+      Ok(Some(bytes))
+    },
+    close: fn() { () },
+  }
+}
+
+fn c5_secret(want_key : String, secret_val : String) -> (String, String, String) -> Result[host_plugins::Secret, proto::PolicyError] {
+  fn(_p, key, _h) {
+    if key == want_key {
+      Ok(host_plugins::Secret::{ value: secret_val, active: fn() { true } })
+    } else {
+      Err(proto::policy_err("secret_missing", key))
+    }
+  }
+}
+
+fn c5_kv_get(data : String, ws : String, store_id : String, key : String) -> Option[String] {
+  let path = data + "/workspaces/" + ws + "/plugin-kv/" + reg::sha256_text(store_id) + ".json"
+  match station_sys::read_file_strict_capped(path, 1048576L) {
+    Ok(b) =>
+    match proto::parse_json(b.to_string()) {
+      Ok(j) => proto::jstr(j, key)
+      Err(_) => None
+    }
+    Err(_) => None
+  }
+}
+
+fn c5_viewer(ws : String, email : String, role : String) -> host_mesh::Viewer {
+  host_mesh::Viewer::{
+    managed_by_org: false, org_mode: "", no_download: false,
+    sub: "sub_c5", email, name: "", role, workspace: ws, device: "d_c5",
+    home: true, lock_base: None, lock_proof: None,
+  }
+}
+
+fn c5_png_21_bytes() -> Bytes {
+  // Minimal 21-byte PNG-headed payload for outbound upload verification.
+  let out : Array[Byte] = [
+    0x89 as Byte, 0x50 as Byte, 0x4e as Byte, 0x47 as Byte, 0x0d as Byte, 0x0a as Byte, 0x1a as Byte, 0x0a as Byte,
+    0x00 as Byte, 0x00 as Byte, 0x00 as Byte, 0x0d as Byte, 0x49 as Byte, 0x48 as Byte, 0x44 as Byte, 0x52 as Byte,
+    0x00 as Byte, 0x00 as Byte, 0x00 as Byte, 0x01 as Byte, 0x00 as Byte,
+  ]
+  let b = Bytes::new(21)
+  for i in 0..<21 { b[i] = out[i] }
+  b
+}
+
+fn c5_count(db : sql_db::Db, q : String) -> Int64 {
+  match db.first(q, []) {
+    Ok(Some(r)) => match sql_db::row_val(r, "n") { Num(n, _) => n.to_int64(); _ => -1L }
+    _ => -1L
+  }
+}
+
+fn c5_insert_card(db : sql_db::Db, tid : Int64, skey : String, ts : String, card_json : String, at : Int64) -> Int64 {
+  let msg = station_store::NewMessage::{
+    thread: tid, ts: Some(ts), author_kind: "agent", author: skey, agent_identity: None,
+    text: Some("Pick one"), attachments: None, quotes: None, declared: None, client: None,
+    card: Some(card_json), options: None, proposal: None, at,
+  }
+  match db.tx(fn(t : sql_db::Db) -> Result[(Int64, Bool), sql_db::SqlError] { station_store::insert_message_in_tx(t, msg) }) {
+    Ok((n, _)) => n
+    Err(e) => panic("insert card failed: " + e.message)
+  }
+}
+
+// P1-1: Real connect_telegram.wasm + stage_outbound_media_tracked + plugin_connect_post_v2
+// sends multipart upload for BOTH empty text and non-empty caption text with non-empty messageId.
+test "C5 P1-1: real telegram wasm outbound attachment staging sends multipart upload (empty + captioned)" (w : World) {
+  station_sys::set_world(w)
+  let (wasm, sha, _m_text, m) = c5_load_wasm("tg", "host_plugins/testdata/connect_telegram.wasm", "../plugin_sdk/examples/connect_telegram/manifest.json")
+  let caps = match m.contributes.connect { Some(cc) => cc.capabilities.copy(); None => panic("missing connect") }
+  let ws = "ws_c5_p1_1"
+  let inst = "tg-p1-1"
+  let data = c5_mkdata("p1-1")
+  let media_dir = plugin_media_dir(data, ws, inst)
+  c5_ck(station_sys::mkdir_p(media_dir), "mkdir media_dir")
+  let png_path = data + "/sample.png"
+  c5_ck(station_sys::write_file_atomic(png_path, c5_png_21_bytes(), 384), "write 21B png")
+
+  // Verify stage_outbound_media_tracked emits BOTH fileId and mediaHandle pointing to the same staged handle.
+  let (descs, handles) = match stage_outbound_media_tracked(media_dir, [png_path]) {
+    Ok(x) => x
+    Err(e) => panic("stage_outbound_media_tracked failed: " + e)
+  }
+  c5_ck(descs.length() == 1 && handles.length() == 1, "staged 1 file")
+  let dj = match base_codec::json_parse(descs[0]) { Ok(v) => v; Err(e) => panic(e) }
+  c5_ck(field(dj, "fileId") == handles[0] && field(dj, "mediaHandle") == handles[0], "fileId & mediaHandle aligned: " + descs[0])
+  release_staged_media_handles(media_dir, handles)
+
+  let stop = host_runtime::CancelToken::new()
+  let hard = host_runtime::CancelToken::new()
+  let inbox = host_plugins::ConnectInbox::new()
+  let drained : Channel[String] = Channel::new(1)
+  let async_ch : Channel[host_plugins::AsyncHttpJob] = Channel::new(4)
+  let uploads : Mutex[Array[(String, String, String)]] = Mutex::new([])
+  let next_mid : Mutex[Array[Int]] = Mutex::new([800])
+  let run_key = plugin_connect_key(ws, C5_TG_ID, sha, instance_id=inst)
+  let serial = PLUGIN_CONNECT_SERIAL.fetch_add(1)
+  let run = PluginConnectRun::{ serial, ws, plugin_id: C5_TG_ID, instance_id: inst, media_dir, inbox, stop, hard, ended: Channel::new(1) }
+  plugin_connect_meta_set(serial, true, caps)
+  PLUGIN_CONNECTS.with_lock(fn(items) { items.set(run_key, run) })
+
+  let wasm_imm = wasm.to_imm()
+  let m_text_imm = pcx_file(["../plugin_sdk/examples/connect_telegram/manifest.json"]).to_string()
+  scope(w, fn(sc : Scope) -> Unit {
+    spawn(sc, fn() -> Unit {
+      let m_t = match proto::parse_manifest(m_text_imm) { Ok(v) => v; Err(_) => panic("manifest") }
+      let net = host_plugins::Net::{
+        via: fn(_u) { "" },
+        resolve: fn(_h, _ms) { Ok(["149.154.167.220"]) },
+        send: fn(ask, _ms) {
+          if ask.url.ends_with("/getMe") {
+            Ok(c5_http_resp(200, "{\"ok\":true,\"result\":{\"id\":4201,\"is_bot\":true,\"username\":\"c5_tg_bot\"}}"))
+          } else if ask.url.ends_with("/sendPhoto") || ask.url.ends_with("/sendDocument") {
+            let mut ct = ""
+            for h in ask.headers {
+              if proto::ascii_lower(h.name) == "content-type" { ct = h.value }
+            }
+            let body_s = match ask.body { Some(b) => b.to_string(); None => "" }
+            uploads.with_lock(fn(xs) { xs.push((ask.url, ct, body_s)) })
+            let mid = next_mid.with_lock(fn(xs) { xs[0] = xs[0] + 1; xs[0] })
+            Ok(c5_http_resp(200, "{\"ok\":true,\"result\":{\"message_id\":" + mid.to_string() + "}}"))
+          } else {
+            Ok(c5_http_resp(404, "{\"ok\":false}"))
+          }
+        },
+      }
+      let env = host_plugins::CallEnv::{ secret: c5_secret("bot_token", C5_TG_TOK_A), net, stop, now_ms: 1700000000000L, clock: fn() { 1700000000000L } }
+      let d = host_plugins::ConnectDriver::new(
+        host_plugins::PluginTools::new(data, host_plugins::SyncBox::new()),
+        ws, C5_TG_ID, m_t, sha, wasm_imm.to_bytes(),
+        host_plugins::Wire::{ open: fn(_m, _u, _s, _g, _d) { Err(proto::policy_err("unused", "")) }, send: fn(_c, _t, _b) { Err("unused") }, close: fn(_c) { () } },
+        env, fn(_m) { () }, instance_id=inst,
+        on_event=Some(fn(_ev) { Ok(()) }),
+        media=Some(host_plugins::disk_media_hooks(media_dir)),
+        async_transport=Some(async_ch),
+      )
+      d.run(inbox, stop, drained)
+    })
+
+    // Wait for initial getUpdates poll so driver has completed getMe and is ready.
+    let _ = match async_ch.recv_timeout(5000L) { Ok(Some(j)) => j; _ => panic("missing getUpdates poll") }
+
+    // Case A: empty text + 21B PNG through real plugin_connect_post_v2 (staging + post_v2_with_media).
+    match plugin_connect_post_v2(ws, inst, "tg_-1001", "", "", "", None, [png_path], surface="plugin:" + C5_TG_ID) {
+      Ok((mid, _)) => c5_ck(mid == "801", "empty-text png returned messageId 801, got " + mid)
+      Err(e) => panic("empty-text png post failed: " + e)
+    }
+    // Case B: non-empty caption + 21B PNG.
+    match plugin_connect_post_v2(ws, inst, "tg_-1001", "", "", "caption check", None, [png_path], surface="plugin:" + C5_TG_ID) {
+      Ok((mid, _)) => c5_ck(mid == "802", "captioned png returned messageId 802, got " + mid)
+      Err(e) => panic("captioned png post failed: " + e)
+    }
+
+    host_runtime::cancel(stop)
+    inbox.nudge()
+    c5_ck(drained.recv() == Some(C5_TG_ID), "tg driver drained")
+  })
+  plugin_connect_ended(run_key, run)
+  let got = uploads.with_lock(fn(xs) { xs.to_imm().to_array() })
+  c5_ck(got.length() == 2, "expected 2 multipart uploads, got " + got.length().to_string())
+  c5_ck(got[0].1.starts_with("multipart/form-data;") && got[0].2.contains("IHDR"), "upload 0 is multipart PNG")
+  c5_ck(got[1].1.starts_with("multipart/form-data;") && got[1].2.contains("IHDR") && got[1].2.contains("caption check"), "upload 1 is multipart PNG with caption")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+// P1-2: Real connect_telegram.wasm and connect_discord.wasm verify outputs projected through
+// normalize_plugin_verify_response (200 ok + 401 fail + legacy account fallback).
+test "C5 P1-2: real telegram and discord wasm verify responses match canonical HTTP projection" (w : World) {
+  station_sys::set_world(w)
+  host_plugins::set_station_alpha_for_test(Some(true))
+  let (tg_wasm, _tg_sha, tg_m, _) = c5_load_wasm("tg", "host_plugins/testdata/connect_telegram.wasm", "../plugin_sdk/examples/connect_telegram/manifest.json")
+  let (dc_wasm, _dc_sha, dc_m, _) = c5_load_wasm("dc", "host_plugins/testdata/connect_discord.wasm", "../plugin_sdk/examples/connect_discord/manifest.json")
+  let ws = "ws_c5_p1_2"
+  let data = c5_mkdata("p1-2")
+  c5_install_many(data, ws, [(C5_TG_ID, tg_m, tg_wasm), (C5_DISC_ID, dc_m, dc_wasm)])
+  let tools = host_plugins::PluginTools::new(data, host_plugins::SyncBox::new())
+  let stop = host_runtime::CancelToken::new()
+
+  // Telegram 200 & 401
+  for pair in [(200, "{\"ok\":true,\"result\":{\"id\":4200,\"is_bot\":true,\"username\":\"c5_tg\"}}", true), (401, "{\"ok\":false,\"description\":\"Unauthorized\"}", false)] {
+    let (st, body, want_ok) = pair
+    let net = host_plugins::Net::{ via: fn(_u) { "" }, resolve: fn(_h, _ms) { Ok(["149.154.167.220"]) }, send: fn(_a, _ms) { Ok(c5_http_resp(st, body)) } }
+    let env = host_plugins::CallEnv::{ secret: c5_secret("bot_token", C5_TG_TOK_A), net, stop, now_ms: 1700000000000L, clock: fn() { 1700000000000L } }
+    let raw = match tools.connect_verify(ws, reg::SafeModePolicy::Open, C5_TG_ID, proto::obj([]), "en", env) {
+      Ok(j) => j
+      Err(e) => panic("tg verify err: " + e)
+    }
+    let proj = normalize_plugin_verify_response(raw)
+    c5_ck((prop(proj, "ok") is Bool(true)) == want_ok, "tg verify ok mismatch")
+    if want_ok {
+      c5_ck(field(proj, "botId") == "4200" && field(proj, "botName") == "@c5_tg" && field(proj, "fingerprint") == "telegram:4200", "tg verify ok fields: " + base_codec::json_stringify(proj))
+    } else {
+      c5_ck(field(proj, "code") == "auth_failed" && field(proj, "detail").contains("Unauthorized"), "tg verify 401 fields: " + base_codec::json_stringify(proj))
+    }
+  }
+
+  // Discord 200 & 401
+  for pair in [(200, "{\"id\":\"999111\",\"username\":\"c5-disc\"}", true), (401, "{\"message\":\"401: Unauthorized\"}", false)] {
+    let (st, body, want_ok) = pair
+    let net = host_plugins::Net::{ via: fn(_u) { "" }, resolve: fn(_h, _ms) { Ok(["162.159.135.232"]) }, send: fn(_a, _ms) { Ok(c5_http_resp(st, body)) } }
+    let env = host_plugins::CallEnv::{ secret: c5_secret("bot_token", C5_DISC_TOK_A), net, stop, now_ms: 1700000000000L, clock: fn() { 1700000000000L } }
+    let raw = match tools.connect_verify(ws, reg::SafeModePolicy::Open, C5_DISC_ID, proto::obj([]), "en", env) {
+      Ok(j) => j
+      Err(e) => panic("discord verify err: " + e)
+    }
+    let proj = normalize_plugin_verify_response(raw)
+    c5_ck((prop(proj, "ok") is Bool(true)) == want_ok, "discord verify ok mismatch")
+    if want_ok {
+      c5_ck(field(proj, "botId") == "999111" && field(proj, "botName") == "c5-disc" && field(proj, "fingerprint") == "discord:999111", "discord verify ok fields: " + base_codec::json_stringify(proj))
+    } else {
+      c5_ck(field(proj, "code") == "auth_failed" && field(proj, "detail").contains("Unauthorized"), "discord verify 401 fields: " + base_codec::json_stringify(proj))
+    }
+  }
+
+  // Legacy 3rd-party fallback (`account.{id,name}`, `message`).
+  let leg = normalize_plugin_verify_response(proto::obj([
+    ("ok", proto::Json::Bool(true)),
+    ("account", proto::obj([("id", proto::js("leg-1")), ("name", proto::js("@legacy"))])),
+    ("message", proto::js("legacy ok")),
+  ]))
+  c5_ck(prop(leg, "ok") is Bool(true) && field(leg, "botId") == "leg-1" && field(leg, "botName") == "@legacy" && field(leg, "detail") == "legacy ok", "legacy verify fallback")
+
+  host_plugins::set_station_alpha_for_test(None)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+// P1-3: Multi-instance secretRef scopes credentials per instance and fails closed when missing.
+test "C5 P1-3: multi-instance secretRef injects distinct tokens and fails closed (telegram + discord + validation)" (w : World) {
+  station_sys::set_world(w)
+  host_plugins::set_station_alpha_for_test(Some(true))
+  // Validation rejects unsafe secretRef segments in both connect_put and plugin_verify.
+  for bad in ["../escape", "a/b", "a\\b", ".", "has space", "bad\nline"] {
+    c5_ck(!host_plugins::is_valid_secret_ref(bad), "expected invalid secretRef: " + bad)
+    let bad_entry = base_codec::json_obj([("pluginId", base_codec::json_str(C5_TG_ID)), ("secretRef", base_codec::json_str(bad))])
+    c5_ck(plugin_entry(bad_entry, base_codec::json_obj([])) is Err(r) && r.status == 400, "connect_put must return 400 for " + bad)
+  }
+  c5_ck(!host_plugins::is_valid_secret_ref(c5_repeat("a", 129)), "expected >128B secretRef rejected")
+  c5_ck(host_plugins::is_valid_secret_ref("") && host_plugins::is_valid_secret_ref("acct-a_1.prod"), "valid secretRef accepted")
+
+  let (tg_wasm, _tg_sha, tg_m, _) = c5_load_wasm("tg", "host_plugins/testdata/connect_telegram.wasm", "../plugin_sdk/examples/connect_telegram/manifest.json")
+  let (dc_wasm, _dc_sha, dc_m, _) = c5_load_wasm("dc", "host_plugins/testdata/connect_discord.wasm", "../plugin_sdk/examples/connect_discord/manifest.json")
+  let ws = "ws_c5_p1_3"
+  let data = c5_mkdata("p1-3")
+  c5_install_many(data, ws, [(C5_TG_ID, tg_m, tg_wasm), (C5_DISC_ID, dc_m, dc_wasm)])
+  let tools = host_plugins::PluginTools::new(data, host_plugins::SyncBox::new())
+  let stop = host_runtime::CancelToken::new()
+
+  // Reject invalid secretRef in POST /connects/plugin/verify with 400.
+  let box : host_runtime::Mailbox[Request] = match host_runtime::Mailbox::new(4) { Ok(m) => m; Err(e) => panic(e) }
+  let door = ConnectsDoor::new(data, stop, box, WaitPool::new(1, 1), None, host_connects::GroupBridge::new())
+  let job = MemberConnects::{ ..door.registrar_job(), plugins: Some(tools) }
+  let bad_v = base_codec::json_obj([("pluginId", base_codec::json_str(C5_TG_ID)), ("secretRef", base_codec::json_str("../oops"))])
+  c5_ck(plugin_verify(w, job, asker_as("owner", ws, ws), bad_v) is Err(r) && r.status == 400, "plugin_verify must return 400 for invalid secretRef")
+
+  // Scoped vault fixture: default + acct-a + acct-b (acct-miss intentionally omitted).
+  let vault_items : Map[String, String] = Map::new()
+  vault_items.set("plugin/" + C5_TG_ID + "/bot_token", C5_TG_TOK_DEF)
+  vault_items.set("plugin/" + C5_TG_ID + "/acct-a/bot_token", C5_TG_TOK_A)
+  vault_items.set("plugin/" + C5_TG_ID + "/acct-b/bot_token", C5_TG_TOK_B)
+  vault_items.set("plugin/" + C5_DISC_ID + "/bot_token", C5_DISC_TOK_DEF)
+  vault_items.set("plugin/" + C5_DISC_ID + "/acct-a/bot_token", C5_DISC_TOK_A)
+  vault_items.set("plugin/" + C5_DISC_ID + "/acct-b/bot_token", C5_DISC_TOK_B)
+  let vault_fn = fn(item : String, _host : String) -> Result[host_plugins::Secret, proto::PolicyError] {
+    match vault_items.get(item) {
+      Some(v) => Ok(host_plugins::Secret::{ value: v, active: fn() { true } })
+      None => Err(proto::policy_err("secret_missing", item))
+    }
+  }
+  let noop_net = host_plugins::Net::{ via: fn(_u) { "" }, resolve: fn(_h, _ms) { Ok(["149.154.167.220"]) }, send: fn(_a, _ms) { Err("unused") } }
+
+  // Direct fail-closed check on PluginTools::connect_secret: missing acct-miss NEVER falls back to default.
+  match tools.connect_secret(w, ws, C5_TG_ID, "bot_token", "api.telegram.org", vault_fn, noop_net, stop, fn(_) { () }, secret_ref="acct-miss") {
+    Ok(_) => panic("missing acct-miss fell back to default token!")
+    Err(pe) => c5_ck(pe.message.contains("acct-miss"), "expected acct-miss lookup failure, got " + pe.message)
+  }
+
+  // Real Telegram wasm verify for acct-a, acct-b, and missing acct-miss.
+  let seen_urls : Mutex[Array[String]] = Mutex::new([])
+  let tg_net = host_plugins::Net::{
+    via: fn(_u) { "" },
+    resolve: fn(_h, _ms) { Ok(["149.154.167.220"]) },
+    send: fn(ask, _ms) {
+      seen_urls.with_lock(fn(xs) { xs.push(ask.url) })
+      Ok(c5_http_resp(200, "{\"ok\":true,\"result\":{\"id\":4200,\"username\":\"tg\"}}"))
+    },
+  }
+  for pair in [("acct-a", C5_TG_TOK_A), ("acct-b", C5_TG_TOK_B)] {
+    let (sref, want_tok) = pair
+    let sec = fn(_p : String, k : String, h : String) { tools.connect_secret(w, ws, C5_TG_ID, k, h, vault_fn, noop_net, stop, fn(_) { () }, secret_ref=sref) }
+    let env = host_plugins::CallEnv::{ secret: sec, net: tg_net, stop, now_ms: 1700000000000L, clock: fn() { 1700000000000L } }
+    let res = tools.connect_verify(ws, reg::SafeModePolicy::Open, C5_TG_ID, proto::obj([]), "en", env)
+    c5_ck(res is Ok(j) && proto::jbool(j, "ok") == Some(true), "tg verify ok for " + sref)
+    let urls = seen_urls.with_lock(fn(xs) { xs.to_imm().to_array() })
+    c5_ck(urls[urls.length() - 1].contains("/bot" + want_tok + "/getMe"), "tg injected wrong token for " + sref)
+  }
+  let sec_miss = fn(_p : String, k : String, h : String) { tools.connect_secret(w, ws, C5_TG_ID, k, h, vault_fn, noop_net, stop, fn(_) { () }, secret_ref="acct-miss") }
+  let miss_urls_before = seen_urls.with_lock(fn(xs) { xs.length() })
+  let miss_res = tools.connect_verify(ws, reg::SafeModePolicy::Open, C5_TG_ID, proto::obj([]), "en", host_plugins::CallEnv::{ secret: sec_miss, net: tg_net, stop, now_ms: 1700000000000L, clock: fn() { 1700000000000L } })
+  c5_ck(miss_res is Ok(j) && proto::jbool(j, "ok") == Some(false), "tg missing secretRef failed closed")
+  c5_ck(seen_urls.with_lock(fn(xs) { xs.length() }) == miss_urls_before, "tg missing secretRef sent 0 HTTP requests")
+
+  // Real Discord wasm verify for acct-a, acct-b, and missing acct-miss.
+  let seen_auth : Mutex[Array[String]] = Mutex::new([])
+  let dc_net = host_plugins::Net::{
+    via: fn(_u) { "" },
+    resolve: fn(_h, _ms) { Ok(["162.159.135.232"]) },
+    send: fn(ask, _ms) {
+      let mut auth = ""
+      for h in ask.headers { if proto::ascii_lower(h.name) == "authorization" { auth = h.value } }
+      seen_auth.with_lock(fn(xs) { xs.push(auth) })
+      Ok(c5_http_resp(200, "{\"id\":\"999\",\"username\":\"dc\"}"))
+    },
+  }
+  for pair in [("acct-a", C5_DISC_TOK_A), ("acct-b", C5_DISC_TOK_B)] {
+    let (sref, want_tok) = pair
+    let sec = fn(_p : String, k : String, h : String) { tools.connect_secret(w, ws, C5_DISC_ID, k, h, vault_fn, noop_net, stop, fn(_) { () }, secret_ref=sref) }
+    let env = host_plugins::CallEnv::{ secret: sec, net: dc_net, stop, now_ms: 1700000000000L, clock: fn() { 1700000000000L } }
+    let res = tools.connect_verify(ws, reg::SafeModePolicy::Open, C5_DISC_ID, proto::obj([]), "en", env)
+    c5_ck(res is Ok(j) && proto::jbool(j, "ok") == Some(true), "dc verify ok for " + sref)
+    let auths = seen_auth.with_lock(fn(xs) { xs.to_imm().to_array() })
+    c5_ck(auths[auths.length() - 1] == "Bot " + want_tok, "dc injected wrong token for " + sref)
+  }
+  let sec_dc_miss = fn(_p : String, k : String, h : String) { tools.connect_secret(w, ws, C5_DISC_ID, k, h, vault_fn, noop_net, stop, fn(_) { () }, secret_ref="acct-miss") }
+  let dc_before = seen_auth.with_lock(fn(xs) { xs.length() })
+  let dc_miss = tools.connect_verify(ws, reg::SafeModePolicy::Open, C5_DISC_ID, proto::obj([]), "en", host_plugins::CallEnv::{ secret: sec_dc_miss, net: dc_net, stop, now_ms: 1700000000000L, clock: fn() { 1700000000000L } })
+  c5_ck(dc_miss is Ok(j) && proto::jbool(j, "ok") == Some(false), "dc missing secretRef failed closed")
+  c5_ck(seen_auth.with_lock(fn(xs) { xs.length() }) == dc_before, "dc missing secretRef sent 0 HTTP requests")
+
+  host_plugins::set_station_alpha_for_test(None)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+// P1-4: Real connect_telegram.wasm holds tg:offset until actor ack succeeds, retries on delivery_failed,
+// and stores exactly 1 SQLite entry once acknowledged.
+test "C5 P1-4: real telegram wasm holds offset on delivery_failed and advances only after ack" (w : World) {
+  station_sys::set_world(w)
+  let (wasm, sha, m_text, m) = c5_load_wasm("tg", "host_plugins/testdata/connect_telegram.wasm", "../plugin_sdk/examples/connect_telegram/manifest.json")
+  let ws = "ws_c5_p1_4"
+  let inst = "tg-p1-4"
+  let now = 1700004000000L
+  let data = c5_mkdata("p1-4")
+  let db = c5_db()
+  let media_dir = plugin_media_dir(data, ws, inst)
+  let stop = host_runtime::CancelToken::new()
+  let inbox = host_plugins::ConnectInbox::new()
+  let drained : Channel[String] = Channel::new(1)
+  let async_ch : Channel[host_plugins::AsyncHttpJob] = Channel::new(4)
+  let actor_in : Channel[host_connects::ConnectInboundEvent] = Channel::new(8)
+  let clock_ms : Mutex[Array[Int64]] = Mutex::new([now])
+  let store_id = C5_TG_ID + "\ninstance:" + inst
+
+  let wasm_imm = wasm.to_imm()
+  scope(w, fn(sc : Scope) -> Unit {
+    spawn(sc, fn() -> Unit {
+      let m_t = match proto::parse_manifest(m_text) { Ok(v) => v; Err(_) => panic("manifest") }
+      let net = host_plugins::Net::{
+        via: fn(_u) { "" },
+        resolve: fn(_h, _ms) { Ok(["149.154.167.220"]) },
+        send: fn(_a, _ms) { Ok(c5_http_resp(200, "{\"ok\":true,\"result\":{\"id\":4204,\"username\":\"c5_ack_bot\"}}")) },
+      }
+      let env = host_plugins::CallEnv::{
+        secret: c5_secret("bot_token", C5_TG_TOK_A),
+        net, stop, now_ms: now,
+        clock: fn() { clock_ms.with_lock(fn(xs) { xs[0] }) },
+      }
+      let d = host_plugins::ConnectDriver::new(
+        host_plugins::PluginTools::new(data, host_plugins::SyncBox::new()),
+        ws, C5_TG_ID, m_t, sha, wasm_imm.to_bytes(),
+        host_plugins::Wire::{ open: fn(_m, _u, _s, _g, _d) { Err(proto::policy_err("unused", "")) }, send: fn(_c, _t, _b) { Err("unused") }, close: fn(_c) { () } },
+        env, fn(_m) { () }, instance_id=inst,
+        config=proto::obj([("allowedUserIds", proto::Json::Arr([proto::js("9001")]))]),
+        on_event=Some(fn(ev) {
+          match plugin_event_to_inbound(ev, media_dir=media_dir, connect_id=inst, now_ms=now) {
+            Some(iev) => {
+              let ack : Channel[Bool] = Channel::new(1)
+              let asked = host_connects::ConnectInboundEvent::{ ..iev, ack: Some(ack), card_choices: iev.card_choices }
+              if !actor_in.send(move asked) {
+                return Err(("delivery_failed", "queue closed"))
+              }
+              match ack.recv_timeout(5000L) {
+                Ok(Some(true)) => Ok(())
+                _ => Err(("delivery_failed", "db write failed"))
+              }
+            }
+            None => Ok(())
+          }
+        }),
+        async_transport=Some(async_ch),
+      )
+      d.run(inbox, stop, drained)
+    })
+
+    let upd = "{\"ok\":true,\"result\":[{\"update_id\":700,\"message\":{\"message_id\":71,\"date\":1,\"chat\":{\"id\":9001,\"type\":\"private\"},\"from\":{\"id\":9001,\"is_bot\":false,\"first_name\":\"Lin\"},\"text\":\"persist me\"}}]}"
+    let job0 = match async_ch.recv_timeout(5000L) { Ok(Some(j)) => j; _ => panic("missing poll 0") }
+    host_plugins::finish_async_http_job(job0, [proto::AsyncResult::HttpResponse(job0.requests[0].id, 200, [], upd)], [].to_imm())
+
+    // 1. Actor receives event, holds ack: offset must NOT advance yet.
+    let ev0 = match actor_in.recv_timeout(5000L) { Ok(Some(e)) => e; _ => panic("missing actor event 0") }
+    c5_ck(c5_kv_get(data, ws, store_id, "tg:offset") != Some("701"), "offset must not advance before ack")
+
+    // 2. Actor refuses (simulates SQLite error): driver receives delivery_failed and pauses on backoff timer.
+    match ev0.ack { Some(ch) => { let _ = ch.send(false) }; None => panic("missing ack 0") }
+    c5_ck(async_ch.recv_timeout(200L) is Err(_), "must back off instead of immediately re-polling")
+    c5_ck(c5_kv_get(data, ws, store_id, "tg:offset") != Some("701"), "offset must remain held after delivery_failed")
+
+    // 3. Advance clock past 1s backoff timer: retry poll MUST NOT ask for offset 701.
+    clock_ms.with_lock(fn(xs) { xs[0] = now + 2000L })
+    inbox.nudge()
+    let job1 = match async_ch.recv_timeout(5000L) { Ok(Some(j)) => j; _ => panic("missing retry poll 1") }
+    let body1 = match job1.requests[0].body { Some(b) => b.to_bytes().to_string(); None => "" }
+    c5_ck(!body1.contains("\"offset\":701"), "retry poll advanced offset past failed update: " + body1)
+
+    // 4. Redeliver update 700, persist to real SQLite, and ack true -> offset advances to 701 and entries == 1.
+    host_plugins::finish_async_http_job(job1, [proto::AsyncResult::HttpResponse(job1.requests[0].id, 200, [], upd)], [].to_imm())
+    let ev1 = match actor_in.recv_timeout(5000L) { Ok(Some(e)) => e; _ => panic("missing actor event 1") }
+    match handle_connect_inbound_in_db(db, data, Some(ws), now + 2000L, host_connects::ConnectInboundEvent::{ ..ev1, ack: None, card_choices: ev1.card_choices }) {
+      Ok(true) => ()
+      Ok(false) => panic("expected stored=true")
+      Err(e) => panic("db store failed: " + e)
+    }
+    match ev1.ack { Some(ch) => { let _ = ch.send(true) }; None => panic("missing ack 1") }
+    let job2 = match async_ch.recv_timeout(5000L) { Ok(Some(j)) => j; _ => panic("missing poll 2") }
+    let body2 = match job2.requests[0].body { Some(b) => b.to_bytes().to_string(); None => "" }
+    c5_ck(body2.contains("\"offset\":701"), "offset did not advance to 701 after ack: " + body2)
+    c5_ck(c5_kv_get(data, ws, store_id, "tg:offset") == Some("701"), "kv tg:offset persisted 701")
+    c5_ck(c5_count(db, "SELECT COUNT(*) AS n FROM entries WHERE text='persist me'") == 1L, "exactly 1 entry persisted")
+
+    host_runtime::cancel(stop)
+    inbox.nudge()
+    c5_ck(drained.recv() == Some(C5_TG_ID), "tg driver drained")
+  })
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+// P1-5: Real connect_telegram.wasm 3,000-char multi-chunk card returns last chunk messageId (the one
+// carrying inline_keyboard), matches card.answered in real SQLite, and cards.close edits last chunk ID.
+test "C5 P1-5: real telegram wasm multi-chunk card returns last chunk messageId and closes last chunk" (w : World) {
+  station_sys::set_world(w)
+  let (wasm, sha, m_text, m) = c5_load_wasm("tg", "host_plugins/testdata/connect_telegram.wasm", "../plugin_sdk/examples/connect_telegram/manifest.json")
+  let caps = match m.contributes.connect { Some(cc) => cc.capabilities.copy(); None => panic("missing connect") }
+  let ws = "ws_c5_p1_5"
+  let inst = "tg-p1-5"
+  let now = 1700005000000L
+  let data = c5_mkdata("p1-5")
+  let db = c5_db()
+  let media_dir = plugin_media_dir(data, ws, inst)
+  let stop = host_runtime::CancelToken::new()
+  let hard = host_runtime::CancelToken::new()
+  let inbox = host_plugins::ConnectInbox::new()
+  let drained : Channel[String] = Channel::new(1)
+  let async_ch : Channel[host_plugins::AsyncHttpJob] = Channel::new(4)
+  let ev_ch : Channel[(String, String, String, String, String, String, String)] = Channel::new(16)
+  let sent_msgs : Mutex[Array[(Int, String)]] = Mutex::new([])
+  let edits : Mutex[Array[String]] = Mutex::new([])
+  let next_mid : Mutex[Array[Int]] = Mutex::new([500])
+  let run_key = plugin_connect_key(ws, C5_TG_ID, sha, instance_id=inst)
+  let serial = PLUGIN_CONNECT_SERIAL.fetch_add(1)
+  let run = PluginConnectRun::{ serial, ws, plugin_id: C5_TG_ID, instance_id: inst, media_dir, inbox, stop, hard, ended: Channel::new(1) }
+  PLUGIN_CARDS.with_lock(fn(q) { q.clear() })
+  plugin_connect_meta_set(serial, true, caps)
+  PLUGIN_CONNECTS.with_lock(fn(items) { items.set(run_key, run) })
+
+  let wasm_imm = wasm.to_imm()
+  scope(w, fn(sc : Scope) -> Unit {
+    spawn(sc, fn() -> Unit {
+      let m_t = match proto::parse_manifest(m_text) { Ok(v) => v; Err(_) => panic("manifest") }
+      let net = host_plugins::Net::{
+        via: fn(_u) { "" },
+        resolve: fn(_h, _ms) { Ok(["149.154.167.220"]) },
+        send: fn(ask, _ms) {
+          let body_s = match ask.body { Some(b) => b.to_string(); None => "" }
+          if ask.url.ends_with("/getMe") {
+            Ok(c5_http_resp(200, "{\"ok\":true,\"result\":{\"id\":4205,\"username\":\"c5_card_bot\"}}"))
+          } else if ask.url.ends_with("/sendMessage") {
+            let mid = next_mid.with_lock(fn(xs) { xs[0] = xs[0] + 1; xs[0] })
+            sent_msgs.with_lock(fn(xs) { xs.push((mid, body_s)) })
+            Ok(c5_http_resp(200, "{\"ok\":true,\"result\":{\"message_id\":" + mid.to_string() + "}}"))
+          } else if ask.url.ends_with("/answerCallbackQuery") {
+            Ok(c5_http_resp(200, "{\"ok\":true,\"result\":true}"))
+          } else if ask.url.ends_with("/editMessageReplyMarkup") {
+            edits.with_lock(fn(xs) { xs.push(body_s) })
+            Ok(c5_http_resp(200, "{\"ok\":true,\"result\":true}"))
+          } else {
+            Ok(c5_http_resp(404, "{\"ok\":false}"))
+          }
+        },
+      }
+      let env = host_plugins::CallEnv::{ secret: c5_secret("bot_token", C5_TG_TOK_A), net, stop, now_ms: now, clock: fn() { now } }
+      let d = host_plugins::ConnectDriver::new(
+        host_plugins::PluginTools::new(data, host_plugins::SyncBox::new()),
+        ws, C5_TG_ID, m_t, sha, wasm_imm.to_bytes(),
+        host_plugins::Wire::{ open: fn(_m, _u, _s, _g, _d) { Err(proto::policy_err("unused", "")) }, send: fn(_c, _t, _b) { Err("unused") }, close: fn(_c) { () } },
+        env, fn(_m) { () }, instance_id=inst,
+        config=proto::obj([("allowedUserIds", proto::Json::Arr([proto::js("9001")]))]),
+        on_event=Some(fn(ev) {
+          let _ = ev_ch.send((ev.event_type, ev.author, proto::json_text(ev.payload), ev.instance_id, ev.ws, ev.plugin, ev.ts))
+          Ok(())
+        }),
+        async_transport=Some(async_ch),
+      )
+      d.run(inbox, stop, drained)
+    })
+
+    let job0 = match async_ch.recv_timeout(5000L) { Ok(Some(j)) => j; _ => panic("missing poll") }
+    let long_text = c5_repeat("word ", 650) // > 3200 chars -> forces >= 2 Telegram chunks
+    let card_json = "{\"type\":\"options\",\"options\":[{\"label\":\"Yes\",\"action\":\"close\"},{\"label\":\"No\"}]}"
+    let posted_mid = match plugin_connect_post_v2(ws, inst, "tg_-1001", "", "", long_text, Some(card_json), [], surface="plugin:" + C5_TG_ID) {
+      Ok((mid, _)) => mid
+      Err(e) => panic("long card post failed: " + e)
+    }
+    let chunks = sent_msgs.with_lock(fn(xs) { xs.to_imm().to_array() })
+    c5_ck(chunks.length() >= 2, "expected >= 2 chunks, got " + chunks.length().to_string())
+    let first_mid = chunks[0].0.to_string()
+    let last_mid = chunks[chunks.length() - 1].0.to_string()
+    c5_ck(first_mid != last_mid, "distinct chunk message IDs")
+    c5_ck(!chunks[0].1.contains("inline_keyboard") && chunks[chunks.length() - 1].1.contains("inline_keyboard"), "inline_keyboard must be on last chunk only")
+    c5_ck(posted_mid == last_mid, "returned messageId must be last chunk (" + last_mid + "), got " + posted_mid)
+
+    // Seed real thread/session/card under posted_mid (last chunk).
+    c5_ck(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'plugin:" + C5_TG_ID + "@ws:" + ws + "','tg_-1001','tg_-1001',?1)", [sql_db::int64_to_json(now)]) is Ok(_), "thread")
+    c5_ck(db.run("INSERT INTO sessions(key,connect,scope,created_by,runtime,profile,workspace,ws,token,created_at,last_active_at) VALUES('s1','" + inst + "','s1','plugin:" + C5_TG_ID + ":9001','claude','cc','/w','" + ws + "','tk',0,0)", []) is Ok(_), "session")
+    c5_ck(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','" + inst + "',0)", []) is Ok(_), "join")
+    let _ = c5_insert_card(db, 1L, "s1", posted_mid, card_json, now + 1L)
+
+    // Callback query hits last_mid -> matches 1 card row and settles closed_cards.
+    let cb_upd = "{\"ok\":true,\"result\":[{\"update_id\":901,\"callback_query\":{\"id\":\"cb-last\",\"from\":{\"id\":9001,\"is_bot\":false,\"first_name\":\"Lin\"},\"data\":\"sf:0\",\"message\":{\"message_id\":" + last_mid + ",\"date\":1,\"chat\":{\"id\":-1001,\"type\":\"supergroup\"},\"text\":\"...\",\"reply_markup\":{\"inline_keyboard\":[[{\"text\":\"Yes\",\"callback_data\":\"sf:0\"}],[{\"text\":\"No\",\"callback_data\":\"sf:1\"}]]}}}}]}"
+    host_plugins::finish_async_http_job(job0, [proto::AsyncResult::HttpResponse(job0.requests[0].id, 200, [], cb_upd)], [].to_imm())
+    let mut got_cb : Option[host_plugins::ConnectEvent] = None
+    for _ in 0..<16 {
+      match ev_ch.recv_timeout(5000L) {
+        Ok(Some(item)) if item.0 == "card.answered" => {
+          let payload = match proto::parse_json(item.2) { Ok(j) => j; Err(e) => panic(e) }
+          got_cb = Some(host_plugins::ConnectEvent::{ plugin: item.5, instance_id: item.3, ws: item.4, event_type: item.0, author: item.1, payload, ts: item.6 })
+          break
+        }
+        Ok(Some(_)) => ()
+        _ => break
+      }
+    }
+    let cb_ev = match got_cb { Some(e) => e; None => panic("missing card.answered") }
+    let cb_in = match plugin_event_to_inbound(cb_ev, media_dir=media_dir, now_ms=now + 10L) { Some(e) => e; None => panic("cb inbound") }
+    c5_ck(plugin_card_pressed_checked(db, now + 10L, cb_in, home_ws=ws) is Ok(true), "card.answered hit last chunk card")
+    c5_ck(c5_count(db, "SELECT COUNT(*) AS n FROM closed_cards") == 1L, "1 closed_cards row recorded")
+    // Drain the `action: "answered"` notification for the first card before testing `cards.close`.
+    tell_plugin_cards(data, "st_c5", fn(_to, _rq) { () })
+
+    // cards.close edits last_mid, NOT first_mid.
+    let card2_n = c5_insert_card(db, 1L, "s1", posted_mid, card_json, now + 20L)
+    edits.with_lock(fn(xs) { xs.clear() })
+    plugin_card_ended(db, ws, 1L, card2_n, "superseded")
+    tell_plugin_cards(data, "st_c5", fn(_to, _rq) { () })
+    let got_edits = edits.with_lock(fn(xs) { xs.to_imm().to_array() })
+    c5_ck(got_edits.length() == 1 && got_edits[0].contains("\"message_id\":" + last_mid) && !got_edits[0].contains("\"message_id\":" + first_mid), "cards.close edited last chunk ID: " + got_edits.join(","))
+
+    host_runtime::cancel(stop)
+    inbox.nudge()
+    c5_ck(drained.recv() == Some(C5_TG_ID), "tg driver drained")
+  })
+  plugin_connect_ended(run_key, run)
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+// P1-6: Claimed member clicking a plugin card hits real SQLite card row in `@9001/lin@example.com`,
+// with member / instance / workspace isolation strictly preserved.
+test "C5 P1-6: claimed member card click settles card with member, instance, and workspace isolation" (w : World) {
+  station_sys::set_world(w)
+  let ws = "ws_c5_p1_6"
+  let inst = "tg-a"
+  let now = 1700006000000L
+  let db = c5_db()
+  let _ = station_store::open_plugin_identities(ws, [C5_TG_ID], ["lin@example.com"])
+  let lin = c5_viewer(ws, "lin@example.com", "member")
+  match plugin_identity_asked(db, lin, "POST", "/plugins/identity-claims", "{\"plugin\":\"" + C5_TG_ID + "\",\"uid\":\"9001\"}", now) {
+    Some((r, false)) => c5_ck(r.status == 200, "claim 9001 ok: " + r.body)
+    _ => panic("claim route failed")
+  }
+  let claimed_thread = "@9001/lin@example.com"
+  let card_json = "{\"type\":\"options\",\"options\":[{\"label\":\"Approve\",\"action\":\"close\"},{\"label\":\"Deny\"}]}"
+  c5_ck(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'plugin:" + C5_TG_ID + "@ws:" + ws + "','tg_-1001','" + claimed_thread + "',?1)", [sql_db::int64_to_json(now)]) is Ok(_), "thread")
+  c5_ck(db.run("INSERT INTO sessions(key,connect,scope,created_by,runtime,profile,workspace,ws,token,created_at,last_active_at) VALUES('s_lin','" + inst + "','s_lin','lin@example.com','claude','cc','/w','" + ws + "','tk',0,0)", []) is Ok(_), "session")
+  c5_ck(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s_lin','" + inst + "',0)", []) is Ok(_), "join")
+  let _ = c5_insert_card(db, 1L, "s_lin", "777", card_json, now + 1L)
+
+  let mk_card_ev = fn(ev_ws : String, ev_inst : String, uid : String) -> host_connects::ConnectInboundEvent {
+    host_connects::ConnectInboundEvent::{
+      kind: "plugin-card", connect_id: ev_inst, workspace: ev_ws, surface: "plugin:" + C5_TG_ID,
+      channel: "tg_-1001", thread_ts: "tg_-1001", message_ts: "777",
+      author: "plugin:" + C5_TG_ID + ":" + uid, text: "Approve", attachments: None, is_mention: false,
+      bind_runtime: "", bind_profile: "", explicit_runtime: "", explicit_model: "",
+      ack: None, files_json: "", quoted: "", from_bot: false, open_thread_id: "", message_position: "",
+      card_choices: ["Approve"],
+    }
+  }
+
+  // Wrong user, wrong instance, and wrong workspace MUST all return Ok(false) with 0 closed_cards.
+  let wrong_user = plugin_claimed_event(db, mk_card_ev(ws, inst, "9002"), ws)
+  c5_ck(plugin_card_pressed_checked(db, now + 5L, wrong_user, home_ws=ws) is Ok(false), "wrong user must not hit card")
+  let wrong_inst = plugin_claimed_event(db, mk_card_ev(ws, "tg-b", "9001"), ws)
+  c5_ck(plugin_card_pressed_checked(db, now + 6L, wrong_inst, home_ws=ws) is Ok(false), "wrong instance must not hit card")
+  let wrong_ws = plugin_claimed_event(db, mk_card_ev("ws_other", inst, "9001"), "ws_other")
+  c5_ck(plugin_card_pressed_checked(db, now + 7L, wrong_ws, home_ws=ws) is Ok(false), "wrong workspace must not hit card")
+  c5_ck(c5_count(db, "SELECT COUNT(*) AS n FROM closed_cards") == 0L, "isolation kept closed_cards empty")
+
+  // Right user/instance/workspace via plugin_claimed_event + plugin_card_pressed_checked hits 1 row!
+  let right = plugin_claimed_event(db, mk_card_ev(ws, inst, "9001"), ws)
+  c5_ck(right.author == "lin@example.com" && right.thread_ts == claimed_thread, "claimed card promoted properly")
+  c5_ck(plugin_card_pressed_checked(db, now + 10L, right, home_ws=ws) is Ok(true), "claimed card settled")
+  c5_ck(c5_count(db, "SELECT COUNT(*) AS n FROM closed_cards") == 1L, "exactly 1 closed_cards row")
+
+  // Also exercise connects_live.pion path (handle_connect_inbound_in_db) on a second claimed card.
+  let _ = c5_insert_card(db, 1L, "s_lin", "778", card_json, now + 20L)
+  let ev2 = host_connects::ConnectInboundEvent::{ ..mk_card_ev(ws, inst, "9001"), message_ts: "778", card_choices: ["Deny"] }
+  c5_ck(handle_connect_inbound_in_db(db, "", Some(ws), now + 25L, ev2) is Ok(true), "connects_live path settled claimed plugin-card")
+  c5_ck(c5_count(db, "SELECT COUNT(*) AS n FROM entries WHERE text='Deny' AND author='lin@example.com'") == 1L, "Deny answer persisted as claimed member entry")
+
+  let _ = station_store::open_plugin_identities(ws, [], [])
+  db.close()
+}
+
+// P1-7: Cross-station explicit kind:"plugin" claim suppresses legacy singleton on station B.
+test "C5 P1-7: cross-station explicit plugin directory claim suppresses legacy singleton" (w : World) {
+  station_sys::set_world(w)
+  let ws = "ws_c5_p1_7"
+  let data_b = c5_mkdata("p1-7-b")
+  // Station B has no explicit config.json entry and holds the legacy singleton claim.
+  match host_upkeep::plugin_connect_claim(data_b, "st_b", ws, C5_TG_ID, ["st_b"]) {
+    Ok((true, Some(_))) => ()
+    _ => panic("st_b failed to claim singleton")
+  }
+  c5_ck(!host_upkeep::plugin_has_explicit_instance(data_b, ws, C5_TG_ID), "no explicit instance yet")
+  c5_ck(plugin_connect_may_run(data_b, "st_b", ws, C5_TG_ID, false, [], instance_id=""), "singleton allowed before explicit claim")
+
+  // Station A creates an explicit kind:"plugin" entry and replicates its claim to Station B's directory.
+  let entry_a = base_codec::json_obj([
+    ("id", base_codec::json_str("bot-a")),
+    ("kind", base_codec::json_str("plugin")),
+    ("enabled", base_codec::json_bool(true)),
+    ("plugin", base_codec::json_obj([("pluginId", base_codec::json_str(C5_TG_ID))])),
+  ])
+  let claim_a = host_upkeep::claim_of_entry(entry_a, "bot-a", "st_a", ws, "st_a", 1L)
+  c5_ck(field(claim_a, "pluginId") == C5_TG_ID, "claim_of_entry persisted pluginId")
+  match host_upkeep::directory_merge(w, data_b, [claim_a]) {
+    Ok(_) => ()
+    Err(e) => panic("directory_merge failed: " + e)
+  }
+
+  // Station B must suppress the legacy singleton cross-station.
+  c5_ck(host_upkeep::plugin_has_explicit_instance(data_b, ws, C5_TG_ID), "explicit instance detected cross-station")
+  c5_ck(!plugin_connect_may_run(data_b, "st_b", ws, C5_TG_ID, false, [], instance_id=""), "legacy singleton suppressed on station B")
+  c5_ck(!host_upkeep::plugin_has_explicit_instance(data_b, "ws_other", C5_TG_ID), "other workspace unaffected")
+  c5_ck(!host_upkeep::plugin_has_explicit_instance(data_b, ws, C5_DISC_ID), "other plugin unaffected")
+
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data_b)
+}

@@ -440,7 +440,7 @@ fn handle_connect_inbound_in_db(
       return Err("workspace channel not approved here")
     }
     ev
-  } else if ev.kind == "plugin" || ev.kind == "plugin-edit" { plugin_claimed_event(db, ev, ev.workspace) } else { ev }
+  } else if ev.kind == "plugin" || ev.kind == "plugin-edit" || ev.kind == "plugin-card" { plugin_claimed_event(db, ev, ev.workspace) } else { ev }
   let single = field(hub_description,"mode") == "single-session"
   let hub_bind = prop(hub_description,"bind")
   let target_ws = if ev.workspace != "" { Some(ev.workspace) } else { home_ws }
@@ -448,7 +448,7 @@ fn handle_connect_inbound_in_db(
   let target_ws_str = target_ws.unwrap_or("")
   let ws_json = match target_ws { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
   if ev.kind == "plugin-card" {
-    return Ok(plugin_card_pressed(db, now, ev, home_ws=home_ws_str))
+    return plugin_card_pressed_checked(db, now, ev, home_ws=home_ws_str)
   }
   if ev.kind == "slack-edit" || ev.kind == "plugin-edit" {
     let _ = edit_inbound_in_db(db, now, ev, target_ws_str, home_ws_str, on_rows~, hub_inbox_key~, hub_relay_key~, hub_dup~)?
