@@ -2490,3 +2490,89 @@ test "hang summary reports nonframe >=200ms and tree structures worst from real 
     panic("expected ts_made >= 1")
   }
 }
+
+///|
+test "hang summary reports worst_parts from real invar HangSummary and omits when empty" {
+  let csv = hang_summary_parts_csv([
+    ("paint/view", 30.004),
+    ("bad/high", hang_outlier_ms + 1.0),
+    ("bad/neg", -1.0),
+    ("", 5.0),
+    ("paint/shape", 12.567),
+  ])
+  guard csv == "paint/view=30,paint/shape=12.57" else {
+    panic("unexpected hang_summary_parts_csv: " + csv)
+  }
+  guard hang_summary_parts_csv([("bad/high", hang_outlier_ms + 1.0), ("", 1.0)]) == "" else {
+    panic("expected empty hang_summary_parts_csv when all filtered")
+  }
+
+  let work_off_ms = signals::ref_new(0.0)
+  let tick = signals::signal(0)
+  let got : Array[ui::HangSummary] = []
+  ui::set_work_clock(Option::None)
+  let saved_host = hostapi::host()
+  let prev_now = saved_host.now
+  let t = ui::Tester::tree(
+    fn(root) {
+      root.box(fn(b) {
+        b.box(fn(c) {
+          c.words(view::Live::By(fn() {
+            if tick.get() == 1 {
+              hostapi::work_part(fn() { "paint/view" }, fn() { work_off_ms.v = work_off_ms.v + 30.256 })
+              hostapi::work_part(fn() { "paint/shape" }, fn() { work_off_ms.v = work_off_ms.v + 12.5 })
+              "heavy"
+            } else {
+              "light"
+            }
+          }))
+          |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    },
+    begun=fn() {
+      let h = hostapi::host()
+      let base_now = h.now
+      h.now = fn() { base_now() + work_off_ms.v }
+      hostapi::set_host(h)
+      ui::set_work_clock(Some(fn() { base_now() + work_off_ms.v }))
+      ui::hang_summary_told(Some(fn(s) { got.push(s) }))
+    },
+  )
+  t.frame(ms=16.0)
+  // First window: frame with no work_part notes omits worst_parts.
+  work_off_ms.v = work_off_ms.v + 50.0
+  t.app_state(false, false)
+  // Second window: frame with work_part notes emits worst_parts.
+  t.app_state(true, true)
+  tick.set(1)
+  t.frame(ms=16.0)
+  work_off_ms.v = work_off_ms.v + 50.0
+  t.app_state(false, false)
+  ui::hang_summary_told(Option::None)
+  ui::set_work_clock(Option::None)
+  saved_host.now = prev_now
+  hostapi::set_host(saved_host)
+  t.dispose()
+
+  guard got.length() >= 2 else { panic("expected at least 2 summaries, got \{got.length()}") }
+  let empty_summary = got[0]
+  guard empty_summary.worst_frame_parts().is_empty() else {
+    panic("expected empty worst_frame_parts in first window")
+  }
+  let empty_attrs = attrs_of(hang_summary_metric_params(empty_summary, 0.0))
+  if collections::ordered_map_contains_mapkey(empty_attrs, "worst_parts") {
+    panic("empty worst_frame_parts must omit worst_parts")
+  }
+
+  let heavy_summary = got[got.length() - 1]
+  guard !heavy_summary.worst_frame_parts().is_empty() else {
+    panic("expected non-empty worst_frame_parts in heavy window (got_len=\{got.length()}, json=\{heavy_summary.json().stringify()})")
+  }
+  let heavy_attrs = attrs_of(hang_summary_metric_params(heavy_summary, 0.0))
+  guard collections::ordered_map_get_mapkey(heavy_attrs, "worst_parts") is Some(codec::Json::String(parts)) && parts.contains("paint/view=30.3") && parts.contains("paint/shape=12.5") else {
+    panic("expected worst_parts to contain paint/view=30.3 and paint/shape=12.5")
+  }
+}
