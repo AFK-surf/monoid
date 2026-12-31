@@ -1,0 +1,836 @@
+// Disk-persistent 3-byte UTF-8 trigram inverted index storage & write primitives for Linux file
+// search (`<data>/search-index/files-v1-<gen>.db` + atomic `files-current` pointer).
+//
+// Layout invariants:
+// - `postings(chunk_kind, gram, data) PRIMARY KEY (chunk_kind, gram) WITHOUT ROWID` where
+//   `chunk = file_id >> 12`, `loc = file_id & 4095`, `chunk_kind = (chunk << 1) | kind`
+//   (`0` = name/dir grams, `1` = content grams). Writes sort by `(chunk_kind, gram)` for sequential
+//   tail-chunk appends.
+// - Reuses `sidecar_codec.pion` posting encoding (`0x01`/`0x02` + 4B salted CRC32) with `chunk_kind`
+//   as salt and `search_sidecar.pion` UTF-8 trigram extraction. Corrupt postings never silently wash.
+// - Partial indexes: `idx_files_overflow` (`has_content = 2`) and `idx_dirs_pending` (`mtime_ns = 0`).
+// - Every open uses `sql_db::Db::create_isolated` / `attach_isolated` (`OPEN_DERIVED`, PR20 64-slot cap).
+// - Query & ranking live in `file_sidecar_query.pion`.
+
+import "fs"
+import "host_shim"
+import "sql_db"
+
+pub let FILE_SIDECAR_FORMAT_VERSION : String = "2"
+pub let FILE_SIDECAR_POINTER_NAME : String = "files-current"
+pub let FILE_SIDECAR_GEN_PREFIX : String = "files-v1-"
+pub let FILE_SIDECAR_KIND_NAME : Int = 0
+pub let FILE_SIDECAR_KIND_CONTENT : Int = 1
+pub let FILE_SIDECAR_MAX_FILES : Int = 500000
+pub let FILE_SIDECAR_MAX_CONTENT_BYTES : Int64 = 262144L
+pub let FILE_SIDECAR_MAX_GRAMS_PER_FILE : Int = 16384
+pub let FILE_SIDECAR_MAX_DB_BYTES : Int64 = 512L * 1024L * 1024L
+pub let FILE_SIDECAR_MIN_FREE_BYTES : Int64 = 1024L * 1024L * 1024L
+pub let FILE_SIDECAR_CACHE_KIB : Int = 1024
+pub let FILE_SIDECAR_JOURNAL_LIMIT : Int64 = 4194304L
+pub let FILE_SIDECAR_BUSY_TIMEOUT_MS : Int = 200
+pub let FILE_SIDECAR_QUERY_WAIT_MS : Int = 100
+pub let FILE_SIDECAR_NAME_CAP : Int = 1000
+pub let FILE_SIDECAR_CONTENT_CAP : Int = 200
+let FILE_SIDECAR_CONTENT_PROBE_CAP : Int = 400
+let FILE_SIDECAR_OVERFLOW_LIMIT : Int = 200
+let FILE_SIDECAR_NAME_PAGE : Int = 256
+let FILE_SIDECAR_NAME_MAX_ROWS : Int = 4096
+let FILE_SIDECAR_CHUNK_ROW_CAP : Int = 4096
+let FILE_SIDECAR_MIN_WORD_BYTES : Int = 3
+let FILE_SIDECAR_SQL_IN_BATCH : Int = 128
+
+pub enum FileSidecarLookup {
+  Hits(Array[String], Bool, Bool)
+  Fallback(String)
+}
+
+pub struct FileSidecarFileInput {
+  pub dir_id : Int64
+  pub path : String
+  pub name_lower : String
+  pub size : Int64
+  pub mtime_ns : Int64
+  pub has_content : Int
+  pub is_dir : Bool
+  pub name_grams : Array[Int]
+  pub content_grams : Array[Int]
+}
+
+pub struct FileSidecarDirRow {
+  pub dir_id : Int64
+  pub path : String
+  pub mtime_ns : Int64
+  pub depth : Int
+}
+
+pub struct FileSidecarFileMeta {
+  pub file_id : Int64
+  pub dir_id : Int64
+  pub path : String
+  pub size : Int64
+  pub mtime_ns : Int64
+  pub has_content : Int
+  pub is_dir : Bool
+}
+
+fn fs_sql_msg(e : sql_db::SqlError) -> String {
+  e.message
+}
+
+fn fs_i64(v : Int64) -> sql_db::SqlArg {
+  sql_db::SqlArg::I64(v)
+}
+
+fn fs_str(s : String) -> sql_db::SqlArg {
+  sql_db::SqlArg::Str(s)
+}
+
+pub fn file_sidecar_chunk_kind(chunk : Int64, kind : Int) -> Int64 {
+  (chunk << 1) | kind.to_int64()
+}
+
+fn fs_pack_ck_gram(chunk_kind : Int64, gram : Int) -> Int64 {
+  (chunk_kind << 24) | (gram.to_int64() & 0xFFFFFFL)
+}
+
+fn fs_unpack_ck(key : Int64) -> Int64 {
+  key >> 24
+}
+
+fn fs_unpack_gram(key : Int64) -> Int {
+  (key & 0xFFFFFFL).to_int()
+}
+
+pub fn file_sidecar_dir(data : String) -> String {
+  data + "/search-index"
+}
+
+pub fn file_sidecar_gen_name(gen : Int64) -> String {
+  FILE_SIDECAR_GEN_PREFIX + gen.to_string() + ".db"
+}
+
+pub fn file_sidecar_gen_path(data : String, gen : Int64) -> String {
+  file_sidecar_dir(data) + "/" + file_sidecar_gen_name(gen)
+}
+
+pub fn file_sidecar_current_pointer(data : String) -> String {
+  file_sidecar_dir(data) + "/" + FILE_SIDECAR_POINTER_NAME
+}
+
+pub fn file_sidecar_parse_gen_name(name : String) -> Option[Int64] {
+  if !name.starts_with(FILE_SIDECAR_GEN_PREFIX) || !name.ends_with(".db") {
+    return None
+  }
+  if name.contains("/") || name.contains("\\") || name.contains("..") {
+    return None
+  }
+  let mid_len = name.length() - FILE_SIDECAR_GEN_PREFIX.length() - 3
+  if mid_len <= 0 {
+    return None
+  }
+  let mid = name.slice(FILE_SIDECAR_GEN_PREFIX.length(), FILE_SIDECAR_GEN_PREFIX.length() + mid_len)
+  let mb = mid.to_bytes()
+  for i in 0..<mb.length() {
+    let ch = mb[i].to_int() & 0xFF
+    if ch < 48 || ch > 57 {
+      return None
+    }
+  }
+  match parse_nonneg_i64(mid) {
+    Some(g) if g >= 1L => Some(g)
+    _ => None
+  }
+}
+
+pub fn file_sidecar_resolve_pointer(data : String, raw_pointer : String) -> Option[String] {
+  let trimmed = raw_pointer.trim()
+  match file_sidecar_parse_gen_name(trimmed) {
+    Some(_) => Some(file_sidecar_dir(data) + "/" + trimmed)
+    None => None
+  }
+}
+
+pub fn file_sidecar_active_path(data : String) -> Option[String] {
+  let ptr = file_sidecar_current_pointer(data)
+  match host_shim::world() {
+    Some(w) => match fs::lstat(w, ptr) {
+      Ok(m) if m.kind is fs::FileKind::File => ()
+      _ => return None
+    }
+    None => ()
+  }
+  match sql_db::read_small_file(ptr, 128) {
+    Some(raw) => file_sidecar_resolve_pointer(data, raw)
+    None => None
+  }
+}
+
+pub fn file_sidecar_is_nomem(msg : String) -> Bool {
+  msg.contains("SQLITE_NOMEM") || msg.contains("out of memory") || msg.contains("sqlite_nomem")
+}
+
+fn file_sidecar_clean_root(raw : String) -> String {
+  let mut p = raw.trim()
+  while p.length() > 1 && p.ends_with("/") {
+    p = p.slice(0, p.length() - 1)
+  }
+  p
+}
+
+pub fn file_sidecar_normalize_roots(roots : Array[String]) -> Array[String] {
+  let out : Array[String] = []
+  for r in roots {
+    let c = file_sidecar_clean_root(r)
+    if c != "" && c.starts_with("/") && !out.contains(c) {
+      out.push(c)
+    }
+  }
+  out.sort()
+  out
+}
+
+pub fn file_sidecar_encode_roots(roots : Array[String]) -> String {
+  file_sidecar_normalize_roots(roots).join("\n")
+}
+
+fn file_sidecar_path_under(path : String, root : String) -> Bool {
+  if root == "" {
+    return false
+  }
+  if root == "/" {
+    return path.starts_with("/")
+  }
+  path == root || path.starts_with(root + "/")
+}
+
+fn file_sidecar_path_under_any(path : String, roots : Array[String]) -> Bool {
+  for r in roots {
+    if file_sidecar_path_under(path, r) {
+      return true
+    }
+  }
+  false
+}
+
+pub fn file_sidecar_roots_exact_cover(indexed_raw : String, req_roots : Array[String]) -> Bool {
+  let req = file_sidecar_normalize_roots(req_roots)
+  if req.length() == 0 {
+    return false
+  }
+  let indexed = file_sidecar_normalize_roots(indexed_raw.split("\n"))
+  if indexed.length() == 0 {
+    return false
+  }
+  for r in req {
+    if !indexed.contains(r) {
+      return false
+    }
+  }
+  true
+}
+
+pub fn file_sidecar_query_grams_eligible(words : Array[String]) -> Bool {
+  for w in words {
+    if lower_for_grams(w).length() >= FILE_SIDECAR_MIN_WORD_BYTES {
+      return true
+    }
+  }
+  false
+}
+
+fn file_sidecar_add_bytes_grams(raw : Bytes, seen : Map[Int, Bool], out : Array[Int], max_total : Int) -> Bool {
+  let n = raw.length()
+  if n < 3 {
+    return true
+  }
+  for i in 0..<n {
+    if (raw[i].to_int() & 0xFF) >= 0x80 {
+      return add_grams_bounded(raw.to_string(), seen, out, 0, max_total)
+    }
+  }
+  let mut b0 = raw[0].to_int() & 0xFF
+  if b0 >= 0x41 && b0 <= 0x5A { b0 = b0 | 0x20 }
+  let mut b1 = raw[1].to_int() & 0xFF
+  if b1 >= 0x41 && b1 <= 0x5A { b1 = b1 | 0x20 }
+  for i in 0..<(n - 2) {
+    let mut b2 = raw[i + 2].to_int() & 0xFF
+    if b2 >= 0x41 && b2 <= 0x5A { b2 = b2 | 0x20 }
+    let g = (b0 << 16) | (b1 << 8) | b2
+    if !seen.contains(g) {
+      if out.length() >= max_total {
+        return false
+      }
+      seen.set(g, true)
+      out.push(g)
+    }
+    b0 = b1
+    b1 = b2
+  }
+  true
+}
+
+/// Extract separate `(name_grams, content_grams, content_overflowed)` trigrams.
+/// `content_grams` is empty when `content` is `None` (no duplicated postings for non-text/dirs).
+pub fn file_sidecar_extract_split_grams(name_lower : String, content : Option[Bytes]) -> (Array[Int], Array[Int], Bool) {
+  let name_seen : Map[Int, Bool] = Map::new()
+  let name_grams : Array[Int] = []
+  let _ = add_grams_bounded(name_lower, name_seen, name_grams, 0, FILE_SIDECAR_MAX_GRAMS_PER_FILE)
+  match content {
+    Some(raw) if raw.length() > 0 => {
+      let c_seen : Map[Int, Bool] = Map::new()
+      let c_grams : Array[Int] = []
+      for g in name_grams {
+        c_seen.set(g, true)
+        c_grams.push(g)
+      }
+      let nb = lower_for_grams(name_lower)
+      let nlen = nb.length()
+      if nlen >= 2 {
+        let sep = Bytes::new(3)
+        sep[0] = nb[nlen - 2]
+        sep[1] = nb[nlen - 1]
+        sep[2] = 10 as Byte
+        if !file_sidecar_add_bytes_grams(sep, c_seen, c_grams, FILE_SIDECAR_MAX_GRAMS_PER_FILE) {
+          return (name_grams, c_grams, true)
+        }
+      }
+      if nlen >= 1 && (raw[0].to_int() & 0xFF) < 0x80 {
+        let sep2 = Bytes::new(3)
+        sep2[0] = nb[nlen - 1]
+        sep2[1] = 10 as Byte
+        sep2[2] = raw[0]
+        if !file_sidecar_add_bytes_grams(sep2, c_seen, c_grams, FILE_SIDECAR_MAX_GRAMS_PER_FILE) {
+          return (name_grams, c_grams, true)
+        }
+      }
+      if !file_sidecar_add_bytes_grams(raw, c_seen, c_grams, FILE_SIDECAR_MAX_GRAMS_PER_FILE) {
+        return (name_grams, c_grams, true)
+      }
+      (name_grams, c_grams, false)
+    }
+    _ => (name_grams, [], false)
+  }
+}
+
+/// Main `.db` file size only (excludes `-wal`/`-shm` so transient WAL growth never trips caps).
+pub fn file_sidecar_db_bytes(path : String) -> Int64 {
+  match sql_db::file_stat_of(path) {
+    Some((_, sz, _)) if sz > 0L => sz
+    _ => 0L
+  }
+}
+
+fn apply_file_sidecar_pragmas(db : sql_db::Db, writer : Bool, busy_ms~ : Int = FILE_SIDECAR_BUSY_TIMEOUT_MS) -> Result[Unit, String] {
+  match db.set_busy_timeout_ms(busy_ms) {
+    Ok(_) => ()
+    Err(e) => return Err(e.message)
+  }
+  if writer {
+    match db.set_journal_wal() { Ok(_) => (); Err(e) => return Err(e.message) }
+    match db.set_synchronous_normal() { Ok(_) => (); Err(e) => return Err(e.message) }
+    match db.set_journal_size_limit(FILE_SIDECAR_JOURNAL_LIMIT) { Ok(_) => (); Err(e) => return Err(e.message) }
+  } else {
+    match db.set_query_only(true) { Ok(_) => (); Err(e) => return Err(e.message) }
+  }
+  match db.set_cache_size_kib(FILE_SIDECAR_CACHE_KIB) { Ok(_) => (); Err(e) => return Err(e.message) }
+  match db.set_mmap_size(0L) { Ok(_) => (); Err(e) => return Err(e.message) }
+  match db.set_temp_store_file() { Ok(_) => Ok(()); Err(e) => Err(e.message) }
+}
+
+pub fn ensure_file_sidecar_schema(db : sql_db::Db) -> Result[Unit, String] {
+  let ddl = [
+    "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID",
+    "CREATE TABLE IF NOT EXISTS dirs (dir_id INTEGER PRIMARY KEY, path TEXT UNIQUE NOT NULL, mtime_ns INTEGER NOT NULL, depth INTEGER NOT NULL DEFAULT 0)",
+    "CREATE TABLE IF NOT EXISTS files (file_id INTEGER PRIMARY KEY, dir_id INTEGER NOT NULL, path TEXT UNIQUE NOT NULL, name_lower TEXT NOT NULL, size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL, has_content INTEGER NOT NULL, is_dir INTEGER NOT NULL DEFAULT 0)",
+    "CREATE INDEX IF NOT EXISTS idx_files_dir ON files(dir_id)",
+    "CREATE INDEX IF NOT EXISTS idx_files_name ON files(name_lower)",
+    "CREATE INDEX IF NOT EXISTS idx_dirs_pending ON dirs(dir_id) WHERE mtime_ns = 0",
+    "CREATE INDEX IF NOT EXISTS idx_files_overflow ON files(file_id) WHERE has_content = 2",
+    "CREATE TABLE IF NOT EXISTS postings (chunk_kind INTEGER NOT NULL, gram INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (chunk_kind, gram)) WITHOUT ROWID",
+  ]
+  for stmt in ddl {
+    match db.exec(stmt) {
+      Ok(_) => ()
+      Err(e) => return Err(e.message)
+    }
+  }
+  db.tx_err(fn(tx : sql_db::Db) -> Result[Unit, String] {
+    let existing = meta_get_all(tx)?
+    if existing.get("format_version") != Some(FILE_SIDECAR_FORMAT_VERSION) {
+      meta_put(tx, "format_version", FILE_SIDECAR_FORMAT_VERSION)?
+      meta_put(tx, "ready", "0")?
+      meta_put(tx, "roots", "")?
+      meta_put(tx, "config_roots", "")?
+      meta_put(tx, "capped", "0")?
+      meta_put(tx, "indexed_files", "0")?
+      meta_put(tx, "deleted_files", "0")?
+    }
+    Ok(())
+  }, fs_sql_msg)
+}
+
+pub fn open_file_sidecar_writer(
+  path : String,
+  wait_ms~ : Int = FILE_SIDECAR_BUSY_TIMEOUT_MS,
+  open_db~ : Option[(String, Int, Bool) -> Result[sql_db::Db, sql_db::SqlError]] = None,
+) -> Result[sql_db::Db, String] {
+  if is_uri_path(path) {
+    return Err("uri_path_unsupported")
+  }
+  let exists = sql_db::file_stat_of(path).is_some()
+  let res = match open_db {
+    Some(f) => f(path, wait_ms, !exists)
+    None => if exists { sql_db::Db::attach_isolated(path, wait_ms) } else { sql_db::Db::create_isolated(path, wait_ms) }
+  }
+  let db = match res {
+    Ok(d) => d
+    Err(e) => return Err(e.message)
+  }
+  match apply_file_sidecar_pragmas(db, true, busy_ms=wait_ms) {
+    Ok(_) => ()
+    Err(e) => { db.close(); return Err(e) }
+  }
+  match ensure_file_sidecar_schema(db) {
+    Ok(_) => Ok(db)
+    Err(e) => { db.close(); Err(e) }
+  }
+}
+
+/// Open an existing file sidecar DB strictly read-only (`OPEN_DERIVED`, never creates empty files).
+pub fn open_file_sidecar_reader(
+  path : String,
+  wait_ms~ : Int = FILE_SIDECAR_QUERY_WAIT_MS,
+  open_db~ : Option[(String, Int, Bool) -> Result[sql_db::Db, sql_db::SqlError]] = None,
+) -> Result[sql_db::Db, String] {
+  if is_uri_path(path) {
+    return Err("uri_path")
+  }
+  if sql_db::file_stat_of(path).is_none() {
+    return Err("missing")
+  }
+  let res = match open_db {
+    Some(f) => f(path, wait_ms, false)
+    None => sql_db::Db::attach_isolated(path, wait_ms)
+  }
+  let db = match res {
+    Ok(d) => d
+    Err(e) => return Err(if file_sidecar_is_nomem(e.message) { "sqlite_nomem" } else { "open_error" })
+  }
+  match apply_file_sidecar_pragmas(db, false, busy_ms=wait_ms) {
+    Ok(_) => Ok(db)
+    Err(e) => { db.close(); Err(if file_sidecar_is_nomem(e) { "sqlite_nomem" } else { "pragma_error" }) }
+  }
+}
+
+pub fn file_sidecar_read_meta(db : sql_db::Db) -> Result[Map[String, String], String] {
+  db.read_snapshot_err(fs_sql_msg, fn() -> Result[Map[String, String], String] {
+    match db.has_schema("table", "meta") {
+      Ok(true) => meta_get_all(db)
+      Ok(false) => Ok(Map::new())
+      Err(e) => Err(e.message)
+    }
+  })
+}
+
+pub fn file_sidecar_should_compact(meta : Map[String, String]) -> Bool {
+  let indexed = match meta.get("indexed_files") {
+    Some(s) => parse_nonneg_i64(s).unwrap_or(0L)
+    None => 0L
+  }
+  let deleted = match meta.get("deleted_files") {
+    Some(s) => parse_nonneg_i64(s).unwrap_or(0L)
+    None => 0L
+  }
+  deleted > 1000L && deleted > indexed / 3L
+}
+
+pub fn file_sidecar_set_ready(
+  db : sql_db::Db,
+  roots : Array[String],
+  config_roots : Array[String],
+  capped : Bool,
+) -> Result[Unit, String] {
+  let enc_roots = file_sidecar_encode_roots(roots)
+  let enc_cfg = file_sidecar_encode_roots(config_roots)
+  db.tx_err(fn(tx : sql_db::Db) -> Result[Unit, String] {
+    meta_put(tx, "ready", "1")?
+    meta_put(tx, "roots", enc_roots)?
+    meta_put(tx, "config_roots", enc_cfg)?
+    meta_put(tx, "capped", if capped { "1" } else { "0" })?
+    meta_put(tx, "deleted_files", "0")
+  }, fs_sql_msg)
+}
+
+pub fn file_sidecar_upsert_dir(db : sql_db::Db, path : String, mtime_ns : Int64, depth : Int) -> Result[Int64, String] {
+  db.tx_err(fn(tx : sql_db::Db) -> Result[Int64, String] {
+    match tx.run_args(
+      "INSERT INTO dirs(path, mtime_ns, depth) VALUES(?1, ?2, ?3) ON CONFLICT(path) DO UPDATE SET mtime_ns=excluded.mtime_ns, depth=excluded.depth",
+      [fs_str(path), fs_i64(mtime_ns), fs_i64(depth.to_int64())],
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err(e.message)
+    }
+    let mut id = 0L
+    match tx.each_row_args("SELECT dir_id FROM dirs WHERE path = ?1", [fs_str(path)], fn(cur : sql_db::RowCursor) -> Unit {
+      id = cur.raw_i64(0)
+    }) {
+      Ok(_) => Ok(id)
+      Err(e) => Err(e.message)
+    }
+  }, fs_sql_msg)
+}
+
+pub fn file_sidecar_load_dirs(db : sql_db::Db) -> Result[Array[FileSidecarDirRow], String] {
+  let out : Array[FileSidecarDirRow] = []
+  match db.each_row_args("SELECT dir_id, path, mtime_ns, depth FROM dirs ORDER BY dir_id", [], fn(cur : sql_db::RowCursor) -> Unit {
+    out.push(FileSidecarDirRow::{
+      dir_id: cur.raw_i64(0),
+      path: cur.str(1),
+      mtime_ns: cur.raw_i64(2),
+      depth: cur.raw_i64(3).to_int(),
+    })
+  }) {
+    Ok(_) => Ok(out)
+    Err(e) => Err(e.message)
+  }
+}
+
+pub fn file_sidecar_load_pending_dirs(
+  db : sql_db::Db,
+  limit : Int,
+  after_dir_id~ : Int64 = 0L,
+) -> Result[Array[FileSidecarDirRow], String] {
+  let out : Array[FileSidecarDirRow] = []
+  match db.each_row_args(
+    "SELECT dir_id, path, mtime_ns, depth FROM dirs WHERE mtime_ns = 0 AND dir_id > ?1 ORDER BY dir_id LIMIT ?2",
+    [fs_i64(after_dir_id), fs_i64(limit.to_int64())],
+    fn(cur : sql_db::RowCursor) -> Unit {
+      out.push(FileSidecarDirRow::{
+        dir_id: cur.raw_i64(0),
+        path: cur.str(1),
+        mtime_ns: cur.raw_i64(2),
+        depth: cur.raw_i64(3).to_int(),
+      })
+    },
+  ) {
+    Ok(_) => Ok(out)
+    Err(e) => Err(e.message)
+  }
+}
+
+pub fn file_sidecar_load_dir_files(db : sql_db::Db, dir_id : Int64) -> Result[Array[FileSidecarFileMeta], String] {
+  let out : Array[FileSidecarFileMeta] = []
+  match db.each_row_args(
+    "SELECT file_id, dir_id, path, size, mtime_ns, has_content, is_dir FROM files WHERE dir_id = ?1",
+    [fs_i64(dir_id)],
+    fn(cur : sql_db::RowCursor) -> Unit {
+      out.push(FileSidecarFileMeta::{
+        file_id: cur.raw_i64(0),
+        dir_id: cur.raw_i64(1),
+        path: cur.str(2),
+        size: cur.raw_i64(3),
+        mtime_ns: cur.raw_i64(4),
+        has_content: cur.raw_i64(5).to_int(),
+        is_dir: cur.raw_i64(6) != 0L,
+      })
+    },
+  ) {
+    Ok(_) => Ok(out)
+    Err(e) => Err(e.message)
+  }
+}
+
+pub fn file_sidecar_mark_dir_pending(db : sql_db::Db, dir_id : Int64) -> Result[Unit, String] {
+  match db.run_args("UPDATE dirs SET mtime_ns = 0 WHERE dir_id = ?1", [fs_i64(dir_id)]) {
+    Ok(_) => Ok(())
+    Err(e) => Err(e.message)
+  }
+}
+
+fn build_in_placeholders(start_idx : Int, count : Int) -> String {
+  let sb = StringBuilder::new()
+  for i in 0..<count {
+    if i > 0 { sb.write_string(",") }
+    sb.write_string("?" + (start_idx + i).to_string())
+  }
+  sb.to_string()
+}
+
+pub fn file_sidecar_load_dirs_by_paths(db : sql_db::Db, paths : Array[String]) -> Result[Array[FileSidecarDirRow], String] {
+  let out : Array[FileSidecarDirRow] = []
+  let mut off = 0
+  while off < paths.length() {
+    let end = if off + FILE_SIDECAR_SQL_IN_BATCH < paths.length() { off + FILE_SIDECAR_SQL_IN_BATCH } else { paths.length() }
+    let args : Array[sql_db::SqlArg] = []
+    for i in off..<end { args.push(fs_str(paths[i])) }
+    let sql = "SELECT dir_id, path, mtime_ns, depth FROM dirs WHERE path IN (" + build_in_placeholders(1, end - off) + ") ORDER BY dir_id"
+    match db.each_row_args(sql, args, fn(cur : sql_db::RowCursor) -> Unit {
+      out.push(FileSidecarDirRow::{
+        dir_id: cur.raw_i64(0),
+        path: cur.str(1),
+        mtime_ns: cur.raw_i64(2),
+        depth: cur.raw_i64(3).to_int(),
+      })
+    }) {
+      Ok(_) => ()
+      Err(e) => return Err(e.message)
+    }
+    off = end
+  }
+  Ok(out)
+}
+
+pub fn file_sidecar_mark_dirs_pending_by_paths(db : sql_db::Db, paths : Array[String]) -> Result[Unit, String] {
+  if paths.length() == 0 {
+    return Ok(())
+  }
+  db.tx_err(fn(tx : sql_db::Db) -> Result[Unit, String] {
+    let mut off = 0
+    while off < paths.length() {
+      let end = if off + FILE_SIDECAR_SQL_IN_BATCH < paths.length() { off + FILE_SIDECAR_SQL_IN_BATCH } else { paths.length() }
+      let args : Array[sql_db::SqlArg] = []
+      for i in off..<end { args.push(fs_str(paths[i])) }
+      let sql = "UPDATE dirs SET mtime_ns = 0 WHERE path IN (" + build_in_placeholders(1, end - off) + ")"
+      match tx.run_args(sql, args) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
+      off = end
+    }
+    Ok(())
+  }, fs_sql_msg)
+}
+
+fn merge_sorted_unique_ints(base : Array[Int], add : Array[Int]) -> Array[Int] {
+  let out : Array[Int] = []
+  let mut i = 0
+  let mut j = 0
+  while i < base.length() && j < add.length() {
+    let a = base[i]
+    let b = add[j]
+    if a == b {
+      out.push(a)
+      i = i + 1
+      j = j + 1
+    } else if a < b {
+      out.push(a)
+      i = i + 1
+    } else {
+      out.push(b)
+      j = j + 1
+    }
+  }
+  while i < base.length() { out.push(base[i]); i = i + 1 }
+  while j < add.length() { out.push(add[j]); j = j + 1 }
+  out
+}
+
+fn posting_to_local_ints(p : ChunkPosting) -> Array[Int] {
+  match p {
+    ChunkPosting::List(xs) => xs
+    ChunkPosting::Bitmap(bmp) => {
+      let out : Array[Int] = []
+      let plen = SEARCH_POSTING_SPEC.bitmap_payload_bytes
+      if bmp.length() < plen {
+        return out
+      }
+      for bo in 0..<(plen - 1) {
+        let mut word = bmp[1 + bo].to_int() & 0xFF
+        if word != 0 {
+          let base = bo << 3
+          for bit in 0..<8 {
+            if (word & 1) != 0 {
+              out.push(base | bit)
+            }
+            word = word >> 1
+          }
+        }
+      }
+      out
+    }
+  }
+}
+
+fn merge_chunk_posting_bytes(gram : Int, chunk_kind : Int64, existing : Option[Bytes], adds : Array[Int]) -> Result[Bytes, String] {
+  adds.sort()
+  let dedup : Array[Int] = []
+  for v in adds {
+    if dedup.length() == 0 || dedup[dedup.length() - 1] != v {
+      dedup.push(v)
+    }
+  }
+  let merged = match existing {
+    Some(data) => match spec_posting_decode(SEARCH_POSTING_SPEC, gram, chunk_kind, data) {
+      Ok(p) => merge_sorted_unique_ints(posting_to_local_ints(p), dedup)
+      Err(_) => return Err("corrupt_posting")
+    }
+    None => dedup
+  }
+  let (enc, _) = spec_posting_encode(SEARCH_POSTING_SPEC, gram, chunk_kind, merged)
+  Ok(enc)
+}
+
+fn fs_queue_posting(m : Map[Int64, Array[Int]], ck : Int64, loc : Int, grams : Array[Int]) -> Unit {
+  for g in grams {
+    let key = fs_pack_ck_gram(ck, g)
+    match m.get(key) {
+      Some(arr) => arr.push(loc)
+      None => m.set(key, [loc])
+    }
+  }
+}
+
+/// Atomically persist one slice of file/dir updates, sorted `(chunk_kind, gram)` postings,
+/// pending discovered subdirs (`mtime_ns = 0`), parent dir `mtime_ns` completions, and escaped
+/// prefix deletions. Every SQL error rolls back the entire transaction.
+/// Returns `Ok((files_capped, content_capped))`.
+pub fn file_sidecar_commit_slice(
+  db : sql_db::Db,
+  upserts : Array[FileSidecarFileInput],
+  delete_file_ids : Array[Int64],
+  delete_dir_ids : Array[Int64],
+  max_files~ : Int = FILE_SIDECAR_MAX_FILES,
+  max_db_bytes~ : Int64 = FILE_SIDECAR_MAX_DB_BYTES,
+  db_path~ : String = "",
+  update_dirs~ : Array[(Int64, Int64)] = [],
+  add_pending_dirs~ : Array[(String, Int)] = [],
+  delete_path_prefixes~ : Array[String] = [],
+) -> Result[(Bool, Bool), String] {
+  let content_capped = db_path != "" && max_db_bytes > 0L && file_sidecar_db_bytes(db_path) >= max_db_bytes
+  db.tx_err(fn(tx : sql_db::Db) -> Result[(Bool, Bool), String] {
+    let meta = meta_get_all(tx)?
+    let mut live_count = match meta.get("indexed_files") {
+      Some(s) => parse_nonneg_i64(s).unwrap_or(0L)
+      None => 0L
+    }
+    let mut deleted_total = match meta.get("deleted_files") {
+      Some(s) => parse_nonneg_i64(s).unwrap_or(0L)
+      None => 0L
+    }
+    for pfx in delete_path_prefixes {
+      if pfx == "" || pfx == "/" { continue }
+      let slash = pfx + "/"
+      match tx.run_args("DELETE FROM files WHERE path = ?1 OR (path >= ?2 AND path < ?3)", [fs_str(pfx), fs_str(slash), fs_str(pfx + "0")]) {
+        Ok(n) => if n > 0 {
+          let n64 = n.to_int64()
+          deleted_total = deleted_total + n64
+          live_count = if live_count >= n64 { live_count - n64 } else { 0L }
+        }
+        Err(e) => return Err(e.message)
+      }
+      match tx.run_args("DELETE FROM dirs WHERE path = ?1 OR (path >= ?2 AND path < ?3)", [fs_str(pfx), fs_str(slash), fs_str(pfx + "0")]) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
+    }
+    for fid in delete_file_ids {
+      match tx.run_args("DELETE FROM files WHERE file_id = ?1", [fs_i64(fid)]) {
+        Ok(n) => if n > 0 {
+          let n64 = n.to_int64()
+          deleted_total = deleted_total + n64
+          live_count = if live_count >= n64 { live_count - n64 } else { 0L }
+        }
+        Err(e) => return Err(e.message)
+      }
+    }
+    for did in delete_dir_ids {
+      match tx.run_args("DELETE FROM dirs WHERE dir_id = ?1", [fs_i64(did)]) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
+    }
+    let mut files_capped = false
+    let posting_adds : Map[Int64, Array[Int]] = Map::new()
+    for item in upserts {
+      let mut existing_id : Option[Int64] = None
+      match tx.each_row_args("SELECT file_id FROM files WHERE path = ?1", [fs_str(item.path)], fn(cur : sql_db::RowCursor) -> Unit {
+        existing_id = Some(cur.raw_i64(0))
+      }) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
+      match existing_id {
+        Some(eid) => match tx.run_args("DELETE FROM files WHERE file_id = ?1", [fs_i64(eid)]) {
+          Ok(n) => if n > 0 {
+            let n64 = n.to_int64()
+            deleted_total = deleted_total + n64
+            live_count = if live_count >= n64 { live_count - n64 } else { 0L }
+          }
+          Err(e) => return Err(e.message)
+        }
+        None => ()
+      }
+      if live_count >= max_files.to_int64() {
+        files_capped = true
+        break
+      }
+      let eff_hc = if content_capped || item.is_dir { 0 } else { item.has_content }
+      let is_dir_int = if item.is_dir { 1L } else { 0L }
+      match tx.run_args(
+        "INSERT INTO files(dir_id, path, name_lower, size, mtime_ns, has_content, is_dir) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        [fs_i64(item.dir_id), fs_str(item.path), fs_str(item.name_lower), fs_i64(item.size), fs_i64(item.mtime_ns), fs_i64(eff_hc.to_int64()), fs_i64(is_dir_int)],
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
+      let mut file_id = 0L
+      match tx.each_row_args("SELECT last_insert_rowid()", [], fn(cur : sql_db::RowCursor) -> Unit {
+        file_id = cur.raw_i64(0)
+      }) {
+        Ok(_) => live_count = live_count + 1L
+        Err(e) => return Err(e.message)
+      }
+      if file_id >= 1L && file_id <= SEARCH_POSTING_SPEC.max_bid {
+        let chunk = file_id >> SEARCH_POSTING_SPEC.chunk_shift
+        let loc = (file_id & SEARCH_POSTING_SPEC.max_local.to_int64()).to_int()
+        fs_queue_posting(posting_adds, file_sidecar_chunk_kind(chunk, FILE_SIDECAR_KIND_NAME), loc, item.name_grams)
+        if !content_capped && !item.is_dir && item.content_grams.length() > 0 {
+          fs_queue_posting(posting_adds, file_sidecar_chunk_kind(chunk, FILE_SIDECAR_KIND_CONTENT), loc, item.content_grams)
+        }
+      }
+    }
+    let pkeys : Array[Int64] = []
+    for k in posting_adds.keys() { pkeys.push(k) }
+    sort_by(pkeys, fn(a : Int64, b : Int64) -> Int { if a < b { -1 } else if a > b { 1 } else { 0 } })
+    for key in pkeys {
+      let ck = fs_unpack_ck(key)
+      let gram = fs_unpack_gram(key)
+      let mut prev_blob : Option[Bytes] = None
+      match tx.each_row_args(
+        "SELECT data FROM postings WHERE chunk_kind = ?1 AND gram = ?2",
+        [fs_i64(ck), fs_i64(gram.to_int64())],
+        fn(cur : sql_db::RowCursor) -> Unit { prev_blob = Some(cur.blob(0)) },
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
+      let next_blob = merge_chunk_posting_bytes(gram, ck, prev_blob, posting_adds[key])?
+      match tx.run_args(
+        "INSERT OR REPLACE INTO postings(chunk_kind, gram, data) VALUES(?1, ?2, ?3)",
+        [fs_i64(ck), fs_i64(gram.to_int64()), sql_db::SqlArg::Blob(next_blob)],
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
+    }
+    for pair in add_pending_dirs {
+      match tx.run_args("INSERT OR IGNORE INTO dirs(path, mtime_ns, depth) VALUES(?1, 0, ?2)", [fs_str(pair.0), fs_i64(pair.1.to_int64())]) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
+    }
+    for pair in update_dirs {
+      match tx.run_args("UPDATE dirs SET mtime_ns = ?1 WHERE dir_id = ?2", [fs_i64(pair.1), fs_i64(pair.0)]) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
+    }
+    meta_put(tx, "indexed_files", live_count.to_string())?
+    meta_put(tx, "deleted_files", deleted_total.to_string())?
+    if files_capped || content_capped {
+      meta_put(tx, "capped", "1")?
+    }
+    Ok((files_capped, content_capped))
+  }, fs_sql_msg)
+}

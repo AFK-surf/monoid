@@ -2828,6 +2828,11 @@ pub fn Db::set_temp_store_memory(self : Db) -> Result[Unit, SqlError] {
   self.conn_pragmas("PRAGMA temp_store = MEMORY")
 }
 
+/// Keeps temporary tables and b-trees on disk (`PRAGMA temp_store = FILE`), moving no write generation.
+pub fn Db::set_temp_store_file(self : Db) -> Result[Unit, SqlError] {
+  self.conn_pragmas("PRAGMA temp_store = FILE")
+}
+
 /// Sets memory-mapped I/O size in bytes (`PRAGMA mmap_size`, 0 disables), moving no write generation.
 pub fn Db::set_mmap_size(self : Db, bytes : Int64) -> Result[Unit, SqlError] {
   if bytes < 0L {
