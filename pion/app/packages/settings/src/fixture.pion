@@ -6174,16 +6174,19 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
     // configuration tokens (星火's app made and not installed, installed where the mode says so), a scan's code
     "connect.hubAdmin" if fx_hub_new.v != "" => {
       let installed = fx_hub_new.v.contains("slack-install-done")
+      let events_api = fx_hub_new.v.contains("events-api")
       let team = fn(id : String, name : String) { obj([("teamId", str(id)), ("name", str(name))]) }
+      let app_fields = [
+        ("appId", str("A01")), ("name", str("星火助手")), ("teamId", str("T01")), ("team", str("星火")),
+        ("installed", if installed { codec::Json::True } else { codec::Json::False }),
+        ("install", str("https://slack.com/oauth/v2/authorize?client_id=1")),
+        ("links", obj([("appToken", str("https://api.slack.com/apps/A01/general"))])),
+      ]
+      if events_api { app_fields.push(("transport", str("events_api"))) }
       match text(p, "action") {
         "overview" => Some(Ok(obj([
           ("slackTeams", codec::Json::Array(if fx_hub_new.v.contains("slack-token") { [] } else { [team("T01", "星火"), team("T02", "实验室")] })),
-          ("slackApps", codec::Json::Array([obj([
-            ("appId", str("A01")), ("name", str("星火助手")), ("teamId", str("T01")), ("team", str("星火")),
-            ("installed", if installed { codec::Json::True } else { codec::Json::False }),
-            ("install", str("https://slack.com/oauth/v2/authorize?client_id=1")),
-            ("links", obj([("appToken", str("https://api.slack.com/apps/A01/general"))])),
-          ])])),
+          ("slackApps", codec::Json::Array([obj(app_fields)])),
         ])))
         "register.start" | "register.status" => Some(Ok(obj([
           ("id", str("reg-1")), ("state", str("waiting")), ("url", str("https://open.feishu.cn/page/launcher?code=1")), ("qr", fx_qr(25)),

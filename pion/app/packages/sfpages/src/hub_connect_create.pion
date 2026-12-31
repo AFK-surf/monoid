@@ -737,9 +737,12 @@ fn hub_go_install(d : HubDraft) -> Unit {
     d.app_token.set("")
     d.token_app.v = d.app.untracked()
   }
-  let (title, count, lead) = hub_step_words(d, sf::t("web-pages.connect.hub.installTitle"), 4, sf::t("web-pages.connect.hub.installLead"))
-  let installed = fn() { settings::flag(hub_slack_app(d), "installed") }
   let events_api = fn() { hub_slack_transport(d) == "events_api" }
+  let (title, count, _) = hub_step_words(d, sf::t("web-pages.connect.hub.installTitle"), 4, "")
+  let lead = fn() {
+    sf::t(if events_api() { "web-pages.connect.hub.installLeadEventsApi" } else { "web-pages.connect.hub.installLead" })
+  }
+  let installed = fn() { settings::flag(hub_slack_app(d), "installed") }
   let links = fn() { settings::field(hub_slack_app(d), "links") }
   let words = fn(s : view::View, w : () -> String) { sf::words_node(s, w, fn() { sf::step_words }, loc="src/sfpages/hub_connect_create.pion@stillfail") |> ignore }
   let install_step = fn(s : view::View) {
@@ -788,7 +791,7 @@ fn hub_go_install(d : HubDraft) -> Unit {
       ("settings", hub_draft_settings(d, settings::text(hub_slack_app(d), "name"))),
     ]
     hub_draft_upsert(d, more)
-  }), left=fn() { hub_step_moved(d) }, live=fn() { (title, count, lead) })
+  }), left=fn() { hub_step_moved(d) }, live=fn() { (title, count, lead()) })
 }
 
 /// What checking a Slack app's two tokens found (`verifySlackTokens`): who its bot is, or what is wrong.

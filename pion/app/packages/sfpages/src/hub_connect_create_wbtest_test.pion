@@ -671,7 +671,10 @@ test "hub new connect: events_api Slack app sends socketMode and preferEventsApi
     if settings::text(mp, "teamId") != "T01" || settings::field(mp, "socketMode") != Some(codec::Json::True) || settings::field(mp, "preferEventsApi") != Some(codec::Json::True) || settings::has(mp, "transport") || !settings::text(mp, "redirectUri").ends_with("/slack/installed") {
       panic("createApp params should send socketMode and preferEventsApi: " + made[0].stringify())
     }
-    // (before OAuth install: xapp- steps and field are hidden, addConnect stays disabled)
+    // (before OAuth install: events_api lead shown, xapp- steps and field are hidden, addConnect stays disabled)
+    if t.find(sf::t("web-pages.connect.hub.installLeadEventsApi")).is_none() || t.find(sf::t("web-pages.connect.hub.installLead")).is_some() {
+      panic("events_api wrong install lead: " + cw_words(t))
+    }
     if t.find("xapp-…").is_some() || t.find(sf::t("web-pages.connect.made.openSocket")).is_some() || t.find(sf::t("web-pages.connect.made.fillOne")).is_some() {
       panic("events_api showed Socket Mode UI: " + cw_words(t))
     }
@@ -742,17 +745,23 @@ test "hub new connect: events_api transport from createApp hides xapp- before ov
   cw_next(t)
   t.tap_text(sf::t("web-pages.connect.createApp"))
   t.run_for(ui::move_most_ms)
-  // (overview refresh still in flight: transport from createApp already hides xapp-)
+  // (overview refresh still in flight: transport from createApp already hides xapp- and shows events_api lead)
   if held_overview.length() != 1 { panic("overview refresh held") }
+  if t.find(sf::t("web-pages.connect.hub.installLeadEventsApi")).is_none() || t.find(sf::t("web-pages.connect.hub.installLead")).is_some() {
+    panic("flashed Socket Mode lead before overview refreshed: " + cw_words(t))
+  }
   if t.find("xapp-…").is_some() || t.find(sf::t("web-pages.connect.made.openSocket")).is_some() {
     panic("flashed Socket Mode UI before overview refreshed: " + cw_words(t))
   }
-  // (back to Step 3, pick existing socket app: xapp- gate is enforced)
+  // (back to Step 3, pick existing socket app: socket lead and xapp- gate are enforced)
   t.back()
   t.run_for(ui::move_most_ms)
   t.tap_text("Socket Bot")
   t.frame()
   cw_next(t)
+  if t.find(sf::t("web-pages.connect.hub.installLead")).is_none() || t.find(sf::t("web-pages.connect.hub.installLeadEventsApi")).is_some() {
+    panic("socket app wrong install lead: " + cw_words(t))
+  }
   if t.find("xapp-…").is_none() || t.find(sf::t("web-pages.connect.made.openSocket")).is_none() {
     panic("socket app missing xapp- UI: " + cw_words(t))
   }
@@ -790,6 +799,9 @@ test "hub new connect: new Hub socket transport fallback keeps xapp- gate and se
     let mp = settings::field(Some(made[0]), "params")
     if settings::text(mp, "teamId") != "T01" || settings::field(mp, "socketMode") != Some(codec::Json::True) || settings::field(mp, "preferEventsApi") != Some(codec::Json::True) || settings::has(mp, "transport") || !settings::text(mp, "redirectUri").ends_with("/slack/installed") {
       panic("createApp params should send socketMode and preferEventsApi: " + made[0].stringify())
+    }
+    if t.find(sf::t("web-pages.connect.hub.installLead")).is_none() || t.find(sf::t("web-pages.connect.hub.installLeadEventsApi")).is_some() {
+      panic("socket fallback wrong install lead: " + cw_words(t))
     }
     if t.find("xapp-…").is_none() || t.find(sf::t("web-pages.connect.made.openSocket")).is_none() {
       panic("socket fallback missing Socket Mode UI: " + cw_words(t))
