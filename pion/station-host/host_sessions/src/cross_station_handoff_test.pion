@@ -157,6 +157,8 @@ fn csh_make_job(dir : String, key : String, reason : String, cands : Array[(Stri
     origin_link: "https://still.fail/o/ws-1/station-a/" + key,
     origin_message_count: 25L,
     threads: ImmArray::from_array([HandoffThreadSpec::{ thread_id: 1L, surface: "feishu:feishu-1", channel: "oc_1", thread_ts: "om_1", title: "Test", auto_title: "", connect: "feishu-1" }]),
+    native_threads: ImmArray::from_array([]),
+    home_ws: "",
     owed: "[{\"channel\":\"oc_1\",\"threadTs\":\"om_1\",\"ts\":\"m-25\",\"author\":\"lin@example.com\",\"authorKind\":\"person\",\"text\":\"go on\"}]",
     candidates: ImmArray::from_array(cands),
     now_ms: now_ms,
@@ -646,10 +648,13 @@ test "cross_station_handoff: TOCTOU refusal on B fails over to C; CAS conflict a
     job_m,
     fn(dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
       if field(req, "method") == "describe" {
-        return Ok(base_codec::json_obj([("connectRouteCas", base_codec::json_bool(true)), ("sessionHandoff", base_codec::json_bool(true))]))
+        return Ok(base_codec::json_obj([("connectRouteCas", base_codec::json_bool(true)), ("sessionHandoff", base_codec::json_bool(true)), (HANDOFF_CONNECT_HISTORY_FLAG, base_codec::json_bool(true))]))
       }
       if dest == "station-c" && field(req, "method") == HANDOFF_PREPARE {
-        return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("session", base_codec::json_str("sc-man")), ("link", base_codec::json_str("l"))]))
+        return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("session", base_codec::json_str("sc-man")), ("link", base_codec::json_str("l")), ("thread", base_codec::json_int(1)), ("threadMap", base_codec::json_arr([base_codec::json_obj([("from", base_codec::json_int(1)), ("to", base_codec::json_int(1))])]))]))
+      }
+      if dest == "station-c" && field(req, "method") == HANDOFF_CONNECT_ROWS {
+        return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
       }
       Err("unexpected " + dest)
     },

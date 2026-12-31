@@ -83,7 +83,7 @@ let HANDOFF_SAID_WAITS : String = handoff_said(" INDEXED BY deliveries_pending")
 
 /// The letters that came for session ?1 to the threads it is in, those `which`.
 fn handoff_letters(which : String) -> String {
-  "SELECT l.ts,l.author,l.text,l.attachments,l.letter FROM thread_sessions m CROSS JOIN letter_deliveries d ON d.thread=m.thread AND d.session=m.session" +
+  "SELECT l.thread,l.n,l.ts,l.author,l.text,l.attachments,l.letter FROM thread_sessions m CROSS JOIN letter_deliveries d ON d.thread=m.thread AND d.session=m.session" +
   " CROSS JOIN letters l ON l.thread=d.thread AND l.n=d.n WHERE m.session=?1 AND m.left_at IS NULL AND (" + which + ") ORDER BY +d.rowid"
 }
 
@@ -130,6 +130,7 @@ fn handoff_along(db : sql_db::Db, said : Array[Map[String, base_codec::Json]], l
     msgs.push(base_codec::json_obj([
       ("channel", sql_db::row_val(r, "channel")), ("threadTs", sql_db::row_val(r, "thread_ts")), ("ts", sql_db::row_val(r, "ts")),
       ("own", base_codec::json_bool(handoff_is_native_surface(text_column(r, "surface")))),
+      ("sourceThreadId", sql_db::row_val(r, "thread")), ("sourceN", sql_db::row_val(r, "n")),
       ("author", sql_db::row_val(r, "author")), ("authorKind", base_codec::json_str("person")), ("text", as_edited(r, edit, "text")),
       ("attachments", as_edited(r, edit, "attachments")), ("quotes", as_edited(r, edit, "quotes")),
     ]))
@@ -139,6 +140,7 @@ fn handoff_along(db : sql_db::Db, said : Array[Map[String, base_codec::Json]], l
   for r in ix(db.all(letters, args))? {
     let head = match base_codec::json_parse(text_column(r, "letter")) { Ok(j) => j; Err(_) => base_codec::json_null() }
     msgs.push(base_codec::json_obj([
+      ("sourceThreadId", sql_db::row_val(r, "thread")), ("sourceN", sql_db::row_val(r, "n")),
       ("ts", sql_db::row_val(r, "ts")), ("author", sql_db::row_val(r, "author")), ("authorKind", base_codec::json_str("agent")), ("text", sql_db::row_val(r, "text")),
       ("attachments", sql_db::row_val(r, "attachments")), ("title", prop(head, "title")), ("link", prop(head, "link")),
     ]))
@@ -174,49 +176,134 @@ fn handoff_beyond(threads : base_codec::Json, msgs : base_codec::Json) -> Bool {
 
 /// What the station that has the threads of `rec`, the record of a move of threads, is told once they went.
 fn handoff_threads_request(rec : base_codec::Json) -> base_codec::Json {
-  base_codec::json_obj([
+  let base = base_codec::json_obj([
     ("method", base_codec::json_str(HANDOFF_ACTIVATE)), ("workspace", prop(rec, "workspace")),
     ("handoffId", prop(rec, "handoffId")), ("session", base_codec::json_str(field(rec, "targetSession"))), ("threads", prop(rec, "threads")),
     ("triggeringMessages", prop(rec, "triggeringMessages")),
   ])
+  if prop(rec, "preserveSession") is Bool(true) {
+    let mut r = with_key(
+      with_key(
+        with_key(
+          with_key(base, "preserveSession", base_codec::json_bool(true)),
+          "deltaEntries",
+          prop(rec, "deltaEntries"),
+        ),
+        "deltaLetters",
+        prop(rec, "deltaLetters"),
+      ),
+      "threadMap",
+      prop(rec, "threadMap"),
+    )
+    if base_codec::json_get(rec, "deltaWatermarks") is Some(Arr(_)) {
+      r = with_key(r, "deltaWatermarks", prop(rec, "deltaWatermarks"))
+    }
+    if base_codec::json_get(rec, "deltaStagedEdits") is Some(Arr(_)) {
+      r = with_key(r, "deltaStagedEdits", prop(rec, "deltaStagedEdits"))
+    }
+    if base_codec::json_get(rec, "deltaEditVersions") is Some(Arr(_)) {
+      r = with_key(r, "deltaEditVersions", prop(rec, "deltaEditVersions"))
+    }
+    if base_codec::json_get(rec, "deltaLiveEdits") is Some(Arr(_)) {
+      r = with_key(r, "deltaLiveEdits", prop(rec, "deltaLiveEdits"))
+    }
+    if base_codec::json_get(rec, "confirmedHandoffIds") is Some(Arr(_)) {
+      r = with_key(r, "confirmedHandoffIds", prop(rec, "confirmedHandoffIds"))
+    }
+    if !(prop(rec, "deltaPending") is Bool(true)) {
+      if base_codec::json_get(rec, "deltaDeferredFiles") is Some(Arr(_)) {
+        r = with_key(r, "deltaDeferredFiles", prop(rec, "deltaDeferredFiles"))
+      }
+      if base_codec::json_get(rec, "deltaClosedCards") is Some(Arr(_)) {
+        r = with_key(r, "deltaClosedCards", prop(rec, "deltaClosedCards"))
+      }
+      if base_codec::json_get(rec, "deltaCardChoices") is Some(Arr(_)) {
+        r = with_key(r, "deltaCardChoices", prop(rec, "deltaCardChoices"))
+      }
+    }
+    if base_codec::json_get(rec, "deltaThreadMetas") is Some(Arr(_)) {
+      r = with_key(r, "deltaThreadMetas", prop(rec, "deltaThreadMetas"))
+    }
+    r
+  } else {
+    base
+  }
 }
 
 /// Tells that to a station, which `ask` asks. An error: it did not take it, and is told all of it again (it takes each message once).
-fn handoff_threads_tell(rec : base_codec::Json, ask : (base_codec::Json) -> Result[base_codec::Json, String]) -> Result[Unit, String] {
+fn handoff_threads_tell(rec : base_codec::Json, ask : (base_codec::Json) -> Result[base_codec::Json, String], data~ : String = "", to_station~ : String = "") -> Result[Unit, String] {
   let (whole, threads, msgs) = (handoff_threads_request(rec), prop(rec, "threads"), prop(rec, "triggeringMessages"))
-  if handoff_beyond(threads, msgs) && !(prop(ask(build_connect_describe_request(field(rec, "workspace")))?, HANDOFF_ALL_OWED_FLAG) is Bool(true)) {
+  let is_preserve = prop(rec, "preserveSession") is Bool(true)
+  let mut target_desc : base_codec::Json = base_codec::json_null()
+  if is_preserve {
+    let desc = ask(build_connect_describe_request(field(rec, "workspace")))?
+    if !(prop(desc, HANDOFF_CONNECT_HISTORY_FLAG) is Bool(true)) {
+      return Err("target station does not support connect handoff history catch-up")
+    }
+    if handoff_beyond(threads, msgs) && !(prop(desc, HANDOFF_ALL_OWED_FLAG) is Bool(true)) {
+      return Err("that station is of a version that cannot take all that is owed")
+    }
+    if values(prop(rec, "deltaLetters")).length() > 0 && !(prop(desc, HANDOFF_CHAT_LETTERS_FLAG) is Bool(true)) {
+      return Err("target station does not support letters catch-up")
+    }
+    target_desc = desc
+  } else if handoff_beyond(threads, msgs) && !(prop(ask(build_connect_describe_request(field(rec, "workspace")))?, HANDOFF_ALL_OWED_FLAG) is Bool(true)) {
     return Err("that station is of a version that cannot take all that is owed")
   }
-  for one in (if handoff_over(threads, msgs) { handoff_pieces(whole) } else { [whole] }) { let _ = ask(one)? }
+  if is_preserve && prop(rec, "deltaPending") is Bool(true) && data != "" {
+    handoff_connect_send_delta_pages(data, rec, ask, target_desc~, to_station~)?
+  }
+  let piece_max = if is_preserve { HANDOFF_CONNECT_PIECE_MAX_BYTES } else { HANDOFF_CHAT_DELTA_MAX_BYTES }
+  let over = handoff_over(threads, msgs) || (is_preserve && base_codec::json_stringify(whole).to_bytes().length() > HANDOFF_CONNECT_PIECE_MAX_BYTES)
+  let mut last_ans = base_codec::json_null()
+  for one in (if over { handoff_pieces(whole, max_bytes=piece_max) } else { [whole] }) { last_ans = ask(one)? }
+  if is_preserve && !(prop(last_ans, "preserved") is Bool(true)) {
+    return Err("target station did not confirm preserved history activation")
+  }
   Ok(())
 }
 
 /// Request `whole` in as many as it needs: the pieces of its text in their order, of which all but the last say that there is `more`.
-fn handoff_pieces(whole : base_codec::Json) -> Array[base_codec::Json] {
+fn handoff_pieces(whole : base_codec::Json, max_bytes~ : Int = HANDOFF_CHAT_DELTA_MAX_BYTES) -> Array[base_codec::Json] {
   let text = base_codec::base64_encode(base_codec::json_stringify(whole).to_bytes())
+  let page = prop(whole, "page")
+  let has_page = field(whole, "page") != ""
   let pieces : Array[base_codec::Json] = []
   let mut at = 0
   while at < text.length() {
-    let end = if text.length() - at > HANDOFF_CHAT_DELTA_MAX_BYTES { at + HANDOFF_CHAT_DELTA_MAX_BYTES } else { text.length() }
-    pieces.push(base_codec::json_obj([
+    let end = if text.length() - at > max_bytes { at + max_bytes } else { text.length() }
+    let fs : Array[(String, base_codec::Json)] = [
       ("method", prop(whole, "method")), ("workspace", prop(whole, "workspace")), ("handoffId", prop(whole, "handoffId")),
       ("piece", base_codec::json_int(pieces.length())), ("text", base_codec::json_str(text.slice(at, end))), ("more", base_codec::json_bool(end < text.length())),
-    ]))
+    ]
+    if has_page { fs.push(("page", page)) }
+    pieces.push(base_codec::json_obj(fs))
     at = end
   }
   pieces
 }
 
 /// The request that came with `one` from station `peer`: that itself, or the one that it is the last piece of. None: there is more to come.
-/// Each piece follows the one before it, and the first begins anew. Of each station the last request alone is kept that it began to send.
+/// Buffers with `method` or `page` are isolated by `(peer, handoffId, method, page)` so interleaved streams never clobber one another;
+/// legacy pieces omitting both keep one per-peer slot.
 fn handoff_whole(owner : TurnOwner, peer : String, one : base_codec::Json) -> Result[Option[base_codec::Json], String] {
   if prop(one, "piece") is Null { return Ok(Some(one)) }
   let (id, nth) = (field(one, "handoffId"), handoff_json_i64(one, "piece", 0L))
-  let had = match owner.failover.handoff_pieces.get(peer) { Some(kept) if nth > 0L && kept.0 == id => kept.1; _ => [] }
+  let (method, page) = (field(one, "method"), field(one, "page"))
+  let buf_key = if method == "" && page == "" { peer } else { peer + "\u{0000}" + id + "\u{0000}" + method + "\u{0000}" + page }
+  if nth == 0L && owner.failover.handoff_pieces.length() >= 64 {
+    let prefix = peer + "\u{0000}"
+    let drop_keys : Array[String] = []
+    for k in owner.failover.handoff_pieces.keys() {
+      if k.starts_with(prefix) || drop_keys.length() == 0 { drop_keys.push(k) }
+    }
+    for k in drop_keys { let _ = owner.failover.handoff_pieces.remove(k) }
+  }
+  let had = match owner.failover.handoff_pieces.get(buf_key) { Some(kept) if nth > 0L && kept.0 == id => kept.1; _ => [] }
   if had.length().to_int64() != nth { return Err("a piece before it is not here") }
   had.push(field(one, "text"))
-  if prop(one, "more") is Bool(true) { owner.failover.handoff_pieces.set(peer, (id, had)); return Ok(None) }
-  let _ = owner.failover.handoff_pieces.remove(peer)
+  if prop(one, "more") is Bool(true) { owner.failover.handoff_pieces.set(buf_key, (id, had)); return Ok(None) }
+  let _ = owner.failover.handoff_pieces.remove(buf_key)
   let text = match base_codec::base64_decode(had.join("")) { Some(bytes) => bytes.to_string(); None => "" }
   match base_codec::json_parse(text) { Ok(whole) => Ok(Some(whole)); Err(_) => Err("its pieces make no request") }
 }
@@ -224,11 +311,31 @@ fn handoff_whole(owner : TurnOwner, peer : String, one : base_codec::Json) -> Re
 /// Who has here what was owed to session `named`: that one itself, or the session that `threads` went on to from it, with which of the ones
 /// before it (`chain`) `named` is, the next after one of station `peer`. Of each the record that it came by: null for one that came with
 /// its files. None: nobody here. An error: not told yet, as that session did not begin here.
-fn handoff_taker_of(db : sql_db::Db, data : String, peer : String, ws : String, named : String, threads : Array[base_codec::Json]) -> Result[Option[(String, base_codec::Json, Option[Int])], String] {
+fn handoff_taker_of(db : sql_db::Db, data : String, peer : String, ws : String, named : String, threads : Array[base_codec::Json], req_handoff_id~ : String = "") -> Result[Option[(String, base_codec::Json, Option[Int])], String] {
   if named == "" { return Ok(None) }
   // (a session of the station's own workspace may name none: so does one that came with its files)
   let home = failover_home_ws(None, data).unwrap_or("")
-  if handoff_ws_of(db, named)? is Some(at) && ws_or_home(base_codec::json_str(at), home) == ws { return Ok(Some((named, handoff_record(handoff_in_path(data, named))?.unwrap_or(base_codec::json_null()), None))) }
+  if handoff_ws_of(db, named)? is Some(at) {
+    let in_rec_opt = handoff_record(handoff_in_path(data, named))?
+    if at == "coming:" + ws && req_handoff_id != "" && in_rec_opt is Some(m) && handoff_is_preserved_connect(m) && field(m, "handoffId") != req_handoff_id {
+      if handoff_chain_hop_index(m, named, peer, req_handoff_id=req_handoff_id).is_some() {
+        return Err("the session that its threads went on to did not begin here yet")
+      }
+    }
+    let staged_ok = at == "coming:" + ws && match in_rec_opt {
+      Some(m) => { let st = field(m, "state"); (st == "prepared" || st == "active") && handoff_is_preserved_connect(m) && field(prop(m, "origin"), "station") == peer }
+      None => false
+    }
+    if ws_or_home(base_codec::json_str(at), home) == ws || staged_ok {
+      if req_handoff_id != "" && in_rec_opt is Some(m) && field(m, "handoffId") != req_handoff_id {
+        if let Some(i) = handoff_chain_hop_index(m, named, peer, req_handoff_id=req_handoff_id) {
+          if field(m, "state") != "active" { return Err("the session that its threads went on to did not begin here yet") }
+          return Ok(Some((named, m, Some(i))))
+        }
+      }
+      return Ok(Some((named, in_rec_opt.unwrap_or(base_codec::json_null()), None)))
+    }
+  }
   for th in threads {
     let here = "SELECT m.session FROM threads t JOIN thread_sessions m ON m.thread=t.id AND m.left_at IS NULL JOIN sessions s ON s.key=m.session AND COALESCE(NULLIF(s.ws,''),?4)=?3 WHERE t.channel=?1 AND t.thread_ts=?2"
     for r in ix(db.all(here, [prop(th, "channel"), prop(th, "threadTs"), base_codec::json_str(ws), base_codec::json_str(home)]))? {
@@ -249,24 +356,83 @@ fn handoff_taker_of(db : sql_db::Db, data : String, peer : String, ws : String, 
 /// record as the session is let go of here, with nothing between them: another station's letter is written off this actor. An error: not
 /// yet, it is held here still, and this is done again (`handoff_move_of`), which adds what came meanwhile. `stopped`: a person stopped its
 /// turn as it moved.
-fn handoff_threads_go(db : sql_db::Db, owner : TurnOwner, rec : base_codec::Json, now_ms : Int64, stopped~ : Bool = false, w_opt~ : Option[World] = None) -> Result[base_codec::Json, String] {
+fn handoff_threads_go(
+  db : sql_db::Db,
+  owner : TurnOwner,
+  rec : base_codec::Json,
+  now_ms : Int64,
+  stopped~ : Bool = false,
+  w_opt~ : Option[World] = None,
+  remoting~ : Option[Remoting] = None,
+  home_ws~ : String = "",
+) -> Result[base_codec::Json, String] {
   let key = field(rec, "session")
-  let ws = match handoff_ws_of(db, key)? { Some(at) if at != "" => at; _ => field(rec, "workspace") }
+  let ws = match handoff_ws_of(db, key)? { Some(at) if at != "" && !handoff_ws_is_inactive(at) => at; _ => field(rec, "workspace") }
   if ws == "" { return Err("the workspace it was in is not known") }
   let again = field(rec, "state") == "activating"
+  let preserve_session = prop(rec, "preserveSession") is Bool(true)
+  let to = field(rec, "to")
+  let primary_thread_a = handoff_json_i64(rec, "primaryThreadA", 0L)
+  let primary_thread_b = handoff_json_i64(rec, "primaryThreadB", 0L)
+  let handoff_id = field(rec, "handoffId")
   let mut going = rec
-  handoff_connect_retire_in_actor(db, owner, key, ws, now_ms, w_opt~, first=fn(t : sql_db::Db) -> Result[Unit, String] {
-    let msgs : Array[base_codec::Json] = []
-    let kept : Map[String, Bool] = Map::new()
-    let keep = fn(m : base_codec::Json) -> Unit {
-      let id = [field(m, "channel"), field(m, "threadTs"), field(m, "ts"), field(m, "author")].join("\u{0000}")
-      if !kept.contains(id) { kept.set(id, true); msgs.push(m) }
-    }
-    if again { for m in values(prop(rec, "triggeringMessages")) { keep(m) } }
-    for m in handoff_owed(t, key, waiting_only=again || stopped || field(rec, "reason") == "model_change")? { keep(m) }
-    going = with_key(with_key(rec, "state", base_codec::json_str("activating")), "triggeringMessages", base_codec::json_arr(msgs))
-    if handoff_write_json(handoff_out_path(owner.data, key), going) { Ok(()) } else { Err("that its threads go could not be written") }
-  })?
+  handoff_connect_retire_in_actor(
+    db, owner, key, ws, now_ms, w_opt~,
+    preserve_session~, to~, primary_thread_a~, primary_thread_b~, handoff_id~, thread_map_json=prop(rec, "threadMap"), remoting~, home_ws~,
+    first=fn(t : sql_db::Db) -> Result[Unit, String] {
+      let msgs : Array[base_codec::Json] = []
+      let kept : Map[String, Bool] = Map::new()
+      let keep = fn(m : base_codec::Json) -> Unit {
+        let src_tid = handoff_json_i64(m, "sourceThreadId", 0L)
+        let src_n = handoff_json_i64(m, "sourceN", 0L)
+        let id = [
+          if src_tid > 0L { src_tid.to_string() } else { "" },
+          if src_n > 0L { src_n.to_string() } else { "" },
+          field(m, "channel"), field(m, "threadTs"), field(m, "ts"), field(m, "author"),
+        ].join("\u{0000}")
+        if !kept.contains(id) { kept.set(id, true); msgs.push(m) }
+      }
+      let db_retired = match handoff_ws_of(t, key)? { Some(at) => handoff_ws_is_inactive(at); None => true }
+      let carry_prev = again && db_retired
+      if (if preserve_session { carry_prev } else { again }) { for m in values(prop(rec, "triggeringMessages")) { keep(m) } }
+      let retry_waiting_only = if preserve_session { carry_prev } else { again }
+      for m in handoff_owed(t, key, waiting_only=retry_waiting_only || stopped || field(rec, "reason") == "model_change")? { keep(m) }
+      let mut next = with_key(with_key(rec, "state", base_codec::json_str("activating")), "triggeringMessages", base_codec::json_arr(msgs))
+      if preserve_session {
+        let in_rec_opt = handoff_record(handoff_in_path(owner.data, key))?
+        let in_here = match in_rec_opt { Some(ir) => field(ir, "here"); None => "" }
+        let prev_de = if carry_prev { values(prop(rec, "deltaEntries")) } else { [] }
+        let prev_dl = if carry_prev { values(prop(rec, "deltaLetters")) } else { [] }
+        let prev_df = if carry_prev { values(prop(rec, "deltaDeferredFiles")) } else { [] }
+        let prev_dwms = if carry_prev { values(prop(rec, "deltaWatermarks")) } else { [] }
+        let (de, dl, ddf, delta_wms, delta_pending) = handoff_connect_deltas_in_tx(t, values(prop(rec, "exportedWatermarks")), prev_de, prev_dl, prev_deferred=prev_df, session_key=key, origin_station=in_here, prev_delta_wms=prev_dwms)?
+        let prev_cc = if carry_prev { values(prop(rec, "deltaClosedCards")) } else { [] }
+        let prev_ch = if carry_prev { values(prop(rec, "deltaCardChoices")) } else { [] }
+        let (dcc, dch, dmetas, tail_bytes) = handoff_connect_tail_deltas_in_tx(t, values(prop(rec, "exportedWatermarks")), prev_cc, prev_ch)?
+        next = with_key(with_key(next, "deltaEntries", base_codec::json_arr(de)), "deltaLetters", base_codec::json_arr(dl))
+        next = with_key(next, "deltaDeferredFiles", base_codec::json_arr(ddf))
+        next = with_key(with_key(next, "deltaClosedCards", base_codec::json_arr(dcc)), "deltaCardChoices", base_codec::json_arr(dch))
+        next = with_key(next, "deltaThreadMetas", base_codec::json_arr(dmetas))
+        next = with_key(with_key(next, "deltaWatermarks", base_codec::json_arr(delta_wms)), "deltaPending", base_codec::json_bool(delta_pending || tail_bytes > HANDOFF_CONNECT_PAGE_MAX_BYTES))
+        let delta_edits = if carry_prev { values(prop(rec, "deltaStagedEdits")) } else { [] }
+        for ed in handoff_connect_read_staged_edits(t, key)? { delta_edits.push(ed) }
+        next = with_key(next, "deltaStagedEdits", base_codec::json_arr(delta_edits))
+        let delta_vers = if carry_prev { values(prop(rec, "deltaEditVersions")) } else { [] }
+        for dv in handoff_connect_read_edit_versions_in_tx(t, key)? { delta_vers.push(dv) }
+        next = with_key(next, "deltaEditVersions", base_codec::json_arr(delta_vers))
+        let delta_live = if carry_prev { values(prop(rec, "deltaLiveEdits")) } else { [] }
+        for le in handoff_connect_read_live_edits(t, key)? { delta_live.push(le) }
+        next = with_key(next, "deltaLiveEdits", base_codec::json_arr(delta_live))
+        let conf_ids = match in_rec_opt {
+          Some(in_rec) => handoff_connect_collect_confirmed_ids(handoff_connect_reconcile_in_record_in_db(t, key, in_rec))
+          None => []
+        }
+        next = with_key(next, "confirmedHandoffIds", base_codec::json_arr(conf_ids))
+      }
+      going = next
+      if handoff_write_json(handoff_out_path(owner.data, key), going) { Ok(()) } else { Err("that its threads go could not be written") }
+    },
+  )?
   Ok(going)
 }
 
@@ -274,18 +440,51 @@ fn handoff_threads_go(db : sql_db::Db, owner : TurnOwner, rec : base_codec::Json
 /// edited since its thread is here, as that edit came here alone. A letter comes where one to it here would (`letter_thread`), and what was
 /// said in a still.fail chat into its own one. `by`: who said what names nobody. Told once that is committed: that the threads `touched`
 /// changed, and the rows `told`.
-fn handoff_take_in_tx(t : sql_db::Db, key : String, m : base_codec::Json, by : String, now_ms : Int64, touched : Array[Int64], told : Array[base_codec::Json]) -> Result[Unit, sql_db::SqlError] {
+fn handoff_take_in_tx(
+  t : sql_db::Db, key : String, m : base_codec::Json, by : String, now_ms : Int64, touched : Array[Int64], told : Array[base_codec::Json],
+  reset_stale~ : Bool = false, skip_edit~ : Bool = false, dst_tid_opt~ : Option[Int64] = None, dst_n_opt~ : Option[Int64] = None, only_existing~ : Bool = false,
+) -> Result[Unit, sql_db::SqlError] {
   let (k, ts, now) = (base_codec::json_str(key), field(m, "ts"), sql_db::int64_to_json(now_ms))
   if ts == "" { return Ok(()) }
   let author = optional(field(m, "author")).unwrap_or(by)
   let (text, files) = (field(m, "text"), nullable_text(field(m, "attachments")))
   let touches = fn(tid : Int64) -> Unit { if !touched.contains(tid) { touched.push(tid) } }
+  let base_ts = handoff_connect_base_ts(ts)
+  let base_ts_j = base_codec::json_str(base_ts)
+  let (ts_lo, ts_hi) = handoff_connect_ts_disambig_bounds(base_ts)
+  let (ts_lo_j, ts_hi_j) = (base_codec::json_str(ts_lo), base_codec::json_str(ts_hi))
+  let deliver_let = fn(ltid : Int64, ln : Int64, joined : base_codec::Json) -> Result[Unit, sql_db::SqlError] {
+    let added = station_store::deliver_letter_in_tx(t, ltid, ln, key, now_ms)?
+    if !added && reset_stale {
+      let _ = t.run("UPDATE letter_deliveries SET delivered_at=NULL WHERE thread=?1 AND n=?2 AND session=?3 AND delivered_at > 0 AND delivered_at <= ?4", [sql_db::int64_to_json(ltid), sql_db::int64_to_json(ln), k, joined])?
+    }
+    touches(ltid)
+    Ok(())
+  }
   if handoff_is_letter(m) {
-    let had = "SELECT l.thread,l.n FROM thread_sessions m CROSS JOIN letters l ON l.thread=m.thread AND l.ts=?2 AND l.author=?3 WHERE m.session=?1 AND m.left_at IS NULL LIMIT 1"
-    if let Some(r) = t.first(had, [k, base_codec::json_str(ts), base_codec::json_str(author)])? {
-      let _ = station_store::deliver_letter_in_tx(t, row_id(r, "thread")?, row_id(r, "n")?, key, now_ms)?
-      touches(row_id(r, "thread")?)
+    if let Some(dtid) = dst_tid_opt {
+      let joined = match t.first("SELECT m.joined_at FROM thread_sessions m WHERE m.session=?1 AND m.thread=?2 AND m.left_at IS NULL LIMIT 1", [k, sql_db::int64_to_json(dtid)])? {
+        Some(r) => sql_db::row_val(r, "joined_at")
+        None => return Ok(())
+      }
+      let dtid_j = sql_db::int64_to_json(dtid)
+      let found = match dst_n_opt {
+        Some(dn) if dn > 0L => t.first("SELECT l.thread,l.n FROM letters l WHERE l.thread=?1 AND l.n=?2 AND (l.ts=?3 OR l.ts=?4 OR (l.ts>=?5 AND l.ts<?6)) LIMIT 1", [dtid_j, sql_db::int64_to_json(dn), base_codec::json_str(ts), base_ts_j, ts_lo_j, ts_hi_j])?
+        _ => None
+      }
+      let hit = match found {
+        Some(r) => Some(r)
+        None => t.first("SELECT l.thread,l.n FROM letters l WHERE l.thread=?1 AND (l.ts=?2 OR l.ts=?3 OR (l.ts>=?4 AND l.ts<?5)) AND l.author=?6 ORDER BY l.n ASC LIMIT 1", [dtid_j, base_codec::json_str(ts), base_ts_j, ts_lo_j, ts_hi_j, base_codec::json_str(author)])?
+      }
+      if let Some(r) = hit { return deliver_let(row_id(r, "thread")?, row_id(r, "n")?, joined) }
+      if only_existing { return Ok(()) }
+      append_letter(t, dtid_j, author, text, "in", field(m, "title"), now_ms, attachments=files, link=field(m, "link"), ts~, to=[key], told~)?
+      touches(dtid)
       return Ok(())
+    }
+    let had = "SELECT l.thread,l.n,m.joined_at FROM thread_sessions m CROSS JOIN letters l ON l.thread=m.thread AND l.ts=?2 AND l.author=?3 WHERE m.session=?1 AND m.left_at IS NULL LIMIT 1"
+    if let Some(r) = t.first(had, [k, base_codec::json_str(ts), base_codec::json_str(author)])? {
+      return deliver_let(row_id(r, "thread")?, row_id(r, "n")?, sql_db::row_val(r, "joined_at"))
     }
     let comes = "SELECT t.id FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL ORDER BY (t.home=m.session) DESC,t.id DESC LIMIT 1"
     if let Some(r) = t.first(comes, [k])? {
@@ -294,31 +493,75 @@ fn handoff_take_in_tx(t : sql_db::Db, key : String, m : base_codec::Json, by : S
     }
     return Ok(())
   }
-  let own = if prop(m, "own") is Bool(true) {
-    let (room, _) = conversation_chat_in_tx(t, key, author, "", now_ms)?
-    let _ = join_chat(t, room, key, now_ms)?
-    sql_db::int64_to_json(room)
-  } else { base_codec::json_null() }
-  let its = "SELECT t.id,m.joined_at FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND CASE WHEN ?4 IS NULL THEN t.channel=?2 AND t.thread_ts=?3 ELSE t.id=?4 END LIMIT 1"
-  let (tid, since) = match t.first(its, [k, prop(m, "channel"), prop(m, "threadTs"), own])? { Some(r) => (row_id(r, "id")?, sql_db::row_val(r, "joined_at")); None => return Ok(()) }
+  let (tid, since) = match dst_tid_opt {
+    Some(dtid) => match t.first("SELECT t.id,m.joined_at FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND t.id=?2 LIMIT 1", [k, sql_db::int64_to_json(dtid)])? {
+      Some(r) => (row_id(r, "id")?, sql_db::row_val(r, "joined_at"))
+      None => return Ok(())
+    }
+    None => {
+      let own = if prop(m, "own") is Bool(true) {
+        let ch = { let c = field(m, "channel"); if c != "" { c } else { "CHAT" } }
+        let tts = field(m, "threadTs")
+        let exact = if tts != "" {
+          t.first("SELECT t.id FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND t.surface IN ('chat','stillfail','ember') AND t.channel=?2 AND t.thread_ts=?3 LIMIT 1", [k, base_codec::json_str(ch), base_codec::json_str(tts)])?
+        } else { None }
+        match exact {
+          Some(r) => sql_db::row_val(r, "id")
+          None => {
+            let (room, _) = conversation_chat_in_tx(t, key, author, "", now_ms)?
+            let _ = join_chat(t, room, key, now_ms)?
+            sql_db::int64_to_json(room)
+          }
+        }
+      } else { base_codec::json_null() }
+      let its = "SELECT t.id,m.joined_at FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND CASE WHEN ?4 IS NULL THEN t.channel=?2 AND t.thread_ts=?3 ELSE t.id=?4 END LIMIT 1"
+      match t.first(its, [k, prop(m, "channel"), prop(m, "threadTs"), own])? { Some(r) => (row_id(r, "id")?, sql_db::row_val(r, "joined_at")); None => return Ok(()) }
+    }
+  }
   let tid_j = sql_db::int64_to_json(tid)
-  let n = match t.first("SELECT n, author_kind, author, text, attachments, quotes FROM entries WHERE thread=?1 AND ts=?2 LIMIT 1", [tid_j, base_codec::json_str(ts)])? {
+  let hit_entry = match (dst_tid_opt, dst_n_opt) {
+    (Some(_), Some(dn)) if dn > 0L => t.first("SELECT n, author_kind, author, text, attachments, quotes FROM entries WHERE thread=?1 AND n=?2 AND kind='message' AND (ts=?3 OR ts=?4 OR (ts>=?5 AND ts<?6)) LIMIT 1", [tid_j, sql_db::int64_to_json(dn), base_codec::json_str(ts), base_ts_j, ts_lo_j, ts_hi_j])?
+    _ => None
+  }
+  let found_entry = match hit_entry {
+    Some(r) => Some(r)
+    None => if dst_tid_opt.is_some() {
+      t.first("SELECT n, author_kind, author, text, attachments, quotes FROM entries WHERE thread=?1 AND (ts=?2 OR ts=?3 OR (ts>=?4 AND ts<?5)) AND kind='message' ORDER BY n ASC LIMIT 1", [tid_j, base_codec::json_str(ts), base_ts_j, ts_lo_j, ts_hi_j])?
+    } else {
+      t.first("SELECT n, author_kind, author, text, attachments, quotes FROM entries WHERE thread=?1 AND ts=?2 LIMIT 1", [tid_j, base_codec::json_str(ts)])?
+    }
+  }
+  let n = match found_entry {
     // (one that is here from before)
     Some(r) => {
-      let edited = t.first("SELECT 1 FROM entries WHERE thread=?1 AND target=?2 AND kind='edit' AND at>=?3 LIMIT 1", [tid_j, sql_db::row_val(r, "n"), since])?
-      if edited.is_none() { let _ = edit_message_in_tx(t, tid, r, text, now_ms, author~, files~)? }
+      if !skip_edit {
+        let edited = t.first("SELECT 1 FROM entries WHERE thread=?1 AND target=?2 AND kind='edit' AND at>=?3 LIMIT 1", [tid_j, sql_db::row_val(r, "n"), since])?
+        if edited.is_none() { let _ = edit_message_in_tx(t, tid, r, text, now_ms, author~, files~)? }
+      }
       sql_db::row_val(r, "n")
     }
     None => {
+      if only_existing { return Ok(()) }
       let next = match t.first("SELECT COALESCE(MAX(n),0)+1 AS n FROM entries WHERE thread=?1", [tid_j])? { Some(r) => sql_db::row_val(r, "n"); None => base_codec::json_int(1) }
       let _ = t.run(
         "INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, attachments, quotes, at) VALUES(?1,?2,'message',?3,'person',?4,?5,?6,?7,?8)",
         [tid_j, next, base_codec::json_str(ts), base_codec::json_str(author), base_codec::json_str(text), files, nullable_text(field(m, "quotes")), now],
       )?
+      let next_i64 = match next { Num(d, _) => d.to_int64(); _ => 0L }
+      if ts != "" && next_i64 > 0L {
+        let _ = flush_pending_edits_for_ts_in_tx(t, tid, ts, next_i64, now_ms)?
+      }
       next
     }
   }
-  let _ = t.run("INSERT OR IGNORE INTO deliveries(session, thread, n, delivered_at) VALUES(?1,?2,?3,NULL)", [k, tid_j, n])?
+  let _ = if reset_stale {
+    t.run(
+      "INSERT INTO deliveries(session, thread, n, delivered_at) VALUES(?1,?2,?3,NULL) ON CONFLICT(session, thread, n) DO UPDATE SET delivered_at=NULL WHERE deliveries.delivered_at > 0 AND deliveries.delivered_at <= ?4",
+      [k, tid_j, n, since],
+    )?
+  } else {
+    t.run("INSERT OR IGNORE INTO deliveries(session, thread, n, delivered_at) VALUES(?1,?2,?3,NULL)", [k, tid_j, n])?
+  }
   touches(tid)
   Ok(())
 }

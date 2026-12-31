@@ -162,6 +162,8 @@ fn admit_member_write(w : World, db : sql_db::Db, owner : TurnOwner, raw : host_
     Err(e) => { unread(e); return None }
   }
   if targets.length() == 0 { return Some(ask) }
+  let p = path.split("/")
+  let is_post_threads = ask.method == "POST" && p.length() == 2 && p[1] == "threads"
   let keys : Array[String] = []
   for target in targets {
     let (key,gone) = target
@@ -170,7 +172,8 @@ fn admit_member_write(w : World, db : sql_db::Db, owner : TurnOwner, raw : host_
     // record survives a restart. After show, unseen supplies the real moved.
     // Zero-file handoff only blocks member writes once Fence 2 commits `handed_over` (`gone`),
     // so probing/staging on single-station or unreachable-peer workspaces never false-409s writes.
-    if gone || station_moving_here(owner,key) {
+    // For `POST /threads`, also block during `routing`/`activating` (Dekker fence with run export).
+    if gone || station_moving_here(owner,key) || (is_post_threads && owner.failover.handoff_in_flight.contains(key) && handoff_out_is_switching(owner.data,key)) {
       let r = chat_moving()
       ask.answer(r.status,"application/json",r.body)
       return None

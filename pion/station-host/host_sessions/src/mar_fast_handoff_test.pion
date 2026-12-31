@@ -65,7 +65,7 @@ fn MfhStation::take(self : MfhStation, native : Bool, name : String, reason : St
 // What a station says of itself: `turns` under way, a MAR account, whether that account runs Fast (`fast`),
 // and whether the station itself supports `sessionMarSpeedHandoff` (`modern`, distinct from MAR binary version / `marFast`).
 fn mfh_describes(turns : Int, fast : Bool, modern~ : Bool = true) -> base_codec::Json {
-  sched_j("{\"mode\":\"full\",\"sessions\":true,\"connectRouteCas\":true,\"sessionHandoff\":true,\"sessionChatHandoff\":true," +
+  sched_j("{\"mode\":\"full\",\"sessions\":true,\"connectRouteCas\":true,\"sessionHandoff\":true,\"sessionChatHandoff\":true,\"" + HANDOFF_CONNECT_HISTORY_FLAG + "\":true," +
     (if modern { "\"" + HANDOFF_MAR_SPEED_FLAG + "\":true," } else { "" }) +
     "\"load\":{\"running\":{\"turns\":" + turns.to_string() +
     "}},\"scheduling\":{\"accountSummary\":[{\"runtime\":\"mar\",\"billing\":\"prepaid\",\"usable\":true,\"usableCount\":1,\"models\":[\"" + MFC_MODEL + "\"]" + (if fast { ",\"marFast\":true" } else { "" }) + "}]}}")
@@ -73,13 +73,14 @@ fn mfh_describes(turns : Int, fast : Bool, modern~ : Bool = true) -> base_codec:
 
 fn mfh_connect_job(dir : String, key : String, reason : String, to : Array[(String, String)], runtime : String, speed : String, fast : Option[Bool]) -> CrossStationHandoffJob {
   let job = csh_make_job(dir, key, reason, to, MFC_NOW)
-  let threads = ImmArray::from_array([HandoffThreadSpec::{ ..job.threads[0], thread_ts: "om_" + key }])
+  let threads = ImmArray::from_array([HandoffThreadSpec::{ ..job.threads[0], thread_id: 0L, thread_ts: "om_" + key }])
   CrossStationHandoffJob::{ ..job, runtime, model: MFC_MODEL, speed, fast, threads, explicit_to: if reason == "manual" { to[0].0 } else { "" } }
 }
 
 test "mar fast: a Connect chat handed over says its Fast turned off apart from never chosen, whoever moves it" (w : World) {
   station_sys::set_world(w)
   let from = csh_test_dir("mar-fast-from")
+  let from_db = csh_chat_db(from)
   let to = mfh_station("connect", "sub", MFH_SUB, MAR_FAST)
   let route = fn(_ : String, _ : String, _ : String, _ : String, _ : String) -> Result[Unit, String] { Ok(()) }
   for reason in ["rate_limit", "manual"] {
@@ -102,7 +103,7 @@ test "mar fast: a Connect chat handed over says its Fast turned off apart from n
         let sent : Array[base_codec::Json] = []
         let _ = execute_cross_station_handoff_with(mfh_connect_job(from, "sess-" + runtime, reason, [("station-b", "Station B")], runtime, "", pair.0), fn(_ : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
           if field(req, "method") != HANDOFF_PREPARE {
-            return Ok(sched_j("{\"connectRouteCas\":true,\"sessionHandoff\":true,\"load\":{\"running\":{\"turns\":0}},\"scheduling\":{\"accountSummary\":[{\"runtime\":\"" + runtime + "\",\"usable\":true,\"models\":[\"" + MFC_MODEL + "\"]}]}}"))
+            return Ok(sched_j("{\"connectRouteCas\":true,\"sessionHandoff\":true,\"" + HANDOFF_CONNECT_HISTORY_FLAG + "\":true,\"load\":{\"running\":{\"turns\":0}},\"scheduling\":{\"accountSummary\":[{\"runtime\":\"" + runtime + "\",\"usable\":true,\"models\":[\"" + MFC_MODEL + "\"]}]}}"))
           }
           sent.push(prop(req, "session"))
           Err(NO_ACCOUNT_THERE)
@@ -112,6 +113,7 @@ test "mar fast: a Connect chat handed over says its Fast turned off apart from n
       }
     }
   }
+  from_db.close()
   (to.close)()
   let _ = (station_jobs::sys_fs().remove_dir_all)(from)
 }
@@ -268,6 +270,7 @@ test "mar fast: hand-over keeps explicit off across runtimes, speed standard bef
   }
   // Codex -> MAR (when Codex is disabled on target): explicit off/standard must survive and never run at priority tier.
   let from = csh_test_dir("mar-fast-codex-origin")
+  let from_db = csh_chat_db(from)
   let prof = "{\"id\":\"sub\",\"runtime\":\"codex\",\"runtimes\":[\"codex\",\"mar\"],\"home\":\"homes/sub\",\"access\":{\"kind\":\"subscription\"},\"fast\":true,\"models\":[\"gpt-6.3-astra\"]}"
   let to = mfh_station("codex-to-mar", "sub", prof, MAR_FAST)
   ds_write(to.dir + "/config.json", "{\"disabledRuntimes\":[\"codex\"],\"profiles\":[" + prof + "],\"connects\":[{\"id\":\"feishu-1\",\"kind\":\"feishu\",\"workspace\":\"ws-1\",\"mode\":\"multi-session\",\"enabled\":true}]}")
@@ -295,6 +298,7 @@ test "mar fast: hand-over keeps explicit off across runtimes, speed standard bef
       }
     }
   }
+  from_db.close()
   (to.close)()
   let _ = (station_jobs::sys_fs().remove_dir_all)(from)
 }
@@ -413,7 +417,7 @@ test "mar fast: hand-over to a hand-picked station refuses explicit Fast on NoMa
     // Connect plain manual move
     let sent_con : Array[base_codec::Json] = []
     let cjob = CrossStationHandoffJob::{ ..mfh_connect_job(dir_a, "con-plain-" + n.to_string(), "manual", [("maple", "Maple")], "mar", "fast", Some(true)), model: "gpt-6-astra", title: "KeepCon" }
-    let cdesc = with_key(with_key(desc, "connectRouteCas", base_codec::json_bool(true)), "sessionHandoff", base_codec::json_bool(true))
+    let cdesc = with_key(with_key(with_key(desc, "connectRouteCas", base_codec::json_bool(true)), "sessionHandoff", base_codec::json_bool(true)), HANDOFF_CONNECT_HISTORY_FLAG, base_codec::json_bool(true))
     let _ = execute_cross_station_handoff_with(cjob, fn(_dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
       if field(req, "method") == CONNECT_DESCRIBE_METHOD { return Ok(cdesc) }
       if field(req, "method") == HANDOFF_PREPARE { sent_con.push(prop(req, "session")); return Err(NO_ACCOUNT_THERE) }
