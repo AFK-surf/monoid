@@ -14,11 +14,7 @@ fn jt_job(name : String, state : String, watch : Bool, port : Bool) -> base_code
 }
 
 fn jt_text(jobs : Array[base_codec::Json], lang : String) -> String {
-  match jobs_text(base_codec::json_arr(jobs), lang) {
-    base_codec::Json::Str(s) => s
-    base_codec::Json::Null => ""
-    _ => panic("jobs_text answers a string or null")
-  }
+  jobs_text(base_codec::json_arr(jobs), lang).unwrap_or("")
 }
 
 test "jobs_text: one watch keeps its name" {

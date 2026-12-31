@@ -105,6 +105,7 @@ pub enum TypedView {
   LockPrompts(TypedLockPromptsView)
   StationRates(TypedStationRatesView)
   SlackApp(TypedSlackAppView)
+  AgentCard(TypedAgentCardView)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -658,6 +659,7 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::LockPrompts(x), TypedView::LockPrompts(y)) => x == y
     (TypedView::StationRates(x), TypedView::StationRates(y)) => x == y
     (TypedView::SlackApp(x), TypedView::SlackApp(y)) => x == y
+    (TypedView::AgentCard(x), TypedView::AgentCard(y)) => x == y
     _ => false
   }
 }
