@@ -18,7 +18,7 @@ enum ForwardDone {
   FeishuCap(String)
   Press(WaitPool, SlackPressJob, SlackPressJob, Option[(SlackAnswered, String)])
   Cap(WaitPool, SlackPressJob, SlackPressJob, SlackPressJob, SlackAnswered, String)
-  Ack(Option[Channel[Bool]])
+  Ack(Option[Channel[host_connects::InboundAck]])
 }
 
 // Its station took the event (`ok`) or not; `tell`: what whoever pressed is told of why not, where it said so.
@@ -422,7 +422,7 @@ fn maybe_forward_connect_inbound(
   let is_message = ev.kind == "slack" || ev.kind == "feishu" || ev.kind == "group" || ev.kind == "plugin"
   if is_message && is_told_bot_notice(remoting.told_bots, ev.author, ev.text) {
     // (another station's bot's notice: settled, nothing kept)
-    match ev.ack { Some(ch) => { let _ = ch.send(true) }; None => () }
+    match ev.ack { Some(ch) => { let _ = ch.send(host_connects::InboundAck::Taken) }; None => () }
     return ConnectInboundRoute::Handled
   }
   let entry = match entry_opt {
@@ -609,7 +609,7 @@ fn dispatch_connect_inbound_with_cb(
     ForwardFailed => {
       match cb { Some(d) => d.done(false); None => () }
       // (a Telegram update no station took is not acked: it comes again)
-      match ev.ack { Some(ch) => { let _ = ch.send(false) }; None => () }
+      match ev.ack { Some(ch) => { let _ = ch.send(host_connects::InboundAck::Refused) }; None => () }
       false
     }
     Local => {
@@ -696,7 +696,7 @@ fn FeishuQuotedFetchJob::run(self : FeishuQuotedFetchJob, w : World) -> Unit {
 }
 
 // The first event belongs to the job. Only events that joined the fetch are in the table.
-fn reject_feishu_quoted(key : String, ack : Option[Channel[Bool]]) -> Unit {
+fn reject_feishu_quoted(key : String, ack : Option[Channel[host_connects::InboundAck]]) -> Unit {
   let waiters = feishu_quoted_finish_inflight(key)
   close_inbound_ack(ack)
   for ev in waiters { close_inbound_ack(ev.ack) }
@@ -735,7 +735,7 @@ fn finish_connect_inbound_with_quoted(
     ForwardFailed => {
       if is_feishu_card { host_connects::feishu_card_delivery_done(card_ts, false) }
       // (not taken: the platform gives it again)
-      match ev.ack { Some(ch) => { let _ = ch.send(false) }; None => () }
+      match ev.ack { Some(ch) => { let _ = ch.send(host_connects::InboundAck::Refused) }; None => () }
       false
     }
     Local => {
@@ -748,7 +748,7 @@ fn finish_connect_inbound_with_quoted(
 
 fn handle_telegram_pair(w : World, owner : TurnOwner, ev : host_connects::ConnectInboundEvent) -> Bool {
   let ok = telegram_redeem(w, owner.data, ev)
-  match ev.ack { Some(ch) => { let _ = ch.send(ok) }; None => () }
+  match ev.ack { Some(ch) => { let _ = ch.send(if ok { host_connects::InboundAck::Taken } else { host_connects::InboundAck::Refused }) }; None => () }
   if ok { owner.rooms.schedule_publish_overview() }
   ok
 }
@@ -820,7 +820,7 @@ fn fail_pending_item_callback(w : World, pool : WaitPool, item : PendingInboundI
   match item {
     PendingInboundItem::Direct(ev, cb, _) => {
       match cb { Some(d) => d.done(false); None => () }
-      match ev.ack { Some(ch) => { let _ = ch.send(false) }; None => () }
+      match ev.ack { Some(ch) => { let _ = ch.send(host_connects::InboundAck::Refused) }; None => () }
     }
     PendingInboundItem::SlackLoginCode(slc) => { let _ = pool.submit(SlackPress(slc.err_job)) }
     _ => ()

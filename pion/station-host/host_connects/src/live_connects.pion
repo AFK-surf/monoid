@@ -21,7 +21,7 @@ pub struct ConnectInboundEvent {
   pub bind_profile : String
   pub explicit_runtime : String
   pub explicit_model : String
-  pub ack : Option[Channel[Bool]]
+  pub ack : Option[Channel[InboundAck]]
   pub files_json : String
   pub quoted : String
   pub from_bot : Bool

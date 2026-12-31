@@ -1,19 +1,19 @@
 #!/bin/bash
-# Fetch and verify the pinned Skydive v0.2.6 native helper archive anonymously (fail-closed).
+# Fetch and verify the pinned Skydive v0.2.7 native helper archive anonymously (fail-closed).
 #
 # Usage:
 #   bash pion/app/scripts/fetch-skydive.sh <darwin-arm64|windows-x64|linux-x64> <dest-dir>
 #
 # Environment overrides:
 #   MONOID_SKYDIVE_DIR        Use a local directory containing the archive (or unpacked helper files).
-#   SKYDIVE_RELEASE_BASE_URL  Override base URL (default: https://monoid.garden/s3/afk-ai/skydive-releases/v0.2.6).
+#   SKYDIVE_RELEASE_BASE_URL  Override base URL (default: https://monoid.garden/s3/afk-ai/skydive-releases/v0.2.7).
 #   SKYDIVE_ALLOW_HTTP_LOCAL  Set to 1 to allow http://127.0.0.1 or http://localhost in tests.
 #   SKYDIVE_SKIP_DOWNLOAD=1   Fail if local archive is missing (used by tests).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-TAG="v0.2.6"
-DEFAULT_BASE_URL="https://monoid.garden/s3/afk-ai/skydive-releases/v0.2.6"
+TAG="v0.2.7"
+DEFAULT_BASE_URL="https://monoid.garden/s3/afk-ai/skydive-releases/v0.2.7"
 NOTICES_FILE="THIRD_PARTY_NOTICES"
 BASE_URL="${SKYDIVE_RELEASE_BASE_URL:-$DEFAULT_BASE_URL}"
 BASE_URL="${BASE_URL%/}"
@@ -27,18 +27,18 @@ fi
 
 case "$TARGET" in
   darwin-arm64)
-    ASSET="skydive-v0.2.6-darwin-arm64.tar.gz"
-    EXPECTED_SHA256="16cd90d57b4756585b27a6bb089909ff901d2208a0dbe2165cae444e2aa4d071"
+    ASSET="skydive-v0.2.7-darwin-arm64.tar.gz"
+    EXPECTED_SHA256="a3e4604de73089967890a912c3abe1b121a0995a52ac31c085df08809a78ffc2"
     HOST_BIN="SkydiveHost"
     ;;
   windows-x64)
-    ASSET="skydive-v0.2.6-windows-x64.zip"
-    EXPECTED_SHA256="8ec17c55c6d1550135f42007348bf7ce6010aa6285f3aac50ad1a4cbf3cace16"
+    ASSET="skydive-v0.2.7-windows-x64.zip"
+    EXPECTED_SHA256="30d5caedc595c59ecaa753003031b40e980d93ad45a27491c94f16ddfdfebdc2"
     HOST_BIN="SkydiveHost.exe"
     ;;
   linux-x64)
-    ASSET="skydive-v0.2.6-linux-x64.tar.gz"
-    EXPECTED_SHA256="901c33b4cc33c709252d5aada2386fc2fad7115c46d7d2c6c1d5eb875f104d89"
+    ASSET="skydive-v0.2.7-linux-x64.tar.gz"
+    EXPECTED_SHA256="4db1aad46e122fba692c5a4ae3002de5416d33b9d5e85e58a2f489ac137fabda"
     HOST_BIN="SkydiveHost"
     ;;
   *)

@@ -319,7 +319,7 @@ test "parity(main-thread-waits): TranscriptLengthsGatherer real tail_read length
   let v1 = reader_live.request(gather_live, "s_live")
   let v2 = reader_live.request(gather_live, "s_live")
   mtw_assert(v2 > v1, "version increments monotonically")
-  let drained1 = reader_live.drain_pending()
+  let drained1 = reader_live.take_pending().0
   mtw_assert(drained1.length() == 1 && drained1[0].0 == "s_live" && drained1[0].1 == v2, "multiple requests coalesce to latest version")
   // Stale version v1 must be dropped; current version v2 applies authoritative chain length 2:
   mtw_assert(!gather_live.apply_read(db, "s_live", v1, 999L, 41000L), "stale version must be dropped")
@@ -421,12 +421,12 @@ test "parity(main-thread-waits): TranscriptLengthsGatherer real tail_read length
   let _ = wake_r.request(wake_g, "sess-a")
   let _ = wake_r.request(wake_g, "sess-b")
   mtw_assert(wake_r.wake.try_recv() is Ok(Some(true)), "first empty->non-empty transition sends wake")
-  let drained_ab = wake_r.drain_pending(clear_wake=true)
+  let drained_ab = wake_r.take_pending(clear_wake=true).0
   mtw_assert(drained_ab.length() == 2, "drained both coalesced sessions")
   // Subsequent session after drain MUST send a fresh wake:
   let _ = wake_r.request(wake_g, "sess-c")
   mtw_assert(wake_r.wake.try_recv() is Ok(Some(true)), "next session after drain receives wake without lost signal")
-  let _ = wake_r.drain_pending(clear_wake=true)
+  let _ = wake_r.take_pending(clear_wake=true)
   let tiny_box_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(1)
   let tiny_box = match tiny_box_res { Ok(b) => b; Err(e) => panic("tiny_box: " + e) }
   mtw_assert(tiny_box.try_send(Request::Serving), "fill 1-slot mailbox")

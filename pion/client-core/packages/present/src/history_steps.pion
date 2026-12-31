@@ -5,7 +5,6 @@
 import "base_codec"
 import "core_bus"
 import "i18n"
-import "regex"
 
 // ── JSON as JavaScript writes it again ──
 
@@ -158,14 +157,65 @@ fn hs_arg_absent(a : Option[base_codec::Json], k : String) -> Bool {
 
 // ── what a step says ──
 
-let g_hs_js_exec : regex::Regex = ts_re("(?:\"cmd\"|cmd|\"command\"|command)" + TS_S + "*:" + TS_S + "*(\"(?:[^\"\\\\]|\\\\" + TS_DOT + ")*\")")
+/// Match `(?:"cmd"|cmd|"command"|command)\s*:\s*("(?:[^"\\]|\\TS_DOT)*")`, returning the JSON string literal.
+fn hs_find_js_exec_lit(text : String) -> Option[String] {
+  let n = text.length()
+  let mut i = 0
+  while i < n {
+    let b = text.code_unit_at(i)
+    let key_end = if b == 34 {
+      if ts_starts_at(text, i, n, "\"cmd\"") { i + 5 } else if ts_starts_at(text, i, n, "\"command\"") { i + 9 } else { -1 }
+    } else if b == 99 {
+      if ts_starts_at(text, i, n, "cmd") { i + 3 } else if ts_starts_at(text, i, n, "command") { i + 7 } else { -1 }
+    } else {
+      -1
+    }
+    if key_end >= 0 {
+      let c_pos = ts_skip_start(text, key_end, n)
+      if c_pos < n && text.code_unit_at(c_pos) == 58 {
+        let q0 = ts_skip_start(text, c_pos + 1, n)
+        if q0 < n && text.code_unit_at(q0) == 34 {
+          let mut q = q0 + 1
+          let mut ok = false
+          while q < n {
+            let ch = text.code_unit_at(q)
+            if ch == 34 { ok = true; break }
+            if ch == 92 {
+              let dk = if q + 1 < n { ts_dot_len(text, q + 1, n) } else { 0 }
+              if dk == 0 { break }
+              q += 1 + dk
+            } else if ch < 0x80 {
+              q += 1
+            } else {
+              let uk = ts_utf8_len(text, q, n)
+              if uk == 0 { break }
+              q += uk
+            }
+          }
+          if ok { return Some(text.slice(q0, q + 1)) }
+        }
+      }
+    }
+    i += 1
+  }
+  None
+}
 
-let g_hs_quote_ends : regex::Regex = ts_re("^[\"']|[\"']$")
+/// Strip one leading and/or one trailing ASCII quote (`^["']|["']$`).
+fn hs_strip_quote_ends(s : String) -> String {
+  let n = s.length()
+  if n == 0 { return s }
+  let c0 = s.code_unit_at(0)
+  let a = if c0 == 34 || c0 == 39 { 1 } else { 0 }
+  let c1 = s.code_unit_at(n - 1)
+  let b = if n > a && (c1 == 34 || c1 == 39) { n - 1 } else { n }
+  if a == 0 && b == n { s } else { s.slice(a, b) }
+}
 
 /// `history.ts` `jsExecCommand`: the command a script's `exec` call runs, read where its input is no JSON.
 fn hs_js_exec_command(text : String) -> Option[String] {
-  let lit = match g_hs_js_exec.captures(text) {
-    Some(c) => match c.get(1) { Some(m) => m.as_str(); None => return None }
+  let lit = match hs_find_js_exec_lit(text) {
+    Some(m) => m
     None => return None
   }
   match base_codec::json_parse(lit) {
@@ -200,8 +250,8 @@ fn hs_hint(text : String, pair : (String, Option[base_codec::Json])) -> String {
   let name = tool_name(unwrapped_tool)
   if name.ends_with(" on Web") {
     let q = match hs_arg_str(parsed, "query") {
-      Some(v) => if v.length() > 0 { v } else { g_hs_quote_ends.replace_all(name.slice(0, name.length() - 7), "") }
-      None => g_hs_quote_ends.replace_all(name.slice(0, name.length() - 7), "")
+      Some(v) => if v.length() > 0 { v } else { hs_strip_quote_ends(name.slice(0, name.length() - 7)) }
+      None => hs_strip_quote_ends(name.slice(0, name.length() - 7))
     }
     return hw_line(q, 160)
   }
@@ -356,7 +406,37 @@ fn hs_range(a : Option[base_codec::Json]) -> Option[(Double, Double)] {
   None
 }
 
-let g_hs_bash_name : regex::Regex = ts_re("^(?:cd|git|pnpm|npm|node|cargo|python3?|sh|bash|zsh|rg|ls|cat|mkdir|rm|cp|mv|curl|gh)(?-u:\\b)")
+/// `^(?:cd|git|pnpm|npm|node|cargo|python3?|sh|bash|zsh|rg|ls|cat|mkdir|rm|cp|mv|curl|gh)(?-u:\b)`.
+/// Matches `regex::Regex::is_match` (DFA ASCII word-boundary check against the adjacent byte).
+fn hs_is_bash_name(name : String) -> Bool {
+  let n = name.length()
+  if n < 2 { return false }
+  let c0 = name.code_unit_at(0)
+  let end = if c0 == 99 {
+    if ts_starts_at(name, 0, n, "cd") { 2 } else if ts_starts_at(name, 0, n, "cargo") { 5 } else if ts_starts_at(name, 0, n, "cat") { 3 } else if ts_starts_at(name, 0, n, "cp") { 2 } else if ts_starts_at(name, 0, n, "curl") { 4 } else { -1 }
+  } else if c0 == 103 {
+    if ts_starts_at(name, 0, n, "git") { 3 } else if ts_starts_at(name, 0, n, "gh") { 2 } else { -1 }
+  } else if c0 == 112 {
+    if ts_starts_at(name, 0, n, "pnpm") { 4 } else if ts_starts_at(name, 0, n, "python3") { 7 } else if ts_starts_at(name, 0, n, "python") { 6 } else { -1 }
+  } else if c0 == 110 {
+    if ts_starts_at(name, 0, n, "npm") { 3 } else if ts_starts_at(name, 0, n, "node") { 4 } else { -1 }
+  } else if c0 == 115 {
+    if ts_starts_at(name, 0, n, "sh") { 2 } else { -1 }
+  } else if c0 == 98 {
+    if ts_starts_at(name, 0, n, "bash") { 4 } else { -1 }
+  } else if c0 == 122 {
+    if ts_starts_at(name, 0, n, "zsh") { 3 } else { -1 }
+  } else if c0 == 114 {
+    if ts_starts_at(name, 0, n, "rg") || ts_starts_at(name, 0, n, "rm") { 2 } else { -1 }
+  } else if c0 == 108 {
+    if ts_starts_at(name, 0, n, "ls") { 2 } else { -1 }
+  } else if c0 == 109 {
+    if ts_starts_at(name, 0, n, "mkdir") { 5 } else if ts_starts_at(name, 0, n, "mv") { 2 } else { -1 }
+  } else {
+    -1
+  }
+  end >= 0 && (end == n || !ts_is_ascii_word_byte(name.code_unit_at(end)))
+}
 
 fn hs_step_name(pair : (String, Option[base_codec::Json])) -> String {
   let (unwrapped_tool, a) = pair
@@ -407,7 +487,7 @@ fn hs_step_name(pair : (String, Option[base_codec::Json])) -> String {
   name == "wait_agent" {
     return "Agent"
   }
-  if kind_of(unwrapped_tool, a) == "command" && (!hs_arg_absent(a, "CommandLine") || g_hs_bash_name.is_match(name)) {
+  if kind_of(unwrapped_tool, a) == "command" && (!hs_arg_absent(a, "CommandLine") || hs_is_bash_name(name)) {
     return "Bash"
   }
   name
@@ -452,7 +532,45 @@ pub fn carried_over(timeline : Array[base_codec::Json]) -> Int {
   timeline.length()
 }
 
-let g_hs_loop : regex::Regex = ts_re("(?-u:\\b)(?:for|while)" + TS_S + "*\\(|\\." + TS_S + "*(?:map|forEach)" + TS_S + "*\\(")
+/// `(?-u:\b)(?:for|while)\s*\(|\.\s*(?:map|forEach)\s*\(`.
+fn hs_has_loop(text : String) -> Bool {
+  let n = text.length()
+  let mut i = 0
+  while i < n {
+    let b = text.code_unit_at(i)
+    if (b == 102 || b == 119) && (i == 0 || !ts_is_ascii_word_byte(text.code_unit_at(i - 1))) {
+      let kw = if b == 102 && ts_starts_at(text, i, n, "for") { 3 } else if b == 119 && ts_starts_at(text, i, n, "while") { 5 } else { 0 }
+      if kw > 0 {
+        let k = ts_skip_start(text, i + kw, n)
+        if k < n && text.code_unit_at(k) == 40 { return true }
+      }
+    } else if b == 46 {
+      let j = ts_skip_start(text, i + 1, n)
+      if j < n {
+        let m = if ts_starts_at(text, j, n, "map") { 3 } else if ts_starts_at(text, j, n, "forEach") { 7 } else { 0 }
+        if m > 0 {
+          let k = ts_skip_start(text, j + m, n)
+          if k < n && text.code_unit_at(k) == 40 { return true }
+        }
+      }
+    }
+    i += 1
+  }
+  false
+}
+
+/// `(?-u:\b)Not posted: ` (matching `history_read.pion`'s `g_hi_not_posted_any`).
+fn hs_has_not_posted(text : String) -> Bool {
+  let n = text.length()
+  let mut i = 0
+  while i + 12 <= n {
+    if text.code_unit_at(i) == 78 && (i == 0 || !ts_is_ascii_word_byte(text.code_unit_at(i - 1))) && ts_starts_at(text, i, n, "Not posted: ") {
+      return true
+    }
+    i += 1
+  }
+  false
+}
 
 /// `history.ts` `pair`: each call with its result, a result by its call's id wherever that call stands, else the latest
 /// call before it with none yet; a script's lone call (or its posts and marks) taking the script's place.
@@ -466,7 +584,7 @@ fn pair_from(timeline : Array[base_codec::Json], start : Int, read : HistoryRead
   let by_call : Map[String, Int] = Map::new()
   for i in start..<timeline.length() {
     let e = timeline[i]
-    if hw_s(e, "kind") != "tool_call" || hw_str(e, "kind").is_none() {
+    if hw_str(e, "kind") != Some("tool_call") {
       step_at.push(-1)
       continue
     }
@@ -506,7 +624,6 @@ fn pair_from(timeline : Array[base_codec::Json], start : Int, read : HistoryRead
     if cid.length() == 0 || cid.contains("#") || tool_name(hw_s(e, "tool")) != "exec" {
       continue
     }
-    let call_text = hw_s(e, "text")
     if read.call(st.call).raw.is_some() {
       continue
     }
@@ -520,7 +637,6 @@ fn pair_from(timeline : Array[base_codec::Json], start : Int, read : HistoryRead
       }
       j += 1
     }
-    let is_loop = g_hs_loop.is_match(call_text)
     let mut all_post_or_mark = inner.length() > 0
     for k in inner {
       if !begins_item(timeline[steps[k].call]) {
@@ -538,7 +654,8 @@ fn pair_from(timeline : Array[base_codec::Json], start : Int, read : HistoryRead
       Some(r) => hw_is(timeline[r], "ok", true)
       None => false
     })
-    if ((inner.length() == 1 && !is_loop) || all_post_or_mark) && !failed_after {
+    let fold_single = inner.length() == 1 && (all_post_or_mark || !hs_has_loop(hw_s(e, "text")))
+    if (fold_single || all_post_or_mark) && !failed_after {
       st.unwrapped = true
       let target = steps[inner[inner.length() - 1]]
       target.result = st.result
@@ -589,7 +706,7 @@ fn HeldPosts::find_resends(
       if self.sent.get(id) == Some(false) {
         let st = steps[step_at[j - start]]
         match st.result {
-          Some(r) if hist_failed(timeline, st) || g_hi_not_posted_any.is_match(hw_s(timeline[r], "text")) => ()
+          Some(r) if hist_failed(timeline, st) || hs_has_not_posted(hw_s(timeline[r], "text")) => ()
           _ => self.sent.set(id, true)
         }
       }
@@ -616,11 +733,40 @@ let HS_THREAD_ZH : String = "读取 thread " // non-ui: the words looked for in 
 
 let HS_CHAT_ZH : String = "读取对话 " // non-ui: what the TypeScript core says in their place
 
-let g_hs_failed_call : regex::Regex = ts_re("^Failed to call [A-Za-z0-9_.-]+:")
+/// `^Failed to call [A-Za-z0-9_.-]+:` (called after `t.starts_with("Failed to call ")`).
+fn hs_is_failed_call_body(t : String) -> Bool {
+  let n = t.length()
+  let mut i = 15
+  while i < n {
+    let b = t.code_unit_at(i)
+    if ts_is_ascii_word_byte(b) || b == 46 || b == 45 { i += 1 } else { break }
+  }
+  i > 15 && i < n && t.code_unit_at(i) == 58
+}
 
-let g_hs_times : regex::Regex = ts_re("^Created At:" + TS_S + "*(" + TS_NS + "+)\\r?\\nCompleted At:" + TS_S + "*(" + TS_NS + "+)")
-
-let g_hs_path_sep : regex::Regex = ts_re("[/\\\\]")
+/// `^Created At:\s*(\S+)\r?\nCompleted At:\s*(\S+)` (called after `t.starts_with("Created At:")`).
+fn hs_parse_times(t : String) -> Option[(String, String)] {
+  let n = t.length()
+  let p0 = ts_skip_start(t, 11, n)
+  let mut p1 = p0
+  while p1 < n {
+    let k = ts_ns_len(t, p1, n)
+    if k == 0 { break }
+    p1 += k
+  }
+  if p1 == p0 { return None }
+  let p2 = if p1 < n && t.code_unit_at(p1) == 13 { p1 + 1 } else { p1 }
+  if p2 >= n || t.code_unit_at(p2) != 10 || !ts_starts_at(t, p2 + 1, n, "Completed At:") { return None }
+  let q0 = ts_skip_start(t, p2 + 14, n)
+  let mut q1 = q0
+  while q1 < n {
+    let k = ts_ns_len(t, q1, n)
+    if k == 0 { break }
+    q1 += k
+  }
+  if q1 == q0 { return None }
+  Some((t.slice(p0, p1), t.slice(q0, q1)))
+}
 
 /// Whether a step failed (`history.ts` `failedOf`).
 pub fn hist_failed(timeline : Array[base_codec::Json], st : HistStep) -> Bool {
@@ -628,7 +774,7 @@ pub fn hist_failed(timeline : Array[base_codec::Json], st : HistStep) -> Bool {
     Some(r) => {
       if hw_is(timeline[r], "ok", false) { return true }
       let t = hw_s(timeline[r], "text")
-      t.starts_with("Failed to call ") && g_hs_failed_call.is_match(t)
+      t.starts_with("Failed to call ") && hs_is_failed_call_body(t)
     }
     None => false
   }
@@ -654,15 +800,17 @@ fn hs_did(kind : String, n : Int, lang : String) -> String {
 
 /// A path's last part (`split(/[/\\]/).filter(Boolean).pop() || f`).
 fn hs_base_name(f : String) -> String {
-  let parts = g_hs_path_sep.split(f)
-  let mut i = parts.length() - 1
-  while i >= 0 {
-    if parts[i].length() > 0 {
-      return parts[i]
-    }
-    i -= 1
+  let n = f.length()
+  let mut end = n
+  while end > 0 && (f.code_unit_at(end - 1) == 47 || f.code_unit_at(end - 1) == 92) {
+    end -= 1
   }
-  f
+  if end == 0 { return f }
+  let mut start = end
+  while start > 0 && f.code_unit_at(start - 1) != 47 && f.code_unit_at(start - 1) != 92 {
+    start -= 1
+  }
+  if start == 0 && end == n { f } else { f.slice(start, end) }
 }
 
 /// The first character in capitals (`chars[0].toUpperCase()`).
@@ -695,10 +843,10 @@ fn hs_took(timeline : Array[base_codec::Json], st : HistStep) -> Option[Double] 
     match hw_str(r, "text") {
       Some(t) =>
       if t.starts_with("Created At:") {
-        match g_hs_times.captures(t) {
-          Some(c) => {
-            let t0 = epoch_ms(match c.get(1) { Some(m) => m.as_str(); None => "" })
-            let t1 = epoch_ms(match c.get(2) { Some(m) => m.as_str(); None => "" })
+        match hs_parse_times(t) {
+          Some((s0, s1)) => {
+            let t0 = epoch_ms(s0)
+            let t1 = epoch_ms(s1)
             match (t0, t1) {
               (Some(x), Some(y)) => if y - x >= 50.0 { return Some(y - x) }
               _ => ()

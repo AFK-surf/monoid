@@ -73,7 +73,7 @@ test "peer-forwards: a connect's event, the bots told and a call's answer leave 
   let ask = fn() -> host_mesh::Reply {
     match plane.input.recv() { Some(host_mesh::PlaneMessage::Ask(_, _, _, _, _, reply)) => reply; _ => panic("not asked") }
   }
-  let event = fn(ack : Channel[Bool]) -> Unit {
+  let event = fn(ack : Channel[host_connects::InboundAck]) -> Unit {
     PeerConnectForward::{plane, stop, workspace: "ws1", target: "st-b", request: "{}", on_done: Some(ForwardDone::Ack(Some(ack))), on_status: None}.run(w, forwards)
   }
   let answer = fn(raw : String) -> Result[host_mesh::PeerAnswer, String] {
@@ -82,9 +82,9 @@ test "peer-forwards: a connect's event, the bots told and a call's answer leave 
   let told : Mutex[Map[String, String]] = Mutex::new(Map::new())
   told.with_lock(fn(m) { m.set("ws1", "b1") })
   scope(w, fn(s : Scope) -> Unit {
-    let taken : Channel[Bool] = Channel::new(1)
-    let refused : Channel[Bool] = Channel::new(1)
-    let left : Channel[Bool] = Channel::new(1)
+    let taken : Channel[host_connects::InboundAck] = Channel::new(1)
+    let refused : Channel[host_connects::InboundAck] = Channel::new(1)
+    let left : Channel[host_connects::InboundAck] = Channel::new(1)
     // (each `run` returns with its station still silent)
     event(taken)
     event(refused)
@@ -97,13 +97,13 @@ test "peer-forwards: a connect's event, the bots told and a call's answer leave 
     debug_assert(forwards.waiting() == 5, "all kept, none waited for")
     spawn(s, fn() -> Unit { forwards.run(w) })
     second.tell(answer("{\"delivered\":false}"))
-    debug_assert(refused.recv() == Some(false), "one its station did not take")
+    debug_assert(refused.recv() == Some(host_connects::InboundAck::Refused), "one its station did not take")
     first.tell(answer("{\"ok\":true}"))
-    debug_assert(taken.recv() == Some(true), "one it took")
+    debug_assert(taken.recv() == Some(host_connects::InboundAck::Taken), "one it took")
     moved.tell(Err("gone"))
     bots.tell(Err("gone"))
     forwards.close()
-    debug_assert(left.recv() == Some(false), "one left as the station stops")
+    debug_assert(left.recv() == Some(host_connects::InboundAck::Refused), "one left as the station stops")
   })
   debug_assert(told.with_lock(fn(m) { m.get("ws1").is_none() }), "bots a station was not told are told again")
 }

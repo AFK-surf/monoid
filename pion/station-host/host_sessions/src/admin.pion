@@ -715,6 +715,7 @@ fn set_thread_title(db : sql_db::Db, remoting : Remoting, thread : String, body 
     Ok(_) => ()
     Err(e) => return reply(500,base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(e.message))])))
   }
+  let _ = handoff_connect_mark_local_title_in_tx(db, id)
   retitled(id)
   match remoting.devices {
     Some(dev) => dev.notify_thread_changed(id)

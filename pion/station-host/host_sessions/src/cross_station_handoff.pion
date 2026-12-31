@@ -74,6 +74,8 @@ pub struct CrossStationHandoffJob {
   pub origin_link : String
   pub origin_message_count : Int64
   pub threads : ImmArray[HandoffThreadSpec]
+  pub native_threads : ImmArray[HandoffThreadSpec]
+  pub home_ws : String
   // What is owed as it is asked for (`handoff_owed`), a JSON list.
   pub owed : String
   pub candidates : ImmArray[(String, String)]
@@ -121,12 +123,22 @@ pub struct CrossStationHandoffOutcome {
   pub subscription_only : Bool
 }
 
+pub struct HandoffActivateReply {
+  pub reason : String
+  pub to : String
+  pub to_name : String
+  pub target_session : String
+  pub target_link : String
+  pub done : HandoffReply
+}
+
 pub struct HandoffActivateJob {
   pub data : String
   pub record : String
   pub stop : host_runtime::CancelToken
   pub plane : host_mesh::PlaneInbox
   pub box : host_runtime::Mailbox[Request]
+  pub pending_reply : Option[HandoffActivateReply]
 }
 
 pub struct HandoffVerifyPreparedJob {
@@ -401,6 +413,7 @@ struct HandoffEligible {
   row : Map[String, base_codec::Json]
   ws : String
   threads : Array[HandoffThreadSpec]
+  native_threads : Array[HandoffThreadSpec]
   origin_message_count : Int64
 }
 
@@ -443,13 +456,18 @@ fn handoff_check_eligibility(
   }
   if rows.length() == 0 { return Err("session has no active external threads") }
   let threads : Array[HandoffThreadSpec] = []
+  let native_threads : Array[HandoffThreadSpec] = []
+  let seen_native : Map[Int64, Bool] = Map::new()
   let mut msg_count = 0L
   let mut first_cid = ""
   let mut saw_native = false
   let sess_connect = text_column(row, "connect")
   for r in rows {
     let surf = text_column(r, "surface")
+    let tid = int_column(r, "id")
     if handoff_is_native_surface(surf) {
+      // Only collect native home threads truly owned by this session (`threads.home = key` below),
+      // never shared rooms or another session's native CHAT thread this session merely joined.
       saw_native = true
       continue
     }
@@ -460,7 +478,6 @@ fn handoff_check_eligibility(
     if first_cid == "" { first_cid = cid } else if cid != first_cid {
       return Err("session spans multiple connects (" + first_cid + ", " + cid + ") and cannot be handed off")
     }
-    let tid = int_column(r, "id")
     match db.first("SELECT COUNT(*) AS c FROM entries WHERE thread=?1 AND kind='message' AND letter IS NULL", [sql_db::int64_to_json(tid)]) {
       Ok(Some(cr)) => msg_count = msg_count + int_column(cr, "c")
       _ => ()
@@ -476,7 +493,18 @@ fn handoff_check_eligibility(
     }
     return Err("session has no active external threads")
   }
-  Ok(HandoffEligible::{ row, ws, threads, origin_message_count: msg_count })
+  // Collect any native home threads truly owned by this session unless a live `conv` sibling remains on this station.
+  for nt in handoff_owned_native_home_threads_in_db(db, key)? {
+    if seen_native.contains(nt.thread_id) { continue }
+    seen_native.set(nt.thread_id, true)
+    match db.first("SELECT COUNT(*) AS c FROM entries WHERE thread=?1 AND kind='message' AND letter IS NULL", [sql_db::int64_to_json(nt.thread_id)]) {
+      Ok(Some(cr)) => msg_count = msg_count + int_column(cr, "c")
+      Ok(None) => ()
+      Err(e) => return Err(e.message)
+    }
+    native_threads.push(nt)
+  }
+  Ok(HandoffEligible::{ row, ws, threads, native_threads, origin_message_count: msg_count })
 }
 
 /// Whether account `p` of runtime `rt` keeps a chat's `model` out by its own word: turned off, or it keeps to a list
@@ -693,7 +721,7 @@ fn handoff_load_prepared_on_start(db : sql_db::Db, data : String, owner : TurnOw
         // (where the store cannot tell whether that hand-over was called off, its file is taken at its word till the sweep can)
         if refused.length() > 0 && !handoff_file_is_over(db, m).unwrap_or(false) { owner.failover.handoff_refused.set(sk, refused) }
         // (whether a chat is staged here the store says: what a station from before kept of that the sweep has it take in)
-        if field(m, "kind") == "chat" { look = true } else if field(m, "state") == "prepared" { handoff_lease(owner, sk); look = true }
+        if field(m, "kind") == "chat" { look = true } else if field(m, "state") == "prepared" || handoff_is_stuck_active_coming(db, m, sk) { handoff_lease(owner, sk); look = true }
       }
       Ok(_) => ()
       // (the sweep takes up what this one says, once it can be read)

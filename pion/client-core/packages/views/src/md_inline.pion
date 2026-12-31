@@ -625,6 +625,14 @@ fn mi_alpha(c : Int) -> Bool {
   (c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a)
 }
 
+fn mi_email_local_mark(c : Int) -> Bool {
+  c == 33 || c == 35 || c == 36 || c == 37 || c == 38 || c == 39 || c == 42 || c == 43 || c == 45 || c == 46 || c == 47 || c == 61 || c == 63 || c == 94 || c == 95 || c == 96 || c == 123 || c == 124 || c == 125 || c == 126
+}
+
+fn mi_html_attr_stop(c : Int) -> Bool {
+  c == 34 || c == 39 || c == 60 || c == 61 || c == 62 || c == 96
+}
+
 /// `autolink`: `<scheme:address>` or `<name@host>`: where it ends, or -1.
 fn mi_autolink(b : Array[Int], p : Int, max : Int) -> Int {
   let mut e = p + 1
@@ -658,7 +666,7 @@ fn mi_autolink(b : Array[Int], p : Int, max : Int) -> Int {
   }
   // EMAIL_RE: /^([a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.…)*)$/
   let mut at = s
-  while at < e && (mi_alpha(b[at]) || mp_digit(b[at]) || (b[at] < 128 && ".!#$%&'*+/=?^_`{|}~-".contains(b[at].unsafe_to_char().to_string()))) {
+  while at < e && (mi_alpha(b[at]) || mp_digit(b[at]) || mi_email_local_mark(b[at])) {
     at += 1
   }
   if at == s || at >= e || b[at] != 0x40 {
@@ -741,7 +749,7 @@ fn mi_html(b : Array[Int], p : Int, max : Int) -> Int {
             k = v + 1
           } else {
             let vs = v
-            while v < n && b[v] > 0x20 && !(b[v] < 128 && "\"'=<>`".contains(b[v].unsafe_to_char().to_string())) {
+            while v < n && b[v] > 0x20 && !mi_html_attr_stop(b[v]) {
               v += 1
             }
             if v == vs {

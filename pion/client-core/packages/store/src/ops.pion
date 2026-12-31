@@ -170,14 +170,6 @@ pub struct ChatUnreadCleared {
   pub gen_after : Int64
 }
 
-/// Clear projected unread on the live rows the confirmed cursor covers.
-pub fn clear_thread_chat_unread(b : sql::Burst, station : String, thread : Int, n : Int) -> sql::SqlResult[Int] {
-  match clear_thread_chat_unread_split(b, station, thread, n) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(c) => sql::SqlResult::Ok(c.changed + c.legacy)
-  }
-}
-
 /// `clear_thread_chat_unread`, saying what it wrote of `chat` (`ChatUnreadCleared`).
 pub fn clear_thread_chat_unread_split(b : sql::Burst, station : String, thread : Int, n : Int) -> sql::SqlResult[ChatUnreadCleared] {
   clear_thread_chat_unread_split_i64(b, station, thread.to_int64(), n)
@@ -312,11 +304,6 @@ pub fn delete_draft(db : sql::Sql, station : String, chat : String) -> sql::SqlR
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
   }
-}
-
-/// Advance a viewer mark from a station answer in the caller's transaction.
-pub fn confirm_thread_read_mark(b : sql::Burst, station : String, thread : Int, n : Int) -> sql::SqlResult[Int] {
-  confirm_thread_read_mark_i64(b, station, thread.to_int64(), n)
 }
 
 pub fn confirm_thread_read_mark_i64(b : sql::Burst, station : String, thread : Int64, n : Int) -> sql::SqlResult[Int] {

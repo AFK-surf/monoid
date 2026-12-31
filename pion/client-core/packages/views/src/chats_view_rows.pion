@@ -393,24 +393,6 @@ fn leads_active(row : base_codec::Json) -> Bool {
   opened_counts(row).1 > 0
 }
 
-/// `chat-stage.ts isRunningOrWaitingAsync(row)`.
-pub fn is_running_or_waiting_async(row : base_codec::Json) -> Bool {
-  if j_bool(row, "pending") {
-    return true
-  }
-  let agents = session_state::raw_sessions_of_row(row)
-  if agents.length() == 0 {
-    return true
-  }
-  for i in 0..<agents.length() {
-    let s = session_state::session_status(agents[i])
-    if s == "running" || s == "queued" || j_bool(agents[i].as_json(), "waitingAsync") {
-      return true
-    }
-  }
-  leads_active(row)
-}
-
 /// `chat-stage.ts noTurnBegun(row)`.
 pub fn no_turn_begun(row : base_codec::Json) -> Bool {
   let agents = session_state::raw_sessions_of_row(row)

@@ -61,6 +61,18 @@ pub fn reconcile_garden_gitconfig(data : String, state : Option[station_cloud::C
   active
 }
 
+/// Per-chat Garden Social identity headers injected on dynamic `sf-garden` MCP calls.
+/// Returns empty when `chat_id` is empty or contains header-unsafe characters.
+pub fn garden_social_headers(chat_id : String) -> Array[(String, String)] {
+  if chat_id == "" || chat_id.contains("\r") || chat_id.contains("\n") || chat_id.contains("\0") {
+    return []
+  }
+  [
+    ("X-Garden-Social-Actor", station_cloud::garden_social_actor_handle(chat_id)),
+    ("X-Garden-Social-Chat", "monoid:" + chat_id),
+  ]
+}
+
 fn garden_mcp_config(g : station_cloud::CloudGarden) -> station_tools::ManagedServerConfig {
   station_tools::ManagedServerConfig::{
     transport: station_tools::ManagedTransport::Http,

@@ -1018,7 +1018,7 @@ fn new_chat_with_mkdir(t : sql_db::Db, data : String, title_text : String, creat
     title: optional(title_text.trim()), created_by: row_text(creator), model: row_text(model), effort: row_text(effort), ws: row_text(workspace),
   })?
   let seq = match t.first("SELECT COALESCE(MAX(id),0)+1 next FROM threads",[])? { Some(row) => row_id(row,"next")?; None => 1L }
-  let thread = station_store::open_thread_of(t,"CHAT",station_store::format_message_ts(now,seq),optional(title_text.trim()),row_text(creator),now,key)?
+  let thread = station_store::open_thread_of(t,"CHAT",handoff_connect_alloc_fresh_chat_ts_in_tx(t,now,seq)?,optional(title_text.trim()),row_text(creator),now,key)?
   let _ = station_store::join_thread(t,thread,key,station_store::STILLFAIL_CONNECT,now)?
   if !mkdir_fn(wd) { return Err(reject("could not create chat workspace")) }
   Ok((key,thread))

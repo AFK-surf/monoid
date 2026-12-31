@@ -67,3 +67,68 @@ test "claude launch injects 8 privacy env defaults, preserves explicit overrides
   expect(env_val(spec2.env.to_array(), "DISABLE_ERROR_REPORTING") == Some("1"), "unspecified privacy default still applied")
   expect(env_val(spec2.env.to_array(), "CLAUDE_CODE_ATTRIBUTION_HEADER") == None, "forbidden var still unset")
 }
+
+fn flag_val(args : Array[String], flag : String) -> Option[String] {
+  for i in 0..<args.length() {
+    if args[i] == flag && i + 1 < args.length() {
+      return Some(args[i + 1])
+    }
+  }
+  None
+}
+
+test "claude renewal launch uses claude-vscode entrypoint and neutral --name to suppress auto-titles" {
+  let profile = make_profile(
+    "cl-renew",
+    Some(RuntimeKind::Claude),
+    "/homes/cl-renew",
+    true,
+    false,
+    None,
+    AccessKind::Subscription,
+    "",
+    None,
+    None,
+    [],
+    None,
+  )
+  let base = test_opts("s-renew-1", profile, "/work", "http://127.0.0.1:4100/mcp", "tok")
+
+  // New session with external token: claude-vscode + --name <session_id>
+  let spec_new = match build_claude_launch(OpenOptions::{ ..base, external_token: Some("sk-ant-oat01-test") }) {
+    Ok(s) => s
+    Err(e) => panic("build_claude_launch new failed: " + e)
+  }
+  let sid = match spec_new.env_var("STILLFAIL_RUNTIME_SESSION_ID") {
+    Some(v) => v
+    None => panic("missing runtime session id")
+  }
+  expect(spec_new.env_var("CLAUDE_CODE_SDK_HAS_OAUTH_REFRESH") == Some("1"), "new session sets oauth refresh flag")
+  expect(spec_new.env_var("CLAUDE_CODE_ENTRYPOINT") == Some("claude-vscode"), "new session uses claude-vscode entrypoint")
+  expect(flag_val(spec_new.args.to_array(), "--name") == Some(sid), "new session passes --name <session_id>")
+
+  // Resumed session with external token: also passes --name <resumed_id>
+  let resumed_id = "11111111-2222-4333-8444-555555555555"
+  let spec_res = match build_claude_launch(OpenOptions::{ ..base, resume: Some(resumed_id), external_token: Some("sk-ant-oat01-test") }) {
+    Ok(s) => s
+    Err(e) => panic("build_claude_launch resume failed: " + e)
+  }
+  expect(spec_res.env_var("CLAUDE_CODE_ENTRYPOINT") == Some("claude-vscode"), "resumed session uses claude-vscode entrypoint")
+  expect(flag_val(spec_res.args.to_array(), "--name") == Some(resumed_id), "resumed session passes --name <resumed_id>")
+
+  // TUI session with external token: neither entrypoint nor --name is forced
+  let spec_tui = match build_claude_launch(OpenOptions::{ ..base, tui: true, external_token: Some("sk-ant-oat01-test") }) {
+    Ok(s) => s
+    Err(e) => panic("build_claude_launch tui failed: " + e)
+  }
+  expect(spec_tui.env_var("CLAUDE_CODE_ENTRYPOINT") == None, "tui session omits CLAUDE_CODE_ENTRYPOINT")
+  expect(flag_val(spec_tui.args.to_array(), "--name") == None, "tui session omits --name")
+
+  // Session without external token: neither entrypoint nor --name is set
+  let spec_plain = match build_claude_launch(base) {
+    Ok(s) => s
+    Err(e) => panic("build_claude_launch plain failed: " + e)
+  }
+  expect(spec_plain.env_var("CLAUDE_CODE_ENTRYPOINT") == None, "plain session omits CLAUDE_CODE_ENTRYPOINT")
+  expect(flag_val(spec_plain.args.to_array(), "--name") == None, "plain session omits --name")
+}

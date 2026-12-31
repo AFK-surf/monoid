@@ -223,14 +223,6 @@ fn po_days_offered(kept : Double, base : Array[Double]) -> Array[Double] {
   out
 }
 
-fn po_nums(xs : Array[Double]) -> base_codec::Json {
-  let out : Array[base_codec::Json] = []
-  for i in 0..<xs.length() {
-    out.push(pt_num(xs[i]))
-  }
-  base_codec::json_arr(out)
-}
-
 fn po_mode_word(mode : String, lang : String) -> String {
   match mode {
     "off" => i18n::tr(lang, "web-pages.archiving.mode.off")

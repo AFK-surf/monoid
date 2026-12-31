@@ -177,6 +177,11 @@ pub enum Effect {
   ChatWake(Int64, String) // id, key: which of the manifest's own sentences the chat's agent is woken with, never words of the plugin's
   ChatShow(Int64, Json) // id, view: how the chat stands, for the app of the member who bound it; the latest replaces the one before
   EmitConnectMessage(Int64, String, String, String) // id, external_uid, thread, text
+  /// Emits a structured `connect_event` (`v1alpha2`). Its `AsyncResult::Failed` code distinguishes how the plugin
+  /// should advance its cursor:
+  /// - `rate_limited`: skip this event and advance the cursor (optionally send one rate-limited notice if addressed).
+  /// - `delivery_failed`: stop advancing and retry (transient failure, closed queue, timeout, or stopping).
+  /// - `delivery_dropped`: advance the cursor and report failure to the caller (target station unavailable or gone).
   EmitConnectEvent(Int64, Json) // id, structured connect event (`v1alpha2`)
   ConnectHttp(Int64, ConnectHttpReq) // id, connect HTTP request with timeout/bodyFile/responseMode (`v1alpha2`)
   EmitSchedSignal(Int64, String, String, String, Int64) // id, target, key, val, ttl_ms

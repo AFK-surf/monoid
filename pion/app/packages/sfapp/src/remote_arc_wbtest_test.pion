@@ -1,4 +1,6 @@
+import "codec"
 import "collections"
+import "settings"
 import "sf"
 import "sfbase"
 import "sfdesk"
@@ -211,6 +213,89 @@ test "大屏 远程 in Comma's look: its launchpad, its sidebar of tabs with a t
   sf::set_comma_look(false)
   if launch_faults != [] { panic("Comma launchpad corners: " + launch_faults.join("; ")) }
   if tab_faults != [] { panic("Comma tabs corners: " + tab_faults.join("; ")) }
+}
+
+///|
+test "大屏 远程: standalone window row updates icon in place and uses live_title, and ⌘K keeps raw screen ID searchable" {
+  new_run()
+  let base = fixture_app("place-remote-home")
+  let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let tp = (base.topic_read)(name, params)
+    guard name == "screens" else { return tp }
+    let items = settings::items(tp.value, "screens").copy()
+    items.push(settings::obj([
+      ("id", settings::str("android:emulator-5554")),
+      ("kind", settings::str("simulator")),
+      ("title", settings::str("Pixel 9")),
+    ]))
+    let out = match tp.value {
+      Some(codec::Json::Object(m)) => {
+        let next = collections::ordered_map_new()
+        let it = collections::ordered_map_iter_lazy(m)
+        while true {
+          match (it.next)() {
+            Some((k, v)) => next.set(k, if k == "screens" { codec::Json::Array(items) } else { v })
+            Option::None => break
+          }
+        }
+        next
+      }
+      _ => collections::ordered_map_from_array([("screens", codec::Json::Array(items))])
+    }
+    sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(out)) }
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=820.0, platform=0, windows_beside=true, loc="src/sfapp/remote_arc_wbtest_test.pion:218")
+  t.set_window_opens(true)
+  t.set_windows_in_process(true)
+  t.set_window_beside_size(1, 960.0, 720.0)
+  t.set_window_beside_size(2, 880.0, 580.0)
+  sfbase::accounts_subs_sync(["acct-a"])
+  sfbase::workspace_owner_set("ws1", "acct-a")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  t.click(.Button, label="远程")
+  t.run_for(ui::move_most_ms)
+  let desk = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "desktop", title: "Willow 的桌面", until_gone: false })
+  let android_untitled = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "android:emulator-5554", title: "", until_gone: false })
+  if !sfbase::open_window(desk) {
+    panic("failed to open desktop standalone window")
+  }
+  t.run_for(ui::move_most_ms)
+  let wins = sfbase::open_remote_windows()
+  if wins.is_empty() {
+    panic("expected open standalone window")
+  }
+  let wid = wins[0].0
+  let row_has_icon = fn(label : String, icon_name : String) -> Bool {
+    let want = "/icon/" + icon_name + "/"
+    guard t.query(.Link, label=label) is Some(b) && ui::view_tree() is Some(tree) else { return false }
+    let (x, y, w, h) = b.rect
+    collections::arr_any(tree.drawn(), fn(d) {
+      tree.drawn_name(d.id) == want && d.x >= x && d.x <= x + w && d.y >= y && d.y <= y + h
+    })
+  }
+  if !row_has_icon("Willow 的桌面", "monitor") {
+    panic("expected desktop standalone window row to show monitor icon")
+  }
+  // Replace window in place with untitled android screen whose live screens title is "Pixel 9".
+  t.in_window(wid, fn() { sfbase::lone_page_replace(android_untitled) })
+  t.run_for(ui::move_most_ms)
+  let android_word = sf::t("core-views.screen.kind.android")
+  let offered = sfdesk::remote_live_offered()
+  match collections::arr_find_first(offered, fn(o) { o.id == "remote.window.\{wid}" }) {
+    Some(o) => {
+      if o.label != android_word || o.icon != "phone" {
+        panic("window offered mismatch: label=\{o.label} icon=\{o.icon}")
+      }
+      if !o.words.contains("android:emulator-5554") {
+        panic("window offered words missing raw ID: \{o.words}")
+      }
+    }
+    Option::None => panic("missing standalone window in remote_live_offered")
+  }
+  // Confirm row title uses live_title "Pixel 9" and row icon updated dynamically from monitor to phone.
+  if !row_has_icon("Pixel 9", "phone") {
+    panic("standalone window row did not show live_title Pixel 9 with phone icon after in-place switch")
+  }
 }
 
 ///|

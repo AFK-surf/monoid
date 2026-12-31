@@ -7043,7 +7043,7 @@ fn retire_fixture_call(name : String, p : Option[codec::Json]) -> Option[Result[
   }
   guard name == "copies.retire" || name == "copies.retireCancel" || name == "copies.retireAgain" else { return Option::None }
   fixture_retire_asked.push((name, p.unwrap_or(codec::Json::Null)))
-  let refused = fn(why : String) { Some(Err(obj([("code", str("invalid")), ("message", str(why))]))) }
+  let refused = fn(why : String) -> Option[Result[codec::Json, codec::Json]] { Some(Err(obj([("code", str("invalid")), ("message", str(why))]))) }
   guard text(p, "station") == "ws1/st1" else { return refused("missing station") }
   match name {
     "copies.retire" => {

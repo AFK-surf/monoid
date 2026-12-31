@@ -21,10 +21,6 @@ fn form_int_lv(j : form::Json, key : String) -> Int {
   }
 }
 
-fn str_in_array_lv(xs : Array[String], target : String) -> Bool {
-  xs.contains(target)
-}
-
 /// A signing key's id the lock takes (`vault_core::valid_key_id`: `ed25519:<64 hex>` or `p256:` and a point on the
 /// curve).
 pub fn valid_lock_key_id(id : String) -> Bool {

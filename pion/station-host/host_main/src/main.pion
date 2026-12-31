@@ -765,6 +765,60 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
       tracker.leave("resources_pressure")
     })
     let garden_chat = host_upkeep::GardenChatSync::start(w,loose,data,token,memory=Some(upkeep.memory))
+    let social_wake_tx : Channel[host_upkeep::GsAgentWake] = Channel::new(64)
+    let social_push_tx : Channel[host_upkeep::GsHumanPush] = Channel::new(32)
+    let garden_social = host_upkeep::GardenSocialSync::start(w, loose, data, station_id, token, social_wake_tx, social_push_tx)
+    garden_chat.attach_social(garden_social)
+    spawn(loose, fn() -> Unit {
+      leavable.enter("garden_social_wake")
+      while true {
+        match social_wake_tx.recv() {
+          Some(msg) => {
+            if sessions.send(host_sessions::Request::StationNotice(msg.chat_id, msg.text)) {
+              host_sessions::wake()
+            }
+          }
+          None => break
+        }
+      }
+      leavable.leave("garden_social_wake")
+    })
+    spawn(loose, fn() -> Unit {
+      leavable.enter("garden_social_push")
+      while true {
+        match social_push_tx.recv() {
+          Some(msg) => {
+            match base_codec::json_parse(msg.notices_json) {
+              Ok(base_codec::Json::Arr(notices)) => {
+                match host_sessions::send_garden_social_push(w, token, data, msg.ws, notices) {
+                  Ok(_) => {
+                    let ids : Array[String] = []
+                    match base_codec::json_parse(msg.ids_json) {
+                      Ok(base_codec::Json::Arr(raw_ids)) => {
+                        for item in raw_ids {
+                          match item { base_codec::Json::Str(id) if id != "" => ids.push(id); _ => () }
+                        }
+                      }
+                      _ => ()
+                    }
+                    if ids.length() > 0 {
+                      match host_upkeep::garden_social_ack_notifs(w, msg.origin, msg.token, ids, token) {
+                        Ok(_) => ()
+                        Err(_) => host_upkeep::station_log_warn(w, "garden_social", "human push ack failed")
+                      }
+                    }
+                  }
+                  Err(e) => host_upkeep::station_log_warn(w, "garden_social", "human push failed: " + e)
+                }
+              }
+              _ => ()
+            }
+          }
+          None => break
+        }
+      }
+      leavable.leave("garden_social_push")
+    })
     let managed_mcp = host_upkeep::ManagedMcp::start(w,owners,data,Some(plane),spawner=Some((main_spawner,main_slot_mcp)))
     let disp_ui_ctx = UiAskCtx::{
       data: ui_ctx.data,
@@ -1174,6 +1228,9 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
     devices.rig_unsent().close()
     share.stop()
     managed_mcp.stop()
+    garden_social.stop()
+    social_wake_tx.close()
+    social_push_tx.close()
     garden_chat.stop()
     memory.stop()
     plugins.stop()

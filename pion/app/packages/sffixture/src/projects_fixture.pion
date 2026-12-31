@@ -150,7 +150,7 @@ fn fx_reordered(params : codec::Json, natural? : Bool) -> Result[codec::Json, co
   let aliases = collections::arr_filter_map(settings::items(s, "aliases"), fn(x) { match x { codec::Json::String(a) => Some(a); _ => Option::None } })
   let gone = fn(k : String) { k == moved || aliases.contains(k) }
   let opt = fn(k : String) { match settings::field(s, k) { Some(codec::Json::String(x)) if x != "" => Some(x); _ => Option::None } }
-  let refused = fn(field : String) { Err(settings::obj([("code", codec::Json::String("invalid_params")), ("message", codec::Json::String("参数无效：" + field))])) }
+  let refused = fn(field : String) -> Result[codec::Json, codec::Json] { Err(settings::obj([("code", codec::Json::String("invalid_params")), ("message", codec::Json::String("参数无效：" + field))])) }
   let out : Array[(String, codec::Json)] = [("ok", codec::Json::True)]
   // (what is written, once nothing is refused)
   let writes : Array[(String, Array[String])] = []

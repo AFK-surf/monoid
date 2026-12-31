@@ -377,7 +377,7 @@ test "weixin inbound durable ack, restart state persistence, delete cleanup, and
       ("size", base_codec::json_int(7)),
     ]),
   ]))
-  let ack_ok : Channel[Bool] = Channel::new(1)
+  let ack_ok : Channel[host_connects::InboundAck] = Channel::new(1)
   let ev = host_connects::ConnectInboundEvent::{
     kind: "weixin",
     connect_id: "wx-1",

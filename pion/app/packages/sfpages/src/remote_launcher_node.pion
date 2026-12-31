@@ -653,7 +653,7 @@ fn remote_connect_item(m : RemoteMachines, address : String, k : String) -> Remo
         icon: fn() { collections::opt_map_or(now(), "terminal", fn(v) { v.icon }) },
         words: fn() { collections::opt_map_or(now(), "", fn(v) { v.title }) },
         // (a device plugged in runs nothing of ours to take over)
-        note: fn() { collections::opt_map_or(now(), "", fn(v) { if v.status != "" { v.status } else if v.id.starts_with("android:") { "" } else { sf::t("web-pages.remote.runningBadge") } }) },
+        note: fn() { collections::opt_map_or(now(), "", fn(v) { if v.status != "" { v.status } else if sfbase::screen_is_android_id(v.id) { "" } else { sf::t("web-pages.remote.runningBadge") } }) },
         lit: fn() { collections::opt_map_or(now(), false, fn(v) { v.agent || v.lit }) },
         open: fn() {
           guard signals::untracked(now) is Some(v) else { return false }

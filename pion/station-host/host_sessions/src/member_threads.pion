@@ -19,22 +19,31 @@ fn thread_view(w : World, db : sql_db::Db, owner : TurnOwner, ask : host_mesh::M
 // `{session, title}`: the conversation's own chat, made where it has none (lifecycle.ts `ensureConversationChat`): named
 // as given (its first 80 characters) or as its anchor session is, with every member of the conversation still in its
 // birth thread, the anchor first.
-fn ensure_conversation_chat_in_db(db : sql_db::Db, key : String, email : String, given : String, now : Int64) -> Result[(Int64,Bool),sql_db::SqlError] {
-  db.tx(fn(t : sql_db::Db) -> Result[(Int64,Bool),sql_db::SqlError] { conversation_chat_in_tx(t,key,email,given,now) })
+fn ensure_conversation_chat_in_db(db : sql_db::Db, key : String, email : String, given : String, now : Int64, data~ : String = "") -> Result[(Int64,Bool),sql_db::SqlError] {
+  db.tx(fn(t : sql_db::Db) -> Result[(Int64,Bool),sql_db::SqlError] { conversation_chat_in_tx(t,key,email,given,now,data~) })
 }
 
 // The same, in the write `t` of what comes into it.
-fn conversation_chat_in_tx(t : sql_db::Db, key : String, email : String, given : String, now : Int64) -> Result[(Int64,Bool),sql_db::SqlError] {
+fn conversation_chat_in_tx(t : sql_db::Db, key : String, email : String, given : String, now : Int64, data~ : String = "") -> Result[(Int64,Bool),sql_db::SqlError] {
   let anchor = sql_db::conversation_of(t,key)?
   match t.first("SELECT id FROM threads WHERE home = ?1 ORDER BY id LIMIT 1",[base_codec::json_str(anchor)])? {
     Some(r) => return Ok((row_id(r,"id")?,false))
     None => ()
   }
+  if data != "" && (handoff_out_is_switching(data, anchor) || handoff_out_is_switching(data, key)) {
+    return Err(sql_db::sql_error(0, "chat is moving"))
+  }
   let name = if given != "" { Some(given) } else {
     match t.first("SELECT title FROM sessions WHERE key=?1",[base_codec::json_str(anchor)])? { Some(r) => match sql_db::row_val(r,"title") { Str(s) => Some(s); _ => None }; None => None }
   }
   let seq = match t.first("SELECT COALESCE(MAX(id),0)+1 next FROM threads",[])? { Some(row) => row_id(row,"next")?; None => 1L }
-  let id = station_store::open_thread_of(t,"CHAT",station_store::format_message_ts(now,seq),name,Some(email),now,anchor)?
+  let tts = handoff_connect_alloc_fresh_chat_ts_in_tx(t,now,seq)?
+  let id = station_store::open_thread_of(t,"CHAT",tts,name,Some(email),now,anchor)?
+  match t.first("SELECT home FROM threads WHERE id=?1 LIMIT 1",[sql_db::int64_to_json(id)])? {
+    Some(r) if text_column(r,"home") == anchor => ()
+    _ => return Err(sql_db::sql_error(0, "chat thread address collision"))
+  }
+  handoff_connect_stamp_new_native_origin_in_tx(t,id,"CHAT",tts,now_ms=now)?
   match station_conv::birth_external_thread_of(t, anchor)? {
     Some((origin_id, default_hidden)) => {
       let id_j = sql_db::int64_to_json(id)
@@ -60,12 +69,13 @@ fn open_conversation_chat(w : World, db : sql_db::Db, owner : TurnOwner, events 
   let key = match base_codec::json_get(i,"session") { Some(Str(k)) => k; _ => "" }
   if key == "" || !session_here(db,key) || !session_seen(db,ask.viewer,key) { return coded(404,"unknown session " + key,"station.refused.chat.gone") }
   let given = match base_codec::json_get(i,"title") { Some(Str(t)) => head_chars(jscase::trim(t),80); _ => "" }
-  let made = ensure_conversation_chat_in_db(db,key,ask.viewer.email,given,clock_now_ms(w))
+  let made = ensure_conversation_chat_in_db(db,key,ask.viewer.email,given,clock_now_ms(w),data=owner.data)
   match made {
     Ok((id,fresh)) => {
       if fresh { events.changed([base_codec::json_obj([("type",base_codec::json_str("thread")),("id",sql_db::int64_to_json(id))])]) }
       thread_view(w,db,owner,ask,id)
     }
+    Err(e) if e.message.contains("chat is moving") => chat_moving()
     Err(e) => said(400,e.message)
   }
 }

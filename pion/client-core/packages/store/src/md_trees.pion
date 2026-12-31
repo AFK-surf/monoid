@@ -282,15 +282,26 @@ struct JsonCheck {
   n : Int
   mut pos : Int
   mut depth : Int
+  mut cont : Int
+  mut lead4 : Int
+  mut exact_utf8 : Bool
 }
 
 /// Whether `s` is one JSON array alone (white space around it), as `base_codec::json_parse` would read it.
 pub fn json_array_valid(s : String) -> Bool {
-  let c = JsonCheck::{ s, n: s.length(), pos: 0, depth: 0 }
+  json_array_valid_utf16_len(s) >= 0
+}
+
+/// Single-pass `json_array_valid(s)` + `utf16_len(s)`: returns `-1` when `s` is not a valid JSON array,
+/// otherwise the exact UTF-16 code unit count (falling back to `utf16_len_from` only on malformed UTF-8).
+pub fn json_array_valid_utf16_len(s : String) -> Int {
+  let n = s.length()
+  let c = JsonCheck::{ s, n, pos: 0, depth: 0, cont: 0, lead4: 0, exact_utf8: true }
   c.ws()
-  if c.at() != 91 || !c.value() { return false }
+  if c.at() != 91 || !c.value() { return -1 }
   c.ws()
-  c.pos == c.n
+  if c.pos != n { return -1 }
+  if c.exact_utf8 { n - c.cont + c.lead4 } else { utf16_len_from(s, 0, n) }
 }
 
 fn JsonCheck::at(self : JsonCheck) -> Int {
@@ -298,47 +309,85 @@ fn JsonCheck::at(self : JsonCheck) -> Int {
 }
 
 fn JsonCheck::ws(self : JsonCheck) -> Unit {
-  while self.pos < self.n {
-    let c = self.s.code_unit_at(self.pos)
-    if c == 32 || c == 9 || c == 10 || c == 13 { self.pos += 1 } else { break }
+  let s = self.s
+  let n = self.n
+  let mut p = self.pos
+  while p < n {
+    let c = s.code_unit_at(p)
+    if c == 32 || c == 9 || c == 10 || c == 13 { p += 1 } else { break }
   }
+  self.pos = p
 }
 
 fn JsonCheck::word(self : JsonCheck, w : String) -> Bool {
+  let s = self.s
+  let p = self.pos
   let k = w.length()
-  if self.pos + k > self.n { return false }
+  if p + k > self.n { return false }
   for i in 0..<k {
-    if self.s.code_unit_at(self.pos + i) != w.code_unit_at(i) { return false }
+    if s.code_unit_at(p + i) != w.code_unit_at(i) { return false }
   }
-  self.pos += k
-  true
-}
-
-fn JsonCheck::hex4(self : JsonCheck) -> Bool {
-  if self.pos + 4 > self.n { return false }
-  for i in 0..<4 {
-    let c = self.s.code_unit_at(self.pos + i)
-    if !((c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)) { return false }
-  }
-  self.pos += 4
+  self.pos = p + k
   true
 }
 
 fn JsonCheck::string(self : JsonCheck) -> Bool {
-  self.pos += 1
-  while self.pos < self.n {
-    let c = self.s.code_unit_at(self.pos)
-    self.pos += 1
-    if c == 34 { return true }
-    if c < 0x20 { return false }
-    if c == 92 {
-      if self.pos >= self.n { return false }
-      let e = self.s.code_unit_at(self.pos)
-      self.pos += 1
-      if e == 117 {
-        if !self.hex4() { return false }
-      } else if e != 34 && e != 92 && e != 47 && e != 98 && e != 102 && e != 110 && e != 114 && e != 116 {
-        return false
+  let s = self.s
+  let n = self.n
+  let mut p = self.pos + 1
+  let mut cont = self.cont
+  let mut lead4 = self.lead4
+  let mut exact = self.exact_utf8
+  let mut cont_left = 0
+  while p < n {
+    let c = s.code_unit_at(p)
+    p += 1
+    if cont_left == 0 && c >= 35 && c < 128 && c != 92 {
+      while p < n {
+        let ch = s.code_unit_at(p)
+        if ch >= 35 && ch < 128 && ch != 92 { p += 1 } else { break }
+      }
+      continue
+    }
+    if c < 0x80 {
+      if cont_left != 0 { exact = false; cont_left = 0 }
+      if c == 34 {
+        self.pos = p
+        self.cont = cont
+        self.lead4 = lead4
+        self.exact_utf8 = exact
+        return true
+      }
+      if c < 32 { return false }
+      if c == 92 {
+        if p >= n { return false }
+        let e = s.code_unit_at(p)
+        p += 1
+        if e == 117 {
+          if p + 4 > n { return false }
+          for i in 0..<4 {
+            let h = s.code_unit_at(p + i)
+            if !((h >= 48 && h <= 57) || (h >= 65 && h <= 70) || (h >= 97 && h <= 102)) { return false }
+          }
+          p += 4
+        } else if e != 34 && e != 92 && e != 47 && e != 98 && e != 102 && e != 110 && e != 114 && e != 116 {
+          return false
+        }
+      }
+    } else if (c & 0xC0) == 0x80 {
+      if cont_left > 0 { cont_left -= 1; cont += 1 } else { exact = false }
+    } else {
+      if cont_left != 0 { exact = false }
+      if (c & 0xE0) == 0xC0 {
+        cont_left = 1
+      } else if (c & 0xF0) == 0xE0 {
+        cont_left = 2
+      } else if (c & 0xF8) == 0xF0 {
+        cont_left = 3
+        lead4 += 1
+      } else {
+        exact = false
+        cont_left = 0
       }
     }
   }
@@ -346,13 +395,17 @@ fn JsonCheck::string(self : JsonCheck) -> Bool {
 }
 
 fn JsonCheck::digits(self : JsonCheck) -> Int {
+  let s = self.s
+  let n = self.n
   let from = self.pos
-  while self.pos < self.n {
-    let c = self.s.code_unit_at(self.pos)
+  let mut p = from
+  while p < n {
+    let c = s.code_unit_at(p)
     if c < 48 || c > 57 { break }
-    self.pos += 1
+    p += 1
   }
-  self.pos - from
+  self.pos = p
+  p - from
 }
 
 fn JsonCheck::number(self : JsonCheck) -> Bool {

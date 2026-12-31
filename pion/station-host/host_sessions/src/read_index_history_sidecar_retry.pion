@@ -6,8 +6,21 @@ import "builders_core"
 import "builders_search"
 import "host_runtime"
 import "host_shim"
+import "host_upkeep"
 import "sql_db"
 import "station_sys"
+
+fn ReadIndexBuilder::history_fg_read_cancel_now(
+  self : ReadIndexBuilder,
+  state : HistorySidecarWorkerState,
+  now_ms_fn : () -> Int64,
+) -> Bool {
+  if state.fg_yield_streak >= 3 || !self.should_yield_for_fg_reads() || host_upkeep::active_fg_reads() <= 0 {
+    return false
+  }
+  let g = state.fg_yield_grace_until_ms
+  g == 0L || now_ms_fn() >= g
+}
 
 fn history_racy_retry_delay_ms(attempt : Int) -> Int64 {
   match attempt {
@@ -153,10 +166,15 @@ fn HistorySidecarWorkerState::next_racy_retry_wait_ms(self : HistorySidecarWorke
   let has_evict_rescan = self.scan_done && self.racy_evict_rescan_due_ms > 0L
   let has_cold_verify_due = self.pending_cold_verify_id > 0L && self.pending_cold_verify_after_ms <= now
   let has_cold_verify_wait = self.pending_cold_verify_id > 0L && self.pending_cold_verify_after_ms > now
+  let raw_cd = if self.compact_state.next_due_ms > self.compact_state.backoff_until_ms { self.compact_state.next_due_ms } else { self.compact_state.backoff_until_ms }
+  let compact_due = if raw_cd > self.backoff_until_ms { raw_cd } else { self.backoff_until_ms }
+  let has_compact_due = self.pending_compact && compact_due <= now
+  let has_compact_wait = self.pending_compact && compact_due > now
   let has_pending_work = builders_search::history_sidecar_urgent_pending() > 0 ||
   builders_search::has_history_sidecar_urgent_overflow() ||
   self.has_pending_multi_unidx_heal() ||
   self.pending_reseal ||
+  has_compact_due ||
   has_cold_verify_due ||
   (self.backoff_retry_scan && (!self.scan_done || (self.active_gen > 0L && self.active_is_new))) ||
   (self.active_gen > 0L && self.active_is_new)
@@ -164,35 +182,32 @@ fn HistorySidecarWorkerState::next_racy_retry_wait_ms(self : HistorySidecarWorke
     if rem <= 0L { 0L } else if rem < 50L { 50L } else { rem }
   }
   if self.backoff_until_ms > now {
-    if has_pending_work || has_cold_verify_wait || self.racy_retry.length() > 0 || has_evict_rescan {
+    if has_pending_work || has_cold_verify_wait || has_compact_wait || self.racy_retry.length() > 0 || has_evict_rescan {
       return Some(clamp_rem(self.backoff_until_ms - now))
     }
     return None
   }
-  if (self.backoff_until_ms > 0L && has_pending_work) || self.has_pending_multi_unidx_heal() || has_cold_verify_due {
+  if (self.backoff_until_ms > 0L && has_pending_work) || self.has_pending_multi_unidx_heal() || has_cold_verify_due || has_compact_due {
     return Some(0L)
   }
-  if self.racy_retry.length() == 0 && !has_evict_rescan && !has_cold_verify_wait {
+  if self.racy_retry.length() == 0 && !has_evict_rescan && !has_cold_verify_wait && !has_compact_wait {
     return None
   }
   let mut min_due = if self.racy_retry.length() > 0 {
     self.racy_retry[0].2
   } else if has_evict_rescan {
     self.racy_evict_rescan_due_ms
-  } else {
+  } else if has_cold_verify_wait {
     self.pending_cold_verify_after_ms
+  } else {
+    compact_due
   }
   for i in 1..<self.racy_retry.length() {
-    if self.racy_retry[i].2 < min_due {
-      min_due = self.racy_retry[i].2
-    }
+    if self.racy_retry[i].2 < min_due { min_due = self.racy_retry[i].2 }
   }
-  if has_evict_rescan && self.racy_evict_rescan_due_ms < min_due {
-    min_due = self.racy_evict_rescan_due_ms
-  }
-  if has_cold_verify_wait && self.pending_cold_verify_after_ms < min_due {
-    min_due = self.pending_cold_verify_after_ms
-  }
+  if has_evict_rescan && self.racy_evict_rescan_due_ms < min_due { min_due = self.racy_evict_rescan_due_ms }
+  if has_cold_verify_wait && self.pending_cold_verify_after_ms < min_due { min_due = self.pending_cold_verify_after_ms }
+  if has_compact_wait && compact_due < min_due { min_due = compact_due }
   Some(clamp_rem(min_due - now))
 }
 
@@ -200,7 +215,9 @@ fn HistorySidecarWorkerState::racy_idle_result(self : HistorySidecarWorkerState,
   if (self.active_is_new && self.active_gen > 0L) || !self.scan_done || self.writer.is_some() {
     return false
   }
-  if (self.has_pending_multi_unidx_heal() || (self.pending_cold_verify_id > 0L && self.pending_cold_verify_after_ms <= now)) && self.backoff_until_ms <= now {
+  let raw_cd = if self.compact_state.next_due_ms > self.compact_state.backoff_until_ms { self.compact_state.next_due_ms } else { self.compact_state.backoff_until_ms }
+  let compact_due = if raw_cd > self.backoff_until_ms { raw_cd } else { self.backoff_until_ms }
+  if (self.has_pending_multi_unidx_heal() || (self.pending_cold_verify_id > 0L && self.pending_cold_verify_after_ms <= now) || (self.pending_compact && compact_due <= now)) && self.backoff_until_ms <= now {
     return false
   }
   builders_search::history_sidecar_urgent_pending() == 0 &&
@@ -449,12 +466,16 @@ fn HistorySidecarWorkerState::flush_and_close(
   reason~ : String = "idle",
   stop_seal_max_wal_bytes~ : Int64 = HISTORY_SIDECAR_STOP_SEAL_MAX_WAL_BYTES,
   stop_seal_busy_ms~ : Int = HISTORY_SIDECAR_STOP_SEAL_BUSY_MS,
+  now_ms~ : Int64 = 0L,
 ) -> Unit {
   match self.writer {
     Some(wr) if wr.is_closed() => self.writer = None
     _ => ()
   }
-  if reason == "recoverable_drop" && ((self.active_is_new && !self.scan_done) || match self.writer { Some(wr) => wr.has_in_session_staged(); None => false }) {
+  let has_in_session_staged = match self.writer { Some(wr) => wr.has_in_session_staged(); None => false }
+  let eff_now = if now_ms > 0L { now_ms } else { host_shim::now_ms() }
+  if (reason == "recoverable_drop" && ((self.active_is_new && !self.scan_done) || has_in_session_staged)) ||
+  (has_in_session_staged && (reason == "backoff" || (reason == "idle" && self.backoff_until_ms > eff_now))) {
     return
   }
   let data = history_sidecar_data_dir(db_path)
@@ -530,7 +551,8 @@ fn HistorySidecarWorkerState::flush_and_close(
         }
         return
       }
-      if is_history_seal_busy_msg(e) {
+      if is_history_seal_busy_msg(e) || builders_search::is_history_writer_resource_err(e) {
+        if (match self.writer { Some(wr) => wr.has_hot(); None => false }) { self.pending_reseal = true }
         if is_stop || reason == "low_disk" || reason == "backoff" {
           match self.writer {
             Some(wr) => if is_stop { wr.close_no_ckpt() } else { wr.close() }
@@ -612,7 +634,12 @@ fn HistorySidecarWorkerState::seal_and_close_writer(
           self.active_used_sync_off = false
         }
       }
-      Err(e) if is_history_seal_busy_msg(e) => return Err(HISTORY_SIDECAR_SEAL_BUSY_ERR)
+      Err(e) if is_history_seal_busy_msg(e) => {
+        if has_hot {
+          self.pending_reseal = true
+        }
+        return Err(HISTORY_SIDECAR_SEAL_BUSY_ERR)
+      }
       Err(e) if is_history_interrupt_msg(e) => return Err("cancelled")
       Err("seal_verify_required") => return Err("seal_verify_required")
       Err(e) => {
@@ -640,6 +667,7 @@ fn HistorySidecarWorkerState::seal_and_close_writer(
   } else {
     self.pending_reseal = false
   }
+  let peak_wal = wr.take_peak_wal_bytes()
   if is_stop {
     wr.close_no_ckpt()
   } else {
@@ -668,6 +696,7 @@ fn HistorySidecarWorkerState::seal_and_close_writer(
       self.cnt_pruned,
       self.cnt_blocks,
       dt_ms,
+      peak_wal=peak_wal,
     )
     self.reset_counters()
   }

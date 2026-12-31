@@ -147,7 +147,7 @@ pub fn fix_compose_call(f : Fixture, name : String, params : codec::Json) -> Opt
   let p = Some(params)
   let key = settings::text(p, "key")
   let w = fix_write(f, key)
-  let changed = fn() {
+  let changed = fn() -> Option[Result[codec::Json, codec::Json]] {
     w.version += 1
     f.changed()
     Some(Ok(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("version", codec::Json::Number(w.version.to_double(), Option::None))]; collections::ordered_map_from_array(pairs) }))))

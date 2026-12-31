@@ -434,12 +434,12 @@ test "R3: actor route settlement replays queued Slack card callback and Group ed
   // Part B: If its first station cannot be pinned, queued items must NOT replay locally,
   // and queued card callbacks are told so, for `answered.drop(asked)` to unlock the card.
   let pool = WaitPool::new(1, 8)
-  let told : Channel[Bool] = Channel::new(4)
+  let told : Channel[host_connects::InboundAck] = Channel::new(4)
   acp_unpinned(w, db, pool, host_connects::ConnectInboundEvent::{ ..dummy_ev, connect_id: "grp-1", channel: "sp-1", thread_ts: "top-2", card_choices: [] }, [
     PendingInboundItem::Direct(dummy_ev, Some(ForwardDone::Ack(Some(told))), QuotedSnap::none()),
     PendingInboundItem::GroupEdit(GroupLocalEdit::{ ..ge, text: "must-not-write" }),
   ])
-  debug_assert(told.try_recv() is Ok(Some(false)) && told.try_recv() is Err(_), "the queued Slack card is told that it failed, once")
+  debug_assert(told.try_recv() is Ok(Some(host_connects::InboundAck::Refused)) && told.try_recv() is Err(_), "the queued Slack card is told that it failed, once")
   debug_assert(pool.queue.try_recv() is Err(_), "nothing is handed on or replayed")
   match db.first("SELECT group_concat(text) AS text FROM entries WHERE kind='edit'", []) {
     Ok(Some(row)) => debug_assert(text_column(row, "text") == "after-replay", "the queued edit is not made here")

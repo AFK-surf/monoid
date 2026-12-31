@@ -171,11 +171,11 @@ fn telegram_pass_settled(w : Option[World], db : sql_db::Db, owner : TurnOwner, 
   }
   // Release plugin driver thread before enqueueing the notice to avoid callback deadlock.
   if is_plugin_inbound(ev) {
-    match ev.ack { Some(ch) => { let _ = ch.send(true) }; None => () }
+    match ev.ack { Some(ch) => { let _ = ch.send(host_connects::InboundAck::Taken) }; None => () }
     telegram_passed_told(owner, home, ev, error)
   } else {
     telegram_passed_told(owner, home, ev, error)
-    match ev.ack { Some(ch) => { let _ = ch.send(true) }; None => () }
+    match ev.ack { Some(ch) => { let _ = ch.send(host_connects::InboundAck::Taken) }; None => () }
   }
   true
 }

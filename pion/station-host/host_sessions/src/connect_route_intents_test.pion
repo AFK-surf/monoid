@@ -138,7 +138,7 @@ test "a message waiting behind its thread's route is replayed with the quoted me
   db.close()
 }
 
-fn it_event(ts : String, connect : String, ack : Channel[Bool]) -> host_connects::ConnectInboundEvent {
+fn it_event(ts : String, connect : String, ack : Channel[host_connects::InboundAck]) -> host_connects::ConnectInboundEvent {
   host_connects::ConnectInboundEvent::{
     kind: "slack", connect_id: connect, workspace: "w1", surface: "slack:T1", channel: "chan-1", thread_ts: ts, message_ts: ts,
     author: "U1", text: "hello", attachments: None, is_mention: true, bind_runtime: "claude", bind_profile: "", explicit_runtime: "",
@@ -149,8 +149,8 @@ fn it_event(ts : String, connect : String, ack : Channel[Bool]) -> host_connects
   }
 }
 
-fn it_first(ack : Channel[Bool]) -> Option[Bool] {
-  match ack.recv_timeout(1000L) { Ok(Some(v)) => Some(v); _ => None }
+fn it_first(ack : Channel[host_connects::InboundAck]) -> Option[Bool] {
+  match ack.recv_timeout(1000L) { Ok(Some(host_connects::InboundAck::Taken)) | Ok(Some(host_connects::InboundAck::Dropped)) => Some(true); Ok(Some(host_connects::InboundAck::Refused)) => Some(false); _ => None }
 }
 
 test "a connect's message is told taken once written, again for a ts kept already, refused when not kept" (w : World) {
@@ -168,19 +168,19 @@ test "a connect's message is told taken once written, again for a ts kept alread
     }
   }
   // Written: taken.
-  let first : Channel[Bool] = Channel::new(4)
+  let first : Channel[host_connects::InboundAck] = Channel::new(4)
   let _ = handle_connect_inbound(None, db, owner, it_event("900.1", "connect-team", first))
   sched_must(it_first(first) == Some(true), "taken as it is written")
   sched_must(kept("900.1") == 1, "in the store")
   // The platform gives it again (its answer lost): taken again, kept once.
-  let again : Channel[Bool] = Channel::new(4)
+  let again : Channel[host_connects::InboundAck] = Channel::new(4)
   let _ = handle_connect_inbound(None, db, owner, it_event("900.1", "connect-team", again))
   sched_must(it_first(again) == Some(true), "a ts kept already is taken")
   sched_must(kept("900.1") == 1, "kept once: " + kept("900.1").to_string())
   // Not kept (a station whose config.json cannot be read): refused.
   let broken = sched_scratch("inbound-taken-broken")
   sched_must(station_sys::write_file_atomic(broken + "/config.json", "{ not json".to_bytes(), 384), "config.json broken")
-  let refused : Channel[Bool] = Channel::new(4)
+  let refused : Channel[host_connects::InboundAck] = Channel::new(4)
   let _ = handle_connect_inbound(None, db, wt_test_owner(broken), it_event("900.2", "connect-team", refused))
   sched_must(it_first(refused) == Some(false), "not kept: refused")
   sched_must(kept("900.2") == 0, "not in the store")

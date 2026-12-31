@@ -657,22 +657,6 @@ fn ClientCore::notice_context(self : ClientCore, station : String, overview : ba
   }), run_change=Some(present::run_change_fields), offset_at=self.utc_offset_at)
 }
 
-/// What a chat's agents are said with beyond their records (`views::ChatReads`): their models' short names as the
-/// model controls say them (`model.ts` `shortIfShorter`), and what the station's `overview` says of each
-/// (`chat_agent_overview_parts`: its connect, profile, account, attention and speed mark); no message's words read of
-/// a file.
-pub fn chat_agent_reads(overview : base_codec::Json, c : present::PresentClock) -> views::ChatReads {
-  let lang = c.lang
-  views::ChatReads::{
-    ..views::ChatReads::none(),
-    model_display: fn(raw) { present::agent_model_display(raw, fn(id) { present::overview_profile(overview, id) }, lang) },
-    model_short: fn(id : String) -> Option[String] { present::short_if_shorter(id, lang) },
-    overview_parts: fn(raw : session_state::RawSession, connect : Option[String]) -> views::ChatAgentParts {
-      present::chat_agent_overview_parts(overview, raw.as_json(), connect, c)
-    },
-  }
-}
-
 /// What a chat's page of `station` is said with beyond its own records: its agents' (`chat_agent_reads`, of the
 /// station's overview as kept) and the words of messages sent as files (`cc_agy_texts.pion`).
 fn ClientCore::chat_overview(self : ClientCore, station : String) -> base_codec::Json {

@@ -515,6 +515,52 @@ pub fn account_in_view(owner : String) -> Bool {
 }
 
 ///|
+/// Whether screen ID `screen` identifies an Android device (`android:<serial>`).
+pub fn screen_is_android_id(screen : String) -> Bool {
+  screen.starts_with("android:")
+}
+
+///|
+/// Whether screen ID `screen` identifies an iOS Simulator (`simulator:<UDID>` or fixture `sim:*`).
+pub fn screen_is_simulator_id(screen : String) -> Bool {
+  screen.starts_with("simulator:") || screen.starts_with("sim:")
+}
+
+///|
+/// Whether screen ID `screen` identifies a mobile device or simulator (`android:`, `simulator:`, or `sim:`).
+pub fn screen_is_mobile_id(screen : String) -> Bool {
+  screen_is_android_id(screen) || screen_is_simulator_id(screen)
+}
+
+///|
+/// The icon name for screen ID `screen`: `"web"` for browser tabs, `"phone"` for Android and simulator screens,
+/// else `"monitor"`.
+pub fn screen_id_icon(screen : String) -> String {
+  if screen.starts_with("browser:") {
+    "web"
+  } else if screen_is_mobile_id(screen) {
+    "phone"
+  } else {
+    "monitor"
+  }
+}
+
+///|
+/// The localized fallback title for a prefixed screen ID when no explicit or live title is available, or `None` for
+/// other screen IDs (such as `"desktop"`).
+pub fn screen_id_fallback_title(screen : String) -> Option[String] {
+  if screen.starts_with("browser:") {
+    Some(sf::t("core-views.screen.kind.browser"))
+  } else if screen_is_android_id(screen) {
+    Some(sf::t("core-views.screen.kind.android"))
+  } else if screen_is_simulator_id(screen) {
+    Some(sf::t("core-views.screen.kind.simulator"))
+  } else {
+    Option::None
+  }
+}
+
+///|
 /// The words a tab or a window of its own is shown by (its row's, its line's): a screen's title, a terminal's name as
 /// every list of them says it (settings' terminal_name), else its kind's.
 pub fn remote_page_title(p : Page) -> String {
@@ -533,20 +579,11 @@ pub fn remote_page_title(p : Page) -> String {
 }
 
 ///|
-/// The icon a tab or a window of its own is shown by: a sign-in's key, a tab of a station's browser's, a simulator's
-/// phone, a display's, a terminal's.
+/// The icon a tab or a window of its own is shown by: a sign-in's key, a tab of a station's browser's, a mobile
+/// device's or simulator's phone, a display's, a terminal's.
 pub fn remote_page_icon(p : Page) -> String {
   match p {
-    Page::Screen(at) =>
-    if at.until_gone {
-      "key"
-    } else if at.screen.starts_with("browser:") {
-      "web"
-    } else if at.screen.starts_with("sim:") {
-      "phone"
-    } else {
-      "monitor"
-    }
+    Page::Screen(at) => if at.until_gone { "key" } else { screen_id_icon(at.screen) }
     Page::Terminal(_) => "terminal"
     _ => "monitor"
   }

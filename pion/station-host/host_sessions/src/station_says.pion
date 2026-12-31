@@ -405,6 +405,7 @@ fn station_said_post_entry(
 // first went on (`key_in_thread`), or handed here (`handoff:`). One also in other threads, or of a single-session connect, is not.
 fn thread_own_session(db : sql_db::Db, data : String, p : StationSaysOnly, thread : Int64) -> Bool {
   if p.session == p.connect_id + ":" + p.channel + ":" + p.thread_ts { return true }
+  if p.channel != "" && p.thread_ts != "" && p.session.ends_with(":" + p.channel + ":" + p.thread_ts) && connect_mode_of(data, p.connect_id) != "single-session" { return true }
   let its = p.session.starts_with("handoff:") || p.session.starts_with(p.connect_id + ":s-")
   if !its || connect_mode_of(data, p.connect_id) == "single-session" { return false }
   match db.all("SELECT thread FROM thread_sessions WHERE session=?1 LIMIT 2", [base_codec::json_str(p.session)]) {

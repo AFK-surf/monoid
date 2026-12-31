@@ -328,39 +328,9 @@ pub fn yield_plugin_connects(data : String, here : String, ws : String, ms : Int
 
 let PLUGIN_EVENT_ACK_WAIT_MS : Int64 = 30000L
 let PLUGIN_EVENT_ACK_SLICE_MS : Int64 = 100L
-let PLUGIN_EVENT_DROPPED_MAX : Int = 256
-let PLUGIN_EVENT_DROPPED : Mutex[Map[String, Bool]] = Mutex::new(Map::new())
-
-fn plugin_event_dropped_key(ws : String, connect_id : String, message_ts : String) -> String {
-  ws + "\n" + connect_id + "\n" + message_ts
-}
-
-fn plugin_event_mark_dropped(ev : host_connects::ConnectInboundEvent) -> Unit {
-  if ev.ack.is_none() || ev.message_ts == "" { return }
-  let key = plugin_event_dropped_key(ev.workspace, ev.connect_id, ev.message_ts)
-  PLUGIN_EVENT_DROPPED.with_lock(fn(m) {
-    if !m.contains(key) && m.length() >= PLUGIN_EVENT_DROPPED_MAX {
-      let keys = m.keys()
-      if keys.length() > 0 { let _ = m.remove(keys[0]) }
-    }
-    m.set(key, true)
-  })
-}
-
-fn plugin_event_take_dropped(ws : String, connect_id : String, message_ts : String) -> Bool {
-  if message_ts == "" { return false }
-  let key = plugin_event_dropped_key(ws, connect_id, message_ts)
-  PLUGIN_EVENT_DROPPED.with_lock(fn(m) {
-    if m.contains(key) {
-      let _ = m.remove(key)
-      true
-    } else {
-      false
-    }
-  })
-}
 
 /// Delivers one `v1alpha2` connect event to `inbound` and waits for the actor's persistence `ack` before returning `Ok(())`.
+/// Returns `Err(("delivery_dropped", ...))` when the actor settled the event without delivering (target station unavailable/gone).
 /// Any closed queue, refusal, timeout, or stop returns `Err(("delivery_failed", ...))` so the plugin holds its cursor.
 fn plugin_v2_deliver_event(
   ev : host_plugins::ConnectEvent,
@@ -376,7 +346,7 @@ fn plugin_v2_deliver_event(
 ) -> Result[Unit, (String, String)] {
   match plugin_event_to_inbound(ev, trusted~, media_dir~, connect_id~, now_ms~, status_serial~) {
     Some(iev) => {
-      let ack : Channel[Bool] = Channel::new(1)
+      let ack : Channel[host_connects::InboundAck] = Channel::new(1)
       let asked = host_connects::ConnectInboundEvent::{ ..iev, ack: Some(ack), card_choices: iev.card_choices }
       if !inbound.send(move asked) {
         return Err(("delivery_failed", "sessions inbound queue closed"))
@@ -389,8 +359,9 @@ fn plugin_v2_deliver_event(
         }
         let wait = if left > PLUGIN_EVENT_ACK_SLICE_MS { PLUGIN_EVENT_ACK_SLICE_MS } else { left }
         match ack.recv_timeout(wait) {
-          Ok(Some(true)) => return if plugin_event_take_dropped(iev.workspace, connect_id, iev.message_ts) { Err(("delivery_dropped", "target station unavailable")) } else { Ok(()) }
-          Ok(Some(false)) => return Err(("delivery_failed", "session persistence refused event"))
+          Ok(Some(host_connects::InboundAck::Taken)) => return Ok(())
+          Ok(Some(host_connects::InboundAck::Dropped)) => return Err(("delivery_dropped", "target station unavailable"))
+          Ok(Some(host_connects::InboundAck::Refused)) => return Err(("delivery_failed", "session persistence refused event"))
           Ok(None) => return Err(("delivery_failed", "session persistence ack closed"))
           Err(_) => ()
         }

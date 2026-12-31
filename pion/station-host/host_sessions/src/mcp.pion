@@ -437,7 +437,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
           match owner.mcp {
             Some(m) => {
               let ws_id = workspace.unwrap_or(home_workspace(w, owner.data).unwrap_or(""))
-              if m.call_later(grants, ws_id, call_name, call_args, id, done, server=srv) { return None }
+              if m.call_later(grants, ws_id, call_name, call_args, id, done, server=srv, session=session) { return None }
               return Some(reply(200, RpcResult::{ jsonrpc: "2.0", id: id, result: text_result("the station is busy; ask again shortly", true) }.to_json()))
             }
             None => return Some(failure(id, -32602, "unknown tool: " + call_name))
@@ -499,7 +499,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
               (Some(m), Some(Obj(fs))) if mcp_scope != "core" && !external && !owner.cmft.is_shadowed_global(session, target) && find_tool_decl(target).is_none() && target.contains("__") => {
                 // (reached through station_tool as called by name: refused alike while in no workspace, mcp.ts `outward`)
                 if !session_member(w,owner.data,workspace) { return Some(reply(200,RpcResult::{jsonrpc:"2.0",id:id,result:text_result(station_tools::UNBOUND_REFUSAL,true)}.to_json())) }
-                if m.call_later(grants, workspace.unwrap_or(home_workspace(w,owner.data).unwrap_or("")), target, base_codec::json_obj(fs), id, done, indirect=true) { return None }
+                if m.call_later(grants, workspace.unwrap_or(home_workspace(w,owner.data).unwrap_or("")), target, base_codec::json_obj(fs), id, done, indirect=true, session=session) { return None }
                 return Some(reply(200, RpcResult::{ jsonrpc: "2.0", id: id, result: text_result("the station is busy; ask again shortly", true) }.to_json()))
               }
               _ => ()
@@ -542,7 +542,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
             Some(m) if mcp_scope != "core" && !external && !owner.cmft.is_shadowed_global(session, call_name) && call_name.contains("__") => {
               // (an outside server's tool reaches out of the station: refused while it is in no workspace, mcp.ts `outward`)
               if !session_member(w,owner.data,workspace) { return Some(reply(200,RpcResult::{jsonrpc:"2.0",id:id,result:text_result(station_tools::UNBOUND_REFUSAL,true)}.to_json())) }
-              if m.call_later(grants, workspace.unwrap_or(home_workspace(w,owner.data).unwrap_or("")), call_name, call_args, id, done) { return None }
+              if m.call_later(grants, workspace.unwrap_or(home_workspace(w,owner.data).unwrap_or("")), call_name, call_args, id, done, session=session) { return None }
               return Some(reply(200, RpcResult::{ jsonrpc: "2.0", id: id, result: text_result("the station is busy; ask again shortly", true) }.to_json()))
             }
             _ => return Some(failure(id, -32602, "unknown tool: " + call_name))

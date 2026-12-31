@@ -70,10 +70,29 @@ test "md-trees-raw: json_array_valid takes only what json_parse reads as an arra
   ]
   for s in yes {
     mtr_must(json_array_valid(s), "valid: " + s)
+    mtr_must(json_array_valid_utf16_len(s) == utf16_len(s), "utf16 len: " + s)
     mtr_must(base_codec::json_parse(s) is base_codec::JsonParseResult::Ok(base_codec::Json::Arr(_)), "parsed: " + s)
   }
+  // Malformed UTF-8 inside valid JSON array delimiters must still agree with `utf16_len`.
+  let bad_utf8_cases : Array[Array[Int]] = [
+    [91, 34, 0x80, 34, 93],
+    [91, 34, 0xC0, 0x41, 34, 93],
+    [91, 34, 0xE4, 0xB8, 34, 93],
+    [91, 34, 0xF0, 0x9F, 0x98, 34, 93],
+    [91, 34, 0xFF, 0xFE, 34, 93],
+    [91, 34, 0xF0, 0x9F, 0x98, 0x80, 0x80, 34, 93],
+    [91, 34, 0xC2, 0xA9, 0xE4, 0xB8, 0xAD, 0xF0, 0x9F, 0x98, 0x80, 34, 93],
+    [91, 34, 0xC0, 0x22, 93],
+  ]
+  for bs in bad_utf8_cases {
+    let raw = Bytes::new(bs.length())
+    for i in 0..<bs.length() { raw[i] = bs[i] as Byte }
+    let text = raw.to_string()
+    let valid_len = json_array_valid_utf16_len(text)
+    mtr_must(valid_len >= 0 && valid_len == utf16_len(text), "bad utf8 len")
+  }
   for s in no {
-    mtr_must(!json_array_valid(s), "refused: " + s)
+    mtr_must(!json_array_valid(s) && json_array_valid_utf16_len(s) == -1, "refused: " + s)
   }
   // (as deep as json_parse reads, no deeper)
   let sb = StringBuilder::new()

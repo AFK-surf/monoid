@@ -1,11 +1,16 @@
 // C5 R2 & R3 head-of-line blocking, reconnect storm, and notice deadlock regression tests
 // driving real compiled `connect_discord.wasm` and `connect_telegram.wasm` and real `host_sessions` paths.
 
+import "base_codec"
+import "base64"
+import "crypto"
 import "host_connects"
 import "host_mesh"
 import "host_plugins"
 import "host_runtime"
+import "host_vault"
 import "plugin_proto" as proto
+import "plugin_registry" as reg
 import "station_connects"
 import "station_jobs"
 import "station_store"
@@ -178,9 +183,9 @@ test "C5 R3 P1-1: plugin refusal/transient/pass settlement matches Telegram with
   cas_enforce(db, 2L)
   away_told_clear(away_key_of("w1", "hol-tg", "9001", "9001"))
   for _ in 0..<10 {
-    let ack : Channel[Bool] = Channel::new(1)
+    let ack : Channel[host_connects::InboundAck] = Channel::new(1)
     let _ = handle_connect_inbound(Some(w), db, owner, host_connects::ConnectInboundEvent::{ ..ev_msg, ack: Some(ack), card_choices: [] })
-    c5_ck(ack.try_recv() is Ok(Some(true)), "permanent refusal acked true immediately")
+    c5_ck(ack.try_recv() is Ok(Some(host_connects::InboundAck::Taken)), "permanent refusal acked true immediately")
   }
   c5_ck(pool.held.load() == 1, "exactly 1 refusal notice queued across 10 repeats")
   let q_job = tgi_job(pool)
@@ -194,9 +199,9 @@ test "C5 R3 P1-1: plugin refusal/transient/pass settlement matches Telegram with
   owner_e.cmft.pool = Some(pool_e)
   c5_ck(db_err.exec("CREATE TRIGGER hol_boom BEFORE INSERT ON sessions BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END") is Ok(_), "boom trigger")
   for _ in 0..<10 {
-    let ack : Channel[Bool] = Channel::new(1)
+    let ack : Channel[host_connects::InboundAck] = Channel::new(1)
     let _ = handle_connect_inbound(Some(w), db_err, owner_e, host_connects::ConnectInboundEvent::{ ..ev_msg, ack: Some(ack), card_choices: [] })
-    c5_ck(ack.try_recv() is Ok(Some(false)), "transient DB error acked false")
+    c5_ck(ack.try_recv() is Ok(Some(host_connects::InboundAck::Refused)), "transient DB error acked false")
   }
   c5_ck(pool_e.held.load() == 0 && slk_drain(owner_e.box).length() == 0, "0 spam notices on transient DB error")
 
@@ -206,10 +211,10 @@ test "C5 R3 P1-1: plugin refusal/transient/pass settlement matches Telegram with
   let pool_p = WaitPool::new(1, 8)
   owner.cmft.pool = Some(pool_p)
   for i in 0..<20 {
-    let a : Channel[Bool] = Channel::new(1)
+    let a : Channel[host_connects::InboundAck] = Channel::new(1)
     let now = 1700004000000L + i.to_int64() * 60000L
     if telegram_pass_settled(Some(w), db, owner, Some("w1"), host_connects::ConnectInboundEvent::{ ..ev_msg, message_ts: "p-701", ack: Some(a), card_choices: [] }, err, now) {
-      c5_ck(a.try_recv() is Ok(Some(true)), "passed plugin event acked true immediately")
+      c5_ck(a.try_recv() is Ok(Some(host_connects::InboundAck::Taken)), "passed plugin event acked true immediately")
       passed_at = i
       break
     }
@@ -246,11 +251,11 @@ test "C5 R3 P1-2: PeerConnectRouteJob::passed_on acks plugin true first and enqu
   })
   away_told_clear(away_key_of("ws1", "hol-p1-2", "9001", "9001"))
   for _ in 0..<5 {
-    let ack : Channel[Bool] = Channel::new(1)
+    let ack : Channel[host_connects::InboundAck] = Channel::new(1)
     let ev = host_connects::ConnectInboundEvent::{ ..hol_msg("hol-p1-2", "ws1", "9001", "800", "hi"), ack: Some(ack), card_choices: [] }
     let job = crr_job(plane, box, dir, ev, "station-a", [], "claude")
     job.passed_on(w, cri_reply(Err("station-a is not connected"), true, false), forwards, host_plugins::CompiledSchedCache::new())
-    c5_ck(ack.try_recv() is Ok(Some(true)), "offline station acked plugin true immediately")
+    c5_ck(ack.try_recv() is Ok(Some(host_connects::InboundAck::Taken)), "offline station acked plugin true immediately")
   }
   c5_ck(inbox.waiting().length() == 1, "exactly 1 non-blocking notice enqueued across 5 retries without config.json")
   PLUGIN_CONNECTS.with_lock(fn(items) { let _ = items.remove(key) })
@@ -470,8 +475,8 @@ test "C5 R4 P1-A: plugin-card offline station emits delivery_dropped for Discord
   let _ = (station_jobs::sys_fs().remove_dir_all)(tg_data)
 }
 
-// C5 R4 P1-B: rank_on, Single refused, place_by_policy, and @workspace all release ev.ack first + notify once (0 deadlock).
-test "C5 R4 P1-B: all PeerConnectRouteJob plugin undelivered exits ack true first and notify once" (w : World) {
+// C5 R4 P1-B: rank_on, Single refused, place_by_policy, and @workspace plugin exits release ev.ack first + notify once (0 deadlock).
+test "C5 R4 P1-B: rank_on, Single refused, place_by_policy, and @workspace plugin exits ack true first and notify once" (w : World) {
   station_sys::set_world(w)
   let dir = sched_scratch("r4-p1b")
   let plane = host_mesh::PlaneInbox::new()
@@ -487,29 +492,29 @@ test "C5 R4 P1-B: all PeerConnectRouteJob plugin undelivered exits ack true firs
   })
   // 1. rank_on
   away_told_clear(away_key_of("ws1", "r4-p1b", "9001", "9001"))
-  let a1 : Channel[Bool] = Channel::new(1)
+  let a1 : Channel[host_connects::InboundAck] = Channel::new(1)
   let j1 = PeerConnectRouteJob::{ ..crr_job(plane, box, dir, host_connects::ConnectInboundEvent::{ ..hol_msg("r4-p1b", "ws1", "9001", "1", "hi"), ack: Some(a1), card_choices: [] }, "", ["station-b", "station-c"], "claude"), kind: "plugin" }
   j1.rank_on(w, [], ["station-b", "station-c"], ["station-b", "station-c"], false, false, "")
-  c5_ck(a1.try_recv() is Ok(Some(true)), "rank_on acked true")
+  c5_ck(a1.try_recv() is Ok(Some(host_connects::InboundAck::Taken)), "rank_on acked true")
   // 2. Single refused
   away_told_clear(away_key_of("ws1", "r4-p1b", "9002", "9002"))
-  let a2 : Channel[Bool] = Channel::new(1)
+  let a2 : Channel[host_connects::InboundAck] = Channel::new(1)
   let j2 = PeerConnectRouteJob::{ ..crr_job(plane, box, dir, host_connects::ConnectInboundEvent::{ ..hol_msg("r4-p1b", "ws1", "9002", "2", "hi"), ack: Some(a2), card_choices: [] }, "", ["station-b"], "claude", hand_to="station-b", next=RouteNext::Single, attempt=1), kind: "plugin" }
   j2.handed(w, cri_reply(Err(CONNECT_REFUSED + "no profile"), false, false), host_plugins::CompiledSchedCache::new())
-  c5_ck(a2.try_recv() is Ok(Some(true)), "Single refused acked true")
+  c5_ck(a2.try_recv() is Ok(Some(host_connects::InboundAck::Taken)), "Single refused acked true")
   // 3. place_by_policy (no remaining untried candidates)
   away_told_clear(away_key_of("ws1", "r4-p1b", "9003", "9003"))
-  let a3 : Channel[Bool] = Channel::new(1)
+  let a3 : Channel[host_connects::InboundAck] = Channel::new(1)
   let j3 = PeerConnectRouteJob::{ ..crr_job(plane, box, dir, host_connects::ConnectInboundEvent::{ ..hol_msg("r4-p1b", "ws1", "9003", "3", "hi"), ack: Some(a3), card_choices: [] }, "", ["station-b"], "claude"), kind: "plugin" }
   j3.place_among(w, base_codec::json_obj([]), ["station-b"], [], ["station-b"], None)
-  c5_ck(a3.try_recv() is Ok(Some(true)), "place_by_policy acked true")
+  c5_ck(a3.try_recv() is Ok(Some(host_connects::InboundAck::Taken)), "place_by_policy acked true")
   c5_ck(inbox.waiting().length() == 3, "exactly 1 non-blocking notice per exit, got " + inbox.waiting().length().to_string())
 
   // 4. @workspace channel releases ack BEFORE calling post_v2 so driver responds immediately with 0 deadlock.
   let _ = station_store::open_plugin_identities("ws1", [], ["owner@example.com"], trusted=[C5_TG_ID])
   let ws_ev = host_connects::ConnectInboundEvent::{ ..hol_msg("r4-p1b", "ws1", "9004", "4", "hi"), thread_ts: station_store::WORKSPACE_THREAD, card_choices: [] }
   away_told_clear(away_key_of("ws1", "r4-p1b", "9004", station_store::WORKSPACE_THREAD))
-  let ack_ws : Channel[Bool] = Channel::new(1)
+  let ack_ws : Channel[host_connects::InboundAck] = Channel::new(1)
   let ws_ev_a = host_connects::ConnectInboundEvent::{ ..ws_ev, ack: Some(ack_ws), card_choices: [] }
   let j4 = PeerConnectRouteJob::{ ..crr_job(plane, box, dir, ws_ev_a, "", ["station-b"], "claude", hand_to="station-b", next=RouteNext::Single, attempt=1), kind: "plugin" }
   let started_ms = clock_monotonic_us() / 1000L
@@ -518,7 +523,7 @@ test "C5 R4 P1-B: all PeerConnectRouteJob plugin undelivered exits ack true firs
   scope(w, fn(sc : Scope) -> Unit {
     spawn(sc, fn() -> Unit {
       // Simulates the driver blocked on ev.ack before it can serve run.inbox.post_v2!
-      c5_ck(ack_ws.recv_timeout(5000L) is Ok(Some(true)), "@workspace ack released first")
+      c5_ck(ack_ws.recv_timeout(5000L) is Ok(Some(host_connects::InboundAck::Taken)), "@workspace ack released first")
       let deadline = clock_monotonic_us() / 1000L + 5000L
       let mut got = false
       while !got && clock_monotonic_us() / 1000L < deadline {
@@ -634,4 +639,237 @@ test "C5 R4 P2-2: v1alpha1 plugin event without ack keeps say_session_failed not
   say_session_failed(w, db, owner, ev, "boom")
   c5_ck(slk_drain(owner.box).length() == 1, "v1alpha1 failure notice preserved")
   db.close()
+}
+
+// C5 P2-4: PeerConnectRouteJob::not_followed plugin exit acks Taken first and enqueues 1 threadWent notice (kills N3a-not-followed).
+test "C5 P2-4: PeerConnectRouteJob::not_followed plugin exit acks true first and notifies once" (w : World) {
+  station_sys::set_world(w)
+  let dir = sched_scratch("p24-nf")
+  let plane = host_mesh::PlaneInbox::new()
+  let box : host_runtime::Mailbox[Request] = match host_runtime::Mailbox::new(16) { Ok(b) => b; Err(e) => panic(e) }
+  let forwards = PeerForwards::new()
+  forwards.open()
+  let inbox = host_plugins::ConnectInbox::new()
+  let key = plugin_connect_key("ws1", C5_TG_ID, "sha-p24-nf", instance_id="p24-nf")
+  let serial = PLUGIN_CONNECT_SERIAL.fetch_add(1)
+  plugin_connect_meta_set(serial, true, ["threads", "reply_to"])
+  PLUGIN_CONNECTS.with_lock(fn(items) {
+    items.set(key, PluginConnectRun::{ serial, ws: "ws1", plugin_id: C5_TG_ID, instance_id: "p24-nf", media_dir: "", inbox, stop: host_runtime::CancelToken::new(), hard: host_runtime::CancelToken::new(), ended: Channel::new(1) })
+  })
+  let ev_raw = hol_msg("p24-nf", "ws1", "9005", "55", "hi")
+  away_told_clear(plugin_away_key("ws1", "p24-nf", "9005", "9005", ev_raw))
+  let ack : Channel[host_connects::InboundAck] = Channel::new(1)
+  let ev = host_connects::ConnectInboundEvent::{ ..ev_raw, ack: Some(ack), card_choices: [] }
+  let job = PeerConnectRouteJob::{ ..crr_job(plane, box, dir, ev, "station-b", [], "claude"), kind: "plugin", been: ["station-b"].to_imm() }
+  job.run(w, forwards, host_plugins::CompiledSchedCache::new())
+  c5_ck(ack.try_recv() is Ok(Some(host_connects::InboundAck::Taken)), "not_followed plugin exit acked Taken")
+  let waiting = inbox.waiting()
+  c5_ck(waiting.length() == 1, "exactly 1 threadWent notice enqueued, got " + waiting.length().to_string())
+  let notice_text = match waiting[0] {
+    host_plugins::InboxItem::PostV2(req, _) => req.text
+    _ => panic("expected PostV2 notice")
+  }
+  let want = host_upkeep::config_lang(w, dir).tr("station.connect.threadWent", [])
+  c5_ck(notice_text.contains(want), "notice should contain threadWent copy, got: " + notice_text)
+  PLUGIN_CONNECTS.with_lock(fn(items) { let _ = items.remove(key) })
+  plugin_connect_meta_clear(serial)
+}
+
+// Builds a v1alpha2 connect Wasm that on OP_CONNECT_START emits a message event + connect_http(secretRef="bot_token"),
+// and on its first OP_ASYNC_COMPLETE scans the input JSON bytes for "acct-a" and emits a status event reporting the result.
+fn p24_rpc_wasm() -> Bytes {
+  let start_j = "{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"connect_event\",\"event\":{\"type\":\"message\",\"channel\":\"room-1\",\"externalUid\":\"alice\",\"messageId\":\"m-rpc-1\",\"text\":\"hi\"}},{\"id\":2,\"kind\":\"connect_http\",\"method\":\"GET\",\"url\":\"https://api.example.com/probe\",\"headers\":[],\"body\":\"\",\"secretRef\":\"bot_token\",\"timeoutMs\":0}],\"state\":\"s1\"}"
+  let saw_j = "{\"status\":\"pending\",\"effects\":[{\"id\":3,\"kind\":\"connect_event\",\"event\":{\"type\":\"status\",\"state\":\"connected\",\"detail\":\"saw_acct_a\"}}],\"state\":\"s2\"}"
+  let miss_j = "{\"status\":\"pending\",\"effects\":[{\"id\":3,\"kind\":\"connect_event\",\"event\":{\"type\":\"status\",\"state\":\"connected\",\"detail\":\"missing_acct_a\"}}],\"state\":\"s2\"}"
+  let done_j = "{\"status\":\"done\",\"data\":{}}"
+  let mut addr = 1024
+  let segs : Array[(Int, String)] = []
+  let add_seg = fn(s : String) -> (Int, String) {
+    let at = addr
+    segs.push((at, s))
+    addr = addr + s.to_bytes().length() + 16
+    (at, s)
+  }
+  let s_start = add_seg(start_j)
+  let s_saw = add_seg(saw_j)
+  let s_miss = add_seg(miss_j)
+  let s_done = add_seg(done_j)
+  let out = [0, 0x61, 0x73, 0x6D, 1, 0, 0, 0]
+  pr2_section(out, 1, [5, 0x60, 1, 0x7F, 1, 0x7F, 0x60, 1, 0x7F, 0, 0x60, 0, 1, 0x7F, 0x60, 2, 0x7F, 0x7F, 1, 0x7E, 0x60, 3, 0x7F, 0x7F, 0x7F, 1, 0x7E])
+  pr2_section(out, 3, [5, 0, 1, 2, 3, 4])
+  pr2_section(out, 5, [1, 0, 1])
+  let ex : Array[Int] = []
+  pr2_leb(ex, 6)
+  for i, n in ["memory", "pion_plugin_alloc", "pion_plugin_free", "monoid_plugin_abi", "monoid_plugin_init", "monoid_plugin_invoke"] {
+    pr2_put_name(ex, n)
+    ex.push(if i == 0 { 2 } else { 0 })
+    pr2_leb(ex, if i == 0 { 0 } else { i - 1 })
+  }
+  pr2_section(out, 7, ex)
+  // fn4(op=0, ptr=1, len=2) -> locals: i=3, found=4, end=5
+  let f4 : Array[Int] = [1, 3, 0x7F]
+  let pa = fn(xs : Array[Int]) -> Unit { for x in xs { f4.push(x) } }
+  // if op == OP_CONNECT_START return start_j
+  pa([0x20, 0x00, 0x41]); pr2_sleb(f4, proto::OP_CONNECT_START.to_int64()); pa([0x46, 0x04, 0x40])
+  pa(pr2_ans(s_start.0, s_start.1)); pa([0x0F, 0x0B])
+  // if op == OP_ASYNC_COMPLETE && mem[0] == 0
+  pa([0x20, 0x00, 0x41]); pr2_sleb(f4, proto::OP_ASYNC_COMPLETE.to_int64()); pa([0x46, 0x04, 0x40])
+  // Check mem[0] != 0 -> return done_j
+  pa([0x41, 0x00, 0x28, 0x02, 0x00, 0x04, 0x40])
+  pa(pr2_ans(s_done.0, s_done.1)); pa([0x0F, 0x0B])
+  // Wait for the async result that belongs to connect_http (skip connect_event's async complete by checking len >= 6 and scanning for "acct-a" OR "no vault" / "secret")
+  // Actually emit `status` only when mem[ptr..ptr+len] contains "vault" (118,97,117,108,116) or "secret" or "acct-a".
+  // First check for "acct-a" (97,99,99,116,45,97) -> found=1; also check "plugin/" (112,108,117,103,105,110,47) -> found|=2.
+  // When found != 0, mark mem[0]=1 and emit saw_j if (found & 1)!=0 else miss_j!
+  pa([0x41, 0x00, 0x21, 0x03]) // i = 0
+  pa([0x41, 0x00, 0x21, 0x04]) // found = 0
+  let needle = "acct-a/bot_token".to_bytes()
+  let nlen = needle.length()
+  // end = len - nlen (if len < nlen, end = -1)
+  pa([0x20, 0x02, 0x41]); pr2_sleb(f4, nlen.to_int64()); pa([0x48, 0x04, 0x7F, 0x41, 0x7F, 0x05, 0x20, 0x02, 0x41]); pr2_sleb(f4, nlen.to_int64()); pa([0x6B, 0x0B, 0x21, 0x05])
+  // loop while i <= end
+  pa([0x02, 0x40, 0x03, 0x40])
+  pa([0x20, 0x03, 0x20, 0x05, 0x4A, 0x0D, 0x01]) // if i > end br break
+  // check "acct-a/bot_token" at ptr+i using pr2_sleb (never raw bytes >= 64!)
+  for j in 0..<nlen {
+    pa([0x20, 0x01, 0x20, 0x03, 0x6A, 0x2D, 0x00]); pr2_leb(f4, j)
+    pa([0x41]); pr2_sleb(f4, needle[j].to_int().to_int64()); pa([0x46])
+    if j > 0 { pa([0x71]) }
+  }
+  pa([0x04, 0x40, 0x20, 0x04, 0x41, 0x01, 0x72, 0x21, 0x04, 0x0B])
+  pa([0x20, 0x03, 0x41, 0x01, 0x6A, 0x21, 0x03, 0x0C, 0x00, 0x0B, 0x0B])
+  // if found != 0 { mem[0]=1; return saw_j }
+  pa([0x20, 0x04, 0x04, 0x40])
+  pa([0x41, 0x00, 0x41, 0x01, 0x36, 0x02, 0x00])
+  pa(pr2_ans(s_saw.0, s_saw.1))
+  pa([0x0F, 0x0B])
+  // found == 0 inside OP_ASYNC_COMPLETE -> emit miss_j
+  pa([0x41, 0x00, 0x41, 0x01, 0x36, 0x02, 0x00])
+  pa(pr2_ans(s_miss.0, s_miss.1))
+  pa([0x0F, 0x0B])
+  // all other ops return done_j without touching mem[0]
+  pa(pr2_ans(s_done.0, s_done.1))
+  pa([0x0B])
+  let code : Array[Int] = []
+  pr2_leb(code, 5)
+  pr2_body(code, [0x41, 0x80, 0xC0, 0x00])
+  pr2_body(code, [])
+  pr2_body(code, [0x41, 1])
+  pr2_body(code, pr2_ans(s_done.0, s_done.1))
+  pr2_leb(code, f4.length())
+  for b in f4 { code.push(b) }
+  pr2_section(out, 10, code)
+  let data : Array[Int] = []
+  pr2_leb(data, segs.length())
+  for seg in segs {
+    data.push(0)
+    data.push(0x41)
+    pr2_sleb(data, seg.0.to_int64())
+    data.push(0x0B)
+    let b = seg.1.to_bytes()
+    pr2_leb(data, b.length())
+    for i in 0..<b.length() { data.push(b[i].to_int()) }
+  }
+  pr2_section(out, 11, data)
+  let b = Bytes::new(out.length())
+  for i, x in out { b[i] = x as Byte }
+  b
+}
+
+// C5 P2-4: real run_plugin_connect threads secret_ref per instance (kills M2-secret-ref)
+// and delivers v1alpha2 events through plugin_v2_deliver_event with ack (kills C2-callback-not-used).
+test "C5 P2-4: run_plugin_connect threads secret_ref and waits for persistence ack" (w : World) {
+  station_sys::set_world(w)
+  let ws = "ws_p24_rpc"
+  let pid = "acme.p24rpc"
+  let inst = "rpc-1"
+  let dir = sched_scratch("p24-rpc")
+  c5_ck(station_sys::mkdir_p(dir + "/mesh"), "mkdir mesh")
+  let cloud_json = "{\"workspace\":\"" + ws + "\",\"station\":\"st-rpc\",\"peers\":[]}"
+  c5_ck(station_sys::write_file_atomic(dir + "/mesh/cloud.json", cloud_json.to_bytes(), 384), "write cloud.json")
+  let cfg_json = "{\"connects\":[{\"id\":\"" + inst + "\",\"kind\":\"plugin\",\"workspace\":\"" + ws + "\",\"enabled\":true,\"plugin\":{\"pluginId\":\"" + pid + "\",\"config\":{},\"secretRef\":\"acct-a\"}}]}"
+  c5_ck(station_sys::write_file_atomic(dir + "/config.json", cfg_json.to_bytes(), 384), "write config.json")
+  let wasm = p24_rpc_wasm()
+  let sha = crypto::sha256_hex(wasm)
+  let manifest_json = "{\"schema\":1,\"id\":\"" + pid + "\",\"version\":\"0.1.0\",\"name\":\"RpcProbe\"," +
+  "\"abi\":\"monoid-plugin-v1\",\"apiVersions\":{\"connect\":\"v1alpha2\"}," +
+  "\"wasm\":{\"file\":\"p.wasm\",\"sha256\":\"" + sha + "\",\"profile\":\"core1+bulk+signext\"}," +
+  "\"contributes\":{\"connect\":{\"kind\":\"bot\",\"transports\":[\"http_poll\"],\"capabilities\":[\"threads\"]}}," +
+  "\"capabilities\":{\"http\":{\"outbound\":[\"https://api.example.com/*\"]},\"secrets\":[{\"key\":\"bot_token\",\"label\":\"Bot\",\"mode\":\"inject\",\"inject\":{\"hosts\":[\"api.example.com\"],\"header\":\"Authorization\",\"prefix\":\"Bot \"}}]}," +
+  "\"limits\":{\"maxMemoryPages\":64,\"fuelPerCall\":2000000,\"maxAsyncSteps\":16,\"maxConcurrentOps\":4}}"
+  let parsed_m = match proto::parse_manifest(manifest_json) { Ok(m) => m; Err(xs) => panic(xs[0].message) }
+  let entry = reg::InstalledPlugin::{
+    id: pid, version: "0.1.0", enabled: true, manifest_json,
+    manifest_sha256: crypto::sha256_hex(manifest_json.to_bytes()), wasm_sha256: sha,
+    wasm_size: wasm.length().to_int64(), tier: proto::classify_tier(parsed_m),
+    granted_caps: proto::grants_text(proto::permissions(parsed_m)),
+    installed_by: "owner@example.com", installed_epoch: 1L, approval_sig: None,
+  }
+  let registry = reg::PluginRegistry::{ schema: reg::REGISTRY_SCHEMA, workspace: ws, epoch: 1L, entries: [entry], head_sig: None }
+  let blobs = base_codec::json_stringify(base_codec::json_obj([(sha, base_codec::json_str(base64::encode(wasm)))]))
+  match host_plugins::install_here(dir, ws, reg::canonical_json(registry), blobs, 0L, fn() { reg::SafeModePolicy::Open }, fn() { Ok(()) }, host_plugins::BlobCache::new()) {
+    Ok(_) => ()
+    Err((_, msg)) => panic("install_here failed: " + msg)
+  }
+  let prev_alpha = host_plugins::station_alpha_enabled()
+  host_plugins::set_station_alpha_for_test(Some(true))
+  let prev_egress = host_upkeep::AGENT_EGRESS.lock()
+  host_upkeep::AGENT_EGRESS.unlock()
+  host_upkeep::set_agent_egress(host_upkeep::EgressProxy::{ proxy: "http://127.0.0.1:9", no_proxy: "", direct: false })
+  let tools = host_plugins::PluginTools::new(dir, host_plugins::SyncBox::new())
+  let key = plugin_connect_key(ws, pid, sha, instance_id=inst)
+  let serial = PLUGIN_CONNECT_SERIAL.fetch_add(1)
+  let stop = host_runtime::CancelToken::new()
+  let hard = host_runtime::CancelToken::new()
+  let inbox = host_plugins::ConnectInbox::new()
+  let ended : Channel[Bool] = Channel::new(1)
+  let r = PluginConnectRun::{ serial, ws, plugin_id: pid, instance_id: inst, media_dir: "", inbox, stop, hard, ended }
+  PLUGIN_CONNECTS.with_lock(fn(items) { items.set(key, r) })
+  let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(8)
+  let init_db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic("stillfail.db: " + e.message) }
+  c5_ck(init_db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    t.exec(station_store::core_schema_ddl())?;
+    t.exec("CREATE TABLE IF NOT EXISTS vault_plain (ws TEXT NOT NULL, id TEXT NOT NULL, owner TEXT NOT NULL, version INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY(ws, id));")
+  }).is_ok(), "schema")
+  init_db.close()
+  let got_detail_box : Mutex[Array[String]] = Mutex::new([""])
+  let _ = host_vault::with_vault(w, dir + "/stillfail.db", fn(actor) {
+    let door = host_vault::VaultDoor::{ actor, station: "st-rpc", data: dir, stop }
+    scope(w, fn(sc : Scope) -> Unit {
+      spawn(sc, fn() -> Unit {
+        run_plugin_connect(w, tools, key, ws, pid, r, inbound, Some(door), fn() { true }, instance_id=inst, config_json="{}", secret_ref="acct-a", data=dir, home=ws)
+      })
+      let ev = match inbound.recv_timeout(5000L) {
+        Ok(Some(e)) => e
+        _ => panic("expected inbound message event from run_plugin_connect")
+      }
+      // Kills C2-callback-not-used: event MUST carry an ack channel and MUST NOT have advanced to status before ack.
+      c5_ck(ev.ack.is_some(), "run_plugin_connect must deliver v2 events with persistence ack")
+      c5_ck(plugin_connect_status_get(ws, inst).is_none(), "plugin must not run follow-up before ack")
+      match ev.ack {
+        Some(ch) => { let _ = ch.send(host_connects::InboundAck::Taken) }
+        None => ()
+      }
+      let deadline = clock_monotonic_us() / 1000L + 5000L
+      let mut got_detail = ""
+      while got_detail == "" && clock_monotonic_us() / 1000L < deadline {
+        match plugin_connect_status_get(ws, inst) {
+          Some(st) if st.detail != "" => got_detail = st.detail
+          _ => { let _ = stop.wait_ms(20L) }
+        }
+      }
+      got_detail_box.with_lock(fn(xs) { xs[0] = got_detail })
+      host_runtime::cancel(stop)
+      inbox.nudge()
+      let _ = ended.recv_timeout(5000L)
+    })
+  })
+  let detail = got_detail_box.with_lock(fn(xs) { xs[0] })
+  host_upkeep::set_agent_egress(prev_egress)
+  host_plugins::set_station_alpha_for_test(Some(prev_alpha))
+  PLUGIN_CONNECTS.with_lock(fn(items) { let _ = items.remove(key) })
+  plugin_connect_meta_clear(serial)
+  // Kills M2-secret-ref: vault error MUST mention instance secret_ref "acct-a".
+  c5_ck(detail == "saw_acct_a", "expected secret_ref acct-a in vault lookup, got: " + detail)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }

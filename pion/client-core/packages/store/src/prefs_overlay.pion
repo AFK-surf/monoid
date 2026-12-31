@@ -150,11 +150,6 @@ fn prefs_edits(base : base_codec::Json, doc : base_codec::Json, signature : Opti
   Some(base_codec::json_obj(ov))
 }
 
-// Apply edits to a private map, restoring the base's ordering before appending new keys.
-fn prefs_overlay_apply(base : base_codec::Json, ov : base_codec::Json, raw : String) -> base_codec::Json {
-  prefs_overlay_apply_sig(base, ov, prefs_base_sig(raw))
-}
-
 fn prefs_overlay_apply_sig(base : base_codec::Json, ov : base_codec::Json, sig : String) -> base_codec::Json {
   guard ov is base_codec::Json::Obj(parts) && base is base_codec::Json::Obj(_) &&
   base_codec::json_get(ov, "h") is Some(base_codec::Json::Str(h)) && h == sig else { return base }
