@@ -1066,26 +1066,14 @@ fn kept_stations_for_profiles(
         }
       }
       // (the slots' rows of every station whose rows were written, put together after them)
+      let kept_addrs = match profile_rows_put(db, run, key, pending_inserts) {
+        sql::SqlResult::Ok(m) => m
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
       let puts : Array[(String, Int, String, String)] = []
       for i in 0..<pending_inserts.length() {
-        let (address, rows_json, digest, rev, items, meta, digests) = pending_inserts[i]
-        let (stmt, args) = profile_row_write(address, key, digest, sql::param_of_json(rev), rows_json, meta)
-        let kept = match run(stmt, args) {
-          // (kept as written, at the revision it was made of: held by the memo as a read of it would hold it; its
-          // slots' rows not kept written beside it, only where it was, so none of another revision is. When the
-          // guarded upsert reports 0 changes because profile_row already matches, verify the revision still matches
-          // before repairing missing profile_item slots.)
-          sql::SqlResult::Ok(n) if n > 0 => true
-          sql::SqlResult::Ok(_) => match db.all(
-            "SELECT 1 FROM profile_row r JOIN station_part_profiles s ON s.address = r.address AND s.profiled_rev = r.profiled_rev WHERE r.address = ? AND r.key = ? AND r.profiled = ? AND r.profiled_rev = ?",
-            params=[base_codec::json_str(address), base_codec::json_str(key), base_codec::json_str(digest), rev],
-          ) {
-            sql::SqlResult::Ok(rs) => rs.length() > 0
-            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          }
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        }
-        if kept {
+        let (address, _, digest, rev, items, _, digests) = pending_inserts[i]
+        if kept_addrs.contains(address) {
           for put in match itemized.get(address) { Some(it) => it.puts; None => [] } { puts.push((address, put.0, put.1, put.2)) }
           match ppm_rows_key(rev, Some(digest)) {
             Some(k) => committed_digests.push((address, k, items, digests))
