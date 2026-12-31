@@ -565,29 +565,7 @@ fn MemberEvents::open_local_async(
 let FAIL_SHARED_DETAIL_MAX_BYTES : Int = 256
 
 fn truncate_fail_shared_detail(detail : String) -> String {
-  let single = if detail.contains("\r") || detail.contains("\n") {
-    let sb = StringBuilder::new()
-    let n = detail.length()
-    let mut emit = 0
-    let mut i = 0
-    while i < n {
-      let c = detail.code_unit_at(i)
-      if c == 13 || c == 10 {
-        if emit < i { sb.write_string(detail.slice(emit, i)) }
-        sb.write_string(" ")
-        if c == 13 && i + 1 < n && detail.code_unit_at(i + 1) == 10 {
-          i += 1
-        }
-        emit = i + 1
-      }
-      i += 1
-    }
-    if emit < n { sb.write_string(detail.slice(emit, n)) }
-    sb.to_string()
-  } else {
-    detail
-  }
-  claude_auth_status_cut_bytes(single, FAIL_SHARED_DETAIL_MAX_BYTES)
+  claude_auth_status_cut_bytes(cas_collapse_control_and_ws(detail), FAIL_SHARED_DETAIL_MAX_BYTES)
 }
 
 fn MemberEvents::fail_shared(
