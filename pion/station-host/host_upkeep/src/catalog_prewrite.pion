@@ -25,7 +25,8 @@ fn catalog_note_sweep_retire_key(k : String) -> Unit {
 
 struct PrewrittenLeaf {
   base_page_id : Option[String]
-  rows : Map[String, String]
+  rows_count : Int
+  rows_digest : String
   children : Array[(String, String)]
   paths : Array[String]
   uploaded_at_ms : Int64
@@ -33,7 +34,8 @@ struct PrewrittenLeaf {
 
 struct PrewrittenRoot {
   base_root_id : Option[String]
-  rows : Map[String, String]
+  rows_count : Int
+  rows_digest : String
   root_id : String
   path : String
   uploaded_at_ms : Int64
@@ -63,12 +65,29 @@ fn catalog_stale_prewritten_count(cat : Catalog, prewritten : Map[String, Prewri
   stale
 }
 
-fn catalog_rows_equal(a : Map[String, String], b : Map[String, String]) -> Bool {
-  if a.length() != b.length() { return false }
-  for k in a.keys() {
-    if b.get(k) != Some(a[k]) { return false }
+fn catalog_rows_digest(rows : Map[String, String]) -> String {
+  let keys = rows.keys()
+  keys.sort()
+  let sb = StringBuilder::new()
+  sb.write_string("R1\n")
+  sb.write_string(keys.length().to_string())
+  sb.write_string("\n")
+  for k in keys {
+    let v = rows.get(k).unwrap_or("")
+    sb.write_string(k.length().to_string())
+    sb.write_string(":")
+    sb.write_string(k)
+    sb.write_string("=")
+    sb.write_string(v.length().to_string())
+    sb.write_string(":")
+    sb.write_string(v)
+    sb.write_string("\n")
   }
-  true
+  host_shim::sha256_hex(sb.to_string().to_bytes())
+}
+
+fn catalog_rows_match_digest(rows : Map[String, String], rows_count : Int, rows_digest : String) -> Bool {
+  rows.length() == rows_count && catalog_rows_digest(rows) == rows_digest
 }
 
 fn catalog_copy_row_map(src : Map[String, String]) -> Map[String, String] {
@@ -535,16 +554,19 @@ fn Catalog::prewrite_dirty_leaves(
       Some(m) => m
       None => continue
     }
-    if src.length() == 0 { continue }
+    let src_count = src.length()
+    if src_count == 0 { continue }
     let base_page_id = self.pages.get(p)
+    let mut src_digest = ""
     match reuse_leaves {
       Some(map) => match map.get(p) {
-        Some(pw) if pw.base_page_id == base_page_id && pw.children.length() > 0 &&
-        catalog_rows_equal(src, pw.rows) => {
-          for path in pw.paths { track_path(path) }
-          self.shared_leaves.set(p, true)
-          out.set(p, pw)
-          continue
+        Some(pw) if pw.base_page_id == base_page_id && pw.children.length() > 0 && pw.rows_count == src_count => {
+          src_digest = catalog_rows_digest(src)
+          if pw.rows_digest == src_digest {
+            for path in pw.paths { track_path(path) }
+            out.set(p, pw)
+            continue
+          }
         }
         _ => ()
       }
@@ -553,6 +575,7 @@ fn Catalog::prewrite_dirty_leaves(
     before_put()
     if stop() { return Err(stopped_err) }
     if should_abort() { return Ok(out) }
+    if src_digest == "" { src_digest = catalog_rows_digest(src) }
     let uploaded_at_ms = self.client.catalog_time()
     let children : Array[(String, String)] = []
     let paths : Array[String] = []
@@ -565,10 +588,10 @@ fn Catalog::prewrite_dirty_leaves(
     match res {
       Ok(_) => {
         if children.length() > 0 {
-          self.shared_leaves.set(p, true)
           out.set(p, PrewrittenLeaf::{
             base_page_id: base_page_id,
-            rows: src,
+            rows_count: src_count,
+            rows_digest: src_digest,
             children: children,
             paths: paths,
             uploaded_at_ms: uploaded_at_ms,
@@ -672,7 +695,8 @@ fn Catalog::prewrite_root(
   match put_res {
     Ok(()) => Ok(Some(PrewrittenRoot::{
       base_root_id: base_root_id,
-      rows: rows,
+      rows_count: rows.length(),
+      rows_digest: catalog_rows_digest(rows),
       root_id: root_id,
       path: path,
       uploaded_at_ms: uploaded_at_ms,
@@ -718,7 +742,7 @@ fn catalog_adopt_prewritten_root(
     Some(pw) if pw.base_root_id == base_root_id &&
     !cat.previous.contains(pw.path) &&
     !cat.retired.contains(pw.path) &&
-    catalog_rows_equal(pw.rows, rows) => {
+    catalog_rows_match_digest(rows, pw.rows_count, pw.rows_digest) => {
       on_adopt_prewritten(pw.path)
       Some(pw.root_id)
     }

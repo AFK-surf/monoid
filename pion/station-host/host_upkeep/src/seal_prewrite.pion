@@ -167,7 +167,9 @@ fn SealStagedPass::prewrite_dirty_leaves(
     (arch.cfg.yield_asks)()
     if arch.is_stopping() { return Err("Archive cancelled") }
     let rows = sim_pages[p]
-    if rows.length() == 0 { continue }
+    let rows_count = rows.length()
+    if rows_count == 0 { continue }
+    let rows_digest = catalog_rows_digest(rows)
     let base_page_id = snap.pages.get(p)
     let uploaded_at_ms = self.client.catalog_time()
     let children : Array[(String, String)] = []
@@ -186,7 +188,8 @@ fn SealStagedPass::prewrite_dirty_leaves(
         if children.length() > 0 {
           self.prewritten_leaves.set(p, PrewrittenLeaf::{
             base_page_id: base_page_id,
-            rows: rows,
+            rows_count: rows_count,
+            rows_digest: rows_digest,
             children: children,
             paths: paths,
             uploaded_at_ms: uploaded_at_ms,

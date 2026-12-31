@@ -1,0 +1,526 @@
+// Round 4 regression tests for PR #18879 production regressions:
+// 1. T-Converge: frequent non-retire mod_seq mutations during prewrite do not abort round 1;
+//    round 2 reuses unchanged leaves with 0 cold leaf GETs and converges in 0 live_retry rounds.
+// 2. T-RetireStillAborts: real sweep_retire_seq advance still aborts prewrite immediately with pre_swept.
+// 3. T-MarkOnlySweepNoMislabel: mark-only sweep_seq move during rebase does not mislabel pre_mod exhaustion as pre_swept.
+// 4. T-MemDrop: live_prewrite_pass drops dirty snap.loaded entries and live_precheck_releases frees temp check_cat.
+// 5. T-LockDigestPerf: measures 250 pages x 500 rows (125,000 rows) catalog_rows_digest elapsed ms.
+// 6. T-CompactBundleRepackRebase: unlocked rebase reverifies a concurrently repacked bundle once
+//    and commits with 0 retries and 0 locked S3 IO; missing/corrupt repacked bundles fail closed.
+import "base_codec"
+import "crypto"
+import "station_replica"
+import "station_sys"
+
+fn lpr4_p1_prefix(
+  cat_key : Bytes,
+  body : Bytes,
+) -> Option[String] {
+  let p1_ctx = station_replica::Sfb1Context::{ ws: "w1", origin: ORIGIN, logical_path: "catalog/P1" }
+  let wire = match station_replica::sfb1_open(cat_key, p1_ctx, body) { Ok(w) => w; Err(_) => return None }
+  let plain = match catalog_unpack_page("P1", wire) { Ok(p) => p; Err(_) => return None }
+  let lines = plain.to_string().split("\n")
+  if lines.length() < 2 { return None }
+  match base_codec::json_parse(lines[1]) {
+    Ok(base_codec::Json::Arr(pair)) if pair.length() == 2 => match pair[0] {
+      base_codec::Json::Str(rk) => Some(catalog_route(rk).slice(0, 2))
+      _ => None
+    }
+    _ => None
+  }
+}
+
+fn lpr4_is_p1(cat_key : Bytes, body : Bytes) -> Bool {
+  let p1_ctx = station_replica::Sfb1Context::{ ws: "w1", origin: ORIGIN, logical_path: "catalog/P1" }
+  station_replica::sfb1_open(cat_key, p1_ctx, body).is_ok()
+}
+
+fn lpr4_is_c1(cat_key : Bytes, body : Bytes) -> Bool {
+  let c1_ctx = station_replica::Sfb1Context::{ ws: "w1", origin: ORIGIN, logical_path: "catalog/C1" }
+  station_replica::sfb1_open(cat_key, c1_ctx, body).is_ok()
+}
+
+fn lpr4_seed_16_dirty_files(rig : LpuRig, tag : String) -> Map[String, Int64] {
+  let files : Map[String, Int64] = Map::new()
+  let seen : Map[String, Bool] = Map::new()
+  let mut i = 0
+  while seen.length() < 16 {
+    let sub = rig.parts(tag + "-" + i.to_string() + "-", 1)
+    for h in sub.keys() {
+      let bp = catalog_route("c:" + h).slice(0, 2)
+      if !seen.contains(bp) {
+        seen.set(bp, true)
+        files.set(h, sub[h])
+      }
+    }
+    i += 1
+  }
+  files
+}
+
+test "T-Converge: frequent non-retire mod_seq bumps finish round 1 and converge round 2 with 0 cold unchanged leaf GETs" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("lpr4-converge")
+  let (_, _) = w8b_seed_split_live_16(rig)
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let plain_client = lpu_level(rig.target, base_send).client
+  let pin_ref : Array[Option[station_replica::FencePin]] = [None]
+  let cat_key = lpu_open(plain_client).key
+  let mut mod_bumps = 0
+  let mut r1_p1_puts = 0
+  let mut r2_p1_puts = 0
+  let mut r1_done = false
+  let mut r2_leaf_gets = 0
+  let mut r2_mutated_leaf_gets = 0
+  let mutated_leaf_ids : Map[String, Bool] = Map::new()
+  let mut root_puts = 0
+  let all_pw_puts : Array[String] = []
+  let leaf_id_by_bp : Map[String, String] = Map::new()
+  let mut round_start_mod = catalog_mod_seq(rig.target, "w1", ORIGIN)
+  let mut injected_prefixes : Array[String] = []
+  let mut last_mutated_at = 0
+  let mut tracking_r2 = false
+  let mut open_n = 0
+  let mut root_id_by_open = ""
+
+  let send = fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(rig.target.bucket, u)
+    if tracking_r2 && m == "GET" && key.contains("/idx/") {
+      let id = dcu_idx_id(key)
+      if id != root_id_by_open {
+        if mutated_leaf_ids.contains(id) {
+          r2_mutated_leaf_gets += 1
+        } else {
+          r2_leaf_gets += 1
+        }
+      }
+    }
+    if catalog_write_locks_held() == 0 && m == "PUT" && w8b_is_idx_enc(key) {
+      let resp = base_send(m, u, hs, b)
+      let ok = match resp { Ok(r) => r.status >= 200 && r.status < 300; Err(_) => false }
+      if ok {
+        all_pw_puts.push(key)
+        if lpr4_is_p1(cat_key, b) {
+          let id = dcu_idx_id(key)
+          if !r1_done {
+            r1_p1_puts += 1
+            if let Some(bp) = lpr4_p1_prefix(cat_key, b) {
+              if !leaf_id_by_bp.contains(bp) { leaf_id_by_bp.set(bp, id) }
+            }
+            if mod_bumps == 0 && r1_p1_puts == 2 {
+              // First concurrent mod_seq bump touching 1 prefix.
+              let pkeys = leaf_id_by_bp.keys()
+              pkeys.sort()
+              let target_p = pkeys[0]
+              let other = w10j4_open(plain_client, pin_ref)
+              match other.pages.get(target_p) { Some(oid) => mutated_leaf_ids.set(oid, true); None => () }
+              let _ = w8d_mutate_buckets(other, [target_p], "lpr4-m1", 1700000001000L)
+              match lpu_open(plain_client).pages.get(target_p) { Some(nid) => mutated_leaf_ids.set(nid, true); None => () }
+              injected_prefixes.push(target_p)
+              mod_bumps += 1
+              last_mutated_at = r1_p1_puts
+            } else if mod_bumps == 1 && r1_p1_puts == 4 {
+              // Second concurrent mod_seq bump touching a different prefix.
+              let pkeys = leaf_id_by_bp.keys()
+              pkeys.sort()
+              let target_p = if pkeys.length() > 1 && pkeys[1] != injected_prefixes[0] { pkeys[1] } else { "B0" }
+              let other = w10j4_open(plain_client, pin_ref)
+              match other.pages.get(target_p) { Some(oid) => mutated_leaf_ids.set(oid, true); None => () }
+              let _ = w8d_mutate_buckets(other, [target_p], "lpr4-m2", 1700000002000L)
+              match lpu_open(plain_client).pages.get(target_p) { Some(nid) => mutated_leaf_ids.set(nid, true); None => () }
+              if !injected_prefixes.contains(target_p) { injected_prefixes.push(target_p) }
+              mod_bumps += 1
+              last_mutated_at = r1_p1_puts
+            }
+          } else {
+            r2_p1_puts += 1
+          }
+        } else if lpr4_is_c1(cat_key, b) {
+          root_puts += 1
+        }
+      }
+      return resp
+    }
+    base_send(m, u, hs, b)
+  }
+  let lvl = lpu_level(rig.target, send)
+  let open_cat = fn() -> Result[Catalog, String] {
+    open_n += 1
+    let c = w10j4_open(lvl.client, pin_ref)
+    if open_n >= 2 && !r1_done {
+      r1_done = true
+      tracking_r2 = true
+      root_id_by_open = match c.state { Some(s) => s.root.unwrap_or(""); None => "" }
+    }
+    Ok(c)
+  }
+  let files = lpr4_seed_16_dirty_files(rig, "lpr4-c")
+  let next_head = w8b_make_head(2L, files, [S3_BATCH])
+  let retries : Array[String] = []
+  let ss = S3StepStats::new()
+  let got = live_publish(
+    lvl, rig.root, next_head, open_cat, lpr_sources(rig),
+    fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    step_stats=Some(ss), on_retry=fn(r, _, _) { retries.push(r) },
+  )
+  debug_assert(got == Ok(0), "T-Converge live_publish must succeed")
+  debug_assert(mod_bumps == 2, "T-Converge expected 2 mod_seq bumps during round 1, got " + mod_bumps.to_string())
+  debug_assert(r1_p1_puts >= 10 && r1_p1_puts > last_mutated_at,
+    "T-Converge round 1 must not abort on non-retire mod_seq: r1_p1_puts=" + r1_p1_puts.to_string() + " last_mutated_at=" + last_mutated_at.to_string())
+  debug_assert(r2_p1_puts <= injected_prefixes.length(),
+    "T-Converge round 2 must only re-upload mutated leaves (" + injected_prefixes.length().to_string() + "), got " + r2_p1_puts.to_string())
+  debug_assert(r2_leaf_gets == 0,
+    "T-Converge round 2 must have 0 cold GETs for unchanged leaves, got " + r2_leaf_gets.to_string() + " (mutated_gets=" + r2_mutated_leaf_gets.to_string() + ")")
+  debug_assert(retries.length() == 0, "T-Converge must converge with 0 full live_retry, got " + retries.join(","))
+  let vcat = lpu_open(plain_client)
+  for bp in leaf_id_by_bp.keys() {
+    if !injected_prefixes.contains(bp) {
+      debug_assert(vcat.pages.get(bp) == Some(leaf_id_by_bp[bp]),
+        "T-Converge unchanged leaf ID reused for " + bp)
+    }
+  }
+  w8d_assert_no_orphan_idx(vcat, rig.bucket.objects_in(rig.target.bucket), all_pw_puts, "T-Converge")
+  let _ = round_start_mod
+  brd_rm_rf(rig.root)
+}
+
+test "T-RetireStillAborts: real sweep_retire_seq bump still aborts prewrite immediately with pre_swept" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("lpr4-retire")
+  let (_, _) = w8b_seed_split_live_16(rig)
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let plain_client = lpu_level(rig.target, base_send).client
+  let pin_ref : Array[Option[station_replica::FencePin]] = [None]
+  let cat_key = lpu_open(plain_client).key
+  let fence_key = catalog_fence_key(rig.target, "w1", ORIGIN)
+  let mut r1_p1_puts = 0
+  let mut injected = false
+  let send = fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(rig.target.bucket, u)
+    if !injected && catalog_write_locks_held() == 0 && m == "PUT" && w8b_is_idx_enc(key) {
+      let resp = base_send(m, u, hs, b)
+      if lpr4_is_p1(cat_key, b) {
+        r1_p1_puts += 1
+        if r1_p1_puts == 1 {
+          injected = true
+          catalog_note_sweep_retire_key(fence_key)
+        }
+      }
+      return resp
+    }
+    base_send(m, u, hs, b)
+  }
+  let lvl = lpu_level(rig.target, send)
+  let files = lpr4_seed_16_dirty_files(rig, "lpr4-r")
+  let next_head = w8b_make_head(2L, files, [S3_BATCH])
+  let retries : Array[String] = []
+  let got = live_publish(
+    lvl, rig.root, next_head, fn() { Ok(w10j4_open(lvl.client, pin_ref)) },
+    lpr_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    on_retry=fn(r, _, _) { retries.push(r) },
+  )
+  debug_assert(got == Ok(0) && injected, "T-RetireStillAborts recovered after retire abort")
+  debug_assert(r1_p1_puts <= 2, "T-RetireStillAborts must abort prewrite immediately after retire bump, got r1_p1_puts=" + r1_p1_puts.to_string())
+  debug_assert(retries.length() >= 1 && retries[0] == "pre_swept",
+    "T-RetireStillAborts expected pre_swept retry, got " + retries.join(","))
+  let c0 = w10j4_open(plain_client, pin_ref)
+  let v0 = live_ok(LiveView::new(plain_client, "w1", ORIGIN, c0))
+  let init_plan = lpr_r2_plan(c0, v0, sweep_retire_seq=catalog_sweep_retire_seq(rig.target, "w1", ORIGIN))
+  let carry = LiveCarry::new()
+  catalog_note_sweep_retire_key(fence_key)
+  let ab = live_ok(live_rebase_abort(Retry(true), live_empty_prewrite(), [], init_plan, init_plan.sweep_seq, rig.target, "w1", ORIGIN, carry, "pre_mod"))
+  debug_assert(carry.swept && match ab { AbortToRetry(_, _, r) => r == "pre_swept"; _ => false },
+    "T-RetireStillAborts carry.swept=true and reason=pre_swept")
+  brd_rm_rf(rig.root)
+}
+
+test "T-MarkOnlySweepNoMislabel: mark-only sweep during exhausted rebase reports pre_mod not pre_swept" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("lpr4-mark-only")
+  let (_, _) = w8b_seed_split_live_16(rig)
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let plain_client = lpu_level(rig.target, base_send).client
+  let pin_ref : Array[Option[station_replica::FencePin]] = [None]
+  let cat_key = lpu_open(plain_client).key
+  let mut marked = false
+  let mut round_bumps = 0
+  let mut open_n = 0
+  let mut bumped_for_open = 0
+  let send = fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(rig.target.bucket, u)
+    if catalog_write_locks_held() == 0 && m == "PUT" && w8b_is_idx_enc(key) {
+      let resp = base_send(m, u, hs, b)
+      if (lpr4_is_p1(cat_key, b) || lpr4_is_c1(cat_key, b)) && bumped_for_open < open_n && round_bumps < 7 {
+        bumped_for_open = open_n
+        round_bumps += 1
+        if !marked {
+          marked = true
+          catalog_note_sweep_mark(rig.target, "w1", ORIGIN)
+        }
+        let other = w10j4_open(plain_client, pin_ref)
+        let _ = w8d_mutate_buckets(other, ["B0"], "lpr4-mo-" + round_bumps.to_string(), 1700000003000L + round_bumps.to_int64())
+      }
+      return resp
+    }
+    base_send(m, u, hs, b)
+  }
+  let lvl = lpu_level(rig.target, send)
+  let files = lpr4_seed_16_dirty_files(rig, "lpr4-mo")
+  let next_head = w8b_make_head(2L, files, [S3_BATCH])
+  let retries : Array[String] = []
+  let got = live_publish(
+    lvl, rig.root, next_head, fn() { open_n += 1; Ok(w10j4_open(lvl.client, pin_ref)) },
+    lpr_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    on_retry=fn(r, _, _) { retries.push(r) },
+  )
+  debug_assert(got == Ok(0) && marked, "T-MarkOnlySweepNoMislabel eventually converged")
+  debug_assert(retries.length() >= 1, "T-MarkOnlySweepNoMislabel expected exhausted rebase retry, got 0 (round_bumps=" + round_bumps.to_string() + " marked=" + marked.to_string() + ")")
+  debug_assert(retries[0] == "pre_mod", "T-MarkOnlySweepNoMislabel must report pre_mod not pre_swept, got " + retries.join(","))
+  brd_rm_rf(rig.root)
+}
+
+test "T-MemDrop: live_prewrite_pass drops dirty snap.loaded and live_precheck_releases frees temp check_cat" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("lpr4-mem-drop")
+  let (_, _) = w8b_seed_split_live_16(rig)
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let lvl = lpu_level(rig.target, base_send)
+  let pin_ref : Array[Option[station_replica::FencePin]] = [None]
+  let cat = w10j4_open(lvl.client, pin_ref)
+  let view = live_ok(LiveView::new(lvl.client, "w1", ORIGIN, cat))
+  let mod0 = catalog_mod_seq(rig.target, "w1", ORIGIN)
+  let heads0 = live_ok(view.all_heads())
+  let plan = LivePlan::{ ..lpr_r2_plan(cat, view, mod_seq=mod0), heads: heads0, retire_planned: true }
+  let files = lpr4_seed_16_dirty_files(rig, "lpr4-md")
+  let next_head = w8b_make_head(2L, files, [S3_BATCH])
+  let stager = live_ok(LiveStagedPass::new(view))
+  for h in files.keys() {
+    let key = cat.base + "/objects/cas/" + h + ".enc"
+    let proof = live_ok(stager.upload_tracked(key, ("blob-" + h).to_bytes()))
+    let item = LiveStagedCas::{ stored: h, path: key, proof: proof, uploaded_at_ms: 1700000000000L }
+    stager.cas_order.push(item)
+    stager.cas_by_stored.set(h, item)
+    stager.present.set(h, true)
+  }
+  let pw = live_ok(live_prewrite_pass(lvl, next_head, Map::new(), false, plan, stager, None))
+  match pw.snap {
+    Some(sp) => {
+      debug_assert(sp.dirty.length() > 0, "T-MemDrop expected dirty leaves on snapshot")
+      for p in sp.dirty.keys() {
+        debug_assert(!sp.loaded.contains(p), "T-MemDrop dirty leaf must be dropped from snap.loaded: " + p)
+        debug_assert(!sp.shared_leaves.contains(p), "T-MemDrop dirty leaf must be dropped from snap.shared_leaves: " + p)
+      }
+      sp.release_caches()
+    }
+    None => panic("T-MemDrop expected pw.snap")
+  }
+  debug_assert(pw.leaves.length() > 0, "T-MemDrop expected prewritten leaves")
+
+  // live_precheck_releases refreshes a temporary check_cat when mod_seq moves and releases its caches.
+  let released_cats : Array[Catalog] = []
+  let other = w10j4_open(lvl.client, pin_ref)
+  let _ = w8d_mutate_buckets(other, ["B0"], "lpr4-pc-bump", 1700000005000L)
+  let open_plan_fn = fn() -> Result[LiveInit, String] {
+    let c = w10j4_open(lvl.client, pin_ref)
+    released_cats.push(c)
+    let v = LiveView::new(lvl.client, "w1", ORIGIN, c)?
+    Ok(LiveInit::{
+      cat: c,
+      view: v,
+      mod_seq: catalog_mod_seq(rig.target, "w1", ORIGIN),
+      sweep_seq: catalog_sweep_seq(rig.target, "w1", ORIGIN),
+      sweep_retire_seq: catalog_sweep_retire_seq(rig.target, "w1", ORIGIN),
+    })
+  }
+  let _ = live_ok(live_precheck_releases(
+    lvl, next_head, Map::new(), fn() { Ok(w10j4_open(lvl.client, pin_ref)) },
+    plan, stager, open_plan=Some(open_plan_fn),
+  ))
+  debug_assert(released_cats.length() == 1, "T-MemDrop expected 1 refreshed temp check_cat, got " + released_cats.length().to_string())
+  debug_assert(released_cats[0].loaded.length() == 0 && released_cats[0].opened.length() == 0,
+    "T-MemDrop temp check_cat caches must be released after live_precheck_releases")
+  cat.release_caches()
+  brd_rm_rf(rig.root)
+}
+
+test "T-LockDigestPerf: 250 pages x 500 rows catalog_rows_digest benchmark" (w : World) {
+  station_sys::set_world(w)
+  let pages : Array[Map[String, String]] = []
+  for p in 0..<250 {
+    let m : Map[String, String] = Map::new()
+    for r in 0..<500 {
+      m.set("f:p" + p.to_string() + ":r" + r.to_string(), "val-" + p.to_string() + "-" + r.to_string())
+    }
+    pages.push(m)
+  }
+  let t0 = clock_monotonic_us()
+  let mut last_d = ""
+  for m in pages {
+    let d = catalog_rows_digest(m)
+    debug_assert(d.length() == 64, "expected 64-hex sha256")
+    last_d = d
+  }
+  let elapsed_ms = (clock_monotonic_us() - t0) / 1000L
+  io_println(w, "T-LockDigestPerf: 250 pages x 500 rows (125000 rows) catalog_rows_digest elapsed=" + elapsed_ms.to_string() + "ms last=" + last_d.slice(0, 8))
+}
+
+test "T-CompactBundleRepackRebase: unlocked rebase reverifies repacked bundle once with 0 retries and fails closed on missing or corrupt pack" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("lpr4-repack")
+  let (_, _) = w8b_seed_split_live_16(rig)
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let plain_client = lpu_level(rig.target, base_send).client
+  let plain_level = lpu_level(rig.target, base_send)
+  let pin_ref : Array[Option[station_replica::FencePin]] = [None]
+  let cat_key = lpu_open(plain_client).key
+  let fence_key = catalog_fence_key(rig.target, "w1", ORIGIN)
+
+  // Seed head 2 containing one real small file packed into bundle B_old.
+  let small_files = rig.parts("lpr4-sm-", 1, small=true)
+  let mut h_small = ""
+  for h in small_files.keys() { h_small = h }
+  let small_bytes = station_sys::read_file_strict(rig.paths[h_small]).unwrap_or(Bytes::new(0))
+  debug_assert(small_bytes.length() > 0, "small_bytes read")
+  let head_seed = w8b_make_head(2L, small_files, [S3_BATCH])
+  debug_assert(live_ok(live_publish(
+    plain_level, rig.root, head_seed, fn() { Ok(w10j4_open(plain_client, pin_ref)) },
+    lpr_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+  )) == 0, "T-CompactBundleRepackRebase seed small bundle")
+  let c_seed = w10j4_open(plain_client, pin_ref)
+  let old_loc = live_ok(c_seed.get("b:s:" + h_small)).unwrap_or("")
+  let old_bp = live_ok(live_bundle_path(c_seed, old_loc))
+  debug_assert(old_loc != "" && rig.bucket.objects_in(rig.target.bucket).contains(old_bp), "seeded real B_old bundle")
+
+  // Next publish keeps h_small (so it lands in plan.verified_small) while adding dirty files.
+  let next_files = lpr4_seed_16_dirty_files(rig, "lpr4-rp")
+  next_files.set(h_small, small_files[h_small])
+  let next_head = w8b_make_head(3L, next_files, [S3_BATCH])
+
+  let mut injected = false
+  let mut new_loc = ""
+  let mut new_bp = ""
+  let mut new_bp_gets_unlocked = 0
+  let mut locked_non_fence = 0
+  let mut last_cat : Option[Catalog] = None
+  let send = fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(rig.target.bucket, u)
+    if new_bp != "" && key == new_bp && m == "GET" && catalog_write_locks_held() == 0 {
+      new_bp_gets_unlocked += 1
+    }
+    if w10j6b_in_commit_lock(fence_key) && !u.contains("list-type=2") {
+      let is_root = match last_cat {
+        Some(c) => match c.state { Some(s) => s.root == Some(dcu_idx_id(key)); None => false }
+        None => false
+      }
+      if !is_root && (key.contains("/objects/") || key.contains("/idx/")) {
+        locked_non_fence += 1
+      }
+    }
+    if !injected && catalog_write_locks_held() == 0 && m == "PUT" && w8b_is_idx_enc(key) {
+      let resp = base_send(m, u, hs, b)
+      if lpr4_is_p1(cat_key, b) {
+        injected = true
+        // Simulate concurrent compact_dirty_bundles: repack h_small into B_new, retire B_old into cat.previous.
+        let other = w10j4_open(plain_client, pin_ref)
+        let old_pack = live_ok(other.open_pack(old_loc))
+        let extra = station_replica::BundleItem::{ hash: h_small, stored: true, raw_size: 0, tier: old_pack.dir.tier, expiry: old_pack.dir.expiry, session: "", load: fn() { Ok(small_bytes) } }
+        live_ok(other.pack([extra]))
+        new_loc = live_ok(other.get("b:s:" + h_small)).unwrap_or("")
+        debug_assert(new_loc != "" && new_loc != old_loc, "compact produced distinct B_new")
+        new_bp = live_ok(live_bundle_path(other, new_loc))
+        live_ok(other.retire(old_bp))
+        live_ok(other.commit([], 1700000006000L, defer_delete=true))
+      }
+      return resp
+    }
+    base_send(m, u, hs, b)
+  }
+  let lvl = lpu_level(rig.target, send)
+  let vp = LiveVerifiedPacks::new()
+  let retries : Array[String] = []
+  let got = live_publish(
+    lvl, rig.root, next_head,
+    fn() { let c = w10j4_open(lvl.client, pin_ref); last_cat = Some(c); Ok(c) },
+    lpr_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    verified_packs=Some(vp),
+    on_retry=fn(r, _, _) { retries.push(r) },
+  )
+  debug_assert(got == Ok(0) && injected, "T-CompactBundleRepackRebase converged after compact repack")
+  debug_assert(retries.length() == 0, "expected 0 live_retry after bundle repack, got " + retries.join(","))
+  debug_assert(new_bp_gets_unlocked == 1, "expected exactly 1 unlocked open_pack(B_new), got " + new_bp_gets_unlocked.to_string())
+  debug_assert(locked_non_fence == 0, "expected 0 locked non-fence S3 IO after rebase update, got " + locked_non_fence.to_string())
+  let vcat = w10j4_open(plain_client, pin_ref)
+  debug_assert(live_ok(vcat.get("b:s:" + h_small)) == Some(new_loc), "b:s:<h> points to B_new")
+
+  // Negative checks: locked mode (default) returns Ok(None) with 0 S3 IO; missing/corrupt B_new fails closed.
+  let c_neg = w10j4_open(plain_client, pin_ref)
+  let v_neg = live_ok(LiveView::new(plain_client, "w1", ORIGIN, c_neg))
+  let mut neg_gets = 0
+  let neg_client = station_replica::S3Client::new(rig.target, fn() { 1700000007000L }, fn(m, u, hs, b) {
+    if m == "GET" && u.contains("/objects/bundle/") { neg_gets += 1 }
+    base_send(m, u, hs, b)
+  })
+  let c_neg_metered = w10j4_open(neg_client, pin_ref)
+  let v_neg_metered = live_ok(LiveView::new(neg_client, "w1", ORIGIN, c_neg_metered))
+  let neg_vs : Map[String, String] = Map::new()
+  neg_vs.set(h_small, old_loc)
+  let neg_inv = LiveInventory::{ present: Map::new(), broken: Map::new() }
+  neg_inv.present.set(h_small, true)
+  let neg_meta : Map[String, station_replica::FileMeta] = Map::new()
+  neg_meta.set(h_small, station_replica::FileMeta::{ orig_sha256: h_small, orig_size: small_bytes.length().to_int64(), stored_sha256: h_small, stored_size: small_bytes.length().to_int64(), codec: "raw" })
+  let neg_plan = LivePlan::{
+    ..lpr_r2_plan(c_neg_metered, v_neg_metered),
+    inv: neg_inv, meta: neg_meta, verified_small: neg_vs,
+  }
+  let prev_old : Map[String, Bool] = Map::new()
+  prev_old.set(old_bp, true)
+  // (a) Locked mode (allow_unlocked_bundle_reverify=false): Ok(None) with 0 bundle GETs.
+  let r_locked = live_ok(live_verify_contended_deps(
+    c_neg_metered, v_neg_metered, Map::new(), next_head, true, Map::new(), Map::new(),
+    neg_plan, Map::new(), prev_old, Map::new(),
+  ))
+  debug_assert(r_locked.is_none() && neg_gets == 0, "locked mode must return None with 0 S3 GETs")
+
+  // (b) B_new valid pack missing h_small -> Ok(None) fail-closed.
+  let c_other_pack = w10j4_open(plain_client, pin_ref)
+  let dummy_bytes = "other-entry".to_bytes()
+  let dummy_h = crypto::sha256_hex(dummy_bytes)
+  live_ok(c_other_pack.pack([station_replica::BundleItem::{ hash: dummy_h, stored: true, raw_size: 0, tier: "small", expiry: "", session: "", load: fn() { Ok(dummy_bytes) } }]))
+  let other_loc = live_ok(c_other_pack.get("b:s:" + dummy_h)).unwrap_or("")
+  live_ok(c_other_pack.set("b:s:" + h_small, Some(other_loc)))
+  live_ok(c_other_pack.commit([], 1700000007001L))
+  let c_miss = w10j4_open(plain_client, pin_ref)
+  let v_miss = live_ok(LiveView::new(plain_client, "w1", ORIGIN, c_miss))
+  let r_missing_entry = live_ok(live_verify_contended_deps(
+    c_miss, v_miss, Map::new(), next_head, true, Map::new(), Map::new(),
+    neg_plan, Map::new(), prev_old, Map::new(),
+    allow_unlocked_bundle_reverify=true,
+  ))
+  debug_assert(r_missing_entry.is_none(), "pack missing target hash must fail closed")
+
+  // (c) Corrupt (same-length zeroed) B_new object -> Ok(None) fail-closed.
+  let other_bp = live_ok(live_bundle_path(c_miss, other_loc))
+  let orig_len = rig.bucket.objects_in(rig.target.bucket)[other_bp].length()
+  rig.bucket.objects_in(rig.target.bucket).set(other_bp, Bytes::new(orig_len))
+  let c_corrupt = w10j4_open(plain_client, pin_ref)
+  let v_corrupt = live_ok(LiveView::new(plain_client, "w1", ORIGIN, c_corrupt))
+  let r_corrupt = live_ok(live_verify_contended_deps(
+    c_corrupt, v_corrupt, Map::new(), next_head, true, Map::new(), Map::new(),
+    neg_plan, Map::new(), prev_old, Map::new(),
+    allow_unlocked_bundle_reverify=true,
+  ))
+  debug_assert(r_corrupt.is_none(), "corrupt pack must fail closed")
+
+  // (d) Missing B_new object (404 NotFound) -> Ok(None) fail-closed.
+  let _ = rig.bucket.objects_in(rig.target.bucket).remove(other_bp)
+  let c_bad = w10j4_open(plain_client, pin_ref)
+  let v_bad = live_ok(LiveView::new(plain_client, "w1", ORIGIN, c_bad))
+  let r_missing = live_ok(live_verify_contended_deps(
+    c_bad, v_bad, Map::new(), next_head, true, Map::new(), Map::new(),
+    neg_plan, Map::new(), prev_old, Map::new(),
+    allow_unlocked_bundle_reverify=true,
+  ))
+  debug_assert(r_missing.is_none(), "missing pack must fail closed")
+  let _ = v_neg
+  brd_rm_rf(rig.root)
+}
