@@ -367,20 +367,6 @@ fn pace_part_ready(b : sql::Burst) -> sql::SqlResult[Unit] {
   }
 }
 
-/// A station's kept pace, its body and parts as they are, told its etag, rev and time alone (by key): how many rows
-/// it changed (0: none kept, so the caller writes it whole).
-pub fn update_profile_pace_meta(db : sql::Sql, st : String, etag : String, rev : String, updated_at : Int64) -> sql::SqlResult[Int] {
-  if db.is_read_only() {
-    return sql::SqlResult::Ok(0)
-  }
-  match has_profile_pace_table(db) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(false) => return sql::SqlResult::Ok(0)
-    sql::SqlResult::Ok(true) => ()
-  }
-  sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] { update_profile_pace_meta_in_burst(b, st, etag, rev, updated_at) })
-}
-
 /// `update_profile_pace_meta` in the caller's burst.
 pub fn update_profile_pace_meta_in_burst(b : sql::Burst, st : String, etag : String, rev : String, updated_at : Int64) -> sql::SqlResult[Int] {
   if b.db.is_read_only() {

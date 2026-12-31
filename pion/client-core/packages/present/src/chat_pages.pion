@@ -376,11 +376,6 @@ pub fn label_assignee_text(assignee : Option[String], p : PagePeople, lang : Str
   }
 }
 
-/// Who decides a card, in words (`decisions.ts` `labelAssignee`, `decider`).
-pub fn label_assignee(card : base_codec::Json, p : PagePeople, lang : String) -> base_codec::Json {
-  cp_label_assignee(card, p, lang)
-}
-
 fn cp_label_assignee(card : base_codec::Json, p : PagePeople, lang : String) -> base_codec::Json {
   cj_with(card, "assigneeText", base_codec::json_str(label_assignee_text(cj_text(card, "assignee"), p, lang)))
 }
