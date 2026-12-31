@@ -294,7 +294,7 @@ fn hub_move_inner(w : World, job : MemberConnects, asker : Asker, ws : String, i
     return hub_move_feishu_threads_page_answer(job.data,id,hub_id,kind,input)
   }
   if stage == "abort" && token == "" && field(input,"token") != "" && field(entry,"hubAbortToken") == field(input,"token") {
-    if job.box.send(Request::ConnectsResumeOne(id)) { wake() }
+    if job.box.send(Request::ConnectsResume(hub_pause_op_id(id, field(entry,"hubAbortToken")))) { wake() }
     hub_move_tell_peers(plane,ws,here,id,here)
     return Ok(hub_move_answer(hub_id,local_id=id))
   }
@@ -308,10 +308,14 @@ fn hub_move_inner(w : World, job : MemberConnects, asker : Asker, ws : String, i
     let restored = with_key(with_key(without_key(entry,"hubTransfer"),"enabled",prop(pending,"enabled")),"hubAbortToken",prop(pending,"token"))
     hub_move_update(w,job.data,id,Some(entry),Some(restored))?
   } else { return Err(refusal(404,"Unknown connector move operation")) }
-  if job.box.send(Request::ConnectsResumeOne(id)) { wake() }
+  if job.box.send(Request::ConnectsResume(hub_pause_op_id(id, token))) { wake() }
   if stage == "finish" { hub_move_tell_peers(plane,ws,here,id,station_mesh::HUB_PEER,hub_connect_id=hub_id) }
   else { hub_move_tell_peers(plane,ws,here,id,here) }
   Ok(hub_move_answer(hub_id,local_id=id))
+}
+
+fn hub_pause_op_id(id : String, token : String) -> String {
+  if token != "" { "hub:" + id + ":" + token } else { "hub:" + id }
 }
 
 fn hub_move_prepare(
@@ -350,17 +354,18 @@ fn hub_move_prepare(
       match host_upkeep::feishu_threads_snapshot(data,id) { Ok(_) => (); Err(e) => return Err(refusal(503,e)) }
     }
   }
+  let pause_op = hub_pause_op_id(id, field(transfer, "token"))
   let paused = with_key(with_key(entry,"enabled",base_codec::json_bool(false)),"hubTransfer",transfer)
   hub_move_update(w,data,id,Some(entry),Some(paused))?
   let rollback_prepare = fn() -> Unit {
     if token == "" {
       let _ = remote_hub_forget(data,id)
       let _ = hub_move_update(w,data,id,Some(paused),Some(entry))
-      if box.send(Request::ConnectsResumeOne(id)) { wake() }
+      if box.send(Request::ConnectsResume(pause_op)) { wake() }
     }
   }
   let reply : Channel[Bool] = Channel::new(1)
-  if !box.send(Request::ConnectsPause(id,reply)) { rollback_prepare(); return Err(refusal(503,"The Station is stopping")) }
+  if !box.send(Request::ConnectsPause(pause_op,[id].to_imm(),reply)) { rollback_prepare(); return Err(refusal(503,"The Station is stopping")) }
   wake()
   if reply.recv_timeout(30000L) != Ok(Some(true)) { rollback_prepare(); return Err(refusal(503,"Wait for the local connector to stop and retry the move")) }
   match remote_connect_learn(data,id,station_mesh::HUB_PEER,prop(transfer,"described"),wire_id=hub_id) { Ok(_) => (); Err(e) => { rollback_prepare(); return Err(refusal(503,e)) } }

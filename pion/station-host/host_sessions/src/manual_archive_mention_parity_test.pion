@@ -47,6 +47,7 @@ fn mam_ev(
     from_bot: false,
     open_thread_id: "",
     message_position: "",
+    card_choices: [],
   }
 }
 
@@ -410,6 +411,7 @@ test "parity(manual-archive-mention): quoted-message late completion preserves p
       from_bot: false,
       open_thread_id: "",
       message_position: "",
+      card_choices: [],
     }
     mam_assert(handle_connect_inbound_in_db(db, dir, Some("ws1"), 2100L, edit_ev).is_ok(), "platform edit applied")
     let qid = if with_quote { "5.5" } else { "" }
@@ -625,7 +627,7 @@ test "parity(manual-archive-mention): restore error is preserved across deferred
   mam_assert(read_local_connect_config(None, bad_dir, "team").is_err(), "uncached empty id connects element fails closed")
   let ack_bad : Channel[Bool] = Channel::new(1)
   let bad_owner = tar_owner(bad_dir)
-  let ev_bad = host_connects::ConnectInboundEvent::{ ..mam_ev("team", "2.1", "2.1", "hi", true), ack: Some(ack_bad) }
+  let ev_bad = host_connects::ConnectInboundEvent::{ ..mam_ev("team", "2.1", "2.1", "hi", true), ack: Some(ack_bad), card_choices: [] }
   mam_assert(!handle_connect_inbound(None, db, bad_owner, ev_bad), "malformed config refuses inbound")
   mam_assert(ack_bad.recv_timeout(0L) == Ok(Some(false)), "malformed config acks false")
   let bad_sess = db.all("SELECT key FROM sessions WHERE connect='team'", []).unwrap_or([])

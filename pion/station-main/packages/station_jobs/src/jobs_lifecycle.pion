@@ -896,13 +896,23 @@ pub fn upkeep_files_with_ends(
   on_busy_log : (String) -> Unit = fn(_ : String) -> Unit { () },
   log_cap : Int64 = JOB_LOG_CAP,
   logs_only : Bool = false,
+  stop : () -> Bool = fn() -> Bool { false },
 ) -> JobUpkeepResult {
   let mut capped = 0
+  if stop() {
+    return JobUpkeepResult::{ capped: capped, collected: [] }
+  }
   for i in 0..<running_logs.length() {
+    if stop() {
+      return JobUpkeepResult::{ capped: capped, collected: [] }
+    }
     match rotate_in_place(fs, running_logs[i], log_cap) {
       Ok(true) => capped = capped + 1
       _ => ()
     }
+  }
+  if stop() {
+    return JobUpkeepResult::{ capped: capped, collected: [] }
   }
   let up_set : Map[String, Bool] = Map::new()
   for i in 0..<running_ids.length() {
@@ -923,6 +933,9 @@ pub fn upkeep_files_with_ends(
     [("logs", 0), ("exit", 1), ("state", 2)]
   }
   for si in 0..<subs.length() {
+    if stop() {
+      return JobUpkeepResult::{ capped: capped, collected: [] }
+    }
     let (sub, kind) = subs[si]
     let dir = nodepath::join(fs.sep, [jobs_dir, sub])
     let names = match (fs.read_dir)(dir) {
@@ -930,6 +943,9 @@ pub fn upkeep_files_with_ends(
       None => continue
     }
     for i in 0..<names.length() {
+      if stop() {
+        return JobUpkeepResult::{ capped: capped, collected: [] }
+      }
       let name = names[i]
       let id_opt = if kind == 0 {
         log_file_job_id(name)
@@ -954,6 +970,10 @@ pub fn upkeep_files_with_ends(
         unique_ids.push(id)
       }
     }
+  }
+  // Stop before pruning `known_terminal` so a partial directory scan never drops live cache entries.
+  if stop() {
+    return JobUpkeepResult::{ capped: capped, collected: [] }
   }
   // Kept on the cache's word: ended within the window, so no file of theirs is due for TTL yet
   // (log size caps and total budget still apply).
@@ -997,6 +1017,9 @@ pub fn upkeep_files_with_ends(
   // Visit nearby job_ends keys together, even across batch boundaries.
   ask_ids.sort()
   while offset < ask_ids.length() {
+    if stop() {
+      return JobUpkeepResult::{ capped: capped, collected: [] }
+    }
     let mut end = offset + COLLECT_BATCH_SIZE
     if end > ask_ids.length() {
       end = ask_ids.length()
@@ -1042,6 +1065,9 @@ pub fn upkeep_files_with_ends(
   let cached_reverify_ids : Array[String] = []
   let cached_reverify_seen : Map[String, Bool] = Map::new()
   for i in 0..<entries.length() {
+    if stop() {
+      return JobUpkeepResult::{ capped: capped, collected: collected }
+    }
     let (id, full, kind, name) = entries[i]
     if failed_ids.contains(id) {
       continue
@@ -1176,6 +1202,9 @@ pub fn upkeep_files_with_ends(
     }
     terminal_logs.push(TerminalLogEntry::{ id, path: full, bytes: size, is_backup_1, sort_ts, from_cache })
   }
+  if stop() {
+    return JobUpkeepResult::{ capped: capped, collected: collected }
+  }
   // Helper to batch-re-verify `known_terminal` cached IDs against `jobs_ends` before any destructive op.
   let verified_cached : Map[String, Bool] = Map::new()
   let excluded_cached : Map[String, Bool] = Map::new()
@@ -1185,6 +1214,7 @@ pub fn upkeep_files_with_ends(
     ids.sort()
     let mut vo = 0
     while vo < ids.length() {
+      if stop() { return }
       let mut ve = vo + COLLECT_BATCH_SIZE
       if ve > ids.length() { ve = ids.length() }
       let vbatch : Array[String] = []
@@ -1220,7 +1250,13 @@ pub fn upkeep_files_with_ends(
   }
   if cached_reverify_ids.length() > 0 {
     reverify_cached(cached_reverify_ids)
+    if stop() {
+      return JobUpkeepResult::{ capped: capped, collected: collected }
+    }
     for item in deferred_cached {
+      if stop() {
+        return JobUpkeepResult::{ capped: capped, collected: collected }
+      }
       let (id, full, name, is_backup_1, orig_size, sort_ts) = item
       if !verified_cached.contains(id) {
         continue
@@ -1271,6 +1307,9 @@ pub fn upkeep_files_with_ends(
   }
   let budget = max_total_bytes.unwrap_or(JOB_LOGS_TOTAL_CAP)
   if budget >= 0L && terminal_logs.length() > 0 {
+    if stop() {
+      return JobUpkeepResult::{ capped: capped, collected: collected }
+    }
     let mut tentative_total = 0L
     for i in 0..<terminal_logs.length() {
       let e = terminal_logs[i]
@@ -1292,6 +1331,9 @@ pub fn upkeep_files_with_ends(
         }
       }
       reverify_cached(cached_to_verify)
+      if stop() {
+        return JobUpkeepResult::{ capped: capped, collected: collected }
+      }
       let evictable : Array[TerminalLogEntry] = []
       let mut total_bytes = 0L
       for i in 0..<terminal_logs.length() {
@@ -1309,7 +1351,7 @@ pub fn upkeep_files_with_ends(
       if total_bytes > budget {
         sort_terminal_logs(evictable)
         for i in 0..<evictable.length() {
-          if total_bytes <= budget {
+          if total_bytes <= budget || stop() {
             break
           }
           let e = evictable[i]

@@ -30,10 +30,10 @@ pub let LAST_READ_N_SQL : String =
 pub let TRANSCRIPT_IN_USE_SQL : String =
 "SELECT 1 AS hit FROM runtime_sessions r INDEXED BY runtime_sessions_by_id" +
 " CROSS JOIN sessions s ON s.key = r.session_key" +
-" WHERE r.id = ?1 AND COALESCE(r.runtime, s.original_runtime, s.runtime) = ?2 AND s.key <> ?3" +
+" WHERE r.id = ?1 AND (COALESCE(NULLIF(r.runtime, ''), NULLIF(s.original_runtime, ''), s.runtime) = ?2 OR COALESCE(NULLIF(r.runtime, ''), NULLIF(s.original_runtime, ''), s.runtime) IS NULL OR COALESCE(NULLIF(r.runtime, ''), NULLIF(s.original_runtime, ''), s.runtime) = '') AND s.key <> ?3" +
 " AND (s.archived_at IS NULL OR s.running = 1)" +
 " UNION ALL SELECT 1 AS hit FROM sessions s INDEXED BY sessions_by_runtime_id" +
-" WHERE s.runtime_session_id = ?1 AND s.runtime = ?2 AND s.key <> ?3 AND (s.archived_at IS NULL OR s.running = 1)" +
+" WHERE s.runtime_session_id = ?1 AND (COALESCE(NULLIF(s.runtime, ''), NULLIF(s.original_runtime, '')) = ?2 OR COALESCE(NULLIF(s.runtime, ''), NULLIF(s.original_runtime, '')) IS NULL OR COALESCE(NULLIF(s.runtime, ''), NULLIF(s.original_runtime, '')) = '') AND s.key <> ?3 AND (s.archived_at IS NULL OR s.running = 1)" +
 " AND NOT EXISTS (SELECT 1 FROM runtime_sessions r WHERE r.session_key = s.key AND r.id = ?1)" +
 " LIMIT 1"
 

@@ -59,6 +59,7 @@ pub struct ChatItem {
   pub id : String
   pub session : String
   pub thread : Option[Double]
+  pub thread_i64 : Option[Int64]
   pub title : String
   pub unread : Bool
   pub station : String
@@ -77,6 +78,7 @@ pub struct ChatItem {
   pub last : Option[String]
   /// Its last message's seq (`last.seq`): what its row's 标为已读 reads up to (`chat.read`).
   pub last_seq : Option[Double]
+  pub last_seq_i64 : Option[Int64]
   /// What it waits on the viewer for, not let go (its whole row's `askSeq`, a card's or an agent's need alike, `chatRow`
   /// alone; from a core before it, its card's `decision.seq`): what its row's 忽略待处理 lets go (`decision.dismiss`).
   /// None on a list's lean row.
@@ -442,6 +444,20 @@ pub fn person_of(p : codec::Json) -> Person {
   }
 }
 
+fn sf_parse_i64(s : String) -> Option[Int64] {
+  if s.length() == 0 { return Option::None }
+  let neg = s.code_unit_at(0) == 45
+  let start = if neg { 1 } else { 0 }
+  if start >= s.length() { return Option::None }
+  let mut acc = 0L
+  for i in start..<s.length() {
+    let c = s.code_unit_at(i)
+    if c < 48 || c > 57 { return Option::None }
+    acc = acc * 10L + (c - 48).to_int64()
+  }
+  Some(if neg { -acc } else { acc })
+}
+
 ///|
 pub fn chat_item(v : codec::Json) -> ChatItem {
   let s = Some(v)
@@ -451,6 +467,14 @@ pub fn chat_item(v : codec::Json) -> ChatItem {
     session: settings::text(s, "session"),
     thread: match settings::field(s, "thread") {
       Some(codec::Json::Number(n, _)) => Some(n)
+      _ => Option::None
+    },
+    thread_i64: match settings::field(s, "thread") {
+      Some(codec::Json::Number(n, Some(repr))) => match sf_parse_i64(repr) {
+        Some(v) => Some(v)
+        Option::None => Some(n.to_int64())
+      }
+      Some(codec::Json::Number(n, Option::None)) => Some(n.to_int64())
       _ => Option::None
     },
     title: settings::text(s, "title"),
@@ -474,6 +498,14 @@ pub fn chat_item(v : codec::Json) -> ChatItem {
     last: settings::opt_text(settings::field(s, "last"), "preview"),
     last_seq: match settings::field(settings::field(s, "last"), "seq") {
       Some(codec::Json::Number(n, _)) => Some(n)
+      _ => Option::None
+    },
+    last_seq_i64: match settings::field(settings::field(s, "last"), "seq") {
+      Some(codec::Json::Number(n, Some(repr))) => match sf_parse_i64(repr) {
+        Some(v) => Some(v)
+        Option::None => Some(n.to_int64())
+      }
+      Some(codec::Json::Number(n, Option::None)) => Some(n.to_int64())
       _ => Option::None
     },
     // (what waits on the viewer: the row's `askSeq` where its core says it, a card's or what an agent needs alike;

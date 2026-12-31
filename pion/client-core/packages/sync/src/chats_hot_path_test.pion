@@ -147,8 +147,7 @@ fn hp_judged_alike(core : ClientCore, keys : Array[(String, String)], what : Str
     let slim = match h.slim { Some(s) => s; None => { gp_must(false, what + ": no slim " + h.row.id); continue } }
     if !h.named_here { continue }
     let changing = match store::changing_for_chat_rows(core.db, [st]) { sql::SqlResult::Ok(m) => m.get(st).unwrap_or([]); _ => [] }
-    let (by_id, by_thread) = views::collect_changing_overlays(changing)
-    let ov_slim = arc_overlay_in(by_id, by_thread, h.rec.id, slim.thread)
+    let ov_slim = arc_overlay_in(parse_changing_items(changing), h.rec.id, slim.session, slim.thread)
     let ov_whole = core.arc_overlay(st, whole.id, row)
     for f in filters {
       for uo in [false, true] {

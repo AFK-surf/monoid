@@ -204,8 +204,8 @@ fn fs_boot(rt : effect::Runtime, st : FsStation, st2 : Option[FsStation], hub : 
     streams=Some(wrapped.streams()),
     event_stream=Some(wrapped.event_stream()),
     hub_alive=Some(fn() -> Bool { wrapped.hub_alive() }),
-    upload_wrote_k=Some(fn(m : String, path : String, hs : Array[(String, String)], body : Bytes, wrote : (Int) -> Unit, k : (effect::Exit[sync::HttpReply]) -> Unit) -> Unit {
-      wrapped.request_wrote_k(m, path, hs, body, wrote, k)
+    upload_wrote_k=Some(fn(m : String, path : String, hs : Array[(String, String)], body : Bytes, wrote : (Int) -> Unit, may : () -> Bool, k : (effect::Exit[sync::HttpReply]) -> Unit) -> Unit {
+      wrapped.request_wrote_k(m, path, hs, body, wrote, k, may=may)
     }),
   )
   match st2 {

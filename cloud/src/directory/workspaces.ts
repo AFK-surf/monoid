@@ -9,7 +9,7 @@ import { readWorkspaceGarden } from "./garden";
 import { deletingInvariantOk, workspaceMembersWithDeleting } from "./members";
 import { activeProvisionKeys } from "./stations";
 import type { DirectoryDb, DirectoryHost } from "./db";
-import { capsOf, standardOf, workspaceCapsOf } from "./caps";
+import { capsOf, isCloudStationsExpired, standardOf, workspaceCapsOf } from "./caps";
 import { referralSteps } from "./referrals";
 import { DirectoryError, LIST, MANAGERS, PLANS, ROLES, SHOWN_PICTURE, cleanEmoji, cleanIcon, cleanName, cleanPicture, fail, marks, offOf, viewTold, type AccountCaps, type AlikeView, type ChangedView, type Row, type UiReader, type WorkspaceCaps, namesTeams, parseUiPolicy, policyOfView, resolveUiConfig } from "./types";
 
@@ -130,7 +130,7 @@ export class DirectoryWorkspaces {
 
   /** `#alike`, with the workspace's `hub_enabled` and `transport_mode` of the same read of its row (`#told`'s). */
   #alikeOf(id: string, includeManager = true): { view: AlikeView; hubEnabled: unknown; transportMode: "hub_only" | null; org?: WorkspaceOrgRef } | null {
-    const w = this.#db.one(`SELECT w.id, w.name, w.created_by, w.created_at, w.relays, w.ways_off, w.emoji, w.icon, w.hub_enabled, w.transport_mode, w.operator_provision, w.ui_config, w.cloud_stations, w.cloud_station_size FROM workspaces w WHERE w.id = ?`, id);
+    const w = this.#db.one(`SELECT w.id, w.name, w.created_by, w.created_at, w.relays, w.ways_off, w.emoji, w.icon, w.hub_enabled, w.transport_mode, w.operator_provision, w.ui_config, w.cloud_stations, w.cloud_station_size, w.cloud_stations_expires_at, w.platform_hub_opt_in FROM workspaces w WHERE w.id = ?`, id);
     if (!w) return null;
     const org = this.#db.enterprise.workspaceOrgRef(id);
     return { view: this.#alikeFrom(id, w, includeManager, org), hubEnabled: w.hub_enabled ?? null, transportMode: w.transport_mode === "hub_only" ? "hub_only" : null, ...(org ? { org } : {}) };
@@ -160,14 +160,16 @@ export class DirectoryWorkspaces {
         used,
         size: (caps.cloud_station_size ?? "standard") as "standard" | "large",
         scope: (explicit ? "workspace" : "account") as "account" | "workspace",
+        ...(typeof w.cloud_stations_expires_at === "number" ? { expires_at: w.cloud_stations_expires_at } : {}),
       };
     })();
+    const platformHubOptIn = includeManager && w.platform_hub_opt_in === 1 && !isCloudStationsExpired(w);
     const garden = readWorkspaceGarden(this.#db, id);
     const managed = managedViews(this.#db, id);
     const provisionKeys = includeManager ? activeProvisionKeys(this.#db, id) : [];
     const hubUrl = this.#host.hubUrlForWorkspace(id, w.hub_enabled);
     const transportMode = org && hubUrl && w.transport_mode === "hub_only" ? ("hub_only" as const) : undefined;
-    return { id, name: w.name as string, ...(l4es ? { l4es } : {}), ...(l4esAllowed ? { l4es_allowed: true as const } : {}), ...(cloudStation ? { cloud_station: cloudStation } : {}), ...(garden ? { garden } : {}), ...(managed.length > 0 ? { managed } : {}), ...(provisionKeys.length > 0 ? { provision_keys: provisionKeys } : {}), ...(includeManager && w.operator_provision === 1 ? { operator_provision: true as const } : {}), ...marks(w.emoji, w.icon), created_at: w.created_at as number, members, stations, ...(org ? { org } : {}), ...(transportMode ? { transport_mode: transportMode } : {}), ...policyField(w.ui_config), rigs: org ? [...this.#db.rigViews(id), ...this.#db.enterprise.orgOnewayRigViews(id)] : this.#db.rigViews(id), invitations, added, relays: ownRelays, ...(waysOff.length > 0 ? { ways_off: waysOff } : {}), ways: waysOf(this.#db.relays(this.#host.meshRelays()), ownRelays, waysOff), lock: this.#host.lockHead(id), ...(this.#host.locked(id) ? { locked: true } : {}) };
+    return { id, name: w.name as string, ...(l4es ? { l4es } : {}), ...(l4esAllowed ? { l4es_allowed: true as const } : {}), ...(cloudStation ? { cloud_station: cloudStation } : {}), ...(platformHubOptIn ? { platform_hub_opt_in: true as const } : {}), ...(garden ? { garden } : {}), ...(managed.length > 0 ? { managed } : {}), ...(provisionKeys.length > 0 ? { provision_keys: provisionKeys } : {}), ...(includeManager && w.operator_provision === 1 ? { operator_provision: true as const } : {}), ...marks(w.emoji, w.icon), created_at: w.created_at as number, members, stations, ...(org ? { org } : {}), ...(transportMode ? { transport_mode: transportMode } : {}), ...policyField(w.ui_config), rigs: org ? [...this.#db.rigViews(id), ...this.#db.enterprise.orgOnewayRigViews(id)] : this.#db.rigViews(id), invitations, added, relays: ownRelays, ...(waysOff.length > 0 ? { ways_off: waysOff } : {}), ways: waysOf(this.#db.relays(this.#host.meshRelays()), ownRelays, waysOff), lock: this.#host.lockHead(id), ...(this.#host.locked(id) ? { locked: true } : {}) };
   }
 
   /**
@@ -368,7 +370,7 @@ export class DirectoryWorkspaces {
     );
   }
 
-  upsertUser(identity: Identity, proof?: EmailProof, expectedInstanceId?: string): { created: boolean; instanceId: string } {
+  upsertUser(identity: Identity, proof?: EmailProof, expectedInstanceId?: string, onlyOrg?: string): { created: boolean; instanceId: string } {
     const tx = this.#db.ctx.storage.transactionSync(() => {
       const old = this.#db.one("SELECT email, name, picture, instance_id FROM users WHERE sub = ?", identity.sub);
       if (expectedInstanceId !== undefined) {
@@ -391,7 +393,7 @@ export class DirectoryWorkspaces {
       );
       const instanceId = typeof old?.instance_id === "string" && old.instance_id.length > 0 ? old.instance_id : nextInstanceId;
       const validProof = proof === "code" || proof === "google_workspace" ? proof : undefined;
-      this.#db.enterprise.onUserSignIn(identity.sub, identity.email, validProof);
+      this.#db.enterprise.onUserSignIn(identity.sub, identity.email, validProof, onlyOrg);
       this.#joinAdded(identity.sub, identity.email);
       this.#takePending(identity.sub, identity.email);
       return { old, nextName, nextPicture, instanceId };
@@ -672,17 +674,60 @@ export class DirectoryWorkspaces {
     const given = typeof code === "string" && code.trim() !== "";
     // The most an account makes: its plan's, the free plan's counted as the standard one's (a code raises it there).
     if (made >= Math.max(caps.workspaces, PLANS.standard.workspaces)) fail(429, "too_many_workspaces");
-    // A code given on the free plan is redeemed even while a free workspace is left: it is what the person asked for.
-    const redeem = standard || paid || (!given && made < caps.workspaces) ? null : this.#redeemable(code);
+    // A code given on the free plan is redeemed even while a free workspace is left; an already-standard/paid account
+    // that explicitly passes a valid-format invite code carrying workspace grants (timed cloud stations / platform Hub
+    // opt-in) redeems it atomically, while ordinary invite codes or non-code strings remain ignored for backward compat.
+    let redeem: string | null = null;
+    if (standard || paid) {
+      const normalized = given ? normalizeCode(code) : null;
+      if (normalized !== null) {
+        const grant = this.#db.one(
+          "SELECT cloud_stations, platform_hub_opt_in FROM invite_codes WHERE code = ?",
+          normalized,
+        );
+        if (grant && (grant.cloud_stations !== null || grant.platform_hub_opt_in !== null)) {
+          redeem = this.#redeemable(code);
+        }
+      }
+    } else {
+      redeem = !given && made < caps.workspaces ? null : this.#redeemable(code);
+    }
     const id = ulid();
     const now = nowSeconds();
+    let wsCloudExpiresAt: number | null = null;
+    let wsHubEnabled: number | null = null;
     this.#db.ctx.storage.transactionSync(() => {
-      this.#db.run("INSERT INTO workspaces (id, name, created_by, created_at) VALUES (?, ?, ?, ?)", id, clean, sub, now);
+      let wsCloudStations: number | null = null;
+      let wsCloudSize: string | null = null;
+      let wsPlatformHubOptIn: number | null = null;
+      let codeBeta = false;
+      if (redeem) {
+        const codeRow = this.#db.one(
+          "SELECT beta, cloud_stations, cloud_station_size, cloud_station_ttl_seconds, platform_hub_opt_in FROM invite_codes WHERE code = ?",
+          redeem,
+        );
+        codeBeta = codeRow?.beta === 1;
+        if (typeof codeRow?.cloud_stations === "number" && codeRow.cloud_stations > 0) {
+          wsCloudStations = codeRow.cloud_stations;
+          wsCloudSize = codeRow.cloud_station_size === "large" || codeRow.cloud_station_size === "standard" ? codeRow.cloud_station_size : null;
+          if (typeof codeRow.cloud_station_ttl_seconds === "number" && codeRow.cloud_station_ttl_seconds > 0) {
+            wsCloudExpiresAt = now + codeRow.cloud_station_ttl_seconds;
+          }
+        }
+        if (codeRow?.platform_hub_opt_in === 1) {
+          wsPlatformHubOptIn = 1;
+          wsHubEnabled = 1;
+        }
+      }
+      this.#db.run(
+        "INSERT INTO workspaces (id, name, created_by, created_at, cloud_stations, cloud_station_size, cloud_stations_expires_at, platform_hub_opt_in, hub_enabled) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        id, clean, sub, now, wsCloudStations, wsCloudSize, wsCloudExpiresAt, wsPlatformHubOptIn, wsHubEnabled,
+      );
       this.#db.run("INSERT INTO members (workspace, sub, role, added_at) VALUES (?, ?, 'owner', ?)", id, sub, now);
       if (redeem) {
         this.#db.run("UPDATE invite_codes SET used_by = ?, used_at = ?, workspace = ? WHERE code = ?", sub, now, id, redeem);
         // A code made with the test channel lets its account in too.
-        if (this.#db.one("SELECT beta FROM invite_codes WHERE code = ?", redeem)?.beta === 1) {
+        if (codeBeta) {
           this.#db.run("UPDATE users SET beta = 1 WHERE sub = ?", sub);
           this.#host.betaTold(sub);
         }
@@ -692,8 +737,9 @@ export class DirectoryWorkspaces {
         this.#db.run("UPDATE users SET admitted = 'free' WHERE sub = ? AND (admitted IS NULL OR admitted = 'invitation')", sub);
       }
     });
+    if (wsCloudExpiresAt !== null) void this.#host.scheduleExpiry(wsCloudExpiresAt);
     this.#host.tell([sub], LIST);
-    if (redeem) this.#host.adminChanged("workspaces", "users", "invite-codes");
+    if (redeem) this.#host.adminChanged("workspaces", "users", "invite-codes", ...(wsHubEnabled === 1 ? (["hub"] as const) : []));
     else this.#host.adminChanged("workspaces", "users");
     return this.view(sub, id);
   }
@@ -720,7 +766,7 @@ export class DirectoryWorkspaces {
 
   /** What a workspace may hold: its own limits (rigs the shared cap), or its creator's (accountCaps). */
   workspaceCaps(workspace: string): WorkspaceCaps {
-    const w = this.#db.one("SELECT w.max_members, w.max_stations, w.cloud_stations, w.cloud_station_size, u.sub, u.email FROM workspaces w LEFT JOIN users u ON u.sub = w.created_by WHERE w.id = ?", workspace);
+    const w = this.#db.one("SELECT w.max_members, w.max_stations, w.cloud_stations, w.cloud_station_size, w.cloud_stations_expires_at, w.storage_gib, w.replica_monthly_puts, u.sub, u.email FROM workspaces w LEFT JOIN users u ON u.sub = w.created_by WHERE w.id = ?", workspace);
     // (an org's workspace holds what its org's pool gives, whoever made it)
     const org = this.#db.enterprise.workspaceCaps(workspace);
     const creator = !org && w && w.sub !== null ? this.accountCaps(w.sub as string, isAdmin(this.#db.env, w.email as string, w.sub as string)) : null;
@@ -773,7 +819,7 @@ export class DirectoryWorkspaces {
     const memberships = includeMemberships && manager ? this.#db.stationMemberships(id) : undefined;
     const now = kept?.now ?? this.#alike(id, manager)!;
     // (a view kept before policies says `ui_config`; neither it nor the policy is the reader's to see)
-    const { rigs, invitations, added, l4es, l4es_allowed, cloud_station, provision_keys, operator_provision, ui_policy: _, ui_config: __, ...alike } = now as AlikeView & { ui_config?: unknown };
+    const { rigs, invitations, added, l4es, l4es_allowed, cloud_station, platform_hub_opt_in, provision_keys, operator_provision, ui_policy: _, ui_config: __, ...alike } = now as AlikeView & { ui_config?: unknown };
     const policy = policyOfView(now);
     const teams = now.org && namesTeams(policy) ? this.#db.enterprise.readerTeams(sub, [now.org.id]) : null;
     const ui = resolveUiConfig(policy, { manager, sub, teamPaths: teams?.paths ?? [], teamPathById: teams?.byId ?? new Map(), org: Boolean(now.org) });
@@ -785,6 +831,7 @@ export class DirectoryWorkspaces {
       ...(manager && l4es ? { l4es } : {}),
       ...(manager && l4es_allowed ? { l4es_allowed } : {}),
       ...(manager && cloud_station ? { cloud_station } : {}),
+      ...(manager && platform_hub_opt_in ? { platform_hub_opt_in } : {}),
       ...(manager && provision_keys && provision_keys.length > 0 ? { provision_keys } : {}),
       ...(manager && operator_provision ? { operator_provision } : {}),
       role,
@@ -810,6 +857,18 @@ export class DirectoryWorkspaces {
     this.#db.role(sub, workspace, MANAGERS);
     this.#db.enterprise.checkWorkspaceWritable(workspace);
     if (this.#db.rows("UPDATE workspaces SET operator_provision = NULL WHERE id = ? AND operator_provision IS NOT NULL RETURNING id", workspace).length > 0) this.changed(workspace, false, [], null, "none");
+    return { ok: true };
+  }
+
+  /** A workspace owner revokes explicit platform cloud station Hub opt-in and immediately pushes updated state to disconnect Hub. */
+  async revokePlatformHubOptIn(sub: string, workspace: string): Promise<{ ok: true }> {
+    this.#db.role(sub, workspace, ["owner"]);
+    this.#db.enterprise.checkWorkspaceWritable(workspace);
+    if (this.#db.rows("UPDATE workspaces SET platform_hub_opt_in = NULL WHERE id = ? AND platform_hub_opt_in IS NOT NULL RETURNING id", workspace).length > 0) {
+      this.#host.hubChanged(workspace);
+      this.changed(workspace, true, [], null, "none");
+      await this.#host.delivered();
+    }
     return { ok: true };
   }
 
@@ -948,6 +1007,7 @@ export class DirectoryWorkspaces {
           this.#host.enqueueHubKickTx(id, sub, at);
         }
       }
+      this.#host.replicaRemoveWorkspaceTx(id);
       for (const table of ["members", "activity_push", "invitations", "added", "added_mails", "added_mail_retries", "station_members", "stations_taken_out", "enrollments", "revocations", "lock_entries", "lock_turned_off", "lock_moved_returns", "devices", "lock_requests", "provision_keys", "workspace_l4es", "l4es_grants", "managed_stations", "workspace_garden", "garden_grants", "told"]) this.#db.run(`DELETE FROM ${table} WHERE workspace = ?`, id);
       this.#db.run("DELETE FROM workspaces WHERE id = ?", id);
       if (org) this.#db.enterprise.onWorkspaceDeletedTx(org, id, old!.name as string, actor);

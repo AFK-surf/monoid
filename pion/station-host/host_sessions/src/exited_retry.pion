@@ -1,7 +1,6 @@
 // Classifies unexpected agent exits (`TurnFailKind::Exited`) as a single source of truth for both
 // tiered automatic retry decisions and structured user-facing notices (`turn_notices.pion`).
 import "base_codec"
-import "sessions_actors"
 import "sql_db"
 import "station_common"
 
@@ -83,7 +82,7 @@ fn is_exited_retry_wait(last : Map[String, base_codec::Json]) -> Bool {
 }
 
 fn exited_tries_told(db : sql_db::Db, key : String) -> Int {
-  let most = sessions_actors::EXITED_RETRY_MOST
+  let most = EXITED_RETRY_MOST
   let tail = " FROM turns WHERE session_key=?1 AND ended_at IS NOT NULL AND " + STANDS_SQL + " AND COALESCE(detail,'') NOT IN " + CAP_PAUSE_DETAILS + " ORDER BY started_at DESC,rowid DESC LIMIT "
   let rows = match db.all("SELECT outcome,declared,detail" + tail + most.to_string(), [base_codec::json_str(key)]) {
     Ok(rs) => rs
@@ -207,8 +206,8 @@ fn exited_open_failed(
 ) -> Bool {
   if !is_launch_socket_unavailable_error(err) { return false }
   let tries = owner.retries.count_of(RetryCountKind::ExitedRetries, key)
-  match sessions_actors::transient_step("exited_start", false, false, false, false, tries) {
-    sessions_actors::TransientStep::TryStartAgain(secs) => {
+  match transient_step("exited_start", false, false, tries) {
+    TransientStep::TryStartAgain(secs) => {
       owner.retries.set_count(RetryCountKind::ExitedRetries, key, tries + 1)
       owner.retries.set_silent_waiting(key, false)
       let s = net_apart(owner, key, net_seconds(secs), now_mono_ms)
@@ -377,9 +376,9 @@ fn exited_failed(
     }
   }
   let tries = owner.retries.count_of(RetryCountKind::ExitedRetries, key)
-  match sessions_actors::transient_step(reason, prompt_went, false, false, false, tries) {
-    sessions_actors::TransientStep::TryStartAgain(secs) => exited_start_again(w_opt, engine, db, owner, key, run, error_msg, tries, net_seconds(secs), now_ms, now_mono_ms)
-    sessions_actors::TransientStep::TryTurnAgain(secs) => exited_resume_wait(w_opt, engine, db, owner, key, run, error_msg, tries, net_seconds(secs), now_ms, now_mono_ms)
+  match transient_step(reason, prompt_went, false, tries) {
+    TransientStep::TryStartAgain(secs) => exited_start_again(w_opt, engine, db, owner, key, run, error_msg, tries, net_seconds(secs), now_ms, now_mono_ms)
+    TransientStep::TryTurnAgain(secs) => exited_resume_wait(w_opt, engine, db, owner, key, run, error_msg, tries, net_seconds(secs), now_ms, now_mono_ms)
     _ => {
       owner.retries.set_exited_exhausted(key, true)
       owner.retries.set_count(RetryCountKind::ExitedRetries, key, 0)

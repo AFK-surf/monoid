@@ -1,12 +1,13 @@
 // A workspace's projects (`projects`, `ProjectsView` / `ProjectSummary`) and one project's page (`project`,
 // `ProjectDetailView`), as the core makes them and the app reads them, whole (`view_pipe.pion`). Names and wire
 // contract match `shapes_gen.pion` 1:1: optional (`2:?`) fields accept omitted or explicit `null` as `None` and are
-// omitted when serialized; `ProjectDetailView.refs` (`1:*1`) defaults to `[]` when omitted and rejects explicit `null`
-// or non-string elements; all `i64` fields reuse `parse_exact_json_i64` (`read_exact_i64_key` / `read_opt_exact_i64`).
+// omitted when serialized via `strip_null_fields`; `ProjectDetailView.refs` defaults to `[]` when omitted and rejects
+// explicit `null` or non-string elements.
 
 import "json"
 
-#derive(Eq)
+#derive(Eq, Json)
+#json(rename_all = "camelCase", omit_default)
 pub struct TypedProjectSummary {
   pub name : String
   pub chat_count : Int64
@@ -20,7 +21,8 @@ pub struct TypedProjectSummary {
   pub icon : Option[String]
 }
 
-#derive(Eq)
+#derive(Eq, Json)
+#json(rename_all = "camelCase", omit_default)
 pub struct TypedProjectsView {
   pub items : Rows[TypedProjectSummary]
   pub total : Int64
@@ -30,229 +32,24 @@ pub struct TypedProjectsView {
   pub stale_cursor : Option[Bool]
 }
 
-#derive(Eq)
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedProjectDetailView {
   pub name : String
+  #json(omit_default)
   pub note : Option[String]
+  #json(default = Rows::of([]))
   pub refs : Rows[String]
   pub chat_count : Int64
   pub running_count : Int64
+  #json(omit_default)
   pub waiting_count : Option[Int64]
   pub latest_active_at : Int64
   pub has_info : Bool
+  #json(omit_default)
   pub icon : Option[String]
+  #json(omit_default)
   pub info_revision : Option[String]
+  #json(omit_default)
   pub next_cursor : Option[String]
-}
-
-fn pj_write_opt_str(sb : StringBuilder, key : String, v : Option[String]) -> Unit {
-  match v {
-    Some(s) => {
-      sb.write_char(',')
-      sb.write_char('"')
-      sb.write_string(key)
-      sb.write_string("\":")
-      json::write_json_string(sb, s)
-    }
-    None => ()
-  }
-}
-
-fn pj_write_opt_i64(sb : StringBuilder, key : String, v : Option[Int64]) -> Unit {
-  match v {
-    Some(n) => {
-      sb.write_char(',')
-      sb.write_char('"')
-      sb.write_string(key)
-      sb.write_string("\":")
-      n.write_json(sb)
-    }
-    None => ()
-  }
-}
-
-fn pj_write_opt_bool(sb : StringBuilder, key : String, v : Option[Bool]) -> Unit {
-  match v {
-    Some(b) => {
-      sb.write_char(',')
-      sb.write_char('"')
-      sb.write_string(key)
-      sb.write_string("\":")
-      sb.write_string(if b { "true" } else { "false" })
-    }
-    None => ()
-  }
-}
-
-pub impl json::WriteJson for TypedProjectSummary {
-  fn write_json(self : TypedProjectSummary, sb : StringBuilder) -> Unit {
-    sb.write_string("{\"name\":")
-    json::write_json_string(sb, self.name)
-    sb.write_string(",\"chatCount\":")
-    self.chat_count.write_json(sb)
-    sb.write_string(",\"runningCount\":")
-    self.running_count.write_json(sb)
-    pj_write_opt_i64(sb, "waitingCount", self.waiting_count)
-    pj_write_opt_i64(sb, "alertCount", self.alert_count)
-    pj_write_opt_i64(sb, "askingCount", self.asking_count)
-    pj_write_opt_i64(sb, "unreadCount", self.unread_count)
-    sb.write_string(",\"latestActiveAt\":")
-    self.latest_active_at.write_json(sb)
-    sb.write_string(",\"hasInfo\":")
-    sb.write_string(if self.has_info { "true" } else { "false" })
-    pj_write_opt_str(sb, "icon", self.icon)
-    sb.write_char('}')
-  }
-}
-
-pub impl json::FromJson for TypedProjectSummary {
-  fn read_json(r : json::Reader) -> Result[TypedProjectSummary, json::DecodeError] {
-    r.begin_object()?
-    let mut name : Option[String] = None
-    let mut chat_count : Option[Int64] = None
-    let mut running_count : Option[Int64] = None
-    let mut waiting_count : Option[Int64] = None
-    let mut alert_count : Option[Int64] = None
-    let mut asking_count : Option[Int64] = None
-    let mut unread_count : Option[Int64] = None
-    let mut latest_active_at : Option[Int64] = None
-    let mut has_info : Option[Bool] = None
-    let mut icon : Option[String] = None
-    while r.next_key()? {
-      let k = r.key()
-      match k {
-        "name" => name = Some(json::at_key(r.read_string(), k)?)
-        "chatCount" => chat_count = Some(read_exact_i64_key(r, k)?)
-        "runningCount" => running_count = Some(read_exact_i64_key(r, k)?)
-        "waitingCount" => waiting_count = read_opt_exact_i64(r, k)?
-        "alertCount" => alert_count = read_opt_exact_i64(r, k)?
-        "askingCount" => asking_count = read_opt_exact_i64(r, k)?
-        "unreadCount" => unread_count = read_opt_exact_i64(r, k)?
-        "latestActiveAt" => latest_active_at = Some(read_exact_i64_key(r, k)?)
-        "hasInfo" => has_info = Some(json::at_key(r.read_bool(), k)?)
-        "icon" => icon = read_opt_str(r, k)?
-        _ => r.skip_value()?
-      }
-    }
-    let name = match name { Some(v) => v; None => return Err(r.missing_key("name")) }
-    let chat_count = match chat_count { Some(v) => v; None => return Err(r.missing_key("chatCount")) }
-    let running_count = match running_count { Some(v) => v; None => return Err(r.missing_key("runningCount")) }
-    let latest_active_at = match latest_active_at { Some(v) => v; None => return Err(r.missing_key("latestActiveAt")) }
-    let has_info = match has_info { Some(v) => v; None => return Err(r.missing_key("hasInfo")) }
-    Ok(TypedProjectSummary::{
-      name, chat_count, running_count, waiting_count, alert_count, asking_count, unread_count,
-      latest_active_at, has_info, icon,
-    })
-  }
-}
-
-pub impl json::WriteJson for TypedProjectsView {
-  fn write_json(self : TypedProjectsView, sb : StringBuilder) -> Unit {
-    sb.write_string("{\"items\":")
-    self.items.write_json(sb)
-    sb.write_string(",\"total\":")
-    self.total.write_json(sb)
-    sb.write_string(",\"unclassifiedCount\":")
-    self.unclassified_count.write_json(sb)
-    sb.write_string(",\"crossCount\":")
-    self.cross_count.write_json(sb)
-    pj_write_opt_str(sb, "nextCursor", self.next_cursor)
-    pj_write_opt_bool(sb, "staleCursor", self.stale_cursor)
-    sb.write_char('}')
-  }
-}
-
-pub impl json::FromJson for TypedProjectsView {
-  fn read_json(r : json::Reader) -> Result[TypedProjectsView, json::DecodeError] {
-    r.begin_object()?
-    let mut items : Option[Rows[TypedProjectSummary]] = None
-    let mut total : Option[Int64] = None
-    let mut unclassified_count : Option[Int64] = None
-    let mut cross_count : Option[Int64] = None
-    let mut next_cursor : Option[String] = None
-    let mut stale_cursor : Option[Bool] = None
-    while r.next_key()? {
-      let k = r.key()
-      match k {
-        "items" => items = Some(json::at_key(Rows::read_json(r), k)?)
-        "total" => total = Some(read_exact_i64_key(r, k)?)
-        "unclassifiedCount" => unclassified_count = Some(read_exact_i64_key(r, k)?)
-        "crossCount" => cross_count = Some(read_exact_i64_key(r, k)?)
-        "nextCursor" => next_cursor = read_opt_str(r, k)?
-        "staleCursor" => stale_cursor = read_opt_bool(r, k)?
-        _ => r.skip_value()?
-      }
-    }
-    let items = match items { Some(v) => v; None => return Err(r.missing_key("items")) }
-    let total = match total { Some(v) => v; None => return Err(r.missing_key("total")) }
-    let unclassified_count = match unclassified_count { Some(v) => v; None => return Err(r.missing_key("unclassifiedCount")) }
-    let cross_count = match cross_count { Some(v) => v; None => return Err(r.missing_key("crossCount")) }
-    Ok(TypedProjectsView::{ items, total, unclassified_count, cross_count, next_cursor, stale_cursor })
-  }
-}
-
-pub impl json::WriteJson for TypedProjectDetailView {
-  fn write_json(self : TypedProjectDetailView, sb : StringBuilder) -> Unit {
-    sb.write_string("{\"name\":")
-    json::write_json_string(sb, self.name)
-    pj_write_opt_str(sb, "note", self.note)
-    sb.write_string(",\"refs\":")
-    self.refs.write_json(sb)
-    sb.write_string(",\"chatCount\":")
-    self.chat_count.write_json(sb)
-    sb.write_string(",\"runningCount\":")
-    self.running_count.write_json(sb)
-    pj_write_opt_i64(sb, "waitingCount", self.waiting_count)
-    sb.write_string(",\"latestActiveAt\":")
-    self.latest_active_at.write_json(sb)
-    sb.write_string(",\"hasInfo\":")
-    sb.write_string(if self.has_info { "true" } else { "false" })
-    pj_write_opt_str(sb, "icon", self.icon)
-    pj_write_opt_str(sb, "infoRevision", self.info_revision)
-    pj_write_opt_str(sb, "nextCursor", self.next_cursor)
-    sb.write_char('}')
-  }
-}
-
-pub impl json::FromJson for TypedProjectDetailView {
-  fn read_json(r : json::Reader) -> Result[TypedProjectDetailView, json::DecodeError] {
-    r.begin_object()?
-    let mut name : Option[String] = None
-    let mut note : Option[String] = None
-    let mut refs : Rows[String] = Rows::of([])
-    let mut chat_count : Option[Int64] = None
-    let mut running_count : Option[Int64] = None
-    let mut waiting_count : Option[Int64] = None
-    let mut latest_active_at : Option[Int64] = None
-    let mut has_info : Option[Bool] = None
-    let mut icon : Option[String] = None
-    let mut info_revision : Option[String] = None
-    let mut next_cursor : Option[String] = None
-    while r.next_key()? {
-      let k = r.key()
-      match k {
-        "name" => name = Some(json::at_key(r.read_string(), k)?)
-        "note" => note = read_opt_str(r, k)?
-        "refs" => refs = json::at_key(Rows::read_json(r), k)?
-        "chatCount" => chat_count = Some(read_exact_i64_key(r, k)?)
-        "runningCount" => running_count = Some(read_exact_i64_key(r, k)?)
-        "waitingCount" => waiting_count = read_opt_exact_i64(r, k)?
-        "latestActiveAt" => latest_active_at = Some(read_exact_i64_key(r, k)?)
-        "hasInfo" => has_info = Some(json::at_key(r.read_bool(), k)?)
-        "icon" => icon = read_opt_str(r, k)?
-        "infoRevision" => info_revision = read_opt_str(r, k)?
-        "nextCursor" => next_cursor = read_opt_str(r, k)?
-        _ => r.skip_value()?
-      }
-    }
-    let name = match name { Some(v) => v; None => return Err(r.missing_key("name")) }
-    let chat_count = match chat_count { Some(v) => v; None => return Err(r.missing_key("chatCount")) }
-    let running_count = match running_count { Some(v) => v; None => return Err(r.missing_key("runningCount")) }
-    let latest_active_at = match latest_active_at { Some(v) => v; None => return Err(r.missing_key("latestActiveAt")) }
-    let has_info = match has_info { Some(v) => v; None => return Err(r.missing_key("hasInfo")) }
-    Ok(TypedProjectDetailView::{
-      name, note, refs, chat_count, running_count, waiting_count, latest_active_at, has_info,
-      icon, info_revision, next_cursor,
-    })
-  }
 }

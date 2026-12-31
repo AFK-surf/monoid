@@ -1,0 +1,93 @@
+import "form"
+import "sql_db"
+import "station_cloud"
+import "station_sys"
+
+// A rig's vouch while another writer has the store: the plane says so and keeps nothing, and is asked again.
+
+fn vouch_asked(t : RmWorld) -> Result[Option[String], (Int, String)] {
+  let reply : Channel[Result[Option[String], (Int, String)]] = Channel::new(1)
+  t.s0_plane.handle_take_rig_add(t.s0_store, t.ws, t.rig_id, "alice", rm_signed_add(t), None, RM_SECS, reply)
+  match reply.try_recv() { Ok(Some(r)) => r; _ => panic("the plane says nothing") }
+}
+
+test "a rig's vouch the store has no room for is told apart, keeps nothing and is taken once the other writer is done" (w : World) {
+  station_sys::set_world(w)
+  let t = rm_setup("busy")
+  let ask = fn() -> Result[Option[String], (Int, String)] { vouch_asked(t) }
+  // (the plane's write waits its 250 ms out: the other writer is on this very thread and lets go after it)
+  let other = match sql_db::Db::attach(t.s0_dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  match other.tx(fn(_ : sql_db::Db) -> Result[Result[Option[String], (Int, String)], sql_db::SqlError] { Ok(ask()) }) {
+    Ok(Err((code, why))) => debug_assert(code == RIG_ADD_STORE_BUSY && why == "failed to persist rig add: database is locked", code.to_string() + " " + why)
+    Ok(Ok(_)) => panic("taken while another writer has the store")
+    Err(e) => panic(e.message)
+  }
+  other.close()
+  debug_assert(read_persisted_rig_add(t.s0_store, t.ws, t.rig_id) is Ok(None), "nothing of it is kept")
+  debug_assert(ask() is Ok(_), "taken with the store free")
+  debug_assert(read_persisted_rig_add(t.s0_store, t.ws, t.rig_id) is Ok(Some(_)), "and kept")
+  rm_cleanup_dir(t.s0_dir)
+}
+
+test "a rig's vouch is asked again while the store is busy, the pauses growing to a second, and told so after ten" {
+  let asked = fn(busy : Int, after : Result[Option[String], (Int, String)]) -> (Result[Option[String], (Int, String)], Int, Array[Int64]) {
+    let mut clock = 0L
+    let mut asks = 0
+    let pauses : Array[Int64] = []
+    let said = rig_add_asked(fn() -> Result[Option[String], (Int, String)] {
+      asks += 1
+      clock += 250L
+      if asks <= busy { Err((RIG_ADD_STORE_BUSY, "database is locked")) } else { after }
+    }, fn() -> Int64 { clock }, fn(ms : Int64) -> Unit { pauses.push(ms); clock += ms })
+    (said, asks, pauses)
+  }
+  match asked(0, Ok(Some("pin"))) { (Ok(Some("pin")), 1, p) => debug_assert(p.length() == 0, locked_ints(p)); _ => panic("a free store is asked once") }
+  match asked(5, Ok(None)) { (Ok(None), 6, p) => debug_assert(locked_ints(p) == "250,500,1000,1000,1000", locked_ints(p)); _ => panic("a store busy five times is asked a sixth") }
+  match asked(1, Err((422, "no such rig"))) { (Err((422, "no such rig")), 2, p) => debug_assert(locked_ints(p) == "250", locked_ints(p)); _ => panic("a refusal is the answer") }
+  match asked(1, Err((503, "plane actor stopped"))) { (Err((503, "plane actor stopped")), 2, _) => (); _ => panic("a plane that stopped is not asked again") }
+  match asked(1000, Ok(None)) {
+    (Err((503, why)), n, p) => {
+      debug_assert(why == "the station is busy; try again shortly", why)
+      let mut waited = 0L
+      for ms in p { waited += ms }
+      debug_assert(n == p.length() + 1 && waited + 250L * n.to_int64() <= RIG_ADD_BUSY_MS + 250L, n.to_string() + " asks, pauses " + locked_ints(p))
+      debug_assert(waited + 250L * n.to_int64() > RIG_ADD_BUSY_MS - RIG_ADD_PAUSE_MOST_MS, "given up early: pauses " + locked_ints(p))
+    }
+    _ => panic("a store busy for good ends in a refusal")
+  }
+}
+
+test "a rig's vouch asked of the plane goes to it again where the store was busy" (w : World) {
+  station_sys::set_world(w)
+  let inbox = PlaneInbox::new()
+  let said : Channel[Result[Option[String], (Int, String)]] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { let _ = said.send(inbox.take_rig_add("w1", "rig-a", "u1", "{\"signed\":1}", pin_json=Some("{\"pin\":1}"))) })
+    for answer in [Err((RIG_ADD_STORE_BUSY, "database is locked")), Ok(Some("{\"pin\":1}"))] {
+      match inbox.input.recv_timeout(5000L) {
+        Ok(Some(TakeRigAdd("w1", "rig-a", "u1", "{\"signed\":1}", Some("{\"pin\":1}"), reply))) => { let _ = reply.send(answer) }
+        _ => panic("the plane is asked for the same vouch")
+      }
+    }
+  })
+  debug_assert(said.try_recv() is Ok(Some(Ok(Some("{\"pin\":1}")))), "the second answer is the asker's")
+}
+
+test "a rig's vouch is refused where its rig left the workspace, or is another's, since it was asked for" (w : World) {
+  station_sys::set_world(w)
+  let t = rm_setup("left")
+  let st = match t.s0_store.state { Some(s) => s; None => panic("no state") }
+  let rig = st.rigs[0]
+  let since = fn(rigs : Array[station_cloud::Rig]) -> String {
+    t.s0_store.state = Some(station_cloud::CloudState::{ ..st, rigs })
+    let said = match vouch_asked(t) { Ok(_) => "taken"; Err((code, why)) => code.to_string() + " " + why }
+    said + (if read_persisted_rig_add(t.s0_store, t.ws, t.rig_id) is Ok(None) { ", nothing kept" } else { ", kept" })
+  }
+  let gone = since([])
+  debug_assert(gone == "404 no such rig in this workspace, nothing kept", gone)
+  let other = since([station_cloud::Rig::{ ..rig, owner: "bob" }])
+  debug_assert(other == "403 only the rig's owner takes it into the workspace, nothing kept", other)
+  let still = since([rig])
+  debug_assert(still == "taken, kept", still)
+  rm_cleanup_dir(t.s0_dir)
+}

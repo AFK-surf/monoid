@@ -137,7 +137,7 @@ test "typed folder: detail and gone round-trip, explicit null for refs/sessions,
   for s in bad {
     tf_must(view_read("folder", s) is None, "accepted invalid folder: " + s)
   }
-  // Direct json::from_str smoke check.
-  let dec : Result[TypedPersonalFolderView, json::DecodeError] = json::from_str("{\"id\":\"f_ok\",\"rev\":2.0}")
+  // Direct json::from_str smoke check (`#derive(Json)` reads exact integer literals; `view_read` normalizes `2.0`/`1e2`/`-0.0`).
+  let dec : Result[TypedPersonalFolderView, json::DecodeError] = json::from_str("{\"id\":\"f_ok\",\"rev\":2}")
   tf_must(dec is Ok(_), "from_str smoke")
 }

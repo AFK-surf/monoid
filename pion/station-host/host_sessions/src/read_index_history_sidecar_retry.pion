@@ -46,8 +46,38 @@ fn HistorySidecarWorkerState::enqueue_racy_retry(
     }
   }
   let due = now + history_racy_retry_delay_ms(attempts)
+  let record_evict_rescan = fn(ev_raw_due : Int64) -> Unit {
+    if !self.scan_done {
+      self.racy_evict_saw_in_scan = true
+    }
+    if self.racy_evict_rescan_attempts < HISTORY_SIDECAR_RACY_RETRY_MAX_ATTEMPTS {
+      let backoff_due = now + history_racy_retry_delay_ms(self.racy_evict_rescan_attempts)
+      let raw_due = if ev_raw_due > backoff_due { ev_raw_due } else { backoff_due }
+      let ev_due = if raw_due > 0L { raw_due } else { 1L }
+      if self.racy_evict_rescan_due_ms == 0L || ev_due < self.racy_evict_rescan_due_ms {
+        self.racy_evict_rescan_due_ms = ev_due
+      }
+    }
+  }
   if self.racy_retry.length() >= HISTORY_SIDECAR_RACY_RETRY_CAP {
-    let _ = self.racy_retry.remove(0)
+    let mut victim = -1
+    for i in 0..<self.racy_retry.length() {
+      if !self.racy_retry[i].3 {
+        victim = i
+        break
+      }
+    }
+    if victim >= 0 {
+      let evicted = self.racy_retry.remove(victim)
+      record_evict_rescan(evicted.2)
+    } else if !force_rebuild {
+      // All 64 slots hold force_rebuild=true: retain them and schedule a bounded rescan for this item.
+      record_evict_rescan(due)
+      return
+    } else {
+      let evicted = self.racy_retry.remove(0)
+      record_evict_rescan(evicted.2)
+    }
   }
   self.racy_retry.push((fpath, rt, due, force_rebuild, attempts))
 }
@@ -82,52 +112,86 @@ fn HistorySidecarWorkerState::remove_racy_retry(self : HistorySidecarWorkerState
   }
 }
 
-fn HistorySidecarWorkerState::has_pending_multi_unidx_heal(self : HistorySidecarWorkerState) -> Bool {
-  self.scan_done && self.scan_initialized && !self.multi_unidx_heal_done && !self.active_is_new
+fn HistorySidecarWorkerState::has_pending_multi_unidx_heal(_self : HistorySidecarWorkerState) -> Bool {
+  false
 }
 
-fn HistorySidecarWorkerState::ensure_multi_unidx_heal_frozen(
-  self : HistorySidecarWorkerState,
-  wr : builders_search::HistorySidecarWriter,
-) -> Result[Unit, String] {
-  if self.active_is_new && !self.opened_resumed { return Ok(()) }
-  if self.active_gen == self.multi_unidx_heal_gen && self.active_gen_fid == self.multi_unidx_heal_fid {
-    return Ok(())
+fn HistorySidecarWorkerState::reset_scan_keep_seal(self : HistorySidecarWorkerState) -> Unit {
+  self.scan_initialized = false
+  self.scan_done = false
+  self.racy_evict_saw_in_scan = false
+  self.logged_scan_err = false
+  self.scan_sessions = []
+  self.scan_sess_idx = 0
+  self.scan_paths = []
+  self.scan_path_idx = 0
+  self.scan_profiles = []
+  self.scan_profiles_loaded = false
+  self.scan_finder = None
+  self.scan_seen_paths.clear()
+}
+
+fn HistorySidecarWorkerState::consume_due_rescan_triggers(self : HistorySidecarWorkerState, now : Int64) -> Unit {
+  if builders_search::take_history_sidecar_urgent_overflow() {
+    self.racy_evict_rescan_attempts = 0
+    self.racy_evict_saw_in_scan = false
+    self.racy_evict_rescan_due_ms = 0L
+    self.reset_scan_keep_seal()
+    return
   }
-  let snap = wr.meta_snapshot()?
-  self.multi_unidx_heal_gen = self.active_gen
-  self.multi_unidx_heal_fid = self.active_gen_fid
-  self.multi_unidx_heal_after_fid = 0L
-  self.multi_unidx_heal_max_fid = snap.next_fid - 1L
-  self.multi_unidx_heal_done = self.multi_unidx_heal_max_fid <= 0L
-  Ok(())
+  if self.scan_done && self.racy_evict_rescan_due_ms > 0L && now >= self.racy_evict_rescan_due_ms {
+    self.racy_evict_rescan_due_ms = 0L
+    if self.racy_evict_rescan_attempts < HISTORY_SIDECAR_RACY_RETRY_MAX_ATTEMPTS {
+      self.racy_evict_rescan_attempts = self.racy_evict_rescan_attempts + 1
+      self.racy_evict_saw_in_scan = false
+      self.reset_scan_keep_seal()
+    }
+  }
 }
 
 fn HistorySidecarWorkerState::next_racy_retry_wait_ms(self : HistorySidecarWorkerState, now : Int64) -> Option[Int64] {
+  let has_evict_rescan = self.scan_done && self.racy_evict_rescan_due_ms > 0L
+  let has_cold_verify_due = self.pending_cold_verify_id > 0L && self.pending_cold_verify_after_ms <= now
+  let has_cold_verify_wait = self.pending_cold_verify_id > 0L && self.pending_cold_verify_after_ms > now
   let has_pending_work = builders_search::history_sidecar_urgent_pending() > 0 ||
+  builders_search::has_history_sidecar_urgent_overflow() ||
   self.has_pending_multi_unidx_heal() ||
+  self.pending_reseal ||
+  has_cold_verify_due ||
   (self.backoff_retry_scan && (!self.scan_done || (self.active_gen > 0L && self.active_is_new))) ||
   (self.active_gen > 0L && self.active_is_new)
   let clamp_rem = fn(rem : Int64) -> Int64 {
     if rem <= 0L { 0L } else if rem < 50L { 50L } else { rem }
   }
   if self.backoff_until_ms > now {
-    if has_pending_work || self.racy_retry.length() > 0 {
+    if has_pending_work || has_cold_verify_wait || self.racy_retry.length() > 0 || has_evict_rescan {
       return Some(clamp_rem(self.backoff_until_ms - now))
     }
     return None
   }
-  if (self.backoff_until_ms > 0L && has_pending_work) || self.has_pending_multi_unidx_heal() {
+  if (self.backoff_until_ms > 0L && has_pending_work) || self.has_pending_multi_unidx_heal() || has_cold_verify_due {
     return Some(0L)
   }
-  if self.racy_retry.length() == 0 {
+  if self.racy_retry.length() == 0 && !has_evict_rescan && !has_cold_verify_wait {
     return None
   }
-  let mut min_due = self.racy_retry[0].2
+  let mut min_due = if self.racy_retry.length() > 0 {
+    self.racy_retry[0].2
+  } else if has_evict_rescan {
+    self.racy_evict_rescan_due_ms
+  } else {
+    self.pending_cold_verify_after_ms
+  }
   for i in 1..<self.racy_retry.length() {
     if self.racy_retry[i].2 < min_due {
       min_due = self.racy_retry[i].2
     }
+  }
+  if has_evict_rescan && self.racy_evict_rescan_due_ms < min_due {
+    min_due = self.racy_evict_rescan_due_ms
+  }
+  if has_cold_verify_wait && self.pending_cold_verify_after_ms < min_due {
+    min_due = self.pending_cold_verify_after_ms
   }
   Some(clamp_rem(min_due - now))
 }
@@ -136,10 +200,11 @@ fn HistorySidecarWorkerState::racy_idle_result(self : HistorySidecarWorkerState,
   if (self.active_is_new && self.active_gen > 0L) || !self.scan_done || self.writer.is_some() {
     return false
   }
-  if self.has_pending_multi_unidx_heal() && self.backoff_until_ms <= now {
+  if (self.has_pending_multi_unidx_heal() || (self.pending_cold_verify_id > 0L && self.pending_cold_verify_after_ms <= now)) && self.backoff_until_ms <= now {
     return false
   }
   builders_search::history_sidecar_urgent_pending() == 0 &&
+  !builders_search::has_history_sidecar_urgent_overflow() &&
   self.next_racy_retry_wait_ms(now) != Some(0L)
 }
 
@@ -184,7 +249,7 @@ fn HistorySidecarWorkerState::precheck_due_racy_retry(
 
 fn HistorySidecarWorkerState::finish_indexed_racy_retry(
   self : HistorySidecarWorkerState,
-  wr : builders_search::HistorySidecarWriter,
+  wr : builders_search::HistorySegmentWriter,
   fpath : String,
   rt : String,
   clear_existing : Bool,
@@ -249,7 +314,7 @@ fn HistorySidecarWorkerState::ensure_perm_errors_loaded(self : HistorySidecarWor
     Some(base_codec::Json::Str(s)) => s
     _ => return
   }
-  if ver != HISTORY_SIDECAR_PERM_ERRORS_VERSION || fmt != builders_search::HISTORY_SIDECAR_FORMAT_VERSION || parser != builders_search::HISTORY_PARSER_TAG { return }
+  if ver != HISTORY_SIDECAR_PERM_ERRORS_VERSION || fmt != builders_search::HISTORY_SIDECAR_FORMAT_V3 || parser != builders_search::HISTORY_PARSER_TAG { return }
   match base_codec::json_get(parsed, "entries") {
     Some(base_codec::Json::Arr(arr)) => {
       for item in arr {
@@ -292,7 +357,7 @@ fn HistorySidecarWorkerState::save_perm_errors_if_dirty(self : HistorySidecarWor
   }
   let body = base_codec::json_stringify(base_codec::json_obj([
     ("v", base_codec::json_int(HISTORY_SIDECAR_PERM_ERRORS_VERSION)),
-    ("fmt", base_codec::json_str(builders_search::HISTORY_SIDECAR_FORMAT_VERSION)),
+    ("fmt", base_codec::json_str(builders_search::HISTORY_SIDECAR_FORMAT_V3)),
     ("parser", base_codec::json_str(builders_search::HISTORY_PARSER_TAG)),
     ("entries", base_codec::json_arr(entries)),
   ]))
@@ -346,59 +411,6 @@ fn HistorySidecarWorkerState::clear_perm_error(self : HistorySidecarWorkerState,
   }
 }
 
-fn is_history_interrupt_msg(err : String) -> Bool {
-  err == "cancelled" || err == "interrupted" || err == "preempted: out of its budget"
-}
-
-fn ReadIndexBuilder::is_history_cancelled(self : ReadIndexBuilder) -> Bool {
-  host_runtime::cancelled(self.stop) ||
-  host_runtime::cancelled(self.parent_stop) ||
-  unsafe { sql_db::stop_word_said(sql_db::stop_word_from_id(self.stop_word)) }
-}
-
-fn HistorySidecarWorkerState::seal_and_handle_nonfatal(
-  self : HistorySidecarWorkerState,
-  data : String,
-  now : Int64,
-  read_now_us : () -> Int64,
-  wall_ms : Int64,
-  w_opt : Option[World],
-  log_fn : Option[(String) -> Unit],
-  reason : String,
-  interval_ms : Int64,
-) -> Bool {
-  match self.seal_and_close_writer(data, false, wall_ms, read_now_us, w_opt, log_fn, reason) {
-    Ok(()) => {
-      self.periodic_seal_cooldown_until_ms = 0L
-      true
-    }
-    Err(e) if is_history_interrupt_msg(e) => false
-    Err(e) if is_history_seal_busy_msg(e) => {
-      self.last_seal_ms = now
-      self.periodic_seal_cooldown_until_ms = now + interval_ms
-      false
-    }
-    Err(e) => {
-      self.last_seal_ms = now
-      self.periodic_seal_cooldown_until_ms = now + interval_ms
-      if e == "seal_file_changed" {
-        let _ = self.enter_backoff(now, w_opt, log_fn, "seal_file_changed", abandon=true)
-        return false
-      }
-      if e == "pointer_changed" || e.starts_with("current_read_error:") {
-        let code = if e.starts_with("current_read_error:") { "current_read_error" } else { "pointer_changed" }
-        let _ = self.enter_backoff(now, w_opt, log_fn, code, abandon=true)
-        return false
-      }
-      emit_history_sidecar_build_log(w_opt, log_fn, "error", e, self.active_gen, self.cnt_indexed, self.cnt_delta, self.cnt_rebuilt, self.cnt_skipped_racy, self.cnt_pruned, self.cnt_blocks, 0L)
-      if history_sidecar_needs_rotate(e) {
-        let _ = self.schedule_rotation(data, now, self.active_is_new)
-      }
-      false
-    }
-  }
-}
-
 fn HistorySidecarWorkerState::maybe_periodic_seal(
   self : HistorySidecarWorkerState,
   data : String,
@@ -417,7 +429,10 @@ fn HistorySidecarWorkerState::maybe_periodic_seal(
     Some(wr) => if wr.has_in_session_staged() { return }
     None => return
   }
-  let wal_b = builders_search::history_sidecar_wal_bytes(self.active_gen_path)
+  let wal_b = match self.writer {
+    Some(wr) => wr.committed_wal_bytes()
+    None => 0L
+  }
   let time_due = self.last_seal_ms > 0L && now - self.last_seal_ms >= interval_ms
   if !time_due && wal_b < wal_cap_bytes { return }
   if self.seal_and_handle_nonfatal(data, now, read_now_us, wall_ms, w_opt, log_fn, reason, interval_ms) {
@@ -435,6 +450,10 @@ fn HistorySidecarWorkerState::flush_and_close(
   stop_seal_max_wal_bytes~ : Int64 = HISTORY_SIDECAR_STOP_SEAL_MAX_WAL_BYTES,
   stop_seal_busy_ms~ : Int = HISTORY_SIDECAR_STOP_SEAL_BUSY_MS,
 ) -> Unit {
+  match self.writer {
+    Some(wr) if wr.is_closed() => self.writer = None
+    _ => ()
+  }
   if reason == "recoverable_drop" && ((self.active_is_new && !self.scan_done) || match self.writer { Some(wr) => wr.has_in_session_staged(); None => false }) {
     return
   }
@@ -451,6 +470,14 @@ fn HistorySidecarWorkerState::flush_and_close(
   let is_stop = reason == "stop" || reason == "cancelled"
   if is_stop {
     let keep_unpublished = self.active_is_new && !publish && !self.scan_done
+    if keep_unpublished {
+      match self.writer {
+        Some(wr) => wr.close_no_ckpt()
+        None => ()
+      }
+      self.writer = None
+      return
+    }
     if !keep_unpublished {
       let wal_b = match self.writer {
         Some(wr) => wr.committed_wal_bytes()
@@ -527,10 +554,125 @@ fn HistorySidecarWorkerState::flush_and_close(
       }
       emit_history_sidecar_build_log(w_opt, log_fn, "error", e, self.active_gen, self.cnt_indexed, self.cnt_delta, self.cnt_rebuilt, self.cnt_skipped_racy, self.cnt_pruned, self.cnt_blocks, 0L)
       if history_sidecar_needs_rotate(e) {
-        let _ = self.schedule_rotation(data, host_shim::now_ms(), self.active_is_new)
+        let _ = self.handle_v3_hot_error(data, host_shim::now_ms(), w_opt, log_fn, e, wall_ms=eff_wall)
       }
     }
   }
+}
+
+fn HistorySidecarWorkerState::seal_and_close_writer(
+  self : HistorySidecarWorkerState,
+  data : String,
+  _publish_if_new : Bool,
+  wall_ms : Int64,
+  now_us : () -> Int64,
+  w_opt : Option[World],
+  log_fn : Option[(String) -> Unit],
+  reason : String,
+  fast_only~ : Bool = false,
+  skip_seal_if_valid~ : Bool = false,
+) -> Result[Unit, String] {
+  let _ = data
+  let wr = match self.writer {
+    Some(x) => x
+    None => {
+      self.clear_active()
+      return Ok(())
+    }
+  }
+  if wr.is_poisoned() {
+    wr.close_no_ckpt()
+    self.writer = None
+    self.clear_active()
+    return Err("writer_poisoned")
+  }
+  let is_stop = reason == "stop" || reason == "cancelled"
+  let has_hot = wr.has_hot()
+  let hot_seg_id = wr.hot_seg_id()
+  let hot_path = wr.hot_db_path()
+  let hot_seal = wr.hot_seal_path()
+  let had_seal = self.opened_had_seal
+  let dirty = self.dirty
+  let need_sync_fsync = has_hot && (wr.is_sync_off() || wr.used_sync_off() || self.active_used_sync_off)
+  let already_valid_seal = skip_seal_if_valid && has_hot && !need_sync_fsync && sidecar_wal_clean(hot_path) && wr.hot_has_valid_seal(wall_ms=wall_ms)
+  let need_seal = has_hot && !already_valid_seal && (
+    need_sync_fsync ||
+    dirty ||
+    !had_seal ||
+    !sidecar_wal_clean(hot_path) ||
+    sql_db::file_stat_of(hot_seal).is_none()
+  )
+  if need_seal {
+    self.seal_count = self.seal_count + 1
+    match wr.seal_hot(wall_ms=wall_ms, force_sync_fsync=need_sync_fsync, fast_only=fast_only) {
+      Ok(()) => {
+        self.pending_reseal = false
+        if need_sync_fsync {
+          self.fsync_count = self.fsync_count + 1
+          self.active_used_sync_off = false
+        }
+      }
+      Err(e) if is_history_seal_busy_msg(e) => return Err(HISTORY_SIDECAR_SEAL_BUSY_ERR)
+      Err(e) if is_history_interrupt_msg(e) => return Err("cancelled")
+      Err("seal_verify_required") => return Err("seal_verify_required")
+      Err(e) => {
+        let proven_replaced = history_hot_is_proven_replaced(wr, e)
+        let proven_corrupt = history_sidecar_needs_rotate(e)
+        if !proven_replaced && !proven_corrupt {
+          if has_hot {
+            self.pending_reseal = true
+          }
+          if is_stop { wr.close_no_ckpt() } else { wr.close() }
+          self.writer = None
+          return Err("sql_retryable:" + e)
+        }
+        if proven_replaced {
+          return Err("seal_file_changed")
+        }
+        if is_stop { wr.close_no_ckpt() } else { wr.close() }
+        self.writer = None
+        return Err(e)
+      }
+    }
+  } else if has_hot {
+    self.pending_reseal = false
+    self.skip_seal_count = self.skip_seal_count + 1
+  } else {
+    self.pending_reseal = false
+  }
+  if is_stop {
+    wr.close_no_ckpt()
+  } else {
+    wr.close()
+  }
+  self.writer = None
+  let dt_ms = if self.build_start_us > 0L {
+    let d = (now_us() - self.build_start_us) / 1000L
+    if d > 0L { d } else { 0L }
+  } else {
+    0L
+  }
+  if dirty || self.cnt_indexed > 0 || self.cnt_delta > 0 || self.cnt_rebuilt > 0 || self.cnt_skipped_racy > 0 || self.cnt_pruned > 0 {
+    let outcome = if dirty { "updated" } else { "idle" }
+    self.last_log_outcome = outcome
+    emit_history_sidecar_build_log(
+      w_opt,
+      log_fn,
+      outcome,
+      reason,
+      hot_seg_id,
+      self.cnt_indexed,
+      self.cnt_delta,
+      self.cnt_rebuilt,
+      self.cnt_skipped_racy,
+      self.cnt_pruned,
+      self.cnt_blocks,
+      dt_ms,
+    )
+    self.reset_counters()
+  }
+  self.clear_active()
+  Ok(())
 }
 
 fn ReadIndexBuilder::prepare_history_writer(
@@ -543,10 +685,8 @@ fn ReadIndexBuilder::prepare_history_writer(
   wall_ms : Int64,
   w_opt : Option[World],
   log_fn : Option[(String) -> Unit],
-) -> Result[Option[builders_search::HistorySidecarWriter], builders_core::StepError] {
-  let cancel_cb = fn() -> Bool {
-    host_runtime::cancelled(self.stop) || host_runtime::cancelled(self.parent_stop)
-  }
+) -> Result[Option[builders_search::HistorySegmentWriter], builders_core::StepError] {
+  let cancel_cb = fn() -> Bool { self.is_history_cancelled() }
   if cancel_cb() {
     return Ok(None)
   }
@@ -558,6 +698,17 @@ fn ReadIndexBuilder::prepare_history_writer(
       }
       if is_busy_msg(e) {
         return Err(builders_core::StepError::Sql(sql_db::SqlError::{ code: 5, message: e }))
+      }
+      if e.starts_with("cold_seg_corrupt:") {
+        let r_cancel = fn() -> Bool { cancel_cb() || self.fg_writes.load() > 0 }
+        let r_now = fn() -> Int64 { read_now_us() / 1000L }
+        emit_history_sidecar_build_log(w_opt, log_fn, "rotated", e, state.active_gen, 0, 0, 0, 0, 0, 0L, 0L)
+        let _ = state.handle_v3_hot_error(data, now, w_opt, log_fn, e, wall_ms=wall_ms, stop_word=Some(self.stop_word), now_ms=Some(r_now), deadline_ms=r_now() + 15000L, is_cancelled=Some(r_cancel), is_stop_cancelled=Some(cancel_cb))
+        return Ok(None)
+      }
+      if e.starts_with("sql_retryable:") {
+        let _ = state.enter_backoff(now, w_opt, log_fn, "sql_retryable")
+        return Ok(None)
       }
       if e == "seal_file_changed" {
         let _ = state.enter_backoff(now, w_opt, log_fn, "seal_file_changed", abandon=true)
@@ -573,7 +724,7 @@ fn ReadIndexBuilder::prepare_history_writer(
         return Ok(None)
       }
       emit_history_sidecar_build_log(w_opt, log_fn, "rotated", e, state.active_gen, 0, 0, 0, 0, 0, 0L, 0L)
-      let _ = state.schedule_rotation(data, now, state.active_is_new)
+      let _ = state.handle_v3_hot_error(data, now, w_opt, log_fn, e, wall_ms=wall_ms, stop_word=Some(self.stop_word))
       return Ok(None)
     }
   }
@@ -596,7 +747,7 @@ fn ReadIndexBuilder::prepare_history_writer(
         if history_sidecar_needs_rotate(e) {
           state.need_prune_on_open = false
           emit_history_sidecar_build_log(w_opt, log_fn, "rotated", e, state.active_gen, state.cnt_indexed, state.cnt_delta, state.cnt_rebuilt, state.cnt_skipped_racy, state.cnt_pruned, state.cnt_blocks, 0L)
-          let _ = state.schedule_rotation(data, now, state.active_is_new)
+          let _ = state.handle_v3_hot_error(data, now, w_opt, log_fn, e, wall_ms=wall_ms, stop_word=Some(self.stop_word))
           return Ok(None)
         }
         emit_history_sidecar_build_log(w_opt, log_fn, "error", e, state.active_gen, state.cnt_indexed, state.cnt_delta, state.cnt_rebuilt, state.cnt_skipped_racy, state.cnt_pruned, state.cnt_blocks, 0L)
@@ -605,26 +756,8 @@ fn ReadIndexBuilder::prepare_history_writer(
       }
     }
   }
-  // Freeze Step 2.5 upper bound immediately after abandoned staged rows are pruned (before any new write or promotion).
-  if !state.need_prune_on_open && (!state.active_is_new || state.opened_resumed) {
-    match state.ensure_multi_unidx_heal_frozen(wr) {
-      Ok(()) => ()
-      Err(e) => {
-        if is_history_interrupt_msg(e) { return Ok(None) }
-        if is_busy_msg(e) { return Err(builders_core::StepError::Sql(sql_db::SqlError::{ code: 5, message: e })) }
-        if e == "seal_file_changed" || e == "sidecar_file_replaced" {
-          let _ = state.enter_backoff(now, w_opt, log_fn, "seal_file_changed", abandon=true)
-          return Ok(None)
-        }
-        if history_sidecar_needs_rotate(e) {
-          emit_history_sidecar_build_log(w_opt, log_fn, "rotated", e, state.active_gen, state.cnt_indexed, state.cnt_delta, state.cnt_rebuilt, state.cnt_skipped_racy, state.cnt_pruned, state.cnt_blocks, 0L)
-          let _ = state.schedule_rotation(data, now, state.active_is_new)
-          return Ok(None)
-        }
-        let _ = state.enter_backoff(now, w_opt, log_fn, e)
-        return Ok(None)
-      }
-    }
+  if !state.need_prune_on_open {
+    state.multi_unidx_heal_done = true
   }
   Ok(Some(wr))
 }

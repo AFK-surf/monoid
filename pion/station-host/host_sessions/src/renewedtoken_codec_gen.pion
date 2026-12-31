@@ -25,7 +25,7 @@ fn RenewedToken::_from_json_at(v : base_codec::Json, path : String) -> Result[Re
   let f_access_token = match base_codec::json_obj_get(_fs, "accessToken") {
     None => return Err(path + "." + "accessToken" + ": missing required field")
     Some(_raw) =>
-    match Ok(_raw) {
+    match codecgen_rt::as_json(_raw, path + "." + "accessToken") {
       Ok(_x) => _x
       Err(e) => return Err(e)
     }

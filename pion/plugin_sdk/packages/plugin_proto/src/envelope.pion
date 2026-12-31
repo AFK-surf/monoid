@@ -37,6 +37,12 @@ pub let OP_CONNECT_POST : Int = 0x0403
 pub let OP_CONNECT_CARD : Int = 0x0404
 pub let OP_CONNECT_WS_FRAME : Int = 0x0405
 pub let OP_CONNECT_TIMER : Int = 0x0406
+pub let OP_CONNECT_WS_CLOSED : Int = 0x0407
+pub let OP_CONNECT_EDIT : Int = 0x0408
+pub let OP_CONNECT_DELETE : Int = 0x0409
+pub let OP_CONNECT_TYPING : Int = 0x040A
+pub let OP_CONNECT_VERIFY : Int = 0x040B
+pub let OP_CONNECT_MEDIA_DOWNLOAD : Int = 0x040C
 pub let OP_HOOK_EVENT : Int = 0x0501
 pub let OP_CRED_REQUEST : Int = 0x0601
 pub let OP_STT_START : Int = 0x0701
@@ -89,7 +95,7 @@ pub fn op_class(op : Int) -> OpClass {
     OpClass::Ui
   } else if op == OP_TOOL_CALL {
     OpClass::Tool
-  } else if hi == 4 && op >= OP_CONNECT_START && op <= OP_CONNECT_TIMER {
+  } else if hi == 4 && op >= OP_CONNECT_START && op <= OP_CONNECT_MEDIA_DOWNLOAD {
     OpClass::Connect
   } else if op == OP_HOOK_EVENT {
     OpClass::Hook
@@ -132,6 +138,30 @@ pub struct Header {
 pub let BODY_UTF8 : String = "utf8"
 pub let BODY_BASE64 : String = "base64"
 
+/// File or multipart upload payload carried by `Effect::ConnectHttp`.
+pub struct HttpBodyFile {
+  /// `"file"` (raw file body) or `"multipart"` (multipart/form-data with optional text `fields`).
+  pub kind : String
+  pub file_id : String
+  pub field_name : String
+  pub filename : String
+  pub content_type : String
+  pub fields : Array[(String, String)]
+}
+
+/// Request parameters for `Effect::ConnectHttp` (`contributes.connect` `v1alpha2`).
+pub struct ConnectHttpReq {
+  pub method : String
+  pub url : String
+  pub headers : Array[Header]
+  pub body : String
+  pub secret_ref : String
+  pub body_encoding : String
+  pub timeout_ms : Int64
+  pub body_file : Option[HttpBodyFile]
+  pub response_mode : String
+}
+
 pub enum Effect {
   HttpRequest(Int64, String, String, Array[Header], String, String, String) // id, method, url, headers, body, secret_ref, body_encoding
   WsConnect(Int64, String, String) // id, url, secret_ref
@@ -147,6 +177,8 @@ pub enum Effect {
   ChatWake(Int64, String) // id, key: which of the manifest's own sentences the chat's agent is woken with, never words of the plugin's
   ChatShow(Int64, Json) // id, view: how the chat stands, for the app of the member who bound it; the latest replaces the one before
   EmitConnectMessage(Int64, String, String, String) // id, external_uid, thread, text
+  EmitConnectEvent(Int64, Json) // id, structured connect event (`v1alpha2`)
+  ConnectHttp(Int64, ConnectHttpReq) // id, connect HTTP request with timeout/bodyFile/responseMode (`v1alpha2`)
   EmitSchedSignal(Int64, String, String, String, Int64) // id, target, key, val, ttl_ms
   UiSetTree(Json)
   UiPatchState(Json)
@@ -178,6 +210,7 @@ pub enum AsyncResult {
   RpcReply(Int64, Json)
   Failed(Int64, String, String) // id, code, message
   RuntimeHttpStreamOpened(Int64, Int64, Int, Array[Header]) // id, stream, status, headers
+  MediaStaged(Int64, Int, Array[Header], String, Int64, String, String) // id, status, headers, mediaHandle, size, sha256, contentType
 }
 
 pub fn effect_id(e : Effect) -> Int64 {
@@ -196,6 +229,8 @@ pub fn effect_id(e : Effect) -> Int64 {
     Effect::ChatWake(id, _) => id
     Effect::ChatShow(id, _) => id
     Effect::EmitConnectMessage(id, _, _, _) => id
+    Effect::EmitConnectEvent(id, _) => id
+    Effect::ConnectHttp(id, _) => id
     Effect::EmitSchedSignal(id, _, _, _, _) => id
     Effect::UiSetTree(_) => 0L
     Effect::UiPatchState(_) => 0L
@@ -229,6 +264,8 @@ pub fn effect_kind(e : Effect) -> String {
     Effect::ChatWake(_, _) => "chat_wake"
     Effect::ChatShow(_, _) => "chat_show"
     Effect::EmitConnectMessage(_, _, _, _) => "connect_message"
+    Effect::EmitConnectEvent(_, _) => "connect_event"
+    Effect::ConnectHttp(_, _) => "connect_http"
     Effect::EmitSchedSignal(_, _, _, _, _) => "sched_signal"
     Effect::UiSetTree(_) => "ui_tree"
     Effect::UiPatchState(_) => "ui_patch"
@@ -256,6 +293,7 @@ pub fn effect_awaits(e : Effect) -> Bool {
     Effect::UiStationRpc(_, _, _) => true
     Effect::UiSignin(_, _, _) => true
     Effect::RuntimeHttpStreamOpen(_, _, _, _, _, _, _) => true
+    Effect::ConnectHttp(_, _) => true
     _ => false
   }
 }
@@ -268,6 +306,7 @@ pub fn effect_awaits(e : Effect) -> Bool {
 /// own surface's.
 pub fn effect_allowed_in(c : OpClass, e : Effect) -> Bool {
   match e {
+    Effect::EmitConnectEvent(_, _) | Effect::ConnectHttp(_, _) => return false
     Effect::EmitTranscript(_, _, _, _) => return c == OpClass::Stt
     Effect::RuntimeIoWrite(_, _) | Effect::RuntimeEmit(_, _) | Effect::RuntimeHttpStreamOpen(_, _, _, _, _, _, _) | Effect::RuntimeHttpStreamClose(_, _) => return c == OpClass::Runtime
     Effect::ChatKvGet(_, _) | Effect::ChatKvPut(_, _, _) | Effect::ChatKvDel(_, _) | Effect::ChatWake(_, _) | Effect::ChatShow(_, _) => return c == OpClass::Tool || c == OpClass::Chat
@@ -372,6 +411,90 @@ fn headers_of(j : Json) -> Option[Array[Header]] {
   }
 }
 
+fn kv_pairs_json(ps : Array[(String, String)]) -> Json {
+  let out : Array[Json] = []
+  for p in ps {
+    out.push(Json::Arr([js(p.0), js(p.1)]))
+  }
+  Json::Arr(out)
+}
+
+fn kv_pairs_of(j : Json) -> Option[Array[(String, String)]] {
+  match j {
+    Json::Arr(xs) => {
+      let out : Array[(String, String)] = []
+      for x in xs {
+        match x {
+          Json::Arr(pair) =>
+          if pair.length() == 2 {
+            match (pair[0], pair[1]) {
+              (Json::Str(k), Json::Str(v)) => out.push((k, v))
+              _ => return None
+            }
+          } else {
+            return None
+          }
+          _ => return None
+        }
+      }
+      Some(out)
+    }
+    Json::Null => Some([])
+    _ => None
+  }
+}
+
+fn body_file_json(bf : HttpBodyFile) -> Json {
+  let fs = [("kind", js(bf.kind)), ("fileId", js(bf.file_id))]
+  if bf.field_name.length() > 0 {
+    fs.push(("fieldName", js(bf.field_name)))
+  }
+  if bf.filename.length() > 0 {
+    fs.push(("filename", js(bf.filename)))
+  }
+  if bf.content_type.length() > 0 {
+    fs.push(("contentType", js(bf.content_type)))
+  }
+  if bf.fields.length() > 0 {
+    fs.push(("fields", kv_pairs_json(bf.fields)))
+  }
+  obj(fs)
+}
+
+fn body_file_of(j : Json) -> Result[HttpBodyFile, String] {
+  match j {
+    Json::Obj(_) => {
+      let kind = need_s(j, "kind")?
+      let file_id = need_s(j, "fileId")?
+      let field_name = match jget(j, "fieldName") {
+        None | Some(Json::Null) => ""
+        Some(Json::Str(s)) => s
+        Some(_) => return Err("bodyFile field `fieldName` must be a string")
+      }
+      let filename = match jget(j, "filename") {
+        None | Some(Json::Null) => ""
+        Some(Json::Str(s)) => s
+        Some(_) => return Err("bodyFile field `filename` must be a string")
+      }
+      let content_type = match jget(j, "contentType") {
+        None | Some(Json::Null) => ""
+        Some(Json::Str(s)) => s
+        Some(_) => return Err("bodyFile field `contentType` must be a string")
+      }
+      let fields = match jget(j, "fields") {
+        None | Some(Json::Null) => []
+        Some(fj) =>
+        match kv_pairs_of(fj) {
+          Some(ps) => ps
+          None => return Err("bodyFile field `fields` must be [[name, value]...]")
+        }
+      }
+      Ok(HttpBodyFile::{ kind, file_id, field_name, filename, content_type, fields })
+    }
+    _ => Err("effect field `bodyFile` must be an object")
+  }
+}
+
 pub fn effect_json(e : Effect) -> Json {
   let id = effect_id(e)
   let kind = js(effect_kind(e))
@@ -411,6 +534,32 @@ pub fn effect_json(e : Effect) -> Json {
     obj([("id", ji(id)), ("kind", kind), ("key", js(k)), ("value", js(value))])
     Effect::EmitConnectMessage(_, uid, thread, text) =>
     obj([("id", ji(id)), ("kind", kind), ("externalUid", js(uid)), ("thread", js(thread)), ("text", js(text))])
+    Effect::EmitConnectEvent(_, ev) => obj([("id", ji(id)), ("kind", kind), ("event", ev)])
+    Effect::ConnectHttp(_, req) => {
+      let fs = [
+        ("id", ji(id)),
+        ("kind", kind),
+        ("method", js(req.method)),
+        ("url", js(req.url)),
+        ("headers", headers_json(req.headers)),
+        ("body", js(req.body)),
+        ("secretRef", js(req.secret_ref)),
+      ]
+      if req.body_encoding != BODY_UTF8 && req.body_encoding.length() > 0 {
+        fs.push(("bodyEncoding", js(req.body_encoding)))
+      }
+      if req.timeout_ms != 0L {
+        fs.push(("timeoutMs", ji(req.timeout_ms)))
+      }
+      match req.body_file {
+        Some(bf) => fs.push(("bodyFile", body_file_json(bf)))
+        None => ()
+      }
+      if req.response_mode.length() > 0 {
+        fs.push(("responseMode", js(req.response_mode)))
+      }
+      obj(fs)
+    }
     Effect::EmitSchedSignal(_, target, key, value, ttl) =>
     obj([("id", ji(id)), ("kind", kind), ("target", js(target)), ("key", js(key)), ("value", js(value)), ("ttlMs", ji(ttl))])
     Effect::ChatShow(_, view) => obj([("id", ji(id)), ("kind", kind), ("view", view)])
@@ -572,6 +721,54 @@ pub fn effect_of_json(j : Json) -> Result[Effect, String] {
   if kind == "connect_message" {
     return Ok(Effect::EmitConnectMessage(id, need_s(j, "externalUid")?, need_s(j, "thread")?, need_s(j, "text")?))
   }
+  if kind == "connect_event" {
+    let ev = match jget(j, "event") {
+      Some(Json::Obj(fs)) => Json::Obj(fs)
+      _ => return Err("effect field `event` must be an object")
+    }
+    return Ok(Effect::EmitConnectEvent(id, ev))
+  }
+  if kind == "connect_http" {
+    let hs = match headers_of(jget(j, "headers").unwrap_or(Json::Null)) {
+      Some(h) => h
+      None => return Err("effect field `headers` must be [[name, value]...]")
+    }
+    let enc = match jget(j, "bodyEncoding") {
+      None => BODY_UTF8
+      Some(Json::Str(e)) if e == BODY_UTF8 || e == BODY_BASE64 => e
+      Some(_) => return Err("effect field `bodyEncoding` is `utf8` or `base64`")
+    }
+    let timeout_ms = match jget(j, "timeoutMs") {
+      None => 0L
+      Some(Json::Int(n)) => n
+      Some(_) => return Err("effect field `timeoutMs` must be an integer")
+    }
+    let body_file = match jget(j, "bodyFile") {
+      None | Some(Json::Null) => None
+      Some(bfj) => Some(body_file_of(bfj)?)
+    }
+    let response_mode = match jget(j, "responseMode") {
+      None => ""
+      Some(Json::Str(s)) => s
+      Some(_) => return Err("effect field `responseMode` must be a string")
+    }
+    return Ok(
+      Effect::ConnectHttp(
+        id,
+        ConnectHttpReq::{
+          method: need_s(j, "method")?,
+          url: need_s(j, "url")?,
+          headers: hs,
+          body: jstr_or(j, "body", ""),
+          secret_ref: jstr_or(j, "secretRef", ""),
+          body_encoding: enc,
+          timeout_ms,
+          body_file,
+          response_mode,
+        },
+      ),
+    )
+  }
   if kind == "sched_signal" {
     return Ok(Effect::EmitSchedSignal(id, need_s(j, "target")?, need_s(j, "key")?, need_s(j, "value")?, need_i(j, "ttlMs")?))
   }
@@ -701,6 +898,7 @@ pub fn async_result_id(r : AsyncResult) -> Int64 {
     AsyncResult::RpcReply(id, _) => id
     AsyncResult::Failed(id, _, _) => id
     AsyncResult::RuntimeHttpStreamOpened(id, _, _, _) => id
+    AsyncResult::MediaStaged(id, _, _, _, _, _, _) => id
   }
 }
 
@@ -726,6 +924,17 @@ pub fn async_result_json(r : AsyncResult) -> Json {
     AsyncResult::Failed(id, code, msg) => obj([("id", ji(id)), ("kind", js("error")), ("code", js(code)), ("message", js(msg))])
     AsyncResult::RuntimeHttpStreamOpened(id, stream, status, hs) =>
     obj([("id", ji(id)), ("kind", js("runtime_http_stream")), ("stream", ji(stream)), ("status", ji(status.to_int64())), ("headers", headers_json(hs))])
+    AsyncResult::MediaStaged(id, status, hs, media_handle, size, sha256, content_type) =>
+    obj([
+      ("id", ji(id)),
+      ("kind", js("media_staged")),
+      ("status", ji(status.to_int64())),
+      ("headers", headers_json(hs)),
+      ("mediaHandle", js(media_handle)),
+      ("size", ji(size)),
+      ("sha256", js(sha256)),
+      ("contentType", js(content_type)),
+    ])
   }
 }
 
@@ -757,6 +966,20 @@ pub fn async_result_of_json(j : Json) -> Result[AsyncResult, String] {
   if kind == "runtime_http_stream" {
     let hs = headers_of(jget(j, "headers").unwrap_or(Json::Null)).unwrap_or([])
     return Ok(AsyncResult::RuntimeHttpStreamOpened(id, jint_or(j, "stream", 0L), jint_or(j, "status", 0L).to_int(), hs))
+  }
+  if kind == "media_staged" {
+    let hs = headers_of(jget(j, "headers").unwrap_or(Json::Null)).unwrap_or([])
+    return Ok(
+      AsyncResult::MediaStaged(
+        id,
+        jint_or(j, "status", 0L).to_int(),
+        hs,
+        jstr_or(j, "mediaHandle", ""),
+        jint_or(j, "size", 0L),
+        jstr_or(j, "sha256", ""),
+        jstr_or(j, "contentType", ""),
+      ),
+    )
   }
   Err("unknown result kind `" + kind + "`")
 }

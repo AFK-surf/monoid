@@ -1,11 +1,12 @@
 // Cross-restart AEAD-encrypted disk persistence for `S3Keeping.verified_packs`.
-// Keeps verified immutable bundle pack directories warm across rolling restarts while
-// preserving live S3 `LIST objects/bundle/` existence checks, strict per-pack TTL
-// (never exceeding `LIVE_VERIFIED_PACKS_TTL_MS`), and fail-closed clearing on any error.
-// Format: SFB1(key, ctx, "VP01" || i64be saved_at_wall_ms || i64be saved_at_mono_ms ||
-// u16be boot_id_len || boot_id UTF-8 || u32be pack_count || packs...), where each pack holds
-// i64be expires_at_wall_ms, u16be locator_len + locator UTF-8, u32be hash32_count + raw
-// 32-byte SHA-256 digests, and u32be other_count + (u16be len + UTF-8) for non-SHA keys.
+// Keeps verified immutable bundle pack directories warm across rolling restarts and
+// VM reboots while enforcing live S3 existence checks, dual-clock absolute deadlines
+// (tightened monotonically in memory before encoding), process/boot watermark continuity,
+// pending-clear + tombstone anti-resurrection, throttled unlocked sync=true flushes,
+// rolling-handover isolation, and nofollow directory-relative filesystem access.
+// Format: SFB1(key, ctx, "VP02" || i64be saved_at_wall_ms || i64be saved_at_mono_ms ||
+// u16be boot_id_len || boot_id UTF-8 || u16be proc_id_len || proc_id UTF-8 ||
+// u32be pack_count || packs...). `pack_count == 0` is an explicit empty tombstone.
 import "base_codec"
 import "host_shim"
 import "station_replica"
@@ -18,17 +19,11 @@ let S3_VERIFIED_PACKS_ITEM_STR_MAX : Int = 512
 let S3_VERIFIED_PACKS_BOOT_ID_MAX : Int = 256
 let S3_VERIFIED_PACKS_I64_MAX : Int64 = 9223372036854775807L
 
-struct VerifiedPackRecord {
-  locator : String
-  expires_at_wall_ms : Int64
-  hash32s : Array[Bytes]
-  others : Array[Bytes]
-  wire_len : Int
-}
+// `LiveVerifiedPack`, `LiveVerifiedPacks`, and wire helpers live in `copies_s3_verified_packs_state.pion`.
 
-fn s3_verified_packs_path(real : String, ws : String, target_id : String, origin : String) -> String {
+fn s3_verified_packs_rel(ws : String, target_id : String, origin : String) -> String {
   let id = host_shim::sha256_hex((ws + "\n" + target_id + "\n" + origin).to_bytes()).slice(0, 24)
-  real + "/replica/verified-packs-" + id + ".enc"
+  "replica/verified-packs-" + id + ".enc"
 }
 
 fn s3_verified_packs_ctx(
@@ -36,121 +31,24 @@ fn s3_verified_packs_ctx(
   target : station_replica::NormalizedS3Target,
   origin : String,
 ) -> station_replica::Sfb1Context {
+  // Bind all target options that distinguish `S3Keeping` validity (including transcript/attachment flags).
+  let target_scope = station_replica::cloud_target_scope(target) +
+  "/tr=" + (if target.include_transcripts { "1" } else { "0" }) +
+  "/at=" + (if target.include_attachments { "1" } else { "0" })
   station_replica::Sfb1Context::{
     ws: ws,
     origin: origin,
-    logical_path: "verified_packs/v1/" + station_replica::cloud_target_scope(target),
+    logical_path: "verified_packs/v2/" + target_scope,
   }
 }
 
-fn s3_verified_packs_clear(real : String, ws : String, target_id : String, origin : String) -> Bool {
-  if real == "" || origin == "" { return true }
-  let path = s3_verified_packs_path(real, ws, target_id, origin)
-  if unsafe { upkeep_remove_file(path.as_cstr()) } == 1 { return true }
-  station_sys::entry_info(path).kind == 0
-}
-
-fn s3_verified_packs_clear_prev(real : String, ws : String, target_id : String, prev : Option[S3Keeping]) -> Unit {
-  match prev {
-    Some(old) if old.verified_packs.disk_origin != "" => {
-      let _ = s3_verified_packs_clear(real, ws, target_id, old.verified_packs.disk_origin)
-    }
-    _ => ()
+fn s3_verified_packs_remove_rel(real : String, rel : String) -> Bool {
+  if real == "" || rel == "" { return true }
+  match station_sys::unlink_under_nofollow(real, rel, sync=true) {
+    Ok(()) => true
+    Err(-2) => true
+    Err(_) => false
   }
-}
-
-fn s3_verified_packs_clear_slot(real : String, slot : String, prev : Option[S3Keeping]) -> Unit {
-  let parts = slot.split("\n")
-  if parts.length() == 2 { s3_verified_packs_clear_prev(real, parts[0], parts[1], prev) }
-}
-
-fn vp_write_u16_be(buf : Bytes, off : Int, v : Int) -> Int {
-  buf[off] = ((v >> 8) & 0xFF).to_byte()
-  buf[off + 1] = (v & 0xFF).to_byte()
-  off + 2
-}
-
-fn vp_write_u32_be(buf : Bytes, off : Int, v : Int) -> Int {
-  let u = v.to_uint()
-  buf[off] = ((u >> 24U) & 0xFFU).to_int().to_byte()
-  buf[off + 1] = ((u >> 16U) & 0xFFU).to_int().to_byte()
-  buf[off + 2] = ((u >> 8U) & 0xFFU).to_int().to_byte()
-  buf[off + 3] = (u & 0xFFU).to_int().to_byte()
-  off + 4
-}
-
-fn vp_write_i64_be(buf : Bytes, off : Int, v : Int64) -> Int {
-  let mut i = 0
-  while i < 8 {
-    let shift = 56 - i * 8
-    buf[off + i] = ((v >> shift) & 0xFFL).to_int().to_byte()
-    i += 1
-  }
-  off + 8
-}
-
-fn vp_write_bytes(buf : Bytes, off : Int, src : Bytes) -> Int {
-  let mut i = 0
-  while i < src.length() {
-    buf[off + i] = src[i]
-    i += 1
-  }
-  off + src.length()
-}
-
-fn vp_read_u16_be(buf : Bytes, off : Int) -> Int {
-  ((buf[off].to_int() & 0xFF) << 8) | (buf[off + 1].to_int() & 0xFF)
-}
-
-fn vp_read_u32_be(buf : Bytes, off : Int) -> Int64 {
-  let b0 = (buf[off].to_int() & 0xFF).to_int64()
-  let b1 = (buf[off + 1].to_int() & 0xFF).to_int64()
-  let b2 = (buf[off + 2].to_int() & 0xFF).to_int64()
-  let b3 = (buf[off + 3].to_int() & 0xFF).to_int64()
-  (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
-}
-
-fn vp_read_i64_be(buf : Bytes, off : Int) -> Int64 {
-  let mut v = 0L
-  let mut i = 0
-  while i < 8 {
-    v = (v << 8) | (buf[off + i].to_int() & 0xFF).to_int64()
-    i += 1
-  }
-  v
-}
-
-// Bottom-up merge sort by `expires_at_wall_ms` descending so truncation drops earliest-expiring packs.
-fn vp_sort_records_desc(items : Array[VerifiedPackRecord]) -> Array[VerifiedPackRecord] {
-  let n = items.length()
-  if n <= 1 { return items }
-  let mut src = items
-  let mut width = 1
-  while width < n {
-    let dst : Array[VerifiedPackRecord] = []
-    let mut left = 0
-    while left < n {
-      let mid = if left + width < n { left + width } else { n }
-      let right = if left + width * 2 < n { left + width * 2 } else { n }
-      let mut i = left
-      let mut j = mid
-      while i < mid && j < right {
-        if src[i].expires_at_wall_ms >= src[j].expires_at_wall_ms {
-          dst.push(src[i])
-          i += 1
-        } else {
-          dst.push(src[j])
-          j += 1
-        }
-      }
-      while i < mid { dst.push(src[i]); i += 1 }
-      while j < right { dst.push(src[j]); j += 1 }
-      left += width * 2
-    }
-    src = dst
-    width = width * 2
-  }
-  src
 }
 
 fn s3_verified_packs_encode(
@@ -158,14 +56,22 @@ fn s3_verified_packs_encode(
   wall_now_ms : Int64,
   mono_now_ms : Int64,
   boot_id~ : Option[String] = station_sys::boot_id(),
+  proc_id~ : String = vp_process_instance_id(),
+  last_wall_ms~ : Int64 = 0L,
+  last_mono_ms~ : Int64 = -1L,
 ) -> Option[Bytes] {
-  if wall_now_ms <= 0L || wall_now_ms > S3_VERIFIED_PACKS_I64_MAX - LIVE_VERIFIED_PACKS_TTL_MS {
+  if wall_now_ms <= 0L || mono_now_ms < 0L ||
+  wall_now_ms > S3_VERIFIED_PACKS_I64_MAX - LIVE_VERIFIED_PACKS_TTL_MS {
     return None
   }
+  if last_wall_ms > 0L && wall_now_ms < last_wall_ms { return None }
+  if last_mono_ms >= 0L && mono_now_ms < last_mono_ms { return None }
   let bid_bytes = boot_id.unwrap_or("").to_bytes()
-  if bid_bytes.length() > S3_VERIFIED_PACKS_BOOT_ID_MAX { return None }
-  if bid_bytes.length() > 0 && mono_now_ms < 0L { return None }
-  let header_len = 26 + bid_bytes.length()
+  let pid_bytes = proc_id.to_bytes()
+  if bid_bytes.length() > S3_VERIFIED_PACKS_BOOT_ID_MAX || pid_bytes.length() > S3_VERIFIED_PACKS_BOOT_ID_MAX {
+    return None
+  }
+  let header_len = 28 + bid_bytes.length() + pid_bytes.length()
   let records : Array[VerifiedPackRecord] = []
   let mut total_wire = header_len
   for locator in packs.keys() {
@@ -173,10 +79,14 @@ fn s3_verified_packs_encode(
     let loc_bytes = locator.to_bytes()
     if loc_bytes.length() <= 0 || loc_bytes.length() > S3_VERIFIED_PACKS_ITEM_STR_MAX { continue }
     let vp = packs[locator]
-    if mono_now_ms < vp.verified_at_mono_ms { continue }
-    let elapsed_ms = mono_now_ms - vp.verified_at_mono_ms
-    let remaining_ms = LIVE_VERIFIED_PACKS_TTL_MS - elapsed_ms
-    if remaining_ms <= 0L || remaining_ms > LIVE_VERIFIED_PACKS_TTL_MS { continue }
+    let mono_rem = vp.expires_at_mono_ms - mono_now_ms
+    let wall_rem = if vp.expires_at_wall_ms > 0L { vp.expires_at_wall_ms - wall_now_ms } else { mono_rem }
+    let mut rem = vp_min_i64(mono_rem, wall_rem)
+    if rem > LIVE_VERIFIED_PACKS_TTL_MS { rem = LIVE_VERIFIED_PACKS_TTL_MS }
+    if rem <= 0L { continue }
+    let wc = wall_now_ms + rem
+    let exp_wall = if vp.expires_at_wall_ms > 0L && vp.expires_at_wall_ms < wc { vp.expires_at_wall_ms } else { wc }
+    if exp_wall <= wall_now_ms { continue }
     let hash32s : Array[Bytes] = []
     let others : Array[Bytes] = []
     let mut rec_len = 8 + 2 + loc_bytes.length() + 4 + 4
@@ -186,10 +96,7 @@ fn s3_verified_packs_encode(
       if h == "" { continue }
       if station_replica::is_hash(h) {
         match base_codec::hex_decode(h) {
-          Some(raw) if raw.length() == 32 => {
-            hash32s.push(raw)
-            rec_len += 32
-          }
+          Some(raw) if raw.length() == 32 => { hash32s.push(raw); rec_len += 32 }
           _ => continue
         }
       } else {
@@ -202,7 +109,7 @@ fn s3_verified_packs_encode(
     if hash32s.length() == 0 && others.length() == 0 { continue }
     records.push(VerifiedPackRecord::{
       locator: locator,
-      expires_at_wall_ms: wall_now_ms + remaining_ms,
+      expires_at_wall_ms: exp_wall,
       hash32s: hash32s,
       others: others,
       wire_len: rec_len,
@@ -227,14 +134,13 @@ fn s3_verified_packs_encode(
   }
   if kept.length() == 0 { return None }
   let buf = Bytes::new(total_wire)
-  buf[0] = 86.to_byte() // 'V'
-  buf[1] = 80.to_byte() // 'P'
-  buf[2] = 48.to_byte() // '0'
-  buf[3] = 49.to_byte() // '1'
+  buf[0] = 86.to_byte(); buf[1] = 80.to_byte(); buf[2] = 48.to_byte(); buf[3] = 50.to_byte() // "VP02"
   let mut off = vp_write_i64_be(buf, 4, wall_now_ms)
   off = vp_write_i64_be(buf, off, mono_now_ms)
   off = vp_write_u16_be(buf, off, bid_bytes.length())
   off = vp_write_bytes(buf, off, bid_bytes)
+  off = vp_write_u16_be(buf, off, pid_bytes.length())
+  off = vp_write_bytes(buf, off, pid_bytes)
   off = vp_write_u32_be(buf, off, kept.length())
   for r in kept {
     let loc_bytes = r.locator.to_bytes()
@@ -242,9 +148,7 @@ fn s3_verified_packs_encode(
     off = vp_write_u16_be(buf, off, loc_bytes.length())
     off = vp_write_bytes(buf, off, loc_bytes)
     off = vp_write_u32_be(buf, off, r.hash32s.length())
-    for raw in r.hash32s {
-      off = vp_write_bytes(buf, off, raw)
-    }
+    for raw in r.hash32s { off = vp_write_bytes(buf, off, raw) }
     off = vp_write_u32_be(buf, off, r.others.length())
     for nb in r.others {
       off = vp_write_u16_be(buf, off, nb.length())
@@ -261,15 +165,19 @@ fn s3_verified_packs_decode(
   mono_now_ms : Int64,
   out : LiveVerifiedPacks,
   boot_id~ : Option[String] = station_sys::boot_id(),
+  proc_id~ : String = vp_process_instance_id(),
+  min_wall_ms~ : Int64 = 0L,
+  min_mono_ms~ : Int64 = -1L,
 ) -> Result[Int, String] {
-  if plain.length() < 26 { return Err("verified_packs header too short") }
-  if plain[0].to_int() != 86 || plain[1].to_int() != 80 || plain[2].to_int() != 48 || plain[3].to_int() != 49 {
+  if wall_now_ms <= 0L || mono_now_ms < 0L { return Err("verified_packs invalid clock") }
+  if plain.length() < 28 { return Err("verified_packs header too short") }
+  if plain[0].to_int() != 86 || plain[1].to_int() != 80 || plain[2].to_int() != 48 || plain[3].to_int() != 50 {
     return Err("verified_packs bad magic or version")
   }
   let saved_at_wall_ms = vp_read_i64_be(plain, 4)
   let saved_at_mono_ms = vp_read_i64_be(plain, 12)
   let bid_len = vp_read_u16_be(plain, 20)
-  if bid_len > S3_VERIFIED_PACKS_BOOT_ID_MAX || 26 + bid_len > plain.length() {
+  if bid_len > S3_VERIFIED_PACKS_BOOT_ID_MAX || 22 + bid_len + 6 > plain.length() {
     return Err("verified_packs bad boot_id length")
   }
   let bid_bytes = plain.slice(22, 22 + bid_len)
@@ -277,51 +185,61 @@ fn s3_verified_packs_decode(
     return Err("verified_packs invalid boot_id utf8")
   }
   let saved_boot_id = if bid_len > 0 { bid_bytes.to_string() } else { "" }
-  if saved_boot_id != boot_id.unwrap_or("") {
-    return Err("verified_packs boot_id changed")
+  let pid_off = 22 + bid_len
+  let pid_len = vp_read_u16_be(plain, pid_off)
+  if pid_len > S3_VERIFIED_PACKS_BOOT_ID_MAX || pid_off + 2 + pid_len + 4 > plain.length() {
+    return Err("verified_packs bad proc_id length")
   }
-  if saved_at_wall_ms <= 0L || wall_now_ms < saved_at_wall_ms {
+  let pid_bytes = plain.slice(pid_off + 2, pid_off + 2 + pid_len)
+  if pid_len > 0 && host_shim::first_invalid_utf8_offset(pid_bytes) >= 0 {
+    return Err("verified_packs invalid proc_id utf8")
+  }
+  let saved_proc_id = if pid_len > 0 { pid_bytes.to_string() } else { "" }
+  let cur_boot_id = boot_id.unwrap_or("")
+  let same_boot = (saved_boot_id != "" && saved_boot_id == cur_boot_id) ||
+  (saved_proc_id != "" && saved_proc_id == proc_id)
+  let wall_floor = if min_wall_ms > saved_at_wall_ms { min_wall_ms } else { saved_at_wall_ms }
+  if saved_at_wall_ms <= 0L || wall_now_ms < wall_floor {
     return Err("verified_packs wall clock rollback")
   }
-  if saved_boot_id != "" && (saved_at_mono_ms < 0L || mono_now_ms < saved_at_mono_ms) {
+  if (saved_boot_id != "" || saved_proc_id != "") && saved_at_mono_ms < 0L {
+    return Err("verified_packs negative saved mono clock")
+  }
+  let mono_floor = if same_boot && min_mono_ms > saved_at_mono_ms { min_mono_ms } else { saved_at_mono_ms }
+  if same_boot && mono_now_ms < mono_floor {
     return Err("verified_packs mono clock rollback")
   }
   let wall_elapsed = wall_now_ms - saved_at_wall_ms
-  let mono_elapsed = if saved_boot_id != "" { mono_now_ms - saved_at_mono_ms } else { 0L }
+  let mono_elapsed = if same_boot { mono_now_ms - saved_at_mono_ms } else { 0L }
   let effective_elapsed = if mono_elapsed > wall_elapsed { mono_elapsed } else { wall_elapsed }
-  let pack_count_64 = vp_read_u32_be(plain, 22 + bid_len)
+  let cnt_off = pid_off + 2 + pid_len
+  let pack_count_64 = vp_read_u32_be(plain, cnt_off)
   if pack_count_64 < 0L || pack_count_64 > LIVE_VERIFIED_PACKS_MAX.to_int64() {
     return Err("verified_packs pack count out of range")
   }
   let pack_count = pack_count_64.to_int()
   let loaded : Array[(String, LiveVerifiedPack)] = []
   let seen : Map[String, Bool] = Map::new()
-  let mut off = 26 + bid_len
+  let mut off = cnt_off + 4
   let mut dropped = 0
   let mut total_entries = 0
-  let mut earliest = 0L
-  let mut has_any = false
+  let mut e_mono = 0L
+  let mut has_mono = false
+  let mut e_wall = 0L
+  let mut has_wall = false
   let mut p_idx = 0
   while p_idx < pack_count {
     if off + 10 > plain.length() { return Err("verified_packs truncated pack header") }
-    let expires_at_wall_ms = vp_read_i64_be(plain, off)
-    off += 8
-    let loc_len = vp_read_u16_be(plain, off)
-    off += 2
+    let expires_at_wall_ms = vp_read_i64_be(plain, off); off += 8
+    let loc_len = vp_read_u16_be(plain, off); off += 2
     if loc_len <= 0 || loc_len > S3_VERIFIED_PACKS_ITEM_STR_MAX || off + loc_len + 4 > plain.length() {
       return Err("verified_packs bad locator length")
     }
-    let loc_bytes = plain.slice(off, off + loc_len)
-    off += loc_len
-    if host_shim::first_invalid_utf8_offset(loc_bytes) >= 0 {
-      return Err("verified_packs invalid locator utf8")
-    }
+    let loc_bytes = plain.slice(off, off + loc_len); off += loc_len
+    if host_shim::first_invalid_utf8_offset(loc_bytes) >= 0 { return Err("verified_packs invalid locator utf8") }
     let locator = loc_bytes.to_string()
-    if live_bundle_pack(locator).is_err() {
-      return Err("verified_packs invalid locator")
-    }
-    let h_count_64 = vp_read_u32_be(plain, off)
-    off += 4
+    if live_bundle_pack(locator).is_err() { return Err("verified_packs invalid locator") }
+    let h_count_64 = vp_read_u32_be(plain, off); off += 4
     if h_count_64 < 0L || h_count_64 > LIVE_VERIFIED_PACKS_MAX_ENTRIES.to_int64() {
       return Err("verified_packs hash count out of range")
     }
@@ -333,13 +251,11 @@ fn s3_verified_packs_decode(
     let entries : Map[String, Bool] = Map::new()
     let mut hi = 0
     while hi < h_count {
-      let raw = plain.slice(off, off + 32)
-      off += 32
+      let raw = plain.slice(off, off + 32); off += 32
       entries.set("b:s:" + base_codec::hex_encode(raw), true)
       hi += 1
     }
-    let o_count_64 = vp_read_u32_be(plain, off)
-    off += 4
+    let o_count_64 = vp_read_u32_be(plain, off); off += 4
     if o_count_64 < 0L || o_count_64 > LIVE_VERIFIED_PACKS_MAX_ENTRIES.to_int64() {
       return Err("verified_packs other count out of range")
     }
@@ -347,52 +263,176 @@ fn s3_verified_packs_decode(
     let mut oi = 0
     while oi < o_count {
       if off + 2 > plain.length() { return Err("verified_packs truncated other entry") }
-      let n_len = vp_read_u16_be(plain, off)
-      off += 2
+      let n_len = vp_read_u16_be(plain, off); off += 2
       if n_len <= 0 || n_len > S3_VERIFIED_PACKS_ITEM_STR_MAX || off + n_len > plain.length() {
         return Err("verified_packs bad other entry length")
       }
-      let nb = plain.slice(off, off + n_len)
-      off += n_len
-      if host_shim::first_invalid_utf8_offset(nb) >= 0 {
-        return Err("verified_packs invalid other entry utf8")
-      }
+      let nb = plain.slice(off, off + n_len); off += n_len
+      if host_shim::first_invalid_utf8_offset(nb) >= 0 { return Err("verified_packs invalid other entry utf8") }
       entries.set("b:s:" + nb.to_string(), true)
       oi += 1
     }
     p_idx += 1
     if entries.length() == 0 || seen.contains(locator) { dropped += 1; continue }
-    // Drop expired entries and enforce dual-clock hard ceiling (saved_at + TTL, max(wall, mono) elapsed).
     if expires_at_wall_ms <= saved_at_wall_ms { dropped += 1; continue }
     let saved_remaining_ms = expires_at_wall_ms - saved_at_wall_ms
     if saved_remaining_ms <= 0L || saved_remaining_ms > LIVE_VERIFIED_PACKS_TTL_MS { dropped += 1; continue }
     if effective_elapsed >= saved_remaining_ms { dropped += 1; continue }
     let remaining_ms = saved_remaining_ms - effective_elapsed
     if remaining_ms <= 0L || remaining_ms > LIVE_VERIFIED_PACKS_TTL_MS { dropped += 1; continue }
-    if loaded.length() >= LIVE_VERIFIED_PACKS_MAX { dropped += 1; continue }
-    if total_entries + entries.length() > LIVE_VERIFIED_PACKS_MAX_ENTRIES { dropped += 1; continue }
-    let age_ms = LIVE_VERIFIED_PACKS_TTL_MS - remaining_ms
-    let verified_at_mono_ms = mono_now_ms - age_ms
+    if loaded.length() >= LIVE_VERIFIED_PACKS_MAX || total_entries + entries.length() > LIVE_VERIFIED_PACKS_MAX_ENTRIES {
+      dropped += 1; continue
+    }
+    let exp_mono = vp_add_clamped(mono_now_ms, remaining_ms)
+    let wall_cap = vp_add_clamped(wall_now_ms, remaining_ms)
+    let exp_wall = if expires_at_wall_ms < wall_cap { expires_at_wall_ms } else { wall_cap }
+    if exp_wall <= wall_now_ms { dropped += 1; continue }
     seen.set(locator, true)
-    loaded.push((locator, LiveVerifiedPack::{ entries: entries, verified_at_mono_ms: verified_at_mono_ms }))
+    loaded.push((locator, LiveVerifiedPack::{
+      entries: entries,
+      expires_at_mono_ms: exp_mono,
+      expires_at_wall_ms: exp_wall,
+    }))
     total_entries += entries.length()
-    if !has_any || verified_at_mono_ms < earliest {
-      earliest = verified_at_mono_ms
-      has_any = true
+    if !has_mono || exp_mono < e_mono { e_mono = exp_mono; has_mono = true }
+    if !has_wall || exp_wall < e_wall { e_wall = exp_wall; has_wall = true }
+  }
+  if off != plain.length() { return Err("verified_packs trailing bytes") }
+  out.packs.clear()
+  for pair in loaded { out.packs.set(pair.0, pair.1) }
+  out.total_entries = total_entries
+  out.earliest_expires_at_mono_ms = if has_mono { e_mono } else { 0L }
+  out.earliest_expires_at_wall_ms = if has_wall { e_wall } else { 0L }
+  out.last_wall_ms = wall_now_ms
+  out.last_mono_ms = mono_now_ms
+  out.disk_dirty = loaded.length() > 0 && (
+    dropped > 0 || !same_boot || saved_proc_id != proc_id ||
+    wall_now_ms > saved_at_wall_ms || (same_boot && mono_now_ms > saved_at_mono_ms)
+  )
+  Ok(loaded.length())
+}
+
+fn vp_invalidate_disk(
+  real : String,
+  rel : String,
+  is_handover~ : () -> Bool = fn() { false },
+) -> Bool {
+  if real == "" || rel == "" { return true }
+  if is_handover() { return true }
+  if s3_verified_packs_remove_rel(real, rel) {
+    vp_pending_del(real, rel)
+    vp_wm_reset(real, rel)
+    return true
+  }
+  if is_handover() { return true }
+  if station_sys::ensure_dir_mode_under_nofollow(real, "replica", 448).is_ok() &&
+  station_sys::write_atomic_under_nofollow(real, rel, Bytes::new(0), 384, sync=true).is_ok() {
+    vp_pending_del(real, rel)
+    vp_wm_reset(real, rel)
+    return true
+  }
+  vp_pending_set(real, rel)
+  false
+}
+
+fn vp_mark_cleared(
+  real : String,
+  ws : String,
+  target_id : String,
+  origin : String,
+  vp : LiveVerifiedPacks,
+  reset_wm_on_clear~ : Bool = false,
+) -> Unit {
+  if (vp.is_handover_closing)() { return }
+  let rel = if vp.disk_rel != "" { vp.disk_rel } else { s3_verified_packs_rel(ws, target_id, origin) }
+  if vp_invalidate_disk(real, rel, is_handover=vp.is_handover_closing) {
+    vp.pending_clear = false
+    vp.disk_state = VerifiedPacksDiskState::Absent
+    vp.disk_dirty = false
+    vp.hydrated = true
+    vp.last_saved_wall_ms = 0L
+    if vp.packs.length() == 0 || reset_wm_on_clear {
+      vp.last_wall_ms = 0L
+      vp.last_mono_ms = -1L
+      vp_wm_reset(real, rel)
+    }
+  } else {
+    vp.pending_clear = true
+    vp.disk_state = VerifiedPacksDiskState::Present
+    vp.disk_dirty = true
+    vp.hydrated = false
+  }
+}
+
+fn s3_verified_packs_clear_prev(
+  real : String,
+  ws : String,
+  target_id : String,
+  prev : Option[S3Keeping],
+  next_origin~ : String = "",
+  is_handover~ : () -> Bool = fn() { false },
+) -> Bool {
+  if is_handover() { return true }
+  match prev {
+    Some(old) => {
+      let rel = if old.verified_packs.disk_rel != "" {
+        old.verified_packs.disk_rel
+      } else if old.verified_packs.disk_origin != "" {
+        s3_verified_packs_rel(ws, target_id, old.verified_packs.disk_origin)
+      } else {
+        return true
+      }
+      let ok = vp_invalidate_disk(real, rel, is_handover=is_handover)
+      if ok {
+        old.verified_packs.pending_clear = false
+        old.verified_packs.disk_state = VerifiedPacksDiskState::Absent
+        old.verified_packs.disk_dirty = false
+        old.verified_packs.last_saved_wall_ms = 0L
+      } else {
+        old.verified_packs.pending_clear = true
+        old.verified_packs.disk_state = VerifiedPacksDiskState::Present
+        old.verified_packs.disk_dirty = true
+      }
+      if next_origin != "" && rel != s3_verified_packs_rel(ws, target_id, next_origin) {
+        return true
+      }
+      ok
+    }
+    None => true
+  }
+}
+
+fn s3_verified_packs_clear_slot(
+  real : String,
+  slot : String,
+  prev : Option[S3Keeping],
+  is_handover~ : () -> Bool = fn() { false },
+) -> Unit {
+  if is_handover() { return }
+  let parts = slot.split("\n")
+  if parts.length() == 2 {
+    let _ = s3_verified_packs_clear_prev(real, parts[0], parts[1], prev, is_handover=is_handover)
+  }
+}
+
+fn s3_verified_packs_bind_slot(
+  real : String,
+  ws : String,
+  target : station_replica::NormalizedS3Target,
+  origin : String,
+  state : S3Keeping,
+  prev : Option[S3Keeping],
+  is_handover : () -> Bool,
+) -> Unit {
+  state.verified_packs.bind_target(ws, target.id, origin)
+  state.verified_packs.is_handover_closing = is_handover
+  if prev is Some(_) {
+    if !s3_verified_packs_clear_prev(real, ws, target.id, prev, next_origin=origin, is_handover=is_handover) {
+      state.verified_packs.pending_clear = true
+      state.verified_packs.disk_state = VerifiedPacksDiskState::Present
+      state.verified_packs.disk_dirty = true
     }
   }
-  if off != plain.length() {
-    return Err("verified_packs trailing bytes")
-  }
-  out.packs.clear()
-  for pair in loaded {
-    out.packs.set(pair.0, pair.1)
-  }
-  out.total_entries = total_entries
-  out.earliest_verified_at_mono_ms = if has_any { earliest } else { 0L }
-  out.sweep_seq = -1
-  out.disk_dirty = loaded.length() > 0 && (dropped > 0 || wall_now_ms > saved_at_wall_ms || (saved_boot_id != "" && mono_now_ms > saved_at_mono_ms))
-  Ok(loaded.length())
 }
 
 fn s3_verified_packs_hydrate(
@@ -405,44 +445,90 @@ fn s3_verified_packs_hydrate(
   state : S3Keeping,
   prev~ : Option[S3Keeping] = None,
   boot_id~ : Option[String] = station_sys::boot_id(),
+  proc_id~ : String = vp_process_instance_id(),
 ) -> Unit {
-  s3_verified_packs_clear_prev(real, ws, target.id, prev)
-  if real == "" || origin == "" { return }
-  state.verified_packs.disk_origin = origin
+  let vp = state.verified_packs
+  if (vp.is_handover_closing)() { return }
+  vp.bind_target(ws, target.id, origin)
+  let rel = if vp.disk_rel != "" { vp.disk_rel } else { s3_verified_packs_rel(ws, target.id, origin) }
+  if !s3_verified_packs_clear_prev(real, ws, target.id, prev, next_origin=origin, is_handover=vp.is_handover_closing) {
+    vp.pending_clear = true
+    vp.disk_state = VerifiedPacksDiskState::Present
+    vp.disk_dirty = true
+    vp.hydrated = false
+    return
+  }
+  if real == "" || origin == "" { vp.hydrated = true; return }
+  if vp.pending_clear || vp_pending_has(real, rel) {
+    vp_mark_cleared(real, ws, target.id, origin, vp)
+    return
+  }
   let key = base_codec::hex_decode(target.encryption_key).unwrap_or(Bytes::new(0))
-  if key.length() != 32 { return }
-  let path = s3_verified_packs_path(real, ws, target.id, origin)
-  let raw = match read_own(path, S3_VERIFIED_PACKS_FILE_MAX) {
-    Ok(Some(b)) => b
-    Ok(None) => return
-    Err(_) => { let _ = s3_verified_packs_clear(real, ws, target.id, origin); return }
+  if key.length() != 32 { vp.hydrated = true; return }
+  let seq_before = catalog_sweep_seq(target, ws, origin)
+  let raw = match station_sys::read_file_under_nofollow_capped(real, rel, S3_VERIFIED_PACKS_FILE_MAX.to_int64()) {
+    Ok(b) => { vp.disk_state = VerifiedPacksDiskState::Present; b }
+    Err(-2) => { vp.disk_state = VerifiedPacksDiskState::Absent; vp.hydrated = true; return }
+    Err(_) => {
+      vp.clear()
+      vp_mark_cleared(real, ws, target.id, origin, vp)
+      return
+    }
   }
   let plain = match station_replica::sfb1_open(key, s3_verified_packs_ctx(ws, target, origin), raw) {
     Ok(b) => b
-    Err(_) => { let _ = s3_verified_packs_clear(real, ws, target.id, origin); return }
+    Err(_) => {
+      vp.clear()
+      vp_mark_cleared(real, ws, target.id, origin, vp)
+      return
+    }
   }
-  match s3_verified_packs_decode(plain, wall_now_ms, mono_now_ms, state.verified_packs, boot_id=boot_id) {
+  let cur_boot_id = boot_id.unwrap_or("")
+  let wm = vp_wm_get(real, rel)
+  let wm_same_boot = vp_same_boot(wm.boot_id, wm.proc_id, cur_boot_id, proc_id)
+  let min_wall = if vp.last_wall_ms > wm.wall_ms { vp.last_wall_ms } else { wm.wall_ms }
+  let wm_mono = if wm_same_boot { wm.mono_ms } else { -1L }
+  let min_mono = if vp.last_mono_ms > wm_mono { vp.last_mono_ms } else { wm_mono }
+  // Never relabel a pre-existing step reuse snapshot with a newly hydrated sweep_seq.
+  vp.step.clear()
+  match s3_verified_packs_decode(
+    plain, wall_now_ms, mono_now_ms, vp, boot_id=boot_id, proc_id=proc_id,
+    min_wall_ms=min_wall, min_mono_ms=min_mono,
+  ) {
     Ok(n) => {
+      if catalog_sweep_seq(target, ws, origin) != seq_before {
+        vp.clear()
+        vp_mark_cleared(real, ws, target.id, origin, vp)
+        return
+      }
+      vp.sweep_seq = seq_before
       if n == 0 {
-        let _ = s3_verified_packs_clear(real, ws, target.id, origin)
-      } else if state.verified_packs.disk_dirty {
-        // Advance persisted wall/mono watermark (and drop expired packs) immediately.
-        // Fail closed by removing stale disk file if rewriting fails so an older lower bound cannot revive.
-        s3_verified_packs_save_if_dirty(real, ws, target, origin, wall_now_ms, mono_now_ms, state.verified_packs, boot_id=boot_id)
-        if state.verified_packs.disk_dirty {
-          if s3_verified_packs_clear(real, ws, target.id, origin) {
-            state.verified_packs.disk_dirty = false
+        vp_mark_cleared(real, ws, target.id, origin, vp)
+      } else if vp.disk_dirty {
+        match s3_verified_packs_save_if_dirty(real, ws, target, origin, wall_now_ms, mono_now_ms, vp, boot_id=boot_id, proc_id=proc_id) {
+          VerifiedPacksWriteStatus::Written => vp.hydrated = true
+          VerifiedPacksWriteStatus::DeferredLockBusy => {
+            // Fail-closed: do not adopt un-watermarked decoded packs, keep valid disk file intact,
+            // and keep disk_dirty=false so ordinary cancel/offline exit will not delete it.
+            vp.clear_mem_only()
+            vp.disk_state = VerifiedPacksDiskState::Present
+            vp.disk_dirty = false
+          }
+          VerifiedPacksWriteStatus::Failed => {
+            vp.clear()
+            vp_mark_cleared(real, ws, target.id, origin, vp)
           }
         }
+      } else {
+        vp.last_saved_wall_ms = wall_now_ms
+        vp_wm_bump(real, rel, wall_now_ms, mono_now_ms, cur_boot_id, proc_id)
+        vp.hydrated = true
       }
     }
-    Err(_) => {
-      state.verified_packs.packs.clear()
-      state.verified_packs.total_entries = 0
-      state.verified_packs.earliest_verified_at_mono_ms = 0L
-      state.verified_packs.sweep_seq = -1
-      state.verified_packs.disk_dirty = false
-      let _ = s3_verified_packs_clear(real, ws, target.id, origin)
+    Err(e) => {
+      let is_rb = e.contains("rollback") && wall_now_ms > 0L && mono_now_ms >= 0L
+      vp.clear()
+      vp_mark_cleared(real, ws, target.id, origin, vp, reset_wm_on_clear=is_rb)
     }
   }
 }
@@ -456,43 +542,145 @@ fn s3_verified_packs_save_if_dirty(
   mono_now_ms : Int64,
   vp : LiveVerifiedPacks,
   boot_id~ : Option[String] = station_sys::boot_id(),
-) -> Unit {
-  if !vp.disk_dirty { return }
-  if real == "" || origin == "" { return }
-  vp.disk_origin = origin
+  proc_id~ : String = vp_process_instance_id(),
+) -> VerifiedPacksWriteStatus {
+  if (vp.is_handover_closing)() { return VerifiedPacksWriteStatus::DeferredLockBusy }
+  if real == "" || origin == "" { return VerifiedPacksWriteStatus::Failed }
+  vp.bind_target(ws, target.id, origin)
+  let rel = vp.disk_rel
+  let cur_boot_id = boot_id.unwrap_or("")
+  let wm = vp_wm_get(real, rel)
+  let wm_same_boot = vp_same_boot(wm.boot_id, wm.proc_id, cur_boot_id, proc_id)
+  let wall_floor = if vp.last_wall_ms > wm.wall_ms { vp.last_wall_ms } else { wm.wall_ms }
+  let wm_mono = if wm_same_boot { wm.mono_ms } else { -1L }
+  let mono_floor = if vp.last_mono_ms > wm_mono { vp.last_mono_ms } else { wm_mono }
+  if wall_now_ms <= 0L || mono_now_ms < 0L ||
+  (wall_floor > 0L && wall_now_ms < wall_floor) ||
+  (mono_floor >= 0L && mono_now_ms < mono_floor) {
+    let may_exist = vp.packs.length() > 0 || !(vp.disk_state is VerifiedPacksDiskState::Absent) || vp.disk_dirty || vp.pending_clear
+    if may_exist {
+      vp.clear()
+      if vp.pending_clear { vp_pending_set(real, rel) }
+      if catalog_write_locks_held() > 0 { return VerifiedPacksWriteStatus::DeferredLockBusy }
+      vp_mark_cleared(real, ws, target.id, origin, vp, reset_wm_on_clear=wall_now_ms > 0L && mono_now_ms >= 0L)
+    }
+    return VerifiedPacksWriteStatus::Failed
+  }
+  if wall_now_ms > vp.last_wall_ms { vp.last_wall_ms = wall_now_ms }
+  if mono_now_ms > vp.last_mono_ms { vp.last_mono_ms = mono_now_ms }
+  if vp.packs.length() > 0 && (
+    mono_now_ms >= vp.earliest_expires_at_mono_ms ||
+    (vp.earliest_expires_at_wall_ms > 0L && wall_now_ms >= vp.earliest_expires_at_wall_ms)
+  ) {
+    vp.tighten_and_prune(mono_now_ms, wall_now_ms)
+  }
+  let has_tracked_state = vp.packs.length() > 0 ||
+  (vp.disk_state is VerifiedPacksDiskState::Present) || vp.disk_dirty || vp.pending_clear
+  if has_tracked_state {
+    vp_wm_bump(real, rel, vp.last_wall_ms, vp.last_mono_ms, cur_boot_id, proc_id)
+  }
+  if vp.pending_clear { vp_pending_set(real, rel) }
+  if catalog_write_locks_held() > 0 {
+    return if !vp.disk_dirty && !vp.pending_clear { VerifiedPacksWriteStatus::Written } else { VerifiedPacksWriteStatus::DeferredLockBusy }
+  }
+  if !vp.disk_dirty { return VerifiedPacksWriteStatus::Written }
+  // Monotonically tighten in-memory deadlines before encoding so repeated flushes never rebound.
+  if vp.packs.length() > 0 { vp.tighten_and_prune(mono_now_ms, wall_now_ms) }
   if vp.packs.length() == 0 {
-    if s3_verified_packs_clear(real, ws, target.id, origin) { vp.disk_dirty = false }
-    return
+    vp_mark_cleared(real, ws, target.id, origin, vp)
+    return if !vp.pending_clear { VerifiedPacksWriteStatus::Written } else { VerifiedPacksWriteStatus::Failed }
   }
   let key = base_codec::hex_decode(target.encryption_key).unwrap_or(Bytes::new(0))
   if key.length() != 32 {
-    if s3_verified_packs_clear(real, ws, target.id, origin) { vp.disk_dirty = false }
-    return
+    vp_mark_cleared(real, ws, target.id, origin, vp)
+    return VerifiedPacksWriteStatus::Failed
   }
-  let wire = match s3_verified_packs_encode(vp.packs, wall_now_ms, mono_now_ms, boot_id=boot_id) {
+  let wire = match s3_verified_packs_encode(
+    vp.packs, wall_now_ms, mono_now_ms, boot_id=boot_id, proc_id=proc_id,
+    last_wall_ms=wall_floor, last_mono_ms=mono_floor,
+  ) {
     Some(b) => b
     None => {
-      if s3_verified_packs_clear(real, ws, target.id, origin) { vp.disk_dirty = false }
-      return
+      vp_mark_cleared(real, ws, target.id, origin, vp)
+      return VerifiedPacksWriteStatus::Failed
     }
   }
-  let nonce = match ca_nonce() {
-    Ok(n) => n
-    Err(_) => return
-  }
+  let nonce = match ca_nonce() { Ok(n) => n; Err(_) => return VerifiedPacksWriteStatus::Failed }
   let sealed = match station_replica::sfb1_seal(key, s3_verified_packs_ctx(ws, target, origin), wire, nonce) {
     Ok(b) => b
-    Err(_) => return
+    Err(_) => return VerifiedPacksWriteStatus::Failed
   }
   if sealed.length() > S3_VERIFIED_PACKS_FILE_MAX {
-    vp.disk_dirty = false
-    return
+    vp_mark_cleared(real, ws, target.id, origin, vp)
+    return VerifiedPacksWriteStatus::Failed
   }
-  let _ = station_sys::mkdir_p(real + "/replica")
-  let path = s3_verified_packs_path(real, ws, target.id, origin)
-  if unsafe { upkeep_write_private(path.as_cstr(), bytes_data_ptr(sealed), sealed.length()) } == 1 {
-    vp.disk_dirty = false
+  if station_sys::ensure_dir_mode_under_nofollow(real, "replica", 448).is_err() {
+    return VerifiedPacksWriteStatus::Failed
   }
+  if (vp.is_handover_closing)() { return VerifiedPacksWriteStatus::DeferredLockBusy }
+  if station_sys::write_atomic_under_nofollow(real, rel, sealed, 384, sync=true).is_ok() {
+    vp.disk_state = VerifiedPacksDiskState::Present
+    vp.pending_clear = false
+    vp.disk_dirty = false
+    vp.hydrated = true
+    vp.last_wall_ms = wall_now_ms
+    vp.last_mono_ms = mono_now_ms
+    vp.last_saved_wall_ms = wall_now_ms
+    vp_pending_del(real, rel)
+    vp_wm_bump(real, rel, wall_now_ms, mono_now_ms, cur_boot_id, proc_id)
+    return VerifiedPacksWriteStatus::Written
+  }
+  VerifiedPacksWriteStatus::Failed
+}
+
+fn s3_verified_packs_begin_sync(
+  real : String,
+  ws : String,
+  target : station_replica::NormalizedS3Target,
+  origin : String,
+  now_ms : () -> Int64,
+  now_mono_ms : () -> Int64,
+  state : S3Keeping,
+  is_handover : () -> Bool,
+) -> Unit {
+  let vp = state.verified_packs
+  vp.bind_target(ws, target.id, origin)
+  vp.is_handover_closing = is_handover
+  if !vp.hydrated { s3_verified_packs_hydrate(real, ws, target, origin, now_ms(), now_mono_ms(), state) }
+  vp.now_wall_ms_fn = Some(now_ms)
+  vp.on_persist = Some(fn() {
+    s3_verified_packs_save_if_dirty(real, ws, target, origin, now_ms(), now_mono_ms(), vp)
+  })
+  vp.on_clear_disk = Some(fn() {
+    let _ = s3_verified_packs_save_if_dirty(real, ws, target, origin, now_ms(), now_mono_ms(), vp)
+  })
+}
+
+fn s3_verified_packs_on_cancel(
+  real : String,
+  ws : String,
+  target : station_replica::NormalizedS3Target,
+  origin : String,
+  wall_now_ms : Int64,
+  mono_now_ms : Int64,
+  state : S3Keeping,
+  handover_closing : Bool,
+  result : Result[Int, S3Failure],
+) -> Unit {
+  state.verified_packs.detach_hooks()
+  if !handover_closing {
+    if match result { Err(e) => e.why == "S3 already holds a newer generation" || s3_error_clears_verified_packs(e.why); _ => false } {
+      state.verified_packs.clear()
+    } else if state.verified_packs.packs.length() > 0 && wall_now_ms > state.verified_packs.last_saved_wall_ms {
+      state.verified_packs.disk_dirty = true
+    }
+    let _ = s3_verified_packs_save_if_dirty(real, ws, target, origin, wall_now_ms, mono_now_ms, state.verified_packs)
+  }
+  state.live = None
+  state.known = None
+  s3_reset_step_state(state)
+  state.verified_packs.clear_mem_only()
+  if !state.verified_packs.pending_clear { state.verified_packs.disk_dirty = false }
 }
 
 fn s3_verified_packs_after_sync(
@@ -504,5 +692,6 @@ fn s3_verified_packs_after_sync(
   mono_now_ms : Int64,
   state : S3Keeping,
 ) -> Unit {
-  s3_verified_packs_save_if_dirty(real, ws, target, origin, wall_now_ms, mono_now_ms, state.verified_packs)
+  state.verified_packs.detach_hooks()
+  let _ = s3_verified_packs_save_if_dirty(real, ws, target, origin, wall_now_ms, mono_now_ms, state.verified_packs)
 }

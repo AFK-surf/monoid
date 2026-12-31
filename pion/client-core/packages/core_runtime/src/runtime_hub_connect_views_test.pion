@@ -53,6 +53,8 @@ test "runtime: a Hub connector status event refreshes its list row and detail wi
   let next = hub_ws_sent(h, "connect.list")
   let offline = row.replace("\"connected\"", "\"offline\"").replace("\"leaseHeld\":true", "\"leaseHeld\":false")
   hub_ws_reply(h, "{\"type\":\"connect.list.ok\",\"id\":\"" + next + "\",\"connects\":[" + offline + "]}")
+  let mut drain_steps = 0
+  while frame_refreshes_left([sess]) && drain_steps < 200 { let _ = drain_and_emit(sess); drain_steps += 1 }
   let items = present::cj_arr(emitted_view(81L, previous=list), "items")
   let after = emitted_view(82L, previous=detail)
   rgn_must(items.length() == 3 && protocol::json_equal(items[0], initial[0]) && protocol::json_equal(items[2], initial[2]), "the local row did not change")

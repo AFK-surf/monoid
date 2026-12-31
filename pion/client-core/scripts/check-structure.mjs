@@ -417,7 +417,7 @@ const R23_TABLE_GEN_MOST = {
   "packages/views/src/marks_cold.pion": 5,
   "packages/views/src/marks_outbox.pion": 2,
   "packages/views/src/marks_preload.pion": 2,
-  "packages/views/src/marks_rows.pion": 3,
+  "packages/views/src/marks_rows.pion": 1,
 };
 // Rule 24: the most unguarded `ON CONFLICT … DO UPDATE SET` writes of each table each file may hold (`<file>#<table>`,
 // `*` where a value names the table or the statement begins elsewhere), which only fall.

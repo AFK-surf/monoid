@@ -225,6 +225,45 @@ pub fn read_dir_under_nofollow(root : String, rel : String) -> Option[Array[(Str
   result
 }
 
+pub fn lstat_under_nofollow(root : String, rel : String) -> Result[(String, Int64, Int64), Int] {
+  let w = require_world()
+  at_parent(w, root, rel, false, fn(d, name) {
+    let m = checked(fs::dir_symlink_metadata_at(w, d, name))?
+    Ok((file_kind(m), m.size, m.mtime_ms))
+  })
+}
+
+pub fn read_dir_stats_under_nofollow(root : String, rel : String) -> Result[Array[(String, String, Int64, Int64)], Int] {
+  let w = require_world()
+  let opened = if rel == "" || rel == "." { checked(fs::open_dir(w, root)) } else {
+    at_parent(w, root, rel, false, fn(d, name) { checked(fs::open_subdir(w, d, name)) })
+  }
+  let d = opened?
+  let entries : Array[(String, String, Int64, Int64)] = []
+  let result = match fs::dir_read_dir_meta(w, d) {
+    Err(e) => Err(fs_code(e))
+    Ok(es) => {
+      let mut err : Option[Int] = None
+      for e in es {
+        if e.name.contains("\t") || e.name.contains("\n") { continue }
+        match fs::dir_symlink_metadata_at(w, d, e.name) {
+          Ok(m) => entries.push((e.name, file_kind(m), m.size, m.mtime_ms))
+          Err(se) => if !ioerr::is_not_found(se) {
+            err = Some(fs_code(se))
+            break
+          }
+        }
+      }
+      match err {
+        Some(code) => Err(code)
+        None => Ok(entries)
+      }
+    }
+  }
+  let _ = fs::dir_close(w, d)
+  result
+}
+
 pub fn write_at_put_under_nofollow(
   root : String,
   rel : String,
@@ -331,9 +370,12 @@ pub fn write_atomic_under_nofollow(
   at_parent(w, root, rel, true, fn(d, name) { atomic_child(w, d, name, data, mode, sync) })
 }
 
-pub fn unlink_under_nofollow(root : String, rel : String) -> Result[Unit, Int] {
+pub fn unlink_under_nofollow(root : String, rel : String, sync~ : Bool = false) -> Result[Unit, Int] {
   let w = require_world()
-  at_parent(w, root, rel, false, fn(d, name) { checked(fs::dir_remove_file(w, d, name)) })
+  at_parent(w, root, rel, false, fn(d, name) {
+    checked(fs::dir_remove_file(w, d, name))?
+    if !sync || fs::is_windows() { Ok(()) } else { checked(fs::dir_sync(w, d)) }
+  })
 }
 
 pub fn rmdir_under_nofollow(root : String, rel : String) -> Result[Unit, Int] {

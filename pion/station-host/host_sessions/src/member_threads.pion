@@ -137,6 +137,7 @@ fn dev_inject(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, own
     from_bot: false,
     open_thread_id: "",
     message_position: "",
+    card_choices: [],
   }
   if handle_connect_inbound(Some(w),db,owner,ev) {
     match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }

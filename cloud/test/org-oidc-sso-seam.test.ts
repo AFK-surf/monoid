@@ -95,11 +95,13 @@ const WS_ROUTE_KINDS = [
   "pairings",
   "provision-keys",
   "operator-provision",
+  "platform-hub",
   "rigs",
   "credential",
   "lock",
   "devices",
   "stations",
+  "replica",
 ] as const;
 
 test("static guard: every /v1/workspaces/:ws subroute kind in api.ts is covered by the test enumeration", () => {
@@ -161,6 +163,7 @@ test("unified /v1/workspaces/:ws/** SSO gate blocks unverified sid with 403 sso_
     ["POST", `/v1/workspaces/${ws}/provision-keys`, { name: "ci" }],
     ["DELETE", `/v1/workspaces/${ws}/provision-keys/${dummyUlid}`],
     ["DELETE", `/v1/workspaces/${ws}/operator-provision`],
+    ["DELETE", `/v1/workspaces/${ws}/platform-hub`],
     ["POST", `/v1/workspaces/${ws}/rigs/enrollments`, { name: "rig" }],
     ["POST", `/v1/workspaces/${ws}/credential`, { device: dummyKey, kind: "app" }],
     ["GET", `/v1/workspaces/${ws}/lock`],
@@ -173,6 +176,9 @@ test("unified /v1/workspaces/:ws/** SSO gate blocks unverified sid with 403 sso_
     ["GET", `/v1/workspaces/${ws}/devices`],
     ["PATCH", `/v1/workspaces/${ws}/stations/${dummyKey}`, { name: "st" }],
     ["DELETE", `/v1/workspaces/${ws}/stations/${dummyKey}`],
+    ["GET", `/v1/workspaces/${ws}/replica`],
+    ["POST", `/v1/workspaces/${ws}/replica/token`, {}],
+    ["DELETE", `/v1/workspaces/${ws}/replica/token`],
   ];
 
   for (const [method, path, body] of cases) {

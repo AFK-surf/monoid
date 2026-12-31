@@ -173,7 +173,7 @@ pub fn PublishProjectStepper::new(
     Some(csess) => match changing_id_m.get(csess) { Some(x) => { chat_row_ov = merge_overlays(chat_row_ov, x) }; None => () }
     None => ()
   }
-  match changing_th_m.get(thread) {
+  match changing_th_m.get(thread.to_int64()) {
     Some(x) => { chat_row_ov = merge_overlays(chat_row_ov, x) }
     None => ()
   }
@@ -273,6 +273,7 @@ pub fn PublishProjectStepper::new(
     Some(_) => chat_agents_raw_many(db, station, joined, chat_doc, compact_jobs=compact)
     None => ([], [])
   }
+  let row_connect = j_opt_str_any(chat_doc, "connect")
   if thread_rec.is_none() {
     let agents = j_arr(chat_doc, "agents")
     let keys : Array[String] = []
@@ -284,22 +285,57 @@ pub fn PublishProjectStepper::new(
     for r in agents {
       let key = j_str(r, "key")
       let card = cards.get(key)
-      let raw = match card {
-        Some(c) => match (if c.summary.is_some() { c.summary } else { c.detail_session }) {
-          Some(src) => match base_codec::json_get(src, "handoffStage") {
-            Some(base_codec::Json::Obj(fs)) => cl_with(r, "handoffStage", base_codec::Json::Obj(fs))
-            _ => r
+      let src_opt = match card {
+        Some(c) => match (c.summary, c.detail_session) {
+          (Some(base_codec::Json::Obj(fs)), _) => Some(base_codec::Json::Obj(fs))
+          (_, Some(base_codec::Json::Obj(fs))) => Some(base_codec::Json::Obj(fs))
+          _ => None
+        }
+        None => None
+      }
+      let card_jobs = match card { Some(c) => c.session_jobs; None => None }
+      let raw = match src_opt {
+        Some(src) =>
+        if j_str(src, "key").length() > 0 {
+          let mut out = match (j_opt_str_any(src, "connect"), row_connect) {
+            (None, Some(conn)) => cl_with(src, "connect", base_codec::json_str(conn))
+            _ => src
           }
-          None => r
+          // Preserve raw `chat_doc.agents[].jobs` fallback when `session_jobs` is absent (e.g. malformed overlay).
+          if card_jobs.is_none() && base_codec::json_get(out, "jobs").is_none() {
+            if base_codec::json_get(r, "jobs") is Some(rj) {
+              out = cl_with(out, "jobs", rj)
+            }
+          }
+          out
+        } else {
+          let mut out = r
+          if base_codec::json_get(src, "handoffStage") is Some(base_codec::Json::Obj(fs)) {
+            out = cl_with(out, "handoffStage", base_codec::Json::Obj(fs))
+          }
+          for f in ["pending", "process", "running", "lastTurn"] {
+            match base_codec::json_get(src, f) {
+              Some(v) => out = cl_with(out, f, v)
+              None => ()
+            }
+          }
+          match base_codec::json_get(src, "waits") {
+            Some(base_codec::Json::Null) => out = cl_without(out, ["waits"])
+            Some(w) => out = cl_with(out, "waits", w)
+            None => match base_codec::json_get(src, "pending") {
+              Some(base_codec::Json::Num(n, _)) if n == 0.0 => out = cl_without(out, ["waits"])
+              _ => ()
+            }
+          }
+          out
         }
         None => r
       }
       chat_agents_raw.push(session_state::raw_session(raw))
-      chat_agents_jobs.push(match card { Some(c) => c.session_jobs; None => None })
+      chat_agents_jobs.push(card_jobs)
     }
   }
   let chat_agents_out : Array[ShownChatAgent] = []
-  let row_connect = j_opt_str_any(chat_doc, "connect")
   for ai in 0..<chat_agents_raw.length() {
     match (out_handoff, base_codec::json_get(chat_agents_raw[ai].as_json(), "handoffStage")) {
       (Some(cell), Some(base_codec::Json::Obj(fs))) => cell.push(base_codec::Json::Obj(fs))

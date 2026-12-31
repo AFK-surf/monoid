@@ -2,10 +2,10 @@
 /// The wide frame over the made-up core's 远程 with `mode`'s folders and tabs (place-remote-folders: 发布值守 the team's
 /// with Willow's desktop, its tab shown, and a terminal; 我的调试 the person's own with Maple's desktop; ~/still.fail,
 /// 收件箱 - Proton Mail and ~/proj/api in no folder), a mouse its hand.
-fn fdesk(mode : String) -> (ui::Tester, sfbase::Source) {
+fn fdesk(mode : String, env? : Array[(String, String)]) -> (ui::Tester, sfbase::Source) {
   new_run()
   let src = fixture_app(mode)
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=820.0, platform=0, windows_beside=true, loc="src/sfapp/remote_folders_wbtest_test.pion:8")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=820.0, platform=0, windows_beside=true, env=env.unwrap_or([]), loc="src/sfapp/remote_folders_wbtest_test.pion:8")
   t.set_window_opens(true)
   t.set_windows_in_process(true)
   t.host_says_finger(Some(false))
@@ -273,6 +273,21 @@ test "大屏 远程's 一键整理: its plan shown first, kept nowhere (its new 
   t.click(.Button, label="撤销")
   t.run_for(ui::move_most_ms)
   if frecords(src) != kept { panic("撤销: as it was") }
+}
+
+///|
+test "大屏 远程's 一键整理: whose a new folder of its plan is, one box through 个人 and 团队 in each language" {
+  for lang in ["en", "ja", "ko"] {
+    let (t, _) = fdesk("place-remote-organize", env=[("STILLFAIL_LOCALE", lang)])
+    t.click(.Button, label=sf::t("web-pages.remote.folders.organize"))
+    t.run_for(ui::move_most_ms)
+    let (mine, team) = (sf::t("web-pages.remote.folders.scopePersonal"), sf::t("web-pages.remote.folders.scopeTeam"))
+    let first = t.all(.Button, label=mine)[0].rect
+    t.tap(first.0 + first.2 / 2.0, first.1 + first.3 / 2.0)
+    t.run_for(ui::move_most_ms)
+    let then = t.get(.Button, label=team).rect
+    if then != first { panic("\{lang}: \{mine} \{first.2}x\{first.3} at \{first.0}, then \{team} \{then.2}x\{then.3} at \{then.0}") }
+  }
 }
 
 ///|

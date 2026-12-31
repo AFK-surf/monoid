@@ -141,6 +141,7 @@ pub fn Shell::fetch_k(
   called : (Int64) -> Unit = fn(_ : Int64) -> Unit {},
   traceparent_at_send : () -> Option[String] = fn() -> Option[String] { None },
   entry : Option[(String, Int)] = None,
+  may_send : () -> Bool = fn() -> Bool { true },
 ) -> Unit {
   let pairs : Array[(String, base_codec::Json)] = [
     ("method", base_codec::json_str(method_name)),
@@ -187,6 +188,10 @@ pub fn Shell::fetch_k(
     }
   }
   let ask = fn(done : (effect::Exit[Answer]) -> Unit) -> Unit {
+    if !may_send() {
+      done(effect::Exit::Failed(effect::EffectError::Custom("request_dropped")))
+      return
+    }
     let sent = match traceparent_at_send() {
       Some(parent) => {
         let outgoing = headers.copy()
@@ -200,7 +205,7 @@ pub fn Shell::fetch_k(
     self.call_raw_k("fetch", sent, done, body, called)
   }
   match self.request_wakes {
-    Some(wakes) => self.waking_fetch_k(wakes, args, ask, answer)
+    Some(wakes) => self.waking_fetch_k(wakes, args, ask, answer, may_send=may_send)
     None => ask(answer)
   }
 }

@@ -363,10 +363,19 @@ struct DesiredTagsState {
 // moved to 00_init_order.pion: classify_visit_seq
 
 ///|
+/// Unified `(station, thread)` key for tag visit/desired state maps (lossless `Int64`).
+fn classify_thread_key_i64(station : String, thread : Int64) -> String {
+  station + "\u{1}" + thread.to_string()
+}
+
+fn classify_thread_key(station : String, thread : Double) -> String {
+  classify_thread_key_i64(station, thread.to_int64())
+}
+
 /// Mark that a chat page has opened (or woken from rest) with a fresh live subscription for `(station, thread)`.
 /// Immediately clears any completed desired tag state left over from a previous visit while preserving in-flight writes.
 pub fn classify_enter_chat(station : String, thread : Double) -> Int {
-  let key = station + "\u{1}" + thread.to_int().to_string()
+  let key = classify_thread_key(station, thread)
   classify_visit_seq.v += 1
   let v = classify_visit_seq.v
   classify_tag_visits.set(key, v)
@@ -380,7 +389,7 @@ pub fn classify_enter_chat(station : String, thread : Double) -> Int {
 /// Mark that a chat page visit (`visit`) has left or gone to rest.
 /// Clears any completed desired tag state for that chat; if a write is still in-flight, `classify_drain` clears it on completion.
 pub fn classify_leave_chat(station : String, thread : Double, visit : Int) -> Unit {
-  let key = station + "\u{1}" + thread.to_int().to_string()
+  let key = classify_thread_key(station, thread)
   if collections::ordered_map_get_mapkey(classify_tag_visits, key) == Some(visit) {
     classify_tag_visits.remove(key)
   }
@@ -455,7 +464,7 @@ fn classify_visit_stale(key : String, st : DesiredTagsState) -> Bool {
 /// - `live_tags != base_live && live_tags not in sent_sets`: external member wrote a new authoritative set -> clear;
 /// - otherwise (`live_tags == base_live` or `live_tags` is one of our own earlier `sent_sets`): keep `desired`.
 pub fn classify_reconcile_tags(station : String, thread : Double, live_tags : Array[String]) -> Unit {
-  let key = station + "\u{1}" + thread.to_int().to_string()
+  let key = classify_thread_key(station, thread)
   if classify_is_busy(key) {
     return
   }
@@ -514,7 +523,7 @@ fn classify_tag_change(src : Source, station : String, thread : Double, chat : O
 pub fn chat_toggle_tag(src : Source, station : String, thread : Double, current_tags : Array[String], tag : String, chat? : ChatRef, on_done? : (ClassifyResult) -> Unit) -> Unit {
   let on_done = match on_done { Some(v) => v, None => fn(_) { } }
 
-  let key = station + "\u{1}" + thread.to_int().to_string()
+  let key = classify_thread_key(station, thread)
   let (base, base_live, sent_sets, visit) = classify_tag_base(key, current_tags)
   let mut found = false
   let next : Array[String] = []
@@ -542,7 +551,7 @@ pub fn chat_toggle_tag(src : Source, station : String, thread : Double, current_
 pub fn chat_remove_tag(src : Source, station : String, thread : Double, current_tags : Array[String], tag : String, chat? : ChatRef, on_done? : (ClassifyResult) -> Unit) -> Unit {
   let on_done = match on_done { Some(v) => v, None => fn(_) { } }
 
-  let key = station + "\u{1}" + thread.to_int().to_string()
+  let key = classify_thread_key(station, thread)
   let (base, base_live, sent_sets, visit) = classify_tag_base(key, current_tags)
   let next = collections::arr_filter(base, fn(t) { t != tag })
   sent_sets.push(next.copy())
@@ -554,8 +563,14 @@ pub fn chat_remove_tag(src : Source, station : String, thread : Double, current_
 /// Classify a chat (serialized per `(station, thread)`).
 pub fn chat_classify(src : Source, station : String, thread : Double, tags : Array[String], on_done? : (ClassifyResult) -> Unit) -> Unit {
   let on_done = match on_done { Some(v) => v, None => fn(_) { } }
+  chat_classify_i64(src, station, thread.to_int64(), tags, on_done=on_done)
+}
 
-  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(station)), ("thread", codec::Json::Number(thread, Option::None))])
+/// Classify a chat using a lossless `Int64` thread ID (serialized per `(station, thread)`).
+pub fn chat_classify_i64(src : Source, station : String, thread : Int64, tags : Array[String], on_done? : (ClassifyResult) -> Unit) -> Unit {
+  let on_done = match on_done { Some(v) => v, None => fn(_) { } }
+
+  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(station)), ("thread", codec::Json::Number(thread.to_double(), Some(thread.to_string())))])
   match normalize_tags(tags) {
     Err(e) => {
       on_done(ClassifyResult::{ ok: false, error: e, info_error: "" })
@@ -563,7 +578,7 @@ pub fn chat_classify(src : Source, station : String, thread : Double, tags : Arr
     }
     Ok(valid) => params.set("tags", codec::Json::Array(collections::arr_map(valid, codec::Json::string)))
   }
-  let key = station + "\u{1}" + thread.to_int().to_string()
+  let key = classify_thread_key_i64(station, thread)
   let q = match collections::ordered_map_get_mapkey(classify_queues, key) {
     Some(existing) => existing
     Option::None => {

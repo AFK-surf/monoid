@@ -58,12 +58,18 @@ test "wire contract: every operation's id, point and top-level request and answe
     (0x0203, "ui", "views.sidebar_applet", "reply,nowMs", "", ""),
     (0x0204, "ui", "views.chat_list", "rev,chats,state,nowMs", "layout,policy,stations,people,tags,folders,selectedChat,page", ""),
     (0x0301, "tool", "tools", "tool,args,nowMs,config,hostApi,capabilities", "wsConns", ""),
-    (0x0401, "connect", "connect", "nowMs,config,wsConns,hostApi,capabilities", "", ""),
-    (0x0402, "connect", "connect", "nowMs,config,wsConns", "", ""),
-    (0x0403, "connect", "connect", "message,nowMs,config,wsConns", "", ""),
-    (0x0404, "connect", "connect", "card,nowMs,config,wsConns", "", ""),
-    (0x0405, "connect", "connect", "conn,frame,nowMs,config,wsConns", "", ""),
-    (0x0406, "connect", "connect", "timer,nowMs,config,wsConns", "", ""),
+    (0x0401, "connect", "connect", "nowMs,config,wsConns,hostApi,capabilities", "instanceId,locale,mode,requireMention", ""),
+    (0x0402, "connect", "connect", "nowMs,config,wsConns", "instanceId,reason", ""),
+    (0x0403, "connect", "connect", "message,nowMs,config,wsConns", "instanceId", ""),
+    (0x0404, "connect", "connect", "card,nowMs,config,wsConns", "instanceId", ""),
+    (0x0405, "connect", "connect", "conn,frame,nowMs,config,wsConns", "binary,instanceId", ""),
+    (0x0406, "connect", "connect", "timer,nowMs,config,wsConns", "instanceId", ""),
+    (0x0407, "connect", "connect", "conn,code,reason,nowMs,config,wsConns", "instanceId", ""),
+    (0x0408, "connect", "connect", "message,nowMs,config,wsConns", "instanceId", ""),
+    (0x0409, "connect", "connect", "message,nowMs,config,wsConns", "instanceId", ""),
+    (0x040A, "connect", "connect", "channel,threadId,status,nowMs,config,wsConns", "instanceId,messageId", ""),
+    (0x040B, "connect", "connect", "config,locale,nowMs,hostApi,capabilities", "", ""),
+    (0x040C, "connect", "connect", "file,maxBytes,nowMs,config,wsConns", "instanceId", ""),
     (0x0501, "hook", "hooks", "event,body,nowMs,config,hostApi,capabilities", "", ""),
     (0x0601, "cred", "provider.credentials", "key,host,workspace,plugin,nowMs,config,hostApi,capabilities", "", "value"),
     (0x0701, "stt", "provider.stt", "sessionId,sampleRate,channels,encoding,locale,hints,nowMs,config,hostApi,capabilities", "", "state"),
@@ -135,6 +141,12 @@ test "wire contract: every operation's id, point and top-level request and answe
     OP_CONNECT_CARD == 0x0404 &&
     OP_CONNECT_WS_FRAME == 0x0405 &&
     OP_CONNECT_TIMER == 0x0406 &&
+    OP_CONNECT_WS_CLOSED == 0x0407 &&
+    OP_CONNECT_EDIT == 0x0408 &&
+    OP_CONNECT_DELETE == 0x0409 &&
+    OP_CONNECT_TYPING == 0x040A &&
+    OP_CONNECT_VERIFY == 0x040B &&
+    OP_CONNECT_MEDIA_DOWNLOAD == 0x040C &&
     OP_HOOK_EVENT == 0x0501 &&
     OP_CRED_REQUEST == 0x0601 &&
     OP_STT_START == 0x0701 &&
@@ -160,7 +172,7 @@ test "wire contract: every operation's id, point and top-level request and answe
     OP_RUNTIME_TIMER == 0x090A,
     "ids",
   )
-  ck(op_wire(0x0104) is None && op_wire(0x0407) is None && op_wire(0x0706) is None && op_wire(0x0807) is None && op_wire(0x090B) is None && op_class(0x0800) == OpClass::Unknown && op_class(0x0900) == OpClass::Unknown && op_class(0x090B) == OpClass::Unknown, "no other operation")
+  ck(op_wire(0x0104) is None && op_wire(0x040D) is None && op_wire(0x0706) is None && op_wire(0x0807) is None && op_wire(0x090B) is None && op_class(0x0800) == OpClass::Unknown && op_class(0x0900) == OpClass::Unknown && op_class(0x090B) == OpClass::Unknown, "no other operation")
   ck(op_class(0x0706) == OpClass::Unknown && op_class(0x0700) == OpClass::Unknown, "no other speech-to-text op")
   // (all extension points have their operations; a signal provider is started and timed as a connect is)
   let served : Array[String] = []
@@ -227,6 +239,10 @@ test "wire contract: every effect's kind, the keys hosts write and those it cann
     (Effect::ChatWake(20L, "k"), "chat_wake", "id,kind,key", "id,kind,key"),
     (Effect::ChatShow(21L, obj([("n", ji(1L))])), "chat_show", "id,kind,view", "id,kind,view"),
     (Effect::EmitConnectMessage(9L, "u", "t", "x"), "connect_message", "id,kind,externalUid,thread,text", "id,kind,externalUid,thread,text"),
+    (Effect::EmitConnectEvent(26L, obj([("type", js("status")), ("state", js("connected"))])), "connect_event", "id,kind,event", "id,kind,event"),
+    (Effect::ConnectHttp(27L, ConnectHttpReq::{ method: "GET", url: "https://a.example.com/x", headers: [], body: "", secret_ref: "", body_encoding: BODY_UTF8, timeout_ms: 0L, body_file: None, response_mode: "" }), "connect_http", "id,kind,method,url,headers,body,secretRef", "id,kind,method,url"),
+    (Effect::ConnectHttp(28L, ConnectHttpReq::{ method: "POST", url: "https://a.example.com/upload", headers: [], body: "", secret_ref: "tok", body_encoding: BODY_UTF8, timeout_ms: 30000L, body_file: Some(HttpBodyFile::{ kind: "multipart", file_id: "f1", field_name: "file", filename: "a.png", content_type: "image/png", fields: [("chat_id", "1")] }), response_mode: "text" }), "connect_http", "id,kind,method,url,headers,body,secretRef,timeoutMs,bodyFile,responseMode", "id,kind,method,url"),
+    (Effect::ConnectHttp(29L, ConnectHttpReq::{ method: "POST", url: "https://a.example.com/bin", headers: [], body: "AAEC", secret_ref: "", body_encoding: BODY_BASE64, timeout_ms: 5000L, body_file: None, response_mode: "stage_media" }), "connect_http", "id,kind,method,url,headers,body,secretRef,bodyEncoding,timeoutMs,responseMode", "id,kind,method,url"),
     (Effect::EmitSchedSignal(10L, "st", "k", "v", 60L), "sched_signal", "id,kind,target,key,value,ttlMs", "id,kind,target,key,value,ttlMs"),
     (Effect::UiSetTree(obj([("type", js("col"))])), "ui_tree", "kind,tree", "kind"),
     (Effect::UiPatchState(obj([("n", ji(1L))])), "ui_patch", "kind,patch", "kind"),
@@ -248,7 +264,7 @@ test "wire contract: every effect's kind, the keys hosts write and those it cann
     (Effect::WsSend(14L, 9L, "AAEC", true, ""), "ws_send", "id,kind,conn,payload,binary", "id,kind,conn,payload"),
     (Effect::WsSend(15L, 9L, "{\"token\":\"{{MONOID_SECRET}}\"}", false, "tok"), "ws_send", "id,kind,conn,payload,secretRef", "id,kind,conn,payload"),
   ]
-  ck(frozen.length() == 33, "every variant of Effect, and all optional keys")
+  ck(frozen.length() == 37, "every variant of Effect, and all optional keys")
   for f in frozen {
     let (e, kind, written, required) = f
     let j = effect_json(e)
@@ -279,6 +295,7 @@ test "wire contract: every async result's kind and keys" {
     (AsyncResult::RpcReply(5L, obj([])), "rpc", "id,kind,payload"),
     (AsyncResult::Failed(6L, "c", "m"), "error", "id,kind,code,message"),
     (AsyncResult::RuntimeHttpStreamOpened(7L, 3L, 200, [Header::{ name: "Content-Type", value: "text/event-stream" }]), "runtime_http_stream", "id,kind,stream,status,headers"),
+    (AsyncResult::MediaStaged(8L, 200, [Header::{ name: "Content-Type", value: "image/png" }], "m-1", 42L, "abc", "image/png"), "media_staged", "id,kind,status,headers,mediaHandle,size,sha256,contentType"),
   ]
   for f in frozen {
     let (r, kind, keys) = f
@@ -372,4 +389,24 @@ test "wire contract: what a host tells a surface it runs under" {
     Err(xs) => panic(xs[0].path + " " + xs[0].message)
   }
   ck(surface_capabilities(rt_both, OpClass::Runtime) == ["net.http", "timer", "runtime.io", "runtime.http_stream", "runtime.emit"], "dual runtime advertises both io and http_stream")
+  let cv2_no_media = match parse_manifest(
+    "{\"schema\":1,\"id\":\"acme.cv2\",\"version\":\"1.0.0\",\"name\":\"CV2\",\"abi\":\"monoid-plugin-v1\",\"apiVersions\":{\"connect\":\"v1alpha2\"},\"wasm\":{\"file\":\"p.wasm\",\"sha256\":\"" +
+    rep0() +
+    "\"},\"contributes\":{\"connect\":{\"kind\":\"tg\",\"transports\":[\"http_poll\"]}},\"capabilities\":{\"http\":{\"outbound\":[\"https://api.example.com/*\"]}}}",
+  ) {
+    Ok(m) => m
+    Err(xs) => panic(xs[0].path + " " + xs[0].message)
+  }
+  ck(surface_capabilities(cv2_no_media, OpClass::Connect) == ["net.http", "timer", "connect.message", "connect.event", "connect.http"], "connect v1alpha2 without media caps")
+  let cv2_media = match parse_manifest(
+    "{\"schema\":1,\"id\":\"acme.cv2m\",\"version\":\"1.0.0\",\"name\":\"CV2M\",\"abi\":\"monoid-plugin-v1\",\"apiVersions\":{\"connect\":\"v1alpha2\"},\"wasm\":{\"file\":\"p.wasm\",\"sha256\":\"" +
+    rep0() +
+    "\"},\"contributes\":{\"connect\":{\"kind\":\"tg\",\"transports\":[\"http_poll\"],\"capabilities\":[\"attachments_in\"]}},\"capabilities\":{\"http\":{\"outbound\":[\"https://api.example.com/*\"]}}}",
+  ) {
+    Ok(m) => m
+    Err(xs) => panic(xs[0].path + " " + xs[0].message)
+  }
+  ck(surface_capabilities(cv2_media, OpClass::Connect) == ["net.http", "timer", "connect.message", "connect.event", "connect.http", "connect.media"], "connect v1alpha2 with media cap")
+  let cv2_media_no_http = effective_manifest(cv2_media, ["connect"])
+  ck(surface_capabilities(cv2_media_no_http, OpClass::Connect) == ["timer", "connect.message", "connect.event"], "connect v1alpha2 with http grant stripped drops connect.http and connect.media")
 }

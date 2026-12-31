@@ -1,5 +1,5 @@
-// Pure-Pion unit tests for Wave 8 `js_json` additions (`write_utf8_with_num`, `js_string_with`,
-// `js_string_u16_with`, `jval_from_json`, and `js_compare` UTF-16 ordering parity).
+// Pure-Pion unit tests of what a line escapes (`stringify_line`), `js_string_with`, `js_string_u16_with`,
+// `jval_from_json`, and `js_compare` UTF-16 ordering parity.
 
 import "base_codec"
 
@@ -13,7 +13,7 @@ fn w8_fmt_num(d : Double) -> String {
   }
 }
 
-test "js_json: write_utf8_with_num escapes U+2028/U+2029, controls, surrogates, and preserves non-ASCII BMP" {
+test "js_json: a line escapes U+2028/U+2029, controls, surrogates, and preserves non-ASCII BMP" {
   let sb = StringBuilder::new()
   sb.write_string("{\"lines\":1,\"events\":[")
   // String with U+2028, U+2029, surrogate pair (U+1F600), lone high (0xD800), control (0x01),
@@ -31,21 +31,12 @@ test "js_json: write_utf8_with_num escapes U+2028/U+2029, controls, surrogates, 
     (utf16_units("nan"), JValue::Num(0.0 / 0.0)),
     (utf16_units("inf"), JValue::Num(1.0 / 0.0)),
   ])
-  write_utf8_with_num(sb, jv, w8_fmt_num)
+  // (as `stringify_line` writes it, but with a number format the tests link)
+  write_value(sb, jv, true, w8_fmt_num)
   sb.write_string("]}")
   let got = sb.to_string()
   let want = "{\"lines\":1,\"events\":[{\"0\":null,\"2\":\"a\\u2028b\\u2029😀\\ud800\\u0001\\b\\f\\r\\t\\udc00中文é\\udbff\",\"b\":1,\"k\\u2028\":true,\"nan\":null,\"inf\":null}]}"
   assert(got == want)
-}
-
-test "js_json: write_utf8_with_num streams multiple values into one buffer" {
-  let sb = StringBuilder::new()
-  write_utf8_with_num(sb, JValue::Bool(true), w8_fmt_num)
-  sb.write_byte(0x2C as Byte)
-  write_utf8_with_num(sb, JValue::Bool(false), w8_fmt_num)
-  sb.write_byte(0x2C as Byte)
-  write_utf8_with_num(sb, JValue::Arr([JValue::Num(42.0), JValue::Str(utf16_units("ok\n\"\\"))]), w8_fmt_num)
-  assert(sb.to_string() == "true,false,[42,\"ok\\n\\\"\\\\\"]")
 }
 
 test "js_json: jval_from_json round-trip, last-write-wins duplicate keys, and 500+ key wide object" {

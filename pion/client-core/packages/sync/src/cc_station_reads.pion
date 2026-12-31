@@ -56,7 +56,7 @@ fn ClientCore::station_transport_of(self : ClientCore, st : String) -> Option[St
 fn ClientCore::station_upload_writer_of(
   self : ClientCore,
   st : String,
-) -> Option[(String, String, Array[(String, String)], Bytes, (Int) -> Unit, (effect::Exit[HttpReply]) -> Unit) -> Unit] {
+) -> Option[(String, String, Array[(String, String)], Bytes, (Int) -> Unit, () -> Bool, (effect::Exit[HttpReply]) -> Unit) -> Unit] {
   let canon = self.membership.canonicalize(st, fallback_ws=self.workspace)
   match self.station_upload_writers.get(canon) {
     Some(w) => Some(w)

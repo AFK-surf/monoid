@@ -50,9 +50,11 @@ static void sth_cond_wait(sth_cond_t *c, sth_lock_t *l) { SleepConditionVariable
 #include <CommonCrypto/CommonDigest.h>
 #include <crt_externs.h>
 #include <mach/mach.h>
+#include <pthread/qos.h>
 #endif
 #if defined(__linux__)
 #include <sys/prctl.h>
+#include <sys/syscall.h>
 #if defined(__GLIBC__)
 #include <malloc.h>
 #endif
@@ -1519,6 +1521,50 @@ void *sth_build_info(int64_t *out_len) {
 void sth_disable_thp(void) {
 #if defined(__linux__) && defined(PR_SET_THP_DISABLE)
     (void)prctl(PR_SET_THP_DISABLE, 1, 0, 0, 0);
+#endif
+}
+
+// Lower only the calling thread's CPU and disk I/O scheduling priority for background work.
+// Non-fatal: returns 0 when all platform calls succeed, or -1 if any call failed.
+int32_t sth_set_thread_bg_io(void) {
+#if defined(__linux__)
+    int rc = 0;
+    // Use nice 10 (CFS weight 110 vs 1024 at nice 0) rather than nice 19 (weight 15, 68x lower)
+    // so background work still gives foreground ~9.3x CPU share without starving exit/catch-up.
+    // Skip setpriority when already >= 10 (unprivileged callers cannot lower nice and get EACCES).
+    errno = 0;
+    int cur_nice = getpriority(PRIO_PROCESS, 0);
+    if ((errno != 0 || cur_nice < 10) && setpriority(PRIO_PROCESS, 0, 10) != 0) {
+        rc = -1;
+    }
+#if defined(SYS_ioprio_set)
+    // IOPRIO_WHO_PROCESS (1) with who=0 targets the calling thread (TID) on Linux.
+    // Use IOPRIO_CLASS_BE lowest level 7 ((2 << 13) | 7), not IOPRIO_CLASS_IDLE: IDLE can
+    // indefinitely starve fsync() while holding SQLite's write lock, causing SQLITE_BUSY.
+    if (syscall(SYS_ioprio_set, 1, 0, (2 << 13) | 7) != 0) {
+        rc = -1;
+    }
+#else
+    rc = -1;
+#endif
+    return rc;
+#elif defined(__APPLE__)
+    // Use QOS_CLASS_UTILITY (below DEFAULT/USER_INITIATED, with IOPOL_UTILITY disk tier) rather
+    // than QOS_CLASS_BACKGROUND to avoid E-core pinning, IOPOL_THROTTLE sleep, and timer
+    // coalescing starving SQLite write-lock holders. Calling setiopolicy_np afterward clears
+    // qos_class_self() back to QOS_CLASS_UNSPECIFIED.
+    if (pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0) == 0) {
+        return 0;
+    }
+    // Best-effort fallback to utility disk I/O policy; still return -1 so callers observe failure.
+    (void)setiopolicy_np(IOPOL_TYPE_DISK, IOPOL_SCOPE_THREAD, IOPOL_UTILITY);
+    return -1;
+#elif defined(_WIN32)
+    // Use THREAD_PRIORITY_BELOW_NORMAL instead of THREAD_MODE_BACKGROUND_BEGIN, which Microsoft
+    // warns against for threads holding shared locks (e.g. SQLite write locks).
+    return SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) ? 0 : -1;
+#else
+    return -1;
 #endif
 }
 

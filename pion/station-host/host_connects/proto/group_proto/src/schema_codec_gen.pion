@@ -115,7 +115,7 @@ fn GroupEventFrame::_from_json_at(v : base_codec::Json, path : String) -> Result
   let f_body = match base_codec::json_obj_get(_fs, "body") {
     None => return Err(path + "." + "body" + ": missing required field")
     Some(_raw) =>
-    match Ok(_raw) {
+    match codecgen_rt::as_json(_raw, path + "." + "body") {
       Ok(_x) => _x
       Err(e) => return Err(e)
     }

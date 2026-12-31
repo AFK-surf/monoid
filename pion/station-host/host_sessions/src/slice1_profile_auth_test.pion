@@ -58,6 +58,7 @@ fn s1_ev(bind_profile : String) -> host_connects::ConnectInboundEvent {
     ack: None, files_json: "", quoted: "", from_bot: false,
     open_thread_id: "",
     message_position: "",
+    card_choices: [],
   }
 }
 
@@ -567,14 +568,14 @@ test "slice1r2: handle_connect_inbound does not restore filtered raw bound under
   let owner = wt_test_owner(dir)
   s1_enforce_policy(db, "ws1", 1L)
 
-  let ev_dis = host_connects::ConnectInboundEvent::{ ..s1_ev(""), connect_id: "sl-dis", thread_ts: "1700.101", message_ts: "1700.101" }
+  let ev_dis = host_connects::ConnectInboundEvent::{ ..s1_ev(""), connect_id: "sl-dis", thread_ts: "1700.101", message_ts: "1700.101", card_choices: [] }
   debug_assert(handle_connect_inbound(Some(w), db, owner, ev_dis), "sl-dis must succeed on healthy local-cc")
   let r_dis = s1_session_row_for_connect(db, "sl-dis", "1700.101")
   debug_assert(text_column(r_dis, "profile") == "local-cc", "sl-dis must run on local-cc, got " + text_column(r_dis, "profile"))
   debug_assert(sql_db::row_val(r_dis, "profiles") is Null, "sl-dis must store profiles IS NULL, got " + base_codec::json_stringify(sql_db::row_val(r_dis, "profiles")))
   debug_assert(int_column(r_dis, "profile_pinned") == 0L, "sl-dis must store profile_pinned=0")
 
-  let ev_mix = host_connects::ConnectInboundEvent::{ ..s1_ev(""), connect_id: "sl-mix", thread_ts: "1700.102", message_ts: "1700.102" }
+  let ev_mix = host_connects::ConnectInboundEvent::{ ..s1_ev(""), connect_id: "sl-mix", thread_ts: "1700.102", message_ts: "1700.102", card_choices: [] }
   debug_assert(handle_connect_inbound(Some(w), db, owner, ev_mix), "sl-mix must succeed on local-cc")
   let r_mix = s1_session_row_for_connect(db, "sl-mix", "1700.102")
   debug_assert(text_column(r_mix, "profile") == "local-cc", "sl-mix must run on local-cc, got " + text_column(r_mix, "profile"))
@@ -601,7 +602,7 @@ test "slice1r2: login-expired replacement prefers listed profiles before clearin
   let db1 = s1_open_db(dir1)
   fo_set_status(db1, "prof-a", "{\"state\":\"login\",\"detail\":\"sign in again\",\"models\":null,\"checkedAt\":100}", unsup_q)
   let desc1 = s1_jp("{\"kind\":\"slack\",\"workspace\":\"ws1\",\"team\":\"T1\",\"bind\":{\"runtime\":\"claude\",\"profiles\":[\"prof-a\",\"prof-b\"]}}")
-  let ev1 = host_connects::ConnectInboundEvent::{ ..s1_ev("prof-a"), thread_ts: "1700.201", message_ts: "1700.201" }
+  let ev1 = host_connects::ConnectInboundEvent::{ ..s1_ev("prof-a"), thread_ts: "1700.201", message_ts: "1700.201", card_choices: [] }
   match handle_connect_inbound_in_db(db1, dir1, Some("ws1"), now, ev1, hub_description=desc1, cfg_json=s1_jp(cfg1_text)) {
     Ok(true) => {
       let r1 = s1_session_row_for_connect(db1, "sl1", "1700.201")
@@ -620,7 +621,7 @@ test "slice1r2: login-expired replacement prefers listed profiles before clearin
   let db2 = s1_open_db(dir2)
   fo_set_status(db2, "prof-a", "{\"state\":\"login\",\"detail\":\"sign in again\",\"models\":null,\"checkedAt\":100}", unsup_q)
   fo_set_status(db2, "prof-b", "{\"state\":\"login\",\"detail\":\"sign in again\",\"models\":null,\"checkedAt\":100}", unsup_q)
-  let ev2 = host_connects::ConnectInboundEvent::{ ..s1_ev("prof-a"), thread_ts: "1700.202", message_ts: "1700.202" }
+  let ev2 = host_connects::ConnectInboundEvent::{ ..s1_ev("prof-a"), thread_ts: "1700.202", message_ts: "1700.202", card_choices: [] }
   match handle_connect_inbound_in_db(db2, dir2, Some("ws1"), now, ev2, hub_description=desc1, cfg_json=s1_jp(cfg1_text)) {
     Ok(true) => {
       let r2 = s1_session_row_for_connect(db2, "sl1", "1700.202")

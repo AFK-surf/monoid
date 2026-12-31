@@ -29,11 +29,10 @@ fn PasswordsService::expire_in(self : PasswordsService, db : sql_db::Db, req : b
 /// The pending request `id` let go if its day ended. Whether it was.
 pub fn PasswordsService::expire_due(self : PasswordsService, id : String, now_ms : Int64, quiet~ : Bool = false) -> Bool {
   let _ = self.decision_mu.lock()
-  let db = match sql_db::Db::attach(self.db_path, wait_ms=2000) {
+  let db = match station_store::attach_writer(self.db_path) {
     Ok(d) => d
     Err(_) => { self.decision_mu.unlock(); return false }
   }
-  let _ = db.set_writer_wal_pragmas()
   let done = match load_request_row(db, id) {
     Some(req) if ensure_passwords_schema(db).is_ok() && password_expired(req, now_ms / 1000L) => self.expire_in(db, req, now_ms, quiet=quiet).unwrap_or(false)
     _ => false

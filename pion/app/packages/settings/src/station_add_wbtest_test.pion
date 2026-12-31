@@ -255,6 +255,20 @@ test "first station where there is nothing to relay to (station_relay 0, no stat
 }
 
 ///|
+test "first station with no code to wait on: 无人值守安装, then 返回 there: one box along its line, their words from one start" {
+  let t = first_page(first_core([], "owner"), 4, keys=6)
+  let at = fn(key : String) {
+    let (x, _, w, _) = t.get(.Button, label=tr(key)).rect
+    (x, w, collections::opt_unwrap(t.rect_of(tr(key))).0)
+  }
+  let was = at("android-settings.station.otherWays")
+  t.click(.Button, label=tr("android-settings.station.otherWays"))
+  t.run_for(ui::move_most_ms)
+  let now = at("android-settings.station.waysBack")
+  if now != was { panic("from \{was.0}, \{was.1} wide, its words from \{was.2}: then \{now.0}, \{now.1}, \{now.2}") }
+}
+
+///|
 test "first station on the desktop pairs the other machine and reuse buttons under the installer" {
   let t = first_page(first_core([], "owner", offered=true), 0)
   let (_, ay) = first_at(t, tr("web-pages.settings.thisMac.add"))
@@ -367,10 +381,10 @@ fn pair_panel(pairing : signals::Signal[codec::Json], calls : Array[(String, cod
   } }
   let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
     add_station_body(root, core, here, true, flow, fn() { () })
-    // (at the end of a line, as in its dialog's foot)
+    // (at the end of a line, as its dialog's foot is)
     root.box(fn(f) {
       f.row(.Is(true), loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail").lies_along(.Is(.End), loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail") |> ignore
-      pair_act_node(f, core, here, flow)
+      add_station_foot(f, core, here, true, flow, fn() { () })
     }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
     |> ignore
   }, w=if wide { 1280.0 } else { 390.0 }, h=844.0, platform=if wide { 0 } else { 2 }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
@@ -431,21 +445,29 @@ test "a machine is called what this window has typed, whatever another window's 
 }
 
 ///|
-test "a machine asking to be let in whose code is over as 确认添加 is pressed: the button that says 获取新的配对码 then as wide as it was, where it was on every frame" {
+test "a machine asking to be let in, on its way in as 确认添加 is pressed, then its code over: 确认添加 turning, then 获取新的配对码, as wide; it and 取消 where they were on every frame" {
   for wide in [false, true] {
     let calls : Array[(String, codec::Json)] = []
-    let asking = obj([("stage", str("asking")), ("tasks", codec::Json::False), ("name", str("studio")), ("host", str("studio")), ("os", str("Ubuntu 24.04"))])
-    let pairing = signals::signal(asking)
+    let asking = fn(stage : String) { obj([("stage", str(stage)), ("tasks", codec::Json::False), ("name", str("studio")), ("host", str("studio")), ("os", str("Ubuntu 24.04"))]) }
+    let pairing = signals::signal(asking("asking"))
     let (t, _) = pair_panel(pairing, calls, fn(_) { Ok(obj([])) }, wide=wide)
     // (the one under the panel, not in it: what its panel says over it is as tall as it says)
     let last = fn(label : String) { collections::arr_fold(t.all(view::Role::Button, label=label), (0.0, 0.0, 0.0, 0.0), fn(r, b) { if b.rect.1 >= r.1 { b.rect } else { r } }) }
     let (yes, again) = (tr("android-settings.station.pairConfirm"), tr("android-settings.station.pairAgain"))
-    let at = last(yes)
-    pairing.set(obj([("stage", str("over")), ("tasks", codec::Json::False), ("error", str(""))]))
-    for f in 0..<24 {
-      t.frame()
-      let now = last(again)
-      if (now.0, now.2, now.3) != (at.0, at.2, at.3) { panic("wide=\{wide}, frame \{f}: \{now.2} wide at \{now.0}, \{at.2} at \{at.0} as 确认添加") }
+    let at = [last(yes), last(tr("common.cancel"))]
+    for step in [(asking("joining"), yes), (obj([("stage", str("over")), ("tasks", codec::Json::False), ("error", str(""))]), again)] {
+      let (said, label) = step
+      pairing.set(said)
+      for f in 0..<24 {
+        t.frame()
+        let now = [last(label), last(tr("common.cancel"))]
+        for i in 0..<2 {
+          if (now[i].0, now[i].2, now[i].3) != (at[i].0, at[i].2, at[i].3) { panic("wide=\{wide}, \{label}, frame \{f}, the \{i}th: \{now[i].2} wide at \{now[i].0}, \{at[i].2} at \{at[i].0} before") }
+        }
+      }
+      let (x, y, w, h) = last(label)
+      let turns = collections::arr_any(t.drawn_arcs(), fn(a) { a.0 > x && a.0 < x + w && a.1 > y && a.1 < y + h })
+      if turns != (label == yes) { panic("wide=\{wide}, \{label}: turning \{turns}") }
     }
   }
 }

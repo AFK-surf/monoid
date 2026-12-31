@@ -516,21 +516,25 @@ fn MoveHandle::move_single_account(self : MoveHandle, w : World, data : String, 
   base_codec::json_null()
 }
 
-// Active movable session keys in workspace `ws` hosted here for connect `id`
-// (Node `station/src/store/store.ts:3891-3892` plus `bindings` and `thread_sessions`, restricted to
-// existing non-archived, non-`handed_over` sessions in `ws` so awaiting never deadlocks on archived,
-// cross-workspace, or dangling rows). Propagates DB open/query errors instead of silently returning empty.
-fn connect_session_keys(data : String, home : String, ws : String, id : String) -> Result[Array[String], String] {
+fn connect_session_keys_on_db(
+  db : sql_db::Db,
+  home : String,
+  ws : String,
+  id : String,
+  has_ts : Bool,
+  has_bindings : Bool,
+) -> Result[Array[String], String] {
   let out : Array[String] = []
   let seen : Map[String, Bool] = Map::new()
-  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
-    Ok(d) => d
-    Err(e) => return Err("cannot read sessions for connect " + id + ": " + e.message)
+  let mut cond = "s.connect = ?1"
+  if has_bindings {
+    cond = cond + " OR EXISTS (SELECT 1 FROM bindings b WHERE b.connect = ?1 AND b.session_key = s.key)"
   }
-  let sql = "SELECT DISTINCT s.key AS k FROM sessions s WHERE s.key != '' AND s.archived_at IS NULL AND (CASE WHEN s.ws IS NULL OR s.ws = '' THEN ?2 ELSE s.ws END) = ?3 AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session = s.key) AND (s.connect = ?1 OR EXISTS (SELECT 1 FROM bindings b WHERE b.connect = ?1 AND b.session_key = s.key) OR EXISTS (SELECT 1 FROM thread_sessions ts WHERE ts.connect = ?1 AND ts.session = s.key)) ORDER BY s.key"
-  let rows_res = db.all(sql, [base_codec::json_str(id), base_codec::json_str(home), base_codec::json_str(ws)])
-  db.close()
-  let rows = match rows_res {
+  if has_ts {
+    cond = cond + " OR EXISTS (SELECT 1 FROM thread_sessions ts WHERE ts.connect = ?1 AND ts.session = s.key)"
+  }
+  let sql = "SELECT DISTINCT s.key AS k FROM sessions s WHERE s.key != '' AND s.archived_at IS NULL AND (CASE WHEN s.ws IS NULL OR s.ws = '' THEN ?2 ELSE s.ws END) = ?3 AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session = s.key) AND (" + cond + ") ORDER BY s.key"
+  let rows = match db.all(sql, [base_codec::json_str(id), base_codec::json_str(home), base_codec::json_str(ws)]) {
     Ok(rs) => rs
     Err(e) => return Err("cannot read sessions for connect " + id + ": " + e.message)
   }
@@ -542,6 +546,36 @@ fn connect_session_keys(data : String, home : String, ws : String, id : String) 
     }
   }
   Ok(out)
+}
+
+// Active movable session keys in workspace `ws` hosted here for connect `id`
+// (Node `station/src/store/store.ts:3891-3892` plus `bindings` and `thread_sessions`, restricted to
+// existing non-archived, non-`handed_over` sessions in `ws` so awaiting never deadlocks on archived,
+// cross-workspace, or dangling rows). Propagates DB open/query errors instead of silently returning empty.
+fn connect_session_keys(data : String, home : String, ws : String, id : String) -> Result[Array[String], String] {
+  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => return Err("cannot read sessions for connect " + id + ": " + e.message)
+  }
+  let has_ts = match db.has_schema("table", "thread_sessions") {
+    Ok(b) => b
+    Err(e) => { db.close(); return Err("cannot read sessions for connect " + id + ": " + e.message) }
+  }
+  let has_bindings = match db.has_schema("table", "bindings") {
+    Ok(b) => b
+    Err(e) => { db.close(); return Err("cannot read sessions for connect " + id + ": " + e.message) }
+  }
+  let res = connect_session_keys_on_db(db, home, ws, id, has_ts, has_bindings)
+  db.close()
+  res
+}
+
+fn chat_movable_bool(db : sql_db::Db, home : String, ws : String, key : String) -> Result[Bool, String] {
+  match host_upkeep::chat_movable(db, home, ws, key) {
+    Ok(()) => Ok(true)
+    Err(e) if e == "no chat " + key + " of this workspace here to move" => Ok(false)
+    Err(e) => Err(e)
+  }
 }
 
 fn MoveHandle::move_single_connect(
@@ -558,6 +592,9 @@ fn MoveHandle::move_single_connect(
   peer_accounts_err~ : String = "",
   peer_ask~ : Option[(base_codec::Json) -> Result[base_codec::Json, host_upkeep::PeerFail]] = None,
   returning~ : Bool = false,
+  planned_chat_roots~ : Option[Array[String]] = None,
+  drain_routed_chats~ : Option[(Array[String]) -> Result[Unit, String]] = None,
+  promised_root_members_out~ : Option[Map[String, Array[String]]] = None,
 ) -> base_codec::Json {
   let (here, home) = here_of(plane)
   let lang = host_upkeep::config_lang(w, data)
@@ -593,41 +630,194 @@ fn MoveHandle::move_single_connect(
   if !host_upkeep::connect_asking_begin(data, matched_id) {
     return failed_item("connects", item, "connect " + matched_id + " is moving already")
   }
-  let pch : Channel[Bool] = Channel::new(1)
-  if !box.send(Request::ConnectsPause(matched_id, pch)) {
-    host_upkeep::connect_asking_end(data, matched_id)
-    return failed_item("connects", item, "the station is stopping")
+  let pause_op = plugin_pause_op_id("tool")
+  let resume_one = fn() -> Unit {
+    if box.send(Request::ConnectsResume(pause_op)) { wake() }
   }
-  wake()
-  let paused = match pch.recv_timeout(30000L) { Ok(Some(true)) => true; _ => false }
-  if !paused {
-    if box.send(Request::ConnectsResume) { wake() }
-    host_upkeep::connect_asking_end(data, matched_id)
-    return failed_item("connects", item, "connect did not stop taking messages in time: nothing moved, try again")
-  }
-  let fp = host_upkeep::connect_fingerprint(w, data, matched_id)
-  if fp == "" {
-    if box.send(Request::ConnectsResume) { wake() }
-    host_upkeep::connect_asking_end(data, matched_id)
-    return failed_item("connects", item, "connect " + matched_id + " was changed as it was to move: move it again")
-  }
-  let raw_after = raw_connect_entry(w, data, matched_id)
-  let after_bound = match raw_after { None => true; Some(c) => host_upkeep::connect_has_binding(c) }
-  if after_bound {
-    let (pa2, err2) = ensure_connect_peer_accounts(ws, eff_pa, eff_pa_err, ask_fn)
-    eff_pa = pa2
-    eff_pa_err = err2
-    if !move_rest_should_move_accounts(eff_pa, eff_pa_err) {
-      if box.send(Request::ConnectsResume) { wake() }
+  let max_resume_rounds = 6
+  let mut catchup_round = 0
+  let mut fp = ""
+  let mut raw_after : Option[base_codec::Json] = None
+  let mut awaiting_keys : Array[String] = []
+  let mut snap_root_members : Map[String, Array[String]] = Map::new()
+  let mut paused_now = false
+  while true {
+    if self.stopping() {
+      if paused_now { resume_one() }
       host_upkeep::connect_asking_end(data, matched_id)
-      return failed_item("connects", item, connect_refusal_words(eff_pa_err, lang))
+      return failed_item("connects", item, "the station is stopping")
+    }
+    let pch : Channel[Bool] = Channel::new(1)
+    if !box.send(Request::ConnectsPause(pause_op, [matched_id].to_imm(), pch)) {
+      host_upkeep::connect_asking_end(data, matched_id)
+      return failed_item("connects", item, "the station is stopping")
+    }
+    wake()
+    let paused = match pch.recv_timeout(30000L) { Ok(Some(true)) => true; _ => false }
+    if !paused {
+      resume_one()
+      host_upkeep::connect_asking_end(data, matched_id)
+      return failed_item("connects", item, "connect did not stop taking messages in time: nothing moved, try again")
+    }
+    paused_now = true
+    fp = host_upkeep::connect_fingerprint(w, data, matched_id)
+    if fp == "" {
+      resume_one()
+      host_upkeep::connect_asking_end(data, matched_id)
+      return failed_item("connects", item, "connect " + matched_id + " was changed as it was to move: move it again")
+    }
+    raw_after = raw_connect_entry(w, data, matched_id)
+    let after_bound = match raw_after { None => true; Some(c) => host_upkeep::connect_has_binding(c) }
+    if after_bound {
+      let (pa2, err2) = ensure_connect_peer_accounts(ws, eff_pa, eff_pa_err, ask_fn)
+      eff_pa = pa2
+      eff_pa_err = err2
+      if !move_rest_should_move_accounts(eff_pa, eff_pa_err) {
+        resume_one()
+        host_upkeep::connect_asking_end(data, matched_id)
+        return failed_item("connects", item, connect_refusal_words(eff_pa_err, lang))
+      }
+    }
+    // `move.back` returns a routed connect while chats started on this station stay here;
+    // `connects_move.pion` `threads_of` exports those threads so the target routes them back.
+    if routed && returning {
+      awaiting_keys = []
+      break
+    }
+    // Single SQLite read snapshot so `cur_keys` and `fresh_allowed` observe the exact same commit state.
+    let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+      Ok(d) => d
+      Err(e) => {
+        resume_one()
+        host_upkeep::connect_asking_end(data, matched_id)
+        return failed_item("connects", item, "cannot read sessions for connect " + matched_id + ": " + e.message)
+      }
+    }
+    match db.exec("BEGIN") {
+      Ok(_) => ()
+      Err(e) => {
+        db.close()
+        resume_one()
+        host_upkeep::connect_asking_end(data, matched_id)
+        return failed_item("connects", item, e.message)
+      }
+    }
+    let abort_tx = fn(e : String) -> base_codec::Json {
+      let _ = db.exec("ROLLBACK")
+      db.close()
+      resume_one()
+      host_upkeep::connect_asking_end(data, matched_id)
+      failed_item("connects", item, e)
+    }
+    let has_ts = match db.has_schema("table", "thread_sessions") {
+      Ok(b) => b
+      Err(e) => return abort_tx("cannot read sessions for connect " + matched_id + ": " + e.message)
+    }
+    let has_bindings = match db.has_schema("table", "bindings") {
+      Ok(b) => b
+      Err(e) => return abort_tx("cannot read sessions for connect " + matched_id + ": " + e.message)
+    }
+    let cur_keys = match connect_session_keys_on_db(db, home, ws, matched_id, has_ts, has_bindings) {
+      Ok(ks) => ks
+      Err(e) => return abort_tx(e)
+    }
+    let mut outside_key = ""
+    snap_root_members = Map::new()
+    if !routed {
+      match planned_chat_roots {
+        Some(roots) => {
+          let fresh_allowed : Map[String, Bool] = Map::new()
+          for r in roots {
+            let root_ok = match chat_movable_bool(db, home, ws, r) {
+              Ok(b) => b
+              Err(e) => return abort_tx(e)
+            }
+            if !root_ok { continue }
+            let tg = match handover_component_strict(db, r) {
+              Ok(xs) => xs
+              Err(e) => return abort_tx(e)
+            }
+            let mut all_ok = true
+            for m in tg {
+              let m_ok = match chat_movable_bool(db, home, ws, m) {
+                Ok(b) => b
+                Err(e) => return abort_tx(e)
+              }
+              if !m_ok {
+                all_ok = false
+                break
+              }
+            }
+            if all_ok {
+              snap_root_members.set(r, tg)
+              for m in tg { fresh_allowed.set(m, true) }
+            }
+          }
+          for ak in cur_keys {
+            if !fresh_allowed.contains(ak) {
+              outside_key = ak
+              break
+            }
+          }
+        }
+        None => ()
+      }
+    }
+    match db.exec("COMMIT") {
+      Ok(_) => db.close()
+      Err(e) => return abort_tx(e.message)
+    }
+    if routed {
+      if cur_keys.length() == 0 {
+        awaiting_keys = []
+        break
+      }
+      match drain_routed_chats {
+        None => {
+          resume_one()
+          host_upkeep::connect_asking_end(data, matched_id)
+          return failed_item("connects", item, lang.tr("station.move.sched.needsFirst", [("need", "chats " + cur_keys[0])]))
+        }
+        Some(drain_fn) => {
+          if self.stopping() {
+            resume_one()
+            host_upkeep::connect_asking_end(data, matched_id)
+            return failed_item("connects", item, "the station is stopping")
+          }
+          if catchup_round < max_resume_rounds {
+            // Always resume before draining so the source socket never blocks during chat handover.
+            resume_one()
+            paused_now = false
+            catchup_round = catchup_round + 1
+            match drain_fn(cur_keys) {
+              Ok(_) => continue
+              Err(e) => {
+                host_upkeep::connect_asking_end(data, matched_id)
+                return failed_item("connects", item, e)
+              }
+            }
+          } else {
+            resume_one()
+            host_upkeep::connect_asking_end(data, matched_id)
+            return failed_item("connects", item, lang.tr("station.move.sched.needsFirst", [("need", "chats " + cur_keys[0])]))
+          }
+        }
+      }
+    } else {
+      if outside_key != "" {
+        resume_one()
+        host_upkeep::connect_asking_end(data, matched_id)
+        return failed_item("connects", item, "connect still has another unmoved chat: chats " + outside_key)
+      }
+      awaiting_keys = cur_keys
+      break
     }
   }
   let accounts_moved = move_rest_should_move_accounts(eff_pa, eff_pa_err)
   let there : Map[String, String] = if accounts_moved {
     let m = match host_upkeep::mapped_of(w, data, ws, to) {
       Ok(m) => m
-      Err(e) => { if box.send(Request::ConnectsResume) { wake() }; host_upkeep::connect_asking_end(data, matched_id); return failed_item("connects", item, e) }
+      Err(e) => { resume_one(); host_upkeep::connect_asking_end(data, matched_id); return failed_item("connects", item, e) }
     }
     let bind = fn() -> Result[Unit, String] {
       host_upkeep::hosted_there(w, data, home, ws, to, m, ask_fn)?
@@ -639,31 +829,40 @@ fn MoveHandle::move_single_connect(
     }
     match bind() {
       Ok(_) => ()
-      Err(e) => { if box.send(Request::ConnectsResume) { wake() }; host_upkeep::connect_asking_end(data, matched_id); return failed_item("connects", item, e) }
+      Err(e) => { resume_one(); host_upkeep::connect_asking_end(data, matched_id); return failed_item("connects", item, e) }
     }
     m
   } else {
     Map::new()
   }
   self.set("moving", base_codec::json_obj([("module", base_codec::json_str("connects")), ("id", base_codec::json_str(item)), ("label", base_codec::json_str(field(matched, "name"))), ("progress", base_codec::json_null()), ("ws", base_codec::json_str(ws))]))
-  let awaiting_keys = if routed {
-    []
-  } else {
-    match connect_session_keys(data, home, ws, matched_id) {
-      Ok(ks) => ks
-      Err(e) => {
-        if box.send(Request::ConnectsResume) { wake() }
-        host_upkeep::connect_asking_end(data, matched_id)
-        return failed_item("connects", item, e)
-      }
-    }
+  let r = host_upkeep::connect_move(w, data, here, home, matched_id, to, there, Some(fp), ask_fn, tell_of(plane), stations_in(plane, ws), awaiting=awaiting_keys, persist_remote=Some(fn(cid, _cws, cto, desc) { remote_connect_learn(data, cid, cto, desc) }), on_cleanup=Some(fn(cws, cpid, cid) { cleanup_settled_plugin_moves(data, [(cws, cpid, cid)]) }))
+  if r is Ok(_) {
+    match raw_after { Some(entry) => cleanup_moved_plugin_media(data, ws, entry); None => () }
   }
-  let r = host_upkeep::connect_move(w, data, here, home, matched_id, to, there, Some(fp), ask_fn, tell_of(plane), stations_in(plane, ws), awaiting=awaiting_keys)
   if box.send(Request::ConnectsChanged) { wake() }
-  if box.send(Request::ConnectsResume) { wake() }
+  resume_one()
   host_upkeep::connect_asking_end(data, matched_id)
   match r {
-    Ok(_) => { done.push(base_codec::json_str("connects " + item)); base_codec::json_null() }
+    Ok(_) => {
+      match promised_root_members_out {
+        Some(out) => {
+          for rkey in snap_root_members.keys() {
+            let added = snap_root_members.get(rkey).unwrap_or([])
+            let merged : Array[String] = []
+            match out.get(rkey) {
+              Some(prev) => { for m in prev { if !merged.contains(m) { merged.push(m) } } }
+              None => ()
+            }
+            for m in added { if !merged.contains(m) { merged.push(m) } }
+            out.set(rkey, merged)
+          }
+        }
+        None => ()
+      }
+      done.push(base_codec::json_str("connects " + item))
+      base_codec::json_null()
+    }
     Err(e) => failed_item("connects", item, e)
   }
 }
@@ -718,7 +917,7 @@ fn chats_in_pages(
     for r in rows {
       after = text_column(r, "key")
       if after == "" || seen.contains(after) { continue }
-      let group = host_upkeep::handover_together(db, after)
+      let group = handover_component_strict(db, after)?
       for m in group { seen.set(m, true) }
       out.push(if group.length() > 0 { group[0] } else { after })
     }
@@ -728,8 +927,8 @@ fn chats_in_pages(
 }
 
 // The chats of workspace `ws` in sight here and not handed away (`home`: the one a chat of no workspace is of),
-// deduplicated by multi-session conversation group (`handover_together`) so whole-station moves never schedule
-// two members of the same group twice.
+// deduplicated by connected handover component (`handover_component_strict`) so whole-station moves never schedule
+// two members of the same component twice.
 fn chats_in(db : sql_db::Db, home : String, ws : String) -> Result[Array[String], String] {
   chats_in_pages(db, 200, fn(after : String, limit : Int) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
     station_store::owned_sessions_page_of_ws(db, home, ws, after, limit)

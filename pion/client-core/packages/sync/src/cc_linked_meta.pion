@@ -273,13 +273,17 @@ fn StationEvents::keep_linked_gone(self : StationEvents, b : sql::Burst, id : St
 
 /// What `chat_linked_meta` keeps of this station's chats `keys` (ids or sessions) or thread `thread` let go of: they
 /// were deleted.
-fn StationEvents::drop_linked_deleted(self : StationEvents, b : sql::Burst, keys : Array[String], thread~ : Option[Int] = None) -> sql::SqlResult[Unit] {
+fn StationEvents::drop_linked_deleted(self : StationEvents, b : sql::Burst, keys : Array[String], thread~ : Option[Int] = None, thread_i64~ : Option[Int64] = None) -> sql::SqlResult[Unit] {
   match store::drop_linked_meta_in_burst(b, self.station, keys) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
   }
-  match thread {
-    Some(t) => match store::drop_linked_thread_in_burst(b, self.station, t) {
+  let eff_th : Option[Int64] = match thread_i64 {
+    Some(t) => Some(t)
+    None => match thread { Some(t) => Some(t.to_int64()); None => None }
+  }
+  match eff_th {
+    Some(t) => match store::drop_linked_thread_in_burst_i64(b, self.station, t) {
       sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
     }

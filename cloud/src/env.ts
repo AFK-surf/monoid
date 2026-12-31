@@ -23,6 +23,8 @@ export interface Env {
   /** The stations' releases (scripts/release.sh). */
   RELEASES?: R2Bucket;
   CI_NATIVE_R2_ACCOUNT_ID?: string;
+  /** Optional JSON config for R2-backed encrypted replica broker (`endpoint`, `bucket`, `access_key_id`, `secret_access_key`, optional `region`). Unset: replica broker disabled (503). */
+  REPLICA_R2_JSON?: string;
   /** The temporary S3 credential and its expiry. It can only put objects into the CI handoff prefix. */
   CI_NATIVE_R2_SIGNER?: string;
   /** Where the station's releases are read when the bucket has none of a file (releases.ts upstream): still.fail's
@@ -169,6 +171,8 @@ export interface Env {
   REVIEW_ACCOUNTS?: string;
   /** Cloudflare Email Service's send_email binding (wrangler.jsonc), which sends the sign-in codes (mail.ts). */
   EMAIL?: Mailer;
+  /** Test-only escape hatch allowing `http://127.0.0.1` / `http://localhost` for org SSO OIDC endpoints. Never set in production. */
+  ORG_SSO_ALLOW_LOOPBACK?: string;
   /** The address the codes come from (its domain onboarded for sending). Unset, or without EMAIL: nobody signs in with
    * an email, and a sign-in goes straight to Google, as before there was another way. */
   EMAIL_FROM?: string;

@@ -24,8 +24,9 @@ fn listed_question() -> ChoiceQuestion {
 /// What a new conversation of connect `id` takes (`visibilityOf`): `show`, `hide` or `auto`; `show` for a Comma
 /// connect's Router (`worker` false).
 fn connect_visibility(cfg : base_codec::Json, id : String, worker : Bool) -> String {
+  let want_id = config_connect_lookup_id(id)
   for c in values(prop(cfg, "connects")) {
-    if field(c, "id") != id { continue }
+    if field(c, "id") != want_id { continue }
     if field(c, "kind") == "comma" && !worker { return "show" }
     let v = field(c, "defaultVisibility")
     return if v == "hide" || v == "auto" { v } else { "show" }

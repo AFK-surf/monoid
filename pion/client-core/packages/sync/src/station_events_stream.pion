@@ -11,15 +11,17 @@ import "wire"
 /// Partition committed SSE `thread` writes of eligible threads into zero-SQL direct Markdown candidates
 /// and threads requiring a merged scan (edits and in-place replacements).
 fn collect_sse_md_work(
-  eligible_md_threads : Map[Int, Bool],
-  replaced : Array[(Int, Int)],
+  eligible_md_threads : Map[Int64, Bool],
+  replaced : Array[(Int64, Int)],
   pending_events : Array[CoreEvent],
 ) -> (Array[(Int, String)], Array[Int]) {
   let scan_threads : Array[Int] = []
   let scan_set : Map[Int, Bool] = Map::new()
   for pair in replaced {
-    let th = pair.0
-    if eligible_md_threads.get(th) == Some(true) && !scan_set.contains(th) {
+    let th64 = pair.0
+    if th64 < -2147483648L || th64 > 2147483647L { continue }
+    let th = th64.to_int()
+    if eligible_md_threads.get(th64) == Some(true) && !scan_set.contains(th) {
       scan_set.set(th, true)
       scan_threads.push(th)
     }
@@ -27,7 +29,7 @@ fn collect_sse_md_work(
   for ev in pending_events {
     match ev {
       CoreEvent::EntryAdded(_, th, entry, _) => {
-        if eligible_md_threads.get(th) == Some(true) && entry.kind == "edit" && !scan_set.contains(th) {
+        if eligible_md_threads.get(th.to_int64()) == Some(true) && entry.kind == "edit" && !scan_set.contains(th) {
           scan_set.set(th, true)
           scan_threads.push(th)
         }
@@ -39,7 +41,7 @@ fn collect_sse_md_work(
   for ev in pending_events {
     match ev {
       CoreEvent::EntryAdded(_, th, entry, _) => {
-        if eligible_md_threads.get(th) == Some(true) && !scan_set.contains(th) && entry.kind == "message" && !entry.letter {
+        if eligible_md_threads.get(th.to_int64()) == Some(true) && !scan_set.contains(th) && entry.kind == "message" && !entry.letter {
           let cand : Option[String] = match entry.notice {
             Some(w) => if w.length() > 0 { Some(w) } else { None }
             None => if entry.author_kind != "person" && !present::is_station_author(Some(entry.author_kind)) && entry.text.length() > 0 && !entry.text.contains("<@") {
@@ -85,7 +87,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
   let pre_entry = store::DbGuard::new(["entry"], require_trusted=false)
   let _ = pre_entry.settle(write_db)
   let before_entry = pre_entry.gen_at(0)
-  let replaced : Array[(Int, Int)] = []
+  let replaced : Array[(Int64, Int)] = []
   let entry_writes = [0]
   let pending_events : Array[CoreEvent] = []
   let batch_updates : Array[base_codec::Json] = []
@@ -97,12 +99,13 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
   let moves_told = if self.move_read_after.is_some() { Some([false]) } else { None }
   let pin_events : Array[base_codec::Json] = []
   let marks_dirty : Array[(String, base_codec::Json)] = []
-  let newly_dirty : Array[Int] = []
+  let newly_dirty : Array[Int64] = []
   self.partial_reads.clear()
   self.told_reads.clear()
   self.handoff.threads_gone.clear()
   let lock_payloads : Array[base_codec::Json] = []
   let staged_job_ops : Array[StagedJobOp] = []
+  let pending_told : Array[(String, LeftTold)] = []
   let workload_flag : Array[Bool] = [false]
   let letter_changes : Array[LetterChange] = []
   let notifications : Array[(String, base_codec::Json, Bool)] = []
@@ -170,7 +173,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
     pending_last_event_id.is_some(),
   )
   let burst_wrote = [false]
-  let eligible_md_threads : Map[Int, Bool] = Map::new()
+  let eligible_md_threads : Map[Int64, Bool] = Map::new()
   self.burst_eligible_md = Some(eligible_md_threads)
   let mirror_losses_before = self.mirror.soon_losses
   // (what of the shared rows heard this burst holds unwritten, let go of if it is rolled back; what reads are judged by,
@@ -270,14 +273,23 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
       let first = replaced.length()
       let changed_before = changed_chats.length()
       let updates_before = self.rd.held.updates_of(self.db.id, self.station)
-      match self.apply_one_sse_event(b, ev_name, payload, changed_chats, pending_events, missed_flag, marks_dirty, newly_dirty, lock_payloads, staged_job_ops, replaced=replaced, entry_writes~, sub_ends~, live_moves=if ev_again { None } else { moves_told }, held_marks=Some(held_marks), raw=if ev_name == "overview" { ev.data } else { "" }) {
+      match self.apply_one_sse_event(b, ev_name, payload, changed_chats, pending_events, missed_flag, marks_dirty, newly_dirty, lock_payloads, staged_job_ops, replaced=replaced, entry_writes~, sub_ends~, live_moves=if ev_again { None } else { moves_told }, held_marks=Some(held_marks), raw=if ev_name == "overview" { ev.data } else { "" }, pending_told=Some(pending_told)) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(count) => {
           let mut n = count
           // (rows gone with their session or thread: nothing held of them told again)
-          if ev_name == "session-removed" {
+          if ev_name == "session-pending" {
+            match (j_opt_str(payload, "key"), j_opt_u64(payload, "pending")) {
+              (Some(k), Some(p)) if k.length() > 0 =>
+              shared_ops.push(BurstSharedOp::Pending(k, LeftTold::{ at: eid, pending: p, waits: base_codec::json_get(payload, "waits") }))
+              _ => ()
+            }
+          } else if ev_name == "session-removed" {
             match j_opt_str(payload, "key") {
-              Some(k) => if k.length() > 0 { shared_ops.push(BurstSharedOp::ForgetSession(k)) }
+              Some(k) => if k.length() > 0 {
+                shared_ops.push(BurstSharedOp::ForgetSession(k))
+                shared_ops.push(BurstSharedOp::ForgetPending(k))
+              }
               None => ()
             }
           } else if ev_name == "thread-removed" {
@@ -457,6 +469,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
       store::thread_reads_failed(self.db, self.station)
       self.partial_reads.clear()
       self.told_reads.clear()
+      self.woke.told_read_marks.clear()
       self.clear_overview_baselines()
       if self.mirror.soon_losses == mirror_losses_before { self.cursor.put_back(cursor_was) }
       self.rows_told_clear()
@@ -482,8 +495,11 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
         let threads = removed_peek_threads.copy()
         let numbers : Array[(Int, Int)] = []
         for pair in replaced {
-          threads.push(pair.0)
-          numbers.push(pair)
+          if pair.0 >= -2147483648L && pair.0 <= 2147483647L {
+            let th32 = pair.0.to_int()
+            threads.push(th32)
+            numbers.push((th32, pair.1))
+          }
         }
         for ev in pending_events {
           match ev {
@@ -502,7 +518,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
       self.burst_committed()
       if eligible_md_threads.length() > 0 || removed_peek_threads.length() > 0 {
         for th in removed_peek_threads {
-          eligible_md_threads.remove(th)
+          eligible_md_threads.remove(th.to_int64())
         }
         let (direct_texts, scan_threads) = if eligible_md_threads.length() > 0 {
           collect_sse_md_work(eligible_md_threads, replaced, pending_events)
@@ -519,6 +535,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
         self.revisions.moved(th)
       }
       self.retell_overview(overview_told)
+      for pair in pending_told { self.note_left_told_entry(pair.0, pair.1) }
       for op in shared_ops { self.apply_burst_shared_op(op) }
       self.note_shared_unwritten(held_unwritten_now[0])
       if retold_marks.length() > 0 {
@@ -598,6 +615,12 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
       }
       let told = self.told_reads.copy()
       self.told_reads.clear()
+      let told_marks = self.woke.told_read_marks.copy()
+      self.woke.told_read_marks.clear()
+      for tm in told_marks {
+        let cb = self.woke.on_read_mark_i64
+        cb(tm.0, tm.1)
+      }
       for th in told {
         let cb = self.on_read_told
         cb(th)

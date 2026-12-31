@@ -132,7 +132,7 @@ test "shared_sql: WAITING_LED_OF_SQL stops at the first waiting child with the I
   debug_assert(new_steps * 4 < old_steps, "stops at the first waiting child: " + new_steps.to_string() + " vs " + old_steps.to_string() + " vm steps")
 
   let plan = ssk_plan(db, readops_core::WAITING_LED_OF_SQL, all)
-  debug_assert(plan.contains("SEARCH o USING INDEX opened_chats_by_key (parent_station=? AND parent=?)"), "seeks by parent: " + plan)
+  debug_assert(plan.contains("SEARCH o USING COVERING INDEX opened_chats_led_waiting (parent_station=? AND parent=?)"), "seeks by covering partial index: " + plan)
   debug_assert(!plan.contains("LIST SUBQUERY") && !plan.contains("TEMP B-TREE") && !plan.contains("SCAN o"), "no list, sort or scan: " + plan)
   db.close()
 }

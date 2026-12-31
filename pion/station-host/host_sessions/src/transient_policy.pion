@@ -1,0 +1,77 @@
+// What a failure that may pass is answered with (`transient_policy_test.pion` holds it by a table). It is tried again by
+// the station itself, never left waiting on a person's reply: a network outage stopped every chat until someone replied
+// to each. Trying again mends no limit, no refusal, no sign-in and no context too long: those wait on a person.
+// - A turn whose model service was not reached once its prompt went (`network`) is tried again in its runtime session
+//   after `retry_after` (30 s doubled to 10 min), `NET_RETRY_MOST` times in a row.
+// - A turn the station ended for its silence (`network` with `silent`) is tried again so after `retry_after` (30 s, 60 s),
+//   `SILENT_RETRY_MOST` times in a row, counted apart: its model may well have been reached.
+// - A start that failed in the network's words before its prompt went, or timed out (`open_timeout`), is started again
+//   with what waited on it after `retry_after`, `START_RETRY_MOST` times: a few, as a CLI not signed in or set up wrongly
+//   says the network's words too and is left for a person soon.
+// - A start whose process said it could not dial its model service (`unreached`: `AGY_UNREACHED_ERR`; never an empty agy
+//   catalog alone, which a key or an endpoint set wrong gives too), or that timed out while that model is waited on
+//   (open_retry.pion), waits on that service as a turn does: `NET_RETRY_MOST` times in a row.
+// - An unexpected exit that is safe to retry (`exited_start` before its prompt went, or `exited_cage` on a control-socket
+//   disconnect) is tried again after `retry_after`, `EXITED_RETRY_MOST` times in a row (`TryStartAgain` before output,
+//   `TryTurnAgain` for `exited_cage` after output). Killed or crashing processes are left for a person.
+// - Anything else is left for a person.
+// - Its chat is told once for a run of them: only when the last thing there is not that notice already.
+
+// How many times running a session's turns that could not reach their model are tried again by themselves before one is
+// left for a person (about a day at `retry_after`'s longest wait).
+let NET_RETRY_MOST : Int = 150
+
+// How many times running a start that failed for a while is tried again by itself before it is left for a person.
+let START_RETRY_MOST : Int = 3
+
+// How many times a turn ended for silence is tried again by itself before it is left for a person.
+let SILENT_RETRY_MOST : Int = 2
+
+// How many times an unexpected exit (startup failure, zero-output early exit, or cage disconnect) is retried
+// automatically.
+let EXITED_RETRY_MOST : Int = 2
+
+enum TransientStep {
+  // Try the turn again in its runtime session after so many seconds (GO_ON_AFTER_NETWORK).
+  TryTurnAgain(Double)
+  // Try a turn ended for silence again in its runtime session after so many seconds.
+  TrySilentAgain(Double)
+  // Start again after so many seconds, with what waited on the start.
+  TryStartAgain(Double)
+  LeaveForPerson
+}
+
+// How long the try after `n` others in a row waits (seconds): 30, doubled up to 10 min.
+fn retry_after(n : Int) -> Double {
+  let mut v = 30.0
+  let mut i = 0
+  while i < n && v < 600.0 {
+    v = v * 2.0
+    i = i + 1
+  }
+  if v > 600.0 { 600.0 } else { v }
+}
+
+// What a failure for `reason` ("network", "open_timeout", or any other) is answered with, its prompt sent or not
+// (`prompt_went`), `tries` of its kind already made in a row.
+fn transient_step(reason : String, prompt_went : Bool, silent : Bool, tries : Int) -> TransientStep {
+  if reason == "unreached" && !prompt_went {
+    return if tries < NET_RETRY_MOST { TransientStep::TryStartAgain(retry_after(tries)) } else { TransientStep::LeaveForPerson }
+  }
+  if reason == "open_timeout" || (reason == "network" && !prompt_went) {
+    return if tries < START_RETRY_MOST { TransientStep::TryStartAgain(retry_after(tries)) } else { TransientStep::LeaveForPerson }
+  }
+  if reason == "network" && silent {
+    return if tries < SILENT_RETRY_MOST { TransientStep::TrySilentAgain(retry_after(tries)) } else { TransientStep::LeaveForPerson }
+  }
+  if reason == "network" && tries < NET_RETRY_MOST {
+    return TransientStep::TryTurnAgain(retry_after(tries))
+  }
+  if reason == "exited_start" && !prompt_went && tries < EXITED_RETRY_MOST {
+    return TransientStep::TryStartAgain(retry_after(tries))
+  }
+  if reason == "exited_cage" && tries < EXITED_RETRY_MOST {
+    return if prompt_went { TransientStep::TryTurnAgain(retry_after(tries)) } else { TransientStep::TryStartAgain(retry_after(tries)) }
+  }
+  TransientStep::LeaveForPerson
+}

@@ -123,7 +123,7 @@ fn HfMove::asks(self : HfMove, from : String, to : String, req : base_codec::Jso
 fn HfMove::says(self : HfMove, w : World, text : String, mention : Bool) -> String {
   let k = self.keeper()
   let ack : Channel[Bool] = Channel::new(4)
-  let ev = host_connects::ConnectInboundEvent::{ ..crr_event("om_1", "claude", mention~), connect_id: "feishu-1", surface: "feishu:feishu-1", message_ts: "om-" + text, text, ack: Some(ack) }
+  let ev = host_connects::ConnectInboundEvent::{ ..crr_event("om_1", "claude", mention~), connect_id: "feishu-1", surface: "feishu:feishu-1", message_ts: "om-" + text, text, ack: Some(ack), card_choices: [] }
   let heard : Array[String] = []
   let chats = fn() -> String { chr_text(k.store.db, "SELECT CAST(COUNT(*) AS TEXT) AS v FROM sessions", []) }
   let had = chats()
@@ -137,15 +137,19 @@ fn HfMove::says(self : HfMove, w : World, text : String, mention : Bool) -> Stri
     while thread_route_is_active(thread_route_key("feishu-1", "oc_1", "om_1")) {
       // (one that is held for good fails here, and does not keep the run)
       rounds += 1
-      debug_assert(rounds < 2000, text + ": its thread's turn is over after " + heard.join(", "))
-      match k.plane.recv_next(5L) {
+      debug_assert(rounds < 10000, text + ": its thread's turn is over after " + heard.join(", "))
+      let mut acted = false
+      while true {
+        match k.owner.box.try_recv() {
+          Ok(Some(Request::ConnectRouteChosen(key, cid, ch, tts, at, attempt))) => { acted = true; connect_route_chosen_in_actor(w, k.store.db, pool, pool, key, cid, ch, tts, at, attempt, 0L) }
+          Ok(Some(Request::ConnectRouteSettled(key, cid, ch, tts, at, drop))) => { acted = true; settle_connect_route_in_actor(w, s, k.store.db, k.dir, k.owner, k.remoting, None, Some(k.plane), pool, pool, stop, key, cid, ch, tts, at, drop) }
+          _ => break
+        }
+      }
+      let wait_ms = if acted { 0L } else { 1L }
+      match k.plane.recv_next(wait_ms) {
         Ok(Some(host_mesh::PlaneMessage::Roster(_, reply))) => hl_roster(reply)
         Ok(Some(host_mesh::PlaneMessage::Ask(_, to, raw, _, _, reply))) => reply.tell(match self.asks(k.id, to, sched_j(raw), heard) { Ok(said) => Ok(host_mesh::PeerAnswer::of(said, None)); Err(e) => Err(e) })
-        _ => ()
-      }
-      match k.owner.box.try_recv() {
-        Ok(Some(Request::ConnectRouteChosen(key, cid, ch, tts, at, attempt))) => connect_route_chosen_in_actor(w, k.store.db, pool, pool, key, cid, ch, tts, at, attempt, 0L)
-        Ok(Some(Request::ConnectRouteSettled(key, cid, ch, tts, at, drop))) => settle_connect_route_in_actor(w, s, k.store.db, k.dir, k.owner, k.remoting, None, Some(k.plane), pool, pool, stop, key, cid, ch, tts, at, drop)
         _ => ()
       }
     }
@@ -385,7 +389,7 @@ test "handoff_files_go: what this station let through as its chat went comes aga
       debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.replace("multi-session", "single-session").to_bytes(), 384), how)
     }
     let ack : Channel[Bool] = Channel::new(4)
-    let ev = host_connects::ConnectInboundEvent::{ ..crr_event("om_1", "claude"), connect_id: "feishu-1", surface: "feishu:feishu-1", message_ts: "om-late", text: "late", ack: Some(ack) }
+    let ev = host_connects::ConnectInboundEvent::{ ..crr_event("om_1", "claude"), connect_id: "feishu-1", surface: "feishu:feishu-1", message_ts: "om-late", text: "late", ack: Some(ack), card_choices: [] }
     let taken = handle_connect_inbound(Some(w), db, owner, ev, refusal=if how == "a placement chose st1" { Some([]) } else { None })
     let live = chr_text(db, "SELECT CAST(COUNT(*) AS TEXT) AS v FROM sessions WHERE ws NOT LIKE 'handed:%'", [])
     let made = match ack.try_recv() { Ok(Some(true)) if taken && live == "1" => "new chat"; Ok(Some(false)) if !taken && live == "0" => "comes again"; _ => "chats here: " + live }

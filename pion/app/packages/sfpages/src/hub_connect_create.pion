@@ -326,8 +326,8 @@ fn hub_step_part(s : view::View, parts : (view::View) -> Unit) -> Unit {
   |> ignore
 }
 
-/// A step's foot: 取消, and its own button (`label`, while `ready`) or none ("").
-fn hub_step_foot(d : HubDraft, label : () -> String, ready : () -> Bool, go : () -> Unit) -> (view::View, () -> Unit) -> Unit {
+/// A step's foot: 取消, and its own button (`label`, while `ready`) or none (""); `in_turn`: all that says in the step.
+fn hub_step_foot(d : HubDraft, label : () -> String, ready : () -> Bool, go : () -> Unit, in_turn? : () -> Array[String]) -> (view::View, () -> Unit) -> Unit {
   fn(v, shut) {
     sf::foot_part_node(v, loc="src/sfpages/hub_connect_create.pion@stillfail")
     v.box(fn(row) {
@@ -339,11 +339,16 @@ fn hub_step_foot(d : HubDraft, label : () -> String, ready : () -> Bool, go : ()
         shut()
       }, tone=.Ghost, loc="src/sfpages/hub_connect_create.pion@stillfail") |> ignore
       sf::foot_place_node(row, fn() { label() != "" }, fn(b) {
-        sf::button_node(b, label, go, tone=.Primary, busy=fn() { d.busy.get() }, disabled=fn() { !ready() }, loc="src/sfpages/hub_connect_create.pion@stillfail") |> ignore
+        sf::button_node(b, label, go, tone=.Primary, busy=fn() { d.busy.get() }, disabled=fn() { !ready() }, in_turn?=in_turn, loc="src/sfpages/hub_connect_create.pion@stillfail") |> ignore
       }, loc="src/sfpages/hub_connect_create.pion@stillfail")
     }, loc="src/sfpages/hub_connect_create.pion@stillfail")
     |> ignore
   }
+}
+
+/// What a step's button says where what is typed is checked, then added.
+fn hub_check_says() -> Array[String] {
+  [sf::t("web-pages.connect.feishu.verify"), sf::t("web-pages.connect.addConnect")]
 }
 
 /// A new connect the Hub runs, in a dialog of its own, on `platform` (`slack` or `feishu`), opened at its first step.
@@ -702,7 +707,7 @@ fn hub_go_app(d : HubDraft) -> Unit {
       hub_go_install(d)
       hub_slack_refresh(d)
     })
-  }), left=fn() { hub_step_moved(d) }, live=fn() { (title, count, lead) })
+  }, in_turn=fn() { [sf::t("web-pages.connect.createApp"), sf::t("web-pages.connect.next")] }), left=fn() { hub_step_moved(d) }, live=fn() { (title, count, lead) })
 }
 
 /// Step 4: its app installed (through Slack's OAuth, which hands the Hub its bot token), Socket Mode's App-Level Token
@@ -844,7 +849,7 @@ fn hub_go_manual(d : HubDraft) -> Unit {
       ("settings", hub_draft_settings(d, typed(d.name))),
     ]
     hub_draft_upsert(d, more)
-  }), left=fn() { hub_step_moved(d) }, live=fn() { (title, count, lead) })
+  }, in_turn=hub_check_says), left=fn() { hub_step_moved(d) }, live=fn() { (title, count, lead) })
 }
 
 // ── Feishu ──
@@ -1107,7 +1112,7 @@ fn hub_go_feishu_app(d : HubDraft) -> Unit {
       ("settings", hub_draft_settings(d, typed(d.name))),
     ]
     hub_draft_upsert(d, more)
-  }), left=fn() { hub_step_moved(d) }, live=fn() { (title, count, lead) })
+  }, in_turn=hub_check_says), left=fn() { hub_step_moved(d) }, live=fn() { (title, count, lead) })
 }
 
 /// Whether its model control's panel is opened as it is made (a fixture's mode's `-model-pop`), once.

@@ -168,39 +168,33 @@ test "parse_acp: each line as the TypeScript read it" {
             got = s.prompted(
               text_u16_of(p.get("owner")),
               text_u16_of(p.get("text")),
-              now=Some(fn() -> Double { NOW_ACP }),
             )
           }
           None => {
-            match v.get("$resend") {
-              Some(p) => got = s.resent(text_u16_of(p.get("owner")))
+            match v.get("$inject") {
+              Some(p) => {
+                got = s.injected(
+                  text_u16_of(p.get("id")),
+                  is_bool_true(p.get("takeOver")),
+                  text_u16_of(p.get("text")),
+                )
+              }
               None => {
-                match v.get("$inject") {
-                  Some(p) => {
-                    got = s.injected(
-                      text_u16_of(p.get("id")),
-                      is_bool_true(p.get("takeOver")),
-                      text_u16_of(p.get("text")),
-                    )
-                  }
-                  None => {
-                    match v.get("$session") {
-                      Some(js_json::JValue::Str(id)) => s.session = id
-                      _ => {
-                        match v.get("$opened") {
-                          Some(o) => s.opened(resumed=is_bool_true(o.get("resumed")))
+                match v.get("$session") {
+                  Some(js_json::JValue::Str(id)) => s.session = id
+                  _ => {
+                    match v.get("$opened") {
+                      Some(_) => s.opened()
+                      None => {
+                        match v.get("$aborting") {
+                          Some(_) => s.turn.aborting = true
                           None => {
-                            match v.get("$aborting") {
-                              Some(_) => s.turn.aborting = true
+                            match v.get("$cut") {
+                              Some(_) => got = s.cut_short()
                               None => {
-                                match v.get("$cut") {
-                                  Some(_) => got = s.cut_short()
-                                  None => {
-                                    let said = s.line_with(v, fn() -> Double { NOW_ACP }, acp_fmt_num)
-                                    got = said.events
-                                    read = said.node
-                                  }
-                                }
+                                let said = s.line_with(v, fn() -> Double { NOW_ACP }, acp_fmt_num)
+                                got = said.events
+                                read = said.node
                               }
                             }
                           }
@@ -225,59 +219,11 @@ test "parse_acp: each line as the TypeScript read it" {
   }
 }
 
-test "parse_acp: what a crash reads again as the TypeScript read it" {
-  let replays = replays_said()
-  for at in 0..<replays.length() {
-    let (lines, result) = replays[at]
-    match expand_acp(parsed_acp(lines)) {
-      js_json::JValue::Arr(all) => {
-        if all.length() == 0 {
-          panic("empty replay")
-        }
-        let (flavor, kept_flag, from_id) = match all[0] {
-          js_json::JValue::Arr(hdr) => {
-            if hdr.length() == 3 {
-              match (hdr[0], hdr[1], hdr[2]) {
-                (js_json::JValue::Str(fl), js_json::JValue::Bool(k), js_json::JValue::Str(fid)) => {
-                  (js_json::sanitize_str(fl), k, fid)
-                }
-                _ => panic("bad replay header")
-              }
-            } else {
-              panic("bad replay header length")
-            }
-          }
-          _ => panic("not replay header")
-        }
-        let replay = Replay::new(flavor, kept_flag, from_id)
-        for i in 1..<all.length() {
-          replay.line_with(all[i], acp_fmt_num)
-        }
-        let usages = replay.finish_with(fn() -> Double { NOW_ACP }, acp_fmt_num)
-        let session = replay.session()
-        let opened_val = match replay.opened() {
-          Some(o) => o
-          None => js_json::JValue::Null
-        }
-        let got = live_wire::obj([
-          ("session", live_wire::jstr_u16(session.session)),
-          ("turn", session.turn.json()),
-          ("live", session.state()),
-          ("opened", opened_val),
-          ("usages", js_json::JValue::Arr(usages)),
-        ])
-        same_acp("replay", at, got, result)
-      }
-      _ => panic("not lines")
-    }
-  }
-}
-
 test "parse_acp: lone surrogate round-trip preserves distinct \\ud800 and \\ud801" {
   let s = Session::new("agy", true)
   s.session = js_json::utf16_units("s-1")
-  s.opened(resumed=false)
-  let _ = s.prompted(js_json::utf16_units("prompt:p1"), [0x68, 0x69, 0xD800], now=Some(fn() -> Double { NOW_ACP }))
+  s.opened()
+  let _ = s.prompted(js_json::utf16_units("prompt:p1"), [0x68, 0x69, 0xD800])
   let _ = s.line_with(
     parsed_acp("{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s-1\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"t\\ud800\",\"title\":\"Run mcp_stillfail_a\\ud800\",\"status\":\"in_progress\",\"rawInput\":{}}}}"),
     fn() -> Double { NOW_ACP },
@@ -288,14 +234,11 @@ test "parse_acp: lone surrogate round-trip preserves distinct \\ud800 and \\ud80
     fn() -> Double { NOW_ACP },
     acp_fmt_num,
   )
-  let sb = StringBuilder::new()
-  js_json::write_utf8_with_num(sb, s.state(), acp_fmt_num)
-  let snap_s = sb.to_string()
+  let snap_s = js_json::stringify_with_num(s.state(), acp_fmt_num)
   let again = Session::of_state("agy", true, Some(s.turn.json()), Some(parsed_acp(snap_s)))
-  let sb2 = StringBuilder::new()
-  js_json::write_utf8_with_num(sb2, again.state(), acp_fmt_num)
-  if sb2.to_string() != snap_s {
-    panic("acp state roundtrip mismatch:\n got  " + sb2.to_string() + "\n want " + snap_s)
+  let again_s = js_json::stringify_with_num(again.state(), acp_fmt_num)
+  if again_s != snap_s {
+    panic("acp state roundtrip mismatch:\n got  " + again_s + "\n want " + snap_s)
   }
   // Completing t\ud800 must leave t\ud801 open
   let res = again.line_with(
@@ -338,15 +281,14 @@ test "parse_acp: with_field replaces only first duplicate key in hermes_update" 
   }
 }
 
-test "parse_acp: kept transcript, Replay::finish_with, plan_of, and under_parent preserve lone surrogates" {
+test "parse_acp: kept transcript, plan_of, and under_parent preserve lone surrogates" {
   // 1. kept transcript: user + take + flush + tool result
   let s = Session::new("agy", true)
   s.session = [0x73, 0xD800]
-  s.opened(resumed=false)
+  s.opened()
   let p_evs = s.prompted(
     js_json::utf16_units("prompt:p1"),
     [0x75, 0xD800],
-    now=Some(fn() -> Double { NOW_ACP }),
   )
   let p_s = js_json::stringify_with_num(js_json::JValue::Arr(p_evs), acp_fmt_num)
   if !p_s.contains("\"type\":\"user\",\"text\":\"u\\ud800\"") {
@@ -381,8 +323,8 @@ test "parse_acp: kept transcript, Replay::finish_with, plan_of, and under_parent
   // 3. under_parent via Grok subagent_spawned + child update preserves lone surrogates in child & parent
   let g = Session::new("grok", false)
   g.session = js_json::utf16_units("g-1")
-  g.opened(resumed=false)
-  let _ = g.prompted(js_json::utf16_units("prompt:g1"), js_json::utf16_units("go"), now=Some(fn() -> Double { NOW_ACP }))
+  g.opened()
+  let _ = g.prompted(js_json::utf16_units("prompt:g1"), js_json::utf16_units("go"))
   let _ = g.line_with(
     parsed_acp("{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"g-1\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"p\\ud800\",\"title\":\"spawn\",\"status\":\"in_progress\",\"rawInput\":{}}}}"),
     fn() -> Double { NOW_ACP },
@@ -403,19 +345,6 @@ test "parse_acp: kept transcript, Replay::finish_with, plan_of, and under_parent
   !sub_s.contains("\"parent\":\"call:p\\ud800\"") ||
   !sub_s.contains("\"text\":\"sub\\udc00\"") {
     panic("under_parent lost lone surrogate: " + sub_s)
-  }
-
-  // 4. Replay::finish_with preserves lone surrogate in session, said, and calls
-  let r = Replay::new("agy", true, [])
-  r.line_with(parsed_acp("{\"jsonrpc\":\"2.0\",\"id\":\"open\",\"result\":{\"sessionId\":\"rs\\ud800\"}}"), acp_fmt_num)
-  r.line_with(
-    parsed_acp("{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"rs\\ud800\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"part\\ud801\"}}}}"),
-    acp_fmt_num,
-  )
-  let _ = r.finish_with(fn() -> Double { NOW_ACP }, acp_fmt_num)
-  let rs = js_json::stringify_with_num(r.session().state(), acp_fmt_num)
-  if !rs.contains("\"session\":\"rs\\ud800\"") || !rs.contains("\"text\":\"part\\ud801\"") {
-    panic("Replay::finish_with lost lone surrogate: " + rs)
   }
 }
 

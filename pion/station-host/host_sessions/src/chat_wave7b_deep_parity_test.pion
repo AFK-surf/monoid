@@ -4,8 +4,6 @@ import "host_http"
 import "host_mesh"
 import "host_runtime"
 import "host_upkeep"
-import "sessions_actors"
-import "sessions_core"
 import "sql_db"
 import "station_common"
 import "station_drivers"
@@ -277,24 +275,9 @@ test "parity(chat-create-opener): full multi-turn U1 -> finish -> U2 -> local ch
   )
   debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(10,?1,'cl',100)", [base_codec::json_str(key)]).is_ok(), "join thread")
 
-  let mem = sessions_core::MemHostTransport::new()
-  let host = sessions_core::SessionHost::for_test(mem)
-  let hub_gen = sessions_core::HubGen::new(host, 0)
-  let sdb = sessions_actors::StoreDb::new(
-    fn(sql : String, params : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] { db.all(sql, params) },
-    fn(sql : String, params : Array[base_codec::Json]) -> Result[Int, sql_db::SqlError] { db.run(sql, params) },
-    fn(body : (sessions_actors::StoreDb) -> Result[base_codec::Json, sql_db::SqlError]) -> Result[base_codec::Json, sql_db::SqlError] {
-      db.tx(fn(t : sql_db::Db) -> Result[base_codec::Json, sql_db::SqlError] {
-        let tx_sdb = sessions_actors::StoreDb::new(
-          fn(s : String, p : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] { t.all(s, p) },
-          fn(s : String, p : Array[base_codec::Json]) -> Result[Int, sql_db::SqlError] { t.run(s, p) },
-          fn(_b : (sessions_actors::StoreDb) -> Result[base_codec::Json, sql_db::SqlError]) -> Result[base_codec::Json, sql_db::SqlError] { Err(sql_db::sql_error(1, "nested tx")) },
-        )
-        body(tx_sdb)
-      })
-    },
-  )
-  let gen = sessions_actors::ActorsGen::new_with_store(host, hub_gen, "/", sessions_actors::ActorRunHandlers::stub(), Some(sdb))
+  let write = fn(at : Double, name : String, args : Array[base_codec::Json]) -> Unit {
+    debug_assert(turn_store_write(db, dir, name, args, at) is Ok(Some(_)), name)
+  }
   let cloud = parity_cloud("ws1", "st1")
   let no_preset = fn(_ : String, _ : Option[String]) -> Option[base_codec::Json] { None }
   let pick_prof = fn(_ : String, _ : String, rt : String, _ : Option[String]) -> Result[station_drivers::Profile, sql_db::SqlError] {
@@ -308,12 +291,10 @@ test "parity(chat-create-opener): full multi-turn U1 -> finish -> U2 -> local ch
   let b1 = match pending_batches(db, InboxNotices::new()) { Ok(bs) => bs; Err(e) => panic(e.message) }
   let p1 = match b1[0].person { Some(p) => p; None => panic("batch 1 person missing") }
   debug_assert(b1.length() == 1 && p1.ends_with("U1"), "batch 1 person ends with U1: " + p1)
-  gen.gen.counters.now = 1000.0
   let by1 = base_codec::json_obj([("profile", base_codec::json_str("cc")), ("thread", base_codec::json_int(10)), ("person", base_codec::json_str(p1))])
-  debug_assert(gen.local_store_with_db(sdb, "startTurnFor", [base_codec::json_str("turn-u1"), base_codec::json_str(key), base_codec::json_str("message"), by1]).is_ok(), "startTurnFor U1")
+  write(1000.0, "startTurnFor", [base_codec::json_str("turn-u1"), base_codec::json_str(key), base_codec::json_str("message"), by1])
   debug_assert(db.run("DELETE FROM deliveries WHERE session=?1 AND thread=10 AND n=1", [base_codec::json_str(key)]).is_ok(), "consume u1")
-  gen.gen.counters.now = 1500.0
-  debug_assert(gen.local_store_with_db(sdb, "endTurn", [base_codec::json_str("turn-u1"), base_codec::json_str("completed"), base_codec::json_null()]).is_ok(), "endTurn U1")
+  write(1500.0, "endTurn", [base_codec::json_str("turn-u1"), base_codec::json_str("completed"), base_codec::json_null()])
 
   // 2. U2 replies -> pending_batches extracts slack:cl:U2 -> startTurnFor records asker.
   debug_assert(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(10,2,'message','101.1','person','U2','<@UBOT> and build android',2000)", []).is_ok(), "u2 msg")
@@ -321,9 +302,8 @@ test "parity(chat-create-opener): full multi-turn U1 -> finish -> U2 -> local ch
   let b2 = match pending_batches(db, InboxNotices::new()) { Ok(bs) => bs; Err(e) => panic(e.message) }
   let asker = match b2[0].person { Some(p) => p; None => panic("batch 2 person missing") }
   debug_assert(b2.length() == 1 && asker != "U1" && asker.ends_with("U2"), "batch 2 person ends with U2: " + asker)
-  gen.gen.counters.now = 2000.0
   let by2 = base_codec::json_obj([("profile", base_codec::json_str("cc")), ("thread", base_codec::json_int(10)), ("person", base_codec::json_str(asker))])
-  debug_assert(gen.local_store_with_db(sdb, "startTurnFor", [base_codec::json_str("turn-u2"), base_codec::json_str(key), base_codec::json_str("message"), by2]).is_ok(), "startTurnFor U2")
+  write(2000.0, "startTurnFor", [base_codec::json_str("turn-u2"), base_codec::json_str(key), base_codec::json_str("message"), by2])
   debug_assert(latest_turn_person(db, key) is Ok(Some(got_asker)) && got_asker == asker, "latest_turn_person is asker")
 
   // 3. Local chat_create opens child for asker.
@@ -370,9 +350,13 @@ test "parity(chat-create-opener): full multi-turn U1 -> finish -> U2 -> local ch
   debug_assert(peer_res.is_ok(), "create_peer_chat_with ok")
   debug_assert(remote_created_by == asker, "create_peer_chat_with must send createdBy=asker (" + asker + "), got " + remote_created_by)
 
-  // 5. Background turn continues with previous person (asker).
-  gen.gen.counters.now = 3000.0
-  debug_assert(gen.local_store_with_db(sdb, "startTurn", [base_codec::json_str("background-1"), base_codec::json_str(key), base_codec::json_str("background")]).is_ok(), "startTurn background")
+  // 5. Background turn, nobody said to have started it, continues with previous person (asker).
+  let by_none = base_codec::json_obj([("profile", base_codec::json_null()), ("person", base_codec::json_null()), ("thread", base_codec::json_null())])
+  write(3000.0, "startTurnFor", [base_codec::json_str("background-1"), base_codec::json_str(key), base_codec::json_str("background"), by_none])
+  match db.first("SELECT person FROM turns WHERE id='background-1'", []) {
+    Ok(Some(r)) => debug_assert(text_column(r, "person") == asker, "background turn's person must be asker, got " + text_column(r, "person"))
+    _ => panic("background-1 missing")
+  }
   let a_ios = match base_codec::json_parse("{\"for\":\"me\",\"key\":\"ios\",\"text\":\"build ios\",\"runtime\":\"claude\"}") { Ok(j) => j; Err(e) => panic(e) }
   debug_assert(create_chat_in_db(db, dir, key, a_ios, 3100L, parity_words(), cloud, no_preset, pick_prof, mk).is_ok(), "create ios")
   match db.first("SELECT t.created_by AS tby FROM opened_chats o JOIN threads t ON t.home=o.child WHERE o.parent=?1 AND o.key='ios'", [base_codec::json_str(key)]) {
@@ -381,9 +365,7 @@ test "parity(chat-create-opener): full multi-turn U1 -> finish -> U2 -> local ch
   }
 
   // 6. Automated job turn stores `system:auto` and is passed over by latest_turn_person.
-  gen.gen.counters.now = 4000.0
-  let by_job = base_codec::json_obj([("profile", base_codec::json_null()), ("person", base_codec::json_null()), ("thread", base_codec::json_null())])
-  debug_assert(gen.local_store_with_db(sdb, "startTurnFor", [base_codec::json_str("job-1"), base_codec::json_str(key), base_codec::json_str("job"), by_job]).is_ok(), "startTurnFor job")
+  write(4000.0, "startTurnFor", [base_codec::json_str("job-1"), base_codec::json_str(key), base_codec::json_str("job"), by_none])
   match db.first("SELECT person FROM turns WHERE id='job-1'", []) {
     Ok(Some(r)) => debug_assert(text_column(r, "person") == "system:auto", "job turn person must be system:auto, got " + text_column(r, "person"))
     _ => panic("job-1 missing")
@@ -391,9 +373,8 @@ test "parity(chat-create-opener): full multi-turn U1 -> finish -> U2 -> local ch
   debug_assert(latest_turn_person(db, key) is Ok(Some(got_after_job)) && got_after_job == asker, "latest_turn_person skips system:auto")
 
   // 7. Legacy NULL-person turn after asker is passed over.
-  gen.gen.counters.now = 5000.0
   let by_old = base_codec::json_obj([("profile", base_codec::json_null()), ("person", base_codec::json_str("x")), ("thread", base_codec::json_null())])
-  debug_assert(gen.local_store_with_db(sdb, "startTurnFor", [base_codec::json_str("old-1"), base_codec::json_str(key), base_codec::json_str("input"), by_old]).is_ok(), "startTurnFor old-1")
+  write(5000.0, "startTurnFor", [base_codec::json_str("old-1"), base_codec::json_str(key), base_codec::json_str("input"), by_old])
   debug_assert(db.run("UPDATE turns SET person=NULL WHERE id='old-1'", []).is_ok(), "null old-1")
   debug_assert(latest_turn_person(db, key) is Ok(Some(got_after_null)) && got_after_null == asker, "latest_turn_person skips NULL")
   let a_web = match base_codec::json_parse("{\"for\":\"me\",\"key\":\"web\",\"text\":\"build web\",\"runtime\":\"claude\"}") { Ok(j) => j; Err(e) => panic(e) }

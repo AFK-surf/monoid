@@ -1,4 +1,5 @@
 import "dmath"
+import "signals"
 import "ui"
 
 // keys_record_node height scaling with system font scale: 1.0x and 1.3x keep exact keys_record_h (30pt),
@@ -27,4 +28,29 @@ test "keys_node: 1.0x and 1.3x keep exact 30pt record button; 2.0x scales height
   if !(h2 > keys_record_h) { panic("assertion failed at keys_node_wbtest.mbt:38: 2.0x keys_record height grew: \{dmath::format_double_shortest(h2)}") }
   if !(t.fixed_outgrown() == []) { panic("assert_eq failed at keys_node_wbtest.mbt:39: 2.0x fixed_outgrown") }
   if !(t.squeeze_faults() == []) { panic("assert_eq failed at keys_node_wbtest.mbt:40: 2.0x squeeze_faults") }
+}
+
+///|
+test "keys_node: pressed, its button says to press the new keys where it stood, as wide as it was, and on a line too narrow for that too" {
+  let (keys, asks) = ("Cmd+Enter", "Press the new keys for it now")
+  for room in [600.0, 180.0] {
+    let recording = signals::signal(false)
+    let t = ui::Tester::new(fn(_c) { }, w=room, h=200.0, platform=0, loc="src/controls/keys_node_wbtest.mbt:46:11-46:69@ui")
+    ui::set_view_app(fn(root) {
+      keys_row_node(root, fn() { "Send" }, fn() { keys }, fn() { false }, fn() { recording.get() }, fn() { recording.set(true) }, fn() { false }, fn() { }, fn() { "Reset" }, fn() { asks }, loc="src/controls/keys_node_wbtest.mbt:48:7-48:9@ui")
+    }, theme=ui_theme_now)
+    t.run_for(ui::move_most_ms)
+    let at = t.get(.Button, label="Send").rect
+    if t.rect_of(keys) is Option::None { panic("\{room} wide: \{keys} not drawn") }
+    t.click(.Button, label="Send")
+    let end = t.time() + ui::move_most_ms
+    while t.time() < end {
+      t.frame()
+      let now = t.get(.Button, label="Send").rect
+      if now != at { panic("\{room} wide: \{at.2}x\{at.3} at \{at.0},\{at.1}, then \{now.2}x\{now.3} at \{now.0},\{now.1}") }
+    }
+    if t.rect_of(keys) is Some(_) { panic("\{room} wide: \{keys} still drawn as it records") }
+    let whole = ui::host_words_measure(asks, ui::style_words(keys_record_words), -1.0, 1.0).0
+    if (at.2 + 0.5 >= whole + 2.0 * keys_record_x) != (room > 500.0) { panic("\{room} wide: \{asks} \{whole} wide in \{at.2}") }
+  }
 }

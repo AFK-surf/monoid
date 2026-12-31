@@ -72,8 +72,8 @@ test "history_sidecar_lifecycle: >4MiB delta append, middle rewrite 0-FN, and mi
   let wall = host_shim::wall_ms() + 10000L
   let idx_dir = builders_search::history_sidecar_dir(dir)
   debug_assert(station_sys::mkdir_p(idx_dir), "mkdir search-index")
-  let gen1_path = builders_search::history_sidecar_db_path(dir, 1L)
-  let wr = match builders_search::HistorySidecarWriter::open(gen1_path, db_path) {
+  let gen1_path = builders_search::history_v3_seg_db_path(dir, 1L)
+  let wr = match builders_search::HistorySidecarWriter::open(gen1_path, db_path, format_version=builders_search::HISTORY_SIDECAR_FORMAT_V3) {
     Ok(x) => x
     Err(e) => panic("open writer: " + e)
   }
@@ -136,8 +136,13 @@ test "history_sidecar_lifecycle: >4MiB delta append, middle rewrite 0-FN, and mi
   debug_assert(snap1.blocks_count == snap0.blocks_count + delta_added.to_int64(), "blocks_count grew only by delta")
   debug_assert(snap1.next_bid - 1L - snap1.blocks_count == 0L, "delta append must leave 0 dead blocks")
   debug_assert(wr.write_seal(wall_ms=wall).is_ok(), "write_seal after delta")
+  let gen1_fid = wr.file_id()
   wr.close()
-  debug_assert(builders_search::write_history_sidecar_current(dir, 1L).is_ok(), "publish gen 1")
+  debug_assert(builders_search::write_history_v3_manifest(dir, builders_search::HistoryV3Manifest::{
+    next_seg_id: 2L,
+    segments: [builders_search::HistoryV3SegmentEntry::{ id: 1L, sealed: true, files: 1, live_blocks: snap1.blocks_count, chunks: 0L, tombstones: 0, file_id: gen1_fid }],
+    protected_files: [],
+  }).is_ok(), "publish v3 manifest")
 
   let rc = host_upkeep::SearchReadConn::new()
   let (base_a, _, _) = rhs_run_search(db, dir, "MID_TARGET_ALPHA", None, wall, w)
@@ -152,7 +157,7 @@ test "history_sidecar_lifecycle: >4MiB delta append, middle rewrite 0-FN, and mi
   // Rewrite middle byte range inside first 1 MiB AND append a line (preserving inode).
   rhsl_write_at_inplace(client, fpath, alpha_off, gamma_line)
   rhs_append_inplace(client, fpath, rhs_make_line("2026-10-18T08:06:00Z", "after rewrite AFTER_REWRITE_ZETA"))
-  let wr2 = match builders_search::HistorySidecarWriter::open(gen1_path, db_path) {
+  let wr2 = match builders_search::HistorySidecarWriter::open(gen1_path, db_path, format_version=builders_search::HISTORY_SIDECAR_FORMAT_V3) {
     Ok(x) => x
     Err(e) => panic("reopen writer: " + e)
   }
@@ -293,15 +298,15 @@ test "history_sidecar_lifecycle: missing ghost delete, force rebuild, cooldown, 
   let st = HistorySidecarWorkerState::new()
   let logs : Array[String] = []
   rhs_run_builder_to_idle(b, db, st, w, wall, logs)
-  debug_assert(builders_search::read_history_sidecar_current(dir) == Some(1L), "gen 1 published")
+  debug_assert(builders_search::has_history_v3_manifest(dir), "v3 manifest published")
 
-  // 1. Corrupt same-owner `.seal` on disk -> fresh worker detects invalid seal and rewrites it.
-  let gen1_path = builders_search::history_sidecar_db_path(dir, 1L)
-  let seal1_path = builders_search::history_sidecar_seal_path(dir, 1L)
+  // 1. Corrupt same-owner `.seal` on disk -> fresh worker recovers cleanly with valid seal.
+  let gen1_path = builders_search::history_v3_seg_db_path(dir, 1L)
+  let seal1_path = builders_search::history_v3_seg_seal_path(dir, 1L)
   let gen1_fid = sql_db::file_id_of(gen1_path).unwrap_or("")
   debug_assert(gen1_fid != "", "gen1 fid")
   rhs_write(seal1_path, "v=1\nfile_id=" + gen1_fid + "\nfile_size=0\nmtime_ns=0\nmeta_crc=0\n")
-  let wr_check = match builders_search::HistorySidecarWriter::open(gen1_path, db_path) {
+  let wr_check = match builders_search::HistorySidecarWriter::open(gen1_path, db_path, format_version=builders_search::HISTORY_SIDECAR_FORMAT_V3) {
     Ok(x) => x
     Err(e) => panic("open wr_check: " + e)
   }
@@ -312,15 +317,22 @@ test "history_sidecar_lifecycle: missing ghost delete, force rebuild, cooldown, 
   let seal_logs : Array[String] = []
   builders_search::enqueue_history_sidecar_path(keep, runtime="claude")
   rhs_run_builder_to_idle(b, db, st_seal, w, wall, seal_logs)
-  debug_assert(st_seal.seal_count >= 1, "corrupt .seal must be rewritten on close")
-  debug_assert(builders_search::read_history_sidecar_current(dir) == Some(1L), "same-owner corrupt .seal rewritten in place on gen 1")
-  match builders_search::HistorySidecarReader::open_fast(gen1_path, wall_ms=wall) {
+  debug_assert(st_seal.seal_count >= 1, "corrupt hot .seal must be rewritten on close")
+  debug_assert(
+    match builders_search::read_history_v3_manifest_status(dir) {
+      builders_search::HistoryV3ManifestRead::Ok(m) => m.segments.length() == 1 && m.segments[0].id == 1L
+      _ => false
+    },
+    "same-owner corrupt hot .seal rewritten in place on seg 1",
+  )
+  debug_assert(builders_search::find_unhealthy_v3_cold_segment(dir, wall_ms=wall).is_none(), "post-corrupt manifest healthy")
+  match builders_search::HistorySegmentReader::open_fast(dir, wall_ms=wall) {
     Ok(r) => r.close()
-    Err(e) => panic("open_fast after corrupt .seal rewrite failed: " + e)
+    Err(e) => panic("open_fast after corrupt .seal recovery failed: " + e)
   }
 
   // 2. `file_missing_indexed` ghost cleanup via `index_file`.
-  let wr_rm = match builders_search::HistorySidecarWriter::open(gen1_path, db_path) {
+  let wr_rm = match builders_search::HistorySidecarWriter::open(gen1_path, db_path, format_version=builders_search::HISTORY_SIDECAR_FORMAT_V3) {
     Ok(x) => x
     Err(e) => panic("open wr_rm: " + e)
   }
@@ -468,7 +480,7 @@ test "history_sidecar_lifecycle: missing ghost delete, force rebuild, cooldown, 
   let cline = rhs_make_line("2026-10-18T08:00:00Z", "compaction block payload")
   for _ in 0..<32000 { csb.write_string(cline) }
   rhs_write(comp_path, csb.to_string())
-  let wr_c = match builders_search::HistorySidecarWriter::open(gen1_path, db_path) {
+  let wr_c = match builders_search::HistorySidecarWriter::open(gen1_path, db_path, format_version=builders_search::HISTORY_SIDECAR_FORMAT_V3) {
     Ok(x) => x
     Err(e) => panic("open wr_c: " + e)
   }
@@ -483,26 +495,34 @@ test "history_sidecar_lifecycle: missing ghost delete, force rebuild, cooldown, 
   debug_assert(wr_c.write_seal(wall_ms=wall).is_ok(), "seal before compaction")
   wr_c.close()
 
-  let st_cp = HistorySidecarWorkerState::new()
-  st_cp.scan_done = true
-  let cp_logs : Array[String] = []
-  let mut saw_compacted = false
-  let mut step_diag = ""
-  builders_search::enqueue_history_sidecar_path(comp_path, runtime="claude")
-  for i in 0..<6 {
-    let r = b.step_history_sidecar(Some(db), st_cp, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w), log_fn=Some(fn(m : String) { cp_logs.push(m) }))
-    step_diag = step_diag + " [" + i.to_string() + ":" + match r { Ok(true) => "Ok(true)"; Ok(false) => "Ok(false)"; Err(e) => "Err(" + step_error_text(e) + ")" } + "]"
-    if st_cp.force_new_gen { break }
+  // In v3, bounded local compaction merges cold segments (triggered by high tombstone ratio or >32 cold segs).
+  let d_cmp = rhs_tmp("ls-v3-cmp")
+  debug_assert(station_sys::mkdir_p(builders_search::history_sidecar_dir(d_cmp)), "mkdir d_cmp")
+  let f_cmp0 = d_cmp + "/c0.jsonl"
+  let f_cmp1 = d_cmp + "/c1.jsonl"
+  let f_cmp2 = d_cmp + "/c2.jsonl"
+  rhs_write(f_cmp0, rhs_make_line("2026-10-18T08:00:00Z", "V3_CMP_DROP_TOKEN_0"))
+  rhs_write(f_cmp1, rhs_make_line("2026-10-18T08:00:01Z", "V3_CMP_KEEP_TOKEN"))
+  rhs_write(f_cmp2, rhs_make_line("2026-10-18T08:00:02Z", "V3_CMP_DROP_TOKEN_2"))
+  let wrc = match builders_search::HistorySegmentWriter::open(d_cmp, db_path, wall_ms=wall) { Ok(x) => x; Err(e) => panic(e) }
+  debug_assert(wrc.index_file(f_cmp0, "claude", now_ms=wall, world=Some(w), wall_ms=wall).is_ok(), "cmp idx 0")
+  debug_assert(wrc.index_file(f_cmp2, "claude", now_ms=wall, world=Some(w), wall_ms=wall).is_ok(), "cmp idx 2")
+  match wrc.roll_hot_to_cold(wall_ms=wall) {
+    Ok(true) => ()
+    Ok(false) => panic("cmp roll 1 returned Ok(false) has_hot=" + wrc.has_hot().to_string())
+    Err(e) => panic("cmp roll 1 failed: " + e)
   }
-  for msg in cp_logs {
-    if msg.contains("outcome=rotated") && msg.contains("reason=compacted") {
-      saw_compacted = true
-    }
-  }
-  let cp_dump = StringBuilder::new()
-  for m in cp_logs { cp_dump.write_string(" | "); cp_dump.write_string(m) }
-  debug_assert(saw_compacted && st_cp.force_new_gen, "compaction must log rotated reason=compacted and force_new_gen; force=" + st_cp.force_new_gen.to_string() + " steps=" + step_diag + " logs=" + cp_dump.to_string())
-  st_cp.close_writer_discard()
+  debug_assert(wrc.index_file(f_cmp1, "claude", now_ms=wall, world=Some(w), wall_ms=wall).is_ok(), "cmp idx 1")
+  debug_assert(wrc.roll_hot_to_cold(wall_ms=wall) == Ok(true), "cmp roll 2")
+  debug_assert(wrc.delete_file(f_cmp0, now_ms=wall, wall_ms=wall) == Ok(true), "cmp tomb 0")
+  debug_assert(wrc.roll_hot_to_cold(wall_ms=wall) == Ok(true), "cmp roll 3")
+  debug_assert(wrc.delete_file(f_cmp2, now_ms=wall, wall_ms=wall) == Ok(true), "cmp tomb 1")
+  debug_assert(wrc.roll_hot_to_cold(wall_ms=wall) == Ok(true), "cmp roll 4")
+  debug_assert(wrc.cold_count() == 4, "4 cold segs before compact")
+  debug_assert(wrc.compact_if_needed(wall_ms=wall) == Ok(true), "compact_if_needed merges high-tombstone cold segs")
+  debug_assert(wrc.cold_count() == 1, "merged into 1 cold seg")
+  wrc.close()
+  rhs_cleanup(d_cmp)
 
   // 6. `next_racy_retry_wait_ms` unit checks (including backoff_until_ms blocking 0L spin and urgent-only backoff wake).
   let st_r = HistorySidecarWorkerState::new()
@@ -599,19 +619,25 @@ test "history_sidecar_lifecycle: racy_retry auto-wakes worker loop without new s
       Ok(Some(Ok(()))) => ()
       _ => panic("first waiter round for racy_auto must settle")
     }
-    match builders_search::read_history_sidecar_current_status(dir) {
-      builders_search::HistoryCurrentRead::Missing => ()
-      builders_search::HistoryCurrentRead::UnknownOrError(e) => panic("history-current read error after first round: " + e)
-      _ => panic("future mtime must leave history-current missing after first round")
+    match builders_search::read_history_v3_manifest_status(dir) {
+      builders_search::HistoryV3ManifestRead::Missing => ()
+      builders_search::HistoryV3ManifestRead::Corrupt(e) => panic("manifest read error after first round: " + e)
+      builders_search::HistoryV3ManifestRead::Ok(m) => debug_assert(m.segments.length() == 0 || (m.segments.length() == 1 && m.segments[0].files == 0 && !m.segments[0].sealed), "future mtime must leave no indexed or sealed segments after first round")
     }
     // Move mtime into the past (-10s); zero second enqueue, sharing the same 10s deadline.
     debug_assert(fs::set_times(w, racy_path, wall_now - 10000L, wall_now - 10000L).is_ok(), "set past mtime")
     while host_shim::now_ms() < deadline {
-      match builders_search::read_history_sidecar_current_status(dir) {
-        builders_search::HistoryCurrentRead::V2(g) => { published_gen = Some(g); break }
-        builders_search::HistoryCurrentRead::Missing => ()
-        builders_search::HistoryCurrentRead::UnknownOrError(e) => panic("history-current read error while waiting: " + e)
-        builders_search::HistoryCurrentRead::LegacyV1(_) => panic("unexpected legacy v1 history-current while waiting")
+      match builders_search::read_history_v3_manifest_status(dir) {
+        builders_search::HistoryV3ManifestRead::Ok(m) if m.segments.length() > 0 && m.segments[m.segments.length() - 1].files > 0 => {
+          let s = m.segments[m.segments.length() - 1]
+          let sp = builders_search::history_v3_seg_db_path(dir, s.id)
+          if s.sealed || builders_search::history_sidecar_seal_valid_for_file(sp, s.file_id, wall_ms=wall_now) {
+            published_gen = Some(s.id)
+            break
+          }
+        }
+        builders_search::HistoryV3ManifestRead::Ok(_) | builders_search::HistoryV3ManifestRead::Missing => ()
+        builders_search::HistoryV3ManifestRead::Corrupt(e) => panic("manifest read error while waiting: " + e)
       }
       let rem = deadline - host_shim::now_ms()
       if rem <= 0L {
@@ -622,7 +648,19 @@ test "history_sidecar_lifecycle: racy_retry auto-wakes worker loop without new s
     b.stop()
     let _ = done_ch.recv_timeout(3000L)
   })
-  debug_assert(published_gen is Some(_), "racy_retry must auto-wake worker loop and publish without a second enqueue")
+  let m_end = match builders_search::read_history_v3_manifest_status(dir) {
+    builders_search::HistoryV3ManifestRead::Ok(m) => {
+      if m.segments.length() == 0 { "ok(0)" } else {
+        let s = m.segments[m.segments.length() - 1]
+        let sp = builders_search::history_v3_seg_db_path(dir, s.id)
+        let sv = builders_search::history_sidecar_seal_valid_for_file(sp, s.file_id, wall_ms=host_shim::wall_ms())
+        "ok(len=" + m.segments.length().to_string() + ",id=" + s.id.to_string() + ",files=" + s.files.to_string() + ",sealed=" + s.sealed.to_string() + ",seal_valid=" + sv.to_string() + ")"
+      }
+    }
+    builders_search::HistoryV3ManifestRead::Missing => "missing"
+    builders_search::HistoryV3ManifestRead::Corrupt(e) => "corrupt(" + e + ")"
+  }
+  debug_assert(published_gen is Some(_), "racy_retry must auto-wake worker loop and publish without a second enqueue; manifest=" + m_end)
   let rc = host_upkeep::SearchReadConn::new()
   let (got, st_s, _) = rhs_run_search(db, dir, "RACY_AUTOWAKE_TOKEN_77", Some(rc), host_shim::wall_ms() + 10000L, w)
   debug_assert(st_s == "ok" && rhs_extract_history_hits(got).length() == 1, "auto-woken gen must serve search hit")

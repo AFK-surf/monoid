@@ -1667,11 +1667,10 @@ export function createPionRuntime(options = {}) {
   function pion_str_slice(s, start, end) {
     const ps = pNum(s);
     syncViews();
-    const len = Number(dv.getBigInt64(ps, true));
-    let a = Number(start), b = Number(end);
-    if (a < 0) a = 0;
-    if (b > len) b = len;
-    if (b < a) b = a;
+    const len = ps ? dv.getBigInt64(ps, true) : 0n;
+    const st = BigInt(start), en = BigInt(end);
+    if (!ps || st < 0n || st > en || en > len) pionDie("slice out of bounds");
+    const a = Number(st), b = Number(en);
     const n = b - a;
     const obj = pion_alloc_uninit(8 + n + 1, TAG_STRING, 0n);
     const dst = pNum(obj);
@@ -2091,6 +2090,22 @@ export function createPionRuntime(options = {}) {
       const dst = Number(dv.getBigInt64(pd + 16, true));
       const src = pNum(srcData);
       u8.copyWithin(dst + Number(doff), src + Number(so), src + Number(so) + ni);
+    }
+  }
+
+  function pion_bytes_fill(dstObj, dstOff, len, val) {
+    const doff = BigInt(dstOff), n = BigInt(len);
+    const pd = pNum(dstObj);
+    syncViews();
+    const dl = pd ? dv.getBigInt64(pd, true) : 0n;
+    if (!pd || n < 0n || doff < 0n || doff > dl || n > dl - doff) {
+      pion_panic_oob(doff < 0n ? doff : (n < 0n ? n : doff + n), dl);
+    }
+    if (dv.getBigInt64(pd + 8, true) < 0n) pionDie("cannot mutate read-only mmap Bytes");
+    const ni = Number(n);
+    if (ni > 0) {
+      const dst = Number(dv.getBigInt64(pd + 16, true)) + Number(doff);
+      u8.fill(val & 0xff, dst, dst + ni);
     }
   }
 
@@ -2602,10 +2617,9 @@ export function createPionRuntime(options = {}) {
     return rawAllocZero(cap * 32, false, backingTag);
   }
 
-  function pion_map_new_common(valIsObj, keyIsInt) {
-    const initCap = 16;
+  function mapNewWithCap(valIsObj, keyIsInt, initCap) {
     const obj = pion_alloc_uninit(32, TAG_MAP, 0n);
-    const entries = mapAllocEntries(initCap);
+    const entries = initCap > 0 ? mapAllocEntries(initCap) : 0;
     const p = pNum(obj);
     syncViews();
     dv.setBigInt64(p + 0, 0n, true);
@@ -2616,6 +2630,17 @@ export function createPionRuntime(options = {}) {
     return obj;
   }
 
+  function mapCapSlots(cap) {
+    const c = typeof cap === "bigint" ? cap : BigInt(cap | 0);
+    if (c <= 0n || c > 23488102n) return 0;
+    let need = 16;
+    const c10 = c * 10n;
+    while (c10 >= BigInt(need) * 7n) need *= 2;
+    return need;
+  }
+
+  function pion_map_new_common(valIsObj, keyIsInt) { return mapNewWithCap(valIsObj, keyIsInt, 16); }
+  function pion_map_new_cap(flags, cap) { return mapNewWithCap(flags & 1, (flags >> 1) & 1, mapCapSlots(cap)); }
   function pion_map_new(valIsObj) { return pion_map_new_common(valIsObj, 0); }
   function pion_map_new_int(valIsObj) { return pion_map_new_common(valIsObj, 1); }
 
@@ -3530,7 +3555,7 @@ export function createPionRuntime(options = {}) {
 
       // Bytes
       pion_bytes_new, pion_bytes_len, pion_bytes_get, pion_bytes_set,
-      pion_bytes_slice, pion_bytes_concat, pion_bytes_from_ptr, pion_bytes_to_imm, pion_bytes_take_imm, pion_bytes_copy_to_ptr, pion_bytes_blit,
+      pion_bytes_slice, pion_bytes_concat, pion_bytes_from_ptr, pion_bytes_to_imm, pion_bytes_take_imm, pion_bytes_copy_to_ptr, pion_bytes_blit, pion_bytes_fill,
 
       // StringBuilder
       pion_strbuf_new, pion_strbuf_push_str, pion_strbuf_push_slice, pion_strbuf_push_byte,
@@ -3545,7 +3570,7 @@ export function createPionRuntime(options = {}) {
       pion_simd_i8_dot, pion_simd_i8_mv, pion_simd_f32,
 
       // Map
-      pion_map_new, pion_map_new_int, pion_map_len, pion_map_set,
+      pion_map_new, pion_map_new_cap, pion_map_new_int, pion_map_len, pion_map_set,
       pion_map_has, pion_map_get, pion_map_try_get, pion_map_remove,
       pion_map_clear, pion_map_copy, pion_map_keys,
 

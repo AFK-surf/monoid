@@ -1,0 +1,798 @@
+// `contributes.connect` `v1alpha2` host-side helpers for `host_sessions`:
+// - unified identity (`plugin:<id>` for singleton, bare config id `<iid>` for `config.json` `kind: "plugin"`)
+// - safe per-instance media directory paths, attachment sanitization, and outbound zero-copy staging via `disk_media_hooks`
+// - structured `ConnectEvent` conversion (`message`, `message.edited`, `card.answered`, `status`, `reaction`)
+// - native card settlement (`plugin_card_pressed`) restricted strictly to `plugin_card_out`-approved cards
+// - host automatic card fallback to readable text (transport copy only; DB text and card stay untouched)
+
+import "base_codec"
+import "crypto"
+import "host_connects"
+import "host_plugins"
+import "nodepath"
+import "plugin_proto" as proto
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+// Live status registry, media dir ownership, and lifecycle live in `plugin_connect_lifecycle.pion`.
+
+// ---- instance identity and media directory safety ----
+
+/// Builds the routing `connect_id`: `"plugin:<plugin_id>"` for singleton, or bare `instance_id` for `config.json` `kind: "plugin"`.
+pub fn plugin_connect_id(plugin_id : String, instance_id : String) -> String {
+  if instance_id == "" {
+    "plugin:" + plugin_id
+  } else {
+    instance_id
+  }
+}
+
+/// Returns the `config.json` connect id to look up: `iid` for legacy `"plugin:<pid>@<iid>"`, else `id`.
+fn config_connect_lookup_id(id : String) -> String {
+  match plugin_instance_of_connect(id) {
+    Some((_, iid)) if iid != "" => iid
+    _ => id
+  }
+}
+
+/// Resolves `(plugin_id, instance_id)` from `(surface, connect_id)`.
+/// Singleton `"plugin:<pid>"` returns `Some((pid, ""))`; explicit bare `iid` returns `Some((pid, iid))`.
+pub fn plugin_target_of(surface : String, connect_id : String) -> Option[(String, String)] {
+  if connect_id.starts_with("plugin:") {
+    match plugin_instance_of_connect(connect_id) {
+      Some(x) => return Some(x)
+      None => ()
+    }
+  }
+  if !surface.starts_with("plugin:") {
+    return None
+  }
+  let rest = surface.slice(7, surface.length())
+  let at = rest.index_of("@")
+  let pid = if at >= 0 { rest.slice(0, at) } else { rest }
+  if pid == "" { return None }
+  if connect_id == "" || connect_id == "plugin:" + pid {
+    Some((pid, ""))
+  } else {
+    Some((pid, connect_id))
+  }
+}
+
+/// Resolves `(plugin_id, instance_id)` from `connect_id` alone (for callers without `surface`).
+fn plugin_target_by_connect(data : String, ws : String, connect_id : String) -> Option[(String, String)] {
+  if connect_id == "" { return None }
+  if connect_id.starts_with("plugin:") {
+    return match plugin_instance_of_connect(connect_id) {
+      Some((pid, iid)) if ws != "" && iid == ws && connect_id == host_upkeep::plugin_route_id(ws, pid) => Some((pid, ""))
+      other => other
+    }
+  }
+  if data != "" {
+    match local_connect_entry(data, connect_id) {
+      Some(c) if c.kind == "plugin" && c.plugin_id != "" => return Some((c.plugin_id, connect_id))
+      _ => ()
+    }
+    match remote_connect_of(data, connect_id) {
+      Some((_, d)) if field(d, "kind") == "plugin" => {
+        let pid = if field(d, "pluginId") != "" { field(d, "pluginId") } else { field(d, "team") }
+        if pid != "" { return Some((pid, connect_id)) }
+      }
+      _ => ()
+    }
+  }
+  plugin_running_target_of_instance(ws, connect_id)
+}
+
+/// Parses a persisted plugin media locator into `(local_handle, media_ref)` for both local and remote downloads.
+fn parse_plugin_media_locator(file_id : String, url : String, ref_field~ : String = "") -> (String, String) {
+  if url.starts_with("plugin-handle:") {
+    let rest = url.slice(14, url.length())
+    let sep = rest.index_of("|ref:")
+    if sep >= 0 {
+      (rest.slice(0, sep), rest.slice(sep + 5, rest.length()))
+    } else {
+      (rest, ref_field)
+    }
+  } else if url.starts_with("plugin-media:") {
+    ("", url.slice(13, url.length()))
+  } else if ref_field != "" {
+    ("", ref_field)
+  } else {
+    ("", file_id)
+  }
+}
+
+/// Splits `"plugin:<plugin_id>"` or `"plugin:<plugin_id>@<instance_id>"` into `(plugin_id, instance_id)`.
+/// For singleton `"plugin:<plugin_id>"`, returns `(plugin_id, "")`.
+pub fn plugin_instance_of_connect(connect_id : String) -> Option[(String, String)] {
+  if !connect_id.starts_with("plugin:") {
+    return None
+  }
+  let rest = connect_id.slice(7, connect_id.length())
+  if rest == "" {
+    return None
+  }
+  let at = rest.index_of("@")
+  if at >= 0 {
+    let pid = rest.slice(0, at)
+    let iid = rest.slice(at + 1, rest.length())
+    if pid == "" { None } else { Some((pid, iid)) }
+  } else {
+    Some((rest, ""))
+  }
+}
+
+/// Sanitizes a single path segment strictly to `[a-zA-Z0-9._-]`, blocking empty, `.`, `..`, slashes, and `..` runs.
+pub fn sanitize_media_segment(s : String) -> String {
+  if s == "" || s == "." || s == ".." {
+    return "_"
+  }
+  let out : Array[String] = []
+  let mut prev_dot = false
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
+    let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 95 || c == 46
+    if !ok {
+      out.push("_")
+      prev_dot = false
+    } else if c == 46 {
+      if prev_dot {
+        out.push("_")
+        prev_dot = false
+      } else {
+        out.push(".")
+        prev_dot = true
+      }
+    } else {
+      out.push(s.slice(i, i + 1))
+      prev_dot = false
+    }
+  }
+  let joined = out.join("")
+  if joined == "" || joined == "." || joined == ".." { "_" } else { joined }
+}
+
+fn is_safe_path_under(base_dir : String, candidate : String) -> Bool {
+  if base_dir == "" || candidate == "" {
+    return false
+  }
+  if candidate.contains("..") || candidate.contains("\\") {
+    return false
+  }
+  for i in 0..<candidate.length() {
+    if (candidate.code_unit_at(i) & 0xFF) == 0 {
+      return false
+    }
+  }
+  let prefix = if base_dir.ends_with("/") { base_dir } else { base_dir + "/" }
+  candidate.starts_with(prefix) && candidate.length() > prefix.length()
+}
+
+/// Keeps only safe attachment metadata fields (`id`, `mediaHandle`, `name`, `ref`, `mime`, `contentType`, `size`, `sha256`)
+/// and drops any `path` not strictly inside `media_dir`.
+pub fn sanitize_plugin_attachments(media_dir : String, raw : base_codec::Json) -> String {
+  let xs = match raw {
+    Arr(items) => items
+    _ => return ""
+  }
+  if xs.length() == 0 {
+    return ""
+  }
+  let out : Array[base_codec::Json] = []
+  for item in xs {
+    if !(item is Obj(_)) {
+      continue
+    }
+    let fs : Array[(String, base_codec::Json)] = []
+    for k in ["id", "mediaHandle", "name", "ref", "mime", "contentType", "sha256"] {
+      match base_codec::json_get(item, k) {
+        Some(Str(v)) if v != "" => fs.push((k, base_codec::json_str(v)))
+        _ => ()
+      }
+    }
+    match base_codec::json_get(item, "size") {
+      Some(base_codec::Json::Num(n, r)) if n >= 0.0 => fs.push(("size", base_codec::Json::Num(n, r)))
+      _ => ()
+    }
+    match base_codec::json_get(item, "path") {
+      Some(Str(p)) if is_safe_path_under(media_dir, p) => fs.push(("path", base_codec::json_str(p)))
+      _ => ()
+    }
+    if fs.length() > 0 {
+      out.push(base_codec::json_obj(fs))
+    }
+  }
+  if out.length() == 0 { "" } else { base_codec::json_stringify(base_codec::json_arr(out)) }
+}
+
+fn guess_media_mime(path : String) -> String {
+  let low = proto::ascii_lower(path)
+  if low.ends_with(".png") {
+    "image/png"
+  } else if low.ends_with(".jpg") || low.ends_with(".jpeg") {
+    "image/jpeg"
+  } else if low.ends_with(".gif") {
+    "image/gif"
+  } else if low.ends_with(".webp") {
+    "image/webp"
+  } else if low.ends_with(".svg") {
+    "image/svg+xml"
+  } else if low.ends_with(".pdf") {
+    "application/pdf"
+  } else if low.ends_with(".json") {
+    "application/json"
+  } else if low.ends_with(".txt") || low.ends_with(".md") || low.ends_with(".log") {
+    "text/plain"
+  } else {
+    "application/octet-stream"
+  }
+}
+
+/// Per-instance media directory byte cap (200 MiB) to prevent unbounded staging growth (P1-10).
+let MAX_PLUGIN_MEDIA_DIR_BYTES : Int64 = 209715200L
+
+fn is_valid_media_handle(h : String) -> Bool {
+  if h == "" || h.length() > 128 || h == "." || h.starts_with(".") || h.contains("..") || h.contains("/") || h.contains("\\") {
+    return false
+  }
+  for i in 0..<h.length() {
+    let b = h.code_unit_at(i) & 0xFF
+    if b < 32 || b == 127 { return false }
+  }
+  true
+}
+
+/// Single mutex owning per-instance in-flight reserved outbound bytes (P1-10).
+/// Exact admission check is `disk_total + inflight_reserved + incoming <= max_dir_bytes`.
+let PLUGIN_MEDIA_QUOTA : Mutex[Map[String, Int64]] = Mutex::new(Map::new())
+
+fn plugin_media_quota_reserve(media_dir : String, incoming_bytes : Int64, max_dir_bytes : Int64) -> Bool {
+  if max_dir_bytes <= 0L { return true }
+  PLUGIN_MEDIA_QUOTA.with_lock(fn(m) {
+    let disk_bytes = plugin_media_dir_bytes(media_dir)
+    let inflight = m.get(media_dir).unwrap_or(0L)
+    if disk_bytes + inflight + incoming_bytes > max_dir_bytes {
+      return false
+    }
+    m.set(media_dir, inflight + incoming_bytes)
+    true
+  })
+}
+
+fn plugin_media_quota_unreserve(media_dir : String, bytes : Int64) -> Unit {
+  if media_dir == "" || bytes <= 0L { return }
+  PLUGIN_MEDIA_QUOTA.with_lock(fn(m) {
+    let cur = m.get(media_dir).unwrap_or(0L)
+    let next = cur - bytes
+    if next > 0L { m.set(media_dir, next) } else { let _ = m.remove(media_dir) }
+  })
+}
+
+/// Releases staged outbound media handles under `media_dir` (disk usage drops immediately).
+pub fn release_staged_media_handles(media_dir : String, handles : Array[String]) -> Unit {
+  if media_dir == "" || handles.length() == 0 { return }
+  let fs = station_jobs::sys_fs()
+  for h in handles {
+    if is_valid_media_handle(h) { let _ = (fs.remove_file)(media_dir + "/" + h) }
+  }
+}
+
+fn plugin_media_dir_bytes(media_dir : String) -> Int64 {
+  let fs = station_jobs::sys_fs()
+  let mut total = 0L
+  let names = match (fs.read_dir)(media_dir) {
+    Some(xs) => xs
+    None => return 0L
+  }
+  for name in names {
+    // In-flight `.tmp-*` bytes are already counted once in `PLUGIN_MEDIA_QUOTA` until rename completes.
+    if name.starts_with(".tmp-") { continue }
+    match (fs.stat)(media_dir + "/" + name) {
+      Some(st) if st.size > 0L => total = total + st.size
+      _ => ()
+    }
+  }
+  total
+}
+
+/// Sweeps only genuinely stale temporary `.tmp-*` files in `media_dir` (requires `now_ms > 0L`).
+pub fn sweep_orphan_outbound_media(media_dir : String, now_ms : Int64, max_age_ms~ : Int64 = 600000L) -> Unit {
+  if media_dir == "" || now_ms <= 0L || max_age_ms <= 0L { return }
+  let fs = station_jobs::sys_fs()
+  let names = match (fs.read_dir)(media_dir) {
+    Some(xs) => xs
+    None => return
+  }
+  for name in names {
+    if name.starts_with(".tmp-") {
+      match (fs.stat)(media_dir + "/" + name) {
+        Some(st) if st.mtime_ms > 0L && now_ms - st.mtime_ms >= max_age_ms => {
+          let _ = (fs.remove_file)(media_dir + "/" + name)
+        }
+        _ => ()
+      }
+    }
+  }
+}
+
+/// Normalizes outbound thread id so threadless conversations (`shared`, empty, or `channel`) always pass `""` (P1-09).
+fn plugin_outbound_thread_id(channel : String, thread_ts : String, shared : Bool) -> String {
+  if shared || thread_ts == "" || thread_ts == channel || thread_ts == station_store::WORKSPACE_THREAD {
+    ""
+  } else {
+    thread_ts
+  }
+}
+
+/// Stages outbound file paths into `media_dir` and returns `(descriptors, created_handles)`.
+/// On any failure (read, cap exceeded, write, finish), rolls back every handle created earlier in the batch (P1-10).
+pub fn stage_outbound_media_tracked(media_dir : String, staged_files : Array[String], max_dir_bytes~ : Int64 = MAX_PLUGIN_MEDIA_DIR_BYTES) -> Result[(Array[String], Array[String]), String] {
+  if staged_files.length() == 0 {
+    return Ok(([], []))
+  }
+  let descs : Array[String] = []
+  let handles : Array[String] = []
+  for path in staged_files {
+    let bytes = match station_sys::read_file_strict_capped(path, host_plugins::MAX_CONNECT_MEDIA_BYTES.to_int64()) {
+      Ok(b) => b
+      Err(station_sys::StrictReadErr::TooLarge) => {
+        release_staged_media_handles(media_dir, handles)
+        return Err("attachment exceeds maximum connect media size")
+      }
+      Err(_) => {
+        release_staged_media_handles(media_dir, handles)
+        return Err("attachment cannot be read")
+      }
+    }
+    let byte_len = bytes.length().to_int64()
+    if !plugin_media_quota_reserve(media_dir, byte_len, max_dir_bytes) {
+      release_staged_media_handles(media_dir, handles)
+      return Err("plugin media staging quota exceeded")
+    }
+    let ct = guess_media_mime(path)
+    let name = nodepath::basename(peer_path_sep(), path)
+    let committed_lock : Array[Bool] = [false]
+    let hooks = host_plugins::disk_media_hooks(media_dir, commit_lock=Some(fn(do_rename) { committed_lock[0] = true; plugin_media_quota_commit(media_dir, byte_len, do_rename) }))
+    let writer = match (hooks.begin_stage)(ct) {
+      Ok(w) => w
+      Err(pe) => {
+        plugin_media_quota_unreserve(media_dir, byte_len)
+        release_staged_media_handles(media_dir, handles)
+        return Err(pe.message)
+      }
+    }
+    match (writer.write)(bytes) {
+      Ok(_) => ()
+      Err(pe) => {
+        (writer.abort)()
+        plugin_media_quota_unreserve(media_dir, byte_len)
+        release_staged_media_handles(media_dir, handles)
+        return Err(pe.message)
+      }
+    }
+    let (handle, size, sha256) = match (writer.finish)() {
+      Ok(x) => x
+      Err(pe) => {
+        (writer.abort)()
+        if !committed_lock[0] { plugin_media_quota_unreserve(media_dir, byte_len) }
+        release_staged_media_handles(media_dir, handles)
+        return Err(pe.message)
+      }
+    }
+    if !committed_lock[0] { plugin_media_quota_unreserve(media_dir, byte_len) }
+    handles.push(handle)
+    let desc = base_codec::json_obj([
+      ("mediaHandle", base_codec::json_str(handle)),
+      ("name", base_codec::json_str(name)),
+      ("mime", base_codec::json_str(ct)),
+      ("size", sql_db::int64_to_json(size)),
+      ("sha256", base_codec::json_str(sha256)),
+    ])
+    descs.push(base_codec::json_stringify(desc))
+  }
+  Ok((descs, handles))
+}
+
+/// Stages outbound file paths into `media_dir` using `host_plugins::disk_media_hooks`, returning serialized JSON
+/// descriptors containing only `mediaHandle`/`name`/`mime`/`size`/`sha256` (zero raw host paths).
+pub fn stage_outbound_media(media_dir : String, staged_files : Array[String]) -> Result[Array[String], String] {
+  match stage_outbound_media_tracked(media_dir, staged_files) {
+    Ok((descs, _)) => Ok(descs)
+    Err(e) => Err(e)
+  }
+}
+
+// ---- structured ConnectEvent -> ConnectInboundEvent ----
+
+fn proto_to_codec_json(j : proto::Json) -> base_codec::Json {
+  match base_codec::json_parse(proto::json_text(j)) {
+    Ok(v) => v
+    Err(_) => base_codec::json_null()
+  }
+}
+
+fn codec_to_proto_json(j : base_codec::Json) -> Result[proto::Json, String] {
+  proto::parse_json_limited(base_codec::json_stringify(j), proto::JSON_MAX_NODES)
+}
+
+fn safe_external_author(plugin_id : String, raw_author : String, payload : proto::Json) -> Option[String] {
+  let prefix = "plugin:" + plugin_id + ":"
+  if raw_author.starts_with(prefix) {
+    let uid = raw_author.slice(prefix.length(), raw_author.length())
+    if proto::is_valid_external_uid(uid) {
+      return Some(raw_author)
+    }
+    return None
+  }
+  match proto::jstr(payload, "externalUid") {
+    Some(uid) if uid != "" =>
+    match proto::connect_author(plugin_id, uid) {
+      Ok(a) => Some(a)
+      Err(_) => None
+    }
+    _ => None
+  }
+}
+
+/// Validates an external `threadId` from a `v1alpha2` plugin event.
+/// - `trusted == true`: always `WORKSPACE_THREAD`.
+/// - `trusted == false` and `raw_thread != ""`: refuses `WORKSPACE_THREAD` or any value failing `proto::connect_thread`.
+/// - `trusted == false` and `raw_thread == ""`: falls back to `channel` (never `msg_id`), matching `v1alpha1`.
+fn safe_plugin_thread_ts(plugin_id : String, channel : String, raw_thread : String, trusted : Bool) -> Option[String] {
+  if trusted {
+    return Some(station_store::WORKSPACE_THREAD)
+  }
+  if raw_thread == "" {
+    return Some(channel)
+  }
+  if raw_thread == station_store::WORKSPACE_THREAD || proto::connect_thread(plugin_id, raw_thread) is Err(_) {
+    return None
+  }
+  Some(raw_thread)
+}
+
+fn is_safe_external_msg_id(s : String) -> Bool {
+  if s == "" || s.length() > 200 || s.starts_with("card-") || s.starts_with("local-") { return false }
+  for i in 0..<s.length() {
+    let b = s.code_unit_at(i) & 0xFF
+    if b < 32 || b == 127 { return false }
+  }
+  true
+}
+
+// Site-independent fallback `ts` -> original external message id (`plugin\nchannel\nlocal_ts -> raw_id`, P1-09).
+let PLUGIN_EXT_MSG_IDS : Mutex[Map[String, String]] = Mutex::new(Map::new())
+
+fn plugin_note_ext_msg_id(pid : String, channel : String, local_ts : String, raw_id : String) -> Unit {
+  if pid == "" || channel == "" || local_ts == "" || raw_id == "" || raw_id == local_ts { return }
+  let key = pid + "\n" + channel + "\n" + local_ts
+  PLUGIN_EXT_MSG_IDS.with_lock(fn(m) {
+    if m.length() >= 4096 { m.clear() }
+    m.set(key, raw_id)
+  })
+}
+
+fn plugin_lookup_ext_msg_id(pid : String, channel : String, local_ts : String) -> String {
+  if pid == "" || channel == "" || local_ts == "" { return "" }
+  let key = pid + "\n" + channel + "\n" + local_ts
+  PLUGIN_EXT_MSG_IDS.with_lock(fn(m) { m.get(key).unwrap_or("") })
+}
+
+fn plugin_fallback_msg_ts(pid : String, channel : String, raw_id : String) -> String {
+  "p-" + crypto::sha256_hex((pid + "\n" + channel + "\n" + raw_id).to_bytes()).slice(0, 32)
+}
+
+/// Converts a `v1alpha2` `host_plugins::ConnectEvent` into a `ConnectInboundEvent` for the sessions actor.
+/// Updates `PLUGIN_CONNECT_STATUS` for `status` events and safely ignores `reaction` events.
+pub fn plugin_event_to_inbound(
+  ev : host_plugins::ConnectEvent,
+  trusted~ : Bool = false,
+  media_dir~ : String = "",
+  connect_id~ : String = "",
+  now_ms~ : Int64 = 0L,
+  status_serial~ : Int = 0,
+) -> Option[host_connects::ConnectInboundEvent] {
+  let cid = if connect_id != "" { connect_id } else { plugin_connect_id(ev.plugin, ev.instance_id) }
+  let surface = "plugin:" + ev.plugin
+  let is_singleton = ev.instance_id == ""
+  let inst_key = if is_singleton { ev.plugin } else { ev.instance_id }
+  if ev.event_type == "status" {
+    plugin_connect_status_set_gen(ev.ws, inst_key, status_serial, PluginConnectStatus::{
+      state: proto::jstr_or(ev.payload, "state", ""),
+      bot_id: proto::jstr_or(ev.payload, "botId", ""),
+      bot_name: proto::jstr_or(ev.payload, "botName", ""),
+      detail: proto::jstr_or(ev.payload, "detail", ""),
+      updated_at: now_ms,
+    }, is_singleton~)
+    return None
+  }
+  if ev.event_type == "reaction" {
+    return None
+  }
+  let channel = proto::jstr_or(ev.payload, "channel", "")
+  if channel == "" || proto::connect_thread(ev.plugin, channel) is Err(_) {
+    return None
+  }
+  let raw_thread = proto::jstr_or(ev.payload, "threadId", "")
+  let thread_ts = match safe_plugin_thread_ts(ev.plugin, channel, raw_thread, trusted) {
+    Some(t) => t
+    None => return None
+  }
+  let msg_id = proto::jstr_or(ev.payload, "messageId", "")
+  let ts = if is_safe_external_msg_id(msg_id) {
+    msg_id
+  } else if msg_id != "" {
+    let fb = plugin_fallback_msg_ts(ev.plugin, channel, msg_id)
+    plugin_note_ext_msg_id(ev.plugin, channel, fb, msg_id)
+    fb
+  } else {
+    ev.ts
+  }
+  if ts == "" {
+    return None
+  }
+  if ev.event_type == "message" {
+    let author = match safe_external_author(ev.plugin, ev.author, ev.payload) {
+      Some(a) => a
+      None => return None
+    }
+    let is_mention = match proto::jget(ev.payload, "addressed") {
+      Some(proto::Json::Bool(b)) => b
+      _ => true
+    }
+    let files_json = match proto::jget(ev.payload, "attachments") {
+      Some(att) => sanitize_plugin_attachments(media_dir, proto_to_codec_json(att))
+      None => ""
+    }
+    let raw_reply_to = proto::jstr_or(ev.payload, "replyTo", "")
+    let quoted = if raw_reply_to != "" && !is_safe_external_msg_id(raw_reply_to) { plugin_fallback_msg_ts(ev.plugin, channel, raw_reply_to) } else { raw_reply_to }
+    return Some(host_connects::ConnectInboundEvent::{
+      kind: "plugin",
+      connect_id: cid,
+      workspace: ev.ws,
+      surface,
+      channel,
+      thread_ts,
+      message_ts: ts,
+      author,
+      text: proto::jstr_or(ev.payload, "text", ""),
+      attachments: None,
+      is_mention,
+      bind_runtime: if trusted || ev.instance_id != "" { "" } else { "claude" },
+      bind_profile: "",
+      explicit_runtime: if trusted || ev.instance_id != "" { "" } else { "claude" },
+      explicit_model: "",
+      ack: None,
+      files_json,
+      quoted,
+      from_bot: false,
+      open_thread_id: "",
+      message_position: "",
+      card_choices: [],
+    })
+  }
+  if ev.event_type == "message.edited" {
+    let author = safe_external_author(ev.plugin, ev.author, ev.payload).unwrap_or("")
+    let edit_ts = if is_safe_external_msg_id(msg_id) { msg_id } else { ts }
+    return Some(host_connects::ConnectInboundEvent::{
+      kind: "plugin-edit",
+      connect_id: cid,
+      workspace: ev.ws,
+      surface,
+      channel,
+      thread_ts,
+      message_ts: edit_ts,
+      author,
+      text: proto::jstr_or(ev.payload, "text", ""),
+      attachments: None,
+      is_mention: false,
+      bind_runtime: "",
+      bind_profile: "",
+      explicit_runtime: "",
+      explicit_model: "",
+      ack: None,
+      files_json: "",
+      quoted: "",
+      from_bot: false,
+      open_thread_id: "",
+      message_position: "",
+      card_choices: [],
+    })
+  }
+  if ev.event_type == "card.answered" {
+    let author = match safe_external_author(ev.plugin, ev.author, ev.payload) {
+      Some(a) => a
+      None => return None
+    }
+    let card_ts = proto::jstr_or(ev.payload, "cardId", proto::jstr_or(ev.payload, "cardTs", msg_id))
+    let (card_choices, choice_text) = match proto::jget(ev.payload, "choices") {
+      Some(proto::Json::Arr(xs)) if xs.length() > 0 => {
+        let picked : Array[String] = []
+        for x in xs {
+          match x {
+            proto::Json::Str(s) if s.trim() != "" => picked.push(s.trim())
+            _ => return None
+          }
+        }
+        (picked.to_imm(), if picked.length() == 1 { picked[0] } else { picked.join(", ") })
+      }
+      _ => ([].to_imm(), proto::jstr_or(ev.payload, "text", ""))
+    }
+    if card_ts == "" || (card_choices.length() == 0 && choice_text.trim() == "") {
+      return None
+    }
+    return Some(host_connects::ConnectInboundEvent::{
+      kind: "plugin-card",
+      connect_id: cid,
+      workspace: ev.ws,
+      surface,
+      channel,
+      thread_ts,
+      message_ts: card_ts,
+      author,
+      text: choice_text,
+      attachments: None,
+      is_mention: false,
+      bind_runtime: "",
+      bind_profile: "",
+      explicit_runtime: "",
+      explicit_model: "",
+      ack: None,
+      files_json: "",
+      quoted: "",
+      from_bot: false,
+      open_thread_id: "",
+      message_position: "",
+      card_choices,
+    })
+  }
+  None
+}
+
+/// Settles a pending card when a `v1alpha2` plugin emits `card.answered` (`kind: "plugin-card"`).
+/// Refuses any card not approved by `plugin_card_out` (internal vault/login/move/etc. cards can never be closed),
+/// and strictly scopes lookup to `(surface, channel, message_ts, connect_id, workspace, thread_ts)`.
+fn plugin_card_pressed(
+  db : sql_db::Db,
+  now_ms : Int64,
+  ev : host_connects::ConnectInboundEvent,
+  home_ws~ : String = "",
+  hooks~ : Option[HookFeed] = None,
+  told~ : Option[MemberEvents] = None,
+) -> Bool {
+  let pid = match plugin_target_of(ev.surface, ev.connect_id) {
+    Some((id, _)) => id
+    None => return false
+  }
+  if !ev.author.starts_with("plugin:" + pid + ":") {
+    return false
+  }
+  let uid = ev.author.slice(("plugin:" + pid + ":").length(), ev.author.length())
+  if !proto::is_valid_external_uid(uid) || ev.message_ts == "" || (ev.card_choices.length() == 0 && ev.text.trim() == "") {
+    return false
+  }
+  let ev_ws = if ev.workspace != "" { ev.workspace } else { home_ws }
+  if ev_ws == "" {
+    return false
+  }
+  let surface = "plugin:" + pid
+  let scoped_like = surface + "@%"
+  let row = if ev.thread_ts != "" {
+    match db.first(
+      "SELECT e.thread AS thread, e.n AS n, e.card AS card, m.session AS session FROM entries e JOIN threads t ON t.id=e.thread JOIN thread_sessions m ON m.thread=t.id AND m.session=e.author JOIN sessions s ON s.key=m.session WHERE (t.surface=?1 OR t.surface LIKE ?8) AND t.channel=?2 AND e.ts=?3 AND m.connect=?4 AND COALESCE(s.ws,?5)=?6 AND (t.thread_ts=?7 OR (t.links LIKE '%\"pluginThreadId\"%' AND json_extract(t.links, '$.pluginThreadId')=?7)) AND e.kind='message' AND e.author_kind='agent' AND e.card IS NOT NULL ORDER BY e.n DESC LIMIT 1",
+      [base_codec::json_str(surface), base_codec::json_str(ev.channel), base_codec::json_str(ev.message_ts), base_codec::json_str(ev.connect_id), base_codec::json_str(home_ws), base_codec::json_str(ev_ws), base_codec::json_str(ev.thread_ts), base_codec::json_str(scoped_like)],
+    ) {
+      Ok(Some(r)) => r
+      _ => return false
+    }
+  } else {
+    match db.first(
+      "SELECT e.thread AS thread, e.n AS n, e.card AS card, m.session AS session FROM entries e JOIN threads t ON t.id=e.thread JOIN thread_sessions m ON m.thread=t.id AND m.session=e.author JOIN sessions s ON s.key=m.session WHERE (t.surface=?1 OR t.surface LIKE ?7) AND t.channel=?2 AND e.ts=?3 AND m.connect=?4 AND COALESCE(s.ws,?5)=?6 AND e.kind='message' AND e.author_kind='agent' AND e.card IS NOT NULL ORDER BY e.n DESC LIMIT 1",
+      [base_codec::json_str(surface), base_codec::json_str(ev.channel), base_codec::json_str(ev.message_ts), base_codec::json_str(ev.connect_id), base_codec::json_str(home_ws), base_codec::json_str(ev_ws), base_codec::json_str(scoped_like)],
+    ) {
+      Ok(Some(r)) => r
+      _ => return false
+    }
+  }
+  let card_raw = text_column(row, "card")
+  // Gate strictly via `plugin_card_out` (refuses vault/login/move/etc.), then inspect `card_raw` so
+  // `action: "close"` (intentionally stripped from outbound payloads) is still matched here.
+  if plugin_card_out(card_raw).is_none() {
+    return false
+  }
+  let card = match base_codec::json_parse(card_raw) {
+    Ok(c) => c
+    Err(_) => return false
+  }
+  let tid = match sql_db::row_val(row, "thread") { Num(v, _) => v.to_int64(); _ => return false }
+  let n = match sql_db::row_val(row, "n") { Num(v, _) => v.to_int64(); _ => return false }
+  let target_key = text_column(row, "session")
+  let (ans_items, ans_display, ans_key) = if ev.card_choices.length() > 0 {
+    let items : Array[String] = []
+    for c in ev.card_choices {
+      let t = c.trim()
+      if t != "" { items.push(t) }
+    }
+    if items.length() == 0 { return false }
+    let jarr : Array[base_codec::Json] = []
+    for it in items { jarr.push(base_codec::json_str(it)) }
+    (items, items.join(", "), base_codec::json_stringify(base_codec::json_arr(jarr)))
+  } else {
+    let t = ev.text.trim()
+    ([t], t, t)
+  }
+  let ans = if ans_items.length() == 1 { ans_items[0] } else { ans_display }
+  // Closing options (`action: "close"`) keep the existing close_card transaction.
+  if ans_items.length() == 1 && match_close_card_option(card, ans_items[0], None) is Some(_) {
+    return match close_card_in_tx_db_matched(db, tid, n, ans_items[0], ev.author, now_ms, None, hooks=hooks, told=told, check_closed_after=true) {
+      Ok((closed_by, _, _)) => {
+        if closed_by != "" { plugin_card_answered(db, home_ws, tid, n, ans_items[0]) }
+        closed_by != ""
+      }
+      Err(_) => false
+    }
+  }
+  // Ordinary options, multi-select, and text card answers: validate, dedup by `(thread, n)`, persist person reply, and wake session (P1-06).
+  let tid_j = sql_db::int64_to_json(tid)
+  let n_j = sql_db::int64_to_json(n)
+  if db.first("SELECT 1 FROM closed_cards WHERE thread=?1 AND n=?2", [tid_j, n_j]) is Ok(Some(_)) {
+    return false
+  }
+  let kind = field(card, "type")
+  if kind == "options" {
+    let labels : Array[String] = []
+    for o in values(prop(card, "options")) {
+      let lbl = field(o, "label").trim()
+      if lbl != "" { labels.push(lbl) }
+    }
+    if prop(card, "multiple") is Bool(true) {
+      if ans_items.length() == 0 { return false }
+      for item in ans_items {
+        if !labels.contains(item) { return false }
+      }
+    } else if ans_items.length() != 1 || !labels.contains(ans_items[0]) {
+      return false
+    }
+  } else if kind != "text" {
+    return false
+  }
+  // Dedup strictly by target card row number `n` (`card-n-<n>-...`) so prefix-sharing card IDs (`m1-old` vs `m1`) never collide.
+  let card_reply_prefix = "card-n-" + n.to_string() + "-"
+  if db.first("SELECT 1 FROM entries WHERE thread=?1 AND ts LIKE ?2 LIMIT 1", [tid_j, base_codec::json_str(card_reply_prefix + "%")]) is Ok(Some(_)) {
+    return false
+  }
+  let reply_ts = card_reply_prefix + crypto::sha256_hex((ev.author + "\n" + ans_key).to_bytes()).slice(0, 12)
+  let inserted = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    if t.first("SELECT 1 FROM closed_cards WHERE thread=?1 AND n=?2", [tid_j, n_j])?.is_some() { return Ok(false) }
+    if card_ended_after_in_tx(t, tid_j, n_j)? || plugin_card_closed_after_in_tx(t, tid_j, n_j)? { return Ok(false) }
+    if t.first("SELECT 1 FROM entries WHERE thread=?1 AND ts LIKE ?2 LIMIT 1", [tid_j, base_codec::json_str(card_reply_prefix + "%")])?.is_some() { return Ok(false) }
+    let msg = station_store::NewMessage::{
+      thread: tid,
+      ts: Some(reply_ts),
+      author_kind: "person",
+      author: ev.author,
+      agent_identity: None,
+      text: Some(ans),
+      attachments: None,
+      quotes: None,
+      declared: None,
+      client: None,
+      card: None,
+      options: None,
+      proposal: None,
+      at: now_ms,
+    }
+    let deliver_to = if target_key != "" { [target_key] } else { [] }
+    let (_, added) = station_store::insert_message_in_tx(t, msg, deliver_to=deliver_to)?
+    Ok(added)
+  })
+  match inserted {
+    Ok(true) => {
+      plugin_card_answered(db, home_ws, tid, n, ans)
+      true
+    }
+    _ => false
+  }
+}

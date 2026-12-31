@@ -415,8 +415,8 @@ pub fn station_part_parsed(text : String) -> base_codec::Json {
 }
 
 /// What `station_view_part` reads, as its text, before it is parsed (`Err` on SQL read failure, `Ok(None)` when absent).
-pub fn station_view_part_text_result(db : sql::Sql, station : String, column : String, profile : Option[String] = None) -> sql::SqlResult[Option[String]] {
-  match station_part_source(db, station, column, profile~) {
+pub fn station_view_part_text_result(db : sql::Sql, station : String, column : String, profile : Option[String] = None, profile_item_key : String = "") -> sql::SqlResult[Option[String]] {
+  match station_part_source(db, station, column, profile~, profile_item_key~) {
     sql::SqlResult::Ok((text, _)) => sql::SqlResult::Ok(text)
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
   }
@@ -424,7 +424,7 @@ pub fn station_view_part_text_result(db : sql::Sql, station : String, column : S
 
 /// The text and whether it came from a kept part. A missing part or
 /// failed read falls back to the overview for this answer alone.
-pub fn station_part_source(db : sql::Sql, station : String, column : String, profile : Option[String] = None) -> sql::SqlResult[(Option[String], Bool)] {
+pub fn station_part_source(db : sql::Sql, station : String, column : String, profile : Option[String] = None, profile_item_key : String = "") -> sql::SqlResult[(Option[String], Bool)] {
   let cold = part_fields(true).contains(column)
   if !cold && !part_fields(false).contains(column) { return sql::SqlResult::Ok((None, false)) }
   let params = [sql::SqlParam::Text(station)]
@@ -447,7 +447,8 @@ pub fn station_part_source(db : sql::Sql, station : String, column : String, pro
   let slim = cold && db.verified_tables.contains("station_profile")
   // (a profile of a part kept slim: `slim_profile_part_sql`, each of its steps asked once)
   let slim_one = slim && column == "profiles" && profile.is_some()
-  let kept = if slim_one { slim_profile_part_sql() } else { "SELECT " + ready_column + " IS NOT NULL, " + column + extract +
+  let use_pi_key = slim_one && profile_item_key != "" && db.verified_tables.contains("profile_item")
+  let kept = if slim_one { slim_profile_part_sql(profile_item_key_bound=use_pi_key) } else { "SELECT " + ready_column + " IS NOT NULL, " + column + extract +
     (if slim { match (column, profile) {
       ("profiles", None) => ", CASE WHEN profiles IS NULL AND profiles_rev IS NOT NULL THEN " + cold_slim_profiles("station_part_profiles", false) + " END"
       ("profiled", None) => ", " + cold_slim_profiles("station_part_profiles", true)
@@ -490,7 +491,12 @@ pub fn station_part_source(db : sql::Sql, station : String, column : String, pro
     _ => ()
   }
   let kept_params = match profile {
-    Some(id) if slim && column == "profiles" => [params[0], params[1], sql::SqlParam::Text(id)]
+    Some(id) if slim && column == "profiles" =>
+    if use_pi_key {
+      [params[0], params[1], sql::SqlParam::Text(id), sql::SqlParam::Text(profile_item_key)]
+    } else {
+      [params[0], params[1], sql::SqlParam::Text(id)]
+    }
     _ => params
   }
   match row_typed(db, kept, kept_params, fn(r : sql::SqlRow) -> (Bool, Option[String]) {

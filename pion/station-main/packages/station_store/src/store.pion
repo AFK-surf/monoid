@@ -201,6 +201,18 @@ pub fn Store::open(
   Ok(Store::{ db: db, path: path, schema_version: ver, tracker: tracker, efforts_index: efforts_index })
 }
 
+/// How long a connection that writes the store waits while another one writes it, as store.ts did. On a slow disk one
+/// commit takes seconds, and a write that gives up sooner fails what a person asked: "database is locked".
+pub let WRITER_WAIT_MS : Int = 5000
+
+/// The store at `path` opened for a short write beside its resident writer: it waits as long as that one, and leaves
+/// the log to it and the checkpoint worker (`sql_db::WRITER_WAL_PRAGMAS`).
+pub fn attach_writer(path : String) -> Result[sql_db::Db, sql_db::SqlError] {
+  let db = sql_db::Db::attach(path, wait_ms=WRITER_WAIT_MS)?
+  let _ = db.set_writer_wal_pragmas()
+  Ok(db)
+}
+
 /// Counts efforts `created_by` used on `(runtime, model)` since `since`, ordered by most used then latest
 /// (`station/src/store/store.ts` `effortsUsedBy`). Uses `sessions_efforts` when installed, else
 /// falls back to `sessions_models` (`EFFORTS_USED_BY_BEFORE_INDEX`) without scanning older or other users' rows.

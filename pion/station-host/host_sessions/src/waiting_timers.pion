@@ -1117,7 +1117,7 @@ fn run_waiting_wake(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   if turn == "" { owner.release_slot(key); return false }
   let by = base_codec::json_obj([("profile", sql_db::row_val(srow, "profile")), ("thread", sql_db::row_val(last, "thread"))])
   let _ = owner.nudging.remove(key)
-  let own = if refill || retrying { None } else { woken_with(owner, key, srow, last) }
+  let own = if refill || retrying { None } else { woken_with(owner, key, srow, last, secs) }
   let again = if retrying { take_kept_start(owner, key, text_column(last, "id")) } else { None }
   let turn_kind = match again { Some(k) => k.kind; None => match own { Some((kind, _)) => kind; None => if refill || retrying { "resume" } else { "nudge" } } }
   match e.start_turn_for(owner.wall_ms(w), turn, k, turn_kind, by, quiet=true) {
@@ -1161,13 +1161,14 @@ fn run_waiting_wake(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
         None => ()
       }
       let user_err = if is_missing_or_disabled_profile_error(err) {
-        format_missing_profile_user_error(Some(w), owner.data, key, text_column(srow, "runtime"), text_column(srow, "profile"), err)
+        format_missing_profile_user_error_for_row(Some(w), owner, srow, key, err)
       } else { err }
       let _ = finish(w, e, db, key, turn, Some(user_err), opener=owner.opener, remote_live=owner.remote_live, fail_kind=failure[0], comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()), data=owner.data, s_opt=Some(s), owner=Some(owner), owe=true)
     }
     Ok(_) => {
       owner.active[key].thread_id = tid_live
       clear_silent_wait(owner, key)
+      if own is Some(("nudge", _)) { owner.nudging.set(key, Nudging::asked_later(db, key, last)) }
     }
   }
   false

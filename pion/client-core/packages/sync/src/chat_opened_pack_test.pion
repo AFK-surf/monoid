@@ -57,7 +57,7 @@ fn pack_traced(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : Strin
     fn(_id : Int64, op : String, _args : base_codec::Json, _body : Option[Bytes]) -> Unit { panic(op) },
     fn(op : String, args : base_codec::Json) -> shell::AskResult {
       let stmt = j_str(args, "sql")
-      if stmt == store::sql_chat_opened_named_station() || stmt == store::sql_chat_opened_named_many() || stmt == store::sql_chat_named_many() || stmt == store::sql_chat_opened_active_many() || stmt == store::sql_chat_opened_fallback_many() {
+      if stmt == store::sql_chat_opened_named_station() || stmt == store::sql_chat_opened_named_many() || stmt == store::sql_chat_named_many() || stmt == store::sql_chat_opened_active_many() || stmt == store::sql_chat_opened_active_columns_many() || stmt == store::sql_chat_opened_fallback_many() {
         let params = match base_codec::json_get(args, "params") { Some(base_codec::Json::Arr(xs)) => xs; _ => [] }
         calls.push(pack_array(params))
       }

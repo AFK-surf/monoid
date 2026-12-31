@@ -266,6 +266,12 @@ test "tx_owner P1: unauthorized tx control rejected before flush and managed sav
   for bad_sp in ["RELEASE burst_1", "ROLLBACK TO burst_1", "RELEASE SAVEPOINT \"burst_1\"", "RELEASE host_step"] {
     let _ = txo_err(db.exec(bad_sp), "exec " + bad_sp)
   }
+  let ops_uq = st.ops.length()
+  for bad_uq in ["SELECT '", "SELECT \"", "SELECT `", "SELECT ["] {
+    let _ = txo_err(db.exec(bad_uq), "exec " + bad_uq)
+    let _ = txo_err(db.run(bad_uq), "run " + bad_uq)
+  }
+  txo_must(st.ops.length() == ops_uq, "unclosed quote statements rejected without driver calls")
   txo_must(db.has_soon_open(), "soon batch still open after rejected tx controls")
   txo_must(db.soon_commit_count() == c0 && db.soon_rollback_count() == l0, "no flush or loss on rejected tx controls")
   // Inside a managed callback, BEGIN / SAVEPOINT / COMMIT / ROLLBACK are all rejected; user savepoint & trigger body work.
@@ -325,6 +331,18 @@ test "tx_owner P1: unauthorized tx control rejected before flush and managed sav
   txo_must(!inner_sp.is_open(), "inner_sp rolled back cleanly in read_only")
   db.rollback_soon()
   db.set_read_only(false)
+  // Unclosed quotes on an idle read_only handle skip without invoking write observers or bumping generation.
+  let gen_uq = db.generation
+  let obs_uq : Array[Int] = [0]
+  db.on_write = Some(fn(_ : String) -> Unit { obs_uq[0] += 1 })
+  db.set_read_only(true)
+  for bad_uq in ["SELECT '", "SELECT \"", "SELECT `", "SELECT ["] {
+    txo_ok(db.exec(bad_uq), "idle ro exec " + bad_uq)
+    let _ = txo_ok(db.run(bad_uq), "idle ro run " + bad_uq)
+  }
+  db.set_read_only(false)
+  db.on_write = None
+  txo_must(db.generation == gen_uq && obs_uq[0] == 0, "idle ro unclosed quote must not bump generation or observe write")
   // PRAGMA wal_checkpoint does not bump generation or get skipped like a write, yet is blocked in read_only.
   let gen_ckpt = db.generation
   txo_must(db.wal_checkpoint("PRAGMA wal_checkpoint(PASSIVE)") is WalCheckpoint::Invalid, "stand-in returns no rows")

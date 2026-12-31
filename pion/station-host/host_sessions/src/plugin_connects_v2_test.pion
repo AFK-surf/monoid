@@ -1,0 +1,536 @@
+// Tests for Connect v1alpha2 in host_sessions: structured inbound events (`message`, `message.edited`,
+// `card.answered`, `status`, `reaction`), host automatic card fallback (transport copy only), outbound
+// media staging with zero raw host paths, multi-instance `config.json` `kind: "plugin"` lifecycle and
+// isolation, cross-station `connect.event` / `connect_chat_event`, and `POST /connects/plugin/verify`.
+
+import "base_codec"
+import "crypto"
+import "host_connects"
+import "host_plugins"
+import "host_runtime"
+import "host_upkeep"
+import "plugin_proto" as proto
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+fn pcv2_ck(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+fn pcv2_db() -> sql_db::Db {
+  let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  pcv2_ck(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "schema")
+  db
+}
+
+fn pcv2_text(db : sql_db::Db, q : String) -> String {
+  match db.first(q, []) {
+    Ok(Some(r)) => text_column(r, "v")
+    _ => ""
+  }
+}
+
+fn pcv2_count(db : sql_db::Db, q : String) -> Int64 {
+  match db.first(q, []) {
+    Ok(Some(r)) => match sql_db::row_val(r, "n") { Num(n, _) => n.to_int64(); _ => -1L }
+    _ => -1L
+  }
+}
+
+fn pcv2_mkdata(tag : String) -> String {
+  let dir = station_sys::tmpdir() + "/host-sessions-pcv2-" + tag + "-" + clock_monotonic_us().to_string()
+  pcv2_ck(station_sys::mkdir_p(dir), "mkdir " + dir)
+  pcv2_ck(station_sys::write_file_atomic(dir + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"enabled\":true}]}".to_bytes(), 384), "seed config")
+  dir
+}
+
+test "connect v2: sanitize_media_segment and sanitize_plugin_attachments block traversal and foreign paths" {
+  pcv2_ck(sanitize_media_segment("") == "_", "empty")
+  pcv2_ck(sanitize_media_segment(".") == "_", "dot")
+  pcv2_ck(sanitize_media_segment("..") == "_", "dotdot")
+  let seg_tr = sanitize_media_segment("a/../b")
+  pcv2_ck(!seg_tr.contains("/") && !seg_tr.contains("\\") && !seg_tr.contains(".."), "slash and dotdot stripped: " + seg_tr)
+  pcv2_ck(sanitize_media_segment("ws:1/foo\\bar") == "ws_1_foo_bar", "colon/slash/backslash stripped")
+  pcv2_ck(sanitize_media_segment("acme.echo") == "acme.echo", "normal id kept")
+  let mdir = "/data/plugin-media/ws_a/bot-1"
+  let raw = match base_codec::json_parse("[{\"id\":\"f1\",\"mediaHandle\":\"h1\",\"name\":\"a.png\",\"ref\":\"r1\",\"mime\":\"image/png\",\"size\":42,\"path\":\"/data/plugin-media/ws_a/bot-1/h1\"},{\"id\":\"f2\",\"name\":\"b.txt\",\"ref\":\"r2\",\"size\":1,\"path\":\"/etc/passwd\"},{\"id\":\"f3\",\"name\":\"c.txt\",\"ref\":\"r3\",\"size\":1,\"path\":\"/data/plugin-media/ws_a/bot-1/../other/h2\"}]") {
+    Ok(j) => j
+    Err(e) => panic(e)
+  }
+  let clean = sanitize_plugin_attachments(mdir, raw)
+  pcv2_ck(clean.contains("/data/plugin-media/ws_a/bot-1/h1"), "safe path kept: " + clean)
+  pcv2_ck(!clean.contains("/etc/passwd"), "outside path stripped")
+  pcv2_ck(!clean.contains("../other"), "traversal path stripped")
+  pcv2_ck(clean.contains("\"mediaHandle\":\"h1\"") && clean.contains("\"mime\":\"image/png\""), "safe fields kept")
+}
+
+test "connect v2: inbound message, edit, card_answered, status, reaction, and v1alpha1 compat" (w : World) {
+  station_sys::set_world(w)
+  let db = pcv2_db()
+  let data = pcv2_mkdata("inbound")
+  let media_dir = plugin_media_dir(data, "ws_v2", "inst-a")
+  let now = 1700000100000L
+
+  // Check addressed=false is preserved verbatim before storing an addressed message
+  let unmentioned_ev = host_plugins::ConnectEvent::{
+    plugin: "acme.chat",
+    instance_id: "inst-a",
+    ws: "ws_v2",
+    event_type: "message",
+    author: "plugin:acme.chat:u-1",
+    payload: proto::obj([
+      ("type", proto::js("message")),
+      ("channel", proto::js("room-9")),
+      ("threadId", proto::js("th-77")),
+      ("messageId", proto::js("m-09")),
+      ("addressed", proto::Json::Bool(false)),
+      ("externalUid", proto::js("u-1")),
+      ("text", proto::js("background")),
+    ]),
+    ts: "p-msg-0",
+  }
+  let uev = match plugin_event_to_inbound(unmentioned_ev, media_dir=media_dir, now_ms=now) { Some(e) => e; None => panic("unmentioned") }
+  pcv2_ck(!uev.is_mention, "addressed=false preserved")
+
+  // 1) message with independent threadId, replyTo, addressed=true, and sanitized attachment
+  let msg_ev = host_plugins::ConnectEvent::{
+    plugin: "acme.chat",
+    instance_id: "inst-a",
+    ws: "ws_v2",
+    event_type: "message",
+    author: "plugin:acme.chat:u-1",
+    payload: proto::obj([
+      ("type", proto::js("message")),
+      ("channel", proto::js("room-9")),
+      ("threadId", proto::js("th-77")),
+      ("messageId", proto::js("m-10")),
+      ("replyTo", proto::js("m-9")),
+      ("addressed", proto::Json::Bool(true)),
+      ("externalUid", proto::js("u-1")),
+      ("text", proto::js("hello v2")),
+      ("attachments", proto::Json::Arr([
+        proto::obj([
+          ("id", proto::js("a1")),
+          ("mediaHandle", proto::js("h-abc")),
+          ("name", proto::js("pic.png")),
+          ("ref", proto::js("ref-1")),
+          ("size", proto::ji(12L)),
+          ("path", proto::js("/etc/shadow")),
+        ]),
+      ])),
+    ]),
+    ts: "p-msg-1",
+  }
+  let iev = match plugin_event_to_inbound(msg_ev, media_dir=media_dir, now_ms=now) {
+    Some(e) => e
+    None => panic("expected inbound message")
+  }
+  pcv2_ck(iev.connect_id == "inst-a", "multi-instance connect_id is bare instance id")
+  pcv2_ck(iev.surface == "plugin:acme.chat", "surface stays plugin:<plugin_id>")
+  pcv2_ck(iev.thread_ts == "th-77", "independent threadId preserved")
+  pcv2_ck(iev.quoted == "m-9", "replyTo mapped to quoted")
+  pcv2_ck(iev.is_mention, "addressed=true preserved")
+  pcv2_ck(iev.files_json.contains("h-abc") && !iev.files_json.contains("/etc/shadow"), "attachment sanitized")
+  match handle_connect_inbound_in_db(db, data, Some("ws_v2"), now, iev) {
+    Ok(true) => ()
+    Ok(false) => panic("message stored returned Ok(false)")
+    Err(e) => panic("message stored error: " + e)
+  }
+  let skey = pcv2_text(db, "SELECT key AS v FROM sessions")
+  pcv2_ck(is_external_plugin_session(db, skey), "session is external plugin session")
+
+  // message without threadId falls back to channel (never messageId, matching v1alpha1)
+  let root_ev = host_plugins::ConnectEvent::{
+    ..msg_ev,
+    payload: proto::obj([
+      ("type", proto::js("message")),
+      ("channel", proto::js("room-9")),
+      ("messageId", proto::js("m-root")),
+      ("externalUid", proto::js("u-1")),
+      ("text", proto::js("root msg")),
+    ]),
+    ts: "p-root-1",
+  }
+  let rev = match plugin_event_to_inbound(root_ev, media_dir=media_dir, now_ms=now) { Some(e) => e; None => panic("root") }
+  pcv2_ck(rev.thread_ts == "room-9", "root threadId falls back to channel: " + rev.thread_ts)
+
+  // v1alpha1 compat: plugin_inbound_event still uses channel as thread_ts
+  let legacy = plugin_inbound_event(host_plugins::ConnectMessage::{ plugin: "acme.chat", ws: "ws_v2", author: "plugin:acme.chat:u-1", channel: "room-9", text: "old", ts: "p-old" })
+  pcv2_ck(legacy.thread_ts == "room-9" && legacy.is_mention, "v1alpha1 behavior preserved")
+
+  // 2) forged author rejected
+  let forged = host_plugins::ConnectEvent::{ ..msg_ev, author: "alice@example.com", payload: proto::obj([("type", proto::js("message")), ("channel", proto::js("room-9")), ("messageId", proto::js("m-x")), ("text", proto::js("bad"))]) }
+  pcv2_ck(plugin_event_to_inbound(forged, media_dir=media_dir, now_ms=now).is_none(), "forged author rejected")
+
+  // 3) message.edited updates DB entry
+  let edit_ev = host_plugins::ConnectEvent::{
+    plugin: "acme.chat",
+    instance_id: "inst-a",
+    ws: "ws_v2",
+    event_type: "message.edited",
+    author: "plugin:acme.chat:u-1",
+    payload: proto::obj([
+      ("type", proto::js("message.edited")),
+      ("channel", proto::js("room-9")),
+      ("threadId", proto::js("th-77")),
+      ("messageId", proto::js("m-10")),
+      ("text", proto::js("hello v2 edited")),
+    ]),
+    ts: "p-msg-1",
+  }
+  let eev = match plugin_event_to_inbound(edit_ev, media_dir=media_dir, now_ms=now + 10L) { Some(e) => e; None => panic("edit") }
+  pcv2_ck(eev.kind == "plugin-edit", "edit kind is plugin-edit")
+  pcv2_ck(handle_connect_inbound_in_db(db, data, Some("ws_v2"), now + 10L, eev) is Ok(_), "edit accepted")
+  pcv2_ck(pcv2_text(db, "SELECT text AS v FROM entries WHERE kind='edit' ORDER BY n DESC LIMIT 1") == "hello v2 edited", "edit entry recorded")
+
+  // 4) card.answered settles approved options card, refuses internal vault card
+  let tid = match db.first("SELECT id FROM threads LIMIT 1", []) { Ok(Some(r)) => match sql_db::row_val(r, "id") { Num(n, _) => n.to_int64(); _ => panic("tid") }; _ => panic("no thread") }
+  let ok_card = "{\"type\":\"options\",\"options\":[{\"label\":\"Approve\",\"action\":\"close\"},{\"label\":\"Cancel\"}]}"
+  let vault_card = "{\"type\":\"options\",\"vault\":{\"name\":\"k\"},\"options\":[{\"label\":\"Approve\",\"action\":\"close\"}]}"
+  let ins_ok = db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(?1,90,'message','c-ok','agent',?2,'pick',?3,?4)", [sql_db::int64_to_json(tid), base_codec::json_str(skey), base_codec::json_str(ok_card), sql_db::int64_to_json(now + 20L)])
+  pcv2_ck(ins_ok is Ok(_), "insert ok card: " + (match ins_ok { Err(e) => e.message; _ => "" }))
+  let ans_ok = host_plugins::ConnectEvent::{
+    plugin: "acme.chat", instance_id: "inst-a", ws: "ws_v2", event_type: "card.answered", author: "plugin:acme.chat:u-1",
+    payload: proto::obj([("type", proto::js("card.answered")), ("channel", proto::js("room-9")), ("threadId", proto::js("th-77")), ("messageId", proto::js("m-c1")), ("cardId", proto::js("c-ok")), ("externalUid", proto::js("u-1")), ("choices", proto::Json::Arr([proto::js("Approve")]))]),
+    ts: "p-card-1",
+  }
+  let cev_ok = match plugin_event_to_inbound(ans_ok, media_dir=media_dir, now_ms=now + 30L) { Some(e) => e; None => panic("card ok") }
+  pcv2_ck(plugin_card_pressed(db, now + 30L, cev_ok), "options card settled")
+  pcv2_ck(pcv2_count(db, "SELECT COUNT(*) AS n FROM closed_cards WHERE n=90") == 1L, "closed_cards updated")
+  let ins_v = db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(?1,91,'message','c-vault','agent',?2,'secret',?3,?4)", [sql_db::int64_to_json(tid), base_codec::json_str(skey), base_codec::json_str(vault_card), sql_db::int64_to_json(now + 21L)])
+  pcv2_ck(ins_v is Ok(_), "insert vault card: " + (match ins_v { Err(e) => e.message; _ => "" }))
+  let ans_vault = host_plugins::ConnectEvent::{ ..ans_ok, payload: proto::obj([("type", proto::js("card.answered")), ("channel", proto::js("room-9")), ("threadId", proto::js("th-77")), ("messageId", proto::js("m-c2")), ("cardId", proto::js("c-vault")), ("externalUid", proto::js("u-1")), ("choices", proto::Json::Arr([proto::js("Approve")]))]) }
+  let cev_vault = match plugin_event_to_inbound(ans_vault, media_dir=media_dir, now_ms=now + 31L) { Some(e) => e; None => panic("card vault") }
+  pcv2_ck(!plugin_card_pressed(db, now + 31L, cev_vault), "internal vault card refused")
+  pcv2_ck(pcv2_count(db, "SELECT COUNT(*) AS n FROM closed_cards WHERE n=91") == 0L, "vault card still open")
+
+  // 5) status updates live status map and overlays onto overview JSON
+  let st_ev = host_plugins::ConnectEvent::{
+    plugin: "acme.chat", instance_id: "inst-a", ws: "ws_v2", event_type: "status", author: "",
+    payload: proto::obj([("type", proto::js("status")), ("state", proto::js("error")), ("botId", proto::js("b-1")), ("botName", proto::js("Bot A")), ("detail", proto::js("rate limited"))]),
+    ts: "",
+  }
+  pcv2_ck(plugin_event_to_inbound(st_ev, now_ms=now + 40L).is_none(), "status produces no inbound msg")
+  let fs : Array[(String, base_codec::Json)] = [("id", base_codec::json_str("inst-a")), ("kind", base_codec::json_str("plugin"))]
+  let entry = base_codec::json_obj([("id", base_codec::json_str("inst-a")), ("kind", base_codec::json_str("plugin")), ("plugin", base_codec::json_obj([("pluginId", base_codec::json_str("acme.chat"))]))])
+  overlay_plugin_connect_status(fs, entry, "ws_v2")
+  let ov = base_codec::json_obj(fs)
+  pcv2_ck(field(ov, "status") == "error" && field(ov, "error") == "rate limited", "overview shows live error status")
+  pcv2_ck(field(prop(ov, "plugin"), "botName") == "Bot A" && field(prop(ov, "plugin"), "botId") == "b-1", "overview shows bot identity")
+  plugin_connect_status_clear("ws_v2", "inst-a")
+
+  // 6) reaction safely ignored
+  let react_ev = host_plugins::ConnectEvent::{
+    plugin: "acme.chat", instance_id: "inst-a", ws: "ws_v2", event_type: "reaction", author: "plugin:acme.chat:u-1",
+    payload: proto::obj([("type", proto::js("reaction")), ("channel", proto::js("room-9")), ("messageId", proto::js("m-10")), ("emoji", proto::js("+1")), ("action", proto::js("add"))]),
+    ts: "p-r1",
+  }
+  pcv2_ck(plugin_event_to_inbound(react_ev, now_ms=now + 50L).is_none(), "reaction safely ignored")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "connect v2: host card fallback and outbound zero-copy media staging" (w : World) {
+  station_sys::set_world(w)
+  let raw_opts = "{\"type\":\"options\",\"assignee\":\"lin@example.com\",\"options\":[{\"label\":\"Yes\",\"detail\":\"proceed\",\"recommended\":true},{\"label\":\"No\"}]}"
+  let san_opts = plugin_card_out(raw_opts)
+  let san_opts_str = san_opts.unwrap_or("")
+  pcv2_ck(san_opts.is_some() && !san_opts_str.contains("lin@example.com"), "assignee stripped before fallback")
+  // v2 without cards.options degrades to text, transport card becomes None
+  let (t1, c1) = apply_plugin_card_fallback("Deploy?", san_opts, true, ["threads"])
+  pcv2_ck(c1.is_none() && t1.contains("Deploy?") && t1.contains("1. Yes (recommended) — proceed") && t1.contains("2. No"), "options fallback text: " + t1)
+  pcv2_ck(!plugin_card_supported(san_opts_str, true, ["threads"]), "downgraded options card skipped in card_v2")
+  // v2 with cards.options keeps card
+  let (t2, c2) = apply_plugin_card_fallback("Deploy?", san_opts, true, ["cards.options"])
+  pcv2_ck(c2.is_some() && t2 == "Deploy?", "options card kept when supported")
+  pcv2_ck(plugin_card_supported(san_opts_str, true, ["cards.options"]), "supported options card kept in card_v2")
+  // v2 without cards.text degrades to placeholder text
+  let san_text = plugin_card_out("{\"type\":\"text\",\"placeholder\":\"Enter note\"}")
+  let (t3, c3) = apply_plugin_card_fallback("Ask", san_text, true, ["cards.options"])
+  pcv2_ck(c3.is_none() && t3.contains("Enter note"), "text fallback: " + t3)
+  // internal vault card rejected by plugin_card_out
+  pcv2_ck(plugin_card_out("{\"type\":\"options\",\"vault\":{\"name\":\"secret\"},\"options\":[{\"label\":\"Go\"}]}").is_none(), "vault card rejected")
+
+  // Outbound media staging
+  let data = pcv2_mkdata("media")
+  let src = data + "/sample.png"
+  let payload = "PNGDATA-0123456789".to_bytes()
+  pcv2_ck(station_sys::write_file_atomic(src, payload, 384), "write src")
+  let mdir = plugin_media_dir(data, "ws_m", "bot-1")
+  let staged = match stage_outbound_media(mdir, [src]) { Ok(xs) => xs; Err(e) => panic(e) }
+  pcv2_ck(staged.length() == 1, "one descriptor")
+  pcv2_ck(!staged[0].contains(src) && !staged[0].contains(data), "no raw host path in descriptor: " + staged[0])
+  let dj = match base_codec::json_parse(staged[0]) { Ok(j) => j; Err(e) => panic(e) }
+  let handle = field(dj, "mediaHandle")
+  pcv2_ck(handle != "" && field(dj, "mime") == "image/png" && field(dj, "name") == "sample.png", "descriptor fields: " + staged[0])
+  pcv2_ck(field(dj, "sha256") == crypto::sha256_hex(payload), "sha256 matches")
+  // cleanup only removes target instance
+  let mdir_b = plugin_media_dir(data, "ws_m", "bot-2")
+  pcv2_ck(station_sys::mkdir_p(mdir_b) && station_sys::write_file_atomic(mdir_b + "/keep", "ok".to_bytes(), 384), "seed bot-2")
+  plugin_connect_status_set("ws_m", "bot-1", PluginConnectStatus::{ state: "connected", bot_id: "1", bot_name: "A", detail: "", updated_at: 1L })
+  plugin_connect_status_set("ws_m", "bot-2", PluginConnectStatus::{ state: "connected", bot_id: "2", bot_name: "B", detail: "", updated_at: 1L })
+  cleanup_plugin_media_dir(data, "ws_m", "bot-1")
+  pcv2_ck(plugin_connect_status_get("ws_m", "bot-1").is_none(), "bot-1 status cleared")
+  pcv2_ck(plugin_connect_status_get("ws_m", "bot-2").is_some(), "bot-2 status kept")
+  pcv2_ck(station_sys::read_file_strict(mdir_b + "/keep") is Ok(_), "bot-2 media kept")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "connect v2: multi-instance kind:plugin config validation, overview redaction, and isolation" (w : World) {
+  station_sys::set_world(w)
+  let data = pcv2_mkdata("multi")
+  let asker = asker_as("owner", "ws_a", "ws_a")
+  let cfg : Array[(String, base_codec::Json)] = [("profiles", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("cc")), ("runtime", base_codec::json_str("claude")), ("enabled", base_codec::json_bool(true))])]))]
+  let bad_pid = base_codec::json_obj([("kind", base_codec::json_str("plugin")), ("plugin", base_codec::json_obj([("pluginId", base_codec::json_str("acme@bad"))]))])
+  pcv2_ck(put_new_connect(cfg, asker, "inst-bad", bad_pid) is Err(_), "invalid pluginId rejected")
+  let bad_cfg = base_codec::json_obj([("kind", base_codec::json_str("plugin")), ("plugin", base_codec::json_obj([("pluginId", base_codec::json_str("acme.echo")), ("config", base_codec::json_str("nope"))]))])
+  pcv2_ck(put_new_connect(cfg, asker, "inst-bad2", bad_cfg) is Err(_), "non-object plugin.config rejected")
+
+  let in_a = base_codec::json_obj([
+    ("kind", base_codec::json_str("plugin")),
+    ("bind", base_codec::json_obj([("runtime", base_codec::json_str("claude"))])),
+    ("plugin", base_codec::json_obj([
+      ("pluginId", base_codec::json_str("acme.echo")),
+      ("botId", base_codec::json_str("bot-a")),
+      ("botName", base_codec::json_str("Echo A")),
+      ("secretRef", base_codec::json_str("sec-a")),
+      ("config", base_codec::json_obj([("token", base_codec::json_str("must-not-leak"))])),
+    ])),
+  ])
+  let in_b = base_codec::json_obj([
+    ("kind", base_codec::json_str("plugin")),
+    ("bind", base_codec::json_obj([("runtime", base_codec::json_str("claude"))])),
+    ("plugin", base_codec::json_obj([
+      ("pluginId", base_codec::json_str("acme.echo")),
+      ("botId", base_codec::json_str("bot-b")),
+      ("botName", base_codec::json_str("Echo B")),
+      ("secretRef", base_codec::json_str("sec-b")),
+      ("config", base_codec::json_obj([])),
+    ])),
+  ])
+  match put_new_connect(cfg, asker, "echo-a", in_a) { Ok(_) => (); Err(r) => panic("instance A added: " + r.words) }
+  match put_new_connect(cfg, asker, "echo-b", in_b) { Ok(_) => (); Err(r) => panic("instance B added: " + r.words) }
+  // Changing pluginId on existing connect refused
+  let rename = base_codec::json_obj([("kind", base_codec::json_str("plugin")), ("plugin", base_codec::json_obj([("pluginId", base_codec::json_str("other.bot"))]))])
+  pcv2_ck(put_connect_entry(cfg, asker, "echo-a", rename) is Err(_), "pluginId immutable on edit")
+
+  let parsed = host_connects::connects_of_config(base_codec::json_obj(cfg))
+  pcv2_ck(parsed.length() == 2, "two independent plugin configs parsed")
+  pcv2_ck(parsed[0].plugin_id == "acme.echo" && parsed[0].plugin_bot_id == "bot-a" && parsed[0].plugin_secret_ref == "sec-a", "instance A fields")
+  pcv2_ck(parsed[1].plugin_id == "acme.echo" && parsed[1].plugin_bot_id == "bot-b" && parsed[1].plugin_secret_ref == "sec-b", "instance B fields")
+  pcv2_ck(plugin_connect_id("acme.echo", "") == "plugin:acme.echo", "singleton connect_id")
+  pcv2_ck(plugin_connect_id("acme.echo", "echo-a") == "echo-a", "multi-instance connect_id is bare instance id")
+  pcv2_ck(plugin_target_of("plugin:acme.echo", "echo-a") == Some(("acme.echo", "echo-a")), "plugin_target_of resolves bare instance id")
+  pcv2_ck(plugin_target_of("plugin:acme.echo", "plugin:acme.echo") == Some(("acme.echo", "")), "plugin_target_of resolves singleton")
+  // Surface & author isolation for multi-instance connect_id
+  let db = pcv2_db()
+  let now = 1700000200000L
+  let ev_a = host_plugins::ConnectEvent::{
+    plugin: "acme.echo", instance_id: "echo-a", ws: "ws_a", event_type: "message",
+    author: "plugin:acme.echo:alice",
+    payload: proto::obj([("type", proto::js("message")), ("channel", proto::js("room-a")), ("messageId", proto::js("m-a1")), ("externalUid", proto::js("alice")), ("text", proto::js("hi from A"))]),
+    ts: "p-a1",
+  }
+  let iev_a = match plugin_event_to_inbound(ev_a, now_ms=now) { Some(e) => e; None => panic("iev_a") }
+  pcv2_ck(handle_connect_inbound_in_db(db, data, Some("ws_a"), now, iev_a) == Ok(true), "instance A msg stored")
+  pcv2_ck(pcv2_text(db, "SELECT surface AS v FROM threads LIMIT 1") == "plugin:acme.echo", "surface stays plugin:acme.echo")
+  pcv2_ck(pcv2_text(db, "SELECT created_by AS v FROM sessions LIMIT 1") == "plugin:acme.echo:alice", "author stays plugin:acme.echo:alice")
+  pcv2_ck(is_external_plugin_session(db, pcv2_text(db, "SELECT key AS v FROM sessions LIMIT 1")), "multi-instance session is external")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "connect v2: cross-station plugin_remote_event and chat_event_inbound preserve surface and block spoofing" {
+  let db = pcv2_db()
+  let ev_msg = base_codec::json_obj([
+    ("event", base_codec::json_obj([
+      ("type", base_codec::json_str("message")),
+      ("message", base_codec::json_obj([
+        ("channel", base_codec::json_str("room-1")),
+        ("threadTs", base_codec::json_str("th-1")),
+        ("ts", base_codec::json_str("p-10")),
+        ("user", base_codec::json_str("plugin:acme.echo:u-1")),
+        ("text", base_codec::json_str("hi")),
+        ("addressed", base_codec::json_bool(false)),
+        ("quoted", base_codec::json_str("p-9")),
+        ("files", base_codec::json_arr([base_codec::json_obj([("mediaHandle", base_codec::json_str("h1")), ("path", base_codec::json_str("/etc/passwd"))])])),
+      ])),
+    ])),
+  ])
+  match plugin_remote_event("ws_a", "acme.echo", ev_msg) {
+    Ok(ev) => {
+      pcv2_ck(ev.surface == "plugin:acme.echo" && ev.thread_ts == "th-1" && !ev.is_mention && ev.quoted == "p-9", "remote message fields preserved")
+      pcv2_ck(ev.files_json.contains("h1") && !ev.files_json.contains("/etc/passwd"), "remote path stripped")
+    }
+    Err(e) => panic("remote message failed: " + e)
+  }
+  let ev_edit = base_codec::json_obj([
+    ("event", base_codec::json_obj([
+      ("type", base_codec::json_str("changed")),
+      ("channel", base_codec::json_str("room-1")),
+      ("threadTs", base_codec::json_str("th-1")),
+      ("ts", base_codec::json_str("p-10")),
+      ("text", base_codec::json_str("hi edited")),
+    ])),
+  ])
+  match plugin_remote_event("ws_a", "acme.echo", ev_edit) {
+    Ok(ev) => pcv2_ck(ev.kind == "plugin-edit" && ev.surface == "plugin:acme.echo" && ev.text == "hi edited", "remote edit preserved")
+    Err(e) => panic("remote edit failed: " + e)
+  }
+  let spoof = base_codec::json_obj([("event", base_codec::json_obj([("type", base_codec::json_str("message")), ("message", base_codec::json_obj([("channel", base_codec::json_str("room-1")), ("ts", base_codec::json_str("p-11")), ("user", base_codec::json_str("plugin:other:u-1")), ("text", base_codec::json_str("x"))]))]))])
+  pcv2_ck(plugin_remote_event("ws_a", "acme.echo", spoof) is Err(_), "cross-plugin spoof refused")
+  let bad_ws = base_codec::json_obj([("event", base_codec::json_obj([("type", base_codec::json_str("message")), ("message", base_codec::json_obj([("channel", base_codec::json_str("room-1")), ("threadTs", base_codec::json_str(station_store::WORKSPACE_THREAD)), ("ts", base_codec::json_str("p-12")), ("user", base_codec::json_str("plugin:acme.echo:u-1")), ("text", base_codec::json_str("x"))]))]))])
+  pcv2_ck(plugin_remote_event("ws_a", "acme.echo", bad_ws) is Err(_), "unapproved WORKSPACE_THREAD refused")
+
+  // chat_event round-trip preserves plugin:<plugin_id> surface and plugin-edit kind
+  pcv2_ck(is_chat_event_kind("plugin") && is_chat_event_kind("plugin-edit"), "plugin kinds recognized")
+  let cfg = host_connects::LiveConnectConfig::{ ..plugin_route_entry("ws_a", "acme.echo"), kind: "plugin", plugin_id: "acme.echo" }
+  let ce_edit = chat_event_of(host_connects::ConnectInboundEvent::{
+    kind: "plugin-edit", connect_id: "plugin:acme.echo", workspace: "ws_a", surface: "plugin:acme.echo",
+    channel: "room-1", thread_ts: "th-1", message_ts: "p-10", author: "", text: "updated",
+    attachments: None, is_mention: false, bind_runtime: "", bind_profile: "", explicit_runtime: "",
+    explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false, open_thread_id: "", message_position: "",
+    card_choices: [],
+  })
+  pcv2_ck(field(ce_edit, "type") == "changed", "plugin-edit serializes as changed")
+  match chat_event_inbound(db, cfg, ce_edit) {
+    Ok(ev) => pcv2_ck(ev.kind == "plugin-edit" && ev.surface == "plugin:acme.echo" && ev.text == "updated", "chat_event_inbound preserves plugin surface and edit kind")
+    Err(e) => panic(e)
+  }
+  db.close()
+}
+
+test "connect v2: POST /connects/plugin/verify routing and negative guards" (w : World) {
+  station_sys::set_world(w)
+  pcv2_ck(connects_route_of("POST", "/connects/plugin/verify"), "route recognized")
+  pcv2_ck(!connects_returns_overview("POST", ["connects", "plugin", "verify"]), "verify does not return overview")
+  let data = pcv2_mkdata("verify")
+  let box : host_runtime::Mailbox[Request] = match host_runtime::Mailbox::new(8) { Ok(m) => m; Err(e) => panic(e) }
+  let door = ConnectsDoor::new(data, host_runtime::CancelToken::new(), box, WaitPool::new(1, 1), None, host_connects::GroupBridge::new())
+  let job = door.registrar_job()
+  // non-manager -> 403
+  match plugin_verify(w, job, asker_as("member", "ws_a", "ws_a"), base_codec::json_obj([("pluginId", base_codec::json_str("acme.echo"))])) {
+    Err(r) => pcv2_ck(r.status == 403, "member refused 403: " + r.status.to_string())
+    Ok(_) => panic("member must be refused")
+  }
+  // missing pluginId -> 400
+  match plugin_verify(w, job, asker_as("owner", "ws_a", "ws_a"), base_codec::json_obj([])) {
+    Err(r) => pcv2_ck(r.status == 400, "missing pluginId 400: " + r.status.to_string())
+    Ok(_) => panic("missing pluginId must fail")
+  }
+  // no PluginTools -> 503
+  match plugin_verify(w, job, asker_as("owner", "ws_a", "ws_a"), base_codec::json_obj([("pluginId", base_codec::json_str("acme.echo"))])) {
+    Err(r) => pcv2_ck(r.status == 503, "missing plugins 503: " + r.status.to_string())
+    Ok(_) => panic("missing plugins must fail 503")
+  }
+  // with PluginTools, unknown plugin -> 404
+  let tools = host_plugins::PluginTools::new(data, host_plugins::SyncBox::new())
+  let job_with_tools = MemberConnects::{ ..job, plugins: Some(tools) }
+  match plugin_verify(w, job_with_tools, asker_as("owner", "ws_a", "ws_a"), base_codec::json_obj([("pluginId", base_codec::json_str("acme.missing"))])) {
+    Err(r) => pcv2_ck(r.status == 403 || r.status == 404, "unknown plugin or non-full station refused: " + r.status.to_string())
+    Ok(_) => panic("unknown plugin must fail")
+  }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "connect v2 R2 regressions: threadId guard, card isolation, id==pluginId + secretRef, activation block & yield drain" (w : World) {
+  station_sys::set_world(w)
+  let now = 1700000500000L
+
+  // 1) Untrusted plugin threadId: "@workspace" and invalid threadIds rejected; empty falls back to channel
+  let mk_ev = fn(typ : String, tid : String, mid : String, choices : Array[proto::Json]) -> host_plugins::ConnectEvent {
+    let fs : Array[(String, proto::Json)] = [
+      ("type", proto::js(typ)),
+      ("channel", proto::js("room-1")),
+      ("messageId", proto::js(mid)),
+      ("externalUid", proto::js("u-1")),
+      ("text", proto::js("hi")),
+    ]
+    if tid != "" { fs.push(("threadId", proto::js(tid))) }
+    if choices.length() > 0 { fs.push(("cardId", proto::js("c-1"))); fs.push(("choices", proto::Json::Arr(choices))) }
+    host_plugins::ConnectEvent::{ plugin: "acme.chat", instance_id: "inst-a", ws: "ws_1", event_type: typ, author: "plugin:acme.chat:u-1", payload: proto::obj(fs), ts: mid }
+  }
+  for typ in ["message", "message.edited", "card.answered"] {
+    let ch = if typ == "card.answered" { [proto::js("Yes")] } else { [] }
+    pcv2_ck(plugin_event_to_inbound(mk_ev(typ, station_store::WORKSPACE_THREAD, "m-1", ch), trusted=false, now_ms=now).is_none(), typ + " rejects @workspace when untrusted")
+    pcv2_ck(plugin_event_to_inbound(mk_ev(typ, "@alice/alice@example.com", "m-2", ch), trusted=false, now_ms=now).is_none(), typ + " rejects invalid threadId")
+    let fallback = match plugin_event_to_inbound(mk_ev(typ, "", "m-3", ch), trusted=false, now_ms=now) { Some(e) => e; None => panic(typ + " empty threadId should fall back") }
+    pcv2_ck(fallback.thread_ts == "room-1", typ + " empty threadId falls back to channel, got " + fallback.thread_ts)
+  }
+  // Multi-choice card.answered preserves structured card_choices so comma-containing labels never split (P1-06)
+  let multi = match plugin_event_to_inbound(mk_ev("card.answered", "th-1", "m-4", [proto::js("A"), proto::js("B")]), trusted=false, now_ms=now) { Some(e) => e; None => panic("multi-choice card.answered preserved") }
+  pcv2_ck(multi.card_choices.length() == 2 && multi.card_choices[0] == "A" && multi.card_choices[1] == "B", "multi-choice preserved in card_choices")
+
+  // 2) plugin_card_pressed isolates workspace and instance connect_id even on same surface/channel/ts/thread_ts
+  let db = pcv2_db()
+  let card = "{\"type\":\"options\",\"options\":[{\"label\":\"Approve\",\"action\":\"close\"}]}"
+  pcv2_ck(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'plugin:acme.chat','room-1','th-1',?1)", [sql_db::int64_to_json(now)]) is Ok(_), "t1")
+  pcv2_ck(db.run("INSERT INTO sessions(key,connect,scope,created_by,runtime,profile,workspace,ws,token,created_at,last_active_at) VALUES('s-a','inst-a','s-a','plugin:acme.chat:u-1','claude','cc','/w','ws_1','t-a',0,0)", []) is Ok(_), "s-a")
+  pcv2_ck(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s-a','inst-a',0)", []) is Ok(_), "ts-a")
+  pcv2_ck(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(1,10,'message','c-1','agent','s-a','pick',?1,?2)", [base_codec::json_str(card), sql_db::int64_to_json(now)]) is Ok(_), "e-a")
+  let base_card_ev = host_connects::ConnectInboundEvent::{
+    kind: "plugin-card", connect_id: "inst-a", workspace: "ws_1", surface: "plugin:acme.chat",
+    channel: "room-1", thread_ts: "th-1", message_ts: "c-1", author: "plugin:acme.chat:u-1", text: "Approve",
+    attachments: None, is_mention: false, bind_runtime: "", bind_profile: "", explicit_runtime: "",
+    explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false, open_thread_id: "", message_position: "",
+    card_choices: [],
+  }
+  pcv2_ck(!plugin_card_pressed(db, now + 1L, host_connects::ConnectInboundEvent::{ ..base_card_ev, connect_id: "inst-b", card_choices: [] }, home_ws="ws_1"), "other instance cannot close card")
+  pcv2_ck(!plugin_card_pressed(db, now + 1L, host_connects::ConnectInboundEvent::{ ..base_card_ev, workspace: "ws_other", card_choices: [] }, home_ws="ws_1"), "other workspace cannot close card")
+  pcv2_ck(!plugin_card_pressed(db, now + 1L, host_connects::ConnectInboundEvent::{ ..base_card_ev, thread_ts: "th-other", card_choices: [] }, home_ws="ws_1"), "other thread_ts cannot close card")
+  pcv2_ck(pcv2_count(db, "SELECT COUNT(*) AS n FROM closed_cards WHERE thread=1 AND n=10") == 0L, "still open after cross-boundary attempts")
+  pcv2_ck(plugin_card_pressed(db, now + 2L, base_card_ev, home_ws="ws_1"), "matching ws/instance/thread closes card")
+  pcv2_ck(pcv2_count(db, "SELECT COUNT(*) AS n FROM closed_cards WHERE thread=1 AND n=10") == 1L, "closed once matched")
+  db.close()
+
+  // 3) cfg.id == pluginId never collides with singleton; secretRef merges cleanly; config lookup & connect_known_of preserve instance
+  pcv2_ck(plugin_connect_id("acme.echo", "acme.echo") == "acme.echo", "explicit id==pluginId uses bare id")
+  pcv2_ck(plugin_target_of("plugin:acme.echo", "acme.echo") == Some(("acme.echo", "acme.echo")), "round-trip target split")
+  pcv2_ck(merge_plugin_secret_ref_str("{\"a\":1}", "sec-1").contains("\"secretRef\":\"sec-1\""), "secretRef merged into config")
+  pcv2_ck(merge_plugin_secret_ref_str("{\"secretRef\":\"own\"}", "sec-1") == "{\"secretRef\":\"own\"}", "existing secretRef preserved")
+  pcv2_ck(config_connect_lookup_id("echo-a") == "echo-a", "lookup id keeps bare instance id")
+  // Singleton plugin_route_id keeps ("<pid>", "plugin") in connect_known_of without colliding with instance ids.
+  pcv2_ck(connect_known_of(host_upkeep::plugin_route_id("ws_a", "acme.echo"), "st_a") == ("acme.echo", "plugin"), "connect_known_of keeps singleton plugin_route_id")
+  let cfg_vis = match base_codec::json_parse("{\"connects\":[{\"id\":\"echo-a\",\"kind\":\"plugin\",\"defaultVisibility\":\"hide\",\"bind\":{\"auto\":{\"decisionModel\":\"m\",\"tiers\":{\"low\":{\"runtime\":\"claude\"},\"medium\":{\"runtime\":\"claude\"},\"high\":{\"runtime\":\"claude\"}}}}}]}") { Ok(j) => j; Err(e) => panic(e) }
+  pcv2_ck(connect_visibility(cfg_vis, "echo-a", false) == "hide", "connect_visibility resolves instance id")
+  pcv2_ck(connect_auto(cfg_vis, "echo-a", false).is_some(), "connect_auto resolves instance id")
+
+  // 4) Activation block prevents kind:plugin start; stop_and_drain_plugin_instance drains before media cleanup
+  let data = pcv2_mkdata("r2block")
+  let cfg_blk = "{\"connects\":[{\"id\":\"echo-a\",\"kind\":\"plugin\",\"workspace\":\"ws_a\",\"enabled\":true,\"plugin\":{\"pluginId\":\"acme.echo\",\"config\":{}}}]}"
+  pcv2_ck(station_sys::write_file_atomic(data + "/config.json", cfg_blk.to_bytes(), 384), "write config.json")
+  let fp_str = "fp-r2-block"
+  let remote_claim = base_codec::json_obj([
+    ("workspace", base_codec::json_str("ws_a")),
+    ("known", base_codec::json_obj([("id", base_codec::json_str("echo-a")), ("origin", base_codec::json_str("st_a"))])),
+    ("kind", base_codec::json_str("plugin")),
+    ("fingerprint", base_codec::json_str(fp_str)),
+    ("name", base_codec::json_str("Echo A")),
+    ("team", base_codec::json_null()),
+    ("mode", base_codec::json_str("multi-session")),
+    ("allowlist", base_codec::json_arr([])),
+    ("holder", base_codec::json_str("st_b")),
+    ("epoch", base_codec::json_int64(2L)),
+    ("removed", base_codec::json_bool(true)),
+    ("claimHash", base_codec::json_str(host_upkeep::claim_hash("ws_a", "echo-a", "st_a", "st_b", 2L, fp_str, true))),
+  ])
+  pcv2_ck(host_upkeep::directory_merge(w, data, [remote_claim]).is_ok(), "seed remote claim")
+  pcv2_ck(!plugin_connect_may_run(data, "st_a", "ws_a", "acme.echo", false, [], instance_id="echo-a", home="ws_a"), "blocked when held by st_b")
+  let k_inst = plugin_connect_key("ws_a", "acme.echo", "s1", instance_id="echo-a")
+  let r_inst = PluginConnectRun::{ serial: PLUGIN_CONNECT_SERIAL.fetch_add(1), ws: "ws_a", plugin_id: "acme.echo", instance_id: "echo-a", media_dir: plugin_media_dir(data, "ws_a", "echo-a"), inbox: host_plugins::ConnectInbox::new(), stop: host_runtime::CancelToken::new(), hard: host_runtime::CancelToken::new(), ended: Channel::new(1) }
+  PLUGIN_CONNECTS.with_lock(fn(items) { items.set(k_inst, r_inst) })
+  let plan_zero = begin_plugin_delete_cleanup(w, data, "ws_a", "acme.echo", "echo-a")
+  let drained_zero = complete_plugin_delete_cleanup(w, plan_zero, budget_ms=0L)
+  pcv2_ck(!drained_zero, "zero-budget drain before exit returns false")
+  pcv2_ck(host_runtime::cancelled(r_inst.stop) && host_runtime::cancelled(r_inst.hard), "instance run stopped and hard-cancelled")
+  pcv2_ck(plugin_connects_paused().contains(plugin_connect_prefix("ws_a", "acme.echo", "echo-a")), "pause mark stays set while driver unended")
+  plugin_connect_ended(k_inst, r_inst)
+  pcv2_ck(!plugin_connects_paused().contains(plugin_connect_prefix("ws_a", "acme.echo", "echo-a")), "pending cleanup released pause automatically when old run ended")
+  pcv2_ck(!plugin_connect_may_run(data, "st_a", "ws_a", "acme.echo", false, plugin_connects_paused(), instance_id="echo-a", home="ws_a"), "remote claim still blocks restart after pause release")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}

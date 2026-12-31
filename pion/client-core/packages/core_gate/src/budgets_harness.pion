@@ -367,6 +367,7 @@ fn budgets_run(world : World,root : String,dir : String,started : Int64) -> Resu
     ("pre-bot slack_said and missing large indexes defer off cold open and backfill resumably", budget_deferred_backfill),
     ("a job moving names twelve stations' jobs' chats from what was read as no chat moved, at 1x, 3x and 10x the jobs, and one told again as held makes nothing", budget_moving_jobs),
     ("budget.sqlRun direct external writes invalidate warm hot-table row_caches and list_caches", budget_external_caches),
+    ("chatListPluginData reads a bounded window with constant SQLite work at 300 and 900 rows and emits keyed deltas", budget_chat_list_plugin),
   ]
   let mut passed = 0
   for t in tests {
@@ -381,8 +382,8 @@ fn budgets_run(world : World,root : String,dir : String,started : Int64) -> Resu
     }
   }
   shared.close()
-  io_println(world,"# " + passed.to_string() + "/100 passed in " + (clock_now_ms(world)-started).to_string() + " ms")
-  ensure(passed == 100,"missing budget tests")
+  io_println(world,"# " + passed.to_string() + "/101 passed in " + (clock_now_ms(world)-started).to_string() + " ms")
+  ensure(passed == 101,"missing budget tests")
 }
 
 fn ba_slice(a : Array[base_codec::Json],start : Int,stop : Int) -> Array[base_codec::Json] {

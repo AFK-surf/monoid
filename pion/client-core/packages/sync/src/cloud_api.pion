@@ -81,16 +81,71 @@ fn parse_retry_after_ms(headers : Array[(String, String)]) -> Option[Int] {
 
 fn parse_cloud_http_error(status : Int, body : Bytes, headers : Array[(String, String)] = []) -> CloudHttpError {
   let text = bytes_to_str(body)
+  let mut sso : Option[CloudSsoRequired] = None
   let code = match base_codec::json_parse(text) {
-    base_codec::JsonParseResult::Ok(j) =>
-    match j_opt_str(j, "error") {
-      Some(c) => c
-      None => "http_" + status.to_string()
+    base_codec::JsonParseResult::Ok(j) => {
+      let c = match j_opt_str(j, "error") {
+        Some(c) => c
+        None => "http_" + status.to_string()
+      }
+      if status == 403 && c == "sso_required" {
+        sso = cloud_sso_required_of_obj(j)
+      }
+      c
     }
     base_codec::JsonParseResult::Err(_) => "http_" + status.to_string()
   }
   let message = code + " (" + status.to_string() + ")"
-  CloudHttpError::{ status: status, code: code, message: message, retry_after_ms: parse_retry_after_ms(headers) }
+  CloudHttpError::{ status: status, code: code, message: message, retry_after_ms: parse_retry_after_ms(headers), sso: sso }
+}
+
+/// Extract `{ org, label }` from a `403 { "error": "sso_required", "org": "...", "label": "..." }` body or
+/// workspace row's `sso_required` object. Returns `None` unless `org` is a non-empty string.
+pub fn cloud_sso_required_of_obj(j : base_codec::Json) -> Option[CloudSsoRequired] {
+  match j {
+    base_codec::Json::Obj(_) =>
+    match base_codec::json_get(j, "org") {
+      Some(base_codec::Json::Str(org)) if org.length() > 0 => {
+        let label = match base_codec::json_get(j, "label") {
+          Some(base_codec::Json::Str(s)) => s
+          None | Some(base_codec::Json::Null) => ""
+          _ => return None
+        }
+        Some(CloudSsoRequired::{ org: org, label: label })
+      }
+      _ => None
+    }
+    _ => None
+  }
+}
+
+/// Extract `sso_required` from a `/v1/me` workspace row object (absent/null returns `None`).
+pub fn cloud_sso_required_of(ws_item : base_codec::Json) -> Option[CloudSsoRequired] {
+  match base_codec::json_get(ws_item, "sso_required") {
+    Some(base_codec::Json::Obj(fs)) => cloud_sso_required_of_obj(base_codec::json_obj(fs))
+    _ => None
+  }
+}
+
+/// Strictly validate `workspaces[idx].sso_required` on `/v1/me?sso=1`:
+/// absent or null is allowed; if present it must be an object with non-empty string `org` and string `label`.
+fn check_opt_sso_required(obj : base_codec::Json, idx : Int) -> Result[Option[CloudSsoRequired], String] {
+  match base_codec::json_get(obj, "sso_required") {
+    None | Some(base_codec::Json::Null) => Ok(None)
+    Some(base_codec::Json::Obj(fs)) => {
+      let sso_obj = base_codec::json_obj(fs)
+      let org = match base_codec::json_get(sso_obj, "org") {
+        Some(base_codec::Json::Str(s)) if s.length() > 0 => s
+        _ => return Err("malformed /v1/me: workspaces[" + idx.to_string() + "].sso_required.org must be non-empty string")
+      }
+      let label = match base_codec::json_get(sso_obj, "label") {
+        Some(base_codec::Json::Str(s)) => s
+        _ => return Err("malformed /v1/me: workspaces[" + idx.to_string() + "].sso_required.label must be string")
+      }
+      Ok(Some(CloudSsoRequired::{ org: org, label: label }))
+    }
+    _ => Err("malformed /v1/me: workspaces[" + idx.to_string() + "].sso_required must be object or null")
+  }
 }
 
 fn parse_cloud_error(status : Int, body : Bytes) -> String {
@@ -280,6 +335,10 @@ pub fn parse_cloud_me_strict(j : base_codec::Json) -> Result[CloudMe, String] {
       Ok(_) => ()
     }
     match check_opt_ui_config(w, "malformed /v1/me: workspaces[" + i.to_string() + "]") {
+      Err(e) => return Err(e)
+      Ok(_) => ()
+    }
+    match check_opt_sso_required(w, i) {
       Err(e) => return Err(e)
       Ok(_) => ()
     }
@@ -631,6 +690,7 @@ fn cloud_fetch_json_k[T](
   parse : (base_codec::Json) -> Result[T, String],
   k : (effect::Exit[T]) -> Unit,
   on_status : (Int) -> Unit = fn(_ : Int) -> Unit {},
+  on_sso : (CloudSsoRequired) -> Unit = fn(_ : CloudSsoRequired) -> Unit {},
 ) -> Unit {
   sh.fetch_k(method, url, headers, body, fn(ex : effect::Exit[shell::FetchResponse]) -> Unit {
     match ex {
@@ -639,7 +699,11 @@ fn cloud_fetch_json_k[T](
       effect::Exit::Succeeded(resp) => {
         on_status(resp.status)
         if resp.status < 200 || resp.status >= 300 {
-          k(effect::Exit::Failed(effect::EffectError::Custom(parse_cloud_error(resp.status, resp.body))))
+          let herr = parse_cloud_http_error(resp.status, resp.body, headers=resp.headers)
+          if herr.status == 403 && herr.code == "sso_required" {
+            on_sso(match herr.sso { Some(s) => s; None => CloudSsoRequired::{ org: "", label: "" } })
+          }
+          k(effect::Exit::Failed(effect::EffectError::Custom(herr.message)))
           return
         }
         match cloud_parse_json_response(resp.body, malformed_prefix, parse) {
@@ -734,7 +798,7 @@ pub fn fetch_me_k(
   k : (effect::Exit[CloudMe]) -> Unit,
   persist : Bool = true,
 ) -> Unit {
-  let url = join_base_url(origin, "/v1/me")
+  let url = join_base_url(origin, "/v1/me?sso=1")
   cloud_fetch_json_k(sh, "GET", url, cloud_auth_headers(token), None, "malformed /v1/me json: ", parse_cloud_me_strict, fn(ex : effect::Exit[CloudMe]) -> Unit {
     match ex {
       effect::Exit::Succeeded(me) => cloud_persist_json_if_changed(sh, db, persist, me.raw, me, None, k)
@@ -799,7 +863,7 @@ fn auth_tokens_answered(resp : shell::FetchResponse) -> Result[AuthTokenExchange
   let j = match base_codec::json_parse(body_str) {
     base_codec::JsonParseResult::Ok(v) => v
     base_codec::JsonParseResult::Err(e) => {
-      return Err(CloudHttpError::{ status: resp.status, code: "login_expired", message: "malformed auth token json: " + e, retry_after_ms: None })
+      return Err(CloudHttpError::{ status: resp.status, code: "login_expired", message: "malformed auth token json: " + e, retry_after_ms: None, sso: None })
     }
   }
   let access_token = match j_opt_str(j, "access_token") {
@@ -821,17 +885,17 @@ fn auth_tokens_answered(resp : shell::FetchResponse) -> Result[AuthTokenExchange
   let expires_at = match j_opt_int64(j, "expires_at") {
     Some(v) => v
     None => {
-      return Err(CloudHttpError::{ status: resp.status, code: "login_expired", message: "auth token missing expires_at", retry_after_ms: None })
+      return Err(CloudHttpError::{ status: resp.status, code: "login_expired", message: "auth token missing expires_at", retry_after_ms: None, sso: None })
     }
   }
   if access_token.length() == 0 || refresh_token.length() == 0 || subject.length() == 0 || email.length() == 0 {
-    return Err(CloudHttpError::{ status: resp.status, code: "login_expired", message: "auth token response missing required fields", retry_after_ms: None })
+    return Err(CloudHttpError::{ status: resp.status, code: "login_expired", message: "auth token response missing required fields", retry_after_ms: None, sso: None })
   }
   let name = match base_codec::json_get(j, "name") {
     None | Some(base_codec::Json::Null) => ""
     Some(base_codec::Json::Str(s)) => s
     _ => {
-      return Err(CloudHttpError::{ status: resp.status, code: "login_expired", message: "auth token name must be string", retry_after_ms: None })
+      return Err(CloudHttpError::{ status: resp.status, code: "login_expired", message: "auth token name must be string", retry_after_ms: None, sso: None })
     }
   }
   let picture = match base_codec::json_get(j, "picture") {
@@ -887,10 +951,11 @@ pub fn fetch_member_credential_k(
   k : (effect::Exit[MemberCredential]) -> Unit,
   said : Option[DeviceSaid] = None,
   on_status : (Int) -> Unit = fn(_ : Int) -> Unit {},
+  on_sso : (CloudSsoRequired) -> Unit = fn(_ : CloudSsoRequired) -> Unit {},
 ) -> Unit {
   let url = join_base_url(origin, "/v1/workspaces/" + ws_id + "/credential")
   let body = base_codec::json_stringify(member_credential_body(device, said)).to_bytes()
-  cloud_fetch_json_k(sh, "POST", url, cloud_auth_headers(token, json_body=true), Some(body), "malformed credential json: ", parse_member_credential, k, on_status=on_status)
+  cloud_fetch_json_k(sh, "POST", url, cloud_auth_headers(token, json_body=true), Some(body), "malformed credential json: ", parse_member_credential, k, on_status=on_status, on_sso=on_sso)
 }
 
 /// Structured-error fetch for `GET <origin>/v1/me`, returning exact HTTP status in `CloudHttpError`
@@ -901,7 +966,7 @@ pub fn fetch_me_structured_k(
   token : String,
   k : (effect::Exit[Result[CloudMe, CloudHttpError]]) -> Unit,
 ) -> Unit {
-  cloud_fetch_structured_k(sh, join_base_url(origin, "/v1/me"), token, "malformed /v1/me json: ", parse_cloud_me_strict, k)
+  cloud_fetch_structured_k(sh, join_base_url(origin, "/v1/me?sso=1"), token, "malformed /v1/me json: ", parse_cloud_me_strict, k)
 }
 
 /// Structured-error fetch for `GET <origin>/v1/workspaces/<ws_id>`, returning exact HTTP status

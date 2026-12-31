@@ -1,0 +1,59 @@
+// Tests for `host_upkeep::fingerprint_of` on multi-instance `kind: "plugin"` connect entries.
+
+import "base_codec"
+import "sql_db"
+import "station_store"
+
+test "connect directory fingerprint: kind plugin distinguishes botIds and matches same botId across stations" {
+  let mk = fn(id : String, pid : String, bot_id : String, sref : String) -> base_codec::Json {
+    let p : Array[(String, base_codec::Json)] = [("pluginId", base_codec::json_str(pid))]
+    if bot_id != "" { p.push(("botId", base_codec::json_str(bot_id))) }
+    if sref != "" { p.push(("secretRef", base_codec::json_str(sref))) }
+    base_codec::json_obj([
+      ("id", base_codec::json_str(id)),
+      ("kind", base_codec::json_str("plugin")),
+      ("plugin", base_codec::json_obj(p)),
+    ])
+  }
+  let fp_a1 = fingerprint_of(mk("inst-1", "acme.echo", "bot-1", "s1"))
+  let fp_a2 = fingerprint_of(mk("inst-2", "acme.echo", "bot-1", "s2"))
+  let fp_b = fingerprint_of(mk("inst-3", "acme.echo", "bot-2", "s1"))
+  let fp_empty = fingerprint_of(mk("inst-4", "", "", ""))
+  debug_assert(fp_a1 != "" && fp_a1 == fp_a2, "same pluginId+botId matches across stations/instanceIds")
+  debug_assert(fp_a1 != fp_b, "different botIds produce distinct fingerprints")
+  debug_assert(fp_empty == "", "missing pluginId yields empty fingerprint")
+}
+
+test "R3 P1-03: plugin connect threads_of finds thread_sessions stored under plugin:<pid>@<iid> and canonical config fingerprint" {
+  let e_raw = base_codec::json_obj([
+    ("id", base_codec::json_str("bot-1")),
+    ("kind", base_codec::json_str("plugin")),
+    ("plugin", base_codec::json_obj([
+      ("pluginId", base_codec::json_str("acme.echo")),
+      ("config", base_codec::json_obj([("z", base_codec::json_int(1)), ("a", base_codec::json_int(2))])),
+    ])),
+  ])
+  let e_aliased = base_codec::json_obj([
+    ("id", base_codec::json_str("bot-1@st_a")),
+    ("kind", base_codec::json_str("plugin")),
+    ("plugin", base_codec::json_obj([
+      ("pluginId", base_codec::json_str("acme.echo")),
+      ("config", base_codec::json_obj([("a", base_codec::json_int(2)), ("z", base_codec::json_int(1))])),
+    ])),
+  ])
+  let fp1 = connect_entry_fingerprint(e_raw)
+  let fp2 = connect_entry_fingerprint(e_aliased)
+  debug_assert(fp1 != "" && fp1 == fp2, "canonical plugin fingerprint stable across alias and key order")
+
+  let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "schema")
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'plugin:acme.echo','ch-1','th-1',0),(2,'plugin:acme.echo','ch-2','th-2',0)", []).is_ok(), "threads")
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,created_by,runtime,profile,workspace,ws,token,created_at,last_active_at) VALUES('s1','plugin:acme.echo@bot-1','s1','plugin:acme.echo:u1','claude','cc','/w','ws_a','t1',0,0)", []).is_ok(), "session")
+  debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','plugin:acme.echo@bot-1',0)", []).is_ok(), "thread_session")
+  debug_assert(db.run("INSERT INTO connect_threads(connect,channel,thread_ts,station) VALUES('bot-1','ch-2','th-2','st_c')", []).is_ok(), "connect_threads")
+  let rows = match threads_of(db, "bot-1", "st_a", "st_b", alt_connect="plugin:acme.echo@bot-1") { Ok(r) => r; Err(e) => panic(e) }
+  debug_assert(rows.length() == 2, "expected both connect_threads and plugin:<pid>@<iid> thread_sessions")
+  let s = base_codec::json_stringify(base_codec::json_arr(rows))
+  debug_assert(s.contains("\"th-1\"") && s.contains("\"st_a\"") && s.contains("\"th-2\"") && s.contains("\"st_c\""), "threads_of content: " + s)
+  db.close()
+}

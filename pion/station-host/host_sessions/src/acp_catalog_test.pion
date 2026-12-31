@@ -70,6 +70,26 @@ test "a Hermes account's models are asked of Hermes: the one in use and those it
   r.end()
 }
 
+test "a Kiro subscription checks sign-in and lists models in its macOS login home" (w : World) {
+  if station_sys::os_name() != "darwin" { return }
+  let r = acat_rig(w, "acat-kiro-home", "kiro", ",\"access\":{\"kind\":\"subscription\"}")
+  let home = r.dir + "/homes/p1"
+  let data = kiro_data_dir(home)
+  debug_assert(station_sys::mkdir_p(data) && station_sys::write_file_atomic(data + "/signed-in", "yes".to_bytes()), "profile sign-in")
+  r.cli("kiro-cli", [
+    ("initialize", "say '{\"protocolVersion\":1}'"),
+    ("session/new", "say '{\"sessionId\":\"s1\",\"models\":{\"currentModelId\":\"other\",\"availableModels\":[{\"modelId\":\"other\"}]}}'"),
+    ("_kiro.dev/commands/options", "say '{\"options\":[]}'"),
+  ], before="case \"$1\" in\n" +
+  "  whoami) if [ -f \"$HOME/Library/Application Support/kiro-cli/signed-in\" ]; then echo '{\"loggedIn\":true}'; else echo '{\"account\":null}'; fi; exit 0 ;;\n" +
+  "  chat) [ -f \"$HOME/Library/Application Support/kiro-cli/signed-in\" ] || exit 1; echo '[\"profile-model\"]'; exit 0 ;;\n" +
+  "esac\n")
+  let check = r.check(w, None)
+  r.end()
+  debug_assert(field(check, "state") == "ok", "signed in: " + acat_said(check))
+  debug_assert(acat_said(prop(check, "models")) == "[\"profile-model\"]", "listed by the profile: " + acat_said(check))
+}
+
 test "a Kiro account's effort levels are read of each model it offers" (w : World) {
   if station_sys::os_name() == "win32" { return }
   // One whose session says each model's levels itself.

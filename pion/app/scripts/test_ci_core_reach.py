@@ -26,7 +26,7 @@ MADE_ON = "linux-arm64-" + PIN
 SHA, OLD, OLDER, SIDE = "a" * 40, "b" * 40, "c" * 40, "d" * 40
 GOOD = {"format": "reach-snap-v1", "verified": True, "packages": [{"package": "sync"}]}
 BAD = (b"", b"[]", b"{}", *(json.dumps({**GOOD, **change}).encode()
-                          for change in ({"format": "v0"}, {"verified": False}, {"packages": []}, {"packages": {}})))
+                          for change in ({"format": "v0"}, {"format": "reach-snap-v3"}, {"format": None}, {"verified": False}, {"packages": []}, {"packages": {}})))
 
 
 MAC = "host-sessions-reach-darwin-arm64-" + "1" * 64
@@ -199,6 +199,14 @@ class CoreReachTest(unittest.TestCase):
                 self.assertEqual(ci_core_reach.main(["check", str(self.dest)]), 1, raw)
         self.dest.write_text(json.dumps(GOOD))
         self.assertEqual(ci_core_reach.main(["check", str(self.dest)]), 0)
+        good_v2 = {
+            "format": "reach-snap-v2",
+            "hash_mode": "noline-v1",
+            "verified": True,
+            "packages": [{"package": "host_sessions", "stable_id": "host_sessions", "pure_inits_fp": "a" * 64, "tests": []}],
+        }
+        self.dest.write_text(json.dumps(good_v2))
+        self.assertEqual(ci_core_reach.main(["check", str(self.dest)]), 0)
 
     def test_check_refuses_a_test_that_passed_only_by_itself(self):
         self.dest.write_text(json.dumps(GOOD))
@@ -221,6 +229,29 @@ class CoreReachTest(unittest.TestCase):
 
         self.assertEqual(json.loads(ci_core_reach.join([(snap("a", "b"), ok), (snap("sync"), ok)])),
                          {**GOOD, "packages": [{"stable_id": "a"}, {"stable_id": "b"}, {"stable_id": "sync"}]})
+        v2_a = json.dumps({
+            "format": "reach-snap-v2",
+            "verified": True,
+            "packages": [{"stable_id": "a", "pure_inits_fp": "1" * 64}],
+        }).encode()
+        v2_b = json.dumps({
+            "format": "reach-snap-v2",
+            "verified": True,
+            "packages": [{"stable_id": "b", "pure_inits_fp": "2" * 64}],
+        }).encode()
+        self.assertEqual(
+            json.loads(ci_core_reach.join([(v2_a, ok), (v2_b, ok)])),
+            {
+                "format": "reach-snap-v2",
+                "verified": True,
+                "packages": [
+                    {"stable_id": "a", "pure_inits_fp": "1" * 64},
+                    {"stable_id": "b", "pure_inits_fp": "2" * 64},
+                ],
+            },
+        )
+        with self.assertRaises(ValueError):
+            ci_core_reach.join([(snap("a"), ok), (v2_b, ok)])
         rerun = ok.replace("failed", "failed; 1 isolated rerun")
         for parts in ([(snap("a"), rerun), (snap("sync"), ok)], [(snap("a"), ok), (snap("sync"), rerun)],
                       [(snap("a"), ok), (snap("sync"), "")], [(snap("a"), ok), (snap("a", "sync"), ok)],

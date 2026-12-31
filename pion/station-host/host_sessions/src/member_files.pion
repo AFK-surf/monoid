@@ -310,43 +310,77 @@ fn read_session_upload_disk(
 
 // A preview from a chat copy belongs to an authorized session upload. Its
 // original and even its upload directory may never have existed on this host.
-fn restored_preview(db : sql_db::Db, data : String, key : String, ws : String, base : String, video : Bool) -> Option[String] {
+// Distinguishes missing (`Ok(None)`) from transient stat I/O errors (`Err`).
+fn restored_preview_checked(db : sql_db::Db, data : String, key : String, ws : String, base : String, video : Bool) -> Result[Option[String], String] {
   match db.first("SELECT 1 FROM deferred_files d JOIN thread_sessions t ON t.thread=d.thread WHERE t.session=?1 AND d.upload_name=?2 LIMIT 1",[base_codec::json_str(key),base_codec::json_str(base)]) {
     Ok(None) => ()
-    _ => return None
+    Ok(Some(_)) => return Ok(None)
+    Err(e) => return Err(e.message)
   }
   let exts = if video { ["poster.jpg"] } else { ["jpg","png"] }
   for dir in [session_uploads_dir(data,key,ws),ws+"/uploads"] {
     let id = crypto::sha256_hex((dir+"/"+base).to_bytes()).slice(0,32) // cap: the first 16 SHA-256 bytes as hex match idOf in drive/thumbs.ts
     for ext in exts {
       let file = id+"."+ext
-      if station_sys::lstat_raw(data+"/thumbs/"+file).unwrap_or("").starts_with("file|") { return Some(file) }
+      match station_sys::lstat_raw_err(data+"/thumbs/"+file) {
+        Ok(st) if st.starts_with("file|") => return Ok(Some(file))
+        Ok(_) | Err(-2) => ()
+        Err(code) => return Err("cannot stat restored preview (errno " + code.to_string() + ")")
+      }
     }
   }
-  None
+  Ok(None)
+}
+
+fn restored_preview(db : sql_db::Db, data : String, key : String, ws : String, base : String, video : Bool) -> Option[String] {
+  match restored_preview_checked(db, data, key, ws, base, video) { Ok(v) => v; Err(_) => None }
 }
 
 fn MemberSessionFile::run(self : MemberSessionFile) -> Unit {
-  if self.thumb == "restored" {
-    let version = stat_preview_version(self.uploads_dir+"/"+self.base).unwrap_or("1")
-    match station_sys::file_open_ro_under_nofollow(self.uploads_dir,self.base) {
-      Ok(ro) => {
-        let (status,headers,body) = read_session_ro_file(ro,self.base,self.kind,content_type=if self.base.ends_with(".png") { "image/png" } else { "image/jpeg" },preview_version=version)
-        if !self.base.ends_with(".poster.jpg") { headers.push(("stillfail-thumb-only","1")) }
-        self.ask.answer_headers(status,headers,body)
+  let run_read = fn() -> (Int, Array[(String, String)], String) {
+    if self.thumb == "restored" {
+      let version = stat_preview_version(self.uploads_dir+"/"+self.base).unwrap_or("1")
+      let is_poster = self.base.ends_with(".poster.jpg")
+      match station_sys::file_open_ro_under_nofollow(self.uploads_dir,self.base) {
+        Ok(ro) => {
+          if is_poster {
+            let total = ro.size
+            let res = if total > POSTER_MIN_JPEG_BYTES && total <= MAX_UPLOAD.to_int64() {
+              read_ro_slice(ro, 0L, total)
+            } else {
+              Ok(Bytes::new(0))
+            }
+            let _ = ro.close()
+            match res {
+              Ok(b) if b.length().to_int64() == total && poster_bytes_valid(b) => {
+                (200, session_file_headers(self.base, self.kind, total, content_type="image/jpeg", preview_version=version), b.to_string())
+              }
+              _ => (503,[("content-type","application/json"),("retry-after","1")],generic_body(503,"the poster could not be read"))
+            }
+          } else {
+            let (status,headers,body) = read_session_ro_file(ro,self.base,self.kind,content_type=if self.base.ends_with(".png") { "image/png" } else { "image/jpeg" },preview_version=version)
+            headers.push(("stillfail-thumb-only","1"))
+            (status,headers,body)
+          }
+        }
+        Err(-2) => (404,[("content-type","application/json")],coded_body("station.files.notFound","station.files.notFound"))
+        Err(_) => (503,[("content-type","application/json"),("retry-after","1")],generic_body(503,"the poster could not be read"))
       }
-      Err(_) => self.ask.answer(404,"application/json",coded_body("station.files.notFound","station.files.notFound"))
+    } else {
+      read_session_upload_disk(
+        self.uploads_dir,
+        self.base,
+        self.base,
+        self.kind,
+        thumb=self.thumb,
+        thumbs_dir=self.thumbs_dir,
+      )
     }
-    return
   }
-  let (status, hdrs, body) = read_session_upload_disk(
-    self.uploads_dir,
-    self.base,
-    self.base,
-    self.kind,
-    thumb=self.thumb,
-    thumbs_dir=self.thumbs_dir,
-  )
+  let (status, hdrs, body) = match self.ask {
+    FileAsk::Member(_) => host_upkeep::with_fg_read(run_read)
+    _ => run_read()
+  }
   self.ask.answer_headers(status, hdrs, body)
 }
 
@@ -408,7 +442,13 @@ fn read_session_archive_disk(
 }
 
 fn MemberArchiveRead::run(self : MemberArchiveRead) -> Unit {
-  let (status, hdrs, body) = read_session_archive_disk(self.room, self.out_name, self.base, self.kind, thumb=self.thumb)
+  let run_read = fn() -> (Int, Array[(String, String)], String) {
+    read_session_archive_disk(self.room, self.out_name, self.base, self.kind, thumb=self.thumb)
+  }
+  let (status, hdrs, body) = match self.ask {
+    FileAsk::Member(_) => host_upkeep::with_fg_read(run_read)
+    _ => run_read()
+  }
   let _ = station_sys::unlink(self.out_path)
   let _ = self.lock_h.unlock()
   self.ask.answer_headers(status, hdrs, body)

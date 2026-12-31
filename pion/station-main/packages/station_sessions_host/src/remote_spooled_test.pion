@@ -4,17 +4,13 @@ import "base_codec"
 // stripped, the spooled path given instead, nothing landed again, and the exchange keeps the file.
 test "a spooled sync.put lands at its spool file, never the peer's landed, and leaves cleanup to the mesh" {
   let sent_lines : Array[String] = []
-  let mut frame_cb : Option[(SaidFrame) -> Unit] = None
+  let mut frame_cb : Option[(base_codec::Json) -> Unit] = None
   let transport = WorkerTransport::{
     post_actor: fn(m : base_codec::Json) -> Bool {
       sent_lines.push(base_codec::json_stringify(m))
       true
     },
-    post_agent: fn(m : base_codec::Json) -> Bool {
-      sent_lines.push(base_codec::json_stringify(m))
-      true
-    },
-    set_on_frame: fn(cb : (SaidFrame) -> Unit) -> Unit { frame_cb = Some(cb) },
+    set_on_frame: fn(cb : (base_codec::Json) -> Unit) -> Unit { frame_cb = Some(cb) },
     set_on_exit: fn(_cb : (Int) -> Unit) -> Unit { () },
     is_closed: fn() -> Bool { false },
     close: fn() -> Unit { () },
@@ -66,14 +62,11 @@ test "a spooled sync.put lands at its spool file, never the peer's landed, and l
     Err(_) => -1
   }
   match frame_cb {
-    Some(cb) => cb(SaidFrame::{
-      head: base_codec::json_obj([
-        ("active", base_codec::json_int(0)),
-        ("returned", base_codec::json_int(id)),
-        ("value", base_codec::json_obj([("pieces", base_codec::json_int(1))])),
-      ]),
-      body: None,
-    })
+    Some(cb) => cb(base_codec::json_obj([
+      ("active", base_codec::json_int(0)),
+      ("returned", base_codec::json_int(id)),
+      ("value", base_codec::json_obj([("pieces", base_codec::json_int(1))])),
+    ]))
     None => panic("no frame callback")
   }
   expect(answered, "answered")
@@ -84,19 +77,15 @@ fn make_spooled_test_remote(
   unlinked : Array[String],
   sandboxes_for~ : (String, (Array[SandboxInfo]) -> Unit) -> Unit = fn(_ws : String, cb : (Array[SandboxInfo]) -> Unit) -> Unit { cb([]) },
   disk_gate~ : Option[station_ops::DiskLowGate] = None,
-) -> (RemoteHost, Array[String], Array[Option[(SaidFrame) -> Unit]]) {
+) -> (RemoteHost, Array[String], Array[Option[(base_codec::Json) -> Unit]]) {
   let sent_lines : Array[String] = []
-  let frame_cb : Array[Option[(SaidFrame) -> Unit]] = [None]
+  let frame_cb : Array[Option[(base_codec::Json) -> Unit]] = [None]
   let transport = WorkerTransport::{
     post_actor: fn(m : base_codec::Json) -> Bool {
       sent_lines.push(base_codec::json_stringify(m))
       true
     },
-    post_agent: fn(m : base_codec::Json) -> Bool {
-      sent_lines.push(base_codec::json_stringify(m))
-      true
-    },
-    set_on_frame: fn(cb : (SaidFrame) -> Unit) -> Unit { frame_cb[0] = Some(cb) },
+    set_on_frame: fn(cb : (base_codec::Json) -> Unit) -> Unit { frame_cb[0] = Some(cb) },
     set_on_exit: fn(_cb : (Int) -> Unit) -> Unit { () },
     is_closed: fn() -> Bool { false },
     close: fn() -> Unit { () },
@@ -188,10 +177,7 @@ test "local file.put cleans up on close, error before consume, error after consu
   )
   let cid2 = call_id_of(sent2[before2])
   match cb2[0] {
-    Some(cb) => cb(SaidFrame::{
-      head: base_codec::json_obj([("active", base_codec::json_int(0)), ("returned", base_codec::json_int(cid2)), ("error", base_codec::json_str("bad path"))]),
-      body: None,
-    })
+    Some(cb) => cb(base_codec::json_obj([("active", base_codec::json_int(0)), ("returned", base_codec::json_int(cid2)), ("error", base_codec::json_str("bad path"))]))
     None => panic("no cb2")
   }
   expect(err2 == "bad path" && unlinked2.length() == 1 && unlinked2[0] == "/data/remote/spool/file-err-unconsumed.part", "unconsumed file.put error unlinks spool")
@@ -217,10 +203,7 @@ test "local file.put cleans up on close, error before consume, error after consu
   }
   expect(remote2.take_in_spooled(bid3) == Some("/data/remote/spool/file-err-consumed.part"), "take_in_spooled consumed path")
   match cb2[0] {
-    Some(cb) => cb(SaidFrame::{
-      head: base_codec::json_obj([("active", base_codec::json_int(0)), ("returned", base_codec::json_int(cid3)), ("error", base_codec::json_str("size mismatch"))]),
-      body: None,
-    })
+    Some(cb) => cb(base_codec::json_obj([("active", base_codec::json_int(0)), ("returned", base_codec::json_int(cid3)), ("error", base_codec::json_str("size mismatch"))]))
     None => panic("no cb2")
   }
   expect(err3 == "size mismatch" && unlinked2.length() == 2 && unlinked2[1] == "/data/remote/spool/file-err-consumed.part", "consumed file.put error unlinks spool")
@@ -246,10 +229,7 @@ test "local file.put cleans up on close, error before consume, error after consu
   }
   expect(remote2.take_in_spooled(bid4) == Some("/data/remote/spool/file-published.part"), "take_in_spooled consumed published path")
   match cb2[0] {
-    Some(cb) => cb(SaidFrame::{
-      head: base_codec::json_obj([("active", base_codec::json_int(0)), ("returned", base_codec::json_int(cid4)), ("value", base_codec::json_obj([("whole", base_codec::json_bool(true))]))]),
-      body: None,
-    })
+    Some(cb) => cb(base_codec::json_obj([("active", base_codec::json_int(0)), ("returned", base_codec::json_int(cid4)), ("value", base_codec::json_obj([("whole", base_codec::json_bool(true))]))]))
     None => panic("no cb2")
   }
   expect(ok4 && unlinked2.length() == 2 && remote2.active_landed_count() == 0, "published file.put is not unlinked and leaves active_landed empty")

@@ -914,17 +914,17 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
   )
   let len1 = out1.to_bytes().length()
   let sha1 = crypto::sha256_hex(out1.to_bytes())
-  expect(len1 == 10126, "out1 byte length must match TS 10126, got " + len1.to_string())
+  expect(len1 == 10258, "out1 byte length must match TS 10258, got " + len1.to_string())
   expect(
-    sha1 == "fc2d43c11ff7b15562d7a0f7cc05c854e9029c5d144a4e493a6efbde80eb10f7",
+    sha1 == "9104a6f003f52551b29b1500de075a5b63c6f64c9829b37ef8453326959d2701",
     "out1 sha256 must match TS instructions.ts exactly, got " + sha1,
   )
   let out2 = session_instructions("/ws/2", None, "/repos", "/mem/MEMORY.md", "", "", "", true, false, "")
   let len2 = out2.to_bytes().length()
   let sha2 = crypto::sha256_hex(out2.to_bytes())
-  expect(len2 == 9662, "out2 byte length must match TS 9662, got " + len2.to_string())
+  expect(len2 == 9794, "out2 byte length must match TS 9794, got " + len2.to_string())
   expect(
-    sha2 == "b49be2efa15d7a3a743a54ede4a51b032d5543b68f6c45cb2a72799f3a452d1f",
+    sha2 == "a5ff25d8f9804f8731570a717f64c262237be44a16ff6873aa4043fe062c3565",
     "out2 sha256 must match TS instructions.ts exactly, got " + sha2,
   )
 
@@ -953,9 +953,9 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
   expect(!station_common::str_contains(out_cm, "project_manage"), "projects block omitted")
   let len_cm = out_cm.to_bytes().length()
   let sha_cm = crypto::sha256_hex(out_cm.to_bytes())
-  expect(len_cm == 8724, "out_cm byte length must match TS 8724, got " + len_cm.to_string())
+  expect(len_cm == 8856, "out_cm byte length must match TS 8856, got " + len_cm.to_string())
   expect(
-    sha_cm == "b5d01a8dc69d01c95f0d709924c870a28354e80840a279b2e8ff280e3d0a3810",
+    sha_cm == "3ca527492f7212aa43aeb7a1f3d362bf24fa184cefafcd1ce29f456b2d87a813",
     "out_cm sha256 must match TS instructions.ts exactly, got " + sha_cm,
   )
 
@@ -977,9 +977,9 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
   expect(station_common::str_contains(out_cm_empty, "read-only in a Comma Task"), "empty comma memory keeps read-only guidance")
   let len_cm_empty = out_cm_empty.to_bytes().length()
   let sha_cm_empty = crypto::sha256_hex(out_cm_empty.to_bytes())
-  expect(len_cm_empty == 8674, "out_cm_empty byte length must match TS 8674, got " + len_cm_empty.to_string())
+  expect(len_cm_empty == 8806, "out_cm_empty byte length must match TS 8806, got " + len_cm_empty.to_string())
   expect(
-    sha_cm_empty == "4b1df2b70f32a4063cf3df8ace087b3a3ebe609f8c86d83caa8e8e9893972aea",
+    sha_cm_empty == "17b3d887549d199dae72074815f83861c7f071a2825c2a4aff327eb7ad33cf36",
     "out_cm_empty sha256 must match TS instructions.ts exactly, got " + sha_cm_empty,
   )
 
@@ -998,9 +998,9 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
   )
   let len_norm = out_norm.to_bytes().length()
   let sha_norm = crypto::sha256_hex(out_norm.to_bytes())
-  expect(len_norm == 10051, "out_norm byte length must match TS 10051, got " + len_norm.to_string())
+  expect(len_norm == 10183, "out_norm byte length must match TS 10183, got " + len_norm.to_string())
   expect(
-    sha_norm == "d8a1421e0f6acb82874dcfce94088fbb3412a97c616974d6aaed21ae2de72a4e",
+    sha_norm == "9893885d8ec9d44f5a431d0201997c5b5060060bd2ddaea06efb714faff0fbeb",
     "out_norm sha256 must match TS instructions.ts exactly, got " + sha_norm,
   )
 
@@ -2294,4 +2294,12 @@ test "agy mounts stillfail and each third-party server apart, by path over HTTP 
   let bare = match build_agy_launch(OpenOptions::{ ..base, no_local_tools: true }) { Ok(s) => s; Err(e) => panic(e) }
   expect(bare.mcp_config_json == Some("[{\"type\":\"http\",\"name\":\"stillfail\",\"url\":\"http://127.0.0.1:9000/mcp/core\",\"headers\":[" + auth + "]}]"), "no local tools: stillfail alone")
   match build_agy_launch(OpenOptions::{ ..base, probe: true }) { Ok(s) => expect(s.mcp_config_json == Some("[]"), "probe: none"); Err(e) => panic(e) }
+}
+
+test "instructions: waiting rule directs ending the turn instead of sleeping even in persistent mode" {
+  let inst = session_instructions("/ws/1", None, "/repos", "/mem/MEMORY.md", "", "", "gt1", true, true, "alice@example.com")
+  expect(
+    station_common::str_contains(inst, "When waiting on such work, even in persistent mode, end the turn with waiting instead of holding it open with sleep or clock.sleep."),
+    "session_instructions must explicitly reinforce waiting over sleep/clock.sleep in persistent mode",
+  )
 }

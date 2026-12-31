@@ -73,7 +73,7 @@ test "what a bot of this station posted is no message again as another of its co
   let bots : Map[String, (String, String)] = Map::new()
   bots.set("sl1", ("ws1", "UOWN"))
   let from = fn(author : String, ts : String) -> host_connects::ConnectInboundEvent {
-    host_connects::ConnectInboundEvent::{ ..slack_event("slack", "ws1", "sl2", ts, "Looking at it"), author, from_bot: author != "U1" }
+    host_connects::ConnectInboundEvent::{ ..slack_event("slack", "ws1", "sl2", ts, "Looking at it"), author, from_bot: author != "U1", card_choices: [] }
   }
   let entries = fn() -> Int { cei_count(f.db, "SELECT COUNT(*) AS n FROM entries") }
   let before = entries()

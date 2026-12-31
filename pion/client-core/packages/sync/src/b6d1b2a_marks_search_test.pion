@@ -814,6 +814,7 @@ fn b6m_moved_sql(q : String) -> Bool {
 fn b6m_named_many_sql(q : String) -> Bool {
   q.contains("AS req_id, c.ord, c.title, c.thread, c.archived_mark, c.mine FROM json_each(?1)") ||
   q == store::sql_chat_opened_active_many() ||
+  q == store::sql_chat_opened_active_columns_many() ||
   q == store::sql_chat_opened_fallback_many()
 }
 

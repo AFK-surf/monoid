@@ -34,7 +34,7 @@ fn HlKeeper::routes(self : HlKeeper, station : String) -> Unit {
 /// `text` is said in thread om_1 and goes to st1, whose that is.
 fn HlKeeper::says(self : HlKeeper, text : String, mention : Bool, ack : Option[Channel[Bool]]) -> PeerConnectRouteJob {
   let said = crr_event("om_1", "claude", mention~)
-  let ev = host_connects::ConnectInboundEvent::{ ..said, connect_id: "feishu-1", message_ts: "om_late", text, ack }
+  let ev = host_connects::ConnectInboundEvent::{ ..said, connect_id: "feishu-1", message_ts: "om_late", text, ack, card_choices: [] }
   let entry = match local_connect_entry(self.dir, "feishu-1") { Some(c) => c; None => panic("its connect") }
   let job = crr_job(self.plane, self.box, self.dir, ev, "st1", [], "claude")
   PeerConnectRouteJob::{ ..job, here: "st9", request: base_codec::json_stringify(build_forward_connect_event("st9", "ws1", entry, "", ev)) }

@@ -3,37 +3,11 @@
 
 import "json"
 
-#derive(Eq)
+pub fn typed_releases_valid(v : TypedReleasesView) -> Bool {
+  v.told >= 0L && v.told <= 9007199254740991L
+}
+
+#derive(Eq, Json)
 pub struct TypedReleasesView {
   pub told : Int64
-}
-
-pub impl json::WriteJson for TypedReleasesView {
-  fn write_json(self : TypedReleasesView, sb : StringBuilder) -> Unit {
-    sb.write_string("{\"told\":")
-    self.told.write_json(sb)
-    sb.write_char('}')
-  }
-}
-
-pub impl json::FromJson for TypedReleasesView {
-  fn read_json(r : json::Reader) -> Result[TypedReleasesView, json::DecodeError] {
-    r.begin_object()?
-    let mut told : Option[Int64] = None
-    while r.next_key()? {
-      let k = r.key()
-      match k {
-        "told" => {
-          let d = json::at_key(r.read_double(), k)?
-          if !d.is_finite() || d != d.floor() || d < 0.0 || d > 9007199254740991.0 {
-            return Err(json::key_error(r.type_error("non-negative I54 integer"), k))
-          }
-          told = Some(d.to_int64())
-        }
-        _ => r.skip_value()?
-      }
-    }
-    let told = match told { Some(v) => v; None => return Err(r.missing_key("told")) }
-    Ok(TypedReleasesView::{ told })
-  }
 }

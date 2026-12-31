@@ -799,5 +799,10 @@ export async function receiveHubWake(request: Request, env: Env): Promise<Respon
     if (found.error === "l4es_unreachable") return refuse(409, found.error, "the workspace's L4ES token no longer unseals: connect L4ES again");
     return refuse(404, "station_not_managed", "station is not a serverless station of this workspace");
   }
-  return wakeAtL4es(env, dir, workspace, station, found.managed, found, found.sandbox_id, last, target);
+  if ("retry_after_ms" in found) {
+    return reply({ status: "retry", code: "waking", retry_after_ms: found.retry_after_ms }, 202);
+  }
+  const access = found.pool === "platform" ? parsePlatformL4es(env) : found;
+  if (!access) return refuse(404, "station_not_managed", "station is not a serverless station of this workspace");
+  return wakeAtL4es(env, dir, workspace, station, found.managed, access, found.sandbox_id, last, target);
 }

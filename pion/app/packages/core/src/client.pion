@@ -394,6 +394,9 @@ fn Client::collect_held_values(self : Client, out : HeldValues, include_non_stri
 /// Whether any subscription holds `v` as its value, what it shows as kept, or what it holds unread is read onto: a
 /// typed view that came with it is kept while one does (typed_prune).
 fn Client::holds_value(self : Client, v : codec::Json) -> Bool {
+  if v is codec::Json::String(_) {
+    return self.is_held_string_exact(v)
+  }
   let sub_slots = self.subs.slot_len()
   for i in 0..<sub_slots {
     if !self.subs.slot_live(i) {
@@ -549,10 +552,222 @@ fn Client::sub_set_later(self : Client, s : Sub, l : Option[Later]) -> Unit {
 }
 
 ///|
+/// Strict O(1) insertion-order FIFO set of `Int` keys with zero cyclic references.
+struct IntFifo {
+  mut head : Option[Int]
+  mut tail : Option[Int]
+  prev : Map[Int, Int]
+  next : Map[Int, Int]
+  present : Map[Int, Bool]
+  mut len : Int
+}
+
+///|
+fn IntFifo::new() -> IntFifo {
+  IntFifo::{ head: Option::None, tail: Option::None, prev: Map::new(), next: Map::new(), present: Map::new(), len: 0 }
+}
+
+///|
+fn IntFifo::is_empty(self : IntFifo) -> Bool {
+  self.len == 0
+}
+
+///|
+fn IntFifo::push_back(self : IntFifo, k : Int) -> Unit {
+  if self.present.get(k) is Some(_) {
+    return
+  }
+  self.present.set(k, true)
+  match self.tail {
+    Some(t) => {
+      self.next.set(t, k)
+      self.prev.set(k, t)
+      self.tail = Some(k)
+    }
+    Option::None => {
+      self.head = Some(k)
+      self.tail = Some(k)
+    }
+  }
+  self.len += 1
+}
+
+///|
+fn IntFifo::remove(self : IntFifo, k : Int) -> Unit {
+  if !(self.present.get(k) is Some(_)) {
+    return
+  }
+  let p = self.prev.get(k)
+  let n = self.next.get(k)
+  match p {
+    Some(pk) =>
+    match n {
+      Some(nk) => self.next.set(pk, nk)
+      Option::None => self.next.remove(pk)
+    }
+    Option::None => self.head = n
+  }
+  match n {
+    Some(nk) =>
+    match p {
+      Some(pk) => self.prev.set(nk, pk)
+      Option::None => self.prev.remove(nk)
+    }
+    Option::None => self.tail = p
+  }
+  self.prev.remove(k)
+  self.next.remove(k)
+  self.present.remove(k)
+  self.len -= 1
+}
+
+///|
+fn IntFifo::pop_front(self : IntFifo) -> Option[Int] {
+  match self.head {
+    Some(k) => {
+      self.remove(k)
+      Some(k)
+    }
+    Option::None => Option::None
+  }
+}
+
+///|
+fn IntFifo::clear(self : IntFifo) -> Unit {
+  self.head = Option::None
+  self.tail = Option::None
+  self.prev.clear()
+  self.next.clear()
+  self.present.clear()
+  self.len = 0
+}
+
+///|
+fn IntFifo::to_array(self : IntFifo) -> Array[Int] {
+  let out : Array[Int] = []
+  let mut cur = self.head
+  while cur is Some(k) {
+    out.push(k)
+    cur = self.next.get(k)
+  }
+  out
+}
+
+///|
+/// Strict O(1) insertion-order FIFO set of `String` keys with zero cyclic references.
+struct StrFifo {
+  mut head : Option[String]
+  mut tail : Option[String]
+  prev : Map[String, String]
+  next : Map[String, String]
+  present : Map[String, Bool]
+  mut len : Int
+}
+
+///|
+fn StrFifo::new() -> StrFifo {
+  StrFifo::{ head: Option::None, tail: Option::None, prev: Map::new(), next: Map::new(), present: Map::new(), len: 0 }
+}
+
+///|
+fn StrFifo::is_empty(self : StrFifo) -> Bool {
+  self.len == 0
+}
+
+///|
+fn StrFifo::peek_front(self : StrFifo) -> Option[String] {
+  self.head
+}
+
+///|
+fn StrFifo::push_back(self : StrFifo, k : String) -> Unit {
+  if self.present.get(k) is Some(_) {
+    return
+  }
+  self.present.set(k, true)
+  match self.tail {
+    Some(t) => {
+      self.next.set(t, k)
+      self.prev.set(k, t)
+      self.tail = Some(k)
+    }
+    Option::None => {
+      self.head = Some(k)
+      self.tail = Some(k)
+    }
+  }
+  self.len += 1
+}
+
+///|
+fn StrFifo::remove(self : StrFifo, k : String) -> Unit {
+  if !(self.present.get(k) is Some(_)) {
+    return
+  }
+  let p = self.prev.get(k)
+  let n = self.next.get(k)
+  match p {
+    Some(pk) =>
+    match n {
+      Some(nk) => self.next.set(pk, nk)
+      Option::None => self.next.remove(pk)
+    }
+    Option::None => self.head = n
+  }
+  match n {
+    Some(nk) =>
+    match p {
+      Some(pk) => self.prev.set(nk, pk)
+      Option::None => self.prev.remove(nk)
+    }
+    Option::None => self.tail = p
+  }
+  self.prev.remove(k)
+  self.next.remove(k)
+  self.present.remove(k)
+  self.len -= 1
+}
+
+///|
+fn StrFifo::pop_front(self : StrFifo) -> Option[String] {
+  match self.head {
+    Some(k) => {
+      self.remove(k)
+      Some(k)
+    }
+    Option::None => Option::None
+  }
+}
+
+///|
+fn StrFifo::clear(self : StrFifo) -> Unit {
+  self.head = Option::None
+  self.tail = Option::None
+  self.prev.clear()
+  self.next.clear()
+  self.present.clear()
+  self.len = 0
+}
+
+///|
+fn StrFifo::to_array(self : StrFifo) -> Array[String] {
+  let out : Array[String] = []
+  let mut cur = self.head
+  while cur is Some(k) {
+    out.push(k)
+    cur = self.next.get(k)
+  }
+  out
+}
+
+///|
 fn Client::sub_set_drag_later(self : Client, s : Sub, d : Option[Later]) -> Unit {
   let old_base = match s.drag_later { Some(x) => x.base; Option::None => Option::None }
   let new_base = match d { Some(x) => x.base; Option::None => Option::None }
   s.drag_later = d
+  if d is Option::None {
+    self.drag_deferred_ids.remove(s.id)
+  }
   self.held_replace(old_base, new_base)
 }
 
@@ -565,10 +780,47 @@ fn Client::resolve_later(self : Client, l : Later, topic : String = "") -> Optio
 }
 
 ///|
+fn Client::kept_by_name_add(self : Client, name : String, look : String) -> Unit {
+  match self.kept_by_name.get(name) {
+    Some(bucket) => bucket.push_back(look)
+    Option::None => {
+      let bucket = StrFifo::new()
+      bucket.push_back(look)
+      self.kept_by_name.set(name, bucket)
+    }
+  }
+}
+
+///|
+fn Client::kept_by_name_remove(self : Client, name : String, look : String) -> Unit {
+  match self.kept_by_name.get(name) {
+    Some(bucket) => {
+      bucket.remove(look)
+      if bucket.is_empty() {
+        self.kept_by_name.remove(name)
+      }
+    }
+    Option::None => ()
+  }
+}
+
+///|
 fn Client::kept_set_entry(self : Client, look : String, entry : (Later, String, String, codec::Json)) -> Unit {
-  let old_base = match collections::ordered_map_get_mapkey(self.kept, look) {
+  let old = collections::ordered_map_get_mapkey(self.kept, look)
+  let old_base = match old {
     Some(prev) => prev.0.base
     Option::None => Option::None
+  }
+  match old {
+    Some(prev) if prev.2 != entry.2 => {
+      self.kept_by_name_remove(prev.2, look)
+      self.kept_by_name_add(entry.2, look)
+    }
+    Some(_) => ()
+    Option::None => {
+      self.kept_by_name_add(entry.2, look)
+      self.kept_order.push_back(look)
+    }
   }
   self.kept.set(look, entry)
   self.held_replace(old_base, entry.0.base)
@@ -579,6 +831,8 @@ fn Client::kept_remove_entry(self : Client, look : String) -> Unit {
   match collections::ordered_map_get_mapkey(self.kept, look) {
     Some(prev) => {
       self.kept.remove(look)
+      self.kept_order.remove(look)
+      self.kept_by_name_remove(prev.2, look)
       match prev.0.base {
         Some(b) => self.held_release(b)
         Option::None => ()
@@ -601,6 +855,8 @@ fn Client::kept_clear_all(self : Client) -> Unit {
     }
   }
   self.kept.clear()
+  self.kept_order.clear()
+  self.kept_by_name.clear()
 }
 
 ///|
@@ -752,6 +1008,9 @@ pub struct Client {
   priv call_waits : collections::OrderedMap[Int, Int]
   priv sub_waits : collections::OrderedMap[Int, Int]
   priv echo_waits : collections::OrderedMap[Int, (Int, Bool, Bool)]
+  priv echo_waits_by_sub : Map[Int, Int]
+  priv from_counts : Map[Int, Int]
+  priv after_keep_by_target : collections::OrderedMap[Int, collections::OrderedMap[Int, Sub]]
   priv mut timing : Option[(Int, String, Option[codec::Json], Bool) -> Unit]
   // (what each of the app's windows last told of its attention and of the chat it shows (`client.focus`), by its
   // `window` as said ("" where left out: the first window, as a UI of one window says it), told a core started anew
@@ -763,6 +1022,8 @@ pub struct Client {
   priv perf_calls : collections::OrderedMap[Int, String]
   priv mut keeps : (String, codec::Json) -> Int
   priv kept : collections::OrderedMap[String, (Later, String, String, codec::Json)]
+  priv kept_order : StrFifo
+  priv kept_by_name : Map[String, StrFifo]
   priv mut tells : (String, codec::Json) -> Array[(String, codec::Json)]
   priv mut kept_most : () -> Int
   priv mut shows_kept_params : (String, codec::Json) -> Bool
@@ -800,7 +1061,7 @@ pub struct Client {
   priv delivery_listeners : Array[(Int, (String, Option[codec::Json], Bool) -> Unit)]
   priv mut next_delivery_listener : Int
   // (the subscriptions whose messages wait while a finger drags (drag_defer.pion), in the order each first waited)
-  priv drag_deferred_ids : Array[Int]
+  priv drag_deferred_ids : IntFifo
   priv held_by_str : Map[String, (codec::Json, Int)]
   priv held_collisions : Array[(codec::Json, Int)]
   priv mut non_str_release_gen : Int
@@ -846,10 +1107,15 @@ pub fn Client::new(send : (String) -> Unit, send_bytes? : (String, Bytes) -> Uni
     call_waits: collections::ordered_map_new(),
     sub_waits: collections::ordered_map_new(),
     echo_waits: collections::ordered_map_new(),
+    echo_waits_by_sub: Map::new(),
+    from_counts: Map::new(),
+    after_keep_by_target: collections::ordered_map_new(),
     timing: Option::None,
     perf_calls: collections::ordered_map_new(),
     keeps: fn(_, _) { 0 },
     kept: collections::ordered_map_new(),
+    kept_order: StrFifo::new(),
+    kept_by_name: Map::new(),
     tells: fn(_, _) { [] },
     kept_most: fn() { kept_most },
     shows_kept_params: fn(_, _) { false },
@@ -886,7 +1152,7 @@ pub fn Client::new(send : (String) -> Unit, send_bytes? : (String, Bytes) -> Uni
     next_auth_listener: 1,
     delivery_listeners: [],
     next_delivery_listener: 1,
-    drag_deferred_ids: [],
+    drag_deferred_ids: IntFifo::new(),
     held_by_str: Map::new(),
     held_collisions: [],
     non_str_release_gen: 0,
@@ -1431,7 +1697,7 @@ fn Client::invalidate_scope_of(self : Client, scope_ : AuthScope, mask : Bool) -
       self.sub_set_later(s, Option::None)
       self.discard_drag_later(s)
       s.told = Option::None
-      s.from = Option::None
+      self.sub_set_from(s, Option::None)
       s.waiting = false
       s.version = 0
       s.sub_conn = self.conn_id
@@ -1699,6 +1965,168 @@ fn bucket_remove_sub(buckets : collections::OrderedMap[String, Array[Sub]], key 
 }
 
 ///|
+fn Client::echo_wait_inc(self : Client, sub : Int) -> Unit {
+  match self.echo_waits_by_sub.get(sub) {
+    Some(n) => self.echo_waits_by_sub.set(sub, n + 1)
+    Option::None => self.echo_waits_by_sub.set(sub, 1)
+  }
+}
+
+///|
+fn Client::echo_wait_dec(self : Client, sub : Int) -> Unit {
+  match self.echo_waits_by_sub.get(sub) {
+    Some(n) if n > 1 => self.echo_waits_by_sub.set(sub, n - 1)
+    Some(_) => self.echo_waits_by_sub.remove(sub)
+    Option::None => ()
+  }
+}
+
+///|
+fn Client::echo_wait_set(self : Client, call : Int, sub : Int, answered : Bool, seen : Bool) -> Unit {
+  match collections::ordered_map_get_mapkey(self.echo_waits, call) {
+    Some((old_sub, _, _)) if old_sub != sub => {
+      self.echo_wait_dec(old_sub)
+      self.echo_wait_inc(sub)
+    }
+    Some(_) => ()
+    Option::None => self.echo_wait_inc(sub)
+  }
+  self.echo_waits.set(call, (sub, answered, seen))
+}
+
+///|
+fn Client::echo_wait_remove(self : Client, call : Int) -> Unit {
+  match collections::ordered_map_get_mapkey(self.echo_waits, call) {
+    Some((sub, _, _)) => {
+      self.echo_waits.remove(call)
+      self.echo_wait_dec(sub)
+    }
+    Option::None => ()
+  }
+}
+
+///|
+fn Client::echo_wait_clear(self : Client) -> Unit {
+  self.echo_waits.clear()
+  self.echo_waits_by_sub.clear()
+}
+
+///|
+fn Client::echo_wait_rebind(self : Client, old_id : Int, new_id : Int) -> Unit {
+  if old_id == new_id || !self.has_echo_wait(old_id) {
+    return
+  }
+  let pending = self.echo_waits.to_array()
+  for p in pending {
+    let (call, a) = p
+    let (sub, answered, seen) = a
+    if sub == old_id {
+      self.echo_wait_set(call, new_id, answered, seen)
+    }
+  }
+}
+
+///|
+fn Client::has_echo_wait(self : Client, id : Int) -> Bool {
+  match self.echo_waits_by_sub.get(id) {
+    Some(n) => n > 0
+    Option::None => false
+  }
+}
+
+///|
+fn Client::from_count_inc(self : Client, target : Int) -> Unit {
+  match self.from_counts.get(target) {
+    Some(n) => self.from_counts.set(target, n + 1)
+    Option::None => self.from_counts.set(target, 1)
+  }
+}
+
+///|
+fn Client::from_count_dec(self : Client, target : Int) -> Unit {
+  match self.from_counts.get(target) {
+    Some(n) if n > 1 => self.from_counts.set(target, n - 1)
+    Some(_) => self.from_counts.remove(target)
+    Option::None => ()
+  }
+}
+
+///|
+fn Client::has_from_waiter(self : Client, id : Int) -> Bool {
+  match self.from_counts.get(id) {
+    Some(n) => n > 0
+    Option::None => false
+  }
+}
+
+///|
+fn Client::sub_set_from(self : Client, s : Sub, next : Option[Int]) -> Unit {
+  if s.from == next {
+    return
+  }
+  let live = collections::ordered_map_get_mapkey(self.subs, s.id) is Some(cur) && physical_equal(cur, s)
+  if live {
+    match s.from {
+      Some(old_f) => self.from_count_dec(old_f)
+      Option::None => ()
+    }
+  }
+  s.from = next
+  if live {
+    match next {
+      Some(new_f) => self.from_count_inc(new_f)
+      Option::None => ()
+    }
+  }
+}
+
+///|
+fn Client::after_keep_add(self : Client, target : Int, s : Sub) -> Unit {
+  match collections::ordered_map_get_mapkey(self.after_keep_by_target, target) {
+    Some(bucket) => bucket.set(s.id, s)
+    Option::None => {
+      let bucket : collections::OrderedMap[Int, Sub] = collections::ordered_map_new()
+      bucket.set(s.id, s)
+      self.after_keep_by_target.set(target, bucket)
+    }
+  }
+}
+
+///|
+fn Client::after_keep_remove(self : Client, target : Int, id : Int) -> Unit {
+  match collections::ordered_map_get_mapkey(self.after_keep_by_target, target) {
+    Some(bucket) => {
+      bucket.remove(id)
+      if bucket.is_empty() {
+        self.after_keep_by_target.remove(target)
+      }
+    }
+    Option::None => ()
+  }
+}
+
+///|
+fn Client::sub_set_after_keep(self : Client, s : Sub, next : Option[Int]) -> Unit {
+  if s.after_keep == next {
+    return
+  }
+  let live = collections::ordered_map_get_mapkey(self.subs, s.id) is Some(cur) && physical_equal(cur, s)
+  if live {
+    match s.after_keep {
+      Some(old_k) => self.after_keep_remove(old_k, s.id)
+      Option::None => ()
+    }
+  }
+  s.after_keep = next
+  if live {
+    match next {
+      Some(new_k) => self.after_keep_add(new_k, s)
+      Option::None => ()
+    }
+  }
+}
+
+///|
 /// Register `s` into `self.subs` and all secondary subscription indices.
 fn Client::add_sub(self : Client, s : Sub) -> Unit {
   self.subs.set(s.id, s)
@@ -1713,11 +2141,20 @@ fn Client::add_sub(self : Client, s : Sub) -> Unit {
     Some(k) => bucket_add_sub(self.limit_by_base, k, s)
     Option::None => ()
   }
+  match s.from {
+    Some(f) => self.from_count_inc(f)
+    Option::None => ()
+  }
+  match s.after_keep {
+    Some(k) => self.after_keep_add(k, s)
+    Option::None => ()
+  }
 }
 
 ///|
 /// Remove subscription `id` from `self.subs` and all secondary subscription indices.
 fn Client::drop_sub(self : Client, id : Int, release : Bool = true) -> Unit {
+  self.drag_deferred_ids.remove(id)
   match collections::ordered_map_get_mapkey(self.subs, id) {
     Some(s) => {
       self.discard_drag_later(s)
@@ -1732,6 +2169,14 @@ fn Client::drop_sub(self : Client, id : Int, release : Bool = true) -> Unit {
       bucket_remove_sub(self.keeping_by_look, s.look, s)
       match limit_base_key(s.topic) {
         Some(k) => bucket_remove_sub(self.limit_by_base, k, s)
+        Option::None => ()
+      }
+      match s.from {
+        Some(f) => self.from_count_dec(f)
+        Option::None => ()
+      }
+      match s.after_keep {
+        Some(k) => self.after_keep_remove(k, s.id)
         Option::None => ()
       }
     }
@@ -1753,6 +2198,9 @@ fn Client::clear_subs(self : Client) -> Unit {
   self.echo_subs.clear()
   self.keeping_by_look.clear()
   self.limit_by_base.clear()
+  self.from_counts.clear()
+  self.after_keep_by_target.clear()
+  self.drag_deferred_ids.clear()
 }
 
 ///|
@@ -1884,7 +2332,7 @@ fn Client::subscribe_as(self : Client, topic : String, params : collections::Ord
       // (the settings list's `workspace`, `stations`, `profiles` as Home's go) is answered `same`, not sent again)
       match self.keeping_of(s) {
         Some(o) => {
-          s.after_keep = Some(o.id)
+          self.sub_set_after_keep(s, Some(o.id))
           self.end_sub_wait(s.id)
           self.sub_waits.set(s.id, (self.start_wait)("core: \{s.key}"))
         }
@@ -1972,12 +2420,36 @@ fn Client::keeping_of(self : Client, s : Sub) -> Option[Sub] {
 /// Those waiting for one let go of keeping its value (Client::keeping_of) that `gone` says will not say its version
 /// here, or that is no longer held at all: asked now (Client::ask), with nothing kept of it, so whole.
 fn Client::keep_settled_by(self : Client, gone : (Sub) -> Bool) -> Unit {
-  let due = collections::ordered_map_values_iter(self.subs).filter(fn(o) {
-    match o.after_keep {
-      Some(k) => match collections::ordered_map_get_mapkey(self.subs, k) { Some(w) => gone(w), Option::None => true }
-      Option::None => false
+  if self.after_keep_by_target.is_empty() {
+    return
+  }
+  let due : Array[Sub] = []
+  {
+    let it = collections::ordered_map_iter_lazy(self.after_keep_by_target)
+    while true {
+      match (it.next)() {
+        Some((target, bucket)) => {
+          let is_gone = match collections::ordered_map_get_mapkey(self.subs, target) {
+            Some(w) => gone(w)
+            Option::None => true
+          }
+          if is_gone {
+            let bit = collections::ordered_map_iter_lazy(bucket)
+            while true {
+              match (bit.next)() {
+                Some((_, o)) => due.push(o)
+                None => break
+              }
+            }
+          }
+        }
+        None => break
+      }
     }
-  }).to_array()
+  }
+  if due.is_empty() {
+    return
+  }
   collections::arr_sort_by_key(due, fn(o) { o.id })
   for o in due {
     self.ask(o)
@@ -1992,10 +2464,15 @@ fn Client::keep_settled_by(self : Client, gone : (Sub) -> Bool) -> Unit {
 /// reply (core restart, connection switch, error, auth/vault invalidation, or `forget_kept`) releases waiters via
 /// `keep_settled` or `keep_settled_by`.
 fn Client::keep_settled(self : Client, id : Int) -> Unit {
-  let due = collections::ordered_map_values_iter(self.subs).filter(fn(o) { o.after_keep == Some(id) }).to_array()
-  collections::arr_sort_by_key(due, fn(o) { o.id })
-  for o in due {
-    self.ask(o)
+  match collections::ordered_map_get_mapkey(self.after_keep_by_target, id) {
+    Some(bucket) => {
+      let due = collections::ordered_map_values_iter(bucket).to_array()
+      collections::arr_sort_by_key(due, fn(o) { o.id })
+      for o in due {
+        self.ask(o)
+      }
+    }
+    Option::None => ()
   }
 }
 
@@ -2109,7 +2586,7 @@ pub fn Client::topic_generation(self : Client, topic : String, params? : collect
 
 ///|
 fn Client::ask(self : Client, s : Sub) -> Unit {
-  s.after_keep = Option::None
+  self.sub_set_after_keep(s, Option::None)
   for told in (self.tells)(topic_name(s.topic), s.topic) {
     self.call(told.0, params=told.1) |> ignore
   }
@@ -2161,11 +2638,7 @@ pub fn Client::refresh_topic(self : Client, topic : String, params? : collection
       self.next_id += 1
       s.id = id
       self.add_sub(s)
-      let pending = self.echo_waits.to_array()
-      for p in pending {
-        let (call, a) = p; let (sub, answered, seen) = a
-        if sub == old_id { self.echo_waits.set(call, (id, answered, seen)) }
-      }
+      self.echo_wait_rebind(old_id, id)
       // (one never asked yet, waiting for the one let go of before it, is asked now: nothing of it to let go of)
       if s.after_keep is Option::None {
         (self.send)(({ let v : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(old_id.to_double(), Option::None)), ("unsubscribe", codec::Json::True)])); v }).stringify())
@@ -2196,9 +2669,9 @@ pub fn Client::unsubscribe(self : Client, s : Sub) -> Unit {
 /// `s`'s first value come: the one it was asked from let go of, if it is waiting for that.
 fn Client::came_from(self : Client, s : Sub) -> Unit {
   guard s.from is Some(f) else { return }
-  s.from = Option::None
+  self.sub_set_from(s, Option::None)
   match collections::ordered_map_get_mapkey(self.subs, f) {
-    Some(o) if o.ending && !collections::ordered_map_values_iter(self.subs).any(fn(x) { x.from == Some(f) }) => {
+    Some(o) if o.ending && !self.has_from_waiter(f) => {
       self.drop_sub(f)
       (self.send)(({ let v : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(f.to_double(), Option::None)), ("unsubscribe", codec::Json::True)])); v }).stringify())
     }
@@ -2223,14 +2696,14 @@ fn Client::end_subscription_of(self : Client, s : Sub) -> Unit {
     // (never asked of the core, waiting for the one let go of before it: nothing to tell the core, but release any
     // older paged subscription held alive only by this one's `from`)
     if s.after_keep is Some(_) {
-      s.after_keep = Option::None
+      self.sub_set_after_keep(s, Option::None)
       self.drop_sub(s.id)
       self.came_from(s)
       return
     }
     // (one asked from it still waiting for its first value, which comes as what changed from this one's: kept till
     // then, Client::came_from)
-    if collections::ordered_map_values_iter(self.subs).any(fn(o) { o.from == Some(s.id) }) {
+    if self.has_from_waiter(s.id) {
       s.ending = true
       self.drag_later_ended(s)
       return
@@ -2513,7 +2986,7 @@ pub fn Client::call(self : Client, name : String, params? : codec::Json, bytes? 
     self.said_calls.set(id, true)
   }
   match self.echo_of(name, params) {
-    Some(e) => self.echo_waits.set(id, (e.id, false, false))
+    Some(e) => self.echo_wait_set(id, e.id, false, false)
     Option::None => ()
   }
   let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::Number(id.to_double(), Option::None)), ("call", codec::Json::String(name)), ("params", params)])
@@ -2669,7 +3142,7 @@ pub fn Client::topic_said(self : Client, m : collections::OrderedMap[String, cod
   }
   match collections::ordered_map_get_mapkey(self.subs, id) {
     Some(s) =>
-    !collections::ordered_map_values_iter(self.echo_waits).any(fn(w) { w.0 == id }) &&
+    !self.has_echo_wait(id) &&
     (
       collections::ordered_map_contains_mapkey(m, "value") ||
       collections::ordered_map_contains_mapkey(m, "delta") ||
@@ -2818,7 +3291,7 @@ fn Client::reads_no_other(self : Client, id : Int) -> Bool {
 ///|
 /// Whether an edit's draft waits on subscription `id`'s next message (Client::draft_came).
 fn Client::drafts_wait(self : Client, id : Int) -> Bool {
-  collections::ordered_map_values_iter(self.echo_waits).any(fn(w) { w.0 == id })
+  self.has_echo_wait(id)
 }
 
 ///|
@@ -3031,7 +3504,7 @@ fn Client::later_at(self : Client, id : Int, whole : Bool, text : String) -> Boo
     bus_release_opt(frame)
     return true
   }
-  if !s.keeping && !collections::ordered_map_values_iter(self.subs).any(fn(o) { o.from == Some(id) }) {
+  if !s.keeping && !self.has_from_waiter(id) {
     bus_release_opt(frame)
     return true
   }
@@ -3710,7 +4183,7 @@ fn Client::take(self : Client, msg : codec::Json) -> Unit {
       self.calls.clear()
       self.unread_calls.clear()
       self.said_calls.clear()
-      self.echo_waits.clear()
+      self.echo_wait_clear()
       for c in calls {
         self.end_call_wait(c.0)
       }
@@ -3805,7 +4278,7 @@ fn Client::take(self : Client, msg : codec::Json) -> Unit {
           later_clear_opt(s.later)
           self.sub_set_later(s, Option::None)
           self.discard_drag_later(s)
-          s.from = Option::None
+          self.sub_set_from(s, Option::None)
           s.version = 0
           s.value_generation = self.generation
           s.changed()
@@ -3845,7 +4318,7 @@ fn Client::take(self : Client, msg : codec::Json) -> Unit {
             // (none kept by now, forgotten for more of its name let go of since: asked again, whole, with no version
             // nor another's to start from, or the core says `same` again and again)
             self.kept_remove_entry(s.look)
-            s.from = Option::None
+            self.sub_set_from(s, Option::None)
             self.ask(s)
             return
           }
@@ -3899,7 +4372,7 @@ fn Client::take(self : Client, msg : codec::Json) -> Unit {
               Some(v) => self.sub_set_value(s, Some(apply_delta(v, ops)))
               None => {
                 // (that one not had: asked again, whole)
-                s.from = Option::None
+                self.sub_set_from(s, Option::None)
                 self.ask(s)
                 return
               }
@@ -3911,7 +4384,7 @@ fn Client::take(self : Client, msg : codec::Json) -> Unit {
               if !collections::ordered_map_contains_mapkey(self.sub_waits, s.id) {
                 // (whole: no version kept since to be answered `same` to, nor another's to start from)
                 self.kept_remove_entry(s.look)
-                s.from = Option::None
+                self.sub_set_from(s, Option::None)
                 self.ask(s)
               }
               return
@@ -4176,9 +4649,9 @@ fn Client::answer(self : Client, id : Int, r : Result[codec::Json, codec::Json])
   match collections::ordered_map_get_mapkey(self.echo_waits, id) {
     // (an edit answered before its draft came: awaited still, until it does; refused: nothing to come)
     // (an edit answered before its draft came: awaited still, until it does; refused: nothing to come)
-    Some((sub, _, false)) if r is Ok(_) => self.echo_waits.set(id, (sub, true, false))
+    Some((sub, _, false)) if r is Ok(_) => self.echo_wait_set(id, sub, true, false)
     Some(_) => {
-      self.echo_waits.remove(id)
+      self.echo_wait_remove(id)
       self.end_call_wait(id)
     }
     Option::None => self.end_call_wait(id)
@@ -4222,7 +4695,7 @@ pub fn Client::restarted(self : Client, rejoin_id? : String) -> Unit {
   self.quiet_calls.clear()
   self.unread_calls.clear()
   self.said_calls.clear()
-  self.echo_waits.clear()
+  self.echo_wait_clear()
   // (what waited while a finger dragged is the core's before: none of it is taken)
   self.clear_drag_deferred()
   signals::start_batch()
@@ -4261,7 +4734,7 @@ pub fn Client::restarted(self : Client, rejoin_id? : String) -> Unit {
   let subs = collections::ordered_map_values_iter(self.subs).to_array()
   collections::arr_sort_by_key(subs, fn(s) { s.id })
   for s in subs {
-    s.from = Option::None
+    self.sub_set_from(s, Option::None)
     self.sub_set_held(s, Option::None)
     let name = topic_name(s.topic)
     later_clear_opt(s.later)
@@ -4352,7 +4825,7 @@ pub fn Client::reset(self : Client) -> Unit {
   self.quiet_calls.clear()
   self.unread_calls.clear()
   self.said_calls.clear()
-  self.echo_waits.clear()
+  self.echo_wait_clear()
   self.call_waits.clear()
   self.sub_waits.clear()
   self.focus_by_window.clear()
@@ -4414,6 +4887,9 @@ pub fn Client::reset(self : Client) -> Unit {
 /// A message for the subscription `sub`: the edits of its draft answered by now are over (their tickets given back),
 /// those not answered yet have seen it come.
 fn Client::draft_came(self : Client, sub : Int) -> Unit {
+  if !self.has_echo_wait(sub) {
+    return
+  }
   let over = []
   let seen = []
   { let it = collections::ordered_map_iter_lazy(self.echo_waits); while true { match (it.next)() { Some((id, w)) => {
@@ -4427,10 +4903,10 @@ fn Client::draft_came(self : Client, sub : Int) -> Unit {
     }
   }, None => break } } }
   for id in seen {
-    self.echo_waits.set(id, (sub, false, true))
+    self.echo_wait_set(id, sub, false, true)
   }
   for id in over {
-    self.echo_waits.remove(id)
+    self.echo_wait_remove(id)
     self.end_call_wait(id)
   }
 }
@@ -4464,12 +4940,19 @@ fn Client::keep_value(self : Client, s : Sub, value : Later, v : String) -> Unit
   self.kept_remove_entry(s.look)
   self.kept_set_entry(s.look, (stored, v, name, s.topic))
   let most = (self.keeps)(name, s.topic)
-  let of_name = collections::ordered_map_iter_lazy(self.kept).filter(fn(kv) { kv.1 .2 == name }).map(fn(kv) { kv.0 }).collect()
-  for i in 0..<(of_name.length() - most) {
-    self.kept_remove_entry(of_name[i])
+  match self.kept_by_name.get(name) {
+    Some(bucket) => {
+      while bucket.len > most {
+        match bucket.peek_front() {
+          Some(oldest_look) => self.kept_remove_entry(oldest_look)
+          None => break
+        }
+      }
+    }
+    Option::None => ()
   }
   if self.kept.length() > (self.kept_most)() {
-    match collections::ordered_map_keys_iter(self.kept).head() {
+    match self.kept_order.peek_front() {
       Some(first) => self.kept_remove_entry(first)
       None => ()
     }

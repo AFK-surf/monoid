@@ -295,8 +295,10 @@ fn kept_profiles_stmt(db : sql::Sql, briefed : Bool, ranged : Bool, rows : Bool,
   "coalesce(r.profiled_rev," + of_part("profiled_rev") + "),r.profiled," +
   (if briefed { "b.brief,coalesce(r.meta," + of_part(profiled_meta_of("profiled")) + ")" } else { "NULL,NULL" }) +
   ",CASE WHEN " + whole + " THEN " + store::overview_fields_json_sql(db) + " END" +
-  // (a workspace's rows by the key's range, `station_kind_addr_confirmed`, `?2` and `?3`: none of another's read)
+  // (a workspace's rows by the key's range, `station_kind_addr_confirmed`, `?2` and `?3`: none of another's read;
+  // skip slot placeholders when `profile_item` is unverified so a failed upgrade or legacy handle falls back to source)
   " FROM station AS s LEFT JOIN profile_row r ON r.address=s.address AND r.key=?1 " +
+  (if db.verified_tables.contains("profile_item") { "" } else { "AND r.rows <> '' " }) +
   (if briefed { "LEFT JOIN station_part b ON b.address=s.address " } else { "" }) + "WHERE " +
   (if ranged { "s.address >= ?2 AND s.address < ?3 AND " } else { "" }) + "s.kind='overview' ORDER BY s.address"
 }
@@ -405,10 +407,14 @@ let ITEMS_MADE_CTE : String =
 
 let ITEMS_MADE_TAIL : String =
 "FROM t LEFT JOIN profile_item pi ON pi.key=?1 AND pi.address=t.address " +
-"WHERE t.cnt > 0 " +
-"AND NOT EXISTS (SELECT 1 FROM station_profile sp WHERE sp.address=t.address AND sp.ord < 0) " +
+"WHERE t.cnt > 0 AND t.cnt <= " + ITEMS_MADE_MAX_SLOTS.to_string() + " AND (" +
+"(SELECT count(*) FROM profile_item pi2 WHERE pi2.key=?1 AND pi2.address=t.address AND pi2.ord>=0 AND pi2.ord<t.cnt) = t.cnt " +
+"OR (CASE WHEN EXISTS (SELECT 1 FROM profile_item pi3 WHERE pi3.key=?1 AND pi3.address=t.address AND pi3.ord>=0 AND pi3.ord<t.cnt) " +
+"THEN (NOT EXISTS (SELECT 1 FROM station_profile sp WHERE sp.address=t.address AND sp.ord < 0) " +
 "AND NOT EXISTS (SELECT 1 FROM station_profile sp WHERE sp.address=t.address AND sp.ord >= t.cnt) " +
-"AND EXISTS (SELECT 1 FROM station_profile sp WHERE sp.address=t.address AND sp.ord = t.cnt - 1)"
+"AND EXISTS (SELECT 1 FROM station_profile sp WHERE sp.address=t.address AND sp.ord = t.cnt - 1)) " +
+"ELSE (SELECT count(*) = t.cnt AND min(sp.ord) = 0 AND max(sp.ord) = t.cnt - 1 AND sum(typeof(sp.ord) = 'integer') = t.cnt " +
+"FROM station_profile sp WHERE sp.address=t.address) END))"
 
 let ITEMS_MADE_HELD_SQL : String = ITEMS_MADE_CTE + "SELECT t.address,t.cnt,pi.ord,pi.digest " + ITEMS_MADE_TAIL
 
@@ -511,9 +517,10 @@ fn keep_pi_row(st : StationSlots, ord : Int, digest : String, text : String) -> 
 /// matching memo slots; cold stations read `profile_item` directly; only mismatched or missing slots are point-queried
 /// by primary key. Stations with out-of-range `station_profile` slots, counts above `ITEMS_MADE_MAX_SLOTS`, or holes
 /// fail closed and are omitted from `out`.
-/// Trust boundary: interior hole fail-closed relies on `station_profile`'s `AFTER INSERT`/`UPDATE`/`DELETE` triggers
-/// (`profile_item_item_put`/`set`/`drop`) keeping `profile_item` synchronized with `station_profile` on every
-/// legitimate write path.
+/// Trust boundary: the covering `count(*) = t.cnt` shortcut and interior-hole fail-closed check rely on
+/// `profile_item` v3's `station_profile` triggers (`profile_item_item_put`/`set`/`drop` plus `item_put_oob`/`item_set_oob`)
+/// deleting modified slots and clearing a station on out-of-range or non-integer `ord` writes. Unverified or read-only
+/// legacy handles return early below without running `ITEMS_MADE_*_SQL`.
 fn items_made(
   db : sql::Sql, key : String, addresses : Array[String], memo : Option[ProfilePartsMemo], lang : String, served : (String) -> Bool,
   decorate : (base_codec::Json) -> base_codec::Json, out : Map[String, ItemRows],
@@ -522,6 +529,7 @@ fn items_made(
   cursor : Option[ProfilesYieldCursor] = None,
 ) -> sql::SqlResult[Unit] {
   let resuming = match cursor { Some(c) => c.im.is_some(); None => false }
+  // Unverified handles (including read-only opens of older databases) skip this fast path safely.
   if (!resuming && addresses.length() == 0) || !db.verified_tables.contains("profile_item") || !db.verified_tables.contains("station_profile") { return sql::SqlResult::Ok(()) }
   let slice_pi = yield_now.is_some() && yielded.is_some() && memo.is_some()
   let im = match cursor {
@@ -1087,7 +1095,7 @@ fn slim_profiled(r : Array[base_codec::Json], profiles : Option[String]) -> Opti
 
 /// The list and its consumers use the same station row, with the internal window fields kept beside the list's.
 /// Rebuild v5 rows from the station part, since v6 keys a subscription by the account its station marks (`account`) too.
-fn profile_rows_key(lang : String) -> String {
+pub fn profile_rows_key(lang : String) -> String {
   "pion/1/" + lang + "/accounts-v9"
 }
 

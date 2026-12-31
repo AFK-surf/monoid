@@ -146,7 +146,7 @@ fn search_query_with_meta(
   now_ms : () -> Int64 = fn() -> Int64 { host_shim::now_ms() },
   sidecar_db~ : Option[sql_db::Db] = None,
   jobs_sidecar_db~ : Option[sql_db::Db] = None,
-  history_sidecar_reader~ : Option[builders_search::HistorySidecarReader] = None,
+  history_sidecar_reader~ : Option[builders_search::HistorySegmentReader] = None,
   expected_main_file_id~ : Option[String] = None,
   world~ : Option[World] = None,
   files_task~ : Option[SearchFilesTask] = None,
@@ -295,7 +295,7 @@ fn search_query_with_meta(
                       file_deadline_truncated = if pre.cached_hit {
                         pre.cached_incomplete
                       } else {
-                        pre.cut || pre.spot_deadline_hit || helper_left || rank_deadline_hit || (helper_end_us > 0L && now_ms() >= deadline)
+                        !fstats.complete || pre.cut || pre.spot_deadline_hit || helper_left || rank_deadline_hit || (helper_end_us > 0L && now_ms() >= deadline)
                       }
                       file_stats = Some(fstats)
                       file_group_json = fg
@@ -527,7 +527,7 @@ fn scan_index_val(
   now_ms : () -> Int64 = fn() -> Int64 { host_shim::now_ms() },
   sidecar_db~ : Option[sql_db::Db] = None,
   jobs_sidecar_db~ : Option[sql_db::Db] = None,
-  history_sidecar_reader~ : Option[builders_search::HistorySidecarReader] = None,
+  history_sidecar_reader~ : Option[builders_search::HistorySegmentReader] = None,
   world~ : Option[World] = None,
   expected_main_file_id~ : Option[String] = None,
   wall_override~ : Option[() -> Int64] = None,

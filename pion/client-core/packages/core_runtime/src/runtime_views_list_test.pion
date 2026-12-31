@@ -279,6 +279,8 @@ test "runtime: subscribing to a held workspace leaves the chat list and attentio
   trigger_workspace_confirm_fetch(sess, IT_WS1)
   let _ = h.rt.run_ready()
   rct_reply(h, rct_ws_url(), 200, body)
+  let mut drain_steps = 0
+  while frame_refreshes_left([sess]) && drain_steps < 200 { let _ = drain_and_emit(sess); drain_steps += 1 }
   let changed = present::cj_arr(emitted_view(94L, previous=ws), "stations")
   rgn_must(changed.length() == 1 && present::cj_string(changed[0], "name") == Some("工作室"), "the existing workspace subscription sees the new station name")
   let updated = emitted_view(92L, previous=chats)
@@ -310,6 +312,8 @@ test "runtime: an existing chat list follows the workspace station roster" {
   trigger_workspace_confirm_fetch(sess, IT_WS1)
   let _ = h.rt.run_ready()
   rct_reply(h, rct_ws_url(), 200, roster)
+  let mut drain_steps = 0
+  while frame_refreshes_left([sess]) && drain_steps < 200 { let _ = drain_and_emit(sess); drain_steps += 1 }
   let after = emitted_view(91L, previous=before)
   rgn_must(addresses(after) == kept, "the existing subscription keeps only the two remaining stations: " + emitted_text())
   unsafe { pion_rt_test_emitted_clear() }

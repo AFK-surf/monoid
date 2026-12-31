@@ -8,7 +8,7 @@ test "in-process close lets go of on_frame and on_exit after its last frames, ag
   let tr = mem_tr.as_transport()
   let frames : Array[Int] = [0]
   let exits : Array[Int] = []
-  (tr.set_on_frame)(fn(_f : SaidFrame) -> Unit { frames[0] = frames[0] + 1 })
+  (tr.set_on_frame)(fn(_f : base_codec::Json) -> Unit { frames[0] = frames[0] + 1 })
   (tr.set_on_exit)(fn(code : Int) -> Unit { exits.push(code) })
   mem_tr.start()
   let before = frames[0]
@@ -18,7 +18,7 @@ test "in-process close lets go of on_frame and on_exit after its last frames, ag
   expect(mem_tr.inner.pending_in.length() == 0 && mem_tr.inner.pending_out.length() == 0, "queues emptied")
   mem_tr.close()
   mem_tr.kill()
-  (tr.set_on_frame)(fn(_f : SaidFrame) -> Unit { frames[0] = frames[0] + 100 })
+  (tr.set_on_frame)(fn(_f : base_codec::Json) -> Unit { frames[0] = frames[0] + 100 })
   expect(mem_tr.inner.on_frame is None, "a callback given after close is not kept")
   expect(exits.length() == 0, "a close is no exit")
   expect(!(tr.post_actor)(base_codec::json_obj([])), "nothing posted after close")
@@ -28,7 +28,7 @@ test "in-process kill tells on_exit once, then lets go" {
   let mem_tr = InProcessMemTransport::new()
   let tr = mem_tr.as_transport()
   let exits : Array[Int] = []
-  (tr.set_on_frame)(fn(_f : SaidFrame) -> Unit { () })
+  (tr.set_on_frame)(fn(_f : base_codec::Json) -> Unit { () })
   (tr.set_on_exit)(fn(code : Int) -> Unit { exits.push(code) })
   mem_tr.start()
   mem_tr.kill()
@@ -42,12 +42,12 @@ test "in-process close from inside on_frame lets go only once the drain under wa
   let mem_tr = InProcessMemTransport::new()
   let tr = mem_tr.as_transport()
   let seen : Array[Int] = []
-  (tr.set_on_frame)(fn(f : SaidFrame) -> Unit {
-    seen.push(station_common::json_int_field(f.head, "n").unwrap_or(-1))
+  (tr.set_on_frame)(fn(f : base_codec::Json) -> Unit {
+    seen.push(station_common::json_int_field(f, "n").unwrap_or(-1))
     if seen.length() == 1 { mem_tr.close() }
   })
-  mem_tr.inner.pending_out.push(SaidFrame::{ head: base_codec::json_obj([("n", base_codec::json_int(1))]), body: None })
-  mem_tr.inner.pending_out.push(SaidFrame::{ head: base_codec::json_obj([("n", base_codec::json_int(2))]), body: None })
+  mem_tr.inner.pending_out.push(base_codec::json_obj([("n", base_codec::json_int(1))]))
+  mem_tr.inner.pending_out.push(base_codec::json_obj([("n", base_codec::json_int(2))]))
   mem_tr.inner.drain()
   expect(seen.length() == 2 && seen[0] == 1 && seen[1] == 2, "both frames of the drain told: " + seen.length().to_string())
   expect(mem_tr.inner.closed && mem_tr.inner.on_frame is None && mem_tr.inner.on_exit is None, "then let go")

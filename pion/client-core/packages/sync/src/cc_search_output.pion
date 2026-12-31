@@ -432,7 +432,7 @@ struct SearchWholeCtx {
   part_of : Map[String, base_codec::Json]
   marks_of : Map[String, views::ViewerMarks]
   fails_gone_of : Map[String, Array[String]]
-  changing_of : Map[String, (Map[String, views::ChatChangeOverlay], Map[Int, views::ChatChangeOverlay])]
+  changing_of : Map[String, (Map[String, views::ChatChangeOverlay], Map[Int64, views::ChatChangeOverlay])]
   /// Whether each chat read (`station \u{1} chat`) has a draft with words.
   has_draft_of : Map[String, Bool]
   /// The unread marks read together, by `store::chat_unread_key` (none: read, and not set).
@@ -514,7 +514,7 @@ fn ClientCore::search_ctx_fails_gone(self : ClientCore, ctx : SearchWholeCtx, st
 
 /// `station`'s `changing` overlays, read once; none where they could not be read (the row then reads them itself, and
 /// says why it could not).
-fn ClientCore::search_ctx_changing(self : ClientCore, ctx : SearchWholeCtx, station : String) -> Option[(Map[String, views::ChatChangeOverlay], Map[Int, views::ChatChangeOverlay])] {
+fn ClientCore::search_ctx_changing(self : ClientCore, ctx : SearchWholeCtx, station : String) -> Option[(Map[String, views::ChatChangeOverlay], Map[Int64, views::ChatChangeOverlay])] {
   match ctx.changing_of.get(station) {
     Some(pair) => Some(pair)
     None => match store::changing_for_chat_row(self.db, station) {

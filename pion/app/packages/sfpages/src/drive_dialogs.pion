@@ -541,7 +541,7 @@ fn picker_foot(v : view::View, src : sfbase::Source, p : sfbase::FolderPick, clo
     if here != "" {
       (p.pick)(dialogs.station.untracked(), here, signals::untracked(picker_here_name), close)
     }
-  }, tone=.Primary, disabled=fn() { picker_here() == "" || taken() }, loc="src/sfpages/drive_dialogs.pion@stillfail")
+  }, tone=.Primary, disabled=fn() { picker_here() == "" || taken() }, in_turn=fn() { [(p.action)(picker_here_name()), p.taken_words] }, loc="src/sfpages/drive_dialogs.pion@stillfail")
   |> ignore
 }
 

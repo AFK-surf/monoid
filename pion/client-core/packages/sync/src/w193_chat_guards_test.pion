@@ -145,24 +145,103 @@ test "w193: !keep_id and !keep_sess delete negative cache, json-null, and archiv
   s.dispose()
 }
 
-test "w193: put_chat_edit (hidden, pin, dismiss) deletes chat_opened_named and marks chat_find dirty" {
+test "w193: put_chat_edit keeps chat_opened_named for hidden/pin, drops for dismiss, marks chat_find dirty" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let core = csb_core(rt, s, "w193-put-chat-edit")
   let raw = "{\"id\":\"c-30\",\"mineOf\":[],\"digest\":\"d-30\",\"thread\":30,\"session\":\"s-30\",\"title\":\"Edit Target\",\"lastActiveAt\":1797200000000,\"card\":{\"seq\":3,\"type\":\"options\"},\"agents\":[{\"key\":\"a\",\"runtime\":\"claude\"}]}"
   let _ = dns_ok(core.events.apply_sse_batch([csh_shared(raw)]))
-  let check_edit = fn(label : String, ev : wire::Event) -> Unit {
+  let check_edit = fn(label : String, ev : wire::Event, keep_named : Bool) -> Unit {
     om_run(core.db, "UPDATE chat_find SET key = 'pion/3/en/' WHERE station='" + TS_ST + "' AND id='c-30'")
     om_run(core.db, "INSERT OR REPLACE INTO chat_opened_named(station,req_id,found,archived,id,title,thread,archived_mark,mine,json) VALUES ('" + TS_ST + "','c-30',1,0,'c-30','Edit Target',30,0,0,'{\"~slim\":1}'),('" + TS_ST + "','s-30',1,0,'c-30','Edit Target',30,0,0,'{\"~slim\":1}')")
+    om_run(core.db, "INSERT OR REPLACE INTO chat_row(station,id,key,whole,sent) VALUES ('" + TS_ST + "','c-30','pion/3/en/','{}','{}')")
     let _ = dns_ok(core.events.apply_sse_batch([ev]))
-    w193_must(om_meta_rows(core.db) == 0, label + ": dropped id and session rows")
+    let want_rows = if keep_named { 2 } else { 0 }
+    w193_must(om_meta_rows(core.db) == want_rows, label + ": chat_opened_named rows")
+    w193_must(om_int(core.db, "SELECT count(*) FROM chat_row WHERE station='" + TS_ST + "' AND id='c-30'") == 0, label + ": cleared chat_row")
     w193_must(w193_text(core.db, "SELECT key FROM chat_find WHERE station='" + TS_ST + "' AND id='c-30'") == "", label + ": marked chat_find dirty")
     let made = om_int(core.db, "SELECT coalesce(made, 0) FROM chat WHERE station='" + TS_ST + "' AND id='c-30'")
     w193_must(made == 8 || made == -8, label + ": stayed derived")
   }
-  check_edit("hidden", wire::Event::{ id: Some("h-1"), name: "hidden", data: "{\"thread\":30,\"hidden\":true}" })
-  check_edit("pin", wire::Event::{ id: Some("p-1"), name: "pin", data: "{\"session\":\"s-30\",\"at\":1234}" })
-  check_edit("dismiss", wire::Event::{ id: Some("d-1"), name: "dismiss", data: "{\"thread\":30,\"n\":3}" })
+  check_edit("hidden", wire::Event::{ id: Some("h-1"), name: "hidden", data: "{\"thread\":30,\"hidden\":true}" }, true)
+  check_edit("pin", wire::Event::{ id: Some("p-1"), name: "pin", data: "{\"session\":\"s-30\",\"at\":1234}" }, true)
+  check_edit("dismiss", wire::Event::{ id: Some("d-1"), name: "dismiss", data: "{\"thread\":30,\"n\":3}" }, false)
+  s.dispose()
+}
+
+test "w193: warm chat_opened_named stays warm across mentioned, hidden, and pin edits" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = csb_core(rt, s, "w193-keep-opened-warm")
+  let raw = "{\"id\":\"c-31\",\"mineOf\":[],\"digest\":\"d-31\",\"thread\":31,\"session\":\"s-31\",\"title\":\"Warm Target\",\"lastActiveAt\":1797200000000,\"agents\":[{\"key\":\"a\",\"runtime\":\"claude\"}]}"
+  let _ = dns_ok(core.events.apply_sse_batch([csh_shared(raw)]))
+  let cold_before = onc_read(core.db, [(TS_ST, "c-31"), (TS_ST, "s-31")], core.opened_meta)
+  core.flush_all_md_stores()
+  w193_must(om_meta_rows(core.db) == 2, "seeded 2 warm chat_opened_named rows")
+  let _ = dns_ok(core.events.apply_sse_batch([
+    wire::Event::{ id: Some("m-1"), name: "mentioned", data: "{\"thread\":31,\"n\":7}" },
+    wire::Event::{ id: Some("h-1"), name: "hidden", data: "{\"thread\":31,\"hidden\":true}" },
+    wire::Event::{ id: Some("p-1"), name: "pin", data: "{\"session\":\"s-31\",\"at\":4321}" },
+  ]))
+  let j = w193_text(core.db, "SELECT json FROM chat WHERE station='" + TS_ST + "' AND id='c-31'")
+  w193_must(j.contains("\"mentionedSeq\":7") && j.contains("\"hidden\":true") && j.contains("\"pinned\":4321"), "all 3 edits applied: " + j)
+  let at = s.ran.length()
+  let warm = onc_read(core.db, [(TS_ST, "c-31"), (TS_ST, "s-31")], core.opened_meta)
+  w193_must(co_ran(s, at, store::sql_chat_opened_active_many()) == 0 && co_ran(s, at, store::sql_chat_opened_active_columns_many()) == 0, "0 active_many reads after mentioned+hidden+pin")
+  w193_must(co_ran(s, at, store::sql_chat_opened_fallback_many()) == 0, "0 fallback_many reads after mentioned+hidden+pin")
+  w193_must(warm == cold_before, "warm opened_named matches before")
+  let at_cold = s.ran.length()
+  let cold_after = onc_read(core.db, [(TS_ST, "c-31"), (TS_ST, "s-31")], store::OpenedMetaPending::new())
+  w193_must(co_ran(s, at_cold, store::sql_chat_opened_active_many()) == 0 && co_ran(s, at_cold, store::sql_chat_opened_active_columns_many()) == 0, "0 active_many reads on cold store read")
+  w193_must(cold_after == cold_before, "SQLite chat_opened_named rows intact")
+  s.dispose()
+}
+
+test "w193: hidden edit on legacy duplicate card+decision drops chat_opened_named" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = csb_core(rt, s, "w193-asks-changed")
+  let base_raw = "{\"id\":\"c-32\",\"mineOf\":[],\"digest\":\"d-32\",\"thread\":32,\"session\":\"s-32\",\"title\":\"Ask Row\",\"lastActiveAt\":1797200000000,\"agents\":[{\"key\":\"a\",\"runtime\":\"claude\"}]}"
+  let _ = dns_ok(core.events.apply_sse_batch([csh_shared(base_raw)]))
+  let legacy_raw = "{\"id\":\"c-32\",\"mineOf\":[],\"digest\":\"d-32\",\"thread\":32,\"session\":\"s-32\",\"title\":\"Ask Row\",\"lastActiveAt\":1797200000000,\"card\":{\"seq\":4,\"card\":{}},\"decision\":{\"seq\":4,\"before\":[],\"options\":[],\"message\":{\"text\":\"Ask\",\"extra\":true}},\"agents\":[{\"key\":\"a\",\"runtime\":\"claude\"}]}"
+  om_run(core.db, "UPDATE chat SET json = '" + legacy_raw.replace("'", "''") + "', made = 8 WHERE station='" + TS_ST + "' AND id='c-32'")
+  let _ = onc_read(core.db, [(TS_ST, "c-32"), (TS_ST, "s-32")], core.opened_meta)
+  core.flush_all_md_stores()
+  w193_must(om_meta_rows(core.db) == 2, "seeded 2 warm rows before hidden edit")
+  let _ = dns_ok(core.events.apply_sse_batch([wire::Event::{ id: Some("h-32"), name: "hidden", data: "{\"thread\":32,\"hidden\":true}" }]))
+  w193_must(om_meta_rows(core.db) == 0, "asks_changed must drop chat_opened_named rows")
+  let saved = w193_text(core.db, "SELECT json FROM chat WHERE station='" + TS_ST + "' AND id='c-32'")
+  w193_must(saved.contains("\"hidden\":true") && !saved.contains("\"decision\""), "hidden applied and duplicate decision stripped: " + saved)
+  let warm = onc_read(core.db, [(TS_ST, "c-32"), (TS_ST, "s-32")], core.opened_meta)
+  let direct = onc_read(core.db, [(TS_ST, "c-32"), (TS_ST, "s-32")], store::OpenedMetaPending::new())
+  w193_must(warm == direct, "warm cache matches direct read after asks_changed drop")
+  s.dispose()
+}
+
+test "w193: non-meta edits keep externally updated chat.title column intact" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = csb_core(rt, s, "w193-keep-title-col")
+  let raw = "{\"id\":\"c-33\",\"mineOf\":[],\"digest\":\"d-33\",\"thread\":33,\"session\":\"s-33\",\"title\":\"A\",\"lastActiveAt\":1797200000000,\"agents\":[{\"key\":\"a\",\"runtime\":\"claude\"}]}"
+  let _ = dns_ok(core.events.apply_sse_batch([csh_shared(raw)]))
+  om_run(core.db, "UPDATE chat SET title = 'B', made = 8 WHERE station='" + TS_ST + "' AND id='c-33'")
+  let _ = onc_read(core.db, [(TS_ST, "c-33"), (TS_ST, "s-33")], core.opened_meta)
+  core.flush_all_md_stores()
+  w193_must(om_meta_rows(core.db) == 2, "seeded 2 warm rows with external title B")
+  let _ = dns_ok(core.events.apply_sse_batch([
+    wire::Event::{ id: Some("h-33"), name: "hidden", data: "{\"thread\":33,\"hidden\":true}" },
+    wire::Event::{ id: Some("p-33"), name: "pin", data: "{\"session\":\"s-33\",\"at\":5555}" },
+    wire::Event::{ id: Some("m-33"), name: "mentioned", data: "{\"thread\":33,\"n\":9}" },
+  ]))
+  w193_must(w193_text(core.db, "SELECT title FROM chat WHERE station='" + TS_ST + "' AND id='c-33'") == "B", "chat.title column must remain B")
+  w193_must(om_meta_rows(core.db) == 2, "warm rows preserved")
+  let warm = onc_read(core.db, [(TS_ST, "c-33"), (TS_ST, "s-33")], core.opened_meta)
+  // Bypass CHAT_OPENED_NAMED and verify direct read matches cached read.
+  let saved_tbl = core.db.verified_tables.contains(store::CHAT_OPENED_NAMED)
+  core.db.verified_tables.remove(store::CHAT_OPENED_NAMED)
+  let direct = onc_read(core.db, [(TS_ST, "c-33"), (TS_ST, "s-33")], store::OpenedMetaPending::new())
+  if saved_tbl { core.db.verified_tables.set(store::CHAT_OPENED_NAMED, true) }
+  w193_must(warm == direct, "cached read matches bypass-CHAT_OPENED_NAMED direct read")
   s.dispose()
 }
 

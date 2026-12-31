@@ -145,7 +145,7 @@ test "hetero: a station handed a new chat refuses it with no usable account for 
   let (db, owner) = summary_station("hetero-admit", cfg)
   let now = 1800000000000L
   let asked = fn(rt : String, model : String, bind_model : String) -> String {
-    let ev = host_connects::ConnectInboundEvent::{ ..crr_event("1.1", rt), workspace: "w1", explicit_model: model }
+    let ev = host_connects::ConnectInboundEvent::{ ..crr_event("1.1", rt), workspace: "w1", explicit_model: model, card_choices: [] }
     peer_connect_missing_runtime_refusal(db, owner, cfg, Some("w1"), "w1", ev, now, bind_model=bind_model)
   }
   het_status(db, "acct-claude", "ok", 10)
@@ -158,7 +158,7 @@ test "hetero: a station handed a new chat refuses it with no usable account for 
   het_must(asked("codex", "gpt-7", "") == "no profile to run on" && asked("codex", "", "gpt-7") == "no profile to run on" && asked("codex", "", "gpt-6") == "", "the model is read")
   het_must(asked("pi", "gpt-6", "") == "", "another runtime's account that lists the model")
   // A tier's runtime and model stand for the chat's own.
-  let ev = host_connects::ConnectInboundEvent::{ ..crr_event("1.2", "claude"), workspace: "w1" }
+  let ev = host_connects::ConnectInboundEvent::{ ..crr_event("1.2", "claude"), workspace: "w1", card_choices: [] }
   het_must(peer_connect_missing_runtime_refusal(db, owner, cfg, Some("w1"), "w1", ev, now, auto_runtime="codex", auto_model="gpt-7", bind_model="gpt-6") == "no profile to run on", "the tier's model")
   het_must(peer_connect_missing_runtime_refusal(db, owner, cfg, Some("w1"), "w1", ev, now, auto_runtime="codex", auto_model="gpt-6") == "", "the tier's account")
   // Signed out: the runtime is still turned on (what was read before), the account is not usable.
@@ -187,7 +187,7 @@ test "hetero: a station handed a new chat refuses it with no usable account for 
   let full = summary_in(db, owner, cfg, "w1", "w1", active_by_account(owner))
   het_must(base_codec::json_stringify(full).contains("\"maxConcurrent\":1,\"activeSessions\":1") && asked("claude", "", "") == "", "full is not refused: " + base_codec::json_stringify(full))
   // An edit begins no chat.
-  let edit = host_connects::ConnectInboundEvent::{ ..crr_event("1.3", "pi"), kind: "slack-edit" }
+  let edit = host_connects::ConnectInboundEvent::{ ..crr_event("1.3", "pi"), kind: "slack-edit", card_choices: [] }
   het_must(peer_connect_missing_runtime_refusal(db, owner, cfg, Some("w1"), "w1", edit, now) == "", "an edit is let through")
   db.close()
 }
@@ -272,7 +272,7 @@ test "hetero: an account whose quota is told apart by model says the models with
     if rows.length() == 0 { "none" } else { base_codec::json_stringify(prop(rows[0], "models")) }
   }
   let asked = fn(model : String) -> String {
-    let ev = host_connects::ConnectInboundEvent::{ ..crr_event("2.1", "agy"), workspace: "w1", explicit_model: model }
+    let ev = host_connects::ConnectInboundEvent::{ ..crr_event("2.1", "agy"), workspace: "w1", explicit_model: model, card_choices: [] }
     peer_connect_missing_runtime_refusal(db, owner, cfg, Some("w1"), "w1", ev, now)
   }
   het_groups(db, 10, 10)

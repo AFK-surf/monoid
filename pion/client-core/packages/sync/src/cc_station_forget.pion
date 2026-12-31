@@ -199,9 +199,7 @@ fn ClientCore::drop_station_memory(self : ClientCore, stations : Array[String], 
       if owns(e.station) { self.screens.names.remove(k) }
     }
   }
-  for st in self.transcripts.listed_sessions_cache.keys() {
-    if owns(st) { self.transcripts.listed_sessions_cache.remove(st) }
-  }
+  map_fifo_remove_where(self.transcripts.listed_sessions_cache, self.transcripts.listed_sessions_order, owns)
   self.transcripts.drop_stations(stations)
   self.history.drop_stations(stations)
   self.read_recovery.drop_stations(stations)

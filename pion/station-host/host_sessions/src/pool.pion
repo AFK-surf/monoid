@@ -281,6 +281,7 @@ enum Job {
   LocalSlackLive(LocalSlackLiveJob)
   TelegramShow(TelegramShowJob)
   WeixinTyping(WeixinTypingJob)
+  PluginTyping(PluginTypingJob)
   // A chat the scheduling policy let no account of this station run, said in its thread (connect_account_sched.pion).
   ConnectRefused(ConnectRefusedJob)
   EmptyWorkspace(EmptyWorkspaceJob)
@@ -353,7 +354,14 @@ fn MemberDrive::run(self : MemberDrive, w : World, stop : host_runtime::CancelTo
   }
   let ch : Channel[host_http::Headed] = Channel::new(1)
   let (data, box) = (self.data, self.box)
-  host_connects::execute_drive_http(w,data,viewer,self.drive,self.action,params,self.ask.body,host_http::Pending::headed(ch),stage_into=Some(fn(name : String) -> Result[(String,String),String] { upload_place(data,name,host_shim::wall_ms()) }),stop=stop,roots_put=fn() -> Unit { overview_changed_by_person(box) })
+  let run_drive = fn() -> Unit {
+    host_connects::execute_drive_http(w,data,viewer,self.drive,self.action,params,self.ask.body,host_http::Pending::headed(ch),stage_into=Some(fn(name : String) -> Result[(String,String),String] { upload_place(data,name,host_shim::wall_ms()) }),stop=stop,roots_put=fn() -> Unit { overview_changed_by_person(box) })
+  }
+  if self.action == "read" || self.action == "list" {
+    host_upkeep::with_fg_read(run_drive)
+  } else {
+    run_drive()
+  }
   let h = match ch.try_recv() {
     Ok(Some(h)) => h
     _ => host_http::Headed::{ status: 500, headers: [], body: "{\"error\":\"the drive did not answer\"}" }
@@ -721,29 +729,29 @@ fn WaitPool::run_worker(
       Some(PeerRename(job)) => job.run(w)
       Some(LoginCallback(job)) => job.run(w)
       Some(OpsAsked(job)) => job.run(w, assets=assets_dir, leaving~)
-      Some(MemberSearch(job)) => job.run(w, read_conn=Some(search_conn), reads~)
+      Some(MemberSearch(job)) => host_upkeep::with_fg_read(fn() -> Unit { job.run(w, read_conn=Some(search_conn), reads~) })
       Some(PeerOutflowRead(job)) => job.run(w)
       Some(CommaRouterTitle(job)) => job.run()
       Some(CommaCapabilities(job)) => job.run(w)
-      Some(MemberPace(job)) => job.run(w, reads=reads)
+      Some(MemberPace(job)) => host_upkeep::with_fg_read(fn() -> Unit { job.run(w, reads=reads) })
       Some(MemberHost(job)) => job.run(w, s)
       Some(ProfileCreate(job)) => job.run(w, plugins=plugins_opt, vault=vault_opt)
       Some(MemberMachineProfile(job)) => job.run(w)
       Some(CmftMcp(job)) => job.run(w, s)
       Some(CopiesAsked(job)) => job.run(w)
-      Some(MachineAsked(job)) => job.run(w)
+      Some(MachineAsked(job)) => host_upkeep::with_fg_read(fn() -> Unit { job.run(w) })
       Some(MemberScreens(job)) => job.run(w, stop_tok)
       Some(ScreenSnapshot(job)) => job.run(w, stop_tok)
       Some(ChangeScreenService(service,ask,data)) => change_screen_service(w,service,ask,data)
       Some(ScreenTool(job)) => job.run(w, stop_tok)
-      Some(SessionPreview(job)) => job.run(w)
+      Some(SessionPreview(job)) => host_upkeep::with_fg_read(fn() -> Unit { job.run(w) })
       Some(NoticeReport(job)) => job.run(w, reads=reads)
       Some(TellFixed(stop,data,box)) => match tell_fixed_for_station(w,stop,data,box) {
         Ok(_) => ()
         Err(e) => io_eprintln(w,"feedback: fixed bug reports not read: " + e)
       }
       Some(Tier(job)) => job.run(w)
-      Some(JobUpkeepAsked(job)) => job.run()
+      Some(JobUpkeepAsked(job)) => job.run(stop=fn() -> Bool { host_runtime::cancelled(stop_tok) })
       Some(LocalUploadCopy(job)) => job.run()
       Some(RemoteBackTidy(job)) => job.run()
       Some(SyncPatch(job)) => job.run(w, stop_tok)
@@ -754,6 +762,7 @@ fn WaitPool::run_worker(
       Some(LocalSlackLive(job)) => job.run(w)
       Some(TelegramShow(job)) => job.run(w, stop_tok, forwards=Some(forwards))
       Some(WeixinTyping(job)) => job.run()
+      Some(PluginTyping(job)) => job.run()
       Some(ConnectRefused(job)) => job.run(w, stop_tok)
       Some(EmptyWorkspace(j)) => j.run(w)
       Some(JobLogRead(log_path, lines, rid, done)) => {
@@ -1034,6 +1043,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     LocalSlackLive(j) => j.refuse()
     TelegramShow(j) => j.refuse()
     WeixinTyping(j) => j.refuse()
+    PluginTyping(_) => ()
     ConnectRefused(j) => j.refuse()
     EmptyWorkspace(j) => j.finish(None, ArchiveStep::Done(None))
     JobLogRead(_, _, rid, done) => if rid != "" { answer(rid, Err("station stopping"), done) } else { let _ = done.send(reply(503, "{\"error\":\"station is stopping\"}")) }

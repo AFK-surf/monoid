@@ -544,7 +544,7 @@ test "read_index_sidecar: zero-observer 2-round jobs/search/history and search m
   let hst = HistorySidecarWorkerState::new()
   let hlogs : Array[String] = []
   rhs_run_builder_to_idle(hb, hdb, hst, w, wall, hlogs)
-  debug_assert(builders_search::read_history_sidecar_current(hdir) == Some(1L), "history gen 1 published")
+  debug_assert(builders_search::has_history_v3_manifest(hdir), "history v3 manifest published")
   debug_assert(hst.writer.is_none(), "history writer closed after round 1")
 
   rhs_write(hdir + "/prof/projects/-w-s/h2.jsonl", rhsext_asst("zero_obs_h2", 2))

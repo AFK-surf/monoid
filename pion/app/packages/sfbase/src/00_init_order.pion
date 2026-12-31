@@ -2544,6 +2544,12 @@ pub let vault_oauth_of : signals::Ref[(String, String, String, String, (Result[S
   done(Err(""))
 })
 
+// monoid-process-global: installed once by stillfail main so sfpages can launch org SSO via sfcore's browser flow
+pub let org_sso_of : signals::Ref[Option[(String, String, String, (Result[String, String]) -> Unit) -> Unit]] = signals::ref_new(Option::None)
+
+// monoid-process-global: installed once by stillfail main so sfpages can cancel active org SSO browser listeners
+pub let org_sso_cancel_of : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+
 // origin: settings_core.mbt:36:5:60:72
 pub let share_card_of : signals::Ref[(Source, Workspace) -> Unit] = signals::ref_new(fn(_, _) { })
 

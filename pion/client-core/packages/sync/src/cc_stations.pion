@@ -114,7 +114,7 @@ pub fn ClientCore::attach_station_transport(
   hub_alive : Option[() -> Bool] = None,
   // (told as a stream over that Hub is established: `Transport::note_events_established`)
   hub_established : Option[() -> Unit] = None,
-  upload_wrote_k : Option[(String, String, Array[(String, String)], Bytes, (Int) -> Unit, (effect::Exit[HttpReply]) -> Unit) -> Unit] = None,
+  upload_wrote_k : Option[(String, String, Array[(String, String)], Bytes, (Int) -> Unit, () -> Bool, (effect::Exit[HttpReply]) -> Unit) -> Unit] = None,
   persist_bindings : Bool = true,
   refresh_wants : Bool = true,
   kept_last_seen : Option[Option[Int64]] = None,
@@ -160,11 +160,12 @@ pub fn ClientCore::attach_station_transport(
         headers : Array[(String, String)],
         body : Bytes,
         wrote : (Int) -> Unit,
+        may : () -> Bool,
         k : (effect::Exit[HttpReply]) -> Unit,
       ) -> Unit {
         let single_tr = StationTransport::{
           request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k2 : (effect::Exit[HttpReply]) -> Unit) -> Unit {
-            writer(m, p, h, b, wrote, k2)
+            writer(m, p, h, b, wrote, may, k2)
           },
           stream_k: stream_k,
         }

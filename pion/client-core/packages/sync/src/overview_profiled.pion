@@ -92,7 +92,7 @@ fn OverviewCache::drop_borrow_delta(self : OverviewCache, station : String, delt
     self.borrow_overviews.remove(station)
   }
   if d.model_changed || d.fit_changed {
-    self.ov_index_cache.remove(station)
+    map_fifo_remove(self.ov_index_cache, self.ov_index_order, station)
     self.model_let_go(station)
   }
   if d.profiled_changed || d.fit_changed {
