@@ -1,0 +1,190 @@
+// Covering indexes `station_overview_addr_made` and `station_part_brief` for `subscribe:profiles` / `profilesOverview`:
+// EQP verification, full parity matrix, legacy writable deferred upgrade via `maint_log_index`, read-only open
+// (missing + incompatible DDL), and runtime `no such index:` fallback on real SQLite (`sqlite_shell`).
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn pci_parts(db : sql::Sql, ws : String, memo : Option[ProfilePartsMemo] = None) -> String {
+  let parts = pic_ok(profile_station_parts(db, ws, pic_served, lang="en", decorate=Some(pic_decorate), keep_rows=true, memo=memo))
+  let out : Array[base_codec::Json] = []
+  for entry in parts {
+    out.push(base_codec::json_arr([base_codec::json_str(entry.0), entry.1, base_codec::json_arr(entry.2)]))
+  }
+  base_codec::json_stringify(base_codec::json_arr(out))
+}
+
+fn pci_seed_matrix(db : sql::Sql) -> Unit {
+  // Slim split-writer station with profiles (`made = 2`, confirmed).
+  pic_seed_station(db, "ws/s2", 3, rev=1)
+  pic_run(db, "UPDATE station SET confirmed=100 WHERE address='ws/s2' AND kind='overview'")
+  // Slim split-writer station with `made = -2` and unconfirmed (`confirmed = NULL`), same profile name.
+  pic_seed_station(db, "ws/sm2", 2, rev=2)
+  pic_run(db, "UPDATE station SET made=-2, confirmed=NULL WHERE address='ws/sm2' AND kind='overview'")
+  pic_run(db, "UPDATE station_profile SET json=replace(json, 'Profile 0 v1', 'Shared Name') WHERE address IN ('ws/s2','ws/sm2') AND ord=0")
+  // Empty station (`profiles = 0`).
+  pic_seed_station(db, "ws/empty", 0, rev=1)
+  // Non-split station (`made = 1`, `made = 0`, `made = NULL`).
+  pic_seed_station(db, "ws/m1", 2, rev=1)
+  pic_run(db, "UPDATE station SET made=1 WHERE address='ws/m1' AND kind='overview'")
+  pic_seed_station(db, "ws/m0", 1, rev=1)
+  pic_run(db, "UPDATE station SET made=0 WHERE address='ws/m0' AND kind='overview'")
+  pic_seed_station(db, "ws/mnull", 1, rev=1)
+  pic_run(db, "UPDATE station SET made=NULL WHERE address='ws/mnull' AND kind='overview'")
+  // `brief` / `brief_rev` partial-index boundaries.
+  pic_seed_station(db, "ws/nobrief", 2, rev=1)
+  pic_run(db, "UPDATE station_part SET brief=NULL, brief_rev=7 WHERE address='ws/nobrief'")
+  pic_seed_station(db, "ws/norev", 2, rev=1)
+  pic_run(db, "UPDATE station_part SET brief_rev=NULL WHERE address='ws/norev'")
+  // Non-integer `profiles` count in `station_part_profiles.profiled` (exercises `ITEMS_MADE_INDEXED_CTE` ELSE -1).
+  pic_seed_station(db, "ws/badcnt", 2, rev=1)
+  pic_run(db, "UPDATE station_part_profiles SET profiled='{\"profiles\":\"bad\",\"sharing\":false}' WHERE address='ws/badcnt'")
+  // Other workspace station (must stay out of `ws` range scan).
+  pic_seed_station(db, "other/s1", 2, rev=1)
+}
+
+fn pci_has_index(db : sql::Sql, name : String) -> Bool {
+  pic_int(db, "SELECT count(*) FROM sqlite_master WHERE type='index' AND name=?", params=[base_codec::json_str(name)]) == 1
+}
+
+test "profiles covering indexes: EQP uses both covering indexes and matches fallback across full matrix" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = pic_open(sh, "pci-matrix")
+  pic_must(pci_has_index(db, store::STATION_MADE_NAME), "fresh db has station_overview_addr_made")
+  pic_must(pci_has_index(db, store::STATION_PART_BRIEF_NAME), "fresh db has station_part_brief")
+  pci_seed_matrix(db)
+  let key = profile_rows_key("en")
+  // Warm `profile_row` + `profile_item` slots by one read first.
+  let warm_memo = ProfilePartsMemo::new()
+  let at_t1 = sh.ran.length()
+  let indexed_out = pci_parts(db, "ws", memo=Some(warm_memo))
+  pic_must(pic_ran(sh, at_t1, "INDEXED BY station_part_brief") >= 1, "t1 ran brief INDEXED BY")
+  pic_must(pic_ran(sh, at_t1, "INDEXED BY station_overview_addr_made") >= 1, "t1 ran made INDEXED BY")
+  // Verify EQP on real SQLite for both `items_made_sql` and `kept_profiles_stmt`.
+  let addrs = base_codec::json_str("[\"ws/s2\",\"ws/sm2\"]")
+  for held in [true, false] {
+    let plan = pic_plan(db, items_made_sql(held, true), [base_codec::json_str(key), addrs])
+    pic_must(plan.contains("COVERING INDEX station_overview_addr_made"), "items_made held=" + held.to_string() + " plan: " + plan)
+  }
+  let kp_plan = pic_plan(
+    db,
+    kept_profiles_stmt(db, true, true, false, slim=true, brief_indexed=true),
+    [base_codec::json_str(key), base_codec::json_str("ws/"), base_codec::json_str("ws0")],
+  )
+  pic_must(kp_plan.contains("COVERING INDEX station_kind_addr_confirmed"), "kp confirmed plan: " + kp_plan)
+  pic_must(kp_plan.contains("COVERING INDEX station_part_brief"), "kp brief plan: " + kp_plan)
+  let ka_plan = pic_plan(db, "SELECT address FROM station WHERE kind='overview' AND address >= 'ws/' AND address < 'ws0'", [])
+  pic_must(!ka_plan.contains(store::STATION_MADE_NAME), "partial made index must not steal (kind,address): " + ka_plan)
+
+  // Parity: indexed vs deferred (`indexes_later`) vs other workspace.
+  db.indexes_later.set(store::STATION_MADE_NAME, true)
+  db.indexes_later.set(store::STATION_PART_BRIEF_NAME, true)
+  let fallback_out = pci_parts(db, "ws", memo=Some(ProfilePartsMemo::new()))
+  pic_must(indexed_out == fallback_out, "indexed vs fallback parity mismatch")
+  db.indexes_later.remove(store::STATION_MADE_NAME)
+  db.indexes_later.remove(store::STATION_PART_BRIEF_NAME)
+  let other_idx = pci_parts(db, "other")
+  db.indexes_later.set(store::STATION_MADE_NAME, true)
+  db.indexes_later.set(store::STATION_PART_BRIEF_NAME, true)
+  let other_fb = pci_parts(db, "other")
+  pic_must(other_idx == other_fb, "other workspace parity mismatch")
+  db.indexes_later.remove(store::STATION_MADE_NAME)
+  db.indexes_later.remove(store::STATION_PART_BRIEF_NAME)
+
+  // Post-UPDATE and post-DELETE invalidation parity.
+  pic_run(db, "UPDATE station_part SET brief='{\"id\":\"ws/s2\",\"name\":\"Renamed\",\"online\":false}', brief_rev=99 WHERE address='ws/s2'")
+  pic_run(db, "UPDATE station SET made=1 WHERE address='ws/sm2' AND kind='overview'")
+  pic_run(db, "DELETE FROM station WHERE address='ws/m0' AND kind='overview'")
+  let after_idx = pci_parts(db, "ws", memo=Some(ProfilePartsMemo::new()))
+  db.indexes_later.set(store::STATION_MADE_NAME, true)
+  db.indexes_later.set(store::STATION_PART_BRIEF_NAME, true)
+  let after_fb = pci_parts(db, "ws", memo=Some(ProfilePartsMemo::new()))
+  pic_must(after_idx.contains("Renamed"), "after_idx missing Renamed")
+  pic_must(after_idx == after_fb, "post-update/delete parity mismatch")
+  db.close()
+  sh.dispose()
+}
+
+test "profiles covering indexes: legacy upgrade defers on open, upgrades in place, RO and runtime DROP fall back" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = pic_open(sh, "pci-legacy")
+  pci_seed_matrix(db)
+  let baseline = pci_parts(db, "ws", memo=Some(ProfilePartsMemo::new()))
+  pic_exec(db, "DROP INDEX " + store::STATION_CONFIRMED_NAME)
+  pic_exec(db, "DROP INDEX " + store::STATION_MADE_NAME)
+  pic_exec(db, "DROP INDEX " + store::STATION_PART_BRIEF_NAME)
+  db.close()
+
+  // Writable legacy open: defers all three without running CREATE INDEX; checks station emptiness only once.
+  let at_open = sh.ran.length()
+  let older = pic_open(sh, "pci-legacy")
+  pic_must(older.indexes_later.contains(store::STATION_MADE_NAME), "legacy open defers station_overview_addr_made")
+  pic_must(older.indexes_later.contains(store::STATION_PART_BRIEF_NAME), "legacy open defers station_part_brief")
+  pic_must(pic_ran(sh, at_open, "SELECT 1 FROM station WHERE kind >= '' LIMIT 1") == 1, "station emptiness checked once")
+  pic_must(pic_ran(sh, at_open, "station_overview_addr_made ON") == 0, "made index not built on open")
+  pic_must(pic_ran(sh, at_open, "station_part_brief ON") == 0, "brief index not built on open")
+  let left = store::maint_log_indexes_left(older)
+  pic_must(left.contains(store::STATION_MADE_NAME) && left.contains(store::STATION_PART_BRIEF_NAME), "maint lists both")
+  let at_def = sh.ran.length()
+  let deferred_out = pci_parts(older, "ws", memo=Some(ProfilePartsMemo::new()))
+  pic_must(deferred_out == baseline, "deferred read matches baseline")
+  pic_must(pic_ran(sh, at_def, "INDEXED BY station_part_brief") == 0, "deferred skips brief INDEXED BY")
+  pic_must(pic_ran(sh, at_def, "INDEXED BY station_overview_addr_made") == 0, "deferred skips made INDEXED BY")
+
+  // Maintenance builds both and clears `indexes_later` immediately without reopen.
+  let _ = store::maint_log_index(older, None, store::STATION_MADE_NAME)
+  let _ = store::maint_log_index(older, None, store::STATION_PART_BRIEF_NAME)
+  pic_must(!older.indexes_later.contains(store::STATION_MADE_NAME), "maint cleared made deferred flag")
+  pic_must(!older.indexes_later.contains(store::STATION_PART_BRIEF_NAME), "maint cleared brief deferred flag")
+  let left_after = store::maint_log_indexes_left(older)
+  pic_must(!left_after.contains(store::STATION_MADE_NAME) && !left_after.contains(store::STATION_PART_BRIEF_NAME), "maint none left")
+  let at_up = sh.ran.length()
+  let upgraded_out = pci_parts(older, "ws", memo=Some(ProfilePartsMemo::new()))
+  pic_must(upgraded_out == baseline, "upgraded read matches baseline")
+  pic_must(pic_ran(sh, at_up, "INDEXED BY station_part_brief") == 1, "upgraded uses brief INDEXED BY")
+  pic_must(pic_ran(sh, at_up, "INDEXED BY station_overview_addr_made") >= 1, "upgraded uses made INDEXED BY")
+
+  // Runtime `DROP INDEX` while handle still thinks indexes exist: `no such index:` retry succeeds cleanly.
+  pic_exec(older, "DROP INDEX " + store::STATION_MADE_NAME)
+  pic_exec(older, "DROP INDEX " + store::STATION_PART_BRIEF_NAME)
+  let dropped_out = pci_parts(older, "ws", memo=Some(ProfilePartsMemo::new()))
+  pic_must(dropped_out == baseline, "runtime DROP INDEX fallback matches baseline")
+  older.close()
+
+  // Read-only legacy open (missing both indexes): marks deferred, reads cleanly, writes nothing.
+  let ro = kpe_open_ro(sh, "pci-legacy")
+  pic_must(ro.indexes_later.contains(store::STATION_MADE_NAME), "ro missing made deferred")
+  pic_must(ro.indexes_later.contains(store::STATION_PART_BRIEF_NAME), "ro missing brief deferred")
+  ro.verified_tables.set("profile_row", true)
+  ro.verified_tables.set("profile_item", true)
+  ro.verified_tables.set("station_part", true)
+  let at_rom = sh.ran.length()
+  let rom_out = pci_parts(ro, "ws", memo=Some(ProfilePartsMemo::new()))
+  pic_must(rom_out == baseline, "ro missing parity")
+  pic_must(pic_ran(sh, at_rom, "FROM station AS s LEFT JOIN profile_row r") == 1, "ro missing ran kept_profiles_stmt")
+  pic_must(pic_ran(sh, at_rom, "INDEXED BY station_part_brief") == 0, "ro missing skips brief INDEXED BY")
+  pic_must(pic_ran(sh, at_rom, "INDEXED BY station_overview_addr_made") == 0, "ro missing skips made INDEXED BY")
+  ro.close()
+
+  // Read-only open with incompatible index DDLs: marks deferred, skips INDEXED BY, reads cleanly.
+  let fix = pic_open(sh, "pci-legacy")
+  pic_exec(fix, "CREATE INDEX " + store::STATION_MADE_NAME + " ON station (kind, address)")
+  pic_exec(fix, "CREATE INDEX " + store::STATION_PART_BRIEF_NAME + " ON station_part (address)")
+  fix.close()
+  let ro_bad = kpe_open_ro(sh, "pci-legacy")
+  pic_must(ro_bad.indexes_later.contains(store::STATION_MADE_NAME), "ro bad made deferred")
+  pic_must(ro_bad.indexes_later.contains(store::STATION_PART_BRIEF_NAME), "ro bad brief deferred")
+  ro_bad.verified_tables.set("profile_row", true)
+  ro_bad.verified_tables.set("profile_item", true)
+  ro_bad.verified_tables.set("station_part", true)
+  let at_ro = sh.ran.length()
+  pic_must(pci_parts(ro_bad, "ws", memo=Some(ProfilePartsMemo::new())) == baseline, "ro bad ddl parity")
+  pic_must(pic_ran(sh, at_ro, "FROM station AS s LEFT JOIN profile_row r") == 1, "ro bad ddl ran kept_profiles_stmt")
+  pic_must(pic_ran(sh, at_ro, "INDEXED BY station_part_brief") == 0, "ro bad ddl skips brief INDEXED BY")
+  pic_must(pic_ran(sh, at_ro, "INDEXED BY station_overview_addr_made") == 0, "ro bad ddl skips made INDEXED BY")
+  ro_bad.close()
+  sh.dispose()
+}

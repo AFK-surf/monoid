@@ -14,6 +14,7 @@
 
 import "base_codec"
 import "sql"
+import "store"
 
 /// Fail-closed cap on `profiled.profiles` slots allocated by `items_made`: prevents corrupted `profiled` counts or
 /// unexpected sparse high `ord` values from triggering huge `Array::make` allocations (larger stations fall back to
@@ -33,6 +34,49 @@ let ITEMS_MADE_TAIL : String =
 let ITEMS_MADE_HELD_SQL : String = ITEMS_MADE_CTE + "SELECT t.address,t.cnt,pi.ord,pi.digest " + ITEMS_MADE_TAIL
 
 let ITEMS_MADE_COLD_SQL : String = ITEMS_MADE_CTE + "SELECT t.address,t.cnt,pi.ord,pi.digest,pi.row " + ITEMS_MADE_TAIL
+
+let ITEMS_MADE_INDEXED_CTE : String =
+"WITH t(address,cnt) AS MATERIALIZED (" +
+"SELECT p.address,CASE WHEN json_valid(p.profiled) AND json_type(p.profiled,'$.profiles')='integer' THEN json_extract(p.profiled,'$.profiles') ELSE -1 END " +
+"FROM json_each(?2) j CROSS JOIN station_part_profiles p ON p.address=j.value " +
+"CROSS JOIN station s INDEXED BY station_overview_addr_made ON s.address=p.address AND s.kind='overview' AND s.made IN (2,-2)) "
+
+fn items_made_sql(held : Bool, indexed : Bool) -> String {
+  if !indexed { return if held { ITEMS_MADE_HELD_SQL } else { ITEMS_MADE_COLD_SQL } }
+  ITEMS_MADE_INDEXED_CTE + (if held { "SELECT t.address,t.cnt,pi.ord,pi.digest " } else { "SELECT t.address,t.cnt,pi.ord,pi.digest,pi.row " }) + ITEMS_MADE_TAIL
+}
+
+fn items_made_scan(
+  db : sql::Sql, held : Bool, key : String, addrs_json : String,
+  cnts : Map[String, Int], pi_maps : Map[String, Map[Int, (String, Option[String])]],
+) -> sql::SqlResult[Unit] {
+  let params = [sql::SqlParam::Text(key), sql::SqlParam::Text(addrs_json)]
+  let on_item = fn(r : sql::SqlRow) -> Bool {
+    let c = r.col_int64(1)
+    if c <= 0L || c > ITEMS_MADE_MAX_SLOTS { return true }
+    let a = r.col_text(0)
+    if !cnts.contains(a) { cnts.set(a, c.to_int()) }
+    match (items_made_slot_ord(r, c), r.col_opt_text(3)) {
+      (Some(ord), Some(digest)) => {
+        let m = match pi_maps.get(a) { Some(m) => m; None => { let m = Map::new(); pi_maps.set(a, m); m } }
+        m.set(ord, (digest, if held { None } else { r.col_opt_text(4) }))
+      }
+      _ => ()
+    }
+    true
+  }
+  let indexed = !db.indexes_later.contains(store::STATION_MADE_NAME)
+  match db.query_each(items_made_sql(held, indexed), params, on_item) {
+    sql::SqlResult::Err(e) => if indexed && e.message.contains("no such index: " + store::STATION_MADE_NAME) {
+      cnts.clear()
+      pi_maps.clear()
+      db.query_each(items_made_sql(held, false), params, on_item)
+    } else {
+      sql::SqlResult::Err(e)
+    }
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+  }
+}
 
 /// Batched `station_profile` validity check for stations missing at least one `0..<cnt` slot in `profile_item`.
 /// `?1` is a JSON array of `[address, cnt, has_pi]` entries where `has_pi` is `1` when at least one valid integer

@@ -554,8 +554,18 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
   }
   // (`station_kind_addr_confirmed`: made now of an empty `station`, else after the first views (`log.index`), since
   // making it reads every overview whole, past its JSON to `confirmed`; reads go by `station_kind_address` till then)
-  if !names.contains(STATION_CONFIRMED_NAME) && table_is_empty(db, "SELECT 1 FROM station WHERE kind >= '' LIMIT 1") {
-    let _ = db.exec(STATION_CONFIRMED)
+  let need_confirmed = !names.contains(STATION_CONFIRMED_NAME)
+  let need_made = !names.contains(STATION_MADE_NAME)
+  if need_confirmed || need_made {
+    let station_empty = table_is_empty(db, "SELECT 1 FROM station WHERE kind >= '' LIMIT 1")
+    if need_confirmed && station_empty {
+      let _ = db.exec(STATION_CONFIRMED)
+    }
+    if need_made {
+      if !station_empty || db.exec(STATION_MADE) is sql::SqlResult::Err(_) {
+        db.indexes_later.set(STATION_MADE_NAME, true)
+      }
+    }
   }
   // (`chat_session_order` as an earlier open made it, beside `chat_session` of the same keys: retired synchronously
   // only when `chat_session` is already current and not deferred in `indexes_later`, so no zero-index gap occurs)
@@ -596,6 +606,11 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
   match ensure_station_parts(db, names, station_triggers) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     _ => db.verified_tables.set("station_part", true)
+  }
+  if !names.contains(STATION_PART_BRIEF_NAME) {
+    if !table_is_empty(db, "SELECT 1 FROM station_part LIMIT 1") || db.exec(STATION_PART_BRIEF) is sql::SqlResult::Err(_) {
+      db.indexes_later.set(STATION_PART_BRIEF_NAME, true)
+    }
   }
   let install = missing(["chat_opened", "chat_drop_opened"]) || station_triggers.get("chat_drop_opened") == Some("drift")
   let pending = station_triggers.get("chat_opened_split_done") != Some("1")
@@ -668,6 +683,16 @@ fn sql_budget_small_indexes() -> String {
 /// (an overview's runs to megabytes of overflow pages). Of `station_kind_address`'s columns first, it serves its reads.
 pub let STATION_CONFIRMED_NAME : String = "station_kind_addr_confirmed"
 pub let STATION_CONFIRMED : String = "CREATE INDEX IF NOT EXISTS station_kind_addr_confirmed ON station (kind, address, confirmed)"
+
+/// Partial covering index for split-writer `station.made IN (2,-2)` lookups (`ITEMS_MADE_*_SQL`) so reading
+/// `made` never pulls `station.json` overflow pages and never alters query plans for non-partial `(kind, address)` reads.
+pub let STATION_MADE_NAME : String = "station_overview_addr_made"
+pub let STATION_MADE : String = "CREATE INDEX IF NOT EXISTS station_overview_addr_made ON station (address, made) WHERE kind='overview' AND made IN (2,-2)"
+
+/// Partial covering index for `station_part.brief` and `brief_rev` (`kept_profiles_stmt`) so warm reads never pull
+/// `station_part`'s wide preceding columns (`part`, `row`, `connects`, `settings`, `origin`, `alerts`).
+pub let STATION_PART_BRIEF_NAME : String = "station_part_brief"
+pub let STATION_PART_BRIEF : String = "CREATE INDEX IF NOT EXISTS station_part_brief ON station_part (address, brief_rev, brief) WHERE brief IS NOT NULL AND brief_rev IS NOT NULL"
 
 pub fn sql_drop_chat_session_order() -> String {
   "DROP INDEX IF EXISTS main.chat_session_order"

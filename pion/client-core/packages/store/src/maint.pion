@@ -391,6 +391,7 @@ pub fn maint_log_index(db : sql::Sql, b : Option[sql::Budget], name : String) ->
       if name == THREAD_LISTED_ID_NAME { thread_listed_id_seen(db) }
       if name == SESSION_CONNECT_ACTIVE { db.verified_tables.set(SESSION_CONNECT_ACTIVE, true) }
       if name == SESSION_LISTED_KEY_NAME { session_listed_key_seen(db) }
+      if name == STATION_MADE_NAME || name == STATION_PART_BRIEF_NAME { db.indexes_later.remove(name) }
     }
     _ => ()
   }
@@ -478,6 +479,12 @@ fn maint_log_index_in(db : sql::Sql, name : String) -> sql::SqlResult[Unit] {
   }
   if name == STATION_CONFIRMED_NAME {
     return db.exec_index(STATION_CONFIRMED)
+  }
+  if name == STATION_MADE_NAME {
+    return db.exec_index(STATION_MADE)
+  }
+  if name == STATION_PART_BRIEF_NAME {
+    return db.exec_index(STATION_PART_BRIEF)
   }
   for k in kept_key_indexes() {
     if k.0 == name {
@@ -570,6 +577,12 @@ pub fn maint_log_indexes_left(db : sql::Sql) -> Array[String] {
   // (the stations' kind, address and `confirmed`: an open made it only of an empty table, `ensure_open_schema`)
   if tables.contains("station") && !indexes.contains(STATION_CONFIRMED_NAME) {
     out.push(STATION_CONFIRMED_NAME)
+  }
+  if tables.contains("station") && !indexes.contains(STATION_MADE_NAME) {
+    out.push(STATION_MADE_NAME)
+  }
+  if tables.contains("station_part") && !indexes.contains(STATION_PART_BRIEF_NAME) {
+    out.push(STATION_PART_BRIEF_NAME)
   }
   for l in log_numbers() {
     if !indexes.contains(l.0) {
