@@ -207,11 +207,12 @@ fn trailing_long_poll_start(effects : Array[proto::Effect]) -> Int {
   i
 }
 
-fn auth_stopped_ran(op : Int) -> Ran {
+fn ConnectDriver::auth_stopped_ran(self : ConnectDriver, op : Int) -> Ran {
   if op == proto::OP_CONNECT_START || op == proto::OP_CONNECT_STOP || op == proto::OP_CONNECT_WS_FRAME || op == proto::OP_CONNECT_WS_CLOSED || op == proto::OP_CONNECT_TIMER || op == proto::OP_ASYNC_COMPLETE {
     Ran::Answered(proto::InvokeResult::Done(proto::Json::Null))
   } else {
-    answered("auth_stopped", "connect stopped after authentication failure")
+    let (code, msg) = self.stopped_reason()
+    answered(code, msg)
   }
 }
 
@@ -339,7 +340,7 @@ fn ConnectDriver::drive_v2_loop(self : ConnectDriver, inst : wasm_vm::WasmInstan
     let secret = fn(key : String, host : String) { (run.env.secret)(plugin_id, key, host) }
     for idx in 0..<sync_end {
       if self.auth_stopped {
-        return self.finish_op_ran(auth_stopped_ran(run.op))
+        return self.finish_op_ran(self.auth_stopped_ran(run.op))
       }
       let e = effects[idx]
       let id = proto::effect_id(e)
@@ -362,7 +363,7 @@ fn ConnectDriver::drive_v2_loop(self : ConnectDriver, inst : wasm_vm::WasmInstan
       }
     }
     if self.auth_stopped {
-      return self.finish_op_ran(auth_stopped_ran(run.op))
+      return self.finish_op_ran(self.auth_stopped_ran(run.op))
     }
     let sync_results = if sync_end < effects.length() {
       match self.async_inbox {
@@ -377,7 +378,7 @@ fn ConnectDriver::drive_v2_loop(self : ConnectDriver, inst : wasm_vm::WasmInstan
       pre_results
     }
     if self.auth_stopped {
-      return self.finish_op_ran(auth_stopped_ran(run.op))
+      return self.finish_op_ran(self.auth_stopped_ran(run.op))
     }
     let (results, _) = proto::withhold_secret_echoes(self.given, sync_results)
     if state == "" {
@@ -601,7 +602,7 @@ fn ConnectDriver::perform_connect_event(self : ConnectDriver, id : Int64, ev : p
 /// Sends a `v1alpha2` outbound message (`OP_CONNECT_POST`) and returns `{ message_id, thread_id }`.
 pub fn ConnectDriver::post_v2(self : ConnectDriver, req : ConnectPostReq, bg~ : Option[Scope] = None) -> Result[ConnectPostResult, String] {
   if self.auth_stopped {
-    return Err("auth_stopped: connect stopped after authentication failure")
+    return Err(self.stopped_err())
   }
   if !self.started {
     return Err("the plugin's connect is not running here")
@@ -665,7 +666,7 @@ pub fn ConnectDriver::post_v2(self : ConnectDriver, req : ConnectPostReq, bg~ : 
 /// Edits an external message (`OP_CONNECT_EDIT`), gated on connect capability `edit`.
 pub fn ConnectDriver::edit(self : ConnectDriver, channel : String, message_id : String, text : String, thread_id~ : String = "", bg~ : Option[Scope] = None) -> Result[Unit, String] {
   if self.auth_stopped {
-    return Err("auth_stopped: connect stopped after authentication failure")
+    return Err(self.stopped_err())
   }
   if !self.started {
     return Err("the plugin's connect is not running here")
@@ -685,7 +686,7 @@ pub fn ConnectDriver::edit(self : ConnectDriver, channel : String, message_id : 
 /// Deletes an external message (`OP_CONNECT_DELETE`), gated on connect capability `delete`.
 pub fn ConnectDriver::delete(self : ConnectDriver, channel : String, message_id : String, thread_id~ : String = "", bg~ : Option[Scope] = None) -> Result[Unit, String] {
   if self.auth_stopped {
-    return Err("auth_stopped: connect stopped after authentication failure")
+    return Err(self.stopped_err())
   }
   if !self.started {
     return Err("the plugin's connect is not running here")
@@ -705,7 +706,7 @@ pub fn ConnectDriver::delete(self : ConnectDriver, channel : String, message_id 
 /// Sends a typing indicator (`OP_CONNECT_TYPING`), gated on connect capability `typing`.
 pub fn ConnectDriver::typing(self : ConnectDriver, channel : String, thread_id~ : String = "", message_id~ : String = "", status~ : String = "typing", bg~ : Option[Scope] = None) -> Result[Unit, String] {
   if self.auth_stopped {
-    return Err("auth_stopped: connect stopped after authentication failure")
+    return Err(self.stopped_err())
   }
   if !self.started {
     return Err("the plugin's connect is not running here")
@@ -724,7 +725,7 @@ pub fn ConnectDriver::typing(self : ConnectDriver, channel : String, thread_id~ 
 /// Answers or closes an interactive card (`OP_CONNECT_CARD` `v1alpha2`).
 pub fn ConnectDriver::card_v2(self : ConnectDriver, req : ConnectCardReq, bg~ : Option[Scope] = None) -> Result[Unit, String] {
   if self.auth_stopped {
-    return Err("auth_stopped: connect stopped after authentication failure")
+    return Err(self.stopped_err())
   }
   if !self.started {
     return Err("the plugin's connect is not running here")
@@ -762,7 +763,7 @@ pub fn ConnectDriver::card_v2(self : ConnectDriver, req : ConnectCardReq, bg~ : 
 /// gated on connect capability `attachments_in`.
 pub fn ConnectDriver::media_download(self : ConnectDriver, file_json : String, max_bytes_text : String, bg~ : Option[Scope] = None) -> Result[ConnectMediaResult, String] {
   if self.auth_stopped {
-    return Err("auth_stopped: connect stopped after authentication failure")
+    return Err(self.stopped_err())
   }
   if !self.started {
     return Err("the plugin's connect is not running here")

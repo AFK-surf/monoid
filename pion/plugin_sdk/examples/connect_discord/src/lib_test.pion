@@ -313,12 +313,33 @@ test "connect_discord v2: >95-byte option button uses short custom_id and resolv
   ]))
   ck(p.is_done() && proto::jstr_or(p.data(), "messageId", "") == "888777", "posted long-label card")
   ck(hh.sent[0].body.contains("\"custom_id\":\"sf:0\""), "short custom_id emitted: " + hh.sent[0].body)
+  ck(hh.sent[0].body.contains("\"label\":\"" + long_label + "\""), "41-codepoint (>95B) label preserved intact under 80-cp cap")
   // Cache hit returns the full untruncated label.
   let ix1 = "{\"op\":0,\"s\":1,\"t\":\"INTERACTION_CREATE\",\"d\":{\"id\":\"777888901\",\"token\":\"tok_long.xyz\",\"type\":3,\"channel_id\":\"1234567890\",\"message\":{\"id\":\"888777\"},\"member\":{\"user\":{\"id\":\"111222\"}},\"data\":{\"component_type\":2,\"custom_id\":\"sf:0\"}}}"
   ck(hh.server_frame(1L, ix1).is_done(), "cached interaction")
   let ev1 = hh.connect_events[hh.connect_events.length() - 1]
   ck(proto::jstr_or(ev1, "type", "") == "card.answered", "card.answered emitted")
   ck(proto::jarr(ev1, "choices").length() == 1 && match proto::jarr(ev1, "choices")[0] { proto::Json::Str(s) => s == long_label; _ => false }, "full label recovered from cache")
+  // 85 Unicode codepoints (CJK) truncate to exact 80 codepoints (not 80 bytes).
+  let mut cp80 = ""
+  for _ in 0..<80 {
+    cp80 = cp80 + "中"
+  }
+  let cp85 = cp80 + "一二三四五"
+  let card85 = proto::obj([
+    ("type", proto::js("options")),
+    ("options", proto::Json::Arr([
+      proto::obj([("label", proto::js(cp85))]),
+    ])),
+  ])
+  let p85 = hh.call(proto::OP_CONNECT_POST, proto::obj([
+    ("message", proto::obj([
+      ("thread", proto::js("1234567890")),
+      ("text", proto::js("85 cps?")),
+      ("card", card85),
+    ])),
+  ]))
+  ck(p85.is_done() && hh.sent[hh.sent.length() - 1].body.contains("\"label\":\"" + cp80 + "\""), "85-cp CJK label truncated to 80 cps")
   // After restart (empty cache), falls back to d.message.components[].label.
   reset_state()
   let comp_label = "重启后从组件文案恢复的完整按钮标签内容"

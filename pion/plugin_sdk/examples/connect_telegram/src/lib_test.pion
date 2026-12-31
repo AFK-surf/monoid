@@ -679,3 +679,37 @@ test "connect_telegram R3: raw-slice long post (fenced code), degraded->connecte
   ck(saw_allow && saw_md && saw_plain, "caption tried MarkdownV2 then plain with allow_sending_without_reply")
   ck(hh.assert_no_secret_leak().is_ok() && hh_rec.assert_no_secret_leak().is_ok() && hh_cap.assert_no_secret_leak().is_ok(), "clean")
 }
+
+test "connect_telegram R4: limit=1, card reply allow_sending_without_reply, and poison-skip helpers" {
+  // 1) getUpdates uses limit=1.
+  let poll_body = tg_get_updates_body(Some(42L))
+  ck(poll_body.contains("\"limit\":1"), "getUpdates requests limit=1: " + poll_body)
+
+  // 2) head_update_id skips optional whitespace after colon and stays within head window.
+  ck(head_update_id("{\"ok\":true,\"result\":[{\"update_id\": 901,\"message\":{}}]}") == Some(901L), "head_update_id with space")
+  ck(head_update_id("{\"ok\":true,\"result\":[{\"update_id\":902,\"message\":{}}]}") == Some(902L), "head_update_id compact")
+  ck(head_update_id("{\"ok\":false,\"description\":\"nope\"}") == None, "head_update_id absent")
+
+  // 3) Card close/answer reply sets allow_sending_without_reply: true alongside reply_to_message_id.
+  let hh = new_harness()
+  hh.route("POST", tg_url("editMessageReplyMarkup"), 200, "{\"ok\":true,\"result\":true}")
+  hh.route("POST", tg_url("sendMessage"), 200, "{\"ok\":true,\"result\":{\"message_id\":88}}")
+  let cr = hh.call(proto::OP_CONNECT_CARD, proto::obj([
+    ("card", proto::obj([
+      ("thread", proto::js("tg_100")),
+      ("messageId", proto::js("77")),
+      ("action", proto::js("answered")),
+      ("choice", proto::js("Approve")),
+      ("card", proto::obj([("type", proto::js("options"))])),
+    ])),
+  ]))
+  ck(cr.is_done(), "card answer ok")
+  let mut saw_reply_allow = false
+  for req in hh.sent {
+    if req.url.ends_with("/sendMessage") && req.body.contains("\"reply_to_message_id\":77") && req.body.contains("\"allow_sending_without_reply\":true") {
+      saw_reply_allow = true
+    }
+  }
+  ck(saw_reply_allow, "card reply includes allow_sending_without_reply: true")
+  ck(hh.assert_no_secret_leak().is_ok(), "clean")
+}

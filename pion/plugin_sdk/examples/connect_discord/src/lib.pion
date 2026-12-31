@@ -233,6 +233,28 @@ fn utf8_prefix(s : String, max_bytes : Int) -> String {
   s.slice(0, end)
 }
 
+fn utf8_cp_prefix(s : String, max_cps : Int) -> String {
+  if max_cps <= 0 {
+    return ""
+  }
+  let n = s.length()
+  if n <= max_cps {
+    return s
+  }
+  let mut cps = 0
+  let mut i = 0
+  while i < n {
+    if (s.code_unit_at(i) & 0xC0) != 0x80 {
+      if cps == max_cps {
+        return s.slice(0, i)
+      }
+      cps = cps + 1
+    }
+    i = i + 1
+  }
+  s
+}
+
 fn status_event(state : String, detail : String) -> proto::Json {
   let fs : Array[(String, proto::Json)] = [("type", proto::js("status")), ("state", proto::js(state))]
   if detail.length() > 0 {
@@ -338,7 +360,7 @@ fn build_card_components(card : proto::Json) -> (Array[proto::Json], Array[Strin
       continue
     }
     let rec = jbool_or(item, "recommended", false)
-    let btn_label = utf8_prefix(label, 80)
+    let btn_label = utf8_cp_prefix(label, 80)
     let custom_id = "sf:" + idx.to_string()
     labels.push(label)
     idx = idx + 1

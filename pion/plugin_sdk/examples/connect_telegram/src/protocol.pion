@@ -110,7 +110,8 @@ pub fn tg_get_updates_body(offset : Option[Int64]) -> String {
     Some(o) => fs.push(("offset", proto::ji(o)))
     None => ()
   }
-  fs.push(("limit", proto::ji(4L)))
+  // One at a time: each has the whole tank to itself, and one that cannot be read holds back no other.
+  fs.push(("limit", proto::ji(1L)))
   fs.push(("timeout", proto::ji(TG_POLL_SECONDS)))
   fs.push((
     "allowed_updates",
@@ -497,16 +498,15 @@ fn tg_addressed_to(msg : proto::Json, text : String, bot_id : String, username :
     _ => proto::jarr(msg, "caption_entities")
   }
   for e in entities {
-    let said = tg_ascii_lower(tg_entity_text(units, e))
     let kind = j_str_or(e, "type")
-    if kind == "mention" && said == at { return true }
+    if kind == "mention" && tg_ascii_lower(tg_entity_text(units, e)) == at { return true }
     if kind == "text_mention" {
       match j_get(e, "user") {
         Some(u) => if j_js_string(j_get(u, "id")) == bot_id { return true }
         None => if "undefined" == bot_id { return true }
       }
     }
-    if kind == "bot_command" && said.ends_with(at) { return true }
+    if kind == "bot_command" && tg_ascii_lower(tg_entity_text(units, e)).ends_with(at) { return true }
   }
   let from_id = match j_get(msg, "reply_to_message") {
     Some(r) =>

@@ -21,6 +21,9 @@ let KEY_OFFSET : String = "tg:offset"
 let MAX_BACKOFF_MS : Int64 = 60000L
 let TG_RAW_SLICE_LIMIT : Int = 2600
 let TG_RATE_LIMIT_WAIT_MS : Int64 = 5000L
+/// The longest update that is read. Reading costs some 260 fuel a byte, and one the tank cannot pay for ends the
+/// instance with the offset unmoved: it would come back as it was, for good.
+let TG_MAX_UPDATE_BYTES : Int = 262144
 
 struct TgState {
   mut bot_id : String
@@ -123,6 +126,38 @@ fn retry_later(detail : String) -> proto::InvokeResult {
   ST.backoff_attempts = ST.backoff_attempts + 1L
   emit_status(fx, "degraded", detail)
   let _ = fx.timer(delay)
+  fx.finish()
+}
+
+/// The id of the update an answer holds, read from its head alone.
+fn head_update_id(body : String) -> Option[Int64] {
+  let head = body.slice(0, if body.length() < 96 { body.length() } else { 96 })
+  let at = head.index_of("\"update_id\":")
+  if at < 0 { return None }
+  let mut start = at + 12
+  while start < head.length() {
+    let ch = head.code_unit_at(start)
+    if ch == 32 || ch == 9 || ch == 10 || ch == 13 {
+      start = start + 1
+    } else {
+      break
+    }
+  }
+  let mut end = start
+  while end < head.length() && head.code_unit_at(end) >= 48 && head.code_unit_at(end) <= 57 {
+    end = end + 1
+  }
+  if end == start { return None }
+  parse_i64(head.slice(start, end))
+}
+
+/// An update that cannot be read comes back as it was while the offset stands, and nobody's messages come in behind it:
+/// it is passed over.
+fn pass_unread(uid : Int64, why : String) -> proto::InvokeResult {
+  let fx = sdk::effects()
+  emit_status(fx, "degraded", "skipped a message that could not be read: " + why)
+  persist_offset(fx, advance_offset(ST.offset, uid))
+  let _ = fx.timer(backoff_delay_ms())
   fx.finish()
 }
 
@@ -654,6 +689,7 @@ fn card(ctx : sdk::Ctx, c : proto::Json) -> proto::InvokeResult {
     let _ = tg_post(fx, "sendMessage", proto::obj([
       ("chat_id", proto::js(chat_id)),
       ("reply_to_message_id", proto::ji(message_id)),
+      ("allow_sending_without_reply", proto::Json::Bool(true)),
       ("text", proto::js(suffix)),
     ]))
   }
@@ -790,7 +826,12 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
     }
     let poll_id = parse_i64(state.slice(5, state.length())).unwrap_or(1L)
     match sdk::failure(results, poll_id) {
-      Some((_, msg)) => return retry_later("poll failed: " + msg)
+      Some((code, msg)) =>
+      // Nothing of it was handed over, its id neither: it is the one after the last taken.
+      match ST.offset {
+        Some(next) if code == "http_body" || code == "secret_echo_blocked" => return pass_unread(next, msg)
+        _ => return retry_later("poll failed: " + msg)
+      }
       None => ()
     }
     match sdk::http_result(results, poll_id) {
@@ -811,8 +852,14 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
             TgPollAction::Backoff => return retry_later(desc)
           }
         }
-        let j = match proto::parse_json(body) {
+        let read = if body.length() > TG_MAX_UPDATE_BYTES { Err("it is too long") } else { proto::parse_json(body) }
+        let j = match read {
           Ok(v) if proto::jbool(v, "ok") == Some(true) => v
+          Err(e) =>
+          match head_update_id(body) {
+            Some(uid) => return pass_unread(uid, e)
+            None => return retry_later("invalid getUpdates response")
+          }
           _ => return retry_later("invalid getUpdates response")
         }
         ST.backoff_attempts = 0L

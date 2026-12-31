@@ -55,7 +55,7 @@ fn r3_server_paged(ups : Array[String], base_id : Int) -> (Int, String) -> Optio
   fn(_n : Int, body : String) -> Option[(Int, String)] {
     let off = r3_offset_of(body)
     let lim = r3_limit_of(body).to_int()
-    let cap = if lim > 0 { lim } else { 4 }
+    let cap = if lim > 0 { lim } else { 1 }
     let start = if off <= base_id { 0 } else { off - base_id }
     if start >= ups.length() {
       return None
@@ -75,15 +75,26 @@ fn r3_ok_json(body : String) -> String {
   "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: " + b.length().to_string() + "\r\n\r\n" + body
 }
 
+struct R3Stats {
+  mut compile_count : Int
+  mut init_count : Int
+  mut quarantined : Bool
+}
+
 struct R3TgEnv {
   data : String
   events : Array[(String, String)]
   polls : Array[String]
   reqs : Array[(String, String)]
+  compile_count : Int
+  init_count : Int
+  quarantined : Bool
 }
 
 struct R3Clock {
   mut now : Int64
+  mut skip_reads : Int
+  mut pending_jump : Int64
 }
 
 fn r3_run_tg(
@@ -93,6 +104,9 @@ fn r3_run_tg(
   config~ : String = "{}",
   on_idle~ : (ConnectInbox, Mutex[R3Clock], String, proto::Manifest) -> Unit = fn(_i, _c, _d, _m) { () },
   on_answered~ : (Int, Mutex[R3Clock], ConnectInbox) -> Unit = fn(_n, _c, _i) { () },
+  fail_poll~ : Option[(Int, String) -> Option[(String, String)]] = None,
+  advance_on_degraded_ms~ : Int64 = 0L,
+  skip_degraded_reads~ : Int = 2,
   max_polls~ : Int = 40,
 ) -> R3TgEnv {
   let wasm = e2e_wasm("connect_telegram")
@@ -101,9 +115,10 @@ fn r3_run_tg(
   let m = e2e_manifest("connect_telegram")
   ck(m.wasm.sha256 == sha, "testdata/connect_telegram.wasm sha256 mismatch")
   let data = temp_data(tag)
-  let clock_ms : Mutex[R3Clock] = Mutex::new(R3Clock::{ now: 100000L })
+  let clock_ms : Mutex[R3Clock] = Mutex::new(R3Clock::{ now: 100000L, skip_reads: 0, pending_jump: 0L })
   let evs : Mutex[Array[(String, String)]] = Mutex::new([])
   let reqs : Mutex[Array[(String, String)]] = Mutex::new([])
+  let stats : Mutex[R3Stats] = Mutex::new(R3Stats::{ compile_count: 0, init_count: 0, quarantined: false })
   let polls : Array[String] = []
   let async_ch : Channel[AsyncHttpJob] = Channel::new(16)
   let inbox = ConnectInbox::new()
@@ -136,7 +151,21 @@ fn r3_run_tg(
         net: net_t,
         stop,
         now_ms: 100000L,
-        clock: fn() { clock_ms.with_lock(fn(c) { c.now }) },
+        clock: fn() {
+          clock_ms.with_lock(fn(c) {
+            let cur = c.now
+            if c.pending_jump > 0L {
+              if c.skip_reads > 0 {
+                c.skip_reads = c.skip_reads - 1
+              } else {
+                c.now = c.now + c.pending_jump
+                c.pending_jump = 0L
+                return c.now
+              }
+            }
+            cur
+          })
+        },
       }
       let d = ConnectDriver::new(
         PluginTools::new(data, SyncBox::new()),
@@ -151,12 +180,28 @@ fn r3_run_tg(
         config=cfg_t,
         on_event=Some(fn(ev) {
           ck(!proto::json_echoes_secret([E2E_TG_TOK], ev.payload), "telegram secret leaked in event")
+          if advance_on_degraded_ms > 0L && ev.event_type == "status" && proto::jstr_or(ev.payload, "state", "") == "degraded" {
+            // Skip `check_effect_allowed` (and optional `kv_put` in `pass_unread`) plus `SetTimer`'s own `clock()`
+            // read so `due = now + delay`, then jump past `due` on `fire_due_with_bg`.
+            clock_ms.with_lock(fn(c) {
+              c.skip_reads = skip_degraded_reads
+              c.pending_jump = advance_on_degraded_ms
+            })
+          }
           evs.with_lock(fn(xs) { xs.push((ev.event_type, proto::json_text(ev.payload))) })
         }),
         media=Some(disk_media_hooks(data)),
         async_transport=Some(async_ch),
       )
       d.run(inbox, stop, drained)
+      let c_cnt = d.compile_count
+      let i_cnt = d.init_count
+      let q_flag = d.quarantined
+      stats.with_lock(fn(s) {
+        s.compile_count = c_cnt
+        s.init_count = i_cnt
+        s.quarantined = q_flag
+      })
     })
     let mut n = 0
     while n < max_polls {
@@ -165,14 +210,25 @@ fn r3_run_tg(
           let body = match job.requests[0].body { Some(b) => b.to_bytes().to_string(); None => "" }
           n = n + 1
           polls.push(body)
-          match answer(n, body) {
-            Some((st, txt)) => {
-              finish_async_http_job(job, [proto::AsyncResult::HttpResponse(job.requests[0].id, st, [], txt)], [].to_imm())
+          let injected_fail = match fail_poll {
+            Some(f) => f(n, body)
+            None => None
+          }
+          match injected_fail {
+            Some((code, msg)) => {
+              finish_async_http_job(job, [proto::AsyncResult::Failed(job.requests[0].id, code, msg)], [].to_imm())
               on_answered(n, clock_ms, inbox)
             }
-            None => {
-              on_idle(inbox, clock_ms, data, m)
-              break
+            None =>
+            match answer(n, body) {
+              Some((st, txt)) => {
+                finish_async_http_job(job, [proto::AsyncResult::HttpResponse(job.requests[0].id, st, [], txt)], [].to_imm())
+                on_answered(n, clock_ms, inbox)
+              }
+              None => {
+                on_idle(inbox, clock_ms, data, m)
+                break
+              }
             }
           }
         }
@@ -183,11 +239,15 @@ fn r3_run_tg(
     inbox.nudge()
     ck(drained.recv() == Some(E2E_TG_ID), "telegram driver drained")
   })
+  let st_out = stats.with_lock(fn(s) { (s.compile_count, s.init_count, s.quarantined) })
   R3TgEnv::{
     data,
     events: evs.with_lock(fn(xs) { xs.to_imm().to_array() }),
     polls,
     reqs: reqs.with_lock(fn(xs) { xs.to_imm().to_array() }),
+    compile_count: st_out.0,
+    init_count: st_out.1,
+    quarantined: st_out.2,
   }
 }
 
@@ -245,31 +305,32 @@ test "connect r3 (telegram P1-1): 13500+ char posts succeed via lazy raw slicing
   ck(saw_allow, "replyTo sets allow_sending_without_reply=true")
 }
 
-// P1-2 + P1-3 + P2: getUpdates uses limit=4; 63 messages, 32 button presses, 4/6 concurrent clicks,
-// and a stranger's 4090-char message all drain cleanly with zero traps or false degraded status.
-test "connect r3 (telegram P1-2/P1-3/P2): limit=4 drains 63 msgs, 32 presses, and 4090-char stranger msg cleanly" (w : World) {
+// P1-2 + P1-3 + P2: getUpdates uses limit=1; 63 messages, 32 button presses, 4/6 concurrent clicks,
+// and a stranger's 4090-char \uXXXX-escaped CJK message all drain cleanly with zero traps or false degraded status.
+test "connect r3 (telegram P1-2/P1-3/P2): limit=1 drains 63 msgs, 32 presses, and escaped CJK stranger msg cleanly" (w : World) {
   station_sys::set_world(w)
   // 1) 63 short messages from distinct users
   let msgs : Array[String] = []
   for i in 0..<63 { msgs.push(r3_msg(100 + i, (9000 + i).to_string(), "hi")) }
-  let e_msgs = r3_run_tg(w, "r3-tg-63m", r3_server_paged(msgs, 100), max_polls=25)
-  ck(r3_limit_of(e_msgs.polls[0]) == 4L, "getUpdates must request limit=4")
+  let e_msgs = r3_run_tg(w, "r3-tg-63m", r3_server_paged(msgs, 100), max_polls=70)
+  ck(r3_limit_of(e_msgs.polls[0]) == 1L, "getUpdates must request limit=1")
   ck(r3_count_events(e_msgs.events, "message") == 63, "all 63 messages delivered: " + r3_count_events(e_msgs.events, "message").to_string())
   ck(!r3_status_states(e_msgs.events).contains("degraded"), "63 messages produced zero degraded status")
 
   // 2) 32 button presses (also covers 4 and 6 concurrent clicks with maxConcurrentOps=12)
   let cbs : Array[String] = []
   for i in 0..<32 { cbs.push(r3_cb(200 + i, (8000 + i).to_string())) }
-  let e_cbs = r3_run_tg(w, "r3-tg-32c", r3_server_paged(cbs, 200), max_polls=15)
+  let e_cbs = r3_run_tg(w, "r3-tg-32c", r3_server_paged(cbs, 200), max_polls=40)
   ck(r3_count_events(e_cbs.events, "card.answered") == 32, "all 32 button presses delivered: " + r3_count_events(e_cbs.events, "card.answered").to_string())
   ck(!r3_status_states(e_cbs.events).contains("degraded"), "32 concurrent button presses produced zero false degraded")
 
-  // 3) Stranger's 4090-char CJK message followed by allowed user's message
-  let long_cjk = r3_repeat("今天的进展如下已完成", 409)
+  // 3) Stranger's 4090-char \uXXXX-escaped CJK message followed by allowed user's message
+  //    (exercises the JSON \uXXXX unescape loop; fails if fuelPerCall regresses to 8M)
+  let long_cjk = r3_repeat("\\u4eca\\u5929\\u7684\\u8fdb\\u5c55\\u5982\\u4e0b\\u5df2\\u5b8c\\u6210", 409)
   let ups = [r3_msg(300, "666", long_cjk), r3_msg(301, "42", "hello allowed")]
   let e_str = r3_run_tg(w, "r3-tg-stranger", r3_server_paged(ups, 300), config="{\"allowedUserIds\":[\"42\"]}", max_polls=5)
-  ck(r3_count_events(e_str.events, "message") == 1, "allowed message arrived right after 4090-char stranger message")
-  ck(!r3_status_states(e_str.events).contains("degraded"), "4090-char stranger message did not trap or degrade")
+  ck(r3_count_events(e_str.events, "message") == 1, "allowed message arrived right after escaped 4090-char stranger message")
+  ck(!r3_status_states(e_str.events).contains("degraded"), "escaped 4090-char stranger message did not trap or degrade")
 }
 
 // P1-4: Same user burst >20 msgs/min hitting rate_limited stops offset progression at the rejected message,
@@ -281,7 +342,7 @@ test "connect r3 (telegram P1-4): poll_ack holds offset on rate_limited and deli
   let m_text = e2e_manifest_text("connect_telegram")
   let m = e2e_manifest("connect_telegram")
   let data = temp_data("r3-tg-ratelimit")
-  let clock_ms : Mutex[R3Clock] = Mutex::new(R3Clock::{ now: 100000L })
+  let clock_ms : Mutex[R3Clock] = Mutex::new(R3Clock::{ now: 100000L, skip_reads: 0, pending_jump: 0L })
   let evs : Mutex[Array[(String, String)]] = Mutex::new([])
   let async_ch : Channel[AsyncHttpJob] = Channel::new(16)
   let inbox = ConnectInbox::new()
@@ -325,8 +386,8 @@ test "connect r3 (telegram P1-4): poll_ack holds offset on rate_limited and deli
       )
       d.run(inbox, stop, drained)
     })
-    // Deliver polls 1..5 (20 msgs accepted) + poll 6 (520..523 hit rate_limited).
-    for _ in 0..<6 {
+    // Deliver polls 1..20 (20 msgs accepted, offset=520) + poll 21 (msg 520 hits rate_limited).
+    for _ in 0..<21 {
       let job = match async_ch.recv_timeout(2000L) { Ok(Some(j)) => j; _ => panic("expected poll") }
       let body = match job.requests[0].body { Some(b) => b.to_bytes().to_string(); None => "" }
       let (st, txt) = match serve(1, body) { Some(p) => p; None => panic("unexpected idle") }
@@ -342,9 +403,9 @@ test "connect r3 (telegram P1-4): poll_ack holds offset on rate_limited and deli
     // Advance clock past both the 5s backoff timer and the 60s rate-limit window, then wake driver.
     clock_ms.with_lock(fn(c) { c.now = 165000L })
     inbox.nudge()
-    // Retry poll 7 (520..523) and poll 8 (524) must succeed and advance offset to 525.
+    // Retry polls 22..26 (520..524, one per poll with limit=1) must succeed and advance offset to 525.
     let mut got_520 = false
-    for _ in 0..<2 {
+    for _ in 0..<5 {
       let job = match async_ch.recv_timeout(2000L) { Ok(Some(j)) => j; _ => panic("expected retry poll after backoff") }
       let body = match job.requests[0].body { Some(b) => b.to_bytes().to_string(); None => "" }
       if r3_offset_of(body) == 520 { got_520 = true }
@@ -402,6 +463,11 @@ test "connect r3 (telegram P1-5): 409 conflict halts permanently with stopped_co
       let _ = (st_auth, st_last, st_due)
       ck(st_auth && st_last == "stopped_conflict", "driver marked auth_stopped with stopped_conflict: " + st_last)
       ck(st_due < 0L, "no restart timer scheduled after stopped_conflict")
+      let post_res = d.post_v2(ConnectPostReq::{ channel: "-1001", thread_id: "", reply_to: "", text: "after conflict", card: "", attachments: [].to_imm() })
+      match post_res {
+        Err(e) => ck(e.contains("stopped_conflict") && !e.contains("authentication failure"), "stopped_conflict post error must not mention authentication failure: " + e)
+        Ok(_) => panic("post_v2 succeeded after stopped_conflict")
+      }
     })
     let job = match ch.recv_timeout(2000L) { Ok(Some(j)) => j; _ => panic("missing poll") }
     finish_async_http_job(job, [proto::AsyncResult::HttpResponse(job.requests[0].id, 409, [], "{\"ok\":false,\"error_code\":409,\"description\":\"Conflict: terminated by other getUpdates\"}")], [].to_imm())
@@ -433,20 +499,109 @@ test "connect r3 (telegram P2): degraded recovers to connected on next healthy p
         None
       }
     },
-    on_answered=fn(n, clk, inbox) {
-      if n == 1 {
-        // Wait briefly for the plugin to schedule its 1000ms backoff timer, then jump the test clock past it.
-        let nap : Channel[Bool] = Channel::new(1)
-        let _ = nap.recv_timeout(50L)
-        clk.with_lock(fn(c) { c.now = c.now + 2000L })
-        inbox.nudge()
-      }
-    },
+    advance_on_degraded_ms=2000L,
     max_polls=6,
   )
   let states = r3_status_states(env.events)
   let joined = states.join(",")
   ck(states.length() == 3 && states[0] == "connected" && states[1] == "degraded" && states[2] == "connected", "expected connected,degraded,connected got " + joined)
+}
+
+// R4 P1: Unreadable/oversized/deeply-nested/host-withheld poison updates are skipped without trapping,
+// emit `degraded`, advance offset past the poison update, and deliver the following normal message.
+test "connect r3 (telegram R4 poison-skip): oversized, deep JSON, http_body, and secret_echo_blocked skip cleanly" (w : World) {
+  station_sys::set_world(w)
+
+  // 1) Oversized ~441 KB rich-text update (space after `"update_id":` tests optional whitespace parsing)
+  let big_ent = r3_repeat("{\"type\":\"bold\",\"offset\":0,\"length\":1},", 11500)
+  let big_body = "{\"ok\":true,\"result\":[{\"update_id\": 901,\"message\":{\"message_id\":1901,\"date\":1,\"chat\":{\"id\":42,\"type\":\"private\"},\"from\":{\"id\":42,\"is_bot\":false,\"first_name\":\"Lin\"},\"text\":\"x\",\"entities\":[" + big_ent + "{\"type\":\"bold\",\"offset\":0,\"length\":1}]}}]}"
+  ck(big_body.length() > 400000, "oversized body > 400KB: " + big_body.length().to_string())
+  let e_big = r3_run_tg(
+    w,
+    "r3-tg-poison-big",
+    fn(n, body) {
+      if n == 1 {
+        Some((200, big_body))
+      } else if n == 2 {
+        ck(r3_offset_of(body) == 902, "offset skipped oversized update 901: " + body)
+        Some((200, "{\"ok\":true,\"result\":[" + r3_msg(902, "42", "hello after big") + "]}"))
+      } else {
+        None
+      }
+    },
+    advance_on_degraded_ms=2000L,
+    skip_degraded_reads=3,
+    max_polls=5,
+  )
+  ck(!e_big.quarantined && e_big.init_count == 1 && e_big.compile_count == 1, "oversized update did not trap (init=" + e_big.init_count.to_string() + ")")
+  ck(r3_status_states(e_big.events).contains("degraded"), "oversized update emitted degraded")
+  let mut saw_big_skip = false
+  let mut saw_big_hello = false
+  for ev in e_big.events {
+    if ev.0 == "status" && ev.1.contains("skipped") { saw_big_skip = true }
+    if ev.0 == "message" && ev.1.contains("hello after big") { saw_big_hello = true }
+  }
+  ck(saw_big_skip && saw_big_hello, "oversized skip emitted degraded detail and delivered hello")
+
+  // 2) Deeply nested JSON (>64 levels)
+  let deep_body = "{\"ok\":true,\"result\":[{\"update_id\":910,\"message\":" + r3_repeat("{\"a\":", 70) + "1" + r3_repeat("}", 70) + "}]}"
+  let e_deep = r3_run_tg(
+    w,
+    "r3-tg-poison-deep",
+    fn(n, body) {
+      if n == 1 {
+        Some((200, deep_body))
+      } else if n == 2 {
+        ck(r3_offset_of(body) == 911, "offset skipped deep JSON update 910: " + body)
+        Some((200, "{\"ok\":true,\"result\":[" + r3_msg(911, "42", "hello after deep") + "]}"))
+      } else {
+        None
+      }
+    },
+    advance_on_degraded_ms=2000L,
+    skip_degraded_reads=3,
+    max_polls=5,
+  )
+  ck(!e_deep.quarantined && e_deep.init_count == 1 && e_deep.compile_count == 1, "deep JSON update did not trap (init=" + e_deep.init_count.to_string() + ")")
+  let mut saw_deep_skip = false
+  let mut saw_deep_hello = false
+  for ev in e_deep.events {
+    if ev.0 == "status" && ev.1.contains("skipped") { saw_deep_skip = true }
+    if ev.0 == "message" && ev.1.contains("hello after deep") { saw_deep_hello = true }
+  }
+  ck(saw_deep_skip && saw_deep_hello, "deep JSON skip emitted degraded detail and delivered hello")
+
+  // 3) Host-withheld `http_body` and `secret_echo_blocked` failures after an existing offset
+  for pair in [("http_body", 920), ("secret_echo_blocked", 930)] {
+    let code = pair.0
+    let base = pair.1
+    let e_fail = r3_run_tg(
+      w,
+      "r3-tg-poison-" + code,
+      fn(n, body) {
+        if n == 1 {
+          Some((200, "{\"ok\":true,\"result\":[" + r3_msg(base, "42", "seed") + "]}"))
+        } else if n == 3 {
+          ck(r3_offset_of(body) == base + 2, code + " skipped update " + (base + 1).to_string() + ": " + body)
+          Some((200, "{\"ok\":true,\"result\":[" + r3_msg(base + 2, "42", "hello after " + code) + "]}"))
+        } else {
+          None
+        }
+      },
+      fail_poll=Some(fn(n, _body) { if n == 2 { Some((code, "withheld by host")) } else { None } }),
+      advance_on_degraded_ms=2000L,
+      skip_degraded_reads=3,
+      max_polls=6,
+    )
+    ck(!e_fail.quarantined && e_fail.init_count == 1 && e_fail.compile_count == 1, code + " did not trap (init=" + e_fail.init_count.to_string() + ")")
+    let mut saw_skip = false
+    let mut saw_hello = false
+    for ev in e_fail.events {
+      if ev.0 == "status" && ev.1.contains("skipped") { saw_skip = true }
+      if ev.0 == "message" && ev.1.contains("hello after " + code) { saw_hello = true }
+    }
+    ck(saw_skip && saw_hello, code + " skip emitted degraded detail and delivered hello")
+  }
 }
 
 fn r3_guild_frame(channels : Int, roles : Int, emojis : Int) -> String {
