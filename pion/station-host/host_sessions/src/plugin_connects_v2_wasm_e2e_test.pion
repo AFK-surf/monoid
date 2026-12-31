@@ -520,3 +520,113 @@ test "connect v2 compiled wasm (telegram): inbound photo, card answer, cards.clo
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
+
+test "connect v2 compiled wasm (discord C3b-2): thread edit/delete route to threadId and claimed member post/edit/delete strip @" (w : World) {
+  station_sys::set_world(w)
+  let wasm = pcx_file(["host_plugins/testdata/connect_discord.wasm"])
+  let sha = crypto::sha256_hex(wasm)
+  let m_text = pcx_file(["../plugin_sdk/examples/connect_discord/manifest.json"]).to_string()
+  let m = match proto::parse_manifest(m_text) { Ok(v) => v; Err(_) => panic("discord manifest invalid") }
+  pcv2w_ck(m.wasm.sha256 == sha, "testdata/connect_discord.wasm sha256 mismatch")
+  let caps = match m.contributes.connect { Some(cc) => cc.capabilities.copy(); None => panic("missing connect") }
+
+  let ws = "ws_disc_c3b2"
+  let inst = "discord-c3b2"
+  let now = 1700003000000L
+  let data = pcv2w_mkdata("discord-c3b2")
+  let media_dir = plugin_media_dir(data, ws, inst)
+  let stop = host_runtime::CancelToken::new()
+  let hard = host_runtime::CancelToken::new()
+  let inbox = host_plugins::ConnectInbox::new()
+  let drained : Channel[String] = Channel::new(1)
+  let ev_ch : Channel[(String, String, String, String, String, String, String)] = Channel::new(16)
+  let ws_sent : Mutex[Array[String]] = Mutex::new([])
+  let http_reqs : Mutex[Array[(String, String, String)]] = Mutex::new([])
+  let run_key = plugin_connect_key(ws, PCV2W_DISCORD_ID, sha, instance_id=inst)
+  let serial = PLUGIN_CONNECT_SERIAL.fetch_add(1)
+  let run = PluginConnectRun::{ serial, ws, plugin_id: PCV2W_DISCORD_ID, instance_id: inst, media_dir, inbox, stop, hard, ended: Channel::new(1) }
+  plugin_connect_meta_set(serial, true, caps)
+  PLUGIN_CONNECTS.with_lock(fn(items) { items.set(run_key, run) })
+
+  let wasm_imm = wasm.to_imm()
+  let data_s = data
+  let sha_s = sha
+  let m_text_imm = m_text
+  scope(w, fn(sc : Scope) -> Unit {
+    spawn(sc, fn() -> Unit {
+      let m_t = match proto::parse_manifest(m_text_imm) { Ok(v) => v; Err(_) => panic("manifest") }
+      let sec = pcv2w_secret("bot_token", PCV2W_DISCORD_TOK)
+      let net = host_plugins::Net::{
+        via: fn(_u) { "" },
+        resolve: fn(_h, _ms) { Ok(["162.159.135.232"]) },
+        send: fn(ask, _ms) {
+          let body_s = match ask.body { Some(b) => b.to_string(); None => "" }
+          http_reqs.with_lock(fn(xs) { xs.push((ask.method, ask.url, body_s)) })
+          if ask.method == "DELETE" {
+            Ok(pcv2w_http_resp(204, ""))
+          } else {
+            Ok(pcv2w_http_resp(200, "{\"id\":\"444555666\",\"channel_id\":\"222333444\"}"))
+          }
+        },
+      }
+      let env = host_plugins::CallEnv::{ secret: sec, net, stop, now_ms: now, clock: fn() { now } }
+      let d = host_plugins::ConnectDriver::new(
+        host_plugins::PluginTools::new(data_s, host_plugins::SyncBox::new()),
+        ws,
+        PCV2W_DISCORD_ID,
+        m_t,
+        sha_s,
+        wasm_imm.to_bytes(),
+        pcv2w_wire(ws_sent),
+        env,
+        fn(_msg) { () },
+        instance_id=inst,
+        on_event=Some(fn(ev) {
+          let _ = ev_ch.send((ev.event_type, ev.author, proto::json_text(ev.payload), ev.instance_id, ev.ws, ev.plugin, ev.ts))
+        }),
+      )
+      d.run(inbox, stop, drained)
+    })
+
+    inbox.frame(1L, "{\"op\":10,\"d\":{\"heartbeat_interval\":4000}}")
+    inbox.frame(1L, "{\"op\":0,\"t\":\"READY\",\"s\":7,\"d\":{\"session_id\":\"sess-c3b2\",\"resume_gateway_url\":\"wss://gateway.discord.gg\",\"user\":{\"id\":\"111000111\"}}}")
+    pcv2w_recv_connected(ev_ch)
+
+    // 1. Thread edit / delete with real threadId hits the thread channel (555000111), NOT parent (222333444).
+    pcv2w_ck(plugin_connect_edit(ws, inst, "222333444", "999000111", "thread edited", thread_id="555000111", surface="plugin:" + PCV2W_DISCORD_ID) is Ok(_), "thread edit ok")
+    pcv2w_ck(plugin_connect_delete(ws, inst, "222333444", "999000111", thread_id="555000111", surface="plugin:" + PCV2W_DISCORD_ID) is Ok(_), "thread delete ok")
+
+    // 2. Claimed member session (@<uid>/lin@example.com) outbound post/edit/delete filtered by C3b-2
+    //    must not leak `@` or `lin@example.com` and must arrive cleanly on the parent channel.
+    let claimed = "@333444555/lin@example.com"
+    pcv2w_ck(plugin_connect_post_v2(ws, inst, "222333444", claimed, "", "claimed post", None, [], surface="plugin:" + PCV2W_DISCORD_ID) is Ok(_), "claimed post ok")
+    pcv2w_ck(plugin_connect_edit(ws, inst, "222333444", "444555666", "claimed edit", thread_id=claimed, surface="plugin:" + PCV2W_DISCORD_ID) is Ok(_), "claimed edit ok")
+    pcv2w_ck(plugin_connect_delete(ws, inst, "222333444", "444555666", thread_id=claimed, surface="plugin:" + PCV2W_DISCORD_ID) is Ok(_), "claimed delete ok")
+
+    host_runtime::cancel(stop)
+    inbox.nudge()
+    pcv2w_ck(drained.recv() == Some(PCV2W_DISCORD_ID), "discord c3b2 driver drained")
+  })
+
+  plugin_connect_ended(run_key, run)
+  let reqs = http_reqs.with_lock(fn(xs) { xs.to_imm().to_array() })
+  let mut saw_th_edit = false
+  let mut saw_th_del = false
+  let mut saw_parent_bad_th = false
+  let mut saw_cl_post = false
+  let mut saw_cl_edit = false
+  let mut saw_cl_del = false
+  for r in reqs {
+    let (method, url, body) = r
+    pcv2w_ck(!url.contains("@") && !url.contains("lin@example.com") && !body.contains("@333444555") && !body.contains("lin@example.com"), "claimed address leaked in HTTP: " + url + " " + body)
+    if method == "PATCH" && url.ends_with("/channels/555000111/messages/999000111") && body.contains("thread edited") { saw_th_edit = true }
+    if method == "DELETE" && url.ends_with("/channels/555000111/messages/999000111") { saw_th_del = true }
+    if (method == "PATCH" || method == "DELETE") && url.ends_with("/channels/222333444/messages/999000111") { saw_parent_bad_th = true }
+    if method == "POST" && url.ends_with("/channels/222333444/messages") && body.contains("claimed post") { saw_cl_post = true }
+    if method == "PATCH" && url.ends_with("/channels/222333444/messages/444555666") && body.contains("claimed edit") { saw_cl_edit = true }
+    if method == "DELETE" && url.ends_with("/channels/222333444/messages/444555666") { saw_cl_del = true }
+  }
+  pcv2w_ck(saw_th_edit && saw_th_del && !saw_parent_bad_th, "thread edit/delete routed strictly to threadId 555000111")
+  pcv2w_ck(saw_cl_post && saw_cl_edit && saw_cl_del, "claimed member post/edit/delete delivered to parent 222333444 without leaking @")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}

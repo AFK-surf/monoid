@@ -545,7 +545,8 @@ fn ConnectDriver::perform_connect_event(self : ConnectDriver, id : Int64, ev : p
   if event_type == "status" {
     let state = proto::jstr_or(ev, "state", "")
     self.last_status = state
-    if state == "stopped_auth" {
+    // `self.auth_stopped` covers any terminal stop (auth failure or 409/webhook conflict) that must never restart.
+    if state == "stopped_auth" || state == "stopped_conflict" {
       self.auth_stopped = true
       self.restart_at = -1L
       self.let_go()

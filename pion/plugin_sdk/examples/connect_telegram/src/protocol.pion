@@ -110,7 +110,7 @@ pub fn tg_get_updates_body(offset : Option[Int64]) -> String {
     Some(o) => fs.push(("offset", proto::ji(o)))
     None => ()
   }
-  fs.push(("limit", proto::ji(100L)))
+  fs.push(("limit", proto::ji(4L)))
   fs.push(("timeout", proto::ji(TG_POLL_SECONDS)))
   fs.push((
     "allowed_updates",
@@ -554,43 +554,22 @@ fn tg_files_of(msg : proto::Json) -> Array[TgFile] {
     let sized = w != 0L && h != 0L
     out.push(tg_file(best, "photo-" + id + ".jpg", if sized { Some(w) } else { None }, if sized { Some(h) } else { None }))
   }
-  match j_truthy_obj(msg, "animation") {
-    Some(d) => {
-      let n = j_str_or(d, "file_name")
-      let ext = if j_str_or(d, "mime_type") == "image/gif" { ".gif" } else { ".mp4" }
-      out.push(tg_file(d, if n != "" { n } else { "animation-" + id + ext }, None, None))
+  let add_media = fn(key : String, prefix : String, def_ext : String, keep_name : Bool, gif : Bool) -> Unit {
+    match j_truthy_obj(msg, key) {
+      Some(d) => {
+        let n = if keep_name { j_str_or(d, "file_name") } else { "" }
+        let ext = if gif && j_str_or(d, "mime_type") == "image/gif" { ".gif" } else { def_ext }
+        out.push(tg_file(d, if n != "" { n } else { prefix + id + ext }, None, None))
+      }
+      None => ()
     }
-    None => ()
   }
-  match j_truthy_obj(msg, "document") {
-    Some(d) => {
-      let n = j_str_or(d, "file_name")
-      out.push(tg_file(d, if n != "" { n } else { "file-" + id }, None, None))
-    }
-    None => ()
-  }
-  match j_truthy_obj(msg, "video") {
-    Some(d) => {
-      let n = j_str_or(d, "file_name")
-      out.push(tg_file(d, if n != "" { n } else { "video-" + id + ".mp4" }, None, None))
-    }
-    None => ()
-  }
-  match j_truthy_obj(msg, "video_note") {
-    Some(d) => out.push(tg_file(d, "video-note-" + id + ".mp4", None, None))
-    None => ()
-  }
-  match j_truthy_obj(msg, "audio") {
-    Some(d) => {
-      let n = j_str_or(d, "file_name")
-      out.push(tg_file(d, if n != "" { n } else { "audio-" + id + ".mp3" }, None, None))
-    }
-    None => ()
-  }
-  match j_truthy_obj(msg, "voice") {
-    Some(d) => out.push(tg_file(d, "voice-" + id + ".ogg", None, None))
-    None => ()
-  }
+  add_media("animation", "animation-", ".mp4", true, true)
+  add_media("document", "file-", "", true, false)
+  add_media("video", "video-", ".mp4", true, false)
+  add_media("video_note", "video-note-", ".mp4", false, false)
+  add_media("audio", "audio-", ".mp3", true, false)
+  add_media("voice", "voice-", ".ogg", false, false)
   match j_truthy_obj(msg, "sticker") {
     Some(s) => {
       let fid = j_str_or(s, "file_id")
@@ -718,6 +697,30 @@ fn tg_whole_label(text : String, want : String, shown : String, star : Bool) -> 
   shown
 }
 
+fn tg_keyboard_buttons(msg : proto::Json) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  match j_get(msg, "reply_markup") {
+    Some(markup) => {
+      for row in proto::jarr(markup, "inline_keyboard") {
+        match row {
+          proto::Json::Arr(buttons) => {
+            for b in buttons {
+              match (j_str(b, "callback_data"), j_str(b, "text")) {
+                (Some(d), Some(t)) => out.push((d, t))
+                (Some(d), None) => out.push((d, ""))
+                _ => ()
+              }
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    None => ()
+  }
+  out
+}
+
 fn tg_picks_of(data : String, msg : proto::Json) -> Option[TgPicks] {
   let pressed = tg_pick_data(data)
   if pressed is None && data != "sf:ok" { return None }
@@ -727,46 +730,28 @@ fn tg_picks_of(data : String, msg : proto::Json) -> Option[TgPicks] {
   let mut mask = 0
   let mut count = 0
   let mut submits = 0
-  match j_get(msg, "reply_markup") {
-    Some(markup) => {
-      for row in proto::jarr(markup, "inline_keyboard") {
-        match row {
-          proto::Json::Arr(buttons) => {
-            for b in buttons {
-              match j_str(b, "callback_data") {
-                Some(d) =>
-                match tg_pick_data(d) {
-                  Some(pd) => {
-                    let shown = match j_str(b, "text") {
-                      Some(t) => t
-                      None => return None
-                    }
-                    if slots[pd.index] is Some(_) || !(shown.starts_with(TG_BOX_OFF) || shown.starts_with(TG_BOX_ON)) {
-                      return None
-                    }
-                    let mut rest = shown.slice(4, shown.length())
-                    if pd.recommended {
-                      if !rest.ends_with(TG_STAR) { return None }
-                      rest = rest.slice(0, rest.length() - 4)
-                    }
-                    slots[pd.index] = Some(TgPickOption::{
-                      label: tg_whole_label(text, (pd.index + 1).to_string() + ". ", rest, pd.recommended),
-                      recommended: pd.recommended,
-                    })
-                    count = count + 1
-                    if pd.bit == 1 { mask = mask | (1 << pd.index) }
-                  }
-                  None => if d == "sf:ok" { submits = submits + 1 }
-                }
-                None => ()
-              }
-            }
-          }
-          _ => ()
+  for bt in tg_keyboard_buttons(msg) {
+    let d = bt.0
+    let shown = bt.1
+    match tg_pick_data(d) {
+      Some(pd) => {
+        if shown == "" || slots[pd.index] is Some(_) || !(shown.starts_with(TG_BOX_OFF) || shown.starts_with(TG_BOX_ON)) {
+          return None
         }
+        let mut rest = shown.slice(4, shown.length())
+        if pd.recommended {
+          if !rest.ends_with(TG_STAR) { return None }
+          rest = rest.slice(0, rest.length() - 4)
+        }
+        slots[pd.index] = Some(TgPickOption::{
+          label: tg_whole_label(text, (pd.index + 1).to_string() + ". ", rest, pd.recommended),
+          recommended: pd.recommended,
+        })
+        count = count + 1
+        if pd.bit == 1 { mask = mask | (1 << pd.index) }
       }
+      None => if d == "sf:ok" { submits = submits + 1 }
     }
-    None => ()
   }
   if count < 1 || count > TG_MAX_PICKS || submits != 1 { return None }
   let options : Array[TgPickOption] = []
@@ -791,6 +776,14 @@ fn tg_picks_of(data : String, msg : proto::Json) -> Option[TgPicks] {
   Some(TgPicks::{ toggle, mask, options })
 }
 
+fn tg_topic_of(msg : proto::Json) -> Option[String] {
+  if j_bool(msg, "is_topic_message") && j_is_num(msg, "message_thread_id") {
+    Some(j_js_string(proto::jget(msg, "message_thread_id")))
+  } else {
+    None
+  }
+}
+
 fn tg_parse_callback(q : proto::Json, users : Array[String]) -> TgParsed {
   let msg = match j_get(q, "message") {
     Some(m) => m
@@ -811,32 +804,13 @@ fn tg_parse_callback(q : proto::Json, users : Array[String]) -> TgParsed {
   let chat_obj = j_get(msg, "chat").unwrap_or(proto::Json::Null)
   let chat_id_text = j_js_string(proto::jget(chat_obj, "id"))
   let chat = j_int(chat_obj, "id").unwrap_or(0L)
-  let topic : Option[String] = if j_bool(msg, "is_topic_message") && j_is_num(msg, "message_thread_id") {
-    Some(j_js_string(proto::jget(msg, "message_thread_id")))
-  } else {
-    None
-  }
+  let topic = tg_topic_of(msg)
   let index = tg_sf_index(data)
   let mut label : Option[String] = None
-  match j_get(msg, "reply_markup") {
-    Some(markup) => {
-      for row in proto::jarr(markup, "inline_keyboard") {
-        match row {
-          proto::Json::Arr(buttons) => {
-            for b in buttons {
-              if j_str(b, "callback_data") == Some(data) {
-                match j_str(b, "text") {
-                  Some(t) => label = Some(t)
-                  None => ()
-                }
-              }
-            }
-          }
-          _ => ()
-        }
-      }
+  for bt in tg_keyboard_buttons(msg) {
+    if bt.0 == data && bt.1 != "" {
+      label = Some(bt.1)
     }
-    None => ()
   }
   let text = j_str_or(msg, "text")
   match (label, index) {
@@ -921,11 +895,7 @@ pub fn tg_parse_update(
   if !bound { return TgParsed::Ignore }
   if is_private && start is Some(_) { return TgParsed::Ignore }
   let channel = tg_channel_of(chat_text)
-  let topic : Option[String] = if j_bool(msg, "is_topic_message") && j_is_num(msg, "message_thread_id") {
-    Some(j_js_string(proto::jget(msg, "message_thread_id")))
-  } else {
-    None
-  }
+  let topic = tg_topic_of(msg)
   let thread_ts = tg_thread_of(chat_text, topic)
   let addressed = is_private || tg_addressed_to(msg, raw, bot_id, username)
   let text = tg_utf16_text(tg_trim_units(tg_without_mention(tg_utf16_units(raw), username)))
@@ -962,95 +932,6 @@ pub fn tg_parse_update(
     user,
     title,
   )
-}
-
-fn opt_str_json(s : Option[String]) -> proto::Json {
-  match s {
-    Some(v) => proto::js(v)
-    None => proto::Json::Null
-  }
-}
-
-fn user_json(u : TgUser) -> proto::Json {
-  proto::obj([("id", proto::js(u.id)), ("name", proto::js(u.name))])
-}
-
-fn picks_json(m : TgPicks) -> proto::Json {
-  let toggle = match m.toggle {
-    Some(t) => proto::obj([("index", proto::ji(t.index.to_int64())), ("on", proto::Json::Bool(t.on))])
-    None => proto::Json::Null
-  }
-  let opts : Array[proto::Json] = []
-  for o in m.options {
-    opts.push(proto::obj([("label", proto::js(o.label)), ("recommended", proto::Json::Bool(o.recommended))]))
-  }
-  proto::obj([("toggle", toggle), ("mask", proto::ji(m.mask.to_int64())), ("options", proto::Json::Arr(opts))])
-}
-
-pub fn tg_parsed_json(p : TgParsed) -> proto::Json {
-  match p {
-    Ignore => proto::obj([("type", proto::js("ignore"))])
-    Pair(code, user, chat) =>
-    proto::obj([("type", proto::js("pair")), ("code", opt_str_json(code)), ("user", user_json(user)), ("chat", proto::ji(chat))])
-    Event(ev, user, title) => {
-      let event = match ev {
-        Message(m) => {
-          let fs : Array[(String, proto::Json)] = [
-            ("channel", proto::js(m.channel)),
-            ("threadTs", proto::js(m.thread_ts)),
-            ("ts", proto::js(m.ts)),
-            ("user", proto::js(m.user)),
-            ("text", proto::js(m.text)),
-            ("addressed", proto::Json::Bool(m.addressed)),
-          ]
-          if m.files.length() > 0 {
-            let files : Array[proto::Json] = []
-            for f in m.files {
-              let ffs : Array[(String, proto::Json)] = [
-                ("id", proto::js(f.id)),
-                ("name", proto::js(f.name)),
-                ("size", proto::ji(f.size)),
-                ("url", opt_str_json(f.url)),
-              ]
-              match f.width { Some(w) => ffs.push(("width", proto::ji(w))); None => () }
-              match f.height { Some(h) => ffs.push(("height", proto::ji(h))); None => () }
-              files.push(proto::obj(ffs))
-            }
-            fs.push(("files", proto::Json::Arr(files)))
-          }
-          match m.quoted { Some(q) => fs.push(("quoted", proto::js(q))); None => () }
-          proto::obj([("type", proto::js("message")), ("message", proto::obj(fs))])
-        }
-        Changed(channel, thread_ts, ts, text) =>
-        proto::obj([
-          ("type", proto::js("changed")),
-          ("channel", proto::js(channel)),
-          ("threadTs", proto::js(thread_ts)),
-          ("ts", proto::js(ts)),
-          ("text", proto::js(text)),
-        ])
-      }
-      proto::obj([("type", proto::js("event")), ("event", event), ("user", user_json(user)), ("title", opt_str_json(title))])
-    }
-    Callback(c) => {
-      let fs : Array[(String, proto::Json)] = [
-        ("type", proto::js("callback")),
-        ("id", proto::js(c.id)),
-        ("user", user_json(c.user)),
-        ("admitted", proto::Json::Bool(c.admitted)),
-        ("chat", proto::ji(c.chat)),
-        ("message", proto::ji(c.message)),
-        ("channel", proto::js(c.channel)),
-        ("threadTs", proto::js(c.thread_ts)),
-        ("data", proto::js(c.data)),
-        ("label", opt_str_json(c.label)),
-        ("text", proto::js(c.text)),
-      ]
-      if c.entities.length() > 0 { fs.push(("entities", proto::Json::Arr(c.entities))) }
-      match c.multi { Some(m) => fs.push(("multi", picks_json(m))); None => () }
-      proto::obj(fs)
-    }
-  }
 }
 
 // ---------------------------------------------------------------------------

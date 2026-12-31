@@ -6,7 +6,7 @@
   "summary": "Bridges chats to Discord channels over Gateway WebSocket v10 and REST API v10.",
   "abi": "monoid-plugin-v1",
   "apiVersions": { "connect": "v1alpha2" },
-  "wasm": { "file": "plugin.wasm", "sha256": "1bcc0d5701e051257b6fea016c852ee26d7c688d7e38e7bf4cdb1e6c77d355aa", "profile": "core1+bulk+signext" },
+  "wasm": { "file": "plugin.wasm", "sha256": "0acd1cf9d570937e4df85b597858be9038b9f8176702959efe7efffac2bcd30e", "profile": "core1+bulk+signext" },
   "contributes": {
     "connect": {
       "kind": "discord",
@@ -40,5 +40,5 @@
       }
     ]
   },
-  "limits": { "maxMemoryPages": 64, "fuelPerCall": 4000000, "maxAsyncSteps": 12, "maxConcurrentOps": 4 }
+  "limits": { "maxMemoryPages": 64, "fuelPerCall": 32000000, "maxAsyncSteps": 12, "maxConcurrentOps": 4 }
 }

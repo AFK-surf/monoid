@@ -29,8 +29,11 @@ unshipped_examples=""
 # Keep connect_telegram's vectors_test.pion strictly aligned with station/test/fixtures/telegram-vectors.json.
 tg_fixture="$here/../../station/test/fixtures/telegram-vectors.json"
 tg_vectors="$here/examples/connect_telegram/src/vectors_test.pion"
-if [ -f "$tg_fixture" ]; then
-  python3 - "$tg_fixture" "$tg_vectors" <<'PY'
+if [ ! -f "$tg_fixture" ]; then
+  echo "FAIL: missing telegram-vectors fixture at $tg_fixture" >&2
+  exit 1
+fi
+python3 - "$tg_fixture" "$tg_vectors" <<'PY'
 import json, re, sys
 src = json.load(open(sys.argv[1]))
 vt = open(sys.argv[2]).read()
@@ -60,7 +63,6 @@ if cases != src["parse"]["cases"]:
     sys.exit(f"FAIL: drift detected in tg_vec_parse_cases() ({len(cases)} vs {len(src['parse']['cases'])})")
 print(f"OK  telegram-vectors drift check ({len(audited_keys)}/20 groups audited, 9 embedded groups verbatim)")
 PY
-fi
 
 mkdir -p "$out"
 # (assigned before it is exported: a failure inside `export` would pass, and the modules go unoptimised)

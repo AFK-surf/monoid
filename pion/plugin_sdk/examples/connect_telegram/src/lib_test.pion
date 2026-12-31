@@ -40,7 +40,7 @@ let MANIFEST : String =
 #|      }
 #|    ]
 #|  },
-#|  "limits": { "maxMemoryPages": 64, "fuelPerCall": 8000000, "maxAsyncSteps": 16, "maxConcurrentOps": 4 }
+#|  "limits": { "maxMemoryPages": 64, "fuelPerCall": 100000000, "maxAsyncSteps": 16, "maxConcurrentOps": 12 }
 #|}
 
 fn ck(cond : Bool, msg : String) -> Unit {
@@ -187,6 +187,95 @@ test "connect_telegram vectors: pollActions, tokenRefusals, retryAfterHeaders" {
   }
 }
 
+fn opt_str_json(s : Option[String]) -> proto::Json {
+  match s {
+    Some(v) => proto::js(v)
+    None => proto::Json::Null
+  }
+}
+
+fn user_json(u : TgUser) -> proto::Json {
+  proto::obj([("id", proto::js(u.id)), ("name", proto::js(u.name))])
+}
+
+fn picks_json(m : TgPicks) -> proto::Json {
+  let toggle = match m.toggle {
+    Some(t) => proto::obj([("index", proto::ji(t.index.to_int64())), ("on", proto::Json::Bool(t.on))])
+    None => proto::Json::Null
+  }
+  let opts : Array[proto::Json] = []
+  for o in m.options {
+    opts.push(proto::obj([("label", proto::js(o.label)), ("recommended", proto::Json::Bool(o.recommended))]))
+  }
+  proto::obj([("toggle", toggle), ("mask", proto::ji(m.mask.to_int64())), ("options", proto::Json::Arr(opts))])
+}
+
+fn tg_parsed_json(p : TgParsed) -> proto::Json {
+  match p {
+    Ignore => proto::obj([("type", proto::js("ignore"))])
+    Pair(code, user, chat) =>
+    proto::obj([("type", proto::js("pair")), ("code", opt_str_json(code)), ("user", user_json(user)), ("chat", proto::ji(chat))])
+    Event(ev, user, title) => {
+      let event = match ev {
+        Message(m) => {
+          let fs : Array[(String, proto::Json)] = [
+            ("channel", proto::js(m.channel)),
+            ("threadTs", proto::js(m.thread_ts)),
+            ("ts", proto::js(m.ts)),
+            ("user", proto::js(m.user)),
+            ("text", proto::js(m.text)),
+            ("addressed", proto::Json::Bool(m.addressed)),
+          ]
+          if m.files.length() > 0 {
+            let files : Array[proto::Json] = []
+            for f in m.files {
+              let ffs : Array[(String, proto::Json)] = [
+                ("id", proto::js(f.id)),
+                ("name", proto::js(f.name)),
+                ("size", proto::ji(f.size)),
+                ("url", opt_str_json(f.url)),
+              ]
+              match f.width { Some(w) => ffs.push(("width", proto::ji(w))); None => () }
+              match f.height { Some(h) => ffs.push(("height", proto::ji(h))); None => () }
+              files.push(proto::obj(ffs))
+            }
+            fs.push(("files", proto::Json::Arr(files)))
+          }
+          match m.quoted { Some(q) => fs.push(("quoted", proto::js(q))); None => () }
+          proto::obj([("type", proto::js("message")), ("message", proto::obj(fs))])
+        }
+        Changed(channel, thread_ts, ts, text) =>
+        proto::obj([
+          ("type", proto::js("changed")),
+          ("channel", proto::js(channel)),
+          ("threadTs", proto::js(thread_ts)),
+          ("ts", proto::js(ts)),
+          ("text", proto::js(text)),
+        ])
+      }
+      proto::obj([("type", proto::js("event")), ("event", event), ("user", user_json(user)), ("title", opt_str_json(title))])
+    }
+    Callback(c) => {
+      let fs : Array[(String, proto::Json)] = [
+        ("type", proto::js("callback")),
+        ("id", proto::js(c.id)),
+        ("user", user_json(c.user)),
+        ("admitted", proto::Json::Bool(c.admitted)),
+        ("chat", proto::ji(c.chat)),
+        ("message", proto::ji(c.message)),
+        ("channel", proto::js(c.channel)),
+        ("threadTs", proto::js(c.thread_ts)),
+        ("data", proto::js(c.data)),
+        ("label", opt_str_json(c.label)),
+        ("text", proto::js(c.text)),
+      ]
+      if c.entities.length() > 0 { fs.push(("entities", proto::Json::Arr(c.entities))) }
+      match c.multi { Some(m) => fs.push(("multi", picks_json(m))); None => () }
+      proto::obj(fs)
+    }
+  }
+}
+
 test "connect_telegram vectors: parse (all 81 cases)" {
   let bot = tg_vec_parse_bot()
   let bot_id = proto::jstr_or(bot, "id", "")
@@ -307,12 +396,12 @@ test "connect_telegram: VERIFY, long-poll lifecycle, offset persistence, and str
   ck(hh.assert_no_secret_leak().is_ok() && hh.violations.length() == 0, "no secret leak")
 }
 
-test "connect_telegram: poll 409 halts with error, 429 waits retry_after" {
+test "connect_telegram: poll 409 halts with stopped_conflict, 429 waits retry_after" {
   let hh = new_harness()
   hh.route("POST", tg_url("getMe"), 200, "{\"ok\":true,\"result\":{\"id\":1,\"username\":\"b\"}}")
   hh.route("POST", tg_url("getUpdates"), 409, "{\"ok\":false,\"description\":\"Conflict: terminated by other getUpdates\"}")
   ck(hh.call(proto::OP_CONNECT_START, proto::obj([])).is_done(), "409 start")
-  ck(last_status(hh) == "error" && hh.pending_timers() == 0, "409 halts without timer")
+  ck(last_status(hh) == "stopped_conflict" && hh.pending_timers() == 0, "409 halts with stopped_conflict without timer")
   let hh2 = new_harness()
   hh2.route("POST", tg_url("getMe"), 200, "{\"ok\":true,\"result\":{\"id\":1,\"username\":\"b\"}}")
   hh2.route("POST", tg_url("getUpdates"), 429, "{\"ok\":false,\"description\":\"Too Many Requests\",\"parameters\":{\"retry_after\":5}}")
@@ -524,4 +613,69 @@ test "connect_telegram R2: unauthorized & multi callbacks, transient getMe retry
 
   ck(hh.assert_no_secret_leak().is_ok() && hh_retry.assert_no_secret_leak().is_ok() && hh_ma.assert_no_secret_leak().is_ok() && hh_long.assert_no_secret_leak().is_ok() && hh_close.assert_no_secret_leak().is_ok() && hh_pair.assert_no_secret_leak().is_ok(), "zero secret leaks")
   ck(hh.violations.length() == 0 && hh_retry.violations.length() == 0 && hh_ma.violations.length() == 0 && hh_long.violations.length() == 0 && hh_close.violations.length() == 0 && hh_pair.violations.length() == 0, "zero violations")
+}
+
+test "connect_telegram R3: raw-slice long post (fenced code), degraded->connected, allow_sending_without_reply, MarkdownV2 caption fallback" {
+  // 1) Long text (13,500+ chars with a fenced code block) splits into bounded raw slices and posts sequentially.
+  let sb = StringBuilder::new()
+  sb.write_string("Intro line\n\n```rust\n")
+  for _ in 0..<600 { sb.write_string("let value_item = compute(a_b);\n") }
+  sb.write_string("```\n\nDone.")
+  let big = sb.to_string()
+  ck(big.length() > 13500, "big text > 13500 chars")
+  let hh = new_harness()
+  hh.route("POST", tg_url("sendMessage"), 200, "{\"ok\":true,\"result\":{\"message_id\":1001}}")
+  let r = hh.call(proto::OP_CONNECT_POST, proto::obj([
+    ("message", proto::obj([("thread", proto::js("tg_42")), ("replyTo", proto::js("55")), ("text", proto::js(big))])),
+  ]))
+  ck(r.is_done() && proto::jstr_or(r.data(), "messageId", "") == "1001", "long fenced post ok: " + r.error_code())
+  ck(hh.sent.length() >= 6, "sent across multiple slices: " + hh.sent.length().to_string())
+  ck(hh.sent[0].body.contains("\"allow_sending_without_reply\":true"), "first chunk sets allow_sending_without_reply")
+  ck(hh.sent[0].body.contains("```"), "first chunk keeps closed fence")
+
+  // 2) poll 502 -> degraded, then poll 200 -> connected (and no duplicate connected on next 200).
+  let hh_rec = new_harness()
+  hh_rec.route("POST", tg_url("getMe"), 200, "{\"ok\":true,\"result\":{\"id\":1,\"username\":\"b\"}}")
+  hh_rec.route_asked("POST", tg_url("getUpdates"), "\"timeout\":50", 502, "Bad Gateway")
+  ck(hh_rec.call(proto::OP_CONNECT_START, proto::obj([])).is_done(), "502 start")
+  ck(last_status(hh_rec) == "degraded", "502 emitted degraded")
+  hh_rec.route_asked("POST", tg_url("getUpdates"), "\"timeout\":50", 200, "{\"ok\":true,\"result\":[{\"update_id\":0,\"message\":{\"message_id\":1,\"from\":{\"id\":42,\"first_name\":\"A\"},\"chat\":{\"id\":42,\"type\":\"private\"},\"text\":\"ok\"}}]}")
+  hh_rec.route_asked("POST", tg_url("getUpdates"), "\"offset\":1", 409, "{\"ok\":false,\"description\":\"Conflict\"}")
+  let _ = hh_rec.advance(1000L)
+  let states : Array[String] = []
+  for ev in hh_rec.connect_events {
+    if proto::jstr_or(ev, "type", "") == "status" { states.push(proto::jstr_or(ev, "state", "")) }
+  }
+  ck(states.length() == 4 && states[0] == "connected" && states[1] == "degraded" && states[2] == "connected" && states[3] == "stopped_conflict", "status sequence: " + tg_join_strs(states, ","))
+
+  // 3) Single-attachment caption sends MarkdownV2 + allow_sending_without_reply, falling back to plain on 400.
+  let hh_cap = new_harness()
+  hh_cap.stage_file("p1", "PNG", filename="shot.png", content_type="image/png")
+  hh_cap.route("POST", tg_url("sendPhoto"), 200, "{\"ok\":true,\"result\":{\"message_id\":710}}")
+  hh_cap.route_asked("POST", tg_url("sendPhoto"), "MarkdownV2", 400, "{\"ok\":false,\"description\":\"Bad Request: can't parse entities\"}")
+  let pc = hh_cap.call(proto::OP_CONNECT_POST, proto::obj([
+    ("message", proto::obj([
+      ("thread", proto::js("tg_42")),
+      ("replyTo", proto::js("9")),
+      ("text", proto::js("Look **here**")),
+      ("attachments", proto::Json::Arr([proto::obj([("fileId", proto::js("p1")), ("name", proto::js("shot.png")), ("contentType", proto::js("image/png")), ("size", proto::ji(3L))])])),
+    ])),
+  ]))
+  ck(pc.is_done() && proto::jstr_or(pc.data(), "messageId", "") == "710", "caption fallback ok: " + pc.error_code())
+  ck(hh_cap.uploads.length() == 2, "retried photo upload once without parse_mode")
+  let mut saw_allow = false
+  let mut saw_md = false
+  let mut saw_plain = false
+  for i in 0..<hh_cap.uploads.length() {
+    let u = hh_cap.uploads[i]
+    let mut has_md = false
+    for f in u.fields {
+      if f.0 == "allow_sending_without_reply" && f.1 == "true" { saw_allow = true }
+      if f.0 == "parse_mode" && f.1 == "MarkdownV2" { has_md = true }
+    }
+    if i == 0 && has_md { saw_md = true }
+    if i == 1 && !has_md { saw_plain = true }
+  }
+  ck(saw_allow && saw_md && saw_plain, "caption tried MarkdownV2 then plain with allow_sending_without_reply")
+  ck(hh.assert_no_secret_leak().is_ok() && hh_rec.assert_no_secret_leak().is_ok() && hh_cap.assert_no_secret_leak().is_ok(), "clean")
 }

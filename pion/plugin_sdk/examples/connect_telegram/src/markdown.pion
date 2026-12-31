@@ -254,61 +254,64 @@ fn tg_join_nonempty(parts : Array[String]) -> String {
   tg_join_strs(kept, "\n\n")
 }
 
-fn join_cps(cps : Array[String], from : Int, to : Int) -> String {
-  let sb = StringBuilder::new()
-  for i in from..<to {
-    sb.write_string(cps[i])
+/// Splits the first codepoint-safe slice of at most `max_cp` codepoints from `text`,
+/// preferring `\n\n`, then `\n`, then (when `allow_space`) ASCII space/tab past halfway.
+pub fn tg_next_raw_slice(text : String, max_cp : Int, allow_space~ : Bool = true) -> (String, String) {
+  let n = text.length()
+  if max_cp <= 0 || n <= max_cp {
+    return (text, "")
   }
-  sb.to_string()
-}
-
-pub fn split_for_tg(text : String, limit : Int) -> Array[String] {
-  let chunks : Array[String] = []
-  if limit <= 0 {
-    chunks.push(text)
-    return chunks
-  }
-  let mut cps = tg_points(text)
-  while cps.length() > limit {
-    let win_len = if limit < cps.length() { limit + 1 } else { cps.length() }
-    let mut cut = 0
-    let mut i = win_len - 2
-    while i >= 0 {
-      if cps[i] == "\n" && cps[i + 1] == "\n" {
-        cut = i
-        break
-      }
-      i = i - 1
-    }
-    if cut < limit / 2 {
-      cut = 0
-      let mut j = win_len - 1
-      while j >= 0 {
-        if cps[j] == "\n" {
-          cut = j
-          break
+  let half = max_cp / 2
+  let mut i = 0
+  let mut cp_count = 0
+  let mut last_para = -1
+  let mut last_nl = -1
+  let mut last_sp = -1
+  let mut prev_nl = false
+  while i < n && cp_count < max_cp {
+    let (cp, step) = utf8_decode_one(text, i)
+    let next = i + step
+    if cp == 10 {
+      if cp_count >= half {
+        last_nl = i
+        if prev_nl {
+          last_para = i - 1
         }
-        j = j - 1
       }
+      prev_nl = true
+    } else {
+      if allow_space && (cp == 32 || cp == 9) && cp_count >= half {
+        last_sp = i
+      }
+      prev_nl = false
     }
-    if cut < limit / 2 {
-      cut = limit
-    }
-    chunks.push(join_cps(cps, 0, cut))
-    let mut next = cut
-    while next < cps.length() && cps[next] == "\n" {
-      next = next + 1
-    }
-    let rest : Array[String] = []
-    for k in next..<cps.length() {
-      rest.push(cps[k])
-    }
-    cps = rest
+    i = next
+    cp_count = cp_count + 1
   }
-  if cps.length() > 0 || chunks.length() == 0 {
-    chunks.push(join_cps(cps, 0, cps.length()))
+  if i >= n {
+    return (text, "")
   }
-  chunks
+  let cut = if last_para >= 0 {
+    last_para
+  } else if last_nl >= 0 {
+    last_nl
+  } else if last_sp >= 0 {
+    last_sp
+  } else {
+    i
+  }
+  let head = text.slice(0, cut)
+  let mut rest_start = cut
+  if last_para >= 0 || last_nl >= 0 {
+    while rest_start < n && (text.code_unit_at(rest_start) & 0xFF) == 10 {
+      rest_start = rest_start + 1
+    }
+  } else if last_sp >= 0 {
+    while rest_start < n && ((text.code_unit_at(rest_start) & 0xFF) == 32 || (text.code_unit_at(rest_start) & 0xFF) == 9) {
+      rest_start = rest_start + 1
+    }
+  }
+  (head, text.slice(rest_start, n))
 }
 
 // ---------------------------------------------------------------------------
@@ -435,12 +438,19 @@ fn tg_bracketed(s : Array[Int], open : Int, empty_text : Bool) -> Option[TgBrack
   Some(TgBracket::{ text: tg_slice(s, open + 1, mid), url, next: end + 1 })
 }
 
-fn tg_starts_ci(s : Array[Int], d : Array[Int]) -> Bool {
-  if d.length() > s.length() { return false }
-  for k in 0..<d.length() {
-    if tg_ascii_lower_unit(s[k]) != d[k] { return false }
+fn tg_starts_ci_ascii(s : Array[Int], scheme : String) -> Bool {
+  let n = scheme.length()
+  if n > s.length() { return false }
+  for k in 0..<n {
+    if tg_ascii_lower_unit(s[k]) != (scheme.code_unit_at(k) & 0xFF) { return false }
   }
   true
+}
+
+fn tg_push_fence(out : Array[Int]) -> Unit {
+  out.push(96)
+  out.push(96)
+  out.push(96)
 }
 
 fn tg_said(out : Array[Int], text : Array[Int], url : Array[Int], flags : TgFlags) -> Unit {
@@ -462,6 +472,19 @@ fn tg_said(out : Array[Int], text : Array[Int], url : Array[Int], flags : TgFlag
     out.push(92)
     out.push(41)
   }
+}
+
+fn tg_emit_link(out : Array[Int], text : Array[Int], url : Array[Int], flags : TgFlags) -> Unit {
+  out.push(91)
+  if text.length() == 0 {
+    for k in 0..<url.length() { tg_push_escaped(out, url[k], TgPlace::Text) }
+  } else {
+    tg_inline(text, TgFlags::{ bold: flags.bold, links: false }, out)
+  }
+  out.push(93)
+  out.push(40)
+  for k in 0..<url.length() { tg_push_escaped(out, url[k], TgPlace::Url) }
+  out.push(41)
 }
 
 fn tg_inline(s : Array[Int], flags : TgFlags, out : Array[Int]) -> Unit {
@@ -486,45 +509,18 @@ fn tg_inline(s : Array[Int], flags : TgFlags, out : Array[Int]) -> Unit {
       i = i + n
       continue
     }
-    if c == 33 && tg_at(s, i + 1) == 91 && flags.links {
-      match tg_bracketed(s, i + 1, true) {
-        Some(img) => {
-          if tg_starts_ci(img.url, tg_utf16_units("http://")) || tg_starts_ci(img.url, tg_utf16_units("https://")) {
-            out.push(91)
-            if img.text.length() == 0 {
-              for k in 0..<img.url.length() { tg_push_escaped(out, img.url[k], TgPlace::Text) }
-            } else {
-              tg_inline(img.text, TgFlags::{ bold: flags.bold, links: false }, out)
-            }
-            out.push(93)
-            out.push(40)
-            for k in 0..<img.url.length() { tg_push_escaped(out, img.url[k], TgPlace::Url) }
-            out.push(41)
-          } else if tg_starts_ci(img.url, tg_utf16_units("data:")) {
-            tg_inline(img.text, TgFlags::{ bold: flags.bold, links: false }, out)
+    if flags.links && ((c == 33 && tg_at(s, i + 1) == 91) || c == 91) {
+      let is_img = c == 33
+      match tg_bracketed(s, if is_img { i + 1 } else { i }, is_img) {
+        Some(lk) => {
+          if tg_starts_ci_ascii(lk.url, "http://") || tg_starts_ci_ascii(lk.url, "https://") || (!is_img && tg_starts_ci_ascii(lk.url, "tg://")) {
+            tg_emit_link(out, lk.text, lk.url, flags)
+          } else if is_img && tg_starts_ci_ascii(lk.url, "data:") {
+            tg_inline(lk.text, TgFlags::{ bold: flags.bold, links: false }, out)
           } else {
-            tg_said(out, img.text, img.url, flags)
+            tg_said(out, lk.text, lk.url, flags)
           }
-          i = img.next
-          continue
-        }
-        None => ()
-      }
-    }
-    if c == 91 && flags.links {
-      match tg_bracketed(s, i, false) {
-        Some(link) => {
-          if tg_starts_ci(link.url, tg_utf16_units("http://")) || tg_starts_ci(link.url, tg_utf16_units("https://")) || tg_starts_ci(link.url, tg_utf16_units("tg://")) {
-            out.push(91)
-            tg_inline(link.text, TgFlags::{ bold: flags.bold, links: false }, out)
-            out.push(93)
-            out.push(40)
-            for k in 0..<link.url.length() { tg_push_escaped(out, link.url[k], TgPlace::Url) }
-            out.push(41)
-          } else {
-            tg_said(out, link.text, link.url, flags)
-          }
-          i = link.next
+          i = lk.next
           continue
         }
         None => ()
@@ -668,16 +664,12 @@ pub fn tg_to_markdown_v2(md : String) -> String {
           tg_append(body, lines[i])
           i = i + 1
         }
-        out.push(96)
-        out.push(96)
-        out.push(96)
+        tg_push_fence(out)
         tg_append(out, lang)
         out.push(10)
         for j in 0..<body.length() { tg_push_escaped(out, body[j], TgPlace::Code) }
         out.push(10)
-        out.push(96)
-        out.push(96)
-        out.push(96)
+        tg_push_fence(out)
       }
       None =>
       match tg_heading(line) {
@@ -705,7 +697,7 @@ pub fn tg_to_markdown_v2(md : String) -> String {
   tg_utf16_text(out)
 }
 
-fn tg_open_fence(text : String) -> Option[String] {
+pub fn tg_open_fence(text : String) -> Option[String] {
   let mut open : Option[Array[Int]] = None
   for line in tg_split_lines(tg_utf16_units(text)) {
     match open {
@@ -722,7 +714,9 @@ fn tg_open_fence(text : String) -> Option[String] {
 fn tg_pieces(md : String, limit : Int) -> Array[String] {
   let out : Array[String] = []
   let mut open : Option[String] = None
-  for raw in split_for_tg(md, limit) {
+  let mut rem = md
+  while true {
+    let (raw, rest) = tg_next_raw_slice(rem, limit, allow_space=false)
     let text = match open {
       None => raw
       Some(o) => o + "\n" + raw
@@ -732,6 +726,10 @@ fn tg_pieces(md : String, limit : Int) -> Array[String] {
       None => text
       Some(_) => text + "\n```"
     })
+    if rest.length() == 0 {
+      break
+    }
+    rem = rest
   }
   out
 }
@@ -741,14 +739,18 @@ pub struct TgChunk {
   pub v2 : String
 }
 
+fn tg_is_blank(s : String) -> Bool {
+  tg_trim_units(tg_utf16_units(s)).length() == 0
+}
+
 pub fn tg_markdown_chunks(md : String, limit : Int) -> Array[TgChunk] {
   let out : Array[TgChunk] = []
   for piece in tg_pieces(md, limit) {
-    if tg_trim_units(tg_utf16_units(piece)).length() == 0 {
+    if tg_is_blank(piece) {
       continue
     }
     let v2 = tg_to_markdown_v2(piece)
-    if tg_trim_units(tg_utf16_units(v2)).length() == 0 {
+    if tg_is_blank(v2) {
       continue
     }
     if tg_utf16_len(v2) <= TG_MAX_SENT || limit <= 1 {

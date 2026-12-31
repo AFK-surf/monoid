@@ -1,0 +1,607 @@
+// R3 regression tests driving the REAL compiled `connect_telegram.wasm` and `connect_discord.wasm`
+// modules (`testdata/`, matching their committed manifests) through `ConnectDriver`.
+// Covers P1-1..P1-7, >95-byte Discord option buttons, authorless MESSAGE_UPDATE drop,
+// 4/6 concurrent Telegram button clicks, and `degraded -> connected` status recovery.
+
+import "crypto"
+import "host_runtime"
+import "plugin_proto" as proto
+import "station_sys"
+
+fn r3_method(url : String) -> String {
+  for m in ["getMe", "getUpdates", "answerCallbackQuery", "sendMessage", "editMessageText", "editMessageReplyMarkup", "sendPhoto", "sendDocument", "getFile", "sendChatAction", "deleteMessage"] {
+    if url.ends_with("/" + m) {
+      return m
+    }
+  }
+  "other"
+}
+
+fn r3_repeat(s : String, n : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<n {
+    sb.write_string(s)
+  }
+  sb.to_string()
+}
+
+fn r3_msg(id : Int, uid : String, text : String) -> String {
+  "{\"update_id\":" + id.to_string() + ",\"message\":{\"message_id\":" + (id + 1000).to_string() + ",\"date\":1,\"chat\":{\"id\":" + uid + ",\"type\":\"private\"},\"from\":{\"id\":" + uid + ",\"is_bot\":false,\"first_name\":\"Lin\"},\"text\":\"" + text + "\"}}"
+}
+
+fn r3_cb(id : Int, uid : String) -> String {
+  "{\"update_id\":" + id.to_string() + ",\"callback_query\":{\"id\":\"cb-" + id.to_string() + "\",\"from\":{\"id\":" + uid + ",\"is_bot\":false,\"first_name\":\"Lin\"},\"message\":{\"message_id\":" + (id + 5000).to_string() + ",\"date\":1,\"chat\":{\"id\":" + uid + ",\"type\":\"private\"},\"text\":\"Pick\",\"reply_markup\":{\"inline_keyboard\":[[{\"text\":\"Yes\",\"callback_data\":\"sf:0\"}]]}},\"data\":\"sf:0\"}}"
+}
+
+fn r3_offset_of(body : String) -> Int {
+  match proto::parse_json(body) {
+    Ok(j) =>
+    match proto::jget(j, "offset") {
+      Some(proto::Json::Int(n)) => n.to_int()
+      _ => 0
+    }
+    Err(_) => 0
+  }
+}
+
+fn r3_limit_of(body : String) -> Int64 {
+  match proto::parse_json(body) {
+    Ok(j) => proto::jint_or(j, "limit", -1L)
+    Err(_) => -1L
+  }
+}
+
+fn r3_server_paged(ups : Array[String], base_id : Int) -> (Int, String) -> Option[(Int, String)] {
+  fn(_n : Int, body : String) -> Option[(Int, String)] {
+    let off = r3_offset_of(body)
+    let lim = r3_limit_of(body).to_int()
+    let cap = if lim > 0 { lim } else { 4 }
+    let start = if off <= base_id { 0 } else { off - base_id }
+    if start >= ups.length() {
+      return None
+    }
+    let out : Array[String] = []
+    let mut i = start
+    while i < ups.length() && out.length() < cap {
+      out.push(ups[i])
+      i = i + 1
+    }
+    Some((200, "{\"ok\":true,\"result\":[" + out.join(",") + "]}"))
+  }
+}
+
+fn r3_ok_json(body : String) -> String {
+  let b = body.to_bytes()
+  "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: " + b.length().to_string() + "\r\n\r\n" + body
+}
+
+struct R3TgEnv {
+  data : String
+  events : Array[(String, String)]
+  polls : Array[String]
+  reqs : Array[(String, String)]
+}
+
+struct R3Clock {
+  mut now : Int64
+}
+
+fn r3_run_tg(
+  w : World,
+  tag : String,
+  answer : (Int, String) -> Option[(Int, String)],
+  config~ : String = "{}",
+  on_idle~ : (ConnectInbox, Mutex[R3Clock], String, proto::Manifest) -> Unit = fn(_i, _c, _d, _m) { () },
+  on_answered~ : (Int, Mutex[R3Clock], ConnectInbox) -> Unit = fn(_n, _c, _i) { () },
+  max_polls~ : Int = 40,
+) -> R3TgEnv {
+  let wasm = e2e_wasm("connect_telegram")
+  let sha = crypto::sha256_hex(wasm)
+  let m_text = e2e_manifest_text("connect_telegram")
+  let m = e2e_manifest("connect_telegram")
+  ck(m.wasm.sha256 == sha, "testdata/connect_telegram.wasm sha256 mismatch")
+  let data = temp_data(tag)
+  let clock_ms : Mutex[R3Clock] = Mutex::new(R3Clock::{ now: 100000L })
+  let evs : Mutex[Array[(String, String)]] = Mutex::new([])
+  let reqs : Mutex[Array[(String, String)]] = Mutex::new([])
+  let polls : Array[String] = []
+  let async_ch : Channel[AsyncHttpJob] = Channel::new(16)
+  let inbox = ConnectInbox::new()
+  let drained : Channel[String] = Channel::new(1)
+  let stop = host_runtime::CancelToken::new()
+  let wasm_imm = wasm.to_imm()
+  scope(w, fn(sc : Scope) -> Unit {
+    spawn(sc, fn() -> Unit {
+      let m_t = match proto::parse_manifest(m_text) { Ok(v) => v; Err(_) => panic("manifest") }
+      let cfg_t = match proto::parse_json(config) { Ok(v) => v; Err(_) => panic("config") }
+      let net_t = Net::{
+        via: fn(_u) { "" },
+        resolve: fn(_h, _ms) { Ok(["149.154.167.220"]) },
+        send: fn(ask, _ms) {
+          let body_s = match ask.body { Some(b) => b.to_string(); None => "" }
+          let meth = r3_method(ask.url)
+          reqs.with_lock(fn(xs) { xs.push((meth, body_s)) })
+          let resp = if meth == "getMe" {
+            "{\"ok\":true,\"result\":{\"id\":4200,\"is_bot\":true,\"username\":\"monoid_tg_bot\"}}"
+          } else if meth == "sendMessage" {
+            "{\"ok\":true,\"result\":{\"message_id\":77}}"
+          } else {
+            "{\"ok\":true,\"result\":true}"
+          }
+          Ok(answer_of([r3_ok_json(resp)], fn() { () }))
+        },
+      }
+      let env_t = CallEnv::{
+        secret: e2e_secret("bot_token", E2E_TG_TOK),
+        net: net_t,
+        stop,
+        now_ms: 100000L,
+        clock: fn() { clock_ms.with_lock(fn(c) { c.now }) },
+      }
+      let d = ConnectDriver::new(
+        PluginTools::new(data, SyncBox::new()),
+        WS,
+        E2E_TG_ID,
+        m_t,
+        sha,
+        wasm_imm.to_bytes(),
+        FakeWire::new().wire(),
+        env_t,
+        fn(_msg) { () },
+        config=cfg_t,
+        on_event=Some(fn(ev) {
+          ck(!proto::json_echoes_secret([E2E_TG_TOK], ev.payload), "telegram secret leaked in event")
+          evs.with_lock(fn(xs) { xs.push((ev.event_type, proto::json_text(ev.payload))) })
+        }),
+        media=Some(disk_media_hooks(data)),
+        async_transport=Some(async_ch),
+      )
+      d.run(inbox, stop, drained)
+    })
+    let mut n = 0
+    while n < max_polls {
+      match async_ch.recv_timeout(2000L) {
+        Ok(Some(job)) => {
+          let body = match job.requests[0].body { Some(b) => b.to_bytes().to_string(); None => "" }
+          n = n + 1
+          polls.push(body)
+          match answer(n, body) {
+            Some((st, txt)) => {
+              finish_async_http_job(job, [proto::AsyncResult::HttpResponse(job.requests[0].id, st, [], txt)], [].to_imm())
+              on_answered(n, clock_ms, inbox)
+            }
+            None => {
+              on_idle(inbox, clock_ms, data, m)
+              break
+            }
+          }
+        }
+        _ => break
+      }
+    }
+    host_runtime::cancel(stop)
+    inbox.nudge()
+    ck(drained.recv() == Some(E2E_TG_ID), "telegram driver drained")
+  })
+  R3TgEnv::{
+    data,
+    events: evs.with_lock(fn(xs) { xs.to_imm().to_array() }),
+    polls,
+    reqs: reqs.with_lock(fn(xs) { xs.to_imm().to_array() }),
+  }
+}
+
+fn r3_count_events(evs : Array[(String, String)], ty : String) -> Int {
+  let mut c = 0
+  for e in evs { if e.0 == ty { c = c + 1 } }
+  c
+}
+
+fn r3_status_states(evs : Array[(String, String)]) -> Array[String] {
+  let out : Array[String] = []
+  for e in evs {
+    if e.0 == "status" {
+      match proto::parse_json(e.1) {
+        Ok(j) => out.push(proto::jstr_or(j, "state", ""))
+        Err(_) => ()
+      }
+    }
+  }
+  out
+}
+
+// P1-1: Long posts (13,500+ chars ASCII, CJK, Markdown, and fenced code) never OOF with committed 100M fuel.
+test "connect r3 (telegram P1-1): 13500+ char posts succeed via lazy raw slicing without OOF" (w : World) {
+  station_sys::set_world(w)
+  let m = e2e_manifest("connect_telegram")
+  ck(m.limits.fuel_per_call == 100000000L, "telegram fuelPerCall must be 100M")
+  ck(m.limits.max_concurrent_ops == 12L, "telegram maxConcurrentOps must be 12")
+  let posts : Array[(String, String)] = [
+    ("ascii-14k", r3_repeat("word ", 2800)),
+    ("cjk-14k", r3_repeat("今天的进展如下已完成", 1400)),
+    ("markdown-14k", r3_repeat("- **done** `a.b(c)` [x](https://e.com/a_b)\n", 330)),
+    ("fenced-14k", "Intro\n\n```rust\n" + r3_repeat("let item_val = calc(a_b);\n", 560) + "```\n\nEnd."),
+  ]
+  let env = r3_run_tg(w, "r3-tg-p1-1", fn(_n, _b) { None }, on_idle=fn(inbox, _clk, _data, _m) {
+    for p in posts {
+      let ch : Channel[Result[ConnectPostResult, String]] = Channel::new(1)
+      inbox.post_v2(ConnectPostReq::{ channel: "-1001", thread_id: "", reply_to: "55", text: p.1, card: "", attachments: [].to_imm() }, ch)
+      match ch.recv_timeout(15000L) {
+        Ok(Some(Ok(res))) => ck(res.message_id == "77", p.0 + " returned message_id 77: " + res.message_id)
+        Ok(Some(Err(e))) => panic(p.0 + " failed: " + e)
+        _ => panic(p.0 + " timed out")
+      }
+    }
+  })
+  let mut sends = 0
+  let mut saw_allow = false
+  for r in env.reqs {
+    if r.0 == "sendMessage" {
+      sends = sends + 1
+      if r.1.contains("\"allow_sending_without_reply\":true") { saw_allow = true }
+    }
+  }
+  ck(sends >= 20, "long posts split into many sendMessage slices: " + sends.to_string())
+  ck(saw_allow, "replyTo sets allow_sending_without_reply=true")
+}
+
+// P1-2 + P1-3 + P2: getUpdates uses limit=4; 63 messages, 32 button presses, 4/6 concurrent clicks,
+// and a stranger's 4090-char message all drain cleanly with zero traps or false degraded status.
+test "connect r3 (telegram P1-2/P1-3/P2): limit=4 drains 63 msgs, 32 presses, and 4090-char stranger msg cleanly" (w : World) {
+  station_sys::set_world(w)
+  // 1) 63 short messages from distinct users
+  let msgs : Array[String] = []
+  for i in 0..<63 { msgs.push(r3_msg(100 + i, (9000 + i).to_string(), "hi")) }
+  let e_msgs = r3_run_tg(w, "r3-tg-63m", r3_server_paged(msgs, 100), max_polls=25)
+  ck(r3_limit_of(e_msgs.polls[0]) == 4L, "getUpdates must request limit=4")
+  ck(r3_count_events(e_msgs.events, "message") == 63, "all 63 messages delivered: " + r3_count_events(e_msgs.events, "message").to_string())
+  ck(!r3_status_states(e_msgs.events).contains("degraded"), "63 messages produced zero degraded status")
+
+  // 2) 32 button presses (also covers 4 and 6 concurrent clicks with maxConcurrentOps=12)
+  let cbs : Array[String] = []
+  for i in 0..<32 { cbs.push(r3_cb(200 + i, (8000 + i).to_string())) }
+  let e_cbs = r3_run_tg(w, "r3-tg-32c", r3_server_paged(cbs, 200), max_polls=15)
+  ck(r3_count_events(e_cbs.events, "card.answered") == 32, "all 32 button presses delivered: " + r3_count_events(e_cbs.events, "card.answered").to_string())
+  ck(!r3_status_states(e_cbs.events).contains("degraded"), "32 concurrent button presses produced zero false degraded")
+
+  // 3) Stranger's 4090-char CJK message followed by allowed user's message
+  let long_cjk = r3_repeat("今天的进展如下已完成", 409)
+  let ups = [r3_msg(300, "666", long_cjk), r3_msg(301, "42", "hello allowed")]
+  let e_str = r3_run_tg(w, "r3-tg-stranger", r3_server_paged(ups, 300), config="{\"allowedUserIds\":[\"42\"]}", max_polls=5)
+  ck(r3_count_events(e_str.events, "message") == 1, "allowed message arrived right after 4090-char stranger message")
+  ck(!r3_status_states(e_str.events).contains("degraded"), "4090-char stranger message did not trap or degrade")
+}
+
+// P1-4: Same user burst >20 msgs/min hitting rate_limited stops offset progression at the rejected message,
+// waits on the 5000ms backoff timer, and delivers every remaining message without loss once the window resets.
+test "connect r3 (telegram P1-4): poll_ack holds offset on rate_limited and delivers all 25 messages after backoff" (w : World) {
+  station_sys::set_world(w)
+  let wasm = e2e_wasm("connect_telegram")
+  let sha = crypto::sha256_hex(wasm)
+  let m_text = e2e_manifest_text("connect_telegram")
+  let m = e2e_manifest("connect_telegram")
+  let data = temp_data("r3-tg-ratelimit")
+  let clock_ms : Mutex[R3Clock] = Mutex::new(R3Clock::{ now: 100000L })
+  let evs : Mutex[Array[(String, String)]] = Mutex::new([])
+  let async_ch : Channel[AsyncHttpJob] = Channel::new(16)
+  let inbox = ConnectInbox::new()
+  let drained : Channel[String] = Channel::new(1)
+  let stop = host_runtime::CancelToken::new()
+  let ups : Array[String] = []
+  for i in 0..<25 { ups.push(r3_msg(500 + i, "42", "m-" + i.to_string())) }
+  let serve = r3_server_paged(ups, 500)
+  let wasm_imm = wasm.to_imm()
+  scope(w, fn(sc : Scope) -> Unit {
+    spawn(sc, fn() -> Unit {
+      let m_t = match proto::parse_manifest(m_text) { Ok(v) => v; Err(_) => panic("manifest") }
+      let net_t = Net::{
+        via: fn(_u) { "" },
+        resolve: fn(_h, _ms) { Ok(["149.154.167.220"]) },
+        send: fn(_ask, _ms) {
+          Ok(answer_of([r3_ok_json("{\"ok\":true,\"result\":{\"id\":4200,\"is_bot\":true,\"username\":\"monoid_tg_bot\"}}")], fn() { () }))
+        },
+      }
+      let env_t = CallEnv::{
+        secret: e2e_secret("bot_token", E2E_TG_TOK),
+        net: net_t,
+        stop,
+        now_ms: 100000L,
+        clock: fn() { clock_ms.with_lock(fn(c) { c.now }) },
+      }
+      let d = ConnectDriver::new(
+        PluginTools::new(data, SyncBox::new()),
+        WS,
+        E2E_TG_ID,
+        m_t,
+        sha,
+        wasm_imm.to_bytes(),
+        FakeWire::new().wire(),
+        env_t,
+        fn(_msg) { () },
+        config=proto::obj([("allowedUserIds", proto::Json::Arr([proto::js("42")]))]),
+        on_event=Some(fn(ev) { evs.with_lock(fn(xs) { xs.push((ev.event_type, proto::json_text(ev.payload))) }) }),
+        media=Some(disk_media_hooks(data)),
+        async_transport=Some(async_ch),
+      )
+      d.run(inbox, stop, drained)
+    })
+    // Deliver polls 1..5 (20 msgs accepted) + poll 6 (520..523 hit rate_limited).
+    for _ in 0..<6 {
+      let job = match async_ch.recv_timeout(2000L) { Ok(Some(j)) => j; _ => panic("expected poll") }
+      let body = match job.requests[0].body { Some(b) => b.to_bytes().to_string(); None => "" }
+      let (st, txt) = match serve(1, body) { Some(p) => p; None => panic("unexpected idle") }
+      finish_async_http_job(job, [proto::AsyncResult::HttpResponse(job.requests[0].id, st, [], txt)], [].to_imm())
+    }
+    // Must pause polling while backoff timer is active (no immediate retry poll).
+    match async_ch.recv_timeout(150L) {
+      Ok(Some(_)) => panic("poll fired immediately instead of waiting on rate_limited backoff timer")
+      _ => ()
+    }
+    let lock : Mutex[Map[String, Int]] = Mutex::new(Map::new())
+    ck(kv_effect(lock, data, WS, m, proto::Effect::KvGet(1L, "tg:offset")) is proto::AsyncResult::KvValue(1L, Some("520")), "offset held at 520 (not advanced past rate_limited)")
+    // Advance clock past both the 5s backoff timer and the 60s rate-limit window, then wake driver.
+    clock_ms.with_lock(fn(c) { c.now = 165000L })
+    inbox.nudge()
+    // Retry poll 7 (520..523) and poll 8 (524) must succeed and advance offset to 525.
+    let mut got_520 = false
+    for _ in 0..<2 {
+      let job = match async_ch.recv_timeout(2000L) { Ok(Some(j)) => j; _ => panic("expected retry poll after backoff") }
+      let body = match job.requests[0].body { Some(b) => b.to_bytes().to_string(); None => "" }
+      if r3_offset_of(body) == 520 { got_520 = true }
+      let (st, txt) = match serve(2, body) { Some(p) => p; None => panic("unexpected idle on retry") }
+      finish_async_http_job(job, [proto::AsyncResult::HttpResponse(job.requests[0].id, st, [], txt)], [].to_imm())
+    }
+    ck(got_520, "retry poll resumed exactly at offset=520")
+    let job_done = match async_ch.recv_timeout(2000L) { Ok(Some(j)) => j; _ => panic("expected final poll") }
+    let body_done = match job_done.requests[0].body { Some(b) => b.to_bytes().to_string(); None => "" }
+    ck(r3_offset_of(body_done) == 525, "final offset reached 525: " + body_done)
+    host_runtime::cancel(stop)
+    inbox.nudge()
+    ck(drained.recv() == Some(E2E_TG_ID), "driver drained")
+  })
+  let total = r3_count_events(evs.with_lock(fn(xs) { xs.to_imm().to_array() }), "message")
+  ck(total == 25, "all 25 messages delivered without silent drop: " + total.to_string())
+}
+
+// P1-5: 409 / webhook conflict emits stopped_conflict, marks auth_stopped, and never restarts.
+test "connect r3 (telegram P1-5): 409 conflict halts permanently with stopped_conflict and zero restarts" (w : World) {
+  station_sys::set_world(w)
+  let wasm = e2e_wasm("connect_telegram")
+  let sha = crypto::sha256_hex(wasm)
+  let m_text = e2e_manifest_text("connect_telegram")
+  let data = temp_data("r3-tg-409")
+  let ch : Channel[AsyncHttpJob] = Channel::new(4)
+  let states : Mutex[Array[String]] = Mutex::new([])
+  let verdict : Mutex[(Bool, String, Int64)] = Mutex::new((false, "", 0L))
+  let inbox = ConnectInbox::new()
+  let drained : Channel[String] = Channel::new(1)
+  let stop = host_runtime::CancelToken::new()
+  let wasm_imm = wasm.to_imm()
+  scope(w, fn(sc : Scope) -> Unit {
+    spawn(sc, fn() -> Unit {
+      let m_t = match proto::parse_manifest(m_text) { Ok(v) => v; Err(_) => panic("manifest") }
+      let c = TestClock::{ now: 10000L }
+      let net_t = Net::{
+        via: fn(_u) { "" },
+        resolve: fn(_h, _ms) { Ok(["149.154.167.220"]) },
+        send: fn(_ask, _ms) { Ok(answer_of([r3_ok_json("{\"ok\":true,\"result\":{\"id\":4200,\"is_bot\":true,\"username\":\"monoid_tg_bot\"}}")], fn() { () })) },
+      }
+      let env_t = CallEnv::{ secret: e2e_secret("bot_token", E2E_TG_TOK), net: net_t, stop, now_ms: 10000L, clock: fn() { c.now } }
+      let d = ConnectDriver::new(
+        PluginTools::new(data, SyncBox::new()), WS, E2E_TG_ID, m_t, sha, wasm_imm.to_bytes(), FakeWire::new().wire(), env_t, fn(_m) { () },
+        on_event=Some(fn(ev) { if ev.event_type == "status" { states.with_lock(fn(xs) { xs.push(proto::jstr_or(ev.payload, "state", "")) }) } }),
+        async_transport=Some(ch),
+      )
+      d.run(inbox, stop, drained)
+      verdict.with_lock(fn(v) {
+        let _ = v
+      })
+      let st_auth = d.auth_stopped
+      let st_last = d.last_status
+      let st_due = d.next_due()
+      let _ = (st_auth, st_last, st_due)
+      ck(st_auth && st_last == "stopped_conflict", "driver marked auth_stopped with stopped_conflict: " + st_last)
+      ck(st_due < 0L, "no restart timer scheduled after stopped_conflict")
+    })
+    let job = match ch.recv_timeout(2000L) { Ok(Some(j)) => j; _ => panic("missing poll") }
+    finish_async_http_job(job, [proto::AsyncResult::HttpResponse(job.requests[0].id, 409, [], "{\"ok\":false,\"error_code\":409,\"description\":\"Conflict: terminated by other getUpdates\"}")], [].to_imm())
+    // Wait past the old 500ms restart interval: zero new polls must arrive.
+    match ch.recv_timeout(750L) {
+      Ok(Some(_)) => panic("409 conflict restarted polling instead of halting permanently")
+      _ => ()
+    }
+    host_runtime::cancel(stop)
+    inbox.nudge()
+    ck(drained.recv() == Some(E2E_TG_ID), "409 driver drained")
+  })
+  let _ = verdict
+  ck(states.with_lock(fn(xs) { xs.contains("stopped_conflict") }), "stopped_conflict event emitted")
+}
+
+// P2: 502 degraded followed by healthy 200 poll emits connected recovery status once.
+test "connect r3 (telegram P2): degraded recovers to connected on next healthy poll" (w : World) {
+  station_sys::set_world(w)
+  let env = r3_run_tg(
+    w,
+    "r3-tg-recover",
+    fn(n, _b) {
+      if n == 1 {
+        Some((502, "Bad Gateway"))
+      } else if n < 4 {
+        Some((200, "{\"ok\":true,\"result\":[]}"))
+      } else {
+        None
+      }
+    },
+    on_answered=fn(n, clk, inbox) {
+      if n == 1 {
+        // Wait briefly for the plugin to schedule its 1000ms backoff timer, then jump the test clock past it.
+        let nap : Channel[Bool] = Channel::new(1)
+        let _ = nap.recv_timeout(50L)
+        clk.with_lock(fn(c) { c.now = c.now + 2000L })
+        inbox.nudge()
+      }
+    },
+    max_polls=6,
+  )
+  let states = r3_status_states(env.events)
+  let joined = states.join(",")
+  ck(states.length() == 3 && states[0] == "connected" && states[1] == "degraded" && states[2] == "connected", "expected connected,degraded,connected got " + joined)
+}
+
+fn r3_guild_frame(channels : Int, roles : Int, emojis : Int) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string("{\"t\":\"GUILD_CREATE\",\"s\":9,\"op\":0,\"d\":{\"id\":\"1187654321098765431\",\"name\":\"Team\",\"owner_id\":\"1187654321098765400\",\"member_count\":42,\"channels\":[")
+  for i in 0..<channels {
+    if i > 0 { sb.write_string(",") }
+    sb.write_string("{\"version\":1712345678901,\"type\":0,\"topic\":null,\"rate_limit_per_user\":0,\"position\":" + i.to_string() + ",\"permission_overwrites\":[{\"type\":0,\"id\":\"1187654321098765431\",\"deny\":\"1024\",\"allow\":\"0\"}],\"parent_id\":\"1187654321098765" + (100 + i).to_string() + "\",\"nsfw\":false,\"name\":\"channel-" + i.to_string() + "\",\"id\":\"1187654321098766" + (100 + i).to_string() + "\",\"flags\":0}")
+  }
+  sb.write_string("],\"roles\":[")
+  for i in 0..<roles {
+    if i > 0 { sb.write_string(",") }
+    sb.write_string("{\"version\":1712345678901,\"tags\":{},\"position\":" + i.to_string() + ",\"permissions\":\"2248473465835073\",\"name\":\"Role " + i.to_string() + "\",\"id\":\"1187654321098767" + (100 + i).to_string() + "\",\"color\":0}")
+  }
+  sb.write_string("],\"emojis\":[")
+  for i in 0..<emojis {
+    if i > 0 { sb.write_string(",") }
+    sb.write_string("{\"name\":\"emoji_" + i.to_string() + "\",\"id\":\"1187654321098768" + (100 + i).to_string() + "\",\"available\":true,\"animated\":false}")
+  }
+  sb.write_string("],\"members\":[],\"presences\":[],\"voice_states\":[],\"threads\":[],\"stickers\":[]}}")
+  sb.to_string()
+}
+
+// P1-6 + P1-7 + P2: Discord omits GUILDS intent, handles large GUILD_CREATE under 32M fuel,
+// RESUMEs across drop1006 / op 7 / op 9(true) / missed ACK, clears session on op 9(false) / 4004 / stop,
+// resolves >95-byte option button labels (cache + components fallback), and drops authorless MESSAGE_UPDATE.
+test "connect r3 (discord P1-6/P1-7/P2): GUILD_CREATE 32M, intents, RESUME, >95B button, authorless edit drop" (w : World) {
+  station_sys::set_world(w)
+  let wasm = e2e_wasm("connect_discord")
+  let sha = crypto::sha256_hex(wasm)
+  let m = e2e_manifest("connect_discord")
+  ck(m.wasm.sha256 == sha, "testdata/connect_discord.wasm sha256 mismatch")
+  ck(m.limits.fuel_per_call == 32000000L, "discord fuelPerCall must be 32M")
+
+  // 1) Intents omit GUILDS (37376), large GUILD_CREATE (60 channels, 20 roles, 30 emojis) succeeds,
+  //    authorless MESSAGE_UPDATE emits nothing, >95B option button posts short custom_id and resolves full label.
+  let wire = FakeWire::new()
+  let c = TestClock::{ now: 10000L }
+  let sec = e2e_secret("bot_token", E2E_DISCORD_TOK)
+  let events : Array[ConnectEvent] = []
+  let post_bodies : Array[String] = []
+  let net = Net::{
+    via: fn(_u) { "" },
+    resolve: fn(_h, _ms) { Ok(["162.159.135.232"]) },
+    send: fn(ask, _ms) {
+      let b = match ask.body { Some(x) => x.to_string(); None => "" }
+      if ask.method == "POST" && ask.url.ends_with("/channels/222333444/messages") {
+        post_bodies.push(b)
+        Ok(answer_of([r3_ok_json("{\"id\":\"888111222\",\"channel_id\":\"222333444\"}")], fn() { () }))
+      } else if ask.method == "POST" && ask.url.ends_with("/callback") {
+        Ok(answer_of(["HTTP/1.1 204 No Content\r\ncontent-length: 0\r\n\r\n"], fn() { () }))
+      } else {
+        Ok(answer_of([r3_ok_json("{}")], fn() { () }))
+      }
+    },
+  }
+  let env = CallEnv::{ secret: sec, net, stop: host_runtime::CancelToken::new(), now_ms: 10000L, clock: fn() { c.now } }
+  let d = ConnectDriver::new(
+    PluginTools::new(temp_data("r3-disc-main"), SyncBox::new()), WS, E2E_DISCORD_ID, m, sha, wasm,
+    wire.wire(secret=fn(k, h) { sec(E2E_DISCORD_ID, k, h) }), env, fn(_m) { () },
+    on_event=Some(fn(ev) { events.push(ev) }),
+  )
+  ck(d.start() is Ok(_), "discord start")
+  let conn = d.conns()[0]
+  let sock = match wire.socks.get(conn) { Some(s) => s; None => panic("sock") }
+  ck(d.frame(conn, "{\"op\":10,\"d\":{\"heartbeat_interval\":41250}}") is Ok(_), "HELLO")
+  ck(sock.got[0].contains("\"intents\":37376"), "intents must omit GUILDS (37376): " + sock.got[0])
+  ck(d.frame(conn, "{\"op\":0,\"t\":\"READY\",\"s\":7,\"d\":{\"session_id\":\"sess-r3\",\"resume_gateway_url\":\"wss://gateway.discord.gg\",\"user\":{\"id\":\"111000111\"}}}") is Ok(_), "READY")
+  ck(d.frame(conn, r3_guild_frame(60, 20, 30)) is Ok(_), "60-channel GUILD_CREATE must not OOF under 32M fuel")
+  // Authorless MESSAGE_UPDATE (embed unfurl) emits nothing
+  let before = events.length()
+  ck(d.frame(conn, "{\"op\":0,\"t\":\"MESSAGE_UPDATE\",\"s\":8,\"d\":{\"id\":\"555\",\"channel_id\":\"222333444\",\"embeds\":[{\"title\":\"x\"}]}}") is Ok(_), "authorless update")
+  ck(events.length() == before, "authorless MESSAGE_UPDATE must emit zero events")
+  // >95-byte option button uses short custom_id and resolves full label from cache
+  let long_label = "Option-alpha-beta-gamma-delta-epsilon-zeta-eta-theta-iota-kappa-lambda-mu-nu-xi-omicron-pi-rho-sigma-tau-12345"
+  ck(long_label.length() > 95, "label > 95 bytes")
+  let card = "{\"type\":\"options\",\"options\":[{\"label\":\"" + long_label + "\"}]}"
+  ck(d.post_v2(ConnectPostReq::{ channel: "222333444", thread_id: "", reply_to: "", text: "Pick", card, attachments: [].to_imm() }) is Ok(_), "post long button")
+  ck(post_bodies[0].contains("\"custom_id\":\"sf:0\""), "short custom_id sf:0 used: " + post_bodies[0])
+  ck(d.frame(conn, "{\"op\":0,\"t\":\"INTERACTION_CREATE\",\"s\":9,\"d\":{\"id\":\"777888901\",\"token\":\"tok\",\"type\":3,\"channel_id\":\"222333444\",\"message\":{\"id\":\"888111222\"},\"member\":{\"user\":{\"id\":\"333\"}},\"data\":{\"component_type\":2,\"custom_id\":\"sf:0\"}}}") is Ok(_), "interaction")
+  let mut got_full = false
+  for ev in events {
+    if ev.event_type == "card.answered" && proto::json_text(ev.payload).contains(long_label) { got_full = true }
+  }
+  ck(got_full, "cached full >95B label emitted on interaction")
+  // Post-restart fallback: uncached card resolves label from d.message.components[].label
+  let fb_label = "Fallback label after plugin restart"
+  ck(d.frame(conn, "{\"op\":0,\"t\":\"INTERACTION_CREATE\",\"s\":10,\"d\":{\"id\":\"777888902\",\"token\":\"tok\",\"type\":3,\"channel_id\":\"222333444\",\"message\":{\"id\":\"777000111\",\"components\":[{\"type\":1,\"components\":[{\"type\":2,\"custom_id\":\"sf:0\",\"label\":\"" + fb_label + "\"}]}]},\"member\":{\"user\":{\"id\":\"333\"}},\"data\":{\"component_type\":2,\"custom_id\":\"sf:0\"}}}") is Ok(_), "restart fallback interaction")
+  let mut got_fb = false
+  for ev in events {
+    if ev.event_type == "card.answered" && proto::json_text(ev.payload).contains(fb_label) { got_fb = true }
+  }
+  ck(got_fb, "uncached interaction resolved label from d.message.components")
+
+  // 2) Reconnect sends op 6 RESUME across drop1006, op 7, op 9(d:true), and missed heartbeat ACKs.
+  for how in ["drop1006", "op7", "op9true", "ack"] {
+    let w2 = FakeWire::new()
+    let c2 = TestClock::{ now: 10000L }
+    let e2 = CallEnv::{ secret: sec, net: FakeNet::new().net(), stop: host_runtime::CancelToken::new(), now_ms: 10000L, clock: fn() { c2.now } }
+    let d2 = ConnectDriver::new(
+      PluginTools::new(temp_data("r3-disc-res-" + how), SyncBox::new()), WS, E2E_DISCORD_ID, m, sha, wasm,
+      w2.wire(secret=fn(k, h) { sec(E2E_DISCORD_ID, k, h) }), e2, fn(_m) { () },
+    )
+    ck(d2.start() is Ok(_), "start " + how)
+    let cn1 = d2.conns()[0]
+    let _ = d2.frame(cn1, "{\"op\":10,\"d\":{\"heartbeat_interval\":41250}}")
+    let _ = d2.frame(cn1, "{\"op\":0,\"t\":\"READY\",\"s\":7,\"d\":{\"session_id\":\"sess-1\",\"resume_gateway_url\":\"wss://gateway.discord.gg\",\"user\":{\"id\":\"111000111\"}}}")
+    let _ = d2.frame(cn1, "{\"op\":0,\"t\":\"MESSAGE_CREATE\",\"s\":8,\"d\":{\"id\":\"555\",\"channel_id\":\"222333444\",\"author\":{\"id\":\"333\",\"bot\":false},\"content\":\"hi\"}}")
+    c2.now = c2.now + 1000L
+    if how == "op7" {
+      let _ = d2.frame(cn1, "{\"op\":7,\"d\":null}")
+      d2.fire_due()
+    } else if how == "op9true" {
+      let _ = d2.frame(cn1, "{\"op\":9,\"d\":true}")
+      d2.fire_due()
+    } else if how == "ack" {
+      c2.now = d2.next_due(); d2.fire_due()
+      if d2.conns().contains(cn1) { c2.now = d2.next_due(); d2.fire_due() }
+    } else {
+      d2.dropped(cn1, code=1006, reason="")
+    }
+    let mut rounds = 0
+    while d2.conns().length() == 0 && rounds < 5 {
+      if d2.next_due() < 0L { break }
+      c2.now = d2.next_due()
+      d2.fire_due()
+      rounds = rounds + 1
+    }
+    ck(d2.conns().length() == 1, how + " reconnected")
+    let cn2 = d2.conns()[0]
+    let _ = d2.frame(cn2, "{\"op\":10,\"d\":{\"heartbeat_interval\":41250}}")
+    let s2 = match w2.socks.get(cn2) { Some(x) => x; None => panic("sock2") }
+    ck(s2.got.length() >= 1 && s2.got[0].contains("\"op\":6") && s2.got[0].contains("sess-1") && s2.got[0].contains("\"seq\":8"), how + " sent op 6 RESUME: " + (if s2.got.length() > 0 { s2.got[0] } else { "<empty>" }))
+  }
+
+  // 3) op 9(d:false) clears session so next HELLO sends op 2 IDENTIFY.
+  let w3 = FakeWire::new()
+  let c3 = TestClock::{ now: 10000L }
+  let e3 = CallEnv::{ secret: sec, net: FakeNet::new().net(), stop: host_runtime::CancelToken::new(), now_ms: 10000L, clock: fn() { c3.now } }
+  let d3 = ConnectDriver::new(
+    PluginTools::new(temp_data("r3-disc-op9f"), SyncBox::new()), WS, E2E_DISCORD_ID, m, sha, wasm,
+    w3.wire(secret=fn(k, h) { sec(E2E_DISCORD_ID, k, h) }), e3, fn(_m) { () },
+  )
+  ck(d3.start() is Ok(_), "start op9false")
+  let cn = d3.conns()[0]
+  let _ = d3.frame(cn, "{\"op\":10,\"d\":{\"heartbeat_interval\":41250}}")
+  let _ = d3.frame(cn, "{\"op\":0,\"t\":\"READY\",\"s\":7,\"d\":{\"session_id\":\"sess-x\",\"resume_gateway_url\":\"wss://gateway.discord.gg\",\"user\":{\"id\":\"111000111\"}}}")
+  let _ = d3.frame(cn, "{\"op\":9,\"d\":false}")
+  let mut r3 = 0
+  while d3.conns().length() == 0 && r3 < 5 {
+    if d3.next_due() < 0L { break }
+    c3.now = d3.next_due(); d3.fire_due(); r3 = r3 + 1
+  }
+  let cn_new = d3.conns()[0]
+  let _ = d3.frame(cn_new, "{\"op\":10,\"d\":{\"heartbeat_interval\":41250}}")
+  let s3 = match w3.socks.get(cn_new) { Some(x) => x; None => panic("sock3") }
+  ck(s3.got.length() >= 1 && s3.got[0].contains("\"op\":2"), "op 9(false) cleared session and sent op 2 IDENTIFY")
+}

@@ -17,8 +17,9 @@ import "plugin_sdk" as sdk
 
 pub let GATEWAY_URL : String = "wss://gateway.discord.gg/?v=10&encoding=json"
 pub let REST_BASE : String = "https://discord.com/api/v10"
-/// GUILDS (1) | GUILD_MESSAGES (512) | DIRECT_MESSAGES (4096) | MESSAGE_CONTENT (32768)
-pub let DEFAULT_INTENTS : Int64 = 37377L
+/// GUILD_MESSAGES (512) | DIRECT_MESSAGES (4096) | MESSAGE_CONTENT (32768)
+/// Intentionally omits GUILDS (1 << 0) so large guilds do not flood `GUILD_CREATE` frames.
+pub let DEFAULT_INTENTS : Int64 = 37376L
 pub let DEFAULT_HEARTBEAT_MS : Int64 = 41250L
 pub let MIN_HEARTBEAT_MS : Int64 = 1000L
 pub let MAX_HEARTBEAT_MS : Int64 = 120000L
@@ -26,6 +27,7 @@ pub let REDIAL_MS : Int64 = 5000L
 pub let MAX_REDIAL_MS : Int64 = 60000L
 pub let MAX_CHUNK_BYTES : Int = 1900
 pub let MAX_CHUNKS : Int = 10
+let MAX_CARD_CACHE : Int = 64
 
 struct DiscordState {
   mut has_seq : Bool
@@ -41,6 +43,7 @@ struct DiscordState {
   mut redial_attempts : Int64
   mut auth_stopped : Bool
   mut stopped : Bool
+  mut card_cache : Array[(String, Array[String])]
 }
 
 let ST : DiscordState = DiscordState::{
@@ -57,6 +60,7 @@ let ST : DiscordState = DiscordState::{
   redial_attempts: 0L,
   auth_stopped: false,
   stopped: false,
+  card_cache: [],
 }
 
 fn clear_session() -> Unit {
@@ -64,6 +68,53 @@ fn clear_session() -> Unit {
   ST.seq = 0L
   ST.session_id = ""
   ST.resume_url = ""
+}
+
+fn cache_card_labels(message_id : String, labels : Array[String]) -> Unit {
+  if message_id.length() == 0 || labels.length() == 0 {
+    return
+  }
+  let next : Array[(String, Array[String])] = []
+  for entry in ST.card_cache {
+    if entry.0 != message_id {
+      next.push(entry)
+    }
+  }
+  next.push((message_id, labels))
+  while next.length() > MAX_CARD_CACHE {
+    let _ = next.remove(0)
+  }
+  ST.card_cache = next
+}
+
+fn lookup_cached_label(message_id : String, idx : Int) -> String {
+  if idx < 0 {
+    return ""
+  }
+  for entry in ST.card_cache {
+    if entry.0 == message_id && idx < entry.1.length() {
+      return entry.1[idx]
+    }
+  }
+  ""
+}
+
+fn lookup_component_label(d : proto::Json, custom_id : String) -> String {
+  let msg = match proto::jget(d, "message") {
+    Some(m) => m
+    None => return ""
+  }
+  for row in proto::jarr(msg, "components") {
+    for comp in proto::jarr(row, "components") {
+      if proto::jint_or(comp, "type", 0L) == 2L && proto::jstr_or(comp, "custom_id", "") == custom_id {
+        let lbl = proto::jstr_or(comp, "label", "")
+        if lbl.length() > 0 {
+          return lbl
+        }
+      }
+    }
+  }
+  ""
 }
 
 pub fn reset_state() -> Unit {
@@ -77,6 +128,7 @@ pub fn reset_state() -> Unit {
   ST.redial_attempts = 0L
   ST.auth_stopped = false
   ST.stopped = false
+  ST.card_cache = []
 }
 
 fn is_fatal_close_code(code : Int64) -> Bool {
@@ -268,15 +320,16 @@ fn jbool_or(j : proto::Json, key : String, dflt : Bool) -> Bool {
   }
 }
 
-fn build_card_components(card : proto::Json) -> Array[proto::Json] {
+fn build_card_components(card : proto::Json) -> (Array[proto::Json], Array[String]) {
   if proto::jstr_or(card, "type", "") != "options" {
-    return []
+    return ([], [])
   }
   let opts = proto::jarr(card, "options")
   if opts.length() == 0 {
-    return []
+    return ([], [])
   }
   let rows : Array[proto::Json] = []
+  let labels : Array[String] = []
   let mut row : Array[proto::Json] = []
   let mut idx = 0
   for item in opts {
@@ -286,7 +339,8 @@ fn build_card_components(card : proto::Json) -> Array[proto::Json] {
     }
     let rec = jbool_or(item, "recommended", false)
     let btn_label = utf8_prefix(label, 80)
-    let custom_id = utf8_prefix("sf:" + idx.to_string() + ":" + label, 100)
+    let custom_id = "sf:" + idx.to_string()
+    labels.push(label)
     idx = idx + 1
     row.push(proto::obj([
       ("type", proto::ji(2L)),
@@ -305,7 +359,7 @@ fn build_card_components(card : proto::Json) -> Array[proto::Json] {
   if row.length() > 0 && rows.length() < 5 {
     rows.push(proto::obj([("type", proto::ji(1L)), ("components", proto::Json::Arr(row))]))
   }
-  rows
+  (rows, labels)
 }
 
 fn schedule_redial(fx : sdk::Effects, now_ms : Int64) -> Unit {
@@ -335,12 +389,20 @@ fn dial() -> proto::InvokeResult {
 
 fn start(ctx : sdk::Ctx) -> proto::InvokeResult {
   ignore(ctx)
-  reset_state()
+  // Preserve resumable gateway state (`session_id`, `resume_url`, `seq`) across reconnects;
+  // only fatal close codes, non-resumable op 9, or `OP_CONNECT_STOP` clear it.
+  ST.ws_conn = 0L
+  ST.hb_due_ms = 0L
+  ST.hb_acked = true
+  ST.redial_due_ms = 0L
+  ST.auth_stopped = false
+  ST.stopped = false
   dial()
 }
 
 fn stop(ctx : sdk::Ctx) -> proto::InvokeResult {
   ST.stopped = true
+  clear_session()
   ST.hb_due_ms = 0L
   ST.redial_due_ms = 0L
   let fx = sdk::effects()
@@ -354,11 +416,22 @@ fn stop(ctx : sdk::Ctx) -> proto::InvokeResult {
   fx.finish()
 }
 
-fn post_step(url : String, thread_id : String, payloads : Array[proto::Json], idx : Int) -> proto::InvokeResult {
+fn post_step(url : String, thread_id : String, payloads : Array[proto::Json], card_labels : Array[String], idx : Int) -> proto::InvokeResult {
   let fx = sdk::effects()
   let _ = fx.post_json(url, payloads[idx], "bot_token")
+  let labels_j : Array[proto::Json] = []
+  for l in card_labels {
+    labels_j.push(proto::js(l))
+  }
   let next = idx + 1
   if next >= payloads.length() {
+    if labels_j.length() > 0 {
+      let state = proto::json_text(proto::obj([
+        ("threadId", proto::js(thread_id)),
+        ("labels", proto::Json::Arr(labels_j)),
+      ]))
+      return fx.then("post_lbl:" + state)
+    }
     return fx.then("post:" + thread_id)
   }
   let rest : Array[proto::Json] = []
@@ -369,6 +442,7 @@ fn post_step(url : String, thread_id : String, payloads : Array[proto::Json], id
     ("url", proto::js(url)),
     ("threadId", proto::js(thread_id)),
     ("rest", proto::Json::Arr(rest)),
+    ("labels", proto::Json::Arr(labels_j)),
   ]))
   fx.then("post_seq:" + state)
 }
@@ -383,9 +457,9 @@ fn post(ctx : sdk::Ctx, msg : proto::Json) -> proto::InvokeResult {
   }
   let text = proto::jstr_or(msg, "text", "")
   let reply_to = proto::jstr_or(msg, "replyTo", "")
-  let components = match proto::jget(msg, "card") {
+  let (components, card_labels) = match proto::jget(msg, "card") {
     Some(c) => build_card_components(c)
-    None => []
+    None => ([], [])
   }
   if text.length() == 0 && components.length() == 0 {
     return sdk::connect_post_done("", thread_id=thread_id)
@@ -407,7 +481,7 @@ fn post(ctx : sdk::Ctx, msg : proto::Json) -> proto::InvokeResult {
     }
     payloads.push(proto::obj(fields))
   }
-  post_step(url, thread_id, payloads, 0)
+  post_step(url, thread_id, payloads, card_labels, 0)
 }
 
 fn edit(ctx : sdk::Ctx, msg : proto::Json) -> proto::InvokeResult {
@@ -604,15 +678,16 @@ fn handle_message_update(ctx : sdk::Ctx, d : proto::Json, fx : sdk::Effects) -> 
   if text.length() == 0 {
     return
   }
+  if !is_snowflake(uid) {
+    return
+  }
   let fs : Array[(String, proto::Json)] = [
     ("type", proto::js("message.edited")),
     ("channel", proto::js(channel_id)),
+    ("externalUid", proto::js(uid)),
     ("messageId", proto::js(mid)),
     ("text", proto::js(text)),
   ]
-  if is_snowflake(uid) {
-    fs.push(("externalUid", proto::js(uid)))
-  }
   let _ = fx.connect_event(proto::obj(fs))
 }
 
@@ -651,16 +726,37 @@ fn handle_interaction_create(ctx : sdk::Ctx, d : proto::Json, fx : sdk::Effects)
     None => return false
   }
   let comp_type = proto::jint_or(data, "component_type", 0L)
+  let card_id = match proto::jget(d, "message") {
+    Some(m) => {
+      let id = proto::jstr_or(m, "id", "")
+      if id.length() > 0 { id } else { interaction_id }
+    }
+    None => interaction_id
+  }
   let mut choice = ""
   if comp_type == 2L {
     let cid = proto::jstr_or(data, "custom_id", "")
     if cid.starts_with("sf:") {
       let rest = cid.slice(3, cid.length())
       let colon = rest.index_of(":")
-      if colon > 0 && is_snowflake(rest.slice(0, colon)) {
-        choice = rest.slice(colon + 1, rest.length())
+      let (idx_str, legacy_label) = if colon > 0 && is_snowflake(rest.slice(0, colon)) {
+        (rest.slice(0, colon), rest.slice(colon + 1, rest.length()))
       } else {
-        choice = rest
+        (rest, "")
+      }
+      let idx = if is_snowflake(idx_str) { parse_nonneg(idx_str).to_int() } else { -1 }
+      let cached = lookup_cached_label(card_id, idx)
+      if cached.length() > 0 {
+        choice = cached
+      } else {
+        let from_comp = lookup_component_label(d, cid)
+        if from_comp.length() > 0 {
+          choice = from_comp
+        } else if legacy_label.length() > 0 {
+          choice = legacy_label
+        } else {
+          choice = rest
+        }
       }
     }
   } else if comp_type == 3L {
@@ -674,13 +770,6 @@ fn handle_interaction_create(ctx : sdk::Ctx, d : proto::Json, fx : sdk::Effects)
   }
   if choice.length() == 0 {
     return false
-  }
-  let card_id = match proto::jget(d, "message") {
-    Some(m) => {
-      let id = proto::jstr_or(m, "id", "")
-      if id.length() > 0 { id } else { interaction_id }
-    }
-    None => interaction_id
   }
   let _ = fx.connect_event(proto::obj([
     ("type", proto::js("card.answered")),
@@ -998,6 +1087,28 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
       }
     }
   }
+  if state.starts_with("post_lbl:") {
+    match check_http_results(results) {
+      Some((code, msg)) => return sdk::fail(code, msg)
+      None => {
+        let j = match proto::parse_json(state.slice(9, state.length())) {
+          Ok(v) => v
+          Err(_) => return sdk::fail("bad_state", "post_lbl")
+        }
+        let thread_id = proto::jstr_or(j, "threadId", "")
+        let msg_id = posted_message_id(results)
+        let labels : Array[String] = []
+        for item in proto::jarr(j, "labels") {
+          match item {
+            proto::Json::Str(s) => labels.push(s)
+            _ => ()
+          }
+        }
+        cache_card_labels(msg_id, labels)
+        return sdk::connect_post_done(msg_id, thread_id=thread_id)
+      }
+    }
+  }
   if state.starts_with("post_seq:") {
     match check_http_results(results) {
       Some((code, msg)) => return sdk::fail(code, msg)
@@ -1010,10 +1121,19 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
     let url = proto::jstr_or(j, "url", "")
     let thread_id = proto::jstr_or(j, "threadId", "")
     let rest = proto::jarr(j, "rest")
-    if url.length() == 0 || rest.length() == 0 {
-      return sdk::connect_post_done(posted_message_id(results), thread_id=thread_id)
+    let labels : Array[String] = []
+    for item in proto::jarr(j, "labels") {
+      match item {
+        proto::Json::Str(s) => labels.push(s)
+        _ => ()
+      }
     }
-    return post_step(url, thread_id, rest, 0)
+    if url.length() == 0 || rest.length() == 0 {
+      let msg_id = posted_message_id(results)
+      cache_card_labels(msg_id, labels)
+      return sdk::connect_post_done(msg_id, thread_id=thread_id)
+    }
+    return post_step(url, thread_id, rest, labels, 0)
   }
   sdk::fail("bad_state", state)
 }
