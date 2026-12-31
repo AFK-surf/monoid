@@ -1126,7 +1126,7 @@ fn add_people_body(v : view::View, core : Core, here : Here, st : AddPeople) -> 
             sf::style_node(hdr, fn() { sf::panel_words_in_node(hdr).then(add_people_head_row()) }, loc="src/sfapp/settings/run_more.pion@stillfail")
             sf::words_node(hdr, fn() { tr("android-settings.add.emails") }, fn() { add_people_label_inline }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
             hdr.show(fn() { online_stations(core, here).length() > 0 && st.people.get() is Option::None }, fn(r) {
-              sf::button_node(r, fn() { tr("android-settings.add.fromSlack") }, fn() { add_people_read_slack(core, here, st) }, tone=.Ghost, compact=true, pad_x=0.0, min_width=0.0, busy=fn() { st.reading.get() > 0 }, loc="src/sfapp/settings/run_more.pion@stillfail")
+              sf::link_node(r, fn() { tr("android-settings.add.fromSlack") }, fn() { add_people_read_slack(core, here, st) }, busy=fn() { st.reading.get() > 0 }, loc="src/sfapp/settings/run_more.pion@stillfail")
               |> ignore
             }, loc="src/sfapp/settings/run_more.pion@stillfail")
           }, loc="src/sfapp/settings/run_more.pion@stillfail")
