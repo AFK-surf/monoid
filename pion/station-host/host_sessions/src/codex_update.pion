@@ -106,7 +106,7 @@ fn codex_update_failed(w_opt : Option[World], s_opt : Option[Scope], engine : Se
   fail_unread(w_opt, db, owner, wt.key, wt.run)
   let word = "station.notice.codexUpdateFailed"
   let text = "⚠️ " + failover_words(w_opt, owner.data).tr(word, [("why", why)])
-  let coded = station_ops::notice_code(word, args=[("why", if code is Obj(_) { code } else { base_codec::json_str(why) })], failed=true)
+  let coded = station_ops::notice_code(word, args=[("why", station_ops::notice_reason_of(why, if code is Obj(_) { Some(code) } else { None }))], failed=true)
   let _ = finish_with(
     w_opt, engine, db, wt.key, wt.run.turn, Some(wt.error_msg), now_ms, ran=true,
     comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()),
