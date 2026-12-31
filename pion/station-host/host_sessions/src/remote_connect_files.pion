@@ -102,15 +102,18 @@ fn remote_or_local_download_inbound_files(
   let connect_id = text_column(row, "connect")
   let sess_ws_dir = text_column(row, "workspace")
   let eff_ws = text_column(row, "eff_ws")
-  let specs : Array[(String, String, String, String)] = []
+  let specs : Array[(String, String, String, String, Int64, String, Int64)] = []
   for fid in file_ids {
     let df = wdb.first(
-      "SELECT name, url, upload_name FROM deferred_files WHERE thread=?1 AND file_id=?2 ORDER BY (resolved_at IS NOT NULL), n DESC LIMIT 1",
+      "SELECT n, name, size, url, upload_name FROM deferred_files WHERE thread=?1 AND file_id=?2 ORDER BY (resolved_at IS NOT NULL), n DESC LIMIT 1",
       [sql_db::int64_to_json(tid), base_codec::json_str(fid)],
     )
     match df {
       Ok(Some(dr)) => {
-        let nm = { let s = text_column(dr, "name"); if s != "" { s } else { fid } }
+        let sel_n = int_column(dr, "n")
+        let raw_nm = text_column(dr, "name")
+        let sz = int_column(dr, "size")
+        let nm = if raw_nm != "" { raw_nm } else { fid }
         let url = text_column(dr, "url")
         let up = text_column(dr, "upload_name")
         let base_upload = if up != "" { up } else { host_connects::group_safe_upload_name(fid, nm) }
@@ -125,7 +128,7 @@ fn remote_or_local_download_inbound_files(
         } else {
           base_upload
         }
-        specs.push((fid, nm, url, upload_name))
+        specs.push((fid, nm, url, upload_name, sel_n, raw_nm, sz))
       }
       _ => {
         wdb.close()
@@ -153,7 +156,7 @@ fn remote_or_local_download_inbound_files(
     eff_ws + "\u{0}" + surface
   }
   for spec in specs {
-    let (fid, fname, url, upload_name) = spec
+    let (fid, fname, url, upload_name, sel_n, sel_name, sel_size) = spec
     let dl_scope = if surface.starts_with("plugin:") {
       let (lh, mr) = parse_plugin_media_locator(fid, url)
       if lh != "" && mr != "" {
@@ -386,12 +389,17 @@ fn remote_or_local_download_inbound_files(
     let wrote : Array[Bool] = []
     let tx_res = wdb.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
       wrote.clear()
+      let is_synth_fid = fid == "" || fid.starts_with("url:")
       let ns = t.all(
-        "SELECT DISTINCT n FROM deferred_files WHERE thread=?1 AND file_id=?2 AND url=?3 AND resolved_at IS NULL ORDER BY n LIMIT 500",
+        "SELECT DISTINCT n, name, size FROM deferred_files WHERE thread=?1 AND file_id=?2 AND url=?3 AND resolved_at IS NULL ORDER BY n LIMIT 500",
         [sql_db::int64_to_json(tid), base_codec::json_str(fid), base_codec::json_str(url)],
       )?
+      let matched_ns : Array[Int64] = []
       for nr in ns {
         let orig_n = row_id(nr, "n")?
+        if is_synth_fid && orig_n != sel_n && !handoff_connect_deferred_same_class_compatible(sel_name, sel_size, text_column(nr, "name"), int_column(nr, "size")) { continue }
+        if matched_ns.contains(orig_n) { continue }
+        matched_ns.push(orig_n)
         let orig = match t.first(
           "SELECT author_kind, author, text, attachments, quotes FROM entries WHERE thread=?1 AND n=?2 AND kind='message' LIMIT 1",
           [sql_db::int64_to_json(tid), sql_db::int64_to_json(orig_n)],
@@ -433,10 +441,19 @@ fn remote_or_local_download_inbound_files(
           )?
         }
       }
-      let _ = t.run(
-        "UPDATE deferred_files SET resolved_at=?1 WHERE thread=?2 AND file_id=?3 AND url=?4 AND resolved_at IS NULL",
-        [sql_db::int64_to_json(now), sql_db::int64_to_json(tid), base_codec::json_str(fid), base_codec::json_str(url)],
-      )?
+      if is_synth_fid {
+        for mn in matched_ns {
+          let _ = t.run(
+            "UPDATE deferred_files SET resolved_at=?1 WHERE thread=?2 AND n=?3 AND file_id=?4 AND url=?5 AND resolved_at IS NULL",
+            [sql_db::int64_to_json(now), sql_db::int64_to_json(tid), sql_db::int64_to_json(mn), base_codec::json_str(fid), base_codec::json_str(url)],
+          )?
+        }
+      } else {
+        let _ = t.run(
+          "UPDATE deferred_files SET resolved_at=?1 WHERE thread=?2 AND file_id=?3 AND url=?4 AND resolved_at IS NULL",
+          [sql_db::int64_to_json(now), sql_db::int64_to_json(tid), base_codec::json_str(fid), base_codec::json_str(url)],
+        )?
+      }
       Ok(())
     })
     match tx_res {

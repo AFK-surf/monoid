@@ -391,7 +391,7 @@ fn handoff_connect_meta_only_merge_in_tx(
 ) -> Result[Int64, String] {
   let tid_j = sql_db::int64_to_json(tid)
   let eff_win_n = if win_n > 0L { win_n } else { max_ed_n }
-  let orig = ix(t.first("SELECT text, author, attachments, quotes, at FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, sql_db::int64_to_json(tgt_n)]))?
+  let orig = ix(t.first("SELECT ts, text, author, attachments, quotes, at FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, sql_db::int64_to_json(tgt_n)]))?
   let win_r = ix(t.first("SELECT text, author, attachments, quotes, at FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, sql_db::int64_to_json(eff_win_n)]))?
   let max_r = if max_ed_n != eff_win_n {
     ix(t.first("SELECT text, attachments, quotes FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, sql_db::int64_to_json(max_ed_n)]))?
@@ -439,11 +439,24 @@ fn handoff_connect_meta_only_merge_in_tx(
     ("at", sql_db::int64_to_json(eff_at)),
   ])
   handoff_chat_insert_row_in_tx(t, "entries", tid, session_key, merged_row, from~, here~, link~)?
-  ix(handoff_connect_mark_qedit_in_tx(t, tid, tgt_n, next_n))?
-  if let Some(qc) = qset_cache { handoff_connect_note_cached_qset(qc, tid, next_n) }
+  let had_pending_restore = match defer_restore { Some(pr) => pr.contains(tgt_n); None => false }
+  let restoring_text = had_pending_restore || (eff_win_n != max_ed_n && merged_text != max_text)
+  let k_s = tgt_n.to_string()
+  if restoring_text {
+    let orig_ts = match orig { Some(r) => text_column(r, "ts"); None => "" }
+    if orig_ts != "" && eff_at > 0L {
+      ix(advance_connect_edit_ver_in_tx(t, tid, orig_ts, 0L, session_key=session_key, text=merged_text, has_text=true, author=win_author, local_at=eff_at))?
+    }
+    entry_n_map.set(tid_s + ":_sum_has_real:" + k_s, 1L)
+    entry_n_map.set(tid_s + ":_sum_real_n:" + k_s, next_n)
+    entry_n_map.set(tid_s + ":_sum_real_at:" + k_s, eff_at)
+    entry_n_map.set(tid_s + ":_sum_ed_at:" + k_s, eff_at)
+  } else {
+    ix(handoff_connect_mark_qedit_in_tx(t, tid, tgt_n, next_n))?
+    if let Some(qc) = qset_cache { handoff_connect_note_cached_qset(qc, tid, next_n) }
+  }
   ins_entries.push(next_n)
   if src_n > 0L { entry_n_map.set(tid_s + ":" + src_n.to_string(), next_n) }
-  let k_s = tgt_n.to_string()
   entry_n_map.set(tid_s + ":_sum_max:" + k_s, next_n)
   entry_n_map.set(tid_s + ":_sum_win_n:" + k_s, next_n)
   if let Some(pr) = defer_restore { let _ = pr.remove(tgt_n) }

@@ -309,7 +309,7 @@ fn handoff_connect_upsert_deferred_file_in_tx(t : sql_db::Db, tid : Int64, row :
     if let Some(ex_fid) = ix(handoff_connect_find_compatible_deferred_id_in_tx(t, tid, n, raw_url, in_name, in_size, in_ord))? {
       fid = ex_fid; matched_existing = true
     } else if fid != "" {
-      fid = ix(handoff_connect_alloc_synthetic_deferred_id_in_tx(t, tid, n, fid))?
+      fid = ix(handoff_connect_alloc_synthetic_deferred_id_in_tx(t, tid, n, fid, raw_url, in_name, in_size))?
     }
   }
   if !matched_existing && fid == "" { return Ok(()) }

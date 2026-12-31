@@ -314,8 +314,10 @@ test "cross_station_handoff_connect_history: (r27-p1-1,p1-2,p2) deferred ord tie
       handoff_connect_insert_row_in_tx(t, "entries", tp2, kp2, e1, em, Map::new(), qset_cache=Some(qcache))?;
       handoff_connect_insert_row_in_tx(t, "entries", tp2, kp2, e2, em, Map::new(), qset_cache=Some(qcache))?
     }
+    // R28 P2 fast-path populates `_sum_*` incrementally so `cached_edit_summary_in_tx` hits O(1) without even reading `connect_qedit`.
+    // Loading `qcache` lazily via `handoff_connect_get_cached_qset_in_tx` confirms all 32 `connect_qedit` marks were persisted.
+    let qs = ix(handoff_connect_get_cached_qset_in_tx(t, tp2, qcache))?
     chh_must(qcache.contains(tp2), "P2: qcache populated for thread")
-    let qs = qcache.get(tp2).unwrap_or(Map::new())
     chh_must(qs.length() == 32, "P2: qcache has 32 live qedit marks, got " + qs.length().to_string())
     let (_, _, _, hr, _, lra, _) = handoff_connect_edit_chain_summary_in_tx(t, sql_db::int64_to_json(tp2), 94L, qset_opt=Some(qs))?
     chh_must(hr && lra == 1032L, "P2: msg #32 last_real_at stays 1032, got " + lra.to_string())

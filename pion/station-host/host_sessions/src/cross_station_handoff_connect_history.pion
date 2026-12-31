@@ -483,6 +483,7 @@ fn handoff_connect_insert_row_in_tx(
       (row, src_n)
     }
     handoff_chat_insert_row_in_tx(t, "entries", tid, session_key, row_to_insert, from~, here~, link~)?
+    let mut fast_sum_at = -1L
     if inserted_n > 0L {
       match t.first("SELECT 1 FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, sql_db::int64_to_json(inserted_n)]) {
         Ok(Some(_)) => {
@@ -515,25 +516,38 @@ fn handoff_connect_insert_row_in_tx(
             if is_delta && (max_ed_n == 0L || incoming_wins) && !in_meta && !row_is_qedit && !row_text_unchanged {
               handoff_connect_note_delta_at_in_tx(t, session_key, tid, tgt_n, handoff_json_i64(row, "at", 0L))?
             }
+            if incoming_wins && inserted_n > max_ed_n && !in_meta && !row_is_qedit && !row_text_unchanged && (match sp_opt { Some(pt) => field(row, "text") != pt; None => false }) {
+              fast_sum_at = handoff_json_i64(row, "at", 0L)
+            }
           }
         }
         Ok(None) => return Err("connect handoff row was not inserted")
         Err(e) => return Err(e.message)
       }
     }
-    if is_edit && tgt_n > 0L && max_ed_n > 0L {
+    if is_edit && tgt_n > 0L {
       let k_s = tgt_n.to_string()
-      if incoming_wins {
-        if let Some(pr) = defer_restore { let _ = pr.remove(tgt_n) }
-        if inserted_n > max_ed_n { let _ = entry_n_map.remove(tid_s + ":_sum_max:" + k_s) }
-      } else if inserted_n > max_ed_n {
-        match defer_restore {
-          Some(pr) => {
-            let eff_wn = match pr.get(tgt_n) { Some((ow, _, _)) => ow; None => win_n }
-            pr.set(tgt_n, (eff_wn, restore_at, inserted_n))
-            entry_n_map.set(tid_s + ":_sum_max:" + k_s, inserted_n)
+      if fast_sum_at >= 0L {
+        entry_n_map.set(tid_s + ":_sum_max:" + k_s, inserted_n)
+        entry_n_map.set(tid_s + ":_sum_has_real:" + k_s, 1L)
+        entry_n_map.set(tid_s + ":_sum_real_n:" + k_s, inserted_n)
+        entry_n_map.set(tid_s + ":_sum_real_at:" + k_s, fast_sum_at)
+        entry_n_map.set(tid_s + ":_sum_ed_at:" + k_s, fast_sum_at)
+        entry_n_map.set(tid_s + ":_sum_win_n:" + k_s, inserted_n)
+      }
+      if max_ed_n > 0L {
+        if incoming_wins {
+          if let Some(pr) = defer_restore { let _ = pr.remove(tgt_n) }
+          if fast_sum_at < 0L && inserted_n > max_ed_n { let _ = entry_n_map.remove(tid_s + ":_sum_max:" + k_s) }
+        } else if inserted_n > max_ed_n {
+          match defer_restore {
+            Some(pr) => {
+              let eff_wn = match pr.get(tgt_n) { Some((ow, _, _)) => ow; None => win_n }
+              pr.set(tgt_n, (eff_wn, restore_at, inserted_n))
+              entry_n_map.set(tid_s + ":_sum_max:" + k_s, inserted_n)
+            }
+            None => handoff_connect_restore_overtaken_edit_in_tx(t, tid, tgt_n, max_ed_n, inserted_n, restore_at~)?
           }
-          None => handoff_connect_restore_overtaken_edit_in_tx(t, tid, tgt_n, max_ed_n, inserted_n, restore_at~)?
         }
       }
     }
