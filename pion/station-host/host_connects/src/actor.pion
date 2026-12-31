@@ -8,6 +8,8 @@ import "terminals_proto"
 pub struct ConnectsHandle {
   // Each connect's link, as its worker last told it. Held to change one or copy them, never while words are made of them.
   links : Mutex[Map[String,ChannelRecord]]
+  // Bounded socket events emitted before `register_channel` runs, replayed in order once registered.
+  pending_events : Mutex[Map[String,Array[SocketEvent]]]
   browser : host_runtime::Mailbox[BrowserCmd]
   browser_archives : Mutex[Map[String,Bool]]
   running_browsers : Mutex[ImmArray[(String,Int)]]
@@ -62,7 +64,25 @@ pub fn ConnectsHandle::register_channel(
   bot_token : String,
   base_url : String,
 ) -> Unit {
-  self.links.with_lock(fn(m) { m.set(id, ChannelRecord::new(id, kind, enabled, bot_token, base_url)) })
+  let pending = self.pending_events.with_lock(fn(pm) {
+    match pm.get(id) {
+      Some(xs) => { let snap = xs.to_imm(); let _ = pm.remove(id); snap }
+      None => [].to_imm()
+    }
+  })
+  let mut stopped = false
+  self.links.with_lock(fn(m) {
+    let rec = ChannelRecord::new(id, kind, enabled, bot_token, base_url)
+    for ev in pending {
+      let _ = rec.on_socket_event(ev, fn() -> Unit { stopped = true })
+    }
+    m.set(id, rec)
+  })
+  if stopped {
+    let marks = self.stops.lock()
+    self.stops.unlock()
+    if let Some(marks) = marks { let _ = marks.try_send(true) }
+  }
 }
 
 pub fn ConnectsHandle::register_group_status(self : ConnectsHandle, cfg : LiveConnectConfig) -> Unit {
@@ -72,6 +92,7 @@ pub fn ConnectsHandle::register_group_status(self : ConnectsHandle, cfg : LiveCo
 
 // A connect no longer this station's (moved away or deleted): no longer listed.
 pub fn ConnectsHandle::unregister_channel(self : ConnectsHandle, id : String) -> Unit {
+  self.pending_events.with_lock(fn(pm) { let _ = pm.remove(id) })
   self.links.with_lock(fn(m) { let _ = m.remove(id) })
 }
 
@@ -85,11 +106,31 @@ pub fn ConnectsHandle::tell_stops(self : ConnectsHandle, marks : host_runtime::B
 
 pub fn ConnectsHandle::apply_socket_event(self : ConnectsHandle, id : String, ev : SocketEvent) -> Bool {
   // (whether to connect again, and whether this event is the one that stopped it for good)
-  let (retry, stopped) = self.links.with_lock(fn(m) {
+  let (retry, stopped, missing) = self.links.with_lock(fn(m) {
     let mut stopped = false
-    let retry = match m.get(id) { Some(c) => c.on_socket_event(ev, fn() -> Unit { stopped = true }); None => false }
-    (retry, stopped)
+    match m.get(id) {
+      Some(c) => (c.on_socket_event(ev, fn() -> Unit { stopped = true }), stopped, false)
+      None => (match ev { AuthFailed(_) => false; _ => true }, false, true)
+    }
   })
+  if missing {
+    self.pending_events.with_lock(fn(pm) {
+      let cur = match pm.get(id) { Some(xs) => xs; None => [] }
+      if !pm.contains(id) && pm.keys().length() >= 64 {
+        let keys = pm.keys()
+        if keys.length() > 0 { let _ = pm.remove(keys[0]) }
+      }
+      if cur.length() >= 8 {
+        let trimmed : Array[SocketEvent] = []
+        for i in 1..<cur.length() { trimmed.push(cur[i]) }
+        trimmed.push(ev)
+        pm.set(id, trimmed)
+      } else {
+        cur.push(ev)
+        pm.set(id, cur)
+      }
+    })
+  }
   if stopped {
     let marks = self.stops.lock()
     self.stops.unlock()
@@ -202,7 +243,7 @@ pub fn with_connects_with_sink(
         let ref_data = own_str(data_dir)
         spawn(s, fn() -> Unit { run_drive_roots_refresher(w, ref_data, ref_drive, roots_rx, stop) })
       }
-      run(ConnectsHandle::{ links: Mutex::new(Map::new()), browser, browser_archives, running_browsers, data_dir: data_dir, hub_cmds: hub_cmds, drive: drive, screen_views:views, simulator_debug, simulator_types, simulator_chrome_cache:Mutex::new(Map::new()), simulators, android_screens, user_screens:users, open_terminals, screen_service, desktop_clipboard, permission_watch:Mutex::new(None), stops:Mutex::new(None), watches, people:PeopleNames::new() })
+      run(ConnectsHandle::{ links: Mutex::new(Map::new()), pending_events: Mutex::new(Map::new()), browser, browser_archives, running_browsers, data_dir: data_dir, hub_cmds: hub_cmds, drive: drive, screen_views:views, simulator_debug, simulator_types, simulator_chrome_cache:Mutex::new(Map::new()), simulators, android_screens, user_screens:users, open_terminals, screen_service, desktop_clipboard, permission_watch:Mutex::new(None), stops:Mutex::new(None), watches, people:PeopleNames::new() })
     }
     host_runtime::cancel(stop)
     host_upkeep::pool_browser_engines_set([])

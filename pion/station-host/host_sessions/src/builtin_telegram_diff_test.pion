@@ -32,6 +32,10 @@ fn tgdiff_ck(cond : Bool, msg : String) -> Unit {
   if !cond { panic("tgdiff: " + msg) }
 }
 
+fn run_builtin_telegram_driver(w : World, data : String, cfg : host_connects::LiveConnectConfig, tools : host_plugins::PluginTools, wasm : Bytes, handle : Option[host_connects::ConnectsHandle], on_change : Option[host_runtime::BoundedChan[Bool]], inbound : Channel[host_connects::ConnectInboundEvent], inbox : host_plugins::ConnectInbox, stop : host_runtime::CancelToken, media_dir : String, clock~ : Option[() -> Int64] = None, async_transport~ : Option[Channel[host_plugins::AsyncHttpJob]] = None, in_inbound_wait~ : Option[AtomicInt] = None) -> Unit {
+  let _ = run_builtin_telegram_driver_once(w, data, cfg, tools, wasm, handle, on_change, inbound, inbox, stop, media_dir, clock~, async_transport~, in_inbound_wait~)
+}
+
 fn tgdiff_read_http(w : World, fd : Int) -> (String, String, String) {
   let mut raw = ""
   let mut hdr_end = -1
@@ -352,7 +356,7 @@ test "builtin telegram differential: native vs plugin (7 scenarios)" (w : World)
   let out_inbox = host_plugins::ConnectInbox::new()
   let out_done : Channel[Bool] = Channel::new(1)
   let out_media_dir = d_out + "/telegram-media/" + TGDIFF_CID
-  let out_run = BuiltinTgRun::{ serial: 1L, connect_id: TGDIFF_CID, ws: TGDIFF_WS, bot_id: TGDIFF_BOT_ID, fingerprint: "", media_dir: out_media_dir, inbox: out_inbox, stop: out_stop, ended: Channel::new(1), in_inbound_wait: AtomicInt::new(0) }
+  let out_run = BuiltinTgRun::{ serial: 1L, connect_id: TGDIFF_CID, ws: TGDIFF_WS, bot_id: TGDIFF_BOT_ID, fingerprint: "", media_dir: out_media_dir, inbox: out_inbox, stop: out_stop, ended: Channel::new(1), in_inbound_wait: AtomicInt::new(0), conflict_stopped: AtomicInt::new(0), albums: BuiltinTgAlbums::new() }
   let out_ups = [
     tgdiff_msg_update(801L, 81L, 7777L, "private", 7777L, "/start BAD11111"),
     tgdiff_msg_update(802L, 82L, 7777L, "private", 7777L, "BAD22222"),
@@ -600,7 +604,7 @@ test "builtin telegram differential: native vs plugin (7 scenarios)" (w : World)
   let re_stop = host_runtime::CancelToken::new()
   let re_wait = AtomicInt::new(0)
   let re_inbox = host_plugins::ConnectInbox::new()
-  let re_run = BuiltinTgRun::{ serial: 99L, connect_id: "tg-reent", ws: TGDIFF_WS, bot_id: TGDIFF_BOT_ID, fingerprint: "", media_dir: d_re + "/m", inbox: re_inbox, stop: re_stop, ended: Channel::new(1), in_inbound_wait: re_wait }
+  let re_run = BuiltinTgRun::{ serial: 99L, connect_id: "tg-reent", ws: TGDIFF_WS, bot_id: TGDIFF_BOT_ID, fingerprint: "", media_dir: d_re + "/m", inbox: re_inbox, stop: re_stop, ended: Channel::new(1), in_inbound_wait: re_wait, conflict_stopped: AtomicInt::new(0), albums: BuiltinTgAlbums::new() }
   BUILTIN_TG_RUNS.with_lock(fn(m) { m.set("tg-reent", re_run) })
   let re_in : Channel[host_connects::ConnectInboundEvent] = Channel::new(4)
   let re_ps = BuiltinTgPairState::new()

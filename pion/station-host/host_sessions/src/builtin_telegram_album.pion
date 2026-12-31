@@ -1,0 +1,514 @@
+// Host-side album (`media_group_id`) aggregator, restart backoff supervisor, metadata recording,
+// delete-only media cleanup, and outbound bridge helpers for the built-in Telegram connect.
+// Keeps `connect_telegram.wasm` lightweight while coalescing same `(channel, thread_ts, uid, media_group_id)`
+// items into a single `ConnectInboundEvent` with deduplicated attachments (up to 10), newline-joined text,
+// `is_mention: any`, and the first item's `message_ts` / `quoted` / replied-quote record.
+// All structs stored in `BuiltinTgAlbums` are strictly `Send` (immutable snapshots cross mutex boundaries).
+
+import "base_codec"
+import "host_connects"
+import "host_plugins"
+import "host_runtime"
+import "host_upkeep"
+import "plugin_proto" as proto
+import "station_connects"
+import "station_sys"
+
+let BUILTIN_TG_ALBUM_GROUPS_MAX : Int = 32
+
+struct BuiltinTgAlbumEntry {
+  key : String
+  cfg_id : String
+  cfg_ws : String
+  cfg_bind_runtime : String
+  cfg_bind_profile : String
+  channel : String
+  thread_ts : String
+  first_ts : String
+  author : String
+  texts : Array[String]
+  mut is_mention : Bool
+  mut quoted : String
+  mut reply_text : String
+  mut reply_files : String
+  file_ids : Array[String]
+  file_items : Array[String]
+  first_at : Int64
+  mut last_at : Int64
+}
+
+pub struct BuiltinTgAlbumOut {
+  pub cfg_id : String
+  pub cfg_ws : String
+  pub cfg_bind_runtime : String
+  pub cfg_bind_profile : String
+  pub channel : String
+  pub thread_ts : String
+  pub first_ts : String
+  pub author : String
+  pub text : String
+  pub is_mention : Bool
+  pub quoted : String
+  pub reply_text : String
+  pub reply_files : String
+  pub files_json : String
+  pub file_count : Int
+}
+
+fn builtin_tg_album_out(e : BuiltinTgAlbumEntry) -> BuiltinTgAlbumOut {
+  let fjson = if e.file_items.length() > 0 { "[" + e.file_items.join(",") + "]" } else { "" }
+  BuiltinTgAlbumOut::{
+    cfg_id: e.cfg_id,
+    cfg_ws: e.cfg_ws,
+    cfg_bind_runtime: e.cfg_bind_runtime,
+    cfg_bind_profile: e.cfg_bind_profile,
+    channel: e.channel,
+    thread_ts: e.thread_ts,
+    first_ts: e.first_ts,
+    author: e.author,
+    text: e.texts.join("\n"),
+    is_mention: e.is_mention,
+    quoted: e.quoted,
+    reply_text: e.reply_text,
+    reply_files: e.reply_files,
+    files_json: fjson,
+    file_count: e.file_items.length(),
+  }
+}
+
+pub struct BuiltinTgAlbums {
+  groups : Mutex[Array[BuiltinTgAlbumEntry]]
+  wake : Channel[Bool]
+}
+
+pub fn BuiltinTgAlbums::new() -> BuiltinTgAlbums {
+  BuiltinTgAlbums::{ groups: Mutex::new([]), wake: Channel::new(1) }
+}
+
+pub fn BuiltinTgAlbums::nudge(self : BuiltinTgAlbums) -> Unit {
+  let _ = self.wake.try_send(true)
+}
+
+pub fn BuiltinTgAlbums::close(self : BuiltinTgAlbums) -> Unit {
+  self.wake.close()
+}
+
+fn builtin_tg_album_key(channel : String, thread_ts : String, author : String, group_id : String) -> String {
+  channel + "\n" + thread_ts + "\n" + author + "\n" + group_id
+}
+
+fn builtin_tg_merge_files(entry : BuiltinTgAlbumEntry, files_json : String) -> Unit {
+  if files_json == "" { return }
+  match base_codec::json_parse(files_json) {
+    Ok(base_codec::Json::Arr(xs)) => {
+      for x in xs {
+        let fid = field(x, "id")
+        if fid != "" && entry.file_ids.contains(fid) { continue }
+        if entry.file_items.length() >= station_connects::TG_MAX_ALBUM_ITEMS { break }
+        if fid != "" { entry.file_ids.push(fid) }
+        entry.file_items.push(base_codec::json_stringify(x))
+      }
+    }
+    _ => ()
+  }
+}
+
+fn builtin_tg_out_to_event(e : BuiltinTgAlbumOut, ack : Channel[host_connects::InboundAck]) -> host_connects::ConnectInboundEvent {
+  host_connects::ConnectInboundEvent::{
+    kind: "telegram",
+    connect_id: e.cfg_id,
+    workspace: e.cfg_ws,
+    surface: "telegram:" + e.cfg_id,
+    channel: e.channel,
+    thread_ts: e.thread_ts,
+    message_ts: e.first_ts,
+    author: e.author,
+    text: e.text,
+    attachments: None,
+    is_mention: e.is_mention,
+    bind_runtime: e.cfg_bind_runtime,
+    bind_profile: e.cfg_bind_profile,
+    explicit_runtime: "",
+    explicit_model: "",
+    ack: Some(ack),
+    files_json: e.files_json,
+    quoted: e.quoted,
+    from_bot: false,
+    open_thread_id: "",
+    message_position: "",
+    card_choices: [],
+  }
+}
+
+fn builtin_tg_deliver_album_out(
+  e : BuiltinTgAlbumOut,
+  inbound : Channel[host_connects::ConnectInboundEvent],
+  stop : host_runtime::CancelToken,
+  wait_flag : Option[AtomicInt],
+) -> Result[Unit, (String, String)] {
+  if e.quoted != "" && (e.reply_text != "" || e.reply_files != "") {
+    host_connects::telegram_record_replied(e.cfg_id, e.channel, e.first_ts, e.reply_text, e.reply_files)
+  }
+  let ack : Channel[host_connects::InboundAck] = Channel::new(1)
+  let iev = builtin_tg_out_to_event(e, ack)
+  match wait_flag { Some(f) => { let _ = f.fetch_add(1) }; None => () }
+  if !inbound.send(move iev) {
+    match wait_flag { Some(f) => { let _ = f.fetch_add(-1) }; None => () }
+    return Err(("delivery_failed", "sessions inbound queue closed"))
+  }
+  let ack_res = builtin_tg_wait_ack(ack, stop, host_connects::TG_TAKEN_MS)
+  match wait_flag { Some(f) => { let _ = f.fetch_add(-1) }; None => () }
+  match ack_res {
+    Some(host_connects::InboundAck::Taken) => Ok(())
+    Some(host_connects::InboundAck::Dropped) => Err(("delivery_dropped", "target station unavailable"))
+    Some(host_connects::InboundAck::Refused) | None => Err(("delivery_failed", "session persistence refused album"))
+  }
+}
+
+/// Buffers one album member into `self` at monotonic timestamp `now_ms`. Returns any entries that
+/// must be flushed immediately (a full 10-item album, or the oldest group when 32 open groups are held).
+pub fn BuiltinTgAlbums::push(
+  self : BuiltinTgAlbums,
+  now_ms : Int64,
+  group_id : String,
+  cfg : host_connects::LiveConnectConfig,
+  channel : String,
+  thread_ts : String,
+  msg_ts : String,
+  author : String,
+  text : String,
+  is_mention : Bool,
+  files_json : String,
+  quoted : String,
+  reply_text : String,
+  reply_files : String,
+) -> ImmArray[BuiltinTgAlbumOut] {
+  let key = builtin_tg_album_key(channel, thread_ts, author, group_id)
+  let cid = cfg.id
+  let cws = cfg.workspace
+  let cbr = cfg.bind_runtime
+  let cbp = cfg.bind_profile
+  let ready = self.groups.with_lock(fn(xs) {
+    let out : Array[BuiltinTgAlbumOut] = []
+    let mut found = -1
+    for i in 0..<xs.length() {
+      if xs[i].key == key { found = i; break }
+    }
+    if found >= 0 {
+      let e = xs[found]
+      if text != "" { e.texts.push(text) }
+      if is_mention { e.is_mention = true }
+      if e.quoted == "" && quoted != "" {
+        e.quoted = quoted
+        e.reply_text = reply_text
+        e.reply_files = reply_files
+      }
+      builtin_tg_merge_files(e, files_json)
+      e.last_at = now_ms
+      if e.file_items.length() >= station_connects::TG_MAX_ALBUM_ITEMS {
+        out.push(builtin_tg_album_out(e))
+        let rest : Array[BuiltinTgAlbumEntry] = []
+        for i in 0..<xs.length() { if i != found { rest.push(xs[i]) } }
+        xs.clear()
+        for r in rest { xs.push(r) }
+      }
+    } else {
+      if xs.length() >= BUILTIN_TG_ALBUM_GROUPS_MAX {
+        out.push(builtin_tg_album_out(xs[0]))
+        let rest : Array[BuiltinTgAlbumEntry] = []
+        for i in 1..<xs.length() { rest.push(xs[i]) }
+        xs.clear()
+        for r in rest { xs.push(r) }
+      }
+      let e = BuiltinTgAlbumEntry::{
+        key,
+        cfg_id: cid,
+        cfg_ws: cws,
+        cfg_bind_runtime: cbr,
+        cfg_bind_profile: cbp,
+        channel,
+        thread_ts,
+        first_ts: msg_ts,
+        author,
+        texts: if text != "" { [text] } else { [] },
+        is_mention,
+        quoted,
+        reply_text,
+        reply_files,
+        file_ids: [],
+        file_items: [],
+        first_at: now_ms,
+        last_at: now_ms,
+      }
+      builtin_tg_merge_files(e, files_json)
+      xs.push(e)
+    }
+    out.to_imm()
+  })
+  self.nudge()
+  ready
+}
+
+/// Takes every album group whose idle window (`TG_ALBUM_IDLE_MS`) or max hold window (`TG_ALBUM_MOST_MS`) expired at `now_ms`.
+pub fn BuiltinTgAlbums::take_due(self : BuiltinTgAlbums, now_ms : Int64) -> ImmArray[BuiltinTgAlbumOut] {
+  self.groups.with_lock(fn(xs) {
+    let due : Array[BuiltinTgAlbumOut] = []
+    let keep : Array[BuiltinTgAlbumEntry] = []
+    for e in xs {
+      let idle_done = now_ms - e.last_at >= station_connects::TG_ALBUM_IDLE_MS
+      let most_done = now_ms - e.first_at >= station_connects::TG_ALBUM_MOST_MS
+      if idle_done || most_done { due.push(builtin_tg_album_out(e)) } else { keep.push(e) }
+    }
+    xs.clear()
+    for k in keep { xs.push(k) }
+    due.to_imm()
+  })
+}
+
+/// Takes all buffered album groups (e.g. before a non-album message or on clean shutdown / move-pause).
+pub fn BuiltinTgAlbums::take_all(self : BuiltinTgAlbums) -> ImmArray[BuiltinTgAlbumOut] {
+  self.groups.with_lock(fn(xs) {
+    let out : Array[BuiltinTgAlbumOut] = []
+    for e in xs { out.push(builtin_tg_album_out(e)) }
+    xs.clear()
+    out.to_imm()
+  })
+}
+
+/// Milliseconds until the next open album group expires (`-1L` when empty).
+pub fn BuiltinTgAlbums::next_wait_ms(self : BuiltinTgAlbums, now_ms : Int64) -> Int64 {
+  self.groups.with_lock(fn(xs) {
+    let mut best = -1L
+    for e in xs {
+      let idle_due = e.last_at + station_connects::TG_ALBUM_IDLE_MS
+      let most_due = e.first_at + station_connects::TG_ALBUM_MOST_MS
+      let due = if idle_due < most_due { idle_due } else { most_due }
+      let wait = if due <= now_ms { 0L } else { due - now_ms }
+      if best < 0L || wait < best { best = wait }
+    }
+    best
+  })
+}
+
+/// Background flusher loop: wakes on `nudge()` / `close()` / `stop` and flushes any remaining groups cleanly on stop.
+pub fn BuiltinTgAlbums::run_flusher(
+  self : BuiltinTgAlbums,
+  inbound : Channel[host_connects::ConnectInboundEvent],
+  stop : host_runtime::CancelToken,
+  wait_flag : Option[AtomicInt],
+) -> Unit {
+  while !host_runtime::cancelled(stop) {
+    let now = clock_monotonic_us() / 1000L
+    for e in self.take_due(now) {
+      let _ = builtin_tg_deliver_album_out(e, inbound, stop, wait_flag)
+    }
+    let wait_ms = self.next_wait_ms(clock_monotonic_us() / 1000L)
+    let slice = if wait_ms < 0L {
+      BUILTIN_TG_REPLY_SLICE_MS
+    } else if wait_ms > BUILTIN_TG_REPLY_SLICE_MS {
+      BUILTIN_TG_REPLY_SLICE_MS
+    } else if wait_ms < 1L {
+      1L
+    } else {
+      wait_ms
+    }
+    match self.wake.recv_timeout(slice) {
+      Ok(None) => break
+      _ => ()
+    }
+  }
+  // Best-effort bounded flush on stop / move-pause (never blocks indefinitely if `inbound` is full or closed).
+  let drain_stop = host_runtime::CancelToken::new()
+  for e in self.take_all() {
+    if e.quoted != "" && (e.reply_text != "" || e.reply_files != "") {
+      host_connects::telegram_record_replied(e.cfg_id, e.channel, e.first_ts, e.reply_text, e.reply_files)
+    }
+    let ack : Channel[host_connects::InboundAck] = Channel::new(1)
+    let iev = builtin_tg_out_to_event(e, ack)
+    if inbound.try_send(move iev) is Ok(true) {
+      let _ = builtin_tg_wait_ack(ack, drain_stop, 2000L)
+    }
+  }
+}
+
+fn builtin_tg_reply_files_json(payload : proto::Json) -> String {
+  let atts = proto::jarr(payload, "replyFiles")
+  if atts.length() == 0 { return "" }
+  let out : Array[base_codec::Json] = []
+  for a in atts {
+    let ref_url = proto::jstr_or(a, "ref", "")
+    let url_j = if ref_url != "" { base_codec::json_str(ref_url) } else { base_codec::json_null() }
+    out.push(base_codec::json_obj([
+      ("id", base_codec::json_str(proto::jstr_or(a, "id", ""))),
+      ("name", base_codec::json_str(proto::jstr_or(a, "name", "file"))),
+      ("size", base_codec::json_int64(proto::jint_or(a, "size", 0L))),
+      ("url", url_j),
+    ]))
+  }
+  base_codec::json_stringify(base_codec::json_arr(out))
+}
+
+// ---- Restart backoff supervisor, metadata recording & delete-only media cleanup ----
+
+enum TgDriverExit {
+  Stopped
+  Fatal
+  Retryable
+}
+
+/// Stepped restart backoff ladder for uncancelled abnormal built-in Telegram exits: 2s -> 5s -> 15s -> 30s -> 60s.
+pub fn builtin_tg_restart_delay(attempt : Int) -> Int64 {
+  if attempt <= 0 {
+    2000L
+  } else if attempt == 1 {
+    5000L
+  } else if attempt == 2 {
+    15000L
+  } else if attempt == 3 {
+    30000L
+  } else {
+    60000L
+  }
+}
+
+fn builtin_tg_sleep_cancellable(w : World, stop : host_runtime::CancelToken, ms : Int64) -> Unit {
+  if ms <= 0L || host_runtime::cancelled(stop) { return }
+  let until = clock_monotonic_us() / 1000L + ms
+  while !host_runtime::cancelled(stop) {
+    let left = until - clock_monotonic_us() / 1000L
+    if left <= 0L { break }
+    let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, stop)
+    match opened {
+      Ok(r) => {
+        let wait = if left > 100L { 100 } else if left < 1L { 1 } else { left.to_int() }
+        // timer: stepped backoff wait for uncancelled abnormal driver exit; woken immediately by `stop`
+        let _ = r.wait(w, wait)
+        r.close(w)
+      }
+      Err(_) => break
+    }
+  }
+}
+
+/// Supervisor loop: restarts `Retryable` exits with stepped backoff (`2s -> 5s -> 15s -> 30s -> 60s`),
+/// resets the attempt counter after any `connected` transition, and exits immediately on `stop`, `Stopped`, or `Fatal`.
+fn run_builtin_telegram_supervisor(
+  stop : host_runtime::CancelToken,
+  connected_flag : AtomicInt,
+  run_once : () -> TgDriverExit,
+  wait_fn : (Int64) -> Unit,
+) -> Unit {
+  let mut attempt = 0
+  while !host_runtime::cancelled(stop) {
+    connected_flag.store(0)
+    match run_once() {
+      TgDriverExit::Stopped | TgDriverExit::Fatal => break
+      TgDriverExit::Retryable => {
+        if host_runtime::cancelled(stop) { break }
+        if connected_flag.load() != 0 { attempt = 0 }
+        let delay = builtin_tg_restart_delay(attempt)
+        if attempt < 4 { attempt = attempt + 1 }
+        wait_fn(delay)
+      }
+    }
+  }
+}
+
+/// Records sender name/handle and group title into the shared `<data>/telegram-names.json` book and `handle.people`.
+fn builtin_tg_note_meta(
+  data : String,
+  connect_id : String,
+  handle : Option[host_connects::ConnectsHandle],
+  channel : String,
+  uid : String,
+  event_type : String,
+  payload : proto::Json,
+  now_ms : Int64,
+) -> Unit {
+  let sender_name = proto::jstr_or(payload, "senderName", "")
+  let sender_handle = proto::jstr_or(payload, "senderHandle", "")
+  let chat_title = proto::jstr_or(payload, "chatTitle", "")
+  if uid != "" && sender_name != "" {
+    host_connects::telegram_note_person(data, connect_id, uid, sender_name, event_type != "card.answered", now_ms)
+    match handle { Some(h) => h.people.learn(connect_id, uid, sender_name); None => () }
+  }
+  if uid != "" && sender_handle != "" {
+    host_connects::telegram_note_handle(connect_id, uid, sender_handle)
+  }
+  if event_type == "message" && channel != "" && chat_title != "" {
+    host_connects::telegram_note_channel(data, connect_id, channel, chat_title, now_ms)
+  }
+}
+
+/// Deletes a built-in Telegram connect's staged plugin media directory on permanent delete.
+/// Never deletes while move-paused, while a move is pending on disk, or while a spool still holds pending/unreadable entries (#18985).
+pub fn cleanup_builtin_telegram_media(data : String, ws : String, connect_id : String) -> Unit {
+  if data == "" || ws == "" || connect_id == "" { return }
+  if is_plugin_move_paused(connect_id) || host_upkeep::connect_move_pending(data, connect_id) {
+    return
+  }
+  match plugin_inbound_spool_state(data, ws, connect_id) {
+    Ok(0) => ()
+    _ => return
+  }
+  cleanup_plugin_media_dir_for(data, ws, BUILTIN_TG_PLUGIN_ID, connect_id)
+}
+
+// ---- Outbound bridge helpers (called from `connects_telegram_out.pion`) ----
+
+fn builtin_tg_download(run : BuiltinTgRun, name : String, url : String, stop : host_runtime::CancelToken, words : host_upkeep::Words) -> Result[Bytes, String] {
+  if host_runtime::cancelled(stop) { return Err("Telegram connect stopped; cannot send") }
+  if !url.starts_with(station_connects::TG_FILE_SCHEME) {
+    return Err(words.tr("station.telegram.fileTooBigIn", [("name", name)]))
+  }
+  let fjson = base_codec::json_stringify(base_codec::json_obj([("ref", base_codec::json_str(url)), ("name", base_codec::json_str(name))]))
+  match host_plugins::media_download_owned(run.inbox, fjson, station_connects::TG_MAX_DOWNLOAD_BYTES.to_string(), run.media_dir, host_plugins::CONNECT_OP_MS + 5000L) {
+    Ok(res) if res.media_handle != "" && is_valid_media_handle(res.media_handle) => {
+      let got = station_sys::read_file_strict_capped(run.media_dir + "/" + res.media_handle, station_connects::TG_MAX_DOWNLOAD_BYTES)
+      release_staged_media_handles(run.media_dir, [res.media_handle])
+      match got {
+        Ok(b) => if host_runtime::cancelled(stop) { Err("Telegram connect stopped; cannot send") } else { Ok(b) }
+        Err(_) => Err("downloaded Telegram media unavailable")
+      }
+    }
+    Ok(_) => Err("downloaded Telegram media missing handle")
+    Err(e) => Err(e)
+  }
+}
+
+fn builtin_tg_post(
+  run : BuiltinTgRun, stop : host_runtime::CancelToken, channel : String, thread_ts : String,
+  reply_to : String, text : String, card : Option[base_codec::Json], files : Array[String],
+) -> Result[String, host_connects::TgPostError] {
+  if host_runtime::cancelled(stop) { return Err(host_connects::TgPostError::{ text: "Telegram connect stopped; cannot send", never: false }) }
+  let card_str = match card { Some(c) => base_codec::json_stringify(c); None => "" }
+  let (atts, handles) = if files.length() > 0 {
+    match stage_outbound_media_tracked(run.media_dir, files) {
+      Ok(pair) => pair
+      Err(e) => return Err(host_connects::TgPostError::{ text: e, never: false })
+    }
+  } else { ([], []) }
+  let req = host_plugins::ConnectPostReq::{ channel, thread_id: if thread_ts != channel { thread_ts } else { "" }, reply_to, text, card: card_str, attachments: atts.to_imm() }
+  let reply : Channel[Result[host_plugins::ConnectPostResult, String]] = Channel::new(1)
+  if handles.length() > 0 { run.inbox.post_v2_with_media(req, reply, run.media_dir, handles.to_imm()) } else { run.inbox.post_v2(req, reply) }
+  match builtin_tg_wait_result(reply, stop, host_plugins::CONNECT_OP_MS + 5000L) {
+    Ok(res) => Ok(res.message_id)
+    Err(e) => Err(host_connects::TgPostError::{ text: e, never: e.contains("403") || host_connects::tg_undeliverable_400(400, e) })
+  }
+}
+
+fn builtin_tg_working(run : BuiltinTgRun, stop : host_runtime::CancelToken, channel : String, thread_ts : String, status : String) -> Unit {
+  if host_runtime::cancelled(stop) { return }
+  let reply : Channel[Result[Unit, String]] = Channel::new(1)
+  run.inbox.typing(host_plugins::ConnectTypingReq::{ channel, thread_id: if thread_ts != channel { thread_ts } else { "" }, message_id: "", status: if status == "" { "idle" } else { "typing" } }, reply)
+  let _ = builtin_tg_wait_result(reply, stop, 5000L)
+}
+
+fn builtin_tg_card_ended(run : BuiltinTgRun, stop : host_runtime::CancelToken, channel : String, thread_ts : String, ts : String, card : base_codec::Json, ended_words : String, by_name : String) -> Result[Unit, String] {
+  if host_runtime::cancelled(stop) { return Err("Telegram connect stopped; cannot send") }
+  let chat_s = if channel.starts_with("tg_") { channel.slice(3, channel.length()) } else { channel }
+  if !host_connects::telegram_claim_answered(run.connect_id, chat_s, ts) { return Ok(()) }
+  let reply : Channel[Result[Unit, String]] = Channel::new(1)
+  run.inbox.card_v2(host_plugins::ConnectCardReq::{ channel, thread_id: if thread_ts != channel { thread_ts } else { "" }, message_id: ts, action: "ended", card: base_codec::json_stringify(card), choice: "", reason: ended_words, by_name }, reply)
+  builtin_tg_wait_result(reply, stop, host_plugins::CONNECT_OP_MS + 5000L)
+}

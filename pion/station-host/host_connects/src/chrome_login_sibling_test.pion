@@ -97,6 +97,7 @@ test "close_agent_screen rejects invalid target, stopped Chrome, and missing own
   let simulator_types : Mutex[Map[String,SimDeviceType]] = Mutex::new(Map::new())
   let handle = ConnectsHandle::{
     links: Mutex::new(Map::new()),
+    pending_events: Mutex::new(Map::new()),
     browser,
     browser_archives: Mutex::new(Map::new()),
     running_browsers: Mutex::new([]),

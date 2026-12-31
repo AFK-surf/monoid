@@ -806,6 +806,64 @@ fn push_card_answer(fs : Array[(String, proto::Json)], labels : Array[String]) -
   }
 }
 
+fn push_meta(fs : Array[(String, proto::Json)], k : String, v : String, max_b : Int) -> Unit {
+  if v.length() > 0 { fs.push((k, proto::js(clean_utf8(v, max_b, false)))) }
+}
+
+fn push_user_meta(fs : Array[(String, proto::Json)], user : TgUser) -> Unit {
+  push_meta(fs, "senderName", user.name, 200)
+  push_meta(fs, "senderHandle", user.handle, 128)
+}
+
+fn ack_cb(fx : sdk::Effects, cb_id : String, text : String) -> Unit {
+  let fs : Array[(String, proto::Json)] = [("callback_query_id", proto::js(cb_id))]
+  if text.length() > 0 { fs.push(("text", proto::js(text))) }
+  let _ = tg_post(fx, "answerCallbackQuery", proto::obj(fs))
+}
+
+fn emit_card_ans(fx : sdk::Effects, cb : TgCallback, labels : Array[String]) -> Int64 {
+  let fs = ev_base("card.answered", cb.channel, cb.thread_ts, cb.user.id, cb.id)
+  fs.push(("cardId", proto::js(cb.message.to_string())))
+  push_user_meta(fs, cb.user)
+  push_card_answer(fs, labels)
+  fx.connect_event(proto::obj(fs))
+}
+
+fn push_reply_meta(fs : Array[(String, proto::Json)], msg : proto::Json) -> Unit {
+  if let Some(r) = proto::jget(msg, "reply_to_message") {
+    let picked = match proto::jget(msg, "quote") {
+      Some(q) => tg_trim(proto::jstr_or(q, "text", ""))
+      None => ""
+    }
+    let body = if picked.length() > 0 { picked } else {
+      let s = tg_trim(proto::jstr_or(r, "text", proto::jstr_or(r, "caption", "")))
+      if s.length() > 0 { s } else { tg_sticker_emoji(r) }
+    }
+    push_meta(fs, "replyText", body, 1024)
+    let from_bot = match proto::jget(r, "from") {
+      Some(f) => proto::jbool(f, "is_bot") == Some(true) || proto::jint_or(f, "id", -1L).to_string() == ST.bot_id
+      None => false
+    }
+    if !from_bot {
+      let rfs = tg_files_of(r)
+      if rfs.length() > 0 {
+        let arr : Array[proto::Json] = []
+        for f in rfs { arr.push(tg_att_json(f)) }
+        fs.push(("replyFiles", proto::Json::Arr(arr)))
+      }
+    }
+  }
+}
+
+fn tg_att_json(f : TgFile) -> proto::Json {
+  proto::obj([
+    ("id", proto::js(f.id)),
+    ("name", proto::js(clean_utf8(f.name, 256, true))),
+    ("ref", proto::js(TG_FILE_SCHEME + f.file_id)),
+    ("size", proto::ji(f.size)),
+  ])
+}
+
 fn ev_base(ty : String, ch : String, tts : String, uid : String, mid : String) -> Array[(String, proto::Json)] {
   let fs : Array[(String, proto::Json)] = [
     ("type", proto::js(ty)),
@@ -951,22 +1009,21 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
           let mut chat_id = ""
           let users = allowed_users_for(ctx, upd)
           match tg_parse_update(upd, ST.bot_id, ST.bot_username, users) {
-            TgParsed::Event(TgEvent::Message(m), _, _) => {
+            TgParsed::Event(TgEvent::Message(m), user, title) => {
               chat_id = if m.addressed { m.thread_ts } else { "" }
               let fs = ev_base("message", m.channel, m.thread_ts, m.user, m.ts)
               fs.push(("text", proto::js(m.text)))
               fs.push(("addressed", proto::Json::Bool(m.addressed)))
+              push_user_meta(fs, user)
+              match title { Some(t) => push_meta(fs, "chatTitle", t, 200); None => () }
+              if let Some(raw_msg) = proto::jget(upd, "message") {
+                push_meta(fs, "mediaGroupId", proto::jstr_or(raw_msg, "media_group_id", ""), 128)
+                if m.quoted.is_some() { push_reply_meta(fs, raw_msg) }
+              }
               match m.quoted { Some(q) => fs.push(("replyTo", proto::js(q))); None => () }
               if m.files.length() > 0 {
                 let atts : Array[proto::Json] = []
-                for f in m.files {
-                  atts.push(proto::obj([
-                    ("id", proto::js(f.id)),
-                    ("name", proto::js(clean_utf8(f.name, 256, true))),
-                    ("ref", proto::js(TG_FILE_SCHEME + f.file_id)),
-                    ("size", proto::ji(f.size)),
-                  ]))
-                }
+                for f in m.files { atts.push(tg_att_json(f)) }
                 fs.push(("attachments", proto::Json::Arr(atts)))
               }
               eid = fx.connect_event(proto::obj(fs))
@@ -974,14 +1031,12 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
             TgParsed::Event(TgEvent::Changed(ch, tts, mid, txt), user, _) => {
               let fs = ev_base("message.edited", ch, tts, user.id, mid)
               fs.push(("text", proto::js(txt)))
+              push_user_meta(fs, user)
               eid = fx.connect_event(proto::obj(fs))
             }
             TgParsed::Callback(cb) =>
             if !cb.admitted {
-              let _ = tg_post(fx, "answerCallbackQuery", proto::obj([
-                ("callback_query_id", proto::js(cb.id)),
-                ("text", proto::js("Not authorized")),
-              ]))
+              ack_cb(fx, cb.id, "Not authorized")
             } else if let Some(m) = cb.multi {
               match m.toggle {
                 Some(t) => {
@@ -992,7 +1047,7 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
                     ("message_id", proto::ji(cb.message)),
                     ("reply_markup", tg_pick_keyboard(m.options, next_mask, "Submit")),
                   ]))
-                  let _ = tg_post(fx, "answerCallbackQuery", proto::obj([("callback_query_id", proto::js(cb.id))]))
+                  ack_cb(fx, cb.id, "")
                 }
                 None => {
                   let picked : Array[String] = []
@@ -1001,22 +1056,16 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
                   }
                   if picked.length() > 0 {
                     chat_id = cb.thread_ts
-                    let fs = ev_base("card.answered", cb.channel, cb.thread_ts, cb.user.id, cb.id)
-                    fs.push(("cardId", proto::js(cb.message.to_string())))
-                    push_card_answer(fs, picked)
-                    eid = fx.connect_event(proto::obj(fs))
+                    eid = emit_card_ans(fx, cb, picked)
                   }
-                  let _ = tg_post(fx, "answerCallbackQuery", proto::obj([("callback_query_id", proto::js(cb.id))]))
+                  ack_cb(fx, cb.id, "")
                 }
               }
             } else {
               chat_id = cb.thread_ts
               let choice = match cb.label { Some(l) if l.length() > 0 => l; _ => cb.data }
-              let fs = ev_base("card.answered", cb.channel, cb.thread_ts, cb.user.id, cb.id)
-              fs.push(("cardId", proto::js(cb.message.to_string())))
-              push_card_answer(fs, [choice])
-              eid = fx.connect_event(proto::obj(fs))
-              let _ = tg_post(fx, "answerCallbackQuery", proto::obj([("callback_query_id", proto::js(cb.id))]))
+              eid = emit_card_ans(fx, cb, [choice])
+              ack_cb(fx, cb.id, "")
             }
             TgParsed::Pair(code, user, chat_num) =>
             if chat_num != 0L {

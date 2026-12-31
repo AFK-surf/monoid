@@ -93,6 +93,8 @@ test "builtin telegram r4: legacy ws, startup err, token reconnect, drain close,
     stop: e_stop,
     ended: Channel::new(1),
     in_inbound_wait: AtomicInt::new(0),
+    conflict_stopped: AtomicInt::new(0),
+    albums: BuiltinTgAlbums::new(),
   }
   BUILTIN_TG_RUNS.with_lock(fn(m) { m.set("tg-r4-end", e_run) })
   builtin_tg_ended(e_run)
@@ -114,6 +116,8 @@ test "builtin telegram r4: legacy ws, startup err, token reconnect, drain close,
     stop: host_runtime::CancelToken::new(),
     ended: Channel::new(1),
     in_inbound_wait: AtomicInt::new(0),
+    conflict_stopped: AtomicInt::new(0),
+    albums: BuiltinTgAlbums::new(),
   }
   BUILTIN_TG_RUNS.with_lock(fn(m) { m.set("tg-r4-col", c_run) })
   let got_all = collect_all_builtin_tg_runs()
