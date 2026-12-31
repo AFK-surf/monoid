@@ -74,7 +74,7 @@ fn seal_refresh_snapshot(stager : SealStagedPass, arch : CloudArchive) -> Result
     fn() { arch.is_stopping() }, fn() { arch.is_stopping() || waited() },
     fn() { arch.catalog(stager.db, stager.t, stager.ws, stager.origin) },
     try_only=try_only, on_wait=arch.cfg.yield_asks, op="seal_batch_refresh", claim_op="seal_batch_claim",
-    max_retries=SEAL_MAX_SNAPSHOT_REFRESHES, loaded_limit=SEAL_LOADED_LIMIT,
+    max_retries=SEAL_MAX_SNAPSHOT_REFRESHES, loaded_limit=LIVE_INVENTORY_LOADED_LIMIT,
     stopped_err="Archive cancelled", wait_cancelled_err=catalog_busy,
     retries_exhausted_err="S3 catalog changed repeatedly during seal",
     leaf_cache_root=cloud_leaf_cache_root(arch.cfg.data),
@@ -173,14 +173,20 @@ fn seal_adopt_cas(
 
 fn seal_try_carry_cas(
   stager : SealStagedPass,
+  arch : CloudArchive,
   carry : SealCarry,
   stored : String,
   id : String,
 ) -> Result[Bool, String] {
   match carry.cas.get(stored) {
     Some(c) => if seal_exists_sink(stager.sink, stager.client, c.path)? {
-      stager.remember_carry_cas(id, c)
-      Ok(true)
+      if stager.known(arch, id)? {
+        carry.drop_cas(stored)
+        Ok(true)
+      } else {
+        stager.remember_carry_cas(id, c)
+        Ok(true)
+      }
     } else {
       carry.drop_cas(stored)
       Ok(false)
@@ -227,6 +233,7 @@ fn seal_try_carry_chat(
 
 fn seal_reuse_carried_bundles(
   stager : SealStagedPass,
+  arch : CloudArchive,
   carry : SealCarry,
 ) -> Result[Array[station_replica::BundleItem], String] {
   let reused_logicals : Map[String, Bool] = Map::new()
@@ -242,11 +249,25 @@ fn seal_reuse_carried_bundles(
       }
     }
     if all_wanted && seal_exists_sink(stager.sink, stager.client, b.path)? {
-      if !stager.bundles_seen.contains(b.path) {
-        stager.bundles_seen.set(b.path, true)
-        stager.bundles.push(b)
+      let mut need_bundle = false
+      for e in b.entries {
+        let id = if e.stored { "c:" + e.hash } else { "b:r:" + e.hash }
+        let _ = stager.present.remove(id)
+        if !stager.known(arch, id)? { need_bundle = true }
       }
-      for e in b.entries { reused_logicals.set(catalog_logical(e.hash, e.stored), true) }
+      if need_bundle {
+        if !stager.bundles_seen.contains(b.path) {
+          stager.bundles_seen.set(b.path, true)
+          stager.bundles.push(b)
+        }
+      } else {
+        drop_paths.push(path)
+      }
+      for e in b.entries {
+        let logical = catalog_logical(e.hash, e.stored)
+        reused_logicals.set(logical, true)
+        stager.present.set(if e.stored { "c:" + e.hash } else { "b:r:" + e.hash }, true)
+      }
     } else {
       drop_paths.push(path)
     }
@@ -456,8 +477,12 @@ fn seal_commit_pass(
   let cat = if contended {
     let fresh = arch.catalog(db, t, ws, arch.cfg.origin)?
     if plan.cat.drained_previous_pin != "" { fresh.drained_previous_pin = plan.cat.drained_previous_pin }
-    fresh.loaded_limit = SEAL_LOADED_LIMIT
-    fresh.ensure_warm_loaded_capacity()
+    if allow_contended_retry {
+      fresh.loaded_limit = LIVE_INVENTORY_LOADED_LIMIT
+    } else {
+      fresh.loaded_limit = SEAL_LOADED_LIMIT
+      fresh.ensure_warm_loaded_capacity()
+    }
     fresh
   } else { plan.cat }
   cat.last_stats.leaf_gets = 0
@@ -471,46 +496,49 @@ fn seal_commit_pass(
     cat.release_caches()
     return Ok(SealCommitOutcome::SealRetry)
   }
-  cat.seed_unchanged_leaves(stager.cat_snapshot)
-  if contended {
-    stager.cat_snapshot.release_caches()
-    plan.cat.release_caches()
-  }
   let now_ms = cat.client.catalog_time()
   let adopted_paths : Map[String, Bool] = Map::new()
-  cat.forbid_remote_leaf_reads = allow_contended_retry
-  let prep_res = fn() -> Result[Bool, String] {
-    if contended && !seal_verify_reused(cat, stager.reused)? { return Ok(false) }
-    for c in stager.cas_order {
-      if !seal_adopt_cas(cat, c, contended, swept, now_ms, stager.broken_priors, carry, adopted_paths,
-        defer_sweep_head=allow_contended_retry, round_swept=round_swept, verified_sweep=Some(stager.verified_sweep_paths))? {
-        return Ok(false)
+  let prepared_hit = seal_try_apply_prepared(cat, stager, contended, swept, round_swept, now_ms, adopted_paths)?
+  if prepared_hit.is_none() {
+    cat.seed_unchanged_leaves(stager.cat_snapshot)
+    if contended {
+      stager.cat_snapshot.release_caches()
+      plan.cat.release_caches()
+    }
+    cat.forbid_remote_leaf_reads = allow_contended_retry
+    let prep_res = fn() -> Result[Bool, String] {
+      if contended && !seal_verify_reused(cat, stager.reused)? { return Ok(false) }
+      for c in stager.cas_order {
+        if !seal_adopt_cas(cat, c, contended, swept, now_ms, stager.broken_priors, carry, adopted_paths,
+          defer_sweep_head=allow_contended_retry, round_swept=round_swept, verified_sweep=Some(stager.verified_sweep_paths))? {
+          return Ok(false)
+        }
       }
-    }
-    for b in stager.bundles {
-      if !seal_adopt_bundle(cat, b, contended, swept, now_ms, stager.broken_priors, carry, adopted_paths,
-        defer_sweep_head=allow_contended_retry, round_swept=round_swept, verified_sweep=Some(stager.verified_sweep_paths))? {
-        return Ok(false)
+      for b in stager.bundles {
+        if !seal_adopt_bundle(cat, b, contended, swept, now_ms, stager.broken_priors, carry, adopted_paths,
+          defer_sweep_head=allow_contended_retry, round_swept=round_swept, verified_sweep=Some(stager.verified_sweep_paths))? {
+          return Ok(false)
+        }
       }
-    }
-    for ch in stager.chats {
-      if !seal_adopt_chat(cat, ch, contended, swept, now_ms, carry, adopted_paths,
-        defer_sweep_head=allow_contended_retry, round_swept=round_swept, verified_sweep=Some(stager.verified_sweep_paths))? {
-        return Ok(false)
+      for ch in stager.chats {
+        if !seal_adopt_chat(cat, ch, contended, swept, now_ms, carry, adopted_paths,
+          defer_sweep_head=allow_contended_retry, round_swept=round_swept, verified_sweep=Some(stager.verified_sweep_paths))? {
+          return Ok(false)
+        }
       }
+      for item in stager.staged_archives {
+        cat.set(item.receipt.manifest_key, Some(item.manifest_json))?
+        cat.set("m:" + item.receipt.archive_id, Some(item.tags_joined))?
+      }
+      Ok(true)
+    }()
+    cat.forbid_remote_leaf_reads = false
+    match prep_res {
+      Ok(true) => ()
+      Ok(false) => return Ok(SealCommitOutcome::SealRetry)
+      Err(e) if e == CATALOG_COLD_LEAF_DEFERRED => return Ok(SealCommitOutcome::SealRetry)
+      Err(e) => return Err(e)
     }
-    for item in stager.staged_archives {
-      cat.set(item.receipt.manifest_key, Some(item.manifest_json))?
-      cat.set("m:" + item.receipt.archive_id, Some(item.tags_joined))?
-    }
-    Ok(true)
-  }()
-  cat.forbid_remote_leaf_reads = false
-  match prep_res {
-    Ok(true) => ()
-    Ok(false) => return Ok(SealCommitOutcome::SealRetry)
-    Err(e) if e == CATALOG_COLD_LEAF_DEFERRED => return Ok(SealCommitOutcome::SealRetry)
-    Err(e) => return Err(e)
   }
   let check = fn() -> Result[Unit, String] {
     for item in stager.staged_archives {
@@ -545,8 +573,15 @@ fn seal_commit_pass(
     }
     Ok(())
   }
-  let valid_prewritten = catalog_filter_prewritten(cat, stager.prewritten_leaves, now_ms, swept=round_swept)
-  let valid_pw_root = catalog_filter_prewritten_root(cat, stager.prewritten_root, now_ms, swept=round_swept)
+  let (valid_prewritten, valid_pw_root, valid_pw_empty, skip_flush) = match prepared_hit {
+    Some((pw, pr, pe)) => (pw, pr, Some(pe), true)
+    None => (
+      catalog_filter_prewritten(cat, stager.prewritten_leaves, now_ms, swept=round_swept),
+      catalog_filter_prewritten_root(cat, stager.prewritten_root, now_ms, swept=round_swept),
+      None,
+      false,
+    )
+  }
   let mut kept = false
   cat.forbid_remote_leaf_reads = allow_contended_retry
   let done = cat.commit(
@@ -565,6 +600,8 @@ fn seal_commit_pass(
     on_adopt_prewritten=fn(path : String) -> Unit { adopted_paths.set(path, true) },
     defer_delete=true,
     prewritten_root=valid_pw_root,
+    prewritten_empty=valid_pw_empty,
+    skip_flush_bundles=skip_flush,
   )
   cat.forbid_remote_leaf_reads = false
   let collect_unused = fn() -> Array[String] {
@@ -665,7 +702,7 @@ fn CloudArchive::seal_batch_taking(
       fn() { self.is_stopping() }, fn() { self.is_stopping() || waited_1a() },
       fn() { self.catalog(db, t, ws, self.cfg.origin) },
       try_only=try_only, on_wait=self.cfg.yield_asks, op="seal_batch_plan", claim_op="seal_batch_claim",
-      max_retries=SEAL_MAX_SNAPSHOT_REFRESHES, loaded_limit=SEAL_LOADED_LIMIT,
+      max_retries=SEAL_MAX_SNAPSHOT_REFRESHES, loaded_limit=LIVE_INVENTORY_LOADED_LIMIT,
       stopped_err="Archive cancelled", wait_cancelled_err=catalog_busy,
       retries_exhausted_err="S3 catalog changed repeatedly during seal",
       leaf_cache_root=cloud_leaf_cache_root(self.cfg.data),

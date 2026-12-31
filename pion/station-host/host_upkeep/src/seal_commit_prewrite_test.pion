@@ -477,6 +477,7 @@ test "wave7a: sweep, previous-list, and expiry reject prewritten leaves fail-clo
   let tk_b : Array[Int] = [0]
   let lip_b : Array[String] = []
   let uip_b : Array[String] = []
+  let r2_uip_b : Array[String] = []
   let mut injected_prev = false
   let mut blocked_path = ""
   let mut in_side_b = false
@@ -489,6 +490,7 @@ test "wave7a: sweep, previous-list, and expiry reject prewritten leaves fail-clo
         if !in_side_b { lip_b.push(named) }
       } else {
         uip_b.push(named)
+        if injected_prev && !in_side_b { r2_uip_b.push(named) }
         if uip_b.length() == 2 && !injected_prev {
           injected_prev = true
           blocked_path = named
@@ -510,7 +512,8 @@ test "wave7a: sweep, previous-list, and expiry reject prewritten leaves fail-clo
   }
   debug_assert(injected_prev && rs_b.length() == 12, "previous subcase sealed")
   debug_assert(ls_b[0] == 0, "previous fallback must have 0 locked sleeps")
-  debug_assert(lip_b.length() == 2, "expected 1 fallback P1 + 1 C1 under lock, got " + lip_b.length().to_string())
+  debug_assert(r2_uip_b.length() >= 2, "expected round-2 unlocked SealRetry to re-prewrite >=2 idx PUTs after previous injection, got r2=" + r2_uip_b.length().to_string())
+  debug_assert(lip_b.length() == 0, "expected unlocked SealRetry with 0 locked idx PUTs under 16-leaf bound, got " + lip_b.length().to_string())
   debug_assert(!rig_b.bucket.objects.contains(blocked_path), "previous-blocked prewritten leaf must be deleted")
   rig_b.db.close()
   ca_cleanup(rig_b.root)

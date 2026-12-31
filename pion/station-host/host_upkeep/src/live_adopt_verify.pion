@@ -499,3 +499,148 @@ fn LiveView::publish_prewritten(
   for g in pp.kept.keys() { heads.set(g, pp.kept[g]) }
   Ok(())
 }
+
+fn live_staged_paths_fresh(stager : LiveStagedPass, prev_set : Map[String, Bool], now_ms : Int64) -> Bool {
+  for c in stager.cas_order {
+    if prev_set.contains(c.path) || now_ms < c.uploaded_at_ms || now_ms - c.uploaded_at_ms >= LIVE_SWEEP_VERIFY_MS { return false }
+  }
+  for b in stager.bundles {
+    if prev_set.contains(b.path) || now_ms < b.uploaded_at_ms || now_ms - b.uploaded_at_ms >= LIVE_SWEEP_VERIFY_MS { return false }
+  }
+  for batch in stager.logs_by_batch.keys() {
+    let l = stager.logs_by_batch[batch]
+    if prev_set.contains(l.path) || now_ms < l.uploaded_at_ms || now_ms - l.uploaded_at_ms >= LIVE_SWEEP_VERIFY_MS { return false }
+  }
+  true
+}
+
+/// Zero-load sparse fast path for `live_commit_pass` when `!contended && !round_swept && !obj_swept`.
+/// Validates every safety guard fail-closed; on hit applies sparse `dirty_edits`, `root_rows`,
+/// and `retired` and calls `Catalog::commit(..., skip_flush_bundles=true)` with zero leaf loads.
+fn live_try_commit_prepared(
+  cat : Catalog, heads : Map[String, LiveHead], current : Option[LiveHead],
+  single : Bool, inv : LiveInventory,
+  head : station_replica::Head, tf : Map[String, Int64], retire : Bool,
+  plan : LivePlan, stager : LiveStagedPass, carry : LiveCarry, proven : Map[String, Bool],
+  settled : (() -> Result[Unit, String]) -> Result[Unit, String],
+  archive_releases : Option[ArchiveReleaseCheck],
+  commit_stats : Option[LiveCommitStats], t_enter : Int64,
+  prewrite : Option[LivePrewrite],
+  allow_contended_retry : Bool, obj_swept : Bool, round_swept : Bool,
+  on_landed : (Array[String]) -> Unit, on_released : (Array[String]) -> Unit,
+  verified_packs : Option[LiveVerifiedPacks], now_mono_ms : () -> Int64,
+  post_commit_out : Option[Array[() -> Unit]], cached_heads : Option[Map[String, LiveHead]],
+) -> Result[Option[LiveCommitOutcome], String] {
+  if round_swept || obj_swept || plan.legacy.length() > 0 || (plan.hot && stager.missing > 0) {
+    return Ok(None)
+  }
+  let pw = match prewrite { Some(v) if !v.aborted && v.stale_read_err.is_none() => v; _ => return Ok(None) }
+  let pc = match pw.prepared { Some(v) => v; None => return Ok(None) }
+  let bs = match cat.state { Some(s) => s; None => return Ok(None) }
+  if bs.pin.hash != pc.base_pin_hash || bs.root != pc.base_root_id { return Ok(None) }
+  let prev_set : Map[String, Bool] = Map::new()
+  for p in cat.previous { prev_set.set(p, true) }
+  let pw_now = cat.client.catalog_time()
+  if !live_staged_paths_fresh(stager, prev_set, pw_now) { return Ok(None) }
+  let pw_head_valid = catalog_filter_prewritten_head(cat, pw.head, pw_now, swept=false)
+  let pw_root_valid = catalog_filter_prewritten_root(cat, pw.root, pw_now, swept=false)
+  if pw_head_valid.is_none() || pw_root_valid.is_none() { return Ok(None) }
+  let pw_valid = catalog_filter_prewritten(cat, pw.leaves, pw_now, swept=false)
+  for p in pc.non_empty_dirty.keys() { if !pw_valid.contains(p) { return Ok(None) } }
+  if catalog_stale_prewritten_count(cat, pw_valid) != 0 { return Ok(None) }
+  if catalog_stale_prewritten_empty_count(cat, pc.empty_dirty) != 0 { return Ok(None) }
+  let mut is_stepped = false
+  let mut wire_partial = false
+  let mut retire_older = false
+  let pp_opt : Option[PrewrittenPublishPlan] = match current {
+    Some(old) if stager.stepped && !old.head.partial => {
+      if stager.sent == 0 && stager.cas_order.length() == 0 && stager.bundles.length() == 0 {
+        return Ok(None)
+      }
+      is_stepped = true
+      live_match_prewritten_plan(cat, prewrite, pw_head_valid, plan.mod_seq, true,
+        old.head.gen, old.head.to, old.head.partial, false, true, old.head.batches, old.logs, stager)
+    }
+    _ => {
+      wire_partial = head.partial || plan.partial || stager.stepped
+      retire_older = retire && !wire_partial && stager.missing == 0
+      if plan.retire_planned && !retire_older {
+        for g in heads.keys() {
+          if live_replaces(g, head.gen, retire_older) { continue }
+          for batch in heads[g].logs.keys() {
+            let k = heads[g].logs[batch]
+            if !stager.verified_logs.contains(k) || prev_set.contains(k) { return Ok(None) }
+          }
+        }
+      }
+      let logs : Map[String, String] = Map::new()
+      for batch in head.batches {
+        if !station_replica::is_batch(batch) || logs.contains(batch) { return Ok(None) }
+        match stager.resolved_logs.get(batch) {
+          Some(k) => logs.set(batch, k)
+          None => match stager.logs_by_batch.get(batch) {
+            Some(l) if !prev_set.contains(l.path) => logs.set(batch, l.path)
+            _ => return Ok(None)
+          }
+        }
+      }
+      live_match_prewritten_plan(cat, prewrite, pw_head_valid, plan.mod_seq, false,
+        head.gen, head.to, wire_partial, retire_older, false, head.batches, logs, stager)
+    }
+  }
+  let pp = match pp_opt { Some(v) => v; None => return Ok(None) }
+  let on_adopt = fn(path : String) -> Unit { pw.adopted_paths.push(path) }
+  let t_head0 = clock_monotonic_us() / 1000L
+  if let Some(cs) = commit_stats { cs.pre_head_ms = t_head0 - t_enter }
+  if heads.length() == 0 { plan.view.ensure_origin_hint()? }
+  cat.last_stats.pw_head = "hit"
+  cat.last_stats.precheck = pc.precheck_stat
+  cat.apply_dirty_edits_sparse(pc.dirty_edits)
+  cat.root_rows.clear()
+  for k in pc.root_rows.keys() { cat.root_rows.set(k, pc.root_rows[k]) }
+  cat.root_dirty = pc.root_dirty
+  for r in pc.retired { cat.retired.set(r, true) }
+  if pc.archive_mutated { cat.archive_mutated = true }
+  cat.allocated.set(pp.head_key, true)
+  on_adopt(pp.head_key)
+  for h in pc.released_hashes { cat.released.set("c:" + h, true) }
+  let chk_arg = if is_stepped { None } else { archive_releases }
+  cat.unpublished = Some([])
+  cat.forbid_remote_leaf_reads = allow_contended_retry
+  let pub_res = s3_step("head", fn() {
+    s3_step("commit", fn() {
+      cat.commit([], now=pw.flush_now_ms, publish=settled, archive_releases=chk_arg,
+        prewritten=Some(pw_valid), prewritten_empty=Some(pc.empty_dirty),
+        on_adopt_prewritten=on_adopt, defer_delete=true,
+        prewritten_root=pw_root_valid, skip_flush_bundles=true)
+    })
+  })
+  cat.forbid_remote_leaf_reads = false
+  let t_head1 = clock_monotonic_us() / 1000L
+  if let Some(cs) = commit_stats { cs.head_ms = t_head1 - t_head0 }
+  if let Err(e) = pub_res { return Ok(Some(live_settle_pub_err(cat, prewrite, e)?)) }
+  cat.unpublished = None
+  heads.clear()
+  for g in pp.kept.keys() { heads.set(g, pp.kept[g]) }
+  for h in pc.inv_present_added { inv.present.set(h, true) }
+  for hash in stager.meta.keys() {
+    let m = stager.meta[hash]
+    if inv.present.contains(m.stored_sha256) { plan.meta.set(hash, m) }
+  }
+  let sweep_skip = obj_swept || cat.replayed
+  let keep_step = is_stepped || stager.files_left || plan.partial || stager.stepped
+  let notify_landed = is_stepped || keep_step || wire_partial
+  let carry_mode = if is_stepped { 1 } else if stager.files_left { 2 } else { 0 }
+  live_run_or_defer(post_commit_out, fn() {
+    if let Some(ch) = cached_heads { live_replace_cached_heads(ch, heads) }
+    live_post_head_finish(true, verified_packs, pc.adopted_bundles, sweep_skip, plan, inv, cat,
+      false, obj_swept, keep_step, tf, stager, proven, on_landed, on_released,
+      notify_landed, carry, carry_mode, now_mono_ms)
+  })
+  if let Some(cs) = commit_stats {
+    let dt = clock_monotonic_us() / 1000L - t_head1
+    cs.post_head_ms = if dt > 0L { dt } else { 0L }
+  }
+  if is_stepped || stager.files_left { return Ok(Some(Stepped(true))) }
+  Ok(Some(Committed(LivePass::{ cat: cat, heads: heads, missing: stager.missing, partial: plan.partial || stager.stepped, single: single, wire_partial: wire_partial })))
+}

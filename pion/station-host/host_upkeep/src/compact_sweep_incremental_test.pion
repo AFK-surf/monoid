@@ -859,6 +859,7 @@ fn csi_cursor_cat(base_cat : Catalog, ws : String, origin : String, hash : Strin
     previous: [],
     retired: Map::new(),
     released: Map::new(),
+    in_place_dirty: Map::new(),
     archive_mutated: false,
     sweep_effect: 0,
     allocated: Map::new(),
