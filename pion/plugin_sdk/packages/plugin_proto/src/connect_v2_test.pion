@@ -599,9 +599,9 @@ test "connect v2 manifest and policy: InjectSpec location json_body validation" 
   ck(cv2_code(ok_m, OpClass::Connect, Effect::ConnectHttp(9L, bf_req)) == "http_body", "bodyFile refused for json_body")
   ck(cv2_code(ok_m, OpClass::Connect, Effect::ConnectHttp(10L, wrong_path)) == "secret_path", "wrong path refused for json_body")
   ck(cv2_code(ok_m, OpClass::Connect, Effect::ConnectHttp(11L, chat_body)) == "secret_path", "chat message path refused for json_body")
-  ck(cv2_code(ok_m, OpClass::Connect, Effect::ConnectHttp(12L, wrong_field)) == "secret_field", "wrong jsonField refused")
+  ck(cv2_code(ok_m, OpClass::Connect, Effect::ConnectHttp(12L, wrong_field)) == "secret_placeholder", "wrong jsonField refused")
   ck(cv2_code(ok_m, OpClass::Connect, Effect::ConnectHttp(13L, embed_field)) == "secret_field", "embedded placeholder in jsonField refused")
-  ck(cv2_code(ok_m, OpClass::Connect, Effect::ConnectHttp(14L, nested_field)) == "secret_field", "nested jsonField refused")
+  ck(cv2_code(ok_m, OpClass::Connect, Effect::ConnectHttp(14L, nested_field)) == "secret_placeholder", "nested jsonField refused")
   ck(cv2_code(ok_m, OpClass::Connect, Effect::ConnectHttp(15L, non_json)) == "http_body", "non-JSON body refused")
   ck(cv2_code(ok_m, OpClass::Connect, Effect::ConnectHttp(16L, unquoted)) == "http_body", "unquoted JSON placeholder refused")
   // JSON escaping substitution & echo forms
@@ -617,4 +617,29 @@ test "connect v2 manifest and policy: InjectSpec location json_body validation" 
   ck(apply_json_body_secret(ok_req.body, sneaky, json_field="app_secret").is_err(), "CR/LF/NUL rejected in json_body secret")
   ck(apply_json_body_secret(wrong_field.body, "sec1234", json_field="app_secret").is_err(), "wrong field rejected in apply_json_body_secret")
   ck(apply_json_body_secret(non_json.body, "sec1234", json_field="app_secret").is_err(), "non-JSON rejected in apply_json_body_secret")
+  // Unicode escape smuggling (\u007b) must be rejected in every form (AST parse + rebuild, never raw index_of)
+  let smuggle_into_text = "{\"app_secret\":\"\\u007b\\u007bMONOID_SECRET}}\",\"text\":\"{{MONOID_SECRET}}\"}"
+  let smuggle_in_other = "{\"app_secret\":\"{{MONOID_SECRET}}\",\"other\":\"\\u007b\\u007bMONOID_SECRET}}\"}"
+  let smuggle_key = "{\"app_secret\":\"{{MONOID_SECRET}}\",\"\\u007b\\u007bMONOID_SECRET}}\":\"x\"}"
+  let smuggle_nested = "{\"app_secret\":\"{{MONOID_SECRET}}\",\"nested\":[\"\\u007b\\u007bMONOID_SECRET}}\"]}"
+  let smuggle_esc_only = "{\"app_secret\":\"\\u007b\\u007bMONOID_SECRET}}\"}"
+  ck(validate_json_body_secret_shape(smuggle_into_text, "app_secret").is_err(), "unicode-escaped app_secret + raw text placeholder rejected (validate)")
+  ck(apply_json_body_secret(smuggle_into_text, "sec1234", json_field="app_secret").is_err(), "unicode-escaped app_secret + raw text placeholder rejected (apply)")
+  ck(validate_json_body_secret_shape(smuggle_in_other, "app_secret").is_err(), "unicode-escaped other placeholder rejected (validate)")
+  ck(apply_json_body_secret(smuggle_in_other, "sec1234", json_field="app_secret").is_err(), "unicode-escaped other placeholder rejected (apply)")
+  ck(validate_json_body_secret_shape(smuggle_key, "app_secret").is_err(), "unicode-escaped key placeholder rejected")
+  ck(validate_json_body_secret_shape(smuggle_nested, "app_secret").is_err(), "unicode-escaped nested placeholder rejected")
+  ck(validate_json_body_secret_shape(smuggle_esc_only, "app_secret").is_err(), "unicode-escaped single placeholder rejected")
+  let legit = "{\"app_id\":\"cli_x\",\"app_secret\":\"{{MONOID_SECRET}}\"}"
+  match apply_json_body_secret(legit, "sec-only-here", json_field="app_secret") {
+    Ok((out, _)) => match parse_json_limited(out, 32) {
+      Ok(Json::Obj(fs)) => {
+        ck(fs.length() == 2, "legit body preserves 2 fields")
+        ck(jstr_or(Json::Obj(fs), "app_secret", "") == "sec-only-here", "app_secret holds secret")
+        ck(jstr_or(Json::Obj(fs), "app_id", "") == "cli_x", "app_id untouched")
+      }
+      _ => panic("legit re-serialized body did not parse as object: " + out)
+    }
+    Err(pe) => panic("legit json_body failed: " + pe.code + ": " + pe.message)
+  }
 }

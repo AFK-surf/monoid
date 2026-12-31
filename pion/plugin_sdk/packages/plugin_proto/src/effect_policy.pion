@@ -1118,9 +1118,26 @@ pub fn apply_ws_send_secret(payload : String, secret_value : String) -> Result[(
   Ok((out, escaped))
 }
 
-/// Validates that `body` is a JSON object containing `json_field` whose exact string value is
-/// `WS_SECRET_PLACEHOLDER`, with no second occurrence of the placeholder anywhere in `body`.
-pub fn validate_json_body_secret_shape(body : String, json_field : String) -> Result[Unit, PolicyError] {
+fn json_contains_placeholder(v : Json) -> Bool {
+  match v {
+    Json::Str(s) => s.contains(WS_SECRET_PLACEHOLDER)
+    Json::Arr(xs) => {
+      for x in xs {
+        if json_contains_placeholder(x) { return true }
+      }
+      false
+    }
+    Json::Obj(fs) => {
+      for f in fs {
+        if f.0.contains(WS_SECRET_PLACEHOLDER) || json_contains_placeholder(f.1) { return true }
+      }
+      false
+    }
+    _ => false
+  }
+}
+
+fn parse_json_body_secret_obj(body : String, json_field : String) -> Result[Array[(String, Json)], PolicyError] {
   if json_field.length() == 0 {
     return Err(policy_err("secret_field", "a `json_body` secret requires a non-empty `jsonField`"))
   }
@@ -1143,30 +1160,46 @@ pub fn validate_json_body_secret_shape(body : String, json_field : String) -> Re
             Json::Str(v) if v == WS_SECRET_PLACEHOLDER => found = true
             _ => return Err(policy_err("secret_field", "field `" + json_field + "` must be the exact string `" + WS_SECRET_PLACEHOLDER + "`"))
           }
+        } else if f.0.contains(WS_SECRET_PLACEHOLDER) || json_contains_placeholder(f.1) {
+          return Err(policy_err("secret_placeholder", "a `json_body` secret body may hold `" + WS_SECRET_PLACEHOLDER + "` only in `" + json_field + "`"))
         }
       }
       if !found {
         return Err(policy_err("secret_field", "a `json_body` secret body must contain top-level field `" + json_field + "`"))
       }
-      Ok(())
+      Ok(fs)
     }
     _ => Err(policy_err("http_body", "a `json_body` secret body must be a JSON object"))
   }
 }
 
-/// Validates `secret_value` and substitutes the single `{{MONOID_SECRET}}` placeholder in a UTF-8 JSON HTTP
-/// request body (verified as the exact top-level `json_field` string value) with its JSON-string-escaped form,
-/// failing closed if the resulting UTF-8 byte length exceeds `MAX_HTTP_BODY`. Returns `(substituted_body, escaped_secret)`.
+/// Validates that `body` is a JSON object containing `json_field` exactly once whose decoded value is
+/// `WS_SECRET_PLACEHOLDER`, with no placeholder (raw or JSON-unescaped) anywhere else in `body`.
+pub fn validate_json_body_secret_shape(body : String, json_field : String) -> Result[Unit, PolicyError] {
+  let _ = parse_json_body_secret_obj(body, json_field)?
+  Ok(())
+}
+
+/// Validates `secret_value`, parses `body` as a JSON object (verifying `WS_SECRET_PLACEHOLDER` appears only as
+/// the exact top-level `json_field` string value), rebuilds the AST with `secret_value` placed strictly in that
+/// field, and re-serializes to canonical JSON. Fails closed if the resulting UTF-8 byte length exceeds
+/// `MAX_HTTP_BODY`. Returns `(substituted_body, escaped_secret)`.
 pub fn apply_json_body_secret(body : String, secret_value : String, json_field~ : String = "") -> Result[(String, String), PolicyError] {
   check_secret_value(secret_value)?
-  validate_json_body_secret_shape(body, json_field)?
-  let idx = body.index_of(WS_SECRET_PLACEHOLDER)
-  let escaped = escape_json_string_content(secret_value)
-  let out = body.slice(0, idx) + escaped + body.slice(idx + WS_SECRET_PLACEHOLDER.length(), body.length())
+  let fs = parse_json_body_secret_obj(body, json_field)?
+  let out_fs : Array[(String, Json)] = []
+  for f in fs {
+    if f.0 == json_field {
+      out_fs.push((f.0, Json::Str(secret_value)))
+    } else {
+      out_fs.push(f)
+    }
+  }
+  let out = json_text(Json::Obj(out_fs))
   if out.length() > MAX_HTTP_BODY {
     return Err(policy_err("http_body", "request bodies are at most " + MAX_HTTP_BODY.to_string() + " bytes"))
   }
-  Ok((out, escaped))
+  Ok((out, escape_json_string_content(secret_value)))
 }
 
 /// Validates `secret_value` and substitutes the single `{{MONOID_SECRET}}` placeholder in an HTTPS URL path.
