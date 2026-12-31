@@ -1,0 +1,90 @@
+// Regression checks for cold chat.open fixes:
+// - `linked_meta_draw` reads only requested `chat_linked_meta` keys instead of preloading up to 64 rows per station.
+// - `summary_record_sql` skips re-evaluating `SUMMARY_PLAIN` on `led = 1` rows when `chat_summary_plain` is ready,
+//   while preserving `led = 0` and `led IS NULL` semantics.
+// - `chat_reads_now` batches `transcript_room_opened` writes into one deferred savepoint.
+
+import "base_codec"
+import "effect"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+test "linked_meta_draw reads only requested keys without preloading the station" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = dob_core(rt, s, "acct-lm-draw-keyed")
+  let db = core.db
+  for i in 0..<60 { dob_meta_put(db, CO_ST, "lm-" + i.to_string(), true, 1000L) }
+  let memo = DrawReads::new()
+  let found : Map[String, store::ChatNamed] = Map::new()
+  let from = s.ran.length()
+  core.linked_meta_draw(memo, [(CO_ST, "lm-2"), (CO_ST, "lm-7")], found)
+  dob_must(found.length() == 2 && found.contains(CO_ST + "\u{1}lm-2") && found.contains(CO_ST + "\u{1}lm-7"), "both requested links found")
+  dob_must(co_ran(s, from, store::sql_chat_linked_meta_bounded()) == 0, "must not run bounded station preload")
+  dob_must(co_ran(s, from, store::sql_chat_linked_meta_many()) == 1, "must run single keyed lookup")
+  dob_must(!core.linked_meta_asks.kept.stations.contains(CO_ST), "station must not be marked preloaded whole")
+  // Second draw hits memory cache with zero SQLite queries.
+  let from2 = s.ran.length()
+  let memo2 = DrawReads::new()
+  let found2 : Map[String, store::ChatNamed] = Map::new()
+  core.linked_meta_draw(memo2, [(CO_ST, "lm-2"), (CO_ST, "lm-7")], found2)
+  dob_must(s.ran.length() == from2 && found2.length() == 2, "second draw hits key cache")
+  s.dispose()
+}
+
+test "chat_reads_now batches transcript_room_opened into one deferred savepoint" {
+  let rt = effect::Runtime::new()
+  rt.advance(10000)
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = rk_core(rt, s)
+  let topic = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(DL_ST)), ("thread", base_codec::json_int(42))] }
+  let from = s.ran.length()
+  core.chat_reads_now(chat_ident(topic), [(DL_ST, "a"), (DL_ST, "b"), (DL_ST, "c"), (DL_ST, "d"), (DL_ST, "e")])
+  let savepoints = co_ran(s, from, "SAVEPOINT ") - co_ran(s, from, "RELEASE SAVEPOINT ")
+  dob_must(savepoints == 1, "expected 1 savepoint for 5 reads, got " + savepoints.to_string())
+  dob_must(co_ran(s, from, "INSERT INTO log_use") == 5, "expected 5 log_use inserts")
+  dob_must(fst_commits(s, from, false) == 0 && core.db.has_soon_open(), "remains deferred")
+  let seen = rk_int(core.db, "SELECT count(*) FROM log_use WHERE kind = 'transcript' AND station = ? AND opened = ? AND evicted = 0", params=[base_codec::json_str(DL_ST), base_codec::json_int64(rt.now())])
+  dob_must(seen == 5L, "all 5 rows visible immediately in soon_batch: " + seen.to_string())
+  s.dispose()
+}
+
+test "chat_opened_summary_active keeps led=0 and led=NULL semantics with c.led IS NOT 1 guard" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(s, "acct-summary-led0")
+  let db = match store::open_account_db(s.sh, "acct-summary-led0") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("open: " + e.message)
+  }
+  dob_must(db.verified_tables.contains("chat_summary_plain") && !db.indexes_later.contains("chat_summary_plain"), "chat_summary_plain ready")
+  let insert = fn(id : String, led_sql : String, json : String) -> Unit {
+    match db.run_typed("INSERT INTO chat (station, id, session, archived, ord, mine, json, state, made, led) VALUES ('ws/a', ?1, ?1, 0, 1.0, 0, ?2, NULL, 8, " + led_sql + ")", params=[sql::SqlParam::Text(id), sql::SqlParam::Text(json)]) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => panic("insert: " + e.message)
+    }
+  }
+  insert("led1-plain", "1", "{\"id\":\"led1-plain\"}")
+  insert("led1-card", "1", "{\"id\":\"led1-card\",\"card\":{\"kind\":\"ask\"}}")
+  insert("led0-plain", "0", "{\"id\":\"led0-plain\"}")
+  insert("led0-card", "0", "{\"id\":\"led0-card\",\"card\":{\"kind\":\"ask\"}}")
+  insert("lednull-plain", "NULL", "{\"id\":\"lednull-plain\"}")
+  insert("lednull-card", "NULL", "{\"id\":\"lednull-card\",\"card\":{\"kind\":\"ask\"}}")
+  let targets = [("ws/a", "led1-plain"), ("ws/a", "led1-card"), ("ws/a", "led0-plain"), ("ws/a", "led0-card"), ("ws/a", "lednull-plain"), ("ws/a", "lednull-card")]
+  let from = s.ran.length()
+  let got = match store::chat_opened_summary_active(db, targets) {
+    sql::SqlResult::Ok(m) => m
+    sql::SqlResult::Err(e) => panic("summary: " + e.message)
+  }
+  dob_must(co_ran(s, from, "WHEN c.led IS NOT 1 AND ") == 1, "expected c.led IS NOT 1 guard in query")
+  for pair in [("led1-plain", true), ("led1-card", false), ("led0-plain", true), ("led0-card", false), ("lednull-plain", true), ("lednull-card", false)] {
+    match got.get(store::listed_target_key("ws/a", pair.0)) {
+      Some(row) => dob_must(row.record.is_none() == pair.1, pair.0 + " plain mismatch")
+      None => panic("missing " + pair.0)
+    }
+  }
+  db.close()
+  s.dispose()
+}

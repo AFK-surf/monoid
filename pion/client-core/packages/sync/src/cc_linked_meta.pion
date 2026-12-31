@@ -166,7 +166,7 @@ fn LinkedMetaKept::advance_over_put(
 /// Of `ask`, what `chat_linked_meta` keeps (by `station \u{1} req_id`, none where it keeps nothing), of what is held
 /// and the rest read in one statement (stations not held whole read so, where they keep few); none where it could not
 /// be read.
-fn ClientCore::linked_meta_kept_read(self : ClientCore, ask : Array[(String, String)]) -> Option[Map[String, Option[store::ChatLinkedMeta]]] {
+fn ClientCore::linked_meta_kept_read(self : ClientCore, ask : Array[(String, String)], preload_station~ : Bool = true) -> Option[Map[String, Option[store::ChatLinkedMeta]]] {
   let db = self.db
   let kept = self.linked_meta_asks.kept
   let out : Map[String, Option[store::ChatLinkedMeta]] = Map::new()
@@ -188,7 +188,7 @@ fn ClientCore::linked_meta_kept_read(self : ClientCore, ask : Array[(String, Str
       Some(v) => out.set(k, v)
       None => {
         // (a station not read yet read whole; its target asked by key too, in case it keeps more)
-        if !kept.stations.contains(p.0) && !seen.contains(p.0) {
+        if preload_station && !kept.stations.contains(p.0) && !seen.contains(p.0) {
           seen.set(p.0, true)
           whole.push(p.0)
         }
@@ -489,7 +489,7 @@ fn ClientCore::linked_meta_draw(self : ClientCore, memo : DrawReads, unresolved 
   }
   let mut freshly : Option[Map[String, Option[store::ChatLinkedMeta]]] = None
   if ask.length() > 0 {
-    match self.linked_meta_kept_read(ask) {
+    match self.linked_meta_kept_read(ask, preload_station=false) {
       Some(kept) => {
         freshly = Some(kept)
         if can_memo && physical_equal(db, self.db) && memo.linked_meta_guard.is_current(self.db) {
