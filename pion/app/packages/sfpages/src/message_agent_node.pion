@@ -260,7 +260,7 @@ fn agent_asks_node(b : view::View, src : sfbase::Source, here : MessageNodeHere,
   let only_while = match only_while { Some(v) => v, None => fn() { true } }
 
   let has_ask = fn() {
-    match decision_asks(m()) {
+    match asks_here(here, m()) {
       Asks::Nothing => false
       .Login => core is Some(_)
       _ => true

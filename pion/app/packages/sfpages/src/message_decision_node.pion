@@ -168,6 +168,19 @@ fn asks_again(here : MessageNodeHere, seq : Double) -> Bool {
 }
 
 ///|
+/// What post `m` asks under it as the viewer has it in the chat `here` is: as the post says (decision_asks), and of a card
+/// let go of the one line that stays while it can be asked again.
+fn asks_here(here : MessageNodeHere, m : sfbase::Message) -> Asks {
+  let stays = fn() {
+    if decision_let_go(here, m) { asks_again(here, m.seq) } else { let_go_here(here, m.seq) is Some(_) }
+  }
+  match decision_asks(m) {
+    Asks::Nothing if m.card is Some(_) && stays() => Asks::Alone
+    asks => asks
+  }
+}
+
+///|
 /// Whether post `m` is a multi-select options card.
 fn decision_is_multiple(m : sfbase::Message) -> Bool {
   match m.card {
@@ -368,14 +381,7 @@ fn message_decision_node(v : view::View, src : sfbase::Source, here : MessageNod
     }
   })
 
-  // (a card let go of stays, in a line, while it can be asked again; and is there at once as it is)
-  let asks = fn() {
-    let now = m()
-    let asks = decision_asks(now)
-    let stays = now.card is Some(_) && (if decision_let_go(here, now) { asks_again(here, now.seq) } else { let_go_here(here, now.seq) is Some(_) })
-    if asks is Asks::Nothing && stays { Asks::Alone } else { asks }
-  }
-  v.pick(fn() { (asks(), here_moving(here)) }, fn(p, state) {
+  v.pick(fn() { (asks_here(here, m()), here_moving(here)) }, fn(p, state) {
     let (asks, locked) = state
     let actions = if locked { Option::None } else { core }
     match (asks, core) {
