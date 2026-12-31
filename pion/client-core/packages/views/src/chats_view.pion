@@ -641,9 +641,10 @@ pub fn project_chats(
   let list = if tag_changes.length() == 0 || filter.tag.is_none() { memo.list_for(body_key) } else { ListReads::new() }
   if reader is Some(pg) { pg.reads = Some(list) }
   memo.making(list)
-  if list.db_id != db.id {
+  if !list.same_db(db) {
     list.drop_reads()
     list.db_id = db.id
+    list.db_ref = Some(db)
   }
   let gen = db.table_generation("chat")
   let prefix = if changed_keys.is_none() && !filter.group_by_project {
@@ -1245,9 +1246,12 @@ pub fn project_chats(
       })
     }
   }
-  if apart_group_rows.length() > 0 {
-    apply_apart_group_asks(db, list, trusted, gen, known_losses, apart_group_rows, filter.group_by_project, totals, loose_sum)
-  }
+  let asks_ok = if apart_group_rows.length() > 0 {
+    match apply_apart_group_asks(memo, db, list, trusted, gen, known_losses, apart_group_rows, filter.group_by_project, totals, loose_sum) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(ok) => ok
+    }
+  } else { true }
   memo.whole = whole_sig
   memo.scope_wholes.set(workspace, whole_sig)
 
@@ -1461,11 +1465,11 @@ pub fn project_chats(
   list.has_moved_apart = sides.apart.length() > 0
   list.arc_threads = arc_apart.0.copy()
   list.arc_sessions = arc_apart.1.copy()
-  list.body = if tag_changes.length() == 0 { Some(body) } else { None }
+  list.body = if tag_changes.length() == 0 && asks_ok { Some(body) } else { None }
   list.slim = match pick { Some(p) => p.slim; None => Map::new() }
   list.slim_aliases = match pick { Some(p) => p.slim_aliases_map(); None => Map::new() }
   list.adv_gen_from = -1L
-  list.made = if trusted && known.proved && made_ok && made_guard.is_current(db) {
+  list.made = if trusted && known.proved && made_ok && asks_ok && made_guard.is_current(db) {
     let (o_in, o_out) = keep_opener_pairs(opener_in, opener_out, list.slim)
     let eff_sm_guard = list_sm_guard_for(sm_guard, made_rows, force=has_null_unread)
     let eff_read_sig = if eff_sm_guard.is_some() { marks_read_sig(marks, station_addrs) } else { "" }

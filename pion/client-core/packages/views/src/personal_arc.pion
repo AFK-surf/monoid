@@ -95,6 +95,20 @@ fn ListReads::row_told_personal_collapsed(list : ListReads, station : String, id
   }
 }
 
+let LIVE_FOLDERS_THRESHOLD : Int = 12
+
+fn build_live_folders(folders : b::Json) -> Map[String, Bool] {
+  let out : Map[String, Bool] = Map::new()
+  if folders is Obj(frows) {
+    for pair in frows {
+      if !out.contains(pair.0) {
+        out.set(pair.0, j_opt_str(pair.1, "name").is_some() && !j_bool(pair.1, "gone"))
+      }
+    }
+  }
+  out
+}
+
 pub fn live_pin_row(row : core_bus::TypedChatItem, folders : b::Json) -> core_bus::TypedChatItem {
   guard row.pin_folder is Some(fid) && fid.length() > 0 else { return row }
   if b::json_get(folders, fid) is Some(f) && j_opt_str(f, "name").is_some() && !j_bool(f, "gone") { return row }
@@ -157,14 +171,8 @@ fn personal_arc_made(body : core_bus::TypedChatsView, doc : b::Json, pg : GroupP
   for key in j_arr(order, "top") {
     if key is Str(k) { top.push(if k.starts_with("folder:") { k } else { "pin:" + k }) }
   }
-  let live_folders : Map[String, Bool] = Map::new()
-  if folders is Obj(frows) {
-    for pair in frows {
-      if !live_folders.contains(pair.0) {
-        live_folders.set(pair.0, j_opt_str(pair.1, "name").is_some() && !j_bool(pair.1, "gone"))
-      }
-    }
-  }
+  let mut live_folders : Option[Map[String, Bool]] = None
+  let mut folder_hits = 0
   let need_rk = created.length() > 0 || active.length() > 0
   let pins : Array[core_bus::TypedChatItem] = []
   let by : Map[String, Array[DayRow]] = Map::new()
@@ -174,8 +182,23 @@ fn personal_arc_made(body : core_bus::TypedChatsView, doc : b::Json, pg : GroupP
       if stops() { return personal_arc_none() }
       let row = match raw.pin_folder {
         Some(fid) => {
-          if fid.length() > 0 && live_folders.get(fid) != Some(true) {
-            core_bus::TypedChatItem::{ ..raw, pinned: Some(true), pin_folder: None, pin_folder_at: None }
+          if fid.length() > 0 {
+            if folder_hits < LIVE_FOLDERS_THRESHOLD {
+              folder_hits += 1
+              live_pin_row(raw, folders)
+            } else {
+              let lf = match live_folders {
+                Some(m) => m
+                None => {
+                  let m = build_live_folders(folders)
+                  live_folders = Some(m)
+                  m
+                }
+              }
+              if lf.get(fid) != Some(true) {
+                core_bus::TypedChatItem::{ ..raw, pinned: Some(true), pin_folder: None, pin_folder_at: None }
+              } else { raw }
+            }
           } else { raw }
         }
         None => raw
