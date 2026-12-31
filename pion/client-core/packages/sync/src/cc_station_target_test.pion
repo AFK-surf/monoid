@@ -145,7 +145,7 @@ test "station target regressions: model change keeps label pool, in-range preset
   let full = search_decode("{\"id\":\"p1\",\"owner\":\"u-1\",\"rev\":2,\"updatedAt\":20,\"createdAt\":10,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"Old\",\"instructions\":\"\",\"dirs\":[],\"stationLabels\":{\"gpu\":\"true\"}}")
   let stripped_same = search_decode("{\"id\":\"p1\",\"owner\":\"u-1\",\"rev\":2,\"updatedAt\":20,\"createdAt\":10,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"Old\",\"instructions\":\"\",\"dirs\":[]}")
   ch_must(views::preset_has_station_targets(views::merge_preset_record_json(full, stripped_same, incoming_legacy=true)), "equal rev/updatedAt keeps intact targets")
-  ch_must(views::preset_has_station_targets(views::merge_preset_record_json(stripped_same, full, incoming_legacy=true)), "equal rev/updatedAt keeps intact targets reversed")
+  ch_must(views::preset_has_station_targets(views::merge_preset_record_json(views::preset_mark_target_legacy(stripped_same), full, incoming_legacy=false)), "equal rev/updatedAt keeps intact targets reversed")
   let renamed_legacy = search_decode("{\"id\":\"p1\",\"owner\":\"u-1\",\"rev\":3,\"updatedAt\":30,\"createdAt\":10,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"Renamed\",\"instructions\":\"\",\"dirs\":[]}")
   let kept_merged = views::merge_preset_record_json(full, renamed_legacy, incoming_legacy=true)
   ch_must(present::cj_text(kept_merged, "name") == Some("Renamed") && base_codec::json_stringify(present::cj_at(kept_merged, "stationLabels")) == "{\"gpu\":\"true\"}", "old-station rename preserves stationLabels: " + base_codec::json_stringify(kept_merged))
@@ -490,12 +490,32 @@ test "station target round8: frozen auto_mode survives autoChats off, retained s
   let se = views::merge_preset_record_json(r2_lbl, r3_old_e, incoming_legacy=true)
   ch_must(base_codec::json_stringify(present::cj_at(se, "stationLabels")) == "{\"gpu\":\"true\"}", "Scenario C still preserves stationLabels across legacy rename")
 
-  // P2 #1: new_chat_stamp_of matches page target for ws:last=st1 + v:2 AutoWhitelist preset (single SQL read)
-  let _ = store::put_workspace_pref(core.db, CH_WS, "presetRecords", "{\"records\":{\"pa2\":{\"id\":\"pa2\",\"owner\":\"u-alice\",\"rev\":1,\"updatedAt\":5,\"createdAt\":5,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"Auto2\",\"instructions\":\"\",\"dirs\":[],\"autoStation\":true}},\"before\":[]}")
+  // P2 #1: new_chat_stamp_of matches page target for ws:last=st1 + v:2 AutoWhitelist preset with cached page_pool and reopen hits retained cache
+  ch_overview(core, "st1", ov_on)
+  let _ = store::put_workspace_pref(core.db, CH_WS, "presetRecords", "{\"presetStationTargets\":true,\"records\":{\"pa2\":{\"id\":\"pa2\",\"owner\":\"u-alice\",\"rev\":1,\"updatedAt\":5,\"createdAt\":5,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"Auto2\",\"instructions\":\"\",\"dirs\":[],\"autoStation\":true}},\"before\":[]}")
   core.choose_keep_target(CH_WS, present::StationTarget::Single("st1"))
   let _ = ch_ok(core, 3, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"pa2\",\"presetStation\":\"" + ch_st("st1") + "\"}")
-  let stamp = core.new_chat_stamp_of(CH_WS, ch_st("st1"), "st1")
-  ch_must(stamp.is_some() && stamp.unwrap_or("").contains("\"auto\""), "new_chat_stamp_of reflects v:2 AutoWhitelist target: " + stamp.unwrap_or(""))
+  let topic = protocol::Topic::{ name: "newChat", params: [("scope", base_codec::json_str(CH_WS))] }
+  let page_val = core.choose_new_chat(CH_WS)
+  let st1_addr = present::cj_text(present::cj_at(page_val, "station"), "station").unwrap_or("")
+  let st1_id = present::cj_text(present::cj_at(page_val, "station"), "id").unwrap_or("")
+  let stamp_uncached = core.new_chat_stamp(topic, page_val).unwrap_or("")
+  let pool_row = base_codec::json_obj([("station", base_codec::json_str(st1_addr)), ("id", base_codec::json_str(st1_id))])
+  core.overview_cache.page_pool = Some((CH_WS, [pool_row]))
+  let stamp = core.new_chat_stamp_of(CH_WS, st1_addr, st1_id).unwrap_or("")
+  core.overview_cache.page_pool = None
+  let stamp_j = search_decode(stamp)
+  let stamp_ok = match stamp_j {
+    base_codec::Json::Arr(xs) if xs.length() >= 1 => match xs[0] {
+      base_codec::Json::Arr(cs) if cs.length() > 4 =>
+      (cs[1] is base_codec::Json::Str("auto")) && (cs[4] is base_codec::Json::Bool(true))
+      _ => false
+    }
+    _ => false
+  }
+  ch_must(stamp_ok && stamp == stamp_uncached, "new_chat_stamp_of encodes target=auto and auto=true with page_pool: cached=" + stamp + " uncached=" + stamp_uncached)
+  let hit = core.new_chat_retained_answer(topic, page_val, stamp)
+  ch_must(hit.is_some(), "reopen hits retained cache for v:2 AutoWhitelist preset under ws:last=st1")
 }
 
 test "station target round9: targetAt 6-permutation merge, legacy carry owed, gone 5-field win, and legacy place_ask" {
@@ -555,22 +575,46 @@ test "station target round9: targetAt 6-permutation merge, legacy carry owed, go
     present::cj_get(gm, "targetAt").is_none(),
     "gone win must keep only 5 canonical fields: " + base_codec::json_stringify(gm),
   )
-  // Legacy station B holding rev1 receives the rev3 gone record via carry_presets
-  let rt_b = effect::Runtime::new()
+  // Legacy station B holding rev1 receives the rev3 gone record via carry_presets on the SAME core!
+  let rt_g = effect::Runtime::new()
+  let st_a = ChStation::new()
   let st_b = ChStation::new()
-  let core_b = ch_core(rt_b, st_b)
-  let _ = core_b.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(raw_ws), base_codec::json_int64(1000L)])
-  let _ = store::put_workspace_pref(core_b.db, CH_WS, "presetRecords", "{\"records\":{\"pg\":" + base_codec::json_stringify(gm) + "},\"owed\":[],\"met\":[]}")
-  core_b.carry_presets(ch_st("st1"))
-  let _ = rt_b.run_ready()
-  st_b.answer("GET", "/presets/kept", 200, "{\"records\":[{\"id\":\"pg\",\"owner\":\"u-alice\",\"rev\":1,\"updatedAt\":10,\"createdAt\":1,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"Old\",\"instructions\":\"\",\"dirs\":[]}]}")
-  let _ = rt_b.run_ready()
+  let core_g = ch_core(rt_g, st_a)
+  core_g.attach_station_transport(ch_st("st2"), st_b.transport(), workspace=CH_WS)
+  let _ = core_g.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(raw_ws), base_codec::json_int64(1000L)])
+  let _ = store::put_workspace_pref(core_g.db, CH_WS, "presetRecords", "{\"presetStationTargets\":true,\"records\":{\"pg\":{\"id\":\"pg\",\"owner\":\"u-alice\",\"rev\":2,\"updatedAt\":20,\"createdAt\":1,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"GPU\",\"instructions\":\"\",\"dirs\":[],\"stationLabels\":{\"gpu\":\"true\"}}},\"owed\":[],\"met\":[]}")
+  core_g.carry_presets(ch_st("st1"))
+  let _ = rt_g.run_ready()
+  st_a.answer("GET", "/presets/kept", 200, "{\"records\":[{\"id\":\"pg\",\"owner\":\"u-alice\",\"rev\":3,\"gone\":true,\"updatedAt\":30}]}")
+  let _ = rt_g.run_ready()
+  let g_state = core_g.preset_state(CH_WS).unwrap_or(base_codec::Json::Null)
+  let gm_live = present::cj_at(present::cj_at(g_state, "records"), "pg")
+  ch_must(
+    present::cj_true(gm_live, "gone") &&
+    present::cj_get(gm_live, "stationLabels").is_none() &&
+    present::cj_get(gm_live, "targetLegacy").is_none() &&
+    present::cj_get(gm_live, "targetRev").is_none() &&
+    present::cj_get(gm_live, "targetGone").is_none() &&
+    present::cj_get(gm_live, "targetAt").is_none(),
+    "single-core merged gone has exact 5 fields: " + base_codec::json_stringify(gm_live),
+  )
+  // Answer st_b's GET /presets/kept (either auto-triggered by carry_all_presets or explicit)
+  let mut b_has_get = false
+  for item in st_b.asked {
+    if item.0 == "GET" && item.1 == "/presets/kept" { b_has_get = true }
+  }
+  if !b_has_get {
+    core_g.carry_presets(ch_st("st2"))
+    let _ = rt_g.run_ready()
+  }
+  st_b.answer("GET", "/presets/kept", 200, "{\"records\":[{\"id\":\"pg\",\"owner\":\"u-alice\",\"rev\":1,\"updatedAt\":10,\"createdAt\":1,\"createdBy\":\"lin@example.com\",\"home\":\"st2\",\"name\":\"Old\",\"instructions\":\"\",\"dirs\":[]}]}")
+  let _ = rt_g.run_ready()
   let mut put_gone = ""
   for item in st_b.asked {
     let (m, p, b, _) = item
     if m == "PUT" && p == "/presets/kept" { put_gone = b.to_string() }
   }
-  ch_must(put_gone.contains("\"gone\":true") && !put_gone.contains("stationLabels") && !put_gone.contains("targetLegacy"), "carry_presets sends 5-field gone to legacy station B: " + put_gone)
+  ch_must(put_gone.contains("\"gone\":true") && !put_gone.contains("stationLabels") && !put_gone.contains("targetLegacy") && !put_gone.contains("targetGone"), "single-core carry_presets sends 5-field gone to legacy station B: " + put_gone)
 
   // 4) P1 #4: legacy SQLite place_ask lacking `target` field (picked:null, autoMode:true) ignores later ws:last GPU labels
   let rt_p = effect::Runtime::new()
@@ -607,4 +651,124 @@ test "station target round9: targetAt 6-permutation merge, legacy carry owed, go
     None => "missing"
   }
   ch_must(sess_body.length() > 0 && !sess_body.contains("\"gpu\"") && sess_body.contains("\"autoStation\":true"), "legacy place_ask POST /sessions keeps autoStation without live gpu: sess=" + sess_body + " state=" + leg_state)
+}
+
+test "station target round10: local presetRecords upgrade marker, other_presets v:2, targetGone 6-perm, and cold-restart AutoWhitelist" {
+  let raw_ws = "{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"},{\"id\":\"st2\",\"name\":\"Elm\"}]}"
+
+  // 1a) P1 #1: legacy SQLite presetRecords (no presetStationTargets) with rev3 empty rename keeps rev2 GPU and PUTs GPU to capable station
+  let rt_leg = effect::Runtime::new()
+  let st_leg = ChStation::new()
+  let core_leg = ch_core(rt_leg, st_leg)
+  let _ = core_leg.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(raw_ws), base_codec::json_int64(1000L)])
+  let _ = store::put_workspace_pref(core_leg.db, CH_WS, "presetRecords", "{\"records\":{\"pl\":{\"id\":\"pl\",\"owner\":\"u-alice\",\"rev\":3,\"updatedAt\":30,\"createdAt\":1,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"Offline-Old\",\"instructions\":\"\",\"dirs\":[]}},\"owed\":[],\"met\":[]}")
+  core_leg.carry_presets(ch_st("st1"))
+  let _ = rt_leg.run_ready()
+  st_leg.answer("GET", "/presets/kept", 200, "{\"presetStationTargets\":true,\"records\":[{\"id\":\"pl\",\"owner\":\"u-alice\",\"rev\":2,\"updatedAt\":20,\"createdAt\":1,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"GPU\",\"instructions\":\"\",\"dirs\":[],\"stationLabels\":{\"gpu\":\"true\"}}]}")
+  let _ = rt_leg.run_ready()
+  let leg_state = core_leg.preset_state(CH_WS).unwrap_or(base_codec::Json::Null)
+  let pl_leg = present::cj_at(present::cj_at(leg_state, "records"), "pl")
+  ch_must(present::cj_true(leg_state, "presetStationTargets") && base_codec::json_stringify(present::cj_at(pl_leg, "stationLabels")) == "{\"gpu\":\"true\"}" && present::cj_text(pl_leg, "name") == Some("Offline-Old"), "legacy SQLite presetRecords preserves rev2 GPU: " + base_codec::json_stringify(pl_leg))
+  let mut put_leg = ""
+  for item in st_leg.asked {
+    if item.0 == "PUT" && item.1 == "/presets/kept" { put_leg = item.2.to_string() }
+  }
+  ch_must(put_leg.contains("\"stationLabels\":{\"gpu\":\"true\"}"), "PUT /presets/kept carries preserved GPU: " + put_leg)
+
+  // 1b) P1 #1: new SQLite presetRecords (with presetStationTargets:true) holding rev3 explicit clear clears rev2 GPU and PUTs cleared record
+  let rt_new = effect::Runtime::new()
+  let st_new = ChStation::new()
+  let core_new = ch_core(rt_new, st_new)
+  let _ = core_new.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(raw_ws), base_codec::json_int64(1000L)])
+  let _ = store::put_workspace_pref(core_new.db, CH_WS, "presetRecords", "{\"presetStationTargets\":true,\"records\":{\"pl\":{\"id\":\"pl\",\"owner\":\"u-alice\",\"rev\":3,\"updatedAt\":30,\"createdAt\":1,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"Cleared\",\"instructions\":\"\",\"dirs\":[]}},\"owed\":[],\"met\":[]}")
+  core_new.carry_presets(ch_st("st1"))
+  let _ = rt_new.run_ready()
+  st_new.answer("GET", "/presets/kept", 200, "{\"presetStationTargets\":true,\"records\":[{\"id\":\"pl\",\"owner\":\"u-alice\",\"rev\":2,\"updatedAt\":20,\"createdAt\":1,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"GPU\",\"instructions\":\"\",\"dirs\":[],\"stationLabels\":{\"gpu\":\"true\"}}]}")
+  let _ = rt_new.run_ready()
+  let new_state = core_new.preset_state(CH_WS).unwrap_or(base_codec::Json::Null)
+  let pl_new = present::cj_at(present::cj_at(new_state, "records"), "pl")
+  ch_must(present::cj_get(pl_new, "stationLabels").is_none() && present::cj_text(pl_new, "name") == Some("Cleared"), "new SQLite presetRecords explicit clear beats rev2 GPU: " + base_codec::json_stringify(pl_new))
+  let mut put_new = ""
+  for item in st_new.asked {
+    if item.0 == "PUT" && item.1 == "/presets/kept" { put_new = item.2.to_string() }
+  }
+  ch_must(put_new.contains("\"name\":\"Cleared\"") && !put_new.contains("stationLabels"), "PUT /presets/kept sends explicit clear without GPU: " + put_new)
+
+  // 1c) P1 #1: legacy ws:<ws>:preset without v field marks targetLegacy and upgrades to v:2 on /presets/others refresh
+  let rt_op = effect::Runtime::new()
+  let st_op = ChStation::new()
+  let core_op = ch_core(rt_op, st_op)
+  let _ = core_op.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(raw_ws), base_codec::json_int64(1000L)])
+  let old_kept = "{\"id\":\"po\",\"record\":{\"id\":\"po\",\"owner\":\"u-bob\",\"rev\":3,\"updatedAt\":30,\"createdAt\":1,\"createdBy\":\"ann@example.com\",\"home\":\"st1\",\"name\":\"Shared-Old\",\"instructions\":\"\",\"dirs\":[]}}"
+  core_op.choose_put("ws:" + CH_WS + ":preset", Some(search_decode(old_kept)))
+  core_op.read_other_presets_station(CH_WS, ch_st("st1"))
+  let _ = rt_op.run_ready()
+  st_op.answer("GET", "/presets/others", 200, "{\"presetStationTargets\":true,\"records\":[{\"id\":\"po\",\"owner\":\"u-bob\",\"rev\":2,\"updatedAt\":20,\"createdAt\":1,\"createdBy\":\"ann@example.com\",\"home\":\"st1\",\"name\":\"Shared-GPU\",\"instructions\":\"\",\"dirs\":[],\"stationLabels\":{\"gpu\":\"true\"}}]}")
+  let _ = rt_op.run_ready()
+  let kept_after = core_op.choose_record("ws:" + CH_WS + ":preset").unwrap_or(base_codec::Json::Null)
+  ch_must(
+    present::cj_num(kept_after, "v") == Some(2.0) &&
+    base_codec::json_stringify(present::cj_at(present::cj_at(kept_after, "record"), "stationLabels")) == "{\"gpu\":\"true\"}" &&
+    present::cj_text(present::cj_at(kept_after, "record"), "name") == Some("Shared-Old"),
+    "other_presets upgrades legacy selected preset to v:2 preserving GPU: " + base_codec::json_stringify(kept_after),
+  )
+
+  // 2) P1 #2: 4-tuple NewTarget (nt_rev, nt_gone, nt_at, nt_canon) 6-permutation merge through record_of
+  let d2 = search_decode("{\"id\":\"pg10\",\"owner\":\"u-1\",\"rev\":2,\"gone\":true,\"updatedAt\":10}")
+  let g2 = search_decode("{\"id\":\"pg10\",\"owner\":\"u-1\",\"rev\":2,\"updatedAt\":20,\"createdAt\":1,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"gpu\",\"instructions\":\"\",\"dirs\":[],\"stationLabels\":{\"gpu\":\"true\"}}")
+  let l3 = views::preset_mark_target_legacy(search_decode("{\"id\":\"pg10\",\"owner\":\"u-1\",\"rev\":3,\"updatedAt\":30,\"createdAt\":1,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"v3-old\",\"instructions\":\"\",\"dirs\":[]}"))
+  let step10 = fn(a : base_codec::Json, b : base_codec::Json) -> base_codec::Json {
+    let m = views::merge_preset_record_json(a, b, incoming_legacy=false)
+    if present::cj_true(m, "gone") { return m }
+    match views::record_of(m) {
+      Ok(r) => r
+      Err(e) => panic("record_of round10: " + e)
+    }
+  }
+  let perms10 : Array[Array[base_codec::Json]] = [
+    [d2, g2, l3], [d2, l3, g2],
+    [g2, d2, l3], [g2, l3, d2],
+    [l3, d2, g2], [l3, g2, d2],
+  ]
+  for i in 0..<perms10.length() {
+    let p = perms10[i]
+    let m = step10(step10(p[0], p[1]), p[2])
+    ch_must(
+      present::cj_num(m, "rev") == Some(3.0) &&
+      present::cj_text(m, "name") == Some("v3-old") &&
+      present::cj_get(m, "stationLabels").is_none() &&
+      present::cj_num(m, "targetRev") == Some(2.0) &&
+      present::cj_true(m, "targetGone") &&
+      present::cj_num(m, "targetAt") == Some(10.0),
+      "round10 perm " + i.to_string() + " mismatch: " + base_codec::json_stringify(m),
+    )
+  }
+
+  // 3) P1 #3: real cold restart with new core2 on same SQLite DB restores legacy autoMode:true row as AutoWhitelist (auto_empty, 0 POST /sessions)
+  let rt_r1 = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt_r1)
+  let db1 = match sql::Sql::open(sim_db.sh, "acct-r10-auto") { sql::SqlResult::Ok(d) => d; sql::SqlResult::Err(_) => panic("open db1") }
+  let st_r1 = ChStation::new()
+  let core_r1 = ch_core_db(rt_r1, st_r1, db1)
+  let _ = core_r1.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(raw_ws), base_codec::json_int64(1000L)])
+  let legacy_row = "{\"station\":\"" + ch_st("st1") + "\",\"title\":\"hi\",\"createdAt\":100,\"ask\":null,\"place\":{\"scope\":\"" + CH_WS + "\",\"station\":\"" + ch_st("st1") + "\",\"shown\":\"" + ch_st("st1") + "\",\"of\":\"new\",\"key\":\"new:leg-empty\",\"picked\":null,\"preview\":{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\"},\"autoMode\":true},\"made\":null,\"listed\":false,\"making\":true,\"queue\":[]}"
+  let _ = core_r1.db.run(sql_pending_put(), params=[base_codec::json_str("new:leg-empty"), base_codec::json_str(ch_st("st1")), base_codec::json_str(legacy_row)])
+
+  let rt_r2 = effect::Runtime::new()
+  let db2 = match sql::Sql::open(sim_db.sh, "acct-r10-auto") { sql::SqlResult::Ok(d) => d; sql::SqlResult::Err(_) => panic("open db2") }
+  let st_r2 = ChStation::new()
+  let core_r2 = ch_core_db(rt_r2, st_r2, db2)
+  let ov_off = "{\"accountSubsets\":true,\"counts\":{\"sessions\":1,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"p1\",\"name\":\"P1\",\"enabled\":true,\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}],\"autoChats\":{\"enabled\":false}}"
+  ch_overview(core_r2, "st1", ov_off)
+  ch_overview(core_r2, "st2", ov_off)
+  core_r2.local_outbox.load_pending_and_changing()
+  let op2 = match core_r2.local_outbox.pending_of("new:leg-empty") { Some(x) => x; None => panic("legacy row not reloaded on core2") }
+  core_r2.local_outbox.online = true
+  core_r2.local_outbox.dispatch_pending_chat(rt_r2, op2)
+  let _ = rt_r2.run_ready()
+  st_r2.answer("POST", "/scheduling/place", 200, "{\"ok\":true,\"mode\":\"off\"}")
+  let _ = rt_r2.run_ready()
+  let failed_msg = match core_r2.local_outbox.pending_of("new:leg-empty") { Some(x) => x.failed.unwrap_or(""); None => "" }
+  ch_must(failed_msg == i18n::tr("zh", "core-logic.choose.error.auto_empty"), "cold-restart AutoWhitelist refuses with auto_empty: " + failed_msg)
+  ch_must(st_r2.count("POST", "/sessions") == 0, "cold-restart AutoWhitelist sends 0 POST /sessions")
 }

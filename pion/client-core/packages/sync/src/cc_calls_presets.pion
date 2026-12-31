@@ -93,7 +93,7 @@ fn preset_made(base : base_codec::Json, p : base_codec::Json, dirs : Array[base_
   let mut raw = present::cj_with(base, "name", present::cj_at(p, "name"))
   raw = present::cj_with(raw, "dirs", base_codec::json_arr(dirs))
   raw = present::cj_with(raw, "instructions", match present::cj_get(p, "instructions") { Some(base_codec::Json::Str(s)) => base_codec::json_str(s); _ => base_codec::json_str("") })
-  raw = present::cj_without(present::cj_without(present::cj_without(present::cj_without(present::cj_without(present::cj_without(present::cj_without(present::cj_without(raw, "autoStation"), "allStations"), "stationLabels"), "station"), "stations"), "targetLegacy"), "targetRev"), "targetAt")
+  raw = present::cj_without(present::cj_without(present::cj_without(present::cj_without(present::cj_without(present::cj_without(present::cj_without(present::cj_without(present::cj_without(raw, "autoStation"), "allStations"), "stationLabels"), "station"), "stations"), "targetLegacy"), "targetRev"), "targetGone"), "targetAt")
   if present::cj_get(p, "stationLabels") is Some(lv) && !present::cj_none(lv) {
     raw = present::cj_with(raw, "stationLabels", lv)
   }
@@ -146,7 +146,8 @@ fn ClientCore::preset_keep(self : ClientCore, ws : String, r : base_codec::Json)
   }
   base_codec::json_obj_set(existing, rid, r)
   let kept = views::records_kept_json(base_codec::json_obj(existing))
-  match self.put_workspace_pref_soon(ws, "presetRecords", base_codec::json_stringify(present::cj_with(held, "records", kept))) {
+  let next_held = present::cj_with(present::cj_with(held, "records", kept), "presetStationTargets", base_codec::json_bool(true))
+  match self.put_workspace_pref_soon(ws, "presetRecords", base_codec::json_stringify(next_held)) {
     sql::SqlResult::Ok(_) => ()
     sql::SqlResult::Err(e) => return Err(unkept(e.to_string()))
   }

@@ -1012,7 +1012,7 @@ fn ClientCore::place_pending_chat(self : ClientCore, op : PendingChatOp, pa : ba
     _ => match choose_picked_of(picked) {
       Some((p, _)) if !(present::preset_station_target(p) is present::StationTarget::Unrestricted) => Some(present::preset_station_target(p))
       _ => if auto_mode {
-        Some(present::StationTarget::Unrestricted)
+        Some(present::StationTarget::AutoWhitelist)
       } else {
         Some(present::StationTarget::Single(present::choose_station_id(shown_st)))
       }

@@ -787,9 +787,10 @@ test "session stations round4: legacy PUT /presets/:id, second station targetLeg
   for i in 0..<perms_h.length() {
     let p = perms_h[i]
     let m = step_h(step_h(p[0], p[1]), p[2])
+    let lbls = preset_labels_bound(m)
     debug_assert(
       record_rev(m) == 2L && record_at(m) == 30L && field(m, "name") == "v2-old" &&
-      preset_labels_bound(m).length() == 1 && json_count(prop(m, "targetAt"), 0L) == Some(20L),
+      lbls.length() == 1 && lbls[0].0 == "gpu" && lbls[0].1 == "true" && json_count(prop(m, "targetAt"), 0L) == Some(20L),
       "host perm " + i.to_string() + " failed: " + base_codec::json_stringify(m),
     )
   }
@@ -827,6 +828,48 @@ test "session stations round4: legacy PUT /presets/:id, second station targetLeg
   debug_assert(is_gone_record(gm) && prop(gm, "stationLabels") is Null && prop(gm, "targetLegacy") is Null && prop(gm, "targetRev") is Null && prop(gm, "targetAt") is Null, "host gone win returns 5 canonical fields")
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir_leg)
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir_new)
+
+  // 5f) Round 10 P1 #2: 4-tuple NewTarget (nt_rev, nt_gone, nt_at, nt_canon) 6-permutation merge via preset_record_of + preset_of
+  let d2 = base_codec::json_obj([
+    ("id", base_codec::json_str("pg10")), ("owner", base_codec::json_str("u-1")),
+    ("rev", base_codec::json_int64(2L)), ("gone", base_codec::json_bool(true)), ("updatedAt", base_codec::json_int64(10L)),
+  ])
+  let g2 = base_codec::json_obj([
+    ("id", base_codec::json_str("pg10")), ("name", base_codec::json_str("gpu")), ("instructions", base_codec::json_str("")),
+    ("dirs", base_codec::json_arr([])), ("stationLabels", base_codec::json_obj([("gpu", base_codec::json_str("true"))])),
+    ("createdBy", base_codec::json_str("lin@example.com")), ("createdAt", base_codec::json_int64(1L)),
+    ("updatedAt", base_codec::json_int64(20L)), ("owner", base_codec::json_str("u-1")),
+    ("rev", base_codec::json_int64(2L)), ("home", base_codec::json_str("st1")),
+  ])
+  let l3 = preset_mark_target_legacy(base_codec::json_obj([
+    ("id", base_codec::json_str("pg10")), ("name", base_codec::json_str("v3-old")), ("instructions", base_codec::json_str("")),
+    ("dirs", base_codec::json_arr([])), ("createdBy", base_codec::json_str("lin@example.com")), ("createdAt", base_codec::json_int64(1L)),
+    ("updatedAt", base_codec::json_int64(30L)), ("owner", base_codec::json_str("u-1")),
+    ("rev", base_codec::json_int64(3L)), ("home", base_codec::json_str("st1")),
+  ]))
+  let step10_h = fn(a : base_codec::Json, b : base_codec::Json) -> base_codec::Json {
+    let m = merge_preset_record(a, b, incoming_legacy=false)
+    if is_gone_record(m) { return m }
+    let r = match preset_record_of(m) { Ok(x) => x; Err(e) => panic("preset_record_of round10: " + e) }
+    match preset_of(r, "st1") { Some(x) => x; None => panic("preset_of round10 None") }
+  }
+  let perms10_h : Array[Array[base_codec::Json]] = [
+    [d2, g2, l3], [d2, l3, g2],
+    [g2, d2, l3], [g2, l3, d2],
+    [l3, d2, g2], [l3, g2, d2],
+  ]
+  for i in 0..<perms10_h.length() {
+    let p = perms10_h[i]
+    let m = step10_h(step10_h(p[0], p[1]), p[2])
+    debug_assert(
+      record_rev(m) == 3L && field(m, "name") == "v3-old" &&
+      preset_labels_bound(m).length() == 0 &&
+      json_count(prop(m, "targetRev"), 0L) == Some(2L) &&
+      (prop(m, "targetGone") is Bool(true)) &&
+      json_count(prop(m, "targetAt"), 0L) == Some(10L),
+      "host round10 perm " + i.to_string() + " failed: " + base_codec::json_stringify(m),
+    )
+  }
 
   // 6) Round 5 P1 #4: sched_chat_named with explicit_station=false preserves auto-placed remote scope
   let auto_args = sched_chat_named(base_codec::json_obj([("preset", base_codec::json_str("p-lbl"))]), "st2", explicit_station=false)

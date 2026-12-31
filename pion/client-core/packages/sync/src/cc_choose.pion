@@ -1136,6 +1136,7 @@ fn ClientCore::choose_presets_kept(self : ClientCore, ws : String) -> Option[Cho
   if !present::cj_is_obj(raw) {
     return None
   }
+  let raw = normalized_presets(raw)
   let records = if present::cj_is_obj(present::cj_at(raw, "records")) { present::cj_fields(present::cj_at(raw, "records")) } else { [] }
   let first : Map[String, Int] = Map::new()
   let live : Array[Int] = []

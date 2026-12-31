@@ -282,24 +282,50 @@ fn ClientCore::station_send_reply_k(
   true
 }
 
-/// Older clients counted missing routes as meetings. Recheck only those stations, keeping project progress.
-/// The next ordinary write drops `before`; opening a workspace alone writes nothing.
+/// Older clients counted missing routes as meetings and lacked `presetStationTargets`.
+/// Normalize on read; the next ordinary write drops `before` and sets `presetStationTargets: true`.
 fn normalized_presets(held : base_codec::Json) -> base_codec::Json {
-  if present::cj_get(held, "before").is_none() {
+  let has_before = present::cj_get(held, "before").is_some()
+  let legacy_doc = !(present::cj_true(held, "presetStationTargets"))
+  if !has_before && !legacy_doc {
     return held
   }
-  let before = present::ch_strings(present::cj_arr(held, "before"))
-  let mut out = present::cj_without(held, "before")
-  for key in ["met", "metStars"] {
-    let ids = present::ch_strings(present::cj_arr(held, key))
-    let kept : Array[String] = []
-    for id in ids {
-      if !present::ch_has(before, id) {
-        kept.push(id)
+  let mut out = if has_before {
+    let before = present::ch_strings(present::cj_arr(held, "before"))
+    let mut cleaned = present::cj_without(held, "before")
+    for key in ["met", "metStars"] {
+      let ids = present::ch_strings(present::cj_arr(held, key))
+      let kept : Array[String] = []
+      for id in ids {
+        if !present::ch_has(before, id) {
+          kept.push(id)
+        }
+      }
+      if kept.length() != ids.length() {
+        cleaned = present::cj_with(cleaned, key, present::ch_str_arr(kept))
       }
     }
-    if kept.length() != ids.length() {
-      out = present::cj_with(out, key, present::ch_str_arr(kept))
+    cleaned
+  } else {
+    held
+  }
+  if legacy_doc {
+    match present::cj_get(out, "records") {
+      Some(base_codec::Json::Obj(fs)) => {
+        let marked : Array[(String, base_codec::Json)] = []
+        let mut changed = false
+        for kv in fs {
+          let next_r = views::preset_mark_target_legacy(kv.1)
+          if views::preset_is_target_legacy(next_r) != views::preset_is_target_legacy(kv.1) {
+            changed = true
+          }
+          marked.push((kv.0, next_r))
+        }
+        if changed {
+          out = present::cj_with(out, "records", base_codec::json_obj(marked))
+        }
+      }
+      _ => ()
     }
   }
   out
@@ -355,7 +381,8 @@ fn ClientCore::stars_mark_many(self : ClientCore, ws : String, ids : Array[Strin
 
 fn ClientCore::write_preset_state(self : ClientCore, ws : String, held : base_codec::Json) -> Unit {
   if !self.choose_ws_held(ws) { return }
-  let _ = self.put_workspace_pref_soon_staged(ws, "presetRecords", base_codec::json_stringify(held))
+  let marked = present::cj_with(held, "presetStationTargets", base_codec::json_bool(true))
+  let _ = self.put_workspace_pref_soon_staged(ws, "presetRecords", base_codec::json_stringify(marked))
 }
 
 /// `starsHeld` of what is kept (`ws:<ws>:liked`) as a star map: a list from before as each starred once; none where

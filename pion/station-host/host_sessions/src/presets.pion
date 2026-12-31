@@ -66,6 +66,9 @@ fn preset_of(v : base_codec::Json, me : String) -> Option[base_codec::Json] {
   match json_count(prop(v, "targetRev"), 0L) {
     Some(tr) if tr < json_count(prop(v, "rev"), 1L).unwrap_or(1L) => {
       out.push(("targetRev", base_codec::json_int64(tr)))
+      if prop(v, "targetGone") is Bool(true) {
+        out.push(("targetGone", base_codec::json_bool(true)))
+      }
       if tr > 0L {
         match json_count(prop(v, "targetAt"), 0L) {
           Some(ta) => out.push(("targetAt", base_codec::json_int64(ta)))
@@ -121,7 +124,7 @@ fn preset_record(at : PresetsAt, p : base_codec::Json) -> base_codec::Json {
     dirs.push(base_codec::json_obj([("path",prop(d,"path")),("repo",prop(d,"repo")),("station",match prop(d,"station") { Str(s) if s != "" => base_codec::json_str(s); _ => base_codec::json_str(at.address) })]))
   }
   let out : Array[(String,base_codec::Json)] = [("id",prop(p,"id")),("name",prop(p,"name")),("dirs",base_codec::json_arr(dirs)),("instructions",prop(p,"instructions"))]
-  for k in ["allStations","autoStation","stationLabels","station","stations","model","targetLegacy","targetRev","targetAt"] { match base_codec::json_get(p,k) { Some(v) => out.push((k,v)); None => () } }
+  for k in ["allStations","autoStation","stationLabels","station","stations","model","targetLegacy","targetRev","targetGone","targetAt"] { match base_codec::json_get(p,k) { Some(v) => out.push((k,v)); None => () } }
   for k in ["createdBy","createdAt","updatedAt","owner","rev","home"] { out.push((k,prop(p,k))) }
   base_codec::json_obj(out)
 }
