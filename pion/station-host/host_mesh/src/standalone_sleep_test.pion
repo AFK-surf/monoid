@@ -1184,11 +1184,38 @@ test "standalone sleep: half-received POST frame and in-flight async replies blo
   debug_assert(!p.standalone_idle(), "discarding stream blocks sleep")
   let _ = p.members.discarding.remove(20L)
 
-  // Once cleared, sleeps after a fresh idle_ms window.
+  // Passive stream 25s keepalive writes defer final commit without erasing idle_since (not foreground busy);
+  // non-passive stream writes block both standalone_idle and standalone_foreground_busy.
+  p.members.streams.set(31L, ss_dummy_passive_stream(10L, 2L))
+  for step in [
+    MemberStep::StreamZstdOpen(31L),
+    MemberStep::StreamZstdPush(31L, false),
+    MemberStep::StreamWrite(31L),
+    MemberStep::StreamEnd(31L),
+  ] {
+    p.members.calls.set(-98L, MemberCall::{ conn: 10L, step })
+    debug_assert(!p.standalone_idle() && !p.standalone_foreground_busy(), "passive stream write defers without foreground busy")
+    let _ = p.members.calls.remove(-98L)
+  }
+  p.members.streams.set(32L, MemberStream::{ ..ss_dummy_passive_stream(10L, 3L), passive: false })
+  p.members.calls.set(-97L, MemberCall::{ conn: 10L, step: StreamWrite(32L) })
+  debug_assert(!p.standalone_idle() && p.standalone_foreground_busy(), "non-passive stream write is foreground busy")
+  let _ = p.members.calls.remove(-97L)
+  let _ = p.members.streams.remove(32L)
+
+  // Once non-passive work clears, a sample tick colliding with a passive keepalive write preserves idle_since.
   p.hub_answers_tick(3000L, 103L)
   debug_assert(slept.load() == 0, "restarts idle_since after POST and replies clear")
+  p.members.calls.set(-96L, MemberCall::{ conn: 10L, step: StreamWrite(31L) })
   p.hub_answers_tick(4000L, 104L)
-  debug_assert(slept.load() == 1, "sleeps after fresh idle_ms")
+  debug_assert(slept.load() == 0, "defers sleep commit while passive keepalive write is in flight")
+  match p.hub.standalone_sleep {
+    Some(st) => debug_assert(st.idle_since == Some(3000L), "passive keepalive StreamWrite preserves idle_since")
+    None => panic("expected standalone_sleep armed")
+  }
+  let _ = p.members.calls.remove(-96L)
+  p.hub_answers_tick(5000L, 105L)
+  debug_assert(slept.load() == 1, "sleeps on next tick after passive keepalive write finishes")
 }
 
 test "standalone sleep: plain local station keeps open door and passive stream awake" (w : World) {

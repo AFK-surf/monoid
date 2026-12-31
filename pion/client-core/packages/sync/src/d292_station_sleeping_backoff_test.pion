@@ -182,7 +182,6 @@ test "d292: openBi sleeping close with link_uid 0 backs off to OFFLINE_RETRY_MS 
 test "d292: late sleeping close from link A never overrides link B 426 refusal" {
   let env = d284_env(false)
   env.ev.serving_link_getter = Some(fn() -> (Int, Int64) { (99, 1L) })
-  env.ev.woke.last_stream_link_uid = 99
   let finish = env.streams[0]
   finish(effect::Exit::Failed(effect::EffectError::Custom("events stream status 426: station_too_old")))
   let _ = env.rt.run_ready()
@@ -193,7 +192,7 @@ test "d292: late sleeping close from link A never overrides link B 426 refusal" 
   env.ev.woke.hub_sleeping = true
   env.ev.woke.sleeping_link_uid = 42
   env.ev.woke.sleeping_seq += 1
-  let out = env.ev.resolve_sleeping_end(false, 99, 0, Some(effect::EffectError::Custom("events stream status 426: station_too_old")))
+  let out = env.ev.resolve_sleeping_end(false, 99, 0, 0, Some(effect::EffectError::Custom("events stream status 426: station_too_old")))
   d284_must(!env.ev.woke.hub_sleeping && env.ev.woke.sleeping_link_uid == 0, "426 clears stale sleeping state")
   d284_must(match out { Some(effect::EffectError::Custom("events stream status 426: station_too_old")) => true; _ => false }, "426 error preserved")
 }
@@ -218,7 +217,6 @@ test "d292: late chunk after same link closes to uid 0 is not treated as ENDED_R
   let receive = env.chunks[0]
   receive(": ping\n\n".to_bytes())
   let _ = env.rt.run_ready()
-  d284_must(env.ev.woke.last_stream_link_uid == 42, "bound link uid recorded")
   uid_box[0] = 0
   receive(": late\n\n".to_bytes())
   let _ = env.rt.run_ready()
@@ -269,4 +267,86 @@ test "d292: drive_watch_sleeping matches sleeping errors and ClientCore skips sl
   rt.advance(DRIVE_WATCH_AGAIN_MAX_MS * 2)
   let _ = rt.run_ready()
   d284_must(calls[0] == 1, "station_sleeping response stops 1s-30s drive/watch polling")
+}
+
+test "d292: new link B sleeping during admission after A opened enters 600s, and recovery beats stale EOF" {
+  // (a) A (42) opened and closed; B (99) is in admission (opened=false, cur=0) and reports station_sleeping.
+  let env = d284_env(true)
+  let uid_box = [42]
+  env.ev.serving_link_getter = Some(fn() -> (Int, Int64) { (uid_box[0], 1L) })
+  let r0 = env.chunks[0]
+  r0(": ping\n\n".to_bytes())
+  let _ = env.rt.run_ready()
+  uid_box[0] = 0
+  let f0 = env.streams[0]
+  f0(effect::Exit::Failed(effect::EffectError::Custom("cut")))
+  let _ = env.rt.run_ready()
+  env.ev.note_wake(env.rt, 1, true, wake_offline=true)
+  let _ = env.rt.run_ready()
+  d284_must(env.streams.length() == 2, "link B attempt started")
+  env.ev.note_station_sleeping(99)
+  let f1 = env.streams[1]
+  f1(effect::Exit::Failed(effect::EffectError::Custom("credential_closed")))
+  let _ = env.rt.run_ready()
+  d284_must(env.ev.woke.hub_sleeping && d284_wait(env) == OFFLINE_RETRY_MS, "link B admission sleeping close enters OFFLINE_RETRY_MS even after A opened")
+
+  // (b) Sleep signal -> recovery (offline->online or note_answered) -> stale old EOF must NOT re-sleep 600s.
+  for via_online in [true, false] {
+    let e2 = d284_env(true)
+    e2.ev.set_cloud_online(false)
+    let f = e2.streams[0]
+    e2.ev.note_station_sleeping(42)
+    if via_online {
+      e2.ev.set_cloud_online(true)
+    } else {
+      e2.ev.note_answered(e2.rt.now() + 1L)
+    }
+    f(effect::Exit::Failed(mesh::MeshError::new("mesh", "cut", cause="connection closed: station_sleeping", kind="cut").to_effect_error()))
+    let _ = e2.rt.run_ready()
+    d284_must(!e2.ev.woke.hub_sleeping, "stale EOF after recovery must not restore hub_sleeping")
+    let w = d284_wait(e2)
+    d284_must(w > 0 && w < OFFLINE_RETRY_MS, "stale EOF after recovery keeps short backoff, got " + w.to_string())
+  }
+
+  // (c) OpenBi sleep (uid=0) cleared by recovery before EOF must not re-sleep 600s.
+  let e3 = d284_env(false)
+  let f3 = e3.streams[0]
+  e3.ev.note_station_sleeping(0)
+  e3.ev.note_answered(e3.rt.now() + 1L)
+  f3(effect::Exit::Failed(mesh::MeshError::new("mesh", "unreached", cause="connection closed: station_sleeping", kind="unreached").to_effect_error()))
+  let _ = e3.rt.run_ready()
+  d284_must(!e3.ev.woke.hub_sleeping && d284_wait(e3) < OFFLINE_RETRY_MS, "stale openBi EOF after recovery must not re-sleep 600s")
+}
+
+test "d292: late first chunk after link dropped to uid 0 does not publish Connected or clear hub_sleeping" {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim.sh, "acct-late-first") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("sql open failed")
+  }
+  let chunks : Array[(Bytes) -> Unit] = []
+  let streams : Array[(effect::Exit[Unit]) -> Unit] = []
+  let tr = StationTransport::{
+    request_k: fn(_ : String, _ : String, _ : Array[(String, String)], _ : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    },
+    stream_k: fn(_ : String, _ : Array[(String, String)], on_chunk : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      chunks.push(on_chunk)
+      streams.push(k)
+    },
+  }
+  let uid_box = [42]
+  let ev = StationEvents::new(D284_WS, D284_WS + "/st1", db, outbox::FrameOutbox::new(fn() -> Unit {}), tr)
+  ev.serving_link_getter = Some(fn() -> (Int, Int64) { (uid_box[0], 1L) })
+  ev.start(rt)
+  let _ = rt.run_ready()
+  uid_box[0] = 0
+  ev.note_station_sleeping(42)
+  let c0 = chunks[0]
+  c0(": ping\n\n".to_bytes())
+  let _ = rt.run_ready()
+  d284_must(ev.link.state != "online", "late first chunk with uid 0 must not publish online")
+  d284_must(ev.woke.hub_sleeping, "late first chunk with uid 0 must not clear hub_sleeping")
+  d284_must(streams.length() == 1 && d284_wait(D284Env::{ rt, ev, chunks, streams }) == OFFLINE_RETRY_MS, "aborted stream keeps OFFLINE_RETRY_MS wait")
 }

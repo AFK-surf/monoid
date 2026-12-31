@@ -225,7 +225,7 @@ pub fn StationEvents::note_hub_serves_again(self : StationEvents) -> Unit {
 /// reconnecting `/events` stream backs off to `OFFLINE_RETRY_MS` instead of immediately redialing.
 pub fn StationEvents::note_station_sleeping(self : StationEvents, link_uid : Int) -> Unit {
   let cur = self.current_serving_link_uid()
-  if link_uid != 0 && ((cur != 0 && cur != link_uid) || (self.woke.last_stream_link_uid != 0 && self.woke.last_stream_link_uid != link_uid)) {
+  if link_uid != 0 && cur != 0 && cur != link_uid {
     return
   }
   if self.link.state == "error" {
@@ -234,6 +234,9 @@ pub fn StationEvents::note_station_sleeping(self : StationEvents, link_uid : Int
   self.woke.hub_sleeping = true
   self.woke.sleeping_link_uid = link_uid
   self.woke.sleeping_seq += 1
+  if link_uid == 0 {
+    self.woke.open_bi_sleeping_seq += 1
+  }
   self.woke.answered_at = None
   if self.woke.waiting.is_some() {
     self.woke.waiting_offline = true
@@ -249,6 +252,7 @@ fn StationEvents::resolve_sleeping_end(
   opened : Bool,
   stream_link_uid : Int,
   sleeping_seq_before : Int,
+  open_bi_seq_before : Int,
   err : Option[effect::EffectError],
 ) -> Option[effect::EffectError] {
   match err {
@@ -259,22 +263,21 @@ fn StationEvents::resolve_sleeping_end(
     }
     _ => ()
   }
-  let same_or_open_bi = self.woke.sleeping_seq != sleeping_seq_before && (
-    self.woke.sleeping_link_uid == 0 ||
-    stream_link_uid == 0 ||
-    self.woke.sleeping_link_uid == stream_link_uid
+  let closed_asleep = self.woke.hub_sleeping && (
+    (self.woke.open_bi_sleeping_seq != open_bi_seq_before && self.woke.sleeping_link_uid == 0) ||
+    (self.woke.sleeping_link_uid != 0 && (
+      (stream_link_uid != 0 && self.woke.sleeping_link_uid == stream_link_uid) ||
+      (!opened && self.woke.sleeping_seq != sleeping_seq_before)
+    ))
   )
-  let same_link_before = self.woke.sleeping_link_uid != 0 &&
-  stream_link_uid != 0 &&
-  self.woke.sleeping_link_uid == stream_link_uid
-  let sleeping = same_or_open_bi || same_link_before || (!opened && station_sleeping(err))
+  let sleeping = closed_asleep || (!opened && station_sleeping(err))
   self.woke.hub_sleeping = sleeping
   if sleeping {
     self.woke.answered_at = None
   } else {
     self.woke.sleeping_link_uid = 0
   }
-  if (same_or_open_bi || same_link_before) && !station_sleeping(err) {
+  if closed_asleep && !station_sleeping(err) {
     Some(effect::EffectError::Custom("station_sleeping"))
   } else {
     err

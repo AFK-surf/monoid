@@ -500,7 +500,7 @@ fn ask_asleep_cloud(
   }
   let cur_addr = resolve_direct_station_addr(sess, ws, station, station_addr)
   call.station_addr = cur_addr
-  if sess.core.link_up(cur_addr) || !direct_wake_still_valid(sess, key, ws, station, call, epoch, ws_auth_gen) {
+  if (sess.core.link_up(cur_addr) && !sess.core.station_is_sleeping(cur_addr)) || !direct_wake_still_valid(sess, key, ws, station, call, epoch, ws_auth_gen) {
     asleep_answered(dev, key, call, None)
     return
   }
@@ -527,7 +527,7 @@ fn ask_asleep_cloud(
       }
       let cur_addr = resolve_direct_station_addr(sess, ws, station, station_addr)
       call.station_addr = cur_addr
-      if sess.core.link_up(cur_addr) || !direct_wake_still_valid(sess, key, ws, station, call, epoch, ws_auth_gen) {
+      if (sess.core.link_up(cur_addr) && !sess.core.station_is_sleeping(cur_addr)) || !direct_wake_still_valid(sess, key, ws, station, call, epoch, ws_auth_gen) {
         asleep_answered(dev, key, call, None)
         return
       }
@@ -602,7 +602,7 @@ fn ask_asleep_cloud(
       let cur_addr = resolve_direct_station_addr(sess, ws, station, station_addr)
       call.station_addr = cur_addr
       direct_wake_still_valid(sess, key, ws, station, call, epoch, ws_auth_gen) &&
-      !sess.core.link_up(cur_addr) &&
+      !(sess.core.link_up(cur_addr) && !sess.core.station_is_sleeping(cur_addr)) &&
       sess.sh.rt.now() < until
     },
     timeout_ms=Some(req_timeout),

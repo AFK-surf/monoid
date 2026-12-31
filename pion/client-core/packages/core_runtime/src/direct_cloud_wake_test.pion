@@ -661,3 +661,125 @@ test "direct cloud wake: explicit user send triggers one deduped wake; backgroun
   runtime_integration_must(sess.wakes == wakes_before + 1, "running wake reconnects station once")
   runtime_integration_must(sess.core.station_cards.direct_woken.contains(st1), "direct_woken recorded after user send wake")
 }
+
+test "direct cloud wake: sleeping pending, first-send, retry, pre-EOF online send, and secondary slot wake; non-managed ignores sleeping" {
+  // 1) Pre-EOF online send (station_sleeping received while link.state is still online) + queued message dispatches after wake.
+  let (h, sess) = dcw_session(dcw_platform_auto)
+  let st1 = IT_WS1 + "/st1"
+  let sent_paths : Array[String] = []
+  let stream_chunks : Array[(Bytes) -> Unit] = []
+  let stream_ends : Array[(effect::Exit[Unit]) -> Unit] = []
+  let tr = sync::StationTransport::{
+    request_k: fn(m : String, p : String, _ : Array[(String, String)], _ : Bytes, k : (effect::Exit[sync::HttpReply]) -> Unit) -> Unit {
+      sent_paths.push(m + " " + p)
+      k(effect::Exit::Succeeded(sync::HttpReply::{ status: 200, headers: [], body: "{\"id\":\"m1\",\"seq\":1}".to_bytes() }))
+    },
+    stream_k: fn(_ : String, _ : Array[(String, String)], on_chunk : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      stream_chunks.push(on_chunk)
+      stream_ends.push(k)
+    },
+  }
+  sess.core.attach_station_transport(st1, tr, workspace=IT_WS1)
+  let ev = match sess.core.station_events(st1) { Some(e) => e; None => panic("missing station events") }
+  ev.start(h.rt)
+  let _ = h.rt.run_ready()
+  let c0 = stream_chunks[0]
+  c0(": ping\n\n".to_bytes())
+  let _ = h.rt.run_ready()
+  runtime_integration_must(ev.link.state == "online", "stream initially online")
+  ev.note_station_sleeping(11)
+  runtime_integration_must(ev.link.state == "online" && ev.is_sleeping(), "pre-EOF window: still online locally but marked sleeping")
+  send(h, sess, "{\"id\":310,\"call\":\"chat.send\",\"params\":{\"station\":\"" + st1 + "\",\"thread\":7,\"text\":\"wake pre-eof\"}}")
+  let _ = h.rt.run_ready()
+  let pre_eof_req = dcw_take(h, "st1")
+  let f0 = stream_ends[0]
+  f0(effect::Exit::Failed(effect::EffectError::Custom("station_sleeping")))
+  let _ = h.rt.run_ready()
+  h.reply(pre_eof_req, 200, "{\"status\":\"running\"}")
+  let _ = h.rt.run_ready()
+  runtime_integration_must(stream_chunks.length() >= 2, "reconnect opened new stream after wake")
+  let c1 = stream_chunks[stream_chunks.length() - 1]
+  c1(": ping\n\n".to_bytes())
+  let _ = h.rt.run_ready()
+  sess.core.local_outbox.flush_station_offline(h.rt, st1)
+  let _ = h.rt.run_ready()
+  let mut saw_msg_post = false
+  for sp in sent_paths {
+    if sp.contains("/threads/7/messages") { saw_msg_post = true }
+  }
+  runtime_integration_must(saw_msg_post, "queued message actually dispatched after wake, saw: " + sent_paths.join(","))
+
+  // 2) pending chat, first-send, and retry exits all trigger direct cloud wake (deduped while in flight).
+  for kind in [0, 1, 2] {
+    let (hk, sk) = dcw_session(dcw_platform_auto)
+    let ends_k : Array[(effect::Exit[Unit]) -> Unit] = []
+    let tr_k = sync::StationTransport::{
+      request_k: fn(_ : String, _ : String, _ : Array[(String, String)], _ : Bytes, k : (effect::Exit[sync::HttpReply]) -> Unit) -> Unit {
+        k(effect::Exit::Failed(effect::EffectError::Custom("station_sleeping")))
+      },
+      stream_k: fn(_ : String, _ : Array[(String, String)], _ : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+        ends_k.push(k)
+      },
+    }
+    sk.core.attach_station_transport(st1, tr_k, workspace=IT_WS1)
+    let ev_k = match sk.core.station_events(st1) { Some(e) => e; None => panic("missing events") }
+    ev_k.start(hk.rt)
+    let _ = hk.rt.run_ready()
+    ev_k.note_station_sleeping(12)
+    let ek = ends_k[0]
+    ek(effect::Exit::Failed(effect::EffectError::Custom("station_sleeping")))
+    let _ = hk.rt.run_ready()
+    if kind == 0 {
+      let _ = sk.core.local_outbox.create_pending_chat(hk.rt, "new:p1", "Pending", hk.rt.now(), station=Some(st1))
+      send(hk, sk, "{\"id\":320,\"call\":\"chat.send\",\"params\":{\"station\":\"" + st1 + "\",\"session\":\"new:p1\",\"text\":\"hi pending\"}}")
+    } else if kind == 1 {
+      send(hk, sk, "{\"id\":321,\"call\":\"chat.send\",\"params\":{\"station\":\"" + st1 + "\",\"session\":\"sess-first\",\"text\":\"hi first\"}}")
+    } else {
+      let _ = sk.core.local_outbox.send_message(hk.rt, 7, "rk-1", "a@example.com", "retry me", hk.rt.now(), station=Some(st1))
+      send(hk, sk, "{\"id\":322,\"call\":\"chat.retry\",\"params\":{\"station\":\"" + st1 + "\",\"thread\":7,\"id\":\"rk-1\"}}")
+    }
+    let _ = hk.rt.run_ready()
+    let rk = dcw_take(hk, "st1")
+    hk.reply(rk, 200, "{\"status\":\"running\"}")
+    let _ = hk.rt.run_ready()
+  }
+
+  // 3) Secondary slot wired through wire_core_session_hooks gets on_wake_asleep.
+  let (hs, primary) = dcw_session(dcw_platform_auto)
+  let _ = primary
+  let slot_h = Harness::new()
+  let slot = signed_in_session(slot_h)
+  wire_core_session_hooks(slot)
+  runtime_integration_must(slot.core.station_cards.on_wake_asleep.is_some(), "wire_core_session_hooks installs on_wake_asleep for every slot")
+  let _ = hs
+
+  // 4) Non-managed local macOS station ignores on_station_sleeping so dark wake keeps fast reconnect.
+  let (_hl, sl) = dcw_session("[]")
+  let cfg_local = station_mesh_config(sl, station_mesh_of(sl), IT_WS1, st1, "peer-local", [], IT_WS1)
+  let tr_local = sync::StationTransport::{
+    request_k: fn(_ : String, _ : String, _ : Array[(String, String)], _ : Bytes, k : (effect::Exit[sync::HttpReply]) -> Unit) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    },
+    stream_k: fn(_ : String, _ : Array[(String, String)], _ : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    },
+  }
+  sl.core.attach_station_transport(st1, tr_local, workspace=IT_WS1)
+  match cfg_local.on_station_sleeping {
+    Some(cb) => cb(77)
+    None => panic("expected on_station_sleeping hook")
+  }
+  let ev_local = match sl.core.station_events(st1) { Some(e) => e; None => panic("missing local events") }
+  runtime_integration_must(!ev_local.is_sleeping(), "non-managed local station ignores station_sleeping dark-wake close")
+
+  // Managed platform cloud station still accepts on_station_sleeping.
+  let (_hm, sm_sess) = dcw_session(dcw_platform_auto)
+  let cfg_cloud = station_mesh_config(sm_sess, station_mesh_of(sm_sess), IT_WS1, st1, "peer-cloud", [], IT_WS1)
+  sm_sess.core.attach_station_transport(st1, tr_local, workspace=IT_WS1)
+  match cfg_cloud.on_station_sleeping {
+    Some(cb) => cb(88)
+    None => panic("expected on_station_sleeping hook for cloud station")
+  }
+  let ev_cloud = match sm_sess.core.station_events(st1) { Some(e) => e; None => panic("missing cloud events") }
+  runtime_integration_must(ev_cloud.is_sleeping(), "managed cloud station accepts station_sleeping")
+}

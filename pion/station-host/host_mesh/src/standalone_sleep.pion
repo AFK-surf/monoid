@@ -160,7 +160,14 @@ fn Plane::standalone_non_peer_busy(self : Plane, include_passive_asked : Bool = 
   for cid in self.members.calls.keys() {
     match self.members.calls.get(cid) {
       Some(c) => match c.step {
-        ZstdWhole(_, _, _, _) | AnswerWrite(_) | AnswerEnd(_) | StreamZstdOpen(_) | StreamZstdPush(_, _) | StreamWrite(_) | StreamEnd(_) | DiscardRead(_) => return true
+        ZstdWhole(_, _, _, _) | AnswerWrite(_) | AnswerEnd(_) | DiscardRead(_) => return true
+        StreamZstdOpen(tok) | StreamZstdPush(tok, _) | StreamWrite(tok) | StreamEnd(tok) => {
+          let passive = match self.members.streams.get(tok) {
+            Some(st) => st.passive
+            None => false
+          }
+          if include_passive_asked || !passive { return true }
+        }
         _ => ()
       }
       None => ()

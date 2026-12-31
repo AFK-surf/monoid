@@ -131,7 +131,7 @@ fn drive_watch_refused(why : String) -> Bool {
   }
 }
 
-fn ClientCore::station_is_sleeping(self : ClientCore, st : String) -> Bool {
+pub fn ClientCore::station_is_sleeping(self : ClientCore, st : String) -> Bool {
   match self.station_events(st) {
     Some(ev) => ev.woke.hub_sleeping
     None => false

@@ -461,9 +461,23 @@ fn station_mesh_config(
     }),
     on_station_sleeping=Some(fn(link_uid : Int) -> Unit {
       if current() {
-        match core_ref.station_events(target_st) {
-          Some(ev) => ev.note_station_sleeping(link_uid)
-          None => ()
+        let sid = if target_st.starts_with(target_ws + "/") {
+          target_st.slice(target_ws.length() + 1, target_st.length())
+        } else {
+          target_st
+        }
+        let managed_sleeps = match core_ref.managed_station_entry(target_ws, sid) {
+          Some(item) => match base_codec::json_get(item, "sleep_mode") {
+            Some(base_codec::Json::Str("always_on")) => false
+            _ => true
+          }
+          None => false
+        }
+        if managed_sleeps {
+          match core_ref.station_events(target_st) {
+            Some(ev) => ev.note_station_sleeping(link_uid)
+            None => ()
+          }
         }
       }
     }),

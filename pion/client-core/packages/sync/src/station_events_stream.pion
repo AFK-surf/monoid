@@ -778,7 +778,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
   let mut marked_connected = false
   // (whether it opened, read where it ended: `link.ts` `opened`)
   let opened_box : Array[Bool] = [false]
-  let sleeping_seq_before = self.woke.sleeping_seq
+  let (sleeping_seq_before, open_bi_seq_before) = (self.woke.sleeping_seq, self.woke.open_bi_sleeping_seq)
   let opened_at : Array[Int64] = [-1L]
   let snapshotted : Array[Bool] = [false]
   let since_before = self.cursor.since()
@@ -885,7 +885,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
       self.drop_pending_open(pending_no)
       if opened_at[0] < 0L { opened_at[0] = rt.now() }
       // (the link it opened on, as its head came: one held from before it was asked is the link it replaced)
-      if !hub_watched[0] { stream_link_uid_box[0] = self.opened_stream_link_uid(adopt); if stream_link_uid_box[0] != 0 { self.woke.last_stream_link_uid = stream_link_uid_box[0] } }
+      if !hub_watched[0] { stream_link_uid_box[0] = self.opened_stream_link_uid(adopt) }
       stream_resumed[0] = sent_since && header_said(resp_headers, "stillfail-resumed") == Some("1")
       match opening {
         Some((_, t)) => {
@@ -950,12 +950,9 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
       let contact = self.on_contact
       contact()
       let cur_uid = self.current_serving_link_uid()
-      if stream_link_uid_box[0] == 0 && cur_uid != 0 {
-        stream_link_uid_box[0] = cur_uid
-        self.woke.last_stream_link_uid = cur_uid
-      }
-      if !hub_watched[0] && stream_link_uid_box[0] != 0 && cur_uid != 0 && cur_uid != stream_link_uid_box[0] {
-        ended[0] = ENDED_REPLACED
+      if stream_link_uid_box[0] == 0 && cur_uid != 0 { stream_link_uid_box[0] = cur_uid }
+      if !hub_watched[0] && stream_link_uid_box[0] != 0 && cur_uid != stream_link_uid_box[0] {
+        ended[0] = if cur_uid == 0 { ENDED_PLAIN } else { ENDED_REPLACED }
         aborted[0] = true
         if !opened_box[0] { emit_open_span(2, true, None) }
         self.cancel_active_stream()
@@ -1342,7 +1339,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         k(effect::Exit::Interrupted)
       }
       effect::Exit::Succeeded(should_reconnect) => {
-        ended_err[0] = self.resolve_sleeping_end(opened_box[0], stream_link_uid_box[0], sleeping_seq_before, ended_err[0])
+        ended_err[0] = self.resolve_sleeping_end(opened_box[0], stream_link_uid_box[0], sleeping_seq_before, open_bi_seq_before, ended_err[0])
         if self.woke.sql_failed_in_stream {
           self.woke.sql_failed_in_stream = false
           self.handoff.previous = Some(("sql_failed", if opened_at[0] >= 0L { rt.now() - opened_at[0] } else { 0L }))
@@ -1443,7 +1440,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         }
       }
       effect::Exit::Failed(_) => {
-        ended_err[0] = self.resolve_sleeping_end(opened_box[0], stream_link_uid_box[0], sleeping_seq_before, ended_err[0])
+        ended_err[0] = self.resolve_sleeping_end(opened_box[0], stream_link_uid_box[0], sleeping_seq_before, open_bi_seq_before, ended_err[0])
         self.handoff.previous = Some((if opened_box[0] { "failed" } else { "open_failed" }, if opened_at[0] >= 0L { rt.now() - opened_at[0] } else { 0L }))
         if !opened_box[0] {
           self.attempts += 1
