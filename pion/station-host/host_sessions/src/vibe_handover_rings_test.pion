@@ -88,11 +88,6 @@ test "vibe handover: a room that rings again before its station hands the turn o
     ("ring, sent, two taken, one read, two read, ring, limit", [("", "held: note letter job wake words room")]),
     ("ring, stop", [("", "held: job? wake? words? room")]),
     ("ring, fail", [("", "note letter job? wake? words? room")]),
-    // (nor does it for a room that was left)
-    ("one read, left, limit", [("", "held: note letter job wake words")]),
-    ("one read, ring, left, limit", [("", "held: note letter job wake words")]),
-    ("ring, sent, two taken, one read, two read, left, limit", [("", "held: note letter job wake words")]),
-    ("one read, left, ring, limit", [("", "held: note letter job wake words room")]),
   ])
 }
 

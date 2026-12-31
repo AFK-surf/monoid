@@ -218,23 +218,17 @@ fn LinkRoom::is_wake(self : LinkRoom, text : String) -> Bool {
 }
 
 /// The room's wakes not taken yet are let go of, and given back: nothing wakes its agent for a room it is out of, or
-/// (`still`) one that stands still.
-fn link_unwake(owner : TurnOwner, room : LinkRoom, still~ : Bool = false) -> Array[String] {
-  unwake(owner, room.session, fn(text) { room.is_wake(text) }, still~)
+/// one that stands still.
+fn link_unwake(owner : TurnOwner, room : LinkRoom) -> Array[String] {
+  unwake(owner, room.session, fn(text) { room.is_wake(text) })
 }
 
-/// The notices of `session` not taken yet that `is_wake` names, let go of and given back. Its turn gives none of those back that it took
-/// either (failed_input_requeue.pion), but where what rang only stands `still`.
-fn unwake(owner : TurnOwner, session : String, is_wake : (String) -> Bool, still~ : Bool = false) -> Array[String] {
+/// The notices of `session` not taken yet that `is_wake` names, let go of and given back.
+fn unwake(owner : TurnOwner, session : String, is_wake : (String) -> Bool) -> Array[String] {
   let dropped : Array[InboxNotice] = []
   let texts : Array[String] = []
   for note in owner.notices.unread_here(session) { if is_wake(note.text) { dropped.push(note); texts.push(note.text) } }
   if owner.notices.let_go(session, dropped) { owner.notices.save_kept() }
-  if !still && owner.failover.turn_deliveries.get(session) is Some(l) { for b in l.batches {
-    let had = b.notices.copy()
-    b.notices.clear()
-    for n in had { if !is_wake(n.text) { b.notices.push(n) } }
-  } }
   texts
 }
 
@@ -340,7 +334,7 @@ fn link_said(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, session 
         if s is Prepared { room.channel = "" }
         if s is Stopped(_) {
           // (its thread says them again as the room goes on)
-          for text in link_unwake(owner, room, still=true) {
+          for text in link_unwake(owner, room) {
             match room.line { Some(line) => { let _ = line.ask(host_link::RoomAsk::NotTaken(text)) }; None => () }
           }
         }
