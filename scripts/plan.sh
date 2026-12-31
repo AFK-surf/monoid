@@ -200,7 +200,7 @@ decide() {
   web_beta=false
   case " ${static[*]-} " in *" web-beta "*) web_beta=true ;; esac
   api=false
-  if has_but '^cloud/(src/|relay/limits\.ts$|wrangler\.jsonc$|package\.json$|deploy\.py$)' '^cloud/src/preview\.ts$'; then api=true; fi
+  if has_but '^cloud/(src/|relay/(limits|relay-metrics)\.ts$|wrangler\.jsonc$|package\.json$|deploy\.py$)' '^cloud/src/preview\.ts$'; then api=true; fi
   # (and what cloud/src takes from outside cloud/: the lock's rules through shared/lock.ts, how the station keeps
   # a lock's forks, the client's words and limits; none of them deployed it, so a change to the rules alone reached no
   # cloud, 2026-11-05)

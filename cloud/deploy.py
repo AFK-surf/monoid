@@ -152,7 +152,7 @@ def write_private(path: Path, value) -> None:
     os.replace(tmp, path)
 
 
-PARTS = {"relay": "wrangler.relay.jsonc", "api": "wrangler.jsonc", "web": "wrangler.web.jsonc", "web-beta": "wrangler.web-beta.jsonc", "admin": "wrangler.admin.jsonc", "preview": "wrangler.preview.jsonc", "status": "wrangler.status.jsonc", "site": "wrangler.site.jsonc", "site-beta": "wrangler.site-beta.jsonc"}
+PARTS = {"relay": "wrangler.relay.jsonc", "api": "wrangler.jsonc", "web": "wrangler.web.jsonc", "web-beta": "wrangler.web-beta.jsonc", "preview": "wrangler.preview.jsonc", "status": "wrangler.status.jsonc", "site": "wrangler.site.jsonc", "site-beta": "wrangler.site-beta.jsonc"}
 # What a deploy without parts deploys: the web app only to the test channel (promote-web takes it on); not youdid.wtf's
 # site.
 DEFAULT_PARTS = [p for p in PARTS if p not in ("web", "site-beta")]
@@ -220,14 +220,13 @@ def rehost(text: str, cloud: str = CLOUD) -> str:
 STILLFAIL_NAME = re.compile(r"(?<![\w./@-])still\.fail(?![\w-]|\.\w)")
 
 
-STATIC_SITES = ("cloud-web", "cloud-admin", "cloud-preview")
+STATIC_SITES = ("cloud-web", "cloud-preview")
 
 
 def static_build_commands(parts) -> list[tuple[str, list[str]]]:
     """What builds the static sites `parts` take, each a site of dist/ and the command that builds it, in order: the
-    web app (the browser's iroh, vite's cloud build, its boot files packed), the operator's console (vite's
-    cloud-admin build) and the preview host, each only for its own part. An admin or preview deploy builds no web app,
-    so it needs neither the app's page nor the browser's iroh (package.json's build:cloud is all three, for selfhost)."""
+    web app (the browser's iroh, vite's cloud build, its boot files packed) and the preview host, each only for its
+    own part."""
     commands: list[tuple[str, list[str]]] = []
     if {"web", "web-beta"} & set(parts):
         commands += [
@@ -235,8 +234,6 @@ def static_build_commands(parts) -> list[tuple[str, list[str]]]:
             ("cloud-web", ["pnpm", "exec", "vp", "build", "--config", "web/vite.config.ts", "--mode", "cloud"]),
             ("cloud-web", ["node", "cloud/build-static.ts", "--pack-web"]),
         ]
-    if "admin" in parts:
-        commands.append(("cloud-admin", ["pnpm", "exec", "vp", "build", "--config", "web/vite.config.ts", "--mode", "cloud-admin"]))
     if "preview" in parts:
         commands.append(("cloud-preview", ["node", "cloud/build-static.ts", "--preview"]))
     return commands
@@ -318,7 +315,7 @@ def for_cloud(config: dict, cloud: str = CLOUD) -> dict:
         kept[key] = value
     if "vars" in config:
         config["vars"] = kept
-    if "ADMIN_ORIGIN" in kept:
+    if "PUBLIC_ORIGIN" in kept:
         config["vars"] |= CLOUDS[cloud].get("api_vars", {})
         if "routes" in config:
             for route in CLOUDS[cloud].get("api_routes", []):
@@ -363,7 +360,7 @@ def wrangler(*args, env=None, capture=False, input=None):
 
 # The API's secrets that are there only while something is (src/move.ts MOVING, src/guests.ts the rest): `secret bulk`
 # only adds and changes, so one this deploy does not give is taken away, else a cloud once MOVING stays so.
-SWITCHED = ("AFK_OIDC_ISSUER", "AFK_OIDC_CLIENT_ID", "AFK_OIDC_CLIENT_SECRET", "AFK_OIDC_NAME", "AFK_OIDC_PRIMARY", "MOVING", "FORWARD_TO", "FORWARD_SECRET", "GUESTS", "CI_NATIVE_R2_SIGNER", "L4ES_CLIENT_ID", "L4ES_CLIENT_SECRET", "L4ES_PLATFORM_JSON", "REPLICA_R2_JSON", "STRIPE_CONFIG", "AFK_CAN_DELETE_TOKEN")
+SWITCHED = ("AFK_OIDC_ISSUER", "AFK_OIDC_CLIENT_ID", "AFK_OIDC_CLIENT_SECRET", "AFK_OIDC_NAME", "AFK_OIDC_PRIMARY", "MOVING", "FORWARD_TO", "FORWARD_SECRET", "GUESTS", "CI_NATIVE_R2_SIGNER", "AFK_CAN_DELETE_TOKEN")
 
 
 def drop_unset(given: dict, local: Path, env) -> None:
@@ -1022,16 +1019,11 @@ def main() -> None:
         account = account_id()
         print("account", account)
         print("keys", "present" if KEYS.exists() else "will be created")
-        print("telemetry", "present" if TELEMETRY.exists() else f"missing: no traces without {TELEMETRY}")
         print("vapid", "present" if VAPID.exists() else f"missing: no Web Push without {VAPID}")
         print("fcm", "present" if FCM.exists() else f"missing: no pushes to Android without {FCM}")
         print("apns", "present" if APNS.exists() else f"missing: no pushes to iOS without {APNS}")
         print("afk", "present" if AFK_OIDC.exists() else f"missing: no AFK sign-in without {AFK_OIDC}")
         print("apple", "present" if APPLE.exists() else f"missing: no Sign in with Apple without {APPLE}")
-        print("l4es", "present" if L4ES_OAUTH.exists() else f"missing: no L4ES connections without {L4ES_OAUTH}")
-        print("l4es-platform", "present" if L4ES_PLATFORM.exists() else f"missing: platform cloud stations disabled without {L4ES_PLATFORM}")
-        print("replica-r2", "present" if REPLICA_R2.exists() else f"missing: replica broker disabled without {REPLICA_R2}")
-        print("stripe", "present" if STRIPE_CONFIG.exists() else f"missing: billing disabled without {STRIPE_CONFIG}")
         print("afk-can-delete", "present" if AFK_CAN_DELETE_TOKEN.exists() else f"missing: AFK delete pre-check disabled without {AFK_CAN_DELETE_TOKEN}")
         print("beta zone", beta_zone(), "active" if beta_ready(account) else "not active: web-beta and site-beta will be skipped")
         return
@@ -1047,9 +1039,9 @@ def main() -> None:
         parts = [p for p in parts if p not in BETA_PARTS]
         # Without the test channel, the web app a deploy without parts would have sent there goes to app.still.fail.
         if not args.parts and "web-beta" in skipped:
-            parts.insert(parts.index("admin"), "web")
+            parts.append("web")
             print("note: deploying web (app.still.fail) instead of web-beta", flush=True)
-    if not args.skip_build and {"web", "web-beta", "admin", "preview"} & set(parts):
+    if not args.skip_build and {"web", "web-beta", "preview"} & set(parts):
         env = dict(os.environ)
         if CLOUD:
             # What the builds read of still.fail's hosts themselves: the preview host the web app opens services on
@@ -1088,14 +1080,8 @@ def main() -> None:
     ci_native_signer = None
     if ci_native_r2 and "api" in parts and not args.dry_run:
         ci_native_signer = ci_r2_signer(account, os.getenv("CLOUDFLARE_API_TOKEN", ""))
-    if "api" in parts and (not args.dry_run or STRIPE_CONFIG.exists()):
-        stripe()
-    if "api" in parts and (not args.dry_run or L4ES_PLATFORM.exists()):
-        l4es_platform()
-    if "api" in parts and (not args.dry_run or REPLICA_R2.exists()):
-        replica_r2()
     secrets_of = {
-        "api": lambda: {**keys(), "GOOGLE_CLIENT_SECRET": web["client_secret"], **apple(), **afk(), **l4es(), **l4es_platform(), **replica_r2(), **telemetry(), **push(), **review(), **feedback(), **stripe(), **afk_can_delete(), **guests(),
+        "api": lambda: {**keys(), "GOOGLE_CLIENT_SECRET": web["client_secret"], **apple(), **afk(), **push(), **review(), **afk_can_delete(), **guests(),
                         **({CI_NATIVE_SECRET: ci_native_signer} if ci_native_signer else {})},
         # RELAY_TOKEN_KEYS: the grant key's public half, which relay tokens are signed with (grants.ts signRelayToken).
         "relay": lambda: {"ADMIN_TOKEN": keys()["ADMIN_TOKEN"], "RELAY_TOKEN_KEYS": json.loads(keys()["GRANT_SIGNING_JWK"])["x"]},
@@ -1158,14 +1144,12 @@ def main() -> None:
     # Cloudflare turns away urllib's default User-Agent. A new custom domain's
     # certificate may take a few minutes; a failure here is not a failed deploy.
     # Each on its new host and its old one.
-    admin = template["vars"]["ADMIN_ORIGIN"]
-    old, old_admin = (aliases or [origin])[0], (template["vars"].get("ADMIN_ORIGIN_ALIASES") or admin).split(",")[0].strip()
+    old = (aliases or [origin])[0]
     checks = {
         "api": [f"{origin}/healthz", f"{old}/healthz"],
         "relay": [f"{origin}/ping", f"{old}/ping"],
         "web": [f"{origin}/", f"{old}/"],
         "web-beta": [f"{template['vars'].get('BETA_ORIGIN', 'https://app.youdid.wtf')}/"],
-        "admin": [f"{admin}/", f"{old_admin}/"],
         "preview": ["https://preview.still.fail/_stillfail/frame", "https://preview.ember.3720.org/_stillfail/frame"],
         "status": ["https://still.fail/status"],
         "site": ["https://still.fail/"],

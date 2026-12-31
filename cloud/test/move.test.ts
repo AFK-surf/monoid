@@ -425,3 +425,46 @@ test("move/import rejects a real export whose present account.sub mismatches its
     await into.close();
   }
 });
+
+test("move/import skips retired enterprise tables and unknown columns from older databases", async () => {
+  const from = await harness();
+  const into = await harness({ moving: true });
+  try {
+    const aliceTokens = await from.login("alice");
+    const alice = from.as(aliceTokens);
+    const ws = ((await (await alice("POST", "/v1/workspaces", { name: "Legacy" })).json()) as { id: string }).id;
+    await from.setMoving(true);
+    const exported = (await (await from.fetch("/v1/admin/move/export", {
+      method: "POST",
+      headers: { authorization: `Bearer ${from.adminToken}` },
+    })).json()) as { directory: Record<string, Record<string, unknown>[]>; accounts: Record<string, Record<string, unknown>> };
+
+    const withLegacy = {
+      ...exported,
+      directory: {
+        ...exported.directory,
+        feedback: [{ id: "fb1", body: "legacy report" }],
+        billing_customers: [{ sub: aliceTokens.subject, customer_id: "cus_legacy" }],
+        workspaces: exported.directory.workspaces!.map((row) => ({ ...row, l4es_enabled: 1 })),
+      },
+    };
+    const res = await into.fetch("/v1/admin/move/import", {
+      method: "POST",
+      headers: { authorization: `Bearer ${into.adminToken}`, "content-type": "application/json" },
+      body: JSON.stringify(withLegacy),
+    });
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as { tables: Record<string, number> };
+    assert.equal("feedback" in body.tables, false);
+    assert.equal("billing_customers" in body.tables, false);
+    assert.equal(body.tables.workspaces, exported.directory.workspaces!.length);
+
+    await into.setMoving(false);
+    const intoDir = await into.object("DIRECTORY", "primary");
+    const rows = (await intoDir.sqlRows("SELECT name FROM workspaces WHERE id = ?", ws)) as { name: string }[];
+    assert.deepEqual(rows, [{ name: "Legacy" }]);
+  } finally {
+    await from.close();
+    await into.close();
+  }
+});

@@ -620,3 +620,56 @@ test("deleteAccount's email sweeps and createInviteCode's read of its one code s
     sqlite.close();
   }
 });
+
+test("removing a station's last workspace deletes its stations row and cascades station_caps", async () => {
+  const h = await harness();
+  try {
+    const aliceTokens = await h.login("alice");
+    const alice = h.as(aliceTokens);
+    const ws1 = ((await (await alice("POST", "/v1/workspaces", { name: "One" })).json()) as { id: string }).id;
+    const enrollToken = ((await (await alice("POST", `/v1/workspaces/${ws1}/enrollments`, { name: "s1" })).json()) as { token: string }).token;
+    const pair = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"])) as CryptoKeyPair;
+    const stationId = Buffer.from((await crypto.subtle.exportKey("raw", pair.publicKey)) as ArrayBuffer).toString("hex");
+    const sign = async (msg: string) => Buffer.from(await crypto.subtle.sign("Ed25519", pair.privateKey, new TextEncoder().encode(msg))).toString("hex");
+    const enrolled = await h.fetch("/v1/stations/enroll", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        token: enrollToken,
+        station: stationId,
+        signature: await sign(`stillfail-station-enroll-v1:${h.origin}:${enrollToken}:${stationId}`),
+        version: "0.5.0",
+        caps: "cap_a",
+      }),
+    });
+    assert.equal(enrolled.status, 200);
+    const dir = await h.object("DIRECTORY", "primary");
+    assert.equal((await dir.sqlRows("SELECT id FROM stations WHERE id = ?", stationId)).length, 1);
+    await dir.sqlRows("INSERT OR REPLACE INTO station_caps (station, caps, updated_at) VALUES (?, ?, 1)", stationId, "cap_a");
+    assert.equal((await dir.sqlRows("SELECT station FROM station_caps WHERE station = ?", stationId)).length, 1);
+
+    assert.equal((await alice("DELETE", `/v1/workspaces/${ws1}/stations/${stationId}`)).status, 200);
+    assert.equal((await dir.sqlRows("SELECT id FROM stations WHERE id = ?", stationId)).length, 0);
+    assert.equal((await dir.sqlRows("SELECT station FROM station_caps WHERE station = ?", stationId)).length, 0);
+
+    // Deleting the last workspace holding a station must also delete stations & station_caps.
+    const ws2 = ((await (await alice("POST", "/v1/workspaces", { name: "Two" })).json()) as { id: string }).id;
+    const enrollToken2 = ((await (await alice("POST", `/v1/workspaces/${ws2}/enrollments`, { name: "s2" })).json()) as { token: string }).token;
+    assert.equal((await h.fetch("/v1/stations/enroll", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        token: enrollToken2,
+        station: stationId,
+        signature: await sign(`stillfail-station-enroll-v1:${h.origin}:${enrollToken2}:${stationId}`),
+        version: "0.5.0",
+      }),
+    })).status, 200);
+    await dir.sqlRows("INSERT OR REPLACE INTO station_caps (station, caps, updated_at) VALUES (?, ?, 1)", stationId, "cap_b");
+    assert.equal((await alice("DELETE", `/v1/workspaces/${ws2}`)).status, 200);
+    assert.equal((await dir.sqlRows("SELECT id FROM stations WHERE id = ?", stationId)).length, 0);
+    assert.equal((await dir.sqlRows("SELECT station FROM station_caps WHERE station = ?", stationId)).length, 0);
+  } finally {
+    await h.close();
+  }
+});

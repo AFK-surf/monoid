@@ -399,14 +399,6 @@ export class DirectoryWorkspaces {
     return { picture: own ?? (this.#db.one("SELECT picture FROM users WHERE sub = ?", sub)?.picture as string | undefined) ?? "" };
   }
 
-  #canJoin(_workspace: string, _emails: string[], _subs: string[], _role?: Role): boolean {
-    return true;
-  }
-
-  #canChangeRole(_workspace: string, _sub: string, _role: Role): boolean {
-    return true;
-  }
-
   /** An account whose email was added to workspaces: a member of each from now on. */
   #joinAdded(sub: string, email: string): void {
     const address = email.toLowerCase();
@@ -419,7 +411,7 @@ export class DirectoryWorkspaces {
       const memberRole: Role = signed === null
         ? (row.role as Role)
         : (signed.get(sub) ?? signed.get(`pending:${address}`) ?? "member");
-      return this.#canJoin(ws, [], [sub], memberRole) ? [{ workspace: ws, memberRole }] : [];
+      return [{ workspace: ws, memberRole }];
     });
     if (candidates.length === 0) return;
     const joined: { workspace: string; memberRole: Role }[] = [];
@@ -483,7 +475,6 @@ export class DirectoryWorkspaces {
             if (m.role === "owner" && owners <= 1) continue;
             const after = workspaceMembersWithDeleting(this.#db, workspace).map((x) => (x.sub === m.sub ? { ...x, role } : x));
             if (!deletingInvariantOk(this.#db, this.#host, workspace, after)) continue;
-            if (!this.#canChangeRole(workspace, m.sub as string, role)) continue;
             this.#db.run("UPDATE members SET role = ? WHERE workspace = ? AND sub = ?", role, workspace, m.sub);
             // (the credentials it holds name its old role, as setRole's)
             this.#host.revoke(workspace, "sub", m.sub as string);
@@ -500,7 +491,6 @@ export class DirectoryWorkspaces {
           // under a linear lock, only update to the role signed in the lock.
           if (role === null || added.role === role) continue;
           if (signed !== null && pendingRole !== role) continue;
-          if (!this.#canJoin(workspace, [address], accounts, role)) continue;
           this.#db.run("DELETE FROM invitations WHERE workspace = ? AND email = ?", workspace, address);
           this.#db.run("UPDATE added SET role = ? WHERE workspace = ? AND email = ?", role, workspace, address);
           changed.set(workspace, changed.get(workspace) ?? []);
@@ -511,7 +501,6 @@ export class DirectoryWorkspaces {
         if (role === null && invited > 0) continue;
         if (this.seats(workspace, true) - invited >= this.memberCap(workspace)) continue;
         const nextRole: Role = signed === null ? (role ?? "member") : (role !== null && pendingRole === role ? role : "member");
-        if (!this.#canJoin(workspace, [address], accounts, nextRole)) continue;
         this.#db.run("DELETE FROM invitations WHERE workspace = ? AND email = ?", workspace, address);
         this.#db.run("INSERT INTO added (workspace, email, role, added_by, added_at) VALUES (?, ?, ?, ?, ?)", workspace, address, nextRole, row.created_by, nowSeconds());
         changed.set(workspace, changed.get(workspace) ?? []);

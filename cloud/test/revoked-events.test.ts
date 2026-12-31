@@ -40,14 +40,16 @@ for (const where of ["objects", "primary"] as const) for (const end of ["remove"
         if (end === "idle") await h.login("bob"); // create() prunes old sessions before adding the new one.
         else await account.sweepSessions();
       } else {
-        const ended = end === "remove"
-          ? await h.as(current)("DELETE", `/v1/auth/sessions/${old.session_id}`)
-          : end === "block"
-          ? await h.fetch(`/v1/admin/accounts/${old.subject}`, { method: "POST", headers: { authorization: `Bearer ${h.adminToken}`, "content-type": "application/json" }, body: JSON.stringify({ blocked: true }) })
-          : end === "delete"
-          ? await h.as(old)("DELETE", "/v1/me")
-          : await h.fetch("/v1/auth/logout", { method: "POST", headers: { authorization: `Bearer ${old.refresh_token}`, "content-type": "application/json" }, body: JSON.stringify({ all: end === "logout_all" }) });
-        assert.equal(ended.status, 200);
+        if (end === "block") {
+          await h.blockAccount(old.subject, true);
+        } else {
+          const ended = end === "remove"
+            ? await h.as(current)("DELETE", `/v1/auth/sessions/${old.session_id}`)
+            : end === "delete"
+            ? await h.as(old)("DELETE", "/v1/me")
+            : await h.fetch("/v1/auth/logout", { method: "POST", headers: { authorization: `Bearer ${old.refresh_token}`, "content-type": "application/json" }, body: JSON.stringify({ all: end === "logout_all" }) });
+          assert.equal(ended.status, 200);
+        }
       }
       const all = end === "logout_all" || end === "block" || end === "delete";
       assert.equal(await on.old.closed, 1008);

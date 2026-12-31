@@ -39,11 +39,10 @@
   - Hosted `app.monoid.build` / `app.still.fail` API and Admin deploy exclusively via `.github/deploy-enterprise.sh`
     (which bridges into `AFK-surf/monoid-enterprise` with `L4ES_PLATFORM_JSON`, `REPLICA_R2_JSON`, `AFK_OIDC_PRIMARY`, etc.).
   - `.github/deploy.sh` refuses CI deploys of `api` and `admin` and deploys only public static sites, relay, and release tools.
-  - `cloud/deploy.py` remains for open-source/local deploys and release tools; `cloud/selfhost/` runs the minimal open-source
-    user system on workerd from the wrangler files.
+  - `cloud/deploy.py` deploys only open-source/local parts (no `admin`, `stripe`, `l4es`, `replica`, `telemetry`, or `feedback`); `cloud/selfhost/` runs the minimal open-source user system on workerd from the wrangler files.
 - **Relay safety**:
   - Deploy the relay separately (deploys drop active connections). Preserve `Relay` and `RelayBudget` class names,
-    namespaces, migrations, routes, and bindings, and keep token validation compatible with `grants.ts`.
+    namespaces, migrations, routes, and bindings, and keep token validation compatible with `src/grants.ts`.
   - Before manually deploying the relay, run `upstream-drift.yml` in `AFK-surf/monoid-enterprise`.
 - **Architecture notes**:
   - `src/directory.ts` (one SQLite Durable Object, `primary`) holds core membership transactions. Per-account `/v1/events`
@@ -52,6 +51,7 @@
     `/v1/workspaces/:id/lock`) are verified by `pion/rules` Wasm (`shared/lock.ts`) using linear CAS.
   - Keep Wasm instantiation and RNG calls out of module evaluation.
   - `src/pairing.ts` logs stage only; never log pairing code suffixes.
+  - `src/directory.ts` `moveImport` skips unknown legacy/enterprise tables and columns safely with a warning while rejecting invalid table identifiers.
   - Configure `AFK_OIDC_*` only for the trusted first-party AFK issuer; bind by issuer and subject in `federated_identities`.
 - **Checks** (from `cloud/`):
   - `pnpm install --frozen-lockfile && pnpm run types && pnpm exec tsgo --noEmit -p tsconfig.json && pnpm test`

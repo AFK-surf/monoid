@@ -2818,7 +2818,20 @@ jobs:
           key: ${{ steps.native-keys.outputs.key }}
       # (without the app's page: the pure-Pion web app is pion-ui.yml's pion-app-web-build's on a branch)
       - name: deploy.py --dry-run
-        run: sh .github/deploy.sh --dry-run $([ '${{ needs.plan.outputs.api }}' = true ] && echo api) ${{ needs.plan.outputs.parts }}
+        run: |
+          public_parts=""
+          for part in ${{ needs.plan.outputs.parts }}; do
+            case "$part" in
+              api|admin) continue ;;
+              *) public_parts="$public_parts $part" ;;
+            esac
+          done
+          public_parts="${public_parts# }"
+          if [ -z "$public_parts" ]; then
+            echo "no public deploy parts selected (enterprise api/admin deploy via deploy-enterprise)"
+            exit 0
+          fi
+          sh .github/deploy.sh --dry-run $public_parts
 
   # A branch: the station's bundle main would release, built with the prebuilt native parts (unsigned,
   # nothing sent). Runs on ubuntu-24.04 (testing linux-x64's builders + packing darwin-arm64's layout with both

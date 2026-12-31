@@ -611,15 +611,15 @@ parser_gates() {
     if [ "${STILLFAIL_TEST_SLEEPS_WITHOUT_PION_UNIT:-}" = 1 ]; then sleeps_filter="--without-pion-unit"; fi
     parsed "the tests' real waits only fall (scripts/test-sleeps.allow.json)" index node scripts/test-sleeps.ts $sleeps_base $sleeps_filter
   fi
-  if touches '^cloud/src/|^scripts/timers\.ts$'; then
+  if touches '^cloud/(src|relay)/|^scripts/timers\.ts$'; then
     # No polling between still.fail's own parts (AGENTS.md): what a change adds to the cloud sets
     # no timer that reads something of another part again; that part tells (an event, a stream). A timer that must be
     # says on its line which it is with "timer:" (scripts/timers.ts says what a timer is). The Pion station's packages are
     # held to the same by "pion station-main: static invariants" below.
     # (each file read whole by TypeScript's parser, as the change left it)
     case "$mode" in
-      commit) git diff --cached -U0 "$against" -- 'cloud/src/*.ts' > "$tmp/timers.diff"; timers_at=":" ;;
-      push|full) git diff -U0 "$range" -- 'cloud/src/*.ts' > "$tmp/timers.diff"; timers_at=${range##*..}; timers_at=${timers_at:-HEAD} ;;
+      commit) git diff --cached -U0 "$against" -- 'cloud/src/*.ts' 'cloud/relay/*.ts' > "$tmp/timers.diff"; timers_at=":" ;;
+      push|full) git diff -U0 "$range" -- 'cloud/src/*.ts' 'cloud/relay/*.ts' > "$tmp/timers.diff"; timers_at=${range##*..}; timers_at=${timers_at:-HEAD} ;;
       *) : > "$tmp/timers.diff"; timers_at=HEAD ;;
     esac
     parsed "no polling between still.fail's parts (in what this adds)" index sh -c "node scripts/timers.ts --at '$timers_at' < '$tmp/timers.diff'"
@@ -627,13 +627,13 @@ parser_gates() {
   # No way into a station from outside (AGENTS.md): every socket a station's native parts or the cloud listen on is this
   # machine's own, read from each listening call's arguments (scripts/check-listeners.ts says which), and no tunnel is
   # named there. The Pion station's packages are held to the same by "pion station-main: static invariants" below.
-  if touches '^(station/native|cloud/src)/|^scripts/check-listeners\.ts$'; then
+  if touches '^(station/native|cloud/(src|relay))/|^scripts/check-listeners\.ts$'; then
     parsed "stations listen on this machine only, and name no tunnel" index node scripts/check-listeners.ts
   fi
 }
 
 # What makes check-linux (the ts part) read what is deployed for each file.
-ts_plan_covers_paths='^(cloud/src/|shared/|client/|pion/rules/js/|pion/tui/|scripts/plan)'
+ts_plan_covers_paths='^(cloud/(src|relay)/|shared/|client/|pion/rules/js/|pion/tui/|scripts/plan)'
 if part ts; then
   ts_root='^(scripts|test|spike|shared|bin)/.*\.ts$|^(tsconfig\.json|package\.json|pnpm-lock\.yaml)$'
   ts_web='^web/'

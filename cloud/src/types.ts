@@ -309,7 +309,7 @@ export interface AdminWorkspace {
   /** Older clouds said this when the free plan had no station limit. */
   stations_unlimited?: true;
   /** Its creator's plan, or `enterprise`: limits of its own, the admin made it for a company. Missing from a cloud from before. */
-  plan?: PlanName | "enterprise";
+  plan?: PlanName | "custom";
   /** Its creator's operator billing environment override, if set. */
   billing_env?: BillingEnv | null;
   /** Emails added that have not signed in yet (a company's owners, at first). Missing from a cloud from before. */

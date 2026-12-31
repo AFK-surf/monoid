@@ -1021,6 +1021,15 @@ export async function harness(
     fetchOld,
     fetchWorker,
     object,
+    async blockAccount(sub: string, on: boolean): Promise<{ blocked: boolean }> {
+      const answer = await fetch("/__test/block-account", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ sub, blocked: on }),
+      });
+      if (!answer.ok) throw new Error(`blockAccount(${sub}, ${on}) failed: ${answer.status}`);
+      return (await answer.json()) as { blocked: boolean };
+    },
     settled,
     waited,
     heard,

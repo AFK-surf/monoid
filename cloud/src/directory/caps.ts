@@ -28,7 +28,7 @@ export function capsOf(admin: boolean, beta: boolean, standard: boolean): Accoun
 export function workspaceCapsOf(own: Readonly<Record<string, unknown>>, creator: AccountCaps | null): WorkspaceCaps {
   if (own.max_members != null && own.max_stations != null) {
     return {
-      plan: "enterprise",
+      plan: "custom",
       members: own.max_members as number,
       stations: own.max_stations as number,
       rigs: RIGS_PER_WORKSPACE,

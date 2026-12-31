@@ -396,7 +396,7 @@ test("one-shot workspace-level migration revokes legacy keys of demoted, removed
         // Simulate legacy state: bob demoted, carol removed, dave blocked, before migration ran.
         assert.equal((await alice("PATCH", `/v1/workspaces/${ws}/members/${bobSub}`, { role: "member" })).status, 200);
         assert.equal((await alice("DELETE", `/v1/workspaces/${ws}/members/${carolSub}`)).status, 200);
-        assert.equal((await h.fetch(`/v1/admin/accounts/${daveSub}`, { method: "POST", headers: { authorization: `Bearer ${h.adminToken}`, "content-type": "application/json" }, body: JSON.stringify({ blocked: true }) })).status, 200);
+        await h.blockAccount(daveSub, true);
         await (await h.object("DIRECTORY", "primary")).resetProvisionKeysMigration();
       } finally {
         await h.close();
@@ -424,7 +424,7 @@ test("one-shot workspace-level migration revokes legacy keys of demoted, removed
 
         // Re-promoting bob or unblocking dave never resurrects those revoked legacy keys.
         assert.equal((await alice("PATCH", `/v1/workspaces/${ws}/members/${bobSub}`, { role: "admin" })).status, 200);
-        assert.equal((await h.fetch(`/v1/admin/accounts/${daveSub}`, { method: "POST", headers: { authorization: `Bearer ${h.adminToken}`, "content-type": "application/json" }, body: JSON.stringify({ blocked: false }) })).status, 200);
+        await h.blockAccount(daveSub, false);
         assert.equal((await withKey(h, bobKey.key, "GET", "/v1/provision/verify")).status, 401);
         assert.equal((await withKey(h, daveKey.key, "GET", "/v1/provision/verify")).status, 401);
 

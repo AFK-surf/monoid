@@ -731,10 +731,6 @@ export class Directory extends ProductionDirectory {
   openings(): number {
     return this.ctx.storage.kv.get<number>("opened") ?? 0;
   }
-  /** The calls kept of each family (keepCounts), summed over the hours. */
-  keptCalls(): Record<string, number> {
-    return Object.fromEntries(this.ctx.storage.sql.exec("SELECT family, SUM(n) AS n FROM hits GROUP BY family").toArray().map((r) => [r.family as string, r.n as number]));
-  }
   /** A device's row as `devices` keeps it (null: none written). */
   storedDeviceRow(workspace: string, sub: string, device: string): { base: string | null; kind: string | null; label: string | null; first_seen: number; last_seen: number } | null {
     const row = this.ctx.storage.sql.exec("SELECT base, kind, label, first_seen, last_seen FROM devices WHERE workspace = ? AND sub = ? AND device = ?", workspace, sub, device).toArray()[0];
@@ -1588,6 +1584,23 @@ export default {
     env = withFailingBucket(withTestMail(isolatedEnv(env)));
     const worker = env.TEST_OPEN_CORE ? openWorker : env.TEST_SSO_ENABLED === "1" ? ssoWorker : productionWorker;
     ctx = waitedOn(ctx);
+    if (path === "/__test/block-account" && request.method === "POST") {
+      const body = (await readJson(request)) as { sub: string; blocked: boolean };
+      const dir = env.DIRECTORY.getByName("primary");
+      const answer = await env.ACCOUNTS.getByName(body.sub).administer(body.blocked);
+      if (answer.ok) {
+        const data = await answer.json().catch(() => ({ blocked: body.blocked }));
+        await dir.setBlocked(body.sub, body.blocked);
+        return reply(data, answer.status);
+      }
+      if (answer.status === 404 && (await dir.identityProfile(body.sub))) {
+        await answer.body?.cancel().catch(() => {});
+        await dir.setBlocked(body.sub, body.blocked);
+        return reply({ blocked: body.blocked });
+      }
+      const errBody = await answer.text().catch(() => "");
+      return new Response(errBody, { status: answer.status, headers: { "content-type": answer.headers.get("content-type") ?? "application/json" } });
+    }
     if (path === "/__test/bucket") {
       // The next calls of the releases bucket fail, as many of each method as said; answers those asked since last set.
       const calls = bucketCalls;

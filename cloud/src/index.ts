@@ -42,7 +42,7 @@ import { isMoveCall, moveApi, moving } from "./move";
 import { asProductOf } from "./here";
 import { strictTransport } from "./hsts";
 import type { Env } from "./env";
-import { api, blockAccount, directory, relayAdmin, liveOf, notBetaReply, onTestChannel } from "./api";
+import { api, directory, relayAdmin, liveOf, notBetaReply, onTestChannel } from "./api";
 export { Account } from "./account";
 export { CoreDirectory, Directory } from "./directory";
 export { LoginAttempt, LoginLimiter } from "./login";
@@ -165,7 +165,16 @@ async function runCron<T>(task: string, fallback: T, fn: () => Promise<T>): Prom
 async function scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
   if (env.FORWARD_TO) return;
   const minute = Math.floor(controller.scheduledTime / 60_000);
-  ctx.waitUntil(runCron("checkServices", undefined, () => checkServices(env, [])));
+  const full = !env.RELAY_URL && env.RELAY_BUDGET
+    ? await runCron("relayStanding", [] as string[], async () => {
+        const standing = await env.RELAY_BUDGET!.getByName("primary").standing();
+        const over: string[] = [];
+        if (standing.bytes >= standing.limitBytes) over.push("bytes");
+        if (standing.frames >= standing.limitFrames) over.push("frames");
+        return over;
+      })
+    : [];
+  ctx.waitUntil(runCron("checkServices", undefined, () => checkServices(env, full)));
   if (minute % 60 === MODELS_MINUTE) ctx.waitUntil(runCron("checkModels", undefined, () => checkModels(env)));
 }
 
@@ -249,28 +258,13 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
       return new Response(null, { status: 302, headers: { location: `/releases/${latest.file}`, "cache-control": "no-store" } });
     }
   }
-  if (path === "/v1/telemetry/traces" && request.method === "OPTIONS") {
-    const reqOrigin = request.headers.get("origin");
-    if (reqOrigin && guestOrigins(env).includes(reqOrigin)) {
-      return new Response(null, {
-        status: 204,
-        headers: {
-          "access-control-allow-origin": reqOrigin,
-          "access-control-allow-methods": "POST, OPTIONS",
-          "access-control-allow-headers": "authorization, content-type, x-stillfail-channel",
-          "access-control-max-age": "86400",
-          vary: "Origin",
-        },
-      });
-    }
-  }
   if (path.startsWith("/v1/")) {
     const adminAuthPath =
       path === "/v1/auth/methods" ||
       path === "/v1/auth/google/start" ||
       path === "/v1/auth/afk/start" ||
       path === "/v1/auth/apple/start";
-    const adminTokenPath = path.startsWith("/v1/admin/relays/") || path.startsWith("/v1/admin/accounts/") || isMoveCall(path) || adminAuthPath;
+    const adminTokenPath = path.startsWith("/v1/admin/relays/") || isMoveCall(path) || adminAuthPath;
     if (!onPublic && !onBeta && !(onAdmin && adminTokenPath)) return reply({ error: "invalid_origin" }, 421);
     // Moving into another cloud (move.ts): only the move's own calls and the icons it copies, the rest asked to wait.
     if (isMoveCall(path)) return moveApi(request, env, path);
@@ -294,7 +288,7 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
     if (ofBeta && !path.startsWith("/v1/auth/") && (await notBeta(request, env))) return notBetaReply(env, request);
   }
   // A browser signing in on an old host, or on the test channel's, goes on to the new one, which Google and Apple call back.
-  if (url.origin !== env.PUBLIC_ORIGIN && request.method === "GET" && (path === "/v1/auth/google/start" || path === "/v1/auth/afk/start" || path === "/v1/auth/apple/start" || path === "/v1/auth/sso/callback" || /^\/v1\/auth\/sso\/org_[0-9A-HJKMNP-TV-Z]{26}\/login$/.test(path) || /^\/v1\/auth\/device\/[A-Za-z0-9_-]{43}$/.test(path))) return toPublic(env, url);
+  if (url.origin !== env.PUBLIC_ORIGIN && request.method === "GET" && (path === "/v1/auth/google/start" || path === "/v1/auth/afk/start" || path === "/v1/auth/apple/start" || /^\/v1\/auth\/device\/[A-Za-z0-9_-]{43}$/.test(path))) return toPublic(env, url);
   if (path === "/v1/auth/google/start" && request.method === "GET") {
     return googleStart(env, request);
   }
@@ -428,27 +422,7 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
     if (!body.all) return onceMore(() => env.ACCOUNTS.getByName(claims.sub).logout(token, false));
     return env.ACCOUNTS.getByName(claims.sub).logout(token, true);
   }
-  const admin = /^\/v1\/admin\/accounts\/([A-Za-z0-9_-]{1,128})$/.exec(path);
-  const deleteWorkspace = /^\/v1\/admin\/workspaces\/([A-Za-z0-9_-]{1,64})\/delete$/.exec(path);
-  const listWorkspaces = path === "/v1/admin/workspaces/list";
-  if ((admin || deleteWorkspace || listWorkspaces) && request.method === "POST") {
-    const supplied = bearerToken(request);
-    if (!env.ADMIN_TOKEN || env.ADMIN_TOKEN.length < 43 || !supplied || (await digest(supplied)) !== (await digest(env.ADMIN_TOKEN))) {
-      console.warn("admin denied", path);
-      return denied();
-    }
-    if (listWorkspaces) return notFound();
-    if (deleteWorkspace) return notFound();
-    let body: Record<string, unknown>;
-    try {
-      body = await readJson(request);
-    } catch {
-      return reply({ error: "invalid_request" }, 400);
-    }
-    if (typeof body.blocked !== "boolean") return reply({ error: "invalid_request" }, 400);
-    return blockAccount(env, admin![1]!, body.blocked as boolean);
-  }
-  // The cloud's list of relays with ADMIN_TOKEN, for scripts (api.ts relayAdmin; the console's own are adminApi's).
+  // The cloud's list of relays with ADMIN_TOKEN, for self-hosted scripts (api.ts relayAdmin).
   if (path.startsWith("/v1/admin/relays/") && request.method === "POST") {
     const supplied = bearerToken(request);
     if (!env.ADMIN_TOKEN || env.ADMIN_TOKEN.length < 43 || !supplied || (await digest(supplied)) !== (await digest(env.ADMIN_TOKEN))) {

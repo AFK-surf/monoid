@@ -896,12 +896,14 @@ test("API forwards optional deployment settings and preserves an embedded primar
 });
 
 test("all API deployments forward the same settings", () => {
-  for (const name of ["pipeline", "deploy-enterprise", "monoid"]) {
+  for (const name of ["pipeline", "deploy-enterprise", "monoid", "move-cloud"]) {
     const workflow = readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), "utf8");
-    const steps = workflow.split(/^      - /m).filter((step) => step.startsWith("name: Deploy api"));
+    const steps = workflow.split(/^      - /m).filter((step) =>
+      name === "move-cloud" ? step.includes("sh .github/deploy-enterprise.sh api") : step.startsWith("name: Deploy api"),
+    );
     assert.equal(steps.length, name === "monoid" ? 1 : 2);
     for (const step of steps) for (const key of ["AFK_OIDC_PRIMARY", "L4ES_PLATFORM_JSON", "REPLICA_R2_JSON"]) {
-      assert.ok(step.includes(`${key}: \${{ secrets.${key}`), key);
+      assert.ok(step.includes(`${key}: \${{ secrets.${key}`), `${name}: missing ${key}`);
     }
   }
 });

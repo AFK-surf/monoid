@@ -524,6 +524,7 @@ export class DirectoryStations {
   }
 
   #detachUnattached(station: string): void {
+    this.#db.run("DELETE FROM stations WHERE id = ?", station);
     this.#host.disconnect(station);
   }
 

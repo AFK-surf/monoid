@@ -38,8 +38,8 @@ export const PLANS = {
 export type Plan = keyof typeof PLANS;
 /** What an account may create and each workspace it created may hold. */
 export type AccountCaps = { plan: Plan; workspaces: number; members: number; stations: number; rigs: number };
-/** What a workspace may hold: its own limits (`enterprise`), or its creator's. */
-export type WorkspaceCaps = { plan: Plan | "enterprise"; members: number; stations: number; rigs: number };
+/** What a workspace may hold: its own limits (`custom`), or its creator's. */
+export type WorkspaceCaps = { plan: Plan | "custom"; members: number; stations: number; rigs: number };
 /** An org's pool, as a workspace of it is held to it (caps.ts workspaceCapsOf). */
 export type OrgCaps = { max_seats: number; max_stations: number; max_rigs: number };
 
@@ -55,20 +55,7 @@ export const SILENT_MS = 3 * PING_SEC * 1000;
 /** Close codes a station acts on. */
 export const CLOSE = { replaced: 4000, removed: 4004, silent: 4008 } as const;
 
-/** Reports one sender may send in a day, and how many the console lists. */
-export const FEEDBACK_PER_DAY = 20;
-export const FEEDBACK_LISTED = 500;
-/** How many of the operators' changes are kept (recordAudit), and how many the console lists. */
-export const AUDIT_KEPT = 1000;
-export const AUDIT_LISTED = 500;
-/** How many replies a station's agents may write on its reports a day. */
-export const FEEDBACK_REPLIES_PER_DAY = 100;
-/** How many reports with replies a member's device is given of a workspace (feedbackOf). */
-export const FEEDBACK_SHOWN = 200;
-
 export const LIST: AccountEvent = { type: "workspaces" };
-/** How long an account that opened the console is told what it shows changed (noteOperator). */
-export const OPERATOR_KEPT_S = 7 * 24 * 60 * 60;
 /** The picture an account is shown with, of its row in users: the one it put up for itself (setOwnPicture), else its sign-in's. */
 export const SHOWN_PICTURE = "COALESCE(own_picture, picture)";
 export type Attachment = { station: string; caps?: string; at: number; gen?: number; dropped?: boolean; member?: MemberGiven; memberWant?: MemberWant } | { sub: string; sid?: string };
@@ -93,8 +80,6 @@ export type Delivery = { frames?: string[]; scopedFrames?: ScopedFrame[]; beta?:
 export type OutboxKind = "account" | "station" | "org_audit";
 /** The longest wait before a delivery that failed is tried again (from 2 s, doubling). */
 export const OUTBOX_MAX_DELAY = 600;
-/** How many hours of its requests the directory keeps counted (adminLoad): a week, as the console's longest chart. */
-export const HOURS_KEPT = 7 * 24;
 
 export class DirectoryError extends Error {
   readonly status: number;
@@ -127,64 +112,29 @@ export type PushAppTarget = { id: string; app?: string };
  */
 export type PushRegistration = PushDevice & { id: string; lang: Lang; shows: Shows | null; sub?: string; sid?: string; product?: string; sameToken?: PushAppTarget[]; sso_required?: true };
 
-/** What the console shows of the directory's own load (adminLoad). */
-export type DirectoryLoad = {
-  at: number;
-  /** Calls an hour from `start` (seconds), `step` apart, by family. */
-  calls: { start: number; step: number; families: Record<string, number[]> };
-  held: { devices: number; stations: number };
-  live: { accounts: number; stations: number };
-  waiting: number;
-  bytes: number;
-};
-
 export type PersonLockAsk = { sub: string; root?: string; genesis?: string; after: number; named: string | null };
 
-/** What each of the directory's calls serves, as its load is counted (adminLoad); "other" for one not listed. */
+/** What each of the directory's calls serves, grouped by domain; "other" for one not listed. */
 export const FAMILIES: Record<string, string> = {
   accountFor: "signin", federatedAccount: "signin", appleAccount: "signin", linkApple: "signin", upsertUser: "signin", joinBySignIn: "signin", openToSignIn: "admin",
-  hasOrgSsoLogin: "signin", lookupOrgSsoForLogin: "signin", resolveOrgSsoLogin: "signin", checkOrgSsoLinkCandidate: "signin", finalizeOrgSsoLogin: "signin",
-  me: "me", invitationsFor: "me", referral: "me", claimReferral: "me", setOwnPicture: "me", userInstanceId: "me", checkDeleteAccount: "me", beginDeleteAccount: "me", renewDeleteAccount: "me", releaseDeleteAccount: "me", deleteAccount: "me", revokeSessions: "me", userClassicChanged: "me",
-  billingUserEnv: "me", billingCustomer: "me", billingSetCustomer: "me", billingUserInfo: "me", billingStatusData: "me", billingApplyStripeSync: "me", billingSubscriptionVersion: "me", billingPendingCheckout: "me", billingReserveCheckout: "me", billingFinalizePendingCheckout: "me", billingReleasePendingCheckout: "me", billingClearPendingCheckout: "me", billingClearPendingCheckoutBySession: "me", billingDeleteContext: "me", activePaidPlan: "me", hasActiveSubscription: "me", hasBlockingSubscription: "me", hasBlockingSubscriptionAnyEnv: "me", hasUnexpiredPendingCheckout: "me", hasUnexpiredPendingCheckoutAnyEnv: "me", afkDeleteTargets: "me", afkCanDelete: "me",
+  me: "me", invitationsFor: "me", setOwnPicture: "me", userInstanceId: "me", checkDeleteAccount: "me", beginDeleteAccount: "me", renewDeleteAccount: "me", releaseDeleteAccount: "me", deleteAccount: "me", revokeSessions: "me", userClassicChanged: "me",
+  afkDeleteTargets: "me", afkCanDelete: "me",
   isBeta: "beta",
   seen: "sockets", closed: "sockets", stationConnected: "sockets", stationState: "sockets", stationScheduleEpoch: "sockets", stationLeft: "sockets", stationSaid: "sockets", stationPersonLockAsks: "sockets", rigRevokeAuthorize: "sockets",
   fetch: "sockets", webSocketMessage: "sockets", webSocketClose: "sockets", webSocketError: "sockets",
-  enroll: "stations", isStation: "stations", verifyProvisionKey: "stations", createProvisionedEnrollment: "stations", pushTargets: "stations", addFeedback: "stations", fixedForStation: "stations", fixedUntold: "stations", reporterReply: "stations", toldFixed: "stations", markFixed: "stations",
+  enroll: "stations", isStation: "stations", verifyProvisionKey: "stations", createProvisionedEnrollment: "stations", pushTargets: "stations",
   registerActivity: "push", advanceActivities: "push", dropActivity: "push",
   registerPush: "push", pushLanguage: "push", unregisterPush: "push", dropPush: "push", pushApps: "push",
-  tellAll: "broadcast", tellStations: "broadcast", modelsMade: "broadcast", tellAdmins: "broadcast", alarm: "broadcast",
+  tellAll: "broadcast", tellStations: "broadcast", modelsMade: "broadcast", alarm: "broadcast",
 };
-for (const name of ["workspace", "checkWorkspaceSso", "createWorkspace", "updateWorkspace", "deleteWorkspace", "invite", "previewInvitation", "acceptInvitation", "acceptById", "declineById", "revokeInvitation",
-  "feedbackOf", "memberFeedbackReply", "setRole", "removeMember", "addMembers", "mailFailed", "removeAdded", "setRelays", "setWay", "manages", "createEnrollment", "createRigEnrollment", "updateStation", "setStationMode", "removeStation", "memberRole", "recordDevice", "credentialDevice", "devices",
-  "lock", "appendLock", "clearLock", "requestLock", "lockRequests", "dropLockRequest", "readyLockRequest", "lockRequestNotify", "provisionKeys", "createProvisionKey", "revokeProvisionKey", "revokeOperatorProvision", "revokePlatformHubOptIn", "workspaceL4es", "l4esBeginGrant", "l4esGrantWorkspace", "l4esTakeGrant", "l4esConnect", "l4esRetired", "l4esRevoked", "l4esDisconnect", "createManaged", "managedMade", "managedFailed", "managedStarting", "managedUnstarted", "managedDeleting", "managedDeleted", "platformCleanupDue", "platformCleanupRetry", "platformCleanupDone", "wakeManagedTarget", "updateManagedSleepMode", "gardenWorkspaceName", "gardenBeginGrant", "gardenReadGrant", "gardenDeleteGrant", "gardenConnect", "gardenDisconnect", "gardenFiles", "replicaStatus", "replicaIssueToken", "replicaRevokeToken", "replicaResolveToken", "replicaReservePut", "replicaBeginObjectPut", "replicaCommitObjectPut", "replicaAbortObjectPut", "replicaPrepareFencePublish", "replicaCommitFencePublish", "replicaAbortFencePublish", "replicaReconcileFence", "replicaBeginGcDelete", "replicaRenewGcLock", "replicaFinishGcDelete", "replicaCleanupDue", "replicaCleanupRetry", "replicaCleanupDone", "replicaExpiredPresignsDue", "replicaConfirmPresign", "replicaExpirePresign", "replicaRetryExpiredPresign", "replicaStaleInflightDue", "replicaRetryStaleInflight", "replicaPruneMonthlyUsage"]) FAMILIES[name] = "workspaces";
-for (const name of ["adminUsers", "setMayCreate", "adminPending", "setPending", "removePending", "setBlocked", "setBeta", "adminDeleteWorkspace", "adminCreateWorkspace", "adminSetLimits",
-  "adminEnrollment", "adminWorkspaces", "inviteCodes", "createInviteCode", "revokeInviteCode", "adminFeedback", "setFeedbackStatus", "replyToFeedback", "adminLoad", "noteOperator", "isAdminAccount",
-  "adminFeedbackItem", "adminAddOwners", "adminRemoveAdded", "recordAudit", "adminAudit", "auditName",
-  "adminKeys", "createAdminKey", "createScopedAdminKey", "revokeAdminKey", "verifyAdminKey",
-  "adminHubConfig", "adminSetHubConfig", "adminRotateHubKey", "adminSetWorkspaceHub", "adminSetWorkspaceL4es", "adminSetWorkspaceUiConfig", "adminRotateHubWakeToken",
-  "adminOverview", "adminLocks", "adminUsersPage", "adminWorkspacesPage", "adminInviteCodesPage", "adminUser", "adminWorkspace"]) FAMILIES[name] = "admin";
-FAMILIES.adminSetBillingEnv = "admin";
-for (const name of ["orgsOf", "org", "orgRead", "updateOrg", "orgTeams", "createTeam", "updateTeam", "deleteTeam", "setTeamMember", "orgGrants", "addGrant", "removeGrant",
-  "orgWorkspaces", "createOrgWorkspace", "updateOrgWorkspace", "deleteOrgWorkspace", "adoptWorkspace", "claimOrgStations", "accessRules", "addAccess", "removeAccess", "accessReview",
-  "orgMembers", "removeOrgInvited", "addOrgMembers", "updateOrgMember", "offboardMember", "orgPools", "createPool", "updatePool", "deletePool", "bindPool",
-  "orgStations", "updateOrgStation", "removeOrgStation", "createOrgEnrollment", "orgProvisionKeys", "createOrgProvisionKey", "revokeOrgProvisionKey"]) FAMILIES[name] = "workspaces";
-for (const name of ["adminCreateOrg", "adminListOrgs", "adminGetOrg", "adminUpdateOrg", "adminImportOrgMembers", "adminAdoptWorkspace", "adminClaimOrgStations"]) FAMILIES[name] = "admin";
-FAMILIES.verifyOrgProvisionKey = "stations";
-FAMILIES.createOrgProvisionedEnrollment = "stations";
-FAMILIES.hubKeys = "me";
-FAMILIES.hubWakeTarget = "stations";
-FAMILIES.hubTokenContextForUser = "me";
-FAMILIES.hubTokenContextForStation = "stations";
-/** The tables that are this object's own, not moved into another cloud: its sockets' generations, the outbox to the
- * objects (made again as things change), its counts, the views as last told (`#told`: begun again by the next change,
- * at a version above any before), who opened its console (noteOperator: noted again as they open the other's), and
- * what its operators changed there (recordAudit: the console's own record, begun again in the other). */
+for (const name of ["workspace", "createWorkspace", "updateWorkspace", "deleteWorkspace", "invite", "previewInvitation", "acceptInvitation", "acceptById", "declineById", "revokeInvitation",
+  "setRole", "removeMember", "addMembers", "mailFailed", "removeAdded", "setRelays", "setWay", "manages", "createEnrollment", "createRigEnrollment", "updateStation", "setStationMode", "removeStation", "memberRole", "recordDevice", "credentialDevice", "devices",
+  "lock", "appendLock", "clearLock", "requestLock", "lockRequests", "dropLockRequest", "readyLockRequest", "lockRequestNotify", "provisionKeys", "createProvisionKey", "revokeProvisionKey"]) FAMILIES[name] = "workspaces";
+/** The tables that are this object's own, not moved into another cloud. */
 export const MOVE_SKIPPED = new Set(["outbox", "live", "hits", "told", "push_id_seq"]);
 for (const name of ["moveExport", "moveImport", "moveAccounts"]) FAMILIES[name] = "admin";
-// The relays' list: the operator's (a relay's counters and its enrolling are "other"); the cron's reading of it.
 for (const name of ["relayList", "relayPut", "relayRemove", "relayToken", "relayTokenRevoke"]) FAMILIES[name] = "admin";
 FAMILIES.relaysNow = "broadcast";
-FAMILIES.classicAdoptionStats = "broadcast";
 FAMILIES.relayQuarantineState = "broadcast";
 FAMILIES.relaySetQuarantined = "broadcast";
 /** What it runs for itself rather than being called for. */

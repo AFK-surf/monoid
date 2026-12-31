@@ -708,15 +708,29 @@ export class CoreDirectory extends DurableObject<Env> {
     const counts = this.#db.ctx.storage.transactionSync(() => {
       const counts: Record<string, number> = {};
       for (const [table, rows] of Object.entries(tables)) {
-        if (table === "lock_aside") continue;
-        if (MOVE_SKIPPED.has(table) || !here.has(table) || !/^[a-z_]+$/.test(table)) throw new Error(`move: no table ${table}`);
+        if (!/^[a-z_]+$/.test(table)) throw new Error(`move: invalid table ${table}`);
+        if (table === "lock_aside" || MOVE_SKIPPED.has(table)) continue;
+        // Older or enterprise databases may carry retired tables (e.g. feedback, billing_customers): skip safely.
+        if (!here.has(table)) {
+          if (rows.length > 0) console.warn(`moveImport: skipping unknown table ${table} (${rows.length} rows)`);
+          continue;
+        }
         const columns = new Set(this.#db.rows(`PRAGMA table_info("${table}")`).map((r) => r.name as string));
+        const droppedCols = new Set<string>();
         this.#db.run(`DELETE FROM "${table}"`);
         for (const row of rows) {
-          const names = Object.keys(row).filter((name) => table !== "workspaces" || (name !== "lock_strict" && name !== "latest_seen"));
-          if (names.some((n) => !columns.has(n))) throw new Error(`move: ${table} has no column of ${names.join(",")}`);
+          const names: string[] = [];
+          for (const name of Object.keys(row)) {
+            if (columns.has(name)) {
+              names.push(name);
+            } else if (!(table === "workspaces" && (name === "lock_strict" || name === "latest_seen")) && !(table === "users" && name === "email_lower")) {
+              droppedCols.add(name);
+            }
+          }
+          if (names.length === 0) continue;
           this.#db.run(`INSERT INTO "${table}" (${names.map((n) => `"${n}"`).join(", ")}) VALUES (${names.map(() => "?").join(", ")})`, ...names.map((n) => row[n] as SqlStorageValue));
         }
+        if (droppedCols.size > 0) console.warn(`moveImport: skipping unknown columns on ${table}: ${[...droppedCols].sort().join(",")}`);
         counts[table] = rows.length;
       }
       return counts;
