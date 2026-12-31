@@ -1,3 +1,4 @@
+import "core_bus"
 import "signals"
 import "settings"
 import "sfpages"
@@ -63,8 +64,11 @@ test "a moving chat protects its jobs even on another station, leaving unrelated
     calls.push(name)
     done(Ok(codec::Json::Null))
   })
-  let owner = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws/source")), ("id", codec::Json::String("c"))]))
-  let job = Some(codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws/runner")), ("id", codec::Json::String("j")), ("chat", owner)])))
+  let job = Some(core_bus::TypedJob::{
+    ..core_bus::empty_typed_job("j", "Build", "running"),
+    station: Some("ws/runner"),
+    chat: Some(core_bus::TypedJobChat::{ id: "c", title: None, archived: false, station: Some("ws/source"), working: None }),
+  })
   let chat = sfbase::job_chat(job)
   if !sfpages::job_chat_moving(src, chat) { panic("ignored the job's chat") }
   job_stop(src, "ws/source", job, chat)
@@ -79,7 +83,7 @@ test "a moving chat protects its jobs even on another station, leaving unrelated
 test "a job arriving after its panel opens reads and stops at its executor" {
   sf::presenters_reset()
   sfbase::reset()
-  let job : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let job : signals::Signal[Option[core_bus::TypedJob]] = signals::signal(Option::None)
   let logs : Array[String] = []
   let stops : Array[String] = []
   let src = sfbase::made_source(topic=fn(name, params) {
@@ -95,7 +99,7 @@ test "a job arriving after its panel opens reads and stops at its executor" {
   }, w=420.0, h=480.0, loc="src/sfdesk/jobs_tab_error_wbtest_test.pion@stillfail")
   t.frame()
   if !logs.is_empty() { panic("read before knowing the executor") }
-  job.set(Some(codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws/cedar")), ("id", codec::Json::String("j")), ("state", codec::Json::String("running")), ("name", codec::Json::String("Build"))]))))
+  job.set(Some(core_bus::TypedJob::{ ..core_bus::empty_typed_job("j", "Build", "running"), station: Some("ws/cedar") }))
   t.frame()
   if logs.is_empty() { panic("no job log") }
   for st in logs { if st != "ws/cedar" { panic("wrong log station") } }

@@ -80,7 +80,7 @@ fn seal_refresh_snapshot(stager : SealStagedPass, arch : CloudArchive) -> Result
     leaf_cache_root=cloud_leaf_cache_root(arch.cfg.data),
   )
   match res {
-    Ok((fresh, seq, _)) => {
+    Ok((fresh, seq, _, _)) => {
       fresh.seed_unchanged_leaves(stager.cat_snapshot)
       stager.cat_snapshot.release_caches()
       stager.cat_snapshot = fresh
@@ -671,7 +671,7 @@ fn CloudArchive::seal_batch_taking(
       leaf_cache_root=cloud_leaf_cache_root(self.cfg.data),
     )
     let plan = match plan_res {
-      Ok((cat, mod_seq, sweep_seq)) => SealPlan::{ cat: cat, mod_seq: mod_seq, sweep_seq: sweep_seq }
+      Ok((cat, mod_seq, sweep_seq, _)) => SealPlan::{ cat: cat, mod_seq: mod_seq, sweep_seq: sweep_seq }
       Err(e) => { out = Err(e); break }
     }
     last_cat[0] = Some(plan.cat)

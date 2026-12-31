@@ -69,7 +69,7 @@ test "history_sidecar_lifecycle: >4MiB delta append, middle rewrite 0-FN, and mi
     "insert session",
   )
 
-  let wall = host_shim::wall_ms() + 10000L
+  let mut wall = rhs_stable_wall(w, [fpath])
   let idx_dir = builders_search::history_sidecar_dir(dir)
   debug_assert(station_sys::mkdir_p(idx_dir), "mkdir search-index")
   let gen1_path = builders_search::history_v3_seg_db_path(dir, 1L)
@@ -91,6 +91,7 @@ test "history_sidecar_lifecycle: >4MiB delta append, middle rewrite 0-FN, and mi
 
   // Append tail in-place (same inode, >4 MiB prefix).
   rhs_append_inplace(client, fpath, rhs_make_line("2026-10-18T08:05:00Z", "tail entry TAIL_DELTA_BETA_99"))
+  wall = rhs_stable_wall(w, [fpath], prior=wall)
 
   // Mid-stream cancel after reading the first 4 MiB chunk in prefix CRC verification.
   let cancel_calls = [0]
@@ -157,6 +158,7 @@ test "history_sidecar_lifecycle: >4MiB delta append, middle rewrite 0-FN, and mi
   // Rewrite middle byte range inside first 1 MiB AND append a line (preserving inode).
   rhsl_write_at_inplace(client, fpath, alpha_off, gamma_line)
   rhs_append_inplace(client, fpath, rhs_make_line("2026-10-18T08:06:00Z", "after rewrite AFTER_REWRITE_ZETA"))
+  wall = rhs_stable_wall(w, [fpath], prior=wall)
   let wr2 = match builders_search::HistorySidecarWriter::open(gen1_path, db_path, format_version=builders_search::HISTORY_SIDECAR_FORMAT_V3) {
     Ok(x) => x
     Err(e) => panic("reopen writer: " + e)
@@ -217,11 +219,12 @@ test "history_sidecar_lifecycle: single-file >4MiB dirty tail miss and escaped h
   let b = ReadIndexBuilder::new(db_path, stop, handover_open=true)
   let st = HistorySidecarWorkerState::new()
   let logs : Array[String] = []
-  let wall = host_shim::wall_ms() + 10000L
+  let mut wall = rhs_stable_wall(w, [fpath])
   rhs_run_builder_to_idle(b, db, st, w, wall, logs)
 
   // First append a clean ASCII tail (no escapes/conflicts) so >4 MiB file uses streaming prefix_crc Appended path (hsFallback==0) and enqueues urgent rebuild.
   rhs_append_inplace(client, fpath, rhs_make_line("2026-10-18T08:05:00Z", "plain dirty tail marker PLAIN_TAIL_OK"))
+  wall = rhs_stable_wall(w, [fpath], prior=wall)
   builders_search::clear_history_sidecar_urgent_queue()
 
   let rc = host_upkeep::SearchReadConn::new()
@@ -241,6 +244,7 @@ test "history_sidecar_lifecycle: single-file >4MiB dirty tail miss and escaped h
   let long_tok = long_sb.to_string()
   let long_line = rhs_make_line("2026-10-18T08:05:02Z", "span " + long_tok)
   rhs_append_inplace(client, fpath, esc_line + long_line)
+  wall = rhs_stable_wall(w, [fpath], prior=wall)
   builders_search::clear_history_sidecar_urgent_queue()
   let (got_esc, st_esc, hs_esc) = rhs_run_search(db, dir, "ESC_DUAL_TOKEN_XY", Some(rc), wall, w)
   debug_assert(st_esc == "ok" && rhs_hs_num(hs_esc, "hsFallback") == 0L, "escaped dirty tail served by Appended path")
@@ -292,7 +296,7 @@ test "history_sidecar_lifecycle: missing ghost delete, force rebuild, cooldown, 
     "insert sessions",
   )
 
-  let wall = host_shim::wall_ms() + 10000L
+  let mut wall = rhs_stable_wall(w, [ghost, keep, bad_zst])
   let stop = host_runtime::CancelToken::new()
   let b = ReadIndexBuilder::new(db_path, stop, handover_open=true)
   let st = HistorySidecarWorkerState::new()
@@ -306,6 +310,7 @@ test "history_sidecar_lifecycle: missing ghost delete, force rebuild, cooldown, 
   let gen1_fid = sql_db::file_id_of(gen1_path).unwrap_or("")
   debug_assert(gen1_fid != "", "gen1 fid")
   rhs_write(seal1_path, "v=1\nfile_id=" + gen1_fid + "\nfile_size=0\nmtime_ns=0\nmeta_crc=0\n")
+  wall = rhs_stable_wall(w, [gen1_path], prior=wall)
   let wr_check = match builders_search::HistorySidecarWriter::open(gen1_path, db_path, format_version=builders_search::HISTORY_SIDECAR_FORMAT_V3) {
     Ok(x) => x
     Err(e) => panic("open wr_check: " + e)
@@ -361,6 +366,7 @@ test "history_sidecar_lifecycle: missing ghost delete, force rebuild, cooldown, 
   let empty_zst = prof + "/projects/-w-s/empty.jsonl.zst"
   let empty_base = prof + "/projects/-w-s/empty.jsonl"
   rhs_write(empty_zst, "")
+  wall = rhs_stable_wall(w, [empty_zst], prior=wall)
   match wr_rm.index_file(empty_base, "claude", now_ms=wall, world=Some(w), wall_ms=wall) {
     Ok(builders_search::HistoryIndexFileOutcome::SkippedEmpty) => ()
     Ok(_) => panic("0-byte .zst must return SkippedEmpty, not SkippedRacy")
@@ -432,6 +438,7 @@ test "history_sidecar_lifecycle: missing ghost delete, force rebuild, cooldown, 
   // Deterministic content error (`Invalid time value`) persists in perm-error cache instead of 3s retry loop.
   let bad_time_path = prof + "/projects/-w-s/bad_time.jsonl"
   rhs_write(bad_time_path, "{\"type\":\"user/message\",\"time\":1e20,\"data\":{\"source\":{\"kind\":\"user\"},\"content\":\"bad\"}}\n")
+  wall = rhs_stable_wall(w, [bad_time_path], prior=wall)
   let st_bt = HistorySidecarWorkerState::new()
   st_bt.scan_done = true
   let bt_logs : Array[String] = []
@@ -480,6 +487,7 @@ test "history_sidecar_lifecycle: missing ghost delete, force rebuild, cooldown, 
   let cline = rhs_make_line("2026-10-18T08:00:00Z", "compaction block payload")
   for _ in 0..<32000 { csb.write_string(cline) }
   rhs_write(comp_path, csb.to_string())
+  wall = rhs_stable_wall(w, [comp_path], prior=wall)
   let wr_c = match builders_search::HistorySidecarWriter::open(gen1_path, db_path, format_version=builders_search::HISTORY_SIDECAR_FORMAT_V3) {
     Ok(x) => x
     Err(e) => panic("open wr_c: " + e)
@@ -504,6 +512,7 @@ test "history_sidecar_lifecycle: missing ghost delete, force rebuild, cooldown, 
   rhs_write(f_cmp0, rhs_make_line("2026-10-18T08:00:00Z", "V3_CMP_DROP_TOKEN_0"))
   rhs_write(f_cmp1, rhs_make_line("2026-10-18T08:00:01Z", "V3_CMP_KEEP_TOKEN"))
   rhs_write(f_cmp2, rhs_make_line("2026-10-18T08:00:02Z", "V3_CMP_DROP_TOKEN_2"))
+  wall = rhs_stable_wall(w, [f_cmp0, f_cmp1, f_cmp2], prior=wall)
   let wrc = match builders_search::HistorySegmentWriter::open(d_cmp, db_path, wall_ms=wall) { Ok(x) => x; Err(e) => panic(e) }
   debug_assert(wrc.index_file(f_cmp0, "claude", now_ms=wall, world=Some(w), wall_ms=wall).is_ok(), "cmp idx 0")
   debug_assert(wrc.index_file(f_cmp2, "claude", now_ms=wall, world=Some(w), wall_ms=wall).is_ok(), "cmp idx 2")
@@ -548,6 +557,7 @@ test "history_sidecar_lifecycle: missing ghost delete, force rebuild, cooldown, 
   let no_nl_b = prof + "/projects/-w-s/no_nl_b.jsonl"
   rhs_write(no_nl_a, rhs_make_line("2026-10-18T08:00:00Z", "NO_NL_FIRST_LINE") + "{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:00:01Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"TRAILING_NO_NL\"}]}}")
   rhs_write(no_nl_b, rhs_make_line("2026-10-18T08:00:02Z", "NO_NL_SECOND_FILE_TOKEN"))
+  wall = rhs_stable_wall(w, [no_nl_a, no_nl_b], prior=wall)
   debug_assert(
     db.exec(
       "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) " +
@@ -662,7 +672,7 @@ test "history_sidecar_lifecycle: racy_retry auto-wakes worker loop without new s
   }
   debug_assert(published_gen is Some(_), "racy_retry must auto-wake worker loop and publish without a second enqueue; manifest=" + m_end)
   let rc = host_upkeep::SearchReadConn::new()
-  let (got, st_s, _) = rhs_run_search(db, dir, "RACY_AUTOWAKE_TOKEN_77", Some(rc), host_shim::wall_ms() + 10000L, w)
+  let (got, st_s, _) = rhs_run_search(db, dir, "RACY_AUTOWAKE_TOKEN_77", Some(rc), rhs_stable_wall(w, [racy_path]), w)
   debug_assert(st_s == "ok" && rhs_extract_history_hits(got).length() == 1, "auto-woken gen must serve search hit")
   rc.close()
   db.close()
@@ -696,7 +706,7 @@ test "history_sidecar_lifecycle: fg_writes preempts mid-index, preserves force_r
     "insert session",
   )
 
-  let wall = host_shim::wall_ms() + 10000L
+  let wall = rhs_stable_wall(w, [fpath])
   let stop = host_runtime::CancelToken::new()
   let b = ReadIndexBuilder::new(db_path, stop, handover_open=true)
   let st = HistorySidecarWorkerState::new()

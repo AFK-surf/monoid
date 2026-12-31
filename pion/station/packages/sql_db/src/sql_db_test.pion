@@ -432,7 +432,7 @@ test "outflowChats and member event joins move only for the columns they read of
     ("UPDATE sessions SET context=?1, context_before=?2 WHERE key=?3", false, false, false),
     ("UPDATE sessions SET runtime_session_id=?1, shown_at=?2, told_notes=?3, compactions=?4 WHERE key=?5", false, false, false),
     ("UPDATE sessions SET profile=?1, effort=?2, fast=?3, speed=?4, tui=?5, title=?6 WHERE key=?7", false, false, false),
-    ("UPDATE sessions SET archived_at=?1 WHERE key=?2 AND ws=?3 RETURNING runtime", false, false, false),
+    ("UPDATE sessions SET archived_at=?1 WHERE key=?2 AND ws=?3 RETURNING runtime", true, false, false),
     ("UPDATE sessions SET original_runtime=?1 WHERE key=?2", false, false, false),
     ("UPDATE threads SET project=?1, tags=?2 WHERE id=?3", false, false, false),
     ("UPDATE threads SET archived_at=?1, default_hidden=0 WHERE id=?2", false, false, false),

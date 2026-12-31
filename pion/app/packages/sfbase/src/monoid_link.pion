@@ -312,37 +312,21 @@ pub fn monoid_link_active_runtimes() -> Int {
 /// This device's own space (`local`, local_space.pion) is no account: left out, and where it is `principal` the first
 /// account signed in beside it is taken.
 pub fn monoid_link_pick_account(raw : Option[codec::Json], principal : String) -> (String, String, String) {
-  match raw {
-    Some(codec::Json::Array(all)) => {
-      let rows = collections::arr_filter(all, fn(row) { settings::text(Some(row), "sub") != "local" })
-      let mut picked : Option[codec::Json] = Option::None
-      if principal == "local" {
-        picked = collections::arr_get(rows, 0)
-      } else if principal != "" {
-        for row in rows {
-          if settings::text(Some(row), "sub") == principal {
-            picked = Some(row)
-            break
-          }
-        }
-      } else if rows.length() == 1 {
-        picked = Some(rows[0])
-      }
-      match picked {
-        Some(row) => {
-          let sub = settings::text(Some(row), "sub")
-          if sub == "" {
-            return ("", "", "")
-          }
-          let name = settings::text(Some(row), "name")
-          let email = settings::text(Some(row), "email")
-          let label = if name != "" { name } else { email }
-          (sub, label, name)
-        }
-        Option::None => ("", "", "")
-      }
+  guard accounts_view_of(raw) is Some(all) else { return ("", "", "") }
+  let rows = collections::arr_filter(all.to_array(), fn(row) { row.sub != "local" })
+  let mut picked = Option::None
+  if principal == "local" {
+    picked = collections::arr_get(rows, 0)
+  } else if principal != "" {
+    for row in rows {
+      if row.sub == principal { picked = Some(row); break }
     }
-    _ => ("", "", "")
+  } else if rows.length() == 1 {
+    picked = Some(rows[0])
+  }
+  match picked {
+    Some(row) => if row.sub != "" { (row.sub, if row.name != "" { row.name } else { row.email }, row.name) } else { ("", "", "") }
+    None => ("", "", "")
   }
 }
 

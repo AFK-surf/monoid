@@ -155,20 +155,26 @@ fn rv_chats_as_json_from(pv : core_bus::TypedChatsView, pj : base_codec::Json, n
   base_codec::Json::Obj(out)
 }
 
-/// Convert `now` to JSON reusing unchanged `base_codec::Json` subtrees from `prev` (for `Chats`),
-/// keeping off-bus `SharedValue::next` and `diff_keyed` proportional to changed rows.
+/// Convert `now` to JSON reusing unchanged `base_codec::Json` subtrees from `prev` (returning `pj` directly
+/// when `same_view` holds, and sharing unchanged rows for `Chats`).
 pub fn view_as_json_from(prev : Option[(core_bus::TypedView, base_codec::Json)], now : core_bus::TypedView) -> base_codec::Json {
-  match (prev, now) {
-    (Some((core_bus::TypedView::Chats(pv), pj)), core_bus::TypedView::Chats(nv)) => rv_chats_as_json_from(pv, pj, nv)
-    _ => view_as_json(now)
+  match prev {
+    Some((pv, pj)) => {
+      if core_bus::same_view(Some(pv), Some(now)) { return pj }
+      match (pv, now) {
+        (core_bus::TypedView::Chats(pc), core_bus::TypedView::Chats(nc)) => rv_chats_as_json_from(pc, pj, nc)
+        _ => view_as_json(now)
+      }
+    }
+    None => view_as_json(now)
   }
 }
 
 /// Whether off-bus `CoreEvent::View` for `topic_name` should normalize to `CoreEvent::Value`
 /// so wire clients (Web Wasm / TUI / `core_gate`) reuse `diff` / `diff_keyed` / `diff_at` + `CoreEvent::Delta`.
-/// `chats`, `search`, `chatSearch`, `station`, `history`, `chatOutline`, `profileModels`, `chatSubchats`, `driveTransfers`, `status`, `imageNear`, `connection`, `boardDrafts`, `workspaceWays`, `folders`, `folder`, `chatRow`, `chatPeek`, `terminals`, `projects`, `project`, `live`, `filesTabs`, `drivePlace`, `fonts`, `settings`, `filePeek`, `driveBrowse`, `lockDraft`, `lockLive`, `shareIn`, `notify`, `lockPrompts` and `stationRates` also normalize unkeyed; `jobLog` keeps its unkeyed `CoreEvent::View` framing.
+/// `chats`, `search`, `chatSearch`, `station`, `history`, `chatOutline`, `profileModels`, `chatSubchats`, `driveTransfers`, `status`, `imageNear`, `connection`, `boardDrafts`, `workspaceWays`, `folders`, `folder`, `chatRow`, `chatPeek`, `terminals`, `projects`, `project`, `live`, `filesTabs`, `drivePlace`, `fonts`, `settings`, `filePeek`, `driveBrowse`, `lockDraft`, `lockLive`, `shareIn`, `notify`, `lockPrompts`, `stationRates`, `agentCard`, `accounts`, `job`, `chatJobs` and `longJobs` also normalize unkeyed; `jobLog` keeps its unkeyed `CoreEvent::View` framing.
 pub fn wire_delta_view(topic_name : String, keyed : Bool) -> Bool {
-  if topic_name == "chats" || topic_name == "search" || topic_name == "chatSearch" || topic_name == "station" || topic_name == "history" || topic_name == "chatOutline" || topic_name == "profileModels" || topic_name == "chatSubchats" || topic_name == "driveTransfers" || topic_name == "status" || topic_name == "imageNear" || topic_name == "connection" || topic_name == "boardDrafts" || topic_name == "workspaceWays" || topic_name == "folders" || topic_name == "folder" || topic_name == "chatRow" || topic_name == "chatPeek" || topic_name == "terminals" || topic_name == "projects" || topic_name == "project" || topic_name == "live" || topic_name == "filesTabs" || topic_name == "drivePlace" || topic_name == "fonts" || topic_name == "settings" || topic_name == "filePeek" || topic_name == "driveBrowse" || topic_name == "lockDraft" || topic_name == "lockLive" || topic_name == "shareIn" || topic_name == "notify" || topic_name == "lockPrompts" || topic_name == "stationRates" {
+  if topic_name == "chats" || topic_name == "search" || topic_name == "chatSearch" || topic_name == "station" || topic_name == "history" || topic_name == "chatOutline" || topic_name == "profileModels" || topic_name == "chatSubchats" || topic_name == "driveTransfers" || topic_name == "status" || topic_name == "imageNear" || topic_name == "connection" || topic_name == "boardDrafts" || topic_name == "workspaceWays" || topic_name == "folders" || topic_name == "folder" || topic_name == "chatRow" || topic_name == "chatPeek" || topic_name == "terminals" || topic_name == "projects" || topic_name == "project" || topic_name == "live" || topic_name == "filesTabs" || topic_name == "drivePlace" || topic_name == "fonts" || topic_name == "settings" || topic_name == "filePeek" || topic_name == "driveBrowse" || topic_name == "lockDraft" || topic_name == "lockLive" || topic_name == "shareIn" || topic_name == "notify" || topic_name == "lockPrompts" || topic_name == "stationRates" || topic_name == "agentCard" || topic_name == "accounts" || topic_name == "job" || topic_name == "chatJobs" || topic_name == "longJobs" {
     true
   } else {
     keyed && spec_for_topic(topic_name).is_some()
@@ -178,9 +184,29 @@ pub fn wire_delta_view(topic_name : String, keyed : Bool) -> Bool {
 /// Normalize off-bus `CoreEvent::View` into `CoreEvent::Value` for `wire_delta_view` topics.
 fn Slice1Router::wire_view(self : Slice1Router, sub : ActiveSub, ev : CoreEvent) -> CoreEvent {
   match ev {
-    CoreEvent::View(vid, now) if !self.is_typed_whole(sub) && wire_delta_view(sub.topic.name, sub.keyed) =>
-    CoreEvent::Value(vid, view_as_json(now), None)
-    other => other
+    CoreEvent::View(vid, now) => {
+      if self.is_typed_whole(sub) || !wire_delta_view(sub.topic.name, sub.keyed) {
+        sub.wire_from = None
+        return ev
+      }
+      let (ag, vg) = self.gens(sub.topic)
+      let prev_pair = if sub.auth_gen == ag && sub.vault_gen == vg {
+        match (sub.wire_from, sub.last_value) {
+          (Some(pv), Some(pj)) => Some((pv, pj))
+          _ => None
+        }
+      } else {
+        None
+      }
+      let j = view_as_json_from(prev_pair, now)
+      sub.wire_from = Some(now)
+      CoreEvent::Value(vid, j, None)
+    }
+    CoreEvent::Waiting(_) => ev
+    other => {
+      sub.wire_from = None
+      other
+    }
   }
 }
 

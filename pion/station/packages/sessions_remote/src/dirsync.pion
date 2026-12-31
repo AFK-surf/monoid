@@ -362,6 +362,8 @@ pub async fn dirsync_sync_begin_ex_k(
     let current = files.get(path)
     if same_content(base.get(path), current) { match current { Some(e) => base.set(path, e); None => () } }
   }
+  // (one with no stat was put but not seen: where it is not there now, it never was, so it is to be sent)
+  for path in kept.keys() { if !files.contains(path) && entry_at(kept[path], 2) is Null { let _ = base.remove(path) } }
   host.write_json(dirsync_rjoin(host, [syncing, "actual.json"]), sorted_json_obj(files)).await?
   host.write_json(dirsync_rjoin(host, [syncing, "base.json"]), sorted_json_obj(base)).await?
   effect::Exit::Succeeded(version_of(manifest))
@@ -802,26 +804,94 @@ fn untouched(
   true
 }
 
-/// What is in the mirror at `paths`, which no sync put there. A file is given as changed there, and a directory whose
-/// files all go in this sync (`removing`) gives way. Anything else is a conflict.
+/// What stands in the way of a file at the path that goes through `names`, and its kind: the first thing there or above it
+/// that is no directory, or the directory there.
+async fn dirsync_in_the_way_k(
+  host : RemoteHost,
+  root : String,
+  names : Array[String],
+) -> effect::Exit[Option[(String, String)]] {
+  let mut at = ""
+  for i, name in names {
+    at = if i == 0 { name } else { at + "/" + name }
+    let kind = match host.lstat(dirsync_rjoin(host, [root, at])).await? { Some(st) => kind_of_stat(st); None => break }
+    if i == names.length() - 1 || kind != "dir" { return effect::Exit::Succeeded(Some((at, kind))) }
+  }
+  effect::Exit::Succeeded(None)
+}
+
+/// The files and links that a sync removes, to be asked whether one found by another path is among them. Many disks find a
+/// file by several names, as those that do not tell upper from lower case. Each has rules of its own, so the disk is asked.
+struct Going {
+  host : RemoteHost
+  root : String
+  paths : Map[String, Bool]
+  /// The directory that has an empty file at each of `paths`, once it is `made`.
+  twins : String
+  mut made : Bool
+}
+
+/// Whether the file or link found at `path` goes.
+async fn Going::has_k(self : Going, path : String) -> effect::Exit[Bool] {
+  if self.paths.contains(path) { return effect::Exit::Succeeded(true) }
+  let host = self.host
+  if !self.made {
+    let paths = self.paths.keys()
+    sort_strings_js(paths)
+    for each in paths {
+      let twin = dirsync_rjoin(host, [self.twins, each])
+      host.mkdirs(dirsync_rdirname(host, twin)).await?
+      let _ = dirsync_fs_k(host, "fs.put", [("path", sessions_core::jstr(twin))], None).await?
+    }
+    self.made = true
+  }
+  let twin = host.lstat(dirsync_rjoin(host, [self.twins, path])).await?
+  effect::Exit::Succeeded(match twin { Some(st) => kind_of_stat(st) == "file"; None => false })
+}
+
+/// Whether what stands at `at` goes: a file or link itself, a directory with all that is in it. One with an empty directory
+/// in it stays, as a sync takes out only those it empties.
+async fn Going::takes_k(self : Going, at : String, kind : String) -> effect::Exit[Bool] {
+  if kind != "dir" { return self.has_k(at).await }
+  let dirs = [at]
+  let mut next = 0
+  while next < dirs.length() {
+    let dir = dirs[next]
+    next += 1
+    let args = [("path", sessions_core::jstr(dirsync_rjoin(self.host, [self.root, dir]))), ("types", sessions_core::jbool(true))]
+    let entries = match attempt(dirsync_fs_k(self.host, "fs.readdir", args, None).await)? {
+      Some(Arr(entries)) if entries.length() > 0 => entries
+      _ => return effect::Exit::Succeeded(false)
+    }
+    for entry in entries {
+      let (name, kind) = match (entry_at(entry, 0), entry_at(entry, 1)) {
+        (Str(name), Str(kind)) => (name, kind)
+        _ => return effect::Exit::Succeeded(false)
+      }
+      let path = dir + "/" + name
+      if kind == "dir" { dirs.push(path) } else if !self.has_k(path).await? { return effect::Exit::Succeeded(false) }
+    }
+  }
+  effect::Exit::Succeeded(true)
+}
+
+/// What is in the mirror at `paths`, which no sync put there. What goes in this sync gives way, a file is given as changed
+/// there, and anything else is a conflict.
 async fn dirsync_unsynced_k(
   host : RemoteHost,
   root : String,
   paths : Array[String],
-  removing : Map[String, Bool],
+  going : Going,
 ) -> effect::Exit[Map[String, base_codec::Json]] {
   let there : Map[String, base_codec::Json] = Map::new()
   for path in paths {
-    let conflict = "sync conflict at " + path + ": an existing remote path would be overwritten"
-    let abs = match attempt(host.file_path(root, path, false, false).await)? { Some(abs) => abs; None => return refuse(conflict) }
-    let st = match host.lstat(abs).await? { Some(st) => st; None => continue }
-    let kind = kind_of_stat(st)
-    if kind == "file" {
-      there.set(path, entry_without_stat("", ""))
-      continue
+    let names = names_below(host.sep, path).unwrap_or([])
+    let (at, kind) = match dirsync_in_the_way_k(host, root, names).await? { Some(found) => found; None => continue }
+    if going.takes_k(at, kind).await? { continue }
+    if at != names.join("/") || kind != "file" {
+      return refuse("sync conflict at " + path + ": an existing remote path would be overwritten")
     }
-    let gives_way = if kind == "dir" { dirsync_dir_all_removed_k(host, root, path, removing).await? } else { false }
-    if !gives_way { return refuse(conflict) }
+    there.set(path, entry_without_stat("", ""))
   }
   dirsync_actual_k(host, root, there, Map::new()).await
 }
@@ -929,18 +999,21 @@ pub async fn dirsync_sync_commit_ex_k(
 
   // What the mirror has now of the files that the last sync left and of those that this one touches: kept true from here on.
   let verify : Map[String, Bool] = Map::new()
-  for item in set { verify.set(item.0, true) }
+  for item in set {
+    if names_below(host.sep, item.0) is None { return refuse("cannot write " + item.0 + " on the target: " + NOT_BELOW) }
+    verify.set(item.0, true)
+  }
   for path in remove { verify.set(path, true) }
   let files = dirsync_actual_k(host, root, base, verify).await?
   let to_remove : Array[String] = []
-  let removing : Map[String, Bool] = Map::new()
+  let going = Going::{ host: host, root: root, paths: Map::new(), twins: dirsync_rjoin(host, [syncing, "going"]), made: false }
   for path in remove {
     if !base.contains(path) { continue }
     if files.contains(path) && !same_content(base.get(path), files.get(path)) {
       return refuse("sync conflict at " + path + ": the remote file changed before removal")
     }
     to_remove.push(path)
-    removing.set(path, true)
+    if files.contains(path) { going.paths.set(path, true) }
   }
   if root_exists {
     let unknown : Array[String] = []
@@ -948,7 +1021,7 @@ pub async fn dirsync_sync_commit_ex_k(
       let known = base.contains(item.0) || files.contains(item.0) || under_any(item.0, old_subs)
       if !known { unknown.push(item.0) }
     }
-    let found = dirsync_unsynced_k(host, root, unknown, removing).await?
+    let found = dirsync_unsynced_k(host, root, unknown, going).await?
     for path in found.keys() { if let Some(e) = found.get(path) { files.set(path, e) } }
   }
   let to_set : Array[(String, String, String)] = []

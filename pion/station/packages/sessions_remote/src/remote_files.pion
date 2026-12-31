@@ -676,6 +676,19 @@ pub fn RemoteCtx::update_json_k(
   )
 }
 
+let NOT_BELOW : String = "file path must be relative, without . or .."
+
+/// The names that `relative` goes through, of a path below a directory. `None` for any other: one with nothing in it, a
+/// leading `.`, a `..`, a drive, a share or a stream.
+fn names_below(sep : String, relative : String) -> Option[Array[String]] {
+  let names : Array[String] = []
+  for i, name in nodepath::relative_parts(sep, relative)? {
+    if i == 0 && name == "." { return None }
+    if name != "" && name != "." { names.push(name) }
+  }
+  if names.length() == 0 { None } else { Some(names) }
+}
+
 /// Safe relative path resolution rejecting symlinks, leading `.`, `..`, drives/shares/streams
 /// (`remote_files.mbt:267-309`).
 pub fn RemoteCtx::file_path_k(
@@ -698,31 +711,12 @@ pub fn RemoteCtx::file_path_k(
           k(effect::Exit::Failed(sessions_core::FsError::new("transfer root is a symbolic link").to_effect_error()))
           return
         }
-        let given = match nodepath::relative_parts(self.sep, relative) {
-          Some(g) => g
+        let parts = match names_below(self.sep, relative) {
+          Some(parts) => parts
           None => {
-            k(effect::Exit::Failed(sessions_core::FsError::new("file path must be relative, without . or ..").to_effect_error()))
+            k(effect::Exit::Failed(sessions_core::FsError::new(NOT_BELOW).to_effect_error()))
             return
           }
-        }
-        let parts : Array[String] = []
-        let mut bad = false
-        for i in 0..<given.length() {
-          let part = given[i]
-          if part == "" {
-            continue
-          }
-          if part == "." {
-            if i == 0 {
-              bad = true
-            }
-            continue
-          }
-          parts.push(part)
-        }
-        if bad || parts.length() == 0 {
-          k(effect::Exit::Failed(sessions_core::FsError::new("file path must be relative, without . or ..").to_effect_error()))
-          return
         }
         let mut out = root
         let last = parts.length() - 1

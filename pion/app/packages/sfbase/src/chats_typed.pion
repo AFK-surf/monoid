@@ -334,6 +334,13 @@ pub fn chats_folders_of(j : Option[codec::Json]) -> Bool {
   }
 }
 
+pub fn chats_syncing_of(j : Option[codec::Json]) -> Option[String] {
+  match chats_typed_opt(j) {
+    Some(s) => s.syncing
+    None => settings::opt_text(j, "syncing")
+  }
+}
+
 pub fn chats_station_folders_of(j : Option[codec::Json], station : String) -> Bool {
   match chats_typed_opt(j) {
     Some(s) => collections::arr_iter(s.stations.items.to_array()).find_first(fn(st) { st.station == station && st.folders.unwrap_or(false) }).is_some()

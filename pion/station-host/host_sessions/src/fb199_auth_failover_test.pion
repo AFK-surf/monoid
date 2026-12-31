@@ -391,7 +391,7 @@ test "fb199(handoff): auth failure respects 1st-refusal AuthAwaitCheck, then pre
   debug_assert(owner.failed_input.get("s-any") == Some("m-any-1"), "failed AuthHandoffAny records failed_input to prevent redelivery loop")
   drain_ev()
 
-  // 7. User -stop while AuthHandoffAny (subscription_only=false) is in flight -> settled as aborted/stopped with cooldown.
+  // 7. User -stop while AuthHandoffAny (subscription_only=false) is in flight -> settled as aborted/stopped, no failure of that handoff.
   fo_seed_session(db, "s-any-stop", "claude", "a", 0, "NULL", "opus")
   ss_keep_auto(db, "s-any-stop")
   hs_turn(eng, db, "s-any-stop", "t-any-stop", "a")
@@ -411,7 +411,7 @@ test "fb199(handoff): auth failure respects 1st-refusal AuthAwaitCheck, then pre
       fail_kind: TurnFailKind::Auth, pending_reply: None, subscription_only: false,allow_active_jobs_leave: false})
   })
   debug_assert(hs_turn_end(db, "t-any-stop") == ("aborted", "other: stopped"), "stopped AuthHandoffAny ends as aborted/stopped")
-  debug_assert(owner.failover.handoff_failed_at.contains("s-any-stop"), "stopped AuthHandoffAny sets cooldown")
+  debug_assert(!owner.failover.handoff_failed_at.contains("s-any-stop"), "a stopped AuthHandoffAny did not fail: no cooldown")
 
   eng.close()
   store.close()

@@ -23,7 +23,7 @@ test "history_sidecar_v3_r3: 34x full-size file overwrite drops pure-dead cold s
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
   let _ = fs::create_dir_all(w, dir + "/search-index")
   let (main_p, main_db) = rhs_open_db(dir)
-  let wall = host_shim::wall_ms() + 10000L
+  let mut wall = rhs_stable_wall(w, [main_p])
 
   let fpath = dir + "/hot_overwrite.jsonl"
   let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=1L, wall_ms=wall) {
@@ -36,15 +36,15 @@ test "history_sidecar_v3_r3: 34x full-size file overwrite drops pure-dead cold s
     hsr2_write_blocks(w, fpath, 512, fn(b : Int) -> String {
       if b == 0 { tok } else { "" }
     })
-    let step_wall = host_shim::wall_ms() + 10000L
-    match wr.index_file(fpath, "claude", now_ms=step_wall, world=Some(w), trust_append_only=true, wall_ms=step_wall, force_rebuild=true) {
+    wall = rhs_stable_wall(w, [fpath], prior=wall)
+    match wr.index_file(fpath, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall, force_rebuild=true) {
       Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
       Ok(builders_search::HistoryIndexFileOutcome::SkippedRacy) => panic("index v" + v.to_string() + ": unexpected SkippedRacy")
       Ok(_) => panic("index v" + v.to_string() + ": expected IndexedFull")
       Err(e) => panic("index v" + v.to_string() + ": " + e)
     }
     if wr.has_hot() {
-      match wr.roll_hot_to_cold(wall_ms=step_wall) {
+      match wr.roll_hot_to_cold(wall_ms=wall) {
         Ok(true) => ()
         Ok(false) => panic("roll v" + v.to_string() + " returned Ok(false)")
         Err(e) => panic("roll v" + v.to_string() + " err: " + e)
@@ -55,7 +55,7 @@ test "history_sidecar_v3_r3: 34x full-size file overwrite drops pure-dead cold s
   let cold_before = wr.cold_count()
   debug_assert(cold_before == 34, "expected 34 full cold segs before compact, got " + cold_before.to_string())
 
-  let end_wall = host_shim::wall_ms() + 10000L
+  let end_wall = rhs_segment_wall(w, dir, wall)
   let mut compacted = 0
   while wr.cold_count() > 2 && compacted < 20 {
     match wr.compact_if_needed(wall_ms=end_wall) {
@@ -102,7 +102,6 @@ test "history_sidecar_v3_r3: resident SearchReadConn holding hot segment does no
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
   let _ = fs::create_dir_all(w, dir + "/search-index")
   let (main_p, main_db) = rhs_open_db(dir)
-  let wall = host_shim::wall_ms() + 10000L
 
   let f1 = dir + "/hot1.jsonl"
   let f2 = dir + "/hot2.jsonl"
@@ -110,6 +109,7 @@ test "history_sidecar_v3_r3: resident SearchReadConn holding hot segment does no
   rhs_write(f1, rhs_make_line("2026-10-18T08:00:00Z", "r3res_hot1_tok"))
   hsr2_write_blocks(w, f2, 1024, fn(b : Int) -> String { if b == 100 { "r3res_hot2_tok" } else { "" } })
   rhs_write(f3, rhs_make_line("2026-10-18T08:00:00Z", "r3res_hot3_tok"))
+  let wall = rhs_stable_wall(w, [f1, f2, f3])
 
   let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=2L, wall_ms=wall) {
     Ok(x) => x
@@ -192,7 +192,6 @@ test "history_sidecar_v3_r5: k-way refill continues past all-filtered active_pos
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
   let _ = fs::create_dir_all(w, dir + "/search-index")
   let (main_p, main_db) = rhs_open_db(dir)
-  let wall = host_shim::wall_ms() + 10000L
 
   // Cold segment 1 (< 512 blocks, so ALL rows remain in `active_postings`):
   // File A has >= 350 distinct trigrams sorting strictly before File B's `"zzzr5keep99"`.
@@ -217,6 +216,7 @@ test "history_sidecar_v3_r5: k-way refill continues past all-filtered active_pos
   rhs_write(file_a, sb_a.to_string())
   rhs_write(file_b, rhs_make_line("2026-10-18T08:00:00Z", "zzzr5keep99"))
   rhs_write(file_c, rhs_make_line("2026-10-18T08:00:00Z", "r5other_c"))
+  let wall = rhs_stable_wall(w, [file_a, file_b, file_c])
 
   let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=2L, wall_ms=wall) {
     Ok(x) => x
@@ -253,7 +253,7 @@ test "history_sidecar_v3_r5: k-way refill continues past all-filtered active_pos
   debug_assert(first256_n == 256 && first256_all_a, "first 256 active_postings rows must all belong to file_a, got n=" + first256_n.to_string() + " all_a=" + first256_all_a.to_string())
 
   // Cold seg 2: tombstone file_a only (2-segment minimal counterexample).
-  let w2 = host_shim::wall_ms() + 10000L
+  let w2 = rhs_stable_wall(w, [seg1_p], prior=wall)
   debug_assert(wr.delete_file(file_a, now_ms=w2, wall_ms=w2).is_ok(), "tombstone file_a")
   debug_assert(wr.roll_hot_to_cold(wall_ms=w2) == Ok(true), "roll seg 2")
   debug_assert(wr.cold_count() == 2, "expected 2 cold segs")
@@ -297,7 +297,7 @@ test "history_sidecar_v3_r5: 33 mixed full segments compact cleanly preserving 9
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
   let _ = fs::create_dir_all(w, dir + "/search-index")
   let (main_p, main_db) = rhs_open_db(dir)
-  let wall = host_shim::wall_ms() + 10000L
+  let mut wall = rhs_stable_wall(w, [main_p])
 
   // 33 full cold segments (`max_chunks = 2`):
   // each segment has 3 tiny 1-block unique files (chunk 0, no early auto-roll)
@@ -313,8 +313,8 @@ test "history_sidecar_v3_r5: 33 mixed full segments compact cleanly preserving 9
       let up = dir + "/u_" + s2 + "_" + k.to_string() + ".jsonl"
       let tok = "r5mu" + s2 + "k" + k.to_string() + "zq"
       rhs_write(up, rhs_make_line("2026-10-18T08:00:00Z", tok))
-      let kw = host_shim::wall_ms() + 10000L
-      match wr.index_file(up, "claude", now_ms=kw, world=Some(w), trust_append_only=true, wall_ms=kw) {
+      wall = rhs_stable_wall(w, [up], prior=wall)
+      match wr.index_file(up, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall) {
         Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
         Ok(builders_search::HistoryIndexFileOutcome::SkippedRacy) => panic("unexpected SkippedRacy for " + up)
         Ok(_) => panic("expected IndexedFull for " + up)
@@ -323,15 +323,15 @@ test "history_sidecar_v3_r5: 33 mixed full segments compact cleanly preserving 9
     }
     let xtok = "r5mxv" + s2 + "zq"
     hsr2_write_blocks(w, shared_x, 510, fn(b : Int) -> String { if b == 0 { xtok } else { "" } })
-    let xw = host_shim::wall_ms() + 10000L
-    match wr.index_file(shared_x, "claude", now_ms=xw, world=Some(w), trust_append_only=true, wall_ms=xw, force_rebuild=true) {
+    wall = rhs_stable_wall(w, [shared_x], prior=wall)
+    match wr.index_file(shared_x, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall, force_rebuild=true) {
       Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
       Ok(builders_search::HistoryIndexFileOutcome::SkippedRacy) => panic("unexpected SkippedRacy for shared_x v" + s2)
       Ok(_) => panic("expected IndexedFull for shared_x v" + s2)
       Err(e) => panic("index shared_x v" + s2 + ": " + e)
     }
     if wr.has_hot() {
-      match wr.roll_hot_to_cold(wall_ms=xw) {
+      match wr.roll_hot_to_cold(wall_ms=wall) {
         Ok(true) => ()
         Ok(false) => panic("roll s=" + s.to_string() + " returned Ok(false) staged=" + wr.has_in_session_staged().to_string())
         Err(e) => panic("roll s=" + s.to_string() + " err: " + e)
@@ -342,7 +342,7 @@ test "history_sidecar_v3_r5: 33 mixed full segments compact cleanly preserving 9
   debug_assert(cold_before == 33, "expected 33 mixed full cold segs, got " + cold_before.to_string())
 
   // First verify expired pre-scan deadline backs off quietly (Ok(false)) without poisoning writer or losing segments.
-  let end_wall = host_shim::wall_ms() + 10000L
+  let end_wall = rhs_segment_wall(w, dir, wall)
   let pre_now = host_shim::now_ms()
   match wr.compact_if_needed(wall_ms=end_wall, now_ms=Some(fn() -> Int64 { pre_now }), deadline_ms=pre_now - 1L) {
     Ok(false) => debug_assert(!wr.is_poisoned(), "pre-scan deadline timeout must not poison writer")
@@ -407,7 +407,7 @@ test "history_sidecar_v3_r6: whole-file bin-packing skips unpackable segs 0..2 a
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
   let _ = fs::create_dir_all(w, dir + "/search-index")
   let (main_p, main_db) = rhs_open_db(dir)
-  let init_wall = host_shim::wall_ms() + 10000L
+  let mut wall = rhs_stable_wall(w, [main_p])
 
   // `max_chunks = 2` (1024 blocks).
   // Segs 0..2 and 6..32: index 504-block overwritten X first (< 512 so hot doesn't auto-roll),
@@ -415,7 +415,7 @@ test "history_sidecar_v3_r6: whole-file bin-packing skips unpackable segs 0..2 a
   // Segs 3..5: index 2x255-block unique files first (510 < 512 so hot doesn't auto-roll),
   //   then 514-block overwritten X -> packs 6x255 into 2 segs ([1020, 510], 3 -> 2).
   let shared_x = dir + "/shared_x.jsonl"
-  let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=2L, wall_ms=init_wall) {
+  let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=2L, wall_ms=wall) {
     Ok(x) => x
     Err(e) => panic("open v3 writer: " + e)
   }
@@ -429,25 +429,25 @@ test "history_sidecar_v3_r6: whole-file bin-packing skips unpackable segs 0..2 a
         let tok = "r6bp" + s2 + "k" + k.to_string() + "zq"
         expected_toks.push(tok)
         hsr2_write_blocks(w, up, 255, fn(b : Int) -> String { if b == 0 { tok } else { "" } })
-        let kw = host_shim::wall_ms() + 10000L
-        match wr.index_file(up, "claude", now_ms=kw, world=Some(w), trust_append_only=true, wall_ms=kw) {
+        wall = rhs_stable_wall(w, [up], prior=wall)
+        match wr.index_file(up, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall) {
           Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
           _ => panic("expected IndexedFull for " + up)
         }
       }
       hsr2_write_blocks(w, shared_x, 514, fn(b : Int) -> String { if b == 0 { xtok } else { "" } })
-      let xw = host_shim::wall_ms() + 10000L
-      match wr.index_file(shared_x, "claude", now_ms=xw, world=Some(w), trust_append_only=true, wall_ms=xw, force_rebuild=true) {
+      wall = rhs_stable_wall(w, [shared_x], prior=wall)
+      match wr.index_file(shared_x, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall, force_rebuild=true) {
         Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
         _ => panic("expected IndexedFull for shared_x v" + s2)
       }
       if wr.has_hot() {
-        debug_assert(wr.roll_hot_to_cold(wall_ms=xw) == Ok(true), "roll s=" + s2)
+        debug_assert(wr.roll_hot_to_cold(wall_ms=wall) == Ok(true), "roll s=" + s2)
       }
     } else {
       rhs_write(shared_x, rhs_make_line("2026-10-18T08:00:00Z", xtok))
-      let xw = host_shim::wall_ms() + 10000L
-      match wr.index_file(shared_x, "claude", now_ms=xw, world=Some(w), trust_append_only=true, wall_ms=xw, force_rebuild=true) {
+      wall = rhs_stable_wall(w, [shared_x], prior=wall)
+      match wr.index_file(shared_x, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall, force_rebuild=true) {
         Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
         _ => panic("expected IndexedFull for shared_x v" + s2)
       }
@@ -455,18 +455,18 @@ test "history_sidecar_v3_r6: whole-file bin-packing skips unpackable segs 0..2 a
       let tok = "r6bp" + s2 + "zq"
       expected_toks.push(tok)
       hsr2_write_blocks(w, up, 520, fn(b : Int) -> String { if b == 0 { tok } else { "" } })
-      let kw = host_shim::wall_ms() + 10000L
-      match wr.index_file(up, "claude", now_ms=kw, world=Some(w), trust_append_only=true, wall_ms=kw) {
+      wall = rhs_stable_wall(w, [up], prior=wall)
+      match wr.index_file(up, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall) {
         Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
         _ => panic("expected IndexedFull for " + up)
       }
       if wr.has_hot() {
-        debug_assert(wr.roll_hot_to_cold(wall_ms=kw) == Ok(true), "roll s=" + s2)
+        debug_assert(wr.roll_hot_to_cold(wall_ms=wall) == Ok(true), "roll s=" + s2)
       }
     }
   }
   debug_assert(wr.cold_count() == 33, "expected 33 cold segs, got " + wr.cold_count().to_string())
-  let end_wall = host_shim::wall_ms() + 10000L
+  let end_wall = rhs_segment_wall(w, dir, wall)
   match wr.compact_if_needed(wall_ms=end_wall) {
     Ok(true) => ()
     Ok(false) => panic("compact_if_needed must skip 0..2 and compact 3..5")
@@ -525,9 +525,9 @@ test "history_sidecar_v3_r6: compaction cooldown remembers multiple timed-out wi
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
   let _ = fs::create_dir_all(w, dir + "/search-index")
   let (main_p, main_db) = rhs_open_db(dir)
-  let init_wall = host_shim::wall_ms() + 10000L
+  let mut wall = rhs_stable_wall(w, [main_p])
 
-  let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=2L, wall_ms=init_wall) {
+  let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=2L, wall_ms=wall) {
     Ok(x) => x
     Err(e) => panic("open v3 writer: " + e)
   }
@@ -538,8 +538,8 @@ test "history_sidecar_v3_r6: compaction cooldown remembers multiple timed-out wi
     let vp = dir + "/vic_" + i.to_string() + ".jsonl"
     victims.push(vp)
     rhs_write(vp, rhs_make_line("2026-10-18T08:00:00Z", "r6cdvic" + i.to_string() + "z"))
-    let vw = host_shim::wall_ms() + 10000L
-    match wr.index_file(vp, "claude", now_ms=vw, world=Some(w), trust_append_only=true, wall_ms=vw) {
+    wall = rhs_stable_wall(w, [vp], prior=wall)
+    match wr.index_file(vp, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall) {
       Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
       _ => panic("index victim " + i.to_string())
     }
@@ -547,21 +547,20 @@ test "history_sidecar_v3_r6: compaction cooldown remembers multiple timed-out wi
   for s in 0..<5 {
     let up = dir + "/keep_" + s.to_string() + ".jsonl"
     rhs_write(up, rhs_make_line("2026-10-18T08:00:00Z", "r6cdkeep" + s.to_string() + "z"))
-    let kw = host_shim::wall_ms() + 10000L
-    match wr.index_file(up, "claude", now_ms=kw, world=Some(w), trust_append_only=true, wall_ms=kw) {
+    wall = rhs_stable_wall(w, [up], prior=wall)
+    match wr.index_file(up, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall) {
       Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
       _ => panic("index keep " + s.to_string())
     }
     if s == 4 {
       for vp in victims {
-        let dw = host_shim::wall_ms() + 10000L
-        debug_assert(wr.delete_file(vp, now_ms=dw, wall_ms=dw).is_ok(), "delete victim")
+        debug_assert(wr.delete_file(vp, now_ms=wall, wall_ms=wall).is_ok(), "delete victim")
       }
     }
-    let rw = host_shim::wall_ms() + 10000L
-    debug_assert(wr.roll_hot_to_cold(wall_ms=rw) == Ok(true), "roll seg " + s.to_string())
+    debug_assert(wr.roll_hot_to_cold(wall_ms=wall) == Ok(true), "roll seg " + s.to_string())
   }
   debug_assert(wr.cold_count() == 5, "expected 5 cold segs")
+  wall = rhs_segment_wall(w, dir, wall)
 
   // Helper returning a ticking clock that passes the pre-scan checks (n_cold=5 -> 21 calls)
   // and expires strictly mid-execution inside `compact_cold_range`.
@@ -571,7 +570,7 @@ test "history_sidecar_v3_r6: compaction cooldown remembers multiple timed-out wi
       ticks = ticks + 1
       if ticks <= 23 { base_t } else { base_t + 1000L }
     }
-    match wr.compact_if_needed(wall_ms=host_shim::wall_ms() + 10000L, now_ms=Some(clk), deadline_ms=base_t + 500L) {
+    match wr.compact_if_needed(wall_ms=wall, now_ms=Some(clk), deadline_ms=base_t + 500L) {
       Err(e) => e
       Ok(true) => "ok_true"
       Ok(false) => "ok_false"
@@ -596,7 +595,7 @@ test "history_sidecar_v3_r6: compaction cooldown remembers multiple timed-out wi
     }
   }
   debug_assert(timeouts == 7, "expected 7 mid-execution timeouts before 8th hits cap (seg0:4, 4x win=2, 2x win=3), got " + timeouts.to_string())
-  let end_wall = host_shim::wall_ms() + 10000L
+  let end_wall = rhs_segment_wall(w, dir, wall)
   match wr.compact_if_needed(wall_ms=end_wall, now_ms=Some(fn() -> Int64 { base_t }), deadline_ms=base_t + 60000L) {
     Ok(false) => ()
     Ok(true) => panic("all windows should be in cooldown")
@@ -642,9 +641,9 @@ test "history_sidecar_v3_r7: tail-block segments (chunks=1 each, 520+520>1024) a
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
   let _ = fs::create_dir_all(w, dir + "/search-index")
   let (main_p, main_db) = rhs_open_db(dir)
-  let init_wall = host_shim::wall_ms() + 10000L
+  let mut wall = rhs_stable_wall(w, [main_p])
 
-  let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=2L, wall_ms=init_wall) {
+  let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=2L, wall_ms=wall) {
     Ok(x) => x
     Err(e) => panic("open v3 writer: " + e)
   }
@@ -654,13 +653,13 @@ test "history_sidecar_v3_r7: tail-block segments (chunks=1 each, 520+520>1024) a
     let up = dir + "/big_" + s.to_string() + ".jsonl"
     let tok = "r7tbbig" + s.to_string() + "zq"
     hsr2_write_blocks(w, up, 520, fn(b : Int) -> String { if b == 0 { tok } else { "" } })
-    let kw = host_shim::wall_ms() + 10000L
-    match wr.index_file(up, "claude", now_ms=kw, world=Some(w), trust_append_only=true, wall_ms=kw) {
+    wall = rhs_stable_wall(w, [up], prior=wall)
+    match wr.index_file(up, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall) {
       Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
       _ => panic("index big_" + s.to_string())
     }
     if wr.has_hot() {
-      debug_assert(wr.roll_hot_to_cold(wall_ms=kw) == Ok(true), "roll big_" + s.to_string())
+      debug_assert(wr.roll_hot_to_cold(wall_ms=wall) == Ok(true), "roll big_" + s.to_string())
     }
   }
   // Segs 2..4: small unique files + 5 victims deleted in seg 4 so `high_tombstones` triggers compaction.
@@ -669,8 +668,8 @@ test "history_sidecar_v3_r7: tail-block segments (chunks=1 each, 520+520>1024) a
     let vp = dir + "/vic_" + i.to_string() + ".jsonl"
     victims.push(vp)
     rhs_write(vp, rhs_make_line("2026-10-18T08:00:00Z", "r7tbvic" + i.to_string() + "zq"))
-    let vw = host_shim::wall_ms() + 10000L
-    debug_assert(wr.index_file(vp, "claude", now_ms=vw, world=Some(w), trust_append_only=true, wall_ms=vw).is_ok(), "index vic")
+    wall = rhs_stable_wall(w, [vp], prior=wall)
+    debug_assert(wr.index_file(vp, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall).is_ok(), "index vic")
   }
   for s in 2..<5 {
     let up = dir + "/small_" + s.to_string() + ".jsonl"
@@ -680,24 +679,22 @@ test "history_sidecar_v3_r7: tail-block segments (chunks=1 each, 520+520>1024) a
       // so `[2, 3, 4]` (507 blocks -> 1 seg) strictly wins over `[1, 2, 3, 4]` (1027 -> 2 segs)
       // while `[0, 1]` (520 + 520 = 1040 > 1024, chunks=1 each) is skipped.
       hsr2_write_blocks(w, up, 505, fn(b : Int) -> String { if b == 0 { "r7tbsm2zq" } else { "" } })
-      let kw2 = host_shim::wall_ms() + 10000L
-      match wr.index_file(up, "claude", now_ms=kw2, world=Some(w), trust_append_only=true, wall_ms=kw2) {
+      wall = rhs_stable_wall(w, [up], prior=wall)
+      match wr.index_file(up, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall) {
         Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
         _ => panic("index small_2")
       }
     } else {
       rhs_write(up, rhs_make_line("2026-10-18T08:00:00Z", "r7tbsm" + s.to_string() + "zq"))
-      let kw2 = host_shim::wall_ms() + 10000L
-      debug_assert(wr.index_file(up, "claude", now_ms=kw2, world=Some(w), trust_append_only=true, wall_ms=kw2).is_ok(), "index small")
+      wall = rhs_stable_wall(w, [up], prior=wall)
+      debug_assert(wr.index_file(up, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall).is_ok(), "index small")
     }
     if s == 4 {
       for vp in victims {
-        let dw = host_shim::wall_ms() + 10000L
-        debug_assert(wr.delete_file(vp, now_ms=dw, wall_ms=dw).is_ok(), "delete vic")
+        debug_assert(wr.delete_file(vp, now_ms=wall, wall_ms=wall).is_ok(), "delete vic")
       }
     }
-    let rw = host_shim::wall_ms() + 10000L
-    debug_assert(wr.roll_hot_to_cold(wall_ms=rw) == Ok(true), "roll small_" + s.to_string())
+    debug_assert(wr.roll_hot_to_cold(wall_ms=wall) == Ok(true), "roll small_" + s.to_string())
   }
   debug_assert(wr.cold_count() == 5, "expected 5 cold segs")
   match builders_search::read_history_v3_manifest_status(dir) {
@@ -707,7 +704,7 @@ test "history_sidecar_v3_r7: tail-block segments (chunks=1 each, 520+520>1024) a
     }
     _ => panic("manifest missing before compact")
   }
-  let end_wall = host_shim::wall_ms() + 10000L
+  let end_wall = rhs_segment_wall(w, dir, wall)
   match wr.compact_if_needed(wall_ms=end_wall) {
     Ok(true) => ()
     Ok(false) => panic("compact_if_needed must skip [0, 1] and compact [2..4]")
@@ -753,9 +750,9 @@ test "history_sidecar_v3_r7: pre-scan timeout and 8-attempt cap both back off re
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
   let _ = fs::create_dir_all(w, dir + "/search-index")
   let (main_p, main_db) = rhs_open_db(dir)
-  let init_wall = host_shim::wall_ms() + 10000L
+  let mut wall = rhs_stable_wall(w, [main_p])
 
-  let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=2L, wall_ms=init_wall) {
+  let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=2L, wall_ms=wall) {
     Ok(x) => x
     Err(e) => panic("open v3 writer: " + e)
   }
@@ -765,24 +762,23 @@ test "history_sidecar_v3_r7: pre-scan timeout and 8-attempt cap both back off re
     let vp = dir + "/vic_" + i.to_string() + ".jsonl"
     victims.push(vp)
     rhs_write(vp, rhs_make_line("2026-10-18T08:00:00Z", "r7pcvic" + i.to_string() + "z"))
-    let vw = host_shim::wall_ms() + 10000L
-    debug_assert(wr.index_file(vp, "claude", now_ms=vw, world=Some(w), trust_append_only=true, wall_ms=vw).is_ok(), "index vic")
+    wall = rhs_stable_wall(w, [vp], prior=wall)
+    debug_assert(wr.index_file(vp, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall).is_ok(), "index vic")
   }
   for s in 0..<9 {
     let up = dir + "/keep_" + s.to_string() + ".jsonl"
     rhs_write(up, rhs_make_line("2026-10-18T08:00:00Z", "r7pckeep" + s.to_string() + "z"))
-    let kw = host_shim::wall_ms() + 10000L
-    debug_assert(wr.index_file(up, "claude", now_ms=kw, world=Some(w), trust_append_only=true, wall_ms=kw).is_ok(), "index keep")
+    wall = rhs_stable_wall(w, [up], prior=wall)
+    debug_assert(wr.index_file(up, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall).is_ok(), "index keep")
     if s == 8 {
       for vp in victims {
-        let dw = host_shim::wall_ms() + 10000L
-        debug_assert(wr.delete_file(vp, now_ms=dw, wall_ms=dw).is_ok(), "delete vic")
+        debug_assert(wr.delete_file(vp, now_ms=wall, wall_ms=wall).is_ok(), "delete vic")
       }
     }
-    let rw = host_shim::wall_ms() + 10000L
-    debug_assert(wr.roll_hot_to_cold(wall_ms=rw) == Ok(true), "roll seg " + s.to_string())
+    debug_assert(wr.roll_hot_to_cold(wall_ms=wall) == Ok(true), "roll seg " + s.to_string())
   }
   debug_assert(wr.cold_count() == 9, "expected 9 cold segs")
+  wall = rhs_segment_wall(w, dir, wall)
 
   // 1) Pre-scan timeout must return Ok(false) (NOT Err) and set 60s backoff so next call doesn't rescan.
   let mut ps_ticks = 0
@@ -790,7 +786,7 @@ test "history_sidecar_v3_r7: pre-scan timeout and 8-attempt cap both back off re
     ps_ticks = ps_ticks + 1
     if ps_ticks <= 1 { 1000L } else { 5000L }
   }
-  match wr.compact_if_needed(wall_ms=host_shim::wall_ms() + 10000L, now_ms=Some(ps_clk), deadline_ms=2000L) {
+  match wr.compact_if_needed(wall_ms=wall, now_ms=Some(ps_clk), deadline_ms=2000L) {
     Ok(false) => ()
     Ok(true) => panic("pre-scan timeout should return Ok(false)")
     Err(e) => panic("pre-scan timeout must return Ok(false), got Err(" + e + ")")
@@ -800,7 +796,7 @@ test "history_sidecar_v3_r7: pre-scan timeout and 8-attempt cap both back off re
     guard_ticks = guard_ticks + 1
     10_000L
   }
-  match wr.compact_if_needed(wall_ms=host_shim::wall_ms() + 10000L, now_ms=Some(guard_clk), deadline_ms=60_000L) {
+  match wr.compact_if_needed(wall_ms=wall, now_ms=Some(guard_clk), deadline_ms=60_000L) {
     Ok(false) => debug_assert(guard_ticks == 1, "backed-off call must exit at entry without rescanning, ticks=" + guard_ticks.to_string())
     Ok(true) => panic("should stay backed off at t=10s")
     Err(e) => panic("unexpected err during backoff: " + e)
@@ -817,7 +813,7 @@ test "history_sidecar_v3_r7: pre-scan timeout and 8-attempt cap both back off re
       ticks = ticks + 1
       if ticks <= 39 { base_t } else { base_t + 1000L }
     }
-    match wr.compact_if_needed(wall_ms=host_shim::wall_ms() + 10000L, now_ms=Some(clk), deadline_ms=base_t + 500L) {
+    match wr.compact_if_needed(wall_ms=wall, now_ms=Some(clk), deadline_ms=base_t + 500L) {
       Err("deadline_exceeded") => saw_errs = saw_errs + 1
       Ok(false) => {
         hit_cap = true
@@ -836,7 +832,7 @@ test "history_sidecar_v3_r7: pre-scan timeout and 8-attempt cap both back off re
     post_ticks = post_ticks + 1
     base_t + 1000L
   }
-  match wr.compact_if_needed(wall_ms=host_shim::wall_ms() + 10000L, now_ms=Some(post_clk), deadline_ms=base_t + 60_000L) {
+  match wr.compact_if_needed(wall_ms=wall, now_ms=Some(post_clk), deadline_ms=base_t + 60_000L) {
     Ok(false) => debug_assert(post_ticks == 1, "post-cap backed-off call must exit at entry, ticks=" + post_ticks.to_string())
     Ok(true) => panic("should remain backed off after hitting failure cap")
     Err(e) => panic("unexpected err after cap: " + e)
@@ -863,19 +859,19 @@ test "history_sidecar_v3_r8: sql_retryable wrapped as busy preserves urgent requ
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
   let _ = fs::create_dir_all(w, dir + "/search-index")
   let (main_p, main_db) = rhs_open_db(dir)
-  let init_wall = host_shim::wall_ms() + 10000L
   let f_init = dir + "/init.jsonl"
   let f_urg = dir + "/urg.jsonl"
   let f_scan = dir + "/scan.jsonl"
   rhs_write(f_init, rhs_make_line("2026-10-18T08:00:00Z", "r8brinitz"))
   rhs_write(f_urg, rhs_make_line("2026-10-18T08:00:00Z", "r8brurgz"))
   rhs_write(f_scan, rhs_make_line("2026-10-18T08:00:00Z", "r8brscanz"))
-  let wr0 = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=2L, wall_ms=init_wall) {
+  let wall = rhs_stable_wall(w, [f_init, f_urg, f_scan])
+  let wr0 = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=2L, wall_ms=wall) {
     Ok(x) => x
     Err(e) => panic("open wr0: " + e)
   }
-  debug_assert(wr0.index_file(f_init, "claude", now_ms=init_wall, world=Some(w), trust_append_only=true, wall_ms=init_wall).is_ok(), "idx f_init")
-  debug_assert(wr0.roll_hot_to_cold(wall_ms=init_wall) == Ok(true), "roll f_init")
+  debug_assert(wr0.index_file(f_init, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall).is_ok(), "idx f_init")
+  debug_assert(wr0.roll_hot_to_cold(wall_ms=wall) == Ok(true), "roll f_init")
   wr0.close()
 
   let manifest_p = builders_search::history_v3_manifest_path(dir)
@@ -896,9 +892,8 @@ test "history_sidecar_v3_r8: sql_retryable wrapped as busy preserves urgent requ
     st.scan_paths.push((f_scan, "claude"))
     st.scan_path_idx = 1
     let t_now = host_shim::now_ms()
-    let wall_ok = host_shim::wall_ms() + 10000L
     builders_search::enqueue_history_sidecar_path(f_urg, runtime="claude", force_rebuild=false)
-    let res_urg = b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t_now }, wall_override=Some(fn() -> Int64 { wall_ok }), w_opt=Some(w))
+    let res_urg = b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t_now }, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w))
     debug_assert(res_urg.is_ok(), "manifest read_failed must back off cleanly instead of fatal error")
     debug_assert(st.backoff_until_ms > t_now, "worker entered backoff on sql_retryable manifest read_failed")
     debug_assert(builders_search::history_sidecar_urgent_pending() == 1, "urgent item MUST remain queued on manifest read_failed")
@@ -907,7 +902,7 @@ test "history_sidecar_v3_r8: sql_retryable wrapped as busy preserves urgent requ
     // Drain urgent item and verify non-zero scan cursor stays at 1 when scan step hits the same transient error.
     while builders_search::pop_history_sidecar_urgent_item().is_some() {}
     st.backoff_until_ms = 0L
-    let res_scan = b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t_now + 1000L }, wall_override=Some(fn() -> Int64 { wall_ok }), w_opt=Some(w))
+    let res_scan = b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t_now + 1000L }, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w))
     debug_assert(res_scan.is_ok(), "scan step must back off cleanly on sql_retryable manifest read_failed")
     debug_assert(st.scan_path_idx == 1, "scan cursor must NOT reset or advance on manifest read_failed")
   }
@@ -924,10 +919,10 @@ test "history_sidecar_v3_r8: worker compact_state persists cooldown and backoff 
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
   let _ = fs::create_dir_all(w, dir + "/search-index")
   let (main_p, main_db) = rhs_open_db(dir)
-  let init_wall = host_shim::wall_ms() + 10000L
+  let mut wall = rhs_stable_wall(w, [main_p])
 
   let st = HistorySidecarWorkerState::new()
-  let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=2L, wall_ms=init_wall, compact_state=Some(st.compact_state)) {
+  let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=2L, wall_ms=wall, compact_state=Some(st.compact_state)) {
     Ok(x) => x
     Err(e) => panic("open v3 writer: " + e)
   }
@@ -937,24 +932,23 @@ test "history_sidecar_v3_r8: worker compact_state persists cooldown and backoff 
     let vp = dir + "/vic_" + i.to_string() + ".jsonl"
     victims.push(vp)
     rhs_write(vp, rhs_make_line("2026-10-18T08:00:00Z", "r8csvic" + i.to_string() + "z"))
-    let vw = host_shim::wall_ms() + 10000L
-    debug_assert(wr.index_file(vp, "claude", now_ms=vw, world=Some(w), trust_append_only=true, wall_ms=vw).is_ok(), "index vic")
+    wall = rhs_stable_wall(w, [vp], prior=wall)
+    debug_assert(wr.index_file(vp, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall).is_ok(), "index vic")
   }
   for s in 0..<5 {
     let up = dir + "/keep_" + s.to_string() + ".jsonl"
     rhs_write(up, rhs_make_line("2026-10-18T08:00:00Z", "r8cskeep" + s.to_string() + "z"))
-    let kw = host_shim::wall_ms() + 10000L
-    debug_assert(wr.index_file(up, "claude", now_ms=kw, world=Some(w), trust_append_only=true, wall_ms=kw).is_ok(), "index keep")
+    wall = rhs_stable_wall(w, [up], prior=wall)
+    debug_assert(wr.index_file(up, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall).is_ok(), "index keep")
     if s == 4 {
       for vp in victims {
-        let dw = host_shim::wall_ms() + 10000L
-        debug_assert(wr.delete_file(vp, now_ms=dw, wall_ms=dw).is_ok(), "delete vic")
+        debug_assert(wr.delete_file(vp, now_ms=wall, wall_ms=wall).is_ok(), "delete vic")
       }
     }
-    let rw = host_shim::wall_ms() + 10000L
-    debug_assert(wr.roll_hot_to_cold(wall_ms=rw) == Ok(true), "roll seg " + s.to_string())
+    debug_assert(wr.roll_hot_to_cold(wall_ms=wall) == Ok(true), "roll seg " + s.to_string())
   }
   debug_assert(wr.cold_count() == 5, "expected 5 cold segs")
+  wall = rhs_segment_wall(w, dir, wall)
 
   // 1) Mid-execution timeout on win=4 shrinks max_window -> 2 and cools "1:4".
   let mut t1 = 0
@@ -962,7 +956,7 @@ test "history_sidecar_v3_r8: worker compact_state persists cooldown and backoff 
     t1 = t1 + 1
     if t1 <= 23 { 5000L } else { 6000L }
   }
-  match wr.compact_if_needed(wall_ms=host_shim::wall_ms() + 10000L, now_ms=Some(clk1), deadline_ms=5500L) {
+  match wr.compact_if_needed(wall_ms=wall, now_ms=Some(clk1), deadline_ms=5500L) {
     Err("deadline_exceeded") => ()
     _ => panic("expected deadline_exceeded on win=4")
   }
@@ -975,7 +969,7 @@ test "history_sidecar_v3_r8: worker compact_state persists cooldown and backoff 
     t2 = t2 + 1
     if t2 <= 1 { 10_000L } else { 15_000L }
   }
-  match wr.compact_if_needed(wall_ms=host_shim::wall_ms() + 10000L, now_ms=Some(clk2), deadline_ms=11_000L) {
+  match wr.compact_if_needed(wall_ms=wall, now_ms=Some(clk2), deadline_ms=11_000L) {
     Ok(false) => ()
     _ => panic("expected Ok(false) on pre-scan timeout")
   }
@@ -987,12 +981,12 @@ test "history_sidecar_v3_r8: worker compact_state persists cooldown and backoff 
 
   let urg_p = dir + "/urg_hot.jsonl"
   rhs_write(urg_p, rhs_make_line("2026-10-18T08:00:00Z", "r8csurghotz"))
-  let uw = host_shim::wall_ms() + 10000L
-  let wr2 = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=2L, wall_ms=uw, compact_state=Some(st.compact_state)) {
+  wall = rhs_stable_wall(w, [urg_p], prior=wall)
+  let wr2 = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=2L, wall_ms=wall, compact_state=Some(st.compact_state)) {
     Ok(x) => x
     Err(e) => panic("reopen wr2: " + e)
   }
-  debug_assert(wr2.index_file(urg_p, "claude", now_ms=uw, world=Some(w), trust_append_only=true, wall_ms=uw).is_ok(), "index urgent hot write")
+  debug_assert(wr2.index_file(urg_p, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall).is_ok(), "index urgent hot write")
   // Same cold_sig -> cooldown & backoff MUST survive writer close/reopen.
   debug_assert(st.compact_state.max_window == 2, "max_window=2 must persist across reopen")
   debug_assert(st.compact_state.cooldown_until.contains("1:4"), "cooldown 1:4 must persist across reopen")
@@ -1001,14 +995,14 @@ test "history_sidecar_v3_r8: worker compact_state persists cooldown and backoff 
     guard_ticks = guard_ticks + 1
     11_000L
   }
-  match wr2.compact_if_needed(wall_ms=uw, now_ms=Some(guard_clk), deadline_ms=60_000L) {
+  match wr2.compact_if_needed(wall_ms=wall, now_ms=Some(guard_clk), deadline_ms=60_000L) {
     Ok(false) => debug_assert(guard_ticks == 1, "backoff must persist across reopen, ticks=" + guard_ticks.to_string())
     _ => panic("expected immediate backed-off Ok(false) at +1s after reopen")
   }
 
   // 4) After 60s pre-scan backoff expires, compaction runs with persisted max_window=2 (5 -> 4, NOT 5 -> 2).
   let after_ps = 80_000L
-  match wr2.compact_if_needed(wall_ms=uw, now_ms=Some(fn() -> Int64 { after_ps }), deadline_ms=after_ps + 60_000L) {
+  match wr2.compact_if_needed(wall_ms=wall, now_ms=Some(fn() -> Int64 { after_ps }), deadline_ms=after_ps + 60_000L) {
     Ok(true) => ()
     Ok(false) => panic("expected compaction to proceed after pre-scan backoff expiry")
     Err(e) => panic("compaction err after reopen: " + e)
@@ -1021,8 +1015,7 @@ test "history_sidecar_v3_r8: worker compact_state persists cooldown and backoff 
   st.compact_state.failed_attempts = 5
   st.compact_state.backoff_until_ms = 999_999L
   st.compact_state.cooldown_until.set("99:2", 999_999L)
-  let rw2 = host_shim::wall_ms() + 10000L
-  debug_assert(wr2.roll_hot_to_cold(wall_ms=rw2) == Ok(true), "roll urgent hot to cold")
+  debug_assert(wr2.roll_hot_to_cold(wall_ms=wall) == Ok(true), "roll urgent hot to cold")
   debug_assert(st.compact_state.max_window == 4 && st.compact_state.failed_attempts == 0 && st.compact_state.backoff_until_ms == 0L && st.compact_state.cooldown_until.length() == 0, "cold_sig change via roll_hot_to_cold must reset compact_state")
 
   wr2.close()
@@ -1038,11 +1031,11 @@ test "history_sidecar_v3_r9: closed writer detached before recoverable_drop guar
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
   let _ = fs::create_dir_all(w, dir + "/search-index")
   let (main_p, main_db) = rhs_open_db(dir)
-  let wall = host_shim::wall_ms() + 10000L
   let f_a = dir + "/a.jsonl"
   let f_b = dir + "/b.jsonl"
   rhs_write(f_a, rhs_make_line("2026-10-18T08:00:00Z", "r9cwazq"))
   rhs_write(f_b, rhs_make_line("2026-10-18T08:00:00Z", "r9cwbzq"))
+  let wall = rhs_stable_wall(w, [f_a, f_b])
 
   while builders_search::pop_history_sidecar_urgent_item().is_some() {}
   let b = ReadIndexBuilder::new(main_p, host_runtime::CancelToken::new(), handover_open=true)
@@ -1080,7 +1073,7 @@ test "history_sidecar_v3_r9: closed writer detached before recoverable_drop guar
   // (c) Next urgent step with B(force_rebuild=true) and stale closed writer reopens cleanly and finishes B.
   st.writer = Some(wr_a)
   builders_search::enqueue_history_sidecar_path(f_b, runtime="claude", force_rebuild=true)
-  let step_res = b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t0 + 100L }, wall_override=Some(fn() -> Int64 { host_shim::wall_ms() + 10000L }), w_opt=Some(w))
+  let step_res = b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t0 + 100L }, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w))
   debug_assert(step_res.is_ok(), "step_history_sidecar must recover closed writer and run urgent B")
   debug_assert(builders_search::history_sidecar_urgent_pending() == 0, "urgent B must be drained and completed")
   debug_assert(st.cnt_indexed == 1, "urgent B must be indexed with fresh writer, got " + st.cnt_indexed.to_string())
@@ -1090,7 +1083,7 @@ test "history_sidecar_v3_r9: closed writer detached before recoverable_drop guar
     Some(wr_live) => {
       wr_live.close_no_ckpt()
       builders_search::enqueue_history_sidecar_path(f_b, runtime="claude", force_rebuild=true)
-      let step_res2 = b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t0 + 200L }, wall_override=Some(fn() -> Int64 { host_shim::wall_ms() + 10000L }), w_opt=Some(w))
+      let step_res2 = b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t0 + 200L }, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w))
       debug_assert(step_res2.is_ok(), "step_history_sidecar must recover closed writer on force_rebuild B")
       debug_assert(st.cnt_rebuilt == 1, "force_rebuild=true MUST be preserved and rebuild f_b, got " + st.cnt_rebuilt.to_string())
     }
@@ -1134,10 +1127,10 @@ test "history_sidecar_v3_r9: max_window=2 relaxes to 3-segment window when only 
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
   let _ = fs::create_dir_all(w, dir + "/search-index")
   let (main_p, main_db) = rhs_open_db(dir)
-  let init_wall = host_shim::wall_ms() + 10000L
+  let mut wall = rhs_stable_wall(w, [main_p])
 
   let st = HistorySidecarWorkerState::new()
-  let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=3L, wall_ms=init_wall, compact_state=Some(st.compact_state)) {
+  let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=3L, wall_ms=wall, compact_state=Some(st.compact_state)) {
     Ok(x) => x
     Err(e) => panic("open v3 writer: " + e)
   }
@@ -1159,40 +1152,36 @@ test "history_sidecar_v3_r9: max_window=2 relaxes to 3-segment window when only 
   hsr2_write_blocks(w, f2, 900, fn(b : Int) -> String { if b == 0 { "r9mwf2zq" } else { "" } })
   hsr2_write_blocks(w, f3, 900, fn(b : Int) -> String { if b == 0 { "r9mwf3zq" } else { "" } })
 
-  let w0 = host_shim::wall_ms() + 10000L
-  debug_assert(wr.index_file(f0, "claude", now_ms=w0, world=Some(w), trust_append_only=true, wall_ms=w0).is_ok(), "idx f0")
+  wall = rhs_stable_wall(w, [f0, f1a, f1b, f2, f3], prior=wall)
+  debug_assert(wr.index_file(f0, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall).is_ok(), "idx f0")
   let victims : Array[String] = []
   for i in 0..<5 {
     let vp = dir + "/v_" + i.to_string() + ".jsonl"
     victims.push(vp)
     rhs_write(vp, rhs_make_line("2026-10-18T08:00:00Z", "r9mwv" + i.to_string() + "zq"))
-    let vw = host_shim::wall_ms() + 10000L
-    debug_assert(wr.index_file(vp, "claude", now_ms=vw, world=Some(w), trust_append_only=true, wall_ms=vw).is_ok(), "idx vic")
+    wall = rhs_stable_wall(w, [vp], prior=wall)
+    debug_assert(wr.index_file(vp, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall).is_ok(), "idx vic")
   }
-  debug_assert(wr.roll_hot_to_cold(wall_ms=host_shim::wall_ms() + 10000L) == Ok(true), "roll seg 0")
+  debug_assert(wr.roll_hot_to_cold(wall_ms=wall) == Ok(true), "roll seg 0")
 
-  let w1 = host_shim::wall_ms() + 10000L
-  debug_assert(wr.index_file(f1a, "claude", now_ms=w1, world=Some(w), trust_append_only=true, wall_ms=w1).is_ok(), "idx f1a")
-  debug_assert(wr.index_file(f1b, "claude", now_ms=w1, world=Some(w), trust_append_only=true, wall_ms=w1).is_ok(), "idx f1b")
-  debug_assert(wr.roll_hot_to_cold(wall_ms=host_shim::wall_ms() + 10000L) == Ok(true), "roll seg 1")
+  debug_assert(wr.index_file(f1a, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall).is_ok(), "idx f1a")
+  debug_assert(wr.index_file(f1b, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall).is_ok(), "idx f1b")
+  debug_assert(wr.roll_hot_to_cold(wall_ms=wall) == Ok(true), "roll seg 1")
 
-  let w2 = host_shim::wall_ms() + 10000L
-  debug_assert(wr.index_file(f2, "claude", now_ms=w2, world=Some(w), trust_append_only=true, wall_ms=w2).is_ok(), "idx f2")
-  debug_assert(wr.roll_hot_to_cold(wall_ms=host_shim::wall_ms() + 10000L) == Ok(true), "roll seg 2")
+  debug_assert(wr.index_file(f2, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall).is_ok(), "idx f2")
+  debug_assert(wr.roll_hot_to_cold(wall_ms=wall) == Ok(true), "roll seg 2")
 
   for vp in victims {
-    let dw = host_shim::wall_ms() + 10000L
-    debug_assert(wr.delete_file(vp, now_ms=dw, wall_ms=dw).is_ok(), "del vic")
+    debug_assert(wr.delete_file(vp, now_ms=wall, wall_ms=wall).is_ok(), "del vic")
   }
-  let w3 = host_shim::wall_ms() + 10000L
-  debug_assert(wr.index_file(f3, "claude", now_ms=w3, world=Some(w), trust_append_only=true, wall_ms=w3).is_ok(), "idx f3")
-  debug_assert(wr.roll_hot_to_cold(wall_ms=host_shim::wall_ms() + 10000L) == Ok(true), "roll seg 3")
+  debug_assert(wr.index_file(f3, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall).is_ok(), "idx f3")
+  debug_assert(wr.roll_hot_to_cold(wall_ms=wall) == Ok(true), "roll seg 3")
   debug_assert(wr.cold_count() == 4, "expected 4 cold segs")
 
   // Force max_window = 2: compact_if_needed must prefer 2 first, see zero shrinking 2-seg windows,
   // and automatically relax to 3-seg window (0..2) -> 4 -> 3!
   st.compact_state.max_window = 2
-  let cw = host_shim::wall_ms() + 10000L
+  let cw = rhs_segment_wall(w, dir, wall)
   match wr.compact_if_needed(wall_ms=cw) {
     Ok(true) => ()
     Ok(false) => panic("max_window=2 MUST relax to 3-seg window instead of starving")
@@ -1232,9 +1221,9 @@ test "history_sidecar_v3_r10: poisoned manifest write failure requeues urgent fo
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
   let _ = fs::create_dir_all(w, dir + "/search-index")
   let (main_p, main_db) = rhs_open_db(dir)
-  let wall = host_shim::wall_ms() + 10000L
   let f_b = dir + "/b.jsonl"
   rhs_write(f_b, rhs_make_line("2026-10-18T08:00:00Z", "r10frbzq"))
+  let wall = rhs_stable_wall(w, [f_b])
 
   let wr0 = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=2L, wall_ms=wall) {
     Ok(x) => x
@@ -1255,7 +1244,7 @@ test "history_sidecar_v3_r10: poisoned manifest write failure requeues urgent fo
   let t0 = host_shim::now_ms()
   builders_search::enqueue_history_sidecar_path(f_b, runtime="claude", force_rebuild=true)
   builders_search::set_history_v3_manifest_write_fail_once_for_test(1)
-  match b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t0 }, wall_override=Some(fn() -> Int64 { host_shim::wall_ms() + 10000L }), w_opt=Some(w)) {
+  match b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t0 }, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w)) {
     Err(e) => debug_assert(is_step_busy(e), "poisoned manifest write error must be returned as step-busy")
     Ok(_) => panic("expected step-busy Err on injected manifest write failure")
   }
@@ -1265,7 +1254,7 @@ test "history_sidecar_v3_r10: poisoned manifest write failure requeues urgent fo
   // Next step WITHOUT manually re-enqueuing must reopen from disk manifest and rebuild f_b.
   // Because f_b is already exact in cold seg-1, only preserved force_rebuild=true forces re-indexing
   // into the new hot segment (which reports IndexedFull because f_b is not yet in the hot DB).
-  let res2 = b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t0 + 100L }, wall_override=Some(fn() -> Int64 { host_shim::wall_ms() + 10000L }), w_opt=Some(w))
+  let res2 = b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t0 + 100L }, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w))
   debug_assert(res2.is_ok(), "next step after transient manifest write failure must succeed")
   debug_assert(builders_search::history_sidecar_urgent_pending() == 0, "requeued urgent item must be drained")
   debug_assert(st.cnt_indexed + st.cnt_rebuilt == 1, "force_rebuild=true MUST be preserved and re-index f_b, got indexed=" + st.cnt_indexed.to_string() + " rebuilt=" + st.cnt_rebuilt.to_string())
@@ -1291,11 +1280,11 @@ test "history_sidecar_v3_r10: reversed deletion gate keeps healthy hot segment a
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
   let _ = fs::create_dir_all(w, dir + "/search-index")
   let (main_p, main_db) = rhs_open_db(dir)
-  let wall = host_shim::wall_ms() + 10000L
   let f_a = dir + "/a.jsonl"
   let f_b = dir + "/b.jsonl"
   rhs_write(f_a, rhs_make_line("2026-10-18T08:00:00Z", "r10prszq"))
   rhs_write(f_b, rhs_make_line("2026-10-18T08:00:00Z", "r10prsbzq"))
+  let wall = rhs_stable_wall(w, [f_a, f_b])
 
   while builders_search::pop_history_sidecar_urgent_item().is_some() {}
   let b = ReadIndexBuilder::new(main_p, host_runtime::CancelToken::new(), handover_open=true)
@@ -1346,7 +1335,7 @@ test "history_sidecar_v3_r10: reversed deletion gate keeps healthy hot segment a
   let hot_seal = builders_search::history_v3_seg_seal_path(dir, hot_id)
   let _ = sql_db::unlink_file(hot_seal)
   debug_assert(sql_db::file_stat_of(hot_seal).is_none(), "remove seal before backoff flush check")
-  match b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t0 + 150L }, wall_override=Some(fn() -> Int64 { host_shim::wall_ms() + 10000L }), w_opt=Some(w)) {
+  match b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t0 + 150L }, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w)) {
     Ok(true) => ()
     _ => panic("backoff step expected Ok(true)")
   }
@@ -1356,11 +1345,11 @@ test "history_sidecar_v3_r10: reversed deletion gate keeps healthy hot segment a
 
   // 4) After backoff expires, step_history_sidecar auto-reopens and writes a valid new .seal, clearing pending_reseal.
   let t_wake = st.backoff_until_ms + 1000L
-  let _ = b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t_wake }, wall_override=Some(fn() -> Int64 { host_shim::wall_ms() + 10000L }), w_opt=Some(w))
-  let _ = b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t_wake + 100L }, wall_override=Some(fn() -> Int64 { host_shim::wall_ms() + 10000L }), w_opt=Some(w))
+  let _ = b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t_wake }, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w))
+  let _ = b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t_wake + 100L }, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w))
   debug_assert(!st.pending_reseal, "pending_reseal must clear after auto-reseal completes")
   let hot_fid = sql_db::file_id_of(hot_db).unwrap_or("")
-  let post_wall = host_shim::wall_ms() + 10000L
+  let post_wall = rhs_stable_wall(w, [hot_db], prior=wall)
   debug_assert(builders_search::history_sidecar_seal_valid_for_file(hot_db, hot_fid, wall_ms=post_wall), "valid new .seal must exist on disk after auto-reseal")
   match builders_search::read_history_v3_manifest_status(dir) {
     builders_search::HistoryV3ManifestRead::Ok(m) => {
@@ -1385,9 +1374,9 @@ test "history_sidecar_v3_r10: manifest lstat_failed preserves scan cursor and pe
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
   let _ = fs::create_dir_all(w, dir + "/search-index")
   let (main_p, main_db) = rhs_open_db(dir)
-  let wall = host_shim::wall_ms() + 10000L
   let f_a = dir + "/a.jsonl"
   rhs_write(f_a, rhs_make_line("2026-10-18T08:00:00Z", "r10lpzq"))
+  let wall = rhs_stable_wall(w, [f_a])
 
   let st = HistorySidecarWorkerState::new()
   st.rebuild_fid = sql_db::file_id_of(main_p).unwrap_or("")
@@ -1459,9 +1448,9 @@ test "history_sidecar_v3_r11: missing cold segment repairs manifest without back
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
   let _ = fs::create_dir_all(w, dir + "/search-index")
   let (main_p, main_db) = rhs_open_db(dir)
-  let wall = host_shim::wall_ms() + 10000L
   let f_a = dir + "/a.jsonl"
   rhs_write(f_a, rhs_make_line("2026-10-18T08:00:00Z", "r11mczq"))
+  let wall = rhs_stable_wall(w, [f_a])
 
   let wr0 = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=2L, wall_ms=wall) {
     Ok(x) => x
@@ -1479,7 +1468,7 @@ test "history_sidecar_v3_r11: missing cold segment repairs manifest without back
   let t0 = host_shim::now_ms()
   builders_search::enqueue_history_sidecar_path(f_a, runtime="claude")
 
-  match b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t0 }, wall_override=Some(fn() -> Int64 { host_shim::wall_ms() + 10000L }), w_opt=Some(w)) {
+  match b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t0 }, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w)) {
     Ok(false) => ()
     _ => panic("missing cold repair must return Ok(false) without 30s backoff")
   }
@@ -1492,7 +1481,7 @@ test "history_sidecar_v3_r11: missing cold segment repairs manifest without back
     _ => panic("manifest missing after cold repair")
   }
   // Next step drains urgent item and rebuilds cleanly into seg >= 2.
-  match b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t0 + 10L }, wall_override=Some(fn() -> Int64 { host_shim::wall_ms() + 10000L }), w_opt=Some(w)) {
+  match b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t0 + 10L }, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w)) {
     Ok(_) => ()
     Err(_) => panic("urgent rebuild after cold repair failed")
   }
@@ -1511,11 +1500,11 @@ test "history_sidecar_v3_r11: cold_seg_corrupt never drops healthy hot segment" 
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
   let _ = fs::create_dir_all(w, dir + "/search-index")
   let (main_p, main_db) = rhs_open_db(dir)
-  let wall = host_shim::wall_ms() + 10000L
   let f_a = dir + "/a.jsonl"
   let f_b = dir + "/b.jsonl"
   rhs_write(f_a, rhs_make_line("2026-10-18T08:00:00Z", "r11cazq"))
   rhs_write(f_b, rhs_make_line("2026-10-18T08:00:00Z", "r11cbzq"))
+  let wall = rhs_stable_wall(w, [f_a, f_b])
 
   let st = HistorySidecarWorkerState::new()
   let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=2L, wall_ms=wall, compact_state=Some(st.compact_state)) {
@@ -1566,11 +1555,11 @@ test "history_sidecar_v3_r11: persistent idle seal failure sets backoff and yiel
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
   let _ = fs::create_dir_all(w, dir + "/search-index")
   let (main_p, main_db) = rhs_open_db(dir)
-  let wall = host_shim::wall_ms() + 10000L
   let f_a = dir + "/a.jsonl"
   let f_u = dir + "/u.jsonl"
   rhs_write(f_a, rhs_make_line("2026-10-18T08:00:00Z", "r11iazq"))
   rhs_write(f_u, rhs_make_line("2026-10-18T08:00:00Z", "r11iuzq"))
+  let wall = rhs_stable_wall(w, [f_a, f_u])
 
   while builders_search::pop_history_sidecar_urgent_item().is_some() {}
   let b = ReadIndexBuilder::new(main_p, host_runtime::CancelToken::new(), handover_open=true)
@@ -1601,7 +1590,7 @@ test "history_sidecar_v3_r11: persistent idle seal failure sets backoff and yiel
   debug_assert(st.periodic_seal_cooldown_until_ms > t0, "cooldown must also be set")
 
   // During backoff, step_history_sidecar returns Ok(true) (no spin).
-  match b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t0 + 100L }, wall_override=Some(fn() -> Int64 { host_shim::wall_ms() + 10000L }), w_opt=Some(w)) {
+  match b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t0 + 100L }, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w)) {
     Ok(true) => ()
     _ => panic("backoff period must return Ok(true)")
   }
@@ -1609,7 +1598,7 @@ test "history_sidecar_v3_r11: persistent idle seal failure sets backoff and yiel
   let _ = sql_db::unlink_file(hot_seal)
   let t_after = st.backoff_until_ms + 1000L
   builders_search::enqueue_history_sidecar_path(f_u, runtime="claude")
-  match b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t_after }, wall_override=Some(fn() -> Int64 { host_shim::wall_ms() + 10000L }), w_opt=Some(w)) {
+  match b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t_after }, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w)) {
     Ok(false) => ()
     _ => panic("step after backoff with urgent queued expected Ok(false)")
   }
@@ -1628,13 +1617,13 @@ test "history_sidecar_v3_r12: mid-scan writer reopen repairs missing cold segmen
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
   let _ = fs::create_dir_all(w, dir + "/search-index")
   let (main_p, main_db) = rhs_open_db(dir)
-  let wall = host_shim::wall_ms() + 10000L
   let f_a = dir + "/a.jsonl"
   let f_b = dir + "/b.jsonl"
   let f_u = dir + "/u.jsonl"
   rhs_write(f_a, rhs_make_line("2026-10-18T08:00:00Z", "r12mazq"))
   rhs_write(f_b, rhs_make_line("2026-10-18T08:00:00Z", "r12mbzq"))
   rhs_write(f_u, rhs_make_line("2026-10-18T08:00:00Z", "r12muzq"))
+  let wall = rhs_stable_wall(w, [f_a, f_b, f_u])
 
   let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=2L, wall_ms=wall) {
     Ok(x) => x
@@ -1659,7 +1648,7 @@ test "history_sidecar_v3_r12: mid-scan writer reopen repairs missing cold segmen
   let t0 = host_shim::now_ms()
   builders_search::enqueue_history_sidecar_path(f_u, runtime="claude")
 
-  match b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t0 }, wall_override=Some(fn() -> Int64 { host_shim::wall_ms() + 10000L }), w_opt=Some(w)) {
+  match b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t0 }, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w)) {
     Ok(false) => ()
     _ => panic("mid-scan missing cold repair must return Ok(false) without 30s backoff")
   }
@@ -1670,7 +1659,7 @@ test "history_sidecar_v3_r12: mid-scan writer reopen repairs missing cold segmen
     }
     _ => panic("manifest missing after mid-scan cold repair")
   }
-  match b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t0 + 10L }, wall_override=Some(fn() -> Int64 { host_shim::wall_ms() + 10000L }), w_opt=Some(w)) {
+  match b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t0 + 10L }, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w)) {
     Ok(_) => ()
     Err(_) => panic("urgent after mid-scan cold repair failed")
   }
@@ -1689,7 +1678,7 @@ test "history_sidecar_v3_r12: compact dst write error never marks healthy source
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
   let _ = fs::create_dir_all(w, dir + "/search-index")
   let (main_p, main_db) = rhs_open_db(dir)
-  let wall = host_shim::wall_ms() + 10000L
+  let mut wall = rhs_stable_wall(w, [main_p])
 
   let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=2L, wall_ms=wall) {
     Ok(x) => x
@@ -1698,16 +1687,16 @@ test "history_sidecar_v3_r12: compact dst write error never marks healthy source
   for i in 0..<33 {
     let p = dir + "/f_" + i.to_string() + ".jsonl"
     rhs_write(p, rhs_make_line("2026-10-18T08:00:00Z", "r12cd" + i.to_string() + "zq"))
-    let wi = host_shim::wall_ms() + 10000L
-    match wr.index_file(p, "claude", now_ms=wi, world=Some(w), trust_append_only=true, wall_ms=wi) {
+    wall = rhs_stable_wall(w, [p], prior=wall)
+    match wr.index_file(p, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall) {
       Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
       _ => panic("idx " + i.to_string() + " unexpected")
     }
-    debug_assert(wr.roll_hot_to_cold(wall_ms=wi) == Ok(true), "roll " + i.to_string())
+    debug_assert(wr.roll_hot_to_cold(wall_ms=wall) == Ok(true), "roll " + i.to_string())
   }
   debug_assert(wr.cold_count() == 33, "expected 33 cold segs")
 
-  let cw = host_shim::wall_ms() + 10000L
+  let cw = rhs_segment_wall(w, dir, wall)
   builders_search::set_history_v3_compact_dst_fail_once_for_test(1)
   let cres = wr.compact_if_needed(wall_ms=cw)
   builders_search::set_history_v3_compact_dst_fail_once_for_test(0)
@@ -1738,9 +1727,9 @@ test "history_sidecar_v3_r12: repair_v3_corrupt_cold_segment honors cancel, dead
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
   let _ = fs::create_dir_all(w, dir + "/search-index")
   let (main_p, main_db) = rhs_open_db(dir)
-  let wall = host_shim::wall_ms() + 10000L
   let f_a = dir + "/a.jsonl"
   rhs_write(f_a, rhs_make_line("2026-10-18T08:00:00Z", "r12rczq"))
+  let wall = rhs_stable_wall(w, [f_a])
 
   let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=2L, wall_ms=wall) {
     Ok(x) => x
@@ -1793,13 +1782,13 @@ test "history_sidecar_v3_r12: transient cold read error requeues non-force urgen
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
   let _ = fs::create_dir_all(w, dir + "/search-index")
   let (main_p, main_db) = rhs_open_db(dir)
-  let wall = host_shim::wall_ms() + 10000L
   let f_a = dir + "/a.jsonl"
   let f_b = dir + "/b.jsonl"
   let f_u = dir + "/u.jsonl"
   rhs_write(f_a, rhs_make_line("2026-10-18T08:00:00Z", "r12tazq"))
   rhs_write(f_b, rhs_make_line("2026-10-18T08:00:00Z", "r12tbzq"))
   rhs_write(f_u, rhs_make_line("2026-10-18T08:00:00Z", "r12tuzq"))
+  let wall = rhs_stable_wall(w, [f_a, f_b, f_u])
 
   let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=2L, wall_ms=wall) {
     Ok(x) => x
@@ -1824,7 +1813,7 @@ test "history_sidecar_v3_r12: transient cold read error requeues non-force urgen
   // (a) Non-force urgent item must be requeued on transient cold read error.
   builders_search::enqueue_history_sidecar_path(f_u, runtime="claude", force_rebuild=false)
   builders_search::set_history_v3_cold_lookup_err_once_for_test(1)
-  let res_u = b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t0 }, wall_override=Some(fn() -> Int64 { host_shim::wall_ms() + 10000L }), w_opt=Some(w))
+  let res_u = b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t0 }, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w))
   builders_search::set_history_v3_cold_lookup_err_once_for_test(0)
   match res_u {
     Err(builders_core::StepError::Sql(se)) => debug_assert(se.code == 5, "expected Sql code 5 for requeue")
@@ -1837,7 +1826,7 @@ test "history_sidecar_v3_r12: transient cold read error requeues non-force urgen
   // (b) Step 2 scan must rewind scan_path_idx when transient cold read error occurs.
   st.backoff_until_ms = 0L
   builders_search::set_history_v3_cold_lookup_err_once_for_test(1)
-  let res_s = b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t0 + 100L }, wall_override=Some(fn() -> Int64 { host_shim::wall_ms() + 10000L }), w_opt=Some(w))
+  let res_s = b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t0 + 100L }, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w))
   builders_search::set_history_v3_cold_lookup_err_once_for_test(0)
   match res_s {
     Err(builders_core::StepError::Sql(se)) => debug_assert(se.code == 5, "expected Sql code 5 for scan rewind")
@@ -1857,7 +1846,7 @@ test "history_sidecar_v3_r12: bad posting blob reports cold_seg_corrupt with seg
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
   let _ = fs::create_dir_all(w, dir + "/search-index")
   let (main_p, main_db) = rhs_open_db(dir)
-  let wall = host_shim::wall_ms() + 10000L
+  let mut wall = rhs_stable_wall(w, [main_p])
 
   let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=2L, wall_ms=wall) {
     Ok(x) => x
@@ -1866,25 +1855,26 @@ test "history_sidecar_v3_r12: bad posting blob reports cold_seg_corrupt with seg
   for i in 0..<33 {
     let p = dir + "/p_" + i.to_string() + ".jsonl"
     rhs_write(p, rhs_make_line("2026-10-18T08:00:00Z", "r12bp" + i.to_string() + "zq"))
-    let wi = host_shim::wall_ms() + 10000L
-    match wr.index_file(p, "claude", now_ms=wi, world=Some(w), trust_append_only=true, wall_ms=wi) {
+    wall = rhs_stable_wall(w, [p], prior=wall)
+    match wr.index_file(p, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall) {
       Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
       _ => panic("idx " + i.to_string() + " unexpected")
     }
-    debug_assert(wr.roll_hot_to_cold(wall_ms=wi) == Ok(true), "roll " + i.to_string())
+    debug_assert(wr.roll_hot_to_cold(wall_ms=wall) == Ok(true), "roll " + i.to_string())
   }
   wr.close()
 
-  let cw = host_shim::wall_ms() + 10000L
-  match builders_search::write_bad_posting_sealed_for_test(builders_search::history_v3_seg_db_path(dir, 1L), main_p, cw) {
+  wall = rhs_segment_wall(w, dir, wall)
+  match builders_search::write_bad_posting_sealed_for_test(builders_search::history_v3_seg_db_path(dir, 1L), main_p, wall) {
     Ok(()) => ()
     Err(e) => panic("write bad posting blob into seg-1: " + e)
   }
-  let wr2 = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=2L, wall_ms=cw) {
+  wall = rhs_stable_wall(w, [builders_search::history_v3_seg_db_path(dir, 1L)], prior=wall)
+  let wr2 = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=2L, wall_ms=wall) {
     Ok(x) => x
     Err(e) => panic("reopen wr2: " + e)
   }
-  let cres = wr2.compact_if_needed(wall_ms=cw)
+  let cres = wr2.compact_if_needed(wall_ms=wall)
   let err_msg = match cres {
     Err(e) => e
     Ok(v) => { wr2.close(); panic("expected cold_seg_corrupt:1:corrupt_posting, got Ok(" + v.to_string() + ")") }
@@ -1912,13 +1902,13 @@ test "history_sidecar_v3_r13: cold open malformed keeps seg id and preserves hea
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
   let _ = fs::create_dir_all(w, dir + "/search-index")
   let (main_p, main_db) = rhs_open_db(dir)
-  let wall = host_shim::wall_ms() + 10000L
   let f_a = dir + "/a.jsonl"
   let f_b = dir + "/b.jsonl"
   let f_u = dir + "/u.jsonl"
   rhs_write(f_a, rhs_make_line("2026-10-18T08:00:00Z", "r13coazq"))
   rhs_write(f_b, rhs_make_line("2026-10-18T08:00:00Z", "r13cobzq"))
   rhs_write(f_u, rhs_make_line("2026-10-18T08:00:00Z", "r13couzq"))
+  let wall = rhs_stable_wall(w, [f_a, f_b, f_u])
 
   let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=2L, wall_ms=wall) {
     Ok(x) => x
@@ -1946,7 +1936,7 @@ test "history_sidecar_v3_r13: cold open malformed keeps seg id and preserves hea
 
   let logs : Array[String] = []
   builders_search::set_history_v3_cold_open_err_once_for_test(1)
-  let _ = b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t0 }, wall_override=Some(fn() -> Int64 { host_shim::wall_ms() + 10000L }), w_opt=Some(w), log_fn=Some(fn(line : String) { logs.push(line) }))
+  let _ = b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t0 }, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w), log_fn=Some(fn(line : String) { logs.push(line) }))
   builders_search::set_history_v3_cold_open_err_once_for_test(0)
   let mut saw_rotated = false
   for line in logs {
@@ -1957,7 +1947,7 @@ test "history_sidecar_v3_r13: cold open malformed keeps seg id and preserves hea
   debug_assert(saw_rotated, "expected rotated sidecar_corrupt log on cold open malformed")
   debug_assert(st.backoff_until_ms > t0, "healthy single-segment cold verify enters retryable backoff")
   builders_search::set_history_v3_cold_open_err_once_for_test(1)
-  match builders_search::HistorySegmentWriter::open(dir, main_p, wall_ms=host_shim::wall_ms() + 10000L) {
+  match builders_search::HistorySegmentWriter::open(dir, main_p, wall_ms=wall) {
     Err(e) => debug_assert(e.starts_with("cold_seg_corrupt:1:"), "expected cold_seg_corrupt:1: error, got " + e)
     Ok(x) => { x.close(); panic("expected cold_seg_corrupt:1: error on injected cold open failure") }
   }
@@ -1985,13 +1975,13 @@ test "history_sidecar_v3_r13: replaced hot tail with no writer recovers without 
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
   let _ = fs::create_dir_all(w, dir + "/search-index")
   let (main_p, main_db) = rhs_open_db(dir)
-  let wall = host_shim::wall_ms() + 10000L
   let f_a = dir + "/a.jsonl"
   let f_b = dir + "/b.jsonl"
   let f_u = dir + "/u.jsonl"
   rhs_write(f_a, rhs_make_line("2026-10-18T08:00:00Z", "r13hrazq"))
   rhs_write(f_b, rhs_make_line("2026-10-18T08:00:00Z", "r13hrbzq"))
   rhs_write(f_u, rhs_make_line("2026-10-18T08:00:00Z", "r13hruzq"))
+  let mut wall = rhs_stable_wall(w, [f_a, f_b, f_u])
 
   let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=2L, wall_ms=wall) {
     Ok(x) => x
@@ -2015,6 +2005,7 @@ test "history_sidecar_v3_r13: replaced hot tail with no writer recovers without 
   let _ = sql_db::unlink_file(seg2_p)
   let _ = sql_db::unlink_file(builders_search::history_v3_seg_seal_path(dir, 2L))
   debug_assert(fs::rename(w, seg2_copy, seg2_p).is_ok(), "rename copy into seg-2")
+  wall = rhs_stable_wall(w, [seg2_p], prior=wall)
   let new_fid = sql_db::file_id_of(seg2_p).unwrap_or("")
   debug_assert(new_fid != "" && new_fid != old_fid, "replacement seg-2 must have a new file_id")
 
@@ -2030,7 +2021,7 @@ test "history_sidecar_v3_r13: replaced hot tail with no writer recovers without 
   let t0 = host_shim::now_ms()
   builders_search::enqueue_history_sidecar_path(f_u, runtime="claude")
 
-  match b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t0 }, wall_override=Some(fn() -> Int64 { host_shim::wall_ms() + 10000L }), w_opt=Some(w)) {
+  match b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t0 }, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w)) {
     Ok(false) => ()
     _ => panic("mid-scan replaced hot tail must recover with Ok(false), not 30s backoff")
   }
@@ -2043,7 +2034,7 @@ test "history_sidecar_v3_r13: replaced hot tail with no writer recovers without 
     _ => panic("manifest missing after replaced hot tail recovery")
   }
   // Next step drains urgent f_u cleanly into a fresh hot segment.
-  match b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t0 + 10L }, wall_override=Some(fn() -> Int64 { host_shim::wall_ms() + 10000L }), w_opt=Some(w)) {
+  match b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t0 + 10L }, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w)) {
     Ok(_) => ()
     Err(_) => panic("urgent after hot tail recovery failed")
   }
@@ -2062,11 +2053,12 @@ test "history_sidecar_v3_r13: replaced hot tail with no writer recovers without 
   let _ = sql_db::unlink_file(seg3_p)
   let _ = sql_db::unlink_file(builders_search::history_v3_seg_seal_path(dir, 3L))
   debug_assert(fs::rename(w, seg3_copy, seg3_p).is_ok(), "rename seg-3 copy")
+  wall = rhs_stable_wall(w, [seg3_p], prior=wall)
   let seg3_new_fid = sql_db::file_id_of(seg3_p).unwrap_or("")
   st.startup_seal_checked = false
   st.scan_initialized = false
   st.scan_done = false
-  match b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t0 + 20L }, wall_override=Some(fn() -> Int64 { host_shim::wall_ms() + 10000L }), w_opt=Some(w)) {
+  match b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t0 + 20L }, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w)) {
     Ok(false) => ()
     _ => panic("startup replaced hot tail must return Ok(false)")
   }
@@ -2092,7 +2084,7 @@ test "history_sidecar_v3_r13: replaced hot tail with no writer recovers without 
   }
   let f99 = dir + "/orphan99.jsonl"
   rhs_write(f99, rhs_make_line("2026-10-18T08:00:00Z", "r14orphan99zq"))
-  let w99 = host_shim::wall_ms() + 10000L
+  let w99 = rhs_stable_wall(w, [f99], prior=wall)
   debug_assert(wr99.index_file(f99, "claude", now_ms=w99, world=Some(w), trust_append_only=true, wall_ms=w99).is_ok(), "idx orphan seg-99")
   wr99.close()
   debug_assert(sql_db::file_id_of(seg99_p).is_some(), "seg-99 exists before cleanup")
@@ -2114,9 +2106,9 @@ test "history_sidecar_v3_r13: repair_v3_corrupt_cold_segment honors real stop_wo
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
   let _ = fs::create_dir_all(w, dir + "/search-index")
   let (main_p, main_db) = rhs_open_db(dir)
-  let wall = host_shim::wall_ms() + 10000L
   let f_a = dir + "/a.jsonl"
   rhs_write(f_a, rhs_make_line("2026-10-18T08:00:00Z", "r13swzq"))
+  let wall = rhs_stable_wall(w, [f_a])
 
   let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=2L, wall_ms=wall) {
     Ok(x) => x
@@ -2158,7 +2150,7 @@ test "history_sidecar_v3_r13: compact cap never swallows cold_seg_corrupt and fg
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
   let _ = fs::create_dir_all(w, dir + "/search-index")
   let (main_p, main_db) = rhs_open_db(dir)
-  let wall = host_shim::wall_ms() + 10000L
+  let mut wall = rhs_stable_wall(w, [main_p])
 
   let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=2L, wall_ms=wall) {
     Ok(x) => x
@@ -2167,25 +2159,26 @@ test "history_sidecar_v3_r13: compact cap never swallows cold_seg_corrupt and fg
   for i in 0..<33 {
     let p = dir + "/q_" + i.to_string() + ".jsonl"
     rhs_write(p, rhs_make_line("2026-10-18T08:00:00Z", "r13cp" + i.to_string() + "zq"))
-    let wi = host_shim::wall_ms() + 10000L
-    match wr.index_file(p, "claude", now_ms=wi, world=Some(w), trust_append_only=true, wall_ms=wi) {
+    wall = rhs_stable_wall(w, [p], prior=wall)
+    match wr.index_file(p, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall) {
       Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
       _ => panic("idx " + i.to_string() + " unexpected")
     }
-    debug_assert(wr.roll_hot_to_cold(wall_ms=wi) == Ok(true), "roll " + i.to_string())
+    debug_assert(wr.roll_hot_to_cold(wall_ms=wall) == Ok(true), "roll " + i.to_string())
   }
   wr.close()
 
   // (a) With failed_attempts == 7, the 8th compaction hitting corrupt posting MUST still propagate cold_seg_corrupt:.
-  let cw = host_shim::wall_ms() + 10000L
-  debug_assert(builders_search::write_bad_posting_sealed_for_test(builders_search::history_v3_seg_db_path(dir, 1L), main_p, cw).is_ok(), "corrupt posting in seg-1")
+  wall = rhs_segment_wall(w, dir, wall)
+  debug_assert(builders_search::write_bad_posting_sealed_for_test(builders_search::history_v3_seg_db_path(dir, 1L), main_p, wall).is_ok(), "corrupt posting in seg-1")
+  wall = rhs_stable_wall(w, [builders_search::history_v3_seg_db_path(dir, 1L)], prior=wall)
   let cs = builders_search::HistoryV3CompactState::new()
   cs.failed_attempts = builders_search::HISTORY_V3_COMPACT_MAX_FAILED_ATTEMPTS - 1
-  let wr2 = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=2L, wall_ms=cw, compact_state=Some(cs)) {
+  let wr2 = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=2L, wall_ms=wall, compact_state=Some(cs)) {
     Ok(x) => x
     Err(e) => panic("reopen wr2: " + e)
   }
-  match wr2.compact_if_needed(wall_ms=cw) {
+  match wr2.compact_if_needed(wall_ms=wall) {
     Err(e) => debug_assert(e == "cold_seg_corrupt:1:corrupt_posting", "expected cold_seg_corrupt:1:corrupt_posting, got " + e)
     Ok(v) => { wr2.close(); panic("compact cap swallowed cold_seg_corrupt and returned Ok(" + v.to_string() + ")") }
   }
@@ -2202,7 +2195,7 @@ test "history_sidecar_v3_r13: compact cap never swallows cold_seg_corrupt and fg
   st.scan_initialized = true
   st.scan_done = true
   let t0 = host_shim::now_ms()
-  let r_dl = st.handle_corrupt_cold_seg(dir, 1L, "cold_seg_corrupt:1:corrupt_posting", t0, Some(w), None, true, cw, None, false, now_ms=Some(fn() -> Int64 { t0 }), deadline_ms=t0 - 1L, is_cancelled=Some(fn() -> Bool { false }), is_stop_cancelled=Some(fn() -> Bool { false }))
+  let r_dl = st.handle_corrupt_cold_seg(dir, 1L, "cold_seg_corrupt:1:corrupt_posting", t0, Some(w), None, true, wall, None, false, now_ms=Some(fn() -> Int64 { t0 }), deadline_ms=t0 - 1L, is_cancelled=Some(fn() -> Bool { false }), is_stop_cancelled=Some(fn() -> Bool { false }))
   debug_assert(!r_dl, "deadline_exceeded must return false")
   debug_assert(st.pending_cold_verify_id == 1L && st.pending_cold_verify_after_ms == t0 + 30000L, "deadline_exceeded enters per-segment 30s cooldown")
 
@@ -2212,14 +2205,15 @@ test "history_sidecar_v3_r13: compact cap never swallows cold_seg_corrupt and fg
   }
   let f_u = dir + "/r15_u.jsonl"
   rhs_write(f_u, rhs_make_line("2026-10-18T08:00:00Z", "r15cooluzq"))
+  wall = rhs_stable_wall(w, [f_u], prior=wall)
   builders_search::enqueue_history_sidecar_path(f_u, runtime="claude")
-  match b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t0 + 1000L }, wall_override=Some(fn() -> Int64 { host_shim::wall_ms() + 10000L }), w_opt=Some(w)) {
+  match b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t0 + 1000L }, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w)) {
     Ok(_) => ()
     Err(_) => panic("urgent step during cold verify cooldown failed")
   }
   debug_assert(builders_search::history_sidecar_urgent_pending() == 0, "urgent drained during cooldown")
   // Step 3 seals hot seg-34, skips compact_if_needed during cooldown, and returns Ok(true) (idle).
-  match b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t0 + 1010L }, wall_override=Some(fn() -> Int64 { host_shim::wall_ms() + 10000L }), w_opt=Some(w)) {
+  match b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t0 + 1010L }, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w)) {
     Ok(true) => ()
     _ => panic("Step 3 during cold verify cooldown must skip compaction and return Ok(true)")
   }
@@ -2230,9 +2224,9 @@ test "history_sidecar_v3_r13: compact cap never swallows cold_seg_corrupt and fg
     builders_search::HistoryV3ManifestRead::Ok(m) => debug_assert(m.segments.length() == 34 && m.next_seg_id == expected_next, "compaction skipped during cooldown without burning extra seg IDs, got segs=" + m.segments.length().to_string() + " next=" + m.next_seg_id.to_string() + " expected=" + expected_next.to_string())
     _ => panic("manifest missing after urgent step during cooldown")
   }
-  let r_skip = st.handle_corrupt_cold_seg(dir, 1L, "cold_seg_corrupt:1:corrupt_posting", t0 + 1500L, Some(w), None, true, cw, None, false)
+  let r_skip = st.handle_corrupt_cold_seg(dir, 1L, "cold_seg_corrupt:1:corrupt_posting", t0 + 1500L, Some(w), None, true, wall, None, false)
   debug_assert(!r_skip && st.pending_cold_verify_id == 1L && st.pending_cold_verify_after_ms == t0 + 30000L, "handle_corrupt_cold_seg MUST short-circuit during cooldown")
-  match b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t0 + 2000L }, wall_override=Some(fn() -> Int64 { host_shim::wall_ms() + 10000L }), w_opt=Some(w)) {
+  match b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t0 + 2000L }, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w)) {
     Ok(true) => ()
     _ => panic("idle step during cooldown must return Ok(true)")
   }
@@ -2251,14 +2245,15 @@ test "history_sidecar_v3_r13: compact cap never swallows cold_seg_corrupt and fg
   // R16 P2-1: re-enter per-segment cooldown, delete seg-1, enqueue urgent, and confirm verify_full=false
   // fast recovery is NOT blocked by cooldown and urgent drains immediately.
   let t_cool2 = t_exp + 10L
-  let r_dl2 = st.handle_corrupt_cold_seg(dir, 1L, "cold_seg_corrupt:1:corrupt_posting", t_cool2, Some(w), None, true, cw, None, false, now_ms=Some(fn() -> Int64 { t_cool2 }), deadline_ms=t_cool2 - 1L, is_cancelled=Some(fn() -> Bool { false }), is_stop_cancelled=Some(fn() -> Bool { false }))
+  let r_dl2 = st.handle_corrupt_cold_seg(dir, 1L, "cold_seg_corrupt:1:corrupt_posting", t_cool2, Some(w), None, true, wall, None, false, now_ms=Some(fn() -> Int64 { t_cool2 }), deadline_ms=t_cool2 - 1L, is_cancelled=Some(fn() -> Bool { false }), is_stop_cancelled=Some(fn() -> Bool { false }))
   debug_assert(!r_dl2 && st.pending_cold_verify_id == 1L && st.pending_cold_verify_after_ms == t_cool2 + 30000L, "re-entered cooldown for P2-1")
   debug_assert(sql_db::unlink_file(builders_search::history_v3_seg_db_path(dir, 1L)), "delete seg-1 during cooldown")
   let f_u2 = dir + "/r16_u2.jsonl"
   rhs_write(f_u2, rhs_make_line("2026-10-18T08:00:00Z", "r16fastreczq"))
+  wall = rhs_stable_wall(w, [f_u2], prior=wall)
   builders_search::enqueue_history_sidecar_path(f_u2, runtime="claude")
   st.startup_seal_checked = false
-  match b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t_cool2 + 100L }, wall_override=Some(fn() -> Int64 { host_shim::wall_ms() + 10000L }), w_opt=Some(w)) {
+  match b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t_cool2 + 100L }, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w)) {
     Ok(false) => ()
     _ => panic("deleted cold seg during cooldown MUST trigger fast recovery returning Ok(false)")
   }
@@ -2268,7 +2263,7 @@ test "history_sidecar_v3_r13: compact cap never swallows cold_seg_corrupt and fg
     builders_search::HistoryV3ManifestRead::Ok(m) => debug_assert(m.segments.length() == 0 && m.next_seg_id >= 35L, "fast recovery repaired deleted seg-1 during cooldown")
     _ => panic("manifest missing after fast recovery during cooldown")
   }
-  match b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t_cool2 + 110L }, wall_override=Some(fn() -> Int64 { host_shim::wall_ms() + 10000L }), w_opt=Some(w)) {
+  match b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t_cool2 + 110L }, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w)) {
     Ok(_) => ()
     Err(_) => panic("urgent step after fast recovery failed")
   }
@@ -2287,30 +2282,28 @@ test "history_sidecar_v3_r14: hot tail replaced by dir recovers without deleting
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
   let _ = fs::create_dir_all(w, dir + "/search-index")
   let (main_p, main_db) = rhs_open_db(dir)
-  let wall = host_shim::wall_ms() + 10000L
   let f_a = dir + "/a.jsonl"
   let f_b = dir + "/b.jsonl"
   let f_u = dir + "/u.jsonl"
   rhs_write(f_a, rhs_make_line("2026-10-18T08:00:00Z", "r14hdazq"))
   rhs_write(f_b, rhs_make_line("2026-10-18T08:00:00Z", "r14hdbzq"))
   rhs_write(f_u, rhs_make_line("2026-10-18T08:00:00Z", "r14hduzq"))
+  let wall = rhs_stable_wall(w, [f_a, f_b, f_u])
 
   let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=2L, wall_ms=wall) {
     Ok(x) => x
     Err(e) => panic("open wr: " + e)
   }
-  let wa = host_shim::wall_ms() + 10000L
-  match wr.index_file(f_a, "claude", now_ms=wa, world=Some(w), trust_append_only=true, wall_ms=wa) {
+  match wr.index_file(f_a, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall) {
     Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
     _ => panic("idx f_a unexpected")
   }
-  debug_assert(wr.roll_hot_to_cold(wall_ms=wa) == Ok(true), "roll seg-1 cold")
-  let wb = host_shim::wall_ms() + 10000L
-  match wr.index_file(f_b, "claude", now_ms=wb, world=Some(w), trust_append_only=true, wall_ms=wb) {
+  debug_assert(wr.roll_hot_to_cold(wall_ms=wall) == Ok(true), "roll seg-1 cold")
+  match wr.index_file(f_b, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall) {
     Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
     _ => panic("idx f_b unexpected")
   }
-  debug_assert(wr.seal_hot(wall_ms=wb, force_sync_fsync=true) == Ok(()), "seal hot seg-2")
+  debug_assert(wr.seal_hot(wall_ms=wall, force_sync_fsync=true) == Ok(()), "seal hot seg-2")
   wr.close()
 
   let seg2_p = builders_search::history_v3_seg_db_path(dir, 2L)
@@ -2330,7 +2323,7 @@ test "history_sidecar_v3_r14: hot tail replaced by dir recovers without deleting
   let t0 = host_shim::now_ms()
   builders_search::enqueue_history_sidecar_path(f_u, runtime="claude")
 
-  match b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t0 }, wall_override=Some(fn() -> Int64 { host_shim::wall_ms() + 10000L }), w_opt=Some(w)) {
+  match b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t0 }, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w)) {
     Ok(false) => ()
     _ => panic("hot tail dir replacement must return Ok(false)")
   }
@@ -2345,7 +2338,7 @@ test "history_sidecar_v3_r14: hot tail replaced by dir recovers without deleting
     }
     _ => panic("manifest missing after hot dir replacement")
   }
-  match b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t0 + 10L }, wall_override=Some(fn() -> Int64 { host_shim::wall_ms() + 10000L }), w_opt=Some(w)) {
+  match b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t0 + 10L }, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w)) {
     Ok(_) => ()
     Err(_) => panic("urgent step after hot dir replacement failed")
   }
@@ -2368,22 +2361,21 @@ test "history_sidecar_v3_r14: manifest write fail keeps pending_cold_verify wake
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
   let _ = fs::create_dir_all(w, dir + "/search-index")
   let (main_p, main_db) = rhs_open_db(dir)
-  let wall = host_shim::wall_ms() + 10000L
   let f_a = dir + "/a.jsonl"
   let f_u = dir + "/u.jsonl"
   rhs_write(f_a, rhs_make_line("2026-10-18T08:00:00Z", "r14p2azq"))
   rhs_write(f_u, rhs_make_line("2026-10-18T08:00:00Z", "r14p2uzq"))
+  let wall = rhs_stable_wall(w, [f_a, f_u])
 
   let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=2L, wall_ms=wall) {
     Ok(x) => x
     Err(e) => panic("open wr: " + e)
   }
-  let wa = host_shim::wall_ms() + 10000L
-  match wr.index_file(f_a, "claude", now_ms=wa, world=Some(w), trust_append_only=true, wall_ms=wa) {
+  match wr.index_file(f_a, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall) {
     Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
     _ => panic("idx f_a unexpected")
   }
-  debug_assert(wr.roll_hot_to_cold(wall_ms=wa) == Ok(true), "roll seg-1 cold")
+  debug_assert(wr.roll_hot_to_cold(wall_ms=wall) == Ok(true), "roll seg-1 cold")
   wr.close()
 
   // (a) P2-2: two consecutive deadline_exceeded timeouts cool down per-segment without global backoff or blocking urgent.
@@ -2401,7 +2393,7 @@ test "history_sidecar_v3_r14: manifest write fail keeps pending_cold_verify wake
   debug_assert(st.backoff_until_ms <= t0, "deadline_exceeded must NOT set global backoff")
   debug_assert(st.next_racy_retry_wait_ms(t0) == Some(30000L), "cooldown returns non-zero wait instead of spinning")
 
-  match b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t0 + 1000L }, wall_override=Some(fn() -> Int64 { host_shim::wall_ms() + 10000L }), w_opt=Some(w)) {
+  match b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t0 + 1000L }, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w)) {
     Ok(true) => ()
     _ => panic("step during cold verify cooldown must return Ok(true) without spinning")
   }
@@ -2409,7 +2401,7 @@ test "history_sidecar_v3_r14: manifest write fail keeps pending_cold_verify wake
 
   // Urgent enqueued during cooldown drains immediately without waiting for 30s.
   builders_search::enqueue_history_sidecar_path(f_u, runtime="claude")
-  match b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t0 + 2000L }, wall_override=Some(fn() -> Int64 { host_shim::wall_ms() + 10000L }), w_opt=Some(w)) {
+  match b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t0 + 2000L }, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w)) {
     Ok(_) => ()
     Err(_) => panic("urgent during cold verify cooldown failed")
   }
@@ -2439,7 +2431,7 @@ test "history_sidecar_v3_r14: manifest write fail keeps pending_cold_verify wake
   }
   let t3 = st.backoff_until_ms
   debug_assert(st.next_racy_retry_wait_ms(t3) == Some(0L), "retry wakes at backoff expiry")
-  match b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t3 }, wall_override=Some(fn() -> Int64 { host_shim::wall_ms() + 10000L }), w_opt=Some(w)) {
+  match b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t3 }, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w)) {
     Ok(_) => ()
     Err(_) => panic("retry after manifest write fail failed")
   }
@@ -2468,7 +2460,6 @@ test "history_sidecar_v3_r15: drop_hot_segment, open_error repair, and cold-corr
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
   let _ = fs::create_dir_all(w, dir + "/search-index")
   let (main_p, main_db) = rhs_open_db(dir)
-  let wall = host_shim::wall_ms() + 10000L
   let f_a = dir + "/a.jsonl"
   let f_b = dir + "/b.jsonl"
   let f_c = dir + "/c.jsonl"
@@ -2477,17 +2468,16 @@ test "history_sidecar_v3_r15: drop_hot_segment, open_error repair, and cold-corr
   rhs_write(f_b, rhs_make_line("2026-10-18T08:00:00Z", "r15pabzq"))
   rhs_write(f_c, rhs_make_line("2026-10-18T08:00:00Z", "r15paczq"))
   rhs_write(f_d, rhs_make_line("2026-10-18T08:00:00Z", "r15padzq"))
+  let mut wall = rhs_stable_wall(w, [f_a, f_b, f_c, f_d])
 
   let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=2L, wall_ms=wall) {
     Ok(x) => x
     Err(e) => panic("open wr: " + e)
   }
-  let wa = host_shim::wall_ms() + 10000L
-  debug_assert(wr.index_file(f_a, "claude", now_ms=wa, world=Some(w), trust_append_only=true, wall_ms=wa).is_ok(), "idx f_a")
-  debug_assert(wr.roll_hot_to_cold(wall_ms=wa) == Ok(true), "roll seg-1 cold")
-  let wb = host_shim::wall_ms() + 10000L
-  debug_assert(wr.index_file(f_b, "claude", now_ms=wb, world=Some(w), trust_append_only=true, wall_ms=wb).is_ok(), "idx f_b")
-  debug_assert(wr.seal_hot(wall_ms=wb, force_sync_fsync=true) == Ok(()), "seal hot seg-2")
+  debug_assert(wr.index_file(f_a, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall).is_ok(), "idx f_a")
+  debug_assert(wr.roll_hot_to_cold(wall_ms=wall) == Ok(true), "roll seg-1 cold")
+  debug_assert(wr.index_file(f_b, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall).is_ok(), "idx f_b")
+  debug_assert(wr.seal_hot(wall_ms=wall, force_sync_fsync=true) == Ok(()), "seal hot seg-2")
 
   // (a) Live writer Step 3 -> seal_file_changed -> drop_hot_segment() records replaced seg-2 fid.
   let seg2_p = builders_search::history_v3_seg_db_path(dir, 2L)
@@ -2498,6 +2488,7 @@ test "history_sidecar_v3_r15: drop_hot_segment, open_error repair, and cold-corr
   let _ = sql_db::unlink_file(seg2_p)
   let _ = sql_db::unlink_file(builders_search::history_v3_seg_seal_path(dir, 2L))
   debug_assert(fs::rename(w, seg2_copy, seg2_p).is_ok(), "rename seg-2 copy")
+  wall = rhs_stable_wall(w, [seg2_p], prior=wall)
   let seg2_new_fid = sql_db::file_id_of(seg2_p).unwrap_or("")
   debug_assert(seg2_new_fid != "" && seg2_new_fid != seg2_old_fid, "seg-2 must have new file_id")
 
@@ -2510,7 +2501,7 @@ test "history_sidecar_v3_r15: drop_hot_segment, open_error repair, and cold-corr
   st.scan_done = true
   st.writer = Some(wr)
   let t0 = host_shim::now_ms()
-  match b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t0 }, wall_override=Some(fn() -> Int64 { host_shim::wall_ms() + 10000L }), w_opt=Some(w)) {
+  match b.step_history_sidecar(Some(main_db), st, now_ms=fn() -> Int64 { t0 }, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w)) {
     Ok(true) => ()
     _ => panic("drop_hot_segment step must return Ok(true)")
   }
@@ -2535,7 +2526,7 @@ test "history_sidecar_v3_r15: drop_hot_segment, open_error repair, and cold-corr
   }
   let f99 = dir + "/orphan99.jsonl"
   rhs_write(f99, rhs_make_line("2026-10-18T08:00:00Z", "r15orphan99zq"))
-  let w99 = host_shim::wall_ms() + 10000L
+  let w99 = rhs_stable_wall(w, [f99], prior=wall)
   debug_assert(wr99.index_file(f99, "claude", now_ms=w99, world=Some(w), trust_append_only=true, wall_ms=w99).is_ok(), "idx orphan seg-99")
   wr99.close()
   debug_assert(cleanup_orphan_v3_segments(dir, main_db_path=main_p) == 1, "only true orphan seg-99 removed")
@@ -2543,13 +2534,12 @@ test "history_sidecar_v3_r15: drop_hot_segment, open_error repair, and cold-corr
   debug_assert(sql_db::file_id_of(seg2_p) == Some(seg2_new_fid), "protected seg-2 survives orphan cleanup")
 
   // (b) repair_v3_manifest_after_open_error (AllHealthy tail drop) preserves seg-2 and records replaced seg-3.
-  let wc = host_shim::wall_ms() + 10000L
-  let wr3 = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=2L, wall_ms=wc) {
+  let wr3 = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=2L, wall_ms=wall) {
     Ok(x) => x
     Err(e) => panic("open wr3: " + e)
   }
-  debug_assert(wr3.index_file(f_c, "claude", now_ms=wc, world=Some(w), trust_append_only=true, wall_ms=wc).is_ok(), "idx f_c")
-  debug_assert(wr3.seal_hot(wall_ms=wc, force_sync_fsync=true) == Ok(()), "seal hot seg-3")
+  debug_assert(wr3.index_file(f_c, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall).is_ok(), "idx f_c")
+  debug_assert(wr3.seal_hot(wall_ms=wall, force_sync_fsync=true) == Ok(()), "seal hot seg-3")
   wr3.close()
   let seg3_p = builders_search::history_v3_seg_db_path(dir, 3L)
   let seg3_old_fid = sql_db::file_id_of(seg3_p).unwrap_or("")
@@ -2559,18 +2549,18 @@ test "history_sidecar_v3_r15: drop_hot_segment, open_error repair, and cold-corr
   let _ = sql_db::unlink_file(seg3_p)
   let _ = sql_db::unlink_file(builders_search::history_v3_seg_seal_path(dir, 3L))
   debug_assert(fs::rename(w, seg3_copy, seg3_p).is_ok(), "rename seg-3 copy")
+  wall = rhs_stable_wall(w, [seg3_p], prior=wall)
   let seg3_new_fid = sql_db::file_id_of(seg3_p).unwrap_or("")
   debug_assert(seg3_new_fid != "" && seg3_new_fid != seg3_old_fid, "seg-3 must have new file_id")
-  debug_assert(builders_search::repair_v3_manifest_after_open_error(dir, wall_ms=host_shim::wall_ms() + 10000L), "open_error repair drops replaced hot seg-3")
+  debug_assert(builders_search::repair_v3_manifest_after_open_error(dir, wall_ms=wall), "open_error repair drops replaced hot seg-3")
 
   // (c) Cold-corrupt reset (seg-1 deleted while hot seg-4 is replaced) keeps seg-2/seg-3 and protects seg-4.
-  let wd = host_shim::wall_ms() + 10000L
-  let wr4 = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=2L, wall_ms=wd) {
+  let wr4 = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=2L, wall_ms=wall) {
     Ok(x) => x
     Err(e) => panic("open wr4: " + e)
   }
-  debug_assert(wr4.index_file(f_d, "claude", now_ms=wd, world=Some(w), trust_append_only=true, wall_ms=wd).is_ok(), "idx f_d")
-  debug_assert(wr4.seal_hot(wall_ms=wd, force_sync_fsync=true) == Ok(()), "seal hot seg-4")
+  debug_assert(wr4.index_file(f_d, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall).is_ok(), "idx f_d")
+  debug_assert(wr4.seal_hot(wall_ms=wall, force_sync_fsync=true) == Ok(()), "seal hot seg-4")
   wr4.close()
   let seg4_p = builders_search::history_v3_seg_db_path(dir, 4L)
   let seg4_old_fid = sql_db::file_id_of(seg4_p).unwrap_or("")
@@ -2580,6 +2570,7 @@ test "history_sidecar_v3_r15: drop_hot_segment, open_error repair, and cold-corr
   let _ = sql_db::unlink_file(seg4_p)
   let _ = sql_db::unlink_file(builders_search::history_v3_seg_seal_path(dir, 4L))
   debug_assert(fs::rename(w, seg4_copy, seg4_p).is_ok(), "rename seg-4 copy")
+  wall = rhs_stable_wall(w, [seg4_p], prior=wall)
   let seg4_new_fid = sql_db::file_id_of(seg4_p).unwrap_or("")
   debug_assert(seg4_new_fid != "" && seg4_new_fid != seg4_old_fid, "seg-4 must have new file_id")
   debug_assert(sql_db::unlink_file(builders_search::history_v3_seg_db_path(dir, 1L)), "delete cold seg-1")
@@ -2587,7 +2578,7 @@ test "history_sidecar_v3_r15: drop_hot_segment, open_error repair, and cold-corr
   // Simulate a fresh worker restart running startup cold recovery on deleted seg-1 + replaced hot seg-4.
   let st_c = HistorySidecarWorkerState::new()
   st_c.rebuild_fid = sql_db::file_id_of(main_p).unwrap_or("")
-  match b.step_history_sidecar(Some(main_db), st_c, now_ms=fn() -> Int64 { t0 + 20L }, wall_override=Some(fn() -> Int64 { host_shim::wall_ms() + 10000L }), w_opt=Some(w)) {
+  match b.step_history_sidecar(Some(main_db), st_c, now_ms=fn() -> Int64 { t0 + 20L }, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w)) {
     Ok(false) => ()
     _ => panic("cold-corrupt startup recovery must return Ok(false)")
   }
@@ -2613,7 +2604,7 @@ test "history_sidecar_v3_r15: drop_hot_segment, open_error repair, and cold-corr
   }
   let f98 = dir + "/orphan98.jsonl"
   rhs_write(f98, rhs_make_line("2026-10-18T08:00:00Z", "r15orphan98zq"))
-  let w98 = host_shim::wall_ms() + 10000L
+  let w98 = rhs_stable_wall(w, [f98], prior=wall)
   debug_assert(wr98.index_file(f98, "claude", now_ms=w98, world=Some(w), trust_append_only=true, wall_ms=w98).is_ok(), "idx orphan seg-98")
   wr98.close()
   debug_assert(cleanup_orphan_v3_segments(dir, main_db_path=main_p) == 1, "only true orphan seg-98 removed")
@@ -2635,7 +2626,7 @@ test "history_sidecar_v3_r16: apply_manifest_swap protects replaced cold segment
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
   let _ = fs::create_dir_all(w, dir + "/search-index")
   let (main_p, main_db) = rhs_open_db(dir)
-  let wall = host_shim::wall_ms() + 10000L
+  let mut wall = rhs_stable_wall(w, [main_p])
   let f_x = dir + "/x.jsonl"
 
   let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=2L, wall_ms=wall) {
@@ -2644,9 +2635,9 @@ test "history_sidecar_v3_r16: apply_manifest_swap protects replaced cold segment
   }
   for v in 1..<4 {
     rhs_write(f_x, rhs_make_line("2026-10-18T08:00:00Z", "r16swapv" + v.to_string() + "zq"))
-    let wv = host_shim::wall_ms() + 10000L
-    debug_assert(wr.index_file(f_x, "claude", now_ms=wv, world=Some(w), trust_append_only=true, wall_ms=wv, force_rebuild=true).is_ok(), "idx v" + v.to_string())
-    debug_assert(wr.roll_hot_to_cold(wall_ms=wv) == Ok(true), "roll seg-" + v.to_string())
+    wall = rhs_stable_wall(w, [f_x], prior=wall)
+    debug_assert(wr.index_file(f_x, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall, force_rebuild=true).is_ok(), "idx v" + v.to_string())
+    debug_assert(wr.roll_hot_to_cold(wall_ms=wall) == Ok(true), "roll seg-" + v.to_string())
   }
   wr.close()
 
@@ -2657,8 +2648,9 @@ test "history_sidecar_v3_r16: apply_manifest_swap protects replaced cold segment
   let seg2_bytes = match fs::read_file(w, seg2_p) { Ok(bs) => bs; Err(e) => panic("read seg-2: " + e.message) }
   let seg2_copy = seg2_p + ".copy"
   debug_assert(fs::write_file(w, seg2_copy, seg2_bytes).is_ok(), "write seg-2 copy")
+  wall = rhs_stable_wall(w, [seg1_p, seg2_p], prior=wall)
 
-  let wr2 = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=2L, wall_ms=host_shim::wall_ms() + 10000L) {
+  let wr2 = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=2L, wall_ms=wall) {
     Ok(x) => x
     Err(e) => panic("reopen wr2: " + e)
   }
@@ -2677,7 +2669,7 @@ test "history_sidecar_v3_r16: apply_manifest_swap protects replaced cold segment
     }
     false
   })
-  match wr2.compact_cold_range(0, 1, wall_ms=host_shim::wall_ms() + 10000L, is_cancelled=swap_cb) {
+  match wr2.compact_cold_range(0, 1, wall_ms=wall, is_cancelled=swap_cb) {
     Ok(true) => ()
     Ok(false) => panic("compact_cold_range returned Ok(false) (calls=" + calls[0].to_string() + ")")
     Err(e) => panic("compact_cold_range err (calls=" + calls[0].to_string() + " swapped=" + swapped[0].to_string() + "): " + e)

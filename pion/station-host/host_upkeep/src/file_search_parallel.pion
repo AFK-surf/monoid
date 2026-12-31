@@ -725,11 +725,12 @@ fn file_search_finish_preflight(
     }
     return (cached_opt, false, file_search_preflight_early_stats(pre))
   }
-  let combined_cancelled = host_runtime::cancelled(stop) || host_runtime::cancelled(pre.turn_tok)
+  let is_cancelled_fn = fn() -> Bool { host_runtime::cancelled(stop) || host_runtime::cancelled(pre.turn_tok) }
+  let combined_cancelled = is_cancelled_fn()
   let (res, rank_deadline_hit, content_skip_unverified, verified_canons) = if combined_cancelled {
     (None, false, false, None)
   } else if pre.darwin_spot_fallback {
-    file_search_rank_preflight_fallback(pre, helper_left, deadline, now_ms)
+    file_search_rank_preflight_fallback(pre, helper_left, deadline, now_ms, is_cancelled=Some(is_cancelled_fn))
   } else {
     let raw_paths = pre.raw_paths.to_array()
     for p in helper_paths { raw_paths.push(p) }
@@ -741,12 +742,13 @@ fn file_search_finish_preflight(
       let rest = deadline - now_ms()
       if rest <= 0L { 0L } else { rest }
     }
-    let (g, dhit, csu) = file_search_rank_group(pre.home, pinned, pre.words.to_array(), pre.limit, pre.writer, raw_paths, pre.left || helper_left, listable, true, walk_left, content_skipped=pre.content_skipped)
+    let (g, dhit, csu) = file_search_rank_group(pre.home, pinned, pre.words.to_array(), pre.limit, pre.writer, raw_paths, pre.left || helper_left, listable, true, walk_left, content_skipped=pre.content_skipped, is_cancelled=Some(is_cancelled_fn))
     (g, dhit, csu, None)
   }
-  let rank_deadline_hit = rank_deadline_hit || (!combined_cancelled && now_ms() >= deadline)
+  let past_deadline = !combined_cancelled && now_ms() >= deadline
   state.end_typing(pre.turn_id)
-  let final_cancelled = combined_cancelled || host_runtime::cancelled(stop) || host_runtime::cancelled(pre.turn_tok)
+  let final_cancelled = combined_cancelled || is_cancelled_fn()
+  let rank_deadline_hit = !final_cancelled && (rank_deadline_hit || past_deadline)
   let incomplete = final_cancelled || rank_deadline_hit || pre.cut || pre.read_err || helper_left || pre.spot_deadline_hit || pre.hit_visit_cap || content_skip_unverified
   let final_res = if final_cancelled { None } else { res }
   if pre.searched && !final_cancelled && !content_skip_unverified {

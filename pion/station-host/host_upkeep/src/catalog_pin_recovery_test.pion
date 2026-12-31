@@ -141,7 +141,7 @@ test "catalog pin recovery: self-commit locked save recovers via catalog_open_pl
     },
     op="cpr_plan",
   )
-  let (cat, _, _) = live_ok(plan_res)
+  let (cat, _, _, _) = live_ok(plan_res)
   debug_assert(!cat.replayed, "self-commit recovered without replayed=true")
   cat.release_caches()
   debug_assert(same_catalog_pin(cpr_db_pin(rig.db, t, "ws", CA_ORIGIN), Some(p1)), "SQLite pin advanced to P1")
@@ -438,7 +438,7 @@ test "catalog pin recovery: stale read snapshot must not evict newer unsaved sel
     },
     op="cpr_snap_plan",
   )
-  let (cat, _, _) = live_ok(plan_res)
+  let (cat, _, _, _) = live_ok(plan_res)
   debug_assert(!cat.replayed, "P1 -> P2 recovered without replayed=true")
   cat.release_caches()
   let final_pin = match cpr_db_pin(rig.db, t, "ws", CA_ORIGIN) {

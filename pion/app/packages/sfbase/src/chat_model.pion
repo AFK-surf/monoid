@@ -297,8 +297,6 @@ pub struct Message {
   pub notice_link : Int
   pub notice_profile_action : String
   pub notice_proxy_action : String
-  pub notice_job_action : String
-  pub notice_job_id : String
   pub notice_software : Option[core_bus::TypedNoticeSoftware]
   pub notice_md : Option[codec::Json]
   pub notice_retry_session : String
@@ -847,15 +845,12 @@ pub fn chat_params(r : ChatRef) -> collections::OrderedMap[String, codec::Json] 
 /// `station` where it is on another station than the job's, a task run there for it): none where it is in none. A job
 /// row opens this, never a chat of the job's own station by the chat's id (2026-11-12: a task Studio ran for a chat on
 /// another station opened a chat Studio has not, waiting for good).
-pub fn job_chat(job : Option[codec::Json]) -> Option[ChatRef] {
-  let chat = settings::field(job, "chat")
-  let station = match settings::opt_text(chat, "station") {
-    Some(s) if s != "" => s
-    _ => settings::text(job, "station")
-  }
-  let session = settings::text(chat, "id")
-  if chat is Some(codec::Json::Object(_)) && station != "" && session != "" {
-    Some(ChatRef::{ station: station, session: session, title: settings::text(chat, "title"), station_name: "" })
+pub fn job_chat(job : Option[core_bus::TypedJob]) -> Option[ChatRef] {
+  guard job is Some(j) && j.chat is Some(c) else { return Option::None }
+  let cs = c.station.unwrap_or("")
+  let station = if cs != "" { cs } else { j.station.unwrap_or("") }
+  if station != "" && c.id != "" {
+    Some(ChatRef::{ station, session: c.id, title: c.title.unwrap_or(""), station_name: "" })
   } else {
     Option::None
   }
@@ -1327,53 +1322,33 @@ pub fn chat_jobs_summary_params(r : ChatRef) -> collections::OrderedMap[String, 
 /// Whether a chat has current web services, reading `hasServices` from a summary `chatJobs` payload, falling back to
 /// checking `service: true` items in a full payload, or `hasJobs` for legacy summary payloads before `hasServices`
 /// existed.
-pub fn chat_jobs_has_services(j : Option[codec::Json]) -> Bool {
-  match settings::field(j, "hasServices") {
-    Some(codec::Json::True) => true
-    Some(codec::Json::False) => false
-    _ => {
-      let list = settings::items(j, "jobs")
-      if list.length() > 0 {
-        for x in list {
-          if settings::flag(Some(x), "service") {
-            return true
-          }
-        }
-        false
-      } else {
-        // Legacy summary payload from an older core / replay trace before `hasServices` existed
-        settings::flag(j, "hasJobs")
-      }
+pub fn chat_jobs_has_services(j : Option[core_bus::TypedChatJobsView]) -> Bool {
+  guard j is Some(v) else { return false }
+  match v.has_services {
+    Some(b) => b
+    None => if v.jobs.items.length() > 0 {
+      for x in v.jobs.items { if x.service == Some(true) { return true } }
+      false
+    } else {
+      v.has_jobs == Some(true)
     }
   }
 }
 
 ///|
 /// Service-only alarm ("fail", "restart", or "") from a summary or full `chatJobs` payload.
-pub fn chat_jobs_service_alarm(j : Option[codec::Json]) -> String {
-  match settings::field(j, "serviceAlarm") {
-    Some(codec::Json::String(s)) => s
-    _ => {
-      let list = settings::items(j, "jobs")
-      if list.length() == 0 {
-        // Legacy summary payload (no `hasServices` and no `jobs` list): fall back to `alarm`
-        if settings::field(j, "hasServices") is Option::None {
-          return settings::text(j, "alarm")
-        }
-        return ""
+pub fn chat_jobs_service_alarm(j : Option[core_bus::TypedChatJobsView]) -> String {
+  guard j is Some(v) else { return "" }
+  match v.service_alarm {
+    Some(s) => s
+    None => {
+      if v.jobs.items.length() == 0 {
+        return if v.has_services is None { v.alarm.unwrap_or("") } else { "" }
       }
       let mut restart = false
-      for x in list {
-        if !settings::flag(Some(x), "service") {
-          continue
-        }
-        let tn = settings::text(Some(x), "tone")
-        if tn == "fail" {
-          return "fail"
-        }
-        if tn == "restart" {
-          restart = true
-        }
+      for x in v.jobs.items {
+        if x.service != Some(true) { continue }
+        match x.tone { Some("fail") => return "fail"; Some("restart") => restart = true; _ => () }
       }
       if restart { "restart" } else { "" }
     }
@@ -1383,16 +1358,13 @@ pub fn chat_jobs_service_alarm(j : Option[codec::Json]) -> String {
 ///|
 /// Count of current non-service background jobs (including watches and scheduled tasks) from a summary or full
 /// `chatJobs` payload.
-pub fn chat_jobs_background_count(j : Option[codec::Json]) -> Int {
-  match settings::field(j, "backgroundCount") {
-    Some(codec::Json::Number(n, _)) => n.to_int()
-    _ => {
+pub fn chat_jobs_background_count(j : Option[core_bus::TypedChatJobsView]) -> Int {
+  guard j is Some(v) else { return 0 }
+  match v.background_count {
+    Some(n) => n.to_int()
+    None => {
       let mut n = 0
-      for x in settings::items(j, "jobs") {
-        if !settings::flag(Some(x), "service") {
-          n += 1
-        }
-      }
+      for x in v.jobs.items { if x.service != Some(true) { n += 1 } }
       n
     }
   }

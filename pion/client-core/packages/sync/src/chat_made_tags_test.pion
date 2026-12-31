@@ -315,3 +315,133 @@ test "chat_find_gram: a row's grams under kind 0 or 1, never both, whatever move
   cmt_must(cmt_grams(db, cid).length() == 0, "gone")
   s.dispose()
 }
+
+test "chat.derive yields during active foreground window only when filter columns are known" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = ctu_core(rt, s, "cmt-quiet")
+  let db = core.db
+  let _ = ctu_upsert(core, TS_ST, cmt_payload("c-q", ["t0"], ["k0"]))
+  // v5 row with valid filter columns and no made IS NULL rows: defers during active foreground window.
+  cmt_exec(db, "UPDATE chat SET made = 5 WHERE id = 'c-q'")
+  cmt_exec(db, "INSERT OR REPLACE INTO meta (key, value) VALUES ('chat_made', '5')")
+  core.maint.pending = []
+  core.maint.begun = true
+  core.maint_add(maint_task("chat.derive", MaintJob::ChatDerive))
+  core.maint_add(maint_task("chat.remake", MaintJob::Remake))
+  let t0 = rt.now()
+  let fg = maint_quiet_of(t0, false, false)
+  let delay = core.maint_turn(t0 + 1000L, Some(fg), true)
+  cmt_must(delay == Some(store::MAINT_IDLE_HIDDEN_MS - 1000L), "expected foreground quiet deferral for v5")
+  cmt_must(core.maint_last_step_name() == "", "chat.derive and chat.remake must not step during active foreground")
+  cmt_must(cmt_count(db, "SELECT count(*) FROM chat WHERE made = 5") == 1, "row still v5 while yielding")
+  // Foreground idle reaching MAINT_IDLE_HIDDEN_MS runs chat.derive cleanly.
+  let _ = core.maint_turn(t0 + store::MAINT_IDLE_HIDDEN_MS, Some(fg), true)
+  cmt_must(core.maint_last_step_name() == "chat.derive", "chat.derive resumes after foreground quiet")
+  cmt_must(cmt_count(db, "SELECT count(*) FROM chat WHERE made = 8") == 1, "row derived after quiet")
+  // Hidden app runs chat.derive immediately without waiting for foreground quiet.
+  cmt_exec(db, "UPDATE chat SET made = 5 WHERE id = 'c-q'")
+  cmt_exec(db, "INSERT OR REPLACE INTO meta (key, value) VALUES ('chat_made', '5')")
+  core.maint.pending = []
+  core.maint_add(maint_task("chat.derive", MaintJob::ChatDerive))
+  let _ = core.maint_turn(t0 + 100L, Some(maint_quiet_of(t0, true, false)), true)
+  cmt_must(core.maint_last_step_name() == "chat.derive", "chat.derive runs immediately while hidden")
+  cmt_must(cmt_count(db, "SELECT count(*) FROM chat WHERE made = 8") == 1, "row derived while hidden")
+  // Any made IS NULL row (even with chat_made = '5') disables deferral immediately.
+  cmt_exec(db, "UPDATE chat SET made = NULL WHERE id = 'c-q'")
+  cmt_exec(db, "INSERT OR REPLACE INTO meta (key, value) VALUES ('chat_made', '5')")
+  core.maint.pending = []
+  core.maint_add(maint_task("chat.derive", MaintJob::ChatDerive))
+  let _ = core.maint_turn(t0 + 100L, Some(fg), true)
+  cmt_must(core.maint_last_step_name() == "chat.derive", "unmade row must not defer during foreground")
+  cmt_must(cmt_count(db, "SELECT count(*) FROM chat WHERE made IS NULL") == 0, "unmade row derived immediately")
+  s.dispose()
+}
+
+fn cmt_pr18874_counts(core : ClientCore, hidden : Int, unread : Bool) -> Int {
+  let q = store::ChatWindowQuery::{ stations: [TS_ST], mine: false, hidden, watching: false, apart_threads: [], apart_sessions: [], limit: 10 }
+  let f = store::ChatListFilter::{ unread, project_mode: 0, project: "", tag: None }
+  let cnt : Map[String, (Int, Int)] = Map::new()
+  let _ = pcb_ok(store::read_chat_counts(core.db, q, f, cnt))
+  cnt.get(TS_ST).unwrap_or((-1, -1)).0
+}
+
+fn cmt_pr18874_ids(core : ClientCore, hidden : Int, unread : Bool) -> Array[String] {
+  let v = pcb_ok(views::project_chats(core.db, "ws", [cf_brief(TS_ST, "Maple")], core.rt.now(), views::RowsMemo::new(), core.viewer_marks, window_limit=10, hidden_mode=hidden, unread_only=unread))
+  let ids : Array[String] = []
+  for d in v.days.items {
+    for r in d.items.items {
+      ids.push(r.id)
+    }
+  }
+  ids
+}
+
+test "chat.derive does not defer legacy made IS NULL rows under continuous foreground activity" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let initial = ts_core(rt, s, "cmt-legacy-unmade", fresh_schema=true)
+  let old = initial.db
+  cmt_exec(old, "WITH RECURSIVE t(k) AS (VALUES(1) UNION ALL SELECT k+1 FROM t WHERE k<256) INSERT INTO chat (station,id,archived,ord,json) SELECT 'ws/0',printf('a%04d',k),0,k,'{}' FROM t")
+  for i in 1..<3 {
+    let id = if i == 1 { "z-hidden" } else { "z-led" }
+    let payload = j_set_field(ctu_base_payload(thread=100 + i, hidden=i == 1, led=i == 2, unread=Some(true), tags=[], session=id, client_key=id), "id", base_codec::json_str(id))
+    let _ = pcb_ok(old.run("INSERT INTO chat (station,id,archived,ord,thread,session,last_active,unread,mine,json) VALUES ('ws/a',?,0,1,?,?,1000,1,1,?)", params=[base_codec::json_str(id), base_codec::json_int(100 + i), base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(payload))]))
+  }
+  cmt_must(cmt_count(old, "SELECT count(*) FROM chat WHERE made IS NULL") == 258, "258 unmade before open")
+  old.close()
+  let core = ts_core(rt, s, "cmt-legacy-unmade", fresh_schema=true)
+  core.membership.set_unauthenticated(false)
+  core.maint_open()
+  core.maint_begin()
+  cmt_must(cmt_count(core.db, "SELECT count(*) FROM chat WHERE made IS NULL") == 2, "two unmade left after cold open")
+  let mut stepped = 0
+  for _ in 0..<61 {
+    core.maint_asked_now()
+    for _ in 0..<40 {
+      let delay = core.maint_turn(rt.now(), Some(maint_quiet_of(core.maint_asked(), false, false)), true)
+      if core.maint_last_step_name() == "chat.derive" { stepped += 1 }
+      if delay != Some(0L) { break }
+    }
+    let _ = rt.advance(1000)
+  }
+  cmt_must(stepped >= 1 && cmt_count(core.db, "SELECT count(*) FROM chat WHERE made IS NULL") == 0, "legacy unmade rows derived under continuous foreground sends")
+  cmt_must(cmt_pr18874_ids(core, 0, false).length() == 0 && cmt_pr18874_counts(core, 0, false) == 0, "normal list/count clean: 0")
+  cmt_must(cmt_pr18874_ids(core, 0, true).length() == 0 && cmt_pr18874_counts(core, 0, true) == 0, "unread list/count clean: 0")
+  cmt_must(cmt_pr18874_ids(core, 1, false) == ["z-hidden"] && cmt_pr18874_counts(core, 1, false) == 1, "hidden list/count accurate: 1")
+  s.dispose()
+}
+
+test "chat.derive does not defer 8: cursor reopen with remaining v1 made=1 rows under continuous foreground activity" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = ctu_core(rt, s, "cmt-v1-cursor")
+  let db = core.db
+  let _ = ctu_upsert(core, TS_ST, j_set_field(ctu_base_payload(thread=101, hidden=true, unread=Some(true), tags=[], session="z-hidden", client_key="z-hidden"), "id", base_codec::json_str("z-hidden")))
+  let _ = ctu_upsert(core, TS_ST, j_set_field(ctu_base_payload(thread=102, led=true, unread=Some(true), tags=[], session="z-led", client_key="z-led"), "id", base_codec::json_str("z-led")))
+  // Simulate a v1 checkpoint reopen: meta['chat_made'] is '8:[cursor]', zero made IS NULL rows,
+  // and remaining rows still hold made=1 with led=NULL (hidden=1 preserved from v1).
+  cmt_exec(db, "UPDATE chat SET made = 1, led = NULL WHERE id IN ('z-hidden', 'z-led')")
+  cmt_exec(db, "INSERT OR REPLACE INTO meta (key, value) VALUES ('chat_made', '8:[\"ws/0\",0,\"a256\"]')")
+  cmt_must(!store::maint_chat_derive_can_defer(db), "8: cursor reopen must fail closed")
+  cmt_must(cmt_count(db, "SELECT count(*) FROM chat WHERE made IS NULL") == 0, "zero made IS NULL rows")
+  core.maint.pending = []
+  core.maint.begun = true
+  core.maint_add(maint_task("chat.derive", MaintJob::ChatDerive))
+  core.maint_add(maint_task("chat.counts", MaintJob::ChatCounts))
+  let mut stepped = 0
+  for _ in 0..<61 {
+    core.maint_asked_now()
+    for _ in 0..<40 {
+      let delay = core.maint_turn(rt.now(), Some(maint_quiet_of(core.maint_asked(), false, false)), true)
+      if core.maint_last_step_name() == "chat.derive" { stepped += 1 }
+      if delay != Some(0L) { break }
+    }
+    let _ = rt.advance(1000)
+  }
+  cmt_must(stepped >= 1 && cmt_count(db, "SELECT count(*) FROM chat WHERE made = 1") == 0, "v1 rows derived under continuous foreground sends")
+  cmt_must(cmt_pr18874_ids(core, 0, false).length() == 0 && cmt_pr18874_counts(core, 0, false) == 0, "normal list/count clean: 0")
+  cmt_must(cmt_pr18874_ids(core, 0, true).length() == 0 && cmt_pr18874_counts(core, 0, true) == 0, "unread list/count clean: 0")
+  cmt_must(cmt_pr18874_ids(core, 1, false) == ["z-hidden"] && cmt_pr18874_counts(core, 1, false) == 1, "hidden list/count accurate: 1")
+  s.dispose()
+}

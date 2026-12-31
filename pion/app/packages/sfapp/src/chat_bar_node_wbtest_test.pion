@@ -48,6 +48,10 @@ fn chat_bar_node_tester(title : String, extra_agents? : Int, archivable? : Bool,
       }
       jobs.set("hasJobs", (if jobs_now { codec::Json::True } else { codec::Json::False }))
       jobs.set("hasServices", (if jobs_now { codec::Json::True } else { codec::Json::False }))
+      if collections::ordered_map_get_mapkey(jobs, "jobs") is None { jobs.set("jobs", codec::Json::Array([])) }
+      if collections::ordered_map_get_mapkey(jobs, "servicesNote") is None { jobs.set("servicesNote", codec::Json::String("")) }
+      if collections::ordered_map_get_mapkey(jobs, "jobsNote") is None { jobs.set("jobsNote", codec::Json::String("")) }
+      if collections::ordered_map_get_mapkey(jobs, "allText") is None { jobs.set("allText", codec::Json::String("")) }
       return sfbase::Topic::{ ..got, value: Some(codec::Json::Object(jobs)) }
     }
     guard name == "chat" && got.value is Some(codec::Json::Object(chat)) else { return got }
@@ -856,7 +860,7 @@ fn small_neon_tester(w : Double, has_jobs? : Bool, has_subchats? : Bool, extra_a
   let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
     let got = base.topic(name, params).get().snapshot()
     if name == "chatJobs" && has_jobs {
-      return sfbase::Topic::{ ..got, value: Some(codec::Json::Object(collections::ordered_map_from_array([("hasJobs", codec::Json::True), ("hasServices", codec::Json::True), ("jobs", codec::Json::Array([])), ("alarm", codec::Json::String("fail")), ("serviceAlarm", codec::Json::String("fail"))]))) }
+      return sfbase::Topic::{ ..got, value: Some(codec::Json::Object(collections::ordered_map_from_array([("hasJobs", codec::Json::True), ("hasServices", codec::Json::True), ("jobs", codec::Json::Array([])), ("alarm", codec::Json::String("fail")), ("serviceAlarm", codec::Json::String("fail")), ("servicesNote", codec::Json::String("")), ("jobsNote", codec::Json::String("")), ("allText", codec::Json::String(""))]))) }
     }
     guard name == "chat" && got.value is Some(codec::Json::Object(chat)) else { return got }
     let changed = chat.copy()

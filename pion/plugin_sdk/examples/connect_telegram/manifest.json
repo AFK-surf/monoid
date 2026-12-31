@@ -1,0 +1,39 @@
+{
+  "schema": 1,
+  "id": "monoid.connect.telegram",
+  "version": "0.1.0",
+  "name": "Telegram connect",
+  "summary": "Bridges chats to Telegram bots over Bot API HTTP long polling.",
+  "abi": "monoid-plugin-v1",
+  "apiVersions": { "connect": "v1alpha2" },
+  "wasm": { "file": "plugin.wasm", "sha256": "14ed46dd16b806b8dbe808140d7314e7b466f6f102dbed94859887b49f288607", "profile": "core1+bulk+signext" },
+  "contributes": {
+    "connect": {
+      "kind": "telegram",
+      "identityMode": "claimed",
+      "label": "Telegram",
+      "transports": ["http_poll"],
+      "capabilities": ["threads", "reply_to", "cards.options", "cards.close", "attachments_in", "attachments_out", "edit", "delete", "typing", "verify"]
+    }
+  },
+  "capabilities": {
+    "http": {
+      "outbound": ["https://api.telegram.org/*"],
+      "allowPrivateIp": false
+    },
+    "kv": { "scope": "workspace", "maxBytes": 65536 },
+    "identityClaim": true,
+    "secrets": [
+      {
+        "key": "bot_token",
+        "label": "Telegram bot token",
+        "mode": "inject",
+        "inject": {
+          "hosts": ["api.telegram.org"],
+          "location": "url_path"
+        }
+      }
+    ]
+  },
+  "limits": { "maxMemoryPages": 64, "fuelPerCall": 100000000, "maxAsyncSteps": 16, "maxConcurrentOps": 12 }
+}

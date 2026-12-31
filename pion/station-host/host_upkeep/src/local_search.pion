@@ -785,6 +785,7 @@ pub fn run_local_search_with(
     Some((_, tok)) => host_runtime::CancelToken::any(stop, tok)
     None => stop
   }
+  let post_cancelled = fn() -> Bool { host_runtime::cancelled(search_stop) || host_runtime::cancelled(stop) }
   let cloud = match read_file(data + "/mesh/cloud.json") {
     Ok(text) => match base_codec::json_parse(text) { Ok(v) => v; Err(_) => base_codec::json_null() }
     Err(_) => base_codec::json_null()
@@ -865,7 +866,9 @@ pub fn run_local_search_with(
     let sorted = search_sort_groups(reused_groups)
     let (truncated, hits) = summarize_search_groups(sorted)
     emit_summary(cache_hit, false, truncated, hits, "disabled", 0, 0, 0, "disabled", 0, 0, "disabled", false, (false, false, false, false, false), truncated, (0L, 0L, 0L, 0L, 0L, 0L), 0L, Some(false), None, None)
-    let _ = maybe_log_search_corpus(db, now_ms, log_info, state=corpus_state)
+    if !post_cancelled() {
+      let _ = maybe_log_search_corpus(db, now_ms, log_info, state=corpus_state)
+    }
     return Ok(upkeep_routes_wire::SearchResult::{ groups: sorted, building: false }.to_json())
   }
   let effective_ask = if reused_threads || reused_job {
@@ -1085,15 +1088,23 @@ pub fn run_local_search_with(
       q_obs.file_stats,
     )
   }
-  if pending != 0 && try_enqueue_search_index(db, (pending & 1) != 0, (pending & 2) != 0, sidecar_pending=eff_sidecar_needs_build, jobs_sidecar_pending=eff_jobs_sidecar_needs_build, history_sidecar_pending=eff_hist_sidecar_needs_build, now_ms=now_ms) {
-    emit_final_summary()
-    let _ = maybe_log_search_corpus(db, now_ms, log_info, state=corpus_state)
-    return Ok(upkeep_routes_wire::SearchResult::{groups:merged_groups,building:true}.to_json())
+  if pending != 0 {
+    if post_cancelled() {
+      emit_final_summary()
+      return Ok(upkeep_routes_wire::SearchResult::{groups:merged_groups,building:true}.to_json())
+    }
+    if try_enqueue_search_index(db, (pending & 1) != 0, (pending & 2) != 0, sidecar_pending=eff_sidecar_needs_build, jobs_sidecar_pending=eff_jobs_sidecar_needs_build, history_sidecar_pending=eff_hist_sidecar_needs_build, now_ms=now_ms) {
+      emit_final_summary()
+      if !post_cancelled() {
+        let _ = maybe_log_search_corpus(db, now_ms, log_info, state=corpus_state)
+      }
+      return Ok(upkeep_routes_wire::SearchResult::{groups:merged_groups,building:true}.to_json())
+    }
   }
-  if eff_sidecar_needs_build || eff_jobs_sidecar_needs_build || eff_hist_sidecar_needs_build {
+  if !post_cancelled() && (eff_sidecar_needs_build || eff_jobs_sidecar_needs_build || eff_hist_sidecar_needs_build) {
     let _ = try_enqueue_search_index(db, false, false, sidecar_pending=eff_sidecar_needs_build, jobs_sidecar_pending=eff_jobs_sidecar_needs_build, history_sidecar_pending=eff_hist_sidecar_needs_build, now_ms=now_ms)
   }
-  if can_cache && pending == 0 && !host_runtime::cancelled(search_stop) && !db.is_closed() && !db.preempted() && db.autocommit() {
+  if can_cache && pending == 0 && !post_cancelled() && !db.is_closed() && !db.preempted() && db.autocommit() {
     let post_stamp_ok = match ext0 {
       Some((fk, eg)) => db.external_unchanged(fk, eg)
       None =>
@@ -1157,19 +1168,27 @@ pub fn run_local_search_with(
           _ => ()
         }
       }
-      again_cache.store(cache_key, now_ms, threads_entry, job_entry)
+      if !post_cancelled() {
+        again_cache.store(cache_key, now_ms, threads_entry, job_entry)
+      }
     }
+  }
+  if post_cancelled() {
+    emit_final_summary()
+    return Ok(upkeep_routes_wire::SearchResult::{groups:merged_groups,building:pending != 0}.to_json())
   }
   if clock_ms() >= deadline {
     emit_final_summary()
-    let _ = maybe_log_search_corpus(db, now_ms, log_info, state=corpus_state)
+    if !post_cancelled() {
+      let _ = maybe_log_search_corpus(db, now_ms, log_info, state=corpus_state)
+    }
     return Ok(upkeep_routes_wire::SearchResult::{groups:merged_groups,building:pending != 0}.to_json())
   }
   let mut still_pending = false
   if (pending & 1) != 0 {
     let mut turn = 0
     for _ in 0..<64 {
-      if clock_ms() >= deadline { still_pending = true; break }
+      if post_cancelled() || clock_ms() >= deadline { still_pending = true; break }
       match builders_index::search_scope_step(db, turn) {
         Err(e) => { log_err("search index: "+index_error(e)); still_pending = true; break }
         Ok((done, next_turn)) => {
@@ -1181,20 +1200,26 @@ pub fn run_local_search_with(
     }
   }
   if (pending & 2) != 0 {
-    if clock_ms() >= deadline { still_pending = true } else {
+    if post_cancelled() || clock_ms() >= deadline { still_pending = true } else {
       match builders_index::session_list_step(db) {
         Err(e) => { log_err("search session list: "+index_error(e)); still_pending = true }
-        Ok(true) => match builders_index::session_list_audit(db) {
-          Err(e) => { log_err("search session list: "+index_error(e)); still_pending = true }
-          Ok(true) => ()
-          Ok(false) => { still_pending = true }
+        Ok(true) => if post_cancelled() || clock_ms() >= deadline {
+          still_pending = true
+        } else {
+          match builders_index::session_list_audit(db) {
+            Err(e) => { log_err("search session list: "+index_error(e)); still_pending = true }
+            Ok(true) => ()
+            Ok(false) => { still_pending = true }
+          }
         }
         Ok(false) => { still_pending = true }
       }
     }
   }
   emit_final_summary()
-  let _ = maybe_log_search_corpus(db, now_ms, log_info, state=corpus_state)
+  if !post_cancelled() {
+    let _ = maybe_log_search_corpus(db, now_ms, log_info, state=corpus_state)
+  }
   Ok(upkeep_routes_wire::SearchResult::{ groups: merged_groups, building: still_pending }.to_json())
 }
 

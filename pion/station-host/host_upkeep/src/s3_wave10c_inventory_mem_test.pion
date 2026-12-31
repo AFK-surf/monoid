@@ -90,6 +90,7 @@ fn w10c_plan_once(level : S3Level, head : station_replica::Head, tf : Map[String
     cat: cat, view: view,
     mod_seq: catalog_mod_seq(level.client.target, "w1", ORIGIN),
     sweep_seq: catalog_sweep_seq(level.client.target, "w1", ORIGIN),
+    sweep_retire_seq: catalog_sweep_retire_seq(level.client.target, "w1", ORIGIN),
   }
   match live_ok(live_build_plan(
     level, head, true, Map::new(), tf, false, fn(_) {}, fn() { Ok(open_cat()) },

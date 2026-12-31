@@ -3,6 +3,7 @@
 // `current-only` without `runtime_sessions` row, and real production `pack_session_history_paths`).
 
 import "base_codec"
+import "builders_search"
 import "builders_usage"
 import "host_upkeep"
 import "sql_db"
@@ -307,6 +308,8 @@ test "parity(cold-shared-transcripts): production pack_session_history_in packs 
   debug_assert(station_sys::lstat_raw(f_cancel).is_some() && station_sys::lstat_raw(f_cancel + ".zst").is_none(), "cancelled token leaves original untouched")
 
   db.close()
+  // Packing queues the archived paths for the history index.
+  builders_search::clear_history_sidecar_urgent_queue()
   let _ = host_upkeep::remove_tree_under_root(del_dirname(outside), outside)
   let _ = host_upkeep::remove_tree_under_root(del_dirname(dir), dir)
 }

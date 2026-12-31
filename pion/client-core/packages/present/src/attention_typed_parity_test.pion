@@ -58,9 +58,9 @@ test "typed agent_attention covers account, quota levels, resetsAt edges and dis
   // Verify card_agent consumes typed attention directly while omitting quota notes.
   let raw = session_state::raw_session(pst_parse("{\"key\":\"k\",\"profile\":\"p-q\"}"))
   let card = agent_card(card_agent(ov, raw, c), base_codec::json_obj([]), [], "en", now.to_double())
-  let notes = cj_arr(card, "attention")
-  atp_must(notes.length() == 1 && cj_string(notes[0], "kind") == Some("disk") && cj_string(notes[0], "level") == Some("amber"), "card omits quota, keeps disk amber")
+  let notes = card.attention.items
+  atp_must(notes.length() == 1 && notes[0].kind == Some("disk") && notes[0].level == "amber", "card omits quota, keeps disk amber")
   let fcard = agent_card(card_agent(ov, session_state::raw_session(pst_parse("{\"key\":\"k\",\"profile\":\"p-fail\"}")), c), base_codec::json_obj([]), [], "en", now.to_double())
-  let fnotes = cj_arr(fcard, "attention")
-  atp_must(fnotes.length() == 2 && cj_string(fnotes[0], "kind") == Some("account") && cj_string(fnotes[0], "level") == Some("red") && cj_string(fnotes[0], "more") == Some("net down"), "card keeps account red + more")
+  let fnotes = fcard.attention.items
+  atp_must(fnotes.length() == 2 && fnotes[0].kind == Some("account") && fnotes[0].level == "red" && fnotes[0].more == Some("net down"), "card keeps account red + more")
 }

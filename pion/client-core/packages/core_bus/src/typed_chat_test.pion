@@ -172,7 +172,7 @@ let TCH_FACT : TypedNoticeShown = TypedNoticeShown::{
   failed: true, words: "w", note: None, then: None, said: None, said_md: None, standing: None, retry_session: None,
   reassign_session: None, again_session: None, continue_session: None, compact_session: None, link_at: None,
   profile_action: None, proxy_action: None, software: None, detail: Some("raw"), lines: None, md: None, sides: None, count: Some(3L),
-  last_seq: Some(9L), opened_chat: None, job_action: None, job_id: None,
+  last_seq: Some(9L), opened_chat: None,
 }
 
 test "a notice's times stay whole numbers a reader keeps" {
@@ -208,7 +208,6 @@ test "chat_msg helpers match notice folding, in-place cards, and login cards" {
     ("to compact", TypedNoticeShown::{ ..TCH_FACT, compact_session: Some("s1") }),
     ("another account", TypedNoticeShown::{ ..TCH_FACT, reassign_session: Some("s1") }),
     ("a chat opened", TypedNoticeShown::{ ..TCH_FACT, opened_chat: Some(true) }),
-    ("a job check failed", TypedNoticeShown::{ ..TCH_FACT, job_action: Some("View job log") }),
   ]
   for s in stands { tch_must(!with_notice(s.1), s.0 + " keeps a notice whole") }
   let action = TypedNoticeShown::{ ..TCH_FACT, profile_action: Some("Sign in again") }

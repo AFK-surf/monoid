@@ -429,6 +429,8 @@ fn settle_handoff_rate_limit_failure(
     }
     return
   }
+  // (one that asked for any account was held for a stop alone: it ends by what the store has of it)
+  let parked = if subscription_only { parked } else { None }
   let prof = match parked { Some(p) => p.run.profile; None => session_profile_for_log(db, key) }
   match requeue_zero_output_failed_turn(Some(w), db, owner, key, turn, prof, error_msg, fail_kind, failed=match parked { Some(p) => Some(p.run); None => None }) {
     Some(rep) if rep.requeued => match rep.newest { Some(newest) => fail_input(owner, key, newest); None => () }

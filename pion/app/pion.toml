@@ -61,10 +61,10 @@ time = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "time-v0.1
 http1 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "http1-v0.2.2", subdir = "packages/http1" }
 json5 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "json5-v0.1.0", subdir = "packages/json5" }
 markdown = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "markdown-v0.6.0", subdir = "packages/markdown" }
-regex = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "regex-v0.1.0", subdir = "packages/regex" }
+regex = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "regex-v0.2.5", subdir = "packages/regex" }
 mermaid = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "mermaid-v0.4.3", subdir = "packages/mermaid" }
 mp3 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "mp3-v0.1.0", subdir = "packages/mp3" }
-qrcode = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "qrcode-v0.1.1", subdir = "packages/qrcode" }
+qrcode = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "qrcode-v0.2.1", subdir = "packages/qrcode" }
 texmath = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "texmath-v0.3.5", subdir = "packages/texmath" }
 
 # Official AFK-surf/invar pinned main rev (single repo-wide pin enforced by check_single_invar_pin.sh)
@@ -105,10 +105,10 @@ film_host = { git = "https://github.com/AFK-surf/invar-film.git", rev = "2c0a830
 ffmpeg = { git = "https://github.com/AFK-surf/pion-native.git", tag = "ffmpeg-v0.39.0", subdir = "packages/ffmpeg" }
 host_web = { git = "https://github.com/AFK-surf/invar.git", rev = "0d3d7ed93d64c5365b55f215e9ff8c255b1f8abc", subdir = "packages/host_web" }
 
-# Official AFK-surf/pion-packages threep-v0.1.1 (pure Pion 3D engine) + AFK-surf/pion-native threep_gpu-v0.1.3 bridge
+# Official AFK-surf/pion-packages threep-v0.1.2 (pure Pion 3D engine) + AFK-surf/pion-native threep_gpu-v0.1.4 bridge
 # threep_gpu and Invar's host_gpu3d must pin the same `gpu` commit: with two, the native app stops at duplicate `pion_gpu_*` symbols when it links.
-threep = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "threep-v0.1.1", subdir = "packages/threep" }
-threep_gpu = { git = "https://github.com/AFK-surf/pion-native.git", tag = "threep_gpu-v0.1.3", subdir = "packages/threep_gpu" }
+threep = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "threep-v0.1.2", subdir = "packages/threep" }
+threep_gpu = { git = "https://github.com/AFK-surf/pion-native.git", tag = "threep_gpu-v0.1.4", subdir = "packages/threep_gpu" }
 
 # Local monoid pure-Pion workspaces
 sf = { path = "../ui/packages/sf" }

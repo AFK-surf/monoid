@@ -15,6 +15,7 @@
 import "codec"
 import "collections"
 import "hostapi"
+import "sf"
 import "sfapp"
 import "sfbase"
 import "sffixture"
@@ -96,14 +97,13 @@ fn run_b4b(opts : RunOptions, name : String, mode : Int) -> (ScenarioResult, Arr
   let w = 351.0
   let h = 805.0
   let scale = 3.25
-  let platform = 1
+  let platform = 2
   let fps = 120.0
   let use_native = opts.mode == "native"
   let fbuf_path = fbuf_file_for(opts, name)
   let rec = recorder_new(fbuf_path, w, h, scale)
 
   sfapp::new_run()
-  let base = sffixture::fixture("chat")
   let stream_head = "流式输出："
   // (each value the core gives with its version, one more each time, as the core gives it)
   let chat_sig = signals::signal((1, rich_100_turn_chat(if mode >= 2 { stream_head } else { "" })), same=fn(a, b) { a.0 == b.0 })
@@ -112,40 +112,51 @@ fn run_b4b(opts : RunOptions, name : String, mode : Int) -> (ScenarioResult, Arr
   let rev = signals::signal(0)
   let made : collections::OrderedMap[String, (Int, sfbase::Topic)] = collections::OrderedMap::new()
   let seen : collections::OrderedMap[String, Int] = collections::OrderedMap::new()
-  let src = sfbase::Source::{
-    ..base,
-    topic_read: fn(tname, params) {
-      seen.set(tname, seen.get(tname).unwrap_or(0) + 1)
-      if tname == "chat" {
-        let (ver, chat) = chat_sig.get()
-        sfbase::Topic::{ value: Some(chat), error: Option::None, version: ver }
-      } else if mode == 1 && (tname == "chats" || tname == "workspaceMarks" || tname == "chatMarks") {
-        let top = base.topic(tname, params).get().snapshot()
-        let n = rev.get()
-        if n == 0 {
-          return top
+  let kept : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+  let make_src = fn() -> sfbase::Source {
+    match kept.v {
+      Some(s) => s
+      Option::None => {
+        let base = sffixture::fixture("chat")
+        let src = sfbase::Source::{
+          ..base,
+          topic_read: fn(tname, params) {
+            seen.set(tname, seen.get(tname).unwrap_or(0) + 1)
+            if tname == "chat" {
+              let (ver, chat) = chat_sig.get()
+              sfbase::Topic::{ value: Some(chat), error: Option::None, version: ver }
+            } else if mode == 1 && (tname == "chats" || tname == "workspaceMarks" || tname == "chatMarks") {
+              let top = base.topic(tname, params).get().snapshot()
+              let n = rev.get()
+              if n == 0 {
+                return top
+              }
+              let key = tname + "\u{1}" + codec::Json::Object(params).stringify()
+              match made.get(key) {
+                Some((m, t)) if m == n => return t
+                _ => ()
+              }
+              let t = match top.value {
+                Some(v) if tname == "chats" => sfbase::Topic::{ ..top, value: Some(bump_counts(chats_b_done(v, n), n, 0)), version: top.version + n }
+                Some(v) => sfbase::Topic::{ ..top, value: Some(bump_counts(v, n, 0)), version: top.version + n }
+                _ => top
+              }
+              made.set(key, (n, t))
+              t
+            } else {
+              base.topic(tname, params).get().snapshot()
+            }
+          },
         }
-        let key = tname + "\u{1}" + codec::Json::Object(params).stringify()
-        match made.get(key) {
-          Some((m, t)) if m == n => return t
-          _ => ()
-        }
-        let t = match top.value {
-          Some(v) if tname == "chats" => sfbase::Topic::{ ..top, value: Some(bump_counts(chats_b_done(v, n), n, 0)), version: top.version + n }
-          Some(v) => sfbase::Topic::{ ..top, value: Some(bump_counts(v, n, 0)), version: top.version + n }
-          _ => top
-        }
-        made.set(key, (n, t))
-        t
-      } else {
-        base.topic(tname, params).get().snapshot()
+        sfbase::open_chat(bench_chat_ref())
+        kept.v = Some(src)
+        src
       }
-    },
+    }
   }
-  sfbase::open_chat(bench_chat_ref())
   let t = ui::Tester::new(
-    fn(c) { sfapp::view(c, src) },
-    tree=sfapp::app_tree(src),
+    fn(c) { sfapp::view(c, make_src()) },
+    tree=fn(root) { sfapp::app_tree(make_src())(root) },
     w=w,
     h=h,
     scale=scale,
@@ -153,6 +164,7 @@ fn run_b4b(opts : RunOptions, name : String, mode : Int) -> (ScenarioResult, Arr
     corners_held=false,
     presses_held=false,
     words_over_held=false,
+    env=[("STILLFAIL_LOOK", "comma")],
     begun=fn() { patch_host_for_bench(hostapi::host(), use_native, rec, w, h, scale) },
     loc="src/sfbench/b4b.pion@stillfail",
   )
@@ -162,6 +174,9 @@ fn run_b4b(opts : RunOptions, name : String, mode : Int) -> (ScenarioResult, Arr
     t.set_rows_on_pixels(true)
   }
   t.run_for(ui::move_most_ms)
+  if ui::platform() != 2 || !sf::comma_look_now() {
+    panic("sfbench: \{name} expected platform=2 Comma look, got platform=\{ui::platform()} comma=\{sf::comma_look_now()}")
+  }
 
   let step_ms = 1000.0 / fps
   let frames = 10 * fling_frames

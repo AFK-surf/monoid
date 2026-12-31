@@ -165,7 +165,8 @@ fn propagate_union_peers_silent(
 }
 
 /// Skip predicate for bounded historical backfill: skips users already bound, or currently on miss TTL
-/// or in-flight UNLESS they have a uniquely bound union peer resolvable locally right now.
+/// or in-flight UNLESS they have a uniquely bound union peer resolvable locally right now OR are on a
+/// remote/Hub Slack/Feishu route whose disk NameBook still lacks their display name or email.
 fn historical_user_actionable_skip(
   w : World,
   db : sql_db::Db,
@@ -174,11 +175,21 @@ fn historical_user_actionable_skip(
   connect : String,
   user : String,
 ) -> Bool {
+  let needs_nb = remote_namebook_needs_person(data, connect, user)
   match remote_meta_cache_get(connect, "userEmail", user) {
-    Some(cached) if cached.trim() != "" => return platform_user_bound(db, user, cached)
+    Some(cached) if cached.trim() != "" => {
+      if !platform_user_bound(db, user, cached) { return false }
+      if !needs_nb { return true }
+      return remote_name_miss_active(connect, user, now_ms) || remote_meta_inflight_has(connect, "userName", user)
+    }
     _ => ()
   }
-  if platform_user_bound(db, user, "") { return true }
+  if platform_user_bound(db, user, "") {
+    if !needs_nb { return true }
+    if remote_email_miss_active(connect, user, now_ms) { return true }
+    if remote_meta_inflight_has(connect, "userEmail", user) { return true }
+    return false
+  }
   if has_bound_union_peer(w, db, data, connect, user) { return false }
   if remote_email_miss_active(connect, user, now_ms) { return true }
   if remote_meta_inflight_has(connect, "userEmail", user) { return true }
