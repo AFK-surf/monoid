@@ -45,42 +45,32 @@ pub struct MdPrep {
 let MM_TAG : String = "\u{0}"
 
 fn mm_bytes(s : String) -> Array[Int] {
-  let bs = s.to_bytes()
-  let out : Array[Int] = Array::make(bs.length(), 0)
-  for i in 0..<bs.length() {
-    out[i] = bs[i].to_int()
+  let n = s.length()
+  let out : Array[Int] = Array::make(n, 0)
+  for i in 0..<n {
+    out[i] = s.code_unit_at(i)
   }
   out
 }
 
 fn mm_str(b : Array[Int], from : Int, to : Int) -> String {
-  let sb = StringBuilder::new()
-  let mut i = from
-  while i < to {
-    sb.write_byte(b[i].to_byte())
-    i += 1
-  }
+  let sb = StringBuilder::with_capacity(if to > from { to - from } else { 0 })
+  for i in from..<to { sb.write_byte(b[i].to_byte()) }
   sb.to_string()
 }
 
 fn mm_write_bytes(sb : StringBuilder, b : Array[Int], from : Int, to : Int) -> Unit {
-  let mut i = from
-  while i < to {
-    sb.write_byte(b[i].to_byte())
-    i += 1
-  }
+  for i in from..<to { sb.write_byte(b[i].to_byte()) }
 }
 
 fn mm_at(b : Array[Int], i : Int) -> Int {
   if i >= 0 && i < b.length() { b[i] } else { -1 }
 }
 
-/// `isWord`.
 fn mm_word(c : Int) -> Bool {
   (c >= 0x30 && c <= 0x39) || (c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a) || c == 0x5f
 }
 
-/// `isBlank`.
 fn mm_blank(c : Int) -> Bool {
   c == 0x20 || c == 0x09 || c == 0x0a || c == 0x0d
 }
@@ -191,22 +181,19 @@ fn mm_paren_close(b : Array[Int], start : Int, max : Int) -> Int {
 
 /// The TeX of `b[from, to)`: a line's leading spaces are not the formula's (`/\n[ \t]+/g`).
 fn mm_tex_of(b : Array[Int], from : Int, to : Int) -> String {
-  let out : Array[Int] = []
+  let sb = StringBuilder::with_capacity(if to > from { to - from } else { 0 })
   let mut k = from
   while k < to {
     let c = b[k]
+    sb.write_byte(c.to_byte())
+    k += 1
     if c == 0x0a {
-      out.push(c)
-      k += 1
       while k < to && mm_sp(b[k]) {
         k += 1
       }
-      continue
     }
-    out.push(c)
-    k += 1
   }
-  mm_str(out, 0, out.length())
+  sb.to_string()
 }
 
 /// Where a link's destination and title from the `(` at `open` end, after its `)`, or -1.
@@ -274,7 +261,7 @@ struct MmLine {
   depth : Int
 }
 
-fn mm_lines(b : Array[Int]) -> Array[MmLine] {
+fn mm_lines(b : Array[Int], has_gt : Bool) -> Array[MmLine] {
   let out : Array[MmLine] = []
   let mut s = 0
   let n = b.length()
@@ -286,6 +273,12 @@ fn mm_lines(b : Array[Int]) -> Array[MmLine] {
   }
   while i <= stop {
     if i == stop || b[i] == 0x0a {
+      if !has_gt {
+        out.push(MmLine::{ start: s, end: i, qend: s, depth: 0 })
+        s = i + 1
+        i += 1
+        continue
+      }
       let mut q = s
       let mut depth = 0
       while true {
@@ -357,8 +350,14 @@ fn mm_qend_at(b : Array[Int], ln : MmLine, depth : Int) -> Int {
   q
 }
 
+fn mm_blank_from(b : Array[Int], from : Int, to : Int) -> Bool {
+  for k in from..<to { if !mm_blank(b[k]) { return false } }
+  true
+}
+
 /// Spaces at `b[from, to)`'s start (a tab to the next stop of 4, as columns).
 fn mm_indent(b : Array[Int], from : Int, to : Int) -> Int {
+  if from >= to || !mm_sp(b[from]) { return 0 }
   let col0 = mm_col_of(b, from)
   let mut col = col0
   let mut k = from
@@ -371,19 +370,17 @@ fn mm_indent(b : Array[Int], from : Int, to : Int) -> Int {
 
 /// The column `k` stands at on its line (a tab to the next stop of 4, from the line's start).
 fn mm_col_of(b : Array[Int], k : Int) -> Int {
+  if k <= 0 || b[k - 1] == 0x0a { return 0 }
   let mut s = k
-  while s > 0 && b[s - 1] != 0x0a {
-    s -= 1
-  }
+  while s > 0 && b[s - 1] != 0x0a { s -= 1 }
   let mut col = 0
-  for x in s..<k {
-    col = if b[x] == 0x09 { col + 4 - col % 4 } else { col + 1 }
-  }
+  for x in s..<k { col = if b[x] == 0x09 { col + 4 - col % 4 } else { col + 1 } }
   col
 }
 
 /// Where `b[from, to)` is left once `cols` columns of spaces are taken off its start.
 fn mm_strip(b : Array[Int], from : Int, to : Int, cols : Int) -> Int {
+  if cols <= 0 || from >= to || !mm_sp(b[from]) { return from }
   let col0 = mm_col_of(b, from)
   let mut col = col0
   let mut k = from
@@ -392,17 +389,6 @@ fn mm_strip(b : Array[Int], from : Int, to : Int, cols : Int) -> Int {
     k += 1
   }
   k
-}
-
-fn mm_blank_from(b : Array[Int], from : Int, to : Int) -> Bool {
-  let mut k = from
-  while k < to {
-    if !mm_blank(b[k]) {
-      return false
-    }
-    k += 1
-  }
-  true
 }
 
 /// A list item's marker at `b[from, to)` after its indent: where its words start (after one to four spaces), or -1.
@@ -453,50 +439,118 @@ fn mm_run(b : Array[Int], at : Int, to : Int, ch : Int) -> Int {
   k - at
 }
 
+fn mm_inline_trigger(c : Int) -> Bool {
+  c == 0x24 || c == 0x5c || c == 0x60 || c == 0x7e || c == 0x5b || c == 0x5d || c == 0x2a || c == 0x5f
+}
+
+fn mm_pick_tag(text : String, has_ee : Bool) -> (String, String, Int) {
+  if !has_ee { return ("\u{E000}", "\u{E000}math", 2) }
+  let mut cp = 0xE000
+  while text.contains(cp.unsafe_to_char().to_string()) && cp < 0x10FFFD {
+    cp = if cp == 0xF8FF { 0xF0000 } else { cp + 1 }
+  }
+  let tag = cp.unsafe_to_char().to_string()
+  (tag, tag + "math", tag.length() - 1)
+}
+
+fn mm_seq_lines(count : Int) -> Array[Int] {
+  let out : Array[Int] = Array::make(count + 1, 0)
+  for k in 1..<(count + 1) { out[k] = k }
+  out
+}
+
+fn mm_write_seg(sb : StringBuilder, text : String, b : Array[Int], raw_ok : Bool, from : Int, to : Int) -> Unit {
+  if to <= from { return }
+  if raw_ok { sb.write_substring(text, from, to) } else { mm_write_bytes(sb, b, from, to) }
+}
+
+fn mm_trim_tail(arr : Array[Int]) -> Unit {
+  let mut tlen = arr.length()
+  while tlen > 0 && mm_sp(arr[tlen - 1]) { tlen -= 1 }
+  if tlen < arr.length() && tlen > 0 && arr[tlen - 1] == 0x0a { arr.truncate(tlen) }
+}
+
 /// Where each formula of the text and each of its tables stands, as `parse_md_ast` reads them (`MdPrep`).
 pub fn md_math_prepare(text : String) -> MdPrep {
-  let raw = mm_bytes(text)
-  // markdown-it's own `normalize`: `\r\n` and `\r` a `\n`, NUL U+FFFD
-  let b : Array[Int] = []
-  let mut i = 0
-  while i < raw.length() {
-    let c = raw[i]
-    if c == 0x0d {
-      b.push(0x0a)
-      if i + 1 < raw.length() && raw[i + 1] == 0x0a {
-        i += 1
-      }
-    } else if c == 0 {
-      b.push(0xef)
-      b.push(0xbf)
-      b.push(0xbd)
-    } else {
-      b.push(c)
+  let n = text.length()
+  let mut has_cr = false
+  let mut has_nul = false
+  let mut has_inline = false
+  let mut has_tab_eol = false
+  let mut has_bar = false
+  let mut has_gt = false
+  let mut has_lbracket = false
+  let mut has_ee = false
+  let mut newlines = 0
+  let mut saw_tab_ws = false
+  for i in 0..<n {
+    let c = text.code_unit_at(i)
+    if c == 0x0a {
+      newlines += 1
+      if saw_tab_ws { has_tab_eol = true }
+      saw_tab_ws = false
+    } else if c == 0x09 {
+      saw_tab_ws = true
+    } else if c != 0x20 {
+      saw_tab_ws = false
+      if c == 0x0d { has_cr = true } else if c == 0 { has_nul = true } else if c == 0x5b {
+        has_inline = true
+        has_lbracket = true
+      } else if mm_inline_trigger(c) { has_inline = true } else if c == 0x7c { has_bar = true } else if c == 0x3e { has_gt = true } else if c == 0xee { has_ee = true }
     }
-    i += 1
   }
-  // (a last line of spaces alone is no line to markdown-it: what a code block left open at the end keeps)
-  let mut tail = b.length()
-  while tail > 0 && mm_sp(b[tail - 1]) {
-    tail -= 1
+  let mut tail = n
+  while tail > 0 && mm_sp(text.code_unit_at(tail - 1)) { tail -= 1 }
+  let has_trail_ws = tail < n && tail > 0 && text.code_unit_at(tail - 1) == 0x0a
+  let normalized = has_cr || has_nul || has_trail_ws
+  let chk_tab = has_tab_eol || has_cr
+  if !normalized && !has_inline && !has_tab_eol && !has_bar && !has_gt {
+    let (tag, block_info, _) = mm_pick_tag(text, has_ee)
+    return MdPrep::{ src: text, maths: [], codes: [], tables: [], tag, block_info, bracket_steps: 0, lines: mm_seq_lines(newlines), folds: [] }
   }
-  if tail < b.length() && tail > 0 && b[tail - 1] == 0x0a {
-    b.truncate(tail)
+  let raw_ok = !has_cr && !has_nul
+  let b : Array[Int] = if raw_ok {
+    let len = if has_trail_ws { tail } else { n }
+    let arr = Array::make(len, 0)
+    for i in 0..<len { arr[i] = text.code_unit_at(i) }
+    arr
+  } else {
+    let arr : Array[Int] = []
+    let mut i = 0
+    while i < n {
+      let c = text.code_unit_at(i)
+      if c == 0x0d {
+        arr.push(0x0a)
+        if i + 1 < n && text.code_unit_at(i + 1) == 0x0a { i += 1 }
+      } else if c == 0 {
+        arr.push(0xef)
+        arr.push(0xbf)
+        arr.push(0xbd)
+      } else {
+        arr.push(c)
+      }
+      i += 1
+    }
+    mm_trim_tail(arr)
+    arr
   }
   let maths : Array[MdMath] = []
   let codes : Array[MdMath] = []
   let tables : Array[Array[Array[String]]] = []
   // (start, end, replacement) in `b`, in order, none within another
   let edits : Array[(Int, Int, String)] = []
-  let lines = mm_lines(b)
+  let lines = mm_lines(b, has_gt)
   // (a text with a reference's definition has links by it that markdown-it reads and this reading does not: its
   // brackets left as they are)
   let mut brackets = true
-  for x in 0..<lines.length() {
-    let dl = lines[x]
-    let dt = mm_strip(b, dl.qend, dl.end, 3)
-    if dt < dl.end && b[dt] == 0x5b && mm_definition(b, dt, dl.end) {
-      brackets = false
+  if has_lbracket {
+    for x in 0..<lines.length() {
+      let dl = lines[x]
+      let dt = mm_strip(b, dl.qend, dl.end, 3)
+      if dt < dl.end && b[dt] == 0x5b && mm_definition(b, dt, dl.end) {
+        brackets = false
+        break
+      }
     }
   }
   // (where a block formula's read found no end: `mm_block`'s `fails`, `\[`'s and `$$`'s)
@@ -549,7 +603,7 @@ pub fn md_math_prepare(text : String) -> MdPrep {
       }
     }
     if mm_blank_from(b, ln.qend, ln.end) {
-      mm_flush(b, lines, group, edits, maths, codes, brackets)
+      mm_flush(b, lines, group, edits, maths, codes, brackets, chk_tab)
       if empty_item && lists.length() > 0 {
         let _ = lists.pop()
       }
@@ -571,11 +625,11 @@ pub fn md_math_prepare(text : String) -> MdPrep {
     // (a list's item ends a quote's paragraph, empty or not: markdown-it's quote ends at any block's start, where
     // CommonMark's lazy line goes on but for an item with words)
     if ln.depth < depth && para_before && mm_marker(b, ln.qend, ln.end) >= 0 {
-      mm_flush(b, lines, group, edits, maths, codes, brackets)
+      mm_flush(b, lines, group, edits, maths, codes, brackets, chk_tab)
       edits.push((ln.start, ln.start, mm_str(b, ln.start, ln.qend) + "\n"))
     }
     if ln.depth != depth {
-      mm_flush(b, lines, group, edits, maths, codes, brackets)
+      mm_flush(b, lines, group, edits, maths, codes, brackets, chk_tab)
       depth = ln.depth
       lists.truncate(0)
     }
@@ -604,7 +658,7 @@ pub fn md_math_prepare(text : String) -> MdPrep {
     let cstart = if marker >= 0 { marker } else { mm_strip(b, ln.qend, ln.end, blk) }
     let extra = mm_indent(b, cstart, ln.end)
     if marker >= 0 {
-      mm_flush(b, lines, group, edits, maths, codes, brackets)
+      mm_flush(b, lines, group, edits, maths, codes, brackets, chk_tab)
     }
     // (an item begun with no words, a blank line after it, has none: the list ends there)
     empty_item = marker >= 0 && mm_blank_from(b, marker, ln.end)
@@ -615,16 +669,17 @@ pub fn md_math_prepare(text : String) -> MdPrep {
     }
     let t = mm_strip(b, cstart, ln.end, 3)
     if marker >= 0 {
-      mm_flush(b, lines, group, edits, maths, codes, brackets)
+      mm_flush(b, lines, group, edits, maths, codes, brackets, chk_tab)
     }
     if t >= ln.end {
       li += 1
       continue
     }
+    let first_ch = b[t]
     // raw HTML's block (one of the seventh kind ends no paragraph)
-    let hk = if extra < 4 { mm_html_kind(b, t, ln.end) } else { 0 }
+    let hk = if extra < 4 && first_ch == 0x3c { mm_html_kind(b, t, ln.end) } else { 0 }
     if hk > 0 && (hk < 7 || group.length() == 0) {
-      mm_flush(b, lines, group, edits, maths, codes, brackets)
+      mm_flush(b, lines, group, edits, maths, codes, brackets, chk_tab)
       if hk >= 6 || !mm_html_closes(b, t, ln.end, hk) {
         html_kind = hk
         html_depth = ln.depth
@@ -634,7 +689,7 @@ pub fn md_math_prepare(text : String) -> MdPrep {
       continue
     }
     // a reference's definition, where a paragraph would begin (none of its words read)
-    if group.length() == 0 && b[t] == 0x5b && mm_definition(b, t, ln.end) {
+    if group.length() == 0 && first_ch == 0x5b && mm_definition(b, t, ln.end) {
       // (the line after it, out of its quote, no lazy line of it: a blank line between for the Pion reader)
       if li + 1 < lines.length() && lines[li + 1].depth < ln.depth && !mm_blank_from(b, lines[li + 1].qend, lines[li + 1].end) {
         let nl = lines[li + 1]
@@ -644,85 +699,82 @@ pub fn md_math_prepare(text : String) -> MdPrep {
       continue
     }
     // a code fence
-    let ticks = mm_run(b, t, ln.end, 0x60)
-    let tildes = mm_run(b, t, ln.end, 0x7e)
-    if extra < 4 && (ticks >= 3 || tildes >= 3) {
-      let ch = if ticks >= 3 { 0x60 } else { 0x7e }
-      let len = if ticks >= 3 { ticks } else { tildes }
-      let mut info_ok = true
-      if ch == 0x60 {
-        for k in (t + len)..<ln.end {
-          if b[k] == 0x60 {
-            info_ok = false
+    if extra < 4 && (first_ch == 0x60 || first_ch == 0x7e) {
+      let len = mm_run(b, t, ln.end, first_ch)
+      if len >= 3 {
+        let mut info_ok = true
+        if first_ch == 0x60 {
+          for k in (t + len)..<ln.end {
+            if b[k] == 0x60 {
+              info_ok = false
+              break
+            }
           }
         }
-      }
-      if info_ok {
-        mm_flush(b, lines, group, edits, maths, codes, brackets)
-        // (its info as written: markdown-it's `info` keeps escapes and entities, the Pion reader undoes them)
-        for k in (t + len)..<ln.end {
-          if b[k] == 0x5c || b[k] == 0x26 {
-            edits.push((k, k, "\\"))
+        if info_ok {
+          mm_flush(b, lines, group, edits, maths, codes, brackets, chk_tab)
+          // (its info as written: markdown-it's `info` keeps escapes and entities, the Pion reader undoes them)
+          for k in (t + len)..<ln.end {
+            if b[k] == 0x5c || b[k] == 0x26 {
+              edits.push((k, k, "\\"))
+            }
           }
+          fence_ch = first_ch
+          fence_len = len
+          fence_blk = blk
+          li += 1
+          continue
         }
-        fence_ch = ch
-        fence_len = len
-        fence_blk = blk
-        li += 1
-        continue
       }
     }
     // a formula's block
-    if extra < 4 {
+    if extra < 4 && (first_ch == 0x24 || (first_ch == 0x5c && t + 1 < ln.end && b[t + 1] == 0x5b)) {
       let block : Array[(Int, Int, String)] = []
       let done = mm_block(b, lines, li, t, blk, block, maths, fails)
       if done > li {
         // (the paragraph before it ends here, its edits before the block's)
-        mm_flush(b, lines, group, edits, maths, codes, brackets)
+        mm_flush(b, lines, group, edits, maths, codes, brackets, chk_tab)
         edits.push(block[0])
         li = done
         continue
       }
       // an open `\[` is no formula, but ends the paragraph before it all the same (`mathBracket`'s `silent`)
-      if mm_at(b, t) == 0x5c && mm_at(b, t + 1) == 0x5b && para_before && lists.length() == 0 {
-        mm_flush(b, lines, group, edits, maths, codes, brackets)
+      if first_ch == 0x5c && para_before && lists.length() == 0 {
+        mm_flush(b, lines, group, edits, maths, codes, brackets, chk_tab)
         edits.push((ln.start, ln.start, mm_str(b, ln.start, ln.qend) + "\n"))
       }
     }
     // a table: this line its head, the next its dashes
-    if extra < 4 && li + 1 < lines.length() && mm_has_bar(b, t, ln.end) && !(para_before && ind < group_blk) {
+    if has_bar && extra < 4 && li + 1 < lines.length() && !(para_before && ind < group_blk) {
       let nx = lines[li + 1]
       let nb = if nx.depth == ln.depth && mm_indent(b, nx.qend, nx.end) >= blk { mm_strip(b, nx.qend, nx.end, blk) } else { -1 }
-      let head_hidden : Array[Int] = []
-      let head_code : Array[Int] = []
-      mm_hidden_bars(b, t, ln.end, head_hidden, head_code)
-      let heads = mm_cells(b, t, ln.end, head_hidden).length()
-      // (its head has a bar not hidden: markdown-it reads the head with its hidden bars NUL)
-      let mut open_bar = false
-      let mut hi = 0
-      for k in t..<ln.end {
-        while hi < head_hidden.length() && head_hidden[hi] < k {
-          hi += 1
+      if nb >= 0 && mm_indent(b, nb, nx.end) < 4 && mm_rule_shape(b, nb, nx.end) && mm_has_bar(b, t, ln.end) {
+        let head_hidden : Array[Int] = []
+        let head_code : Array[Int] = []
+        mm_hidden_bars(b, t, ln.end, head_hidden, head_code)
+        let heads = mm_cells(b, t, ln.end, head_hidden).length()
+        let mut open_bar = false
+        let mut hi = 0
+        for k in t..<ln.end {
+          while hi < head_hidden.length() && head_hidden[hi] < k { hi += 1 }
+          if b[k] == 0x7c && !(hi < head_hidden.length() && head_hidden[hi] == k) { open_bar = true; break }
         }
-        if b[k] == 0x7c && !(hi < head_hidden.length() && head_hidden[hi] == k) {
-          open_bar = true
+        if open_bar && mm_rule_row(b, nb, nx.end, heads) {
+          mm_flush(b, lines, group, edits, maths, codes, brackets, chk_tab)
+          li = mm_table(b, lines, li, blk, lists, heads, edits, maths, codes, tables, brackets, fails)
+          continue
         }
-      }
-      if open_bar && nb >= 0 && mm_indent(b, nb, nx.end) < 4 && mm_rule_row(b, nb, nx.end, heads) {
-        mm_flush(b, lines, group, edits, maths, codes, brackets)
-        li = mm_table(b, lines, li, blk, lists, heads, edits, maths, codes, tables, brackets, fails)
-        continue
       }
     }
     // a heading, a line of dashes or equals under one, or a break: alone
-    if mm_heading(b, t, ln.end) || mm_rule_line(b, t, ln.end) {
-      if mm_rule_line(b, t, ln.end) {
-        mm_flush(b, lines, group, edits, maths, codes, brackets)
-      } else {
-        mm_flush(b, lines, group, edits, maths, codes, brackets)
+    let is_rule = (first_ch == 0x2d || first_ch == 0x2a || first_ch == 0x5f || first_ch == 0x3d) && mm_rule_line(b, t, ln.end)
+    let is_head = !is_rule && first_ch == 0x23 && mm_heading(b, t, ln.end)
+    if is_head || is_rule {
+      mm_flush(b, lines, group, edits, maths, codes, brackets, chk_tab)
+      if is_head {
         group.push(li)
         group.push(t)
-        mm_flush(b, lines, group, edits, maths, codes, brackets)
+        mm_flush(b, lines, group, edits, maths, codes, brackets, chk_tab)
       }
       li += 1
       continue
@@ -735,88 +787,62 @@ pub fn md_math_prepare(text : String) -> MdPrep {
     prev_para = true
     li += 1
   }
-  mm_flush(b, lines, group, edits, maths, codes, brackets)
-  // the text with its edits, and each of its lines' line of the text
-  let sb = StringBuilder::new()
+  mm_flush(b, lines, group, edits, maths, codes, brackets, chk_tab)
+  // (the tag: the first character of the private use areas the text does not hold)
+  let (tag, block_info, grow) = mm_pick_tag(text, has_ee)
+  if edits.length() == 0 && !normalized {
+    return MdPrep::{ src: text, maths, codes, tables, tag, block_info, bracket_steps: fails[6], lines: mm_seq_lines(newlines), folds: [] }
+  }
+  let sb = StringBuilder::with_capacity(b.length() + edits.length() * 8)
   let src_lines : Array[Int] = [0]
-  // (`src` before its tag is put in, and how many of the tag's place-holders it has: where each fold is once it is)
-  let pre_folds : Array[(Int, Int, Int)] = []
-  let mut pre_len = 0
-  let mut tags = 0
+  let folds : Array[(Int, Int)] = []
+  let mut out_len = 0
   let mut bl = 0
   let mut at = 0
   for e in 0..<edits.length() {
     let (s, z, repl) = edits[e]
-    if s < at {
-      continue
-    }
-    mm_write_bytes(sb, b, at, s)
-    pre_len += s - at
-    for k in at..<s {
-      if b[k] == 0x0a {
-        bl += 1
-        src_lines.push(bl)
-      }
-    }
-    sb.write_string(repl)
+    if s < at { continue }
+    mm_write_seg(sb, text, b, raw_ok, at, s)
+    out_len += s - at
+    for k in at..<s { if b[k] == 0x0a { bl += 1; src_lines.push(bl) } }
     let mut nb = 0
-    for k in s..<z {
-      if b[k] == 0x0a {
-        nb += 1
-      }
-    }
-    let mut nr = 0
-    if repl == "\\" {
-      pre_len += 1
-      if nb > 0 {
-        pre_folds.push((pre_len, tags, nb))
-      }
+    for k in s..<z { if b[k] == 0x0a { nb += 1 } }
+    let rlen = repl.length()
+    if rlen == 1 && repl.code_unit_at(0) == 0x5c {
+      sb.write_byte(0x5c as Byte)
+      out_len += 1
+      if nb > 0 { folds.push((out_len, nb)) }
     } else {
-      let rb = mm_bytes(repl)
-      for k in 0..<rb.length() {
-        if rb[k] == 0x0a {
-          nr += 1
-        }
-        if rb[k] == 0 {
-          tags += 1
+      let mut nr = 0
+      let mut seg = 0
+      for k in 0..<rlen {
+        let rc = repl.code_unit_at(k)
+        if rc == 0 {
+          if k > seg { sb.write_substring(repl, seg, k) }
+          sb.write_string(tag)
+          seg = k + 1
+          out_len += 1 + grow
+        } else {
+          if rc == 0x0a { nr += 1 }
+          out_len += 1
         }
       }
-      pre_len += rb.length()
-      if nr == 0 && nb > 0 {
-        pre_folds.push((pre_len, tags, nb))
-      }
+      if seg < rlen { sb.write_substring(repl, seg, rlen) }
+      if nr == 0 && nb > 0 { folds.push((out_len, nb)) }
       let mut j = 0
-      for k in 0..<rb.length() {
-        if rb[k] == 0x0a {
+      for k in 0..<rlen {
+        if repl.code_unit_at(k) == 0x0a {
           j += 1
-          src_lines.push(bl + (if j == nr { nb } else if j < nb { j } else { nb }))
+          src_lines.push(bl + (if j == nr || j >= nb { nb } else { j }))
         }
       }
     }
     bl += nb
     at = z
   }
-  mm_write_bytes(sb, b, at, b.length())
-  for k in at..<b.length() {
-    if b[k] == 0x0a {
-      bl += 1
-      src_lines.push(bl)
-    }
-  }
-  // (the tag: the first character of the private use areas the text does not hold)
-  let mut cp = 0xE000
-  while text.contains(cp.unsafe_to_char().to_string()) && cp < 0x10FFFD {
-    cp = if cp == 0xF8FF { 0xF0000 } else { cp + 1 }
-  }
-  let tag = cp.unsafe_to_char().to_string()
-  let grow = tag.to_bytes().length() - 1
-  let folds : Array[(Int, Int)] = []
-  for f in pre_folds {
-    let (e, t, nb) = f
-    folds.push((e + t * grow, nb))
-  }
-  let src_out = sb.to_string()
-  MdPrep::{ src: if tags > 0 { fv_replace_literal(src_out, MM_TAG, tag) } else { src_out }, maths: maths, codes: codes, tables: tables, tag: tag, block_info: tag + "math", bracket_steps: fails[6], lines: src_lines, folds }
+  mm_write_seg(sb, text, b, raw_ok, at, b.length())
+  for k in at..<b.length() { if b[k] == 0x0a { bl += 1; src_lines.push(bl) } }
+  MdPrep::{ src: sb.to_string(), maths, codes, tables, tag, block_info, bracket_steps: fails[6], lines: src_lines, folds }
 }
 
 /// The column `b[from, to)` reaches (a tab to the next stop of 4).
@@ -824,12 +850,18 @@ fn mm_col(b : Array[Int], from : Int, to : Int) -> Int {
   mm_col_of(b, to) - mm_col_of(b, from)
 }
 
+fn mm_rule_shape(b : Array[Int], from : Int, to : Int) -> Bool {
+  let mut a = from
+  let mut z = to
+  while z > a && mm_blank(b[z - 1]) { z -= 1 }
+  while a < z && mm_blank(b[a]) { a += 1 }
+  if a + 1 >= z || !(b[a] == 0x7c || b[a] == 0x2d || b[a] == 0x3a) { return false }
+  for k in a..<z { if !(b[k] == 0x7c || b[k] == 0x2d || b[k] == 0x3a || mm_sp(b[k])) { return false } }
+  true
+}
+
 fn mm_has_bar(b : Array[Int], from : Int, to : Int) -> Bool {
-  for k in from..<to {
-    if b[k] == 0x7c {
-      return true
-    }
-  }
+  for k in from..<to { if b[k] == 0x7c { return true } }
   false
 }
 
@@ -842,68 +874,89 @@ fn mm_heading(b : Array[Int], from : Int, to : Int) -> Bool {
 /// A line only of three or more `-`, `*`, `_` or `=` and spaces (a break, or a heading's line under it).
 fn mm_rule_line(b : Array[Int], from : Int, to : Int) -> Bool {
   let c = b[from]
-  if c != 0x2d && c != 0x2a && c != 0x5f && c != 0x3d {
-    return false
-  }
+  if c != 0x2d && c != 0x2a && c != 0x5f && c != 0x3d { return false }
   let mut n = 0
   for k in from..<to {
-    if b[k] == c {
-      n += 1
-    } else if !mm_blank(b[k]) {
-      return false
-    }
+    if b[k] == c { n += 1 } else if !mm_blank(b[k]) { return false }
   }
   n >= 3 || c == 0x3d
 }
 
+fn mm_flush_tabs(b : Array[Int], lines : Array[MmLine], group : Array[Int], covered : Array[(Int, Int)], out : Array[(Int, Int, String)]) -> Unit {
+  let mut g2 = 0
+  let mut cv = 0
+  while g2 + 2 < group.length() {
+    let ln = lines[group[g2]]
+    let mut w = ln.end
+    while w > group[g2 + 1] && mm_sp(b[w - 1]) { w -= 1 }
+    for k in w..<ln.end {
+      if b[k] != 0x09 { continue }
+      while cv < covered.length() && covered[cv].1 <= k { cv += 1 }
+      if !(cv < covered.length() && covered[cv].0 <= k) { out.push((k, k + 1, "&#9;")) }
+    }
+    g2 += 2
+  }
+}
+
 /// The formulas in the words of the lines in `group` (each line's number and where its words start), one paragraph's,
 /// read as one text; then `group` emptied.
-fn mm_flush(
-  b : Array[Int],
-  lines : Array[MmLine],
-  group : Array[Int],
-  edits : Array[(Int, Int, String)],
-  maths : Array[MdMath],
-  codes : Array[MdMath],
-  brackets : Bool,
-) -> Unit {
-  if group.length() == 0 {
+fn mm_flush(b : Array[Int], lines : Array[MmLine], group : Array[Int], edits : Array[(Int, Int, String)], maths : Array[MdMath], codes : Array[MdMath], brackets : Bool, check_tabs : Bool) -> Unit {
+  if group.length() == 0 { return }
+  let tab_check = check_tabs && group.length() > 2
+  let mut total = 0
+  let mut has_inl = false
+  let mut g0 = 0
+  while g0 < group.length() {
+    let ln = lines[group[g0]]
+    let from = group[g0 + 1]
+    if g0 > 0 { total += 1 }
+    total += ln.end - from
+    if !has_inl {
+      for k in from..<ln.end { if mm_inline_trigger(b[k]) { has_inl = true; break } }
+    }
+    g0 += 2
+  }
+  if !has_inl {
+    if tab_check { mm_flush_tabs(b, lines, group, [], edits) }
+    group.clear()
     return
   }
-  // its words, line after line, and where each of them is in the text
-  let words : Array[Int] = []
-  let place : Array[Int] = []
+  let words : Array[Int] = Array::make(total, 0)
+  let place : Array[Int] = Array::make(total, 0)
+  let mut wp = 0
   let mut g = 0
   while g < group.length() {
     let ln = lines[group[g]]
     let from = group[g + 1]
     if g > 0 {
-      words.push(0x0a)
-      place.push(ln.start - 1)
+      words[wp] = 0x0a
+      place[wp] = ln.start - 1
+      wp += 1
     }
     for k in from..<ln.end {
-      words.push(b[k])
-      place.push(k)
+      words[wp] = b[k]
+      place[wp] = k
+      wp += 1
     }
     g += 2
   }
   let found = mi_read(words)
+  if found.length() == 0 && !tab_check { group.clear(); return }
   let mine : Array[(Int, Int, String)] = []
-  let covered : Array[(Int, Int)] = []
+  let mut covered : Option[Array[(Int, Int)]] = None
   for f in 0..<found.length() {
     let (kind, s, z, a, c) = found[f]
-    if kind == 5 && (!brackets || mm_task_bracket(words, s)) {
-      continue
-    }
+    if kind == 5 && (!brackets || mm_task_bracket(words, s)) { continue }
     if kind == 2 || kind == 3 || kind == 5 || kind == 6 {
-      // (backticks markdown-it took as words, tildes no `~~` pair took and brackets no link's: words to the Pion
-      // reader too)
-      for k in s..<z {
-        mine.push((place[k], place[k], "\\"))
-      }
+      for k in s..<z { mine.push((place[k], place[k], "\\")) }
       continue
     }
-    covered.push((place[s], place[z - 1] + 1))
+    if tab_check {
+      match covered {
+        Some(cv) => cv.push((place[s], place[z - 1] + 1))
+        None => covered = Some([(place[s], place[z - 1] + 1)])
+      }
+    }
     if kind == 0 {
       let n = maths.length()
       maths.push(MdMath::{ content: mm_tex_of(words, a, c), written: mm_str(words, s, z), first: -1, last: -1, fence: false })
@@ -914,37 +967,15 @@ fn mm_flush(
       mine.push((place[s], place[z - 1] + 1, mm_code_mark(n)))
     }
   }
-  // a line's tabs before its end (not its paragraph's last): markdown-it keeps them in the words, taking only spaces
-  // off, where the Pion reader takes all white space off; so as a character's reference
-  let mut g2 = 0
-  let mut cv = 0
-  while g2 + 2 < group.length() {
-    let ln = lines[group[g2]]
-    let mut w = ln.end
-    while w > group[g2 + 1] && mm_sp(b[w - 1]) {
-      w -= 1
+  if tab_check {
+    match covered {
+      Some(cv) => mm_flush_tabs(b, lines, group, cv, mine)
+      None => mm_flush_tabs(b, lines, group, [], mine)
     }
-    for k in w..<ln.end {
-      if b[k] != 0x09 {
-        continue
-      }
-      // (the spans in order, the tabs too: one walk of both)
-      while cv < covered.length() && covered[cv].1 <= k {
-        cv += 1
-      }
-      let inside = cv < covered.length() && covered[cv].0 <= k
-      if !inside {
-        mine.push((k, k + 1, "&#9;"))
-      }
-    }
-    g2 += 2
   }
   group.clear()
-  // (in the text's order)
   mm_merge_sort(mine)
-  for k in 0..<mine.length() {
-    edits.push(mine[k])
-  }
+  for k in 0..<mine.length() { edits.push(mine[k]) }
 }
 
 /// Whether the bracket at `s` is a task's (`[ ]` or `[x]` first in the words, then a space or their end: markdown.ts
@@ -1171,7 +1202,7 @@ fn mm_block(
   let n = maths.length()
   maths.push(MdMath::{ content: mm_str(content, c0, c1), written: mm_str(b, t, lines[last].end), first: li, last, fence })
   let lead = mm_str(b, ln.start, t)
-  let cont = StringBuilder::new()
+  let cont = StringBuilder::with_capacity(t - ln.start)
   for k in ln.start..<t {
     let c = b[k]
     cont.write_char(if k < ln.qend && c == 0x3e { '>' } else if c == 0x09 { '\t' } else { ' ' })
@@ -1184,6 +1215,55 @@ fn mm_block(
 fn mm_lower_at(b : Array[Int], k : Int) -> Int {
   let c = mm_at(b, k)
   if c >= 0x41 && c <= 0x5a { c + 32 } else { c }
+}
+
+let MM_BLOCK_TAGS : String = " address article aside base basefont blockquote body caption center col colgroup dd details dialog dir div dl dt fieldset figcaption figure footer form frame frameset h1 h2 h3 h4 h5 h6 head header hr html iframe legend li link main menu menuitem nav noframes ol optgroup option p param search section summary table tbody td tfoot th thead title tr track ul "
+
+fn mm_tag_eq(b : Array[Int], s : Int, e : Int, lit : String) -> Bool {
+  let n = lit.length()
+  if e - s != n { return false }
+  for i in 0..<n { if mm_lower_at(b, s + i) != lit.code_unit_at(i) { return false } }
+  true
+}
+
+fn mm_is_raw_tag(b : Array[Int], s : Int, e : Int) -> Bool {
+  mm_tag_eq(b, s, e, "script") || mm_tag_eq(b, s, e, "pre") || mm_tag_eq(b, s, e, "style") || mm_tag_eq(b, s, e, "textarea")
+}
+
+fn mm_is_block_tag(b : Array[Int], s : Int, e : Int) -> Bool {
+  let len = e - s
+  if len <= 0 { return false }
+  let tbl = MM_BLOCK_TAGS
+  let tlen = tbl.length()
+  let mut p = 0
+  while p + len + 1 < tlen {
+    if tbl.code_unit_at(p) == 0x20 && tbl.code_unit_at(p + len + 1) == 0x20 {
+      let mut ok = true
+      for i in 0..<len {
+        if tbl.code_unit_at(p + 1 + i) != mm_lower_at(b, s + i) { ok = false; break }
+      }
+      if ok { return true }
+    }
+    p += 1
+  }
+  false
+}
+
+fn mm_has_lit(b : Array[Int], from : Int, to : Int, lit : String, fold : Bool) -> Bool {
+  let m = lit.length()
+  let c0 = lit.code_unit_at(0)
+  let mut k = from
+  while k + m <= to {
+    if (if fold { mm_lower_at(b, k) } else { b[k] }) == c0 {
+      let mut ok = true
+      for i in 1..<m {
+        if (if fold { mm_lower_at(b, k + i) } else { b[k + i] }) != lit.code_unit_at(i) { ok = false; break }
+      }
+      if ok { return true }
+    }
+    k += 1
+  }
+  false
 }
 
 /// Whether raw HTML's block begins at `b[t, to)` and may end what goes before it (markdown-it's `html_block`, its
@@ -1204,20 +1284,13 @@ fn mm_html_start(b : Array[Int], t : Int, to : Int) -> Bool {
   if e == s {
     return false
   }
-  let name = StringBuilder::new()
-  for k in s..<e {
-    name.write_char(mm_lower_at(b, k).unsafe_to_char())
-  }
-  let tag = name.to_string()
   let after = mm_at(b, e)
   let ends = e >= to || after == 0x20 || after == 0x09 || after == 0x3e || (after == 0x2f && mm_at(b, e + 1) == 0x3e)
-  if c != 0x2f && (tag == "script" || tag == "pre" || tag == "style" || tag == "textarea") && (e >= to || after == 0x20 || after == 0x09 || after == 0x3e) {
+  if c != 0x2f && mm_is_raw_tag(b, s, e) && (e >= to || after == 0x20 || after == 0x09 || after == 0x3e) {
     return true
   }
-  ends && MM_BLOCK_TAGS.contains(" " + tag + " ")
+  ends && mm_is_block_tag(b, s, e)
 }
-
-let MM_BLOCK_TAGS : String = " address article aside base basefont blockquote body caption center col colgroup dd details dialog dir div dl dt fieldset figcaption figure footer form frame frameset h1 h2 h3 h4 h5 h6 head header hr html iframe legend li link main menu menuitem nav noframes ol optgroup option p param search section summary table tbody td tfoot th thead title tr track ul "
 
 /// Which of markdown-it's seven kinds of raw HTML's block begins at `b[t, to)`, or 0 (`html_block`'s
 /// `HTML_SEQUENCES`).
@@ -1231,13 +1304,8 @@ fn mm_html_kind(b : Array[Int], t : Int, to : Int) -> Int {
     while e < to && ((b[e] >= 0x41 && b[e] <= 0x5a) || (b[e] >= 0x61 && b[e] <= 0x7a)) {
       e += 1
     }
-    let name = StringBuilder::new()
-    for k in (t + 1)..<e {
-      name.write_char(mm_lower_at(b, k).unsafe_to_char())
-    }
-    let tag = name.to_string()
     let after = mm_at(b, e)
-    if (tag == "script" || tag == "pre" || tag == "style" || tag == "textarea") && (e >= to || mm_sp(after) || after == 0x3e) {
+    if mm_is_raw_tag(b, t + 1, e) && (e >= to || mm_sp(after) || after == 0x3e) {
       return 1
     }
   }
@@ -1250,17 +1318,8 @@ fn mm_html_kind(b : Array[Int], t : Int, to : Int) -> Int {
   if c == 0x21 && mm_at(b, t + 2) >= 0x41 && mm_at(b, t + 2) <= 0x5a {
     return 4
   }
-  if c == 0x21 && mm_at(b, t + 2) == 0x5b {
-    let cd = mm_bytes("[CDATA[")
-    let mut ok = true
-    for i in 0..<cd.length() {
-      if mm_at(b, t + 2 + i) != cd[i] {
-        ok = false
-      }
-    }
-    if ok {
-      return 5
-    }
+  if c == 0x21 && t + 9 <= to && b[t + 2] == 0x5b && b[t + 3] == 0x43 && b[t + 4] == 0x44 && b[t + 5] == 0x41 && b[t + 6] == 0x54 && b[t + 7] == 0x41 && b[t + 8] == 0x5b {
+    return 5
   }
   if mm_html_start(b, t, to) {
     return 6
@@ -1277,26 +1336,11 @@ fn mm_html_kind(b : Array[Int], t : Int, to : Int) -> Int {
 
 /// Whether the line `b[from, to)` closes raw HTML's block of `kind` (one to five).
 fn mm_html_closes(b : Array[Int], from : Int, to : Int, kind : Int) -> Bool {
-  let ends = if kind == 2 { ["-->"] } else if kind == 3 { ["?>"] } else if kind == 4 { [">"] } else if kind == 5 { ["]]>"] } else { ["</script>", "</pre>", "</style>", "</textarea>"] }
-  for e in 0..<ends.length() {
-    let w = mm_bytes(ends[e])
-    let mut k = from
-    while k + w.length() <= to {
-      let mut ok = true
-      for i in 0..<w.length() {
-        let x = if kind == 1 { mm_lower_at(b, k + i) } else { b[k + i] }
-        if x != w[i] {
-          ok = false
-          break
-        }
-      }
-      if ok {
-        return true
-      }
-      k += 1
-    }
-  }
-  false
+  if kind == 2 { return mm_has_lit(b, from, to, "-->", false) }
+  if kind == 3 { return mm_has_lit(b, from, to, "?>", false) }
+  if kind == 4 { return mm_has_lit(b, from, to, ">", false) }
+  if kind == 5 { return mm_has_lit(b, from, to, "]]>", false) }
+  mm_has_lit(b, from, to, "</script>", true) || mm_has_lit(b, from, to, "</pre>", true) || mm_has_lit(b, from, to, "</style>", true) || mm_has_lit(b, from, to, "</textarea>", true)
 }
 
 /// Whether a reference's definition stands whole on the line `b[t, to)` (markdown-it's `reference`): `[label]:`, its
