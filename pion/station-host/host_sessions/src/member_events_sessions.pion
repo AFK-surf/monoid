@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_http"
 import "host_runtime"
 import "sql_db"
 
@@ -108,6 +109,8 @@ pub struct SessionsOfDone {
   // `session-removed` tells it); a string, as what crosses to the actor is.
   pub told : String
   pub ok : Bool
+  pub status : Int
+  pub error : String
 }
 
 struct SessionsOfJob {
@@ -136,6 +139,8 @@ fn session_overview_sig(db : sql_db::Db, key : String) -> base_codec::Json {
 fn SessionsOfJob::execute(self : SessionsOfJob, conn : ReadConn, now_ms : Int64, bring : Option[BringBudget] = Some(BringBudget::whole())) -> Unit {
   let told : Array[base_codec::Json] = []
   let mut ok = true
+  let mut status = 200
+  let mut error = ""
   let names : Map[String, String] = Map::new()
   for pair in self.names {
     names.set(pair.0, pair.1)
@@ -143,11 +148,15 @@ fn SessionsOfJob::execute(self : SessionsOfJob, conn : ReadConn, now_ms : Int64,
   for key in self.keys {
     if host_runtime::cancelled(self.cancel) {
       ok = false
+      status = 0
+      error = "cancelled"
       break
     }
     let rep = answer_read_at_with_cancel(conn, self.data, names, "zh", "summary", [("key", base_codec::json_str(key))], now_ms, self.cancel, bring=bring)
     if host_runtime::cancelled(self.cancel) {
       ok = false
+      status = 0
+      error = "cancelled"
       break
     }
     if rep.status == 200 {
@@ -155,6 +164,8 @@ fn SessionsOfJob::execute(self : SessionsOfJob, conn : ReadConn, now_ms : Int64,
         Ok(summary) => told.push(base_codec::json_arr([base_codec::json_str(key), summary, session_overview_sig(conn.db, key)]))
         Err(_) => {
           ok = false
+          status = 200
+          error = "bad_summary_json"
           break
         }
       }
@@ -163,20 +174,22 @@ fn SessionsOfJob::execute(self : SessionsOfJob, conn : ReadConn, now_ms : Int64,
       continue
     } else {
       ok = false
+      status = rep.status
+      error = rep.body
       break
     }
   }
-  self.deliver(own_str(base_codec::json_stringify(base_codec::json_arr(told))), ok)
+  self.deliver(own_str(base_codec::json_stringify(base_codec::json_arr(told))), ok, status, error)
 }
 
-fn SessionsOfJob::deliver(self : SessionsOfJob, told : String, ok : Bool) -> Unit {
-  let _ = self.reply.send(SessionsOfDone::{ seq: self.seq, told: own_str(told), ok })
-  let _ = self.box.send(Request::SessionsOfRead(SessionsOfDone::{ seq: self.seq, told, ok }))
+fn SessionsOfJob::deliver(self : SessionsOfJob, told : String, ok : Bool, status : Int, error : String) -> Unit {
+  let _ = self.reply.send(SessionsOfDone::{ seq: self.seq, told: own_str(told), ok, status, error: own_str(error) })
+  let _ = self.box.send(Request::SessionsOfRead(SessionsOfDone::{ seq: self.seq, told, ok, status, error }))
   wake()
 }
 
-fn SessionsOfJob::refuse(self : SessionsOfJob) -> Unit {
-  self.deliver("[]", false)
+fn SessionsOfJob::refuse(self : SessionsOfJob, why : host_http::Reply) -> Unit {
+  self.deliver("[]", false, why.status, why.body)
 }
 
 /// The sessions that changed, their summaries asked (one read in flight; what changes meanwhile waits for it).
@@ -299,7 +312,7 @@ fn MemberEvents::sessions_read_done(self : MemberEvents, done : SessionsOfDone) 
   st.inflight_done = None
   st.inflight_cancel = None
   if !done.ok {
-    self.fail_shared(reason="sessions_read_failed")
+    self.fail_shared(reason="sessions_read_failed", status=done.status, detail=done.error)
     return
   }
   let rows = match base_codec::json_parse(done.told) {

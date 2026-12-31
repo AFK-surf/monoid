@@ -16,6 +16,7 @@ pub struct SharedOfDone {
   pub seq : Int64
   pub is_baseline : Bool
   pub ok : Bool
+  pub status : Int
   pub body : String
 }
 
@@ -41,6 +42,7 @@ fn SharedOfJob::deliver(self : SharedOfJob, done : SharedOfDone) -> Unit {
       seq: done.seq,
       is_baseline: done.is_baseline,
       ok: done.ok,
+      status: done.status,
       body: own_str(done.body),
     },
   )
@@ -69,11 +71,11 @@ fn SharedOfJob::execute(self : SharedOfJob, conn : ReadConn, now_ms : Int64, bri
   }
   let rep = answer_read_at_with_cancel(conn, self.data, names_map, "zh", "sharedOf", fields, now_ms, self.cancel, bring=bring)
   let ok = rep.status == 200
-  self.deliver(SharedOfDone::{ dirty_gen: self.dirty_gen, seq: self.seq, is_baseline: self.is_baseline, ok, body: rep.body })
+  self.deliver(SharedOfDone::{ dirty_gen: self.dirty_gen, seq: self.seq, is_baseline: self.is_baseline, ok, status: rep.status, body: rep.body })
 }
 
-fn SharedOfJob::refuse(self : SharedOfJob) -> Unit {
-  self.deliver(SharedOfDone::{ dirty_gen: self.dirty_gen, seq: self.seq, is_baseline: self.is_baseline, ok: false, body: "station stopping" })
+fn SharedOfJob::refuse(self : SharedOfJob, why : host_http::Reply) -> Unit {
+  self.deliver(SharedOfDone::{ dirty_gen: self.dirty_gen, seq: self.seq, is_baseline: self.is_baseline, ok: false, status: why.status, body: why.body })
 }
 
 struct PendingLocalOpen {
@@ -560,7 +562,40 @@ fn MemberEvents::open_local_async(
   }
 }
 
-fn MemberEvents::fail_shared(self : MemberEvents, reason~ : String = "unknown") -> Unit {
+let FAIL_SHARED_DETAIL_MAX_BYTES : Int = 256
+
+fn truncate_fail_shared_detail(detail : String) -> String {
+  let single = if detail.contains("\r") || detail.contains("\n") {
+    let sb = StringBuilder::new()
+    let n = detail.length()
+    let mut emit = 0
+    let mut i = 0
+    while i < n {
+      let c = detail.code_unit_at(i)
+      if c == 13 || c == 10 {
+        if emit < i { sb.write_string(detail.slice(emit, i)) }
+        sb.write_string(" ")
+        if c == 13 && i + 1 < n && detail.code_unit_at(i + 1) == 10 {
+          i += 1
+        }
+        emit = i + 1
+      }
+      i += 1
+    }
+    if emit < n { sb.write_string(detail.slice(emit, n)) }
+    sb.to_string()
+  } else {
+    detail
+  }
+  claude_auth_status_cut_bytes(single, FAIL_SHARED_DETAIL_MAX_BYTES)
+}
+
+fn MemberEvents::fail_shared(
+  self : MemberEvents,
+  reason~ : String = "unknown",
+  status~ : Int = 0,
+  detail~ : String = "",
+) -> Unit {
   let clients = self.clients.length()
   let local_clients = self.local_clients.length()
   let shared_reading = self.shared.reading
@@ -568,16 +603,20 @@ fn MemberEvents::fail_shared(self : MemberEvents, reason~ : String = "unknown") 
   let sessions_reading = self.shared.sessions.reading
   let sessions_pending = self.shared.sessions.pending.length()
   let listened = self.listened
-  let _ = host_shim::write_stderr_line(
-    "events: fail_shared resetting event log reason=" + reason +
-    " shared_reading=" + shared_reading.to_string() +
-    " shared_pending=" + shared_pending.to_string() +
-    " sessions_reading=" + sessions_reading.to_string() +
-    " sessions_pending=" + sessions_pending.to_string() +
-    " clients=" + clients.to_string() +
-    " local_clients=" + local_clients.to_string() +
-    " listened=" + listened.to_string(),
-  )
+  let clipped_detail = truncate_fail_shared_detail(detail)
+  let mut stderr_line = "events: fail_shared resetting event log reason=" + reason +
+  " status=" + status.to_string() +
+  " shared_reading=" + shared_reading.to_string() +
+  " shared_pending=" + shared_pending.to_string() +
+  " sessions_reading=" + sessions_reading.to_string() +
+  " sessions_pending=" + sessions_pending.to_string() +
+  " clients=" + clients.to_string() +
+  " local_clients=" + local_clients.to_string() +
+  " listened=" + listened.to_string()
+  if clipped_detail != "" {
+    stderr_line = stderr_line + " detail=" + clipped_detail
+  }
+  let _ = host_shim::write_stderr_line(stderr_line)
   self.reset_shared()
   self.log.clear()
   for token in self.clients.keys() {
@@ -588,18 +627,23 @@ fn MemberEvents::fail_shared(self : MemberEvents, reason~ : String = "unknown") 
   }
   self.clear_streams()
   self.listened = 0L
+  let fields : Array[(String, base_codec::Json)] = [
+    ("reason", base_codec::json_str(reason)),
+    ("status", base_codec::json_int(status)),
+    ("clients", base_codec::json_int(clients)),
+    ("local_clients", base_codec::json_int(local_clients)),
+    ("shared_reading", base_codec::json_bool(shared_reading)),
+    ("sessions_reading", base_codec::json_bool(sessions_reading)),
+  ]
+  if clipped_detail != "" {
+    fields.push(("detail", base_codec::json_str(clipped_detail)))
+  }
   host_upkeep::station_log_emit_ms(
     events_now(),
     host_upkeep::LogLevel::Warn,
     "events",
     "fail_shared resetting event log",
-    [
-      ("reason", base_codec::json_str(reason)),
-      ("clients", base_codec::json_int(clients)),
-      ("local_clients", base_codec::json_int(local_clients)),
-      ("shared_reading", base_codec::json_bool(shared_reading)),
-      ("sessions_reading", base_codec::json_bool(sessions_reading)),
-    ],
+    fields,
   )
 }
 
@@ -805,13 +849,13 @@ fn MemberEvents::shared_read_done(
   self.shared.inflight_done = None
   self.shared.inflight_cancel = None
   if !done.ok {
-    self.fail_shared(reason="shared_read_failed")
+    self.fail_shared(reason="shared_read_failed", status=done.status, detail=done.body)
     return
   }
   let read_json = match base_codec::json_parse(done.body) {
     Ok(j) => j
     Err(_) => {
-      self.fail_shared(reason="shared_bad_json")
+      self.fail_shared(reason="shared_bad_json", status=done.status, detail="bad_shared_json len=" + done.body.length().to_string())
       return
     }
   }

@@ -4,6 +4,7 @@ import "builders_core"
 import "host_mesh"
 import "host_runtime"
 import "host_shim"
+import "host_upkeep"
 import "readops_core"
 import "readops_local"
 import "sql_db"
@@ -607,7 +608,8 @@ fn TranscriptLengthsReader::serve(self : TranscriptLengthsReader, w : World, dat
   // Attach SQLite lazily on the first transcript-length batch so cold startup
   // avoids opening and parsing the schema on an idle background reader.
   let mut db_opt : Option[sql_db::Db] = None
-  let mut attach_failed = false
+  let retry = StoreAttachRetry::new()
+  let mut pending_owed = false
   // (the reader's caches, made as a batch comes and let go of once the thread idled past a memory sample, with the
   // allocator caches its reads left: `host_runtime::recv_trim_idle`)
   let held : Array[readops_core::ReaderState] = []
@@ -641,13 +643,27 @@ fn TranscriptLengthsReader::serve(self : TranscriptLengthsReader, w : World, dat
       p.owed = false
       asked
     })
-    if batch.length() > 0 || begin || owed.length() > 0 {
-      if db_opt.is_none() && !attach_failed {
-        match attach_lengths_reader(data, stop=Some(self.reads)) {
-          Ok(d) => db_opt = Some(d)
-          Err(e) => {
-            if !self.told_to_stop(stop) { io_eprintln(w, "transcript_lengths reader db attach: " + e) }
-            attach_failed = true
+    if begin { pending_owed = true }
+    if batch.length() > 0 || pending_owed || owed.length() > 0 {
+      if db_opt.is_none() {
+        match try_attach_store(retry, fn() -> Int64 { clock_monotonic_us() / 1000L }, fn() -> Result[sql_db::Db, String] {
+          attach_lengths_reader(data, stop=Some(self.reads))
+        }) {
+          Ok(Some(d)) => db_opt = Some(d)
+          Ok(None) => ()
+          Err((e, delay)) => if !self.told_to_stop(stop) {
+            io_eprintln(w, "transcript_lengths reader db attach: " + e)
+            host_upkeep::station_log_emit_ms(
+              clock_now_ms(w),
+              host_upkeep::LogLevel::Warn,
+              "sessions",
+              "transcript_lengths attach failed",
+              [
+                ("error", base_codec::json_str(e)),
+                ("failures", base_codec::json_int(retry.failures)),
+                ("retry_ms", base_codec::json_int64(delay)),
+              ],
+            )
           }
         }
       }
@@ -655,7 +671,10 @@ fn TranscriptLengthsReader::serve(self : TranscriptLengthsReader, w : World, dat
         if held.length() == 0 { held.push(readops_core::ReaderState::new(self.routed_client(stop), self.sep)) }
         let state = held[0]
         self.read_asked(db, state, data, batch, stop, box)
-        if begin { owed = owed_lengths(db) }
+        if pending_owed && !self.told_to_stop(stop) {
+          pending_owed = false
+          owed = owed_lengths(db)
+        }
         // (one a round, so what is asked meanwhile goes first)
         if batch.length() == 0 && !self.told_to_stop(stop) { self.make_up(db, state, data, owed) }
         host_runtime::trim_thread_if_due()
