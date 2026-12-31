@@ -148,23 +148,14 @@ fn PeerConnectRouteJob::drop_of(self : PeerConnectRouteJob) -> Option[(String, S
   if self.attempt > 0 { Some((self.connect_id, self.ev.channel, self.ev.thread_ts)) } else if self.dropping { Some((self.connect_id, self.ev.channel, self.routed_ts)) } else { None }
 }
 
-// Expected station guard for `GoneDrop` pin deletions and confirmed plugin message routes (`route_key -> ...`).
+// Expected station guard for `GoneDrop` pin deletions (`route_key -> expected_station`).
 let SETTLED_DROP_STATIONS : Mutex[Map[String, String]] = Mutex::new(Map::new())
-let SETTLED_PLUGIN_MSG_ROUTES : Mutex[Map[String, (String, String, String, String)]] = Mutex::new(Map::new())
 
 fn take_settled_drop_station(route_key : String) -> String {
   SETTLED_DROP_STATIONS.with_lock(fn(m) {
     let st = m.get(route_key).unwrap_or("")
     let _ = m.remove(route_key)
     st
-  })
-}
-
-fn take_settled_plugin_msg_route(route_key : String) -> Option[(String, String, String, String)] {
-  SETTLED_PLUGIN_MSG_ROUTES.with_lock(fn(m) {
-    let r = m.get(route_key)
-    let _ = m.remove(route_key)
-    r
   })
 }
 
@@ -193,7 +184,6 @@ fn PeerConnectRouteJob::settle(
   } else {
     let _ = take_settled_local_item(self.route_key)
     let _ = take_settled_drop_station(self.route_key)
-    let _ = take_settled_plugin_msg_route(self.route_key)
     let _ = take_settled_local_job(self.route_key)
     let _ = thread_route_finish(self.route_key)
   }
@@ -372,9 +362,6 @@ fn PeerConnectRouteJob::passed_on(self : PeerConnectRouteJob, w : World, rep : h
   }
   if ok {
     away_told_clear(akey)
-    if self.ev.kind == "plugin" && self.ev.message_ts != "" && self.routed_ts != "" {
-      SETTLED_PLUGIN_MSG_ROUTES.with_lock(fn(m) { m.set(self.route_key, (self.connect_id, self.ev.channel, self.ev.message_ts, self.routed_ts)) })
-    }
   } else if self.is_message && (workspace_channel(self.ev) || away_told_should_post(akey, self.is_mention)) {
     let words = host_upkeep::config_lang(w, self.data)
     let notice = if refused_reason != "" {
@@ -508,9 +495,6 @@ fn PeerConnectRouteJob::handed(self : PeerConnectRouteJob, w : World, rep : host
   let station = self.hand_to
   let e = match connect_answer_of(rep) {
     Taken => {
-      if self.ev.kind == "plugin" && self.ev.message_ts != "" && self.routed_ts != "" {
-        SETTLED_PLUGIN_MSG_ROUTES.with_lock(fn(m) { m.set(self.route_key, (self.connect_id, self.ev.channel, self.ev.message_ts, self.routed_ts)) })
-      }
       self.rr_past()
       self.told(true, true)
       self.settle(Some((self.connect_id, self.ev.channel, self.ev.thread_ts, station)), None, None)

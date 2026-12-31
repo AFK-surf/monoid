@@ -1270,3 +1270,69 @@ test "MediaDownloadSlot D->T->R->S, T->D, and D->S->recv release staged handles 
   }
   let _ = station_sys::unlink(mdir + "/" + h_ok)
 }
+
+test "connect v2 (C3b-2): message.edited requires externalUid, within_rate counts empty author, edit/delete threadId" (w : World) {
+  station_sys::set_world(w)
+  let wasm = cv2_wasm([
+    (proto::OP_CONNECT_START, "{\"status\":\"done\",\"data\":{}}"),
+    (proto::OP_CONNECT_EDIT, "{\"status\":\"done\",\"data\":{}}"),
+    (proto::OP_CONNECT_DELETE, "{\"status\":\"done\",\"data\":{}}"),
+  ])
+  let sha = crypto::sha256_hex(wasm)
+  let c = TestClock::{ now: 10000L }
+  let data = temp_data("cv2-c3b2")
+  let m = cv2_parse_manifest(cv2_manifest_json(sha))
+  let tools = cv2_tools_with_heard(data)
+  let d = ConnectDriver::new(tools, WS, CV2_ID, m, sha, wasm, FakeWire::new().wire(), cv2_env(FakeNet::new().net(), c, host_runtime::CancelToken::new()), fn(_m) { () })
+  ck(d.start() is Ok(_), "driver start")
+
+  // (1) message.edited without externalUid is rejected by check_connect_event
+  let edit_no_uid = proto::obj([("type", proto::js("message.edited")), ("channel", proto::js("room-1")), ("messageId", proto::js("m-1")), ("text", proto::js("x"))])
+  ck(d.perform_connect_event(1L, edit_no_uid) is proto::AsyncResult::Failed(1L, "identity", _), "message.edited requires externalUid")
+
+  // (2) message.edited with externalUid is accepted and counted by rate limiting
+  let edit_uid = proto::obj([("type", proto::js("message.edited")), ("channel", proto::js("room-1")), ("externalUid", proto::js("u-ed")), ("messageId", proto::js("m-1")), ("text", proto::js("x"))])
+  ck(d.perform_connect_event(2L, edit_uid) is proto::AsyncResult::Ack(2L), "message.edited with externalUid accepted")
+
+  // (3) within_rate("") still counts against MAX_EMITS_PER_CONNECT (no bypass, no empty-key bucket pollution)
+  let d_rate = ConnectDriver::new(PluginTools::new(temp_data("cv2-c3b2-rate"), SyncBox::new()), WS, CV2_ID, m, sha, wasm, FakeWire::new().wire(), cv2_env(FakeNet::new().net(), c, host_runtime::CancelToken::new()), fn(_m) { () })
+  let mut anon_ok = 0
+  for _ in 0..<(MAX_EMITS_PER_CONNECT + 5) {
+    if d_rate.within_rate("") { anon_ok = anon_ok + 1 }
+  }
+  ck(anon_ok == MAX_EMITS_PER_CONNECT, "empty author capped at MAX_EMITS_PER_CONNECT, got " + anon_ok.to_string())
+  ck(!d_rate.within_rate("plugin:" + CV2_ID + ":u-after"), "named author also blocked once empty author filled MAX_EMITS_PER_CONNECT")
+  ck(!d_rate.recent.contains(""), "empty author does not pollute per-user recent map")
+
+  // (4) edit/delete emit threadId iff thread_id != "" (both direct and via ConnectInbox)
+  ck(d.edit("ch-parent", "m-1", "hi", thread_id="th-disc-99") is Ok(_), "edit with thread_id")
+  ck(d.edit("ch-parent", "m-2", "no-th") is Ok(_), "edit without thread_id")
+  let inbox = ConnectInbox::new()
+  let r_del_th : Channel[Result[Unit, String]] = Channel::new(1)
+  let r_del_no : Channel[Result[Unit, String]] = Channel::new(1)
+  inbox.delete("ch-parent", "m-3", r_del_th, thread_id="th-disc-77")
+  inbox.delete("ch-parent", "m-4", r_del_no)
+  for it in inbox.waiting() { d.take(it) }
+  ck(r_del_th.try_recv() is Ok(Some(Ok(()))), "delete with thread_id")
+  ck(r_del_no.try_recv() is Ok(Some(Ok(()))), "delete without thread_id")
+
+  let mut saw_edit_with = false
+  let mut saw_edit_without = false
+  let mut saw_del_with = false
+  let mut saw_del_without = false
+  for pair in cv2_heard_ops(tools) {
+    if pair.0 == proto::OP_CONNECT_EDIT && pair.1.contains("\"messageId\":\"m-1\"") {
+      saw_edit_with = pair.1.contains("\"threadId\":\"th-disc-99\"")
+    }
+    if pair.0 == proto::OP_CONNECT_EDIT && pair.1.contains("\"messageId\":\"m-2\"") {
+      saw_edit_without = !pair.1.contains("\"threadId\"")
+    }
+    if pair.0 == proto::OP_CONNECT_DELETE && pair.1.contains("\"messageId\":\"m-3\"") {
+      saw_del_with = pair.1.contains("\"threadId\":\"th-disc-77\"")
+    }
+    if pair.0 == proto::OP_CONNECT_DELETE && pair.1.contains("\"messageId\":\"m-4\"") {
+      saw_del_without = !pair.1.contains("\"threadId\"")
+    }
+  }
+  ck(saw_edit_with && saw_edit_without && saw_del_with && saw_del_without, "edit/delete threadId inclusion/omission verified")
+}

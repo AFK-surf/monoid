@@ -124,7 +124,7 @@ fn edit_inbound_in_db(
       } else {
         None
       }
-      // For authorless `plugin-edit`, fall back when the thread was not found OR when the found thread
+      // For `plugin-edit`, fall back when the thread was not found OR when the found thread
       // (e.g. a plain thread coexisting with a claimed thread) has no entry with `ev.message_ts`.
       // Apply only when the fallback matches EXACTLY 1 thread (0 or >=2 ambiguous -> no edit).
       if orig_opt.is_none() && ev.kind == "plugin-edit" && ev.message_ts != "" {

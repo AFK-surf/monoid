@@ -534,3 +534,184 @@ test "connect v2 R2 regressions: threadId guard, card isolation, id==pluginId + 
   pcv2_ck(!plugin_connect_may_run(data, "st_a", "ws_a", "acme.echo", false, plugin_connects_paused(), instance_id="echo-a", home="ws_a"), "remote claim still blocks restart after pause release")
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
+
+test "C3b-2: plugin_connect_edit/delete and connect.call forward optional threadId and omit when empty or channel" (w : World) {
+  station_sys::set_world(w)
+  let data = pcv2_mkdata("c3b2-tid")
+  let ws = "ws_th"
+  let pid = "acme.th"
+  let here = "st_a"
+  pcv2_ck(host_upkeep::plugin_connect_claim(data, here, ws, pid).is_ok(), "claim singleton")
+  let serial = PLUGIN_CONNECT_SERIAL.fetch_add(1)
+  let inbox = host_plugins::ConnectInbox::new()
+  let run = PluginConnectRun::{
+    serial, ws, plugin_id: pid, instance_id: "",
+    media_dir: "", inbox,
+    stop: host_runtime::CancelToken::new(),
+    hard: host_runtime::CancelToken::new(),
+    ended: Channel::new(1),
+  }
+  plugin_connect_meta_set(serial, true, ["edit", "delete", "threads"])
+  let k = plugin_connect_key(ws, pid, "s1")
+  PLUGIN_CONNECTS.with_lock(fn(m) { m.set(k, run) })
+  let seen : Mutex[Array[String]] = Mutex::new([])
+  let done = host_runtime::CancelToken::new()
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while !host_runtime::cancelled(done) {
+        if !inbox.wake.wait() { break }
+        for it in inbox.waiting() {
+          match it {
+            host_plugins::InboxItem::Edit(ch, mid, txt, tid, reply) => {
+              seen.with_lock(fn(xs) { xs.push("edit|" + ch + "|" + mid + "|" + txt + "|" + tid) })
+              let _ = reply.send(Ok(()))
+            }
+            host_plugins::InboxItem::Delete(ch, mid, tid, reply) => {
+              seen.with_lock(fn(xs) { xs.push("delete|" + ch + "|" + mid + "||" + tid) })
+              let _ = reply.send(Ok(()))
+            }
+            _ => ()
+          }
+        }
+      }
+    })
+    let call_req = fn(op : String, target_fields : Array[(String, base_codec::Json)], extra : Array[base_codec::Json]) -> base_codec::Json {
+      let args : Array[base_codec::Json] = [base_codec::json_obj(target_fields)]
+      for x in extra { args.push(x) }
+      base_codec::json_obj([("op", base_codec::json_str(op)), ("args", base_codec::json_arr(args))])
+    }
+    pcv2_ck(plugin_connect_call(data, here, ws, pid, call_req("edit", [("channel", base_codec::json_str("ch-parent")), ("threadId", base_codec::json_str("th-disc-99")), ("ts", base_codec::json_str("m-1"))], [base_codec::json_str("new")])) is Ok(_), "call edit threadId")
+    pcv2_ck(plugin_connect_call(data, here, ws, pid, call_req("delete", [("channel", base_codec::json_str("ch-parent")), ("threadId", base_codec::json_str("th-disc-88")), ("ts", base_codec::json_str("m-2"))], [])) is Ok(_), "call delete threadId")
+    pcv2_ck(plugin_connect_call(data, here, ws, pid, call_req("edit", [("channel", base_codec::json_str("ch-parent")), ("threadTs", base_codec::json_str("th-ts-77")), ("ts", base_codec::json_str("m-3"))], [base_codec::json_str("ts")])) is Ok(_), "call edit threadTs")
+    pcv2_ck(plugin_connect_call(data, here, ws, pid, call_req("delete", [("channel", base_codec::json_str("ch-parent")), ("threadId", base_codec::json_str("ch-parent")), ("ts", base_codec::json_str("m-4"))], [])) is Ok(_), "call delete same as channel")
+    pcv2_ck(plugin_connect_call(data, here, ws, pid, call_req("edit", [("channel", base_codec::json_str("ch-parent")), ("ts", base_codec::json_str("m-5"))], [base_codec::json_str("none")])) is Ok(_), "call edit empty")
+    pcv2_ck(plugin_connect_edit(ws, "plugin:" + pid, "ch-parent", "m-6", "dir", thread_id="th-dir") is Ok(_), "direct edit threadId")
+    pcv2_ck(plugin_connect_delete(ws, "plugin:" + pid, "ch-parent", "m-7") is Ok(_), "direct delete omitted")
+    plugin_connect_meta_set(serial, true, ["edit", "delete"])
+    pcv2_ck(plugin_connect_edit(ws, "plugin:" + pid, "ch-parent", "m-8", "nocap", thread_id="th-omit") is Ok(_), "direct edit without threads cap omits threadId")
+    pcv2_ck(plugin_connect_delete(ws, "plugin:" + pid, "ch-parent", "m-9", thread_id="th-omit") is Ok(_), "direct delete without threads cap omits threadId")
+    host_runtime::cancel(done)
+    inbox.nudge()
+  })
+  plugin_connect_ended(k, run)
+  let got = seen.with_lock(fn(xs) { xs.join(";") })
+  let want = "edit|ch-parent|m-1|new|th-disc-99;delete|ch-parent|m-2||th-disc-88;edit|ch-parent|m-3|ts|th-ts-77;delete|ch-parent|m-4||;edit|ch-parent|m-5|none|;edit|ch-parent|m-6|dir|th-dir;delete|ch-parent|m-7||;edit|ch-parent|m-8|nocap|;delete|ch-parent|m-9||"
+  pcv2_ck(got == want, "unexpected threadId forwarding:\n got:  " + got + "\n want: " + want)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "C3b-2 R2: claimed synthetic thread_ts never leaks to plugin on post/edit/typing/card" (w : World) {
+  station_sys::set_world(w)
+  let data = pcv2_mkdata("c3b2-claimed")
+  let ws = "ws_cl"
+  let pid = "acme.cl"
+  let here = "st_a"
+  pcv2_ck(station_sys::mkdir_p(data + "/mesh"), "mesh dir")
+  pcv2_ck(station_sys::write_file_mode(data + "/mesh/cloud.json", ("{\"station\":\"" + here + "\",\"workspace\":\"" + ws + "\"}").to_bytes(), 384, false), "cloud.json")
+  pcv2_ck(host_upkeep::plugin_connect_claim(data, here, ws, pid).is_ok(), "claim singleton")
+  let serial = PLUGIN_CONNECT_SERIAL.fetch_add(1)
+  let inbox = host_plugins::ConnectInbox::new()
+  let run = PluginConnectRun::{
+    serial, ws, plugin_id: pid, instance_id: "",
+    media_dir: "", inbox,
+    stop: host_runtime::CancelToken::new(),
+    hard: host_runtime::CancelToken::new(),
+    ended: Channel::new(1),
+  }
+  plugin_connect_meta_set(serial, true, ["edit", "delete", "threads", "typing", "cards.options"])
+  let k = plugin_connect_key(ws, pid, "s1")
+  PLUGIN_CONNECTS.with_lock(fn(m) { m.set(k, run) })
+  let claimed = station_store::claimed_thread_ts("9001", "lin@example.com")
+  let seen : Mutex[Array[String]] = Mutex::new([])
+  let done = host_runtime::CancelToken::new()
+  let mbox = match host_runtime::Mailbox::new(4) { Ok(m) => m; Err(e) => panic("mailbox: " + e) }
+  let empty_files : Array[String] = []
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while !host_runtime::cancelled(done) {
+        if !inbox.wake.wait() { break }
+        for it in inbox.waiting() {
+          match it {
+            host_plugins::InboxItem::PostV2(req, reply) => {
+              seen.with_lock(fn(xs) { xs.push("post|" + req.channel + "|" + req.thread_id) })
+              let _ = reply.send(Ok(host_plugins::ConnectPostResult::{ message_id: "m-post", thread_id: "" }))
+            }
+            host_plugins::InboxItem::Edit(ch, mid, txt, tid, reply) => {
+              seen.with_lock(fn(xs) { xs.push("edit|" + ch + "|" + mid + "|" + txt + "|" + tid) })
+              let _ = reply.send(Ok(()))
+            }
+            host_plugins::InboxItem::Typing(req, reply) => {
+              seen.with_lock(fn(xs) { xs.push("typing|" + req.channel + "|" + req.thread_id) })
+              let _ = reply.send(Ok(()))
+            }
+            host_plugins::InboxItem::CardV2(req, reply) => {
+              seen.with_lock(fn(xs) { xs.push("card|" + req.channel + "|" + req.thread_id) })
+              let _ = reply.send(Ok(()))
+            }
+            _ => ()
+          }
+        }
+      }
+    })
+    let post_job = ConnectPostJob::{
+      stop: done,
+      plane: None,
+      stands: None,
+      drive_state: None,
+      data,
+      box: mbox,
+      comma_bridge: host_connects::CommaBridge::new(),
+      group_bridge: host_connects::GroupBridge::new(),
+      session: "sess-cl",
+      connect_id: "plugin:" + pid,
+      want_ws: ws,
+      home_ws: ws,
+      is_slack: false,
+      is_comma: false,
+      is_group: false,
+      is_weixin: false,
+      is_telegram: false,
+      is_plugin: true,
+      session_workspace: data,
+      channel: "ch-parent",
+      reply_ts_opt: Some(claimed),
+      explicit_reply_to: None,
+      edit_ts_opt: None,
+      can_fold_opening: false,
+      existing_tid: 0L,
+      to: "ch-parent/" + claimed,
+      text: "hello",
+      files: empty_files.to_imm(),
+      card_raw: None,
+      slack_card_raw: None,
+      quotes_raw: None,
+      kind: "",
+      state: "",
+      why: "",
+      about: None,
+      turn_id: "turn-cl",
+      held_id: "",
+      identity: "{}",
+      is_progress: false,
+      args_str: "{}",
+      signin: None,
+      runtime_settle: None,
+      asked: 0L,
+      rid: "1",
+      done: host_http::Pending::waiting(Channel::new(1)),
+    }
+    let edit_job = ConnectPostJob::{ ..post_job, text: "edited", edit_ts_opt: Some("m-post") }
+    pcv2_ck(plugin_post_open(post_job) is RemotePosted(Ok(_)), "plugin_post_open post")
+    pcv2_ck(plugin_post_open(edit_job) is RemotePosted(Ok(_)), "plugin_post_open edit")
+    pcv2_ck(plugin_connect_typing(ws, "plugin:" + pid, "ch-parent", claimed, "m-post", "typing") is Ok(_), "typing strips claimed")
+    pcv2_ck(plugin_connect_card_v2(ws, "plugin:" + pid, "ch-parent", claimed, "m-post", "answered", "{\"type\":\"options\",\"options\":[{\"label\":\"ok\"}]}", "ok") is Ok(_), "card strips claimed")
+    host_runtime::cancel(done)
+    inbox.nudge()
+  })
+  plugin_connect_ended(k, run)
+  let got = seen.with_lock(fn(xs) { xs.join(";") })
+  let want = "post|ch-parent|;edit|ch-parent|m-post|edited|;typing|ch-parent|;card|ch-parent|"
+  pcv2_ck(got == want, "claimed thread_ts leaked:\n got:  " + got + "\n want: " + want)
+  pcv2_ck(!got.contains("@") && !got.contains("lin@example.com"), "no @ or email in outbound thread_id")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}

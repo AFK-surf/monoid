@@ -277,7 +277,7 @@ pub fn check_connect_event(m : Manifest, ev : Json) -> Result[Unit, PolicyError]
     None => return Err(policy_err("connect_event", "connect event `" + t + "` requires a string `channel`"))
   }
   let _ = connect_thread(m.id, channel)?
-  let uid_required = t == "message" || t == "card.answered" || t == "reaction"
+  let uid_required = t == "message" || t == "message.edited" || t == "card.answered" || t == "reaction"
   match jget(ev, "externalUid") {
     Some(Json::Str(uid)) => {
       let _ = connect_author(m.id, uid)?

@@ -300,6 +300,7 @@ test "R3 P1-08 & P1-09 & P1-10: outbound edit history, threadless normalization,
   // P1-09: threadless normalization
   r3_ck(plugin_outbound_thread_id("room-1", "room-1", false) == "", "channel normalized to empty")
   r3_ck(plugin_outbound_thread_id("room-1", station_store::WORKSPACE_THREAD, true) == "", "shared normalized to empty")
+  r3_ck(plugin_outbound_thread_id("room-1", "@9001/lin@example.com", false) == "", "claimed synthetic thread normalized to empty")
   r3_ck(plugin_outbound_thread_id("room-1", "th-99", false) == "th-99", "real threadId kept")
 
   // P1-10: partial multi-file failure rolls back first file; release cleans directory; deferred_files keeps ref/handle

@@ -152,7 +152,7 @@ fn plugin_connect_post_v2(
   }
 }
 
-fn plugin_connect_edit(ws : String, connect_id : String, channel : String, message_id : String, text : String, data~ : String = "", surface~ : String = "") -> Result[Unit, String] {
+fn plugin_connect_edit(ws : String, connect_id : String, channel : String, message_id : String, text : String, thread_id~ : String = "", data~ : String = "", surface~ : String = "") -> Result[Unit, String] {
   let (pid, iid) = match (if surface != "" { plugin_target_of(surface, connect_id) } else { plugin_target_by_connect(data, ws, connect_id) }) {
     Some(x) => x
     None => return Err("not a plugin's connect")
@@ -165,15 +165,16 @@ fn plugin_connect_edit(ws : String, connect_id : String, channel : String, messa
   if !is_v2 || !caps.contains("edit") {
     return Err("capability_missing: connect does not declare `edit`")
   }
+  let send_thread = if caps.contains("threads") { plugin_outbound_thread_id(channel, thread_id, false) } else { "" }
   let reply : Channel[Result[Unit, String]] = Channel::new(1)
-  run.inbox.edit(channel, message_id, text, reply)
+  run.inbox.edit(channel, message_id, text, reply, thread_id=send_thread)
   match reply.recv_timeout(host_plugins::CONNECT_OP_MS + 5000L) {
     Ok(Some(r)) => r
     _ => Err("the plugin " + pid + "'s connect did not answer in time")
   }
 }
 
-fn plugin_connect_delete(ws : String, connect_id : String, channel : String, message_id : String, data~ : String = "", surface~ : String = "") -> Result[Unit, String] {
+fn plugin_connect_delete(ws : String, connect_id : String, channel : String, message_id : String, thread_id~ : String = "", data~ : String = "", surface~ : String = "") -> Result[Unit, String] {
   let (pid, iid) = match (if surface != "" { plugin_target_of(surface, connect_id) } else { plugin_target_by_connect(data, ws, connect_id) }) {
     Some(x) => x
     None => return Err("not a plugin's connect")
@@ -186,8 +187,9 @@ fn plugin_connect_delete(ws : String, connect_id : String, channel : String, mes
   if !is_v2 || !caps.contains("delete") {
     return Err("capability_missing: connect does not declare `delete`")
   }
+  let send_thread = if caps.contains("threads") { plugin_outbound_thread_id(channel, thread_id, false) } else { "" }
   let reply : Channel[Result[Unit, String]] = Channel::new(1)
-  run.inbox.delete(channel, message_id, reply)
+  run.inbox.delete(channel, message_id, reply, thread_id=send_thread)
   match reply.recv_timeout(host_plugins::CONNECT_OP_MS + 5000L) {
     Ok(Some(r)) => r
     _ => Err("the plugin " + pid + "'s connect did not answer in time")
@@ -215,7 +217,8 @@ fn plugin_connect_typing(ws : String, connect_id : String, channel : String, thr
   } else {
     message_id
   }
-  let req = host_plugins::ConnectTypingReq::{ channel, thread_id, message_id: eff_message_id, status }
+  let send_thread = plugin_outbound_thread_id(channel, thread_id, false)
+  let req = host_plugins::ConnectTypingReq::{ channel, thread_id: send_thread, message_id: eff_message_id, status }
   let reply : Channel[Result[Unit, String]] = Channel::new(1)
   run.inbox.typing(req, reply)
   match reply.recv_timeout(5000L) {
@@ -259,7 +262,8 @@ fn plugin_connect_card_v2(
   if action == "ended" && !caps.contains("cards.close") {
     return Ok(())
   }
-  let req = host_plugins::ConnectCardReq::{ channel, thread_id, message_id, action, card, choice, reason, by_name }
+  let send_thread = plugin_outbound_thread_id(channel, thread_id, false)
+  let req = host_plugins::ConnectCardReq::{ channel, thread_id: send_thread, message_id, action, card, choice, reason, by_name }
   let reply : Channel[Result[Unit, String]] = Channel::new(1)
   run.inbox.card_v2(req, reply)
   match reply.recv_timeout(host_plugins::CONNECT_OP_MS + 5000L) {

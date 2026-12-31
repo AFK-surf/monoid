@@ -73,65 +73,6 @@ fn r9_ev(channel : String, thread_ts : String, message_ts : String) -> host_conn
   }
 }
 
-test "R9 #1: authorless plugin-edit keeps local m-new on B and respects Step A-D" {
-  let db = r9_db("")
-  let rid = host_upkeep::plugin_route_id("ws_1", "acme.r9")
-  r9_ck(db.run("INSERT INTO connect_threads(connect,channel,thread_ts,station) VALUES(?1,'room-1','room-1','st-a'),(?1,'room-1','T2','st-a')", [base_codec::json_str(rid)]) is Ok(_), "remote routes")
-  record_plugin_msg_route_db(db, rid, "room-1", "m-local", "room-1")
-
-  // B has a local non-handed-over thread T3 containing m-new
-  r9_ck(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'plugin:acme.r9','room-1','T3',0)", []) is Ok(_), "t3")
-  r9_ck(db.run("INSERT INTO sessions(key,connect,scope,created_by,runtime,profile,workspace,ws,token,created_at,last_active_at) VALUES('s3','plugin:acme.r9','s3','u','claude','p','/w','ws_1','tk',0,0)", []) is Ok(_), "s3")
-  r9_ck(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s3','plugin:acme.r9',0)", []) is Ok(_), "ts3")
-  r9_ck(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,1,'message','m-new','person','plugin:acme.r9:u','hi',1)", []) is Ok(_), "m-new")
-
-  r9_ck(plugin_thread_station(db, "ws_1", "acme.r9", r9_ev("room-1", "room-1", "m-new"), home_ws="ws_1").0 == "", "m-new without threadId stays local")
-  r9_ck(plugin_thread_station(db, "ws_1", "acme.r9", r9_ev("room-1", "T3", "m-new"), home_ws="ws_1").0 == "", "m-new with explicit T3 stays local")
-  r9_ck(plugin_thread_station(db, "ws_1", "acme.r9", r9_ev("room-1", "room-1", "m-local"), home_ws="ws_1") == ("st-a", "room-1"), "m-local still routes to st-a")
-  r9_ck(plugin_thread_station(db, "ws_1", "acme.r9", r9_ev("room-1", "T99", "m-unknown"), home_ws="ws_1").0 == "", "explicit unknown threadId T99 does not fall back")
-  r9_ck(plugin_thread_station(db, "ws_1", "acme.r9", r9_ev("room-1", "room-1", "m-unknown"), home_ws="ws_1").0 == "", "local un-handed-over thread blocks channel fallback")
-
-  // Without local threads: single remote station A collapses; two remote stations A+C refuse
-  let db2 = r9_db("")
-  r9_ck(db2.run("INSERT INTO connect_threads(connect,channel,thread_ts,station) VALUES(?1,'room-1','room-1','st-a'),(?1,'room-1','T2','st-a')", [base_codec::json_str(rid)]) is Ok(_), "db2 routes")
-  r9_ck(plugin_thread_station(db2, "ws_1", "acme.r9", r9_ev("room-1", "room-1", "m-any"), home_ws="ws_1").0 == "st-a", "single remote station fallback")
-  r9_ck(db2.run("INSERT INTO connect_threads(connect,channel,thread_ts,station) VALUES(?1,'room-1','@c/u','st-c')", [base_codec::json_str(rid)]) is Ok(_), "add st-c")
-  r9_ck(plugin_thread_station(db2, "ws_1", "acme.r9", r9_ev("room-1", "room-1", "m-any"), home_ws="ws_1").0 == "", "two remote stations refuse fallback")
-  db.close()
-  db2.close()
-}
-
-test "R9 #2: singleton export keeps older m-local past 2005 newer messages across two sessions" (w : World) {
-  station_sys::set_world(w)
-  let data = r9_mkdata("r9-export-2005")
-  let db = r9_db(data + "/stillfail.db")
-  r9_ck(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'plugin:acme.e','room-1','room-1',0),(2,'plugin:acme.e','other','other',0)", []) is Ok(_), "threads")
-  r9_ck(db.run("INSERT INTO sessions(key,connect,scope,created_by,runtime,profile,workspace,ws,token,created_at,last_active_at) VALUES('s1','plugin:acme.e','s1','u','claude','p','/w','ws_1','t1',0,0),('s2','plugin:acme.e','s2','u','claude','p','/w','ws_1','t2',0,0)", []) is Ok(_), "sessions")
-  r9_ck(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','plugin:acme.e',0),(2,'s1','plugin:acme.e',0),(2,'s2','plugin:acme.e',0)", []) is Ok(_), "ts")
-  r9_ck(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,1,'message','m-local','person','u','old',1)", []) is Ok(_), "m-local")
-  r9_ck(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    for i in 0..<2005 {
-      let n = i + 1
-      let _ = t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(2,?1,'message',?2,'person','u','x',?3)", [sql_db::int64_to_json(n.to_int64()), base_codec::json_str("o-" + n.to_string()), sql_db::int64_to_json((n + 10).to_int64())])?
-    }
-    Ok(())
-  }).is_ok(), "insert 2005 newer msgs")
-  db.close()
-
-  let exported = match host_upkeep::plugin_connect_threads(data, "st-a", "ws_1", "ws_1", "acme.e", "st-b") {
-    Ok(xs) => xs
-    Err(e) => panic("export failed: " + e)
-  }
-  let mut found = false
-  for j in exported {
-    if field(j, "kind") == "msg" && field(j, "channel") == "room-1" && field(j, "messageTs") == "m-local" && field(j, "routedTs") == "room-1" {
-      found = true
-    }
-  }
-  r9_ck(found, "m-local preserved past 2005 newer rows across two sessions")
-  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
-}
-
 test "R9 #3: yield keeps moving record with backfilled kind/pluginId until deferred media cleanup finishes" (w : World) {
   station_sys::set_world(w)
   let data = r9_mkdata("r9-yield-mv")
@@ -290,7 +231,7 @@ test "R9 #4: claims_answer preserves remote route and schedules retry on SQL loc
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
-test "R10 #1: takeover threads_owned_answer syncs pluginThreadId and msgRoutes across pages" (w : World) {
+test "R10 #1: takeover threads_owned_answer syncs pluginThreadId across pages without msgRoutes" (w : World) {
   station_sys::set_world(w)
   let data_a = r9_mkdata("r10-to-a")
   let data_b = r9_mkdata("r10-to-b")
@@ -320,8 +261,6 @@ test "R10 #1: takeover threads_owned_answer syncs pluginThreadId and msgRoutes a
   let mut total_routed = 0
   let mut saw_msg_phase = false
   let mut saw_t2 = false
-  let mut saw_m1 = false
-  let mut saw_m2 = false
   let mut pages = 0
   while pages < 10 {
     let req = base_codec::json_obj([
@@ -340,16 +279,7 @@ test "R10 #1: takeover threads_owned_answer syncs pluginThreadId and msgRoutes a
       }
       _ => ()
     }
-    match prop(ans, "msgRoutes") {
-      Arr(ms) => {
-        saw_msg_phase = true
-        for m in ms {
-          if field(m, "channel") == "room-1" && field(m, "messageTs") == "m-local" && field(m, "routedTs") == "room-1" { saw_m1 = true }
-          if field(m, "channel") == "room-2" && field(m, "messageTs") == "m-local-2" && field(m, "routedTs") == "room-2" { saw_m2 = true }
-        }
-      }
-      _ => ()
-    }
+    if !(prop(ans, "msgRoutes") is Null) { saw_msg_phase = true }
     match host_upkeep::route_threads_owned(data_b, rid, "st-a", ans) {
       Ok(n) => total_routed = total_routed + n
       Err(e) => panic("route_threads_owned: " + e)
@@ -361,25 +291,15 @@ test "R10 #1: takeover threads_owned_answer syncs pluginThreadId and msgRoutes a
     }
   }
   r9_ck(total_routed == 2, "primary thread count stays 2, got " + total_routed.to_string())
-  r9_ck(saw_t2 && saw_msg_phase && saw_m1 && saw_m2, "synced T2 and paginated msgRoutes")
+  r9_ck(saw_t2 && !saw_msg_phase, "synced T2 with no msgRoutes phase")
 
   let db_b = match sql_db::Db::attach(data_b + "/stillfail.db", wait_ms=500) { Ok(d) => d; Err(e) => panic(e.message) }
-  let ev_t2 = host_connects::ConnectInboundEvent::{ ..r9_ev("room-1", "T2", "m-local"), connect_id: "plugin:acme.t", workspace: "ws_a", surface: "plugin:acme.t" }
-  let ev_omitted = host_connects::ConnectInboundEvent::{ ..r9_ev("room-1", "room-1", "m-local"), connect_id: "plugin:acme.t", workspace: "ws_a", surface: "plugin:acme.t" }
-  r9_ck(plugin_thread_station(db_b, "ws_a", "acme.t", ev_t2, home_ws="ws_a") == ("st-a", "room-1"), "T2 edit of m-local routes to st-a")
-  // Add local un-handed-over thread T3 with m-new on B
-  r9_ck(db_b.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'plugin:acme.t','room-1','T3',0)", []) is Ok(_), "t3")
-  r9_ck(db_b.run("INSERT INTO sessions(key,connect,scope,created_by,runtime,profile,workspace,ws,token,created_at,last_active_at) VALUES('s3','plugin:acme.t','s3','u','claude','p','/w','ws_a','t3',0,0)", []) is Ok(_), "s3")
-  r9_ck(db_b.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s3','plugin:acme.t',0)", []) is Ok(_), "ts3")
-  r9_ck(db_b.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,1,'message','m-new','person','plugin:acme.t:u','new',10)", []) is Ok(_), "m-new")
-  r9_ck(plugin_thread_station(db_b, "ws_a", "acme.t", ev_omitted, home_ws="ws_a") == ("st-a", "room-1"), "omitted-thread m-local still routes to st-a despite local T3")
-  let ev_new_omitted = host_connects::ConnectInboundEvent::{ ..r9_ev("room-1", "room-1", "m-new"), connect_id: "plugin:acme.t", workspace: "ws_a", surface: "plugin:acme.t" }
-  let ev_new_t3 = host_connects::ConnectInboundEvent::{ ..r9_ev("room-1", "T3", "m-new"), connect_id: "plugin:acme.t", workspace: "ws_a", surface: "plugin:acme.t" }
-  r9_ck(plugin_thread_station(db_b, "ws_a", "acme.t", ev_new_omitted, home_ws="ws_a").0 == "", "m-new without threadId stays on B")
-  r9_ck(plugin_thread_station(db_b, "ws_a", "acme.t", ev_new_t3, home_ws="ws_a").0 == "", "m-new with T3 stays on B")
+  let ev_t2 = host_connects::ConnectInboundEvent::{ ..r9_ev("room-1", "T2", "m-local"), connect_id: "plugin:acme.t", workspace: "ws_a", surface: "plugin:acme.t", author: "plugin:acme.t:u" }
+  r9_ck(plugin_thread_station(db_b, "ws_a", "acme.t", ev_t2) == ("st-a", "T2"), "authored T2 edit routes to st-a")
+  r9_ck(plugin_thread_station(db_b, "ws_a", "acme.t", host_connects::ConnectInboundEvent::{ ..ev_t2, author: "" }).0 == "", "authorless edit ignored")
   db_b.close()
 
-  // Also verify multi-instance kind:"plugin" (id without "plugin:" prefix) syncs pluginThreadId + msgRoutes
+  // Also verify multi-instance kind:"plugin" (id without "plugin:" prefix) syncs pluginThreadId without msgRoutes
   let db_ai = match sql_db::Db::attach(data_a + "/stillfail.db", wait_ms=500) { Ok(d) => d; Err(e) => panic(e.message) }
   r9_ck(db_ai.run("INSERT INTO threads(id,surface,channel,thread_ts,links,created_at) VALUES(3,'plugin:acme.t','room-i','room-i','{\"pluginThreadId\":\"T2-i\"}',0)", []) is Ok(_), "thread i")
   r9_ck(db_ai.run("INSERT INTO sessions(key,connect,scope,created_by,runtime,profile,workspace,ws,token,created_at,last_active_at) VALUES('si','tg-1','si','u','claude','p','/w','ws_a','ti',0,0)", []) is Ok(_), "session i")
@@ -409,21 +329,8 @@ test "R10 #1: takeover threads_owned_answer syncs pluginThreadId and msgRoutes a
     _ => ()
   }
   r9_ck(saw_ti2, "multi-instance plugin emits pluginThreadId T2-i")
-  r9_ck(field(ans_i1, "nextCursor") == "\u{1}m\u{0}", "multi-instance plugin transitions to msgRoutes phase")
+  r9_ck(prop(ans_i1, "nextCursor") is Null, "multi-instance plugin stops cleanly without msgRoutes cursor")
   r9_ck(host_upkeep::route_threads_owned(data_b, "tg-1", "st-a", ans_i1) == Ok(1), "route tg-1 primary thread")
-  let req_i2 = base_codec::json_obj([("connect", host_upkeep::known_of("tg-1", "st-a")), ("after", base_codec::json_str("\u{1}m\u{0}"))])
-  let ans_i2 = match host_upkeep::threads_owned_answer(w, data_a, "st-a", "ws_a", "ws_a", req_i2, 5) { Ok(a) => a; Err(e) => panic("threads_owned_answer tg-1 p2: " + e) }
-  let mut saw_mi = false
-  match prop(ans_i2, "msgRoutes") {
-    Arr(ms) => {
-      for m in ms {
-        if field(m, "channel") == "room-i" && field(m, "messageTs") == "m-inst" && field(m, "routedTs") == "room-i" { saw_mi = true }
-      }
-    }
-    _ => ()
-  }
-  r9_ck(saw_mi, "multi-instance plugin emits msgRoutes for m-inst")
-  r9_ck(host_upkeep::route_threads_owned(data_b, "tg-1", "st-a", ans_i2) == Ok(0), "route tg-1 msgRoutes")
   let db_bi = match sql_db::Db::attach(data_b + "/stillfail.db", wait_ms=500) { Ok(d) => d; Err(e) => panic(e.message) }
   let ct_station = fn(conn : String, ch : String, ts : String) -> String {
     match db_bi.first("SELECT station FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3 LIMIT 1", [base_codec::json_str(conn), base_codec::json_str(ch), base_codec::json_str(ts)]) {
@@ -433,7 +340,7 @@ test "R10 #1: takeover threads_owned_answer syncs pluginThreadId and msgRoutes a
   }
   r9_ck(ct_station("tg-1", "room-i", "room-i") == "st-a", "multi-instance tg-1 primary route persisted")
   r9_ck(ct_station("tg-1", "room-i", "T2-i") == "st-a", "multi-instance tg-1 pluginThreadId route persisted")
-  r9_ck(ct_station("tg-1\u{1}msg", "room-i", "m-inst") == "room-i", "multi-instance tg-1 msgRoute persisted")
+  r9_ck(ct_station("tg-1\u{1}msg", "room-i", "m-inst") == "", "no msgRoute row persisted")
   db_bi.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(data_a)
   let _ = (station_jobs::sys_fs().remove_dir_all)(data_b)
