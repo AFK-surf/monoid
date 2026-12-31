@@ -471,12 +471,6 @@ fn ConnectDriver::perform(self : ConnectDriver, e : proto::Effect) -> proto::Asy
 // as taken where so.
 fn ConnectDriver::within_rate(self : ConnectDriver, author : String) -> Bool {
   let now = self.now()
-  let kept : Array[Int64] = []
-  for at in self.recent.get(author).unwrap_or([]) {
-    if at > now - EMIT_WINDOW_MS {
-      kept.push(at)
-    }
-  }
   let all : Array[Int64] = []
   for at in self.all_recent {
     if at > now - EMIT_WINDOW_MS {
@@ -486,6 +480,19 @@ fn ConnectDriver::within_rate(self : ConnectDriver, author : String) -> Bool {
   self.all_recent.clear()
   for at in all {
     self.all_recent.push(at)
+  }
+  if author == "" {
+    if all.length() >= MAX_EMITS_PER_CONNECT {
+      return false
+    }
+    self.all_recent.push(now)
+    return true
+  }
+  let kept : Array[Int64] = []
+  for at in self.recent.get(author).unwrap_or([]) {
+    if at > now - EMIT_WINDOW_MS {
+      kept.push(at)
+    }
   }
   if kept.length() >= MAX_EMITS_PER_USER || all.length() >= MAX_EMITS_PER_CONNECT {
     self.recent.set(author, kept)

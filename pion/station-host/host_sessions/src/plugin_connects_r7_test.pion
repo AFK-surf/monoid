@@ -208,7 +208,7 @@ test "R7 #3: card_posts phase=2 record_only person message blocks answer, withdr
   db.close()
 }
 
-test "R7 #4: msg route tracks current station, singleton exports T2+msg, and expected_station guards GoneDrop" (w : World) {
+test "R7 #4: singleton exports T2 alias without msg routes, authored edit follows repin, and expected_station guards GoneDrop" (w : World) {
   station_sys::set_world(w)
   let data_a = r7_mkdata("rt-a")
   let db_a = match sql_db::Db::create(data_a + "/stillfail.db") { Ok(d) => d; Err(e) => panic("db_a: " + e.message) }
@@ -218,7 +218,6 @@ test "R7 #4: msg route tracks current station, singleton exports T2+msg, and exp
   r7_ck(db_a.run("INSERT INTO sessions(key,connect,scope,created_by,runtime,profile,workspace,ws,token,created_at,last_active_at) VALUES('s1','plugin:acme.rt','s1','u','claude','p','/w','ws_1','tk',0,0)", []) is Ok(_), "s1")
   r7_ck(db_a.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','plugin:acme.rt',0)", []) is Ok(_), "ts1")
   r7_ck(db_a.run("INSERT INTO connect_threads(connect,channel,thread_ts,station) VALUES(?1,'room-1','@u1/a@example.com','st-a'),(?1,'room-1','room-1','st-c')", [base_codec::json_str(rid)]) is Ok(_), "ct a")
-  record_plugin_msg_route_db(db_a, rid, "room-1", "m-cl-1", "@u1/a@example.com")
 
   let exported = match host_upkeep::plugin_connect_threads(data_a, "st-a", "ws_1", "ws_1", "acme.rt", "st-b") {
     Ok(xs) => xs
@@ -228,11 +227,11 @@ test "R7 #4: msg route tracks current station, singleton exports T2+msg, and exp
   let mut saw_msg = false
   for j in exported {
     if field(j, "threadTs") == "T2" { saw_t2 = true }
-    if field(j, "kind") == "msg" && field(j, "messageTs") == "m-cl-1" && field(j, "routedTs") == "@u1/a@example.com" { saw_msg = true }
+    if field(j, "kind") == "msg" { saw_msg = true }
   }
-  r7_ck(saw_t2 && saw_msg, "singleton export includes pluginThreadId T2 and msg route")
+  r7_ck(saw_t2 && !saw_msg, "singleton export includes pluginThreadId T2 and no msg routes")
 
-  // Restore onto station B and verify holder change updates authorless edit target to st-d
+  // Restore onto station B and verify holder change updates authored edit target to st-d
   let data_b = r7_mkdata("rt-b")
   let db_b = match sql_db::Db::create(data_b + "/stillfail.db") { Ok(d) => d; Err(e) => panic("db_b: " + e.message) }
   r7_ck(db_b.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "schema b")
@@ -240,15 +239,15 @@ test "R7 #4: msg route tracks current station, singleton exports T2+msg, and exp
   r7_ck(plugin_routes_kept(db_b, data_b, "st-b", "st-a", "ws_1", "acme.rt", base_codec::json_arr(exported)).is_ok(), "restore routes")
   // Verify T2 hits st-a
   r7_ck(r7_text(db_b, "SELECT station AS v FROM connect_threads WHERE connect='" + rid + "' AND thread_ts='T2'") == "st-a", "T2 routed to st-a")
-  // Re-pin claimed thread to st-d; authorless edit must follow st-d (NOT old st-a)
+  // Re-pin claimed thread to st-d; authored edit must follow st-d (NOT old st-a)
   r7_ck(db_b.run("UPDATE connect_threads SET station='st-d' WHERE connect=?1 AND channel='room-1' AND thread_ts='@u1/a@example.com'", [base_codec::json_str(rid)]) is Ok(_), "repin to st-d")
   let ev_edit = host_connects::ConnectInboundEvent::{
     kind: "plugin-edit", connect_id: "plugin:acme.rt", workspace: "ws_1", surface: "plugin:acme.rt",
-    channel: "room-1", thread_ts: "room-1", message_ts: "m-cl-1", author: "", text: "ed",
+    channel: "room-1", thread_ts: "room-1", message_ts: "m-cl-1", author: "plugin:acme.rt:u1", text: "ed",
     attachments: None, is_mention: false, bind_runtime: "", bind_profile: "", explicit_runtime: "",
     explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false, open_thread_id: "", message_position: "", card_choices: [],
   }
-  r7_ck(plugin_thread_station(db_b, "ws_1", "acme.rt", ev_edit) == ("st-d", "@u1/a@example.com"), "authorless edit follows current station st-d")
+  r7_ck(plugin_thread_station(db_b, "ws_1", "acme.rt", ev_edit) == ("st-d", "@u1/a@example.com"), "authored edit follows current station st-d")
 
   // expected_station="st-a" must NOT delete route already re-pinned to st-d
   r7_ck(route_pin_and_intent_drop(db_b, rid, "room-1", "@u1/a@example.com", expected_station="st-a").is_ok(), "guarded drop ok")
@@ -524,7 +523,7 @@ test "R8 #3: real card_posts phase=2 without later card rejects both reply and c
   db.close()
 }
 
-test "R8 #4: singleton export carries local messages, same-station aliases collapse, and p-42 is preserved" (w : World) {
+test "R8 #4: singleton export includes thread and pluginThreadId alias without msg routes, and p-42 is preserved" (w : World) {
   station_sys::set_world(w)
   let data_a = r7_mkdata("r8-sg-a")
   let db_a = match sql_db::Db::create(data_a + "/stillfail.db") { Ok(d) => d; Err(e) => panic("db_a: " + e.message) }
@@ -541,33 +540,28 @@ test "R8 #4: singleton export carries local messages, same-station aliases colla
   }
   let mut saw_room = false
   let mut saw_t2 = false
-  let mut saw_local = false
+  let mut saw_msg = false
   for j in exported {
     if field(j, "threadTs") == "room-1" && field(j, "station") == "st-a" { saw_room = true }
     if field(j, "threadTs") == "T2" && field(j, "station") == "st-a" { saw_t2 = true }
-    if field(j, "kind") == "msg" && field(j, "messageTs") == "m-local" && field(j, "routedTs") == "room-1" { saw_local = true }
+    if field(j, "kind") == "msg" { saw_msg = true }
   }
-  r7_ck(saw_room && saw_t2 && saw_local, "export includes room-1, T2, and local m-local mapping")
+  r7_ck(saw_room && saw_t2 && !saw_msg, "export includes room-1 and T2 without msg routes")
 
   let data_b = r7_mkdata("r8-sg-b")
   let db_b = match sql_db::Db::create(data_b + "/stillfail.db") { Ok(d) => d; Err(e) => panic("db_b: " + e.message) }
   r7_ck(db_b.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "schema b")
   r7_ck(host_upkeep::plugin_connect_claim(data_b, "st-a", "ws_1", "acme.s8").is_ok(), "claim a")
   r7_ck(plugin_routes_kept(db_b, data_b, "st-b", "st-a", "ws_1", "acme.s8", base_codec::json_arr(exported)).is_ok(), "restore routes")
-  let ev_local = host_connects::ConnectInboundEvent::{
+  let ev_t2 = host_connects::ConnectInboundEvent::{
     kind: "plugin-edit", connect_id: "plugin:acme.s8", workspace: "ws_1", surface: "plugin:acme.s8",
-    channel: "room-1", thread_ts: "room-1", message_ts: "m-local", author: "", text: "ed",
+    channel: "room-1", thread_ts: "T2", message_ts: "m-local", author: "plugin:acme.s8:u", text: "ed",
     attachments: None, is_mention: false, bind_runtime: "", bind_profile: "", explicit_runtime: "",
     explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false, open_thread_id: "", message_position: "", card_choices: [],
   }
-  r7_ck(plugin_thread_station(db_b, "ws_1", "acme.s8", ev_local) == ("st-a", "room-1"), "m-local edit routes to st-a")
-  // Same-station aliases (room-1 -> st-a, T2 -> st-a) collapse for unmapped message
-  let ev_other = host_connects::ConnectInboundEvent::{ ..ev_local, message_ts: "m-other" }
-  r7_ck(plugin_thread_station(db_b, "ws_1", "acme.s8", ev_other).0 == "st-a", "same-station multi-alias collapses to st-a")
-  // Adding a second distinct station (st-c) makes unmapped edit ambiguous, while m-local stays exact
-  r7_ck(db_b.run("INSERT INTO connect_threads(connect,channel,thread_ts,station) VALUES(?1,'room-1','@c/u@example.com','st-c')", [base_codec::json_str(rid)]) is Ok(_), "add st-c")
-  r7_ck(plugin_thread_station(db_b, "ws_1", "acme.s8", ev_other).0 == "", "distinct stations refuse ambiguous unmapped edit")
-  r7_ck(plugin_thread_station(db_b, "ws_1", "acme.s8", ev_local) == ("st-a", "room-1"), "m-local still routes precisely to st-a")
+  r7_ck(plugin_thread_station(db_b, "ws_1", "acme.s8", ev_t2) == ("st-a", "T2"), "authored T2 edit routes to st-a")
+  r7_ck(plugin_thread_station(db_b, "ws_1", "acme.s8", host_connects::ConnectInboundEvent::{ ..ev_t2, author: "" }).0 == "", "authorless edit ignored")
+  r7_ck(r7_text(db_b, "SELECT station AS v FROM connect_threads WHERE connect='" + rid + "' AND thread_ts='room-1'") == "st-a", "room-1 route persisted")
 
   // P2: only host fallback ("p-" + 32 lowercase hex) counts as fallback msg ts
   r7_ck(!is_plugin_fallback_msg_ts("p-42"), "p-42 is preserved as real external id")

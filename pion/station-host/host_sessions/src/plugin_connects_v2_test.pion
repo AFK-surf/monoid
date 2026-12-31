@@ -534,3 +534,65 @@ test "connect v2 R2 regressions: threadId guard, card isolation, id==pluginId + 
   pcv2_ck(!plugin_connect_may_run(data, "st_a", "ws_a", "acme.echo", false, plugin_connects_paused(), instance_id="echo-a", home="ws_a"), "remote claim still blocks restart after pause release")
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
+
+test "C3b-2: plugin_connect_edit/delete and connect.call forward optional threadId and omit when empty or channel" (w : World) {
+  station_sys::set_world(w)
+  let data = pcv2_mkdata("c3b2-tid")
+  let ws = "ws_th"
+  let pid = "acme.th"
+  let here = "st_a"
+  pcv2_ck(host_upkeep::plugin_connect_claim(data, here, ws, pid).is_ok(), "claim singleton")
+  let serial = PLUGIN_CONNECT_SERIAL.fetch_add(1)
+  let inbox = host_plugins::ConnectInbox::new()
+  let run = PluginConnectRun::{
+    serial, ws, plugin_id: pid, instance_id: "",
+    media_dir: "", inbox,
+    stop: host_runtime::CancelToken::new(),
+    hard: host_runtime::CancelToken::new(),
+    ended: Channel::new(1),
+  }
+  plugin_connect_meta_set(serial, true, ["edit", "delete"])
+  let k = plugin_connect_key(ws, pid, "s1")
+  PLUGIN_CONNECTS.with_lock(fn(m) { m.set(k, run) })
+  let seen : Mutex[Array[String]] = Mutex::new([])
+  let done = host_runtime::CancelToken::new()
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while !host_runtime::cancelled(done) {
+        if !inbox.wake.wait() { break }
+        for it in inbox.waiting() {
+          match it {
+            host_plugins::InboxItem::Edit(ch, mid, txt, tid, reply) => {
+              seen.with_lock(fn(xs) { xs.push("edit|" + ch + "|" + mid + "|" + txt + "|" + tid) })
+              let _ = reply.send(Ok(()))
+            }
+            host_plugins::InboxItem::Delete(ch, mid, tid, reply) => {
+              seen.with_lock(fn(xs) { xs.push("delete|" + ch + "|" + mid + "||" + tid) })
+              let _ = reply.send(Ok(()))
+            }
+            _ => ()
+          }
+        }
+      }
+    })
+    let call_req = fn(op : String, target_fields : Array[(String, base_codec::Json)], extra : Array[base_codec::Json]) -> base_codec::Json {
+      let args : Array[base_codec::Json] = [base_codec::json_obj(target_fields)]
+      for x in extra { args.push(x) }
+      base_codec::json_obj([("op", base_codec::json_str(op)), ("args", base_codec::json_arr(args))])
+    }
+    pcv2_ck(plugin_connect_call(data, here, ws, pid, call_req("edit", [("channel", base_codec::json_str("ch-parent")), ("threadId", base_codec::json_str("th-disc-99")), ("ts", base_codec::json_str("m-1"))], [base_codec::json_str("new")])) is Ok(_), "call edit threadId")
+    pcv2_ck(plugin_connect_call(data, here, ws, pid, call_req("delete", [("channel", base_codec::json_str("ch-parent")), ("threadId", base_codec::json_str("th-disc-88")), ("ts", base_codec::json_str("m-2"))], [])) is Ok(_), "call delete threadId")
+    pcv2_ck(plugin_connect_call(data, here, ws, pid, call_req("edit", [("channel", base_codec::json_str("ch-parent")), ("threadTs", base_codec::json_str("th-ts-77")), ("ts", base_codec::json_str("m-3"))], [base_codec::json_str("ts")])) is Ok(_), "call edit threadTs")
+    pcv2_ck(plugin_connect_call(data, here, ws, pid, call_req("delete", [("channel", base_codec::json_str("ch-parent")), ("threadId", base_codec::json_str("ch-parent")), ("ts", base_codec::json_str("m-4"))], [])) is Ok(_), "call delete same as channel")
+    pcv2_ck(plugin_connect_call(data, here, ws, pid, call_req("edit", [("channel", base_codec::json_str("ch-parent")), ("ts", base_codec::json_str("m-5"))], [base_codec::json_str("none")])) is Ok(_), "call edit empty")
+    pcv2_ck(plugin_connect_edit(ws, "plugin:" + pid, "ch-parent", "m-6", "dir", thread_id="th-dir") is Ok(_), "direct edit threadId")
+    pcv2_ck(plugin_connect_delete(ws, "plugin:" + pid, "ch-parent", "m-7") is Ok(_), "direct delete omitted")
+    host_runtime::cancel(done)
+    inbox.nudge()
+  })
+  plugin_connect_ended(k, run)
+  let got = seen.with_lock(fn(xs) { xs.join(";") })
+  let want = "edit|ch-parent|m-1|new|th-disc-99;delete|ch-parent|m-2||th-disc-88;edit|ch-parent|m-3|ts|th-ts-77;delete|ch-parent|m-4||;edit|ch-parent|m-5|none|;edit|ch-parent|m-6|dir|th-dir;delete|ch-parent|m-7||"
+  pcv2_ck(got == want, "unexpected threadId forwarding:\n got:  " + got + "\n want: " + want)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}

@@ -21,8 +21,8 @@ pub enum InboxItem {
   // (v1alpha2 connect outbound operations and non-blocking async completions)
   PostV2(ConnectPostReq, Channel[Result[ConnectPostResult, String]])
   PostV2WithMedia(ConnectPostReq, Channel[Result[ConnectPostResult, String]], String, ImmArray[String])
-  Edit(String, String, String, Channel[Result[Unit, String]])
-  Delete(String, String, Channel[Result[Unit, String]])
+  Edit(String, String, String, String, Channel[Result[Unit, String]])
+  Delete(String, String, String, Channel[Result[Unit, String]])
   Typing(ConnectTypingReq, Channel[Result[Unit, String]])
   CardV2(ConnectCardReq, Channel[Result[Unit, String]])
   MediaDownload(String, String, Channel[Result[ConnectMediaResult, String]])
@@ -289,14 +289,14 @@ pub fn ConnectInbox::post_v2_with_media(self : ConnectInbox, req : ConnectPostRe
   }
 }
 
-pub fn ConnectInbox::edit(self : ConnectInbox, channel : String, message_id : String, text : String, reply : Channel[Result[Unit, String]]) -> Unit {
-  if !self.put(InboxItem::Edit(channel, message_id, text, reply)) {
+pub fn ConnectInbox::edit(self : ConnectInbox, channel : String, message_id : String, text : String, reply : Channel[Result[Unit, String]], thread_id~ : String = "") -> Unit {
+  if !self.put(InboxItem::Edit(channel, message_id, text, thread_id, reply)) {
     let _ = reply.send(Err("the plugin's connect is not running here"))
   }
 }
 
-pub fn ConnectInbox::delete(self : ConnectInbox, channel : String, message_id : String, reply : Channel[Result[Unit, String]]) -> Unit {
-  if !self.put(InboxItem::Delete(channel, message_id, reply)) {
+pub fn ConnectInbox::delete(self : ConnectInbox, channel : String, message_id : String, reply : Channel[Result[Unit, String]], thread_id~ : String = "") -> Unit {
+  if !self.put(InboxItem::Delete(channel, message_id, thread_id, reply)) {
     let _ = reply.send(Err("the plugin's connect is not running here"))
   }
 }
@@ -356,10 +356,10 @@ fn reply_inbox_stopped(it : InboxItem) -> Unit {
       let _ = reply.send(Err("the plugin's connect stopped"))
       release_staged_media(media_dir, handles)
     }
-    InboxItem::Edit(_, _, _, reply) => {
+    InboxItem::Edit(_, _, _, _, reply) => {
       let _ = reply.send(Err("the plugin's connect stopped"))
     }
-    InboxItem::Delete(_, _, reply) => {
+    InboxItem::Delete(_, _, _, reply) => {
       let _ = reply.send(Err("the plugin's connect stopped"))
     }
     InboxItem::Typing(_, reply) => {
