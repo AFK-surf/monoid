@@ -424,7 +424,11 @@ fn ClientCore::pw_offers(self : ClientCore, ws : String, roster : PcRoster, p : 
 /// `pw_offers` at once.
 fn ClientCore::pw_offers_all(self : ClientCore, ws : String, roster : PcRoster) -> Option[Array[(String, String, base_codec::Json)]] {
   let p = PwPartial::new("", None)
-  match self.pw_offers(ws, roster, p) {
+  let saved_yield = self.profiles_yield_now
+  self.profiles_yield_now = None
+  let ok = self.pw_offers(ws, roster, p)
+  self.profiles_yield_now = saved_yield
+  match ok {
     Some(true) => Some(p.offers)
     _ => None
   }
@@ -551,24 +555,12 @@ fn ClientCore::pw_whole(self : ClientCore, ws : String, roster : PcRoster) -> Op
     Some(p) if p.stamp == stamp => Some(p)
     _ => None
   }
-  // (the list before, of the same making, or of makings since that touched the accounts it says: those made again)
-  let reuse = match self.pc.whole.get(ws) {
-    Some(w) => {
-      if w.stamp == stamp && w.touched.length() == 0 {
-        self.profiles_making(stamp, true)
-        return Some(w)
-      }
-      if going.is_none() && w.ident == ident && w.made == made {
-        let old : Map[String, base_codec::Json] = Map::new()
-        for x in w.items {
-          old.set(x.0, x.1)
-        }
-        Some((old, w.touched, w.shaped))
-      } else {
-        None
-      }
+  match self.pc.whole.get(ws) {
+    Some(w) if w.stamp == stamp && w.touched.length() == 0 => {
+      self.profiles_making(stamp, true)
+      return Some(w)
     }
-    None => None
+    _ => ()
   }
   let unread = match store::pc_unread_of(self.db, ws, store::PC_PAGE_MOST + 1) {
     sql::SqlResult::Ok(u) => u
@@ -582,15 +574,29 @@ fn ClientCore::pw_whole(self : ClientCore, ws : String, roster : PcRoster) -> Op
     return None
   }
   self.profiles_making(stamp, going.is_some())
+  // (what waits already goes before anything of it is copied or read)
+  if self.profiles_give_way() {
+    match going {
+      Some(p) => self.pw_hold(ws, p)
+      None => self.profiles_gave_way(stamp, false)
+    }
+    return None
+  }
+  // (the list before, of the same making, or of makings since that touched the accounts it says: those made again)
+  let reuse = match self.pc.whole.get(ws) {
+    Some(w) if going.is_none() && w.ident == ident && w.made == made => {
+      let old : Map[String, base_codec::Json] = Map::new()
+      for x in w.items {
+        old.set(x.0, x.1)
+      }
+      Some((old, w.touched, w.shaped))
+    }
+    _ => None
+  }
   self.pc.partial.remove(ws)
   let p = match going {
     Some(p) => p
     None => PwPartial::new(stamp, reuse)
-  }
-  // (what waits already goes before anything of it is read)
-  if self.profiles_give_way() {
-    self.pw_hold(ws, p)
-    return None
   }
   let w = match self.pw_whole_made(ws, roster, p, ident, made, unread) {
     Some(w) => w
@@ -645,6 +651,9 @@ fn ClientCore::pw_whole_made(self : ClientCore, ws : String, roster : PcRoster, 
     Some(true) => ()
     _ => return None
   }
+  if p.offers_at > 0 && self.profiles_yield_now.is_some() {
+    self.profiles_resume.advanced = true
+  }
   // (the rows shaped before of the accounts not touched: kept, each checked again of its refills as it is said)
   let shaped : Map[String, (Array[String], base_codec::Json)] = Map::new()
   match p.reuse {
@@ -698,6 +707,10 @@ fn ClientCore::pw_profiles_whole(self : ClientCore, id : Int64, ws : String) -> 
   let whole = match self.pw_whole(ws, roster) {
     Some(w) => w
     None => return None
+  }
+  if self.profiles_yield_now.is_some() && self.profiles_resume.advanced && self.profiles_give_way() {
+    self.profiles_gave_way(whole.stamp, true)
+    return None
   }
   let clock = self.station_clock()
   let offers = whole.offers
