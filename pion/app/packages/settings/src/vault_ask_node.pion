@@ -708,7 +708,7 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
     } else if kind == 2 {
       // Only a missing device approval leads to Security. A missing vault key still goes to Vault.
       let join = fn() {
-        let lock = (core.topic)("lock", collections::ordered_map_from_array([("workspace", str(ws()))])).get().value
+        let lock = ws_topic(core, "lock", ws())
         let me = field(lock, "me")
         let standing = text(field(lock, "own"), "standing")
         (on_trust is Some(_)) && flag(lock, "canSign") && (standing == "outside" || standing == "replaced" || flag(me, "ownStep") ||

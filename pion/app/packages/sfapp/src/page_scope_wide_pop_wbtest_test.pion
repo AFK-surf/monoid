@@ -92,7 +92,7 @@ fn independent_wide_pop_case(pop : Bool, intermediate : Bool, legacy : Bool, cov
             t.frame()
             let refs = collections::opt_map(collections::ordered_map_get_mapkey(sfbase::writings, draft_key(chat)), fn(d) { d.files.get() }).unwrap_or([])
             if !(refs.length() == 1) { panic("assert_eq failed at page_scope_wide_pop_wbtest.mbt:85") }
-            if !(settings::text(settings::field(collections::arr_get(refs, 0), "ref"), "mode") == "file") { panic("assert_eq failed at page_scope_wide_pop_wbtest.mbt:86") }
+            if !((match collections::arr_get(refs, 0) { Some(f) => (match f.file_ref { Some(r) => r.mode; Option::None => "" }); Option::None => "" }) == "file") { panic("assert_eq failed at page_scope_wide_pop_wbtest.mbt:86") }
             if cover && !render_cover {
               // (a page over the chat: another chat, by a chat's link, over it on 大屏 as a link in a message opens it,
               // Nav::push_over; popped before a frame builds it)

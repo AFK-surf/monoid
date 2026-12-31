@@ -933,7 +933,7 @@ test "R2 handshake refusals preserve structured CoreError across remaining user-
   core.station_links.set(addr, link_seen("offline", None, None, 1, None, Some(rt.now())))
   lw_must(core.station_down(addr), "station_down true for composer_stage")
   let cfile = ComposerFile::{
-    id: "cf-1", name: "a.bin", size: 4L, sent: None, width: None, height: None, done: None, error: None,
+    id: "cf-1", name: "a.bin", size: 4L, sent: None, width: None, height: None, done: None, done_raw: None, error: None,
     waits: false, pasted: None, ref_: None, drive: Some(ComposerDrive::{ station: Some(addr), root: "r", path: "a.bin" }),
     link: None, quote: None,
   }

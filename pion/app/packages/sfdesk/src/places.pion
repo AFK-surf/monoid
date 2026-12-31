@@ -1,6 +1,7 @@
 import "codec"
 import "core_bus"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -213,7 +214,7 @@ pub fn place_pick_station(ws : String, address : String) -> Unit {
 
 ///|
 /// The workspace's station that only runs tasks at `address`, if it is one (the settings' rig_at).
-fn place_rig_at(src : sfbase::Source, w : sfbase::Workspace, address : String) -> Option[codec::Json] {
+fn place_rig_at(src : sfbase::Source, w : sfbase::Workspace, address : String) -> Option[core_bus::TypedRigRow] {
   let core = sfbase::settings_core(src, w)
   settings::rig_at(core, settings::here_of(core, w.id, w.name), address)
 }

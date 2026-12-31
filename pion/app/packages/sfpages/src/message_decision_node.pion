@@ -271,7 +271,7 @@ fn decision_for_other(m : sfbase::Message, go : () -> Unit) -> Unit {
 /// decides, its options while it is open and the chat's thread can be sent to, 忽略 while it is asked, and how it went
 /// once settled, one in the others' place as that changes; a login's card, read with `core` (the settings' over the
 /// chat's workspace; None where nothing is answered: a login's post is then as one with no options).
-fn message_decision_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, core? : Option[settings::Core]) -> Unit {
+fn message_decision_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, core? : Option[settings::Core], action_src? : sfbase::Source) -> Unit {
   let core = match core { Some(x) => x, None => Option::None }
 
   v.pick(fn() { (decision_asks(m()), here_moving(here)) }, fn(p, state) {
@@ -284,7 +284,7 @@ fn message_decision_node(v : view::View, src : sfbase::Source, here : MessageNod
         ask_dismiss_node(b, src, here, fn() { m().seq }, fn() { m().asked }, fn() { false }, fn() { true }, false)
       }, loc="src/sfpages/message_decision_node.pion@stillfail")
       |> ignore
-      (Options, _) | (.Questions, _) | (.Text, _) | (Login, None) => decision_rooms_node(p, src, here, m, actions)
+      (Options, _) | (.Questions, _) | (.Text, _) | (Login, None) => decision_rooms_node(p, src, here, m, actions, action_src?=action_src)
       (Login, Some(core)) => decision_login_node(p, src, here, core, m, locked)
       (PluginOff, _) => decision_plugin_off_node(p, src, here, m, core)
       _ => ()
@@ -368,7 +368,7 @@ fn decision_login_node(v : view::View, src : sfbase::Source, here : MessageNodeH
 /// What comes and goes under a post with options (message_decision's rooms): who decides and its options while it is
 /// open (a vault item's approval in their place, answered with `core`; nothing there without one), 忽略 under them, how
 /// it went once settled.
-fn decision_rooms_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, core : Option[settings::Core]) -> Unit {
+fn decision_rooms_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, core : Option[settings::Core], action_src? : sfbase::Source) -> Unit {
   // Share preview and long-image export render a pure read-only snapshot from published message fields only,
   // never touching `question_picks`, `question_notes`, `option_picks`, `reply_fields`, or `decision_busy`.
   match here.picture {
@@ -456,17 +456,17 @@ fn decision_rooms_node(v : view::View, src : sfbase::Source, here : MessageNodeH
               match signals::untracked(answered_by) {
                 3 => o.pick(fn() { decision_card_key(here, open_m().seq) }, fn(slot, _k) {
                   sf::style_node(slot, fn() { decision_rooms() }, loc="src/sfpages/message_decision_node.pion@stillfail")
-                  decision_questions_node(slot, src, here, open_m, settled, focus_scope=side)
+                  decision_questions_node(slot, src, here, open_m, settled, focus_scope=side, action_src?=action_src)
                 }, loc="src/sfpages/message_decision_node.pion@stillfail")
                 1 => o.pick(fn() { decision_card_key(here, open_m().seq) }, fn(slot, _k) {
                   sf::style_node(slot, fn() { decision_rooms() }, loc="src/sfpages/message_decision_node.pion@stillfail")
                   if decision_is_multiple(signals::untracked(open_m)) {
-                    decision_picks_node(slot, src, here, open_m, settled, focus_scope=side)
+                    decision_picks_node(slot, src, here, open_m, settled, focus_scope=side, action_src?=action_src)
                   } else {
-                    decision_options_node(slot, src, here, open_m)
+                    decision_options_node(slot, src, here, open_m, action_src?=action_src)
                   }
                 }, loc="src/sfpages/message_decision_node.pion@stillfail")
-                _ => decision_reply_node(o, src, here, open_m)
+                _ => decision_reply_node(o, src, here, open_m, action_src?=action_src)
               }
             }, loc="src/sfpages/message_decision_node.pion@stillfail")
             // (an agent's request for a vault item: approved here, not answered in words; its buttons and what is typed
@@ -499,7 +499,7 @@ fn decision_rooms_node(v : view::View, src : sfbase::Source, here : MessageNodeH
             if with_options {
               o.box(fn(r) {
                 sf::style_node(r, fn() { outcome_room() }, loc="src/sfpages/message_decision_node.pion@stillfail")
-                sf::ask_history_trigger_node(r, fn() { [text::span(words())] }, fn() { settled_line }, sf::ui_theme().leading(settled_leading).unwrap_or(settled_line_h), fn(from) { decision_history(src, here, m, from) }, loc="src/sfpages/message_decision_node.pion@stillfail")
+                sf::ask_history_trigger_node(r, fn() { [text::span(words())] }, fn() { settled_line }, sf::ui_theme().leading(settled_leading).unwrap_or(settled_line_h), fn(from) { decision_history(src, here, m, from, action_src?=action_src) }, loc="src/sfpages/message_decision_node.pion@stillfail")
                 |> ignore
               }, loc="src/sfpages/message_decision_node.pion@stillfail")
               |> ignore
@@ -1260,6 +1260,7 @@ fn card_context_images_node(
   at_tag : String,
   pad_x : () -> Double,
   history : Bool,
+  action_src? : sfbase::Source,
 ) -> Unit {
   if images.length() == 0 { return }
   let place = MessageFilesAt::{
@@ -1269,6 +1270,7 @@ fn card_context_images_node(
     said: fn() { false },
     picture: here.picture,
     share: fn() { Option::None },
+    action_src: action_src,
   }
   let avail_w = fn() -> Double {
     let lw = here.width()
@@ -1436,6 +1438,7 @@ fn card_context_node(
   history : Bool,
   drop_unmatched? : Bool,
   drop_name? : Option[(String) -> Bool],
+  action_src? : sfbase::Source,
 ) -> Unit {
   let drop_unmatched = match drop_unmatched { Some(v) => v, None => false }
   let drop_name = match drop_name { Some(x) => x, None => Option::None }
@@ -1503,7 +1506,7 @@ fn card_context_node(
         let imgs = signals::untracked(images_of)
         img_slot.width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
         if imgs.length() > 0 {
-          card_context_images_node(img_slot, s, h, m, imgs, at_tag, pad_x, history)
+          card_context_images_node(img_slot, s, h, m, imgs, at_tag, pad_x, history, action_src?=action_src)
         }
       }, loc="src/sfpages/message_decision_node.pion@stillfail")
       _ => ()
@@ -1538,6 +1541,7 @@ fn decision_card_header_node(
   on_before_jump? : Option[() -> Unit],
   drop_unmatched? : Bool,
   drop_name? : Option[(String) -> Bool],
+  action_src? : sfbase::Source,
 ) -> Unit {
   let src = match src { Some(x) => x, None => Option::None }
   let drop_unmatched = match drop_unmatched { Some(v) => v, None => false }
@@ -1578,7 +1582,7 @@ fn decision_card_header_node(
         .ink(.By(fn() { sf::theme().p.text }), loc="src/sfpages/message_decision_node.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/message_decision_node.pion@stillfail")
-      card_context_node(head, src, here, m, ctx_of, ctx_md_of, if history { "hh" } else { "h" }, pad_x, history, drop_unmatched=drop_unmatched, drop_name=drop_name)
+      card_context_node(head, src, here, m, ctx_of, ctx_md_of, if history { "hh" } else { "h" }, pad_x, history, drop_unmatched=drop_unmatched, drop_name=drop_name, action_src?=action_src)
       decision_quote_row_node(head, here, quote_of, on_before_jump=before_jump)
     }, loc="src/sfpages/message_decision_node.pion@stillfail")
     |> ignore
@@ -1605,12 +1609,12 @@ fn decision_card_header_node(
 ///|
 /// A settled post's options or questions read again (card_history's, as nodes): the original card read-only in a panel (a sheet
 /// on a small screen) opened from `from`, the chosen option(s) checked.
-fn decision_history(src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, from : view::View) -> Unit {
+fn decision_history(src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, from : view::View, action_src? : sfbase::Source) -> Unit {
   sf::panel_nodes(sf::t("web-main.history.details"), fn(p, close) {
     let has_body = decision_questions(signals::untracked(m)).length() > 0 || decision_choices(signals::untracked(m)).length() > 0
-    decision_card_header_node(p, Some(here), m, false, true, has_body, src=Some(src), pad_x_override=fn() { sf::panel_title_at_node(p) }, on_before_jump=Some(close))
+    decision_card_header_node(p, Some(here), m, false, true, has_body, src=Some(src), pad_x_override=fn() { sf::panel_title_at_node(p) }, on_before_jump=Some(close), action_src?=action_src)
     if decision_questions(signals::untracked(m)).length() > 0 {
-      decision_questions_history_node(p, Some(here), m, src=Some(src), on_before_jump=Some(close))
+      decision_questions_history_node(p, Some(here), m, src=Some(src), on_before_jump=Some(close), action_src?=action_src)
     } else if decision_choices(signals::untracked(m)).length() > 0 {
       let list = fn() { decision_choices(m()) }
       sf::options_card_node(p, fn() { decision_option_tuples(list()) }, fn() { false }, fn() { Option::None }, chosen=fn() {
@@ -1670,6 +1674,7 @@ fn decision_question_context_and_quote_node(
   on_before_jump? : Option[() -> Unit],
   drop_unmatched? : Bool,
   drop_name? : Option[(String) -> Bool],
+  action_src? : sfbase::Source,
 ) -> Unit {
   let qi_read = match qi_of { Some(f) => f, None => fn() { qi } }
   let src = match src { Some(x) => x, None => Option::None }
@@ -1690,7 +1695,7 @@ fn decision_question_context_and_quote_node(
       .width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail")
       .padding(.By(fn() { let x = pad_x(); (x, 0.0, x, 0.0) }), loc="src/sfpages/message_decision_node.pion@stillfail")
       |> ignore
-      card_context_node(c_inner, src, here, m, q_ctx_of, fn() { decision_question_context_md(m(), qi_read()) }, (if history { "hq" } else { "q" }) + qi.to_string(), pad_x, history, drop_unmatched=drop_unmatched, drop_name=drop_name)
+      card_context_node(c_inner, src, here, m, q_ctx_of, fn() { decision_question_context_md(m(), qi_read()) }, (if history { "hq" } else { "q" }) + qi.to_string(), pad_x, history, drop_unmatched=drop_unmatched, drop_name=drop_name, action_src?=action_src)
     }, loc="src/sfpages/message_decision_node.pion@stillfail")
     wrap.show(fn() { q_quote_of() is Some(_) }, fn(q_in) {
       q_in
@@ -1754,7 +1759,7 @@ fn decision_question_head_node(parent : view::View, qi : Int, q : () -> core_bus
 
 ///|
 /// Read-only grouped history view for a settled `type: "questions"` card inside `sf::panel_nodes`.
-fn decision_questions_history_node(p : view::View, here : Option[MessageNodeHere], m : () -> sfbase::Message, src? : Option[sfbase::Source], on_before_jump? : Option[() -> Unit]) -> Unit {
+fn decision_questions_history_node(p : view::View, here : Option[MessageNodeHere], m : () -> sfbase::Message, src? : Option[sfbase::Source], on_before_jump? : Option[() -> Unit], action_src? : sfbase::Source) -> Unit {
   let src = match src { Some(x) => x, None => Option::None }
   let before_jump = match on_before_jump { Some(x) => x, None => Option::None }
   let qs = fn() { decision_questions(m()) }
@@ -1802,7 +1807,7 @@ fn decision_questions_history_node(p : view::View, here : Option[MessageNodeHere
         |> ignore
       }
       decision_question_head_node(grp, qi, fn() { item.get().1 }, qi == 0, false, pad_x_override=rail)
-      decision_question_context_and_quote_node(grp, here, m, qi, fn() { item.get().1 }, rail, src=src, history=true, on_before_jump=before_jump)
+      decision_question_context_and_quote_node(grp, here, m, qi, fn() { item.get().1 }, rail, src=src, history=true, on_before_jump=before_jump, action_src?=action_src)
       sf::question_options_rows_node(
         grp,
         fn() { decision_option_tuples(item.get().1.options.items) },
@@ -2006,7 +2011,7 @@ fn q_notes_upsert(entries : Array[(String, String)], qk : String, text : String)
 /// Post `m`'s multi-question card: single-card compact vertical grouped layout inside `ask_glass_card_node`
 /// with zero nested child card borders, inset hairline dividers between question groups, and a single
 /// locked-width primary submit button in `ask_tray_node`.
-fn decision_questions_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, settled : () -> Bool, focus_scope? : view::View) -> Unit {
+fn decision_questions_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, settled : () -> Bool, focus_scope? : view::View, action_src? : sfbase::Source) -> Unit {
   let qs = fn() { decision_questions(m()) }
   let q_keys_of = fn() -> Array[String] { question_draft_keys(qs()) }
   let q_key_at = fn(qi : Int) -> String {
@@ -2357,7 +2362,7 @@ fn decision_questions_node(v : view::View, src : sfbase::Source, here : MessageN
         }
       })
       |> ignore
-      decision_card_header_node(k, Some(here), m, comma, false, true, src=Some(src))
+      decision_card_header_node(k, Some(here), m, comma, false, true, src=Some(src), action_src?=action_src)
       k.box(fn(groups) {
         groups
         .width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail")
@@ -2396,7 +2401,7 @@ fn decision_questions_node(v : view::View, src : sfbase::Source, here : MessageN
             |> ignore
           }, loc="src/sfpages/message_decision_node.pion@stillfail")
           decision_question_head_node(grp, qi_init, q_of, qi_init == 0, comma, qi_of=qi_of)
-          decision_question_context_and_quote_node(grp, Some(here), m, qi_init, q_of, rail_pad, qi_of=qi_of, src=Some(src))
+          decision_question_context_and_quote_node(grp, Some(here), m, qi_init, q_of, rail_pad, qi_of=qi_of, src=Some(src), action_src?=action_src)
           sf::question_options_rows_node(
             grp,
             fn() { decision_option_tuples(q_of().options.items) },
@@ -2551,7 +2556,7 @@ fn decision_questions_node(v : view::View, src : sfbase::Source, here : MessageN
 /// Post `m`'s options in one card, numbered (decision_options', as nodes): as wide as what it says; pressing one
 /// answers with it (`decision.answer`), the one on its way turning as the core's doing says, none pressed meanwhile;
 /// settled, none pressed any more, the one picked checked. In `v`, its room.
-fn decision_options_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message) -> Unit {
+fn decision_options_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, action_src? : sfbase::Source) -> Unit {
   let list = fn() { decision_choices(m()) }
   let settled = fn() { decision_settled(m()) }
   // the one on its way (the core's doing: its option)
@@ -2605,7 +2610,7 @@ fn decision_options_node(v : view::View, src : sfbase::Source, here : MessageNod
       slot.box(fn(r) {
         sf::style_node(r, fn() { sf::ask_card_room_most }, loc="src/sfpages/message_decision_node.pion@stillfail")
         let body = fn(k : view::View) {
-          decision_card_header_node(k, Some(here), m, comma, false, true, src=Some(src))
+          decision_card_header_node(k, Some(here), m, comma, false, true, src=Some(src), action_src?=action_src)
           k.box(fn(opts_box) {
             opts_box
             .width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail")
@@ -2646,7 +2651,7 @@ fn decision_options_node(v : view::View, src : sfbase::Source, here : MessageNod
 /// Post `m`'s multi-select options card (two-zone Liquid Glass: checkbox rows above a hairline-separated
 /// primary submit tray). Draft picks persist per `seq_key` in `option_picks`, freeze during `pick leave`
 /// fade-out, and clear once the open side is disposed after settling.
-fn decision_picks_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, settled : () -> Bool, focus_scope? : view::View) -> Unit {
+fn decision_picks_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, settled : () -> Bool, focus_scope? : view::View, action_src? : sfbase::Source) -> Unit {
   let list = fn() { decision_choices(m()) }
   let tuples = fn() { decision_option_tuples(list()) }
   let key = signals::untracked(fn() { decision_card_key(here, m().seq) })
@@ -2781,7 +2786,7 @@ fn decision_picks_node(v : view::View, src : sfbase::Source, here : MessageNodeH
         }
       })
       |> ignore
-      decision_card_header_node(k, Some(here), m, comma, false, true, src=Some(src))
+      decision_card_header_node(k, Some(here), m, comma, false, true, src=Some(src), action_src?=action_src)
       sf::options_card_node(k, tuples, enabled, fn() { Option::None }, multiple=true, picked=picked_indices, on_toggle=on_toggle, loc="src/sfpages/message_decision_node.pion@stillfail")
       |> ignore
       settings::ask_tray_node(k, words_in=comma, fn(tray) {
@@ -2857,13 +2862,13 @@ fn decision_reply_reset() -> Unit {
 /// felt as something done; turning while it goes, nothing written again meanwhile; none with nothing written). In
 /// `v`, its room. Who may answer and when are the options' (decision_rooms_node shows it only where the chat's thread
 /// can be sent to); once the core says it is settled, how it went comes in its place.
-fn decision_reply_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message) -> Unit {
+fn decision_reply_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, action_src? : sfbase::Source) -> Unit {
   sf::style_node(v, fn() { options_room() }, loc="src/sfpages/message_decision_node.pion@stillfail")
   // (as wide as an agent's card that is written on in a chat may be, 560, never wider than where it is: as wide all the
   // while what is written in it grows; on the ground a post's options' card is on, under the post as they are)
   v.box(fn(r) {
     sf::style_node(r, fn() { sf::ask_card_room_most }, loc="src/sfpages/message_decision_node.pion@stillfail")
-    decision_reply_card_node(r, src, here, m)
+    decision_reply_card_node(r, src, here, m, action_src?=action_src)
   }, loc="src/sfpages/message_decision_node.pion@stillfail")
   |> ignore
 }
@@ -2880,7 +2885,7 @@ fn reply_written(r : sfbase::ChatRef) -> Bool {
 
 ///|
 /// decision_reply_node's card, in `v`.
-fn decision_reply_card_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message) -> Unit {
+fn decision_reply_card_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, action_src? : sfbase::Source) -> Unit {
   // (by the chat's thread whether or not it can be sent to now: what is written stays as its station goes and comes)
   let key = match decision_thread_any(here) {
     Some(thread) => sfbase::seq_key(here.station, thread, signals::untracked(m).seq)
@@ -2936,7 +2941,7 @@ fn decision_reply_card_node(v : view::View, src : sfbase::Source, here : Message
   }
   let body = fn(k : view::View) {
     if comma {
-      decision_card_header_node(k, Some(here), m, true, false, true, src=Some(src))
+      decision_card_header_node(k, Some(here), m, true, false, true, src=Some(src), action_src?=action_src)
       k.box(fn(b) {
         let has_ctx = decision_card_has_header(m())
         let off = fn() { busy() || shut() }
@@ -2965,7 +2970,7 @@ fn decision_reply_card_node(v : view::View, src : sfbase::Source, here : Message
       }, loc="src/sfpages/message_decision_node.pion@stillfail")
       |> ignore
     } else {
-      decision_card_header_node(k, Some(here), m, false, false, false, src=Some(src), pad_x_override=fn() { 24.0 })
+      decision_card_header_node(k, Some(here), m, false, false, false, src=Some(src), pad_x_override=fn() { 24.0 }, action_src?=action_src)
       // Top zone: recessed multiline field concentric with the 26pt card corner (`corner_inset = 8`, `row_corner = 18`),
       // its inner text inset `S4` (16pt) aligning its placeholder to the exact 24pt left rail of `回复` below.
       k.box(fn(b) {

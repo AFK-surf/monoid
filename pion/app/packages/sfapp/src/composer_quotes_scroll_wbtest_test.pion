@@ -245,7 +245,7 @@ test "composer quotes auto-scroll: adding a quote while scrolled to top brings t
   if !(quotes.length() == 9) {
     panic("expected 9 quotes, got \{quotes.length()}")
   }
-  let last_comment = settings::text(Some(quotes[8]), "comment")
+  let last_comment = quotes[8].comment
   if !(last_comment == "第九条说明") {
     panic("expected comment typed into quote 9, got \{last_comment}")
   }
@@ -348,7 +348,7 @@ test "composer quotes leave above: removing an off-screen top quote while scroll
     panic("expected quote 9 visible at the bottom when 9 quotes overflow")
   }
   let w = sfbase::writing(src, "ws1/st1:s-c1")
-  let first_id = settings::text(Some(w.quotes.get()[0]), "id")
+  let first_id = w.quotes.get()[0].id
   sfbase::writing_unquote(src, w, first_id)
   // (each frame drawn on to rest: a height jumping in one frame fails the Tester as it is drawn)
   t.run_shown(sf::leave_ms + ui::move_most_ms)
@@ -381,7 +381,7 @@ test "composer quotes grow: a focused quote's comment grown to 4 lines in an ove
     t.type_text(s)
     t.run_for(ui::move_most_ms)
   }
-  let comment = settings::text(Some(sfbase::writing(src, "ws1/st1:s-c1").quotes.get()[8]), "comment")
+  let comment = sfbase::writing(src, "ws1/st1:s-c1").quotes.get()[8].comment
   if !(comment == "一行说明\n二行说明\n三行说明\n四行说明") {
     panic("expected 4-line comment in quote 9, got \{comment}")
   }
@@ -560,7 +560,7 @@ test "a picture waiting in the composer is concentric with it, in either look" {
     let w = sfbase::writing(made(), "ws1/st1:s-c1")
     sfbase::writing_add(made(), w, "ws1/st1", "新图片.png", png_head())
     t.run_for(ui::move_most_ms)
-    let picture = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writing_pictures, settings::text(Some(w.files.get()[0]), "id")))
+    let picture = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writing_pictures, w.files.get()[0].id))
     let images = collections::arr_filter(t.drawn_instances(), fn(a) { a[5] == 4.0 && t.image_src(a[20].to_int()) == picture })
     if images.length() == 0 {
       sf::set_comma_look(false)

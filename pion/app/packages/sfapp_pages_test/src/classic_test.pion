@@ -427,7 +427,7 @@ test "classic stopOnEmpty and escStop: attachments, quotes, and IME composition 
   sfbase::writing_attach(src, w, [codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("a.txt")), ("path", codec::Json::String("/tmp/a.txt")), ("size", codec::Json::Number(12.0, Option::None))]))])
   t.run_for(ui::move_most_ms)
   cl_must(t.query(.Button, label="停止当前任务") is Option::None, "attachment reverts stop button to send")
-  let fid = settings::text(Some(w.files.get()[0]), "id")
+  let fid = w.files.get()[0].id
   sfbase::writing_remove(src, w, fid)
   t.run_for(ui::move_most_ms)
   cl_must(t.query(.Button, label="停止当前任务") is Some(_), "removing attachment restores stop button")
@@ -435,7 +435,7 @@ test "classic stopOnEmpty and escStop: attachments, quotes, and IME composition 
   sfbase::writing_quote(src, w, codec::Json::Object(collections::ordered_map_from_array([("author", codec::Json::String("林")), ("text", codec::Json::String("引用片段")), ("comment", codec::Json::String("")), ("ts", codec::Json::String("1")), ("role", codec::Json::String("person"))])))
   t.run_for(ui::move_most_ms)
   cl_must(t.query(.Button, label="停止当前任务") is Option::None, "quote reverts stop button to send")
-  let qid = settings::text(Some(w.quotes.get()[0]), "id")
+  let qid = w.quotes.get()[0].id
   sfbase::writing_unquote(src, w, qid)
   t.run_for(ui::move_most_ms)
   cl_must(t.query(.Button, label="停止当前任务") is Some(_), "removing quote restores stop button")

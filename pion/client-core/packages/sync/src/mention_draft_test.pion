@@ -132,12 +132,12 @@ test "mention_draft: content revisions track edits without blocking take" {
   let _ = xs_call(core, 2, "composer.error", "{\"key\":\"" + key + "\",\"error\":\"temp\"}")
   let _ = xs_call(core, 3, "composer.starting", "{\"key\":\"" + key + "\",\"starting\":true}")
   let _ = xs_call(core, 4, "composer.recall", "{\"key\":\"" + key + "\",\"edits\":{\"s:1\":\"edited\"}}")
-  let view_after_meta = core.composers.value(key)
+  let view_after_meta = cv_json(core.composers.value(key))
   md_must(md_int(view_after_meta, "contentRev") == rev1, "meta updates must not bump contentRev")
 
   // Content change (quote) DOES advance contentRev
   let _ = xs_call(core, 5, "composer.quote", "{\"key\":\"" + key + "\",\"id\":\"q1\",\"quote\":{\"author\":\"a\",\"text\":\"hi\"}}")
-  let rev2 = md_int(core.composers.value(key), "contentRev")
+  let rev2 = md_int(cv_json(core.composers.value(key)), "contentRev")
   md_must(rev2 == rev1 + 1, "quote must advance contentRev")
 
   let stale_take = xs_call(core, 7, "composer.take", base_codec::json_stringify(base_codec::json_obj([
@@ -148,7 +148,7 @@ test "mention_draft: content revisions track edits without blocking take" {
   ])))
   guard ok_value(stale_take) is Some(taken) else { panic("old revision blocked take") }
   md_must(md_str(taken, "text").contains("check [Ext]"), "take returns current words")
-  md_must(md_str(core.composers.value(key), "text") == "", "draft cleared")
+  md_must(md_str(cv_json(core.composers.value(key)), "text") == "", "draft cleared")
 }
 
 test "mention_draft: legacy drafts expand only on take and serialized drafts keep literals" {
@@ -167,7 +167,7 @@ test "mention_draft: legacy drafts expand only on take and serialized drafts kee
   let _ = store::put_draft(core.db, st_a, chat, legacy_raw)
 
   // Opening/projecting shows migrated serialized text WITHOUT rewriting SQLite
-  let view1 = core.composers.value(key)
+  let view1 = cv_json(core.composers.value(key))
   md_must(md_str(view1, "text") == "see [Alpha](" + link_a + ") and @[Missing]", "read-only legacy projection: " + md_str(view1, "text"))
   md_must(md_int(view1, "encoding") == 0, "still marked legacy until written")
   let disk_before = match store::get_draft(core.db, st_a, chat) { sql::SqlResult::Ok(Some(row)) => row.json; _ => "" }
@@ -192,13 +192,13 @@ test "mention_draft: legacy drafts expand only on take and serialized drafts kee
     ("encoding", base_codec::json_int(1)),
   ])))
   // And the new encoding:1 draft keeps literal @[Alpha] unexpanded
-  md_must(md_str(core.composers.value(key), "text") == "new window edit literal @[Alpha]", "encoding:1 draft never touches legacy table")
+  md_must(md_str(cv_json(core.composers.value(key)), "text") == "new window edit literal @[Alpha]", "encoding:1 draft never touches legacy table")
 
   // Old app edits & saves again (writes without encoding), then upgrades to new app
   let key2 = st_a + ":chat-reupgrade"
   let old_app_raw = "{\"text\":\"re-edited @[Alpha]\",\"quotes\":[],\"files\":[],\"id\":\"d-re\"}"
   let _ = store::put_draft(core.db, st_a, "chat-reupgrade", old_app_raw)
-  let view2 = core.composers.value(key2)
+  let view2 = cv_json(core.composers.value(key2))
   md_must(md_str(view2, "text") == "re-edited [Alpha](" + link_a + ")", "old app re-save migrates on upgrade")
   let mig_ok = ok_value(xs_call(core, 12, "composer.text", base_codec::json_stringify(base_codec::json_obj([
     ("key", base_codec::json_str(key2)),
@@ -261,7 +261,7 @@ test "mention_draft: board draft encoding:1 and visible<4000 serialized>4000 ref
     ("encoding", base_codec::json_int(1)),
   ]))))
   md_must(comp_ok.is_some(), "local composer draft accepts serialized > 4000")
-  md_must(md_str(core.composers.value(comp_key), "text") == long_serialized, "local draft never truncates")
+  md_must(md_str(cv_json(core.composers.value(comp_key)), "text") == long_serialized, "local draft never truncates")
 
   // Board draft sync rejects > 4000 UTF-16 explicitly
   let too_long_raw = base_codec::json_obj([

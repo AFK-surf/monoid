@@ -1756,7 +1756,7 @@ test "an iPhone Duo upright: a picture waiting in the composer, rounder than a c
 
       let corner = box.radii.3
       if !(corner > sf::card_corner) { panic("assertion failed at duo_wbtest.mbt:1665: \{dmath::format_double_shortest(corner)}") }
-      let picture = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writing_pictures, settings::text(Some(w.files.get()[0]), "id")))
+      let picture = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writing_pictures, w.files.get()[0].id))
       let clips = t.drawn_image_clips()
       let shown = collections::arr_filter(collections::arr_mapi(collections::arr_filter(t.drawn_instances(), fn(a) { a[5] == 4.0 }), fn(k, a) { (a, clips[k]) }), fn(p) {
         t.image_src(p.0[20].to_int()) == picture

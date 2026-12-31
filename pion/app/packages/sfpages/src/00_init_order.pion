@@ -5285,9 +5285,14 @@ fn standing_row_narrow() -> ui::Style {
   css_kept("row w=Full gap=S2 align=ABaseline")
 }
 
-/// The same as a card, no wider than the chats opened from this one stand in.
+/// The same as a card, no wider than the chats opened from this one stand in: all of it where the list is narrow, else its
+/// words alone, its mark in the margin as ever.
 fn standing_card() -> ui::Style {
   style_kept("standing_card", fn() { ui::css("row w=Full gap=S2 align=ABaseline p=S3").then(ui::style(max_w=.Fixed(opened_card_max_w))) })
+}
+
+fn standing_card_words() -> ui::Style {
+  style_kept("standing_card_words", fn() { ui::css("p=S3").then(ui::style(w=sf::grow, max_w=.Fixed(opened_card_max_w))) })
 }
 
 /// The room a card of the chat's own is in the middle of. Along a row: in a column, w=Full stretches from the left even at

@@ -366,7 +366,7 @@ fn ChromeHost::account_pool_x11(self : ChromeHost, w : World, s : Scope, home : 
   let run_dir = data_root + "/browser/pool-x11-" + self.account_seq.to_string() + "-" + suffix
   let own = LoginPageAsk::{..ask,home}
   spawn(s,fn() -> Unit { run_pool_x11(w,s,own,data_root,binary,run_dir,browser,ready,done,engine=engine) })
-  match ready.recv_timeout(30000L) {
+  match ready.recv_timeout(X11_POOL_READY_TIMEOUT_MS) {
     Ok(Some(Ok(screen))) => {
       acct.target = screen.slice(8,screen.length())
       Ok(screen)

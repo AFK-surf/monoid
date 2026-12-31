@@ -277,6 +277,35 @@ test "questions_card: per-question quote resolution, multi-round edit merge, cro
   ) { Ok(j) => j; Err(e) => panic(e) }
   debug_assert(validate_and_serialize_card(single_opt, data=f.dir) is Err(_), "single-question optional card must be rejected")
 
+  // Message-level quotes resolution -> external fallback (before DROP TABLE thread_sessions):
+  // - same ts with two distinct explicit excerpts keeps both (2)
+  // - same ts with identical normalized explicit excerpts keeps one (1)
+  // - two bare ts refs keep one (1)
+  aq_insert_msg(f.db, 1L, 14L, "10.2", "agent", "s-a", "网页 今天 发布，然后桌面 等下周再上线。")
+  let two_distinct_raw = app_json("[{\"ts\":\"10.2\",\"text\":\"网页 今天 发布\"},{\"ts\":\"10.2\",\"text\":\"桌面 等下周\"}]")
+  let two_distinct_res = match resolve_agent_quotes_in_tx(f.db, 1L, two_distinct_raw, data=f.dir) {
+    Ok(Some(s)) => s
+    other => panic("expected Some for two distinct excerpts: " + match other { Err(e) => e; Ok(None) => "none"; Ok(Some(s)) => s })
+  }
+  let two_ext = external_quotes_fallback(ConnectPostJob::{
+    ..fpr_post_job(f.dir, f.key, "slack-1", "ws1", 1L, "C777", Some("1700.5"), "C777/1700.5", "Summary:"),
+    is_slack: true,
+    quotes_raw: Some(two_distinct_res),
+  })
+  debug_assert(two_ext.text.contains("网页 今天 发布") && two_ext.text.contains("桌面 等下周"), "message quotes keep both distinct excerpts on same ts: " + two_ext.text)
+  let two_same_raw = app_json("[{\"ts\":\"10.2\",\"text\":\"网页 今天 发布\"},{\"ts\":\"10.2\",\"text\":\"网页  今天 发布\"}]")
+  let two_same_res = match resolve_agent_quotes_in_tx(f.db, 1L, two_same_raw, data=f.dir) {
+    Ok(Some(s)) => s
+    other => panic("expected Some for duplicate normalized excerpts: " + match other { Err(e) => e; Ok(None) => "none"; Ok(Some(s)) => s })
+  }
+  debug_assert(match base_codec::json_parse(two_same_res) { Ok(Arr(xs)) => xs.length() == 1; _ => false }, "duplicate normalized explicit excerpts deduped to 1: " + two_same_res)
+  let two_bare_raw = app_json("[\"10.2\",\"10.2\"]")
+  let two_bare_res = match resolve_agent_quotes_in_tx(f.db, 1L, two_bare_raw, data=f.dir) {
+    Ok(Some(s)) => s
+    other => panic("expected Some for two bare ts: " + match other { Err(e) => e; Ok(None) => "none"; Ok(Some(s)) => s })
+  }
+  debug_assert(match base_codec::json_parse(two_bare_res) { Ok(Arr(xs)) => xs.length() == 1; _ => false }, "two bare ts refs deduped to 1: " + two_bare_res)
+
   // DB error during second question quote resolution (missing thread_sessions table) must propagate Err, never swallow.
   let two_q = match base_codec::json_parse(
     "{\"type\":\"questions\",\"questions\":[" +
@@ -309,5 +338,39 @@ test "questions_card: per-question quote resolution, multi-round edit merge, cro
   }
   let ext_fenced_out = external_questions_fallback(w, ext_fenced_job)
   debug_assert(ext_fenced_out.text.contains("       run()"), "R9 Item #8: fenced code indentation preserved in external fallback: " + ext_fenced_out.text)
+
+  // Step 3 P2: external quote deduplication uses (ts, normalized excerpt), never ts alone.
+  let dedup_card =
+  "{\"type\":\"questions\",\"title\":\"Release\"," +
+  "\"quote\":{\"ts\":\"10.1\",\"author\":\"Agent\",\"text\":\"网页   今天\\n发布\"}," +
+  "\"questions\":[" +
+  "{\"question\":\"Web?\",\"quote\":{\"ts\":\"10.1\",\"author\":\"Agent\",\"text\":\"网页\\t今天 发布\"},\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]}," +
+  "{\"question\":\"Desktop?\",\"quote\":{\"ts\":\"10.1\",\"author\":\"Agent\",\"text\":\"桌面 等下周\"},\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]}," +
+  "{\"question\":\"Web again?\",\"quote\":{\"ts\":\"10.1\",\"author\":\"Agent\",\"text\":\"网页 今天 发布\"},\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]}," +
+  "{\"question\":\"Repeat desktop?\",\"quote\":{\"ts\":\"10.1\",\"author\":\"Agent\",\"text\":\"桌面  等下周\"},\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]}" +
+  "]}"
+  let dedup_job = ConnectPostJob::{
+    ..fpr_post_job(f.dir, f.key, "slack-1", "ws1", 1L, "C777", Some("1700.3"), "C777/1700.3", "Decisions:"),
+    quotes_raw: Some("[{\"ts\":\"10.1\",\"author\":\"Agent\",\"text\":\"网页 今天 发布\"}]"),
+    card_raw: Some(dedup_card),
+    slack_card_raw: Some(dedup_card),
+  }
+  let dedup_out = external_questions_fallback(w, dedup_job)
+  let dedup_full = external_quotes_prefix(dedup_job.quotes_raw) + "\n\n" + dedup_out.text
+  debug_assert(dedup_full.split("网页").length() == 2, "same ts + same normalized excerpt emitted only once across quotes_raw/card/questions: " + dedup_full)
+  debug_assert(dedup_out.text.split("桌面").length() == 2, "same ts + different excerpt preserved once (total 2 distinct excerpts for ts=10.1): " + dedup_out.text)
+  debug_assert(!dedup_out.text.contains("网页   今天"), "card.quote duplicating quotes_raw excerpt suppressed: " + dedup_out.text)
+  // Empty-ts quotes must never collide or get dropped.
+  let no_ts_card =
+  "{\"type\":\"questions\",\"questions\":[" +
+  "{\"question\":\"A?\",\"quote\":{\"ts\":\"\",\"author\":\"Agent\",\"text\":\"无时间戳片段\"},\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]}," +
+  "{\"question\":\"B?\",\"quote\":{\"ts\":\"\",\"author\":\"Agent\",\"text\":\"无时间戳片段\"},\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]}" +
+  "]}"
+  let no_ts_out = external_questions_fallback(w, ConnectPostJob::{
+    ..fpr_post_job(f.dir, f.key, "slack-1", "ws1", 1L, "C777", Some("1700.4"), "C777/1700.4", "Decisions:"),
+    card_raw: Some(no_ts_card),
+    slack_card_raw: Some(no_ts_card),
+  })
+  debug_assert(no_ts_out.text.split("无时间戳片段").length() == 3, "empty ts quotes never deduplicated away: " + no_ts_out.text)
   f.end()
 }

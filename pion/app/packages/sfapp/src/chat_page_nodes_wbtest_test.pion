@@ -1487,7 +1487,7 @@ fn composer_field(t : ui::Tester) -> Option[(Double, Double, Double, Double)] {
 fn draft_files() -> String {
 
   collections::arr_map(collections::opt_map(collections::ordered_map_get_mapkey(sfbase::writings, "ws1/st1:s-c1"), fn(d) { d.files.get() })
-    .unwrap_or([]), fn(f) { settings::text(Some(f), "name") + "/" + settings::text(settings::field(Some(f), "ref"), "mode") })
+    .unwrap_or([]), fn(f) { f.name + "/" + (match f.file_ref { Some(r) => r.mode; Option::None => "" }) })
   .join(" ")
 }
 

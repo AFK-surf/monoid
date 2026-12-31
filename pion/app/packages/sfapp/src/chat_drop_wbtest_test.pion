@@ -86,9 +86,9 @@ test "a file from this machine's file manager dropped on the chat goes into its 
   let files = collections::opt_map(collections::ordered_map_get_mapkey(sfbase::writings, "ws1/st1:s-c1"), fn(d) { d.files.get() }).unwrap_or([])
   if !(files.length() == 1) { panic("assert_eq failed at chat_drop_wbtest.mbt:72: \{repr_array(collections::arr_map(collections::arr_map(calls, fn(m) { m.name }), fn(e) { utf16::debug_quote(e) }))}") }
   let one = files[0]
-  if !(settings::text(Some(one), "name") == "报告.pdf") { panic("assert_eq failed at chat_drop_wbtest.mbt:74") }
-  if !(settings::text(settings::field(Some(one), "ref"), "mode") == "path") { panic("assert_eq failed at chat_drop_wbtest.mbt:75") }
-  if !(settings::text(settings::field(Some(one), "ref"), "path") == "/Users/lin/报告.pdf") { panic("assert_eq failed at chat_drop_wbtest.mbt:76") }
-  if !(settings::text(settings::field(Some(one), "ref"), "station") == "ws1/st1") { panic("assert_eq failed at chat_drop_wbtest.mbt:77") }
+  if !(one.name == "报告.pdf") { panic("assert_eq failed at chat_drop_wbtest.mbt:74") }
+  if !((match one.file_ref { Some(r) => r.mode; Option::None => "" }) == "path") { panic("assert_eq failed at chat_drop_wbtest.mbt:75") }
+  if !((match one.file_ref { Some(r) => r.path; Option::None => "" }) == "/Users/lin/报告.pdf") { panic("assert_eq failed at chat_drop_wbtest.mbt:76") }
+  if !((match one.file_ref { Some(r) => r.station; Option::None => "" }) == "ws1/st1") { panic("assert_eq failed at chat_drop_wbtest.mbt:77") }
   sfbase::machine_here.v = Option::None
 }

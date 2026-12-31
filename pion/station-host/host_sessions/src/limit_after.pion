@@ -18,6 +18,30 @@ struct LimitCheck {
 
 let LIMIT_CHECK_MOST_MS : Int64 = 60000L
 
+// What `limit:<model>: <what the runtime said>` names and says.
+fn limit_parts(said : String) -> (String, String) {
+  let rest = said.slice("limit:".length(), said.length())
+  let end = rest.index_of(": ")
+  if end < 0 { (rest.trim(), "") } else { (rest.slice(0, end), rest.slice(end + 2, rest.length()).trim()) }
+}
+
+// The chat of `key`, whose last turn `turn` ended so (`detail`), told that it goes on by itself as its account's allowance
+// is back, no other account having it (重新分配账号): it is a turn that met its limit from here on (`rate_limit:`), so its
+// wait is armed, kept over a restart, shown and stopped as any such turn's.
+fn limit_waited_for(w : World, db : sql_db::Db, owner : TurnOwner, key : String, turn : String, detail : String, now_ms : Int64) -> Result[Unit, String] {
+  let at = match plan_rate_limit_wait(db, owner, key, turn, now_ms, w_opt=Some(w)) { Some(ms) => ms; None => return Ok(()) }
+  let unread = detail.ends_with(WORDS_UNREAD)
+  let (model, words) = limit_parts(if unread { detail.slice(0, detail.length() - WORDS_UNREAD.length()) } else { detail })
+  let met = encode_rate_limit_detail("rate_limit: " + (if words != "" { words } else { model }), Some(RateLimitFailureMeta::{ ..RateLimitFailureMeta::empty(), retry_at: Some(at) }), unread~)
+  match db.run_outflow_session("UPDATE turns SET detail=?3 WHERE id=?1 AND session_key=?2 AND outcome='failed' AND ended_at IS NOT NULL", [base_codec::json_str(turn), base_codec::json_str(key), base_codec::json_str(met)], key) {
+    Ok(n) if n > 0 => told_session(owner, key)
+    Ok(_) => return Ok(())
+    Err(err) => return Err(err.message)
+  }
+  arm_waiting_after_turn(db, owner, key, turn, owner.mono_ms(), w_opt=Some(w), now_wall_ms=now_ms, planned_retry_at=Some(at))
+  Ok(())
+}
+
 // Whether the end of `turn` waits for its account's allowance, asked by `ask` (`quota_again`).
 fn limit_asked(owner : TurnOwner, key : String, turn : String, error : Option[String], fail_kind : TurnFailKind, now_mono_ms : Int64, ask : (String) -> Option[Bool]) -> Bool {
   let run = match owner.active.get(key) { Some(r) if r.turn == turn && !r.compact => r; _ => return false }

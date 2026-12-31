@@ -67,9 +67,9 @@ test "b6e1a composer 16/56: board_task_files_are_kept_separately_from_each_other
     None
   })
   let (again, _, other, _) = b6e1a_cm_open(rt, sim, kept, net2, "cm-16")
-  b6e1a_cm_must(present::cj_arr(again.composers.value(first), "files").length() == 1 && b6e1a_cm_str(present::cj_arr(again.composers.value(first), "files")[0], "name") == "one.png", "first board draft")
-  b6e1a_cm_must(present::cj_arr(again.composers.value(second), "files").length() == 1 && b6e1a_cm_str(present::cj_arr(again.composers.value(second), "files")[0], "name") == "two.png", "second board draft")
-  b6e1a_cm_must(present::cj_arr(again.composers.value("new:" + CH_WS), "files").length() == 0 && b6e1a_cm_str(again.composers.value("new:" + CH_WS), "text") == "ordinary new chat", "ordinary new chat isolated")
+  b6e1a_cm_must(present::cj_arr(cv_json(again.composers.value(first)), "files").length() == 1 && b6e1a_cm_str(present::cj_arr(cv_json(again.composers.value(first)), "files")[0], "name") == "one.png", "first board draft")
+  b6e1a_cm_must(present::cj_arr(cv_json(again.composers.value(second)), "files").length() == 1 && b6e1a_cm_str(present::cj_arr(cv_json(again.composers.value(second)), "files")[0], "name") == "two.png", "second board draft")
+  b6e1a_cm_must(present::cj_arr(cv_json(again.composers.value("new:" + CH_WS)), "files").length() == 0 && b6e1a_cm_str(cv_json(again.composers.value("new:" + CH_WS)), "text") == "ordinary new chat", "ordinary new chat isolated")
 
   let taken = b6e1a_cm_ok(again, "{\"id\":201,\"call\":\"composer.take\",\"params\":{\"key\":\"" + first + "\",\"station\":\"" + other + "\"}}")
   b6e1a_cm_must(present::cj_arr(taken, "uploads").length() == 1, "board-1 taken")
@@ -82,7 +82,7 @@ test "b6e1a composer 16/56: board_task_files_are_kept_separately_from_each_other
   })
   b6e1a_cm_settle(rt)
   b6e1a_cm_must(up_paths == ["/u/one.png"] && went == ["other one"], "board-1 uploaded")
-  b6e1a_cm_must(present::cj_arr(again.composers.value(second), "files").length() == 1, "board-2 untouched")
+  b6e1a_cm_must(present::cj_arr(cv_json(again.composers.value(second)), "files").length() == 1, "board-2 untouched")
 }
 
 test "b6e1a composer 17/56: a_drafts_pictures_kept_as_the_app_ended_are_read_from_the_device_waiting_or_up" {
@@ -114,8 +114,8 @@ test "b6e1a composer 17/56: a_drafts_pictures_kept_as_the_app_ended_are_read_fro
 
   let net2 = B6CmNet::new()
   let (again, st2, _, _) = b6e1a_cm_open(rt, sim, kept, net2, "cm-17")
-  let w_id = b6e1a_cm_str(present::cj_arr(again.composers.value("new:" + CH_WS), "files")[0], "id")
-  let k_fs = present::cj_arr(again.composers.value(st2 + ":k"), "files")
+  let w_id = b6e1a_cm_str(present::cj_arr(cv_json(again.composers.value("new:" + CH_WS)), "files")[0], "id")
+  let k_fs = present::cj_arr(cv_json(again.composers.value(st2 + ":k")), "files")
   let u_id = b6e1a_cm_str(k_fs[0], "id")
   let n_id = b6e1a_cm_str(k_fs[1], "id")
 
@@ -159,7 +159,7 @@ test "b6e1a composer 18/56: a_made_chats_pending_draft_survives_restart_and_stay
 
   let net2 = B6CmNet::new()
   let (again, _, _, _) = b6e1a_cm_open(rt, sim, kept, net2, "cm-18")
-  let restored = again.composers.value(key)
+  let restored = cv_json(again.composers.value(key))
   b6e1a_cm_must(b6e1a_cm_str(restored, "text") == "还没发送" && present::cj_arr(restored, "quotes").length() == 1 && present::cj_arr(restored, "files").length() == 1, "restored on made key")
   let sent = b6e1a_cm_ok(again, "{\"id\":101,\"call\":\"composer.take\",\"params\":{\"key\":\"" + key + "\"}}")
   b6e1a_cm_must(b6e1a_cm_str(sent, "text") == "还没发送" && present::cj_arr(sent, "attachments").length() == 1, "taken from made key")
@@ -170,7 +170,7 @@ test "b6e1a composer 18/56: a_made_chats_pending_draft_survives_restart_and_stay
   let net3 = B6CmNet::new()
   let (third, _, _, _) = b6e1a_cm_open(rt, sim, kept, net3, "cm-18")
   for k in [key, st + ":" + pend] {
-    let cl = third.composers.value(k)
+    let cl = cv_json(third.composers.value(k))
     b6e1a_cm_must(b6e1a_cm_str(cl, "text") == "" && present::cj_arr(cl, "quotes").length() == 0 && present::cj_arr(cl, "files").length() == 0 && !present::cj_true(cl, "ready"), "stays cleared on " + k)
   }
 }
@@ -197,10 +197,10 @@ test "b6e1a composer 19/56: a_canonical_draft_wins_over_its_old_pending_draft_wi
 
   let net2 = B6CmNet::new()
   let (again, _, _, _) = b6e1a_cm_open(rt, sim, kept, net2, "cm-19")
-  b6e1a_cm_must(b6e1a_cm_str(again.composers.value(st + ":" + pend), "text") == "接着写的草稿", "pending resolves canonical")
-  b6e1a_cm_must(b6e1a_cm_str(again.composers.value(st + ":ember:made"), "text") == "接着写的草稿", "canonical wins")
-  b6e1a_cm_must(b6e1a_cm_str(again.composers.value(other + ":ember:made"), "text") == "另一台 station 的草稿", "other station isolated")
-  b6e1a_cm_must(b6e1a_cm_str(again.composers.value(other + ":" + pend), "text") == "", "other station pending empty")
+  b6e1a_cm_must(b6e1a_cm_str(cv_json(again.composers.value(st + ":" + pend)), "text") == "接着写的草稿", "pending resolves canonical")
+  b6e1a_cm_must(b6e1a_cm_str(cv_json(again.composers.value(st + ":ember:made")), "text") == "接着写的草稿", "canonical wins")
+  b6e1a_cm_must(b6e1a_cm_str(cv_json(again.composers.value(other + ":ember:made")), "text") == "另一台 station 的草稿", "other station isolated")
+  b6e1a_cm_must(b6e1a_cm_str(cv_json(again.composers.value(other + ":" + pend)), "text") == "", "other station pending empty")
 }
 
 test "b6e1a composer 20/56: a_pending_and_made_composer_share_live_edits_upload_completion_and_a_draft_after_restart" {
@@ -246,7 +246,7 @@ test "b6e1a composer 20/56: a_pending_and_made_composer_share_live_edits_upload_
   let _ = rt.run_ready()
   core.stop()
   let (again, _, _, _) = b6e1a_cm_open(rt, sim, kept, B6CmNet::new(), "cm-20")
-  let rest = again.composers.value(key)
+  let rest = cv_json(again.composers.value(key))
   b6e1a_cm_must(b6e1a_cm_str(rest, "text") == "创建完成后继续写" && present::cj_arr(rest, "files").length() == 1, "restored after restart")
 }
 

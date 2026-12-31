@@ -220,7 +220,7 @@ test "composer: a draft whose write or delete failed stays to be saved again, sa
   sim_db.fail_sql_contains = ""
   mgr.flush_draft_saves()
   b10a_must(sim_db.drafts.get("st1:c-1").is_none(), "deleted once it could be")
-  b10a_must(match base_codec::json_get(mgr.value(key), "ready") { Some(base_codec::Json::Bool(false)) => true; _ => false }, "full-width spaces alone: nothing to send")
+  b10a_must(!mgr.value(key).ready, "full-width spaces alone: nothing to send")
 }
 
 test "pending: a chat not asked for (its station down) is given up from its row as one that failed is" {

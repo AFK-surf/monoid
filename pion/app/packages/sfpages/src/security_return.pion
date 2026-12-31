@@ -61,11 +61,12 @@ fn request_state(r : sfbase::SecurityReturn, value : Option[codec::Json], statio
   }
   if value is None { return .ReturnChecking }
   if r.kind == "rig" {
-    for rig in settings::items(value, "rigs") {
-      for row in settings::items(Some(rig), "requests") {
-        if matches(row) {
-          if settings::text(Some(row), "status") != "pending" { return .ReturnGone }
-          if settings::field(Some(rig), "reached") is Some(codec::Json::False) { return .ReturnOffline }
+    guard sfbase::rigs_view_of(value) is Some(v) else { return .ReturnGone }
+    for rig in v.rigs.items {
+      for row in rig.requests.items {
+        if row.id == r.request && row.station == r.station && (row.session == "" || row.session == r.chat.session) {
+          if row.status != "pending" { return .ReturnGone }
+          if rig.reached == Some(false) { return .ReturnOffline }
           return if online { .ReturnPending } else { .ReturnChecking }
         }
       }

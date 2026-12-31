@@ -116,7 +116,7 @@ impl collections::MapKey for LettersRow {
 /// files kept by the chat's sessions; a chat's title pressed opened as a link in it is. Its tips in `tips`. The same in
 /// the letters' sheet over the chat (sfapp's letters_node), `panel`: in a panel's body, its rows reaching across it and
 /// their words on its words' line, its list the panel's (@sf.panel_list_node).
-pub fn letters_tab_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, thread : Double, view : () -> sfbase::ChatView, tips : sf::TipLayer, panel? : Bool) -> Unit {
+pub fn letters_tab_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, thread : Double, view : () -> sfbase::ChatView, tips : sf::TipLayer, panel? : Bool, action_src? : sfbase::Source) -> Unit {
   let panel = match panel { Some(x) => x, None => false }
 
   let key = sfpages::chat_key(r)
@@ -166,7 +166,7 @@ pub fn letters_tab_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRe
         // (another opened, or back to the list: a list of its own, from its top)
         p.pick(fn() { opened.get() }, fn(q, at) {
           q.grow(.Is(1.0), loc="src/sfdesk/letters.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/letters.pion@stillfail") |> ignore
-          letters_list_node(q, src, r, view, tips, value, chats, chat_of, at, panel)
+          letters_list_node(q, src, r, view, tips, value, chats, chat_of, at, panel, action_src?=action_src)
         }, loc="src/sfdesk/letters.pion@stillfail")
       }
     }
@@ -177,7 +177,7 @@ pub fn letters_tab_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRe
 /// Chat `r`'s letters' list in `q` (letters_tab_node's), `at` the chat opened ("" none): the chats it wrote with, or
 /// that one's head and its letters; more to come at its foot while not all of it is read. Laid out by the room it is
 /// given (its letters' width).
-fn letters_list_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, view : () -> sfbase::ChatView, tips : sf::TipLayer, value : () -> Option[codec::Json], chats : () -> Array[sfbase::LetterChat], chat_of : (String) -> Option[sfbase::LetterChat], at : String, panel : Bool) -> Unit {
+fn letters_list_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, view : () -> sfbase::ChatView, tips : sf::TipLayer, value : () -> Option[codec::Json], chats : () -> Array[sfbase::LetterChat], chat_of : (String) -> Option[sfbase::LetterChat], at : String, panel : Bool, action_src? : sfbase::Source) -> Unit {
   let key = sfpages::chat_key(r)
   let count = fn() {
     match chat_of(at) {
@@ -236,7 +236,7 @@ fn letters_list_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
             Some(m) =>
             row.box(fn(s) {
               sf::style_node(s, fn() { letters_message_panel().then(sf::panel_words_in_node(s)) }, loc="src/sfdesk/letters.pion@stillfail")
-              sfpages::message_static_node(s, src, here, "letters/" + at + "/" + i.to_string(), m, opened, copied)
+              sfpages::message_static_node(s, src, here, "letters/" + at + "/" + i.to_string(), m, opened, copied, action_src?=action_src)
             }, loc="src/sfdesk/letters.pion@stillfail")
             |> ignore
             Option::None => ()
@@ -291,7 +291,7 @@ fn letters_list_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
           Some(m) =>
           row.box(fn(s) {
             sf::style_node(s, fn() { letters_message() }, loc="src/sfdesk/letters.pion@stillfail")
-            sfpages::message_static_node(s, src, here, "letters/" + at + "/" + i.to_string(), m, opened, copied)
+            sfpages::message_static_node(s, src, here, "letters/" + at + "/" + i.to_string(), m, opened, copied, action_src?=action_src)
           }, loc="src/sfdesk/letters.pion@stillfail")
           |> ignore
           Option::None => ()

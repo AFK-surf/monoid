@@ -149,7 +149,7 @@ fn open_add_station(core : Core, here : Here, known : Array[String], existing? :
   let from = match from { Some(x) => x, None => .Unanchored }
   let ways = match ways { Some(x) => x, None => false }
 
-  let known = ({ let at = []; for e in known { at.push(e) }; for item in collections::arr_map(rigs_listed(core, here), fn(r) { text(Some(r), "id") }) { at.push(item) }; at })
+  let known = ({ let at = []; for e in known { at.push(e) }; for item in collections::arr_map(rigs_listed(core, here), fn(r) { r.id }) { at.push(item) }; at })
   let manager = manager_of(core, here) == Some(true)
   if existing {
     let flow = adding_new(known, tasks=tasks, workspace=here.workspace)
@@ -253,15 +253,16 @@ fn clear_way_state(flow : Adding) -> Unit {
 
 ///|
 /// Unattended one-time command step body (used both as a standalone root panel and pushed via `sf::panel_go_nodes`).
+fn rig_second_device_shown(core : Core, here : Here, flow : Adding) -> Bool {
+  if !flow.tasks.get() { return false }
+  match rigs_view_now(core, here) { Some(r) => r.personal == "member" && suggest_second_device(here.sub, r.own_device_count.unwrap_or(0L).to_int()); None => false }
+}
+
 fn manual_station_body(v : view::View, core : Core, here : Here, manager : Bool, flow : Adding, close : () -> Unit) -> Unit {
   flow.reshape.v = fn() { sf::panel_reshaped_node(v) }
   v.owns(fn() { flow.reshape.v = fn() { () } }) |> ignore
-  v.reacts(at_start=false, fn() { station_joined(core, here, flow) is Some(_) }, fn(_) { sf::panel_reshaped_node(v) }) |> ignore
-  v.show(fn() {
-    if !flow.tasks.get() { return false }
-    let rigs = (core.topic)("rigs", collections::ordered_map_from_array([("workspace", str(here.workspace))])).get().value
-    text(rigs, "personal") == "member" && suggest_second_device(here.sub, number(rigs, "ownDeviceCount").to_int())
-  }, fn(n) {
+  v.reacts(at_start=false, fn() { station_joined_name(core, here, flow) is Some(_) }, fn(_) { sf::panel_reshaped_node(v) }) |> ignore
+  v.show(fn() { rig_second_device_shown(core, here, flow) }, fn(n) {
     sf::style_node(n, fn() { sf::panel_card_out_node(n) }, loc="src/sfapp/settings/station_add.pion@stillfail")
     second_device_node(n, core, fn() { here.sub }, close=close)
   }, loc="src/sfapp/settings/station_add.pion@stillfail")
@@ -305,11 +306,7 @@ fn add_station_body(v : view::View, core : Core, here : Here, manager : Bool, fl
   keep_join_order(v, flow, core, here)
   let pair_active = signals::signal(true)
   let made = fn() { flow.made.get() is Some(_) || pair_met(core, here) }
-  v.show(fn() {
-    if !flow.tasks.get() { return false }
-    let rigs = (core.topic)("rigs", collections::ordered_map_from_array([("workspace", str(here.workspace))])).get().value
-    text(rigs, "personal") == "member" && suggest_second_device(here.sub, number(rigs, "ownDeviceCount").to_int())
-  }, fn(n) {
+  v.show(fn() { rig_second_device_shown(core, here, flow) }, fn(n) {
     sf::style_node(n, fn() { sf::panel_card_out_node(n) }, loc="src/sfapp/settings/station_add.pion@stillfail")
     second_device_node(n, core, fn() { here.sub }, close=close)
   }, loc="src/sfapp/settings/station_add.pion@stillfail")
@@ -336,7 +333,7 @@ fn add_station_body(v : view::View, core : Core, here : Here, manager : Bool, fl
       last_stage.v
     }
     let install = if pair_active.get() { pair_install(core, here) } else { "" }
-    (station_joined(core, here, flow) is Some(_), stage, install)
+    (station_joined_name(core, here, flow) is Some(_), stage, install)
   }, fn(_) { sf::panel_reshaped_node(v) }) |> ignore
   // the rest, after what most come for, once asked for (pair_code_node's 其他方式): each pushed as a native step
   v.show(fn() { flow.ways.get() && !made() }, fn(r) {
@@ -1410,7 +1407,7 @@ fn add_step(core : Core, here : Here, flow : Adding) -> Int {
   if !is_manual {
     return if pair_stage(core, here) == "joined" { 1 } else { 2 }
   }
-  match (flow.made.get(), station_joined(core, here, flow)) {
+  match (flow.made.get(), station_joined_name(core, here, flow)) {
     (None, _) => 0
     (Some(_), Some(_)) => 1
     (Some(_), None) => 2
@@ -1486,9 +1483,9 @@ fn add_station_steps_node(v : view::View, core : Core, here : Here, flow : Addin
       }
       1 => {
         let j = fn() { station_joined(core, here, flow) }
-        joined_line_node(b, fn() { if j() is Some(x) { x.name } else { "" } }, bare=fn() { !flow.tasks.get() && (j() is Some(x) && x.unprotected) })
+        joined_line_node(b, fn() { station_joined_name(core, here, flow).unwrap_or("") }, bare=fn() { !flow.tasks.get() && (j() is Some(x) && x.unprotected) })
         joined_safe_node(b, core, here, flow)
-        b.show(fn() { joined_is_windows(flow, j()) }, fn(n) {
+        b.show(fn() { joined_is_windows(core, here, flow, j()) }, fn(n) {
           sf::words_node(n, fn() { tr("android-settings.station.joinedWindowsGitNote") }, fn() { step_note_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
         }, loc="src/sfapp/settings/station_add.pion@stillfail")
       }
@@ -1554,12 +1551,6 @@ fn joined_of_row(s : core_bus::TypedStationRow) -> JoinedStation {
   let a_host = if s.host is Some(h) { (h.os, h.identity) } else { ("", "") }
   let too_old = s.safe_mode_block is Some(b) && b.reason == "tooOld"
   JoinedStation::{ id: s.id, name: s.name, unprotected: s.unprotected.unwrap_or(false), protect: s.protect.unwrap_or(false), too_old, is_windows: is_windows_os_text(a_host.0) || is_windows_os_text(a_host.1) }
-}
-
-fn joined_of_rig(r : codec::Json) -> JoinedStation {
-  let host = field(Some(r), "host")
-  let is_win = is_windows_os_text(text(host, "os")) || is_windows_os_text(text(Some(r), "os")) || is_windows_os_text(text(host, "identity"))
-  JoinedStation::{ id: text(Some(r), "id"), name: text(Some(r), "name"), unprotected: flag(Some(r), "unprotected"), protect: flag(Some(r), "protect"), too_old: text(field(Some(r), "safeModeBlock"), "reason") == "tooOld", is_windows: is_win }
 }
 
 fn joined_unprotected(core : Core, here : Here, flow : Adding) -> Option[JoinedStation] {
@@ -1658,10 +1649,14 @@ fn is_windows_os_text(s : String) -> Bool {
 ///|
 /// Whether the newly joined station or rig is Windows: by the Windows command tab, by being on Windows with no tab
 /// switch, or by the joined machine's reported OS / host identity.
-fn joined_is_windows(flow : Adding, joined : Option[JoinedStation]) -> Bool {
+fn joined_is_windows(core : Core, here : Here, flow : Adding, joined : Option[JoinedStation]) -> Bool {
   let picked = flow.run_tab.get()
   if picked == "windows" || (picked == "" && ui::platform() == 3) {
     return true
+  }
+  if flow.tasks.get() {
+    guard rig_joined(core, here, flow) is Some(r) && r.host is Some(h) else { return false }
+    return is_windows_os_text(h.os) || is_windows_os_text(h.identity)
   }
   joined is Some(j) && j.is_windows
 }
@@ -1751,16 +1746,34 @@ fn station_name_key(flow : Adding) -> String {
 
 ///|
 /// The station joined since 添加 station opened (one not among those there when it opened), once its command is made.
-fn station_joined(core : Core, here : Here, flow : Adding) -> Option[JoinedStation] {
+fn rig_joined(core : Core, here : Here, flow : Adding) -> Option[core_bus::TypedRigRow] {
   let is_manual = flow.manual.get() || flow.made.get() is Some(_)
   if !is_manual {
-    // (the one that proved the code, once the workspace lists it)
+    guard pair_now(core, here) is Some(p) && p.stage == "joined" else { return Option::None }
+    let id = p.station.unwrap_or("")
+    return collections::arr_iter(rigs_listed(core, here)).find_first(fn(r) { r.id == id })
+  }
+  guard flow.made.get() is Some(_) else { return Option::None }
+  for r in rigs_listed(core, here) {
+    if !flow.known.contains(r.id) { return Some(r) }
+  }
+  Option::None
+}
+
+fn station_joined_name(core : Core, here : Here, flow : Adding) -> Option[String] {
+  if flow.tasks.get() {
+    return collections::opt_map(rig_joined(core, here, flow), fn(r) { r.name })
+  }
+  collections::opt_map(station_joined(core, here, flow), fn(s) { s.name })
+}
+
+fn station_joined(core : Core, here : Here, flow : Adding) -> Option[JoinedStation] {
+  if flow.tasks.get() { return Option::None }
+  let is_manual = flow.manual.get() || flow.made.get() is Some(_)
+  if !is_manual {
     let id = match pair_now(core, here) {
       Some(p) if p.stage == "joined" => p.station.unwrap_or("")
       _ => return Option::None
-    }
-    if flow.tasks.get() {
-      return collections::opt_map(collections::arr_iter(rigs_listed(core, here)).find_first(fn(r) { text(Some(r), "id") == id }), joined_of_rig)
     }
     return match stations_rows_of(core, here) {
       Some(a) => {
@@ -1773,16 +1786,6 @@ fn station_joined(core : Core, here : Here, flow : Adding) -> Option[JoinedStati
     }
   }
   match flow.made.get() {
-    // (one that only runs tasks joins the workspace's rigs, not its stations)
-    Some(_) if flow.tasks.get() => {
-      let known = flow.known
-      for r in rigs_listed(core, here) {
-        if !known.contains(text(Some(r), "id")) {
-          return Some(joined_of_rig(r))
-        }
-      }
-      Option::None
-    }
     Some(_) =>
     match stations_rows_of(core, here) {
       Some(a) => {

@@ -596,19 +596,6 @@ pub struct TypedDiskRoom {
 }
 
 #derive(Eq, Json)
-#json(rename_all = "camelCase")
-pub struct TypedHostRow {
-  #json(default = "")
-  pub identity : String
-  #json(default = "")
-  pub os : String
-  #json(default = Rows::of([]))
-  pub meters : Rows[TypedMeter]
-  #json(default = "")
-  pub egress_text : String
-}
-
-#derive(Eq, Json)
 pub struct TypedOverviewRow {
   pub viewer : Option[TypedViewer]
   pub counts : Option[TypedCounts]

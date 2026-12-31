@@ -478,7 +478,7 @@ test "made as nodes, keyboard and mouse: right click on composer field and its I
   t.run_for(ui::move_most_ms)
   t.tap_text("粘贴")
   t.run_for(ui::move_most_ms)
-  if !(collections::opt_map(collections::ordered_map_get_mapkey(sfbase::writings, draft_key(r)), fn(d) { collections::arr_map(d.files.get(), fn(f) { settings::text(Some(f), "name") }) }) == Some(["image.png"])) { panic("assert_eq failed at composer_node_wbtest.mbt:302") }
+  if !(collections::opt_map(collections::ordered_map_get_mapkey(sfbase::writings, draft_key(r)), fn(d) { collections::arr_map(d.files.get(), fn(f) { f.name }) }) == Some(["image.png"])) { panic("assert_eq failed at composer_node_wbtest.mbt:302") }
   // 5. Right click on Send button does NOT open composer's text edit menu
   t.right_click(send.0 + send.2 / 2.0, send.1 + send.3 / 2.0)
   t.run_for(ui::move_most_ms)
@@ -561,7 +561,7 @@ test "made as nodes, updating chat: pasting an image into composer stages it as 
   t.run_for(ui::move_most_ms)
   let files = collections::opt_map(collections::ordered_map_get_mapkey(sfbase::writings, draft_key(r)), fn(d) { d.files.get() }).unwrap_or([])
   if !(files.length() == 1) { panic("assert_eq failed at composer_node_wbtest.mbt:388") }
-  if !(settings::flag(Some(files[0]), "waits") == true) { panic("assert_eq failed at composer_node_wbtest.mbt:389") }
+  if !(files[0].waits.unwrap_or(false) == true) { panic("assert_eq failed at composer_node_wbtest.mbt:389") }
   if !(named(calls, "composer.add").length() == 1) { panic("assert_eq failed at composer_node_wbtest.mbt:390") }
   if !(t.find(sf::t("web-main.composer.filesOffline")) is Option::None) { panic("assertion failed at composer_node_wbtest.mbt:391: no offline paste toast shown while updating") }
 }
@@ -1796,7 +1796,7 @@ test "made as nodes: duplicate composer unmount or parked taker keeps draft_give
   let has_file = fn(w : sfbase::Writing, name : String) -> Bool {
     let mut found = false
     for f in w.files.get() {
-      if settings::text(Some(f), "name") == name {
+      if f.name == name {
         found = true
       }
     }
@@ -2005,7 +2005,7 @@ test "made as nodes: composer.add failure surfaces toast error and clears local 
   if sfbase::toast_words() != sf::t("core-misc.auth.stale") {
     panic("auth_stale did not localize to core-misc.auth.stale: got '" + sfbase::toast_words() + "'")
   }
-  if w.files.get().length() != 1 || settings::text(Some(w.files.get()[0]), "name") != "inflight.png" {
+  if w.files.get().length() != 1 || w.files.get()[0].name != "inflight.png" {
     panic("expected failing sibling removed while inflight.png remains, got \{w.files.get().length()} files")
   }
   match held_done.v {
@@ -2035,7 +2035,7 @@ test "made as nodes: composer.add failure surfaces toast error and clears local 
     panic("writing_drop failure did not toast localized error: got '" + sfbase::toast_words() + "'")
   }
   for f in w.files.get() {
-    if settings::text(Some(f), "name") == "doc.txt" {
+    if f.name == "doc.txt" {
       panic("writing_drop failure left optimistic doc.txt behind")
     }
   }
@@ -2054,7 +2054,7 @@ test "made as nodes: composer.add failure surfaces toast error and clears local 
   t.draw()
   let mut retried_found = false
   for f in w.files.get() {
-    if settings::text(Some(f), "name") == "shot.png" {
+    if f.name == "shot.png" {
       retried_found = true
     }
   }

@@ -247,3 +247,368 @@ test "profileDetail keeps only the account's own runtime plugin and stays within
     panic("non-plugin claude profileDetail must omit runtimePlugins")
   }
 }
+
+fn pdb_old_detail(p : base_codec::Json, lang : String) -> String {
+  let full = present::present_profile(p, lang)
+  let count = base_codec::json_int(present::cj_arr(full, "available").length())
+  let saving = base_codec::json_bool(present::cj_at(full, "modelsSaving") is base_codec::Json::Arr(_))
+  let named = match present::cj_text(full, "model") {
+    Some(m) => present::cj_with(full, "modelName", present::cj_at(present::cj_at(full, "names"), m))
+    None => full
+  }
+  base_codec::json_stringify(present::as_shaped("ProfileDetailProfile", present::cj_with(present::cj_with(named, "availableCount", count), "modelsSavingNow", saving)))
+}
+
+test "present_profile_detail matches present_profile summary fields across model modes" {
+  let cases : Array[(String, base_codec::Json)] = [
+    ("denylist-saving", base_codec::json_obj([
+      ("id", base_codec::json_str("p1")), ("name", base_codec::json_str("Work")), ("runtime", base_codec::json_str("claude")),
+      ("enabled", base_codec::json_bool(true)), ("serves", base_codec::json_bool(true)),
+      ("runtimes", base_codec::json_arr([base_codec::json_str("claude")])),
+      ("env", base_codec::json_arr([])), ("usedBy", base_codec::json_arr([])), ("loginCommand", base_codec::json_str("")),
+      ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription")), ("key", base_codec::json_str(""))])),
+      ("model", base_codec::json_str("claude-opus-4-6")),
+      ("models", base_codec::json_arr([base_codec::json_str("claude-opus-4-6"), base_codec::json_str("gpt-5-codex")])),
+      ("disabledModels", base_codec::json_arr([base_codec::json_str("claude-opus-4-6"), base_codec::json_str("gemini-3-pro")])),
+      ("modelsSaving", base_codec::json_arr([base_codec::json_str("gpt-5-codex")])),
+      ("check", base_codec::json_obj([("state", base_codec::json_str("ok")), ("detail", base_codec::json_str("ok"))])),
+    ])),
+    ("allowlist", base_codec::json_obj([
+      ("id", base_codec::json_str("p2")), ("name", base_codec::json_str("Allow")), ("runtime", base_codec::json_str("claude")),
+      ("enabled", base_codec::json_bool(true)), ("serves", base_codec::json_bool(true)),
+      ("runtimes", base_codec::json_arr([base_codec::json_str("claude")])),
+      ("env", base_codec::json_arr([])), ("usedBy", base_codec::json_arr([])), ("loginCommand", base_codec::json_str("")),
+      ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription")), ("key", base_codec::json_str(""))])),
+      ("modelPolicy", base_codec::json_str("allowlist")),
+      ("model", base_codec::json_str("custom-model")),
+      ("models", base_codec::json_arr([base_codec::json_str("m-a")])),
+      ("disabledModels", base_codec::json_arr([base_codec::json_str("m-a"), base_codec::json_str("m-b")])),
+      ("check", base_codec::json_obj([("state", base_codec::json_str("ok"))])),
+    ])),
+    ("qoder", base_codec::json_obj([
+      ("id", base_codec::json_str("p3")), ("name", base_codec::json_str("Qoder")), ("runtime", base_codec::json_str("acp")),
+      ("enabled", base_codec::json_bool(true)), ("serves", base_codec::json_bool(true)),
+      ("runtimes", base_codec::json_arr([base_codec::json_str("acp")])),
+      ("env", base_codec::json_arr([])), ("usedBy", base_codec::json_arr([])), ("loginCommand", base_codec::json_str("")),
+      ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription")), ("key", base_codec::json_str(""))])),
+      ("acp", base_codec::json_obj([("builtin", base_codec::json_str("qoder")), ("command", base_codec::json_str("qodercli")), ("args", base_codec::json_arr([base_codec::json_str("--acp")]))])),
+      ("model", base_codec::json_str("q-auto")),
+      ("models", base_codec::json_arr([base_codec::json_str("q-auto")])),
+      ("check", base_codec::json_obj([("state", base_codec::json_str("ok")), ("acpModelNames", base_codec::json_obj([("q-auto", base_codec::json_str("Auto (default)"))]))])),
+    ])),
+    ("unread-check", base_codec::json_obj([
+      ("id", base_codec::json_str("p4")), ("name", base_codec::json_str("Unread")), ("runtime", base_codec::json_str("claude")),
+      ("enabled", base_codec::json_bool(true)), ("serves", base_codec::json_bool(true)),
+      ("runtimes", base_codec::json_arr([base_codec::json_str("claude")])),
+      ("env", base_codec::json_arr([])), ("usedBy", base_codec::json_arr([])), ("loginCommand", base_codec::json_str("")),
+      ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription")), ("key", base_codec::json_str(""))])),
+    ])),
+    ("disabled", base_codec::json_obj([
+      ("id", base_codec::json_str("p5")), ("name", base_codec::json_str("Off")), ("runtime", base_codec::json_str("claude")),
+      ("enabled", base_codec::json_bool(false)), ("serves", base_codec::json_bool(true)),
+      ("runtimes", base_codec::json_arr([base_codec::json_str("claude")])),
+      ("env", base_codec::json_arr([])), ("usedBy", base_codec::json_arr([])), ("loginCommand", base_codec::json_str("")),
+      ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription")), ("key", base_codec::json_str(""))])),
+      ("check", base_codec::json_obj([("state", base_codec::json_str("ok")), ("detail", base_codec::json_str("ok"))])),
+    ])),
+  ]
+  for item in cases {
+    for lang in ["en", "zh"] {
+      let want = pdb_old_detail(item.1, lang)
+      let got = base_codec::json_stringify(present::as_shaped("ProfileDetailProfile", present::present_profile_detail(item.1, lang)))
+      if got != want {
+        panic("mismatch for " + item.0 + "/" + lang + ":\ngot:  " + got + "\nwant: " + want)
+      }
+    }
+  }
+}
+
+test "profileDetail batches station connects preserving usedBy order across missing entries" {
+  let rt = effect::Runtime::new()
+  let used : Array[base_codec::Json] = []
+  let connects : Array[base_codec::Json] = []
+  for i in 0..<(PD_CONNECTS + 3) {
+    let cid = "c" + i.to_string()
+    used.push(base_codec::json_str(cid))
+    if i != 1 && i != 4 {
+      connects.push(base_codec::json_obj([
+        ("id", base_codec::json_str(cid)), ("kind", base_codec::json_str("slack")), ("name", base_codec::json_str("Bot " + i.to_string())), ("enabled", base_codec::json_bool(true)),
+      ]))
+    }
+  }
+  let p = base_codec::json_obj([
+    ("id", base_codec::json_str("p-c")), ("name", base_codec::json_str("Work")), ("runtime", base_codec::json_str("claude")),
+    ("enabled", base_codec::json_bool(true)), ("serves", base_codec::json_bool(true)),
+    ("runtimes", base_codec::json_arr([base_codec::json_str("claude")])),
+    ("env", base_codec::json_arr([])), ("usedBy", base_codec::json_arr(used)), ("loginCommand", base_codec::json_str("")),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription")), ("key", base_codec::json_str(""))])),
+  ])
+  let core = ppa_open(rt, [p])
+  let ov_json = base_codec::json_stringify(base_codec::json_obj([("sharing", base_codec::json_bool(true)), ("profiles", base_codec::json_arr([p])), ("connects", base_codec::json_arr(connects))]))
+  let _ = core.db.run("INSERT OR REPLACE INTO station (address, kind, json, confirmed) VALUES (?, 'overview', ?, 1)", params=[base_codec::json_str(DL_ST), base_codec::json_str(ov_json)])
+  core.pc_station_written(OPS_WS)
+  ppa_settle(core, rt)
+  let topic = protocol::Topic::{
+    name: "profileDetail",
+    params: [("scope", base_codec::json_str(OPS_WS)), ("station", base_codec::json_str(DL_ST)), ("id", base_codec::json_str("p-c"))],
+  }
+  let detail = ppa_value(core.evaluate_view_topic(1L, topic), "batched connects")
+  let got = present::cj_arr(present::cj_at(present::cj_at(detail, "station"), "overview"), "connects")
+  let ids : Array[String] = []
+  for c in got { ids.push(present::cj_string(c, "id").unwrap_or("")) }
+  let want = "c0,c2,c3,c5,c6,c7,c8,c9"
+  if ids.join(",") != want {
+    panic("expected connects " + want + ", got " + ids.join(","))
+  }
+}
+
+fn pdb_connect_ids(detail : base_codec::Json) -> String {
+  let got = present::cj_arr(present::cj_at(present::cj_at(detail, "station"), "overview"), "connects")
+  let ids : Array[String] = []
+  for c in got { ids.push(present::cj_string(c, "id").unwrap_or("")) }
+  ids.join(",")
+}
+
+fn pdb_sql_stats(s : sqlite_shell::SqliteShell, from : Int, needle : String) -> (Int, Int64) {
+  let mut count = 0
+  let mut steps = 0L
+  for i in from..<s.ran.length() {
+    if s.ran[i].contains(needle) {
+      count += 1
+      if i < s.ran_steps.length() {
+        steps += s.ran_steps[i]
+      }
+    }
+  }
+  (count, steps)
+}
+
+fn pdb_connect_obj(cid : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("id", base_codec::json_str(cid)),
+    ("kind", base_codec::json_str("slack")),
+    ("name", base_codec::json_str("Bot " + cid)),
+    ("enabled", base_codec::json_bool(true)),
+  ])
+}
+
+fn pdb_connect_profile(pid : String, used : Array[base_codec::Json]) -> base_codec::Json {
+  base_codec::json_obj([
+    ("id", base_codec::json_str(pid)), ("name", base_codec::json_str("Work")), ("runtime", base_codec::json_str("claude")),
+    ("enabled", base_codec::json_bool(true)), ("serves", base_codec::json_bool(true)),
+    ("runtimes", base_codec::json_arr([base_codec::json_str("claude")])),
+    ("env", base_codec::json_arr([])), ("usedBy", base_codec::json_arr(used)), ("loginCommand", base_codec::json_str("")),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription")), ("key", base_codec::json_str(""))])),
+  ])
+}
+
+test "profileDetail with 200 valid connects queries only 8 cids and handles missing plus duplicate reuse" {
+  let rt = effect::Runtime::new()
+  let used : Array[base_codec::Json] = []
+  let connects : Array[base_codec::Json] = []
+  for i in 0..<200 {
+    let cid = "c" + i.to_string()
+    used.push(base_codec::json_str(cid))
+    connects.push(pdb_connect_obj(cid))
+  }
+  let p = pdb_connect_profile("p-200", used)
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = dk_open(rt, s, FileStation::new())
+  core.lang = "zh"
+  let _ = store::upsert_workspace(
+    core.db,
+    OPS_WS,
+    "{\"id\":\"" + OPS_WS + "\",\"name\":\"W\",\"rev\":1,\"role\":\"owner\",\"members\":[],\"stations\":[{\"id\":\"st1\",\"name\":\"Tokyo\",\"online\":true,\"joined\":true}]}",
+    confirmed=Some(1000L),
+  )
+  core.note_station_link(DL_ST, ConnectionState::Connected)
+  let ov = base_codec::json_stringify(base_codec::json_obj([
+    ("sharing", base_codec::json_bool(true)),
+    ("profiles", base_codec::json_arr([p])),
+    ("connects", base_codec::json_arr(connects)),
+  ]))
+  let _ = core.db.run("INSERT OR REPLACE INTO station (address, kind, json, confirmed) VALUES (?, 'overview', ?, 1)", params=[base_codec::json_str(DL_ST), base_codec::json_str(ov)])
+  core.pc_station_written(OPS_WS)
+  ppa_settle(core, rt)
+  let topic = protocol::Topic::{
+    name: "profileDetail",
+    params: [("scope", base_codec::json_str(OPS_WS)), ("station", base_codec::json_str(DL_ST)), ("id", base_codec::json_str("p-200"))],
+  }
+  let from1 = s.ran.length()
+  let detail1 = ppa_value(core.evaluate_view_topic(1L, topic), "200 valid connects")
+  let (batch1, steps1) = pdb_sql_stats(s, from1, "FROM json_each(?) AS j CROSS JOIN pc_connect")
+  let (single1, _) = pdb_sql_stats(s, from1, "SELECT row FROM pc_connect WHERE address = ? AND cid = ?")
+  let got1 = pdb_connect_ids(detail1)
+  if got1 != "c0,c1,c2,c3,c4,c5,c6,c7" {
+    panic("expected first 8 connects, got " + got1)
+  }
+  if batch1 != 1 || single1 != 0 {
+    panic("expected 1 batch / 0 single connect query, got " + batch1.to_string() + "/" + single1.to_string())
+  }
+  if steps1 > 400L {
+    panic("expected bounded pc_connect vm_steps <= 400 for 200 connects, got " + steps1.to_string())
+  }
+
+  let used2 : Array[base_codec::Json] = []
+  let connects2 : Array[base_codec::Json] = []
+  for i in 0..<205 {
+    let cid = "c" + i.to_string()
+    used2.push(base_codec::json_str(cid))
+    if i == 3 { used2.push(base_codec::json_str(cid)) }
+    if i >= 3 { connects2.push(pdb_connect_obj(cid)) }
+  }
+  let p2 = pdb_connect_profile("p-200", used2)
+  let ov2 = base_codec::json_stringify(base_codec::json_obj([
+    ("sharing", base_codec::json_bool(true)),
+    ("profiles", base_codec::json_arr([p2])),
+    ("connects", base_codec::json_arr(connects2)),
+  ]))
+  let _ = core.db.run("INSERT OR REPLACE INTO station (address, kind, json, confirmed) VALUES (?, 'overview', ?, 1)", params=[base_codec::json_str(DL_ST), base_codec::json_str(ov2)])
+  core.pc_station_written(OPS_WS)
+  ppa_settle(core, rt)
+  let from2 = s.ran.length()
+  let detail2 = ppa_value(core.evaluate_view_topic(2L, topic), "205 connects missing prefix plus duplicate")
+  let (batch2, _) = pdb_sql_stats(s, from2, "FROM json_each(?) AS j CROSS JOIN pc_connect")
+  let (single2, _) = pdb_sql_stats(s, from2, "SELECT row FROM pc_connect WHERE address = ? AND cid = ?")
+  let got2 = pdb_connect_ids(detail2)
+  if got2 != "c3,c3,c4,c5,c6,c7,c8,c9" {
+    panic("expected c3,c3,c4,c5,c6,c7,c8,c9, got " + got2)
+  }
+  if batch2 != 2 || single2 != 0 {
+    panic("expected 2 batch / 0 single connect queries, got " + batch2.to_string() + "/" + single2.to_string())
+  }
+}
+
+test "profileDetail falls back per connect row when batched pc_connects_by_ids errors" {
+  let rt = effect::Runtime::new()
+  let used : Array[base_codec::Json] = []
+  let connects : Array[base_codec::Json] = []
+  for i in 0..<(PD_CONNECTS + 1) {
+    let cid = "c" + i.to_string()
+    used.push(base_codec::json_str(cid))
+    connects.push(pdb_connect_obj(cid))
+  }
+  let p = pdb_connect_profile("p-err-c", used)
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = dk_open(rt, s, FileStation::new())
+  core.lang = "zh"
+  let _ = store::upsert_workspace(
+    core.db,
+    OPS_WS,
+    "{\"id\":\"" + OPS_WS + "\",\"name\":\"W\",\"rev\":1,\"role\":\"owner\",\"members\":[],\"stations\":[{\"id\":\"st1\",\"name\":\"Tokyo\",\"online\":true,\"joined\":true}]}",
+    confirmed=Some(1000L),
+  )
+  core.note_station_link(DL_ST, ConnectionState::Connected)
+  let ov = base_codec::json_stringify(base_codec::json_obj([
+    ("sharing", base_codec::json_bool(true)),
+    ("profiles", base_codec::json_arr([p])),
+    ("connects", base_codec::json_arr(connects)),
+  ]))
+  let _ = core.db.run("INSERT OR REPLACE INTO station (address, kind, json, confirmed) VALUES (?, 'overview', ?, 1)", params=[base_codec::json_str(DL_ST), base_codec::json_str(ov)])
+  core.pc_station_written(OPS_WS)
+  ppa_settle(core, rt)
+  match core.db.run("ALTER TABLE pc_connect RENAME TO pc_connect_real") {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("rename pc_connect failed: " + e.to_string())
+  }
+  match core.db.run("CREATE VIEW pc_connect AS SELECT address, cid, CASE WHEN cid = 'c2' THEN json_extract('{', '$') ELSE row END AS row FROM pc_connect_real") {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("create pc_connect view failed: " + e.to_string())
+  }
+  let topic = protocol::Topic::{
+    name: "profileDetail",
+    params: [("scope", base_codec::json_str(OPS_WS)), ("station", base_codec::json_str(DL_ST)), ("id", base_codec::json_str("p-err-c"))],
+  }
+  let from = s.ran.length()
+  let detail = ppa_value(core.evaluate_view_topic(1L, topic), "connect batch error fallback")
+  let (batch_n, _) = pdb_sql_stats(s, from, "FROM json_each(?) AS j CROSS JOIN pc_connect")
+  let (single_n, _) = pdb_sql_stats(s, from, "SELECT row FROM pc_connect WHERE address = ? AND cid = ?")
+  let got = pdb_connect_ids(detail)
+  let want = "c0,c1,c3,c4,c5,c6,c7,c8"
+  if got != want {
+    panic("expected fallback connects " + want + ", got " + got)
+  }
+  if batch_n != 2 || single_n != 8 {
+    panic("expected 2 batch / 8 single fallback queries, got " + batch_n.to_string() + "/" + single_n.to_string())
+  }
+}
+
+test "profileDetail falls back per profile row when batched pc_profiles_by_pairs errors and omits sum" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = dk_open(rt, s, FileStation::new())
+  core.lang = "zh"
+  let st2 = OPS_WS + "/st2"
+  let ws_json = "{\"id\":\"" + OPS_WS + "\",\"name\":\"W\",\"rev\":1,\"role\":\"owner\",\"members\":[]," +
+  "\"stations\":[{\"id\":\"st1\",\"name\":\"Tokyo\",\"online\":true,\"joined\":true}," +
+  "{\"id\":\"st2\",\"name\":\"Osaka\",\"online\":true,\"joined\":true}]}"
+  let _ = store::upsert_workspace(core.db, OPS_WS, ws_json, confirmed=Some(1000L))
+  core.note_station_link(DL_ST, ConnectionState::Connected)
+  core.note_station_link(st2, ConnectionState::Connected)
+  let host_share = base_codec::json_obj([
+    ("id", base_codec::json_str("sh-err")),
+    ("role", base_codec::json_str("host")),
+    ("host", base_codec::json_str("st1")),
+    ("allow", base_codec::Json::Null),
+    ("reachable", base_codec::json_bool(true)),
+  ])
+  let lender = ppa_sub_profile("p-host", "Host", "host@example.com", Some(host_share))
+  let members : Array[base_codec::Json] = []
+  for i in 0..<7 {
+    let user_share = base_codec::json_obj([
+      ("id", base_codec::json_str("sh-err")),
+      ("role", base_codec::json_str("user")),
+      ("host", base_codec::json_str("st1")),
+      ("allow", base_codec::Json::Null),
+      ("reachable", base_codec::json_bool(true)),
+    ])
+    members.push(ppa_sub_profile("m" + i.to_string(), "Member " + i.to_string(), "host@example.com", Some(user_share)))
+  }
+  ppa_put_overview(core, [lender], address=DL_ST)
+  ppa_put_overview(core, members, address=st2)
+  core.pc_station_written(OPS_WS)
+  ppa_settle(core, rt)
+  let topic = protocol::Topic::{
+    name: "profileDetail",
+    params: [("scope", base_codec::json_str(OPS_WS)), ("station", base_codec::json_str(st2)), ("id", base_codec::json_str("m0"))],
+  }
+  let from_ok = s.ran.length()
+  let ok_detail = ppa_value(core.evaluate_view_topic(1L, topic), "healthy members before error")
+  let ok_acc = present::cj_at(ok_detail, "account")
+  let ok_items = ppa_arr(ok_acc, "items")
+  if ok_items.length() != 8 {
+    panic("expected 8 healthy members, got " + ok_items.length().to_string())
+  }
+  if ppa_null(present::cj_at(ok_acc, "lender")) {
+    panic("expected healthy lender before error")
+  }
+  let (batch_ok, _) = pdb_sql_stats(s, from_ok, "CROSS JOIN pc_profile AS p")
+  let (sum_q, _) = pdb_sql_stats(s, from_ok, "p.sum")
+  if batch_ok != 1 || sum_q != 0 {
+    panic("expected 1 profile batch without p.sum, got batch=" + batch_ok.to_string() + " sum=" + sum_q.to_string())
+  }
+
+  match core.db.run("ALTER TABLE pc_profile RENAME TO pc_profile_real") {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("rename pc_profile failed: " + e.to_string())
+  }
+  match core.db.run("CREATE VIEW pc_profile AS SELECT address, pid, ws, at, sum, share_id, share_host, CASE WHEN pid = 'm2' THEN json_extract('{', '$') ELSE raw END AS raw FROM pc_profile_real") {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("create pc_profile view failed: " + e.to_string())
+  }
+  let from_err = s.ran.length()
+  let err_detail = ppa_value(core.evaluate_view_topic(2L, topic), "profile batch error fallback")
+  let err_acc = present::cj_at(err_detail, "account")
+  let err_items = ppa_arr(err_acc, "items")
+  if err_items.length() != 7 {
+    panic("expected 7 healthy members after single-row error, got " + err_items.length().to_string())
+  }
+  if ppa_null(present::cj_at(err_acc, "lender")) {
+    panic("expected healthy lender preserved after single-row error")
+  }
+  let (batch_err, _) = pdb_sql_stats(s, from_err, "CROSS JOIN pc_profile AS p")
+  let (single_err, _) = pdb_sql_stats(s, from_err, "SELECT raw FROM pc_profile WHERE address = ? AND pid = ?")
+  if batch_err != 1 || single_err < 7 {
+    panic("expected 1 batch + per-row fallback queries, got " + batch_err.to_string() + "/" + single_err.to_string())
+  }
+}

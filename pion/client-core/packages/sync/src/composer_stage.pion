@@ -6,6 +6,7 @@
 // message sent before it was up (`views/calls.ts` `outgoing`'s `sizeOf` / `sentOf`).
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "i18n"
 import "protocol"
@@ -56,35 +57,12 @@ fn composer_shown_size(fj : base_codec::Json, bytes : Bytes) -> Option[(Int, Int
   present::image_shown_size(bytes)
 }
 
-fn file_with_ref(f : ComposerFile, r : ComposerRef, sent : Option[Int64], done : Option[base_codec::Json], error : Option[String]) -> ComposerFile {
-  ComposerFile::{
-    id: f.id,
-    name: f.name,
-    size: f.size,
-    sent,
-    width: f.width,
-    height: f.height,
-    done,
-    error,
-    waits: false,
-    pasted: f.pasted,
-    ref_: Some(r),
-    drive: f.drive,
-    link: f.link,
-    quote: f.quote,
-  }
+fn file_with_ref(f : ComposerFile, r : ComposerRef, sent : Option[Int64], done : Option[core_bus::TypedChatAttachment], error : Option[String]) -> ComposerFile {
+  ComposerFile::{ ..f, sent, done, error, waits: false, ref_: Some(r) }
 }
 
 fn ref_moded(r : ComposerRef, mode : String) -> ComposerRef {
-  ComposerRef::{
-    station: r.station,
-    station_name: r.station_name,
-    path: r.path,
-    dir: r.dir,
-    mode,
-    drive: r.drive,
-    held_station: r.held_station,
-  }
+  ComposerRef::{ ..r, mode }
 }
 
 /// `composer.mode` to a file: a file dragged in from a station's drive goes up (its station copies it); one whose content
@@ -187,7 +165,7 @@ fn ClientCore::composer_stage_due(self : ClientCore, key : String, st : String, 
   let mut waiting = false
   for j in 0..<s.files.length() {
     let f = s.files[j]
-    if f.done.is_some() || f.error.is_some() || f.waits || self.composer_uploads.uploads.get(f.id).is_some() {
+    if cf_has_done(f) || f.error.is_some() || f.waits || self.composer_uploads.uploads.get(f.id).is_some() {
       continue
     }
     match drive_of(f) {
@@ -374,10 +352,17 @@ fn ClientCore::composer_stage(self : ClientCore, st : String, f : ComposerFile, 
           }
           if reply.status >= 200 && reply.status < 300 {
             if !stands() {
-              let e = protocol::CoreError::{ code: "auth_stale", message: i18n::tr(self.lang, "core-misc.composer.upload_failed") }
+              let e = self.composer_err("auth_stale")
               upload.error = Some(e)
               finish(Err(e))
               return
+            }
+            let done_att = match done_of_json(said, f.name, f.size) {
+              Some(d) => d
+              None => {
+                failed(self.composer_err("upload_failed"), false)
+                return
+              }
             }
             upload.done = Some(said)
             let sized = composer_done_size(said)
@@ -389,7 +374,7 @@ fn ClientCore::composer_stage(self : ClientCore, st : String, f : ComposerFile, 
               None => ()
             }
             change(fn(x : ComposerFile) -> ComposerFile {
-              let next = file_with(x, Some(x.size), Some(said), None, false)
+              let next = file_with(x, Some(x.size), Some(done_att), None, false)
               match sized {
                 Some((w, h)) => ComposerFile::{ ..next, width: Some(w), height: Some(h) }
                 None => next
@@ -568,7 +553,7 @@ struct RemoteRead {
 /// could not be read is its failure (waiting again where the chat's station went down).
 fn ClientCore::composer_remote_step(self : ClientCore, r : RemoteRead) -> Unit {
   if !(r.stands)() {
-    let e = protocol::CoreError::{ code: "auth_stale", message: i18n::tr(self.lang, "core-misc.composer.upload_failed") }
+    let e = self.composer_err("auth_stale")
     r.upload.error = Some(e)
     let waiting = r.upload.waiters.copy()
     r.upload.waiters.clear()

@@ -18,6 +18,11 @@ let X11_POOL_DISPLAY_MAX : Int = 199
 let X11_POOL_PRIMARY_TAB : String = "x11-primary"
 let X11_POOL_FB_WIDTH : Int = 1280
 let X11_POOL_FB_HEIGHT : Int = 900
+// Cold-starting Chrome/Firefox inside pool-netns on a busy 4-vCPU VM can exceed 10 s.
+let X11_POOL_STARTUP_WINDOW_US : Int64 = 25000000L
+let X11_POOL_WINDOW_PROBE_TIMEOUT_MS : Int = 2000
+let X11_POOL_WINDOW_POLL_MS : Int = 150
+let X11_POOL_READY_TIMEOUT_MS : Int64 = 38000L
 let X11_POOL_H264_FPS : Int = 60
 let X11_POOL_H264_INIT_BITRATE : Int = 2000000
 let X11_POOL_H264_MIN_BITRATE : Int = 400000
@@ -2061,7 +2066,7 @@ fn x11_pool_browser_window_class_pattern(engine : String) -> String {
 
 fn x11_pool_has_browser_window(w : World, stop : host_runtime::CancelToken, env : Map[String, String], engine : String) -> Bool {
   let pattern = x11_pool_browser_window_class_pattern(engine)
-  match linux_run_group_command(w, stop, ["xdotool", "search", "--onlyvisible", "--class", pattern], env, 500, 1024) {
+  match linux_run_group_command(w, stop, ["xdotool", "search", "--onlyvisible", "--class", pattern], env, X11_POOL_WINDOW_PROBE_TIMEOUT_MS, 1024) {
     Ok(out) if out.trim() != "" => true
     _ => false
   }
@@ -2351,8 +2356,8 @@ fn run_pool_x11_in(
     }
   }
 
-  // Wait up to 10s for the target browser to map a visible X11 window, failing closed on early exit or timeout.
-  let startup_until = clock_monotonic_us() + 10000000L
+  // Wait up to 25s for the target browser to map a visible X11 window, failing closed on early exit or timeout.
+  let startup_until = clock_monotonic_us() + X11_POOL_STARTUP_WINDOW_US
   let mut window_ready = false
   let mut startup_err : Option[String] = None
   // timer: bounded startup liveness and window-mapping readiness check.
@@ -2367,7 +2372,7 @@ fn run_pool_x11_in(
       window_ready = true
       break
     }
-    let _ = sleep_ms(w, 50)
+    let _ = sleep_ms(w, X11_POOL_WINDOW_POLL_MS)
   }
   if startup_err.is_none() && !window_ready {
     let is_cancelled = host_runtime::cancelled(ask.life.stop)

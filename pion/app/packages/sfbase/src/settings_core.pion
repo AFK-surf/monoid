@@ -83,7 +83,7 @@ fn settings_core_of(src : Source, w : Workspace, home~ : () -> Unit, share_card~
         push(settings::vault_route_for_ask_value(Option::None, request, is_setup, save_shared))
         return
       }
-      let params = collections::ordered_map_from_array([("workspace", settings::str(ws_id))])
+      let params = settings::ws_params(ws_id)
       let (answered, leases) = asked_now(src, [("vaults", params)])
       press_wait(answered, fn() {
         let v = match collections::arr_get(leases, 0) {

@@ -85,13 +85,19 @@ pub fn station_folder_fold(realm : String, id : String, folded : Bool) -> Unit {
 
 #derive(Eq)
 pub struct StationMember {
-  pub id : String
-  pub address : String
+  pub st_row : Option[core_bus::TypedStationRow]
+  pub rig_row : Option[core_bus::TypedRigRow]
   pub rig : Bool
   pub online : Bool
   pub this_machine : Bool
   pub console_only : Bool
   pub console_managed : Bool
+}
+
+pub fn StationMember::id(self : StationMember) -> String {
+  if self.rig_row is Some(r) { r.id } else if self.st_row is Some(s) {
+    if s.id != "" { s.id } else { remote_bare_station(s.station) }
+  } else { "" }
 }
 
 #derive(Eq)
@@ -106,7 +112,7 @@ pub struct StationGroups {
   pub team : Array[StationGroup]
   pub personal : Array[StationGroup]
   pub stations : Array[core_bus::TypedStationRow]
-  pub rigs : Array[codec::Json]
+  pub rigs : Array[core_bus::TypedRigRow]
 }
 
 fn station_folder_buckets[T](folders : ImmArray[core_bus::TypedStationFolder], items : ImmArray[core_bus::TypedStationItem], keep : (String) -> Option[T]) -> (Map[String, Array[T]], Map[String, Bool]) {
@@ -123,16 +129,15 @@ fn station_folder_buckets[T](folders : ImmArray[core_bus::TypedStationFolder], i
 }
 
 // Stations are passed in display order (local machine first, then join order).
-pub fn station_folder_groups(folders : ImmArray[core_bus::TypedStationFolder], items : ImmArray[core_bus::TypedStationItem], stations : Array[core_bus::TypedStationRow], rigs : Array[codec::Json], here_id~ : String = "") -> StationGroups {
+pub fn station_folder_groups(folders : ImmArray[core_bus::TypedStationFolder], items : ImmArray[core_bus::TypedStationItem], stations : Array[core_bus::TypedStationRow], rigs : Array[core_bus::TypedRigRow], here_id~ : String = "") -> StationGroups {
   let by_id : Map[String, StationMember] = Map::new()
   let row_id = fn(r : core_bus::TypedStationRow) { if r.id != "" { r.id } else { remote_bare_station(r.station) } }
   for r in stations {
     let id = row_id(r)
-    by_id.set(id, StationMember::{ id, address: r.station, rig: false, online: r.online, this_machine: settings::station_row_is_this(r, here_id), console_only: settings::station_row_console_only(r), console_managed: settings::station_row_console_managed(r) })
+    by_id.set(id, StationMember::{ st_row: Some(r), rig_row: Option::None, rig: false, online: r.online, this_machine: settings::station_row_is_this(r, here_id), console_only: settings::station_row_console_only(r), console_managed: settings::station_row_console_managed(r) })
   }
-  for row in rigs {
-    let id = station_bare_id(row)
-    by_id.set(id, StationMember::{ id, address: settings::text(Some(row), "station"), rig: true, online: settings::flag(Some(row), "reached") && settings::flag(Some(row), "vouched"), this_machine: false, console_only: false, console_managed: false })
+  for r in rigs {
+    by_id.set(r.id, StationMember::{ st_row: Option::None, rig_row: Some(r), rig: true, online: r.reached == Some(true) && r.vouched, this_machine: false, console_only: false, console_managed: false })
   }
   let (buckets, placed) = station_folder_buckets(folders, items, fn(id) { by_id.get(id) })
   let team : Array[StationGroup] = []
@@ -148,7 +153,7 @@ pub fn station_folder_groups(folders : ImmArray[core_bus::TypedStationFolder], i
     team,
     personal,
     stations: collections::arr_filter(stations, fn(r) { !placed.contains(row_id(r)) }),
-    rigs: collections::arr_filter(rigs, fn(row) { !placed.contains(station_bare_id(row)) }),
+    rigs: collections::arr_filter(rigs, fn(r) { !placed.contains(r.id) }),
   }
 }
 

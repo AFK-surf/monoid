@@ -55,7 +55,7 @@ fn folder_organize_viewer(core : Core, station : String, card : FolderOrganizeCa
     return FolderOrganizeStanding::NotAssignee
   }
   let ws = if card.ws != "" { card.ws } else { workspace_of(station) }
-  let w = (core.topic)("workspace", collections::ordered_map_from_array([("workspace", str(ws))])).get()
+  let w = (core.topic)("workspace", ws_params(ws)).get()
   let role = match w.value {
     Some(_) => text(w.value, "role")
     Option::None => return if w.error is Some(_) { FolderOrganizeStanding::Viewer } else { FolderOrganizeStanding::Unknown }

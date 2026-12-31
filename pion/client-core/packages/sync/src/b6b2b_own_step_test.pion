@@ -45,14 +45,14 @@ test "b6b2b own step follows safe mode, device kind, and personal standing" {
         lw_must(pt_js(value, "locked") == locked.to_string(), scenario + ": correct safe-mode state")
         let own = base_codec::json_get(value, "own").unwrap_or(base_codec::json_null())
         lw_must(pt_js(own, "standing") == base_codec::json_stringify(base_codec::json_str(standing)), scenario + ": account standing")
-        let rigs = w.core.rigs_devices_value(LW_WS, true)
+        let rigs = w.core.rigs_value(LW_WS)
         let vaults = match w.core.vaults_view(LW_WS) { Ok(data) => data; Err(_) => panic("vaults") }
         if kind == "app" {
           let emit = fn(phase : String, account : base_codec::Json) {
             if !ptr_is_null(unsafe { cw_getenv(str_data_ptr("LOCK_OWN_PARITY\u{0}")) }) {
               cw_say("OWN " + base_codec::json_stringify(base_codec::json_obj([
                 ("locked", base_codec::json_bool(locked)), ("phase", base_codec::json_str(phase)), ("own", account),
-                ("rigs", pt_or_null(base_codec::json_get(rigs, "ownDeviceCount"))),
+                ("rigs", match rigs.own_device_count { Some(n) => base_codec::json_int64(n); None => base_codec::json_null() }),
                 ("vaults", pt_or_null(base_codec::json_get(vaults, "ownDeviceCount"))),
               ])))
             }
@@ -89,7 +89,8 @@ test "b6b2b own step follows safe mode, device kind, and personal standing" {
           }
         }
         let count = if standing == "member" { "1" } else { "" }
-        lw_must(pt_js(rigs, "ownDeviceCount") == count && pt_js(vaults, "ownDeviceCount") == count, scenario + ": count in both topics")
+        let rigs_count = match rigs.own_device_count { Some(n) => n.to_string(), None => "" }
+        lw_must(rigs_count == count && pt_js(vaults, "ownDeviceCount") == count, scenario + ": count in both topics")
         let devices = vj_arr(base_codec::json_get(own, "devices"))
         if standing == "member" {
           lw_must(devices.length() == 1 && pt_js(devices[0], "mine") == "true" && pt_js(devices[0], "removable") == "false", scenario + ": trusted app")
