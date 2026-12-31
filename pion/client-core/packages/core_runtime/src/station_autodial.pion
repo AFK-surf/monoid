@@ -91,33 +91,102 @@ fn reconcile_station_autodial(sess : RuntimeSession, frame_alone : Bool = false)
   let owners = keep_runtime_workspace_owners(sess)
   reconcile_hub_routes(sess, owners=Some(owners))
   let targets = slot_owned_targets(sess, sess.core.autodial_targets(), owners)
+  let wanted : Map[String, Bool] = Map::new()
+  let by_workspace : Map[String, Array[String]] = Map::new()
+  let ws_full : Map[String, Bool] = Map::new()
+  let mut prev_relays : Option[Array[String]] = None
+  let mut relays_str = ""
+  for t in targets {
+    wanted.set(t.address, true)
+    // Connected targets already bound in `mesh_transports` carry canonical `<ws>/<sid>` keys; skip
+    // re-validating every byte on the hot focus loop unless the address is missing or prefixed differently.
+    let ws_len = t.workspace.length()
+    let has_ws_prefix = ws_len > 0 && t.address.length() > ws_len && t.address.code_unit_at(ws_len) == 47 && t.address.starts_with(t.workspace)
+    let connected_opt = if frame_alone && has_ws_prefix { sess.mesh_transports.get(t.address) } else { None }
+    let canon = if connected_opt.is_some() {
+      t.address
+    } else {
+      let eff_ws = if ws_len > 0 {
+        t.workspace
+      } else {
+        match t.address.index_of("/") {
+          idx if idx > 0 => t.address.slice(0, idx)
+          _ => ""
+        }
+      }
+      match sync::resolve_station_for_workspace(eff_ws, t.address) {
+        Ok(c) => c
+        Err(_) => continue
+      }
+    }
+    if sess.desired_mesh_stations.get(canon).is_some() {
+      continue
+    }
+    // On `frame_alone` (`client.focus` hot path), connected stations whose peer and relays still match only read
+    // `workspace_ways` (`"ways"`). Non-focus paths retain full start/heard/memberships preload to preserve existing
+    // startup/refresh contracts (`runtime_integration_test.pion`).
+    let needs_dial = if !frame_alone {
+      true
+    } else {
+      let mesh_opt = if connected_opt.is_some() { connected_opt } else { sess.mesh_transports.get(canon) }
+      match (mesh_opt, sess.autodialed.get(canon)) {
+        (Some(_), Some(was)) => {
+          let same_relays = match prev_relays {
+            Some(pr) => physical_equal(pr, t.relays)
+            None => false
+          }
+          if !same_relays {
+            relays_str = t.relays.join(" ")
+            prev_relays = Some(t.relays)
+          }
+          !autodial_same_peer_and_relays_str(was, t.peer_id, relays_str)
+        }
+        (Some(_), None) => false
+        _ => true
+      }
+    }
+    if !needs_dial {
+      if !by_workspace.contains(t.workspace) {
+        by_workspace.set(t.workspace, ["ways"])
+      }
+      continue
+    }
+    let keys = match by_workspace.get(t.workspace) {
+      Some(held) => if !ws_full.contains(t.workspace) {
+        let fresh = sync::workspace_start_keys()
+        by_workspace.set(t.workspace, fresh)
+        ws_full.set(t.workspace, true)
+        fresh
+      } else {
+        held
+      }
+      None => {
+        let fresh = sync::workspace_start_keys()
+        by_workspace.set(t.workspace, fresh)
+        ws_full.set(t.workspace, true)
+        fresh
+      }
+    }
+    keys.push(store::heard_pref_key(canon))
+    keys.push("memberships:" + canon)
+  }
+  // Workspace marks also read preferences for workspaces without a station (non-focus paths).
+  if !frame_alone {
+    for ws in sess.core.membership.known_workspaces() {
+      if !by_workspace.contains(ws) && sess.core.can_read_workspace(ws) {
+        by_workspace.set(ws, sync::workspace_marks_start_keys())
+      }
+    }
+  }
+  // Targets already carry canonical addresses. Preload before `keep_pair_mesh` so `pair_relays` hits cache instead of
+  // issuing one point read per workspace. A failed batch leaves each read on its normal path.
+  if by_workspace.length() > 0 {
+    let _ = store::preload_workspace_prefs_many(sess.db, by_workspace)
+  }
   // (the endpoint new devices are approved through, bound as the account's stations are known: pair_mesh.pion)
   keep_pair_mesh(sess, retune=!physical_equal(sess, slot_dev(sess)))
   // (the stations' one mesh on the relays and entries `/v1/me` names now, fewer or others too: `cloud.ts` `onRelays`)
   retune_station_mesh(sess)
-  let wanted : Map[String, Bool] = Map::new()
-  let by_workspace : Map[String, Array[String]] = Map::new()
-  for t in targets {
-    wanted.set(t.address, true)
-    let keys = match by_workspace.get(t.workspace) {
-      Some(held) => held
-      None => {
-        let fresh = sync::workspace_start_keys()
-        by_workspace.set(t.workspace, fresh)
-        fresh
-      }
-    }
-    keys.push(store::heard_pref_key(t.address))
-    keys.push("memberships:" + t.address)
-  }
-  // Workspace marks also read preferences for workspaces without a station.
-  for ws in sess.core.membership.known_workspaces() {
-    if !by_workspace.contains(ws) && sess.core.can_read_workspace(ws) {
-      by_workspace.set(ws, sync::workspace_marks_start_keys())
-    }
-  }
-  // Targets already carry canonical addresses. A failed batch leaves each read on its normal path.
-  let _ = store::preload_workspace_prefs_many(sess.db, by_workspace)
   let mine = sess.autodialed.keys()
   for i in 0..<mine.length() {
     // (one the host connected itself since, `station.connect`, is the host's: forgotten here, never let go)
@@ -258,6 +327,31 @@ fn autodial_same_link(was : String, now : String) -> Bool {
   a.length() >= 2 && b.length() >= 2 && a[0] == b[0]
 }
 
+/// Whether a connected station's recorded signature still matches its endpoint and pre-joined relay list without allocating.
+fn autodial_same_peer_and_relays_str(was : String, peer : String, relays_str : String) -> Bool {
+  let plen = peer.length()
+  let rlen = relays_str.length()
+  let after_peer = plen + 1
+  let after_relays = after_peer + rlen
+  if was.length() <= after_relays {
+    return false
+  }
+  if was.code_unit_at(plen) != 10 || was.code_unit_at(after_relays) != 10 {
+    return false
+  }
+  for i in 0..<plen {
+    if was.code_unit_at(i) != peer.code_unit_at(i) {
+      return false
+    }
+  }
+  for i in 0..<rlen {
+    if was.code_unit_at(after_peer + i) != relays_str.code_unit_at(i) {
+      return false
+    }
+  }
+  true
+}
+
 /// Whether `ws`'s stations wait behind the workspace in view (`sync.ts` `#later`), as the core says it
 /// (`ClientCore::workspace_later`: the device follows the others too, and the one in view, `client.focus`'s, else
 /// `prefs.workspace`'s, is another).
@@ -373,6 +467,7 @@ fn autodial_waits_let_go(sess : RuntimeSession) -> Unit {
 /// `frame_alone` (`client.focus`): those dialed together, their bindings kept once and one drain saying the frame alone
 /// after the last, what their links set going left to the wake after the message (`drain_frame_alone`).
 fn autodial_focus_moved(sess : RuntimeSession, frame_alone : Bool = false) -> Unit {
+  if sess.autodial_waiting.length() == 0 { return }
   let waiting = sess.autodial_waiting.keys()
   let ready : Array[(String, Int)] = []
   for canon in waiting {
@@ -476,45 +571,89 @@ fn retune_station_ways(sess : RuntimeSession) -> Unit {
   }
 }
 
-/// Use the committed summary's optional integer `field` counts.
-fn listed_workspace_counts(sess : RuntimeSession, field : String) -> Map[String, Int] {
-  let counts : Map[String, Int] = Map::new()
-  guard slot_effective_me_doc(sess) is Some(me) else { return counts }
-  guard base_codec::json_get(me, "workspaces") is Some(base_codec::Json::Arr(items)) else { return counts }
+struct ListedWorkspaces {
+  stations : Map[String, Int]
+  rigs : Map[String, Int]
+  revs : Map[String, Int64]
+}
+
+fn empty_listed_workspaces() -> ListedWorkspaces {
+  ListedWorkspaces::{ stations: Map::new(), rigs: Map::new(), revs: Map::new() }
+}
+
+/// Use the committed summary's optional `stations`, `rigs`, and `rev` entries in a single pass.
+/// A concurrent workspace write can supersede part of the incoming list; `rigs`/`rev` are omitted by older clouds.
+fn listed_workspaces(sess : RuntimeSession, with_rigs : Bool = true) -> ListedWorkspaces {
+  let out = empty_listed_workspaces()
+  guard slot_effective_me_doc(sess) is Some(me) else { return out }
+  guard base_codec::json_get(me, "workspaces") is Some(base_codec::Json::Arr(items)) else { return out }
   for item in items {
-    match (opt_str_param(item, "id"), base_codec::json_get(item, field)) {
-      (Some(id), Some(base_codec::Json::Num(n, _))) if n >= 0.0 => counts.set(id, n.to_int())
-      _ => ()
+    guard opt_str_param(item, "id") is Some(id) else { continue }
+    if base_codec::json_get(item, "stations") is Some(base_codec::Json::Num(n, _)) && n >= 0.0 {
+      out.stations.set(id, n.to_int())
+    }
+    if with_rigs {
+      if base_codec::json_get(item, "rigs") is Some(base_codec::Json::Num(n, _)) && n >= 0.0 {
+        out.rigs.set(id, n.to_int())
+      }
+    }
+    if base_codec::json_get(item, "rev") is Some(rv) {
+      if sync::json_non_neg_int64(rv) is Some(r) {
+        out.revs.set(id, r)
+      }
     }
   }
-  counts
-}
-
-/// Use the committed summary. A concurrent workspace write can supersede part of the incoming list.
-fn listed_station_counts(sess : RuntimeSession) -> Map[String, Int] {
-  listed_workspace_counts(sess, "stations")
-}
-
-/// Use the committed summary's optional `rigs` counts (omitted by older clouds).
-fn listed_rig_counts(sess : RuntimeSession) -> Map[String, Int] {
-  listed_workspace_counts(sess, "rigs")
+  out
 }
 
 /// Use the committed summary's optional `rev` versions (omitted by older clouds or before the first tracked change).
 fn listed_workspace_revs(sess : RuntimeSession) -> Map[String, Int64] {
-  let revs : Map[String, Int64] = Map::new()
-  guard slot_effective_me_doc(sess) is Some(me) else { return revs }
-  guard base_codec::json_get(me, "workspaces") is Some(base_codec::Json::Arr(items)) else { return revs }
-  for item in items {
-    match (opt_str_param(item, "id"), base_codec::json_get(item, "rev")) {
-      (Some(id), Some(rv)) => match sync::json_non_neg_int64(rv) {
-        Some(r) => revs.set(id, r)
-        None => ()
-      }
-      _ => ()
-    }
+  listed_workspaces(sess, with_rigs=false).revs
+}
+
+/// Check whether `ws`'s cached workspace view differs from its committed `/v1/me` summary using at most one
+/// `workspace_doc(ws)` lookup. When `listed_rev` is present, compare `rev` directly without scanning `rigs`.
+fn cached_workspace_drifts(
+  sess : RuntimeSession,
+  ws : String,
+  listed_rev : Option[Int64],
+  listed_stations : Option[Int],
+  listed_rigs : Option[Int],
+) -> Bool {
+  if listed_rev.is_none() && listed_stations.is_none() && listed_rigs.is_none() {
+    return false
   }
-  revs
+  let (cached_rev, cached_stations, cached_rigs) = match sess.core.workspace_doc(ws) {
+    sql::SqlResult::Ok(Some(view)) => match base_codec::json_get(view, "stations") {
+      Some(base_codec::Json::Arr(stations)) => match listed_rev {
+        Some(_) => {
+          let rev = match base_codec::json_get(view, "rev") {
+            Some(rv) => sync::json_non_neg_int64(rv)
+            None => None
+          }
+          (rev, Some(stations.length()), None)
+        }
+        None => {
+          if let Some(expected) = listed_stations {
+            if stations.length() != expected {
+              return true
+            }
+          }
+          let rigs = match listed_rigs {
+            Some(_) => match base_codec::json_get(view, "rigs") {
+              Some(base_codec::Json::Arr(xs)) => Some(xs.length())
+              _ => Some(0)
+            }
+            None => None
+          }
+          (None, Some(stations.length()), rigs)
+        }
+      }
+      _ => (None, None, None)
+    }
+    _ => (None, None, None)
+  }
+  workspace_entry_drifts(listed_rev, cached_rev, listed_stations, cached_stations, listed_rigs, cached_rigs)
 }
 
 /// Only a fetched workspace view (one holding a `stations` array) has an authoritative `rev`.
@@ -594,16 +733,34 @@ fn cached_view_drifts(
 
 /// A workspace excluded from background sync may have only a station count.
 /// Fetch its roster on demand with this slot's own session.
-fn read_recap_rosters(s : RuntimeSession, skip : String = "") -> Unit {
+fn read_recap_rosters(s : RuntimeSession, skip : String = "", listed : Option[ListedWorkspaces] = None) -> Unit {
   if s.stopped || s.cloud.is_none() || s.core.db_account_sub.is_none() { return }
-  let counts = listed_station_counts(s)
-  let revs = listed_workspace_revs(s)
-  for ws in counts.keys() {
+  let summary = match listed {
+    Some(l) => l
+    None => listed_workspaces(s, with_rigs=false)
+  }
+  for ws in summary.stations.keys() {
     if ws == skip || !s.core.can_read_confirmed_key(ws, "workspace:" + ws) { continue }
-    let expected = counts.get(ws).unwrap_or(0)
-    let cached = cached_station_count(s, ws).unwrap_or(0)
+    let expected = summary.stations.get(ws).unwrap_or(0)
+    let (cached, cached_rev) = match s.core.workspace_doc(ws) {
+      sql::SqlResult::Ok(Some(view)) => match base_codec::json_get(view, "stations") {
+        Some(base_codec::Json::Arr(stations)) => {
+          let rev = if expected > 0 && summary.revs.contains(ws) {
+            match base_codec::json_get(view, "rev") {
+              Some(rv) => sync::json_non_neg_int64(rv)
+              None => None
+            }
+          } else {
+            None
+          }
+          (stations.length(), rev)
+        }
+        _ => (0, None)
+      }
+      _ => (0, None)
+    }
     // A replacement station can leave the count unchanged.
-    if cached != expected || (expected > 0 && revs.contains(ws) && revs.get(ws) != cached_ws_rev(s, ws)) {
+    if cached != expected || (expected > 0 && summary.revs.contains(ws) && summary.revs.get(ws) != cached_rev) {
       read_workspace_view(s, ws)
     }
   }
@@ -623,15 +780,18 @@ fn read_linked_workspaces(sess : RuntimeSession, skip : String = "", after_list 
   if sess.stopped || sess.cloud.is_none() {
     return
   }
-  let counts = if after_list.is_some() || only_unfetched { listed_station_counts(sess) } else { Map::new() }
-  let rig_counts = if after_list.is_some() || only_unfetched { listed_rig_counts(sess) } else { Map::new() }
-  let revs = if after_list.is_some() || only_unfetched { listed_workspace_revs(sess) } else { Map::new() }
+  let need_listed = after_list.is_some() || only_unfetched
+  let need_recap = !sess.core.other_workspaces_on() && sess.core.router.active_subs_named("usageRecap").length() > 0
+  let listed = if need_listed || need_recap { listed_workspaces(sess, with_rigs=need_listed) } else { empty_listed_workspaces() }
+  let counts = listed.stations
+  let rig_counts = listed.rigs
+  let revs = listed.revs
   let cached_rigs = after_rigs.unwrap_or(Map::new())
   let cached_revs = after_revs.unwrap_or(Map::new())
   let ids = sess.core.linked_workspaces()
   // The account list can arrive after the person opens the recap.
-  if !sess.core.other_workspaces_on() && sess.core.router.active_subs_named("usageRecap").length() > 0 {
-    read_recap_rosters(sess, skip=skip)
+  if need_recap {
+    read_recap_rosters(sess, skip=skip, listed=Some(listed))
   }
   // Check subscriptions only for stale rows. An unfocused workspace with no viewers waits until focus returns.
   if after_list is Some(cached) && !sess.core.other_workspaces_on() {
@@ -670,14 +830,7 @@ fn read_linked_workspaces(sess : RuntimeSession, skip : String = "", after_list 
     // (keyed by the session it was asked in: a slow read of an earlier one never holds a newer one back)
     let key = sess.session_gen.to_string() + "|" + ws
     if only_unfetched && sess.ws_detail_fetched.get(key).is_some() {
-      if !workspace_entry_drifts(
-        revs.get(ws),
-        cached_ws_rev(sess, ws),
-        counts.get(ws),
-        cached_station_count(sess, ws),
-        rig_counts.get(ws),
-        cached_rig_count(sess, ws),
-      ) {
+      if !cached_workspace_drifts(sess, ws, revs.get(ws), counts.get(ws), rig_counts.get(ws)) {
         continue
       }
     }
@@ -863,14 +1016,8 @@ fn workspace_view_read_lost(sess : RuntimeSession, gen : Int64, ws : String, seq
   let latest = sess.core.membership.cloud_commit_seq()
   if seq >= latest {
     if !transient_event || !sess.core.membership.can_commit_workspace(ws, seq) { return }
-    if !workspace_entry_drifts(
-      listed_workspace_revs(sess).get(ws),
-      cached_ws_rev(sess, ws),
-      listed_station_counts(sess).get(ws),
-      cached_station_count(sess, ws),
-      listed_rig_counts(sess).get(ws),
-      cached_rig_count(sess, ws),
-    ) {
+    let listed = listed_workspaces(sess)
+    if !cached_workspace_drifts(sess, ws, listed.revs.get(ws), listed.stations.get(ws), listed.rigs.get(ws)) {
       return
     }
   } else if sess.core.membership.ws_commit_seq_of(ws) > latest {
