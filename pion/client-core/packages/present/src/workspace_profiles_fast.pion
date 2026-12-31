@@ -76,13 +76,10 @@ fn wp_row_quota(q : base_codec::Json, c : PresentClock) -> base_codec::Json {
   }
   let fields = wp_shown_fields(q, ["state", "detail", "limitHitAt", "limitRefreshState", "limitScope"], c)
   let credits = cj_at(q, "credits")
-  let pool_exp = cj_at(q, "poolExpiries")
-  let has_pool_exp = match pool_exp {
-    base_codec::Json::Arr(xs) if xs.length() > 0 => true
-    _ => false
-  }
+  let has_pool_exp = quota_has_pool_expiries(q)
   if seen && cj_get(q, "state").is_some() && cj_is_obj(credits) {
-    let eff_credits = quota_apply_pool_credits(q, wp_present_leaf_or_walk(credits, c), c.now)
+    let raw_credits = wp_present_leaf_or_walk(credits, c)
+    let eff_credits = if has_pool_exp { quota_apply_pool_credits(q, raw_credits, c.now) } else { raw_credits }
     fields.push(("creditsText", base_codec::json_str(views::credits_text(eff_credits, c.lang))))
   } else {
     match cj_get(q, "creditsText") {
@@ -92,13 +89,14 @@ fn wp_row_quota(q : base_codec::Json, c : PresentClock) -> base_codec::Json {
   }
   if seen {
     let value = match windows {
-      base_codec::Json::Arr(ws) if pt_any_used(windows) || pt_any_used(scoped) => wp_used_windows(quota_apply_pool_expiries(q, ws, c.now), cj_arr_of(scoped), c.lang)
+      base_codec::Json::Arr(ws) if pt_any_used(windows) || pt_any_used(scoped) =>
+      wp_used_windows(if has_pool_exp { quota_apply_pool_expiries(q, ws, c.now) } else { ws }, cj_arr_of(scoped), c.lang)
       _ => wp_plain_windows(present_times(windows, c))
     }
     fields.push(("windows", value))
   }
   if has_pool_exp {
-    fields.push(("poolExpiries", pool_exp))
+    fields.push(("poolExpiries", cj_at(q, "poolExpiries")))
     if cj_is_obj(credits) {
       fields.push(("credits", credits))
     }
@@ -106,11 +104,12 @@ fn wp_row_quota(q : base_codec::Json, c : PresentClock) -> base_codec::Json {
   // (what was last read of one that cannot be read now: said of now as the row is read, `quota_row_last_said`)
   let last = cj_at(q, "last")
   if cj_is_obj(last) {
+    let has_last_pool = quota_has_pool_expiries(last)
     let kept = wp_picked(last, ["checkedAt"])
-    kept.push(("windows", wp_used_windows(quota_apply_pool_expiries(last, cj_arr(last, "windows"), c.now), cj_arr(last, "scoped"), c.lang)))
-    match cj_at(last, "poolExpiries") {
-      base_codec::Json::Arr(xs) if xs.length() > 0 => kept.push(("poolExpiries", base_codec::Json::Arr(xs)))
-      _ => ()
+    let last_ws = cj_arr(last, "windows")
+    kept.push(("windows", wp_used_windows(if has_last_pool { quota_apply_pool_expiries(last, last_ws, c.now) } else { last_ws }, cj_arr(last, "scoped"), c.lang)))
+    if has_last_pool {
+      kept.push(("poolExpiries", cj_at(last, "poolExpiries")))
     }
     fields.push(("last", base_codec::json_obj(kept)))
   }

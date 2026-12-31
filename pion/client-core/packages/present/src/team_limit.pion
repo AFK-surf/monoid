@@ -65,8 +65,35 @@ fn team_window_spent(w : base_codec::Json, at : Double) -> base_codec::Json {
 }
 
 fn quota_window_non_recurring(w : base_codec::Json) -> Bool {
-  match cj_string(w, "kind") {
-    Some("trial") | Some("bonus") => true
+  match w {
+    base_codec::Json::Obj(fields) => {
+      for i in 0..<fields.length() {
+        if fields[i].0.length() == 4 && fields[i].0 == "kind" {
+          return match fields[i].1 {
+            base_codec::Json::Str("trial") | base_codec::Json::Str("bonus") => true
+            _ => false
+          }
+        }
+      }
+      false
+    }
+    _ => false
+  }
+}
+
+fn quota_has_pool_expiries(quota : base_codec::Json) -> Bool {
+  match quota {
+    base_codec::Json::Obj(fields) => {
+      for i in 0..<fields.length() {
+        if fields[i].0.length() == 12 && fields[i].0 == "poolExpiries" {
+          return match fields[i].1 {
+            base_codec::Json::Arr(xs) => xs.length() > 0
+            _ => false
+          }
+        }
+      }
+      false
+    }
     _ => false
   }
 }
@@ -89,7 +116,7 @@ pub fn quota_project_borrow_expiries(quota : base_codec::Json) -> Array[base_cod
 /// Apply elapsed `poolExpiries` and recurring resets on `quota` to `credits` at `now`.
 /// Never resurrects expired bonus balances from the initial snapshot after a recurring reset.
 pub fn quota_apply_pool_credits(quota : base_codec::Json, credits : base_codec::Json, now : Int64) -> base_codec::Json {
-  if !cj_is_obj(credits) {
+  if now <= 0L || !quota_has_pool_expiries(quota) || !cj_is_obj(credits) {
     return credits
   }
   let now_d = now.to_double()
@@ -104,7 +131,7 @@ pub fn quota_apply_pool_credits(quota : base_codec::Json, credits : base_codec::
       out
     }
     None =>
-    if now > 0L && cj_arr(quota, "poolExpiries").length() > 0 && account_rules::quota_recurring_reset_json(quota, now_d) {
+    if account_rules::quota_recurring_reset_json(quota, now_d) {
       cj_without(cj_with(credits, "hasCredits", base_codec::json_bool(true)), "balance")
     } else {
       credits
@@ -114,7 +141,7 @@ pub fn quota_apply_pool_credits(quota : base_codec::Json, credits : base_codec::
 
 /// Apply elapsed `poolExpiries` on `quota` to `windows` at `now` (`now > 0`).
 fn quota_apply_pool_expiries(quota : base_codec::Json, windows : Array[base_codec::Json], now : Int64) -> Array[base_codec::Json] {
-  if now <= 0L {
+  if now <= 0L || !quota_has_pool_expiries(quota) {
     return windows
   }
   let pct = match account_rules::quota_pool_expiry_used_pct_json(quota, now.to_double()) {
@@ -139,7 +166,7 @@ fn quota_apply_pool_expiries(quota : base_codec::Json, windows : Array[base_code
 
 /// Live kept-row window at `c.now`: applies elapsed `poolExpiries` to `left`/`level`, then formats refills.
 pub fn kept_window_at(quota : base_codec::Json, w : base_codec::Json, c : PresentClock) -> base_codec::Json {
-  let eff_w = if c.now > 0L {
+  let eff_w = if c.now > 0L && quota_has_pool_expiries(quota) {
     match account_rules::quota_pool_expiry_used_pct_json(quota, c.now.to_double()) {
       Some(pct) => {
         let reset = !quota_window_non_recurring(w) && match cj_num(w, "resetsAt") {
@@ -163,7 +190,7 @@ pub fn kept_window_at(quota : base_codec::Json, w : base_codec::Json, c : Presen
 
 /// Updated `creditsText` for a kept profile row when `poolExpiries` has stepped or a recurring window reset at `c.now`.
 pub fn kept_quota_credits_text(quota : base_codec::Json, c : PresentClock) -> Option[String] {
-  if c.now <= 0L {
+  if c.now <= 0L || !quota_has_pool_expiries(quota) {
     return None
   }
   let credits = cj_at(quota, "credits")
@@ -172,7 +199,7 @@ pub fn kept_quota_credits_text(quota : base_codec::Json, c : PresentClock) -> Op
   }
   let now_d = c.now.to_double()
   let changed = account_rules::quota_pool_step_json(quota, now_d).is_some() ||
-  (cj_arr(quota, "poolExpiries").length() > 0 && account_rules::quota_recurring_reset_json(quota, now_d))
+  account_rules::quota_recurring_reset_json(quota, now_d)
   if !changed {
     return None
   }
@@ -187,9 +214,8 @@ pub fn quota_known(quota : base_codec::Json, now : Int64) -> base_codec::Json {
   let mut changed = !physical_equal(windows, raw_windows)
   let kept : Array[base_codec::Json] = []
   for w in windows {
-    let non_rec = quota_window_non_recurring(w)
     match (cj_num(w, "usedPercent"), cj_num(w, "resetsAt")) {
-      (Some(u), Some(r)) if !non_rec && u >= 100.0 && r <= now.to_double() => changed = true
+      (Some(u), Some(r)) if u >= 100.0 && r <= now.to_double() && !quota_window_non_recurring(w) => changed = true
       _ => kept.push(w)
     }
   }
