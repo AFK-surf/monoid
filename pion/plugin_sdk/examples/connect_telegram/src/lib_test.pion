@@ -869,12 +869,12 @@ test "connect_telegram: host pairing mode, strict empty allowlist, multi-select 
   ST.auth_stopped = false
   ST.backoff_attempts = 0L
   ST.offset = Some(700L)
-  ST.pending_ack = [AckItem::{ uid: 700L, eid: 1L, chat_id: "tg_42" }, AckItem::{ uid: 701L, eid: 2L, chat_id: "tg_42" }]
+  ST.pending_ack = [AckItem::{ uid: 700L, eid: 1L }, AckItem::{ uid: 701L, eid: 2L }]
   let det_res = resume(det_ctx, "pa_ack", [proto::AsyncResult::Failed(1L, "connect_event_too_large", "too big"), proto::AsyncResult::Ack(2L)])
   let det_ok = match det_res { proto::InvokeResult::Err(_, _) => false; _ => true }
   ck(ST.offset == Some(702L) && det_ok, "deterministic reject skipped 700 and committed 702")
   ST.offset = Some(800L)
-  ST.pending_ack = [AckItem::{ uid: 800L, eid: 1L, chat_id: "tg_42" }]
+  ST.pending_ack = [AckItem::{ uid: 800L, eid: 1L }]
   let _ = resume(det_ctx, "pa_ack", [proto::AsyncResult::Failed(1L, "delivery_failed", "busy")])
   ck(ST.offset == Some(800L), "transient delivery_failed keeps offset 800")
   ST.offset = saved_off
@@ -883,4 +883,42 @@ test "connect_telegram: host pairing mode, strict empty allowlist, multi-select 
   ST.auth_stopped = saved_auth
   ST.backoff_attempts = saved_ba
   ck(hh_p.assert_no_secret_leak().is_ok() && hh_m.assert_no_secret_leak().is_ok() && hh_b.assert_no_secret_leak().is_ok() && hh_long_cb.assert_no_secret_leak().is_ok() && hh_att.assert_no_secret_leak().is_ok(), "clean")
+}
+
+test "connect_telegram: album hold-offset merges 3 photos and advances offset only after settle and ack" {
+  let hh = new_harness()
+  hh.config = proto::obj([("allowedUserIds", proto::Json::Arr([proto::js("42")])), ("pairing", proto::js("host"))])
+  hh.kv.set("tg:offset", "110")
+  let album_body = "{\"ok\":true,\"result\":[" +
+  "{\"update_id\":110,\"message\":{\"message_id\":20,\"date\":6,\"chat\":{\"id\":42,\"type\":\"private\"},\"from\":{\"id\":42,\"is_bot\":false,\"first_name\":\"Lin\"},\"media_group_id\":\"mg1\",\"caption\":\"three views\",\"photo\":[{\"file_id\":\"ph0\",\"file_unique_id\":\"up0\",\"width\":8,\"height\":8,\"file_size\":4}]}}," +
+  "{\"update_id\":111,\"message\":{\"message_id\":21,\"date\":6,\"chat\":{\"id\":42,\"type\":\"private\"},\"from\":{\"id\":42,\"is_bot\":false,\"first_name\":\"Lin\"},\"media_group_id\":\"mg1\",\"photo\":[{\"file_id\":\"ph1\",\"file_unique_id\":\"up1\",\"width\":8,\"height\":8,\"file_size\":4}]}}," +
+  "{\"update_id\":112,\"message\":{\"message_id\":22,\"date\":6,\"chat\":{\"id\":42,\"type\":\"private\"},\"from\":{\"id\":42,\"is_bot\":false,\"first_name\":\"Lin\"},\"media_group_id\":\"mg1\",\"photo\":[{\"file_id\":\"ph2\",\"file_unique_id\":\"up2\",\"width\":8,\"height\":8,\"file_size\":4}]}}]}"
+  hh.route("POST", tg_url("getMe"), 200, "{\"ok\":true,\"result\":{\"id\":123456,\"username\":\"monoid_test_bot\"}}")
+  hh.route_asked("POST", tg_url("getUpdates"), "\"offset\":110", 200, album_body)
+  hh.route_asked("POST", tg_url("getUpdates"), "\"offset\":113", 401, "{\"ok\":false,\"description\":\"Unauthorized\"}")
+  ck(hh.call(proto::OP_CONNECT_START, proto::obj([])).is_done(), "album start")
+  // First batch holds offset at 110 and arms a timer without emitting any event.
+  ck(hh.kv.get("tg:offset") == Some("110"), "offset held at 110 before idle settle")
+  let mut msg_count = 0
+  for ev in hh.connect_events { if proto::jstr_or(ev, "type", "") == "message" { msg_count = msg_count + 1 } }
+  ck(msg_count == 0, "no message emitted before album settles")
+  // Advance past 500ms idle window: re-polls offset 110, merges 3 photos into 1 event, advances offset to 113.
+  let _ = hh.advance(500L)
+  ck(hh.kv.get("tg:offset") == Some("113"), "offset advanced to 113 after album settle: " + hh.kv.get("tg:offset").unwrap_or("<none>"))
+  let mut saw_merged = false
+  msg_count = 0
+  for ev in hh.connect_events {
+    if proto::jstr_or(ev, "type", "") == "message" {
+      msg_count = msg_count + 1
+      let atts = proto::jarr(ev, "attachments")
+      if proto::jstr_or(ev, "text", "") == "three views" && atts.length() == 3 &&
+      proto::jstr_or(atts[0], "name", "") == "photo-20.jpg" &&
+      proto::jstr_or(atts[1], "name", "") == "photo-21.jpg" &&
+      proto::jstr_or(atts[2], "name", "") == "photo-22.jpg" {
+        saw_merged = true
+      }
+    }
+  }
+  ck(msg_count == 1 && saw_merged, "album emitted as 1 merged message with 3 photos")
+  ck(hh.assert_no_secret_leak().is_ok(), "clean")
 }

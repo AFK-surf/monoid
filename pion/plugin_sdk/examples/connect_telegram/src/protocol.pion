@@ -96,14 +96,13 @@ pub fn tg_is_photo(name : String, size : Int64) -> Bool {
   size <= TG_MAX_PHOTO_BYTES
 }
 
-pub fn tg_get_updates_body(offset : Option[Int64]) -> String {
+pub fn tg_get_updates_body(offset : Option[Int64], limit~ : Int64 = 1L) -> String {
   let fs : Array[(String, proto::Json)] = []
   match offset {
     Some(o) => fs.push(("offset", proto::ji(o)))
     None => ()
   }
-  // One at a time: each has the whole tank to itself, and one that cannot be read holds back no other.
-  fs.push(("limit", proto::ji(1L)))
+  fs.push(("limit", proto::ji(limit)))
   fs.push(("timeout", proto::ji(TG_POLL_SECONDS)))
   fs.push((
     "allowed_updates",

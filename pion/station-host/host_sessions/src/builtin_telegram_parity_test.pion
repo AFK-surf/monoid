@@ -1,8 +1,8 @@
-// P2-3a-2 parity & state-transition verification tests for the embedded built-in Telegram bridge.
-// Plugin mode stays explicit opt-in (`STILLFAIL_TELEGRAM_PLUGIN=1`); default-on flips in `P2-3a-3`.
+// P2-3a-3 parity & state-transition verification tests for the embedded built-in Telegram bridge.
+// Plugin mode is default-on (`!= Some("0")`); `STILLFAIL_TELEGRAM_PLUGIN=0` rolls back to native.
 // Covers every row of the state transition table in `builtin_telegram.pion` using virtual clocks
 // and deterministic mock channels (zero long sleeps):
-// 1. Explicit opt-in (`STILLFAIL_TELEGRAM_PLUGIN=1`) + embedded Wasm SHA-256 verification + `=0`/unset off
+// 1. Default-on (unset or `=1`) + embedded Wasm SHA-256 verification + `STILLFAIL_TELEGRAM_PLUGIN=0` rollback
 // 2. Startup failure stepped backoff recovery (`2s -> 5s -> 15s -> 30s -> 60s`) + immediate stop wake
 // 3. Real `run_builtin_telegram_driver_once` restart after uncancelled exit allocates fresh `ConnectInbox`
 //    (attempt 2 connects, receives inbound message, and outbound `builtin_tg_post` succeeds on new inbox)
@@ -25,12 +25,12 @@ fn tgp_ck(cond : Bool, msg : String) -> Unit {
   if !cond { panic("tg-parity: " + msg) }
 }
 
-test "builtin telegram parity: explicit opt-in, embedded wasm, off when unset or 0" (w : World) {
+test "builtin telegram parity: default on, embedded wasm, off only when 0" (w : World) {
   station_sys::set_world(w)
   let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr()) }
   let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_PLUGIN_WASM".as_cstr()) }
-  tgp_ck(!host_connects::telegram_plugin_enabled(), "disabled by default when env unset")
-  tgp_ck(!host_connects::telegram_plugin_active(w), "inactive when env unset")
+  tgp_ck(host_connects::telegram_plugin_enabled(), "enabled by default when env unset")
+  tgp_ck(host_connects::telegram_plugin_active(w), "embedded wasm active by default when env unset")
   let _ = unsafe { setenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr(), "1".as_cstr(), 1) }
   tgp_ck(host_connects::telegram_plugin_enabled(), "enabled when STILLFAIL_TELEGRAM_PLUGIN=1")
   tgp_ck(host_connects::telegram_plugin_active(w), "embedded wasm activates plugin mode without external file")
@@ -43,6 +43,7 @@ test "builtin telegram parity: explicit opt-in, embedded wasm, off when unset or
   }
   let _ = unsafe { setenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr(), "0".as_cstr(), 1) }
   tgp_ck(!host_connects::telegram_plugin_enabled(), "STILLFAIL_TELEGRAM_PLUGIN=0 disables plugin mode")
+  tgp_ck(!host_connects::telegram_plugin_active(w), "STILLFAIL_TELEGRAM_PLUGIN=0 deactivates plugin mode")
   let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr()) }
 }
 

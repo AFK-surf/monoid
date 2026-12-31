@@ -195,7 +195,10 @@ test("blackbox HTTP: /telegram verify, create (webhook), pairing, inbound, reply
   writeFileSync(join(a.data, "mesh", "cloud.json"), JSON.stringify({ workspace: "ws_home", workspace_name: "Home", station: a.id, name: "box-tg", joined: [], peers: [], removed_at: null, rig: null }));
   const out = join(a.data, "..", "tg-out");
   mkdirSync(out, { recursive: true });
-  const env = { PATH: binOf("tgreply"), FAKE_OUT: out, FAKE_STATION: "a", STILLFAIL_TELEGRAM_API_URL: bot.origin };
+  const env: Record<string, string> = { PATH: binOf("tgreply"), FAKE_OUT: out, FAKE_STATION: "a", STILLFAIL_TELEGRAM_API_URL: bot.origin };
+  if (process.env.STILLFAIL_TELEGRAM_PLUGIN !== undefined) {
+    env.STILLFAIL_TELEGRAM_PLUGIN = process.env.STILLFAIL_TELEGRAM_PLUGIN;
+  }
 
   let station = await launch(a.data, a.app, env);
   try {
