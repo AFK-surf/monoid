@@ -220,6 +220,7 @@ fn handoff_connect_save_reserve_start_in_tx(
   tids : Array[Int64],
   src_max_map~ : Map[Int64, Int64] = Map::new(),
   src_lmax_map~ : Map[Int64, Int64] = Map::new(),
+  here~ : String = "",
 ) -> Result[Unit, String] {
   let _ = src_max_map; let _ = src_lmax_map
   if handoff_id == "" || !ix(t.has_schema("table", "handed_in"))? { return Ok(()) }
@@ -235,12 +236,13 @@ fn handoff_connect_save_reserve_start_in_tx(
   }
   if eff_tids.length() == 0 { return Ok(()) }
   let nkey = handoff_connect_nmap_key(handoff_id)
-  let prev = match ix(station_store::handed_in(t, nkey))? {
+  let mut prev = match ix(station_store::handed_in(t, nkey))? {
     Some(h) if h.state == HANDOFF_CONNECT_NMAP_STATE => h.record
     _ => base_codec::json_obj([("entryNMap", base_codec::json_obj([])), ("letterNMap", base_codec::json_obj([]))])
   }
   let mut rm = match prop(prev, "reserveStart") { Obj(_) => prop(prev, "reserveStart"); _ => base_codec::json_obj([]) }
   let mut changed = false
+  if here != "" && field(prev, "here") != here { prev = with_key(prev, "here", base_codec::json_str(here)); changed = true }
   for tid in eff_tids {
     if tid <= 0L { continue }
     let tid_s = tid.to_string()
@@ -253,7 +255,7 @@ fn handoff_connect_save_reserve_start_in_tx(
   ix(station_store::handed_in_keep(t, nkey, session_key, HANDOFF_CONNECT_NMAP_STATE, record=with_key(prev, "reserveStart", rm)))
 }
 
-/// Initializes `reserveStart` (and `srcLocalEntries`/`srcLocalLetters` from unconfirmed `chain` hops) during `prepare`.
+/// Initializes `reserveStart` (and `here` writer station identity) during `prepare`.
 fn handoff_connect_save_prepare_reserve_in_tx(
   t : sql_db::Db,
   handoff_id : String,
@@ -262,12 +264,10 @@ fn handoff_connect_save_prepare_reserve_in_tx(
   rebound : Array[base_codec::Json],
   threads : Array[base_codec::Json],
   native_threads : Array[base_codec::Json],
-  chain~ : Array[base_codec::Json] = [],
-  from~ : String = "",
+  here~ : String = "",
 ) -> Result[Unit, String] {
   let _ = threads; let _ = native_threads
-  handoff_connect_save_reserve_start_in_tx(t, handoff_id, session_key, handoff_connect_collect_tids(rebound, tmap))?;
-  handoff_connect_seed_src_locals_in_tx(t, handoff_id, session_key, tmap, chain, from)
+  handoff_connect_save_reserve_start_in_tx(t, handoff_id, session_key, handoff_connect_collect_tids(rebound, tmap), here~)
 }
 
 /// Returns the highest active `reserveStart` for `tid` across live unconfirmed `connect_nmap` rows (`0L` if none).

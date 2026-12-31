@@ -295,6 +295,8 @@ fn handoff_connect_apply_deltas_in_tx(
   delta_deferred~ : Array[base_codec::Json] = [],
   pending_deferred_in~ : Option[Map[Int64, Array[(Int64, base_codec::Json)]]] = None,
   flush_deferred~ : Bool = true,
+  here~ : String = "",
+  target_hid~ : String = "",
 ) -> Result[(Map[String, Int64], Map[String, Int64]), String] {
   let mut cur_e = entry_n_map
   let mut cur_l = letter_n_map
@@ -357,7 +359,7 @@ fn handoff_connect_apply_deltas_in_tx(
     let ins_l = match ins_l_by_dst.get(dst) { Some(xs) => xs; None => { let xs : Array[Int64] = []; ins_l_by_dst.set(dst, xs); xs } }
     let pr = match restores_by_dst.get(dst) { Some(m) => m; None => { let m : Map[Int64, (Int64, Int64, Int64)] = Map::new(); restores_by_dst.set(dst, m); m } }
     let tc = handoff_connect_get_native_ts_cache(ts_cache_by_dst, dst)
-    handoff_connect_insert_row_in_tx(t, table, dst, session_key, prop(item, "row"), e_map, l_map, ins_entries=ins_e, ins_letters=ins_l, fref_id~, is_delta=(table == "entries" || table == "letters"), defer_restore=Some(pr), qset_cache=Some(qset_cache), pending_deferred=Some(pending_df), ts_cache=Some(tc))?
+    handoff_connect_insert_row_in_tx(t, table, dst, session_key, prop(item, "row"), e_map, l_map, here~, target_hid~, ins_entries=ins_e, ins_letters=ins_l, fref_id~, is_delta=(table == "entries" || table == "letters"), defer_restore=Some(pr), qset_cache=Some(qset_cache), pending_deferred=Some(pending_df), ts_cache=Some(tc))?
     cur_e = e_map
     cur_l = l_map
     if !touched.contains(dst) { touched.push(dst) }

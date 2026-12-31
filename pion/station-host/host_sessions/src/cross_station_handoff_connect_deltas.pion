@@ -97,6 +97,9 @@ fn handoff_connect_deltas_in_tx(
   prev_entries : Array[base_codec::Json],
   prev_letters : Array[base_codec::Json],
   prev_deferred~ : Array[base_codec::Json] = [],
+  session_key~ : String = "",
+  origin_station~ : String = "",
+  prev_delta_wms~ : Array[base_codec::Json] = [],
 ) -> Result[(Array[base_codec::Json], Array[base_codec::Json], Array[base_codec::Json], Array[base_codec::Json], Bool), String] {
   let out_entries : Array[base_codec::Json] = []
   let out_letters : Array[base_codec::Json] = []
@@ -144,6 +147,12 @@ fn handoff_connect_deltas_in_tx(
   let most = base_codec::json_int(HANDOFF_CHAT_DELTA_ROWS + 1)
   let delta_wms : Array[base_codec::Json] = []
   let mut delta_pending = false
+  let (e_orig, l_orig) = handoff_connect_load_session_local_origins_in_tx(t, session_key, fallback_here=origin_station)?
+  for pwm in prev_delta_wms {
+    let ptid = handoff_json_i64(pwm, "sourceThreadId", 0L)
+    handoff_connect_merge_wm_origins(e_orig, prop(pwm, "localEntryOrigins"), ptid)
+    handoff_connect_merge_wm_origins(l_orig, prop(pwm, "localLetterOrigins"), ptid)
+  }
   for wm in watermarks {
     let src_tid = handoff_json_i64(wm, "sourceThreadId", 0L)
     if src_tid <= 0L { continue }
@@ -210,7 +219,7 @@ fn handoff_connect_deltas_in_tx(
         for i in 0..<rs.length() {
           if e_capped { break }
           let row_n = int_column(rs[i], "n")
-          if add_item(out_entries, seen_entries, src_tid, annotated[i], "") {
+          if add_item(out_entries, seen_entries, src_tid, handoff_connect_tag_local_origin(annotated[i], src_tid, e_orig), "") {
             if row_n <= exp_n {
               if row_n > bf_max_n { bf_max_n = row_n }
             } else if row_n > cur_n {
@@ -233,7 +242,7 @@ fn handoff_connect_deltas_in_tx(
         for r in rs {
           if l_capped { break }
           let row_n = int_column(r, "n")
-          if add_item(out_letters, seen_letters, src_tid, handoff_row_to_json(r), "") {
+          if add_item(out_letters, seen_letters, src_tid, handoff_connect_tag_local_origin(handoff_row_to_json(r), src_tid, l_orig), "") {
             if row_n <= exp_ln {
               if row_n > bf_max_ln { bf_max_ln = row_n }
             } else if row_n > cur_ln {
@@ -270,6 +279,10 @@ fn handoff_connect_deltas_in_tx(
     ]
     if has_snap_er { wm_fields.push(("snapEntryRowid", sql_db::int64_to_json(snap_er))) }
     if has_snap_lr { wm_fields.push(("snapLetterRowid", sql_db::int64_to_json(snap_lr))) }
+    let e_orig_j = handoff_connect_origins_for_tid_json(e_orig, src_tid)
+    let l_orig_j = handoff_connect_origins_for_tid_json(l_orig, src_tid)
+    if match e_orig_j { Obj(xs) => xs.length() > 0; _ => false } { wm_fields.push(("localEntryOrigins", e_orig_j)) }
+    if match l_orig_j { Obj(xs) => xs.length() > 0; _ => false } { wm_fields.push(("localLetterOrigins", l_orig_j)) }
     delta_wms.push(base_codec::json_obj(wm_fields))
   }
   Ok((out_entries, out_letters, out_deferred, delta_wms, delta_pending))
@@ -357,6 +370,8 @@ fn handoff_connect_send_delta_pages(
         cur_bytes = 0
         Ok(())
       }
+      let orig_map : Map[String, String] = Map::new()
+      handoff_connect_merge_wm_origins(orig_map, prop(wm, if table == "entries" { "localEntryOrigins" } else { "localLetterOrigins" }), src_tid)
       let page_objs = if table == "entries" {
         handoff_connect_annotate_qedit_rows_in_tx(db, src_tid, rows)?
       } else {
@@ -364,7 +379,8 @@ fn handoff_connect_send_delta_pages(
         for r in rows { tmp.push(handoff_row_to_json(r)) }
         tmp
       }
-      for obj in page_objs {
+      for raw_obj in page_objs {
+        let obj = handoff_connect_tag_local_origin(raw_obj, src_tid, orig_map)
         let sz = base_codec::json_stringify(obj).to_bytes().length()
         if sz >= HANDOFF_CHAT_ROW_MAX_BYTES { return Err("connect delta row exceeds page byte limit") }
         if cur.length() >= HANDOFF_CHAT_PAGE_LIMIT || (cur.length() > 0 && cur_bytes + sz > HANDOFF_CONNECT_PAGE_MAX_BYTES) {
@@ -602,6 +618,8 @@ fn handoff_connect_export_thread_ro(
   db : sql_db::Db,
   tid : Int64,
   push_table_rows : (Array[base_codec::Json], String, Array[Map[String, base_codec::Json]]) -> Result[Unit, String],
+  session_key~ : String = "",
+  origin_station~ : String = "",
 ) -> Result[(Array[base_codec::Json], Int64, Int64, Int64, Int64), String] {
   let pages : Array[base_codec::Json] = []
   let mut max_n = 0L
@@ -632,10 +650,12 @@ fn handoff_connect_export_thread_ro(
       }
       if rows.length() == 0 { break }
       if table == "entries" {
+        let (e_orig, _) = handoff_connect_load_session_local_origins_in_tx(db, session_key, fallback_here=origin_station)?
         let annotated = handoff_connect_annotate_qedit_rows_in_tx(db, tid, rows)?
         let mut cur : Array[base_codec::Json] = []
         let mut cur_bytes = 0
-        for obj in annotated {
+        for raw_obj in annotated {
+          let obj = handoff_connect_tag_local_origin(raw_obj, tid, e_orig)
           let row_bytes = base_codec::json_stringify(obj).to_bytes().length()
           if row_bytes >= HANDOFF_CHAT_ROW_MAX_BYTES { return Err("connect handoff row exceeds page byte limit") }
           if cur.length() >= HANDOFF_CHAT_PAGE_LIMIT || (cur.length() > 0 && cur_bytes + row_bytes > HANDOFF_CONNECT_PAGE_MAX_BYTES) {
@@ -648,6 +668,25 @@ fn handoff_connect_export_thread_ro(
         }
         if cur.length() > 0 {
           pages.push(base_codec::json_obj([("table", base_codec::json_str(table)), ("rows", base_codec::json_arr(cur))]))
+        }
+      } else if table == "letters" {
+        let (_, l_orig) = handoff_connect_load_session_local_origins_in_tx(db, session_key, fallback_here=origin_station)?
+        if l_orig.length() == 0 {
+          push_table_rows(pages, table, rows)?
+        } else {
+          let mut cur : Array[base_codec::Json] = []
+          let mut cur_bytes = 0
+          for r in rows {
+            let obj = handoff_connect_tag_local_origin(handoff_row_to_json(r), tid, l_orig)
+            let row_bytes = base_codec::json_stringify(obj).to_bytes().length()
+            if row_bytes >= HANDOFF_CHAT_ROW_MAX_BYTES { return Err("connect handoff row exceeds page byte limit") }
+            if cur.length() >= HANDOFF_CHAT_PAGE_LIMIT || (cur.length() > 0 && cur_bytes + row_bytes > HANDOFF_CONNECT_PAGE_MAX_BYTES) {
+              pages.push(base_codec::json_obj([("table", base_codec::json_str(table)), ("rows", base_codec::json_arr(cur))]))
+              cur = []; cur_bytes = 0
+            }
+            cur.push(obj); cur_bytes = cur_bytes + row_bytes + 1
+          }
+          if cur.length() > 0 { pages.push(base_codec::json_obj([("table", base_codec::json_str(table)), ("rows", base_codec::json_arr(cur))])) }
         }
       } else {
         push_table_rows(pages, table, rows)?

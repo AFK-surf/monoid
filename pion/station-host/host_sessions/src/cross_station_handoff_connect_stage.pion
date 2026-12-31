@@ -181,7 +181,7 @@ fn handoff_connect_commit_staged_in_tx(
         continue
       }
       let tc = handoff_connect_get_native_ts_cache(ts_cache_by_tid, tid)
-      for item in values(prop(tb, "rows")) { handoff_connect_insert_row_in_tx(t, tname, tid, session_key, item, e_map, l_map, from~, here~, link~, fref_id=handoff_id, flush_pending=false, is_delta=(is_delta_page && (tname == "entries" || tname == "letters")), defer_restore=Some(pr), qset_cache=Some(qset_cache), pending_deferred=Some(pending_df), ts_cache=Some(tc))? }
+      for item in values(prop(tb, "rows")) { handoff_connect_insert_row_in_tx(t, tname, tid, session_key, item, e_map, l_map, from~, here~, link~, fref_id=handoff_id, target_hid=handoff_id, flush_pending=false, is_delta=(is_delta_page && (tname == "entries" || tname == "letters")), defer_restore=Some(pr), qset_cache=Some(qset_cache), pending_deferred=Some(pending_df), ts_cache=Some(tc))? }
     }
     if !touched.contains(tid) { touched.push(tid) }
   }

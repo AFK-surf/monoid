@@ -399,10 +399,13 @@ fn handoff_threads_go(
       for m in handoff_owed(t, key, waiting_only=retry_waiting_only || stopped || field(rec, "reason") == "model_change")? { keep(m) }
       let mut next = with_key(with_key(rec, "state", base_codec::json_str("activating")), "triggeringMessages", base_codec::json_arr(msgs))
       if preserve_session {
+        let in_rec_opt = handoff_record(handoff_in_path(owner.data, key))?
+        let in_here = match in_rec_opt { Some(ir) => field(ir, "here"); None => "" }
         let prev_de = if carry_prev { values(prop(rec, "deltaEntries")) } else { [] }
         let prev_dl = if carry_prev { values(prop(rec, "deltaLetters")) } else { [] }
         let prev_df = if carry_prev { values(prop(rec, "deltaDeferredFiles")) } else { [] }
-        let (de, dl, ddf, delta_wms, delta_pending) = handoff_connect_deltas_in_tx(t, values(prop(rec, "exportedWatermarks")), prev_de, prev_dl, prev_deferred=prev_df)?
+        let prev_dwms = if carry_prev { values(prop(rec, "deltaWatermarks")) } else { [] }
+        let (de, dl, ddf, delta_wms, delta_pending) = handoff_connect_deltas_in_tx(t, values(prop(rec, "exportedWatermarks")), prev_de, prev_dl, prev_deferred=prev_df, session_key=key, origin_station=in_here, prev_delta_wms=prev_dwms)?
         let prev_cc = if carry_prev { values(prop(rec, "deltaClosedCards")) } else { [] }
         let prev_ch = if carry_prev { values(prop(rec, "deltaCardChoices")) } else { [] }
         let (dcc, dch, dmetas, tail_bytes) = handoff_connect_tail_deltas_in_tx(t, values(prop(rec, "exportedWatermarks")), prev_cc, prev_ch)?
@@ -420,7 +423,7 @@ fn handoff_threads_go(
         let delta_live = if carry_prev { values(prop(rec, "deltaLiveEdits")) } else { [] }
         for le in handoff_connect_read_live_edits(t, key)? { delta_live.push(le) }
         next = with_key(next, "deltaLiveEdits", base_codec::json_arr(delta_live))
-        let conf_ids = match handoff_record(handoff_in_path(owner.data, key))? {
+        let conf_ids = match in_rec_opt {
           Some(in_rec) => handoff_connect_collect_confirmed_ids(handoff_connect_reconcile_in_record_in_db(t, key, in_rec))
           None => []
         }

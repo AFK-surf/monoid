@@ -36,8 +36,6 @@ fn handoff_connect_reconcile_in_record_in_db(db : sql_db::Db, key : String, in_r
       out = with_key(with_key(with_key(out, "state", base_codec::json_str("active")), "activatedByOrigin", base_codec::json_bool(true)), "historyConfirmed", base_codec::json_bool(true))
       if base_codec::json_get(d, "entryNMap") is Some(Obj(_)) { out = with_key(out, "entryNMap", prop(d, "entryNMap")) }
       if base_codec::json_get(d, "letterNMap") is Some(Obj(_)) { out = with_key(out, "letterNMap", prop(d, "letterNMap")) }
-    } else {
-      out = handoff_connect_reconcile_locals_in_db(db, rec_hid, out)
     }
   }
   let hops = values(prop(out, "chain"))
@@ -56,6 +54,7 @@ fn handoff_connect_reconcile_in_record_in_db(db : sql_db::Db, key : String, in_r
     }
   }
   if hops_changed { out = with_key(out, "chain", base_codec::json_arr(hops)) }
+  if !handoff_connect_all_confirmed(out) { out = handoff_connect_reconcile_locals_in_db(db, rec_hid, out) }
   out
 }
 

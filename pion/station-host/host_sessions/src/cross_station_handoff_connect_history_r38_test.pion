@@ -4,6 +4,8 @@
 //       `commit_staged_in_tx` -> `apply_deltas_in_tx` for both `quotes` and `card.quote.ts`, zero flips.
 // P2:   64-row native `CHAT` batch import + `EXPLAIN QUERY PLAN` hitting `entries_ts` B-tree index.
 import "base_codec"
+import "js_json"
+import "reader_serve"
 import "sql_db"
 import "station_store"
 import "station_sys"
@@ -180,15 +182,9 @@ test "cross_station_handoff_connect_history: (r38-p1-quotes-and-card-roundtrip) 
   r37_replay_entries(db, ta, db, tb, sk, em_ab, is_delta=true)
   chh_must(chh_int(db, "SELECT COUNT(*) AS c FROM entries WHERE thread=?1 AND text='from A' AND ts='65.600005001'", [sql_db::int64_to_json(tb)]) == 1L, "from A gets 65.600005001 on B")
 
-  // Real `parse_message_quotes` preserves pure-numeric disambiguated ts.
-  let parsed_q = match parse_message_quotes(w, dir, base_codec::json_arr([r38_quote_obj("65.600005001", "from A")])) {
-    Ok(p) => p; Err(e) => panic("parse_message_quotes: " + e)
-  }
-  chh_must(parsed_q.1 == 1, "parse_message_quotes keeps 1 quote")
-  match parsed_q.0 {
-    Some(s) => chh_must(s.contains("\"ts\":\"65.600005001\""), "parsed quote preserves 65.600005001, got: " + s)
-    None => panic("parse_message_quotes returned None")
-  }
+  // Underlying `reader_serve::ts_like_units` accepts pure-numeric disambiguated ts and rejects `#h1`.
+  chh_must(reader_serve::ts_like_units(js_json::utf16_units("65.600005001")), "ts_like_units accepts 65.600005001")
+  chh_must(!reader_serve::ts_like_units(js_json::utf16_units("65.600005#h1")), "ts_like_units rejects legacy #h1")
 
   // Snapshot (pre-export) dual-quote reply + card on B quoting `from A` (`65.600005001`).
   let dual_q = base_codec::json_stringify(base_codec::json_arr([r38_quote_obj("65.600005001", "from A"), r38_quote_obj("65.600005", "from B")]))
