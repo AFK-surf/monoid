@@ -217,6 +217,9 @@ pub fn typed_vaults_valid(v : TypedVaultsView) -> Bool {
     if !tv_opt_u32(q.timeout_seconds) || !tv_opt_u32(q.browse_workspaces) || !tv_opt_u32(q.browse_items) {
       return false
     }
+    if q.browse is Some(b) && (!tv_opt_u32(b.workspaces) || !tv_opt_u32(b.items)) {
+      return false
+    }
   }
   true
 }

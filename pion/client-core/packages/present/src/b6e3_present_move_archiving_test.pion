@@ -151,10 +151,10 @@ test "b6e3 agent-rates: total covers connected supported stations, unavailable s
 
   // Test 4: rows keep their places as speeds change, one title across stations ordered by (station, key)
   let named_same = fn(key : String) -> (Option[String], Option[String], Option[String]) {
-    let t = if key.starts_with("same") { "同名" } else { key }
+    let t = if key.starts_with("same") || key == "s0" || key == "s1" { "同名" } else { key }
     (Some(t), None, if key == "Alpha" { None } else { Some(key) })
   }
-  let at_rates = fn(r0 : Int, r1 : Int, r2 : Int, r3 : Int) -> (Array[String], String) {
+  let at_rates = fn(r0 : Int, r1 : Int, r2 : Int, r3 : Int, r4 : Int, r5 : Int) -> (Array[String], String) {
     let v = agent_rates([
       RateSource::{
         address: "b",
@@ -162,7 +162,12 @@ test "b6e3 agent-rates: total covers connected supported stations, unavailable s
         value: core_bus::TypedStationRatesView::{
           online: true,
           supported: true,
-          items: core_bus::Rows::of([b6e3_rate_item("same", r0.to_double()), b6e3_rate_item("部署", r1.to_double())]),
+          items: core_bus::Rows::of([
+            b6e3_rate_item("s1", r4.to_double()),
+            b6e3_rate_item("s0", r5.to_double()),
+            b6e3_rate_item("same", r0.to_double()),
+            b6e3_rate_item("部署", r1.to_double()),
+          ]),
         },
         named: named_same,
       },
@@ -183,12 +188,25 @@ test "b6e3 agent-rates: total covers connected supported stations, unavailable s
     }
     (out, core_bus::view_text(core_bus::TypedView::AgentRates(v)).1)
   }
-  let want4 = ["a\nAlpha", "a\nsame", "b\nsame", "b\n部署"]
-  let (got4a, wire4) = at_rates(1, 50, 9, 3)
-  let (got4b, _) = at_rates(90, 2, 1, 40)
-  b6e3_pm_must(got4a == want4, "title + cross-station tie order")
+  let want4 = ["a\nAlpha", "a\nsame", "b\ns0", "b\ns1", "b\nsame", "b\n部署"]
+  let (got4a, wire4) = at_rates(1, 50, 9, 3, 25, 7)
+  let (got4b, _) = at_rates(90, 2, 1, 40, 4, 88)
+  b6e3_pm_must(got4a == want4, "title + cross-station + same-station key tie order")
   b6e3_pm_must(got4b == want4, "order stable as speeds change")
   b6e3_pm_must(wire4.contains("\"chat\":null"), "null chat stays on wire: " + wire4)
+
+  // Test 5 (migrated from retired views::project_agent_rates i18n test):
+  // catalog title across all 5 languages and empty-state wording.
+  let langs = ["zh", "zh-TW", "en", "ja", "ko"]
+  let titles = ["实时输出速度", "即時輸出速度", "Live output speed", "リアルタイム出力速度", "실시간 출력 속도"]
+  for i in 0..<langs.length() {
+    let off = agent_rates([b6e3_rate_src("st1", false, true, [])], langs[i])
+    b6e3_pm_must(off.title == titles[i], "rates title lang=" + langs[i] + ": " + off.title)
+  }
+  let empty_en = agent_rates([], "en")
+  b6e3_pm_must(empty_en.status == "No sessions generating right now", "en empty status: " + empty_en.status)
+  let empty_ja = agent_rates([], "ja")
+  b6e3_pm_must(empty_ja.title == "リアルタイム出力速度", "ja empty title: " + empty_ja.title)
 }
 
 // ── 3. fleet.test.ts (4 tests) ──
@@ -539,6 +557,13 @@ test "b6e3 jobs: span, ago, next_change, job_shown, chat_jobs full and summary a
 
   // Test 1: times_in_words_and_when_they_change
   b6e3_pm_must(job_span(12000.0, "zh") == "12 秒" && job_span(299000.0, "zh") == "4 分钟" && job_span(10800000.0, "zh") == "3 小时" && job_span(172800000.0, "zh") == "2 天", "job_span")
+  // Migrated from retired views::span_fuv i18n assertions:
+  b6e3_pm_must(job_span(7200000.0, "en") == "2 hr", "job_span en")
+  b6e3_pm_must(job_span(7200000.0, "zh") == "2 小时", "job_span zh")
+  b6e3_pm_must(job_span(7200000.0, "zh-TW") == "2 小時", "job_span zh-TW")
+  b6e3_pm_must(job_span(7200000.0, "ja") == "2 時間", "job_span ja")
+  b6e3_pm_must(job_span(7200000.0, "ko") == "2시간", "job_span ko")
+  b6e3_pm_must(job_span(172800000.0, "en") == "2 days", "job_span en days")
   let nf = now.to_double()
   b6e3_pm_must(job_ago(nf - 2000.0, nf, "zh") == "刚刚" && job_ago(nf - 12000.0, nf, "zh") == "12 秒前" && job_ago(nf - 108000000.0, nf, "zh") == "1 天前" && job_ago(nf - 259200000.0, nf, "zh") == "3 天前", "job_ago")
   b6e3_pm_must(job_next_change(12000.0) == 500.0 && job_next_change(250000.0) == 49500.0, "job_next_change")

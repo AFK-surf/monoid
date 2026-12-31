@@ -420,44 +420,31 @@ fn topic_answer(core : Core, ws : String, request : String, mine : Bool, who : O
     }, false, None))
   }
   let cant_sign = !view.can_sign
-  let no_key = if row is Some(r) { r.no_key == Some(true) } else { false }
-  let lasts = if row is Some(r) { r.lasts.unwrap_or("") } else { "" }
-  // cross-workspace personal secret browse request: does not require local workspace vault setup
-  if row is Some(r) && r.browse is Some(_) {
-    if !view.available {
-      return Some((.Elsewhere, false, None))
-    } else if no_key || cant_sign {
-      return Some((.NoKey, false, None))
-    } else if r.browse_items.unwrap_or(0L) == 0L {
-      return Some((.Empty, false, None))
-    } else {
-      return Some((.Approve(""), false, None))
+  let (no_key, lasts, save, typed, r_vault, not_here) = match row {
+    None => (false, "", false, None, "", false)
+    Some(r) => {
+      let nk = r.no_key == Some(true)
+      let ls = r.lasts.unwrap_or("")
+      if r.browse is Some(_) {
+        let a : Answer = if !view.available { .Elsewhere } else if nk || cant_sign { .NoKey } else if r.browse_items.unwrap_or(0L) == 0L { .Empty } else { .Approve("") }
+        return Some((a, false, None))
+      }
+      if r.cross is Some(_) {
+        return Some((if nk || cant_sign { .NoKey } else { .Approve(ls) }, false, None))
+      }
+      (nk, ls, r.save is Some(_) || r.describe is Some(_) || r.remove == Some(true), vault_typed_save(r.save), r.vault, r.not_here == Some(true))
     }
   }
-  // cross-workspace personal secret use request: only needs the source vault key on this device
-  if row is Some(r) && r.cross is Some(_) {
-    if no_key || cant_sign {
-      return Some((.NoKey, false, None))
-    } else {
-      return Some((.Approve(lasts), false, None))
-    }
-  }
-  // (one to rename the item is answered as one to keep: written into the vault, by a device set up)
-  let save = if row is Some(r) { r.save is Some(_) || r.describe is Some(_) || r.remove == Some(true) } else { false }
-  let typed = if row is Some(r) { vault_typed_save(r.save) } else { None }
-  let r_vault = if row is Some(r) { r.vault } else { "" }
-  let not_here = if row is Some(r) { r.not_here == Some(true) } else { false }
-  if !plain && r_vault != "plain" && cant_sign {
-    Some((.NoKey, save, typed))
-  } else if no_key {
-    Some((.NoKey, save, typed))
+  let ans : Answer = if (!plain && r_vault != "plain" && cant_sign) || no_key {
+    .NoKey
   } else if save && !plain && !view.set_up {
-    Some((.SetUp, save, typed))
+    .SetUp
   } else if save && not_here {
-    Some((.NotHere, save, typed))
+    .NotHere
   } else {
-    Some((.Approve(lasts), save, typed))
+    .Approve(lasts)
   }
+  Some((ans, save, typed))
 }
 
 ///|

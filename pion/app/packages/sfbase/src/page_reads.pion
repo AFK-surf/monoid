@@ -278,13 +278,13 @@ pub fn route_reads(src : Source, ws : String, r : settings::Route) -> OpenReads 
       OpenReads::{
         asks: [stations],
         then: Some(fn(read) {
-          match read(stations) {
-            Some(codec::Json::Array(rows)) =>
-            match plugins_station(rows) {
+          match stations_view_of(read(stations)) {
+            Some(rows) =>
+            match plugins_station(rows.to_array()) {
               "" => []
               station => [plugins_ask(ws, station, 0)]
             }
-            _ => []
+            None => []
           }
         }),
       }
@@ -391,17 +391,17 @@ pub fn page_reads(src : Source, ws : String, p : Page, wide : Bool) -> OpenReads
         asks: [stations, ("prefs", collections::ordered_map_new())],
         then: Some(fn(read) {
           let out : Array[(String, collections::OrderedMap[String, codec::Json])] = []
-          match read(stations) {
-            Some(codec::Json::Array(all)) =>
+          match stations_view_of(read(stations)) {
+            Some(all) =>
             { for s in all {
-              if settings::field(Some(s), "online") == Some(codec::Json::True) && settings::field(Some(s), "station") is Some(codec::Json::String(address)) {
-                out.push(("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(address))]; collections::ordered_map_from_array(pairs) })))
+              if s.online && s.station != "" {
+                out.push(("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(s.station))]; collections::ordered_map_from_array(pairs) })))
                 if terms_on {
-                  out.push(("terminals", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(address))]; collections::ordered_map_from_array(pairs) })))
+                  out.push(("terminals", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(s.station))]; collections::ordered_map_from_array(pairs) })))
                 }
               }
             } }
-            _ => ()
+            None => ()
           }
           out
         }),

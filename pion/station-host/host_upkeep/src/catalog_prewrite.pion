@@ -95,20 +95,12 @@ fn catalog_copy_row_map(src : Map[String, String]) -> Map[String, String] {
 }
 
 /// Returns a writable row map for leaf `p`, detaching copy-on-write when `p` is
-/// shared with another catalog or must stay preserved in `snap_base`.
+/// shared with another catalog (non-snapshot catalogs only).
 fn Catalog::detach_leaf_for_write(
   self : Catalog,
   p : String,
   page : Map[String, String],
 ) -> Map[String, String] {
-  if self.snapshot && !self.dirty.contains(p) && !self.snap_base.contains(p) {
-    if self.shared_leaves.contains(p) { self.snap_base_shared.set(p, true) }
-    self.snap_base.set(p, page)
-    let cloned = catalog_copy_row_map(page)
-    self.loaded.set(p, cloned)
-    let _ = self.shared_leaves.remove(p)
-    return cloned
-  }
   if self.shared_leaves.contains(p) {
     let cloned = catalog_copy_row_map(page)
     self.loaded.set(p, cloned)
@@ -118,13 +110,29 @@ fn Catalog::detach_leaf_for_write(
   page
 }
 
-/// Shares unmodified, still-current leaf pages from `prev` (including immutable `snap_base`
-/// maps captured before a snapshot dirtied a lazily loaded page) copy-on-write via
-/// `shared_leaves`, so a reopened writer avoids redundant `/idx/` GETs and full-catalog copies.
+/// Evicts clean (`!self.dirty.contains(p)`) leaf maps from `self.loaded` until
+/// `self.loaded.length() <= limit` (never evicting dirty pages or `keep` pages).
+fn Catalog::trim_clean_leaves(self : Catalog, limit : Int, keep : Option[Map[String, Bool]] = None) -> Unit {
+  if self.loaded.length() <= limit { return }
+  let drop : Array[String] = []
+  let mut excess = self.loaded.length() - limit
+  for p in self.loaded.keys() {
+    if excess <= 0 { break }
+    let pinned = match keep { Some(m) => m.contains(p); None => false }
+    if !self.dirty.contains(p) && !pinned { drop.push(p); excess -= 1 }
+  }
+  for p in drop {
+    let _ = self.loaded.remove(p)
+    let _ = self.shared_leaves.remove(p)
+  }
+}
+
+/// Shares unmodified, still-current leaf pages from `prev` (including all read-only base
+/// maps in a snapshot, even when `prev.dirty` contains `p`) copy-on-write via `shared_leaves`.
 fn Catalog::seed_unchanged_leaves(self : Catalog, prev : Catalog, consume_snapshot : Bool = false) -> Unit {
   if consume_snapshot && prev.snapshot {
     for p in prev.loaded.keys() {
-      if prev.dirty.contains(p) || self.loaded.contains(p) { continue }
+      if self.loaded.contains(p) { continue }
       match (prev.pages.get(p), self.pages.get(p)) {
         (Some(old_id), Some(cur_id)) if old_id == cur_id => {
           self.loaded.set(p, prev.loaded[p])
@@ -133,24 +141,13 @@ fn Catalog::seed_unchanged_leaves(self : Catalog, prev : Catalog, consume_snapsh
         _ => ()
       }
     }
-    for p in prev.snap_base.keys() {
-      if self.loaded.contains(p) { continue }
-      match (prev.pages.get(p), self.pages.get(p)) {
-        (Some(old_id), Some(cur_id)) if old_id == cur_id => {
-          self.loaded.set(p, prev.snap_base[p])
-          if prev.snap_base_shared.contains(p) { self.shared_leaves.set(p, true) }
-        }
-        _ => ()
-      }
-    }
     prev.loaded.clear()
     prev.shared_leaves.clear()
-    prev.snap_base.clear()
-    prev.snap_base_shared.clear()
+    prev.snap_edits.clear()
     return
   }
   for p in prev.loaded.keys() {
-    if prev.dirty.contains(p) || self.loaded.contains(p) { continue }
+    if (!prev.snapshot && prev.dirty.contains(p)) || self.loaded.contains(p) { continue }
     match (prev.pages.get(p), self.pages.get(p)) {
       (Some(old_id), Some(cur_id)) if old_id == cur_id => {
         self.loaded.set(p, prev.loaded[p])
@@ -158,19 +155,6 @@ fn Catalog::seed_unchanged_leaves(self : Catalog, prev : Catalog, consume_snapsh
         prev.shared_leaves.set(p, true)
       }
       _ => ()
-    }
-  }
-  if prev.snapshot {
-    for p in prev.snap_base.keys() {
-      if self.loaded.contains(p) { continue }
-      match (prev.pages.get(p), self.pages.get(p)) {
-        (Some(old_id), Some(cur_id)) if old_id == cur_id => {
-          self.loaded.set(p, prev.snap_base[p])
-          self.shared_leaves.set(p, true)
-          prev.snap_base_shared.set(p, true)
-        }
-        _ => ()
-      }
     }
   }
 }
@@ -351,9 +335,7 @@ fn Catalog::seed_packs(self : Catalog, other : Catalog, prioritize : Bool = fals
 }
 
 /// Returns an in-memory snapshot of `self` with `access=None` and `snapshot=true`, sharing
-/// loaded leaf row maps copy-on-write via `shared_leaves` and immutable `snap_base` entries
-/// by reference. Real mutation helpers run on it outside `with_catalog_write_lock` with zero
-/// risk of committing the fence or deleting S3 objects.
+/// loaded leaf row maps read-only via `shared_leaves` and cloning sparse `snap_edits`.
 fn Catalog::clone_readonly_snapshot(self : Catalog) -> Catalog {
   let root_rows = catalog_copy_row_map(self.root_rows)
   let pages = catalog_copy_row_map(self.pages)
@@ -366,12 +348,9 @@ fn Catalog::clone_readonly_snapshot(self : Catalog) -> Catalog {
     self.shared_leaves.set(p, true)
     shared_leaves.set(p, true)
   }
-  let snap_base : Map[String, Map[String, String]] = Map::new()
-  let snap_base_shared : Map[String, Bool] = Map::new()
-  for p in self.snap_base.keys() {
-    snap_base.set(p, self.snap_base[p])
-    self.snap_base_shared.set(p, true)
-    snap_base_shared.set(p, true)
+  let snap_edits : Map[String, Map[String, Option[String]]] = Map::new()
+  for p in self.snap_edits.keys() {
+    snap_edits.set(p, self.snap_edits[p].copy())
   }
   let dirty : Map[String, Bool] = Map::new()
   for p in self.dirty.keys() { dirty.set(p, self.dirty[p]) }
@@ -425,8 +404,7 @@ fn Catalog::clone_readonly_snapshot(self : Catalog) -> Catalog {
     committed_state: None,
     closed: false,
     snapshot: true,
-    snap_base: snap_base,
-    snap_base_shared: snap_base_shared,
+    snap_edits: snap_edits,
     attachment_budget: self.attachment_budget,
     pending: Map::new(),
     opened: Map::new(),
@@ -550,7 +528,12 @@ fn Catalog::prewrite_dirty_leaves(
   for p in dirty_prefixes {
     if stop() { return Err(stopped_err) }
     if should_abort() { return Ok(out) }
-    let src = match self.loaded.get(p) {
+    match self.snapshot_leaf_is_empty(p) {
+      Some(false) => ()
+      _ => continue
+    }
+    let is_temp = self.snapshot && match self.snap_edits.get(p) { Some(e) => e.length() > 0; None => false }
+    let src = match self.materialize_snapshot_leaf(p) {
       Some(m) => m
       None => continue
     }
@@ -582,7 +565,7 @@ fn Catalog::prewrite_dirty_leaves(
     let res = catalog_prewrite_split_page(
       self.sink, self.client, self.key, self.ws, self.origin, self.base, p, src, false,
       track_path, stop, stopped_err, before_put, children, paths,
-      clear_on_split=false, leaf_cache_root=self.leaf_cache_root,
+      clear_on_split=is_temp, leaf_cache_root=self.leaf_cache_root,
       should_abort=should_abort, on_leaf_put=on_leaf_put,
     )
     match res {
@@ -661,9 +644,9 @@ fn Catalog::prewrite_root(
       }
       None => ()
     }
-    match self.loaded.get(p) {
-      Some(m) if m.length() == 0 => ()
-      Some(_) => match leaves.get(p) {
+    match self.snapshot_leaf_is_empty(p) {
+      Some(true) => ()
+      Some(false) => match leaves.get(p) {
         Some(pw) if pw.children.length() > 0 => {
           for child in pw.children { sim_pages.set(child.0, child.1) }
         }

@@ -21,8 +21,11 @@ pub struct DriveHttpState {
   helper_changed : AtomicInt
   helper_grant_of : Mutex[Map[String, String]]
   helper_states : Mutex[Map[String, String]]
+  helper_grant_at : Mutex[Map[String, (Int64, Int)]]
   helper_checked_at : Mutex[Map[String, Int64]]
   helper_failed_at : Mutex[Array[Int64]]
+  helper_search_failed_at : Mutex[Array[Int64]]
+  helper_state_gen : AtomicInt
   helper_in_flight : Mutex[Map[String, Array[Channel[Unit]]]]
   helper_mounts : Mutex[Array[String]]
   helper_mounts_at : Mutex[Array[Int64]]
@@ -46,8 +49,11 @@ pub fn DriveHttpState::open(data : String, now : Int64) -> DriveHttpState {
     helper_changed: AtomicInt::new(0),
     helper_grant_of: Mutex::new(Map::new()),
     helper_states: Mutex::new(Map::new()),
+    helper_grant_at: Mutex::new(Map::new()),
     helper_checked_at: Mutex::new(Map::new()),
     helper_failed_at: Mutex::new([-1000000000L]),
+    helper_search_failed_at: Mutex::new([-1000000000L]),
+    helper_state_gen: AtomicInt::new(0),
     helper_in_flight: Mutex::new(Map::new()),
     helper_mounts: Mutex::new([]),
     helper_mounts_at: Mutex::new([-1000000000L]),
@@ -115,10 +121,13 @@ fn DriveHttpState::attach_helper_with_home(self : DriveHttpState, home : String,
     home,
     dirty: Some(dirty),
     changed_count: self.helper_changed,
+    state_gen: self.helper_state_gen,
     grant_of: self.helper_grant_of,
     states: self.helper_states,
+    grant_at: self.helper_grant_at,
     checked_at: self.helper_checked_at,
     failed_at: self.helper_failed_at,
+    search_failed_at: self.helper_search_failed_at,
     in_flight: self.helper_in_flight,
     mounts: self.helper_mounts,
     mounts_at: self.helper_mounts_at,
@@ -127,7 +136,7 @@ fn DriveHttpState::attach_helper_with_home(self : DriveHttpState, home : String,
     volumes_at: self.helper_volumes_at,
     root_states: self.helper_root_states,
   }
-  if let Some(status) = helper.cached_status() { hf.sync_from_status(status, false) }
+  if let Some(status) = helper.cached_status() { hf.sync_from_status(status, false, got_at=Some(helper.status_at())) }
   hf
 }
 
@@ -150,10 +159,13 @@ fn DriveHttpState::get_helper_files(self : DriveHttpState) -> Option[HelperFiles
     home,
     dirty,
     changed_count: self.helper_changed,
+    state_gen: self.helper_state_gen,
     grant_of: self.helper_grant_of,
     states: self.helper_states,
+    grant_at: self.helper_grant_at,
     checked_at: self.helper_checked_at,
     failed_at: self.helper_failed_at,
+    search_failed_at: self.helper_search_failed_at,
     in_flight: self.helper_in_flight,
     mounts: self.helper_mounts,
     mounts_at: self.helper_mounts_at,

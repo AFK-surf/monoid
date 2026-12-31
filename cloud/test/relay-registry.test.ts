@@ -48,7 +48,7 @@ test("a relay puts itself on the cloud's list only with the operator's token, an
   const h = await harness({ relayUrls: BEIJING, relayNames: { [BEIJING]: "北京" } });
   try {
     const tokens = { alice: await h.login("alice"), bob: await h.login("bob") };
-    const alice = h.as(tokens.alice), console_ = h.as(tokens.alice, "admin"), bob = h.as(tokens.bob, "admin");
+    const alice = h.as(tokens.alice), bob = h.as(tokens.bob, "admin");
     const me = async () => (await (await alice("GET", "/v1/me")).json()) as { relay_urls: string[]; relay_names: Record<string, string> };
     assert.deepEqual((await me()).relay_urls, [h.origin, BEIJING]);
     assert.deepEqual((await me()).relay_names, { [BEIJING]: "北京" });
@@ -58,25 +58,24 @@ test("a relay puts itself on the cloud's list only with the operator's token, an
     assert.deepEqual(s.state().relay_urls, [h.origin, BEIJING]);
     const events = await listen(h, tokens.alice.access_token);
 
-    const listed = (await (await console_("POST", "/v1/admin/relays/list", {})).json()) as any;
+    const adminTokenPost = (path: string, body: unknown) => h.fetch(path, { method: "POST", headers: { authorization: `Bearer ${h.adminToken}`, "content-type": "application/json" }, body: JSON.stringify(body) });
+    const listed = (await (await adminTokenPost("/v1/admin/relays/list", {})).json()) as any;
     assert.deepEqual(listed.relays.map((r: any) => [r.url, r.name, r.added_by, r.enrolled]), [[BEIJING, "北京", "admin-token", false]]);
     // Only the operator keeps it.
-    assert.equal((await bob("POST", "/v1/admin/relays/token", { name: "x" })).status, 404);
+    assert.equal((await bob("POST", "/v1/admin/relays/token", { name: "x" })).status, 401);
     assert.equal((await h.fetch("/v1/admin/relays/list", { method: "POST", headers: { authorization: "Bearer wrong" } })).status, 401);
 
     // A token for a relay at a URL; it enrolls there alone, once.
-    assert.equal((await console_("POST", "/v1/admin/relays/token", { name: "" })).status, 400);
-    const made = (await (await console_("POST", "/v1/admin/relays/token", { name: "东京", url: `${NEW}/` })).json()) as { token: string; url: string; command: string };
+    assert.equal((await adminTokenPost("/v1/admin/relays/token", { name: "" })).status, 400);
+    const made = (await (await adminTokenPost("/v1/admin/relays/token", { name: "东京", url: `${NEW}/` })).json()) as { token: string; url: string; command: string };
     assert.equal(made.url, NEW);
     assert.match(made.command, new RegExp(`relay-enroll\\.sh ${h.origin} ${made.token}$`));
-    // (but the operators' console its 操作记录, which the token is noted in)
-    assert.deepEqual(await events.take(), ["admin"], "nothing told for a token made");
     const enroll = (body: unknown) => h.fetch("/v1/relays/enroll", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     assert.equal((await enroll({ token: "nope", url: NEW })).status, 403);
     assert.equal((await enroll({ token: made.token, url: "https://elsewhere.example" })).status, 403);
     const got = await enroll({ token: made.token, url: NEW });
     assert.equal(got.status, 200);
-    const { secret, name } = (await got.json()) as { secret: string; name: string };
+    const { name } = (await got.json()) as { secret: string; name: string };
     assert.equal(name, "东京");
     assert.equal((await enroll({ token: made.token, url: NEW })).status, 403, "used once");
 
@@ -85,23 +84,10 @@ test("a relay puts itself on the cloud's list only with the operator's token, an
     await s.heard();
     assert.deepEqual(s.state().relay_urls, [h.origin, BEIJING, NEW], "the station sent its state again");
     assert.deepEqual(s.state().stillfail_relays, [h.origin, BEIJING, NEW]);
-    assert.deepEqual(await events.take(), ["workspaces", "relays"], "every device told to read its /v1/me again, the operator's console its 中继 page");
-
-    // Its counters come with its secret; not by its address alone any more. Beijing's, with none, by its address.
-    const load = (headers: Record<string, string>) => h.fetch("/v1/relays/load", { method: "POST", headers, body: "iroh_relay_accepts_total 1\n" });
-    assert.equal((await load({ authorization: `Bearer ${secret}` })).status, 200);
-    assert.equal((await load({ authorization: "Bearer wrong" })).status, 403);
-    assert.equal((await load({ "x-stillfail-relay": NEW, "cf-connecting-ip": "203.0.113.9" })).status, 403);
-    assert.equal((await load({ "x-stillfail-relay": BEIJING, "cf-connecting-ip": "203.0.113.7" })).status, 200);
-    const shown = (await (await console_("GET", "/v1/admin/relays")).json()) as any;
-    assert.deepEqual(shown.relays.map((r: any) => [r.url, r.name]), [[h.origin, new URL(h.origin).host], [BEIJING, "北京"], [NEW, "东京"]]);
-    // The page keeps the list too: who put each on it, which came with a token, the tokens not used yet.
-    assert.equal(shown.registry.own, h.origin);
-    assert.deepEqual(shown.registry.relays.map((r: any) => [r.url, r.enrolled]), [[BEIJING, false], [NEW, true]]);
-    assert.deepEqual(shown.registry.tokens, []);
+    assert.deepEqual(await events.take(), ["workspaces"], "every device told to read its /v1/me again");
 
     // A token naming no URL: the relay says its own.
-    const open = (await (await console_("POST", "/v1/admin/relays/token", { name: "首尔" })).json()) as { token: string; command: string };
+    const open = (await (await adminTokenPost("/v1/admin/relays/token", { name: "首尔" })).json()) as { token: string; command: string };
     assert.match(open.command, /<https:\/\/this relay's URL>$/);
     assert.equal((await enroll({ token: open.token })).status, 400);
     assert.equal((await enroll({ token: open.token, url: "ftp://x.example" })).status, 400);

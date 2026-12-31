@@ -8,7 +8,6 @@ import { DurableObject } from "cloudflare:workers";
 import { AwsClient } from "aws4fetch";
 import { createRemoteJWKSet, jwtVerify, type JWTPayload } from "jose";
 import { bearerToken, clock, denied, nowSeconds, readJson, reply } from "./auth";
-import { forgetChangelogFixes } from "./admin-isolate";
 import { changelogCacheSeconds, changelogFixesOf, etagOf, parseChangelog, parseReleased, readReleaseFile, responseEntries, type ChangelogEntry, type ChangelogFix, type Channel, type PlatformReleases } from "./changelog";
 import type { Env } from "./env";
 import { relayName, relayUrls, type Relays } from "./relays";
@@ -622,8 +621,6 @@ export async function receiveReleased(request: Request, env: Env): Promise<Respo
   if (claims === "unavailable") return reply({ error: "jwks_unavailable" }, 503);
   if (!claims || !RELEASING.some((file) => claims.workflow_ref === `${claims.repository}/.github/workflows/${file}@refs/heads/main`)) return denied();
   const status = env.SERVICE_STATUS.getByName("primary");
-  // (what this isolate held of the fixes for the console's reports: api.ts feedbackList)
-  forgetChangelogFixes();
   await status.invalidateChangelog().catch((error) => console.error("changelog cache invalidate failed:", error));
   // Every device told reads its channel's changelog at once: built here first, they all find it kept.
   const ttl = changelogCacheSeconds(env);
@@ -642,24 +639,13 @@ export async function receiveReleased(request: Request, env: Env): Promise<Respo
     );
   }
   const dir = env.DIRECTORY.getByName("primary");
-  if (betaWarmed) {
-    // Every station told calls POST /v1/feedback/fixed at once: mark newly fixed reports once before waking them.
-    const fixes = await status.changelogFixes(ttl).catch((error) => {
-      console.error("changelog fixes prewarm failed:", error);
-      return null;
-    });
-    if (fixes) {
-      await dir.markFixed(fixes).catch((error) => console.error("directory markFixed prewarm failed:", error));
-    }
-  }
+  void betaWarmed;
   await dir.tellAll({ type: "release" }, { type: "release" }, { ephemeral: true });
   return reply({ ok: true });
 }
 
-/** One round of checks (the cron's, a minute apart). `full`: which limits of its budget still.fail's own relay has reached (relay-load.ts). */
+/** One round of checks (the cron's, a minute apart). `full`: which daily limits of its budget the own relay has reached (`RelayBudget.standing()`). */
 export async function checkServices(env: Env, full: string[]): Promise<void> {
-  const loads = env.RELAY_LOAD.getByName("primary");
-  const now = nowSeconds();
   const pages = Object.entries(env.STATUS_PAGES ?? {}).map(async ([id, url]): Promise<Check> => ({
     id,
     found: await passes(async () => {
@@ -668,29 +654,24 @@ export async function checkServices(env: Env, full: string[]): Promise<void> {
       return response.ok;
     }),
   }));
-  // The API: this Worker runs, as the cron shows, and reaches the object every signed-in call goes through, which
-  // answers which relays are listed (relay-registry.ts); none checked while it does not.
   const got: { relays?: Relays } = {};
   const api = passes(async () => ((got.relays = await env.DIRECTORY.getByName("primary").relaysNow()), true)).then((found): Check => ({ id: "api", found }));
-  // What installing and updating read first.
   const releases = env.RELEASES && !env.RELEASES_UPSTREAM ? [passes(async () => (await env.RELEASES!.head("station.json")) !== null).then((found): Check => ({ id: "releases", found }))] : [];
   const asked = await api;
   const listed = got.relays ?? null;
   const status = env.SERVICE_STATUS.getByName("primary");
-  const relays = listed === null ? [] : relayUrls(listed).map(async (url, i): Promise<Check | null> => {
-    // Its budget run out stops the process, and its counters come no more: refusing for the day, not down.
-    if (i === 0 && !env.RELAY_URL && full.length > 0) return { id: `relay:${url}`, found: "degraded" };
-    let at: number | null;
-    try {
-      at = await loads.lastSampled(url);
-    } catch (error) {
-      console.error(`status relay load ${url}:`, error);
-      return null;
-    }
-    return { id: `relay:${url}`, found: at === null || now - at > RELAY_SAMPLED ? "down" : "up" };
+  const relayChecks = listed === null ? [] : relayUrls(listed).flatMap((url, i): Check[] => {
+    if (i === 0 && !env.RELAY_URL && full.length > 0) return [{ id: `relay:${url}`, found: "degraded" }];
+    return [];
   });
-  const checks = (await Promise.all([...pages, asked, ...releases, ...relays])).filter((c): c is Check => c !== null);
-  if (listed !== null) await status.keepRelays(relayUrls(listed).map((url) => ({ url, name: relayName(listed, url) })));
+  const checkedRelays = relayChecks.map((c) => {
+    const url = c.id.slice("relay:".length);
+    return { url, name: relayName(listed!, url) };
+  });
+  const checks = await Promise.all([...pages, asked, ...releases, ...relayChecks]);
+  if (listed !== null && (checkedRelays.length > 0 || (await status.relays()).length > 0)) {
+    await status.keepRelays(checkedRelays);
+  }
   await status.record(checks);
 }
 

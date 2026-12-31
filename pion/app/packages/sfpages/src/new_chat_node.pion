@@ -1473,10 +1473,9 @@ fn new_blocked_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace,
     if at == "" {
       return false
     }
-    match settings::stations_of(frame.core, settings::here_of(frame.core, w.id, w.name)).value {
-      Some(codec::Json::Array(list)) =>
-      collections::arr_iter(list).any(fn(st) { settings::text(Some(st), "station") == at && settings::station_console_only(Some(st)) })
-      _ => false
+    match settings::station_row_find(settings::stations_rows_of(frame.core, settings::here_of(frame.core, w.id, w.name)), at) {
+      Some(st) => settings::station_row_console_only(st)
+      None => false
     }
   }
   v.lines_up(.Is(Some(.Middle)), loc="src/sfpages/new_chat_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore

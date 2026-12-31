@@ -49,33 +49,20 @@ fn ClientCore::vault_apply_reset_view_fields(
   let tombstone_only = if live_untrusted == 0 && del_untrusted > 0 { Some(true) } else { None }
   let archived_vault_count = if live_untrusted > 0 { Some(live_untrusted.to_int64()) } else { None }
   let old_device_recent = if !safe && sub.length() > 0 && self.vault_old_device_recent(ws, sub, h) { Some(true) } else { None }
-  let mut can_revert = false
-  let mut reset_notice : Option[String] = None
-  let mut latest_reset_gen : Option[Int64] = None
-  let mut latest_reset_from : Option[String] = None
-  let mut latest_reset_to : Option[String] = None
-  let mut latest_reset_at : Option[Int64] = None
-  let mut latest_reset_at_text : Option[String] = None
-  let mut latest_reset_device_text : Option[String] = None
-  match win_opt {
+  let (can_revert, reset_notice, latest_reset_gen, latest_reset_from, latest_reset_to, latest_reset_at, latest_reset_at_text, latest_reset_device_text) = match win_opt {
     Some(w) => {
       let at_text = self.vault_ago(w.at)
       let dev_text = self.vault_device_text(ws, w.device, sub)
-      latest_reset_gen = Some(w.gen)
-      latest_reset_from = Some(w.from_root)
-      latest_reset_to = Some(w.to_root)
-      latest_reset_at = Some(w.at)
-      latest_reset_at_text = Some(at_text)
-      latest_reset_device_text = Some(dev_text)
       // P0-6 & R3 P0-B & R6 Opus P1-1: Match by this device's pinned root used in `ws` (handles `A -> Y1 -> Y2` and `from == ""`).
-      if self.vault_old_device_revert_target(h, ws, sub, wp, w).is_some() {
-        can_revert = true
-        reset_notice = Some(i18n::tr(lang, "core-misc.vault.resetUnexpectedNotice", [("device", dev_text), ("when", at_text)]))
+      let rev = self.vault_old_device_revert_target(h, ws, sub, wp, w).is_some()
+      let notice = if rev {
+        Some(i18n::tr(lang, "core-misc.vault.resetUnexpectedNotice", [("device", dev_text), ("when", at_text)]))
       } else if live_untrusted > 0 {
-        reset_notice = Some(i18n::tr(lang, "core-misc.vault.resetArchivedNotice", [("n", live_untrusted.to_string())]))
-      }
+        Some(i18n::tr(lang, "core-misc.vault.resetArchivedNotice", [("n", live_untrusted.to_string())]))
+      } else { None }
+      (rev, notice, Some(w.gen), Some(w.from_root), Some(w.to_root), Some(w.at), Some(at_text), Some(dev_text))
     }
-    None => ()
+    None => (false, None, None, None, None, None, None, None)
   }
   let has_win_reset = match win_opt {
     Some(w) => my_root.length() == 0 || self.vault_reset_root_matches_winner(h, ws, sub, w.to_root, my_root)

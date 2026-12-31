@@ -4,9 +4,8 @@ import type { MemberGiven, MemberWant } from "../membership";
 import type { Lang } from "../i18n.ts";
 import { isIconUrl } from "../icons";
 import type { Shows } from "../noticeText";
-import type { ManagedSize } from "./l4es";
 import { parseRelays } from "../relays";
-import { CLIENT_FEATURE_KEYS, ORG_MANAGED_FEATURES, type AccountEvent, type ClientFeatureKey, type ClientFeatureRule, type FeedbackReply, type OrgAuditEvent, type RigView, type Role, type ViewTold, type WorkspaceUiConfig, type WorkspaceUiPolicy, type WorkspaceView } from "../types";
+import { CLIENT_FEATURE_KEYS, ORG_MANAGED_FEATURES, type AccountEvent, type ClientFeatureKey, type ClientFeatureRule, type OrgAuditEvent, type RigView, type Role, type ViewTold, type WorkspaceUiConfig, type WorkspaceUiPolicy, type WorkspaceView } from "../types";
 
 export type { Role };
 
@@ -31,37 +30,16 @@ export const LIMITS = { openInvitations: 50, pushPerUser: 32 };
  * clients show what the cloud says.
  */
 export const PLANS = {
-  free: { workspaces: 2, members: 2, stations: 3, rigs: 3, cloud_stations: 0, cloud_station_size: null as ManagedSize | null, storage_gib: 0, replica_monthly_puts: 0 },
-  standard: { workspaces: 5, members: 5, stations: 10, rigs: 10, cloud_stations: 0, cloud_station_size: null as ManagedSize | null, storage_gib: 0, replica_monthly_puts: 0 },
-  pro: { workspaces: 5, members: 5, stations: 10, rigs: 10, cloud_stations: 1, cloud_station_size: "standard" as ManagedSize | null, storage_gib: 50, replica_monthly_puts: 30_000 },
-  team: { workspaces: 10, members: 20, stations: 30, rigs: 30, cloud_stations: 3, cloud_station_size: "large" as ManagedSize | null, storage_gib: 500, replica_monthly_puts: 150_000 },
-  beta: { workspaces: 10, members: 20, stations: 60, rigs: 60, cloud_stations: 3, cloud_station_size: "large" as ManagedSize | null, storage_gib: 500, replica_monthly_puts: 150_000 },
-  admin: { workspaces: 32, members: 200, stations: STATIONS_PER_WORKSPACE, rigs: RIGS_PER_WORKSPACE, cloud_stations: 10, cloud_station_size: "large" as ManagedSize | null, storage_gib: 500, replica_monthly_puts: 150_000 },
+  free: { workspaces: 2, members: 2, stations: 3, rigs: 3 },
+  standard: { workspaces: 5, members: 5, stations: 10, rigs: 10 },
+  beta: { workspaces: 10, members: 20, stations: 60, rigs: 60 },
+  admin: { workspaces: 32, members: 200, stations: STATIONS_PER_WORKSPACE, rigs: RIGS_PER_WORKSPACE },
 } as const;
 export type Plan = keyof typeof PLANS;
-export type PaidPlan = "pro" | "team";
-export interface BillingCloudStationOffer {
-  included: number;
-  vcpus: number;
-  ram_gib: number;
-  active_hours_per_month?: number;
-  storage_gib: number;
-}
-export interface BillingOffer {
-  plan: PaidPlan;
-  interval: "month" | "year";
-  amount_cents: number;
-  currency: "usd";
-  limits: { workspaces: number; members: number; stations: number; rigs: number; cloud_stations: number; cloud_station_size: ManagedSize | null; storage_gib: number; replica_monthly_puts: number };
-  cloud_station: BillingCloudStationOffer;
-}
-/** What an account may create and each workspace it created may hold: its plan's, the free one raised by referrals
- * (directory/referrals.ts `freeCaps`). */
-export type AccountCaps = { plan: Plan; workspaces: number; members: number; stations: number; rigs: number; cloud_stations: number; cloud_station_size: ManagedSize | null; storage_gib: number; replica_monthly_puts: number };
-/** What a workspace may hold: its own limits (`enterprise`, one the admin made for a company), or its creator's. */
-export type WorkspaceCaps = { plan: Plan | "enterprise"; members: number; stations: number; rigs: number; cloud_stations: number; cloud_station_size: ManagedSize | null; storage_gib: number; replica_monthly_puts: number };
-/** An org's pool, as a workspace of it is held to it (caps.ts workspaceCapsOf). */
-export type OrgCaps = { max_seats: number; max_stations: number; max_rigs: number };
+/** What an account may create and each workspace it created may hold. */
+export type AccountCaps = { plan: Plan; workspaces: number; members: number; stations: number; rigs: number };
+/** What a workspace may hold: its own limits (`custom`), or its creator's. */
+export type WorkspaceCaps = { plan: Plan | "custom"; members: number; stations: number; rigs: number };
 
 /** The events socket's subprotocols (api.ts socketToken). */
 export const EVENTS_PROTOCOLS = ["stillfail-events"] as const;
@@ -75,20 +53,7 @@ export const SILENT_MS = 3 * PING_SEC * 1000;
 /** Close codes a station acts on. */
 export const CLOSE = { replaced: 4000, removed: 4004, silent: 4008 } as const;
 
-/** Reports one sender may send in a day, and how many the console lists. */
-export const FEEDBACK_PER_DAY = 20;
-export const FEEDBACK_LISTED = 500;
-/** How many of the operators' changes are kept (recordAudit), and how many the console lists. */
-export const AUDIT_KEPT = 1000;
-export const AUDIT_LISTED = 500;
-/** How many replies a station's agents may write on its reports a day. */
-export const FEEDBACK_REPLIES_PER_DAY = 100;
-/** How many reports with replies a member's device is given of a workspace (feedbackOf). */
-export const FEEDBACK_SHOWN = 200;
-
 export const LIST: AccountEvent = { type: "workspaces" };
-/** How long an account that opened the console is told what it shows changed (noteOperator). */
-export const OPERATOR_KEPT_S = 7 * 24 * 60 * 60;
 /** The picture an account is shown with, of its row in users: the one it put up for itself (setOwnPicture), else its sign-in's. */
 export const SHOWN_PICTURE = "COALESCE(own_picture, picture)";
 export type Attachment = { station: string; caps?: string; at: number; gen?: number; dropped?: boolean; member?: MemberGiven; memberWant?: MemberWant } | { sub: string; sid?: string };
@@ -113,8 +78,6 @@ export type Delivery = { frames?: string[]; scopedFrames?: ScopedFrame[]; beta?:
 export type OutboxKind = "account" | "station" | "org_audit";
 /** The longest wait before a delivery that failed is tried again (from 2 s, doubling). */
 export const OUTBOX_MAX_DELAY = 600;
-/** How many hours of its requests the directory keeps counted (adminLoad): a week, as the console's longest chart. */
-export const HOURS_KEPT = 7 * 24;
 
 export class DirectoryError extends Error {
   readonly status: number;
@@ -147,64 +110,69 @@ export type PushAppTarget = { id: string; app?: string };
  */
 export type PushRegistration = PushDevice & { id: string; lang: Lang; shows: Shows | null; sub?: string; sid?: string; product?: string; sameToken?: PushAppTarget[]; sso_required?: true };
 
-/** What the console shows of the directory's own load (adminLoad). */
-export type DirectoryLoad = {
-  at: number;
-  /** Calls an hour from `start` (seconds), `step` apart, by family. */
-  calls: { start: number; step: number; families: Record<string, number[]> };
-  held: { devices: number; stations: number };
-  live: { accounts: number; stations: number };
-  waiting: number;
-  bytes: number;
-};
-
 export type PersonLockAsk = { sub: string; root?: string; genesis?: string; after: number; named: string | null };
 
-/** What each of the directory's calls serves, as its load is counted (adminLoad); "other" for one not listed. */
+/** What each of the directory's calls serves, grouped by domain; "other" for one not listed. */
 export const FAMILIES: Record<string, string> = {
   accountFor: "signin", federatedAccount: "signin", appleAccount: "signin", linkApple: "signin", upsertUser: "signin", joinBySignIn: "signin", openToSignIn: "admin",
-  hasOrgSsoLogin: "signin", lookupOrgSsoForLogin: "signin", resolveOrgSsoLogin: "signin", checkOrgSsoLinkCandidate: "signin", finalizeOrgSsoLogin: "signin",
-  me: "me", invitationsFor: "me", referral: "me", claimReferral: "me", setOwnPicture: "me", userInstanceId: "me", checkDeleteAccount: "me", beginDeleteAccount: "me", renewDeleteAccount: "me", releaseDeleteAccount: "me", deleteAccount: "me", revokeSessions: "me", userClassicChanged: "me",
-  billingUserEnv: "me", billingCustomer: "me", billingSetCustomer: "me", billingUserInfo: "me", billingStatusData: "me", billingApplyStripeSync: "me", billingSubscriptionVersion: "me", billingPendingCheckout: "me", billingReserveCheckout: "me", billingFinalizePendingCheckout: "me", billingReleasePendingCheckout: "me", billingClearPendingCheckout: "me", billingClearPendingCheckoutBySession: "me", billingDeleteContext: "me", activePaidPlan: "me", hasActiveSubscription: "me", hasBlockingSubscription: "me", hasBlockingSubscriptionAnyEnv: "me", hasUnexpiredPendingCheckout: "me", hasUnexpiredPendingCheckoutAnyEnv: "me", afkDeleteTargets: "me", afkCanDelete: "me",
+  me: "me", invitationsFor: "me", setOwnPicture: "me", userInstanceId: "me", checkDeleteAccount: "me", beginDeleteAccount: "me", renewDeleteAccount: "me", releaseDeleteAccount: "me", deleteAccount: "me", revokeSessions: "me", userClassicChanged: "me",
+  afkDeleteTargets: "me", afkCanDelete: "me",
   isBeta: "beta",
   seen: "sockets", closed: "sockets", stationConnected: "sockets", stationState: "sockets", stationScheduleEpoch: "sockets", stationLeft: "sockets", stationSaid: "sockets", stationPersonLockAsks: "sockets", rigRevokeAuthorize: "sockets",
   fetch: "sockets", webSocketMessage: "sockets", webSocketClose: "sockets", webSocketError: "sockets",
-  enroll: "stations", isStation: "stations", verifyProvisionKey: "stations", createProvisionedEnrollment: "stations", pushTargets: "stations", addFeedback: "stations", fixedForStation: "stations", fixedUntold: "stations", reporterReply: "stations", toldFixed: "stations", markFixed: "stations",
+  enroll: "stations", isStation: "stations", verifyProvisionKey: "stations", createProvisionedEnrollment: "stations", pushTargets: "stations",
   registerActivity: "push", advanceActivities: "push", dropActivity: "push",
   registerPush: "push", pushLanguage: "push", unregisterPush: "push", dropPush: "push", pushApps: "push",
-  tellAll: "broadcast", tellStations: "broadcast", modelsMade: "broadcast", tellAdmins: "broadcast", alarm: "broadcast",
+  tellAll: "broadcast", tellStations: "broadcast", modelsMade: "broadcast", alarm: "broadcast",
 };
-for (const name of ["workspace", "checkWorkspaceSso", "createWorkspace", "updateWorkspace", "deleteWorkspace", "invite", "previewInvitation", "acceptInvitation", "acceptById", "declineById", "revokeInvitation",
-  "feedbackOf", "memberFeedbackReply", "setRole", "removeMember", "addMembers", "mailFailed", "removeAdded", "setRelays", "setWay", "manages", "createEnrollment", "createRigEnrollment", "updateStation", "setStationMode", "removeStation", "memberRole", "recordDevice", "credentialDevice", "devices",
-  "lock", "appendLock", "clearLock", "requestLock", "lockRequests", "dropLockRequest", "readyLockRequest", "lockRequestNotify", "provisionKeys", "createProvisionKey", "revokeProvisionKey", "revokeOperatorProvision", "revokePlatformHubOptIn", "workspaceL4es", "l4esBeginGrant", "l4esGrantWorkspace", "l4esTakeGrant", "l4esConnect", "l4esRetired", "l4esRevoked", "l4esDisconnect", "createManaged", "managedMade", "managedFailed", "managedStarting", "managedUnstarted", "managedDeleting", "managedDeleted", "platformCleanupDue", "platformCleanupRetry", "platformCleanupDone", "wakeManagedTarget", "updateManagedSleepMode", "gardenWorkspaceName", "gardenBeginGrant", "gardenReadGrant", "gardenDeleteGrant", "gardenConnect", "gardenDisconnect", "gardenFiles", "replicaStatus", "replicaIssueToken", "replicaRevokeToken", "replicaResolveToken", "replicaReservePut", "replicaBeginObjectPut", "replicaCommitObjectPut", "replicaAbortObjectPut", "replicaPrepareFencePublish", "replicaCommitFencePublish", "replicaAbortFencePublish", "replicaReconcileFence", "replicaBeginGcDelete", "replicaRenewGcLock", "replicaFinishGcDelete", "replicaCleanupDue", "replicaCleanupRetry", "replicaCleanupDone", "replicaExpiredPresignsDue", "replicaConfirmPresign", "replicaExpirePresign", "replicaRetryExpiredPresign", "replicaStaleInflightDue", "replicaRetryStaleInflight", "replicaPruneMonthlyUsage"]) FAMILIES[name] = "workspaces";
-for (const name of ["adminUsers", "setMayCreate", "adminPending", "setPending", "removePending", "setBlocked", "setBeta", "adminDeleteWorkspace", "adminCreateWorkspace", "adminSetLimits",
-  "adminEnrollment", "adminWorkspaces", "inviteCodes", "createInviteCode", "revokeInviteCode", "adminFeedback", "setFeedbackStatus", "replyToFeedback", "adminLoad", "noteOperator", "isAdminAccount",
-  "adminFeedbackItem", "adminAddOwners", "adminRemoveAdded", "recordAudit", "adminAudit", "auditName",
-  "adminKeys", "createAdminKey", "createScopedAdminKey", "revokeAdminKey", "verifyAdminKey",
-  "adminHubConfig", "adminSetHubConfig", "adminRotateHubKey", "adminSetWorkspaceHub", "adminSetWorkspaceL4es", "adminSetWorkspaceUiConfig", "adminRotateHubWakeToken",
-  "adminOverview", "adminLocks", "adminUsersPage", "adminWorkspacesPage", "adminInviteCodesPage", "adminUser", "adminWorkspace"]) FAMILIES[name] = "admin";
-FAMILIES.adminSetBillingEnv = "admin";
-for (const name of ["orgsOf", "org", "orgRead", "updateOrg", "orgTeams", "createTeam", "updateTeam", "deleteTeam", "setTeamMember", "orgGrants", "addGrant", "removeGrant",
-  "orgWorkspaces", "createOrgWorkspace", "updateOrgWorkspace", "deleteOrgWorkspace", "adoptWorkspace", "claimOrgStations", "accessRules", "addAccess", "removeAccess", "accessReview",
-  "orgMembers", "removeOrgInvited", "addOrgMembers", "updateOrgMember", "offboardMember", "orgPools", "createPool", "updatePool", "deletePool", "bindPool",
-  "orgStations", "updateOrgStation", "removeOrgStation", "createOrgEnrollment", "orgProvisionKeys", "createOrgProvisionKey", "revokeOrgProvisionKey"]) FAMILIES[name] = "workspaces";
-for (const name of ["adminCreateOrg", "adminListOrgs", "adminGetOrg", "adminUpdateOrg", "adminImportOrgMembers", "adminAdoptWorkspace", "adminClaimOrgStations"]) FAMILIES[name] = "admin";
-FAMILIES.verifyOrgProvisionKey = "stations";
-FAMILIES.createOrgProvisionedEnrollment = "stations";
-FAMILIES.hubKeys = "me";
-FAMILIES.hubWakeTarget = "stations";
-FAMILIES.hubTokenContextForUser = "me";
-FAMILIES.hubTokenContextForStation = "stations";
-/** The tables that are this object's own, not moved into another cloud: its sockets' generations, the outbox to the
- * objects (made again as things change), its counts, the views as last told (`#told`: begun again by the next change,
- * at a version above any before), who opened its console (noteOperator: noted again as they open the other's), and
- * what its operators changed there (recordAudit: the console's own record, begun again in the other). */
-export const MOVE_SKIPPED = new Set(["org_support_codes", "org_sso_proofs", "outbox", "hub_kick_outbox", "hub_kick_cutoffs", "live", "hits", "told", "operators", "admin_audit", "hub_config", "workspace_l4es", "l4es_grants", "managed_stations", "platform_l4es_cleanup", "l4es_retired", "workspace_garden", "garden_grants", "replica_tokens", "push_id_seq"]);
+for (const name of ["workspace", "createWorkspace", "updateWorkspace", "deleteWorkspace", "invite", "previewInvitation", "acceptInvitation", "acceptById", "declineById", "revokeInvitation",
+  "setRole", "removeMember", "addMembers", "mailFailed", "removeAdded", "setRelays", "setWay", "manages", "createEnrollment", "createRigEnrollment", "updateStation", "setStationMode", "removeStation", "memberRole", "recordDevice", "credentialDevice", "devices",
+  "lock", "appendLock", "clearLock", "requestLock", "lockRequests", "dropLockRequest", "readyLockRequest", "lockRequestNotify", "provisionKeys", "createProvisionKey", "revokeProvisionKey"]) FAMILIES[name] = "workspaces";
+/** The tables that are this object's own, not moved into another cloud. */
+export const MOVE_SKIPPED = new Set(["outbox", "live", "hits", "told", "push_id_seq"]);
+/** Explicit ordered public open-source Directory columns exported and imported by `move.ts`.
+ * Excludes derived columns (`users.email_lower`, `workspaces.latest_seen`) recomputed after import. */
+export const MOVE_COLUMNS: Readonly<Record<string, readonly string[]>> = {
+  users: ["sub", "email", "name", "picture", "created_at", "last_seen", "admitted", "beta", "deleting_at", "deleting_token", "deleting_lease_at", "instance_id", "blocked", "own_picture", "classic", "classic_rev"],
+  workspaces: ["id", "name", "created_by", "created_at", "relays", "ways_off", "ways_at", "ways_station", "sign_in_joins", "emoji", "icon", "max_members", "max_stations", "ui_config"],
+  members: ["workspace", "sub", "role", "added_at"],
+  invitations: ["id", "workspace", "token_hash", "role", "email", "created_by", "expires_at"],
+  stations: ["id", "last_seen", "version"],
+  station_caps: ["station", "caps", "updated_at"],
+  station_members: ["workspace", "station", "name", "emoji", "icon", "enrolled_at", "enrolled_by", "rig", "alone"],
+  stations_taken_out: ["workspace", "station"],
+  enrollments: ["token_hash", "workspace", "name", "created_by", "expires_at", "rig", "alone"],
+  revocations: ["workspace", "kind", "id", "at"],
+  added: ["workspace", "email", "role", "added_by", "added_at"],
+  added_mails: ["workspace", "email", "at"],
+  added_mail_retries: ["workspace", "email"],
+  pending: ["email", "beta", "may_create", "added_by", "added_at"],
+  invite_codes: ["code", "note", "created_by", "created_at", "expires_at", "revoked_at", "used_by", "used_at", "workspace", "beta"],
+  push: ["id", "sub", "sid", "kind", "endpoint", "p256dh", "auth", "token", "created", "lang", "shows", "sandbox", "app", "product"],
+  activity_push: ["sub", "sid", "workspace", "expires", "token", "snapshot"],
+  migrations: ["name", "at"],
+  lock_entries: ["workspace", "seq", "hash", "entry"],
+  devices: ["workspace", "sub", "device", "base", "kind", "label", "first_seen", "last_seen"],
+  lock_turned_off: ["workspace", "genesis", "seq", "entry"],
+  lock_moved_returns: ["workspace", "old_genesis", "new_genesis", "body", "log", "at"],
+  lock_requests: ["workspace", "base", "sub", "request", "created_at"],
+  federated_identities: ["issuer", "external_sub", "user_sub", "email", "created_at", "updated_at"],
+  apple_identities: ["apple_sub", "user_sub", "email", "refresh_token", "created_at", "updated_at"],
+  provision_keys: ["id", "workspace", "name", "prefix", "key_hash", "created_by", "created_at", "expires_at", "last_used_at", "revoked_at"],
+  relays: ["url", "name", "target", "secret_hash", "added_at", "added_by", "quarantined_at", "move_to"],
+  relay_tokens: ["token_hash", "name", "url", "target", "made_by", "expires_at"],
+  mesh_relays: ["node", "name", "generation", "revision", "address", "revoked", "added_at", "added_by"],
+};
+/** Explicit allowlist of public open-source Directory tables exported and imported by `move.ts`. */
+export const MOVE_TABLES = new Set(Object.keys(MOVE_COLUMNS));
+/** Historical columns explicitly known to be safely droppable on import. */
+export const MOVE_DROPPED_COLUMNS: Readonly<Record<string, ReadonlySet<string>>> = {
+  users: new Set(["first_station_at", "email_lower"]),
+  workspaces: new Set(["lock_strict", "latest_seen"]),
+};
 for (const name of ["moveExport", "moveImport", "moveAccounts"]) FAMILIES[name] = "admin";
-// The relays' list: the operator's (a relay's counters and its enrolling are "other"); the cron's reading of it.
 for (const name of ["relayList", "relayPut", "relayRemove", "relayToken", "relayTokenRevoke"]) FAMILIES[name] = "admin";
 FAMILIES.relaysNow = "broadcast";
-FAMILIES.classicAdoptionStats = "broadcast";
 FAMILIES.relayQuarantineState = "broadcast";
 FAMILIES.relaySetQuarantined = "broadcast";
 /** What it runs for itself rather than being called for. */
@@ -215,24 +183,6 @@ export function cleanName(value: unknown): string | null {
   const clean = value.trim().replace(/\s+/g, " ");
   return clean && clean.length <= 80 ? clean : null;
 }
-
-/** A reply on a report as the console has it. */
-export function replyOf(r: Row): FeedbackReply {
-  const team = r.author === "team";
-  return {
-    id: r.id as string,
-    from: team ? "team" : "reporter",
-    by: r.by as string,
-    text: r.text as string,
-    created_at: r.created_at as number,
-    delivery: !team ? null : r.delivered_at !== null ? "delivered" : "pending",
-    delivered_at: (r.delivered_at as number | null) ?? null,
-  };
-}
-
-/** A report's columns but its logs, and whether it has any (adminFeedback's `slim`). */
-export const FEEDBACK_SLIM = `f.id, f.number, f.channel, f.station, f.workspace, f.account, f.title, f.body, f.area, f.reporter, f.context, f.status, f.fixed_in, f.told_at, f.created_at, f.updated_at,
-  CASE WHEN f.logs IS NOT NULL AND trim(f.logs) != '' THEN 1 ELSE 0 END AS has_logs, NULL AS logs`;
 
 /** Emails as addMembers takes them: lowercased, each once, at least one; fails when one is no email. */
 export function emailsOf(value: unknown): string[] {
@@ -270,13 +220,6 @@ export function cleanIcon(value: unknown, origins: string[]): string | null {
  * guests': the clients fetch a person's by its address); else null. */
 export function cleanPicture(value: unknown, origins: string[]): string | null {
   return typeof value === "string" && origins.some((origin) => isIconUrl(origin, value)) ? value : null;
-}
-
-/** Validates an org workspace's `transport_mode` input: `"hub_only"` persists `"hub_only"`; `"hybrid"` or `null` clears back to default `null`; anything else fails 400 `invalid_transport_mode`. */
-export function parseTransportMode(value: unknown): "hub_only" | null {
-  if (value === null || value === "hybrid") return null;
-  if (value === "hub_only") return "hub_only";
-  return fail(400, "invalid_transport_mode");
 }
 
 /** What a workspace's view says alike to every member (directory.ts `#alike`), as kept to be told against.
@@ -489,41 +432,6 @@ function mineOnlyInto(next: WorkspaceUiPolicy, value: unknown, org: boolean): vo
   else next.chats_mine_only = value as boolean;
 }
 
-/** The org console's change to an org's workspace's policy merged into what it has: null takes it back to the org's
- * defaults; else `{ chats_mine_only?: boolean | null, features?: { [key]: rule | null } }`, each rule as `ruleOf`
- * keeps it, null or the feature's default (`defaultFeatureRule`) kept as nothing.
- * Returns the policy (null for none) and the departments and accounts the change brings into an audience that did not
- * name them before, for the caller to check: what was named before is never asked again, so one gone since (a guest
- * let go, a department deleted) never holds up a change to anything else. */
-export function validateOrgUiPatch(input: unknown, current: WorkspaceUiPolicy | null): { next: WorkspaceUiPolicy | null; teams: string[]; users: string[] } {
-  if (input === null) return { next: null, teams: [], users: [] };
-  if (!isPlain(input)) fail(400, "invalid_request");
-  const patch = input as Record<string, unknown>;
-  if (Object.keys(patch).length === 0 || Object.keys(patch).some((k) => k !== "chats_mine_only" && k !== "features")) fail(400, "invalid_request");
-  const next: WorkspaceUiPolicy = { ...(current ?? {}), ...(current?.features ? { features: { ...current.features } } : {}) };
-  const teams = new Set<string>();
-  const users = new Set<string>();
-  if ("chats_mine_only" in patch) mineOnlyInto(next, patch.chats_mine_only, true);
-  if ("features" in patch) {
-    if (!isPlain(patch.features) || Object.keys(patch.features).length === 0) fail(400, "invalid_request");
-    const features = { ...(next.features ?? {}) };
-    for (const [key, value] of Object.entries(patch.features as Record<string, unknown>)) {
-      if (!(CLIENT_FEATURE_KEYS as readonly string[]).includes(key)) fail(400, "invalid_request");
-      const rule = ruleOf(value, true);
-      const was = current?.features?.[key as ClientFeatureKey];
-      if (rule && typeof rule === "object") {
-        for (const t of rule.teams ?? []) if (typeof was !== "object" || !was.teams?.includes(t)) teams.add(t);
-        for (const u of rule.users ?? []) if (typeof was !== "object" || !was.users?.includes(u)) users.add(u);
-      }
-      if (rule && rule !== defaultFeatureRule(key as ClientFeatureKey, true)) features[key as ClientFeatureKey] = rule;
-      else delete features[key as ClientFeatureKey];
-    }
-    if (Object.keys(features).length > 0) next.features = features;
-    else delete next.features;
-  }
-  return { next: Object.keys(next).length > 0 ? next : null, teams: [...teams], users: [...users] };
-}
-
 /** A workspace's policy as an org's keeps it once taken into one: what now matches the org's defaults (its members to
  * their own chats, a feature as `defaultFeatureRule` has it) kept as nothing; null when nothing else is left. */
 export function orgPolicyOf(policy: WorkspaceUiPolicy | null): WorkspaceUiPolicy | null {
@@ -581,31 +489,3 @@ export function cleanEmoji(value: unknown): string | null {
   const first = [...new Intl.Segmenter().segment(value.trim())][0]?.segment;
   return first && first.length <= 32 && /\p{Extended_Pictographic}|\p{Regional_Indicator}/u.test(first) ? first : null;
 }
-
-/** A report's context as the station sent it; empty when it was cut at its limit. */
-export function contextOf(text: string | null): Record<string, unknown> {
-  try {
-    const value = JSON.parse(text ?? "{}") as unknown;
-    return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
-  } catch {
-    return {};
-  }
-}
-
-/** The session a report came from, which a reply goes to. */
-export const sessionOf = (text: string | null): string | null => {
-  const session = contextOf(text).session;
-  return typeof session === "string" && session ? session : null;
-};
-
-/** Workspace id named by a report's `context` (`context.workspace` or `/o/<ws>/` in `context.link`), if any. */
-export function chatWorkspaceNamed(context: string | null): string | null {
-  const said = contextOf(context);
-  const ws = typeof said.workspace === "string" ? said.workspace.trim() : "";
-  const named = ws || (typeof said.link === "string" ? (/\/o\/([0-9A-HJKMNP-TV-Z]{26})\//.exec(said.link)?.[1] ?? null) : null);
-  return named || null;
-}
-
-/** Indexed `feedback.chat_workspace` value for a report row: only station reports index a chat workspace. */
-export const feedbackChatWorkspace = (station: string | null, context: string | null): string | null =>
-  station ? chatWorkspaceNamed(context) : null;

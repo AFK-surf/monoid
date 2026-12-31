@@ -12,7 +12,6 @@ import "../ui.css.ts";
 import "../brand.css.ts";
 import "@stillfail/ui/styles/controls.css.ts";
 import "./pageControls.css.ts";
-import "../admin/console.css.ts";
 import "@stillfail/ui/toast.css.ts";
 import "@stillfail/ui/own.css.ts";
 import "../scrollbars.css.ts";

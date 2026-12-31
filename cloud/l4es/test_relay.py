@@ -250,23 +250,16 @@ pathlib.Path({str(record_file)!r}).write_text(json.dumps({{"args": args, "cfg": 
             }
             proc = subprocess.run(["/bin/sh", str(LOAD_RUN)], env=env, text=True, capture_output=True, check=False)
             self.assertEqual(proc.returncode, 0, proc.stderr)
-            rec = json.loads(record_file.read_text(encoding="utf-8"))
-            self.assertNotIn("super_secret_token_123", " ".join(rec["args"]), "secret must never appear in curl argv")
-            self.assertIn("authorization: Bearer super_secret_token_123", rec["cfg"])
-            self.assertIn("x-stillfail-relay-now: https://203.0.113.20:8443", rec["args"])
-            self.assertIn("https://cloud.example/v1/relays/load", rec["args"])
-            self.assertIn("relayserver_bytes_sent_total 123", rec["body"])
+            self.assertFalse(record_file.exists(), "relay-load.sh must not POST to retired /v1/relays/load")
+            self.assertIn("monoid-enterprise", proc.stderr)
 
-            # Valid HTTPS origin with explicit port works
-            record_file.unlink()
+            # Valid HTTPS origin with explicit port also exits 0 without posting
             env_port = {**env, "RELAY_CLOUD": "https://cloud.example:8443"}
             proc = subprocess.run(["/bin/sh", str(LOAD_RUN)], env=env_port, text=True, capture_output=True, check=False)
             self.assertEqual(proc.returncode, 0, proc.stderr)
-            rec_port = json.loads(record_file.read_text(encoding="utf-8"))
-            self.assertIn("https://cloud.example:8443/v1/relays/load", rec_port["args"])
+            self.assertFalse(record_file.exists())
 
             # Missing secret file -> quiet exit 0, no curl call
-            record_file.unlink()
             env_no_secret = {**env, "RELAY_SECRET_FILE": str(td / "missing")}
             proc = subprocess.run(["/bin/sh", str(LOAD_RUN)], env=env_no_secret, text=True, capture_output=True, check=False)
             self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -316,22 +309,44 @@ pathlib.Path({str(record_file)!r}).write_text(json.dumps({{"args": args, "cfg": 
         timer_unit = LOAD_TIMER.read_text(encoding="utf-8")
         self.assertIn("OnUnitActiveSec=1min", timer_unit)
 
-        # L5: mk-relay.sh installs and enables all units in the common path, after the earlier-image/Debian `fi`
+        # L5: mk-relay.sh scrubs legacy relay-load units/binaries inherited from earlier.erofs
         builder_text = BUILDER.read_text(encoding="utf-8")
         common_tail = builder_text.rsplit("\nfi\n", 1)[1]
-        for needle in (
-            "stillfail-relay-load.service",
-            "stillfail-relay-load.timer",
-            "systemctl enable stillfail-relay.service stillfail-relay-renew.timer stillfail-relay-load.timer",
-            "/usr/libexec/stillfail/relay-load",
-            "/usr/libexec/stillfail/relay-load-run",
-        ):
-            self.assertIn(needle, common_tail)
-
-        # L6: the image's load reporter is cloud/relay-load.sh itself, no copy of it
-        self.assertIn('"$here/../relay-load.sh" "$root/usr/libexec/stillfail/relay-load"', common_tail)
-        self.assertTrue(bool(LOAD_RUN.stat().st_mode & stat.S_IXUSR))
+        self.assertIn("systemctl enable stillfail-relay.service stillfail-relay-renew.timer", common_tail)
+        self.assertNotIn("systemctl enable stillfail-relay.service stillfail-relay-renew.timer stillfail-relay-load.timer", common_tail)
+        self.assertNotIn("relay-load.sh", common_tail)
+        self.assertNotIn("/v1/relays/load", LOAD_SCRIPT.read_text(encoding="utf-8").split("echo ", 1)[0].split("\n", 2)[2])
         self.assertTrue(bool(LOAD_SCRIPT.stat().st_mode & stat.S_IXUSR))
+
+        rm_block = common_tail.split("for unit in ", 1)[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_root = pathlib.Path(tmp) / "root"
+            legacy_paths = [
+                fake_root / "etc/systemd/system/stillfail-relay-load.service",
+                fake_root / "etc/systemd/system/stillfail-relay-load.timer",
+                fake_root / "etc/systemd/system/timers.target.wants/stillfail-relay-load.timer",
+                fake_root / "etc/systemd/system/relay-load.service",
+                fake_root / "etc/systemd/system/relay-load.timer",
+                fake_root / "etc/systemd/system/timers.target.wants/relay-load.timer",
+                fake_root / "usr/libexec/stillfail/relay-load",
+                fake_root / "usr/libexec/stillfail/relay-load-run",
+                fake_root / "usr/local/bin/relay-load",
+            ]
+            for path in legacy_paths:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                if "wants" in str(path):
+                    path.symlink_to("/etc/systemd/system/" + path.name)
+                else:
+                    path.write_text("legacy\n", encoding="utf-8")
+            proc = subprocess.run(
+                ["bash", "-euo", "pipefail", "-c", f'sudo=""\nroot={shlex.quote(str(fake_root))}\n{rm_block}'],
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            for path in legacy_paths:
+                self.assertFalse(path.exists() or path.is_symlink(), f"legacy artifact not removed: {path}")
 
 
 if __name__ == "__main__":

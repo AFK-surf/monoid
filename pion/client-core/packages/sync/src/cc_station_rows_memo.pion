@@ -47,7 +47,7 @@ struct StationRowMade {
   silent_unreadable : Bool
   silent : Bool
   db : StationRowDb
-  row : base_codec::Json
+  row : core_bus::TypedStationRow
 }
 
 /// What a station's row is made of now, read of each before any row is made (`station_row_ask`), and what of it is
@@ -305,12 +305,12 @@ fn rows_clock(s : present::StationInfo, now : Int64, offset_min : Int, lang : St
 }
 
 /// `made`, kept, still says what `row` (made of the same now) says: else what `ws`'s rows keep is let go of and told.
-fn ClientCore::rows_checked(self : ClientCore, ws : String, kept : base_codec::Json, made : base_codec::Json) -> Bool {
-  if present::cj_eq(kept, made) {
+fn ClientCore::rows_checked(self : ClientCore, ws : String, kept : core_bus::TypedStationRow, made : core_bus::TypedStationRow) -> Bool {
+  if physical_equal(kept, made) || kept == made {
     return true
   }
   if self.overview_cache.station_rows.shadow {
-    panic("a station's row kept differs from it made again: " + base_codec::json_stringify(kept) + " / " + base_codec::json_stringify(made))
+    panic("a station's row kept differs from it made again: " + core_bus::station_row_to_json(kept) + " / " + core_bus::station_row_to_json(made))
   }
   self.overview_cache.station_rows.mismatched += 1
   let prefix = ws + "\u{1}"

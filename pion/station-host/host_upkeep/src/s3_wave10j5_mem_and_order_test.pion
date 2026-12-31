@@ -5,8 +5,8 @@
 //    `rows` maps, stays immutable across subsequent snapshot writes and page splits, and keeps
 //    `snap.loaded[p]` intact (`clear_on_split=false`).
 // 3. `Catalog::seed_unchanged_leaves(consume_snapshot=true)` transfers sole ownership of lazy
-//    `snap_base` / clean `loaded` pages with zero in-lock cloning while preserving CoW isolation
-//    for shared `snap_base` (via `clone_readonly_snapshot` and prior non-consuming readers).
+//    read-only snapshot `loaded` base pages with zero in-lock cloning while preserving CoW isolation
+//    for shared bases (via `clone_readonly_snapshot` and prior non-consuming readers).
 import "crypto"
 import "station_replica"
 import "station_sys"
@@ -122,7 +122,7 @@ test "s3_wave10j5: prewrite_dirty_leaves stores canonical digest without retaini
   let lvl = lpu_level(rig.target, base_send)
   let pin_ref : Array[String] = [""]
 
-  // 1) Non-split path: zero copy + shared_leaves mark + CoW isolation on subsequent snap.set.
+  // 1) Non-split path: zero copy of loaded[p_ns] + sparse snap_edits + digest immutability.
   let seed1 = w6c_open(lvl.client, pin_ref)
   let k1 = "f:" + crypto::sha256_hex("w10j5-ns-1".to_bytes())
   live_ok(seed1.set(k1, Some("v1")))
@@ -130,20 +130,25 @@ test "s3_wave10j5: prewrite_dirty_leaves stores canonical digest without retaini
 
   let c_ns = w6c_open(lvl.client, pin_ref)
   let snap_ns = c_ns.clone_readonly_snapshot()
-  live_ok(snap_ns.set(k1, Some("v2")))
   let p_ns = snap_ns.bucket(k1)
-  debug_assert(!snap_ns.shared_leaves.contains(p_ns), "snap_ns leaf detached on write")
-  let ns_digest_before = catalog_rows_digest(snap_ns.loaded[p_ns])
-  let ns_count_before = snap_ns.loaded[p_ns].length()
+  let _ = live_ok(snap_ns.page(p_ns))
+  let ns_base_ref = snap_ns.loaded[p_ns]
+  live_ok(snap_ns.set(k1, Some("v2")))
+  debug_assert(physical_equal(snap_ns.loaded[p_ns], ns_base_ref), "snap_ns loaded stays read-only on write")
+  debug_assert(snap_ns.snap_edits.contains(p_ns) && snap_ns.snap_edits[p_ns].length() == 1, "snap_edits holds only 1 key")
+  let ns_mat = match snap_ns.materialize_snapshot_leaf(p_ns) { Some(m) => m; None => panic("missing ns mat") }
+  let ns_digest_before = catalog_rows_digest(ns_mat)
+  let ns_count_before = ns_mat.length()
   let leaves_ns = live_ok(snap_ns.prewrite_dirty_leaves(fn(_) {}, fn() { false }))
   debug_assert(leaves_ns.contains(p_ns), "expected prewritten leaf for non-split path")
   let pw_ns = leaves_ns[p_ns]
   debug_assert(pw_ns.children.length() == 1, "non-split path produces 1 child")
   debug_assert(pw_ns.rows_count == ns_count_before && pw_ns.rows_digest == ns_digest_before, "PrewrittenLeaf stores canonical digest")
-  // Mutating snap after prewrite must never alter the captured PrewrittenLeaf digest.
+  // Mutating snap after prewrite must never alter the captured PrewrittenLeaf digest or base map.
   live_ok(snap_ns.set(k1, Some("v3")))
-  debug_assert(pw_ns.rows_digest == ns_digest_before && pw_ns.rows_digest != catalog_rows_digest(snap_ns.loaded[p_ns]), "pw digest stays immutable after post-prewrite write")
-  debug_assert(snap_ns.loaded[p_ns].get(k1) == Some("v3"), "snap_ns sees new value")
+  debug_assert(physical_equal(snap_ns.loaded[p_ns], ns_base_ref) && snap_ns.loaded[p_ns].get(k1) == Some("v1"), "base map untouched")
+  debug_assert(pw_ns.rows_digest == ns_digest_before && pw_ns.rows_digest != catalog_rows_digest(snap_ns.materialize_snapshot_leaf(p_ns).unwrap_or(Map::new())), "pw digest stays immutable after post-prewrite write")
+  debug_assert(live_ok(snap_ns.get(k1)) == Some("v3"), "snap_ns sees new value")
   // Releasing snapshot caches leaves PrewrittenLeaf adoptable by a fresh Catalog::commit.
   snap_ns.release_caches()
   let c_ns_adopt = w6c_open(lvl.client, pin_ref)
@@ -151,7 +156,7 @@ test "s3_wave10j5: prewrite_dirty_leaves stores canonical digest without retaini
   live_ok(c_ns_adopt.commit([], 1700000000005L, prewritten=Some(leaves_ns)))
   debug_assert(c_ns_adopt.last_stats.pw_hit >= 1 && c_ns_adopt.last_stats.pw_miss == 0, "PrewrittenLeaf adopted after snap.release_caches()")
 
-  // 2) Split path (> catalog_leaf_wire): children >= 2, rows not cleared, snap.loaded intact.
+  // 2) Split path (> catalog_leaf_wire): children >= 2, base map untouched & intact.
   let seed2 = w6c_open(lvl.client, pin_ref)
   let pad = StringBuilder::new()
   for _ in 0..<44000 { pad.write_string("z") }
@@ -166,61 +171,62 @@ test "s3_wave10j5: prewrite_dirty_leaves stores canonical digest without retaini
 
   let c_sp = w6c_open(lvl.client, pin_ref)
   let snap_sp = c_sp.clone_readonly_snapshot()
+  let _ = live_ok(snap_sp.page(""))
+  let sp_base_ref = snap_sp.loaded[""]
   for i in 40..<100 {
     let k = "f:" + crypto::sha256_hex(("w10j5-sp-" + i.to_string()).to_bytes())
     live_ok(snap_sp.set(k, Some(pad_s + i.to_string())))
   }
-  let sp_loaded_before = snap_sp.loaded[""]
-  let sp_digest_before = catalog_rows_digest(sp_loaded_before)
+  let sp_mat_before = match snap_sp.materialize_snapshot_leaf("") { Some(m) => m; None => panic("missing sp mat") }
+  let sp_digest_before = catalog_rows_digest(sp_mat_before)
   let leaves_sp = live_ok(snap_sp.prewrite_dirty_leaves(fn(_) {}, fn() { false }))
   debug_assert(leaves_sp.contains(""), "expected prewritten leaf for split root")
   let pw_sp = leaves_sp[""]
   debug_assert(pw_sp.children.length() >= 2, "expected >=2 split children, got " + pw_sp.children.length().to_string())
-  debug_assert(pw_sp.rows_count == sp_loaded_before.length() && pw_sp.rows_digest == sp_digest_before, "split records exact digest")
-  debug_assert(snap_sp.loaded[""].get(split_k0) == Some(pad_s + "0"), "snap_sp.loaded intact after split")
+  debug_assert(pw_sp.rows_count == sp_mat_before.length() && pw_sp.rows_digest == sp_digest_before, "split records exact digest")
+  debug_assert(physical_equal(snap_sp.loaded[""], sp_base_ref) && snap_sp.loaded[""].get(split_k0) == Some(pad_s + "0"), "snap_sp.loaded base intact after split")
   // Mutating snap_sp after split prewrite must leave pw_sp digest intact.
   live_ok(snap_sp.set(split_k0, Some("mutated-after-split")))
-  debug_assert(pw_sp.rows_digest == sp_digest_before && pw_sp.rows_digest != catalog_rows_digest(snap_sp.loaded[""]), "pw_sp digest immutable after split write")
+  debug_assert(pw_sp.rows_digest == sp_digest_before && pw_sp.rows_digest != catalog_rows_digest(snap_sp.materialize_snapshot_leaf("").unwrap_or(Map::new())), "pw_sp digest immutable after split write")
   brd_rm_rf(rig.root)
 }
 
-test "s3_wave10j5: seed_unchanged_leaves consume_snapshot transfers ownership and isolates shared snap_base" (w : World) {
+test "s3_wave10j5: seed_unchanged_leaves consume_snapshot transfers ownership and isolates shared bases" (w : World) {
   station_sys::set_world(w)
   let rig = LpuRig::new("w10j5-consume-snap")
   let base_send = rig.bucket.send(rig.target.bucket)
   let lvl = lpu_level(rig.target, base_send)
   let pin_ref : Array[String] = [""]
   let (b0_keys, b1_keys, b2_keys) = w10j5_seed_3_b_leaves(rig, lvl, pin_ref)
-  let (k0_a, k0_b) = b0_keys
+  let (k0_a, _) = b0_keys
   let (k1_a, _) = b1_keys
   let (k2_a, _) = b2_keys
 
-  // Case 1: snap lazily loads and mutates B0 (sole owner of snap_base[B0]).
+  // Case 1: snap lazily loads and mutates B0 (sole owner of read-only loaded[B0]).
   let plan_cat1 = w6c_open(lvl.client, pin_ref)
   plan_cat1.loaded_limit = 64
   let snap1 = plan_cat1.clone_readonly_snapshot()
   debug_assert(!plan_cat1.loaded.contains("B0"), "plan_cat1 must not have B0 loaded")
   live_ok(snap1.set(k0_a, Some("snap1-v0")))
-  debug_assert(snap1.snap_base.contains("B0") && !snap1.snap_base_shared.contains("B0"), "lazy snap_base B0 unshared")
-  let orig_snap_base = snap1.snap_base["B0"]
-  let expected_b0_digest = catalog_rows_digest(snap1.loaded["B0"])
+  debug_assert(snap1.loaded.contains("B0") && !snap1.shared_leaves.contains("B0") && snap1.snap_edits.contains("B0"), "lazy loaded B0 unshared with snap_edits")
+  let orig_base = snap1.loaded["B0"]
+  let expected_b0_digest = catalog_rows_digest(match snap1.materialize_snapshot_leaf("B0") { Some(m) => m; None => panic("missing b0 mat") })
   let leaves1 = live_ok(snap1.prewrite_dirty_leaves(fn(_) {}, fn() { false }))
   debug_assert(leaves1.contains("B0") && leaves1["B0"].rows_digest == expected_b0_digest, "B0 prewritten digest matches")
-  debug_assert(expected_b0_digest != catalog_rows_digest(orig_snap_base), "pw digest distinct from orig_snap_base")
+  debug_assert(expected_b0_digest != catalog_rows_digest(orig_base), "pw digest distinct from orig_base")
 
   let cat1 = w6c_open(lvl.client, pin_ref)
   cat1.loaded_limit = 64
   cat1.seed_unchanged_leaves(snap1, consume_snapshot=true)
-  debug_assert(cat1.loaded.contains("B0") && physical_equal(cat1.loaded["B0"], orig_snap_base), "orig_snap_base moved into cat1")
-  debug_assert(!cat1.shared_leaves.contains("B0"), "exclusive snap_base transferred unshared")
+  debug_assert(cat1.loaded.contains("B0") && physical_equal(cat1.loaded["B0"], orig_base), "orig_base moved into cat1")
+  debug_assert(!cat1.shared_leaves.contains("B0"), "exclusive base transferred unshared")
   debug_assert(
-    snap1.loaded.length() == 0 && snap1.shared_leaves.length() == 0 &&
-    snap1.snap_base.length() == 0 && snap1.snap_base_shared.length() == 0,
+    snap1.loaded.length() == 0 && snap1.shared_leaves.length() == 0 && snap1.snap_edits.length() == 0,
     "consumed snapshot caches cleared",
   )
-  // Mutating cat1 under lock updates orig_snap_base in place with zero clone and preserves pw digest.
+  // Mutating cat1 under lock updates orig_base in place with zero clone and preserves pw digest.
   live_ok(cat1.set(k0_a, Some("snap1-v0")))
-  debug_assert(physical_equal(cat1.loaded["B0"], orig_snap_base), "in-lock cat1.set must not clone exclusive leaf")
+  debug_assert(physical_equal(cat1.loaded["B0"], orig_base), "in-lock cat1.set must not clone exclusive leaf")
   debug_assert(catalog_rows_match_digest(cat1.loaded["B0"], leaves1["B0"].rows_count, leaves1["B0"].rows_digest), "pw digest preserved after snap consumed")
   live_ok(cat1.commit([], 1700000000010L, prewritten=Some(leaves1)))
   debug_assert(cat1.last_stats.pw_hit >= 1 && cat1.last_stats.pw_miss == 0, "commit hit prewritten B0: " + cat1.commit_detail())
@@ -237,18 +243,18 @@ test "s3_wave10j5: seed_unchanged_leaves consume_snapshot transfers ownership an
   non_snap.release_caches()
   dst_ns.release_caches()
 
-  // Case 2: snap_base shared with plan_cat (plan_cat loaded B1 before clone_readonly_snapshot).
+  // Case 2: base shared with plan_cat (plan_cat loaded B1 before clone_readonly_snapshot).
   let plan_cat2 = w6c_open(lvl.client, pin_ref)
   plan_cat2.loaded_limit = 64
   let _ = live_ok(plan_cat2.page("B1"))
   let b1_plan_ref = plan_cat2.loaded["B1"]
   let snap2 = plan_cat2.clone_readonly_snapshot()
   live_ok(snap2.set(k1_a, Some("snap2-v1")))
-  debug_assert(snap2.snap_base.contains("B1") && snap2.snap_base_shared.contains("B1"), "shared snap_base B1 tracked")
+  debug_assert(snap2.shared_leaves.contains("B1") && physical_equal(snap2.loaded["B1"], b1_plan_ref), "shared base B1 stays untouched")
   let cat2 = w6c_open(lvl.client, pin_ref)
   cat2.loaded_limit = 64
   cat2.seed_unchanged_leaves(snap2, consume_snapshot=true)
-  debug_assert(cat2.loaded.contains("B1") && cat2.shared_leaves.contains("B1"), "cat2 keeps shared_leaves for shared snap_base")
+  debug_assert(cat2.loaded.contains("B1") && cat2.shared_leaves.contains("B1"), "cat2 keeps shared_leaves for shared base")
   debug_assert(physical_equal(cat2.loaded["B1"], b1_plan_ref), "cat2 shares plan_cat2 B1 ref")
   live_ok(cat2.set(k1_a, Some("cat2-v1")))
   debug_assert(!cat2.shared_leaves.contains("B1") && !physical_equal(cat2.loaded["B1"], b1_plan_ref), "cat2 detaches B1 CoW")
@@ -256,21 +262,21 @@ test "s3_wave10j5: seed_unchanged_leaves consume_snapshot transfers ownership an
   plan_cat2.release_caches()
   cat2.release_caches()
 
-  // Case 3: non-consuming reader shares snap_base before consuming writer.
+  // Case 3: non-consuming reader shares base before consuming writer.
   let base3 = w6c_open(lvl.client, pin_ref)
   base3.loaded_limit = 64
   let snap3 = base3.clone_readonly_snapshot()
   live_ok(snap3.set(k2_a, Some("snap3-v2")))
-  debug_assert(!snap3.snap_base_shared.contains("B2"), "snap3 B2 starts unshared")
+  debug_assert(!snap3.shared_leaves.contains("B2"), "snap3 B2 starts unshared")
   let reader = w6c_open(lvl.client, pin_ref)
   reader.loaded_limit = 64
   reader.seed_unchanged_leaves(snap3)
-  debug_assert(reader.shared_leaves.contains("B2") && snap3.snap_base_shared.contains("B2"), "reader marks snap3.snap_base_shared")
+  debug_assert(reader.shared_leaves.contains("B2") && snap3.shared_leaves.contains("B2"), "reader marks snap3.shared_leaves")
   let writer = w6c_open(lvl.client, pin_ref)
   writer.loaded_limit = 64
   writer.seed_unchanged_leaves(snap3, consume_snapshot=true)
   debug_assert(writer.shared_leaves.contains("B2"), "writer must keep shared_leaves after prior reader")
-  debug_assert(snap3.loaded.length() == 0 && snap3.snap_base.length() == 0 && snap3.snap_base_shared.length() == 0, "snap3 consumed")
+  debug_assert(snap3.loaded.length() == 0 && snap3.shared_leaves.length() == 0 && snap3.snap_edits.length() == 0, "snap3 consumed")
   live_ok(writer.set(k2_a, Some("writer-v2")))
   debug_assert(!writer.shared_leaves.contains("B2") && !physical_equal(writer.loaded["B2"], reader.loaded["B2"]), "writer detaches B2 CoW")
   debug_assert(reader.loaded["B2"].get(k2_a) == Some("v2"), "reader B2 must not be polluted")
@@ -278,19 +284,21 @@ test "s3_wave10j5: seed_unchanged_leaves consume_snapshot transfers ownership an
   writer.release_caches()
   base3.release_caches()
 
-  // Case 3b: clone_readonly_snapshot propagates snap_base_shared for existing snap_base entries.
+  // Case 3b: clone_readonly_snapshot propagates shared_leaves and deep-copies snap_edits.
   let base4 = w6c_open(lvl.client, pin_ref)
   base4.loaded_limit = 64
   let sa = base4.clone_readonly_snapshot()
   live_ok(sa.set(k2_a, Some("sa-v2")))
   let sb = sa.clone_readonly_snapshot()
-  debug_assert(sa.snap_base_shared.contains("B2") && sb.snap_base_shared.contains("B2"), "clone propagates snap_base_shared")
+  debug_assert(sa.shared_leaves.contains("B2") && sb.shared_leaves.contains("B2"), "clone propagates shared_leaves")
+  live_ok(sb.set(k2_a, Some("sb-v2")))
+  debug_assert(live_ok(sa.get(k2_a)) == Some("sa-v2") && live_ok(sb.get(k2_a)) == Some("sb-v2"), "snap_edits deep-copied")
   let dst4 = w6c_open(lvl.client, pin_ref)
   dst4.loaded_limit = 64
   dst4.seed_unchanged_leaves(sb, consume_snapshot=true)
-  debug_assert(dst4.shared_leaves.contains("B2"), "dst4 keeps shared_leaves for cloned snap_base")
+  debug_assert(dst4.shared_leaves.contains("B2"), "dst4 keeps shared_leaves for cloned base")
   live_ok(dst4.set(k2_a, Some("dst4-v2")))
-  debug_assert(sa.snap_base["B2"].get(k2_a) == Some("v2"), "sa.snap_base must not be polluted")
+  debug_assert(sa.loaded["B2"].get(k2_a) == Some("v2"), "sa.loaded base must not be polluted")
   sa.release_caches()
   dst4.release_caches()
   base4.release_caches()

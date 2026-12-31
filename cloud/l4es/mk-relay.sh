@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Builds still.fail's regional iroh relay as an L4ES system image (README.md): Debian 13 with certbot (public-IP
-# certificates by ACME HTTP-01), the pinned iroh-relay that .github/workflows/relay.yml publishes, the load reporter
-# cloud/relay-load.sh, and this directory's stillfail-relay units, packed for L4ES's custom images
-# (scripts/l4es-image.sh).
+# certificates by ACME HTTP-01), the pinned iroh-relay that .github/workflows/relay.yml publishes, and this directory's
+# basic stillfail-relay units, packed for L4ES's custom images (scripts/l4es-image.sh).
 #
 #   cloud/l4es/mk-relay.sh <out dir> [earlier.erofs]
 #
@@ -29,19 +28,26 @@ else
   $sudo sh -c 'chroot "$1" /opt/certbot/bin/pip freeze > "$1/usr/share/stillfail-relay-python.txt"' sh "$root"
   l4es_debian_done "$root"
 fi
-for unit in stillfail-relay.service stillfail-relay-renew.service stillfail-relay-renew.timer \
-  stillfail-relay-load.service stillfail-relay-load.timer; do
+$sudo rm -f \
+  "$root/etc/systemd/system/stillfail-relay-load.service" \
+  "$root/etc/systemd/system/stillfail-relay-load.timer" \
+  "$root/etc/systemd/system/timers.target.wants/stillfail-relay-load.timer" \
+  "$root/etc/systemd/system/relay-load.service" \
+  "$root/etc/systemd/system/relay-load.timer" \
+  "$root/etc/systemd/system/timers.target.wants/relay-load.timer" \
+  "$root/usr/libexec/stillfail/relay-load" \
+  "$root/usr/libexec/stillfail/relay-load-run" \
+  "$root/usr/local/bin/relay-load"
+for unit in stillfail-relay.service stillfail-relay-renew.service stillfail-relay-renew.timer; do
   $sudo install -m 644 "$here/$unit" "$root/etc/systemd/system/$unit"
 done
-$sudo chroot "$root" systemctl enable stillfail-relay.service stillfail-relay-renew.timer stillfail-relay-load.timer
+$sudo chroot "$root" systemctl enable stillfail-relay.service stillfail-relay-renew.timer
 $sudo install -D -m 644 "$here/stillfail-relay-nofile.conf" "$root/etc/systemd/system/stillfail-relay.service.d/10-nofile.conf"
 curl -fsSL --retry 3 "https://app.still.fail/releases/relay/iroh-relay-$relay_rev-linux-x64" -o "$L4ES_WORK/iroh-relay"
 printf '%s  %s\n' "$relay_sha" "$L4ES_WORK/iroh-relay" | sha256sum -c
 # (a retained guest can have a local relay binary at the old path)
 $sudo rm -f "$root/usr/local/bin/iroh-relay"
 $sudo install -D -m 755 "$L4ES_WORK/iroh-relay" "$root/usr/libexec/stillfail/iroh-relay"
-$sudo install -D -m 755 "$here/../relay-load.sh" "$root/usr/libexec/stillfail/relay-load"
-$sudo install -D -m 755 "$here/stillfail-relay-load-run" "$root/usr/libexec/stillfail/relay-load-run"
 $sudo install -m 755 "$here/stillfail-relay-start" "$root/usr/local/bin/stillfail-relay-start"
 $sudo chroot "$root" /usr/libexec/stillfail/iroh-relay --version
 l4es_pack "$root" monoid-relay "$out"

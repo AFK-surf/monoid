@@ -283,7 +283,7 @@ fn pick_mark_node(v : view::View, icon : () -> String) -> Unit {
 /// The places to come while the stations are read (the library's Waiting, in its bones), in node `v`: a made-up
 /// station's name and its places, as place_line draws them.
 fn places_pick_sample(v : view::View) -> Unit {
-  let s = sfbase::dv_station(codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("sample")), ("name", codec::Json::String(sf::sample_words(4))), ("online", codec::Json::True)])))
+  let s = sfbase::dv_station_empty("sample", name=sf::sample_words(4), online=true)
   let rows : Array[(sfbase::DvStation, String, String, String, Bool)] = collections::arr_concat([(s, "", "", "", false), (s, sf::sample_words(12), "", sf::sample_words(3), true)], collections::arr_map([(18, 5), (14, 7), (20, 4)], fn(n) { (s, sf::sample_words(n.0), "", sf::sample_words(n.1), false) }))
 
   for i, l in rows {

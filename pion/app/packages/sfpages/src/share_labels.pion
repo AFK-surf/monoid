@@ -57,38 +57,79 @@ fn share_pairs_of(j : Option[codec::Json]) -> Array[(String, codec::Json)] {
   out
 }
 
-///|
-/// A station item's own scheduling as the workspace's stations list carries it (a station's row: its `overview`'s
-/// `scheduling.station`), for an item that says no `labels` or `egressGroup` of its own (ShareStation does).
-fn share_item_scheduling(x : codec::Json) -> Option[codec::Json] {
-  settings::field(settings::field(settings::field(Some(x), "overview"), "scheduling"), "station")
+#derive(Eq)
+pub struct ShareStation {
+  pub id : String
+  pub station : String
+  pub name : String
+  pub online : Bool
+  pub joined : Bool
+  pub accept_auto_chats : Bool
+  pub console_only : Bool
+  pub unprotected : Bool
+  pub too_old : Bool
+  pub can_protect : Bool
+  pub labels : Array[(String, String)]
+  pub egress_group : String
 }
 
-///|
-/// A station item's labels (`labels`, else its row's overview's).
-fn share_item_labels(x : codec::Json) -> Option[codec::Json] {
-  match settings::field(Some(x), "labels") {
-    Some(codec::Json::Object(m)) => Some(codec::Json::Object(m))
-    _ => settings::field(share_item_scheduling(x), "labels")
+fn share_pairs_fields(fs : Option[core_bus::Fields[core_bus::TypedStrEntry]]) -> Array[(String, String)] {
+  match fs {
+    Some(xs) => collections::arr_map(xs.items.to_array(), fn(kv) { (kv.key, kv.value) })
+    None => []
   }
 }
 
-///|
-/// A station item's egress group (`egressGroup`, else its row's overview's); "" where none.
-fn share_item_egress(x : codec::Json) -> String {
-  let g = settings::text(Some(x), "egressGroup")
-  if g != "" { g } else { settings::text(share_item_scheduling(x), "egressGroup") }
+pub fn share_station_of_row(r : core_bus::TypedStationRow) -> ShareStation {
+  let blk = r.safe_mode_block
+  ShareStation::{
+    id: r.id,
+    station: r.station,
+    name: r.name,
+    online: r.online,
+    joined: r.joined,
+    accept_auto_chats: r.accept_auto_chats,
+    console_only: settings::station_row_console_only(r),
+    unprotected: r.unprotected == Some(true) || blk is Some(_),
+    too_old: blk is Some(b) && b.reason == "tooOld",
+    can_protect: blk is Some(b) && b.can_protect == Some(true),
+    labels: share_pairs_fields(r.labels),
+    egress_group: r.egress_group.unwrap_or(""),
+  }
 }
 
-///|
-/// The labels a station item says (`share_item_labels`, strings alone), in its order.
-fn share_station_labels(x : codec::Json) -> Array[(String, String)] {
-  collections::arr_filter_map(share_pairs_of(share_item_labels(x)), fn(kv) {
-    match kv.1 {
-      codec::Json::String(s) => Some((kv.0, s))
-      _ => Option::None
-    }
-  })
+pub fn share_station_of_place(x : core_bus::TypedProfilePlaceRow) -> ShareStation {
+  ShareStation::{
+    id: x.id,
+    station: "",
+    name: x.name,
+    online: x.online,
+    joined: true,
+    accept_auto_chats: x.accept_auto_chats,
+    console_only: false,
+    unprotected: x.unprotected == Some(true),
+    too_old: x.too_old == Some(true),
+    can_protect: x.can_protect == Some(true),
+    labels: share_pairs_fields(x.labels),
+    egress_group: x.egress_group.unwrap_or(""),
+  }
+}
+
+pub fn share_stations_same(a : Array[ShareStation], b : Array[ShareStation]) -> Bool {
+  if physical_equal(a, b) { return true }
+  if a.length() != b.length() { return false }
+  for i, x in a { if x != b[i] { return false } }
+  true
+}
+
+pub fn share_station_opt_same(a : Option[ShareStation], b : Option[ShareStation]) -> Bool {
+  a == b
+}
+
+fn share_label_lookup(labels : Array[(String, String)], k : String) -> Option[String] {
+  let mut found : Option[String] = Option::None
+  for kv in labels { if kv.0 == k { found = Some(kv.1) } }
+  found
 }
 
 ///|
@@ -397,26 +438,18 @@ fn share_sel_matches_place(sel : codec::Json, x : core_bus::TypedProfilePlaceRow
   share_sel_matches_with(sel, fn(k) { place_label(x, k) }, x.egress_group.unwrap_or(""))
 }
 
-///|
-/// Whether selector `sel` lets station item `x` (its `labels`, `egressGroup`) use the account: it is an object of only
-/// `matchLabels`, `matchExpressions` and `egressGroup`, names at least one of them, and all of it holds.
-fn share_sel_matches(sel : codec::Json, x : codec::Json) -> Bool {
-  let labels = share_item_labels(x)
-  share_sel_matches_with(sel, fn(k) { match settings::field(labels, k) { Some(codec::Json::String(h)) => Some(h); _ => Option::None } }, share_item_egress(x))
+fn share_sel_matches_station(sel : codec::Json, x : ShareStation) -> Bool {
+  share_sel_matches_with(sel, fn(k) { share_label_lookup(x.labels, k) }, x.egress_group)
 }
 
-///|
-/// The stations of `stations` other than `own` that selector `sel` lets use the account, in their order.
-fn share_sel_matched(stations : Array[codec::Json], own : String, sel : codec::Json) -> Array[codec::Json] {
-  collections::arr_filter(stations, fn(x) { settings::text(Some(x), "id") != own && share_sel_matches(sel, x) })
+fn share_sel_matched(stations : Array[ShareStation], own : String, sel : codec::Json) -> Array[ShareStation] {
+  collections::arr_filter(stations, fn(x) { x.id != own && share_sel_matches_station(sel, x) })
 }
 
-///|
-/// Each label the stations carry, once, by key then value.
-fn share_known_labels(stations : Array[codec::Json]) -> Array[(String, String)] {
+fn share_known_labels(stations : Array[ShareStation]) -> Array[(String, String)] {
   let out : Array[(String, String)] = []
   for x in stations {
-    for kv in share_station_labels(x) {
+    for kv in x.labels {
       if !out.contains(kv) {
         out.push(kv)
       }
@@ -426,14 +459,11 @@ fn share_known_labels(stations : Array[codec::Json]) -> Array[(String, String)] 
   out
 }
 
-///|
-/// Each egress group the stations reach the internet through, once, in order.
-fn share_known_egress(stations : Array[codec::Json]) -> Array[String] {
+fn share_known_egress(stations : Array[ShareStation]) -> Array[String] {
   let out : Array[String] = []
   for x in stations {
-    let g = share_item_egress(x)
-    if g != "" && !out.contains(g) {
-      out.push(g)
+    if x.egress_group != "" && !out.contains(x.egress_group) {
+      out.push(x.egress_group)
     }
   }
   collections::arr_sort_string(out)
@@ -484,7 +514,7 @@ fn share_add_node(v : view::View, field : ui::Field, placeholder : String, add :
 ///|
 /// What the selector matches now, in a line: the stations it lets use the account (by name), none matching, or that it
 /// names nothing yet; in red where it lends to none.
-fn share_sel_said(sel : ShareSel, stations : Array[codec::Json], own : String) -> (String, Bool) {
+fn share_sel_said(sel : ShareSel, stations : Array[ShareStation], own : String) -> (String, Bool) {
   if !sel.names_any() {
     return (sf::t("web-pages.profiles.share.selectorEmpty"), true)
   }
@@ -492,15 +522,11 @@ fn share_sel_said(sel : ShareSel, stations : Array[codec::Json], own : String) -
   if matched.is_empty() {
     return (sf::t("web-pages.profiles.share.selectorNone"), true)
   }
-  let names = collections::arr_map(matched, fn(x) { settings::text(Some(x), "name") }).join(sf::t("web-main.list.separator"))
+  let names = collections::arr_map(matched, fn(x) { x.name }).join(sf::t("web-main.list.separator"))
   (sf::t("web-pages.profiles.share.selectorMatched", args=[("n", matched.length().to_string()), ("stations", names)]), false)
 }
 
-///|
-/// 按标签分享's part under its way (`v`): the labels the stations carry and those typed, as chips to tick; a field to
-/// type one; the egress groups they reach the internet through; 更多条件 (the conditions, each a chip, a field to type
-/// one, and an egress group to type), open as it opens where the selector has conditions; and what it matches now.
-fn share_selector_node(v : view::View, sel : ShareSel, stations : Array[codec::Json], own : String) -> Unit {
+fn share_selector_node(v : view::View, sel : ShareSel, stations : Array[ShareStation], own : String) -> Unit {
   v.gap(.Is(share_sel_gap), loc="src/sfpages/share_labels.pion@stillfail") |> ignore
   let known = share_known_labels(stations)
   let chips = fn() -> Array[(String, String)] {
@@ -624,7 +650,7 @@ fn share_selector_node(v : view::View, sel : ShareSel, stations : Array[codec::J
 ///|
 /// A selector the station cannot lend by (one from before selectors, following the whitelist, read as its label's):
 /// what it matches said alone, nothing of it to change there (only 全部 or 指定 can be saved on such a station).
-fn share_selector_said_node(v : view::View, sel : ShareSel, stations : Array[codec::Json], own : String) -> Unit {
+fn share_selector_said_node(v : view::View, sel : ShareSel, stations : Array[ShareStation], own : String) -> Unit {
   v.gap(.Is(share_sel_gap), loc="src/sfpages/share_labels.pion@stillfail") |> ignore
   // (what it asks first, as a row's policy says it, so the labels it follows are seen and not only whom they match)
   v.show(fn() { sel.names_any() }, at_once=true, fn(x) {

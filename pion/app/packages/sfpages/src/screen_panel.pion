@@ -90,18 +90,9 @@ fn screen_os(src : sfbase::Source, station : String) -> String {
     Some(i) => utf16::exact_view(station, end=i)
     None => station
   }
-  match sfbase::station_rows(src, scope_).value {
-    Some(codec::Json::Array(list)) => {
-      let mut os = ""
-      for s in list {
-        if settings::text(Some(s), "station") == station {
-          os = settings::text(settings::field(Some(s), "host"), "os")
-          break
-        }
-      }
-      os
-    }
-    _ => ""
+  match settings::station_row_find(sfbase::stations_view_of(sfbase::station_rows(src, scope_).value), station) {
+    Some(s) => match s.host { Some(h) => h.os; None => "" }
+    None => ""
   }
 }
 

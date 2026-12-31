@@ -61,3 +61,26 @@ export function shownVersion(version: string | null): string | null {
 export function signedMessages(tag: string, origins: string[], rest: string, former: readonly string[] = []): string[] {
   return [PREFIX, ...former].flatMap((prefix) => origins.map((origin) => `${prefix}-${tag}:${origin}:${rest}`));
 }
+
+const isOverloaded = (error: unknown) => Boolean((error as { overloaded?: unknown } | null | undefined)?.overloaded);
+const RETRYABLE_DO_ERROR = /network connection lost|durable object reset|durable object's code has been updated|internal error/i;
+
+export function isRetryableDoError(error: unknown): boolean {
+  if (isOverloaded(error)) return false;
+  if (Boolean((error as { retryable?: unknown } | null | undefined)?.retryable)) return true;
+  if (!(error instanceof Error) || error.name !== "Error") return false;
+  return RETRYABLE_DO_ERROR.test(error.message);
+}
+
+export async function onceMore<T>(call: () => Promise<T>, skip?: (error: unknown) => boolean): Promise<T> {
+  try {
+    return await call();
+  } catch (error) {
+    if (!isRetryableDoError(error) || skip?.(error)) throw error;
+    return call();
+  }
+}
+
+export function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}

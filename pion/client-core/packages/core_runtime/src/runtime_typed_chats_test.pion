@@ -134,6 +134,7 @@ fn rtc_typed(frames : Array[core_bus::CoreBusFrame], id : Int64) -> (Array[core_
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Job(_)) => other.write_string("jb")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::ChatJobs(_)) => other.write_string("cj")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::LongJobs(_)) => other.write_string("lj")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Stations(_)) => other.write_string("ss")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Archive(_)) => other.write_string("t")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::History(_)) => other.write_string("h")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::StationNet(_)) => other.write_string("sn")
@@ -771,6 +772,64 @@ test "runtime: folders and folder go whole and typed on the native bus, update o
   let (fdk, fdko) = take_folder(same_frames, 55L)
   check(flk.length() == 0 && flko == "s", "folders keep/have returns Same: " + flko)
   check(fdk.length() == 0 && fdko == "s", "folder keep/have returns Same: " + fdko)
+  core_bus::disable()
+  set_current_session(None)
+  unsafe { pion_rt_test_emitted_clear() }
+  if err_ref[0] != "" { panic(err_ref[0]) }
+}
+
+test "runtime: stations go typed on the native bus for 32-station single rename without JSON" (world : World) {
+  let h = Harness::new()
+  let sess = rtc_session(h, 4)
+  let _ = core_bus::enable(typed=true)
+  let err_ref : Array[String] = [""]
+  let check = fn(cond : Bool, msg : String) -> Unit {
+    if !cond && err_ref[0] == "" {
+      err_ref[0] = "runtime typed stations: " + msg
+    }
+  }
+  let mk_ws = fn(rename_idx : Int, rename_to : String) -> String {
+    let sb = StringBuilder::new()
+    sb.write_string("{\"id\":\"" + IT_WS1 + "\",\"name\":\"W\",\"rev\":" + (if rename_idx >= 0 { "2" } else { "1" }) + ",\"members\":[{\"sub\":\"u-a\",\"email\":\"alice@example.com\",\"role\":\"owner\"}],\"stations\":[")
+    for i in 0..<32 {
+      if i > 0 { sb.write_char(',') }
+      let nm = if i == rename_idx { rename_to } else { "Station " + i.to_string() }
+      sb.write_string("{\"id\":\"st-" + i.to_string() + "\",\"name\":\"" + nm + "\",\"online\":true}")
+    }
+    sb.write_string("]}")
+    sb.to_string()
+  }
+  let _ = store::upsert_workspace(sess.db, IT_WS1, mk_ws(-1, ""), confirmed=Some(h.rt.now()))
+  let take_stations = fn(frames : Array[core_bus::CoreBusFrame], id : Int64) -> (Array[core_bus::Rows[core_bus::TypedStationRow]], String) {
+    let views : Array[core_bus::Rows[core_bus::TypedStationRow]] = []
+    let other = StringBuilder::new()
+    for f in frames {
+      if core_bus::frame_id(f) != id { continue }
+      match f.kind {
+        core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Stations(v)) => views.push(v)
+        core_bus::CoreFrameKind::Value(_, _) => other.write_string("v")
+        core_bus::CoreFrameKind::Delta(_, _, _, _) => other.write_string("d")
+        core_bus::CoreFrameKind::Same(_) => other.write_string("s")
+        _ => other.write_string("?")
+      }
+    }
+    (views, other.to_string())
+  }
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":77,\"subscribe\":{\"topic\":\"stations\",\"scope\":\"" + IT_WS1 + "\"}}")
+  let _ = drain_and_emit(sess)
+  check(emitted("{\"id\":77") == 0, "initial stations leaked raw JSON")
+  let (init_v, init_o) = take_stations(rtc_frames(), 77L)
+  check(init_v.length() == 1 && init_o == "" && init_v[0].length() == 32, "initial typed stations: " + init_o)
+  let _ = store::upsert_workspace(sess.db, IT_WS1, mk_ws(7, "Renamed 7"), confirmed=Some(h.rt.now()))
+  unsafe { pion_rt_test_emitted_clear() }
+  let t0 = unsafe { pion_core_mono_us() }
+  emit_topic_refresh(sess, "stations")
+  let dt = unsafe { pion_core_mono_us() } - t0
+  io_println(world, "native_32_stations_rename_us=" + dt.to_string())
+  check(emitted("{\"id\":77") == 0, "renamed stations leaked raw JSON")
+  let (upd_v, upd_o) = take_stations(rtc_frames(), 77L)
+  check(upd_v.length() == 1 && upd_o == "" && upd_v[0].length() == 32 && upd_v[0].items[7].name == "Renamed 7", "renamed typed stations: " + upd_o)
   core_bus::disable()
   set_current_session(None)
   unsafe { pion_rt_test_emitted_clear() }

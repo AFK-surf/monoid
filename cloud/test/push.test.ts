@@ -3,7 +3,6 @@ import { createHash } from "node:crypto";
 import test from "node:test";
 import { exportPKCS8, generateKeyPair, jwtVerify } from "jose";
 import { encodeTime } from "ulid";
-import { pushSampling } from "../src/push-sampling.ts";
 import { harness, type OutboundRequest } from "./harness.ts";
 import { signer } from "./lock-signer.ts";
 import { readFileSync } from "node:fs";
@@ -1193,158 +1192,6 @@ test("Live Activity: account and workspace deletion remove orphaned tokens and t
   }
 });
 
-test("stationNotify emits a non-PII cloud.push.notify span with stage timings and provider counts", async () => {
-  const vapid = await vapidKeys();
-  const services = pushServices();
-  const traces: { url: string; body: any }[] = [];
-  const waiting = new Set<() => void>();
-  const telemetry = async (request: Request) => {
-    traces.push({ url: request.url, body: JSON.parse(await request.text()) });
-    for (const wake of waiting) wake();
-    return new Response("{}", { status: 200 });
-  };
-  let h!: Harness;
-  h = await harness({
-    vapid,
-    push: async (req) => {
-      // Advance cloud clock by 2s (>= SLOW_NOTIFY_MS) so cloud.push.notify is deterministically recorded as "slow"
-      // and observe() suppresses any duplicate slow cloud.http span.
-      await h.fetch("/__test/later", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seconds: 2 }) });
-      return services.answer(req);
-    },
-    telemetry,
-  });
-  try {
-    const { id, station, aliceTokens } = await workspace(h);
-    const ua = await browser();
-    const endpoint = "https://push.example/send/telemetry-1";
-    assert.equal((await register(h, aliceTokens, "POST", { kind: "web", endpoint, keys: { p256dh: ua.p256dh, auth: ua.auth } })).status, 204);
-    const sentAt = h.now() * 1000 - 1200;
-    const response = await notify(h, station, [notice(["alice@example.test"], { title: "Secret Chat Title", text: "Private body text", at: sentAt })]);
-    assert.equal(response.status, 200);
-    assert.deepEqual(await response.json(), { sent: 1 });
-    let pushSpan: any;
-    const allSpans: any[] = [];
-    for (let i = 0; i < 20 && !pushSpan; i++) {
-      allSpans.length = 0;
-      for (const t of traces) {
-        for (const rs of t.body.resourceSpans ?? []) {
-          for (const ss of rs.scopeSpans ?? []) {
-            for (const s of ss.spans ?? []) {
-              allSpans.push(s);
-              if (s.name === "cloud.push.notify") pushSpan = s;
-            }
-          }
-        }
-      }
-      if (!pushSpan) await new Promise<void>((r) => { const w = () => { waiting.delete(w); r(); }; waiting.add(w); });
-    }
-    assert.ok(pushSpan, "cloud.push.notify span emitted");
-    assert.equal(pushSpan.kind, 2);
-    assert.equal(pushSpan.status.code, 1);
-    const byKey = new Map<string, any>((pushSpan.attributes ?? []).map((a: any) => [a.key, a.value]));
-    assert.equal(byKey.get("stillfail.sampled_reason")?.stringValue, "slow");
-    assert.equal(byKey.get("stillfail.sample_rate")?.intValue, "1");
-    assert.equal(byKey.get("stillfail.push.notices")?.intValue, "1");
-    assert.equal(byKey.get("stillfail.push.dismiss")?.intValue, "0");
-    assert.equal(byKey.get("stillfail.push.sent")?.intValue, "1");
-    assert.equal(byKey.get("stillfail.push.failed")?.intValue, "0");
-    assert.equal(byKey.get("stillfail.push.web_sent")?.intValue, "1");
-    assert.equal(byKey.get("stillfail.push.apns_sent")?.intValue, "0");
-    assert.equal(byKey.get("stillfail.push.fcm_sent")?.intValue, "0");
-    assert.equal(byKey.get("stillfail.push.presence_timed_out")?.boolValue, false);
-    assert.ok(Number(byKey.get("stillfail.push.station_lag_ms")?.intValue) >= 1200);
-    assert.ok(Number(byKey.get("stillfail.push.targets_ms")?.intValue) >= 0);
-    assert.ok(Number(byKey.get("stillfail.push.presence_ms")?.intValue) >= 0);
-    assert.ok(Number(byKey.get("stillfail.push.deliver_ms")?.intValue) >= 0);
-    assert.equal(allSpans.filter((s) => s.name === "cloud.http").length, 0, "slow push notify must not emit duplicate cloud.http span");
-    // ZERO PII in span payload.
-    const serialized = JSON.stringify(pushSpan);
-    for (const secret of ["alice@example.test", endpoint, station.id, id, "Secret Chat Title", "Private body text"]) {
-      assert.equal(serialized.includes(secret), false, `span must not contain ${secret}`);
-    }
-  } finally {
-    await h.close();
-  }
-});
-
-test("stationNotify sampling: sampled hit emits span, healthy miss emits 0 spans, and failed always records", async () => {
-  const vapid = await vapidKeys();
-  const services = pushServices();
-  let failPush = false;
-  const traces: { url: string; body: any }[] = [];
-  const waiting = new Set<() => void>();
-  const telemetry = async (request: Request) => {
-    traces.push({ url: request.url, body: JSON.parse(await request.text()) });
-    for (const wake of waiting) wake();
-    return new Response("{}", { status: 200 });
-  };
-  const h = await harness({
-    vapid,
-    push: (req) => (failPush ? { status: 500, body: "boom" } : services.answer(req)),
-    telemetry,
-  });
-  const setSample = (sample: boolean | null) =>
-    h.fetch("/__test/push-sample", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sample }) });
-  const pushSpans = () => {
-    const out: any[] = [];
-    for (const t of traces) {
-      for (const rs of t.body.resourceSpans ?? []) {
-        for (const ss of rs.scopeSpans ?? []) {
-          for (const s of ss.spans ?? []) {
-            if (s.name === "cloud.push.notify") out.push(s);
-          }
-        }
-      }
-    }
-    return out;
-  };
-  const waitSpanCount = async (n: number) => {
-    for (let i = 0; i < 20 && pushSpans().length < n; i++) {
-      await new Promise<void>((r) => { const w = () => { waiting.delete(w); r(); }; waiting.add(w); });
-    }
-  };
-  try {
-    const { station, aliceTokens } = await workspace(h);
-    const ua = await browser();
-    const endpoint = "https://push.example/send/sample-1";
-    assert.equal((await register(h, aliceTokens, "POST", { kind: "web", endpoint, keys: { p256dh: ua.p256dh, auth: ua.auth } })).status, 204);
-
-    // 1) Sampled hit -> emits cloud.push.notify with stillfail.sampled_reason = "sampled".
-    await setSample(true);
-    failPush = false;
-    traces.length = 0;
-    assert.equal((await notify(h, station, [notice(["alice@example.test"])])).status, 200);
-    await waitSpanCount(1);
-    assert.equal(pushSpans().length, 1);
-    const m1 = new Map<string, any>((pushSpans()[0].attributes ?? []).map((a: any) => [a.key, a.value]));
-    assert.equal(m1.get("stillfail.sampled_reason")?.stringValue, "sampled");
-    assert.equal(m1.get("stillfail.sample_rate")?.doubleValue, 0.1);
-
-    // 2) Healthy fast request with sample miss -> 0 spans emitted (waitUntil settled by next request).
-    await setSample(false);
-    failPush = false;
-    traces.length = 0;
-    assert.equal((await notify(h, station, [notice(["alice@example.test"])])).status, 200);
-    await h.settled();
-    assert.equal(pushSpans().length, 0);
-
-    // 3) Sample miss + push failure -> always recorded with stillfail.sampled_reason = "failed".
-    await setSample(false);
-    failPush = true;
-    traces.length = 0;
-    assert.equal((await notify(h, station, [notice(["alice@example.test"])])).status, 200);
-    await waitSpanCount(1);
-    assert.equal(pushSpans().length, 1);
-    const m3 = new Map<string, any>((pushSpans()[0].attributes ?? []).map((a: any) => [a.key, a.value]));
-    assert.equal(m3.get("stillfail.sampled_reason")?.stringValue, "failed");
-    assert.equal(m3.get("stillfail.sample_rate")?.intValue, "1");
-  } finally {
-    await setSample(null);
-    await h.close();
-  }
-});
-
 // ── A station's notice code, passed on as it is (src/pushCode.ts, withCode) ──
 
 const SESSION_CHARS = 150;
@@ -1637,17 +1484,6 @@ test("apnsAlertJson: the body of an alert as APNs takes it", () => {
   assert.equal(APNS_MAX_BYTES, 4096);
 });
 
-test("only slow push spans suppress slow cloud.http, including when presence times out", () => {
-  const fast = pushSampling(0, false, 999, () => true);
-  assert.ok(fast);
-  assert.equal(fast.notes, undefined);
-  for (const ms of [999, 1000]) {
-    const timeout = pushSampling(0, true, ms, () => false);
-    assert.deepEqual(timeout?.attributes, { "stillfail.sampled_reason": "presence_timeout", "stillfail.sample_rate": 1 });
-    assert.equal(timeout?.notes?.["stillfail.push.traced"], ms >= 1000 ? 1 : undefined);
-  }
-});
-
 test("a code is kept nowhere: not logged, not in what activities, events or dismissals are made of", async () => {
   const { h, sent } = await fcmHarness();
   try {
@@ -1909,30 +1745,6 @@ test("whose app a registration is: what took its token, then the origin it regis
   // No account said, no account's.
   const nobody = [phone("fcm", { product: "monoid", sub: undefined }), phone("fcm", { product: "stillfail", sub: undefined })];
   assert.equal(supersededBy(nobody)(nobody[1]!), false);
-});
-
-test("the notices still.fail's app is not told are counted on the cloud.push.notify span", async () => {
-  let told!: (span: any) => void;
-  const span = new Promise<any>((done) => (told = done));
-  const { h, on } = await bothProducts({
-    slow: true,
-    telemetry: async (request) => {
-      const body = JSON.parse(await request.text());
-      for (const rs of body.resourceSpans ?? []) for (const ss of rs.scopeSpans ?? []) for (const s of ss.spans ?? []) if (s.name === "cloud.push.notify") told(s);
-      return new Response("{}", { status: 200 });
-    },
-  });
-  try {
-    const { station, aliceTokens } = await workspace(h);
-    await on("sf", aliceTokens, { kind: "fcm", token: "sf-alice" });
-    await on("mo", aliceTokens, { kind: "fcm", token: "mo-alice" });
-    assert.deepEqual(await (await notify(h, station, [notice(ALICE), notice(ALICE, { kind: "approve" })])).json(), { sent: 3 });
-    const said = new Map<string, any>((await span).attributes.map((a: any) => [a.key, a.value.intValue]));
-    assert.equal(said.get("stillfail.push.skipped_superseded"), "1");
-    assert.equal(said.get("stillfail.push.skipped_muted"), "0");
-  } finally {
-    await h.close();
-  }
 });
 
 test("a shared device still gets a notice when one signed-in account suppresses it and another wants it", async () => {

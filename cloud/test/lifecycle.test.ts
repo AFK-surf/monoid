@@ -292,7 +292,7 @@ test("cloud logout, expired credentials and account blocking do not govern Mesh 
     assert.equal((await h.fetch("/v1/auth/logout", { method: "POST", headers: auth(session.refresh_token), body: '{"all":true}' })).status, 200);
     assert.equal((await h.fetch("/v1/auth/session", { headers: auth(session.access_token) })).status, 401);
     await echo();
-    assert.equal((await h.fetch("/v1/admin/accounts/" + session.subject, { method: "POST", headers: auth(h.adminToken), body: '{"blocked":true}' })).status, 200);
+    assert.deepEqual(await h.blockAccount(session.subject, true), { blocked: true });
     await echo();
     const expired = await h.fetch("/__test/access", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sub: session.subject, sid: session.session_id, seconds: -1 }) });
     const reconnect = await h.fetch("/relay", { headers: { ...auth(((await expired.json()) as any).token), upgrade: "websocket", "sec-websocket-protocol": "iroh-relay" } });
@@ -709,23 +709,15 @@ test("account revocations serialize across Directory.revokeSessions so concurren
       const signIn2 = await prepareSignIn(who);
 
       await directory.holdRevokeSessions();
-      const block = h.fetch(`/v1/admin/accounts/${s1.subject}`, {
-        method: "POST",
-        headers: auth(h.adminToken),
-        body: JSON.stringify({ blocked: true }),
-      });
+      const block = h.blockAccount(s1.subject, true);
       await directory.revokeSessionsHeld();
       const raceDuringHold = await directory.revokeRaceInfo();
-      const unblock = h.fetch(`/v1/admin/accounts/${s1.subject}`, {
-        method: "POST",
-        headers: auth(h.adminToken),
-        body: JSON.stringify({ blocked: false }),
-      });
+      const unblock = h.blockAccount(s1.subject, false);
       await directory.letRevokeSessions();
       const [blockRes, unblockRes] = await Promise.all([block, unblock]);
       assert.equal(raceDuringHold.wasBlocked, true, "administer(true) must hold blockConcurrencyWhile across revokeSessions");
-      assert.equal(blockRes.status, 200);
-      assert.equal(unblockRes.status, 200);
+      assert.deepEqual(blockRes, { blocked: true });
+      assert.deepEqual(unblockRes, { blocked: false });
       assert.equal(await account.alarmAt(), null, "blocked account has no session alarm");
       const login2Res = await signIn2();
       assert.equal(login2Res.status, 200);

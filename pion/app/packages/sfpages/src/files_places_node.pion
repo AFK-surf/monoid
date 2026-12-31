@@ -442,7 +442,7 @@ fn station_row_node(parent : view::View, src : sfbase::Source, ws : String, at :
 fn places_sample_node(parent : view::View, at : sf::ListAt) -> Unit {
   sf::list_heading_node(parent, fn() { "Station" }, at, loc="src/sfpages/files_places_node.pion@stillfail")
   for i, n in [5, 3] {
-    let s = sfbase::dv_station(codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("sample/" + i.to_string())), ("name", codec::Json::String(sf::sample_words(n))), ("online", codec::Json::True), ("overview", codec::Json::Object(collections::ordered_map_from_array([("disk", codec::Json::Object(collections::ordered_map_from_array([("totalBytes", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("freeBytes", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))])))])))])))
+    let s = sfbase::dv_station_empty("sample/" + i.to_string(), name=sf::sample_words(n), online=true, disk_total=2.0, disk_free=1.0)
     station_row_node(parent, sfbase::sample_source, "", at, fn() { s }, fn() { i == 0 }, false, fn(_) { })
   }
 }

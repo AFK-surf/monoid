@@ -138,7 +138,8 @@ sh_quote() {
 strip_deploy_secrets() {
   unset CLOUDFLARE_API_TOKEN DEPLOY_KEYS_JSON GOOGLE_CLIENT_SECRET SMTP_PASSWORD \
     RESEND_API_KEY TURNSTILE_SECRET SENTRY_DSN CLOUD_FORWARD_SECRET VAPID_JSON \
-    L4ES_OAUTH_JSON L4ES_PLATFORM_JSON RELAY_TURN_SECRET CLOUDFLARE_TURN_TOKEN R2_ACCESS_KEY_ID \
+    L4ES_OAUTH_JSON L4ES_PLATFORM_JSON REPLICA_R2_JSON AFK_OIDC_PRIMARY \
+    STILLFAIL_DEPLOY_DIR RELAY_TURN_SECRET CLOUDFLARE_TURN_TOKEN R2_ACCESS_KEY_ID \
     R2_SECRET_ACCESS_KEY MONOID_ENTERPRISE_DEPLOY_KEY PION_TOKEN \
     GOOGLE_OAUTH_JSON GCP_TELEMETRY_JSON FCM_SERVICE_ACCOUNT_JSON APNS_JSON \
     FCM_SERVICE_ACCOUNT_MORE_JSON APNS_MORE_JSON APPLE_JSON AFK_OIDC_JSON REVIEW_ACCOUNTS_JSON \
@@ -292,8 +293,29 @@ put fcm-service-account-more.json "${FCM_SERVICE_ACCOUNT_MORE_JSON:-}"
 put apns-more.json "${APNS_MORE_JSON:-}"
 put apple.json "${APPLE_JSON:-}"
 put afk-oidc.json "${AFK_OIDC_JSON:-}"
+# The API reads primary as a JSON boolean. An unset override preserves the existing setting.
+if [ "$part" = api ] && [ -n "${AFK_OIDC_PRIMARY:-}" ]; then
+  python3 - "$deploy_dir/afk-oidc.json" <<'PY'
+import json, os, sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+flag = os.environ["AFK_OIDC_PRIMARY"].lower()
+if flag not in ("1", "0", "true", "false"):
+    sys.exit("AFK_OIDC_PRIMARY must be 1, 0, true or false")
+try:
+    config = json.loads(path.read_text())
+except (OSError, ValueError):
+    sys.exit("AFK_OIDC_PRIMARY requires AFK_OIDC_JSON")
+if not isinstance(config, dict):
+    sys.exit("AFK_OIDC_JSON must be a JSON object")
+config["primary"] = flag in ("1", "true")
+path.write_text(json.dumps(config))
+PY
+fi
 put l4es-oauth.json "${L4ES_OAUTH_JSON:-}"
 put l4es-platform.json "${L4ES_PLATFORM_JSON:-}"
+put replica-r2.json "${REPLICA_R2_JSON:-}"
 put review-accounts.json "${REVIEW_ACCOUNTS_JSON:-}"
 put feedback-token "${FEEDBACK_TOKEN:-}"
 put stripe-config.json "${STRIPE_CONFIG_JSON:-}"
@@ -310,8 +332,7 @@ fi
 
 umask "$old_umask"
 
-# Assemble $ent/monoid as a real directory (not a symlink) so admin/vite.config.ts
-# resolves importer paths starting with here("../monoid/web/src/admin/").
+# The enterprise checkout supplies its own API, console and Cloud toolchain.
 rm -rf "$ent/monoid"
 mkdir -p "$ent/monoid"
 
@@ -324,59 +345,46 @@ copy_entry() {
   fi
 }
 
+# The API serves the public installers and reads the relay limits and counters.
+copy_cloud_sources() (
+  strip_deploy_secrets
+  python3 - "$core_root/cloud" "$ent/monoid/cloud" <<'PY'
+import shutil, sys
+from pathlib import Path
+
+source, target = map(Path, sys.argv[1:])
+for name in ("src", "relay"):
+    directory = source / name
+    if directory.is_dir() and not directory.is_symlink():
+        shutil.copytree(directory, target / name, symlinks=True, ignore=shutil.ignore_patterns("node_modules"))
+PY
+)
+
 for entry in "$core_root"/* "$core_root"/.[!.]* "$core_root"/..?*; do
   [ -e "$entry" ] || [ -L "$entry" ] || continue
   name=${entry##*/}
   case "$name" in
     .git|node_modules|dist) continue ;;
-    cloud)
-      mkdir -p "$ent/monoid/cloud"
-      for c_entry in "$entry"/* "$entry"/.[!.]* "$entry"/..?*; do
-        [ -e "$c_entry" ] || [ -L "$c_entry" ] || continue
-        c_name=${c_entry##*/}
-        [ "$c_name" = node_modules ] && continue
-        copy_entry "$c_entry" "$ent/monoid/cloud/$c_name"
-      done
-      ;;
-    *)
-      copy_entry "$entry" "$ent/monoid/$name"
-      ;;
+    cloud) copy_cloud_sources > "$log" 2>&1 || fail_step "$part public sources" "$?" ;;
+    *) copy_entry "$entry" "$ent/monoid/$name" ;;
   esac
 done
 
-link_or_install() {
-  src_modules=$1
-  dst_modules=$2
-  install_dir=$3
-  need_install=$4
-  if [ -e "$src_modules" ] || [ -L "$src_modules" ]; then
-    ln -s "$src_modules" "$dst_modules"
-  elif [ "$need_install" = 1 ]; then
+if [ "$part" = admin ]; then
+  if [ -d "$core_root/node_modules" ]; then
+    ln -s "$core_root/node_modules" "$ent/monoid/node_modules"
+  else
     : > "$log"
     rc=0
     (
       strip_deploy_secrets
-      cd "$install_dir"
-      pnpm install --frozen-lockfile --prefer-offline
+      cd "$ent/monoid" &&
+      pnpm install --frozen-lockfile --prefer-offline --ignore-scripts
     ) >> "$log" 2>&1 || rc=$?
     if [ "$rc" -ne 0 ]; then
       fail_step "$part dependencies" "$rc"
     fi
   fi
-}
-
-need_root_deps=0
-need_cloud_deps=0
-case "$part" in
-  api) need_cloud_deps=1 ;;
-  admin) need_root_deps=1; need_cloud_deps=1 ;;
-  org) ;;
-esac
-
-link_or_install "$core_root/node_modules" "$ent/monoid/node_modules" "$ent/monoid" "$need_root_deps"
-if [ -d "$ent/monoid/cloud" ] || [ "$need_cloud_deps" = 1 ]; then
-  mkdir -p "$ent/monoid/cloud"
-  link_or_install "$core_root/cloud/node_modules" "$ent/monoid/cloud/node_modules" "$ent/monoid/cloud" "$need_cloud_deps"
 fi
 
 # Verify the assembled monoid + monoid-enterprise combination before exposing deploy secrets.
@@ -389,7 +397,6 @@ fi
 rc=0
 (
   strip_deploy_secrets
-  unset STILLFAIL_DEPLOY_DIR
   cd "$ent" &&
   sh "./scripts/pre-deploy-check.sh" "$part"
 ) >> "$log" 2>&1 || rc=$?
@@ -456,21 +463,20 @@ case "$part" in
       fi
     fi
     unset PION_TOKEN
-    # Reuse the lockfile-pinned wrangler from public cloud/node_modules instead of an unlocked npm install.
-    if [ ! -x "$core_root/cloud/node_modules/.bin/wrangler" ]; then
-      : > "$log"
-      rc=0
-      (
-        strip_deploy_secrets
-        pnpm --dir "$core_root/cloud" install --frozen-lockfile --prefer-offline
-      ) >> "$log" 2>&1 || rc=$?
-      if [ "$rc" -ne 0 ]; then
-        fail_step "org worker dependencies" "$rc"
-      fi
+    # Use the same frozen Wrangler install as the API and admin.
+    : > "$log"
+    rc=0
+    (
+      strip_deploy_secrets
+      cd "$ent" &&
+      python3 -c 'from cloud.deploy import ensure_dependencies; ensure_dependencies()'
+    ) >> "$log" 2>&1 || rc=$?
+    if [ "$rc" -ne 0 ]; then
+      fail_step "org worker dependencies" "$rc"
     fi
     mkdir -p "$ent/org-console/worker"
     rm -rf "$ent/org-console/worker/node_modules"
-    ln -s "$core_root/cloud/node_modules" "$ent/org-console/worker/node_modules"
+    ln -s "$ent/cloud/node_modules" "$ent/org-console/worker/node_modules"
     if [ ! -x "$ent/org-console/worker/node_modules/.bin/wrangler" ]; then
       echo "::error::enterprise org worker missing wrangler in cloud/node_modules" >&2
       exit 1

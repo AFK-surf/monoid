@@ -343,10 +343,10 @@ pub fn skydive_lease_due(stations : Option[codec::Json], s : SkydiveUiState) -> 
   if s.auth_source != "profile" || s.auth_status != "error" || s.auth_profile_station == "" {
     return false
   }
-  match stations {
-    Some(codec::Json::Array(xs)) => {
+  match stations_rows(stations) {
+    Some(xs) => {
       for x in xs {
-        if text(Some(x), "station") == s.auth_profile_station { return flag(Some(x), "online") }
+        if x.station == s.auth_profile_station { return x.online }
       }
       false
     }
@@ -578,22 +578,18 @@ pub fn skydive_codex_profile_choices(profiles_json : Option[codec::Json], statio
   let ws_station_names : collections::OrderedMap[String, String] = collections::ordered_map_new()
   let ws_station_online : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
   match stations_json {
-    Some(Some(codec::Json::Array(xs))) => {
-      for st in xs {
-        let st_opt = Some(st)
-        let addr = text(st_opt, "station")
-        if addr != "" {
-          let sname = text(st_opt, "name")
-          if sname != "" {
-            ws_station_names.set(addr, sname)
-          }
-          if has(st_opt, "online") {
-            ws_station_online.set(addr, flag(st_opt, "online"))
+    Some(raw) => match stations_rows(raw) {
+      Some(xs) => {
+        for st in xs {
+          if st.station != "" {
+            if st.name != "" { ws_station_names.set(st.station, st.name) }
+            ws_station_online.set(st.station, st.online)
           }
         }
       }
+      None => ()
     }
-    _ => ()
+    None => ()
   }
   let out : Array[SkydiveProfileChoice] = []
   let ranks : Array[Int] = []
@@ -826,17 +822,12 @@ pub fn skydive_profile_place(core : Core, here : Here, s : SkydiveUiState) -> Op
   }
   let ws = workspace_of(s.auth_profile_station)
   let place = here_of(core, ws, "")
-  match stations_of(core, place).value {
-    Some(codec::Json::Array(xs)) => {
-      for x in xs {
-        if text(Some(x), "station") == s.auth_profile_station {
-          let n = text(Some(x), "name")
-          let away = has(Some(x), "online") && !flag(Some(x), "online") && !skydive_unlinked(core, here, ws)
-          return Some((place.name, if n != "" { n } else { station_name(s.auth_profile_station) }, away))
-        }
-      }
+  match station_row_find(stations_rows_of(core, place), s.auth_profile_station) {
+    Some(x) => {
+      let away = !x.online && !skydive_unlinked(core, here, ws)
+      return Some((place.name, if x.name != "" { x.name } else { station_name(s.auth_profile_station) }, away))
     }
-    _ => ()
+    None => ()
   }
   Some((place.name, station_name(s.auth_profile_station), false))
 }

@@ -1,3 +1,7 @@
+import "codec"
+import "collections"
+import "core_bus"
+import "settings"
 import "sfbase"
 
 ///|
@@ -7,4 +11,47 @@ test "a draft's workspace: its station's, or a new chat's own" {
   if !(draft_workspace("new:ws1") == "ws1") { panic("assert_eq failed at station_pick_wbtest.mbt:5") }
   // (a side chat's draft, a board draft's shape: its workspace before `:board:`, as both cores read it)
   if !(draft_workspace(side_draft_key(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "" })) == "ws1") { panic("a side chat's draft's workspace") }
+}
+
+test "typed stations consumers read TypedView::Stations and preserve mode filters" {
+  sfbase::reset()
+  settings::reset()
+  let head : codec::Json = codec::Json::Array([])
+  let ov_sched = Some(core_bus::TypedOverviewRow::{
+    viewer: None, counts: None, disk: None, drive: None, features: Some(core_bus::Rows::of(["scheduling"])),
+  })
+  let mk = fn(id : String, name : String, online : Bool, mode : Option[String], auto : Bool, ov : Option[core_bus::TypedOverviewRow]) {
+    core_bus::TypedStationRow::{ ..settings::station_row_sample("ws1/" + id, name, online=online, overview=ov), id, mode, accept_auto_chats: auto }
+  }
+  let rows = [
+    mk("self", "Self", true, None, true, ov_sched),
+    mk("full", "Full", true, None, true, ov_sched),
+    mk("off", "Off", false, None, false, None),
+    mk("task", "Task", true, Some("tasks"), true, ov_sched),
+    mk("rig", "Rig", true, Some("rig"), false, None),
+  ]
+  let typed = core_bus::TypedView::Stations(core_bus::Rows::of(rows))
+  let was = sfbase::chats_typed_lookup.v
+  sfbase::chats_typed_lookup.v = fn(v) {
+    if physical_equal(v, head) { Some(typed) } else { Option::None }
+  }
+  let src = sfbase::made_source(topic=fn(name, _params) { if name == "stations" { Some(head) } else { Option::None } })
+  let core = sfbase::settings_core(src, sfbase::Workspace::{ id: "ws1", name: "W", emoji: "", icon: "", email: "" })
+  let here = settings::here_of(core, "ws1", "W")
+  let peers = batch_peer_options(core, "ws1/self")
+  let drain = drain_targets(core, here, "ws1/self")
+  let hub_on = hub_choice_stations(core, here, true)
+  let hub_rt = hub_route_stations(core, here)
+  let (hub_auto_n, _) = hub_auto_count(core, here)
+  let rem_on = remote_online_stations(src, "ws1")
+  let rem_off = remote_offline_stations(src, "ws1")
+  let (sc_up, sc_all) = sched_counts(core, here)
+  let sc_addrs = sched_up(core, here)
+  sfbase::chats_typed_lookup.v = was
+  if peers.length() != 1 || peers[0].id != "full" { panic("batch_peer_options mismatch: " + peers.length().to_string() + " self=" + settings::workspace_of("ws1/self")) }
+  if drain.length() != 1 || drain[0].0 != "full" { panic("drain_targets must exclude tasks and rig") }
+  if hub_on.length() != 3 { panic("hub_choice_stations must exclude tasks") }
+  if hub_rt.length() != 4 || hub_auto_n != 2 { panic("hub_route_stations/auto_count must exclude tasks") }
+  if rem_on.length() != 3 || rem_off.length() != 1 || rem_off[0].address != "ws1/off" { panic("remote stations must exclude tasks") }
+  if sc_up != 3 || sc_all != 4 || sc_addrs.length() != 3 { panic("sched_counts/sched_up must exclude tasks") }
 }

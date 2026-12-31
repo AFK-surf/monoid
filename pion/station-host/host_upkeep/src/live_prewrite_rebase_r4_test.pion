@@ -280,7 +280,7 @@ test "T-MarkOnlySweepNoMislabel: mark-only sweep during exhausted rebase reports
   brd_rm_rf(rig.root)
 }
 
-test "T-MemDrop: live_prewrite_pass drops dirty snap.loaded and live_precheck_releases frees temp check_cat" (w : World) {
+test "T-MemDrop: live_prewrite_pass clears snap_edits keeping read-only base and live_precheck_releases frees temp check_cat" (w : World) {
   station_sys::set_world(w)
   let rig = LpuRig::new("lpr4-mem-drop")
   let (_, _) = w8b_seed_split_live_16(rig)
@@ -293,6 +293,14 @@ test "T-MemDrop: live_prewrite_pass drops dirty snap.loaded and live_precheck_re
   let heads0 = live_ok(view.all_heads())
   let plan = LivePlan::{ ..lpr_r2_plan(cat, view, mod_seq=mod0), heads: heads0, retire_planned: true }
   let files = lpr4_seed_16_dirty_files(rig, "lpr4-md")
+  let warm_cat_leaf = fn(c : Catalog) -> Unit {
+    for h in files.keys() {
+      let _ = live_ok(c.get("c:" + h))
+      if c.loaded.length() > 0 { return }
+    }
+  }
+  warm_cat_leaf(cat)
+  debug_assert(cat.loaded.length() > 0, "T-MemDrop plan.cat must be warmed before live_prewrite_pass")
   let next_head = w8b_make_head(2L, files, [S3_BATCH])
   let stager = live_ok(LiveStagedPass::new(view))
   for h in files.keys() {
@@ -307,10 +315,16 @@ test "T-MemDrop: live_prewrite_pass drops dirty snap.loaded and live_precheck_re
   match pw.snap {
     Some(sp) => {
       debug_assert(sp.dirty.length() > 0, "T-MemDrop expected dirty leaves on snapshot")
+      debug_assert(sp.snap_edits.length() == 0, "T-MemDrop snap_edits must be cleared after live_prewrite_pass")
+      let mut checked_loaded = 0
       for p in sp.dirty.keys() {
-        debug_assert(!sp.loaded.contains(p), "T-MemDrop dirty leaf must be dropped from snap.loaded: " + p)
-        debug_assert(!sp.shared_leaves.contains(p), "T-MemDrop dirty leaf must be dropped from snap.shared_leaves: " + p)
+        if cat.loaded.contains(p) {
+          debug_assert(sp.loaded.contains(p) && physical_equal(sp.loaded[p], cat.loaded[p]),
+            "T-MemDrop dirty leaf base must stay read-only shared with plan.cat: " + p)
+          checked_loaded += 1
+        }
       }
+      debug_assert(checked_loaded > 0, "T-MemDrop must verify at least one dirty leaf stayed shared with plan.cat")
       sp.release_caches()
     }
     None => panic("T-MemDrop expected pw.snap")
@@ -319,12 +333,6 @@ test "T-MemDrop: live_prewrite_pass drops dirty snap.loaded and live_precheck_re
 
   // live_precheck_releases refreshes a temporary check_cat when mod_seq moves and releases its caches (both Ok and Err paths),
   // leaving plan.cat.loaded intact.
-  let warm_cat_leaf = fn(c : Catalog) -> Unit {
-    for h in files.keys() {
-      let _ = live_ok(c.get("c:" + h))
-      if c.loaded.length() > 0 { return }
-    }
-  }
   warm_cat_leaf(cat)
   debug_assert(cat.loaded.length() > 0, "T-MemDrop plan.cat must be warmed before live_precheck_releases")
   let released_cats : Array[Catalog] = []

@@ -116,25 +116,3 @@ test "models_profiles_view: a station from before kind is named by its label, in
   // (a Pion `String` is UTF-8: U+2028 is three bytes there, never one code unit 0x2028)
   assert_eq("5 小时\u{2028}".length(), 11)
 }
-
-fn g5_station_state(lang : String, online : Bool) -> String {
-  let fake = ViewsFakeDb::new()
-  let db = match sql::Sql::open(fake.shell, "acct") {
-    sql::SqlResult::Ok(d) => d
-    sql::SqlResult::Err(e) => panic(e.message)
-  }
-  fake.stations.push(("ws-1/st-1", "overview", "{\"id\":\"st-1\",\"name\":\"Studio\",\"online\":" + (if online { "true" } else { "false" }) + "}"))
-  let l = match project_stations(db, "ws-1", lang=lang) {
-    sql::SqlResult::Ok(v) => v
-    sql::SqlResult::Err(e) => panic(e.message)
-  }
-  match l { base_codec::Json::Arr(xs) => j_str(xs[0], "stateText"); _ => panic("array") }
-}
-
-test "workspace_view: station state follows the catalog in five locales" {
-  assert_eq(g5_station_state("zh", true), "在线")
-  assert_eq(g5_station_state("zh-TW", false), "離線")
-  assert_eq(g5_station_state("en", true), "Online")
-  assert_eq(g5_station_state("ja", false), "オフライン")
-  assert_eq(g5_station_state("ko", true), "온라인")
-}

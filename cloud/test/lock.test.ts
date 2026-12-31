@@ -244,19 +244,19 @@ test("a credential writes nothing: the devices are written together by the cron'
     assert.equal(await dir.pendingDevices(), 3);
 
     // The cron's minute writes them, what each said kept together; ten minutes on, not before, the next.
-    await dir.tellAdmins({ type: "relays" });
+    await dir.flushDevicesNow(false);
     assert.equal(await dir.pendingDevices(), 0);
     assert.deepEqual(await row(ws, bobSub, a!), { base: null, kind: "app", label: "Mac", first_seen: start, last_seen: start });
     assert.equal(await dir.storedDevices(), 3);
     const seenAt = await later(60);
     await ask(bob, ws, d!);
-    await dir.tellAdmins({ type: "relays" });
+    await dir.flushDevicesNow(false);
     assert.equal(await row(ws, bobSub, d!), null, "a minute on: not written");
     await later(539);
-    await dir.tellAdmins({ type: "relays" });
+    await dir.flushDevicesNow(false);
     assert.equal(await row(ws, bobSub, d!), null, "still within ten minutes");
     await later(1);
-    await dir.tellAdmins({ type: "relays" });
+    await dir.flushDevicesNow(false);
     assert.deepEqual(await row(ws, bobSub, d!), { base: null, kind: null, label: null, first_seen: seenAt, last_seen: seenAt });
 
     // What reads them writes them at once: the devices a member is shown (not someone outside, refused first), a move's export.
@@ -284,7 +284,6 @@ test("a credential writes nothing: the devices are written together by the cron'
     assert.equal(await dir.pendingDevices(), 2);
     assert.equal((await bob("DELETE", "/v1/me")).status, 200);
     assert.equal(await dir.pendingDevices(), 1, "the account's held device gone, alice's kept");
-    await dir.tellAdmins({ type: "relays" });
     await dir.flushDevicesNow();
     assert.equal(await row(other, aliceSub, a!), null, "no row of the workspace gone");
     assert.equal(await row(ws, bobSub, c!), null, "no row of the account deleted");
@@ -299,7 +298,7 @@ test("a credential writes nothing: the devices are written together by the cron'
     assert.equal(await row(ws, aliceSub, f), null);
     await later(1);
     await ask(alice, ws, (await key()).id);
-    await dir.tellAdmins({ type: "relays" });
+    await dir.flushDevicesNow(false);
     assert.equal(await dir.pendingDevices(), 0, "written at once after a move, not ten minutes after the last");
   } finally {
     await h.close();

@@ -216,13 +216,13 @@ pub fn hub_page_node(v : view::View, core : settings::Core, here : () -> setting
     None => fn(address : String) { (core.push)(.Station(address)) }
   }
   let stations = signals::computed(fn(_) {
-    match settings::stations_of(core, here()).value {
+    match settings::stations_rows_of(core, here()) {
       // (those the Hub reaches now alone, by their addresses: a station up on its own way is no Hub's)
-      Some(codec::Json::Array(a)) => {
+      Some(a) => {
         let routed = match hub() { Some(h) => h.routed_station_ids.items; Option::None => ImmArray::new() }
-        collections::arr_filter(a, fn(st) { settings::flag(Some(st), "online") && routed.contains(settings::text(Some(st), "station")) })
+        collections::arr_filter(a.to_array(), fn(st) { st.online && routed.contains(st.station) })
       }
-      _ => []
+      None => []
     }
   })
   let connects = signals::computed(fn(_) {
@@ -280,10 +280,10 @@ pub fn hub_page_node(v : view::View, core : settings::Core, here : () -> setting
       })
       "stations" =>
       sf::section_node(b, fn() { sf::t("web-pages.stations.hub.stations") }, fn(sec) { sf::group_node(sec, fn(g) {
-        g.each(fn() { stations.get() }, fn(st) { settings::text(Some(st), "station") }, fn(row, st) {
-          let s = fn() { Some(st.get()) }
-          sf::link_row_node(row, fn() { settings::text(s(), "name") }, fn() { open(settings::text(signals::untracked(s), "station")) }, lead=.LeadLine(fn(l) {
-            sfbase::station_mark_at_node(l, fn() { settings::text(s(), "station") }, fn() { settings::text(s(), "emoji") }, fn() { settings::text(s(), "icon") }, sfbase::StationMarkAt::Row)
+        g.each(fn() { stations.get() }, fn(st) { st.station }, fn(row, st) {
+          let s = fn() { st.get() }
+          sf::link_row_node(row, fn() { s().name }, fn() { open(signals::untracked(s).station) }, lead=.LeadLine(fn(l) {
+            sfbase::station_mark_at_node(l, fn() { s().station }, fn() { s().emoji.unwrap_or("") }, fn() { s().icon.unwrap_or("") }, sfbase::StationMarkAt::Row)
           }))
         })
       }) })

@@ -626,3 +626,22 @@ test "vaults typed view is sensitive, validates Law C and u32 bounds, and compar
     if view_read("vaults", bad) is Some(_) { panic("invalid vaults accepted: " + bad) }
   }
 }
+
+test "vaults typed view rejects requests[].browse.{items,workspaces} outside u32" {
+  let mk_req = fn(browse_json : String) {
+    "{\"available\":true,\"locked\":false,\"canSign\":true,\"setUp\":true,\"vaults\":[],\"requests\":[{\"id\":\"r1\",\"vault\":\"v1\",\"vaultName\":\"V\",\"item\":\"i1\",\"session\":\"s1\",\"chat\":\"c1\",\"mode\":\"proxy\",\"reason\":\"why\",\"hosts\":[],\"at\":1,\"browse\":" + browse_json + "}],\"refused\":[]}"
+  }
+  for bad in [
+    "{\"items\":-1}",
+    "{\"items\":4294967296}",
+    "{\"workspaces\":-1}",
+    "{\"workspaces\":4294967296}",
+  ] {
+    if view_read("vaults", mk_req(bad)) is Some(_) {
+      panic("invalid browse u32 accepted: " + bad)
+    }
+  }
+  if view_read("vaults", mk_req("{\"items\":0,\"workspaces\":4294967295}")) is None {
+    panic("valid browse u32 bounds rejected")
+  }
+}

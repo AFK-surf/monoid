@@ -15,14 +15,14 @@ import "view"
 
 ///|
 /// Which station of the workspace to read the shared memory from: the first online station, else the first station.
-fn memory_station(stations : Array[codec::Json]) -> String {
+fn memory_station(stations : Array[core_bus::TypedStationRow]) -> String {
   for s in stations {
-    if settings::flag(Some(s), "online") {
-      return settings::text(Some(s), "station")
+    if s.online {
+      return s.station
     }
   }
   if stations.length() > 0 {
-    settings::text(Some(stations[0]), "station")
+    stations[0].station
   } else {
     ""
   }
@@ -526,10 +526,10 @@ fn memory_page_node(v : view::View, core : settings::Core, title : () -> String,
 /// built-in ones folded in a row), each row opening its page.
 pub fn memories_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, bar_actions? : ((view::View) -> Unit, (sf::Look) -> Double) -> Unit) -> Unit {
   let topic = fn() { settings::stations_of(core, here()) }
-  let stations = fn() {
-    match topic().value {
-      Some(codec::Json::Array(a)) => a
-      _ => []
+  let stations = fn() -> Array[core_bus::TypedStationRow] {
+    match settings::stations_rows(topic().value) {
+      Some(a) => a.to_array()
+      None => []
     }
   }
   let address = fn() { memory_station(stations()) }
@@ -544,7 +544,8 @@ pub fn memories_node(v : view::View, core : settings::Core, here : () -> setting
   memory_page_node(v, core, fn() { sf::t("web-pages.memory.titleWithSkills") }, address, read, fn() {
     let e = read().error
     // (the workspace's stations read and none: nothing will come to wait for, said so)
-    if topic().value is Some(codec::Json::Array(a)) && a.length() == 0 {
+    let empty = match settings::stations_rows(topic().value) { Some(a) => a.length() == 0; None => false }
+    if empty {
       sf::t("web-pages.memory.noStations")
     } else if e != "" {
       sf::t("web-main.memory.failed", args=[("error", e)])
@@ -561,17 +562,17 @@ pub fn memories_node(v : view::View, core : settings::Core, here : () -> setting
 /// One station's memory (kept for compatibility with direct station memory routes).
 pub fn memory_node(v : view::View, core : settings::Core, here : () -> settings::Here, address : String, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer, bar_actions? : ((view::View) -> Unit, (sf::Look) -> Double) -> Unit) -> Unit {
   let topic = fn() { settings::stations_of(core, here()) }
-  let stations = fn() {
-    match topic().value {
-      Some(codec::Json::Array(a)) => a
-      _ => []
+  let stations = fn() -> Array[core_bus::TypedStationRow] {
+    match settings::stations_rows(topic().value) {
+      Some(a) => a.to_array()
+      None => []
     }
   }
   let read = fn() { settings::memory_of(core, address) }
   let title = fn() {
     for s in stations() {
-      if settings::text(Some(s), "station") == address {
-        return settings::text(Some(s), "name")
+      if s.station == address {
+        return s.name
       }
     }
     sf::t("web-pages.settings.memory.title")

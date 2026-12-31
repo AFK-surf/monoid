@@ -503,9 +503,13 @@ pub fn share_in_view_typed(
   station_rows : Array[base_codec::Json],
   last : String,
   kept : base_codec::Json,
+  stations_typed : Option[Array[core_bus::TypedShareInStation]] = None,
 ) -> core_bus::TypedShareInView {
   let site = share_site_of(source)
-  let stations_arr = share_in_stations_of_typed(station_rows)
+  let stations_arr = match stations_typed {
+    Some(xs) => xs
+    None => share_in_stations_of_typed(station_rows)
+  }
   let mut new_on : Option[String] = None
   for s in stations_arr {
     if new_on.is_none() && s.station == scope_ws + "/" + last {

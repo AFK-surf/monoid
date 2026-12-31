@@ -1,9 +1,9 @@
-// Finish the static sites after Vite releases the web and admin builds. Write the preview host's files and
+// Finish the static sites after Vite builds the web app. Write the preview host's files and
 // compress the web app's boot files for the static Worker.
 //   node cloud/build-static.ts               both: the preview host, then the web app's boot files
 //   node cloud/build-static.ts --preview     the preview host alone (dist/cloud-preview; dist/cloud-web not read)
 //   node cloud/build-static.ts --pack-web    the web app's boot files alone (no annotate bundle built)
-// deploy.py builds only the sites a deploy takes (static_build_commands): an admin or preview deploy builds no web app.
+// deploy.py builds only the sites a deploy takes (static_build_commands): a preview deploy builds no web app.
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 

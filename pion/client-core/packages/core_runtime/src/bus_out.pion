@@ -127,16 +127,16 @@ fn install_bus_sinks(core : sync::ClientCore) -> Unit {
   }, fn(_ : Option[Int64]) -> Unit {})
 }
 
-/// Whether runtime subscription `sub`'s `chats` view goes typed on the bus (native, bus on).
-fn typed_chats_bus_on(sub : RuntimeSub) -> Bool {
-  sub.topic.name == "chats" && bus_id(sub.id) && core_bus::typed_enabled() && core_bus::active_gen() > 0
+/// Whether runtime subscription `sub`'s `chats` or `stations` view goes typed on the bus (native, bus on).
+fn typed_list_bus_on(sub : RuntimeSub) -> Bool {
+  (sub.topic.name == "chats" || sub.topic.name == "stations") && bus_id(sub.id) && core_bus::typed_enabled() && core_bus::active_gen() > 0
 }
 
 /// Normalize a keyed, off-bus `CoreEvent::View` for a runtime subscription into `CoreEvent::Value`
 /// so wire clients (Web Wasm / TUI / `core_gate`) reuse `diff_keyed` + `CoreEvent::Delta`.
 fn runtime_wire_view(sub : RuntimeSub, ev : protocol::CoreEvent) -> protocol::CoreEvent {
   match ev {
-    protocol::CoreEvent::View(vid, now) if sub.topic.name != "chat" && !typed_chats_bus_on(sub) && protocol::wire_delta_view(sub.topic.name, sub.keyed) => {
+    protocol::CoreEvent::View(vid, now) if sub.topic.name != "chat" && !typed_list_bus_on(sub) && protocol::wire_delta_view(sub.topic.name, sub.keyed) => {
       let prev_pair = match (sub.wire_from, sub.last_val) { (Some(p), Some(v)) => Some((p, v)); _ => None }
       sub.wire_from = Some(now)
       protocol::CoreEvent::Value(vid, protocol::view_as_json_from(prev_pair, now), None)
