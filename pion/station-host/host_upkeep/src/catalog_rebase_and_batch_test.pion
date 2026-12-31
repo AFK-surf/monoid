@@ -48,7 +48,7 @@ test "live_rebase reuses cached native heads with 0 head_gets and aborts with he
       head_gets_in_rebase += 1
     }
     let resp = base_send(m, u, hs, b)
-    if !bumped_once && catalog_write_locks_held() == 0 && m == "PUT" && w8b_is_idx_enc(key) && open_n == 1 {
+    if !bumped_once && !catalog_is_write_locked(rig.target, "w1", ORIGIN) && m == "PUT" && w8b_is_idx_enc(key) && open_n == 1 {
       bumped_once = true
       let other = w10j4_open(plain_client, pin_ref)
       let _ = w8d_mutate_buckets(other, ["B0"], "crb-bump", 1700000005000L)
