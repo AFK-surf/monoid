@@ -1,8 +1,6 @@
-import "motion"
 import "sf"
 import "sfbase"
 import "sfpages"
-import "signals"
 import "ui"
 import "view"
 
@@ -16,7 +14,7 @@ fn plugin_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, a
   place_side_node(s, src, tips, at, place, fn(l, _core, w, _here, _list_at, _action) {
     l.box(fn(b) {
       sf::style_node(b, fn() { ui::style(px=.S3, py=.S2) }, loc="src/sfdesk/plugin_side_node.pion@stillfail")
-      sfbase::plugin_view_node(b, src, fn() { w.id }, id, view, in_use=fn() { !wide.tape.get() || wide.tape_at.get() == TapePane::Side })
+      sfbase::plugin_view_node(b, src, fn() { w.id }, id, view, in_use=fn() { !wide.tape.get() || wide.tape_at.get() == TapePane::Side }, on_fallback=fn() { sfbase::go_place("chats") |> ignore })
     }, loc="src/sfdesk/plugin_side_node.pion@stillfail")
     |> ignore
   }, band_add=false)
@@ -48,152 +46,10 @@ fn plugin_main_node(s : view::View, src : sfbase::Source, ws : String, id : Stri
 }
 
 ///|
-/// A workspace plugin's full-width `chat_list` view in the main content pane, headed by a host-rendered attribution bar
-/// (with no middle-dot metadata join) and a recovery action to return to the native chat list. On wide frames
-/// (`>= sfpages::board_beside_from`) opening a chat shows it in a right split pane reusing `board_beside`; on narrower
-/// frames it pushes `.Chat(r)`.
+/// A workspace plugin's full-width `chat_list` view, hosted on the shared `chat_view_host_shell`
+/// (same Side Peek split, drag resize, double-click reset, width persistence, keep-alive scroll/selection,
+/// `⌘W`, and full `Esc` order as the built-in board).
 fn plugin_chat_list_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, ws : String, id : String, view : String, stint : () -> Int) -> Unit {
-  let place = "plugin:" + id + "/" + view
-  let split_ref : signals::Signal[Option[sfbase::ChatRef]] = signals::signal(Option::None)
-  let bound_view : Array[Option[sfbase::PluginView]] = [Option::None]
-  let clear_split = fn() {
-    split_ref.set(Option::None)
-    match bound_view[0] {
-      Some(v) => v.selected_chat.set("")
-      Option::None => ()
-    }
-  }
-  let go_native = fn() {
-    clear_split()
-    sfbase::go_place("chats") |> ignore
-  }
-  let wide_room = fn(n : view::View) {
-    let ww = n.window_w()
-    match sfbase::workspace_in_view(src).0 {
-      Some(w) => ww - fold_target(src, w, ww).1.col >= sfpages::board_beside_from
-      Option::None => ww >= sfpages::board_beside_from
-    }
-  }
-  let side_w = fn() {
-    sf::dmax(sfbase::board_chat_least, sf::dmin(sfbase::board_chat_most, s.window_w() * 0.45))
-  }
-  let sync_layout_w = fn() {
-    match bound_view[0] {
-      Some(v) => {
-        let ww = s.window_w()
-        let rail_w = match sfbase::workspace_in_view(src).0 {
-          Some(w) => fold_target(src, w, ww).1.col
-          Option::None => 0.0
-        }
-        let split_w = if !wide.tape.untracked() && wide_room(s) && split_ref.untracked() is Some(_) { side_w() } else { 0.0 }
-        let cw = sf::dmax(0.0, ww - rail_w - split_w).to_int()
-        let ch = sf::dmax(0.0, s.window_h()).to_int()
-        if v.host_layout_w.untracked() != cw { v.host_layout_w.set(cw) }
-        if v.host_layout_h.untracked() != ch { v.host_layout_h.set(ch) }
-      }
-      Option::None => ()
-    }
-  }
-  s.owns(fn() {
-    clear_split()
-    bound_view[0] = Option::None
-  }) |> ignore
-  s.row(.Is(true), loc="src/sfdesk/plugin_side_node.pion@stillfail")
-  .grow(.Is(1.0), loc="src/sfdesk/plugin_side_node.pion@stillfail")
-  .min_width(.Is(Some(0.0)), loc="src/sfdesk/plugin_side_node.pion@stillfail")
-  .min_height(.Is(Some(0.0)), loc="src/sfdesk/plugin_side_node.pion@stillfail")
-  |> ignore
-  let has_split = fn() { split_ref.get() is Some(_) && wide_room(s) }
-  s.on_action("window.close_panel", fn(_) {
-    clear_split()
-    true
-  }, can=has_split) |> ignore
-  s.on_action("frame.escape", fn(_) {
-    clear_split()
-    true
-  }, can=has_split) |> ignore
-  s.box(fn(main) {
-    main.grow(.Is(1.0), loc="src/sfdesk/plugin_side_node.pion@stillfail")
-    .shrink(.Is(1.0), loc="src/sfdesk/plugin_side_node.pion@stillfail")
-    .basis(.Is(Some(0.0)), loc="src/sfdesk/plugin_side_node.pion@stillfail")
-    .min_width(.Is(Some(0.0)), loc="src/sfdesk/plugin_side_node.pion@stillfail")
-    .min_height(.Is(Some(0.0)), loc="src/sfdesk/plugin_side_node.pion@stillfail")
-    |> ignore
-    sf::style_node(main, plugin_main_pad, loc="src/sfdesk/plugin_side_node.pion@stillfail")
-    main.box(fn(hdr) {
-      sf::style_node(hdr, fn() { ui::style(row=true, gap=.S2, align=.ACenter, pb=.S3) }, loc="src/sfdesk/plugin_side_node.pion@stillfail")
-      sf::icon_node(hdr, "plug", 14.0, .By(fn() { sf::theme().p.muted }), loc="src/sfdesk/plugin_side_node.pion@stillfail") |> ignore
-      sf::words_node(hdr, fn() { rail_label(src, place) }, fn() { ui::text_style(size=.Meta, weight=.Medium, color=.Fg, leading=.L4_75, wrap=false) }, loc="src/sfdesk/plugin_side_node.pion@stillfail") |> ignore
-      sf::words_node(hdr, fn() { id }, fn() { ui::text_style(size=.Meta, color=.Subtle, leading=.L4_75, wrap=false) }, loc="src/sfdesk/plugin_side_node.pion@stillfail") |> ignore
-      hdr.box(fn(sp) { sp.grow(.Is(1.0), loc="src/sfdesk/plugin_side_node.pion@stillfail") |> ignore }, loc="src/sfdesk/plugin_side_node.pion@stillfail") |> ignore
-      sf::button_node(hdr, fn() { sf::t("web-pages.plugins.view.nativeList") }, go_native, tone=.Ghost, loc="src/sfdesk/plugin_side_node.pion@stillfail") |> ignore
-    }, loc="src/sfdesk/plugin_side_node.pion@stillfail")
-    |> ignore
-    main.box(fn(body) {
-      body.grow(.Is(1.0), loc="src/sfdesk/plugin_side_node.pion@stillfail")
-      .min_width(.Is(Some(0.0)), loc="src/sfdesk/plugin_side_node.pion@stillfail")
-      .min_height(.Is(Some(0.0)), loc="src/sfdesk/plugin_side_node.pion@stillfail")
-      |> ignore
-      sfbase::plugin_view_node(body, src, fn() { ws }, id, view, on_fallback=go_native, on_new_chat=new_chat, on_split_clear=fn() { split_ref.set(Option::None) }, on_view=fn(v) {
-        bound_view[0] = Some(v)
-        sync_layout_w()
-      }, on_chat_open=fn(r, beside) {
-        if beside && !wide.tape.get() && wide_room(main) {
-          split_ref.set(Some(r))
-          sync_layout_w()
-        } else {
-          clear_split()
-          sfbase::open_page(.Chat(r))
-        }
-      })
-    }, loc="src/sfdesk/plugin_side_node.pion@stillfail")
-    |> ignore
-  }, loc="src/sfdesk/plugin_side_node.pion@stillfail")
-  |> ignore
-  let split_shown : signals::Signal[Option[sfbase::ChatRef]] = signals::signal(Option::None)
-  let opened = motion::Way::new(0.0)
-  let split_on = fn() { !wide.tape.get() && wide_room(s) && split_ref.get() is Some(_) }
-  s.reacts(split_on, fn(open) {
-    let at = s.cause_at()
-    if open {
-      split_shown.set(split_ref.untracked())
-    }
-    sync_layout_w()
-    let w = signals::untracked(side_w)
-    opened.go(if open { 1.0 } else { 0.0 }, sf::comma_move_unit(over=w), at=at, loc="src/sfdesk/plugin_side_node.pion@stillfail")
-    let end = opened.end()
-    s.at_moment(end, fn() {
-      if opened.end() == end && !signals::untracked(split_on) {
-        split_shown.set(Option::None)
-      }
-    }, loc="src/sfdesk/plugin_side_node.pion@stillfail")
-    |> ignore
-  }, at_start=false)
-  s.reacts(fn() { (s.window_w(), s.window_h()) }, fn(_) { sync_layout_w() }, at_start=false)
-  s.reacts(fn() { split_ref.get() }, fn(r) {
-    if r is Some(_) { split_shown.set(r) }
-  }, at_start=false)
-  s.show(fn() { split_shown.get() is Some(_) && !wide.tape.get() && wide_room(s) }, fn(side) {
-    side.clips(.Is(true), loc="src/sfdesk/plugin_side_node.pion@stillfail")
-    .width(.By(fn() {
-      let t = side.drawn_while(fn(at) { opened.goes_at(at) })
-      let p = if opened.goes_at(t) { opened.value_at(t) } else { opened.target() }
-      Some(sf::dmax(0.0, side_w() * p))
-    }), loc="src/sfdesk/plugin_side_node.pion@stillfail")
-    .shrink(.Is(0.0), loc="src/sfdesk/plugin_side_node.pion@stillfail")
-    .min_height(.Is(Some(0.0)), loc="src/sfdesk/plugin_side_node.pion@stillfail")
-    |> ignore
-    side.pick(fn() { split_shown.get() }, fn(pane, pick) {
-      guard pick is Some(r) else { return }
-      pane.width(.By(fn() { Some(side_w()) }), loc="src/sfdesk/plugin_side_node.pion@stillfail")
-      .shrink(.Is(0.0), loc="src/sfdesk/plugin_side_node.pion@stillfail")
-      .min_height(.Is(Some(0.0)), loc="src/sfdesk/plugin_side_node.pion@stillfail")
-      |> ignore
-      board_beside(pane, src, r, tips, stint(), on_expand=fn() {
-        clear_split()
-        sfbase::open_page(.Chat(r))
-      }, on_close=fn() { clear_split() })
-    }, at_once=true, loc="src/sfdesk/plugin_side_node.pion@stillfail")
-  }, loc="src/sfdesk/plugin_side_node.pion@stillfail")
-  |> ignore
+  let is_builtin = sfbase::plugin_views_station(src, ws) == sfbase::speech_builtin_station
+  chat_view_host_shell(s, src, tips, ws, id, view, stint, is_builtin=is_builtin)
 }

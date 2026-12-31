@@ -162,12 +162,20 @@ pub struct Card {
   pub context : String
   pub context_md : Option[codec::Json]
   pub quote : Option[core_bus::TypedQuote]
+  pub question_context_mds : Array[Option[codec::Json]]
 }
 
 ///|
-/// Whether a conversational decision card carries its own heading, context, or quote.
+/// Whether a conversational decision card carries its own heading, context, quote,
+/// or per-question context/quote.
 pub fn card_has_context(c : Card) -> Bool {
-  c.title != "" || c.context != "" || c.quote is Some(_)
+  if c.title != "" || c.context != "" || c.quote is Some(_) { return true }
+  if c.questions is Some(qs) {
+    for q in qs.items {
+      if q.context.unwrap_or("") != "" || q.quote is Some(_) { return true }
+    }
+  }
+  false
 }
 
 ///|
@@ -359,9 +367,25 @@ pub fn message_of(m : codec::Json) -> Message {
   let made = message_of_typed(msg_typed_from_json(msg_without_trees(m)), Option::None)
   let notice = settings::field(Some(m), "notice")
   let card_raw = settings::field(Some(m), "card")
-  let card_out = match (made.card, settings::field(card_raw, "contextMd")) {
-    (Some(c), Some(md)) => Some(Card::{ ..c, context_md: Some(md) })
-    _ => made.card
+  let card_out = match made.card {
+    Some(c) => {
+      let next_ctx_md = match settings::field(card_raw, "contextMd") {
+        Some(md) => Some(md)
+        Option::None => c.context_md
+      }
+      let next_q_mds = match settings::field(card_raw, "questions") {
+        Some(codec::Json::Array(qs)) => {
+          let out : Array[Option[codec::Json]] = Array::with_capacity(qs.length())
+          for q in qs {
+            out.push(settings::field(Some(q), "contextMd"))
+          }
+          out
+        }
+        _ => c.question_context_mds
+      }
+      Some(Card::{ ..c, context_md: next_ctx_md, question_context_mds: next_q_mds })
+    }
+    Option::None => Option::None
   }
   Message::{ ..made, text: settings::text(Some(m), "text"), md: settings::field(Some(m), "md"), words: settings::field(Some(m), "words"), notice_md: settings::field(notice, "md"), notice_said: settings::text(notice, "said"), notice_said_md: settings::field(notice, "saidMd"), card: card_out }
 }
@@ -384,6 +408,20 @@ fn msg_without_trees(m : codec::Json) -> codec::Json {
   if collections::ordered_map_get_mapkey(o, "card") is Some(.Object(cd)) {
     let cdc = cd.copy()
     cdc.remove("contextMd")
+    if collections::ordered_map_get_mapkey(cd, "questions") is Some(.Array(qs)) {
+      let next_qs : Array[codec::Json] = Array::with_capacity(qs.length())
+      for q in qs {
+        match q {
+          codec::Json::Object(qo) => {
+            let qoc = qo.copy()
+            qoc.remove("contextMd")
+            next_qs.push(codec::Json::Object(qoc))
+          }
+          other => next_qs.push(other)
+        }
+      }
+      cdc.set("questions", codec::Json::Array(next_qs))
+    }
     c.set("card", codec::Json::Object(cdc))
   }
   codec::Json::Object(c)

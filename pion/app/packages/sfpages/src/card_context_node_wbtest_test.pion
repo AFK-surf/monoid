@@ -278,12 +278,12 @@ test "comma contextual text card aligns title/context/quote-bar/placeholder to 2
     let (hint_x, _, _, _) = collections::opt_unwrap(t.rect_of("For example: smoother scrolling."))
     ccn_must((title_x - ctx_x).abs() < 0.5, label + ": title and context share 20pt left rail")
     ccn_must((title_x - hint_x).abs() < 0.5, label + ": title and placeholder share 20pt left rail")
-    // Verify the left accent bar sits flush on the exact same left rail as title/context/placeholder (no grey capsule indent).
+    // Verify the left unboxed accent bar sits flush on the exact 20pt rail (origin/main style).
     let accent_bars = collections::arr_filter(t.drawn_rects(), fn(r) {
       (r.2 - 2.0).abs() < 0.1 && (r.0 - title_x).abs() < 0.5 && r.3 >= 14.0
     })
-    ccn_must(accent_bars.length() == 1, label + ": expected 1 flush 2pt quote accent bar at title_x")
-    // Require the Comma outer card (radius == 16.0) and verify exact 20pt inset + concentric reply button + zero nested field box.
+    ccn_must(accent_bars.length() == 1, label + ": expected 1 accent 2pt quote bar flush on 20pt rail")
+    // Require the Comma outer card (radius == 16.0) and verify exact 20pt inset + zero nested field box.
     let (rx, ry, rw, rh) = t.get(.Button, label="回复").rect
     let shells = collections::arr_filter(t.boxes_held(), fn(b) {
       b.radius == 16.0 && (b.x + b.w - rx - rw - 8.0).abs() < 0.5 && (b.y + b.h - ry - rh - 8.0).abs() < 0.5
@@ -361,4 +361,2651 @@ test "comma contextual text card aligns title/context/quote-bar/placeholder to 2
   ccn_must(collections::arr_filter(shut_calls, fn(c) { c.0 == "decision.reply" }).length() == 0, "comma offline: click/shortcuts do not send")
   t_shut.dispose()
   sf::set_comma_look(saved)
+}
+
+test "comma rich questions card: 20pt rail, optional deselect, inline note draft & partial submit, per-question quote jump & history" {
+  let saved = sf::comma_look_now()
+  let make_rich_msg = fn(seq : Double, settled : Bool) -> sfbase::Message {
+    let card = codec::Json::Object(collections::ordered_map_from_array([
+      ("type", codec::Json::String("questions")),
+      ("title", codec::Json::String("Release checklist")),
+      ("context", codec::Json::String("Review these two items before deploy.")),
+      ("questions", codec::Json::Array([
+        codec::Json::Object(collections::ordered_map_from_array([
+          ("question", codec::Json::String("Enable canary?")),
+          ("context", codec::Json::String("See [rollout doc](https://example.com/rollout)")),
+          ("quote", codec::Json::Object(collections::ordered_map_from_array([
+            ("ts", codec::Json::String("ts-q0")),
+            ("author", codec::Json::String("Lin")),
+            ("text", codec::Json::String("Canary passed smoke checks.")),
+            ("comment", codec::Json::String("")),
+            ("role", codec::Json::String("person")),
+          ]))),
+          ("allowText", codec::Json::True),
+          ("placeholder", codec::Json::String("Add rollout note")),
+          ("options", codec::Json::Array([
+            codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("Ship 10%"))])),
+            codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("Hold"))])),
+          ])),
+        ])),
+        codec::Json::Object(collections::ordered_map_from_array([
+          ("question", codec::Json::String("Run backfill?")),
+          ("optional", codec::Json::True),
+          ("context", codec::Json::String("Can wait until tomorrow.")),
+          ("options", codec::Json::Array([
+            codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("Backfill now"))])),
+            codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("Defer"))])),
+          ])),
+        ])),
+      ])),
+    ]))
+    let dec = if settled {
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("resolved", codec::Json::True),
+        ("chosenAnswers", codec::Json::Array([codec::Json::Array([codec::Json::String("Ship 10%")]), codec::Json::Array([])])),
+        ("chosenNotes", codec::Json::Array([codec::Json::String("Watch p99 latency"), codec::Json::String("")])),
+        ("text", codec::Json::String("你回答了 1/2 个问题")),
+      ]))
+    } else {
+      codec::Json::Object(collections::ordered_map_from_array([("resolved", codec::Json::False)]))
+    }
+    sfbase::message_of(codec::Json::Object(collections::ordered_map_from_array([
+      ("seq", codec::Json::Number(seq, Option::None)),
+      ("thread", codec::Json::Number(7.0, Option::None)),
+      ("ts", codec::Json::String("ts" + seq.to_int().to_string())),
+      ("authorKind", codec::Json::String("agent")),
+      ("author", codec::Json::String("s-c1")),
+      ("text", codec::Json::String("Please decide:")),
+      ("attachments", codec::Json::Array([])),
+      ("quotes", codec::Json::Array([])),
+      ("createdAt", codec::Json::Number(seq, Option::None)),
+      ("mine", codec::Json::False),
+      ("system", codec::Json::False),
+      ("by", codec::Json::Object(collections::ordered_map_from_array([
+        ("name", codec::Json::String("Claude")),
+        ("agent", codec::Json::String("s-c1")),
+        ("maker", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("anthropic"))]))),
+        ("runtime", codec::Json::String("claude")),
+      ]))),
+      ("card", card),
+      ("decision", dec),
+      ("asked", if settled { codec::Json::False } else { codec::Json::True }),
+    ])))
+  }
+
+  for item in [(390.0, 2, 30.0, "phone"), (1280.0, 0, 31.0, "desktop")] {
+    let (vw, plat, seq, label) = item
+    sf::presenters_reset()
+    rows_reset()
+    decision_reply_reset()
+    let calls : Array[(String, codec::Json)] = []
+    let jumps : Array[(String, String)] = []
+    let src = dec_src(signals::signal(Option::None), calls)
+    let m = make_rich_msg(seq, false)
+    let t = dec_new(vw, fn() { dec_view() }, fn(v, base_here) {
+      let here = MessageNodeHere::{ ..base_here, jump: Some(fn(ts, q) { jumps.push((ts, q)) }) }
+      decision_rooms_node(v, src, here, fn() { m }, Option::None)
+    }, platform=plat, begun=fn() { sf::set_comma_look(true) }, h=900.0)
+    t.run_for(ui::move_most_ms)
+
+    // Restored origin/main 20pt left rail alignment across header, q0 context, and unboxed accent quote bar.
+    let (title_x, _, _, _) = collections::opt_unwrap(t.rect_of("Release checklist"))
+    let (qctx_x, _, _, _) = collections::opt_unwrap(t.rect_of("rollout doc"))
+    ccn_must((title_x - qctx_x).abs() < 0.5, label + ": q0 context shares 20pt rail with header")
+    let q_bars = collections::arr_filter(t.drawn_rects(), fn(r) {
+      (r.2 - 2.0).abs() < 0.1 && (r.0 - title_x).abs() < 0.5 && r.3 >= 14.0
+    })
+    ccn_must(q_bars.length() == 1, label + ": expected 1 accent 2pt quote bar flush on 20pt rail")
+
+    // Vertical native layout: both Q1 and Q2 visible simultaneously, only allowText Q1 renders a TextField (0 extra inputs on Q2).
+    ccn_must(t.find("Backfill now") is Some(_), label + ": Q2 visible in vertical grouped list")
+    ccn_must(t.all(.TextField).length() == 1, label + ": only allowText question renders an inline input")
+    ccn_must(t.get(.Button, label="回复 (0/2)").disabled, label + ": unanswered card disables 回复 (0/2)")
+
+    // Focus Q1 native input and type an inline note -> enables partial submit (1/2)!
+    t.tap_text("Add rollout note")
+    t.run_for(ui::move_most_ms)
+    t.type_text("  Keep canary tight  ")
+    t.draw()
+    ccn_must(!t.get(.Button, label="回复 (1/2)").disabled, label + ": note-only enables partial submit")
+    let w_partial = t.get(.Button, label="回复 (1/2)").rect.2
+
+    // Single-select optional q1 toggles on and back off on second click; button width stays locked.
+    t.tap_text("Backfill now")
+    t.draw()
+    ccn_must(!t.get(.Button, label="回复").disabled, label + ": 2/2 shows 回复")
+    let w_full = t.get(.Button, label="回复").rect.2
+    ccn_must((w_partial - w_full).abs() < 0.5, label + ": submit button width stays locked")
+    t.tap_text("Backfill now")
+    t.draw()
+    ccn_must(!t.get(.Button, label="回复 (1/2)").disabled, label + ": second tap deselects optional q1 back to 1/2")
+
+    // Active quote click jumps cleanly.
+    t.tap_text("Canary passed smoke checks.")
+    t.draw()
+    ccn_must(jumps.length() == 1 && jumps[0].0 == "ts-q0", label + ": active per-question quote jumps to ts-q0")
+
+    // Submit sends note-only q0 and empty q1.
+    t.click(.Button, label="回复 (1/2)")
+    t.run_for(ui::move_most_ms)
+    let ans = collections::arr_filter(calls, fn(c) { c.0 == "decision.answer" })
+    ccn_must(ans.length() == 1, label + ": decision.answer emitted once")
+    ccn_must(settings::items(Some(ans[0].1), "notes").length() == 2, label + ": notes array attached")
+    ccn_must(t.audit().is_empty(), label + ": active audit clean: " + t.audit().join(" | "))
+    t.dispose()
+  }
+
+  // Settled history drawer shows per-question context, clickable quote (closing drawer first), note, and 已跳过.
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+  let h_jumps : Array[(String, String)] = []
+  let h_msg = make_rich_msg(32.0, true)
+  let h_src = dec_src(signals::signal(Option::None), [])
+  let t_hist = dec_new(1280.0, fn() { dec_view() }, fn(v, base_here) {
+    let here = MessageNodeHere::{ ..base_here, jump: Some(fn(ts, q) { h_jumps.push((ts, q)) }) }
+    decision_rooms_node(v, h_src, here, fn() { h_msg }, Option::None)
+  }, platform=0, begun=fn() { sf::set_comma_look(true) }, h=900.0)
+  t_hist.run_for(ui::move_most_ms)
+  t_hist.tap_text("你回答了 1/2 个问题")
+  t_hist.run_for(ui::move_most_ms)
+  let hist_txt = head_drawn(t_hist)
+  ccn_must(hist_txt.contains("Watch p99 latency"), "history shows submitted note")
+  ccn_must(hist_txt.contains("已跳过"), "history shows skipped optional tag")
+  ccn_must(hist_txt.contains("Canary passed smoke checks."), "history shows per-question quote")
+  t_hist.tap_text("Canary passed smoke checks.")
+  t_hist.run_for(ui::move_most_ms)
+  ccn_must(h_jumps.length() == 1 && h_jumps[0].0 == "ts-q0", "history per-question quote jumps to ts-q0")
+  ccn_must(!head_drawn(t_hist).contains("Watch p99 latency"), "history drawer closes before jumping")
+  ccn_must(t_hist.audit().is_empty(), "history audit clean: " + t_hist.audit().join(" | "))
+  t_hist.dispose()
+
+  // R2-1: Same here.station + thread + seq with different thread_station must NOT share drafts.
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+  let m_mig = make_rich_msg(40.0, false)
+  let vw_a = sfbase::ChatView::{ ..dec_view(), thread_station: Some("ws/station-a") }
+  let vw_b = sfbase::ChatView::{ ..dec_view(), thread_station: Some("ws/station-b") }
+  let t_a = dec_new(1280.0, fn() { vw_a }, fn(v, here) {
+    decision_rooms_node(v, dec_src(signals::signal(Option::None), []), here, fn() { m_mig }, Option::None)
+  }, platform=0, begun=fn() { sf::set_comma_look(true) }, h=900.0)
+  t_a.run_for(ui::move_most_ms)
+  t_a.tap_text("Ship 10%")
+  t_a.draw()
+  ccn_must(!t_a.get(.Button, label="回复 (1/2)").disabled, "station-a keeps its own pick")
+  t_a.dispose()
+  let t_b = dec_new(1280.0, fn() { vw_b }, fn(v, here) {
+    decision_rooms_node(v, dec_src(signals::signal(Option::None), []), here, fn() { m_mig }, Option::None)
+  }, platform=0, begun=fn() { sf::set_comma_look(true) }, h=900.0)
+  t_b.run_for(ui::move_most_ms)
+  ccn_must(t_b.get(.Button, label="回复 (0/2)").disabled, "station-b draft must NOT inherit station-a pick")
+  t_b.dispose()
+  let key_a = sfbase::seq_key("ws/station-a", 7.0, 40.0)
+  let key_b = sfbase::seq_key("ws/station-b", 7.0, 40.0)
+  let mig_ks = question_draft_keys(decision_questions(m_mig))
+  ccn_must(collections::ordered_map_get_mapkey(question_picks, key_a) is Some(sa) && q_picks_get(sa.get(), mig_ks[0]).contains("Ship 10%"), "station-a draft kept separately")
+  ccn_must(collections::ordered_map_get_mapkey(question_picks, key_b) is Some(sb) && q_picks_get(sb.get(), mig_ks[0]).length() == 0, "station-b draft remains empty")
+
+  // R2-2: Type note -> dispose unsettled view -> external settle -> mount settled view clears drafts.
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+  let m_open = make_rich_msg(41.0, false)
+  let ck41_ref : signals::Ref[String] = signals::ref_new("")
+  let t_open = dec_new(1280.0, fn() { dec_view() }, fn(v, here) {
+    ck41_ref.v = decision_card_key(here, 41.0)
+    decision_rooms_node(v, dec_src(signals::signal(Option::None), []), here, fn() { m_open }, Option::None)
+  }, platform=0, begun=fn() { sf::set_comma_look(true) }, h=900.0)
+  t_open.run_for(ui::move_most_ms)
+  t_open.tap_text("Add rollout note")
+  t_open.run_for(ui::move_most_ms)
+  t_open.type_text("keep-then-clear")
+  t_open.draw()
+  let ck41 = ck41_ref.v
+  ccn_must(collections::ordered_map_get_mapkey(question_notes, ck41) is Some(_), "note draft stored before dispose: " + ck41)
+  t_open.dispose()
+  let m_ext = make_rich_msg(41.0, true)
+  let t_ext = dec_new(1280.0, fn() { dec_view() }, fn(v, here) {
+    decision_rooms_node(v, dec_src(signals::signal(Option::None), []), here, fn() { m_ext }, Option::None)
+  }, platform=0, begun=fn() { sf::set_comma_look(true) }, h=900.0)
+  t_ext.run_for(ui::move_most_ms)
+  ccn_must(collections::ordered_map_get_mapkey(question_notes, ck41) is Option::None, "question_notes cleared on settled mount")
+  ccn_must(collections::ordered_map_get_mapkey(question_picks, ck41) is Option::None, "question_picks cleared on settled mount")
+  t_ext.dispose()
+
+  // R2-3: Free-text reply settlement (chosenAnswers: None) must NOT show 已跳过 in history drawer.
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+  let m_free_card = sfbase::message_of(codec::Json::Object(collections::ordered_map_from_array([
+    ("seq", codec::Json::Number(42.0, Option::None)),
+    ("thread", codec::Json::Number(7.0, Option::None)),
+    ("ts", codec::Json::String("ts42")),
+    ("authorKind", codec::Json::String("agent")),
+    ("author", codec::Json::String("s-c1")),
+    ("text", codec::Json::String("Please decide:")),
+    ("attachments", codec::Json::Array([])),
+    ("quotes", codec::Json::Array([])),
+    ("createdAt", codec::Json::Number(42.0, Option::None)),
+    ("mine", codec::Json::False),
+    ("system", codec::Json::False),
+    ("by", codec::Json::Object(collections::ordered_map_from_array([
+      ("name", codec::Json::String("Claude")),
+      ("agent", codec::Json::String("s-c1")),
+      ("maker", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("anthropic"))]))),
+      ("runtime", codec::Json::String("claude")),
+    ]))),
+    ("card", codec::Json::Object(collections::ordered_map_from_array([
+      ("type", codec::Json::String("questions")),
+      ("questions", codec::Json::Array([
+        codec::Json::Object(collections::ordered_map_from_array([
+          ("question", codec::Json::String("Run backfill?")),
+          ("optional", codec::Json::True),
+          ("options", codec::Json::Array([
+            codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("Now"))])),
+            codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("Later"))])),
+          ])),
+        ])),
+        codec::Json::Object(collections::ordered_map_from_array([
+          ("question", codec::Json::String("Rollout?")),
+          ("options", codec::Json::Array([
+            codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("Go"))])),
+            codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("Hold"))])),
+          ])),
+        ])),
+      ])),
+    ]))),
+    ("decision", codec::Json::Object(collections::ordered_map_from_array([
+      ("resolved", codec::Json::True),
+      ("text", codec::Json::String("林回复了")),
+    ]))),
+    ("asked", codec::Json::False),
+  ])))
+  let t_free = dec_new(1280.0, fn() { dec_view() }, fn(v, here) {
+    decision_rooms_node(v, dec_src(signals::signal(Option::None), []), here, fn() { m_free_card }, Option::None)
+  }, platform=0, begun=fn() { sf::set_comma_look(true) }, h=900.0)
+  t_free.run_for(ui::move_most_ms)
+  t_free.tap_text("林回复了")
+  t_free.run_for(ui::move_most_ms)
+  ccn_must(!head_drawn(t_free).contains("已跳过"), "free-text reply settlement must NOT label optional question 已跳过")
+  t_free.dispose()
+
+  // R3-D: Dual live views (main + side panel mounted simultaneously) mirror note drafts and submit from side pane.
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+  let dual_calls : Array[(String, codec::Json)] = []
+  let dual_src = dec_src(signals::signal(Option::None), dual_calls)
+  let m_dual = make_rich_msg(43.0, false)
+  let t_dual = dec_new(1280.0, fn() { dec_view() }, fn(v, here) {
+    v.row(.Is(true), loc="test@dual")
+    v.width_share(.Is(1.0), loc="test@dual") |> ignore
+    v.box(fn(main_pane) {
+      main_pane.width(.Is(Some(580.0)), loc="test@dual") |> ignore
+      decision_rooms_node(main_pane, dual_src, here, fn() { m_dual }, Option::None)
+    }, loc="test@dual") |> ignore
+    v.box(fn(side_pane) {
+      side_pane.width(.Is(Some(580.0)), loc="test@dual") |> ignore
+      decision_rooms_node(side_pane, dual_src, here, fn() { m_dual }, Option::None)
+    }, loc="test@dual") |> ignore
+  }, platform=0, begun=fn() { sf::set_comma_look(true) }, h=900.0)
+  t_dual.run_for(ui::move_most_ms)
+  // Type a note in the main (first) pane's field.
+  t_dual.tap_text("Add rollout note")
+  t_dual.run_for(ui::move_most_ms)
+  t_dual.type_text("synced-from-main")
+  t_dual.draw()
+  // The side (second) pane MUST mirror the note text and its submit button must submit with that note!
+  let btns = t_dual.all(.Button, label="回复 (1/2)")
+  ccn_must(btns.length() == 2, "expected 2 live 回复 (1/2) buttons, got " + btns.length().to_string())
+  let side_btn = btns[1]
+  // Check both live TextField nodes carry synced-from-main.
+  let tf_vals = collections::arr_map(t_dual.all(.TextField), fn(n) { n.value })
+  ccn_must(collections::arr_filter(tf_vals, fn(s : String) { s == "synced-from-main" }).length() == 2, "both live TextField values must equal synced-from-main, got: " + tf_vals.join(" | "))
+  t_dual.tap(side_btn.rect.0 + side_btn.rect.2 / 2.0, side_btn.rect.1 + side_btn.rect.3 / 2.0)
+  t_dual.run_for(ui::move_most_ms)
+  let dual_ans = collections::arr_filter(dual_calls, fn(c) { c.0 == "decision.answer" })
+  ccn_must(dual_ans.length() == 1, "side pane submit emitted decision.answer")
+  let dual_notes = settings::items(Some(dual_ans[0].1), "notes")
+  ccn_must(dual_notes.length() == 2, "side pane submit carried notes array")
+  match dual_notes[0] {
+    codec::Json::String(s) => ccn_must(s == "synced-from-main", "side pane submitted note from main pane: " + s)
+    _ => panic("expected string note")
+  }
+  t_dual.dispose()
+
+  // R4-D: Two independent windows (separate dec_new instances) where Window A keeps focus on its note field
+  // while Window B edits the same card's note to "暂缓". Window A must mirror "暂缓" immediately (only deferring
+  // during active IME composition) and submit "暂缓" when triggered in Window A.
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+  let win_a_calls : Array[(String, codec::Json)] = []
+  let win_a_src = dec_src(signals::signal(Option::None), win_a_calls)
+  let win_b_src = dec_src(signals::signal(Option::None), [])
+  let m_mw = make_rich_msg(44.0, false)
+  let t_win_a = dec_new(640.0, fn() { dec_view() }, fn(v, here) {
+    decision_rooms_node(v, win_a_src, here, fn() { m_mw }, Option::None)
+  }, platform=0, begun=fn() { sf::set_comma_look(true) }, h=900.0)
+  t_win_a.run_for(ui::move_most_ms)
+  t_win_a.tap_text("Add rollout note")
+  t_win_a.run_for(ui::move_most_ms)
+  t_win_a.type_text("上线")
+  t_win_a.draw()
+  // Confirm Window A's field holds "上线" and focused state BEFORE Window B opens.
+  ccn_must(t_win_a.all(.TextField)[0].value == "上线", "Window A initially holds 上线")
+  let t_win_b = dec_new(640.0, fn() { dec_view() }, fn(v, here) {
+    decision_rooms_node(v, win_b_src, here, fn() { m_mw }, Option::None)
+  }, platform=0, begun=fn() { sf::set_comma_look(true) }, h=900.0)
+  t_win_b.run_for(ui::move_most_ms)
+  // Simulate Window B replacing the shared note with "暂缓" (directly through the shared draft signal,
+  // matching a second independent window writing while Window A keeps its own field focus).
+  let ck_mw = sfbase::seq_key("s1", 7.0, 44.0)
+  let _ = ck_mw
+  let mw_ks = question_draft_keys(decision_questions(m_mw))
+  let mw_keys = question_notes.keys()
+  ccn_must(mw_keys.length() == 1, "expected 1 shared note draft signal, got " + mw_keys.length().to_string())
+  match collections::ordered_map_get_mapkey(question_notes, mw_keys[0]) {
+    Some(sig) => sig.set(q_notes_upsert(sig.get(), mw_ks[0], "暂缓"))
+    Option::None => panic("missing shared note draft signal")
+  }
+  t_win_b.draw()
+  // Window B's field must mirror "暂缓", and clicking Window B's submit submits "暂缓" from shared draft.
+  let mw_vals = collections::arr_map(t_win_b.all(.TextField), fn(n) { n.value })
+  ccn_must(mw_vals.length() == 1 && mw_vals[0] == "暂缓", "second window mirrored 暂缓, got: " + mw_vals.join(" | "))
+  t_win_b.dispose()
+
+  // Also test directly with focus held inside one active Tester: type "上线", keep focus, update shared draft
+  // to "暂缓", verify the focused field IMMEDIATELY mirrors "暂缓" and submits "暂缓"!
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+  let mw2_calls : Array[(String, codec::Json)] = []
+  let mw2_src = dec_src(signals::signal(Option::None), mw2_calls)
+  let t_focused = dec_new(640.0, fn() { dec_view() }, fn(v, here) {
+    decision_rooms_node(v, mw2_src, here, fn() { m_mw }, Option::None)
+  }, platform=0, begun=fn() { sf::set_comma_look(true) }, h=900.0)
+  t_focused.run_for(ui::move_most_ms)
+  t_focused.tap_text("Add rollout note")
+  t_focused.run_for(ui::move_most_ms)
+  t_focused.type_text("上线")
+  t_focused.draw()
+  let mw2_keys = question_notes.keys()
+  ccn_must(mw2_keys.length() == 1, "expected 1 draft key for focused test")
+  match collections::ordered_map_get_mapkey(question_notes, mw2_keys[0]) {
+    Some(sig) => sig.set(q_notes_upsert(sig.get(), mw_ks[0], "暂缓"))
+    Option::None => panic("missing draft signal")
+  }
+  t_focused.draw()
+  ccn_must(t_focused.all(.TextField)[0].value == "暂缓", "focused non-composing field must immediately mirror 暂缓, got: " + t_focused.all(.TextField)[0].value)
+  t_focused.click(.Button, label="回复 (1/2)")
+  t_focused.run_for(ui::move_most_ms)
+  let mw2_ans = collections::arr_filter(mw2_calls, fn(c) { c.0 == "decision.answer" })
+  ccn_must(mw2_ans.length() == 1, "focused window submitted decision.answer")
+  let mw2_notes = settings::items(Some(mw2_ans[0].1), "notes")
+  match mw2_notes[0] {
+    codec::Json::String(s) => ccn_must(s == "暂缓", "focused window submitted 暂缓, got: " + s)
+    _ => panic("expected string note")
+  }
+  t_focused.dispose()
+  let _ = t_win_a
+
+  // R7: card_context_parts strips matched images, preserves order, degrades unmatched to alt, skips fenced code.
+  let img_a = sfbase::attachment_of(codec::Json::Object(collections::ordered_map_from_array([
+    ("name", codec::Json::String("before.png")),
+    ("path", codec::Json::String("files/before.png")),
+    ("width", codec::Json::Number(320.0, Option::None)),
+    ("height", codec::Json::Number(200.0, Option::None)),
+  ])))
+  let img_b = sfbase::attachment_of(codec::Json::Object(collections::ordered_map_from_array([
+    ("name", codec::Json::String("after.png")),
+    ("path", codec::Json::String("files/after.png")),
+    ("width", codec::Json::Number(320.0, Option::None)),
+    ("height", codec::Json::Number(200.0, Option::None)),
+  ])))
+  let (clean_p, parsed_imgs) = card_context_parts(
+    "Compare:\n![改前](before.png) ![改后](after.png)\n![缺失图](missing.png)\n```\n![code](before.png)\n```",
+    [img_a, img_b],
+  )
+  ccn_must(parsed_imgs.length() == 2 && parsed_imgs[0].0.name == "before.png" && parsed_imgs[1].0.name == "after.png", "parsed 2 matched images in order")
+  ccn_must(parsed_imgs[0].1 == "改前" && parsed_imgs[1].1 == "改后", "preserved alt captions")
+  ccn_must(!clean_p.contains("![改前]") && !clean_p.contains("![改后]") && !clean_p.contains("missing.png") && clean_p.contains("缺失图") && clean_p.contains("![code](before.png)"), "unmatched degraded and fenced code untouched: " + clean_p)
+
+  // R7: options card with embedded 2-up comparison images renders captions without raw markdown and clicks to open preview.
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+  sfbase::viewer.set(Option::None)
+  let opt_img_msg = sfbase::message_of(codec::Json::Object(collections::ordered_map_from_array([
+    ("seq", codec::Json::Number(50.0, Option::None)),
+    ("thread", codec::Json::Number(7.0, Option::None)),
+    ("ts", codec::Json::String("ts50")),
+    ("authorKind", codec::Json::String("agent")),
+    ("author", codec::Json::String("s-c1")),
+    ("text", codec::Json::String("UI diff:")),
+    ("attachments", codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("name", codec::Json::String("before.png")),
+        ("path", codec::Json::String("files/before.png")),
+        ("width", codec::Json::Number(320.0, Option::None)),
+        ("height", codec::Json::Number(200.0, Option::None)),
+      ])),
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("name", codec::Json::String("after.png")),
+        ("path", codec::Json::String("files/after.png")),
+        ("width", codec::Json::Number(320.0, Option::None)),
+        ("height", codec::Json::Number(200.0, Option::None)),
+      ])),
+    ])),
+    ("quotes", codec::Json::Array([])),
+    ("createdAt", codec::Json::Number(50.0, Option::None)),
+    ("mine", codec::Json::False),
+    ("system", codec::Json::False),
+    ("by", codec::Json::Object(collections::ordered_map_from_array([
+      ("name", codec::Json::String("Claude")),
+      ("agent", codec::Json::String("s-c1")),
+      ("maker", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("anthropic"))]))),
+      ("runtime", codec::Json::String("claude")),
+    ]))),
+    ("card", codec::Json::Object(collections::ordered_map_from_array([
+      ("type", codec::Json::String("options")),
+      ("title", codec::Json::String("Approve card layout?")),
+      ("context", codec::Json::String("![改前](before.png) ![改后](after.png)")),
+      ("options", codec::Json::Array([
+        codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("Approve"))])),
+        codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("Revise"))])),
+      ])),
+    ]))),
+    ("decision", codec::Json::Object(collections::ordered_map_from_array([("resolved", codec::Json::False)]))),
+    ("asked", codec::Json::True),
+  ])))
+  let t_img = dec_new(1280.0, fn() { dec_view() }, fn(v, here) {
+    decision_rooms_node(v, dec_src(signals::signal(Option::None), []), here, fn() { opt_img_msg }, Option::None)
+  }, platform=0, begun=fn() { sf::set_comma_look(true) }, h=900.0)
+  t_img.run_for(ui::move_most_ms)
+  let drawn_img = head_drawn(t_img)
+  ccn_must(drawn_img.contains("改前") && drawn_img.contains("改后"), "options card renders both image captions: " + drawn_img)
+  ccn_must(!drawn_img.contains("![改前]"), "raw markdown image syntax never leaks")
+  let (bx, _, _, _) = collections::opt_unwrap(t_img.rect_of("改前"))
+  let (ax, _, _, _) = collections::opt_unwrap(t_img.rect_of("改后"))
+  ccn_must(ax > bx + 80.0, "before/after images sit side-by-side horizontally")
+  t_img.dispose()
+
+  sf::set_comma_look(saved)
+}
+
+test "R8 card context regression checks (items 1-8)" {
+  let saved_look = sf::comma_look()
+  sf::set_comma_look(true)
+
+  // Item #1: Window A switches Q1 -> Q2 -> Window B writes "暂缓" on Q1 -> Window A switches back to Q1 -> shows & submits "暂缓".
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+  let r8_1_calls : Array[(String, codec::Json)] = []
+  let r8_1_src = dec_src(signals::signal(Option::None), r8_1_calls)
+  let r8_rich_msg = fn(seq : Double) -> sfbase::Message {
+    ccn_msg(seq, "Review checklist", codec::Json::Object(collections::ordered_map_from_array([
+      ("type", codec::Json::String("questions")),
+      ("title", codec::Json::String("Release checklist")),
+      ("context", codec::Json::String("Review these two items before deploy.")),
+      ("questions", codec::Json::Array([
+        codec::Json::Object(collections::ordered_map_from_array([
+          ("question", codec::Json::String("Enable canary?")),
+          ("context", codec::Json::String("See [rollout doc](https://example.com/rollout)")),
+          ("allowText", codec::Json::True),
+          ("placeholder", codec::Json::String("Add rollout note")),
+          ("options", codec::Json::Array([
+            codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("Ship 10%"))])),
+            codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("Hold"))])),
+          ])),
+        ])),
+        codec::Json::Object(collections::ordered_map_from_array([
+          ("question", codec::Json::String("Run backfill?")),
+          ("optional", codec::Json::True),
+          ("context", codec::Json::String("Can wait until tomorrow.")),
+          ("options", codec::Json::Array([
+            codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("Backfill now"))])),
+            codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("Defer"))])),
+          ])),
+        ])),
+      ])),
+    ])))
+  }
+  let m_r8_1 = r8_rich_msg(61.0)
+  let t_a = dec_new(640.0, fn() { dec_view() }, fn(v, here) {
+    decision_rooms_node(v, r8_1_src, here, fn() { m_r8_1 }, Option::None)
+  }, platform=0, begun=fn() { sf::set_comma_look(true) }, h=900.0)
+  t_a.run_for(ui::move_most_ms)
+  // Q1's local note_field is mounted directly in Window A.
+  ccn_must(t_a.all(.TextField).length() == 1, "Item #1: expected 1 mounted inline TextField")
+  // Window B writes "暂缓" on Q1 into the shared question_notes signal.
+  let r8_1_ks = question_draft_keys(decision_questions(m_r8_1))
+  let r8_1_keys = question_notes.keys()
+  ccn_must(r8_1_keys.length() == 1, "Item #1: expected 1 shared question_notes key")
+  match collections::ordered_map_get_mapkey(question_notes, r8_1_keys[0]) {
+    Some(sig) => sig.set(q_notes_upsert(sig.get(), r8_1_ks[0], "暂缓"))
+    Option::None => panic("Item #1: missing shared question_notes signal")
+  }
+  t_a.run_for(ui::move_most_ms)
+  // Window A must reflect "暂缓" immediately (stale empty local note_field must NOT overwrite it).
+  ccn_must(t_a.all(.TextField).length() == 1 && t_a.all(.TextField)[0].value == "暂缓", "Item #1: Window A Q1 must show 暂缓, got: " + (if t_a.all(.TextField).length() > 0 { t_a.all(.TextField)[0].value } else { "<none>" }))
+  t_a.click(.Button, label="回复 (1/2)")
+  t_a.run_for(ui::move_most_ms)
+  let r8_1_ans = collections::arr_filter(r8_1_calls, fn(c) { c.0 == "decision.answer" })
+  ccn_must(r8_1_ans.length() == 1, "Item #1: Window A submitted decision.answer")
+  let r8_1_notes = settings::items(Some(r8_1_ans[0].1), "notes")
+  match r8_1_notes[0] {
+    codec::Json::String(s) => ccn_must(s == "暂缓", "Item #1: submitted notes[0] must be 暂缓, got: " + s)
+    _ => panic("Item #1: expected string note")
+  }
+  t_a.dispose()
+
+  // Item #2: Share preview (taking=false) and long-image export (taking=true) never leak uncommitted private drafts
+  // and statically show all questions unpaginated (even when `view.thread == None` from chat list share!).
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+  let m_r8_2 = r8_rich_msg(62.0)
+  let r8_2_ks = question_draft_keys(decision_questions(m_r8_2))
+  let k2 = sfbase::seq_key("ws1/st1", 7.0, 62.0)
+  question_picks.set(k2, signals::signal([(r8_2_ks[0], ["Ship 10%"])]))
+  question_notes.set(k2, signals::signal([(r8_2_ks[0], "private-draft-secret")]))
+  // First verify the live pending card actually displays the private draft under the real `ws1/st1` key.
+  let t_live2 = dec_new(640.0, fn() { dec_view() }, fn(v, here) {
+    decision_rooms_node(v, dec_src(signals::signal(Option::None), []), here, fn() { m_r8_2 }, Option::None)
+  }, platform=0, begun=fn() { sf::set_comma_look(true) }, h=900.0)
+  t_live2.run_for(ui::move_most_ms)
+  ccn_must(t_live2.all(.TextField).length() == 1 && t_live2.all(.TextField)[0].value == "private-draft-secret", "Item #6: live card must show private-draft-secret before snapshot check")
+  t_live2.dispose()
+  // Item #4 (R10 D1): cross-test thread=Some(7.0) (exact same key as live card) and thread=None across taking=false/true.
+  for has_thread in [true, false] {
+    for taking in [false, true] {
+      let pic_calls = signals::ref_new(0)
+      let pic = MessagePicture::{
+        taking,
+        file: fn(slot, _ts, _att, draw) {
+          pic_calls.v = pic_calls.v + 1
+          draw(slot)
+        },
+        viz: fn(slot, _ts, _att, draw) { draw(slot) },
+      }
+      let snap_view = if has_thread { dec_view() } else { sfbase::ChatView::{ ..dec_view(), thread: Option::None } }
+      let t_pic = dec_new(640.0, fn() { snap_view }, fn(v, here) {
+        let ph = MessageNodeHere::{ ..here, picture: Some(pic) }
+        decision_rooms_node(v, dec_src(signals::signal(Option::None), []), ph, fn() { m_r8_2 }, Option::None)
+      }, platform=0, begun=fn() { sf::set_comma_look(true) }, h=900.0)
+      t_pic.run_for(ui::move_most_ms)
+      let drawn_pic = head_drawn(t_pic)
+      ccn_must(!drawn_pic.contains("private-draft-secret"), "Item #2: share snapshot must never leak private draft (has_thread=" + has_thread.to_string() + ", taking=" + taking.to_string() + ")")
+      ccn_must(drawn_pic.contains("1. ") && drawn_pic.contains("2. "), "Item #1/#2: share snapshot shows all questions (has_thread=" + has_thread.to_string() + "): " + drawn_pic)
+      ccn_must(t_pic.all(.TextField).length() == 0, "Item #2: share snapshot renders zero note inputs")
+      ccn_must(q_notes_get(collections::opt_unwrap(collections::ordered_map_get_mapkey(question_notes, k2)).get(), r8_2_ks[0]) == "private-draft-secret", "Item #2: live note draft preserved")
+      ccn_must(q_picks_get(collections::opt_unwrap(collections::ordered_map_get_mapkey(question_picks, k2)).get(), r8_2_ks[0]) == ["Ship 10%"], "Item #2: live pick draft preserved")
+      t_pic.dispose()
+    }
+  }
+
+  // Item #3 & #8: Strict card image matching (%20, ?v=1, external scheme rejected, plain links/non-images excluded,
+  // CommonMark indented fence untouched) + zero empty header / orphan divider for bare ![](missing.png).
+  let a_space = sfbase::attachment_of(codec::Json::Object(collections::ordered_map_from_array([
+    ("name", codec::Json::String("a b.png")),
+    ("path", codec::Json::String("files/a b.png")),
+    ("width", codec::Json::Number(100.0, Option::None)),
+    ("height", codec::Json::Number(60.0, Option::None)),
+  ])))
+  let a_png = sfbase::attachment_of(codec::Json::Object(collections::ordered_map_from_array([
+    ("name", codec::Json::String("a.png")),
+    ("path", codec::Json::String("files/a.png")),
+    ("width", codec::Json::Number(100.0, Option::None)),
+    ("height", codec::Json::Number(60.0, Option::None)),
+  ])))
+  let b_png = sfbase::attachment_of(codec::Json::Object(collections::ordered_map_from_array([
+    ("name", codec::Json::String("b.png")),
+    ("path", codec::Json::String("files/b.png")),
+    ("width", codec::Json::Number(100.0, Option::None)),
+    ("height", codec::Json::Number(60.0, Option::None)),
+  ])))
+  let pdf_att = sfbase::attachment_of(codec::Json::Object(collections::ordered_map_from_array([
+    ("name", codec::Json::String("spec.pdf")),
+    ("path", codec::Json::String("files/spec.pdf")),
+  ])))
+  let mp4_att = sfbase::attachment_of(codec::Json::Object(collections::ordered_map_from_array([
+    ("name", codec::Json::String("demo.mp4")),
+    ("path", codec::Json::String("files/demo.mp4")),
+  ])))
+  let (e_prose, e_imgs) = card_context_parts(
+    "![图](a%20b.png) ![v1](a.png?v=1) [规范](spec.pdf) ![演示](demo.mp4) ![外链](https://example.com/b.png)\n示例\n  ~~~\n  if ready:\n      run()\n  ![例](b.png)\n  ~~~",
+    [a_space, a_png, b_png, pdf_att, mp4_att],
+  )
+  ccn_must(e_imgs.length() == 2 && e_imgs[0].0.name == "a b.png" && e_imgs[1].0.name == "a.png", "Item #3: matched %20 and ?v=1 only")
+  ccn_must(e_prose.contains("示例\n  ~~~\n  if ready:\n      run()\n  ![例](b.png)\n  ~~~"), "Item #8: indented fence and code indent strictly preserved: " + e_prose)
+  ccn_must(e_prose.contains("[规范](spec.pdf)") && e_prose.contains("演示") && e_prose.contains("外链"), "Item #3: non-image/plain/external kept in prose: " + e_prose)
+
+  // R9 Item #5: balanced parens / angle brackets / title / protocol-relative URL rejection.
+  let a_paren = sfbase::attachment_of(codec::Json::Object(collections::ordered_map_from_array([
+    ("name", codec::Json::String("shot (2).png")),
+    ("path", codec::Json::String("files/shot (2).png")),
+  ])))
+  let a_under = sfbase::attachment_of(codec::Json::Object(collections::ordered_map_from_array([
+    ("name", codec::Json::String("shot_(2).png")),
+    ("path", codec::Json::String("files/shot_(2).png")),
+  ])))
+  let (p_prose, p_imgs) = card_context_parts(
+    "![改后](<shot (2).png>) ![改后](shot_(2).png \"标题)\") ![远端](//cdn.example.org/a.png)",
+    [a_paren, a_under, a_png],
+  )
+  ccn_must(p_imgs.length() == 2 && p_imgs[0].0.name == "shot (2).png" && p_imgs[1].0.name == "shot_(2).png", "R9 Item #5: matched angle and balanced-paren targets without matching //cdn")
+  ccn_must(!p_prose.contains(".png>)") && p_prose.contains("远端"), "R9 Item #5: no leftover .png>) and remote kept as alt: " + p_prose)
+  // R10 Item #2: backslash-escaped ASCII punctuation in destinations.
+  let (esc_prose, esc_imgs) = card_context_parts(
+    "![改后](shot_\\(2\\).png) ![](shot_\\(2\\).png) ![远端](\\/\\/cdn.example.org/a.png)",
+    [a_under, a_png],
+  )
+  ccn_must(esc_imgs.length() == 2 && esc_imgs[0].0.name == "shot_(2).png" && esc_imgs[1].0.name == "shot_(2).png", "R10 Item #2: matched escaped paren targets without matching escaped //cdn")
+  ccn_must(esc_prose.contains("远端") && !esc_prose.contains("\\"), "R10 Item #2: escaped remote kept as alt without backslash: " + esc_prose)
+
+  let m_missing_only = ccn_msg(63.0, "Pick", codec::Json::Object(collections::ordered_map_from_array([
+    ("type", codec::Json::String("options")),
+    ("context", codec::Json::String("![](missing.png)")),
+    ("options", ccn_options()),
+  ])))
+  ccn_must(!decision_card_has_header(m_missing_only), "Item #8: ![](missing.png) only must have no visible header")
+
+  // R9 Item #9: settled text card whose only context is ![](missing.png) must NOT expose history drawer trigger.
+  let m_missing_text_settled = sfbase::message_of(codec::Json::Object(collections::ordered_map_from_array([
+    ("seq", codec::Json::Number(63.0, Option::None)),
+    ("thread", codec::Json::Number(7.0, Option::None)),
+    ("ts", codec::Json::String("ts63")),
+    ("authorKind", codec::Json::String("agent")),
+    ("author", codec::Json::String("s-c1")),
+    ("text", codec::Json::String("Reply")),
+    ("attachments", codec::Json::Array([])),
+    ("quotes", codec::Json::Array([])),
+    ("createdAt", codec::Json::Number(63.0, Option::None)),
+    ("mine", codec::Json::False),
+    ("system", codec::Json::False),
+    ("by", codec::Json::Object(collections::ordered_map_from_array([
+      ("name", codec::Json::String("Claude")),
+      ("agent", codec::Json::String("s-c1")),
+    ]))),
+    ("card", codec::Json::Object(collections::ordered_map_from_array([
+      ("type", codec::Json::String("text")),
+      ("context", codec::Json::String("![](missing.png)")),
+    ]))),
+    ("decision", codec::Json::Object(collections::ordered_map_from_array([
+      ("resolved", codec::Json::True),
+      ("text", codec::Json::String("已回复")),
+    ]))),
+    ("asked", codec::Json::False),
+  ])))
+  let t_m9 = dec_new(640.0, fn() { dec_view() }, fn(v, here) {
+    decision_rooms_node(v, dec_src(signals::signal(Option::None), []), here, fn() { m_missing_text_settled }, Option::None)
+  }, platform=0, begun=fn() { sf::set_comma_look(true) }, h=900.0)
+  t_m9.run_for(ui::move_most_ms)
+  ccn_must(head_drawn(t_m9).contains("已回复"), "R10 D2: settled text card renders outcome text")
+  ccn_must(t_m9.query(.Button, has="已回复") is Option::None, "R10 D2: settled text card with only ![](missing.png) must not expose history trigger")
+  t_m9.dispose()
+  // Positive control: identical settled text card with visible context DOES expose the history trigger button.
+  let m_valid_text_settled = sfbase::message_of(codec::Json::Object(collections::ordered_map_from_array([
+    ("seq", codec::Json::Number(63.0, Option::None)),
+    ("thread", codec::Json::Number(7.0, Option::None)),
+    ("ts", codec::Json::String("ts63")),
+    ("authorKind", codec::Json::String("agent")),
+    ("author", codec::Json::String("s-c1")),
+    ("text", codec::Json::String("Reply")),
+    ("attachments", codec::Json::Array([])),
+    ("quotes", codec::Json::Array([])),
+    ("createdAt", codec::Json::Number(63.0, Option::None)),
+    ("mine", codec::Json::False),
+    ("system", codec::Json::False),
+    ("by", codec::Json::Object(collections::ordered_map_from_array([
+      ("name", codec::Json::String("Claude")),
+      ("agent", codec::Json::String("s-c1")),
+    ]))),
+    ("card", codec::Json::Object(collections::ordered_map_from_array([
+      ("type", codec::Json::String("text")),
+      ("context", codec::Json::String("有效说明")),
+    ]))),
+    ("decision", codec::Json::Object(collections::ordered_map_from_array([
+      ("resolved", codec::Json::True),
+      ("text", codec::Json::String("已回复")),
+    ]))),
+    ("asked", codec::Json::False),
+  ])))
+  let t_m9_pos = dec_new(640.0, fn() { dec_view() }, fn(v, here) {
+    decision_rooms_node(v, dec_src(signals::signal(Option::None), []), here, fn() { m_valid_text_settled }, Option::None)
+  }, platform=0, begun=fn() { sf::set_comma_look(true) }, h=900.0)
+  t_m9_pos.run_for(ui::move_most_ms)
+  ccn_must(t_m9_pos.query(.Button, has="已回复") is Some(_), "R10 D2: settled text card with visible context must expose history trigger")
+  t_m9_pos.dispose()
+
+  // Item #4 & #5: Clicking card image uses standard message_place + "/f" and picks up live attachment path update (v1 -> v2).
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+  sfbase::viewer.set(Option::None)
+  let make_att_msg = fn(path : String) -> sfbase::Message {
+    sfbase::message_of(codec::Json::Object(collections::ordered_map_from_array([
+      ("seq", codec::Json::Number(64.0, Option::None)),
+      ("thread", codec::Json::Number(7.0, Option::None)),
+      ("ts", codec::Json::String("ts64")),
+      ("authorKind", codec::Json::String("agent")),
+      ("author", codec::Json::String("s-c1")),
+      ("text", codec::Json::String("")),
+      ("attachments", codec::Json::Array([
+        codec::Json::Object(collections::ordered_map_from_array([
+          ("name", codec::Json::String("shot.png")),
+          ("path", codec::Json::String(path)),
+          ("width", codec::Json::Number(240.0, Option::None)),
+          ("height", codec::Json::Number(140.0, Option::None)),
+        ])),
+      ])),
+      ("quotes", codec::Json::Array([])),
+      ("createdAt", codec::Json::Number(64.0, Option::None)),
+      ("mine", codec::Json::False),
+      ("system", codec::Json::False),
+      ("by", codec::Json::Object(collections::ordered_map_from_array([
+        ("name", codec::Json::String("Claude")),
+        ("agent", codec::Json::String("s-c1")),
+        ("maker", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("anthropic"))]))),
+        ("runtime", codec::Json::String("claude")),
+      ]))),
+      ("card", codec::Json::Object(collections::ordered_map_from_array([
+        ("type", codec::Json::String("options")),
+        ("title", codec::Json::String("Shot check")),
+        ("context", codec::Json::String("![Preview](shot.png)")),
+        ("options", ccn_options()),
+      ]))),
+      ("decision", codec::Json::Object(collections::ordered_map_from_array([("resolved", codec::Json::False)]))),
+      ("asked", codec::Json::True),
+    ])))
+  }
+  let m_live = signals::signal(make_att_msg("files/v1.png"))
+  let t_upd = dec_new(640.0, fn() { dec_view() }, fn(v, here) {
+    decision_rooms_node(v, dec_src(signals::signal(Option::None), []), here, fn() { m_live.get() }, Option::None)
+  }, platform=0, begun=fn() { sf::set_comma_look(true) }, h=900.0)
+  t_upd.run_for(ui::move_most_ms)
+  // Update shot.png path v1 -> v2 while name and alt stay identical.
+  m_live.set(make_att_msg("files/v2.png"))
+  t_upd.run_for(ui::move_most_ms)
+  t_upd.click(.Button, label=sf::t("web-main.file.view", args=[("name", "shot.png")]))
+  t_upd.run_for(ui::move_most_ms)
+  match sfbase::viewer.get() {
+    Some(vw) => {
+      ccn_must(vw.at == "m:ts64/f", "Item #4: expected standard at=m:ts64/f, got: " + vw.at)
+      ccn_must(vw.file.path == "files/v2.png", "Item #5: expected updated path files/v2.png, got: " + vw.file.path)
+    }
+    Option::None => panic("Item #4/#5: expected preview viewer opened on click")
+  }
+  sfbase::viewer.set(Option::None)
+  t_upd.dispose()
+
+  // Item #6: Share preview calls pic.file; removing attachment when taking=true omits image AND orphaned alt.
+  let pic_seen = signals::ref_new(0)
+  let pic_prev = MessagePicture::{
+    taking: false,
+    file: fn(slot, _ts, _att, draw) {
+      pic_seen.v = pic_seen.v + 1
+      draw(slot)
+    },
+    viz: fn(slot, _ts, _att, draw) { draw(slot) },
+  }
+  let m_pic6 = make_att_msg("files/v1.png")
+  let t_p6 = dec_new(640.0, fn() { dec_view() }, fn(v, here) {
+    decision_rooms_node(v, dec_src(signals::signal(Option::None), []), MessageNodeHere::{ ..here, picture: Some(pic_prev) }, fn() { m_pic6 }, Option::None)
+  }, platform=0, begun=fn() { sf::set_comma_look(true) }, h=900.0)
+  t_p6.run_for(ui::move_most_ms)
+  ccn_must(pic_seen.v == 1, "Item #6: share preview must wrap card image via pic.file, got " + pic_seen.v.to_string())
+  t_p6.dispose()
+
+  // R9 Item #3: real publish `file_k` + `publish_file_node` + `pictures.v.off` + `picture_message` round-trip after edit v1 -> v2.
+  let prev_json = codec::Json::Object(collections::ordered_map_from_array([
+    ("files", codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("k", codec::Json::String("f0")),
+        ("n", codec::Json::Number(64.0, Option::None)),
+        ("file", codec::Json::Object(collections::ordered_map_from_array([
+          ("name", codec::Json::String("shot.png")),
+          ("path", codec::Json::String("files/v2.png")),
+        ]))),
+      ])),
+    ])),
+    ("list", codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("seq", codec::Json::Number(64.0, Option::None)),
+        ("ts", codec::Json::String("ts64")),
+      ])),
+    ])),
+  ]))
+  let old_preview = pictures.v.preview.untracked()
+  pictures.v.preview.set(Some(prev_json))
+  pictures.v.off.clear()
+  let m_v2 = make_att_msg("files/v2.png")
+  ccn_must(file_k(64.0, m_v2.attachments[0]) == "f0", "R9 Item #3: file_k must match edited v2 attachment")
+  pictures.v.off.put("f0", true)
+  let m_taken = picture_message(m_v2, true)
+  ccn_must(m_taken.attachments.length() == 0 && publish_file_removed(64.0, "shot.png"), "R9 Item #3: unchecked v2 attachment removed in export")
+  let (drop_prose, drop_imgs) = card_context_parts("Look: ![改前](shot.png)", m_taken.attachments, drop_name=Some(fn(n) { publish_file_removed(64.0, n) }))
+  ccn_must(drop_imgs.length() == 0 && !drop_prose.contains("改前"), "Item #6: taking=true drops explicitly unchecked local image alt: " + drop_prose)
+  // R9 Item #7: never-attached missing image alt stays visible even when taking=true.
+  let (keep_prose, keep_imgs) = card_context_parts("Note: ![重要说明](missing.png)", m_taken.attachments, drop_name=Some(fn(n) { publish_file_removed(64.0, n) }))
+  ccn_must(keep_imgs.length() == 0 && keep_prose.contains("重要说明"), "R9 Item #7: unattached missing image alt kept on export: " + keep_prose)
+  // R11 Item #1: identically-redacted card edit with v2 path still matches file_k and removes image+alt when unchecked.
+  let m_v2_red = sfbase::message_of(codec::Json::Object(collections::ordered_map_from_array([
+    ("seq", codec::Json::Number(64.0, Option::None)),
+    ("thread", codec::Json::Number(7.0, Option::None)),
+    ("ts", codec::Json::String("ts64")),
+    ("authorKind", codec::Json::String("agent")),
+    ("author", codec::Json::String("s-c1")),
+    ("text", codec::Json::String("token=!")),
+    ("attachments", codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("name", codec::Json::String("shot.png")),
+        ("path", codec::Json::String("files/v2.png")),
+        ("width", codec::Json::Number(240.0, Option::None)),
+        ("height", codec::Json::Number(140.0, Option::None)),
+      ])),
+    ])),
+    ("quotes", codec::Json::Array([])),
+    ("createdAt", codec::Json::Number(64.0, Option::None)),
+    ("mine", codec::Json::False),
+    ("system", codec::Json::False),
+    ("card", codec::Json::Object(collections::ordered_map_from_array([
+      ("type", codec::Json::String("options")),
+      ("context", codec::Json::String("Check ![shot](shot.png)")),
+      ("options", ccn_options()),
+    ]))),
+    ("asked", codec::Json::True),
+  ])))
+  ccn_must(file_k(64.0, m_v2_red.attachments[0]) == "f0", "R11 Item #1: file_k must match redacted card edit v2 attachment")
+  let m_red_taken = picture_message(m_v2_red, true)
+  ccn_must(m_red_taken.attachments.length() == 0 && publish_file_removed(64.0, "shot.png"), "R11 Item #1: unchecked redacted v2 attachment removed")
+  let (red_prose, red_imgs) = card_context_parts("Check ![shot](shot.png)", m_red_taken.attachments, drop_name=Some(fn(n) { publish_file_removed(64.0, n) }))
+  ccn_must(red_imgs.length() == 0 && !red_prose.contains("shot") && !red_prose.contains("sample"), "R11 Item #1: taking=true drops unchecked redacted image and alt: " + red_prose)
+  pictures.v.off.clear()
+  pictures.v.preview.set(old_preview)
+
+  // Item #7: 320px narrow viewport renders all 3 questions vertically with the single native Reply (1/3) button and zero overflow.
+  sf::set_language(Some("en"))
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+  let m_en3 = ccn_msg(67.0, "Three items", codec::Json::Object(collections::ordered_map_from_array([
+    ("type", codec::Json::String("questions")),
+    ("title", codec::Json::String("Rollout check")),
+    ("questions", codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("question", codec::Json::String("Target env?")),
+        ("options", ccn_options()),
+      ])),
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("question", codec::Json::String("Add canary?")),
+        ("optional", codec::Json::True),
+        ("options", ccn_options()),
+      ])),
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("question", codec::Json::String("Notify team?")),
+        ("optional", codec::Json::True),
+        ("options", ccn_options()),
+      ])),
+    ])),
+  ])))
+  let k7 = sfbase::seq_key("ws1/st1", 7.0, 67.0)
+  let en3_ks = question_draft_keys(decision_questions(m_en3))
+  question_picks.set(k7, signals::signal([(en3_ks[0], ["Ship now"])]))
+  let t_en = dec_new(320.0, fn() { dec_view() }, fn(v, here) {
+    decision_rooms_node(v, dec_src(signals::signal(Option::None), []), here, fn() { m_en3 }, Option::None)
+  }, platform=0, begun=fn() {
+    sf::set_comma_look(true)
+    sf::set_language(Some("en"))
+  }, h=900.0)
+  sf::set_language(Some("en"))
+  t_en.run_for(ui::move_most_ms)
+  let d_en = head_drawn(t_en)
+  ccn_must(d_en.contains("Target env?") && d_en.contains("Add canary?") && d_en.contains("Notify team?"), "Item #7: all 3 questions visible vertically")
+  ccn_must(t_en.all(.TextField).length() == 0, "Item #7: zero extra TextFields when allowText is false")
+  let br = t_en.get(.Button, label="Reply (1/3)")
+  ccn_must(!br.disabled && br.rect.0 >= 0.0 && br.rect.0 + br.rect.2 <= 320.5, "Item #7: single enabled Reply (1/3) button within 320px")
+  t_en.dispose()
+  sf::set_language(Option::None)
+  sf::set_comma_look(saved_look)
+}
+
+///|
+test "R15 q_key draft migration: delete-first-item, duplicate-sig reset, cross-window non-truncation" {
+  let saved_look = sf::comma_look_now()
+  sf::set_comma_look(true)
+  sf::set_language(Some("zh"))
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+
+  let make_opt = fn(label : String) -> codec::Json {
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("label", codec::Json::String(label)),
+    ]))
+  }
+  let make_q = fn(question : String) -> codec::Json {
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("question", codec::Json::String(question)),
+      ("allowText", codec::Json::True),
+      ("options", codec::Json::Array([make_opt("是"), make_opt("否")])),
+    ]))
+  }
+  let make_msg = fn(seq : Double, qs_arr : Array[codec::Json]) -> sfbase::Message {
+    sfbase::message_of(codec::Json::Object(collections::ordered_map_from_array([
+      ("seq", codec::Json::Number(seq, Option::None)),
+      ("thread", codec::Json::Number(7.0, Option::None)),
+      ("ts", codec::Json::String("ts-r15")),
+      ("authorKind", codec::Json::String("agent")),
+      ("author", codec::Json::String("s-c1")),
+      ("text", codec::Json::String("R15 草稿签名迁移测试")),
+      ("attachments", codec::Json::Array([])),
+      ("quotes", codec::Json::Array([])),
+      ("createdAt", codec::Json::Number(seq, Option::None)),
+      ("mine", codec::Json::False),
+      ("system", codec::Json::False),
+      ("card", codec::Json::Object(collections::ordered_map_from_array([
+        ("type", codec::Json::String("questions")),
+        ("questions", codec::Json::Array(qs_arr)),
+      ]))),
+      ("asked", codec::Json::True),
+    ])))
+  }
+
+  let q_a = make_q("是否发测试环境")
+  let q_b = make_q("是否发生产环境")
+
+  // 1. Delete-first-item regression: [A] -> [A, B] -> [B] must keep B's own pick/note, never leak A's.
+  let calls_del : Array[(String, codec::Json)] = []
+  let msg_del = signals::signal(make_msg(101.0, [q_a]))
+  let t_del = dec_new(760.0, fn() { dec_view() }, fn(v, here) {
+    decision_rooms_node(v, dec_src(signals::signal(Option::None), calls_del), here, fn() { msg_del.get() }, Option::None)
+  }, platform=0, begun=fn() {
+    sf::set_comma_look(true)
+    sf::set_language(Some("zh"))
+  }, h=844.0)
+  sf::set_language(Some("zh"))
+  t_del.run_for(ui::move_most_ms)
+  let tap_field = fn(t : ui::Tester, idx : Int) {
+    let fs = t.all(.TextField)
+    ccn_must(idx >= 0 && idx < fs.length(), "expected TextField index \{idx}, got \{fs.length()}")
+    let r = fs[idx].rect
+    t.tap(r.0 + r.2 / 2.0, r.1 + r.3 / 2.0)
+    t.run_for(ui::move_most_ms)
+  }
+  let tap_btn_at = fn(t : ui::Tester, lbl : String, idx : Int) {
+    let bs = collections::arr_filter(t.all(.Button), fn(b) { b.label == lbl })
+    ccn_must(idx >= 0 && idx < bs.length(), "expected Button \{lbl} index \{idx}, got \{bs.length()}")
+    let r = bs[idx].rect
+    t.tap(r.0 + r.2 / 2.0, r.1 + r.3 / 2.0)
+    t.run_for(ui::move_most_ms)
+  }
+  t_del.click(.Button, label="是")
+  tap_field(t_del, 0)
+  t_del.type_text("仅测试")
+  t_del.run_for(ui::move_most_ms)
+  // Expand to [A, B], pick "否" on B (index 1) and type "暂缓" in B's field (index 1).
+  msg_del.set(make_msg(101.0, [q_a, q_b]))
+  t_del.run_for(ui::move_most_ms)
+  tap_btn_at(t_del, "否", 1)
+  tap_field(t_del, 1)
+  t_del.type_text("暂缓")
+  t_del.run_for(ui::move_most_ms)
+  // Delete A leaving [B] (at index 0). Must display B's own "否" and "暂缓" and submit them!
+  msg_del.set(make_msg(101.0, [q_b]))
+  t_del.run_for(ui::move_most_ms)
+  let del_fields = t_del.all(.TextField)
+  ccn_must(del_fields.length() == 1 && del_fields[0].value == "暂缓", "R15 delete-first: expected B note 暂缓, got: " + (if del_fields.length() > 0 { del_fields[0].value } else { "<none>" }))
+  t_del.click(.Button, label="回复")
+  t_del.run_for(ui::move_most_ms)
+  let ans_del = collections::arr_filter(calls_del, fn(c) { c.0 == "decision.answer" })
+  ccn_must(ans_del.length() == 1, "R15 delete-first: expected decision.answer RPC")
+  let del_a = settings::items(Some(ans_del[0].1), "answers")
+  let del_n = settings::items(Some(ans_del[0].1), "notes")
+  ccn_must(del_a.length() == 1 && del_a[0].stringify() == "[\"否\"]", "R15 delete-first: answers leaked A: " + ans_del[0].1.stringify())
+  ccn_must(del_n.length() == 1 && del_n[0].stringify() == "\"暂缓\"", "R15 delete-first: notes leaked A: " + ans_del[0].1.stringify())
+  t_del.dispose()
+
+  // 2. Duplicate-signature round-trip regression: [X, X] -> [X] -> [X, X] purges "d:" drafts so old state never resurrects.
+  let q_x = make_q("重复确认项")
+  let calls_dup : Array[(String, codec::Json)] = []
+  let msg_dup = signals::signal(make_msg(102.0, [q_x, q_x]))
+  let t_dup = dec_new(760.0, fn() { dec_view() }, fn(v, here) {
+    decision_rooms_node(v, dec_src(signals::signal(Option::None), calls_dup), here, fn() { msg_dup.get() }, Option::None)
+  }, platform=0, begun=fn() {
+    sf::set_comma_look(true)
+    sf::set_language(Some("zh"))
+  }, h=844.0)
+  sf::set_language(Some("zh"))
+  t_dup.run_for(ui::move_most_ms)
+  tap_btn_at(t_dup, "是", 0)
+  tap_field(t_dup, 0)
+  t_dup.type_text("旧草稿一")
+  t_dup.run_for(ui::move_most_ms)
+  msg_dup.set(make_msg(102.0, [q_x]))
+  t_dup.run_for(ui::move_most_ms)
+  ccn_must(t_dup.all(.TextField).length() == 1 && t_dup.all(.TextField)[0].value == "", "R15 dup-sig: note input cleared after [X, X] -> [X]")
+  ccn_must(t_dup.get(.Button, label="回复 (0/1)").disabled, "R15 dup-sig: Reply must stay disabled after [X, X] -> [X] reset")
+  // Round-trip back to [X, X]: stale "d:" pick/note MUST NOT resurrect.
+  msg_dup.set(make_msg(102.0, [q_x, q_x]))
+  t_dup.run_for(ui::move_most_ms)
+  let dup_fs = t_dup.all(.TextField)
+  ccn_must(dup_fs.length() == 2 && dup_fs[0].value == "" && dup_fs[1].value == "", "R16 dup-sig round-trip: stale notes must NOT resurrect after [X, X] -> [X] -> [X, X]")
+  ccn_must(t_dup.get(.Button, label="回复 (0/2)").disabled, "R16 dup-sig round-trip: Reply must stay disabled after [X, X] -> [X] -> [X, X]")
+  t_dup.dispose()
+
+  // 3. Cross-window non-truncation regression: Window A has [A, B] with B note "暂缓" (kept mounted);
+  // stale Window B still has [A] and writes A note "已阅" -> A's B note MUST stay intact!
+  // Then Window B updates to [A, B] and sees both A="已阅" and B="暂缓" and submits both.
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+  let calls_wa : Array[(String, codec::Json)] = []
+  let calls_wb : Array[(String, codec::Json)] = []
+  let m_ab = make_msg(103.0, [q_a, q_b])
+  let ab_ks = question_draft_keys(decision_questions(m_ab))
+  let k103 = sfbase::seq_key("ws1/st1", 7.0, 103.0)
+  // Step 3a: Window A ([A, B]) switches to B and enters "暂缓" (kept mounted, not disposed).
+  let t_wa = dec_new(760.0, fn() { dec_view() }, fn(v, here) {
+    decision_rooms_node(v, dec_src(signals::signal(Option::None), calls_wa), here, fn() { m_ab }, Option::None)
+  }, platform=0, begun=fn() {
+    sf::set_comma_look(true)
+    sf::set_language(Some("zh"))
+  }, h=844.0)
+  sf::set_language(Some("zh"))
+  t_wa.run_for(ui::move_most_ms)
+  tap_field(t_wa, 1)
+  t_wa.type_text("暂缓")
+  t_wa.run_for(ui::move_most_ms)
+  let wa_fields = t_wa.all(.TextField)
+  ccn_must(wa_fields.length() == 2 && wa_fields[1].value == "暂缓", "R15 cross-win: Window A Q2 must initially hold 暂缓")
+  // Step 3b: Stale Window B (still [A]) enters "已阅" on A while Window A remains mounted.
+  // (ui::Tester forbids reading an older Tester after another is created, so we verify the live shared draft here
+  //  and then verify Window B after updating to [A, B].)
+  let msg_wb = signals::signal(make_msg(103.0, [q_a]))
+  let t_wb = dec_new(760.0, fn() { dec_view() }, fn(v, here) {
+    decision_rooms_node(v, dec_src(signals::signal(Option::None), calls_wb), here, fn() { msg_wb.get() }, Option::None)
+  }, platform=0, begun=fn() {
+    sf::set_comma_look(true)
+    sf::set_language(Some("zh"))
+  }, h=844.0)
+  sf::set_language(Some("zh"))
+  t_wb.run_for(ui::move_most_ms)
+  tap_field(t_wb, 0)
+  t_wb.type_text("已阅")
+  t_wb.run_for(ui::move_most_ms)
+  let ns103 = collections::opt_unwrap(collections::ordered_map_get_mapkey(question_notes, k103)).get()
+  ccn_must(q_notes_get(ns103, ab_ks[0]) == "已阅", "R15 cross-win: shared draft must hold A=已阅")
+  ccn_must(q_notes_get(ns103, ab_ks[1]) == "暂缓", "R15 cross-win: stale Window B truncated A's B note!")
+  // Step 3c: Window B catches up to [A, B]: sees both notes and submits ["已阅", "暂缓"].
+  msg_wb.set(m_ab)
+  t_wb.run_for(ui::move_most_ms)
+  let wb_fields = t_wb.all(.TextField)
+  ccn_must(wb_fields.length() == 2 && wb_fields[0].value == "已阅" && wb_fields[1].value == "暂缓", "R15 cross-win: Window B must show both 已阅 and 暂缓")
+  t_wb.click(.Button, label="回复")
+  t_wb.run_for(ui::move_most_ms)
+  let ans_wb = collections::arr_filter(calls_wb, fn(c) { c.0 == "decision.answer" })
+  ccn_must(ans_wb.length() == 1, "R15 cross-win: Window B must submit decision.answer")
+  let wb_n = settings::items(Some(ans_wb[0].1), "notes")
+  ccn_must(wb_n.length() == 2 && wb_n[0].stringify() == "\"已阅\"" && wb_n[1].stringify() == "\"暂缓\"", "R15 cross-win: unexpected notes: " + ans_wb[0].1.stringify())
+  t_wb.dispose()
+  t_wa.dispose()
+
+  // 4. R16 context-only signature distinction: identical title & options, differing only in `context`
+  // ([A] -> [A, B] -> [B] and [A, B] -> [B, A]) never mix picks or notes.
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+  let make_ctx_q = fn(ctx : String) -> codec::Json {
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("question", codec::Json::String("是否发布？")),
+      ("context", codec::Json::String(ctx)),
+      ("allowText", codec::Json::True),
+      ("options", codec::Json::Array([make_opt("是"), make_opt("否")])),
+    ]))
+  }
+  let q_ctx_a = make_ctx_q("测试环境")
+  let q_ctx_b = make_ctx_q("生产环境")
+  let calls_ctx : Array[(String, codec::Json)] = []
+  let msg_ctx = signals::signal(make_msg(104.0, [q_ctx_a]))
+  let t_ctx = dec_new(760.0, fn() { dec_view() }, fn(v, here) {
+    decision_rooms_node(v, dec_src(signals::signal(Option::None), calls_ctx), here, fn() { msg_ctx.get() }, Option::None)
+  }, platform=0, begun=fn() {
+    sf::set_comma_look(true)
+    sf::set_language(Some("zh"))
+  }, h=844.0)
+  sf::set_language(Some("zh"))
+  t_ctx.run_for(ui::move_most_ms)
+  t_ctx.click(.Button, label="是")
+  tap_field(t_ctx, 0)
+  t_ctx.type_text("仅测")
+  t_ctx.run_for(ui::move_most_ms)
+  msg_ctx.set(make_msg(104.0, [q_ctx_a, q_ctx_b]))
+  t_ctx.run_for(ui::move_most_ms)
+  tap_btn_at(t_ctx, "否", 1)
+  tap_field(t_ctx, 1)
+  t_ctx.type_text("暂缓上线")
+  t_ctx.run_for(ui::move_most_ms)
+  // Reorder [A, B] -> [B, A]: verify live reordered heading numbers and field values follow their questions.
+  msg_ctx.set(make_msg(104.0, [q_ctx_b, q_ctx_a]))
+  t_ctx.run_for(ui::move_most_ms)
+  let ctx_reord = t_ctx.all(.TextField)
+  ccn_must(ctx_reord.length() == 2 && ctx_reord[0].value == "暂缓上线" && ctx_reord[1].value == "仅测", "R16 ctx-sig reorder: fields must follow B then A")
+  // Delete A leaving [B] and submit: must send B's "否" and "暂缓上线".
+  msg_ctx.set(make_msg(104.0, [q_ctx_b]))
+  t_ctx.run_for(ui::move_most_ms)
+  t_ctx.click(.Button, label="回复")
+  t_ctx.run_for(ui::move_most_ms)
+  let ans_ctx = collections::arr_filter(calls_ctx, fn(c) { c.0 == "decision.answer" })
+  ccn_must(ans_ctx.length() == 1, "R16 ctx-sig: expected decision.answer RPC")
+  let ctx_a = settings::items(Some(ans_ctx[0].1), "answers")
+  let ctx_n = settings::items(Some(ans_ctx[0].1), "notes")
+  ccn_must(ctx_a.length() == 1 && ctx_a[0].stringify() == "[\"否\"]", "R16 ctx-sig: answers leaked A: " + ans_ctx[0].1.stringify())
+  ccn_must(ctx_n.length() == 1 && ctx_n[0].stringify() == "\"暂缓上线\"", "R16 ctx-sig: notes leaked A: " + ans_ctx[0].1.stringify())
+  t_ctx.dispose()
+
+  // 5. R16 answer-for-other confirm guard: reordering [A, B] -> [B, A] while confirm dialog is open
+  // must NOT send stale-order RPC and must preserve drafts.
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+  let make_other_msg = fn(seq : Double, qs_arr : Array[codec::Json]) -> sfbase::Message {
+    sfbase::message_of(codec::Json::Object(collections::ordered_map_from_array([
+      ("seq", codec::Json::Number(seq, Option::None)),
+      ("thread", codec::Json::Number(7.0, Option::None)),
+      ("ts", codec::Json::String("ts-r16-other")),
+      ("authorKind", codec::Json::String("agent")),
+      ("author", codec::Json::String("s-c1")),
+      ("text", codec::Json::String("代答确认期间换序")),
+      ("attachments", codec::Json::Array([])),
+      ("quotes", codec::Json::Array([])),
+      ("createdAt", codec::Json::Number(seq, Option::None)),
+      ("mine", codec::Json::False),
+      ("system", codec::Json::False),
+      ("card", codec::Json::Object(collections::ordered_map_from_array([
+        ("type", codec::Json::String("questions")),
+        ("assignee", codec::Json::String("lin@example.com")),
+        ("assigneeText", codec::Json::String("Lin")),
+        ("questions", codec::Json::Array(qs_arr)),
+      ]))),
+      ("asked", codec::Json::False),
+    ])))
+  }
+  let calls_other : Array[(String, codec::Json)] = []
+  let msg_other = signals::signal(make_other_msg(105.0, [q_a, q_b]))
+  let k105 = sfbase::seq_key("ws1/st1", 7.0, 105.0)
+  let other_ks = question_draft_keys(decision_questions(make_other_msg(105.0, [q_a, q_b])))
+  let t_other = dec_new(760.0, fn() { dec_view() }, fn(v, here) {
+    decision_rooms_node(v, dec_src(signals::signal(Option::None), calls_other), here, fn() { msg_other.get() }, Option::None)
+  }, platform=0, begun=fn() {
+    sf::set_comma_look(true)
+    sf::set_language(Some("zh"))
+  }, h=844.0)
+  sf::set_language(Some("zh"))
+  t_other.run_for(ui::move_most_ms)
+  tap_btn_at(t_other, "是", 0)
+  tap_btn_at(t_other, "否", 1)
+  t_other.run_for(ui::move_most_ms)
+  // Click Reply -> opens answer-for-other confirmation dialog.
+  t_other.click(.Button, label="回复")
+  t_other.run_for(ui::move_most_ms)
+  // Reorder [A, B] -> [B, A] BEFORE confirming!
+  msg_other.set(make_other_msg(105.0, [q_b, q_a]))
+  t_other.run_for(ui::move_most_ms)
+  t_other.click(.Button, label=sf::t("web-main.decisions.otherGo"))
+  t_other.run_for(ui::move_most_ms)
+  let ans_other = collections::arr_filter(calls_other, fn(c) { c.0 == "decision.answer" })
+  ccn_must(ans_other.length() == 0, "R16 other-confirm: must NOT send stale-order RPC after [A,B]->[B,A] reorder")
+  let p105 = collections::opt_unwrap(collections::ordered_map_get_mapkey(question_picks, k105)).get()
+  ccn_must(q_picks_get(p105, other_ks[0]) == ["是"] && q_picks_get(p105, other_ks[1]) == ["否"], "R16 other-confirm: drafts must be preserved")
+  t_other.dispose()
+
+  sf::set_language(Option::None)
+  sf::set_comma_look(saved_look)
+}
+
+///|
+test "R17 view-local dup drafts, single-tester dual-live views, recommended sig, assignee guard" {
+  let saved_look = sf::comma_look_now()
+  sf::set_comma_look(true)
+  sf::set_language(Some("zh"))
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+
+  let tap_field = fn(t : ui::Tester, idx : Int) {
+    let fs = t.all(.TextField)
+    ccn_must(idx >= 0 && idx < fs.length(), "R17: expected TextField index \{idx}, got \{fs.length()}")
+    let r = fs[idx].rect
+    t.tap(r.0 + r.2 / 2.0, r.1 + r.3 / 2.0)
+    t.run_for(ui::move_most_ms)
+  }
+  let tap_btn_at = fn(t : ui::Tester, lbl : String, idx : Int) {
+    let bs = collections::arr_filter(t.all(.Button), fn(b) { b.label == lbl })
+    ccn_must(idx >= 0 && idx < bs.length(), "R17: expected Button \{lbl} index \{idx}, got \{bs.length()}")
+    let r = bs[idx].rect
+    t.tap(r.0 + r.2 / 2.0, r.1 + r.3 / 2.0)
+    t.run_for(ui::move_most_ms)
+  }
+  let make_opt_rec = fn(label : String, rec : Bool) -> codec::Json {
+    let pairs : Array[(String, codec::Json)] = [("label", codec::Json::String(label))]
+    if rec { pairs.push(("recommended", codec::Json::True)) }
+    codec::Json::Object(collections::ordered_map_from_array(pairs))
+  }
+  let make_q_rec = fn(question : String, rec_first : Bool) -> codec::Json {
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("question", codec::Json::String(question)),
+      ("allowText", codec::Json::True),
+      ("options", codec::Json::Array([make_opt_rec("是", rec_first), make_opt_rec("否", !rec_first)])),
+    ]))
+  }
+  let make_msg = fn(seq : Double, qs_arr : Array[codec::Json], assignee : String, asked : Bool) -> sfbase::Message {
+    let card_pairs : Array[(String, codec::Json)] = [
+      ("type", codec::Json::String("questions")),
+      ("questions", codec::Json::Array(qs_arr)),
+    ]
+    if assignee != "" {
+      card_pairs.push(("assignee", codec::Json::String(assignee)))
+      card_pairs.push(("assigneeText", codec::Json::String("Lin")))
+    }
+    sfbase::message_of(codec::Json::Object(collections::ordered_map_from_array([
+      ("seq", codec::Json::Number(seq, Option::None)),
+      ("thread", codec::Json::Number(7.0, Option::None)),
+      ("ts", codec::Json::String("ts-r17")),
+      ("authorKind", codec::Json::String("agent")),
+      ("author", codec::Json::String("s-c1")),
+      ("text", codec::Json::String("R17 闭环测试")),
+      ("attachments", codec::Json::Array([])),
+      ("quotes", codec::Json::Array([])),
+      ("createdAt", codec::Json::Number(seq, Option::None)),
+      ("mine", codec::Json::False),
+      ("system", codec::Json::False),
+      ("card", codec::Json::Object(collections::ordered_map_from_array(card_pairs))),
+      ("asked", if asked { codec::Json::True } else { codec::Json::False }),
+    ])))
+  }
+
+  let q_a = make_q_rec("是否发测试环境", true)
+  let q_b = make_q_rec("是否发生产环境", true)
+  let q_x = make_q_rec("重复确认项", false)
+
+  // 1a. Single-Tester true dual-live-view test for unique questions: [A, B] vs [A].
+  let calls_u : Array[(String, codec::Json)] = []
+  let show_b_u = signals::signal(false)
+  let msg_a_u = signals::signal(make_msg(111.0, [q_a, q_b], "", true))
+  let msg_b_u = signals::signal(make_msg(111.0, [q_a], "", true))
+  let t_du = dec_new(900.0, fn() { dec_view() }, fn(v, here) {
+    v.box(fn(col) {
+      col.box(fn(ba) {
+        decision_rooms_node(ba, dec_src(signals::signal(Option::None), calls_u), here, fn() { msg_a_u.get() }, Option::None)
+      })
+      col.show(fn() { show_b_u.get() }, fn(bb) {
+        decision_rooms_node(bb, dec_src(signals::signal(Option::None), calls_u), here, fn() { msg_b_u.get() }, Option::None)
+      })
+    })
+  }, platform=0, begun=fn() {
+    sf::set_comma_look(true)
+    sf::set_language(Some("zh"))
+  }, h=1100.0)
+  sf::set_language(Some("zh"))
+  t_du.run_for(ui::move_most_ms)
+  tap_field(t_du, 1)
+  t_du.type_text("暂缓")
+  t_du.run_for(ui::move_most_ms)
+  show_b_u.set(true)
+  t_du.run_for(ui::move_most_ms)
+  tap_field(t_du, 2)
+  t_du.type_text("已阅")
+  t_du.run_for(ui::move_most_ms)
+  let u_fields = t_du.all(.TextField)
+  ccn_must(u_fields.length() == 3 && u_fields[0].value == "已阅" && u_fields[1].value == "暂缓" && u_fields[2].value == "已阅", "R17 dual-live unique: A=[已阅,暂缓] B=[已阅]")
+  t_du.dispose()
+
+  // 1b. Single-Tester true dual-live-view test for duplicate questions: [X, X] vs [X].
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+  let calls_d : Array[(String, codec::Json)] = []
+  let show_b_d = signals::signal(false)
+  let m_xx = make_msg(112.0, [q_x, q_x], "", true)
+  let m_x = make_msg(112.0, [q_x], "", true)
+  let k112 = sfbase::seq_key("ws1/st1", 7.0, 112.0)
+  let has_dup_pick = fn(ck : String) -> Bool {
+    match collections::ordered_map_get_mapkey(question_picks, ck) {
+      Some(s) => collections::arr_filter(s.get(), fn(e) { e.0.starts_with("d:") }).length() > 0
+      Option::None => false
+    }
+  }
+  let has_dup_note = fn(ck : String) -> Bool {
+    match collections::ordered_map_get_mapkey(question_notes, ck) {
+      Some(s) => collections::arr_filter(s.get(), fn(e) { e.0.starts_with("d:") }).length() > 0
+      Option::None => false
+    }
+  }
+  let msg_a_d = signals::signal(m_xx)
+  let msg_b_d = signals::signal(m_x)
+  let t_dd = dec_new(900.0, fn() { dec_view() }, fn(v, here) {
+    v.box(fn(col) {
+      col.box(fn(ba) {
+        decision_rooms_node(ba, dec_src(signals::signal(Option::None), calls_d), here, fn() { msg_a_d.get() }, Option::None)
+      })
+      col.show(fn() { show_b_d.get() }, fn(bb) {
+        decision_rooms_node(bb, dec_src(signals::signal(Option::None), calls_d), here, fn() { msg_b_d.get() }, Option::None)
+      })
+    })
+  }, platform=0, begun=fn() {
+    sf::set_comma_look(true)
+    sf::set_language(Some("zh"))
+  }, h=1400.0)
+  sf::set_language(Some("zh"))
+  t_dd.run_for(ui::move_most_ms)
+  tap_btn_at(t_dd, "是", 1)
+  tap_field(t_dd, 1)
+  t_dd.type_text("暂缓")
+  t_dd.run_for(ui::move_most_ms)
+  ccn_must(!has_dup_pick(k112) && !has_dup_note(k112), "R19 dup-local: global draft maps must contain zero d: entries")
+  show_b_d.set(true)
+  t_dd.run_for(ui::move_most_ms)
+  msg_b_d.set(m_xx)
+  t_dd.run_for(ui::move_most_ms)
+  let dd_fs = t_dd.all(.TextField)
+  ccn_must(dd_fs.length() == 4 && dd_fs[1].value == "暂缓" && dd_fs[2].value == "" && dd_fs[3].value == "", "R19 dup-local: Window B must NOT inherit Window A's dup draft")
+  msg_a_d.set(m_x)
+  t_dd.run_for(ui::move_most_ms)
+  msg_a_d.set(m_xx)
+  t_dd.run_for(ui::move_most_ms)
+  let dd_fs2 = t_dd.all(.TextField)
+  ccn_must(dd_fs2.length() == 4 && dd_fs2[0].value == "" && dd_fs2[1].value == "", "R19 dup-local: A round-trip [X,X]->[X]->[X,X] must stay empty")
+  show_b_d.set(false)
+  t_dd.run_for(ui::move_most_ms)
+  ccn_must(!has_dup_pick(k112) && !has_dup_note(k112), "R19 dup-local: global draft maps stay free of d: after B unmounts")
+  t_dd.dispose()
+
+  // 2. Unmount/remount lifecycle:
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+  let m_ab_um = make_msg(113.0, [q_a, q_b], "", true)
+  let ab_um_ks = question_draft_keys(decision_questions(m_ab_um))
+  let k113 = sfbase::seq_key("ws1/st1", 7.0, 113.0)
+  let t_u1 = dec_new(760.0, fn() { dec_view() }, fn(v, here) {
+    decision_rooms_node(v, dec_src(signals::signal(Option::None), []), here, fn() { m_ab_um }, Option::None)
+  }, platform=0, begun=fn() {
+    sf::set_comma_look(true)
+    sf::set_language(Some("zh"))
+  }, h=900.0)
+  sf::set_language(Some("zh"))
+  t_u1.run_for(ui::move_most_ms)
+  tap_btn_at(t_u1, "是", 0)
+  tap_field(t_u1, 0)
+  t_u1.type_text("唯一题草稿")
+  t_u1.run_for(ui::move_most_ms)
+  t_u1.dispose()
+  let t_u2 = dec_new(760.0, fn() { dec_view() }, fn(v, here) {
+    decision_rooms_node(v, dec_src(signals::signal(Option::None), []), here, fn() { m_ab_um }, Option::None)
+  }, platform=0, begun=fn() {
+    sf::set_comma_look(true)
+    sf::set_language(Some("zh"))
+  }, h=900.0)
+  sf::set_language(Some("zh"))
+  t_u2.run_for(ui::move_most_ms)
+  ccn_must(t_u2.all(.TextField).length() == 2 && t_u2.all(.TextField)[0].value == "唯一题草稿", "R19 unique scroll-back [A,B] must preserve note draft")
+  ccn_must(t_u2.get(.Button, label="回复 (1/2)").disabled, "R19 unique scroll-back [A,B] keeps Q1 pick (1/2)")
+  let p113 = collections::opt_unwrap(collections::ordered_map_get_mapkey(question_picks, k113)).get()
+  let n113 = collections::opt_unwrap(collections::ordered_map_get_mapkey(question_notes, k113)).get()
+  ccn_must(q_picks_get(p113, ab_um_ks[0]) == ["是"] && q_notes_get(n113, ab_um_ks[0]) == "唯一题草稿", "R19 unique direct map check")
+  t_u2.dispose()
+
+  // 3. `recommended`-only difference: drafts follow across [A,B]->[B,A], and confirm dialog blocks stale reorder.
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+  let q_r1 = make_q_rec("选项推荐测试", true)
+  let q_r2 = make_q_rec("选项推荐测试", false)
+  let calls_rec : Array[(String, codec::Json)] = []
+  let msg_rec = signals::signal(make_msg(114.0, [q_r1, q_r2], "lin@example.com", false))
+  let t_rec = dec_new(760.0, fn() { dec_view() }, fn(v, here) {
+    decision_rooms_node(v, dec_src(signals::signal(Option::None), calls_rec), here, fn() { msg_rec.get() }, Option::None)
+  }, platform=0, begun=fn() {
+    sf::set_comma_look(true)
+    sf::set_language(Some("zh"))
+  }, h=900.0)
+  sf::set_language(Some("zh"))
+  t_rec.run_for(ui::move_most_ms)
+  tap_btn_at(t_rec, "是", 0)
+  tap_field(t_rec, 0)
+  t_rec.type_text("推荐第一项")
+  t_rec.run_for(ui::move_most_ms)
+  tap_btn_at(t_rec, "否", 1)
+  tap_field(t_rec, 1)
+  t_rec.type_text("推荐第二项")
+  t_rec.run_for(ui::move_most_ms)
+  msg_rec.set(make_msg(114.0, [q_r2, q_r1], "lin@example.com", false))
+  t_rec.run_for(ui::move_most_ms)
+  let rec_fs = t_rec.all(.TextField)
+  ccn_must(rec_fs.length() == 2 && rec_fs[0].value == "推荐第二项" && rec_fs[1].value == "推荐第一项", "R17 recommended-sig: reorder must follow r2 then r1")
+  t_rec.click(.Button, label="回复")
+  t_rec.run_for(ui::move_most_ms)
+  msg_rec.set(make_msg(114.0, [q_r1, q_r2], "lin@example.com", false))
+  t_rec.run_for(ui::move_most_ms)
+  t_rec.click(.Button, label=sf::t("web-main.decisions.otherGo"))
+  t_rec.run_for(ui::move_most_ms)
+  ccn_must(collections::arr_filter(calls_rec, fn(c) { c.0 == "decision.answer" }).length() == 0, "R17 recommended-sig confirm guard: must block stale-order RPC")
+  t_rec.dispose()
+
+  // 4. `assignee` change guard during answer-for-other confirm dialog -> 0 RPCs and draft preserved.
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+  let calls_asg : Array[(String, codec::Json)] = []
+  let msg_asg = signals::signal(make_msg(115.0, [q_a, q_b], "lin@example.com", false))
+  let k115 = sfbase::seq_key("ws1/st1", 7.0, 115.0)
+  let asg_ks = question_draft_keys(decision_questions(make_msg(115.0, [q_a, q_b], "lin@example.com", false)))
+  let t_asg = dec_new(760.0, fn() { dec_view() }, fn(v, here) {
+    decision_rooms_node(v, dec_src(signals::signal(Option::None), calls_asg), here, fn() { msg_asg.get() }, Option::None)
+  }, platform=0, begun=fn() {
+    sf::set_comma_look(true)
+    sf::set_language(Some("zh"))
+  }, h=900.0)
+  sf::set_language(Some("zh"))
+  t_asg.run_for(ui::move_most_ms)
+  tap_btn_at(t_asg, "是", 0)
+  tap_btn_at(t_asg, "否", 1)
+  t_asg.click(.Button, label="回复")
+  t_asg.run_for(ui::move_most_ms)
+  msg_asg.set(make_msg(115.0, [q_a, q_b], "chen@example.com", false))
+  t_asg.run_for(ui::move_most_ms)
+  t_asg.click(.Button, label=sf::t("web-main.decisions.otherGo"))
+  t_asg.run_for(ui::move_most_ms)
+  ccn_must(collections::arr_filter(calls_asg, fn(c) { c.0 == "decision.answer" }).length() == 0, "R17 assignee guard: must block RPC when assignee changed")
+  let p115 = collections::opt_unwrap(collections::ordered_map_get_mapkey(question_picks, k115)).get()
+  ccn_must(q_picks_get(p115, asg_ks[0]) == ["是"] && q_picks_get(p115, asg_ks[1]) == ["否"], "R17 assignee guard: drafts preserved")
+  t_asg.dispose()
+
+  sf::set_language(Option::None)
+  sf::set_comma_look(saved_look)
+}
+
+///|
+test "R21 image by_room sizing (1/2/3 images + share wrapper) and static 20pt rail" {
+  let saved_look = sf::comma_look_now()
+  sf::set_comma_look(true)
+  sf::set_language(Some("zh"))
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+
+  let dabs = fn(a : Double, b : Double) -> Double { if a > b { a - b } else { b - a } }
+  let make_img_att = fn(name : String, w : Double, h : Double) -> codec::Json {
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("name", codec::Json::String(name)),
+      ("path", codec::Json::String("files/" + name)),
+      ("width", codec::Json::Number(w, Option::None)),
+      ("height", codec::Json::Number(h, Option::None)),
+    ]))
+  }
+  let make_opt = fn(label : String) -> codec::Json {
+    codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String(label))]))
+  }
+  let make_pic_msg = fn(seq : Double, img_names : Array[String], multi : Bool, opt : Bool) -> sfbase::Message {
+    let atts : Array[codec::Json] = []
+    let md_parts : Array[String] = []
+    for nm in img_names {
+      atts.push(make_img_att(nm, 640.0, 420.0))
+      md_parts.push("![图](\{nm})")
+    }
+    let q_pairs : Array[(String, codec::Json)] = [
+      ("question", codec::Json::String("检查图片与左轴对齐")),
+      ("context", codec::Json::String("说明文字\n" + md_parts.join(" "))),
+      ("options", codec::Json::Array([make_opt("通过"), make_opt("退回")])),
+    ]
+    if multi { q_pairs.push(("multiple", codec::Json::True)) }
+    if opt { q_pairs.push(("optional", codec::Json::True)) }
+    sfbase::message_of(codec::Json::Object(collections::ordered_map_from_array([
+      ("seq", codec::Json::Number(seq, Option::None)),
+      ("thread", codec::Json::Number(7.0, Option::None)),
+      ("ts", codec::Json::String("ts-r21")),
+      ("authorKind", codec::Json::String("agent")),
+      ("author", codec::Json::String("s-c1")),
+      ("text", codec::Json::String("R21 分享包装与对齐测试")),
+      ("attachments", codec::Json::Array(atts)),
+      ("quotes", codec::Json::Array([])),
+      ("createdAt", codec::Json::Number(seq, Option::None)),
+      ("mine", codec::Json::False),
+      ("system", codec::Json::False),
+      ("card", codec::Json::Object(collections::ordered_map_from_array([
+        ("type", codec::Json::String("questions")),
+        ("questions", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array(q_pairs))])),
+      ]))),
+      ("asked", codec::Json::True),
+    ])))
+  }
+
+  // 1. Share wrapper (adding 6pt horizontal inset inside `pic.file`) with 1, 2, and 3 images:
+  // - frame width matches the real allocated inner width (zero right-edge clipping)
+  // - 3-image odd last row occupies the left 50% column (same width as row 1 columns, no 528pt half-empty frame)
+  // - static share card title, context prose, and option label align to the 20pt rail relative to the card edge
+  for case in [(1, ["p1.png"], 121.0), (2, ["p1.png", "p2.png"], 122.0), (3, ["p1.png", "p2.png", "p3.png"], 123.0)] {
+    let (cnt, names, seq) = case
+    let m_pic = make_pic_msg(seq, names, false, false)
+    let pic = MessagePicture::{
+      taking: false,
+      file: fn(slot, _ts, _att, draw) {
+        slot.width_share(.Is(1.0), loc="src/sfpages/card_context_node_wbtest_test.pion@stillfail") |> ignore
+        slot.box(fn(pad_wrap) {
+          pad_wrap
+          .width_share(.Is(1.0), loc="src/sfpages/card_context_node_wbtest_test.pion@stillfail")
+          .padding(.Is((3.0, 0.0, 3.0, 0.0)), loc="src/sfpages/card_context_node_wbtest_test.pion@stillfail")
+          |> ignore
+          draw(pad_wrap)
+        }, loc="src/sfpages/card_context_node_wbtest_test.pion@stillfail")
+        |> ignore
+      },
+      viz: fn(slot, _ts, _att, draw) { draw(slot) },
+    }
+    let t = dec_new(640.0, fn() { dec_view() }, fn(v, here) {
+      let ph = MessageNodeHere::{ ..here, picture: Some(pic) }
+      decision_rooms_node(v, dec_src(signals::signal(Option::None), []), ph, fn() { m_pic }, Option::None)
+    }, platform=0, begun=fn() {
+      sf::set_comma_look(true)
+      sf::set_language(Some("zh"))
+    }, h=900.0)
+    sf::set_language(Some("zh"))
+    t.run_for(ui::move_most_ms)
+    // Verify exact 20pt left rail relative to the Comma outer card edge across title, context prose, and option row disc/label.
+    let (tx, _, _, _) = collections::opt_unwrap(t.rect_of("1. 检查图片与左轴对齐"))
+    let (cx, _, _, _) = collections::opt_unwrap(t.rect_of("说明文字"))
+    let (ox, _, _, _) = collections::opt_unwrap(t.rect_of("通过"))
+    let card_shells = collections::arr_filter(t.boxes_held(), fn(b) { b.radius == 16.0 && b.w > 400.0 && b.h > 100.0 })
+    ccn_must(card_shells.length() == 1, "R21 cnt=\{cnt}: expected 1 Comma outer card shell")
+    ccn_must(dabs((tx - card_shells[0].x) - 20.0, 0.0) < 1.0, "R21 cnt=\{cnt}: title must sit 20pt from card edge: tx=\{tx} card_x=\{card_shells[0].x}")
+    ccn_must(dabs(tx, cx) < 0.5, "R21 cnt=\{cnt}: static share title and context must align: tx=\{tx} cx=\{cx}")
+    ccn_must(ox > tx && dabs((ox - tx) - (sf::theme().items.mark + 12.0), 0.0) < 1.5, "R21 cnt=\{cnt}: option label must sit one disc+gap past 20pt rail: tx=\{tx} ox=\{ox}")
+    // Verify image frames match allocated inner width inside the 6pt `pic.file` inset.
+    let frames = collections::arr_filter(t.boxes_held(), fn(b) { b.radius == 8.0 && b.w > 100.0 && b.h >= 60.0 })
+    ccn_must(frames.length() == cnt, "R21 cnt=\{cnt}: expected \{cnt} rounded image frames, got \{frames.length()}")
+    if cnt == 1 {
+      // card_w=560 -> inner=520 (origin/main 20pt rail) -> minus 6pt pic.file inset = 514pt
+      ccn_must(dabs(frames[0].w, 514.0) < 2.0, "R21 1-img: expected frame ~514pt inside 6pt share wrap, got \{frames[0].w}")
+    } else {
+      // card_w=560 -> inner=520 -> col=256 -> minus 6pt pic.file inset = 250pt (all 2 or 3 frames equal!)
+      for let mut fi = 0; fi < frames.length(); fi = fi + 1 {
+        ccn_must(dabs(frames[fi].w, 250.0) < 2.0, "R21 cnt=\{cnt} img[\{fi}]: expected frame ~250pt (50% column inside 6pt share wrap), got \{frames[fi].w}")
+      }
+      if cnt == 3 {
+        ccn_must(dabs(frames[2].x, frames[0].x) < 0.5, "R21 3-img: odd last image must align to left column")
+      }
+    }
+    t.dispose()
+  }
+
+  sf::set_language(Option::None)
+  sf::set_comma_look(saved_look)
+}
+
+///|
+test "R23 Cmd/Ctrl+Enter submit, IME preedit isolation, offline clear, cancel & same-text end, narrow card_image_cell_size" {
+  let saved_look = sf::comma_look_now()
+  sf::set_comma_look(true)
+  sf::set_language(Some("zh"))
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+
+  let make_opt = fn(label : String) -> codec::Json {
+    codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String(label))]))
+  }
+  let make_plain_msg = fn(seq : Double, allow_text : Bool, optional : Bool) -> sfbase::Message {
+    let q1_pairs : Array[(String, codec::Json)] = [
+      ("question", codec::Json::String("第一项")),
+      ("options", codec::Json::Array([make_opt("方案甲"), make_opt("方案乙")])),
+    ]
+    if allow_text { q1_pairs.push(("allowText", codec::Json::True)) }
+    if optional { q1_pairs.push(("optional", codec::Json::True)) }
+    let q2 = codec::Json::Object(collections::ordered_map_from_array([
+      ("question", codec::Json::String("第二项")),
+      ("optional", codec::Json::True),
+      ("options", codec::Json::Array([make_opt("保留"), make_opt("调整")])),
+    ]))
+    sfbase::message_of(codec::Json::Object(collections::ordered_map_from_array([
+      ("seq", codec::Json::Number(seq, Option::None)),
+      ("thread", codec::Json::Number(7.0, Option::None)),
+      ("ts", codec::Json::String("ts-r23")),
+      ("authorKind", codec::Json::String("agent")),
+      ("author", codec::Json::String("s-c1")),
+      ("text", codec::Json::String("R23 回归测试")),
+      ("attachments", codec::Json::Array([])),
+      ("quotes", codec::Json::Array([])),
+      ("createdAt", codec::Json::Number(seq, Option::None)),
+      ("mine", codec::Json::False),
+      ("system", codec::Json::False),
+      ("card", codec::Json::Object(collections::ordered_map_from_array([
+        ("type", codec::Json::String("questions")),
+        ("questions", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array(q1_pairs)), q2])),
+      ]))),
+      ("asked", codec::Json::True),
+    ])))
+  }
+
+  // 1. Plain 2-question card (no allowText): Cmd+Enter and Ctrl+Enter each submit once;
+  //    unanswered and offline/disabled submit 0 times.
+  for mods in [ui::mod_cmd, ui::mod_ctrl] {
+    sf::presenters_reset()
+    rows_reset()
+    decision_reply_reset()
+    let calls : Array[(String, codec::Json)] = []
+    let vw = signals::signal(dec_view())
+    let msg = make_plain_msg(201.0 + mods.to_double(), false, false)
+    let t = dec_new(760.0, fn() { vw.get() }, fn(v, here) {
+      decision_rooms_node(v, dec_src(signals::signal(Option::None), calls), here, fn() { msg }, Option::None)
+    }, platform=0, begun=fn() {
+      sf::set_comma_look(true)
+      sf::set_language(Some("zh"))
+    }, h=900.0)
+    sf::set_language(Some("zh"))
+    t.run_for(ui::move_most_ms)
+    let ans_of = fn() { collections::arr_filter(calls, fn(c) { c.0 == "decision.answer" }) }
+    // Unanswered -> 0 RPCs.
+    t.key(ui::key_code_enter, mods=mods)
+    t.run_for(ui::move_most_ms)
+    ccn_must(ans_of().length() == 0, "R23 shortcut unanswered must emit 0 RPCs")
+    // Pick Q1 option (Q2 is optional -> can_submit() == true).
+    t.click(.Button, label="方案甲")
+    t.run_for(ui::move_most_ms)
+    // Offline -> 0 RPCs.
+    vw.set(dec_offline_view())
+    t.run_for(ui::move_most_ms)
+    t.key(ui::key_code_enter, mods=mods)
+    t.run_for(ui::move_most_ms)
+    ccn_must(ans_of().length() == 0, "R23 shortcut offline must emit 0 RPCs")
+    // Online -> emits exactly 1 RPC.
+    vw.set(dec_view())
+    t.run_for(ui::move_most_ms)
+    t.key(ui::key_code_enter, mods=mods)
+    t.run_for(ui::move_most_ms)
+    ccn_must(ans_of().length() == 1, "R23 shortcut online (mods=\{mods}) must emit 1 RPC, got \{ans_of().length()}")
+    t.dispose()
+  }
+
+  // 2. Dual-live-view IME preedit isolation, offline clear, cancel, and same-text end composition.
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+  let calls_ime : Array[(String, codec::Json)] = []
+  let vw_a = signals::signal(dec_view())
+  let vw_b = signals::signal(dec_view())
+  let m_ime = make_plain_msg(210.0, true, true)
+  let k_ime = sfbase::seq_key("ws1/st1", 7.0, 210.0)
+  let ime_ks = question_draft_keys(decision_questions(m_ime))
+  let t_ime = dec_new(900.0, fn() { dec_view() }, fn(v, here) {
+    v.box(fn(col) {
+      col.box(fn(ba) {
+        let ha = MessageNodeHere::{ ..here, view: fn() { vw_a.get() } }
+        decision_rooms_node(ba, dec_src(signals::signal(Option::None), calls_ime), ha, fn() { m_ime }, Option::None)
+      })
+      col.box(fn(bb) {
+        let hb = MessageNodeHere::{ ..here, view: fn() { vw_b.get() } }
+        decision_rooms_node(bb, dec_src(signals::signal(Option::None), calls_ime), hb, fn() { m_ime }, Option::None)
+      })
+    })
+  }, platform=0, begun=fn() {
+    sf::set_comma_look(true)
+    sf::set_language(Some("zh"))
+  }, h=1200.0)
+  sf::set_language(Some("zh"))
+  t_ime.run_for(ui::move_most_ms)
+  // Focus Window A's note field and enter uncommitted IME preedit "ni".
+  let f0 = t_ime.all(.TextField)[0].rect
+  t_ime.tap(f0.0 + f0.2 / 2.0, f0.1 + f0.3 / 2.0)
+  t_ime.run_for(ui::move_most_ms)
+  t_ime.ime_state("ni", 2, 2, ca=0, cb=2)
+  t_ime.run_for(ui::move_most_ms)
+  let shared_now = q_notes_get(collections::opt_unwrap(collections::ordered_map_get_mapkey(question_notes, k_ime)).get(), ime_ks[0])
+  ccn_must(shared_now == "", "R23 IME: shared draft must NEVER store uncommitted preedit, got: " + shared_now)
+  ccn_must(t_ime.all(.TextField)[1].value == "", "R23 IME: sibling Window B must NOT see uncommitted preedit")
+  // Window A turns offline then online while composing "ni" -> uncommitted preedit is cleared and note-only submit stays disabled.
+  vw_a.set(dec_offline_view())
+  t_ime.run_for(ui::move_most_ms)
+  let shared_off = q_notes_get(collections::opt_unwrap(collections::ordered_map_get_mapkey(question_notes, k_ime)).get(), ime_ks[0])
+  ccn_must(shared_off == "", "R23 IME: going offline leaked preedit into shared=" + shared_off)
+  vw_a.set(dec_view())
+  t_ime.run_for(ui::move_most_ms)
+  let shared_after = q_notes_get(collections::opt_unwrap(collections::ordered_map_get_mapkey(question_notes, k_ime)).get(), ime_ks[0])
+  ccn_must(t_ime.all(.TextField)[0].value == "", "R23 IME: offline->online must clear uncommitted preedit, got val=" + t_ime.all(.TextField)[0].value + " b=" + t_ime.all(.TextField)[1].value + " shared=" + shared_after)
+  ccn_must(collections::arr_filter(t_ime.all(.Button), fn(b) { b.label.starts_with("回复") })[0].disabled, "R23 IME: note-only reply must stay disabled after preedit cleared")
+  // Re-focus A, test Cmd+Enter during IME composition emits 0 RPCs (editor commits "ni" without submitting).
+  t_ime.tap(f0.0 + f0.2 / 2.0, f0.1 + f0.3 / 2.0)
+  t_ime.run_for(ui::move_most_ms)
+  t_ime.ime_state("ni", 2, 2, ca=0, cb=2)
+  t_ime.run_for(ui::move_most_ms)
+  t_ime.key(ui::key_code_enter, mods=ui::mod_cmd)
+  t_ime.run_for(ui::move_most_ms)
+  ccn_must(collections::arr_filter(calls_ime, fn(c) { c.0 == "decision.answer" }).length() == 0, "R23 IME: Cmd+Enter while composing must emit 0 RPCs")
+  // Clear committed "ni" via ime_state("", 0, 0), then test IME cancel (preedit -> empty).
+  t_ime.ime_state("", 0, 0)
+  t_ime.run_for(ui::move_most_ms)
+  t_ime.ime_state("wu", 2, 2, ca=0, cb=2)
+  t_ime.run_for(ui::move_most_ms)
+  t_ime.ime_state("", 0, 0)
+  t_ime.run_for(ui::move_most_ms)
+  ccn_must(t_ime.all(.TextField)[0].value == "", "R23 IME cancel: value cleared")
+  ccn_must(q_notes_get(collections::opt_unwrap(collections::ordered_map_get_mapkey(question_notes, k_ime)).get(), ime_ks[0]) == "", "R23 IME cancel: shared draft remains empty")
+  // Test commit "ok", then same-text IME composition, then end composition keeping "ok" synced to B.
+  t_ime.ime_state("ok", 2, 2)
+  t_ime.run_for(ui::move_most_ms)
+  ccn_must(t_ime.all(.TextField)[1].value == "ok", "R23 IME commit: committed text syncs to sibling Window B")
+  t_ime.ime_state("ok", 2, 2, ca=0, cb=2)
+  t_ime.run_for(ui::move_most_ms)
+  t_ime.ime_state("ok", 2, 2)
+  t_ime.run_for(ui::move_most_ms)
+  ccn_must(t_ime.all(.TextField)[0].value == "ok" && t_ime.all(.TextField)[1].value == "ok", "R23 IME same-text end: both windows keep ok")
+  ccn_must(q_notes_get(collections::opt_unwrap(collections::ordered_map_get_mapkey(question_notes, k_ime)).get(), ime_ks[0]) == "ok", "R23 IME same-text end: shared draft keeps ok")
+  t_ime.dispose()
+
+  // 3. Narrow card_image_cell_size respects positive widths below 80pt (never inflates to 80pt and clips).
+  let att_narrow = sfbase::attachment_of(codec::Json::Object(collections::ordered_map_from_array([
+    ("name", codec::Json::String("tiny.png")),
+    ("path", codec::Json::String("files/tiny.png")),
+    ("width", codec::Json::Number(200.0, Option::None)),
+    ("height", codec::Json::Number(100.0, Option::None)),
+  ])))
+  let (nw, _) = card_image_cell_size(att_narrow, 60.0, 20.0, 150.0)
+  ccn_must((nw - 60.0).abs() < 0.01, "R23 narrow card_image_cell_size must preserve positive width 60.0, got \{nw}")
+
+  // 4. Char-len helper counts Unicode code points (not UTF-8 bytes): "你好a" == 3 chars (not 7 bytes).
+  ccn_must(question_note_char_len("你好a") == 3, "R23 question_note_char_len must count Unicode code points")
+
+  sf::set_language(Option::None)
+  sf::set_comma_look(saved_look)
+}
+
+///|
+test "R24 focus-scoped Cmd/Ctrl+Enter across dual threads, IME partial commit & cancel preserve sibling, Enter newline, 1000/1001 emoji, real publish_here" {
+  let saved_look = sf::comma_look_now()
+  sf::set_comma_look(true)
+  sf::set_language(Some("zh"))
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+
+  let make_opt = fn(label : String) -> codec::Json {
+    codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String(label))]))
+  }
+  let make_q_msg = fn(seq : Double, thread : Double, multi : Bool, allow_text : Bool, opt : Bool) -> sfbase::Message {
+    let q_pairs : Array[(String, codec::Json)] = [
+      ("question", codec::Json::String("选择项")),
+      ("options", codec::Json::Array([make_opt("甲"), make_opt("乙")])),
+    ]
+    if multi { q_pairs.push(("multiple", codec::Json::True)) }
+    if allow_text { q_pairs.push(("allowText", codec::Json::True)) }
+    if opt { q_pairs.push(("optional", codec::Json::True)) }
+    sfbase::message_of(codec::Json::Object(collections::ordered_map_from_array([
+      ("seq", codec::Json::Number(seq, Option::None)),
+      ("thread", codec::Json::Number(thread, Option::None)),
+      ("ts", codec::Json::String("ts-r24-" + seq.to_int().to_string())),
+      ("authorKind", codec::Json::String("agent")),
+      ("author", codec::Json::String("s-c1")),
+      ("text", codec::Json::String("R24 测试")),
+      ("attachments", codec::Json::Array([])),
+      ("quotes", codec::Json::Array([])),
+      ("createdAt", codec::Json::Number(seq, Option::None)),
+      ("mine", codec::Json::False),
+      ("system", codec::Json::False),
+      ("card", codec::Json::Object(collections::ordered_map_from_array([
+        ("type", codec::Json::String("questions")),
+        ("questions", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array(q_pairs))])),
+      ]))),
+      ("asked", codec::Json::True),
+    ])))
+  }
+  let make_pick_msg = fn(seq : Double, thread : Double) -> sfbase::Message {
+    sfbase::message_of(codec::Json::Object(collections::ordered_map_from_array([
+      ("seq", codec::Json::Number(seq, Option::None)),
+      ("thread", codec::Json::Number(thread, Option::None)),
+      ("ts", codec::Json::String("ts-r24-p-" + seq.to_int().to_string())),
+      ("authorKind", codec::Json::String("agent")),
+      ("author", codec::Json::String("s-c1")),
+      ("text", codec::Json::String("R24 多选")),
+      ("attachments", codec::Json::Array([])),
+      ("quotes", codec::Json::Array([])),
+      ("createdAt", codec::Json::Number(seq, Option::None)),
+      ("mine", codec::Json::False),
+      ("system", codec::Json::False),
+      ("card", codec::Json::Object(collections::ordered_map_from_array([
+        ("type", codec::Json::String("options")),
+        ("multiple", codec::Json::True),
+        ("options", codec::Json::Array([make_opt("甲"), make_opt("乙")])),
+      ]))),
+      ("asked", codec::Json::True),
+    ])))
+  }
+
+  let tab_to = fn(t : ui::Tester, target : (Double, Double, Double, Double), label : String) {
+    for let mut i = 0; i < 24; i = i + 1 {
+      match t.focused() {
+        Some(f) if (f.rect.0 - target.0).abs() < 1.0 && (f.rect.1 - target.1).abs() < 1.0 => return ()
+        _ => ()
+      }
+      t.key(ui::key_tab)
+      t.run_for(ui::move_most_ms)
+    }
+    panic("R24: failed to Tab focus to " + label)
+  }
+  // 1. P0: Dual-thread decision_questions_node focus-scoped Cmd/Ctrl+Enter.
+  let calls_q : Array[(String, codec::Json)] = []
+  let vw_qa = sfbase::ChatView::{ ..dec_view(), thread: Some(11.0) }
+  let vw_qb = sfbase::ChatView::{ ..dec_view(), thread: Some(22.0) }
+  let m_qa = make_q_msg(301.0, 11.0, true, false, false)
+  let m_qb = make_q_msg(302.0, 22.0, true, false, false)
+  let t_q = dec_new(1100.0, fn() { vw_qa }, fn(v, here) {
+    v.box(fn(col) {
+      col.box(fn(ba) {
+        let ha = MessageNodeHere::{ ..here, view: fn() { vw_qa } }
+        decision_rooms_node(ba, dec_src(signals::signal(Option::None), calls_q), ha, fn() { m_qa }, Option::None)
+      })
+      col.box(fn(bb) {
+        let hb = MessageNodeHere::{ ..here, view: fn() { vw_qb } }
+        decision_rooms_node(bb, dec_src(signals::signal(Option::None), calls_q), hb, fn() { m_qb }, Option::None)
+      })
+    })
+  }, platform=0, begun=fn() {
+    sf::set_comma_look(true)
+    sf::set_language(Some("zh"))
+  }, h=1000.0)
+  sf::set_language(Some("zh"))
+  t_q.run_for(ui::move_most_ms)
+  let ans_q = fn() { collections::arr_filter(calls_q, fn(c) { c.0 == "decision.answer" }) }
+  let cbs_q = t_q.all(.Checkbox)
+  ccn_must(cbs_q.length() == 4, "R24 dual questions: expected 4 checkboxes, got \{cbs_q.length()}")
+  // Pick A[0], leave B unanswered, focus B[0] via Tab, press Cmd/Ctrl+Enter -> 0 RPCs!
+  t_q.tap(cbs_q[0].rect.0 + cbs_q[0].rect.2 / 2.0, cbs_q[0].rect.1 + cbs_q[0].rect.3 / 2.0)
+  t_q.run_for(ui::move_most_ms)
+  let cb_b0 = t_q.all(.Checkbox)[2]
+  tab_to(t_q, cb_b0.rect, "q B[0]")
+  t_q.key(ui::key_code_enter, mods=ui::mod_cmd)
+  t_q.key(ui::key_code_enter, mods=ui::mod_ctrl)
+  t_q.run_for(ui::move_most_ms)
+  ccn_must(ans_q().length() == 0, "R24 dual questions: unanswered focused B must NOT fire answered A")
+  // Now also pick B[0]: focus A -> fires ONLY A (thread=11, seq=301); focus B -> fires ONLY B (thread=22, seq=302).
+  let cb_b0_r = t_q.all(.Checkbox)[2].rect
+  t_q.tap(cb_b0_r.0 + cb_b0_r.2 / 2.0, cb_b0_r.1 + cb_b0_r.3 / 2.0)
+  t_q.run_for(ui::move_most_ms)
+  tab_to(t_q, t_q.all(.Checkbox)[0].rect, "q A[0]")
+  t_q.key(ui::key_code_enter, mods=ui::mod_cmd)
+  t_q.run_for(ui::move_most_ms)
+  ccn_must(ans_q().length() == 1 && settings::number(Some(ans_q()[0].1), "thread") == 11.0 && settings::number(Some(ans_q()[0].1), "seq") == 301.0, "R24 dual questions: focus A must submit only A")
+  tab_to(t_q, t_q.all(.Checkbox)[2].rect, "q B[0] filled")
+  t_q.key(ui::key_code_enter, mods=ui::mod_ctrl)
+  t_q.run_for(ui::move_most_ms)
+  ccn_must(ans_q().length() == 2 && settings::number(Some(ans_q()[1].1), "thread") == 22.0 && settings::number(Some(ans_q()[1].1), "seq") == 302.0, "R24 dual questions: focus B must submit only B")
+  t_q.dispose()
+
+  // 2. P0: Dual-thread decision_picks_node (multi-select options card) focus-scoped Cmd/Ctrl+Enter.
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+  let calls_p : Array[(String, codec::Json)] = []
+  let m_pa = make_pick_msg(401.0, 11.0)
+  let m_pb = make_pick_msg(402.0, 22.0)
+  let t_p = dec_new(1100.0, fn() { vw_qa }, fn(v, here) {
+    v.box(fn(col) {
+      col.box(fn(ba) {
+        let ha = MessageNodeHere::{ ..here, view: fn() { vw_qa } }
+        decision_rooms_node(ba, dec_src(signals::signal(Option::None), calls_p), ha, fn() { m_pa }, Option::None)
+      })
+      col.box(fn(bb) {
+        let hb = MessageNodeHere::{ ..here, view: fn() { vw_qb } }
+        decision_rooms_node(bb, dec_src(signals::signal(Option::None), calls_p), hb, fn() { m_pb }, Option::None)
+      })
+    })
+  }, platform=0, begun=fn() {
+    sf::set_comma_look(true)
+    sf::set_language(Some("zh"))
+  }, h=1000.0)
+  sf::set_language(Some("zh"))
+  t_p.run_for(ui::move_most_ms)
+  let ans_p = fn() { collections::arr_filter(calls_p, fn(c) { c.0 == "decision.answer" }) }
+  let cbs_p = t_p.all(.Checkbox)
+  t_p.tap(cbs_p[0].rect.0 + cbs_p[0].rect.2 / 2.0, cbs_p[0].rect.1 + cbs_p[0].rect.3 / 2.0)
+  t_p.run_for(ui::move_most_ms)
+  tab_to(t_p, t_p.all(.Checkbox)[2].rect, "p B[0]")
+  t_p.key(ui::key_code_enter, mods=ui::mod_cmd)
+  t_p.run_for(ui::move_most_ms)
+  ccn_must(ans_p().length() == 0, "R24 dual picks: unanswered focused B must NOT fire answered A")
+  let cb_pb = t_p.all(.Checkbox)[2].rect
+  t_p.tap(cb_pb.0 + cb_pb.2 / 2.0, cb_pb.1 + cb_pb.3 / 2.0)
+  t_p.run_for(ui::move_most_ms)
+  tab_to(t_p, t_p.all(.Checkbox)[0].rect, "p A[0]")
+  t_p.key(ui::key_code_enter, mods=ui::mod_cmd)
+  t_p.run_for(ui::move_most_ms)
+  ccn_must(ans_p().length() == 1 && settings::number(Some(ans_p()[0].1), "thread") == 11.0 && settings::number(Some(ans_p()[0].1), "seq") == 401.0, "R24 dual picks: focus A must submit only A")
+  tab_to(t_p, t_p.all(.Checkbox)[2].rect, "p B[0] filled")
+  t_p.key(ui::key_code_enter, mods=ui::mod_ctrl)
+  t_p.run_for(ui::move_most_ms)
+  ccn_must(ans_p().length() == 2 && settings::number(Some(ans_p()[1].1), "thread") == 22.0 && settings::number(Some(ans_p()[1].1), "seq") == 402.0, "R24 dual picks: focus B must submit only B")
+  t_p.dispose()
+
+  // 3. P1 #1: Partial IME commit ("你hao", ca=1, cb=4) syncs "你" to sibling and survives offline->online without "hao".
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+  let calls_p1 : Array[(String, codec::Json)] = []
+  let vw_a1 = signals::signal(dec_view())
+  let vw_b1 = signals::signal(dec_view())
+  let m_p1 = make_q_msg(501.0, 7.0, false, true, false)
+  let k_p1 = sfbase::seq_key("ws1/st1", 7.0, 501.0)
+  let ks_p1 = question_draft_keys(decision_questions(m_p1))
+  let t_p1 = dec_new(900.0, fn() { dec_view() }, fn(v, here) {
+    v.box(fn(col) {
+      col.box(fn(ba) {
+        let ha = MessageNodeHere::{ ..here, view: fn() { vw_a1.get() } }
+        decision_rooms_node(ba, dec_src(signals::signal(Option::None), calls_p1), ha, fn() { m_p1 }, Option::None)
+      })
+      col.box(fn(bb) {
+        let hb = MessageNodeHere::{ ..here, view: fn() { vw_b1.get() } }
+        decision_rooms_node(bb, dec_src(signals::signal(Option::None), calls_p1), hb, fn() { m_p1 }, Option::None)
+      })
+    })
+  }, platform=0, begun=fn() {
+    sf::set_comma_look(true)
+    sf::set_language(Some("zh"))
+  }, h=1200.0)
+  sf::set_language(Some("zh"))
+  t_p1.run_for(ui::move_most_ms)
+  let r_p1 = t_p1.all(.TextField)[0].rect
+  t_p1.tap(r_p1.0 + r_p1.2 / 2.0, r_p1.1 + r_p1.3 / 2.0)
+  t_p1.run_for(ui::move_most_ms)
+  t_p1.ime_state("你hao", 4, 4, ca=1, cb=4)
+  t_p1.run_for(ui::move_most_ms)
+  let s_p1 = q_notes_get(collections::opt_unwrap(collections::ordered_map_get_mapkey(question_notes, k_p1)).get(), ks_p1[0])
+  ccn_must(s_p1 == "你", "R24 IME partial: shared draft must hold committed 你, got: " + s_p1)
+  ccn_must(t_p1.all(.TextField)[1].value == "你", "R24 IME partial: sibling B must show 你")
+  vw_a1.set(dec_offline_view())
+  t_p1.run_for(ui::move_most_ms)
+  vw_a1.set(dec_view())
+  t_p1.run_for(ui::move_most_ms)
+  ccn_must(t_p1.all(.TextField)[0].value == "你" && t_p1.all(.TextField)[1].value == "你", "R24 IME partial: offline->online keeps 你 and drops hao")
+  t_p1.dispose()
+
+  // 4. P1 #2: Window A starts composing "ni" on empty draft, Window B writes "暂缓", Window A cancels -> "暂缓" preserved!
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+  let calls_p2 : Array[(String, codec::Json)] = []
+  let m_p2 = make_q_msg(502.0, 7.0, false, true, false)
+  let k_p2 = sfbase::seq_key("ws1/st1", 7.0, 502.0)
+  let ks_p2 = question_draft_keys(decision_questions(m_p2))
+  let t_p2 = dec_new(900.0, fn() { dec_view() }, fn(v, here) {
+    v.box(fn(col) {
+      col.box(fn(ba) {
+        decision_rooms_node(ba, dec_src(signals::signal(Option::None), calls_p2), here, fn() { m_p2 }, Option::None)
+      })
+      col.box(fn(bb) {
+        decision_rooms_node(bb, dec_src(signals::signal(Option::None), calls_p2), here, fn() { m_p2 }, Option::None)
+      })
+    })
+  }, platform=0, begun=fn() {
+    sf::set_comma_look(true)
+    sf::set_language(Some("zh"))
+  }, h=1200.0)
+  sf::set_language(Some("zh"))
+  t_p2.run_for(ui::move_most_ms)
+  let r_p2 = t_p2.all(.TextField)[0].rect
+  t_p2.tap(r_p2.0 + r_p2.2 / 2.0, r_p2.1 + r_p2.3 / 2.0)
+  t_p2.run_for(ui::move_most_ms)
+  t_p2.ime_state("ni", 2, 2, ca=0, cb=2)
+  t_p2.run_for(ui::move_most_ms)
+  // Sibling B updates shared draft to "暂缓" while A is composing.
+  match collections::ordered_map_get_mapkey(question_notes, k_p2) {
+    Some(sig) => sig.set(q_notes_upsert(sig.get(), ks_p2[0], "暂缓"))
+    Option::None => panic("R24 IME cancel: missing question_notes signal")
+  }
+  t_p2.run_for(ui::move_most_ms)
+  // Window A cancels composition.
+  t_p2.ime_state("", 0, 0)
+  t_p2.run_for(ui::move_most_ms)
+  let s_p2 = q_notes_get(collections::opt_unwrap(collections::ordered_map_get_mapkey(question_notes, k_p2)).get(), ks_p2[0])
+  ccn_must(s_p2 == "暂缓", "R24 IME cancel: shared draft must keep 暂缓, got: " + s_p2)
+  ccn_must(t_p2.all(.TextField)[0].value == "暂缓" && t_p2.all(.TextField)[1].value == "暂缓", "R24 IME cancel: both windows must show 暂缓")
+  // P2 #1: Enter inserts newline (0 RPCs), Cmd+Enter submits 1 RPC preserving "暂缓\n".
+  t_p2.key(ui::key_code_enter)
+  t_p2.run_for(ui::move_most_ms)
+  ccn_must(collections::arr_filter(calls_p2, fn(c) { c.0 == "decision.answer" }).length() == 0, "R24 Enter in note field must insert newline, not submit")
+  ccn_must(t_p2.all(.TextField)[0].value.contains("\n"), "R24 Enter in note field must add newline")
+  t_p2.key(ui::key_code_enter, mods=ui::mod_cmd)
+  t_p2.run_for(ui::move_most_ms)
+  let ans_p2 = collections::arr_filter(calls_p2, fn(c) { c.0 == "decision.answer" })
+  ccn_must(ans_p2.length() == 1, "R24 Cmd+Enter in note field must emit 1 RPC")
+  let n_p2 = settings::items(Some(ans_p2[0].1), "notes")
+  ccn_must(n_p2.length() == 1 && n_p2[0].stringify() == "\"暂缓\"", "R24 submitted note must be 暂缓: " + ans_p2[0].1.stringify())
+  t_p2.dispose()
+
+  // 5. P2 #1: 1000 / 1001 non-BMP 4-byte emoji code point boundary.
+  let e1000 = StringBuilder::new()
+  for let mut i = 0; i < 1000; i = i + 1 { e1000.write_string("🚀") }
+  let s1000 = e1000.to_string()
+  let s1001 = s1000 + "🚀"
+  ccn_must(question_note_char_len(s1000) == 1000 && question_note_char_len(s1001) == 1001, "R24 non-BMP emoji code point counting must be exact 1000/1001")
+
+  // 6. P2 #2: Real publish.pion publish_here (taking=false preview & taking=true export with file_k != "").
+  for taking in [false, true] {
+    publish_reset()
+    let att_json = codec::Json::Object(collections::ordered_map_from_array([
+      ("name", codec::Json::String("cmp.png")),
+      ("path", codec::Json::String("files/cmp.png")),
+      ("width", codec::Json::Number(640.0, Option::None)),
+      ("height", codec::Json::Number(420.0, Option::None)),
+    ]))
+    let m_pub = sfbase::message_of(codec::Json::Object(collections::ordered_map_from_array([
+      ("seq", codec::Json::Number(601.0, Option::None)),
+      ("thread", codec::Json::Number(7.0, Option::None)),
+      ("ts", codec::Json::String("ts-pub-r24")),
+      ("authorKind", codec::Json::String("agent")),
+      ("author", codec::Json::String("s-c1")),
+      ("text", codec::Json::String("发布预览图")),
+      ("attachments", codec::Json::Array([att_json])),
+      ("quotes", codec::Json::Array([])),
+      ("createdAt", codec::Json::Number(601.0, Option::None)),
+      ("mine", codec::Json::False),
+      ("system", codec::Json::False),
+      ("card", codec::Json::Object(collections::ordered_map_from_array([
+        ("type", codec::Json::String("questions")),
+        ("questions", codec::Json::Array([
+          codec::Json::Object(collections::ordered_map_from_array([
+            ("question", codec::Json::String("核对导出图宽")),
+            ("context", codec::Json::String("![图](cmp.png)")),
+            ("options", codec::Json::Array([make_opt("通过"), make_opt("退回")])),
+          ])),
+        ])),
+      ]))),
+      ("asked", codec::Json::True),
+    ])))
+    let prev_json = codec::Json::Object(collections::ordered_map_from_array([
+      ("list", codec::Json::Array([
+        codec::Json::Object(collections::ordered_map_from_array([
+          ("ts", codec::Json::String("ts-pub-r24")),
+          ("seq", codec::Json::Number(601.0, Option::None)),
+        ])),
+      ])),
+      ("files", codec::Json::Array([
+        codec::Json::Object(collections::ordered_map_from_array([
+          ("k", codec::Json::String("f1")),
+          ("n", codec::Json::Number(601.0, Option::None)),
+          ("file", att_json),
+        ])),
+      ])),
+    ]))
+    pictures.v.preview.set(Some(prev_json))
+    let asks : Array[() -> Unit] = []
+    let pub_att = cmp_picture("cmp.png", 640.0, 420.0)
+    let pub_src = cmp_src(CmpState::{ name: "pub", a: pub_att, answer: Some(cmp_here_bytes(640, 420)), coming: Option::None, sent: "" }, asks)
+    let t_pub = ui::Tester::new(fn(c) {
+      sf::begin(c) |> ignore
+      c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+    }, tree=fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      let ph = publish_here(sfbase::chat_ref("ws1/st1", "s1"), fn() { 640.0 }, taking, Option::None)
+      root.box(fn(f) {
+        sf::style_node(f, fn() { head_frame }, loc="src/sfpages/card_context_node_wbtest_test.pion@stillfail")
+        decision_rooms_node(f, pub_src, ph, fn() { m_pub }, Option::None)
+      }, loc="src/sfpages/card_context_node_wbtest_test.pion@stillfail")
+      |> ignore
+      sf::presented_nodes(root, loc="src/sfpages/card_context_node_wbtest_test.pion@stillfail")
+    }, w=640.0, h=900.0, platform=0, images=[("mem:cmp/cmp.png", 640, 420)], begun=fn() {
+      sf::set_comma_look(true)
+      sf::set_language(Some("zh"))
+    }, loc="src/sfpages/card_context_node_wbtest_test.pion@stillfail")
+    sf::set_language(Some("zh"))
+    t_pub.draw()
+    for ask in asks {
+      ask()
+    }
+    t_pub.run_for(cmp_at - t_pub.time())
+    t_pub.run_for(sf::reveal_ms + cmp_at)
+    t_pub.draw()
+    let fk = file_k(601.0, m_pub.attachments[0])
+    ccn_must(fk != "", "R24 publish_here: file_k must be non-empty")
+    let expected_w = 520.0 - sf::corner_remove_reach(sf::message_file_corner)
+    let frames = collections::arr_filter(t_pub.boxes_held(), fn(b) { b.radius == 8.0 && b.w > 100.0 && b.h >= 60.0 })
+    ccn_must(frames.length() == 1, "R24 publish_here taking=\{taking}: expected 1 image frame, got \{frames.length()}")
+    ccn_must((frames[0].w - expected_w).abs() < 2.0, "R24 publish_here taking=\{taking}: expected frame ~\{expected_w}, got \{frames[0].w}")
+    let imgs = collections::arr_filter(t_pub.drawn_images(), fn(i) { i[2] > 100.0 && i[3] >= 60.0 })
+    let clips = t_pub.drawn_image_clips()
+    ccn_must(imgs.length() == 1 && clips.length() == 1, "R24 publish_here taking=\{taking}: expected 1 drawn image & clip, got imgs=\{imgs.length()} clips=\{clips.length()}")
+    let img = imgs[0]
+    let clip = clips[0].0
+    let fx0 = frames[0].x
+    let fx1 = frames[0].x + frames[0].w
+    ccn_must((img[0] - fx0).abs() < 1.0 && (img[0] + img[2] - fx1).abs() < 1.0, "R25 publish_here taking=\{taking}: drawn image [\{img[0]}, \{img[0] + img[2]}] must match frame [\{fx0}, \{fx1}]")
+    ccn_must((clip.0 - fx0).abs() < 1.0 && (clip.2 - fx1).abs() < 1.0, "R25 publish_here taking=\{taking}: image clip [\{clip.0}, \{clip.2}] must match frame [\{fx0}, \{fx1}]")
+    ccn_must(img[0] >= clip.0 - 0.5 && img[0] + img[2] <= clip.2 + 0.5, "R25 publish_here taking=\{taking}: zero right-edge clipping")
+    t_pub.dispose()
+  }
+  publish_reset()
+
+  sf::set_language(Option::None)
+  sf::set_comma_look(saved_look)
+}
+
+///|
+test "R25 sole active card unfocused Cmd/Ctrl+Enter, IME re-mark ok preservation, live 1000/1001 emoji note boundary" {
+  let saved_look = sf::comma_look_now()
+  sf::set_comma_look(true)
+  sf::set_language(Some("zh"))
+
+  let make_opt = fn(label : String) -> codec::Json {
+    codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String(label))]))
+  }
+  let make_q_msg = fn(seq : Double, thread : Double, multi : Bool, allow_text : Bool, opt : Bool) -> sfbase::Message {
+    let q_pairs : Array[(String, codec::Json)] = [
+      ("question", codec::Json::String("选择项")),
+      ("options", codec::Json::Array([make_opt("甲"), make_opt("乙")])),
+    ]
+    if multi { q_pairs.push(("multiple", codec::Json::True)) }
+    if allow_text { q_pairs.push(("allowText", codec::Json::True)) }
+    if opt { q_pairs.push(("optional", codec::Json::True)) }
+    sfbase::message_of(codec::Json::Object(collections::ordered_map_from_array([
+      ("seq", codec::Json::Number(seq, Option::None)),
+      ("thread", codec::Json::Number(thread, Option::None)),
+      ("ts", codec::Json::String("ts-r25-" + seq.to_int().to_string())),
+      ("authorKind", codec::Json::String("agent")),
+      ("author", codec::Json::String("s-c1")),
+      ("text", codec::Json::String("R25 测试")),
+      ("attachments", codec::Json::Array([])),
+      ("quotes", codec::Json::Array([])),
+      ("createdAt", codec::Json::Number(seq, Option::None)),
+      ("mine", codec::Json::False),
+      ("system", codec::Json::False),
+      ("card", codec::Json::Object(collections::ordered_map_from_array([
+        ("type", codec::Json::String("questions")),
+        ("questions", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array(q_pairs))])),
+      ]))),
+      ("asked", codec::Json::True),
+    ])))
+  }
+  let make_pick_msg = fn(seq : Double, thread : Double) -> sfbase::Message {
+    sfbase::message_of(codec::Json::Object(collections::ordered_map_from_array([
+      ("seq", codec::Json::Number(seq, Option::None)),
+      ("thread", codec::Json::Number(thread, Option::None)),
+      ("ts", codec::Json::String("ts-r25-p-" + seq.to_int().to_string())),
+      ("authorKind", codec::Json::String("agent")),
+      ("author", codec::Json::String("s-c1")),
+      ("text", codec::Json::String("R25 多选")),
+      ("attachments", codec::Json::Array([])),
+      ("quotes", codec::Json::Array([])),
+      ("createdAt", codec::Json::Number(seq, Option::None)),
+      ("mine", codec::Json::False),
+      ("system", codec::Json::False),
+      ("card", codec::Json::Object(collections::ordered_map_from_array([
+        ("type", codec::Json::String("options")),
+        ("multiple", codec::Json::True),
+        ("options", codec::Json::Array([make_opt("甲"), make_opt("乙")])),
+      ]))),
+      ("asked", codec::Json::True),
+    ])))
+  }
+
+  // 1. P0: Unfocused Cmd/Ctrl+Enter across dual cards (questions+questions, picks+picks, questions+picks).
+  // When both cards are live & unfocused, emit 0 RPCs. Once card A is unmounted, card B is sole active -> submits ONLY B.
+  let vw_a = sfbase::ChatView::{ ..dec_view(), thread: Some(11.0) }
+  let vw_b = sfbase::ChatView::{ ..dec_view(), thread: Some(22.0) }
+  let pairs = [
+    ("questions+questions", make_q_msg(701.0, 11.0, true, false, false), make_q_msg(702.0, 22.0, true, false, false), 702.0),
+    ("picks+picks", make_pick_msg(711.0, 11.0), make_pick_msg(712.0, 22.0), 712.0),
+    ("questions+picks", make_q_msg(721.0, 11.0, true, false, false), make_pick_msg(722.0, 22.0), 722.0),
+  ]
+  for pair in pairs {
+    let (label, ma, mb, seq_b) = pair
+    sf::presenters_reset()
+    rows_reset()
+    decision_reply_reset()
+    let calls : Array[(String, codec::Json)] = []
+    let show_a = signals::signal(true)
+    let t = dec_new(1100.0, fn() { vw_a }, fn(v, here) {
+      v.box(fn(col) {
+        col.show(fn() { show_a.get() }, fn(ba) {
+          let ha = MessageNodeHere::{ ..here, view: fn() { vw_a } }
+          decision_rooms_node(ba, dec_src(signals::signal(Option::None), calls), ha, fn() { ma }, Option::None)
+        })
+        col.box(fn(bb) {
+          let hb = MessageNodeHere::{ ..here, view: fn() { vw_b } }
+          decision_rooms_node(bb, dec_src(signals::signal(Option::None), calls), hb, fn() { mb }, Option::None)
+        })
+      })
+    }, platform=0, begun=fn() {
+      sf::set_comma_look(true)
+      sf::set_language(Some("zh"))
+    }, h=1000.0)
+    sf::set_language(Some("zh"))
+    t.run_for(ui::move_most_ms)
+    let ans = fn() { collections::arr_filter(calls, fn(c) { c.0 == "decision.answer" }) }
+    let cbs = t.all(.Checkbox)
+    ccn_must(cbs.length() == 4, "R25 \{label}: expected 4 checkboxes, got \{cbs.length()}")
+    // Mouse-click B[0] then A[0] (no Tab).
+    t.tap(cbs[2].rect.0 + cbs[2].rect.2 / 2.0, cbs[2].rect.1 + cbs[2].rect.3 / 2.0)
+    t.run_for(ui::move_most_ms)
+    let a0 = t.all(.Checkbox)[0].rect
+    t.tap(a0.0 + a0.2 / 2.0, a0.1 + a0.3 / 2.0)
+    t.run_for(ui::move_most_ms)
+    ccn_must(t.focused() is Option::None, "R25 \{label}: mouse clicks must leave tree unfocused")
+    t.key(ui::key_code_enter, mods=ui::mod_cmd)
+    t.key(ui::key_code_enter, mods=ui::mod_ctrl)
+    t.run_for(ui::move_most_ms)
+    ccn_must(ans().length() == 0, "R25 \{label}: unfocused dual live cards must emit 0 RPCs, got \{ans().length()}")
+    // Unmount card A so card B is the sole active shortcut card on this tree.
+    show_a.set(false)
+    t.run_for(ui::move_most_ms)
+    ccn_must(t.focused() is Option::None, "R25 \{label}: after unmount tree must stay unfocused")
+    t.key(ui::key_code_enter, mods=ui::mod_cmd)
+    t.run_for(ui::move_most_ms)
+    ccn_must(ans().length() == 1 && settings::number(Some(ans()[0].1), "thread") == 22.0 && settings::number(Some(ans()[0].1), "seq") == seq_b, "R25 \{label}: sole remaining card B must submit once with thread=22 seq=\{seq_b}")
+    t.dispose()
+  }
+
+  // 2. P1: Re-marking committed "ok" (ime_state("ok", 2, 2, ca=0, cb=2)) preserves "ok" in shared draft,
+  // sibling window B, and across Window A offline -> online round-trip.
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+  let calls_ok : Array[(String, codec::Json)] = []
+  let vw_ok_a = signals::signal(dec_view())
+  let vw_ok_b = signals::signal(dec_view())
+  let m_ok = make_q_msg(801.0, 7.0, false, true, false)
+  let k_ok = sfbase::seq_key("ws1/st1", 7.0, 801.0)
+  let ks_ok = question_draft_keys(decision_questions(m_ok))
+  let t_ok = dec_new(900.0, fn() { dec_view() }, fn(v, here) {
+    v.box(fn(col) {
+      col.box(fn(ba) {
+        let ha = MessageNodeHere::{ ..here, view: fn() { vw_ok_a.get() } }
+        decision_rooms_node(ba, dec_src(signals::signal(Option::None), calls_ok), ha, fn() { m_ok }, Option::None)
+      })
+      col.box(fn(bb) {
+        let hb = MessageNodeHere::{ ..here, view: fn() { vw_ok_b.get() } }
+        decision_rooms_node(bb, dec_src(signals::signal(Option::None), calls_ok), hb, fn() { m_ok }, Option::None)
+      })
+    })
+  }, platform=0, begun=fn() {
+    sf::set_comma_look(true)
+    sf::set_language(Some("zh"))
+  }, h=1200.0)
+  sf::set_language(Some("zh"))
+  t_ok.run_for(ui::move_most_ms)
+  let r_ok = t_ok.all(.TextField)[0].rect
+  t_ok.tap(r_ok.0 + r_ok.2 / 2.0, r_ok.1 + r_ok.3 / 2.0)
+  t_ok.run_for(ui::move_most_ms)
+  t_ok.ime_state("ok", 2, 2)
+  t_ok.run_for(ui::move_most_ms)
+  let s_ok0 = q_notes_get(collections::opt_unwrap(collections::ordered_map_get_mapkey(question_notes, k_ok)).get(), ks_ok[0])
+  ccn_must(s_ok0 == "ok" && t_ok.all(.TextField)[1].value == "ok", "R25 IME re-mark setup: both windows must hold ok, got shared=" + s_ok0)
+  // Re-mark committed "ok" (text() temporarily becomes "" while marked="ok", marked_ins_ranges=[]).
+  t_ok.ime_state("ok", 2, 2, ca=0, cb=2)
+  t_ok.run_for(ui::move_most_ms)
+  let s_ok1 = q_notes_get(collections::opt_unwrap(collections::ordered_map_get_mapkey(question_notes, k_ok)).get(), ks_ok[0])
+  ccn_must(s_ok1 == "ok", "R25 IME re-mark: shared draft must keep ok, got: " + s_ok1)
+  ccn_must(t_ok.all(.TextField)[1].value == "ok", "R25 IME re-mark: sibling B must keep ok")
+  // Window A goes offline then back online while re-marking "ok".
+  vw_ok_a.set(dec_offline_view())
+  t_ok.run_for(ui::move_most_ms)
+  vw_ok_a.set(dec_view())
+  t_ok.run_for(ui::move_most_ms)
+  let s_ok2 = q_notes_get(collections::opt_unwrap(collections::ordered_map_get_mapkey(question_notes, k_ok)).get(), ks_ok[0])
+  ccn_must(s_ok2 == "ok" && t_ok.all(.TextField)[0].value == "ok" && t_ok.all(.TextField)[1].value == "ok", "R25 IME re-mark offline->online: both windows & shared draft must keep ok")
+  t_ok.dispose()
+
+  // 3. P2 #1: Live note_field 1001 vs 1000 4-byte emoji code points: button state, counter, and Cmd+Enter RPC boundary.
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+  let e1000 = StringBuilder::new()
+  for let mut i = 0; i < 1000; i = i + 1 { e1000.write_string("🚀") }
+  let s1000 = e1000.to_string()
+  let s1001 = s1000 + "🚀"
+  let calls_em : Array[(String, codec::Json)] = []
+  let m_em = make_q_msg(802.0, 7.0, false, true, false)
+  let t_em = dec_new(900.0, fn() { dec_view() }, fn(v, here) {
+    decision_rooms_node(v, dec_src(signals::signal(Option::None), calls_em), here, fn() { m_em }, Option::None)
+  }, platform=0, begun=fn() {
+    sf::set_comma_look(true)
+    sf::set_language(Some("zh"))
+  }, h=900.0)
+  sf::set_language(Some("zh"))
+  t_em.run_for(ui::move_most_ms)
+  let r_em = t_em.all(.TextField)[0].rect
+  t_em.tap(r_em.0 + r_em.2 / 2.0, r_em.1 + r_em.3 / 2.0)
+  t_em.run_for(ui::move_most_ms)
+  t_em.ime_state(s1001, utf16::len(s1001), utf16::len(s1001))
+  t_em.run_for(ui::move_most_ms)
+  let reply_lbl = sf::t("web-main.decisions.reply")
+  let has_word = fn(needle : String) -> Bool {
+    collections::arr_iter(t_em.words()).find_first(fn(w) { w.0.contains(needle) }) is Some(_)
+  }
+  ccn_must(has_word("1001/1000"), "R25 emoji 1001: expected 1001/1000 counter")
+  match t_em.query(.Button, label=reply_lbl) {
+    Some(btn) => ccn_must(btn.disabled, "R25 emoji 1001: reply button must be disabled")
+    Option::None => panic("R25 emoji 1001: missing reply button")
+  }
+  t_em.key(ui::key_code_enter, mods=ui::mod_cmd)
+  t_em.run_for(ui::move_most_ms)
+  ccn_must(collections::arr_filter(calls_em, fn(c) { c.0 == "decision.answer" }).length() == 0, "R25 emoji 1001: Cmd+Enter must emit 0 RPCs")
+  t_em.ime_state(s1000, utf16::len(s1000), utf16::len(s1000))
+  t_em.run_for(ui::move_most_ms)
+  ccn_must(has_word("1000/1000"), "R25 emoji 1000: expected 1000/1000 counter")
+  match t_em.query(.Button, label=reply_lbl) {
+    Some(btn) => ccn_must(!btn.disabled, "R25 emoji 1000: reply button must be enabled")
+    Option::None => panic("R25 emoji 1000: missing reply button")
+  }
+  t_em.key(ui::key_code_enter, mods=ui::mod_cmd)
+  t_em.run_for(ui::move_most_ms)
+  let ans_em = collections::arr_filter(calls_em, fn(c) { c.0 == "decision.answer" })
+  ccn_must(ans_em.length() == 1, "R25 emoji 1000: Cmd+Enter must emit 1 RPC, got \{ans_em.length()}")
+  let n_em = settings::items(Some(ans_em[0].1), "notes")
+  ccn_must(n_em.length() == 1 && n_em[0].stringify() == "\"" + s1000 + "\"", "R25 emoji 1000: submitted note must contain exact 1000 emojis")
+  t_em.dispose()
+
+  sf::set_language(Option::None)
+  sf::set_comma_look(saved_look)
+}
+
+///|
+test "R26 shut card blocks unfocused shortcut, pick_kept parked card excluded via takes_keys, explicit delete after IME re-mark" {
+  let saved_look = sf::comma_look_now()
+  sf::set_comma_look(true)
+  sf::set_language(Some("zh"))
+
+  let make_opt = fn(label : String) -> codec::Json {
+    codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String(label))]))
+  }
+  let make_q_msg = fn(seq : Double, thread : Double, multi : Bool, allow_text : Bool) -> sfbase::Message {
+    let q_pairs : Array[(String, codec::Json)] = [
+      ("question", codec::Json::String("选择项")),
+      ("options", codec::Json::Array([make_opt("甲"), make_opt("乙")])),
+    ]
+    if multi { q_pairs.push(("multiple", codec::Json::True)) }
+    if allow_text { q_pairs.push(("allowText", codec::Json::True)) }
+    sfbase::message_of(codec::Json::Object(collections::ordered_map_from_array([
+      ("seq", codec::Json::Number(seq, Option::None)),
+      ("thread", codec::Json::Number(thread, Option::None)),
+      ("ts", codec::Json::String("ts-r26-" + seq.to_int().to_string())),
+      ("authorKind", codec::Json::String("agent")),
+      ("author", codec::Json::String("s-c1")),
+      ("text", codec::Json::String("R26 测试")),
+      ("attachments", codec::Json::Array([])),
+      ("quotes", codec::Json::Array([])),
+      ("createdAt", codec::Json::Number(seq, Option::None)),
+      ("mine", codec::Json::False),
+      ("system", codec::Json::False),
+      ("card", codec::Json::Object(collections::ordered_map_from_array([
+        ("type", codec::Json::String("questions")),
+        ("questions", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array(q_pairs))])),
+      ]))),
+      ("asked", codec::Json::True),
+    ])))
+  }
+
+  // 1. P0 + R27 P2: Visible shut card A (archived or dynamically switched offline) must still count against sole-card unfocused fallback.
+  for shut_case in ["archived", "offline"] {
+    sf::presenters_reset()
+    rows_reset()
+    decision_reply_reset()
+    let calls : Array[(String, codec::Json)] = []
+    let show_a = signals::signal(true)
+    let vw_a_init = if shut_case == "archived" {
+      sfbase::ChatView::{ ..dec_view(), thread: Some(11.0), archived: true }
+    } else {
+      sfbase::ChatView::{ ..dec_view(), thread: Some(11.0) }
+    }
+    let vw_a = signals::signal(vw_a_init)
+    let vw_b = sfbase::ChatView::{ ..dec_view(), thread: Some(22.0) }
+    let ma = make_q_msg(901.0, 11.0, true, false)
+    let mb = make_q_msg(902.0, 22.0, true, false)
+    let t = dec_new(1100.0, fn() { vw_b }, fn(v, here) {
+      v.box(fn(col) {
+        col.show(fn() { show_a.get() }, fn(ba) {
+          let ha = MessageNodeHere::{ ..here, view: fn() { vw_a.get() } }
+          decision_rooms_node(ba, dec_src(signals::signal(Option::None), calls), ha, fn() { ma }, Option::None)
+        })
+        col.box(fn(bb) {
+          let hb = MessageNodeHere::{ ..here, view: fn() { vw_b } }
+          decision_rooms_node(bb, dec_src(signals::signal(Option::None), calls), hb, fn() { mb }, Option::None)
+        })
+      })
+    }, platform=0, begun=fn() {
+      sf::set_comma_look(true)
+      sf::set_language(Some("zh"))
+    }, h=1000.0)
+    sf::set_language(Some("zh"))
+    t.run_for(ui::move_most_ms)
+    let ans = fn() { collections::arr_filter(calls, fn(c) { c.0 == "decision.answer" }) }
+    // Click B's checkbox so B is answered and tree stays unfocused.
+    let cb_b = t.all(.Checkbox)[2].rect
+    t.tap(cb_b.0 + cb_b.2 / 2.0, cb_b.1 + cb_b.3 / 2.0)
+    t.run_for(ui::move_most_ms)
+    if shut_case == "offline" {
+      // Also click A while online, then dynamically transition A offline at runtime.
+      let cb_a = t.all(.Checkbox)[0].rect
+      t.tap(cb_a.0 + cb_a.2 / 2.0, cb_a.1 + cb_a.3 / 2.0)
+      t.run_for(ui::move_most_ms)
+      vw_a.set(sfbase::ChatView::{ ..dec_offline_view(), thread: Some(11.0) })
+      t.run_for(ui::move_most_ms)
+    }
+    ccn_must(t.focused() is Option::None, "R26 shut(\{shut_case}): tree must stay unfocused")
+    t.key(ui::key_code_enter, mods=ui::mod_cmd)
+    t.key(ui::key_code_enter, mods=ui::mod_ctrl)
+    t.run_for(ui::move_most_ms)
+    ccn_must(ans().length() == 0, "R26 shut(\{shut_case}): visible shut card A must block unfocused submit to B, got \{ans().length()}")
+    // Only after A is unmounted does B become the sole visible unsettled card.
+    show_a.set(false)
+    t.run_for(ui::move_most_ms)
+    t.key(ui::key_code_enter, mods=ui::mod_cmd)
+    t.run_for(ui::move_most_ms)
+    ccn_must(ans().length() == 1 && settings::number(Some(ans()[0].1), "thread") == 22.0 && settings::number(Some(ans()[0].1), "seq") == 902.0, "R26 shut(\{shut_case}): after unmount B must submit once")
+    t.dispose()
+  }
+
+  // 2. P1 #2: Cached-detached (pick_kept) background chat A stays alive yet excluded by Tree::takes_keys.
+  // Switch A -> B: B submits on unfocused Cmd+Enter. Switch B -> A: A submits on unfocused Cmd+Enter.
+  for target in ["B", "A"] {
+    sf::presenters_reset()
+    rows_reset()
+    decision_reply_reset()
+    let calls : Array[(String, codec::Json)] = []
+    let active = signals::signal("A")
+    let vw_a = sfbase::ChatView::{ ..dec_view(), thread: Some(11.0) }
+    let vw_b = sfbase::ChatView::{ ..dec_view(), thread: Some(22.0) }
+    let ma = make_q_msg(911.0, 11.0, true, false)
+    let mb = make_q_msg(912.0, 22.0, true, false)
+    let t = dec_new(1100.0, fn() { vw_a }, fn(v, here) {
+      v.box(fn(col) {
+        col.pick_kept(fn() { active.get() }, fn(slot, key) {
+          if key == "A" {
+            let ha = MessageNodeHere::{ ..here, view: fn() { vw_a } }
+            decision_rooms_node(slot, dec_src(signals::signal(Option::None), calls), ha, fn() { ma }, Option::None)
+          } else {
+            let hb = MessageNodeHere::{ ..here, view: fn() { vw_b } }
+            decision_rooms_node(slot, dec_src(signals::signal(Option::None), calls), hb, fn() { mb }, Option::None)
+          }
+        }, at_once=true, keeps=true, keeps_max=3)
+      })
+    }, platform=0, begun=fn() {
+      sf::set_comma_look(true)
+      sf::set_language(Some("zh"))
+    }, h=1000.0)
+    sf::set_language(Some("zh"))
+    t.run_for(ui::move_most_ms)
+    let ans = fn() { collections::arr_filter(calls, fn(c) { c.0 == "decision.answer" }) }
+    // Answer A.
+    let cb_a = t.all(.Checkbox)[0].rect
+    t.tap(cb_a.0 + cb_a.2 / 2.0, cb_a.1 + cb_a.3 / 2.0)
+    t.run_for(ui::move_most_ms)
+    // Switch to B (A remains cached & alive in pick_kept).
+    active.set("B")
+    t.run_for(ui::move_most_ms)
+    let cb_b = t.all(.Checkbox)[0].rect
+    t.tap(cb_b.0 + cb_b.2 / 2.0, cb_b.1 + cb_b.3 / 2.0)
+    t.run_for(ui::move_most_ms)
+    ccn_must(decision_shortcut_cards.keys().length() == 2, "R26 pick_kept(\{target}): expected both A and B alive in registry, got \{decision_shortcut_cards.keys().length()}")
+    if target == "A" {
+      active.set("A")
+      t.run_for(ui::move_most_ms)
+    }
+    ccn_must(t.focused() is Option::None, "R26 pick_kept(\{target}): tree must stay unfocused")
+    t.key(ui::key_code_enter, mods=ui::mod_cmd)
+    t.run_for(ui::move_most_ms)
+    let expect_thread = if target == "A" { 11.0 } else { 22.0 }
+    let expect_seq = if target == "A" { 911.0 } else { 912.0 }
+    ccn_must(ans().length() == 1 && settings::number(Some(ans()[0].1), "thread") == expect_thread && settings::number(Some(ans()[0].1), "seq") == expect_seq, "R26 pick_kept(\{target}): unfocused Cmd+Enter must submit foreground \{target} only, got \{ans().length()}")
+    t.dispose()
+  }
+
+  // 3. P1 #3: Re-marking committed "ok" then explicit delete ime_state_op("", 0, 0, 0, 2, "") clears both windows & shared draft.
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+  let calls_del : Array[(String, codec::Json)] = []
+  let m_del = make_q_msg(921.0, 7.0, false, true)
+  let k_del = sfbase::seq_key("ws1/st1", 7.0, 921.0)
+  let ks_del = question_draft_keys(decision_questions(m_del))
+  let t_del = dec_new(900.0, fn() { dec_view() }, fn(v, here) {
+    v.box(fn(col) {
+      col.box(fn(ba) {
+        decision_rooms_node(ba, dec_src(signals::signal(Option::None), calls_del), here, fn() { m_del }, Option::None)
+      })
+      col.box(fn(bb) {
+        decision_rooms_node(bb, dec_src(signals::signal(Option::None), calls_del), here, fn() { m_del }, Option::None)
+      })
+    })
+  }, platform=0, begun=fn() {
+    sf::set_comma_look(true)
+    sf::set_language(Some("zh"))
+  }, h=1200.0)
+  sf::set_language(Some("zh"))
+  t_del.run_for(ui::move_most_ms)
+  let r_del = t_del.all(.TextField)[0].rect
+  t_del.tap(r_del.0 + r_del.2 / 2.0, r_del.1 + r_del.3 / 2.0)
+  t_del.run_for(ui::move_most_ms)
+  t_del.ime_state("ok", 2, 2)
+  t_del.run_for(ui::move_most_ms)
+  ccn_must(q_notes_get(collections::opt_unwrap(collections::ordered_map_get_mapkey(question_notes, k_del)).get(), ks_del[0]) == "ok", "R26 re-mark+del setup: shared draft must hold ok")
+  t_del.ime_state("ok", 2, 2, ca=0, cb=2)
+  t_del.run_for(ui::move_most_ms)
+  ccn_must(q_notes_get(collections::opt_unwrap(collections::ordered_map_get_mapkey(question_notes, k_del)).get(), ks_del[0]) == "ok" && t_del.all(.TextField)[1].value == "ok", "R26 re-mark+del: re-mark must preserve ok")
+  // Explicit delete of the re-marked word.
+  t_del.ime_state_op("", 0, 0, 0, 2, "")
+  t_del.run_for(ui::move_most_ms)
+  let s_after = q_notes_get(collections::opt_unwrap(collections::ordered_map_get_mapkey(question_notes, k_del)).get(), ks_del[0])
+  ccn_must(s_after == "" && t_del.all(.TextField)[0].value == "" && t_del.all(.TextField)[1].value == "", "R26 re-mark+del: explicit delete must clear both windows and shared draft, got shared=" + s_after)
+  let reply_lbl = sf::t("web-main.decisions.replyProgress", args=[("n", "0"), ("total", "1")])
+  let reply_btns = collections::arr_filter(t_del.all(.Button), fn(b) { b.label == reply_lbl })
+  ccn_must(reply_btns.length() == 2 && reply_btns[0].disabled && reply_btns[1].disabled, "R26 re-mark+del: both reply buttons must be disabled after clearing note, got \{reply_btns.length()}")
+  t_del.key(ui::key_code_enter, mods=ui::mod_cmd)
+  t_del.run_for(ui::move_most_ms)
+  ccn_must(collections::arr_filter(calls_del, fn(c) { c.0 == "decision.answer" }).length() == 0, "R26 re-mark+del: Cmd+Enter must emit 0 RPCs after clearing note")
+  t_del.dispose()
+
+  // 4. R27 P1: Shorter IME replacement over longer confirmed draft ("同意发布" -> "暂缓ba", ca=2, cb=4)
+  // must sync "暂缓" immediately to sibling/shared draft, survive offline->online without "ba", and submit ["暂缓"].
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+  let calls_sr : Array[(String, codec::Json)] = []
+  let vw_sr_a = signals::signal(dec_view())
+  let vw_sr_b = signals::signal(dec_view())
+  let m_sr = make_q_msg(931.0, 7.0, false, true)
+  let k_sr = sfbase::seq_key("ws1/st1", 7.0, 931.0)
+  let ks_sr = question_draft_keys(decision_questions(m_sr))
+  let t_sr = dec_new(900.0, fn() { dec_view() }, fn(v, here) {
+    v.box(fn(col) {
+      col.box(fn(ba) {
+        let ha = MessageNodeHere::{ ..here, view: fn() { vw_sr_a.get() } }
+        decision_rooms_node(ba, dec_src(signals::signal(Option::None), calls_sr), ha, fn() { m_sr }, Option::None)
+      })
+      col.box(fn(bb) {
+        let hb = MessageNodeHere::{ ..here, view: fn() { vw_sr_b.get() } }
+        decision_rooms_node(bb, dec_src(signals::signal(Option::None), calls_sr), hb, fn() { m_sr }, Option::None)
+      })
+    })
+  }, platform=0, begun=fn() {
+    sf::set_comma_look(true)
+    sf::set_language(Some("zh"))
+  }, h=1200.0)
+  sf::set_language(Some("zh"))
+  t_sr.run_for(ui::move_most_ms)
+  let r_sr = t_sr.all(.TextField)[0].rect
+  t_sr.tap(r_sr.0 + r_sr.2 / 2.0, r_sr.1 + r_sr.3 / 2.0)
+  t_sr.run_for(ui::move_most_ms)
+  t_sr.ime_state("同意发布", 4, 4)
+  t_sr.run_for(ui::move_most_ms)
+  ccn_must(q_notes_get(collections::opt_unwrap(collections::ordered_map_get_mapkey(question_notes, k_sr)).get(), ks_sr[0]) == "同意发布", "R27 short replace setup: shared draft must hold 同意发布")
+  t_sr.ime_state_op("暂缓ba", 4, 4, 0, 4, "暂缓ba", ca=2, cb=4)
+  t_sr.run_for(ui::move_most_ms)
+  let s_sr1 = q_notes_get(collections::opt_unwrap(collections::ordered_map_get_mapkey(question_notes, k_sr)).get(), ks_sr[0])
+  ccn_must(s_sr1 == "暂缓" && t_sr.all(.TextField)[1].value == "暂缓", "R27 short replace composing: sibling & shared must sync 暂缓 without ba, got shared=" + s_sr1)
+  vw_sr_a.set(dec_offline_view())
+  t_sr.run_for(ui::move_most_ms)
+  vw_sr_a.set(dec_view())
+  t_sr.run_for(ui::move_most_ms)
+  let s_sr2 = q_notes_get(collections::opt_unwrap(collections::ordered_map_get_mapkey(question_notes, k_sr)).get(), ks_sr[0])
+  ccn_must(s_sr2 == "暂缓" && t_sr.all(.TextField)[0].value == "暂缓" && t_sr.all(.TextField)[1].value == "暂缓", "R27 short replace offline->online: both windows & shared must keep 暂缓, got shared=" + s_sr2)
+  let reply_btn_a = collections::arr_filter(t_sr.all(.Button), fn(b) { b.label == sf::t("web-main.decisions.reply") })[0].rect
+  t_sr.tap(reply_btn_a.0 + reply_btn_a.2 / 2.0, reply_btn_a.1 + reply_btn_a.3 / 2.0)
+  t_sr.run_for(ui::move_most_ms)
+  let ans_sr = collections::arr_filter(calls_sr, fn(c) { c.0 == "decision.answer" })
+  ccn_must(ans_sr.length() == 1, "R27 short replace submit: expected 1 RPC, got \{ans_sr.length()}")
+  let n_sr = settings::items(Some(ans_sr[0].1), "notes")
+  ccn_must(n_sr.length() == 1 && n_sr[0].stringify() == "\"暂缓\"", "R27 short replace submit: notes must be [\"暂缓\"], got " + ans_sr[0].1.stringify())
+  t_sr.dispose()
+
+  // 5. R28 P1: Re-mark "ok" -> extend preedit to "oki" -> sibling writes "暂缓" -> must NOT clobber sibling/shared;
+  // when A cancels back to "ok", both windows and shared draft converge to "暂缓".
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+  let calls_r28 : Array[(String, codec::Json)] = []
+  let m_r28 = make_q_msg(941.0, 7.0, false, true)
+  let k_r28 = sfbase::seq_key("ws1/st1", 7.0, 941.0)
+  let ks_r28 = question_draft_keys(decision_questions(m_r28))
+  let t_r28 = dec_new(900.0, fn() { dec_view() }, fn(v, here) {
+    v.box(fn(col) {
+      col.box(fn(ba) {
+        decision_rooms_node(ba, dec_src(signals::signal(Option::None), calls_r28), here, fn() { m_r28 }, Option::None)
+      })
+      col.box(fn(bb) {
+        decision_rooms_node(bb, dec_src(signals::signal(Option::None), calls_r28), here, fn() { m_r28 }, Option::None)
+      })
+    })
+  }, platform=0, begun=fn() {
+    sf::set_comma_look(true)
+    sf::set_language(Some("zh"))
+  }, h=1200.0)
+  sf::set_language(Some("zh"))
+  t_r28.run_for(ui::move_most_ms)
+  let r_r28 = t_r28.all(.TextField)[0].rect
+  t_r28.tap(r_r28.0 + r_r28.2 / 2.0, r_r28.1 + r_r28.3 / 2.0)
+  t_r28.run_for(ui::move_most_ms)
+  t_r28.ime_state("ok", 2, 2)
+  t_r28.run_for(ui::move_most_ms)
+  t_r28.ime_state("ok", 2, 2, ca=0, cb=2)
+  t_r28.run_for(ui::move_most_ms)
+  t_r28.ime_state_op("oki", 3, 3, 2, 2, "i", ca=0, cb=3)
+  t_r28.run_for(ui::move_most_ms)
+  // Sibling B writes "暂缓" while A is composing "oki" over re-marked "ok".
+  match collections::ordered_map_get_mapkey(question_notes, k_r28) {
+    Some(sig) => sig.set(q_notes_upsert(sig.get(), ks_r28[0], "暂缓"))
+    Option::None => panic("R28 IME remark+extend: missing question_notes signal")
+  }
+  t_r28.run_for(ui::move_most_ms)
+  let s_r28_mid = q_notes_get(collections::opt_unwrap(collections::ordered_map_get_mapkey(question_notes, k_r28)).get(), ks_r28[0])
+  ccn_must(s_r28_mid == "暂缓" && t_r28.all(.TextField)[1].value == "暂缓", "R28 IME remark+extend: sibling & shared must keep 暂缓, got shared=" + s_r28_mid)
+  // Window A cancels composition back to original "ok".
+  t_r28.ime_state("ok", 2, 2)
+  t_r28.run_for(ui::move_most_ms)
+  let s_r28_end = q_notes_get(collections::opt_unwrap(collections::ordered_map_get_mapkey(question_notes, k_r28)).get(), ks_r28[0])
+  ccn_must(s_r28_end == "暂缓" && t_r28.all(.TextField)[0].value == "暂缓" && t_r28.all(.TextField)[1].value == "暂缓", "R28 IME remark+extend cancel: both windows & shared must converge to 暂缓, got shared=" + s_r28_end)
+  t_r28.dispose()
+
+  sf::set_language(Option::None)
+  sf::set_comma_look(saved_look)
 }

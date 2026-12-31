@@ -411,7 +411,7 @@ test "memory-watch parity: stop_job_under_pressure kills real local and remote s
   debug_assert(local_dead, "local sleep child exited and reaped after stop_job_under_pressure_with")
 
   // 2) Remote `sleep 30` task (`remote_crit_sleep`) spawned as an independent process group (not in `jobs.active_by_job`)
-  //    -> killed via `remote_stop` (`hosts.jobs.stop` -> `on_end_group` `SIG_TERM`), exit event received & handle closed (reaped).
+  //    -> killed via `remote_stop` (`hosts.jobs.stop` -> `node.signal` `SIGTERM`), exit event received & handle closed (reaped).
   let remote_ev_id = 999901L
   let spawn_opts = station_sys::SpawnOptions::{
     program: "/bin/sh",

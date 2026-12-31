@@ -3,6 +3,7 @@ import "collections"
 import "sf"
 import "signals"
 import "ui"
+import "utf16"
 import "view"
 
 // `.mbui` primitives for `views.chat_list`: `scroll`, `lanes`, and `chat_section`.
@@ -10,13 +11,115 @@ import "view"
 // `VizChatSlot` injected on `VizWidgetStore`, silently skipping unknown or unauthorized keys.
 
 ///|
+/// A single actually-mounted card instance of the selected chat pulled live during `after_layout`.
+pub struct LaneHit {
+  pub instance_id : String
+  pub key : String
+  pub lane_id : Int
+  pub col_idx : Int
+  pub group_id : String
+  pub start : Double
+  pub end : Double
+  pub rect : () -> (Double, Double, Double, Double)
+  pub geom : () -> ((Double, Double, Double, Double), (Double, Double, Double, Double), Option[(Double, Double, Double, Double)])
+  pub title_lines : () -> Array[(Double, Double, Double, Double)]
+}
+
+///|
+/// Internal record stored in a wide `lanes` block's real mounted-card registry (keyed by `mount_id`).
+struct MountedCard {
+  instance_id : String
+  lane_id : Int
+  col_idx : Int
+  group_id : String
+  key : String
+  rect : () -> (Double, Double, Double, Double)
+  geom : () -> ((Double, Double, Double, Double), (Double, Double, Double, Double), Option[(Double, Double, Double, Double)])
+  title_lines : () -> Array[(Double, Double, Double, Double)]
+}
+
+///|
 /// Host-injected bridge allowing `.mbui` `chat_section` (and interactive `range_bar` / `svg` nodes)
 /// to look up and open authorized workspace chats without a Wasm roundtrip.
 pub struct VizChatSlot {
   pub lookup : (String) -> Option[ChatItem]
   pub open : (String) -> Unit
+  pub open_in : (String, String) -> Unit
   pub selected : () -> String
   pub version : () -> Int
+  pub reveal_x : (Double, Double) -> Unit
+  pub shared_across : () -> Bool
+  pub viewport_w : () -> Double
+  pub alloc_lane_id : () -> Int
+  pub alloc_mount_id : () -> Int
+  pub report_lane : (Int, () -> (Double, Array[LaneHit])) -> (() -> Unit)
+  pub notify_lane : () -> Unit
+  pub mut lane_prefix : String
+  pub mut lane_root_path : String
+  pub mut lane_group : String
+  pub mut card_mount : Option[(String, String, () -> (Double, Double, Double, Double), () -> ((Double, Double, Double, Double), (Double, Double, Double, Double), Option[(Double, Double, Double, Double)]), () -> Array[(Double, Double, Double, Double)]) -> (() -> Unit)]
+  pub mut clip_rects : Array[() -> (Double, Double, Double, Double)]
+}
+
+///|
+/// Captured `lanes` column context so deferred reactive branches (`when`, `show`, `grid`, `tabs`,
+/// `disclosure`, `by_room`) register cards inside the right column even after the column loop returns.
+struct VizLaneCtx {
+  lane_prefix : String
+  lane_root_path : String
+  lane_group : String
+  card_mount : Option[(String, String, () -> (Double, Double, Double, Double), () -> ((Double, Double, Double, Double), (Double, Double, Double, Double), Option[(Double, Double, Double, Double)]), () -> Array[(Double, Double, Double, Double)]) -> (() -> Unit)]
+  clip_rects : Array[() -> (Double, Double, Double, Double)]
+}
+
+fn viz_cap_lane_ctx(store : VizWidgetStore) -> Option[VizLaneCtx] {
+  match store.chat_slot {
+    Some(slot) if slot.lane_prefix != "" || slot.card_mount is Some(_) || slot.clip_rects.length() > 0 =>
+    Some(VizLaneCtx::{ lane_prefix: slot.lane_prefix, lane_root_path: slot.lane_root_path, lane_group: slot.lane_group, card_mount: slot.card_mount, clip_rects: slot.clip_rects.copy() })
+    _ => Option::None
+  }
+}
+
+fn viz_lane_ctx_with_clip(ctx : Option[VizLaneCtx], clip : () -> (Double, Double, Double, Double)) -> Option[VizLaneCtx] {
+  match ctx {
+    Some(c) => {
+      let next = c.clip_rects.copy()
+      next.push(clip)
+      Some(VizLaneCtx::{ ..c, clip_rects: next })
+    }
+    Option::None => Some(VizLaneCtx::{ lane_prefix: "", lane_root_path: "", lane_group: "", card_mount: Option::None, clip_rects: [clip] })
+  }
+}
+
+fn viz_with_lane_ctx(store : VizWidgetStore, ctx : Option[VizLaneCtx], f : () -> Unit) -> Unit {
+  match store.chat_slot {
+    Some(slot) => {
+      let prev = (slot.lane_prefix, slot.lane_root_path, slot.lane_group, slot.card_mount, slot.clip_rects)
+      match ctx {
+        Some(c) => {
+          slot.lane_prefix = c.lane_prefix
+          slot.lane_root_path = c.lane_root_path
+          slot.lane_group = c.lane_group
+          slot.card_mount = c.card_mount
+          slot.clip_rects = c.clip_rects.copy()
+        }
+        Option::None => {
+          slot.lane_prefix = ""
+          slot.lane_root_path = ""
+          slot.lane_group = ""
+          slot.card_mount = Option::None
+          slot.clip_rects = []
+        }
+      }
+      f()
+      slot.lane_prefix = prev.0
+      slot.lane_root_path = prev.1
+      slot.lane_group = prev.2
+      slot.card_mount = prev.3
+      slot.clip_rects = prev.4
+    }
+    Option::None => f()
+  }
 }
 
 ///|
@@ -47,97 +150,131 @@ fn viz_render_scroll(
       viz_render_node(inner, store, hears, children[i], path + "/sc\{i}", depth + 1, chat?=chat, in_card=in_card)
     }
   }
+  let saved_lane_ctx = viz_cap_lane_ctx(store)
   parent.by_room(loc="src/sfbase/viz_chat_list_node.pion@stillfail", fn(wrap, given) {
-    sf::style_node(wrap, fn() { ui::style(w=.Full, min_w=viz_zero_len) }, in_row=in_row, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-    let bound_w = fn() -> Double {
-      let gw = given.width()
-      if min_w > 0.0 {
-        if gw > 0.0 { sf::dmax(min_w, gw) } else { min_w }
-      } else if gw > 0.0 {
-        gw
-      } else {
-        360.0
-      }
-    }
-    let bound_h = fn() -> Double {
-      let mh = viz_json_num(obj, "maxHeight", viz_json_num(obj, "height", viz_json_num(obj, "minHeight", 0.0)))
-      if mh > 0.0 {
-        sf::dclamp(mh, 80.0, 2000.0)
-      } else {
-        match given.height() {
-          Some(gh) if gh > 0.0 => gh
-          _ => 360.0
+    viz_with_lane_ctx(store, saved_lane_ctx, fn() {
+      sf::style_node(wrap, fn() { ui::style(w=.Full, min_w=viz_zero_len) }, in_row=in_row, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+      let bound_w = fn() -> Double {
+        let gw = given.width()
+        if min_w > 0.0 {
+          if gw > 0.0 { sf::dmax(min_w, gw) } else { min_w }
+        } else if gw > 0.0 {
+          gw
+        } else {
+          360.0
         }
       }
-    }
-    if axis == "y" {
-      wrap.scrolls(view::Scroll::list(), slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(sc) {
-        render_kids(sc)
-      })
-      |> ignore
-    } else if axis == "xy" {
-      wrap.scrolls(view::Scroll::across(), slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(sx) {
-        sx.box(fn(frame) {
-          frame
-          .width(.By(fn() { Some(bound_w()) }), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-          .height(.By(fn() { Some(bound_h()) }), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-          .shrink(.Is(0.0), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-          .min_width(.Is(Some(0.0)), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-          .min_height(.Is(Some(0.0)), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-          |> ignore
-          frame.scrolls(view::Scroll::list(), slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(sy) {
-            render_kids(sy)
-          })
-          |> ignore
-        }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+      let bound_h = fn() -> Double {
+        let mh = viz_json_num(obj, "maxHeight", viz_json_num(obj, "height", viz_json_num(obj, "minHeight", 0.0)))
+        if mh > 0.0 {
+          sf::dclamp(mh, 80.0, 2000.0)
+        } else {
+          match given.height() {
+            Some(gh) if gh > 0.0 => gh
+            _ => 360.0
+          }
+        }
+      }
+      if axis == "y" {
+        let clip_ctx = viz_lane_ctx_with_clip(saved_lane_ctx, fn() { wrap.placed_window_now() })
+        wrap.scrolls(view::Scroll::new(), slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(sc) {
+          viz_with_lane_ctx(store, clip_ctx, fn() { render_kids(sc) })
+        })
         |> ignore
-      })
-      |> ignore
-    } else {
-      wrap.scrolls(view::Scroll::across(), slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(sc) {
-        sc.box(fn(frame) {
-          frame
-          .width(.By(fn() { Some(bound_w()) }), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-          .shrink(.Is(0.0), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-          .min_width(.Is(Some(0.0)), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-          .gap(.Is(8.0), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+      } else if axis == "xy" {
+        let clip_x = viz_lane_ctx_with_clip(saved_lane_ctx, fn() { wrap.placed_window_now() })
+        wrap.scrolls(view::Scroll::across(), slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(sx) {
+          sx.box(fn(frame) {
+            frame
+            .width(.By(fn() { Some(bound_w()) }), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+            .height(.By(fn() { Some(bound_h()) }), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+            .shrink(.Is(0.0), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+            .min_width(.Is(Some(0.0)), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+            .min_height(.Is(Some(0.0)), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+            |> ignore
+            let clip_xy = viz_lane_ctx_with_clip(clip_x, fn() { frame.placed_window_now() })
+            frame.scrolls(view::Scroll::new(), slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(sy) {
+              viz_with_lane_ctx(store, clip_xy, fn() { render_kids(sy) })
+            })
+            |> ignore
+          }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
           |> ignore
-          render_kids(frame)
-        }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+        })
         |> ignore
-      })
-      |> ignore
-    }
+      } else {
+        let clip_ctx = viz_lane_ctx_with_clip(saved_lane_ctx, fn() { wrap.placed_window_now() })
+        wrap.scrolls(view::Scroll::across(), slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(sc) {
+          sc.box(fn(frame) {
+            frame
+            .width(.By(fn() { Some(bound_w()) }), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+            .shrink(.Is(0.0), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+            .min_width(.Is(Some(0.0)), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+            .gap(.Is(8.0), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+            |> ignore
+            viz_with_lane_ctx(store, clip_ctx, fn() { render_kids(frame) })
+          }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+          |> ignore
+        })
+        |> ignore
+      }
+    })
   })
   |> ignore
 }
 
 ///|
-/// Whether `node` contains a `chat_section` referencing `key` (used to keep the selected card's
-/// column visible when a wide `lanes` view narrows beside a split pane).
-fn viz_node_has_chat_key(node : codec::Json, key : String, depth : Int) -> Bool {
-  if key == "" || depth > 8 {
-    return false
+/// Shared key normalization & cap for both `chat_section` rendering and `lanes` hit reporting.
+fn viz_chat_section_keys(obj : collections::OrderedMap[String, codec::Json]) -> (Array[String], Bool) {
+  let keys : Array[String] = []
+  let mut total_keys = 0
+  for rk in viz_json_arr(obj, "keys") {
+    match rk {
+      codec::Json::String(k) if k != "" => {
+        total_keys += 1
+        if keys.length() < viz_chat_section_max_keys() {
+          keys.push(k)
+        }
+      }
+      _ => ()
+    }
+  }
+  (keys, total_keys > viz_chat_section_max_keys())
+}
+
+///|
+/// Collect all actually-drawable authorized chat keys in `node` using the exact same filtering,
+/// `viz_chat_section_max_keys` truncation, and `slot.lookup` guard as `viz_render_chat_section`.
+fn viz_collect_drawable_keys(slot : VizChatSlot, node : codec::Json, depth : Int, out : Array[String]) -> Unit {
+  if depth > 8 {
+    return
   }
   match node {
     codec::Json::Object(o) => {
       if sf::lower(viz_json_str(o, "type", "")) == "chat_section" {
-        for rk in viz_json_arr(o, "keys") {
-          if rk is codec::Json::String(k) && k == key {
-            return true
+        let (keys, _) = viz_chat_section_keys(o)
+        for k in keys {
+          if (slot.lookup)(k) is Some(_) {
+            out.push(k)
           }
         }
-        return false
+        return
       }
       for ch in viz_children_of(o) {
-        if viz_node_has_chat_key(ch, key, depth + 1) {
-          return true
-        }
+        viz_collect_drawable_keys(slot, ch, depth + 1, out)
       }
-      false
     }
-    _ => false
+    _ => ()
   }
+}
+
+///|
+/// Max columns rendered by `lanes` and max keys rendered by `chat_section` (matches `plugin_proto` limits).
+fn viz_lanes_max_cols() -> Int {
+  16
+}
+
+fn viz_chat_section_max_keys() -> Int {
+  40
 }
 
 ///|
@@ -156,12 +293,19 @@ fn viz_render_lanes(
 ) -> Unit {
   let raw_cols = viz_json_arr(obj, "columns")
   let cols : Array[collections::OrderedMap[String, codec::Json]] = []
-  for item in collections::array_slice_clamp(raw_cols, 0, 16) {
+  let mut total_cols = 0
+  for item in raw_cols {
     match item {
-      codec::Json::Object(co) => cols.push(co)
+      codec::Json::Object(co) => {
+        total_cols += 1
+        if cols.length() < viz_lanes_max_cols() {
+          cols.push(co)
+        }
+      }
       _ => ()
     }
   }
+  let cols_cut = total_cols > viz_lanes_max_cols()
   if cols.length() == 0 {
     return
   }
@@ -169,8 +313,26 @@ fn viz_render_lanes(
   let gap = sf::dclamp(viz_json_num(obj, "gap", 12.0), 4.0, 32.0)
   let first_id = viz_json_str(cols[0], "id", "0")
   let col_ids : Array[String] = []
+  let col_seen : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+  let col_keys : Array[String] = []
   for idx, co in cols {
     col_ids.push(viz_json_str(co, "id", idx.to_string()))
+    let raw_id = match collections::ordered_map_get_mapkey(co, "id") {
+      Some(codec::Json::String(s)) if s != "" => "s:\{utf16::len(s)}:\{s}"
+      Some(codec::Json::String(_)) => "e:"
+      _ => "m:" + idx.to_string()
+    }
+    let ord = match collections::ordered_map_get_mapkey(col_seen, raw_id) {
+      Some(n) => n
+      Option::None => 0
+    }
+    col_seen.set(raw_id, ord + 1)
+    let col_key = match collections::ordered_map_get_mapkey(co, "id") {
+      Some(codec::Json::String(s)) if s != "" => "s:\{ord}:\{utf16::len(s)}:\{s}"
+      Some(codec::Json::String(_)) => "e:\{ord}"
+      _ => "m:\{idx}"
+    }
+    col_keys.push(col_key)
   }
   let initial = store.active_lane.untracked()
   let active = if initial != "" && col_ids.contains(initial) {
@@ -182,13 +344,16 @@ fn viz_render_lanes(
   let col_with_selected = fn() -> Option[String] {
     match store.chat_slot {
       Some(slot) => {
+        let _ = (slot.version)()
         let sel = (slot.selected)()
         if sel == "" { return Option::None }
         for idx, co in cols {
+          let drawable : Array[String] = []
           for k in viz_children_of(co) {
-            if viz_node_has_chat_key(k, sel, 0) {
-              return Some(viz_json_str(co, "id", idx.to_string()))
-            }
+            viz_collect_drawable_keys(slot, k, 0, drawable)
+          }
+          if drawable.contains(sel) {
+            return Some(col_ids[idx])
           }
         }
         Option::None
@@ -199,7 +364,7 @@ fn viz_render_lanes(
   let col_badge = fn(co : collections::OrderedMap[String, codec::Json]) -> String {
     let b = viz_json_str(co, "badge", "")
     if b != "" {
-      viz_interp(store, b)
+      b
     } else if collections::ordered_map_contains_mapkey(co, "count") {
       viz_json_int(co, "count", 0).to_string()
     } else {
@@ -219,16 +384,26 @@ fn viz_render_lanes(
     }
     head.box(fn(tw) {
       sf::style_node(tw, fn() { ui::style(w=sf::grow, min_w=viz_zero_len) }, in_row=true, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-      sf::read_words_node(tw, fn() { viz_interp(store, title) }, fn() { viz_head_words }, loc="src/sfbase/viz_chat_list_node.pion@stillfail") |> ignore
+      sf::read_words_node(tw, fn() { title }, fn() { viz_head_words }, loc="src/sfbase/viz_chat_list_node.pion@stillfail") |> ignore
     }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
     |> ignore
     if badge != "" {
       sf::pill_node(head, fn() { badge }, tone=.Neutral, read=true, loc="src/sfbase/viz_chat_list_node.pion@stillfail") |> ignore
     }
   }
+  let saved_lane_ctx = viz_cap_lane_ctx(store)
   parent.by_room(loc="src/sfbase/viz_chat_list_node.pion@stillfail", fn(holder, given) {
+    let view_w = fn() -> Double {
+      match store.chat_slot {
+        Some(slot) => {
+          let vw = (slot.viewport_w)()
+          if vw > 0.0 { vw } else { given.width() }
+        }
+        Option::None => given.width()
+      }
+    }
     let is_narrow = fn() -> Bool {
-      let w = given.width()
+      let w = view_w()
       w > 0.0 && w < viz_lanes_narrow
     }
     holder.reacts(is_narrow, fn(narrow) {
@@ -241,104 +416,230 @@ fn viz_render_lanes(
     }, at_start=true)
     sf::style_node(holder, fn() { ui::style(w=.Full, min_w=viz_zero_len) }, in_row=in_row, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
     holder.pick(is_narrow, fn(body, narrow) {
-      sf::style_node(body, fn() { ui::style(w=.Full, min_w=viz_zero_len, gap=.S2_5, justify=.JStart) }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-      if narrow {
-        // Narrow (< 720pt): scrollable capsule switcher + active column content (local signal, zero Wasm roundtrip)
-        body.box(fn(strip_wrap) {
-          strip_wrap.shrink(.Is(0.0), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-          .width(.By(fn() { Option::None }))
-          .height(.Is(Some(50.0)), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-          |> ignore
-          strip_wrap.scrolls(view::Scroll::across(), slop=ui::touch_slop(), fn(strip) {
-            sf::style_node(strip, fn() { ui::style(row=true, gap=.S1_5, pb=.S1, align=.ACenter) }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-            for idx, co in cols {
-              let cid = viz_json_str(co, "id", idx.to_string())
-              let ctitle = viz_json_str(co, "title", viz_json_str(co, "label", cid))
-              let badge = col_badge(co)
-              let on = fn() { active.get() == cid }
-              sf::action_box_node(strip, fn() { viz_interp(store, ctitle) }, fn(_) { active.set(cid) }, fn(chip) {
-                chip.ground(.By(fn() { if on() { sf::theme().p.text } else { sf::theme().p.card } }), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-                .radius(.Is(999.0), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-                .edge(.By(fn() { (1.0, if on() { sf::theme().p.text } else { sf::theme().p.line }) }), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-                .min_height(.Is(Some(44.0)), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-                .padding(.Is((14.0, 10.0, 14.0, 10.0)), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-                .row(.Is(true), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-                .gap(.Is(6.0), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-                .lines_up(.Is(Some(.Middle)), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-                |> ignore
-                sf::words_node(chip, fn() { viz_interp(store, ctitle) }, fn() {
-                  ui::text_style(size=.Ui, weight=.Medium, color=if on() { .Data(sf::theme().p.bg) } else { .Fg }, wrap=false)
-                }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-                |> ignore
-                if badge != "" {
-                  sf::words_node(chip, fn() { badge }, fn() {
-                    ui::text_style(size=.Meta, color=if on() { .Data(sf::theme().p.bg) } else { .Muted }, tabular=true, wrap=false)
+      viz_with_lane_ctx(store, saved_lane_ctx, fn() {
+        sf::style_node(body, fn() { ui::style(w=.Full, min_w=viz_zero_len, gap=.S2_5, justify=.JStart) }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+        if narrow {
+          // Narrow (< 720pt): scrollable capsule switcher + active column content (local signal, zero Wasm roundtrip)
+          body.box(fn(strip_wrap) {
+            strip_wrap.shrink(.Is(0.0), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+            .width(.By(fn() { Option::None }))
+            .height(.Is(Some(50.0)), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+            |> ignore
+            strip_wrap.scrolls(view::Scroll::across(), slop=ui::touch_slop(), fn(strip) {
+              sf::style_node(strip, fn() { ui::style(row=true, gap=.S1_5, pb=.S1, align=.ACenter) }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+              for idx, co in cols {
+                let cid = viz_json_str(co, "id", idx.to_string())
+                let ctitle = viz_json_str(co, "title", viz_json_str(co, "label", cid))
+                let badge = col_badge(co)
+                let on = fn() { active.get() == cid }
+                sf::action_box_node(strip, fn() { ctitle }, fn(_) { active.set(cid) }, fn(chip) {
+                  chip.ground(.By(fn() { if on() { sf::theme().p.text } else { sf::theme().p.card } }), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+                  .radius(.Is(999.0), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+                  .edge(.By(fn() { (1.0, if on() { sf::theme().p.text } else { sf::theme().p.line }) }), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+                  .min_height(.Is(Some(44.0)), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+                  .padding(.Is((14.0, 10.0, 14.0, 10.0)), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+                  .row(.Is(true), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+                  .gap(.Is(6.0), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+                  .lines_up(.Is(Some(.Middle)), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+                  |> ignore
+                  sf::words_node(chip, fn() { ctitle }, fn() {
+                    ui::text_style(size=.Ui, weight=.Medium, color=if on() { .Data(sf::theme().p.bg) } else { .Fg }, wrap=false)
                   }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
                   |> ignore
+                  if badge != "" {
+                    sf::words_node(chip, fn() { badge }, fn() {
+                      ui::text_style(size=.Meta, color=if on() { .Data(sf::theme().p.bg) } else { .Muted }, tabular=true, wrap=false)
+                    }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+                    |> ignore
+                  }
+                }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+                |> ignore
+              }
+            })
+            |> ignore
+          }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+          |> ignore
+          if cols_cut {
+            viz_not_all(body)
+          }
+          body.pick(fn() { active.get() }, fn(pane, cid) {
+            sf::style_node(pane, fn() { ui::style(w=.Full, gap=.S2) }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+            for idx, co in cols {
+              if viz_json_str(co, "id", idx.to_string()) == cid {
+                let kids = viz_children_of(co)
+                for let mut k = 0; k < kids.length(); k = k + 1 {
+                  viz_render_node(pane, store, hears, kids[k], path + "/ln\{idx}/k\{k}", depth + 1, chat?=chat, in_card=in_card)
+                }
+                break
+              }
+            }
+          }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+        } else {
+          // Wide (>= 720pt): paper-toned horizontal scrollable columns (no heavy outer borders).
+          // When hosted in `chat_view_host_shell` (`shared_across()`), render columns directly without a second nested
+          // `Scroll::across()` so a single kept horizontal scroll controls the entire viewport.
+          let col_w = fn() -> Double {
+            let gw = view_w()
+            let n = cols.length().to_double()
+            let share = if gw > 0.0 && n > 0.0 { (gw - gap * (n - 1.0)) / n } else { col_min_w }
+            sf::dmax(col_min_w, share)
+          }
+          let total_w = fn() -> Double {
+            let n = cols.length().to_double()
+            if n <= 0.0 { 0.0 } else { n * col_w() + (n - 1.0) * gap }
+          }
+          let shared_x = match store.chat_slot {
+            Some(slot) => (slot.shared_across)()
+            Option::None => false
+          }
+          let mounted_cards : collections::OrderedMap[Int, MountedCard] = collections::ordered_map_new()
+          let lane_id = match store.chat_slot {
+            Some(slot) if shared_x => (slot.alloc_lane_id)()
+            _ => 0
+          }
+          // Single source of truth for wide `lanes`: pull live state directly from really mounted cards.
+          let collect_lane = fn() -> (Double, Array[LaneHit]) {
+            let tw = signals::untracked(total_w)
+            let hits : Array[LaneHit] = []
+            match store.chat_slot {
+              Some(slot) => {
+                let sel = signals::untracked(slot.selected)
+                if sel == "" { return (tw, hits) }
+                let cw = signals::untracked(col_w)
+                let it = collections::ordered_map_iter_lazy(mounted_cards)
+                while true {
+                  match (it.next)() {
+                    Some((_, mc)) if mc.key == sel => {
+                      let start = 16.0 + mc.col_idx.to_double() * (cw + gap)
+                      hits.push(LaneHit::{
+                        instance_id: mc.instance_id,
+                        key: mc.key,
+                        lane_id: mc.lane_id,
+                        col_idx: mc.col_idx,
+                        group_id: mc.group_id,
+                        start,
+                        end: start + cw,
+                        rect: mc.rect,
+                        geom: mc.geom,
+                        title_lines: mc.title_lines,
+                      })
+                    }
+                    Some(_) => ()
+                    Option::None => break
+                  }
+                }
+              }
+              Option::None => ()
+            }
+            (tw, hits)
+          }
+          if shared_x {
+            match store.chat_slot {
+              Some(slot) => {
+                let drop_lane = (slot.report_lane)(lane_id, collect_lane)
+                body.reacts(total_w, fn(_) { (slot.notify_lane)() }, at_start=false)
+                body.reacts(slot.selected, fn(_) { (slot.notify_lane)() }, at_start=false)
+                body.owns(fn() {
+                  mounted_cards.clear()
+                  drop_lane()
+                })
+                |> ignore
+              }
+              Option::None => ()
+            }
+          }
+          if cols_cut {
+            viz_not_all(body)
+          }
+          let render_cols = fn(row : view::View) {
+            sf::style_node(row, fn() { ui::style(row=true, gap=sf::room_of(gap), align=.AStart, pb=.S2) }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+            if shared_x {
+              row.width(.By(fn() { Some(total_w()) }), loc="src/sfbase/viz_chat_list_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfbase/viz_chat_list_node.pion@stillfail") |> ignore
+            }
+            for idx, co in cols {
+              let kids = viz_children_of(co)
+              row.box(fn(col) {
+                col
+                .width(.By(fn() { Some(col_w()) }), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+                .shrink(.Is(0.0), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+                .gap(.Is(8.0), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+                |> ignore
+                col.box(fn(head) { render_col_head(head, co, idx) }, loc="src/sfbase/viz_chat_list_node.pion@stillfail") |> ignore
+                let col_gid = col_ids[idx]
+                let col_key = col_keys[idx]
+                let col_idx = idx
+                let col_root_path = path + "/lw\{idx}"
+                // Logical click identity prefix uses stable view-tree path + typed column key (never `/lw{idx}` or transient `lane_id`).
+                let col_prefix = "\{path}\n\{col_key}"
+                let prev_ctx = match store.chat_slot {
+                  Some(slot) if shared_x => {
+                    let p = (slot.lane_prefix, slot.lane_root_path, slot.lane_group, slot.card_mount, slot.clip_rects)
+                    slot.lane_prefix = col_prefix
+                    slot.lane_root_path = col_root_path
+                    slot.lane_group = col_gid
+                    slot.clip_rects = slot.clip_rects.copy()
+                    slot.card_mount = Some(fn(instance_id, key, rf, gf, tlf) {
+                      let mid = (slot.alloc_mount_id)()
+                      mounted_cards.set(mid, MountedCard::{ instance_id, lane_id, col_idx, group_id: col_gid, key, rect: rf, geom: gf, title_lines: tlf })
+                      (slot.notify_lane)()
+                      fn() {
+                        if collections::ordered_map_contains_mapkey(mounted_cards, mid) {
+                          mounted_cards.remove(mid)
+                          (slot.notify_lane)()
+                        }
+                      }
+                    })
+                    Some(p)
+                  }
+                  _ => Option::None
+                }
+                for let mut k = 0; k < kids.length(); k = k + 1 {
+                  viz_render_node(col, store, hears, kids[k], path + "/lw\{idx}/k\{k}", depth + 1, chat?=chat, in_card=in_card)
+                }
+                match (store.chat_slot, prev_ctx) {
+                  (Some(slot), Some((pp, pr, pg, pm, pc))) => {
+                    slot.lane_prefix = pp
+                    slot.lane_root_path = pr
+                    slot.lane_group = pg
+                    slot.card_mount = pm
+                    slot.clip_rects = pc
+                  }
+                  _ => ()
                 }
               }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
               |> ignore
             }
-          })
-          |> ignore
-        }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-        |> ignore
-        body.pick(fn() { active.get() }, fn(pane, cid) {
-          sf::style_node(pane, fn() { ui::style(w=.Full, gap=.S2) }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-          for idx, co in cols {
-            if viz_json_str(co, "id", idx.to_string()) == cid {
-              let kids = viz_children_of(co)
-              for let mut k = 0; k < kids.length(); k = k + 1 {
-                viz_render_node(pane, store, hears, kids[k], path + "/ln\{idx}/k\{k}", depth + 1, chat?=chat, in_card=in_card)
-              }
-              break
-            }
           }
-        }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-      } else {
-        // Wide (>= 720pt): paper-toned horizontal scrollable columns (no heavy outer borders)
-        body.scrolls(view::Scroll::across(), slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(row) {
-          sf::style_node(row, fn() { ui::style(row=true, gap=sf::room_of(gap), align=.AStart, pb=.S2) }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-          for idx, co in cols {
-            let kids = viz_children_of(co)
-            row.box(fn(col) {
-              col
-              .width(.By(fn() {
-                let gw = given.width()
-                let n = cols.length().to_double()
-                let share = if gw > 0.0 && n > 0.0 { (gw - gap * (n - 1.0)) / n } else { col_min_w }
-                Some(sf::dmax(col_min_w, share))
-              }), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-              .shrink(.Is(0.0), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-              .gap(.Is(8.0), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-              |> ignore
-              col.box(fn(head) { render_col_head(head, co, idx) }, loc="src/sfbase/viz_chat_list_node.pion@stillfail") |> ignore
-              for let mut k = 0; k < kids.length(); k = k + 1 {
-                viz_render_node(col, store, hears, kids[k], path + "/lw\{idx}/k\{k}", depth + 1, chat?=chat, in_card=in_card)
-              }
-            }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-            |> ignore
+          if shared_x {
+            body.box(render_cols, loc="src/sfbase/viz_chat_list_node.pion@stillfail") |> ignore
+          } else {
+            body.scrolls(view::Scroll::across(), slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), render_cols) |> ignore
           }
-        })
-        |> ignore
-      }
+        }
+      })
     }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
   })
   |> ignore
 }
 
 ///|
-/// Status indicator color for a `ChatItem`.
+/// Status indicator color for a `ChatItem`, matching core's emitted `tone` / `state_lead` values
+/// (`alert`, `wait`, `busy`, `done`).
 fn viz_chat_status_color(item : ChatItem) -> Int64 {
   let p = sf::theme().p
-  if item.tone == "ask" || item.tone == "failed" || item.state_lead == "ask" {
-    p.red
-  } else if item.tone == "busy" || item.state == "run" {
-    p.accent
-  } else if item.state_lead == "wait" {
-    p.warn_ink
-  } else {
-    p.muted
+  match item.tone {
+    "alert" => p.red
+    "wait" => p.warn_ink
+    "busy" => p.accent
+    "done" => p.green_ink
+    _ =>
+    if item.state_lead == "wait" || item.state_lead == "need" || item.state_lead == "decision" {
+      p.warn_ink
+    } else if item.state == "run" {
+      p.accent
+    } else {
+      p.muted
+    }
   }
 }
 
@@ -349,57 +650,257 @@ fn viz_render_chat_section(
   parent : view::View,
   store : VizWidgetStore,
   obj : collections::OrderedMap[String, codec::Json],
+  path : String,
   in_row : Bool,
 ) -> Unit {
   let variant = sf::lower(viz_json_str(obj, "variant", "card"))
   let empty_text = viz_json_str(obj, "emptyText", viz_json_str(obj, "empty_text", ""))
-  let raw_keys = viz_json_arr(obj, "keys")
-  let keys : Array[String] = []
-  for rk in collections::array_slice_clamp(raw_keys, 0, 40) {
-    match rk {
-      codec::Json::String(k) if k != "" => keys.push(k)
-      _ => ()
-    }
-  }
+  let (keys, keys_cut) = viz_chat_section_keys(obj)
   parent.box(fn(box) {
     sf::style_node(box, fn() { ui::style(w=.Full, gap=if variant == "chip" { .S1 } else if variant == "row" { .S1 } else { .S2 }) }, in_row=in_row, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
     match store.chat_slot {
-      Option::None =>
-      if empty_text != "" {
-        sf::read_words_node(box, fn() { viz_interp(store, empty_text) }, fn() { viz_note_words }, loc="src/sfbase/viz_chat_list_node.pion@stillfail") |> ignore
+      Option::None => {
+        if keys_cut {
+          viz_not_all(box)
+        }
+        if empty_text != "" {
+          sf::read_words_node(box, fn() { empty_text }, fn() { viz_note_words }, loc="src/sfbase/viz_chat_list_node.pion@stillfail") |> ignore
+        }
       }
-      Some(slot) =>
-      box.pick(fn() { (slot.version)() }, fn(list_box, _ver) {
-        sf::style_node(list_box, fn() { ui::style(w=.Full, gap=if variant == "chip" || variant == "row" { .S1 } else { .S2 }) }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-        let mut drawn = 0
-        for k in keys {
-          match (slot.lookup)(k) {
-            Option::None => ()
-            Some(item) => {
-              drawn += 1
-              let key = k
-              let selected = fn() { (slot.selected)() == key }
-              if variant == "chip" {
-                viz_render_chat_chip(list_box, item, selected, fn() { (slot.open)(key) })
-              } else if variant == "row" {
-                viz_render_chat_row(list_box, item, selected, fn() { (slot.open)(key) })
-              } else {
-                viz_render_chat_card(list_box, item, selected, fn() { (slot.open)(key) })
+      Some(slot) => {
+        let cap_prefix = slot.lane_prefix
+        let cap_root_path = slot.lane_root_path
+        let cap_mount = slot.card_mount
+        let cap_clips = slot.clip_rects.copy()
+        let rel_path = if cap_root_path != "" && (path == cap_root_path || path.starts_with(cap_root_path + "/")) {
+          utf16::exact_view(path, start=utf16::len(cap_root_path))
+        } else {
+          path
+        }
+        box.pick(fn() { (slot.version)() }, fn(list_box, _ver) {
+          sf::style_node(list_box, fn() { ui::style(w=.Full, gap=if variant == "chip" || variant == "row" { .S1 } else { .S2 }) }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+          if keys_cut {
+            viz_not_all(list_box)
+          }
+          let mut drawn = 0
+          let seen_keys : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+          for k in keys {
+            match (slot.lookup)(k) {
+              Option::None => ()
+              Some(item) => {
+                drawn += 1
+                let key_ord = match collections::ordered_map_get_mapkey(seen_keys, k) {
+                  Some(n) => n
+                  Option::None => 0
+                }
+                seen_keys.set(k, key_ord + 1)
+                let key = k
+                // Logical identity depends only on stable container path, typed column key, column-relative
+                // section path, key, and same-key occurrence index (unaffected by column reorders or rows above).
+                let instance_id = if cap_prefix != "" { "\{cap_prefix}\n\{rel_path}\n\{key}\n\{key_ord}" } else { "" }
+                let selected = fn() { (slot.selected)() == key }
+                let on_open = fn() {
+                  if instance_id != "" {
+                    (slot.open_in)(instance_id, key)
+                  } else {
+                    (slot.open)(key)
+                  }
+                }
+                let title_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+                let title_text = if item.title != "" { item.title } else { item.id }
+                let title_style = fn() -> ui::TextStyle {
+                  if variant == "chip" {
+                    ui::text_style(size=.Meta, weight=if item.unread { .Semibold } else { .Normal }, color=.Fg, wrap=false)
+                  } else if variant == "row" {
+                    ui::text_style(size=.Ui, weight=if item.unread { .Semibold } else { .Normal }, color=.Fg, wrap=false)
+                  } else {
+                    ui::text_style(size=.Body, weight=if item.unread { .Semibold } else { .Medium }, color=.Fg, wrap=true)
+                  }
+                }
+                let title_layout_at = fn(wv : view::View) -> ((Double, Double, Double, Double), Array[(Double, Double, Double, Double)]) {
+                  let runs = ui::words_drawn_runs(wv)
+                  if runs.is_empty() {
+                    return ((0.0, 0.0, 0.0, 0.0), [])
+                  }
+                  let (_, _, ww, _) = wv.placed_window_raw()
+                  let single_ellip = variant != "card"
+                  let trimmed_title = if single_ellip { viz_trim_blank_edges(title_text) } else { "" }
+                  let lines : Array[(Double, Double, Double, Double)] = []
+                  for r in runs {
+                    // Single-line `allow_ellipsis=true` synthesizes a trailing `…` that is not title text;
+                    // strip it so dots-only rows or scrolling to `…` alone never count as readable.
+                    let has_dots = single_ellip && r.text.ends_with("\u{2026}") && viz_trim_blank_edges(r.text) != trimmed_title
+                    let body = if has_dots { utf16::substr(r.text, start=0, end=utf16::len(r.text) - 1) } else { r.text }
+                    if !viz_has_real_cu(body) {
+                      continue
+                    }
+                    let rx0 = r.x0
+                    let mut rx1 = r.x1
+                    if has_dots {
+                      let look = signals::untracked(fn() { ui::style_words(title_style()) })
+                      let scale = wv.tree.words_scale_of(wv.id())
+                      let dots_w = ui::host_words_measure("\u{2026}", look, -1.0, scale).0
+                      if dots_w > 0.0 {
+                        rx1 = rx1 - dots_w
+                      }
+                    } else if !single_ellip && rx1 - rx0 > ww + 1.0 {
+                      // Wrapped card narrower than a single grapheme overflows its own box; do not count it as readable.
+                      continue
+                    }
+                    if rx1 > rx0 && r.bottom > r.top {
+                      lines.push((rx0, r.top, rx1 - rx0, r.bottom - r.top))
+                    }
+                  }
+                  if lines.is_empty() {
+                    return ((0.0, 0.0, 0.0, 0.0), [])
+                  }
+                  let mut bx0 = lines[0].0
+                  let mut by0 = lines[0].1
+                  let mut bx1 = lines[0].0 + lines[0].2
+                  let mut by1 = lines[0].1 + lines[0].3
+                  for ln in lines {
+                    if ln.0 < bx0 { bx0 = ln.0 }
+                    if ln.1 < by0 { by0 = ln.1 }
+                    if ln.0 + ln.2 > bx1 { bx1 = ln.0 + ln.2 }
+                    if ln.1 + ln.3 > by1 { by1 = ln.1 + ln.3 }
+                  }
+                  ((bx0, by0, bx1 - bx0, by1 - by0), lines)
+                }
+                let on_card = fn(card : view::View) {
+                  match cap_mount {
+                    Some(reg) => {
+                      let last_title_lines : signals::Ref[Array[(Double, Double, Double, Double)]] = signals::ref_new([])
+                      // Sample raw card rect, authoritative Invar `words_drawn_runs` per-line title rects (keeping
+                      // flex-grow layout untouched), and intersected inner `scroll` clip rect once.
+                      // Ranking lives in `chat_view_shell.pion`.
+                      let card_geom = fn() -> ((Double, Double, Double, Double), (Double, Double, Double, Double), Option[(Double, Double, Double, Double)]) {
+                        let c = card.placed_window_raw()
+                        let (t, tlines) = match title_ref.v {
+                          Some(wv) => title_layout_at(wv)
+                          Option::None => ((0.0, 0.0, 0.0, 0.0), [])
+                        }
+                        last_title_lines.v = tlines
+                        let mut has_clip = false
+                        let mut kx0 = 0.0
+                        let mut ky0 = 0.0
+                        let mut kx1 = 0.0
+                        let mut ky1 = 0.0
+                        for clip_fn in cap_clips {
+                          let (kx, ky, kw, kh) = clip_fn()
+                          if kw > 0.0 && kh > 0.0 {
+                            if !has_clip {
+                              kx0 = kx
+                              ky0 = ky
+                              kx1 = kx + kw
+                              ky1 = ky + kh
+                              has_clip = true
+                            } else {
+                              if kx > kx0 { kx0 = kx }
+                              if ky > ky0 { ky0 = ky }
+                              if kx + kw < kx1 { kx1 = kx + kw }
+                              if ky + kh < ky1 { ky1 = ky + kh }
+                            }
+                          }
+                        }
+                        let clip_opt = if !has_clip {
+                          Option::None
+                        } else if kx1 <= kx0 || ky1 <= ky0 {
+                          Some((-1.0, -1.0, -1.0, -1.0))
+                        } else {
+                          Some((kx0, ky0, kx1, ky1))
+                        }
+                        (c, t, clip_opt)
+                      }
+                      let card_rect = fn() -> (Double, Double, Double, Double) {
+                        let (c_box, _, clip_opt) = card_geom()
+                        let (cx, cy, cw, ch) = c_box
+                        if cw <= 0.0 || ch <= 0.0 {
+                          return (cx, cy, cw, ch)
+                        }
+                        match clip_opt {
+                          Option::None => (cx, cy, cw, ch)
+                          Some((kx0, ky0, kx1, ky1)) => {
+                            if kx1 <= kx0 || ky1 <= ky0 {
+                              return (-1.0, -1.0, -1.0, -1.0)
+                            }
+                            let ix0 = sf::dmax(cx, kx0)
+                            let iy0 = sf::dmax(cy, ky0)
+                            let ix1 = sf::dmin(cx + cw, kx1)
+                            let iy1 = sf::dmin(cy + ch, ky1)
+                            if ix1 <= ix0 || iy1 <= iy0 {
+                              (-1.0, -1.0, -1.0, -1.0)
+                            } else {
+                              (ix0, iy0, ix1 - ix0, iy1 - iy0)
+                            }
+                          }
+                        }
+                      }
+                      let drop_r = reg(instance_id, key, card_rect, card_geom, fn() { last_title_lines.v })
+                      card.owns(drop_r) |> ignore
+                    }
+                    Option::None => ()
+                  }
+                }
+                if variant == "chip" {
+                  viz_render_chat_chip(list_box, item, title_text, title_style, selected, on_open, on_card, title_ref)
+                } else if variant == "row" {
+                  viz_render_chat_row(list_box, item, title_text, title_style, selected, on_open, on_card, title_ref)
+                } else {
+                  viz_render_chat_card(list_box, item, title_text, title_style, selected, on_open, on_card, title_ref)
+                }
               }
             }
           }
-        }
-        if drawn == 0 && empty_text != "" {
-          sf::read_words_node(list_box, fn() { viz_interp(store, empty_text) }, fn() { viz_note_words }, loc="src/sfbase/viz_chat_list_node.pion@stillfail") |> ignore
-        }
-      }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+          if drawn == 0 && empty_text != "" {
+            sf::read_words_node(list_box, fn() { empty_text }, fn() { viz_note_words }, loc="src/sfbase/viz_chat_list_node.pion@stillfail") |> ignore
+          }
+        }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+      }
     }
   }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
   |> ignore
 }
 
-fn viz_render_chat_card(parent : view::View, item : ChatItem, selected : () -> Bool, on_open : () -> Unit) -> Unit {
+fn viz_is_blank_cu(cu : Int) -> Bool {
+  cu <= 32 ||
+  cu == 0xA0 ||
+  cu == 0x00AD ||
+  cu == 0x1680 ||
+  (cu >= 0x2000 && cu <= 0x200F) ||
+  (cu >= 0x2028 && cu <= 0x202F) ||
+  (cu >= 0x205F && cu <= 0x206F) ||
+  cu == 0x3000 ||
+  cu == 0xFEFF
+}
+
+fn viz_has_real_cu(s : String) -> Bool {
+  let n = utf16::len(s)
+  let mut i = 0
+  while i < n {
+    if !viz_is_blank_cu(utf16::code_unit_at(s, i).to_int()) {
+      return true
+    }
+    i += 1
+  }
+  false
+}
+
+fn viz_trim_blank_edges(s : String) -> String {
+  let n = utf16::len(s)
+  let mut a = 0
+  while a < n && viz_is_blank_cu(utf16::code_unit_at(s, a).to_int()) {
+    a += 1
+  }
+  let mut b = n
+  while b > a && viz_is_blank_cu(utf16::code_unit_at(s, b - 1).to_int()) {
+    b -= 1
+  }
+  if a == 0 && b == n { s } else { utf16::substr(s, start=a, end=b) }
+}
+
+fn viz_render_chat_card(parent : view::View, item : ChatItem, title_text : String, title_style : () -> ui::TextStyle, selected : () -> Bool, on_open : () -> Unit, on_card : (view::View) -> Unit, title_ref : signals::Ref[Option[view::View]]) -> Unit {
   sf::action_box_node(parent, fn() { item.title }, fn(_) { on_open() }, fn(card) {
+    on_card(card)
     card
     .width(.By(fn() { Option::None }))
     .ground(.By(fn() {
@@ -428,10 +929,8 @@ fn viz_render_chat_card(parent : view::View, item : ChatItem, selected : () -> B
       |> ignore
       top.box(fn(tw) {
         sf::style_node(tw, fn() { ui::style(w=sf::grow, min_w=viz_zero_len) }, in_row=true, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-        sf::words_node(tw, fn() { if item.title != "" { item.title } else { item.id } }, fn() {
-          ui::text_style(size=.Body, weight=if item.unread { .Semibold } else { .Medium }, color=.Fg, wrap=true)
-        }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-        |> ignore
+        let wv = sf::words_node(tw, fn() { title_text }, title_style, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+        title_ref.v = Some(wv)
       }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
       |> ignore
       if item.pinned == Some(true) {
@@ -474,8 +973,9 @@ fn viz_render_chat_card(parent : view::View, item : ChatItem, selected : () -> B
   |> ignore
 }
 
-fn viz_render_chat_row(parent : view::View, item : ChatItem, selected : () -> Bool, on_open : () -> Unit) -> Unit {
+fn viz_render_chat_row(parent : view::View, item : ChatItem, title_text : String, title_style : () -> ui::TextStyle, selected : () -> Bool, on_open : () -> Unit, on_card : (view::View) -> Unit, title_ref : signals::Ref[Option[view::View]]) -> Unit {
   sf::action_box_node(parent, fn() { item.title }, fn(_) { on_open() }, fn(row) {
+    on_card(row)
     row
     .ground(.By(fn() {
       let p = sf::theme().p
@@ -498,10 +998,8 @@ fn viz_render_chat_row(parent : view::View, item : ChatItem, selected : () -> Bo
     |> ignore
     row.box(fn(tw) {
       sf::style_node(tw, fn() { ui::style(w=sf::grow, min_w=viz_zero_len) }, in_row=true, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-      sf::words_node(tw, fn() { if item.title != "" { item.title } else { item.id } }, fn() {
-        ui::text_style(size=.Ui, weight=if item.unread { .Semibold } else { .Normal }, color=.Fg, wrap=false)
-      }, loc="src/sfbase/viz_chat_list_node.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-      |> ignore
+      let wv = sf::words_node(tw, fn() { title_text }, title_style, loc="src/sfbase/viz_chat_list_node.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+      title_ref.v = Some(wv)
     }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
     |> ignore
     if item.pinned == Some(true) {
@@ -514,8 +1012,9 @@ fn viz_render_chat_row(parent : view::View, item : ChatItem, selected : () -> Bo
   |> ignore
 }
 
-fn viz_render_chat_chip(parent : view::View, item : ChatItem, selected : () -> Bool, on_open : () -> Unit) -> Unit {
+fn viz_render_chat_chip(parent : view::View, item : ChatItem, title_text : String, title_style : () -> ui::TextStyle, selected : () -> Bool, on_open : () -> Unit, on_card : (view::View) -> Unit, title_ref : signals::Ref[Option[view::View]]) -> Unit {
   sf::action_box_node(parent, fn() { item.title }, fn(_) { on_open() }, fn(chip) {
+    on_card(chip)
     chip
     .ground(.By(fn() {
       let p = sf::theme().p
@@ -538,10 +1037,8 @@ fn viz_render_chat_chip(parent : view::View, item : ChatItem, selected : () -> B
     |> ignore
     chip.box(fn(tw) {
       sf::style_node(tw, fn() { ui::style(w=sf::grow, min_w=viz_zero_len) }, in_row=true, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-      sf::words_node(tw, fn() { if item.title != "" { item.title } else { item.id } }, fn() {
-        ui::text_style(size=.Meta, weight=if item.unread { .Semibold } else { .Normal }, color=.Fg, wrap=false)
-      }, loc="src/sfbase/viz_chat_list_node.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-      |> ignore
+      let wv = sf::words_node(tw, fn() { title_text }, title_style, loc="src/sfbase/viz_chat_list_node.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+      title_ref.v = Some(wv)
     }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
     |> ignore
   }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")

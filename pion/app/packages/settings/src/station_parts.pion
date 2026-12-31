@@ -42,9 +42,8 @@ pub fn station_console_managed(s : Option[codec::Json]) -> Bool {
 }
 
 ///|
-/// A moment (ms since 1970) as Android's short date and time say it in Chinese (DateFormat.SHORT, SHORT: 2026/9/21
-/// 22:13), in the device's local time.
-pub fn short_date_time(ms : Double) -> String {
+/// A moment (ms since 1970) on the device's own clock: its year, month, day, hour and minute.
+pub fn local_clock(ms : Double) -> (Int, Int, Int, Int, Int) {
   let day_ms = 86400000.0
   let local_ms = ms + ui::utc_offset_min(ms).to_double() * 60000.0
   let days = (local_ms / day_ms).floor()
@@ -59,8 +58,21 @@ pub fn short_date_time(ms : Double) -> String {
   let d = doy - (153 * mp + 2) / 5 + 1
   let m = if mp < 10 { mp + 3 } else { mp - 9 }
   let y = yoe + era * 400 + (if m <= 2 { 1 } else { 0 })
-  let two = fn(n : Int) { if n < 10 { "0" + n.to_string() } else { n.to_string() } }
-  "\{y}/\{m}/\{d} \{two(minutes / 60)}:\{two(minutes % 60)}"
+  (y, m, d, minutes / 60, minutes % 60)
+}
+
+///|
+/// `n` in two figures, as a clock says it (07).
+pub fn two_figures(n : Int) -> String {
+  if n < 10 { "0" + n.to_string() } else { n.to_string() }
+}
+
+///|
+/// A moment (ms since 1970) as Android's short date and time say it in Chinese (DateFormat.SHORT, SHORT: 2026/9/21
+/// 22:13), in the device's local time.
+pub fn short_date_time(ms : Double) -> String {
+  let (y, m, d, hour, minute) = local_clock(ms)
+  "\{y}/\{m}/\{d} \{two_figures(hour)}:\{two_figures(minute)}"
 }
 
 ///|

@@ -167,17 +167,18 @@ fn rp_open(s : (String, Double, Double, Int), v : sfbase::ChatView) -> (ui::Test
 }
 
 ///|
-test "a notice at a chat's list's foot, opened and shut, its time coming and going under it: no glyph of the last two rows drawn cut from the press to rest, nothing over or under it moved a step, on 小屏 and 大屏" {
+test "a notice at a chat's list's foot, opened and shut, what failed coming and going under it: no glyph of the last two rows drawn cut from the press to rest, nothing over or under it moved a step, on 小屏 and 大屏" {
   for s in [body_screens()[0], body_screens()[2]] {
     let words = "Willow 的 codex 这一轮超时了，已经停下"
-    let m : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x402A000000000000UL.reinterpret_as_int64()), Option::None)), ("thread", codec::Json::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)), ("ts", codec::Json::String("ts13")), ("authorKind", codec::Json::String("ember")), ("system", codec::Json::True), ("author", codec::Json::String("still.fail")), ("text", codec::Json::String(words)), ("by", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("still.fail"))]))), ("notice", codec::Json::Object(collections::ordered_map_from_array([("failed", codec::Json::False), ("words", codec::Json::String(words)), ("md", codec::Json::Array([codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::Array([codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number((utf16::len(words)).to_double(), Option::None)])])])]))]))), ("createdAt", codec::Json::Number(Double::from_bits(0x402A000000000000UL.reinterpret_as_int64()), Option::None)), ("time", sffixture::ago("1 分钟前", "2026-11-11 21:07"))]))
+    let why = "Error: request timed out after 600s"
+    let m : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x402A000000000000UL.reinterpret_as_int64()), Option::None)), ("thread", codec::Json::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)), ("ts", codec::Json::String("ts13")), ("authorKind", codec::Json::String("ember")), ("system", codec::Json::True), ("author", codec::Json::String("still.fail")), ("text", codec::Json::String(words)), ("by", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("still.fail"))]))), ("notice", codec::Json::Object(collections::ordered_map_from_array([("failed", codec::Json::False), ("words", codec::Json::String(words)), ("detail", codec::Json::String(why)), ("md", codec::Json::Array([codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::Array([codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number((utf16::len(words)).to_double(), Option::None)])])])]))]))), ("createdAt", codec::Json::Number(Double::from_bits(0x402A000000000000UL.reinterpret_as_int64()), Option::None)), ("time", sffixture::ago("1 分钟前", "2026-11-11 21:07"))]))
     let (t, _, _) = rp_open(s, rp_view(m))
     match t.rect_of(words) {
       Some((x, y, _, h)) => {
 
-        // (the notice's words, the message over it, its time under it)
-        let steady = [words, "第12条：列表的高度量过一次就记住", "1 分钟前"]
-        let (cut, shown, step) = rp_looks(t, words, "1 分钟前", 800.0, fn() { t.tap(x + 2.0, y + h / 2.0) }, steady=steady)
+        // (the notice's words, the message over it, what failed under it)
+        let steady = [words, "第12条：列表的高度量过一次就记住", why]
+        let (cut, shown, step) = rp_looks(t, words, why, 800.0, fn() { t.tap(x + 2.0, y + h / 2.0) }, steady=steady)
         match cut {
           Some(w) => { panic("abort: fail at chat_row_parts_wbtest.mbt:185: \{s.0}, opened: \{w}") }
           Option::None => ()
@@ -186,11 +187,11 @@ test "a notice at a chat's list's foot, opened and shut, its time coming and goi
           Some(w) => { panic("abort: fail at chat_row_parts_wbtest.mbt:189: \{s.0}, opened: \{w}") }
           Option::None => ()
         }
-        if !(shown) { panic("assertion failed at chat_row_parts_wbtest.mbt:192: \{s.0}: its time not shown once opened") }
+        if !(shown) { panic("assertion failed at chat_row_parts_wbtest.mbt:192: \{s.0}: what failed not shown once opened") }
         match t.rect_of(words) {
           Some((x, y, _, h)) => {
 
-            let (cut, shown, step) = rp_looks(t, words, "1 分钟前", 800.0, fn() { t.tap(x + 2.0, y + h / 2.0) }, steady=steady)
+            let (cut, shown, step) = rp_looks(t, words, why, 800.0, fn() { t.tap(x + 2.0, y + h / 2.0) }, steady=steady)
             match cut {
               Some(w) => { panic("abort: fail at chat_row_parts_wbtest.mbt:196: \{s.0}, shut: \{w}") }
               Option::None => ()
@@ -199,7 +200,7 @@ test "a notice at a chat's list's foot, opened and shut, its time coming and goi
               Some(w) => { panic("abort: fail at chat_row_parts_wbtest.mbt:200: \{s.0}, shut: \{w}") }
               Option::None => ()
             }
-            if shown { panic("assertion failed at chat_row_parts_wbtest.mbt:203: \{s.0}: its time still shown once shut") }
+            if shown { panic("assertion failed at chat_row_parts_wbtest.mbt:203: \{s.0}: what failed still shown once shut") }
           }
           _ => { { panic("abort: fail at chat_row_parts_wbtest.mbt:193: \{s.0}: the notice not drawn opened") } }
         }

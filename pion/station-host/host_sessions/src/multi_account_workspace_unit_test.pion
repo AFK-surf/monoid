@@ -138,8 +138,12 @@ test "workspace_profile_refusal_code precedence, repick noProfileLent, and post_
   )
   post_run_switch_notice(None, db, dir, "s-sw", "claude", "cc", "first", "claude", "cc2", "second", 100L)
   post_run_switch_notice(None, db, dir, "s-sw", "claude", "cc2", "second", "codex", "cx", "codex-acct", 200L)
+  // (one that a person chose has a code of its own: every chat shows it)
+  let run = RunShown::{ ..RunShown::empty(), runtime: "claude", profile: "cc", account: Some("first") }
+  post_run_changed_notice(None, db, dir, "s-sw", run, RunShown::{ ..run, profile: "cc2", account: Some("second") }, 300L)
   let rows = match db.all("SELECT text, notice, change FROM entries WHERE thread=1 ORDER BY n ASC", []) { Ok(r) => r; Err(e) => panic(e.message) }
-  debug_assert(rows.length() == 2, "2 switch notices recorded")
+  debug_assert(rows.length() == 3, "3 switch notices recorded")
+  debug_assert(text_column(rows[2], "notice").contains("station.notice.accountChosen"), "a chosen account is accountChosen")
   debug_assert(text_column(rows[0], "notice").contains("station.notice.runAccountChanged"), "same-rt is runAccountChanged")
   debug_assert(text_column(rows[1], "notice").contains("station.notice.runChanged"), "cross-rt is runChanged")
   let ch = text_column(rows[1], "change")

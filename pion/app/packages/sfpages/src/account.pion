@@ -1079,19 +1079,7 @@ fn billing_money(cents : Int, currency : String) -> String {
 /// Formats a Unix timestamp (seconds) as a local calendar date (`YYYY/M/D`).
 fn billing_date(sec : Double) -> String {
   if sec <= 0.0 { return "" }
-  let ms = sec * 1000.0
-  let day_ms = 86400000.0
-  let local_ms = ms + ui::utc_offset_min(ms).to_double() * 60000.0
-  let days = (local_ms / day_ms).floor()
-  let z = days.to_int() + 719468
-  let era = (if z >= 0 { z } else { z - 146096 }) / 146097
-  let doe = z - era * 146097
-  let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
-  let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
-  let mp = (5 * doy + 2) / 153
-  let d = doy - (153 * mp + 2) / 5 + 1
-  let m = if mp < 10 { mp + 3 } else { mp - 9 }
-  let y = yoe + era * 400 + (if m <= 2 { 1 } else { 0 })
+  let (y, m, d, _, _) = settings::local_clock(sec * 1000.0)
   "\{y}/\{m}/\{d}"
 }
 

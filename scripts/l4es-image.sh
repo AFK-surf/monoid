@@ -7,11 +7,11 @@
 # Needs Linux (root, or sudo), curl, zstd, erofs-utils 1.8 or later (fsck.erofs with --xattrs: Debian 13's, not Ubuntu
 # 24.04's 1.7), cryptsetup's veritysetup, and mmdebstrap for the images made from Debian.
 
-# L4ES's standard x86_64 image l4es-debian-aaa7192-r7 (AFK-surf/l4h-sandbox publish-image.yml): the sha256 of the
+# L4ES's standard x86_64 image l4es-debian-25466f8-r32 (AFK-surf/l4h-sandbox publish-image.yml): the sha256 of the
 # published file, and the data blocks before its verity tree. It carries systemd, OpenSSH, sudo, curl, fuse3 and the
 # pinned juicefs that persistent volumes need (§27.3, §35).
-L4ES_BASE_SHA256=5fd3e38decf22e237c9f3f0545da74b4f3c3829b04e7a996d1fc9926a4d51154
-L4ES_BASE_DATA_BLOCKS=289038
+L4ES_BASE_SHA256=93f2deb636ef2a11a017304012e2f6af887b0fbff567ced5555b476c2b653ea7
+L4ES_BASE_DATA_BLOCKS=299202
 
 sudo=sudo
 [ "$(id -u)" -ne 0 ] || sudo=

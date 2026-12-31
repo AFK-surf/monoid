@@ -61,16 +61,17 @@ fn merge_edits(entry : base_codec::Json, edits : Array[base_codec::Json], old : 
   let mut text = j_str(entry, "text")
   for e in edits {
     let words = j_opt_str_any(e, "text")
+    let text_changed = base_codec::json_get(e, "textChanged") is Some(base_codec::Json::Bool(true))
     match base_codec::json_get(e, "card") {
       Some(base_codec::Json::Obj(card)) => {
         base_codec::json_obj_set(fields, "card", base_codec::json_obj(card))
-        if words.unwrap_or("") == text { continue }
+        if words.unwrap_or("") == text && !text_changed { continue }
       }
       _ => ()
     }
     match words {
       Some(next) => {
-        if next != text {
+        if next != text || text_changed {
           base_codec::json_obj_set(fields, "editedAt", base_codec::json_get(e, "at").unwrap_or(base_codec::json_null()))
           base_codec::json_obj_set(fields, "noticeCode", base_codec::json_get(e, "noticeCode").unwrap_or(base_codec::json_null()))
           text = next

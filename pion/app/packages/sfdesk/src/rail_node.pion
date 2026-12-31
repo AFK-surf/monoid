@@ -22,8 +22,8 @@ import "view"
 //   - at its foot what comes and goes (rail_transfers_node), the workspaces kept on the rail and the switcher for the list
 //     of them all (rail_workspaces_node), and settings.
 //
-// What opens from it stays the old frame's (rail_overlays): the rail's menu beside the place it was asked on, where that
-// was as it was asked (rail_menu_from); 待处理's panel beside the bell, the workspaces' list beside the workspace's key and the list
+// What opens from it stays the old frame's (rail_overlays): the rail's menu beside the place it was asked on, or beside
+// the pointer on empty rail space (rail_menu_at_point); 待处理's panel beside the bell, the workspaces' list beside the workspace's key and the list
 // of what comes and goes beside its key, each where it was as it was pressed.
 
 ///|
@@ -125,15 +125,13 @@ fn rail_place_at(place : String) -> Option[(Double, Double, Double, Double)] {
 }
 
 ///|
-/// rail_place_at's for the rail's menu asked on the rail itself: beside its first place.
-fn rail_menu_from(place : String, src : sfbase::Source) -> Option[(Double, Double, Double, Double)] {
-  if place != "" {
-    return rail_place_at(place)
-  }
-  match sfbase::workspace_in_view(src).0 {
-    Some(w) => rail_place_at(collections::arr_get(rail_items(src, w.id), 0).unwrap_or(""))
-    Option::None => Option::None
-  }
+/// Anchor for the rail's menu asked on empty space in the rail at pointer `m`: horizontally aligned with the rail's
+/// keys, vertically at `m.wy`.
+fn rail_menu_at_point(r : view::View, at : () -> RailAt, m : view::Menu) -> (Double, Double, Double, Double) {
+  let (rx, _, rw, _) = r.placed_window_now()
+  let a = signals::untracked(at)
+  let aw = sf::dmin(rail_item_side, sf::dmax(0.0, rw - a.pl))
+  (rx + a.pl, m.wy, aw, 0.0)
 }
 
 ///|
@@ -180,12 +178,6 @@ fn rail_node(n : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () 
       (a.pl, a.pt, 0.0, a.pb)
     }), loc="src/sfdesk/rail_node.pion@stillfail")
     .gap(.Is(rail_gap), loc="src/sfdesk/rail_node.pion@stillfail")
-    // (its menu asked of the rail itself: beside its first place)
-    .on_menu(fn(_) {
-      if wide.rail_menu.untracked() is Option::None {
-        wide.rail_menu.set(Some(("", rail_menu_from("", src))))
-      }
-    })
     |> ignore
     // its top row the window's title bar (the macOS app's buttons in it) across all of it, its padding too; not in the
     // closed bar (what is pressed there its places')
@@ -240,7 +232,10 @@ fn rail_node(n : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () 
     // the places, giving way and scrolling where the window is short (their marks reaching into the rail's margin)
     let places = view::Scroll::new()
     r.box(fn(cap) {
-      cap.margin(.Is((-rail_ground_in, 0.0, -rail_ground_in, 0.0)), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
+      cap
+      .margin(.Is((-rail_ground_in, 0.0, -rail_ground_in, 0.0)), loc="src/sfdesk/rail_node.pion@stillfail")
+      .on_menu(fn(m) { wide.rail_menu.set(Some(("", Some(rail_menu_at_point(r, at, m))))) })
+      |> ignore
       cap.scrolls(places, fn(body) {
         body.box(fn(col) {
           sf::style_node(col, fn() { rail_places_col() }, loc="src/sfdesk/rail_node.pion@stillfail")
@@ -330,7 +325,13 @@ fn rail_node(n : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () 
       )
       |> ignore
     }, loc="src/sfdesk/rail_node.pion@stillfail")
-    r.box(fn(g) { g.grow(.Is(1.0), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore }, loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
+    r.box(fn(g) {
+      g
+      .grow(.Is(1.0), loc="src/sfdesk/rail_node.pion@stillfail")
+      .on_menu(fn(m) { wide.rail_menu.set(Some(("", Some(rail_menu_at_point(r, at, m))))) })
+      |> ignore
+    }, loc="src/sfdesk/rail_node.pion@stillfail")
+    |> ignore
     // what comes and goes (transfers.mbt), over the workspaces
     rail_transfers_node(r, src, tips, at, under?=under, glass?=rail_glass)
     // app & station updates (brand.mbt), over the workspace beside transfers
@@ -461,11 +462,9 @@ fn rail_global_attention_node(parent : view::View, src : sfbase::Source, tips : 
         rail_count_hung_node(m, at, fn() { tone_m.get() }, fn() { count_m.get() }, under?=under, glass?=glass)
       }, loc="src/sfdesk/rail_node.pion@stillfail")
     })
-    // right clicked, the rail's own menu (nothing of 待处理 to take out), beside its first place
+    // right clicked, the rail's own menu (nothing of 待处理 to take out), beside the bell
     key.on_menu(fn(_) {
-      if wide.rail_menu.untracked() is Option::None {
-        wide.rail_menu.set(Some(("", rail_menu_from("", src))))
-      }
+      wide.rail_menu.set(Some(("", Some(item.placed_window_now()))))
     })
     |> ignore
   }, loc="src/sfdesk/rail_node.pion@stillfail")

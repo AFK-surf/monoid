@@ -96,7 +96,7 @@ test "remote win drain: start_stop_grace skips bare-PID probe when still_settlin
   ds_rm_rf(root)
 }
 
-test "remote win drain: kill spy proves handle_ended_pgids blocks both signal and on_end_group until cleared" (w : World) {
+test "remote win drain: kill spy proves handle_ended_pgids blocks signal until cleared" (w : World) {
   station_sys::set_world(w)
   let root = ds_tmp("remote-win-kill-spy")
   let st = ds_open_station("jobs", root + "/data", [1000L], 0L, 1L)
@@ -106,13 +106,11 @@ test "remote win drain: kill spy proves handle_ended_pgids blocks both signal an
   st.remoting.handle_ended_pgids.set(5555, true)
   let mut sig_ok = false
   (ports.signal)(5555, "SIGKILL", fn(r : Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit { sig_ok = r is Ok(_) })
-  (ports.on_end_group)(5555)
-  debug_assert(sig_ok && kills.length() == 0, "handle_ended_pgids blocks both signal and on_end_group")
+  debug_assert(sig_ok && kills.length() == 0, "handle_ended_pgids blocks signal")
 
   st.remoting.handle_ended_pgids.remove(5555)
   (ports.signal)(5555, "SIGKILL", fn(_ : Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit {})
-  (ports.on_end_group)(5555)
-  debug_assert(kills == [(5555, station_sys::SIG_KILL), (5555, station_sys::SIG_TERM)], "clearing handle_ended_pgids allows both signal and on_end_group")
+  debug_assert(kills == [(5555, station_sys::SIG_KILL)], "clearing handle_ended_pgids allows signal")
 
   st.close()
   ds_rm_rf(root)
@@ -253,35 +251,16 @@ test "remote win drain: jobEnded single-tx, missing/token-mismatch refusal, remo
   debug_assert(sse_seen.length() == sse_before + 1, "SSE emitted exactly once after retry")
 
   // (e) `stopping=true` intent in `JobsCtx` survives transient `jobEnded` failure and commits `stopped` on retry.
-  let stop_child = match station_sys::proc_spawn(77702L, station_sys::SpawnOptions::{
-    program: "/bin/sh",
-    args: ["-c", "trap '' TERM; read _x"],
-    env: None,
-    cwd: root,
-    new_pgid: true,
-    strip_malloc_space_efficient: false,
-    pipe_stdin: true,
-    pipe_stdout: false,
-    pipe_stderr: false,
-  }) {
-    Ok(c) => c
-    Err(e) => panic("spawn stop_child: " + e)
-  }
-  let spgid = stop_child.pid
-  let sj = station_jobs::JobRecord::{ ..d8p_job_record("j_stop_retry", None, false), pgid: Some(spgid), token: "tok_sr" }
-  debug_assert(station_store::insert_job(st.db, saved_job(sj)).is_ok(), "insert stop retry job")
-  debug_assert(st.remoting.jobs.load_from_store(sj), "load stop retry job")
-  st.remoting.procs.set(77702L, TaskProc::{ id: "j_stop_retry", child: stop_child, pgid: spgid, ran_at: 1000L })
+  let (stop_event, stop_proc) = st.started_job("j_stop_retry", "trap '' TERM; sleep 30", root)
   match st.remoting.hosts {
     Some(h) => {
-      let _ = h.actors.call_raw("#jobs", "relaunch", [base_codec::json_obj([])], fn(_ : Result[base_codec::Json, String]) -> Unit {})
       let _ = h.jobs.stop("j_stop_retry", fn(_ : Result[base_codec::Json, String]) -> Unit {})
     }
     None => panic("missing remoting.hosts")
   }
-  st.remoting.procs.remove(77702L)
+  st.remoting.procs.remove(stop_event)
   debug_assert(st.db.run("CREATE TRIGGER trig_fail_stop BEFORE UPDATE ON jobs WHEN NEW.id = 'j_stop_retry' BEGIN SELECT RAISE(ABORT, 'busy'); END", []).is_ok(), "install stop trigger")
-  st.remoting.emit_job_exited("j_stop_retry", spgid, Some(143), 50L, true)
+  st.remoting.emit_job_exited("j_stop_retry", stop_proc.pgid, Some(143), 50L, true)
   debug_assert(st.remoting.exited_retries.length() == 1, "transient stop DB failure queued exited_retries")
   debug_assert(job_store_state(st.db, "j_stop_retry") == "running", "DB stayed running on rollback")
   debug_assert(st.db.run("DROP TRIGGER trig_fail_stop", []).is_ok(), "drop stop trigger")
@@ -289,9 +268,8 @@ test "remote win drain: jobEnded single-tx, missing/token-mismatch refusal, remo
   st.remoting.fire(stop_retry_at)
   debug_assert(st.remoting.exited_retries.length() == 0, "stop retry drained")
   debug_assert(job_store_state(st.db, "j_stop_retry") == "stopped", "stopping=true intent preserved across retry -> stopped")
-  let _ = stop_child.close_stdin()
-  let _ = stop_child.kill(station_sys::SIG_KILL, true)
-  let _ = stop_child.close()
+  let _ = stop_proc.child.kill(station_sys::SIG_KILL, true)
+  let _ = stop_proc.child.close()
 
   st.close()
   ds_rm_rf(root)
@@ -301,32 +279,11 @@ test "remote win drain: R7 exhaust 5 retries + reused pgid stop returns Err with
   station_sys::set_world(w)
   let root = ds_tmp("remote-win-r7-exhaust")
   let st = ds_open_station("jobs", root + "/data", [1000L], 0L, 1L)
-  let reuse_child = match station_sys::proc_spawn(88801L, station_sys::SpawnOptions::{
-    program: "/bin/sh",
-    args: ["-c", "read _x"],
-    env: None,
-    cwd: root,
-    new_pgid: true,
-    strip_malloc_space_efficient: false,
-    pipe_stdin: true,
-    pipe_stdout: false,
-    pipe_stderr: false,
-  }) {
-    Ok(c) => c
-    Err(e) => panic("spawn reuse_child: " + e)
-  }
-  let rpgid = reuse_child.pid
-  let old_j = station_jobs::JobRecord::{ ..d8p_job_record("j_r7_old", None, false), pgid: Some(rpgid), token: "tok_old", ran_at: Some(1000L) }
-  debug_assert(station_store::insert_job(st.db, saved_job(old_j)).is_ok(), "insert old job")
-  debug_assert(st.remoting.jobs.load_from_store(old_j), "load old job")
-  st.remoting.procs.set(88801L, TaskProc::{ id: "j_r7_old", child: reuse_child, pgid: rpgid, ran_at: 1000L })
-  match st.remoting.hosts {
-    Some(h) => {
-      let _ = h.actors.call_raw("#jobs", "relaunch", [base_codec::json_obj([])], fn(_ : Result[base_codec::Json, String]) -> Unit {})
-    }
-    None => panic("missing remoting.hosts")
-  }
-  st.remoting.procs.remove(88801L)
+  // The old job's process, kept running, is the new job's below: one process group for both.
+  let (old_event, old_proc) = st.started_job("j_r7_old", "sleep 30", root)
+  let reuse_child = old_proc.child
+  let rpgid = old_proc.pgid
+  st.remoting.procs.remove(old_event)
 
   // Fail all jobEnded updates so all 5 retries are exhausted.
   let kills : Array[(Int, Int)] = []
@@ -359,7 +316,6 @@ test "remote win drain: R7 exhaust 5 retries + reused pgid stop returns Err with
   debug_assert(reuse_child.group_alive(), "reused pgid child must remain alive (0 signals sent)")
   st.remoting.kill_spy = None
 
-  let _ = reuse_child.close_stdin()
   let _ = reuse_child.kill(station_sys::SIG_KILL, true)
   let _ = reuse_child.close()
   st.close()

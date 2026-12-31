@@ -139,7 +139,7 @@ test "parity(said-past-station): informational station notices do not count as u
     // mine: agent(1), person(2), switch(3), compacted(4)
     "(2,1,'4','message','agent','mine','ready',NULL,100)," +
     "(2,2,'5','message','person','p@x','thanks',NULL,110)," +
-    "(2,3,'6','message','station','station','已切换账号','{\"key\":\"station.notice.runAccountChanged\"}',120)," +
+    "(2,3,'6','message','station','station','已切换账号','{\"key\":\"station.notice.accountChosen\"}',120)," +
     "(2,4,'7','message','station','station','已压缩上下文','{\"key\":\"station.notice.compacted\"}',130)," +
     // only: informational notice alone(1)
     "(3,1,'8','message','station','station','已切换账号','{\"key\":\"station.notice.runAccountChanged\"}',100)," +

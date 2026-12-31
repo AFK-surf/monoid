@@ -526,86 +526,23 @@ pub fn board_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, wor
 fn board_wide(p : view::View, src : sfbase::Source, tips : sf::TipLayer, own : BoardOwn, width : () -> Double, beside : Option[(view::View, sfbase::ChatRef) -> Unit], bar_frame : Option[(view::View, (view::View) -> Unit) -> Unit]) -> Unit {
   own.side = fn() { beside is Some(_) && width() >= board_beside_from }
   own.beside_offered = beside is Some(_)
-  let split = fn() { beside is Some(_) && width() >= board_beside_from && sfbase::board_pick.get() is Option::Some(_) }
-  // (how wide the chat beside them is: as its edge was dragged or kept, within what leaves a whole column and the
-  // board's margins beside it)
-  let beside_most = fn() {
-    sf::dmax(sfbase::board_chat_least, sf::dmin(sfbase::board_chat_most, width() - (2.0 * board_pad + board_col_least)))
-  }
-  let beside_w = fn() { sf::dmax(sfbase::board_chat_least, sf::dmin(beside_most(), sfbase::board_chat_w_of(src))) }
-  // (a Move as far as the chat is wide as it sets off)
-  let spec = fn() { sf::comma_move_unit(over=signals::untracked(beside_w)) }
-  // (how far open the chat beside it is, 0 to 1; the chat it shows, kept as it slides out; where the columns are
-  // brought sideways from and to, how far along that is)
-  let opened = motion::Way::new(if signals::untracked(split) { 1.0 } else { 0.0 })
-  let shown : signals::Signal[Option[sfbase::ChatRef]] = signals::signal(signals::untracked(fn() { sfbase::board_pick.get() }))
-  let glide = motion::Way::new(1.0)
-  let glides = signals::ref_new((0.0, 0.0))
   let count = fn() { (own.columns)().length() }
-  // (how far along a way is at `t`, from where it set out to where it goes: 1 where it is not going)
-  let along = fn(way : motion::Way, t : Double) -> Double {
-    if !way.goes_at(t) {
-      return 1.0
-    }
-    let from = way.value_at(way.starts_at())
-    let to = way.target()
-    if to == from {
-      1.0
-    } else {
-      (way.value_at(t) - from) / (to - from)
-    }
-  }
-  // (the chat changes how much of the board is seen, not the width of every column: opening or closing it must not
-  // reflow all the cards under the reader)
   let laid_w = fn() { board_col_w(width(), count()) }
-  p.row(.Is(true), loc="src/sfpages/board_node.pion@stillfail") |> ignore
-  p.box(fn(left) {
-    left.grow(.Is(1.0), loc="src/sfpages/board_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/board_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/board_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/board_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/board_node.pion@stillfail") |> ignore
-    match bar_frame {
-      // (laid out as the frame lays out a bar where it stands: the wide frame's pane's, as a chat's bar there)
-      // (laid out as the frame lays out a bar where it stands: the wide frame's pane's, as a chat's bar there)
-      Some(frame) => frame(left, fn(bar) { board_bar_items(bar, own, apart=true) })
-      Option::None => board_bar(left, own)
-    }
-    left.box(fn(area) {
-      area.grow(.Is(1.0), loc="src/sfpages/board_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/board_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/board_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/board_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/board_node.pion@stillfail") |> ignore
-      // (a card going to another column (View::shared, board_chat_card) drawn within the board as it goes, never over
-      // its bar, the chat beside it or the window's edge round it)
-      area.flights_within(loc="src/sfpages/board_node.pion@stillfail") |> ignore
-      // (short of the chat beside it by as much as that chat's edge reaches over the board: a press there the edge's
-      // alone)
-      area.margin(.By(fn() { (0.0, 0.0, if split() { board_edge_reach } else { 0.0 }, 0.0) }), loc="src/sfpages/board_node.pion@stillfail") |> ignore
-      let across = view::Scroll::across()
-      // (the part of the scroll drawn apart from its anchor while the columns are on their way)
-      let glide_extra = fn(at : Double) {
-        if glide.goes_at(at) {
-          let (from, to) = glides.v
-          from - collections::double_min(from, to) + (to - from) * along(glide, at)
-        } else {
-          0.0
-        }
+  let beside_most = fn() { chat_view_beside_most(width()) }
+  chat_view_split_node(
+    p,
+    src,
+    tips,
+    width,
+    fn() { sfbase::board_pick.get() },
+    beside_most,
+    fn(left) {
+      match bar_frame {
+        Some(frame) => frame(left, fn(bar) { board_bar_items(bar, own, apart=true) })
+        Option::None => board_bar(left, own)
       }
-      // (anchor at the lesser end so it stays in range while the chat opens or closes; draw the rest of the scroll
-      // over the way, then put it at the destination. Anchoring at the old end on close let the growing viewport clamp
-      // it before the way had finished.)
-      let glide_to = fn(to : Double) {
-        let at = area.cause_at()
-        let now = across.at(area.tree) + glide_extra(at)
-        // (as far as it goes there once laid out so)
-        let to = if to < 0.0 { 0.0 } else { to }
-        if (to - now).abs() < 0.5 {
-          glide.put(1.0, loc="src/sfpages/board_node.pion@stillfail")
-          across.put(to)
-          return
-        }
-        across.put(collections::double_min(now, to))
-        glides.v = (now, to)
-        glide.put(0.0, loc="src/sfpages/board_node.pion@stillfail")
-        glide.go(1.0, spec(), at=at, loc="src/sfpages/board_node.pion@stillfail")
-        let end = glide.end()
-        area.at_moment(end, fn() { if glide.end() == end { across.put(to) } }, loc="src/sfpages/board_node.pion@stillfail") |> ignore
-      }
-      // (where the columns are to be for column `key`'s to show whole, the chat beside them as it is to be)
+    },
+    fn(held, handle) {
       own.reveal = fn(key) {
         let cols = signals::untracked(own.columns)
         let mut i = 0
@@ -616,165 +553,63 @@ fn board_wide(p : view::View, src : sfbase::Source, tips : sf::TipLayer, own : B
           }
         }
         let r = width() -
-        (if signals::untracked(own.side) && key != "draft" { signals::untracked(beside_w) + board_edge_reach } else { 0.0 })
+        (if signals::untracked(own.side) && key != "draft" { signals::untracked(handle.beside_w) + board_edge_reach } else { 0.0 })
         let w = laid_w()
-        let now = across.at(area.tree) + glide_extra(area.cause_at())
+        let now = (handle.across_now)()
         let stride = w + board_gap
         let start = i.to_double() * stride
         let end = start + w
         let room = r - 2.0 * board_pad
-        // (only as far as needed, keeping the existing position where the column already fits)
         let to = if key == "draft" { 0.0 } else if start < now { start } else if end > now + room { end - room } else { now }
-        glide_to(to)
+        (handle.glide_to)(to)
       }
-      own.to_start = fn() {
-        glide.put(1.0, loc="src/sfpages/board_node.pion@stillfail")
-        across.put(0.0)
-      }
-      // (both let go of with the area, as they were before it: reveal names `own`, which holds it, a ring native's
-      // counting never frees)
-      area.owns(fn() {
+      own.to_start = fn() { (handle.to_start)() }
+      held.owns(fn() {
         own.reveal = fn(_) { }
         own.to_start = fn() { }
       })
       |> ignore
-      // (the chat beside them opened or closed: its way starts at that moment)
-      area.reacts(split, fn(open) {
-        let at = area.cause_at()
-        if open {
-          shown.set(sfbase::board_pick.untracked())
-        }
-        opened.go(if open { 1.0 } else { 0.0 }, spec(), at=at, loc="src/sfpages/board_node.pion@stillfail")
-        let end = opened.end()
-        area.at_moment(end, fn() {
-          if opened.end() == end && !signals::untracked(split) {
-            shown.set(Option::None)
-          }
-        }, loc="src/sfpages/board_node.pion@stillfail")
+      held.box(fn(cols) {
+        cols
+        .row(.Is(true), loc="src/sfpages/board_node.pion@stillfail")
+        .gap(.Is(board_gap), loc="src/sfpages/board_node.pion@stillfail")
+        .padding(.Is((board_pad, 4.0, board_pad, 0.0)), loc="src/sfpages/board_node.pion@stillfail")
+        .min_height(.Is(Some(0.0)), loc="src/sfpages/board_node.pion@stillfail")
+        .grow(.Is(1.0), loc="src/sfpages/board_node.pion@stillfail")
         |> ignore
-        if !open {
-          // (closed: no further than the columns go with the whole width)
-          let w = board_col_w(width(), count())
-          let n = count().to_double()
-          let most = 2.0 * board_pad + n * w + (n - 1.0) * board_gap - width()
-          let now = across.at(area.tree) + glide_extra(at)
-          glide_to(if now > most { if most < 0.0 { 0.0 } else { most } } else { now })
-        }
-      }, at_start=false)
-      // (the chat beside them made narrower or wider by its edge: the columns, their width kept, no further sideways than
-      // they go in the room it leaves, none left empty at their end; put there at once, as the edge is in the hand)
-      // (not as it opens or closes: the way above's)
-      let was_w = signals::ref_new(0.0)
-      area.reacts(fn() { if split() { beside_w() } else { 0.0 } }, fn(bw) {
-        let was = was_w.v
-        was_w.v = bw
-        guard bw > 0.0 && was > 0.0 else { return }
-        let r = width() - bw - board_edge_reach
-        let n = count().to_double()
-        let most = sf::dmax(0.0, 2.0 * board_pad + n * laid_w() + (n - 1.0) * board_gap - r)
-        if across.at(area.tree) > most {
-          across.put(most)
-        }
-      }, at_start=false)
-      // (another chat picked while it is open: shown in its place)
-      area.reacts(fn() { sfbase::board_pick.get() }, fn(r) { if r is Some(_) { shown.set(r) } }, at_start=false)
-      area.scrolls(across, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(held) {
-        held.min_height(.Is(Some(0.0)), loc="src/sfpages/board_node.pion@stillfail") |> ignore
-        held.box(fn(cols) {
-          cols
-          .row(.Is(true), loc="src/sfpages/board_node.pion@stillfail")
-          .gap(.Is(board_gap), loc="src/sfpages/board_node.pion@stillfail")
-          // (no room under them: each column's list reaches the pane's foot, its last card the foot's room in it)
-          .padding(.Is((board_pad, 4.0, board_pad, 0.0)), loc="src/sfpages/board_node.pion@stillfail")
-          .min_height(.Is(Some(0.0)), loc="src/sfpages/board_node.pion@stillfail")
-          .grow(.Is(1.0), loc="src/sfpages/board_node.pion@stillfail")
-          // (on the columns' way sideways: what is left of it)
-          .offset(.By(fn() {
-            glide.said()
-            let t = cols.drawn_while(fn(at) { glide.goes_at(at) })
-            if t == dmath::inf() || !glide.goes_at(t) {
-              (0.0, 0.0)
-            } else {
-              (-glide_extra(t), 0.0)
-            }
-          }), loc="src/sfpages/board_node.pion@stillfail")
-          |> ignore
-          cols.pick(own.group, fn(g, _group) {
-            g.row(.Is(true), loc="src/sfpages/board_node.pion@stillfail").gap(.Is(board_gap), loc="src/sfpages/board_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/board_node.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/board_node.pion@stillfail") |> ignore
-            g.each(fn() { (own.columns)() }, fn(c) { c.0 }, fn(col, c) {
-              let key = signals::untracked(fn() { c.get().0 })
-              col.width(.By(fn() { Some(laid_w()) }), loc="src/sfpages/board_node.pion@stillfail").lays_anew(.By(laid_w), loc="src/sfpages/board_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/board_node.pion@stillfail")
-              |> ignore
-              board_column(col, src, tips, own, key, fn() { c.get().1 }, wide=true)
-            }, at_once=true, loc="src/sfpages/board_node.pion@stillfail")
+        cols.pick(own.group, fn(g, _group) {
+          g.row(.Is(true), loc="src/sfpages/board_node.pion@stillfail").gap(.Is(board_gap), loc="src/sfpages/board_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/board_node.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/board_node.pion@stillfail") |> ignore
+          g.each(fn() { (own.columns)() }, fn(c) { c.0 }, fn(col, c) {
+            let key = signals::untracked(fn() { c.get().0 })
+            col.width(.By(fn() { Some(laid_w()) }), loc="src/sfpages/board_node.pion@stillfail").lays_anew(.By(laid_w), loc="src/sfpages/board_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/board_node.pion@stillfail")
+            |> ignore
+            board_column(col, src, tips, own, key, fn() { c.get().1 }, wide=true)
           }, at_once=true, loc="src/sfpages/board_node.pion@stillfail")
-        }, loc="src/sfpages/board_node.pion@stillfail")
-        |> ignore
-      })
-      |> ignore
-    }, loc="src/sfpages/board_node.pion@stillfail")
-    |> ignore
-  }, loc="src/sfpages/board_node.pion@stillfail")
-  |> ignore
-  match beside {
-    Some(make) =>
-    // (as wide as it is open, what it shows as wide as it is all the way: cut to its room as it slides, not once it is
-    // there, its edge reaching out over the board)
-    p.show(fn() { shown.get() is Some(_) }, fn(s) {
-      s
-      // det-ok(layout-drawn-while): split viewport between board (fixed laid_w columns) and beside chat (fixed beside_w inner) reshapes smoothly with no card or chat reflow
-      .width(.By(fn() { Some(beside_w() * opened.shown_on(s)) }), loc="src/sfpages/board_node.pion@stillfail")
-      .shrink(.Is(0.0), loc="src/sfpages/board_node.pion@stillfail")
-      .min_height(.Is(Some(0.0)), loc="src/sfpages/board_node.pion@stillfail")
-      .clips(.By(fn() { opened.shown_on(s) < 1.0 }), loc="src/sfpages/board_node.pion@stillfail")
-      |> ignore
-      s.box(fn(inner) {
-        // (laid out anew at once at each width its edge drags it to, as the window made another size is: its chat's
-        // words broken again in that frame, no move of its rows: View::lays_anew)
-        inner.width(.By(fn() { Some(beside_w()) }), loc="src/sfpages/board_node.pion@stillfail").lays_anew(.By(fn() { beside_w() }), loc="src/sfpages/board_node.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/board_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/board_node.pion@stillfail")
-        |> ignore
-        inner.pick(fn() { shown.get() }, fn(b, r) {
-          b.grow(.Is(1.0), loc="src/sfpages/board_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/board_node.pion@stillfail") |> ignore
-          match r {
-            Some(r) => make(b, r)
-            None => ()
-          }
         }, at_once=true, loc="src/sfpages/board_node.pion@stillfail")
       }, loc="src/sfpages/board_node.pion@stillfail")
       |> ignore
-      // its edge, while it is open and still
-      s.show(at_once=true, fn() { split() && opened.shown_on(s) >= 1.0 }, fn(e) {
-        board_beside_edge(e, src, tips, beside_w, beside_most)
-      }, loc="src/sfpages/board_node.pion@stillfail")
-    }, at_once=true, loc="src/sfpages/board_node.pion@stillfail")
-    Option::None => ()
-  }
+    },
+    beside,
+    flights_within=true,
+    on_close_clamp=fn(now) {
+      let w = board_col_w(width(), count())
+      let n = count().to_double()
+      let most = 2.0 * board_pad + n * w + (n - 1.0) * board_gap - width()
+      if now > most { if most < 0.0 { 0.0 } else { most } } else { now }
+    },
+    on_resize_clamp=fn(bw) {
+      let r = width() - bw - board_edge_reach
+      let n = count().to_double()
+      sf::dmax(0.0, 2.0 * board_pad + n * laid_w() + (n - 1.0) * board_gap - r)
+    },
+    loc="src/sfpages/board_node.pion@stillfail",
+  )
 }
 
 ///|
-/// The edge of the chat beside the board in `e` (over its start, handle_out of it over the board), as a side panel's is
-/// (sfdesk's side_edge_node): its line and bar only under a pointer, focused or in hand, nothing drawn at rest; dragged,
-/// its width, kept as it is let go (sfbase's set_board_chat_w), dragged on past either end its line drawn aside as a
-/// string, sprung back as it is let go; pressed twice, its own width again; pressed once, nothing (× in its bar closes
-/// it).
+/// The edge of the chat beside the board in `e`, delegated to `chat_view_split_edge`.
 fn board_beside_edge(e : view::View, src : sfbase::Source, tips : sf::TipLayer, width : () -> Double, most : () -> Double) -> Unit {
-  let held = signals::signal(false, same=fn(a, b) { a == b })
-  e.over(.Is(true), loc="src/sfpages/board_node.pion@stillfail").width(.Is(Some(sf::handle_w)), loc="src/sfpages/board_node.pion@stillfail").offset(.Is((-board_edge_reach, 0.0)), loc="src/sfpages/board_node.pion@stillfail") |> ignore
-  let pull = sf::EdgePull::new()
-  let edge = sf::edge_node(e, fn() { sf::t("web-pages.chat.resizePanel") }, width, fn() { sfbase::board_chat_least }, most, .Left, fn(said, _) {
-    match said {
-      .Dragging(x) => sfbase::set_board_chat_w(src, Some(x), save=false)
-      sf::Resized::Dropped(x) => sfbase::set_board_chat_w(src, Some(x), save=true)
-      .Twice => sfbase::set_board_chat_w(src, Option::None, save=true)
-      sf::Resized::Pressed | .Untouched => ()
-    }
-  }, fn(h) { held.set(h) }, tips=tips, side=.Left, pull=pull, loc="src/sfpages/board_node.pion@stillfail")
-  edge.box(fn(g) {
-    g.over(.Is(true), loc="src/sfpages/board_node.pion@stillfail") |> ignore
-    sf::edge_look_node(g, fn() { false }, fn() { edge.pointed() || edge.focus_shown() || held.get() }, fn() { held.get() }, pull=pull, loc="src/sfpages/board_node.pion@stillfail")
-    |> ignore
-  }, loc="src/sfpages/board_node.pion@stillfail")
-  |> ignore
+  chat_view_split_edge(e, src, tips, width, most, loc="src/sfpages/board_node.pion@stillfail")
 }
 
 ///|

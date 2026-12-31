@@ -337,6 +337,12 @@ fn ct_card(c : core_bus::TypedMessageCard) -> Card {
     context: c.context.unwrap_or(""),
     context_md: match c.context_md { Some(md) => md_json_parse(md.raw); None => Option::None },
     quote: c.quote,
+    question_context_mds: match c.questions {
+      Some(rs) => collections::arr_map(rs.items.to_array(), fn(q) {
+        match q.context_md { Some(md) => md_json_parse(md.raw); None => Option::None }
+      })
+      None => []
+    },
   }
 }
 
@@ -1045,6 +1051,10 @@ fn ct_fill_msg(o : collections::OrderedMap[String, codec::Json]) -> Unit {
     ("install", "runtime state title"), ("blocked", "runtime state title"),
     ("options[]", "label"), ("decision", "resolved?"),
     ("card", "type"), ("card.options[]", "label"),
+    ("card.quote", "author text comment"),
+    ("card.questions[]", "question options[]"),
+    ("card.questions[].options[]", "label"),
+    ("card.questions[].quote", "author text comment"),
     ("card.vaultAsk", "name reason mode hosts[]"), ("card.vaultAsk.save", "kind"),
     ("card.vaultAsk.saveTargets[]", "id name"), ("card.vaultAsk.describe", "name about wasAbout"),
     ("card.vaultAsk.cross", "workspace workspaceName vaultName"),

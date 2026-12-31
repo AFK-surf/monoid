@@ -317,9 +317,17 @@ fn project_card_questions(
     if normal.length() == 0 {
       return None
     }
+    let allow_text = j_bool(q, "allowText")
+    let is_opt = j_bool(q, "optional")
     out.push(core_bus::TypedDecisionQuestion::{
       question: q_text,
+      context: trimmed_str(q, "context"),
+      context_md: None,
+      quote: project_card_quote(q),
       multiple: if is_multi { Some(true) } else { None },
+      optional: if is_opt { Some(true) } else { None },
+      allow_text: if allow_text { Some(true) } else { None },
+      placeholder: if allow_text { trimmed_str(q, "placeholder") } else { None },
       options: core_bus::Rows::of(normal),
     })
   }
@@ -347,13 +355,21 @@ fn project_card_quote(card : base_codec::Json) -> Option[core_bus::TypedQuote] {
   }
 }
 
-/// Parses Markdown AST (`context_md`) for any conversational decision card carrying `context`.
+/// Parses Markdown AST (`context_md`) for any conversational decision card carrying `context`
+/// or any question in a `questions` card carrying per-question `context`.
 pub fn card_context_md(messages : Array[core_bus::TypedChatMessage], md_store : store::MdStore, thread : Int, now_ms : Int64, origin~ : String = "") -> Array[core_bus::TypedChatMessage] {
   let texts : Array[String] = []
   for m in messages {
     if let Some(c) = m.card {
       if let Some(ctx) = c.context {
         if ctx != "" { texts.push(ctx) }
+      }
+      if let Some(qs) = c.questions {
+        for q in qs.items {
+          if let Some(qctx) = q.context {
+            if qctx != "" { texts.push(qctx) }
+          }
+        }
       }
     }
   }
@@ -364,15 +380,47 @@ pub fn card_context_md(messages : Array[core_bus::TypedChatMessage], md_store : 
   let out : Array[core_bus::TypedChatMessage] = []
   for m in messages {
     match m.card {
-      Some(c) => match c.context {
-        Some(ctx) if ctx != "" => {
-          let (raw, _) = md_raw_for_origin(md_store, ctx, thread, now_ms, origin)
+      Some(c) => {
+        let mut changed = false
+        let next_ctx_md = match c.context {
+          Some(ctx) if ctx != "" => {
+            changed = true
+            let (raw, _) = md_raw_for_origin(md_store, ctx, thread, now_ms, origin)
+            Some(core_bus::TypedMd::{ raw })
+          }
+          _ => c.context_md
+        }
+        let next_qs = match c.questions {
+          Some(qs) => {
+            let mut q_changed = false
+            let built_qs : Array[core_bus::TypedDecisionQuestion] = []
+            for q in qs.items {
+              match q.context {
+                Some(qctx) if qctx != "" => {
+                  q_changed = true
+                  let (raw, _) = md_raw_for_origin(md_store, qctx, thread, now_ms, origin)
+                  built_qs.push(core_bus::TypedDecisionQuestion::{ ..q, context_md: Some(core_bus::TypedMd::{ raw }) })
+                }
+                _ => built_qs.push(q)
+              }
+            }
+            if q_changed {
+              changed = true
+              Some(core_bus::Rows::of(built_qs))
+            } else {
+              Some(qs)
+            }
+          }
+          None => None
+        }
+        if changed {
           out.push(core_bus::TypedChatMessage::{
             ..m,
-            card: Some(core_bus::TypedMessageCard::{ ..c, context_md: Some(core_bus::TypedMd::{ raw }) }),
+            card: Some(core_bus::TypedMessageCard::{ ..c, context_md: next_ctx_md, questions: next_qs }),
           })
+        } else {
+          out.push(m)
         }
-        _ => out.push(m)
       }
       None => out.push(m)
     }
@@ -754,6 +802,7 @@ pub fn project_chat(
   out_thread : Option[Array[store::ThreadRead]] = None,
   answered : Option[(String, Int, Int) -> Bool] = None,
   out_handoff : Option[Array[base_codec::Json]] = None,
+  apart~ : Option[Int64] = None,
 ) -> sql::SqlResult[core_bus::TypedChatView] {
   let stepper = match PublishProjectStepper::new(
     db, md_store, station, thread, viewer_email, now_ms,
@@ -763,7 +812,7 @@ pub fn project_chat(
     station_name=station_name, chat_meta=chat_meta, archived_row=archived_row, compact=compact,
     notices=notices, reads=reads, given=given, out_thread_read=out_thread_read,
     out_chat_row=out_chat_row, held_thread=held_thread, out_thread=out_thread,
-    answered=answered, out_handoff=out_handoff,
+    answered=answered, out_handoff=out_handoff, apart~,
   ) {
     sql::SqlResult::Ok(s) => s
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
