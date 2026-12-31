@@ -308,7 +308,7 @@ test "cross_station_handoff_connect_history: (r24-p0-6,p1-1,p1-2,p1-3,p1-4,p2) q
   let t12a = chh_seed_rich_session(db, k12a, "hub-bot@hub", "feishu:feishu-1", "C_R2412", "a", 1)
   chh_must(db.run("DELETE FROM entries WHERE thread=?1", [sql_db::int64_to_json(t12a)]).is_ok(), "clear t12a")
   chh_must(db.run("INSERT INTO entries(thread,n,kind,target,ts,author_kind,author,text,quotes,at) VALUES(?1,1,'message',NULL,'m-12a','person','lin@example.com','orig','p-miss-a',100),(?1,2,'edit',1,NULL,'person','lin@example.com','new','p-miss-a',2200)", [sql_db::int64_to_json(t12a)]).is_ok(), "seed 12a")
-  let row_12a = base_codec::json_obj([("n", base_codec::json_int(2)), ("kind", base_codec::json_str("edit")), ("target", base_codec::json_int(1)), ("ts", base_codec::json_null()), ("author_kind", base_codec::json_str("person")), ("author", base_codec::json_str("lin@example.com")), ("text", base_codec::json_str("> ctx\n\norig")), ("quotes", base_codec::json_str("p-miss-a")), ("at", base_codec::json_int(2600))])
+  let row_12a = base_codec::json_obj([("n", base_codec::json_int(2)), ("kind", base_codec::json_str("edit")), ("target", base_codec::json_int(1)), ("ts", base_codec::json_null()), ("author_kind", base_codec::json_str("person")), ("author", base_codec::json_str("lin@example.com")), ("text", base_codec::json_str("> ctx\n\norig")), ("quotes", base_codec::json_str("p-miss-a")), ("_quoteCompletion", base_codec::json_bool(true)), ("_sysQuoteTs", base_codec::json_str("p-miss-a")), ("_sysQuotePrefix", base_codec::json_str("> ctx")), ("at", base_codec::json_int(2600))])
   chh_must(handoff_step(db, fn(t) { handoff_connect_insert_row_in_tx(t, "entries", t12a, k12a, row_12a, Map::new(), Map::new(), is_delta=true) }).is_ok(), "p1-2a")
   chh_must(chh_text(db, "SELECT text AS v FROM merged WHERE thread=?1 AND n=1", [sql_db::int64_to_json(t12a)]) == "> ctx\n\nnew", "P1-2a: > ctx preserved on new")
 
@@ -317,7 +317,10 @@ test "cross_station_handoff_connect_history: (r24-p0-6,p1-1,p1-2,p1-3,p1-4,p2) q
   chh_must(db.run("DELETE FROM entries WHERE thread=?1", [sql_db::int64_to_json(t12b)]).is_ok(), "clear t12b")
   chh_must(db.run("INSERT INTO entries(thread,n,kind,target,ts,author_kind,author,text,quotes,at) VALUES(?1,1,'message',NULL,'m-12b','person','lin@example.com','orig','p-miss-b',100),(?1,2,'edit',1,NULL,'person','lin@example.com','new','p-miss-b',2200),(?1,3,'edit',1,NULL,'person','lin@example.com','> ctx\n\nnew','p-miss-b',2500)", [sql_db::int64_to_json(t12b)]).is_ok(), "seed 12b")
   let row_12b = base_codec::json_obj([("n", base_codec::json_int(2)), ("kind", base_codec::json_str("edit")), ("target", base_codec::json_int(1)), ("ts", base_codec::json_null()), ("author_kind", base_codec::json_str("person")), ("author", base_codec::json_str("lin@example.com")), ("text", base_codec::json_str("orig")), ("attachments", base_codec::json_str("[{\"path\":\"F.png\"}]")), ("quotes", base_codec::json_str("p-miss-b")), ("at", base_codec::json_int(3000))])
-  chh_must(handoff_step(db, fn(t) { handoff_connect_insert_row_in_tx(t, "entries", t12b, k12b, row_12b, Map::new(), Map::new(), is_delta=true) }).is_ok(), "p1-2b")
+  chh_must(handoff_step(db, fn(t) {
+    ix(handoff_connect_mark_qprefix_in_tx(t, t12b, 3L, "p-miss-b", "> ctx", target=1L))?
+    handoff_connect_insert_row_in_tx(t, "entries", t12b, k12b, row_12b, Map::new(), Map::new(), is_delta=true)
+  }).is_ok(), "p1-2b")
   chh_must(chh_text(db, "SELECT text AS v FROM merged WHERE thread=?1 AND n=1", [sql_db::int64_to_json(t12b)]) == "> ctx\n\nnew", "P1-2b: > ctx kept when merging F")
   chh_must(chh_text(db, "SELECT attachments AS v FROM merged WHERE thread=?1 AND n=1", [sql_db::int64_to_json(t12b)]).contains("F.png"), "P1-2b: F.png merged")
 

@@ -172,14 +172,13 @@ fn handoff_connect_commit_staged_in_tx(
   let aux_rows : Array[(Int64, String, base_codec::Json, String, String, String)] = []
   let restores_by_tid : Map[Int64, Map[Int64, (Int64, Int64, Int64)]] = Map::new()
   let qset_cache : Map[Int64, Map[Int64, Bool]] = Map::new()
+  let pending_df : Map[Int64, Array[(Int64, base_codec::Json)]] = Map::new()
   for r in rows {
     let rec = match base_codec::json_parse(text_column(r, "record")) { Ok(j) => j; Err(_) => continue }
     let tid = handoff_json_i64(rec, "tid", 0L)
     if tid <= 0L { continue }
     let tid_s = tid.to_string()
-    let from = field(rec, "from")
-    let here = field(rec, "here")
-    let link = field(rec, "link")
+    let (from, here, link) = (field(rec, "from"), field(rec, "here"), field(rec, "link"))
     let is_delta_page = prop(rec, "isDelta") is Bool(true) || field(rec, "page").starts_with("delta:")
     let pr = match restores_by_tid.get(tid) { Some(m) => m; None => { let m : Map[Int64, (Int64, Int64, Int64)] = Map::new(); restores_by_tid.set(tid, m); m } }
     for tb in values(prop(rec, "tables")) {
@@ -202,16 +201,15 @@ fn handoff_connect_commit_staged_in_tx(
         continue
       }
       for item in values(prop(tb, "rows")) {
-        handoff_connect_insert_row_in_tx(t, tname, tid, session_key, item, e_map, l_map, from~, here~, link~, fref_id=handoff_id, flush_pending=false, is_delta=(is_delta_page && (tname == "entries" || tname == "letters")), defer_restore=Some(pr), qset_cache=Some(qset_cache))?
+        handoff_connect_insert_row_in_tx(t, tname, tid, session_key, item, e_map, l_map, from~, here~, link~, fref_id=handoff_id, flush_pending=false, is_delta=(is_delta_page && (tname == "entries" || tname == "letters")), defer_restore=Some(pr), qset_cache=Some(qset_cache), pending_deferred=Some(pending_df))?
       }
     }
     if !touched.contains(tid) { touched.push(tid) }
   }
   for rtid in restores_by_tid.keys() {
-    if let Some(pr) = restores_by_tid.get(rtid) {
-      handoff_connect_flush_deferred_restores_in_tx(t, rtid, pr, e_map, rtid.to_string(), session_key~)?
-    }
+    if let Some(pr) = restores_by_tid.get(rtid) { handoff_connect_flush_deferred_restores_in_tx(t, rtid, pr, e_map, rtid.to_string(), session_key~)? }
   }
+  handoff_connect_flush_deferred_batches_map_in_tx(t, pending_df)?
   for m in marks {
     handoff_cleared(t.run("INSERT OR IGNORE INTO " + m.1 + "(viewer, thread) VALUES(?1,?2)", [m.2, sql_db::int64_to_json(m.0)]))?
   }
@@ -294,7 +292,7 @@ fn handoff_merge_attachments_json(cur_att : base_codec::Json, row_att : base_cod
 
 /// Monotonically upserts a `deferred_files` row on `(thread, n, file_id)`, tolerating legacy schemas
 /// lacking optional columns (`thumb_url`, `width`, `height`, `upload_name`).
-fn handoff_connect_upsert_deferred_file_in_tx(t : sql_db::Db, tid : Int64, row : base_codec::Json) -> Result[Unit, String] {
+fn handoff_connect_upsert_deferred_file_in_tx(t : sql_db::Db, tid : Int64, row : base_codec::Json, batch_uploads~ : Option[(Map[String, String], Map[String, Bool])] = None, force_ambiguous~ : Bool = false) -> Result[Unit, String] {
   if !ix(t.has_schema("table", "deferred_files"))? { return Ok(()) }
   let raw_fid = field(row, "file_id")
   let raw_url = field(row, "url")
@@ -305,8 +303,9 @@ fn handoff_connect_upsert_deferred_file_in_tx(t : sql_db::Db, tid : Int64, row :
   let (in_ord, in_size) = (handoff_json_i64(row, "ord", -1L), handoff_json_i64(row, "size", 0L))
   let in_name = { let nm = field(row, "name"); if nm != "" { nm } else { "file" } }
   let in_unresolved = handoff_json_opt_val(row, "resolved_at") is Null
+  let is_amb = force_ambiguous || (prop(row, "_ambiguousUploadName") is Bool(true))
   if (raw_fid == "" || raw_fid.starts_with("url:")) && raw_url != "" {
-    if let Some(ex_fid) = ix(handoff_connect_find_compatible_deferred_id_in_tx(t, tid, n, raw_url, in_name, in_size, in_ord, in_unresolved~, in_fid=raw_fid, in_upload_name=field(row, "upload_name")))? {
+    if let Some(ex_fid) = ix(handoff_connect_find_compatible_deferred_id_in_tx(t, tid, n, raw_url, in_name, in_size, in_ord, in_unresolved~, in_fid=raw_fid, in_upload_name=field(row, "upload_name"), batch_uploads~, force_ambiguous=is_amb))? {
       fid = ix(handoff_connect_specialize_deferred_placeholder_in_tx(t, tid, n, ex_fid, raw_url, in_name, in_size))?; matched_existing = true
     } else if fid != "" { fid = ix(handoff_connect_alloc_synthetic_deferred_id_in_tx(t, tid, n, fid, raw_url, in_name, in_size))? }
   }
@@ -317,7 +316,7 @@ fn handoff_connect_upsert_deferred_file_in_tx(t : sql_db::Db, tid : Int64, row :
   let (_, m_res, m_name, m_size, m_thumb, m_w, m_h, m_up) = ix(handoff_connect_promote_deferred_placeholder_in_tx(
     t, tid, n, raw_fid, raw_url, handoff_json_opt_val(row, "resolved_at"), in_name, in_size,
     handoff_json_opt_val(row, "thumb_url"), handoff_json_opt_val(row, "width"), handoff_json_opt_val(row, "height"), in_up,
-    cols.contains("thumb_url"), cols.contains("width"), cols.contains("height"), cols.contains("upload_name"), in_ord~, in_unresolved~,
+    cols.contains("thumb_url"), cols.contains("width"), cols.contains("height"), cols.contains("upload_name"), in_ord~, in_unresolved~, batch_uploads~, force_ambiguous=is_amb,
   ))?
   let names : Array[String] = ["thread", "n", "file_id", "name", "size", "url", "ord", "resolved_at"]
   let vals : Array[base_codec::Json] = [
@@ -404,13 +403,14 @@ fn handoff_connect_merge_reused_message_in_tx(t : sql_db::Db, tid : Int64, ex_n 
       }
     }
   }
-  ix(handoff_connect_note_row_qprefix_in_tx(t, tid, ex_n, row))?
+  ix(handoff_connect_note_row_qprefix_in_tx(t, tid, ex_n, row, actual_text=Some(orig_text)))?
   if !need_q_id && !att_changed && next_text == cur_text { return Ok(false) }
   let next_q = if need_q_id { base_codec::json_str(src_q_s) } else { as_edited(ex, last, "quotes") }
+  let cur_n = if next_text == cur_text && last.is_some() { ix(handoff_connect_latest_entry_n_in_tx(t, tid, ex_n))? } else { ex_n }
   let ek = text_column(ex, "author_kind")
-  let author = text_column(ex, "author")
-  let ed_n = ix(insert_edit_entry_in_tx(t, tid, ex_n, if ek != "" { ek } else { "person" }, author, next_text, next_att, next_q, now))?
+  let ed_n = ix(insert_edit_entry_in_tx(t, tid, ex_n, if ek != "" { ek } else { "person" }, text_column(ex, "author"), next_text, next_att, next_q, now))?
   ix(handoff_connect_mark_qedit_in_tx(t, tid, ex_n, ed_n))?
+  if next_text != cur_text { ix(handoff_connect_note_row_qprefix_in_tx(t, tid, ed_n, row, target=ex_n, actual_text=Some(next_text)))? } else { ix(handoff_connect_copy_qprefix_if_match_in_tx(t, tid, cur_n, ed_n, cur_text, match next_q { Str(s) => s; _ => "" }, target=ex_n))? }
   if let Some(qc) = qset_cache { handoff_connect_note_cached_qset(qc, tid, ed_n) }
   Ok(true)
 }
@@ -472,6 +472,7 @@ fn handoff_connect_apply_staged_marks_in_tx(
           sql_db::int64_to_json(created_at), tid_j, base_codec::json_int(has_title),
         ],
       ))?
+      handoff_connect_apply_rebound_native_in_tx(t, tid, sm)?
     } else {
       if align && prop(rb, "srcVisibility") is Obj(_) {
         let sv = prop(rb, "srcVisibility")
@@ -722,10 +723,8 @@ fn handoff_connect_verify_watermarks_in_tx(
         return Err("missing connect handoff delta backfill letter watermark")
       }
       let bmln = final_letter_map.get(tid_s + ":" + bf_max_ln.to_string()).unwrap_or(bf_max_ln)
-      match t.first("SELECT 1 FROM letters WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, sql_db::int64_to_json(bmln)]) {
-        Ok(Some(_)) => ()
-        Ok(None) => return Err("missing connect handoff delta backfill letter watermark")
-        Err(e) => return Err(e.message)
+      if ix(t.first("SELECT 1 FROM letters WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, sql_db::int64_to_json(bmln)]))?.is_none() {
+        return Err("missing connect handoff delta backfill letter watermark")
       }
     }
   }

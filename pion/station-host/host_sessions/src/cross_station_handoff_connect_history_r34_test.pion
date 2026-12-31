@@ -101,8 +101,8 @@ test "cross_station_handoff_connect_history: (r34-p0-1) dual same-address CHAT r
   // Bounce-back B -> A reuses both original rooms (#t1 and #t2_id) distinctly.
   let owner_a = wt_test_owner(dir_a)
   let nat_back = [
-    base_codec::json_obj([("sourceThreadId", sql_db::int64_to_json(bt1)), ("channel", base_codec::json_str("CHAT")), ("threadTs", base_codec::json_str("T2")), ("title", base_codec::json_str("Seal")), ("created_at", base_codec::json_int(100))]),
-    base_codec::json_obj([("sourceThreadId", sql_db::int64_to_json(bt2)), ("channel", base_codec::json_str("CHAT")), ("threadTs", base_codec::json_str("T2-500")), ("title", base_codec::json_str("Second")), ("created_at", base_codec::json_int(110))]),
+    base_codec::json_obj([("sourceThreadId", sql_db::int64_to_json(bt1)), ("channel", base_codec::json_str("CHAT")), ("threadTs", base_codec::json_str("T2")), ("originKey", base_codec::json_str("CHAT\u{0}T2")), ("title", base_codec::json_str("Seal")), ("created_at", base_codec::json_int(100))]),
+    base_codec::json_obj([("sourceThreadId", sql_db::int64_to_json(bt2)), ("channel", base_codec::json_str("CHAT")), ("threadTs", base_codec::json_str("T2-500")), ("originKey", base_codec::json_str("CHAT\u{0}T2")), ("title", base_codec::json_str("Second")), ("created_at", base_codec::json_int(110))]),
   ]
   chh_must(db_a.run("UPDATE thread_sessions SET left_at=300 WHERE session=?1", [base_codec::json_str(sk)]).is_ok(), "mark left")
   let (a_back, _, _, _, _, _) = match handoff_connect_prepare_threads_in_tx(db_a, sk, "feishu-1", "feishu:feishu-1", ws, ws, "lin@example.com", 900L, true, owner_a, [], nat_back) {
@@ -244,8 +244,8 @@ test "cross_station_handoff_connect_history: (r34-p0-2) qprefix provenance survi
     let _ = ix(t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,1,'message','m-p','person','lin@example.com','origParent',50),(?1,2,'message','m-p2','person','lin@example.com','otherParent',55)", [sql_db::int64_to_json(tn)]))?
     let no_prov = ix(handoff_connect_missing_quote_equiv_in_tx(t, tn, "> origParent\n\nE", "m-p", "E", ""))?
     let md_only = ix(handoff_connect_missing_quote_equiv_in_tx(t, tn, "> note\n\nE", "", "E", ""))?
-    let wrong_q = ix(handoff_connect_missing_quote_equiv_in_tx(t, tn, "> origParent\n\nE", "m-p2", "E", "", row_sys_q="m-p2", row_sys_pfx="> origParent"))?
-    let valid_late = ix(handoff_connect_missing_quote_equiv_in_tx(t, tn, "> origParent\n\nE", "m-p", "E", "", row_sys_q="m-p", row_sys_pfx="> origParent"))?
+    let wrong_q = ix(handoff_connect_missing_quote_equiv_in_tx(t, tn, "> origParent\n\nE", "m-p2", "E", "", a_sys_q="m-p", a_sys_pfx="> origParent"))?
+    let valid_late = ix(handoff_connect_missing_quote_equiv_in_tx(t, tn, "> origParent\n\nE", "m-p", "E", "", a_sys_q="m-p", a_sys_pfx="> origParent"))?
     if no_prov || md_only || wrong_q || !valid_late { return Err("qprefix neg/pos guard failed") }
     Ok(())
   }).is_ok(), "r34-p0-2 guards")

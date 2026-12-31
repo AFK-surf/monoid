@@ -1,50 +1,117 @@
-// Zero-file Cross-Station Session Handoff (R34):
-// - Persistent `connect_qprefix` provenance for system-added missing-parent quote prefixes.
-// - Unified `handoff_connect_missing_quote_equiv_in_tx` using explicit provenance before fallback.
+// Zero-file Cross-Station Session Handoff (R34/R35):
+// - Entry-level `connect_qprefix` provenance (keyed by `(tid, entry_n)`) with no parent-text recheck or shape sniffing.
+// - Cross-station native `CHAT` origin identity (`connect_native_origin`) and stale `home` unbinding on activation.
+// - `deferred_files` source ambiguity annotation and batch-level upload-name collision tracking.
 // - Bijective `threadMap` and snapshot watermark verification helpers.
 import "base_codec"
+import "host_connects"
 import "sql_db"
 import "station_store"
 
 let HANDOFF_CONNECT_QPREFIX_STATE : String = "connect_qprefix"
+let HANDOFF_CONNECT_NATIVE_ORIGIN_STATE : String = "connect_native_origin"
 
-fn handoff_connect_qprefix_key(tid : Int64, tgt_n : Int64) -> String {
-  "connect_qprefix:" + tid.to_string() + ":" + tgt_n.to_string()
+fn handoff_connect_qprefix_key(tid : Int64, entry_n : Int64) -> String {
+  "connect_qprefix:" + tid.to_string() + ":" + entry_n.to_string()
+}
+
+fn handoff_connect_native_origin_key(tid : Int64) -> String {
+  "connect_native_origin:" + tid.to_string()
+}
+
+fn handoff_connect_native_addr(ch : String, tts : String) -> String {
+  if ch == "" || tts == "" { "" } else { ch + "\u{0}" + tts }
 }
 
 fn handoff_connect_mark_qprefix_in_tx(
-  t : sql_db::Db, tid : Int64, tgt_n : Int64, quote_ts : String, prefix : String,
+  t : sql_db::Db, tid : Int64, entry_n : Int64, quote_ts : String, prefix : String,
+  target~ : Int64 = 0L,
 ) -> Result[Unit, sql_db::SqlError] {
-  if tid <= 0L || tgt_n <= 0L || quote_ts == "" || prefix == "" || !t.has_schema("table", "handed_in")? { return Ok(()) }
+  if tid <= 0L || entry_n <= 0L || quote_ts == "" || prefix == "" || !t.has_schema("table", "handed_in")? { return Ok(()) }
+  let eff_tgt = if target > 0L { target } else { entry_n }
   let rec = base_codec::json_obj([
     ("tid", sql_db::int64_to_json(tid)),
-    ("target", sql_db::int64_to_json(tgt_n)),
+    ("n", sql_db::int64_to_json(entry_n)),
+    ("target", sql_db::int64_to_json(eff_tgt)),
     ("quote", base_codec::json_str(quote_ts)),
     ("prefix", base_codec::json_str(prefix)),
   ])
-  station_store::handed_in_keep(t, handoff_connect_qprefix_key(tid, tgt_n), "", HANDOFF_CONNECT_QPREFIX_STATE, record=rec)
+  station_store::handed_in_keep(t, handoff_connect_qprefix_key(tid, entry_n), "", HANDOFF_CONNECT_QPREFIX_STATE, record=rec)
 }
 
 fn handoff_connect_mark_qprefix_from_text_in_tx(
-  t : sql_db::Db, tid : Int64, tgt_n : Int64, quote_ts : String, text : String,
+  t : sql_db::Db, tid : Int64, entry_n : Int64, quote_ts : String, text : String,
+  target~ : Int64 = 0L,
 ) -> Result[Unit, sql_db::SqlError] {
   if quote_ts == "" { return Ok(()) }
   let lead = handoff_connect_leading_quote_prefix(text)
   if lead == "" { return Ok(()) }
-  handoff_connect_mark_qprefix_in_tx(t, tid, tgt_n, quote_ts, lead)
+  handoff_connect_mark_qprefix_in_tx(t, tid, entry_n, quote_ts, lead, target~)
 }
 
 fn handoff_connect_load_qprefix_in_tx(
-  t : sql_db::Db, tid : Int64, tgt_n : Int64,
+  t : sql_db::Db, tid : Int64, entry_n : Int64,
 ) -> Result[Option[(String, String)], sql_db::SqlError] {
-  if tid <= 0L || tgt_n <= 0L || !t.has_schema("table", "handed_in")? { return Ok(None) }
-  match station_store::handed_in(t, handoff_connect_qprefix_key(tid, tgt_n))? {
+  if tid <= 0L || entry_n <= 0L || !t.has_schema("table", "handed_in")? { return Ok(None) }
+  match station_store::handed_in(t, handoff_connect_qprefix_key(tid, entry_n))? {
     Some(h) if h.state == HANDOFF_CONNECT_QPREFIX_STATE => {
       let (q, p) = (field(h.record, "quote"), field(h.record, "prefix"))
-      if p != "" { Ok(Some((q, p))) } else { Ok(None) }
+      if q != "" && p != "" { Ok(Some((q, p))) } else { Ok(None) }
     }
     _ => Ok(None)
   }
+}
+
+fn handoff_connect_copy_qprefix_if_match_in_tx(
+  t : sql_db::Db, tid : Int64, src_n : Int64, dst_n : Int64, cur_text : String, cur_q : String,
+  target~ : Int64 = 0L,
+) -> Result[Unit, sql_db::SqlError] {
+  if src_n <= 0L || dst_n <= 0L || cur_q == "" { return Ok(()) }
+  if let Some((rec_q, rec_pfx)) = handoff_connect_load_qprefix_in_tx(t, tid, src_n)? {
+    if rec_q == cur_q && (cur_text == rec_pfx || cur_text.starts_with(rec_pfx + "\n\n")) {
+      handoff_connect_mark_qprefix_in_tx(t, tid, dst_n, rec_q, rec_pfx, target~)?
+    }
+  }
+  Ok(())
+}
+
+fn handoff_connect_latest_entry_n_in_tx(
+  t : sql_db::Db, tid : Int64, target_n : Int64,
+) -> Result[Int64, sql_db::SqlError] {
+  match t.first("SELECT COALESCE(MAX(n),0) AS n FROM entries WHERE thread=?1 AND target=?2 AND target IS NOT NULL AND kind='edit'", [sql_db::int64_to_json(tid), sql_db::int64_to_json(target_n)])? {
+    Some(r) => { let mn = int_column(r, "n"); Ok(if mn > 0L { mn } else { target_n }) }
+    None => Ok(target_n)
+  }
+}
+
+fn handoff_connect_norm_deferred_name(s : String) -> String {
+  if s == "file" { "" } else { s }
+}
+
+fn handoff_connect_deferred_is_generic(name : String, size : Int64) -> Bool {
+  handoff_connect_norm_deferred_name(name) == "" && size <= 0L
+}
+
+fn handoff_connect_deferred_meta_compatible(a_name : String, a_size : Int64, b_name : String, b_size : Int64) -> Bool {
+  if a_name != "" && a_name != "file" && b_name != "" && b_name != "file" && a_name != b_name { return false }
+  if a_size > 0L && b_size > 0L && a_size != b_size { return false }
+  true
+}
+
+fn handoff_connect_deferred_same_class_compatible(a_name : String, a_size : Int64, b_name : String, b_size : Int64) -> Bool {
+  handoff_connect_deferred_is_generic(a_name, a_size) == handoff_connect_deferred_is_generic(b_name, b_size) && handoff_connect_deferred_meta_compatible(a_name, a_size, b_name, b_size)
+}
+
+fn handoff_connect_pick_unique_deferred(hits : Array[Map[String, base_codec::Json]], in_ord : Int64) -> Option[Map[String, base_codec::Json]] {
+  if hits.length() == 1 { return Some(hits[0]) }
+  if hits.length() > 1 && in_ord >= 0L {
+    let mut ord_hit : Option[Map[String, base_codec::Json]] = None
+    for h in hits {
+      if int_column(h, "ord") == in_ord { if ord_hit.is_some() { return None }; ord_hit = Some(h) }
+    }
+    return ord_hit
+  }
+  None
 }
 
 fn handoff_connect_load_qprefix_map_in_tx(
@@ -59,9 +126,9 @@ fn handoff_connect_load_qprefix_map_in_tx(
   )? {
     match base_codec::json_parse(text_column(r, "record")) {
       Ok(j) => {
-        let tn = handoff_json_i64(j, "target", 0L)
+        let en = handoff_json_i64(j, "n", handoff_json_i64(j, "target", 0L))
         let (q, p) = (field(j, "quote"), field(j, "prefix"))
-        if tn > 0L && p != "" { out.set(tn, (q, p)) }
+        if en > 0L && q != "" && p != "" { out.set(en, (q, p)) }
       }
       Err(_) => ()
     }
@@ -70,62 +137,53 @@ fn handoff_connect_load_qprefix_map_in_tx(
 }
 
 fn handoff_connect_note_row_qprefix_in_tx(
-  t : sql_db::Db, tid : Int64, tgt_n : Int64, row : base_codec::Json,
+  t : sql_db::Db, tid : Int64, entry_n : Int64, row : base_codec::Json,
+  target~ : Int64 = 0L, actual_text~ : Option[String] = None,
 ) -> Result[Unit, sql_db::SqlError] {
   let spfx = field(row, "_sysQuotePrefix")
-  if spfx == "" { return Ok(()) }
   let sq = { let x = field(row, "_sysQuoteTs"); if x != "" { x } else { field(row, "quotes") } }
-  handoff_connect_mark_qprefix_in_tx(t, tid, tgt_n, sq, spfx)
+  if spfx == "" || sq == "" { return Ok(()) }
+  let rtxt = match actual_text { Some(s) => s; None => field(row, "text") }
+  if rtxt != spfx && !rtxt.starts_with(spfx + "\n\n") { return Ok(()) }
+  handoff_connect_mark_qprefix_in_tx(t, tid, entry_n, sq, spfx, target~)
 }
 
-fn handoff_connect_quote_lead_matches_parent_in_tx(
-  t : sql_db::Db, tid : Int64, quote_ts : String, lead : String,
-) -> Result[Bool, sql_db::SqlError] {
-  if quote_ts == "" || lead == "" { return Ok(false) }
-  match station_store::message_number_at(t, tid, quote_ts)? {
-    None => Ok(true)
-    Some(pn) => {
-      let tid_j = sql_db::int64_to_json(tid)
-      let pn_j = sql_db::int64_to_json(pn)
-      if let Some(orig) = t.first("SELECT text FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, pn_j])? {
-        if lead == "> " + text_column(orig, "text").replace("\n", "\n> ") { return Ok(true) }
-      }
-      if let Some(le) = last_edit(t, tid_j, pn_j)? {
-        if lead == "> " + text_column(le, "text").replace("\n", "\n> ") { return Ok(true) }
-      }
-      Ok(false)
-    }
-  }
+/// Strips a leading Markdown quote prefix (`> ...` or `> ...\n\n<body>`) so quote-wrapped and bare bodies compare equally.
+fn handoff_connect_strip_quote_prefix(s : String) -> String {
+  let qp = handoff_connect_leading_quote_prefix(s)
+  if qp == "" { return s }
+  if s == qp { return "" }
+  if s.starts_with(qp + "\n\n") { return s.slice(qp.length() + 2, s.length()) }
+  s
 }
 
+/// Strictly compares `a_text` vs `b_text` allowing a missing-parent quote prefix ONLY when backed by
+/// explicit `connect_qprefix` provenance (either carried in `_sysQuote*` / `connect_edit_ver` or stored
+/// on entry `a_n`/`b_n`). Never re-verifies parent current display text and never sniffs bare Markdown `> `.
 fn handoff_connect_missing_quote_equiv_in_tx(
   t : sql_db::Db, tid : Int64, a_text : String, a_q : String, b_text : String, b_q : String,
-  tgt_n~ : Int64 = 0L, row_sys_q~ : String = "", row_sys_pfx~ : String = "",
+  a_n~ : Int64 = 0L, a_sys_q~ : String = "", a_sys_pfx~ : String = "",
+  b_n~ : Int64 = 0L, b_sys_q~ : String = "", b_sys_pfx~ : String = "",
 ) -> Result[Bool, sql_db::SqlError] {
   if a_text == b_text { return Ok(true) }
-  let dir_ok = fn(wrapped : String, wq : String, bare : String) -> Result[Bool, sql_db::SqlError] {
+  let dir_ok = fn(wrapped : String, wq : String, wn : Int64, w_sq : String, w_sp : String, bare : String, bq : String) -> Result[Bool, sql_db::SqlError] {
     if bare.starts_with("> ") || !wrapped.starts_with("> ") || handoff_connect_strip_quote_prefix(wrapped) != bare {
       return Ok(false)
     }
     let lead = handoff_connect_leading_quote_prefix(wrapped)
     if lead == "" { return Ok(false) }
-    if row_sys_pfx != "" && lead == row_sys_pfx && (row_sys_q == "" || wq == "" || wq == row_sys_q) {
-      let prov_q = if row_sys_q != "" { row_sys_q } else { wq }
-      if prov_q != "" { return handoff_connect_quote_lead_matches_parent_in_tx(t, tid, prov_q, lead) }
+    let prov = if w_sp != "" {
+      if w_sq != "" { Some((w_sq, w_sp)) } else { None }
+    } else if wn > 0L {
+      handoff_connect_load_qprefix_in_tx(t, tid, wn)?
+    } else { None }
+    match prov {
+      Some((prov_q, prov_pfx)) => Ok(lead == prov_pfx && prov_q != "" && (wq == "" || wq == prov_q) && (bq == "" || bq == prov_q))
+      None => Ok(false)
     }
-    if tgt_n > 0L {
-      if let Some((rec_q, rec_pfx)) = handoff_connect_load_qprefix_in_tx(t, tid, tgt_n)? {
-        if lead == rec_pfx && (rec_q == "" || wq == "" || wq == rec_q) {
-          let prov_q = if rec_q != "" { rec_q } else { wq }
-          if prov_q != "" { return handoff_connect_quote_lead_matches_parent_in_tx(t, tid, prov_q, lead) }
-        }
-      }
-    }
-    if wq != "" { return Ok(station_store::message_number_at(t, tid, wq)?.is_none()) }
-    Ok(false)
   }
-  if dir_ok(a_text, a_q, b_text)? { return Ok(true) }
-  dir_ok(b_text, b_q, a_text)
+  if dir_ok(a_text, a_q, a_n, a_sys_q, a_sys_pfx, b_text, b_q)? { return Ok(true) }
+  dir_ok(b_text, b_q, b_n, b_sys_q, b_sys_pfx, a_text, a_q)
 }
 
 fn handoff_connect_check_tmap_bijection(pairs : Array[base_codec::Json]) -> Result[Unit, String] {
@@ -172,6 +230,253 @@ fn handoff_connect_check_wm_snapshot_in_tx(
     let mln = final_letter_map.get(tid_s + ":" + exp_ln.to_string()).unwrap_or(exp_ln)
     if ix(t.first("SELECT 1 FROM letters WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, sql_db::int64_to_json(mln)]))?.is_none() {
       return Err("missing connect handoff snapshot letter watermark")
+    }
+  }
+  Ok(())
+}
+
+// --- Native CHAT cross-station origin identity (R35 P0-1) ---
+
+fn handoff_connect_dedup_addrs(items : Array[String]) -> Array[String] {
+  let out : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  for x in items {
+    if x != "" && !seen.contains(x) { seen.set(x, true); out.push(x) }
+  }
+  out
+}
+
+fn handoff_connect_load_native_origin_in_tx(
+  t : sql_db::Db, tid : Int64,
+) -> Result[(String, Array[String]), sql_db::SqlError] {
+  if tid <= 0L || !t.has_schema("table", "handed_in")? { return Ok(("", [])) }
+  match station_store::handed_in(t, handoff_connect_native_origin_key(tid))? {
+    Some(h) if h.state == HANDOFF_CONNECT_NATIVE_ORIGIN_STATE => {
+      let ok = field(h.record, "originKey")
+      let al : Array[String] = []
+      for v in values(prop(h.record, "aliases")) { if v is Str(s) && s != "" { al.push(s) } }
+      Ok((ok, handoff_connect_dedup_addrs(al)))
+    }
+    _ => Ok(("", []))
+  }
+}
+
+fn handoff_connect_save_native_origin_in_tx(
+  t : sql_db::Db, tid : Int64, origin_key : String, aliases : Array[String],
+) -> Result[Unit, sql_db::SqlError] {
+  if tid <= 0L || origin_key == "" || !t.has_schema("table", "handed_in")? { return Ok(()) }
+  let all = [origin_key]
+  for a in aliases { all.push(a) }
+  let arr : Array[base_codec::Json] = []
+  for a in handoff_connect_dedup_addrs(all) { arr.push(base_codec::json_str(a)) }
+  let rec = base_codec::json_obj([
+    ("tid", sql_db::int64_to_json(tid)),
+    ("originKey", base_codec::json_str(origin_key)),
+    ("aliases", base_codec::json_arr(arr)),
+  ])
+  station_store::handed_in_keep(t, handoff_connect_native_origin_key(tid), "", HANDOFF_CONNECT_NATIVE_ORIGIN_STATE, record=rec)
+}
+
+fn handoff_connect_merge_native_origin_in_tx(
+  t : sql_db::Db, tid : Int64, ch : String, tts : String, in_origin : String, in_aliases : Array[String],
+) -> Result[Unit, sql_db::SqlError] {
+  let (cur_ok, cur_al) = handoff_connect_load_native_origin_in_tx(t, tid)?
+  let self_addr = handoff_connect_native_addr(ch, tts)
+  let eff_ok = if cur_ok != "" { cur_ok } else if in_origin != "" { in_origin } else { self_addr }
+  if eff_ok == "" { return Ok(()) }
+  let merged : Array[String] = [eff_ok, self_addr, in_origin]
+  for a in cur_al { merged.push(a) }
+  for a in in_aliases { merged.push(a) }
+  handoff_connect_save_native_origin_in_tx(t, tid, eff_ok, merged)
+}
+
+fn handoff_connect_collect_in_origin(th : base_codec::Json, ch : String, tts : String) -> (String, Array[String]) {
+  let self_addr = handoff_connect_native_addr(ch, tts)
+  let ok = { let o = field(th, "originKey"); if o != "" { o } else { self_addr } }
+  let al : Array[String] = [ok, self_addr]
+  for v in values(prop(th, "originAliases")) { if v is Str(s) && s != "" { al.push(s) } }
+  (ok, handoff_connect_dedup_addrs(al))
+}
+
+fn handoff_connect_native_origin_matches(
+  local_ch : String, local_tts : String, local_ok : String, local_al : Array[String],
+  in_ok : String, in_al : Array[String],
+) -> Bool {
+  let want : Map[String, Bool] = Map::new()
+  if in_ok != "" { want.set(in_ok, true) }
+  for a in in_al { if a != "" { want.set(a, true) } }
+  if want.is_empty() { return false }
+  let la = handoff_connect_native_addr(local_ch, local_tts)
+  if la != "" && want.contains(la) { return true }
+  if local_ok != "" && want.contains(local_ok) { return true }
+  for a in local_al { if a != "" && want.contains(a) { return true } }
+  false
+}
+
+fn handoff_connect_prepare_export_meta_ro(
+  db : sql_db::Db, tid : Int64, meta_row : Map[String, base_codec::Json],
+  spec : HandoffThreadSpec, is_native : Bool, max_n : Int64,
+) -> Result[base_codec::Json, String] {
+  if is_native {
+    match db.has_column("threads", "agent_numbers") {
+      Ok(true) => ix(station_store::say_agent_numbers(db, meta_row))?
+      Ok(false) => ()
+      Err(e) => return Err(e.message)
+    }
+  }
+  let mut j = with_key(handoff_connect_thread_meta_json(meta_row, spec, is_native), "maxN", sql_db::int64_to_json(max_n))
+  if is_native {
+    let ch = { let c = text_column(meta_row, "channel"); if c != "" { c } else { spec.channel } }
+    let tts = { let s = text_column(meta_row, "thread_ts"); if s != "" { s } else { spec.thread_ts } }
+    let (cur_ok, cur_al) = ix(handoff_connect_load_native_origin_in_tx(db, tid))?
+    let self_addr = handoff_connect_native_addr(ch, tts)
+    let eff_ok = if cur_ok != "" { cur_ok } else { self_addr }
+    let all : Array[String] = [eff_ok, self_addr]
+    for a in cur_al { all.push(a) }
+    let arr : Array[base_codec::Json] = []
+    for a in handoff_connect_dedup_addrs(all) { arr.push(base_codec::json_str(a)) }
+    if eff_ok != "" {
+      j = with_key(with_key(j, "originKey", base_codec::json_str(eff_ok)), "originAliases", base_codec::json_arr(arr))
+    }
+  }
+  Ok(j)
+}
+
+fn handoff_connect_apply_rebound_native_in_tx(t : sql_db::Db, tid : Int64, sm : base_codec::Json) -> Result[Unit, String] {
+  if !(sm is Obj(_)) { return Ok(()) }
+  ix(station_store::take_agent_numbers_in_tx(t, tid, field(sm, "agent_numbers")))?
+  let (cur_ch, cur_tts) = match ix(t.first("SELECT channel, thread_ts FROM threads WHERE id=?1 LIMIT 1", [sql_db::int64_to_json(tid)]))? {
+    Some(r) => (text_column(r, "channel"), text_column(r, "thread_ts"))
+    None => ("", "")
+  }
+  let (in_ok, in_al) = handoff_connect_collect_in_origin(sm, field(sm, "channel"), field(sm, "threadTs"))
+  if in_ok != "" || in_al.length() > 0 {
+    ix(handoff_connect_merge_native_origin_in_tx(t, tid, cur_ch, cur_tts, in_ok, in_al))?
+  }
+  Ok(())
+}
+
+fn handoff_connect_unbind_stale_native_homes_in_tx(t : sql_db::Db, session_key : String) -> Result[Unit, String] {
+  let k = base_codec::json_str(session_key)
+  handoff_cleared(t.run(
+    "UPDATE threads SET home=NULL WHERE home=?1 AND surface IN ('chat','stillfail','ember') AND NOT EXISTS (SELECT 1 FROM thread_sessions m WHERE m.thread=threads.id AND m.session=?1 AND m.left_at IS NULL)",
+    [k],
+  ))
+}
+
+fn handoff_connect_clear_native_origins_in_tx(t : sql_db::Db, tids : Array[Int64]) -> Result[Unit, sql_db::SqlError] {
+  if !t.has_schema("table", "handed_in")? { return Ok(()) }
+  for tid in tids {
+    if tid > 0L {
+      let _ = t.run("DELETE FROM handed_in WHERE handoff=?1 AND state='connect_native_origin'", [base_codec::json_str(handoff_connect_native_origin_key(tid))])?
+    }
+  }
+  Ok(())
+}
+
+// --- Deferred files source ambiguity annotation & batch flush (R35 P1-2) ---
+
+fn handoff_connect_df_effective_uploads(surface : String, fid : String, url : String, name : String, up_name : String) -> Array[String] {
+  let out : Array[String] = []
+  let pfx = remote_connect_plugin_loc_prefix(surface, fid, url)
+  if up_name != "" {
+    out.push(up_name)
+    if pfx != "" { out.push(pfx + up_name) }
+  } else if fid != "" {
+    let safe = host_connects::group_safe_upload_name(fid, name)
+    out.push(safe)
+    if pfx != "" { out.push(pfx + safe) }
+  }
+  out
+}
+
+fn handoff_connect_df_ambiguous_uploads_in_tx(db : sql_db::Db, tid : Int64, n : Int64, surface : String) -> Result[Map[String, Bool], String] {
+  let out : Map[String, Bool] = Map::new()
+  let mut has_up = false
+  for cr in ix(db.all("PRAGMA table_info(deferred_files)", []))? { if text_column(cr, "name") == "upload_name" { has_up = true; break } }
+  let up_sel = if has_up { "upload_name" } else { "'' AS upload_name" }
+  let owners : Map[String, String] = Map::new()
+  for r in ix(db.all("SELECT file_id, url, name, " + up_sel + " FROM deferred_files WHERE thread=?1 AND n=?2", [sql_db::int64_to_json(tid), sql_db::int64_to_json(n)]))? {
+    let fid = text_column(r, "file_id")
+    for un in handoff_connect_df_effective_uploads(surface, fid, text_column(r, "url"), text_column(r, "name"), text_column(r, "upload_name")) {
+      match owners.get(un) {
+        Some(prev) if prev != fid => out.set(un, true)
+        Some(_) => ()
+        None => owners.set(un, fid)
+      }
+    }
+  }
+  Ok(out)
+}
+
+fn handoff_connect_annotate_deferred_rows_in_tx(
+  db : sql_db::Db, tid : Int64, rows : Array[Map[String, base_codec::Json]],
+) -> Result[Array[base_codec::Json], String] {
+  let out : Array[base_codec::Json] = []
+  if rows.length() == 0 { return Ok(out) }
+  let surface = match ix(db.first("SELECT surface FROM threads WHERE id=?1 LIMIT 1", [sql_db::int64_to_json(tid)]))? { Some(r) => text_column(r, "surface"); None => "" }
+  let cache : Map[Int64, Map[String, Bool]] = Map::new()
+  for r in rows {
+    let mut obj = handoff_row_to_json(r)
+    let rn = int_column(r, "n")
+    let amb = match cache.get(rn) {
+      Some(m) => m
+      None => { let m = handoff_connect_df_ambiguous_uploads_in_tx(db, tid, rn, surface)?; cache.set(rn, m); m }
+    }
+    let mut is_amb = false
+    for un in handoff_connect_df_effective_uploads(surface, text_column(r, "file_id"), text_column(r, "url"), text_column(r, "name"), text_column(r, "upload_name")) {
+      if amb.contains(un) { is_amb = true; break }
+    }
+    if is_amb { obj = with_key(obj, "_ambiguousUploadName", base_codec::json_bool(true)) }
+    out.push(obj)
+  }
+  Ok(out)
+}
+
+fn handoff_connect_flush_deferred_batch_in_tx(
+  t : sql_db::Db, tid : Int64, items : Array[(Int64, base_codec::Json)],
+) -> Result[Unit, String] {
+  if items.length() == 0 || !ix(t.has_schema("table", "deferred_files"))? { return Ok(()) }
+  let tid_j = sql_db::int64_to_json(tid)
+  let surface = match ix(t.first("SELECT surface FROM threads WHERE id=?1 LIMIT 1", [tid_j]))? { Some(r) => text_column(r, "surface"); None => "" }
+  let by_n : Map[Int64, Array[base_codec::Json]] = Map::new()
+  let n_order : Array[Int64] = []
+  for it in items {
+    let (df_n, row) = it
+    if df_n < 0L { continue }
+    match by_n.get(df_n) {
+      Some(xs) => xs.push(row)
+      None => { n_order.push(df_n); by_n.set(df_n, [row]) }
+    }
+  }
+  for df_n in n_order {
+    if ix(t.first("SELECT 1 FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, sql_db::int64_to_json(df_n)]))?.is_none() { continue }
+    let grp = by_n.get(df_n).unwrap_or([])
+    let owners : Map[String, String] = Map::new()
+    let amb : Map[String, Bool] = Map::new()
+    for row in grp {
+      let fid = deferred_file_effective_id(field(row, "file_id"), field(row, "url"))
+      for un in handoff_connect_df_effective_uploads(surface, fid, field(row, "url"), field(row, "name"), field(row, "upload_name")) {
+        match owners.get(un) {
+          Some(prev) if prev != fid => amb.set(un, true)
+          Some(_) => ()
+          None => owners.set(un, fid)
+        }
+      }
+    }
+    for row in grp {
+      handoff_connect_upsert_deferred_file_in_tx(t, tid, row, batch_uploads=Some((owners, amb)), force_ambiguous=(prop(row, "_ambiguousUploadName") is Bool(true)))?
+    }
+  }
+  Ok(())
+}
+
+fn handoff_connect_flush_deferred_batches_map_in_tx(
+  t : sql_db::Db, by_tid : Map[Int64, Array[(Int64, base_codec::Json)]],
+) -> Result[Unit, String] {
+  for tid in by_tid.keys() {
+    if let Some(items) = by_tid.get(tid) {
+      handoff_connect_flush_deferred_batch_in_tx(t, tid, items)?
     }
   }
   Ok(())

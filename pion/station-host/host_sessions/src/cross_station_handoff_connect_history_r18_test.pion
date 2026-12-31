@@ -74,7 +74,7 @@ test "cross_station_handoff_connect_history: (r18-ci,p0-1,p0-2) negative base_n,
   let vers_ba : Array[base_codec::Json] = []
   chh_must(handoff_step(db_b, fn(t) { for v in handoff_connect_read_edit_versions_in_tx(t, key)? { vers_ba.push(v) }; Ok(()) }).is_ok(), "export B vers")
   let tmap_ba = [base_codec::json_obj([("from", sql_db::int64_to_json(tid_b)), ("to", sql_db::int64_to_json(tid_a))])]
-  let src_q = base_codec::json_obj([("n", base_codec::json_int(1)), ("kind", base_codec::json_str("message")), ("ts", base_codec::json_str("m-lr")), ("author_kind", base_codec::json_str("person")), ("author", base_codec::json_str("lin@example.com")), ("text", base_codec::json_str("> q\n\norig")), ("quotes", base_codec::json_str("qp-1")), ("at", base_codec::json_int(100))])
+  let src_q = base_codec::json_obj([("n", base_codec::json_int(1)), ("kind", base_codec::json_str("message")), ("ts", base_codec::json_str("m-lr")), ("author_kind", base_codec::json_str("person")), ("author", base_codec::json_str("lin@example.com")), ("text", base_codec::json_str("> q\n\norig")), ("quotes", base_codec::json_str("qp-1")), ("_sysQuoteTs", base_codec::json_str("qp-1")), ("_sysQuotePrefix", base_codec::json_str("> q")), ("at", base_codec::json_int(100))])
   chh_must(handoff_step(db_a, fn(t) {
     let _ = handoff_connect_merge_reused_message_in_tx(t, tid_a, 1L, src_q, 2120L)?
     handoff_connect_reconcile_edit_versions_in_tx(t, key, [], 2125L)?;

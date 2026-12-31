@@ -461,12 +461,17 @@ fn handoff_connect_leading_quote_prefix(cur_text : String) -> String {
   head
 }
 
-/// Preserves a leading Markdown quote prefix when `cur_q` is missing from `tid` (single shared entry point).
-fn handoff_connect_preserve_missing_quote_in_tx(t : sql_db::Db, tid : Int64, cur_q : String, cur_text : String, next_text : String) -> Result[String, sql_db::SqlError] {
-  if cur_q == "" || !cur_text.starts_with("> ") || next_text.starts_with("> ") { return Ok(next_text) }
-  let qp = handoff_connect_leading_quote_prefix(cur_text)
-  if qp == "" || station_store::message_number_at(t, tid, cur_q)?.is_some() { return Ok(next_text) }
-  Ok(if next_text != "" { qp + "\n\n" + next_text } else { qp })
+/// Preserves a system-inserted missing-parent quote prefix ONLY when backed by explicit
+/// `connect_qprefix` provenance on `cur_n` and `cur_q` is still missing from `tid`.
+fn handoff_connect_preserve_missing_quote_in_tx(t : sql_db::Db, tid : Int64, cur_n : Int64, cur_q : String, cur_text : String, next_text : String) -> Result[(String, Option[(String, String)]), sql_db::SqlError] {
+  if cur_n <= 0L || cur_q == "" || !cur_text.starts_with("> ") || next_text.starts_with("> ") { return Ok((next_text, None)) }
+  let (rec_q, rec_pfx) = match handoff_connect_load_qprefix_in_tx(t, tid, cur_n)? {
+    Some(p) => p
+    None => return Ok((next_text, None))
+  }
+  if rec_q != cur_q || !(cur_text == rec_pfx || cur_text.starts_with(rec_pfx + "\n\n")) { return Ok((next_text, None)) }
+  if station_store::message_number_at(t, tid, cur_q)?.is_some() { return Ok((next_text, None)) }
+  Ok((if next_text != "" { rec_pfx + "\n\n" + next_text } else { rec_pfx }, Some((rec_q, rec_pfx))))
 }
 
 /// Replays a single explicit `connect_live_edit` record, preserving missing-parent quote prefixes
@@ -484,8 +489,10 @@ fn handoff_connect_apply_one_live_edit_in_tx(t : sql_db::Db, ed : base_codec::Js
   let last = ix(last_edit(t, tid_j, sql_db::int64_to_json(orig_n)))?
   let cur_text = text_column(last.unwrap_or(orig), "text")
   let cur_q = match as_edited(orig, last, "quotes") { Str(s) => s; _ => "" }
+  let cur_n = if last.is_some() && cur_q != "" && cur_text.starts_with("> ") { ix(handoff_connect_latest_entry_n_in_tx(t, tid, orig_n))? } else { orig_n }
   let ed_text = field(ed, "text")
-  let eff_text = ix(handoff_connect_preserve_missing_quote_in_tx(t, tid, cur_q, cur_text, ed_text))?
+  let (eff_text, inh_qp) = ix(handoff_connect_preserve_missing_quote_in_tx(t, tid, cur_n, cur_q, cur_text, ed_text))?
+  let (sys_q, sys_pfx) = match inh_qp { Some((q, p)) => (q, p); None => ("", "") }
   let ed_at = { let a = handoff_json_i64(ed, "at", 0L); if a > 0L { a } else { now_ms } }
   let ed_author = field(ed, "author")
   let ed_ea = handoff_json_i64(ed, "eventAt", 0L)
@@ -515,7 +522,7 @@ fn handoff_connect_apply_one_live_edit_in_tx(t : sql_db::Db, ed : base_codec::Js
       out_real_at.push(ed_ea)
     }
     if cv > 0L && ix(load_connect_edit_ver_text_in_tx(t, tid, ts))? != eff_text {
-      ix(sync_connect_edit_ver_text_if_present_in_tx(t, tid, ts, eff_text, ed_author, at=0L, bump_rev=(cl > 0L && cur_text == eff_text)))?
+      ix(sync_connect_edit_ver_text_if_present_in_tx(t, tid, ts, eff_text, ed_author, at=0L, bump_rev=(cl > 0L && cur_text == eff_text), sys_q~, sys_pfx~))?
     }
   } else {
     let (cv, _, cl, _, _, _, _, _) = ix(load_connect_edit_ver_meta_in_tx(t, tid, ts))?
@@ -528,7 +535,7 @@ fn handoff_connect_apply_one_live_edit_in_tx(t : sql_db::Db, ed : base_codec::Js
       out_real_at.push(ed_at)
     }
     if (cv > 0L || ed_at > 0L) && ix(load_connect_edit_ver_text_in_tx(t, tid, ts))? != eff_text {
-      ix(sync_connect_edit_ver_text_if_present_in_tx(t, tid, ts, eff_text, ed_author, at=ed_at, bump_rev=bump, create_if_missing=(cur_text != eff_text), text_changed=(cur_text != eff_text)))?
+      ix(sync_connect_edit_ver_text_if_present_in_tx(t, tid, ts, eff_text, ed_author, at=ed_at, bump_rev=bump, create_if_missing=(cur_text != eff_text), text_changed=(cur_text != eff_text), sys_q~, sys_pfx~))?
     }
   }
   Ok(())
@@ -619,19 +626,24 @@ fn handoff_connect_restore_overtaken_edit_in_tx(
   let cur_q = text_column(cur_row, "quotes")
   let cur_at = int_column(cur_row, "at")
   let prev_author = text_column(prev, "author")
-  let prev_txt = ix(handoff_connect_preserve_missing_quote_in_tx(t, tid, cur_q, cur_txt, text_column(prev, "text")))?
+  let (prev_txt, inh_qp) = ix(handoff_connect_preserve_missing_quote_in_tx(t, tid, inserted_n, cur_q, cur_txt, text_column(prev, "text")))?
+  let (sys_q, sys_pfx) = match inh_qp {
+    Some((q, p)) => (q, p)
+    None => match ix(handoff_connect_load_qprefix_in_tx(t, tid, max_ed_n))? { Some((q, p)) if prev_txt == p || prev_txt.starts_with(p + "\n\n") => (q, p); _ => ("", "") }
+  }
   let eff_at = if restore_at > 0L { restore_at } else { int_column(prev, "at") }
   let orig_ts = text_column(orig, "ts")
   if orig_ts != "" && eff_at > 0L {
-    ix(advance_connect_edit_ver_in_tx(t, tid, orig_ts, 0L, session_key=session_key, text=prev_txt, has_text=true, author=prev_author, local_at=eff_at))?
+    ix(advance_connect_edit_ver_in_tx(t, tid, orig_ts, 0L, session_key=session_key, text=prev_txt, has_text=true, author=prev_author, local_at=eff_at, sys_q~, sys_pfx~))?
   }
   if prev_txt == cur_txt {
     if eff_at > 0L && cur_at < eff_at {
-      let _ = ix(insert_edit_entry_in_tx(t, tid, tgt_n, "person", prev_author, prev_txt, sql_db::row_val(cur_row, "attachments"), sql_db::row_val(cur_row, "quotes"), eff_at))?
+      let ed_n = ix(insert_edit_entry_in_tx(t, tid, tgt_n, "person", prev_author, prev_txt, sql_db::row_val(cur_row, "attachments"), sql_db::row_val(cur_row, "quotes"), eff_at))?
+      if sys_q != "" && sys_pfx != "" { ix(handoff_connect_mark_qprefix_in_tx(t, tid, ed_n, sys_q, sys_pfx, target=tgt_n))? }
     }
     return Ok(())
   }
-  let _ = ix(edit_message_in_tx(t, tid, orig, prev_txt, eff_at, author=prev_author, event_at=0L, bump_local_rev=false))?
+  let _ = ix(edit_message_in_tx(t, tid, orig, prev_txt, eff_at, author=prev_author, event_at=0L, bump_local_rev=false, sys_q~, sys_pfx~))?
   Ok(())
 }
 

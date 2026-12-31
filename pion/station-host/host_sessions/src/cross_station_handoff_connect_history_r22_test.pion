@@ -311,13 +311,16 @@ test "cross_station_handoff_connect_history: (r22-p1-1,2,3) 202 pendingRecovery,
   chh_must(handoff_connect_leading_quote_prefix("> context") == "> context", "P1-2: pure single-line quote")
   chh_must(handoff_connect_leading_quote_prefix("> a\n> b") == "> a\n> b", "P1-2: pure multi-line quote")
   chh_must(handoff_step(db, fn(t) {
-    let keep = ix(handoff_connect_preserve_missing_quote_in_tx(t, tid, "p-missing", "> context", "bare edit"))?
-    chh_must(keep == "> context\n\nbare edit", "P1-2: quote preserved when parent missing")
-    let keep_empty = ix(handoff_connect_preserve_missing_quote_in_tx(t, tid, "p-missing", "> a\n> b", ""))?
-    chh_must(keep_empty == "> a\n> b", "P1-2: empty edit keeps pure quote block")
+    let _ = ix(t.run("INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, quotes, at) VALUES(?1,10,'message','m-q1','person','lin@example.com','> context','p-missing',1),(?1,11,'message','m-q2','person','lin@example.com','> a\n> b','p-missing',2)", [sql_db::int64_to_json(tid)]))?
+    ix(handoff_connect_mark_qprefix_in_tx(t, tid, 10L, "p-missing", "> context"))?
+    ix(handoff_connect_mark_qprefix_in_tx(t, tid, 11L, "p-missing", "> a\n> b"))?
+    let (keep, inh1) = ix(handoff_connect_preserve_missing_quote_in_tx(t, tid, 10L, "p-missing", "> context", "bare edit"))?
+    chh_must(keep == "> context\n\nbare edit" && inh1 == Some(("p-missing", "> context")), "P1-2: quote preserved when parent missing")
+    let (keep_empty, inh2) = ix(handoff_connect_preserve_missing_quote_in_tx(t, tid, 11L, "p-missing", "> a\n> b", ""))?
+    chh_must(keep_empty == "> a\n> b" && inh2 == Some(("p-missing", "> a\n> b")), "P1-2: empty edit keeps pure quote block")
     let _ = ix(t.run("INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at) VALUES(?1,1,'message','p-missing','person','lin@example.com','parent',10)", [sql_db::int64_to_json(tid)]))?
-    let drop_q = ix(handoff_connect_preserve_missing_quote_in_tx(t, tid, "p-missing", "> context", "bare edit"))?
-    chh_must(drop_q == "bare edit", "P1-2: bare edit accepted once parent exists")
+    let (drop_q, inh3) = ix(handoff_connect_preserve_missing_quote_in_tx(t, tid, 10L, "p-missing", "> context", "bare edit"))?
+    chh_must(drop_q == "bare edit" && inh3.is_none(), "P1-2: bare edit accepted once parent exists")
     Ok(())
   }).is_ok(), "p1-2 quote")
 

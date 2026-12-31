@@ -287,7 +287,7 @@ test "cross_station_handoff_connect_history: (r20-p0-2..6,p1-1,2,p2) collision, 
   chh_must(db.run("DELETE FROM entries WHERE thread=?1", [sql_db::int64_to_json(t_q)]).is_ok(), "clear t_q")
   chh_must(db.run("INSERT INTO entries(thread, n, kind, target, ts, author_kind, author, text, quotes, at) VALUES(?1,1,'message',NULL,'m-q','person','lin@example.com','> context\n\nreply','P',100)", [sql_db::int64_to_json(t_q)]).is_ok(), "seed quoted msg")
   let att_row = base_codec::json_obj([("n", base_codec::json_int(2)), ("kind", base_codec::json_str("edit")), ("target", base_codec::json_int(1)), ("ts", base_codec::json_null()), ("author_kind", base_codec::json_str("person")), ("author", base_codec::json_str("lin@example.com")), ("text", base_codec::json_str("reply")), ("attachments", base_codec::json_str("[{\"path\":\"F.png\"}]")), ("at", base_codec::json_int(120))])
-  chh_must(handoff_step(db, fn(t) { handoff_connect_insert_row_in_tx(t, "entries", t_q, "k-r20-q", att_row, Map::new(), Map::new()) }).is_ok(), "insert late att edit")
+  chh_must(handoff_step(db, fn(t) { ix(handoff_connect_mark_qprefix_in_tx(t, t_q, 1L, "P", "> context"))?; handoff_connect_insert_row_in_tx(t, "entries", t_q, "k-r20-q", att_row, Map::new(), Map::new()) }).is_ok(), "insert late att edit")
   chh_must(chh_text(db, "SELECT text AS v FROM merged WHERE thread=?1 AND n=1", [sql_db::int64_to_json(t_q)]) == "> context\n\nreply", "P1-2: quote prefix preserved")
   chh_must(chh_text(db, "SELECT attachments AS v FROM merged WHERE thread=?1 AND n=1", [sql_db::int64_to_json(t_q)]).contains("F.png"), "P1-2: attachment merged")
   chh_must(chh_text(db, "SELECT quotes AS v FROM merged WHERE thread=?1 AND n=1", [sql_db::int64_to_json(t_q)]) == "P", "P1-2: quotes preserved")

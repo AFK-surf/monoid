@@ -113,6 +113,7 @@ fn handoff_connect_unstage_in_tx(
           handoff_cleared(t.run("DELETE FROM " + tbl + " WHERE thread=?1", [tid_j]))?
         }
         handoff_cleared(station_store::delete_thread_viewer_marks_in_tx(t, tid_j))?
+        ix(handoff_connect_clear_native_origins_in_tx(t, [tid]))?
         handoff_cleared(t.run_outflow_thread("DELETE FROM threads WHERE id=?1", [tid_j], tid))?
       }
       Err(e) => return Err(e.message)
@@ -204,6 +205,7 @@ fn handoff_connect_drop_in_tx(
             handoff_cleared(t.run("DELETE FROM " + tbl + " WHERE thread=?1", [tid_j]))?
           }
           handoff_cleared(station_store::delete_thread_viewer_marks_in_tx(t, tid_j))?
+          ix(handoff_connect_clear_native_origins_in_tx(t, [tid]))?
         }
         handoff_cleared(t.run_outflow_thread("DELETE FROM threads WHERE id=?1", [tid_j], tid))?
       }
@@ -311,6 +313,10 @@ fn handoff_connect_sync_native_thread_meta_in_tx(
       base_codec::json_int(has_title),
     ],
   ))?
+  ix(station_store::take_agent_numbers_in_tx(t, tid, field(th, "agent_numbers")))?
+  let (cur_ch, cur_tts) = match ix(t.first("SELECT channel, thread_ts FROM threads WHERE id=?1 LIMIT 1", [sql_db::int64_to_json(tid)]))? { Some(r) => (text_column(r, "channel"), text_column(r, "thread_ts")); None => ("", "") }
+  let (in_ok, in_al) = handoff_connect_collect_in_origin(th, { let c = field(th, "channel"); if c != "" { c } else { "CHAT" } }, { let a = field(th, "threadTs"); if a != "" { a } else { field(th, "thread_ts") } })
+  ix(handoff_connect_merge_native_origin_in_tx(t, tid, cur_ch, cur_tts, in_ok, in_al))?
   Ok(())
 }
 
@@ -372,6 +378,11 @@ fn handoff_connect_prepare_threads_in_tx(
       ("links", handoff_json_opt_val(src_th, "links")),
       ("created_by", handoff_json_opt_val(src_th, "created_by")),
       ("created_at", sql_db::int64_to_json(handoff_json_i64(src_th, "created_at", 0L))),
+      ("agent_numbers", handoff_json_opt_val(src_th, "agent_numbers")),
+      ("originKey", handoff_json_opt_val(src_th, "originKey")),
+      ("originAliases", prop(src_th, "originAliases")),
+      ("channel", handoff_json_opt_val(src_th, "channel")),
+      ("threadTs", { let a = handoff_json_opt_val(src_th, "threadTs"); if !(a is Null) { a } else { handoff_json_opt_val(src_th, "thread_ts") } }),
     ])
     rebound.push(base_codec::json_obj(if had_row {
       [
@@ -477,21 +488,22 @@ fn handoff_connect_prepare_threads_in_tx(
         if !used_native.contains(id) { existing_tid = id; break }
       }
       if existing_tid == 0L {
+        let (in_ok, in_al) = handoff_connect_collect_in_origin(th, ch, tts)
         let reserved_later : Map[String, Int] = Map::new()
         let mut j = cur_nat_idx + 1
         while j < native_threads.length() {
           let lch = { let c = field(native_threads[j], "channel"); if c != "" { c } else { "CHAT" } }
           let lts = { let a = field(native_threads[j], "threadTs"); if a != "" { a } else { field(native_threads[j], "thread_ts") } }
-          if lts != "" {
-            let lk = lch + "\u{0}" + lts
-            reserved_later.set(lk, reserved_later.get(lk).unwrap_or(0) + 1)
-          }
+          if lts != "" { let lk = lch + "\u{0}" + lts; reserved_later.set(lk, reserved_later.get(lk).unwrap_or(0) + 1) }
           j = j + 1
         }
         for r in ix(t.all("SELECT id, channel, thread_ts FROM threads WHERE home=?1 AND surface IN ('chat','stillfail','ember') ORDER BY id ASC", [sk_j]))? {
           let id = int_column(r, "id")
           if used_native.contains(id) { continue }
-          let rk = text_column(r, "channel") + "\u{0}" + text_column(r, "thread_ts")
+          let (rch, rtts) = (text_column(r, "channel"), text_column(r, "thread_ts"))
+          let (lok, lal) = ix(handoff_connect_load_native_origin_in_tx(t, id))?
+          if !handoff_connect_native_origin_matches(rch, rtts, lok, lal, in_ok, in_al) { continue }
+          let rk = rch + "\u{0}" + rtts
           let rem = reserved_later.get(rk).unwrap_or(0)
           if rem > 0 { reserved_later.set(rk, rem - 1); continue }
           existing_tid = id; break
@@ -590,6 +602,7 @@ fn handoff_connect_activate_ws_in_tx(
       Err(e) => return Err(e.message)
     }
     handoff_connect_apply_staged_marks_in_tx(t, session_key, handoff_id, was_handed, rebound, from~, here~, link~)?
+    handoff_connect_unbind_stale_native_homes_in_tx(t, session_key)?
     if !skip_stage_commit {
       handoff_connect_commit_staged_in_tx(t, handoff_id, session_key, entry_n_map, letter_n_map, touched)?
       if !defer_live_restore {

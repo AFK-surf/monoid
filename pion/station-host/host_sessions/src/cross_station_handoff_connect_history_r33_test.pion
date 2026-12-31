@@ -103,8 +103,9 @@ test "cross_station_handoff_connect_history: (r33-p0-1) missing-parent quote equ
     let _ = ix(t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,1,'message','m-parent','person','lin@example.com','origParent',50)", [sql_db::int64_to_json(tn)]))?
     let eq_present = ix(handoff_connect_missing_quote_equiv_in_tx(t, tn, "> origParent\n\nE", "m-parent", "E", ""))?
     let eq_md = ix(handoff_connect_missing_quote_equiv_in_tx(t, tn, "> note\n\nE", "", "E", ""))?
-    let eq_missing = ix(handoff_connect_missing_quote_equiv_in_tx(t, tn, "> origParent\n\nE", "m-missing", "E", ""))?
-    if eq_present || eq_md || !eq_missing { return Err("equiv guard failed") }
+    let eq_missing_no_prov = ix(handoff_connect_missing_quote_equiv_in_tx(t, tn, "> origParent\n\nE", "m-missing", "E", ""))?
+    let eq_missing = ix(handoff_connect_missing_quote_equiv_in_tx(t, tn, "> origParent\n\nE", "m-missing", "E", "", a_sys_q="m-missing", a_sys_pfx="> origParent"))?
+    if eq_present || eq_md || eq_missing_no_prov || !eq_missing { return Err("equiv guard failed") }
     Ok(())
   }).is_ok(), "r33-p0-1 neg equiv")
 

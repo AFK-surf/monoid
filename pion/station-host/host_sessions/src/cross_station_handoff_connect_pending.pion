@@ -44,10 +44,8 @@ fn advance_connect_edit_ver_in_tx(
   author~ : String = "",
   rev~ : Int64 = 1L,
   local_rev~ : Int64 = 0L,
-  hop~ : String = "",
-  stream~ : String = "",
-  seq~ : Int64 = 0L,
-  local_at~ : Int64 = 0L,
+  hop~ : String = "", stream~ : String = "", seq~ : Int64 = 0L, local_at~ : Int64 = 0L,
+  sys_q~ : String = "", sys_pfx~ : String = "",
 ) -> Result[Unit, sql_db::SqlError] {
   if tid <= 0L || ts == "" || (event_at <= 0L && local_at <= 0L) { return Ok(()) }
   let eff_rev = if rev > 0L { rev } else { 1L }
@@ -94,6 +92,7 @@ fn advance_connect_edit_ver_in_tx(
     fields.push(("hasText", base_codec::json_bool(true)))
     fields.push(("text", base_codec::json_str(text)))
     fields.push(("author", base_codec::json_str(author)))
+    if sys_q != "" && sys_pfx != "" { fields.push(("sysQuoteTs", base_codec::json_str(sys_q))); fields.push(("sysQuotePrefix", base_codec::json_str(sys_pfx))) }
   }
   station_store::handed_in_keep(t, vkey, session_key, HANDOFF_CONNECT_EDIT_VER_STATE, record=base_codec::json_obj(fields))
 }
@@ -114,11 +113,8 @@ fn sync_connect_edit_ver_text_if_present_in_tx(
   ts : String,
   text : String,
   author : String,
-  at~ : Int64 = 0L,
-  bump_rev~ : Bool = true,
-  create_if_missing~ : Bool = false,
-  text_changed~ : Bool = false,
-  session_key~ : String = "",
+  at~ : Int64 = 0L, bump_rev~ : Bool = true, create_if_missing~ : Bool = false, text_changed~ : Bool = false, session_key~ : String = "",
+  sys_q~ : String = "", sys_pfx~ : String = "",
 ) -> Result[Unit, sql_db::SqlError] {
   if tid <= 0L || ts == "" || !t.has_schema("table", "handed_in")? { return Ok(()) }
   let vkey = handoff_connect_edit_ver_key(tid, ts)
@@ -126,20 +122,25 @@ fn sync_connect_edit_ver_text_if_present_in_tx(
     Some(row) if row.state == HANDOFF_CONNECT_EDIT_VER_STATE => row
     _ => {
       if !create_if_missing || at <= 0L { return Ok(()) }
-      let rec = base_codec::json_obj([
+      let flds : Array[(String, base_codec::Json)] = [
         ("tid", sql_db::int64_to_json(tid)), ("ts", base_codec::json_str(ts)),
         ("ver", base_codec::json_int(0)), ("rev", base_codec::json_int(1)),
         ("localRev", base_codec::json_int(1)), ("localAt", sql_db::int64_to_json(at)),
-        ("hasText", base_codec::json_bool(true)), ("text", base_codec::json_str(text)),
-        ("author", base_codec::json_str(author)),
-      ])
-      return station_store::handed_in_keep(t, vkey, session_key, HANDOFF_CONNECT_EDIT_VER_STATE, record=rec)
+        ("hasText", base_codec::json_bool(true)), ("text", base_codec::json_str(text)), ("author", base_codec::json_str(author)),
+      ]
+      if sys_q != "" && sys_pfx != "" { flds.push(("sysQuoteTs", base_codec::json_str(sys_q))); flds.push(("sysQuotePrefix", base_codec::json_str(sys_pfx))) }
+      return station_store::handed_in_keep(t, vkey, session_key, HANDOFF_CONNECT_EDIT_VER_STATE, record=base_codec::json_obj(flds))
     }
   }
   if handoff_json_i64(h.record, "ver", 0L) <= 0L && handoff_json_i64(h.record, "localAt", 0L) <= 0L { return Ok(()) }
   let cur_lrev = handoff_json_i64(h.record, "localRev", 0L)
   let next_lrev = if bump_rev { cur_lrev + 1L } else { cur_lrev }
   let mut next = with_key(with_key(with_key(with_key(h.record, "localRev", sql_db::int64_to_json(next_lrev)), "hasText", base_codec::json_bool(true)), "text", base_codec::json_str(text)), "author", base_codec::json_str(author))
+  if sys_q != "" && sys_pfx != "" {
+    next = with_key(with_key(next, "sysQuoteTs", base_codec::json_str(sys_q)), "sysQuotePrefix", base_codec::json_str(sys_pfx))
+  } else if text_changed || create_if_missing {
+    next = without_key(without_key(next, "sysQuoteTs"), "sysQuotePrefix")
+  }
   if at > 0L {
     let prev_la = handoff_json_i64(h.record, "localAt", 0L)
     if text_changed || at > prev_la { next = with_key(next, "localAt", sql_db::int64_to_json(at)) }
@@ -199,23 +200,14 @@ fn handoff_connect_read_edit_versions_in_tx(t : sql_db::Db, session_key : String
       let sq_n = handoff_json_i64(rec, "seq", 0L)
       if sq_n > 0L { fields.push(("seq", sql_db::int64_to_json(sq_n))) }
       if prop(rec, "hasText") is Bool(true) {
-        fields.push(("hasText", base_codec::json_bool(true)))
-        fields.push(("text", base_codec::json_str(field(rec, "text"))))
-        fields.push(("author", base_codec::json_str(field(rec, "author"))))
+        fields.push(("hasText", base_codec::json_bool(true))); fields.push(("text", base_codec::json_str(field(rec, "text")))); fields.push(("author", base_codec::json_str(field(rec, "author"))))
+        let (sq, sp) = (field(rec, "sysQuoteTs"), field(rec, "sysQuotePrefix"))
+        if sq != "" && sp != "" { fields.push(("sysQuoteTs", base_codec::json_str(sq))); fields.push(("sysQuotePrefix", base_codec::json_str(sp))) }
       }
       out.push(base_codec::json_obj(fields))
     }
   }
   Ok(out)
-}
-
-/// Strips a leading Markdown quote prefix (`> ...` or `> ...\n\n<body>`) so quote-wrapped and bare bodies compare equally.
-fn handoff_connect_strip_quote_prefix(s : String) -> String {
-  let qp = handoff_connect_leading_quote_prefix(s)
-  if qp == "" { return s }
-  if s == qp { return "" }
-  if s.starts_with(qp + "\n\n") { return s.slice(qp.length() + 2, s.length()) }
-  s
 }
 
 /// Walks the destination thread's original row (PK) and `kind='edit'` chain (`entries_edits` partial index)
@@ -416,8 +408,11 @@ fn handoff_connect_meta_only_merge_in_tx(
   let row_q_s = match row_q { Str(s) => s; _ => "" }
   let merged_q = if cur_q_s == "" && row_q_s != "" { row_q } else { cur_q }
   let merged_q_s = match merged_q { Str(s) => s; _ => "" }
-  let mt1 = ix(handoff_connect_preserve_missing_quote_in_tx(t, tid, merged_q_s, max_text, win_text))?
-  let merged_text = ix(handoff_connect_preserve_missing_quote_in_tx(t, tid, merged_q_s, field(row, "text"), mt1))?
+  let (mt1, inh1) = ix(handoff_connect_preserve_missing_quote_in_tx(t, tid, max_ed_n, merged_q_s, max_text, win_text))?
+  let (rsp, rsq, rtxt) = (field(row, "_sysQuotePrefix"), field(row, "_sysQuoteTs"), field(row, "text"))
+  let (merged_text, inh2) = if !mt1.starts_with("> ") && rsp != "" && rsq != "" && (merged_q_s == "" || merged_q_s == rsq) && (rtxt == rsp || rtxt.starts_with(rsp + "\n\n")) && ix(station_store::message_number_at(t, tid, rsq))?.is_none() {
+    (if mt1 != "" { rsp + "\n\n" + mt1 } else { rsp }, Some((rsq, rsp)))
+  } else { (mt1, None) }
   let att_changed = !handoff_connect_same_opt_val(cur_att, merged_att)
   let q_changed = !handoff_connect_same_opt_val(cur_q, merged_q)
   let text_changed = merged_text != max_text
@@ -442,12 +437,14 @@ fn handoff_connect_meta_only_merge_in_tx(
     ("at", sql_db::int64_to_json(eff_at)),
   ])
   handoff_chat_insert_row_in_tx(t, "entries", tid, session_key, merged_row, from~, here~, link~)?
-  let restoring_text = eff_win_n != max_ed_n && mt1 != max_text && !ix(handoff_connect_missing_quote_equiv_in_tx(t, tid, mt1, merged_q_s, max_text, cur_q_s, tgt_n=tgt_n, row_sys_q=field(row, "_sysQuoteTs"), row_sys_pfx=field(row, "_sysQuotePrefix")))?
-  if merged_text != mt1 { ix(handoff_connect_mark_qprefix_from_text_in_tx(t, tid, tgt_n, merged_q_s, merged_text))? }
+  let restoring_text = eff_win_n != max_ed_n && mt1 != max_text && !ix(handoff_connect_missing_quote_equiv_in_tx(t, tid, mt1, merged_q_s, max_text, cur_q_s, a_n=eff_win_n, a_sys_q=match inh1 { Some((q, _)) => q; None => "" }, a_sys_pfx=match inh1 { Some((_, p)) => p; None => "" }, b_n=max_ed_n))?
+  let eff_inh = match inh2 { Some(x) => Some(x); None => match inh1 { Some(x) => Some(x); None => if merged_text == win_text { ix(handoff_connect_load_qprefix_in_tx(t, tid, eff_win_n))? } else { None } } }
+  let (sys_q, sys_pfx) = match eff_inh { Some((q, p)) if merged_text == p || merged_text.starts_with(p + "\n\n") => (q, p); _ => ("", "") }
+  if sys_q != "" && sys_pfx != "" { ix(handoff_connect_mark_qprefix_in_tx(t, tid, next_n, sys_q, sys_pfx, target=tgt_n))? }
   if restoring_text {
     let orig_ts = match orig { Some(r) => text_column(r, "ts"); None => "" }
     if orig_ts != "" && eff_at > 0L {
-      ix(advance_connect_edit_ver_in_tx(t, tid, orig_ts, 0L, session_key=session_key, text=merged_text, has_text=true, author=win_author, local_at=eff_at))?
+      ix(advance_connect_edit_ver_in_tx(t, tid, orig_ts, 0L, session_key=session_key, text=merged_text, has_text=true, author=win_author, local_at=eff_at, sys_q~, sys_pfx~))?
     }
     entry_n_map.set(tid_s + ":_sum_has_real:" + k_s, 1L)
     entry_n_map.set(tid_s + ":_sum_real_n:" + k_s, next_n)
@@ -539,9 +536,10 @@ fn handoff_connect_reconcile_edit_versions_in_tx(
       let last = ix(last_edit(t, tid_j, sql_db::int64_to_json(orig_n)))?
       let cur_text = text_column(last.unwrap_or(orig), "text")
       let cur_q = match as_edited(orig, last, "quotes") { Str(s) => s; _ => "" }
-      let eff_win = ix(handoff_connect_preserve_missing_quote_in_tx(t, tid, cur_q, cur_text, win_text))?
-      let win_author = field(rec, "author")
-      if ix(edit_message_in_tx(t, tid, orig, eff_win, eff_now, author=win_author, event_at=0L, bump_local_rev=false))? {
+      let cur_n = if last.is_some() && cur_q != "" && cur_text.starts_with("> ") && !win_text.starts_with("> ") { ix(handoff_connect_latest_entry_n_in_tx(t, tid, orig_n))? } else { orig_n }
+      let (eff_win, inh_qp) = ix(handoff_connect_preserve_missing_quote_in_tx(t, tid, cur_n, cur_q, cur_text, win_text))?
+      let (sys_q, sys_pfx) = match inh_qp { Some((q, p)) => (q, p); None => { let (rq, rp) = (field(rec, "sysQuoteTs"), field(rec, "sysQuotePrefix")); if rq != "" && rp != "" && (eff_win == rp || eff_win.starts_with(rp + "\n\n")) { (rq, rp) } else { ("", "") } } }
+      if ix(edit_message_in_tx(t, tid, orig, eff_win, eff_now, author=field(rec, "author"), event_at=0L, bump_local_rev=false, sys_q~, sys_pfx~))? {
         if !touched.contains(tid) { touched.push(tid) }
       }
     }
@@ -567,7 +565,7 @@ fn handoff_connect_merge_edit_versions_in_tx(
     let local_at = handoff_json_i64(v, "localAt", 0L)
     if dst_tid <= 0L || ts == "" || (ver <= 0L && local_at <= 0L) { continue }
     let has_text = prop(v, "hasText") is Bool(true)
-    ix(advance_connect_edit_ver_in_tx(t, dst_tid, ts, ver, session_key=session_key, text=field(v, "text"), has_text~, author=field(v, "author"), rev=handoff_json_i64(v, "rev", 1L), local_rev=handoff_json_i64(v, "localRev", 0L), hop=field(v, "hop"), stream=field(v, "stream"), seq=handoff_json_i64(v, "seq", 0L), local_at~))?
+    ix(advance_connect_edit_ver_in_tx(t, dst_tid, ts, ver, session_key=session_key, text=field(v, "text"), has_text~, author=field(v, "author"), rev=handoff_json_i64(v, "rev", 1L), local_rev=handoff_json_i64(v, "localRev", 0L), hop=field(v, "hop"), stream=field(v, "stream"), seq=handoff_json_i64(v, "seq", 0L), local_at~, sys_q=field(v, "sysQuoteTs"), sys_pfx=field(v, "sysQuotePrefix")))?
   }
   handoff_connect_reconcile_edit_versions_in_tx(t, session_key, touched, now_ms)
 }
@@ -691,12 +689,12 @@ fn handoff_connect_inherit_edit_meta_in_tx(t : sql_db::Db, tid : Int64, row : ba
   if (row_q is Null || (row_q is Str(s) && s == "")) && cur_q_str != "" {
     out = with_key(out, "quotes", cur_q)
   }
-  ix(handoff_connect_note_row_qprefix_in_tx(t, tid, target_n, row))?
   let row_text = field(out, "text")
-  let eff_text = ix(handoff_connect_preserve_missing_quote_in_tx(t, tid, cur_q_str, cur_text, row_text))?
+  let cur_n = if latest.is_some() && cur_q_str != "" && cur_text.starts_with("> ") && !row_text.starts_with("> ") { ix(handoff_connect_latest_entry_n_in_tx(t, tid, target_n))? } else { target_n }
+  let (eff_text, inh_qp) = ix(handoff_connect_preserve_missing_quote_in_tx(t, tid, cur_n, cur_q_str, cur_text, row_text))?
   if eff_text != row_text {
     out = with_key(out, "text", base_codec::json_str(eff_text))
-    ix(handoff_connect_mark_qprefix_from_text_in_tx(t, tid, target_n, cur_q_str, eff_text))?
+    if let Some((iq, ipfx)) = inh_qp { out = with_key(with_key(out, "_sysQuoteTs", base_codec::json_str(iq)), "_sysQuotePrefix", base_codec::json_str(ipfx)) }
   }
   Ok(out)
 }

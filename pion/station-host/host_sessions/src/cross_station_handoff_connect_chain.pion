@@ -287,6 +287,7 @@ fn handoff_connect_apply_deltas_in_tx(
     }
   }
   let qset_cache : Map[Int64, Map[Int64, Bool]] = Map::new()
+  let pending_df : Map[Int64, Array[(Int64, base_codec::Json)]] = Map::new()
   let apply_one = fn(table : String, item : base_codec::Json) -> Result[Unit, String] {
     let (dst, mid) = resolve_pair(item)?
     let mut e_map = cur_e
@@ -312,7 +313,7 @@ fn handoff_connect_apply_deltas_in_tx(
     let ins_e = match ins_e_by_dst.get(dst) { Some(xs) => xs; None => { let xs : Array[Int64] = []; ins_e_by_dst.set(dst, xs); xs } }
     let ins_l = match ins_l_by_dst.get(dst) { Some(xs) => xs; None => { let xs : Array[Int64] = []; ins_l_by_dst.set(dst, xs); xs } }
     let pr = match restores_by_dst.get(dst) { Some(m) => m; None => { let m : Map[Int64, (Int64, Int64, Int64)] = Map::new(); restores_by_dst.set(dst, m); m } }
-    handoff_connect_insert_row_in_tx(t, table, dst, session_key, prop(item, "row"), e_map, l_map, ins_entries=ins_e, ins_letters=ins_l, fref_id~, is_delta=(table == "entries" || table == "letters"), defer_restore=Some(pr), qset_cache=Some(qset_cache))?
+    handoff_connect_insert_row_in_tx(t, table, dst, session_key, prop(item, "row"), e_map, l_map, ins_entries=ins_e, ins_letters=ins_l, fref_id~, is_delta=(table == "entries" || table == "letters"), defer_restore=Some(pr), qset_cache=Some(qset_cache), pending_deferred=Some(pending_df))?
     cur_e = e_map
     cur_l = l_map
     if !touched.contains(dst) { touched.push(dst) }
@@ -326,6 +327,7 @@ fn handoff_connect_apply_deltas_in_tx(
   }
   handoff_connect_flush_frefs_in_tx(t, session_key, 0L, 0L, cur_e, cur_l, [], force=true, fref_id~, touched~, qset_cache=Some(qset_cache))?
   for item in delta_deferred { apply_one("deferred_files", item)? }
+  handoff_connect_flush_deferred_batches_map_in_tx(t, pending_df)?
   for item in delta_letters { apply_one("letters", item)? }
   Ok((cur_e, cur_l))
 }
@@ -638,7 +640,7 @@ fn handoff_connect_match_pre_win_in_tx(
   if anchor_n <= 0L { return Ok(None) }
   if let Some(wr) = ix(t.first("SELECT text, quotes, at FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, sql_db::int64_to_json(anchor_n)]))? {
     let win_at = int_column(wr, "at")
-    if handoff_json_i64(row, "at", 0L) == win_at && ix(handoff_connect_missing_quote_equiv_in_tx(t, tid, field(row, "text"), field(row, "quotes"), text_column(wr, "text"), text_column(wr, "quotes"), tgt_n=tgt_n, row_sys_q=field(row, "_sysQuoteTs"), row_sys_pfx=field(row, "_sysQuotePrefix")))? {
+    if handoff_json_i64(row, "at", 0L) == win_at && ix(handoff_connect_missing_quote_equiv_in_tx(t, tid, field(row, "text"), field(row, "quotes"), text_column(wr, "text"), text_column(wr, "quotes"), a_sys_q=field(row, "_sysQuoteTs"), a_sys_pfx=field(row, "_sysQuotePrefix"), b_n=anchor_n))? {
       return Ok(Some((anchor_n, win_at)))
     }
   }

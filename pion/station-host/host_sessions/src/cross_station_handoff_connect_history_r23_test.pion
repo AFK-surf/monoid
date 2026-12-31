@@ -177,7 +177,11 @@ test "cross_station_handoff_connect_history: (r23-p0-5,6) quote-agnostic meta-on
     ("text", base_codec::json_str("orig")), ("attachments", base_codec::json_str("[{\"path\":\"f.png\"}]")),
     ("quotes", base_codec::json_str("p-miss")), ("at", base_codec::json_int(3000)),
   ])
-  chh_must(handoff_step(db, fn(t) { handoff_connect_insert_row_in_tx(t, "entries", t5, k5, a_meta, Map::new(), Map::new(), is_delta=true) }).is_ok(), "p0-5")
+  chh_must(handoff_step(db, fn(t) {
+    ix(handoff_connect_mark_qprefix_in_tx(t, t5, 1L, "p-miss", "> ctx"))?
+    ix(handoff_connect_mark_qprefix_in_tx(t, t5, 2L, "p-miss", "> ctx", target=1L))?
+    handoff_connect_insert_row_in_tx(t, "entries", t5, k5, a_meta, Map::new(), Map::new(), is_delta=true)
+  }).is_ok(), "p0-5")
   let txt5 = chh_text(db, "SELECT text AS v FROM merged WHERE thread=?1 AND n=1", [sql_db::int64_to_json(t5)])
   let att5 = chh_text(db, "SELECT attachments AS v FROM merged WHERE thread=?1 AND n=1", [sql_db::int64_to_json(t5)])
   chh_must(txt5.contains("new") && att5.contains("f.png"), "P0-5: new+F preserved across quote-wrapped vs bare")

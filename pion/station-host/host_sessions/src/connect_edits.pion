@@ -77,7 +77,7 @@ fn as_edited(row : Map[String, base_codec::Json], last : Option[Map[String, base
 
 /// Has message `row` of thread `tid` (its `n`, `author_kind`, `author`, `text`, `attachments` and `quotes`) read `text` from here on, by an edit
 /// after its last one: with the files and quotes that it has, or with `files` where it has none. False: it reads so already.
-fn edit_message_in_tx(t : sql_db::Db, tid : Int64, row : Map[String, base_codec::Json], text : String, now : Int64, author~ : String = "", files~ : base_codec::Json = base_codec::json_null(), event_at~ : Int64 = 0L, allow_equal_ver~ : Bool = true, ver_hop~ : String = "", ver_stream~ : String = "", ver_seq~ : Int64 = 0L, rejected~ : Array[Bool] = [], bump_local_rev~ : Bool = true, cached_real_at~ : Option[Int64] = None, check_stale~ : Bool = false) -> Result[Bool, sql_db::SqlError] {
+fn edit_message_in_tx(t : sql_db::Db, tid : Int64, row : Map[String, base_codec::Json], text : String, now : Int64, author~ : String = "", files~ : base_codec::Json = base_codec::json_null(), event_at~ : Int64 = 0L, allow_equal_ver~ : Bool = true, ver_hop~ : String = "", ver_stream~ : String = "", ver_seq~ : Int64 = 0L, rejected~ : Array[Bool] = [], bump_local_rev~ : Bool = true, cached_real_at~ : Option[Int64] = None, check_stale~ : Bool = false, sys_q~ : String = "", sys_pfx~ : String = "") -> Result[Bool, sql_db::SqlError] {
   let n = row_id(row, "n")?
   let tid_j = sql_db::int64_to_json(tid)
   let n_j = sql_db::int64_to_json(n)
@@ -91,7 +91,19 @@ fn edit_message_in_tx(t : sql_db::Db, tid : Int64, row : Map[String, base_codec:
   let eff_by = if by != "" { by } else { author }
   let cur_text = text_column(last.unwrap_or(row), "text")
   let cur_q = match as_edited(row, last, "quotes") { Str(s) => s; _ => "" }
-  let mut next_text = handoff_connect_preserve_missing_quote_in_tx(t, tid, cur_q, cur_text, text)?
+  let cur_n = if last.is_some() && cur_q != "" && cur_text.starts_with("> ") { handoff_connect_latest_entry_n_in_tx(t, tid, n)? } else { n }
+  let (next_text0, inh_qp) = handoff_connect_preserve_missing_quote_in_tx(t, tid, cur_n, cur_q, cur_text, text)?
+  let mut next_text = next_text0
+  let (eff_sq, eff_sp) = match inh_qp {
+    Some((iq, ip)) => (iq, ip)
+    None => if sys_q != "" && sys_pfx != "" && (next_text == sys_pfx || next_text.starts_with(sys_pfx + "\n\n")) { (sys_q, sys_pfx) } else { ("", "") }
+  }
+  let (cur_sq, cur_sp) = if cur_q != "" && cur_text.starts_with("> ") {
+    match handoff_connect_load_qprefix_in_tx(t, tid, cur_n)? {
+      Some((q, p)) if cur_text == p || cur_text.starts_with(p + "\n\n") => (q, p)
+      _ => ("", "")
+    }
+  } else { ("", "") }
   let (prev_ver, prev_rev, prev_local_rev, prev_hop, prev_stream, prev_seq, _, prev_la) = if msg_ts != "" {
     load_connect_edit_ver_meta_in_tx(t, tid, msg_ts)?
   } else { (0L, 0L, 0L, "", "", 0L, false, 0L) }
@@ -118,7 +130,7 @@ fn edit_message_in_tx(t : sql_db::Db, tid : Int64, row : Map[String, base_codec:
       rejected.push(true)
       if prev_real_at > cur_ver_max {
         let next_v = if event_at > prev_ver { event_at } else { prev_ver }
-        advance_connect_edit_ver_in_tx(t, tid, msg_ts, next_v, text=cur_text, has_text=true, author=eff_by, local_rev=if prev_local_rev > 0L { prev_local_rev } else { 1L }, local_at=prev_real_at)?
+        advance_connect_edit_ver_in_tx(t, tid, msg_ts, next_v, text=cur_text, has_text=true, author=eff_by, local_rev=if prev_local_rev > 0L { prev_local_rev } else { 1L }, local_at=prev_real_at, sys_q=cur_sq, sys_pfx=cur_sp)?
       } else if event_at > prev_ver {
         advance_connect_edit_ver_in_tx(t, tid, msg_ts, event_at, has_text=false, hop=ver_hop, stream=ver_stream, seq=ver_seq)?
       }
@@ -126,11 +138,11 @@ fn edit_message_in_tx(t : sql_db::Db, tid : Int64, row : Map[String, base_codec:
       next_text = cur_text
     } else if event_at > cur_eff {
       // Advance even when `!brings && current_text == next_text` (e.g. A -> B -> A where E2="A" lands first).
-      advance_connect_edit_ver_in_tx(t, tid, msg_ts, event_at, text=next_text, has_text=true, author=eff_by, rev=1L, local_rev=0L, local_at=0L, hop=ver_hop, stream=ver_stream, seq=ver_seq)?
+      advance_connect_edit_ver_in_tx(t, tid, msg_ts, event_at, text=next_text, has_text=true, author=eff_by, rev=1L, local_rev=0L, local_at=0L, hop=ver_hop, stream=ver_stream, seq=ver_seq, sys_q=eff_sq, sys_pfx=eff_sp)?
     } else if event_at > prev_ver {
       // Equal-ms tie where `cur_eff` came from `localAt`/`last_real_at`: only `allow_equal_ver` may advance.
       if allow_equal_ver {
-        advance_connect_edit_ver_in_tx(t, tid, msg_ts, event_at, text=next_text, has_text=true, author=eff_by, rev=1L, local_rev=0L, local_at=0L, hop=ver_hop, stream=ver_stream, seq=ver_seq)?
+        advance_connect_edit_ver_in_tx(t, tid, msg_ts, event_at, text=next_text, has_text=true, author=eff_by, rev=1L, local_rev=0L, local_at=0L, hop=ver_hop, stream=ver_stream, seq=ver_seq, sys_q=eff_sq, sys_pfx=eff_sp)?
       } else {
         rejected.push(true)
         if !brings { return Ok(false) }
@@ -138,7 +150,7 @@ fn edit_message_in_tx(t : sql_db::Db, tid : Int64, row : Map[String, base_codec:
       }
     } else if ver_stream != "" && ver_stream == prev_stream && ver_seq > 0L && prev_seq > 0L {
       if ver_seq > prev_seq {
-        advance_connect_edit_ver_in_tx(t, tid, msg_ts, event_at, text=next_text, has_text=true, author=eff_by, rev=prev_rev + 1L, local_rev=0L, local_at=0L, hop=ver_hop, stream=ver_stream, seq=ver_seq)?
+        advance_connect_edit_ver_in_tx(t, tid, msg_ts, event_at, text=next_text, has_text=true, author=eff_by, rev=prev_rev + 1L, local_rev=0L, local_at=0L, hop=ver_hop, stream=ver_stream, seq=ver_seq, sys_q=eff_sq, sys_pfx=eff_sp)?
       } else {
         rejected.push(true)
         if !brings { return Ok(false) }
@@ -149,7 +161,7 @@ fn edit_message_in_tx(t : sql_db::Db, tid : Int64, row : Map[String, base_codec:
       let same_unseq = (ver_stream != "" && prev_stream == ver_stream && (ver_seq == 0L || prev_seq == 0L)) || (ver_hop != "" && prev_hop == ver_hop && prev_seq == 0L)
       if allow_equal_ver || (same_unseq && prev_local_rev == 0L) {
         if cur_text != next_text || (allow_equal_ver && (prev_hop != "" || prev_stream != ver_stream)) {
-          advance_connect_edit_ver_in_tx(t, tid, msg_ts, event_at, text=next_text, has_text=true, author=eff_by, rev=prev_rev + 1L, local_rev=0L, local_at=0L, hop=ver_hop, stream=ver_stream, seq=ver_seq)?
+          advance_connect_edit_ver_in_tx(t, tid, msg_ts, event_at, text=next_text, has_text=true, author=eff_by, rev=prev_rev + 1L, local_rev=0L, local_at=0L, hop=ver_hop, stream=ver_stream, seq=ver_seq, sys_q=eff_sq, sys_pfx=eff_sp)?
         }
       } else {
         rejected.push(true)
@@ -168,11 +180,15 @@ fn edit_message_in_tx(t : sql_db::Db, tid : Int64, row : Map[String, base_codec:
       if !brings { return Ok(false) }
       next_text = cur_text
     } else if bump_local_rev && msg_ts != "" && cur_text != next_text {
-      sync_connect_edit_ver_text_if_present_in_tx(t, tid, msg_ts, next_text, eff_by, at=eff_at, create_if_missing=true, text_changed=true)?
+      sync_connect_edit_ver_text_if_present_in_tx(t, tid, msg_ts, next_text, eff_by, at=eff_at, create_if_missing=true, text_changed=true, sys_q=eff_sq, sys_pfx=eff_sp)?
     }
   }
   if !brings && cur_text == next_text { return Ok(false) }
-  let _ = insert_edit_entry_in_tx(t, tid, n, if kind != "" { kind } else { "person" }, eff_by, next_text, eff_att, as_edited(row, last, "quotes"), eff_at)?
+  let ed_n = insert_edit_entry_in_tx(t, tid, n, if kind != "" { kind } else { "person" }, eff_by, next_text, eff_att, as_edited(row, last, "quotes"), eff_at)?
+  let (mark_sq, mark_sp) = if next_text == cur_text && eff_sp == "" { (cur_sq, cur_sp) } else { (eff_sq, eff_sp) }
+  if mark_sq != "" && mark_sp != "" && (next_text == mark_sp || next_text.starts_with(mark_sp + "\n\n")) {
+    handoff_connect_mark_qprefix_in_tx(t, tid, ed_n, mark_sq, mark_sp, target=n)?
+  }
   Ok(true)
 }
 
@@ -391,14 +407,18 @@ fn complete_existing_entry_in_tx(
     let orig_kind = text_column(orig, "author_kind")
     let orig_author = text_column(orig, "author")
     let last_at = match latest { Some(lr) => int_column(lr, "at"); None => 0L }
+    let cur_n = if latest.is_some() { handoff_connect_latest_entry_n_in_tx(t, tid, existing_n)? } else { existing_n }
     let edit_n = insert_edit_entry_in_tx(
       t, tid, existing_n, if orig_kind != "" { orig_kind } else { "person" },
       orig_author, completed_text, cur_att, base_codec::json_str(quoted), if last_at > now { last_at } else { now },
     )?
     handoff_connect_mark_qedit_in_tx(t, tid, existing_n, edit_n)?
     if completed_text != cur_text {
-      handoff_connect_mark_qprefix_from_text_in_tx(t, tid, existing_n, quoted, completed_text)?
-      sync_connect_edit_ver_text_if_present_in_tx(t, tid, text_column(orig, "ts"), completed_text, orig_author, at=0L)?
+      handoff_connect_mark_qprefix_from_text_in_tx(t, tid, edit_n, quoted, completed_text, target=existing_n)?
+      let lead = handoff_connect_leading_quote_prefix(completed_text)
+      sync_connect_edit_ver_text_if_present_in_tx(t, tid, text_column(orig, "ts"), completed_text, orig_author, at=0L, sys_q=if lead != "" { quoted } else { "" }, sys_pfx=lead)?
+    } else {
+      handoff_connect_copy_qprefix_if_match_in_tx(t, tid, cur_n, edit_n, cur_text, if quoted != "" { quoted } else { cur_quotes }, target=existing_n)?
     }
   }
   Ok(completed_files_json)
@@ -409,39 +429,10 @@ fn deferred_file_effective_id(fid : String, url : String) -> String {
   if fid != "" { fid } else if url != "" { "url:" + url } else { "" }
 }
 
-fn handoff_connect_norm_deferred_name(s : String) -> String {
-  if s == "file" { "" } else { s }
-}
-
-fn handoff_connect_deferred_is_generic(name : String, size : Int64) -> Bool {
-  handoff_connect_norm_deferred_name(name) == "" && size <= 0L
-}
-
-fn handoff_connect_deferred_same_class_compatible(a_name : String, a_size : Int64, b_name : String, b_size : Int64) -> Bool {
-  handoff_connect_deferred_is_generic(a_name, a_size) == handoff_connect_deferred_is_generic(b_name, b_size) && handoff_connect_deferred_meta_compatible(a_name, a_size, b_name, b_size)
-}
-
-fn handoff_connect_deferred_meta_compatible(a_name : String, a_size : Int64, b_name : String, b_size : Int64) -> Bool {
-  if a_name != "" && a_name != "file" && b_name != "" && b_name != "file" && a_name != b_name { return false }
-  if a_size > 0L && b_size > 0L && a_size != b_size { return false }
-  true
-}
-
-fn handoff_connect_pick_unique_deferred(hits : Array[Map[String, base_codec::Json]], in_ord : Int64) -> Option[Map[String, base_codec::Json]] {
-  if hits.length() == 1 { return Some(hits[0]) }
-  if hits.length() > 1 && in_ord >= 0L {
-    let mut ord_hit : Option[Map[String, base_codec::Json]] = None
-    for h in hits {
-      if int_column(h, "ord") == in_ord { if ord_hit.is_some() { return None }; ord_hit = Some(h) }
-    }
-    return ord_hit
-  }
-  None
-}
-
 fn handoff_connect_deferred_resolved_compat_in_tx(
   t : sql_db::Db, tid : Int64, n : Int64, res_name : String, res_size : Int64, unres_name : String, unres_size : Int64,
   raw_url : String, res_fid : String, res_upload_name : String,
+  batch_uploads~ : Option[(Map[String, String], Map[String, Bool])] = None, force_ambiguous~ : Bool = false,
 ) -> Result[Bool, sql_db::SqlError] {
   if !handoff_connect_deferred_meta_compatible(res_name, res_size, unres_name, unres_size) { return Ok(false) }
   if res_size > 0L { return Ok(true) }
@@ -470,6 +461,11 @@ fn handoff_connect_deferred_resolved_compat_in_tx(
     if unres_size > 0L { a_sz == unres_size && (u_nm == "" || a_nm == "" || a_nm == u_nm) } else { u_nm != "" && a_nm == u_nm }
   }
   let other_uploads : Map[String, Bool] = Map::new()
+  if let Some((b_owners, b_amb)) = batch_uploads {
+    for un in b_owners.keys() {
+      if b_amb.contains(un) || b_owners.get(un).unwrap_or("") != res_fid { other_uploads.set(un, true) }
+    }
+  }
   let mut has_up = false
   for cr in t.all("PRAGMA table_info(deferred_files)", [])? { if text_column(cr, "name") == "upload_name" { has_up = true; break } }
   let up_sel = if has_up { "upload_name" } else { "'' AS upload_name" }
@@ -497,7 +493,7 @@ fn handoff_connect_deferred_resolved_compat_in_tx(
     let base = path_base(field(a, "path"))
     let (aid, aurl) = (att_id(a), field(a, "url").trim())
     let exact_id_url = (res_fid != "" && aid == res_fid) || (raw_url != "" && aurl == raw_url)
-    let hit = exact_id_url || (base != "" && !other_uploads.contains(base) && (if res_upload_name != "" { base_matches(base, res_upload_name) } else { base_matches(base, safe_nm) || base_matches(base, synth_nm) }))
+    let hit = exact_id_url || (!force_ambiguous && base != "" && !other_uploads.contains(base) && (if res_upload_name != "" { base_matches(base, res_upload_name) } else { base_matches(base, safe_nm) || base_matches(base, synth_nm) }))
     if hit {
       any = true; let a_sz = handoff_json_i64(a, "size", 0L)
       if unres_size > 0L && a_sz > 0L && a_sz != unres_size { conflict = true }
@@ -515,11 +511,12 @@ fn handoff_connect_deferred_row_compat_in_tx(
   t : sql_db::Db, tid : Int64, n : Int64, in_unresolved : Bool, r_res : Bool,
   in_name : String, in_size : Int64, r_name : String, r_size : Int64,
   raw_url : String, res_fid : String, res_upload_name : String,
+  batch_uploads~ : Option[(Map[String, String], Map[String, Bool])] = None, force_ambiguous~ : Bool = false,
 ) -> Result[Bool, sql_db::SqlError] {
   if in_unresolved && r_res {
-    handoff_connect_deferred_resolved_compat_in_tx(t, tid, n, r_name, r_size, in_name, in_size, raw_url, res_fid, res_upload_name)
+    handoff_connect_deferred_resolved_compat_in_tx(t, tid, n, r_name, r_size, in_name, in_size, raw_url, res_fid, res_upload_name, batch_uploads~, force_ambiguous~)
   } else if !in_unresolved && !r_res {
-    handoff_connect_deferred_resolved_compat_in_tx(t, tid, n, in_name, in_size, r_name, r_size, raw_url, res_fid, res_upload_name)
+    handoff_connect_deferred_resolved_compat_in_tx(t, tid, n, in_name, in_size, r_name, r_size, raw_url, res_fid, res_upload_name, batch_uploads~, force_ambiguous~)
   } else { Ok(handoff_connect_deferred_meta_compatible(in_name, in_size, r_name, r_size)) }
 }
 
@@ -586,6 +583,7 @@ fn handoff_connect_specialize_deferred_placeholder_in_tx(
 fn handoff_connect_find_compatible_deferred_id_in_tx(
   t : sql_db::Db, tid : Int64, n : Int64, raw_url : String, in_name : String, in_size : Int64, in_ord : Int64,
   in_unresolved~ : Bool = false, in_fid~ : String = "", in_upload_name~ : String = "",
+  batch_uploads~ : Option[(Map[String, String], Map[String, Bool])] = None, force_ambiguous~ : Bool = false,
 ) -> Result[Option[String], sql_db::SqlError] {
   if raw_url == "" { return Ok(None) }
   let mut has_up = false
@@ -597,7 +595,7 @@ fn handoff_connect_find_compatible_deferred_id_in_tx(
   let row_compat = fn(r : Map[String, base_codec::Json]) -> Result[Bool, sql_db::SqlError] {
     let r_res = !(sql_db::row_val(r, "resolved_at") is Null)
     let (res_fid, res_up) = if in_unresolved && r_res { (text_column(r, "file_id"), if has_up { text_column(r, "upload_name") } else { "" }) } else { (in_fid, in_upload_name) }
-    handoff_connect_deferred_row_compat_in_tx(t, tid, n, in_unresolved, r_res, in_name, in_size, text_column(r, "name"), int_column(r, "size"), raw_url, res_fid, res_up)
+    handoff_connect_deferred_row_compat_in_tx(t, tid, n, in_unresolved, r_res, in_name, in_size, text_column(r, "name"), int_column(r, "size"), raw_url, res_fid, res_up, batch_uploads~, force_ambiguous~)
   }
   let hits : Array[Map[String, base_codec::Json]] = []
   for r in rows { if row_compat(r)? { hits.push(r) } }
@@ -624,6 +622,7 @@ fn handoff_connect_promote_deferred_placeholder_in_tx(
   in_thumb : base_codec::Json, in_width : base_codec::Json, in_height : base_codec::Json, in_upload_name : base_codec::Json,
   has_thumb : Bool, has_width : Bool, has_height : Bool, has_upload_name : Bool,
   in_ord~ : Int64 = -1L, inplace~ : Bool = false, in_unresolved~ : Bool = false,
+  batch_uploads~ : Option[(Map[String, String], Map[String, Bool])] = None, force_ambiguous~ : Bool = false,
 ) -> Result[(Option[String], base_codec::Json, String, Int64, base_codec::Json, base_codec::Json, base_codec::Json, base_codec::Json), sql_db::SqlError] {
   if raw_fid == "" || raw_fid.starts_with("url:") || raw_url == "" {
     return Ok((None, in_resolved, in_name, in_size, in_thumb, in_width, in_height, in_upload_name))
@@ -641,7 +640,7 @@ fn handoff_connect_promote_deferred_placeholder_in_tx(
   for r in rows {
     let r_res = !(sql_db::row_val(r, "resolved_at") is Null)
     let (res_fid, res_up) = if in_unresolved && r_res { (text_column(r, "file_id"), if has_upload_name { text_column(r, "upload_name") } else { "" }) } else { (raw_fid, match in_upload_name { Str(s) => s; _ => "" }) }
-    if handoff_connect_deferred_row_compat_in_tx(t, tid, n, in_unresolved, r_res, in_name, in_size, text_column(r, "name"), int_column(r, "size"), raw_url, res_fid, res_up)? { hits.push(r) }
+    if handoff_connect_deferred_row_compat_in_tx(t, tid, n, in_unresolved, r_res, in_name, in_size, text_column(r, "name"), int_column(r, "size"), raw_url, res_fid, res_up, batch_uploads~, force_ambiguous~)? { hits.push(r) }
   }
   let ph = match handoff_connect_pick_unique_deferred(hits, in_ord) {
     Some(h) => h
@@ -777,7 +776,11 @@ fn handoff_connect_fill_missing_attachments_in_tx(t : sql_db::Db, tid : Int64, e
   if handoff_connect_same_opt_val(has, merged) { return Ok(()) }
   let kind = { let s = text_column(orig, "author_kind"); if s != "" { s } else { "person" } }
   let last_at = match last { Some(lr) => int_column(lr, "at"); None => 0L }
-  let ed_n = insert_edit_entry_in_tx(t, tid, entry_n, kind, text_column(orig, "author"), text_column(last.unwrap_or(orig), "text"), merged, as_edited(orig, last, "quotes"), if last_at > at { last_at } else { at })?
+  let cur_n = if last.is_some() { handoff_connect_latest_entry_n_in_tx(t, tid, entry_n)? } else { entry_n }
+  let cur_text = text_column(last.unwrap_or(orig), "text")
+  let cur_q = as_edited(orig, last, "quotes")
+  let ed_n = insert_edit_entry_in_tx(t, tid, entry_n, kind, text_column(orig, "author"), cur_text, merged, cur_q, if last_at > at { last_at } else { at })?
   handoff_connect_mark_qedit_in_tx(t, tid, entry_n, ed_n)?
+  handoff_connect_copy_qprefix_if_match_in_tx(t, tid, cur_n, ed_n, cur_text, match cur_q { Str(s) => s; _ => "" }, target=entry_n)?
   Ok(())
 }

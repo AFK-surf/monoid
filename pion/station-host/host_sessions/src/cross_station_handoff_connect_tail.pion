@@ -109,7 +109,8 @@ fn handoff_connect_note_ed(
 
 fn handoff_connect_replace_causal_edit_ver_in_tx(
   t : sql_db::Db, tid : Int64, ts : String, session_key : String, text : String, author : String, at : Int64,
-  anc_text : String, anc_at : Int64, anc_q : String, latest_q : String, tgt_n~ : Int64 = 0L,
+  anc_text : String, anc_at : Int64, anc_q : String, latest_q : String, anc_n~ : Int64 = 0L,
+  sys_q~ : String = "", sys_pfx~ : String = "",
 ) -> Result[Bool, sql_db::SqlError] {
   if tid <= 0L || ts == "" || at <= 0L || !t.has_schema("table", "handed_in")? { return Ok(false) }
   let vkey = handoff_connect_edit_ver_key(tid, ts)
@@ -119,7 +120,7 @@ fn handoff_connect_replace_causal_edit_ver_in_tx(
       let prev_la = handoff_json_i64(h.record, "localAt", 0L)
       let prev_has_text = prop(h.record, "hasText") is Bool(true)
       let prev_text = field(h.record, "text")
-      let text_ok = !prev_has_text || handoff_connect_missing_quote_equiv_in_tx(t, tid, prev_text, latest_q, anc_text, if anc_q != "" { anc_q } else { latest_q }, tgt_n~)?
+      let text_ok = !prev_has_text || handoff_connect_missing_quote_equiv_in_tx(t, tid, prev_text, latest_q, anc_text, if anc_q != "" { anc_q } else { latest_q }, a_sys_q=field(h.record, "sysQuoteTs"), a_sys_pfx=field(h.record, "sysQuotePrefix"), b_n=anc_n)?
       if prev_ver > anc_at || prev_la > anc_at || !text_ok { return Ok(false) }
       let fields : Array[(String, base_codec::Json)] = [
         ("tid", sql_db::int64_to_json(tid)), ("ts", base_codec::json_str(ts)),
@@ -128,6 +129,9 @@ fn handoff_connect_replace_causal_edit_ver_in_tx(
         ("localRev", base_codec::json_int(0)), ("localAt", sql_db::int64_to_json(at)),
         ("hasText", base_codec::json_bool(true)), ("text", base_codec::json_str(text)), ("author", base_codec::json_str(author)),
       ]
+      if sys_q != "" && sys_pfx != "" && (text == sys_pfx || text.starts_with(sys_pfx + "\n\n")) {
+        fields.push(("sysQuoteTs", base_codec::json_str(sys_q))); fields.push(("sysQuotePrefix", base_codec::json_str(sys_pfx)))
+      }
       let hop_s = field(h.record, "hop")
       if hop_s != "" { fields.push(("hop", base_codec::json_str(hop_s))) }
       let st_s = field(h.record, "stream")
@@ -170,7 +174,7 @@ fn handoff_connect_maybe_replace_causal_ver_in_tx(
   if let Some(orow) = ix(t.first("SELECT ts, author FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, sql_db::int64_to_json(tgt_n)]))? {
     let eff_auth = { let a = field(row, "author"); if a != "" { a } else { text_column(orow, "author") } }
     let ins_at = handoff_json_i64(row, "at", 0L)
-    if ix(handoff_connect_replace_causal_edit_ver_in_tx(t, tid, text_column(orow, "ts"), session_key, field(row, "text"), eff_auth, ins_at, anc_text, anc_at, anc_q, latest_q, tgt_n~))? {
+    if ix(handoff_connect_replace_causal_edit_ver_in_tx(t, tid, text_column(orow, "ts"), session_key, field(row, "text"), eff_auth, ins_at, anc_text, anc_at, anc_q, latest_q, anc_n=ed_cdst, sys_q=field(row, "_sysQuoteTs"), sys_pfx=field(row, "_sysQuotePrefix")))? {
       entry_n_map.set(cdst_key, inserted_n)
       entry_n_map.set(cat_key, if anc_at > ins_at { anc_at } else { ins_at })
     }
@@ -316,24 +320,12 @@ fn handoff_connect_annotate_qedit_rows_in_tx(
   let out : Array[base_codec::Json] = []
   let qset = ix(handoff_connect_load_qedit_set_in_tx(db, tid))?
   let qprefix_map = ix(handoff_connect_load_qprefix_map_in_tx(db, tid))?
-  let missing_cache : Map[String, Bool] = Map::new()
   let prev_by_tgt : Map[Int64, (String, String, String)] = Map::new()
   let tid_j = sql_db::int64_to_json(tid)
   let add_sys_q = fn(o : base_codec::Json, mn : Int64, txt : String) -> base_codec::Json {
     match qprefix_map.get(mn) {
       Some((sq, spfx)) if txt == spfx || txt.starts_with(spfx + "\n\n") => with_key(with_key(o, "_sysQuotePrefix", base_codec::json_str(spfx)), "_sysQuoteTs", base_codec::json_str(sq))
       _ => o
-    }
-  }
-  let is_missing = fn(q : String) -> Result[Bool, String] {
-    if q == "" { return Ok(false) }
-    match missing_cache.get(q) {
-      Some(b) => Ok(b)
-      None => {
-        let m = ix(station_store::message_number_at(db, tid, q))?.is_none()
-        missing_cache.set(q, m)
-        Ok(m)
-      }
     }
   }
   for r in rows {
@@ -363,20 +355,14 @@ fn handoff_connect_annotate_qedit_rows_in_tx(
       let eff_q = if cur_q != "" { cur_q } else { pq }
       if qset.contains(rn) {
         obj = with_key(obj, "_quoteCompletion", base_codec::json_bool(true))
-        if eff_q != "" && !pt.starts_with("> ") && cur_t.starts_with("> ") && handoff_connect_strip_quote_prefix(cur_t) == pt {
+        if !qprefix_map.contains(rn) && eff_q != "" && !pt.starts_with("> ") && cur_t.starts_with("> ") && handoff_connect_strip_quote_prefix(cur_t) == pt {
           let lead = handoff_connect_leading_quote_prefix(cur_t)
-          if lead != "" { qprefix_map.set(tgt_n, (eff_q, lead)) }
+          if lead != "" { qprefix_map.set(rn, (eff_q, lead)) }
         }
       } else if eff_q != "" {
-        if is_missing(eff_q)? && !pt.starts_with("> ") && cur_t.starts_with("> ") && handoff_connect_strip_quote_prefix(cur_t) == pt {
-          obj = with_key(obj, "_quoteCompletion", base_codec::json_bool(true))
-          let lead = handoff_connect_leading_quote_prefix(cur_t)
-          if lead != "" { qprefix_map.set(tgt_n, (eff_q, lead)) }
-        } else {
-          obj = with_key(obj, "_quoteCompletion", base_codec::json_bool(false))
-        }
+        obj = with_key(obj, "_quoteCompletion", base_codec::json_bool(false))
       }
-      obj = add_sys_q(obj, tgt_n, cur_t)
+      obj = add_sys_q(obj, rn, cur_t)
       prev_by_tgt.set(tgt_n, (cur_t, cur_att, eff_q))
     }
     out.push(obj)
