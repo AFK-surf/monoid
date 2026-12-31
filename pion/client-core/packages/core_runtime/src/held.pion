@@ -87,6 +87,7 @@ struct HeldTurns {
   mut faults_from : Int64
   mut sched_wait_us_from : Int64
   mut shown : (Int, Int64)
+  mut shown_worst_net_ms : Option[Int64]
   mut turn_from : Int64
   /// The app's subscriptions and calls the core answered in front (no wake), every one however short, in the window
   /// `core.fg` says once a minute (`fg_record`): how many, those of 16 ms or more, the longest and what it asked, and
@@ -136,7 +137,7 @@ fn HeldTurns::new() -> HeldTurns {
   HeldTurns::{
     rounds: 0, ms: 0L, worst_ms: 0L, worst_holder: "", worst_wal: None, worst_dirty: 0L, worst_top: base_codec::json_arr([]), worst_steps: base_codec::json_arr([]),
     worst_asked: 0L, worst_asked_us: 0L, worst_sqlite_us: None, worst_cache_miss: None, worst_cpu_us: None, rounds_cpu_us: 0L, rounds_cpu_known: true,
-    sent_at: None, window_from: None, asked_from: 0L, asked_us_from: 0L, cpu_us_from: -1L, worst_ctx: (false, None), worst_faults: None, worst_sched_wait_us: None, worst_nice: None, worst_process: (None, None), worst_seen: "", process_from: (-1L, -1L), faults_from: -1L, sched_wait_us_from: -1L, shown: (0, 0L), turn_from: -1L, fg_seq: 0, fg_sub_by: Map::new(), fg_call_by: Map::new(), fg_sub_n: 0, fg_sub_over_16: 0, fg_sub_max_us: 0L,
+    sent_at: None, window_from: None, asked_from: 0L, asked_us_from: 0L, cpu_us_from: -1L, worst_ctx: (false, None), worst_faults: None, worst_sched_wait_us: None, worst_nice: None, worst_process: (None, None), worst_seen: "", process_from: (-1L, -1L), faults_from: -1L, sched_wait_us_from: -1L, shown: (0, 0L), shown_worst_net_ms: None, turn_from: -1L, fg_seq: 0, fg_sub_by: Map::new(), fg_call_by: Map::new(), fg_sub_n: 0, fg_sub_over_16: 0, fg_sub_max_us: 0L,
     fg_sub_over16_by: Map::new(), fg_sub_worst_detail: None, fg_sub_worst: "", fg_sub_buckets: Array::make(FG_BUCKETS, 0), fg_call_n: 0, fg_call_over_16: 0, fg_call_max_us: 0L,
     fg_call_over16_by: Map::new(), fg_call_worst_detail: None, fg_call_worst: "", fg_call_buckets: Array::make(FG_BUCKETS, 0), fg_sent_at: None,
     focus_seq: 0, focus_n: 0, focus_over_16: 0, focus_over_100: 0, focus_buckets: Array::make(FG_BUCKETS, 0), focus_by_kind: Map::new(), focus_over100_by_kind: Map::new(),
@@ -170,6 +171,7 @@ fn HeldTurns::held_anew(self : HeldTurns, now : Int64) -> Unit {
   self.worst_process = (None, None)
   self.worst_seen = ""
   self.shown = (0, 0L)
+  self.shown_worst_net_ms = None
 }
 
 /// `core.fg`'s, the same.
@@ -577,7 +579,13 @@ fn held_count(
     Some(c) => h.rounds_cpu_us += c
     None => h.rounds_cpu_known = false
   }
-  if shown { h.shown = (h.shown.0 + 1, if ms > h.shown.1 { ms } else { h.shown.1 }) }
+  if shown {
+    h.shown = (h.shown.0 + 1, if ms > h.shown.1 { ms } else { h.shown.1 })
+    if process.1 is Some(asleep_us) {
+      let net = { let n = ms - (asleep_us + 500L) / 1000L; if n > 0L { n } else { 0L } }
+      h.shown_worst_net_ms = Some(match h.shown_worst_net_ms { Some(cur) if cur > net => cur; _ => net })
+    }
+  }
   if ms > h.worst_ms {
     h.worst_ms = ms
     h.worst_holder = holder
@@ -646,6 +654,9 @@ fn held_count(
   if h.shown.0 > 0 {
     attrs.push(("stillfail.shown_rounds", base_codec::json_int(h.shown.0)))
     attrs.push(("stillfail.shown_worst_ms", base_codec::json_int64(h.shown.1)))
+    if h.shown_worst_net_ms is Some(net) {
+      attrs.push(("stillfail.shown_worst_net_ms", base_codec::json_int64(net)))
+    }
   }
   if h.worst_ctx.1 is Some((nv, niv)) {
     attrs.push(("stillfail.offcpu.nvcsw", base_codec::json_int64(nv)))

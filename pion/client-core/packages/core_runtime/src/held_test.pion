@@ -1655,3 +1655,54 @@ test "core.held omits wal_dirty_writes on web where cc_maint_wal does not clear 
   let web_told = run_held()
   held_must(web_told.contains("stillfail.held_ms") && !web_told.contains("stillfail.sql.wal_dirty_writes"), "web omits dirty writes: " + web_told)
 }
+
+test "core.held reports shown_worst_net_ms minus each round's asleep_delta" {
+  let rt = effect::Runtime::new()
+  let sh = held_quiet_shell(rt)
+  let h = HeldTurns::new()
+  // Counterexample 1: background round sleeps 60,000 ms + foreground round stalls 600 ms with 0 sleep.
+  held_must(held_count(h, sh, 120L, "wake").is_some(), "open first window")
+  held_must(held_count(h, sh, 60000L, "wake", shown=false, process=(None, Some(60000000L))).is_none(), "bg sleep within window")
+  held_must(held_count(h, sh, 600L, "wake", shown=true, process=(None, Some(0L))).is_none(), "fg stall within window")
+  rt.advance(HELD_TOLD_EVERY_MS.to_int())
+  let out1 = base_codec::json_stringify(base_codec::json_obj(match held_count(h, sh, 100L, "wake") { Some(a) => a; None => panic("held: window 1 not told") }))
+  held_must(out1.contains("\"stillfail.held_ms\":60000") && out1.contains("\"stillfail.offcpu.asleep_ms\":60000"), "w1 worst bg: " + out1)
+  held_must(out1.contains("\"stillfail.shown_worst_ms\":600") && out1.contains("\"stillfail.shown_worst_net_ms\":600"), "w1 fg net: " + out1)
+  // Counterexample 2: foreground round sleeps 59,800 ms + 200 ms real work (wall 60,000 ms).
+  rt.advance(HELD_TOLD_EVERY_MS.to_int())
+  let out2 = base_codec::json_stringify(base_codec::json_obj(match held_count(h, sh, 60000L, "wake", shown=true, process=(None, Some(59800000L))) { Some(a) => a; None => panic("held: window 2 not told") }))
+  held_must(out2.contains("\"stillfail.shown_worst_ms\":60000") && out2.contains("\"stillfail.shown_worst_net_ms\":200"), "w2 fg sleep subtracted: " + out2)
+  // Pure sleep shown round (60,000 ms wall, 60,000 ms sleep) must not mask a real 600 ms shown stall in the same window.
+  held_must(held_count(h, sh, 60000L, "wake", shown=true, process=(None, Some(60000000L))).is_none(), "fg pure sleep within window")
+  held_must(held_count(h, sh, 600L, "wake", shown=true, process=(None, Some(0L))).is_none(), "fg real stall within window")
+  rt.advance(HELD_TOLD_EVERY_MS.to_int())
+  let out3 = base_codec::json_stringify(base_codec::json_obj(match held_count(h, sh, 100L, "wake") { Some(a) => a; None => panic("held: window 3 not told") }))
+  held_must(out3.contains("\"stillfail.shown_worst_ms\":60000") && out3.contains("\"stillfail.shown_worst_net_ms\":600"), "w3 max net kept: " + out3)
+  // Sleep slightly exceeding wall clock clamps net to 0; unknown asleep omits shown_worst_net_ms; next window resets.
+  rt.advance(HELD_TOLD_EVERY_MS.to_int())
+  let out4 = base_codec::json_stringify(base_codec::json_obj(match held_count(h, sh, 600L, "wake", shown=true, process=(None, Some(600500L))) { Some(a) => a; None => panic("held: window 4 not told") }))
+  held_must(out4.contains("\"stillfail.shown_worst_net_ms\":0"), "w4 clamped to 0: " + out4)
+  rt.advance(HELD_TOLD_EVERY_MS.to_int())
+  let out5 = base_codec::json_stringify(base_codec::json_obj(match held_count(h, sh, 300L, "wake", shown=true, process=(None, None)) { Some(a) => a; None => panic("held: window 5 not told") }))
+  held_must(out5.contains("\"stillfail.shown_worst_ms\":300") && !out5.contains("\"stillfail.shown_worst_net_ms\""), "w5 unknown omitted: " + out5)
+  // End-to-end held_begin/held_turn path flows pion_core_asleep_us delta into shown_worst_net_ms.
+  let th = Harness::new()
+  let sess = signed_in_session(th)
+  sess.core.client_reports.enabled = true
+  sess.core.client_reports.on = Some(true)
+  let _ = sess.core.take_client_spans()
+  unsafe { pion_rt_test_set_process(5000L, 1000000L) }
+  unsafe { pion_rt_test_set_mono_us(1000000L) }
+  held_begin(sess)
+  unsafe { pion_rt_test_set_process(5000L, 60800000L) }
+  unsafe { pion_rt_test_set_mono_us(61000000L) }
+  held_turn(sess, None, 1000000L, wake=true)
+  unsafe { pion_rt_test_set_process(-1L, -1L) }
+  unsafe { pion_rt_test_set_mono_us(0L) }
+  let mut e2e = ""
+  for sp in sess.core.take_client_spans() {
+    let text = base_codec::json_stringify(sp)
+    if text.contains("\"core.held\"") { e2e = text }
+  }
+  held_must(e2e.contains("\"stillfail.shown_worst_ms\":60000") && e2e.contains("\"stillfail.shown_worst_net_ms\":200"), "e2e fg sleep subtracted: " + e2e)
+}
