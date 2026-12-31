@@ -351,6 +351,122 @@ test "video poster failure leaves the center playable even on the narrowest port
 }
 
 ///|
+test "video poster retry keeps valid local first frame regardless of 503 arrival order" {
+  let retry = sf::t("common.retry")
+  for first_before_503 in [true, false] {
+    sfbase::file_viewer_reset()
+    let video = sfbase::Attachment::{ ..video_one(), size: 1000.0, thumbhash: "" }
+    let images = sfbase::ChatImages::new()
+    let asks : Array[(Result[(codec::Json, Option[Bytes]), codec::Json]) -> Unit] = []
+    let pid : signals::Ref[String] = signals::ref_new("")
+    let src = sfbase::Source::{ ..files_src(), images, poster: fn(station, owner, name) {
+      let id = sfbase::poster_image_id(station, owner, name)
+      pid.v = id
+      images.get(station, id, "mem:test/" + name, fn(_, done) { asks.push(done) })
+    } }
+    let t = files_new(320.0, src, [video], false)
+    check_video_wait_delay(t)
+    if asks.length() != 1 { panic("expected initial poster request") }
+    let fail503 = codec::Json::Object(collections::ordered_map_from_array([("status", codec::Json::Number(503.0, None))]))
+    // Initial 404 (null) opens local first-frame player without marking unreached.
+    (asks[0])(Ok((codec::Json::Null, None)))
+    t.run_for(ui::move_most_ms)
+    let mut n1_opt : Option[ui::NativeView] = Option::None
+    let it = collections::ordered_map_iter_lazy(sfbase::pv_first)
+    while true {
+      match (it.next)() {
+        Some((_, f)) => { n1_opt = f.view; break }
+        None => break
+      }
+    }
+    let n1 = match n1_opt {
+      Some(v) => v
+      Option::None => panic("expected active first-frame view after 404")
+    }
+    // Test 1: local first frame succeeds, then station returns 503 (sets unreached).
+    // Test 2: station returns 503 (sets unreached), then local first frame succeeds.
+    if first_before_503 {
+      if !t.view_said("{\"still\":{\"view\":\{n1.id()}},\"b\":\"89504e47\"}") { panic("first frame ok") }
+      t.draw()
+      images.retry_poster(pid.v)
+      t.draw()
+      if asks.length() != 2 { panic("expected retry poster request") }
+      (asks[1])(Err(fail503))
+      t.run_for(ui::move_most_ms)
+    } else {
+      images.retry_poster(pid.v)
+      t.draw()
+      if asks.length() != 2 { panic("expected retry poster request") }
+      (asks[1])(Err(fail503))
+      t.run_for(ui::move_most_ms)
+      if !t.view_said("{\"still\":{\"view\":\{n1.id()}},\"b\":\"89504e47\"}") { panic("first frame ok") }
+      t.draw()
+    }
+    if t.query(.Button, label=retry) is Some(_) {
+      panic("valid local first frame was hidden by retry button (first_before_503=\{first_before_503})")
+    }
+  }
+  sfbase::file_viewer_reset()
+}
+
+///|
+test "video poster remount after local first-frame grab keeps frame even while station is unreached" {
+  sfbase::file_viewer_reset()
+  let retry = sf::t("common.retry")
+  let video = sfbase::Attachment::{ ..video_one(), size: 1000.0, thumbhash: "" }
+  let images = sfbase::ChatImages::new()
+  let asks : Array[(Result[(codec::Json, Option[Bytes]), codec::Json]) -> Unit] = []
+  let pid : signals::Ref[String] = signals::ref_new("")
+  let src = sfbase::Source::{ ..files_src(), images, poster: fn(station, owner, name) {
+    let id = sfbase::poster_image_id(station, owner, name)
+    pid.v = id
+    images.get(station, id, "mem:test/" + name, fn(_, done) { asks.push(done) })
+  } }
+  let show_card = signals::signal(true)
+  let t = files_new_by(320.0, src, fn() { if show_card.get() { [video] } else { [] } }, false)
+  t.draw()
+  if asks.length() != 1 { panic("expected initial poster ask") }
+  // Station returns 404 (null) -> local first-frame grab starts and succeeds.
+  (asks[0])(Ok((codec::Json::Null, None)))
+  t.run_for(ui::move_most_ms)
+  let mut n1_opt : Option[ui::NativeView] = Option::None
+  let it = collections::ordered_map_iter_lazy(sfbase::pv_first)
+  while true {
+    match (it.next)() {
+      Some((_, f)) => { n1_opt = f.view; break }
+      None => break
+    }
+  }
+  let n1 = match n1_opt { Some(v) => v; Option::None => panic("expected active first-frame view") }
+  if !t.view_said("{\"still\":{\"view\":\{n1.id()}},\"b\":\"89504e47\"}") { panic("first frame ok") }
+  t.draw()
+  // Now retry station poster and fail with 503 so unreached_told(id) == true.
+  let fail503 = codec::Json::Object(collections::ordered_map_from_array([("status", codec::Json::Number(503.0, None))]))
+  images.retry_poster(pid.v)
+  t.draw()
+  if asks.length() != 2 { panic("expected retry poster ask") }
+  (asks[1])(Err(fail503))
+  t.run_for(ui::move_most_ms)
+  if t.query(.Button, label=retry) is Some(_) { panic("before remount must show first frame") }
+  // Unmount and remount the card: local `first` signal is fresh None, unreached_told is true,
+  // yet pv_first_ready(thumb) must immediately draw the cached good frame instead of retry button.
+  show_card.set(false)
+  t.draw()
+  show_card.set(true)
+  t.draw()
+  for p in t.pending() {
+    if p.0 == 1 {
+      t.finish(p.0, p.1, ok=true)
+    }
+  }
+  t.run_for(ui::move_most_ms)
+  if t.drawn_images().length() != 1 || t.query(.Button, label=retry) is Some(_) {
+    panic("after remount must draw cached first frame, not retry button (drawn=\{t.drawn_images().length()})")
+  }
+  sfbase::file_viewer_reset()
+}
+
+///|
 test "holding a video with a failed poster opens its menu without playing or retrying" {
   sfbase::file_viewer_reset()
   sf::presenters_reset()
@@ -407,4 +523,196 @@ test "a corrupt cached video poster retries the station once and decodes under t
   if (src.poster)("st", "ag", video.name) != key || !ui::image_any_ready(key) || requests.length() != 2 || t.query(.Button, label=retry) is Some(_) || t.all(.ProgressBar).length() != 0 {
     panic("same-key poster did not recover")
   }
+}
+
+///|
+test "real click retry restarts local first-frame grab once while station poster stays pending or returns 503" {
+  let retry = sf::t("common.retry")
+  for reply_503 in [false, true] {
+    sfbase::file_viewer_reset()
+    let video = sfbase::Attachment::{ ..video_one(), size: 1000.0, thumbhash: "" }
+    let file_id = "st/ag/" + video.path
+    let images = sfbase::ChatImages::new()
+    let asks : Array[(Result[(codec::Json, Option[Bytes]), codec::Json]) -> Unit] = []
+    let src = sfbase::Source::{ ..files_src(), images, poster: fn(station, owner, name) {
+      let id = sfbase::poster_image_id(station, owner, name)
+      images.get(station, id, "mem:test/" + name, fn(_, done) { asks.push(done) })
+    } }
+    let show_a = signals::signal(true)
+    let show_b = signals::signal(false)
+    let t = ui::Tester::new(fn(c) {
+      sf::begin(c) |> ignore
+      c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+    }, tree=fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      let col = root.box(fn(v) { v.width(.Is(Some(320.0))) |> ignore })
+      let popup = root.box(fn(v) { v.over(.Is(true)) |> ignore })
+      let tips = sf::TipLayer::new(fn() { Some(popup) })
+      col.show(at_once=true, fn() { show_a.get() }, fn(v) {
+        message_files_node(v, src, tips, files_place(), fn() { [video] }, fn() { false }, fn() { Option::None }, fn() { "a" })
+      })
+      col.show(at_once=true, fn() { show_b.get() }, fn(v) {
+        message_files_node(v, src, tips, files_place(), fn() { [video] }, fn() { false }, fn() { Option::None }, fn() { "b" })
+      })
+    }, w=360.0, h=600.0, platform=0)
+    t.draw()
+    if asks.length() != 1 { panic("expected initial station poster request (reply_503=\{reply_503})") }
+    // Station returns 404 (null) -> local first-frame grab n1 opens and fails.
+    (asks[0])(Ok((codec::Json::Null, None)))
+    t.run_for(ui::move_most_ms)
+    let n1 = match collections::opt_bind(collections::ordered_map_get_mapkey(sfbase::pv_first, file_id), fn(f) { f.view }) {
+      Some(v) => v
+      Option::None => panic("expected initial first-frame player n1")
+    }
+    if !t.view_said("{\"still\":{\"view\":\{n1.id()}},\"b\":\"\"}") { panic("n1 fail delivery") }
+    t.run_for(ui::move_most_ms)
+    if t.query(.Button, label=retry) is None { panic("expected retry button after n1 failure") }
+
+    // Count native video view opens before the real button click.
+    let opens_before = collections::arr_filter(t.views(), fn(s) { s.starts_with("open ") }).length()
+    // Real click runs retry_video_first_frame(file_id) and src.images.retry_poster(pid) in one batch.
+    t.click(.Button, label=retry)
+    t.draw()
+    if asks.length() != 2 { panic("expected retry station poster request") }
+    let n2 = match collections::opt_bind(collections::ordered_map_get_mapkey(sfbase::pv_first, file_id), fn(f) { f.view }) {
+      Some(v) => v
+      Option::None => panic("expected restarted first-frame player n2 after real click (reply_503=\{reply_503})")
+    }
+    if n2.id() == n1.id() { panic("expected a fresh native view n2") }
+    if reply_503 {
+      let fail503 = codec::Json::Object(collections::ordered_map_from_array([("status", codec::Json::Number(503.0, None))]))
+      (asks[1])(Err(fail503))
+      t.draw()
+    }
+    // Mount same-key card B: must share n2 without opening a third player.
+    show_b.set(true)
+    t.draw()
+    let opens_after = collections::arr_filter(t.views(), fn(s) { s.starts_with("open ") }).length()
+    if opens_after - opens_before != 1 {
+      panic("expected exactly 1 new player n2, got \{opens_after - opens_before} (views=\{repr_array(collections::arr_map(t.views(), fn(x) { utf16::debug_quote(x) }))})")
+    }
+    // Unmount card A before PNG arrives: n2 must stay open for B.
+    show_a.set(false)
+    t.draw()
+    if t.views().contains("close \{n2.id()}") {
+      panic("n2 closed prematurely when A unmounted while B still watches")
+    }
+    // Deliver valid PNG: B displays the grabbed frame and closes n2.
+    if !t.view_said("{\"still\":{\"view\":\{n2.id()}},\"b\":\"89504e47\"}") { panic("n2 png delivery") }
+    t.run_for(ui::move_most_ms)
+    for p in t.pending() {
+      if p.0 == 1 {
+        t.finish(p.0, p.1, ok=true)
+      }
+    }
+    t.run_for(ui::move_most_ms)
+    if t.drawn_images().length() != 1 {
+      panic("B did not display grabbed frame after click retry (drawn=\{t.drawn_images().length()}, reply_503=\{reply_503})")
+    }
+    if !t.views().contains("close \{n2.id()}") {
+      panic("n2 was not closed after B settled (reply_503=\{reply_503})")
+    }
+    if t.query(.Button, label=retry) is Some(_) {
+      panic("retry button stayed visible after B recovered (reply_503=\{reply_503})")
+    }
+  }
+  sfbase::file_viewer_reset()
+}
+
+///|
+test "real click retry on bare ! video first-frame closes n2 on unmount, removes pv_first, and restarts n3 on remount" {
+  let retry = sf::t("common.retry")
+  sfbase::file_viewer_reset()
+  let video = sfbase::Attachment::{ ..video_one(), size: 1000.0, thumbhash: "" }
+  let file_id = "st/ag/" + video.path
+  let images = sfbase::ChatImages::new()
+  let asks : Array[(Result[(codec::Json, Option[Bytes]), codec::Json]) -> Unit] = []
+  let src = sfbase::Source::{ ..files_src(), images, poster: fn(station, owner, name) {
+    let id = sfbase::poster_image_id(station, owner, name)
+    images.get(station, id, "mem:test/" + name, fn(_, done) { asks.push(done) })
+  } }
+  let show_a = signals::signal(true)
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let col = root.box(fn(v) { v.width(.Is(Some(320.0))) |> ignore })
+    let popup = root.box(fn(v) { v.over(.Is(true)) |> ignore })
+    let tips = sf::TipLayer::new(fn() { Some(popup) })
+    col.show(at_once=true, fn() { show_a.get() }, fn(v) {
+      message_files_node(v, src, tips, files_place(), fn() { [video] }, fn() { false }, fn() { Option::None }, fn() { "a" })
+    })
+  }, w=360.0, h=600.0, platform=0)
+  t.draw()
+  if asks.length() != 1 { panic("expected initial station poster request") }
+  // Station returns 404 (null) -> local first-frame grab n1 opens and fails to bare "!".
+  (asks[0])(Ok((codec::Json::Null, None)))
+  t.run_for(ui::move_most_ms)
+  let n1 = match collections::opt_bind(collections::ordered_map_get_mapkey(sfbase::pv_first, file_id), fn(f) { f.view }) {
+    Some(v) => v
+    Option::None => panic("expected initial first-frame player n1")
+  }
+  if !t.view_said("{\"still\":{\"view\":\{n1.id()}},\"b\":\"\"}") { panic("n1 fail delivery") }
+  t.run_for(ui::move_most_ms)
+  if t.query(.Button, label=retry) is None { panic("expected retry button after n1 failure") }
+
+  // Real click retries station poster (replies Ok(null)) and starts n2 while resetting bare "!" to "".
+  t.click(.Button, label=retry)
+  t.draw()
+  if asks.length() != 2 { panic("expected retry station poster request") }
+  (asks[1])(Ok((codec::Json::Null, None)))
+  t.draw()
+  let (n2, pic2) = match collections::ordered_map_get_mapkey(sfbase::pv_first, file_id) {
+    Some(f) => match f.view {
+      Some(v) => (v, f.picture)
+      Option::None => panic("expected restarted first-frame player n2")
+    }
+    Option::None => panic("expected pv_first entry during n2 grab")
+  }
+  if n2.id() == n1.id() || pic2 != "" {
+    panic("expected fresh n2 with cleared picture (got id=\{n2.id()} pic=\{pic2})")
+  }
+
+  // Hide A before n2 replies (with no B mounted): n2 closes and bare pv_first entry is dropped.
+  show_a.set(false)
+  t.draw()
+  if !t.views().contains("close \{n2.id()}") {
+    panic("n2 was not closed when sole watcher A unmounted")
+  }
+  if collections::ordered_map_contains_mapkey(sfbase::pv_first, file_id) {
+    panic("pv_first entry was not removed when unmounting during bare ! retry")
+  }
+
+  // Remount A: opens exactly 1 new player n3, settles PNG, closes n3, and clears retry button.
+  let opens_before = collections::arr_filter(t.views(), fn(s) { s.starts_with("open ") }).length()
+  show_a.set(true)
+  t.draw()
+  let opens_after = collections::arr_filter(t.views(), fn(s) { s.starts_with("open ") }).length()
+  if opens_after - opens_before != 1 {
+    panic("expected exactly 1 new player n3 on remount, got \{opens_after - opens_before}")
+  }
+  let n3 = match collections::opt_bind(collections::ordered_map_get_mapkey(sfbase::pv_first, file_id), fn(f) { f.view }) {
+    Some(v) => v
+    Option::None => panic("expected remounted first-frame player n3")
+  }
+  if n3.id() == n2.id() { panic("expected fresh native view n3 on remount") }
+  if !t.view_said("{\"still\":{\"view\":\{n3.id()}},\"b\":\"89504e47\"}") { panic("n3 png delivery") }
+  t.run_for(ui::move_most_ms)
+  for p in t.pending() {
+    if p.0 == 1 {
+      t.finish(p.0, p.1, ok=true)
+    }
+  }
+  t.run_for(ui::move_most_ms)
+  if t.drawn_images().length() != 1 {
+    panic("A did not display grabbed frame after remount (drawn=\{t.drawn_images().length()})")
+  }
+  if !t.views().contains("close \{n3.id()}") {
+    panic("n3 was not closed after A settled")
+  }
+  if t.query(.Button, label=retry) is Some(_) {
+    panic("retry button stayed visible after A recovered")
+  }
+  sfbase::file_viewer_reset()
 }

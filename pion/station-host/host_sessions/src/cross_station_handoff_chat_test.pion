@@ -565,14 +565,38 @@ test "cross_station_handoff_chat: session.handoff.file serves handed:<ws>, rejec
   db_a.close()
 }
 
-fn csh_file_says(found : Bool) -> base_codec::Json {
-  base_codec::json_obj([("ok", base_codec::json_bool(true)), ("found", base_codec::json_bool(found)), ("size", base_codec::json_int(4)), ("eof", base_codec::json_bool(true))])
+fn csh_file_says(found : Bool, size : Int = 4) -> base_codec::Json {
+  base_codec::json_obj([("ok", base_codec::json_bool(true)), ("found", base_codec::json_bool(found)), ("size", base_codec::json_int(size)), ("eof", base_codec::json_bool(true))])
+}
+
+fn csh_hex_nibble(c : Int) -> Int {
+  if c >= 48 && c <= 57 { c - 48 } else if c >= 97 && c <= 102 { c - 87 } else { c - 55 }
+}
+
+// Real ffmpeg-generated 225-byte baseline 1x1 JPEG (SOI + APP0 + COM + DQT + DHT + SOF0 + SOS + scan data + EOI).
+fn csh_min_jpeg() -> Bytes {
+  let hex = "ffd8ffe000104a46494600010200000100010000fffe00104c61766336312e31392e31303100ffdb0043000814141714171b1b1b1b1b1b201e20212121202020202121212424242a2a2a2424242121242428282a2a2e2f2e2b2b2a2b2f2f3232323c3c3939464648565667ffc4004c0001010000000000000000000000000000000601010100000000000000000000000000000607100100000000000000000000000000000000110100000000000000000000000000000000ffc00011080001000103012200021100031100ffda000c03010002110311003f008b00517f7fffd9"
+  let n = hex.length() / 2
+  let b = Bytes::new(n)
+  for i in 0..<n {
+    b[i] = ((csh_hex_nibble(hex.code_unit_at(i * 2)) << 4) | csh_hex_nibble(hex.code_unit_at(i * 2 + 1))).to_byte()
+  }
+  b
 }
 
 test "cross_station_handoff_chat: a source that did not answer is a 503 asked again, only one every source has not is a 404" {
-  let ask = fn(dest : String, _req : base_codec::Json) -> Result[(base_codec::Json, Option[Bytes]), String] {
+  let jpg = csh_min_jpeg()
+  let ask = fn(dest : String, req : base_codec::Json) -> Result[(base_codec::Json, Option[Bytes]), String] {
+    let is_poster = field(req, "kind") == "poster"
     match dest {
-      "has" => Ok((csh_file_says(true), Some("abcd".to_bytes())))
+      "has" =>
+      if is_poster {
+        Ok((csh_file_says(true, size=jpg.length()), Some(jpg)))
+      } else {
+        Ok((csh_file_says(true), Some("abcd".to_bytes())))
+      }
+      "short" => Ok((csh_file_says(true), Some("abcd".to_bytes())))
+      "trunc" => Ok((csh_file_says(true, size=jpg.length() + 4), Some(jpg)))
       "none" => Ok((csh_file_says(false), None))
       "empty" => Ok((csh_file_says(true), None))
       "odd" => Ok((base_codec::json_obj([("ok", base_codec::json_bool(true))]), None))
@@ -593,6 +617,10 @@ test "cross_station_handoff_chat: a source that did not answer is a 503 asked ag
     }
     let (st, _, _) = handoff_proxy_poster_with(c.0, "ws-1", "chat:c", "a.mp4", ask)
     if st != c.1 { panic("poster " + c.0.join(",") + ": " + st.to_string()) }
+  }
+  for bad in ["short", "trunc"] {
+    let (st, _, _) = handoff_proxy_poster_with([bad], "ws-1", "chat:c", "a.mp4", ask)
+    if st != 503 { panic("bad poster " + bad + " must be 503, got " + st.to_string()) }
   }
 }
 

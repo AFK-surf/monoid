@@ -822,3 +822,111 @@ pub fn media_facts_bytes(b : Bytes) -> Option[MediaFacts] {
     Some(out)
   })
 }
+
+/// Validates that a JPEG stream has `size > 16`, `FF D8` / `FF D9` markers, a valid SOF segment
+/// (`width > 0 && height > 0`), and a `SOS` (`FF DA`) marker followed by at least 1 byte of scan data before `FF D9`.
+pub fn is_valid_jpeg_read(size : Int64, read : (Int64, Int64) -> Option[Bytes]) -> Bool {
+  if size <= 16L {
+    return false
+  }
+  let r = ChunkReader::new(size, read)
+  let (soi, so) = match r.get(0L, 2) {
+    Some(p) => p
+    None => return false
+  }
+  let (eoi, eo) = match r.get(size - 2L, 2) {
+    Some(p) => p
+    None => return false
+  }
+  if mf_u8(soi, so) != 0xff || mf_u8(soi, so + 1) != 0xd8 {
+    return false
+  }
+  if mf_u8(eoi, eo) != 0xff || mf_u8(eoi, eo + 1) != 0xd9 {
+    return false
+  }
+  let mut at = 2L
+  let mut turned = false
+  let mut has_sof = false
+  for _step in 0..<MEDIA_STEPS {
+    if at + 4L > size {
+      return false
+    }
+    let (h, ho) = match r.get(at, 4) {
+      Some(p) => p
+      None => return false
+    }
+    if mf_u8(h, ho) != 0xff {
+      return false
+    }
+    let kind = mf_u8(h, ho + 1)
+    if kind == 0xff {
+      at += 1L
+      continue
+    }
+    if kind == 0x01 || (kind >= 0xd0 && kind <= 0xd8) {
+      at += 2L
+      continue
+    }
+    if kind == 0xd9 {
+      return false
+    }
+    let seg_len = mf_be16(h, ho + 2)
+    if seg_len < 2 {
+      return false
+    }
+    if kind == 0xda {
+      let ncomp = match r.get(at + 4L, 1) {
+        Some((sb, so)) => mf_u8(sb, so)
+        None => return false
+      }
+      return has_sof && ncomp >= 1 && ncomp <= 4 && seg_len == 6 + 2 * ncomp && at + 2L + seg_len.to_int64() < size - 2L
+    }
+    if kind == 0xe1 {
+      match r.get(at + 4L, seg_len - 2) {
+        Some((exif, eo2)) => match media_exif_turned(exif, eo2, seg_len - 2) {
+          Some(x) => turned = x
+          None => ()
+        }
+        None => ()
+      }
+    } else if kind >= 0xc0 && kind <= 0xcf && kind != 0xc4 && kind != 0xc8 && kind != 0xcc {
+      if seg_len < 7 {
+        return false
+      }
+      let (sof, so2) = match r.get(at + 4L, 5) {
+        Some(p) => p
+        None => return false
+      }
+      let height = mf_be16(sof, so2 + 1).to_int64()
+      let width = mf_be16(sof, so2 + 3).to_int64()
+      let dims = if turned { mf_size_ok(height, width) } else { mf_size_ok(width, height) }
+      if dims.is_none() {
+        return false
+      }
+      has_sof = true
+    }
+    at += 2L + seg_len.to_int64()
+  }
+  false
+}
+
+/// In-memory variant of `is_valid_jpeg_read`.
+pub fn is_valid_jpeg_bytes(b : Bytes) -> Bool {
+  let total = b.length().to_int64()
+  is_valid_jpeg_read(total, fn(at : Int64, n : Int64) -> Option[Bytes] {
+    if at < 0L || at >= total || n <= 0L {
+      return None
+    }
+    let start = at.to_int()
+    let avail = b.length() - start
+    let take = if n.to_int() < avail { n.to_int() } else { avail }
+    if start == 0 && take == b.length() {
+      return Some(b)
+    }
+    let out = Bytes::new(take)
+    for i in 0..<take {
+      out[i] = b[start + i]
+    }
+    Some(out)
+  })
+}
