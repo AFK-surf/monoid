@@ -90,6 +90,29 @@ test "stop_locked: a step that waits for less is held to a bound that has begun,
   db.close()
 }
 
+test "stop_locked: a wait that a stop refuses leaves the connection held to a bound that has begun" (w : World) {
+  station_sys::set_world(w)
+  let asks : Array[(sql_db::Db) -> Bool] = [
+    fn(db : sql_db::Db) -> Bool { station_store::try_now_db(db, fn() -> Result[Unit, sql_db::SqlError] { panic("begun once stopped") }, wait_ms=40).is_err() },
+    fn(db : sql_db::Db) -> Bool { db.set_busy_timeout_ms(40).is_err() },
+    fn(db : sql_db::Db) -> Bool { db.set_store_open_pragmas(40, 1024, 0, 1000000).is_err() },
+    fn(db : sql_db::Db) -> Bool { db.exec("SELECT 1").is_err() },
+  ]
+  for i in 0..<asks.length() {
+    for most in [0L, 13L] {
+      let db = wt_setup_db(scratch("lock-refused"))
+      let word = sql_db::stop_word()
+      debug_assert(db.set_busy_timeout_ms(60).is_ok() && unsafe { db.stop_on(word) })
+      unsafe { sql_db::stop_word_say(word) }
+      let at = clock_monotonic_us()
+      db.lock_waits_most(most, fn() -> Int64 { at })
+      debug_assert(asks[i](db) && db.stop_off(), "refused")
+      debug_assert(sl_timeout(db) == most, "the next write waits for " + sl_timeout(db).to_string() + " of " + most.to_string() + " after " + i.to_string())
+      db.close()
+    }
+  }
+}
+
 test "stop_locked: a wait under way as it is told counts only from then" (w : World) {
   station_sys::set_world(w)
   let db = wt_setup_db(scratch("lock-under-way"))

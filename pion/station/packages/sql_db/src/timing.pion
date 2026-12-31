@@ -209,31 +209,33 @@ pub fn Db::lock_waits_most(self : Db, ms : Int64, from : () -> Int64) -> Unit {
 
 fn Db::lock_bounded(self : Db) -> Bool { self.lock_left >= 0L || self.lock_from.is_some() }
 
-// Whether the bound began just now.
-fn Db::lock_bound_begun(self : Db) -> Bool {
+// Begins the bound once `from` says since when, the connection's wait lowered to it in the same step: whoever looks may
+// go no further (a setting that a stop refuses), and what comes next does not look again.
+fn Db::lock_bound_begins(self : Db) -> Unit {
   match self.lock_from {
     Some((from, ms)) => {
       let at = from()
-      if at <= 0L { return false }
+      if at <= 0L { return }
       self.lock_from = None
       self.lock_began_us = at
       self.lock_left = ms
-      true
+      self.lock_timeout_within()
     }
-    None => false
+    None => ()
   }
 }
 
-// `ms`, or what is left of the bound where that is less. A bound begins here too: what is done under the wait may go
-// straight to SQLite, asking no statement's clock (a checkpoint, a backup, the settings of a store).
+// `ms`, or what is left of the bound where that is less.
 fn Db::lock_most(self : Db, ms : Int) -> Int {
-  let _ = self.lock_bound_begun()
   if self.lock_left >= 0L && ms.to_int64() > self.lock_left { self.lock_left.to_int() } else { ms }
 }
 
 // The wait for another's lock from now on, no longer than is left of the bound. No statement of this connection's: its
-// observer, meter and clock are told nothing, and a stop word or a budget goes on looking at its waits.
+// observer, meter and clock are told nothing, and a stop word or a budget goes on looking at its waits. The bound begins
+// here too: what is done under the wait may go straight to SQLite, asking no statement's clock (a checkpoint, a backup,
+// the settings of a store).
 fn Db::waits(self : Db, ms : Int) -> Unit {
+  self.lock_bound_begins()
   let most = self.lock_most(ms)
   if self.raw.set_busy_timeout(most) { self.busy_ms = most }
 }
@@ -250,7 +252,7 @@ fn Db::timing_finish(self : Db, op : String, sql : String, t0 : Int64, rows : In
   let elapsed = self.timing_end() - t0
   let ms = if elapsed < 0L { 0L } else { elapsed }
   if self.lock_bounded() && ms > 0L && (takes_write_lock(sql) || (match failed { Some(m) => m.contains("is locked"); None => false })) {
-    let _ = self.lock_bound_begun()
+    self.lock_bound_begins()
     if self.lock_left >= 0L {
       let since = (clock_monotonic_us() - self.lock_began_us) / 1000L
       let waited = if ms < since { ms } else { since }
