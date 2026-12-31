@@ -613,8 +613,8 @@ test "station_page_documents brief/marks caches across unrelated writes and inva
   cold_open_must(queried[0] == 1 && r1.length() == 1, "first brief read hits SQL once")
   // Unrelated table writes do not invalidate station_brief cache.
   let _ = unwrap_s(db.run("INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES (?, ?, ?, ?)", params=[]))
-  let r2 = unwrap_s(station_page_documents(db, "ws", "marks"))
-  cold_open_must(queried[0] == 1 && r2.length() == 1, "second marks read served from cache with 0 SQL")
+  let r2 = unwrap_s(station_page_documents(db, "ws", "brief"))
+  cold_open_must(queried[0] == 1 && r2.length() == 1, "second brief read served from cache with 0 SQL")
   // Incremental update advances cache generation and updates the cached row in memory.
   let g_before = db.table_generation("station")
   let _ = unwrap_s(db.run("INSERT OR REPLACE INTO station (address, kind, json) VALUES (?, 'overview', ?)", params=[]))

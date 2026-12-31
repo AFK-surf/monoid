@@ -112,6 +112,83 @@ fn mts_rows_sig(rows : Array[store::StationDocRow]) -> String {
   out.join("\n")
 }
 
+fn mts_nested_arrays(depth : Int) -> String {
+  let sb = StringBuilder::with_capacity(depth * 2)
+  for _ in 0..<depth { sb.write_char('[') }
+  for _ in 0..<depth { sb.write_char(']') }
+  sb.to_string()
+}
+
+// Extract the exact raw JSON value token for a top-level string key without deserializing/reserializing.
+fn mts_raw_json_field(s : String, key : String) -> String {
+  let needle = "\"" + key + "\":"
+  let n = s.length()
+  let mut i = 0
+  let mut depth = 0
+  let mut in_str = false
+  let mut esc = false
+  while i < n {
+    let c = s.code_unit_at(i)
+    if in_str {
+      if esc {
+        esc = false
+      } else if c == 92 {
+        esc = true
+      } else if c == 34 {
+        in_str = false
+      } else if depth == 1 && i > 0 && s.code_unit_at(i - 1) == 34 {
+        let mut matches = i - 1 + needle.length() <= n
+        if matches {
+          for k in 0..<needle.length() {
+            if s.code_unit_at(i - 1 + k) != needle.code_unit_at(k) { matches = false; break }
+          }
+        }
+        if matches {
+          let start = i - 1 + needle.length()
+          let mut j = start
+          let mut vdepth = 0
+          let mut vin_str = false
+          let mut vesc = false
+          while j < n {
+            let vc = s.code_unit_at(j)
+            if vin_str {
+              if vesc { vesc = false } else if vc == 92 { vesc = true } else if vc == 34 { vin_str = false }
+            } else if vc == 34 {
+              vin_str = true
+            } else if vc == 123 || vc == 91 {
+              vdepth += 1
+            } else if vc == 125 || vc == 93 {
+              if vdepth == 0 { return s.slice(start, j) }
+              vdepth -= 1
+            } else if vc == 44 && vdepth == 0 {
+              return s.slice(start, j)
+            }
+            j += 1
+          }
+          return s.slice(start, n)
+        }
+      }
+    } else if c == 34 {
+      in_str = true
+    } else if c == 123 || c == 91 {
+      depth += 1
+    } else if c == 125 || c == 93 {
+      depth -= 1
+    }
+    i += 1
+  }
+  "<absent>"
+}
+
+fn mts_raw_id_name_sig(rows : Array[store::StationDocRow]) -> String {
+  let out : Array[String] = []
+  for r in rows {
+    let c = match r.confirmed { Some(v) => v.to_string(); None => "null" }
+    out.push(r.address + "|" + c + "|" + r.kind + "|id=" + mts_raw_json_field(r.json, "id") + "|name=" + mts_raw_json_field(r.json, "name"))
+  }
+  out.join("\n")
+}
+
 fn mts_doc_id_name(row : store::StationDocRow) -> String {
   let j = mts_parse(row.json)
   let id_s = match base_codec::json_get(j, "id") {
@@ -217,9 +294,9 @@ fn mts_seed_matrix(db : sql::Sql) -> Unit {
   mts_seed_station(db, "ws-b/b-esc-flag", "{\"id\":\"b-ef\",\"name\":\"EscFlag\",\"\\u0073chedulingEnforced\":true}", 204L)
   mts_seed_station(db, "ws-slash", "{\"id\":\"sl\",\"name\":\"Slashless\"}", 301L)
 
-  // Drop projection for s-miss-part and clear brief_rev for s-null-rev to force Pass 2 fallback.
+  // Drop projection for s-miss-part and write wrong brief with NULL brief_rev for s-null-rev to force Pass 2 fallback.
   let _ = mts_ok(db.run_typed("DELETE FROM station_part WHERE address = ?", params=[sql::SqlParam::Text("ws-a/s-miss-part")]))
-  let _ = mts_ok(db.run_typed("UPDATE station_part SET brief_rev = NULL WHERE address = ?", params=[sql::SqlParam::Text("ws-a/s-null-rev")]))
+  mts_put_raw_part(db, "ws-a/s-null-rev", "{\"id\":\"nr-id\",\"name\":\"StaleWrongName\"}", None)
   // Synthetic brief with non-object/empty cases where trigger wrote valid JSON.
   mts_put_raw_part(db, "ws-a/s-non-str-id", "{\"id\":456,\"name\":\"\"}", Some(1L))
   mts_put_raw_part(db, "ws-b/b-esc-flag", "{\"id\":\"b-ef\",\"name\":\"EscFlag\",\"\\u0073chedulingEnforced\":true,\"completionReview\":false}", Some(1L))
@@ -281,7 +358,7 @@ test "marks slim path: EQP, zero unused SQL functions, no enforcing cache, and l
     if sh.ran[i].contains("FROM station s LEFT JOIN station_part p") { q_leg_m = sh.ran[i]; break }
   }
   let plan_leg_m = mts_eqp(db, q_leg_m, [])
-  mts_must(!plan_leg_m.contains("TEMP B-TREE"), "legacy marks must avoid TEMP B-TREE: " + plan_leg_m)
+  mts_must(plan_leg_m.contains("USING INDEX") && !plan_leg_m.contains("SCAN station") && !plan_leg_m.contains("TEMP B-TREE"), "legacy marks must use index and avoid SCAN station / TEMP B-TREE: " + plan_leg_m)
 
   db.invalidate_caches()
   let from_leg_b = sh.ran.length()
@@ -292,7 +369,7 @@ test "marks slim path: EQP, zero unused SQL functions, no enforcing cache, and l
     if sh.ran[i].contains("FROM station s LEFT JOIN station_part p") { q_leg_b = sh.ran[i]; break }
   }
   let plan_leg_b = mts_eqp(db, q_leg_b, [])
-  mts_must(!plan_leg_b.contains("TEMP B-TREE"), "legacy brief must avoid TEMP B-TREE: " + plan_leg_b)
+  mts_must(plan_leg_b.contains("USING INDEX") && !plan_leg_b.contains("SCAN station") && !plan_leg_b.contains("TEMP B-TREE"), "legacy brief must use index and avoid SCAN station / TEMP B-TREE: " + plan_leg_b)
 
   db.close()
   sh.dispose()
@@ -310,6 +387,8 @@ test "marks slim path: full parity vs brief across edge cases, old layouts, read
     let marks_rows = mts_ok(store::station_page_documents(db, ws, "marks"))
     mts_must(mts_id_name_sig(marks_rows) == mts_id_name_sig(brief_rows),
       "id/name/confirmed parity ws=" + ws + "\nmarks:\n" + mts_id_name_sig(marks_rows) + "\nbrief:\n" + mts_id_name_sig(brief_rows))
+    mts_must(mts_raw_id_name_sig(marks_rows) == mts_raw_id_name_sig(brief_rows),
+      "raw id/name/confirmed parity ws=" + ws + "\nmarks:\n" + mts_raw_id_name_sig(marks_rows) + "\nbrief:\n" + mts_raw_id_name_sig(brief_rows))
     // Verify no schedulingEnforced or completionReview leaked into marks JSON rows.
     for r in marks_rows {
       mts_must(!r.json.contains("schedulingEnforced") && !r.json.contains("completionReview"), "no internal flag leak in " + r.address + ": " + r.json)
@@ -343,18 +422,18 @@ test "marks slim path: full parity vs brief across edge cases, old layouts, read
   mts_must(sig.contains("ws-b/b-num=b-num-id"), "ws without roster non-string name falls back to id: " + sig)
   mts_must(sig.contains("ws-b/b-only-addr=ws-b/b-only-addr"), "ws without roster empty id + non-str name -> address: " + sig)
 
-  // Read-only handle bypasses cache, returns sorted rows even with Pass-2 fallback rows.
+  // Read-only handle bypasses cache and reads station.json directly in 1 SQL without station_part.
   db.set_read_only(true)
   let ro_from = sh.ran.length()
   let ro_marks = mts_ok(store::station_page_documents(db, "", "marks"))
   mts_must(!db.row_caches.contains("station_marks"), "read-only must not write station_marks")
-  mts_must(mts_count_sql(sh, ro_from, fn(q : String) -> Bool { q.contains("json_remove") }) == 0, "read-only uses slim marks SQL")
+  mts_must(sh.ran.length() == ro_from + 1 && !sh.ran[ro_from].contains("station_part") && !sh.ran[ro_from].contains("json_remove"), "read-only uses single direct station SQL")
   for i in 1..<ro_marks.length() {
-    mts_must(ro_marks[i - 1].address <= ro_marks[i].address, "read-only rows sorted across Pass 1 + Pass 2: " + ro_marks[i - 1].address + " > " + ro_marks[i].address)
+    mts_must(ro_marks[i - 1].address <= ro_marks[i].address, "read-only rows sorted: " + ro_marks[i - 1].address + " > " + ro_marks[i].address)
   }
   db.invalidate_caches()
   let ro_brief = mts_ok(store::station_page_documents(db, "", "brief"))
-  mts_must(mts_id_name_sig(ro_marks) == mts_id_name_sig(ro_brief), "read-only marks matches brief")
+  mts_must(mts_raw_id_name_sig(ro_marks) == mts_raw_id_name_sig(ro_brief), "read-only marks matches brief")
   db.set_read_only(false)
 
   // Old layout: station_fit verified, station_part NOT verified -> 1 SQL without LEFT JOIN station_part.
@@ -365,7 +444,7 @@ test "marks slim path: full parity vs brief across edge cases, old layouts, read
   mts_must(sh.ran.length() == np_from + 1 && !sh.ran[np_from].contains("station_part"), "no-part marks uses 1 SQL without station_part")
   db.invalidate_caches()
   let np_brief = mts_ok(store::station_page_documents(db, "", "brief"))
-  mts_must(mts_id_name_sig(np_marks) == mts_id_name_sig(np_brief), "no-part marks matches brief")
+  mts_must(mts_raw_id_name_sig(np_marks) == mts_raw_id_name_sig(np_brief), "no-part marks matches brief")
 
   // Oldest layout: station_fit NOT verified -> fallback_station_overviews.
   db.verified_tables.remove("station_fit")
@@ -379,7 +458,19 @@ test "marks slim path: full parity vs brief across edge cases, old layouts, read
   let _ = mts_ok(db.exec("ALTER TABLE station_part RENAME COLUMN brief TO old_brief"))
   db.invalidate_caches()
   let rn_marks = mts_ok(store::station_page_documents(db, "", "marks"))
-  mts_must(rn_marks.length() == 17, "rename fallback returns all overview rows: " + rn_marks.length().to_string())
+  mts_must(rn_marks.length() == 17, "column-rename fallback returns all overview rows: " + rn_marks.length().to_string())
+
+  // Physically rename station_part table away and verify both verified and unverified layouts degrade cleanly.
+  let _ = mts_ok(db.exec("ALTER TABLE station_part RENAME TO station_part_gone"))
+  db.invalidate_caches()
+  let tn_verified_marks = mts_ok(store::station_page_documents(db, "", "marks"))
+  mts_must(tn_verified_marks.length() == 17, "table-rename fallback with stale flag returns all overview rows: " + tn_verified_marks.length().to_string())
+  db.verified_tables.remove("station_part")
+  db.invalidate_caches()
+  let tn_from = sh.ran.length()
+  let tn_marks = mts_ok(store::station_page_documents(db, "", "marks"))
+  mts_must(sh.ran.length() == tn_from + 1 && !sh.ran[tn_from].contains("station_part"), "physically missing station_part marks uses 1 SQL without station_part")
+  mts_must(tn_marks.length() == 16 && mts_raw_id_name_sig(tn_marks) == mts_raw_id_name_sig(np_marks), "physically missing station_part marks matches direct station projection")
 
   db.close()
   sh.dispose()
@@ -392,16 +483,12 @@ test "marks slim path: cache reuse, PAGE_CACHES preserve/commit, rollback safety
   mts_seed_station(db, "ws-c/st-1", "{\"id\":\"s1\",\"name\":\"One\",\"online\":true,\"running\":1}", 10L)
   mts_seed_station(db, "ws-c/st-2", "{\"id\":\"s2\",\"name\":\"Two\",\"online\":false,\"running\":0}", 20L)
 
-  // 1. Warm station_brief -> marks hits station_brief with 0 SQL.
+  // 1. Warm station_brief does NOT bleed into marks; marks populates station_marks once and hits with 0 SQL on repeat.
   db.invalidate_caches()
   let _ = mts_ok(store::station_page_documents(db, "", "brief"))
-  let from_reuse = sh.ran.length()
-  let reused = mts_ok(store::station_page_documents(db, "", "marks"))
-  mts_must(sh.ran.length() == from_reuse && reused.length() == 2 && !db.row_caches.contains("station_marks"), "marks reuses warm station_brief with 0 SQL")
-
-  // 2. Cold marks populates station_marks; second marks hits with 0 SQL.
-  db.invalidate_caches()
-  let _ = mts_ok(store::station_page_documents(db, "", "marks"))
+  let from_marks = sh.ran.length()
+  let first_marks = mts_ok(store::station_page_documents(db, "", "marks"))
+  mts_must(sh.ran.length() == from_marks + 1 && first_marks.length() == 2 && db.row_caches.contains("station_marks"), "marks populates station_marks independently of station_brief")
   let from_hit = sh.ran.length()
   let hit = mts_ok(store::station_page_documents(db, "", "marks"))
   mts_must(sh.ran.length() == from_hit && hit.length() == 2, "second marks hits station_marks with 0 SQL")
@@ -477,6 +564,100 @@ test "marks slim path: cache reuse, PAGE_CACHES preserve/commit, rollback safety
   let _ = mts_ok(memo.marks_topology(db))
   let kept_st2 = match memo.topology_parsed.stations.get("ws-c/st-2") { Some(v) => v; None => panic("missing st-2 memo after tick") }
   mts_must(physical_equal(kept_st.1, kept_st2.1), "marks_topology_station memo stayed hot across running/online change")
+
+  db.close()
+  sh.dispose()
+  mts_cleanup_dir(dir)
+}
+
+test "marks slim path: read-only ignores stale/corrupt station_part and is WAL-atomic in 1 SQL" {
+  let (_rt, sh, db, dir) = mts_open_wal("mts-ro-stale")
+  let path = dir + "/account.db"
+  mts_seed_ws(db, "w", "{\"name\":\"W\"}", 1L)
+  mts_seed_station(db, "w/a", "{\"id\":\"a\",\"name\":\"New\"}", 10L)
+  mts_seed_station(db, "w/b", "{broken-json", 11L)
+  mts_seed_station(db, "w/c", "{\"id\":\"c\",\"name\":\"CNew\"}", 12L)
+  // Stale projection on w/a, missing part on corrupt w/b, corrupt projection on w/c.
+  mts_put_raw_part(db, "w/a", "{\"id\":\"a\",\"name\":\"Old\"}", Some(1L))
+  let _ = mts_ok(db.run_typed("DELETE FROM station_part WHERE address = ?", params=[sql::SqlParam::Text("w/b")]))
+  mts_put_raw_part(db, "w/c", "{broken-part", Some(1L))
+
+  db.set_read_only(true)
+  for ws in ["", "w"] {
+    db.invalidate_caches()
+    let traced : Array[String] = []
+    let ro_marks = mts_ok(db.with_read_trace(fn(q : String) -> Unit { traced.push(q) }, fn() -> sql::SqlResult[Array[store::StationDocRow]] {
+      store::station_page_documents(db, ws, "marks")
+    }))
+    mts_must(traced.length() == 1 && !traced[0].contains("station_part"), "read-only marks must run 1 SQL without station_part ws=" + ws)
+    db.invalidate_caches()
+    let ro_brief = mts_ok(store::station_page_documents(db, ws, "brief"))
+    mts_must(mts_raw_id_name_sig(ro_marks) == mts_raw_id_name_sig(ro_brief), "read-only stale/corrupt parity ws=" + ws)
+    mts_must(ro_marks.length() == 2 && ro_marks[0].json.contains("\"New\"") && ro_marks[1].json.contains("\"CNew\""), "read-only returns New/CNew and filters corrupt w/b ws=" + ws + ": " + mts_rows_sig(ro_marks))
+  }
+  db.set_read_only(false)
+  db.close()
+  sh.dispose()
+
+  // Shared disk WAL handle test: w/a has station_part, w/b lacks station_part.
+  // A concurrent single-tx DELETE of both rows triggered before any Pass 2 query must never yield a torn {w/a}.
+  let rt_w = effect::Runtime::new()
+  let sh_w = sqlite_shell::SqliteShell::new(rt_w)
+  sh_w.keep_wal_file("mts-wal-w", path)
+  let db_w = mts_ok(store::open_account_db(sh_w.sh, "mts-wal-w")).db
+  let _ = mts_ok(db_w.exec("PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0; DELETE FROM station; DELETE FROM station_part;"))
+  mts_seed_station(db_w, "w/a", "{\"id\":\"a\",\"name\":\"A\"}", 20L)
+  mts_seed_station(db_w, "w/b", "{\"id\":\"b\",\"name\":\"B\"}", 21L)
+  let _ = mts_ok(db_w.run_typed("DELETE FROM station_part WHERE address = ?", params=[sql::SqlParam::Text("w/b")]))
+
+  let rt_ro = effect::Runtime::new()
+  let sh_ro = sqlite_shell::SqliteShell::new(rt_ro)
+  sh_ro.keep_wal_file("mts-wal-ro", path)
+  let db_ro = mts_ok(store::open_account_db(sh_ro.sh, "mts-wal-ro")).db
+  db_ro.set_read_only(true)
+  let sqls : Array[String] = []
+  let fired = [false]
+  let wal_rows = mts_ok(db_ro.with_read_trace(fn(q : String) -> Unit {
+    sqls.push(q)
+    if !fired[0] && q.contains("json_each") {
+      fired[0] = true
+      let _ = mts_ok(db_w.exec("BEGIN IMMEDIATE; DELETE FROM station WHERE address IN ('w/a','w/b'); COMMIT;"))
+    }
+  }, fn() -> sql::SqlResult[Array[store::StationDocRow]] {
+    store::station_page_documents(db_ro, "w", "marks")
+  }))
+  mts_must(!fired[0] && sqls.length() == 1 && !sqls[0].contains("station_part"), "WAL read-only marks runs 1 atomic SQL without Pass 2: count=" + sqls.length().to_string())
+  mts_must(wal_rows.length() == 2 || wal_rows.length() == 0, "WAL read-only marks must not return torn {w/a}: len=" + wal_rows.length().to_string())
+
+  db_ro.close()
+  sh_ro.dispose()
+  db_w.close()
+  sh_w.dispose()
+  mts_cleanup_dir(dir)
+}
+
+test "marks slim path: 513-depth icon stays consistent between cold marks and warm brief" {
+  let (_rt, sh, db, dir) = mts_open_wal("mts-depth513")
+  mts_seed_ws(db, "w", "{\"name\":\"W\"}", 1L)
+  // SQLite allows depth 513 while base_codec::json caps nesting at 512.
+  let deep = "{\"id\":\"a\",\"name\":\"New\",\"icon\":" + mts_nested_arrays(512) + "}"
+  mts_seed_station(db, "w/a", deep, 10L)
+
+  // Cold marks projects only id/name and resolves "New".
+  db.invalidate_caches()
+  let cold_topo = mts_ok(MarksMemo::new().marks_topology(db))
+  mts_must(mts_topo_sig(cold_topo).contains("w/a=New"), "cold marks resolves New on 513-depth icon: " + mts_topo_sig(cold_topo))
+
+  // Warm station_brief first, then read marks: must stay "New" (never inherit deep icon) and cache in station_marks.
+  db.invalidate_caches()
+  let _ = mts_ok(store::station_page_documents(db, "", "brief"))
+  mts_must(db.row_caches.contains("station_brief"), "station_brief warmed")
+  let warm_topo = mts_ok(MarksMemo::new().marks_topology(db))
+  mts_must(mts_topo_sig(warm_topo) == mts_topo_sig(cold_topo), "warm brief must not alter marks topology: warm=" + mts_topo_sig(warm_topo) + " cold=" + mts_topo_sig(cold_topo))
+  mts_must(db.row_caches.contains("station_marks"), "marks warmed its own station_marks cache")
+  let from_repeat = sh.ran.length()
+  let repeat_rows = mts_ok(store::station_page_documents(db, "", "marks"))
+  mts_must(sh.ran.length() == from_repeat && repeat_rows.length() == 1 && repeat_rows[0].json.contains("\"New\""), "repeat marks hits station_marks with 0 SQL")
 
   db.close()
   sh.dispose()

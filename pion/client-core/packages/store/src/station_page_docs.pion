@@ -549,15 +549,6 @@ pub fn station_page_documents(db : sql::Sql, workspace : String, page : String) 
   }
   let gen = if cache != "" { station_page_cache_gen(db) } else { 0L }
   if cache != "" {
-    // Reuse a warm full brief cache for marks so marks never runs SQL when brief already covered the scope.
-    if page == "marks" {
-      match db.row_caches.get("station_brief") {
-        Some((cached_gen, map)) if cached_gen == gen && page_cache_covers(map, workspace) => {
-          return sql::SqlResult::Ok(station_brief_rows_for(map, workspace))
-        }
-        _ => ()
-      }
-    }
     match db.row_caches.get(cache) {
       Some((cached_gen, map)) if cached_gen == gen && page_cache_covers(map, workspace) => {
         return sql::SqlResult::Ok(station_brief_rows_for(map, workspace))
@@ -577,7 +568,7 @@ pub fn station_page_documents(db : sql::Sql, workspace : String, page : String) 
   }
   let has_parts = db.verified_tables.contains("station_part")
   let extras = cache == "station_brief" && has_parts
-  let slim_marks = page == "marks" && has_parts
+  let slim_marks = cache == "station_marks" && has_parts
   let use_clean = (page == "software" || page == "formerly") && has_parts
   let read = fn(r : sql::SqlRow) -> (String, Option[Int64], String, Bool) {
     (r.col_text(0), r.col_opt_int64(1), r.col_text(2), extras && r.col_text(3) == "true")
@@ -620,7 +611,6 @@ pub fn station_page_documents(db : sql::Sql, workspace : String, page : String) 
     }, fn(r : sql::SqlRow) -> Unit {
       parts.push(read(r))
     }) { return fallback_station_overviews(db, workspace) }
-    if cache == "" { sort_page_rows(parts) }
     sql::SqlResult::Ok(parts)
   } else if use_clean {
     match read_page_clean_rows(db, page, workspace, cols, cache) {
