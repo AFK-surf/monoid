@@ -3,6 +3,7 @@
 // Only card readers keep the last three visible positions. Wording may
 // change with prepared names, station names or language, so never cache it.
 import "base_codec"
+import "core_bus"
 
 struct RecentLines {
   through : Int
@@ -10,14 +11,14 @@ struct RecentLines {
 }
 
 pub fn TimelineLog::card(self : TimelineLog, agent : CardAgent, fields : base_codec::Json,
-  stations : Array[(String, String)], lang : String, now : Double = 0.0) -> base_codec::Json {
+  stations : Array[(String, String)], lang : String, now : Double = 0.0) -> core_bus::TypedAgentCardView {
   let end = self.entries.length()
   for i in self.task_end..<end { tasks_of_entry(self.entries[i], self.tasks) }
   self.task_end = end
   let known = brief_known(stations, self.tasks)
   let prior = match self.recent { Some(r) => r; None => RecentLines::{ through: 0, newest: [] } }
   let positions : Array[Int] = []
-  let lines : Array[base_codec::Json] = []
+  let lines : Array[core_bus::TypedCardLine] = []
   let take = fn(i : Int) -> Unit {
     let text = br_recent_text(self.entries[i], known, lang)
     if text.length() > 0 {
@@ -37,7 +38,7 @@ pub fn TimelineLog::card(self : TimelineLog, agent : CardAgent, fields : base_co
     take(pos)
   }
   if end != prior.through { self.recent = Some(RecentLines::{ through: end, newest: positions }) }
-  let recent : Array[base_codec::Json] = []
+  let recent : Array[core_bus::TypedCardLine] = []
   for j in 0..<lines.length() { recent.push(lines[lines.length() - 1 - j]) }
   br_card(agent, fields, br_latest(agent, fields, recent), lang, now=now)
 }
