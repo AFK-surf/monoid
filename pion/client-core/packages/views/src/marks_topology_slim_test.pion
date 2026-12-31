@@ -358,7 +358,7 @@ test "marks slim path: EQP, zero unused SQL functions, no enforcing cache, and l
     if sh.ran[i].contains("FROM station s LEFT JOIN station_part p") { q_leg_m = sh.ran[i]; break }
   }
   let plan_leg_m = mts_eqp(db, q_leg_m, [])
-  mts_must(plan_leg_m.contains("USING INDEX") && !plan_leg_m.contains("SCAN station") && !plan_leg_m.contains("TEMP B-TREE"), "legacy marks must use index and avoid SCAN station / TEMP B-TREE: " + plan_leg_m)
+  mts_must(plan_leg_m.contains("SEARCH s USING INDEX station_kind_address (kind=?)") && !plan_leg_m.contains("SCAN") && !plan_leg_m.contains("TEMP B-TREE"), "legacy marks must search s via station_kind_address and avoid SCAN / TEMP B-TREE: " + plan_leg_m)
 
   db.invalidate_caches()
   let from_leg_b = sh.ran.length()
@@ -369,7 +369,7 @@ test "marks slim path: EQP, zero unused SQL functions, no enforcing cache, and l
     if sh.ran[i].contains("FROM station s LEFT JOIN station_part p") { q_leg_b = sh.ran[i]; break }
   }
   let plan_leg_b = mts_eqp(db, q_leg_b, [])
-  mts_must(plan_leg_b.contains("USING INDEX") && !plan_leg_b.contains("SCAN station") && !plan_leg_b.contains("TEMP B-TREE"), "legacy brief must use index and avoid SCAN station / TEMP B-TREE: " + plan_leg_b)
+  mts_must(plan_leg_b.contains("SEARCH s USING INDEX station_kind_address (kind=?)") && !plan_leg_b.contains("SCAN") && !plan_leg_b.contains("TEMP B-TREE"), "legacy brief must search s via station_kind_address and avoid SCAN / TEMP B-TREE: " + plan_leg_b)
 
   db.close()
   sh.dispose()
@@ -398,7 +398,7 @@ test "marks slim path: full parity vs brief across edge cases, old layouts, read
   // Verify specific subtle non-string id override fallback to address (must NOT revert to roster id).
   db.invalidate_caches()
   let topo_marks = mts_ok(MarksMemo::new().marks_topology(db))
-  // Warm station_brief first so a second MarksMemo evaluates topology from brief cache.
+  // Warm station_brief first; MarksMemo still reads marks independently into station_marks (no brief cache reuse).
   db.invalidate_caches()
   let _ = mts_ok(store::station_page_documents(db, "", "brief"))
   let topo_brief = mts_ok(MarksMemo::new().marks_topology(db))
@@ -570,9 +570,8 @@ test "marks slim path: cache reuse, PAGE_CACHES preserve/commit, rollback safety
   mts_cleanup_dir(dir)
 }
 
-test "marks slim path: read-only ignores stale/corrupt station_part and is WAL-atomic in 1 SQL" {
+test "marks slim path: read-only ignores stale/corrupt station_part in 1 SQL" {
   let (_rt, sh, db, dir) = mts_open_wal("mts-ro-stale")
-  let path = dir + "/account.db"
   mts_seed_ws(db, "w", "{\"name\":\"W\"}", 1L)
   mts_seed_station(db, "w/a", "{\"id\":\"a\",\"name\":\"New\"}", 10L)
   mts_seed_station(db, "w/b", "{broken-json", 11L)
@@ -598,9 +597,18 @@ test "marks slim path: read-only ignores stale/corrupt station_part and is WAL-a
   db.set_read_only(false)
   db.close()
   sh.dispose()
+  mts_cleanup_dir(dir)
+}
 
+test "marks slim path: shared WAL read-only marks is atomic in 1 SQL" {
   // Shared disk WAL handle test: w/a has station_part, w/b lacks station_part.
   // A concurrent single-tx DELETE of both rows triggered before any Pass 2 query must never yield a torn {w/a}.
+  let (_rt, sh, db, dir) = mts_open_wal("mts-wal-seed")
+  let path = dir + "/account.db"
+  mts_seed_ws(db, "w", "{\"name\":\"W\"}", 1L)
+  db.close()
+  sh.dispose()
+
   let rt_w = effect::Runtime::new()
   let sh_w = sqlite_shell::SqliteShell::new(rt_w)
   sh_w.keep_wal_file("mts-wal-w", path)
@@ -608,13 +616,19 @@ test "marks slim path: read-only ignores stale/corrupt station_part and is WAL-a
   let _ = mts_ok(db_w.exec("PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0; DELETE FROM station; DELETE FROM station_part;"))
   mts_seed_station(db_w, "w/a", "{\"id\":\"a\",\"name\":\"A\"}", 20L)
   mts_seed_station(db_w, "w/b", "{\"id\":\"b\",\"name\":\"B\"}", 21L)
-  let _ = mts_ok(db_w.run_typed("DELETE FROM station_part WHERE address = ?", params=[sql::SqlParam::Text("w/b")]))
-
   let rt_ro = effect::Runtime::new()
   let sh_ro = sqlite_shell::SqliteShell::new(rt_ro)
   sh_ro.keep_wal_file("mts-wal-ro", path)
   let db_ro = mts_ok(store::open_account_db(sh_ro.sh, "mts-wal-ro")).db
+  // Delete w/b from station_part AFTER both handles are open so open_account_db cannot backfill it.
+  let _ = mts_ok(db_w.run_typed("DELETE FROM station_part WHERE address = ?", params=[sql::SqlParam::Text("w/b")]))
   db_ro.set_read_only(true)
+  let part_addrs : Array[String] = []
+  let _ = mts_ok(db_ro.query_each("SELECT address FROM station_part ORDER BY address", [], fn(r : sql::SqlRow) -> Bool {
+    part_addrs.push(r.col_text(0))
+    true
+  }))
+  mts_must(part_addrs.length() == 1 && part_addrs[0] == "w/a", "precondition: station_part holds only w/a before WAL read: " + part_addrs.join(","))
   let sqls : Array[String] = []
   let fired = [false]
   let wal_rows = mts_ok(db_ro.with_read_trace(fn(q : String) -> Unit {
@@ -626,8 +640,8 @@ test "marks slim path: read-only ignores stale/corrupt station_part and is WAL-a
   }, fn() -> sql::SqlResult[Array[store::StationDocRow]] {
     store::station_page_documents(db_ro, "w", "marks")
   }))
+  mts_must(wal_rows.length() == 2 && wal_rows[0].address == "w/a" && wal_rows[1].address == "w/b", "WAL read-only marks returns exact {w/a,w/b}: fired=" + fired[0].to_string() + " sqls=" + sqls.length().to_string() + " rows=" + mts_rows_sig(wal_rows))
   mts_must(!fired[0] && sqls.length() == 1 && !sqls[0].contains("station_part"), "WAL read-only marks runs 1 atomic SQL without Pass 2: count=" + sqls.length().to_string())
-  mts_must(wal_rows.length() == 2 || wal_rows.length() == 0, "WAL read-only marks must not return torn {w/a}: len=" + wal_rows.length().to_string())
 
   db_ro.close()
   sh_ro.dispose()
