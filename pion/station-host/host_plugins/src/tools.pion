@@ -648,10 +648,20 @@ fn Run::perform_single(self : Run, e : proto::Effect, secret : (String, String) 
         match self.fx {
           Some(fx) =>
           match fx.media_hook {
-            Some(mh) =>
-            match mh(id, creq, self.max_media_bytes, self.deadline, self.env.stop) {
-              Some(res) => return res
-              None => ()
+            Some(mh) => {
+              let mono_deadline = if self.deadline > 0L {
+                let rem = self.deadline - (self.env.clock)()
+                if rem <= 0L {
+                  return proto::AsyncResult::Failed(id, "timeout", "media hook deadline exceeded")
+                }
+                clock_monotonic_us() / 1000L + rem
+              } else {
+                0L
+              }
+              match mh(id, creq, self.max_media_bytes, mono_deadline, self.env.stop) {
+                Some(res) => return res
+                None => ()
+              }
             }
             None => ()
           }

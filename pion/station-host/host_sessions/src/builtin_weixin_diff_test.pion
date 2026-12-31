@@ -119,6 +119,7 @@ struct WxStandinState {
   err_poll_count : AtomicInt
   upload_count : AtomicInt
   fail_upload_after : AtomicInt
+  slow_download_hits : AtomicInt
 }
 
 fn wxdiff_standin_new() -> WxStandinState {
@@ -134,6 +135,7 @@ fn wxdiff_standin_new() -> WxStandinState {
     err_poll_count: AtomicInt::new(0),
     upload_count: AtomicInt::new(0),
     fail_upload_after: AtomicInt::new(0),
+    slow_download_hits: AtomicInt::new(0),
   }
 }
 
@@ -279,6 +281,21 @@ fn wxdiff_start_standin(w : World, s : Scope, st : WxStandinState, stop : host_r
         let raw_imm = body.to_imm()
         st.upload_cipher.with_lock(fn(c) { c.raw = raw_imm })
         wxdiff_reply(w, cfd, 200, "", extra_hdr="x-encrypted-param: enc-param-ok\r\n")
+      } else if path.starts_with("/c2c/download") && path.contains("slow-test") {
+        let _ = st.slow_download_hits.fetch_add(1)
+        spawn(s, fn() -> Unit {
+          let wait_ch : Channel[Bool] = Channel::new(1)
+          let dl = clock_monotonic_us() / 1000L + 3000L
+          while !host_runtime::cancelled(stop) && clock_monotonic_us() / 1000L < dl {
+            let _ = wait_ch.recv_timeout(25L)
+          }
+          if !host_runtime::cancelled(stop) {
+            let bytes = st.download_cipher.with_lock(fn(c) { c.raw }).to_bytes()
+            wxdiff_reply_bytes(w, cfd, bytes)
+          }
+          tcp_close(w, cfd)
+        })
+        continue
       } else if path.starts_with("/c2c/download") {
         let bytes = st.download_cipher.with_lock(fn(c) { c.raw }).to_bytes()
         wxdiff_reply_bytes(w, cfd, bytes)
@@ -688,7 +705,6 @@ test "builtin_weixin_real_length_cdn_and_native_b64url_compat" (w : World) {
       inbox: Mutex::new(WxInboxSlot::{ inbox: Some(inbox) }),
       stop,
       ended: done_driver,
-      in_inbound_wait: AtomicInt::new(0),
     }
     BUILTIN_WX_RUNS.with_lock(fn(m) { m.set(cid, run) })
     spawn(s, fn() -> Unit {
@@ -910,7 +926,6 @@ test "builtin_weixin_partial_multifile_outcome" (w : World) {
       inbox: Mutex::new(WxInboxSlot::{ inbox: Some(inbox) }),
       stop,
       ended: done_driver,
-      in_inbound_wait: AtomicInt::new(0),
     }
     BUILTIN_WX_RUNS.with_lock(fn(m) { m.set(cid, run) })
     spawn(s, fn() -> Unit {
@@ -982,7 +997,6 @@ test "builtin_weixin_supervisor_auto_restart_after_exit" (w : World) {
       inbox: Mutex::new(WxInboxSlot::{ inbox: None }),
       stop,
       ended: done_sup,
-      in_inbound_wait: AtomicInt::new(0),
     }
     spawn(s, fn() -> Unit {
       builtin_wx_supervisor_loop(w, data, cid, run, tools, wasm_imm, None, None, inbound)
@@ -1004,6 +1018,244 @@ test "builtin_weixin_supervisor_auto_restart_after_exit" (w : World) {
     wxdiff_stop_standin(w, stop, port)
     run.nudge()
     let _ = done_sup.recv_timeout(3000L)
+  })
+  wxdiff_clear_env()
+}
+
+fn wxdiff_make_slow_media_desc(_cdn_base : String, key_b64 : String) -> String {
+  station_connects::encode_weixin_cdn_descriptor(station_connects::WeixinCdnDescriptor::{
+    full_url: "",
+    encrypt_query_param: "slow-test",
+    aes_key_base64: key_b64,
+    aes_key_hex: "",
+  })
+}
+
+test "builtin_weixin_media_hook_wall_clock_deadline_times_out" (w : World) {
+  station_sys::set_world(w)
+  let wasm_imm = match load_builtin_weixin_wasm() {
+    Ok(b) => b.to_imm()
+    Err(e) => panic("load wasm: " + e)
+  }
+  let data = wxdiff_tmpdir("walldl")
+  let cid = "wx-walldl"
+  let media_dir = data + "/media"
+  wxdiff_ck(station_sys::mkdir_p(media_dir), "mkdir media")
+  let key_hex = "00112233445566778899aabbccddeeff"
+  let key = wxdiff_hex_decode(key_hex)
+  let aes_key_b64 = base_codec::base64_encode(key_hex.to_bytes())
+  let cipher = match station_connects::weixin_aes_ecb_encrypt(key, "delayed payload".to_bytes()) {
+    Ok(c) => c
+    Err(e) => panic("encrypt: " + e)
+  }
+  let standin = wxdiff_standin_new()
+  let c_imm = cipher.to_imm()
+  standin.download_cipher.with_lock(fn(b) { b.raw = c_imm })
+  let stop = host_runtime::CancelToken::new()
+  let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(8)
+  let inbox = host_plugins::ConnectInbox::new()
+  let tools = host_plugins::PluginTools::new(data, host_plugins::SyncBox::new())
+  let done_driver : Channel[Bool] = Channel::new(1)
+  // Real wall_clock() domain (~1.8e12 epoch ms). Arm jump right before media_download so
+  // Run::perform_single sees ~200ms remaining (make_run calls clock x2 + invoke x1 = 3 reads).
+  let base_wall = host_plugins::wall_clock()
+  let arm = AtomicInt::new(0)
+  let dl_reads = AtomicInt::new(0)
+  let clk = fn() -> Int64 {
+    if arm.load() == 0 {
+      base_wall
+    } else {
+      let n = dl_reads.fetch_add(1) + 1
+      if n <= 3 {
+        base_wall
+      } else {
+        base_wall + host_plugins::CONNECT_OP_MS - 200L
+      }
+    }
+  }
+  scope(w, fn(s : Scope) -> Unit {
+    let port = wxdiff_start_standin(w, s, standin, stop)
+    let base = "http://127.0.0.1:" + port.to_string()
+    let cdn = base + "/c2c"
+    wxdiff_setup_env(base, cdn)
+    let run = BuiltinWxRun::{
+      serial: 994L,
+      connect_id: cid,
+      ws: "ws-1",
+      bot_id: "bot@im.wechat",
+      fingerprint: "fp-walldl",
+      media_dir,
+      inbox: Mutex::new(WxInboxSlot::{ inbox: Some(inbox) }),
+      stop,
+      ended: done_driver,
+    }
+    BUILTIN_WX_RUNS.with_lock(fn(m) { m.set(cid, run) })
+    spawn(s, fn() -> Unit {
+      run_builtin_weixin_driver(w, data, wxdiff_cfg("ws-1", cid), tools, wasm_imm.to_bytes(), None, None, inbound, inbox, stop, media_dir, clock=Some(clk))
+      let _ = done_driver.send(true)
+    })
+    let wait_ch : Channel[Bool] = Channel::new(1)
+    let ready_dl = clock_monotonic_us() / 1000L + 5000L
+    while standin.poll_count.load() == 0 && clock_monotonic_us() / 1000L < ready_dl {
+      let _ = wait_ch.recv_timeout(20L)
+    }
+    arm.store(1)
+    let t0 = clock_monotonic_us() / 1000L
+    let res = builtin_wx_download_media(cid, wxdiff_make_slow_media_desc(cdn, aes_key_b64), 1024L * 1024L)
+    let elapsed_ms = clock_monotonic_us() / 1000L - t0
+    wxdiff_ck(standin.slow_download_hits.load() == 1, "mock slow CDN was reached")
+    wxdiff_ck(elapsed_ms < 1500L, "wall_clock deadline timed out within 1500ms, took " + elapsed_ms.to_string() + "ms")
+    match res {
+      Some(Err(_)) => ()
+      _ => wxdiff_ck(false, "expected timeout error against 3s slow CDN")
+    }
+    BUILTIN_WX_RUNS.with_lock(fn(m) { let _ = m.remove(cid) })
+    wxdiff_stop_standin(w, stop, port)
+    inbox.nudge()
+    let _ = done_driver.recv_timeout(3000L)
+  })
+  wxdiff_clear_env()
+}
+
+test "builtin_weixin_media_hook_expired_deadline_skips_cdn" (w : World) {
+  station_sys::set_world(w)
+  let wasm_imm = match load_builtin_weixin_wasm() {
+    Ok(b) => b.to_imm()
+    Err(e) => panic("load wasm: " + e)
+  }
+  let data = wxdiff_tmpdir("expdl")
+  let cid = "wx-expdl"
+  let media_dir = data + "/media"
+  wxdiff_ck(station_sys::mkdir_p(media_dir), "mkdir media")
+  let key_hex = "00112233445566778899aabbccddeeff"
+  let aes_key_b64 = base_codec::base64_encode(key_hex.to_bytes())
+  let standin = wxdiff_standin_new()
+  let stop = host_runtime::CancelToken::new()
+  let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(8)
+  let inbox = host_plugins::ConnectInbox::new()
+  let tools = host_plugins::PluginTools::new(data, host_plugins::SyncBox::new())
+  let done_driver : Channel[Bool] = Channel::new(1)
+  let base_wall = host_plugins::wall_clock()
+  let arm = AtomicInt::new(0)
+  let dl_reads = AtomicInt::new(0)
+  let clk = fn() -> Int64 {
+    if arm.load() == 0 {
+      base_wall
+    } else {
+      let n = dl_reads.fetch_add(1) + 1
+      if n <= 3 {
+        base_wall
+      } else {
+        base_wall + host_plugins::CONNECT_OP_MS + 5L
+      }
+    }
+  }
+  scope(w, fn(s : Scope) -> Unit {
+    let port = wxdiff_start_standin(w, s, standin, stop)
+    let base = "http://127.0.0.1:" + port.to_string()
+    let cdn = base + "/c2c"
+    wxdiff_setup_env(base, cdn)
+    let run = BuiltinWxRun::{
+      serial: 995L,
+      connect_id: cid,
+      ws: "ws-1",
+      bot_id: "bot@im.wechat",
+      fingerprint: "fp-expdl",
+      media_dir,
+      inbox: Mutex::new(WxInboxSlot::{ inbox: Some(inbox) }),
+      stop,
+      ended: done_driver,
+    }
+    BUILTIN_WX_RUNS.with_lock(fn(m) { m.set(cid, run) })
+    spawn(s, fn() -> Unit {
+      run_builtin_weixin_driver(w, data, wxdiff_cfg("ws-1", cid), tools, wasm_imm.to_bytes(), None, None, inbound, inbox, stop, media_dir, clock=Some(clk))
+      let _ = done_driver.send(true)
+    })
+    let wait_ch : Channel[Bool] = Channel::new(1)
+    let ready_dl = clock_monotonic_us() / 1000L + 5000L
+    while standin.poll_count.load() == 0 && clock_monotonic_us() / 1000L < ready_dl {
+      let _ = wait_ch.recv_timeout(20L)
+    }
+    arm.store(1)
+    let res = builtin_wx_download_media(cid, wxdiff_make_slow_media_desc(cdn, aes_key_b64), 1024L * 1024L)
+    wxdiff_ck(standin.slow_download_hits.load() == 0, "expired deadline must not hit CDN")
+    match res {
+      Some(Err(e)) => wxdiff_ck(e.contains("timeout") || e.contains("deadline"), "expired deadline error mentions timeout/deadline: " + e)
+      _ => wxdiff_ck(false, "expected immediate timeout error for expired deadline")
+    }
+    BUILTIN_WX_RUNS.with_lock(fn(m) { let _ = m.remove(cid) })
+    wxdiff_stop_standin(w, stop, port)
+    inbox.nudge()
+    let _ = done_driver.recv_timeout(3000L)
+  })
+  wxdiff_clear_env()
+}
+
+test "builtin_weixin_post_concurrent_during_inbound_ack_wait" (w : World) {
+  station_sys::set_world(w)
+  let wasm_imm = match load_builtin_weixin_wasm() {
+    Ok(b) => b.to_imm()
+    Err(e) => panic("load wasm: " + e)
+  }
+  let data = wxdiff_tmpdir("concurr")
+  let cid = "wx-concurr"
+  let media_dir = data + "/media"
+  wxdiff_ck(station_sys::mkdir_p(media_dir), "mkdir media")
+  let standin = wxdiff_standin_new()
+  standin.poll_bodies.with_lock(fn(xs) {
+    xs.push("{\"ret\":0,\"get_updates_buf\":\"cur-c1\",\"msgs\":[{\"message_type\":1,\"message_id\":\"c-1\",\"from_user_id\":\"user@im.wechat\",\"to_user_id\":\"bot@im.wechat\",\"context_token\":\"ctx-c1\",\"item_list\":[{\"type\":1,\"text_item\":{\"text\":\"hi there\"}}]}]}")
+  })
+  let stop = host_runtime::CancelToken::new()
+  let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(8)
+  let inbox = host_plugins::ConnectInbox::new()
+  let tools = host_plugins::PluginTools::new(data, host_plugins::SyncBox::new())
+  let done_driver : Channel[Bool] = Channel::new(1)
+  let post_res_ch : Channel[String] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    let port = wxdiff_start_standin(w, s, standin, stop)
+    let base = "http://127.0.0.1:" + port.to_string()
+    wxdiff_setup_env(base, base + "/c2c")
+    let run = BuiltinWxRun::{
+      serial: 996L,
+      connect_id: cid,
+      ws: "ws-1",
+      bot_id: "bot@im.wechat",
+      fingerprint: "fp-concurr",
+      media_dir,
+      inbox: Mutex::new(WxInboxSlot::{ inbox: Some(inbox) }),
+      stop,
+      ended: done_driver,
+    }
+    BUILTIN_WX_RUNS.with_lock(fn(m) { m.set(cid, run) })
+    spawn(s, fn() -> Unit {
+      run_builtin_weixin_driver(w, data, wxdiff_cfg("ws-1", cid), tools, wasm_imm.to_bytes(), None, None, inbound, inbox, stop, media_dir)
+      let _ = done_driver.send(true)
+    })
+    let ev = match inbound.recv_timeout(10000L) {
+      Ok(Some(e)) => e
+      _ => { wxdiff_ck(false, "expected inbound event"); return }
+    }
+    // Concurrently call builtin_wx_post while inbound ack is delayed by 150ms.
+    spawn(s, fn() -> Unit {
+      let msg = match builtin_wx_post(cid, "user@im.wechat", "concurrent reply", None, []) {
+        Some(Ok(_)) => "ok"
+        Some(Err(e)) => "err:" + e
+        None => "none"
+      }
+      let _ = post_res_ch.send(msg)
+    })
+    let wait_ch : Channel[Bool] = Channel::new(1)
+    let _ = wait_ch.recv_timeout(150L)
+    match ev.ack { Some(ch) => { let _ = ch.send(host_connects::InboundAck::Taken) }; None => () }
+    match post_res_ch.recv_timeout(5000L) {
+      Ok(Some(r)) => wxdiff_ck(r == "ok", "concurrent post must succeed without busy error, got: " + r)
+      _ => wxdiff_ck(false, "concurrent post did not finish")
+    }
+    wxdiff_ck(standin.sent_bodies.with_lock(fn(xs) { xs.length() == 1 && xs[0].contains("concurrent reply") }), "concurrent reply reached standin")
+    BUILTIN_WX_RUNS.with_lock(fn(m) { let _ = m.remove(cid) })
+    wxdiff_stop_standin(w, stop, port)
+    inbox.nudge()
+    let _ = done_driver.recv_timeout(3000L)
   })
   wxdiff_clear_env()
 }

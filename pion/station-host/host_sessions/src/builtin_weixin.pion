@@ -78,7 +78,6 @@ pub struct BuiltinWxRun {
   pub inbox : Mutex[WxInboxSlot]
   pub stop : host_runtime::CancelToken
   pub ended : Channel[Bool]
-  pub in_inbound_wait : AtomicInt
 }
 
 fn BuiltinWxRun::current_inbox(self : BuiltinWxRun) -> Option[host_plugins::ConnectInbox] {
@@ -245,7 +244,6 @@ pub fn run_builtin_weixin_driver(
   media_dir : String,
   clock~ : Option[() -> Int64] = None,
   async_transport~ : Option[Channel[host_plugins::AsyncHttpJob]] = None,
-  in_inbound_wait~ : Option[AtomicInt] = None,
 ) -> Unit {
   let m = match builtin_wx_manifest_for(cfg) {
     Ok(m) => m
@@ -333,10 +331,8 @@ pub fn run_builtin_weixin_driver(
       message_position: "",
       card_choices: [],
     }
-    match in_inbound_wait { Some(f) => f.store(1); None => () }
     let sent = inbound.send(move in_ev)
     let ack_opt = if sent { builtin_wx_wait_ack(ack, stop, 30000L) } else { None }
-    match in_inbound_wait { Some(f) => f.store(0); None => () }
     match ack_opt {
       Some(host_connects::InboundAck::Taken) | Some(host_connects::InboundAck::Dropped) => Ok(())
       _ => Err(("delivery_failed", "weixin inbound delivery not durably accepted"))
@@ -442,7 +438,7 @@ fn builtin_wx_supervisor_loop(
     let cur_inbox = host_plugins::ConnectInbox::new()
     run.set_inbox(Some(cur_inbox))
     let started_at = clock_monotonic_us() / 1000L
-    run_builtin_weixin_driver(w, data, live_cfg, tools, wasm_imm.to_bytes(), h_opt, on_change, inbound, cur_inbox, run.stop, run.media_dir, in_inbound_wait=Some(run.in_inbound_wait))
+    run_builtin_weixin_driver(w, data, live_cfg, tools, wasm_imm.to_bytes(), h_opt, on_change, inbound, cur_inbox, run.stop, run.media_dir)
     run.set_inbox(None)
     cur_inbox.close()
     if host_runtime::cancelled(PLUGIN_CONNECTS_STOP) || host_runtime::cancelled(run.stop) {
@@ -476,16 +472,16 @@ fn settle_builtin_weixin_connects(
     Ok(b) => b
     Err(e) => { io_eprintln(w, "builtin weixin: " + e); return }
   }
+  // Fail-closed: if config.json cannot be parsed, keep running drivers intact and do not consume forced reconnects.
+  let cfgs = match host_connects::read_connects_config_path_strict(data) {
+    Ok(list) => list
+    Err(e) => { io_eprintln(w, "builtin weixin: config unreadable, keeping running drivers: " + e); return }
+  }
   let forced : Array[String] = BUILTIN_WX_RECONNECT.with_lock(fn(xs) {
     let out = xs.copy()
     xs.clear()
     out
   })
-  // Fail-closed: if config.json cannot be parsed, keep running drivers intact.
-  let cfgs = match host_connects::read_connects_config_path_strict(data) {
-    Ok(list) => list
-    Err(e) => { io_eprintln(w, "builtin weixin: config unreadable, keeping running drivers: " + e); return }
-  }
   let wanted : Map[String, host_connects::LiveConnectConfig] = Map::new()
   for c in cfgs {
     if c.kind != "weixin" || !c.enabled || c.weixin_bot_token.trim() == "" || c.weixin_bot_id.trim() == "" {
@@ -495,7 +491,6 @@ fn settle_builtin_weixin_connects(
     if !in_scope { continue }
     wanted.set(c.id, c)
   }
-  let to_stop : Array[BuiltinWxRun] = []
   let to_wait_before_restart : Array[BuiltinWxRun] = []
   BUILTIN_WX_RUNS.with_lock(fn(running) {
     for k in running.keys() {
@@ -506,19 +501,17 @@ fn settle_builtin_weixin_connects(
             None => false
           }
           if !keep {
-            to_stop.push(r)
+            host_runtime::cancel(r.stop)
+            r.nudge()
             if wanted.contains(k) { to_wait_before_restart.push(r) }
-            let _ = running.remove(k)
           }
         }
         None => ()
       }
     }
   })
-  for r in to_stop {
-    host_runtime::cancel(r.stop)
-    r.nudge()
-  }
+  // Stopped runs stay in BUILTIN_WX_RUNS until their own thread exits and closes `ended`,
+  // so move-pause and shutdown never lose track of an unfinished run.
   if to_wait_before_restart.length() > 0 {
     let _ = drained_builtin_wx_in(to_wait_before_restart, 5000L)
   }
@@ -543,7 +536,6 @@ fn settle_builtin_weixin_connects(
       inbox: Mutex::new(WxInboxSlot::{ inbox: None }),
       stop,
       ended,
-      in_inbound_wait: AtomicInt::new(0),
     }
     BUILTIN_WX_RUNS.with_lock(fn(m) { m.set(k, run) })
     let cid = cfg.id
@@ -556,7 +548,7 @@ fn settle_builtin_weixin_connects(
           _ => ()
         }
       })
-      let _ = run.ended.send(true)
+      run.ended.close()
     }) })
   }
 }
@@ -597,7 +589,6 @@ pub fn collect_builtin_wx_runs_for_move_pause(ids : ImmArray[String], op_id : St
           host_runtime::cancel(r.stop)
           r.nudge()
           xs.push(r)
-          let _ = m.remove(id)
         }
         None => ()
       }
@@ -614,8 +605,8 @@ pub fn drained_builtin_wx_in(runs : Array[BuiltinWxRun], budget_ms : Int64) -> B
   for r in runs {
     let left = { let l = until - clock_monotonic_us() / 1000L; if l > 0L { l } else { 0L } }
     match r.ended.recv_timeout(left) {
-      Ok(Some(_)) => ()
-      _ => ok = false
+      Ok(Some(_)) | Ok(None) => ()
+      Err(_) => ok = false
     }
   }
   ok
@@ -635,9 +626,6 @@ pub fn builtin_wx_post(
   specs : Array[host_connects::WeixinSendFileSpec],
 ) -> Option[Result[(String, Array[Int64]), String]] {
   let run = match builtin_wx_run(connect_id) { Some(r) => r; None => return None }
-  if run.in_inbound_wait.load() != 0 {
-    return Some(Err("weixin driver busy delivering inbound event"))
-  }
   let cur_inbox = match run.current_inbox() {
     Some(ib) => ib
     None => return Some(Err("weixin connect is restarting"))
