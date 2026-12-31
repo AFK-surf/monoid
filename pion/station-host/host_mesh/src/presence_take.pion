@@ -61,16 +61,35 @@ fn forward_is_cleanup_req(raw : String) -> Bool {
   close_port > 0
 }
 
+fn Plane::take_completion(self : Plane, w : World, id : Int64, error : String, json : String, raw : Option[String], proc_scope : Option[Scope] = None) -> String {
+  let d = host_shim::ShellDone::{ id: id, error: error, json: json, bytes: match raw { Some(b) => Some(b.to_bytes()); None => None } }
+  let at = clock_monotonic_us() / 1000L
+  let wall = clock_now_ms(w) / 1000L
+  let kind = if self.hub_completed(d, at, wall) {
+    "hub"
+  } else if self.front_completed(d) {
+    "front"
+  } else {
+    self.dispatch_shell_done_kind(w, d, at, wall, proc_scope=proc_scope)
+  }
+  completion_burst_label(kind)
+}
+
+fn Plane::take_message_kind(self : Plane, w : World, store : station_cloud::CloudStore, msg : PlaneMessage, now : Int64, secs : Int64, proc_scope : Option[Scope] = None) -> (Bool, String) {
+  match msg {
+    Completion(id, error, json, raw) => (false, self.take_completion(w, id, error, json, raw, proc_scope=proc_scope))
+    other => {
+      let kind = plane_message_name(other)
+      (self.take_message(w, store, other, now, secs, proc_scope=proc_scope), kind)
+    }
+  }
+}
+
 fn Plane::take_message(self : Plane, w : World, store : station_cloud::CloudStore, msg : PlaneMessage, now : Int64, secs : Int64, proc_scope : Option[Scope] = None) -> Bool {
   let p = self
   match msg {
     Stop(_) | ProbeWake => ()
-    Completion(id,error,json,raw) => {
-      let d=host_shim::ShellDone::{id:id,error:error,json:json,bytes:match raw { Some(b) => Some(b.to_bytes()); None => None }}
-      let at=clock_monotonic_us()/1000L
-      let wall=clock_now_ms(w)/1000L
-      if !p.hub_completed(d,at,wall) && !p.front_completed(d) { p.dispatch_shell_done(w,d,at,wall,proc_scope=proc_scope) }
-    }
+    Completion(id,error,json,raw) => { let _ = p.take_completion(w,id,error,json,raw,proc_scope=proc_scope) }
     List(ws,name,reply) => {
       if p.hub.sleep_committed || p.inbox.busy.is_sleep_committed() { reply.tell_unreached("the station is going to sleep; try again shortly"); return false }
       p.lookup(ws,name,reply,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L)

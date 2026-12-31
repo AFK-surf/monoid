@@ -406,3 +406,100 @@ test "repro: unbounded front_drain of 200 slow items delays next heartbeat past 
   debug_assert(sr_attr_int(tr.spans[0], "stillfail.total_ms") == 20000L, "repro records 20000ms total")
   tr.close()
 }
+
+test "take_message_kind classifies Completion into closed sub-labels" (w : World) {
+  station_sys::set_world(w)
+  let root = spool_scratch("slow-round-completion-kind")
+  let fl = FrontLink::new(root + "/front.sock", 1)
+  let p = Plane::{ ..stream_test_plane(spool_scratch("slow-round-ck-plane"), "", false), front: Some(fl) }
+
+  // 1) hub_completed
+  p.hub.opening = -101L
+  p.hub.stale_open = true
+  let (l_hub, k_hub) = p.take_message_kind(w, p.client.store, PlaneMessage::Completion(-101L, "closed", "{}", None), 1000L, 100L)
+  debug_assert(!l_hub && k_hub == "Completion:hub", "hub completion label: " + k_hub)
+
+  // 2) front_completed
+  fl.calls.set(-102L, LinkListen)
+  let (l_front, k_front) = p.take_message_kind(w, p.client.store, PlaneMessage::Completion(-102L, "listen err", "{}", None), 1000L, 100L)
+  debug_assert(!l_front && k_front == "Completion:front", "front completion label: " + k_front)
+
+  // 3) tools_alpn_completed
+  p.mesh_ops.tools_alpn.by_accept_call.set(-103L, 999L)
+  let (l_tools, k_tools) = p.take_message_kind(w, p.client.store, PlaneMessage::Completion(-103L, "", "{}", None), 1000L, 100L)
+  debug_assert(!l_tools && k_tools == "Completion:tools_alpn", "tools_alpn completion label: " + k_tools)
+
+  // 4) endpoint completions fold into Completion:peer (peer_completed and non-peer endpoint handlers)
+  p.net.binding = -104L
+  p.net.bind_diag_asked = 1000L
+  let (l_peer, k_peer) = p.take_message_kind(w, p.client.store, PlaneMessage::Completion(-104L, "bind err", "{\"id\":-1}", None), 1000L, 100L)
+  debug_assert(!l_peer && k_peer == "Completion:peer", "peer completion label: " + k_peer)
+  let mesh_reply = Reply::{ queue: ReplyQueue::new(), token: 77L, wake: 0L }
+  p.mesh_ops.calls.set(-107L, mesh_reply)
+  let (l_mesh_op, k_mesh_op) = p.take_message_kind(w, p.client.store, PlaneMessage::Completion(-107L, "op err", "{}", None), 1000L, 100L)
+  debug_assert(!l_mesh_op && k_mesh_op == "Completion:peer", "mesh_op completion folds to peer: " + k_mesh_op)
+
+  // 5) member_completed
+  p.members.calls.set(-105L, MemberCall::{ conn: 999L, step: MemberStep::Closing })
+  let (l_member, k_member) = p.take_message_kind(w, p.client.store, PlaneMessage::Completion(-105L, "", "{}", None), 1000L, 100L)
+  debug_assert(!l_member && k_member == "Completion:member", "member completion label: " + k_member)
+
+  // 6) presence fallback
+  let (l_pres, k_pres) = p.take_message_kind(w, p.client.store, PlaneMessage::Completion(-106L, "", "{}", None), 1000L, 100L)
+  debug_assert(!l_pres && k_pres == "Completion:presence", "presence completion label: " + k_pres)
+
+  // 7) non-Completion message keeps plane_message_name
+  let (l_wake, k_wake) = p.take_message_kind(w, p.client.store, PlaneMessage::ProbeWake, 1000L, 100L)
+  debug_assert(!l_wake && k_wake == "ProbeWake", "non-Completion keeps variant name: " + k_wake)
+
+  // 8) closed helper never passes arbitrary strings through
+  debug_assert(completion_burst_label("relay_sample") == "Completion:peer", "relay_sample folds to peer")
+  debug_assert(completion_burst_label("/etc/passwd") == "Completion:peer", "unknown folds to peer")
+}
+
+test "slow_round allowlist accepts Completion sub-labels and rejects unregistered Completion values" (w : World) {
+  station_sys::set_world(w)
+  let tr = Traces::new(true, tail_only=true, slow_ms=1000)
+  let allowed = [
+    "Completion", "Completion:hub", "Completion:front", "Completion:tools_alpn",
+    "Completion:member", "Completion:presence", "Completion:peer",
+  ]
+  for i in 0..<allowed.length() {
+    let label = allowed[i]
+    let st = SlowItemStat::new()
+    st.record(label, 520L)
+    let payload = match slow_plane_round_payload(
+      1700000030000L + i.to_int64() * 1000L, 520L, 0L, 0L, 0L, 0L, 0L, 0L, SlowItemStat::new(), 0L, SlowItemStat::new(), 0L, 0L, 520L, st, 1000L, false, 0,
+    ) {
+      Some(p) => p
+      None => panic("expected payload for " + label)
+    }
+    record_trace_payload(Some(tr), payload)
+  }
+  debug_assert(tr.spans.length() == allowed.length(), "all allowed Completion labels accepted")
+  for i in 0..<allowed.length() {
+    debug_assert(sr_attr_str(tr.spans[i], "stillfail.burst_top") == allowed[i], "kept label " + allowed[i])
+  }
+
+  let rejected = ["Completion:/etc/passwd", "Completion:unknown", "Completion:relay_sample"]
+  for i in 0..<rejected.length() {
+    let bad = rejected[i]
+    let st = SlowItemStat::new()
+    st.record(bad, 520L)
+    let payload = match slow_plane_round_payload(
+      1700000040000L + i.to_int64() * 1000L, 520L, 0L, 0L, 0L, 0L, 0L, 0L, SlowItemStat::new(), 0L, SlowItemStat::new(), 0L, 0L, 520L, st, 1000L, false, 0,
+    ) {
+      Some(p) => p
+      None => panic("expected payload for rejected case")
+    }
+    record_trace_payload(Some(tr), payload)
+  }
+  debug_assert(tr.spans.length() == allowed.length() + rejected.length(), "spans recorded with bad burst_top stripped")
+  for i in 0..<rejected.length() {
+    let s = tr.spans[allowed.length() + i]
+    debug_assert(sr_attr_str(s, "stillfail.burst_top") == "", "rejected burst_top stripped: " + rejected[i])
+    let text = base_codec::json_stringify(s)
+    debug_assert(!text.contains(rejected[i]), "rejected string absent: " + rejected[i])
+  }
+  tr.close()
+}
