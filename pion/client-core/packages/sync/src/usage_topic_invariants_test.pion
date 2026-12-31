@@ -73,13 +73,33 @@ fn uti_eval(core : ClientCore, ws : String = "ws-uti", days : Int = 7) -> (core_
   (v, txt)
 }
 
-fn uti_list_json(v : core_bus::TypedUsageView, key : String) -> String {
+fn uti_find_list(v : core_bus::TypedUsageView, list_key : String) -> core_bus::TypedUsageList {
   for l in v.lists.items {
-    if l.key == key {
-      return core_bus::view_text(core_bus::TypedView::Usage(core_bus::TypedUsageView::{ ..v, lists: core_bus::Rows::of([l]) })).1
+    if l.key == list_key {
+      return l
     }
   }
-  panic("usage_topic_invariants_test: missing list " + key)
+  panic("usage_topic_invariants_test: missing list " + list_key)
+}
+
+fn uti_find_row(v : core_bus::TypedUsageView, list_key : String, row_key : String) -> core_bus::TypedUsageItem {
+  let l = uti_find_list(v, list_key)
+  for row in l.items.items {
+    if row.key == row_key {
+      return row
+    }
+  }
+  panic("usage_topic_invariants_test: missing row " + row_key + " in list " + list_key)
+}
+
+fn uti_has_row(v : core_bus::TypedUsageView, list_key : String, row_key : String) -> Bool {
+  let l = uti_find_list(v, list_key)
+  for row in l.items.items {
+    if row.key == row_key {
+      return true
+    }
+  }
+  false
 }
 
 fn uti_dispose(sh : sqlite_shell::SqliteShell, core : ClientCore) -> Unit {
@@ -127,47 +147,64 @@ test "usage topic: week shows daily average while single day omits it; every day
 }
 
 test "usage topic (#10191): automated row, managed chats row, known person kept, and unpriced call notes" {
-  let doc = "{\"people\":{\"alice\":{\"id\":\"alice\",\"name\":\"Alice\"},\"bob\":{\"id\":\"bob\",\"name\":\"Bob\"}},\"rows\":[" +
-  "{\"day\":\"" + UTI_DAY + "\",\"person\":\"alice\",\"session\":\"s1\",\"chat\":\"c1\",\"cost\":2.0,\"calls\":2}," +
-  "{\"day\":\"" + UTI_DAY + "\",\"person\":\"system:auto\",\"session\":\"s1\",\"chat\":\"c1\",\"cost\":1.0,\"calls\":3}," +
+  let doc = "{\"people\":{\"alice\":{\"id\":\"alice\",\"name\":\"Alice\"},\"bob\":{\"id\":\"bob\",\"name\":\"Bob\"}},\"threads\":{\"1\":{\"id\":1,\"chat\":\"c1\",\"title\":\"Demo chat\"}},\"rows\":[" +
+  "{\"day\":\"" + UTI_DAY + "\",\"person\":\"alice\",\"session\":\"s1\",\"chat\":\"c1\",\"thread\":1,\"cost\":2.0,\"calls\":2}," +
+  "{\"day\":\"" + UTI_DAY + "\",\"person\":\"system:auto\",\"session\":\"s1\",\"chat\":\"c1\",\"thread\":1,\"cost\":1.0,\"calls\":3}," +
   "{\"day\":\"" + UTI_DAY + "\",\"person\":\"system:auto\",\"session\":\"channel:abc\",\"cost\":1.0,\"calls\":1}," +
   "{\"day\":\"" + UTI_DAY + "\",\"session\":\"channel:def\",\"cost\":1.0,\"calls\":1}," +
   "{\"day\":\"" + UTI_DAY + "\",\"person\":\"bob\",\"session\":\"channel:ghi\",\"model\":\"x\",\"calls\":4}" +
   "]}"
   let (_rt_z, sh_z, core_z) = uti_core("10191-zh", true, Some(doc), lang="zh")
-  let (zh, zh_txt) = uti_eval(core_z)
-  let people_zh = uti_list_json(zh, "people")
-  uti_must(people_zh.contains("\"key\":\"system:auto\",\"title\":\"自动任务 / 无人值守\""), "automated row: " + people_zh)
-  uti_must(people_zh.contains("\"key\":\"cmft/managed\",\"title\":\"Comma for Teams 托管任务\""), "managed row: " + people_zh)
-  uti_must(people_zh.contains("\"key\":\"bob\"") && people_zh.contains("\"key\":\"alice\"") && !people_zh.contains("\"key\":\"unknown\""), "known managed person kept: " + people_zh)
-  let chats_zh = uti_list_json(zh, "chats")
-  uti_must(chats_zh.contains("\"key\":\"cmft/managed\",\"title\":\"Comma for Teams 托管任务\"") && !chats_zh.contains("channel:"), "managed chats row: " + chats_zh)
-  uti_must(zh_txt.contains("4 次调用无价目未计入"), "zh unpriced count: " + zh_txt)
+  let (zh, _zh_txt) = uti_eval(core_z)
+  let auto_row = uti_find_row(zh, "people", "system:auto")
+  uti_must(auto_row.title == "自动任务 / 无人值守", "automated title: " + auto_row.title)
+  uti_must(auto_row.sub == Some("定时任务、监听唤醒、通知与 agent 来信触发的轮次"), "automated sub: " + auto_row.sub.unwrap_or("<none>"))
+  let managed_row = uti_find_row(zh, "people", "cmft/managed")
+  uti_must(managed_row.title == "Comma for Teams 托管任务", "managed title: " + managed_row.title)
+  uti_must(managed_row.sub == Some("由 Comma for Teams 驱动的对话"), "managed sub: " + managed_row.sub.unwrap_or("<none>"))
+  uti_must(uti_has_row(zh, "people", "alice") && uti_has_row(zh, "people", "bob") && !uti_has_row(zh, "people", "unknown"), "known managed person kept in people list")
+  let chats_zh = uti_find_list(zh, "chats")
+  let managed_chat = uti_find_row(zh, "chats", "cmft/managed")
+  uti_must(managed_chat.title == "Comma for Teams 托管任务", "managed chat title: " + managed_chat.title)
+  let c1_chat = uti_find_row(zh, "chats", "ws-uti/st-1/1")
+  uti_must(c1_chat.title == "Demo chat", "normal chat c1 title: " + c1_chat.title)
+  match c1_chat.chat {
+    Some(c) => uti_must(c.station == "ws-uti/st-1", "normal chat c1 station: " + c.station)
+    None => panic("usage_topic_invariants_test: normal chat c1 missing TypedUsageChat")
+  }
+  for item in chats_zh.items.items {
+    uti_must(!item.key.contains("channel:"), "chats list must not leak raw channel key: " + item.key)
+  }
+  uti_must(zh.tiles.items[0].sub == Some("未归类或本地账号，按公开价目估算，4 次调用无价目未计入"), "zh unpriced cost sub: " + zh.tiles.items[0].sub.unwrap_or("<none>"))
+  uti_must(zh.notes.items.contains("4 次调用的模型无价目，未计入费用"), "zh unpriced note missing")
   uti_dispose(sh_z, core_z)
 
   let (_rt_e, sh_e, core_e) = uti_core("10191-en", true, Some(doc), lang="en")
-  let (_en, en_txt) = uti_eval(core_e)
-  uti_must(en_txt.contains("4 unpriced calls left out"), "en unpriced many: " + en_txt)
+  let (en, _en_txt) = uti_eval(core_e)
+  uti_must(en.tiles.items[0].sub == Some("Unclassified or local accounts; 4 unpriced calls left out"), "en unpriced many sub: " + en.tiles.items[0].sub.unwrap_or("<none>"))
+  uti_must(en.notes.items.contains("4 calls used unpriced models; not included in cost"), "en unpriced many note missing")
   uti_dispose(sh_e, core_e)
 
   let one_doc = "{\"rows\":[{\"day\":\"" + UTI_DAY + "\",\"person\":\"bob\",\"model\":\"x\",\"calls\":1},{\"day\":\"" + UTI_DAY + "\",\"person\":\"bob\",\"cost\":1.0,\"calls\":1}]}"
   let (_rt_1, sh_1, core_1) = uti_core("10191-one", true, Some(one_doc), lang="en")
-  let (_one, one_txt) = uti_eval(core_1)
-  uti_must(one_txt.contains("1 unpriced call left out"), "en unpriced one: " + one_txt)
+  let (one, _one_txt) = uti_eval(core_1)
+  uti_must(one.tiles.items[0].sub == Some("Unclassified or local accounts; 1 unpriced call left out"), "en unpriced one sub: " + one.tiles.items[0].sub.unwrap_or("<none>"))
+  uti_must(one.notes.items.contains("1 call used an unpriced model; not included in cost"), "en unpriced one note missing")
   uti_dispose(sh_1, core_1)
 
   let am_doc = "{\"rows\":[{\"day\":\"" + UTI_DAY + "\",\"person\":\"system:auto\",\"session\":\"channel:abc\",\"cost\":1.0,\"calls\":1}]}"
   let (_rt_am, sh_am, core_am) = uti_core("10191-am", true, Some(am_doc), lang="en")
   let (am, _am_txt) = uti_eval(core_am)
-  let am_people = uti_list_json(am, "people")
-  uti_must(am_people.contains("\"key\":\"cmft/managed\"") && !am_people.contains("system:auto"), "managed automated turn goes to cmft/managed: " + am_people)
+  uti_must(uti_has_row(am, "people", "cmft/managed") && !uti_has_row(am, "people", "system:auto"), "managed automated turn goes to cmft/managed")
   uti_dispose(sh_am, core_am)
 
   let pr_doc = "{\"rows\":[{\"day\":\"" + UTI_DAY + "\",\"person\":\"bob\",\"cost\":1.0,\"calls\":1}]}"
   let (_rt_pr, sh_pr, core_pr) = uti_core("10191-pr", true, Some(pr_doc), lang="en")
   let (pr, _pr_txt) = uti_eval(core_pr)
-  let cost_sub = pr.tiles.items[0].sub.unwrap_or("")
-  uti_must(!cost_sub.contains("unpriced"), "all priced has no unpriced notice: " + cost_sub)
+  uti_must(
+    pr.tiles.items[0].sub == Some("Unclassified or local accounts; estimated at public list prices, not an invoice"),
+    "all priced cost sub mismatch: " + pr.tiles.items[0].sub.unwrap_or("<none>"),
+  )
   uti_dispose(sh_pr, core_pr)
 }
 
@@ -176,26 +213,28 @@ test "usage topic: Sum.costText reports unpriced, at-least, and exact cost" {
   let (_rt_n, sh_n, core_n) = uti_core("ct-none-en", true, Some(none_doc), lang="en")
   let (none_v, _nt) = uti_eval(core_n)
   uti_must(none_v.tiles.items[0].value == "Unpriced", "none priced en: " + none_v.tiles.items[0].value)
-  uti_must(uti_list_json(none_v, "people").contains("\"costText\":\"Unpriced\""), "bob row unpriced")
+  uti_must(uti_find_row(none_v, "people", "bob").cost_text == "Unpriced", "bob row unpriced en: " + uti_find_row(none_v, "people", "bob").cost_text)
   uti_dispose(sh_n, core_n)
 
   let (_rt_nz, sh_nz, core_nz) = uti_core("ct-none-zh", true, Some(none_doc), lang="zh")
   let (none_zh, _nzt) = uti_eval(core_nz)
   uti_must(none_zh.tiles.items[0].value == "未计价", "none priced zh: " + none_zh.tiles.items[0].value)
+  uti_must(uti_find_row(none_zh, "people", "bob").cost_text == "未计价", "bob row unpriced zh: " + uti_find_row(none_zh, "people", "bob").cost_text)
   uti_dispose(sh_nz, core_nz)
 
   let some_doc = "{\"rows\":[{\"day\":\"" + UTI_DAY + "\",\"person\":\"bob\",\"model\":\"x\",\"calls\":1},{\"day\":\"" + UTI_DAY + "\",\"person\":\"bob\",\"cost\":2.5,\"calls\":1},{\"day\":\"" + UTI_DAY + "\",\"person\":\"amy\",\"cost\":1.0,\"calls\":1},{\"day\":\"" + UTI_DAY + "\",\"person\":\"amy\",\"model\":\"x\",\"calls\":1}]}"
   let (_rt_s, sh_s, core_s) = uti_core("ct-some", true, Some(some_doc), lang="zh")
   let (some_v, _st) = uti_eval(core_s)
   uti_must(some_v.tiles.items[0].value.starts_with("≥") && some_v.tiles.items[0].value.contains("3.50"), "mixed tile: " + some_v.tiles.items[0].value)
-  let some_people = uti_list_json(some_v, "people")
-  uti_must(some_people.contains("\"costText\":\"≥$2.50\"") && some_people.contains("\"costText\":\"≥$1.00\""), "mixed people: " + some_people)
+  uti_must(uti_find_row(some_v, "people", "bob").cost_text == "≥$2.50", "mixed bob cost_text: " + uti_find_row(some_v, "people", "bob").cost_text)
+  uti_must(uti_find_row(some_v, "people", "amy").cost_text == "≥$1.00", "mixed amy cost_text: " + uti_find_row(some_v, "people", "amy").cost_text)
   uti_dispose(sh_s, core_s)
 
   let all_doc = "{\"rows\":[{\"day\":\"" + UTI_DAY + "\",\"person\":\"bob\",\"cost\":2.5,\"calls\":1}]}"
   let (_rt_a, sh_a, core_a) = uti_core("ct-all", true, Some(all_doc), lang="zh")
   let (all_v, _at) = uti_eval(core_a)
   uti_must(!all_v.tiles.items[0].value.starts_with("≥") && all_v.tiles.items[0].value.contains("2.50"), "all priced tile: " + all_v.tiles.items[0].value)
+  uti_must(uti_find_row(all_v, "people", "bob").cost_text == "$2.50", "all priced bob cost_text: " + uti_find_row(all_v, "people", "bob").cost_text)
   uti_dispose(sh_a, core_a)
 }
 
