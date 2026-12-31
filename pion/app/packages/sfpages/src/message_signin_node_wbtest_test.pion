@@ -564,6 +564,37 @@ test "a sign-in's code on its way, or its cancel: no code typed meanwhile, its f
 }
 
 ///|
+test "a sign-in's code the site does not take: asked again, typed at once in the field it was typed in with a computer's keyboard; a phone's keyboard away from the moment it is sent, till the field is tapped" {
+  let at = fn(status : String) { signin_post_with(more=collections::ordered_map_from_array([("status", codec::Json::String(status))])) }
+  for comma in [true, false] {
+    for platform in [0, 2] {
+      let m = signals::signal(at("code"))
+      let answers : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+      let src : sfbase::Source = sfbase::Source::{ ..card_src("chat-signin"), call: fn(_, _, done) { answers.push(done) } }
+      let t = card_new(390.0, src, fn() { m.get() }, platform=platform, begun=fn() {
+        (signin_host(.NoManager))()
+        sf::set_comma_look(comma)
+      })
+      t.run_for(ui::move_most_ms)
+      t.click(.TextField, label="验证码")
+      t.type_text("123456")
+      t.draw()
+      t.key(ui::key_enter)
+      (answers[answers.length() - 1])(Ok(codec::Json::Null))
+      for status in ["filling", "code"] {
+        m.set(at(status))
+        t.run_for(ui::move_most_ms)
+      }
+      t.type_text("88")
+      t.draw()
+      let got = (t.get(.TextField, label="验证码", disabled=false).value, t.ime().0)
+      sf::set_comma_look(false)
+      if got != (if platform == 0 { ("88", true) } else { ("", false) }) { panic("Comma \{comma}, platform \{platform}: \{got.0}, its keyboard up \{got.1}") }
+    }
+  }
+}
+
+///|
 /// chat-signin's source with the Bitwarden plugin on and connected on this device (its `passwords` view), each
 /// `password.signinFill` answered by `answer` (every call kept in `calls`, none other answered).
 fn signin_bitwarden_src(calls : Array[(String, codec::Json)], answer : (codec::Json) -> Result[codec::Json, codec::Json]) -> sfbase::Source {

@@ -1421,7 +1421,7 @@ fn decision_reply_card_node(v : view::View, src : sfbase::Source, here : Message
         ui::field_backdrop(b, field, enabled=live)
         // (keep NotAllowed cursor when disabled instead of letting field_backdrop clear it)
         b.presses(.Is(true)).cursor(.By(fn() { Some(if off() { view::Cursor::NotAllowed } else { view::Cursor::IBeam }) })) |> ignore
-        let typed = ui::field(b, field, placeholder_by=placeholder_of, font_size=14.0, line=line_h, min_lines=2, max_lines=8, enter_sends=false, command_sends=false, submitted=fn(_) {
+        let typed = ui::field(b, field, placeholder_by=placeholder_of, disabled=off, font_size=14.0, line=line_h, min_lines=2, max_lines=8, enter_sends=false, command_sends=false, submitted=fn(_) {
           if !shut() {
             send()
           }
@@ -1429,7 +1429,7 @@ fn decision_reply_card_node(v : view::View, src : sfbase::Source, here : Message
           let th = ui::tree_theme()
           (th.fg, sf::field_placeholder_ink(solid=true), th.accent)
         })
-        typed.presses(.By(live)).focusable(.By(live), keys=0) |> ignore
+        typed.presses(.By(live)).focusable(.By(live), keys=0, keeps=!sf::soft_keyboard()) |> ignore
         // Follow 快捷键's 发送 setting (prefs sendKey) just like composer_field_node.
         ui::field_sends_by(typed, send_keys)
       }, loc="src/sfpages/message_decision_node.pion@stillfail")
