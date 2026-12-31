@@ -26,8 +26,9 @@ fn VhTurn::rung(self : VhTurn, steps : String) -> Unit {
   }
 }
 
-// `rows` as `vh_tells` has them, the ring among all that "one" held (`alone`: by itself).
-fn vh_rings(w : World, rows : Array[(String, Array[(String, String)])], alone~ : Bool = false) -> Unit {
+// `rows` as `vh_tells` has them, the ring among all that "one" held (`alone`: by itself), which Vibe took first (`sent`: which it
+// has yet to answer).
+fn vh_rings(w : World, rows : Array[(String, Array[(String, String)])], alone~ : Bool = false, sent~ : Bool = false) -> Unit {
   station_sys::set_world(w)
   host_shim::set_world(w)
   let wrong : Array[String] = []
@@ -40,7 +41,7 @@ fn vh_rings(w : World, rows : Array[(String, Array[(String, String)])], alone~ :
         t.rung("ring")
         t.gives("one")
       } else { t.does("one") }
-      t.rung("one taken, " + steps)
+      t.rung(if sent { steps } else { "one taken, " + steps })
       let told = t.tells()
       if told != want.1 { wrong.push(steps + " (" + full + "): [" + told + "], not [" + want.1 + "]") }
     } }
@@ -87,7 +88,32 @@ test "vibe handover: a room that rings again before its station hands the turn o
     ("ring, sent, two taken, one read, two read, ring, limit", [("", "held: note letter job wake words room")]),
     ("ring, stop", [("", "held: job? wake? words? room")]),
     ("ring, fail", [("", "note letter job? wake? words? room")]),
+    // (nor does it for a room that was left)
+    ("one read, left, limit", [("", "held: note letter job wake words")]),
+    ("one read, ring, left, limit", [("", "held: note letter job wake words")]),
+    ("ring, sent, two taken, one read, two read, left, limit", [("", "held: note letter job wake words")]),
+    ("one read, left, ring, limit", [("", "held: note letter job wake words room")]),
   ])
+}
+
+test "vibe handover: so is one that rings again before Vibe answered the write that has its last ring, which it may have read by then" (w : World) {
+  let rows = fn(all : String, limited : String) -> Array[(String, Array[(String, String)])] {
+    [
+      ("ring, one taken", [("", all + "room")]),
+      ("ring, one refused", [("", all + "room")]),
+      ("ring, one taken, one read", [("", "room")]),
+      ("one read, ring, one taken", [("", "room")]),
+      ("one read, ring late, one taken", [("", "room")]),
+      ("one read, ring, ring too, one taken", [("", "room")]),
+      ("one read, ring, left, one taken", [("", "")]),
+      ("one read, ring, handed, one taken", [("", "room")]),
+      ("one read, handed, ring, one taken", [("", "room")]),
+      ("ring, handed, one refused", [("", all + "room")]),
+      ("one read, ring, one taken, limit", [("", limited + "room")]),
+    ]
+  }
+  vh_rings(w, rows("note letter job wake words ", "held: note letter job wake words "), sent=true)
+  vh_rings(w, rows("", ""), alone=true, sent=true)
 }
 
 test "vibe handover: a room that rings again while Vibe has its last ring from the process before is told of once" (w : World) {
