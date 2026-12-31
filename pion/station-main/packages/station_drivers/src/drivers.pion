@@ -18,6 +18,11 @@ import "station_tools"
 
 pub let MCP_TOKEN_VAR : String = "STILLFAIL_MCP_TOKEN"
 
+// Entrypoint paired with `CLAUDE_CODE_SDK_HAS_OAUTH_REFRESH=1` for in-place 401 token renewal.
+// `claude-vscode` honors token refresh without `claude-desktop`'s `SendUserFile` tool or
+// `post_turn_summary` calls (verified on Claude Code 2.1.358).
+pub let CLAUDE_RENEWAL_ENTRYPOINT : String = "claude-vscode"
+
 // ---------------------------------------------------------------------------
 // 1. Claude Code (`claude`)
 // ---------------------------------------------------------------------------
@@ -200,6 +205,12 @@ pub fn build_claude_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
     args.push(session_id)
   } else {
     args.push("--session-id")
+    args.push(session_id)
+  }
+  // Set a neutral local display name when running with `CLAUDE_RENEWAL_ENTRYPOINT` so Claude Code
+  // skips automatic `generateSessionTitle` calls on both new and resumed sessions.
+  if !tui && opt_str_is_some(opts.external_token) {
+    args.push("--name")
     args.push(session_id)
   }
   match model {
@@ -391,7 +402,7 @@ pub fn build_claude_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
       env = env_set(env, "CLAUDE_CODE_OAUTH_TOKEN", tok)
       if !tui {
         env = env_set(env, "CLAUDE_CODE_SDK_HAS_OAUTH_REFRESH", "1")
-        env = env_set(env, "CLAUDE_CODE_ENTRYPOINT", "claude-desktop")
+        env = env_set(env, "CLAUDE_CODE_ENTRYPOINT", CLAUDE_RENEWAL_ENTRYPOINT)
       }
     }
     None => ()

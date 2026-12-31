@@ -272,7 +272,7 @@ fn lease_env_json(runtime : String) -> base_codec::Json {
   if runtime == "claude" {
     base_codec::json_obj([
       ("CLAUDE_CODE_SDK_HAS_OAUTH_REFRESH", base_codec::json_str("1")),
-      ("CLAUDE_CODE_ENTRYPOINT", base_codec::json_str("claude-desktop")),
+      ("CLAUDE_CODE_ENTRYPOINT", base_codec::json_str(station_drivers::CLAUDE_RENEWAL_ENTRYPOINT)),
       ("CLAUDE_CODE_CERT_STORE", base_codec::json_str("bundled")),
     ])
   } else {
