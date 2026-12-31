@@ -77,6 +77,85 @@ fn handoff_connect_load_qedit_set_in_tx(t : sql_db::Db, tid : Int64) -> Result[M
   Ok(out)
 }
 
+fn handoff_connect_norm_att(s : String) -> String { if s == "[]" { "" } else { s } }
+
+fn handoff_connect_get_cached_qset_in_tx(t : sql_db::Db, tid : Int64, cache : Map[Int64, Map[Int64, Bool]]) -> Result[Map[Int64, Bool], sql_db::SqlError] {
+  match cache.get(tid) {
+    Some(s) => Ok(s)
+    None => { let s = handoff_connect_load_qedit_set_in_tx(t, tid)?; cache.set(tid, s); Ok(s) }
+  }
+}
+
+fn handoff_connect_note_cached_qset(cache : Map[Int64, Map[Int64, Bool]], tid : Int64, edit_n : Int64) -> Unit {
+  if tid <= 0L || edit_n <= 0L { return }
+  match cache.get(tid) { Some(s) => s.set(edit_n, true); None => () }
+}
+
+fn handoff_connect_replace_causal_edit_ver_in_tx(t : sql_db::Db, tid : Int64, ts : String, session_key : String, text : String, author : String, at : Int64) -> Result[Unit, sql_db::SqlError] {
+  if tid <= 0L || ts == "" || at <= 0L || !t.has_schema("table", "handed_in")? { return Ok(()) }
+  let vkey = handoff_connect_edit_ver_key(tid, ts)
+  match station_store::handed_in(t, vkey)? {
+    Some(h) if h.state == HANDOFF_CONNECT_EDIT_VER_STATE && handoff_json_i64(h.record, "ver", 0L) == 0L => {
+      let rec = base_codec::json_obj([
+        ("tid", sql_db::int64_to_json(tid)), ("ts", base_codec::json_str(ts)),
+        ("ver", base_codec::json_int(0)), ("rev", base_codec::json_int(1)),
+        ("localRev", base_codec::json_int(0)), ("localAt", sql_db::int64_to_json(at)),
+        ("hasText", base_codec::json_bool(true)), ("text", base_codec::json_str(text)), ("author", base_codec::json_str(author)),
+      ])
+      station_store::handed_in_keep(t, vkey, if h.session != "" { h.session } else { session_key }, HANDOFF_CONNECT_EDIT_VER_STATE, record=rec)
+    }
+    _ => Ok(())
+  }
+}
+
+fn handoff_connect_settle_edit_blocked_in_tx(
+  t : sql_db::Db, session_key : String, tid : Int64, orig_n : Int64, ts : String,
+  ed : base_codec::Json, ed_at : Int64, ed_ea : Int64, oh : String, r_at : Int64, lb_at : Int64, is_live : Bool,
+) -> Result[(Bool, Bool), String] {
+  let strict_stale = (prop(ed, "fromPending") is Bool(true)) || ed_ea > 0L || oh != ""
+  if strict_stale {
+    let blocked = handoff_connect_edit_is_stale_in_tx(t, tid, orig_n, ts, ed_at, ed_ea, ver_stream=field(ed, "verStream"), ver_seq=handoff_json_i64(ed, "verSeq", 0L), cached_real_at=Some(r_at))?
+    return Ok((blocked, true))
+  }
+  let (cv, _, _, _, _, _, _, _) = ix(load_connect_edit_ver_meta_in_tx(t, tid, ts))?
+  let base_ver = if is_live { handoff_json_i64(ed, "baseVer", 0L) } else { 0L }
+  let cv_gate = if base_ver > 0L && cv <= base_ver { 0L } else { cv }
+  let d_at = handoff_connect_load_delta_at_in_tx(t, session_key, tid, orig_n)?
+  let conc_at = if cv_gate >= d_at && cv_gate >= lb_at { cv_gate } else if d_at >= lb_at { d_at } else { lb_at }
+  Ok((conc_at > 0L && ed_at > 0L && ed_at < conc_at, false))
+}
+
+fn handoff_connect_classify_in_meta_in_tx(
+  t : sql_db::Db, tid_j : base_codec::Json, tid : Int64, tgt_n : Int64,
+  row : base_codec::Json, raw_text : base_codec::Json, raw_att : base_codec::Json, raw_q : base_codec::Json,
+  entry_n_map : Map[String, Int64], tid_s : String,
+) -> Result[Bool, String] {
+  let qc_flag = prop(row, "_quoteCompletion")
+  if qc_flag is Bool(true) || (prop(row, "_textUnchanged") is Bool(true)) { return Ok(true) }
+  let src_prev_n = entry_n_map.get(tid_s + ":_ed_imp:" + tgt_n.to_string()).unwrap_or(tgt_n)
+  let (sp_t, sp_att, sp_q) = match ix(t.first("SELECT text, attachments, quotes FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, sql_db::int64_to_json(src_prev_n)]))? {
+    Some(r) => (text_column(r, "text"), text_column(r, "attachments"), text_column(r, "quotes"))
+    None => match ix(t.first("SELECT text, attachments, quotes FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, sql_db::int64_to_json(tgt_n)]))? {
+      Some(r) => (text_column(r, "text"), text_column(r, "attachments"), text_column(r, "quotes"))
+      None => ("", "", "")
+    }
+  }
+  let raw_t_s = match raw_text { Str(s) => s; _ => "" }
+  let row_t_s = field(row, "text")
+  let raw_att_s = handoff_connect_norm_att(match raw_att { Str(s) => s; _ => "" })
+  let raw_q_s = match raw_q { Str(s) => s; _ => "" }
+  if raw_t_s == sp_t || row_t_s == sp_t {
+    let sp_att_n = handoff_connect_norm_att(sp_att)
+    return Ok((raw_att_s != "" && raw_att_s != sp_att_n) || (raw_q_s != "" && raw_q_s != sp_q))
+  }
+  if src_prev_n == tgt_n && entry_n_map.get(tid_s + ":_src_bare:" + tgt_n.to_string()).unwrap_or(0L) == 1L && !raw_t_s.starts_with("> ") && handoff_connect_strip_quote_prefix(sp_t) == raw_t_s { return Ok(true) }
+  let eff_q = if raw_q_s != "" { raw_q_s } else { sp_q }
+  if !(qc_flag is Bool(false)) && eff_q != "" && !sp_t.starts_with("> ") && raw_t_s.starts_with("> ") && handoff_connect_strip_quote_prefix(raw_t_s) == sp_t {
+    return handoff_connect_matches_parent_quote_in_tx(t, tid, eff_q, raw_t_s)
+  }
+  Ok(false)
+}
+
 /// Returns whether a quote-wrapped text matches the canonical missing-parent prefix of `quote_ts`
 /// (`"> " + parent.text.replace("\n", "\n> ")`) or target lacks the parent row altogether.
 fn handoff_connect_matches_parent_quote_in_tx(
@@ -139,7 +218,7 @@ fn handoff_connect_annotate_qedit_rows_in_tx(
   let out : Array[base_codec::Json] = []
   let qset = ix(handoff_connect_load_qedit_set_in_tx(db, tid))?
   let missing_cache : Map[String, Bool] = Map::new()
-  let prev_by_tgt : Map[Int64, (String, String)] = Map::new()
+  let prev_by_tgt : Map[Int64, (String, String, String)] = Map::new()
   let tid_j = sql_db::int64_to_json(tid)
   let is_missing = fn(q : String) -> Result[Bool, String] {
     if q == "" { return Ok(false) }
@@ -157,22 +236,25 @@ fn handoff_connect_annotate_qedit_rows_in_tx(
     let rn = int_column(r, "n")
     let kind = text_column(r, "kind")
     let cur_t = text_column(r, "text")
+    let cur_att = text_column(r, "attachments")
     let cur_q = text_column(r, "quotes")
     if kind == "message" {
-      prev_by_tgt.set(rn, (cur_t, cur_q))
+      prev_by_tgt.set(rn, (cur_t, cur_att, cur_q))
       out.push(obj)
       continue
     }
     let tgt_n = int_column(r, "target")
     if kind == "edit" && tgt_n > 0L {
-      let (pt, pq) = match prev_by_tgt.get(tgt_n) {
-        Some(pair) => pair
-        None => match ix(db.first("SELECT text, quotes FROM entries WHERE thread=?1 AND (n=?2 OR (target=?2 AND target IS NOT NULL AND kind='edit' AND n<?3)) ORDER BY n DESC LIMIT 1", [tid_j, sql_db::int64_to_json(tgt_n), sql_db::int64_to_json(rn)]))? {
-          Some(pr) => (text_column(pr, "text"), text_column(pr, "quotes"))
-          None => ("", "")
+      let (pt, pa, pq) = match prev_by_tgt.get(tgt_n) {
+        Some(tr) => tr
+        None => match ix(db.first("SELECT text, attachments, quotes FROM entries WHERE thread=?1 AND (n=?2 OR (target=?2 AND target IS NOT NULL AND kind='edit' AND n<?3)) ORDER BY n DESC LIMIT 1", [tid_j, sql_db::int64_to_json(tgt_n), sql_db::int64_to_json(rn)]))? {
+          Some(pr) => (text_column(pr, "text"), text_column(pr, "attachments"), text_column(pr, "quotes"))
+          None => ("", "", "")
         }
       }
-      if cur_t == pt { obj = with_key(obj, "_textUnchanged", base_codec::json_bool(true)) }
+      if cur_t == pt && (qset.contains(rn) || handoff_connect_norm_att(cur_att) != handoff_connect_norm_att(pa) || cur_q != pq) {
+        obj = with_key(obj, "_textUnchanged", base_codec::json_bool(true))
+      }
       let eff_q = if cur_q != "" { cur_q } else { pq }
       if qset.contains(rn) {
         obj = with_key(obj, "_quoteCompletion", base_codec::json_bool(true))
@@ -183,7 +265,7 @@ fn handoff_connect_annotate_qedit_rows_in_tx(
           obj = with_key(obj, "_quoteCompletion", base_codec::json_bool(false))
         }
       }
-      prev_by_tgt.set(tgt_n, (cur_t, eff_q))
+      prev_by_tgt.set(tgt_n, (cur_t, cur_att, eff_q))
     }
     out.push(obj)
   }
@@ -278,35 +360,51 @@ fn handoff_connect_clear_local_titles_for_hid_in_tx(t : sql_db::Db, handoff_id :
   Ok(())
 }
 
-fn handoff_connect_deferred_meta_compatible(a_name : String, a_size : Int64, a_ord : Int64, b_name : String, b_size : Int64, b_ord : Int64) -> Bool {
+fn handoff_connect_deferred_meta_compatible(a_name : String, a_size : Int64, b_name : String, b_size : Int64) -> Bool {
   if a_name != "" && a_name != "file" && b_name != "" && b_name != "file" && a_name != b_name { return false }
   if a_size > 0L && b_size > 0L && a_size != b_size { return false }
-  if a_ord >= 0L && b_ord >= 0L && a_ord != b_ord { return false }
   true
 }
 
+fn handoff_connect_pick_unique_deferred(hits : Array[Map[String, base_codec::Json]], in_ord : Int64) -> Option[Map[String, base_codec::Json]] {
+  if hits.length() == 1 { return Some(hits[0]) }
+  if hits.length() > 1 && in_ord >= 0L {
+    let mut ord_hit : Option[Map[String, base_codec::Json]] = None
+    for h in hits {
+      if int_column(h, "ord") == in_ord { if ord_hit.is_some() { return None }; ord_hit = Some(h) }
+    }
+    return ord_hit
+  }
+  None
+}
+
+fn handoff_connect_alloc_synthetic_deferred_id_in_tx(t : sql_db::Db, tid : Int64, n : Int64, base_fid : String) -> Result[String, sql_db::SqlError] {
+  if base_fid == "" { return Ok("") }
+  let tid_j = sql_db::int64_to_json(tid)
+  let n_j = sql_db::int64_to_json(n)
+  if t.first("SELECT 1 FROM deferred_files WHERE thread=?1 AND n=?2 AND file_id=?3 LIMIT 1", [tid_j, n_j, base_codec::json_str(base_fid)])?.is_none() { return Ok(base_fid) }
+  let mut k = 1
+  while k <= 64 {
+    let cand = base_fid + "#" + k.to_string()
+    if t.first("SELECT 1 FROM deferred_files WHERE thread=?1 AND n=?2 AND file_id=?3 LIMIT 1", [tid_j, n_j, base_codec::json_str(cand)])?.is_none() { return Ok(cand) }
+    k = k + 1
+  }
+  Ok(base_fid + "#65")
+}
+
 fn handoff_connect_find_compatible_deferred_id_in_tx(
-  t : sql_db::Db,
-  tid : Int64,
-  n : Int64,
-  raw_url : String,
-  in_name : String,
-  in_size : Int64,
-  in_ord : Int64,
+  t : sql_db::Db, tid : Int64, n : Int64, raw_url : String, in_name : String, in_size : Int64, in_ord : Int64,
 ) -> Result[Option[String], sql_db::SqlError] {
   if raw_url == "" { return Ok(None) }
   let rows = t.all(
     "SELECT file_id, name, size, ord FROM deferred_files WHERE thread=?1 AND n=?2 AND url=?3 ORDER BY rowid ASC LIMIT 16",
     [sql_db::int64_to_json(tid), sql_db::int64_to_json(n), base_codec::json_str(raw_url)],
   )?
-  let mut matched : Option[String] = None
+  let hits : Array[Map[String, base_codec::Json]] = []
   for r in rows {
-    if handoff_connect_deferred_meta_compatible(in_name, in_size, in_ord, text_column(r, "name"), int_column(r, "size"), int_column(r, "ord")) {
-      if matched.is_some() { return Ok(None) }
-      matched = Some(text_column(r, "file_id"))
-    }
+    if handoff_connect_deferred_meta_compatible(in_name, in_size, text_column(r, "name"), int_column(r, "size")) { hits.push(r) }
   }
-  Ok(matched)
+  Ok(match handoff_connect_pick_unique_deferred(hits, in_ord) { Some(h) => Some(text_column(h, "file_id")); None => None })
 }
 
 /// Matches a unique metadata-compatible empty-ID or `url:` placeholder row when a real `file_id` arrives.
@@ -346,14 +444,12 @@ fn handoff_connect_promote_deferred_placeholder_in_tx(
   )?
   let hits : Array[Map[String, base_codec::Json]] = []
   for r in rows {
-    if handoff_connect_deferred_meta_compatible(in_name, in_size, in_ord, text_column(r, "name"), int_column(r, "size"), int_column(r, "ord")) {
-      hits.push(r)
-    }
+    if handoff_connect_deferred_meta_compatible(in_name, in_size, text_column(r, "name"), int_column(r, "size")) { hits.push(r) }
   }
-  if hits.length() != 1 {
-    return Ok((None, in_resolved, in_name, in_size, in_thumb, in_width, in_height, in_upload_name))
+  let ph = match handoff_connect_pick_unique_deferred(hits, in_ord) {
+    Some(h) => h
+    None => return Ok((None, in_resolved, in_name, in_size, in_thumb, in_width, in_height, in_upload_name))
   }
-  let ph = hits[0]
   let ph_fid = text_column(ph, "file_id")
   let merged_res = if !(in_resolved is Null) { in_resolved } else { sql_db::row_val(ph, "resolved_at") }
   let merged_name = if in_name != "" && in_name != "file" { in_name } else { let pn = text_column(ph, "name"); if pn != "" { pn } else { in_name } }

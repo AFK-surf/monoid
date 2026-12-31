@@ -449,11 +449,15 @@ fn record_deferred_files_in_tx(
         } else {
           ""
         }
-        let eff_fid = deferred_file_effective_id(raw_fid, url)
+        let mut eff_fid = deferred_file_effective_id(raw_fid, url)
         if eff_fid == "" { continue }
         let name = optional(field(f, "name")).unwrap_or("file")
         let size : Int64 = match prop(f, "size") { Num(n, _) => n.to_int64(); _ => 0L }
         let thumb_url = optional(field(f, "thumbUrl")).unwrap_or(field(f, "thumb_url"))
+        if (raw_fid == "" || raw_fid.starts_with("url:")) && url != "" {
+          if handoff_connect_find_compatible_deferred_id_in_tx(t, tid, entry_n, url, name, size, -1L)?.is_some() { continue }
+          eff_fid = handoff_connect_alloc_synthetic_deferred_id_in_tx(t, tid, entry_n, eff_fid)?
+        }
         let (ph_fid_opt, m_res, m_name, m_size, m_thumb, _, _, _) = handoff_connect_promote_deferred_placeholder_in_tx(
           t, tid, entry_n, raw_fid, url, base_codec::json_null(), name, size, nullable_text(thumb_url), base_codec::json_null(), base_codec::json_null(), base_codec::json_null(), true, false, false, false, in_ord=-1L, inplace=true,
         )?
@@ -483,9 +487,6 @@ fn record_deferred_files_in_tx(
         }
         if let Some(ph_fid) = ph_fid_opt {
           let _ = t.run("UPDATE deferred_files SET file_id=?4, name=?5, size=?6, thumb_url=COALESCE(NULLIF(thumb_url,''),NULLIF(?7,'')) WHERE thread=?1 AND n=?2 AND file_id=?3", [tid_j, n_j, base_codec::json_str(ph_fid), base_codec::json_str(eff_fid), base_codec::json_str(m_name), sql_db::int64_to_json(m_size), m_thumb])?
-          continue
-        }
-        if (raw_fid == "" || raw_fid.starts_with("url:")) && url != "" && handoff_connect_find_compatible_deferred_id_in_tx(t, tid, entry_n, url, name, size, -1L)?.is_some() {
           continue
         }
         let _ = t.run(
@@ -547,6 +548,7 @@ fn handoff_connect_fill_missing_attachments_in_tx(t : sql_db::Db, tid : Int64, e
   if handoff_connect_same_opt_val(has, merged) { return Ok(()) }
   let kind = { let s = text_column(orig, "author_kind"); if s != "" { s } else { "person" } }
   let last_at = match last { Some(lr) => int_column(lr, "at"); None => 0L }
-  let _ = insert_edit_entry_in_tx(t, tid, entry_n, kind, text_column(orig, "author"), text_column(last.unwrap_or(orig), "text"), merged, as_edited(orig, last, "quotes"), if last_at > at { last_at } else { at })?
+  let ed_n = insert_edit_entry_in_tx(t, tid, entry_n, kind, text_column(orig, "author"), text_column(last.unwrap_or(orig), "text"), merged, as_edited(orig, last, "quotes"), if last_at > at { last_at } else { at })?
+  handoff_connect_mark_qedit_in_tx(t, tid, entry_n, ed_n)?
   Ok(())
 }

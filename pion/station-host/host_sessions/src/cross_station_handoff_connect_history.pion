@@ -301,6 +301,7 @@ fn handoff_connect_insert_row_in_tx(
   flush_pending~ : Bool = false,
   is_delta~ : Bool = false,
   defer_restore~ : Option[Map[Int64, (Int64, Int64, Int64)]] = None,
+  qset_cache~ : Option[Map[Int64, Map[Int64, Bool]]] = None,
 ) -> Result[Unit, String] {
   let tid_j = sql_db::int64_to_json(tid)
   let tid_s = tid.to_string()
@@ -372,9 +373,9 @@ fn handoff_connect_insert_row_in_tx(
           if text_column(ex, "kind") == "message" && field(row, "kind") == "message" && !row_t.starts_with("> ") && dst_t.starts_with("> ") && handoff_connect_strip_quote_prefix(dst_t) == row_t {
             entry_n_map.set(tid_s + ":_src_bare:" + ex_n.to_string(), 1L)
           }
-          let _ = handoff_connect_merge_reused_message_in_tx(t, tid, ex_n, row, handoff_json_i64(row, "at", 0L))?
+          let _ = handoff_connect_merge_reused_message_in_tx(t, tid, ex_n, row, handoff_json_i64(row, "at", 0L), qset_cache~)?
           note_dedup(entry_n_map, src_n, ex_n, is_bf, is_edit); note_ed(ex_n, true)
-          if allow_fref && src_n > 0L { handoff_connect_flush_frefs_in_tx(t, session_key, tid, src_n, entry_n_map, letter_n_map, ins_entries, fref_id~)? }
+          if allow_fref && src_n > 0L { handoff_connect_flush_frefs_in_tx(t, session_key, tid, src_n, entry_n_map, letter_n_map, ins_entries, fref_id~, qset_cache~)? }
           return Ok(())
         }
         Ok(None) => ()
@@ -383,7 +384,7 @@ fn handoff_connect_insert_row_in_tx(
     } else {
       if src_n > 0L && entry_n_map.contains(tid_s + ":" + src_n.to_string()) && src_n <= src_max0 {
         if is_bf { note_bf(entry_n_map, src_n, is_bf) }
-        if allow_fref { handoff_connect_flush_frefs_in_tx(t, session_key, tid, src_n, entry_n_map, letter_n_map, ins_entries, fref_id~)? }
+        if allow_fref { handoff_connect_flush_frefs_in_tx(t, session_key, tid, src_n, entry_n_map, letter_n_map, ins_entries, fref_id~, qset_cache~)? }
         return Ok(())
       }
       let floor0 = entry_n_map.get(floor_key).unwrap_or(0L)
@@ -398,7 +399,7 @@ fn handoff_connect_insert_row_in_tx(
             }
             if same {
               note_last_dst(entry_n_map, src_n, is_bf, is_edit); note_src_max(entry_n_map, src_n); note_bf(entry_n_map, src_n, is_bf); note_ed(src_n, true)
-              if allow_fref { handoff_connect_flush_frefs_in_tx(t, session_key, tid, src_n, entry_n_map, letter_n_map, ins_entries, fref_id~)? }
+              if allow_fref { handoff_connect_flush_frefs_in_tx(t, session_key, tid, src_n, entry_n_map, letter_n_map, ins_entries, fref_id~, qset_cache~)? }
               return Ok(())
             }
           }
@@ -422,7 +423,7 @@ fn handoff_connect_insert_row_in_tx(
           let ex_n = int_column(ex, "n")
           if !ins_entries.contains(ex_n) {
             note_dedup(entry_n_map, src_n, ex_n, is_bf, is_edit); note_ed(ex_n, true)
-            if allow_fref && src_n > 0L { handoff_connect_flush_frefs_in_tx(t, session_key, tid, src_n, entry_n_map, letter_n_map, ins_entries, fref_id~)? }
+            if allow_fref && src_n > 0L { handoff_connect_flush_frefs_in_tx(t, session_key, tid, src_n, entry_n_map, letter_n_map, ins_entries, fref_id~, qset_cache~)? }
             return Ok(())
           }
         }
@@ -435,13 +436,13 @@ fn handoff_connect_insert_row_in_tx(
         Ok(Some(er)) => int_column(er, "n"); Ok(None) => 0L; Err(e) => return Err(e.message)
       }
     } else { 0L }
-    let (incoming_wins, in_meta, restore_at, win_n) = if is_edit && max_ed_n > 0L {
-      handoff_connect_imported_edit_wins_in_tx(t, tid_j, tid, tgt_n, src_n, max_ed_n, row, raw_text, raw_q, entry_n_map, tid_s)?
-    } else { (true, false, 0L, 0L) }
+    let (incoming_wins, in_meta, restore_at, win_n, same_origin_succ) = if is_edit && max_ed_n > 0L {
+      handoff_connect_imported_edit_wins_in_tx(t, tid_j, tid, tgt_n, src_n, max_ed_n, row, raw_text, raw_att, raw_q, entry_n_map, tid_s, qset_cache~)?
+    } else { (true, false, 0L, 0L, false) }
     if is_edit && tgt_n > 0L && max_ed_n > 0L && !incoming_wins && in_meta {
-      let _ = handoff_connect_meta_only_merge_in_tx(t, tid, session_key, tgt_n, max_ed_n, win_n, src_n, row, restore_at, entry_n_map, tid_s, floor_key, from, here, link, ins_entries, defer_restore)?
+      let _ = handoff_connect_meta_only_merge_in_tx(t, tid, session_key, tgt_n, max_ed_n, win_n, src_n, row, restore_at, entry_n_map, tid_s, floor_key, from, here, link, ins_entries, defer_restore, qset_cache~)?
       note_src_max(entry_n_map, src_n); note_bf(entry_n_map, src_n, is_bf)
-      if allow_fref && src_n > 0L { handoff_connect_flush_frefs_in_tx(t, session_key, tid, src_n, entry_n_map, letter_n_map, ins_entries, fref_id~)? }
+      if allow_fref && src_n > 0L { handoff_connect_flush_frefs_in_tx(t, session_key, tid, src_n, entry_n_map, letter_n_map, ins_entries, fref_id~, qset_cache~)? }
       return Ok(())
     }
     let has_meta = !(raw_att is Null || (raw_att is Str(s) && (s == "" || s == "[]"))) || !(raw_q is Null || (raw_q is Str(s) && s == ""))
@@ -464,7 +465,7 @@ fn handoff_connect_insert_row_in_tx(
           }
           if same {
             note_last_dst(entry_n_map, src_n, is_bf, is_edit); note_src_max(entry_n_map, src_n); note_bf(entry_n_map, src_n, is_bf); note_ed(src_n, true)
-            if allow_fref && src_n > 0L { handoff_connect_flush_frefs_in_tx(t, session_key, tid, src_n, entry_n_map, letter_n_map, ins_entries, fref_id~)? }
+            if allow_fref && src_n > 0L { handoff_connect_flush_frefs_in_tx(t, session_key, tid, src_n, entry_n_map, letter_n_map, ins_entries, fref_id~, qset_cache~)? }
             return Ok(())
           }
           true
@@ -488,13 +489,29 @@ fn handoff_connect_insert_row_in_tx(
           ins_entries.push(inserted_n); note_last_dst(entry_n_map, inserted_n, is_bf, is_edit)
           if is_edit && tgt_n > 0L {
             let sp_n = if max_ed_n > 0L { entry_n_map.get(tid_s + ":_ed_imp:" + tgt_n.to_string()).unwrap_or(0L) } else { tgt_n }
-            let sp_opt = if sp_n > 0L {
-              match ix(t.first("SELECT text FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, sql_db::int64_to_json(sp_n)]))? { Some(pr) => Some(text_column(pr, "text")); None => None }
+            let sp_info = if sp_n > 0L {
+              match ix(t.first("SELECT text, attachments, quotes FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, sql_db::int64_to_json(sp_n)]))? {
+                Some(pr) => Some((text_column(pr, "text"), text_column(pr, "attachments"), text_column(pr, "quotes")))
+                None => None
+              }
             } else { None }
+            let sp_opt = match sp_info { Some((pt, _, _)) => Some(pt); None => None }
             let row_is_qedit = handoff_connect_is_qedit_for_insert_in_tx(t, tid, tgt_n, row, raw_text, raw_q, sp_opt)?
-            if row_is_qedit { ix(handoff_connect_mark_qedit_in_tx(t, tid, tgt_n, inserted_n))? }
             let raw_t_s = match raw_text { Str(s) => s; _ => "" }
+            let raw_a_s = handoff_connect_norm_att(match raw_att { Str(s) => s; _ => "" })
+            let raw_q_s = match raw_q { Str(s) => s; _ => "" }
+            let row_is_meta_only = max_ed_n == 0L && ((prop(row, "_textUnchanged") is Bool(true)) || match sp_info { Some((pt, pa, pq)) => raw_t_s == pt && (raw_a_s != handoff_connect_norm_att(pa) || raw_q_s != pq); None => false })
+            if row_is_qedit || row_is_meta_only {
+              ix(handoff_connect_mark_qedit_in_tx(t, tid, tgt_n, inserted_n))?
+              if let Some(qc) = qset_cache { handoff_connect_note_cached_qset(qc, tid, inserted_n) }
+            }
             let row_text_unchanged = (prop(row, "_textUnchanged") is Bool(true)) || (max_ed_n == 0L && match sp_opt { Some(pt) => raw_t_s == pt; None => false })
+            if same_origin_succ && max_ed_n > 0L && !in_meta && !row_is_qedit && !row_text_unchanged {
+              if let Some(orow) = ix(t.first("SELECT ts, author FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, sql_db::int64_to_json(tgt_n)]))? {
+                let eff_auth = { let a = field(row, "author"); if a != "" { a } else { text_column(orow, "author") } }
+                ix(handoff_connect_replace_causal_edit_ver_in_tx(t, tid, text_column(orow, "ts"), session_key, field(row, "text"), eff_auth, handoff_json_i64(row, "at", 0L)))?
+              }
+            }
             if is_delta && (max_ed_n == 0L || incoming_wins) && !in_meta && !row_is_qedit && !row_text_unchanged {
               handoff_connect_note_delta_at_in_tx(t, session_key, tid, tgt_n, handoff_json_i64(row, "at", 0L))?
             }
@@ -525,7 +542,7 @@ fn handoff_connect_insert_row_in_tx(
     if flush_pending && field(row, "kind") == "message" && msg_ts != "" && inserted_n > 0L {
       let _ = ix(flush_pending_edits_for_ts_in_tx(t, tid, msg_ts, inserted_n, handoff_json_i64(row, "at", 0L)))?
     }
-    if allow_fref && src_n > 0L { handoff_connect_flush_frefs_in_tx(t, session_key, tid, src_n, entry_n_map, letter_n_map, ins_entries, fref_id~)? }
+    if allow_fref && src_n > 0L { handoff_connect_flush_frefs_in_tx(t, session_key, tid, src_n, entry_n_map, letter_n_map, ins_entries, fref_id~, qset_cache~)? }
     return Ok(())
   }
   if table == "letters" {
@@ -730,10 +747,11 @@ fn handoff_handle_connect_rows(
     let e_map = handoff_n_map_clone(base_entry_map)
     let l_map = handoff_n_map_clone(base_letter_map)
     let pr : Map[Int64, (Int64, Int64, Int64)] = Map::new()
+    let qset_cache : Map[Int64, Map[Int64, Bool]] = Map::new()
     for tb in tables {
       let tname = field(tb, "table")
       for r in values(prop(tb, "rows")) {
-        handoff_connect_insert_row_in_tx(t, tname, target_tid, session_key, r, e_map, l_map, from=peer, here~, link~, fref_id=handoff_id, flush_pending=false, is_delta=(tname == "entries" || tname == "letters"), defer_restore=Some(pr))?
+        handoff_connect_insert_row_in_tx(t, tname, target_tid, session_key, r, e_map, l_map, from=peer, here~, link~, fref_id=handoff_id, flush_pending=false, is_delta=(tname == "entries" || tname == "letters"), defer_restore=Some(pr), qset_cache=Some(qset_cache))?
       }
     }
     handoff_connect_flush_deferred_restores_in_tx(t, target_tid, pr, e_map, target_tid.to_string())?

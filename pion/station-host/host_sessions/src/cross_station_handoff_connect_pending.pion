@@ -276,7 +276,7 @@ fn handoff_connect_edit_chain_summary_in_tx(
       has_real_edit = true
       last_real_n = cur_n
       last_real_at = cur_at
-    } else if cur_t == prev_text && cur_att == prev_att && cur_q == prev_q && has_real_edit && cur_at > last_real_at {
+    } else if !same_body_q && cur_t == prev_text && cur_att == prev_att && cur_q == prev_q && has_real_edit && cur_at > last_real_at {
       last_real_n = cur_n
       last_real_at = cur_at
     }
@@ -299,6 +299,7 @@ fn handoff_connect_cached_edit_summary_in_tx(
   max_ed_n : Int64,
   entry_n_map : Map[String, Int64],
   tid_s : String,
+  qset_cache~ : Option[Map[Int64, Map[Int64, Bool]]] = None,
 ) -> Result[(Bool, Int64, Int64, Int64, Int64), String] {
   let ts = tgt_n.to_string()
   let k_max = tid_s + ":_sum_max:" + ts
@@ -316,7 +317,14 @@ fn handoff_connect_cached_edit_summary_in_tx(
       entry_n_map.get(k_wn).unwrap_or(max_ed_n),
     ))
   }
-  let (_, _, _, has_real, last_real_n, last_real_at, last_ed_at) = handoff_connect_edit_chain_summary_in_tx(t, tid_j, tgt_n)?
+  let qset_opt = match qset_cache {
+    Some(qc) => {
+      let tid_i = match tid_j { Num(d, _) => d.to_int64(); _ => 0L }
+      Some(ix(handoff_connect_get_cached_qset_in_tx(t, tid_i, qc))?)
+    }
+    None => None
+  }
+  let (_, _, _, has_real, last_real_n, last_real_at, last_ed_at) = handoff_connect_edit_chain_summary_in_tx(t, tid_j, tgt_n, qset_opt~)?
   let win_n = if has_real && last_real_n > 0L { last_real_n } else { max_ed_n }
   entry_n_map.set(k_max, max_ed_n)
   entry_n_map.set(k_hr, if has_real { 1L } else { 0L })
@@ -379,6 +387,7 @@ fn handoff_connect_meta_only_merge_in_tx(
   link : String,
   ins_entries : Array[Int64],
   defer_restore : Option[Map[Int64, (Int64, Int64, Int64)]],
+  qset_cache~ : Option[Map[Int64, Map[Int64, Bool]]] = None,
 ) -> Result[Int64, String] {
   let tid_j = sql_db::int64_to_json(tid)
   let eff_win_n = if win_n > 0L { win_n } else { max_ed_n }
@@ -430,6 +439,8 @@ fn handoff_connect_meta_only_merge_in_tx(
     ("at", sql_db::int64_to_json(eff_at)),
   ])
   handoff_chat_insert_row_in_tx(t, "entries", tid, session_key, merged_row, from~, here~, link~)?
+  ix(handoff_connect_mark_qedit_in_tx(t, tid, tgt_n, next_n))?
+  if let Some(qc) = qset_cache { handoff_connect_note_cached_qset(qc, tid, next_n) }
   ins_entries.push(next_n)
   if src_n > 0L { entry_n_map.set(tid_s + ":" + src_n.to_string(), next_n) }
   let k_s = tgt_n.to_string()

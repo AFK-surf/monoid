@@ -171,6 +171,7 @@ fn handoff_connect_commit_staged_in_tx(
   let marks : Array[(Int64, String, base_codec::Json)] = []
   let aux_rows : Array[(Int64, String, base_codec::Json, String, String, String)] = []
   let restores_by_tid : Map[Int64, Map[Int64, (Int64, Int64, Int64)]] = Map::new()
+  let qset_cache : Map[Int64, Map[Int64, Bool]] = Map::new()
   for r in rows {
     let rec = match base_codec::json_parse(text_column(r, "record")) { Ok(j) => j; Err(_) => continue }
     let tid = handoff_json_i64(rec, "tid", 0L)
@@ -201,7 +202,7 @@ fn handoff_connect_commit_staged_in_tx(
         continue
       }
       for item in values(prop(tb, "rows")) {
-        handoff_connect_insert_row_in_tx(t, tname, tid, session_key, item, e_map, l_map, from~, here~, link~, fref_id=handoff_id, flush_pending=false, is_delta=(is_delta_page && (tname == "entries" || tname == "letters")), defer_restore=Some(pr))?
+        handoff_connect_insert_row_in_tx(t, tname, tid, session_key, item, e_map, l_map, from~, here~, link~, fref_id=handoff_id, flush_pending=false, is_delta=(is_delta_page && (tname == "entries" || tname == "letters")), defer_restore=Some(pr), qset_cache=Some(qset_cache))?
       }
     }
     if !touched.contains(tid) { touched.push(tid) }
@@ -307,6 +308,8 @@ fn handoff_connect_upsert_deferred_file_in_tx(t : sql_db::Db, tid : Int64, row :
   if (raw_fid == "" || raw_fid.starts_with("url:")) && raw_url != "" {
     if let Some(ex_fid) = ix(handoff_connect_find_compatible_deferred_id_in_tx(t, tid, n, raw_url, in_name, in_size, in_ord))? {
       fid = ex_fid; matched_existing = true
+    } else if fid != "" {
+      fid = ix(handoff_connect_alloc_synthetic_deferred_id_in_tx(t, tid, n, fid))?
     }
   }
   if !matched_existing && fid == "" { return Ok(()) }
@@ -350,7 +353,7 @@ fn handoff_connect_upsert_deferred_file_in_tx(t : sql_db::Db, tid : Int64, row :
 
 /// When activating a `ts`-reused message already present on target (e.g. local manual-archive row),
 /// merges missing `quotes` and unioned `attachments` via an edit entry without clobbering newer edits.
-fn handoff_connect_merge_reused_message_in_tx(t : sql_db::Db, tid : Int64, ex_n : Int64, row : base_codec::Json, now : Int64) -> Result[Bool, String] {
+fn handoff_connect_merge_reused_message_in_tx(t : sql_db::Db, tid : Int64, ex_n : Int64, row : base_codec::Json, now : Int64, qset_cache~ : Option[Map[Int64, Map[Int64, Bool]]] = None) -> Result[Bool, String] {
   if field(row, "kind") != "message" || ex_n <= 0L { return Ok(false) }
   let tid_j = sql_db::int64_to_json(tid)
   let n_j = sql_db::int64_to_json(ex_n)
@@ -404,7 +407,9 @@ fn handoff_connect_merge_reused_message_in_tx(t : sql_db::Db, tid : Int64, ex_n 
   let next_q = if need_q_id { base_codec::json_str(src_q_s) } else { as_edited(ex, last, "quotes") }
   let ek = text_column(ex, "author_kind")
   let author = text_column(ex, "author")
-  let _ = ix(insert_edit_entry_in_tx(t, tid, ex_n, if ek != "" { ek } else { "person" }, author, next_text, next_att, next_q, now))?
+  let ed_n = ix(insert_edit_entry_in_tx(t, tid, ex_n, if ek != "" { ek } else { "person" }, author, next_text, next_att, next_q, now))?
+  ix(handoff_connect_mark_qedit_in_tx(t, tid, ex_n, ed_n))?
+  if let Some(qc) = qset_cache { handoff_connect_note_cached_qset(qc, tid, ed_n) }
   Ok(true)
 }
 
