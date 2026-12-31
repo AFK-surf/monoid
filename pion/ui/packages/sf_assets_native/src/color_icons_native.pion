@@ -1,15 +1,15 @@
-// Native direct lookup for the 79 cold picker-only colour icons from `invar_icons_color`.
+// Native direct lookup for all 89 colour icons from `invar_icons_color`.
 // Zero runtime gzip decompression on native hosts.
 
 import "invar_icons_color"
 import "paint"
 import "sf_assets_data"
 
-pub fn color_icons_cold_gz() -> Bytes {
-  sf_assets_data::color_icons_cold_gz()
+pub fn color_icons_gz() -> Bytes {
+  sf_assets_data::color_icons_gz()
 }
 
-fn cold_color_icon_of(name : String) -> Option[invar_icons_color::ColorIcon] {
+fn color_icon_of(name : String) -> Option[invar_icons_color::ColorIcon] {
   match name {
     "color:mail" => Some(invar_icons_color::mail())
     "color:chat" => Some(invar_icons_color::chat())
@@ -50,13 +50,23 @@ fn cold_color_icon_of(name : String) -> Option[invar_icons_color::ColorIcon] {
     "color:terminal" => Some(invar_icons_color::terminal())
     "color:cpu" => Some(invar_icons_color::cpu())
     "color:database" => Some(invar_icons_color::database())
+    "color:server" => Some(invar_icons_color::server())
     "color:hard-drive" => Some(invar_icons_color::hard_drive())
     "color:battery" => Some(invar_icons_color::battery())
     "color:laptop" => Some(invar_icons_color::laptop())
+    "color:monitor" => Some(invar_icons_color::monitor())
     "color:smartphone" => Some(invar_icons_color::smartphone())
+    "color:mini-pc" => Some(invar_icons_color::mini_pc())
+    "color:mini-pc-studio" => Some(invar_icons_color::mini_pc_studio())
+    "color:monitor-windows" => Some(invar_icons_color::monitor_windows())
+    "color:laptop-pro" => Some(invar_icons_color::laptop_pro())
+    "color:smartphone-island" => Some(invar_icons_color::smartphone_island())
+    "color:smartphone-android" => Some(invar_icons_color::smartphone_android())
     "color:calculator" => Some(invar_icons_color::calculator())
+    "color:foldable-phone" => Some(invar_icons_color::foldable_phone())
     "color:foldable-phone-back" => Some(invar_icons_color::foldable_phone_back())
     "color:foldable-phone-half" => Some(invar_icons_color::foldable_phone_half())
+    "color:foldable-phone-open" => Some(invar_icons_color::foldable_phone_open())
     "color:foldable-phone-open-back" => Some(invar_icons_color::foldable_phone_open_back())
     "color:foldable-phone-laptop" => Some(invar_icons_color::foldable_phone_laptop())
     "color:foldable-phone-tent" => Some(invar_icons_color::foldable_phone_tent())
@@ -94,8 +104,8 @@ fn cold_color_icon_of(name : String) -> Option[invar_icons_color::ColorIcon] {
   }
 }
 
-pub fn cold_color_icon_shapes(name : String, size : Double, dark : Bool) -> Array[paint::Shape] {
-  match cold_color_icon_of(name) {
+pub fn color_icon_shapes(name : String, size : Double, dark : Bool) -> Array[paint::Shape] {
+  match color_icon_of(name) {
     Some(c) => invar_icons_color::color_shapes(c, size, dark=dark)
     Option::None => []
   }

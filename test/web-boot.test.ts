@@ -1082,7 +1082,7 @@ test("core.ts defers non-critical carried assets with carryAssets getter/setter,
 
   // Simulate real carryAssets() pre-defined getter/setter where `name in assets` is ALWAYS true even before bytes arrive
   const assets: Record<string, Uint8Array | undefined> = {};
-  for (const name of ["jetbrains_mono.ttf", "math_glyphs.gz", "color_icons_cold.gz", "share_400.gz", "share_600.gz"]) {
+  for (const name of ["jetbrains_mono.ttf", "math_glyphs.gz", "color_icons.gz", "share_400.gz", "share_600.gz"]) {
     let held: Uint8Array | undefined;
     Object.defineProperty(assets, name, {
       configurable: true,
@@ -1154,7 +1154,7 @@ test("core.ts defers non-critical carried assets with carryAssets getter/setter,
   // First interaction triggers all 5; math_glyphs is still in flight, share_400 fails once and notifies asset:share_failed
   for (const fn of listeners.get("pointerdown")!) fn();
   await new Promise((r) => setImmediate(r));
-  assert.deepEqual(fetched, ["jetbrains_mono.ttf", "math_glyphs.gz", "color_icons_cold.gz", "share_400.gz", "share_600.gz"]);
+  assert.deepEqual(fetched, ["jetbrains_mono.ttf", "math_glyphs.gz", "color_icons.gz", "share_400.gz", "share_600.gz"]);
   assert.ok(timeouts.every(([, ms]) => ms === 15_000), "deferred carried assets must pass 15s timeout");
   assert.deepEqual(posted, [["asset:share_failed", ""]], "failed share font must post asset:share_failed to unlock export");
   assert.equal(redraws, 3);
@@ -1177,7 +1177,7 @@ test("core.ts defers non-critical carried assets with carryAssets getter/setter,
   // `online` event bypasses cooldown and retries ONLY the failed math_glyphs.gz and share_400.gz, then unbinds all listeners
   for (const fn of listeners.get("online")!) fn();
   await new Promise((r) => setImmediate(r));
-  assert.deepEqual(fetched, ["jetbrains_mono.ttf", "math_glyphs.gz", "color_icons_cold.gz", "share_400.gz", "share_600.gz", "math_glyphs.gz", "share_400.gz"]);
+  assert.deepEqual(fetched, ["jetbrains_mono.ttf", "math_glyphs.gz", "color_icons.gz", "share_400.gz", "share_600.gz", "math_glyphs.gz", "share_400.gz"]);
   assert.equal(redraws, 5);
   assert.equal(listeners.get("pointerdown")?.size, 0, "pointerdown unbound once all deferred assets loaded");
   assert.equal(listeners.get("keydown")?.size, 0, "keydown unbound once all deferred assets loaded");

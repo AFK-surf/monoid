@@ -1,0 +1,1261 @@
+// Differential parity tests for the built-in Weixin plugin bridge (`builtin_weixin.pion`)
+// against the native Weixin helpers (`station_connects::weixin`, `host_connects::weixin_state`,
+// `host_connects::weixin_media`), exercising the real compiled `connect_weixin.wasm` embedded in
+// `host_connects::builtin_weixin_wasm.pion`.
+//
+// Covers every state transition in `builtin_weixin.pion`:
+// 1. Toggle default off + SHA-256 verified embedded Wasm load
+// 2. Normal text recv/send (context_token echo + Markdown filter + split + 200 validation)
+// 3. Voice transcript inbound parity
+// 4. Quoted reply (`ref_msg`) inbound parity
+// 5. Encrypted CDN media inbound download/decrypt via `media_hook` (zero bytes in Wasm)
+// 6. Encrypted CDN media outbound encrypt/upload via `media_hook` (`getuploadurl` -> POST `x-encrypted-param`)
+// 7. Malicious / HTTP CDN host rejection (defense in depth)
+// 8. `ret=-14` / `errcode=-14` session expired stops polling (`stopped_auth`, no retry storm)
+// 9. Bad HTTP 200 body (HTML / empty / `null`) rejected as `unconfirmed weixin response` without advancing cursor
+// 10. Card formatting parity (`options` / `text` / `login`)
+// 11. Typing (`getconfig` -> `sendtyping`)
+// 12. Native <-> plugin hot toggle shares `<data>/weixin-state.json` (zero drop / zero dup, fail-closed on corrupt)
+// 13. Same-token / config re-save reconnect + stepped backoff helper
+// 14. Move pause / shutdown drain
+
+import "base_codec"
+import "crypto"
+import "host_connects"
+import "host_plugins"
+import "host_runtime"
+import "plugin_proto" as proto
+import "station_connects"
+import "station_sys"
+
+fn wxdiff_ck(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("wxdiff FAIL: " + msg)
+  }
+}
+
+fn wxdiff_tmpdir(tag : String) -> String {
+  let d = station_sys::tmpdir() + "/sf-wxdiff-" + tag + "-" + clock_monotonic_us().to_string()
+  wxdiff_ck(station_sys::mkdir_p(d), "mkdir " + d)
+  d
+}
+
+fn wxdiff_cfg(ws : String, id : String) -> host_connects::LiveConnectConfig {
+  host_connects::LiveConnectConfig::{
+    id,
+    name: "WxDiff",
+    bot_name: "WxDiff",
+    kind: "weixin",
+    workspace: ws,
+    enabled: true,
+    hub_transfer_pending: false,
+    mode: "multi-session",
+    require_mention: false,
+    bind_runtime: "claude",
+    bind_profile: "",
+    bind_json: base_codec::json_obj([]),
+    slack_app_token: "",
+    slack_bot_token: "",
+    feishu_app_id: "",
+    feishu_app_secret: "",
+    feishu_domain: "",
+    feishu_threads: false,
+    feishu_direct_threads: false,
+    feishu_shared: false,
+    feishu_bot_open_id: "",
+    comma_server: "",
+    comma_token: "",
+    comma_product: "",
+    comma_tenant_name: "",
+    comma_group_name: "",
+    group_server: "",
+    group_relays: [],
+    group_ips: [],
+    group_key: "",
+    group_code: "",
+    group_bound: "",
+    group_member_id: "",
+    group_name: "",
+    group_bot_name: "",
+    weixin_bot_token: "wx-secret-token-123",
+    weixin_bot_id: "bot@im.wechat",
+    weixin_base_url: "https://ilinkai.weixin.qq.com",
+    weixin_cdn_base_url: "https://novac2c.cdn.weixin.qq.com/c2c",
+    weixin_user_id: "user@im.wechat",
+    weixin_bot_name: "WxDiff",
+    weixin_route_tag: "",
+    telegram_bot_token: "",
+    telegram_bot_id: "",
+    telegram_username: "",
+    telegram_bot_name: "",
+    telegram_users: [],
+    plugin_id: "",
+    plugin_config_json: "{}",
+    plugin_bot_name: "",
+    plugin_bot_id: "",
+    plugin_secret_ref: "",
+    plugin_secrets: Map::new(),
+    weixin_binding_id: "bind-1",
+    owner_email: "owner@example.com",
+    starts_on: None,
+    starts_on_stations: None,
+    starts_on_auto: false,
+  }
+}
+
+struct ImmBytesBox {
+  mut raw : ImmBytes
+}
+
+struct WxStandinState {
+  hits : Mutex[Array[String]]
+  poll_bodies : Mutex[Array[String]]
+  sent_bodies : Mutex[Array[String]]
+  typing_bodies : Mutex[Array[String]]
+  upload_cipher : Mutex[ImmBytesBox]
+  download_cipher : Mutex[ImmBytesBox]
+  poll_count : AtomicInt
+  poll_gate : AtomicInt
+  err_poll_count : AtomicInt
+  upload_count : AtomicInt
+  fail_upload_after : AtomicInt
+  slow_download_hits : AtomicInt
+}
+
+fn wxdiff_standin_new() -> WxStandinState {
+  WxStandinState::{
+    hits: Mutex::new([]),
+    poll_bodies: Mutex::new([]),
+    sent_bodies: Mutex::new([]),
+    typing_bodies: Mutex::new([]),
+    upload_cipher: Mutex::new(ImmBytesBox::{ raw: Bytes::new(0).to_imm() }),
+    download_cipher: Mutex::new(ImmBytesBox::{ raw: Bytes::new(0).to_imm() }),
+    poll_count: AtomicInt::new(0),
+    poll_gate: AtomicInt::new(0),
+    err_poll_count: AtomicInt::new(0),
+    upload_count: AtomicInt::new(0),
+    fail_upload_after: AtomicInt::new(0),
+    slow_download_hits: AtomicInt::new(0),
+  }
+}
+
+fn wxdiff_set_env(key : String, v : String) -> Unit {
+  if v == "" {
+    let _ = unsafe { unsetenv(key.as_cstr()) }
+  } else {
+    let _ = unsafe { setenv(key.as_cstr(), v.as_cstr(), 1) }
+  }
+}
+
+fn wxdiff_setup_env(base : String, cdn : String) -> Unit {
+  wxdiff_set_env("STILLFAIL_WEIXIN_PLUGIN", "1")
+  wxdiff_set_env("STILLFAIL_WEIXIN_BASE_URL", base)
+  wxdiff_set_env("STILLFAIL_WEIXIN_CDN_BASE_URL", cdn)
+}
+
+fn wxdiff_clear_env() -> Unit {
+  wxdiff_set_env("STILLFAIL_WEIXIN_PLUGIN", "")
+  wxdiff_set_env("STILLFAIL_WEIXIN_BASE_URL", "")
+  wxdiff_set_env("STILLFAIL_WEIXIN_CDN_BASE_URL", "")
+}
+
+fn wxdiff_read_http(w : World, fd : Int) -> (String, String, Bytes) {
+  let mut raw = ""
+  let mut hdr_end = -1
+  let mut content_len = 0
+  while true {
+    let chunk = tcp_read(w, fd, 65536)
+    if chunk.length() == 0 {
+      break
+    }
+    raw = raw + chunk
+    let n = raw.length()
+    if hdr_end < 0 {
+      let at = raw.index_of("\r\n\r\n")
+      if at >= 0 {
+        hdr_end = at + 4
+        let hdr = raw.slice(0, at)
+        let low = proto::ascii_lower(hdr)
+        let cl_at = low.index_of("content-length:")
+        if cl_at >= 0 {
+          let rest = low.slice(cl_at + 15, low.length())
+          let nl = rest.index_of("\r\n")
+          let num_s = (if nl >= 0 { rest.slice(0, nl) } else { rest }).trim()
+          content_len = num_s.to_int().unwrap_or(0)
+        }
+      }
+    }
+    if hdr_end >= 0 && n >= hdr_end + content_len {
+      let line_end = raw.index_of("\r\n")
+      let req_line = if line_end >= 0 { raw.slice(0, line_end) } else { raw }
+      let sp1 = req_line.index_of(" ")
+      let rest = if sp1 >= 0 { req_line.slice(sp1 + 1, req_line.length()) } else { "" }
+      let sp2 = rest.index_of(" ")
+      let path = if sp2 >= 0 { rest.slice(0, sp2) } else { rest }
+      let hdr = raw.slice(0, hdr_end - 4)
+      let body = raw.slice(hdr_end, hdr_end + content_len).to_bytes()
+      return (path, hdr, body)
+    }
+  }
+  ("", "", Bytes::new(0))
+}
+
+fn wxdiff_reply(w : World, fd : Int, status : Int, body : String, extra_hdr~ : String = "") -> Unit {
+  let bytes = body.to_bytes()
+  let st = if status == 200 { "200 OK" } else { "404 Not Found" }
+  let head = "HTTP/1.1 " + st + "\r\nContent-Type: application/json\r\nContent-Length: " + bytes.length().to_string() + "\r\nConnection: close\r\n" + extra_hdr + "\r\n"
+  let _ = tcp_write(w, fd, head + body)
+}
+
+fn wxdiff_reply_bytes(w : World, fd : Int, body : Bytes) -> Unit {
+  let head = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: " + body.length().to_string() + "\r\nConnection: close\r\n\r\n"
+  let _ = tcp_write(w, fd, head + body.to_string())
+}
+
+fn wxdiff_start_standin(w : World, s : Scope, st : WxStandinState, stop : host_runtime::CancelToken) -> Int {
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  wxdiff_ck(lfd >= 0, "tcp_listen standin")
+  let port = tcp_local_port(w, lfd)
+  spawn(s, fn() -> Unit {
+    while !host_runtime::cancelled(stop) {
+      let cfd = tcp_accept(w, lfd)
+      if cfd < 0 {
+        break
+      }
+      if host_runtime::cancelled(stop) {
+        tcp_close(w, cfd)
+        break
+      }
+      let (path, head, body) = wxdiff_read_http(w, cfd)
+      st.hits.with_lock(fn(xs) { xs.push(path) })
+      if path.starts_with("/ilink/bot/getupdates") {
+        let pnum = st.poll_count.fetch_add(1) + 1
+        spawn(s, fn() -> Unit {
+          let mut next = "{\"ret\":0,\"msgs\":[],\"get_updates_buf\":\"cur-1\"}"
+          if pnum > 1 {
+            let wait_g : Channel[Bool] = Channel::new(1)
+            let gdl = clock_monotonic_us() / 1000L + 10000L
+            while st.poll_gate.load() == 0 && !host_runtime::cancelled(stop) && clock_monotonic_us() / 1000L < gdl {
+              let _ = wait_g.recv_timeout(20L)
+            }
+            if host_runtime::cancelled(stop) {
+              tcp_close(w, cfd)
+              return
+            }
+          }
+          let mut popped = false
+          st.poll_bodies.with_lock(fn(xs) {
+            if xs.length() > 0 {
+              next = xs[0]
+              xs.remove(0)
+              popped = true
+            }
+          })
+          if popped && pnum > 1 {
+            let _ = st.err_poll_count.fetch_add(1)
+          }
+          wxdiff_reply(w, cfd, 200, next)
+          tcp_close(w, cfd)
+        })
+        continue
+      } else if path.starts_with("/ilink/bot/sendmessage") {
+        let low = proto::ascii_lower(head)
+        wxdiff_ck(low.contains("authorization: bearer wx-secret-token-123"), "bearer injected")
+        st.sent_bodies.with_lock(fn(xs) { xs.push(body.to_string()) })
+        wxdiff_reply(w, cfd, 200, "{\"ret\":0}")
+      } else if path.starts_with("/ilink/bot/getconfig") {
+        wxdiff_reply(w, cfd, 200, "{\"ret\":0,\"typing_ticket\":\"tkt-42\"}")
+      } else if path.starts_with("/ilink/bot/sendtyping") {
+        st.typing_bodies.with_lock(fn(xs) { xs.push(body.to_string()) })
+        wxdiff_reply(w, cfd, 200, "{\"ret\":0}")
+      } else if path.starts_with("/ilink/bot/getuploadurl") {
+        let up_n = st.upload_count.fetch_add(1) + 1
+        let fail_after = st.fail_upload_after.load()
+        if fail_after > 0 && up_n >= fail_after {
+          wxdiff_reply(w, cfd, 500, "{\"ret\":500}")
+        } else {
+          let up_url = "http://127.0.0.1:" + port.to_string() + "/c2c/upload-target"
+          wxdiff_reply(w, cfd, 200, "{\"ret\":0,\"upload_full_url\":\"" + up_url + "\"}")
+        }
+      } else if path.starts_with("/c2c/upload-target") {
+        let raw_imm = body.to_imm()
+        st.upload_cipher.with_lock(fn(c) { c.raw = raw_imm })
+        wxdiff_reply(w, cfd, 200, "", extra_hdr="x-encrypted-param: enc-param-ok\r\n")
+      } else if path.starts_with("/c2c/download") && path.contains("slow-test") {
+        let _ = st.slow_download_hits.fetch_add(1)
+        spawn(s, fn() -> Unit {
+          let wait_ch : Channel[Bool] = Channel::new(1)
+          let dl = clock_monotonic_us() / 1000L + 3000L
+          while !host_runtime::cancelled(stop) && clock_monotonic_us() / 1000L < dl {
+            let _ = wait_ch.recv_timeout(25L)
+          }
+          if !host_runtime::cancelled(stop) {
+            let bytes = st.download_cipher.with_lock(fn(c) { c.raw }).to_bytes()
+            wxdiff_reply_bytes(w, cfd, bytes)
+          }
+          tcp_close(w, cfd)
+        })
+        continue
+      } else if path.starts_with("/c2c/download") {
+        let bytes = st.download_cipher.with_lock(fn(c) { c.raw }).to_bytes()
+        wxdiff_reply_bytes(w, cfd, bytes)
+      } else {
+        wxdiff_reply(w, cfd, 404, "{\"ret\":404}")
+      }
+      tcp_close(w, cfd)
+    }
+    tcp_close(w, lfd)
+  })
+  port
+}
+
+fn wxdiff_stop_standin(w : World, stop : host_runtime::CancelToken, port : Int) -> Unit {
+  host_runtime::cancel(stop)
+  let wfd = tcp_connect(w, "127.0.0.1", port)
+  if wfd >= 0 {
+    tcp_close(w, wfd)
+  }
+}
+
+fn wxdiff_hex_decode(hex : String) -> Bytes {
+  match base_codec::hex_decode(hex) {
+    Some(b) => b
+    None => panic("hex_decode failed: " + hex)
+  }
+}
+
+test "builtin_weixin_embedded_wasm_and_kv_hot_toggle" (w : World) {
+  station_sys::set_world(w)
+  wxdiff_clear_env()
+  wxdiff_ck(!host_connects::weixin_plugin_enabled(), "plugin toggle default off")
+
+  let wasm = match load_builtin_weixin_wasm() {
+    Ok(b) => b
+    Err(e) => panic("load embedded wasm: " + e)
+  }
+  wxdiff_ck(wasm.length() > 1000 && wasm.length() < 122880, "wasm size within budget")
+  wxdiff_ck(crypto::sha256_hex(wasm) == host_connects::BUILTIN_WX_WASM_SHA256, "wasm sha256 matches")
+
+  let data = wxdiff_tmpdir("kv")
+  let cfg = wxdiff_cfg("ws-1", "wx-1")
+  let hook = builtin_wx_kv_hook(data, cfg)
+
+  // Seed native state and confirm plugin reads it identically.
+  let native_st = host_connects::WeixinBindingState::{
+    cursor: "cur-native-1",
+    seen_ids: ["m-10"],
+    context_tokens: [("user@im.wechat", "ctx-abc")],
+    threads: [("user@im.wechat", "user@im.wechat.bind-1")],
+  }
+  wxdiff_ck(host_connects::save_weixin_state(data, cfg, native_st), "save native state")
+  match hook(proto::Effect::KvGet(1L, "wx:state")) {
+    proto::AsyncResult::KvValue(1L, Some(raw)) => {
+      wxdiff_ck(raw.contains("cur-native-1") && raw.contains("m-10") && raw.contains("ctx-abc"), "kv_hook reads native state")
+    }
+    _ => wxdiff_ck(false, "expected KvValue")
+  }
+
+  // Write via plugin kv_hook and confirm native state sees updated cursor/seen/context AND kept threads.
+  let updated = "{\"cursor\":\"cur-plugin-2\",\"contextTokens\":{\"user@im.wechat\":\"ctx-xyz\"},\"threads\":{},\"seenIds\":[\"m-10\",\"m-11\"]}"
+  wxdiff_ck(hook(proto::Effect::KvPut(2L, "wx:state", updated)) is proto::AsyncResult::Ack(2L), "kv_hook put ok")
+  match host_connects::read_weixin_state(data, cfg) {
+    Some(st) => {
+      wxdiff_ck(st.cursor == "cur-plugin-2", "native sees plugin cursor")
+      wxdiff_ck(host_connects::weixin_state_has_seen(st, "m-10") && host_connects::weixin_state_has_seen(st, "m-11"), "native sees plugin seenIds")
+      wxdiff_ck(host_connects::weixin_context_token_for(data, cfg, "user@im.wechat") == "ctx-xyz", "native sees plugin ctx")
+      wxdiff_ck(host_connects::weixin_state_thread_of(st, "user@im.wechat", "fb") == "user@im.wechat.bind-1", "threads preserved")
+    }
+    None => wxdiff_ck(false, "native state readable")
+  }
+
+  // Corrupt state file -> fail-closed (no overwrite).
+  let bad = "{not-json".to_bytes()
+  wxdiff_ck(station_sys::write_file_atomic(host_connects::weixin_state_path(data), bad, mode=384), "write corrupt")
+  wxdiff_ck(hook(proto::Effect::KvPut(3L, "wx:state", updated)) is proto::AsyncResult::Failed(3L, "kv_unavailable", _), "corrupt state fails closed")
+  let still_bad = station_sys::read_file_strict(host_connects::weixin_state_path(data)).unwrap_or(Bytes::new(0)).to_string()
+  wxdiff_ck(still_bad == "{not-json", "corrupt file untouched")
+
+  // Stepped backoff helper sanity.
+  wxdiff_ck(builtin_stepped_backoff_ms(1) == 1000L, "backoff 1")
+  wxdiff_ck(builtin_stepped_backoff_ms(3) == 5000L, "backoff 3")
+  wxdiff_ck(builtin_stepped_backoff_ms(99) == 60000L, "backoff cap")
+}
+
+test "builtin_weixin_media_hook_rejects_untrusted_and_roundtrips_aes" (w : World) {
+  station_sys::set_world(w)
+  let data = wxdiff_tmpdir("media")
+  let cfg = wxdiff_cfg("ws-1", "wx-media")
+  let media_dir = data + "/media"
+  wxdiff_ck(station_sys::mkdir_p(media_dir), "mkdir media")
+  let hooks = host_plugins::disk_media_hooks(media_dir)
+  let mhook = builtin_wx_media_hook(cfg, hooks)
+  let live_stop = host_runtime::CancelToken::new()
+  let far_dl = clock_monotonic_us() / 1000L + 30000L
+
+  // Malicious HTTP / untrusted CDN host must be rejected when no stand-in is set.
+  wxdiff_set_env("STILLFAIL_WEIXIN_CDN_BASE_URL", "")
+  let bad_desc = station_connects::build_weixin_cdn_url("http://evil.example/file", "", "", "")
+  let bad_req = proto::ConnectHttpReq::{
+    method: "GET",
+    url: "https://novac2c.cdn.weixin.qq.com/c2c/download",
+    headers: [proto::Header::{ name: "X-Weixin-Cdn-Descriptor", value: bad_desc }],
+    body: "",
+    secret_ref: "",
+    body_encoding: proto::BODY_UTF8,
+    timeout_ms: 5000L,
+    body_file: None,
+    response_mode: "stage_media",
+  }
+  match mhook(1L, bad_req, 1024L * 1024L, far_dl, live_stop) {
+    Some(proto::AsyncResult::Failed(1L, "untrusted_cdn", _)) => ()
+    _ => wxdiff_ck(false, "expected untrusted_cdn rejection for HTTP evil host")
+  }
+
+  let evil_https = station_connects::build_weixin_cdn_url("https://evil.example/file", "", "", "")
+  let bad_req2 = proto::ConnectHttpReq::{ ..bad_req, headers: [proto::Header::{ name: "X-Weixin-Cdn-Descriptor", value: evil_https }] }
+  match mhook(2L, bad_req2, 1024L * 1024L, far_dl, live_stop) {
+    Some(proto::AsyncResult::Failed(2L, "untrusted_cdn", _)) => ()
+    _ => wxdiff_ck(false, "expected untrusted_cdn rejection for HTTPS evil host")
+  }
+
+  // Non-loopback STILLFAIL_WEIXIN_CDN_BASE_URL MUST NOT bypass trusted CDN validation (P1-7).
+  wxdiff_set_env("STILLFAIL_WEIXIN_CDN_BASE_URL", "https://evil.example")
+  wxdiff_ck(host_connects::wx_standin_cdn_override().is_none(), "non-loopback CDN override ignored")
+  match mhook(20L, bad_req2, 1024L * 1024L, far_dl, live_stop) {
+    Some(proto::AsyncResult::Failed(20L, "untrusted_cdn", _)) => ()
+    _ => wxdiff_ck(false, "non-loopback CDN override must still reject evil host")
+  }
+  wxdiff_set_env("STILLFAIL_WEIXIN_CDN_BASE_URL", "")
+
+  // Pre-cancelled token must abort immediately without network IO (P1-7).
+  let cancelled_stop = host_runtime::CancelToken::new()
+  host_runtime::cancel(cancelled_stop)
+  match mhook(21L, bad_req, 1024L * 1024L, far_dl, cancelled_stop) {
+    Some(proto::AsyncResult::Failed(21L, "cancelled", _)) => ()
+    _ => wxdiff_ck(false, "cancelled token must abort media_hook immediately")
+  }
+
+  // Round-trip AES-128-ECB download + decrypt via stand-in CDN.
+  let key_hex = "00112233445566778899aabbccddeeff"
+  let key = wxdiff_hex_decode(key_hex)
+  let plaintext = "secret encrypted weixin attachment bytes!".to_bytes()
+  let cipher = match station_connects::weixin_aes_ecb_encrypt(key, plaintext) {
+    Ok(c) => c
+    Err(e) => panic("encrypt: " + e)
+  }
+  let standin = wxdiff_standin_new()
+  let stop = host_runtime::CancelToken::new()
+  scope(w, fn(s : Scope) -> Unit {
+    let port = wxdiff_start_standin(w, s, standin, stop)
+    let base = "http://127.0.0.1:" + port.to_string()
+    let cdn = base + "/c2c"
+    wxdiff_setup_env(base, cdn)
+    let c_imm = cipher.to_imm()
+    standin.download_cipher.with_lock(fn(b) { b.raw = c_imm })
+    let dl_desc = station_connects::build_weixin_cdn_url(cdn + "/download?encrypted_query_param=abc", "abc", "", key_hex)
+    let dl_req = proto::ConnectHttpReq::{ ..bad_req, headers: [proto::Header::{ name: "X-Weixin-Cdn-Descriptor", value: dl_desc }] }
+    match mhook(3L, dl_req, 1024L * 1024L, far_dl, live_stop) {
+      Some(proto::AsyncResult::MediaStaged(3L, 200, _, handle, size, _, _)) => {
+        wxdiff_ck(size == plaintext.length().to_int64(), "staged plaintext size matches")
+        let got = station_sys::read_file_strict(media_dir + "/" + handle).unwrap_or(Bytes::new(0))
+        wxdiff_ck(got == plaintext, "decrypted staged bytes match plaintext")
+      }
+      _ => wxdiff_ck(false, "expected MediaStaged from inbound decrypt hook")
+    }
+    // Round-trip outbound AES-128-ECB encrypt + upload via media_hook.
+    let up_fid = "up-sample.txt"
+    wxdiff_ck(station_sys::write_file_atomic(media_dir + "/" + up_fid, plaintext, mode=384), "write outbound sample")
+    let up_req = proto::ConnectHttpReq::{
+      method: "POST",
+      url: "https://novac2c.cdn.weixin.qq.com/c2c/upload",
+      headers: [
+        proto::Header::{ name: "X-Weixin-To", value: "user@im.wechat" },
+        proto::Header::{ name: "X-Weixin-Filename", value: "note.txt" },
+      ],
+      body: "",
+      secret_ref: "",
+      body_encoding: proto::BODY_UTF8,
+      timeout_ms: 15000L,
+      body_file: Some(proto::HttpBodyFile::{
+        kind: "file",
+        file_id: up_fid,
+        field_name: "",
+        filename: "",
+        content_type: "text/plain",
+        fields: [],
+      }),
+      response_mode: "text",
+    }
+    match mhook(4L, up_req, 1024L * 1024L, far_dl, live_stop) {
+      Some(proto::AsyncResult::HttpResponse(4L, 200, _, item_json)) => {
+        wxdiff_ck(item_json.contains("enc-param-ok") && item_json.contains("note.txt"), "upload hook returned item json")
+        let sent_c = standin.upload_cipher.with_lock(fn(c) { c.raw }).to_bytes()
+        wxdiff_ck(sent_c.length() > 0 && sent_c != plaintext, "uploaded bytes are encrypted ciphertext")
+      }
+      _ => wxdiff_ck(false, "expected HttpResponse item json from outbound upload hook")
+    }
+    wxdiff_stop_standin(w, stop, port)
+  })
+  wxdiff_clear_env()
+}
+
+test "builtin_weixin_driver_end_to_end_parity" (w : World) {
+  station_sys::set_world(w)
+  let wasm_imm = match load_builtin_weixin_wasm() {
+    Ok(b) => b.to_imm()
+    Err(e) => panic("load wasm: " + e)
+  }
+  let data = wxdiff_tmpdir("e2e")
+  let cfg = wxdiff_cfg("ws-1", "wx-e2e")
+  let media_dir = data + "/media"
+  wxdiff_ck(station_sys::mkdir_p(media_dir), "mkdir media")
+  let standin = wxdiff_standin_new()
+  standin.poll_bodies.with_lock(fn(xs) {
+    // Poll 1: text with ref_msg quote + voice transcript + duplicate id.
+    xs.push("{\"ret\":0,\"get_updates_buf\":\"cur-1\",\"msgs\":[{\"message_type\":1,\"message_id\":\"m-1\",\"from_user_id\":\"user@im.wechat\",\"to_user_id\":\"bot@im.wechat\",\"context_token\":\"ctx-1\",\"item_list\":[{\"type\":1,\"text_item\":{\"text\":\"hi plugin\"},\"ref_msg\":{\"title\":\"prev\"}}]},{\"message_type\":1,\"message_id\":\"m-2\",\"from_user_id\":\"user@im.wechat\",\"to_user_id\":\"bot@im.wechat\",\"item_list\":[{\"type\":3,\"voice_item\":{\"text\":\"voice ok\"}}]},{\"message_type\":1,\"message_id\":\"m-1\",\"from_user_id\":\"user@im.wechat\",\"to_user_id\":\"bot@im.wechat\",\"item_list\":[{\"type\":1,\"text_item\":{\"text\":\"dup\"}}]}]}")
+    // Poll 2: bad HTTP 200 HTML (must NOT advance cursor or crash).
+    xs.push("<html>502 Bad Gateway</html>")
+    // Poll 3: session expired -14 (must halt polling).
+    xs.push("{\"ret\":-14}")
+  })
+  let stop = host_runtime::CancelToken::new()
+  let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(16)
+  let inbox = host_plugins::ConnectInbox::new()
+  let tools = host_plugins::PluginTools::new(data, host_plugins::SyncBox::new())
+  let done_driver : Channel[Bool] = Channel::new(1)
+  let got_texts : Array[String] = []
+  scope(w, fn(s : Scope) -> Unit {
+    let port = wxdiff_start_standin(w, s, standin, stop)
+    let base = "http://127.0.0.1:" + port.to_string()
+    wxdiff_setup_env(base, base + "/c2c")
+    spawn(s, fn() -> Unit {
+      let c = wxdiff_cfg("ws-1", "wx-e2e")
+      run_builtin_weixin_driver(w, data, c, tools, wasm_imm.to_bytes(), None, None, inbound, inbox, stop, media_dir)
+      let _ = done_driver.send(true)
+    })
+    let deadline = clock_monotonic_us() / 1000L + 10000L
+    while got_texts.length() < 2 && clock_monotonic_us() / 1000L < deadline {
+      match inbound.recv_timeout(200L) {
+        Ok(Some(ev)) => {
+          got_texts.push(ev.text)
+          match ev.ack { Some(ch) => { let _ = ch.send(host_connects::InboundAck::Taken) }; None => () }
+        }
+        _ => ()
+      }
+    }
+    // Confirm native parser parity for the exact same quote + voice text.
+    let native_json = match base_codec::json_parse("{\"message_type\":1,\"message_id\":\"m-1\",\"from_user_id\":\"user@im.wechat\",\"to_user_id\":\"bot@im.wechat\",\"item_list\":[{\"type\":1,\"text_item\":{\"text\":\"hi plugin\"},\"ref_msg\":{\"title\":\"prev\"}}]}") {
+      Ok(j) => j
+      Err(e) => panic("json_parse: " + e)
+    }
+    let np = match station_connects::parse_weixin_inbound(native_json, "bot@im.wechat", "user@im.wechat") {
+      Some(p) => p
+      None => panic("parse_weixin_inbound returned None")
+    }
+    wxdiff_ck(got_texts.length() == 2, "expected 2 deduped inbound messages")
+    wxdiff_ck(got_texts[0] == np.text, "quoted text matches native 1:1")
+    wxdiff_ck(got_texts[1] == "voice ok", "voice transcript delivered")
+
+    // Wait briefly until poll_emit finishes persisting cursor, seenIds, and context_token to shared weixin-state.json.
+    let wait_state : Channel[Bool] = Channel::new(1)
+    let state_dl = clock_monotonic_us() / 1000L + 3000L
+    while clock_monotonic_us() / 1000L < state_dl {
+      match host_connects::read_weixin_state(data, cfg) {
+        Some(st) if st.cursor == "cur-1" && host_connects::weixin_state_has_seen(st, "m-2") && host_connects::weixin_context_token_for(data, cfg, "user@im.wechat") == "ctx-1" => break
+        _ => ()
+      }
+      let _ = wait_state.recv_timeout(15L)
+    }
+    // Confirm cursor and context_token persisted to shared weixin-state.json.
+    match host_connects::read_weixin_state(data, cfg) {
+      Some(st) => {
+        wxdiff_ck(st.cursor == "cur-1", "cursor persisted")
+        wxdiff_ck(host_connects::weixin_state_has_seen(st, "m-1") && host_connects::weixin_state_has_seen(st, "m-2"), "seenIds persisted")
+        wxdiff_ck(host_connects::weixin_context_token_for(data, cfg, "user@im.wechat") == "ctx-1", "context_token persisted")
+      }
+      None => wxdiff_ck(false, "weixin-state.json missing")
+    }
+
+    // Outbound text (Markdown filter + context_token echo) + options/text/login card formatting parity + typing.
+    let reply_post : Channel[Result[host_plugins::ConnectPostResult, String]] = Channel::new(1)
+    inbox.post_v2(host_plugins::ConnectPostReq::{
+      channel: "user@im.wechat",
+      thread_id: "",
+      reply_to: "",
+      text: "##### Heading\n![pic](https://x/a.png)",
+      card: "",
+      attachments: [].to_imm(),
+    }, reply_post)
+    match reply_post.recv_timeout(5000L) {
+      Ok(Some(Ok(_))) => ()
+      Ok(Some(Err(e))) => wxdiff_ck(false, "post failed: " + e)
+      _ => wxdiff_ck(false, "post timeout")
+    }
+
+    let opt_card_raw = "{\"type\":\"options\",\"options\":[{\"label\":\"Alpha\",\"recommended\":true,\"detail\":\"fast\"},{\"label\":\"Beta\"}]}"
+    let opt_card_json = match base_codec::json_parse(opt_card_raw) { Ok(j) => j; Err(e) => panic(e) }
+    let want_opt = station_connects::format_weixin_card("Pick one:", opt_card_json)
+    let reply_card : Channel[Result[host_plugins::ConnectPostResult, String]] = Channel::new(1)
+    inbox.post_v2(host_plugins::ConnectPostReq::{
+      channel: "user@im.wechat",
+      thread_id: "",
+      reply_to: "",
+      text: "Pick one:",
+      card: opt_card_raw,
+      attachments: [].to_imm(),
+    }, reply_card)
+    match reply_card.recv_timeout(5000L) {
+      Ok(Some(Ok(_))) => ()
+      Ok(Some(Err(e))) => wxdiff_ck(false, "card post failed: " + e)
+      _ => wxdiff_ck(false, "card post timeout")
+    }
+
+    let reply_typ : Channel[Result[Unit, String]] = Channel::new(1)
+    inbox.typing(host_plugins::ConnectTypingReq::{ channel: "user@im.wechat", thread_id: "", message_id: "", status: "typing" }, reply_typ)
+    match reply_typ.recv_timeout(5000L) {
+      Ok(Some(Ok(_))) => ()
+      Ok(Some(Err(e))) => wxdiff_ck(false, "typing failed: " + e)
+      _ => wxdiff_ck(false, "typing timeout")
+    }
+
+    let sent = standin.sent_bodies.with_lock(fn(xs) { xs.copy() })
+    wxdiff_ck(sent.length() >= 2, "expected text and card outbound sends")
+    wxdiff_ck(sent[0].contains("ctx-1") && sent[0].contains("Heading"), "outbound echoes context_token and filters markdown")
+    wxdiff_ck(sent[1].contains(want_opt.replace("\n", "\\n")), "card matches native format_weixin_card 1:1")
+
+    let typ = standin.typing_bodies.with_lock(fn(xs) { xs.copy() })
+    wxdiff_ck(typ.length() >= 1 && typ[0].contains("tkt-42"), "typing used getconfig typing_ticket")
+
+    // Now release poll 2 (bad HTML) and poll 3 (ret=-14) and verify driver halts cleanly without advancing cursor.
+    standin.poll_gate.store(1)
+    let wait_ch : Channel[Bool] = Channel::new(1)
+    let stop_dl = clock_monotonic_us() / 1000L + 5000L
+    while standin.err_poll_count.load() < 2 && clock_monotonic_us() / 1000L < stop_dl {
+      let _ = wait_ch.recv_timeout(20L)
+    }
+    wxdiff_ck(standin.err_poll_count.load() >= 2, "expected bad HTML and -14 polls")
+    let polls_at_exp = standin.poll_count.load()
+    // Confirm no retry storm after ret=-14 (60s pause) and cursor remained cur-1.
+    let _ = wait_ch.recv_timeout(250L)
+    wxdiff_ck(standin.poll_count.load() == polls_at_exp, "ret=-14 pauses 60s without retry storm")
+    match host_connects::read_weixin_state(data, cfg) {
+      Some(st) => wxdiff_ck(st.cursor == "cur-1", "cursor unchanged after bad HTML and -14"),
+      None => wxdiff_ck(false, "weixin-state.json missing after -14"),
+    }
+
+    // Confirm same-token reconnect queue works.
+    request_builtin_weixin_reconnect("wx-e2e")
+    wxdiff_stop_standin(w, stop, port)
+    inbox.nudge()
+    let _ = done_driver.recv_timeout(3000L)
+  })
+  wxdiff_clear_env()
+}
+
+test "builtin_weixin_real_length_cdn_and_native_b64url_compat" (w : World) {
+  station_sys::set_world(w)
+  let wasm_imm = match load_builtin_weixin_wasm() {
+    Ok(b) => b.to_imm()
+    Err(e) => panic("load wasm: " + e)
+  }
+  let data = wxdiff_tmpdir("reallencdn")
+  let cid = "wx-reallencdn"
+  let cfg = wxdiff_cfg("ws-1", cid)
+  let media_dir = data + "/media"
+  wxdiff_ck(station_sys::mkdir_p(media_dir), "mkdir media")
+
+  let key_hex = "00112233445566778899aabbccddeeff"
+  let key = wxdiff_hex_decode(key_hex)
+  let aes_key_b64 = base_codec::base64_encode(key_hex.to_bytes())
+  let plaintext = "real-length encrypted weixin image payload 2200B+".to_bytes()
+  let cipher = match station_connects::weixin_aes_ecb_encrypt(key, plaintext) {
+    Ok(c) => c
+    Err(e) => panic("encrypt: " + e)
+  }
+  let eqp_sb = StringBuilder::new()
+  for _ in 0..<728 { eqp_sb.write_string("q") }
+  let eqp = eqp_sb.to_string()
+  let pad_sb = StringBuilder::new()
+  for _ in 0..<750 { pad_sb.write_string("p") }
+
+  let standin = wxdiff_standin_new()
+  let c_imm = cipher.to_imm()
+  standin.download_cipher.with_lock(fn(b) { b.raw = c_imm })
+  let stop = host_runtime::CancelToken::new()
+  let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(16)
+  let inbox = host_plugins::ConnectInbox::new()
+  let tools = host_plugins::PluginTools::new(data, host_plugins::SyncBox::new())
+  let done_driver : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    let port = wxdiff_start_standin(w, s, standin, stop)
+    let base = "http://127.0.0.1:" + port.to_string()
+    let cdn = base + "/c2c"
+    wxdiff_setup_env(base, cdn)
+    // Construct full_url > 800B so encoded weixin-cdn:// ref exceeds 2200B (well past old 1024B cap).
+    let full_url = "https://novac2c.cdn.weixin.qq.com/c2c/download?encrypted_query_param=" + eqp + "&pad=" + pad_sb.to_string()
+    let poll_json = "{\"ret\":0,\"get_updates_buf\":\"cur-cdn\",\"msgs\":[{\"message_type\":1,\"message_id\":\"m-cdn-1\",\"from_user_id\":\"user@im.wechat\",\"to_user_id\":\"bot@im.wechat\",\"item_list\":[{\"type\":2,\"image_item\":{\"mid_size\":" + cipher.length().to_string() + ",\"media\":{\"full_url\":\"" + full_url + "\",\"encrypt_query_param\":\"" + eqp + "\",\"aes_key\":\"" + aes_key_b64 + "\"}}}]}]}"
+    standin.poll_bodies.with_lock(fn(xs) { xs.push(poll_json) })
+    let run = BuiltinWxRun::{
+      serial: 991L,
+      connect_id: cid,
+      ws: "ws-1",
+      bot_id: "bot@im.wechat",
+      fingerprint: "fp-cdn",
+      media_dir,
+      inbox: Mutex::new(WxInboxSlot::{ inbox: Some(inbox) }),
+      stop,
+      ended: done_driver,
+    }
+    BUILTIN_WX_RUNS.with_lock(fn(m) { m.set(cid, run) })
+    spawn(s, fn() -> Unit {
+      run_builtin_weixin_driver(w, data, wxdiff_cfg("ws-1", cid), tools, wasm_imm.to_bytes(), None, None, inbound, inbox, stop, media_dir)
+      let _ = done_driver.send(true)
+    })
+    let ev = match inbound.recv_timeout(10000L) {
+      Ok(Some(e)) => e
+      _ => { wxdiff_ck(false, "expected real-length CDN image event"); return }
+    }
+    match ev.ack { Some(ch) => { let _ = ch.send(host_connects::InboundAck::Taken) }; None => () }
+    let att_raw = ev.attachments.unwrap_or("")
+    wxdiff_ck(att_raw != "", "attachment metadata present")
+    let arr = match base_codec::json_parse(att_raw) {
+      Ok(base_codec::Json::Arr(xs)) => xs
+      _ => panic("bad attachments json")
+    }
+    wxdiff_ck(arr.length() == 1, "expected 1 attachment")
+    let desc_url = match base_codec::json_get(arr[0], "url") {
+      Some(base_codec::Json::Str(u)) => u
+      _ => ""
+    }
+    wxdiff_ck(desc_url.length() > 2200, "descriptor ref > 2200B: got " + desc_url.length().to_string())
+    // Download & decrypt through plugin media_download_owned + is_valid_media_handle with real-length eqp (728B).
+    let real_eqp_desc = station_connects::encode_weixin_cdn_descriptor(station_connects::WeixinCdnDescriptor::{
+      full_url: "",
+      encrypt_query_param: eqp,
+      aes_key_base64: aes_key_b64,
+      aes_key_hex: "",
+    })
+    match builtin_wx_download_media(cid, real_eqp_desc, 1024L * 1024L) {
+      Some(Ok(got)) => wxdiff_ck(got == plaintext, "real-length 728B eqp CDN image decrypted to exact plaintext")
+      Some(Err(e)) => wxdiff_ck(false, "plugin real-length eqp download failed: " + e)
+      None => wxdiff_ck(false, "builtin_wx_download_media returned None")
+    }
+    // Also verify native-generated unpadded base64url descriptor downloads cleanly via plugin.
+    let native_desc = station_connects::encode_weixin_cdn_descriptor(station_connects::WeixinCdnDescriptor::{
+      full_url: "",
+      encrypt_query_param: "native-test",
+      aes_key_base64: aes_key_b64,
+      aes_key_hex: "",
+    })
+    match builtin_wx_download_media(cid, native_desc, 1024L * 1024L) {
+      Some(Ok(got2)) => wxdiff_ck(got2 == plaintext, "native unpadded base64url descriptor decrypted cleanly")
+      Some(Err(e)) => wxdiff_ck(false, "native descriptor download failed: " + e)
+      None => wxdiff_ck(false, "builtin_wx_download_media returned None for native desc")
+    }
+    // Also verify real-length full_url (> 800B on stand-in origin) round-trips through builtin_wx_media_hook.
+    let hooks = host_plugins::disk_media_hooks(media_dir)
+    let mhook = builtin_wx_media_hook(wxdiff_cfg("ws-1", cid), hooks)
+    let long_local_desc = station_connects::encode_weixin_cdn_descriptor(station_connects::WeixinCdnDescriptor::{
+      full_url: cdn + "/download?encrypted_query_param=" + eqp + "&pad=" + pad_sb.to_string(),
+      encrypt_query_param: eqp,
+      aes_key_base64: aes_key_b64,
+      aes_key_hex: "",
+    })
+    wxdiff_ck(long_local_desc.length() > 2200, "local full_url desc > 2200B")
+    let hook_req = proto::ConnectHttpReq::{
+      method: "GET",
+      url: "https://novac2c.cdn.weixin.qq.com/c2c/download",
+      headers: [proto::Header::{ name: "X-Weixin-Cdn-Descriptor", value: long_local_desc }],
+      body: "",
+      secret_ref: "",
+      body_encoding: proto::BODY_UTF8,
+      timeout_ms: 5000L,
+      body_file: None,
+      response_mode: "stage_media",
+    }
+    let far_dl = clock_monotonic_us() / 1000L + 30000L
+    match mhook(50L, hook_req, 1024L * 1024L, far_dl, stop) {
+      Some(proto::AsyncResult::MediaStaged(50L, 200, _, handle, _, _, _)) => {
+        wxdiff_ck(is_valid_media_handle(handle), "staged handle passes validation")
+        let got3 = station_sys::read_file_strict(media_dir + "/" + handle).unwrap_or(Bytes::new(0))
+        wxdiff_ck(got3 == plaintext, "real-length full_url decrypted via media_hook")
+      }
+      _ => wxdiff_ck(false, "real-length full_url failed in media_hook")
+    }
+    BUILTIN_WX_RUNS.with_lock(fn(m) { let _ = m.remove(cid) })
+    wxdiff_stop_standin(w, stop, port)
+    inbox.nudge()
+    let _ = done_driver.recv_timeout(3000L)
+  })
+  wxdiff_clear_env()
+}
+
+test "builtin_weixin_batch_20_messages_and_cursor_advance" (w : World) {
+  station_sys::set_world(w)
+  let wasm_imm = match load_builtin_weixin_wasm() {
+    Ok(b) => b.to_imm()
+    Err(e) => panic("load wasm: " + e)
+  }
+  let data = wxdiff_tmpdir("batch20")
+  let cfg = wxdiff_cfg("ws-1", "wx-batch20")
+  let media_dir = data + "/media"
+  wxdiff_ck(station_sys::mkdir_p(media_dir), "mkdir media")
+  let msgs : Array[String] = []
+  for i in 1..=20 {
+    msgs.push("{\"message_type\":1,\"message_id\":\"b-" + i.to_string() + "\",\"from_user_id\":\"user@im.wechat\",\"to_user_id\":\"bot@im.wechat\",\"item_list\":[{\"type\":1,\"text_item\":{\"text\":\"msg-" + i.to_string() + "\"}}]}")
+  }
+  let standin = wxdiff_standin_new()
+  standin.poll_bodies.with_lock(fn(xs) {
+    xs.push("{\"ret\":0,\"get_updates_buf\":\"cur-20\",\"msgs\":[" + msgs.join(",") + "]}")
+  })
+  let stop = host_runtime::CancelToken::new()
+  let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(32)
+  let inbox = host_plugins::ConnectInbox::new()
+  let tools = host_plugins::PluginTools::new(data, host_plugins::SyncBox::new())
+  let done_driver : Channel[Bool] = Channel::new(1)
+  let got : Array[String] = []
+  scope(w, fn(s : Scope) -> Unit {
+    let port = wxdiff_start_standin(w, s, standin, stop)
+    let base = "http://127.0.0.1:" + port.to_string()
+    wxdiff_setup_env(base, base + "/c2c")
+    spawn(s, fn() -> Unit {
+      run_builtin_weixin_driver(w, data, wxdiff_cfg("ws-1", "wx-batch20"), tools, wasm_imm.to_bytes(), None, None, inbound, inbox, stop, media_dir)
+      let _ = done_driver.send(true)
+    })
+    let dl = clock_monotonic_us() / 1000L + 10000L
+    while got.length() < 20 && clock_monotonic_us() / 1000L < dl {
+      match inbound.recv_timeout(200L) {
+        Ok(Some(ev)) => {
+          got.push(ev.text)
+          match ev.ack { Some(ch) => { let _ = ch.send(host_connects::InboundAck::Taken) }; None => () }
+        }
+        _ => ()
+      }
+    }
+    wxdiff_ck(got.length() == 20, "all 20/20 messages delivered, got " + got.length().to_string())
+    let wait_ch : Channel[Bool] = Channel::new(1)
+    let st_dl = clock_monotonic_us() / 1000L + 3000L
+    while clock_monotonic_us() / 1000L < st_dl {
+      match host_connects::read_weixin_state(data, cfg) {
+        Some(st) if st.cursor == "cur-20" && host_connects::weixin_state_has_seen(st, "b-20") => break
+        _ => ()
+      }
+      let _ = wait_ch.recv_timeout(15L)
+    }
+    match host_connects::read_weixin_state(data, cfg) {
+      Some(st) => {
+        wxdiff_ck(st.cursor == "cur-20", "cursor advanced to cur-20")
+        wxdiff_ck(host_connects::weixin_state_has_seen(st, "b-1") && host_connects::weixin_state_has_seen(st, "b-20"), "all batch ids persisted")
+      }
+      None => wxdiff_ck(false, "missing state after 20-msg batch")
+    }
+    wxdiff_stop_standin(w, stop, port)
+    inbox.nudge()
+    let _ = done_driver.recv_timeout(3000L)
+  })
+  wxdiff_clear_env()
+}
+
+test "builtin_weixin_corrupt_state_refuses_empty_cursor_poll" (w : World) {
+  station_sys::set_world(w)
+  let wasm_imm = match load_builtin_weixin_wasm() {
+    Ok(b) => b.to_imm()
+    Err(e) => panic("load wasm: " + e)
+  }
+  let data = wxdiff_tmpdir("corrupt")
+  let media_dir = data + "/media"
+  wxdiff_ck(station_sys::mkdir_p(media_dir), "mkdir media")
+  wxdiff_ck(station_sys::write_file_atomic(host_connects::weixin_state_path(data), "{corrupt".to_bytes(), mode=384), "write corrupt state")
+  let standin = wxdiff_standin_new()
+  let stop = host_runtime::CancelToken::new()
+  let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(8)
+  let inbox = host_plugins::ConnectInbox::new()
+  let tools = host_plugins::PluginTools::new(data, host_plugins::SyncBox::new())
+  let done_driver : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    let port = wxdiff_start_standin(w, s, standin, stop)
+    let base = "http://127.0.0.1:" + port.to_string()
+    wxdiff_setup_env(base, base + "/c2c")
+    spawn(s, fn() -> Unit {
+      run_builtin_weixin_driver(w, data, wxdiff_cfg("ws-1", "wx-corrupt"), tools, wasm_imm.to_bytes(), None, None, inbound, inbox, stop, media_dir)
+      let _ = done_driver.send(true)
+    })
+    let wait_ch : Channel[Bool] = Channel::new(1)
+    let _ = wait_ch.recv_timeout(350L)
+    wxdiff_ck(standin.poll_count.load() == 0, "corrupt weixin-state.json MUST NOT poll with empty cursor")
+    wxdiff_stop_standin(w, stop, port)
+    inbox.nudge()
+    let _ = done_driver.recv_timeout(3000L)
+  })
+  wxdiff_clear_env()
+}
+
+test "builtin_weixin_partial_multifile_outcome" (w : World) {
+  station_sys::set_world(w)
+  let wasm_imm = match load_builtin_weixin_wasm() {
+    Ok(b) => b.to_imm()
+    Err(e) => panic("load wasm: " + e)
+  }
+  let data = wxdiff_tmpdir("partial")
+  let cid = "wx-partial"
+  let media_dir = data + "/media"
+  wxdiff_ck(station_sys::mkdir_p(media_dir), "mkdir media")
+  let f1 = data + "/one.txt"
+  let f2 = data + "/two.txt"
+  wxdiff_ck(station_sys::write_file_atomic(f1, "first file".to_bytes(), mode=384), "write f1")
+  wxdiff_ck(station_sys::write_file_atomic(f2, "second file".to_bytes(), mode=384), "write f2")
+
+  let standin = wxdiff_standin_new()
+  standin.fail_upload_after.store(2)
+  let stop = host_runtime::CancelToken::new()
+  let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(8)
+  let inbox = host_plugins::ConnectInbox::new()
+  let tools = host_plugins::PluginTools::new(data, host_plugins::SyncBox::new())
+  let done_driver : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    let port = wxdiff_start_standin(w, s, standin, stop)
+    let base = "http://127.0.0.1:" + port.to_string()
+    wxdiff_setup_env(base, base + "/c2c")
+    let run = BuiltinWxRun::{
+      serial: 992L,
+      connect_id: cid,
+      ws: "ws-1",
+      bot_id: "bot@im.wechat",
+      fingerprint: "fp-part",
+      media_dir,
+      inbox: Mutex::new(WxInboxSlot::{ inbox: Some(inbox) }),
+      stop,
+      ended: done_driver,
+    }
+    BUILTIN_WX_RUNS.with_lock(fn(m) { m.set(cid, run) })
+    spawn(s, fn() -> Unit {
+      run_builtin_weixin_driver(w, data, wxdiff_cfg("ws-1", cid), tools, wasm_imm.to_bytes(), None, None, inbound, inbox, stop, media_dir)
+      let _ = done_driver.send(true)
+    })
+    // Wait until initial getupdates hits standin so plugin is started and ready.
+    let wait_ch : Channel[Bool] = Channel::new(1)
+    let ready_dl = clock_monotonic_us() / 1000L + 5000L
+    while standin.poll_count.load() == 0 && clock_monotonic_us() / 1000L < ready_dl {
+      let _ = wait_ch.recv_timeout(20L)
+    }
+    let specs = [
+      host_connects::WeixinSendFileSpec::{ name: "one.txt", path: f1 },
+      host_connects::WeixinSendFileSpec::{ name: "two.txt", path: f2 },
+    ]
+    let outcome = weixin_plugin_post_outcome(cid, "user@im.wechat", "hello", specs, [f1, f2])
+    wxdiff_ck(!outcome.ok, "partial outcome must report ok=false")
+    wxdiff_ck(outcome.delivered_text && outcome.all_text_delivered, "text was delivered")
+    wxdiff_ck(outcome.delivered_paths.length() == 1 && outcome.delivered_paths[0] == f1, "only file 1 confirmed delivered")
+    wxdiff_ck(outcome.failed_file == "two.txt", "failed_file identifies file 2")
+    BUILTIN_WX_RUNS.with_lock(fn(m) { let _ = m.remove(cid) })
+    wxdiff_stop_standin(w, stop, port)
+    inbox.nudge()
+    let _ = done_driver.recv_timeout(3000L)
+  })
+  wxdiff_clear_env()
+}
+
+test "builtin_weixin_supervisor_auto_restart_after_exit" (w : World) {
+  station_sys::set_world(w)
+  let wasm_imm = match load_builtin_weixin_wasm() {
+    Ok(b) => b.to_imm()
+    Err(e) => panic("load wasm: " + e)
+  }
+  let data = wxdiff_tmpdir("supervisor")
+  let cid = "wx-sup"
+  let media_dir = data + "/media"
+  wxdiff_ck(station_sys::mkdir_p(media_dir), "mkdir media")
+
+  // Seed mesh/cloud.json so comma_workspace_in_scope("ws-1") allows the supervisor to run.
+  wxdiff_ck(station_sys::mkdir_p(data + "/mesh"), "mkdir mesh")
+  wxdiff_ck(station_sys::write_file_atomic(data + "/mesh/cloud.json", "{\"workspace\":\"ws-1\"}".to_bytes(), mode=384), "write mesh/cloud.json")
+  // Start with corrupt config.json so supervisor enters cancellable stepped backoff with inbox=None.
+  let bad_cfg_json = "{corrupt"
+  let good_cfg_json = "{\"connects\":[{\"id\":\"wx-sup\",\"kind\":\"weixin\",\"workspace\":\"ws-1\",\"enabled\":true,\"weixin\":{\"botToken\":\"wx-secret-token-123\",\"botId\":\"bot@im.wechat\",\"userId\":\"user@im.wechat\",\"bindingId\":\"bind-1\",\"baseUrl\":\"https://ilinkai.weixin.qq.com\"}}]}"
+  let cfg_path = data + "/config.json"
+  wxdiff_ck(station_sys::write_file_atomic(cfg_path, bad_cfg_json.to_bytes(), mode=384), "write bad config")
+
+  let standin = wxdiff_standin_new()
+  standin.poll_bodies.with_lock(fn(xs) {
+    xs.push("{\"ret\":0,\"get_updates_buf\":\"cur-sup\",\"msgs\":[{\"message_type\":1,\"message_id\":\"s-1\",\"from_user_id\":\"user@im.wechat\",\"to_user_id\":\"bot@im.wechat\",\"item_list\":[{\"type\":1,\"text_item\":{\"text\":\"after restart\"}}]}]}")
+  })
+  let stop = host_runtime::CancelToken::new()
+  let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(8)
+  let tools = host_plugins::PluginTools::new(data, host_plugins::SyncBox::new())
+  let done_sup : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    let port = wxdiff_start_standin(w, s, standin, stop)
+    let base = "http://127.0.0.1:" + port.to_string()
+    wxdiff_setup_env(base, base + "/c2c")
+    let run = BuiltinWxRun::{
+      serial: 993L,
+      connect_id: cid,
+      ws: "ws-1",
+      bot_id: "bot@im.wechat",
+      fingerprint: "fp-sup",
+      media_dir,
+      inbox: Mutex::new(WxInboxSlot::{ inbox: None }),
+      stop,
+      ended: done_sup,
+    }
+    spawn(s, fn() -> Unit {
+      builtin_wx_supervisor_loop(w, data, cid, run, tools, wasm_imm, None, None, inbound)
+      let _ = done_sup.send(true)
+    })
+    // Wait briefly so attempt 1 fails and enters 1s stepped backoff with inbox cleared to None.
+    let wait_ch : Channel[Bool] = Channel::new(1)
+    let _ = wait_ch.recv_timeout(150L)
+    wxdiff_ck(run.current_inbox().is_none(), "inbox cleared to None during backoff")
+    wxdiff_ck(station_sys::write_file_atomic(cfg_path, good_cfg_json.to_bytes(), mode=384), "write good config")
+    // Supervisor must auto-restart with fresh inbox and deliver the message.
+    match inbound.recv_timeout(6000L) {
+      Ok(Some(ev)) => {
+        wxdiff_ck(ev.text == "after restart", "recovered message delivered after restart")
+        match ev.ack { Some(ch) => { let _ = ch.send(host_connects::InboundAck::Taken) }; None => () }
+      }
+      _ => wxdiff_ck(false, "supervisor did not auto-restart and deliver message")
+    }
+    wxdiff_stop_standin(w, stop, port)
+    run.nudge()
+    let _ = done_sup.recv_timeout(3000L)
+  })
+  wxdiff_clear_env()
+}
+
+fn wxdiff_make_slow_media_desc(_cdn_base : String, key_b64 : String) -> String {
+  station_connects::encode_weixin_cdn_descriptor(station_connects::WeixinCdnDescriptor::{
+    full_url: "",
+    encrypt_query_param: "slow-test",
+    aes_key_base64: key_b64,
+    aes_key_hex: "",
+  })
+}
+
+test "builtin_weixin_media_hook_wall_clock_deadline_times_out" (w : World) {
+  station_sys::set_world(w)
+  let wasm_imm = match load_builtin_weixin_wasm() {
+    Ok(b) => b.to_imm()
+    Err(e) => panic("load wasm: " + e)
+  }
+  let data = wxdiff_tmpdir("walldl")
+  let cid = "wx-walldl"
+  let media_dir = data + "/media"
+  wxdiff_ck(station_sys::mkdir_p(media_dir), "mkdir media")
+  let key_hex = "00112233445566778899aabbccddeeff"
+  let key = wxdiff_hex_decode(key_hex)
+  let aes_key_b64 = base_codec::base64_encode(key_hex.to_bytes())
+  let cipher = match station_connects::weixin_aes_ecb_encrypt(key, "delayed payload".to_bytes()) {
+    Ok(c) => c
+    Err(e) => panic("encrypt: " + e)
+  }
+  let standin = wxdiff_standin_new()
+  let c_imm = cipher.to_imm()
+  standin.download_cipher.with_lock(fn(b) { b.raw = c_imm })
+  let stop = host_runtime::CancelToken::new()
+  let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(8)
+  let inbox = host_plugins::ConnectInbox::new()
+  let tools = host_plugins::PluginTools::new(data, host_plugins::SyncBox::new())
+  let done_driver : Channel[Bool] = Channel::new(1)
+  // Real wall_clock() domain (~1.8e12 epoch ms). Arm jump right before media_download so
+  // Run::perform_single sees ~200ms remaining (make_run calls clock x2 + invoke x1 = 3 reads).
+  let base_wall = host_plugins::wall_clock()
+  let arm = AtomicInt::new(0)
+  let dl_reads = AtomicInt::new(0)
+  let clk = fn() -> Int64 {
+    if arm.load() == 0 {
+      base_wall
+    } else {
+      let n = dl_reads.fetch_add(1) + 1
+      if n <= 3 {
+        base_wall
+      } else {
+        base_wall + host_plugins::CONNECT_OP_MS - 200L
+      }
+    }
+  }
+  scope(w, fn(s : Scope) -> Unit {
+    let port = wxdiff_start_standin(w, s, standin, stop)
+    let base = "http://127.0.0.1:" + port.to_string()
+    let cdn = base + "/c2c"
+    wxdiff_setup_env(base, cdn)
+    let run = BuiltinWxRun::{
+      serial: 994L,
+      connect_id: cid,
+      ws: "ws-1",
+      bot_id: "bot@im.wechat",
+      fingerprint: "fp-walldl",
+      media_dir,
+      inbox: Mutex::new(WxInboxSlot::{ inbox: Some(inbox) }),
+      stop,
+      ended: done_driver,
+    }
+    BUILTIN_WX_RUNS.with_lock(fn(m) { m.set(cid, run) })
+    spawn(s, fn() -> Unit {
+      run_builtin_weixin_driver(w, data, wxdiff_cfg("ws-1", cid), tools, wasm_imm.to_bytes(), None, None, inbound, inbox, stop, media_dir, clock=Some(clk))
+      let _ = done_driver.send(true)
+    })
+    let wait_ch : Channel[Bool] = Channel::new(1)
+    let ready_dl = clock_monotonic_us() / 1000L + 5000L
+    while standin.poll_count.load() < 2 && clock_monotonic_us() / 1000L < ready_dl {
+      let _ = wait_ch.recv_timeout(20L)
+    }
+    arm.store(1)
+    let t0 = clock_monotonic_us() / 1000L
+    let res = builtin_wx_download_media(cid, wxdiff_make_slow_media_desc(cdn, aes_key_b64), 1024L * 1024L)
+    let elapsed_ms = clock_monotonic_us() / 1000L - t0
+    wxdiff_ck(standin.slow_download_hits.load() == 1, "mock slow CDN was reached")
+    wxdiff_ck(elapsed_ms < 1500L, "wall_clock deadline timed out within 1500ms, took " + elapsed_ms.to_string() + "ms")
+    match res {
+      Some(Err(_)) => ()
+      _ => wxdiff_ck(false, "expected timeout error against 3s slow CDN")
+    }
+    BUILTIN_WX_RUNS.with_lock(fn(m) { let _ = m.remove(cid) })
+    wxdiff_stop_standin(w, stop, port)
+    inbox.nudge()
+    let _ = done_driver.recv_timeout(3000L)
+  })
+  wxdiff_clear_env()
+}
+
+test "builtin_weixin_media_hook_expired_deadline_skips_cdn" (w : World) {
+  station_sys::set_world(w)
+  let wasm_imm = match load_builtin_weixin_wasm() {
+    Ok(b) => b.to_imm()
+    Err(e) => panic("load wasm: " + e)
+  }
+  let data = wxdiff_tmpdir("expdl")
+  let cid = "wx-expdl"
+  let media_dir = data + "/media"
+  wxdiff_ck(station_sys::mkdir_p(media_dir), "mkdir media")
+  let key_hex = "00112233445566778899aabbccddeeff"
+  let aes_key_b64 = base_codec::base64_encode(key_hex.to_bytes())
+  let standin = wxdiff_standin_new()
+  let stop = host_runtime::CancelToken::new()
+  let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(8)
+  let inbox = host_plugins::ConnectInbox::new()
+  let tools = host_plugins::PluginTools::new(data, host_plugins::SyncBox::new())
+  let done_driver : Channel[Bool] = Channel::new(1)
+  let base_wall = host_plugins::wall_clock()
+  let arm = AtomicInt::new(0)
+  let dl_reads = AtomicInt::new(0)
+  let clk = fn() -> Int64 {
+    if arm.load() == 0 {
+      base_wall
+    } else {
+      let n = dl_reads.fetch_add(1) + 1
+      if n <= 3 {
+        base_wall
+      } else {
+        base_wall + host_plugins::CONNECT_OP_MS + 5L
+      }
+    }
+  }
+  scope(w, fn(s : Scope) -> Unit {
+    let port = wxdiff_start_standin(w, s, standin, stop)
+    let base = "http://127.0.0.1:" + port.to_string()
+    let cdn = base + "/c2c"
+    wxdiff_setup_env(base, cdn)
+    let run = BuiltinWxRun::{
+      serial: 995L,
+      connect_id: cid,
+      ws: "ws-1",
+      bot_id: "bot@im.wechat",
+      fingerprint: "fp-expdl",
+      media_dir,
+      inbox: Mutex::new(WxInboxSlot::{ inbox: Some(inbox) }),
+      stop,
+      ended: done_driver,
+    }
+    BUILTIN_WX_RUNS.with_lock(fn(m) { m.set(cid, run) })
+    spawn(s, fn() -> Unit {
+      run_builtin_weixin_driver(w, data, wxdiff_cfg("ws-1", cid), tools, wasm_imm.to_bytes(), None, None, inbound, inbox, stop, media_dir, clock=Some(clk))
+      let _ = done_driver.send(true)
+    })
+    let wait_ch : Channel[Bool] = Channel::new(1)
+    let ready_dl = clock_monotonic_us() / 1000L + 5000L
+    while standin.poll_count.load() < 2 && clock_monotonic_us() / 1000L < ready_dl {
+      let _ = wait_ch.recv_timeout(20L)
+    }
+    arm.store(1)
+    let res = builtin_wx_download_media(cid, wxdiff_make_slow_media_desc(cdn, aes_key_b64), 1024L * 1024L)
+    wxdiff_ck(standin.slow_download_hits.load() == 0, "expired deadline must not hit CDN")
+    match res {
+      Some(Err(e)) => wxdiff_ck(e.contains("timeout") || e.contains("deadline"), "expired deadline error mentions timeout/deadline: " + e)
+      _ => wxdiff_ck(false, "expected immediate timeout error for expired deadline")
+    }
+    BUILTIN_WX_RUNS.with_lock(fn(m) { let _ = m.remove(cid) })
+    wxdiff_stop_standin(w, stop, port)
+    inbox.nudge()
+    let _ = done_driver.recv_timeout(3000L)
+  })
+  wxdiff_clear_env()
+}
+
+test "builtin_weixin_post_concurrent_during_inbound_ack_wait" (w : World) {
+  station_sys::set_world(w)
+  let wasm_imm = match load_builtin_weixin_wasm() {
+    Ok(b) => b.to_imm()
+    Err(e) => panic("load wasm: " + e)
+  }
+  let data = wxdiff_tmpdir("concurr")
+  let cid = "wx-concurr"
+  let media_dir = data + "/media"
+  wxdiff_ck(station_sys::mkdir_p(media_dir), "mkdir media")
+  let standin = wxdiff_standin_new()
+  standin.poll_bodies.with_lock(fn(xs) {
+    xs.push("{\"ret\":0,\"get_updates_buf\":\"cur-c1\",\"msgs\":[{\"message_type\":1,\"message_id\":\"c-1\",\"from_user_id\":\"user@im.wechat\",\"to_user_id\":\"bot@im.wechat\",\"context_token\":\"ctx-c1\",\"item_list\":[{\"type\":1,\"text_item\":{\"text\":\"hi there\"}}]}]}")
+  })
+  let stop = host_runtime::CancelToken::new()
+  let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(8)
+  let inbox = host_plugins::ConnectInbox::new()
+  let tools = host_plugins::PluginTools::new(data, host_plugins::SyncBox::new())
+  let done_driver : Channel[Bool] = Channel::new(1)
+  let post_res_ch : Channel[String] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    let port = wxdiff_start_standin(w, s, standin, stop)
+    let base = "http://127.0.0.1:" + port.to_string()
+    wxdiff_setup_env(base, base + "/c2c")
+    let run = BuiltinWxRun::{
+      serial: 996L,
+      connect_id: cid,
+      ws: "ws-1",
+      bot_id: "bot@im.wechat",
+      fingerprint: "fp-concurr",
+      media_dir,
+      inbox: Mutex::new(WxInboxSlot::{ inbox: Some(inbox) }),
+      stop,
+      ended: done_driver,
+    }
+    BUILTIN_WX_RUNS.with_lock(fn(m) { m.set(cid, run) })
+    spawn(s, fn() -> Unit {
+      run_builtin_weixin_driver(w, data, wxdiff_cfg("ws-1", cid), tools, wasm_imm.to_bytes(), None, None, inbound, inbox, stop, media_dir)
+      let _ = done_driver.send(true)
+    })
+    let ev = match inbound.recv_timeout(10000L) {
+      Ok(Some(e)) => e
+      _ => { wxdiff_ck(false, "expected inbound event"); return }
+    }
+    // Concurrently call builtin_wx_post while inbound ack is delayed by 150ms.
+    spawn(s, fn() -> Unit {
+      let msg = match builtin_wx_post(cid, "user@im.wechat", "concurrent reply", None, []) {
+        Some(Ok(_)) => "ok"
+        Some(Err(e)) => "err:" + e
+        None => "none"
+      }
+      let _ = post_res_ch.send(msg)
+    })
+    let wait_ch : Channel[Bool] = Channel::new(1)
+    let _ = wait_ch.recv_timeout(150L)
+    match ev.ack { Some(ch) => { let _ = ch.send(host_connects::InboundAck::Taken) }; None => () }
+    match post_res_ch.recv_timeout(5000L) {
+      Ok(Some(r)) => wxdiff_ck(r == "ok", "concurrent post must succeed without busy error, got: " + r)
+      _ => wxdiff_ck(false, "concurrent post did not finish")
+    }
+    wxdiff_ck(standin.sent_bodies.with_lock(fn(xs) { xs.length() == 1 && xs[0].contains("concurrent reply") }), "concurrent reply reached standin")
+    BUILTIN_WX_RUNS.with_lock(fn(m) { let _ = m.remove(cid) })
+    wxdiff_stop_standin(w, stop, port)
+    inbox.nudge()
+    let _ = done_driver.recv_timeout(3000L)
+  })
+  wxdiff_clear_env()
+}

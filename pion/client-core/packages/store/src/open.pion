@@ -160,7 +160,7 @@ fn chat_window(
       let first_limit = if single_stream && weighted && chunk > 0 { limit } else { chunk }
       match before {
         Some(n) if single_stream => {
-          let lo_chunk = n - chunk
+          let lo_chunk = if n - chunk < 1 { 1 } else { n - chunk }
           let lo_wide = if n - first_limit < 1 { 1 } else { n - first_limit }
           let lo = if lo_chunk < lo_wide { lo_chunk } else { lo_wide }
           match store.db.query_each(SQL_WINDOW_AT_DESC, [station, id, sql::SqlParam::Int(lo), sql::SqlParam::Int(n - 1)], fn(r : sql::SqlRow) -> Bool { w.step_before_row(r) }) {
@@ -415,6 +415,28 @@ pub fn chat_edits_past(store : MdStore, thread : Int, raw : Array[(Int, base_cod
   let entries : Array[Entry] = []
   for e in of_them { entries.push(Entry::of_json(e.0, e.1)) }
   let _ = preload_chat_markdown(store, entries, of_them)
+  sql::SqlResult::Ok(Some(edits))
+}
+
+/// Edits held past `after_n` targeting entries in `[target_lo, target_hi]`, searched by `entry_edit`
+/// (no markdown preload; callers project only the targeted slice). `None` where `entry_edit` is not made yet.
+pub fn chat_edits_past_range(store : MdStore, thread : Int, target_lo : Int, target_hi : Int, after_n : Int) -> sql::SqlResult[Option[Array[(Int, base_codec::Json)]]] {
+  let edits : Array[(Int, base_codec::Json)] = []
+  if target_hi < target_lo { return sql::SqlResult::Ok(Some(edits)) }
+  if store.db.indexes_later.contains("entry_edit") { return sql::SqlResult::Ok(None) }
+  match store.db.query_each(SQL_EDITS_PAST, [
+    sql::SqlParam::Text(store.station),
+    sql::SqlParam::Int(thread),
+    sql::SqlParam::Int(target_lo),
+    sql::SqlParam::Int(target_hi),
+    sql::SqlParam::Int(after_n),
+  ], fn(r : sql::SqlRow) -> Bool {
+    if base_codec::json_parse(r.col_text(1)) is base_codec::JsonParseResult::Ok(j) { edits.push((r.col_int(0), j)) }
+    true
+  }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
   sql::SqlResult::Ok(Some(edits))
 }
 

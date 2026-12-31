@@ -7688,7 +7688,9 @@ jobs:
           test -x "$LLVM/llvm-ar.exe" || { echo "::error::llvm-ar.exe not found under $LLVM"; exit 1; }
           [ -n "${VS_LLVM_DIR:-}" ] || echo "VS_LLVM_DIR=$(cygpath -w "$LLVM")" >> "$GITHUB_ENV"
           cygpath -w "$LLVM" >> "$GITHUB_PATH"
-          { echo "CC=clang"; echo "CXX=clang++"; echo "AR=llvm-ar"; } >> "$GITHUB_ENV"
+          AR_BIN="$(cygpath -m "$LLVM/llvm-ar.exe")"
+          [ -n "$AR_BIN" ] || { echo "::error::failed to convert $LLVM/llvm-ar.exe"; exit 1; }
+          { echo "CC=clang"; echo "CXX=clang++"; echo "AR=$AR_BIN"; } >> "$GITHUB_ENV"
           "$LLVM/clang.exe" --version | head -n 1
       - name: Build (the beta Windows app), started
         id: started
@@ -8104,7 +8106,9 @@ jobs:
           done
           [ -n "${VS_LLVM_DIR:-}" ] || echo "VS_LLVM_DIR=$(cygpath -w "$LLVM")" >> "$GITHUB_ENV"
           cygpath -w "$LLVM" >> "$GITHUB_PATH"
-          { echo "CC=aarch64-pc-windows-msvc-clang"; echo "CXX=aarch64-pc-windows-msvc-clang++"; echo "AR=llvm-ar"; } >> "$GITHUB_ENV"
+          AR_BIN="$(cygpath -m "$LLVM/llvm-ar.exe")"
+          [ -n "$AR_BIN" ] || { echo "::error::failed to convert $LLVM/llvm-ar.exe"; exit 1; }
+          { echo "CC=aarch64-pc-windows-msvc-clang"; echo "CXX=aarch64-pc-windows-msvc-clang++"; echo "AR=$AR_BIN"; } >> "$GITHUB_ENV"
           test "$("$LLVM/aarch64-pc-windows-msvc-clang.exe" -dumpmachine | tr -d '\r')" = aarch64-pc-windows-msvc
       - run: touch "$RUNNER_TEMP/start"
       - name: Build (the beta Windows app for ARM64), started

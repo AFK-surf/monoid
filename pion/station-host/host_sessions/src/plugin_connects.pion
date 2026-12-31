@@ -54,10 +54,12 @@ fn serve_plugin_connects(w : World, data : String, tools : host_plugins::PluginT
     let waits : Map[String, PluginClaimWait] = Map::new()
     while !host_runtime::cancelled(PLUGIN_CONNECTS_STOP) {
       settle_builtin_telegram_connects(w, s, data, tools, connects, on_change, inbound)
+      settle_builtin_weixin_connects(w, s, data, tools, connects, on_change, inbound)
       settle_plugin_connects(w, s, data, tools, plane, inbound, vault, moves, box, waits)
       host_plugins::connects_wait()
     }
     drain_builtin_telegram_connects()
+    let _ = drain_builtin_weixin_connects()
   })
   plugin_status_notify_register(None)
 }

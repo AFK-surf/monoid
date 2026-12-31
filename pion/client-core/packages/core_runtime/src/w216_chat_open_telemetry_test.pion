@@ -347,11 +347,14 @@ test "w216 chat.open span reports scan, plain_fb, and moved_over summary_mode" {
   w216_expect(scan_span, "n.chat.opened_stats.plain_fb_rows", "1")
   w216_expect(scan_span, "n.chat.opened_stats.nonplain", "1")
 
-  // Overflow `moved` past MOVED_STATION_MOST (64) to exercise `moved_over`.
+  // Overflow `moved` past MOVED_STATION_MOST to exercise `moved_over`.
   send(h, sess, "{\"id\":20,\"unsubscribe\":true}")
-  for i in 0..<65 {
-    mg_exec(db, "INSERT INTO moved(station,session,there_station,at) VALUES ('" + st + "','mv-" + i.to_string() + "','" + IT_WS1 + "/other',1)")
-  }
+  mg_exec(
+    db,
+    "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i + 1 < " +
+    (store::MOVED_STATION_MOST + 1).to_string() +
+    ") INSERT INTO moved(station,session,there_station,at) SELECT '" + st + "','mv-' || i,'" + IT_WS1 + "/other',1 FROM n",
+  )
   let parent_mv = "{\"id\":\"parent-mv\",\"session\":\"parent-mv\",\"thread\":21,\"title\":\"Moved Parent\",\"agents\":[],\"opened\":[{\"session\":\"sc-1\",\"title\":\"S1\",\"led\":true}]}"
   mg_exec(db, "INSERT INTO chat(station,id,archived,ord,thread,session,last_active,json,state,led,made) VALUES ('" + st + "','parent-mv',0,1.5,21,'parent-mv',101,'" + parent_mv + "',NULL,0,8)")
   mg_exec(db, "INSERT INTO thread(station,id,listed,last,read,unread,surface,json) VALUES ('" + st + "',21,1,1,1,0,'chat','{\"id\":21,\"title\":\"Moved Parent\",\"surface\":\"chat\"}')")

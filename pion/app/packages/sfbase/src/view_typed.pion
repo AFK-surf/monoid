@@ -625,3 +625,13 @@ pub fn vaults_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedVaultsVi
 pub fn lock_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedLockView] {
   if view_said("lock", v) is Some(core_bus::TypedView::Lock(x)) { Some(x) } else { None }
 }
+
+/// A station's plugins page (`plugins`, sensitive) from the native bus or JSON wire/fixture.
+pub fn plugins_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedPluginsView] {
+  if view_said("plugins", v) is Some(core_bus::TypedView::Plugins(x)) { Some(x) } else { None }
+}
+
+/// One installed plugin's detail (`plugin`, sensitive) from the native bus or JSON wire/fixture; `None` when absent/null.
+pub fn plugin_detail_of(v : Option[codec::Json]) -> Option[core_bus::TypedPluginView] {
+  if view_said("plugin", v) is Some(core_bus::TypedView::Plugin(x)) { Some(x) } else { None }
+}

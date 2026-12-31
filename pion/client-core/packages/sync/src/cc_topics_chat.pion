@@ -301,6 +301,12 @@ fn ClientCore::answer_chat_topic_made(
   self.attention_asked = Map::new()
   // (timed by its parts as `views.ts` times it, `chat.make` whole: a chat's opening says them, `stillfail.ms.*`)
   let make_from = self.spent_begin()
+  if for_sub && !page_read && self.chat_page_reads.deps.reading.is_none() {
+    if let Some(ev) = self.try_chat_older_incremental(id, topic, host) {
+      self.spent_end("chat.make", make_from)
+      return Some(ev)
+    }
+  }
   let projection = ChatProjection::{ for_sub, page: None, raw_jobs: Map::new(), thread_times: (None, None) }
   let made = self.answer_chat_view(id, topic, host, projection=projection, attend_session=attend_session, read_parent=read_parent, page_read=page_read)
   self.spent_end("chat.make", make_from)
@@ -328,6 +334,7 @@ fn ClientCore::answer_chat_topic_made(
         thread_times=projection.thread_times,
       )
       self.spent_end("chat.shape", shape_from)
+      if let Some((pg, _, _)) = projection.page { self.save_older_prepend_frame(pg, topic, host, shaped) }
       Some(protocol::CoreEvent::View(i, core_bus::TypedView::Chat(shaped)))
     }
     other => other
@@ -640,7 +647,13 @@ fn ClientCore::answer_chat_view(
       })
       // The page still names the original station. Its thread is local to the destination.
       let shown = if final_st != st { core_bus::TypedChatView::{ ..shown, thread_moved: Some(true), thread_station: Some(final_st) } } else { shown }
-      if projection.for_sub && eff_th is Some(th) { self.set_chat_answer_flags(page, final_st, row, shown, match held.last_thread() { Some(tr) => tr.rec; None => None }, compact); projection.page = Some((page, final_st, th)) }
+      if projection.for_sub && eff_th is Some(th) {
+        self.set_chat_answer_flags(page, final_st, row, shown, match held.last_thread() { Some(tr) => tr.rec; None => None }, compact)
+        projection.page = Some((page, final_st, th))
+        if !page_read && self.chat_page_reads.deps.reading.is_none() && entries is Some(raw) && st == final_st && th_opt == Some(th) && sess_opt.is_none() {
+          page.pending_frame_meta = Some(self.make_chat_frame_meta(page, final_st, th, online, compact, raw, edits_past, held.last_thread(), row, part, known_read, j0.elsewhere.items.length() > 0, first_items.length() > 0))
+        }
+      }
       return Some(protocol::CoreEvent::View(id, core_bus::TypedView::Chat(shown)))
     }
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))

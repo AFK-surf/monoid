@@ -251,6 +251,62 @@ class CasMergeTest(unittest.TestCase):
             self.assertEqual(cas_merge.overlay_delta(str(cas_b), str(delta)), 0)
             self.assertEqual((cas_b / "index.tsv").read_text(encoding="utf-8"), "abc\t3\t4242\n")
 
+    def test_overlay_delta_stamp_ts_stamps_new_rows_and_preserves_existing(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="cas-merge-stamp-") as tmp:
+            root = Path(tmp)
+            cas = root / "cas"
+            delta = root / "delta"
+            _write(cas / "obj" / "keep.o", "keep")
+            _write(
+                cas / "index.tsv",
+                "keep\t4\t500\n",
+            )
+            _write(delta / "obj" / "keep.o", "overwrite-blocked")
+            _write(delta / "obj" / "added.o", "new")
+            _write(delta / "obj" / "shortrow.o", "short")
+            _write(
+                delta / "index.tsv",
+                "keep\t4\t999999\n"
+                "added\t3\t888888\n"
+                "shortrow\t5\n",
+            )
+            self.assertEqual(
+                cas_merge.main(["prog", "overlay-delta", str(cas), str(delta), "--stamp-ts", "1"]),
+                0,
+            )
+            by_key = {
+                l.split("\t", 1)[0]: l
+                for l in (cas / "index.tsv").read_text(encoding="utf-8").splitlines()
+            }
+            self.assertEqual(by_key["keep"], "keep\t4\t500")
+            self.assertEqual(by_key["added"], "added\t3\t1")
+            self.assertEqual(by_key["shortrow"], "shortrow\t5\t1")
+            self.assertEqual((cas / "obj" / "keep.o").read_text(encoding="utf-8"), "keep")
+            self.assertEqual((cas / "obj" / "added.o").read_text(encoding="utf-8"), "new")
+
+            # Zero is valid; negative, non-int, and unexpected flags fail with exit code 2.
+            self.assertEqual(
+                cas_merge.main(["prog", "overlay-delta", str(root / "cas2"), str(delta), "--stamp-ts", "0"]),
+                0,
+            )
+            by_key2 = {
+                l.split("\t", 1)[0]: l
+                for l in (root / "cas2" / "index.tsv").read_text(encoding="utf-8").splitlines()
+            }
+            self.assertEqual(by_key2["added"], "added\t3\t0")
+            self.assertEqual(
+                cas_merge.main(["prog", "overlay-delta", str(cas), str(delta), "--stamp-ts", "-1"]),
+                2,
+            )
+            self.assertEqual(
+                cas_merge.main(["prog", "overlay-delta", str(cas), str(delta), "--stamp-ts", "abc"]),
+                2,
+            )
+            self.assertEqual(
+                cas_merge.main(["prog", "overlay-delta", str(cas), str(delta), "--bad-flag", "1"]),
+                2,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
