@@ -97,18 +97,8 @@ pub fn tg_is_photo(name : String, size : Int64) -> Bool {
 }
 
 pub fn tg_get_updates_body(offset : Option[Int64], limit~ : Int64 = 1L) -> String {
-  let fs : Array[(String, proto::Json)] = []
-  match offset {
-    Some(o) => fs.push(("offset", proto::ji(o)))
-    None => ()
-  }
-  fs.push(("limit", proto::ji(limit)))
-  fs.push(("timeout", proto::ji(TG_POLL_SECONDS)))
-  fs.push((
-    "allowed_updates",
-    proto::Json::Arr([proto::js("message"), proto::js("edited_message"), proto::js("callback_query")]),
-  ))
-  proto::json_text(proto::obj(fs))
+  let off = match offset { Some(o) => "\"offset\":" + o.to_string() + ","; None => "" }
+  "{" + off + "\"limit\":" + limit.to_string() + ",\"timeout\":" + TG_POLL_SECONDS.to_string() + ",\"allowed_updates\":[\"message\",\"edited_message\",\"callback_query\"]}"
 }
 
 // ---------------------------------------------------------------------------
@@ -264,10 +254,7 @@ fn j_truthy_obj(msg : proto::Json, key : String) -> Option[proto::Json] {
 }
 
 fn str_contains_elem(xs : Array[String], s : String) -> Bool {
-  for x in xs {
-    if x == s { return true }
-  }
-  false
+  xs.contains(s)
 }
 
 // ---------------------------------------------------------------------------
@@ -412,13 +399,11 @@ fn tg_forward_name(origin : proto::Json) -> String {
 fn tg_kept_entities(msg : proto::Json) -> Array[proto::Json] {
   let out : Array[proto::Json] = []
   for e in proto::jarr(msg, "entities") {
-    match e {
-      proto::Json::Obj(_) =>
-      match (j_str(e, "type"), j_int(e, "offset"), j_int(e, "length")) {
-        (Some(k), Some(o), Some(n)) if k != "custom_emoji" && o >= 0L && n > 0L => out.push(e)
-        _ => ()
-      }
-      _ => ()
+    if e is proto::Json::Obj(_) {
+      let k = j_str_or(e, "type")
+      let o = j_int(e, "offset").unwrap_or(-1L)
+      let n = j_int(e, "length").unwrap_or(0L)
+      if k != "" && k != "custom_emoji" && o >= 0L && n > 0L { out.push(e) }
     }
   }
   out
@@ -468,6 +453,13 @@ fn tg_entity_text(text : Array[Int], e : proto::Json) -> String {
   }
 }
 
+fn tg_from_obj_check(e : proto::Json, bot_id : String) -> Bool {
+  match j_get(e, "user") {
+    Some(u) => j_js_string(j_get(u, "id")) == bot_id
+    None => bot_id == "undefined"
+  }
+}
+
 fn tg_addressed_to(msg : proto::Json, text : String, bot_id : String, username : String) -> Bool {
   let at = proto::ascii_lower("@" + username)
   let units = tg_utf16_units(text)
@@ -478,20 +470,11 @@ fn tg_addressed_to(msg : proto::Json, text : String, bot_id : String, username :
   for e in entities {
     let kind = j_str_or(e, "type")
     if kind == "mention" && proto::ascii_lower(tg_entity_text(units, e)) == at { return true }
-    if kind == "text_mention" {
-      match j_get(e, "user") {
-        Some(u) => if j_js_string(j_get(u, "id")) == bot_id { return true }
-        None => if "undefined" == bot_id { return true }
-      }
-    }
+    if kind == "text_mention" && tg_from_obj_check(e, bot_id) { return true }
     if kind == "bot_command" && proto::ascii_lower(tg_entity_text(units, e)).ends_with(at) { return true }
   }
   let from_id = match j_get(msg, "reply_to_message") {
-    Some(r) =>
-    match j_get(r, "from") {
-      Some(f) => j_js_string(j_get(f, "id"))
-      None => "undefined"
-    }
+    Some(r) => match j_get(r, "from") { Some(f) => j_js_string(j_get(f, "id")); None => "undefined" }
     None => "undefined"
   }
   from_id == bot_id
@@ -587,30 +570,30 @@ fn is_ascii_word(c : Int) -> Bool {
   (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
 }
 
+fn tg_scan_sp(raw : String, from : Int, want_sp : Bool) -> Int {
+  let n = raw.length()
+  let mut p = from
+  while p < n {
+    let (cp, step) = utf8_decode_one(raw, p)
+    if tg_is_js_space(cp) == want_sp { p = p + step } else { break }
+  }
+  p
+}
+
 fn tg_start_command(raw : String) -> Option[Option[String]] {
-  let u = tg_utf16_units(raw)
-  let head = tg_utf16_units("/start")
-  if u.length() < head.length() { return None }
-  for k in 0..<head.length() {
-    let c = u[k]
-    let cl = if c >= 65 && c <= 90 { c + 32 } else { c }
-    if cl != head[k] { return None }
-  }
-  let mut i = head.length()
-  if i < u.length() && u[i] == 64 && i + 1 < u.length() && is_ascii_word(u[i + 1]) {
+  let n = raw.length()
+  if n < 6 || proto::ascii_lower(raw.slice(0, 6)) != "/start" { return None }
+  let mut i = 6
+  if i < n && raw.code_unit_at(i) == 64 && i + 1 < n && is_ascii_word(raw.code_unit_at(i + 1)) {
     i = i + 1
-    while i < u.length() && is_ascii_word(u[i]) { i = i + 1 }
+    while i < n && is_ascii_word(raw.code_unit_at(i)) { i = i + 1 }
   }
-  let mut j = i
-  while j < u.length() && tg_is_js_space(u[j]) { j = j + 1 }
-  if j == u.length() { return Some(None) }
+  let j = tg_scan_sp(raw, i, true)
+  if j == n { return Some(None) }
   if j == i { return None }
-  let mut e = j
-  while e < u.length() && !tg_is_js_space(u[e]) { e = e + 1 }
-  let mut t = e
-  while t < u.length() && tg_is_js_space(u[t]) { t = t + 1 }
-  if t != u.length() { return None }
-  Some(Some(tg_utf16_text(tg_slice(u, j, e))))
+  let e = tg_scan_sp(raw, j, false)
+  if tg_scan_sp(raw, e, true) != n { return None }
+  Some(Some(raw.slice(j, e)))
 }
 
 fn tg_ascii_upper(s : String) -> String {
@@ -933,17 +916,16 @@ pub struct TgOption {
 fn tg_options_of(card : proto::Json) -> Array[TgOption] {
   let out : Array[TgOption] = []
   let items = proto::jarr(card, "options")
-  for i in 0..<items.length() {
+  let mut i = 0
+  while i < items.length() {
     let o = items[i]
-    let label = match j_get(o, "label") {
-      Some(v) => j_js_string(Some(v))
-      None => ""
-    }
-    let detail = match j_str(o, "detail") {
-      Some(d) => tg_trim(d)
-      None => ""
-    }
-    out.push(TgOption::{ i, label, detail, recommended: j_bool(o, "recommended") })
+    out.push(TgOption::{
+      i,
+      label: match j_get(o, "label") { Some(v) => j_js_string(Some(v)); None => "" },
+      detail: tg_trim(j_str_or(o, "detail")),
+      recommended: j_bool(o, "recommended"),
+    })
+    i = i + 1
   }
   out
 }
@@ -968,12 +950,15 @@ pub struct TgCard {
 
 pub fn tg_pick_keyboard(options : Array[TgPickOption], mask : Int, confirm : String) -> proto::Json {
   let rows : Array[proto::Json] = []
-  for i in 0..<options.length() {
+  let mut i = 0
+  while i < options.length() {
     let o = options[i]
     let on = (mask & (1 << i)) != 0
-    let pfx = if o.recommended { "r" } else { "m" }
-    let star = if o.recommended { TG_STAR } else { "" }
-    rows.push(tg_btn((if on { TG_BOX_ON } else { TG_BOX_OFF }) + tg_clip(o.label) + star, "sf:" + pfx + ":" + i.to_string() + ":" + (if on { "1" } else { "0" })))
+    rows.push(tg_btn(
+      (if on { TG_BOX_ON } else { TG_BOX_OFF }) + tg_clip(o.label) + (if o.recommended { TG_STAR } else { "" }),
+      "sf:" + (if o.recommended { "r:" } else { "m:" }) + i.to_string() + (if on { ":1" } else { ":0" }),
+    ))
+    i = i + 1
   }
   rows.push(tg_btn(confirm, "sf:ok"))
   proto::obj([("inline_keyboard", proto::Json::Arr(rows))])
@@ -1007,26 +992,23 @@ pub fn tg_format_card(
         for o in tg_numbered_options(c) {
           if o.printed { lines.push(o.line) }
         }
-        let rows : Array[proto::Json] = []
         if is_multiple {
           let picks : Array[TgPickOption] = []
-          for o in options {
-            picks.push(TgPickOption::{ label: o.label, recommended: o.recommended })
-          }
+          for o in options { picks.push(TgPickOption::{ label: o.label, recommended: o.recommended }) }
           return TgCard::{
             text: tg_join_nonempty([body, tg_join_strs(lines, "\n")]),
             keyboard: Some(tg_pick_keyboard(picks, 0, confirm)),
           }
-        } else {
-          for o in options {
-            if !o.recommended {
-              rows.push(tg_btn(tg_clip(o.label), "sf:" + o.i.to_string()))
-            }
+        }
+        let rows : Array[proto::Json] = []
+        for o in options {
+          if !o.recommended {
+            rows.push(tg_btn(tg_clip(o.label), "sf:" + o.i.to_string()))
           }
-          for o in options {
-            if o.recommended {
-              rows.push(tg_btn(tg_clip(o.label), "sf:" + o.i.to_string()))
-            }
+        }
+        for o in options {
+          if o.recommended {
+            rows.push(tg_btn(tg_clip(o.label), "sf:" + o.i.to_string()))
           }
         }
         return TgCard::{

@@ -435,7 +435,7 @@ test "builtin telegram parity: reply quote, names/titles, handle clear, and pass
     tgp_ck(host_connects::telegram_handle_of("tg-meta", "9001") == Some("@alice"), "handle recorded")
     tgp_ck(builtin_tg_handle_event(w, d, cfg, None, None, host_plugins::ConnectInbox::new(), r_in, pair_st, stop, e2).is_ok(), "e2 delivered")
     tgp_ck(host_connects::telegram_handle_of("tg-meta", "9001").is_none(), "empty senderHandle clears stale handle")
-    tgp_ck(builtin_tg_handle_event(w, d, cfg, None, None, cb_inbox, r_in, pair_st, stop, cb_ev).is_ok(), "passed callback returns Ok")
+    tgp_ck(builtin_tg_handle_event(w, d, cfg, None, None, cb_inbox, r_in, pair_st, stop, cb_ev) == Err(("delivery_dropped", "passed")), "passed callback returns delivery_dropped so Wasm skips edit/Sent toast")
     tgp_ck(!host_connects::telegram_was_answered("tg-meta", "-100", "500"), "passed callback did not claim answered")
     tgp_ck(cb_inbox.waiting().length() == 0, "passed callback did not clear keyboard")
     r_in.close()

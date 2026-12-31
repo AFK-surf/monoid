@@ -184,7 +184,7 @@ const turnsOver = (data: string, n: number) =>
 
 const said = (c: Call) => String(c.json?.text ?? "").replaceAll("\\", "");
 
-test("blackbox HTTP: /telegram verify, create (webhook), pairing, inbound, reply with file and card, 409 stop, offset resume", { skip, timeout: 90_000 }, async () => {
+async function runTelegramBlackbox(mode: "plugin-default" | "native-rollback"): Promise<void> {
   const bot = new FakeBot();
   await bot.start();
   const a = stationDir({
@@ -193,11 +193,11 @@ test("blackbox HTTP: /telegram verify, create (webhook), pairing, inbound, reply
   });
   mkdirSync(join(a.data, "mesh"), { recursive: true });
   writeFileSync(join(a.data, "mesh", "cloud.json"), JSON.stringify({ workspace: "ws_home", workspace_name: "Home", station: a.id, name: "box-tg", joined: [], peers: [], removed_at: null, rig: null }));
-  const out = join(a.data, "..", "tg-out");
+  const out = join(a.data, "..", `tg-out-${mode}`);
   mkdirSync(out, { recursive: true });
   const env: Record<string, string> = { PATH: binOf("tgreply"), FAKE_OUT: out, FAKE_STATION: "a", STILLFAIL_TELEGRAM_API_URL: bot.origin };
-  if (process.env.STILLFAIL_TELEGRAM_PLUGIN !== undefined) {
-    env.STILLFAIL_TELEGRAM_PLUGIN = process.env.STILLFAIL_TELEGRAM_PLUGIN;
+  if (mode === "native-rollback") {
+    env.STILLFAIL_TELEGRAM_PLUGIN = "0";
   }
 
   let station = await launch(a.data, a.app, env);
@@ -411,4 +411,12 @@ test("blackbox HTTP: /telegram verify, create (webhook), pairing, inbound, reply
     await station.kill();
     await bot.stop();
   }
+}
+
+test("blackbox HTTP: /telegram (default built-in plugin) verify, create (webhook), pairing, inbound, reply with file and card, 409 stop, offset resume", { skip, timeout: 90_000 }, async () => {
+  await runTelegramBlackbox("plugin-default");
+});
+
+test("blackbox HTTP: /telegram (STILLFAIL_TELEGRAM_PLUGIN=0 native rollback) verify, create (webhook), pairing, inbound, reply with file and card, 409 stop, offset resume", { skip, timeout: 90_000 }, async () => {
+  await runTelegramBlackbox("native-rollback");
 });
