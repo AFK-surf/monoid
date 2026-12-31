@@ -301,7 +301,7 @@ fn kept_profiles_stmt(db : sql::Sql, briefed : Bool, ranged : Bool, rows : Bool,
   // skip slot placeholders when `profile_item` is unverified so a failed upgrade or legacy handle falls back to source)
   " FROM station AS s LEFT JOIN profile_row r ON r.address=s.address AND r.key=?1 " +
   (if db.verified_tables.contains("profile_item") { "" } else { "AND r.rows <> '' " }) +
-  (if briefed { "LEFT JOIN station_part b ON b.address=s.address " } else { "" }) + "WHERE " +
+  (if briefed { "LEFT JOIN station_part b ON b.address=s.address AND b.brief IS NOT NULL AND b.brief_rev IS NOT NULL " } else { "" }) + "WHERE " +
   (if ranged { "s.address >= ?2 AND s.address < ?3 AND " } else { "" }) + "s.kind='overview' ORDER BY s.address"
 }
 
@@ -764,6 +764,7 @@ fn kept_stations_for_profiles(
     }
     None => None
   }
+  let empty_snap = empty_read_snapshot(db, is_ro)
   let cur = match taken {
     Some(c) => c
     None => {
@@ -885,7 +886,7 @@ fn kept_stations_for_profiles(
     }
   }
   let allowed_snap = cur.allowed_snap.unwrap_or([])
-  let empty_state = match prepare_empty_rows(db, rows, allowed_snap, memo, rows_texts, cold_profiles, whole, itemized, slim, empty_digest) {
+  let empty_state = match prepare_empty_rows(db, key, rows, allowed_snap, memo, rows_texts, cold_profiles, whole, itemized, empty_digest, empty_snap) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(st) => st
   }
@@ -1132,9 +1133,7 @@ fn kept_stations_for_profiles(
             m.rows.set(address, (k, items, digests))
           }
         }
-        for pair in committed_empty {
-          empty_row_mark_verified(db, pair.0, pair.1)
-        }
+        empty_rows_mark_committed(db, committed_empty, empty_snap, empty_state.dv)
       }
       _ => ()
     }

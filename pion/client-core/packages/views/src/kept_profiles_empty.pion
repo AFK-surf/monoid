@@ -1,8 +1,9 @@
 // Strict fail-closed guards for caching verified zero-profile stations in `profile_row` (`rows="[]"`, 0-DDL).
-// Tracks per-station verification in `db.row_caches` keyed by `store::station_overview_row_gen_sync(db, address)`
-// so unrelated station writes never invalidate cached empty stations, while raw SQL writes, rollbacks, reopens,
-// read-only handles, or newly added local fields (`machineProfileBindings`, `overview`, `listed`, `joined`) fail
-// closed and re-verify in one batched `json_each` query.
+// Tracks per-station verification in `db.row_caches` keyed by `(rollback_count, PRAGMA data_version)` and
+// `store::station_overview_row_gen_sync(db, address)` so unrelated station writes never invalidate cached empty
+// stations, while cross-connection commits, same-connection callback races, raw SQL writes, rollbacks, reopens,
+// read-only handles, `PROFILED_META` mismatches, or local `machineProfileBindings`/`overview`/`listed`/`joined`
+// fail closed and re-verify in one batched `json_each` query.
 
 import "base_codec"
 import "sql"
@@ -10,7 +11,13 @@ import "store"
 
 let EMPTY_PROFILE_VERIFIED_CACHE : String = "empty_profile_row_verified"
 let EMPTY_PROFILE_VERIFIED_MAX : Int = 512
+let EMPTY_DV_KEY : String = "\u{0}dv"
 let EMPTY_ROW_FORBIDDEN_KEYS : Array[String] = ["machineProfileBindings", "overview", "listed", "joined"]
+
+struct EmptyReadSnapshot {
+  db_guard : store::DbGuard
+  dv : Option[Int64]
+}
 
 struct EmptyRowsState {
   verified_now : Map[String, Int64]
@@ -18,24 +25,59 @@ struct EmptyRowsState {
   invalid_missing : Map[String, Bool]
   pending_deletes : Array[String]
   cold_ok_empty : Map[String, (String, String, Int64)]
+  dv : Option[Int64]
 }
 
-fn empty_verified_map(db : sql::Sql, create : Bool = false) -> Option[Map[String, (Option[Int64], String)]] {
+fn empty_read_guard(db : sql::Sql) -> store::DbGuard {
+  let g = store::DbGuard::new(["station", "station_profile", "station_overview_field", "station_overview_profiles"], require_trusted=false)
+  let _ = g.settle(db)
+  g
+}
+
+fn empty_data_version(db : sql::Sql) -> Option[Int64] {
   if db.is_closed() || db.is_read_only() { return None }
+  match db.all("PRAGMA data_version") {
+    sql::SqlResult::Ok(rs) if rs.length() == 1 =>
+    match sql::col_opt_int64(rs[0], 0) {
+      Some(v) if v >= 0L => Some(v)
+      _ => None
+    }
+    _ => None
+  }
+}
+
+fn empty_read_snapshot(db : sql::Sql, is_ro : Bool) -> EmptyReadSnapshot {
+  let db_guard = empty_read_guard(db)
+  let _ = is_ro
+  EmptyReadSnapshot::{ db_guard, dv: None }
+}
+
+fn empty_verified_map(db : sql::Sql, dv_opt : Option[Int64], create : Bool = false) -> Option[Map[String, (Option[Int64], String)]] {
+  if db.is_closed() || db.is_read_only() { return None }
+  let dv = match dv_opt { Some(v) if v >= 0L => v; _ => return None }
   let rb = db.soon_rollback_count()
   match db.row_caches.get(EMPTY_PROFILE_VERIFIED_CACHE) {
-    Some((cached_rb, m)) if cached_rb == rb => Some(m)
+    Some((cached_rb, m)) if cached_rb == rb => {
+      if m.get(EMPTY_DV_KEY) == Some((Some(dv), "")) {
+        return Some(m)
+      }
+      m.clear()
+      if !create { return None }
+      m.set(EMPTY_DV_KEY, (Some(dv), ""))
+      Some(m)
+    }
     _ => {
       if !create { return None }
       let m : Map[String, (Option[Int64], String)] = Map::new()
+      m.set(EMPTY_DV_KEY, (Some(dv), ""))
       db.row_caches.set(EMPTY_PROFILE_VERIFIED_CACHE, (rb, m))
       Some(m)
     }
   }
 }
 
-fn empty_row_is_verified(db : sql::Sql, address : String) -> Bool {
-  match empty_verified_map(db) {
+fn empty_row_is_verified(db : sql::Sql, address : String, dv_opt : Option[Int64]) -> Bool {
+  match empty_verified_map(db, dv_opt) {
     Some(m) =>
     match m.get(address) {
       Some((Some(g), _)) => store::station_overview_row_gen_sync(db, address) == g
@@ -45,23 +87,46 @@ fn empty_row_is_verified(db : sql::Sql, address : String) -> Bool {
   }
 }
 
-fn empty_row_mark_verified(db : sql::Sql, address : String, gen : Int64) -> Unit {
+fn empty_row_mark_verified(db : sql::Sql, address : String, gen : Int64, dv_opt : Option[Int64]) -> Unit {
   if db.is_closed() || db.is_read_only() { return }
+  let dv = match dv_opt { Some(v) if v >= 0L => v; _ => return }
   if store::station_overview_row_gen_sync(db, address) != gen { return }
-  match empty_verified_map(db, create=true) {
+  match empty_verified_map(db, Some(dv), create=true) {
     Some(m) => {
-      if m.length() >= EMPTY_PROFILE_VERIFIED_MAX && m.get(address).is_none() { m.clear() }
+      if m.length() >= EMPTY_PROFILE_VERIFIED_MAX && m.get(address).is_none() {
+        m.clear()
+        m.set(EMPTY_DV_KEY, (Some(dv), ""))
+      }
       m.set(address, (Some(gen), ""))
     }
     None => ()
   }
 }
 
-fn empty_row_forget(db : sql::Sql, address : String) -> Unit {
-  match empty_verified_map(db) {
-    Some(m) => m.remove(address)
-    None => ()
+fn empty_rows_mark_committed(db : sql::Sql, committed : Array[(String, Int64)], snap : EmptyReadSnapshot, dv_opt : Option[Int64]) -> Unit {
+  if committed.length() == 0 || !snap.db_guard.is_current(db) { return }
+  let dv = match dv_opt { Some(v) if empty_data_version(db) == Some(v) => v; _ => return }
+  for pair in committed {
+    empty_row_mark_verified(db, pair.0, pair.1, Some(dv))
   }
+}
+
+fn empty_row_forget(db : sql::Sql, address : String) -> Unit {
+  if db.is_closed() || db.is_read_only() { return }
+  let rb = db.soon_rollback_count()
+  match db.row_caches.get(EMPTY_PROFILE_VERIFIED_CACHE) {
+    Some((cached_rb, m)) if cached_rb == rb => m.remove(address)
+    _ => ()
+  }
+}
+
+fn profiled_meta_matches(ov_doc : base_codec::Json, meta_doc : base_codec::Json) -> Bool {
+  for k in PROFILED_META {
+    let ov_v = base_codec::json_get(ov_doc, k).unwrap_or(base_codec::Json::Null)
+    let m_v = base_codec::json_get(meta_doc, k).unwrap_or(base_codec::Json::Null)
+    if !base_codec::json_eq(ov_v, m_v) { return false }
+  }
+  true
 }
 
 fn can_cache_empty_profile_row(
@@ -70,12 +135,22 @@ fn can_cache_empty_profile_row(
   merged_ov : String,
   cold_profiles : Option[String],
   has_stray_sp : Bool,
+  meta_opt : Option[Option[String]] = None,
 ) -> Bool {
   if has_stray_sp || !(rev is base_codec::Json::Num(_, _)) { return false }
   let raw = match profiled_opt { Some(s) => s; None => return false }
   let raw_doc = match base_codec::json_parse_strict(raw) {
     base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs)
     _ => return false
+  }
+  let meta_doc = match meta_opt {
+    None => raw_doc
+    Some(Some(ms)) =>
+    match base_codec::json_parse_strict(ms) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs)
+      _ => return false
+    }
+    Some(None) => return false
   }
   let profiled_ok = match (cold_profiles, base_codec::json_get(raw_doc, "profiles")) {
     (Some("[]"), Some(base_codec::Json::Num(n, repr))) => n == 0.0 && (repr == "" || repr == "0")
@@ -88,6 +163,7 @@ fn can_cache_empty_profile_row(
       for k in EMPTY_ROW_FORBIDDEN_KEYS {
         if base_codec::json_get(ov_doc, k).is_some() { return false }
       }
+      if !profiled_meta_matches(ov_doc, meta_doc) { return false }
       match base_codec::json_get(ov_doc, "profiles") {
         Some(base_codec::Json::Arr(xs)) => xs.length() == 0 && extract_overview_profiles_mpv(ov_doc).length() == 0
         _ => false
@@ -121,6 +197,7 @@ fn stray_station_profiles_batch(db : sql::Sql, addrs : Array[String]) -> sql::Sq
 
 fn prepare_empty_rows(
   db : sql::Sql,
+  key : String,
   rows : Array[Array[base_codec::Json]],
   allowed_snap : Array[Bool],
   memo : Option[ProfilePartsMemo],
@@ -128,8 +205,8 @@ fn prepare_empty_rows(
   cold_profiles : Map[String, String],
   whole : Map[String, String],
   itemized : Map[String, ItemRows],
-  slim : Bool,
   empty_digest : String,
+  snap : EmptyReadSnapshot,
 ) -> sql::SqlResult[EmptyRowsState] {
   let verified_now : Map[String, Int64] = Map::new()
   let invalid_ov : Map[String, String] = Map::new()
@@ -141,6 +218,18 @@ fn prepare_empty_rows(
   let existing_digest : Map[String, Option[String]] = Map::new()
   let existing_gen : Map[String, Int64] = Map::new()
   let cold_non_slim : Array[String] = []
+  let snap_ok = snap.db_guard.is_current(db)
+  let mut dv_fetched = false
+  let mut dv_now : Option[Int64] = snap.dv
+  let read_dv = fn() -> Option[Int64] {
+    if !dv_fetched {
+      dv_fetched = true
+      if dv_now.is_none() && !db.is_read_only() && !db.is_closed() {
+        dv_now = empty_data_version(db)
+      }
+    }
+    dv_now
+  }
 
   for i in 0..<rows.length() {
     let r = rows[i]
@@ -152,7 +241,8 @@ fn prepare_empty_rows(
       let rows_text = match memo { Some(_) => rows_texts.get(address); None => sql::col_opt_text(r, 3) }
       let is_empty_row = digest_opt == Some(empty_digest) || rows_text == Some("[]")
       if !is_empty_row { continue }
-      if empty_row_is_verified(db, address) {
+      let dv = read_dv()
+      if empty_row_is_verified(db, address, dv) {
         verified_now.set(address, store::station_overview_row_gen_sync(db, address))
       } else {
         existing_gen.set(address, store::station_overview_row_gen_sync(db, address))
@@ -162,7 +252,7 @@ fn prepare_empty_rows(
       }
       continue
     }
-    if db.is_read_only() || itemized.contains(address) || slim_profiled(r, cold_profiles.get(address)).is_some() { continue }
+    if !snap_ok || db.is_read_only() || itemized.contains(address) || slim_profiled(r, cold_profiles.get(address)).is_some() { continue }
     let read_part = match whole.get(address) {
       Some(t) => Some(t)
       None => match sql::col_opt_text(r, 2) {
@@ -181,6 +271,8 @@ fn prepare_empty_rows(
     }
   }
 
+  if cold_ok_empty.length() > 0 { let _ = read_dv() }
+
   if cold_non_slim.length() > 0 {
     match stray_station_profiles_batch(db, cold_non_slim) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -191,25 +283,30 @@ fn prepare_empty_rows(
   }
 
   if unverified_existing.length() > 0 {
+    let reverify_guard = empty_read_guard(db)
+    let reverify_dv = read_dv()
+    let can_slim = store::has_overview_profiles(db) && db.verified_tables.contains("station_profile")
     let sp_expr = if db.verified_tables.contains("station_profile") {
       "EXISTS (SELECT 1 FROM station_profile sp WHERE sp.address = j.value)"
     } else { "0" }
-    let fetched : Map[String, (String, Option[String], Option[String], Option[Int64], Bool)] = Map::new()
+    let fetched : Map[String, (String, Option[String], Option[String], Option[Int64], Bool, Option[String])] = Map::new()
     let slim_addrs : Array[String] = []
     match db.query_each(
-      "SELECT s.address, s.json, " + store::overview_fields_json_sql(db) + ", p.profiled, p.profiled_rev, " + sp_expr +
-      " FROM json_each(?1) j JOIN station s ON s.address = j.value AND s.kind = 'overview' LEFT JOIN station_part_profiles p ON p.address = j.value",
-      [addresses_json_param(unverified_existing)],
+      "SELECT s.address, s.json, " + store::overview_fields_json_sql(db) + ", p.profiled, p.profiled_rev, " + sp_expr + ", r.meta" +
+      " FROM json_each(?1) j JOIN station s ON s.address = j.value AND s.kind = 'overview'" +
+      " LEFT JOIN station_part_profiles p ON p.address = j.value" +
+      " LEFT JOIN profile_row r ON r.address = j.value AND r.key = ?2",
+      [addresses_json_param(unverified_existing), sql::SqlParam::Text(key)],
       fn(r : sql::SqlRow) -> Bool {
         let a = r.col_text(0)
         let prof_opt = r.col_opt_text(3)
-        if slim {
+        if can_slim {
           match prof_opt {
             Some(p) if store::overview_profiles_marker(p).is_some() => slim_addrs.push(a)
             _ => ()
           }
         }
-        fetched.set(a, (r.col_text(1), r.col_opt_text(2), prof_opt, r.col_opt_int64(4), r.col_int(5) != 0))
+        fetched.set(a, (r.col_text(1), r.col_opt_text(2), prof_opt, r.col_opt_int64(4), r.col_int(5) != 0, r.col_opt_text(6)))
         true
       },
     ) {
@@ -220,6 +317,10 @@ fn prepare_empty_rows(
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(m) => m
     }
+    let can_stamp = !db.is_read_only() && reverify_guard.is_current(db) && match reverify_dv {
+      Some(v) => empty_data_version(db) == Some(v)
+      None => false
+    }
     for a in unverified_existing {
       match fetched.get(a) {
         None => {
@@ -228,16 +329,16 @@ fn prepare_empty_rows(
           empty_row_forget(db, a)
           match memo { Some(m) => m.rows.remove(a); None => () }
         }
-        Some((sj, fields_opt, prof_opt, p_rev_opt, has_stray)) => {
+        Some((sj, fields_opt, prof_opt, p_rev_opt, has_stray, r_meta_opt)) => {
           let cp = slim_cp.get(a)
           let merged_ov = store::merge_overview_profiles_json(store::merge_overview_fields_json(sj, fields_opt), cp)
           let rev_json = match p_rev_opt { Some(n) => base_codec::json_int64(n); None => base_codec::Json::Null }
           let rev_matches = p_rev_opt.is_some() && existing_rev.get(a) == Some(p_rev_opt)
-          if rev_matches && can_cache_empty_profile_row(prof_opt, rev_json, merged_ov, cp, has_stray) {
+          if rev_matches && can_cache_empty_profile_row(prof_opt, rev_json, merged_ov, cp, has_stray, meta_opt=Some(r_meta_opt)) {
             let g = existing_gen.get(a).unwrap_or(0L)
             verified_now.set(a, g)
-            if existing_digest.get(a) == Some(Some(empty_digest)) && !db.is_read_only() {
-              empty_row_mark_verified(db, a, g)
+            if existing_digest.get(a) == Some(Some(empty_digest)) && can_stamp {
+              empty_row_mark_verified(db, a, g, reverify_dv)
             }
           } else {
             invalid_ov.set(a, merged_ov)
@@ -250,5 +351,5 @@ fn prepare_empty_rows(
     }
   }
 
-  sql::SqlResult::Ok(EmptyRowsState::{ verified_now, invalid_ov, invalid_missing, pending_deletes, cold_ok_empty })
+  sql::SqlResult::Ok(EmptyRowsState::{ verified_now, invalid_ov, invalid_missing, pending_deletes, cold_ok_empty, dv: dv_now })
 }

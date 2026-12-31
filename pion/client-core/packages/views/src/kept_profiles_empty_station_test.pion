@@ -47,6 +47,19 @@ fn kpe_seed_workspace(db : sql::Sql, ws : String, stations_json : String) -> Uni
     params=[base_codec::json_str(ws), base_codec::json_str("{\"id\":\"" + ws + "\",\"stations\":" + stations_json + "}")])
 }
 
+fn kpe_seed_slim(db : sql::Sql, address : String, n : Int, rev : Int = 1) -> Unit {
+  let ov_json = "{\"id\":\"" + address + "\",\"name\":\"" + address + "\",\"online\":true,\"sharing\":true,\"profiles\":" + n.to_string() + "}"
+  let brief_json = "{\"id\":\"" + address + "\",\"name\":\"" + address + "\",\"online\":true}"
+  let profiled_json = "{\"sharing\":true,\"profiles\":" + n.to_string() + "}"
+  pic_run(db, "INSERT OR REPLACE INTO station(address,kind,json,made) VALUES (?,'overview',?,2)",
+    params=[base_codec::json_str(address), base_codec::json_str(ov_json)])
+  pic_run(db, "INSERT OR REPLACE INTO station_part(address,part,part_rev,brief,brief_rev) VALUES (?,'{}',?,?,?)",
+    params=[base_codec::json_str(address), base_codec::json_int(rev), base_codec::json_str(brief_json), base_codec::json_int(rev)])
+  pic_run(db, "INSERT OR REPLACE INTO station_part_profiles(address,profiles_rev,profiled,profiled_rev) VALUES (?,?,?,?)",
+    params=[base_codec::json_str(address), base_codec::json_int(rev), base_codec::json_str(profiled_json), base_codec::json_int(rev)])
+  pic_run(db, "DELETE FROM station_profile WHERE address=?", params=[base_codec::json_str(address)])
+}
+
 fn kpe_seed_nonslim(db : sql::Sql, address : String, id : String, ov_json : String, brief_json : String) -> Unit {
   pic_run(db, "INSERT OR REPLACE INTO station(address,kind,json,confirmed,made) VALUES (?,'overview',?,1,NULL)",
     params=[base_codec::json_str(address), base_codec::json_str(ov_json)])
@@ -140,7 +153,7 @@ test "kept_profiles empty station: caches slim 0 and non-slim [] and warms memo 
   let db = pic_open(sh, "kpe-cache")
   let a_slim = "ws/slim0"
   let a_ns = "ws/ns0"
-  pic_seed_station(db, a_slim, 0, rev=3)
+  kpe_seed_slim(db, a_slim, 0, rev=3)
   let ov_ns = "{\"id\":\"ns0\",\"name\":\"NS0\",\"online\":true,\"sharing\":false,\"profiles\":[]}"
   let br_ns = "{\"id\":\"ns0\",\"name\":\"NS0\",\"online\":true}"
   kpe_seed_nonslim(db, a_ns, "ns0", ov_ns, br_ns)
@@ -220,7 +233,7 @@ test "kept_profiles empty station: negative boundaries stay uncached and read-on
   // 5. Unverified integer 0 on non-split station (made=NULL)
   kpe_seed_nonslim(db, "ws/int0", "int0", "{\"id\":\"int0\",\"name\":\"Int0\",\"online\":true,\"profiles\":0}", "{\"id\":\"int0\",\"name\":\"Int0\",\"online\":true}")
   // 6. Slim profiles:0 with stray row in station_profile (count mismatch)
-  pic_seed_station(db, "ws/stray", 0, rev=1)
+  kpe_seed_slim(db, "ws/stray", 0, rev=1)
   pic_run(db, "INSERT INTO station_profile(address,ord,json) VALUES ('ws/stray',0,'{\"id\":\"s0\",\"name\":\"S0\"}')")
   pic_run(db, "UPDATE station_part_profiles SET profiled='{\"profiles\":0,\"sharing\":true}', profiled_rev=2 WHERE address='ws/stray'")
   // 7. Non-slim profiles:[] with stray row in station_profile
@@ -234,7 +247,7 @@ test "kept_profiles empty station: negative boundaries stay uncached and read-on
   kpe_seed_nonslim(db, "ws/norev", "norev", "{\"id\":\"norev\",\"name\":\"NoRev\",\"online\":true,\"profiles\":[]}", "{\"id\":\"norev\",\"name\":\"NoRev\",\"online\":true}")
   pic_run(db, "UPDATE station_part_profiles SET profiled_rev=NULL WHERE address='ws/norev'")
   // 10. Valid slim 0 control + valid non-slim control
-  pic_seed_station(db, "ws/ok0", 0, rev=1)
+  kpe_seed_slim(db, "ws/ok0", 0, rev=1)
   kpe_seed_nonslim(db, "ws/okns", "okns", "{\"id\":\"okns\",\"name\":\"OkNs\",\"online\":true,\"profiles\":[]}", "{\"id\":\"okns\",\"name\":\"OkNs\",\"online\":true}")
 
   kpe_seed_workspace(db, "ws", "[" +
@@ -442,7 +455,7 @@ test "kept_profiles empty station: trigger invalidation on 0->1, 1->0, metadata 
   let db = pic_open(sh, "kpe-trig")
   let a_s = "ws/tslim"
   let a_n = "ws/tnon"
-  pic_seed_station(db, a_s, 0, rev=1)
+  kpe_seed_slim(db, a_s, 0, rev=1)
   kpe_seed_nonslim(db, a_n, "tnon", "{\"id\":\"tnon\",\"name\":\"TNon\",\"online\":true,\"sharing\":true,\"profiles\":[]}", "{\"id\":\"tnon\",\"name\":\"TNon\",\"online\":true}")
   kpe_seed_workspace(db, "ws", "[{\"id\":\"tslim\",\"name\":\"TSlim\"},{\"id\":\"tnon\",\"name\":\"TNon\"}]")
 
@@ -457,7 +470,7 @@ test "kept_profiles empty station: trigger invalidation on 0->1, 1->0, metadata 
   kpe_must(kpe_find_items(r_s1, a_s).length() == 1, "slim 0->1 immediately visible")
 
   // 2. Slim 1 -> 0
-  pic_seed_station(db, a_s, 0, rev=3)
+  kpe_seed_slim(db, a_s, 0, rev=3)
   kpe_must(pic_int(db, "SELECT count(*) FROM profile_row WHERE address=?", params=[base_codec::json_str(a_s)]) == 0, "slim 1->0 dropped profile_row")
   let r_s0 = kpe_parts(db, "ws", true, Some(memo))
   kpe_must(kpe_find_items(r_s0, a_s).length() == 0, "slim 1->0 immediately empty")
@@ -494,7 +507,8 @@ test "kept_profiles empty station: allow_station=false, missing brief, and unrel
   let db = pic_open(sh, "kpe-iso")
   kpe_seed_nonslim(db, "ws/a", "a", "{\"id\":\"a\",\"name\":\"A\",\"online\":true,\"profiles\":[]}", "{\"id\":\"a\",\"name\":\"A\",\"online\":true}")
   kpe_seed_nonslim(db, "ws/b", "b", "{\"id\":\"b\",\"name\":\"B\",\"online\":true,\"profiles\":[]}", "{\"id\":\"b\",\"name\":\"B\",\"online\":true}")
-  pic_seed_station(db, "ws/pop", 1, rev=1)
+  kpe_seed_slim(db, "ws/pop", 1, rev=1)
+  pic_run(db, "INSERT INTO station_profile(address,ord,pid,json) VALUES ('ws/pop',0,'ws/pop-p0',?)", params=[base_codec::json_str(pic_profile_json("ws/pop", 0, 1))])
   kpe_seed_nonslim(db, "ws/denied", "denied", "{\"id\":\"denied\",\"name\":\"Denied\",\"online\":true,\"profiles\":[]}", "{\"id\":\"denied\",\"name\":\"Denied\",\"online\":true}")
   kpe_seed_nonslim(db, "ws/nobrief", "nobrief", "{\"id\":\"nobrief\",\"name\":\"NoBrief\",\"online\":true,\"profiles\":[]}", "{\"id\":\"nobrief\",\"name\":\"NoBrief\",\"online\":true}")
   pic_run(db, "UPDATE station_part SET brief=NULL, brief_rev=NULL WHERE address='ws/nobrief'")
@@ -539,6 +553,100 @@ test "kept_profiles empty station: allow_station=false, missing brief, and unrel
     }
   }
   kpe_must(rev_n == 1 && rev_param == "[\"ws/b\"]", "only ws/b re-verified, got n=" + rev_n.to_string() + " params=" + rev_param)
+  sh.dispose()
+}
+
+test "kept_profiles empty station: brief half-NULL, unverified station_part slim reverify, PROFILED_META mismatch, race, and rollback" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("kpe-r3")
+  let db = pic_open(sh, "kpe-r3")
+
+  // 1. Brief half-NULL (both shapes) with opposite online in stale brief vs fresh station.json
+  kpe_seed_nonslim(db, "ws/hb1", "hb1", "{\"id\":\"hb1\",\"name\":\"HB1\",\"online\":true,\"profiles\":[]}", "{\"id\":\"hb1\",\"name\":\"HB1\",\"online\":false}")
+  pic_run(db, "UPDATE station_part SET brief_rev=NULL WHERE address='ws/hb1'")
+  kpe_seed_nonslim(db, "ws/hb2", "hb2", "{\"id\":\"hb2\",\"name\":\"HB2\",\"online\":true,\"profiles\":[]}", "{\"id\":\"hb2\",\"name\":\"HB2\",\"online\":false}")
+  pic_run(db, "UPDATE station_part SET brief=NULL, brief_rev=2 WHERE address='ws/hb2'")
+  // 2. Main row sharing mismatch against station_part_profiles.profiled (pic_seed_station omits sharing in main row)
+  pic_seed_station(db, "ws/shm", 0, rev=1)
+  // 3. Valid slim 0 for unverified station_part warm reverify
+  kpe_seed_slim(db, "ws/slimu", 0, rev=1)
+  // 4. station_overview_field cold insert machineLogins and cold delete mesh (both in OVERVIEW_OVERLAY_FIELDS and PROFILED_META)
+  kpe_seed_nonslim(db, "ws/ovf_ml", "ovf_ml", "{\"id\":\"ovf_ml\",\"name\":\"OvfMl\",\"online\":true,\"sharing\":true,\"profiles\":[]}", "{\"id\":\"ovf_ml\",\"name\":\"OvfMl\",\"online\":true}")
+  pic_run(db, "INSERT OR REPLACE INTO station_overview_field(address,field,present,json) VALUES ('ws/ovf_ml','machineLogins',1,'[{\"runtime\":\"claude\",\"loggedIn\":true}]')")
+  kpe_seed_nonslim(db, "ws/ovf_sh", "ovf_sh", "{\"id\":\"ovf_sh\",\"name\":\"OvfSh\",\"online\":true,\"sharing\":true,\"mesh\":{\"enabled\":true},\"profiles\":[]}", "{\"id\":\"ovf_sh\",\"name\":\"OvfSh\",\"online\":true}")
+  pic_run(db, "INSERT OR REPLACE INTO station_overview_field(address,field,present,json) VALUES ('ws/ovf_sh','mesh',0,NULL)")
+  // 5. Clean stations mutated post-cache via station_overview_field
+  kpe_seed_nonslim(db, "ws/late_ml", "late_ml", "{\"id\":\"late_ml\",\"name\":\"LateMl\",\"online\":true,\"sharing\":true,\"profiles\":[]}", "{\"id\":\"late_ml\",\"name\":\"LateMl\",\"online\":true}")
+  kpe_seed_nonslim(db, "ws/late_sh", "late_sh", "{\"id\":\"late_sh\",\"name\":\"LateSh\",\"online\":true,\"sharing\":true,\"mesh\":{\"enabled\":true},\"profiles\":[]}", "{\"id\":\"late_sh\",\"name\":\"LateSh\",\"online\":true}")
+  kpe_seed_workspace(db, "ws", "[" +
+    "{\"id\":\"hb1\",\"name\":\"HB1\"},{\"id\":\"hb2\",\"name\":\"HB2\"},{\"id\":\"shm\",\"name\":\"SHM\"},{\"id\":\"slimu\",\"name\":\"SlimU\"}," +
+    "{\"id\":\"ovf_ml\",\"name\":\"OvfMl\"},{\"id\":\"ovf_sh\",\"name\":\"OvfSh\"},{\"id\":\"late_ml\",\"name\":\"LateMl\"},{\"id\":\"late_sh\",\"name\":\"LateSh\"}" +
+    "]")
+
+  let memo = ProfilePartsMemo::new()
+  let p1 = kpe_parts(db, "ws", true, Some(memo))
+  kpe_must(kpe_opt_json(kpe_find_doc(p1, "ws/hb1"), "online") == Some("true"), "half-NULL brief!=NULL/rev=NULL uses fresh online")
+  kpe_must(kpe_opt_json(kpe_find_doc(p1, "ws/hb2"), "online") == Some("true"), "half-NULL brief=NULL/rev!=NULL uses fresh online")
+  kpe_must(kpe_opt_json(kpe_find_doc(p1, "ws/ovf_ml"), "machineLogins") == Some("[{\"runtime\":\"claude\",\"loggedIn\":true}]"), "cold ovf machineLogins preserved")
+  kpe_must(kpe_opt_json(kpe_find_doc(p1, "ws/ovf_sh"), "mesh").is_none(), "cold ovf deleted mesh preserved")
+  let cached = pic_texts(db, "SELECT address FROM profile_row ORDER BY address")
+  kpe_must(cached.join(",") == "ws/hb1,ws/hb2,ws/late_ml,ws/late_sh,ws/slimu", "mismatched shm/ovf_ml/ovf_sh stayed uncached, got: " + cached.join(","))
+
+  // Warm pass keeps half-NULL stations accurate
+  let p2 = kpe_parts(db, "ws", true, Some(memo))
+  kpe_must(kpe_opt_json(kpe_find_doc(p2, "ws/hb1"), "online") == Some("true"), "warm half-NULL hb1 fresh online")
+  kpe_must(kpe_opt_json(kpe_find_doc(p2, "ws/hb2"), "online") == Some("true"), "warm half-NULL hb2 fresh online")
+
+  // Post-cache station_overview_field insert machineLogins and delete mesh invalidate cached rows
+  pic_run(db, "INSERT OR REPLACE INTO station_overview_field(address,field,present,json) VALUES ('ws/late_ml','machineLogins',1,'[{\"runtime\":\"codex\",\"loggedIn\":true}]')")
+  pic_run(db, "INSERT OR REPLACE INTO station_overview_field(address,field,present,json) VALUES ('ws/late_sh','mesh',0,NULL)")
+  let p3 = kpe_parts(db, "ws", true, Some(memo))
+  kpe_must(kpe_opt_json(kpe_find_doc(p3, "ws/late_ml"), "machineLogins") == Some("[{\"runtime\":\"codex\",\"loggedIn\":true}]"), "warm ovf insert machineLogins visible")
+  kpe_must(kpe_opt_json(kpe_find_doc(p3, "ws/late_sh"), "mesh").is_none(), "warm ovf delete mesh visible")
+  kpe_must(pic_int(db, "SELECT count(*) FROM profile_row WHERE address IN ('ws/late_ml','ws/late_sh')") == 0, "post-cache ovf mutations deleted profile_row")
+
+  // Removing station_part from verified_tables + clearing row_caches: slim 0 warm reverify still restores station_profile
+  db.verified_tables.remove("station_part")
+  db.row_caches.clear()
+  let from_u = sh.ran.length()
+  let pu = kpe_parts(db, "ws", true, Some(ProfilePartsMemo::new()))
+  kpe_must(pic_ran(sh, from_u, "FROM station_part_profiles p WHERE p.address IN") >= 1, "unverified station_part slim reverify still ran slim_profiles_batch")
+  kpe_must(kpe_opt_json(kpe_find_doc(pu, "ws/slimu"), "profiles") == Some("[]"), "unverified station_part kept slim 0 profiles=[]")
+  kpe_must(pic_int(db, "SELECT count(*) FROM profile_row WHERE address='ws/slimu'") == 1, "unverified station_part retained valid slim 0 profile_row")
+  db.verified_tables.set("station_part", true)
+
+  // Single-connection allow_station callback mutating station mid-call must refuse to stamp verification
+  kpe_seed_nonslim(db, "ws/race", "race", "{\"id\":\"race\",\"name\":\"Race\",\"online\":true,\"profiles\":[]}", "{\"id\":\"race\",\"name\":\"Race\",\"online\":true}")
+  kpe_seed_workspace(db, "ws", "[{\"id\":\"race\",\"name\":\"Race\"}]")
+  let raced = [false]
+  let race_allow = fn(addr : String) -> Bool {
+    if addr == "ws/race" && !raced[0] {
+      raced[0] = true
+      pic_run(db, "UPDATE station SET json=? WHERE address='ws/race'",
+        params=[base_codec::json_str("{\"id\":\"race\",\"name\":\"Race\",\"online\":true,\"profiles\":[],\"machineLogins\":[{\"runtime\":\"claude\",\"loggedIn\":true}],\"machineProfileBindings\":[{\"runtime\":\"claude\"}]}")])
+    }
+    true
+  }
+  let memo_race = ProfilePartsMemo::new()
+  let _ = kpe_parts(db, "ws", true, Some(memo_race), allow_station=Some(race_allow))
+  kpe_must(raced[0], "allow_station race injected")
+  let p_after_race = kpe_parts(db, "ws", true, Some(memo_race))
+  kpe_must(kpe_opt_json(kpe_find_doc(p_after_race, "ws/race"), "machineProfileBindings") == Some("[{\"runtime\":\"claude\"}]"), "race mutation visible on next read")
+  kpe_must(pic_int(db, "SELECT count(*) FROM profile_row WHERE address='ws/race'") == 0, "race did not leave stale cached empty row")
+
+  // ROLLBACK after caching while reusing original memo stays consistent
+  kpe_seed_nonslim(db, "ws/rb", "rb", "{\"id\":\"rb\",\"name\":\"RB\",\"online\":true,\"profiles\":[]}", "{\"id\":\"rb\",\"name\":\"RB\",\"online\":true}")
+  kpe_seed_workspace(db, "ws", "[{\"id\":\"rb\",\"name\":\"RB\"}]")
+  let memo_rb = ProfilePartsMemo::new()
+  let _ = kpe_parts(db, "ws", true, Some(memo_rb))
+  kpe_must(pic_int(db, "SELECT count(*) FROM profile_row WHERE address='ws/rb'") == 1, "rb cached before rollback")
+  let _ = pic_ok(db.exec("BEGIN"))
+  pic_run(db, "UPDATE station SET json=? WHERE address='ws/rb'",
+    params=[base_codec::json_str("{\"id\":\"rb\",\"name\":\"RB\",\"online\":true,\"profiles\":[],\"listed\":false}")])
+  let _ = pic_ok(db.exec("ROLLBACK"))
+  let p_rb = kpe_parts(db, "ws", true, Some(memo_rb))
+  kpe_must(kpe_opt_json(kpe_find_doc(p_rb, "ws/rb"), "profiles") == Some("[]"), "post-rollback empty row consistent")
+  kpe_must(kpe_opt_json(kpe_find_doc(p_rb, "ws/rb"), "listed").is_none(), "post-rollback discarded listed:false")
   sh.dispose()
 }
 

@@ -444,6 +444,70 @@ test "slim profiles part: a part kept slim of explicit empty profiles caches pro
   sh.dispose()
 }
 
+test "slim profiles part: dual-connection data_version invalidation and brief half-NULL with present::logins_offered" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let path = wci_tmpdir() + "/spp-dv-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  sqlite_shell::seed_empty_account_file(path)
+  sh.keep_wal_file("spp-dv-a", path)
+  sh.keep_wal_file("spp-dv-b", path)
+  let conn_a = pcb_ok(store::open_account_db(sh.sh, "spp-dv-a")).db
+  let conn_b = pcb_ok(store::open_account_db(sh.sh, "spp-dv-b")).db
+  mt_exec(conn_a, "PRAGMA page_size=4096; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL")
+
+  let ov_v1 = "{\"id\":\"m\",\"name\":\"M\",\"online\":true,\"sharing\":true,\"profiles\":[],\"machineLogins\":[{\"runtime\":\"claude\",\"plan\":\"max\",\"installed\":true,\"loggedIn\":true,\"usable\":true}]}"
+  let br_v1 = "{\"id\":\"m\",\"name\":\"M\",\"online\":true}"
+  mt_run(conn_a, "INSERT OR REPLACE INTO station(address,kind,json,confirmed,made) VALUES ('ws/m','overview',?,1,NULL)", params=[base_codec::json_str(ov_v1)])
+  mt_run(conn_a, "INSERT OR REPLACE INTO station_part(address,part,part_rev,brief,brief_rev) VALUES ('ws/m','{}',1,?,1)", params=[base_codec::json_str(br_v1)])
+  // Brief half-NULL stations with stale online=false vs fresh station.json online=true
+  let ov_hb1 = "{\"id\":\"hb1\",\"name\":\"HB1\",\"online\":true,\"sharing\":true,\"profiles\":[],\"machineLogins\":[{\"runtime\":\"codex\",\"plan\":\"pro\",\"installed\":true,\"loggedIn\":true,\"usable\":true}]}"
+  let ov_hb2 = "{\"id\":\"hb2\",\"name\":\"HB2\",\"online\":true,\"sharing\":true,\"profiles\":[],\"machineLogins\":[{\"runtime\":\"gemini\",\"installed\":true,\"loggedIn\":true,\"usable\":true}]}"
+  mt_run(conn_a, "INSERT OR REPLACE INTO station(address,kind,json,confirmed,made) VALUES ('ws/hb1','overview',?,1,NULL)", params=[base_codec::json_str(ov_hb1)])
+  mt_run(conn_a, "INSERT OR REPLACE INTO station_part(address,part,part_rev,brief,brief_rev) VALUES ('ws/hb1','{}',1,'{\"id\":\"hb1\",\"name\":\"HB1\",\"online\":false}',NULL)")
+  mt_run(conn_a, "INSERT OR REPLACE INTO station(address,kind,json,confirmed,made) VALUES ('ws/hb2','overview',?,1,NULL)", params=[base_codec::json_str(ov_hb2)])
+  mt_run(conn_a, "INSERT OR REPLACE INTO station_part(address,part,part_rev,brief,brief_rev) VALUES ('ws/hb2','{}',1,NULL,2)")
+  mt_run(conn_a, "INSERT OR REPLACE INTO workspace(id,json,confirmed) VALUES ('ws','{\"id\":\"ws\",\"stations\":[{\"id\":\"m\",\"name\":\"M\"},{\"id\":\"hb1\",\"name\":\"HB1\"},{\"id\":\"hb2\",\"name\":\"HB2\"}]}',1)")
+
+  let served = fn(_ : String) -> Bool { true }
+  let deco = fn(p : base_codec::Json) -> base_codec::Json { p }
+  let proj_offered = fn(db : sql::Sql) -> Map[String, Bool] {
+    let j = pcb_ok(views::project_profiles(db, "ws", served, lang="en", decorate=Some(deco), keep_rows=true, offered_logins=Some(present::logins_offered)))
+    let out : Map[String, Bool] = Map::new()
+    match base_codec::json_get(j, "machineLogins") {
+      Some(base_codec::Json::Arr(xs)) => {
+        for x in xs {
+          let st = match base_codec::json_get(x, "station") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+          match base_codec::json_get(x, "logins") {
+            Some(base_codec::Json::Arr(ls)) if ls.length() > 0 => {
+              let off = match base_codec::json_get(ls[0], "offered") { Some(base_codec::Json::Bool(b)) => b; _ => false }
+              out.set(st, off)
+            }
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    out
+  }
+  let before = proj_offered(conn_a)
+  spp_must(before.get("ws/m") == Some(true), "conn_a initially offers ws/m login")
+  spp_must(before.get("ws/hb1") == Some(true) && before.get("ws/hb2") == Some(true), "half-NULL stations keep fresh online=true and offer logins")
+  spp_must(mt_rows(conn_a, "SELECT address FROM profile_row WHERE address='ws/m'").length() == 1, "conn_a cached ws/m empty row")
+
+  // Connection B commits machineProfileBindings on ws/m (offered must become false on conn_a via data_version)
+  let ov_v2 = "{\"id\":\"m\",\"name\":\"M\",\"online\":true,\"sharing\":true,\"profiles\":[],\"machineLogins\":[{\"runtime\":\"claude\",\"plan\":\"max\",\"installed\":true,\"loggedIn\":true,\"usable\":true}],\"machineProfileBindings\":[{\"runtime\":\"claude\",\"machine\":true}]}"
+  mt_run(conn_b, "UPDATE station SET json=? WHERE address='ws/m'", params=[base_codec::json_str(ov_v2)])
+  let after = proj_offered(conn_a)
+  spp_must(after.get("ws/m") == Some(false), "conn_a invalidated via data_version and marked ws/m offered=false")
+  spp_must(after.get("ws/hb1") == Some(true) && after.get("ws/hb2") == Some(true), "half-NULL stations still offer logins after conn_b update")
+  spp_must(mt_rows(conn_a, "SELECT address FROM profile_row WHERE address='ws/m'").length() == 0, "conn_a deleted stale ws/m profile_row")
+  conn_a.close()
+  conn_b.close()
+  sh.dispose()
+  sto_cleanup_disk_db(path)
+}
+
 test "slim profiles part: slots that cannot all be read make the accounts' rows of the overview, never of half, never an error" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
