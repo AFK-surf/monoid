@@ -755,7 +755,7 @@ pub fn SyncScheduler::fetch_marks_k(
   priority : Int,
   k : (effect::Exit[Array[String]]) -> Unit,
   sessions : Array[String] = [],
-  threads : Array[Int] = [],
+  threads : Array[Int64] = [],
   allow_cred_retry : Bool = true,
 ) -> Unit {
   let is_whole = sessions.length() == 0 && threads.length() == 0

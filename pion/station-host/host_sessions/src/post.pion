@@ -386,7 +386,7 @@ fn post_state_core(
     Err(e) => return Ok(text_result(e, true))
   }
   if post && field(args,"reply_to").trim() != "" {
-    return Ok(text_result("reply_to is for an existing Feishu conversation: the ts of a message in it",true))
+    return Ok(text_result("reply_to is for an existing Feishu or plugin conversation: the ts of a message in it",true))
   }
   if kind == "need_human" && !try_now {
     let _ = station_store::install_card_post_index(db)

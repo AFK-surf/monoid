@@ -136,6 +136,9 @@ fn search_files_group_with(
   helper : Option[FileSearchHelper] = None,
   world~ : Option[World] = None,
   spot_runner~ : Option[SpotRunner] = None,
+  auto_spotlight~ : Bool = false,
+  spot_deps~ : Option[SpotProbeDeps] = None,
+  probe_clock~ : Option[FileSearchClock] = None,
 ) -> Result[(Option[base_codec::Json], FileSearchStats), String] {
   let scopes = viewer.scopes.to_array()
   let pinned = drive_roots_for_viewer_from(cfg_text, viewer)
@@ -158,6 +161,27 @@ fn search_files_group_with(
     typist: eff_typist,
     again: again,
   }
+  let eff_spot_deps : Option[SpotProbeDeps] = match spot_deps {
+    Some(d) if d.no_privacy_home || d.privacy_home.is_some() => Some(d)
+    Some(d) => Some(SpotProbeDeps::{
+      run_probe: d.run_probe,
+      os_name: d.os_name,
+      apps_dirs: d.apps_dirs,
+      privacy_home: home_env,
+      no_privacy_home: home_env.is_none(),
+    })
+    None => if auto_spotlight {
+      Some(SpotProbeDeps::{
+        run_probe: None,
+        os_name: None,
+        apps_dirs: None,
+        privacy_home: home_env,
+        no_privacy_home: home_env.is_none(),
+      })
+    } else {
+      None
+    }
+  }
   Ok(file_search_query(
     state,
     home,
@@ -175,6 +199,9 @@ fn search_files_group_with(
     until_ms=Some(deadline),
     world~,
     spot_runner~,
+    auto_spotlight~,
+    spot_deps=eff_spot_deps,
+    probe_clock~,
   ))
 }
 
@@ -193,16 +220,9 @@ fn search_files_group_stats(
   again : Bool = false,
   file_helper : Option[FileSearchHelper] = None,
   spot_runner_override : Option[SpotRunner] = None,
+  spot_deps~ : Option[SpotProbeDeps] = None,
 ) -> Result[(Option[base_codec::Json], FileSearchStats), String] {
   let cfg_text = match host_native::station_text(w, data + "/config.json") { Ok(t) => Some(t); Err(_) => None }
-  let spot_runner : Option[SpotRunner] = match spot_runner_override {
-    Some(r) => Some(r)
-    None => if station_sys::os_name() == "darwin" {
-      Some(SpotRunner::Native(w, deadline))
-    } else {
-      None
-    }
-  }
   let home_env = match home_override {
     Some(h) if h != "" => Some(h)
     _ => match station_sys::env_homedir() { "" => None; h => Some(h) }
@@ -228,7 +248,10 @@ fn search_files_group_stats(
     again=again,
     helper=file_helper,
     world=Some(w),
-    spot_runner~,
+    spot_runner=spot_runner_override,
+    auto_spotlight=spot_runner_override.is_none(),
+    spot_deps~,
+    probe_clock=clock,
   )
 }
 
@@ -651,7 +674,7 @@ pub fn run_local_search_with(
   read_conn~ : Option[SearchReadConn] = None,
   sidecar_db~ : Option[sql_db::Db] = None,
   jobs_sidecar_db~ : Option[sql_db::Db] = None,
-  history_sidecar_reader~ : Option[builders_search::HistorySidecarReader] = None,
+  history_sidecar_reader~ : Option[builders_search::HistorySegmentReader] = None,
   sidecar_fallback_status~ : Option[String] = None,
   on_sidecar_invalidate~ : Option[() -> Unit] = None,
   world~ : Option[World] = None,
@@ -902,7 +925,7 @@ pub fn run_local_search_with(
     active_jobs_sidecar = jobs_sidecar_db
     acq_jobs_sidecar_status = "ok"
   }
-  let mut active_history_sidecar : Option[builders_search::HistorySidecarReader] = None
+  let mut active_history_sidecar : Option[builders_search::HistorySegmentReader] = None
   let mut acq_history_sidecar_status = "disabled"
   let mut acq_history_sidecar_needs_build = false
   if remaining_kinds.contains("history") && words.length() > 0 && file_backed && fid_ok {

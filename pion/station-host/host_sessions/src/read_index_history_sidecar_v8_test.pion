@@ -163,11 +163,11 @@ test "history_sidecar_v8: resumable staged cold build, force_rebuild, and exact-
   rhs_assert(total_chunks >= 18, "file spans multiple chunks")
 
   let wr = match builders_search::HistorySidecarWriter::open(hp, main_p) { Ok(x) => x; Err(e) => panic(e) }
-  // 1a. Preempt cold build after batch 1 commits (around chunk 12 of ~21).
+  // 1a. Preempt cold build right after batch 1 commits (deterministic, no magic call count).
   let mut calls1 = 0
   let cancel1 = Some(fn() -> Bool {
     calls1 = calls1 + 1
-    calls1 > 12
+    wr.has_in_session_staged()
   })
   match wr.index_file(fpath, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall, is_cancelled=cancel1) {
     Err("cancelled") => ()
@@ -220,6 +220,7 @@ test "history_sidecar_v8: resumable staged cold build, force_rebuild, and exact-
   let rows_rb = rhsv8_read_rows_for_path(hp, fpath)
   rhs_assert(rows_rb.length() == 2 && rows_rb[0].4 == 0 && rows_rb[1].4 == 1, "old live row stays readable beside staged rebuild")
   let rb_staged_fid = rows_rb[1].0
+  let rb_staged_idx = rows_rb[1].1
   // Also verify allow_unstable_large permits resuming force_rebuild on an unstable (<2s) >=4MiB file.
   let fmeta = match fs::lstat(w, fpath) { Ok(m) => m; Err(_) => panic("lstat fpath") }
   let unstable_wall = fmeta.mtime_ms + 500L
@@ -288,6 +289,9 @@ test "history_sidecar_v8: resumable staged cold build, force_rebuild, and exact-
   rhs_assert(!wr.has_in_session_staged(), "eof probe staged row cleared before exact-EOF test")
 
   let eof_chunks = ((eof_idx + 262143L) / 262144L).to_int()
+  // Warm verified handle performs 5 preamble stop checks before the chunk loop:
+  // ensure_initialized (1) + its run_verified_read (2) + index_file_inner run_verified_read (2).
+  let eof_preamble = 5
   let mut eof_c1 = 0
   match wr.index_file(
     f_eof,
@@ -555,7 +559,7 @@ test "history_sidecar_v8: published gen recoverable_drop keeps staged writer ope
   let st = HistorySidecarWorkerState::new()
   let logs : Array[String] = []
   rhs_run_builder_to_idle(b, db, st, w, wall, logs)
-  debug_assert(builders_search::read_history_sidecar_current(dir) == Some(1L) && st.scan_done, "gen 1 published")
+  debug_assert(builders_search::has_history_v3_manifest(dir) && st.scan_done, "v3 manifest published")
 
   // Prepare a large urgent file on published gen 1 and stage batch 1 on the resident writer.
   let f_big = dir + "/prof/projects/-w-s/pub_big.jsonl"
@@ -566,7 +570,7 @@ test "history_sidecar_v8: published gen recoverable_drop keeps staged writer ope
   }
   debug_assert(!st.active_is_new && st.scan_done, "resident writer on published gen (!active_is_new)")
   let mut c1 = 0
-  match wr_open.index_file(f_big, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall, is_cancelled=Some(fn() -> Bool { c1 = c1 + 1; c1 > 12 })) {
+  match wr_open.index_file(f_big, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall, is_cancelled=Some(fn() -> Bool { c1 = c1 + 1; wr_open.has_in_session_staged() })) {
     Err("cancelled") => ()
     _ => panic("expected cancelled staging batch 1")
   }
@@ -582,7 +586,7 @@ test "history_sidecar_v8: published gen recoverable_drop keeps staged writer ope
   builders_search::enqueue_history_sidecar_path(f_big, runtime="claude")
   let _ = b.step_history_sidecar(Some(db), st, wall_override=wall_fn, w_opt=Some(w))
   debug_assert(st.open_writer_count == opens_before, "resumed and finished without reopening writer")
-  let hp = builders_search::history_sidecar_db_path(dir, 1L)
+  let hp = builders_search::history_v3_seg_db_path(dir, 1L)
   let rows = rhsv8_read_rows_for_path(hp, f_big)
   debug_assert(rows.length() == 1 && rows[0].4 == 0 && rows[0].1 == big_sz, "published gen resumed to full size")
 
@@ -596,7 +600,7 @@ test "history_sidecar_v8: published gen recoverable_drop keeps staged writer ope
     let f_r = dir + "/prof/projects/-w-s/close_" + rsn + ".jsonl"
     let _ = rhsv8_write_rich(f_r, 4718592L, "V8_CL_H_" + rsn, "V8_CL_M_" + rsn, "V8_CL_T_" + rsn)
     let mut cr = 0
-    match wr_r.index_file(f_r, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall, is_cancelled=Some(fn() -> Bool { cr = cr + 1; cr > 12 })) {
+    match wr_r.index_file(f_r, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall, is_cancelled=Some(fn() -> Bool { cr = cr + 1; wr_r.has_in_session_staged() })) {
       Err("cancelled") => ()
       _ => panic("expected cancel for " + rsn)
     }
@@ -755,7 +759,7 @@ test "history_sidecar_v8: growing/chunked commit keeps racy_retry until Exact an
       Err(_) => panic("initial build failed")
     }
   }
-  debug_assert(builders_search::read_history_sidecar_current(dir) == Some(1L), "gen 1 published")
+  debug_assert(builders_search::has_history_v3_manifest(dir), "v3 manifest published")
 
   // Append > 250k postings so urgent step performs chunked delta and re-enqueues directly on urgent queue (0 backoff).
   let app_sb = StringBuilder::new()
@@ -783,10 +787,10 @@ test "history_sidecar_v8: growing/chunked commit keeps racy_retry until Exact an
     }
   }
   debug_assert(builders_search::history_sidecar_urgent_pending() == 0 && st.racy_retry.length() == 0, "urgent continuation drained without backoff")
-  let hp = builders_search::history_sidecar_db_path(dir, 1L)
+  let hp = builders_search::history_v3_seg_db_path(dir, 1L)
   let final_rows = rhsv8_read_rows_for_path(hp, fpath)
   debug_assert(final_rows.length() == 1 && final_rows[0].1 == full_sz && final_rows[0].2 == full_sz, "file caught up to full_sz")
-  let rd = match builders_search::HistorySidecarReader::open_fast(hp, wall_ms=wall) { Ok(x) => x; Err(e) => panic(e) }
+  let rd = match builders_search::HistorySidecarReader::open_fast(hp, wall_ms=wall, format_version=builders_search::HISTORY_SIDECAR_FORMAT_V3) { Ok(x) => x; Err(e) => panic(e) }
   rhsv8_assert_hit(rd, w, fpath, "v8_rc_tail_99", wall, true)
   rd.close()
 

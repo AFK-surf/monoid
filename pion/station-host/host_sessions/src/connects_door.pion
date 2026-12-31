@@ -3,8 +3,10 @@ import "crypto"
 import "host_connects"
 import "host_http"
 import "host_mesh"
+import "host_plugins"
 import "host_runtime"
 import "host_upkeep"
+import "host_vault"
 import "http"
 import "sql_db"
 import "station_ops"
@@ -66,6 +68,8 @@ struct MemberConnects {
   weixin_regs : WeixinRegistrations
   groups : host_connects::GroupBridge
   relay_read_pool : RelayReadPool
+  plugins : Option[host_plugins::PluginTools]
+  vault : Option[host_vault::VaultDoor]
   token : Int64
   // Its asker's keyed write, where the store keeps it (write_receipts.pion).
   receipt : Option[host_mesh::WriteReceipt]
@@ -98,13 +102,15 @@ struct ConnectsDoor {
   regs : Registrations
   weixin_regs : WeixinRegistrations
   groups : host_connects::GroupBridge
+  plugins : Option[host_plugins::PluginTools]
+  vault : Option[host_vault::VaultDoor]
   asks : Map[Int64,(ConnectsAsker,ConnectsCall,Bool)]
   relay_claims : Map[String,(String,String)]
   mut next : Int64
 }
 
-fn ConnectsDoor::new(data : String, stop : host_runtime::CancelToken, box : host_runtime::Mailbox[Request], pool : WaitPool, plane : Option[host_mesh::PlaneInbox], groups : host_connects::GroupBridge) -> ConnectsDoor {
-  ConnectsDoor::{data:data,stop:stop,box:box,pool:pool,relay_read_pool:RelayReadPool::new(),plane:plane,regs:Registrations::new(data),weixin_regs:WeixinRegistrations::new(data),groups:groups,asks:Map::new(),relay_claims:Map::new(),next:0L}
+fn ConnectsDoor::new(data : String, stop : host_runtime::CancelToken, box : host_runtime::Mailbox[Request], pool : WaitPool, plane : Option[host_mesh::PlaneInbox], groups : host_connects::GroupBridge, plugins~ : Option[host_plugins::PluginTools] = None, vault~ : Option[host_vault::VaultDoor] = None) -> ConnectsDoor {
+  ConnectsDoor::{data:data,stop:stop,box:box,pool:pool,relay_read_pool:RelayReadPool::new(),plane:plane,regs:Registrations::new(data),weixin_regs:WeixinRegistrations::new(data),groups:groups,plugins:plugins,vault:vault,asks:Map::new(),relay_claims:Map::new(),next:0L}
 }
 
 // The routes this door serves (connects.ts, slack.ts, feishu.ts, weixin.ts, comma.ts, group.ts, workspace.ts `move`).
@@ -270,8 +276,9 @@ fn ConnectsDoor::take(self : ConnectsDoor, w : World, s : Scope, engine : Sessio
     match base_codec::json_parse(call.body) { Ok(Obj(fs)) => base_codec::json_obj(fs); Ok(_) => base_codec::json_obj([]); Err(_) => base_codec::json_null() }
   }
   let cfg = base_codec::json_obj(read_config_obj(w,self.data))
-  // (a connect of another workspace is none of theirs before anything is asked: `mine`)
-  if (n == 2 || n == 3) && parts[0] == "connects" { match asker_words.mine(connects_of(cfg),seg(parts[1])) { Ok(_) => (); Err(r) => return Some(refused_reply(r)) } }
+  // (a connect of another workspace is none of theirs before anything is asked: `mine`; exempt `/connects/plugin/verify`)
+  let is_plugin_verify = call.method == "POST" && n == 3 && parts[0] == "connects" && parts[1] == "plugin" && parts[2] == "verify"
+  if (n == 2 || n == 3) && parts[0] == "connects" && !is_plugin_verify { match asker_words.mine(connects_of(cfg),seg(parts[1])) { Ok(_) => (); Err(r) => return Some(refused_reply(r)) } }
   if call.method == "PUT" && n == 2 && parts[0] == "connects" {
     let cid = seg(parts[1])
     if !(input is Obj(_)) { return Some(said_error(400,"invalid JSON")) }
@@ -295,9 +302,19 @@ fn ConnectsDoor::take(self : ConnectsDoor, w : World, s : Scope, engine : Sessio
     let cid = seg(parts[1])
     if host_upkeep::connect_busy(w,self.data,cid) { return Some(said_error(409,"connect " + cid + " is moving to another station: delete it once it is there")) }
     match pending.admit_write(db, !call.local) { Some(r) => return Some(r); None => () }
+    let mut del_plugin_ws = ""
+    let mut del_plugin_id = ""
+    for c in connects_of(cfg) {
+      if field(c,"id") == cid && field(c,"kind") == "plugin" {
+        del_plugin_ws = if field(c,"workspace") != "" { field(c,"workspace") } else { asker_words.home }
+        del_plugin_id = field(prop(c,"plugin"),"pluginId")
+        break
+      }
+    }
+    let del_plan = if del_plugin_ws != "" && del_plugin_id != "" { Some(begin_plugin_delete_cleanup(w, self.data, del_plugin_ws, del_plugin_id, cid)) } else { None }
     match remove_connect(w,self.data,asker_words,cid) {
-      Err(r) => return Some(refused_reply(r))
-      Ok(_) => {
+      Err(r) => { match del_plan { Some(plan) => abort_plugin_delete_cleanup(plan); None => () }; return Some(refused_reply(r)) }
+      Ok(_) => { match del_plan { Some(plan) => finish_plugin_delete_cleanup(w, s, plan); None => () }
         owner.comma_bridge.clear_auth_failed(cid)
         owner.group_bridge.clear_auth_failed(cid)
         owner.group_bridge.mark_pending_delete(cid)
@@ -379,7 +396,7 @@ fn ConnectsDoor::on_pool(self : ConnectsDoor, db : sql_db::Db, pending : Pending
   self.next = self.next + 1L
   self.asks.set(self.next,(asker,call,reserved))
   let cancel = match asker { ByMember(a) => Some(a.cancel); ByStation(_) => None }
-  let job = MemberConnects::{call:call,data:self.data,stop:self.stop,cancel:cancel,box:self.box,plane:self.plane,regs:self.regs,weixin_regs:self.weixin_regs,groups:self.groups.clone(),relay_read_pool:self.relay_read_pool,token:self.next,receipt:match asker { ByMember(a) => a.write_receipt(); ByStation(_) => None }}
+  let job = MemberConnects::{call:call,data:self.data,stop:self.stop,cancel:cancel,box:self.box,plane:self.plane,regs:self.regs,weixin_regs:self.weixin_regs,groups:self.groups.clone(),relay_read_pool:self.relay_read_pool,plugins:self.plugins,vault:self.vault,token:self.next,receipt:match asker { ByMember(a) => a.write_receipt(); ByStation(_) => None }}
   if self.pool.submit(ConnectsAsked(job)) { return None }
   if reserved { match asker { ByMember(a) => { let _ = pending.finish_reserved(a.token()) }; _ => () } }
   let _ = self.asks.remove(self.next)
@@ -463,6 +480,7 @@ fn ConnectsDoor::done(self : ConnectsDoor, w : World, s : Scope, engine : Sessio
     if done.reconnect != "" { owner.comma_bridge.clear_auth_failed(done.reconnect); owner.group_bridge.clear_auth_failed(done.reconnect); let _ = owner.group_bridge.begin_disconnect(done.reconnect) }
     owner.comma_bridge.reconcile_connects()
     owner.group_bridge.reconcile_connects()
+    host_plugins::connects_changed()
   }
   if done.changed || done.overview != "" { publish() }
   let (asker,call,reserved) = match kept { Some(a) => { let _ = self.asks.remove(done.token); a }; None => return false }
@@ -514,7 +532,8 @@ fn apply_connect_edit(w : World, s : Scope, engine : SessionEngine, db : sql_db:
 }
 
 fn local_connect_desc(cfg : base_codec::Json, id : String) -> base_codec::Json {
-  for c in connects_of(cfg) { if field(c, "id") == id { return c } }
+  let lookup = config_connect_lookup_id(id)
+  for c in connects_of(cfg) { if field(c, "id") == lookup { return c } }
   base_codec::json_null()
 }
 
@@ -678,6 +697,7 @@ fn connect_print(kind : String, own : base_codec::Json) -> String {
     "group" => field(own,"key")
     "weixin" => field(own,"token")
     "telegram" => field(own,"botId")
+    "plugin" => if field(own,"botId") != "" { "bot:" + field(own,"botId") } else if field(own,"secretRef") != "" { "ref:" + field(own,"secretRef") } else { "" }
     _ => field(own,"botToken")
   }
   if secret == "" { "" } else { crypto::sha256_hex((kind + "\n" + secret).to_bytes()) }
@@ -695,14 +715,24 @@ fn connects_have(cfg : base_codec::Json, home : String, ws : String, request : b
     if active_only && prop(c,"enabled") is Bool(false) { continue }
     let at = host_connects::connect_workspace(c)
     let kind = if field(c,"kind") == "" { "slack" } else { field(c,"kind") }
-    if (if at == "" { home } else { at }) == ws && print != "" && connect_print(kind,prop(c,kind)) == print { has = true }
+    let fp = connect_entry_print(field(c,"id"), kind, prop(c,kind))
+    if (if at == "" { home } else { at }) == ws && print != "" && fp == print { has = true }
   }
   base_codec::json_obj([("has",base_codec::json_bool(has))])
 }
 
+// Unified entry fingerprint matching `connects_have` on the receiving station (P1-03).
+fn connect_entry_print(entry_id : String, kind : String, own : base_codec::Json) -> String {
+  if kind == "plugin" {
+    host_upkeep::connect_entry_fingerprint(base_codec::json_obj([("id", base_codec::json_str(entry_id)), ("kind", base_codec::json_str(kind)), ("plugin", own)]))
+  } else {
+    connect_print(kind, own)
+  }
+}
+
 // The station of `ws` a connect of `kind` with this part runs on already, by its name ("" none, or none answered).
-fn held_by(plane : Option[host_mesh::PlaneInbox], ws : String, kind : String, own : base_codec::Json) -> String {
-  let print = connect_print(kind,own)
+fn held_by(plane : Option[host_mesh::PlaneInbox], ws : String, kind : String, own : base_codec::Json, entry_id~ : String = "") -> String {
+  let print = connect_entry_print(entry_id, kind, own)
   let p = match plane { Some(p) => p; None => return "" }
   if print == "" || ws == "" { return "" }
   let (here,_) = here_of(p)
@@ -721,12 +751,9 @@ fn held_by(plane : Option[host_mesh::PlaneInbox], ws : String, kind : String, ow
   ""
 }
 
-// These connects (\n-joined ids) stopped taking what their platforms say (`Request::ConnectsPause`), `reply` told once
-// they did, by the token `pausing` keeps it by.
-fn pause_connects(w : World, pausing : Map[String,Channel[Bool]], reload : host_connects::ConnectsCtlQueue, ids : String, reply : Channel[Bool]) -> Unit {
-  let token = station_sys::random_hex(8).unwrap_or(clock_now_ms(w).to_string())
-  pausing.set(token,reply)
-  if !reload.send(host_connects::ConnectsCtl::Pause(ids,token)) { let _ = pausing.remove(token); let _ = reply.send(false) }
+// Stop `ids` under explicit `op_id` and reply once built-in workers and matching plugin drivers have drained (P1-02).
+fn pause_connects(w : World, s : Scope, data : String, home : String, pausing : Map[String,Channel[Bool]], reload : host_connects::ConnectsCtlQueue, inbound : Channel[host_connects::ConnectInboundEvent], op_id : String, ids : ImmArray[String], reply : Channel[Bool]) -> Unit {
+  pause_connects_with_plugins(w, s, data, home, pausing, reload, inbound, op_id, ids, reply)
 }
 
 // The registrars started on the actor's scope (`run_registrar`, `run_weixin_registrar`).
@@ -766,5 +793,5 @@ fn answered_now(ask : host_mesh::MemberAsk, taken : Option[Option[host_http::Rep
 // The registrar's own job: what it saves a scanned app's connect with (nobody waits on it by a token).
 fn ConnectsDoor::registrar_job(self : ConnectsDoor) -> MemberConnects {
   let none = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", no_download: false,sub:"",email:"",name:"",role:"",workspace:"",device:"",home:true,lock_base:None,lock_proof:None}
-  MemberConnects::{call:ConnectsCall::{method:"",path:"",query:"",body:"",viewer:none,lang:"",local:true,hub_enable:"",decision_models:"",idempotency_key:""},data:self.data,stop:self.stop,cancel:None,box:self.box,plane:self.plane,regs:self.regs,weixin_regs:self.weixin_regs,groups:self.groups.clone(),relay_read_pool:self.relay_read_pool,token:0L,receipt:None}
+  MemberConnects::{call:ConnectsCall::{method:"",path:"",query:"",body:"",viewer:none,lang:"",local:true,hub_enable:"",decision_models:"",idempotency_key:""},data:self.data,stop:self.stop,cancel:None,box:self.box,plane:self.plane,regs:self.regs,weixin_regs:self.weixin_regs,groups:self.groups.clone(),relay_read_pool:self.relay_read_pool,plugins:self.plugins,vault:self.vault,token:0L,receipt:None}
 }

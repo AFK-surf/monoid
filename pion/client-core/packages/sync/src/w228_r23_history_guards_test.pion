@@ -893,7 +893,7 @@ test "history guards: mid-write handle switch blocks all post-write success side
   let _ = core.history_entries_read(HG_ST, 7)
   let _ = core.entry_numbers(HG_ST, 7)
   let _ = core.page_entry_run(HG_ST, 7, 2)
-  core.events.dirty_threads.set(7, true)
+  core.events.dirty_threads.set(7L, true)
   let written = [0]
   core.events.on_entry_written = fn(_th : Int, _n : Int, _ed : Option[Int]) -> Unit { written[0] += 1 }
   let _ = core.outbox.take()
@@ -901,7 +901,7 @@ test "history guards: mid-write handle switch blocks all post-write success side
   let r1 = core.history_apply(HG_ST, HistoryRead::Entries(7, TRead::After(2)), 200, hg_entry_page_json(7, 3, 3))
   hg_must(mode[0] == "" && r1.is_none(), "history_apply switch returned None")
   hg_must(
-    written[0] == 0 && core.events.dirty_threads.contains(7) && hg_overlay_count(core, "chat_window") == 0 &&
+    written[0] == 0 && core.events.dirty_threads.contains(7L) && hg_overlay_count(core, "chat_window") == 0 &&
     core.history.entry_spans.length() == 0 && core.chat_page_reads.entry_runs.length() == 0 && core.log_indices.total == 0,
     "history_apply switch blocked side effects and cleared caches",
   )
@@ -912,14 +912,14 @@ test "history guards: mid-write handle switch blocks all post-write success side
   let _ = core.history_entries_read(HG_ST, 7)
   let _ = core.entry_numbers(HG_ST, 7)
   let _ = core.page_entry_run(HG_ST, 7, 3)
-  core.events.dirty_threads.set(7, true)
+  core.events.dirty_threads.set(7L, true)
   written[0] = 0
   let _ = core.outbox.take()
   mode[0] = "group-switch"
   let r2 = core.history_apply_entries_group(HG_ST, [(7, TRead::After(3), hg_entry_page_json(7, 4, 4))], true)
   hg_must(mode[0] == "" && r2.length() == 0, "history_apply_entries_group switch returned []")
   hg_must(
-    written[0] == 0 && core.events.dirty_threads.contains(7) && hg_overlay_count(core, "chat_window") == 0 &&
+    written[0] == 0 && core.events.dirty_threads.contains(7L) && hg_overlay_count(core, "chat_window") == 0 &&
     core.history.entry_spans.length() == 0 && core.chat_page_reads.entry_runs.length() == 0 && core.log_indices.total == 0,
     "history_apply_entries_group switch blocked side effects and cleared caches",
   )

@@ -376,7 +376,8 @@ pub fn clear_sidecar_suspect(path : String) -> Unit {
   SUSPECT_SIDECARS.with_lock(fn(m) { m.remove(path) })
 }
 
-/// Clears the process-wide verified sidecar identity cache (for restart simulation tests).
+/// Clears the process-wide verified sidecar identity caches (for restart simulation tests).
 pub fn clear_verified_sidecars_for_test() -> Unit {
   VERIFIED_SIDECARS.with_lock(fn(m) { m.clear() })
+  clear_history_inproc_caches_for_test()
 }

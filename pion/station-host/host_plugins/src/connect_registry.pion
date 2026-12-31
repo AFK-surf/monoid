@@ -26,11 +26,16 @@ fn ConnectDriver::take_with_bg(self : ConnectDriver, it : InboxItem, bg : Option
     InboxItem::PostV2(req, reply) => {
       let _ = reply.send(self.post_v2(req, bg=bg))
     }
-    InboxItem::Edit(channel, message_id, text, reply) => {
-      let _ = reply.send(self.edit(channel, message_id, text, bg=bg))
+    InboxItem::PostV2WithMedia(req, reply, media_dir, handles) => {
+      let res = self.post_v2(req, bg=bg)
+      release_staged_media(media_dir, handles)
+      let _ = reply.send(res)
     }
-    InboxItem::Delete(channel, message_id, reply) => {
-      let _ = reply.send(self.delete(channel, message_id, bg=bg))
+    InboxItem::Edit(channel, message_id, text, thread_id, reply) => {
+      let _ = reply.send(self.edit(channel, message_id, text, thread_id=thread_id, bg=bg))
+    }
+    InboxItem::Delete(channel, message_id, thread_id, reply) => {
+      let _ = reply.send(self.delete(channel, message_id, thread_id=thread_id, bg=bg))
     }
     InboxItem::Typing(req, reply) => {
       let _ = reply.send(self.typing(req.channel, thread_id=req.thread_id, message_id=req.message_id, status=req.status, bg=bg))
@@ -40,6 +45,9 @@ fn ConnectDriver::take_with_bg(self : ConnectDriver, it : InboxItem, bg : Option
     }
     InboxItem::MediaDownload(file_json, max_bytes, reply) => {
       let _ = reply.send(self.media_download(file_json, max_bytes, bg=bg))
+    }
+    InboxItem::MediaDownloadOwned(file_json, max_bytes, slot) => {
+      slot.deliver(self.media_download(file_json, max_bytes, bg=bg))
     }
     InboxItem::AsyncDone(gen, state, results_json, added_given, count) => self.handle_async_done(gen, state, results_json, added_given, count, bg)
     InboxItem::Card(channel, card, choice) => {

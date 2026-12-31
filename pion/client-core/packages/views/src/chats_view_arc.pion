@@ -4,6 +4,15 @@ import "base_codec"
 /// `pinned` (a moment not 0, or true at its column's moment or its last activity), else its column's (not 0); the
 /// viewer's own mark (`mark`) over it; what is asked here (`overlay`) over both. None where it is not pinned.
 pub fn listed_pinned_at(raw : base_codec::Json, db_pinned_at : Option[Int64], db_last_active : Int64, mark : Option[Int64], overlay : ChatChangeOverlay) -> Option[Int64] {
+  let tri = match mark {
+    Some(at) => Some(Some(at))
+    None => None
+  }
+  listed_pinned_at_state(raw, db_pinned_at, db_last_active, tri, overlay)
+}
+
+/// Three-state variant of `listed_pinned_at`: `Some(None)` explicitly clears persistent `raw.pinned` / `db_pinned_at`.
+pub fn listed_pinned_at_state(raw : base_codec::Json, db_pinned_at : Option[Int64], db_last_active : Int64, mark : Option[Option[Int64]], overlay : ChatChangeOverlay) -> Option[Int64] {
   // Pinned state: strictly aligned with `views.ts` (`typeof raw.pinned === "number"`).
   // If `raw` explicitly has `"pinned"`, obey it; only fall back to `db_pinned_at` (> 0) when `raw.pinned` is absent.
   let raw_pinned_opt = base_codec::json_get(raw, "pinned")
@@ -37,8 +46,11 @@ pub fn listed_pinned_at(raw : base_codec::Json, db_pinned_at : Option[Int64], db
     }
   }
   match mark {
-    Some(at) => {
+    Some(Some(at)) => {
       pinned_at = Some(at)
+    }
+    Some(None) => {
+      pinned_at = None
     }
     None => ()
   }

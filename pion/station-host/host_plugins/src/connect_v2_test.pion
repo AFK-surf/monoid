@@ -740,7 +740,6 @@ test "connect v2 (6): capability gating, multi-instance KV/config isolation, and
   ck(kv_effect(lock, data, WS, full_m, proto::Effect::KvGet(5L, "k")) is proto::AsyncResult::KvValue(5L, None), "default store unaffected")
   // Stateless connect_verify with url_path ConnectHttp (and no wsConns).
   set_station_alpha_for_test(Some(true))
-  set_connect_v2_for_test(Some(true))
   let vdata = temp_data("cv2-verify")
   cv2_install_plugin(vdata, cv2_manifest_json(sha), wasm)
   let vtools = cv2_tools_with_heard(vdata)
@@ -767,7 +766,6 @@ test "connect v2 (6): capability gating, multi-instance KV/config isolation, and
   cv2_install_plugin(nvdata, cv2_manifest_json(sha, connect_caps="[]"), wasm)
   let nvtools = PluginTools::new(nvdata, SyncBox::new())
   ck(nvtools.connect_verify(WS, reg::SafeModePolicy::Open, CV2_ID, proto::obj([]), "en", cv2_env(vnet, c, host_runtime::CancelToken::new())) is Err(e) && e.contains("capability_missing"), "verify rejected without capability")
-  set_connect_v2_for_test(None)
   set_station_alpha_for_test(None)
 }
 
@@ -775,8 +773,8 @@ test "connect v2 (6): capability gating, multi-instance KV/config isolation, and
 //    single-trap generation bump + restart, and async_transport try_send backpressure.
 test "connect v2 (7): R2 no double-exec, sync RPC timeoutMs, trap reset, and async queue cap" (w : World) {
   station_sys::set_world(w)
-  // (a) api_supports_of("connect") stays at [v1alpha1] until C3 wires host_sessions.
-  ck(proto::api_supports_text(proto::api_supports_of("connect")) == "v1alpha1", "connect stays v1alpha1 until C3")
+  // (a) api_supports_of("connect") advertises both v1alpha1 and v1alpha2.
+  ck(proto::api_supports_text(proto::api_supports_of("connect")) == "v1alpha1, v1alpha2", "connect advertises v1alpha1 and v1alpha2")
   // (b) Mixed batch: EmitConnectEvent + invalid long-poll (disallowed host) must emit event EXACTLY ONCE.
   let ev_eff = "{\"id\":1,\"kind\":\"connect_event\",\"event\":{\"type\":\"message\",\"channel\":\"room-1\",\"externalUid\":\"alice\",\"messageId\":\"once-1\",\"text\":\"hi\"}}"
   let bad_poll = "{\"id\":2,\"kind\":\"connect_http\",\"method\":\"GET\",\"url\":\"https://evil.example.com/poll\",\"headers\":[],\"body\":\"\",\"secretRef\":\"\",\"timeoutMs\":50000}"
@@ -1037,12 +1035,10 @@ test "connect v2 (8): R2 stop budget, media caps/dotfile, init config/KV/ts, sto
   let vkv_data = temp_data("cv2-r2-vkv")
   cv2_install_plugin(vkv_data, cv2_manifest_json(vkv_sha), vkv_wasm)
   set_station_alpha_for_test(Some(true))
-  set_connect_v2_for_test(Some(true))
   let vkv_tools = PluginTools::new(vkv_data, SyncBox::new())
   let _ = vkv_tools.connect_verify(WS, reg::SafeModePolicy::Open, CV2_ID, proto::obj([("k", proto::js("v"))]), "en", cv2_env(FakeNet::new().net(), TestClock::{ now: 1000L }, host_runtime::CancelToken::new()))
   let lock : Mutex[Map[String, Int]] = Mutex::new(Map::new())
   ck(kv_effect(lock, vkv_data, WS, cv2_parse_manifest(cv2_manifest_json(vkv_sha)), proto::Effect::KvGet(1L, "bad")) is proto::AsyncResult::KvValue(1L, None), "connect_verify did not write default KV")
-  set_connect_v2_for_test(None)
   set_station_alpha_for_test(None)
 }
 
@@ -1237,4 +1233,106 @@ test "connect v2 (9): R3 stopped_auth abort, trap backoff, write order, caps/siz
     Ok(r) => ck(r.message_id == "fast-3", "post_v2 succeeded while GET #3 still pending")
     Err(e) => panic("post_v2 blocked or failed: " + e)
   }
+}
+
+test "MediaDownloadSlot D->T->R->S, T->D, and D->S->recv release staged handles strictly once" (w : World) {
+  station_sys::set_world(w)
+  let mdir = temp_data("cv2-r7-slot")
+  // (a) D -> T -> R -> S: driver stored result under lock (D), caller timed out (T) and called take_or_abandon (R) before notify (S).
+  let h_dtrs = "slot-dtrs"
+  ck(station_sys::write_file_atomic(mdir + "/" + h_dtrs, "dtrs".to_bytes(), mode=384), "write dtrs")
+  let s1 = MediaDownloadSlot::new(mdir)
+  s1.inner.with_lock(fn(st) {
+    st.result = Some(Ok(ConnectMediaResult::{ media_handle: h_dtrs, size: 4L, sha256: "", content_type: "application/octet-stream" }))
+  })
+  match s1.recv_timeout(1L) {
+    Err(_) => ()
+    Ok(_) => panic("expected timeout before notify send")
+  }
+  let _ = s1.notify.try_send(())
+  ck(station_sys::read_file_strict(mdir + "/" + h_dtrs) is Err(_), "D->T->R->S deleted staged handle on take_or_abandon")
+  ck(s1.inner.with_lock(fn(st) { st.abandoned && st.result.is_none() }), "slot marked abandoned and drained")
+  // (b) T -> D: caller times out first; late deliver immediately deletes staged handle.
+  let h_td = "slot-td"
+  ck(station_sys::write_file_atomic(mdir + "/" + h_td, "td".to_bytes(), mode=384), "write td")
+  let s2 = MediaDownloadSlot::new(mdir)
+  ck(s2.recv_timeout(1L) is Err(_), "T->D timeout")
+  s2.deliver(Ok(ConnectMediaResult::{ media_handle: h_td, size: 2L, sha256: "", content_type: "application/octet-stream" }))
+  ck(station_sys::read_file_strict(mdir + "/" + h_td) is Err(_), "T->D late deliver deleted handle")
+  // (c) D -> S -> recv: caller receives ownership and handle stays on disk for caller to read and release.
+  let h_ok = "slot-ok"
+  ck(station_sys::write_file_atomic(mdir + "/" + h_ok, "ok".to_bytes(), mode=384), "write ok")
+  let s3 = MediaDownloadSlot::new(mdir)
+  s3.deliver(Ok(ConnectMediaResult::{ media_handle: h_ok, size: 2L, sha256: "", content_type: "application/octet-stream" }))
+  match s3.recv_timeout(1000L) {
+    Ok(r) => ck(r.media_handle == h_ok && station_sys::read_file_strict(mdir + "/" + h_ok) is Ok(_), "normal recv keeps handle for caller")
+    Err(e) => panic("normal recv failed: " + e)
+  }
+  let _ = station_sys::unlink(mdir + "/" + h_ok)
+}
+
+test "connect v2 (C3b-2): message.edited requires externalUid, within_rate counts empty author, edit/delete threadId" (w : World) {
+  station_sys::set_world(w)
+  let wasm = cv2_wasm([
+    (proto::OP_CONNECT_START, "{\"status\":\"done\",\"data\":{}}"),
+    (proto::OP_CONNECT_EDIT, "{\"status\":\"done\",\"data\":{}}"),
+    (proto::OP_CONNECT_DELETE, "{\"status\":\"done\",\"data\":{}}"),
+  ])
+  let sha = crypto::sha256_hex(wasm)
+  let c = TestClock::{ now: 10000L }
+  let data = temp_data("cv2-c3b2")
+  let m = cv2_parse_manifest(cv2_manifest_json(sha))
+  let tools = cv2_tools_with_heard(data)
+  let d = ConnectDriver::new(tools, WS, CV2_ID, m, sha, wasm, FakeWire::new().wire(), cv2_env(FakeNet::new().net(), c, host_runtime::CancelToken::new()), fn(_m) { () })
+  ck(d.start() is Ok(_), "driver start")
+
+  // (1) message.edited without externalUid is rejected by check_connect_event
+  let edit_no_uid = proto::obj([("type", proto::js("message.edited")), ("channel", proto::js("room-1")), ("messageId", proto::js("m-1")), ("text", proto::js("x"))])
+  ck(d.perform_connect_event(1L, edit_no_uid) is proto::AsyncResult::Failed(1L, "identity", _), "message.edited requires externalUid")
+
+  // (2) message.edited with externalUid is accepted and counted by rate limiting
+  let edit_uid = proto::obj([("type", proto::js("message.edited")), ("channel", proto::js("room-1")), ("externalUid", proto::js("u-ed")), ("messageId", proto::js("m-1")), ("text", proto::js("x"))])
+  ck(d.perform_connect_event(2L, edit_uid) is proto::AsyncResult::Ack(2L), "message.edited with externalUid accepted")
+
+  // (3) within_rate("") still counts against MAX_EMITS_PER_CONNECT (no bypass, no empty-key bucket pollution)
+  let d_rate = ConnectDriver::new(PluginTools::new(temp_data("cv2-c3b2-rate"), SyncBox::new()), WS, CV2_ID, m, sha, wasm, FakeWire::new().wire(), cv2_env(FakeNet::new().net(), c, host_runtime::CancelToken::new()), fn(_m) { () })
+  let mut anon_ok = 0
+  for _ in 0..<(MAX_EMITS_PER_CONNECT + 5) {
+    if d_rate.within_rate("") { anon_ok = anon_ok + 1 }
+  }
+  ck(anon_ok == MAX_EMITS_PER_CONNECT, "empty author capped at MAX_EMITS_PER_CONNECT, got " + anon_ok.to_string())
+  ck(!d_rate.within_rate("plugin:" + CV2_ID + ":u-after"), "named author also blocked once empty author filled MAX_EMITS_PER_CONNECT")
+  ck(!d_rate.recent.contains(""), "empty author does not pollute per-user recent map")
+
+  // (4) edit/delete emit threadId iff thread_id != "" (both direct and via ConnectInbox)
+  ck(d.edit("ch-parent", "m-1", "hi", thread_id="th-disc-99") is Ok(_), "edit with thread_id")
+  ck(d.edit("ch-parent", "m-2", "no-th") is Ok(_), "edit without thread_id")
+  let inbox = ConnectInbox::new()
+  let r_del_th : Channel[Result[Unit, String]] = Channel::new(1)
+  let r_del_no : Channel[Result[Unit, String]] = Channel::new(1)
+  inbox.delete("ch-parent", "m-3", r_del_th, thread_id="th-disc-77")
+  inbox.delete("ch-parent", "m-4", r_del_no)
+  for it in inbox.waiting() { d.take(it) }
+  ck(r_del_th.try_recv() is Ok(Some(Ok(()))), "delete with thread_id")
+  ck(r_del_no.try_recv() is Ok(Some(Ok(()))), "delete without thread_id")
+
+  let mut saw_edit_with = false
+  let mut saw_edit_without = false
+  let mut saw_del_with = false
+  let mut saw_del_without = false
+  for pair in cv2_heard_ops(tools) {
+    if pair.0 == proto::OP_CONNECT_EDIT && pair.1.contains("\"messageId\":\"m-1\"") {
+      saw_edit_with = pair.1.contains("\"threadId\":\"th-disc-99\"")
+    }
+    if pair.0 == proto::OP_CONNECT_EDIT && pair.1.contains("\"messageId\":\"m-2\"") {
+      saw_edit_without = !pair.1.contains("\"threadId\"")
+    }
+    if pair.0 == proto::OP_CONNECT_DELETE && pair.1.contains("\"messageId\":\"m-3\"") {
+      saw_del_with = pair.1.contains("\"threadId\":\"th-disc-77\"")
+    }
+    if pair.0 == proto::OP_CONNECT_DELETE && pair.1.contains("\"messageId\":\"m-4\"") {
+      saw_del_without = !pair.1.contains("\"threadId\"")
+    }
+  }
+  ck(saw_edit_with && saw_edit_without && saw_del_with && saw_del_without, "edit/delete threadId inclusion/omission verified")
 }

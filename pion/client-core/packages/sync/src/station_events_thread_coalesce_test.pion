@@ -48,7 +48,7 @@ fn burst_compare(events : Array[wire::Event], last : Int, letters : Int, attachm
   let mut count = 0
   for ev in events { count += burst_apply(a, [ev]) }
   ch_must(burst_apply(b, events) == count, "original event count")
-  ch_must(a.events.dirty_threads.contains(7) == b.events.dirty_threads.contains(7), "same gap detection")
+  ch_must(a.events.dirty_threads.contains(7L) == b.events.dirty_threads.contains(7L), "same gap detection")
   ch_must(a.events.cursor.since() == b.events.cursor.since(), "same cursor")
   for core in [a, b] { ch_must(core.db.flush_soon() is sql::SqlResult::Ok(_), "commit") }
   for q in ["SELECT last, read, unread, json FROM thread", "SELECT n, json FROM entry ORDER BY n", "SELECT n, json FROM letter ORDER BY n", "SELECT n, json FROM entry_preview ORDER BY n"] {

@@ -37,12 +37,19 @@ fn wire(op : Int, point : String, request : Array[String], data : Array[String],
 /// - `policy`: `{"mineOnly": Bool, "canWrite": Bool}`
 /// - `page`: `{"total": Int, "truncated": Bool, "cursor": String?}`
 /// - `stations`: `[{"id": String, "name": String, "emoji"?: String, "icon"?: String}]`
-/// - `people`: `[{"id": String, "name": String}]`
+/// - `people`: `[{"id": String, "name": String, "me"?: Bool}]` (`me: true` only on the viewer entry; omitted otherwise)
 /// - `tags`: `[String]`
 /// - `folders`: `[{"id": String, "name": String}]`
-/// - `chats[]`: `{"k": String, "s": Int (-1 unassigned), "st": "need_human"|"working"|"waiting"|"watching"|"done",
+/// - `chats[]`: `{"k": String, "s": Int (-1 unassigned), "st": "need_human"|"watching"|"waiting"|"working"|"done",
 ///   "p": [Int], "t": [Int], "ca": Int64, "at": Int64, "parent": String?, "u": Bool, "m": Bool,
 ///   "pin": Bool, "f": String?, "title": String? (only with `workspaceRead: ["chats.title"]`, <=48B)}`
+///
+/// Unified five-state `st` semantics (`views::chat_status_of`, folding to `board_stage_of`):
+/// - `"need_human"` (`"wait"`): unsent send, open card/need for viewer, or viewer's undismissed failure
+/// - `"watching"` (`"watch"`): any agent holds an active watch
+/// - `"waiting"` (`"run"`): open ask for another person, waiting on sub-chat, or waiting on async/background work
+/// - `"working"` (`"run"`): local pending, no agents yet, or any agent actively running/queued
+/// - `"done"` (`"done"`): everything else
 pub let CHAT_LIST_WINDOW_MAX_CHATS : Int = 200
 pub let CHAT_LIST_WINDOW_MAX_BYTES : Int = 16384
 pub let CHAT_LIST_MAX_COLUMNS : Int = 16

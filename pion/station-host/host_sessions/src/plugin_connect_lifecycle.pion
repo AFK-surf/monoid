@@ -1,0 +1,735 @@
+// Single-lock lifecycle, pause accounting, generation-scoped status, and media-directory ownership
+// for connect plugins (singleton `origin: "plugin"` and explicit `config.json` `kind: "plugin"`).
+//
+// Invariants:
+// - Each running generation transitions `Starting -> Running -> Stopping -> Ended`. Outbound v2/v1 ops
+//   wait for `Running` via `plugin_connect_meta_wait` and never misclassify `Starting` as v1.
+// - Status + generation live in a single mutex (`PLUGIN_CONNECT_STATUS`), keyed explicitly by `"s:"`
+//   (singleton) vs `"i:"` (explicit instance) so a same-named instance and singleton never collide.
+// - Media directories live under `singleton-<pid>` vs `inst-<iid>` so switching modes never shares a dir.
+// - Pause marks for explicit moves are tracked per token (`PLUGIN_MOVE_PAUSES`), and `plugin_connect_may_run`
+//   also blocks while `host_upkeep::connect_move_pending` reports an unsettled hand-over on disk.
+// - `begin_plugin_delete_cleanup` / `complete_plugin_delete_cleanup` cleans up the media dir BEFORE releasing the pause mark on success,
+//   and records a pending cleanup on timeout so `plugin_connect_ended` finishes cleanup + pause release
+//   once the old generation actually exits (never leaving a permanent pause).
+// - `pause_connects_with_plugins` never reads `config.json` or waits on `PLUGIN_CONNECTS_SETTLING` on
+//   the sessions actor thread; all plugin discovery, lock waiting, and draining run on a worker thread.
+
+import "base_codec"
+import "host_connects"
+import "host_plugins"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_jobs"
+
+// A connect running here: what its driver is told through, and the tokens that end it (`stop` drains it, `hard` ends
+// whatever socket step it is in).
+struct PluginConnectRun {
+  serial : Int
+  ws : String
+  plugin_id : String
+  instance_id : String
+  media_dir : String
+  inbox : host_plugins::ConnectInbox
+  stop : host_runtime::CancelToken
+  hard : host_runtime::CancelToken
+  // Closed once it has truly ended, its sockets closed, and it is out of `PLUGIN_CONNECTS`.
+  ended : Channel[Bool]
+}
+
+// Target config for a running/desired plugin connect.
+struct PluginConnectTarget {
+  ws : String
+  plugin_id : String
+  instance_id : String
+  sha : String
+  signals : Bool
+  config_json : String
+  secret_ref : String
+}
+
+enum PluginRunPhase {
+  Starting
+  Running
+  Stopping
+  Ended
+}
+
+struct PluginRunState {
+  phase : PluginRunPhase
+  is_v2 : Bool
+  caps : ImmArray[String]
+  ready : Channel[Bool]
+}
+
+// Real-time status reported by a `v1alpha2` connect plugin (`type: "status"`).
+pub struct PluginConnectStatus {
+  pub state : String
+  pub bot_id : String
+  pub bot_name : String
+  pub detail : String
+  pub updated_at : Int64
+}
+
+// Single lock for per-run lifecycle phase and negotiated metadata.
+let PLUGIN_CONNECT_STATES : Mutex[Map[Int, PluginRunState]] = Mutex::new(Map::new())
+
+// Single lock combining generation serial + status value, keyed by `ws\ns:<pid>` or `ws\ni:<iid>` (P2-02).
+let PLUGIN_CONNECT_STATUS : Mutex[Map[String, (Int, PluginConnectStatus)]] = Mutex::new(Map::new())
+
+// Optional actor mailbox notified when live plugin status changes so `ConnectOverview` refreshes.
+let PLUGIN_STATUS_NOTIFY_BOX : Mutex[Array[host_runtime::Mailbox[Request]]] = Mutex::new([])
+
+// Running connects in this process.
+let PLUGIN_CONNECTS : Mutex[Map[String, PluginConnectRun]] = Mutex::new(Map::new())
+
+let PLUGIN_CONNECTS_STOP : host_runtime::CancelToken = host_runtime::CancelToken::new()
+
+// Connects paused for deletion/yield/hand-over (`<ws>\n<pid>\n` or `<ws>\n<pid>\n@<iid>\n`).
+let PLUGIN_CONNECTS_PAUSED : Mutex[Map[String, Bool]] = Mutex::new(Map::new())
+
+// Deferred cleanups recorded when a drain times out (`prefix -> (data, ws, pid, iid, max_serial, pending_ops)`).
+// Accumulates all `op_id`s for the same `(ws, iid)` so repeated deletes never overwrite an earlier pause holder (P1-04).
+struct PluginPendingCleanup {
+  data : String
+  ws : String
+  plugin_id : String
+  instance_id : String
+  max_serial : Int
+  pending_ops : ImmArray[String]
+  clear_moving_on_exit : Bool
+}
+
+let PLUGIN_PENDING_CLEANUPS : Mutex[Map[String, PluginPendingCleanup]] = Mutex::new(Map::new())
+
+// Held while what runs is settled and during stop/pause collection (never on the sessions actor thread).
+let PLUGIN_CONNECTS_SETTLING : Mutex[Bool] = Mutex::new(false)
+
+// Starts at 1 so the very first run receives `serial == 1 > 0` and clears its status on exit (P2-02).
+let PLUGIN_CONNECT_SERIAL : AtomicInt = AtomicInt::new(1)
+
+// Signal waking the dedicated `plugin_card_notify` worker thread (kept off `serve_plugin_connects` loop).
+let PLUGIN_CARDS_WAKE : Channel[Bool] = Channel::new(1)
+
+fn plugin_cards_changed() -> Unit {
+  let _ = PLUGIN_CARDS_WAKE.try_send(true)
+}
+
+fn plugin_cards_wait() -> Unit {
+  let _ = PLUGIN_CARDS_WAKE.recv()
+}
+
+fn plugin_connect_key(ws : String, id : String, sha : String, instance_id~ : String = "") -> String {
+  if instance_id == "" {
+    ws + "\n" + id + "\n" + sha
+  } else {
+    ws + "\n" + id + "\n@" + instance_id + "\n" + sha
+  }
+}
+
+fn plugin_connect_prefix(ws : String, id : String, instance_id : String) -> String {
+  if instance_id == "" {
+    ws + "\n" + id + "\n"
+  } else {
+    ws + "\n" + id + "\n@" + instance_id + "\n"
+  }
+}
+
+// ---- per-generation run state & startup barrier (P1-05) ----
+
+fn plugin_connect_state_begin(serial : Int) -> Unit {
+  PLUGIN_CONNECT_STATES.with_lock(fn(m) {
+    m.set(serial, PluginRunState::{ phase: PluginRunPhase::Starting, is_v2: false, caps: [].to_imm(), ready: Channel::new(1) })
+  })
+}
+
+fn plugin_connect_meta_set(serial : Int, is_v2 : Bool, caps : Array[String]) -> Unit {
+  let wake_ch = PLUGIN_CONNECT_STATES.with_lock(fn(m) {
+    match m.get(serial) {
+      Some(st) => {
+        let next_phase = match st.phase {
+          PluginRunPhase::Starting | PluginRunPhase::Running => PluginRunPhase::Running
+          other => other
+        }
+        m.set(serial, PluginRunState::{ phase: next_phase, is_v2, caps: caps.to_imm(), ready: st.ready })
+        Some(st.ready)
+      }
+      None => {
+        let ch : Channel[Bool] = Channel::new(1)
+        m.set(serial, PluginRunState::{ phase: PluginRunPhase::Running, is_v2, caps: caps.to_imm(), ready: ch })
+        Some(ch)
+      }
+    }
+  })
+  match wake_ch { Some(ch) => ch.close(); None => () }
+}
+
+fn plugin_connect_state_stopping(serial : Int) -> Unit {
+  let wake_ch = PLUGIN_CONNECT_STATES.with_lock(fn(m) {
+    match m.get(serial) {
+      Some(st) => {
+        let next_phase = match st.phase {
+          PluginRunPhase::Ended => PluginRunPhase::Ended
+          _ => PluginRunPhase::Stopping
+        }
+        m.set(serial, PluginRunState::{ ..st, phase: next_phase })
+        Some(st.ready)
+      }
+      None => None
+    }
+  })
+  match wake_ch { Some(ch) => ch.close(); None => () }
+}
+
+fn plugin_connect_meta_get(serial : Int) -> (Bool, Array[String]) {
+  PLUGIN_CONNECT_STATES.with_lock(fn(m) {
+    match m.get(serial) {
+      Some(st) => (st.is_v2, st.caps.to_array())
+      None => (false, [])
+    }
+  })
+}
+
+/// Waits for a `Starting` generation to publish its `(is_v2, caps)` metadata before any outbound op runs.
+fn plugin_connect_meta_wait(run : PluginConnectRun, timeout_ms~ : Int64 = host_plugins::CONNECT_OP_MS) -> Result[(Bool, Array[String]), String] {
+  let snap = PLUGIN_CONNECT_STATES.with_lock(fn(m) {
+    match m.get(run.serial) {
+      Some(st) => Some((st.phase, st.is_v2, st.caps, st.ready))
+      None => None
+    }
+  })
+  let wait_ch = match snap {
+    Some((PluginRunPhase::Running, v2, caps, _)) => return Ok((v2, caps.to_array()))
+    Some((PluginRunPhase::Stopping, _, _, _)) | Some((PluginRunPhase::Ended, _, _, _)) => return Err("the plugin " + run.plugin_id + "'s connect is stopping; retry shortly")
+    Some((PluginRunPhase::Starting, _, _, ch)) => ch
+    None => return Err("the plugin " + run.plugin_id + "'s connect is not ready yet; retry shortly")
+  }
+  let _ = wait_ch.recv_timeout(timeout_ms)
+  PLUGIN_CONNECT_STATES.with_lock(fn(m) {
+    match m.get(run.serial) {
+      Some(st) => match st.phase {
+        PluginRunPhase::Running => Ok((st.is_v2, st.caps.to_array()))
+        PluginRunPhase::Starting => Err("the plugin " + run.plugin_id + "'s connect is still starting; retry shortly")
+        _ => Err("the plugin " + run.plugin_id + "'s connect is stopping; retry shortly")
+      }
+      None => Err("the plugin " + run.plugin_id + "'s connect is not running here")
+    }
+  })
+}
+
+fn plugin_connect_meta_clear(serial : Int) -> Unit {
+  let wake_ch = PLUGIN_CONNECT_STATES.with_lock(fn(m) {
+    match m.get(serial) {
+      Some(st) => {
+        let _ = m.remove(serial)
+        Some(st.ready)
+      }
+      None => None
+    }
+  })
+  match wake_ch { Some(ch) => ch.close(); None => () }
+}
+
+// ---- single-lock generation-scoped status registry (P2-02) ----
+
+fn plugin_status_key(ws : String, id : String, is_singleton~ : Bool = false) -> String {
+  ws + "\n" + (if is_singleton { "s:" } else { "i:" }) + id
+}
+
+fn plugin_status_notify_register(box : Option[host_runtime::Mailbox[Request]]) -> Unit {
+  PLUGIN_STATUS_NOTIFY_BOX.with_lock(fn(slot) {
+    slot.clear()
+    match box {
+      Some(b) => slot.push(b)
+      None => ()
+    }
+  })
+}
+
+fn plugin_status_notify_overview() -> Unit {
+  let box_opt = PLUGIN_STATUS_NOTIFY_BOX.with_lock(fn(slot) {
+    if slot.length() > 0 { Some(slot[0]) } else { None }
+  })
+  match box_opt {
+    Some(box) => overview_changed_by_person(box)
+    None => ()
+  }
+}
+
+pub fn plugin_connect_status_set(ws : String, inst_id : String, st : PluginConnectStatus, is_singleton~ : Bool = false) -> Unit {
+  plugin_connect_status_set_gen(ws, inst_id, 0, st, is_singleton~)
+}
+
+pub fn plugin_connect_status_set_gen(ws : String, inst_id : String, serial : Int, st : PluginConnectStatus, is_singleton~ : Bool = false) -> Unit {
+  let k = plugin_status_key(ws, inst_id, is_singleton~)
+  let changed = PLUGIN_CONNECT_STATUS.with_lock(fn(m) {
+    match m.get(k) {
+      Some((cur_serial, prev)) => {
+        // Ignore stale generation writes when a newer generation has already published.
+        if serial > 0 && cur_serial > serial { return false }
+        let same = prev.state == st.state && prev.bot_id == st.bot_id && prev.bot_name == st.bot_name && prev.detail == st.detail
+        let next_serial = if serial > 0 { serial } else { cur_serial }
+        m.set(k, (next_serial, st))
+        !same
+      }
+      None => {
+        m.set(k, (serial, st))
+        true
+      }
+    }
+  })
+  if changed { plugin_status_notify_overview() }
+}
+
+pub fn plugin_connect_status_get(ws : String, inst_id : String, is_singleton~ : Bool = false) -> Option[PluginConnectStatus] {
+  PLUGIN_CONNECT_STATUS.with_lock(fn(m) {
+    match m.get(plugin_status_key(ws, inst_id, is_singleton~)) {
+      Some((_, st)) => Some(st)
+      None => None
+    }
+  })
+}
+
+pub fn plugin_connect_status_clear(ws : String, inst_id : String, is_singleton~ : Bool = false) -> Unit {
+  let k = plugin_status_key(ws, inst_id, is_singleton~)
+  let removed = PLUGIN_CONNECT_STATUS.with_lock(fn(m) {
+    let had = m.contains(k)
+    if had { let _ = m.remove(k) }
+    had
+  })
+  if removed { plugin_status_notify_overview() }
+}
+
+pub fn plugin_connect_status_clear_gen(ws : String, inst_id : String, serial : Int, is_singleton~ : Bool = false) -> Unit {
+  if serial <= 0 { return }
+  let k = plugin_status_key(ws, inst_id, is_singleton~)
+  let removed = PLUGIN_CONNECT_STATUS.with_lock(fn(m) {
+    match m.get(k) {
+      Some((cur_serial, _)) if cur_serial == serial => {
+        let _ = m.remove(k)
+        true
+      }
+      _ => false
+    }
+  })
+  if removed { plugin_status_notify_overview() }
+}
+
+/// Overlays live plugin driver status onto a `build_connects_overview` object's fields.
+/// Disabled entries never display stale status, and explicit instances never fall back to singleton status.
+fn overlay_plugin_connect_status(fs : Array[(String, base_codec::Json)], entry : base_codec::Json, ws : String) -> Unit {
+  if field(entry, "kind") != "plugin" { return }
+  if prop(entry, "enabled") is Bool(false) { return }
+  let inst_id = field(entry, "id")
+  let pid = field(prop(entry, "plugin"), "pluginId")
+  let is_singleton = inst_id == ""
+  let lookup = if is_singleton { pid } else { inst_id }
+  if lookup == "" { return }
+  match plugin_connect_status_get(ws, lookup, is_singleton~) {
+    None => ()
+    Some(s) => {
+      let connected = s.state == "connected"
+      base_codec::json_obj_set(fs, "status", base_codec::json_str(s.state))
+      base_codec::json_obj_set(fs, "connected", base_codec::json_bool(connected))
+      let conn_fs : Array[(String, base_codec::Json)] = [("state", base_codec::json_str(s.state))]
+      if s.detail != "" && (s.state == "error" || s.state == "stopped_auth" || s.state == "degraded") {
+        base_codec::json_obj_set(fs, "error", base_codec::json_str(s.detail))
+        conn_fs.push(("error", base_codec::json_str(s.detail)))
+      }
+      base_codec::json_obj_set(fs, "connection", base_codec::json_obj(conn_fs))
+      if s.bot_id != "" || s.bot_name != "" || s.detail != "" {
+        let prev = match base_codec::json_get(base_codec::json_obj(fs), "plugin") {
+          Some(Obj(pfs)) => pfs
+          _ => []
+        }
+        if s.bot_id != "" { base_codec::json_obj_set(prev, "botId", base_codec::json_str(s.bot_id)) }
+        if s.bot_name != "" { base_codec::json_obj_set(prev, "botName", base_codec::json_str(s.bot_name)) }
+        base_codec::json_obj_set(prev, "state", base_codec::json_str(s.state))
+        if s.detail != "" { base_codec::json_obj_set(prev, "detail", base_codec::json_str(s.detail)) }
+        base_codec::json_obj_set(fs, "plugin", base_codec::json_obj(prev))
+      }
+    }
+  }
+}
+
+// ---- media directory ownership (distinct singleton vs explicit instance — P1-04) ----
+
+pub fn plugin_media_dir(data : String, ws : String, inst_key : String, is_singleton~ : Bool = false) -> String {
+  let prefix = if is_singleton { "singleton-" } else { "inst-" }
+  data + "/plugin-media/" + sanitize_media_segment(ws) + "/" + prefix + sanitize_media_segment(inst_key)
+}
+
+pub fn plugin_media_dir_for(data : String, ws : String, plugin_id : String, instance_id : String) -> String {
+  if instance_id != "" {
+    plugin_media_dir(data, ws, instance_id, is_singleton=false)
+  } else {
+    plugin_media_dir(data, ws, plugin_id, is_singleton=true)
+  }
+}
+
+/// Removes an instance's staged media directory and clears its scoped live status entry.
+pub fn cleanup_plugin_media_dir(data : String, ws : String, inst_key : String, is_singleton~ : Bool = false) -> Unit {
+  if ws != "" && inst_key != "" {
+    plugin_connect_status_clear(ws, inst_key, is_singleton~)
+  }
+  if data == "" || ws == "" || inst_key == "" { return }
+  let dir = plugin_media_dir(data, ws, inst_key, is_singleton~)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+fn cleanup_plugin_media_dir_for(data : String, ws : String, plugin_id : String, instance_id : String) -> Unit {
+  if instance_id != "" {
+    cleanup_plugin_media_dir(data, ws, instance_id, is_singleton=false)
+  } else {
+    cleanup_plugin_media_dir(data, ws, plugin_id, is_singleton=true)
+  }
+}
+
+// ---- drain, atomic cleanup + pause release, and deferred exit completion (P1-04) ----
+
+fn drained_within(w : World, runs : Array[PluginConnectRun], budget_ms~ : Int64 = host_plugins::STOP_BUDGET_MS) -> Unit {
+  if !drained_in(runs, budget_ms) { io_eprintln(w, "plugins: a connect not drained in time: ended") }
+}
+
+fn drained_in(runs : Array[PluginConnectRun], ms : Int64) -> Bool {
+  for r in runs {
+    plugin_connect_state_stopping(r.serial)
+    host_runtime::cancel(r.stop)
+    r.inbox.nudge()
+  }
+  let until = plugin_claim_now() + ms
+  let mut all = true
+  for r in runs {
+    let left = until - plugin_claim_now()
+    match r.ended.recv_timeout(if left > 0L { left } else { 0L }) {
+      Ok(None) => ()
+      _ => all = false
+    }
+    host_runtime::cancel(r.hard)
+  }
+  all
+}
+
+/// Completes cleanup and releases the pause mark when the last run for a pending prefix actually exits.
+fn plugin_connect_ended(key : String, r : PluginConnectRun) -> Unit {
+  r.inbox.close()
+  plugin_connect_meta_clear(r.serial)
+  let is_singleton = r.instance_id == ""
+  let inst_key = if is_singleton { r.plugin_id } else { r.instance_id }
+  if r.ws != "" && inst_key != "" {
+    plugin_connect_status_clear_gen(r.ws, inst_key, r.serial, is_singleton~)
+  }
+  let prefix = plugin_connect_prefix(r.ws, r.plugin_id, r.instance_id)
+  let pending_info = PLUGIN_PENDING_CLEANUPS.with_lock(fn(m) { m.get(prefix) })
+  let still_old = PLUGIN_CONNECTS.with_lock(fn(running) {
+    match running.get(key) {
+      Some(x) if x.serial == r.serial => {
+        let _ = running.remove(key)
+      }
+      _ => ()
+    }
+    let max_s = match pending_info { Some(p) => p.max_serial; None => r.serial }
+    let mut alive_old = false
+    for rk in running.keys() {
+      match running.get(rk) {
+        Some(x) if rk.starts_with(prefix) && x.instance_id == r.instance_id && x.serial <= max_s => {
+          alive_old = true
+          break
+        }
+        _ => ()
+      }
+    }
+    alive_old
+  })
+  let mut pending_wake = false
+  if !still_old {
+    let pending = PLUGIN_PENDING_CLEANUPS.with_lock(fn(m) {
+      match m.get(prefix) {
+        Some(info) => {
+          let _ = m.remove(prefix)
+          Some(info)
+        }
+        None => None
+      }
+    })
+    match pending {
+      Some(p) => {
+        let newer_alive = PLUGIN_CONNECTS.with_lock(fn(running) {
+          let mut n = false
+          for rk in running.keys() {
+            match running.get(rk) {
+              Some(x) if rk.starts_with(prefix) && x.instance_id == p.instance_id && x.serial > p.max_serial => { n = true; break }
+              _ => ()
+            }
+          }
+          n
+        })
+        if !newer_alive { cleanup_plugin_media_dir_for(p.data, p.ws, p.plugin_id, p.instance_id) }
+        if p.clear_moving_on_exit { host_upkeep::finish_moving_connect(p.data, p.instance_id) }
+        for op_id in p.pending_ops {
+          if op_id != "" { let _ = plugin_move_pause_release_op(op_id) }
+        }
+        PLUGIN_CONNECTS_PAUSED.with_lock(fn(items) { let _ = items.remove(prefix) })
+        pending_wake = true
+      }
+      None => ()
+    }
+  }
+  r.ended.close()
+  if pending_wake || plugin_connect_end_wakes(r) { host_plugins::connects_changed() }
+}
+
+fn plugin_connect_end_wakes(r : PluginConnectRun) -> Bool { host_runtime::cancelled(r.stop) }
+
+struct PluginDeleteCleanupPlan {
+  data : String
+  ws : String
+  plugin_id : String
+  instance_id : String
+  prefix : String
+  op_id : String
+  max_serial : Int
+  runs : ImmArray[PluginConnectRun]
+}
+
+/// Synchronously snapshots target generation serials and acquires a pause token before deleting config (P1-04).
+fn begin_plugin_delete_cleanup(_w : World, data : String, ws : String, plugin_id : String, instance_id : String) -> PluginDeleteCleanupPlan {
+  let prefix = plugin_connect_prefix(ws, plugin_id, instance_id)
+  let op_id = plugin_pause_op_id("del")
+  plugin_move_pause_register_sync(op_id, [instance_id].to_imm())
+  let runs : Array[PluginConnectRun] = []
+  let mut max_serial = 0
+  PLUGIN_CONNECTS_PAUSED.with_lock(fn(items) { items.set(prefix, true) })
+  PLUGIN_CONNECTS.with_lock(fn(running) {
+    for k in running.keys() {
+      match running.get(k) {
+        Some(r) if k.starts_with(prefix) && r.instance_id == instance_id => {
+          plugin_connect_state_stopping(r.serial)
+          host_runtime::cancel(r.stop)
+          r.inbox.nudge()
+          if r.serial > max_serial { max_serial = r.serial }
+          runs.push(r)
+        }
+        _ => ()
+      }
+    }
+  })
+  PluginDeleteCleanupPlan::{ data, ws, plugin_id, instance_id, prefix, op_id, max_serial, runs: runs.to_imm() }
+}
+
+fn abort_plugin_delete_cleanup(plan : PluginDeleteCleanupPlan) -> Unit {
+  let _ = plugin_move_pause_release_op(plan.op_id)
+  PLUGIN_CONNECTS_PAUSED.with_lock(fn(items) { let _ = items.remove(plan.prefix) })
+  host_plugins::connects_changed()
+}
+
+fn complete_plugin_delete_cleanup(w : World, plan : PluginDeleteCleanupPlan, budget_ms~ : Int64 = host_plugins::STOP_BUDGET_MS, clear_moving_on_exit~ : Bool = false) -> Bool {
+  let drained = drained_in(plan.runs.to_array(), budget_ms)
+  if !drained {
+    let any_old = PLUGIN_CONNECTS.with_lock(fn(running) {
+      let mut alive = false
+      for k in running.keys() {
+        match running.get(k) {
+          Some(r) if k.starts_with(plan.prefix) && r.instance_id == plan.instance_id && r.serial <= plan.max_serial => {
+            alive = true; break
+          }
+          _ => ()
+        }
+      }
+      if alive {
+        PLUGIN_PENDING_CLEANUPS.with_lock(fn(m) {
+          match m.get(plan.prefix) {
+            Some(prev) => {
+              let ops = prev.pending_ops.to_array()
+              if plan.op_id != "" && !ops.contains(plan.op_id) { ops.push(plan.op_id) }
+              let max_s = if plan.max_serial > prev.max_serial { plan.max_serial } else { prev.max_serial }
+              let clear_mv = prev.clear_moving_on_exit || clear_moving_on_exit
+              m.set(plan.prefix, PluginPendingCleanup::{ data: plan.data, ws: plan.ws, plugin_id: plan.plugin_id, instance_id: plan.instance_id, max_serial: max_s, pending_ops: ops.to_imm(), clear_moving_on_exit: clear_mv })
+            }
+            None => {
+              let ops = if plan.op_id != "" { [plan.op_id].to_imm() } else { [].to_imm() }
+              m.set(plan.prefix, PluginPendingCleanup::{ data: plan.data, ws: plan.ws, plugin_id: plan.plugin_id, instance_id: plan.instance_id, max_serial: plan.max_serial, pending_ops: ops, clear_moving_on_exit })
+            }
+          }
+        })
+      }
+      alive
+    })
+    if any_old {
+      io_eprintln(w, "plugins: deleted instance " + plan.instance_id + " still draining; keeping paused until exit")
+      return false
+    }
+  }
+  let newer_alive = PLUGIN_CONNECTS.with_lock(fn(running) {
+    let mut n = false
+    for k in running.keys() {
+      match running.get(k) {
+        Some(r) if k.starts_with(plan.prefix) && r.instance_id == plan.instance_id && r.serial > plan.max_serial => { n = true; break }
+        _ => ()
+      }
+    }
+    n
+  })
+  if !newer_alive { cleanup_plugin_media_dir_for(plan.data, plan.ws, plan.plugin_id, plan.instance_id) }
+  let (prev_ops, prev_clear_mv) = PLUGIN_PENDING_CLEANUPS.with_lock(fn(m) {
+    match m.get(plan.prefix) {
+      Some(prev) => { let _ = m.remove(plan.prefix); (prev.pending_ops.to_array(), prev.clear_moving_on_exit) }
+      None => ([], false)
+    }
+  })
+  if clear_moving_on_exit || prev_clear_mv { host_upkeep::finish_moving_connect(plan.data, plan.instance_id) }
+  PLUGIN_CONNECTS_PAUSED.with_lock(fn(items) { let _ = items.remove(plan.prefix) })
+  for op_id in prev_ops {
+    if op_id != "" && op_id != plan.op_id { let _ = plugin_move_pause_release_op(op_id) }
+  }
+  let _ = plugin_move_pause_release_op(plan.op_id)
+  host_plugins::connects_changed()
+  true
+}
+
+fn finish_plugin_delete_cleanup(w : World, s : Scope, plan : PluginDeleteCleanupPlan) -> Unit {
+  spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "plugin_media_cleanup", fn(_s : Scope) -> Unit {
+    let _ = complete_plugin_delete_cleanup(w, plan)
+  }) })
+}
+
+/// Cleans media dirs for unsettled plugin move records once `settle_connect_moves` finishes,
+/// including moves whose `config.json` entry was already deleted before restart (skips recreated instances).
+fn cleanup_settled_plugin_moves(data : String, pending : Array[(String, String, String)]) -> Unit {
+  for p in pending {
+    let (ws, pid, id) = p
+    if id == "" || local_connect_entry(data, id).is_some() { continue }
+    if plugin_running_target_of_instance(ws, id).is_some() { continue }
+    if pid != "" && plugin_connect_run(ws, pid, instance_id=id).is_some() { continue }
+    cleanup_plugin_media_dir(data, ws, id, is_singleton=false)
+  }
+}
+
+/// Checks `CLOSED_CARD_AFTER_SQL` inside an open transaction so `plugin_card_pressed` shares the exact
+/// same terminal-state rule as `withdraw_card`, `plugin_card_replied`, and `collect_plugin_superseded_cards_in_tx`.
+fn plugin_card_closed_after_in_tx(t : sql_db::Db, tid_j : base_codec::Json, n_j : base_codec::Json) -> Result[Bool, sql_db::SqlError] {
+  match t.first(CLOSED_CARD_AFTER_SQL, [tid_j, n_j])? {
+    Some(r) => Ok(match sql_db::row_val(r, "ended") { Num(v, _) => v.to_int64() != 0L; _ => false })
+    None => Ok(false)
+  }
+}
+
+/// Atomically runs the staged media rename and releases its in-flight byte reservation under `PLUGIN_MEDIA_QUOTA`
+/// so concurrent quota checks never double-count disk + in-flight bytes across the rename point.
+fn plugin_media_quota_commit(media_dir : String, byte_len : Int64, do_rename : () -> Bool) -> Bool {
+  PLUGIN_MEDIA_QUOTA.with_lock(fn(m) {
+    let ok = do_rename()
+    let cur = m.get(media_dir).unwrap_or(0L)
+    let next = cur - byte_len
+    if next > 0L { m.set(media_dir, next) } else { let _ = m.remove(media_dir) }
+    ok
+  })
+}
+
+/// Cleans up media directory for an explicit `kind: "plugin"` instance that was moved out of this station (P1-04).
+/// Works on both full config entries and `connects_in` summary objects (`{id, name, kind, routed}`) without needing `plugin.pluginId`.
+fn cleanup_moved_plugin_media(data : String, ws : String, entry : base_codec::Json) -> Unit {
+  if field(entry, "kind") != "plugin" { return }
+  let id = field(entry, "id")
+  if id != "" { cleanup_plugin_media_dir(data, ws, id, is_singleton=false) }
+}
+
+fn plugin_running_target_of_instance(ws : String, instance_id : String) -> Option[(String, String)] {
+  if instance_id == "" { return None }
+  PLUGIN_CONNECTS.with_lock(fn(running) {
+    for k in running.keys() {
+      match running.get(k) {
+        Some(r) if r.instance_id == instance_id && (ws == "" || r.ws == ws) => return Some((r.plugin_id, r.instance_id))
+        _ => ()
+      }
+    }
+    None
+  })
+}
+
+fn plugin_connect_may_run(data : String, here : String, ws : String, id : String, signals : Bool, paused : Array[String], instance_id~ : String = "", home~ : String = "") -> Bool {
+  if signals { return true }
+  if here == "" { return false }
+  if instance_id != "" {
+    if is_plugin_move_paused(instance_id) || paused.contains(plugin_connect_prefix(ws, id, instance_id)) { return false }
+    if host_upkeep::connect_move_pending(data, instance_id) { return false }
+    return host_upkeep::connect_local_activation_blocked(data, here, home, instance_id).is_none()
+  }
+  !paused.contains(plugin_connect_key(ws, id, "")) && host_upkeep::plugin_connect_holder(data, ws, id) == here
+}
+
+fn plugin_connects_running() -> Array[String] {
+  PLUGIN_CONNECTS.with_lock(fn(running) { running.keys() })
+}
+
+fn plugin_connects_paused() -> Array[String] {
+  PLUGIN_CONNECTS_PAUSED.with_lock(fn(held) { held.keys() })
+}
+
+fn pause_plugin_connect(w : World, ws : String, id : String) -> Unit {
+  let key = plugin_connect_key(ws, id, "")
+  let _ = PLUGIN_CONNECTS_SETTLING.lock()
+  PLUGIN_CONNECTS_PAUSED.with_lock(fn(items) { items.set(key, true) })
+  let gone : Array[PluginConnectRun] = []
+  PLUGIN_CONNECTS.with_lock(fn(running) {
+    for k in running.keys() {
+      match running.get(k) {
+        Some(r) if k.starts_with(key) && r.instance_id == "" => gone.push(r)
+        _ => ()
+      }
+    }
+  })
+  PLUGIN_CONNECTS_SETTLING.unlock()
+  drained_within(w, gone)
+}
+
+fn resume_plugin_connect(ws : String, id : String) -> Unit {
+  PLUGIN_CONNECTS_PAUSED.with_lock(fn(items) { let _ = items.remove(plugin_connect_key(ws, id, "")) })
+  host_plugins::connects_changed()
+}
+
+fn plugin_connect_run(ws : String, id : String, instance_id~ : String = "") -> Option[PluginConnectRun] {
+  let prefix = plugin_connect_prefix(ws, id, instance_id)
+  PLUGIN_CONNECTS.with_lock(fn(running) {
+    let mut found : Option[PluginConnectRun] = None
+    for k in running.keys() {
+      match running.get(k) {
+        Some(r) if k.starts_with(prefix) && r.instance_id == instance_id && !host_runtime::cancelled(r.stop) => found = Some(r)
+        _ => ()
+      }
+    }
+    found
+  })
+}
+
+/// Drains every connect running here within `STOP_BUDGET_MS` and runs none again.
+pub fn drain_plugin_connects(w : World, budget_ms~ : Int64 = host_plugins::STOP_BUDGET_MS) -> Unit {
+  host_runtime::cancel(PLUGIN_CONNECTS_STOP)
+  plugin_cards_changed()
+  plugin_claims_stop()
+  let all = PLUGIN_CONNECTS.with_lock(fn(running) {
+    let out : Array[PluginConnectRun] = []
+    for k in running.keys() {
+      match running.get(k) {
+        Some(r) => out.push(r)
+        None => ()
+      }
+    }
+    out
+  })
+  drained_within(w, all, budget_ms=budget_ms)
+  host_plugins::connects_changed()
+  host_plugins::claims_changed()
+}
+
+/// True only for host-generated fallback plugin message ids (`"p-"` + 32 lowercase hex chars).
+fn is_plugin_fallback_msg_ts(ts : String) -> Bool {
+  if ts.length() != 34 || !ts.starts_with("p-") { return false }
+  let bs = ts.to_bytes()
+  for i in 2..<34 {
+    let b = bs[i].to_int()
+    if !((b >= 48 && b <= 57) || (b >= 97 && b <= 102)) { return false }
+  }
+  true
+}

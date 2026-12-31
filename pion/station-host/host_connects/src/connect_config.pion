@@ -57,6 +57,11 @@ pub struct LiveConnectConfig {
   pub telegram_bot_name : String
   /// The Telegram user ids bound to the connect (`telegram.users[].id`).
   pub telegram_users : Array[String]
+  pub plugin_id : String
+  pub plugin_config_json : String
+  pub plugin_bot_name : String
+  pub plugin_bot_id : String
+  pub plugin_secret_ref : String
   pub owner_email : String
   pub starts_on : Option[String]
   pub starts_on_stations : Option[Array[String]]
@@ -180,8 +185,10 @@ pub fn connects_of_config(cfg : base_codec::Json, include_empty_id : Bool = fals
     let has_str_id = match base_codec::json_get(item, "id") { Some(Str(_)) => true; _ => false }
     let id = j_str(item, "id").trim()
     // (one that says no kind, or one this station does not know, is Slack's: config.ts `connectsOf`)
-    let kind = match http::ascii_lower(j_str(item, "kind").trim()) { "feishu" => "feishu"; "comma" => "comma"; "group" => "group"; "weixin" => "weixin"; "telegram" => "telegram"; _ => "slack" }
+    let kind = match http::ascii_lower(j_str(item, "kind").trim()) { "feishu" => "feishu"; "comma" => "comma"; "group" => "group"; "weixin" => "weixin"; "telegram" => "telegram"; "plugin" => "plugin"; _ => "slack" }
     if !has_str_id || (!include_empty_id && id == "") { continue }
+    // Explicit `kind: "plugin"` entries use bare config ids so they never collide with singleton `"plugin:<pid>"`.
+    if kind == "plugin" && id.starts_with("plugin:") { continue }
     let name = j_str(item, "name").trim()
     let connect_ws = connect_workspace(item)
     let enabled = j_bool(item, "enabled", true)
@@ -194,6 +201,7 @@ pub fn connects_of_config(cfg : base_codec::Json, include_empty_id : Bool = fals
     let feishu = match base_codec::json_get(item, "feishu") { Some(v) => v; None => base_codec::json_null() }
     let weixin = match base_codec::json_get(item, "weixin") { Some(v) => v; None => base_codec::json_null() }
     let telegram = match base_codec::json_get(item, "telegram") { Some(v) => v; None => base_codec::json_null() }
+    let plugin_obj = match base_codec::json_get(item, "plugin") { Some(v) => v; None => base_codec::json_null() }
     let tg_users : Array[String] = []
     match base_codec::json_get(telegram, "users") {
       Some(Arr(xs)) => {
@@ -204,7 +212,7 @@ pub fn connects_of_config(cfg : base_codec::Json, include_empty_id : Bool = fals
       }
       _ => ()
     }
-    let bot_display = if kind == "slack" { j_str(slack, "botName").trim() } else if kind == "feishu" { j_str(feishu, "botName").trim() } else if kind == "weixin" { j_str(weixin, "botName").trim() } else if kind == "telegram" { j_str(telegram, "botName").trim() } else { "" }
+    let bot_display = if kind == "slack" { j_str(slack, "botName").trim() } else if kind == "feishu" { j_str(feishu, "botName").trim() } else if kind == "weixin" { j_str(weixin, "botName").trim() } else if kind == "telegram" { j_str(telegram, "botName").trim() } else if kind == "plugin" { j_str(plugin_obj, "botName").trim() } else { "" }
     let display_name = if name != "" { name } else if bot_display != "" { bot_display } else { id }
     let comma = match base_codec::json_get(item, "comma") { Some(v) => v; None => base_codec::json_null() }
     let group_obj = match base_codec::json_get(item, "group") { Some(v) => v; None => base_codec::json_null() }
@@ -304,6 +312,18 @@ pub fn connects_of_config(cfg : base_codec::Json, include_empty_id : Bool = fals
       telegram_username: j_str(telegram, "username").trim(),
       telegram_bot_name: j_str(telegram, "botName").trim(),
       telegram_users: tg_users,
+      plugin_id: j_str(plugin_obj, "pluginId").trim(),
+      plugin_config_json: match base_codec::json_get(plugin_obj, "config") {
+        Some(Obj(cfs)) => base_codec::json_stringify(base_codec::json_obj(cfs))
+        Some(Str(s)) if s.trim() != "" => match base_codec::json_parse(s) {
+          Ok(Obj(cfs)) => base_codec::json_stringify(base_codec::json_obj(cfs))
+          _ => "{}"
+        }
+        _ => "{}"
+      },
+      plugin_bot_name: j_str(plugin_obj, "botName").trim(),
+      plugin_bot_id: j_str(plugin_obj, "botId").trim(),
+      plugin_secret_ref: j_str(plugin_obj, "secretRef").trim(),
       owner_email: normalize_owner_email(j_str(created_by, "id")),
       starts_on: starts_on,
       starts_on_stations: starts_on_stations,
@@ -677,6 +697,30 @@ pub fn apply_connect_config_patch(
       }
       _ => ()
     }
+    match base_codec::json_get(patch, "plugin") {
+      Some(Obj(ppatch)) => {
+        let cur_p = match base_codec::json_get(base_codec::json_obj(fs), "plugin") { Some(Obj(pfs)) => pfs; _ => [] }
+        let next_p : Array[(String, base_codec::Json)] = []
+        for pair in cur_p { next_p.push(pair) }
+        for pair in ppatch {
+          if pair.0 == "pluginId" || pair.0 == "botName" || pair.0 == "botId" || pair.0 == "secretRef" {
+            match pair.1 {
+              Str(s) => base_codec::json_obj_set(next_p, pair.0, base_codec::json_str(s.trim()))
+              Null => base_codec::json_obj_set(next_p, pair.0, base_codec::json_str(""))
+              _ => return Err("plugin." + pair.0 + " must be a string")
+            }
+          } else if pair.0 == "config" {
+            match pair.1 {
+              Obj(cfs) => base_codec::json_obj_set(next_p, "config", base_codec::json_obj(cfs))
+              Null => base_codec::json_obj_set(next_p, "config", base_codec::json_obj([]))
+              _ => return Err("plugin.config must be an object")
+            }
+          }
+        }
+        base_codec::json_obj_set(fs, "plugin", base_codec::json_obj(next_p))
+      }
+      _ => ()
+    }
     next_connects.push(patch_connect_stations(fs, patch))
   }
   if !found { return Err("unknown connect: " + connect_id) }
@@ -735,6 +779,7 @@ fn connect_has_credentials(cfg : LiveConnectConfig) -> Bool {
     "weixin" => cfg.weixin_bot_token != "" && cfg.weixin_bot_id != ""
     "telegram" => cfg.telegram_bot_token != "" && cfg.telegram_bot_id != ""
     "group" => group_has_credentials(cfg)
+    "plugin" => cfg.plugin_id != ""
     _ => false
   }
 }
@@ -941,6 +986,16 @@ pub fn build_connects_overview(
     }
     if cfg.kind == "telegram" {
       fields.push(("telegram", telegram_shown(data, cfg)))
+    }
+    if cfg.kind == "plugin" {
+      let pinfo : Array[(String, base_codec::Json)] = [
+        ("pluginId", base_codec::json_str(cfg.plugin_id)),
+        ("botName", if cfg.plugin_bot_name != "" { base_codec::json_str(cfg.plugin_bot_name) } else { base_codec::json_null() }),
+        ("botId", if cfg.plugin_bot_id != "" { base_codec::json_str(cfg.plugin_bot_id) } else { base_codec::json_null() }),
+        ("secretRef", if cfg.plugin_secret_ref != "" { base_codec::json_str(cfg.plugin_secret_ref) } else { base_codec::json_null() }),
+        ("hasConfig", base_codec::json_bool(cfg.plugin_config_json != "" && cfg.plugin_config_json != "{}")),
+      ]
+      fields.push(("plugin", base_codec::json_obj(pinfo)))
     }
     if cfg.starts_on_auto {
       fields.push(("startsOnAuto", base_codec::json_bool(true)))

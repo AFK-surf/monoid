@@ -61,6 +61,7 @@ pub fn chat_item_from_typed(t : core_bus::TypedChatItem) -> ChatItem {
     id: t.id,
     session: t.session,
     thread: opt_d(t.thread),
+    thread_i64: t.thread,
     title: t.title,
     unread: t.unread,
     station: t.station,
@@ -78,6 +79,7 @@ pub fn chat_item_from_typed(t : core_bus::TypedChatItem) -> ChatItem {
     decision_text: match t.decision { Some(d) => d.text; None => Option::None },
     last: match t.last { Some(l) => Some(l.preview); None => Option::None },
     last_seq: match t.last { Some(l) => Some(l.seq.to_double()); None => Option::None },
+    last_seq_i64: match t.last { Some(l) => Some(l.seq); None => Option::None },
     decision_seq: match t.ask_seq {
       Some(s) => Some(s.to_double())
       None => match t.decision { Some(d) if !d.dismissed.unwrap_or(false) => Some(d.seq.to_double()); _ => Option::None }

@@ -205,7 +205,7 @@ fn cue_shared_scenario(core : ClientCore) -> String {
     cue_in(core, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
       events.rows_told_clear()
       let affected : Array[String] = []
-      match events.reproject_shared_marks_in_burst(b, false, ["s2"], [7], [], true, false, affected, Map::new()) {
+      match events.reproject_shared_marks_in_burst(b, false, ["s2"], [7L], [], true, false, affected, Map::new()) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
       }

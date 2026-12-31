@@ -32,7 +32,7 @@ struct MemoEntry {
   /// Of its record (`raw_json`): its session, thread, and the thread its changes are keyed by.
   session : String
   thread : Option[Int]
-  ov_thread : Option[Int]
+  ov_thread : Option[Int64]
   /// What its record asks that words answer (`answerable_seq`), and whether it was made answered.
   asked : Option[Int]
   answered : Bool

@@ -288,8 +288,12 @@ pub fn keep_archived_linked_in_burst(
 
 /// Lets go of what `station` keeps of the chats of a thread deleted.
 pub fn drop_linked_thread_in_burst(b : sql::Burst, station : String, thread : Int) -> sql::SqlResult[Int] {
+  drop_linked_thread_in_burst_i64(b, station, thread.to_int64())
+}
+
+pub fn drop_linked_thread_in_burst_i64(b : sql::Burst, station : String, thread : Int64) -> sql::SqlResult[Int] {
   if !b.db.verified_tables.contains(CHAT_LINKED_META) {
     return sql::SqlResult::Ok(0)
   }
-  b.run_typed(LINKED_META_DROP_THREAD, [sql::SqlParam::Text(station), sql::SqlParam::Int(thread)])
+  b.run_typed(LINKED_META_DROP_THREAD, [sql::SqlParam::Text(station), sql::SqlParam::Int64(thread)])
 }

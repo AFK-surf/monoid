@@ -38,7 +38,7 @@ struct MarksWanted {
   mut whole : Bool
   mut whole_retry_attempt : Int
   sessions : Array[String]
-  threads : Array[Int]
+  threads : Array[Int64]
 }
 
 struct PendingWireEvent {

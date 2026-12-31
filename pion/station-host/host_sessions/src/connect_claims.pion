@@ -109,7 +109,7 @@ fn tell_claims(plane : host_mesh::PlaneInbox, here : String, claims : Array[base
 // Connects of this station's yielded to claims of other stations': let go here (config.json, threads, a move kept), the
 // chats here of one held elsewhere now going on through that station; the connects run again as config.json says.
 // The first let-go that fails is the error, the rest still tried: what asked is not taken as settled.
-fn yield_connects(w : World, data : String, box : host_runtime::Mailbox[Request], here : String, home : String, yields : Array[(String,base_codec::Json)]) -> Result[Unit,String] {
+fn yield_connects(w : World, data : String, box : host_runtime::Mailbox[Request], here : String, home : String, yields : Array[(String,base_codec::Json)], yield_wait_ms~ : Int = 5000) -> Result[Unit,String] {
   let mut failed = ""
   let mut any = false
   for y in yields {
@@ -127,32 +127,119 @@ fn yield_connects(w : World, data : String, box : host_runtime::Mailbox[Request]
         if c.id == id && c.kind == "telegram" { prev_telegram.push(c) }
       }
     }
-    match host_upkeep::connect_yield(w,data,id,winner) {
+    let plugin_plan : Option[PluginDeleteCleanupPlan] = if field(entry,"kind") == "plugin" {
+      let pws = if field(entry,"workspace") != "" { field(entry,"workspace") } else { home }
+      let pid = field(prop(entry,"plugin"),"pluginId")
+      if pid != "" { Some(begin_plugin_delete_cleanup(w, data, pws, pid, id)) } else { None }
+    } else {
+      None
+    }
+    let holder = field(winner,"holder")
+    let plugin_yield_ws = if field(entry,"workspace") != "" { field(entry,"workspace") } else { home }
+    let plugin_pre_remote = if field(entry,"kind") == "plugin" && !said_true(winner,"removed") && holder != here {
+      match host_upkeep::moved_plugin_remote_described(plugin_yield_ws, entry) {
+        Some(desc) => {
+          let had_prev = remote_connect_of(data, id).is_some()
+          let desc2 = sync_described_shared(desc, false)
+          match remote_connect_learn(data, id, holder, desc2) {
+            Ok(_) => Some(!had_prev)
+            Err(e) => {
+              io_eprintln(w, "connects: yielded plugin remote route not kept before yield " + id + ": " + e)
+              if failed == "" { failed = e }
+              match plugin_plan { Some(plan) => abort_plugin_delete_cleanup(plan); None => () }
+              continue
+            }
+          }
+        }
+        None => None
+      }
+    } else {
+      None
+    }
+    let clear_moving = match plugin_plan {
+      Some(plan) => {
+        match host_upkeep::ensure_moving_plugin_meta(w, data, id, plan.plugin_id) {
+          Ok(_) => ()
+          Err(e) => {
+            io_eprintln(w, "connects: moving plugin metadata not kept before yield " + id + ": " + e)
+            if failed == "" { failed = e }
+            abort_plugin_delete_cleanup(plan)
+            continue
+          }
+        }
+        host_upkeep::yield_should_clear_moving(w, data, id, winner)
+      }
+      None => false
+    }
+    match host_upkeep::connect_yield(w,data,id,winner,wait_ms=yield_wait_ms,keep_moving=plugin_plan.is_some()) {
       Ok(true) => {
         for wc in prev_weixin { host_connects::cleanup_weixin_state(data,wc) }
         for tc in prev_telegram { host_connects::cleanup_telegram_state(data,tc) }
+        match plugin_plan {
+          Some(plan) => {
+            if !complete_plugin_delete_cleanup(w, plan, clear_moving_on_exit=clear_moving) {
+              io_eprintln(w, "connects: yielded plugin instance " + id + " still draining; deferred cleanup until exit")
+              if failed == "" { failed = "plugin instance " + id + " is still draining" }
+            }
+          }
+          None if field(entry,"kind") == "plugin" => {
+            cleanup_plugin_media_dir(data, plugin_yield_ws, id, is_singleton=false)
+          }
+          None => ()
+        }
         any = true
-        let holder = field(winner,"holder")
-        if !said_true(winner,"removed") && holder != here {
+        if !said_true(winner,"removed") && holder != here && plugin_pre_remote.is_none() {
           // (what its station said of it kept, else what the directory says until its first event tells it whole)
           let described = match remote_connect_of(data,id) {
             Some(r) => { let (_,d) = r; d }
-            None => base_codec::json_obj([
-              ("kind",prop(winner,"kind")),("workspace",base_codec::json_str(if field(entry,"workspace") != "" { field(entry,"workspace") } else { home })),
-              ("mode",prop(winner,"mode")),("requireMention",base_codec::json_bool(match prop(entry,"requireMention") { Bool(false) => false; _ => true })),
-              ("bind",base_codec::json_obj([("runtime",base_codec::json_str(if field(prop(entry,"bind"),"runtime") != "" { field(prop(entry,"bind"),"runtime") } else { "claude" }))])),
-              ("botUserId",base_codec::json_str("")),("botName",prop(winner,"name")),("identity",base_codec::json_null()),("platform",base_codec::json_null()),
-              ("team",prop(winner,"team")),("cards",base_codec::json_bool(false)),("loginCards",base_codec::json_bool(false)),
-              ("mention",base_codec::json_arr([base_codec::json_str("<@"),base_codec::json_str(">")])),("link",base_codec::json_null()),("has",base_codec::json_arr([]))
-            ])
+            None => {
+              let base_fields : Array[(String, base_codec::Json)] = [
+                ("kind",prop(winner,"kind")),("workspace",base_codec::json_str(plugin_yield_ws)),
+                ("mode",prop(winner,"mode")),("requireMention",base_codec::json_bool(match prop(entry,"requireMention") { Bool(false) => false; _ => true })),
+                ("bind",base_codec::json_obj([("runtime",base_codec::json_str(if field(prop(entry,"bind"),"runtime") != "" { field(prop(entry,"bind"),"runtime") } else { "claude" }))])),
+                ("botUserId",base_codec::json_str("")),("botName",prop(winner,"name")),("identity",base_codec::json_null()),("platform",base_codec::json_null()),
+                ("team",prop(winner,"team")),("cards",base_codec::json_bool(false)),("loginCards",base_codec::json_bool(false)),
+                ("mention",base_codec::json_arr([base_codec::json_str("<@"),base_codec::json_str(">")])),("link",base_codec::json_null()),("has",base_codec::json_arr([])),
+              ]
+              if field(entry,"kind") == "plugin" {
+                let pid = field(prop(entry,"plugin"),"pluginId")
+                if pid != "" { base_fields.push(("pluginId", base_codec::json_str(pid))) }
+              }
+              base_codec::json_obj(base_fields)
+            }
           }
           let winner_shared = field(winner,"kind") == "feishu" && said_true(winner,"shared")
           let described = sync_described_shared(described, winner_shared)
           match remote_connect_learn(data,id,holder,described) { Err(e) => io_eprintln(w,"connects: a connect let go here not followed through " + holder + ": " + e); Ok(_) => () }
         }
       }
-      Ok(false) => ()
-      Err(e) => { io_eprintln(w,"connects: a connect another station holds now not let go here: " + e); if failed == "" { failed = e } }
+      Ok(false) => {
+        if local_connect_entry(data, id).is_some() {
+          if plugin_pre_remote is Some(true) { let _ = remote_connect_forget(data, id) }
+          match plugin_plan { Some(plan) => abort_plugin_delete_cleanup(plan); None => () }
+        } else {
+          match plugin_plan { Some(plan) => { let _ = complete_plugin_delete_cleanup(w, plan, clear_moving_on_exit=clear_moving) }; None if field(entry,"kind") == "plugin" => cleanup_plugin_media_dir(data, plugin_yield_ws, id, is_singleton=false); None => () }
+          any = true
+        }
+      }
+      Err(e) => {
+        if local_connect_entry(data, id).is_some() {
+          let dir_keeps_holder = if plugin_pre_remote is Some(true) {
+            let known = host_upkeep::known_of(id, here)
+            match host_upkeep::directory_claim_of(data, plugin_yield_ws, field(known, "id"), field(known, "origin")) {
+              Some(cur) => !said_true(cur, "removed") && field(cur, "holder") == holder
+              None => false
+            }
+          } else { false }
+          if plugin_pre_remote is Some(true) && !dir_keeps_holder { let _ = remote_connect_forget(data, id) }
+          match plugin_plan { Some(plan) => abort_plugin_delete_cleanup(plan); None => () }
+        } else {
+          match plugin_plan { Some(plan) => { let _ = complete_plugin_delete_cleanup(w, plan, clear_moving_on_exit=clear_moving) }; None if field(entry,"kind") == "plugin" => cleanup_plugin_media_dir(data, plugin_yield_ws, id, is_singleton=false); None => () }
+          any = true
+        }
+        io_eprintln(w,"connects: a connect another station holds now not let go here: " + e)
+        if failed == "" { failed = e }
+      }
     }
   }
   if any && box.send(Request::ConnectsChanged) { wake() }
@@ -258,7 +345,7 @@ fn MoveHandle::merge_claims(self : MoveHandle, w : World, data : String, plane :
 
 // `merge_claims` with this station's id and home and the workspace's full stations as the caller had them already.
 // Nothing merged with no station id.
-fn MoveHandle::merge_claims_with(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], ws : String, raw : base_codec::Json, pusher : String, here : String, home : String, full : Array[String]) -> Result[Unit,String] {
+fn MoveHandle::merge_claims_with(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], ws : String, raw : base_codec::Json, pusher : String, here : String, home : String, full : Array[String], yield_wait_ms~ : Int = 5000) -> Result[Unit,String] {
   if here == "" { return Err("station identity unavailable") }
   let settled = match self.get("dirLocal") { Arr(xs) => { let out : Array[String] = []; for x in xs { match x { Str(id) => out.push(id); _ => () } }; Some(out) }; _ => None }
   let (won,yields) = host_upkeep::directory_merge_from(w,data,here,home,ws,raw,pusher,fn(s : String) -> Bool { full.contains(s) },settled=settled)?
@@ -275,7 +362,7 @@ fn MoveHandle::merge_claims_with(self : MoveHandle, w : World, data : String, pl
   let given : Array[base_codec::Json] = []
   for c in won { if pusher == "" && field(c,"holder") == here && field(prop(c,"known"),"origin") == PLUGIN_ORIGIN { given.push(c) } }
   if given.length() > 0 { tell_claims(plane,here,given) }
-  let yielded = yield_connects(w,data,box,here,home,yields)
+  let yielded = yield_connects(w,data,box,here,home,yields,yield_wait_ms=yield_wait_ms)
   if yields.length() > 0 {
     // (let go: no longer config.json's, so not taken for one a person deleted)
     match self.get("dirLocal") {
@@ -508,14 +595,23 @@ pub fn MoveHandle::fence_with_clock(self : MoveHandle, w : World, s : Scope, dat
 }
 
 // Another station's `connect.claim`, `connect.directory` or `connect.threadsOwned` (workspace.ts).
-fn MoveHandle::claims_answer(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], req : host_mesh::PeerRequest, method : String, request : base_codec::Json) -> Result[base_codec::Json,String] {
+fn MoveHandle::claims_answer(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], req : host_mesh::PeerRequest, method : String, request : base_codec::Json, yield_wait_ms~ : Int = 5000) -> Result[base_codec::Json,String] {
   let (here,home) = here_of(plane)
   let full = if req.workspace == "" || here == "" { [] } else { full_stations_in(plane,req.workspace) }
   // (a full station of the workspace alone: a task-only one or a rig claims no connect and is told none)
   if req.workspace == "" || here == "" || !full.contains(req.peer) { return Err("not a full station of this workspace") }
   if method == "connect.threadsOwned" { return host_upkeep::threads_owned_answer(w,data,here,home,req.workspace,request,host_upkeep::PAGE_SIZE) }
   // (one pushes only claims it holds; what it learnt of others goes by `connect.directory`)
-  self.merge_claims_with(w,data,plane,box,req.workspace,prop(request,"claims"),if method == "connect.claim" { req.peer } else { "" },here,home,full)?
+  match self.merge_claims_with(w,data,plane,box,req.workspace,prop(request,"claims"),if method == "connect.claim" { req.peer } else { "" },here,home,full,yield_wait_ms=yield_wait_ms) {
+    Ok(_) => ()
+    Err(e) => {
+      if req.peer != "" {
+        self.set("told:" + req.peer, base_codec::json_null())
+        self.exchanged(w, req.peer, false)
+      }
+      return Err(e)
+    }
+  }
   if method == "connect.claim" { return Ok(base_codec::json_obj([("ok",base_codec::json_bool(true))])) }
   let (claims,next) = host_upkeep::directory_page(w,data,req.workspace,field(request,"after"),host_upkeep::PAGE_SIZE)
   Ok(base_codec::json_obj([("claims",base_codec::json_arr(claims)),("nextCursor",if next == "" { base_codec::json_null() } else { base_codec::json_str(next) })]))
@@ -616,7 +712,7 @@ fn MoveHandle::drain(self : MoveHandle, w : World, data : String, plane : host_m
   let failed : Array[base_codec::Json] = []
   match self.pause_connects(w,data,plane,box,ws) {
     Err(e) => failed.push(base_codec::json_obj([("id",base_codec::json_str(ws)),("error",base_codec::json_str(field(e,"error")))]))
-    Ok(stopped) => {
+    Ok((pause_op, stopped)) => {
       let there = match host_upkeep::mapped_of(w,data,ws,to) { Ok(m) => m; Err(_) => Map::new() }
       let _ = host_upkeep::hosted_there(w,data,home,ws,to,there,fn(req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] { ask_peer(lang,plane,ws,to,req) })
       match host_upkeep::connects_in(w,data,home,ws) {
@@ -629,10 +725,10 @@ fn MoveHandle::drain(self : MoveHandle, w : World, data : String, plane : host_m
             }
             // `/connects/drain` moves only connects (chats stay on this station), so `awaiting` is intentionally empty
             // (matching Node `station/src/connects/workspace.ts:2334`).
-            let r = host_upkeep::connect_move(w,data,here,home,id,to,there,stopped.get(id),fn(req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] { ask_peer(lang,plane,ws,to,req) },tell_of(plane),stations_in(plane,ws))
+            let r = host_upkeep::connect_move(w,data,here,home,id,to,there,stopped.get(id),fn(req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] { ask_peer(lang,plane,ws,to,req) },tell_of(plane),stations_in(plane,ws),persist_remote=Some(fn(cid, _cws, cto, desc) { remote_connect_learn(data, cid, cto, desc) }),on_cleanup=Some(fn(cws, cpid, cid) { cleanup_settled_plugin_moves(data, [(cws, cpid, cid)]) }))
             host_upkeep::connect_asking_end(data,id)
             match r {
-              Ok(_) => { moved.push(base_codec::json_str(id)); self.dir_changed() }
+              Ok(_) => { cleanup_moved_plugin_media(data, ws, c); moved.push(base_codec::json_str(id)); self.dir_changed() }
               Err(e) => failed.push(base_codec::json_obj([("id",base_codec::json_str(id)),("error",base_codec::json_str(e))]))
             }
           }
@@ -640,7 +736,7 @@ fn MoveHandle::drain(self : MoveHandle, w : World, data : String, plane : host_m
         Err(e) => failed.push(base_codec::json_obj([("id",base_codec::json_str(ws)),("error",base_codec::json_str(e))]))
       }
       // (those left run again as config.json says; those gone are gone from it)
-      if box.send(Request::ConnectsResume) { wake() }
+      if pause_op != "" && box.send(Request::ConnectsResume(pause_op)) { wake() }
       if box.send(Request::ConnectsChanged) { wake() }
     }
   }

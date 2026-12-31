@@ -630,8 +630,9 @@ fn MoveHandle::move_single_connect(
   if !host_upkeep::connect_asking_begin(data, matched_id) {
     return failed_item("connects", item, "connect " + matched_id + " is moving already")
   }
+  let pause_op = plugin_pause_op_id("tool")
   let resume_one = fn() -> Unit {
-    if box.send(Request::ConnectsResumeOne(matched_id)) { wake() }
+    if box.send(Request::ConnectsResume(pause_op)) { wake() }
   }
   let max_resume_rounds = 6
   let mut catchup_round = 0
@@ -647,7 +648,7 @@ fn MoveHandle::move_single_connect(
       return failed_item("connects", item, "the station is stopping")
     }
     let pch : Channel[Bool] = Channel::new(1)
-    if !box.send(Request::ConnectsPause(matched_id, pch)) {
+    if !box.send(Request::ConnectsPause(pause_op, [matched_id].to_imm(), pch)) {
       host_upkeep::connect_asking_end(data, matched_id)
       return failed_item("connects", item, "the station is stopping")
     }
@@ -835,7 +836,10 @@ fn MoveHandle::move_single_connect(
     Map::new()
   }
   self.set("moving", base_codec::json_obj([("module", base_codec::json_str("connects")), ("id", base_codec::json_str(item)), ("label", base_codec::json_str(field(matched, "name"))), ("progress", base_codec::json_null()), ("ws", base_codec::json_str(ws))]))
-  let r = host_upkeep::connect_move(w, data, here, home, matched_id, to, there, Some(fp), ask_fn, tell_of(plane), stations_in(plane, ws), awaiting=awaiting_keys)
+  let r = host_upkeep::connect_move(w, data, here, home, matched_id, to, there, Some(fp), ask_fn, tell_of(plane), stations_in(plane, ws), awaiting=awaiting_keys, persist_remote=Some(fn(cid, _cws, cto, desc) { remote_connect_learn(data, cid, cto, desc) }), on_cleanup=Some(fn(cws, cpid, cid) { cleanup_settled_plugin_moves(data, [(cws, cpid, cid)]) }))
+  if r is Ok(_) {
+    match raw_after { Some(entry) => cleanup_moved_plugin_media(data, ws, entry); None => () }
+  }
   if box.send(Request::ConnectsChanged) { wake() }
   resume_one()
   host_upkeep::connect_asking_end(data, matched_id)

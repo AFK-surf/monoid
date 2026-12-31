@@ -311,6 +311,7 @@ planTest("the console and the web app deploy only for what each is built from", 
   for (const f of ["web/src/ui.tsx", "web/ui/src/parts.tsx", "web/src/login/page.tsx", "web/src/styles/index.ts", "client/format.ts", "client/i18n/catalog/en/web-login.json", "web/public/favicon.svg", "web/vite.config.ts", "web/admin-build.ts"]) {
     checkPlan(f, {}, (flags) => assert.ok(parts(flags).includes("admin"), f));
   }
+  checkPlan("web/src/app/auth-hint.ts", {}, (flags) => assert.deepEqual(parts(flags), ["web-beta", "admin"]));
   // (vite.config.ts imports admin-build.ts in both builds)
   checkPlan("web/admin-build.ts", {}, (flags) => assert.ok(parts(flags).includes("web-beta")));
 });

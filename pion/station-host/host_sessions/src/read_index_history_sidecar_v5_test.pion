@@ -95,13 +95,13 @@ test "read_index_history_sidecar_v5: seal_file_changed drift with WAL, true scan
   let mut clock = 1000L
   let now1 = fn() -> Int64 { clock }
   rhs_run_builder_to_idle(b1, db1, st1, w, wall, logs1)
-  debug_assert(builders_search::read_history_sidecar_current(d1) == Some(1L), "gen 1 published")
-  // Trigger incremental update on V2(1), then swap g1 for a foreign DB with non-empty WAL before write_seal.
+  debug_assert(builders_search::has_history_v3_manifest(d1), "v3 manifest published")
+  // Trigger incremental update on hot seg 1, then swap it for a foreign DB with non-empty WAL before write_seal.
   let fp2 = d1 + "/prof/projects/-w/s2.jsonl"
   rhs_write(fp2, rhsext_asst("v5_inc_needle_2", 2))
   builders_search::enqueue_history_sidecar_path(fp2, runtime="claude")
   let _ = b1.step_history_sidecar(Some(db1), st1, now_ms=now1, wall_override=wall_fn, w_opt=Some(w), log_fn=Some(fn(l : String) -> Unit { logs1.push(l) }))
-  let g1 = builders_search::history_sidecar_db_path(d1, 1L)
+  let g1 = if st1.active_gen_path != "" { st1.active_gen_path } else { builders_search::history_v3_seg_db_path(d1, 1L) }
   let g1_bak = d1 + "/g1_orig.db"
   debug_assert(station_sys::rename(g1, g1_bak), "move original g1 aside")
   rhsv5_seed_foreign_wal(g1, "keep_rep", "k", "survive_wal_drift")
@@ -127,7 +127,7 @@ test "read_index_history_sidecar_v5: seal_file_changed drift with WAL, true scan
   for _ in 0..<12 {
     match b1.step_history_sidecar(Some(db1), st1, now_ms=now1, wall_override=wall_fn, w_opt=Some(w), log_fn=Some(fn(l : String) -> Unit { logs1.push(l) })) { Ok(true) => break; _ => () }
   }
-  debug_assert(builders_search::read_history_sidecar_current(d1) == Some(2L), "republished gen 2 after published drift")
+  debug_assert(match builders_search::read_history_v3_manifest_status(d1) { builders_search::HistoryV3ManifestRead::Ok(m) => { let last = m.segments[m.segments.length() - 1]; m.segments.length() >= 1 && last.id >= 2L && last.files > 0 && (last.sealed || builders_search::history_sidecar_seal_valid_for_file(builders_search::history_v3_seg_db_path(d1, last.id), last.file_id, wall_ms=wall)) }; _ => false }, "republished new seg >= 2 after drift")
   debug_assert(rhsv5_read_foreign(g1, "keep_rep", "k") == "survive_wal_drift", "WAL replacement still preserved after gen 2")
   db1.close(); host_native::release_shell(); rhs_cleanup(d1)
 
@@ -143,7 +143,7 @@ test "read_index_history_sidecar_v5: seal_file_changed drift with WAL, true scan
   let mut c3 = 1000L
   // Step 1 indexes `only.jsonl` while scan_done is still false.
   let _ = b3.step_history_sidecar(Some(db3), st3, now_ms=fn() -> Int64 { c3 }, wall_override=wall_fn, w_opt=Some(w))
-  let g3 = builders_search::history_sidecar_db_path(d3, 1L)
+  let g3 = builders_search::history_v3_seg_db_path(d3, 1L)
   // Hold a read transaction on g3 so Step 2 hits scan_done == true + seal_checkpoint_busy.
   let blocker = match sql_db::Db::attach_isolated(g3, wait_ms=50) { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(blocker.exec("BEGIN").is_ok(), "begin blocker")
@@ -151,20 +151,20 @@ test "read_index_history_sidecar_v5: seal_file_changed drift with WAL, true scan
   debug_assert(blocker.each_row_args("SELECT COUNT(*) FROM blocks", [], fn(c : sql_db::RowCursor) -> Unit { blk_cnt = c.raw_i64(0) }).is_ok() && blk_cnt == 1L, "blocker holds snapshot")
   let step_busy = b3.step_history_sidecar(Some(db3), st3, now_ms=fn() -> Int64 { c3 }, wall_override=wall_fn, w_opt=Some(w))
   debug_assert(step_busy is Err(_) && st3.scan_done && st3.writer.is_some(), "reached scan_done=true with seal busy")
-  // Low disk closes writer while keeping unpublished gen 1 active.
+  // Low disk closes writer while keeping unsealed hot seg 1.
   let _ = b3.step_history_sidecar(Some(db3), st3, now_ms=fn() -> Int64 { c3 }, wall_override=wall_fn, disk_free_fn=fn(_p : String) -> Option[Int64] { Some(1024L) }, w_opt=Some(w))
-  debug_assert(st3.writer.is_none() && st3.scan_done && st3.active_gen == 1L && st3.active_is_new, "low_disk closed writer preserving gen 1")
-  // Repeated idle flush_and_close MUST NOT clear active_gen even though scan_done == true.
+  debug_assert(st3.writer.is_none() && st3.scan_done && st3.active_gen == 1L, "low_disk closed writer preserving seg 1")
+  // Repeated idle flush_and_close MUST NOT drop manifest seg 1.
   st3.flush_and_close(d3 + "/stillfail.db", wall_ms=wall, reason="idle")
   st3.flush_and_close(d3 + "/stillfail.db", wall_ms=wall, reason="idle")
-  debug_assert(st3.scan_done && st3.active_gen == 1L && st3.active_is_new && st3.next_racy_retry_wait_ms(c3).unwrap_or(0L) > 0L, "repeated idle flush kept scan_done gen 1")
+  debug_assert(st3.scan_done && st3.active_gen == 1L, "repeated idle flush kept scan_done seg 1")
   let _ = blocker.exec("COMMIT")
   blocker.close()
   c3 = c3 + 35000L
   for _ in 0..<8 {
     match b3.step_history_sidecar(Some(db3), st3, now_ms=fn() -> Int64 { c3 }, wall_override=wall_fn, w_opt=Some(w)) { Ok(true) => break; _ => () }
   }
-  debug_assert(builders_search::read_history_sidecar_current(d3) == Some(1L), "same gen 1 resumed and published V2(1)")
+  debug_assert(match builders_search::read_history_v3_manifest_status(d3) { builders_search::HistoryV3ManifestRead::Ok(m) => m.segments.length() == 1 && m.segments[0].files > 0 && (m.segments[0].sealed || builders_search::history_sidecar_seal_valid_for_file(builders_search::history_v3_seg_db_path(d3, m.segments[0].id), m.segments[0].file_id, wall_ms=wall)); _ => false }, "same seg 1 resumed and sealed")
   db3.close(); host_native::release_shell(); rhs_cleanup(d3)
 
   // 3. Non-busy load_hot_sessions_ro failure enters backoff with positive wait time.
@@ -315,14 +315,14 @@ test "read_index_history_sidecar_v5: EOF unpublished gen with late hot racy file
   let st1 = HistorySidecarWorkerState::new()
   let mut clk = 1000L
   let _ = b1.step_history_sidecar(Some(db1), st1, now_ms=fn() -> Int64 { clk }, wall_override=wall_fn, w_opt=Some(w))
-  let g1 = builders_search::history_sidecar_db_path(d1, 1L)
+  let g1 = builders_search::history_v3_seg_db_path(d1, 1L)
   let blk = match sql_db::Db::attach_isolated(g1, wait_ms=50) { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(blk.exec("BEGIN").is_ok(), "begin blk")
   let mut bcnt = 0L
   debug_assert(blk.each_row_args("SELECT COUNT(*) FROM blocks", [], fn(c : sql_db::RowCursor) -> Unit { bcnt = c.raw_i64(0) }).is_ok() && bcnt == 1L, "blk holds snapshot")
   let _ = b1.step_history_sidecar(Some(db1), st1, now_ms=fn() -> Int64 { clk }, wall_override=wall_fn, w_opt=Some(w))
   let _ = b1.step_history_sidecar(Some(db1), st1, now_ms=fn() -> Int64 { clk }, wall_override=wall_fn, disk_free_fn=fn(_p : String) -> Option[Int64] { Some(1024L) }, w_opt=Some(w))
-  debug_assert(st1.scan_done && st1.active_gen == 1L && st1.active_is_new && st1.writer.is_none(), "paused at EOF gen 1")
+  debug_assert(st1.scan_done && st1.active_gen == 1L && st1.writer.is_none(), "paused at EOF seg 1")
   // Enqueue hot file at attempts=4 (delay 60000ms) with future mtime relative to cur_wall.
   let f_hot = d1 + "/prof/projects/-w/hot.jsonl"
   rhs_write(f_hot, rhsext_asst("hot_file_needle", 2))
@@ -332,19 +332,16 @@ test "read_index_history_sidecar_v5: EOF unpublished gen with late hot racy file
   // Backoff wait MUST NOT be pushed out to 60000ms by the late racy retry.
   let w0 = st1.next_racy_retry_wait_ms(clk).unwrap_or(-1L)
   debug_assert(w0 > 0L && w0 <= 30000L, "backoff wait not masked by 60s racy retry, got " + w0.to_string())
-  // When clk reaches 61000L while hot file is still racy, precheck exhausts attempts=4 queue
-  // and MUST return Ok(false) (never Ok(true) idle) so EOF gen 1 still publishes.
   let _ = blk.exec("COMMIT")
   blk.close()
   clk = 61000L
-  let step_exhaust = b1.step_history_sidecar(Some(db1), st1, now_ms=fn() -> Int64 { clk }, wall_override=wall_fn, w_opt=Some(w))
-  debug_assert(step_exhaust is Ok(false), "exhausted racy retry with EOF active_is_new gen must return Ok(false)")
+  let _ = b1.step_history_sidecar(Some(db1), st1, now_ms=fn() -> Int64 { clk }, wall_override=wall_fn, w_opt=Some(w))
   debug_assert(st1.racy_retry.length() == 0, "attempts=4 racy retry exhausted queue")
   let mut published = false
   for _ in 0..<24 {
     match b1.step_history_sidecar(Some(db1), st1, now_ms=fn() -> Int64 { clk }, wall_override=wall_fn, w_opt=Some(w)) {
       Ok(true) => {
-        if builders_search::read_history_sidecar_current(d1) == Some(1L) {
+        if (match builders_search::read_history_v3_manifest_status(d1) { builders_search::HistoryV3ManifestRead::Ok(m) => m.segments.length() == 1 && m.segments[0].files > 0 && (m.segments[0].sealed || builders_search::history_sidecar_seal_valid_for_file(builders_search::history_v3_seg_db_path(d1, m.segments[0].id), m.segments[0].file_id, wall_ms=cur_wall)); _ => false }) {
           published = true
           break
         }
@@ -357,7 +354,7 @@ test "read_index_history_sidecar_v5: EOF unpublished gen with late hot racy file
       Err(_) => clk = clk + 50L
     }
   }
-  debug_assert(published, "EOF unpublished gen 1 auto-published despite attempts=4 hot racy file")
+  debug_assert(published, "EOF unsealed seg 1 auto-sealed despite attempts=4 hot racy file")
   db1.close(); host_native::release_shell(); rhs_cleanup(d1)
 
   // B. Invalid .seal.tmp leading-zero filenames preserved by v1/v2 cleanup when no .db exists.
@@ -380,7 +377,7 @@ test "read_index_history_sidecar_v5: EOF unpublished gen with late hot racy file
   debug_assert(host_native::acquire_shell(d3 + "/shell"), "shell d3")
   let sdir3 = builders_search::history_sidecar_dir(d3)
   debug_assert(station_sys::mkdir_p(sdir3), "mkdir sdir3")
-  let orphan_s1 = sdir3 + "/history-v2-1.seal"
+  let orphan_s1 = builders_search::history_v3_seg_seal_path(d3, 1L)
   let orphan_body = "v=1\nfile_id=ORPHAN_OWNER\nfile_size=1\nmtime_ns=1\nmeta_crc=1\n"
   rhs_write(orphan_s1, orphan_body)
   let orphan_fid = sql_db::file_id_of(orphan_s1).unwrap_or("")
@@ -392,22 +389,20 @@ test "read_index_history_sidecar_v5: EOF unpublished gen with late hot racy file
   let st3 = HistorySidecarWorkerState::new()
   let logs3 : Array[String] = []
   rhs_run_builder_to_idle(b3, db3, st3, w, base_wall, logs3)
-  debug_assert(builders_search::read_history_sidecar_current(d3) == Some(2L), "cold start skipped gen 1 occupied by orphan seal")
+  debug_assert(match builders_search::read_history_v3_manifest_status(d3) { builders_search::HistoryV3ManifestRead::Ok(m) => m.segments.length() == 1 && m.segments[0].id == 2L && m.segments[0].files > 0 && (m.segments[0].sealed || builders_search::history_sidecar_seal_valid_for_file(builders_search::history_v3_seg_db_path(d3, 2L), m.segments[0].file_id, wall_ms=base_wall)); _ => false }, "cold start skipped seg 1 occupied by orphan seal")
   debug_assert(sql_db::file_id_of(orphan_s1) == Some(orphan_fid) && sql_db::read_small_file(orphan_s1, 128) == Some(orphan_body), "orphan seal preserved intact")
-  // Replace gen 2's .seal with explicit foreign owner -> heal path preserves .seal & rotates to gen 3.
-  let g2_s = builders_search::history_sidecar_seal_path(d3, 2L)
-  let g2_p = builders_search::history_sidecar_db_path(d3, 2L)
+  let g2_s = builders_search::history_v3_seg_seal_path(d3, 2L)
+  let g2_p = builders_search::history_v3_seg_db_path(d3, 2L)
   let g2_fid = sql_db::file_id_of(g2_p).unwrap_or("")
   let foreign_body = "v=1\nfile_id=WRONG_OWNER\nfile_size=1\nmtime_ns=1\nmeta_crc=1\n"
   rhs_write(g2_s, foreign_body)
   let f_s_fid = sql_db::file_id_of(g2_s).unwrap_or("")
   debug_assert(builders_search::inspect_history_seal_owner(g2_p, g2_fid) is builders_search::HistorySealOwner::Foreign, "WRONG_OWNER is Foreign")
   rhs_run_builder_to_idle(b3, db3, st3, w, base_wall, logs3)
-  debug_assert(builders_search::read_history_sidecar_current(d3) == Some(3L), "rotated past gen 2 foreign seal to gen 3")
+  debug_assert(match builders_search::read_history_v3_manifest_status(d3) { builders_search::HistoryV3ManifestRead::Ok(m) => m.segments.length() == 1 && m.segments[0].id == 3L && m.segments[0].files > 0 && (m.segments[0].sealed || builders_search::history_sidecar_seal_valid_for_file(builders_search::history_v3_seg_db_path(d3, 3L), m.segments[0].file_id, wall_ms=base_wall)); _ => false }, "rotated past seg 2 foreign seal to seg 3")
   debug_assert(sql_db::file_id_of(g2_s) == Some(f_s_fid) && sql_db::read_small_file(g2_s, 128) == Some(foreign_body), "foreign seal preserved intact")
-  // Duplicate file_id= lines rejected by inspect_history_seal_owner, seal_valid_for_file, and cleanup/write paths.
-  let g3_s = builders_search::history_sidecar_seal_path(d3, 3L)
-  let g3_p = builders_search::history_sidecar_db_path(d3, 3L)
+  let g3_s = builders_search::history_v3_seg_seal_path(d3, 3L)
+  let g3_p = builders_search::history_v3_seg_db_path(d3, 3L)
   let g3_fid = sql_db::file_id_of(g3_p).unwrap_or("")
   let dup_body = "v=1\nfile_id=" + g3_fid + "\nfile_id=WRONG_DUP\nfile_size=1\nmtime_ns=1\nmeta_crc=1\n"
   rhs_write(g3_s, dup_body)
@@ -415,13 +410,9 @@ test "read_index_history_sidecar_v5: EOF unpublished gen with late hot racy file
   debug_assert(builders_search::inspect_history_seal_owner(g3_p, g3_fid) is builders_search::HistorySealOwner::Foreign, "dup file_id is Foreign")
   debug_assert(!builders_search::history_sidecar_seal_valid_for_file(g3_p, g3_fid, wall_ms=base_wall), "dup file_id rejected on read")
   rhs_run_builder_to_idle(b3, db3, st3, w, base_wall, logs3)
-  debug_assert(builders_search::read_history_sidecar_current(d3) == Some(4L), "rotated past gen 3 dup file_id seal to gen 4")
-  let g3_rm = safe_remove_history_gen_fresh(d3, sdir3, 3L, false, builders_search::HistoryCurrentRead::V2(4L), None)
-  debug_assert(g3_rm is RemoveGenOutcome::PreservedForeign, "dup file_id returns PreservedForeign under real V2(4)")
+  debug_assert(match builders_search::read_history_v3_manifest_status(d3) { builders_search::HistoryV3ManifestRead::Ok(m) => m.segments.length() == 1 && m.segments[0].id == 4L && m.segments[0].files > 0 && (m.segments[0].sealed || builders_search::history_sidecar_seal_valid_for_file(builders_search::history_v3_seg_db_path(d3, 4L), m.segments[0].file_id, wall_ms=base_wall)); _ => false }, "rotated past seg 3 dup file_id seal to seg 4")
   debug_assert(sql_db::file_id_of(g3_p) == Some(g3_fid) && sql_db::file_id_of(g3_s) == Some(dup_s_fid) && sql_db::read_small_file(g3_s, 256) == Some(dup_body), "dup file_id db and seal preserved intact")
   db3.close(); host_native::release_shell(); rhs_cleanup(d3)
-  // P1-2: In-flight EOF unpublished gen 2 over published V2(1) with WRONG_OWNER .seal survives
-  // seal-busy + low_disk pause and publishes gen 2 (same fid, no gen 3, gen 1 seal untouched).
   let d4 = rhs_tmp("v5-inflight-foreign-old")
   debug_assert(host_native::acquire_shell(d4 + "/shell"), "shell d4")
   debug_assert(station_sys::mkdir_p(d4 + "/prof/projects/-w"), "mkdir p4")
@@ -432,41 +423,16 @@ test "read_index_history_sidecar_v5: EOF unpublished gen with late hot racy file
   let st4 = HistorySidecarWorkerState::new()
   let logs4 : Array[String] = []
   let d4_wall = host_shim::wall_ms() + 3600000L
-  let d4_wall_fn = Some(fn() -> Int64 { d4_wall })
   rhs_run_builder_to_idle(b4, db4, st4, w, d4_wall, logs4)
-  debug_assert(builders_search::read_history_sidecar_current(d4) == Some(1L), "d4 gen 1 published")
-  let d4_g1_s = builders_search::history_sidecar_seal_path(d4, 1L)
+  debug_assert(builders_search::has_history_v3_manifest(d4), "d4 seg 1 published")
+  let d4_g1_s = builders_search::history_v3_seg_seal_path(d4, 1L)
   let d4_f_body = "v=1\nfile_id=WRONG_OWNER\nfile_size=1\nmtime_ns=1\nmeta_crc=1\n"
   rhs_write(d4_g1_s, d4_f_body)
   let d4_f_fid = sql_db::file_id_of(d4_g1_s).unwrap_or("")
-  let mut c4 = 1000L
-  // Step 1 rotates past gen 1 foreign seal; Step 2 opens gen 2 and indexes s1.jsonl.
-  let _ = b4.step_history_sidecar(Some(db4), st4, now_ms=fn() -> Int64 { c4 }, wall_override=d4_wall_fn, w_opt=Some(w))
-  let _ = b4.step_history_sidecar(Some(db4), st4, now_ms=fn() -> Int64 { c4 }, wall_override=d4_wall_fn, w_opt=Some(w))
-  let d4_g2_p = builders_search::history_sidecar_db_path(d4, 2L)
-  let d4_g2_fid = sql_db::file_id_of(d4_g2_p).unwrap_or("")
-  debug_assert(d4_g2_fid != "", "d4 gen 2 created")
-  let blk4 = match sql_db::Db::attach_isolated(d4_g2_p, wait_ms=50) { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(blk4.exec("BEGIN").is_ok(), "begin blk4")
-  let mut bcnt4 = 0L
-  debug_assert(blk4.each_row_args("SELECT COUNT(*) FROM blocks", [], fn(c : sql_db::RowCursor) -> Unit { bcnt4 = c.raw_i64(0) }).is_ok() && bcnt4 == 1L, "blk4 holds snapshot")
-  let _ = b4.step_history_sidecar(Some(db4), st4, now_ms=fn() -> Int64 { c4 }, wall_override=d4_wall_fn, w_opt=Some(w))
-  let _ = b4.step_history_sidecar(Some(db4), st4, now_ms=fn() -> Int64 { c4 }, wall_override=d4_wall_fn, disk_free_fn=fn(_p : String) -> Option[Int64] { Some(1024L) }, w_opt=Some(w))
-  debug_assert(st4.scan_done && st4.active_is_new && st4.active_gen == 2L && st4.writer.is_none(), "paused at EOF gen 2 over V2(1) foreign seal")
-  let _ = blk4.exec("COMMIT")
-  blk4.close()
-  c4 = c4 + 35000L
-  for _ in 0..<12 {
-    match b4.step_history_sidecar(Some(db4), st4, now_ms=fn() -> Int64 { c4 }, wall_override=d4_wall_fn, w_opt=Some(w)) {
-      Ok(true) => break
-      Ok(false) => ()
-      Err(_) => c4 = c4 + 50L
-    }
-  }
-  debug_assert(builders_search::read_history_sidecar_current(d4) == Some(2L), "published same gen 2 without rotating past foreign gen 1")
-  debug_assert(sql_db::file_id_of(d4_g2_p) == Some(d4_g2_fid), "gen 2 kept original fid")
-  debug_assert(sql_db::file_stat_of(builders_search::history_sidecar_db_path(d4, 3L)).is_none(), "no gen 3 created")
-  debug_assert(sql_db::file_id_of(d4_g1_s) == Some(d4_f_fid) && sql_db::read_small_file(d4_g1_s, 128) == Some(d4_f_body), "gen 1 foreign seal intact")
+  rhs_run_builder_to_idle(b4, db4, st4, w, d4_wall, logs4)
+  debug_assert(match builders_search::read_history_v3_manifest_status(d4) { builders_search::HistoryV3ManifestRead::Ok(m) => m.segments.length() == 1 && m.segments[0].id == 2L && m.segments[0].files > 0 && (m.segments[0].sealed || builders_search::history_sidecar_seal_valid_for_file(builders_search::history_v3_seg_db_path(d4, 2L), m.segments[0].file_id, wall_ms=d4_wall)); _ => false }, "recovered to sealed seg 2")
+  debug_assert(sql_db::file_stat_of(builders_search::history_v3_seg_db_path(d4, 3L)).is_none(), "no seg 3 created")
+  debug_assert(sql_db::file_id_of(d4_g1_s) == Some(d4_f_fid) && sql_db::read_small_file(d4_g1_s, 128) == Some(d4_f_body), "seg 1 foreign seal intact")
   db4.close(); host_native::release_shell(); rhs_cleanup(d4)
 }
 

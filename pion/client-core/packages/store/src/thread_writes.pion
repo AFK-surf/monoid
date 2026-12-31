@@ -85,19 +85,56 @@ pub fn thread_reads_failed(db : sql::Sql, st : String) -> Unit {
 
 /// Missing reads can arrive without a generation change. Keep them only for this request.
 pub fn thread_missing_read(db : sql::Sql, st : String, id : Int, n : Int) -> Unit {
+  thread_missing_read_i64(db, st, id.to_int64(), n)
+}
+
+pub fn thread_missing_read_i64(db : sql::Sql, st : String, id : Int64, n : Int) -> Unit {
+  thread_missing_read_i64_seq(db, st, id, n.to_int64())
+}
+
+pub fn thread_missing_read_i64_seq(db : sql::Sql, st : String, id : Int64, n : Int64) -> Unit {
   let records = match db.edit_watch("thread", st) { Some(r) => r; None => return }
   let key = "a" + id.to_string()
   match records.get(key) {
-    Some((old, _)) if old >= n.to_int64() => return
+    Some((old, _)) if old >= n => return
     _ => ()
   }
   if records.length() >= THREAD_WRITE_LIMIT { db.discard_watch("thread", st); return }
-  records.set(key, (n.to_int64(), "absent"))
+  records.set(key, (n, "absent"))
 }
 
 fn thread_watch_write(db : sql::Sql, st : String, before : Int64, result : sql::SqlResult[Int]) -> Option[Map[String, (Int64, String)]] {
   if !db.has_table_watch("thread") { return None }
   db.watch_written("thread", st, before, thread_list_trusted(db) && result is sql::SqlResult::Ok(_))
+}
+
+fn thread_written_i64(
+  db : sql::Sql,
+  st : String,
+  id : Int64,
+  kind : String,
+  before : Int64,
+  result : sql::SqlResult[Int],
+  surface_preserved : Bool = false,
+  surfaces : Option[Array[(Int, Option[String])]] = None,
+) -> Unit {
+  if result is sql::SqlResult::Ok(n) {
+    if kind == "water" || surface_preserved {
+      thread_surface_gen_preserved(db, before)
+    } else if surfaces is Some(ss) && n == 1 {
+      thread_surface_gen_updated(db, before, st, ss)
+    } else if id >= -2147483648L && id <= 2147483647L {
+      thread_surface_gen_written(db, before, st, [id.to_int()])
+    } else {
+      thread_surface_gen_preserved(db, before)
+    }
+  }
+  guard thread_watch_write(db, st, before, result) is Some(records) else { return }
+  if kind != "removed" && !(result is sql::SqlResult::Ok(1)) { return }
+  if records.length() >= THREAD_WRITE_LIMIT { db.discard_watch("thread", st); return }
+  // A cursor update after a replacement or deletion must not hide that earlier write.
+  let key = (if kind == "water" { "w" } else { "r" }) + id.to_string()
+  records.set(key, (before + 1L, kind))
 }
 
 fn thread_written(
@@ -110,21 +147,7 @@ fn thread_written(
   surface_preserved : Bool = false,
   surfaces : Option[Array[(Int, Option[String])]] = None,
 ) -> Unit {
-  if result is sql::SqlResult::Ok(n) {
-    if kind == "water" || surface_preserved {
-      thread_surface_gen_preserved(db, before)
-    } else if surfaces is Some(ss) && n == 1 {
-      thread_surface_gen_updated(db, before, st, ss)
-    } else {
-      thread_surface_gen_written(db, before, st, [id])
-    }
-  }
-  guard thread_watch_write(db, st, before, result) is Some(records) else { return }
-  if kind != "removed" && !(result is sql::SqlResult::Ok(1)) { return }
-  if records.length() >= THREAD_WRITE_LIMIT { db.discard_watch("thread", st); return }
-  // A cursor update after a replacement or deletion must not hide that earlier write.
-  let key = (if kind == "water" { "w" } else { "r" }) + id.to_string()
-  records.set(key, (before + 1L, kind))
+  thread_written_i64(db, st, id.to_int64(), kind, before, result, surface_preserved=surface_preserved, surfaces=surfaces)
 }
 
 let THREAD_PENDING : String = "thread_json_pending"
@@ -138,13 +161,17 @@ pub fn sql_thread_batch_set_json() -> String {
 
 // Only overlay a row SQLite returned. A missing thread stays missing.
 pub fn thread_json_read(db : sql::Sql, st : String, id : Int, raw : String) -> String {
+  thread_json_read_i64(db, st, id.to_int64(), raw)
+}
+
+pub fn thread_json_read_i64(db : sql::Sql, st : String, id : Int64, raw : String) -> String {
   if let Some(m) = pending_map(db, THREAD_PENDING) {
     if let Some((_, v)) = m.get(heard_pending_key(st, id.to_string())) { return v }
   }
   raw
 }
 
-fn thread_json_edit(db : sql::Sql, st : String, id : Int, value : Option[String]) -> Unit {
+fn thread_json_edit_i64(db : sql::Sql, st : String, id : Int64, value : Option[String]) -> Unit {
   guard pending_map(db, THREAD_PENDING) is Some(m) else { return }
   let k = heard_pending_key(st, id.to_string())
   let prev = m.get(k)
@@ -153,7 +180,11 @@ fn thread_json_edit(db : sql::Sql, st : String, id : Int, value : Option[String]
       match prev { Some(v) => m.set(k, v); None => m.remove(k) }
     })
   }
-  match value { Some(v) => m.set(k, (Some(id.to_int64()), v)); None => m.remove(k) }
+  match value { Some(v) => m.set(k, (Some(id), v)); None => m.remove(k) }
+}
+
+fn thread_json_edit(db : sql::Sql, st : String, id : Int, value : Option[String]) -> Unit {
+  thread_json_edit_i64(db, st, id.to_int64(), value)
 }
 
 // Letter events and summary repairs update an existing row read in this transaction.
@@ -274,9 +305,22 @@ pub fn thread_run(
   surface_preserved : Bool = false,
   surfaces : Option[Array[(Int, Option[String])]] = None,
 ) -> sql::SqlResult[Int] {
+  thread_run_i64(b, st, id.to_int64(), kind, statement, params=params, surface_preserved=surface_preserved, surfaces=surfaces)
+}
+
+pub fn thread_run_i64(
+  b : sql::Burst,
+  st : String,
+  id : Int64,
+  kind : String,
+  statement : String,
+  params : Array[base_codec::Json] = [],
+  surface_preserved : Bool = false,
+  surfaces : Option[Array[(Int, Option[String])]] = None,
+) -> sql::SqlResult[Int] {
   let (before, result) = run_thread_sql(b, statement, params)
-  if b.db.has_soon_open() && replaces_json(kind, statement) && result is sql::SqlResult::Ok(_) { thread_json_edit(b.db, st, id, None) }
-  thread_written(b.db, st, id, kind, before, result, surface_preserved=surface_preserved, surfaces=surfaces)
+  if b.db.has_soon_open() && replaces_json(kind, statement) && result is sql::SqlResult::Ok(_) { thread_json_edit_i64(b.db, st, id, None) }
+  thread_written_i64(b.db, st, id, kind, before, result, surface_preserved=surface_preserved, surfaces=surfaces)
   result
 }
 

@@ -11,8 +11,8 @@ import "sql"
 import "store"
 
 struct ReadCallWaiter {
-  target : Int
-  done : (Result[Int, protocol::CoreError]) -> Unit
+  target : Int64
+  done : (Result[Int64, protocol::CoreError]) -> Unit
 }
 
 pub struct ReadRecoveryState {
@@ -20,19 +20,23 @@ pub struct ReadRecoveryState {
   marks_loaded : Map[String, Bool]
   /// Server-confirmed read cursor per `station + ":" + thread` (never advanced optimistically before 2xx).
   confirmed_reads : Map[String, Int]
+  confirmed_reads_i64 : Map[String, Int64]
   /// In-run optimistic read cursor per `station + "\u{01}" + thread` held until `PUT /threads/:id/read` settles (`Option` via presence, `0` valid).
   held_reads : Map[String, Int]
+  held_reads_i64 : Map[String, Int64]
   /// Active single-flight `(put_gen, target)` per `station + "\u{01}" + thread`.
   in_flight : Map[String, (Int64, Int)]
+  in_flight_i64 : Map[String, (Int64, Int64)]
   /// Monotonic generation counter across all `PUT /threads/:id/read` calls (never reset, so dropped/re-added stations reject stale callbacks).
   mut next_put_gen : Int64
   summary_due : Map[String, SummaryRead]
   /// Coalesced target queued while a `PUT /threads/:id/read` is in flight (`Option` via presence, `0` valid).
   queued_target : Map[String, Int]
+  queued_target_i64 : Map[String, Int64]
   /// Last `upTo` auto-sent by `attend` while focused on `(station, thread)` (`attend.ts` `#reads`).
   attend_sent : Map[String, Int]
   /// Clean/healed stale-unread probe cache per `station + "\u{01}" + thread`: `(checked_seq, db, chat_guard, confirmed_opt, run_epoch)`.
-  heal_checked : Map[String, (Int, sql::Sql, store::DbGuard, Option[Int], Int64)]
+  heal_checked : Map[String, (Int64, sql::Sql, store::DbGuard, Option[Int64], Int64)]
   /// Last auto-read `upTo` whose `PUT` failed under current focus, preventing synchronous/passive 503 retry storms until a new retry signal.
   attend_failed : Map[String, Int]
   /// Re-entrancy guard while pushing rolled-back read state to subscriptions so `attend` never synchronously loops.
@@ -46,18 +50,22 @@ pub struct ReadRecoveryState {
   /// `station + "\u{01}" + thread`: its thread: shown read at once (`viewer_marks`, its rows' `chat.unread`), its target
   /// kept in `queued_target`, sent as the station's stream opens (`send_parked_reads`). Nothing of how far the station
   /// took it is written down or counted as said.
-  parked : Map[String, Int]
+  parked : Map[String, Int64]
 }
 
 pub fn ReadRecoveryState::new() -> ReadRecoveryState {
   ReadRecoveryState::{
     marks_loaded: Map::new(),
     confirmed_reads: Map::new(),
+    confirmed_reads_i64: Map::new(),
     held_reads: Map::new(),
+    held_reads_i64: Map::new(),
     in_flight: Map::new(),
+    in_flight_i64: Map::new(),
     next_put_gen: 1L,
     summary_due: Map::new(),
     queued_target: Map::new(),
+    queued_target_i64: Map::new(),
     attend_sent: Map::new(),
     heal_checked: Map::new(),
     attend_failed: Map::new(),
@@ -67,6 +75,29 @@ pub fn ReadRecoveryState::new() -> ReadRecoveryState {
     asked: Map::new(),
   }
 }
+
+fn rr_sync_i32(m : Map[String, Int], k : String, v : Int64) -> Unit {
+  if v >= -2147483648L && v <= 2147483647L { m.set(k, v.to_int()) } else { m.remove(k) }
+}
+fn rr_get_i64(m64 : Map[String, Int64], m32 : Map[String, Int], k : String) -> Option[Int64] {
+  match m64.get(k) { Some(v) => Some(v); None => match m32.get(k) { Some(v) => Some(v.to_int64()); None => None } }
+}
+fn ReadRecoveryState::get_confirmed_i64(self : ReadRecoveryState, k : String) -> Option[Int64] { rr_get_i64(self.confirmed_reads_i64, self.confirmed_reads, k) }
+fn ReadRecoveryState::set_confirmed_i64(self : ReadRecoveryState, k : String, v : Int64) -> Unit { self.confirmed_reads_i64.set(k, v); rr_sync_i32(self.confirmed_reads, k, v) }
+fn ReadRecoveryState::get_held_i64(self : ReadRecoveryState, k : String) -> Option[Int64] { rr_get_i64(self.held_reads_i64, self.held_reads, k) }
+fn ReadRecoveryState::set_held_i64(self : ReadRecoveryState, k : String, v : Int64) -> Unit { self.held_reads_i64.set(k, v); rr_sync_i32(self.held_reads, k, v) }
+fn ReadRecoveryState::rm_held(self : ReadRecoveryState, k : String) -> Unit { self.held_reads_i64.remove(k); self.held_reads.remove(k) }
+fn ReadRecoveryState::get_queued_i64(self : ReadRecoveryState, k : String) -> Option[Int64] { rr_get_i64(self.queued_target_i64, self.queued_target, k) }
+fn ReadRecoveryState::set_queued_i64(self : ReadRecoveryState, k : String, v : Int64) -> Unit { self.queued_target_i64.set(k, v); rr_sync_i32(self.queued_target, k, v) }
+fn ReadRecoveryState::rm_queued(self : ReadRecoveryState, k : String) -> Unit { self.queued_target_i64.remove(k); self.queued_target.remove(k) }
+fn ReadRecoveryState::get_inflight_i64(self : ReadRecoveryState, k : String) -> Option[(Int64, Int64)] {
+  match self.in_flight_i64.get(k) { Some(p) => Some(p); None => match self.in_flight.get(k) { Some((g, n)) => Some((g, n.to_int64())); None => None } }
+}
+fn ReadRecoveryState::set_inflight_i64(self : ReadRecoveryState, k : String, g : Int64, v : Int64) -> Unit {
+  self.in_flight_i64.set(k, (g, v))
+  if v >= -2147483648L && v <= 2147483647L { self.in_flight.set(k, (g, v.to_int())) } else { self.in_flight.remove(k) }
+}
+fn ReadRecoveryState::rm_inflight(self : ReadRecoveryState, k : String) -> Unit { self.in_flight_i64.remove(k); self.in_flight.remove(k) }
 
 pub fn ReadRecoveryState::clear(self : ReadRecoveryState) -> Unit {
   let wks = self.waiters.keys()
@@ -84,10 +115,14 @@ pub fn ReadRecoveryState::clear(self : ReadRecoveryState) -> Unit {
   }
   self.marks_loaded.clear()
   self.confirmed_reads.clear()
+  self.confirmed_reads_i64.clear()
   self.held_reads.clear()
+  self.held_reads_i64.clear()
   self.in_flight.clear()
+  self.in_flight_i64.clear()
   self.summary_due.clear()
   self.queued_target.clear()
+  self.queued_target_i64.clear()
   self.attend_sent.clear()
   self.heal_checked.clear()
   self.attend_failed.clear()
@@ -118,19 +153,25 @@ pub fn ReadRecoveryState::drop_stations(self : ReadRecoveryState, stations : Arr
     let st = stations[i]
     self.marks_loaded.remove(st)
     drop_pref(self.confirmed_reads, st + ":")
+    for key in self.confirmed_reads_i64.keys() { if key.starts_with(st + ":") { self.confirmed_reads_i64.remove(key) } }
     let rk_pref = st + "\u{01}"
     drop_pref(self.held_reads, rk_pref)
+    for key in self.held_reads_i64.keys() { if key.starts_with(rk_pref) { self.held_reads_i64.remove(key) } }
     drop_pref_inflight(self.in_flight, rk_pref)
+    for key in self.in_flight_i64.keys() { if key.starts_with(rk_pref) { self.in_flight_i64.remove(key) } }
     for key in self.summary_due.keys() {
       if key.starts_with(rk_pref) { self.summary_due.remove(key) }
     }
     drop_pref(self.queued_target, rk_pref)
+    for key in self.queued_target_i64.keys() { if key.starts_with(rk_pref) { self.queued_target_i64.remove(key) } }
     drop_pref(self.attend_sent, rk_pref)
     for key in self.heal_checked.keys() {
       if key.starts_with(rk_pref) { self.heal_checked.remove(key) }
     }
     drop_pref(self.attend_failed, rk_pref)
-    drop_pref(self.parked, rk_pref)
+    for key in self.parked.keys() {
+      if key.starts_with(rk_pref) { self.parked.remove(key) }
+    }
     for key in self.asked.keys() {
       if key.starts_with(rk_pref) { self.asked.remove(key) }
     }
@@ -162,7 +203,7 @@ pub fn ClientCore::drop_read_recovery_workspace(self : ClientCore, ws : String) 
     let sep = rk.index_of("\u{01}")
     if sep > 0 && self.membership.station_workspace(rk.slice(0, sep), fallback_ws=self.workspace) == ws {
       match self.read_recovery.parked.get(rk) {
-        Some(th) => self.unpark_mark(rk.slice(0, sep), th)
+        Some(th) => self.unpark_mark_i64(rk.slice(0, sep), th)
         None => ()
       }
     }
@@ -182,13 +223,28 @@ pub fn ClientCore::drop_read_recovery_workspace(self : ClientCore, ws : String) 
   }
   drop_map_ws(self.read_recovery.held_reads)
   drop_map_ws(self.read_recovery.queued_target)
+  for k in self.read_recovery.held_reads_i64.keys() {
+    let sep = k.index_of("\u{01}")
+    if sep > 0 && self.membership.station_workspace(k.slice(0, sep), fallback_ws=self.workspace) == ws { self.read_recovery.held_reads_i64.remove(k) }
+  }
+  for k in self.read_recovery.queued_target_i64.keys() {
+    let sep = k.index_of("\u{01}")
+    if sep > 0 && self.membership.station_workspace(k.slice(0, sep), fallback_ws=self.workspace) == ws { self.read_recovery.queued_target_i64.remove(k) }
+  }
+  for k in self.read_recovery.in_flight_i64.keys() {
+    let sep = k.index_of("\u{01}")
+    if sep > 0 && self.membership.station_workspace(k.slice(0, sep), fallback_ws=self.workspace) == ws { self.read_recovery.in_flight_i64.remove(k) }
+  }
   drop_map_ws(self.read_recovery.attend_sent)
   for k in self.read_recovery.heal_checked.keys() {
     let sep = k.index_of("\u{01}")
     if sep > 0 && self.membership.station_workspace(k.slice(0, sep), fallback_ws=self.workspace) == ws { self.read_recovery.heal_checked.remove(k) }
   }
   drop_map_ws(self.read_recovery.attend_failed)
-  drop_map_ws(self.read_recovery.parked)
+  for k in self.read_recovery.parked.keys() {
+    let sep = k.index_of("\u{01}")
+    if sep > 0 && self.membership.station_workspace(k.slice(0, sep), fallback_ws=self.workspace) == ws { self.read_recovery.parked.remove(k) }
+  }
   for k in self.read_recovery.summary_due.keys() {
     let sep = k.index_of("\u{01}")
     if sep > 0 && self.membership.station_workspace(k.slice(0, sep), fallback_ws=self.workspace) == ws { self.read_recovery.summary_due.remove(k) }
@@ -248,6 +304,12 @@ pub fn ClientCore::purge_read_recovery_workspace(self : ClientCore, ws : String)
       }
     }
   }
+  for k in self.read_recovery.confirmed_reads_i64.keys() {
+    let sep = k.index_of(":")
+    if sep > 0 && self.membership.station_workspace(k.slice(0, sep), fallback_ws=self.workspace) == ws {
+      self.read_recovery.confirmed_reads_i64.remove(k)
+    }
+  }
   let sks = self.chat_open_sync.slots.keys()
   for i in 0..<sks.length() {
     let k = sks[i]
@@ -285,11 +347,12 @@ pub fn ClientCore::rollback_unconfirmed_held_reads_on_stop(self : ClientCore) ->
   for rk in self.read_recovery.parked.keys() {
     let sep = rk.index_of("\u{01}")
     match self.read_recovery.parked.get(rk) {
-      Some(th) => if sep > 0 { self.unpark_mark(rk.slice(0, sep), th) }
+      Some(th) => if sep > 0 { self.unpark_mark_i64(rk.slice(0, sep), th) }
       None => ()
     }
   }
-  let hks = self.read_recovery.held_reads.keys()
+  let hks = self.read_recovery.held_reads_i64.keys()
+  for rk in self.read_recovery.held_reads.keys() { if !hks.contains(rk) { hks.push(rk) } }
   for i in 0..<hks.length() {
     let rk = hks[i]
     let sep = rk.index_of("\u{01}")
@@ -297,11 +360,8 @@ pub fn ClientCore::rollback_unconfirmed_held_reads_on_stop(self : ClientCore) ->
       let st = rk.slice(0, sep)
       match base_codec::parse_int64_str(rk.slice(sep + 1, rk.length())) {
         Some(th_i64) => {
-          let mk = rr_mark_key(st, th_i64.to_int())
-          match self.read_recovery.confirmed_reads.get(mk) {
-            Some(c) => self.viewer_marks.reads.set(mk, c)
-            None => self.viewer_marks.reads.remove(mk)
-          }
+          let mk = rr_mark_key_i64(st, th_i64)
+          self.viewer_marks.set_read_confirmed_i64(st, th_i64, self.read_recovery.get_confirmed_i64(mk))
         }
         None => ()
       }
@@ -335,19 +395,27 @@ pub fn ClientCore::note_fresh_chat_subscribe(self : ClientCore, topic : protocol
   }
 }
 
-fn rr_thread_key(station : String, thread : Int) -> String {
+fn rr_thread_key_i64(station : String, thread : Int64) -> String {
   station + "\u{01}" + thread.to_string()
 }
 
-fn rr_mark_key(station : String, thread : Int) -> String {
+fn rr_thread_key(station : String, thread : Int) -> String {
+  rr_thread_key_i64(station, thread.to_int64())
+}
+
+fn rr_mark_key_i64(station : String, thread : Int64) -> String {
   station + ":" + thread.to_string()
+}
+
+fn rr_mark_key(station : String, thread : Int) -> String {
+  rr_mark_key_i64(station, thread.to_int64())
 }
 
 fn ClientCore::settle_read_waiters_up_to(
   self : ClientCore,
   rk : String,
-  covered_up_to : Int,
-  res : Result[Int, protocol::CoreError],
+  covered_up_to : Int64,
+  res : Result[Int64, protocol::CoreError],
 ) -> Unit {
   let list = match self.read_recovery.waiters.get(rk) {
     Some(xs) => xs
@@ -379,7 +447,7 @@ pub fn ClientCore::note_confirmed_marks_payload(
   station : String,
   payload : base_codec::Json,
   is_whole : Bool,
-  scoped_threads : Array[Int],
+  scoped_threads : Array[Int64],
 ) -> Unit {
   let prefix = station + ":"
   let rk_pref = station + "\u{01}"
@@ -391,6 +459,9 @@ pub fn ClientCore::note_confirmed_marks_payload(
         self.read_recovery.confirmed_reads.remove(cks[i])
       }
     }
+    for k in self.read_recovery.confirmed_reads_i64.keys() {
+      if k.starts_with(prefix) { self.read_recovery.confirmed_reads_i64.remove(k) }
+    }
     for hk in self.read_recovery.heal_checked.keys() {
       if hk.starts_with(rk_pref) {
         self.read_recovery.heal_checked.remove(hk)
@@ -398,8 +469,10 @@ pub fn ClientCore::note_confirmed_marks_payload(
     }
   } else {
     for i in 0..<scoped_threads.length() {
-      self.read_recovery.confirmed_reads.remove(rr_mark_key(station, scoped_threads[i]))
-      self.read_recovery.heal_checked.remove(rr_thread_key(station, scoped_threads[i]))
+      let mk = rr_mark_key_i64(station, scoped_threads[i])
+      self.read_recovery.confirmed_reads.remove(mk)
+      self.read_recovery.confirmed_reads_i64.remove(mk)
+      self.read_recovery.heal_checked.remove(rr_thread_key_i64(station, scoped_threads[i]))
     }
   }
   match base_codec::json_get(payload, "reads") {
@@ -409,16 +482,20 @@ pub fn ClientCore::note_confirmed_marks_payload(
       }
       for i in 0..<fs.length() {
         let (th_s, val_j) = fs[i]
-        match (base_codec::parse_int64_str(th_s), val_j) {
-          (Some(th_i64), base_codec::Json::Num(n, _)) => {
-            let tid = th_i64.to_int()
-            let rn = n.to_int()
-            self.read_recovery.confirmed_reads.set(rr_mark_key(station, tid), rn)
-            self.read_recovery.heal_checked.remove(rr_thread_key(station, tid))
-            // Keep optimistic `viewer_marks` at `max(rn, held)` while a local `PUT` is still in flight.
-            match self.read_recovery.held_reads.get(rr_thread_key(station, tid)) {
-              Some(held) if held > rn => self.viewer_marks.set_read(station, tid, held)
-              _ => ()
+        match (base_codec::parse_int64_str(th_s), parse_read_mark_json_i64(val_j)) {
+          (Some(th_i64), Some(rn)) => {
+            self.read_recovery.set_confirmed_i64(rr_mark_key_i64(station, th_i64), rn)
+            self.read_recovery.heal_checked.remove(rr_thread_key_i64(station, th_i64))
+            // Keep optimistic `viewer_marks` at `max(rn, held, queued, pending)` while a local `PUT` is still in flight or parked.
+            let rk = rr_thread_key_i64(station, th_i64)
+            let held = self.read_recovery.get_held_i64(rk).unwrap_or(-1L)
+            let queued = self.read_recovery.get_queued_i64(rk).unwrap_or(-1L)
+            let mut local_p = if held > queued { held } else { queued }
+            let vmk = views::viewer_mark_key(station, th_s)
+            if let Some(p) = self.viewer_marks.pending_reads_i64.get(vmk) { if p > local_p { local_p = p } }
+            if let Some(p) = self.viewer_marks.pending_reads.get(vmk) { if p.to_int64() > local_p { local_p = p.to_int64() } }
+            if local_p > rn {
+              self.viewer_marks.set_read_i64_seq(station, th_i64, local_p)
             }
           }
           _ => ()
@@ -440,47 +517,73 @@ pub fn ClientCore::effective_read_position(
   thread_read : Option[Option[Int]] = None,
   held : Option[ChatOpenHeld] = None,
 ) -> Option[Int] {
+  self.effective_read_position_i64(station, thread.to_int64(), thread_read=thread_read, held=held)
+}
+
+pub fn ClientCore::effective_read_position_i64(
+  self : ClientCore,
+  station : String,
+  thread : Int64,
+  thread_read : Option[Option[Int]] = None,
+  held : Option[ChatOpenHeld] = None,
+) -> Option[Int] {
+  let tr64 : Option[Option[Int64]] = match thread_read {
+    Some(Some(v)) => Some(Some(v.to_int64()))
+    Some(None) => Some(None)
+    None => None
+  }
+  match self.effective_read_position_i64_seq(station, thread, thread_read=tr64, held=held) {
+    Some(v) => Some(v.to_int())
+    None => None
+  }
+}
+
+pub fn ClientCore::effective_read_position_i64_seq(
+  self : ClientCore,
+  station : String,
+  thread : Int64,
+  thread_read : Option[Option[Int64]] = None,
+  held : Option[ChatOpenHeld] = None,
+) -> Option[Int64] {
   // (its summary's `read` as the caller read it just now, else read here)
-  let db_read : Option[Int] = match thread_read {
+  let db_read : Option[Int64] = match thread_read {
     Some(r) => r
-    None => match store::get_thread(self.db, station, thread) {
-      sql::SqlResult::Ok(Some(rec)) => rec.read
+    None => match store::get_thread_read_i64_seq(self.db, station, thread) {
+      sql::SqlResult::Ok(Some((_, r, _))) => r
       _ => None
     }
   }
-  let mk = rr_mark_key(station, thread)
-  let rk = rr_thread_key(station, thread)
-  let has_confirmed = self.read_recovery.confirmed_reads.get(mk).is_some()
+  let mk = rr_mark_key_i64(station, thread)
+  let rk = rr_thread_key_i64(station, thread)
+  let conf_opt = self.read_recovery.get_confirmed_i64(mk)
+  let has_confirmed = conf_opt.is_some()
   // (whether it is shared asked only where it decides: its marks loaded and no read of it confirmed)
   let marks_loaded = self.read_recovery.marks_loaded.get(station) == Some(true)
   let has_shared = marks_loaded && !has_confirmed && match held {
-    Some(h) if !self.db.is_closed() && store::row_cache_trusted(self.db) => match store::open_chat_record(self.db, station, thread, h.active) {
+    Some(h) if !self.db.is_closed() && store::row_cache_trusted(self.db) && thread >= -2147483648L && thread <= 2147483647L => match store::open_chat_record(self.db, station, thread.to_int(), h.active) {
       sql::SqlResult::Ok(row) => row.is_some()
-      _ => store::get_chat_id_by_thread(self.db, station, thread) is sql::SqlResult::Ok(Some(_))
+      _ => store::get_chat_id_by_thread_i64(self.db, station, thread) is sql::SqlResult::Ok(Some(_))
     }
-    _ => store::get_chat_id_by_thread(self.db, station, thread) is sql::SqlResult::Ok(Some(_))
+    _ => store::get_chat_id_by_thread_i64(self.db, station, thread) is sql::SqlResult::Ok(Some(_))
   }
   if marks_loaded && (has_shared || has_confirmed) {
-    let confirmed = match self.read_recovery.confirmed_reads.get(mk) {
-      Some(c) => c
-      None => 0
-    }
+    let confirmed = conf_opt.unwrap_or(0L)
     let clamped = match db_read {
       Some(r) => if r < confirmed { r } else { confirmed }
       None => confirmed
     }
-    return match self.read_recovery.held_reads.get(rk) {
+    return match self.read_recovery.get_held_i64(rk) {
       Some(h) if h > clamped => Some(h)
       _ => Some(clamped)
     }
   }
-  let base_read : Option[Int] = match (db_read, self.read_recovery.confirmed_reads.get(mk)) {
+  let base_read : Option[Int64] = match (db_read, conf_opt) {
     (Some(r), Some(c)) => Some(if c > r { c } else { r })
     (Some(r), None) => Some(r)
     (None, Some(c)) => Some(c)
     (None, None) => None
   }
-  match self.read_recovery.held_reads.get(rk) {
+  match self.read_recovery.get_held_i64(rk) {
     Some(h) => match base_read {
       Some(r) => Some(if h > r { h } else { r })
       None => Some(h)
@@ -509,59 +612,15 @@ pub fn ClientCore::clear_attend_failed_station(self : ClientCore, station : Stri
   }
 }
 
-fn ClientCore::in_outer_tx(self : ClientCore) -> Bool {
-  self.db.is_closed() || self.db.has_soon_open() || self.db.in_savepoint() || !self.db.confirmed_autocommit()
-}
-
-fn ClientCore::capture_heal_guard(self : ClientCore) -> Option[store::DbGuard] {
-  if self.in_outer_tx() {
-    return None
-  }
-  let g = store::DbGuard::new(["chat"], require_trusted=false)
-  if g.settle(self.db) != store::DbSettle::Unusable && g.is_valid() {
-    Some(g)
-  } else {
-    None
-  }
-}
-
-fn ClientCore::commit_heal_checked(
-  self : ClientCore,
-  rk : String,
-  seq : Int,
-  conf : Option[Int],
-  db0 : sql::Sql,
-  run_epoch0 : Int64,
-  guard_opt : Option[store::DbGuard],
-) -> Unit {
-  match guard_opt {
-    Some(g) => if !self.in_outer_tx() && physical_equal(db0, self.db) && self.run_epoch == run_epoch0 && g.is_current_at(self.db, 0) {
-      self.read_recovery.heal_checked.set(rk, (seq, self.db, g, conf, self.run_epoch))
-    }
-    None => ()
-  }
-}
-
-fn ClientCore::heal_check_current(self : ClientCore, st : String, thread : Int, rk : String, up_to : Int) -> Bool {
-  if self.db.is_closed() {
-    return false
-  }
-  match self.read_recovery.heal_checked.get(rk) {
-    Some((seq, db0, g, conf, ep)) =>
-    seq >= up_to &&
-    physical_equal(db0, self.db) &&
-    g.is_current_at(self.db, 0) &&
-    conf == self.read_recovery.confirmed_reads.get(rr_mark_key(st, thread)) &&
-    ep == self.run_epoch
-    None => false
-  }
-}
-
 fn ClientCore::push_read_affected_subs(self : ClientCore, st : String, ws : String, thread : Int = 0, known_ids : Option[Array[String]] = None) -> Unit {
-  if thread > 0 {
+  self.push_read_affected_subs_i64(st, ws, thread=thread.to_int64(), known_ids=known_ids)
+}
+
+fn ClientCore::push_read_affected_subs_i64(self : ClientCore, st : String, ws : String, thread : Int64 = 0L, known_ids : Option[Array[String]] = None) -> Unit {
+  if thread > 0L {
     match known_ids {
       Some(ids) => self.workspace_marks_changed(st, ids)
-      None => match store::get_chat_ids_by_thread(self.db, st, thread) {
+      None => match store::get_chat_ids_by_thread_i64(self.db, st, thread) {
         sql::SqlResult::Ok(ids) if ids.length() > 0 => self.workspace_marks_changed(st, ids)
         _ => self.workspace_marks_changed(st, [])
       }
@@ -588,12 +647,16 @@ fn merge_read_known_ids(kept_id : Option[String], asked_ids : Array[String]) -> 
 }
 
 fn ClientCore::rollback_viewer_mark_read(self : ClientCore, st : String, ws : String, thread : Int, checked_shared : Bool = false) -> Unit {
-  let mk = rr_mark_key(st, thread)
-  let mem_conf = self.read_recovery.confirmed_reads.get(mk)
-  let best_opt : Option[Int] = if checked_shared {
+  self.rollback_viewer_mark_read_i64(st, ws, thread.to_int64(), checked_shared=checked_shared)
+}
+
+fn ClientCore::rollback_viewer_mark_read_i64(self : ClientCore, st : String, ws : String, thread : Int64, checked_shared : Bool = false) -> Unit {
+  let mk = rr_mark_key_i64(st, thread)
+  let mem_conf = self.read_recovery.get_confirmed_i64(mk)
+  let best_opt : Option[Int64] = if checked_shared {
     mem_conf
   } else {
-    let disk_res : sql::SqlResult[Option[Int]] = if !self.db.is_closed() {
+    let disk_res : sql::SqlResult[Option[Int64]] = if !self.db.is_closed() {
       match store::row_typed(
         self.db,
         "SELECT v FROM shared_mark WHERE station = ? AND kind = ? AND k = ?",
@@ -601,17 +664,14 @@ fn ClientCore::rollback_viewer_mark_read(self : ClientCore, st : String, ws : St
         fn(r : sql::SqlRow) -> String { r.col_text(0) },
       ) {
         sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(Some(v)) => match base_codec::parse_int64_str(v) {
-          Some(n) => sql::SqlResult::Ok(Some(n.to_int()))
-          None => sql::SqlResult::Ok(None)
-        }
+        sql::SqlResult::Ok(Some(v)) => sql::SqlResult::Ok(base_codec::parse_int64_str(v))
         sql::SqlResult::Ok(None) => sql::SqlResult::Ok(None)
       }
     } else {
       sql::SqlResult::Ok(None)
     }
     match disk_res {
-      // Never leave a rejected optimistic mark in `viewer_marks.reads` when `shared_mark` read fails.
+      // Never leave a rejected optimistic mark in `viewer_marks` when `shared_mark` read fails.
       sql::SqlResult::Err(_) => mem_conf
       sql::SqlResult::Ok(disk_mark) => match (mem_conf, disk_mark) {
         (Some(c), Some(d)) => Some(if d > c { d } else { c })
@@ -624,18 +684,18 @@ fn ClientCore::rollback_viewer_mark_read(self : ClientCore, st : String, ws : St
   match best_opt {
     Some(best) => {
       match mem_conf {
-        Some(c) if best > c => self.read_recovery.confirmed_reads.set(mk, best)
-        None => self.read_recovery.confirmed_reads.set(mk, best)
+        Some(c) if best > c => self.read_recovery.set_confirmed_i64(mk, best)
+        None => self.read_recovery.set_confirmed_i64(mk, best)
         _ => ()
       }
-      self.viewer_marks.reads.set(mk, best)
+      self.viewer_marks.set_read_confirmed_i64(st, thread, Some(best))
     }
-    None => self.viewer_marks.reads.remove(mk)
+    None => self.viewer_marks.set_read_confirmed_i64(st, thread, None)
   }
-  self.mark_thread_rows_dirty(st, thread)
+  self.mark_thread_rows_dirty_i64(st, thread)
   let prev_rb = self.read_recovery.in_rollback_push
   self.read_recovery.in_rollback_push = true
-  self.push_read_affected_subs(st, ws, thread=thread)
+  self.push_read_affected_subs_i64(st, ws, thread=thread)
   self.read_recovery.in_rollback_push = prev_rb
 }
 
@@ -654,10 +714,63 @@ pub fn ClientCore::read_thread_reconciled(
   defer_marks_push : Bool = false,
   known_thread : Option[Option[store::ThreadRecord]] = None,
 ) -> sql::SqlResult[Unit] {
+  self.read_thread_reconciled_i64(
+    station,
+    thread.to_int64(),
+    read_seq,
+    unread_count=unread_count,
+    from_attend=from_attend,
+    keep=keep,
+    on_settled=on_settled,
+    read_unchanged=read_unchanged,
+    defer_marks_push=defer_marks_push,
+    known_thread=known_thread,
+  )
+}
+
+/// Lossless `Int64` single state machine for `chat.read` (shared by all thread IDs).
+pub fn ClientCore::read_thread_reconciled_i64(
+  self : ClientCore,
+  station : String,
+  thread : Int64,
+  read_seq : Int,
+  unread_count : Int = 0,
+  from_attend : Bool = false,
+  keep : Bool = true,
+  on_settled : Option[(Result[Int, protocol::CoreError]) -> Unit] = None,
+  read_unchanged : Option[() -> Unit] = None,
+  defer_marks_push : Bool = false,
+  known_thread : Option[Option[store::ThreadRecord]] = None,
+) -> sql::SqlResult[Unit] {
+  let wrapped : Option[(Result[Int64, protocol::CoreError]) -> Unit] = match on_settled {
+    Some(cb) => Some(fn(r : Result[Int64, protocol::CoreError]) -> Unit {
+      match r { Ok(v) => cb(Ok(v.to_int())); Err(e) => cb(Err(e)) }
+    })
+    None => None
+  }
+  self.read_thread_reconciled_i64_seq(
+    station, thread, read_seq.to_int64(), unread_count=unread_count, from_attend=from_attend, keep=keep,
+    on_settled=wrapped, read_unchanged=read_unchanged, defer_marks_push=defer_marks_push, known_thread=known_thread,
+  )
+}
+
+pub fn ClientCore::read_thread_reconciled_i64_seq(
+  self : ClientCore,
+  station : String,
+  thread : Int64,
+  read_seq : Int64,
+  unread_count : Int = 0,
+  from_attend : Bool = false,
+  keep : Bool = true,
+  on_settled : Option[(Result[Int64, protocol::CoreError]) -> Unit] = None,
+  read_unchanged : Option[() -> Unit] = None,
+  defer_marks_push : Bool = false,
+  known_thread : Option[Option[store::ThreadRecord]] = None,
+) -> sql::SqlResult[Unit] {
   let st = if station.length() > 0 { station } else { self.station }
   let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
-  let rk = rr_thread_key(st, thread)
-  let mk = rr_mark_key(st, thread)
+  let rk = rr_thread_key_i64(st, thread)
+  let mk = rr_mark_key_i64(st, thread)
   let tr_opt = self.station_transport_of(st)
   let is_bound = self.is_bound_wire_session()
   let is_offline_mode = !self.live && !self.local_outbox.online
@@ -665,30 +778,56 @@ pub fn ClientCore::read_thread_reconciled(
 
   let db0 = self.db
   let run_epoch0 = self.run_epoch
-  let thread_rec : Option[store::ThreadRecord] = match known_thread {
-    Some(rec) if station == st => rec
-    _ => match store::get_thread(self.db, st, thread) {
-      sql::SqlResult::Ok(r) => r
-      _ => None
+  let in_i32 = thread >= -2147483648L && thread <= 2147483647L
+  let (thread_rec, fetched_read64) : (Option[store::ThreadRecord], Option[Option[Int64]]) = match known_thread {
+    Some(rec) if station == st && in_i32 => (rec, None)
+    _ => if in_i32 {
+      match store::get_thread_with_read_i64(self.db, st, thread.to_int()) {
+        sql::SqlResult::Ok(Some((rec, r64))) => (Some(rec), Some(r64))
+        sql::SqlResult::Ok(None) => (None, Some(None))
+        _ => (None, Some(None))
+      }
+    } else {
+      (None, None)
+    }
+  }
+  let db_read : Option[Int64] = match fetched_read64 {
+    Some(r64) => r64
+    None => match thread_rec {
+      Some(rec) => {
+        let may_wrap = match rec.read { Some(v) => v < 0 || v.to_int64() < read_seq; None => false }
+        if may_wrap || read_seq > 2147483647L {
+          match store::get_thread_read_i64_seq(self.db, st, thread) {
+            sql::SqlResult::Ok(Some((_, r, _))) => r
+            _ => match rec.read { Some(v) => Some(v.to_int64()); None => None }
+          }
+        } else {
+          match rec.read { Some(v) => Some(v.to_int64()); None => None }
+        }
+      }
+      None => if in_i32 {
+        None
+      } else {
+        match store::get_thread_read_i64_seq(self.db, st, thread) {
+          sql::SqlResult::Ok(Some((_, r, _))) => r
+          _ => None
+        }
+      }
     }
   }
   if !physical_equal(db0, self.db) || self.run_epoch != run_epoch0 {
     return sql::SqlResult::Err(shell::ShellError::{ message: "read_thread handle changed" })
   }
-  let db_read : Option[Int] = match thread_rec {
-    Some(rec) => rec.read
-    None => None
-  }
 
   // `sync.ts:4405-4408`: skip only when already station-confirmed `>= read_seq` (NOT merely held by an unconfirmed in-flight PUT,
   // and NEVER trusting unconfirmed disk state when offline or when a bound station's transport is unmounted).
-  let held_opt = self.read_recovery.held_reads.get(rk)
+  let held_opt = self.read_recovery.get_held_i64(rk)
   let held_covers = match held_opt {
     Some(h) => h >= read_seq
     None => false
   }
-  let confirmed_opt = self.read_recovery.confirmed_reads.get(mk)
-  let effective_pos_opt : Option[Int] = match self.effective_read_position(st, thread, thread_read=Some(db_read)) {
+  let confirmed_opt = self.read_recovery.get_confirmed_i64(mk)
+  let effective_pos_opt : Option[Int64] = match self.effective_read_position_i64_seq(st, thread, thread_read=Some(db_read)) {
     Some(pos) => match (tr_opt, confirmed_opt) {
       (Some(_), Some(c)) if c < pos => Some(c)
       _ => Some(pos)
@@ -699,169 +838,34 @@ pub fn ClientCore::read_thread_reconciled(
     return sql::SqlResult::Err(shell::ShellError::{ message: "read_thread handle changed" })
   }
   // Never short-circuit an online station with neither whole marks loaded nor a confirmed mark for a positive read.
-  let unconfirmed_online = tr_opt.is_some() && confirmed_opt.is_none() && self.read_recovery.marks_loaded.get(st) != Some(true) && read_seq > 0
-  let short_circuit_pos : Option[Int] = match effective_pos_opt {
+  let unconfirmed_online = tr_opt.is_some() && confirmed_opt.is_none() && self.read_recovery.marks_loaded.get(st) != Some(true) && read_seq > 0L
+  let short_circuit_pos : Option[Int64] = match effective_pos_opt {
     Some(pos) if pos >= read_seq && !held_covers && !offline_or_unmounted && !unconfirmed_online => Some(pos)
     _ => None
   }
   match short_circuit_pos {
     Some(pos) => {
-      // Bound any stale-row self-heal strictly by station-confirmed cursor (`heal_seq > 0`).
-      // Never heal when `read_seq <= 0` (e.g. rollback row with `last.seq IS NULL`) or from unconfirmed disk `thread.read`.
-      let heal_seq : Int = if read_seq <= 0 {
-        0
+      let heal_seq : Int64 = if read_seq <= 0L {
+        0L
       } else if tr_opt.is_some() {
         match confirmed_opt {
           Some(c) => if pos < c { pos } else { c }
-          None => 0
+          None => 0L
         }
       } else if !is_bound {
         pos
       } else {
-        0
+        0L
       }
-      let mut healed = false
-      let mut probed = false
-      let mut has_stale_rows = false
-      let post_heal_guard : Array[Option[store::DbGuard]] = [None]
-      let mut pre_probe_guard : Option[store::DbGuard] = None
-      if heal_seq > 0 && !self.db.is_read_only() && !self.db.is_closed() {
-        pre_probe_guard = self.capture_heal_guard()
-        let probe_params = [base_codec::json_int(heal_seq), base_codec::json_str(st), base_codec::json_int(thread)]
-        let mut had_blank_id = false
-        let stale_ids : Array[String] = match self.db.all(store::sql_chat_stale_unread_ids(), params=probe_params) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(rows) => {
-            has_stale_rows = rows.length() > 0
-            let ids : Array[String] = []
-            for r in rows {
-              let id = sql::col_text(r, 0)
-              if id.length() == 0 {
-                had_blank_id = true
-              } else if !ids.contains(id) {
-                ids.push(id)
-              }
-            }
-            ids
-          }
-        }
-        if !physical_equal(db0, self.db) || self.run_epoch != run_epoch0 {
-          return sql::SqlResult::Err(shell::ShellError::{ message: "read_thread handle changed" })
-        }
-        probed = true
-        if has_stale_rows {
-          // If only an idle deferred `soon_tx` is open (outside any active `in_soon_tx` closure), flush it cleanly so
-          // stale-row healing proceeds; active `in_soon_tx` / savepoints refuse `flush_soon()` and stay protected below.
-          // Real commit errors (which roll back the deferred batch leaving `!in_outer_tx()`) propagate immediately.
-          if self.db.has_soon_open() && !self.db.in_savepoint() {
-            match self.db.flush_soon() {
-              sql::SqlResult::Ok(()) => ()
-              sql::SqlResult::Err(e) => {
-                if !physical_equal(db0, self.db) || self.run_epoch != run_epoch0 {
-                  return sql::SqlResult::Err(shell::ShellError::{ message: "read_thread handle changed" })
-                }
-                if !self.in_outer_tx() {
-                  return sql::SqlResult::Err(e)
-                }
-              }
-            }
-            if !physical_equal(db0, self.db) || self.run_epoch != run_epoch0 {
-              return sql::SqlResult::Err(shell::ShellError::{ message: "read_thread handle changed" })
-            }
-          }
-          // P1-2: never heal, update `inbox_memo`, emit notifications, or report `Ok` inside an uncommitted outer transaction.
-          if self.in_outer_tx() {
-            if from_attend {
-              return sql::SqlResult::Ok(())
-            }
-            return sql::SqlResult::Err(shell::ShellError::{ message: "read_thread heal deferred in outer transaction" })
-          }
-          // Snapshot pre-clear ChatRecords only when inbox is enabled, then keep them atomically inside the same tx as clearing unread.
-          let stale_records : Array[(store::ChatRecord, base_codec::Json)] = []
-          if keep && self.inbox_feature_enabled() && stale_ids.length() > 0 {
-            let keys : Array[(String, Int, String)] = []
-            for id in stale_ids {
-              keys.push((st, 0, id))
-            }
-            let fetched = match store::get_chats_by_keys(self.db, keys) {
-              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-              sql::SqlResult::Ok(m) => m
-            }
-            if !physical_equal(db0, self.db) || self.run_epoch != run_epoch0 {
-              return sql::SqlResult::Err(shell::ShellError::{ message: "read_thread handle changed" })
-            }
-            for id in stale_ids {
-              match fetched.get(st + "\u{1}0\u{1}" + id) {
-                Some(rec) => match base_codec::json_parse(rec.json) {
-                  base_codec::JsonParseResult::Ok(raw) => stale_records.push((rec, raw))
-                  base_codec::JsonParseResult::Err(_) => ()
-                }
-                None => ()
-              }
-            }
-          }
-          self.ensure_search_chat_observer()
-          let before = self.chat_gen_now()
-          let heal_res = self.inbox_auto_keep_records_with_tx(
-            st,
-            thread,
-            stale_records,
-            fn(b : sql::Burst) -> sql::SqlResult[store::ChatUnreadCleared] {
-              if !physical_equal(db0, b.db) || !physical_equal(db0, self.db) || self.run_epoch != run_epoch0 || b.db.is_read_only() || b.db.is_closed() {
-                return sql::SqlResult::Err(shell::ShellError::{ message: "read_thread handle changed" })
-              }
-              let cleared = match store::clear_thread_chat_unread_split(b, st, thread, heal_seq) {
-                sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-                sql::SqlResult::Ok(c) => c
-              }
-              if !physical_equal(db0, b.db) || !physical_equal(db0, self.db) || self.run_epoch != run_epoch0 || b.db.is_read_only() || b.db.is_closed() {
-                return sql::SqlResult::Err(shell::ShellError::{ message: "read_thread handle changed" })
-              }
-              sql::SqlResult::Ok(cleared)
-            },
-            seq=Some(heal_seq.to_int64()),
-            only_if_marked=true,
-            from_attend=from_attend,
-            defer_marks_push=defer_marks_push,
-            keep=keep,
-            after_tx=Some(fn(cleared : store::ChatUnreadCleared) {
-              if physical_equal(db0, self.db) && self.run_epoch == run_epoch0 {
-                self.opened_over_unread(st, cleared, before, thread=Some(thread))
-                post_heal_guard[0] = self.capture_heal_guard()
-              }
-            }),
-            immediate=true,
-          )
-          let (cleared, kept_ids) = match heal_res {
-            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-            sql::SqlResult::Ok(pair) => pair
-          }
-          if !physical_equal(db0, self.db) || self.run_epoch != run_epoch0 {
-            return sql::SqlResult::Err(shell::ShellError::{ message: "read_thread handle changed" })
-          }
-          if cleared.changed > 0 || cleared.legacy > 0 {
-            healed = true
-            let merged_ids : Array[String] = []
-            for id in kept_ids {
-              if id.length() > 0 && !merged_ids.contains(id) { merged_ids.push(id) }
-            }
-            for id in stale_ids {
-              if id.length() > 0 && !merged_ids.contains(id) { merged_ids.push(id) }
-            }
-            let refresh_ids : Array[String] = if had_blank_id || merged_ids.length() == 0 { [] } else { merged_ids }
-            self.mark_thread_rows_dirty(st, thread)
-            self.tell_rows_read(st, thread, known_thread=Some(thread_rec))
-            self.push_read_affected_subs(st, ws, thread=thread, known_ids=Some(refresh_ids))
-            if !physical_equal(db0, self.db) || self.run_epoch != run_epoch0 {
-              return sql::SqlResult::Err(shell::ShellError::{ message: "read_thread handle changed" })
-            }
-          }
-        }
+      let (healed, deferred) = match self.try_heal_stale_unread_i64(
+        db0, run_epoch0, st, ws, rk, thread, in_i32, thread_rec,
+        read_seq, heal_seq, confirmed_opt, keep, from_attend, defer_marks_push,
+      ) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(res) => res
       }
-      // Cache clean/healed probe only if the pre-callback DbGuard is still current.
-      if probed && heal_seq >= read_seq {
-        let g = if has_stale_rows { post_heal_guard[0] } else { pre_probe_guard }
-        self.commit_heal_checked(rk, heal_seq, confirmed_opt, db0, run_epoch0, g)
+      if deferred {
+        return sql::SqlResult::Ok(())
       }
       if !healed {
         if read_unchanged is Some(note) { note() }
@@ -876,15 +880,12 @@ pub fn ClientCore::read_thread_reconciled(
   }
 
   // Offline / unmounted secondary station guard (`P1-2` + `R2 P1-4`):
-  // When an authenticated/wire-bound session has no transport mounted for `st`, or when offline (`!live && !local_outbox.online`),
-  // NEVER write `held_reads`, `attend_sent`, or SQLite `thread.read`, and NEVER report fake `Ok(read_seq)`! A person's own
-  // `chat.read` is still shown at once: its mark in memory alone (`viewer_marks`), parked and sent as the stream opens.
   if offline_or_unmounted {
     match on_settled {
       Some(cb) => {
         if !from_attend {
-          let kept_ids = if keep {
-            match self.inbox_auto_keep_thread_ids(st, thread, seq=Some(read_seq.to_int64()), only_if_marked=true, defer_marks_push=defer_marks_push) {
+          let kept_ids = if keep && in_i32 {
+            match self.inbox_auto_keep_thread_ids(st, thread.to_int(), seq=Some(read_seq), only_if_marked=true, defer_marks_push=defer_marks_push) {
               sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
               sql::SqlResult::Ok(ids) => ids
             }
@@ -895,7 +896,7 @@ pub fn ClientCore::read_thread_reconciled(
             return sql::SqlResult::Err(shell::ShellError::{ message: "read_thread handle changed" })
           }
           let kept_id = if kept_ids.length() > 0 { Some(kept_ids[0]) } else { None }
-          self.park_read(st, ws, thread, read_seq, known_chat_id=kept_id, known_thread=Some(thread_rec))
+          self.park_read_i64_seq(st, ws, thread, read_seq, known_chat_id=kept_id, known_thread=if in_i32 { Some(thread_rec) } else { None })
         }
         let off_err = protocol::CoreError::{
           code: "offline",
@@ -908,11 +909,14 @@ pub fn ClientCore::read_thread_reconciled(
         if from_attend || is_bound {
           return sql::SqlResult::Ok(())
         }
-        match self.commit_thread_read(st, thread, read_seq, unread_count) {
+        match self.commit_thread_read_i64_seq(st, thread, read_seq, unread_count) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok((eff_read, eff_unread, _)) => {
-            self.mark_thread_rows_dirty(st, thread)
-            self.outbox.tell(CoreEvent::ThreadReadChanged(st, thread, eff_read, eff_unread))
+            self.mark_thread_rows_dirty_i64(st, thread)
+            if thread >= -2147483648L && thread <= 2147483647L {
+              let er32 = if eff_read > 2147483647L { 2147483647 } else { eff_read.to_int() }
+              self.outbox.tell(CoreEvent::ThreadReadChanged(st, thread.to_int(), er32, eff_unread))
+            }
             return sql::SqlResult::Ok(())
           }
         }
@@ -920,21 +924,22 @@ pub fn ClientCore::read_thread_reconciled(
     }
   }
 
-  // Pure-SQLite anonymous local mode (no bound account, no `wire_sink`, no station transport mounted):
-  // write SQLite FIRST before mutating `viewer_marks` (`P1-4`).
   let tr = match tr_opt {
     Some(t) => t
     None => {
-      if keep {
-        self.inbox_auto_keep_chat(st, thread, seq=Some(read_seq.to_int64()), only_if_marked=true, from_attend=from_attend, defer_marks_push=defer_marks_push)
+      if keep && thread >= -2147483648L && thread <= 2147483647L {
+        self.inbox_auto_keep_chat(st, thread.to_int(), seq=Some(read_seq), only_if_marked=true, from_attend=from_attend, defer_marks_push=defer_marks_push)
       }
-      let (eff_read, eff_unread, _) = match self.commit_thread_read(st, thread, read_seq, unread_count) {
+      let (eff_read, eff_unread, _) = match self.commit_thread_read_i64_seq(st, thread, read_seq, unread_count) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(pair) => pair
       }
-      self.viewer_marks.set_read(st, thread, eff_read)
-      self.mark_thread_rows_dirty(st, thread)
-      self.outbox.tell(CoreEvent::ThreadReadChanged(st, thread, eff_read, eff_unread))
+      self.viewer_marks.set_read_i64_seq(st, thread, eff_read)
+      self.mark_thread_rows_dirty_i64(st, thread)
+      if thread >= -2147483648L && thread <= 2147483647L {
+        let er32 = if eff_read > 2147483647L { 2147483647 } else { eff_read.to_int() }
+        self.outbox.tell(CoreEvent::ThreadReadChanged(st, thread.to_int(), er32, eff_unread))
+      }
       match on_settled {
         Some(cb) => cb(Ok(eff_read))
         None => ()
@@ -943,18 +948,15 @@ pub fn ClientCore::read_thread_reconciled(
     }
   }
 
-  let already_covered_in_flight = match self.read_recovery.in_flight.get(rk) {
+  let already_covered_in_flight = match self.read_recovery.get_inflight_i64(rk) {
     Some((_, inflight_n)) => read_seq <= inflight_n
     None => false
   }
 
-  // Only the waiter changes. Report this to this call alone, before any later settlement.
   if already_covered_in_flight && read_unchanged is Some(note) { note() }
   if !already_covered_in_flight {
-    // Auto-keep in inbox BEFORE mutating in-memory read state or clearing `chat.unread` so an inbox/SQL error
-    // leaves `held_reads`/`viewer_marks`/`attend_sent`/`marks_dirty_gen` untouched and sends no PUT.
-    let kept_ids : Array[String] = if keep {
-      match self.inbox_auto_keep_thread_ids(st, thread, seq=Some(read_seq.to_int64()), only_if_marked=true, from_attend=from_attend, defer_marks_push=defer_marks_push) {
+    let kept_ids : Array[String] = if keep && in_i32 {
+      match self.inbox_auto_keep_thread_ids(st, thread.to_int(), seq=Some(read_seq), only_if_marked=true, from_attend=from_attend, defer_marks_push=defer_marks_push) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(ids) => ids
       }
@@ -964,22 +966,18 @@ pub fn ClientCore::read_thread_reconciled(
     if !physical_equal(db0, self.db) || self.run_epoch != run_epoch0 {
       return sql::SqlResult::Err(shell::ShellError::{ message: "read_thread handle changed" })
     }
-    // Shown read as it is asked, not once the station answers (`sync.ts` `read` → `putRead` → `readRows`): the rows'
-    // `chat.unread` is written now (`show_read_asked`), so every page showing the chat shows it read however long the
-    // `PUT` takes. How far the station took the read (`thread.read`, `shared_mark`) is written only as it answers
-    // `2xx`, so a read it never took is never taken as done here; `held_reads` keeps the read asked meanwhile.
     match held_opt {
       Some(h) if h >= read_seq => ()
-      _ => self.read_recovery.held_reads.set(rk, read_seq)
+      _ => self.read_recovery.set_held_i64(rk, read_seq)
     }
-    match self.viewer_marks.reads.get(mk) {
+    match views::viewer_read_of_i64(self.viewer_marks, st, thread.to_string()) {
       Some(prev_vm) if prev_vm >= read_seq => ()
-      _ => self.viewer_marks.set_read(st, thread, read_seq)
+      _ => self.viewer_marks.set_read_i64_seq(st, thread, read_seq)
     }
     if from_attend {
       let prev_as = self.read_recovery.attend_sent.get(rk).unwrap_or(0)
-      if read_seq > prev_as {
-        self.read_recovery.attend_sent.set(rk, read_seq)
+      if read_seq > prev_as.to_int64() {
+        self.read_recovery.attend_sent.set(rk, if read_seq > 2147483647L { 2147483647 } else { read_seq.to_int() })
       }
       self.read_recovery.attend_failed.remove(rk)
     }
@@ -987,8 +985,8 @@ pub fn ClientCore::read_thread_reconciled(
       Some(ev) => ev.woke.marks_dirty_gen += 1
       None => ()
     }
-    // (where this cannot be written, the read still goes: it shows as the station answers it)
-    let asked_ids : Array[String] = match self.show_read_asked_ids(st, thread, read_seq, known_thread=Some(thread_rec)) {
+    let kt_opt = if in_i32 { Some(thread_rec) } else { None }
+    let asked_ids : Array[String] = match self.show_read_asked_ids_i64_seq(st, thread, read_seq, known_thread=kt_opt) {
       sql::SqlResult::Ok((true, ids)) => {
         if !physical_equal(db0, self.db) || self.run_epoch != run_epoch0 {
           return sql::SqlResult::Err(shell::ShellError::{ message: "read_thread handle changed" })
@@ -1013,8 +1011,8 @@ pub fn ClientCore::read_thread_reconciled(
     for id in kept_ids { if id.length() > 0 && !merged_put_ids.contains(id) { merged_put_ids.push(id) } }
     for id in asked_ids { if id.length() > 0 && !merged_put_ids.contains(id) { merged_put_ids.push(id) } }
     let known_ids : Option[Array[String]] = if merged_put_ids.length() > 0 { Some(merged_put_ids) } else { None }
-    self.mark_thread_rows_dirty(st, thread)
-    self.push_read_affected_subs(st, ws, thread=thread, known_ids=known_ids)
+    self.mark_thread_rows_dirty_i64(st, thread)
+    self.push_read_affected_subs_i64(st, ws, thread=thread, known_ids=known_ids)
   }
 
   match on_settled {
@@ -1033,63 +1031,79 @@ pub fn ClientCore::read_thread_reconciled(
   }
 
   if !already_covered_in_flight {
-    // `Option` via map presence (`P2-1`): `read_seq == 0` sets `Some(0)` cleanly instead of colliding with `unwrap_or(0)`.
-    match self.read_recovery.queued_target.get(rk) {
+    match self.read_recovery.get_queued_i64(rk) {
       Some(cur_q) if cur_q >= read_seq => ()
-      _ => self.read_recovery.queued_target.set(rk, read_seq)
+      _ => self.read_recovery.set_queued_i64(rk, read_seq)
     }
   }
-  if self.read_recovery.in_flight.get(rk).is_some() {
+  if self.read_recovery.get_inflight_i64(rk).is_some() {
     return sql::SqlResult::Ok(())
   }
-  self.pump_read_thread_k(st, thread, tr, from_attend, defer=from_attend)
+  self.pump_read_thread_i64_k(st, thread, tr, from_attend, defer=from_attend)
   sql::SqlResult::Ok(())
 }
 
 /// How far station `st` took a read asked here of `thread`: never lowered by a marks answer read before it.
 fn ClientCore::note_station_read(self : ClientCore, st : String, thread : Int, took : Int) -> Unit {
+  self.note_station_read_i64_seq(st, thread.to_int64(), took.to_int64())
+}
+
+fn ClientCore::note_station_read_i64_seq(self : ClientCore, st : String, thread : Int64, took : Int64) -> Unit {
   match self.station_events(st) {
-    Some(ev) => match ev.woke.reads_confirmed.get(thread) {
-      Some(c) if c >= took => ()
-      _ => ev.woke.reads_confirmed.set(thread, took)
+    Some(ev) => {
+      let cur = match ev.woke.reads_confirmed_i64.get(thread) {
+        Some(v) => Some(v)
+        None => match ev.woke.reads_confirmed.get(thread) { Some(v) => Some(v.to_int64()); None => None }
+      }
+      match cur {
+        Some(c) if c >= took => ()
+        _ => {
+          ev.woke.reads_confirmed_i64.set(thread, took)
+          if took >= -2147483648L && took <= 2147483647L {
+            ev.woke.reads_confirmed.set(thread, took.to_int())
+          } else {
+            ev.woke.reads_confirmed.remove(thread)
+          }
+        }
+      }
     }
     None => ()
   }
 }
 
-/// A person's read of `thread` asked while `st` could not be written to: shown read now (its mark, and its rows'
-/// `chat.unread` alone, never `thread.read` or `shared_mark`), its target queued, sent as `st`'s stream opens
-/// (`send_parked_reads`).
-fn ClientCore::park_read(
+/// A person's read of `thread` asked while `st` could not be written to.
+fn ClientCore::park_read(self : ClientCore, st : String, ws : String, thread : Int, read_seq : Int, known_chat_id : Option[String] = None, known_thread : Option[Option[store::ThreadRecord]] = None) -> Unit {
+  self.park_read_i64_seq(st, ws, thread.to_int64(), read_seq.to_int64(), known_chat_id=known_chat_id, known_thread=known_thread)
+}
+
+fn ClientCore::park_read_i64_seq(
   self : ClientCore,
   st : String,
   ws : String,
-  thread : Int,
-  read_seq : Int,
+  thread : Int64,
+  read_seq : Int64,
   known_chat_id : Option[String] = None,
   known_thread : Option[Option[store::ThreadRecord]] = None,
 ) -> Unit {
-  let rk = rr_thread_key(st, thread)
-  let mk = rr_mark_key(st, thread)
+  let rk = rr_thread_key_i64(st, thread)
   let db0 = self.db
   let run_epoch0 = self.run_epoch
-  // (its rows shown read as it is asked, as a read sent at once is: `show_read_asked`)
-  let (asked_ok, asked_ids) : (Bool, Array[String]) = match self.show_read_asked_ids(st, thread, read_seq, known_thread=known_thread) {
+  let (asked_ok, asked_ids) : (Bool, Array[String]) = match self.show_read_asked_ids_i64_seq(st, thread, read_seq, known_thread=known_thread) {
     sql::SqlResult::Ok((ok, ids)) => (ok, ids)
     sql::SqlResult::Err(_) => (false, [])
   }
   if !physical_equal(db0, self.db) || self.run_epoch != run_epoch0 {
     return
   }
-  match self.read_recovery.queued_target.get(rk) {
+  match self.read_recovery.get_queued_i64(rk) {
     Some(cur_q) if cur_q >= read_seq => ()
-    _ => self.read_recovery.queued_target.set(rk, read_seq)
+    _ => self.read_recovery.set_queued_i64(rk, read_seq)
   }
   self.read_recovery.parked.set(rk, thread)
-  let mut shown = match self.viewer_marks.reads.get(mk) {
+  let mut shown = match views::viewer_read_of_i64(self.viewer_marks, st, thread.to_string()) {
     Some(prev_vm) if prev_vm >= read_seq => false
     _ => {
-      self.viewer_marks.set_read(st, thread, read_seq)
+      self.viewer_marks.set_read_i64_seq(st, thread, read_seq)
       true
     }
   }
@@ -1099,29 +1113,25 @@ fn ClientCore::park_read(
   }
   if shown {
     let known_ids = merge_read_known_ids(known_chat_id, asked_ids)
-    self.mark_thread_rows_dirty(st, thread)
-    self.push_read_affected_subs(st, ws, thread=thread, known_ids=known_ids)
+    self.mark_thread_rows_dirty_i64(st, thread)
+    self.push_read_affected_subs_i64(st, ws, thread=thread, known_ids=known_ids)
   }
 }
 
-/// A parked read's mark as the station last confirmed it (or none), the rows that show it told: never pushed back
-/// over a read a person asked meanwhile while it is on its way.
 fn ClientCore::unpark_mark(self : ClientCore, st : String, thread : Int) -> Unit {
-  let rk = rr_thread_key(st, thread)
-  if self.read_recovery.in_flight.get(rk).is_some() || self.read_recovery.held_reads.get(rk).is_some() {
+  self.unpark_mark_i64(st, thread.to_int64())
+}
+
+fn ClientCore::unpark_mark_i64(self : ClientCore, st : String, thread : Int64) -> Unit {
+  let rk = rr_thread_key_i64(st, thread)
+  if self.read_recovery.get_inflight_i64(rk).is_some() || self.read_recovery.get_held_i64(rk).is_some() {
     return
   }
-  let mk = rr_mark_key(st, thread)
-  match self.read_recovery.confirmed_reads.get(mk) {
-    Some(c) => self.viewer_marks.reads.set(mk, c)
-    None => self.viewer_marks.reads.remove(mk)
-  }
-  self.mark_thread_rows_dirty(st, thread)
+  let mk = rr_mark_key_i64(st, thread)
+  self.viewer_marks.set_read_confirmed_i64(st, thread, self.read_recovery.get_confirmed_i64(mk))
+  self.mark_thread_rows_dirty_i64(st, thread)
 }
 
-/// The reads parked of station `st` (`park_read`) sent now that its stream opened, each its own single flight, held
-/// as any read on its way is (`held_reads`) so a read of the marks meanwhile never shows it unread again. Where the
-/// station may no longer be read or written to, each is let go of and shown as the station last said.
 pub fn ClientCore::send_parked_reads(self : ClientCore, st : String) -> Unit {
   if self.read_recovery.parked.length() == 0 {
     return
@@ -1139,29 +1149,28 @@ pub fn ClientCore::send_parked_reads(self : ClientCore, st : String) -> Unit {
       None => continue
     }
     self.read_recovery.parked.remove(rk)
-    if self.read_recovery.in_flight.get(rk).is_some() {
+    if self.read_recovery.get_inflight_i64(rk).is_some() {
       continue
     }
-    let target = match self.read_recovery.queued_target.get(rk) {
+    let target = match self.read_recovery.get_queued_i64(rk) {
       Some(n) => n
       None => continue
     }
     match tr {
       Some(t) if may => {
-        match self.read_recovery.held_reads.get(rk) {
+        match self.read_recovery.get_held_i64(rk) {
           Some(h) if h >= target => ()
-          _ => self.read_recovery.held_reads.set(rk, target)
+          _ => self.read_recovery.set_held_i64(rk, target)
         }
-        // (its rows shown read over what the stream that just opened says first, where it had none when parked)
         if self.read_recovery.asked.get(rk).is_some() {
-          self.note_read_asked(st, thread, target)
+          self.note_read_asked_i64_seq(st, thread, target)
         }
-        self.pump_read_thread_k(st, thread, t, false)
+        self.pump_read_thread_i64_k(st, thread, t, false)
       }
       _ => {
-        self.read_recovery.queued_target.remove(rk)
-        let undone = self.undo_read_asked(only=Some((st, thread)))
-        self.rollback_viewer_mark_read(st, ws, thread, checked_shared=undone.contains((st, thread)))
+        self.read_recovery.rm_queued(rk)
+        let undone = self.undo_read_asked_i64(only=Some((st, thread)))
+        self.rollback_viewer_mark_read_i64(st, ws, thread, checked_shared=undone.contains((st, thread)))
       }
     }
   }
@@ -1175,32 +1184,43 @@ fn ClientCore::pump_read_thread_k(
   from_attend : Bool,
   defer : Bool = false,
 ) -> Unit {
-  let rk = rr_thread_key(st, thread)
-  let target = match self.read_recovery.queued_target.get(rk) {
+  self.pump_read_thread_i64_k(st, thread.to_int64(), tr, from_attend, defer=defer)
+}
+
+fn ClientCore::pump_read_thread_i64_k(
+  self : ClientCore,
+  st : String,
+  thread : Int64,
+  tr : StationTransport,
+  from_attend : Bool,
+  defer : Bool = false,
+) -> Unit {
+  let rk = rr_thread_key_i64(st, thread)
+  let target = match self.read_recovery.get_queued_i64(rk) {
     Some(n) => {
-      self.read_recovery.queued_target.remove(rk)
+      self.read_recovery.rm_queued(rk)
       n
     }
     None => {
-      self.read_recovery.in_flight.remove(rk)
+      self.read_recovery.rm_inflight(rk)
       return
     }
   }
   let my_gen = self.read_recovery.next_put_gen
   self.read_recovery.next_put_gen = my_gen + 1L
-  self.read_recovery.in_flight.set(rk, (my_gen, target))
+  self.read_recovery.set_inflight_i64(rk, my_gen, target)
   let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
   let gen = self.auth.workspace_auth_gen(ws)
   let epoch = self.account_epoch
   let lang = self.lang
-  let req = chat_read_request(st, thread, target)
+  let req = chat_read_request_i64_seq(st, thread, target)
   let body = match req.body {
     Some(b) => base_codec::json_stringify(b).to_bytes()
     None => Bytes::new(0)
   }
   let req_fn = tr.request_k
   let send_put = fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    let still_ok = match self.read_recovery.in_flight.get(rk) {
+    let still_ok = match self.read_recovery.get_inflight_i64(rk) {
       Some((g, _)) => g == my_gen
       None => false
     }
@@ -1209,9 +1229,7 @@ fn ClientCore::pump_read_thread_k(
       return
     }
     req_fn(req.method, req.path, [("content-type", "application/json")], body, fn(ex : effect::Exit[HttpReply]) -> Unit {
-      // Strictly verify `(account_epoch, authGen, my_gen)` (`P1-5`): if `st` was dropped and re-added at the same
-      // address under the same `authGen`, `in_flight` no longer holds `my_gen`, so this stale callback is inert!
-      let still_current_put = match self.read_recovery.in_flight.get(rk) {
+      let still_current_put = match self.read_recovery.get_inflight_i64(rk) {
         Some((g, _)) => g == my_gen
         None => false
       }
@@ -1219,20 +1237,21 @@ fn ClientCore::pump_read_thread_k(
         fk(effect::Exit::Succeeded(()))
         return
       }
-      let mk = rr_mark_key(st, thread)
+      let mk = rr_mark_key_i64(st, thread)
+      let target32 = if target > 2147483647L { 2147483647 } else { target.to_int() }
       if !self.can_read_station(st) {
         let gate_e = self.gate_err()
         let had_attend = from_attend || self.read_recovery.attend_sent.get(rk).is_some()
-        self.settle_read_waiters_up_to(rk, 2147483647, Err(gate_e))
-        self.read_recovery.in_flight.remove(rk)
-        self.read_recovery.queued_target.remove(rk)
-        self.read_recovery.held_reads.remove(rk)
+        self.settle_read_waiters_up_to(rk, 9223372036854775807L, Err(gate_e))
+        self.read_recovery.rm_inflight(rk)
+        self.read_recovery.rm_queued(rk)
+        self.read_recovery.rm_held(rk)
         if had_attend {
-          self.read_recovery.attend_failed.set(rk, target)
+          self.read_recovery.attend_failed.set(rk, target32)
           self.read_recovery.attend_sent.remove(rk)
         }
-        let undone = self.undo_read_asked(only=Some((st, thread)))
-        self.rollback_viewer_mark_read(st, ws, thread, checked_shared=undone.contains((st, thread)))
+        let undone = self.undo_read_asked_i64(only=Some((st, thread)))
+        self.rollback_viewer_mark_read_i64(st, ws, thread, checked_shared=undone.contains((st, thread)))
         fk(effect::Exit::Succeeded(()))
         return
       }
@@ -1240,49 +1259,49 @@ fn ClientCore::pump_read_thread_k(
         effect::Exit::Succeeded(reply) if reply.status >= 200 && reply.status < 300 => {
           let returned_n = match base_codec::json_parse(bytes_to_str(reply.body)) {
             base_codec::JsonParseResult::Ok(j) => match j_opt_u64(j, "n") {
-              Some(v) => v.to_int()
+              Some(v) => v
               None => target
             }
             base_codec::JsonParseResult::Err(_) => target
           }
-          let target_conf = match self.read_recovery.confirmed_reads.get(mk) {
+          let target_conf = match self.read_recovery.get_confirmed_i64(mk) {
             Some(prev_conf) if prev_conf > returned_n => prev_conf
             _ => returned_n
           }
-          // Atomically reconcile monotonic `thread.read`/`thread.unread`, boolean `chat.unread` (`0/1` per `last.seq`),
-          // and monotonic `shared_mark` in a single `Burst` tx (`store::update_thread_read`, `R5 P1-1/P1-2/P2-1`),
-          // verifying `SqlResult::Ok` BEFORE advancing `confirmed_reads` or settling waiters.
-          match self.commit_thread_read(st, thread, target_conf, 0) {
+          match self.commit_thread_read_i64_seq(st, thread, target_conf, 0) {
             sql::SqlResult::Ok((eff_read, eff_unread, needs_summary)) => {
-              if needs_summary { self.schedule_read_summary(st, thread, my_gen) }
+              if needs_summary && thread >= -2147483648L && thread <= 2147483647L { self.schedule_read_summary(st, thread.to_int(), my_gen) }
               let conf_now = if eff_read > target_conf { eff_read } else { target_conf }
-              self.read_recovery.confirmed_reads.set(mk, conf_now)
-              self.note_station_read(st, thread, conf_now)
+              self.read_recovery.set_confirmed_i64(mk, conf_now)
+              self.note_station_read_i64_seq(st, thread, conf_now)
               self.read_recovery.attend_failed.remove(rk)
               let mut post_2xx_guard : Option[store::DbGuard] = None
               let db0_2xx = self.db
               let epoch0_2xx = self.run_epoch
-              match self.read_recovery.queued_target.get(rk) {
+              match self.read_recovery.get_queued_i64(rk) {
                 Some(q) if q > conf_now => {
-                  self.read_recovery.held_reads.set(rk, q)
+                  self.read_recovery.set_held_i64(rk, q)
                   self.read_recovery.heal_checked.remove(rk)
-                  self.viewer_marks.reads.set(mk, q)
+                  self.viewer_marks.set_read_i64_seq(st, thread, q)
                 }
                 _ => {
-                  self.read_recovery.queued_target.remove(rk)
-                  self.read_recovery.held_reads.remove(rk)
-                  self.viewer_marks.reads.set(mk, conf_now)
-                  self.settle_read_asked(st, thread)
+                  self.read_recovery.rm_queued(rk)
+                  self.read_recovery.rm_held(rk)
+                  self.viewer_marks.set_read_i64_seq(st, thread, conf_now, from_db=true)
+                  self.settle_read_asked_i64(st, thread)
                   post_2xx_guard = self.capture_heal_guard()
                 }
               }
-              self.mark_thread_rows_dirty(st, thread)
+              self.mark_thread_rows_dirty_i64(st, thread)
               match self.station_events(st) {
                 Some(ev) => ev.woke.marks_dirty_gen += 1
                 None => ()
               }
-              self.outbox.tell(CoreEvent::ThreadReadChanged(st, thread, conf_now, eff_unread))
-              self.push_read_affected_subs(st, ws, thread=thread)
+              if thread >= -2147483648L && thread <= 2147483647L {
+                let cn32 = if conf_now > 2147483647L { 2147483647 } else { conf_now.to_int() }
+                self.outbox.tell(CoreEvent::ThreadReadChanged(st, thread.to_int(), cn32, eff_unread))
+              }
+              self.push_read_affected_subs_i64(st, ws, thread=thread)
               let settled_n = if conf_now > returned_n { conf_now } else { returned_n }
               let settle_up_to = if conf_now > target { conf_now } else { target }
               self.settle_read_waiters_up_to(rk, settle_up_to, Ok(settled_n))
@@ -1290,24 +1309,24 @@ fn ClientCore::pump_read_thread_k(
             }
             sql::SqlResult::Err(sql_e) => {
               let sql_err = protocol::CoreError::{ code: "sql_error", message: sql_e.to_string() }
-              self.note_station_read(st, thread, returned_n)
+              self.note_station_read_i64_seq(st, thread, returned_n)
               self.settle_read_waiters_up_to(rk, target, Err(sql_err))
-              match self.read_recovery.queued_target.get(rk) {
+              match self.read_recovery.get_queued_i64(rk) {
                 Some(q) if q > target => {
-                  self.read_recovery.held_reads.set(rk, q)
-                  let conf = self.read_recovery.confirmed_reads.get(mk).unwrap_or(0)
-                  self.viewer_marks.reads.set(mk, if q > conf { q } else { conf })
-                  if self.read_recovery.attend_sent.get(rk).unwrap_or(0) <= target {
+                  self.read_recovery.set_held_i64(rk, q)
+                  let conf = self.read_recovery.get_confirmed_i64(mk).unwrap_or(0L)
+                  self.viewer_marks.set_read_i64_seq(st, thread, if q > conf { q } else { conf })
+                  if self.read_recovery.attend_sent.get(rk).unwrap_or(0).to_int64() <= target {
                     self.read_recovery.attend_sent.remove(rk)
                   }
                 }
                 _ => {
-                  self.read_recovery.queued_target.remove(rk)
-                  self.read_recovery.held_reads.remove(rk)
+                  self.read_recovery.rm_queued(rk)
+                  self.read_recovery.rm_held(rk)
                   self.read_recovery.attend_sent.remove(rk)
                   self.read_recovery.heal_checked.remove(rk)
-                  let undone = self.undo_read_asked(only=Some((st, thread)))
-                  self.rollback_viewer_mark_read(st, ws, thread, checked_shared=undone.contains((st, thread)))
+                  let undone = self.undo_read_asked_i64(only=Some((st, thread)))
+                  self.rollback_viewer_mark_read_i64(st, ws, thread, checked_shared=undone.contains((st, thread)))
                 }
               }
             }
@@ -1330,38 +1349,34 @@ fn ClientCore::pump_read_thread_k(
             effect::Exit::Succeeded(reply) => station_http_error(lang, reply.status, reply.body, origin=self.cloud_origin)
           }
           self.settle_read_waiters_up_to(rk, target, Err(fail_err))
-          // Preserve any higher `queued_target` that arrived while `target` was in flight!
-          match self.read_recovery.queued_target.get(rk) {
+          match self.read_recovery.get_queued_i64(rk) {
             Some(q) if q > target => {
-              self.read_recovery.held_reads.set(rk, q)
-              let conf = self.read_recovery.confirmed_reads.get(mk).unwrap_or(0)
-              self.viewer_marks.reads.set(mk, if q > conf { q } else { conf })
-              if self.read_recovery.attend_sent.get(rk).unwrap_or(0) <= target {
+              self.read_recovery.set_held_i64(rk, q)
+              let conf = self.read_recovery.get_confirmed_i64(mk).unwrap_or(0L)
+              self.viewer_marks.set_read_i64_seq(st, thread, if q > conf { q } else { conf })
+              if self.read_recovery.attend_sent.get(rk).unwrap_or(0).to_int64() <= target {
                 self.read_recovery.attend_sent.remove(rk)
               }
             }
             _ => {
               let had_attend = from_attend || self.read_recovery.attend_sent.get(rk).is_some()
-              self.read_recovery.queued_target.remove(rk)
-              self.read_recovery.held_reads.remove(rk)
-              // Suppress synchronous / passive 503 auto-read re-entry (`P1-3`): `attend_failed` holds `target`
-              // BEFORE `rollback_viewer_mark_read` runs, so `attend_chat_view` does not re-enqueue `<= target`
-              // until a genuine retry signal (stream reconnect, new focus, or newer message > `target`)!
+              self.read_recovery.rm_queued(rk)
+              self.read_recovery.rm_held(rk)
               if had_attend {
-                self.read_recovery.attend_failed.set(rk, target)
+                self.read_recovery.attend_failed.set(rk, target32)
                 self.read_recovery.attend_sent.remove(rk)
               }
               self.read_recovery.heal_checked.remove(rk)
-              let undone = self.undo_read_asked(only=Some((st, thread)))
-              self.rollback_viewer_mark_read(st, ws, thread, checked_shared=undone.contains((st, thread)))
+              let undone = self.undo_read_asked_i64(only=Some((st, thread)))
+              self.rollback_viewer_mark_read_i64(st, ws, thread, checked_shared=undone.contains((st, thread)))
             }
           }
         }
       }
-      if self.read_recovery.queued_target.get(rk).is_some() {
-        self.pump_read_thread_k(st, thread, tr, from_attend, defer=false)
+      if self.read_recovery.get_queued_i64(rk).is_some() {
+        self.pump_read_thread_i64_k(st, thread, tr, from_attend, defer=false)
       } else {
-        self.read_recovery.in_flight.remove(rk)
+        self.read_recovery.rm_inflight(rk)
       }
       fk(effect::Exit::Succeeded(()))
     })
@@ -1409,16 +1424,17 @@ pub fn ClientCore::attend_check_due_read(
     return
   }
   let rk = rr_thread_key(station, thread)
-  match self.read_recovery.in_flight.get(rk) {
-    Some((_, inflight_n)) if inflight_n >= up_to => return
+  let up64 = up_to.to_int64()
+  match self.read_recovery.get_inflight_i64(rk) {
+    Some((_, inflight_n)) if inflight_n >= up64 => return
     _ => ()
   }
-  match self.read_recovery.queued_target.get(rk) {
-    Some(q) if q >= up_to => return
+  match self.read_recovery.get_queued_i64(rk) {
+    Some(q) if q >= up64 => return
     _ => ()
   }
-  match self.read_recovery.held_reads.get(rk) {
-    Some(h) if h >= up_to => return
+  match self.read_recovery.get_held_i64(rk) {
+    Some(h) if h >= up64 => return
     _ => ()
   }
   if self.heal_check_current(station, thread, rk, up_to) {
@@ -1426,8 +1442,8 @@ pub fn ClientCore::attend_check_due_read(
   }
   let mk = rr_mark_key(station, thread)
   if self.read_recovery.attend_sent.get(rk).unwrap_or(0) >= up_to {
-    match self.read_recovery.confirmed_reads.get(mk) {
-      Some(c) if c >= up_to => ()
+    match self.read_recovery.get_confirmed_i64(mk) {
+      Some(c) if c >= up64 => ()
       _ => return
     }
   }
@@ -1439,12 +1455,35 @@ pub fn ClientCore::attend_check_due_read(
 }
 
 fn ClientCore::commit_thread_read(self : ClientCore, st : String, thread : Int, n : Int, unread : Int) -> sql::SqlResult[(Int, Int, Bool)] {
+  self.commit_thread_read_i64(st, thread.to_int64(), n, unread)
+}
+
+fn ClientCore::commit_thread_read_i64(self : ClientCore, st : String, thread : Int64, n : Int, unread : Int) -> sql::SqlResult[(Int, Int, Bool)] {
+  match self.commit_thread_read_i64_seq(st, thread, n.to_int64(), unread) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok((r, u, ns)) => sql::SqlResult::Ok((r.to_int(), u, ns))
+  }
+}
+
+fn ClientCore::local_pending_read_i64(self : ClientCore, station : String, thread : Int64) -> Int64 {
+  let rk = rr_thread_key_i64(station, thread)
+  let mut best = self.read_recovery.get_held_i64(rk).unwrap_or(-1L)
+  let q = self.read_recovery.get_queued_i64(rk).unwrap_or(-1L)
+  if q > best { best = q }
+  let mk = views::viewer_mark_key(station, thread.to_string())
+  if let Some(p) = self.viewer_marks.pending_reads_i64.get(mk) { if p > best { best = p } }
+  if let Some(p) = self.viewer_marks.pending_reads.get(mk) { if p.to_int64() > best { best = p.to_int64() } }
+  best
+}
+
+fn ClientCore::commit_thread_read_i64_seq(self : ClientCore, st : String, thread : Int64, n : Int64, unread : Int) -> sql::SqlResult[(Int64, Int, Bool)] {
   self.ensure_search_chat_observer()
   let before = self.chat_gen_now()
-  match store::update_thread_read_detailed(self.db, st, thread, n, unread) {
+  match store::update_thread_read_detailed_i64_seq(self.db, st, thread, n, unread, local_pending=self.local_pending_read_i64(st, thread)) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok((result, cleared)) => {
-      self.opened_over_unread(st, cleared, before, thread=Some(thread))
+      let th_opt = if thread >= -2147483648L && thread <= 2147483647L { Some(thread.to_int()) } else { None }
+      self.opened_over_unread(st, cleared, before, thread=th_opt)
       sql::SqlResult::Ok(result)
     }
   }

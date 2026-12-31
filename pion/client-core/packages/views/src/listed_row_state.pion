@@ -45,7 +45,7 @@ fn lr_non_empty(v : Option[base_codec::Json]) -> Option[String] {
 
 fn lr_u64(v : Option[base_codec::Json]) -> Option[Int] {
   match v {
-    Some(base_codec::Json::Num(n, _)) => if n >= 0.0 && n == n.floor() { Some(n.to_int()) } else { None }
+    Some(base_codec::Json::Num(n, _)) => if n >= 0.0 && n <= 2147483647.0 && n == n.floor() { Some(n.to_int()) } else { None }
     _ => None
   }
 }
@@ -410,13 +410,109 @@ fn lr_is_viewer(me : base_codec::Json, person : String, slack_users : Array[Stri
   is_viewer_match(me, person) || slack_users.contains(person)
 }
 
-/// `present.ts` `person` and `rowPeople`'s `shown`: a person as a row draws them (`RowPerson`): their name as the
-/// workspace knows them, their picture (their Slack one, else their account's), whether they are the viewer.
+fn lr_non_empty_str(p : base_codec::Json, k : String) -> Option[String] {
+  match lr_str(p, k) {
+    Some(s) if s.length() > 0 => Some(s)
+    _ => None
+  }
+}
+
+fn lr_seed_row_emails(p : base_codec::Json, id_to_email : Map[String, String]) -> Unit {
+  if !(p is base_codec::Json::Obj(_)) { return }
+  guard lr_non_empty_str(p, "email") is Some(em) else { return }
+  let em_low = ascii_lower(em)
+  for k in ["id", "sub"] {
+    if lr_non_empty_str(p, k) is Some(id) {
+      let id_low = ascii_lower(id)
+      if !id_to_email.contains(id_low) {
+        id_to_email.set(id_low, em_low)
+      }
+    }
+  }
+}
+
+fn lr_seed_all_row_emails(raw : base_codec::Json) -> Map[String, String] {
+  let id_to_email : Map[String, String] = Map::new()
+  if base_codec::json_get(raw, "creator") is Some(c) {
+    lr_seed_row_emails(c, id_to_email)
+  }
+  for field in ["people", "participants"] {
+    if base_codec::json_get(raw, field) is Some(base_codec::Json::Arr(xs)) {
+      for x in xs { lr_seed_row_emails(x, id_to_email) }
+    }
+  }
+  id_to_email
+}
+
+fn lr_lookup_sibling_email(id : String, sub : Option[String], id_to_email : Map[String, String]) -> Option[String] {
+  if id.length() > 0 {
+    match id_to_email.get(ascii_lower(id)) {
+      Some(em) => return Some(em)
+      None => ()
+    }
+  }
+  match sub {
+    Some(s) if s.length() > 0 => id_to_email.get(ascii_lower(s))
+    _ => None
+  }
+}
+
+/// Canonical person identity key shared by `chats` and `chatListPluginData`:
+/// lowercased email when present (on the entry, workspace member record, or another entry in the row),
+/// else lowercased `id` / `sub` / raw string.
+pub fn person_identity_key(p : base_codec::Json, members : Members, id_to_email : Map[String, String]) -> String {
+  match p {
+    base_codec::Json::Str(s) => {
+      if s.length() == 0 { return "" }
+      let low = ascii_lower(s)
+      match id_to_email.get(low) {
+        Some(em) => return em
+        None => ()
+      }
+      match members.of_id_ascii(s) {
+        Some(m) => match lr_non_empty_str(m, "email") {
+          Some(em) => return ascii_lower(em)
+          None => ()
+        }
+        None => ()
+      }
+      low
+    }
+    base_codec::Json::Obj(_) => {
+      if lr_non_empty_str(p, "email") is Some(em) {
+        return ascii_lower(em)
+      }
+      for k in ["id", "sub"] {
+        if lr_non_empty_str(p, k) is Some(id) {
+          let low = ascii_lower(id)
+          match id_to_email.get(low) {
+            Some(em) => return em
+            None => ()
+          }
+          match members.of_id_ascii(id) {
+            Some(m) => match lr_non_empty_str(m, "email") {
+              Some(em) => return ascii_lower(em)
+              None => ()
+            }
+            None => ()
+          }
+          return low
+        }
+      }
+      ""
+    }
+    _ => ""
+  }
+}
+
+/// `present.ts` `person` and `rowPeople`'s `shown`: restored 1:1 with baseline `8dd676b9` so native
+/// `build_listed_chat` / `row_picture.pion` have zero unintended UI changes.
 fn lr_person(p : base_codec::Json, me : base_codec::Json, slack_users : Array[String], members : Members, lang : String) -> (core_bus::TypedPerson, String) {
   let text_of = fn(k : String) -> Option[String] {
-    match lr_str(p, k) { Some(s) if s.length() > 0 => Some(s); _ => None }
+    lr_non_empty_str(p, k)
   }
   let id = text_of("id").unwrap_or("")
+  let sub = text_of("sub")
   let email = text_of("email")
   let member = lr_member_of(members, email.unwrap_or(id))
   let m_name = match member { Some(m) => match lr_str(m, "name") { Some(n) if n.length() > 0 => Some(n); _ => None }; None => None }
@@ -428,7 +524,9 @@ fn lr_person(p : base_codec::Json, me : base_codec::Json, slack_users : Array[St
       None => match text_of("name") { Some(n) => n; None => match email { Some(e) => e; None => id } }
     }
   }
-  let viewer = is_viewer_match(me, id) || (match email { Some(e) => is_viewer_match(me, e); None => false })
+  let viewer = is_viewer_match(me, id) ||
+  (match sub { Some(s) => is_viewer_match(me, s); None => false }) ||
+  (match email { Some(e) => is_viewer_match(me, e); None => false })
   let mine = viewer || (match lr_str(p, "id") { Some(i) => lr_is_viewer(me, i, slack_users); None => false })
   let picture = match text_of("picture") {
     Some(x) => Some(x)
@@ -442,8 +540,77 @@ fn lr_person(p : base_codec::Json, me : base_codec::Json, slack_users : Array[St
   (person, if mine { i18n::tr(lang, "core-views.present.you") } else { name })
 }
 
-/// `present.ts` `rowPeople` as `#listRow` sends it: its people (its starter first, each once), their line (X 发起 ·
-/// Y、Z) and its starter by id. `None` where its record names neither.
+/// Plugin-side person resolver: supports `sub`, `selves`, sibling email lookup, and member `of_id_ascii`,
+/// returning `(TypedPerson, has_explicit_name)` so explicit display names are never overwritten by email/id.
+fn lr_person_plugin(
+  p : base_codec::Json,
+  me : base_codec::Json,
+  slack_users : Array[String],
+  members : Members,
+  lang : String,
+  selves : Array[String],
+  id_to_email : Map[String, String],
+) -> (core_bus::TypedPerson, Bool) {
+  let text_of = fn(k : String) -> Option[String] { lr_non_empty_str(p, k) }
+  let id = match text_of("id") {
+    Some(s) => s
+    None => text_of("sub").unwrap_or("")
+  }
+  let sub = text_of("sub")
+  let email = match text_of("email") {
+    Some(e) => Some(e)
+    None => lr_lookup_sibling_email(id, sub, id_to_email)
+  }
+  let member = match email {
+    Some(e) => match lr_member_of(members, e) {
+      Some(m) => Some(m)
+      None => if id.length() > 0 { members.of_id_ascii(id) } else { None }
+    }
+    None => match members.of_id_ascii(id) {
+      Some(m) => Some(m)
+      None => lr_member_of(members, id)
+    }
+  }
+  let m_name = match member { Some(m) => match lr_str(m, "name") { Some(n) if n.length() > 0 => Some(n); _ => None }; None => None }
+  let m_email = match member { Some(m) => lr_non_empty_str(m, "email"); None => None }
+  let raw_name = text_of("name")
+  let has_explicit = id == "local" || m_name.is_some() || raw_name.is_some()
+  let name = if id == "local" {
+    i18n::tr(lang, "core-views.present.local_page")
+  } else {
+    match m_name {
+      Some(n) => n
+      None => match raw_name { Some(n) => n; None => match email { Some(e) => e; None => match m_email { Some(e) => e; None => id } } }
+    }
+  }
+  let self_match = fn(v : String) -> Bool {
+    if v.length() == 0 { return false }
+    let vl = ascii_lower(v)
+    for s in selves {
+      if s.length() > 0 && ascii_lower(s) == vl { return true }
+    }
+    false
+  }
+  let viewer = is_viewer_match(me, id) || self_match(id) ||
+  (match email { Some(e) => is_viewer_match(me, e) || self_match(e); None => false }) ||
+  (match m_email { Some(e) => is_viewer_match(me, e) || self_match(e); None => false }) ||
+  (match sub { Some(s) => is_viewer_match(me, s) || self_match(s); None => false })
+  let mine = viewer || (match lr_non_empty_str(p, "id") { Some(i) => lr_is_viewer(me, i, slack_users); None => false }) ||
+  (match sub { Some(s) => lr_is_viewer(me, s, slack_users); None => false })
+  let picture = match text_of("picture") {
+    Some(x) => Some(x)
+    None => match member { Some(m) => match lr_str(m, "picture") { Some(x) if x.length() > 0 => Some(x); _ => None }; None => None }
+  }
+  let person = core_bus::TypedPerson::{
+    id,
+    email: match email { Some(e) => Some(e); None => m_email },
+    shown: core_bus::TypedRowFace::{ name, picture, mine },
+  }
+  (person, has_explicit)
+}
+
+/// `present.ts` `rowPeople` as `#listRow` sends it: restored 1:1 with baseline `8dd676b9` for zero
+/// unintended native UI changes.
 pub fn row_people(
   raw : base_codec::Json,
   me : base_codec::Json,
@@ -522,6 +689,121 @@ pub fn row_people(
     None => None
   }
   Some((core_bus::Rows::of(people), text.join(" · "), creator_out))
+}
+
+pub struct RowPersonIdentity {
+  pub ident_key : String
+  pub id : String
+  pub name : String
+  pub has_explicit_name : Bool
+  pub is_me : Bool
+  pub aliases : Array[String]
+}
+
+fn lr_add_alias(out : Array[String], v : String) -> Unit {
+  if v.length() == 0 { return }
+  let low = ascii_lower(v)
+  if !out.contains(low) { out.push(low) }
+}
+
+/// Deduplicated people identities of `raw` (`creator`, `people`, `participants`) for `chatListPluginData`,
+/// merging aliases, `is_me`, and display name (explicit name always beats email/id).
+pub fn row_people_identities(
+  raw : base_codec::Json,
+  me : base_codec::Json,
+  slack_users : Array[String],
+  members : Members,
+  lang : String,
+  selves : Array[String] = [],
+) -> Array[RowPersonIdentity] {
+  let id_to_email = lr_seed_all_row_emails(raw)
+  let out : Array[RowPersonIdentity] = []
+  let seen : Map[String, Int] = Map::new()
+  let collect_aliases = fn(item : base_codec::Json, p : core_bus::TypedPerson, key : String) -> Array[String] {
+    let al : Array[String] = []
+    lr_add_alias(al, key)
+    lr_add_alias(al, p.id)
+    if p.email is Some(e) { lr_add_alias(al, e) }
+    match item {
+      base_codec::Json::Str(s) => lr_add_alias(al, s)
+      base_codec::Json::Obj(_) => {
+        for k in ["id", "sub", "email"] {
+          if lr_non_empty_str(item, k) is Some(v) { lr_add_alias(al, v) }
+        }
+      }
+      _ => ()
+    }
+    if p.id.length() > 0 {
+      if members.of_id_ascii(p.id) is Some(m) {
+        for k in ["id", "sub", "email"] {
+          if lr_non_empty_str(m, k) is Some(v) { lr_add_alias(al, v) }
+        }
+      }
+    }
+    if p.email is Some(e) {
+      if lr_member_of(members, e) is Some(m) {
+        for k in ["id", "sub", "email"] {
+          if lr_non_empty_str(m, k) is Some(v) { lr_add_alias(al, v) }
+        }
+      }
+    }
+    al
+  }
+  let push_one = fn(item : base_codec::Json) -> Unit {
+    let key = person_identity_key(item, members, id_to_email)
+    if key.length() == 0 { return }
+    let (obj, fallback_id) = match item {
+      base_codec::Json::Str(s) => (base_codec::json_obj([("id", base_codec::json_str(s))]), s)
+      base_codec::Json::Obj(_) => (item, key)
+      _ => return
+    }
+    let (p, has_exp) = lr_person_plugin(obj, me, slack_users, members, lang, selves, id_to_email)
+    let pid = if p.id.length() > 0 { p.id } else { match p.email { Some(e) => e; None => fallback_id } }
+    let nm = if p.shown.name.length() > 0 { p.shown.name } else { pid }
+    let aliases = collect_aliases(item, p, key)
+    let dedup_key = if p.shown.mine { "\u{1}me" } else { key }
+    match seen.get(dedup_key) {
+      Some(idx) => {
+        let prev = out[idx]
+        let merged_aliases = prev.aliases.copy()
+        for a in aliases { lr_add_alias(merged_aliases, a) }
+        let (merged_name, merged_exp) = if prev.has_explicit_name {
+          (prev.name, true)
+        } else if has_exp {
+          (nm, true)
+        } else if prev.name.length() > 0 && prev.name != prev.id {
+          (prev.name, false)
+        } else if nm.length() > 0 {
+          (nm, false)
+        } else {
+          (prev.name, false)
+        }
+        let merged_id = if prev.id.length() > 0 { prev.id } else { pid }
+        out[idx] = RowPersonIdentity::{
+          ident_key: prev.ident_key,
+          id: merged_id,
+          name: merged_name,
+          has_explicit_name: merged_exp,
+          is_me: prev.is_me || p.shown.mine,
+          aliases: merged_aliases,
+        }
+      }
+      None => {
+        let idx = out.length()
+        out.push(RowPersonIdentity::{ ident_key: key, id: pid, name: nm, has_explicit_name: has_exp, is_me: p.shown.mine, aliases })
+        seen.set(dedup_key, idx)
+      }
+    }
+  }
+  if base_codec::json_get(raw, "creator") is Some(c) {
+    push_one(c)
+  }
+  for field in ["people", "participants"] {
+    if base_codec::json_get(raw, field) is Some(base_codec::Json::Arr(xs)) {
+      for x in xs { push_one(x) }
+    }
+  }
+  out
 }
 
 /// Where a list's row stands, as `#listRow` works it out of its record (`cards`: the record with what the viewer let
@@ -656,6 +938,55 @@ pub fn listed_chat_row(
 ) -> core_bus::TypedChatItem {
   let (row, _, _, _, _) = build_listed_chat(brief, multi_station, id, raw, pinned_at, last_active, empty_change_overlay(), marks, db_unread=unread, archive_hint=archive_hint, lang=lang, fails_gone~)
   row
+}
+
+/// Build a standard `TypedChatItem` and its unified `chat_status_of` five-state status using the exact same
+/// `build_listed_chat` constructor and `ChatChangeOverlay` rules as the `chats` list.
+pub fn listed_chat_row_with_overlay(
+  brief : StationBrief,
+  multi_station : Bool,
+  id : String,
+  raw : base_codec::Json,
+  pinned_at : Option[Int64],
+  last_active : Int64,
+  overlay : ChatChangeOverlay,
+  marks : ViewerMarks,
+  unread : Option[Int],
+  archive_hint : String,
+  lang : String,
+  fails_gone : Array[String] = [],
+  failed_send : Option[String] = None,
+  viewer_sub : String = "",
+) -> (core_bus::TypedChatItem, String, Option[Int64], Int64, Bool) {
+  let eff_marks = if viewer_sub.length() > 0 && marks.sub.length() == 0 { marks.with_sub(viewer_sub) } else { marks }
+  let (built, eff_pin, eff_last, eff_arch, _) = build_listed_chat(
+    brief,
+    multi_station,
+    id,
+    raw,
+    pinned_at,
+    last_active,
+    overlay,
+    eff_marks,
+    db_unread=unread,
+    archive_hint=archive_hint,
+    lang=lang,
+    fails_gone=fails_gone,
+  )
+  let row0 = if eff_arch { core_bus::TypedChatItem::{ ..built, archived: Some(true) } } else { built }
+  let row = match failed_send {
+    Some(text) => chat_row_failed_send(row0, text, lang)
+    None => row0
+  }
+  let cards = apply_card_overlay(raw, overlay)
+  let agents = session_state::raw_sessions_of_row(cards)
+  let state = session_state::row_state(agents)
+  let failure_gone = fails_gone.length() > 0 && opt_str_is_cv(state, "failed") &&
+  fails_gone.contains(failure_key_at(brief.address, cards, failure_at_of(agents)))
+  let me_json = eff_marks.me_json()
+  let unsent_opt : Option[Bool] = if failed_send.is_some() { Some(true) } else { None }
+  let status = chat_status_of(cards, me_json, failure_gone~, unsent_opt~)
+  (row, status, eff_pin, eff_last, eff_arch)
 }
 
 /// `views.ts` `stationOn`: a row as its station's state makes it (`rowWords`): offline, not swiped away; gone for its

@@ -225,24 +225,30 @@ fn move_connect(w : World, job : MemberConnects, asker : Asker, id : String, inp
   // it and pause-time delete/disable returns 409, matching Node workspace.ts `move`)
   let lang = host_upkeep::config_lang(w,data)
   let there = match host_upkeep::mapped_of(w,data,ws,to) { Ok(m) => m; Err(_) => Map::new() }
+  let pause_op = plugin_pause_op_id("feishu")
   let moved = host_upkeep::connect_move_paused(
     w,data,here,home,id,to,there,
     fn() -> Result[Unit,String] {
       let paused : Channel[Bool] = Channel::new(1)
-      if !job.box.send(Request::ConnectsPause(id,paused)) { return Err("the station is stopping") }
+      if !job.box.send(Request::ConnectsPause(pause_op,[id].to_imm(),paused)) { return Err("the station is stopping") }
       wake()
       match paused.recv_timeout(30000L) {
         Ok(Some(true)) => Ok(())
         _ => Err("the connect did not stop taking messages in time: nothing moved, try again")
       }
     },
-    fn() -> Unit { if job.box.send(Request::ConnectsResumeOne(id)) { wake() } },
+    fn() -> Unit { if job.box.send(Request::ConnectsResume(pause_op)) { wake() } },
     fn(req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] { ask_peer(lang,plane,ws,to,req) },
     tell_of(plane),
     stations_in(plane,ws),
+    persist_remote=Some(fn(cid, _cws, cto, desc) { remote_connect_learn(data, cid, cto, desc) }),
+    on_cleanup=Some(fn(cws, cpid, cid) { cleanup_settled_plugin_moves(data, [(cws, cpid, cid)]) }),
   )
   match moved {
-    Ok(_) => Ok(route_answer(base_codec::json_null(),"*",true))
+    Ok(_) => {
+      cleanup_moved_plugin_media(data, ws, entry)
+      Ok(route_answer(base_codec::json_null(),"*",true))
+    }
     Err((status,e)) => Err(refusal(status,e))
   }
 }

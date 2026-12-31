@@ -548,7 +548,7 @@ fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String
                 match proto_str(params, "id") {
                   Some(s) => s
                   None =>
-                  match proto_int(params, "thread") {
+                  match proto_int64(params, "thread") {
                     Some(th) => "thread:" + th.to_string()
                     None => ""
                   }
@@ -556,9 +556,9 @@ fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String
               }
             }
             if call_name == "decision.close" || call_name == "decision.dismiss" {
-              match proto_int(params, "thread") {
-                Some(th) => self.inbox_auto_keep_chat(st_target, th, seq=match proto_int(params, "seq") { Some(s) => Some(s.to_int64()); None => None }, only_if_relevant=true)
-                None => ()
+              match proto_int64(params, "thread") {
+                Some(th) if th >= -2147483648L && th <= 2147483647L => self.inbox_auto_keep_chat(st_target, th.to_int(), seq=match proto_int(params, "seq") { Some(s) => Some(s.to_int64()); None => None }, only_if_relevant=true)
+                _ => ()
               }
             }
             // (pinned, first at the Arc sidebar's top at once; unpinned, out of it: put back as it was where refused)

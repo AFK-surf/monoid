@@ -855,6 +855,7 @@ fn suite_wave3_manual_archive_mention(w : World) -> Unit {
     rig.send_connect_inbound(host_connects::ConnectInboundEvent::{
       ..mk_slack_inbound("team", "slack:T1", "C1", "960.1", "960.1", "U1", "<@UTEAM> build A", is_mention=true, ack=Some(ack0)),
       workspace: "",
+      card_choices: [],
     })
     rig_assert(match ack0.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }, "initial team mention acked")
     let t_init = rig.wait_turn()
@@ -892,12 +893,14 @@ fn suite_wave3_manual_archive_mention(w : World) -> Unit {
       ..mk_slack_inbound("team", "slack:T1", "C1", "960.1", "960.2", "U1", "<@UTEAM> the first file", is_mention=true, ack=Some(ack1)),
       workspace: "",
       files_json: f1_json,
+      card_choices: [],
     })
     rig_assert(match ack1.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }, "C1 mention acked")
     rig.send_connect_inbound(host_connects::ConnectInboundEvent::{
       ..mk_slack_inbound("team", "slack:T1", "C2", "961.1", "961.1", "U1", "<@UTEAM> the second file", is_mention=true, ack=Some(ack2)),
       workspace: "",
       files_json: f2_json,
+      card_choices: [],
     })
     rig_assert(match ack2.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }, "C2 mention acked")
 
