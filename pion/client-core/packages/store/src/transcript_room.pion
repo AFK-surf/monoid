@@ -367,6 +367,11 @@ fn log_count_cursor_reset(db : sql::Sql, had : Map[String, String]) -> Bool {
   true
 }
 
+/// Delete at most `limit` rows of `(tbl, st)` from `log_bytes` along its primary key prefix.
+fn log_bytes_drop_page(db : sql::Sql, tbl : base_codec::Json, st : base_codec::Json, limit : Int) -> sql::SqlResult[Int] {
+  db.run("DELETE FROM log_bytes WHERE tbl = ?1 AND station = ?2 AND id IN (SELECT id FROM log_bytes WHERE tbl = ?1 AND station = ?2 LIMIT ?3)", params=[tbl, st, base_codec::json_int(limit)])
+}
+
 /// `countLogsStep` (kept-cache.ts), in a step of the caller's own (`maint_log_bytes`): one step of counting the logs
 /// not counted yet; whether any step is left. A step reads at most `rows`
 /// rows of one station's log, after the last it counted (`pc_log_count`), by the primary key: a station counted whole
@@ -411,6 +416,7 @@ pub fn count_logs_part(db : sql::Sql, rows : Int = COUNT_ROWS_STEP) -> sql::SqlR
         }
       }
     }
+    let cap = if rows < 1 { 1 } else { rows }
     let station = match at {
       Some(a) => a.0
       None => {
@@ -426,9 +432,22 @@ pub fn count_logs_part(db : sql::Sql, rows : Int = COUNT_ROWS_STEP) -> sql::SqlR
           sql::SqlResult::Ok(ss) => ss
         }
         if stations.length() == 0 {
-          // (every station of the table counted: from now on all of them are; a count of one not counted goes)
+          // (every station of the table counted: drop orphan counts a page at a time before marking all counted)
+          let mut left = cap
+          while left > 0 {
+            let os = match db.all(
+              "WITH RECURSIVE s(station) AS (SELECT min(station) FROM log_bytes WHERE tbl = ?1 " +
+              "UNION ALL SELECT (SELECT min(t.station) FROM log_bytes t WHERE t.tbl = ?1 AND t.station > s.station) FROM s WHERE s.station IS NOT NULL) " +
+              "SELECT station FROM s WHERE station IS NOT NULL AND NOT EXISTS (SELECT 1 FROM log_bytes_done d WHERE d.tbl = ?1 AND d.station IN ('', s.station)) LIMIT 1",
+              params=params,
+            ) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(rs) => rs }
+            if os.length() == 0 { break }
+            let n = match log_bytes_drop_page(db, tbl, os[0][0], left) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(k) => k }
+            if n == 0 { return sql::SqlResult::Err(shell::ShellError::{ message: "log_bytes orphan delete made no progress" }) }
+            left -= n
+            if left == 0 { return done() }
+          }
           for st in [
-            ("DELETE FROM log_bytes WHERE tbl = ?1 AND NOT EXISTS (SELECT 1 FROM log_bytes_done d WHERE d.tbl = ?1 AND d.station IN ('', log_bytes.station))", [tbl]),
             ("INSERT OR IGNORE INTO log_bytes_done (tbl, station) VALUES (?, '')", [tbl]),
             ("DELETE FROM log_bytes_done WHERE tbl = ? AND station <> ''", [tbl]),
           ] {
@@ -437,13 +456,13 @@ pub fn count_logs_part(db : sql::Sql, rows : Int = COUNT_ROWS_STEP) -> sql::SqlR
           return done()
         }
         let st = sql::col_text(stations[0], 0)
-        // (a station begun: what was counted of it before goes, to be counted anew)
-        match db.run("DELETE FROM log_bytes WHERE tbl = ? AND station = ?", params=[tbl, base_codec::json_str(st)]) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(_) => () }
+        // (a station begun: what was counted of it before goes a page at a time, to be counted anew)
+        match log_bytes_drop_page(db, tbl, base_codec::json_str(st), cap) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(n) => if n >= cap { return done() } }
         st
       }
     }
     let s = base_codec::json_str(station)
-    let limit = base_codec::json_int(if rows < 1 { 1 } else { rows })
+    let limit = base_codec::json_int(cap)
     let read = match at {
       None =>
       db.all("SELECT " + key + ", " + num + ", " + log_size(table) + " FROM " + table + " WHERE station = ? ORDER BY " + key + ", " + num + " LIMIT ?", params=[s, limit])

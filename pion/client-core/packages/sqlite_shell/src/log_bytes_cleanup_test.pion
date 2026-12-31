@@ -1,0 +1,197 @@
+// Real-SQLite tests for bounded cleanup in `store::count_logs_part` (`log_bytes` orphan finalize and uncounted station reset).
+// All assertions use `panic` so they stay active under `--release`.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+
+fn lbc_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("log_bytes_cleanup_test: " + msg)
+  }
+}
+
+fn lbc_int(db : sql::Sql, q : String, params : Array[base_codec::Json] = []) -> Int64 {
+  let rows = cor_ok(db.all(q, params=params))
+  if rows.length() == 0 { 0L } else { sql::col_int64(rows[0], 0) }
+}
+
+fn lbc_seed_done_all(db : sql::Sql, except_tbl : String) -> Unit {
+  for t in store::log_cursor_tables() {
+    if t.0 != except_tbl {
+      let _ = cor_ok(db.run("INSERT OR IGNORE INTO log_bytes_done (tbl, station) VALUES (?, '')", params=[base_codec::json_str(t.0)]))
+    }
+  }
+}
+
+fn lbc_seed_orphans(db : sql::Sql, tbl : String, station : String, count : Int) -> Unit {
+  let _ = cor_ok(db.run(
+    "WITH RECURSIVE r(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM r WHERE i < ? - 1) " +
+    "INSERT INTO log_bytes (tbl, station, id, bytes) SELECT ?, ?, 's' || i, 100 FROM r",
+    params=[base_codec::json_int(count), base_codec::json_str(tbl), base_codec::json_str(station)],
+  ))
+}
+
+fn lbc_step_until_done(db : sql::Sql, budget : sql::Budget, max_steps : Int, init_n : Int = 256) -> (Int, Int, Int64) {
+  let mut steps = 0
+  let mut outs = 0
+  let mut n = init_n
+  let mut last_done_steps = 0L
+  while steps < max_steps {
+    match store::maint_log_bytes(db, Some(budget), n) {
+      store::MaintStepped::More(true) => {
+        steps += 1
+        last_done_steps += 1L
+      }
+      store::MaintStepped::More(false) => {
+        return (steps + 1, outs, last_done_steps)
+      }
+      store::MaintStepped::Out => {
+        outs += 1
+        steps += 1
+        if n == 1 {
+          return (-1, outs, last_done_steps)
+        }
+        n = if n / 2 < 1 { 1 } else { n / 2 }
+      }
+      store::MaintStepped::Refused(why) => panic("log_bytes_cleanup_test: refused: " + why)
+      store::MaintStepped::Failed(kind) => panic("log_bytes_cleanup_test: failed: " + kind)
+    }
+  }
+  panic("log_bytes_cleanup_test: did not converge in " + max_steps.to_string() + " steps")
+}
+
+test "log.bytes finalizes past 50k orphan rows within real 2M step budget" {
+  let rt = effect::Runtime::new()
+  let sh = SqliteShell::new(rt)
+  let db = cor_ok(store::open_account_db(sh.sh, "lbc-orphan-50k")).db
+  let _ = cor_ok(db.run("DELETE FROM log_bytes"))
+  let _ = cor_ok(db.run("DELETE FROM log_bytes_done"))
+  lbc_seed_done_all(db, "transcript")
+  // One counted valid station in transcript + 50,000 orphan rows for a removed station.
+  let _ = cor_ok(db.run("INSERT INTO transcript (station, session, i, json) VALUES ('w/valid', 'v1', 0, '{\"a\":1}')"))
+  let _ = cor_ok(db.run("INSERT INTO log_bytes_done (tbl, station) VALUES ('transcript', 'w/valid')"))
+  let _ = cor_ok(db.run("INSERT OR REPLACE INTO log_bytes (tbl, station, id, bytes) VALUES ('transcript', 'w/valid', 'v1', 7)"))
+  lbc_seed_orphans(db, "transcript", "w/orphan", 50000)
+
+  let budget = sql::budget(steps=Some(store::MAINT_STEP_STEPS))
+  let (steps, outs, _) = lbc_step_until_done(db, budget, 1000)
+  lbc_must(steps > 0 && outs == 0, "expected completion with 0 budget rollbacks, got steps=" + steps.to_string() + " outs=" + outs.to_string())
+  lbc_must(lbc_int(db, "SELECT count(*) FROM log_bytes WHERE tbl = 'transcript' AND station = 'w/orphan'") == 0L, "all orphan rows deleted")
+  lbc_must(lbc_int(db, "SELECT bytes FROM log_bytes WHERE tbl = 'transcript' AND station = 'w/valid' AND id = 'v1'") == 7L, "valid station count preserved")
+  lbc_must(lbc_int(db, "SELECT count(*) FROM log_bytes_done WHERE tbl = 'transcript' AND station = ''") == 1L, "marked done with empty station")
+  lbc_must(lbc_int(db, "SELECT count(*) FROM log_bytes_done WHERE tbl = 'transcript' AND station <> ''") == 0L, "per-station done rows cleaned")
+  sh.dispose()
+}
+
+test "log.bytes clears 50k stale rows for an uncounted station within real 2M step budget" {
+  let rt = effect::Runtime::new()
+  let sh = SqliteShell::new(rt)
+  let db = cor_ok(store::open_account_db(sh.sh, "lbc-stale-50k")).db
+  let _ = cor_ok(db.run("DELETE FROM log_bytes"))
+  let _ = cor_ok(db.run("DELETE FROM log_bytes_done"))
+  lbc_seed_done_all(db, "transcript")
+  // Uncounted station w/big has 1 real row and 50,000 stale log_bytes rows.
+  let _ = cor_ok(db.run("INSERT INTO transcript (station, session, i, json) VALUES ('w/big', 'real', 0, '{\"a\":123}')"))
+  lbc_seed_orphans(db, "transcript", "w/big", 50000)
+
+  sh.ran_steps.clear()
+  sh.ran.clear()
+  let budget = sql::budget(steps=Some(store::MAINT_STEP_STEPS))
+  let (steps, outs, _) = lbc_step_until_done(db, budget, 1000)
+  let mut max_del_steps = 0L
+  for i in 0..<sh.ran.length() {
+    if sh.ran[i].starts_with("DELETE FROM log_bytes") && sh.ran_steps[i] > max_del_steps {
+      max_del_steps = sh.ran_steps[i]
+    }
+  }
+  lbc_must(max_del_steps < 50000L, "line 441 max DELETE steps=" + max_del_steps.to_string())
+  lbc_must(steps > 0 && outs == 0, "expected completion with 0 budget rollbacks, got steps=" + steps.to_string() + " outs=" + outs.to_string())
+  lbc_must(lbc_int(db, "SELECT count(*) FROM log_bytes WHERE tbl = 'transcript' AND station = 'w/big'") == 1L, "only real row remains")
+  lbc_must(lbc_int(db, "SELECT bytes FROM log_bytes WHERE tbl = 'transcript' AND station = 'w/big' AND id = 'real'") == 9L, "exact byte count")
+  lbc_must(lbc_int(db, "SELECT count(*) FROM log_bytes_done WHERE tbl = 'transcript' AND station = ''") == 1L, "marked done with empty station")
+  sh.dispose()
+}
+
+test "log.bytes finalizes across 600 orphan stations without marking done early" {
+  let rt = effect::Runtime::new()
+  let sh = SqliteShell::new(rt)
+  let db = cor_ok(store::open_account_db(sh.sh, "lbc-many-orphans")).db
+  let _ = cor_ok(db.run("DELETE FROM log_bytes"))
+  let _ = cor_ok(db.run("DELETE FROM log_bytes_done"))
+  lbc_seed_done_all(db, "transcript")
+  let _ = cor_ok(db.run(
+    "WITH RECURSIVE r(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM r WHERE i < 599) " +
+    "INSERT INTO log_bytes (tbl, station, id, bytes) SELECT 'transcript', 'o/' || printf('%04d', i), 'k', 10 FROM r",
+  ))
+
+  let budget = sql::budget(steps=Some(store::MAINT_STEP_STEPS))
+  match store::maint_log_bytes(db, Some(budget), 256) {
+    store::MaintStepped::More(true) => ()
+    _ => panic("log_bytes_cleanup_test: expected more after first 256 orphan stations")
+  }
+  lbc_must(lbc_int(db, "SELECT count(*) FROM log_bytes WHERE tbl = 'transcript'") == 344L, "344 orphans left after step 1")
+  lbc_must(lbc_int(db, "SELECT count(*) FROM log_bytes_done WHERE tbl = 'transcript' AND station = ''") == 0L, "not marked done while orphans remain")
+
+  let (steps, outs, _) = lbc_step_until_done(db, budget, 20)
+  lbc_must(steps > 0 && outs == 0, "converged cleanly: steps=" + steps.to_string() + " outs=" + outs.to_string())
+  lbc_must(lbc_int(db, "SELECT count(*) FROM log_bytes WHERE tbl = 'transcript'") == 0L, "all 600 orphan stations removed")
+  lbc_must(lbc_int(db, "SELECT count(*) FROM log_bytes_done WHERE tbl = 'transcript' AND station = ''") == 1L, "marked done once empty")
+  sh.dispose()
+}
+
+test "log.bytes orphan cleanup skips 50k valid rows and deletes mixed-type ids" {
+  let rt = effect::Runtime::new()
+  let sh = SqliteShell::new(rt)
+  let db = cor_ok(store::open_account_db(sh.sh, "lbc-skip-valid")).db
+  let _ = cor_ok(db.run("DELETE FROM log_bytes"))
+  let _ = cor_ok(db.run("DELETE FROM log_bytes_done"))
+  lbc_seed_done_all(db, "transcript")
+  let _ = cor_ok(db.run("INSERT INTO transcript (station, session, i, json) VALUES ('w/a', 's0', 0, '{\"a\":1}')"))
+  let _ = cor_ok(db.run("INSERT INTO log_bytes_done (tbl, station) VALUES ('transcript', 'w/a')"))
+  lbc_seed_orphans(db, "transcript", "w/a", 50000)
+  let _ = cor_ok(db.run("INSERT INTO log_bytes (tbl, station, id, bytes) VALUES ('transcript', 'w/z', 1, 10), ('transcript', 'w/z', '1', 20), ('transcript', 'w/z', X'41', 30)"))
+
+  sh.ran.clear()
+  sh.ran_steps.clear()
+  let budget = sql::budget(steps=Some(store::MAINT_STEP_STEPS))
+  let (steps, outs, _) = lbc_step_until_done(db, budget, 20)
+  let mut total_steps = 0L
+  for n in sh.ran_steps {
+    total_steps = total_steps + n
+  }
+  lbc_must(steps > 0 && outs == 0, "completed without rollback")
+  lbc_must(total_steps < 50000L, "skipped 50k valid rows via PK seek, total_steps=" + total_steps.to_string())
+  lbc_must(lbc_int(db, "SELECT count(*) FROM log_bytes WHERE tbl = 'transcript' AND station = 'w/a'") == 50000L, "all valid rows preserved")
+  lbc_must(lbc_int(db, "SELECT count(*) FROM log_bytes WHERE tbl = 'transcript' AND station = 'w/z'") == 0L, "mixed-type orphan ids deleted")
+  lbc_must(lbc_int(db, "SELECT count(*) FROM log_bytes_done WHERE tbl = 'transcript' AND station = ''") == 1L, "marked done")
+  sh.dispose()
+}
+
+test "log.bytes orphan cleanup resumes cleanly and recounts a revived station without double-counting" {
+  let rt = effect::Runtime::new()
+  let sh = SqliteShell::new(rt)
+  let db = cor_ok(store::open_account_db(sh.sh, "lbc-resume-revive")).db
+  let _ = cor_ok(db.run("DELETE FROM log_bytes"))
+  let _ = cor_ok(db.run("DELETE FROM log_bytes_done"))
+  lbc_seed_done_all(db, "transcript")
+  lbc_seed_orphans(db, "transcript", "w/orphan", 300)
+
+  let budget = sql::budget(steps=Some(store::MAINT_STEP_STEPS))
+  match store::maint_log_bytes(db, Some(budget), 100) {
+    store::MaintStepped::More(true) => ()
+    _ => panic("log_bytes_cleanup_test: expected more after partial cleanup")
+  }
+  lbc_must(lbc_int(db, "SELECT count(*) FROM log_bytes WHERE tbl = 'transcript' AND station = 'w/orphan'") == 200L, "200 stale rows remain")
+  lbc_must(lbc_int(db, "SELECT count(*) FROM log_bytes_done WHERE tbl = 'transcript' AND station = ''") == 0L, "done mark not written yet")
+
+  // Revive the orphan station with a real row mid-cleanup.
+  let _ = cor_ok(db.run("INSERT INTO transcript (station, session, i, json) VALUES ('w/orphan', 's0', 0, '{\"v\":12345}')"))
+  let (steps, outs, _) = lbc_step_until_done(db, budget, 20, init_n=100)
+  lbc_must(steps > 0 && outs == 0, "resumed and recounted cleanly")
+  lbc_must(lbc_int(db, "SELECT count(*) FROM log_bytes WHERE tbl = 'transcript' AND station = 'w/orphan'") == 1L, "only revived row remains")
+  lbc_must(lbc_int(db, "SELECT bytes FROM log_bytes WHERE tbl = 'transcript' AND station = 'w/orphan' AND id = 's0'") == 11L, "exact byte count without double-counting")
+  lbc_must(lbc_int(db, "SELECT count(*) FROM log_bytes_done WHERE tbl = 'transcript' AND station = ''") == 1L, "marked done")
+  sh.dispose()
+}
