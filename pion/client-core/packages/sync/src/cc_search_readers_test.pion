@@ -75,8 +75,14 @@ test "search window: station receives only positive terms" {
   let topic = protocol::Topic::{ name: "search", params: [
     ("query", base_codec::json_str("deploy from:me -draft")),
   ] }
-  let actual = station_search_path(search_station_topic("a", topic), false)
-  ch_must(actual == "/search?q=deploy&limit=200", actual)
+  let actual : Array[String] = []
+  for source in search_station_topics("a", topic) {
+    actual.push(station_search_path(source, false))
+  }
+  ch_must(
+    actual == ["/search?q=deploy&kinds=chat%2Cmessage%2Cjob&limit=200", "/search?q=deploy&kinds=file&limit=200"],
+    actual.join("|"),
+  )
 }
 
 test "search window: a shallow page ranks the union and a deep page skips at source" {
@@ -85,7 +91,9 @@ test "search window: a shallow page ranks the union and a deep page skips at sou
       ("query", base_codec::json_str("deploy")), ("kind", base_codec::json_str("chat")),
       ("offset", base_codec::json_int(offset)),
     ] }
-    let actual = station_search_path(search_station_topic("a", topic), false)
+    let sources = search_station_topics("a", topic)
+    ch_must(sources.length() == 1, "expected 1 source for explicit kind")
+    let actual = station_search_path(sources[0], false)
     let suffix = if offset == 50 { "100" } else { "50&offset=200" }
     ch_must(actual == "/search?q=deploy&kinds=chat&limit=" + suffix, actual)
   }
