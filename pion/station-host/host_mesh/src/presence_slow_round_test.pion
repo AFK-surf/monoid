@@ -1,0 +1,83 @@
+import "base_codec"
+import "station_sys"
+
+test "slow_plane_round_fields stays silent below threshold and emits all 12 fields at threshold" {
+  debug_assert(slow_plane_round_fields(0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0) is None, "0 ms round is silent")
+  debug_assert(slow_plane_round_fields(499L, 5L, 10L, 20L, 30L, 40L, 50L, 60L, 70L, 14L, 200L, 3) is None, "499 ms round is silent")
+  let fields = match slow_plane_round_fields(500L, 7L, 11L, 22L, 33L, 44L, 55L, 66L, 77L, 97L, 88L, 4) {
+    Some(f) => f
+    None => { debug_assert(false, "500 ms round must emit fields"); [] }
+  }
+  let said : Array[String] = []
+  mesh_line_to(None, said, "WARN", "slow plane round", fields, 1234L)
+  debug_assert(said.length() == 1, "one stderr line queued")
+  debug_assert(
+    said[0] == "slow plane round totalMs=500 dispatchMs=7 diskPollMs=11 syncTicksMs=22 meshTickMs=33 tickMs=44 frontDrainMs=55 hubTickMs=66 publishMs=77 maintenanceMs=97 burstMs=88 burstCount=4",
+    "unexpected slow round line: " + said[0],
+  )
+}
+
+test "bind_elapsed_ms handles unset, valid, and reversed timestamps" {
+  debug_assert(bind_elapsed_ms(0L, 100L) == -1L, "unset bind_diag_asked returns -1")
+  debug_assert(bind_elapsed_ms(-5L, 100L) == -1L, "negative bind_diag_asked returns -1")
+  debug_assert(bind_elapsed_ms(120L, 100L) == -1L, "reversed clock returns -1")
+  debug_assert(bind_elapsed_ms(100L, 100L) == 0L, "zero duration preserved")
+  debug_assert(bind_elapsed_ms(100L, 345L) == 245L, "elapsed duration computed")
+}
+
+test "bindMs uses injected hub clock separate from bind_asked timeout and preserves late_bind timestamps" (w : World) {
+  station_sys::set_world(w)
+  // 1. Round now=1000 while fake clock already reached 1600 right before issue:
+  //    timeout still fires at now=1000+BIND_ANSWER_MS (46000), and bindMs excludes the 600ms prep time.
+  let fake = [1600L]
+  let p0 = stream_test_plane(spool_scratch("slow-round-fast"), "", false)
+  let p1 = Plane::{ ..p0, hub: HubRuntime::{ ..p0.hub, clock_ms: Some(fn() { fake[0] }) } }
+  p1.members.builds.loaded = true
+  let env = BindEnv::of(None, None, None, None)
+  p1.mesh_tick_bind(env, 1000L, 100L)
+  let b0 = p1.net.binding
+  debug_assert(b0 != 0L && p1.net.bind_asked == 1000L && p1.net.bind_diag_asked == 1600L, "timeout clock and diag clock stay separate")
+  p1.mesh_tick_bind(env, 1000L + BIND_ANSWER_MS - 1L, 145L)
+  debug_assert(p1.net.binding == b0, "not timed out 1 ms before BIND_ANSWER_MS")
+  fake[0] = 1610L
+  let said0 = p1.said.length()
+  debug_assert(p1.peer_completed(host_shim::ShellDone::{ id: b0, error: "", json: "{\"id\":7,\"sockets\":[]}", bytes: None }, 1050L, 145L), "bind answered")
+  let exp0 = "mesh listening station=" + p1.client.key.id + " sockets=[] bindMs=10"
+  let mut matched0 = false
+  for i in said0..<p1.said.length() {
+    if p1.said[i] == exp0 { matched0 = true }
+  }
+  debug_assert(matched0, "expected line `" + exp0 + "`")
+
+  // 2. Double timeout with fake clock advanced past round now:
+  //    b1 times out at now=1000+BIND_ANSWER_MS (not delayed by diag_asked=1600), and LateTaken restores b1's own diag_asked.
+  let fake2 = [1600L]
+  let p2_0 = stream_test_plane(spool_scratch("slow-round-late"), "", false)
+  let p = Plane::{ ..p2_0, hub: HubRuntime::{ ..p2_0.hub, clock_ms: Some(fn() { fake2[0] }) } }
+  p.members.builds.loaded = true
+  p.mesh_tick_bind(env, 1000L, 100L)
+  let b1 = p.net.binding
+  debug_assert(b1 != 0L && p.net.bind_asked == 1000L && p.net.bind_diag_asked == 1600L, "first bind issued")
+  p.mesh_tick_bind(env, 1000L + BIND_ANSWER_MS, 145L)
+  debug_assert(p.net.binding == 0L && p.net.bind_diag_asked == 0L, "first bind timed out at 1000+BIND_ANSWER_MS")
+  debug_assert(p.net.bind_late.length() == 1 && p.net.bind_late[0].0 == b1 && p.net.bind_late[0].1 == 1600L, "first bind saved with diag_asked=1600")
+  fake2[0] = 47250L
+  p.mesh_tick_bind(env, 47000L, 147L)
+  let b2 = p.net.binding
+  debug_assert(b2 != 0L && b2 != b1 && p.net.bind_asked == 47000L && p.net.bind_diag_asked == 47250L, "second bind issued")
+  p.mesh_tick_bind(env, 47000L + BIND_ANSWER_MS, 192L)
+  debug_assert(p.net.binding == 0L && p.net.bind_diag_asked == 0L, "second bind timed out and cleared")
+  debug_assert(p.net.bind_late.length() == 2, "both timed-out binds recorded")
+  fake2[0] = 92010L
+  let said_before = p.said.length()
+  let taken = p.peer_completed(host_shim::ShellDone::{ id: b1, error: "", json: "{\"id\":11,\"sockets\":[]}", bytes: None }, 92010L, 192L)
+  debug_assert(taken, "late first bind answer taken")
+  debug_assert(p.net.endpoint == 11L && p.net.bind_diag_asked == 0L, "late endpoint installed and bind_diag_asked cleared")
+  debug_assert(p.net.bind_late.length() == 1 && p.net.bind_late[0].0 == b2 && p.net.bind_late[0].1 == 47250L, "second late bind untouched")
+  let expected = "mesh listening station=" + p.client.key.id + " sockets=[] bindMs=90410"
+  let mut matched = false
+  for i in said_before..<p.said.length() {
+    if p.said[i] == expected { matched = true }
+  }
+  debug_assert(matched, "expected line `" + expected + "`")
+}

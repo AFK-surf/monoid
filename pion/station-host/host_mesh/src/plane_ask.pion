@@ -154,18 +154,19 @@ enum LateBind {
   LateClosed
 }
 
-// Whether `id` is among the binds given up on, let go of there if so.
-fn take_late(late : Array[Int64], id : Int64) -> Bool {
+// Whether `id` is among the binds given up on, let go of there with its asked time if so.
+fn take_late(late : Array[(Int64, Int64)], id : Int64) -> Option[Int64] {
   let mut i = 0
   while i < late.length() {
-    if late[i] == id {
+    if late[i].0 == id {
+      let asked = late[i].1
       late[i] = late[late.length() - 1]
       let _ = late.pop()
-      return true
+      return Some(asked)
     }
     i = i + 1
   }
-  false
+  None
 }
 
 fn late_bind(endpoint : Int64, binding : Int64, handle : Int64, front : Bool) -> LateBind {
