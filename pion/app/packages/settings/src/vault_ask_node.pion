@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "sf"
 import "signals"
 import "text"
@@ -103,31 +104,33 @@ pub fn comma_ask_foot(v : view::View, choice : Option[(view::View) -> Unit], act
 /// where the item may be given for the chat, a row to tick over the buttons, ticked to begin with where the item is
 /// shared so already (`shared()`), unticked where it is not yet. Ticked, how long is chosen as ever but for 仅一次 (one
 /// use is no grant to share: choosing it unticks the row), and approved for the chat with that timeout.
-pub fn vault_route_for_ask_value(v : Option[codec::Json], request : String, is_setup : Bool, save_shared : Bool) -> Route {
+pub fn vault_route_for_ask_value(v : Option[core_bus::TypedVaultsView], request : String, is_setup : Bool, save_shared : Bool) -> Route {
+  guard v is Some(view) else {
+    return if is_setup || save_shared { Route::WsVault } else { Route::Vault }
+  }
   let mut req_vid = ""
-  for r in items(v, "requests") {
-    if text(Some(r), "id") == request {
-      req_vid = text(Some(r), "vault")
+  for r in view.requests.items {
+    if r.id == request {
+      req_vid = r.vault
       break
     }
   }
   if req_vid != "" {
-    for row in items(v, "vaults") {
-      if text(Some(row), "id") == req_vid {
-        return if text(Some(row), "scope") == "workspace" { Route::WsVault } else { Route::Vault }
+    for row in view.vaults.items {
+      if row.id == req_vid {
+        return if row.vault_scope == Some("workspace") { Route::WsVault } else { Route::Vault }
       }
     }
-    for row in items(v, "availableWorkspaceVaults") {
-      if text(Some(row), "id") == req_vid {
-        return Route::WsVault
+    if view.available_workspace_vaults is Some(ds) {
+      for row in ds.items {
+        if row.id == req_vid {
+          return Route::WsVault
+        }
       }
     }
   }
-  if req_vid == "" && is_setup && v is Option::None {
-    return Route::WsVault
-  }
-  let has_personal = collections::arr_iter(items(v, "vaults")).any(fn(r) { text(Some(r), "scope") != "workspace" })
-  if req_vid == "" && is_setup && has(v, "setUp") && !flag(v, "setUp") && !has_personal {
+  let has_personal = collections::arr_iter(view.vaults.items.to_array()).any(fn(r) { r.vault_scope != Some("workspace") })
+  if req_vid == "" && is_setup && !view.set_up && !has_personal {
     return Route::WsVault
   }
   if save_shared { Route::WsVault } else { Route::Vault }
@@ -907,20 +910,27 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
 pub fn vault_actions_node(v : view::View, core : Core, ws : () -> String, request : () -> String, mine : () -> Bool, who? : () -> Option[String]) -> Unit {
   let who = match who { Some(x) => x, None => fn() { Option::None } }
 
-  let row = fn() -> Option[codec::Json] {
+  let row = fn() -> Option[core_bus::TypedVaultRequest] {
     let req = request()
-    for r in items(vaults_of(core, ws()), "requests") {
-      if text(Some(r), "id") == req {
+    guard vaults_of(core, ws()) is Some(vv) else { return None }
+    for r in vv.requests.items {
+      if r.id == req {
         return Some(r)
       }
     }
-    Option::None
+    None
   }
   let said = fn() { topic_answer(core, ws(), request(), mine(), who()) }
   vault_foot_node(v, core, ws, request, fn() { collections::opt_map(said(), fn(s) { s.0 }) }, fn() { collections::opt_map(said(), fn(s) { s.1 }).unwrap_or(false) }, fn() { collections::opt_bind(said(), fn(s) { s.2 }) }, fn() {
-    let r = row()
-    (text(r, "timeoutKind"), count(r, "timeoutSeconds"))
-  }, foot=false, describe=fn() { field(row(), "describe") is Some(_) }, remove=fn() { flag(row(), "remove") }, browse=fn() { field(row(), "browse") is Some(_) }, targets=fn() { vault_save_targets(core, ws()) }, shares=fn() { flag(row(), "mine") }, shared=fn() { flag(row(), "mine") && !flag(row(), "mineAsk") }, save_shared=fn() { flag(field(row(), "save"), "shared") })
+    if row() is Some(r) { (r.timeout_kind.unwrap_or(""), r.timeout_seconds.unwrap_or(0L).to_int()) } else { ("", 0) }
+  }, foot=false,
+    describe=fn() { row() is Some(r) && r.describe is Some(_) },
+    remove=fn() { row() is Some(r) && r.remove == Some(true) },
+    browse=fn() { row() is Some(r) && r.browse is Some(_) },
+    targets=fn() { vault_save_targets(core, ws()) },
+    shares=fn() { row() is Some(r) && r.mine == Some(true) },
+    shared=fn() { row() is Some(r) && r.mine == Some(true) && r.mine_ask != Some(true) },
+    save_shared=fn() { row() is Some(r) && r.save is Some(s) && s.shared == Some(true) })
 }
 
 ///|

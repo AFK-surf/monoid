@@ -1949,6 +1949,8 @@ pub let devices_view_read : signals::Ref[(Option[codec::Json]) -> Option[core_bu
 
 pub let passwords_view_read : signals::Ref[(Option[codec::Json]) -> Option[core_bus::TypedPasswordsView]] = signals::ref_new(fn(_) { Option::None })
 
+pub let vaults_view_read : signals::Ref[(Option[codec::Json]) -> Option[core_bus::TypedVaultsView]] = signals::ref_new(fn(_) { Option::None })
+
 pub fn ws_params(ws : String) -> collections::OrderedMap[String, codec::Json] {
   collections::ordered_map_from_array([("workspace", str(ws))])
 }
@@ -1963,6 +1965,10 @@ pub fn rigs_view_now(core : Core, here : Here) -> Option[core_bus::TypedRigsView
 
 pub fn passwords_of(core : Core, ws : String) -> Option[core_bus::TypedPasswordsView] {
   (passwords_view_read.v)(ws_topic(core, "passwords", ws))
+}
+
+pub fn vaults_of(core : Core, ws : String) -> Option[core_bus::TypedVaultsView] {
+  (vaults_view_read.v)(ws_topic(core, "vaults", ws))
 }
 
 fn joinable_now(core : Core, here : Here) -> Option[core_bus::TypedJoinableView] {

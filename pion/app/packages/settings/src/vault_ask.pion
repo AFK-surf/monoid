@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "sf"
 import "signals"
 import "text"
@@ -244,16 +245,13 @@ struct BrowsePick {
 /// Keyed vaults this device can save a secret into, personal vaults first and workspace vaults after
 /// (empty when plain mode is on, since plain mode has no vaults).
 fn vault_save_targets(core : Core, ws : String) -> Array[(String, String, Bool)] {
-  let v = vaults_of(core, ws)
-  if flag(v, "plain") {
-    return []
-  }
+  guard vaults_of(core, ws) is Some(v) && v.plain != Some(true) else { return [] }
   let personal : Array[(String, String, Bool)] = []
   let workspace : Array[(String, String, Bool)] = []
-  for row in items(v, "vaults") {
-    if flag(Some(row), "keyed") {
-      let is_ws = text(Some(row), "scope") == "workspace"
-      let entry = (text(Some(row), "id"), text(Some(row), "name"), is_ws)
+  for row in v.vaults.items {
+    if row.keyed {
+      let is_ws = row.vault_scope == Some("workspace")
+      let entry = (row.id, row.name, is_ws)
       if is_ws {
         workspace.push(entry)
       } else {
@@ -393,62 +391,72 @@ pub fn card_answer(answer : String, lasts : String, mine : Bool, who? : Option[S
 /// How request `request` in workspace `ws` is answered here, from the vaults topic (the vault page's, which lists the
 /// requests from it; a card from before its station said what it asks), whether it is one to keep and its secret to type
 /// in: None while the topic has not come.
+fn vault_typed_save(save : Option[core_bus::TypedVaultSave]) -> Option[Typed] {
+  if save is Some(s) && s.typed == Some(true) {
+    Some(Typed::{ kind: s.kind, username: s.username.unwrap_or(""), oauth: s.oauth.unwrap_or("") })
+  } else {
+    None
+  }
+}
+
 fn topic_answer(core : Core, ws : String, request : String, mine : Bool, who : Option[String]) -> Option[(Answer, Bool, Option[Typed])] {
-  let view = vaults_of(core, ws)
-  if view is Option::None {
-    return Option::None
-  }
+  guard vaults_of(core, ws) is Some(view) else { return None }
+  let plain = view.plain == Some(true)
   // a web page keeps no keys (the plain library's, without security mode, are approved anywhere)
-  if !flag(view, "available") && !flag(view, "plain") {
-    return Some((.Elsewhere, false, Option::None))
+  if !view.available && !plain {
+    return Some((.Elsewhere, false, None))
   }
-  let mut row : Option[codec::Json] = Option::None
-  for r in items(view, "requests") {
-    if text(Some(r), "id") == request {
+  let mut row : Option[core_bus::TypedVaultRequest] = None
+  for r in view.requests.items {
+    if r.id == request {
       row = Some(r)
       break
     }
   }
-  if !mine || (row is Option::None && !vault_pending.contains(request)) {
+  if !mine || (row is None && !vault_pending.contains(request)) {
     return Some((match who {
       Some(w) if !mine => .Theirs(w)
       _ => .Decided
-    }, false, Option::None),)
+    }, false, None))
   }
-  let cant_sign = field(view, "canSign") is Some(codec::Json::False)
+  let cant_sign = !view.can_sign
+  let no_key = if row is Some(r) { r.no_key == Some(true) } else { false }
+  let lasts = if row is Some(r) { r.lasts.unwrap_or("") } else { "" }
   // cross-workspace personal secret browse request: does not require local workspace vault setup
-  if field(row, "browse") is Some(_) {
-    if !flag(view, "available") {
-      return Some((.Elsewhere, false, Option::None))
-    } else if flag(row, "noKey") || cant_sign {
-      return Some((.NoKey, false, Option::None))
-    } else if count(row, "browseItems") == 0 {
-      return Some((.Empty, false, Option::None))
+  if row is Some(r) && r.browse is Some(_) {
+    if !view.available {
+      return Some((.Elsewhere, false, None))
+    } else if no_key || cant_sign {
+      return Some((.NoKey, false, None))
+    } else if r.browse_items.unwrap_or(0L) == 0L {
+      return Some((.Empty, false, None))
     } else {
-      return Some((.Approve(""), false, Option::None))
+      return Some((.Approve(""), false, None))
     }
   }
   // cross-workspace personal secret use request: only needs the source vault key on this device
-  if field(row, "cross") is Some(_) {
-    if flag(row, "noKey") || cant_sign {
-      return Some((.NoKey, false, Option::None))
+  if row is Some(r) && r.cross is Some(_) {
+    if no_key || cant_sign {
+      return Some((.NoKey, false, None))
     } else {
-      return Some((.Approve(text(row, "lasts")), false, Option::None))
+      return Some((.Approve(lasts), false, None))
     }
   }
   // (one to rename the item is answered as one to keep: written into the vault, by a device set up)
-  let save = field(row, "save") is Some(_) || field(row, "describe") is Some(_) || flag(row, "remove")
-  let typed = typed_of(field(row, "save"))
-  if !flag(view, "plain") && text(row, "vault") != "plain" && cant_sign {
+  let save = if row is Some(r) { r.save is Some(_) || r.describe is Some(_) || r.remove == Some(true) } else { false }
+  let typed = if row is Some(r) { vault_typed_save(r.save) } else { None }
+  let r_vault = if row is Some(r) { r.vault } else { "" }
+  let not_here = if row is Some(r) { r.not_here == Some(true) } else { false }
+  if !plain && r_vault != "plain" && cant_sign {
     Some((.NoKey, save, typed))
-  } else if flag(row, "noKey") {
+  } else if no_key {
     Some((.NoKey, save, typed))
-  } else if save && !flag(view, "plain") && !flag(view, "setUp") {
+  } else if save && !plain && !view.set_up {
     Some((.SetUp, save, typed))
-  } else if save && flag(row, "notHere") {
+  } else if save && not_here {
     Some((.NotHere, save, typed))
   } else {
-    Some((.Approve(text(row, "lasts")), save, typed))
+    Some((.Approve(lasts), save, typed))
   }
 }
 
@@ -559,12 +567,6 @@ pub fn vault_outcome_words(ask : Asked, status : String, scope_ : String) -> Arr
 /// and a heavier weight, not by quotes (the user, 2026-10-30: 「名字不要再用方括号括起来，而是用 GUI 的方式来处理」).
 fn ended_name(name : String) -> text::Run {
   text::span(name, weight=500, color=sf::theme().p.text)
-}
-
-///|
-/// The workspace's vaults as the core has them (`vaults`: its requests, whether keys are kept here).
-fn vaults_of(core : Core, ws : String) -> Option[codec::Json] {
-  (core.topic)("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", str(ws))]; collections::ordered_map_from_array(pairs) })).get().value
 }
 
 ///|

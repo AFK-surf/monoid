@@ -3,14 +3,14 @@
 fn ClientCore::vault_apply_reset_view_fields(
   self : ClientCore,
   ws : String,
-  base : Array[(String, base_codec::Json)],
+  base : core_bus::TypedVaultsView,
   h : VaultHeldEdit,
   locked : Result[vault::LockView, protocol::CoreError],
   here_opt : Option[VaultHere],
-  vaults : Array[base_codec::Json],
+  vaults : ImmArray[core_bus::TypedVaultRow],
   safe : Bool,
   lang : String,
-) -> Unit {
+) -> core_bus::TypedVaultsView {
   let sub = self.membership.effective_sub()
   let all_verified = if sub.length() > 0 { self.vault_reset_verified_all_for(h, ws, sub) } else { [] }
   let (_, win_opt) = if sub.length() > 0 { vault_reset_select_winner(ws, sub, all_verified) } else { (false, None) }
@@ -40,45 +40,39 @@ fn ClientCore::vault_apply_reset_view_fields(
     }
     None => ()
   }
-  if blocked_ids.length() > 0 {
-    base_codec::json_obj_set(base, "blockedStations", vj_json_strings(self.vault_station_labels(ws, blocked_ids)))
-  }
-  if legacy_ids.length() > 0 {
-    base_codec::json_obj_set(base, "legacyStations", vj_json_strings(self.vault_station_labels(ws, legacy_ids)))
-  }
+  let blocked_stations = if blocked_ids.length() > 0 { Some(core_bus::Rows::of(self.vault_station_labels(ws, blocked_ids))) } else { None }
+  let legacy_stations = if legacy_ids.length() > 0 { Some(core_bus::Rows::of(self.vault_station_labels(ws, legacy_ids))) } else { None }
   let (live_untrusted, del_untrusted, _) = match (safe, locked) {
     (false, Ok(l)) if sub.length() > 0 => self.vault_untrusted_personal_stats(ws, l, sub, h)
     _ => (0, 0, "")
   }
-  let tombstone_only = live_untrusted == 0 && del_untrusted > 0
-  if tombstone_only {
-    base_codec::json_obj_set(base, "tombstoneOnly", base_codec::json_bool(true))
-  }
-  if live_untrusted > 0 {
-    base_codec::json_obj_set(base, "archivedVaultCount", base_codec::json_int(live_untrusted))
-  }
-  let old_recent = !safe && sub.length() > 0 && self.vault_old_device_recent(ws, sub, h)
-  if old_recent {
-    base_codec::json_obj_set(base, "oldDeviceRecent", base_codec::json_bool(true))
-  }
+  let tombstone_only = if live_untrusted == 0 && del_untrusted > 0 { Some(true) } else { None }
+  let archived_vault_count = if live_untrusted > 0 { Some(live_untrusted.to_int64()) } else { None }
+  let old_device_recent = if !safe && sub.length() > 0 && self.vault_old_device_recent(ws, sub, h) { Some(true) } else { None }
   let mut can_revert = false
+  let mut reset_notice : Option[String] = None
+  let mut latest_reset_gen : Option[Int64] = None
+  let mut latest_reset_from : Option[String] = None
+  let mut latest_reset_to : Option[String] = None
+  let mut latest_reset_at : Option[Int64] = None
+  let mut latest_reset_at_text : Option[String] = None
+  let mut latest_reset_device_text : Option[String] = None
   match win_opt {
     Some(w) => {
-      base_codec::json_obj_set(base, "latestResetGen", base_codec::json_int64(w.gen))
-      base_codec::json_obj_set(base, "latestResetFrom", base_codec::json_str(w.from_root))
-      base_codec::json_obj_set(base, "latestResetTo", base_codec::json_str(w.to_root))
-      base_codec::json_obj_set(base, "latestResetAt", base_codec::json_int64(w.at))
       let at_text = self.vault_ago(w.at)
       let dev_text = self.vault_device_text(ws, w.device, sub)
-      base_codec::json_obj_set(base, "latestResetAtText", base_codec::json_str(at_text))
-      base_codec::json_obj_set(base, "latestResetDeviceText", base_codec::json_str(dev_text))
+      latest_reset_gen = Some(w.gen)
+      latest_reset_from = Some(w.from_root)
+      latest_reset_to = Some(w.to_root)
+      latest_reset_at = Some(w.at)
+      latest_reset_at_text = Some(at_text)
+      latest_reset_device_text = Some(dev_text)
       // P0-6 & R3 P0-B & R6 Opus P1-1: Match by this device's pinned root used in `ws` (handles `A -> Y1 -> Y2` and `from == ""`).
       if self.vault_old_device_revert_target(h, ws, sub, wp, w).is_some() {
         can_revert = true
-        base_codec::json_obj_set(base, "canRevertReset", base_codec::json_bool(true))
-        base_codec::json_obj_set(base, "resetNoticeText", base_codec::json_str(i18n::tr(lang, "core-misc.vault.resetUnexpectedNotice", [("device", dev_text), ("when", at_text)])))
+        reset_notice = Some(i18n::tr(lang, "core-misc.vault.resetUnexpectedNotice", [("device", dev_text), ("when", at_text)]))
       } else if live_untrusted > 0 {
-        base_codec::json_obj_set(base, "resetNoticeText", base_codec::json_str(i18n::tr(lang, "core-misc.vault.resetArchivedNotice", [("n", live_untrusted.to_string())])))
+        reset_notice = Some(i18n::tr(lang, "core-misc.vault.resetArchivedNotice", [("n", live_untrusted.to_string())]))
       }
     }
     None => ()
@@ -90,22 +84,19 @@ fn ClientCore::vault_apply_reset_view_fields(
   let mut has_trusted_personal = false
   let mut has_personal_keyed = false
   for v in vaults {
-    let is_personal = vj_text(v, "scope") == "personal"
-    if is_personal {
-      has_trusted_personal = true
-    }
-    if vj_true(v, "keyed") && is_personal {
-      has_personal_keyed = true
-    }
+    let is_personal = v.vault_scope == Some("personal")
+    if is_personal { has_trusted_personal = true }
+    if v.keyed && is_personal { has_personal_keyed = true }
   }
   let non_cas = !safe && sub.length() > 0 && self.lock_writes.personal.non_cas_head.is_some()
   let set_up = match here_opt { Some(here) => here.set_up; None => false }
+  let mut reset_step : Option[String] = None
   let state = if safe {
     if locked is Ok(_) && set_up && (has_personal_keyed || !has_trusted_personal) { "unlocked" } else { "locked" }
   } else {
     match wal {
       Some(w) => {
-        base_codec::json_obj_set(base, "resetStep", base_codec::json_str(vj_text(w, "step")))
+        reset_step = Some(vj_text(w, "step"))
         "resetting"
       }
       None => if non_cas {
@@ -131,18 +122,32 @@ fn ClientCore::vault_apply_reset_view_fields(
       }
     }
   }
-  base_codec::json_obj_set(base, "state", base_codec::json_str(state))
-  if state == "orphaned" || state == "resetting" || state == "partial" || can_revert {
-    let label = match state {
-      "orphaned" => i18n::tr(lang, "core-misc.vault.status.orphaned", [])
-      "resetting" => i18n::tr(lang, "core-misc.vault.status.resetting", [])
-      "partial" => i18n::tr(lang, "core-misc.vault.status.partial", [])
-      _ => ""
-    }
-    if label.length() > 0 {
-      base_codec::json_obj_set(base, "statusText", base_codec::json_str(label))
-      base_codec::json_obj_set(base, "statusBad", base_codec::json_bool(true))
-    }
+  let label = match state {
+    "orphaned" => i18n::tr(lang, "core-misc.vault.status.orphaned", [])
+    "resetting" => i18n::tr(lang, "core-misc.vault.status.resetting", [])
+    "partial" => i18n::tr(lang, "core-misc.vault.status.partial", [])
+    _ => ""
+  }
+  let bad_state = label.length() > 0
+  core_bus::TypedVaultsView::{
+    ..base,
+    blocked_stations,
+    legacy_stations,
+    tombstone_only,
+    archived_vault_count,
+    old_device_recent,
+    latest_reset_gen,
+    latest_reset_from,
+    latest_reset_to,
+    latest_reset_at,
+    latest_reset_at_text,
+    latest_reset_device_text,
+    can_revert_reset: if can_revert { Some(true) } else { None },
+    reset_notice_text: reset_notice,
+    reset_step,
+    state: Some(state),
+    status_text: if bad_state { label } else { base.status_text },
+    status_bad: if bad_state { true } else { base.status_bad },
   }
 }
 

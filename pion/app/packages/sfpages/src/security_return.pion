@@ -68,20 +68,25 @@ fn request_state(r : sfbase::SecurityReturn, value : Option[codec::Json], statio
         }
       }
     }
+  } else if r.kind == "vault" {
+    guard sfbase::vaults_view_of(value) is Some(v) else { return .ReturnGone }
+    for row in v.requests.items {
+      let st = row.station.unwrap_or("")
+      if row.id == r.request && (st == r.station || st == "" || st == settings::station_name(r.station)) && (row.session == "" || row.session == r.chat.session) {
+        return if online { .ReturnPending } else { .ReturnChecking }
+      }
+    }
+    // A missing request is inconclusive until this device can sign and has published its box key.
+    return if !v.set_up || !v.can_sign { .ReturnChecking } else { .ReturnMissing }
   } else {
-    for row in settings::items(value, if r.kind == "phone" { "grants" } else { "requests" }) {
+    for row in settings::items(value, "grants") {
       if matches(row) {
-        if r.kind == "phone" && settings::text(Some(row), "status") != "pending" { return .ReturnGone }
+        if settings::text(Some(row), "status") != "pending" { return .ReturnGone }
         return if online { .ReturnPending } else { .ReturnChecking }
       }
     }
   }
-  if r.kind == "vault" {
-    // A missing request is inconclusive until this device can sign and has published its box key.
-    if !settings::flag(value, "setUp") || !settings::flag(value, "canSign") { .ReturnChecking } else { .ReturnMissing }
-  } else {
-    .ReturnGone
-  }
+  .ReturnGone
 }
 
 fn security_return_node(b : view::View, core : settings::Core, here : () -> settings::Here, lock : () -> Option[codec::Json]) -> Unit {
