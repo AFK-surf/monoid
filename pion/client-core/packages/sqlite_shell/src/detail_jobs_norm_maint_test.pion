@@ -1,0 +1,471 @@
+// Real-SQLite tests for `session.detailJobsNorm` (`store`'s `detail_jobs_maint.pion`):
+// 1. Legacy 50 KB JSON arrays normalize to `'s'` with byte-for-byte parity and lower VM_STEP.
+// 2. Legacy `'11'`/`'14'`/`'17'` `session_detail_meta` rows missing `sdj` restore `'s'` so `fast_meta` skips `sd.detail`.
+// 3. Bad rows (`{bad`, `{}`, `"str"`, 513-deep arrays, duplicate `jobs` keys, string `$.jobs`, inline detail) advance safely.
+// 4. Concurrent writes between SELECT and conditional write never lose data or leave dirty `session_job` rows.
+// 5. Read-only handles and legacy DBs lacking `session_job` skip without writing cursor or done marker.
+// 6. Multi-batch checkpoint/resume converges to `done='1'` with 0 rescan on reopen and valid cache invalidation.
+// 7. All four cursor queries use primary-key index seek/order with zero unindexed full SCAN and zero TEMP B-TREE.
+
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+import "store"
+
+fn djn_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("detail_jobs_norm_maint_test failed: " + msg) }
+}
+
+fn djn_steps(db : sql::Sql) -> Int64 {
+  let m = match sql::meter(db.shell, take=true) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("sql meter error: " + e.message)
+  }
+  let mut steps = 0L
+  match base_codec::json_get(m, "entries") {
+    Some(base_codec::Json::Arr(entries)) => {
+      for e in entries {
+        steps = steps + sql::col_int64([base_codec::json_get(e, "steps").unwrap_or(base_codec::json_null())], 0)
+      }
+    }
+    _ => ()
+  }
+  steps
+}
+
+fn djn_done(db : sql::Sql) -> Option[String] {
+  let rows = sar_ok(db.all("SELECT value FROM meta WHERE key = 'session_detail_jobs_norm_done'"))
+  if rows.length() == 1 { Some(sql::col_text(rows[0], 0)) } else { None }
+}
+
+fn djn_cursor(db : sql::Sql) -> Option[String] {
+  let rows = sar_ok(db.all("SELECT value FROM meta WHERE key = 'session_detail_jobs_norm_cursor'"))
+  if rows.length() == 1 { Some(sql::col_text(rows[0], 0)) } else { None }
+}
+
+fn djn_sdj(db : sql::Sql, st : String, key : String) -> Option[String] {
+  let rows = sar_ok(db.all("SELECT jobs FROM session_detail_jobs WHERE station = ? AND key = ?", params=[base_codec::json_str(st), base_codec::json_str(key)]))
+  if rows.length() == 1 { Some(sql::col_text(rows[0], 0)) } else { None }
+}
+
+fn djn_sj_count(db : sql::Sql, st : String, key : String) -> Int {
+  sql::col_int(sar_ok(db.all("SELECT count(*) FROM session_job WHERE station = ? AND key = ?", params=[base_codec::json_str(st), base_codec::json_str(key)]))[0], 0)
+}
+
+fn djn_large_jobs(items : Int, pad : Int) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string("[")
+  for i in 0..<items {
+    if i > 0 { sb.write_string(",") }
+    if i % 3 == 0 {
+      sb.write_string("{\"id\":\"j" + i.to_string() + "\",\"state\":\"running\",\"startedAt\":1700000000000,\"cmd\":\"")
+    } else {
+      sb.write_string("{\"id\":\"j" + i.to_string() + "\",\"state\":\"stopped\",\"exitCode\":0,\"startedAt\":1700000000000,\"cmd\":\"")
+    }
+    for _ in 0..<pad { sb.write_string("x") }
+    sb.write_string("\"}")
+  }
+  sb.write_string("]")
+  sb.to_string()
+}
+
+fn djn_eqp_check(db : sql::Sql, q : String, params : Array[base_codec::Json], label : String) -> Unit {
+  let rows = sar_ok(db.all("EXPLAIN QUERY PLAN " + q, params=params))
+  djn_must(rows.length() > 0, label + " produced EQP")
+  for r in rows {
+    let detail = sql::col_text(r, 3)
+    djn_must(!detail.contains("TEMP B-TREE"), label + " must not use TEMP B-TREE: " + detail)
+    if detail.starts_with("SCAN ") && !detail.starts_with("SCAN (subquery-") && !detail.starts_with("SCAN json_each VIRTUAL TABLE") {
+      panic("detail_jobs_norm_maint_test failed: " + label + " must not SCAN table: " + detail)
+    }
+  }
+}
+
+fn djn_run_all(db : sql::Sql, n : Int, max_steps : Int) -> Int {
+  let mut steps = 0
+  while steps < max_steps {
+    steps += 1
+    match store::maint_detail_jobs_norm(db, None, n) {
+      store::MaintStepped::More(true) => ()
+      store::MaintStepped::More(false) => return steps
+      other => panic("detail_jobs_norm_maint_test failed: unexpected step outcome")
+    }
+  }
+  panic("detail_jobs_norm_maint_test failed: did not converge within " + max_steps.to_string() + " steps")
+}
+
+fn djn_card_snap(db : sql::Sql, st : String, key : String, compact : Bool) -> String {
+  match store::session_agent_cards_many(db, st, [key], compact_jobs=compact).get(key) {
+    Some(c) => c.detail_is_obj.to_string() + "|" + sar_jobs(c.jobs) + "|" + sar_jobs(c.session_jobs) + "|" + sar_text(c.summary) + "|" + sar_text(c.detail_session)
+    None => "none"
+  }
+}
+
+test "50KB legacy array normalizes to slot 's' with byte parity and lower VM_STEP on both card queries" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("djn-50k")
+  let db = sar_ok(store::open_account_db(s.sh, "djn-50k")).db
+  let st = "ws/a"
+  let arr50k = djn_large_jobs(120, 320)
+  djn_must(arr50k.length() >= 45000, "50KB payload built")
+  sar_session(db, st, "k50", 1, Some("{\"connect\":\"slack\"}"), None, Some("{\"session\":{\"connect\":\"slack\"},\"threadIds\":[1]}"))
+  sdm_overlay(db, st, "k50", arr50k)
+  sar_session(db, st, "k-dup", 2, Some("{\"connect\":\"slack\"}"), None, Some("{\"session\":{\"connect\":\"slack\"}}"))
+  sdm_overlay(db, st, "k-dup", "[{\"id\":1},{\"id\":\"1\"},{\"id\":\"1\"},{},{\"id\":null},42]")
+  sar_session(db, st, "k-ws", 3, Some("{\"connect\":\"slack\"}"), None, Some("{\"session\":{\"connect\":\"slack\"}}"))
+  sdm_overlay(db, st, "k-ws", " [ ] ")
+  sar_session(db, st, "k-empty", 4, Some("{\"connect\":\"slack\"}"), None, Some("{\"session\":{\"connect\":\"slack\"}}"))
+  sdm_overlay(db, st, "k-empty", "[]")
+  let _ = sdm_fill(db, 64)
+
+  // Capture pre-migration full/compact cards, jobs, and SQL templates + deterministic VM_STEP.
+  db.invalidate_caches()
+  let pre_full = djn_card_snap(db, st, "k50", false)
+  db.invalidate_caches()
+  let pre_compact = djn_card_snap(db, st, "k50", true)
+  db.invalidate_caches()
+  let pre_dup = sar_jobs(store::session_jobs(db, st, "k-dup"))
+  db.invalidate_caches()
+  let pre_ws = sar_jobs(store::session_jobs(db, st, "k-ws"))
+  db.invalidate_caches()
+  let pre_jobs = sar_jobs(store::session_jobs(db, st, "k50"))
+
+  // Capture META_JOBS_CARD_ONE (compact) and JOBS_CARD_CHECK_ONE (compact) SQL.
+  db.invalidate_caches()
+  let m_at = s.ran.length()
+  let _ = store::session_agent_cards_many(db, st, ["k50"], compact_jobs=true)
+  djn_must(s.ran.length() == m_at + 1, "one META_JOBS_CARD_ONE")
+  let q_meta = s.ran[m_at]
+  sdm_run(db, "INSERT INTO session (station, key, listed, ord) VALUES (?, 'hb', 0, 0)", [sql::SqlParam::Text(st)])
+  let c_at = s.ran.length()
+  let _ = store::session_agent_cards_many(db, st, ["k50"], compact_jobs=true)
+  djn_must(s.ran.length() == c_at + 1, "one JOBS_CARD_CHECK_ONE")
+  let q_check = s.ran[c_at]
+
+  let _ = djn_steps(db)
+  let _ = sar_ok(db.all(q_meta, params=[base_codec::json_str(st), base_codec::json_str("k50")]))
+  let pre_meta_vm = djn_steps(db)
+  let _ = sar_ok(db.all(q_check, params=[base_codec::json_str(st), base_codec::json_str("k50")]))
+  let pre_check_vm = djn_steps(db)
+
+  // Warm caches before maintenance to verify cache invalidation stays sound.
+  let _ = store::session_agent_cards_many(db, st, ["k50"], compact_jobs=false)
+  let _ = store::session_jobs_many(db, st, ["k50"])
+
+  // Run maintenance.
+  djn_must(store::maint_detail_jobs_norm_pending(db), "pending before run")
+  let _ = djn_run_all(db, 16, 20)
+  djn_must(!store::maint_detail_jobs_norm_pending(db) && djn_done(db) == Some("1") && djn_cursor(db).is_none(), "done and cursor cleared")
+  djn_must(djn_sdj(db, st, "k50") == Some("s") && djn_sj_count(db, st, "k50") == 120, "k50 split to 120 session_job rows")
+  djn_must(djn_sdj(db, st, "k-dup") == Some("s") && djn_sj_count(db, st, "k-dup") == 6, "k-dup split preserving 6 slots")
+  djn_must(djn_sdj(db, st, "k-ws") == Some("s") && djn_sj_count(db, st, "k-ws") == 0, "whitespace empty array normalized")
+  djn_must(djn_sdj(db, st, "k-empty") == Some("[]"), "canonical [] left untouched")
+
+  // Verify exact parity (both warm and cold) and JOBS_ARRAY equivalence.
+  djn_must(djn_card_snap(db, st, "k50", false) == pre_full, "post-norm warm full card parity")
+  djn_must(sar_jobs(store::session_jobs(db, st, "k50")) == pre_jobs, "post-norm warm jobs parity")
+  db.invalidate_caches()
+  djn_must(djn_card_snap(db, st, "k50", false) == pre_full, "post-norm cold full card parity")
+  db.invalidate_caches()
+  djn_must(djn_card_snap(db, st, "k50", true) == pre_compact, "post-norm cold compact card parity")
+  djn_must(sar_jobs(store::session_jobs(db, st, "k-dup")) == pre_dup, "k-dup parity")
+  djn_must(sar_jobs(store::session_jobs(db, st, "k-ws")) == pre_ws, "k-ws parity")
+
+  // Verify session_jobs_summary_many hits native covering path (40 running jobs out of 120) after normalization.
+  let sum_rows = store::session_jobs_summary_many(db, st, ["k50"])
+  match sum_rows.get("k50") {
+    Some(Some(xs)) => djn_must(xs.length() == 40, "summary has 40 running items, got " + xs.length().to_string())
+    _ => panic("detail_jobs_norm_maint_test failed: missing summary for k50")
+  }
+  djn_must(sql::col_int(sar_ok(db.all("SELECT count(*) FROM session_job_meta WHERE station=? AND key='k50' AND is_service >= 0", params=[base_codec::json_str(st)]))[0], 0) == 120, "session_job_meta populated")
+
+  // Deterministic VM_STEP drops on both META_JOBS_CARD_ONE and JOBS_CARD_CHECK_ONE.
+  let _ = djn_steps(db)
+  let _ = sar_ok(db.all(q_meta, params=[base_codec::json_str(st), base_codec::json_str("k50")]))
+  let post_meta_vm = djn_steps(db)
+  let _ = sar_ok(db.all(q_check, params=[base_codec::json_str(st), base_codec::json_str("k50")]))
+  let post_check_vm = djn_steps(db)
+  djn_must(post_meta_vm < pre_meta_vm, "META_JOBS_CARD_ONE VM_STEP " + post_meta_vm.to_string() + " >= " + pre_meta_vm.to_string())
+  djn_must(post_check_vm < pre_check_vm, "JOBS_CARD_CHECK_ONE VM_STEP " + post_check_vm.to_string() + " >= " + pre_check_vm.to_string())
+
+  db.close()
+  s.dispose()
+}
+
+test "missing sdj rows for 11/14/17 meta entries restore 's' and hit fast_meta without reading sd.detail" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("djn-sdm")
+  let db = sar_ok(store::open_account_db(s.sh, "djn-sdm")).db
+  let st = "ws/a"
+  let pad = StringBuilder::new()
+  for _ in 0..<2048 { pad.write_string("0123456789abcdef0123456789abcdef") }
+  let big_detail = fn(extra : String) -> String {
+    "{\"session\":{\"connect\":\"slack\"},\"threadIds\":[1]," + extra + ",\"turns\":[\"" + pad.to_string() + "\"]}"
+  }
+  // 11 (v3), 14 (v4), 17 (v4 dup threadIds) missing sdj with valid non-empty array -> restored!
+  sar_session(db, st, "m11", 1, Some("{\"connect\":\"slack\"}"), None, Some(big_detail("\"jobs\":[{\"id\":\"a\"}]")))
+  sar_session(db, st, "m14", 2, Some("{\"connect\":\"slack\"}"), None, Some(big_detail("\"jobs\":[{\"id\":\"b\"}]")))
+  sar_session(db, st, "m17", 3, Some("{\"connect\":\"slack\"}"), None, Some("{\"session\":{\"connect\":\"slack\"},\"threadIds\":[1],\"threadIds\":[2],\"jobs\":[{\"id\":\"c\"}]}"))
+  // Must NOT be restored: dup jobs key, string jobs, inline session.detail, code 13/15/18/0.
+  sar_session(db, st, "dup-jobs", 4, Some("{}"), None, Some("{\"jobs\":[{\"id\":\"x\"}],\"jobs\":[{\"id\":\"y\"}]}"))
+  sar_session(db, st, "str-jobs", 5, Some("{}"), None, Some("{\"jobs\":\"[{\\\"id\\\":\\\"s\\\"}]\"}"))
+  sar_session(db, st, "inline-14", 6, Some("{}"), Some("{\"jobs\":[{\"id\":\"inl\"}]}"), None)
+  sar_session(db, st, "m13", 7, Some("{}"), None, Some("{\"session\":{\"connect\":\"slack\"}}"))
+  sar_session(db, st, "m15", 8, Some("{}"), None, Some("{\"jobs\":[]}"))
+  sar_session(db, st, "m0", 9, Some("{}"), None, Some("[]"))
+
+  // Plant meta rows directly to simulate legacy DB state.
+  let put_meta = fn(k : String, m : String) -> Unit {
+    sdm_run(db, "INSERT OR REPLACE INTO session_detail_meta VALUES (?, ?, ?)", [sql::SqlParam::Text(st), sql::SqlParam::Text(k), sql::SqlParam::Text(m)])
+  }
+  put_meta("m11", "11\u{1e}")
+  put_meta("m14", "14[1]\u{1e}slack")
+  put_meta("m17", "17[1]\u{1e}slack")
+  put_meta("dup-jobs", "14\u{1e}")
+  put_meta("str-jobs", "14\u{1e}")
+  put_meta("inline-14", "14\u{1e}")
+  put_meta("m13", "13\u{1e}slack")
+  put_meta("m15", "15\u{1e}")
+  put_meta("m0", "0")
+
+  // Capture cold META_JOBS_CARD_ONE query before migration; confirm fast_meta (col 8) is NULL for m14 before restore.
+  db.invalidate_caches()
+  let at = s.ran.length()
+  let _ = store::session_agent_cards_many(db, st, ["m14"], compact_jobs=true)
+  let q_meta = s.ran[at]
+  let pre_row = sar_ok(db.all(q_meta, params=[base_codec::json_str(st), base_codec::json_str("m14")]))
+  djn_must(pre_row.length() == 1 && sql::col_opt_text(pre_row[0], 8).is_none(), "fast_meta NULL before restore")
+  let pre_m11 = djn_card_snap(db, st, "m11", false)
+  let pre_m14 = djn_card_snap(db, st, "m14", false)
+  let pre_m17 = djn_card_snap(db, st, "m17", false)
+
+  let _ = djn_run_all(db, 16, 20)
+  djn_must(djn_done(db) == Some("1"), "done")
+  for k in ["m11", "m14", "m17"] {
+    djn_must(djn_sdj(db, st, k) == Some("s") && djn_sj_count(db, st, k) == 1, k + " restored to slot s")
+  }
+  for k in ["dup-jobs", "str-jobs", "inline-14", "m13", "m15", "m0"] {
+    djn_must(djn_sdj(db, st, k).is_none(), k + " must stay without sdj row")
+  }
+
+  // Confirm fast_meta (col 8) hits now and sd.detail is NOT touched even if mutated under dropped trigger.
+  let post_row = sar_ok(db.all(q_meta, params=[base_codec::json_str(st), base_codec::json_str("m14")]))
+  djn_must(post_row.length() == 1 && sql::col_opt_text(post_row[0], 8) == Some("14[1]\u{1e}slack"), "fast_meta hits after restore")
+  db.invalidate_caches()
+  djn_must(djn_card_snap(db, st, "m11", false) == pre_m11, "m11 parity")
+  db.invalidate_caches()
+  djn_must(djn_card_snap(db, st, "m14", false) == pre_m14, "m14 parity")
+  db.invalidate_caches()
+  djn_must(djn_card_snap(db, st, "m17", false) == pre_m17, "m17 parity")
+
+  let _ = sar_ok(db.exec("DROP TRIGGER session_detail_meta_det_upd"))
+  let _ = sar_ok(db.exec("DROP TRIGGER session_detail_jobs_det_upd"))
+  sdm_run(db, "UPDATE session_detail SET detail = '{\"session\":{\"connect\":\"changed\"},\"jobs\":[{\"id\":\"z\"}]}' WHERE station = ? AND key = 'm14'", [sql::SqlParam::Text(st)])
+  db.invalidate_caches()
+  match store::session_agent_cards_many(db, st, ["m14"], compact_jobs=true).get("m14") {
+    Some(c) => djn_must(sar_jobs(c.jobs) == "[1]" && c.detail_session.is_none(), "m14 served from sdj/fast_meta without reading sd.detail: " + sar_jobs(c.jobs))
+    None => panic("detail_jobs_norm_maint_test failed: missing m14")
+  }
+  // Confirm non-compact read also returns original restored job [{"id":"b"}], not mutated sd.detail [{"id":"z"}].
+  db.invalidate_caches()
+  match store::session_agent_cards_many(db, st, ["m14"], compact_jobs=false).get("m14") {
+    Some(c) => djn_must(sar_jobs(c.jobs) == "[{\"id\":\"b\"}]", "m14 full read served from session_job: " + sar_jobs(c.jobs))
+    None => panic("detail_jobs_norm_maint_test failed: missing m14 full")
+  }
+  db.close()
+  s.dispose()
+}
+
+test "bad rows skip safely, multi-batch resume converges, reopen does 0 rescan, and EQP uses PK only" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let name = "djn-bad-resume"
+  let db = sar_ok(store::open_account_db(s.sh, name)).db
+  let st = "ws/a"
+  let deep513 = sar_deep(513)
+  let bad_cases : Array[(String, String)] = [
+    ("a01-bad", "{bad"),
+    ("a02-obj", "{}"),
+    ("a03-str", "\"str\""),
+    ("a04-num", "42"),
+    ("a05-deep", deep513),
+    ("a06-good", "[{\"id\":\"ok1\"}]"),
+    ("a07-good2", "[{\"id\":\"ok2\"}]"),
+  ]
+  for c in bad_cases {
+    sar_session(db, st, c.0, 1, Some("{}"), None, Some("{}"))
+    sdm_overlay(db, st, c.0, c.1)
+  }
+  // Phase 2 rows including a >512-deep jobs array in sd.detail
+  sar_session(db, st, "m01-bad", 1, Some("{}"), None, Some("{bad"))
+  sar_session(db, st, "m02-deep", 1, Some("{}"), None, Some("{\"jobs\":" + deep513 + "}"))
+  sar_session(db, st, "m03-good", 1, Some("{}"), None, Some("{\"jobs\":[{\"id\":\"mok\"}]}"))
+  sdm_run(db, "INSERT OR REPLACE INTO session_detail_meta VALUES (?, 'm01-bad', '14\u{1e}')", [sql::SqlParam::Text(st)])
+  sdm_run(db, "INSERT OR REPLACE INTO session_detail_meta VALUES (?, 'm02-deep', '14\u{1e}')", [sql::SqlParam::Text(st)])
+  sdm_run(db, "INSERT OR REPLACE INTO session_detail_meta VALUES (?, 'm03-good', '14\u{1e}')", [sql::SqlParam::Text(st)])
+  // Also corrupt cursor value first to ensure recovery starts cleanly at Phase 1.
+  sdm_run(db, "INSERT INTO meta (key, value) VALUES ('session_detail_jobs_norm_cursor', '{not-json')", [])
+
+  // Step 1 with n=2, close & reopen, confirm checkpoint cursor persists and advances strictly monotonically.
+  let s1_at = s.ran.length()
+  djn_must(store::maint_detail_jobs_norm(db, None, 2) is store::MaintStepped::More(true), "step 1 more")
+  let cur1 = djn_cursor(db).unwrap_or("")
+  djn_must(cur1 == "[\"a\",\"ws/a\",\"a02-obj\"]", "cursor after batch 1: " + cur1)
+  djn_must(djn_done(db).is_none(), "not done yet")
+  // Verify Phase 1 FIRST query EQP from captured SQL.
+  let mut p1_first = ""
+  for i in s1_at..<s.ran.length() {
+    if s.ran[i].contains("FROM session_detail_jobs WHERE station >=") { p1_first = s.ran[i] }
+  }
+  djn_must(p1_first != "", "captured phase 1 first SQL")
+  djn_eqp_check(db, p1_first, [base_codec::json_int(2)], "phase1_first")
+  db.close()
+
+  let db2 = sar_ok(store::open_account_db(s.sh, name)).db
+  djn_must(store::maint_detail_jobs_norm_pending(db2), "still pending after reopen")
+  let s2_at = s.ran.length()
+  let mut steps = 0
+  while steps < 20 {
+    steps += 1
+    match store::maint_detail_jobs_norm(db2, None, 2) {
+      store::MaintStepped::More(true) => ()
+      store::MaintStepped::More(false) => break
+      _ => panic("detail_jobs_norm_maint_test failed: resume step")
+    }
+  }
+  djn_must(steps < 20, "converged without looping on bad rows")
+  djn_must(djn_done(db2) == Some("1") && djn_cursor(db2).is_none(), "done and cursor cleared")
+  // Capture and check EQP on Phase 1 NEXT, Phase 2 FIRST, Phase 2 NEXT.
+  let mut p1_next = ""
+  let mut p2_first = ""
+  let mut p2_next = ""
+  for i in s2_at..<s.ran.length() {
+    let q = s.ran[i]
+    if q.contains("FROM session_detail_jobs WHERE (station, key) >") { p1_next = q }
+    if q.contains("FROM session_detail_meta m WHERE m.station >=") { p2_first = q }
+    if q.contains("FROM session_detail_meta m WHERE (m.station, m.key) >") { p2_next = q }
+  }
+  djn_must(p1_next != "" && p2_first != "" && p2_next != "", "captured all remaining cursor SQLs")
+  djn_eqp_check(db2, p1_next, [base_codec::json_str(st), base_codec::json_str("a02-obj"), base_codec::json_int(2)], "phase1_next")
+  djn_eqp_check(db2, p2_first, [base_codec::json_int(2)], "phase2_first")
+  djn_eqp_check(db2, p2_next, [base_codec::json_str(st), base_codec::json_str("m02-deep"), base_codec::json_int(2)], "phase2_next")
+
+  // Bad rows left untouched; good rows normalized/restored.
+  djn_must(djn_sdj(db2, st, "a01-bad") == Some("{bad"), "malformed untouched")
+  djn_must(djn_sdj(db2, st, "a02-obj") == Some("{}"), "object untouched")
+  djn_must(djn_sdj(db2, st, "a03-str") == Some("\"str\""), "string untouched")
+  djn_must(djn_sdj(db2, st, "a04-num") == Some("42"), "number untouched")
+  djn_must(djn_sdj(db2, st, "a05-deep") == Some(deep513), "513-deep untouched")
+  djn_must(djn_sdj(db2, st, "a06-good") == Some("s") && djn_sdj(db2, st, "a07-good2") == Some("s"), "good phase 1 rows split")
+  djn_must(djn_sdj(db2, st, "m01-bad").is_none() && djn_sdj(db2, st, "m02-deep").is_none(), "bad phase 2 rows skipped")
+  djn_must(djn_sdj(db2, st, "m03-good") == Some("s") && djn_sj_count(db2, st, "m03-good") == 1, "good phase 2 row restored")
+  db2.close()
+
+  // Reopen after done: pending == false and 0 rescan even if called directly.
+  let db3 = sar_ok(store::open_account_db(s.sh, name)).db
+  let from3 = s.ran.length()
+  djn_must(!store::maint_detail_jobs_norm_pending(db3), "not pending after done")
+  djn_must(store::maint_detail_jobs_norm(db3, None, 16) is store::MaintStepped::More(false), "direct call returns false")
+  for i in from3..<s.ran.length() {
+    let q = s.ran[i]
+    djn_must(!q.contains("FROM session_detail_jobs") && !q.contains("FROM session_detail_meta"), "0 rescan after done: " + q)
+  }
+  db3.close()
+  s.dispose()
+}
+
+test "concurrent writes preserve sdj rows without dirty session_job; mid-write failure rolls back savepoint" {
+  let rt = effect::Runtime::new()
+  let s = SqliteShell::new(rt)
+  let name = "djn-race"
+  let db_seed = sar_ok(store::open_account_db(s.sh, name)).db
+  let st = "ws/a"
+  sar_session(db_seed, st, "r1", 1, Some("{}"), None, Some("{}"))
+  sdm_overlay(db_seed, st, "r1", "[{\"id\":\"old1\"}]")
+  sar_session(db_seed, st, "r2", 2, Some("{}"), None, Some("{\"jobs\":[{\"id\":\"old2\"}]}"))
+  sdm_run(db_seed, "INSERT OR REPLACE INTO session_detail_meta VALUES (?, 'r2', '14\u{1e}')", [sql::SqlParam::Text(st)])
+  sar_session(db_seed, st, "r3", 3, Some("{}"), None, Some("{}"))
+  sdm_overlay(db_seed, st, "r3", "[{\"id\":\"fail3\"}]")
+  db_seed.close()
+
+  let race1_done = [false]
+  let race2_done = [false]
+  let fail_once = [false]
+  let db_id = [0]
+  let wrapped = shell::Shell::stood_in(
+    rt,
+    fn(_, _, _, _) {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let q = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(x)) => x; _ => "" }
+      if op == "sql.run" && !race1_done[0] && q.starts_with("UPDATE session_detail_jobs SET jobs = 's'") {
+        race1_done[0] = true
+        let _ = s.sh.ask("sql.run", base_codec::json_obj([
+          ("id", base_codec::json_int(db_id[0])),
+          ("sql", base_codec::json_str("UPDATE session_detail_jobs SET jobs = '[{\"id\":\"concurrent1\"}]' WHERE station = ? AND key = 'r1'")),
+          ("params", base_codec::json_arr([base_codec::json_str(st)])),
+        ]))
+      }
+      if op == "sql.run" && !race2_done[0] && q.starts_with("INSERT OR IGNORE INTO session_detail_jobs (station, key, jobs)") {
+        race2_done[0] = true
+        let _ = s.sh.ask("sql.run", base_codec::json_obj([
+          ("id", base_codec::json_int(db_id[0])),
+          ("sql", base_codec::json_str("INSERT INTO session_detail_jobs (station, key, jobs) VALUES (?, 'r2', '[{\"id\":\"concurrent2\"}]')")),
+          ("params", base_codec::json_arr([base_codec::json_str(st)])),
+        ]))
+      }
+      if op == "sql.run" && fail_once[0] && q.starts_with("INSERT INTO session_job ") {
+        fail_once[0] = false
+        return shell::AskResult::Err(shell::ShellError::{ message: "SQLITE_FULL: injected" })
+      }
+      s.sh.ask(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = sar_ok(store::open_account_db(wrapped, name)).db
+  db_id[0] = db.id.to_int()
+  // Test mid-write failure rollback on r3 first.
+  fail_once[0] = true
+  // First step with r1+r3 triggers injected failure on r3's INSERT INTO session_job -> entire step rolls back!
+  let failed_step = store::maint_detail_jobs_norm(db, None, 16)
+  djn_must(failed_step is store::MaintStepped::Failed("full"), "injected SQLITE_FULL surfaced")
+  djn_must(djn_sdj(db, st, "r3") == Some("[{\"id\":\"fail3\"}]") && djn_sj_count(db, st, "r3") == 0, "r3 rolled back cleanly")
+  djn_must(djn_done(db).is_none() && djn_cursor(db).is_none(), "cursor and done not written on failed step")
+  // Reset race flags so the passing run injects both concurrent races right before CAS/INSERT OR IGNORE.
+  race1_done[0] = false
+  race2_done[0] = false
+  sdm_run(db, "UPDATE session_detail_jobs SET jobs = '[{\"id\":\"old1\"}]' WHERE station = ? AND key = 'r1'", [sql::SqlParam::Text(st)])
+  let _ = djn_run_all(db, 16, 10)
+  djn_must(race1_done[0] && race2_done[0], "both race injections fired")
+  djn_must(djn_sdj(db, st, "r1") == Some("[{\"id\":\"concurrent1\"}]"), "phase 1 concurrent write preserved")
+  djn_must(djn_sj_count(db, st, "r1") == 0, "phase 1 left no dirty session_job")
+  djn_must(djn_sdj(db, st, "r2") == Some("[{\"id\":\"concurrent2\"}]"), "phase 2 concurrent write preserved")
+  djn_must(djn_sj_count(db, st, "r2") == 0, "phase 2 left no dirty session_job")
+  djn_must(djn_sdj(db, st, "r3") == Some("s") && djn_sj_count(db, st, "r3") == 1, "r3 normalized on retry")
+  db.close()
+  s.dispose()
+}
+
+test "read-only handles and legacy DBs without session_job skip without writing cursor or done" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = sar_ok(store::open_account_db(s.sh, "djn-guards")).db
+  let st = "ws/a"
+  sar_session(db, st, "g1", 1, Some("{}"), None, Some("{}"))
+  sdm_overlay(db, st, "g1", "[{\"id\":\"g\"}]")
+
+  // Read-only guard.
+  db.set_read_only(true)
+  djn_must(!store::maint_detail_jobs_norm_pending(db), "ro not pending")
+  djn_must(store::maint_detail_jobs_norm(db, None, 16) is store::MaintStepped::More(false), "ro skipped")
+  db.set_read_only(false)
+  djn_must(djn_done(db).is_none() && djn_cursor(db).is_none(), "ro wrote no meta")
+
+  // Legacy DB without session_job table.
+  sar_ok(db.exec("DROP TRIGGER session_job_drop; DROP TRIGGER session_job_legacy_upd; DROP TRIGGER session_job_legacy_ins; DROP TABLE session_job; DROP TABLE session_job_meta"))
+  db.verified_tables.remove("session_job")
+  db.verified_tables.remove("session_job_meta")
+  djn_must(!store::maint_detail_jobs_norm_pending(db), "no session_job not pending")
+  djn_must(store::maint_detail_jobs_norm(db, None, 16) is store::MaintStepped::More(false), "no session_job skipped")
+  djn_must(djn_done(db).is_none() && djn_cursor(db).is_none() && djn_sdj(db, st, "g1") == Some("[{\"id\":\"g\"}]"), "no session_job wrote nothing")
+  db.close()
+  s.dispose()
+}

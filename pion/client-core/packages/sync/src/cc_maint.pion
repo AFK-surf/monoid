@@ -39,6 +39,7 @@ pub enum MaintJob {
   OpenedLayout
   LetterLayout(Bool)
   SessionDetailMeta
+  SessionDetailJobsNorm
   SessionJobCols
   MdCopy
   MdSwap
@@ -321,6 +322,9 @@ pub fn ClientCore::maint_open(self : ClientCore) -> Unit {
   }
   if store::maint_session_detail_meta_pending(db) {
     self.maint_add(maint_task("session.detailMeta", MaintJob::SessionDetailMeta))
+  }
+  if store::maint_detail_jobs_norm_pending(db) {
+    self.maint_add(maint_task(store::DETAIL_JOBS_NORM_TASK, MaintJob::SessionDetailJobsNorm))
   }
   if store::maint_session_job_cols_pending(db) {
     self.maint_add(maint_task(store::SESSION_JOB_COLS_TASK, MaintJob::SessionJobCols))
@@ -1045,6 +1049,7 @@ fn ClientCore::maint_step(self : ClientCore, t : MaintTask, b : Option[sql::Budg
       s
     }
     MaintJob::SessionDetailMeta => store::maint_session_detail_meta(db, b, n)
+    MaintJob::SessionDetailJobsNorm => store::maint_detail_jobs_norm(db, b, n)
     MaintJob::SessionJobCols => store::maint_session_job_cols(db, b, n)
     MaintJob::SharedReword => self.shared_reword_step(b, n)
     MaintJob::SharedMarks => self.shared_marks_step(b, n)

@@ -29,6 +29,7 @@
     { "name": "opened.layout", "tier": "steps", "force": "never", "kind": "once", "after": ["chat.opened"], "n": 64, "min": 1 },
     { "name": "letter.layout", "tier": "steps", "force": "never", "kind": "once", "after": [], "n": 64, "min": 1 },
     { "name": "session.detailMeta", "tier": "steps", "force": "never", "kind": "once", "after": [], "n": 16, "min": 1 },
+    { "name": "session.detailJobsNorm", "tier": "steps", "force": "never", "kind": "once", "after": ["session.detailMeta"], "n": 16, "min": 1 },
     { "name": "session.jobCols", "tier": "steps", "force": "never", "kind": "once", "after": [], "n": 16, "min": 1 },
     { "name": "shared.reword", "tier": "steps", "force": "never", "kind": "once", "after": [], "n": 64, "min": 1 },
     { "name": "shared.marks", "tier": "steps", "force": "never", "kind": "once", "after": [], "n": 64, "min": 1 },

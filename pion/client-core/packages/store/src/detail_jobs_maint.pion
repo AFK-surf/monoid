@@ -1,0 +1,253 @@
+// Bounded background cursor normalizing two legacy `session_detail_jobs` slow-row shapes
+// with zero DDL, zero new triggers, and zero hand-written `.table_generation(` calls:
+//
+// 1. Phase `"a"`: legacy unsplit JSON array rows in `session_detail_jobs` (`jobs <> 's' AND jobs <> '[]'`).
+//    Previously `maint_session_detail_migrate` only scanned `session.detail IS NOT NULL` and
+//    `maint_session_detail_meta` skipped existing `sdj` rows, leaving 50-500 KB arrays inline.
+//    Full production-schema SQLite 3.54.1 (4 KiB WAL, mmap=0) ABBA measurements showed `'s'` is
+//    tied or faster even at ~200 B on compact `JOBS_HAS` reads (`META_CARD_HAS`: 75.1 vs 77.2 us,
+//    220 vs 226 VM steps; `CHECK_HAS`: 19.2 vs 22.2 us, 66 vs 72 VM steps; 50 KB: 7.99x-10.80x
+//    faster; 500 KB: 10.87x-56.90x faster), so all valid JSON arrays are normalized to `'s'`,
+//    matching `write_jobs` semantics and unlocking `session_job_meta_current` summary reads.
+//
+// 2. Phase `"m"`: `session_detail_meta` rows marked with jobs (`substr(meta,1,2) IN ('11','14','17')`)
+//    that lack a `session_detail_jobs` row, forcing `META_FIELDS` to leave `fast_meta = NULL` and
+//    read 200 KB-1 MB `session_detail.detail` overflow pages (`META_CARD_HAS`: 5.52x at 200 KB,
+//    22.69x at 1 MB). Restores unambiguous non-empty `$.jobs` arrays via `SDM_ARRAY` with
+//    `INSERT OR IGNORE`, leaving duplicate-`jobs` keys, string `$.jobs`, and inline rows untouched.
+
+import "base_codec"
+import "sql"
+
+pub let DETAIL_JOBS_NORM_TASK : String = "session.detailJobsNorm"
+let DJN_CURSOR_KEY : String = "session_detail_jobs_norm_cursor"
+let DJN_DONE_KEY : String = "session_detail_jobs_norm_done"
+let DJN_DONE_VAL : String = "1"
+
+let DJN_CURSOR_READ : String = "SELECT value FROM meta WHERE key = ?1 LIMIT 1"
+let DJN_CURSOR_SET : String = "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE meta.value IS NOT excluded.value"
+let DJN_CURSOR_DROP : String = "DELETE FROM meta WHERE key = ?1"
+let DJN_DONE_SET : String = "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE meta.value IS NOT excluded.value"
+
+// Phase 1: strictly monotonic PK walk over `session_detail_jobs` (`WITHOUT ROWID`).
+// Only rows other than `'s'` and `'[]'` copy their payload out of SQLite.
+let DJN_PHASE1_FIRST : String = "SELECT station, key, CASE WHEN jobs <> 's' AND jobs <> '[]' THEN jobs END FROM session_detail_jobs WHERE station >= '' ORDER BY station, key LIMIT ?1"
+let DJN_PHASE1_NEXT : String = "SELECT station, key, CASE WHEN jobs <> 's' AND jobs <> '[]' THEN jobs END FROM session_detail_jobs WHERE (station, key) > (?1, ?2) ORDER BY station, key LIMIT ?3"
+
+// Conditional CAS update prevents overwriting a concurrent write between SELECT and write-back.
+let DJN_CAS_SPLIT : String = "UPDATE session_detail_jobs SET jobs = 's' WHERE station = ?1 AND key = ?2 AND jobs = ?3"
+
+// Phase 2: strictly monotonic PK walk over `session_detail_meta` (`WITHOUT ROWID`).
+// Only `'11'/'14'/'17'` rows missing `sdj` with split `s.detail IS NULL` read `sd.detail` once into a coroutine register.
+let DJN_PHASE2_PROJ : String = "SELECT m.station, m.key, " +
+"CASE WHEN substr(m.meta, 1, 2) IN ('11', '14', '17') " +
+"AND NOT EXISTS (SELECT 1 FROM session_detail_jobs sdj WHERE sdj.station = m.station AND sdj.key = m.key) " +
+"AND EXISTS (SELECT 1 FROM session s WHERE s.station = m.station AND s.key = m.key AND s.detail IS NULL) " +
+"THEN (SELECT " + SDM_ARRAY + " FROM (SELECT d.detail AS dt FROM session_detail d WHERE d.station = m.station AND d.key = m.key LIMIT -1 OFFSET 0)) " +
+"END FROM session_detail_meta m"
+let DJN_PHASE2_FIRST : String = DJN_PHASE2_PROJ + " WHERE m.station >= '' ORDER BY m.station, m.key LIMIT ?1"
+let DJN_PHASE2_NEXT : String = DJN_PHASE2_PROJ + " WHERE (m.station, m.key) > (?1, ?2) ORDER BY m.station, m.key LIMIT ?3"
+
+// Conditional INSERT OR IGNORE never overwrites a concurrent `sdj` row and rechecks `sdm` + `s.detail IS NULL`.
+let DJN_INSERT_MISSING : String = "INSERT OR IGNORE INTO session_detail_jobs (station, key, jobs) " +
+"SELECT m.station, m.key, 's' FROM session_detail_meta m " +
+"WHERE m.station = ?1 AND m.key = ?2 " +
+"AND substr(m.meta, 1, 2) IN ('11', '14', '17') " +
+"AND EXISTS (SELECT 1 FROM session s WHERE s.station = m.station AND s.key = m.key AND s.detail IS NULL)"
+
+fn djn_is_done(db : sql::Sql) -> Bool {
+  match db.all("SELECT 1 FROM meta WHERE key = ?1 AND value = ?2 LIMIT 1", params=[base_codec::json_str(DJN_DONE_KEY), base_codec::json_str(DJN_DONE_VAL)]) {
+    sql::SqlResult::Ok(rows) => rows.length() > 0
+    sql::SqlResult::Err(_) => false
+  }
+}
+
+fn djn_cursor_json(phase : String, after : Option[(String, String)]) -> String {
+  let items : Array[base_codec::Json] = match after {
+    Some((st, key)) => [base_codec::json_str(phase), base_codec::json_str(st), base_codec::json_str(key)]
+    None => [base_codec::json_str(phase)]
+  }
+  base_codec::json_stringify(base_codec::json_arr(items))
+}
+
+fn djn_parse_cursor(raw : Option[String]) -> (String, Option[(String, String)]) {
+  let text = match raw {
+    Some(s) => s
+    None => return ("a", None)
+  }
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) if xs.length() >= 1 => {
+      let phase = match xs[0] {
+        base_codec::Json::Str(p) if p == "a" || p == "m" => p
+        _ => return ("a", None)
+      }
+      if xs.length() == 3 {
+        match (xs[1], xs[2]) {
+          (base_codec::Json::Str(st), base_codec::Json::Str(key)) => (phase, Some((st, key)))
+          _ => (phase, None)
+        }
+      } else {
+        (phase, None)
+      }
+    }
+    _ => ("a", None)
+  }
+}
+
+fn djn_set_cursor(d : sql::Sql, phase : String, after : Option[(String, String)]) -> sql::SqlResult[Unit] {
+  match sql::Burst::in_step(d).run_typed(DJN_CURSOR_SET, [sql::SqlParam::Text(DJN_CURSOR_KEY), sql::SqlParam::Text(djn_cursor_json(phase, after))]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+  }
+}
+
+fn djn_finish(d : sql::Sql) -> sql::SqlResult[Bool] {
+  let b = sql::Burst::in_step(d)
+  if b.run_typed(DJN_CURSOR_DROP, [sql::SqlParam::Text(DJN_CURSOR_KEY)]) is sql::SqlResult::Err(e) {
+    return sql::SqlResult::Err(e)
+  }
+  match b.run_typed(DJN_DONE_SET, [sql::SqlParam::Text(DJN_DONE_KEY), sql::SqlParam::Text(DJN_DONE_VAL)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(false)
+  }
+}
+
+fn djn_phase1_step(d : sql::Sql, after : Option[(String, String)], limit : Int) -> sql::SqlResult[Bool] {
+  let rows : Array[(String, String, Option[String])] = []
+  let (q, params) = match after {
+    Some((st, key)) => (DJN_PHASE1_NEXT, [sql::SqlParam::Text(st), sql::SqlParam::Text(key), sql::SqlParam::Int(limit)])
+    None => (DJN_PHASE1_FIRST, [sql::SqlParam::Int(limit)])
+  }
+  if sql::Burst::in_step(d).query_each(q, params, fn(r : sql::SqlRow) -> Bool {
+    rows.push((r.col_text(0), r.col_text(1), r.col_opt_text(2)))
+    true
+  }) is sql::SqlResult::Err(e) {
+    return sql::SqlResult::Err(e)
+  }
+  for row in rows {
+    let raw_jobs = match row.2 {
+      Some(s) => s
+      None => continue
+    }
+    let xs = match base_codec::json_parse(raw_jobs) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Arr(items)) => items
+      // Malformed JSON, non-arrays, and >512-deep arrays are skipped while the cursor still advances past them.
+      _ => continue
+    }
+    let st = row.0
+    let key = row.1
+    match sql::Burst::in_host_tx(d, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      match b.run_typed(DJN_CAS_SPLIT, [sql::SqlParam::Text(st), sql::SqlParam::Text(key), sql::SqlParam::Text(raw_jobs)]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(0) => return sql::SqlResult::Ok(())
+        sql::SqlResult::Ok(_) => ()
+      }
+      match write_slots(b, st, key, xs, false, write_marker=false) {
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+      }
+    }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+  }
+  if rows.length() >= limit {
+    let last = rows[rows.length() - 1]
+    if djn_set_cursor(d, "a", Some((last.0, last.1))) is sql::SqlResult::Err(e) {
+      return sql::SqlResult::Err(e)
+    }
+    return sql::SqlResult::Ok(true)
+  }
+  if has_session_detail_meta(d) && has_session_detail(d) {
+    if djn_set_cursor(d, "m", None) is sql::SqlResult::Err(e) {
+      return sql::SqlResult::Err(e)
+    }
+    return sql::SqlResult::Ok(true)
+  }
+  djn_finish(d)
+}
+
+fn djn_phase2_step(d : sql::Sql, after : Option[(String, String)], limit : Int) -> sql::SqlResult[Bool] {
+  if !has_session_detail_meta(d) || !has_session_detail(d) {
+    return djn_finish(d)
+  }
+  let rows : Array[(String, String, Option[String])] = []
+  let (q, params) = match after {
+    Some((st, key)) => (DJN_PHASE2_NEXT, [sql::SqlParam::Text(st), sql::SqlParam::Text(key), sql::SqlParam::Int(limit)])
+    None => (DJN_PHASE2_FIRST, [sql::SqlParam::Int(limit)])
+  }
+  if sql::Burst::in_step(d).query_each(q, params, fn(r : sql::SqlRow) -> Bool {
+    rows.push((r.col_text(0), r.col_text(1), r.col_opt_text(2)))
+    true
+  }) is sql::SqlResult::Err(e) {
+    return sql::SqlResult::Err(e)
+  }
+  for row in rows {
+    let jobs_text = match row.2 {
+      Some(s) => s
+      None => continue
+    }
+    let xs = match base_codec::json_parse(jobs_text) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Arr(items)) if items.length() > 0 => items
+      _ => continue
+    }
+    let st = row.0
+    let key = row.1
+    match sql::Burst::in_host_tx(d, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      match b.run_typed(DJN_INSERT_MISSING, [sql::SqlParam::Text(st), sql::SqlParam::Text(key)]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(0) => return sql::SqlResult::Ok(())
+        sql::SqlResult::Ok(_) => ()
+      }
+      match write_slots(b, st, key, xs, false, write_marker=false) {
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+      }
+    }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+  }
+  if rows.length() >= limit {
+    let last = rows[rows.length() - 1]
+    if djn_set_cursor(d, "m", Some((last.0, last.1))) is sql::SqlResult::Err(e) {
+      return sql::SqlResult::Err(e)
+    }
+    return sql::SqlResult::Ok(true)
+  }
+  djn_finish(d)
+}
+
+/// Whether `session.detailJobsNorm` still has work to do.
+/// Skips read-only handles and databases lacking `session_detail_jobs` or `session_job` without writing anything.
+pub fn maint_detail_jobs_norm_pending(db : sql::Sql) -> Bool {
+  if db.is_read_only() || !has_session_detail_jobs(db) || !has_session_job(db) {
+    return false
+  }
+  !djn_is_done(db)
+}
+
+/// One paginated, budgeted step of `session.detailJobsNorm`:
+/// Phase `"a"` normalizes inline JSON arrays in `session_detail_jobs` to `'s'`;
+/// Phase `"m"` backfills missing `session_detail_jobs` rows for `'11'/'14'/'17'` `session_detail_meta` entries.
+/// Once done, sets `session_detail_jobs_norm_done = '1'` and removes the cursor so subsequent opens do 0 rescans.
+pub fn maint_detail_jobs_norm(db : sql::Sql, budget : Option[sql::Budget], n : Int) -> MaintStepped {
+  if db.is_read_only() || !has_session_detail_jobs(db) || !has_session_job(db) || djn_is_done(db) {
+    return MaintStepped::More(false)
+  }
+  let limit = if n < 1 { 1 } else { n }
+  let w = maint_within(db, budget, fn(d : sql::Sql) -> sql::SqlResult[Bool] {
+    let raw_cursor = match row_typed(d, DJN_CURSOR_READ, [sql::SqlParam::Text(DJN_CURSOR_KEY)], fn(r : sql::SqlRow) -> Option[String] { r.col_opt_text(0) }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(Some(v)) => v
+      sql::SqlResult::Ok(None) => None
+    }
+    let (phase, after) = djn_parse_cursor(raw_cursor)
+    if phase == "m" {
+      djn_phase2_step(d, after, limit)
+    } else {
+      djn_phase1_step(d, after, limit)
+    }
+  })
+  maint_stepped_of(w, fn(more : Bool) -> Bool { more })
+}
