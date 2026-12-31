@@ -20,6 +20,7 @@ pub struct PublishProjectStepper {
   station : String
   thread : Int
   viewer_email : String
+  viewer_email_lower : String
   now_ms : Int64
   utc_offset_min : Int
   lang : String
@@ -166,7 +167,11 @@ pub fn PublishProjectStepper::new(
       sql::SqlResult::Ok(v) => v
     }
   }
-  let (changing_id_m, changing_th_m) = collect_changing_overlays(changing_rows)
+  let parsed_changing : Array[(store::ChangingRow, base_codec::Json)] = []
+  for i in 0..<changing_rows.length() {
+    parsed_changing.push((changing_rows[i], parse_json_or_null(changing_rows[i].json)))
+  }
+  let (changing_id_m, changing_th_m) = collect_changing_overlays_parsed(parsed_changing)
   let early_chat_doc = match chat_meta {
     Some(cm) => cm
     None => base_codec::json_null()
@@ -186,8 +191,8 @@ pub fn PublishProjectStepper::new(
   }
   let edit_overlays : Map[Int, MessageEditOverlay] = Map::new()
   let classify_overlay = chat_row_ov.classify
-  for i in 0..<changing_rows.length() {
-    let cj = parse_json_or_null(changing_rows[i].json)
+  for i in 0..<parsed_changing.length() {
+    let cj = parsed_changing[i].1
     let c_thread = match j_opt_int(cj, "thread") { Some(t) => t; None => -1 }
     if c_thread != thread { continue }
     let kind = j_str(cj, "kind")
@@ -390,6 +395,7 @@ pub fn PublishProjectStepper::new(
     station,
     thread,
     viewer_email,
+    viewer_email_lower: ascii_lower(viewer_email),
     now_ms,
     utc_offset_min,
     lang,
@@ -473,7 +479,7 @@ fn PublishProjectStepper::project_one_message(self : PublishProjectStepper, i : 
   let author = fields.author
   let system_flag = is_system_author(author_kind)
   let mine = author_kind == "person" &&
-  ((self.viewer_email.length() > 0 && ascii_lower(author) == ascii_lower(self.viewer_email)) || (self.reads.is_viewer)(author))
+  ((self.viewer_email.length() > 0 && ascii_lower(author) == self.viewer_email_lower) || (self.reads.is_viewer)(author))
   let (raw, fields) = match self.entry_edits.get(n) {
     Some(steps) => {
       let old = match self.message_memo { Some(m) => m.edits.get(n); None => None }
@@ -535,15 +541,17 @@ fn PublishProjectStepper::project_one_message(self : PublishProjectStepper, i : 
   let created_at = fields.at
   let waiting = fields.waiting || (author_kind == "person" && self.waiting_seqs.contains(n))
   let raw_atts = match fields.attachments { base_codec::Json::Arr(xs) => xs; _ => [] }
+  let memo_item = match self.message_memo { Some(m) => m.items.get(n); None => None }
+  let memo_time = match self.message_memo { Some(m) => m.times.get(n); None => None }
   let local_agent = author_kind == "agent" && sent.is_none() && fields.card.is_none() &&
   raw_atts.length() == 0 && !self.entry_edits.contains(n) && !self.edit_overlays.contains(n)
   if local_agent && self.message_memo is Some(memo) {
-    match memo.items.get(n) {
+    match memo_item {
       Some(old) if old.local_agent && physical_equal(old.source, raw) && !old.md_provisional &&
       old.origin == self.notice_ctx.origin && memo.names == self.names &&
       old.lang == self.lang && old.offset == self.utc_offset_min && old.mine == mine && old.waiting == waiting &&
       old.outgoing == outgoing_ck && old.agent == message_agent && old.text == text && text.index_of("<@") < 0 => {
-        match memo.times.get(n) {
+        match memo_time {
           Some(t) if physical_equal(t.source, raw) && t.at / 60000L == self.now_ms / 60000L && t.offset == self.utc_offset_min && t.lang == self.lang => {
             self.times_kept.set(n, t)
             self.kept.set(n, old)
@@ -557,15 +565,13 @@ fn PublishProjectStepper::project_one_message(self : PublishProjectStepper, i : 
     }
   }
   let mut cached_ago : Option[String] = None
-  if self.message_memo is Some(memo) {
-    match (memo.times.get(n), memo.items.get(n)) {
-      (Some(t), Some(old)) if physical_equal(t.source, raw) && t.at / 60000L == self.now_ms / 60000L && t.offset == self.utc_offset_min && t.lang == self.lang &&
-      physical_equal(old.source, raw) && old.offset == self.utc_offset_min && old.lang == self.lang => {
-        self.times_kept.set(n, t)
-        cached_ago = Some(old.ago)
-      }
-      _ => ()
+  match (memo_time, memo_item) {
+    (Some(t), Some(old)) if physical_equal(t.source, raw) && t.at / 60000L == self.now_ms / 60000L && t.offset == self.utc_offset_min && t.lang == self.lang &&
+    physical_equal(old.source, raw) && old.offset == self.utc_offset_min && old.lang == self.lang => {
+      self.times_kept.set(n, t)
+      cached_ago = Some(old.ago)
     }
+    _ => ()
   }
   let ago = match cached_ago {
     Some(a) => a
@@ -600,21 +606,18 @@ fn PublishProjectStepper::project_one_message(self : PublishProjectStepper, i : 
   let agy_waiting = agy_expanded.is_none() && self.agy_agents.length() > 0 && find_agy_file_input_attachment(raw_atts).is_some()
   let cacheable = !system_flag && fields.card.is_none() && !agy_waiting
   if cacheable {
-    match self.message_memo {
-      Some(m) => match m.items.get(n) {
-        Some(old) if (physical_equal(old.source, raw) || base_codec::json_eq(old.source, raw)) &&
-        old.origin == self.notice_ctx.origin &&
-        old.text == text && old.legacy_sender == legacy_sender && old.lang == self.lang && old.offset == self.utc_offset_min && old.ago == ago && old.mine == mine &&
-        old.waiting == waiting && old.outgoing == outgoing_ck && old.agent == message_agent &&
-        old.value.by == by &&
-        !old.md_provisional => {
-          self.kept.set(n, old)
-          self.messages.push(old.value)
-          return
-        }
-        _ => ()
+    match memo_item {
+      Some(old) if (physical_equal(old.source, raw) || base_codec::json_eq(old.source, raw)) &&
+      old.origin == self.notice_ctx.origin &&
+      old.text == text && old.legacy_sender == legacy_sender && old.lang == self.lang && old.offset == self.utc_offset_min && old.ago == ago && old.mine == mine &&
+      old.waiting == waiting && old.outgoing == outgoing_ck && old.agent == message_agent &&
+      old.value.by == by &&
+      !old.md_provisional => {
+        self.kept.set(n, old)
+        self.messages.push(old.value)
+        return
       }
-      None => ()
+      _ => ()
     }
   }
   let ts = match fields.ts { Some(s) => s; None => n.to_string() }
@@ -628,8 +631,7 @@ fn PublishProjectStepper::project_one_message(self : PublishProjectStepper, i : 
   let mut words_val : Option[core_bus::TypedMd] = None
   let mut need_md_later = false
   if author_kind == "agent" && text.length() > 0 {
-    let old = match self.message_memo { Some(m) => m.items.get(n); None => None }
-    let cached_md = match old {
+    let cached_md = match memo_item {
       Some(was) if was.text == text && !was.md_provisional && was.origin == self.notice_ctx.origin => was.value.md
       _ => None
     }
