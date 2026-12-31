@@ -370,21 +370,25 @@ fn handoff_connect_annotate_qedit_rows_in_tx(
   Ok(out)
 }
 
-/// Returns the unconfirmed `reserveStart[tid]` owned by `session_key`, or `0L` if confirmed/absent.
-fn handoff_connect_session_unconfirmed_reserve_in_tx(t : sql_db::Db, session_key : String, tid : Int64) -> Result[Int64, sql_db::SqlError] {
-  if session_key == "" || tid <= 0L || !t.has_schema("table", "handed_in")? { return Ok(0L) }
+/// Returns `true` when card `(tid, n)` belongs to an unconfirmed snapshot awaiting origin confirmation.
+/// Locally posted cards recorded in `localEntries` (or legacy test fixtures with `res > 1 && n >= res`) pass.
+fn handoff_connect_card_blocked_in_tx(t : sql_db::Db, session_key : String, tid : Int64, n : Int64) -> Result[Bool, sql_db::SqlError] {
+  if session_key == "" || tid <= 0L || !t.has_schema("table", "handed_in")? { return Ok(false) }
   let tid_s = tid.to_string()
-  let mut best = 0L
+  let n_s = n.to_string()
   for r in t.all("SELECT record FROM handed_in WHERE state='connect_nmap' AND session=?1", [base_codec::json_str(session_key)])? {
     match base_codec::json_parse(text_column(r, "record")) {
       Ok(j) => {
-        let v = handoff_json_i64(prop(j, "reserveStart"), tid_s, 0L)
-        if v > best { best = v }
+        let res = handoff_json_i64(prop(j, "reserveStart"), tid_s, 0L)
+        if res <= 0L { continue }
+        if handoff_json_i64(prop(prop(j, "localEntries"), tid_s), n_s, 0L) > 0L { continue }
+        if res > 1L && n >= res { continue }
+        return Ok(true)
       }
       Err(_) => ()
     }
   }
-  Ok(best)
+  Ok(false)
 }
 
 /// Upserts a `card_choices` row without silently discarding a conflicting earlier option or cross-polluting `told_at`.

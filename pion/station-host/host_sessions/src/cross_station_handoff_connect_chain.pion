@@ -107,6 +107,7 @@ fn handoff_connect_compose_hop_n_map(
   let last_dst_key = dst_prefix + "_last_dst"
   if let Some(fv) = dst_map.get(floor_key) { out.set(floor_key, fv) }
   if let Some(lv) = dst_map.get(last_dst_key) { out.set(last_dst_key, lv) }
+  let claimed_by_hop : Map[Int64, Bool] = Map::new()
   if mid_tid > 0L {
     let mid_src = handoff_n_map_load(hop_src_map)
     let mid_prefix = mid_tid.to_string() + ":"
@@ -140,9 +141,14 @@ fn handoff_connect_compose_hop_n_map(
         } else if suffix.starts_with("_ts:") {
           let cv = dst_map.get(dst_prefix + b_n.to_string()).unwrap_or(b_n)
           if cv > 0L { out.set(dst_prefix + suffix, cv) }
+        } else if suffix.starts_with("_excl:") {
+          let b_n_s = suffix.slice(6, suffix.length())
+          let c_n = dst_map.get(dst_prefix + b_n_s).unwrap_or(b_n_s.to_int64().unwrap_or(0L))
+          if c_n > 0L { out.set(dst_prefix + "_excl:" + c_n.to_string(), 1L) }
         } else if !suffix.starts_with("_") {
           let c_n = dst_map.get(dst_prefix + b_n.to_string()).unwrap_or(b_n)
           out.set(dst_prefix + suffix, c_n)
+          if c_n > 0L { claimed_by_hop.set(c_n, true) }
         }
       }
     }
@@ -153,11 +159,34 @@ fn handoff_connect_compose_hop_n_map(
         if suffix.starts_with("_") { continue }
         match suffix.to_int64() {
           Some(bn) if bn > 0L && bn <= ab_src_max && !mid_src.contains(mid_prefix + suffix) => {
-            if let Some(cn) = dst_map.get(k) { out.set(k, cn) }
+            if let Some(cn) = dst_map.get(k) {
+              out.set(k, cn)
+              if cn > 0L { claimed_by_hop.set(cn, true) }
+            }
           }
           _ => ()
         }
       }
+    }
+    for k in dst_map.keys() {
+      if !k.starts_with(dst_prefix) { continue }
+      let suffix = k.slice(dst_prefix.length(), k.length())
+      if suffix.starts_with("_") { continue }
+      match suffix.to_int64() {
+        Some(bn) if bn > ab_src_max => {
+          if let Some(cn) = dst_map.get(k) {
+            if cn > 0L && !claimed_by_hop.contains(cn) { out.set(dst_prefix + "_excl:" + cn.to_string(), 1L) }
+          }
+        }
+        _ => ()
+      }
+    }
+  }
+  let dst_excl_prefix = dst_prefix + "_excl:"
+  for k in dst_map.keys() {
+    if k.starts_with(dst_excl_prefix) {
+      let c_n = k.slice(dst_excl_prefix.length(), k.length()).to_int64().unwrap_or(0L)
+      if c_n > 0L && !claimed_by_hop.contains(c_n) { out.set(k, 1L) }
     }
   }
   let dst_ts_prefix = dst_prefix + "_ts:"

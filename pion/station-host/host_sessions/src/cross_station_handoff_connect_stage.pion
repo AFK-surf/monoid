@@ -85,32 +85,12 @@ fn handoff_connect_stage_page_in_tx(
   ix(station_store::handed_in_keep(t, mkey, session_key, HANDOFF_CONNECT_STAGE_META_STATE, record=next_meta))
 }
 
-/// Returns the highest staged entry `n` recorded across all active `connect_stage_meta` rows for `tid`.
-fn handoff_connect_staged_max_n_in_tx(t : sql_db::Db, tid : Int64) -> Result[Int64, sql_db::SqlError] {
-  if tid <= 0L || !t.has_schema("table", "handed_in")? { return Ok(0L) }
-  let tid_s = tid.to_string()
-  let mut best = 0L
-  for r in t.all("SELECT record FROM handed_in WHERE state='connect_stage_meta' ORDER BY handoff ASC", [])? {
-    match base_codec::json_parse(text_column(r, "record")) {
-      Ok(j) => {
-        let v = handoff_json_i64(prop(j, "stagedMaxN"), tid_s, 0L)
-        if v > best { best = v }
-      }
-      Err(_) => ()
-    }
-  }
-  Ok(best)
-}
-
 fn handoff_connect_save_nmap_in_tx(t : sql_db::Db, handoff_id : String, session_key : String, e_map : Map[String, Int64], l_map : Map[String, Int64]) -> Result[Unit, String] {
   if handoff_id == "" || !ix(t.has_schema("table", "handed_in"))? { return Ok(()) }
   let nkey = handoff_connect_nmap_key(handoff_id)
   let mut rec = base_codec::json_obj([("entryNMap", handoff_n_map_to_json(e_map)), ("letterNMap", handoff_n_map_to_json(l_map))])
   match ix(station_store::handed_in(t, nkey))? {
-    Some(h) if h.state == HANDOFF_CONNECT_NMAP_STATE => {
-      if prop(h.record, "reserveStart") is Obj(_) { rec = with_key(rec, "reserveStart", prop(h.record, "reserveStart")) }
-      if prop(h.record, "letterReserveStart") is Obj(_) { rec = with_key(rec, "letterReserveStart", prop(h.record, "letterReserveStart")) }
-    }
+    Some(h) if h.state == HANDOFF_CONNECT_NMAP_STATE => { rec = handoff_connect_preserve_nmap_fields(rec, h.record) }
     _ => ()
   }
   ix(station_store::handed_in_keep(t, nkey, session_key, HANDOFF_CONNECT_NMAP_STATE, record=rec))
@@ -136,10 +116,13 @@ fn handoff_connect_load_maps_with_db(db : sql_db::Db, meta : base_codec::Json) -
   }
   let em_j = prop(meta, "entryNMap")
   let lm_j = prop(meta, "letterNMap")
-  if non_empty_obj(em_j) || non_empty_obj(lm_j) {
-    return Ok((handoff_n_map_load(em_j), handoff_n_map_load(lm_j)))
+  let (e_map, l_map) = if non_empty_obj(em_j) || non_empty_obj(lm_j) {
+    (handoff_n_map_load(em_j), handoff_n_map_load(lm_j))
+  } else {
+    handoff_connect_load_nmap_db(db, field(meta, "handoffId"))?.unwrap_or((Map::new(), Map::new()))
   }
-  Ok(handoff_connect_load_nmap_db(db, field(meta, "handoffId"))?.unwrap_or((Map::new(), Map::new())))
+  handoff_connect_apply_nmap_locals_in_tx(db, field(meta, "handoffId"), e_map, l_map)?
+  Ok((e_map, l_map))
 }
 
 /// Atomically replays all staged `connect_stage:<handoff_id>:%` pages into formal tables in strict
@@ -163,6 +146,7 @@ fn handoff_connect_commit_staged_in_tx(
     Err(e) => return Err(e.message)
   }
   if !meta_exists && rows.length() == 0 { return Ok(()) }
+  handoff_connect_apply_nmap_locals_in_tx(t, handoff_id, e_map, l_map)?
   let marks : Array[(Int64, String, base_codec::Json)] = []
   let aux_rows : Array[(Int64, String, base_codec::Json, String, String, String)] = []
   let restores_by_tid : Map[Int64, Map[Int64, (Int64, Int64, Int64)]] = Map::new()

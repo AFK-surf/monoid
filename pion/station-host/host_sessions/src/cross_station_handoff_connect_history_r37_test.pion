@@ -188,18 +188,20 @@ test "cross_station_handoff_connect_history: (r37-p1-native-ts-collision) reserv
     chh_must(db.run(q, [sql_db::int64_to_json(tb), base_codec::json_int(i), base_codec::json_str(ts), base_codec::json_str("m" + i.to_string())]).is_ok(), "seed b")
   }
   // A writes n=5 with ts=65.600005 and n=6 quoting n=5 as an object array;
-  // B (with reserve_start=1000001) writes n=1000005 with same ts=65.600005.
+  // B (with unconfirmed reserve marker) writes contiguous n=5 via insert_message_in_tx with same ts=65.600005.
   chh_must(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,5,'message','65.600005','person','lin@example.com','from A',1000)", [sql_db::int64_to_json(ta)]).is_ok(), "a5")
   chh_must(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,quotes,at) VALUES(?1,6,'message','65.600006','person','lin@example.com','reply to A','[{\"ts\":\"65.600005\",\"author\":\"lin@example.com\",\"text\":\"from A\"}]',1001)", [sql_db::int64_to_json(ta)]).is_ok(), "a6")
-  chh_must(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,1000005,'message','65.600005','person','lin@example.com','from B',1000)", [sql_db::int64_to_json(tb)]).is_ok(), "b5")
-  chh_must(db.run("INSERT INTO deliveries(session,thread,n,delivered_at) VALUES(?1,?2,5,NULL),(?1,?3,1000005,NULL)", [base_codec::json_str(sk), sql_db::int64_to_json(ta), sql_db::int64_to_json(tb)]).is_ok(), "dels")
   chh_must(db.run("INSERT OR REPLACE INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(?1,?2,'chat',100,NULL)", [sql_db::int64_to_json(tb), base_codec::json_str(sk)]).is_ok(), "join b")
   chh_must(handoff_step(db, fn(t) {
-    handoff_connect_save_reserve_start_in_tx(t, "h373", sk, [tb])
-  }).is_ok(), "reserve")
+    handoff_connect_save_reserve_start_in_tx(t, "h373", sk, [tb])?;
+    let (bn, _) = ix(station_store::insert_message_in_tx(t, station_store::NewMessage::{ thread: tb, ts: Some("65.600005"), author_kind: "person", author: "lin@example.com", agent_identity: None, text: Some("from B"), attachments: None, quotes: None, declared: None, client: None, card: None, options: None, proposal: None, at: 1000L }, deliver_to=[sk]))?
+    if bn != 5L { return Err("expected contiguous b n=5, got " + bn.to_string()) }
+    Ok(())
+  }).is_ok(), "reserve and b5")
+  chh_must(db.run("INSERT INTO deliveries(session,thread,n,delivered_at) VALUES(?1,?2,5,NULL)", [base_codec::json_str(sk), sql_db::int64_to_json(ta)]).is_ok(), "dels a5")
 
   // Replay A n=1..5 first, then n=6 in a separate batch (fresh NativeTsCache) to exercise persisted `:_ts:` mapping.
-  let em_ab : Map[String, Int64] = Map::new()
+  let (em_ab, _) = match handoff_connect_load_maps_with_db(db, base_codec::json_obj([("handoffId", base_codec::json_str("h373"))])) { Ok(p) => p; Err(e) => panic(e) }
   let rows_a = chh_must_rows(db.all("SELECT * FROM entries WHERE thread=?1 ORDER BY n ASC", [sql_db::int64_to_json(ta)]))
   chh_must(handoff_step(db, fn(t) {
     let tc1 = handoff_connect_new_native_ts_cache()
@@ -222,7 +224,7 @@ test "cross_station_handoff_connect_history: (r37-p1-native-ts-collision) reserv
     Ok(())
   }).is_ok(), "replay a 6 cross-page")
   r37_replay_entries(db, ta, db, tb, sk, em_ab, is_delta=true) // resend idempotency
-  chh_must(chh_int(db, "SELECT COUNT(*) AS c FROM entries WHERE thread=?1", [sql_db::int64_to_json(tb)]) == 7L, "B keeps all 7 messages (no swallow, resend idempotent)")
+  chh_must(chh_int(db, "SELECT COUNT(*) AS c FROM entries WHERE thread=?1", [sql_db::int64_to_json(tb)]) == 7L && chh_int(db, "SELECT MAX(n) AS c FROM entries WHERE thread=?1", [sql_db::int64_to_json(tb)]) == 7L, "B keeps all 7 contiguous messages (no swallow, zero holes)")
   chh_must(chh_int(db, "SELECT COUNT(*) AS c FROM entries WHERE thread=?1 AND text='from A' AND ts='65.600005001'", [sql_db::int64_to_json(tb)]) == 1L, "A msg disambiguated with pure-numeric 65.600005001 suffix")
   let b_quote = chh_text(db, "SELECT COALESCE(quotes,'') AS v FROM entries WHERE thread=?1 AND text='reply to A'", [sql_db::int64_to_json(tb)])
   chh_must(b_quote.contains("\"ts\":\"65.600005001\""), "cross-page object-array quote rewritten to 65.600005001, got: " + b_quote)
@@ -230,7 +232,7 @@ test "cross_station_handoff_connect_history: (r37-p1-native-ts-collision) reserv
   // Bounce back B -> A: A's original n=5 is reused via base_ts, B's message lands as #7 (after A's reply n=6).
   let em_ba : Map[String, Int64] = Map::new()
   r37_replay_entries(db, tb, db, ta, sk, em_ba, is_delta=true)
-  chh_must(chh_int(db, "SELECT COUNT(*) AS c FROM entries WHERE thread=?1", [sql_db::int64_to_json(ta)]) == 7L, "A keeps all 7 messages after B->A")
+  chh_must(chh_int(db, "SELECT COUNT(*) AS c FROM entries WHERE thread=?1", [sql_db::int64_to_json(ta)]) == 7L && chh_int(db, "SELECT MAX(n) AS c FROM entries WHERE thread=?1", [sql_db::int64_to_json(ta)]) == 7L, "A keeps all 7 contiguous messages after B->A")
   chh_must(chh_int(db, "SELECT COUNT(*) AS c FROM entries WHERE thread=?1 AND text='from B'", [sql_db::int64_to_json(ta)]) == 1L, "A receives B msg")
   // Verify B -> A owed delivery matches A's bare base_ts (n=5) and B's disambiguated msg on A without miss/cross-delivery.
   let a_dis_n = chh_int(db, "SELECT n AS c FROM entries WHERE thread=?1 AND text='from A' AND ts='65.600005001'", [sql_db::int64_to_json(tb)])

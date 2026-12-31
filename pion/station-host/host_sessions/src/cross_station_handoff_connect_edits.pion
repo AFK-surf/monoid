@@ -21,9 +21,8 @@ fn handoff_connect_reconcile_in_record_in_db(db : sql_db::Db, key : String, in_r
   if !(db.has_schema("table", "handed_in").unwrap_or(false)) { return in_rec }
   let rows = match db.all("SELECT handoff, record FROM handed_in WHERE session=?1 AND state='connect_done'", [base_codec::json_str(key)]) {
     Ok(rs) => rs
-    Err(_) => return in_rec
+    Err(_) => return handoff_connect_reconcile_locals_in_db(db, rec_hid, in_rec)
   }
-  if rows.length() == 0 { return in_rec }
   let done_map : Map[String, base_codec::Json] = Map::new()
   for r in rows {
     match base_codec::json_parse(text_column(r, "record")) {
@@ -37,6 +36,8 @@ fn handoff_connect_reconcile_in_record_in_db(db : sql_db::Db, key : String, in_r
       out = with_key(with_key(with_key(out, "state", base_codec::json_str("active")), "activatedByOrigin", base_codec::json_bool(true)), "historyConfirmed", base_codec::json_bool(true))
       if base_codec::json_get(d, "entryNMap") is Some(Obj(_)) { out = with_key(out, "entryNMap", prop(d, "entryNMap")) }
       if base_codec::json_get(d, "letterNMap") is Some(Obj(_)) { out = with_key(out, "letterNMap", prop(d, "letterNMap")) }
+    } else {
+      out = handoff_connect_reconcile_locals_in_db(db, rec_hid, out)
     }
   }
   let hops = values(prop(out, "chain"))

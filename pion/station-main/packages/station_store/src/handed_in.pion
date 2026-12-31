@@ -131,3 +131,53 @@ pub fn unconfirmed_connect_reserve_in_tx(t : sql_db::Db, tid : Int64) -> Result[
   }
   Ok(best)
 }
+
+fn handed_in_json_set(obj : base_codec::Json, key : String, next_v : base_codec::Json) -> base_codec::Json {
+  let out : Array[(String, base_codec::Json)] = []
+  let mut placed = false
+  match obj {
+    Obj(xs) => {
+      for pair in xs {
+        if pair.0 == key { out.push((key, next_v)); placed = true } else { out.push(pair) }
+      }
+    }
+    _ => ()
+  }
+  if !placed { out.push((key, next_v)) }
+  base_codec::json_obj(out)
+}
+
+/// Records a locally inserted message or letter `n` in every live unconfirmed `connect_nmap` row
+/// covering `tid` so later history imports never fold it into an origin row without jumping `n`.
+pub fn note_unconfirmed_connect_local_in_tx(t : sql_db::Db, tid : Int64, n : Int64, is_letter : Bool) -> Result[Unit, sql_db::SqlError] {
+  if tid <= 0L || n <= 0L || !t.has_schema("table", "handed_in")? || !t.has_schema("table", "sessions")? { return Ok(()) }
+  let tid_s = tid.to_string()
+  let n_s = n.to_string()
+  let field_name = if is_letter { "localLetters" } else { "localEntries" }
+  let from_tbl = if t.has_schema("index", "handed_in_said")? { "handed_in h INDEXED BY handed_in_said" } else { "handed_in h" }
+  for r in t.all(
+    "SELECT h.handoff, h.session, h.record FROM " + from_tbl + " JOIN sessions s ON s.key = h.session WHERE h.state = 'connect_nmap' AND h.record IS NOT NULL AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'retired:%')) AND (EXISTS (SELECT 1 FROM thread_sessions m WHERE m.thread = ?1 AND m.session = h.session AND m.left_at IS NULL) OR EXISTS (SELECT 1 FROM threads th WHERE th.id = ?1 AND th.home = h.session))",
+    [sql_db::int64_to_json(tid)],
+  )? {
+    match base_codec::json_parse(row_str(r, "record")) {
+      Ok(j) => {
+        let active = match base_codec::json_get(j, "reserveStart") {
+          Some(rs) => match base_codec::json_get(rs, tid_s) {
+            Some(Num(v, _)) => v.to_int64() > 0L
+            _ => false
+          }
+          None => false
+        }
+        if !active { continue }
+        let cur_map = match base_codec::json_get(j, field_name) { Some(m) if m is Obj(_) => m; _ => base_codec::json_obj([]) }
+        let cur_t = match base_codec::json_get(cur_map, tid_s) { Some(m) if m is Obj(_) => m; _ => base_codec::json_obj([]) }
+        if base_codec::json_get(cur_t, n_s).is_some() { continue }
+        let next_t = handed_in_json_set(cur_t, n_s, base_codec::json_int(1))
+        let next_rec = handed_in_json_set(j, field_name, handed_in_json_set(cur_map, tid_s, next_t))
+        handed_in_keep(t, row_str(r, "handoff"), row_str(r, "session"), "connect_nmap", record=next_rec)?
+      }
+      Err(_) => ()
+    }
+  }
+  Ok(())
+}

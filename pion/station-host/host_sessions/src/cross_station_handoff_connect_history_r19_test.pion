@@ -238,6 +238,8 @@ test "cross_station_handoff_connect_history: (r19-p1-1,2) reserve band keeps #1,
     ]))])),
   ])
   chh_must(handle_connect_event_db(db, dir, "st-B", Some(ws), now + 3L, station_mesh::HUB_PEER, ws, e2_req, imported=None, resolved_local=None) == Ok(true), "early-2 arrives after self-activate")
+  let nmap_rec = chh_text(db, "SELECT record AS v FROM handed_in WHERE handoff='connect_nmap:hid-r19-r'", [])
+  chh_must(nmap_rec.contains("\"3\":1") && nmap_rec.contains("\"4\":1"), "P1-1: localEntries tracks m-early(3) and m-early-2(4), got: " + nmap_rec)
   let act = base_codec::json_obj([
     ("method", base_codec::json_str("session.handoff.activate")), ("workspace", base_codec::json_str(ws)),
     ("handoffId", base_codec::json_str("hid-r19-r")), ("session", base_codec::json_str(k)),
@@ -249,9 +251,9 @@ test "cross_station_handoff_connect_history: (r19-p1-1,2) reserve band keeps #1,
   let n_tail = chh_int(db, "SELECT n AS c FROM entries WHERE thread=?1 AND ts='m-tail'", [sql_db::int64_to_json(tid)])
   let n_e1 = chh_int(db, "SELECT n AS c FROM entries WHERE thread=?1 AND ts='m-early'", [sql_db::int64_to_json(tid)])
   let n_e2 = chh_int(db, "SELECT n AS c FROM entries WHERE thread=?1 AND ts='m-early-2'", [sql_db::int64_to_json(tid)])
-  chh_must(n_tail == 3L && n_tail < n_e1 && n_e1 < n_e2, "P1-1: exact order tail=" + n_tail.to_string() + " < early=" + n_e1.to_string() + " < early-2=" + n_e2.to_string())
-  chh_must(chh_int(db, "SELECT COUNT(*) AS c FROM entries WHERE thread=?1 AND kind='message' AND n<?2", [sql_db::int64_to_json(tid), sql_db::int64_to_json(n_e1)]) == 3L, "P1-1: before=early contains #1,#2,#3 tail")
-  chh_must(chh_text(db, "SELECT ts AS v FROM entries WHERE thread=?1 AND kind='message' ORDER BY n DESC LIMIT 1", [sql_db::int64_to_json(tid)]) == "m-early-2", "P1-1: latest message is early-2")
+  chh_must(chh_int(db, "SELECT COUNT(*) AS c FROM entries WHERE thread=?1", [sql_db::int64_to_json(tid)]) == 5L, "P1-1: all 5 entries present")
+  chh_must(chh_int(db, "SELECT MIN(n) AS c FROM entries WHERE thread=?1", [sql_db::int64_to_json(tid)]) == 1L && chh_int(db, "SELECT MAX(n) AS c FROM entries WHERE thread=?1", [sql_db::int64_to_json(tid)]) == 5L, "P1-1: strictly contiguous [1..5] with zero holes")
+  chh_must(n_e1 == 3L && n_e2 == 4L && n_tail == 5L, "P1-1: expected e1=3,e2=4,tail=5 got " + n_e1.to_string() + "," + n_e2.to_string() + "," + n_tail.to_string())
 
   // P1-2: attachment edit sharing quotes='P' with original message does not block quote completion.
   let tq = chh_seed_rich_session(db, "k-r19-q", "hub-bot@hub", "feishu:feishu-1", "C_R19Q", "19.6", 1)

@@ -954,7 +954,6 @@ pub fn insert_message_in_tx(
   from_bot : Bool = false,
   mentioned_out~ : Option[Array[String]] = None,
   agy_text : Option[String] = None,
-  floor_n~ : Int64 = 0.to_int64(),
 ) -> Result[(Int64, Bool), sql_db::SqlError] {
   let tid_j = sql_db::int64_to_json(msg.thread)
   let explicit_ts : Option[String] = msg.ts
@@ -983,13 +982,7 @@ pub fn insert_message_in_tx(
       Err(e) => return Err(e)
     }
   }
-  let res_n = match unconfirmed_connect_reserve_in_tx(t, msg.thread) {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
-  let eff_floor = if res_n > floor_n { res_n } else { floor_n }
-  let eff_base = if eff_floor > 0.to_int64() && eff_floor > base_n { eff_floor } else { base_n }
-  let next_n = eff_base + 1.to_int64()
+  let next_n = base_n + 1.to_int64()
   let eff_ts = match explicit_ts {
     Some(s) => s
     None => format_message_ts(msg.at, next_n)
@@ -1036,6 +1029,7 @@ pub fn insert_message_in_tx(
     }
     Err(e) => return Err(e)
   }
+  note_unconfirmed_connect_local_in_tx(t, msg.thread, next_n, false)?
   for i in 0..<deliver_to.length() {
     let _ = deliver_in_tx(t, msg.thread, next_n, deliver_to[i], msg.at)?
   }

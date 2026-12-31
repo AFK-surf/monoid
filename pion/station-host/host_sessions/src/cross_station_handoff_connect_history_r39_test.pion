@@ -1,0 +1,275 @@
+// Round 39 regression tests for PR #18749 (P1-1, P1-2, P2-1, P2-2):
+// P1-1: Zero `entries.n` holes across normal `coming:` staging, self-activation, and native `CHAT` posts,
+//       plus out-of-band `localEntries` card protection (old snapshot card blocked, new local card allowed).
+// P1-2: 3-hop `A->B->C` and `A->B->A` bounce-back preserve identical-text "收到" at same ms for both
+//       `entries` and `letters` with strictly contiguous numbering and full deliveries.
+// P2-1 & P2-2: `letters` start at `n=1` (never 1,000,000) and batch-import 64 letters via O(1) `letter_index`.
+import "base_codec"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn r39_seed_sess(db : sql_db::Db, sk : String, ws : String) -> Unit {
+  chh_must(db.run(
+    "INSERT OR REPLACE INTO sessions(key,connect,scope,runtime,profile,profile_pinned,workspace,token,created_at,last_active_at,ws) VALUES(?1,'feishu-1','thread','claude','p1',0,'/tmp/r39',?1,100,100,?2)",
+    [base_codec::json_str(sk), base_codec::json_str(ws)],
+  ).is_ok(), "seed sess " + sk)
+}
+
+fn r39_assert_contig(db : sql_db::Db, table : String, tid : Int64, want : Int64, msg : String) -> Unit {
+  let c = chh_int(db, "SELECT COUNT(*) AS c FROM " + table + " WHERE thread=?1", [sql_db::int64_to_json(tid)])
+  let mn = chh_int(db, "SELECT COALESCE(MIN(n),0) AS c FROM " + table + " WHERE thread=?1", [sql_db::int64_to_json(tid)])
+  let mx = chh_int(db, "SELECT COALESCE(MAX(n),0) AS c FROM " + table + " WHERE thread=?1", [sql_db::int64_to_json(tid)])
+  chh_must(c == want && mn == 1L && mx == want, msg + " (count=" + c.to_string() + ", min=" + mn.to_string() + ", max=" + mx.to_string() + ")")
+}
+
+fn r39_msg_row(n : Int64, ts : String, text : String, at : Int64) -> base_codec::Json {
+  base_codec::json_obj([
+    ("n", sql_db::int64_to_json(n)), ("kind", base_codec::json_str("message")),
+    ("ts", base_codec::json_str(ts)), ("author_kind", base_codec::json_str("person")),
+    ("author", base_codec::json_str("lin@example.com")), ("text", base_codec::json_str(text)),
+    ("at", sql_db::int64_to_json(at)),
+  ])
+}
+
+test "cross_station_handoff_connect_history: (r39-p1-1-contiguous-and-card) zero holes across coming, self-act, native chat, and cards" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_test_dir("chh-r39-p11")
+  csh_write_config(dir, true)
+  let db = csh_test_db(dir)
+  chh_ensure_extra_tables(db)
+  let owner = wt_test_owner(dir)
+  let ws = "ws-r391"
+  let now = 1_760_000_000_000L
+  let k = "hub-bot@hub:C_R391:39.1"
+  let tid = chh_seed_rich_session(db, k, "hub-bot@hub", "feishu:feishu-1", "C_R391", "39.1", 1)
+  chh_must(db.run("DELETE FROM entries WHERE thread=?1", [sql_db::int64_to_json(tid)]).is_ok(), "clear tid")
+  chh_must(db.run("UPDATE sessions SET ws='coming:' || ?1 WHERE key=?2", [base_codec::json_str(ws), base_codec::json_str(k)]).is_ok(), "stage k")
+  let tmap = [base_codec::json_obj([("from", base_codec::json_int(1)), ("to", sql_db::int64_to_json(tid))])]
+  let st = [base_codec::json_obj([("table", base_codec::json_str("entries")), ("rows", base_codec::json_arr([
+    r39_msg_row(1L, "m-1", "snap-1", 10L),
+    r39_msg_row(2L, "m-2", "snap-2", 20L),
+  ]))])]
+  chh_must(handoff_write_json(handoff_in_path(dir, k), base_codec::json_obj([
+    ("handoffId", base_codec::json_str("hid-r39-1")), ("state", base_codec::json_str("active")),
+    ("preserveSession", base_codec::json_bool(true)), ("workspace", base_codec::json_str(ws)),
+    ("here", base_codec::json_str("st-B")), ("origin", base_codec::json_obj([("station", base_codec::json_str("st-A"))])),
+    ("activatedByOrigin", base_codec::json_bool(false)), ("historyConfirmed", base_codec::json_bool(false)),
+    ("threadMap", base_codec::json_arr(tmap)), ("reboundThreads", base_codec::json_arr([])),
+  ])), "write in-k")
+  chh_must(handoff_step(db, fn(t) {
+    handoff_connect_stage_page_in_tx(t, "hid-r39-1", k, tid, "p1", st, "st-A", "st-B", "")?;
+    ix(handoff_connect_stash_inbound_in_tx(t, "hid-r39-1", k, tid, "m-early", "lin@example.com", false, "early", "", None, [], "", "", "", false, "hub-bot@hub", "C_R391", "39.1", now + 1L))?;
+    let _ = handoff_connect_activate_ws_in_tx(t, k, ws, handoff_id="hid-r39-1", was_handed=false, rebound=[], tmap=tmap, now_ms=now + 2L)?;
+    Ok(())
+  }).is_ok(), "self-activate")
+  // Post a live message after self-activation while still unconfirmed, then deliver delayed tail #3.
+  let mut card_local_n = 0L
+  chh_must(handoff_step(db, fn(t) {
+    let (n, _) = ix(station_store::insert_message_in_tx(t, station_store::NewMessage::{
+      thread: tid, ts: Some("m-local"), author_kind: "agent", author: k, agent_identity: None,
+      text: Some("local"), attachments: None, quotes: None, declared: None, client: None,
+      card: Some("{\"type\":\"options\"}"), options: None, proposal: None, at: now + 3L,
+    }))?
+    card_local_n = n
+    Ok(())
+  }).is_ok(), "local card post")
+  // Card protection while unconfirmed: snapshot n=1 is blocked; local contiguous n=4 is allowed.
+  let blk_snap = match handoff_connect_card_blocked_in_tx(db, k, tid, 1L) { Ok(v) => v; Err(e) => panic(e.message) }
+  let blk_local = match handoff_connect_card_blocked_in_tx(db, k, tid, card_local_n) { Ok(v) => v; Err(e) => panic(e.message) }
+  chh_must(blk_snap && !blk_local, "unconfirmed snapshot card n=1 blocked, local contiguous card n=4 allowed")
+  let act = base_codec::json_obj([
+    ("method", base_codec::json_str("session.handoff.activate")), ("workspace", base_codec::json_str(ws)),
+    ("handoffId", base_codec::json_str("hid-r39-1")), ("session", base_codec::json_str(k)),
+    ("preserveSession", base_codec::json_bool(true)),
+    ("deltaWatermarks", base_codec::json_arr([base_codec::json_obj([("sourceThreadId", base_codec::json_int(1)), ("exportedMaxN", base_codec::json_int(2)), ("deltaEndN", base_codec::json_int(3))])])),
+    ("deltaEntries", base_codec::json_arr([base_codec::json_obj([("sourceThreadId", base_codec::json_int(1)), ("row", r39_msg_row(3L, "m-tail", "tail", 30L))])])),
+  ])
+  chh_must(handoff_handle_activate(db, owner, dir, "st-A", ws, act, now + 5L).is_ok(), "delayed activate")
+  r39_assert_contig(db, "entries", tid, 5L, "self-act + local + delayed tail")
+  chh_must(card_local_n == 4L, "local card got contiguous n=4")
+  // After confirmation clears connect_nmap, snapshot card n=1 is allowed.
+  let blk_after = match handoff_connect_card_blocked_in_tx(db, k, tid, 1L) { Ok(v) => v; Err(e) => panic(e.message) }
+  chh_must(!blk_after, "snapshot card n=1 allowed after confirmation")
+  // Dedup gap compaction: existing [1..4], src_n=5 dedups to n=2, then src_n=6 lands at n=5 (no hole).
+  let tg = chh_must_i64(station_store::open_thread_of(db, "CHAT", "2.390099", Some("GapT"), Some("lin@example.com"), 100L, k))
+  let tg_j = sql_db::int64_to_json(tg)
+  for i in 1..=4 {
+    chh_must(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,?2,'message',?3,'person','lin@example.com',?4,?5)", [tg_j, base_codec::json_int(i), base_codec::json_str("g-" + i.to_string()), base_codec::json_str("gt" + i.to_string()), base_codec::json_int(i * 10)]).is_ok(), "seed gap")
+  }
+  let gem : Map[String, Int64] = Map::new()
+  chh_must(handoff_step(db, fn(t) {
+    handoff_connect_insert_row_in_tx(t, "entries", tg, k, r39_msg_row(5L, "g-2", "gt2", 20L), gem, Map::new())?;
+    handoff_connect_insert_row_in_tx(t, "entries", tg, k, r39_msg_row(6L, "g-6", "gt6", 60L), gem, Map::new())
+  }).is_ok(), "dedup then src_n=6")
+  r39_assert_contig(db, "entries", tg, 5L, "dedup then src_n=6 has zero hole")
+  chh_must(gem.get(tg.to_string() + ":6") == Some(5L), "src_n=6 remapped to n=5")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "cross_station_handoff_connect_history: (r39-p1-2-3hop-and-bounce-same-text) entries and letters preserve identical 收到" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_test_dir("chh-r39-p12")
+  csh_write_config(dir, true)
+  let db = csh_test_db(dir)
+  chh_ensure_extra_tables(db)
+  let sk = "hub-bot@hub:C_R392:s1"
+  r39_seed_sess(db, sk, "ws-r392")
+
+  // Part A: 3-hop A->B->C `entries` same-ms identical-text "收到".
+  let ta = chh_must_i64(station_store::open_thread_of(db, "CHAT", "2.390001", Some("EA"), Some("lin@example.com"), 100L, sk))
+  let tb = chh_must_i64(station_store::open_thread_of(db, "CHAT", "2.390002", Some("EB"), Some("lin@example.com"), 100L, sk))
+  let tc_id = chh_must_i64(station_store::open_thread_of(db, "CHAT", "2.390003", Some("EC"), Some("lin@example.com"), 100L, sk))
+  for t_id in [ta, tb, tc_id] {
+    chh_must(db.run("INSERT OR REPLACE INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(?1,?2,'chat',100,NULL)", [sql_db::int64_to_json(t_id), base_codec::json_str(sk)]).is_ok(), "join e")
+  }
+  for i in [1, 2, 3, 4] {
+    let ts = station_store::format_message_ts(65000L, i.to_int64())
+    let q = "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,?2,'message',?3,'person','lin@example.com',?4,65000)"
+    chh_must(db.run(q, [sql_db::int64_to_json(ta), base_codec::json_int(i), base_codec::json_str(ts), base_codec::json_str("m" + i.to_string())]).is_ok(), "ea")
+    chh_must(db.run(q, [sql_db::int64_to_json(tb), base_codec::json_int(i), base_codec::json_str(ts), base_codec::json_str("m" + i.to_string())]).is_ok(), "eb")
+  }
+  chh_must(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,5,'message','65.600005','person','lin@example.com','收到',65600)", [sql_db::int64_to_json(ta)]).is_ok(), "a ack")
+  chh_must(handoff_step(db, fn(t) {
+    handoff_connect_save_reserve_start_in_tx(t, "h-r39-ab", sk, [tb])?;
+    let (bn, _) = ix(station_store::insert_message_in_tx(t, station_store::NewMessage::{ thread: tb, ts: Some("65.600005"), author_kind: "person", author: "lin@example.com", agent_identity: None, text: Some("收到"), attachments: None, quotes: None, declared: None, client: None, card: None, options: None, proposal: None, at: 65600L }, deliver_to=[sk]))?
+    if bn != 5L { return Err("expected B n=5, got " + bn.to_string()) }
+    Ok(())
+  }).is_ok(), "b ack")
+  let ab_rec = handoff_connect_reconcile_in_record_in_db(db, sk, base_codec::json_obj([
+    ("handoffId", base_codec::json_str("h-r39-ab")), ("preserveSession", base_codec::json_bool(true)),
+    ("historyConfirmed", base_codec::json_bool(false)), ("entryNMap", base_codec::json_obj([])), ("letterNMap", base_codec::json_obj([])),
+  ]))
+  let bc_em : Map[String, Int64] = Map::new(); let bc_lm : Map[String, Int64] = Map::new()
+  let rows_b = chh_must_rows(db.all("SELECT * FROM entries WHERE thread=?1 ORDER BY n ASC", [sql_db::int64_to_json(tb)]))
+  chh_must(handoff_step(db, fn(t) {
+    let tc = handoff_connect_new_native_ts_cache()
+    for r in rows_b { handoff_connect_insert_row_in_tx(t, "entries", tc_id, sk, handoff_row_to_json(r), bc_em, bc_lm, is_delta=false, ts_cache=Some(tc))? }
+    Ok(())
+  }).is_ok(), "b->c entries")
+  let comp_e = handoff_connect_compose_hop_n_map(base_codec::json_obj([]), prop(ab_rec, "entryNMap"), bc_em, tc_id, tb)
+  let delta_a = [base_codec::json_obj([("sourceThreadId", sql_db::int64_to_json(ta)), ("row", r39_msg_row(5L, "65.600005", "收到", 65600L))])]
+  let tmap_ac = [base_codec::json_obj([("from", sql_db::int64_to_json(ta)), ("to", sql_db::int64_to_json(tc_id))])]
+  chh_must(handoff_step(db, fn(t) {
+    let touched : Array[Int64] = []
+    let (e2, l2) = handoff_connect_apply_deltas_in_tx(t, sk, tmap_ac, delta_a, [], touched, comp_e, Map::new())?
+    let _ = handoff_connect_apply_deltas_in_tx(t, sk, tmap_ac, delta_a, [], touched, e2, l2)?
+    Ok(())
+  }).is_ok(), "delayed A->C")
+  r39_assert_contig(db, "entries", tc_id, 6L, "3-hop entries contiguous")
+  chh_must(chh_int(db, "SELECT COUNT(*) AS c FROM entries WHERE thread=?1 AND text='收到'", [sql_db::int64_to_json(tc_id)]) == 2L, "3-hop keeps both identical 收到 entries")
+
+  // Part B: 3-hop A->B->C `letters` (A starts with 0 letters).
+  let la = chh_must_i64(station_store::open_thread_of(db, "CHAT", "2.390011", Some("LA"), Some("lin@example.com"), 100L, sk))
+  let lb = chh_must_i64(station_store::open_thread_of(db, "CHAT", "2.390012", Some("LB"), Some("lin@example.com"), 100L, sk))
+  let lc = chh_must_i64(station_store::open_thread_of(db, "CHAT", "2.390013", Some("LC"), Some("lin@example.com"), 100L, sk))
+  for t_id in [la, lb, lc] {
+    chh_must(db.run("INSERT OR REPLACE INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(?1,?2,'chat',100,NULL)", [sql_db::int64_to_json(t_id), base_codec::json_str(sk)]).is_ok(), "join l")
+  }
+  chh_must(handoff_step(db, fn(t) {
+    ix(append_letter(t, sql_db::int64_to_json(la), "P/chat:abc", "收到", "send", "t", 65700L, to=[sk]))?;
+    handoff_connect_save_reserve_start_in_tx(t, "h-r39-lab", sk, [lb])?;
+    ix(append_letter(t, sql_db::int64_to_json(lb), "P/chat:abc", "B first", "send", "t", 65600L, to=[sk]))?;
+    ix(append_letter(t, sql_db::int64_to_json(lb), "P/chat:abc", "收到", "send", "t", 65700L, to=[sk]))?;
+    Ok(())
+  }).is_ok(), "seed 3-hop letters")
+  let lab_rec = handoff_connect_reconcile_in_record_in_db(db, sk, base_codec::json_obj([
+    ("handoffId", base_codec::json_str("h-r39-lab")), ("preserveSession", base_codec::json_bool(true)),
+    ("historyConfirmed", base_codec::json_bool(false)), ("entryNMap", base_codec::json_obj([])), ("letterNMap", base_codec::json_obj([])),
+  ]))
+  let lbc_em : Map[String, Int64] = Map::new(); let lbc_lm : Map[String, Int64] = Map::new()
+  let lrows_b = chh_must_rows(db.all("SELECT * FROM letters WHERE thread=?1 ORDER BY n ASC", [sql_db::int64_to_json(lb)]))
+  chh_must(handoff_step(db, fn(t) {
+    let tc = handoff_connect_new_native_ts_cache()
+    for r in lrows_b { handoff_connect_insert_row_in_tx(t, "letters", lc, sk, handoff_row_to_json(r), lbc_em, lbc_lm, is_delta=false, ts_cache=Some(tc))? }
+    Ok(())
+  }).is_ok(), "b->c letters")
+  let comp_l = handoff_connect_compose_hop_n_map(base_codec::json_obj([]), prop(lab_rec, "letterNMap"), lbc_lm, lc, lb)
+  let la_row = chh_must_rows(db.all("SELECT * FROM letters WHERE thread=?1 AND n=1", [sql_db::int64_to_json(la)]))[0]
+  let dlet_a = [base_codec::json_obj([("sourceThreadId", sql_db::int64_to_json(la)), ("row", handoff_row_to_json(la_row))])]
+  let tmap_lac = [base_codec::json_obj([("from", sql_db::int64_to_json(la)), ("to", sql_db::int64_to_json(lc))])]
+  chh_must(handoff_step(db, fn(t) {
+    let touched : Array[Int64] = []
+    let _ = handoff_connect_apply_deltas_in_tx(t, sk, tmap_lac, [], dlet_a, touched, Map::new(), comp_l)?
+    Ok(())
+  }).is_ok(), "delayed A->C letter")
+  r39_assert_contig(db, "letters", lc, 3L, "3-hop letters contiguous")
+  chh_must(chh_int(db, "SELECT COUNT(*) AS c FROM letters WHERE thread=?1 AND text='收到'", [sql_db::int64_to_json(lc)]) == 2L, "3-hop keeps both identical 收到 letters")
+
+  // Part C: A->B->A bounce-back seeds `srcLocalEntries` from B's unconfirmed hop so A keeps both "收到".
+  let hop_ab = with_key(with_key(ab_rec, "station", base_codec::json_str("st-B")), "threadMap", base_codec::json_arr([base_codec::json_obj([("from", sql_db::int64_to_json(ta)), ("to", sql_db::int64_to_json(tb))])]))
+  let tmap_ba = [base_codec::json_obj([("from", sql_db::int64_to_json(tb)), ("to", sql_db::int64_to_json(ta))])]
+  chh_must(handoff_step(db, fn(t) {
+    handoff_connect_save_prepare_reserve_in_tx(t, "h-r39-ba", sk, tmap_ba, [], [], [], chain=[hop_ab], from="st-B")
+  }).is_ok(), "seed bounce srcLocalEntries")
+  let (em_ba, _) = match handoff_connect_load_maps_with_db(db, base_codec::json_obj([("handoffId", base_codec::json_str("h-r39-ba"))])) { Ok(p) => p; Err(e) => panic(e) }
+  chh_must(em_ba.contains(ta.to_string() + ":_src_local:5"), "bounce-back seeds _src_local:5")
+  chh_must(handoff_step(db, fn(t) {
+    let tc = handoff_connect_new_native_ts_cache()
+    for r in rows_b { handoff_connect_insert_row_in_tx(t, "entries", ta, sk, handoff_row_to_json(r), em_ba, Map::new(), is_delta=true, ts_cache=Some(tc))? }
+    Ok(())
+  }).is_ok(), "b->a bounce")
+  r39_assert_contig(db, "entries", ta, 6L, "bounce-back entries contiguous")
+  chh_must(chh_int(db, "SELECT COUNT(*) AS c FROM entries WHERE thread=?1 AND text='收到'", [sql_db::int64_to_json(ta)]) == 2L, "bounce-back keeps both identical 收到 entries")
+  // Self-activation path: commit_staged_in_tx loads srcLocalEntries from connect_nmap even when caller passes empty e_map.
+  let tas = chh_must_i64(station_store::open_thread_of(db, "CHAT", "2.390009", Some("EAS"), Some("lin@example.com"), 100L, sk))
+  chh_must(db.run("INSERT OR REPLACE INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(?1,?2,'chat',100,NULL)", [sql_db::int64_to_json(tas), base_codec::json_str(sk)]).is_ok(), "join eas")
+  for i in 1..=4 {
+    let ts = station_store::format_message_ts(65000L, i.to_int64())
+    chh_must(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,?2,'message',?3,'person','lin@example.com',?4,65000)", [sql_db::int64_to_json(tas), base_codec::json_int(i), base_codec::json_str(ts), base_codec::json_str("m" + i.to_string())]).is_ok(), "eas seed")
+  }
+  chh_must(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,5,'message','65.600005','person','lin@example.com','收到',65600)", [sql_db::int64_to_json(tas)]).is_ok(), "eas ack")
+  let tmap_bas = [base_codec::json_obj([("from", sql_db::int64_to_json(tb)), ("to", sql_db::int64_to_json(tas))])]
+  let rows_bas : Array[base_codec::Json] = []
+  for r in rows_b { rows_bas.push(handoff_row_to_json(r)) }
+  let st_bas = [base_codec::json_obj([("table", base_codec::json_str("entries")), ("rows", base_codec::json_arr(rows_bas))])]
+  let em_s : Map[String, Int64] = Map::new()
+  chh_must(handoff_step(db, fn(t) {
+    handoff_connect_save_prepare_reserve_in_tx(t, "h-r39-bas", sk, tmap_bas, [], [], [], chain=[hop_ab], from="st-B")?;
+    handoff_connect_stage_page_in_tx(t, "h-r39-bas", sk, tas, "p1", st_bas, "st-B", "st-A", "")?;
+    handoff_connect_commit_staged_in_tx(t, "h-r39-bas", sk, em_s, Map::new(), [])
+  }).is_ok(), "commit_staged self-act loads _src_local:5")
+  chh_must(em_s.contains(tas.to_string() + ":_src_local:5"), "commit_staged auto-loaded _src_local:5")
+  r39_assert_contig(db, "entries", tas, 6L, "commit_staged bounce-back contiguous")
+  chh_must(chh_int(db, "SELECT COUNT(*) AS c FROM entries WHERE thread=?1 AND text='收到'", [sql_db::int64_to_json(tas)]) == 2L, "commit_staged bounce-back keeps both 收到")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "cross_station_handoff_connect_history: (r39-p2-letters-contiguous-and-index) letters start at n=1 and batch via letter_index" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_test_dir("chh-r39-p2")
+  csh_write_config(dir, true)
+  let db = csh_test_db(dir)
+  chh_ensure_extra_tables(db)
+  let sk = "hub-bot@hub:C_R393:s1"
+  r39_seed_sess(db, sk, "ws-r393")
+  let ta = chh_must_i64(station_store::open_thread_of(db, "CHAT", "2.390020", Some("IdxLA"), Some("lin@example.com"), 100L, sk))
+  let tb = chh_must_i64(station_store::open_thread_of(db, "CHAT", "2.390021", Some("IdxLB"), Some("lin@example.com"), 100L, sk))
+  chh_must(db.run("INSERT OR REPLACE INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(?1,?2,'chat',100,NULL),(?3,?2,'chat',100,NULL)", [sql_db::int64_to_json(ta), base_codec::json_str(sk), sql_db::int64_to_json(tb)]).is_ok(), "join")
+  chh_must(handoff_step(db, fn(t) {
+    handoff_connect_save_reserve_start_in_tx(t, "h-r39-p2", sk, [tb])?;
+    ix(append_letter(t, sql_db::int64_to_json(tb), "P/chat:first", "first", "send", "t", 70000L, to=[sk]))
+  }).is_ok(), "first letter")
+  r39_assert_contig(db, "letters", tb, 1L, "first letter under reserve starts at n=1 (not 1,000,000)")
+  for i in 1..=64 {
+    let ts = station_store::format_message_ts(71000L + i.to_int64() * 10L, i.to_int64())
+    chh_must(db.run(
+      "INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter) VALUES(?1,?2,?3,'agent','P/chat:bulk',?4,?5,'{\"way\":\"send\",\"title\":\"t\"}')",
+      [sql_db::int64_to_json(ta), base_codec::json_int(i), base_codec::json_str(ts), base_codec::json_str("L" + i.to_string()), sql_db::int64_to_json(71000L + i.to_int64() * 10L)],
+    ).is_ok(), "seed 64 letters")
+  }
+  let rows_64 = chh_must_rows(db.all("SELECT * FROM letters WHERE thread=?1 ORDER BY n ASC", [sql_db::int64_to_json(ta)]))
+  let tc_id = chh_must_i64(station_store::open_thread_of(db, "CHAT", "2.390022", Some("IdxLC"), Some("lin@example.com"), 100L, sk))
+  let cache = handoff_connect_new_native_ts_cache()
+  let lm : Map[String, Int64] = Map::new()
+  chh_must(handoff_step(db, fn(t) {
+    for r in rows_64 { handoff_connect_insert_row_in_tx(t, "letters", tc_id, sk, handoff_row_to_json(r), Map::new(), lm, is_delta=false, ts_cache=Some(cache))? }
+    Ok(())
+  }).is_ok(), "batch 64 letters")
+  r39_assert_contig(db, "letters", tc_id, 64L, "64 batch letters contiguous")
+  chh_must(cache.letter_index_ready, "NativeTsCache.letter_index populated for O(1) lookup")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

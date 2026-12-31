@@ -454,8 +454,7 @@ fn close_card_in_tx_db_matched(db : sql_db::Db, tid_i64 : Int64, n_i64 : Int64, 
     if t.first("SELECT 1 FROM closed_cards WHERE thread=?1 AND n=?2", [id, n])?.is_some() { return Ok(("", matched_label, matched_id)) }
     let author = sql_db::row_val(row, "author")
     let author_s = text_column(row, "author")
-    let res_n = handoff_connect_session_unconfirmed_reserve_in_tx(t, author_s, tid_i64)?
-    if res_n > 0L && n_i64 < res_n { return Err(reject("the card is still syncing from its previous station")) }
+    if handoff_connect_card_blocked_in_tx(t, author_s, tid_i64, n_i64)? { return Err(reject("the card is still syncing from its previous station")) }
     if card_ended_after_in_tx(t, id, n)? || (check_closed_after && plugin_card_closed_after_in_tx(t, id, n)?) { return Err(reject("the card has changed")) }
     let now = sql_db::int64_to_json(now_ms)
     let card_ts = text_column(row, "ts")
