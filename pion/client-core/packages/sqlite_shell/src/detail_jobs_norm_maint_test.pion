@@ -859,3 +859,128 @@ test "detail_jobs_norm R3: by=ms with ms=0 defers, begin lock wait never skips, 
   db3.close()
   s3.dispose()
 }
+
+test "detail_jobs_norm R4: rollback-to-return swaps on phase m and phase a never carry strike across values" {
+  let rt = effect::Runtime::new()
+  let st = "ws/a"
+  let tight = Some(sql::budget(steps=Some(400L)))
+
+  // 1. Phase m: swap mb -> equal-length mc right after sql.end rolls back (before Out returns to maint_detail_jobs_norm).
+  let sm = SqliteShell::new(rt)
+  let mk_big_det = fn(id : String) -> String {
+    let sb = StringBuilder::new()
+    sb.write_string("{\"session\":{\"connect\":\"slack\"},\"note\":\"\\u0041\",\"jobs\":[{\"id\":\"" + id + "\"}]")
+    for i in 0..<240 { sb.write_string(",\"k" + i.to_string() + "\":" + i.to_string()) }
+    sb.write_string("}")
+    sb.to_string()
+  }
+  let seed_m = sar_ok(store::open_account_db(sm.sh, "djn-r4-m")).db
+  sar_session(seed_m, st, "m1-big", 1, Some("{}"), None, Some(mk_big_det("mb")))
+  sar_session(seed_m, st, "m2-small", 2, Some("{}"), None, Some("{\"jobs\":[{\"id\":\"ms\"}]}"))
+  sdm_run(seed_m, "INSERT OR REPLACE INTO session_detail_meta VALUES (?, 'm1-big', '14\u{1e}slack')", [sql::SqlParam::Text(st)])
+  sdm_run(seed_m, "INSERT OR REPLACE INTO session_detail_meta VALUES (?, 'm2-small', '14\u{1e}')", [sql::SqlParam::Text(st)])
+  sdm_run(seed_m, "INSERT INTO meta (key, value) VALUES ('session_detail_jobs_norm_cursor', '[\"m\"]')", [])
+  seed_m.close()
+  let m_armed = [true]
+  let m_swapped = [false]
+  let m_db_id = [0]
+  let m_mc = mk_big_det("mc")
+  let wrap_m = shell::Shell::stood_in(
+    rt,
+    fn(_, _, _, _) {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let res = sm.sh.ask(op, args)
+      if op == "sql.end" && m_armed[0] {
+        match res {
+          shell::AskResult::Ok(ans) if base_codec::json_get(ans, "preempted").is_some() => {
+            m_armed[0] = false
+            m_swapped[0] = true
+            let _ = sm.sh.ask("sql.run", base_codec::json_obj([
+              ("id", base_codec::json_int(m_db_id[0])),
+              ("sql", base_codec::json_str("UPDATE session_detail SET detail = ? WHERE station = ? AND key = 'm1-big'")),
+              ("params", base_codec::json_arr([base_codec::json_str(m_mc), base_codec::json_str(st)])),
+            ]))
+            let _ = sm.sh.ask("sql.run", base_codec::json_obj([
+              ("id", base_codec::json_int(m_db_id[0])),
+              ("sql", base_codec::json_str("INSERT OR REPLACE INTO session_detail_meta VALUES (?, 'm1-big', '14\u{1e}slack')")),
+              ("params", base_codec::json_arr([base_codec::json_str(st)])),
+            ]))
+          }
+          _ => ()
+        }
+      }
+      res
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db_m = sar_ok(store::open_account_db(wrap_m, "djn-r4-m")).db
+  m_db_id[0] = db_m.id.to_int()
+  let st_m = store::DetailJobsNormState::new()
+  djn_must(store::maint_detail_jobs_norm(db_m, tight, 1, state=Some(st_m)) is store::MaintStepped::Out, "r4 m call 1 out (mb)")
+  djn_must(m_swapped[0], "r4 m swap fired after rollback")
+  djn_must(store::maint_detail_jobs_norm(db_m, tight, 1, state=Some(st_m)) is store::MaintStepped::Out, "r4 m call 2 out (mc strike 1)")
+  djn_must(djn_cursor(db_m) == Some("[\"m\"]") && djn_deferred(db_m).is_none(), "r4 m call 2 must not defer mc")
+  djn_must(store::maint_detail_jobs_norm(db_m, tight, 1, state=Some(st_m)) is store::MaintStepped::More(true), "r4 m call 3 defers mc")
+  djn_must(djn_cursor(db_m) == Some("[\"m\",\"ws/a\",\"m1-big\"]") && djn_deferred(db_m) == Some("[[\"m\",\"ws/a\",\"m1-big\"]]"), "r4 m deferred mc")
+  djn_must(djn_sdj(db_m, st, "m1-big").is_none(), "r4 m1-big untouched")
+  djn_must(store::maint_detail_jobs_norm(db_m, tight, 1, state=Some(st_m)) is store::MaintStepped::More(true), "r4 m2-small restored")
+  djn_must(djn_sdj(db_m, st, "m2-small") == Some("s") && djn_sj_count(db_m, st, "m2-small") == 1, "r4 m2-small slot s")
+  djn_must(store::maint_detail_jobs_norm(db_m, tight, 1, state=Some(st_m)) is store::MaintStepped::More(false), "r4 m finished")
+  djn_must(djn_done(db_m) == Some("1"), "r4 m done='1'")
+  db_m.close()
+  sm.dispose()
+
+  // 2. Phase a: swap 120-item array -> 121-item array right after sql.end rolls back.
+  let sa = SqliteShell::new(rt)
+  let seed_a = sar_ok(store::open_account_db(sa.sh, "djn-r4-a")).db
+  let arr120 = djn_large_jobs(120, 320)
+  let arr121 = djn_large_jobs(121, 320)
+  sar_session(seed_a, st, "a1-big", 1, Some("{}"), None, Some("{}"))
+  sdm_overlay(seed_a, st, "a1-big", arr120)
+  sar_session(seed_a, st, "a2-small", 2, Some("{}"), None, Some("{}"))
+  sdm_overlay(seed_a, st, "a2-small", "[{\"id\":\"s2\"}]")
+  seed_a.close()
+  let a_armed = [true]
+  let a_swapped = [false]
+  let a_db_id = [0]
+  let wrap_a = shell::Shell::stood_in(
+    rt,
+    fn(_, _, _, _) {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let res = sa.sh.ask(op, args)
+      if op == "sql.end" && a_armed[0] {
+        match res {
+          shell::AskResult::Ok(ans) if base_codec::json_get(ans, "preempted").is_some() => {
+            a_armed[0] = false
+            a_swapped[0] = true
+            let _ = sa.sh.ask("sql.run", base_codec::json_obj([
+              ("id", base_codec::json_int(a_db_id[0])),
+              ("sql", base_codec::json_str("UPDATE session_detail_jobs SET jobs = ? WHERE station = ? AND key = 'a1-big'")),
+              ("params", base_codec::json_arr([base_codec::json_str(arr121), base_codec::json_str(st)])),
+            ]))
+          }
+          _ => ()
+        }
+      }
+      res
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db_a = sar_ok(store::open_account_db(wrap_a, "djn-r4-a")).db
+  a_db_id[0] = db_a.id.to_int()
+  let st_a = store::DetailJobsNormState::new()
+  djn_must(store::maint_detail_jobs_norm(db_a, tight, 1, state=Some(st_a)) is store::MaintStepped::Out, "r4 a call 1 out (120)")
+  djn_must(a_swapped[0], "r4 a swap fired after rollback")
+  djn_must(store::maint_detail_jobs_norm(db_a, tight, 1, state=Some(st_a)) is store::MaintStepped::Out, "r4 a call 2 out (121 strike 1)")
+  djn_must(djn_cursor(db_a).is_none() && djn_deferred(db_a).is_none(), "r4 a call 2 must not defer 121")
+  djn_must(store::maint_detail_jobs_norm(db_a, tight, 1, state=Some(st_a)) is store::MaintStepped::More(true), "r4 a call 3 defers 121")
+  djn_must(djn_cursor(db_a) == Some("[\"a\",\"ws/a\",\"a1-big\"]") && djn_deferred(db_a) == Some("[[\"a\",\"ws/a\",\"a1-big\"]]"), "r4 a deferred 121")
+  djn_must(djn_sdj(db_a, st, "a1-big") == Some(arr121) && djn_sj_count(db_a, st, "a1-big") == 0, "r4 a1-big kept 121 intact")
+  djn_must(store::maint_detail_jobs_norm(db_a, tight, 1, state=Some(st_a)) is store::MaintStepped::More(true), "r4 a2-small normalized")
+  djn_must(djn_sdj(db_a, st, "a2-small") == Some("s") && djn_sj_count(db_a, st, "a2-small") == 1, "r4 a2-small slot s")
+  djn_must(store::maint_detail_jobs_norm(db_a, tight, 1, state=Some(st_a)) is store::MaintStepped::More(true), "r4 a -> m")
+  djn_must(store::maint_detail_jobs_norm(db_a, tight, 1, state=Some(st_a)) is store::MaintStepped::More(false), "r4 a finished")
+  djn_must(djn_done(db_a) == Some("1"), "r4 a done='1'")
+  db_a.close()
+  sa.dispose()
+}
