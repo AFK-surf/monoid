@@ -2810,13 +2810,30 @@ test "tape layout keeps bar_actions for Members across Comma/classic looks, role
         panic("Members squeeze_faults failed (" + at + "): " + t.squeeze_faults().join(" | "))
       }
       if fps == 60.0 {
+        let emails_label = sf::t("android-settings.add.emails")
+        let link_tab_label = sf::t("android-settings.add.link")
+        let add_one_label = sf::t("android-settings.add.one")
         t.click(.Button, label=add_label)
         t.run_for(ui::move_most_ms)
-        if t.find(link_label) is Option::None {
-          panic("clicking add button on medium tape did not show invite link (" + at + "): " + t.drawn_text())
+        if !(t.query(.Radio, label=emails_label) is Some(_) && t.query(.Radio, label=link_tab_label) is Some(_)) {
+          panic("clicking add button on medium tape did not show mode switcher (" + at + "): " + t.drawn_text())
         }
-        if !(t.audit() == []) {
-          panic("Members add-people sheet audit failed (" + at + "): " + t.audit().join(" | "))
+        if t.query(.Button, label=link_label) is Some(_) {
+          panic("email tab on medium tape should not show link CTA (" + at + "): " + t.drawn_text())
+        }
+        if t.query(.Button, label=add_one_label) is Option::None {
+          panic("email tab on medium tape missing footer add button (" + at + "): " + t.drawn_text())
+        }
+        if !(t.audit() == [] && t.squeeze_faults() == []) {
+          panic("Members add-people email tab audit/squeeze failed (" + at + "): " + t.audit().join(" | ") + " / " + t.squeeze_faults().join(" | "))
+        }
+        t.click(.Radio, label=link_tab_label)
+        t.run_for(ui::move_most_ms)
+        if t.query(.Button, label=link_label) is Option::None {
+          panic("link tab on medium tape missing footer invite-link button (" + at + "): " + t.drawn_text())
+        }
+        if !(t.audit() == [] && t.squeeze_faults() == []) {
+          panic("Members add-people link tab audit/squeeze failed (" + at + "): " + t.audit().join(" | ") + " / " + t.squeeze_faults().join(" | "))
         }
         sf::presenters_reset()
       }

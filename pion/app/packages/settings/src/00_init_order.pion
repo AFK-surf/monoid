@@ -1018,19 +1018,9 @@ fn machine_go_row() -> ui::Style {
   css_kept("row w=Full pt=S2_5 pb=S6 gap=S2 justify=JEnd")
 }
 
-// origin: run_more.mbt:1102:1:36:36
-fn add_people_block() -> ui::Style {
-  css_kept("w=Full pt=S2_5 gap=S1_5")
-}
-
-// origin: run_more.mbt:1107:1:42:42
-fn add_people_button_line() -> ui::Style {
-  css_kept("row w=Full pt=S2_5")
-}
-
 // origin: run_more.mbt:1112:1:42:42
 fn add_people_picked_line() -> ui::Style {
-  css_kept("row w=Full pt=S2_5 gap=S3 align=ACenter")
+  css_kept("row w=Full gap=S3 align=ACenter")
 }
 
 // origin: run_more.mbt:1117:1:35:35
@@ -1040,6 +1030,14 @@ fn add_people_grow() -> ui::Style {
 
 // origin: run_more.mbt:1122:1:40:40
 let add_people_label : ui::TextStyle = ui::text_style(size=.Meta, weight=.Semibold, color=.Fg, w=.Full, leading=.L5)
+
+let add_people_label_inline : ui::TextStyle = ui::text_style(size=.Meta, weight=.Semibold, color=.Fg, leading=.L5)
+
+let add_people_link_url : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, w=.Full, leading=.L5)
+
+fn add_people_head_row() -> ui::Style {
+  css_kept("row w=Full justify=JBetween align=AFirstLine gap=S2")
+}
 
 // origin: run_more.mbt:1127:1:39:39
 let add_people_said : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, w=.Full, leading=.L6)
