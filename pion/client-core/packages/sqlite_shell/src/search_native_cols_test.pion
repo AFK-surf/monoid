@@ -1,0 +1,127 @@
+// Real-SQLite boundary and EXPLAIN QUERY PLAN checks for native `chat` columns in search queries:
+// - `sql_search_picker_recent`, `search_picker_recent(mine_only=true)`, `sql_search_share_recent`, and
+//   `sql_search_picker_messages` read `coalesce(c.led, 0) = 0` and `coalesce(c.hidden, 0) = 0`.
+// - `sql_search_chats` reads `coalesce(c.title, c.id)`.
+// - Verifies NULL (unmade) rows, boolean `true` vs integer `1`, non-string `title`, trigger updates via
+//   `chat_made_set`, and `chat_recent` index usage.
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+
+fn snc_ok[T](res : sql::SqlResult[T], what : String) -> T {
+  match res {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("search_native_cols_test " + what + ": " + e.message)
+  }
+}
+
+fn snc_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("search_native_cols_test: " + msg)
+  }
+}
+
+fn snc_plan(db : sql::Sql, q : String, params : Array[base_codec::Json]) -> String {
+  let rows = snc_ok(db.all("EXPLAIN QUERY PLAN " + q, params=params), "eqp " + q)
+  let parts : Array[String] = []
+  for r in rows {
+    parts.push(sql::col_text(r, 3))
+  }
+  parts.join(" | ")
+}
+
+fn snc_ids(hits : Array[store::SearchChatHit]) -> String {
+  let out : Array[String] = []
+  for h in hits {
+    out.push(h.id)
+  }
+  out.sort()
+  out.join(",")
+}
+
+fn snc_query_ids(db : sql::Sql, stmt : String, params : Array[base_codec::Json], col : Int = 2) -> String {
+  let rows = snc_ok(db.all(stmt, params=params), "query " + stmt)
+  let out : Array[String] = []
+  for r in rows {
+    out.push(sql::col_text(r, col))
+  }
+  out.sort()
+  out.join(",")
+}
+
+test "search_listed picker/share queries use native hidden and led columns with chat_recent" {
+  let sh = SqliteShell::new(effect::Runtime::new())
+  let db = snc_ok(store::open_account_db(sh.sh, "snc-search"), "open").db
+  let st = "ws/s1"
+  let ins = "INSERT INTO chat(station,id,archived,ord,thread,session,last_active,mine,hidden,led,title,json) VALUES(?,?,0,?,?,?,?,?,?,?,?,?)"
+  let put = fn(id : String, ord : Int, tid : Int, la : Int, mine : Int, hidden : base_codec::Json, led : base_codec::Json, title : base_codec::Json, json : String) -> Unit {
+    let _ = snc_ok(db.run(ins, params=[
+      base_codec::json_str(st), base_codec::json_str(id), base_codec::json_int(ord), base_codec::json_int(tid),
+      base_codec::json_str(id), base_codec::json_int(la), base_codec::json_int(mine), hidden, led, title, base_codec::json_str(json),
+    ]), "put " + id)
+  }
+  // Visible normal row, visible NULL unmade row, hidden=true, led=true, hidden=1 (integer, not bool true).
+  put("ok", 1, 1, 100, 1, base_codec::json_int(0), base_codec::json_int(0), base_codec::json_str("Alpha"), "{\"id\":\"ok\",\"title\":\"Alpha\"}")
+  put("nullcols", 2, 2, 90, 0, base_codec::json_null(), base_codec::json_null(), base_codec::json_null(), "{\"id\":\"nullcols\"}")
+  put("hid", 3, 3, 80, 1, base_codec::json_int(1), base_codec::json_int(0), base_codec::json_str("Hid"), "{\"id\":\"hid\",\"hidden\":true}")
+  put("led", 4, 4, 70, 1, base_codec::json_int(0), base_codec::json_int(1), base_codec::json_str("Led"), "{\"id\":\"led\",\"opener\":{\"led\":true}}")
+  put("hidint", 5, 5, 60, 1, base_codec::json_int(0), base_codec::json_int(0), base_codec::json_str("HidInt"), "{\"id\":\"hidint\",\"hidden\":1}")
+  let stations_json = "[\"" + st + "\"]"
+  snc_must(
+    snc_query_ids(db, store::sql_search_picker_recent(), [base_codec::json_str(stations_json), base_codec::json_str(""), base_codec::json_int(20)]) == "hidint,nullcols,ok",
+    "picker_recent initial",
+  )
+  let mine_hits = snc_ok(store::search_picker_recent(db, [st], "", 20, mine_only=true), "picker mine")
+  snc_must(snc_ids(mine_hits) == "hidint,ok", "picker_recent mine_only initial: " + snc_ids(mine_hits))
+  let share_hits = snc_ok(store::search_share_recent(db, [st], 20), "share")
+  snc_must(snc_ids(share_hits) == "hidint,nullcols,ok", "share_recent initial: " + snc_ids(share_hits))
+  // Direct JSON update fires chat_made_set and updates hidden/led columns synchronously.
+  let _ = snc_ok(db.run("UPDATE chat SET json = json_set(json, '$.hidden', json('true')) WHERE station = ? AND id = 'ok'", params=[base_codec::json_str(st)]), "hide ok")
+  let _ = snc_ok(db.run("UPDATE chat SET json = json_set(json, '$.opener', json('{\"led\":true}')) WHERE station = ? AND id = 'hidint'", params=[base_codec::json_str(st)]), "led hidint")
+  snc_must(
+    snc_query_ids(db, store::sql_search_picker_recent(), [base_codec::json_str(stations_json), base_codec::json_str(""), base_codec::json_int(20)]) == "nullcols",
+    "picker_recent after json update",
+  )
+  let share_after = snc_ok(store::search_share_recent(db, [st], 20), "share after")
+  snc_must(snc_ids(share_after) == "nullcols", "share_recent after json update: " + snc_ids(share_after))
+  // sql_search_picker_messages excludes led=1 and keeps led=NULL/0.
+  let _ = snc_ok(db.exec("INSERT INTO said(station,thread,seq,n,at,text) VALUES ('ws/s1',2,1,1,100,'needle'),('ws/s1',4,1,1,90,'needle'),('ws/s1',5,1,1,80,'needle')"), "seed said")
+  snc_must(
+    snc_query_ids(db, store::sql_search_picker_messages(), [base_codec::json_str(stations_json), base_codec::json_str("[\"needle\"]"), base_codec::json_str(""), base_codec::json_int(20)], col=5) == "nullcols",
+    "picker_messages excludes led=1",
+  )
+  // Verify query plans stay on chat_recent (no temp B-tree sort or full table scan).
+  let p_picker = snc_plan(db, store::sql_search_picker_recent(), [base_codec::json_str(stations_json), base_codec::json_str(""), base_codec::json_int(20)])
+  let p_share = snc_plan(db, store::sql_search_share_recent(), [base_codec::json_str(stations_json), base_codec::json_str(""), base_codec::json_int(20)])
+  snc_must(p_picker.contains("chat_recent"), "picker plan must use chat_recent: " + p_picker)
+  snc_must(p_share.contains("chat_recent"), "share plan must use chat_recent: " + p_share)
+  db.close()
+  sh.dispose()
+}
+
+test "search_chats uses native title column with id fallback and chat_recent" {
+  let sh = SqliteShell::new(effect::Runtime::new())
+  let db = snc_ok(store::open_account_db(sh.sh, "snc-chats"), "open").db
+  let st = "ws/s1"
+  let ins = "INSERT INTO chat(station,id,archived,ord,thread,session,last_active,mine,hidden,led,title,json) VALUES(?,?,0,?,?,?,?,1,0,0,?,?)"
+  let put = fn(id : String, ord : Int, la : Int, title : base_codec::Json, json : String) -> Unit {
+    let _ = snc_ok(db.run(ins, params=[
+      base_codec::json_str(st), base_codec::json_str(id), base_codec::json_int(ord), base_codec::json_int(ord),
+      base_codec::json_str(id), base_codec::json_int(la), title, base_codec::json_str(json),
+    ]), "put " + id)
+  }
+  put("c-titled", 1, 300, base_codec::json_str("Quarterly Plan"), "{\"id\":\"c-titled\",\"title\":\"Quarterly Plan\"}")
+  put("c-notitle", 2, 200, base_codec::json_null(), "{\"id\":\"c-notitle\"}")
+  put("c-numtitle", 3, 100, base_codec::json_null(), "{\"id\":\"c-numtitle\",\"title\":12345}")
+  snc_must(snc_ids(snc_ok(store::search_chats(db, [st], "quarterly"), "q title")) == "c-titled", "matches title case-insensitive")
+  snc_must(snc_ids(snc_ok(store::search_chats(db, [st], "notitle"), "q id")) == "c-notitle", "falls back to id when title NULL")
+  snc_must(snc_ids(snc_ok(store::search_chats(db, [st], "12345"), "q num")) == "", "non-string title falls back to id")
+  snc_must(snc_ids(snc_ok(store::search_chats(db, [st], "numtitle"), "q num id")) == "c-numtitle", "non-string title matches id")
+  let _ = snc_ok(db.run("UPDATE chat SET json = json_set(json, '$.title', 'Updated Title') WHERE station = ? AND id = 'c-notitle'", params=[base_codec::json_str(st)]), "rename")
+  snc_must(snc_ids(snc_ok(store::search_chats(db, [st], "updated"), "q updated")) == "c-notitle", "chat_made_set updates title")
+  let plan = snc_plan(db, store::sql_search_chats(), [base_codec::json_str(store::in_order([st])), base_codec::json_str("plan"), base_codec::json_int(20)])
+  snc_must(plan.contains("chat_recent"), "search_chats plan must use chat_recent: " + plan)
+  db.close()
+  sh.dispose()
+}

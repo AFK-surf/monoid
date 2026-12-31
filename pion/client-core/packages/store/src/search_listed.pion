@@ -40,7 +40,7 @@ pub fn sql_search_listed_recent() -> String {
 pub fn sql_search_picker_recent() -> String {
   sql_search_recent_with(
     "coalesce(json_extract(c.json, '$.pending'), 0) <> 1 AND " + search_chat_excluded("c", "?2") +
-    " AND json_type(c.json, '$.opener.led') IS NOT 'true' AND coalesce(json_extract(c.json, '$.hidden'), 0) <> 1",
+    " AND coalesce(c.led, 0) = 0 AND coalesce(c.hidden, 0) = 0",
   )
 }
 
@@ -48,7 +48,7 @@ pub fn sql_search_picker_recent() -> String {
 pub fn sql_search_share_recent() -> String {
   sql_search_recent_with(
     "coalesce(json_extract(c.json, '$.pending'), 0) <> 1 AND " + search_chat_excluded("c", "?2") +
-    " AND json_type(c.json, '$.opener.led') IS NOT 'true' AND json_type(c.json, '$.hidden') IS NOT 'true'" +
+    " AND coalesce(c.led, 0) = 0 AND coalesce(c.hidden, 0) = 0" +
     " AND (json_type(c.json, '$.origin') IS NULL OR json_type(c.json, '$.origin') = 'null')" +
     " AND (json_type(c.json, '$.outside') IS NOT 'text' OR json_extract(c.json, '$.outside') = '')",
   )
@@ -300,7 +300,7 @@ pub fn search_picker_recent(
   let stmt = if mine_only {
     sql_search_recent_with(
       "c.mine = 1 AND coalesce(json_extract(c.json, '$.pending'), 0) <> 1 AND " + search_chat_excluded("c", "?2") +
-      " AND json_type(c.json, '$.opener.led') IS NOT 'true' AND coalesce(json_extract(c.json, '$.hidden'), 0) <> 1",
+      " AND coalesce(c.led, 0) = 0 AND coalesce(c.hidden, 0) = 0",
     )
   } else {
     sql_search_picker_recent()
@@ -327,7 +327,7 @@ pub fn sql_search_listed_messages() -> String {
 }
 
 pub fn sql_search_picker_messages() -> String {
-  sql_search_messages_with(" AND json_type(c.json, '$.opener.led') IS NOT 'true'")
+  sql_search_messages_with(" AND coalesce(c.led, 0) = 0")
 }
 
 fn sql_search_candidates_with(
