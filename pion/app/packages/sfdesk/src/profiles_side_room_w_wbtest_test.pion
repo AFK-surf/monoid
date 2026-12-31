@@ -949,7 +949,7 @@ test "cloud station desktop place_route avoids 0-station onboarding and late res
   }
   // Late response guard: if user switched to Willow, cloud_route_moved must not hijack the selection.
   sfbase::place_pick.put(key, settings::Route::Station("ws1/st1"))
-  if cloud_route_moved("ws1", settings::Route::CloudSlot(1), settings::Route::CloudPending("cloud-1")) {
+  if cloud_route_moved(src, "ws1", settings::Route::CloudSlot(1), settings::Route::CloudPending("cloud-1")) {
     panic("cloud_route_moved must return false when user navigated away")
   }
   if sfbase::place_pick.get(key) != Some(settings::Route::Station("ws1/st1")) {
@@ -957,10 +957,109 @@ test "cloud station desktop place_route avoids 0-station onboarding and late res
   }
   // When user is still on CloudSlot(1), cloud_route_moved transitions cleanly to CloudPending("cloud-1").
   sfbase::place_pick.put(key, settings::Route::CloudSlot(1))
-  if !cloud_route_moved("ws1", settings::Route::CloudSlot(1), settings::Route::CloudPending("cloud-1")) {
+  if !cloud_route_moved(src, "ws1", settings::Route::CloudSlot(1), settings::Route::CloudPending("cloud-1")) {
     panic("cloud_route_moved must transition active CloudSlot(1)")
   }
   if sfbase::place_pick.get(key) != Some(settings::Route::CloudPending("cloud-1")) {
     panic("cloud_route_moved did not store CloudPending(\"cloud-1\")")
+  }
+}
+
+///|
+test "cloud station desktop: push-before-reply keeps cloud page on Pro/Team reopen and Pro retry" {
+  sfbase::reset()
+  sf::set_words(sfbase::fill)
+  let limit : signals::Signal[Double] = signals::signal(1.0)
+  let used : signals::Signal[Double] = signals::signal(0.0)
+  let managed : signals::Signal[Array[codec::Json]] = signals::signal([])
+  let src = sfbase::made_source(topic=fn(name, _params) {
+    match name {
+      "workspaces" =>
+      Some(codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([
+        ("loaded", codec::Json::True),
+        ("account", codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("u1")), ("email", codec::Json::String("lin@example.com"))]))),
+        ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws1")), ("name", codec::Json::String("W"))]))])),
+      ]))]))
+      "prefs" => Some(codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1"))])))
+      "stations" =>
+      Some(codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([
+        ("station", codec::Json::String("ws1/st1")), ("id", codec::Json::String("st1")),
+        ("name", codec::Json::String("Willow")), ("online", codec::Json::True),
+      ]))]))
+      "workspace" =>
+      Some(codec::Json::Object(collections::ordered_map_from_array([
+        ("id", codec::Json::String("ws1")),
+        ("role", codec::Json::String("owner")),
+        ("cloud_station", codec::Json::Object(collections::ordered_map_from_array([
+          ("limit", codec::Json::Number(limit.get(), Option::None)), ("used", codec::Json::Number(used.get(), Option::None)),
+          ("size", codec::Json::String("standard")), ("scope", codec::Json::String("account")),
+        ]))),
+        ("managed", codec::Json::Array(managed.get())),
+      ])))
+      "rigs" => Some(codec::Json::Object(collections::ordered_map_from_array([("rigs", codec::Json::Array([]))])))
+      "devices" => Some(codec::Json::Object(collections::ordered_map_from_array([("devices", codec::Json::Array([]))])))
+      _ => Option::None
+    }
+  })
+  let w = sfbase::Workspace::{ id: "ws1", name: "W", emoji: "", icon: "", email: "lin@example.com" }
+  let key = sfbase::place_key("ws1", "stations")
+  let starting_2 = codec::Json::Object(collections::ordered_map_from_array([
+    ("id", codec::Json::String("cloud-2")),
+    ("name", codec::Json::String("云端 Station")),
+    ("station", codec::Json::String("")),
+    ("provider", codec::Json::String("l4es")),
+    ("pool", codec::Json::String("platform")),
+    ("size", codec::Json::String("standard")),
+    ("failed", codec::Json::False),
+  ]))
+  // Scenario 1: Pro (limit=1) closed cloud-1, place_pick still holds CloudPending("cloud-1"), re-enables from CloudSlot(1).
+  // Cloud pushes cloud-2 (taking the only slot) BEFORE addServerless HTTP response arrives.
+  sfbase::place_pick.put(key, settings::Route::CloudPending("cloud-1"))
+  managed.set([starting_2])
+  used.set(1.0)
+  if place_route(src, w, "stations") != Some(settings::Route::CloudSlot(1)) {
+    panic("Pro reopen push-before-reply jumped away from CloudSlot(1)")
+  }
+  if !cloud_route_moved(src, "ws1", settings::Route::CloudSlot(1), settings::Route::CloudPending("cloud-2")) {
+    panic("Pro reopen late response must move from shown CloudSlot(1) to CloudPending(\"cloud-2\")")
+  }
+  if sfbase::place_pick.get(key) != Some(settings::Route::CloudPending("cloud-2")) {
+    panic("Pro reopen did not select CloudPending(\"cloud-2\")")
+  }
+  // Scenario 2: Team (limit=3) closed cloud-1, re-enables from CloudSlot(1), cloud pushes cloud-2 before HTTP reply.
+  limit.set(3.0)
+  sfbase::place_pick.put(key, settings::Route::CloudPending("cloud-1"))
+  managed.set([starting_2])
+  used.set(1.0)
+  if place_route(src, w, "stations") != Some(settings::Route::CloudSlot(1)) {
+    panic("Team reopen push-before-reply jumped away from CloudSlot(1)")
+  }
+  if !cloud_route_moved(src, "ws1", settings::Route::CloudSlot(1), settings::Route::CloudPending("cloud-2")) {
+    panic("Team reopen late response must move from shown CloudSlot(1) to CloudPending(\"cloud-2\")")
+  }
+  if sfbase::place_pick.get(key) != Some(settings::Route::CloudPending("cloud-2")) {
+    panic("Team reopen did not select CloudPending(\"cloud-2\")")
+  }
+  // Scenario 3: Pro (limit=1) failed cloud-f -> retry. cloud-f deleted and cloud-2 pushed BEFORE HTTP reply.
+  limit.set(1.0)
+  sfbase::place_pick.put(key, settings::Route::CloudPending("cloud-f"))
+  managed.set([starting_2])
+  used.set(1.0)
+  if place_route(src, w, "stations") != Some(settings::Route::CloudSlot(1)) {
+    panic("Pro retry push-before-reply jumped away from CloudSlot(1)")
+  }
+  if !cloud_route_moved(src, "ws1", settings::Route::CloudPending("cloud-f"), settings::Route::CloudPending("cloud-2")) {
+    panic("Pro retry late response must move from picked CloudPending(\"cloud-f\") to CloudPending(\"cloud-2\")")
+  }
+  if sfbase::place_pick.get(key) != Some(settings::Route::CloudPending("cloud-2")) {
+    panic("Pro retry did not select CloudPending(\"cloud-2\")")
+  }
+  // Guard: if user switched away to Willow, neither CloudSlot(1) nor CloudPending("cloud-f") late reply may hijack.
+  sfbase::place_pick.put(key, settings::Route::Station("ws1/st1"))
+  if cloud_route_moved(src, "ws1", settings::Route::CloudSlot(1), settings::Route::CloudPending("cloud-2")) {
+    panic("late CloudSlot reply hijacked picked station")
+  }
+  if cloud_route_moved(src, "ws1", settings::Route::CloudPending("cloud-f"), settings::Route::CloudPending("cloud-2")) {
+    panic("late CloudPending reply hijacked picked station")
   }
 }

@@ -293,6 +293,64 @@ test "cloud station: CloudSlot detail page hosts OFF switch, config/privacy card
   sf::presenters_reset()
 }
 
+test "cloud station: Pro retry push-before-reply stays starting without flashing no-slots message" {
+  let add_done : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let del_done : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let used : signals::Signal[Double] = signals::signal(1.0)
+  let managed : signals::Signal[Array[codec::Json]] = signals::signal([
+    settings::obj([("id", settings::str("cloud-f")), ("name", settings::str("云端 Station")), ("station", settings::str("")), ("provider", settings::str("l4es")), ("pool", settings::str("platform")), ("size", settings::str("standard")), ("failed", codec::Json::True), ("failed_code", settings::str("ended"))]),
+  ])
+  let t = setting_tester(.CloudPending("cloud-f"), 390.0, h=844.0, platform=2, mode="settings-cloud-slot", over=fn(base) {
+    let wrapped = ws_changing(base, [], workspace=fn(w) {
+      let q = settings::obj([("limit", codec::Json::Number(1.0, None)), ("used", codec::Json::Number(used.get(), None)), ("size", settings::str("standard")), ("scope", settings::str("account"))])
+      ws_said(ws_said(w, "cloud_station", q), "managed", codec::Json::Array(managed.get()))
+    })
+    sfbase::Source::{ ..wrapped, call: fn(name, _params, done) {
+      if name == "workspace.deleteServerless" {
+        del_done.push(done)
+      } else if name == "workspace.addServerless" {
+        add_done.push(done)
+      } else {
+        done(Ok(settings::obj([])))
+      }
+    } }
+  })
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="重试")
+  t.run_for(ui::move_most_ms)
+  // deleteServerless finishes and removes cloud-f, then addServerless is sent and stays in flight.
+  managed.set([])
+  used.set(0.0)
+  match del_done.pop() {
+    Some(finish_del) => finish_del(Ok(settings::obj([])))
+    None => panic("retry did not call deleteServerless")
+  }
+  t.run_for(ui::move_most_ms)
+  if add_done.length() != 1 { panic("retry did not call addServerless") }
+  // Cloud pushes the new starting record (occupying Pro's sole slot) BEFORE addServerless HTTP reply arrives.
+  managed.set([
+    settings::obj([("id", settings::str("cloud-2")), ("name", settings::str("云端 Station")), ("station", settings::str("")), ("provider", settings::str("l4es")), ("pool", settings::str("platform")), ("size", settings::str("standard")), ("failed", codec::Json::False)]),
+  ])
+  used.set(1.0)
+  t.run_for(ui::move_most_ms)
+  if t.find("当前没有可用的云端 Station 名额，名额可能已被同一账号的其他工作区使用。") is Some(_) {
+    panic("Pro retry push-before-reply flashed no-slots message")
+  }
+  if t.find("正在启动…") is None {
+    panic("Pro retry push-before-reply must display starting state for replacement record")
+  }
+  // HTTP reply arrives and selects the new CloudPending("cloud-2").
+  match add_done.pop() {
+    Some(finish_add) => finish_add(Ok(settings::obj([("managed", settings::obj([("id", settings::str("cloud-2"))]))])))
+    None => ()
+  }
+  t.run_for(ui::move_most_ms)
+  if sfbase::app.nav.top() != sfbase::Page::Setting(.CloudPending("cloud-2")) {
+    panic("Pro retry reply did not replace route with CloudPending(\"cloud-2\")")
+  }
+  sf::presenters_reset()
+}
+
 test "cloud station: the last slot taken disables only the workspace platform pool, switching back cannot send macOS" {
   for own in [true, false] {
     let full = signals::signal(true)

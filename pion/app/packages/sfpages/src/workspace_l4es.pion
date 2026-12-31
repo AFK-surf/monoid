@@ -683,15 +683,21 @@ pub fn cloud_slot_page_node(v : view::View, core : settings::Core, here : () -> 
     limit - used
   }
   let current_item = fn() -> Option[codec::Json] {
-    if pending_id != "" {
-      cloud_pending_by_id(core, here(), pending_id)
-    } else {
+    let only_pending = fn() {
       let pending = cloud_account_pending(core, here())
       if pending.length() == 1 && remaining() <= 0 {
         Some(pending[0])
       } else {
         Option::None
       }
+    }
+    if pending_id != "" {
+      match cloud_pending_by_id(core, here(), pending_id) {
+        Some(m) => Some(m)
+        Option::None => only_pending()
+      }
+    } else {
+      only_pending()
     }
   }
   let go_pending = fn(id : String) {

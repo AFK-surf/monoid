@@ -71,7 +71,7 @@ fn place_route(src : sfbase::Source, w : sfbase::Workspace, place : String) -> O
           }
         }
         None =>
-        if !sfpages::cloud_account_slots(core, here).is_empty() {
+        if !sfpages::cloud_account_slots(core, here).is_empty() || !sfpages::cloud_account_pending(core, here).is_empty() {
           Some(settings::Route::CloudSlot(1))
         } else {
           place_route_first(src, w, place)
@@ -282,11 +282,19 @@ enum StationsShown {
   First
 }
 
-fn cloud_route_moved(ws : String, old_route : settings::Route, next_route : settings::Route) -> Bool {
+fn cloud_route_moved(src : sfbase::Source, ws : String, old_route : settings::Route, next_route : settings::Route) -> Bool {
   let key = sfbase::place_key(ws, "stations")
-  guard sfbase::place_pick.get(key) == Some(old_route) else { return false }
+  let picked = sfbase::place_pick.get(key) == Some(old_route)
+  let shown = if picked {
+    false
+  } else {
+    match signals::untracked(fn() { sfbase::workspace_in_view(src).0 }) {
+      Some(w) if w.id == ws => signals::untracked(fn() { place_route(src, w, "stations") }) == Some(old_route)
+      _ => false
+    }
+  }
+  guard picked || shown else { return false }
   sfbase::place_pick.put(key, next_route)
-  sfbase::show_chosen()
   true
 }
 
@@ -406,14 +414,14 @@ fn stations_place_node(v : view::View, src : sfbase::Source, core : settings::Co
       })
       StationsShown::Scheduling => sfpages::scheduling_page_node(p, core, here, on_back=core.pop, frame=frame, said?=said, width=width)
       StationsShown::CloudSlot(slot) => sfpages::cloud_slot_page_node(p, core, here, slot=slot, pending_id="", open_station=fn(addr) {
-        cloud_route_moved(here().workspace, settings::Route::CloudSlot(slot), settings::Route::Station(addr)) |> ignore
+        cloud_route_moved(src, here().workspace, settings::Route::CloudSlot(slot), settings::Route::Station(addr)) |> ignore
       }, open_pending=fn(id) {
-        cloud_route_moved(here().workspace, settings::Route::CloudSlot(slot), settings::Route::CloudPending(id)) |> ignore
+        cloud_route_moved(src, here().workspace, settings::Route::CloudSlot(slot), settings::Route::CloudPending(id)) |> ignore
       }, on_back=core.pop, frame=frame, said?=said, width=width, tips?=tips)
       StationsShown::CloudPending(id) => sfpages::cloud_slot_page_node(p, core, here, slot=0, pending_id=id, open_station=fn(addr) {
-        cloud_route_moved(here().workspace, settings::Route::CloudPending(id), settings::Route::Station(addr)) |> ignore
+        cloud_route_moved(src, here().workspace, settings::Route::CloudPending(id), settings::Route::Station(addr)) |> ignore
       }, open_pending=fn(next_id) {
-        cloud_route_moved(here().workspace, settings::Route::CloudPending(id), settings::Route::CloudPending(next_id)) |> ignore
+        cloud_route_moved(src, here().workspace, settings::Route::CloudPending(id), settings::Route::CloudPending(next_id)) |> ignore
       }, on_back=core.pop, frame=frame, said?=said, width=width, tips?=tips)
       StationsShown::Picked(a) => {
         // Release any ahead-read handed over by show_answered after the frame draws
