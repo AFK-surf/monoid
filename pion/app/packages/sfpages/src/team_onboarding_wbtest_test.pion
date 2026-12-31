@@ -9,7 +9,7 @@ import "ui"
 import "view"
 
 fn to_assert_no_billing_words(t : ui::Tester, stage : String) -> Unit {
-  let forbidden = ["积分", "credit", "Credit", "CREDIT", "$", "美元", "计费", "额度"]
+  let forbidden = ["积分", "credit", "Credit", "CREDIT", "$", "美元", "计费", "额度", "套餐", "upgrade your plan"]
   for item in t.words() {
     let text = item.0
     for bad in forbidden {
@@ -29,43 +29,34 @@ fn to_assert_geometry(t : ui::Tester, stage : String) -> Unit {
   }
 }
 
-fn to_connects_json(hub_slack_id : String) -> codec::Json {
-  let items : Array[codec::Json] = []
-  if hub_slack_id != "" {
-    items.push(settings::obj([
-      ("station", settings::str("ws1/hub")),
-      ("stationName", settings::str("Monoid Hub")),
-      ("hubHosted", codec::Json::True),
-      ("connect", settings::obj([
-        ("id", settings::str(hub_slack_id)),
-        ("name", settings::str("Maya")),
-        ("kind", settings::str("slack")),
-        ("mode", settings::str("single-session")),
-        ("sessions", codec::Json::Number(0.0, Option::None)),
-        ("statusText", settings::str("Connected")),
-        ("presence", settings::str("online")),
-        ("modeText", settings::str("Single session")),
-        ("modeShort", settings::str("Single")),
-        ("runtimeText", settings::str("Claude")),
-        ("placeText", settings::str("Willow Lab")),
-      ])),
-    ]))
-  }
+fn to_connect_row(station : String, station_name : String, hub_hosted : Bool, id : String, kind : String, sessions : Double) -> codec::Json {
   settings::obj([
-    ("items", codec::Json::Array(items)),
-    ("hubCanManage", codec::Json::True),
+    ("station", settings::str(station)),
+    ("stationName", settings::str(station_name)),
+    ("hubHosted", if hub_hosted { codec::Json::True } else { codec::Json::False }),
+    ("connect", settings::obj([
+      ("id", settings::str(id)),
+      ("name", settings::str("Maya")),
+      ("kind", settings::str(kind)),
+      ("mode", settings::str("single-session")),
+      ("sessions", codec::Json::Number(sessions, Option::None)),
+      ("statusText", settings::str("Connected")),
+      ("presence", settings::str("online")),
+      ("modeText", settings::str("Single session")),
+      ("modeShort", settings::str("Single")),
+      ("runtimeText", settings::str("Gemini")),
+      ("placeText", settings::str("Willow Lab")),
+    ])),
   ])
 }
 
 fn to_tester(
   w : Double,
-  hub_slack_id : signals::Signal[String],
+  connect_rows : signals::Signal[Array[codec::Json]],
   calls : Array[(String, codec::Json)],
   opened_links : Array[String],
   answers : (String, codec::Json) -> Option[Result[codec::Json, codec::Json]],
-  empty_stations? : Bool,
 ) -> ui::Tester {
-  let empty_stations = empty_stations.unwrap_or(false)
   sfbase::reset()
   reset()
   team_onboarding_reset()
@@ -79,13 +70,14 @@ fn to_tester(
     topic_read: fn(name, params) {
       let got = base.topic(name, params).get().snapshot()
       if name == "connects" {
-        return sfbase::Topic::{ ..got, value: Some(to_connects_json(hub_slack_id.get())), error: None }
-      }
-      if empty_stations && name == "stations" {
-        return sfbase::Topic::{ ..got, value: Some(codec::Json::Array([])), error: None }
-      }
-      if empty_stations && name == "workspace" {
-        return sfbase::Topic::{ ..got, value: Some(settings::obj([("id", settings::str("ws1")), ("role", settings::str("owner")), ("managed", codec::Json::Array([]))])), error: None }
+        return sfbase::Topic::{
+          ..got,
+          value: Some(settings::obj([
+            ("items", codec::Json::Array(connect_rows.get())),
+            ("hubCanManage", codec::Json::True),
+          ])),
+          error: None,
+        }
       }
       got
     },
@@ -109,24 +101,20 @@ fn to_tester(
   let t = ui::Tester::new(ui::old_views_here, tree=fn(root) {
     ui::set_tree_theme(sf::ui_theme_now)
     root.box(fn(page) {
-      page.width_share(.Is(1.0), loc="src/sfpages/team_onboarding_wbtest_test.pion:102").padding(.Is((16.0, 16.0, 16.0, 16.0)), loc="src/sfpages/team_onboarding_wbtest_test.pion:102").lines_up(.Is(Some(.Middle)), loc="src/sfpages/team_onboarding_wbtest_test.pion:102") |> ignore
-      team_onboarding_maybe_boot_station(page, src, core, ws)
+      page.width_share(.Is(1.0), loc="src/sfpages/team_onboarding_wbtest_test.pion:94").padding(.Is((16.0, 16.0, 16.0, 16.0)), loc="src/sfpages/team_onboarding_wbtest_test.pion:94").lines_up(.Is(Some(.Middle)), loc="src/sfpages/team_onboarding_wbtest_test.pion:94") |> ignore
       team_onboarding_card_node(page, src, core, ws)
-    }, loc="src/sfpages/team_onboarding_wbtest_test.pion:101") |> ignore
-    sf::presented_nodes(root, loc="src/sfpages/team_onboarding_wbtest_test.pion:106")
-  }, w=w, h=900.0, platform=0, loc="src/sfpages/team_onboarding_wbtest_test.pion:99")
+    }, loc="src/sfpages/team_onboarding_wbtest_test.pion:93") |> ignore
+    sf::presented_nodes(root, loc="src/sfpages/team_onboarding_wbtest_test.pion:97")
+  }, w=w, h=900.0, platform=0, loc="src/sfpages/team_onboarding_wbtest_test.pion:91")
   t.run_for(ui::move_most_ms)
   t
 }
 
-test "team onboarding: auto-boots platform station without blocking Step A, triggers shared OAuth, picks 1-2 channels, and enters async handoff with zero billing copy" {
-  let hub_slack_id = signals::signal("")
+test "team onboarding: existing workspace primary flow triggers shared OAuth, survives memory reset for 0-session bot, picks 1-2 channels with recipientEmail, and enters async handoff with zero billing copy" {
+  let rows : signals::Signal[Array[codec::Json]] = signals::signal([])
   let calls : Array[(String, codec::Json)] = []
   let links : Array[String] = []
-  let t = to_tester(1280.0, hub_slack_id, calls, links, fn(name, params) {
-    if name == "workspace.addServerless" {
-      return Some(Err(settings::obj([("code", settings::str("l4es_platform_not_configured")), ("message", settings::str("not configured"))])))
-    }
+  let t = to_tester(1280.0, rows, calls, links, fn(name, params) {
     if name == "connect.hubSharedSlackOAuthStart" {
       return Some(Ok(settings::obj([
         ("authorizeUrl", settings::str("https://slack.com/oauth/v2/authorize?state=st-1")),
@@ -143,23 +131,22 @@ test "team onboarding: auto-boots platform station without blocking Step A, trig
             settings::obj([("id", settings::str("C03")), ("name", settings::str("random")), ("isPrivate", codec::Json::False)]),
           ])),
         ])))
-        "joinChannels" => return Some(Ok(settings::obj([("ok", codec::Json::True)])))
+        "joinChannels" => return Some(Ok(settings::obj([
+          ("onboardingTriggered", codec::Json::True),
+          ("selectedChannels", codec::Json::Array([
+            settings::obj([("id", settings::str("C01")), ("name", settings::str("engineering")), ("isPrivate", codec::Json::False)]),
+            settings::obj([("id", settings::str("C02")), ("name", settings::str("product")), ("isPrivate", codec::Json::True)]),
+          ])),
+        ])))
         _ => ()
       }
     }
     None
-  }, empty_stations=true)
+  })
 
-  // Mark freshly invite-created workspace -> triggers background workspace.addServerless { pool: "platform" }
-  team_onboarding_mark_new("ws1")
-  t.run_for(ui::move_most_ms)
-  let boot_calls = cw_calls(calls, "workspace.addServerless")
-  if boot_calls.length() != 1 || settings::text(Some(boot_calls[0]), "pool") != "platform" || settings::text(Some(boot_calls[0]), "workspace") != "ws1" {
-    panic("expected 1 platform serverless boot call, got " + boot_calls.length().to_string())
-  }
-  // Failure shows gentle inline notice with retry & own-machine entry, without blocking Step A.
-  if t.find(sf::t("web-main.onboarding.retryStation")).is_none() || t.find(sf::t("web-main.onboarding.connectOwnMachine")).is_none() {
-    panic("missing gentle station failure actions: " + cw_words(t))
+  // Existing org never calls workspace.addServerless.
+  if cw_calls(calls, "workspace.addServerless").length() != 0 {
+    panic("existing org primary path must not auto-boot new cloud stations")
   }
   to_assert_no_billing_words(t, "Step A")
   to_assert_geometry(t, "Step A")
@@ -179,12 +166,14 @@ test "team onboarding: auto-boots platform station without blocking Step A, trig
     panic("expected authorizeUrl opened, got " + links.join(","))
   }
 
-  // Step B: Hub Slack connector appears -> auto fetches channels
-  hub_slack_id.set("hub-slack-1")
+  // Simulate process memory reset (refresh / mobile app resume) right as the new 0-session Hub Slack bot lands:
+  // Step B must still render automatically from `sessions == 0`.
+  team_onboarding_reset()
+  rows.set([to_connect_row("ws1/hub", "Monoid Hub", true, "hub-slack-1", "slack", 0.0)])
   t.run_for(ui::move_most_ms)
   let ch_calls = hcc_calls(calls, "connect.hubAdmin", "channels")
   if ch_calls.length() != 1 || settings::text(Some(ch_calls[0]), "id") != "hub-slack-1" {
-    panic("expected channels fetch for hub-slack-1")
+    panic("expected channels fetch for 0-session hub-slack-1 after reset")
   }
   if t.find("#engineering").is_none() || t.find("#product").is_none() || t.find("#random").is_none() {
     panic("expected fetched channels rendered: " + cw_words(t))
@@ -203,7 +192,7 @@ test "team onboarding: auto-boots platform station without blocking Step A, trig
     panic("expected 2-channel limit notice: " + cw_words(t))
   }
 
-  // Join channels with startOnboarding=true
+  // Join channels with startOnboarding=true and recipientEmail=lin@example.com
   t.tap_text(sf::t("web-main.onboarding.joinAndStart"))
   t.run_for(ui::move_most_ms)
   let join_calls = hcc_calls(calls, "connect.hubAdmin", "joinChannels")
@@ -211,25 +200,55 @@ test "team onboarding: auto-boots platform station without blocking Step A, trig
     panic("expected 1 joinChannels call")
   }
   let jp = settings::field(Some(join_calls[0]), "params")
-  if settings::strings(jp, "channelIds") != ["C01", "C02"] || settings::field(jp, "startOnboarding") != Some(codec::Json::True) {
+  if settings::strings(jp, "channelIds") != ["C01", "C02"] ||
+     settings::field(jp, "startOnboarding") != Some(codec::Json::True) ||
+     settings::text(jp, "recipientEmail") != "lin@example.com" {
     panic("unexpected joinChannels params: " + join_calls[0].stringify())
   }
 
-  // Step C: Async handoff state rendered, zero billing words.
-  if t.find(sf::t("web-main.onboarding.handoffTitle")).is_none() || t.find(sf::t("web-main.onboarding.handoffBody")).is_none() {
-    panic("expected Step C handoff copy: " + cw_words(t))
+  // Step C: Async handoff state rendered with verified channel chips, zero billing words.
+  if t.find(sf::t("web-main.onboarding.handoffTitle")).is_none() ||
+     t.find(sf::t("web-main.onboarding.handoffBody")).is_none() ||
+     t.find("#engineering").is_none() ||
+     t.find("#product").is_none() {
+    panic("expected Step C handoff copy & chips: " + cw_words(t))
   }
   to_assert_no_billing_words(t, "Step C")
   to_assert_geometry(t, "Step C")
 }
 
-test "team onboarding: not_configured expands dedicated named bot flow seamlessly" {
-  let hub_slack_id = signals::signal("")
+test "team onboarding: dedicated named bot fallback transitions to Step B, and existing station/active IM workspaces stay untouched" {
+  // 1) Existing workspace that already has a station-hosted Slack bot must NOT show Step A.
+  let existing_rows : signals::Signal[Array[codec::Json]] = signals::signal([
+    to_connect_row("ws1/st-local", "Office Mac", false, "st-slack-1", "slack", 4.0),
+  ])
+  let calls1 : Array[(String, codec::Json)] = []
+  let links1 : Array[String] = []
+  let t1 = to_tester(1280.0, existing_rows, calls1, links1, fn(_, _) -> Option[Result[codec::Json, codec::Json]] { None })
+  if t1.find(sf::t("web-main.onboarding.title")).is_some() {
+    panic("workspace with existing station-hosted Slack connect must not show onboarding card")
+  }
+  // Active Hub Slack connector (`sessions > 0`) also stays hidden on fresh boot.
+  existing_rows.set([to_connect_row("ws1/hub", "Monoid Hub", true, "hub-slack-old", "slack", 5.0)])
+  t1.run_for(ui::move_most_ms)
+  if t1.find(sf::t("web-main.onboarding.channelsTitle")).is_some() || t1.find(sf::t("web-main.onboarding.title")).is_some() {
+    panic("workspace with active Hub Slack sessions must not re-open onboarding")
+  }
+
+  // 2) `not_configured` fallback -> `#18818` dedicated named bot -> connector lands -> transitions into Step B.
+  let rows : signals::Signal[Array[codec::Json]] = signals::signal([])
   let calls : Array[(String, codec::Json)] = []
   let links : Array[String] = []
-  let t = to_tester(390.0, hub_slack_id, calls, links, fn(name, _) {
+  let t = to_tester(390.0, rows, calls, links, fn(name, params) {
     if name == "connect.hubSharedSlackOAuthStart" {
       return Some(Err(settings::obj([("code", settings::str("not_configured")), ("message", settings::str("Shared Slack app not configured"))])))
+    }
+    if name == "connect.hubAdmin" && settings::text(Some(params), "action") == "channels" {
+      return Some(Ok(settings::obj([
+        ("channels", codec::Json::Array([
+          settings::obj([("id", settings::str("C09")), ("name", settings::str("ops")), ("isPrivate", codec::Json::False)]),
+        ])),
+      ])))
     }
     None
   })
@@ -241,10 +260,16 @@ test "team onboarding: not_configured expands dedicated named bot flow seamlessl
   to_assert_no_billing_words(t, "Step A not_configured")
   to_assert_geometry(t, "Step A not_configured")
 
-  // Clicking fallback opens #18818 Hub Slack wizard dialog directly.
+  // Clicking fallback opens #18818 Hub Slack wizard dialog and marks connect_started.
   t.click(.Button, label=sf::t("web-main.onboarding.customBotAction"))
   t.run_for(ui::move_most_ms)
   if !sf::presenting() {
     panic("expected #18818 hub_new_dialog presented on fallback click; words=" + cw_words(t))
+  }
+  sf::presenters_reset()
+  rows.set([to_connect_row("ws1/hub", "Monoid Hub", true, "hub-slack-dedicated", "slack", 0.0)])
+  t.run_for(ui::move_most_ms)
+  if t.find("#ops").is_none() {
+    panic("dedicated named bot must advance into Step B channel picker: " + cw_words(t))
   }
 }

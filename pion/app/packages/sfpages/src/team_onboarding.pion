@@ -9,13 +9,13 @@ import "ui"
 import "utf16"
 import "view"
 
-// Team AI colleague living onboarding card on a new cloud workspace's home screen (`new_chat_node.pion`):
-// - Automatically starts a platform idle-sleep serverless station (`workspace.addServerless { pool: "platform" }`)
-//   when a workspace was just created with an invite code and has no station yet, without ever blocking Slack setup.
+// Team AI colleague living onboarding card on an existing cloud workspace's home screen (`new_chat_node.pion`):
+// - Primary path: Existing Monoid workspace with an online station and no IM connector yet (neither station-hosted nor Hub-hosted).
 // - Step A: Name the AI colleague + one-click shared Slack OAuth (`connect.hubSharedSlackOAuthStart`), seamlessly
-//   expanding the `#18818` zero-xapp dedicated bot flow when the Hub reports `not_configured`.
-// - Step B: Once a Hub Slack connector appears, fetch channels via `connect.hubAdmin(channels)` and pick 1-2 home
-//   channels (hard-capped at 2), then call `connect.hubAdmin(joinChannels, { channelIds, startOnboarding: true })`.
+//   expanding the `#18818` zero-xapp dedicated named bot flow when the Hub reports `not_configured`.
+// - Step B: Once a newly installed Hub Slack connector appears (`sessions == 0` or started in this session), fetch
+//   channels via `connect.hubAdmin(channels)`, pick 1-2 home channels (hard-capped at 2), and call
+//   `connect.hubAdmin(joinChannels, { channelIds, startOnboarding: true, recipientEmail })`.
 // - Step C: Clean async handoff telling the person they can close the tab and head back to Slack while briefing runs.
 
 #derive(Eq)
@@ -26,13 +26,10 @@ struct TeamOnboardingChannel {
 }
 
 struct TeamOnboardingWs {
-  is_new_workspace : signals::Signal[Bool]
   dismissed : signals::Signal[Bool]
-  station_boot_tried : signals::Signal[Bool]
-  station_booting : signals::Signal[Bool]
-  station_error : signals::Signal[String]
   name_field : ui::Field
   name_seeded : signals::Ref[Bool]
+  connect_started : signals::Signal[Bool]
   oauth_busy : signals::Signal[Bool]
   oauth_opened : signals::Signal[Bool]
   oauth_not_configured : signals::Signal[Bool]
@@ -49,7 +46,7 @@ struct TeamOnboardingWs {
   handoff_channels : signals::Signal[Array[String]]
 }
 
-// monoid-process-global: per-workspace onboarding state (auto-boot guard, dismiss, handoff) shared across windows so a workspace never boots duplicate cloud stations or repeats completed onboarding
+// monoid-process-global: per-workspace onboarding state (dismiss, connect flow, handoff) shared across windows so a workspace never repeats completed onboarding
 let team_onboarding_by_ws : collections::OrderedMap[String, TeamOnboardingWs] = collections::ordered_map_new()
 
 fn team_onboarding_state(ws_id : String) -> TeamOnboardingWs {
@@ -57,13 +54,10 @@ fn team_onboarding_state(ws_id : String) -> TeamOnboardingWs {
     Some(st) => st
     Option::None => {
       let st = TeamOnboardingWs::{
-        is_new_workspace: signals::signal(false),
         dismissed: signals::signal(false),
-        station_boot_tried: signals::signal(false),
-        station_booting: signals::signal(false),
-        station_error: signals::signal(""),
         name_field: ui::Field::new(),
         name_seeded: signals::ref_new(false),
+        connect_started: signals::signal(false),
         oauth_busy: signals::signal(false),
         oauth_opened: signals::signal(false),
         oauth_not_configured: signals::signal(false),
@@ -86,15 +80,6 @@ fn team_onboarding_state(ws_id : String) -> TeamOnboardingWs {
 }
 
 ///|
-/// Marks `ws_id` as freshly created with an invite code so entering it auto-starts a platform serverless station.
-pub fn team_onboarding_mark_new(ws_id : String) -> Unit {
-  if ws_id == "" { return }
-  let st = team_onboarding_state(ws_id)
-  st.is_new_workspace.set(true)
-  st.dismissed.set(false)
-}
-
-///|
 /// Resets all in-memory onboarding state (tests).
 pub fn team_onboarding_reset() -> Unit {
   team_onboarding_by_ws.clear()
@@ -105,11 +90,10 @@ pub fn team_onboarding_reset() -> Unit {
 pub fn team_onboarding_preview_seed(ws_id : String, stage : String) -> Unit {
   team_onboarding_reset()
   let st = team_onboarding_state(ws_id)
-  st.is_new_workspace.set(true)
-  st.station_boot_tried.set(true)
   st.name_seeded.v = true
   st.name_field.set("Maya")
   if stage == "b" {
+    st.connect_started.set(true)
     st.channels_connect_id.set("hub-slack-1")
     st.channels.set([
       TeamOnboardingChannel::{ id: "C01", name: "engineering", is_private: false },
@@ -157,102 +141,51 @@ let team_onboarding_muted_words : ui::TextStyle = ui::text_style(size=.Meta, lea
 let team_onboarding_error_words : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Danger, w=ui::Len::Full, wrap=true)
 let team_onboarding_chip_words : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.Fg, wrap=false)
 
-fn team_onboarding_boot_station(src : sfbase::Source, st : TeamOnboardingWs, ws_id : String) -> Unit {
-  if src.read_only || ws_id == "" || st.station_booting.untracked() { return }
-  st.station_boot_tried.set(true)
-  st.station_booting.set(true)
-  st.station_error.set("")
-  let params = settings::obj([
-    ("workspace", settings::str(ws_id)),
-    ("pool", settings::str("platform")),
-  ])
-  (src.call)("workspace.addServerless", params, fn(r) {
-    st.station_booting.set(false)
-    match r {
-      Ok(_) => st.station_error.set("")
-      Err(e) => {
-        let code = settings::text(Some(e), "code")
-        let status = settings::text(Some(e), "status")
-        if code == "l4es_platform_not_configured" || status == "503" || code == "503" {
-          st.station_error.set(sf::t("web-main.onboarding.stationFailed"))
-        } else {
-          let msg = sfbase::error_words(e)
-          st.station_error.set(if msg != "" { msg } else { sf::t("web-main.onboarding.stationFailed") })
-        }
-      }
-    }
-  })
-}
-
 ///|
-/// Triggers one background `workspace.addServerless { pool: "platform" }` for a freshly invite-created workspace
-/// that currently has neither a registered station nor a managed serverless station.
-pub fn team_onboarding_maybe_boot_station(v : view::View, src : sfbase::Source, core : settings::Core, w : sfbase::Workspace) -> Unit {
-  if sfbase::local_space_is(w.id) || src.read_only || w.id == "" { return }
-  let st = team_onboarding_state(w.id)
-  let check = fn() -> Bool {
-    if !st.is_new_workspace.get() || st.station_boot_tried.get() || st.station_booting.get() {
-      return false
-    }
-    let here = settings::here_of(core, w.id, w.name)
-    let stations = match settings::stations_of(core, here).value {
-      Some(codec::Json::Array(rows)) => rows
-      _ => []
-    }
-    let managed = managed_of(core, here)
-    stations.length() == 0 && managed.length() == 0
-  }
-  v.reacts(check, fn(should_boot) {
-    if should_boot {
-      team_onboarding_boot_station(src, st, w.id)
-    }
-  })
-}
-
-///|
-/// Inspects Hub connects for `w`: returns `(can_manage, has_any_hub_im, hub_slack_connect_id)`.
-fn team_onboarding_hub_status(core : settings::Core, here : settings::Here) -> (Bool, Bool, String) {
+/// Inspects workspace connects for `w`:
+/// returns `(can_manage_hub, has_any_im_anywhere, hub_slack_connect_id, hub_slack_sessions)`.
+fn team_onboarding_hub_status(core : settings::Core, here : settings::Here) -> (Bool, Bool, String, Int64) {
   match connects_view_now(core, here) {
     Some(cv) => {
       let can_manage = cv.hub_can_manage.unwrap_or(false)
       let hub_station = here.workspace + "/hub"
-      let mut has_im = false
+      let mut has_any_im = false
       let mut slack_id = ""
+      let mut slack_sessions = 0L
       for row in cv.items.items {
-        if row.station == hub_station {
-          let plat = row.connect.kind
-          if plat == "slack" || plat == "feishu" || plat == "lark" {
-            has_im = true
-          }
-          if plat == "slack" && slack_id == "" && row.connect.id != "" {
-            slack_id = row.connect.id
-          }
+        let plat = row.connect.kind
+        if plat == "slack" || plat == "feishu" || plat == "lark" {
+          has_any_im = true
+        }
+        if row.station == hub_station && plat == "slack" && slack_id == "" && row.connect.id != "" {
+          slack_id = row.connect.id
+          slack_sessions = row.connect.sessions
         }
       }
-      (can_manage, has_im, slack_id)
+      (can_manage, has_any_im, slack_id, slack_sessions)
     }
-    Option::None => (false, false, "")
+    Option::None => (false, false, "", 0L)
   }
 }
 
 ///|
-/// Which onboarding step is currently active for workspace `w`:
+/// Which onboarding step is currently active for existing cloud workspace `w`:
 /// `0` = hidden, `1` = Step A (name + Slack), `2` = Step B (pick 1-2 channels), `3` = Step C (async handoff).
 pub fn team_onboarding_step(src : sfbase::Source, core : settings::Core, w : sfbase::Workspace) -> Int {
   if sfbase::local_space_is(w.id) || src.read_only || w.id == "" { return 0 }
   let st = team_onboarding_state(w.id)
   if st.dismissed.get() { return 0 }
   let here = settings::here_of(core, w.id, w.name)
-  let (can_manage, has_im, slack_id) = team_onboarding_hub_status(core, here)
+  let (can_manage, has_any_im, slack_id, slack_sessions) = team_onboarding_hub_status(core, here)
   if !can_manage { return 0 }
   if st.handoff_done.get() { return 3 }
   if slack_id != "" {
-    if st.is_new_workspace.get() || st.oauth_opened.get() || st.channels_connect_id.get() == slack_id || st.channels.get().length() > 0 {
+    if st.connect_started.get() || st.oauth_opened.get() || st.channels_connect_id.get() == slack_id || st.channels.get().length() > 0 || slack_sessions == 0L {
       return 2
     }
     return 0
   }
-  if !has_im { return 1 }
+  if !has_any_im { return 1 }
   0
 }
 
@@ -278,6 +211,38 @@ fn team_onboarding_parse_channels(value : codec::Json) -> Array[TeamOnboardingCh
     }
   }
   out
+}
+
+fn team_onboarding_joined_names(reply : codec::Json, all_channels : Array[TeamOnboardingChannel], picked : Array[String]) -> Array[String] {
+  let names : Array[String] = []
+  match settings::field(Some(reply), "selectedChannels") {
+    Some(codec::Json::Array(arr)) if arr.length() > 0 => {
+      for row in arr {
+        let nm = settings::text(Some(row), "name")
+        if nm != "" { names.push("#" + nm) }
+      }
+      if names.length() > 0 { return names }
+    }
+    _ => ()
+  }
+  let joined_ids : Array[String] = []
+  match settings::field(Some(reply), "results") {
+    Some(codec::Json::Array(arr)) if arr.length() > 0 => {
+      for row in arr {
+        let item = Some(row)
+        let cid = settings::text(item, "channelId")
+        if cid != "" && settings::flag(item, "joined") {
+          joined_ids.push(cid)
+        }
+      }
+    }
+    _ => ()
+  }
+  let keep = if joined_ids.length() > 0 { joined_ids } else { picked }
+  for ch in all_channels {
+    if keep.contains(ch.id) { names.push("#" + ch.name) }
+  }
+  names
 }
 
 fn team_onboarding_fetch_channels(core : settings::Core, st : TeamOnboardingWs, ws_id : String, connect_id : String) -> Unit {
@@ -306,34 +271,6 @@ fn team_onboarding_default_name(w : sfbase::Workspace) -> String {
   sf::t("web-main.onboarding.defaultName")
 }
 
-fn team_onboarding_station_notice(b : view::View, src : sfbase::Source, core : settings::Core, w : sfbase::Workspace, st : TeamOnboardingWs) -> Unit {
-  let here = fn() { settings::here_of(core, w.id, w.name) }
-  let booting = fn() { st.station_booting.get() || serverless_starting(core, here()) is Some(_) }
-  let failed = fn() { !booting() && st.station_error.get() != "" }
-  b.show(fn() { booting() || failed() }, at_once=true, fn(box) {
-    sf::style_node(box, fn() { team_onboarding_banner_style() }, loc="src/sfpages/team_onboarding.pion@stillfail")
-    box.radius(.Is(10.0), loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
-    box.pick(booting, at_once=true, fn(p, is_booting) {
-      p.width_share(.Is(1.0), loc="src/sfpages/team_onboarding.pion@stillfail").gap(.Is(ui::Space::px(.S2)), loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
-      if is_booting {
-        sf::wait_line_node(p, fn() { sf::t("web-main.onboarding.stationBooting") }, loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
-      } else {
-        sf::words_node(p, fn() { st.station_error.get() }, fn() { team_onboarding_muted_words }, loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
-        p.box(fn(row) {
-          sf::style_node(row, fn() { team_onboarding_actions_row() }, loc="src/sfpages/team_onboarding.pion@stillfail")
-          row.wraps(.Is(Some(8.0)), loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
-          sf::button_node(row, fn() { sf::t("web-main.onboarding.retryStation") }, fn() {
-            team_onboarding_boot_station(src, st, w.id)
-          }, tone=.Ghost, busy=fn() { st.station_booting.get() }, loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
-          sf::button_node(row, fn() { sf::t("web-main.onboarding.connectOwnMachine") }, fn() {
-            sfbase::open_page(.Place("stations"))
-          }, tone=.Plain, loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
-        }, loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
-      }
-    }, loc="src/sfpages/team_onboarding.pion@stillfail")
-  }, loc="src/sfpages/team_onboarding.pion@stillfail")
-}
-
 fn team_onboarding_step_a(b : view::View, src : sfbase::Source, core : settings::Core, w : sfbase::Workspace, st : TeamOnboardingWs) -> Unit {
   if !st.name_seeded.v {
     st.name_seeded.v = true
@@ -344,6 +281,7 @@ fn team_onboarding_step_a(b : view::View, src : sfbase::Source, core : settings:
   let here = settings::here_of(core, w.id, w.name)
   let open_custom_bot = fn() {
     let typed = utf16::trim(st.name_field.text(), chars=" \t\n")
+    st.connect_started.set(true)
     let d = hub_new_dialog(src, core, here, "slack")
     if typed != "" {
       d.name.set(typed)
@@ -359,6 +297,7 @@ fn team_onboarding_step_a(b : view::View, src : sfbase::Source, core : settings:
       if st.oauth_busy.untracked() { return }
       let typed = utf16::trim(st.name_field.text(), chars=" \t\n")
       let connect_name = if typed != "" { typed } else { team_onboarding_default_name(w) }
+      st.connect_started.set(true)
       st.oauth_busy.set(true)
       st.oauth_error.set("")
       st.oauth_not_configured.set(false)
@@ -485,25 +424,34 @@ fn team_onboarding_step_b(b : view::View, core : settings::Core, w : sfbase::Wor
       st.joining.set(true)
       st.join_error.set("")
       let id_json = collections::arr_map(picked, fn(x) { settings::str(x) })
+      let join_fields : Array[(String, codec::Json)] = [
+        ("channelIds", codec::Json::Array(id_json)),
+        ("startOnboarding", codec::Json::True),
+      ]
+      let email = utf16::trim(w.email, chars=" \t\n")
+      if email != "" {
+        join_fields.push(("recipientEmail", settings::str(email)))
+      }
       (core.call)("connect.hubAdmin", hub_params(w.id, cid, [
         ("kind", settings::str("slack")),
         ("action", settings::str("joinChannels")),
-        ("params", settings::obj([
-          ("channelIds", codec::Json::Array(id_json)),
-          ("startOnboarding", codec::Json::True),
-        ])),
+        ("params", settings::obj(join_fields)),
       ]), fn(r) {
         st.joining.set(false)
         match r {
-          Ok(_) => {
-            let names : Array[String] = []
-            for ch in st.channels.untracked() {
-              if picked.contains(ch.id) { names.push("#" + ch.name) }
-            }
+          Ok(v) => {
+            let names = team_onboarding_joined_names(v, st.channels.untracked(), picked)
             st.handoff_channels.set(names)
             st.handoff_done.set(true)
           }
-          Err(e) => st.join_error.set(settings::error_text(e))
+          Err(e) => {
+            let code = settings::text(Some(e), "code")
+            if code == "unavailable" {
+              st.join_error.set(sf::t("web-main.onboarding.stationFailed"))
+            } else {
+              st.join_error.set(settings::error_text(e))
+            }
+          }
         }
       })
     }, tone=.Primary, busy=fn() { st.joining.get() }, disabled=fn() { st.selected_ids.get().length() == 0 }, loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
@@ -529,9 +477,8 @@ fn team_onboarding_step_c(b : view::View, st : TeamOnboardingWs) -> Unit {
 }
 
 ///|
-/// Inline living-onboarding card for a cloud team workspace on `new_chat_node`.
+/// Inline living-onboarding card for an existing cloud team workspace on `new_chat_node`.
 pub fn team_onboarding_card_node(parent : view::View, src : sfbase::Source, core : settings::Core, w : sfbase::Workspace) -> Unit {
-  let st = team_onboarding_state(w.id)
   let step = fn() { team_onboarding_step(src, core, w) }
   let connect_id = fn() {
     let here = settings::here_of(core, w.id, w.name)
@@ -558,12 +505,12 @@ pub fn team_onboarding_card_node(parent : view::View, src : sfbase::Source, core
             }, fn() { team_onboarding_title_words }, loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
           }, loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
           sf::quiet_action_node(head, fn() { sf::t("web-main.onboarding.skip") }, fn() {
-            st.dismissed.set(true)
+            team_onboarding_state(w.id).dismissed.set(true)
           }, loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
         }, loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
       }, loc="src/sfpages/team_onboarding.pion@stillfail")
-      team_onboarding_station_notice(card, src, core, w, st)
       card.pick(step, at_once=true, fn(body, k) {
+        let st = team_onboarding_state(w.id)
         body.width_share(.Is(1.0), loc="src/sfpages/team_onboarding.pion@stillfail").gap(.Is(ui::Space::px(.S3)), loc="src/sfpages/team_onboarding.pion@stillfail").lines_up(.Is(Some(.Start)), loc="src/sfpages/team_onboarding.pion@stillfail") |> ignore
         match k {
           1 => team_onboarding_step_a(body, src, core, w, st)
