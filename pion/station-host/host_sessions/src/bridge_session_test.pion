@@ -373,3 +373,217 @@ test "tools lost: a DeepSeek Harness that cannot mount the station's tools is sa
   debug_assert(text == "⚠️ " + want && !text.contains("dsh could not"), text)
   debug_assert(station_drivers::is_non_session_open_error(msg), "its conversation kept")
 }
+
+fn bs_copilot_setup(name : String) -> (String, SessionEngine, sql_db::Db) {
+  let home = scratch("copilot-steer-home-" + name)
+  debug_assert(station_sys::mkdir_p(home), "home")
+  let cfg = "{\"language\":\"en\",\"profiles\":[{\"id\":\"cp\",\"name\":\"Copilot\",\"runtime\":\"copilot\",\"home\":\"" + home + "\",\"enabled\":true,\"access\":{\"kind\":\"env\"},\"env\":{\"COPILOT_GITHUB_TOKEN\":\"gho_test\"}}]}"
+  let (dir, engine, db) = rpf_station("copilot-" + name, cfg)
+  let sdk = dir + "/runtimes/copilot/node_modules/@microsoft/copilot-sdk"
+  debug_assert(station_sys::mkdir_p(sdk), "sdk")
+  debug_assert(station_sys::write_file_atomic(sdk + "/package.json", "{}".to_bytes()), "sdk pkg")
+  rpf_insert_session(db, dir, "print", 2L, "cp", 0)
+  debug_assert(db.exec("UPDATE sessions SET runtime='copilot' WHERE key='print'").is_ok(), "runtime")
+  (dir, engine, db)
+}
+
+test "bridges: Copilot steer with messageId clears a waiting state once its user message arrives" (w : World) {
+  station_sys::set_world(w)
+  let kind = station_drivers::RuntimeKind::Copilot
+  let (dir, engine, db) = bs_copilot_setup("echo")
+  let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+  let launched : Channel[String] = Channel::new(8)
+  let owner = ctm_owner(dir, launches)
+  scope(w, fn(s : Scope) -> Unit {
+    bpr_launcher(s, launches, launched)
+    r2_seed_turn(db, "print", "t-1", "cp", "message", 1L)
+    owner.failover.turn_ends.calls = 6L
+    match start_runner(w, s, engine, db, owner, ctm_row(db, "print"), "print", "t-1", user_line("begin"), false) { Err(e) => panic(e); Ok(_) => () }
+    let run = owner.active["print"]
+    debug_assert(run.queue.enabled, "copilot steer queue enabled")
+    run.opening = false
+    run.thread_id = 2L
+    debug_assert(db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(2,2,'message','2.1','person','lin@example.com','one more thing',2);INSERT INTO deliveries(thread,n,session) VALUES(2,2,'print')").is_ok(), "message")
+    match deliver_pending(w, s, engine, db, owner) { Err(e) => panic(e); Ok(_) => () }
+    let batch = match run.input.try_recv() { Ok(Some(l)) => l; _ => panic("no message for the running turn") }
+    let given : Array[String] = []
+    let io = bs_io(given, fn(line : String) -> Array[String] {
+      match bs_op(line) {
+        "open" => [bs_open(kind, "s-1")]
+        "prompt" => ["{\"ev\":\"message\",\"message\":{\"type\":\"assistant\",\"message\":{\"content\":[]}}}"]
+        "steer" => [
+          "{\"id\":\"" + bs_id(line) + "\",\"delivered\":true,\"messageId\":\"m-1\"}",
+          "{\"ev\":\"message\",\"message\":{\"type\":\"user\",\"messageId\":\"m-1\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"one more thing\"}]}}}",
+          bs_end(kind),
+        ]
+        _ => []
+      }
+    })
+    let input = RunnerInput::{ ..warm_input(""), key: "print", turn: "t-1" }
+    debug_assert(input.inbox.send(batch), "queued")
+    debug_assert(bs_turn(kind, io, bs_spec(kind, ""), input).is_ok(), "ended")
+    let receipts : Array[(Int, BatchReceipt)] = []
+    for r in rdl_drain_requests(input.sessions) {
+      match r { SteerReceipt(_, _, seq, receipt) => receipts.push((seq, receipt)); _ => () }
+    }
+    debug_assert(receipts.length() == 2, "expected Took then Echo, got " + receipts.length().to_string())
+    // 1. Bridge answers delivered+messageId (Took): steer is queued, not yet read.
+    debug_assert(batch_receipt(db, owner, "print", "t-1", receipts[0].0, receipts[0].1, 5L).is_ok(), "took")
+    let waits_before = int_column(ma_row(db, "SELECT COUNT(*) AS n FROM deliveries WHERE session='print' AND delivered_at IS NULL"), "n")
+    debug_assert(waits_before == 1L, "not delivered before user.message echo")
+    // 2. Model calls chat_state(waiting) BEFORE reading the steered message.
+    owner.called(run.queue)
+    let state_said = db.tx(fn(t : sql_db::Db) -> Result[SaidState, sql_db::SqlError] {
+      says_state_in_tx(t, "print", "t-1", [base_codec::json_str("waiting"), sql_db::int64_to_json(15L), base_codec::json_str("waiting for job"), base_codec::json_null(), base_codec::json_null(), base_codec::json_null(), base_codec::json_null(), base_codec::json_null()], run.queue.asked)
+    })
+    debug_assert(match state_said { Ok(SaidState::Stands(8L, _)) => true; _ => false }, "waiting stands before echo")
+    // 3. Runtime emits user.message with messageId (Echo): read_seq=9 > state_seq=8 clears declared.
+    debug_assert(batch_receipt(db, owner, "print", "t-1", receipts[1].0, receipts[1].1, 6L).is_ok(), "echo")
+    let waits_after = int_column(ma_row(db, "SELECT COUNT(*) AS n FROM deliveries WHERE session='print' AND delivered_at IS NULL"), "n")
+    debug_assert(waits_after == 0L, "delivered once echoed")
+    let turn_row = ma_row(db, "SELECT declared, read_seq, state_seq FROM turns WHERE id='t-1'")
+    debug_assert(sql_db::row_val(turn_row, "declared") is Null, "prior waiting state cleared after echo")
+    debug_assert(int_column(turn_row, "read_seq") == 9L && int_column(turn_row, "state_seq") == 8L, "read_seq=9 > state_seq=8")
+    launches.close()
+  })
+  engine.close()
+}
+
+test "bridges: Copilot steer handles early user.message echo and unread turn end" (w : World) {
+  station_sys::set_world(w)
+  let kind = station_drivers::RuntimeKind::Copilot
+  for early in [true, false] {
+    let tag = if early { "early" } else { "unread" }
+    let (dir, engine, db) = bs_copilot_setup(tag)
+    let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+    let launched : Channel[String] = Channel::new(8)
+    let owner = ctm_owner(dir, launches)
+    scope(w, fn(s : Scope) -> Unit {
+      bpr_launcher(s, launches, launched)
+      r2_seed_turn(db, "print", "t-1", "cp", "message", 1L)
+      match start_runner(w, s, engine, db, owner, ctm_row(db, "print"), "print", "t-1", user_line("begin"), false) { Err(e) => panic(e); Ok(_) => () }
+      let run = owner.active["print"]
+      run.opening = false
+      run.thread_id = 2L
+      debug_assert(db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(2,2,'message','2.1','person','lin@example.com','one more thing',2);INSERT INTO deliveries(thread,n,session) VALUES(2,2,'print')").is_ok(), "message")
+      match deliver_pending(w, s, engine, db, owner) { Err(e) => panic(e); Ok(_) => () }
+      let batch = match run.input.try_recv() { Ok(Some(l)) => l; _ => panic("no message") }
+      let io = bs_io([], fn(line : String) -> Array[String] {
+        match bs_op(line) {
+          "open" => [bs_open(kind, "s-1")]
+          "prompt" => ["{\"ev\":\"message\",\"message\":{\"type\":\"assistant\",\"message\":{\"content\":[]}}}"]
+          "steer" => if early {
+            [
+              "{\"ev\":\"message\",\"message\":{\"type\":\"user\",\"messageId\":\"m-2\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"one more thing\"}]}}}",
+              "{\"id\":\"" + bs_id(line) + "\",\"delivered\":true,\"messageId\":\"m-2\"}",
+              bs_end(kind),
+            ]
+          } else {
+            [
+              "{\"id\":\"" + bs_id(line) + "\",\"delivered\":true,\"messageId\":\"m-3\"}",
+              bs_end(kind),
+            ]
+          }
+          _ => []
+        }
+      })
+      let input = RunnerInput::{ ..warm_input(""), key: "print", turn: "t-1" }
+      debug_assert(input.inbox.send(batch), "queued")
+      debug_assert(bs_turn(kind, io, bs_spec(kind, ""), input).is_ok(), "ended")
+      for r in rdl_drain_requests(input.sessions) {
+        match r { SteerReceipt(k, t, seq, receipt) => { let _ = batch_receipt(db, owner, k, t, seq, receipt, 5L) }; _ => () }
+      }
+      let waits = int_column(ma_row(db, "SELECT COUNT(*) AS n FROM deliveries WHERE session='print' AND delivered_at IS NULL"), "n")
+      debug_assert(waits == (if early { 0L } else { 1L }), tag + ": waits=" + waits.to_string())
+      launches.close()
+    })
+    engine.close()
+  }
+}
+
+test "bridges: Copilot clientTurnId early echo confirms before chat_state(waiting) and late RPC reply" (w : World) {
+  station_sys::set_world(w)
+  let (dir, engine, db) = bs_copilot_setup("client-turn-id")
+  let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+  let launched : Channel[String] = Channel::new(8)
+  let owner = ctm_owner(dir, launches)
+  scope(w, fn(s : Scope) -> Unit {
+    bpr_launcher(s, launches, launched)
+    r2_seed_turn(db, "print", "t-1", "cp", "message", 1L)
+    owner.failover.turn_ends.calls = 6L
+    match start_runner(w, s, engine, db, owner, ctm_row(db, "print"), "print", "t-1", user_line("begin"), false) { Err(e) => panic(e); Ok(_) => () }
+    let run = owner.active["print"]
+    run.opening = false
+    run.thread_id = 2L
+    debug_assert(db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(2,2,'message','2.1','person','lin@example.com','early echo',2);INSERT INTO deliveries(thread,n,session) VALUES(2,2,'print')").is_ok(), "message")
+    match deliver_pending(w, s, engine, db, owner) { Err(e) => panic(e); Ok(_) => () }
+    let _ = match run.input.try_recv() { Ok(Some(l)) => l; _ => panic("no message") }
+    let input = RunnerInput::{ ..warm_input(""), key: "print", turn: "t-1" }
+    let steers = BridgeSteers::new()
+    steers.asked.set("st-1", BridgeAsked::{ seq: 1, text: "", adopted: false })
+    // 1. user.message arrives BEFORE the steer RPC reply, carrying clientTurnId == "st-1".
+    debug_assert(steers.heard("{\"ev\":\"message\",\"message\":{\"type\":\"user\",\"messageId\":\"m-early\",\"clientTurnId\":\"st-1\"}}", input).is_ok(), "heard early")
+    for r in rdl_drain_requests(input.sessions) {
+      match r { SteerReceipt(k, t, seq, receipt) => debug_assert(batch_receipt(db, owner, k, t, seq, receipt, 5L).is_ok(), "early receipt"); _ => () }
+    }
+    let waits = int_column(ma_row(db, "SELECT COUNT(*) AS n FROM deliveries WHERE session='print' AND delivered_at IS NULL"), "n")
+    debug_assert(waits == 0L, "delivered on clientTurnId echo before RPC reply")
+    // 2. Model calls chat_state(waiting) AFTER reading the message.
+    owner.called(run.queue)
+    let state_said = db.tx(fn(t : sql_db::Db) -> Result[SaidState, sql_db::SqlError] {
+      says_state_in_tx(t, "print", "t-1", [base_codec::json_str("waiting"), sql_db::int64_to_json(15L), base_codec::json_str("waiting"), base_codec::json_null(), base_codec::json_null(), base_codec::json_null(), base_codec::json_null(), base_codec::json_null()], run.queue.asked)
+    })
+    debug_assert(match state_said { Ok(SaidState::Stands(8L, _)) => true; _ => false }, "waiting stands")
+    // 3. Late steer RPC reply arrives AFTER chat_state(waiting): must NOT emit another receipt or wipe waiting!
+    debug_assert(steers.answered("{\"id\":\"st-1\",\"delivered\":true,\"messageId\":\"m-early\"}", input, is_copilot=true).is_ok(), "late reply consumed")
+    debug_assert(rdl_drain_requests(input.sessions).length() == 0, "no duplicate receipt on late RPC reply")
+    let turn_row = ma_row(db, "SELECT declared FROM turns WHERE id='t-1'")
+    debug_assert(text_column(turn_row, "declared") == "waiting", "waiting preserved after late RPC reply")
+    debug_assert(steers.asked.length() == 0 && steers.waiting.length() == 0 && steers.seen.length() == 0, "clean state")
+    launches.close()
+  })
+  engine.close()
+}
+
+test "bridges: Copilot legacy no-messageId fallback confirms only its own batch, not earlier pending steers" (w : World) {
+  station_sys::set_world(w)
+  let (dir, engine, db) = bs_copilot_setup("legacy-single")
+  let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+  let launched : Channel[String] = Channel::new(8)
+  let owner = ctm_owner(dir, launches)
+  scope(w, fn(s : Scope) -> Unit {
+    bpr_launcher(s, launches, launched)
+    r2_seed_turn(db, "print", "t-1", "cp", "message", 1L)
+    match start_runner(w, s, engine, db, owner, ctm_row(db, "print"), "print", "t-1", user_line("begin"), false) { Err(e) => panic(e); Ok(_) => () }
+    let run = owner.active["print"]
+    run.opening = false
+    run.thread_id = 2L
+    // Deliver steer 1 (with messageId, waiting for echo).
+    debug_assert(db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(2,2,'message','2.1','person','lin@example.com','first',2);INSERT INTO deliveries(thread,n,session) VALUES(2,2,'print')").is_ok(), "msg1")
+    match deliver_pending(w, s, engine, db, owner) { Err(e) => panic(e); Ok(_) => () }
+    let _ = match run.input.try_recv() { Ok(Some(l)) => l; _ => panic("no msg1") }
+    let input = RunnerInput::{ ..warm_input(""), key: "print", turn: "t-1" }
+    let steers = BridgeSteers::new()
+    steers.asked.set("st-1", BridgeAsked::{ seq: 1, text: "", adopted: false })
+    debug_assert(steers.answered("{\"id\":\"st-1\",\"delivered\":true,\"messageId\":\"m-1\"}", input, is_copilot=true).is_ok(), "st-1 answered")
+    for r in rdl_drain_requests(input.sessions) {
+      match r { SteerReceipt(k, t, seq, receipt) => debug_assert(batch_receipt(db, owner, k, t, seq, receipt, 5L).is_ok(), "st-1 wrote"); _ => () }
+    }
+    // Deliver steer 2 (legacy no-messageId response).
+    debug_assert(db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(2,3,'message','3.1','person','lin@example.com','second',3);INSERT INTO deliveries(thread,n,session) VALUES(2,3,'print')").is_ok(), "msg2")
+    match deliver_pending(w, s, engine, db, owner) { Err(e) => panic(e); Ok(_) => () }
+    let _ = match run.input.try_recv() { Ok(Some(l)) => l; _ => panic("no msg2") }
+    steers.asked.set("st-2", BridgeAsked::{ seq: 2, text: "", adopted: false })
+    debug_assert(steers.answered("{\"id\":\"st-2\",\"delivered\":true}", input, is_copilot=true).is_ok(), "st-2 legacy answered")
+    for r in rdl_drain_requests(input.sessions) {
+      match r { SteerReceipt(k, t, seq, receipt) => debug_assert(batch_receipt(db, owner, k, t, seq, receipt, 6L).is_ok(), "st-2 legacy receipt"); _ => () }
+    }
+    // Msg 2 (seq 2) is delivered, but Msg 1 (seq 1) MUST still be pending waiting for its echo!
+    let d1 = ma_row(db, "SELECT delivered_at FROM deliveries WHERE session='print' AND n=2")
+    let d2 = ma_row(db, "SELECT delivered_at FROM deliveries WHERE session='print' AND n=3")
+    debug_assert(sql_db::row_val(d1, "delivered_at") is Null, "earlier steer 1 must NOT be acknowledged by steer 2 fallback")
+    debug_assert(!(sql_db::row_val(d2, "delivered_at") is Null), "steer 2 itself is delivered")
+    launches.close()
+  })
+  engine.close()
+}
