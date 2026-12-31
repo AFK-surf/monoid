@@ -143,6 +143,17 @@ fn start(ctx : sdk::Ctx) -> proto::InvokeResult {
     Ok(u) => u
     Err(e) => return sdk::fail("bad_config", e)
   }
+  // Clear in-memory poll/emit state when restarted on the same resident instance; keep `attempts` for backoff.
+  POLL.pending_save = false
+  POLL.pending_save_mode = ""
+  POLL.connected = false
+  POLL.pending_events = []
+  POLL.event_idx = 0
+  POLL.inflight_ids = []
+  POLL.retry_text_only = []
+  POLL.emit_connected_pending = false
+  POLL.next_cursor = ""
+  POLL.chain_batches = 0
   let fx = sdk::effects()
   // Issue kv_get first (id=1L) so resume("start_state") always reads the persisted wx:state.
   let _ = fx.kv_get(KEY_STATE)

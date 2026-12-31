@@ -38,13 +38,23 @@
 //     cancel and drain runs cleanly within budget; non-cancel abnormal exit schedules stepped backoff restart.
 //
 // Remaining known non-blocking gaps:
-// - Outbound single-file upload + send shares a 30s Wasm upload timeout and 45s `post_v2_owned` wait cap;
-//   very large files on slow networks may hit that bound before completion.
-// - Proxy scope: `builtin_wx_net` routes via `plugin_way_out` (`agentEnv` proxy policy) rather than per-connect proxy config.
+// - Outbound files: upload and `sendmessage` share one 30s budget (`CONNECT_OP_MS`); native allows the upload 3 tries
+//   of 30s and `sendmessage` 15s. `post_v2_owned`'s 45s limits only the time in the queue: once a send has started, the
+//   caller waits for its result. Large files on slow networks may fail.
+// - Proxy scope: `builtin_wx_net` routes via `plugin_way_out` (`agentEnv` proxy policy) rather than per-connect
+//   proxy config; `weixin_notify` and `weixin_media` use `http_request_fd` (env proxy).
 // - Typing ticket caching: `connect_weixin` fetches `typing_ticket` via `/ilink/bot/getconfig` on each typing call
 //   instead of sharing native `WEIXIN_TYPINGS`'s 5-minute ticket cache.
-// - Double Markdown filtering: `weixin_plugin_post_outcome` splits with `station_connects::weixin_split_text`
-//   (filters Markdown) and `connect_weixin`'s `post` calls `wx_split_text` (filters Markdown again; idempotent).
+// - Double Markdown filtering: `weixin_plugin_post_outcome` filters and splits, then the plugin's `wx_split_text` filters
+//   again, and the second pass changes text: inside a four-backtick block that holds a three-backtick example, `#####` and
+//   image marks are removed; when a long code block is cut into two messages, the second one's first line loses its indent.
+// - Stop notification timeout: built-in mode sends `notifystop` with `timeout_ms=1000` (vs native 5000ms) so a
+//   slow or unreachable iLink endpoint does not exceed move-pause `STOP_BUDGET_MS` (2000ms).
+// - Start notice: `notifystart` waits 1500ms (native 8000ms) and is not retried.
+// - Typing after a rebind: native checks the thread's binding, the plugin path does not, so an older chat's typing goes
+//   to the new account.
+// - Toggle: only `0`, `false` and `FALSE` turn the plugin off; `off`, `no` and `False` leave it on.
+// - English-only status errors: the failed-to-start and unexpected-disconnect messages (`report_err`).
 
 import "base_codec"
 import "crypto"
@@ -328,7 +338,7 @@ pub fn run_builtin_weixin_driver(
   match notify_base {
     Ok(u) if !host_runtime::cancelled(stop) => {
       let start_fd = host_runtime::subscribe(stop)
-      if !host_runtime::cancelled(stop) { host_connects::weixin_notify(cfg, u, true, start_fd) }
+      if !host_runtime::cancelled(stop) { host_connects::weixin_notify(cfg, u, true, start_fd, timeout_ms=1500) }
       if start_fd >= 0 { host_runtime::unsubscribe(w, stop, start_fd) }
     }
     _ => ()
@@ -352,7 +362,7 @@ pub fn run_builtin_weixin_driver(
     driver.run(inbox, stop, drained)
   }
   match notify_base {
-    Ok(u) => host_connects::weixin_notify(cfg, u, false, -1)
+    Ok(u) => host_connects::weixin_notify(cfg, u, false, -1, timeout_ms=1000)
     _ => ()
   }
   if !host_runtime::cancelled(stop) {
