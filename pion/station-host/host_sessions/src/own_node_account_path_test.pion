@@ -34,11 +34,12 @@ test "fb290: account_child_env enriches PATH with own node bins, stays no-op wit
   debug_assert(station_sys::mkdir_p(data + "/homes/pi"), "mkdir pi home")
   debug_assert(station_sys::write_file_atomic(bare_data + "/config.json", "{\"profiles\":[]}".to_bytes()), "bare config")
 
-  // Without <data>/node/, account_child_env is a strict no-op on env_set.
+  // Without <data>/node/, account_child_env leaves PATH untouched (while still setting loopback NO_PROXY).
   let bare_set : Map[String, String] = Map::new()
   let bare_unset : Array[String] = []
   debug_assert(account_child_env(w, bare_data, "", bare_set, bare_unset, station_env=[("PATH", min_sys)], os=os, arch=arch) is Ok(_), "bare ok")
-  debug_assert(bare_set.length() == 0, "no own node bins: env_set stays empty")
+  debug_assert(bare_set.get("PATH").is_none(), "no own node bins: PATH stays unset")
+  debug_assert(bare_set.get("NO_PROXY") == Some("localhost,127.0.0.1,::1"), "no own node bins: loopback NO_PROXY set")
 
   // With <data>/node/node-v*/bin + global/bin, account_child_env appends them behind existing PATH.
   let (own_bin, global_bin) = fb290_make_own_node(data, os, arch)

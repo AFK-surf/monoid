@@ -377,6 +377,7 @@ pub fn build_claude_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
       clean_env(opts.station_env, opts.agent_env, claude_scrubbed()),
       expand_route(profile_env(opts.profile, RuntimeKind::Claude, opts.sep), opts.route),
     ),
+    case_insensitive=env_is_case_insensitive(opts.os_name),
   )
   if opt_str_is_some(kf) {
     env = env_set(env, "CLAUDE_CODE_API_KEY_HELPER_TTL_MS", "60000")
@@ -626,6 +627,7 @@ pub fn build_codex_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String
       clean_env(opts.station_env, opts.agent_env, codex_scrubbed()),
       expand_route(profile_env(opts.profile, RuntimeKind::Codex, opts.sep), opts.route),
     ),
+    case_insensitive=env_is_case_insensitive(opts.os_name),
   )
   env = env_set(env, "CODEX_HOME", opts.profile.home)
   env = with_ca_bundle(env, opts.has_path)
@@ -990,6 +992,7 @@ pub fn build_agy_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] 
       clean_env(opts.station_env, opts.agent_env, agy_scrubbed()),
       expand_route(profile_env(opts.profile, RuntimeKind::Agy, opts.sep), opts.route),
     ),
+    case_insensitive=env_is_case_insensitive(opts.os_name),
   )
   // The most context it runs with (sessions/context-cap.ts), where it compacts, over the profile's (agy.ts `agyEnv`).
   match opts.context {
@@ -1085,6 +1088,7 @@ pub fn build_cursor_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
       clean_env(opts.station_env, opts.agent_env, cursor_scrubbed()),
       expand_route(profile_env(opts.profile, RuntimeKind::Cursor, opts.sep), opts.route),
     ),
+    case_insensitive=env_is_case_insensitive(opts.os_name),
   )
   match opts.cursor_key {
     Some(k) => env = env_set_default(env, "CURSOR_API_KEY", k)
@@ -1168,7 +1172,7 @@ pub fn copilot_rules(instructions : String) -> String {
 
 pub fn copilot_clean_env(station_env : Array[(String, String)], agent_env : Array[(String, String)], profile : Profile, sep : String, route : String, sdk : String, token : Option[String], os_name : String) -> Array[(String, String)] {
   let ci = env_is_case_insensitive(os_name)
-  let mut env = keep_local(env_merge(clean_env(station_env, agent_env, copilot_scrubbed(), case_insensitive=ci), expand_route(profile_env(profile, RuntimeKind::Copilot, sep), route), case_insensitive=ci))
+  let mut env = keep_local(env_merge(clean_env(station_env, agent_env, copilot_scrubbed(), case_insensitive=ci), expand_route(profile_env(profile, RuntimeKind::Copilot, sep), route), case_insensitive=ci), case_insensitive=ci)
   env = env_delete(env, "COPILOT_GITHUB_TOKEN", case_insensitive=ci)
   env = env_delete(env, "COPILOT_API_URL", case_insensitive=ci)
   env = env_delete(env, "GITHUB_COPILOT_API_TOKEN", case_insensitive=ci)
@@ -1544,6 +1548,7 @@ pub fn build_pi_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
       clean_env(opts.station_env, opts.agent_env, pi_scrubbed()),
       expand_route(profile_env(opts.profile, RuntimeKind::Pi, opts.sep), opts.route),
     ),
+    case_insensitive=env_is_case_insensitive(opts.os_name),
   )
   env = env_set(env, "PI_CODING_AGENT_DIR", dir)
   env = env_set(env, "PI_TELEMETRY", "0")
@@ -1831,6 +1836,7 @@ pub fn build_dsh_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] 
       clean_env(opts.station_env, opts.agent_env, dsh_scrubbed()),
       expand_route(profile_env(opts.profile, RuntimeKind::Dsh, opts.sep), opts.route),
     ),
+    case_insensitive=env_is_case_insensitive(opts.os_name),
   )
   env = env_set(env, "DSH_HOME", opts.profile.home)
   env = env_set(env, "DSH_AGENTS_HOME", nodepath::join(opts.sep, [opts.profile.home, "agents"]))
@@ -1949,6 +1955,7 @@ pub fn build_devin_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String
       clean_env(opts.station_env, opts.agent_env, devin_scrubbed()),
       expand_route(profile_env(opts.profile, RuntimeKind::Devin, opts.sep), opts.route),
     ),
+    case_insensitive=env_is_case_insensitive(opts.os_name),
   )
   env = env_set(env, "DEVIN_SESSIONS_DIR", nodepath::join(opts.sep, [dhome, "sessions", "store"]))
   env = env_set(env, "STILLFAIL_PEER_HTTP", peer_http_base(opts.mcp_url))
@@ -2045,6 +2052,7 @@ pub fn build_grok_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String]
       clean_env(opts.station_env, opts.agent_env, grok_scrubbed()),
       expand_route(profile_env(opts.profile, RuntimeKind::Grok, opts.sep), opts.route),
     ),
+    case_insensitive=env_is_case_insensitive(opts.os_name),
   )
   env = env_set(env, "GROK_HOME", nodepath::join(opts.sep, [opts.profile.home, "grok"]))
   // (one on the machine's login: its own sessions and settings, the login where a terminal's Grok Build keeps it)
@@ -2237,7 +2245,7 @@ pub fn build_hermes_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
       inherited = env_set(inherited, k, v)
     }
   }
-  let mut env = keep_local(env_merge(inherited, expand_route(profile_env(opts.profile, RuntimeKind::Hermes, opts.sep), opts.route)))
+  let mut env = keep_local(env_merge(inherited, expand_route(profile_env(opts.profile, RuntimeKind::Hermes, opts.sep), opts.route)), case_insensitive=env_is_case_insensitive(opts.os_name))
   let fallback_home = nodepath::join(opts.sep, [opts.profile.home, "hermes"])
   let configured = match configured_hermes_home(env_get(env, "HERMES_HOME"), fallback_home, opts.home_dir, opts.sep) {
     Ok(h) => h

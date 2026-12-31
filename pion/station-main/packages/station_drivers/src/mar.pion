@@ -54,7 +54,7 @@ pub fn mar_env(env : Array[(String, String)]) -> Array[(String, String)] {
 }
 
 pub fn build_mar_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
-  let mut env = apply_git_identity_env(clean_env(opts.station_env, opts.agent_env, mar_scrubbed()),opts.git_identity)
+  let mut env = apply_git_identity_env(clean_env(opts.station_env, opts.agent_env, mar_scrubbed(), case_insensitive=env_is_case_insensitive(opts.os_name)),opts.git_identity)
   if opts.tmp_dir is Some(dir) { env = env_set(env,"TMPDIR",dir) }
   Ok(DriverLaunchSpec::{
     runtime: RuntimeKind::Mar,
