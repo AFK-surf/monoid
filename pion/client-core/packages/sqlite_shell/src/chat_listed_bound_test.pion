@@ -287,12 +287,36 @@ test "listed bound: differential parity across small scan, led-dense point looku
   small_db.verified_tables.set("chat_counts", true)
   dense_db.verified_tables.set("chat_counts", true)
 
-  // Without chat_summary_plain
+  // Without chat_summary_plain: matched keys are identical and dense matches small. With the index ready, led=0/NULL
+  // rows return Some(raw_json) to avoid reading c.made after c.json; without it they fall back to summary_plain("c.").
   small_db.verified_tables.remove("chat_summary_plain")
   dense_db.verified_tables.remove("chat_summary_plain")
   let (spm, sps) = clb_assert_mode(sh_small, small_db, edge, 2, true, true, "small no plain")
   let (dpm, dps) = clb_assert_split(sh_dense, dense_db, edge, 3, 1, true, true, "dense mixed no plain")
-  cor_must(spm == base_m && sps == base_s && dpm == base_m && dps == base_s, "no chat_summary_plain parity")
+  cor_must(spm == base_m && dpm == base_m && sps == dps, "no chat_summary_plain match & dense parity")
+  let no_plain_rows = cor_ok(store::chat_opened_summary_active(small_db, edge))
+  let led_by_id : Map[String, Bool] = Map::new()
+  for r in cor_ok(small_db.all("SELECT station, id, coalesce(led, 0) = 1 FROM chat WHERE archived = 0")) {
+    led_by_id.set(sql::col_text(r, 0) + "\u{1}" + sql::col_text(r, 1), sql::col_int(r, 2) == 1)
+  }
+  let mut saw_unled_raw = false
+  for t in edge {
+    let lk = store::listed_target_key(t.0, t.1)
+    match (edge_got.get(lk), no_plain_rows.get(lk), edge_exp.get(t.0 + "\u{1}" + t.1)) {
+      (Some(g_with), Some(g_no), Some(exp)) => {
+        cor_must(g_with.id == g_no.id && g_with.id == exp.id, "no chat_summary_plain winner " + lk)
+        if led_by_id.get(t.0 + "\u{1}" + g_with.id) == Some(true) {
+          cor_must(g_with.record == g_no.record, "no chat_summary_plain led=1 parity " + lk)
+        } else {
+          cor_must(g_with.record == exp.json && (g_no.record.is_none() || g_no.record == exp.json), "chat_summary_plain led=0/NULL raw json " + lk)
+          if g_no.record.is_none() && g_with.record == exp.json { saw_unled_raw = true }
+        }
+      }
+      (None, None, _) => ()
+      _ => panic("no chat_summary_plain presence mismatch " + lk)
+    }
+  }
+  cor_must(saw_unled_raw, "expected at least one led=0 plain row returning raw json with index")
   small_db.verified_tables.set("chat_summary_plain", true)
   dense_db.verified_tables.set("chat_summary_plain", true)
 

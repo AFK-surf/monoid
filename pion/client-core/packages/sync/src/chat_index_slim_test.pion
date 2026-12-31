@@ -291,7 +291,8 @@ test "opened children are read of the older chat_listed till chat_listed_id is m
   cis_must(old_q.contains("INDEXED BY chat_listed WHERE") && old_q.contains("SELECT o.ord FROM chat AS o INDEXED BY chat_named_id") && !old_q.contains("INDEXED BY chat_session"), old_q)
   let plan = cis_plan(up.db, old_q, [base_codec::json_str("{\"ws/a\":[\"c0\"]}"), base_codec::json_str(CIS_STATIONS)])
   cis_must(plan.contains("SEARCH c USING INDEX chat_listed (station=? AND archived=?)") && !plan.contains("SCAN c"), plan)
-  // Without `chat_summary_plain` each row is read, its `ord` with it.
+  // Without `chat_summary_plain` each row is read, its `ord` with it; led=0 plain rows fall back to `-` while the
+  // indexed path returns raw JSON to avoid reading `c.made` after `c.json`.
   up.db.verified_tables.remove("chat_summary_plain")
   let (row_q, by_row) = cis_children(up, s, names)
   cis_must(row_q.contains("c.session, c.ord,") && row_q.contains("INDEXED BY chat_listed WHERE"), row_q)
@@ -318,7 +319,30 @@ test "opened children are read of the older chat_listed till chat_listed_id is m
   let both = cis_open(rt, s)
   let (both_q, both_rows) = cis_children(both, s, names)
   cis_must(both.db.verified_tables.contains("chat_listed") && both_q.contains("INDEXED BY chat_listed_id WHERE"), both_q)
-  for other in [by_row, none, bare_rows, now, both_rows] { cis_must(old == other, "alike: " + old + "\n---\n" + other) }
+  for other in [none, bare_rows, now, both_rows] { cis_must(old == other, "alike: " + old + "\n---\n" + other) }
+  let old_lines = old.split("\n")
+  let row_lines = by_row.split("\n")
+  cis_must(old_lines.length() == row_lines.length(), "by_row line count")
+  let mut saw_plain_fallback = false
+  let unled_plain : Map[String, String] = Map::new()
+  for r in mt_rows(both.db, "SELECT id, json FROM chat WHERE archived = 0 AND coalesce(led, 0) = 0 AND state IS NULL") {
+    unled_plain.set(sql::col_text(r, 0), sql::col_text(r, 1))
+  }
+  for i in 0..<old_lines.length() {
+    let ol = old_lines[i]
+    let rl = row_lines[i]
+    if ol == rl { continue }
+    let eq = ol.index_of("=")
+    cis_must(eq >= 0, "by_row mismatch without record: " + ol + " vs " + rl)
+    let prefix = ol.slice(0, eq + 1)
+    let colon = ol.index_of(":")
+    let id = ol.slice(colon + 1, eq)
+    let tail = if ol.ends_with(" listed") { " listed" } else { "" }
+    let old_rec = ol.slice(eq + 1, ol.length() - tail.length())
+    cis_must(rl == prefix + "-" + tail && unled_plain.get(id) == Some(old_rec), "by_row fallback mismatch: " + ol + " vs " + rl)
+    saw_plain_fallback = true
+  }
+  cis_must(saw_plain_fallback, "expected at least one led=0 plain fallback row")
   s.dispose()
 }
 

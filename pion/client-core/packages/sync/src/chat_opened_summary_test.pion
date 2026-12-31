@@ -177,7 +177,7 @@ test "opened summary: column decisions agree with full records" {
   ] {
     let doc = if row.2 == "array" { "[]" } else { ("{'agents':[" + row.1 + "]" + row.2 + "}").replace("'", "\"") }
     om_run(c.db, "UPDATE chat SET json='" + doc + "' WHERE id='sub-2'")
-    om_run(c.db, "UPDATE chat SET (state,waiting,made)=(" + row.0 + ") WHERE id='sub-2'")
+    om_run(c.db, "UPDATE chat SET (state,waiting,made,led)=(" + row.0 + ",1) WHERE id='sub-2'")
     let pairs = [(CO_ST, "sub-2")]
     let key = CO_ST + "\u{1}sub-2"
     let lk = store::listed_target_key(CO_ST, "sub-2")
@@ -594,4 +594,71 @@ test "chatSubchats: one child told of makes one item again, the rest stay the ve
   // The list is compared with what was sent by reference first: an item made again is walked field by field.
   om_must(after.items.length() == 40 && kept == 39, "kept by reference: " + kept.to_string() + " of " + after.items.length().to_string())
   s.dispose()
+}
+
+test "opened summary: led=0 and NULL plain rows stay end-to-end equivalent with and without chat_summary_plain" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = co_open(rt, sh, "summary-unled-plain", 0)
+  let raw = [pack_child(2, led=true), pack_child(3, led=true)]
+  let parent = co_parent("parent-0", 7, raw)
+  let _ = pcb_ok(c.events.apply_snapshot(base_codec::json_arr([parent])))
+  let _ = c.db.flush_soon()
+  let plain_doc = "{\"id\":\"sub-2\",\"title\":\"Plain\",\"agents\":[]}"
+  let plain_doc_3 = plain_doc.replace("sub-2", "sub-3")
+  om_run(c.db, "UPDATE chat SET json='" + plain_doc + "' WHERE station='ws/a' AND id='sub-2'")
+  om_run(c.db, "UPDATE chat SET state=NULL, waiting=0, made=8, led=0 WHERE station='ws/a' AND id='sub-2'")
+  om_run(c.db, "UPDATE chat SET json='" + plain_doc_3 + "' WHERE station='ws/a' AND id='sub-3'")
+  om_run(c.db, "UPDATE chat SET state=NULL, waiting=0, made=8, led=NULL WHERE station='ws/a' AND id='sub-3'")
+  let pairs = [(CO_ST, "sub-2"), (CO_ST, "sub-3")]
+  let k2 = store::listed_target_key(CO_ST, "sub-2")
+  let k3 = store::listed_target_key(CO_ST, "sub-3")
+
+  let with_idx = pcb_ok(store::chat_opened_summary_active(c.db, pairs))
+  om_must(with_idx.get(k2) is Some(h2) && h2.record == Some(plain_doc), "led=0 returns raw json with index")
+  om_must(with_idx.get(k3) is Some(h3) && h3.record == Some(plain_doc.replace("sub-2", "sub-3")), "led=NULL returns raw json with index")
+  match base_codec::json_parse(plain_doc) {
+    base_codec::JsonParseResult::Ok(parsed) => om_must(present::opened_row_summary_tone(parsed) == Some(""), "plain tone empty")
+    _ => panic("bad plain json")
+  }
+  let view_with = st_view_json(c.with_opened_summary(st_view_of(base_codec::json_obj([])), CO_ST, parent, c.lang, None))
+
+  c.db.verified_tables.remove("chat_summary_plain")
+  let no_idx = pcb_ok(store::chat_opened_summary_active(c.db, pairs))
+  om_must(no_idx.get(k2) is Some(n2) && n2.record.is_none(), "led=0 fallback returns None without index")
+  om_must(no_idx.get(k3) is Some(n3) && n3.record.is_none(), "led=NULL fallback returns None without index")
+  let view_without = st_view_json(c.with_opened_summary(st_view_of(base_codec::json_obj([])), CO_ST, parent, c.lang, None))
+  c.db.verified_tables.set("chat_summary_plain", true)
+
+  om_must(
+    protocol::json_equal(
+      base_codec::json_get(view_with, "openedSummary").unwrap_or(base_codec::Json::Null),
+      base_codec::json_get(view_without, "openedSummary").unwrap_or(base_codec::Json::Null),
+    ),
+    "end-to-end openedSummary identical",
+  )
+  sh.dispose()
+}
+
+test "held_entry_max_from fallback omits entry.json and returns exact max_n" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = co_open(rt, sh, "entry-max-fallback", 0)
+  let mut pad = "0123456789abcdef"
+  for _ in 0..<9 { pad = pad + pad }
+  let big = "{\"n\":42,\"kind\":\"message\",\"authorKind\":\"agent\",\"text\":\"" + pad + "\"}"
+  let _ = pcb_ok(store::log_put(c.db, "entry", CO_ST, 7, [(1, "{\"n\":1,\"kind\":\"message\"}"), (42, big)]))
+  let _ = c.db.flush_soon()
+
+  sh.ran.clear()
+  let got = c.held_entry_max_from(CO_ST, 7, 0)
+  om_must(got == 42, "fallback max_n=" + got.to_string())
+  let mut saw_n_only = false
+  for q in sh.ran {
+    om_must(!q.contains("SELECT n, json FROM entry"), "fallback must not read entry.json: " + q)
+    if q == "SELECT n FROM entry WHERE station = ? AND thread = ? ORDER BY n DESC LIMIT 1" { saw_n_only = true }
+  }
+  om_must(saw_n_only, "fallback queries n alone")
+  om_must(c.held_entry_max_from(CO_ST, 999, 0) == 0, "empty thread returns 0")
+  sh.dispose()
 }

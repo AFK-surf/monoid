@@ -1170,13 +1170,13 @@ fn chat_summary_plain_ready(db : sql::Sql) -> Bool {
   db.verified_tables.contains("chat_summary_plain") && !db.indexes_later.contains("chat_summary_plain")
 }
 
-/// A child's record, or NULL where its summary needs none. The index answers without the row's overflow pages. What it
-/// lacks (a chat not led, or one to read) is tested on the row itself, so the answer is the same without it.
+/// A child's record, or NULL where its summary needs none. With `chat_summary_plain` ready, skip `summary_plain(c.)`
+/// on index misses so SQLite never reads `c.made` (after `c.json`) through pager cache then re-reads `c.json` directly.
 fn summary_record_sql(db : sql::Sql) -> String {
-  let held = if chat_summary_plain_ready(db) {
-    "WHEN EXISTS (SELECT 1 FROM chat AS x INDEXED BY chat_summary_plain WHERE x.station = c.station AND x.id = c.id AND x.archived = 0 AND x.led = 1 AND " + summary_plain("x.") + ") THEN NULL "
-  } else { "" }
-  "CASE " + held + "WHEN " + summary_plain("c.") + " THEN NULL ELSE c.json END"
+  if chat_summary_plain_ready(db) {
+    return "CASE WHEN EXISTS (SELECT 1 FROM chat AS x INDEXED BY chat_summary_plain WHERE x.station = c.station AND x.id = c.id AND x.archived = 0 AND x.led = 1 AND " + summary_plain("x.") + ") THEN NULL ELSE c.json END"
+  }
+  "CASE WHEN " + summary_plain("c.") + " THEN NULL ELSE c.json END"
 }
 
 /// The index a scan of the listed chats goes by: `chat_listed_id`, or while that one is still to be made the older
