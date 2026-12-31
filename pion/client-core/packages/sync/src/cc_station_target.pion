@@ -277,6 +277,47 @@ fn ClientCore::choose_effective_target(
   }
 }
 
+/// When a restricted preset (`preset_station_target(p) != All`) is active and `target` is a non-empty
+/// single station `Stations([id])`, returns `Some(id)`. Shared by `cc_choose_new`, `cc_new_chat_retained`,
+/// `cc_choose_place`, and `choose_assert_create_station`.
+fn restricted_single_id(picked : Option[(base_codec::Json, String)], target : present::StationTarget) -> Option[String] {
+  match picked {
+    Some((p, _)) if preset_binds_restricted_target(p).is_some() => match target {
+      present::StationTarget::Stations(ids) if ids.length() == 1 && ids[0].length() > 0 => Some(ids[0])
+      _ => None
+    }
+    _ => None
+  }
+}
+
+/// All currently online chat stations permitted by `target` (single, multi, label, or all).
+fn ClientCore::resolve_dispatchable(
+  self : ClientCore,
+  scope_ws : String,
+  target : present::StationTarget,
+  online : Array[base_codec::Json],
+) -> Array[base_codec::Json] {
+  match target {
+    present::StationTarget::Stations(ids) if ids.length() == 1 => {
+      if ids[0].length() == 0 {
+        let out : Array[base_codec::Json] = []
+        for s in online {
+          if choose_chat_station(s) { out.push(s) }
+        }
+        return out
+      }
+      for s in online {
+        if !choose_chat_station(s) { continue }
+        let sid = present::choose_station_id(row_text(s, "id"))
+        let sst = present::choose_station_id(row_text(s, "station"))
+        if sid == ids[0] || sst == ids[0] { return [s] }
+      }
+      []
+    }
+    _ => self.choose_target_pool(scope_ws, target, online).0
+  }
+}
+
 /// Online chat stations (non-task-only) matching `target`.
 /// Returns `(pool, is_pool_mode)`.
 fn ClientCore::choose_target_pool(
@@ -612,16 +653,25 @@ fn ClientCore::choose_assert_create_station(
     Some(Some(t)) => t
     _ => self.choose_effective_target(scope_ws, self.choose_picked_one(scope_ws), online_override=Some(online))
   }
+  let active_picked = match placed {
+    Some(p) if p.has_snapshot => match p.picked { Some(pj) => choose_picked_of(pj); None => None }
+    _ => self.choose_picked_one(scope_ws)
+  }
   let sid = present::choose_station_id(station)
-  // Fixed non-empty single station target rejects other stations unless there is no preset and the
-  // remembered station has been removed from the workspace roster (allowing fallback to the shown station).
+  // Fixed non-empty single station target:
+  // - Under a restricted preset, `sid` must match `rid` AND `rid` must currently be online/dispatchable.
+  // - Without a restricted preset, reject other stations unless there is no preset and the remembered
+  //   station has left the workspace roster (preserving offline semantics and fallback to the shown station).
   match target {
     present::StationTarget::Stations(ids) if ids.length() == 1 && ids[0].length() > 0 => {
-      if sid != ids[0] {
-        let has_preset = match placed {
-          Some(p) if p.has_snapshot => match p.picked { Some(pj) => choose_picked_of(pj).is_some(); None => false }
-          _ => self.choose_picked_one(scope_ws).is_some()
+      if restricted_single_id(active_picked, target) is Some(rid) {
+        if sid != rid || self.resolve_dispatchable(scope_ws, target, online).length() == 0 {
+          return Err(invalid_params(i18n::tr(self.lang, target_empty_error_key(target))))
         }
+        return Ok(())
+      }
+      if sid != ids[0] {
+        let has_preset = active_picked.is_some()
         let mut still_listed = false
         if !has_preset {
           for row in self.choose_listed(scope_ws) {

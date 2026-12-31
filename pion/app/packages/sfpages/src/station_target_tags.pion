@@ -259,6 +259,21 @@ fn sp_view_mode(v : Option[codec::Json]) -> String {
   if settings::flag(v, "autoStation") { "all" } else { "station" }
 }
 
+/// Initial selected station IDs for the station picker (`station_few_picker_node` and `station_many_picker_node`).
+/// Falls back to `kept` when in `"station"` mode and `station` is absent (restricted offline empty state).
+fn sp_init_selected_ids(v : Option[codec::Json]) -> Array[String] {
+  let init_mode = sp_view_mode(v)
+  if init_mode == "stations" {
+    sp_view_selected_ids(v)
+  } else if init_mode == "station" {
+    let cid = settings::text(settings::field(v, "station"), "id")
+    let fallback = if cid != "" { cid } else { settings::text(v, "kept") }
+    if fallback != "" { [fallback] } else { [] }
+  } else {
+    []
+  }
+}
+
 /// Selected station IDs from a `NewChatView` JSON (`selectedStations`).
 fn sp_view_selected_ids(v : Option[codec::Json]) -> Array[String] {
   let out : Array[String] = []

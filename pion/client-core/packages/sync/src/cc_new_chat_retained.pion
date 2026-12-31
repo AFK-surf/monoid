@@ -196,7 +196,21 @@ fn ClientCore::new_chat_stamp_of(self : ClientCore, scope_ws : String, addr : St
     }
   } else {
     match present::station_target_single(target) {
-      Some(s) if s.length() > 0 => if s != id { return None }
+      Some(s) if s.length() > 0 => {
+        if s != id { return None }
+        if restricted_single_id(picked, target).is_some() {
+          // O(1) in-memory link check; zero extra SQL scans.
+          let up = match self.link_online_of() {
+            Some(f) => !self.station_link_shown(addr, f(addr)).down
+            None => {
+              let (st, last, cause) = self.station_link_of(addr)
+              !present::link_down(st, last, cause)
+            }
+          }
+          chosen.push(base_codec::json_bool(up))
+          if !up { return None }
+        }
+      }
       Some(_) => {
         // With no choice and no automatic assignment the first online station wins.
         let up = match self.choose_online(scope_ws) { Ok((rows, _)) => rows; Err(_) => [] }

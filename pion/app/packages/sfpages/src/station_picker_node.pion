@@ -454,14 +454,7 @@ pub fn open_station_picker(src : sfbase::Source, w : sfbase::Workspace, v : Opti
   }
   let init_mode = sp_view_mode(v)
   let init_labels = sp_labels_from_json(settings::field(v, "stationLabels"))
-  let init_ids = if init_mode == "stations" {
-    sp_view_selected_ids(v)
-  } else if init_mode == "station" {
-    let cid = settings::text(settings::field(v, "station"), "id")
-    if cid != "" { [cid] } else { [] }
-  } else {
-    []
-  }
+  let init_ids = sp_init_selected_ids(v)
   let mode_sig = signals::signal(init_mode, same=fn(a, b) { a == b })
   let labels_sig = signals::signal(init_labels)
   let ids_sig = signals::signal(init_ids)

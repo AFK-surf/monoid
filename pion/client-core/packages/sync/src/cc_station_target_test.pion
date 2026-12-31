@@ -495,3 +495,131 @@ test "station target: modern whitelist label matches consistently with and witho
   ch_must(with_ov is present::StationTarget::Labels(_), "online_override sees whitelist label")
   ch_must(without_ov is present::StationTarget::Labels(_), "lightweight path matches online_override")
 }
+
+test "station target: real SQLite 2-bit mask parity without prewarming choose_online" {
+  let (core, shell) = pool_open(4)
+  let db = core.db
+  let addr1 = pcs_address(1)
+  let addr2 = pcs_address(2)
+  let addr3 = pcs_address(3)
+  let addr4 = pcs_address(4)
+  let ov_fn = fn(auto_on : Bool, wl_val : String) -> String {
+    let labels = if wl_val == "" { "{}" } else { "{\"" + views::WHITELIST_LABEL + "\":\"" + wl_val + "\"}" }
+    "{\"accountSubsets\":true,\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"p1\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"]}],\"autoChats\":{\"enabled\":" + (if auto_on { "true" } else { "false" }) + "},\"scheduling\":{\"station\":{\"labels\":" + labels + "}}}"
+  }
+  ce_send(core, addr1, "overview", ov_fn(true, ""))
+  ce_send(core, addr2, "overview", ov_fn(false, "true"))
+  ce_send(core, addr3, "overview", ov_fn(true, "true"))
+  ce_send(core, addr4, "overview", ov_fn(false, "false"))
+  db.invalidate_caches()
+  // Cold SQLite read must distinguish both bits from a single cached scan.
+  let from = shell.ran.length()
+  ch_must(store::station_accepts_auto(db, addr1) && !store::station_has_whitelist_label(db, addr1), "addr1 auto only")
+  ch_must(!store::station_accepts_auto(db, addr2) && store::station_has_whitelist_label(db, addr2), "addr2 whitelist only")
+  ch_must(store::station_accepts_auto(db, addr3) && store::station_has_whitelist_label(db, addr3), "addr3 both")
+  ch_must(!store::station_accepts_auto(db, addr4) && !store::station_has_whitelist_label(db, addr4), "addr4 neither")
+  let selects = pcs_asked(shell, from, shell.ran.length(), "SELECT")
+  ch_must(selects == 1, "all 8 flag queries served by 1 SELECT scan, got " + selects.to_string())
+  ch_must(!db.row_caches.contains("station_whitelist_label"), "no separate whitelist cache key")
+  // Lightweight cold path sees addr2/addr3 whitelist label without prewarming choose_online.
+  ch_must(core.choose_unset_default_target(OPS_WS) is present::StationTarget::Labels(_), "cold SQLite lightweight path sees whitelist label")
+  // Patching whitelist label off updates cache in place.
+  ce_send(core, addr2, "overview-patch", "{\"set\":{\"scheduling\":{\"station\":{\"labels\":{}}}}}")
+  ch_must(!store::station_has_whitelist_label(db, addr2) && !store::station_accepts_auto(db, addr2), "addr2 patch cleared whitelist")
+  ce_send(core, addr3, "overview-patch", "{\"set\":{\"autoChats\":{\"enabled\":false}}}")
+  ch_must(!store::station_accepts_auto(db, addr3) && store::station_has_whitelist_label(db, addr3), "addr3 patch cleared only auto bit")
+  shell.dispose()
+}
+
+test "station target: label-only preset lands on A across off, shadow, and 404 after B loses label" {
+  for mode in ["off", "shadow", "404"] {
+    let rt = effect::Runtime::new()
+    let st1 = ChStation::new()
+    let st2 = ChStation::new()
+    let core = ch_core(rt, st1)
+    core.attach_station_transport(ch_st("st2"), st2.transport(), workspace=CH_WS)
+    let ov = fn(st : String, labels_json : String) {
+      ch_overview(core, st, "{\"accountSubsets\":true,\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"p1\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}],\"autoChats\":{\"enabled\":false},\"scheduling\":{\"station\":{\"labels\":" + labels_json + "}}}")
+    }
+    ov("st1", "{\"gpu\":\"true\"}")
+    ov("st2", "{\"gpu\":\"true\"}")
+    let pid = ch_s(ch_ok(core, 1, "preset.add", "{\"station\":\"" + ch_st("st1") + "\",\"name\":\"GpuOnly\",\"instructions\":\"\",\"dirs\":[],\"stationLabels\":{\"gpu\":\"true\"}}"), "id")
+    let _ = ch_ok(core, 2, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"" + pid + "\",\"presetStation\":\"" + ch_st("st1") + "\"}")
+    // No manual A/B selection: GPU label preset alone, starting from shown=st2.
+    let _ = ch_ok(core, 3, "newChat.create", "{\"station\":\"" + ch_st("st2") + "\",\"key\":\"new:lbl-" + mode + "\",\"place\":true}")
+    let _ = rt.run_ready()
+    ov("st2", "{}")
+    if mode == "404" {
+      st2.answer("POST", "/scheduling/place", 404, "{\"error\":\"not found\"}")
+    } else {
+      st2.answer("POST", "/scheduling/place", 200, "{\"ok\":true,\"mode\":\"" + mode + "\",\"epoch\":0,\"policyHash\":\"\"}")
+    }
+    let _ = rt.run_ready()
+    ch_must(st2.count("POST", "/sessions") == 0 && st1.count("POST", "/sessions") == 1, mode + ": lands on A instead of stale B")
+    let body = st1.body_of("POST", "/sessions")
+    ch_must(body.contains("\"stationLabels\":{\"gpu\":\"true\"}"), mode + ": preserves original stationLabels: " + body)
+  }
+}
+
+test "station target: offline restricted single station invalidates retained cache and refuses direct create" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let st2 = ChStation::new()
+  let core = ch_core(rt, st1)
+  core.attach_station_transport(ch_st("st2"), st2.transport(), workspace=CH_WS)
+  let pid = ch_s(ch_ok(core, 1, "preset.add", "{\"station\":\"" + ch_st("st1") + "\",\"name\":\"AB\",\"instructions\":\"\",\"dirs\":[],\"stations\":[\"st1\",\"st2\"]}"), "id")
+  let _ = ch_ok(core, 2, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"" + pid + "\",\"presetStation\":\"" + ch_st("st1") + "\"}")
+  let _ = ch_ok(core, 3, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"station\":\"st1\"}")
+  let topic = protocol::Topic::{ name: "newChat", params: [("scope", base_codec::json_str(CH_WS))] }
+  let page = core.choose_new_chat(CH_WS)
+  let stamp = core.new_chat_stamp(topic, page).unwrap_or("")
+  ch_must(stamp != "" && core.new_chat_retained_answer(topic, page, stamp).is_some(), "online page cached")
+  // Disconnect st1 while keeping it in the workspace roster.
+  core.set_choose_host(fn(a : String) -> Bool { a != ch_st("st1") }, fn() -> Int64 { 1000000L })
+  ch_must(core.new_chat_retained_answer(topic, page, stamp).is_none(), "offline invalidates retained page")
+  let fresh = core.choose_new_chat(CH_WS)
+  ch_must(ch_s(fresh, "blocked") == "stations_empty" && ch_s(fresh, "kept") == "st1", "reopen returns stations_empty with kept=st1")
+  let _ = ch_refused(core, 4, "newChat.create", "{\"station\":\"" + ch_st("st1") + "\",\"key\":\"new:off-direct-a\"}")
+  ch_must(core.local_outbox.queued_pending.length() == 0 && st1.count("POST", "/sessions") == 0 && st2.count("POST", "/sessions") == 0, "0 pending ops and 0 RPCs on refused offline restricted create")
+}
+
+test "station target: removed station under restricted preset shows stations_empty, while no-preset falls back to B" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let st2 = ChStation::new()
+  let core = ch_core(rt, st1)
+  core.attach_station_transport(ch_st("st2"), st2.transport(), workspace=CH_WS)
+  ch_overview(core, "st2", ch_ov1())
+  let pid = ch_s(ch_ok(core, 1, "preset.add", "{\"station\":\"" + ch_st("st2") + "\",\"name\":\"AB\",\"instructions\":\"\",\"dirs\":[],\"stations\":[\"st1\",\"st2\"]}"), "id")
+  let _ = ch_ok(core, 2, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"" + pid + "\",\"presetStation\":\"" + ch_st("st2") + "\"}")
+  let _ = ch_ok(core, 3, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"station\":\"st1\"}")
+  // Remove st1 from workspace roster; st2 remains online.
+  let without_st1 = "{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"owner\",\"stations\":[{\"id\":\"st2\",\"name\":\"Elm\"},{\"id\":\"st3\",\"name\":\"Oak\"}]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(without_st1), base_codec::json_int64(2000L)])
+  let v = core.choose_new_chat(CH_WS)
+  ch_must(ch_s(v, "blocked") == "stations_empty" && present::cj_get(v, "station").is_none(), "restricted preset with removed A shows stations_empty, never B: " + base_codec::json_stringify(v))
+  let _ = ch_refused(core, 4, "newChat.create", "{\"station\":\"" + ch_st("st2") + "\",\"key\":\"new:removed-restricted-b\"}")
+  ch_must(st2.count("POST", "/sessions") == 0, "create on B refused under restricted removed A")
+  // No preset with historical A removed falls back to showing B and allows create.
+  let _ = ch_ok(core, 5, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"\"}")
+  core.choose_put("ws:" + CH_WS + ":last", Some(base_codec::json_str("st1")))
+  let v2 = core.choose_new_chat(CH_WS)
+  ch_must(present::cj_none(present::cj_at(v2, "blocked")) && ch_text(v2, ["station", "id"]) == "st2", "no preset with removed A falls back to B: " + base_codec::json_stringify(v2))
+  let _ = ch_ok(core, 6, "newChat.create", "{\"station\":\"" + ch_st("st2") + "\",\"key\":\"new:removed-free-b\"}")
+  let _ = rt.run_ready()
+  ch_must(st2.count("POST", "/sessions") == 1, "no preset fallback create on B succeeds")
+}
+
+test "station target: non-new choose_place_new ignores active new-chat preset" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  let pid = ch_s(ch_ok(core, 1, "preset.add", "{\"station\":\"" + ch_st("st1") + "\",\"name\":\"Empty\",\"instructions\":\"\",\"dirs\":[],\"stationLabels\":{\"gpu\":\"true\"}}"), "id")
+  let _ = ch_ok(core, 2, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"" + pid + "\",\"presetStation\":\"" + ch_st("st1") + "\"}")
+  let mut got_res : Option[Result[Option[(String, Option[String])], protocol::CoreError]] = None
+  core.choose_place_new(CH_WS, ch_st("st2"), "board:k1", "board:x", fn(r) { got_res = Some(r) })
+  match got_res {
+    Some(Ok(Some((st, _)))) => ch_must(st == ch_st("st2"), "board:x keeps original station: " + st)
+    _ => panic("board:x must ignore active new-chat preset")
+  }
+}

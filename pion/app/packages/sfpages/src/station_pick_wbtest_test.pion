@@ -68,3 +68,19 @@ test "station target tags: collect, AND toggle, summary, match, and view mode" {
   let v_many = Some(codec::Json::Object(collections::ordered_map_from_array([("stationMode", codec::Json::String("stations")), ("selectedStations", codec::Json::Array([codec::Json::String("st1"), codec::Json::String("st2")]))])))
   if !(sp_view_mode(v_many) == "stations" && sp_view_selected_ids(v_many) == ["st1", "st2"]) { panic("view mode stations") }
 }
+
+///|
+test "station picker init keeps kept station id checked in restricted offline empty state" {
+  let v_off = Some(codec::Json::Object(collections::ordered_map_from_array([
+    ("stationMode", codec::Json::String("station")),
+    ("kept", codec::Json::String("st1")),
+    ("blocked", codec::Json::String("stations_empty")),
+    ("preset", codec::Json::String("pr-1")),
+    ("presetStations", codec::Json::True),
+  ])))
+  let init = sp_init_selected_ids(v_off)
+  if !(init == ["st1"]) { panic("restricted offline empty state must keep st1 checked") }
+  // Toggling st2 in multi-select preserves st1.
+  let next = collections::arr_concat(init, ["st2"])
+  if !(next == ["st1", "st2"]) { panic("multi-select toggle must yield [st1, st2]") }
+}

@@ -241,19 +241,35 @@ fn ClientCore::choose_create_async_commit(self : ClientCore, id : Int64, station
 fn ClientCore::choose_place_new(self : ClientCore, scope_ws : String, station : String, key : String, of_name : String, k : (Result[Option[(String, Option[String])], protocol::CoreError]) -> Unit, ahead? : Bool) -> Unit {
   let ahead = ahead.unwrap_or(false)
   self.new_chat_read_once_k(fn(deliver : (Result[Option[(String, Option[String])], protocol::CoreError]) -> Unit) -> Unit {
-    if of_name != "new" || !self.choose_auto_mode(scope_ws) {
+    if of_name != "new" {
       if ahead {
         deliver(Ok(None))
       } else {
-        let eff = self.choose_effective_target(scope_ws, self.choose_picked_one(scope_ws))
+        deliver(Ok(Some((station, None))))
+      }
+      return
+    }
+    if !self.choose_auto_mode(scope_ws) {
+      if ahead {
+        deliver(Ok(None))
+      } else {
+        let picked = self.choose_picked_one(scope_ws)
+        let eff = self.choose_effective_target(scope_ws, picked)
         match eff {
           present::StationTarget::Stations(ids) if ids.length() == 0 => {
             deliver(Err(invalid_params(i18n::tr(self.lang, target_empty_error_key(eff)))))
           }
-          present::StationTarget::Stations(ids) if ids.length() == 1 && ids[0].length() > 0 && self.choose_picked_one(scope_ws).is_some() => {
-            match self.choose_up_in(scope_ws, Some(ids[0])) {
-              Some(row) => deliver(Ok(Some((cj_string(row, "station").unwrap_or(station), None))))
-              None => deliver(Err(invalid_params(i18n::tr(self.lang, target_empty_error_key(eff)))))
+          _ if restricted_single_id(picked, eff).is_some() => {
+            match self.choose_online(scope_ws) {
+              Ok((up, _)) => {
+                let d = self.resolve_dispatchable(scope_ws, eff, up)
+                if d.length() > 0 {
+                  deliver(Ok(Some((cj_string(d[0], "station").unwrap_or(station), None))))
+                } else {
+                  deliver(Err(invalid_params(i18n::tr(self.lang, target_empty_error_key(eff)))))
+                }
+              }
+              Err(_) => deliver(Ok(Some((station, None))))
             }
           }
           _ if station.length() == 0 => {
@@ -662,16 +678,38 @@ fn ClientCore::choose_place_decide_with_snapshot(
         }
       }
     }
-    // When an explicit multi-select/restricted preset shrank to a single station `[only_id]`,
-    // never keep a stale `shown=B` on `off`/`shadow`/404; land on online `only_id` or fail `stations_empty`.
-    let fallback_station = match effective_target {
-      present::StationTarget::Stations(ids) if ids.length() == 1 && ids[0].length() > 0 && explicit_now => {
-        match self.choose_up_in(scope_ws, Some(ids[0])) {
-          Some(row) => cj_string(row, "station").unwrap_or("")
-          None => return Err(invalid_params(i18n::tr(lang, target_empty_error_key(effective_target))))
+    // When an explicit target (`Labels`, `Stations`, or `All`) is active and the scheduler falls back
+    // (`off`/`shadow`/404), resolve against currently online dispatchable stations so a stale `shown=B`
+    // that lost its label or left the pool never causes a false empty error, while preserving `effective_target`.
+    let dispatchable_opt = if explicit_now {
+      match self.choose_online(scope_ws) {
+        Ok((up, _)) => Some((up, self.resolve_dispatchable(scope_ws, effective_target, up)))
+        Err(_) => None
+      }
+    } else {
+      None
+    }
+    let fallback_station = match dispatchable_opt {
+      Some((online_now, dispatchable)) => {
+        if dispatchable.length() == 0 {
+          let msg = match bound_model {
+            Some(_) => self.choose_mar_fast_preset_problem(self.choose_auto_pool(online_now, choose_allowlisted(online_now)), bound_model)
+            None => None
+          }
+          return Err(invalid_params(msg.unwrap_or(i18n::tr(lang, target_empty_error_key(effective_target)))))
+        } else if dispatchable.length() == 1 {
+          cj_string(dispatchable[0], "station").unwrap_or("")
+        } else if station.length() > 0 && auto_pool_has(dispatchable, station) {
+          station
+        } else {
+          let chosen = self.choose_pick_best(dispatchable, scope_ws, bound_model, remember=false, sticky=false)
+          match chosen {
+            Some(row) => cj_string(row, "station").unwrap_or("")
+            None => cj_string(dispatchable[0], "station").unwrap_or("")
+          }
         }
       }
-      _ => station
+      None => station
     }
     if fallback_station.length() > 0 {
       let bound_carry = if of_name == "new" {
