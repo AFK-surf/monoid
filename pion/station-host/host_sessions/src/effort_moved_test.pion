@@ -299,7 +299,7 @@ fn ev_out(owner : TurnOwner, id : String, how : String, now : Int64) -> Unit {
 fn ev_asked(db : sql_db::Db, runtime : String) -> Unit {
   sched_must(cmft_ensure_tables(db).is_ok(), "cmft schema")
   let sig = cmft_target_signature(CmftTarget::{ runtime, model: None, effort: "", profiles: None, from_bind: true })
-  jno_must_run(db, "INSERT INTO cloud_channel_sessions(chat_key,thread_key,outbound_mode,meta_json,transport,connect_id,updated_at) VALUES('chat','t','full',?1,'connect','comma-1',1)", [base_codec::json_str(cmft_merge_meta("{}", base_codec::json_obj([("_auto_landed_runtime", base_codec::json_str("claude")), ("_moved_runtime", base_codec::json_str("claude"))]), Some(sig)))])
+  jno_must_run(db, "INSERT INTO cloud_channel_sessions(chat_key,thread_key,outbound_mode,meta_json,transport,connect_id,updated_at) VALUES('chat','t','full',?1,'connect','comma-1',1)", [base_codec::json_str(cmft_merge_meta("{}", base_codec::json_obj([("_auto_landed_runtime", base_codec::json_str("claude")), ("_kept_runtime", base_codec::json_str("claude"))]), Some(sig)))])
 }
 
 // The chat as one that may go to other stations by itself: a subscription's then takes no key first (`refill_failover`).
@@ -418,11 +418,11 @@ test "a level as a chat moves by itself: another account's allowance read or giv
         let read = quota_read_wake_waiting(Some(w), db, owner, id, MFC_NOW, mono, flush=fn() { () })
         owner.waiting.set("chat", timer)
         let reset = allowance_reset_wake_waiting(Some(w), db, owner, id, on_wake=fn() { () })
-        // (woken, it judges for itself: only one that takes its level or of another runtime is worth it)
+        // (a read only has it judge for itself, for any that takes its level or is of another runtime)
         let want = if id == "bad" && effort != "" { 0 } else { 1 }
         let goes = resolve_due_refill(db, cfg, owner, "chat", cap_row(db), htsc_first(db, "SELECT * FROM turns WHERE id='t-wait'", []), MFC_NOW, mono, home=Some("w1"), w_opt=Some(w)).is_some()
         let what = (if auto { "auto " } else { "" }) + runtime + " " + kinds + " at \"" + effort + "\", bad takes " + levels + ", used " + bad_used.to_string() + ", back: " + id + ", used " + used.to_string()
-        sched_must(read == want && reset == want && owner.failover.allowance_reset_turns.contains("chat") == (id == "own" || effort == "") && goes == on, what + ": read " + read.to_string() + ", reset " + reset.to_string() + ", goes on " + goes.to_string())
+        sched_must(read == want && reset == (if on { 1 } else { 0 }) && owner.failover.allowance_reset_turns.contains("chat") == (id == "own" || effort == "") && goes == on, what + ": read " + read.to_string() + ", reset " + reset.to_string() + ", goes on " + goes.to_string())
         db.close()
       }
     }
@@ -485,14 +485,16 @@ test "a level as a chat moves by itself: a subscription a chat on a key does not
 // A chat of `runtime` at max whose key `own` met its limit, beside a key that refuses that level (`beside`) and a
 // subscription Claude Code alone runs on, `used` percent of it, which takes `most` sessions at once and has one. `then` is
 // given the station and what says how many launches there were and where the chat is. `twin`: the subscription is on the
-// station a second time, by a profile that has that one session, turned on or not.
-fn ev_waiting(w : World, tag : String, runtime : String, beside : Bool, most : Int, used : Int, twin~ : Option[Bool] = None, then : (Scope, SessionEngine, sql_db::Db, TurnOwner, () -> Int, () -> String) -> Unit) -> Unit {
+// station a second time, by a profile that has that one session, turned on or not. `runs`: what a Codex
+// subscription runs on instead, that one session its own, the second profile on MAR alone and full with it.
+fn ev_waiting(w : World, tag : String, runtime : String, beside : Bool, most : Int, used : Int, twin~ : Option[Bool] = None, runs~ : Array[String] = ["claude"], then : (Scope, SessionEngine, sql_db::Db, TurnOwner, () -> Int, () -> String) -> Unit) -> Unit {
   let mut cfg = ev_config(if beside { ["own", "bad", "other"] } else { ["own", "other"] })
   let profiles : Array[base_codec::Json] = []
-  for p in values(prop(cfg, "profiles")) {
-    profiles.push(if field(p, "id") == "other" { sched_j("{\"id\":\"other\",\"name\":\"other\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"homes/other\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"" + EM_MODEL + "\"],\"maxConcurrentSessions\":" + most.to_string() + "}") } else { p })
+  let sub = fn(id : String, runs : Array[String], most : Int, on : Bool) -> base_codec::Json {
+    sched_j("{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"runtime\":\"" + (if runs[0] == "claude" { "claude" } else { "codex" }) + "\",\"runtimes\":[\"" + runs.join("\",\"") + "\"],\"home\":\"homes/" + id + "\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"" + EM_MODEL + "\"],\"maxConcurrentSessions\":" + most.to_string() + ",\"enabled\":" + on.to_string() + (if runs == ["mar"] { ",\"disabledRuntimes\":[\"codex\"]" } else { "" }) + "}")
   }
-  if let Some(on) = twin { profiles.push(sched_j("{\"id\":\"twin\",\"name\":\"twin\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"homes/twin\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"" + EM_MODEL + "\"],\"maxConcurrentSessions\":" + most.to_string() + ",\"enabled\":" + on.to_string() + "}")) }
+  for p in values(prop(cfg, "profiles")) { profiles.push(if field(p, "id") == "other" { sub("other", runs, most, true) } else { p }) }
+  if let Some(on) = twin { profiles.push((if runs[0] == "claude" { sub("twin", runs, most, on) } else { sub("twin", ["mar"], 1, on) })) }
   cfg = with_key(cfg, "profiles", base_codec::json_arr(profiles))
   let (dir, engine, db) = rpf_station("effort-" + tag, base_codec::json_stringify(cfg))
   let launches : Channel[ActorRunnerRequest] = Channel::new(8)
@@ -507,7 +509,7 @@ fn ev_waiting(w : World, tag : String, runtime : String, beside : Bool, most : I
   rpf_insert_session(db, dir, "chat", 1L, "own", 0)
   jno_must_run(db, "UPDATE sessions SET runtime=?1,model=?2,effort='max' WHERE key='chat'", [base_codec::json_str(runtime), base_codec::json_str(EM_MODEL)])
   jno_must_run(db, "INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,detail,thread,profile) VALUES('t','chat','message',?1,?1,'failed','rate_limit: spent',1,'own')", [sql_db::int64_to_json(MFC_NOW - 80_000L)])
-  owner.active.set("busy", nac_fake_running(if twin is Some(_) { "twin" } else { "other" }, "busy", 9L))
+  owner.active.set("busy", nac_fake_running(if twin is Some(_) && runs[0] == "claude" { "twin" } else { "other" }, "busy", 9L))
   scope(w, fn(s : Scope) -> Unit {
     bpr_launcher(s, launches, launched)
     let mut n = 0
@@ -538,6 +540,18 @@ test "a level as a chat moves by itself: waiting for a place on a subscription e
   }
 }
 
+test "a level as a chat moves by itself: a subscription full on one runtime takes it on another, whichever is named first" (w : World) {
+  station_sys::set_world(w)
+  for runs in [["mar", "codex"], ["codex", "mar"]] {
+    ev_waiting(w, "either-" + runs[0], "pi", true, 10, 10, twin=Some(true), runs~, fn(s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, launched : () -> Int, on : () -> String) -> Unit {
+      owner.waiting.set("chat", WaitingTimer::{ due_mono_ms: 200L, seconds: 3600L })
+      fire_due_waiting(w, s, engine, db, owner, 200L)
+      let _ = deliver_pending(w, s, engine, db, owner)
+      sched_must(launched() == 1 && on() == "codex other", runs.join(", ") + ": on " + on() + ", queued " + owner.failover.cap_queue.is_queued("chat").to_string())
+    })
+  }
+}
+
 test "a level as a chat moves by itself: a subscription elsewhere given back starts it only there, never on the account it used up" (w : World) {
   station_sys::set_world(w)
   // (how much of it is used still, with one session there of three: whether there is room for one more)
@@ -547,11 +561,12 @@ test "a level as a chat moves by itself: a subscription elsewhere given back sta
       let what = runtime + ", " + used.to_string() + "% used"
       ev_waiting(w, "back-" + runtime + used.to_string(), runtime, true, 3, used, fn(s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, launched : () -> Int, on : () -> String) -> Unit {
         owner.waiting.set("chat", WaitingTimer::{ due_mono_ms: 3_600_200L, seconds: 3600L })
+        owner.failover.refill_failures.set("chat", 5)
         let _ = allowance_reset_wake_waiting(Some(w), db, owner, "other", on_wake=fn() { () })
         fire_due_waiting(w, s, engine, db, owner, 200L)
         let _ = deliver_pending(w, s, engine, db, owner)
         sched_must(launched() == (if room { 1 } else { 0 }) && on() == (if room { "claude other" } else { runtime + " own" }), what + ": on " + on())
-        if !room { sched_must(owner.waiting["chat"].due_mono_ms == 300_200L, what + ": it is looked at again, in " + owner.waiting["chat"].due_mono_ms.to_string()) }
+        if !room { sched_must(owner.waiting["chat"].due_mono_ms == 3_600_200L && owner.failover.refill_failures.get("chat") == Some(5), what + ": it waits as it did, " + owner.waiting["chat"].due_mono_ms.to_string()) }
       })
     }
   }

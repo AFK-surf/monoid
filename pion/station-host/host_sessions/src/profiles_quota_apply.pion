@@ -243,12 +243,15 @@ fn allowance_reset_wake_waiting(
       }
       if !is_rate_limit_refill(last) { continue }
       if session_goes_on_with(db, owner, snap, cfg_opt, home, id, reset_acc, srow, now_ms) {
-        let _ = owner.failover.refill_failures.remove(key)
-        // (its own allowance is back: it goes on whatever was read before. One with a level woken for another account is
-        // judged as any wait that is due: with no way there it would only meet its limit again)
-        if !holds_level(text_column(srow, "runtime"), text_column(srow, "effort")) || session_is_on(db, owner, snap, cfg_opt, id, reset_acc, srow) {
+        // (its own allowance is back: it goes on whatever was read before. One with a level goes on for another account's
+        // only where it can go there now: else it would only meet its limit again, and waits as it did)
+        let (rt, effort) = (text_column(srow, "runtime"), text_column(srow, "effort"))
+        if !holds_level(rt, effort) || session_is_on(db, owner, snap, cfg_opt, id, reset_acc, srow) {
           owner.failover.allowance_reset_turns.set(key, text_column(last, "id"))
+        } else if level_moves(w_opt, db, owner, cfg_opt.unwrap_or(base_codec::json_null()), home, now_ms, rt, text_column(srow, "profile"), optional(text_column(srow, "model")), optional(text_column(srow, "ws")), parse_session_profiles(srow), effort, snap, chat=key, speed=kept_speed(srow)).is_err() {
+          continue
         }
+        let _ = owner.failover.refill_failures.remove(key)
         owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono, seconds: 1L })
         woken += 1
       }

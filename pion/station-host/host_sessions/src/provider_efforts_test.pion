@@ -394,15 +394,14 @@ test "provider efforts: a CMFT chat stays on the runtime it is asked to run on, 
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "provider efforts: an automatic CMFT chat stays on the runtime it landed on or a person moved it to, not where a limit took it" (w : World) {
+test "provider efforts: a CMFT chat stays on the runtime its target landed it on, or a person moved it to since, not where a limit took it" (w : World) {
   station_sys::set_world(w)
-  let dir = fo_temp("efforts-cmft-auto-runtime")
+  let dir = fo_temp("efforts-cmft-kept-runtime")
   let sub = fn(id : String, runs : String) -> String { "{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"home\":\"homes/" + id + "\"," + runs + ",\"models\":[\"a\",\"b\"],\"access\":{\"kind\":\"subscription\"}}" }
   let mar = "\"runtime\":\"mar\",\"model\":\"a\",\"effort\":\"max\""
   let low = "{\"runtime\":\"agy\",\"profiles\":[\"off\"]}"
-  let worker = "{" + mar + ",\"auto\":{\"decisionModel\":\"jev-latest\",\"tiers\":{\"low\":" + low + ",\"medium\":{" + mar + "},\"high\":{" + mar + "}}}}"
+  let worker = "{" + mar + ",\"auto\":{\"decisionModel\":\"jev-latest\",\"tiers\":{\"low\":" + low + ",\"medium\":{" + mar + "},\"high\":{" + mar.replace("mar", "pi") + "}}}}"
   let cfg_text = pe_config("{" + mar + "},\"workerBind\":" + worker).replace("{\"profiles\":[", "{\"profiles\":[" + sub("claude", "\"runtime\":\"claude\"") + "," + sub("off", "\"runtime\":\"agy\",\"enabled\":false") + ",")
-  // (a subscription of the runtime it left too)
   let with_mar = cfg_text.replace("{\"profiles\":[", "{\"profiles\":[" + sub("back", "\"runtime\":\"codex\",\"runtimes\":[\"mar\"]") + ",")
   let db = ccpp_setup(dir, cfg_text)
   ds_must(cmft_ensure_tables(db).is_ok(), "cmft schema")
@@ -410,30 +409,41 @@ test "provider efforts: an automatic CMFT chat stays on the runtime it landed on
   for id in ["one", "two"] { pe_reported(w, db, id, "{\"a\":[\"high\",\"max\"]}") }
   pe_reported(w, db, "claude", "")
   pe_reported(w, db, "back", "{\"a\":[\"high\",\"max\"]}")
-  for way in ["moved", "moved, then a message", "its tier runs nowhere", "a limit took it to pi"] {
-    let thread = "cmft:worker:" + way.replace(" ", "-").replace(",", "")
+  // (what happens to it in turn, and where its next turn begins: the last target or person's word holds, alone)
+  for of in [
+    ("person pi", "pi one max"), ("person pi, message", "pi one max"), ("tier low", "mar one max"), ("tier high", "pi one max"),
+    ("limit pi", "claude"), ("person pi, limit mar", "claude"), ("person pi, limit mar, message", "mar one max"),
+    ("target b", "mar one"), ("target b, limit pi", "claude"), ("person pi, target b, limit pi", "claude"),
+    ("target unserved", "mar one max"), ("target unserved, limit pi", "claude"),
+  ] {
+    let (way, to) = of
+    let role = if way.contains("target") { "router" } else { "worker" }
+    let thread = "cmft:" + role + ":" + way.replace(" ", "-").replace(",", "")
     let key = "channel:c:comma-1:" + thread
     let row = fn() -> Map[String, base_codec::Json] { htsc_first(db, "SELECT * FROM sessions WHERE key=?1", [base_codec::json_str(key)]) }
-    let sent = fn(id : String) -> Unit { let _ = pe_dispatched(w, db, dir, thread, thread + id, "", way, role="worker"); () }
-    sent("-1")
+    let mut n = 0
+    let sent = fn() -> Unit { n = n + 1; let _ = pe_dispatched(w, db, dir, thread, thread + n.to_string(), "", way, role~); () }
+    ds_write(dir + "/config.json", cfg_text)
+    sent()
     let owner = wt_test_owner(dir)
-    if way.starts_with("moved") {
-      match configure_settings_db(Some(w), db, owner, key, cc_json("{\"runtime\":\"pi\",\"model\":\"a\",\"effort\":\"max\"}"), now) { Ok(_) => (); Err(e) => panic(way + ": " + e.message) }
-      if way != "moved" { sent("-2") }
-    } else if way == "a limit took it to pi" {
-      ds_must(db.run("UPDATE sessions SET runtime='pi' WHERE key=?1", [base_codec::json_str(key)]).is_ok(), way)
-    } else {
-      let due = owner.tiers.hold(key, owner.mono_ms())
-      let target = CmftTarget::{ runtime: "mar", model: Some("a"), effort: "max", profiles: None, from_bind: true }
-      let targets : Map[String, CmftTarget] = Map::new()
-      for t in TIERS { targets.set(t, if t == "low" { CmftTarget::{ runtime: "agy", model: None, effort: "", profiles: Some(["off"]), from_bind: true } } else { target }) }
-      tier_decided(w, db, owner, TierDecided::{ key, kind: "cmft", tier: "low", decided: true, why: "", targets: cmft_targets_json(targets), hidden: false, held: true, thread: 0L, due_mono_ms: due })
+    for step in way.split(", ") {
+      let what = step.split(" ")
+      if what[0] == "person" {
+        match configure_settings_db(Some(w), db, owner, key, cc_json("{\"runtime\":\"" + what[1] + "\",\"model\":\"a\",\"effort\":\"max\"}"), now) { Ok(_) => (); Err(e) => panic(way + ": " + e.message) }
+      } else if what[0] == "limit" {
+        ds_must(db.run("UPDATE sessions SET runtime=?1 WHERE key=?2", [base_codec::json_str(what[1]), base_codec::json_str(key)]).is_ok(), way)
+      } else if what[0] == "tier" {
+        let due = owner.tiers.hold(key, owner.mono_ms())
+        tier_decided(w, db, owner, TierDecided::{ key, kind: "cmft", tier: what[1], decided: true, why: "", targets: "{}", hidden: false, held: true, thread: 0L, due_mono_ms: due })
+      } else {
+        if what[0] == "target" { ds_write(dir + "/config.json", cfg_text.replace("\"bind\":{\"runtime\":\"mar\",\"model\":\"a\"", "\"bind\":{\"runtime\":\"mar\",\"model\":\"" + what[1] + "\"")) }
+        sent()
+      }
     }
-    let before = pe_on(row())
-    ds_must(before == (if way == "its tier runs nowhere" { "mar one max" } else { "pi one max" }), way + ": on " + before)
-    for text in (if way.starts_with("moved") { [cfg_text, with_mar] } else { [cfg_text] }) {
+    // (then with a subscription of the runtime it left too)
+    for text in (if way.starts_with("person") && to.starts_with("pi") { [cfg_text, with_mar] } else { [cfg_text] }) {
       let _ = maybe_failover_before_turn_with_config(Some(w), db, wt_test_owner(dir), cc_json(text), Some("ws1"), now, row(), key, text_column(row(), "runtime"), "one", false)
-      ds_must(if way == "a limit took it to pi" { pe_on(row()).starts_with("claude claude") } else { pe_on(row()) == before }, way + ": its turn begins on " + pe_on(row()))
+      ds_must(pe_on(row()).starts_with(to), way + ": its turn begins on " + pe_on(row()))
     }
   }
   db.close()

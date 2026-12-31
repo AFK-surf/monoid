@@ -1412,9 +1412,14 @@ fn session_refills_at_with_config(
         (None, Some(b)) => Some(b)
         (None, None) => None
       }
+      let of = account_of(own_runtime, snap.resolve_account_key(prof_raw))
+      let limit = match limits.get(of) { Some(c) => Some(c); None => eff_cap }
+      let used = loads.get(of).unwrap_or(active.get(id).unwrap_or(0) + remote)
+      totals.set(id, used)
       if host_upkeep::host_unreachable_in(slots, borrowed_host_of(entry)) { continue }
       let account = snap.resolve_account_key(prof_raw)
       accounts.set(id, account)
+      match limit { Some(c) => caps.set(id, c); None => () }
       let mut rts = effective_profile_runtimes(entry)
       let live = snap.live_catalog(prof_raw)
       let mut prof = live
@@ -1449,12 +1454,6 @@ fn session_refills_at_with_config(
       let takes = takes_level(own_runtime, eff_model, live, snap.check_json(id), effort)
       if !takes { level_refused = true }
       let (own_ok, across_rts) = refill_candidate_runtimes(entry, prof_raw, own_runtime, speed, rts, non_agy_ok, disabled, listed, model, takes)
-      // (its sessions and their cap are those of the runtime the chat would run on: of several, the one with the fewest)
-      let used_on = fn(rt : String) -> Int { loads.get(account_of(rt, account)).unwrap_or(active.get(id).unwrap_or(0) + remote) }
-      let mut to = if across_rts.length() > 0 { across_rts[0] } else { own_runtime }
-      for rt in across_rts { if used_on(rt) < used_on(to) { to = rt } }
-      totals.set(id, used_on(to))
-      match (limits.get(account_of(to, account)), eff_cap) { (Some(c), _) | (None, Some(c)) => caps.set(id, c); _ => () }
       if own_ok {
         same.push(prof)
       } else if across_rts.length() > 0 {
@@ -1528,11 +1527,16 @@ fn session_refills_at_with_config(
   }
   let at = refills_at(same, reached)
   match owner {
-    // (over for another account only where the pick gives it one: else looked at again, as one whose refill is not known)
-    Some(o) if at <= now_ms && holds_level(own_runtime, effort) => {
+    // (with a level, over for another account only where the pick gives it one, whatever is read above: with none it is
+    // looked at again, as one whose refill is not known, or as a place there is free)
+    Some(o) if !pinned && holds_level(own_runtime, effort) => {
+      let moves = fn(uncapped : Bool) -> Result[(String, station_drivers::Profile), String] { level_moves(w_opt, db, o, cfg, eff_home, now_ms, own_runtime, own_profile, model, ws, listed, effort, snap, chat~, speed~, any_room~, uncapped~) }
       let own_at = refills_at([], [])
+      if own_at <= now_ms || moves(false).is_ok() { return now_ms }
+      if at > now_ms { return at }
+      match (moves(true), on_capped) { (Ok((_, p)), Some(note)) => note(p.id); _ => () }
       let look_at = now_ms + station_drivers::SPENT_FOR_MS
-      if own_at <= now_ms || level_moves(w_opt, db, o, cfg, eff_home, now_ms, own_runtime, own_profile, model, ws, listed, effort, snap, chat~, speed~, any_room~) { at } else if own_at < look_at { own_at } else { look_at }
+      if own_at < look_at { own_at } else { look_at }
     }
     _ => at
   }
