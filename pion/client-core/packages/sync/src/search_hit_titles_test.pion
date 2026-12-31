@@ -12,7 +12,8 @@ fn sht_search(lang : String, q : String, answer : String) -> base_codec::Json {
   let _ = ws_search(core, 1, q)
   let _ = rt.run_ready()
   rt.advance(SEARCH_SETTLE_MS)
-  rdc_answer(remote, "GET /search?q=" + q + "&limit=6", 0, 200, answer)
+  rdc_answer(remote, "GET /search?q=" + q + "&kinds=chat%2Cmessage%2Cjob&limit=6", 0, 200, answer)
+  rdc_answer(remote, "GET /search?q=" + q + "&kinds=file&limit=6", 0, 200, "{\"groups\":[]}")
   let _ = rt.run_ready()
   let pushed = ws_search_pushed(core, 1)
   core.stop()
@@ -83,10 +84,11 @@ test "a chat only its station has says when it was last active, and says it agai
   let _ = ws_search(core, 1, "deploy")
   let _ = rt.run_ready()
   rt.advance(SEARCH_SETTLE_MS)
-  rdc_answer(remote, "GET /search?q=deploy&limit=6", 0, 200, "{\"groups\":[{\"kind\":\"chat\",\"hits\":[" +
+  rdc_answer(remote, "GET /search?q=deploy&kinds=chat%2Cmessage%2Cjob&limit=6", 0, 200, "{\"groups\":[{\"kind\":\"chat\",\"hits\":[" +
     "{\"chat\":\"undated\",\"thread\":3,\"title\":\"deploy\",\"text\":\"\",\"at\":null,\"archived\":true}," +
     "{\"chat\":\"older\",\"thread\":4,\"title\":\"deploy\",\"text\":\"\",\"at\":" + (at - 3600000L).to_string() + ",\"archived\":true}," +
     "{\"chat\":\"newer\",\"thread\":5,\"title\":\"deploy\",\"text\":\"\",\"at\":" + at.to_string() + ",\"archived\":true}]}]}")
+  rdc_answer(remote, "GET /search?q=deploy&kinds=file&limit=6", 0, 200, "{\"groups\":[]}")
   let _ = rt.run_ready()
   let value = ws_search(core, 2, "deploy")
   let ids : Array[String] = []
