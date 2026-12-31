@@ -1,5 +1,8 @@
+import "base_codec"
 import "effect"
 import "mesh"
+import "protocol"
+import "sql"
 
 fn d292_fail(env : D284Env, why : String) -> Unit {
   let finish = env.streams[env.streams.length() - 1]
@@ -131,4 +134,139 @@ test "d292: a non-sleeping close keeps short backoff and stale sleeping close fr
   d284_must(env.ev.link.state == "reconnecting", "ordinary close stays reconnecting")
   let delay = d284_wait(env)
   d284_must(delay > 0 && delay < OFFLINE_RETRY_MS && !env.ev.woke.hub_sleeping, "ordinary close keeps short backoff")
+}
+
+test "d292: an earlier normal HTTP answer before idle sleep does not defeat OFFLINE_RETRY_MS, and a later answer still wakes" {
+  let env = d284_env(true)
+  env.ev.serving_link_getter = Some(fn() -> (Int, Int64) { (42, 1L) })
+  let receive = env.chunks[0]
+  receive(": ping\n\n".to_bytes())
+  let _ = env.rt.run_ready()
+  env.rt.advance(500)
+  env.ev.note_answered(env.rt.now())
+  for _ in 0..<15 {
+    env.rt.advance(20000)
+    receive(": ping\n\n".to_bytes())
+    let _ = env.rt.run_ready()
+  }
+  env.ev.note_station_sleeping(42)
+  let finish = env.streams[0]
+  finish(effect::Exit::Failed(mesh::MeshError::new("mesh", "cut", cause="connection closed: station_sleeping", kind="cut").to_effect_error()))
+  let _ = env.rt.run_ready()
+  d284_must(env.ev.link.state == "offline", "sleeping after prior HTTP answer goes offline")
+  d284_must(d284_wait(env) == OFFLINE_RETRY_MS, "prior HTTP answer cleared so wait is OFFLINE_RETRY_MS")
+  d284_must(env.ev.woke.answered_at.is_none(), "answered_at cleared on sleep")
+  env.rt.advance(1000)
+  env.ev.note_answered(env.rt.now())
+  let _ = env.rt.run_ready()
+  d284_must(!env.ev.woke.hub_sleeping && env.streams.length() == 2, "strictly later HTTP answer wakes sleeping station")
+}
+
+test "d292: openBi sleeping close with link_uid 0 backs off to OFFLINE_RETRY_MS repeatedly" {
+  let env = d284_env(false)
+  env.ev.note_station_sleeping(0)
+  let finish0 = env.streams[0]
+  finish0(effect::Exit::Failed(mesh::MeshError::new("mesh", "unreached", cause="connection closed: station_sleeping", kind="unreached").to_effect_error()))
+  let _ = env.rt.run_ready()
+  d284_must(env.ev.link.state == "offline" && d284_wait(env) == OFFLINE_RETRY_MS, "first openBi sleeping close waits OFFLINE_RETRY_MS")
+  env.ev.note_wake(env.rt, 1, true, wake_offline=true)
+  let _ = env.rt.run_ready()
+  d284_must(env.streams.length() == 2, "explicit retry dials again")
+  env.ev.note_station_sleeping(0)
+  let finish1 = env.streams[1]
+  finish1(effect::Exit::Failed(mesh::MeshError::new("mesh", "unreached", cause="connection closed: station_sleeping", kind="unreached").to_effect_error()))
+  let _ = env.rt.run_ready()
+  d284_must(env.ev.link.state == "offline" && d284_wait(env) == OFFLINE_RETRY_MS, "second openBi sleeping close also waits OFFLINE_RETRY_MS")
+}
+
+test "d292: late sleeping close from link A never overrides link B 426 refusal" {
+  let env = d284_env(false)
+  env.ev.serving_link_getter = Some(fn() -> (Int, Int64) { (99, 1L) })
+  env.ev.woke.last_stream_link_uid = 99
+  let finish = env.streams[0]
+  finish(effect::Exit::Failed(effect::EffectError::Custom("events stream status 426: station_too_old")))
+  let _ = env.rt.run_ready()
+  d284_must(env.ev.link.state == "error", "link B 426 enters error state")
+  env.ev.note_station_sleeping(42)
+  d284_must(env.ev.link.state == "error" && !env.ev.woke.hub_sleeping, "stale link A sleeping close cannot override 426")
+  // Also verify resolve_sleeping_end never masks a 426 even if a stale sleeping close ran before it.
+  env.ev.woke.hub_sleeping = true
+  env.ev.woke.sleeping_link_uid = 42
+  env.ev.woke.sleeping_seq += 1
+  let out = env.ev.resolve_sleeping_end(false, 99, 0, Some(effect::EffectError::Custom("events stream status 426: station_too_old")))
+  d284_must(!env.ev.woke.hub_sleeping && env.ev.woke.sleeping_link_uid == 0, "426 clears stale sleeping state")
+  d284_must(match out { Some(effect::EffectError::Custom("events stream status 426: station_too_old")) => true; _ => false }, "426 error preserved")
+}
+
+test "d292: cloud offline to online edge clears late sleeping wait and reconnects immediately" {
+  let env = d284_env(true)
+  env.ev.set_cloud_online(false)
+  d284_fail_last(env)
+  let short_delay = d284_wait(env)
+  d284_must(short_delay > 0 && short_delay < OFFLINE_RETRY_MS, "initial short wait: " + short_delay.to_string())
+  env.ev.note_station_sleeping(42)
+  d284_must(env.ev.woke.hub_sleeping && env.ev.link.state == "offline", "late sleeping close latched")
+  env.ev.set_cloud_online(true)
+  let _ = env.rt.run_ready()
+  d284_must(!env.ev.woke.hub_sleeping && env.streams.length() == 2, "offline->online edge cleared sleeping wait and redialed")
+}
+
+test "d292: late chunk after same link closes to uid 0 is not treated as ENDED_REPLACED" {
+  let env = d284_env(true)
+  let uid_box = [42]
+  env.ev.serving_link_getter = Some(fn() -> (Int, Int64) { (uid_box[0], 1L) })
+  let receive = env.chunks[0]
+  receive(": ping\n\n".to_bytes())
+  let _ = env.rt.run_ready()
+  d284_must(env.ev.woke.last_stream_link_uid == 42, "bound link uid recorded")
+  uid_box[0] = 0
+  receive(": late\n\n".to_bytes())
+  let _ = env.rt.run_ready()
+  let wait = d284_wait(env)
+  d284_must(env.streams.length() == 1 && wait > 0 && wait < OFFLINE_RETRY_MS, "uid drop to 0 backs off instead of ENDED_REPLACED reopen, got streams=" + env.streams.length().to_string() + " wait=" + wait.to_string())
+  let env2 = d284_env(true)
+  let uid2 = [42]
+  env2.ev.serving_link_getter = Some(fn() -> (Int, Int64) { (uid2[0], 1L) })
+  let receive2 = env2.chunks[0]
+  receive2(": ping\n\n".to_bytes())
+  let _ = env2.rt.run_ready()
+  uid2[0] = 99
+  receive2(": switch\n\n".to_bytes())
+  let _ = env2.rt.run_ready()
+  d284_must(env2.streams.length() == 2, "switching to non-zero new uid still replaces immediately")
+}
+
+test "d292: drive_watch_sleeping matches sleeping errors and ClientCore skips sleeping drive watch polls" {
+  d284_must(drive_watch_sleeping(effect::Exit::Failed(effect::EffectError::Custom("station_sleeping"))), "matches custom station_sleeping")
+  d284_must(drive_watch_sleeping(effect::Exit::Failed(mesh::MeshError::new("mesh", "unreached", cause="connection closed: station_sleeping", kind="unreached").to_effect_error())), "matches mesh sleeping close")
+  d284_must(!drive_watch_sleeping(effect::Exit::Failed(effect::EffectError::Custom("timeout"))), "ignores timeout")
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim.sh, "acct-dw-sleep") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("sql open failed")
+  }
+  let calls = [0]
+  let tr = StationTransport::{
+    request_k: fn(_ : String, _ : String, _ : Array[(String, String)], _ : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    },
+    stream_k: fn(_ : String, _ : Array[(String, String)], _ : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      calls[0] += 1
+      k(effect::Exit::Failed(effect::EffectError::Custom("station_sleeping")))
+    },
+  }
+  let core = ClientCore::new(D284_WS, D284_WS + "/st1", rt, db, tr, fn() -> Unit {})
+  let topic = protocol::Topic::{ name: "drive", params: [("station", base_codec::json_str(D284_WS + "/st1")), ("root", base_codec::json_str("/r")), ("path", base_codec::json_str("/p"))] }
+  core.events.woke.hub_sleeping = true
+  core.drive_watch_shown(topic)
+  let _ = rt.run_ready()
+  d284_must(calls[0] == 0, "sleeping station skips opening drive/watch")
+  core.events.woke.hub_sleeping = false
+  core.drive_watch_shown(topic)
+  let _ = rt.run_ready()
+  d284_must(calls[0] == 1, "awake station opened drive/watch once")
+  rt.advance(DRIVE_WATCH_AGAIN_MAX_MS * 2)
+  let _ = rt.run_ready()
+  d284_must(calls[0] == 1, "station_sleeping response stops 1s-30s drive/watch polling")
 }

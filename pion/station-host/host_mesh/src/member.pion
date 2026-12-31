@@ -1090,6 +1090,7 @@ fn Plane::drop_frame(self : Plane, sid : Int64) -> Unit {
 // Feeds one inbound request chunk on `sid`, enforcing streaming body/device-keys/floor caps before EOF.
 fn Plane::member_ask_read_chunk(self : Plane, door : Door, sid : Int64, frame : Frame, b : Bytes, secs : Int64, now : Int64 = 0L) -> Option[(MemberDuplexKind, base_codec::Json)] {
   let before = frame.size
+  let had_head = frame.head.is_some()
   let fed = frame.feed(b)
   self.members.buffered += frame.size - before
   if fed.is_err() || frame.size > MEMBER_BODY || self.members.buffered > MEMBERS_BUFFERED {
@@ -1112,6 +1113,9 @@ fn Plane::member_ask_read_chunk(self : Plane, door : Door, sid : Int64, frame : 
           }
           None => ()
         }
+      }
+      if !had_head && member_path_allowed(rpath) && !frame_is_passive_stream(frame) {
+        self.inbox.busy.note_activity()
       }
       match classify_member_duplex(head) {
         Some(kind) => return Some((kind,head))
@@ -1162,17 +1166,32 @@ fn member_path_allowed(path : String) -> Bool {
 // Whether a member request only opens a passive event subscription stream that stays open while the App is idle
 // and must not reset the standalone idle-sleep timer or hold the station awake once open.
 fn is_passive_member_stream(method : String, api : String, head_headers : base_codec::Json) -> Bool {
-  if station_common::ascii_lower(method) != "get" { return false }
+  if method != "GET" { return false }
+  if api == "/mesh/leaf/events" { return true }
   let q = api.index_of("?")
   let pathname = if q >= 0 { api.slice(0, q) } else { api }
-  if pathname == "/events" || pathname == "/mesh/leaf/events" || pathname == "/drive/watch" { return true }
+  if pathname == "/events" || pathname == "/drive/watch" { return true }
   if pathname == "/resources" {
     return match head_headers {
-      Obj(fs) => station_common::ascii_lower(headers_get_str_ci(fs, "accept")).contains("text/event-stream")
+      Obj(fs) => headers_get_str_ci(fs, "accept").contains("text/event-stream")
       _ => false
     }
   }
   false
+}
+
+fn frame_is_passive_stream(f : Frame) -> Bool {
+  match f.head {
+    Some(head) => {
+      let method = station_common::json_str_field(head, "method").unwrap_or("GET")
+      let path = station_common::json_str_field(head, "path").unwrap_or("")
+      if !member_path_allowed(path) { return false }
+      let api = if path.starts_with("/admin/api/") { path.slice(10, path.length()) } else if path == "/admin/api" { "/" } else { path }
+      let head_headers = base_codec::json_get(head, "headers").unwrap_or(base_codec::json_obj([]))
+      is_passive_member_stream(method, api, head_headers)
+    }
+    None => false
+  }
 }
 
 fn Plane::member_ask(self : Plane, door : Door, sid : Int64, frame : Frame, now : Int64) -> Unit {

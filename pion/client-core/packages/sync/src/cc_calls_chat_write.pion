@@ -356,6 +356,7 @@ fn ClientCore::call_chat_send_to(self : ClientCore, id : Int64, params : base_co
     sql::SqlResult::Ok(_) => {
       // (a chat answered by session, a notice's window or a new chat's: kept in 待处理 as handled)
       self.inbox_auto_keep_chat(station, thread, only_if_marked=true, cache=Some(cache))
+      self.maybe_wake_for_user_send(station)
       Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([
         ("id", base_codec::json_str(idem)),
         ("station", base_codec::json_str(station)),
@@ -594,6 +595,7 @@ fn ClientCore::call_decision_reply(self : ClientCore, id : Int64, params : base_
   ) {
     sql::SqlResult::Ok(_) => {
       self.inbox_auto_keep_chat(station, th, seq=Some(seq.to_int64()), cache=Some(cache))
+      self.maybe_wake_for_user_send(station)
       Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([
         ("station", base_codec::json_str(station)),
         ("queued", base_codec::json_bool(true)),

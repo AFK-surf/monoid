@@ -695,3 +695,39 @@ fn asleep_answered(dev : RuntimeSession, asleep : String, call : AsleepCall, fai
   }
   let _ = drain_and_emit(dev)
 }
+
+/// Start a deduped direct cloud wake for an explicit user send without creating a spurious RPC waiter or `doing` row.
+fn start_user_send_wake(sess : RuntimeSession, station_addr : String) -> Unit {
+  if sess.stopped {
+    return
+  }
+  let dev = slot_dev(sess)
+  let at = station_addr.index_of("/")
+  if at <= 0 || at + 1 >= station_addr.length() {
+    return
+  }
+  let ws = station_addr.slice(0, at)
+  let owner = asleep_owner(dev, ws)
+  if owner.stopped {
+    return
+  }
+  let key = canonical_asleep_key(owner, station_addr)
+  let cur_gen = owner.core.auth.workspace_auth_gen(ws)
+  match dev.asleep_calls.get(key) {
+    Some(call) =>
+    if physical_equal(call.owner, owner) && call.owner_epoch == owner.core.account_epoch && call.ws_auth_gen == cur_gen {
+      return
+    } else {
+      asleep_answered(dev, key, call, None)
+    }
+    None => ()
+  }
+  dev.asleep_calls.set(key, new_asleep_call(owner, ws, []))
+  wake_asleep(owner, Wake::{ at: owner.sh.rt.now(), away: 0L, network: false, retry: false, station: "", asleep: station_addr })
+}
+
+fn wire_user_send_wake(sess : RuntimeSession) -> Unit {
+  sess.core.set_on_wake_asleep(Some(fn(station_addr : String) -> Unit {
+    start_user_send_wake(sess, station_addr)
+  }))
+}

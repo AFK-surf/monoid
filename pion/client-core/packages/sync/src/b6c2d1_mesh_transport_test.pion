@@ -351,3 +351,47 @@ test "on_station_sleeping fires once on application station_sleeping without on_
   net.settle()
   lf_must(seen.length() == 1, "local close does not re-fire station_sleeping")
 }
+
+test "on_station_sleeping handles openBi unreached sleeping close, uid 0 repeats, and ignores stale link closes" {
+  let relay = "https://sleeping-openbi.example.test/"
+  let net = lf_net(relays=[relay])
+  let seen : Array[Int] = []
+  let cfg = MeshStationConfig::new(
+    LF_WS,
+    LF_B,
+    [relay],
+    fn(_id : String, _fresh : Bool, _claim : EndpointClaim, k : (effect::Exit[String]) -> Unit) -> Unit {
+      k(effect::Exit::Succeeded("member"))
+    },
+    on_station_sleeping=Some(fn(uid : Int) -> Unit { seen.push(uid) }),
+    link_scope=LF_WS,
+    off=Some(["direct"]),
+    relay_only=true,
+  )
+  let (ctrl, _) = shell_mesh_transport(net.sh, cfg)
+  lf_must(is_sleeping_close_error(mesh::MeshError::new("mesh", "unreached", cause="connection closed: station_sleeping", kind="unreached").to_effect_error()), "matches openBi unreached sleeping error")
+  ctrl.note_sleeping_close(0)
+  ctrl.note_sleeping_close(0)
+  lf_must(seen.length() == 2 && seen[0] == 0 && seen[1] == 0, "uid 0 sleeping close is not suppressed on retries")
+
+  let link = match lf_connect(net, ctrl) {
+    Some(effect::Exit::Succeeded(l)) => l
+    _ => panic("sleeping stale fixture did not connect")
+  }
+  let cid = match link.conn {
+    base_codec::Json::Num(n, _) => n.to_int()
+    _ => panic("expected numeric conn handle")
+  }
+  let wait_id = match net.closing.get(cid) {
+    Some(id) => id
+    None => panic("missing conn.closed waiter")
+  }
+  // Advance removed_watch_uid to simulate a newer link B before old link A closes.
+  ctrl.removed_watch_uid = link.uid + 10
+  net.closing.remove(cid)
+  net.sh.answer(wait_id, base_codec::json_obj([("kind", base_codec::json_str("application")), ("reason", base_codec::json_str("station_sleeping"))]))
+  net.settle()
+  lf_must(seen.length() == 2, "stale sleeping close from old link ignored after newer link started")
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { ctrl.close_k(k) })
+  net.settle()
+}

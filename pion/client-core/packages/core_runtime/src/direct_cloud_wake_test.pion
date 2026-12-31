@@ -1,4 +1,5 @@
 import "base_codec"
+import "effect"
 import "store"
 import "sync"
 
@@ -611,4 +612,52 @@ test "direct cloud wake: Hub-routed managed station uses real station id for Hub
   runtime_integration_must(rw_wake_gen(sess2, st1) == gen2_0 + 1, "target ws/st1 wake_gen incremented once after st1-first Hub wake")
   clear_hub_pool(sess2)
   let _ = h2.rt.run_ready()
+}
+
+test "direct cloud wake: explicit user send triggers one deduped wake; background flush and network wake do not" {
+  let (h, sess) = dcw_session(dcw_platform_auto)
+  let st1 = IT_WS1 + "/st1"
+  let stream_opens = [0]
+  let stream_ends : Array[(effect::Exit[Unit]) -> Unit] = []
+  let tr = sync::StationTransport::{
+    request_k: fn(_ : String, _ : String, _ : Array[(String, String)], _ : Bytes, k : (effect::Exit[sync::HttpReply]) -> Unit) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("station_sleeping")))
+    },
+    stream_k: fn(_ : String, _ : Array[(String, String)], _ : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      stream_opens[0] += 1
+      stream_ends.push(k)
+    },
+  }
+  sess.core.attach_station_transport(st1, tr, workspace=IT_WS1)
+  let ev = match sess.core.station_events(st1) { Some(e) => e; None => panic("missing station events") }
+  ev.start(h.rt)
+  let _ = h.rt.run_ready()
+  runtime_integration_must(stream_opens[0] == 1, "stream opened initially")
+  ev.note_station_sleeping(11)
+  let end0 = stream_ends[0]
+  end0(effect::Exit::Failed(effect::EffectError::Custom("station_sleeping")))
+  let _ = h.rt.run_ready()
+  runtime_integration_must(ev.is_sleeping() && ev.link.state == "offline", "station marked sleeping and offline")
+
+  // Background outbox flush and network-change wake must NOT wake the sleeping station or redial it.
+  let _ = sess.core.local_outbox.send_message(h.rt, 7, "bg-1", "a@example.com", "queued", h.rt.now(), station=Some(st1))
+  sess.core.local_outbox.flush_station_offline(h.rt, st1)
+  wake_station(sess, st1, Wake::{ at: h.rt.now(), away: 0L, network: true, retry: false, station: "", asleep: "" }, 1, true, true)
+  let _ = h.rt.run_ready()
+  runtime_integration_must(h.take_fetch(dcw_wake_path("st1")).is_none(), "background flush and network wake emit zero cloud wake POSTs")
+  runtime_integration_must(stream_opens[0] == 1 && ev.is_sleeping(), "network=true leaves sleeping stream wait intact")
+
+  // Explicit user sends via chat.send trigger ONE deduped direct cloud wake POST without spawning RPC errors/replies.
+  unsafe { pion_rt_test_emitted_clear() }
+  let wakes_before = sess.wakes
+  send(h, sess, "{\"id\":301,\"call\":\"chat.send\",\"params\":{\"station\":\"" + st1 + "\",\"thread\":7,\"text\":\"hello\"}}")
+  send(h, sess, "{\"id\":302,\"call\":\"chat.send\",\"params\":{\"station\":\"" + st1 + "\",\"thread\":7,\"text\":\"again\"}}")
+  let _ = h.rt.run_ready()
+  let req = dcw_take(h, "st1")
+  runtime_integration_must(h.take_fetch(dcw_wake_path("st1")).is_none(), "second user send coalesced into single wake POST")
+  h.reply(req, 200, "{\"status\":\"running\"}")
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  runtime_integration_must(sess.wakes == wakes_before + 1, "running wake reconnects station once")
+  runtime_integration_must(sess.core.station_cards.direct_woken.contains(st1), "direct_woken recorded after user send wake")
 }

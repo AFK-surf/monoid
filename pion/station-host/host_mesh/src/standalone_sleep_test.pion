@@ -983,13 +983,17 @@ fn ss_dummy_viewer() -> Viewer {
 }
 
 test "standalone sleep: idle member door and passive subscription streams sleep at idle_ms and close with station_sleeping" (w : World) {
-  let sse_head = base_codec::json_obj([("accept", base_codec::json_str("TEXT/EVENT-STREAM"))])
+  let sse_head = base_codec::json_obj([("Accept", base_codec::json_str("text/event-stream"))])
+  let upper_sse_head = base_codec::json_obj([("accept", base_codec::json_str("TEXT/EVENT-STREAM"))])
   let json_head = base_codec::json_obj([("accept", base_codec::json_str("application/json"))])
   debug_assert(is_passive_member_stream("GET", "/events", base_codec::json_obj([])), "GET /events is passive")
-  debug_assert(is_passive_member_stream("get", "/events?running=1&since=e1", base_codec::json_obj([])), "GET /events?... is passive")
-  debug_assert(is_passive_member_stream("GET", "/mesh/leaf/events?x=1", base_codec::json_obj([])), "GET /mesh/leaf/events is passive")
+  debug_assert(is_passive_member_stream("GET", "/events?running=1&since=e1", base_codec::json_obj([])), "GET /events?... is passive")
+  debug_assert(!is_passive_member_stream("get", "/events?running=1", base_codec::json_obj([])), "lowercase get does not match route")
+  debug_assert(is_passive_member_stream("GET", "/mesh/leaf/events", base_codec::json_obj([])), "GET /mesh/leaf/events exact is passive")
+  debug_assert(!is_passive_member_stream("GET", "/mesh/leaf/events?x=1", base_codec::json_obj([])), "GET /mesh/leaf/events with query does not match route")
   debug_assert(is_passive_member_stream("GET", "/drive/watch?path=/a", base_codec::json_obj([])), "GET /drive/watch is passive")
   debug_assert(is_passive_member_stream("GET", "/resources", sse_head), "GET /resources SSE is passive")
+  debug_assert(!is_passive_member_stream("GET", "/resources", upper_sse_head), "GET /resources uppercase accept value matches member_ops_more")
   debug_assert(!is_passive_member_stream("GET", "/resources", json_head), "GET /resources non-SSE is active")
   debug_assert(!is_passive_member_stream("POST", "/events", base_codec::json_obj([])), "POST /events is active")
   debug_assert(!is_passive_member_stream("POST", "/batch", base_codec::json_obj([])), "POST /batch is active")
@@ -1065,6 +1069,8 @@ test "standalone sleep: passive ask defers without erasing idle_since while real
   let passive_tok = p.members.asked.keys()[0]
   p.member_told(passive_tok, 200, "text/event-stream", "")
   debug_assert(p.inbox.busy.activity_seq.load() == seq0, "passive ask reply does not bump activity_seq")
+  debug_assert(!p.standalone_idle(), "pending AnswerWrite from passive reply blocks sleep until flushed")
+  p.members.calls.clear()
   let next_at = 2000L + p.hub_sample_ms()
   p.hub_answers_tick(next_at, next_at / 1000L + 100L)
   debug_assert(slept.load() == 1, "sleeps right after passive ask completes using preserved idle_since")
@@ -1084,12 +1090,14 @@ test "standalone sleep: passive ask defers without erasing idle_since while real
   debug_assert(p2.inbox.busy.activity_seq.load() > seq_r0, "real member request bumps activity_seq")
   let real_tok = p2.members.asked.keys()[0]
   p2.member_told(real_tok, 200, "application/json", "{}")
+  p2.members.calls.clear()
   p2.hub_answers_tick(2000L, 102L)
   debug_assert(slept2.load() == 0, "real member request defers sleep past original idle_ms")
   p2.hub_answers_tick(3000L, 103L)
   debug_assert(slept2.load() == 1, "sleeps after fresh idle_ms following real member request")
 
-  // Plane-handled member route (/ways) resets activity_seq; member_ask for passive GET /events does not.
+  // Plane-handled member route (/ways) and non-passive member_ask routes reset activity_seq;
+  // passive member_ask routes (GET /events, /mesh/leaf/events, /drive/watch, /resources SSE) do not.
   let p3 = ss_make_plane(w, "/ss-member-plane-route", env_mode="serverless", idle_ms=1000L, on_sleep=Some(fn() -> Bool { true }))
   let mq3 = MemberQueue::new()
   p3.install_members(mq3, 0L)
@@ -1099,24 +1107,88 @@ test "standalone sleep: passive ask defers without erasing idle_since while real
   d3.named = "member"
   p3.members.doors.set(10L, d3)
   let seq_p0 = p3.inbox.busy.activity_seq.load()
-  let ev_frame = Frame::new(0)
-  ev_frame.head = Some(base_codec::json_obj([
-    ("method", base_codec::json_str("GET")),
-    ("path", base_codec::json_str("/admin/api/events?running=1")),
-    ("headers", base_codec::json_obj([])),
-  ]))
-  p3.member_ask(d3, 4L, ev_frame, 1400L)
-  debug_assert(p3.members.doors.contains(10L), "d3 survived member_gone for /events")
-  debug_assert(p3.inbox.busy.activity_seq.load() == seq_p0, "member_ask GET /events does not bump activity_seq")
-  let ways_frame = Frame::new(0)
-  ways_frame.head = Some(base_codec::json_obj([
-    ("method", base_codec::json_str("GET")),
-    ("path", base_codec::json_str("/admin/api/ways")),
-    ("headers", base_codec::json_obj([])),
-  ]))
-  p3.member_ask(d3, 5L, ways_frame, 1500L)
+  let mk_req_frame = fn(method : String, path : String, headers : Array[(String, base_codec::Json)]) -> Frame {
+    let f = Frame::new(0)
+    f.head = Some(base_codec::json_obj([
+      ("method", base_codec::json_str(method)),
+      ("path", base_codec::json_str(path)),
+      ("headers", base_codec::json_obj(headers)),
+    ]))
+    f
+  }
+  p3.member_ask(d3, 4L, mk_req_frame("GET", "/admin/api/events?running=1", []), 1400L)
+  p3.member_ask(d3, 5L, mk_req_frame("GET", "/admin/api/mesh/leaf/events", []), 1410L)
+  p3.member_ask(d3, 6L, mk_req_frame("GET", "/admin/api/drive/watch?path=/a", []), 1420L)
+  p3.member_ask(d3, 7L, mk_req_frame("GET", "/admin/api/resources", [("Accept", base_codec::json_str("text/event-stream"))]), 1430L)
+  debug_assert(p3.members.doors.contains(10L), "d3 survived member_gone for passive routes")
+  debug_assert(p3.inbox.busy.activity_seq.load() == seq_p0, "passive member_ask routes do not bump activity_seq")
+  p3.member_ask(d3, 8L, mk_req_frame("GET", "/admin/api/resources", [("Accept", base_codec::json_str("application/json"))]), 1440L)
+  debug_assert(p3.inbox.busy.activity_seq.load() > seq_p0, "non-SSE GET /resources bumps activity_seq")
+  let seq_p1 = p3.inbox.busy.activity_seq.load()
+  p3.member_ask(d3, 9L, mk_req_frame("GET", "/admin/api/mesh/leaf/events?x=1", []), 1450L)
+  debug_assert(p3.inbox.busy.activity_seq.load() > seq_p1, "GET /mesh/leaf/events with query bumps activity_seq")
+  let seq_p2 = p3.inbox.busy.activity_seq.load()
+  p3.member_ask(d3, 10L, mk_req_frame("GET", "/admin/api/ways", []), 1500L)
   debug_assert(p3.members.doors.contains(10L), "d3 survived member_gone for /ways")
-  debug_assert(p3.inbox.busy.activity_seq.load() > seq_p0, "plane-handled GET /ways bumps activity_seq")
+  debug_assert(p3.inbox.busy.activity_seq.load() > seq_p2, "plane-handled GET /ways bumps activity_seq")
+}
+
+test "standalone sleep: half-received POST frame and in-flight async replies block sleep; idle listeners do not" (w : World) {
+  let slept = AtomicInt::new(0)
+  let p = ss_make_plane(w, "/ss-half-post", env_mode="serverless", idle_ms=1000L, on_sleep=Some(fn() -> Bool { slept.store(slept.load() + 1); true }))
+  p.gate.shell_tap = Some(fn(_ : String, _ : String, _ : Option[Bytes]) -> Unit {})
+  let mq = MemberQueue::new()
+  p.install_members(mq, 0L)
+  let d = ss_dummy_door(10L)
+  d.viewer = Some(ss_dummy_viewer())
+  d.exp = clock_now_ms_host() / 1000L + 3600L
+  d.named = "member"
+  p.members.doors.set(10L, d)
+  // Empty waiting frame (accepted bi-stream with zero bytes) and NextAsk listener must not block sleep.
+  p.members.frames.set(20L, Frame::new())
+  p.members.calls.set(-1L, MemberCall::{ conn: 10L, step: NextAsk })
+  p.members.calls.set(-2L, MemberCall::{ conn: 10L, step: CredentialRead })
+  debug_assert(p.standalone_idle(), "empty frame and passive listeners are idle")
+  p.hub_on_change(1000L, 100L)
+  p.hub_answers_tick(1000L, 100L)
+  let seq0 = p.inbox.busy.activity_seq.load()
+
+  // Feed request head for a chunked POST without EOF: bumps activity_seq immediately and blocks sleep.
+  let f = p.members.frames[20L]
+  let head_bytes = mesh_wire::encode_line(base_codec::json_obj([
+    ("method", base_codec::json_str("POST")),
+    ("path", base_codec::json_str("/admin/api/threads/1/messages")),
+    ("headers", base_codec::json_obj([])),
+  ]))
+  let _ = p.member_ask_read_chunk(d, 20L, f, head_bytes, 100L, now=1500L)
+  debug_assert(p.inbox.busy.activity_seq.load() > seq0, "non-passive POST head bumps activity_seq before EOF")
+  debug_assert(!p.standalone_idle() && p.standalone_foreground_busy(), "half-received POST blocks sleep")
+  p.hub_answers_tick(2000L, 102L)
+  debug_assert(slept.load() == 0, "does not sleep with half-received POST in flight")
+  p.drop_frame(20L)
+
+  // Async reply steps (ZstdWhole, AnswerWrite, AnswerEnd, StreamWrite) and discarding streams block sleep.
+  for step in [
+    MemberStep::ZstdWhole(20L, 200, "{}", "{}"),
+    MemberStep::AnswerWrite(20L),
+    MemberStep::AnswerEnd(20L),
+    MemberStep::StreamWrite(20L),
+    MemberStep::StreamEnd(20L),
+    MemberStep::DiscardRead(20L),
+  ] {
+    p.members.calls.set(-99L, MemberCall::{ conn: 10L, step })
+    debug_assert(!p.standalone_idle() && p.standalone_foreground_busy(), "in-flight member reply step blocks sleep")
+    let _ = p.members.calls.remove(-99L)
+  }
+  p.members.discarding.set(20L, DiscardStream::{ conn: 10L, bytes: 0L, read_done: false, reply_done: false, aborted: false })
+  debug_assert(!p.standalone_idle(), "discarding stream blocks sleep")
+  let _ = p.members.discarding.remove(20L)
+
+  // Once cleared, sleeps after a fresh idle_ms window.
+  p.hub_answers_tick(3000L, 103L)
+  debug_assert(slept.load() == 0, "restarts idle_since after POST and replies clear")
+  p.hub_answers_tick(4000L, 104L)
+  debug_assert(slept.load() == 1, "sleeps after fresh idle_ms")
 }
 
 test "standalone sleep: plain local station keeps open door and passive stream awake" (w : World) {

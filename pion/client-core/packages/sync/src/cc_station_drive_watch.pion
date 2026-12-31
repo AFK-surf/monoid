@@ -131,13 +131,27 @@ fn drive_watch_refused(why : String) -> Bool {
   }
 }
 
-/// The watch's stream opened, followed until it ends; then opened again after its wait, or not where refused.
+fn ClientCore::station_is_sleeping(self : ClientCore, st : String) -> Bool {
+  match self.station_events(st) {
+    Some(ev) => ev.woke.hub_sleeping
+    None => false
+  }
+}
+
+fn drive_watch_sleeping(ex : effect::Exit[Unit]) -> Bool {
+  match ex {
+    effect::Exit::Failed(e) => is_station_sleeping_error(e) || is_sleeping_close_error(e)
+    _ => false
+  }
+}
+
+/// The watch's stream opened, followed until it ends; then opened again after its wait, or not where refused or sleeping.
 fn ClientCore::drive_watch_open(self : ClientCore, key : String, w : DriveWatch) -> Unit {
   w.turn += 1
   let turn = w.turn
   let st = topic_text(w.topic, "station")
-  // (a station not reached, or not to be read now: followed again as its stream opens)
-  if !self.station_read_open(st) {
+  // (a station not reached, not to be read now, or sleeping: followed again as its stream opens)
+  if !self.station_read_open(st) || self.station_is_sleeping(st) {
     return
   }
   let tr = match self.station_transport_of(st) {
@@ -193,8 +207,8 @@ fn ClientCore::drive_watch_open(self : ClientCore, key : String, w : DriveWatch)
         effect::Exit::Interrupted => return
         _ => false
       }
-      if refused || !stands() {
-        // (refused: read only as shown; its authorization moved: shown again as it is confirmed, `topic_shown`)
+      if refused || !stands() || self.station_is_sleeping(st) || drive_watch_sleeping(ex) {
+        // (refused: read only as shown; its authorization moved or station sleeping: reopened on confirm/reconnect)
         if refused {
           self.drive_folders.watches.remove(key)
         }

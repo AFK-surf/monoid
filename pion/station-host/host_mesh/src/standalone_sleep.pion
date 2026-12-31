@@ -148,6 +148,24 @@ fn Plane::standalone_non_peer_busy(self : Plane, include_passive_asked : Bool = 
   // Idle member doors and passive subscription streams (/events, /mesh/leaf/events, /drive/watch, /resources SSE)
   // stay open while a user leaves the App open and must not keep a standalone serverless/platform station awake.
   if self.members.duplex.length() > 0 || self.members.local.length() > 0 || self.members.tool_asks.length() > 0 { return true }
+  for sid in self.members.frames.keys() {
+    match self.members.frames.get(sid) {
+      Some(f) if f.size > 0 || f.head.is_some() => {
+        if include_passive_asked || !frame_is_passive_stream(f) { return true }
+      }
+      _ => ()
+    }
+  }
+  if self.members.discarding.length() > 0 { return true }
+  for cid in self.members.calls.keys() {
+    match self.members.calls.get(cid) {
+      Some(c) => match c.step {
+        ZstdWhole(_, _, _, _) | AnswerWrite(_) | AnswerEnd(_) | StreamZstdOpen(_) | StreamZstdPush(_, _) | StreamWrite(_) | StreamEnd(_) | DiscardRead(_) => return true
+        _ => ()
+      }
+      None => ()
+    }
+  }
   for token in self.members.asked.keys() {
     match self.members.asked.get(token) {
       Some(a) if include_passive_asked || !a.passive => return true

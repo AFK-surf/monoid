@@ -236,14 +236,16 @@ fn is_sleeping_close_error(e : effect::EffectError) -> Bool {
 }
 
 fn MeshStationTransport::note_sleeping_close(self : MeshStationTransport, link_uid : Int) -> Unit {
-  if self.closed || self.sleeping_notified_uid == link_uid {
+  if self.closed || (link_uid != 0 && self.sleeping_notified_uid == link_uid) {
     return
   }
   let cb = match self.config.on_station_sleeping {
     Some(cb) => cb
     None => return
   }
-  self.sleeping_notified_uid = link_uid
+  if link_uid != 0 {
+    self.sleeping_notified_uid = link_uid
+  }
   cb(link_uid)
 }
 
@@ -316,6 +318,9 @@ fn MeshStationTransport::dial_attempt_k(
         effect::Exit::Interrupted => done(effect::Exit::Interrupted)
         effect::Exit::Failed(e) => {
           if !p.cancelled && !self.closed {
+            if is_sleeping_close_error(e) {
+              self.note_sleeping_close(0)
+            }
             self.record_failed_admission(e)
           }
           done(effect::Exit::Failed(e))
@@ -442,7 +447,9 @@ fn MeshStationTransport::watch_station_removed(self : MeshStationTransport, link
               None => ()
             }
           } else if closed.kind == "application" && closed.reason == "station_sleeping" {
-            self.note_sleeping_close(link.uid)
+            if link.uid == self.removed_watch_uid {
+              self.note_sleeping_close(link.uid)
+            }
           }
           fk(effect::Exit::Succeeded(()))
         }

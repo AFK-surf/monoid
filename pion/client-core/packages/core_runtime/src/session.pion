@@ -742,6 +742,7 @@ fn new_runtime_session(
   }
   sess.slots.primary = Some(sess)
   wire_workspaces_merge(sess)
+  wire_user_send_wake(sess)
   sess
 }
 
