@@ -65,7 +65,7 @@ fn ss_make_plane(
     mesh_ops: MeshOps::new(),
     mesh_watch: None,
     rescue: RescueSide::new(),
-    membership_token: None,
+    membership_token: None, disk_writer: None,
     net: PeerTransport::new(),
     front: front_opt,
     forwards: Forwards::new(),
