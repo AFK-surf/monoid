@@ -156,6 +156,31 @@ test "notices steered: a number of its process before says nothing of another tu
   db.close()
 }
 
+test "notices steered: one read while the store takes nothing was read all the same, and is written with the run that it tells of once the store takes it" {
+  for refused in ["UPDATE ON station_notices", "UPDATE ON job_runs", "INSERT ON remote_schedule_runs"] {
+    let db = notices_store()
+    debug_assert(ensure_left_job_tables(db).is_ok(), "tables")
+    insert_turn(db, "t1", 950L)
+    let remote = encode_remote_run("st-2", "ws-1", "r-2")
+    for run in ["r-1", remote] {
+      let id = nkl_seed_given(db, "live", "t1", "7", "of " + run, 1000L, written=true)
+      debug_assert(db.run("UPDATE station_notices SET run=?1 WHERE id=?2", [base_codec::json_str(run), sql_db::int64_to_json(id)]) is Ok(1), "its run")
+    }
+    debug_assert(db.exec("INSERT INTO job_runs(id,job_id,trigger_kind,started_at,outcome) VALUES('r-1','j','schedule',900,'running')").is_ok(), "a run")
+    let bound = fn() -> Int { match db.first("SELECT (SELECT COUNT(*) FROM job_runs WHERE turn_id='t1')+(SELECT COUNT(*) FROM remote_schedule_runs WHERE turn_id='t1' AND run_id='r-2')+(SELECT COUNT(*) FROM station_notices WHERE written=0) AS c", []) { Ok(Some(r)) => int_column(r, "c").to_int(); _ => -1 } }
+    let n = nk_open(db)
+    debug_assert(db.exec("CREATE TRIGGER no_way BEFORE " + refused + " BEGIN SELECT RAISE(ABORT, 'full'); END").is_ok(), refused)
+    // (what comes with it goes on: all that is refused here is written later)
+    debug_assert(owed_read_named(db, n, "live", "t1", "7", 1300L, numbered=true).is_ok(), refused)
+    for g in n.given.get("live").unwrap_or([]) { debug_assert(g.kept is Some(k) && !k.written, refused + ": " + g.text) }
+    debug_assert(bound() == 0, refused + ": part of it is written")
+    debug_assert(db.exec("DROP TRIGGER no_way").is_ok(), refused)
+    n.save_kept()
+    debug_assert(bound() == 4, refused + ": " + bound().to_string() + " of 4")
+    db.close()
+  }
+}
+
 test "notices steered: one refused, or that never went out, was not written into the turn" (w : World) {
   station_sys::set_world(w)
   let pool = hu_pool_new("notice-refused")

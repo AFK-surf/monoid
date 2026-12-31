@@ -202,7 +202,7 @@ test "copilot handover: kept_read_named settles local and remote schedule runs a
   debug_assert(db.exec("UPDATE station_notices SET run='r-local' WHERE text='local tick'").is_ok(), "set local run")
   debug_assert(db.exec("UPDATE station_notices SET run='" + remote_run + "' WHERE text='remote tick'").is_ok(), "set remote run")
   let notices = nk_open(db)
-  debug_assert(notices.kept_read_named(db, WS_KEY, "t-1", "steer:9", 250L, numbered=true).is_ok(), "kept_read_named")
+  notices.kept_read_named(WS_KEY, "t-1", "steer:9", 250L, numbered=true)
   let given = notices.given.get(WS_KEY).unwrap_or([])
   debug_assert(given.length() == 2, "two given notices")
   for n in given {

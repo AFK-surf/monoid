@@ -344,7 +344,10 @@ fn InboxNotices::save_kept(self : InboxNotices, due~ : Bool = false, wait_ms~ : 
     if !taken(fn() -> Result[Unit, sql_db::SqlError] {
       db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
         if self.dropped.length() > 0 { kept_given_in_tx(t, self.dropped, "", "", 0L)? }
-        for u in self.unsaved { if u.1.kept is Some(k) { rows.push(kept_put(t, u.0, u.1, k)?) } }
+        for u in self.unsaved { if u.1.kept is Some(k) {
+          rows.push(kept_put(t, u.0, u.1, k)?)
+          if u.1.run != "" && k.turn != "" && !k.written { runs_bound_in_tx(t, u.0, [u.1.run], k.turn, k.given_at)? }
+        } }
         Ok(())
       })
     }) { return }
@@ -466,34 +469,20 @@ fn split_notice_runs(runs : Array[String]) -> (Array[String], Array[String]) {
   (local, remote)
 }
 
-/// Its agent said in `turn` that it read those written under `name`: that turn's, as if handed to it.
-fn InboxNotices::kept_read_named(self : InboxNotices, db : sql_db::Db, key : String, turn : String, name : String, at : Int64, numbered~ : Bool = false) -> Result[Unit, sql_db::SqlError] {
-  let read : Array[InboxNotice] = []
-  let runs : Array[String] = []
-  for n in self.given.get(key).unwrap_or([]) {
-    if n.kept is Some(k) && k.written && k.name == name && (!numbered || k.turn == turn) { read.push(n); if n.run != "" { runs.push(n.run) } }
-  }
-  if read.length() == 0 { return Ok(()) }
-  let saved_name = if numbered { "" } else { name }
-  let rows = kept_rows(read)
+// The runs `runs` that notices of `key` tell of are bound to `turn`, which has those.
+fn runs_bound_in_tx(t : sql_db::Db, key : String, runs : Array[String], turn : String, at : Int64) -> Result[Unit, sql_db::SqlError] {
   let (local_runs, remote_runs) = split_notice_runs(runs)
-  let saved = rows.length() > 0 || remote_runs.length() > 0 || local_runs.length() > 0
-  if saved {
-    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      if rows.length() > 0 { kept_given_in_tx(t, rows, turn, saved_name, at)? }
-      if remote_runs.length() > 0 { bind_remote_schedule_runs_in_tx(t, key, turn, remote_runs)? }
-      job_runs::job_runs_bind_turn(job_runs::RunsDb::of(t), local_runs, turn, at)?
-      Ok(())
-    })?
-  }
-  for n in read {
-    if n.kept is Some(k) {
-      k.to(turn, saved_name, at)
-      if !saved || k.row == 0L { self.owe_save(key, n) }
-    }
+  bind_remote_schedule_runs_in_tx(t, key, turn, remote_runs)?
+  job_runs::job_runs_bind_turn(job_runs::RunsDb::of(t), local_runs, turn, at)
+}
+
+/// Its agent said in `turn` that it read those written under `name`: that turn's, as if handed to it, and so are the runs that
+/// they tell of (`save_kept`).
+fn InboxNotices::kept_read_named(self : InboxNotices, key : String, turn : String, name : String, at : Int64, numbered~ : Bool = false) -> Unit {
+  for n in self.given.get(key).unwrap_or([]) {
+    if n.kept is Some(k) && k.written && k.name == name && (!numbered || k.turn == turn) { k.to(turn, if numbered { "" } else { name }, at); self.owe_save(key, n) }
   }
   self.save_kept()
-  Ok(())
 }
 
 // Lazily loads `text` from `station_notices` in batched `IN (...)` queries for notices with `text_loaded == false`.

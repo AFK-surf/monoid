@@ -146,7 +146,7 @@ fn owed_read_named(db : sql_db::Db, notices : InboxNotices, key : String, turn :
   }
   // (the station's own were read, whatever the store takes of those)
   let owes = given()
-  notices.kept_read_named(db, key, turn, name, at, numbered~)?
+  notices.kept_read_named(key, turn, name, at, numbered~)
   owes
 }
 

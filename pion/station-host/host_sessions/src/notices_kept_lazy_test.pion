@@ -143,7 +143,7 @@ test "notices_kept_lazy: metadata updates via kept_read_named, owe_save, kept_pu
   let n = InboxNotices::new()
   nkl_keep_dim(n, db)
   debug_assert(n.given["live"][0].text == "", "unloaded")
-  debug_assert(n.kept_read_named(db, "live", "t1", "u1", 1300L).is_ok(), "kept_read_named")
+  n.kept_read_named("live", "t1", "u1", 1300L)
   debug_assert(nkl_db_text(db, row_id) == Some(big), "text intact after kept_read_named")
   debug_assert(db.first("SELECT 1 FROM station_notices WHERE id=?1 AND written=0 AND tries=1 AND given_at=1300", [sql_db::int64_to_json(row_id)]) is Ok(Some(_)), "written/tries/given_at updated")
   match n.given["live"][0].kept {
