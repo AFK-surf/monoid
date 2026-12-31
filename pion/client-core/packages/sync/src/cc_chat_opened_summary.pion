@@ -349,29 +349,29 @@ fn ClientCore::chat_opened_summary(
       }
       if fallback.length() > 0 {
         // Cold boundary: re-check misses against the legacy `summary_plain` predicate in one PK batch so
-        // `led=0`/NULL rows with e.g. `last:{}` and top-level `tone:"alert"` stay plain without hot-path SQL.
+        // `led=0`/NULL rows (including empty-string primary keys matched by session) stay plain without hot-path SQL.
         let check : Array[(String, String)] = []
-        for item in fallback {
-          if item.3 != "" { check.push((item.0, item.3)) }
-        }
-        let plain = if check.length() > 0 {
-          match store::chat_summary_plain_match_ids(self.db, check) {
-            sql::SqlResult::Ok(m) => m
-            sql::SqlResult::Err(_) => { failed[0] = true; Map::new() }
+        for item in fallback { check.push((item.0, item.3)) }
+        match store::chat_summary_plain_match_ids(self.db, check) {
+          sql::SqlResult::Ok(plain) => {
+            for item in fallback {
+              let (at, req, tk, actual, row) = item
+              if plain.contains(store::listed_target_key(at, actual)) { continue }
+              let o = match source.get(tk) { Some(x) => x; None => continue }
+              let c = match ctx {
+                Some(c) => c
+                None => { let c = present::OpenedItemCtx::of(lang); ctx = Some(c); c }
+              }
+              h.item_toned.set(tk, o)
+              let f = present::OpenedFound::{ row: Some(row), title: None, thread: None, archived: false }
+              let mark = opened_item_tone(present::opened_item_shaped_ctx(o, at, req, Some(f), None, c, None).0)
+              if mark != "" { h.active_tones.set(tk, mark) }
+            }
           }
-        } else { Map::new() }
-        for item in fallback {
-          let (at, req, tk, actual, row) = item
-          if actual != "" && plain.contains(store::listed_target_key(at, actual)) { continue }
-          let o = match source.get(tk) { Some(x) => x; None => continue }
-          let c = match ctx {
-            Some(c) => c
-            None => { let c = present::OpenedItemCtx::of(lang); ctx = Some(c); c }
+          sql::SqlResult::Err(_) => {
+            // Skip this fallback batch on DB error so we neither emit a spurious top-level tone nor cache the frame.
+            failed[0] = true
           }
-          h.item_toned.set(tk, o)
-          let f = present::OpenedFound::{ row: Some(row), title: None, thread: None, archived: false }
-          let mark = opened_item_tone(present::opened_item_shaped_ctx(o, at, req, Some(f), None, c, None).0)
-          if mark != "" { h.active_tones.set(tk, mark) }
         }
       }
       (valid, led.length(), h.tone())
@@ -483,13 +483,11 @@ fn ClientCore::patch_summary(self : ClientCore, h : OpenedSummaryHeld) -> Bool {
         Some(row) => match present::opened_row_summary_tone(row) {
           Some(t) => mark = t
           None => {
-            if actual == "" { return false }
             pending.push((pair.0, actual, tk))
             continue
           }
         }
         None => {
-          if actual == "" { return false }
           pending.push((pair.0, actual, tk))
           continue
         }
