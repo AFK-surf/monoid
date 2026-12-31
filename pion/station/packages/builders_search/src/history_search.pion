@@ -1985,14 +1985,18 @@ pub fn ActiveQuery::step(
     Some(true) => true
     _ => false
   }
+  let is_stopped = match stop_fn {
+    Some(f) => f()
+    None => false
+  }
   match self.stage {
     QueryStage::Reading => {
-      // Check cancel on resume from a Reading pause (P8: `match.mbt:341`)
-      if self.reading_yielded && is_cancelled {
+      // Check cancel on resume from a Reading pause (P8: `match.mbt:341`), or live stop_fn anytime.
+      if is_stopped || (self.reading_yielded && is_cancelled) {
         return QueryStepResult::Failed("the search took too long")
       }
       // A bounded reading stops each part at its own deadline and says which kinds it left (`result_raw`).
-      match self.reading.step(db, client) {
+      match self.reading.step(db, client, stop_fn=stop_fn) {
         ReadStepResult::Yielded => {
           self.reading_yielded = true
           QueryStepResult::Yielded

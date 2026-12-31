@@ -472,6 +472,7 @@ fn PublishProjectStepper::project_one_message(self : PublishProjectStepper, i : 
     }
     None => (raw, fields)
   }
+  if system_flag && notice_hidden(raw) { return }
   let mut text = fields.text
   let mut legacy_sender : Option[String] = None
   match self.edit_overlays.get(n) {

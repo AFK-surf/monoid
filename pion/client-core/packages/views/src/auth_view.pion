@@ -11,6 +11,7 @@
 //   to `"member"`, strictly capped at `cloud_role`, NEVER trusts cloud alone to elevate.
 
 import "base_codec"
+import "core_bus"
 import "crypto"
 import "i18n"
 
@@ -201,20 +202,18 @@ pub fn AccountStore::fail_refresh(
   "refresh_failed: " + i18n::tr(lang, "core-logic.accounts.refresh_failed", [("status", http_status.to_string())])
 }
 
-/// Project UI-safe `accounts` topic as a JSON array `[{ sub, email, name, picture }]`
-/// matching `sfbase/source.mbt` and `client/core-ts` — NEVER exposes tokens!
-pub fn project_accounts_topic(store : AccountStore) -> base_codec::Json {
-  let out : Array[base_codec::Json] = []
-  for i in 0..<store.accounts.length() {
-    let a = store.accounts[i]
-    out.push(base_codec::json_obj([
-      ("sub", base_codec::json_str(a.sub)),
-      ("email", base_codec::json_str(a.email)),
-      ("name", base_codec::json_str(a.name)),
-      ("picture", base_codec::json_str(a.picture)),
-    ]))
+/// Project UI-safe `accounts` topic as `[{ sub, email, name, picture }]` — NEVER exposes tokens!
+pub fn project_accounts_topic(store : AccountStore) -> core_bus::Rows[core_bus::TypedWorkspaceAccountInfo] {
+  let out : Array[core_bus::TypedWorkspaceAccountInfo] = []
+  for a in store.accounts {
+    out.push(core_bus::TypedWorkspaceAccountInfo::{ sub: a.sub, email: a.email, name: a.name, picture: a.picture })
   }
-  base_codec::json_arr(out)
+  core_bus::Rows::of(out)
+}
+
+/// JSON encoding of `project_accounts_topic(store)` for `account_doc("accounts")`.
+pub fn accounts_topic_json(store : AccountStore) -> String {
+  core_bus::view_text(core_bus::TypedView::Accounts(project_accounts_topic(store))).1
 }
 
 // ---------------------------------------------------------------------------

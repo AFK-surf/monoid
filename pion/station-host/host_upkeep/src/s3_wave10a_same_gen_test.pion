@@ -240,7 +240,7 @@ test "s3_wave10a_same_gen: verified_packs retained on transient errors and evict
       let ev_view = live_ok(LiveView::new(ev_client, "w1", ORIGIN, ev_cat))
       let ev_snap = LiveSnapshot::{ cat: ev_cat, view: ev_view, mod_seq: 0, level: S3Level::{ ..rig.level, client: ev_client }, ws: "w1", origin: ORIGIN, open_catalog: fn() { Ok(ev_cat) }, open_plan: None }
       let ask_hs = if err_mode == "missing_entry" { [h_other] } else { [h_miss] }
-      let ev_res = live_verify_pack_cached(ev_snap, loc0, ask_hs, LiveInvState::new(), Some(vp_ev), sw, fn() { 300L })
+      let ev_res = live_verify_pack_cached(ev_snap, loc0, ask_hs, LiveInvState::new(), Some(vp_ev), fn() { 300L })
       let ev_err = match ev_res { Err(e) => e; Ok(_) => panic(err_mode + " must return Err") }
       debug_assert(!vp_ev.packs.contains(loc0) && vp_ev.packs.contains(loc1), err_mode + " must evict only bad pack, err=" + ev_err)
     }

@@ -41,8 +41,19 @@ fn empty_data_version(db : sql::Sql) -> Option[Int64] {
   }
 }
 
+fn empty_row_stamp_part(v : Option[String]) -> String {
+  match v {
+    None => "0"
+    Some(s) => "1:" + s.length().to_string() + ":" + s
+  }
+}
+
+fn empty_row_stamp_of(brief_opt : Option[String], meta_opt : Option[String]) -> String {
+  empty_row_stamp_part(brief_opt) + "|" + empty_row_stamp_part(meta_opt)
+}
+
 fn empty_row_stamp(r : Array[base_codec::Json]) -> String {
-  sql::col_opt_text(r, 7).unwrap_or("") + "\u{1}" + sql::col_opt_text(r, 8).unwrap_or("")
+  empty_row_stamp_of(sql::col_opt_text(r, 7), sql::col_opt_text(r, 8))
 }
 
 fn empty_verified_map(db : sql::Sql, dv_opt : Option[Int64], create : Bool = false) -> Option[Map[String, (Option[Int64], String)]] {
@@ -241,7 +252,7 @@ fn prepare_empty_rows(
       let is_empty_row = digest_opt == Some(empty_digest) || rows_text == Some("[]")
       if !is_empty_row { continue }
       let stamp = empty_row_stamp(r)
-      if briefed && empty_row_is_verified(db, address, read_dv(), stamp) {
+      if can_check_sp && briefed && empty_row_is_verified(db, address, read_dv(), stamp) {
         verified_now.set(address, store::station_overview_row_gen_sync(db, address))
       } else {
         existing_gen.set(address, store::station_overview_row_gen_sync(db, address))
@@ -331,12 +342,18 @@ fn prepare_empty_rows(
           let merged_ov = store::merge_overview_profiles_json(store::merge_overview_fields_json(sj, fields_opt), cp)
           let rev_json = match p_rev_opt { Some(n) => base_codec::json_int64(n); None => base_codec::Json::Null }
           let rev_matches = p_rev_opt.is_some() && existing_rev.get(a) == Some(p_rev_opt)
-          let rev_stamp = brief_opt.unwrap_or("") + "\u{1}" + r_meta_opt.unwrap_or("")
+          let rev_stamp = empty_row_stamp_of(brief_opt, r_meta_opt)
           if rev_matches && can_cache_empty_profile_row(prof_opt, rev_json, merged_ov, cp, has_stray, can_check_sp, meta_opt=Some(r_meta_opt), brief_opt~) {
-            let g = existing_gen.get(a).unwrap_or(0L)
-            verified_now.set(a, g)
-            if existing_digest.get(a) == Some(Some(empty_digest)) && can_stamp && existing_stamp.get(a) == Some(rev_stamp) {
-              empty_row_mark_verified(db, a, g, reverify_dv, rev_stamp)
+            if existing_stamp.get(a) == Some(rev_stamp) {
+              let g = existing_gen.get(a).unwrap_or(0L)
+              verified_now.set(a, g)
+              if existing_digest.get(a) == Some(Some(empty_digest)) && can_stamp {
+                empty_row_mark_verified(db, a, g, reverify_dv, rev_stamp)
+              }
+            } else {
+              invalid_ov.set(a, merged_ov)
+              empty_row_forget(db, a)
+              match memo { Some(m) => m.rows.remove(a); None => () }
             }
           } else {
             invalid_ov.set(a, merged_ov)

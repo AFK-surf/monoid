@@ -231,14 +231,12 @@ test "remote win drain: jobEnded single-tx, missing/token-mismatch refusal, remo
   debug_assert(persist_local_immediate_stop(st.db, st.remoting.jobs, tok_j, 2000L).is_err(), "wrong token immediate stop returns Err")
 
   // (d) Production `Remoting::emit_job_exited` retry path via real `hosts.jobs.exited`:
-  // trigger aborts `job_checks` -> first attempt rolls back and queues `exited_retries` (0 SSE, DB/mem stay running);
-  // drop trigger + advance clock + `remoting.fire` -> retries with `pgid=None`, commits `exited`, `failures == 1`, 1 SSE!
+  // trigger aborts the job's row -> first attempt rolls back and queues `exited_retries` (0 SSE, DB/mem stay running);
+  // drop trigger + advance clock + `remoting.fire` -> retries with `pgid=None`, commits `exited`, 1 SSE!
   let wj = station_jobs::JobRecord::{ ..d8p_job_record("j_watch_retry", None, true), pgid: Some(7777), token: "tok_wr" }
-  jsz_seed_session(st.db, "s1", Some("ws-1"))
   debug_assert(station_store::insert_job(st.db, saved_job(wj)).is_ok(), "insert watch retry job")
-  debug_assert(st.db.run("UPDATE jobs SET kind = 'schedule' WHERE id = 'j_watch_retry'", []).is_ok(), "mark retry job as schedule")
   debug_assert(st.remoting.jobs.load_from_store(wj), "load watch retry job")
-  debug_assert(st.db.run("CREATE TRIGGER trig_fail_watch BEFORE INSERT ON job_checks BEGIN SELECT RAISE(ABORT, 'boom'); END", []).is_ok(), "install trigger")
+  debug_assert(st.db.run("CREATE TRIGGER trig_fail_watch BEFORE UPDATE ON jobs WHEN NEW.id = 'j_watch_retry' BEGIN SELECT RAISE(ABORT, 'boom'); END", []).is_ok(), "install trigger")
   let sse_before = sse_seen.length()
   st.remoting.emit_job_exited("j_watch_retry", 7777, Some(1), 50L, true)
   debug_assert(st.remoting.exited_retries.length() == 1, "transient watch DB rollback queued exited_retries")
@@ -253,11 +251,6 @@ test "remote win drain: jobEnded single-tx, missing/token-mismatch refusal, remo
   debug_assert(job_store_state(st.db, "j_watch_retry") == "exited", "DB updated to exited after retry")
   debug_assert(wj.state is station_jobs::JobState::Exited, "memory updated to Exited after retry")
   debug_assert(sse_seen.length() == sse_before + 1, "SSE emitted exactly once after retry")
-  let fails = match st.db.first("SELECT failures FROM job_checks WHERE job_id = 'j_watch_retry'", []) {
-    Ok(Some(r)) => match r.get("failures") { Some(Num(n, _)) => n.to_int(); _ => -1 }
-    _ => -1
-  }
-  debug_assert(fails == 1, "schedule job non-zero exit recorded job_checks.failures == 1, got " + fails.to_string())
 
   // (e) `stopping=true` intent in `JobsCtx` survives transient `jobEnded` failure and commits `stopped` on retry.
   let stop_child = match station_sys::proc_spawn(77702L, station_sys::SpawnOptions::{

@@ -531,6 +531,7 @@ test "s3_wave10d: P2-2 catalog_is_write_locked prefetches cold z: leaf before mo
     cat: cat0, view: view0,
     mod_seq: catalog_mod_seq(target, "w1", ORIGIN),
     sweep_seq: catalog_sweep_seq(target, "w1", ORIGIN),
+    sweep_retire_seq: catalog_sweep_retire_seq(target, "w1", ORIGIN),
   }
   let plan0 = match live_ok(live_build_plan(
     plain, head, true, Map::new(), Map::new(), false, fn(_) {}, fn() { Ok(open()) },

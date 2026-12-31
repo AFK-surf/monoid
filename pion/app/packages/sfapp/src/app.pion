@@ -760,13 +760,17 @@ fn stack_by_finger() -> Bool {
 ///|
 /// Which of the app's states it is in, as the core's accounts and its failure say.
 fn app_is(src : sfbase::Source) -> AppIs {
-  match (src.topic("accounts", collections::ordered_map_new()).get().value, (src.fatal)()) {
+  match (sfbase::accounts_view_of(src.topic("accounts", collections::ordered_map_new()).get().value), (src.fatal)()) {
     (_, Some(_)) => AppIs::Failed
     // (come from still.fail with its account: before the sign-in page, and before this device's own space)
     _ if !(sfbase::handover_page(src) is .Hidden) => AppIs::Carrying
     // (nobody signed in: this device's own space opens, where there may be one: sfbase's local_space)
-    (Some(Array(list)), _) if list.length() == 0 => if sfbase::local_space_waits() { AppIs::Starting } else { .SignedOut }
-    (Some(Array(_)), _) => .SignedIn
+    (Some(list), _) =>
+    if list.length() == 0 {
+      if sfbase::local_space_waits() { AppIs::Starting } else { .SignedOut }
+    } else {
+      .SignedIn
+    }
     _ => AppIs::Starting
   }
 }

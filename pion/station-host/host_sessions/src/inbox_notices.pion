@@ -79,8 +79,9 @@ fn notices_live(db : sql_db::Db, key : String) -> Result[Bool,sql_db::SqlError] 
 // `kept` false: it stands again by itself after a restart, and is not kept. `before`: the process before this one told it,
 // at `at`.
 fn InboxNotices::push(self : InboxNotices, db : sql_db::Db, key : String, text : String, at : Int64, owes~ : Option[OwedToOpener] = None, kept~ : Bool = true, before~ : Bool = false) -> Result[Bool,sql_db::SqlError] {
-  let live = notices_live(db,key)?
   let had = self.ahead
+  // (one kept by its own write is for a chat that is here, as that found: no other look says more, and one may fail)
+  let live = match had { Some((k,said,ahead)) if k == key && said == text && !ahead.call => true; _ => notices_live(db,key)? }
   self.ahead = None
   if !live || self.waits_already(key,owes) { if had is Some((_,_,k)) { self.drop_kept(k); self.save_kept() }; return Ok(live) }
   let batch = self.pending.get(key).unwrap_or([])

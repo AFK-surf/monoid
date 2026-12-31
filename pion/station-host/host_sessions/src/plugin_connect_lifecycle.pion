@@ -333,7 +333,7 @@ fn overlay_plugin_connect_status(fs : Array[(String, base_codec::Json)], entry :
       base_codec::json_obj_set(fs, "status", base_codec::json_str(s.state))
       base_codec::json_obj_set(fs, "connected", base_codec::json_bool(connected))
       let conn_fs : Array[(String, base_codec::Json)] = [("state", base_codec::json_str(s.state))]
-      if s.detail != "" && (s.state == "error" || s.state == "stopped_auth" || s.state == "degraded") {
+      if s.detail != "" && (s.state == "error" || s.state == "stopped_auth" || s.state == "stopped_conflict" || s.state == "degraded") {
         base_codec::json_obj_set(fs, "error", base_codec::json_str(s.detail))
         conn_fs.push(("error", base_codec::json_str(s.detail)))
       }

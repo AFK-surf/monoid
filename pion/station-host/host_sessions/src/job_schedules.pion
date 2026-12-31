@@ -174,11 +174,6 @@ fn schedule_has_unheld_due(db : sql_db::Db, now : Int64, held : Array[String]) -
 // command run once, a run under way skipped as `noop` (`command`).
 fn schedule_run_fired(db : sql_db::Db, jobs : station_jobs::JobManager, notices : InboxNotices, f : job_runs::ScheduleFired, prev_running~ : Bool = true, log_err~ : (String) -> Unit = fn(_ : String) -> Unit {}, already_gated~ : Bool = false) -> Unit {
   let now = host_shim::wall_ms()
-  if f.missed {
-    let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      job_check_note_in_tx(t, f.job_id, Missed, now, jobs.data_dir, clear_deadline=false)
-    })
-  }
   if f.mode == "wake" {
     schedule_tell(jobs, notices, f.session, job_runs::schedule_wake_text(f.name, f.job_id, f.prompt, f.manual), f.run_id)
     if f.run_id != "" && !notices.holds_run(f.session, f.run_id) && !left_job_notice_holds_run(db, f.session, f.run_id) {
@@ -219,7 +214,7 @@ fn schedule_run_fired(db : sql_db::Db, jobs : station_jobs::JobManager, notices 
       let words = job_runs::schedule_failed_text(f.name, f.job_id, 1L, e)
       let done = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
         job_runs::schedule_run_skipped_in_tx(t, f.run_id, "failed", e, now)?
-        job_check_note_in_tx(t, f.job_id, CheckFailed, now, jobs.data_dir)?
+        job_runs::clear_job_check_deadline(t, f.job_id)?
         notices.ahead_in_tx(t, f.session, words, "", now)
       })
       if done.is_err() { notices.ahead = None }
@@ -272,7 +267,7 @@ fn schedule_finish_command(db : sql_db::Db, jobs : station_jobs::JobManager, not
   let words = if code != 0 && !stopped { job_runs::schedule_failed_text(row.name, job_id, code.to_int64(), tail) } else { "" }
   match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     let implicit = job_runs::schedule_run_exited_in_tx(t, run, code.to_int64(), tail, now)?
-    if implicit && !stopped { job_check_note_in_tx(t, job_id, if code == 0 { Success } else { CheckFailed }, now, jobs.data_dir)? }
+    if implicit && !stopped { job_runs::clear_job_check_deadline(t, job_id)? }
     if words == "" { Ok(()) } else { notices.ahead_in_tx(t, row.session_key, words, "", now) }
   }) {
     Ok(_) => { note_job_committed(jobs, job_id, prev_running=Some(was_running)); if words != "" { schedule_tell(jobs, notices, row.session_key, words, "") }; false }

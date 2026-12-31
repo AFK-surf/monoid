@@ -1402,11 +1402,13 @@ test "workspace_view: workspaces, stations, accounts, and vaults strictly strip 
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(e) => panic(e.message)
   }
-  let a0 = match accts { base_codec::Json::Arr(xs) => xs[0]; _ => panic("expected accounts array") }
-  assert_eq(j_str(a0, "sub"), "a1")
-  assert_eq(j_str(a0, "email"), "a@b.com")
-  assert(base_codec::json_get(a0, "accessToken").is_none())
-  assert(base_codec::json_get(a0, "refreshToken").is_none())
+  assert_eq(accts.length(), 1)
+  let a0 = accts.items[0]
+  assert_eq(a0.sub, "a1")
+  assert_eq(a0.email, "a@b.com")
+  let a0_wire = core_bus::view_text(core_bus::TypedView::Accounts(accts)).1
+  assert(a0_wire.index_of("accessToken") < 0 && a0_wire.index_of("refreshToken") < 0)
+  assert(a0_wire.index_of("SECRET_TOK") < 0 && a0_wire.index_of("SECRET_REF") < 0)
 
   let sm = project_safe_mode(None, SafeModeInput::{
     available: true,

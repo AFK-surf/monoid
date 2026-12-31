@@ -462,7 +462,7 @@ test "search_chats_cache: what a turn takes or hands back refreshes one chat, it
       } else {
         [base_codec::json_str("t7b"), key, base_codec::json_str("input"), base_codec::json_obj([])]
       }
-      ot_check(turn_store_write(db, dir, op, of_turn, AW_NOW.to_double()) is Ok(Some(_)), op)
+      ot_check(turn_store_write(db, op, of_turn, AW_NOW.to_double()) is Ok(Some(_)), op)
     }
     let (full, refresh, _) = scc_oracle_check(db, args, SCC_NOW, op)
     ot_check(full == 0 && refresh == 0, op + ": no search refresh")

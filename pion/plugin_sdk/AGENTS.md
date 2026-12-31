@@ -82,7 +82,7 @@ policy core, the guest SDK, the deterministic test host, the `monoid-plugin` CLI
   `scripts/examples.sh --stamp <out>` and commit the manifests. Copy `sched_vn_affinity.wasm` and
   `sched_model_router.wasm` to `pion/sched/packages/sched_plugin/testdata/`. Copy `tool_linear_demo.wasm`, `tool_crypto_demo.wasm`,
   `chat_store_demo.wasm`, `chat_relay_demo.wasm`,
-  `kv_counter.wasm`, `hook_audit.wasm`, `connect_echo_demo.wasm`, `provider_cred_demo.wasm`,
+  `kv_counter.wasm`, `hook_audit.wasm`, `connect_echo_demo.wasm`, `connect_discord.wasm`, `connect_telegram.wasm`, `provider_cred_demo.wasm`,
   `provider_stt_stream_demo.wasm`, `provider_stt_batch_demo.wasm`, `runtime_acp_demo.wasm`, `runtime_http_sse_demo.wasm` and `runtime_rust_demo.wasm` (built from the standalone `#![no_std]` zero-WASI template in `templates/runtime_rust/`, kept outside `packages/` and `examples/`) to `pion/station-host/host_plugins/testdata/`.
   Run `scripts/check-app-fixture.py <out> --write` for the app and client core. Keep each example test's manifest
   in sync with its example, with a zero hash.
