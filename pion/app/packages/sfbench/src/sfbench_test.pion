@@ -39,6 +39,11 @@ test "sfbench: S1-S5 deterministic fake mode runs, renders non-zero instances, a
             }
           }
         }
+        if name == "S1_mobile_home_scroll" || name == "S1_mobile_home_scroll_grouped" || name == "S2_mobile_chat_scroll" || name == "S2_mobile_chat_scroll_dark" || name == "S3_mobile_ime_open" {
+          if r.platform != 2 {
+            panic("sfbench test: \{name} expected platform=2 (Android), got \{r.platform}")
+          }
+        }
         if name == "S2_mobile_chat_scroll" {
           s2_counts_check(r)
         }
@@ -69,16 +74,19 @@ test "sfbench: S1-S5 deterministic fake mode runs, renders non-zero instances, a
 }
 
 // S2's fling counted, never timed: what it makes, lays out and draws may grow at most a tenth past what it does now
-// (390 frames; 989 made, 2373 laid, at most 30 laid in a frame; 1754 instances at p95, 2013 at most), so a change that
-// lays out or draws far more of a long chat as it is flung fails here, whatever the machine's speed.
+// on platform=2 (Android) with Comma look (390 frames; 1032 made, 3198 laid, at most 38 laid in a frame; 1108
+// instances at p95, 1190 at most), so a change that lays out or draws far more of a long chat as it is flung fails
+// here, whatever the machine's speed. Ceilings are +10% rounded (1135 made, 3518 laid, 42 max_laid [+10.53%],
+// 1219 p95 insts, 1309 max_insts). Earlier historical values were 989/2373/30/1754/2013; base 3cacd178 on
+// platform=1 non-Comma measured 995 made, 2360 laid, 31 max_laid, 1064 p95 insts, 1270 max_insts.
 fn s2_counts_check(r : ScenarioResult) -> Unit {
   let over : Array[String] = []
   if r.drawn_frames != 390 { over.push("drawn_frames \{r.drawn_frames} != 390") }
-  if r.total_made > 1088 { over.push("total_made \{r.total_made} > 1088") }
-  if r.total_laid > 2610 { over.push("total_laid \{r.total_laid} > 2610") }
-  if r.max_frame_laid > 33 { over.push("max_frame_laid \{r.max_frame_laid} > 33") }
-  if r.p95_insts > 1929.0 { over.push("p95_insts \{r.p95_insts} > 1929") }
-  if r.max_insts > 2214 { over.push("max_insts \{r.max_insts} > 2214") }
+  if r.total_made > 1135 { over.push("total_made \{r.total_made} > 1135") }
+  if r.total_laid > 3518 { over.push("total_laid \{r.total_laid} > 3518") }
+  if r.max_frame_laid > 42 { over.push("max_frame_laid \{r.max_frame_laid} > 42") }
+  if r.p95_insts > 1219.0 { over.push("p95_insts \{r.p95_insts} > 1219") }
+  if r.max_insts > 1309 { over.push("max_insts \{r.max_insts} > 1309") }
   if over.length() > 0 {
     panic("sfbench test: S2_mobile_chat_scroll grew past its counts: " + over.join(", "))
   }
@@ -96,6 +104,9 @@ test "sfbench: B4-b runs every fling frame, and another chat finishing lays out 
   for name in b4b_scenario_names() {
     match run_b4b_named(name, opts) {
       Some((r, split)) => {
+        if r.platform != 2 {
+          panic("sfbench test: \{name} expected platform=2 (Android), got \{r.platform}")
+        }
         if r.drawn_frames != 390 {
           panic("sfbench test: \{name} drew \{r.drawn_frames} frames, want 390")
         }
@@ -319,6 +330,7 @@ test "B5_recv_during_drag is opt-in, records each mode and applies two pushes pe
   for mode in ["page","top","new","marks"] {
     let name = "B5_recv_during_drag_50_351_" + mode
     guard run_any_scenario(name,opts) is Some((r,_)) else { panic(name) }
+    if r.platform != 2 { panic("\{name} expected platform=2 (Android), got \{r.platform}") }
     if r.drawn_frames != 390 { panic("\{name} drew \{r.drawn_frames} of 390 frames") }
     if r.max_insts == 0 { panic("\{name} rendered zero instances") }
     if r.phases.length() != 1 { panic("\{name} reported \{r.phases.length()} phases, expected one") }
