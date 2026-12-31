@@ -628,9 +628,24 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
   let groups = signals::computed(fn(was : Option[(Array[String], collections::OrderedMap[String, Array[String]], Int, Int)]) {
     let (over, under) = ends.get()
     let order = msgs.keys()
-    let (next_chunks, left, right) = chat_key_chunks(chunks.v, order, read_key_row)
+    let old_chunks = chunks.v
+    let (next_chunks, left, right) = chat_key_chunks(old_chunks, order, read_key_row)
     chunks.v = next_chunks
     let blocks = collections::arr_map(chunks.v, fn(chunk) { chunk.rows.get() })
+    if left < right {
+      let evicted_parts : Array[signals::Computed[ChatBodyParts]] = []
+      for i in left..<right {
+        for mk in old_chunks[i].keys {
+          if msgs.drop_said(mk) && !parts.is_empty() && collections::ordered_map_get_mapkey(parts, mk) is Some(p) {
+            evicted_parts.push(p)
+            parts.remove(mk)
+          }
+        }
+      }
+      if !evicted_parts.is_empty() {
+        signals::after_computing(fn() { for p in evicted_parts { if !p.watched() { p.dispose() } } })
+      }
+    }
     if was is Some((prev_ks, prev_gm, prev_ver, _)) &&
     previous_rows.v.length() == prev_ks.length() && prior.v is Some(last) &&
     last.over == over.keys && last.under == under.keys {
@@ -718,18 +733,6 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
       if !collections::ordered_map_contains_mapkey(next_owner, k) && !collections::ordered_map_contains_mapkey(seen, k) {
         seen.set(k, true)
         out.push(k)
-      }
-    }
-    if left < right && !parts.is_empty() {
-      let here : collections::OrderedMap[String, Bool] = collections::ordered_map_with_capacity_str(order.length())
-      for mk in order { here.set(mk, true) }
-      let evicted_parts : Array[signals::Computed[ChatBodyParts]] = []
-      for mk in collections::ordered_map_keys_iter(parts).filter(fn(mk) { !collections::ordered_map_contains_mapkey(here, mk) }).collect() {
-        if collections::ordered_map_get_mapkey(parts, mk) is Some(p) { evicted_parts.push(p) }
-        parts.remove(mk)
-      }
-      if !evicted_parts.is_empty() {
-        signals::after_computing(fn() { for p in evicted_parts { if !p.watched() { p.dispose() } } })
       }
     }
     if !previous_rows.v.is_empty() {
@@ -821,15 +824,17 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
       prior.v = None
       previous_rows.v.clear()
       msg_owner_ref.v.clear()
+      msgs.clear_said()
     }
     if !ends.watched() {
       ends.dispose()
     }
-    { let it = collections::ordered_map_iter_lazy(parts); while true { match (it.next)() { Some((_, p)) => {
-      if !p.watched() {
-        p.dispose()
-      }
+    let kept_parts : Array[(String, signals::Computed[ChatBodyParts])] = []
+    { let it = collections::ordered_map_iter_lazy(parts); while true { match (it.next)() { Some((mk, p)) => {
+      if p.watched() { kept_parts.push((mk, p)) } else { p.dispose() }
     }, None => break } } }
+    parts.clear()
+    for kp in kept_parts { parts.set(kp.0, kp.1) }
     if !key_marks.watched() {
       key_marks.dispose()
     }

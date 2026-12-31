@@ -2717,3 +2717,137 @@ test "quiet side chat parked (on_rest) before after_drawn_frame does not read fo
     panic("quiet side chat parked (on_rest) before draw must not advance a.whole to 5.0, got " + cr.whole.to_string())
   }
 }
+
+///|
+test "chat_body dynamic non-array md recomputes slices after shared parsed cache updates" {
+  for typed in [false, true] {
+    sfbase::reset()
+    reset()
+    let p1 = if typed { "keyed dyn md typed one" } else { "keyed dyn md json one" }
+    let p2 = if typed { "keyed dyn md typed two" } else { "keyed dyn md json two" }
+    let text = p1 + "\n\n" + p2
+    let two_md_j = codec::Json::Array([
+      codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String(p1)])]),
+      codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String(p2)])]),
+    ])
+    let m1 = keyed_said(1, [("authorKind", settings::str("agent")), ("text", settings::str(text)), ("md", settings::obj([]))])
+    let m2 = keyed_said(1, [("authorKind", settings::str("agent")), ("text", settings::str(text)), ("md", two_md_j)])
+    let chat1 = settings::obj([("title", settings::str("T1")), ("agents", codec::Json::Array([])), ("messages", codec::Json::Array([m1])), ("more", codec::Json::False), ("newer", codec::Json::False), ("outbox", codec::Json::Array([])), ("offline", codec::Json::False)])
+    let chat2 = settings::obj([("title", settings::str("T2")), ("agents", codec::Json::Array([])), ("messages", codec::Json::Array([m2])), ("more", codec::Json::False), ("newer", codec::Json::False), ("outbox", codec::Json::Array([])), ("offline", codec::Json::False)])
+    let head1 = sfbase::ChatView::{ ..sfbase::chat_view_made(chat1), messages: [] }
+    let head2 = sfbase::ChatView::{ ..sfbase::chat_view_made(chat2), messages: [] }
+    let ms1 = if typed { typed_messages_of(chat1) } else { sfbase::chat_messages_of(keyed_of(chat1)) }
+    let ms2 = if typed { typed_messages_of(chat2) } else { sfbase::chat_messages_of(keyed_of(chat2)) }
+    let body1 = chat_body_keyed(ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }, signals::computed(fn(_) { 0 }), fn() { head1 }, ms1, sending=fn() { [] })
+    let body2 = chat_body_keyed(ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }, signals::computed(fn(_) { 0 }), fn() { head2 }, ms2, sending=fn() { [] })
+    if (body1.keys)() != ["m:t1"] || (body1.slices)("m:t1") != 1 {
+      panic("expected 1 slice before shared parsed update, typed=" + typed.to_string())
+    }
+    // Draw/find on the second ChatMessages with the 2-paragraph array tree.
+    if (body2.keys)() != ["m:t1"] || (body2.slices)("m:t1") != 2 {
+      panic("expected 2 slices on array md message, typed=" + typed.to_string())
+    }
+    sf::markdown_found_count(text, Some(two_md_j), ["para"]) |> ignore
+    // Switch back to the original ChatMessages: non-array md must not stay stuck at 1 slice.
+    if (body1.slices)("m:t1") != 2 {
+      panic("dynamic md stayed stuck at 1 slice, typed=" + typed.to_string())
+    }
+    guard (body1.row)("m:t1") is Some(r1) && r1.slices() == 2 else {
+      panic("dynamic md row did not expose 2 slices, typed=" + typed.to_string())
+    }
+    (body2.rest_unwatched)()
+    (body1.rest_unwatched)()
+  }
+}
+
+///|
+test "chat_body 8x65 disjoint windows and 6x17 rest_unwatched cycles stay consistent on json and typed" {
+  for typed in [false, true] {
+    sfbase::reset()
+    reset()
+    let empty_chat = settings::obj([("title", settings::str("T")), ("agents", codec::Json::Array([])), ("messages", codec::Json::Array([])), ("more", codec::Json::False), ("newer", codec::Json::False), ("outbox", codec::Json::Array([])), ("offline", codec::Json::False)])
+    let head = sfbase::ChatView::{ ..sfbase::chat_view_made(empty_chat), messages: [] }
+    let j_items : signals::KeyedList[String, codec::Json] = signals::keyed_list()
+    let t_items : signals::KeyedList[String, core_bus::TypedChatMessage] = signals::keyed_list()
+    let ms = if typed { sfbase::chat_messages_typed_of(signals::keyed_list(), t_items) } else { sfbase::chat_messages_of(j_items) }
+    let typed_msg_of_json = fn(m : codec::Json) -> core_bus::TypedChatMessage {
+      let wrapped = "{\"title\":\"\",\"me\":{},\"thread\":{\"id\":1,\"surface\":\"chat\",\"unread\":0},\"people\":[],\"agents\":[],\"messages\":[" + m.stringify() + "],\"more\":false,\"outbox\":[],\"link\":{\"state\":\"live\"},\"offline\":false,\"opened\":[]}"
+      guard core_bus::view_read("chat", wrapped) is Some(core_bus::TypedView::Chat(s)) else { panic("invalid typed msg") }
+      s.messages.items[0]
+    }
+    let make_msg = fn(i : Int, txt : String) -> codec::Json {
+      keyed_said(i, [("authorKind", settings::str("agent")), ("author", settings::str("Claude")), ("by", settings::obj([("name", settings::str("Claude"))])), ("text", settings::str(txt)), ("attachments", codec::Json::Array([])), ("quotes", codec::Json::Array([])), ("createdAt", nt_num(1797000.0)), ("mine", codec::Json::False), ("system", codec::Json::False), ("waiting", codec::Json::False)])
+    }
+    let set_range = fn(start : Int, count : Int) {
+      let ks : Array[String] = []
+      let jm : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+      let tm : collections::OrderedMap[String, core_bus::TypedChatMessage] = collections::ordered_map_new()
+      for i in start..<(start + count) {
+        let m = make_msg(i, "w" + i.to_string())
+        let k = keyed_key(m)
+        ks.push(k)
+        if typed {
+          tm.set(k, typed_msg_of_json(m))
+        } else {
+          jm.set(k, m)
+        }
+      }
+      if typed { t_items.reset(ks, tm) } else { j_items.reset(ks, jm) }
+    }
+    let body = chat_body_keyed(ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }, signals::computed(fn(_) { 0 }), fn() { head }, ms, sending=fn() { [] })
+    let w = signals::watch(fn() { })
+    for round in 0..<8 {
+      set_range(round * 65 + 1, 65)
+      w.read(fn() {
+        let ks = (body.keys)()
+        if ks.length() != 65 || ks[0] != "m:t" + (round * 65 + 1).to_string() {
+          panic("window mismatch round " + round.to_string())
+        }
+      })
+    }
+    set_range(1, 1)
+    w.read(fn() {
+      if (body.keys)() != ["m:t1"] { panic("shrink to 1 failed") }
+    })
+    set_range(1, 0)
+    w.read(fn() {
+      if (body.keys)() != ["empty"] { panic("clear to 0 failed") }
+    })
+    w.stop()
+    (body.rest_unwatched)()
+    // 6x17 rest_unwatched + switch window cycles (including reusing key m:t1000 to verify no disposed part lingers).
+    for round in 0..<6 {
+      let base = 1000 + round * 17
+      set_range(base, 17)
+      let ks = (body.keys)()
+      if ks.length() != 17 { panic("17-row round len") }
+      for k in ks {
+        if (body.row)(k) is None { panic("missing row " + k) }
+      }
+      (body.rest_unwatched)()
+    }
+    // Verify reused key after rest_unwatched returns fresh message content.
+    let reused = make_msg(1000, "fresh-after-rest")
+    if typed { t_items.reset([keyed_key(reused)], collections::ordered_map_from_array([(keyed_key(reused), typed_msg_of_json(reused))])) } else { j_items.reset([keyed_key(reused)], collections::ordered_map_from_array([(keyed_key(reused), reused)])) }
+    guard (body.row)("m:t1000") is Some(r) && r.entry is .Said(sm) && sm.text == "fresh-after-rest" else {
+      panic("stale or disposed part reused after rest_unwatched, typed=" + typed.to_string())
+    }
+    (body.rest_unwatched)()
+    // Single-message deletion inside a pure chunk drops the deleted key's said_read and parts entry.
+    set_range(1, 20)
+    let wd = signals::watch(fn() { })
+    wd.read(fn() {
+      if (body.keys)().length() != 20 { panic("20-row chunk setup") }
+      if (body.row)("m:t10") is None { panic("missing m:t10 before delete") }
+    })
+    let del_key = keyed_key(make_msg(10, "w10"))
+    if typed { t_items.drop(del_key) } else { j_items.drop(del_key) }
+    wd.read(fn() {
+      let ks = (body.keys)()
+      if ks.length() != 19 || ks.contains("m:t10") { panic("single delete failed") }
+      if (body.row)("m:t10") is Some(_) { panic("deleted row still returned") }
+    })
+    wd.stop()
+    (body.rest_unwatched)()
+  }
+}

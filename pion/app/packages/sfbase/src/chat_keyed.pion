@@ -176,7 +176,7 @@ pub fn ChatMessages::slices(self : ChatMessages, k : String) -> Int {
         if collections::ordered_map_get_mapkey(self.said_read, k) is Some(e) && e.of is SaidOf::Typed(was) && physical_equal(was, m) {
           if e.slices >= 0 { return e.slices }
           let n = chat_said_slices_typed(m)
-          if !e.said.has_card { e.slices = n }
+          if !e.said.has_card && match m.md { None => true, Some(md) => md.raw == "" || md.raw == "null" || md.raw.code_unit_at(0) == 91 } { e.slices = n }
           return n
         }
         return chat_said_slices_typed(m)
@@ -186,17 +186,24 @@ pub fn ChatMessages::slices(self : ChatMessages, k : String) -> Int {
     Option::None => ()
   }
   match self.list.get(k) {
-    Some(j) => {
-      if collections::ordered_map_get_mapkey(self.said_read, k) is Some(e) && e.of is SaidOf::Json(was) && physical_equal(was, j) {
-        if e.slices >= 0 { return e.slices }
-        let n = chat_said_slices_raw(j)
-        if !e.said.has_card { e.slices = n }
-        return n
-      }
-      chat_said_slices_raw(j)
-    }
+    Some(j) => chat_said_slices_raw(j)
     Option::None => 1
   }
+}
+
+///|
+/// Drop cached `ChatSaid` and slice count for `k` when absent from this list (untracked); return true when absent.
+pub fn ChatMessages::drop_said(self : ChatMessages, k : String) -> Bool {
+  if self.typed is Some(t) && t.peek(k) is Some(_) { return false }
+  if self.list.peek(k) is Some(_) { return false }
+  self.said_read.remove(k)
+  true
+}
+
+///|
+/// Clear cached `ChatSaid` and slice counts when the reader rests unwatched.
+pub fn ChatMessages::clear_said(self : ChatMessages) -> Unit {
+  self.said_read.clear()
 }
 
 ///|
