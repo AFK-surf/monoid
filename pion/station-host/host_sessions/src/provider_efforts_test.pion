@@ -350,6 +350,45 @@ test "provider efforts: a CMFT chat keeps a level only where the model it runs t
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
+test "provider efforts: a CMFT chat stays on the runtime it is asked to run on, whatever else runs its model for less" (w : World) {
+  station_sys::set_world(w)
+  let dir = fo_temp("efforts-cmft-runtime")
+  let sub = fn(id : String, runtime : String, runtimes : String) -> String { "{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"home\":\"homes/" + id + "\",\"runtime\":\"" + runtime + "\",\"runtimes\":[\"" + runtimes + "\"],\"models\":[\"a\",\"b\"],\"maxConcurrentSessions\":3,\"access\":{\"kind\":\"subscription\"}}" }
+  let config = fn(bind : String) -> String { pe_config(bind).replace("{\"profiles\":[", "{\"profiles\":[" + sub("low", "codex", "mar") + "," + sub("claude", "claude", "claude") + ",") }
+  let db = ccpp_setup(dir, config("null"))
+  ds_must(cmft_ensure_tables(db).is_ok(), "cmft schema")
+  let now = clock_now_ms(w)
+  pe_reported(w, db, "one", "{\"a\":[\"high\",\"max\"]}")
+  pe_reported(w, db, "two", "{\"a\":[\"high\"]}")
+  pe_reported(w, db, "claude", "")
+  let mut n = 0
+  for asks in [true, false] {
+    for used in [85, 96] {
+      pe_reported(w, db, "low", "{\"a\":[\"low\"]}")
+      let quota = "{\"state\":\"ok\",\"checkedAt\":" + now.to_string() + ",\"windows\":[{\"label\":\"5h\",\"usedPercent\":" + used.to_string() + ",\"resetsAt\":" + (now + 3_600_000L).to_string() + ",\"minutes\":300},{\"label\":\"7d\",\"usedPercent\":10,\"resetsAt\":" + (now + 259_200_000L).to_string() + ",\"minutes\":10080}]}"
+      ds_must(db.run("UPDATE profile_status SET quota_json=?1 WHERE profile='low'", [base_codec::json_str(quota)]).is_ok(), "quota")
+      let why = (if asks { "asked for mar" } else { "asked for no runtime" }) + ", " + used.to_string() + "% used"
+      let cfg_text = config(if asks { "{\"runtime\":\"mar\",\"model\":\"a\",\"effort\":\"max\"}" } else { "null" })
+      ds_write(dir + "/config.json", cfg_text)
+      n = n + 1
+      let thread = "cmft:router:p" + n.to_string()
+      let key = "channel:c:comma-1:" + thread
+      let row = fn() -> Map[String, base_codec::Json] { htsc_first(db, "SELECT * FROM sessions WHERE key=?1", [base_codec::json_str(key)]) }
+      // (a new chat, then again with the same target)
+      for i in 0..<2 {
+        let _ = pe_dispatched(w, db, dir, thread, "m-" + n.to_string() + "-" + i.to_string(), "", why)
+        if !asks { ds_must(db.run("UPDATE sessions SET runtime='mar',profile='one',model='a',effort='max',profile_pinned=0 WHERE key=?1", [base_codec::json_str(key)]).is_ok(), "on mar") }
+        ds_must(text_column(row(), "runtime") + " " + text_column(row(), "profile") == "mar one", why + ": starts on " + text_column(row(), "runtime") + " " + text_column(row(), "profile"))
+        let _ = maybe_failover_before_turn_with_config(Some(w), db, wt_test_owner(dir), cc_json(cfg_text), Some("ws1"), now, row(), key, "mar", "one", false)
+        let on = text_column(row(), "runtime") + " " + text_column(row(), "profile") + " " + text_column(row(), "effort")
+        ds_must(if asks { on == "mar one max" } else { on.starts_with("claude claude") }, why + ": its turn begins on " + on)
+      }
+    }
+  }
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
 test "provider efforts: a CMFT chat put on another model or account leaves behind a level it does not take" (w : World) {
   station_sys::set_world(w)
   let dir = fo_temp("efforts-cmft-moved")
@@ -377,6 +416,17 @@ test "provider efforts: a CMFT chat put on another model or account leaves behin
     ds_must(moved(None, None, "") == "max", rt + ": nothing changed")
     pe_reported(w, db, "one", "{\"a\":[\"high\"],\"b\":[\"high\"]}")
     ds_must(moved(None, None, "") == "", rt + ": the same model and account, max taken back")
+    // (on another runtime it keeps no level it is not asked for, so its account is not chosen for the one before)
+    let key = rt + "-elsewhere"
+    ds_must(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,model,effort,workspace,token,created_at,last_active_at,ws) VALUES(?1,'channel','all',?2,'one','a','max',?3,?1,1,1,'ws1')", [base_codec::json_str(key), base_codec::json_str(rt), base_codec::json_str(dir)]).is_ok(), "a chat")
+    for asked in ["", "high"] {
+      let target = CmftTarget::{ runtime: if rt == "mar" { "pi" } else { "mar" }, model: Some("a"), effort: asked, profiles: None, from_bind: false }
+      let row = htsc_first(db, "SELECT * FROM sessions WHERE key=?1", [base_codec::json_str(key)])
+      let by : Array[String] = []
+      ds_must(cmft_converge_checked_with(db, dir, cfg, accounts, key, row, target, 1L, fn(_rt : String, _m : Option[String], listed : Array[String], level : String) -> String { by.push(level); listed[0] }).is_ok(), key)
+      ds_must(by.length() == 1 && by[0] == asked, rt + ": chosen by the level \"" + by.join(",") + "\", asked \"" + asked + "\"")
+      ds_must(db.run("UPDATE sessions SET runtime=?2,effort='max' WHERE key=?1", [base_codec::json_str(key), base_codec::json_str(rt)]).is_ok(), "back")
+    }
   }
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)

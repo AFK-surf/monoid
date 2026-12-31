@@ -5,6 +5,25 @@ import "sql_db"
 // An account's allowance read or reset taken in (accounts/index.ts `refreshQuota`, `resetQuota`): kept, told and
 // acted on as the read says.
 
+// Whether account `cand` (`prof` as config.json has it) is profile `id`'s, whose account key is `acc`.
+fn is_account_of(db : sql_db::Db, snap : ProfileStatusSnapshot, id : String, acc : String, cand : String, prof : Option[station_drivers::Profile]) -> Bool {
+  if cand == id { return true }
+  if acc == "" { return false }
+  let of = match prof {
+    Some(p) => snap.resolve_account_key(p)
+    None => stored_account_key(db, cand).unwrap_or("")
+  }
+  of != "" && of == acc
+}
+
+// Whether session `srow` is on profile `id`'s account itself.
+fn session_is_on(db : sql_db::Db, owner : TurnOwner, snap : ProfileStatusSnapshot, cfg_opt : Option[base_codec::Json], id : String, acc : String, srow : Map[String, base_codec::Json]) -> Bool {
+  let own = text_column(srow, "profile")
+  let entry = match cfg_opt { Some(cfg) => profile_entry_of(cfg, own); None => None }
+  let prof = match (cfg_opt, entry) { (Some(cfg), Some(p)) => config_profile_for_refill(cfg, p, owner.data, text_column(srow, "runtime")); _ => None }
+  is_account_of(db, snap, id, acc, own, prof)
+}
+
 // Whether a rate-limit waiting session `srow` can go on once profile `id`'s allowance is reset
 // (mirroring Node `sessions/accounts.ts:719-725, 1532-1545, 1602-1604` `goesOnWith`, reusing
 // `failover.pion:1198-1271` workspace/model/cross-runtime candidate rules and `ProfileStatusSnapshot`
@@ -23,32 +42,12 @@ fn session_goes_on_with(
 ) -> Bool {
   let s_prof = text_column(srow, "profile")
   let own_runtime = text_column(srow, "runtime")
-  let same_account = fn(cand_id : String, cand_prof : Option[station_drivers::Profile]) -> Bool {
-    if cand_id == id { return true }
-    if reset_acc == "" { return false }
-    let cand_acc = match cand_prof {
-      Some(p) => snap.resolve_account_key(p)
-      None => stored_account_key(db, cand_id).unwrap_or("")
-    }
-    cand_acc != "" && cand_acc == reset_acc
-  }
+  let same_account = fn(cand_id : String, cand_prof : Option[station_drivers::Profile]) -> Bool { is_account_of(db, snap, id, reset_acc, cand_id, cand_prof) }
   let raw_profs = match cfg_opt {
     Some(cfg) => match prop(cfg, "profiles") { Arr(ps) => ps; _ => [] }
     None => []
   }
-  let mut own_prof_opt : Option[station_drivers::Profile] = None
-  match cfg_opt {
-    Some(cfg) => {
-      for entry in raw_profs {
-        if field(entry, "id") == s_prof {
-          own_prof_opt = config_profile_for_refill(cfg, entry, owner.data, own_runtime)
-          break
-        }
-      }
-    }
-    None => ()
-  }
-  if same_account(s_prof, own_prof_opt) { return true }
+  if session_is_on(db, owner, snap, cfg_opt, id, reset_acc, srow) { return true }
   let pinned = match sql_db::row_val(srow, "profile_pinned") { Num(n, _) => n != 0.0; _ => false }
   if pinned { return false }
   let cfg = match cfg_opt { Some(c) => c; None => return false }
@@ -60,7 +59,8 @@ fn session_goes_on_with(
   let disabled = string_items(prop(cfg, "disabledRuntimes"))
   let console_only = is_console_only_mode(owner.borrow.share)
   let effort = text_column(srow, "effort")
-  let elsewhere : Array[station_drivers::Profile] = []
+  let elsewhere : Array[(station_drivers::Profile, Int)] = []
+  let slots = owner.borrow.slots_snapshot()
   for entry in raw_profs {
     let cid = field(entry, "id")
     if cid == "" || cid == s_prof { continue }
@@ -96,12 +96,21 @@ fn session_goes_on_with(
     if kept_rts.length() == 0 { continue }
     let (own_ok, across_rts) = refill_candidate_runtimes(entry, prof_raw, own_runtime, speed, kept_rts, non_agy_ok, disabled, listed, model, takes_level(own_runtime, match model { Some(_) => model; None => prof_raw.model }, live, snap.check_json(cid), effort))
     if own_ok { return true }
-    if across_rts.length() > 0 { elsewhere.push(prof_raw) }
+    if across_rts.length() > 0 { elsewhere.push((prof_raw, host_upkeep::remote_active_in(slots, entry))) }
   }
   if elsewhere.length() == 0 { return false }
   // (of another runtime's only what its level lets a chat go to, as where the wait's time is read)
-  let goes = level_lets_go(w_opt, db, owner, cfg, home, now_ms, own_runtime, s_prof, model, ws, effort, snap, speed~)
-  for p in elsewhere { if goes(p) { return true } }
+  if !holds_level(own_runtime, effort) { return true }
+  let key = text_column(srow, "key")
+  let goes = level_lets_go(w_opt, db, owner, cfg, home, now_ms, own_runtime, s_prof, model, ws, effort, snap, chat=key, speed~)
+  let active = collect_active_profile_counts(owner, exclude_key=key)
+  let loads = account_loads(snap, cfg, owner.data, active, slots)
+  for of in elsewhere {
+    let (p, remote) = of
+    let account = snap.resolve_account_key(p)
+    let quota = snap.health_at(p.id, Some(owner), now_ms, account_key=account).quota
+    if goes(p, station_drivers::quota_for_model(quota, match model { Some(_) => model; None => p.model }), loads.get(account_of(own_runtime, account)).unwrap_or(active.get(p.id).unwrap_or(0) + remote)) { return true }
+  }
   false
 }
 
@@ -252,7 +261,11 @@ fn allowance_reset_wake_waiting(
       if !is_rate_limit_refill(last) { continue }
       if session_goes_on_with(db, owner, snap, cfg_opt, home, id, reset_acc, srow, now_ms, w_opt~) {
         let _ = owner.failover.refill_failures.remove(key)
-        owner.failover.allowance_reset_turns.set(key, text_column(last, "id"))
+        // (its own allowance is back: it goes on whatever was read before. One with a level woken for another account is
+        // judged as any wait that is due: with no way there it would only meet its limit again)
+        if !holds_level(text_column(srow, "runtime"), text_column(srow, "effort")) || session_is_on(db, owner, snap, cfg_opt, id, reset_acc, srow) {
+          owner.failover.allowance_reset_turns.set(key, text_column(last, "id"))
+        }
         owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono, seconds: 1L })
         woken += 1
       }

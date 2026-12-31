@@ -221,6 +221,8 @@ fn maybe_return_across(
       Ok(p) => p
       Err(_) => continue
     }
+    // (its own account runs it: the runtime it was asked to run on is not left to pay less)
+    if asks_runtime(db, key, rt) { return None }
     match switch_session_runtime(db, cfg, key, row, other, back.id, now_ms, from=Some(prof_id)) {
       Ok(1) => {
         row_switched(db, key, row, other, back.id)

@@ -122,19 +122,19 @@ fn cmft_converge_checked_with(db : sql_db::Db, data : String, cfg : base_codec::
   if t.runtime != "" && !station_drivers_known(t.runtime) {
     return Err("unknown runtime '" + t.runtime + "' for cmft.dispatch")
   }
-  // (chosen by the level asked, else, where the chat keeps its own, by that)
-  let level = if t.effort != "" || t.from_bind { t.effort } else { cur_effort.unwrap_or("") }
-  let pick = fn(rt : String, model : Option[String]) -> Result[CmftPick, String] {
+  let pick = fn(rt : String, model : Option[String], level : String) -> Result[CmftPick, String] {
     cmft_pick_with(db, cfg, data, accounts, rt, model, t.profiles, fn(rt : String, m : Option[String], listed : Array[String]) -> String { choose(rt, m, listed, level) })
   }
   if t.runtime != "" && t.runtime != cur_rt {
-    let p = pick(t.runtime, t.model)?
+    let p = pick(t.runtime, t.model, t.effort)?
     let effort = cmft_allowed_effort(db, cfg, p.runtime, p.model, t.effort, p.profile)
     match cmft_set_runtime(db, key, row, p, effort, now, cfg~) {
       Ok(_) => return Ok((true, true))
       Err(e) => return Err(e)
     }
   }
+  // (chosen by the level asked, else, where the chat keeps its own, by that)
+  let level = if t.effort != "" || t.from_bind { t.effort } else { cur_effort.unwrap_or("") }
   let rt = if t.runtime != "" { t.runtime } else { cur_rt }
   if !station_drivers_known(rt) { return Ok((false, true)) }
   let snap = ProfileStatusSnapshot::load(db)
@@ -169,12 +169,12 @@ fn cmft_converge_checked_with(db : sql_db::Db, data : String, cfg : base_codec::
   let bound_mismatch = match expected { Some(ps) => !ps.contains(cur_profile); None => false }
   // (its account runs it but not at the level asked, and another does: worth leaving it for, as a new chat goes there)
   let asked = cmft_normalize_effort(t.effort).unwrap_or("")
-  let to_level = fits && holds_level(rt, asked) && !account_takes_effort(db, cfg, rt, next_model, asked, cur_profile) && (match pick(rt, next_model) {
+  let to_level = fits && holds_level(rt, asked) && !account_takes_effort(db, cfg, rt, next_model, asked, cur_profile) && (match pick(rt, next_model, level) {
     Ok(p) => p.model == next_model && account_takes_effort(db, cfg, rt, p.model, asked, p.profile)
     Err(_) => false
   })
   if !fits || bound_mismatch || profiles_changed || to_level {
-    let p = pick(rt, next_model)?
+    let p = pick(rt, next_model, level)?
     let effort = if t.effort != "" { cmft_allowed_effort(db, cfg, p.runtime, p.model, t.effort, p.profile) } else if t.from_bind { None } else { kept_effort(p.model, p.profile) }
     match cmft_set_runtime(db, key, row, p, effort, now, cfg~) {
       Ok(_) => ()

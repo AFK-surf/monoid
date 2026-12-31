@@ -39,9 +39,20 @@ fn holds_level(runtime : String, effort : String) -> Bool { effort != "" && (run
 /// than to a subscription only where one of its own runtime is so out (`paid`, the same pick among them): a key that
 /// does not take the level is no reason to leave a subscription elsewhere alone. The one rule for each way off an
 /// account and for when a chat at its limit can go on (`level_lets_go`), so none says it can where none takes it.
-fn level_crossing(held : Array[String], only_paid : Bool, paid : (Array[String]) -> Result[station_drivers::Profile, String]) -> Option[Bool] {
+/// `asked`: whether the chat's runtime was asked for by name (`asks_runtime`): it then waits for the level there.
+fn level_crossing(held : Array[String], only_paid : Bool, asked : () -> Bool, paid : (Array[String]) -> Result[station_drivers::Profile, String]) -> Option[Bool] {
   if held.length() == 0 { return Some(only_paid) }
-  if only_paid || held_at(paid) { None } else { Some(true) }
+  if only_paid || asked() || held_at(paid) { None } else { Some(true) }
+}
+
+/// Whether chat `key` is a CMFT one whose target, as last applied, names `runtime`: nothing takes it to another one only
+/// to pay less there, or for its level.
+fn asks_runtime(db : sql_db::Db, key : String, runtime : String) -> Bool {
+  if key == "" || runtime == "" { return false }
+  match cmft_session_row(db, key) {
+    Some(row) => match base_codec::json_parse(cmft_read_target_sig(text_column(row, "meta_json")).unwrap_or("")) { Ok(Arr(of)) if of.length() > 0 => of[0] is Str(asked) && asked == runtime; _ => false }
+    None => false
+  }
 }
 
 /// Whether a chat of `runtime` that leaves `left` leaves a key billed per use. It goes back to no subscription with little
@@ -57,20 +68,24 @@ fn held_at(pick : (Array[String]) -> Result[station_drivers::Profile, String]) -
   pick(held).is_err() && held.length() > 0
 }
 
-/// Which accounts of other runtimes a chat at level `effort` that is to leave account `own` can go to now, by
-/// `level_crossing`. Asked for subscriptions first or not, it ends on the same ones: a key is then the last resort
+/// Which accounts of other runtimes chat `chat` at level `effort` that is to leave account `own` can go to now, by
+/// `level_crossing`, each given with its allowance and its sessions: none with too little left to move to, but one used up
+/// is waited for. Asked for subscriptions first or not, it ends on the same ones: a key is then the last resort
 /// (`rate_limit_paid_fallback`), by the same rule.
-fn level_lets_go(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, home : Option[String], now_ms : Int64, runtime : String, own : String, model : Option[String], ws : Option[String], effort : String, snap : ProfileStatusSnapshot, speed~ : String = "", any_room~ : Bool = false) -> (station_drivers::Profile) -> Bool {
-  if !holds_level(runtime, effort) { return fn(_ : station_drivers::Profile) -> Bool { true } }
+fn level_lets_go(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, home : Option[String], now_ms : Int64, runtime : String, own : String, model : Option[String], ws : Option[String], effort : String, snap : ProfileStatusSnapshot, chat~ : String, speed~ : String = "", any_room~ : Bool = false) -> (station_drivers::Profile, Option[station_drivers::ProfileQuota], Int) -> Bool {
+  if !holds_level(runtime, effort) { return fn(_ : station_drivers::Profile, _ : Option[station_drivers::ProfileQuota], _ : Int) -> Bool { true } }
   let (_, strict) = resolve_pool_scope(w_opt, db, cfg, owner.data, runtime, model, [], ws, home, snap=Some(snap), console_only=is_console_only_mode(owner.borrow.share))
   let pick = fn(only_paid : Bool, held : Array[String]) -> Result[station_drivers::Profile, String] {
     select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, ws, [], [own], strict, only_paid~, returning=only_paid && leaves_key(w_opt, cfg, owner.data, runtime, [own]), moving=!any_room, snap=Some(snap), speed~, effort~, held~)
   }
   let held : Array[String] = []
   let _ = pick(false, held)
-  match level_crossing(held, false, fn(held : Array[String]) -> Result[station_drivers::Profile, String] { pick(true, held) }) {
-    Some(only_paid) => fn(p : station_drivers::Profile) -> Bool { !only_paid || !station_drivers::billed_per_use(p) }
-    None => fn(_ : station_drivers::Profile) -> Bool { false }
+  match level_crossing(held, false, fn() -> Bool { asks_runtime(db, chat, runtime) }, fn(held : Array[String]) -> Result[station_drivers::Profile, String] { pick(true, held) }) {
+    Some(only_paid) => fn(p : station_drivers::Profile, quota : Option[station_drivers::ProfileQuota], load : Int) -> Bool {
+      if station_drivers::billed_per_use(p) { return !only_paid }
+      any_room || station_drivers::quota_used_max(quota, now_ms) >= 100 || station_drivers::room_to_move(quota, load, now_ms)
+    }
+    None => fn(_ : station_drivers::Profile, _ : Option[station_drivers::ProfileQuota], _ : Int) -> Bool { false }
   }
 }
 

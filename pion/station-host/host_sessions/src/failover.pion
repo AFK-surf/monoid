@@ -660,6 +660,8 @@ fn select_profile_across_with_config(
   effort~ : String = "",
   refused~ : Array[RefusedAccount] = [],
   note_pass~ : Option[(String, String) -> Unit] = None,
+  // (the chat it is for, where `exclude_key` does not say it)
+  chat~ : String = "",
 ) -> Result[(String, station_drivers::Profile), String] {
   // (one read of the profiles' checks for the pick on its own runtime and on every other it tries)
   let snap = Some(ProfileStatusSnapshot::given_or_load(snap, db))
@@ -668,7 +670,7 @@ fn select_profile_across_with_config(
     Ok(p) => return Ok((runtime, p))
     Err(same_err) => {
       if runtime == "acp" || listed.length() > 0 || model.is_none() { return Err(same_err) }
-      let only_paid = match level_crossing(held, only_paid, fn(held : Array[String]) -> Result[station_drivers::Profile, String] {
+      let only_paid = match level_crossing(held, only_paid, fn() -> Bool { asks_runtime(db, if chat == "" { exclude_key } else { chat }, runtime) }, fn(held : Array[String]) -> Result[station_drivers::Profile, String] {
         select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, ws, [], tried, strict, only_paid=true, returning=leaves_key(w_opt, cfg, owner.data, runtime, tried), uncapped~, exclude_key~, moving~, snap~, speed~, require_ultrafast~, effort~, held~, refused~)
       }) { Some(only) => only; None => return Err(same_err) }
       let raw = match prop(cfg, "profiles") { Arr(v) => v; _ => return Err(same_err) }
@@ -1057,7 +1059,7 @@ fn spend_profile_commit(
     }
     Err(_) => ()
   }
-  let crossing = if listed.length() > 0 { None } else { level_crossing(held, only_paid, fn(held : Array[String]) -> Result[station_drivers::Profile, String] { pick_of(true, true, held, leaves_key(w, cfg, owner.data, runtime, [failed_profile])) }) }
+  let crossing = if listed.length() > 0 { None } else { level_crossing(held, only_paid, fn() -> Bool { asks_runtime(db, key, runtime) }, fn(held : Array[String]) -> Result[station_drivers::Profile, String] { pick_of(true, true, held, leaves_key(w, cfg, owner.data, runtime, [failed_profile])) }) }
   if crossing is Some(only_paid) {
     match model {
       Some(m) if m != "" => {
@@ -1363,6 +1365,7 @@ fn session_refills_at_with_config(
   w_opt~ : Option[World] = None,
   speed~ : String = "",
   effort~ : String = "",
+  chat~ : String = "",
 ) -> Int64 {
   let snap = ProfileStatusSnapshot::load(db)
   let need_uf = speed.trim() == "ultrafast"
@@ -1496,8 +1499,8 @@ fn session_refills_at_with_config(
   let reached : Array[station_drivers::Profile] = []
   match owner {
     Some(o) if level_refused && across.length() > 0 => {
-      let goes = level_lets_go(w_opt, db, o, cfg, eff_home, now_ms, own_runtime, own_profile, model, ws, effort, snap, speed~, any_room~)
-      for p in across { if goes(p) { reached.push(p) } }
+      let goes = level_lets_go(w_opt, db, o, cfg, eff_home, now_ms, own_runtime, own_profile, model, ws, effort, snap, chat~, speed~, any_room~)
+      for p in across { if goes(p, station_drivers::quota_for_model((signals.health_fn)(p.id).quota, match model { Some(_) => model; None => p.model }), totals.get(p.id).unwrap_or(0)) { reached.push(p) } }
     }
     _ => { for p in across { reached.push(p) } }
   }
@@ -1545,5 +1548,6 @@ fn session_refills_at(w : World, db : sql_db::Db, owner : TurnOwner, srow : Map[
     w_opt=Some(w),
     speed=kept_speed(srow),
     effort=text_column(srow, "effort"),
+    chat=text_column(srow, "key"),
   )
 }

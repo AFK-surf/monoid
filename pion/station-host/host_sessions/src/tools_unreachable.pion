@@ -282,7 +282,7 @@ fn tools_unreachable_switch(
     Err(_) => ()
   }
   if eff_listed.length() > 0 { return None }
-  match select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, ws, [], [left], true, only_paid=paid, speed=kept_speed(row), effort=text_column(row, "effort"), refused=refused_for(owner, key, now_ms)) {
+  match select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, ws, [], [left], true, only_paid=paid, speed=kept_speed(row), effort=text_column(row, "effort"), refused=refused_for(owner, key, now_ms), chat=key) {
     Ok((next_rt, next_p)) => {
       match commit_account_switch_tx(db, owner, key, left, next_p.id, now_ms, next_runtime=Some(next_rt)) {
         Some(_) => {
