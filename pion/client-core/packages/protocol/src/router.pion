@@ -20,6 +20,8 @@ pub struct ActiveSub {
   mut last_error : Option[CoreError]
   /// What it was told last where its topic's value is a view (`router_views.pion`), its `last_value` none.
   mut last_view : Option[core_bus::TypedView]
+  /// Last typed view materialized into `last_value` for off-bus `wire_delta_view` topics.
+  mut wire_from : Option[core_bus::TypedView]
   mut kept_token : Option[String]
   /// The `authGen` / `vaultGen` its `last_value` went under (`store.ts` `Entry.authGen` / `vaultGen`).
   pub mut auth_gen : Int64
@@ -122,16 +124,14 @@ pub fn Slice1Router::set_gen_of(self : Slice1Router, gen_of : (Topic) -> (Int64,
 }
 
 fn Slice1Router::gens(self : Slice1Router, topic : Topic) -> (Int64, Int64) {
-  match self.gen_of {
-    Some(f) => f(topic)
-    None => (0L, 0L)
-  }
+  match self.gen_of { Some(f) => f(topic); None => (0L, 0L) }
 }
 
 /// Note `value` as what went to `sub` last, under the generations now.
 fn Slice1Router::note_sent(self : Slice1Router, sub : ActiveSub, value : Option[base_codec::Json]) -> Unit {
   sub.last_value = value
   sub.last_view = None
+  if value.is_none() { sub.wire_from = None }
   sub.last_error = None
   if sub.kept_token.is_some() { self.subs.note_token(sub.id, false) }
   sub.kept_token = None
@@ -182,6 +182,7 @@ pub fn Slice1Router::switch_db(self : Slice1Router, new_db : sql::Sql) -> Unit {
 fn Slice1Router::reset_sub(self : Slice1Router, sub : ActiveSub) -> Unit {
   sub.last_value = None
   sub.last_view = None
+  sub.wire_from = None
   sub.last_error = None
   if sub.kept_token.is_some() { self.subs.note_token(sub.id, false) }
   sub.kept_token = None
@@ -1388,6 +1389,7 @@ pub fn Slice1Router::handle(self : Slice1Router, req : CoreRequest) -> Option[Co
         last_source: None,
         last_error: None,
         last_view: None,
+        wire_from: None,
         unseen_change: false,
         kept_token: None,
         walks: DiffWork::new(),
