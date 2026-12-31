@@ -288,8 +288,10 @@ fn pause_connects_with_plugins(w : World, s : Scope, data : String, home : Strin
   PAUSING_JOIN.with_lock(fn(m) { m.set(tok, (2, true)) })
   spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "plugin_move_drain", fn(_s : Scope) -> Unit {
     let gone = collect_plugin_runs_for_move_pause(data, ids, tok, op_gen)
-    let drained_ok = if gone.length() == 0 { true } else { drained_in(gone, host_plugins::STOP_BUDGET_MS) }
-    let ok = drained_ok && plugin_move_pause_spools_clear(w, data, home, ids)
+    let tg_gone = collect_builtin_tg_runs_for_move_pause(ids, tok, op_gen)
+    let ok_p = if gone.length() == 0 { true } else { drained_in(gone, host_plugins::STOP_BUDGET_MS) }
+    let ok_tg = if tg_gone.length() == 0 { true } else { drained_builtin_tg_in(tg_gone, host_plugins::STOP_BUDGET_MS) }
+    let ok = ok_p && ok_tg && plugin_move_pause_spools_clear(w, data, home, ids)
     let _ = inbound.send(host_connects::ConnectInboundEvent::{
       kind: if ok { "drained" } else { "undrained" },
       connect_id: tok, workspace: "", surface: "", channel: "", thread_ts: "", message_ts: "",

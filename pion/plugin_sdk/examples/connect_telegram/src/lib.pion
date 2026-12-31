@@ -987,7 +987,8 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
                 fs.push(("text", proto::js(code.unwrap_or(""))))
                 fs.push(("addressed", proto::Json::Bool(false)))
                 if user.name.length() > 0 {
-                  let lim = if user.name.length() > 200 { 200 } else { user.name.length() }
+                  let mut lim = if user.name.length() > 200 { 200 } else { user.name.length() }
+                  while lim > 0 && lim < user.name.length() && (user.name.code_unit_at(lim) & 0xC0) == 0x80 { lim = lim - 1 }
                   let sb = StringBuilder::new()
                   for i in 0..<lim {
                     let b = user.name.code_unit_at(i) & 0xFF

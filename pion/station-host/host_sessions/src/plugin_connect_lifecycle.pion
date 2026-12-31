@@ -736,6 +736,7 @@ pub fn drain_plugin_connects(w : World, budget_ms~ : Int64 = host_plugins::STOP_
     out
   })
   drained_within(w, all, budget_ms=budget_ms)
+  let _ = drain_builtin_telegram_connects(budget_ms=budget_ms)
   host_plugins::connects_changed()
   host_plugins::claims_changed()
 }

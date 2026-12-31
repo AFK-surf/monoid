@@ -735,11 +735,12 @@ test "connect_telegram R5: a withheld answer is passed over only where Telegram 
 }
 
 test "connect_telegram: host pairing mode, strict empty allowlist, multi-select toggle+submit, first-start bad update" {
-  // 1) pairing:"host" emits messageId:"pair:<uid>" for /start CODE and bare CODE (and empty /start).
+  // 1) pairing:"host" emits messageId:"pair:<uid>" for /start CODE and bare CODE (and empty /start), truncating UTF-8 names safely.
   let hh_p = new_harness()
   hh_p.config = proto::obj([("allowedUserIds", proto::Json::Arr([])), ("pairing", proto::js("host"))])
   hh_p.route("POST", tg_url("getMe"), 200, "{\"ok\":true,\"result\":{\"id\":123456,\"username\":\"monoid_test_bot\"}}")
-  hh_p.route_asked("POST", tg_url("getUpdates"), "\"timeout\":50", 200, "{\"ok\":true,\"result\":[{\"update_id\":200,\"message\":{\"message_id\":1,\"from\":{\"id\":777,\"is_bot\":false,\"first_name\":\"Eve\"},\"chat\":{\"id\":777,\"type\":\"private\"},\"text\":\"/start k7q2m9xa\"}},{\"update_id\":201,\"message\":{\"message_id\":2,\"from\":{\"id\":778,\"is_bot\":false,\"first_name\":\"Dan\"},\"chat\":{\"id\":778,\"type\":\"private\"},\"text\":\"HELLO\"}},{\"update_id\":202,\"message\":{\"message_id\":3,\"from\":{\"id\":779,\"is_bot\":false,\"first_name\":\"Bob\"},\"chat\":{\"id\":779,\"type\":\"private\"},\"text\":\"K7Q2M9XB\"}}]}")
+  let long_utf8_name = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa你好"
+  hh_p.route_asked("POST", tg_url("getUpdates"), "\"timeout\":50", 200, "{\"ok\":true,\"result\":[{\"update_id\":200,\"message\":{\"message_id\":1,\"from\":{\"id\":777,\"is_bot\":false,\"first_name\":\"Eve\"},\"chat\":{\"id\":777,\"type\":\"private\"},\"text\":\"/start k7q2m9xa\"}},{\"update_id\":201,\"message\":{\"message_id\":2,\"from\":{\"id\":778,\"is_bot\":false,\"first_name\":\"Dan\"},\"chat\":{\"id\":778,\"type\":\"private\"},\"text\":\"HELLO\"}},{\"update_id\":202,\"message\":{\"message_id\":3,\"from\":{\"id\":779,\"is_bot\":false,\"first_name\":\"" + long_utf8_name + "\"},\"chat\":{\"id\":779,\"type\":\"private\"},\"text\":\"K7Q2M9XB\"}}]}")
   hh_p.route_asked("POST", tg_url("getUpdates"), "\"offset\":203", 401, "{\"ok\":false,\"description\":\"Unauthorized\"}")
   ck(hh_p.call(proto::OP_CONNECT_START, proto::obj([])).is_done(), "host pair start")
   let mut saw_start_pair = false
@@ -749,11 +750,14 @@ test "connect_telegram: host pairing mode, strict empty allowlist, multi-select 
     if proto::jstr_or(ev, "type", "") == "message" {
       let mid = proto::jstr_or(ev, "messageId", "")
       if mid == "pair:777" && proto::jstr_or(ev, "text", "") == "K7Q2M9XA" && proto::jstr_or(ev, "replyTo", "") == "Eve" { saw_start_pair = true }
-      if mid == "pair:779" && proto::jstr_or(ev, "text", "") == "K7Q2M9XB" { saw_bare_pair = true }
+      if mid == "pair:779" && proto::jstr_or(ev, "text", "") == "K7Q2M9XB" {
+        let nm = proto::jstr_or(ev, "replyTo", "")
+        if nm.length() == 199 && !nm.contains("你") { saw_bare_pair = true }
+      }
       if mid == "2" { saw_stranger_msg = true }
     }
   }
-  ck(saw_start_pair && saw_bare_pair && !saw_stranger_msg, "host pairing emits pair events and empty allowedUserIds blocks strangers")
+  ck(saw_start_pair && saw_bare_pair && !saw_stranger_msg, "host pairing emits pair events, truncates UTF-8 cleanly, and empty allowedUserIds blocks strangers")
 
   // 2) multi-select toggle edits inline_keyboard; submit with checked bit emits card.answered with choices.
   let hh_m = new_harness()

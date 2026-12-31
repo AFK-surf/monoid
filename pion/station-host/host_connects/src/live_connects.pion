@@ -658,7 +658,7 @@ fn run_connects(
     let weixin = cfg.enabled && cfg.kind == "weixin" && cfg.weixin_bot_token != "" && cfg.weixin_bot_id != "" && wx_in_scope
     let (tg_in_scope, _) = if cfg.kind == "telegram" { comma_workspace_in_scope(data, cfg.workspace) } else { (false, "") }
     let telegram_want = cfg.enabled && cfg.kind == "telegram" && cfg.telegram_bot_token != "" && cfg.telegram_bot_id != "" && tg_in_scope
-    let telegram = telegram_want && !telegram_plugin_enabled()
+    let telegram = telegram_want && !telegram_plugin_active(w)
     let ended : Option[Channel[Bool]] = if slack || feishu || weixin || telegram { Some(Channel::new(1)) } else { None }
     running.set(cfg.id, Worker::{stop:own,ended:ended,fingerprint:fp})
     if cfg.kind == "telegram" {
