@@ -529,7 +529,7 @@ let row_profile_fields : Array[String] = ["id", "name", "runtime", "access", "pr
 let row_quota_fields : Array[String] = ["state", "windows", "detail", "creditsText", "last", "limitHitAt", "limitRefreshState", "limitScope"]
 
 // origin: fixture_stations.mbt:12:1:34:34
-let row_fields : Array[String] = ["station", "id", "name", "emoji", "icon", "osIcon", "summary", "face", "line", "online", "acceptAutoChats", "profileMode", "consoleManaged", "reconnecting", "blocked", "stateText", "stateBusy", "problems", "unprotected", "protect", "safeModeBlock", "lastSeen", "version", "way", "joined", "home", "mine", "host", "overview"]
+let row_fields : Array[String] = ["station", "id", "name", "emoji", "icon", "osIcon", "summary", "face", "line", "online", "acceptAutoChats", "labels", "profileMode", "consoleManaged", "reconnecting", "blocked", "stateText", "stateBusy", "problems", "unprotected", "protect", "safeModeBlock", "lastSeen", "version", "way", "joined", "home", "mine", "host", "overview"]
 
 // origin: fixture_stations.mbt:19:1:39:39
 let row_host_fields : Array[String] = ["identity", "os", "meters", "egressText"]
@@ -1952,6 +1952,8 @@ pub let devices_view_read : signals::Ref[(Option[codec::Json]) -> Option[core_bu
 
 pub let passwords_view_read : signals::Ref[(Option[codec::Json]) -> Option[core_bus::TypedPasswordsView]] = signals::ref_new(fn(_) { Option::None })
 
+pub let vaults_view_read : signals::Ref[(Option[codec::Json]) -> Option[core_bus::TypedVaultsView]] = signals::ref_new(fn(_) { Option::None })
+
 pub fn ws_params(ws : String) -> collections::OrderedMap[String, codec::Json] {
   collections::ordered_map_from_array([("workspace", str(ws))])
 }
@@ -1966,6 +1968,10 @@ pub fn rigs_view_now(core : Core, here : Here) -> Option[core_bus::TypedRigsView
 
 pub fn passwords_of(core : Core, ws : String) -> Option[core_bus::TypedPasswordsView] {
   (passwords_view_read.v)(ws_topic(core, "passwords", ws))
+}
+
+pub fn vaults_of(core : Core, ws : String) -> Option[core_bus::TypedVaultsView] {
+  (vaults_view_read.v)(ws_topic(core, "vaults", ws))
 }
 
 fn joinable_now(core : Core, here : Here) -> Option[core_bus::TypedJoinableView] {

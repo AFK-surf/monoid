@@ -900,12 +900,10 @@ pub fn remote_drag_ghost_node(v : view::View, top? : () -> Double, foot? : () ->
 fn ritem_icon(i : core_bus::TypedRemoteItem) -> String {
   if i.kind == "terminal" {
     "terminal"
-  } else if i.screen.starts_with("browser:") {
-    "web"
-  } else if i.screen.starts_with("sim:") || i.screen.starts_with("phone:") || i.screen.starts_with("adb:") {
+  } else if i.screen.starts_with("phone:") || i.screen.starts_with("adb:") {
     "phone"
   } else {
-    "monitor"
+    sfbase::screen_id_icon(i.screen)
   }
 }
 

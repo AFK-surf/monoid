@@ -330,6 +330,8 @@ fn ReadingStepper::emit_bounded_job_hits(
 /// Fetches the next batch of up to `JOBS_SIDECAR_PAGE_SIZE` (64) jobs sidecar candidate rowids by primary
 /// key lookup inside the caller's pinned snapshot, keeping strict descending order and reusing
 /// `emit_bounded_job_hits` for session visibility, `saw_bounded_session`, and `RankTie::Job`.
+/// When the prefix finishes with `truncated_below = Some(floor)`, returns `floor` so `JobsBoundedWalk`
+/// continues seamlessly via `bounded_jobs_page(tx, floor, first=false)` (`rowid < floor`).
 fn ReadingStepper::bounded_jobs_sidecar_batch(
   self : ReadingStepper,
   db : sql_db::Db,
@@ -338,7 +340,10 @@ fn ReadingStepper::bounded_jobs_sidecar_batch(
   let total = jsc.rowids.length()
   if jsc.idx >= total {
     self.jobs_sidecar_state = None
-    return Ok(None)
+    return match jsc.truncated_below {
+      Some(floor) => Ok(Some(sql_db::int64_to_json(floor)))
+      None => Ok(None)
+    }
   }
   let end_i = if jsc.idx + JOBS_SIDECAR_PAGE_SIZE < total { jsc.idx + JOBS_SIDECAR_PAGE_SIZE } else { total }
   let take = end_i - jsc.idx
@@ -376,7 +381,10 @@ fn ReadingStepper::bounded_jobs_sidecar_batch(
     Ok(Some(sql_db::int64_to_json(last_cand)))
   } else {
     self.jobs_sidecar_state = None
-    Ok(None)
+    match jsc.truncated_below {
+      Some(floor) => Ok(Some(sql_db::int64_to_json(floor)))
+      None => Ok(None)
+    }
   }
 }
 

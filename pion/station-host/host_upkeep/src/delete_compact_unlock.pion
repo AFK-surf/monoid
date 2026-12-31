@@ -71,6 +71,7 @@ struct CompactWarmup {
   receipts_watermark : String
   bounded_leaves : Bool
   prepared_sweep : Option[PreparedSweep]
+  prepared_compact : Option[PreparedCompact]
 }
 
 fn dcu_empty_compact() -> CompactWarmup {
@@ -79,7 +80,8 @@ fn dcu_empty_compact() -> CompactWarmup {
     staged: [], prewritten: Map::new(), prewritten_root: None,
     prewrite_aborted: false, warm_roots_aborted: false, abort_reason: "none", abort_err: "",
     warmed_due_dirty: Map::new(), all_uploaded: [], skip_attempted: false, skip_noop: false,
-    mark_verified: false, receipts_watermark: "", bounded_leaves: false, prepared_sweep: None,
+    mark_verified: false, receipts_watermark: "", bounded_leaves: false,
+    prepared_sweep: None, prepared_compact: None,
   }
 }
 
@@ -363,6 +365,7 @@ fn dcu_warm_delete_batch(
       for job in ready { if job.created_at < at { at = job.created_at } }
     }
     snap.flush_bundles(at)?
+    let empty_map : Map[String, PrewrittenEmptyLeaf] = Map::new()
     let leaves = snap.prewrite_dirty_leaves(
       fn(p : String) { all_uploaded.push(p) },
       fn() { arch.is_stopping() },
@@ -371,6 +374,7 @@ fn dcu_warm_delete_batch(
       on_abort=fn() { prewrite_aborted = true; abort_reason = dcu_note_abort(abort_reason, "leaf") },
       on_abort_err=fn(e : String) { if put_err.is_none() { put_err = Some(e) } },
       should_abort=fn() { catalog_mod_seq(t, ws, origin) != mod_seq0 },
+      empty_out=Some(empty_map),
     )?
     prewritten = leaves
     if !prewrite_aborted {
@@ -386,12 +390,13 @@ fn dcu_warm_delete_batch(
           before_put=arch.cfg.yield_asks,
           on_abort=fn() { prewrite_aborted = true; abort_reason = dcu_note_abort(abort_reason, "root") },
           on_abort_err=fn(e : String) { if put_err.is_none() { put_err = Some(e) } },
+          prewritten_empty=Some(empty_map),
         )?
       }
     }
     let needs_root = snap.root_dirty || snap.dirty.length() > 0 || snap.retired.length() > 0
     if can_prepare && !prewrite_aborted && (!needs_root || prewritten_root.is_some()) {
-      prepared = dcu_capture_prepared_mark(snap, ready, sim_failed, cached_heads, mark_out)
+      prepared = dcu_capture_prepared_mark(snap, ready, sim_failed, cached_heads, mark_out, leaves=Some(leaves), prewritten_empty=Some(empty_map))
     }
     if effective_bound {
       snap.trim_clean_leaves(LIVE_INVENTORY_LOADED_LIMIT)
@@ -580,6 +585,7 @@ fn dcu_warm_compact(
   let staged : Array[StagedCompact] = []
   let all_uploaded : Array[String] = []
   let warmed_due_dirty : Map[String,Bool] = Map::new()
+  let mut any_due_unstaged = false
   if compact_due {
     let due_batch = match cat.due_dirty_batch(now, force, COMPACT_MAX_BUNDLES, COMPACT_MAX_BYTES) {
       Ok(rows) => rows
@@ -613,7 +619,7 @@ fn dcu_warm_compact(
       }
       match dcu_pre_compact_one(arch, cat, pair.0, pair.1, now, force, all_uploaded, should_abort=fn() { catalog_mod_seq(t, ws, origin) != mod_seq0 }) {
         Ok(Some(item)) => { staged.push(item); warmed_due_dirty.set(pair.0, true) }
-        Ok(None) => warmed_due_dirty.set(pair.0, true)
+        Ok(None) => { any_due_unstaged = true; warmed_due_dirty.set(pair.0, true) }
         Err(e) if dcu_is_cancel(arch, e) => {
           cat.release_caches()
           dcu_delete_paths_best_effort(arch, db, t, ws, origin, Some(cat), all_uploaded)
@@ -641,6 +647,7 @@ fn dcu_warm_compact(
   let mut prewritten : Map[String,PrewrittenLeaf] = Map::new()
   let mut prewritten_root : Option[PrewrittenRoot] = None
   let mut prepared_sweep : Option[PreparedSweep] = None
+  let mut prepared_compact : Option[PreparedCompact] = None
   let mut put_err : Option[String] = None
   let mut mark_verified = false
   let mut receipts_watermark = ""
@@ -673,21 +680,13 @@ fn dcu_warm_compact(
       mark_verified = true
     }
     if arch.is_stopping() { return Err("Backup cleanup stopped") }
-    let staged_keep : Map[String, Bool] = Map::new()
-    for s in staged {
-      staged_keep.set(snap.bucket("p:" + s.old_pack_path), true)
-      for b in s.new_bundles {
-        staged_keep.set(snap.bucket("p:" + b.path), true)
-        staged_keep.set(snap.bucket("z:" + b.path), true)
-      }
-    }
-    let dummy_adopted : Array[String] = []
-    dcu_apply_staged_compacts(snap, staged, dummy_adopted)?
+    let snap_adopted : Array[String] = []
+    dcu_apply_staged_compacts(snap, staged, snap_adopted)?
     if effective_bound {
-      snap.trim_clean_leaves(LIVE_INVENTORY_LOADED_LIMIT, keep=Some(staged_keep))
-      dcu_ensure_pages_loaded(snap, staged_keep)?
+      snap.trim_clean_leaves(LIVE_INVENTORY_LOADED_LIMIT)
       snap.loaded_limit = LIVE_INVENTORY_LOADED_LIMIT
     }
+    let empty_map : Map[String, PrewrittenEmptyLeaf] = Map::new()
     let leaves = snap.prewrite_dirty_leaves(
       fn(p : String) { all_uploaded.push(p) },
       fn() { arch.is_stopping() },
@@ -696,6 +695,7 @@ fn dcu_warm_compact(
       on_abort=fn() { prewrite_aborted = true; abort_reason = dcu_note_abort(abort_reason, "leaf") },
       on_abort_err=fn(e : String) { if put_err.is_none() { put_err = Some(e) } },
       should_abort=fn() { catalog_mod_seq(t, ws, origin) != mod_seq0 },
+      empty_out=Some(empty_map),
     )?
     prewritten = leaves
     if !prewrite_aborted {
@@ -711,10 +711,21 @@ fn dcu_warm_compact(
           before_put=if allow_yield { arch.cfg.yield_asks } else { fn() {} },
           on_abort=fn() { prewrite_aborted = true; abort_reason = dcu_note_abort(abort_reason, "root") },
           on_abort_err=fn(e : String) { if put_err.is_none() { put_err = Some(e) } },
+          prewritten_empty=Some(empty_map),
         )?
       }
     }
-    if effective_bound { snap.trim_clean_leaves(LIVE_INVENTORY_LOADED_LIMIT, keep=Some(staged_keep)) }
+    let needs_root = snap.root_dirty || snap.dirty.length() > 0 || snap.retired.length() > 0
+    if !prewrite_aborted && mark_verified && receipts_watermark != "" &&
+    (!sweep || prepared_sweep.is_some()) && !any_due_unstaged &&
+    (!needs_root || prewritten_root.is_some()) {
+      prepared_compact = dcu_capture_prepared_compact(
+        snap, cached_heads, has_legacy_head, now, force, sweep,
+        sweep_start_after, warm_sweep_complete[0], warm_sweep_cursor[0], snap_adopted, leaves,
+        prewritten_empty=Some(empty_map),
+      )
+    }
+    if effective_bound { snap.trim_clean_leaves(LIVE_INVENTORY_LOADED_LIMIT) }
     snap.snap_edits.clear()
     Ok(())
   }() }
@@ -739,7 +750,7 @@ fn dcu_warm_compact(
       warm_roots_aborted: true, abort_reason: "compact", abort_err: e, all_uploaded: all_uploaded,
     })
   }
-  let plan_ok = !prewrite_aborted && mark_verified && receipts_watermark != "" && (!sweep || prepared_sweep.is_some())
+  let plan_ok = !prewrite_aborted && mark_verified && receipts_watermark != "" && (!sweep || prepared_sweep.is_some()) && (any_due_unstaged || prepared_compact.is_some())
   if effective_bound && !plan_ok && catalog_mod_seq(t, ws, origin) == mod_seq0 {
     match dcu_fallback_full_warm(arch, cat, sweep, allow_yield, cached_heads_in=cached_heads) {
       Ok((ch, false, _, _)) => { cached_heads = ch; effective_bound = false }
@@ -760,6 +771,7 @@ fn dcu_warm_compact(
     prewrite_aborted: prewrite_aborted, warm_roots_aborted: false, abort_reason: abort_reason, abort_err: "",
     warmed_due_dirty: warmed_due_dirty, all_uploaded: all_uploaded, skip_attempted: false, skip_noop: false,
     mark_verified: mark_verified, receipts_watermark: receipts_watermark,
-    bounded_leaves: effective_bound && cat.pages.length() > LIVE_INVENTORY_LOADED_LIMIT, prepared_sweep: prepared_sweep,
+    bounded_leaves: effective_bound && cat.pages.length() > LIVE_INVENTORY_LOADED_LIMIT,
+    prepared_sweep: prepared_sweep, prepared_compact: prepared_compact,
   })
 }

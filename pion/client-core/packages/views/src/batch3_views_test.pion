@@ -2,7 +2,7 @@
 // - `project_profiles` & `profiles_overview_items` (PROFILE_ROW_FIELDS + zero secret/key/token leakage)
 // - `project_search` & `project_chat_search` (local SQLite chat/said search + station_on offline/updating notes)
 // - `project_station_updates`, `project_archive` (only archived=1 sorted by recent activity)
-// - `project_usage`, `project_chat_jobs`
+// - `collect_chat_jobs` (live `usage` check migrated to `sync/src/usage_topic_invariants_test.pion`)
 
 import "base_codec"
 import "core_bus"
@@ -613,14 +613,9 @@ test "Batch 3: archive LIKE patterns, per-station search_cache reuse, and lazy l
   assert_eq(sc.length(), 0)
 }
 
-test "Batch 3: fleet, usage, agentRates, chatJobs, longJobs" {
+test "Batch 3: fleet, agentRates, chatJobs, longJobs" {
   let fake = Batch3FakeDb::new()
   let now_ms = 10000000.to_int64()
-  fake.stations.push((
-    "ws-1/st-1",
-    "usage",
-    "{\"rows\":[{\"day\":\"2026-11-23\",\"person\":\"alice@still.fail\",\"chat\":\"c1\",\"profile\":\"p1\",\"model\":\"claude-opus-5-5\",\"cost\":12.5,\"calls\":10,\"input\":50000,\"cacheRead\":30000,\"cacheWrite\":0,\"output\":8000}]}",
-  ))
   fake.stations.push((
     "ws-1/st-1",
     "rates",
@@ -640,29 +635,6 @@ test "Batch 3: fleet, usage, agentRates, chatJobs, longJobs" {
     sql::SqlResult::Ok(d) => d
     sql::SqlResult::Err(_) => panic("open failed")
   }
-  let briefs = [
-    StationBrief::{
-      address: "ws-1/st-1",
-      id: "st-1",
-      name: "Studio",
-      emoji: None,
-      icon: None,
-      online: true,
-      updating: false,
-      late: false,
-      offline_text: None,
-      reconnecting_text: None,
-      running: 2,
-    },
-  ]
-
-  let usage_j = match project_usage(db, "ws-1", briefs, now_ms) {
-    sql::SqlResult::Ok(v) => v
-    sql::SqlResult::Err(_) => panic("usage failed")
-  }
-  assert(!j_bool(usage_j, "empty"))
-  assert(base_codec::json_stringify(usage_j).contains("$12.50"))
-
   let open_jobs = [
     base_codec::json_obj([
       ("id", base_codec::json_str("j-long-1")),

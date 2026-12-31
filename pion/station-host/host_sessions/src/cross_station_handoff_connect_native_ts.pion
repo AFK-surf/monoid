@@ -1,0 +1,726 @@
+// Zero-file Cross-Station Session Handoff (R37/R38/R39 P1-3, P1-A, P1-B, P1-1, P1-2, P2-2):
+// Pure-numeric 9-decimal collision disambiguation (`65.600005001`, ..., compatible with `ts_like_units`
+// and `settle_quote_ts`; legacy `#hN` fallback for non-numeric test timestamps), persistent `tid:_ts:<src_ts>`
+// mapping for `quotes` and `card.quote.ts`, out-of-band `localEntries`/`localLetters` -> `_excl:` and
+// atomic per-row `_localOrigin` writer ownership (see `origins.pion`; zero `entries.n`/`letters.n` holes, lazy O(1) `NativeTsCache`).
+import "base_codec"
+import "sql_db"
+import "station_store"
+
+struct NativeTsCache {
+  ts_remap : Map[String, String]
+  claimed : Map[Int64, Int64]
+  mut claimed_ready : Bool
+  letter_claimed : Map[Int64, Int64]
+  mut letter_claimed_ready : Bool
+  letter_index : Map[String, Array[Map[String, base_codec::Json]]]
+  mut letter_index_ready : Bool
+  entry_origins : Map[Int64, String]
+  mut entry_origins_ready : Bool
+  letter_origins : Map[Int64, String]
+  mut letter_origins_ready : Bool
+  mut surface_checked : Bool
+  mut is_native : Bool
+}
+
+fn handoff_connect_new_native_ts_cache() -> NativeTsCache {
+  NativeTsCache::{ ts_remap: Map::new(), claimed: Map::new(), claimed_ready: false, letter_claimed: Map::new(), letter_claimed_ready: false, letter_index: Map::new(), letter_index_ready: false, entry_origins: Map::new(), entry_origins_ready: false, letter_origins: Map::new(), letter_origins_ready: false, surface_checked: false, is_native: false }
+}
+
+fn handoff_connect_get_native_ts_cache(m : Map[Int64, NativeTsCache], tid : Int64) -> NativeTsCache {
+  match m.get(tid) { Some(c) => c; None => { let c = handoff_connect_new_native_ts_cache(); m.set(tid, c); c } }
+}
+
+fn handoff_connect_is_numeric_ts(ts : String) -> Bool {
+  let dot = ts.index_of(".")
+  if dot <= 0 || dot >= ts.length() - 1 { return false }
+  for i in 0..<ts.length() {
+    if i == dot { continue }
+    let ch = ts.slice(i, i + 1)
+    if ch < "0" || ch > "9" { return false }
+  }
+  true
+}
+
+fn handoff_connect_base_ts(ts : String) -> String {
+  if handoff_connect_is_numeric_ts(ts) {
+    let dot = ts.index_of(".")
+    if ts.length() - dot - 1 > 6 { return ts.slice(0, dot + 7) }
+    return ts
+  }
+  let idx = ts.index_of("#h")
+  if idx <= 0 { return ts }
+  let sfx = ts.slice(idx + 2, ts.length())
+  if sfx.length() == 0 { return ts }
+  for i in 0..<sfx.length() {
+    let ch = sfx.slice(i, i + 1)
+    if ch < "0" || ch > "9" { return ts }
+  }
+  ts.slice(0, idx)
+}
+
+fn handoff_connect_next_disambig_ts(base : String, k : Int) -> String {
+  if handoff_connect_is_numeric_ts(base) {
+    let sfx = if k < 10 { "00" + k.to_string() } else if k < 100 { "0" + k.to_string() } else { k.to_string() }
+    base + sfx
+  } else {
+    base + "#h" + k.to_string()
+  }
+}
+
+fn handoff_connect_ts_disambig_bounds(base : String) -> (String, String) {
+  if handoff_connect_is_numeric_ts(base) { (base + "0", base + ":") } else { (base + "#h", base + "#i") }
+}
+
+fn handoff_connect_replace_quote_ts_with(q : base_codec::Json, resolve_one : (String) -> String) -> base_codec::Json {
+  match q {
+    Str(s) if s != "" => {
+      if s.starts_with("[") {
+        if let Ok(Arr(xs)) = base_codec::json_parse(s) {
+          let mut changed = false
+          let out : Array[base_codec::Json] = []
+          for x in xs {
+            match x {
+              Str(item) if item != "" => {
+                let ns = resolve_one(item)
+                if ns != item { out.push(base_codec::json_str(ns)); changed = true } else { out.push(x) }
+              }
+              Obj(_) => match base_codec::json_get(x, "ts") {
+                Some(Str(item)) if item != "" => {
+                  let ns = resolve_one(item)
+                  if ns != item { out.push(with_key(x, "ts", base_codec::json_str(ns))); changed = true } else { out.push(x) }
+                }
+                _ => out.push(x)
+              }
+              _ => out.push(x)
+            }
+          }
+          if changed { return base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(out))) }
+        }
+        return q
+      }
+      let ns = resolve_one(s)
+      if ns != s { base_codec::json_str(ns) } else { q }
+    }
+    _ => q
+  }
+}
+
+fn handoff_connect_replace_card_quote_ts_with(card_val : base_codec::Json, resolve_one : (String) -> String) -> base_codec::Json {
+  let remap_obj = fn(obj : base_codec::Json) -> (base_codec::Json, Bool) {
+    match base_codec::json_get(obj, "quote") {
+      Some(qo) => match qo {
+        Obj(_) => match base_codec::json_get(qo, "ts") {
+          Some(Str(qts)) if qts != "" => {
+            let ns = resolve_one(qts)
+            if ns != qts { (with_key(obj, "quote", with_key(qo, "ts", base_codec::json_str(ns))), true) } else { (obj, false) }
+          }
+          _ => (obj, false)
+        }
+        _ => (obj, false)
+      }
+      None => (obj, false)
+    }
+  }
+  match card_val {
+    Str(s) if s.starts_with("{") => match base_codec::json_parse(s) {
+      Ok(obj) => {
+        let (updated, changed) = remap_obj(obj)
+        if changed { base_codec::json_str(base_codec::json_stringify(updated)) } else { card_val }
+      }
+      Err(_) => card_val
+    }
+    Obj(_) => {
+      let (updated, changed) = remap_obj(card_val)
+      if changed { updated } else { card_val }
+    }
+    _ => card_val
+  }
+}
+
+fn handoff_connect_replace_quote_ts(q : base_codec::Json, ts_remap : Map[String, String]) -> base_codec::Json {
+  if ts_remap.is_empty() { return q }
+  handoff_connect_replace_quote_ts_with(q, fn(item : String) -> String { ts_remap.get(item).unwrap_or(item) })
+}
+
+fn handoff_connect_replace_card_quote_ts(c : base_codec::Json, ts_remap : Map[String, String]) -> base_codec::Json {
+  if ts_remap.is_empty() { return c }
+  handoff_connect_replace_card_quote_ts_with(c, fn(item : String) -> String { ts_remap.get(item).unwrap_or(item) })
+}
+
+fn handoff_connect_lookup_quote_ts_in_tx(
+  t : sql_db::Db,
+  tid_j : base_codec::Json,
+  tid_s : String,
+  qts : String,
+  entry_n_map : Map[String, Int64],
+  ts_remap : Map[String, String],
+) -> String {
+  if qts == "" { return qts }
+  if let Some(ns) = ts_remap.get(qts) { return ns }
+  if let Some(dst_n) = entry_n_map.get(tid_s + ":_ts:" + qts) {
+    if dst_n > 0L {
+      if let Ok(Some(r)) = t.first("SELECT ts FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, sql_db::int64_to_json(dst_n)]) {
+        let dts = text_column(r, "ts")
+        if dts != "" { ts_remap.set(qts, dts); return dts }
+      }
+    }
+  }
+  qts
+}
+
+fn handoff_connect_remap_native_refs_in_tx(
+  t : sql_db::Db,
+  tid_j : base_codec::Json,
+  tid_s : String,
+  row : base_codec::Json,
+  entry_n_map : Map[String, Int64],
+  ts_remap : Map[String, String],
+) -> base_codec::Json {
+  let resolve_one = fn(qts : String) -> String {
+    handoff_connect_lookup_quote_ts_in_tx(t, tid_j, tid_s, qts, entry_n_map, ts_remap)
+  }
+  let mut out = row
+  let cur_q = handoff_json_opt_val(out, "quotes")
+  if cur_q is Str(qs) && qs != "" {
+    let new_q = handoff_connect_replace_quote_ts_with(cur_q, resolve_one)
+    if !handoff_connect_same_opt_val(cur_q, new_q) { out = with_key(out, "quotes", new_q) }
+  }
+  let cur_c = handoff_json_opt_val(out, "card")
+  if (cur_c is Str(cs) && cs != "") || (cur_c is Obj(_)) {
+    let new_c = handoff_connect_replace_card_quote_ts_with(cur_c, resolve_one)
+    if !handoff_connect_same_opt_val(cur_c, new_c) { out = with_key(out, "card", new_c) }
+  }
+  out
+}
+
+fn handoff_connect_is_native_cached_in_tx(t : sql_db::Db, tid_j : base_codec::Json, cache : NativeTsCache) -> Result[Bool, String] {
+  if cache.surface_checked { return Ok(cache.is_native) }
+  let surface = match ix(t.first("SELECT surface FROM threads WHERE id=?1 LIMIT 1", [tid_j]))? {
+    Some(r) => text_column(r, "surface")
+    None => ""
+  }
+  cache.surface_checked = true
+  cache.is_native = handoff_is_native_surface(surface)
+  Ok(cache.is_native)
+}
+
+fn handoff_connect_remap_native_if_refs_in_tx(
+  t : sql_db::Db,
+  tid_j : base_codec::Json,
+  tid_s : String,
+  row : base_codec::Json,
+  entry_n_map : Map[String, Int64],
+  cache : NativeTsCache,
+) -> Result[base_codec::Json, String] {
+  let has_q = match handoff_json_opt_val(row, "quotes") { Str(s) if s != "" => true; _ => false }
+  let has_c = match handoff_json_opt_val(row, "card") { Str(s) if s != "" => true; Obj(_) => true; _ => false }
+  if !has_q && !has_c { return Ok(row) }
+  if !handoff_connect_is_native_cached_in_tx(t, tid_j, cache)? { return Ok(row) }
+  Ok(handoff_connect_remap_native_refs_in_tx(t, tid_j, tid_s, row, entry_n_map, cache.ts_remap))
+}
+
+fn handoff_connect_fill_claimed_map(dst : Map[Int64, Int64], n_map : Map[String, Int64], tid_s : String) -> Unit {
+  let pfx = tid_s + ":"
+  let excl_pfx = pfx + "_excl:"
+  // First pass: mark out-of-band local/foreign-hop rows with `-1L` so content-dedup skips them.
+  for k in n_map.keys() {
+    if !k.starts_with(excl_pfx) { continue }
+    let rest = k.slice(excl_pfx.length(), k.length())
+    if let Ok(Num(dn, _)) = base_codec::json_parse(rest) {
+      let ex_n = dn.to_int64()
+      if ex_n > 0L && !dst.contains(ex_n) { dst.set(ex_n, -1L) }
+    }
+  }
+  // Second pass: positive source mappings always win over `-1L` so exact idempotent resends hit.
+  for k in n_map.keys() {
+    if !k.starts_with(pfx) { continue }
+    let rest = k.slice(pfx.length(), k.length())
+    if rest.length() == 0 || rest.starts_with("_") { continue }
+    if let Ok(Num(dn, _)) = base_codec::json_parse(rest) {
+      let src_k = dn.to_int64()
+      if let Some(v) = n_map.get(k) {
+        if src_k > 0L && v > 0L { dst.set(v, src_k) }
+      }
+    }
+  }
+}
+
+fn handoff_connect_overlay_local_marks(dst : Map[String, Int64], obj : base_codec::Json, tag : String) -> Unit {
+  match obj {
+    Obj(tids) => {
+      for pair in tids {
+        match pair.1 {
+          Obj(ns) => {
+            for np in ns {
+              let v = match np.1 { Num(x, _) => x.to_int64(); Bool(true) => 1L; _ => 0L }
+              if v > 0L { dst.set(pair.0 + ":" + tag + ":" + np.0, 1L) }
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+}
+
+fn handoff_connect_merge_local_marks_into_json(base_j : base_codec::Json, obj : base_codec::Json, tag : String) -> base_codec::Json {
+  let mut out = if base_j is Obj(_) { base_j } else { base_codec::json_obj([]) }
+  match obj {
+    Obj(tids) => {
+      for pair in tids {
+        match pair.1 {
+          Obj(ns) => {
+            let mut inner = {
+              let existing = prop(out, pair.0)
+              if existing is Obj(_) { existing } else { base_codec::json_obj([]) }
+            }
+            let mut changed = false
+            for np in ns {
+              let v = match np.1 { Num(x, _) => x.to_int64(); Bool(true) => 1L; _ => 0L }
+              if v > 0L { inner = with_key(inner, tag + ":" + np.0, base_codec::json_int(1)); changed = true }
+            }
+            if changed { out = with_key(out, pair.0, inner) }
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+fn handoff_connect_preserve_nmap_fields(rec : base_codec::Json, prev : base_codec::Json) -> base_codec::Json {
+  let mut out = rec
+  if field(prev, "here") != "" { out = with_key(out, "here", base_codec::json_str(field(prev, "here"))) }
+  for fn_name in ["reserveStart", "localEntries", "localLetters", "hopMaps"] {
+    if prop(prev, fn_name) is Obj(_) { out = with_key(out, fn_name, prop(prev, fn_name)) }
+  }
+  out
+}
+
+fn handoff_connect_apply_nmap_locals_in_tx(t : sql_db::Db, handoff_id : String, e_map : Map[String, Int64], l_map : Map[String, Int64]) -> Result[Unit, String] {
+  if handoff_id == "" || !ix(t.has_schema("table", "handed_in"))? { return Ok(()) }
+  match ix(station_store::handed_in(t, handoff_connect_nmap_key(handoff_id)))? {
+    Some(h) if h.state == HANDOFF_CONNECT_NMAP_STATE => {
+      handoff_connect_overlay_local_marks(e_map, prop(h.record, "localEntries"), "_excl")
+      handoff_connect_overlay_local_marks(l_map, prop(h.record, "localLetters"), "_excl")
+    }
+    _ => ()
+  }
+  Ok(())
+}
+
+fn handoff_connect_reconcile_locals_in_db(db : sql_db::Db, rec_hid : String, in_rec : base_codec::Json) -> base_codec::Json {
+  if rec_hid == "" || handoff_connect_all_confirmed(in_rec) { return in_rec }
+  match station_store::handed_in(db, handoff_connect_nmap_key(rec_hid)) {
+    Ok(Some(h)) if h.state == HANDOFF_CONNECT_NMAP_STATE => {
+      let mut out = in_rec
+      let merge_json = fn(base_j : base_codec::Json, over_j : base_codec::Json) -> base_codec::Json {
+        if !(over_j is Obj(_)) { return base_j }
+        let dst = handoff_n_map_load(base_j)
+        handoff_connect_merge_n_map_into(dst, handoff_n_map_load(over_j))
+        handoff_n_map_to_json(dst)
+      }
+      out = with_key(out, "entryNMap", merge_json(prop(out, "entryNMap"), prop(h.record, "entryNMap")))
+      out = with_key(out, "letterNMap", merge_json(prop(out, "letterNMap"), prop(h.record, "letterNMap")))
+      if prop(h.record, "hopMaps") is Obj(_) {
+        let hops = values(prop(out, "chain"))
+        let mut h_changed = false
+        for i in 0..<hops.length() {
+          let hop_hid = field(hops[i], "handoffId")
+          let hm = if hop_hid != "" { prop(prop(h.record, "hopMaps"), hop_hid) } else { base_codec::json_null() }
+          if hm is Obj(_) {
+            let mut nh = hops[i]
+            nh = with_key(nh, "resolvedEntryNMap", merge_json(prop(nh, "resolvedEntryNMap"), prop(hm, "entryNMap")))
+            nh = with_key(nh, "resolvedLetterNMap", merge_json(prop(nh, "resolvedLetterNMap"), prop(hm, "letterNMap")))
+            hops[i] = nh
+            h_changed = true
+          }
+        }
+        if h_changed { out = with_key(out, "chain", base_codec::json_arr(hops)) }
+      }
+      if prop(h.record, "localEntries") is Obj(_) {
+        out = with_key(out, "entryNMap", handoff_connect_merge_local_marks_into_json(prop(out, "entryNMap"), prop(h.record, "localEntries"), "_excl"))
+      }
+      if prop(h.record, "localLetters") is Obj(_) {
+        out = with_key(out, "letterNMap", handoff_connect_merge_local_marks_into_json(prop(out, "letterNMap"), prop(h.record, "localLetters"), "_excl"))
+      }
+      out
+    }
+    _ => in_rec
+  }
+}
+
+fn handoff_connect_note_native_insert(
+  entry_n_map : Map[String, Int64],
+  tid_s : String,
+  src_n : Int64,
+  inserted_n : Int64,
+  orig_ts : String,
+  final_ts : String,
+  cache : NativeTsCache,
+) -> Unit {
+  if src_n > 0L {
+    entry_n_map.set(tid_s + ":" + src_n.to_string(), inserted_n)
+    if cache.claimed_ready { cache.claimed.set(inserted_n, src_n) }
+  }
+  if orig_ts != "" && final_ts != "" && orig_ts != final_ts {
+    entry_n_map.set(tid_s + ":_ts:" + orig_ts, inserted_n)
+    cache.ts_remap.set(orig_ts, final_ts)
+  }
+}
+
+fn handoff_connect_note_letter_claimed(
+  letter_n_map : Map[String, Int64],
+  tid_s : String,
+  src_n : Int64,
+  dst_n : Int64,
+  cache : NativeTsCache,
+) -> Unit {
+  if src_n > 0L && dst_n > 0L {
+    letter_n_map.set(tid_s + ":" + src_n.to_string(), dst_n)
+    if cache.letter_claimed_ready { cache.letter_claimed.set(dst_n, src_n) }
+  }
+}
+
+fn handoff_connect_native_row_matches(
+  ex : Map[String, base_codec::Json],
+  row : base_codec::Json,
+  raw_text : base_codec::Json,
+  raw_att : base_codec::Json,
+  raw_q : base_codec::Json,
+  raw_card : base_codec::Json,
+  ts_remap : Map[String, String],
+) -> Bool {
+  let kind = field(row, "kind")
+  if text_column(ex, "kind") != kind { return false }
+  if kind == "edit" && !handoff_connect_same_opt_val(sql_db::row_val(ex, "target"), handoff_json_opt_val(row, "target")) {
+    return false
+  }
+  for col in ["author_kind", "author", "at", "notice", "proposal", "change", "letter", "declared", "options", "agent_identity", "from_bot", "agy_text"] {
+    if !handoff_connect_same_opt_val(sql_db::row_val(ex, col), handoff_json_opt_val(row, col)) { return false }
+  }
+  let ex_att = sql_db::row_val(ex, "attachments")
+  if !handoff_connect_same_opt_val(ex_att, handoff_json_opt_val(row, "attachments")) && !handoff_connect_same_opt_val(ex_att, raw_att) {
+    return false
+  }
+  let ex_q = sql_db::row_val(ex, "quotes")
+  let row_q = handoff_json_opt_val(row, "quotes")
+  let remapped_q = handoff_connect_replace_quote_ts(raw_q, ts_remap)
+  if !handoff_connect_same_opt_val(ex_q, row_q) && !handoff_connect_same_opt_val(ex_q, raw_q) && !handoff_connect_same_opt_val(ex_q, remapped_q) {
+    return false
+  }
+  let ex_card = sql_db::row_val(ex, "card")
+  let row_card = handoff_json_opt_val(row, "card")
+  let remapped_card = handoff_connect_replace_card_quote_ts(raw_card, ts_remap)
+  if !handoff_connect_same_opt_val(ex_card, row_card) && !handoff_connect_same_opt_val(ex_card, raw_card) && !handoff_connect_same_opt_val(ex_card, remapped_card) {
+    return false
+  }
+  let ex_t = text_column(ex, "text")
+  let row_t = field(row, "text")
+  let raw_t = match raw_text { Str(s) => s; _ => "" }
+  if ex_t == row_t || ex_t == raw_t { return true }
+  if !row_t.starts_with("> ") && ex_t.starts_with("> ") && handoff_connect_strip_quote_prefix(ex_t) == row_t { return true }
+  if !raw_t.starts_with("> ") && ex_t.starts_with("> ") && handoff_connect_strip_quote_prefix(ex_t) == raw_t { return true }
+  false
+}
+
+/// Resolves `(reuse_ex_n_opt, possibly_remapped_row, dst_text, is_native)` for an incoming `entries` row with non-empty `ts`.
+/// External threads keep strict `(thread, ts)` dedup; native `CHAT` threads check exact origin mapping,
+/// immutable content equality outside target's unconfirmed reserve band, and otherwise allocate pure-numeric
+/// 9-decimal disambiguation (`65.600005001`, ...; `#hN` fallback for non-numeric test timestamps).
+fn handoff_connect_native_ts_dedup_or_disambig_in_tx(
+  t : sql_db::Db,
+  tid_j : base_codec::Json,
+  tid : Int64,
+  src_n : Int64,
+  _src_max0 : Int64,
+  row : base_codec::Json,
+  raw_text : base_codec::Json,
+  raw_att : base_codec::Json,
+  raw_q : base_codec::Json,
+  raw_card : base_codec::Json,
+  entry_n_map : Map[String, Int64],
+  tid_s : String,
+  cache : NativeTsCache,
+  is_foreign_local~ : Bool = false,
+  origin_match~ : Option[Int64] = None,
+  incoming_oid~ : String = "",
+) -> Result[(Option[Int64], base_codec::Json, String, Bool), String] {
+  let ts = field(row, "ts")
+  if ts == "" { return Ok((None, row, "", false)) }
+  if !handoff_connect_is_native_cached_in_tx(t, tid_j, cache)? {
+    match t.first("SELECT n, text FROM entries WHERE thread=?1 AND ts=?2 LIMIT 1", [tid_j, base_codec::json_str(ts)]) {
+      Ok(Some(ex)) => return Ok((Some(int_column(ex, "n")), row, text_column(ex, "text"), false))
+      Ok(None) => return Ok((None, row, "", false))
+      Err(e) => return Err(e.message)
+    }
+  }
+  let out_row0 = handoff_connect_remap_native_refs_in_tx(t, tid_j, tid_s, row, entry_n_map, cache.ts_remap)
+  if src_n > 0L {
+    if let Some(mapped_n) = entry_n_map.get(tid_s + ":" + src_n.to_string()) {
+      if mapped_n > 0L {
+        if let Some(ex) = ix(t.first("SELECT ts, text FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, sql_db::int64_to_json(mapped_n)]))? {
+          let ex_ts = text_column(ex, "ts")
+          if ex_ts != "" && ex_ts != ts {
+            cache.ts_remap.set(ts, ex_ts)
+            entry_n_map.set(tid_s + ":_ts:" + ts, mapped_n)
+          }
+          return Ok((Some(mapped_n), out_row0, text_column(ex, "text"), true))
+        }
+      }
+    }
+  }
+  if let Some(ex_n) = origin_match {
+    if ex_n > 0L {
+      if !cache.claimed_ready {
+        handoff_connect_fill_claimed_map(cache.claimed, entry_n_map, tid_s)
+        cache.claimed_ready = true
+      }
+      let claimed_by_other = match cache.claimed.get(ex_n) { Some(owner) => owner > 0L && (src_n <= 0L || owner != src_n); None => false }
+      if !claimed_by_other {
+        if let Some(ex) = ix(t.first("SELECT ts, text FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, sql_db::int64_to_json(ex_n)]))? {
+          let ex_ts = text_column(ex, "ts")
+          if ex_ts != "" && ex_ts != ts {
+            cache.ts_remap.set(ts, ex_ts)
+            entry_n_map.set(tid_s + ":_ts:" + ts, ex_n)
+          }
+          if src_n > 0L { entry_n_map.set(tid_s + ":" + src_n.to_string(), ex_n); cache.claimed.set(ex_n, src_n) }
+          return Ok((Some(ex_n), out_row0, text_column(ex, "text"), true))
+        }
+      }
+    }
+  }
+  let base = handoff_connect_base_ts(ts)
+  let cands = if handoff_connect_is_numeric_ts(base) {
+    ix(t.all(
+      "SELECT n, kind, target, ts, author_kind, author, text, attachments, quotes, notice, card, proposal, change, letter, declared, options, agent_identity, from_bot, agy_text, at FROM entries WHERE thread=?1 AND ts>=?2 AND ts<?3 ORDER BY n ASC",
+      [tid_j, base_codec::json_str(base), base_codec::json_str(base + ":")],
+    ))?
+  } else {
+    let (lo, hi) = handoff_connect_ts_disambig_bounds(base)
+    ix(t.all(
+      "SELECT n, kind, target, ts, author_kind, author, text, attachments, quotes, notice, card, proposal, change, letter, declared, options, agent_identity, from_bot, agy_text, at FROM entries WHERE thread=?1 AND (ts=?2 OR (ts>=?3 AND ts<?4)) ORDER BY n ASC",
+      [tid_j, base_codec::json_str(base), base_codec::json_str(lo), base_codec::json_str(hi)],
+    ))?
+  }
+  if cands.length() == 0 { return Ok((None, out_row0, "", true)) }
+  if !cache.claimed_ready {
+    handoff_connect_fill_claimed_map(cache.claimed, entry_n_map, tid_s)
+    cache.claimed_ready = true
+  }
+  let occupied : Map[String, Bool] = Map::new()
+  for ex in cands {
+    let rts = text_column(ex, "ts")
+    if handoff_connect_base_ts(rts) != base { continue }
+    occupied.set(rts, true)
+    if is_foreign_local { continue }
+    let ex_n = int_column(ex, "n")
+    if let Some(owner) = cache.claimed.get(ex_n) {
+      if owner != src_n { continue }
+    }
+    if handoff_connect_row_origin_conflict_in_tx(t, tid_s.to_int64().unwrap_or(0L), ex_n, incoming_oid, cache, false)? { continue }
+    if handoff_connect_native_row_matches(ex, out_row0, raw_text, raw_att, raw_q, raw_card, cache.ts_remap) {
+      if rts != "" && rts != ts {
+        cache.ts_remap.set(ts, rts)
+        entry_n_map.set(tid_s + ":_ts:" + ts, ex_n)
+      }
+      if src_n > 0L {
+        entry_n_map.set(tid_s + ":" + src_n.to_string(), ex_n)
+        cache.claimed.set(ex_n, src_n)
+      }
+      return Ok((Some(ex_n), out_row0, text_column(ex, "text"), true))
+    }
+  }
+  if !occupied.contains(ts) { return Ok((None, out_row0, "", true)) }
+  let mut k = 1
+  let mut dis = handoff_connect_next_disambig_ts(base, k)
+  while occupied.contains(dis) {
+    k = k + 1
+    dis = handoff_connect_next_disambig_ts(base, k)
+  }
+  cache.ts_remap.set(ts, dis)
+  Ok((None, with_key(out_row0, "ts", base_codec::json_str(dis)), "", true))
+}
+
+fn handoff_connect_letter_bucket_key(author : String, ts : String) -> String {
+  author + "\u{0000}" + handoff_connect_base_ts(ts)
+}
+
+fn handoff_connect_ensure_letter_index_in_tx(t : sql_db::Db, tid_j : base_codec::Json, cache : NativeTsCache) -> Result[Unit, String] {
+  if cache.letter_index_ready { return Ok(()) }
+  for r in ix(t.all("SELECT n, ts, author_kind, author, text, attachments, letter, at FROM letters WHERE thread=?1 ORDER BY n ASC", [tid_j]))? {
+    let bk = handoff_connect_letter_bucket_key(text_column(r, "author"), text_column(r, "ts"))
+    match cache.letter_index.get(bk) {
+      Some(xs) => xs.push(r)
+      None => cache.letter_index.set(bk, [r])
+    }
+  }
+  cache.letter_index_ready = true
+  Ok(())
+}
+
+fn handoff_connect_note_letter_insert(
+  letter_n_map : Map[String, Int64],
+  tid_s : String,
+  src_n : Int64,
+  inserted_n : Int64,
+  row_to_insert : base_codec::Json,
+  cache : NativeTsCache,
+) -> Unit {
+  handoff_connect_note_letter_claimed(letter_n_map, tid_s, src_n, inserted_n, cache)
+  if !cache.letter_index_ready { return }
+  let r : Map[String, base_codec::Json] = Map::new()
+  r.set("n", sql_db::int64_to_json(inserted_n))
+  for col in ["ts", "author_kind", "author", "text", "attachments", "letter", "at"] {
+    r.set(col, handoff_json_opt_val(row_to_insert, col))
+  }
+  let bk = handoff_connect_letter_bucket_key(field(row_to_insert, "author"), field(row_to_insert, "ts"))
+  match cache.letter_index.get(bk) {
+    Some(xs) => xs.push(r)
+    None => cache.letter_index.set(bk, [r])
+  }
+}
+
+/// Symmetric dedup and pure-numeric disambiguation for `letters` using lazy O(1) `letter_index`
+/// and out-of-band `_excl:` / `_localOrigin` ownership (zero number-space jumps or per-row full scans).
+fn handoff_connect_letter_dedup_or_disambig_in_tx(
+  t : sql_db::Db,
+  tid_j : base_codec::Json,
+  src_n : Int64,
+  lrow : base_codec::Json,
+  letter_n_map : Map[String, Int64],
+  tid_s : String,
+  cache : NativeTsCache,
+  is_foreign_local~ : Bool = false,
+  origin_match~ : Option[Int64] = None,
+  incoming_oid~ : String = "",
+) -> Result[(Option[Int64], base_codec::Json), String] {
+  let ts = field(lrow, "ts")
+  let author = field(lrow, "author")
+  if src_n > 0L {
+    if let Some(mapped_n) = letter_n_map.get(tid_s + ":" + src_n.to_string()) {
+      if mapped_n > 0L && ix(t.first("SELECT 1 FROM letters WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, sql_db::int64_to_json(mapped_n)]))?.is_some() {
+        return Ok((Some(mapped_n), lrow))
+      }
+    }
+  }
+  if let Some(ex_n) = origin_match {
+    if ex_n > 0L {
+      if !cache.letter_claimed_ready {
+        handoff_connect_fill_claimed_map(cache.letter_claimed, letter_n_map, tid_s)
+        cache.letter_claimed_ready = true
+      }
+      let claimed_by_other = match cache.letter_claimed.get(ex_n) { Some(owner) => owner > 0L && (src_n <= 0L || owner != src_n); None => false }
+      if !claimed_by_other && ix(t.first("SELECT 1 FROM letters WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, sql_db::int64_to_json(ex_n)]))?.is_some() {
+        handoff_connect_note_letter_claimed(letter_n_map, tid_s, src_n, ex_n, cache)
+        return Ok((Some(ex_n), lrow))
+      }
+    }
+  }
+  handoff_connect_ensure_letter_index_in_tx(t, tid_j, cache)?
+  let base = handoff_connect_base_ts(ts)
+  let cands = match cache.letter_index.get(author + "\u{0000}" + base) { Some(xs) => xs; None => return Ok((None, lrow)) }
+  if cands.length() == 0 { return Ok((None, lrow)) }
+  if !cache.letter_claimed_ready {
+    handoff_connect_fill_claimed_map(cache.letter_claimed, letter_n_map, tid_s)
+    cache.letter_claimed_ready = true
+  }
+  let occupied : Map[String, Bool] = Map::new()
+  for ex in cands {
+    let rts = text_column(ex, "ts")
+    if handoff_connect_base_ts(rts) != base { continue }
+    occupied.set(rts, true)
+    if is_foreign_local { continue }
+    let ex_n = int_column(ex, "n")
+    if let Some(owner) = cache.letter_claimed.get(ex_n) {
+      if owner != src_n { continue }
+    }
+    if handoff_connect_row_origin_conflict_in_tx(t, tid_s.to_int64().unwrap_or(0L), ex_n, incoming_oid, cache, true)? { continue }
+    let mut same = true
+    for col in ["author_kind", "author", "text", "attachments", "letter", "at"] {
+      if !handoff_connect_same_opt_val(sql_db::row_val(ex, col), handoff_json_opt_val(lrow, col)) { same = false; break }
+    }
+    if same {
+      handoff_connect_note_letter_claimed(letter_n_map, tid_s, src_n, ex_n, cache)
+      return Ok((Some(ex_n), lrow))
+    }
+  }
+  if !occupied.contains(ts) { return Ok((None, lrow)) }
+  let mut k = 1
+  let mut dis = handoff_connect_next_disambig_ts(base, k)
+  while occupied.contains(dis) {
+    k = k + 1
+    dis = handoff_connect_next_disambig_ts(base, k)
+  }
+  Ok((None, with_key(lrow, "ts", base_codec::json_str(dis))))
+}
+
+/// Resolves `(dst_tid_opt, dst_n_opt)` for a `triggeringMessages` entry using `sourceThreadId`/`sourceN`
+/// across direct `threadMap` and multi-hop `chain` hops so multi-native `CHAT` rooms never cross-deliver.
+fn handoff_connect_resolve_triggering_target(
+  t : sql_db::Db,
+  session_key : String,
+  m : base_codec::Json,
+  tmap : Array[base_codec::Json],
+  hop_opt : Option[base_codec::Json],
+  use_chain_lookup : Bool,
+  delta_wms : Array[base_codec::Json],
+  final_entry_map : Map[String, Int64],
+  final_letter_map : Map[String, Int64],
+  dst_e_map : Map[String, Int64],
+  dst_l_map : Map[String, Int64],
+) -> (Option[Int64], Option[Int64]) {
+  let src_tid = handoff_json_i64(m, "sourceThreadId", 0L)
+  let src_n = handoff_json_i64(m, "sourceN", 0L)
+  if src_tid <= 0L { return (None, None) }
+  let is_let = handoff_is_letter(m)
+  let mut dst = 0L
+  let mut mid = 0L
+  if !use_chain_lookup {
+    dst = handoff_connect_thread_map_lookup(tmap, src_tid)
+  } else {
+    match hop_opt {
+      Some(hop) if values(prop(hop, "threadMap")).length() > 0 => {
+        let pair = handoff_connect_chain_tmap_lookup(hop, src_tid)
+        dst = pair.0; mid = pair.1
+      }
+      _ => ()
+    }
+    if dst <= 0L {
+      for wm in delta_wms {
+        if handoff_json_i64(wm, "sourceThreadId", 0L) == src_tid {
+          if let Ok(Some(id)) = handoff_connect_find_chain_thread_in_tx(t, session_key, field(wm, "channel"), field(wm, "threadTs"), prop(wm, "isNative") is Bool(true)) {
+            dst = id; break
+          }
+        }
+      }
+    }
+    if dst <= 0L {
+      if let Ok(Some(id)) = handoff_connect_find_chain_thread_in_tx(t, session_key, field(m, "channel"), field(m, "threadTs"), prop(m, "own") is Bool(true)) {
+        dst = id
+      }
+    }
+  }
+  if dst <= 0L { return (None, None) }
+  if src_n <= 0L { return (Some(dst), None) }
+  let nkey = dst.to_string() + ":" + src_n.to_string()
+  let cur_map = if is_let { final_letter_map } else { final_entry_map }
+  let mapped = match cur_map.get(nkey) {
+    Some(v) if v > 0L => v
+    _ => if use_chain_lookup {
+      match hop_opt {
+        Some(hop) => {
+          let (hm, dm) = if is_let { (prop(hop, "letterNMap"), dst_l_map) } else { (prop(hop, "entryNMap"), dst_e_map) }
+          let comp = handoff_connect_compose_hop_n_map(base_codec::json_obj([]), hm, dm, dst, mid)
+          comp.get(nkey).unwrap_or(src_n)
+        }
+        None => src_n
+      }
+    } else { src_n }
+  }
+  (Some(dst), Some(mapped))
+}

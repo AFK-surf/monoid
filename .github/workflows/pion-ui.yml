@@ -1398,10 +1398,9 @@ jobs:
 
       - name: Download prewarmed cold Pion CAS
         if: needs.pion-ui-cold-cas.result == 'success'
-        uses: actions/download-artifact@v8
-        with:
-          name: pion-ui-cold-cas
-          path: ${{ runner.temp }}/cold-cas
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: &download-cold-cas-run bash scripts/download-artifact.sh "$GITHUB_RUN_ID" pion-ui-cold-cas "$RUNNER_TEMP/cold-cas"
 
       - name: Unpack prewarmed cold Pion CAS
         if: needs.pion-ui-cold-cas.result == 'success'
@@ -2531,10 +2530,9 @@ jobs:
 
       - name: Download prewarmed cold Pion CAS
         if: needs.pion-ui-cold-cas.result == 'success'
-        uses: actions/download-artifact@v8
-        with:
-          name: pion-ui-cold-cas
-          path: ${{ runner.temp }}/cold-cas
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: *download-cold-cas-run
 
       - name: Unpack prewarmed cold Pion CAS
         if: needs.pion-ui-cold-cas.result == 'success'
@@ -2841,6 +2839,25 @@ jobs:
           path: ~/.cache/pion/web-core
           key: pion-ui-cas-web-core-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ steps.pin.outputs.core_hash }}
 
+      # (pdf-worker.wasm is folio's worker at the revision pion.lock pins, as build-stillfail.sh looks it up, built by
+      # this pionc and this wasm-opt alone: a new pin, pionc or wasm-opt is a new key, never an old module)
+      - id: pdf-key
+        run: |
+          set -eu
+          folio=$(awk '/^name = "folio_worker"$/ {f=1} f && /^rev = / {gsub(/"/, "", $3); print $3; exit}' pion/app/pion.lock)
+          [ -n "$folio" ] || folio=$(awk '/^name = "folio_text"$/ {f=1} f && /^rev = / {gsub(/"/, "", $3); print $3; exit}' pion/app/pion.lock)
+          [ -n "$folio" ] || { echo "::error::no folio_worker revision in pion/app/pion.lock"; exit 1; }
+          wopt=$("$PION_WASM_OPT" --version)
+          printf 'pdf-worker: pionc %s, folio %s, %s\n' "${{ steps.pin.outputs.pion_sha }}" "$folio" "$wopt"
+          echo "hash=$(printf '%s\n%s\n%s' "${{ steps.pin.outputs.pion_sha }}" "$folio" "$wopt" | sha256sum | cut -c1-64)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore prebuilt pdf-worker.wasm
+        id: pdf-worker
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/pion-pdf-worker/${{ steps.pdf-key.outputs.hash }}
+          key: pion-pdf-worker-linux-x64-v1-${{ steps.pdf-key.outputs.hash }}
+
       # (saves only when ssa/, bin/, obj/, sig/ or ccver/ got a row after this: a wasm32 build's rows are ssa/ and bin/;
       # a warm run rewrites index.tsv, pins and *.osha alone)
       - name: Mark the restored Pion CAS
@@ -2858,6 +2875,11 @@ jobs:
           CORE_DIR="$HOME/.cache/pion/web-core"
           if [ "${{ steps.core-cache.outputs.cache-hit }}" = "true" ] && [ -s "$CORE_DIR/core.wasm" ] && [ -s "$CORE_DIR/pion_wasm_rt.mjs" ]; then
             CORE_HIT=1
+          fi
+          PDF_HIT=0
+          PDF_DIR="$HOME/.cache/pion-pdf-worker/${{ steps.pdf-key.outputs.hash }}"
+          if [ "${{ steps.pdf-worker.outputs.cache-hit }}" = "true" ] && [ -s "$PDF_DIR/pdf-worker.wasm" ]; then
+            PDF_HIT=1
           fi
           PID_FETCH_CORE=""
           if [ "$CORE_HIT" -eq 0 ]; then
@@ -2877,10 +2899,10 @@ jobs:
           # (peak RSS of the cold wasm32 build: pion#273's streamed per-function compile keeps it far under the runner's 7 GB)
           RC_WEB_BUILD=0
           if [ -x /usr/bin/time ]; then
-            STILLFAIL_NO_CORE_WASM="$CORE_HIT" STILLFAIL_NO_PDF_WASM=1 /usr/bin/time -v -o "$RUNNER_TEMP/web-time.log" sh pion/app/scripts/build-stillfail.sh web "$RUNNER_TEMP/web" || RC_WEB_BUILD=$?
+            STILLFAIL_NO_CORE_WASM="$CORE_HIT" STILLFAIL_NO_PDF_WASM="$PDF_HIT" /usr/bin/time -v -o "$RUNNER_TEMP/web-time.log" sh pion/app/scripts/build-stillfail.sh web "$RUNNER_TEMP/web" || RC_WEB_BUILD=$?
             grep -E "Maximum resident set size|Elapsed \(wall clock\)" "$RUNNER_TEMP/web-time.log" || true
           else
-            STILLFAIL_NO_CORE_WASM="$CORE_HIT" STILLFAIL_NO_PDF_WASM=1 sh pion/app/scripts/build-stillfail.sh web "$RUNNER_TEMP/web" || RC_WEB_BUILD=$?
+            STILLFAIL_NO_CORE_WASM="$CORE_HIT" STILLFAIL_NO_PDF_WASM="$PDF_HIT" sh pion/app/scripts/build-stillfail.sh web "$RUNNER_TEMP/web" || RC_WEB_BUILD=$?
           fi
           if [ "$CORE_HIT" -eq 1 ] && [ "$RC_WEB_BUILD" -eq 0 ]; then
             cp -f "$CORE_DIR/core.wasm" "$RUNNER_TEMP/web/core.wasm"
@@ -2896,6 +2918,9 @@ jobs:
           fi
           if [ "$CORE_HIT" -eq 0 ]; then
             echo "core_built=true" >> "$GITHUB_OUTPUT"
+          fi
+          if [ "$PDF_HIT" -eq 0 ]; then
+            echo "pdf_built=true" >> "$GITHUB_OUTPUT"
           fi
           T1="$(date +%s)"
           # Keep 1 MiB below the Cloudflare Pages limit for each file (temporary headroom pending pion 112ad995 + wasm slimming).
@@ -2922,6 +2947,16 @@ jobs:
             echo "cold-start-web.mjs: $(( $(date +%s) - tc ))s"
           ) > "$RUNNER_TEMP/web-cold-start.log" 2>&1 &
           PID_COLD_START=$!
+          PID_PDF_TEST=""
+          if [ "$PDF_HIT" -eq 0 ]; then
+            (
+              set -euo pipefail
+              tp="$(date +%s)"
+              PDF_WASM_PATH="$RUNNER_TEMP/web/pdf-worker.wasm" node --test pion/app/scripts/test-pdf-web.mjs
+              echo "test-pdf-web.mjs: $(( $(date +%s) - tp ))s"
+            ) > "$RUNNER_TEMP/web-pdf-test.log" 2>&1 &
+            PID_PDF_TEST=$!
+          fi
           (
             set -euo pipefail
             # What the bundle weighs as served: each file raw and gzip -9, the JS also brotli -11 (index.html aside). The
@@ -2973,22 +3008,26 @@ jobs:
               echo "Skipping merge_group web artifact upload (${left}s left, 20s reserve required)"
             fi
           fi
-          RC_WEB_TEST=0; RC_COLD_START=0; RC_WEB_SIZES=0; RC_MQ_PACK=0
+          RC_WEB_TEST=0; RC_COLD_START=0; RC_PDF_TEST=0; RC_WEB_SIZES=0; RC_MQ_PACK=0
           wait "$PID_WEB_TEST" || RC_WEB_TEST=$?
           wait "$PID_COLD_START" || RC_COLD_START=$?
+          if [ -n "$PID_PDF_TEST" ]; then
+            wait "$PID_PDF_TEST" || RC_PDF_TEST=$?
+          fi
           wait "$PID_WEB_SIZES" || RC_WEB_SIZES=$?
           if [ -n "$PID_MQ_PACK" ]; then
             wait "$PID_MQ_PACK" || RC_MQ_PACK=$?
           fi
           T2="$(date +%s)"
-          echo "== web-test.log + web-cold-start.log + web-sizes.log"
-          cat "$RUNNER_TEMP/web-test.log" "$RUNNER_TEMP/web-cold-start.log" "$RUNNER_TEMP/web-sizes.log" 2>/dev/null || true
+          echo "== web-test.log + web-cold-start.log + web-pdf-test.log + web-sizes.log"
+          cat "$RUNNER_TEMP/web-test.log" "$RUNNER_TEMP/web-cold-start.log" "$RUNNER_TEMP/web-pdf-test.log" "$RUNNER_TEMP/web-sizes.log" 2>/dev/null || true
           if [ -n "$PID_MQ_PACK" ]; then
             cat "$RUNNER_TEMP/mq-web-pack.log" 2>/dev/null || true
           fi
-          echo "Phase build-stillfail.sh web: $((T1 - T0))s, post-build (test || cold-start || sizes || mq-pack): $((T2 - T1))s, total: $((T2 - T0))s"
+          echo "Phase build-stillfail.sh web: $((T1 - T0))s, post-build (test || cold-start || pdf-test || sizes || mq-pack): $((T2 - T1))s, total: $((T2 - T0))s"
           test "$RC_WEB_TEST" -eq 0
           test "$RC_COLD_START" -eq 0
+          test "$RC_PDF_TEST" -eq 0
           test "$RC_WEB_SIZES" -eq 0
           test "$RC_MQ_PACK" -eq 0
           if [ -n "$PID_MQ_PACK" ] && [ -f "$RUNNER_TEMP/mq-web-pack.out" ]; then
@@ -3040,6 +3079,29 @@ jobs:
         with:
           path: ~/.cache/pion/web-core
           key: pion-ui-cas-web-core-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ steps.pin.outputs.core_hash }}
+
+      - name: Stage prebuilt pdf-worker.wasm for save (main / workflow_dispatch / schedule)
+        id: pdf-save-budget
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.build.outputs.pdf_built == 'true'
+        run: |
+          left=$(( JOB_END - $(date +%s) ))
+          PDF_DIR="$HOME/.cache/pion-pdf-worker/${{ steps.pdf-key.outputs.hash }}"
+          if [ "$left" -ge 20 ] && [ -s "$RUNNER_TEMP/web/pdf-worker.wasm" ]; then
+            mkdir -p "$PDF_DIR"
+            cp -f "$RUNNER_TEMP/web/pdf-worker.wasm" "$PDF_DIR/pdf-worker.wasm"
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save prebuilt pdf-worker.wasm (main / workflow_dispatch / schedule)
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.pdf-save-budget.outputs.ok == 'true'
+        uses: actions/cache/save@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: ~/.cache/pion-pdf-worker/${{ steps.pdf-key.outputs.hash }}
+          key: pion-pdf-worker-linux-x64-v1-${{ steps.pdf-key.outputs.hash }}
 
       - name: Save web CAS (main / workflow_dispatch / schedule)
         if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
@@ -3194,10 +3256,9 @@ jobs:
 
       - name: Download prewarmed cold Pion CAS
         if: needs.pion-ui-cold-cas.result == 'success'
-        uses: actions/download-artifact@v8
-        with:
-          name: pion-ui-cold-cas
-          path: ${{ runner.temp }}/cold-cas
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: *download-cold-cas-run
 
       - name: Unpack prewarmed cold Pion CAS
         if: needs.pion-ui-cold-cas.result == 'success'
@@ -3436,10 +3497,9 @@ jobs:
 
       - name: Download prewarmed cold Pion CAS
         if: needs.pion-ui-cold-cas.result == 'success'
-        uses: actions/download-artifact@v8
-        with:
-          name: pion-ui-cold-cas
-          path: ${{ runner.temp }}/cold-cas
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: *download-cold-cas-run
 
       - name: Unpack prewarmed cold Pion CAS
         if: needs.pion-ui-cold-cas.result == 'success'
@@ -4032,10 +4092,9 @@ jobs:
 
       - name: Download prewarmed cold Pion CAS
         if: needs.pion-ui-cold-cas.result == 'success'
-        uses: actions/download-artifact@v8
-        with:
-          name: pion-ui-cold-cas
-          path: ${{ runner.temp }}/cold-cas
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: *download-cold-cas-run
 
       - name: Unpack prewarmed cold Pion CAS
         if: needs.pion-ui-cold-cas.result == 'success'
@@ -4315,10 +4374,9 @@ jobs:
 
       - name: Download prewarmed cold Pion CAS
         if: needs.pion-ui-cold-cas.result == 'success'
-        uses: actions/download-artifact@v8
-        with:
-          name: pion-ui-cold-cas
-          path: ${{ runner.temp }}/cold-cas
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: *download-cold-cas-run
 
       - name: Unpack prewarmed cold Pion CAS
         if: needs.pion-ui-cold-cas.result == 'success'
@@ -4575,10 +4633,9 @@ jobs:
 
       - name: Download prewarmed cold Pion CAS
         if: needs.pion-ui-cold-cas.result == 'success'
-        uses: actions/download-artifact@v8
-        with:
-          name: pion-ui-cold-cas
-          path: ${{ runner.temp }}/cold-cas
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: *download-cold-cas-run
 
       - name: Unpack prewarmed cold Pion CAS
         if: needs.pion-ui-cold-cas.result == 'success'
@@ -5070,10 +5127,9 @@ jobs:
 
       - name: Download prewarmed cold Pion CAS
         if: needs.pion-ui-cold-cas.result == 'success'
-        uses: actions/download-artifact@v8
-        with:
-          name: pion-ui-cold-cas
-          path: ${{ runner.temp }}/cold-cas
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: *download-cold-cas-run
 
       - name: Unpack prewarmed cold Pion CAS
         if: needs.pion-ui-cold-cas.result == 'success'
@@ -5175,6 +5231,9 @@ jobs:
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.host == 'true')) && (needs.pion-ui-cold-cas.result == 'success' || needs.pion-ui-cold-cas.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
     env:
       PION_CACHE_MAX_MB: "1024"
     steps:
@@ -5304,10 +5363,9 @@ jobs:
 
       - name: Download prewarmed cold Pion CAS
         if: needs.pion-ui-cold-cas.result == 'success'
-        uses: actions/download-artifact@v8
-        with:
-          name: pion-ui-cold-cas
-          path: ${{ runner.temp }}/cold-cas
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: *download-cold-cas-run
 
       - name: Unpack prewarmed cold Pion CAS
         if: needs.pion-ui-cold-cas.result == 'success'
@@ -5799,6 +5857,9 @@ jobs:
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.host_win == 'true')) && (needs.pion-app-host-windows-cold-cas.result == 'success' || needs.pion-app-host-windows-cold-cas.result == 'skipped') }}
     runs-on: windows-latest
     timeout-minutes: 3
+    permissions:
+      actions: read
+      contents: read
     env:
       PION_CACHE_MAX_MB: "1024"
     defaults:
@@ -6037,10 +6098,11 @@ jobs:
 
       - name: Download prewarmed cold Windows x64 CAS
         if: needs.pion-app-host-windows-cold-cas.result == 'success'
-        uses: actions/download-artifact@v8
-        with:
-          name: pion-app-host-win-x64-cold-cas
-          path: ${{ runner.temp }}/cold-win-cas
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          . .github/ensure-win-unzip.sh
+          bash scripts/download-artifact.sh "$GITHUB_RUN_ID" pion-app-host-win-x64-cold-cas "$RUNNER_TEMP/cold-win-cas"
 
       - name: Unpack prewarmed cold Windows x64 CAS
         if: needs.pion-app-host-windows-cold-cas.result == 'success'
@@ -6354,6 +6416,9 @@ jobs:
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.host_win == 'true')) && (needs.pion-app-host-windows-arm64-cold-cas.result == 'success' || needs.pion-app-host-windows-arm64-cold-cas.result == 'skipped') }}
     runs-on: windows-latest
     timeout-minutes: 3
+    permissions:
+      actions: read
+      contents: read
     env:
       PION_CACHE_MAX_MB: "1024"
     defaults:
@@ -6485,10 +6550,11 @@ jobs:
 
       - name: Download prewarmed cold Windows ARM64 CAS
         if: needs.pion-app-host-windows-arm64-cold-cas.result == 'success'
-        uses: actions/download-artifact@v8
-        with:
-          name: pion-app-host-win-arm64-cold-cas
-          path: ${{ runner.temp }}/cold-win-cas
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          . .github/ensure-win-unzip.sh
+          bash scripts/download-artifact.sh "$GITHUB_RUN_ID" pion-app-host-win-arm64-cold-cas "$RUNNER_TEMP/cold-win-cas"
 
       - name: Unpack prewarmed cold Windows ARM64 CAS
         if: needs.pion-app-host-windows-arm64-cold-cas.result == 'success'
@@ -7504,10 +7570,9 @@ jobs:
 
       - name: Download prewarmed cold client-core CAS
         if: needs.pion-client-core-cold-cas.result == 'success'
-        uses: actions/download-artifact@v8
-        with:
-          name: pion-client-core-cold-cas
-          path: ${{ runner.temp }}/cold-core-cas
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/download-artifact.sh "$GITHUB_RUN_ID" pion-client-core-cold-cas "$RUNNER_TEMP/cold-core-cas"
 
       - name: Unpack prewarmed cold client-core CAS
         if: needs.pion-client-core-cold-cas.result == 'success'

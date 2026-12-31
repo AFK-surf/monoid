@@ -1379,6 +1379,65 @@ fn is_image_content(item : ContentItem) -> Bool {
   }
 }
 
+fn json_byte_cost(b : Int) -> Int {
+  if b == 34 || b == 92 || b == 8 || b == 12 || b == 10 || b == 13 || b == 9 {
+    2
+  } else if b < 0x20 {
+    6
+  } else {
+    1
+  }
+}
+
+/// Truncate UTF-8 text at a codepoint boundary so its JSON-escaped byte length stays <= `max_json_bytes`.
+fn truncate_utf8_json_bytes(text : String, max_json_bytes : Int) -> String {
+  if max_json_bytes <= 0 {
+    return ""
+  }
+  let raw = text.to_bytes()
+  let n = raw.length()
+  let mut i = 0
+  let mut used = 0
+  let mut last_ok = 0
+  while i < n {
+    let b0 = raw[i].to_int() & 0xFF
+    let step = if b0 < 0x80 {
+      1
+    } else if (b0 & 0xE0) == 0xC0 {
+      2
+    } else if (b0 & 0xF0) == 0xE0 {
+      3
+    } else if (b0 & 0xF8) == 0xF0 {
+      4
+    } else {
+      1
+    }
+    if i + step > n {
+      break
+    }
+    let end = i + step
+    let mut cost = 0
+    for k in i..<end {
+      cost += json_byte_cost(raw[k].to_int() & 0xFF)
+    }
+    if used + cost > max_json_bytes {
+      break
+    }
+    used += cost
+    last_ok = end
+    i = end
+  }
+  if last_ok >= n {
+    text
+  } else {
+    let out = Bytes::new(last_ok)
+    for k in 0..<last_ok {
+      out[k] = raw[k]
+    }
+    out.to_string()
+  }
+}
+
 /// Bound serialized MCP tool reply content (`managed-mcp-config.ts`).
 /// Non-image items share `max_bytes` (256 KiB by default); native image blocks draw from
 /// `max_image_bytes` (8 MiB by default) so screenshots are not dropped by the text cap.
@@ -1390,7 +1449,6 @@ pub fn truncate_content(
   let kib = (max_bytes + 512) / 1024
   let notice = "\n\n[truncated: tool result exceeded " + kib.to_string() + " KiB limit]"
   let notice_trimmed = "[truncated: tool result exceeded " + kib.to_string() + " KiB limit]"
-  let notice_bytes = notice.to_bytes().length()
   let image_kib = (max_image_bytes + 512) / 1024
   let image_notice = "[truncated: image result exceeded " + image_kib.to_string() + " KiB limit]"
   let mut used = 0
@@ -1420,15 +1478,12 @@ pub fn truncate_content(
       continue
     }
     text_truncated = true
-    let remaining = if max_bytes - used - notice_bytes > 0 {
-      max_bytes - used - notice_bytes
-    } else {
-      0
-    }
     match item {
       ContentItem::Text(text) => {
-        if remaining > 0 {
-          out.push(ContentItem::Text(station_common::truncate_utf8(text, remaining) + notice))
+        let base_size = json_byte_len(content_item_to_json(ContentItem::Text(notice)))
+        let budget = max_bytes - used - base_size
+        if budget > 0 {
+          out.push(ContentItem::Text(truncate_utf8_json_bytes(text, budget) + notice))
         } else {
           out.push(ContentItem::Text(notice_trimmed))
         }
@@ -1443,15 +1498,18 @@ pub fn truncate_content(
             if item_type == "text" {
               match base_codec::json_obj_get(fields, "text") {
                 Some(base_codec::Json::Str(text)) => {
-                  if remaining > 0 {
-                    let next_fields : Array[(String, base_codec::Json)] = []
-                    for j in 0..<fields.length() {
-                      next_fields.push(fields[j])
-                    }
+                  let next_fields : Array[(String, base_codec::Json)] = []
+                  for j in 0..<fields.length() {
+                    next_fields.push(fields[j])
+                  }
+                  base_codec::json_obj_set(next_fields, "text", base_codec::json_str(notice))
+                  let base_size = json_byte_len(base_codec::json_obj(next_fields))
+                  let budget = max_bytes - used - base_size
+                  if budget > 0 {
                     base_codec::json_obj_set(
                       next_fields,
                       "text",
-                      base_codec::json_str(station_common::truncate_utf8(text, remaining) + notice),
+                      base_codec::json_str(truncate_utf8_json_bytes(text, budget) + notice),
                     )
                     out.push(ContentItem::Raw(base_codec::json_obj(next_fields)))
                   } else {
@@ -1465,22 +1523,28 @@ pub fn truncate_content(
                 Some(base_codec::Json::Obj(rfields)) => {
                   match base_codec::json_obj_get(rfields, "text") {
                     Some(base_codec::Json::Str(rtext)) => {
-                      let overhead = raw_size - rtext.to_bytes().length()
-                      let text_budget = if remaining - overhead > 0 { remaining - overhead } else { 0 }
-                      if text_budget > 0 {
-                        let next_rfields : Array[(String, base_codec::Json)] = []
-                        for j in 0..<rfields.length() {
-                          next_rfields.push(rfields[j])
-                        }
+                      let next_rfields : Array[(String, base_codec::Json)] = []
+                      for j in 0..<rfields.length() {
+                        next_rfields.push(rfields[j])
+                      }
+                      base_codec::json_obj_set(next_rfields, "text", base_codec::json_str(notice))
+                      let next_fields : Array[(String, base_codec::Json)] = []
+                      for j in 0..<fields.length() {
+                        next_fields.push(fields[j])
+                      }
+                      base_codec::json_obj_set(
+                        next_fields,
+                        "resource",
+                        base_codec::json_obj(next_rfields),
+                      )
+                      let base_size = json_byte_len(base_codec::json_obj(next_fields))
+                      let budget = max_bytes - used - base_size
+                      if budget > 0 {
                         base_codec::json_obj_set(
                           next_rfields,
                           "text",
-                          base_codec::json_str(station_common::truncate_utf8(rtext, text_budget) + notice),
+                          base_codec::json_str(truncate_utf8_json_bytes(rtext, budget) + notice),
                         )
-                        let next_fields : Array[(String, base_codec::Json)] = []
-                        for j in 0..<fields.length() {
-                          next_fields.push(fields[j])
-                        }
                         base_codec::json_obj_set(
                           next_fields,
                           "resource",

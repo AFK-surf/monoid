@@ -420,14 +420,6 @@ pub fn ws_record_rev(db : sql::Sql, ws : String, station : String) -> sql::SqlRe
   }
 }
 
-/// Whether `ws` keeps any row (deleted ones too), by its key's first part alone.
-pub fn ws_records_has_any(db : sql::Sql, ws : String) -> sql::SqlResult[Bool] {
-  match db.all(WS_RECORDS_HAS_ANY, params=[base_codec::json_str(ws)]) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => sql::SqlResult::Ok(!rows.is_empty())
-  }
-}
-
 /// Whether the database takes writes now: not opened read only (a newer program's) nor turned so since
 /// (`PRAGMA query_only`).
 pub fn ws_records_writable(db : sql::Sql) -> sql::SqlResult[Bool] {
@@ -506,14 +498,6 @@ pub fn ws_record_kinds_has_covered(db : sql::Sql) -> sql::SqlResult[Bool] {
   }
 }
 
-/// Whether `ws_record_kinds` has the `incomplete` column (read-only).
-pub fn ws_record_kinds_has_incomplete(db : sql::Sql) -> sql::SqlResult[Bool] {
-  match db.all(WS_RECORD_KINDS_HAS_INCOMPLETE) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => sql::SqlResult::Ok(!rows.is_empty())
-  }
-}
-
 /// Whether `ws_record_chat_view_live` exists with the `rank` column in its covering order (read-only).
 pub fn ws_record_chat_view_idx_current(db : sql::Sql) -> sql::SqlResult[Bool] {
   match ws_record_chat_view_idx_made(db) {
@@ -522,14 +506,6 @@ pub fn ws_record_chat_view_idx_current(db : sql::Sql) -> sql::SqlResult[Bool] {
     sql::SqlResult::Ok(true) => ()
   }
   match db.all(WS_RECORD_CHAT_VIEW_IDX_HAS_RANK) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => sql::SqlResult::Ok(!rows.is_empty())
-  }
-}
-
-/// Whether `ws_record_kinds` has the `target_rev` column (read-only).
-pub fn ws_record_kinds_has_target(db : sql::Sql) -> sql::SqlResult[Bool] {
-  match db.all(WS_RECORD_KINDS_HAS_TARGET) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => sql::SqlResult::Ok(!rows.is_empty())
   }
@@ -561,13 +537,6 @@ fn ws_record_kinds_ensure_with_mask(b : sql::Burst, mask : Int) -> sql::SqlResul
     }
   }
   sql::SqlResult::Ok(())
-}
-
-fn ws_record_kinds_ensure(b : sql::Burst) -> sql::SqlResult[Unit] {
-  match ws_records_schema_probe(b.db) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(p) => ws_record_kinds_ensure_with_mask(b, p.kinds_mask)
-  }
 }
 
 /// `(kinds, covered_rev, incomplete, target_rev)` for `(ws, station)` using an already-fetched `kinds_mask`.
@@ -660,15 +629,6 @@ pub fn ws_record_kinds_get_full_state(db : sql::Sql, ws : String, station : Stri
     sql::SqlResult::Ok(p) => p.kinds_mask
   }
   ws_record_kinds_get_full_state_with_mask(db, ws, station, mask)
-}
-
-/// `(kinds, covered_rev, incomplete)` for `(ws, station)` (read-only).
-pub fn ws_record_kinds_get_state(db : sql::Sql, ws : String, station : String) -> sql::SqlResult[Option[(String, Int64, Bool)]] {
-  match ws_record_kinds_get_full_state(db, ws, station) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(None) => sql::SqlResult::Ok(None)
-    sql::SqlResult::Ok(Some((k, r, inc, _))) => sql::SqlResult::Ok(Some((k, r, inc)))
-  }
 }
 
 pub fn ws_record_kinds_get(db : sql::Sql, ws : String, station : String) -> sql::SqlResult[Option[(String, Int64)]] {

@@ -3861,7 +3861,15 @@ fn approval_topic(f : Fixture, name : String) -> Option[codec::Json] {
       let rig = settings::obj([("requests", codec::Json::Array([request("r-1")])), ("reached", codec::Json::True)])
       Some(settings::obj([("locked", codec::Json::False), ("app", codec::Json::True), ("personal", standing), ("rigs", codec::Json::Array([rig]))]))
     }
-    _ => Some(settings::obj([("setUp", codec::Json::True), ("locked", if joined { codec::Json::False } else { codec::Json::True }), ("requests", codec::Json::Array(if f.mode == "chat-vault-outside" { [request("r-demo")] } else { [] }))]))
+    _ => {
+      // (whole, as the core says it: the app reads `vaults` typed and takes none that lacks a field)
+      let asked = settings::obj([("id", settings::str("r-demo")), ("vault", settings::str("v1")), ("vaultName", settings::str("")),
+        ("item", settings::str("")), ("session", settings::str("s-c1")), ("chat", settings::str("")), ("station", settings::str("ws1/st1")),
+        ("mode", settings::str("")), ("reason", settings::str("")), ("hosts", codec::Json::Array([])), ("at", codec::Json::Number(0.0, Option::None))])
+      Some(settings::obj([("available", codec::Json::True), ("locked", if joined { codec::Json::False } else { codec::Json::True }),
+        ("canSign", codec::Json::True), ("setUp", codec::Json::True), ("vaults", codec::Json::Array([])),
+        ("requests", codec::Json::Array(if f.mode == "chat-vault-outside" { [asked] } else { [] })), ("refused", codec::Json::Array([]))]))
+    }
   }
 }
 

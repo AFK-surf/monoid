@@ -36,8 +36,8 @@ test "newChat.create: a chat left to automatic assignment says so" {
   ch_must(cp_at(made) == ch_st("st3"), "made on Oak: " + base_codec::json_stringify(made))
   let _ = rt.run_ready()
   let body = oak.body_of("POST", "/sessions")
-  ch_must(ncs_said(body, "autoStation") == "true", "automatic assignment: " + body)
-  ch_must(ncs_top(body, "stations").is_none(), "no list beside it: " + body)
+  ch_must(ncs_said(body, "autoStation") == "false" && base_codec::json_stringify(present::cj_at(cp_j(body), "stationLabels")) == "{\"" + views::WHITELIST_LABEL + "\":\"true\"}", "whitelist labels: " + body)
+  ch_must(ncs_said(body, "stations") == "[\"st2\",\"st3\"]", "matched snapshot beside labels: " + body)
 }
 
 test "newChat.create: a preset of two stations says them, one of one station none" {
@@ -47,11 +47,17 @@ test "newChat.create: a preset of two stations says them, one of one station non
   let records = "{\"records\":{\"pr2\":{\"id\":\"pr2\",\"owner\":\"u-lin\",\"rev\":1,\"updatedAt\":5,\"createdAt\":5,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"Pair\",\"instructions\":\"\",\"dirs\":[],\"stations\":[\"st1\",\"st2\"]},\"pr1\":{\"id\":\"pr1\",\"owner\":\"u-lin\",\"rev\":1,\"updatedAt\":5,\"createdAt\":5,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"Solo\",\"instructions\":\"\",\"dirs\":[],\"station\":\"st1\"}},\"before\":[]}"
   let _ = store::put_workspace_pref(core.db, CH_WS, "presetRecords", records)
   let _ = ch_ok(core, 1, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"station\":\"st1\",\"preset\":\"pr2\",\"presetStation\":\"" + ch_st("st1") + "\"}")
-  let _ = ch_ok(core, 2, "newChat.create", "{\"station\":\"" + ch_st("st1") + "\"}")
+  let _ = ch_call(core, 2, "newChat.create", "{\"station\":\"" + ch_st("st1") + "\"}")
   let _ = rt.run_ready()
+  if st1.count("POST", "/scheduling/place") > 0 {
+    let place_body = st1.body_of("POST", "/scheduling/place")
+    ch_must(place_body.contains("\"stations\":[\"st1\",\"st2\"]"), "place sends stations subset: " + place_body)
+    st1.answer("POST", "/scheduling/place", 200, "{\"ok\":true,\"mode\":\"off\",\"epoch\":0,\"policyHash\":\"\"}")
+    let _ = rt.run_ready()
+  }
   let body = st1.body_of("POST", "/sessions")
   ch_must(ncs_said(body, "stations") == "[\"st1\",\"st2\"]", "the preset's two: " + body)
-  ch_must(ncs_top(body, "autoStation").is_none(), "not automatic: " + body)
+  ch_must(ncs_top(body, "autoStation").is_none() || ncs_said(body, "autoStation") == "false", "explicit stations subset not autoStation: " + body)
   let st1b = ChStation::new()
   let core_b = ch_core(rt, st1b)
   let _ = store::put_workspace_pref(core_b.db, CH_WS, "presetRecords", records)

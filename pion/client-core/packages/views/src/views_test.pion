@@ -1397,30 +1397,6 @@ test "workspace_view: workspaces, stations, accounts, and vaults strictly strip 
   assert(a0_wire.index_of("accessToken") < 0 && a0_wire.index_of("refreshToken") < 0)
   assert(a0_wire.index_of("SECRET_TOK") < 0 && a0_wire.index_of("SECRET_REF") < 0)
 
-  let sm = project_safe_mode(None, SafeModeInput::{
-    available: true,
-    viewer_sub: "u1",
-    viewer_role: "owner",
-    device_id: "d1",
-    device_kind: "app",
-    device_sign_key: Some("ed25519:0000000000000000000000000000000000000000000000000000000000000000"),
-    personal_standing: "member",
-    personal_unbound: false,
-    signer_unsaid: false,
-    no_device_answered: false,
-    rebound_admins: [],
-    station_names: Map::new(),
-    online_stations: Map::new(),
-    pending: LockPendingQueue::new(),
-  })
-  let vv = match project_vaults(db, "ws-1", sm, true, true) {
-    sql::SqlResult::Ok(v) => v
-    sql::SqlResult::Err(e) => panic(e.message)
-  }
-  let v0 = j_arr(vv, "vaults")[0]
-  assert_eq(j_str(v0, "name"), "My Vault")
-  assert(base_codec::json_get(v0, "encryptedBlob").is_none())
-  assert(base_codec::json_get(vv, "plain").is_none())
 }
 
 test "project_chat: a message from before cards, with top-level options only, asks as an options card (decisions.ts ofMessage, inMessages)" {

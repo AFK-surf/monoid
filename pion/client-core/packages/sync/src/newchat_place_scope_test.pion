@@ -188,7 +188,7 @@ test "newChat.place and newChat.create build station rows once per synchronous p
     let rt5 = effect::Runtime::new()
     let (core5, _, _) = cp_core(rt5, ChStation::new())
     let gen = cp_gen(core5)
-    core5.choose.placements.set("new:pp", ChoosePlacement::{ station: ch_st("st3"), policy, gen, carry: None })
+    core5.choose.placements.set("new:pp", ChoosePlacement::{ station: ch_st("st3"), policy, auto_mode: true, gen, carry: None, has_snapshot: false, target: None, picked: None })
     ncp_reset_cold(core5)
     let made = ch_ok(core5, 5, "newChat.create", "{\"station\":\"" + ch_st("st3") + "\",\"key\":\"new:pp\"}")
     let rm5 = core5.overview_cache.station_rows_made
@@ -252,13 +252,107 @@ test "real SQLite P1-1: transient sql_workspace_one failure inside read scope ne
   let _ = rt.run_ready()
   ncp_must(ch_s(made, "station") == addr, "p1-1 create ok")
   ncp_must(meter.fails == 1, "p1-1 injected failure fired once, got " + meter.fails.to_string())
-  ncp_must(core.choose_kept(OPS_WS) == present::AUTO_STATION, "p1-1 preserved AUTO_STATION, got " + core.choose_kept(OPS_WS))
+  let kept_raw = core.choose_kept_raw(OPS_WS)
+  let kept_target = station_target_from_last_json(kept_raw)
+  ncp_must(match kept_target { present::StationTarget::Labels(ls) => views::station_labels_equal(ls, present::whitelist_labels()); _ => false }, "p1-1 preserved whitelist labels, got " + base_codec::json_stringify(match kept_raw { Some(v) => v; None => base_codec::Json::Null }))
   match core.local_outbox.pending_of("new:p1-1") {
     Some(op) => ncp_must(op.place_ask.is_some(), "p1-1 persisted place_ask")
     None => panic("p1-1 missing pending op")
   }
   ncp_must(sts[1].count("POST", "/scheduling/place") == 1, "p1-1 scheduled once, got " + sts[1].count("POST", "/scheduling/place").to_string())
   ncp_assert_scopes_clear(core, "p1-1")
+  base.dispose()
+}
+
+test "real SQLite P1-2: transient sql_workspace_one recovers on bound-model All place and narrowed GPU off retry" {
+  // (a) Bound-model All preset calling newChat.place (empty station and offline stale B) recovers onto compatible A.
+  let ov_codex = "{\"accountSubsets\":true,\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"p1\",\"runtimes\":[\"codex\"],\"models\":[\"gpt-6-astra\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}],\"autoChats\":{\"enabled\":false}}"
+  let ov_claude = "{\"accountSubsets\":true,\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"p2\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}],\"autoChats\":{\"enabled\":false}}"
+  for shown_arg in ["", OPS_WS + "/st2"] {
+    let (rt, core, meter, sts, base) = ncp_real_open("ncp-p1-2a", [("st1", ov_codex), ("st2", ov_claude)], shown_idx=0)
+    let pid = ch_s(ch_ok(core, 1, "preset.add", "{\"station\":\"" + OPS_WS + "/st1\",\"name\":\"CodexAll\",\"instructions\":\"\",\"dirs\":[],\"model\":{\"runtime\":\"codex\",\"model\":\"gpt-6-astra\"}}"), "id")
+    let _ = ch_ok(core, 2, "newChat.pick", "{\"scope\":\"" + OPS_WS + "\",\"preset\":\"" + pid + "\",\"presetStation\":\"" + OPS_WS + "/st1\"}")
+    if shown_arg != "" {
+      core.set_choose_host(fn(a : String) -> Bool { a != OPS_WS + "/st2" }, fn() -> Int64 { 1000000L })
+    }
+    core.station_searches.workspace_docs.clear()
+    ncp_reset_cold(core)
+    core.db.invalidate_caches()
+    meter.fail_once = store::sql_workspace_one()
+    meter.fail_addr = ""
+    let mut got : Option[Result[Option[(String, Option[String])], protocol::CoreError]] = None
+    core.choose_place_new(OPS_WS, shown_arg, "new:p1-2a", "new", fn(r) { got = Some(r) })
+    let _ = rt.run_ready()
+    if sts[0].count("POST", "/scheduling/place") > 0 { sts[0].answer("POST", "/scheduling/place", 200, CP_OFF) }
+    let _ = rt.run_ready()
+    ncp_must(meter.fails == 1, "p1-2a transient failure fired once, got " + meter.fails.to_string())
+    match got {
+      Some(Ok(Some((st, _)))) => ncp_must(st == OPS_WS + "/st1", "p1-2a lands on compatible st1, got " + st)
+      _ => panic("p1-2a expected Ok(st1) for shown=" + shown_arg)
+    }
+    base.dispose()
+  }
+
+  // (b) GPU label preset narrowed to [st1, st2] recovers from single sql_workspace_one failure inside before().
+  let ov_gpu = "{\"accountSubsets\":true,\"viewer\":{\"via\":\"mesh\"},\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"autoChats\":{\"enabled\":false,\"canEdit\":false},\"scheduling\":{\"station\":{\"labels\":{\"gpu\":\"true\"}}},\"profiles\":[{\"id\":\"p1\",\"name\":\"Work\",\"enabled\":true,\"runtimes\":[\"claude\"],\"access\":{\"kind\":\"subscription\",\"key\":\"\"},\"home\":\"/h\",\"homeExists\":true,\"models\":[\"claude-opus-5-5\"],\"env\":[],\"usedBy\":[],\"loginCommand\":\"\",\"check\":{\"state\":\"ok\",\"detail\":\"\",\"checkedAt\":990000}}],\"connects\":[],\"logins\":[],\"slackTeams\":[],\"slackUsers\":[],\"processes\":[]}"
+  let (rt, core, meter, sts, base) = ncp_real_open("ncp-p1-2b", [("st1", ov_gpu), ("st2", ov_gpu)], shown_idx=1)
+  let pid = ch_s(ch_ok(core, 1, "preset.add", "{\"station\":\"" + OPS_WS + "/st1\",\"name\":\"GpuAB\",\"instructions\":\"\",\"dirs\":[],\"stationLabels\":{\"gpu\":\"true\"}}"), "id")
+  let _ = ch_ok(core, 2, "newChat.pick", "{\"scope\":\"" + OPS_WS + "\",\"preset\":\"" + pid + "\",\"presetStation\":\"" + OPS_WS + "/st1\"}")
+  let _ = ch_ok(core, 3, "newChat.pick", "{\"scope\":\"" + OPS_WS + "\",\"stations\":[\"st1\",\"st2\"]}")
+  let mut got_b : Option[Result[Option[(String, Option[String])], protocol::CoreError]] = None
+  core.choose_place_new(OPS_WS, OPS_WS + "/st2", "new:p1-2b", "new", fn(r) { got_b = Some(r) })
+  let _ = rt.run_ready()
+  ncp_must(sts[1].count("POST", "/scheduling/place") == 1, "p1-2b sent /scheduling/place")
+  core.station_searches.workspace_docs.clear()
+  ncp_reset_cold(core)
+  core.db.invalidate_caches()
+  meter.fail_once = store::sql_workspace_one()
+  meter.fail_addr = ""
+  sts[1].answer("POST", "/scheduling/place", 200, CP_OFF)
+  let _ = rt.run_ready()
+  ncp_must(meter.fails == 1, "p1-2b transient failure fired once, got " + meter.fails.to_string())
+  let st_b = match got_b {
+    Some(Ok(Some((st, _)))) => {
+      ncp_must(st == OPS_WS + "/st1" || st == OPS_WS + "/st2", "p1-2b recovers onto allowed station, got " + st)
+      st
+    }
+    Some(Err(e)) => panic("p1-2b unexpected error (must recover, not stations_empty): " + e.message)
+    _ => panic("p1-2b did not settle")
+  }
+  // Same-key newChat.create (two-step step 2): single transient sql_workspace_one fault inside
+  // refresh_placement_target + choose_assert_create_station read scope recovers cleanly.
+  core.station_searches.workspace_docs.clear()
+  ncp_reset_cold(core)
+  core.db.invalidate_caches()
+  let fails_before_create = meter.fails
+  meter.fail_once = store::sql_workspace_one()
+  meter.fail_addr = ""
+  let made_b = ch_ok(core, 4, "newChat.create", "{\"station\":\"" + st_b + "\",\"key\":\"new:p1-2b\",\"model\":{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\"}}")
+  let _ = rt.run_ready()
+  ncp_must(ch_s(made_b, "station") == st_b, "p1-2b two-step create ok on " + st_b)
+  ncp_must(meter.fails == fails_before_create + 1, "p1-2b create transient failure fired once, got " + (meter.fails - fails_before_create).to_string())
+  ncp_assert_scopes_clear(core, "p1-2b create recover")
+  // Same-key newChat.create under persistent unreadable workspace doc (Waiting): refuses with 0 pending & 0 RPC.
+  let mut got_w : Option[Result[Option[(String, Option[String])], protocol::CoreError]] = None
+  core.choose_place_new(OPS_WS, OPS_WS + "/st2", "new:p1-2b-wait", "new", fn(r) { got_w = Some(r) })
+  let _ = rt.run_ready()
+  sts[1].answer("POST", "/scheduling/place", 200, CP_OFF)
+  let _ = rt.run_ready()
+  let st_w = match got_w {
+    Some(Ok(Some((st, _)))) => st
+    _ => panic("p1-2b-wait placement did not settle")
+  }
+  let _ = core.db.run(store::sql_workspace_put(), params=[base_codec::json_str(OPS_WS), base_codec::json_str("{not-json"), base_codec::json_int64(9000L)])
+  core.station_searches.workspace_docs.clear()
+  ncp_reset_cold(core)
+  core.db.invalidate_caches()
+  let sessions_before = sts[0].count("POST", "/sessions") + sts[1].count("POST", "/sessions")
+  let (_, err_w) = ch_refused(core, 5, "newChat.create", "{\"station\":\"" + st_w + "\",\"key\":\"new:p1-2b-wait\",\"model\":{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\"}}")
+  let _ = rt.run_ready()
+  ncp_must(err_w.length() > 0, "p1-2b-wait refuses under persistent Waiting")
+  ncp_must(core.local_outbox.pending_of("new:p1-2b-wait").is_none(), "p1-2b-wait leaves 0 pending")
+  ncp_must(sts[0].count("POST", "/sessions") + sts[1].count("POST", "/sessions") == sessions_before, "p1-2b-wait sends 0 /sessions RPC")
+  ncp_assert_scopes_clear(core, "p1-2b wait refuse")
   base.dispose()
 }
 

@@ -327,7 +327,7 @@ test "shared chat moving between workspaces emits removal to old workspace and a
     let row = to([("id", base_codec::json_str("chat-1")), ("title", base_codec::json_str("Moved")), ("ws", base_codec::json_str(ws))])
     base_codec::json_stringify(to([("rows", base_codec::json_arr([row])), ("scope", base_codec::json_arr([base_codec::json_str("chat-1")]))]))
   }
-  debug_assert(ev.submit_shared_job([], [], true, true), "submit initial baseline")
+  debug_assert(match ev.submit_shared_job([], [], true, true) { LaneAccepted => true; _ => false }, "submit initial baseline")
   let j1 = pop_shared_job(ev)
   ev.shared_read_done(SharedOfDone::{ dirty_gen: j1.dirty_gen, seq: j1.seq, is_baseline: true, ok: true, status: 200, body: row_json("w1") }, fn(_) { None }, fn(_) { () })
   let heard = ev.log.at()
@@ -383,7 +383,7 @@ test "old handover without shared baseline and failed shared update both refuse 
   ev.changed([to([("type", base_codec::json_str("session")), ("key", base_codec::json_str("home"))])])
   ev.flush_shared()
   let j2 = pop_shared_job(ev)
-  ev.shared_read_done(SharedOfDone::{ dirty_gen: j2.dirty_gen, seq: j2.seq, is_baseline: false, ok: false, status: 503, body: "reader failed" }, fn(_) { None }, fn(_) { () })
+  ev.shared_read_done(SharedOfDone::{ dirty_gen: j2.dirty_gen, seq: j2.seq, is_baseline: false, ok: false, status: 500, body: "reader failed" }, fn(_) { None }, fn(_) { () })
   debug_assert(ev.shared.told.is_none(), "failed shared update drops baseline")
   // Drain prior More/EOF frames from inbox before opening second stream.
   while match inbox.input.try_recv() { Ok(Some(_)) => true; _ => false } {}
@@ -419,7 +419,7 @@ test "station handover preserves viewer display names so shared chats do not rep
     let row = to([("id", base_codec::json_str("1")), ("title", base_codec::json_str("one")), ("ws", base_codec::json_str("w1")), ("author", base_codec::json_str(author))])
     base_codec::json_stringify(to([("rows", base_codec::json_arr([row])), ("scope", base_codec::json_arr([base_codec::json_str("1")]))]))
   }
-  debug_assert(before.submit_shared_job([], [], true, true), "before baseline")
+  debug_assert(match before.submit_shared_job([], [], true, true) { LaneAccepted => true; _ => false }, "before baseline")
   let j1 = pop_shared_job(before)
   before.shared_read_done(SharedOfDone::{ dirty_gen: j1.dirty_gen, seq: j1.seq, is_baseline: true, ok: true, status: 200, body: row_for(j1.names) }, fn(_) { None }, fn(_) { () })
   before.tell("chat-changed", to([("thread", base_codec::json_int(1))]), sees("thread", base_codec::json_int(1)), None)
@@ -583,7 +583,7 @@ test "async WaitPool sharedOf drops idle changes, coalesces off-actor, and drain
   ev.listened = events_now()
 
   // 1. Kick off async baseline SharedOfJob on WaitPool.
-  debug_assert(ev.submit_shared_job([], [], true, true), "submit async baseline job")
+  debug_assert(match ev.submit_shared_job([], [], true, true) { LaneAccepted => true; _ => false }, "submit async baseline job")
   debug_assert(ev.shared.reading, "baseline read is in flight off-actor")
   let job1 = pop_shared_job(ev)
   // Execute baseline job BEFORE the racing mutation commits (captures 'Initial').
@@ -1387,7 +1387,7 @@ test "SharedOfJob::refuse and SessionsOfJob::refuse preserve status and detail, 
   ev.listened = events_now()
   ev.shared.sessions.seq = 11L
   ev.shared.sessions.reading = true
-  ev.sessions_read_done(SessionsOfDone::{ seq: 11L, told: "[]", ok: false, status: 503, error: zh })
+  ev.sessions_read_done(SessionsOfDone::{ seq: 11L, told: "[]", ok: false, status: 500, error: zh })
   debug_assert(ev.shared.told.is_none() && !ev.shared.sessions.reading && ev.listened == 0L, "sessions_read_failed passes status/detail and resets cleanly")
   db.close()
 }

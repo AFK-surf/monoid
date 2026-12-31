@@ -793,6 +793,7 @@ class PlanPionUiTest(unittest.TestCase):
         script_cases = (
             ("pion/station/scripts/ensure-pionc.sh", {"host"}, {"host"}),
             ("pion/app/scripts/web-preview.mjs", {"web_build"}, {"web_build"}),
+            ("pion/app/scripts/test-pdf-web.mjs", {"web_build"}, {"web_build"}),
             ("pion/app/scripts/test-stillfail-web.mjs", {"web_build"}, {"web_build"}),
             ("pion/app/scripts/cold-start-web.mjs", {"web_build"}, {"web_build"}),
             ("pion/app/scripts/memory-idb.mjs", {"web_build"}, {"web_build"}),
@@ -1393,7 +1394,8 @@ class WebBuildGroupTest(unittest.TestCase):
         for p in ("pion/client-core/packages/sqlite_shell/src/x.pion", "pion/station/packages/sqlite_ffi/src/x.pion"):
             self.assertNotIn(p, inputs)
         inputs |= {"pion/app/web/" + f for f in os.listdir(os.path.join(REPO_ROOT, "pion/app/web"))}
-        inputs |= {"pion/app/scripts/build-stillfail.sh", "pion/app/scripts/test-stillfail-web.mjs",
+        inputs |= {"pion/app/scripts/build-stillfail.sh", "pion/app/scripts/test-pdf-web.mjs",
+                   "pion/app/scripts/test-stillfail-web.mjs",
                    "pion/app/scripts/cold-start-web.mjs", "pion/app/scripts/memory-idb.mjs",
                    "pion/app/scripts/fetch-web-worker-deps.mjs", "pion/app/scripts/ci_core_wasm_hash.py",
                    "pion/app/scripts/ci_mq_artifact.py", "scripts/native.ts", ".node-version",
@@ -1740,6 +1742,7 @@ class WebBuildGroupTest(unittest.TestCase):
         for p in (
             "pion/app/packages/stillfail_web/src/main.pion",
             "pion/app/web/app.js",
+            "pion/app/scripts/test-pdf-web.mjs",
             "pion/app/scripts/test-stillfail-web.mjs",
             "pion/app/scripts/cold-start-web.mjs",
             "pion/app/scripts/fetch-web-worker-deps.mjs",
@@ -3482,6 +3485,48 @@ class WorkflowConditionsTest(unittest.TestCase):
         m = re.search(r"permissions: \{([^}]*)\}\n    uses: \./\.github/workflows/pion-ui\.yml", text)
         self.assertIsNotNone(m)
         self.assertIn("actions: read", m.group(1))
+
+    def test_cold_cas_downloads_use_download_artifact_script(self) -> None:
+        with open(WORKFLOW_PATH, encoding="utf-8") as fh:
+            workflow = fh.read()
+        self.assertNotIn("actions/download-artifact", workflow)
+        anchor_m = re.search(r"^        run: &download-cold-cas-run (.+)$", workflow, re.M)
+        self.assertIsNotNone(anchor_m)
+        anchor_cmd = anchor_m.group(1).strip()
+        expected = {
+            "pion-ui-check": ("Download prewarmed cold Pion CAS", "pion-ui-cold-cas", "$RUNNER_TEMP/cold-cas", False),
+            "pion-app-sfpages": ("Download prewarmed cold Pion CAS", "pion-ui-cold-cas", "$RUNNER_TEMP/cold-cas", False),
+            "pion-app-pages-test": ("Download prewarmed cold Pion CAS", "pion-ui-cold-cas", "$RUNNER_TEMP/cold-cas", False),
+            "pion-app-sfapp-smoke": ("Download prewarmed cold Pion CAS", "pion-ui-cold-cas", "$RUNNER_TEMP/cold-cas", False),
+            "pion-app-ui-motion": ("Download prewarmed cold Pion CAS", "pion-ui-cold-cas", "$RUNNER_TEMP/cold-cas", False),
+            "pion-app-pages-motion": ("Download prewarmed cold Pion CAS", "pion-ui-cold-cas", "$RUNNER_TEMP/cold-cas", False),
+            "pion-app-realsize": ("Download prewarmed cold Pion CAS", "pion-ui-cold-cas", "$RUNNER_TEMP/cold-cas", False),
+            "pion-app-replay-flows": ("Download prewarmed cold Pion CAS", "pion-ui-cold-cas", "$RUNNER_TEMP/cold-cas", False),
+            "pion-app-host-build": ("Download prewarmed cold Pion CAS", "pion-ui-cold-cas", "$RUNNER_TEMP/cold-cas", False),
+            "pion-app-host-windows": ("Download prewarmed cold Windows x64 CAS", "pion-app-host-win-x64-cold-cas", "$RUNNER_TEMP/cold-win-cas", True),
+            "pion-app-host-windows-arm64": ("Download prewarmed cold Windows ARM64 CAS", "pion-app-host-win-arm64-cold-cas", "$RUNNER_TEMP/cold-win-cas", True),
+            "pion-client-core-test": ("Download prewarmed cold client-core CAS", "pion-client-core-cold-cas", "$RUNNER_TEMP/cold-core-cas", False),
+        }
+        seen: set[str] = set()
+        for job_name, block in self.blocks.items():
+            job_head = block.split("    steps:\n", 1)[0]
+            for st in _steps_text(block):
+                if "download-artifact.sh" not in st and "*download-cold-cas-run" not in st:
+                    continue
+                self.assertIn(job_name, expected, f"unexpected download-artifact.sh step in {job_name}")
+                self.assertNotIn(job_name, seen, f"duplicate download-artifact.sh step in {job_name}")
+                seen.add(job_name)
+                step_name, art_name, dest, is_win = expected[job_name]
+                self.assertTrue(st.startswith(f"name: {step_name}\n"), (job_name, st))
+                self.assertIn("permissions:\n      actions: read\n      contents: read", job_head, job_name)
+                self.assertIn("env:\n          GH_TOKEN: ${{ github.token }}", st, job_name)
+                resolved = st.replace("run: *download-cold-cas-run", f"run: {anchor_cmd}")
+                want_cmd = f'bash scripts/download-artifact.sh "$GITHUB_RUN_ID" {art_name} "{dest}"'
+                self.assertIn(want_cmd, resolved, (job_name, resolved))
+                if is_win:
+                    self.assertIn(". .github/ensure-win-unzip.sh", resolved, job_name)
+                    self.assertLess(resolved.index(". .github/ensure-win-unzip.sh"), resolved.index(want_cmd), job_name)
+        self.assertEqual(seen, set(expected))
 
 
 def _history_jobs(*skipped: str) -> list[dict]:

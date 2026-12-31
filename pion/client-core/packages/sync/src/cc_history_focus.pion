@@ -822,14 +822,6 @@ fn history_first_soft_exceeded(link : HistoryLink, extra : Int64 = 0L) -> Bool {
   link.first_batch_bytes + extra >= FIRST_ROUND_BATCH_SOFT_BYTES
 }
 
-fn history_first_hard_exceeded(link : HistoryLink, extra : Int64 = 0L) -> Bool {
-  link.first_batch_bytes + extra >= FIRST_ROUND_BATCH_HARD_BYTES
-}
-
-fn history_first_hard_over(link : HistoryLink, extra : Int64 = 0L) -> Bool {
-  link.first_batch_bytes + extra > FIRST_ROUND_BATCH_HARD_BYTES
-}
-
 /// Accumulate `!idle` response bytes only while the request still belongs to the active `catching_epoch`,
 /// so a normal resume (`restored=false`, keeping `sweep`) never inherits bytes from the previous round.
 fn ClientCore::history_record_first_bytes(self : ClientCore, link : HistoryLink, req_epoch : Int, bytes : Int64) -> Unit {

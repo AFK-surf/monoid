@@ -88,11 +88,21 @@ fn note_rl_notice(chat_id : String, now_ms : Int64) -> Bool {
 }
 
 fn emit_rl_notices(fx : sdk::Effects, rl_chats : Array[String]) -> Unit {
-  for cid in rl_chats {
-    let _ = tg_post(fx, "sendMessage", proto::obj([
-      ("chat_id", proto::js(cid)),
-      ("text", proto::js("Rate limit reached; some messages were skipped. Please try again in a minute.")),
-    ]))
+  for tid in rl_chats {
+    let dot = tid.index_of(".t")
+    let ch = if dot > 0 { tid.slice(0, dot) } else { tid }
+    if let Some((cid, topic)) = tg_address_of(ch, tid) {
+      let fs : Array[(String, proto::Json)] = [
+        ("chat_id", proto::js(cid)),
+        ("text", proto::js("Rate limit reached; some messages were skipped. Please try again in a minute.")),
+      ]
+      if let Some(t) = topic {
+        if let Some(n) = parse_i64(t) {
+          fs.push(("message_thread_id", proto::ji(n)))
+        }
+      }
+      let _ = tg_post(fx, "sendMessage", proto::obj(fs))
+    }
   }
 }
 
@@ -929,7 +939,7 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
           let users = allowed_users_for(ctx, upd)
           match tg_parse_update(upd, ST.bot_id, ST.bot_username, users) {
             TgParsed::Event(TgEvent::Message(m), _, _) => {
-              chat_id = m.channel
+              chat_id = if m.addressed { m.thread_ts } else { "" }
               let fs = ev_base("message", m.channel, m.thread_ts, m.user, m.ts)
               fs.push(("text", proto::js(m.text)))
               fs.push(("addressed", proto::Json::Bool(m.addressed)))
@@ -949,7 +959,6 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
               eid = fx.connect_event(proto::obj(fs))
             }
             TgParsed::Event(TgEvent::Changed(ch, tts, mid, txt), user, _) => {
-              chat_id = ch
               let fs = ev_base("message.edited", ch, tts, user.id, mid)
               fs.push(("text", proto::js(txt)))
               eid = fx.connect_event(proto::obj(fs))
@@ -963,7 +972,7 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
             } else if cb.multi.is_some() {
               let _ = tg_post(fx, "answerCallbackQuery", proto::obj([("callback_query_id", proto::js(cb.id))]))
             } else {
-              chat_id = cb.channel
+              chat_id = cb.thread_ts
               let choice = match cb.label { Some(l) if l.length() > 0 => l; _ => cb.data }
               let fs = ev_base("card.answered", cb.channel, cb.thread_ts, cb.user.id, cb.id)
               fs.push(("cardId", proto::js(cb.message.to_string())))

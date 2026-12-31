@@ -136,46 +136,37 @@ fn auto_pool_has(pool : Array[base_codec::Json], station : String) -> Bool {
   false
 }
 
-// Avoid making station rows (and loading every fit) for an ordinary
-// single-station picker. A pending write may have changed the stored flags.
-fn ClientCore::choose_may_have_auto_pool(self : ClientCore, ws : String) -> Bool {
-  if !self.can_read_workspace(ws) || !self.can_read_confirmed_key(ws, "stations:" + ws) { return false }
-  let mut online_chat = 0
-  let mut any_auto = false
-  let is_online = self.link_online_of()
-  for s in self.choose_ws_stations(ws) {
-    if cj_string(s, "mode") == Some("tasks") { continue }
-    guard cj_string(s, "id") is Some(id) else { continue }
-    let addr = choose_address(ws, id)
-    let online = match is_online {
-      Some(f) => !self.station_link_shown(addr, f(addr)).down
-      None => {
-        let (st, last, cause) = self.station_link_of(addr)
-        !present::link_down(st, last, cause)
-      }
-    }
-    if !online || !self.can_read_station(addr) { continue }
-    online_chat += 1
-    if !any_auto {
-      any_auto = present::cj_true(s, "acceptAutoChats") || self.puts.shown.length() > 0 ||
-      (self.can_read_station_key(addr, "chats:" + addr) && (store::station_accepts_auto(self.db, addr) || store::station_scheduling_enforced(self.db, addr)))
-    }
-    if any_auto && online_chat > 1 { return true }
-  }
-  false
-}
-
-fn ClientCore::choose_auto_pool_active(self : ClientCore, ws : String, station : String, allow_any : Bool = false, allow_bound : Bool = false) -> Option[Array[base_codec::Json]] {
+fn ClientCore::choose_auto_pool_active(
+  self : ClientCore,
+  ws : String,
+  station : String,
+  allow_any : Bool = false,
+  allow_bound : Bool = false,
+  target_override? : Option[present::StationTarget] = None,
+  picked_override? : Option[base_codec::Json] = None,
+  has_picked_override : Bool = false,
+) -> Option[Array[base_codec::Json]] {
   if choose_hub_workspace(station) != "" { return None }
-  let kept = self.choose_kept(ws)
-  let picked = self.choose_picked_one(ws)
+  let picked = if has_picked_override {
+    match picked_override {
+      Some(Some(pj)) => choose_picked_of(pj)
+      _ => None
+    }
+  } else {
+    self.choose_picked_one(ws)
+  }
   if !allow_bound && picked is Some((p, _)) && present::preset_binds(p).0.is_some() { return None }
-  if !choose_can_assign(kept, picked) { return None }
-  if !self.choose_may_have_auto_pool(ws) { return None }
+  let target = match target_override {
+    Some(Some(t)) => t
+    _ => self.choose_effective_target(ws, picked)
+  }
+  if !present::station_target_is_pool(target) { return None }
+  if !self.can_read_workspace(ws) || !self.can_read_confirmed_key(ws, "stations:" + ws) { return None }
   guard self.choose_online(ws) is Ok((up, _)) else { return None }
-  let pool = self.choose_auto_pool(up, choose_allowlisted(up))
+  let (pool, is_pool) = self.choose_target_pool(ws, target, up)
+  if !is_pool || pool.length() <= 1 { return None }
   if !allow_any && !auto_pool_has(pool, station) { return None }
-  if pool.length() > 1 && self.choose_is_auto_mode(ws, up, picked, pool=pool, kept=kept) { Some(pool) } else { None }
+  Some(pool)
 }
 
 /// Explicit station subset encoded in a preset editor control name (`connect-new:preset-stations:<id1>,<id2>`).
@@ -193,18 +184,19 @@ fn preset_form_stations(form : String) -> Option[Array[String]] {
 
 /// Which model controls list what a station pool runs.
 fn pick_follows_auto_pool(of_name : String) -> Bool {
-  of_name == "new" || of_name == "connect-new:preset-auto" || of_name.starts_with("connect-new:preset-stations:")
+  of_name == "new" || of_name == "connect-new:preset-auto" || of_name == "connect-new:preset-all" || of_name.starts_with("connect-new:preset-stations:") || of_name.starts_with("connect-new:preset-labels:")
 }
 
 /// Where the picks of a control not saved to a station yet are kept. A preset's dialog changes between its controls
-/// (`preset`, one station's; `preset-auto`, the pool's; `preset-stations:...`, an explicit station subset) with one
-/// model picked, so all keep it in one place.
+/// (`preset`, one station's; `preset-auto`, the whitelist pool's; `preset-all`, all stations; `preset-labels:...`,
+/// a tag pool; `preset-stations:...`, an explicit station subset) with one model picked, so all keep it in one place.
 fn choose_adding_key(station : String, form : String) -> String {
-  station + "\u{1}" + (if form == "preset-auto" || form.starts_with("preset-stations:") { "preset" } else { form })
+  let same = form == "preset-auto" || form == "preset-all" || form.starts_with("preset-stations:") || form.starts_with("preset-labels:")
+  station + "\u{1}" + (if same { "preset" } else { form })
 }
 
 fn choose_is_preset(o : present::ChooseOf) -> Bool {
-  match o { present::ChooseOf::ConnectNew(f) => f == "preset" || f == "preset-auto" || f.starts_with("preset-stations:"); _ => false }
+  match o { present::ChooseOf::ConnectNew(f) => f == "preset" || f == "preset-auto" || f == "preset-all" || f.starts_with("preset-stations:") || f.starts_with("preset-labels:"); _ => false }
 }
 
 /// The union a control lists, none where it lists one station's models.
@@ -212,9 +204,35 @@ fn ClientCore::choose_auto_of(self : ClientCore, station : String, o : present::
   match o {
     present::ChooseOf::New => self.choose_auto_options(choose_scope_of(station), station)
     present::ChooseOf::ConnectNew("preset-auto") => self.choose_auto_preset_options(choose_scope_of(station), station)
+    present::ChooseOf::ConnectNew(form) if form == "preset-all" || form.starts_with("preset-labels:") =>
+    self.choose_preset_target_options(choose_scope_of(station), station, form)
     present::ChooseOf::ConnectNew(form) if form.starts_with("preset-stations:") =>
     self.choose_preset_stations_options(choose_scope_of(station), station, form)
     _ => None
+  }
+}
+
+fn ClientCore::choose_preset_target_options(self : ClientCore, ws : String, station : String, form : String) -> Option[AutoOptions] {
+  if choose_hub_workspace(station) != "" { return None }
+  let pool = match self.choose_target_preset_pool(ws, form) {
+    Some(p) => p
+    None => []
+  }
+  if pool.length() == 0 {
+    return Some(AutoOptions::{ options: [], sources: [], pool: [], choice: base_codec::json_obj([]), by_key: Map::new() })
+  }
+  if self.choose.adding.get(choose_adding_key(station, form)) is Some(saved) {
+    return Some(self.choose_auto_pool_options(ws, pool, saved))
+  }
+  let kept = match self.choose_pick_best(pool, ws, None, remember=false, sticky=false) {
+    Some(lead) => self.choose_kept_choice(ws, row_text(lead, "id"))
+    None => base_codec::json_obj([])
+  }
+  let a = self.choose_auto_pool_options(ws, pool, kept)
+  if self.choose_auto_matches(pool, kept).length() > 0 { return Some(a) }
+  match self.choose_auto_default_target(ws, pool, kept, [], built=Some(a.sources)) {
+    Some((_, r)) => Some(AutoOptions::{ ..a, choice: present::picked_value(r) })
+    None => Some(a)
   }
 }
 
@@ -314,7 +332,7 @@ fn choose_preset_now(options : Array[base_codec::Json], saved : Option[base_code
 fn ClientCore::choose_note_auto_pick(self : ClientCore, station : String, o : present::ChooseOf, listed : Bool) -> Unit {
   let held = match o {
     present::ChooseOf::New => self.choose.auto_pick_stations
-    present::ChooseOf::ConnectNew(f) if f == "preset-auto" || f.starts_with("preset-stations:") => self.choose.auto_preset_stations
+    present::ChooseOf::ConnectNew(f) if f == "preset-auto" || f == "preset-all" || f.starts_with("preset-stations:") || f.starts_with("preset-labels:") => self.choose.auto_preset_stations
     _ => return
   }
   if listed { held.set(station, true) } else { held.remove(station) }
@@ -330,14 +348,14 @@ fn auto_overview_changes_pick(cols : Array[String], delta : Option[OverviewDelta
 // Watch the previous pool through a contraction and the current pool on expansion.
 fn ClientCore::choose_pick_watches_auto_pool(self : ClientCore, ws : String, station : String, of_name : String) -> Bool {
   if ws.length() == 0 || choose_hub_workspace(station) != "" || !pick_follows_auto_pool(of_name) { return false }
-  if of_name.starts_with("connect-new:preset-stations:") {
+  if of_name == "connect-new:preset-all" || of_name.starts_with("connect-new:preset-stations:") || of_name.starts_with("connect-new:preset-labels:") {
     return true
   }
   if of_name != "new" { return self.choose.auto_preset_stations.contains(station) || self.choose_auto_pool_for_preset(ws).is_some() }
-  let kept = self.choose_kept(ws)
   let picked = self.choose_picked_one(ws)
   if picked is Some((p, _)) && present::preset_binds(p).0.is_some() { return false }
-  if !choose_can_assign(kept, picked) { return false }
+  let target = self.choose_effective_target(ws, picked)
+  if !present::station_target_is_pool(target) { return false }
   if self.choose.auto_pick_stations.contains(station) { return true }
   self.choose_auto_pool_active(ws, station).is_some()
 }
@@ -1037,8 +1055,10 @@ fn ClientCore::choose_auto_rank(self : ClientCore, ws : String, a : AutoOptions,
 // the policy already put it in the fallback pool. Reuse the rows held for this pick.
 fn ClientCore::choose_pending_stations(self : ClientCore, ws : String, a : AutoOptions) -> Int {
   let pending : Map[String, Bool] = Map::new()
+  let target = self.choose_effective_target(ws, self.choose_picked_one(ws))
   for row in self.choose_listed(ws) {
     if !present::cj_true(row, "online") || !choose_chat_station(row) || present::cj_is_obj(present::cj_at(row, "overview")) { continue }
+    if target is present::StationTarget::Stations(ids) && !present::ch_has(ids, row_text(row, "id")) { continue }
     let st = row_text(row, "station")
     if self.can_read_station_key(st, "chats:" + st) { pending.set(st, true) }
   }

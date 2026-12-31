@@ -52,11 +52,11 @@ pub fn security_node(v : view::View, core : settings::Core, here : () -> setting
   let waiting = sec_keyed_at(fn() { settings::items(lock(), "waitingPeople") }, fn(w) { settings::text(Some(w), "base") })
   // (what the person's own trusted devices are at odds about, the core's `vaults`: said here too, where one looking
   // for 安全模式 looks, never on 密钥 alone: to people there is one safe mode)
-  let vaults = fn() { (core.topic)("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(pairs) })).get() }
+  let vaults = fn() { settings::vaults_of(core, ws()) }
   let prompts = fn() { settings::lock_prompts_now(core) }
   // (which of their blocks show, in one word that changes only as they do: the page's list reads this alone, so the
   // vaults coming, or changing in what is nothing to this page, never makes its blocks out again in one frame)
-  let own_keys = signals::computed(fn(_) { own_devices_keys(vaults().value).join(",") }, same=fn(a, b) { a == b }, loc="src/sfpages/security.pion@stillfail")
+  let own_keys = signals::computed(fn(_) { own_devices_keys(vaults()).join(",") }, same=fn(a, b) { a == b }, loc="src/sfpages/security.pion@stillfail")
   let own_into = fn(out : Array[String]) {
     for k in own_keys.get().split(",") {
       if k != "" {
@@ -131,7 +131,7 @@ pub fn security_node(v : view::View, core : settings::Core, here : () -> setting
         if settings::text(me, "confirmText") != "" || settings::text(me, "faultTitleText") != "" { out.push("confirm-signer") }
         if settings::flag(me, "ownStep") {
           out.push("own-step")
-        } else if settings::text(vaults().value, "state") == "orphaned" || settings::text(vaults().value, "state") == "resetting" {
+        } else if vaults() is Some(vv) && (vv.state == Some("orphaned") || vv.state == Some("resetting")) {
           out.push("vault-after-restart")
         }
         let standing = settings::text(settings::field(l, "own"), "standing")
@@ -196,7 +196,7 @@ pub fn security_node(v : view::View, core : settings::Core, here : () -> setting
         sf::card_lines_node(k, fn() { sf::t("web-pages.vault.afterRestartVault") }, words=fn() { sf::t("web-pages.vault.afterRestartVaultNote") }, loc="src/sfpages/security.pion@stillfail")
         sf::card_foot_node(k, fn(f) {
           sf::button_node(f, fn() {
-            if settings::text(vaults().value, "state") == "resetting" {
+            if vaults() is Some(vv) && vv.state == Some("resetting") {
               sf::t("web-pages.vault.resetResume")
             } else {
               sf::t("web-pages.vault.openVaultPage")
@@ -489,18 +489,11 @@ fn root_reset_node(parent : view::View, core : settings::Core, ws : () -> String
 /// where it is not let in yet with safe mode off, as 密钥 offers it there), and a first set-up on another device that
 /// named this one, to be confirmed here ("tofu-confirm": safe mode off, this device not let in yet). None while there
 /// is none, and none while `vaults` is not read.
-fn own_devices_keys(v : Option[codec::Json]) -> Array[String] {
-  let out : Array[String] = []
-  guard v is Some(_) else { return out }
-  if !settings::flag(v, "canSign") {
-    if !settings::flag(v, "locked") && settings::text(v, "confirmText") == "" && settings::text(v, "stateText") == "" {
-      if settings::field(v, "tofuCandidate") is Some(_) {
-        out.push("tofu-confirm")
-      }
-    }
-    return out
-  }
-  out
+fn own_devices_keys(v : Option[core_bus::TypedVaultsView]) -> Array[String] {
+  guard v is Some(vv) && !vv.can_sign && !vv.locked &&
+  vv.confirm_text.unwrap_or("") == "" && vv.state_text.unwrap_or("") == "" &&
+  vv.tofu_candidate is Some(_) else { return [] }
+  ["tofu-confirm"]
 }
 
 ///|

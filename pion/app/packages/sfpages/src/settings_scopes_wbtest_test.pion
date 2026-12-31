@@ -143,9 +143,9 @@ test "sidebar vault and ws-vault rows avoid false unconfigured text on multi-ws 
   let make_row_pair = fn(vaults_json : codec::Json, ws_list_json : codec::Json) -> (SettingsRow, SettingsRow) {
     let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
       if name == "vaults" && settings::text(Some(codec::Json::Object(params)), "workspace") == "ws1" {
-        sfbase::Topic::{ value: Some(vaults_json), error: Option::None, version: 1 }
+        sfbase::Topic::{ value: Some(ssw_fill_vaults(vaults_json)), error: Option::None, version: 1 }
       } else if name == "workspaces" {
-        sfbase::Topic::{ value: Some(ws_list_json), error: Option::None, version: 1 }
+        sfbase::Topic::{ value: Some(ssw_fill_vaults(ws_list_json)), error: Option::None, version: 1 }
       } else {
         (base.topic_read)(name, params)
       }
@@ -269,4 +269,104 @@ test "a small screen's settings: one scope at a time, a tap to the other; a sear
   t.run_for(ui::move_most_ms)
   if !(sfbase::app.nav.top() == sfbase::Page::Setting(.General)) { panic("its page") }
   settings_search_reset()
+}
+
+fn ssw_def(m : collections::OrderedMap[String, codec::Json], k : String, v : codec::Json) -> Unit {
+  if !m.contains(k) { m.set(k, v) }
+}
+
+fn ssw_fill_vaults(j : codec::Json) -> codec::Json {
+  guard j is codec::Json::Object(o) else { return j }
+  ssw_def(o, "available", codec::Json::True)
+  ssw_def(o, "locked", codec::Json::False)
+  ssw_def(o, "canSign", codec::Json::True)
+  ssw_def(o, "setUp", codec::Json::True)
+  ssw_def(o, "vaults", codec::Json::Array([]))
+  ssw_def(o, "requests", codec::Json::Array([]))
+  ssw_def(o, "refused", codec::Json::Array([]))
+  if o.get("availableWorkspaceVaults") is Some(codec::Json::Array(ds)) {
+    for d in ds {
+      if d is codec::Json::Object(do_) {
+        ssw_def(do_, "id", codec::Json::String(""))
+        ssw_def(do_, "name", codec::Json::String(""))
+        ssw_def(do_, "ownerName", codec::Json::String(""))
+        ssw_def(do_, "memberCount", codec::Json::Number(0.0, Option::None))
+        ssw_def(do_, "requested", codec::Json::False)
+      }
+    }
+  }
+  if o.get("vaults") is Some(codec::Json::Array(vs)) {
+    for v in vs {
+      if v is codec::Json::Object(vo) {
+        ssw_def(vo, "id", codec::Json::String(""))
+        ssw_def(vo, "name", codec::Json::String(""))
+        ssw_def(vo, "owner", codec::Json::String(""))
+        ssw_def(vo, "ownerName", codec::Json::String(""))
+        ssw_def(vo, "mine", codec::Json::False)
+        ssw_def(vo, "members", codec::Json::Array([]))
+        if vo.get("members") is Some(codec::Json::Array(ms)) {
+          for m in ms {
+            if m is codec::Json::Object(mo) {
+              ssw_def(mo, "sub", codec::Json::String(""))
+              ssw_def(mo, "name", codec::Json::String(""))
+            }
+          }
+        }
+        if vo.get("joinRequests") is Some(codec::Json::Array(js)) {
+          for jr in js {
+            if jr is codec::Json::Object(jo) {
+              ssw_def(jo, "sub", codec::Json::String(""))
+              ssw_def(jo, "name", codec::Json::String(""))
+              ssw_def(jo, "device", codec::Json::String(""))
+              ssw_def(jo, "deviceText", codec::Json::String(""))
+              ssw_def(jo, "deviceCode", codec::Json::String(""))
+              ssw_def(jo, "box", codec::Json::String(""))
+              ssw_def(jo, "at", codec::Json::Number(0.0, Option::None))
+              ssw_def(jo, "atText", codec::Json::String(""))
+            }
+          }
+        }
+        for dk in ["authorizedDevices", "pendingDevices"] {
+          if vo.get(dk) is Some(codec::Json::Array(ds)) {
+            for dv in ds {
+              if dv is codec::Json::Object(dvo) {
+                ssw_def(dvo, "device", codec::Json::String(""))
+                ssw_def(dvo, "deviceText", codec::Json::String(""))
+                ssw_def(dvo, "deviceCode", codec::Json::String(""))
+                ssw_def(dvo, "ownerName", codec::Json::String(""))
+                ssw_def(dvo, "current", codec::Json::False)
+                ssw_def(dvo, "at", codec::Json::Number(0.0, Option::None))
+                ssw_def(dvo, "atText", codec::Json::String(""))
+              }
+            }
+          }
+        }
+        ssw_def(vo, "station", codec::Json::String(""))
+        ssw_def(vo, "stationName", codec::Json::String(""))
+        ssw_def(vo, "items", codec::Json::Number(0.0, Option::None))
+        ssw_def(vo, "devices", codec::Json::Number(0.0, Option::None))
+        ssw_def(vo, "open", codec::Json::False)
+        ssw_def(vo, "keyed", codec::Json::False)
+        ssw_def(vo, "missing", codec::Json::Number(0.0, Option::None))
+        ssw_def(vo, "recoverable", codec::Json::False)
+      }
+    }
+  }
+  if o.get("requests") is Some(codec::Json::Array(qs)) {
+    for q in qs {
+      if q is codec::Json::Object(qo) {
+        ssw_def(qo, "id", codec::Json::String(""))
+        ssw_def(qo, "vault", codec::Json::String(""))
+        ssw_def(qo, "vaultName", codec::Json::String(""))
+        ssw_def(qo, "item", codec::Json::String(""))
+        ssw_def(qo, "session", codec::Json::String(""))
+        ssw_def(qo, "chat", codec::Json::String(""))
+        ssw_def(qo, "mode", codec::Json::String(""))
+        ssw_def(qo, "reason", codec::Json::String(""))
+        ssw_def(qo, "hosts", codec::Json::Array([]))
+        ssw_def(qo, "at", codec::Json::Number(0.0, Option::None))
+      }
+    }
+  }
+  codec::Json::Object(o)
 }

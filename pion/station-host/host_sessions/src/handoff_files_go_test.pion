@@ -122,7 +122,7 @@ fn HfMove::asks(self : HfMove, from : String, to : String, req : base_codec::Jso
 /// `text` is said in thread om_1, and its platform hands it to the station that runs the connect: who hears it, and what the platform is told.
 fn HfMove::says(self : HfMove, w : World, text : String, mention : Bool) -> String {
   let k = self.keeper()
-  let ack : Channel[Bool] = Channel::new(4)
+  let ack : Channel[host_connects::InboundAck] = Channel::new(4)
   let ev = host_connects::ConnectInboundEvent::{ ..crr_event("om_1", "claude", mention~), connect_id: "feishu-1", surface: "feishu:feishu-1", message_ts: "om-" + text, text, ack: Some(ack), card_choices: [] }
   let heard : Array[String] = []
   let chats = fn() -> String { chr_text(k.store.db, "SELECT CAST(COUNT(*) AS TEXT) AS v FROM sessions", []) }
@@ -155,7 +155,7 @@ fn HfMove::says(self : HfMove, w : World, text : String, mention : Bool) -> Stri
     }
     pool.stop()
   })
-  heard.join(", ") + ": " + (match ack.try_recv() { Ok(Some(true)) => "settled"; Ok(Some(false)) => "comes again"; _ => "unsaid" })
+  heard.join(", ") + ": " + (match ack.try_recv() { Ok(Some(host_connects::InboundAck::Taken)) => "settled"; Ok(Some(host_connects::InboundAck::Refused)) => "comes again"; _ => "unsaid" })
 }
 
 fn hf_hooks() -> host_upkeep::HandoverHooks { host_upkeep::HandoverHooks::{ hold: fn(_) { true }, release: fn(_) { () }, release_stopped: fn(_) { () }, changed: fn(_) { () } } }
@@ -388,11 +388,11 @@ test "handoff_files_go: what this station let through as its chat went comes aga
       let cfg = match station_sys::read_file_strict(dir + "/config.json") { Ok(b) => b.to_string(); Err(_) => panic("its config") }
       debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.replace("multi-session", "single-session").to_bytes(), 384), how)
     }
-    let ack : Channel[Bool] = Channel::new(4)
+    let ack : Channel[host_connects::InboundAck] = Channel::new(4)
     let ev = host_connects::ConnectInboundEvent::{ ..crr_event("om_1", "claude"), connect_id: "feishu-1", surface: "feishu:feishu-1", message_ts: "om-late", text: "late", ack: Some(ack), card_choices: [] }
     let taken = handle_connect_inbound(Some(w), db, owner, ev, refusal=if how == "a placement chose st1" { Some([]) } else { None })
     let live = chr_text(db, "SELECT CAST(COUNT(*) AS TEXT) AS v FROM sessions WHERE ws NOT LIKE 'handed:%'", [])
-    let made = match ack.try_recv() { Ok(Some(true)) if taken && live == "1" => "new chat"; Ok(Some(false)) if !taken && live == "0" => "comes again"; _ => "chats here: " + live }
+    let made = match ack.try_recv() { Ok(Some(host_connects::InboundAck::Taken)) if taken && live == "1" => "new chat"; Ok(Some(host_connects::InboundAck::Refused)) if !taken && live == "0" => "comes again"; _ => "chats here: " + live }
     debug_assert(made == comes && m.whose() == whose, how + ": " + made + ", whose: " + m.whose())
     debug_assert(slk_drain(owner.box).length() == 0, how + ": nobody is told that it failed")
     m.end()

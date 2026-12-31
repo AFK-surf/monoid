@@ -17907,16 +17907,6 @@ fn sp_narrow_search_wrap() -> ui::Style {
   css_kept("w=Full pb=S2")
 }
 
-// origin: station_picker_node.mbt:1120:1:32:32
-fn sp_auto_pill() -> ui::Style {
-  style_kept("sp_auto_pill", fn() { ui::css("row px=S3 gap=S1_5 align=ACenter bg=Tint").then(ui::style(radius=sf::word_key_radius())) })
-}
-
-// origin: station_picker_node.mbt:1124:1:35:35
-fn sp_auto_pill_on() -> ui::Style {
-  style_kept("sp_auto_pill_on", fn() { ui::css("row px=S3 gap=S1_5 align=ACenter bg=A(Accent,O10)").then(ui::style(radius=sf::word_key_radius())) })
-}
-
 // origin: station_picker_node.mbt:1128:1:32:32
 fn sp_table_row() -> ui::Style {
   style_kept("sp_table_row", fn() { ui::css("row w=Full px=S2 py=S1_5 gap=S2 align=ACenter").then(ui::style(radius=sf::menu_item_radius())) })

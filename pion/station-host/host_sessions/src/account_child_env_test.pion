@@ -34,7 +34,11 @@ test "account env: the account's own proxy over agentEnv, agentEnv over the stat
   debug_assert(unset.contains("https_proxy") && !set.contains("https_proxy"), "the station's, named in the other case, taken away")
   debug_assert(!set.contains("HTTP_PROXY") && !unset.contains("HTTP_PROXY"), "the station's other proxy is inherited")
   debug_assert(set.get("NO_PROXY") == Some("corp.example,localhost,127.0.0.1,::1"), "merged: " + set.get("NO_PROXY").unwrap_or("none"))
-  debug_assert(set.get("no_proxy") == set.get("NO_PROXY"), "in both cases")
+  if station_drivers::env_is_case_insensitive(station_sys::os_name()) {
+    debug_assert(!set.contains("no_proxy"), "win32 single NO_PROXY")
+  } else {
+    debug_assert(set.get("no_proxy") == set.get("NO_PROXY"), "in both cases")
+  }
   debug_assert(set.get("NODE_EXTRA_CA_CERTS") == Some("/ca.pem"), "what else agentEnv says comes too")
   debug_assert(!set.contains("OPENAI_API_KEY") && unset.contains("OPENAI_API_KEY"), "no key over the account's login, from either")
   debug_assert(!set.contains("STILLFAIL_MESH_FRONT") && unset.contains("STILLFAIL_MESH_FRONT"), "the station's own never given")
@@ -55,7 +59,13 @@ test "account env: with no agentEnv the station's own proxy stays, this machine 
   debug_assert(!set.contains("ALL_PROXY") && unset.length() == 0, "inherited")
   debug_assert(set.get("NO_PROXY") == Some("a.example,localhost,127.0.0.1,::1"), "merged with the station's")
   let bare : Map[String, String] = Map::new()
-  debug_assert(account_child_env(w, root, "", bare, unset, station_env=[("PATH", "/bin")]) is Ok(_) && bare.length() == 0, "no proxy: nothing said")
+  debug_assert(account_child_env(w, root, "", bare, unset, station_env=[("PATH", "/bin")]) is Ok(_), "no env proxy")
+  debug_assert(bare.get("NO_PROXY") == Some("localhost,127.0.0.1,::1"), "loopback kept out of OS system proxy: " + bare.get("NO_PROXY").unwrap_or("none"))
+  if station_drivers::env_is_case_insensitive(station_sys::os_name()) {
+    debug_assert(bare.length() == 1 && !bare.contains("no_proxy"), "win32 sets single NO_PROXY")
+  } else {
+    debug_assert(bare.length() == 2 && bare.get("no_proxy") == Some("localhost,127.0.0.1,::1"), "posix sets both cases")
+  }
   let all : Map[String, String] = Map::new()
   debug_assert(account_child_env(w, root, "", all, unset, station_env=[("ALL_PROXY", "http://s.example:1"), ("NO_PROXY", "*")]) is Ok(_) && all.length() == 0, "* stays")
   ace_gone(root)

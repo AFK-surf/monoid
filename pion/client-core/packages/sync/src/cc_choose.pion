@@ -71,6 +71,8 @@ struct ChooseState {
   auto_recent : Map[String, Array[String]]
   auto_shown : Map[String, String]
   auto_pick_stations : Map[String, Bool]
+  /// In-memory manual narrowing/override while a preset is active in `scope_ws` (zero persistence; cleared on preset switch or reset).
+  preset_override : Map[String, present::StationTarget]
   /// The same of a preset's automatic control (`connect-new:preset-auto`), whose pool is not the new chat page's.
   auto_preset_stations : Map[String, Bool]
   /// Where `newChat.place` put a new chat (cc_choose_place.pion), by the key it is to be made under; taken by
@@ -212,6 +214,7 @@ fn ChooseState::new() -> ChooseState {
     auto_recent: Map::new(),
     auto_shown: Map::new(),
     auto_pick_stations: Map::new(),
+    preset_override: Map::new(),
     auto_preset_stations: Map::new(),
     placements: Map::new(),
     place_routes: Map::new(),
@@ -275,6 +278,7 @@ fn ChooseState::clear(self : ChooseState) -> Unit {
   self.auto_recent.clear()
   self.auto_shown.clear()
   self.auto_pick_stations.clear()
+  self.preset_override.clear()
   self.auto_preset_stations.clear()
   self.placements.clear()
   self.place_routes.clear()
@@ -374,6 +378,7 @@ fn ChooseState::drop_workspace(self : ChooseState, ws : String, stations : Array
   self.next.remove(ws)
   self.auto_recent.remove(ws)
   self.auto_shown.remove(ws)
+  self.preset_override.remove(ws)
   maps_drop(choose_keys_where(self.auto_pick_stations, of_ws), fn(k : String) -> Unit { self.auto_pick_stations.remove(k) })
   maps_drop(choose_keys_where(self.auto_preset_stations, of_ws), fn(k : String) -> Unit { self.auto_preset_stations.remove(k) })
   maps_drop(choose_keys_where(self.placements, fn(k : String) -> Bool { match self.placements.get(k) { Some(p) => of_ws(p.station); None => false } }), fn(k : String) -> Unit { self.placements.remove(k) })
@@ -914,6 +919,17 @@ fn ClientCore::choose_rows(self : ClientCore, rows : Array[base_codec::Json]) ->
             if !present::cj_true(r, "acceptAutoChats") && present::cj_true(present::cj_at(ov, "autoChats"), "enabled") {
               r = present::cj_with(r, "acceptAutoChats", base_codec::json_bool(true))
             }
+            let has_modern_labels = match present::cj_get(present::cj_at(ov, "scheduling"), "station") {
+              Some(base_codec::Json::Obj(_)) => true
+              _ => present::cj_get(ov, "shareSelector").is_some()
+            }
+            match present::cj_get(r, "labels") {
+              Some(base_codec::Json::Obj(_)) => ()
+              _ => match present::station_labels_of(ov) {
+                base_codec::Json::Obj(fs) if fs.length() > 0 || has_modern_labels => r = present::cj_with(r, "labels", base_codec::Json::Obj(fs))
+                _ => if has_modern_labels { r = present::cj_with(r, "labels", base_codec::json_obj([])) }
+              }
+            }
             if !present::cj_is_obj(present::cj_at(r, "overview")) {
               let row : Array[(String, base_codec::Json)] = []
               match present::cj_get(ov, "counts") {
@@ -1029,18 +1045,9 @@ fn ClientCore::choose_kept(self : ClientCore, scope_ws : String) -> String {
   }
 }
 
-/// `keptStation`: the station the scope's new chats last started on ("" for none or automatic assignment).
+/// `keptStation`: the station the scope's new chats last started on ("" for none or pool/automatic assignment).
 pub fn ClientCore::choose_kept_station(self : ClientCore, scope_ws : String) -> String {
-  let v = self.choose_kept(scope_ws)
-  if v == present::AUTO_STATION {
-    ""
-  } else {
-    v
-  }
-}
-
-fn ClientCore::choose_keep_station(self : ClientCore, scope_ws : String, id : String) -> Unit {
-  self.choose_put("ws:" + scope_ws + ":last", Some(base_codec::json_str(id)))
+  present::station_target_single(station_target_from_last_json(self.choose_kept_raw(scope_ws))).unwrap_or("")
 }
 
 /// `#held`: the station the scope's new chats last started on, as listed, up or not.
@@ -1137,6 +1144,7 @@ fn ClientCore::choose_presets_kept(self : ClientCore, ws : String) -> Option[Cho
   if !present::cj_is_obj(raw) {
     return None
   }
+  let raw = normalized_presets(raw)
   let records = if present::cj_is_obj(present::cj_at(raw, "records")) { present::cj_fields(present::cj_at(raw, "records")) } else { [] }
   let first : Map[String, Int] = Map::new()
   let live : Array[Int] = []
@@ -1298,9 +1306,20 @@ fn ClientCore::choose_bound(self : ClientCore, scope_ws : String) -> Option[(Str
 
 /// `allows`: whether a new chat of `scope` may start on station `id` as the preset picked binds it.
 pub fn ClientCore::choose_allows(self : ClientCore, scope_ws : String, id : String) -> Bool {
-  match self.choose_bound(scope_ws) {
-    Some((_, _, Some(stations))) => present::ch_has(stations, id)
-    _ => true
+  match self.choose_picked_one(scope_ws) {
+    Some((p, _)) => match present::preset_station_target(p) {
+      present::StationTarget::Stations(ss) => present::ch_has(ss, id)
+      present::StationTarget::Labels(ls) => {
+        for s in self.choose_listed(scope_ws) {
+          if cj_string(s, "id") == Some(id) {
+            return present::station_labels_match_row(ls, s)
+          }
+        }
+        false
+      }
+      _ => true
+    }
+    None => true
   }
 }
 
@@ -1426,8 +1445,7 @@ fn ClientCore::choose_models_of_keyed(self : ClientCore, addr : String, raw : ba
   self.choose.models_runs += 1
   let served = choose_served_overview(raw, ws, effective_joined)
   let list = present::station_models(served, use_now, self.lang)
-  let valid_before = sync_next_pool_expiry_overview(served, use_now)
-  self.choose.models_made.set(key, ChooseModelsMade::{ raw, minute, now: use_now, valid_before, lang: self.lang, has_accounts: true, list })
+  self.choose.models_made.set(key, ChooseModelsMade::{ raw, minute, now: use_now, valid_before: sync_next_pool_expiry_overview(served, use_now), lang: self.lang, has_accounts: true, list })
   (list, key)
 }
 
@@ -1476,7 +1494,6 @@ fn ClientCore::choose_lent_models(
   if self.choose.lent_made.length() >= 1024 {
     self.choose.lent_made.clear()
   }
-  let valid_before = present::quota_next_pool_expiry_after(present::cj_at(profile, "quota"), now)
-  self.choose.lent_made.set(key, ChooseLentMade::{ raw: profile, profile_json, minute, valid_before, lang: self.lang, list })
+  self.choose.lent_made.set(key, ChooseLentMade::{ raw: profile, profile_json, minute, valid_before: present::quota_next_pool_expiry_after(present::cj_at(profile, "quota"), now), lang: self.lang, list })
   list
 }

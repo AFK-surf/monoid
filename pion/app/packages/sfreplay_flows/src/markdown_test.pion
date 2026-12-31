@@ -26,7 +26,11 @@ test "74-markdown" {
     // (the post all done: what comes under it, its room opening, the list gliding to its end after what came, the
     // agent's activity going and its mark ending its pose, the composer letting go of the room it held for the words
     // sent (composer_hold): all that moves at rest before the code is dragged, in every timing)
-    let rest = f.t.rest_of("")
+    // spatial_reveal paint-only shimmer is tracked in ways_end()/rest_of(""); wait for emit_head_ms + named
+    // non-reveal movers so geometry settles without waiting on paint-only shimmer.
+    f.run_for(sfbase::emit_head_ms)
+    let rests_open = [f.t.rest_of("a list"), f.t.rest_of("under/"), f.t.rest_of("Anim"), f.t.rest_of("the bar's springs")]
+    let rest = collections::arr_fold(rests_open, -1.0, fn(a, b) { if b > a { b } else { a } })
     if f.saw(rest > f.t.time(), loc="src/sfreplay/flows/markdown_test.mbt:23:8-23:32@stillfail") {
       f.run_to(fn() { rest }, loc="src/sfreplay/flows/markdown_test.mbt:24:7-24:30@stillfail")
     }

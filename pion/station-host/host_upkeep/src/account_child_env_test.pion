@@ -28,6 +28,18 @@ test "account env: on Windows a variable is one whatever its case" {
   debug_assert(!set.contains("openai_api_key") && unset == ["OPENAI_API_KEY"], "scrubbed in any case")
 }
 
+test "account env: caller unset of NO_PROXY stays unset" {
+  let set : Map[String, String] = Map::new()
+  let unset : Array[String] = ["HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy"]
+  account_env_over([("PATH", "/bin")], [], [], set, unset, case_insensitive=false)
+  debug_assert(!set.contains("NO_PROXY") && !set.contains("no_proxy"), "explicitly unset NO_PROXY/no_proxy not re-added")
+
+  let win_set : Map[String, String] = Map::new()
+  let win_unset : Array[String] = ["no_proxy"]
+  account_env_over([("PATH", "C:\\Windows")], [], [], win_set, win_unset, case_insensitive=true)
+  debug_assert(!win_set.contains("NO_PROXY") && !win_set.contains("no_proxy"), "case-insensitive unset NO_PROXY not re-added")
+}
+
 test "what a program says of a proxy leaves out its user name and password" {
   let said = without_url_logins("proxyconnect tcp: dial http://lin:pa@ss@proxy.example:80/x: refused; see https://help.example/a@b")
   debug_assert(said == "proxyconnect tcp: dial http://…@proxy.example:80/x: refused; see https://help.example/a@b", said)

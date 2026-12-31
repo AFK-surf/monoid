@@ -57,6 +57,7 @@ struct WorkerConfig {
   plugin_bot_name : String
   plugin_bot_id : String
   plugin_secret_ref : String
+  plugin_secrets : ImmArray[(String, String)]
   owner_email : String
   starts_on : Option[String]
   starts_on_stations : Option[ImmArray[String]]
@@ -118,6 +119,13 @@ fn LiveConnectConfig::snapshot(self : LiveConnectConfig) -> WorkerConfig {
     plugin_bot_name: self.plugin_bot_name,
     plugin_bot_id: self.plugin_bot_id,
     plugin_secret_ref: self.plugin_secret_ref,
+    plugin_secrets: {
+      let pairs : Array[(String, String)] = []
+      for k in sorted_plugin_secret_keys(self.plugin_secrets) {
+        pairs.push((k, self.plugin_secrets.get(k).unwrap_or("")))
+      }
+      pairs.to_imm()
+    },
     owner_email: self.owner_email,
     starts_on: self.starts_on,
     starts_on_stations: match self.starts_on_stations { Some(xs) => Some(xs.to_imm()); None => None },
@@ -180,6 +188,11 @@ fn WorkerConfig::local(self : WorkerConfig) -> LiveConnectConfig {
     plugin_bot_name: self.plugin_bot_name,
     plugin_bot_id: self.plugin_bot_id,
     plugin_secret_ref: self.plugin_secret_ref,
+    plugin_secrets: {
+      let m : Map[String, String] = Map::new()
+      for kv in self.plugin_secrets { m.set(kv.0, kv.1) }
+      m
+    },
     owner_email: self.owner_email,
     starts_on: self.starts_on,
     starts_on_stations: match self.starts_on_stations { Some(xs) => Some(xs.to_array()); None => None },

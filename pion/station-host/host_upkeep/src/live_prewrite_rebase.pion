@@ -316,7 +316,6 @@ fn live_rebase_prewrite_loop(
     accum_head = live_rebase_prune_reuse(accum_leaves, accum_head, fresh.cat.pages, fresh.cat.page_parents, prev_set_union, fresh.cat.retired, now_ms)
     let mark_swept = fresh.sweep_seq != cur_plan.sweep_seq
     let reverified_small : Map[String, String] = Map::new()
-    let saved_limit = fresh.cat.loaded_limit
     fresh.cat.loaded_limit = LIVE_INVENTORY_LOADED_LIMIT
     fresh.cat.trim_clean_leaves(LIVE_INVENTORY_LOADED_LIMIT)
     let dep_res = live_verify_contended_deps(
@@ -329,7 +328,7 @@ fn live_rebase_prewrite_loop(
       stop=stop,
     )
     fresh.cat.trim_clean_leaves(LIVE_INVENTORY_LOADED_LIMIT)
-    fresh.cat.loaded_limit = saved_limit
+    fresh.cat.loaded_limit = LIVE_INVENTORY_LOADED_LIMIT
     let (checked_inv, checked_meta) = match dep_res {
       Ok(Some(pair)) => pair
       Ok(None) => {

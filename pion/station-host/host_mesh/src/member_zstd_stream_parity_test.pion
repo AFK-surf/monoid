@@ -63,6 +63,7 @@ fn mzs_setup_asked(p : Plane, token : Int64, conn : Int64, sid : Int64, zstd : B
     zstd: zstd,
     is_preview: is_preview || wire_zstd,
     wire_zstd: wire_zstd,
+    passive: false,
     deadline: 0L,
     cancel: host_runtime::CancelToken::new(),
     gone: AtomicInt::new(0),

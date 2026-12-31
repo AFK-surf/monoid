@@ -846,3 +846,65 @@ test("AFK-only choosePage refreshes CSP afkOrigin after discovery recovers", asy
   assert.equal(redirected.status, 302);
   assert.equal(new URL(redirected.headers.get("location")!).origin, "https://afk.example.test");
 });
+
+test("choosePage CSP form-action includes non-device redirect origins without duplicates", async t => {
+  const h = await harness({ afk: true, loginLimitTimes: 16 });
+  t.after(() => h.close());
+  const formActionTokens = (res: Awaited<ReturnType<Cloud["fetch"]>>) => {
+    const csp = res.headers.get("content-security-policy") ?? "";
+    const match = /(?:^|;\s*)form-action ([^;]+)/.exec(csp);
+    assert.ok(match, `expected form-action in CSP: ${csp}`);
+    return match[1]!.trim().split(/\s+/);
+  };
+  const startWith = async (redirectUri: string, extra: Record<string, string> = {}) => {
+    const query = new URLSearchParams({
+      state: randomSecret(),
+      redirect_uri: redirectUri,
+      code_challenge: await digest(randomSecret()),
+      code_challenge_method: "S256",
+      ...extra,
+    });
+    const res = await h.fetch(`/v1/auth/google/start?${query}`, { redirect: "manual" });
+    assert.equal(res.status, 200, `expected choosePage for ${redirectUri}`);
+    await res.body?.cancel();
+    return formActionTokens(res);
+  };
+
+  // Cross-origin web callbacks (beta and org consoles) include both AFK and callback origins.
+  const betaTokens = await startWith(`${h.betaOrigin}/auth/callback`);
+  assert.deepEqual(betaTokens, ["'self'", "https://accounts.google.com", "https://afk.example.test", h.betaOrigin]);
+  const orgTokens = await startWith("https://org.relay.example/auth/callback");
+  assert.deepEqual(orgTokens, ["'self'", "https://accounts.google.com", "https://afk.example.test", "https://org.relay.example"]);
+
+  // Native custom scheme callback.
+  const appTokens = await startWith("monoid://auth/callback");
+  assert.deepEqual(appTokens, ["'self'", "https://accounts.google.com", "https://afk.example.test", "monoid:"]);
+
+  // CLI loopback callback.
+  const loopbackTokens = await startWith("http://127.0.0.1:32145/oauth/callback");
+  assert.deepEqual(loopbackTokens, ["'self'", "https://accounts.google.com", "https://afk.example.test", "http://127.0.0.1:32145"]);
+
+  // Same-origin callback is already covered by 'self' and must not duplicate PUBLIC_ORIGIN.
+  const sameOriginTokens = await startWith(`${h.origin}/auth/callback`);
+  assert.deepEqual(sameOriginTokens, ["'self'", "https://accounts.google.com", "https://afk.example.test"]);
+
+  // Device authorization flow has no external return redirect.
+  const devId = randomSecret();
+  const started = await h.fetch("/v1/auth/device", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ id: devId, code_challenge: await digest(randomSecret()), name: "CLI" }),
+  });
+  assert.equal(started.status, 200);
+  const devPage = await h.fetch(`/v1/auth/device/${devId}`);
+  assert.equal(devPage.status, 200);
+  await devPage.body?.cancel();
+  assert.deepEqual(formActionTokens(devPage), ["'self'", "https://accounts.google.com", "https://afk.example.test"]);
+
+  // Third-party identity client (identityPage branch) includes both AFK origin and custom scheme.
+  const identityTokens = await startWith("monoidlink://auth/callback", {
+    client_id: "monoid-link",
+    nonce: randomSecret(),
+  });
+  assert.deepEqual(identityTokens, ["'self'", "https://accounts.google.com", "https://afk.example.test", "monoidlink:"]);
+});

@@ -61,13 +61,6 @@ fn push_opt_bool(out : Array[(String, base_codec::Json)], k : String, v : Option
   }
 }
 
-fn push_opt_int(out : Array[(String, base_codec::Json)], k : String, v : Option[Int]) -> Unit {
-  match v {
-    Some(n) => out.push((k, base_codec::json_int(n)))
-    None => ()
-  }
-}
-
 fn push_opt_int64(out : Array[(String, base_codec::Json)], k : String, v : Option[Int64]) -> Unit {
   match v {
     Some(n) => out.push((k, base_codec::json_int64(n)))

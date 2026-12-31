@@ -447,7 +447,7 @@ fn RowsMemo::filed_pick(self : RowsMemo, db : sql::Sql, ask : FiledAsk, pg : Gro
 fn filed_stations_key(stations : Array[StationBrief]) -> String {
   let sb = StringBuilder::new()
   for i in 0..<stations.length() {
-    if i > 0 { sb.write_byte(b'\u{0}') }
+    if i > 0 { sb.write_byte(b'\x00') }
     sb.write_string(stations[i].address)
   }
   sb.to_string()

@@ -1696,10 +1696,24 @@ test "trusted devices: recheck pending, offline, expired, withdrawn and decided 
   for kind in ["rig", "phone", "vault"] {
     let r = trust_return(kind)
     let topic = fn(status : String) {
-      let row = settings::obj([("station", settings::str(if kind == "vault" { "st1" } else { r.station })), ("id", settings::str(r.request)), ("session", settings::str(r.chat.session)), ("status", settings::str(status))])
+      let row = if kind == "vault" {
+        settings::obj([
+          ("id", settings::str(r.request)), ("vault", settings::str("")), ("vaultName", settings::str("")),
+          ("item", settings::str("")), ("session", settings::str(r.chat.session)), ("chat", settings::str("")),
+          ("station", settings::str("st1")), ("mode", settings::str("")), ("reason", settings::str("")),
+          ("hosts", codec::Json::Array([])), ("at", codec::Json::Number(0.0, Option::None)),
+          ("status", settings::str(status)),
+        ])
+      } else {
+        settings::obj([("station", settings::str(r.station)), ("id", settings::str(r.request)), ("session", settings::str(r.chat.session)), ("status", settings::str(status))])
+      }
       let rows = codec::Json::Array(if status == "" { [] } else { [row] })
       if kind == "vault" {
-        return Some(settings::obj([("locked", codec::Json::True), ("canSign", codec::Json::True), ("setUp", codec::Json::True), ("requests", rows)]))
+        return Some(settings::obj([
+          ("available", codec::Json::True), ("locked", codec::Json::True), ("canSign", codec::Json::True),
+          ("setUp", codec::Json::True), ("vaults", codec::Json::Array([])), ("requests", rows),
+          ("refused", codec::Json::Array([])),
+        ]))
       }
       let data = settings::obj([(if kind == "phone" { "grants" } else { "requests" }, rows)])
       Some(if kind == "rig" { settings::obj([("rigs", codec::Json::Array([data]))]) } else { data })
@@ -1708,10 +1722,18 @@ test "trusted devices: recheck pending, offline, expired, withdrawn and decided 
     if !(request_state(r, topic("pending"), stations(false)) is .ReturnOffline) { panic(kind + " offline") }
     if kind == "vault" {
       if !(request_state(r, topic(""), stations(true)) is .ReturnMissing) { panic("vault not listed") }
-      for value in [
-        settings::obj([("setUp", codec::Json::False), ("canSign", codec::Json::True)]),
-        settings::obj([("setUp", codec::Json::True), ("canSign", codec::Json::False)]),
-      ] {
+      let base_v = fn(su : Bool, cs : Bool) -> codec::Json {
+        settings::obj([
+          ("available", codec::Json::True),
+          ("locked", codec::Json::False),
+          ("canSign", if cs { codec::Json::True } else { codec::Json::False }),
+          ("setUp", if su { codec::Json::True } else { codec::Json::False }),
+          ("vaults", codec::Json::Array([])),
+          ("requests", codec::Json::Array([])),
+          ("refused", codec::Json::Array([])),
+        ])
+      }
+      for value in [base_v(false, true), base_v(true, false)] {
         if !(request_state(r, Some(value), stations(false)) is .ReturnOffline) { panic("vault offline before setup") }
         if !(request_state(r, Some(value), stations(true)) is .ReturnChecking) { panic("vault not ready") }
       }

@@ -96,6 +96,7 @@ fn Plane::member_duplex_open(
     closed: false,
   }
   self.members.duplex.set(token, d)
+  self.inbox.busy.note_activity()
   let open_msg = MemberDuplexOpen::{
     kind: kind,
     viewer: viewer,

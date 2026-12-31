@@ -361,6 +361,8 @@ test "lcs: warm_roots_aborted retries unlocked with 0 wasted prewrite PUTs and e
     }
     base_ds(method, url, h, body)
   }, fn() {})
+  // Setup writes (incl. seal_prewrite) populated idx-cache; clear it so the injected 503 hits a cold remote P1 leaf GET.
+  w10j7_clear_idx_cache(rig_ds.root)
   live_ok(c_ds.delete_batch(rig_ds.db, q_ds, Map::new(), try_only=false))
   debug_assert(ds_503 == 1 && ds_locks == 1 && ds_pw_puts_while_503 >= 2,
     "del scan 503=" + ds_503.to_string() + " locks=" + ds_locks.to_string())

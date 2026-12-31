@@ -29,21 +29,6 @@ fn sj_strings(j : Option[base_codec::Json]) -> Array[String] {
   out
 }
 
-fn s_or_null(s : Option[String]) -> base_codec::Json {
-  match s {
-    Some(x) => base_codec::json_str(x)
-    None => base_codec::json_null()
-  }
-}
-
-fn s_arr(xs : Array[String]) -> base_codec::Json {
-  let out : Array[base_codec::Json] = []
-  for x in xs {
-    out.push(base_codec::json_str(x))
-  }
-  base_codec::json_arr(out)
-}
-
 /// A field as its page shows it (`VaultField`).
 pub fn vault_field_json(f : VaultField) -> base_codec::Json {
   base_codec::json_obj([
@@ -92,7 +77,7 @@ pub fn vault_use_row(lang : String, u : base_codec::Json, station : String, full
   }
   let (workspace, workspace_name) = workspace.unwrap_or(("", ""))
   core_bus::TypedVaultUse::{
-    at: core_bus::TypedVaultUseAt::{ full }, session: sj(u, "session").unwrap_or(""), station, chat_title: sj(u, "chatTitle").unwrap_or(""),
+    at: core_bus::TypedVaultUseAt::{ full }, session: sj_s(u, "session"), station, chat_title: sj(u, "chatTitle").unwrap_or(""),
     mode, command, denied: base_codec::json_get(u, "denied") is Some(base_codec::Json::Bool(true)), workspace, workspace_name, how_text,
   }
 }
@@ -118,10 +103,37 @@ pub fn vault_item_row(lang : String, i : base_codec::Json, plain : Option[base_c
   let shut : Array[core_bus::TypedVaultField] = []
   for f in w.shut { shut.push(core_bus::TypedVaultField::{ key: f.key, label: f.label, value: f.value }) }
   core_bus::TypedVaultItem::{
-    id: sj(i, "id").unwrap_or(""), name: opened_else("name"), kind: kind.unwrap_or(""), about, listed,
-    mine: listing is Some(l) && base_codec::json_get(l, "mine") is Some(base_codec::Json::Bool(true)),
+    id: sj_s(i, "id"), name: opened_else("name"), kind: kind.unwrap_or(""), about, listed,
+    mine: listing is Some(l) && sj_true(l, "mine").is_some(),
     env: env.unwrap_or(""), lasts: lasts.unwrap_or(""), modes: core_bus::Rows::of(modes), hosts: core_bus::Rows::of(hosts),
     kind_text: w.kind_text, agent_text: w.agent_text, line_text: w.line_text, how_text: w.how_text, lasts_text: w.lasts_text, shut: core_bus::Rows::of(shut),
+  }
+}
+
+fn sj_s(j : base_codec::Json, k : String) -> String { sj(j, k).unwrap_or("") }
+
+fn sj_ne(j : base_codec::Json, k : String) -> Option[String] {
+  if sj(j, k) is Some(x) && x != "" { Some(x) } else { None }
+}
+
+fn sj_opt_str(j : base_codec::Json, k : String) -> Option[Option[String]] {
+  match base_codec::json_get(j, k) {
+    None | Some(base_codec::Json::Null) => Some(None)
+    Some(base_codec::Json::Str(s)) => Some(Some(s))
+    _ => None
+  }
+}
+
+fn sj_opt_i64(j : base_codec::Json, k : String, u32 : Bool) -> Option[Option[Int64]] {
+  match base_codec::json_get(j, k) {
+    None => Some(None)
+    Some(base_codec::Json::Null) => if u32 { Some(None) } else { None }
+    Some(base_codec::Json::Num(n, _)) => if is_safe_integer(n) && (!u32 || (n >= 0.0 && n <= 4294967295.0)) {
+      Some(Some(n.to_int64()))
+    } else {
+      None
+    }
+    _ => None
   }
 }
 
@@ -136,30 +148,20 @@ pub fn vault_device_row(
   at : Int64,
   at_text : String,
   pending : Option[(String, String)],
-) -> base_codec::Json {
-  let out : Array[(String, base_codec::Json)] = [
-    ("device", base_codec::json_str(device)),
-    ("deviceText", base_codec::json_str(device_text)),
-    ("deviceCode", base_codec::json_str(device_code)),
-    ("ownerName", base_codec::json_str(owner_name)),
-  ]
-  if owner_email != "" {
-    out.push(("ownerEmail", base_codec::json_str(owner_email)))
+) -> core_bus::TypedVaultDeviceRow {
+  let (sub, box) = if pending is Some((s, b)) { (Some(s), Some(b)) } else { (None, None) }
+  core_bus::TypedVaultDeviceRow::{
+    device, sub, box, device_text, device_code, owner_name,
+    owner_email: if owner_email != "" { Some(owner_email) } else { None },
+    current, at, at_text,
   }
-  out.push(("current", base_codec::json_bool(current)))
-  out.push(("at", base_codec::json_int64(at)))
-  out.push(("atText", base_codec::json_str(at_text)))
-  match pending {
-    Some((sub, box_key)) => {
-      out.push(("sub", base_codec::json_str(sub)))
-      out.push(("box", base_codec::json_str(box_key)))
-    }
-    None => ()
-  }
-  base_codec::json_obj(out)
 }
 
-/// A request waiting on the person as the vaults' page lists it (`requestRow`).
+/// A request waiting on the person as the vaults' page lists it (`requestRow`), or `None` when it fails `VaultsView`.
+fn sj_true(j : base_codec::Json, k : String) -> Option[Bool] {
+  if base_codec::json_get(j, k) is Some(base_codec::Json::Bool(true)) { Some(true) } else { None }
+}
+
 pub fn vault_request_row(
   lang : String,
   r : base_codec::Json,
@@ -167,113 +169,80 @@ pub fn vault_request_row(
   vault_name : String,
   lasts : String,
   station : Option[String],
-) -> base_codec::Json {
-  let mode = match sj(r, "mode") {
-    Some(m) => m
-    None => ""
-  }
-  let hosts = sj_strings(base_codec::json_get(r, "hosts"))
-  let out : Array[(String, base_codec::Json)] = [
-    ("id", s_or_null(sj(r, "id"))),
-    ("vault", s_or_null(sj(r, "vault"))),
-    ("vaultName", base_codec::json_str(vault_name)),
-    ("item", s_or_null(sj(r, "item"))),
-    ("itemName", s_or_null(item_name)),
-    ("lasts", base_codec::json_str(lasts)),
-    ("session", s_or_null(sj(r, "session"))),
-    ("chat", s_or_null(sj(r, "chat"))),
-    ("station", s_or_null(station)),
-    ("mode", base_codec::json_str(mode)),
-    ("reason", s_or_null(sj(r, "reason"))),
-    ("command", s_or_null(sj(r, "command"))),
-    ("hosts", s_arr(hosts)),
-    ("at", match base_codec::json_get(r, "at") { Some(v) => v; None => base_codec::json_int(0) }),
-  ]
-  match base_codec::json_get(r, "timeout") {
-    Some(t) => {
-      match base_codec::json_get(t, "kind") { Some(k) => out.push(("timeoutKind", k)); None => () }
-      match base_codec::json_get(t, "seconds") { Some(s) => out.push(("timeoutSeconds", s)); None => () }
+) -> Option[core_bus::TypedVaultRequest] {
+  guard sj(r, "id") is Some(id) && sj(r, "vault") is Some(vault) && sj(r, "item") is Some(item) &&
+  sj(r, "session") is Some(session) && sj(r, "chat") is Some(chat) && sj(r, "reason") is Some(reason) &&
+  sj_opt_i64(r, "at", false) is Some(at_opt) else { return None }
+  let (timeout_kind, timeout_seconds) = match base_codec::json_get(r, "timeout") {
+    Some(t) => match (sj_opt_str(t, "kind"), sj_opt_i64(t, "seconds", true)) {
+      (Some(k), Some(s)) => (k, s)
+      _ => return None
     }
-    None => ()
+    None => (None, None)
   }
-  let describe = base_codec::json_get(r, "describe")
-  let save = base_codec::json_get(r, "save")
-  let how = if base_codec::json_get(r, "browse").is_some() {
-    ""
-  } else {
-    match describe {
-      Some(d) => {
-        let was = match base_codec::json_get(d, "was") { Some(w) => w; None => base_codec::json_obj([]) }
-        let was_name = match item_name { Some(n) => n; None => match sj(was, "name") { Some(x) => x; None => "" } }
-        vault_describe_text(lang, was_name, sj_or(d, "name"), sj_or(d, "about"), sj_or(was, "about"))
-      }
-      None =>
-      match save {
-        Some(s) => match sj(s, "about") {
-          Some(a) => if a != "" { vault_about_text(lang, a) } else { vault_how_text(lang, mode, hosts) }
-          None => vault_how_text(lang, mode, hosts)
-        }
-        None => vault_how_text(lang, mode, hosts)
-      }
-    }
-  }
-  out.push(("howText", base_codec::json_str(how)))
-  match save {
+  let save_j = base_codec::json_get(r, "save")
+  let save : Option[core_bus::TypedVaultSave] = match save_j {
     Some(s) => {
-      let sv : Array[(String, base_codec::Json)] = [("kind", s_or_null(sj(s, "kind")))]
-      for k in ["username", "filename"] {
-        match sj(s, k) { Some(x) => if x != "" { sv.push((k, base_codec::json_str(x))) }; None => () }
-      }
-      match base_codec::json_get(s, "typed") { Some(base_codec::Json::Bool(true)) => sv.push(("typed", base_codec::json_bool(true))); _ => () }
-      for k in ["oauth", "vaultName"] {
-        match sj(s, k) { Some(x) => if x != "" { sv.push((k, base_codec::json_str(x))) }; None => () }
-      }
-      match base_codec::json_get(s, "shared") { Some(base_codec::Json::Bool(true)) => sv.push(("shared", base_codec::json_bool(true))); _ => () }
-      out.push(("save", base_codec::json_obj(sv)))
+      guard sj(s, "kind") is Some(kind) else { return None }
+      Some(core_bus::TypedVaultSave::{
+        kind, username: sj_ne(s, "username"), filename: sj_ne(s, "filename"),
+        typed: sj_true(s, "typed"),
+        oauth: sj_ne(s, "oauth"), vault_name: sj_ne(s, "vaultName"),
+        shared: sj_true(s, "shared"),
+      })
     }
-    None => ()
+    None => None
   }
-  match describe {
+  let browse_j = base_codec::json_get(r, "browse")
+  let browse : Option[core_bus::TypedVaultBrowse] = match browse_j {
+    Some(base_codec::Json::Null) => None
+    Some(b) => {
+      guard b is base_codec::Json::Obj(_) && sj_opt_str(b, "workspace") is Some(workspace) &&
+      sj_opt_i64(b, "workspaces", true) is Some(workspaces) &&
+      sj_opt_i64(b, "items", true) is Some(items) else { return None }
+      Some(core_bus::TypedVaultBrowse::{ workspace, workspaces, items })
+    }
+    None => None
+  }
+  let cross : Option[core_bus::TypedVaultCross] = match base_codec::json_get(r, "cross") {
+    Some(base_codec::Json::Null) => None
+    Some(c) => {
+      guard sj(c, "workspace") is Some(workspace) &&
+      sj(c, "workspaceName") is Some(workspace_name) &&
+      sj(c, "vaultName") is Some(vault_name) else { return None }
+      Some(core_bus::TypedVaultCross::{ workspace, workspace_name, vault_name })
+    }
+    None => None
+  }
+  let mode = sj_s(r, "mode")
+  let hosts = sj_strings(base_codec::json_get(r, "hosts"))
+  let mut desc_was_name = ""
+  let describe = match base_codec::json_get(r, "describe") {
     Some(d) => {
-      let was = match base_codec::json_get(d, "was") { Some(w) => w; None => base_codec::json_obj([]) }
-      out.push(("describe", base_codec::json_obj([("name", base_codec::json_str(sj_or(d, "name"))), ("about", base_codec::json_str(sj_or(d, "about"))), ("wasAbout", base_codec::json_str(sj_or(was, "about")))])))
+      let was = base_codec::json_get(d, "was").unwrap_or(base_codec::json_obj([]))
+      desc_was_name = item_name.unwrap_or(sj_s(was, "name"))
+      Some(core_bus::TypedVaultDescribe::{ name: sj_s(d, "name"), about: sj_s(d, "about"), was_about: sj_s(was, "about") })
     }
-    None => ()
+    None => None
   }
-  if base_codec::json_get(r, "remove").is_some() {
-    out.push(("remove", base_codec::json_bool(true)))
+  let how_text = if browse_j.is_some() {
+    ""
+  } else if describe is Some(d) {
+    vault_describe_text(lang, desc_was_name, d.name, d.about, d.was_about)
+  } else if save_j is Some(s) && sj(s, "about") is Some(a) && a != "" {
+    vault_about_text(lang, a)
+  } else {
+    vault_how_text(lang, mode, hosts)
   }
-  match base_codec::json_get(r, "browse") { Some(b) => out.push(("browse", b)); None => () }
-  match base_codec::json_get(r, "cross") { Some(c) => out.push(("cross", c)); None => () }
-  // The station offers sharing its grant with the owner's other chats there (`vault.approve` with `mine`).
-  if mine_offered(r) {
-    out.push(("mine", base_codec::json_bool(true)))
-    if !(base_codec::json_get(r, "mine") is Some(base_codec::Json::Bool(true))) {
-      out.push(("mineAsk", base_codec::json_bool(true)))
-    }
-  }
-  base_codec::json_obj(out)
-}
-
-fn sj_or(j : base_codec::Json, k : String) -> String {
-  match sj(j, k) {
-    Some(s) => s
-    None => ""
-  }
-}
-
-/// The vaults' whole with its words at the settings' row put on (`statusWords`).
-pub fn vault_with_status(lang : String, fields : Array[(String, base_codec::Json)], vaults : Array[base_codec::Json], requests : Int) -> base_codec::Json {
-  let counts : Array[Option[Int]] = []
-  for v in vaults {
-    match base_codec::json_get(v, "items") {
-      Some(base_codec::Json::Num(n, _)) => counts.push(Some(n.to_int()))
-      _ => counts.push(None)
-    }
-  }
-  let (text, bad) = vault_status_words(lang, counts, requests)
-  let out = fields.copy()
-  base_codec::json_obj_set(out, "statusText", base_codec::json_str(text))
-  base_codec::json_obj_set(out, "statusBad", base_codec::json_bool(bad))
-  base_codec::json_obj(out)
+  let mine_on = mine_offered(r)
+  Some(core_bus::TypedVaultRequest::{
+    id, vault, vault_name, item, item_name, lasts: Some(lasts), session, chat, station, mode, reason,
+    timeout_kind, timeout_seconds, command: sj(r, "command"), hosts: core_bus::Rows::of(hosts),
+    at: at_opt.unwrap_or(0L), save, describe,
+    remove: if base_codec::json_get(r, "remove").is_some() { Some(true) } else { None },
+    browse, browse_workspaces: None, browse_items: None, cross, not_here: None, no_key: None,
+    mine: if mine_on { Some(true) } else { None },
+    mine_ask: if mine_on && sj_true(r, "mine").is_none() { Some(true) } else { None },
+    how_text,
+  })
 }

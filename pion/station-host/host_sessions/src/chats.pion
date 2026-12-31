@@ -218,7 +218,15 @@ fn create_chat_in_db(
     let preset_name = field(args,"preset").trim()
     let preset_opt = if preset_name != "" { find_preset(preset_name, optional(text_column(src,"ws"))) } else { None }
     if preset_name != "" && preset_opt.is_none() { return Err(reject("unknown preset: " + preset_name)) }
-    if preset_opt is Some(p) && preset_station_refusal(p,field(cloud,"station")) is Some(why) { return Err(reject(why)) }
+    if preset_opt is Some(p) {
+      let here_labels : Option[base_codec::Json] = match cfg {
+        Obj(_) => Some(prop(host_upkeep::station_scheduling_of(cfg), "labels"))
+        _ => None
+      }
+      if preset_station_refusal(p, field(cloud, "station"), target_labels?=here_labels) is Some(why) {
+        return Err(reject(why))
+      }
+    }
     let mut use_rt = sql_db::row_val(src,"runtime")
     let mut use_prof = sql_db::row_val(src,"profile")
     let mut use_model = sql_db::row_val(src,"model")
@@ -388,6 +396,14 @@ fn create_chat_in_db(
     name_opened_chat(t,key,thread,field(args,"title"))?
     set_created_chat_options(t,key,jtext(use_rt),args,model,cap,pinned,false)?
     keep_preset_accounts(t,key,preset_model)?
+    let explicit_single = match base_codec::json_get(args, "explicitStation") {
+      Some(Bool(b)) => b
+      _ => {
+        let s = field(args, "station").trim()
+        s != "" && station_common::ascii_lower(s) != "auto"
+      }
+    }
+    session_stations_write_in_tx(t,key,if explicit_single { session_stations_none() } else { session_stations_asked(args,preset_opt) })?
     let sub = opened_for_sub(t,session,opener_str,chat_starter(t,session,sql_db::row_val(src,"created_by"))?,preset_opt.unwrap_or(base_codec::json_null()))?
     if sub != "" {
       let _ = t.run("INSERT INTO session_creators(session_key,email_lower,sub) VALUES(?1,?2,?3)",[base_codec::json_str(key),base_codec::json_str(station_common::ascii_lower(opener_str.trim())),base_codec::json_str(sub)])?
@@ -1002,7 +1018,7 @@ fn new_chat_with_mkdir(t : sql_db::Db, data : String, title_text : String, creat
     title: optional(title_text.trim()), created_by: row_text(creator), model: row_text(model), effort: row_text(effort), ws: row_text(workspace),
   })?
   let seq = match t.first("SELECT COALESCE(MAX(id),0)+1 next FROM threads",[])? { Some(row) => row_id(row,"next")?; None => 1L }
-  let thread = station_store::open_thread_of(t,"CHAT",station_store::format_message_ts(now,seq),optional(title_text.trim()),row_text(creator),now,key)?
+  let thread = station_store::open_thread_of(t,"CHAT",handoff_connect_alloc_fresh_chat_ts_in_tx(t,now,seq)?,optional(title_text.trim()),row_text(creator),now,key)?
   let _ = station_store::join_thread(t,thread,key,station_store::STILLFAIL_CONNECT,now)?
   if !mkdir_fn(wd) { return Err(reject("could not create chat workspace")) }
   Ok((key,thread))

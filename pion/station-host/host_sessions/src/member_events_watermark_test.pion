@@ -125,7 +125,7 @@ fn member_watermark_routes_case(w : World) -> Unit {
         _ => panic("missing shared read")
       }
     }
-    ds_must(ev.submit_shared_job([], [], true, true), "baseline")
+    ds_must(match ev.submit_shared_job([], [], true, true) { LaneAccepted => true; _ => false }, "baseline")
     flush()
     let check = fn(s : Scope, method : String, path : String, body : String, event : String, view : Bool) -> Unit {
       let key = method + " " + path

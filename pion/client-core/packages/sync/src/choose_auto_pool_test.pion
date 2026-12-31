@@ -97,7 +97,7 @@ test "auto pool: an opt-in without an address counts, a task station never does"
   ch_must(core.choose_is_auto_mode(CH_WS, [tasks, yes], None), "opt-in")
   let preset = dk_parse("{\"autoStation\":true}")
   ch_must(core.choose_is_auto_mode(CH_WS, [], Some((preset, ""))), "preset auto")
-  ch_must(!core.choose_is_auto_mode(CH_WS, [yes], Some((preset, "")), kept="st1"), "fixed")
+  ch_must(core.choose_is_auto_mode(CH_WS, [yes], Some((preset, "")), kept="st1"), "whitelist label preset constrains off-list st1")
 }
 
 test "auto pool: a roster index follows its document and never grants permission" {

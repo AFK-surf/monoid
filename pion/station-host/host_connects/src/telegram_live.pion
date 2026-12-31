@@ -174,7 +174,7 @@ struct TgPendingPair {
   update_id : Int64
   user : String
   chat : String
-  ack : Channel[Bool]
+  ack : Channel[InboundAck]
 }
 
 struct TgRun {
@@ -191,7 +191,7 @@ struct TgRun {
 /// Sends a pairing event and waits for the actor's word. An unsettled one with the event sent is kept in `run` under its
 /// update, so it is read again from its `ack`.
 fn tg_pair_begin(run : TgRun, inbound : Channel[ConnectInboundEvent], ev : ConnectInboundEvent, update_id : Option[Int64], user : String, chat : String, stop : host_runtime::CancelToken, wait_ms : Int64) -> InboundWait {
-  let ack : Channel[Bool] = Channel::new(INBOUND_ACK_ROOM)
+  let ack : Channel[InboundAck] = Channel::new(INBOUND_ACK_ROOM)
   if !inbound_send_on(inbound, ev, ack) { return Unsettled }
   let got = inbound_wait_ack(ack, stop, wait_ms)
   match (got, update_id) {

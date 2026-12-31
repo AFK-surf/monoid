@@ -516,6 +516,10 @@ fn call_devices_or_connects_tool(
         } else {
           ("", "")
         }
+        let is_slack_write = is_slack && host_connects::is_slack_write_method(method_arg) && slack_ch != ""
+        if is_slack_write && (owner.failover.handoff_in_flight.contains(session) || handoff_out_is_switching(data, session)) {
+          return Some(Some(text_result("chat is moving; retry shortly", true)))
+        }
         let job = ConnectApiJob::{
           stop: stop,
           box: Some(owner.box),
@@ -543,6 +547,9 @@ fn call_devices_or_connects_tool(
           done: done,
         }
         if connect_pool.submit(Job::ConnectApi(job)) {
+          if is_slack_write {
+            owner.failover.slack_writes_in_flight.set(session, owner.failover.slack_writes_in_flight.get(session).unwrap_or(0) + 1)
+          }
           return Some(None)
         }
         text_result("connect outbound pool busy; retry shortly", true)

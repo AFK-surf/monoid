@@ -111,7 +111,7 @@ test "newchat fallback prewarm: choose_pool_spent folds remaining spent stations
 
 test "newchat fallback prewarm: binds_model non-auto station filter folds online rows" {
   let (c3b, d3b, t3b) = ns_open(8)
-  c3b.choose_put("ws:" + OPS_WS + ":last", Some(base_codec::json_str("st1")))
+  let _ = ch_ok(c3b, 91, "newChat.pick", "{\"scope\":\"" + OPS_WS + "\",\"station\":\"st1\"}")
   for i in 1..<9 {
     let is_codex = i == 1 || i == 8
     ce_send(c3b, pcs_address(i), "overview", capc_ov("p" + i.to_string(), if is_codex { "gpt-6-sol" } else { "claude-sonnet-5.5" }, if is_codex { "codex" } else { "claude" }))
