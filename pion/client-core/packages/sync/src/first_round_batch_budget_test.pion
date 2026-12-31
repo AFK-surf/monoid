@@ -1,0 +1,698 @@
+// Deterministic tests for the first-round (`!idle`) response byte budget and streaming hard-cap cut
+// (`FIRST_ROUND_BATCH_SOFT_BYTES` / `FIRST_ROUND_BATCH_HARD_BYTES`).
+
+import "base_codec"
+import "effect"
+import "present"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn frb_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("first_round_batch_budget_test: " + msg)
+  }
+}
+
+fn frb_pad(bytes : Int) -> String {
+  let sb = StringBuilder::new()
+  let block = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  let mut left = bytes
+  while left >= 64 {
+    sb.write_string(block)
+    left -= 64
+  }
+  if left > 0 {
+    sb.write_string(block.slice(0, left))
+  }
+  sb.to_string()
+}
+
+fn frb_session_key(idx : Int) -> String {
+  if idx < 10 { "sess-0" + idx.to_string() } else { "sess-" + idx.to_string() }
+}
+
+fn frb_session_key_from_path(path : String) -> String {
+  let rest = if path.starts_with("/sessions/") { path.slice(10, path.length()) } else { path }
+  let q = rest.index_of("?")
+  if q < 0 { rest } else { rest.slice(0, q) }
+}
+
+fn frb_session_line(key : String, pad : String) -> Bytes {
+  let obj = base_codec::json_obj([
+    ("status", base_codec::json_int(200)),
+    (
+      "body",
+      base_codec::json_obj([
+        ("key", base_codec::json_str(key)),
+        ("threads", base_codec::json_arr([])),
+        ("notes", base_codec::json_str(pad)),
+      ]),
+    ),
+  ])
+  (base_codec::json_stringify(obj) + "\n").to_bytes()
+}
+
+fn frb_request_paths(body : Bytes) -> Array[String] {
+  let out : Array[String] = []
+  let j = match base_codec::json_parse(bytes_to_str(body)) {
+    base_codec::JsonParseResult::Ok(v) => v
+    base_codec::JsonParseResult::Err(_) => panic("frb_request_paths: invalid batch JSON")
+  }
+  for item in shared_items(j, "gets") {
+    match item {
+      base_codec::Json::Str(p) => out.push(p)
+      _ => panic("frb_request_paths: expected string path")
+    }
+  }
+  out
+}
+
+fn frb_slice_bytes(src : Bytes, start : Int, len : Int) -> Bytes {
+  let end = if start + len < src.length() { start + len } else { src.length() }
+  let out = Bytes::new(end - start)
+  for i in start..<end {
+    out[i - start] = src[i]
+  }
+  out
+}
+
+/// Async chunk pump that yields via `effect::pause_k` between chunks so fiber interruption cancels
+/// the simulated stream just like `member_batch.pion:153-154` stops sending on a dropped reader.
+fn frb_pump_chunks(
+  chunks : Array[Bytes],
+  idx : Int,
+  bytes_sent : Array[Int64],
+  chunks_sent : Array[Int],
+  cancelled : Array[Bool],
+  on_piece : (Bytes) -> Unit,
+  k : (effect::Exit[Unit]) -> Unit,
+) -> Unit {
+  if idx >= chunks.length() {
+    k(effect::Exit::Succeeded(()))
+    return
+  }
+  let piece = chunks[idx]
+  chunks_sent[0] += 1
+  bytes_sent[0] = bytes_sent[0] + piece.length().to_int64()
+  on_piece(piece)
+  effect::pause_k(fn(ex : effect::Exit[Unit]) -> Unit {
+    match ex {
+      effect::Exit::Succeeded(_) => frb_pump_chunks(chunks, idx + 1, bytes_sent, chunks_sent, cancelled, on_piece, k)
+      _ => {
+        cancelled[0] = true
+        k(ex)
+      }
+    }
+  })
+}
+
+fn frb_seed_sessions(db : sql::Sql, st : String, count : Int) -> Unit {
+  for i in 0..<count {
+    mt_run(
+      db,
+      "INSERT INTO session(station, key, listed, ord, summary) VALUES (?, ?, 1, ?, '{}')",
+      params=[base_codec::json_str(st), base_codec::json_str(frb_session_key(i)), base_codec::json_int(i)],
+    )
+  }
+}
+
+fn frb_open_core(rt : effect::Runtime, name : String) -> (ClientCore, sqlite_shell::SqliteShell, sql::Sql) {
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, name)
+  let db = match store::open_account_db(sh.sh, name) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let core = ClientCore::new(OPS_WS, DL_ST, rt, db, core_offline_transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-" + name)
+  core.init_client_reporting(base_codec::json_obj([]))
+  let _ = dl_call(core, 1, "client.reports", "{\"on\":true}")
+  (core, sh, db)
+}
+
+fn frb_detail_count(db : sql::Sql, st : String, count : Int) -> Int {
+  let mut got = 0
+  for i in 0..<count {
+    if store::session_detail_exists(db, st, frb_session_key(i)) {
+      got += 1
+    }
+  }
+  got
+}
+
+fn frb_entry_count(db : sql::Sql, st : String, th : Int) -> Int {
+  let n = [0]
+  let _ = db.query_each(
+    "SELECT n FROM entry WHERE station = ? AND thread = ?",
+    [sql::SqlParam::Text(st), sql::SqlParam::Int(th)],
+    fn(_r : sql::SqlRow) -> Bool {
+      n[0] += 1
+      true
+    },
+  )
+  n[0]
+}
+
+fn frb_make_batch_streams(
+  batch_sizes : Array[Int],
+  batch_bytes : Array[Int64],
+  batch_chunks_sent : Array[Int],
+  batch_cancelled : Array[Bool],
+  line_fn : (String, Int) -> Bytes,
+  chunk_size : Int = 0,
+  media_type : String = BATCH_LINES,
+) -> StationStreams {
+  StationStreams::{
+    note_answering: None,
+    bulk_lanes: fn() -> Int { 1 },
+    read_k: fn(
+      m : String,
+      p : String,
+      _h : Array[(String, String)],
+      body : Bytes,
+      on_head : (Int, Array[(String, String)]) -> Unit,
+      on_piece : (Bytes) -> Unit,
+      k : (effect::Exit[Unit]) -> Unit,
+    ) -> Unit {
+      if m != "POST" || p != "/batch" {
+        on_head(404, [])
+        k(effect::Exit::Succeeded(()))
+        return
+      }
+      let paths = frb_request_paths(body)
+      let req_idx = batch_sizes.length()
+      batch_sizes.push(paths.length())
+      let sent_bytes : Array[Int64] = [0L]
+      let sent_chunks : Array[Int] = [0]
+      let cancelled : Array[Bool] = [false]
+      batch_bytes.push(0L)
+      batch_chunks_sent.push(0)
+      batch_cancelled.push(false)
+      let chunks : Array[Bytes] = []
+      if media_type == BATCH_LINES {
+        for path in paths {
+          let line = line_fn(path, req_idx)
+          if chunk_size <= 0 {
+            chunks.push(line)
+          } else {
+            let mut off = 0
+            while off < line.length() {
+              chunks.push(frb_slice_bytes(line, off, chunk_size))
+              off += chunk_size
+            }
+          }
+        }
+      } else {
+        let answers : Array[String] = []
+        for path in paths {
+          answers.push(bytes_to_str(line_fn(path, req_idx)))
+        }
+        let whole = ("{\"answers\":[" + answers.join(",") + "]}").to_bytes()
+        let step = if chunk_size <= 0 { whole.length() } else { chunk_size }
+        let mut off = 0
+        while off < whole.length() {
+          chunks.push(frb_slice_bytes(whole, off, step))
+          off += step
+        }
+      }
+      on_head(200, [("content-type", media_type)])
+      frb_pump_chunks(chunks, 0, sent_bytes, sent_chunks, cancelled, on_piece, fn(ex : effect::Exit[Unit]) -> Unit {
+        batch_bytes[req_idx] = sent_bytes[0]
+        batch_chunks_sent[req_idx] = sent_chunks[0]
+        batch_cancelled[req_idx] = cancelled[0]
+        k(ex)
+      })
+    },
+    duplex_k: None,
+    screen_k: None,
+  }
+}
+
+test "first_round_batch_budget: 20x150KB session Detail NDJSON cuts at hard cap and idle finishes all 20 losslessly" {
+  let rt = effect::Runtime::new()
+  let (core, sh, db) = frb_open_core(rt, "frb-20x150")
+  let pad = frb_pad(150 * 1024)
+  frb_seed_sessions(db, DL_ST, 20)
+  let batch_sizes : Array[Int] = []
+  let batch_bytes : Array[Int64] = []
+  let batch_chunks : Array[Int] = []
+  let batch_cancelled : Array[Bool] = []
+  let streams = frb_make_batch_streams(batch_sizes, batch_bytes, batch_chunks, batch_cancelled, fn(path : String, _req : Int) -> Bytes {
+    frb_session_line(frb_session_key_from_path(path), pad)
+  })
+  core.attach_station_transport(DL_ST, FileStation::new().transport(), workspace=OPS_WS, streams=Some(streams))
+  core.note_station_link(DL_ST, ConnectionState::Connected)
+  // Start out of view so we inspect the exact boundary between first round and idle before idle runs.
+  core.history_focus(base_codec::json_obj([("workspace", base_codec::json_str("other-ws"))]))
+  let link = core.history_link(DL_ST)
+  link.uncached_waiters = true
+  core.history_catching_from(DL_ST, false)
+  core.history_start(DL_ST)
+  core.history_tally(DL_ST)
+  let _ = rt.run_ready()
+  // Advance past any retry backoff to prove budget_cut never schedules a retry.
+  rt.advance(HISTORY_RETRY_MS * 10)
+  let _ = rt.run_ready()
+
+  frb_must(batch_sizes.length() == 1 && batch_sizes[0] == 20, "single first-round batch requested 20 sessions")
+  frb_must(batch_cancelled[0], "first-round batch stream was cancelled cleanly")
+  frb_must(batch_chunks[0] >= 4 && batch_chunks[0] <= 6, "stream stopped promptly at hard cap (<= 4 lines + 2-tick interrupt lag), got chunks=" + batch_chunks[0].to_string())
+  frb_must(
+    link.first_batch_bytes >= FIRST_ROUND_BATCH_HARD_BYTES && link.first_batch_bytes <= FIRST_ROUND_BATCH_HARD_BYTES + 160L * 1024L,
+    "first_batch_bytes within hard cap + 1 line: " + link.first_batch_bytes.to_string(),
+  )
+  frb_must(
+    batch_bytes[0] >= link.first_batch_bytes && batch_bytes[0] <= FIRST_ROUND_BATCH_HARD_BYTES + 3L * 160L * 1024L,
+    "wire bytes bounded before interrupt settled: " + batch_bytes[0].to_string(),
+  )
+  frb_must(link.batch_refused.is_none(), "budget_cut never sets batch_refused")
+  frb_must(link.first.length() == 0, "link.first cleared after budget_cut")
+  frb_must(link.queued == 0, "no leaked queued lane count")
+  frb_must(link.catching.is_none(), "catching closed cleanly")
+  frb_must(!link.uncached_waiters, "wake_uncached_chat_waiters fired")
+  frb_must(first_round_spans(core).length() == 1, "station.first_round span emitted once")
+  let applied_first = frb_detail_count(db, DL_ST, 20)
+  frb_must(applied_first == 4, "applied 4 sessions retained in DB, got " + applied_first.to_string())
+  for i in 0..<4 {
+    frb_must(link.asked.contains(history_session_path(frb_session_key(i))), "applied session stays asked: " + i.to_string())
+  }
+  for i in 4..<20 {
+    frb_must(!link.asked.contains(history_session_path(frb_session_key(i))), "unapplied session removed from asked: " + i.to_string())
+  }
+
+  // Bring workspace into view so idle phase rescans DB and catches up all remaining 16 sessions.
+  core.history_focus(base_codec::json_obj([("workspace", base_codec::json_str(OPS_WS))]))
+  rt.advance(0)
+  let _ = rt.run_ready()
+  rt.advance(0)
+  let _ = rt.run_ready()
+  frb_must(frb_detail_count(db, DL_ST, 20) == 20, "idle caught up all 20 sessions losslessly")
+  for i in 1..<batch_sizes.length() {
+    frb_must(batch_sizes[i] <= HISTORY_IDLE_BATCH, "idle batch respects HISTORY_IDLE_BATCH")
+  }
+  frb_must(link.batch_refused.is_none(), "batch_refused stays None after idle catch-up")
+  sh.dispose()
+}
+
+test "first_round_batch_budget: 64KiB sub-chunks crossing 512KiB cancel mid-line without data loss" {
+  let rt = effect::Runtime::new()
+  let (core, sh, db) = frb_open_core(rt, "frb-midline")
+  let pad = frb_pad(150 * 1024)
+  frb_seed_sessions(db, DL_ST, 20)
+  let batch_sizes : Array[Int] = []
+  let batch_bytes : Array[Int64] = []
+  let batch_chunks : Array[Int] = []
+  let batch_cancelled : Array[Bool] = []
+  let streams = frb_make_batch_streams(
+    batch_sizes,
+    batch_bytes,
+    batch_chunks,
+    batch_cancelled,
+    fn(path : String, _req : Int) -> Bytes { frb_session_line(frb_session_key_from_path(path), pad) },
+    chunk_size=64 * 1024,
+  )
+  core.attach_station_transport(DL_ST, FileStation::new().transport(), workspace=OPS_WS, streams=Some(streams))
+  core.note_station_link(DL_ST, ConnectionState::Connected)
+  core.history_focus(base_codec::json_obj([("workspace", base_codec::json_str("other-ws"))]))
+  let link = core.history_link(DL_ST)
+  core.history_catching_from(DL_ST, false)
+  core.history_start(DL_ST)
+  core.history_tally(DL_ST)
+  let _ = rt.run_ready()
+
+  frb_must(batch_cancelled[0], "mid-line stream cancelled")
+  frb_must(
+    link.first_batch_bytes >= FIRST_ROUND_BATCH_HARD_BYTES && link.first_batch_bytes <= FIRST_ROUND_BATCH_HARD_BYTES + 64L * 1024L,
+    "mid-line first_batch_bytes within hard cap + 1 chunk: " + link.first_batch_bytes.to_string(),
+  )
+  frb_must(
+    batch_bytes[0] >= link.first_batch_bytes && batch_bytes[0] <= FIRST_ROUND_BATCH_HARD_BYTES + 3L * 64L * 1024L,
+    "mid-line wire bytes bounded before interrupt settled: " + batch_bytes[0].to_string(),
+  )
+  frb_must(frb_detail_count(db, DL_ST, 20) == 3, "3 complete lines kept before mid-line cut")
+  frb_must(!link.asked.contains(history_session_path(frb_session_key(3))), "cut line 4 removed from asked")
+  frb_must(link.batch_refused.is_none() && link.catching.is_none(), "clean state after mid-line cut")
+
+  core.history_focus(base_codec::json_obj([("workspace", base_codec::json_str(OPS_WS))]))
+  rt.advance(0)
+  let _ = rt.run_ready()
+  rt.advance(0)
+  let _ = rt.run_ready()
+  frb_must(frb_detail_count(db, DL_ST, 20) == 20, "idle finished all 20 after mid-line cut")
+  sh.dispose()
+}
+
+test "first_round_batch_budget: multi-page After past 256KiB soft cap stops !idle and survives set_all" {
+  let rt = effect::Runtime::new()
+  let (core, sh, db) = frb_open_core(rt, "frb-after-soft")
+  let big_pad = frb_pad(5400)
+  mt_run(
+    db,
+    "INSERT INTO thread(station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES (?, 1, 1, 200, 0, 1, 100, 100, 'chat', 's1', '{}')",
+    params=[base_codec::json_str(DL_ST)],
+  )
+  let batch_sizes : Array[Int] = []
+  let batch_bytes : Array[Int64] = []
+  let batch_chunks : Array[Int] = []
+  let batch_cancelled : Array[Bool] = []
+  let all_paths : Array[String] = []
+  let streams = frb_make_batch_streams(batch_sizes, batch_bytes, batch_chunks, batch_cancelled, fn(path : String, req : Int) -> Bytes {
+    all_paths.push(path)
+    let start = if path.contains("after=150") {
+      151
+    } else if path.contains("after=100") {
+      101
+    } else if path.contains("after=50") {
+      51
+    } else {
+      1
+    }
+    let text_pad = if req == 0 { big_pad } else { "ok" }
+    let entries : Array[String] = []
+    for n in start..<(start + 50) {
+      entries.push("{\"thread\":1,\"n\":" + n.to_string() + ",\"text\":\"" + text_pad + "\"}")
+    }
+    ("{\"status\":200,\"body\":{\"last\":200,\"entries\":[" + entries.join(",") + "]}}\n").to_bytes()
+  })
+  core.attach_station_transport(DL_ST, FileStation::new().transport(), workspace=OPS_WS, streams=Some(streams))
+  core.note_station_link(DL_ST, ConnectionState::Connected)
+  core.history_focus(base_codec::json_obj([("workspace", base_codec::json_str("other-ws"))]))
+  let link = core.history_link(DL_ST)
+  core.history_catching_from(DL_ST, false)
+  core.history_start(DL_ST)
+  core.history_tally(DL_ST)
+  let _ = rt.run_ready()
+
+  frb_must(batch_sizes.length() == 1, "soft cap stopped !idle before dispatching After(50)")
+  frb_must(
+    link.first_batch_bytes >= FIRST_ROUND_BATCH_SOFT_BYTES && link.first_batch_bytes < FIRST_ROUND_BATCH_HARD_BYTES,
+    "soft cap crossed below hard cap: " + link.first_batch_bytes.to_string(),
+  )
+  frb_must(!batch_cancelled[0], "soft cap does not abort streaming line already under hard cap")
+  frb_must(!link.asked.contains("/threads/1/entries?after=50&limit=50"), "After(50) not marked asked")
+  frb_must(link.first.length() == 0 && link.rest.length() == 0 && link.rest_owed && link.catching.is_none(), "clean handoff to rest without relying on link.rest.push")
+  frb_must(frb_entry_count(db, DL_ST, 1) == 50, "first 50 entries persisted")
+  frb_must(first_round_spans(core).length() == 1, "station.first_round emitted")
+
+  // Bring into view; history_idle_slice runs link.rest.set_all(cur.reads) and must still recover After(50..150).
+  core.history_focus(base_codec::json_obj([("workspace", base_codec::json_str(OPS_WS))]))
+  rt.advance(0)
+  let _ = rt.run_ready()
+  rt.advance(0)
+  let _ = rt.run_ready()
+  frb_must(frb_entry_count(db, DL_ST, 1) == 200, "idle recovered all 200 entries across After pages, got " + frb_entry_count(db, DL_ST, 1).to_string())
+  frb_must(
+    all_paths.contains("/threads/1/entries?after=50&limit=50") &&
+    all_paths.contains("/threads/1/entries?after=100&limit=50") &&
+    all_paths.contains("/threads/1/entries?after=150&limit=50"),
+    "all After continuations fetched in idle",
+  )
+  sh.dispose()
+}
+
+test "first_round_batch_budget: batch 1 over soft cap blocks batch 2 on !idle and idle finishes remaining" {
+  let rt = effect::Runtime::new()
+  let (core, sh, db) = frb_open_core(rt, "frb-second-batch")
+  let pad = frb_pad(7000)
+  // Seed 45 unread listed threads (PRIORITY_SESSIONS caps sessions at 20, while unread threads exceed HISTORY_BATCH=40).
+  for id in 1..=45 {
+    mt_run(
+      db,
+      "INSERT INTO thread(station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES (?, ?, 1, 1, 0, 1, ?, ?, 'chat', 's1', '{}')",
+      params=[base_codec::json_str(DL_ST), base_codec::json_int(id), base_codec::json_int64(id.to_int64()), base_codec::json_int64(id.to_int64())],
+    )
+  }
+  let batch_sizes : Array[Int] = []
+  let batch_bytes : Array[Int64] = []
+  let batch_chunks : Array[Int] = []
+  let batch_cancelled : Array[Bool] = []
+  let streams = frb_make_batch_streams(batch_sizes, batch_bytes, batch_chunks, batch_cancelled, fn(path : String, _req : Int) -> Bytes {
+    let id = path.split("/")[2]
+    ("{\"status\":200,\"body\":{\"last\":1,\"entries\":[{\"thread\":" + id + ",\"n\":1,\"text\":\"" + pad + "\"}]}}\n").to_bytes()
+  })
+  core.attach_station_transport(DL_ST, FileStation::new().transport(), workspace=OPS_WS, streams=Some(streams))
+  core.note_station_link(DL_ST, ConnectionState::Connected)
+  core.history_focus(base_codec::json_obj([("workspace", base_codec::json_str("other-ws"))]))
+  let link = core.history_link(DL_ST)
+  core.history_catching_from(DL_ST, false)
+  core.history_start(DL_ST)
+  core.history_tally(DL_ST)
+  let _ = rt.run_ready()
+
+  frb_must(batch_sizes.length() == 1 && batch_sizes[0] == HISTORY_BATCH, "only batch 1 dispatched on !idle, got count=" + batch_sizes.length().to_string())
+  frb_must(link.first_batch_bytes >= FIRST_ROUND_BATCH_SOFT_BYTES && link.first_batch_bytes < FIRST_ROUND_BATCH_HARD_BYTES, "batch 1 crossed soft cap: " + link.first_batch_bytes.to_string())
+  frb_must(link.first.length() == 0 && link.catching.is_none(), "remaining 5 cleared from link.first")
+  let mut deferred_unasked = 0
+  for id in 1..=45 {
+    if !link.asked.contains("/threads/" + id.to_string() + "/entries?limit=50") {
+      deferred_unasked += 1
+    }
+  }
+  frb_must(deferred_unasked == 5, "5 deferred threads removed from asked, got " + deferred_unasked.to_string())
+  core.history_focus(base_codec::json_obj([("workspace", base_codec::json_str(OPS_WS))]))
+  rt.advance(0)
+  let _ = rt.run_ready()
+  rt.advance(0)
+  let _ = rt.run_ready()
+  let mut got = 0
+  for id in 1..=45 {
+    if frb_entry_count(db, DL_ST, id) == 1 { got += 1 }
+  }
+  frb_must(got == 45, "idle caught up remaining 5 threads, got " + got.to_string())
+  sh.dispose()
+}
+
+test "first_round_batch_budget: reconnect and sweep reset bytes, small station unchanged, open chat unblocked" {
+  let rt = effect::Runtime::new()
+  let (core, sh, db) = frb_open_core(rt, "frb-reset-small")
+  for id in 1..=3 {
+    mt_run(
+      db,
+      "INSERT INTO thread(station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES (?, ?, 1, 1, 0, 1, ?, ?, 'chat', 's1', '{}')",
+      params=[base_codec::json_str(DL_ST), base_codec::json_int(id), base_codec::json_int64(id.to_int64()), base_codec::json_int64(id.to_int64())],
+    )
+  }
+  frb_seed_sessions(db, DL_ST, 3)
+  let on_demand_paths : Array[String] = []
+  let tr = StationTransport::{
+    request_k: fn(m : String, p : String, _h : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      on_demand_paths.push(m + " " + p)
+      let key = frb_session_key_from_path(p)
+      let body = "{\"key\":\"" + key + "\",\"threads\":[]}"
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: body.to_bytes() }))
+    },
+    stream_k: fn(_, _, _, k) -> Unit { k(effect::Exit::Succeeded(())) },
+  }
+  let batch_sizes : Array[Int] = []
+  let batch_bytes : Array[Int64] = []
+  let batch_chunks : Array[Int] = []
+  let batch_cancelled : Array[Bool] = []
+  let first_order : Array[String] = []
+  let streams = frb_make_batch_streams(batch_sizes, batch_bytes, batch_chunks, batch_cancelled, fn(path : String, _req : Int) -> Bytes {
+    first_order.push(path)
+    if path.starts_with("/threads/") {
+      let id = path.split("/")[2]
+      ("{\"status\":200,\"body\":{\"last\":1,\"entries\":[{\"thread\":" + id + ",\"n\":1,\"text\":\"hi\"}]}}\n").to_bytes()
+    } else {
+      frb_session_line(frb_session_key_from_path(path), "small")
+    }
+  })
+  core.attach_station_transport(DL_ST, tr, workspace=OPS_WS, streams=Some(streams))
+  core.note_station_link(DL_ST, ConnectionState::Connected)
+  let link = core.history_link(DL_ST)
+  // Simulate a prior saturated sweep, then verify on-demand session read is unaffected.
+  link.first_batch_bytes = FIRST_ROUND_BATCH_HARD_BYTES + 100L
+  mt_run(
+    db,
+    "INSERT INTO session(station, key, listed, ord, summary) VALUES (?, 'open-sess', 0, 99, '{}')",
+    params=[base_codec::json_str(DL_ST)],
+  )
+  core.session_detail_read(DL_ST, "open-sess")
+  let _ = rt.run_ready()
+  frb_must(on_demand_paths == ["GET /sessions/open-sess?turns=0&jobs=now"], "open chat read not blocked by budget")
+  frb_must(store::session_detail_exists(db, DL_ST, "open-sess"), "open chat detail stored")
+
+  // Reconnect resets first_batch_bytes to 0.
+  core.history_catching_from(DL_ST, true)
+  frb_must(link.first_batch_bytes == 0L, "history_catching_from resets first_batch_bytes")
+
+  // New sweep also resets first_batch_bytes and small station completes in one !idle batch with Detail last.
+  link.first_batch_bytes = FIRST_ROUND_BATCH_HARD_BYTES + 50L
+  core.history_start(DL_ST)
+  frb_must(link.first_batch_bytes == 0L, "history_start resets first_batch_bytes")
+  core.history_tally(DL_ST)
+  let _ = rt.run_ready()
+  frb_must(batch_sizes.length() == 1 && batch_sizes[0] == 6, "small station runs in 1 !idle batch, got len=" + batch_sizes.length().to_string() + " order=" + first_order.join("|"))
+  frb_must(link.first_batch_bytes < FIRST_ROUND_BATCH_SOFT_BYTES, "small station stays under soft cap")
+  frb_must(
+    first_order[0].starts_with("/threads/") &&
+    first_order[1].starts_with("/threads/") &&
+    first_order[2].starts_with("/threads/") &&
+    first_order[3].starts_with("/sessions/") &&
+    first_order[4].starts_with("/sessions/") &&
+    first_order[5].starts_with("/sessions/"),
+    "default HistoryRead::Detail order preserved: " + first_order.join("|"),
+  )
+  frb_must(frb_detail_count(db, DL_ST, 3) == 3, "all 3 small sessions stored")
+  sh.dispose()
+}
+
+test "first_round_batch_budget: legacy history_each enforces soft cap and clears each_details" {
+  let rt = effect::Runtime::new()
+  let (core, sh, db) = frb_open_core(rt, "frb-legacy-each")
+  let pad = frb_pad(100 * 1024)
+  frb_seed_sessions(db, DL_ST, 4)
+  let get_paths : Array[String] = []
+  let tr = StationTransport::{
+    request_k: fn(m : String, p : String, _h : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "POST" && p == "/batch" {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{\"error\":\"no route POST\"}".to_bytes() }))
+        return
+      }
+      get_paths.push(p)
+      let key = frb_session_key_from_path(p)
+      let body = "{\"key\":\"" + key + "\",\"threads\":[],\"notes\":\"" + pad + "\"}"
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: body.to_bytes() }))
+    },
+    stream_k: fn(_, _, _, k) -> Unit { k(effect::Exit::Succeeded(())) },
+  }
+  core.attach_station_transport(DL_ST, tr, workspace=OPS_WS)
+  core.note_station_link(DL_ST, ConnectionState::Connected)
+  core.history_focus(base_codec::json_obj([("workspace", base_codec::json_str("other-ws"))]))
+  let link = core.history_link(DL_ST)
+  core.history_catching_from(DL_ST, false)
+  core.history_start(DL_ST)
+  core.history_tally(DL_ST)
+  let _ = rt.run_ready()
+
+  frb_must(link.batch_refused.is_some(), "legacy station fell back after 404 no route")
+  frb_must(get_paths.length() == 3, "legacy !idle stopped after 3x100KB (~300KB >= 256KiB), got " + get_paths.length().to_string())
+  frb_must(link.first_batch_bytes >= FIRST_ROUND_BATCH_SOFT_BYTES, "legacy path accumulated response bytes")
+  frb_must(link.each_details.length() == 0 && link.first.length() == 0, "legacy queues cleared on soft cap")
+  frb_must(!link.asked.contains(history_session_path(frb_session_key(3))), "deferred legacy session removed from asked")
+  frb_must(link.catching.is_none(), "legacy catching closed")
+
+  core.history_focus(base_codec::json_obj([("workspace", base_codec::json_str(OPS_WS))]))
+  rt.advance(0)
+  let _ = rt.run_ready()
+  rt.advance(0)
+  let _ = rt.run_ready()
+  frb_must(frb_detail_count(db, DL_ST, 4) == 4, "legacy idle GET caught up remaining session, got " + frb_detail_count(db, DL_ST, 4).to_string())
+  sh.dispose()
+}
+
+test "first_round_batch_budget: non-streaming 200 JSON over hard cap cuts cleanly and idle recovers" {
+  let rt = effect::Runtime::new()
+  let (core, sh, db) = frb_open_core(rt, "frb-whole-json")
+  let pad = frb_pad(100 * 1024)
+  frb_seed_sessions(db, DL_ST, 10)
+  let batch_sizes : Array[Int] = []
+  let batch_bytes : Array[Int64] = []
+  let batch_chunks : Array[Int] = []
+  let batch_cancelled : Array[Bool] = []
+  let streams = frb_make_batch_streams(
+    batch_sizes,
+    batch_bytes,
+    batch_chunks,
+    batch_cancelled,
+    fn(path : String, _req : Int) -> Bytes {
+      let key = frb_session_key_from_path(path)
+      let body = "{\"status\":200,\"body\":{\"key\":\"" + key + "\",\"threads\":[],\"notes\":\"" + pad + "\"}}"
+      body.to_bytes()
+    },
+    chunk_size=128 * 1024,
+    media_type="application/json",
+  )
+  core.attach_station_transport(DL_ST, FileStation::new().transport(), workspace=OPS_WS, streams=Some(streams))
+  core.note_station_link(DL_ST, ConnectionState::Connected)
+  core.history_focus(base_codec::json_obj([("workspace", base_codec::json_str("other-ws"))]))
+  let link = core.history_link(DL_ST)
+  core.history_catching_from(DL_ST, false)
+  core.history_start(DL_ST)
+  core.history_tally(DL_ST)
+  let _ = rt.run_ready()
+
+  frb_must(batch_sizes.length() == 1 && batch_cancelled[0], "non-streaming 200 JSON cancelled at hard cap, sizes=" + batch_sizes.length().to_string() + " cancelled=" + batch_cancelled[0].to_string() + " chunks=" + batch_chunks[0].to_string())
+  frb_must(link.batch_refused.is_none() && link.catching.is_none(), "no bad batch or batch_refused")
+  frb_must(frb_detail_count(db, DL_ST, 10) == 0, "no partial JSON applied")
+  for i in 0..<10 {
+    frb_must(!link.asked.contains(history_session_path(frb_session_key(i))), "all unapplied sessions removed from asked")
+  }
+  core.history_focus(base_codec::json_obj([("workspace", base_codec::json_str(OPS_WS))]))
+  rt.advance(0)
+  let _ = rt.run_ready()
+  rt.advance(0)
+  let _ = rt.run_ready()
+  frb_must(frb_detail_count(db, DL_ST, 10) == 10, "idle recovered all 10 non-streaming sessions")
+  sh.dispose()
+}
+
+test "first_round_batch_budget: single giant NDJSON chunk stops applying at hard cap line boundary" {
+  let rt = effect::Runtime::new()
+  let (core, sh, db) = frb_open_core(rt, "frb-single-chunk")
+  let pad = frb_pad(150 * 1024)
+  frb_seed_sessions(db, DL_ST, 20)
+  let batch_sizes : Array[Int] = []
+  let batch_bytes : Array[Int64] = []
+  let batch_chunks : Array[Int] = []
+  let batch_cancelled : Array[Bool] = []
+  let streams = StationStreams::{
+    note_answering: None,
+    bulk_lanes: fn() -> Int { 1 },
+    read_k: fn(
+      m : String,
+      p : String,
+      _h : Array[(String, String)],
+      body : Bytes,
+      on_head : (Int, Array[(String, String)]) -> Unit,
+      on_piece : (Bytes) -> Unit,
+      k : (effect::Exit[Unit]) -> Unit,
+    ) -> Unit {
+      if m != "POST" || p != "/batch" {
+        on_head(404, [])
+        k(effect::Exit::Succeeded(()))
+        return
+      }
+      let paths = frb_request_paths(body)
+      let req_idx = batch_sizes.length()
+      batch_sizes.push(paths.length())
+      let sb = StringBuilder::new()
+      for path in paths {
+        sb.write_string(bytes_to_str(frb_session_line(frb_session_key_from_path(path), pad)))
+      }
+      let whole = sb.to_string().to_bytes()
+      batch_bytes.push(whole.length().to_int64())
+      batch_chunks.push(1)
+      batch_cancelled.push(false)
+      on_head(200, [("content-type", BATCH_LINES)])
+      on_piece(whole)
+      let _ = req_idx
+      k(effect::Exit::Succeeded(()))
+    },
+    duplex_k: None,
+    screen_k: None,
+  }
+  core.attach_station_transport(DL_ST, FileStation::new().transport(), workspace=OPS_WS, streams=Some(streams))
+  core.note_station_link(DL_ST, ConnectionState::Connected)
+  core.history_focus(base_codec::json_obj([("workspace", base_codec::json_str("other-ws"))]))
+  let link = core.history_link(DL_ST)
+  core.history_catching_from(DL_ST, false)
+  core.history_start(DL_ST)
+  core.history_tally(DL_ST)
+  let _ = rt.run_ready()
+
+  frb_must(batch_sizes.length() == 1, "only 1 first-round batch")
+  frb_must(frb_detail_count(db, DL_ST, 20) == 4, "stopped applying at 4 lines inside single 3MB chunk, got " + frb_detail_count(db, DL_ST, 20).to_string())
+  frb_must(link.batch_refused.is_none() && link.catching.is_none(), "clean state after single-chunk cut")
+  for i in 4..<20 {
+    frb_must(!link.asked.contains(history_session_path(frb_session_key(i))), "unapplied session removed from asked")
+  }
+  core.history_focus(base_codec::json_obj([("workspace", base_codec::json_str(OPS_WS))]))
+  rt.advance(0)
+  let _ = rt.run_ready()
+  rt.advance(0)
+  let _ = rt.run_ready()
+  frb_must(frb_detail_count(db, DL_ST, 20) == 20, "idle recovered all 20 after single-chunk cut")
+  sh.dispose()
+}

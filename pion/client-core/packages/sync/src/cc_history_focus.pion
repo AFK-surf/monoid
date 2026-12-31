@@ -807,3 +807,150 @@ fn history_is_backward_backfill(read : HistoryRead) -> Bool {
     _ => false
   }
 }
+
+/// First-round (`!idle`) response byte budget calibrated from Android `0.1.20112` 6h telemetry
+/// (07:05Z pack: `station.first_round` batch=2.52MB / 0.50MB, non-batch baseline 0.87-1.05MB;
+/// sync/AGENTS.md requires measured budgets). Small stations under 256 KiB keep identical first-round
+/// behavior; 512 KiB cuts an oversized single batch stream mid-flight so the station stops sending
+/// and idle catches up cleanly from DB.
+pub let FIRST_ROUND_BATCH_SOFT_BYTES : Int64 = 262144L
+pub let FIRST_ROUND_BATCH_HARD_BYTES : Int64 = 524288L
+
+fn history_first_soft_exceeded(link : HistoryLink, extra : Int64 = 0L) -> Bool {
+  link.first_batch_bytes + extra >= FIRST_ROUND_BATCH_SOFT_BYTES
+}
+
+fn history_first_hard_exceeded(link : HistoryLink, extra : Int64 = 0L) -> Bool {
+  link.first_batch_bytes + extra >= FIRST_ROUND_BATCH_HARD_BYTES
+}
+
+fn ClientCore::history_record_first_bytes(self : ClientCore, link : HistoryLink, bytes : Int64) -> Unit {
+  let _ = self
+  if bytes > 0L {
+    link.first_batch_bytes = link.first_batch_bytes + bytes
+  }
+}
+
+/// Remove unapplied batch items and remaining `link.first` items from `link.asked`, clear `link.first`,
+/// and hand off to `history_rest` so `history_idle_slice` rescans DB naturally (never relying on
+/// `link.rest.push`, which `history_idle_slice` overwrites via `link.rest.set_all`).
+fn ClientCore::history_defer_first_rest(
+  self : ClientCore,
+  st : String,
+  link : HistoryLink,
+  sweep : Int,
+  unapplied : Array[HistoryRead] = [],
+  from : Int = 0,
+) -> Unit {
+  let dropped_unapplied = from < unapplied.length()
+  for i in from..<unapplied.length() {
+    link.asked.remove(unapplied[i].path())
+  }
+  let had_first = link.first.length() > 0
+  while link.first.length() > 0 {
+    let r = link.first.shift()
+    link.asked.remove(r.path())
+  }
+  if !link.rest_owed && (dropped_unapplied || had_first) {
+    link.rest_owed = true
+    link.rest_cursor[0] = None
+  }
+  self.history_rest(st, sweep)
+}
+
+/// Legacy pre-batch soft-budget handoff: clear both `each_details` and `link.first` out of `link.asked`.
+fn ClientCore::history_each_soft_defer(self : ClientCore, st : String, link : HistoryLink, sweep : Int) -> Bool {
+  if link.first_done == sweep || !history_first_soft_exceeded(link) {
+    return false
+  }
+  let drained = link.each_details.take_all()
+  self.history_defer_first_rest(st, link, sweep, unapplied=drained, from=0)
+  true
+}
+
+/// A station's reads still to ask, in order (`Link`'s `history`, `idleHistory`): taken from its head and put back
+/// before it in O(1) a read (a head index over an array, compacted as it is used up), never copied whole for each.
+struct HistQueue {
+  mut items : Array[HistoryRead]
+  mut head : Int
+}
+
+fn HistQueue::new() -> HistQueue {
+  HistQueue::{ items: [], head: 0 }
+}
+
+fn HistQueue::length(self : HistQueue) -> Int {
+  self.items.length() - self.head
+}
+
+fn HistQueue::push(self : HistQueue, r : HistoryRead) -> Unit {
+  self.items.push(r)
+}
+
+fn HistQueue::clear(self : HistQueue) -> Unit {
+  self.items = []
+  self.head = 0
+}
+
+/// `reads` in place of all of it.
+fn HistQueue::set_all(self : HistQueue, reads : Array[HistoryRead]) -> Unit {
+  self.items = reads
+  self.head = 0
+}
+
+/// The first taken off it (one there: `length() > 0`). The reads taken off stay held in `items` below `head` only
+/// until they are as many as what is left (and at least 64): then what is left is moved to an array of its own, so a
+/// queue that is never emptied (a read put on as one is taken) holds what it has, not all it ever held, at O(1) a
+/// read.
+fn HistQueue::shift(self : HistQueue) -> HistoryRead {
+  let first = self.items[self.head]
+  self.head += 1
+  if self.head == self.items.length() {
+    self.items = []
+    self.head = 0
+  } else if self.head >= 64 && self.head * 2 >= self.items.length() {
+    let rest : Array[HistoryRead] = []
+    for i in self.head..<self.items.length() {
+      rest.push(self.items[i])
+    }
+    self.items = rest
+    self.head = 0
+  }
+  first
+}
+
+/// `reads` put back before what is left, in their order: into the room taken off its head where they fit (a batch put
+/// back is one just taken), else what is left copied once.
+fn HistQueue::put_front(self : HistQueue, reads : Array[HistoryRead]) -> Unit {
+  let n = reads.length()
+  if n == 0 {
+    return
+  }
+  if n <= self.head {
+    self.head -= n
+    for i in 0..<n {
+      self.items[self.head + i] = reads[i]
+    }
+    return
+  }
+  let out : Array[HistoryRead] = []
+  for r in reads {
+    out.push(r)
+  }
+  for i in self.head..<self.items.length() {
+    out.push(self.items[i])
+  }
+  self.items = out
+  self.head = 0
+}
+
+/// All of it taken, in order.
+fn HistQueue::take_all(self : HistQueue) -> Array[HistoryRead] {
+  let out : Array[HistoryRead] = []
+  for i in self.head..<self.items.length() {
+    out.push(self.items[i])
+  }
+  self.items = []
+  self.head = 0
+  out
+}
