@@ -219,7 +219,7 @@ pub enum HandoverPage {
 }
 
 fn handover_signed_out(src : Source) -> Bool {
-  match local_accounts(src.topic("accounts", ordered_none()).get().value) {
+  match local_accounts(accounts_view_of(src.topic("accounts", ordered_none()).get().value)) {
     Some((0, _)) => true
     _ => false
   }
@@ -314,12 +314,12 @@ pub fn handover_sign_out(src : Source, done : () -> Unit) -> Unit {
 }
 
 fn handover_first_account(src : Source) -> String {
-  match src.topic("accounts", ordered_none()).get().value {
-    Some(codec::Json::Array(list)) => {
-      for a in list { if settings::text(Some(a), "sub") != "local" { return settings::text(Some(a), "sub") } }
+  match accounts_view_of(src.topic("accounts", ordered_none()).get().value) {
+    Some(list) => {
+      for a in list.items { if a.sub != "local" { return a.sub } }
       ""
     }
-    _ => ""
+    None => ""
   }
 }
 

@@ -442,8 +442,8 @@ fn main() -> Unit {
 /// matches `sfapp`'s `SignedOut | SignedIn` (`accounts` hydrated as a JSON array with no core `fatal`),
 /// excluding `Starting` (async worker still booting) and `Failed` (`mbc_start` or async worker reported fatal).
 fn is_boot_ready(accounts_value : Option[codec::Json], fatal : Option[String]) -> Bool {
-  match (accounts_value, fatal) {
-    (Some(Array(_)), None) => true
+  match (sfbase::accounts_view_of(accounts_value), fatal) {
+    (Some(_), None) => true
     _ => false
   }
 }

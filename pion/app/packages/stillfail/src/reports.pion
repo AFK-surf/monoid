@@ -1611,17 +1611,9 @@ fn report_signed_in(c : ui::Ctx, accounts : core::Sub) -> Unit {
   if reported.v {
     return
   }
-  match accounts.value {
-    Some(codec::Json::Array(a)) if a.length() > 0 =>
-    match a[0] {
-      codec::Json::Object(m) =>
-      match collections::ordered_map_get_mapkey(m, "sub") {
-        Some(codec::Json::String(s)) if s != "" => ()
-        _ => return
-      }
-      _ => return
-    }
-    _ => return
+  match sfbase::accounts_view_of(accounts.value) {
+    Some(a) => if a.length() == 0 || a.items[0].sub == "" { return }
+    None => return
   }
   c.after_build("crashes", fn() {
     if !reported.v {
