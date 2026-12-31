@@ -331,18 +331,6 @@ fn JsonCheck::word(self : JsonCheck, w : String) -> Bool {
   true
 }
 
-fn JsonCheck::hex4(self : JsonCheck) -> Bool {
-  let s = self.s
-  let p = self.pos
-  if p + 4 > self.n { return false }
-  for i in 0..<4 {
-    let c = s.code_unit_at(p + i)
-    if !((c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)) { return false }
-  }
-  self.pos = p + 4
-  true
-}
-
 fn JsonCheck::string(self : JsonCheck) -> Bool {
   let s = self.s
   let n = self.n

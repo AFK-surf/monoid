@@ -1081,6 +1081,8 @@ test "chat:make cpu optimizations preserve exact semantics across paths, json, m
     "mp4", "m4v", "webm", "mov", "mp3", "m4a", "aac", "wav", "ogg", "flac", "pdf", "xlsx", "xls", "docx", "pptx",
     "bin", "hex", "tar", "gz", "tgz", "xz", "zst", "7z", "parquet", "sqlite", "sqlite3", "lock", "gradle", "plist", "env",
     "JS", "TSX", "MarkDown", "SQLite3", "7Z", "Wasm", "unknown", "md2", "js.map", "c1", "hx", "ma", "t1", "e", "x", "foo", "",
+    "r\u{017f}", "\u{212a}t", "t\u{017f}x", "\u{212a}ts", "loc\u{212a}", "mar\u{212a}down", "\u{017f}c\u{017f}\u{017f}", "c\u{017f}",
+    "r\u{00df}", "\u{017f}", "\u{212a}",
     "中文", "a.b.pion", "foo.", "markdownx", "sqlite4", "jsonx", "ymll", "jpeeg",
   ]
   for e in exts {
@@ -1090,6 +1092,68 @@ test "chat:make cpu optimizations preserve exact semantics across paths, json, m
     }
     if mp_has_code_ext(e) != orig_ext_re.is_match(e) {
       panic("mp_has_code_ext bare mismatch for " + e)
+    }
+  }
+  // Full AST parity for Unicode simple case-folding (`U+017F` `ſ` -> `s`, `U+212A` `K` -> `k`)
+  let unicode_ext_hits : Array[(String, String, Int)] = [
+    ("a.r\u{017f}:12", "a.r\u{017f}", 12),
+    ("a.\u{212a}t:12", "a.\u{212a}t", 12),
+    ("a.t\u{017f}x:7", "a.t\u{017f}x", 7),
+    ("a.\u{212a}ts:9", "a.\u{212a}ts", 9),
+    ("a.loc\u{212a}:3", "a.loc\u{212a}", 3),
+    ("a.mar\u{212a}down:1", "a.mar\u{212a}down", 1),
+    ("a.\u{017f}c\u{017f}\u{017f}:2", "a.\u{017f}c\u{017f}\u{017f}", 2),
+    ("a.c\u{017f}:5", "a.c\u{017f}", 5),
+  ]
+  for item in unicode_ext_hits {
+    let (code_txt, want_path, want_line) = item
+    let code_u16 = store::utf16_len(code_txt)
+    let path_u16 = store::utf16_len(want_path)
+    match md_path_in(code_txt) {
+      Some((p, Some(base_codec::Json::Num(n, _)))) if p == want_path && n.to_int() == want_line => ()
+      _ => panic("unicode md_path_in mismatch for " + code_txt)
+    }
+    let got_ast = base_codec::json_stringify(parse_md_ast("`" + code_txt + "`"))
+    let want_ast = base_codec::json_stringify(base_codec::json_arr([
+      base_codec::json_arr([
+        base_codec::json_str("p"),
+        base_codec::json_arr([
+          base_codec::json_arr([
+            base_codec::json_str("code"),
+            base_codec::json_obj([
+              ("content", base_codec::json_arr([base_codec::json_int(1), base_codec::json_int(1 + code_u16)])),
+              ("path", base_codec::json_arr([base_codec::json_int(1), base_codec::json_int(1 + path_u16)])),
+              ("line", base_codec::json_int(want_line)),
+            ]),
+          ]),
+        ]),
+      ]),
+    ]))
+    if got_ast != want_ast {
+      panic("unicode code ext AST mismatch for " + code_txt + ": got=" + got_ast + " want=" + want_ast)
+    }
+  }
+  for miss in ["a.r\u{00df}:12", "a.\u{017f}:1", "a.\u{212a}:1"] {
+    if md_path_in(miss).is_some() {
+      panic("unicode non-code ext md_path_in should reject " + miss)
+    }
+    let miss_u16 = store::utf16_len(miss)
+    let got_ast = base_codec::json_stringify(parse_md_ast("`" + miss + "`"))
+    let want_ast = base_codec::json_stringify(base_codec::json_arr([
+      base_codec::json_arr([
+        base_codec::json_str("p"),
+        base_codec::json_arr([
+          base_codec::json_arr([
+            base_codec::json_str("code"),
+            base_codec::json_obj([
+              ("content", base_codec::json_arr([base_codec::json_int(1), base_codec::json_int(1 + miss_u16)])),
+            ]),
+          ]),
+        ]),
+      ]),
+    ]))
+    if got_ast != want_ast {
+      panic("unicode non-code ext should not match for " + miss + ": got=" + got_ast)
     }
   }
   let roots = [
@@ -1224,7 +1288,69 @@ test "chat:make cpu optimizations preserve exact semantics across paths, json, m
   memo_att.made = 0
   let va2 = cmc_ok(project_chat(db, md_att, st, 7, "lin@example.com", 3000L, page_entries=Some(att_entries), message_memo=Some(memo_att), reads=cmc_reads(), lang="en"), "att 2")
   if memo_att.made != 0 || !physical_equal(va1.messages.items[0], va2.messages.items[0]) {
-    panic("agent+att without agy_agents should hit local_agent memo fast path")
+    panic("agent+att without agy_agents should reuse cached row via cacheable path")
+  }
+  // 7b. Exact P1 regression: agent message with attachment must refresh `by.maker` on warm memo hit
+  // when `chat_meta.agents` is empty and the thread session's profile finishes loading `kimi-code`.
+  let _ = cmc_ok(db.run_typed(
+    "INSERT INTO thread(station, id, surface, json, last, read, unread) VALUES(?, 8, 'chat', '{\"sessions\":[{\"session\":\"k1\"}]}', 1, 0, 0)",
+    params=[sql::SqlParam::Text(st)],
+  ), "insert p1 thread")
+  let _ = cmc_ok(db.run_typed(
+    "INSERT INTO session (station, key, listed, ord, summary, detail) VALUES (?, 'k1', 1, 0, '{\"key\":\"k1\",\"runtime\":\"claude\",\"model\":\"k3\",\"profile\":\"p\"}', NULL)",
+    params=[sql::SqlParam::Text(st)],
+  ), "insert p1 session")
+  let profile_loaded : Array[Bool] = [false]
+  let k3_name = model_display_name("k3")
+  let k3_label = format_agent_label(Some("k3"), None, lang="en")
+  let maker_reads = ChatReads::{
+    ..cmc_reads(),
+    model_display: fn(raw : base_codec::Json) -> Option[AgentModelDisplay] {
+      if profile_loaded[0] && j_str(raw, "profile") == "p" {
+        Some(AgentModelDisplay::{ name: k3_name, label: k3_label, maker: Some(("kimi", "Kimi")) })
+      } else {
+        None
+      }
+    },
+  }
+  let empty_agents_meta = base_codec::json_obj([("agents", base_codec::json_arr([]))])
+  let maker_entries = [(1, base_codec::json_obj([
+    ("n", base_codec::json_int(1)),
+    ("kind", base_codec::json_str("message")),
+    ("authorKind", base_codec::json_str("agent")),
+    ("author", base_codec::json_str("k1")),
+    ("text", base_codec::json_str("ok")),
+    ("at", base_codec::json_int64(1000L)),
+    ("ts", base_codec::json_str("ts-maker-1")),
+    ("attachments", base_codec::json_arr([
+      base_codec::json_obj([
+        ("name", base_codec::json_str("a.png")),
+        ("mime", base_codec::json_str("image/png")),
+        ("token", base_codec::json_str("tok-a")),
+        ("size", base_codec::json_int(128)),
+      ]),
+    ])),
+  ]))]
+  let memo_maker = ChatMessages::new()
+  let md_maker = store::MdStore::new(db, st)
+  let vm1 = cmc_ok(project_chat(db, md_maker, st, 8, "lin@example.com", 2000L, page_entries=Some(maker_entries), message_memo=Some(memo_maker), chat_meta=Some(empty_agents_meta), reads=maker_reads, lang="en"), "maker 1")
+  if vm1.messages.items[0].by.maker.is_some() {
+    panic("expected no maker before profile loads")
+  }
+  profile_loaded[0] = true
+  let vm2 = cmc_ok(project_chat(db, md_maker, st, 8, "lin@example.com", 3000L, page_entries=Some(maker_entries), message_memo=Some(memo_maker), chat_meta=Some(empty_agents_meta), reads=maker_reads, lang="en"), "maker 2")
+  if vm1.messages.items[0].by.name != vm2.messages.items[0].by.name ||
+  vm1.messages.items[0].by.runtime != vm2.messages.items[0].by.runtime ||
+  vm1.messages.items[0].by.agent != vm2.messages.items[0].by.agent {
+    panic("expected name/runtime/agent unchanged across profile load: " + vm1.messages.items[0].by.name + " vs " + vm2.messages.items[0].by.name)
+  }
+  match vm2.messages.items[0].by.maker {
+    Some(mk) if mk.id == "kimi" => ()
+    _ => panic("warm agent+att projection kept stale by.maker after profile loaded")
+  }
+  let vm_cold = cmc_ok(project_chat(db, store::MdStore::new(db, st), st, 8, "lin@example.com", 3000L, page_entries=Some(maker_entries), chat_meta=Some(empty_agents_meta), reads=maker_reads, lang="en"), "maker cold")
+  if cmc_view_json_str(vm2) != cmc_view_json_str(vm_cold) {
+    panic("warm agent+att projection differs from cold projection after profile loaded")
   }
   let agy_meta = base_codec::json_obj([("agents", base_codec::json_arr([base_codec::json_obj([("key", base_codec::json_str("k1")), ("runtime", base_codec::json_str("agy"))])]))])
   let agy_entries = [(1, base_codec::json_obj([

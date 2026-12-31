@@ -544,8 +544,7 @@ fn PublishProjectStepper::project_one_message(self : PublishProjectStepper, i : 
   let memo_item = match self.message_memo { Some(m) => m.items.get(n); None => None }
   let memo_time = match self.message_memo { Some(m) => m.times.get(n); None => None }
   let local_agent = author_kind == "agent" && sent.is_none() && fields.card.is_none() &&
-  (raw_atts.length() == 0 || self.agy_agents.length() == 0) &&
-  !self.entry_edits.contains(n) && !self.edit_overlays.contains(n)
+  raw_atts.length() == 0 && !self.entry_edits.contains(n) && !self.edit_overlays.contains(n)
   if local_agent && self.message_memo is Some(memo) {
     match memo_item {
       Some(old) if old.local_agent && physical_equal(old.source, raw) && !old.md_provisional &&
