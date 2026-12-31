@@ -10,7 +10,8 @@
 //   takes over from such a station again lets go of what waited here (`handed_unkept`): that one told it.
 // - The store is never waited for here: what it takes no note of now is in memory as it stands, and written once it does
 //   (`save_kept`). Only what is written with something else waits as long as that, and a stop, after which nobody could.
-// - A chat that goes to another station takes none along: its rows here are let go of (`forget_kept`).
+// - A chat that goes to another station takes none along: its rows here are let go of (`forget_kept`). But what a schedule
+//   that it leaves here said of a failure goes after it (`failures_go_in_tx`).
 import "base_codec"
 import "host_shim"
 import "job_runs"
@@ -650,6 +651,18 @@ fn InboxNotices::forget_kept(self : InboxNotices, key : String) -> Unit {
   let _ = self.pending.remove(key)
   let _ = self.given.remove(key)
   self.drop_notes(notes)
+}
+
+/// What the schedules of chat `key`, which stay here as it goes to another station, said of a failure and no turn has yet
+/// goes after it, as what they say from then on does: in the write that hands it over, for they say it once.
+fn failures_go_in_tx(t : sql_db::Db, home_ws : String, key : String) -> Result[Unit, sql_db::SqlError] {
+  // (a store locked as it was opened may lack it yet)
+  if !t.has_schema("table", "station_notices")? { return Ok(()) }
+  let said = "SELECT n.id, n.at, n.text, j.id AS job FROM station_notices n JOIN jobs j ON j.session_key=n.session AND j.kind='schedule' AND " + job_runs::schedule_failed_sql("n.text", "j.id") + " WHERE n.session=?1 AND n.turn IS NULL ORDER BY n.id"
+  for r in t.all(said, [base_codec::json_str(key)])? {
+    let _ = enqueue_left_job_notice_in_tx(t, "", home_ws, key, text_column(r, "text"), int_column(r, "at"), "", job_id=text_column(r, "job"), seq=int_column(r, "id"))?
+  }
+  Ok(())
 }
 
 /// The process before said that `text`, told at `at`, which `run` names, was not read: told as new. False: none here is

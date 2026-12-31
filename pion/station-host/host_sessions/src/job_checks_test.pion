@@ -448,6 +448,69 @@ test "a failure a schedule's command says goes after its chat to another station
   db.close()
 }
 
+// What of the words that `a` keeps for the chat, gone from there, goes to `b`, each asked twice: as its pump does it.
+fn jch_forward(a : LrStation, b : LrStation) -> Unit {
+  let rows = match a.db.all("SELECT id, job_id, run_id, kind, text FROM left_job_notices WHERE session=?1 ORDER BY next_at, at", [base_codec::json_str(LR_KEY)]) { Ok(rs) => rs; Err(e) => panic(e.message) }
+  for r in rows {
+    let ask = base_codec::json_obj([
+      ("noticeId", base_codec::json_str(text_column(r, "id"))), ("session", base_codec::json_str(LR_KEY)), ("sourceStation", base_codec::json_str(a.id)),
+      ("jobId", base_codec::json_str(text_column(r, "job_id"))), ("runId", base_codec::json_str(text_column(r, "run_id"))), ("kind", base_codec::json_str(text_column(r, "kind"))),
+      ("text", base_codec::json_str(text_column(r, "text"))),
+    ])
+    for told in [true, false] {
+      js_must(peer_job_notice_at(b.db, b.owner.notices, "ws-1", "ws-1", a.id, ask, 11000L) is Ok((_, now)) && now == told, "asked: " + text_column(r, "text"))
+    }
+  }
+}
+
+test "a failure a schedule's command says while its chat goes to another station and leaves it is told where the chat is then, once each time it is said" (w : World) {
+  station_sys::set_world(w)
+  for then in ["it goes", "no station takes it", "the store does not let it go"] { for ws in ["ws-1", ""] {
+    let why = then + (if ws == "" { ", of the home workspace: " } else { ": " })
+    let a = hsb_first("leaves", "outcome='completed', declared='all_done'")
+    let b = hsb_other("leaves", 9000L)
+    if ws == "" { lr_run(a, "UPDATE sessions SET ws=NULL WHERE key=?1") }
+    let notices = a.owner.notices
+    let jobs = station_jobs::JobManager::new(a.dir, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "", jobs_tell(a.db, notices, fn(_ : String) -> Unit {}), fn(_ : station_jobs::JobRecord) -> Unit {})
+    for id in ["night", "day"] { jsz_seed_sched(a.db, id, LR_KEY, "{\"type\":\"interval\",\"everyMs\":60000}", Some(8000L), command="true", prompt="") }
+    js_must(a.db.run("UPDATE jobs SET log=?1 WHERE id='night'", [base_codec::json_str(a.dir + "/night.log")]).is_ok() && station_store::ensure_job_runs(a.db).is_ok() && ensure_left_job_tables(a.db).is_ok(), why + "a log of its own")
+    let _ = jch_fire(a.db, jobs, 8000L, "")
+    // (a turn has this one: it is told of no more)
+    jch_report(a.db, jobs, notices, "0", at=9001L)
+    notices.handed(LR_KEY, notices.snapshot_through(LR_KEY, 1000L), "t-1", "", 9002L, saved=false)
+    notices.ack(LR_KEY, 1000L)
+    let meanwhile = fn() -> Unit {
+      for words in ["1", "1", "2"] { jch_report(a.db, jobs, notices, words, at=9003L) }
+      js_must(notices.push(a.db, LR_KEY, "something else", 9003L) is Ok(true), why + "another's words")
+      js_must(jch_ends(a.db, jobs, notices, 1), why + "it ends")
+    }
+    let said = [JCH_SAID + "1", JCH_SAID + "1", JCH_SAID + "2", JCH_EXIT + "."]
+    if then != "it goes" {
+      let out = NativeChatHandoffOutcome::{ ..lr_stage(w, a, b, 10000L), token: 6L, ok: then != "no station takes it", allow_active_jobs_leave: true }
+      a.owner.failover.handoff_in_flight.set(LR_KEY, 6L)
+      meanwhile()
+      js_must(a.db.exec("CREATE TRIGGER no_way BEFORE INSERT ON left_job_notices BEGIN SELECT RAISE(ABORT, 'full'); END").is_ok(), why + "full")
+      let engine = r2_test_engine(a.dir, a.owner.events)
+      scope(w, fn(s : Scope) -> Unit { handle_native_chat_handoff_prepared(w, s, engine, a.db, a.owner, a.dir, None, out) })
+      engine.close()
+      js_must(a.db.exec("DROP TRIGGER no_way").is_ok() && !a.owner.failover.handoff_in_flight.contains(LR_KEY), why + "it stays")
+      js_must(hco_asked_back(a.owner).starts_with("station-b "), why + "the other station lets go of it")
+      js_must(hsb_told(a) == [said[0], said[1], said[2], "something else", said[3]].join(" | "), why + "told here " + hsb_told(a))
+      js_must(jch_rows(a.db, ["SELECT text FROM left_job_notices"]).length() == 0, why + "sent after it all the same")
+    }
+    // (whichever way the first ended, it goes then)
+    hsb_goes(w, a, b, 10000L, leave=true, meanwhile=if then == "it goes" { Some(meanwhile) } else { None })
+    js_must(!notices.waits_for(LR_KEY) && jch_rows(a.db, ["SELECT text FROM station_notices WHERE turn IS NULL"]).length() == 0, why + "it waits here too")
+    // (later than the end of its command, which has the time of the day)
+    jch_report(a.db, jobs, notices, "3", at=4102444800000L)
+    said.push(JCH_SAID + "3")
+    jch_forward(a, b)
+    js_must(hsb_told(b) == said.join(" | "), why + "told there " + hsb_told(b))
+    a.db.close()
+    b.db.close()
+  } }
+}
+
 test "a check notice from before is not its chat's last words, nor found by a search" (w : World) {
   station_sys::set_world(w)
   host_shim::set_world(w)
