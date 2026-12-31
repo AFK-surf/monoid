@@ -105,6 +105,7 @@ fn handoff_connect_save_all_confirmed_in_tx(
   t : sql_db::Db,
   session_key : String,
   rec_opt : Option[base_codec::Json],
+  force_amb~ : Map[String, Bool] = Map::new(),
 ) -> Result[Unit, String] {
   let rec = match rec_opt { Some(r) => r; None => return Ok(()) }
   let rec_hid = field(rec, "handoffId")
@@ -116,6 +117,12 @@ fn handoff_connect_save_all_confirmed_in_tx(
       let _ = ix(t.run("DELETE FROM handed_in WHERE handoff=?1 AND state='connect_live_edit'", [base_codec::json_str(handoff_connect_live_key(rec_hid))]))?
       handoff_connect_clear_local_titles_for_hid_in_tx(t, rec_hid)?
       handoff_connect_clear_delta_at_in_tx(t, session_key)?
+      let rec_tids = handoff_connect_collect_tids(values(prop(rec, "reboundThreads")), values(prop(rec, "threadMap")))
+      for r in ix(t.all("SELECT DISTINCT thread FROM thread_sessions WHERE session=?1 AND left_at IS NULL", [base_codec::json_str(session_key)]))? {
+        let tid = int_column(r, "thread")
+        if tid > 0L && !rec_tids.contains(tid) { rec_tids.push(tid) }
+      }
+      handoff_connect_reconcile_deferred_placeholders_in_tx(t, rec_tids, force_amb~)?
     }
   }
   for h in values(prop(rec, "chain")) {
@@ -629,7 +636,8 @@ fn handoff_connect_settle_returned_in_record(
   let updated = handoff_connect_confirm_chain_hops(in_rec, cids, field(in_rec, "here"))
   if handoff_connect_all_confirmed(updated) {
     handoff_step(db, fn(t : sql_db::Db) -> Result[Unit, String] {
-      handoff_connect_settle_confirmed_in_tx(t, key, updated, touched, 0L, data=owner.data)
+      handoff_connect_settle_confirmed_in_tx(t, key, updated, touched, 0L, data=owner.data)?;
+      handoff_connect_save_all_confirmed_in_tx(t, key, Some(updated))
     })?
     if !handoff_write_json(fpath, updated) { return Err("failed to update returned chain confirmation") }
     for tid in touched { comma_inbound_rows(owner_rows_sink(owner), tid, [key]) }
@@ -679,8 +687,8 @@ fn handoff_connect_self_activate_settle(
   let (se_map, sl_map) = handoff_connect_load_maps_with_db(db, began)?
   handoff_step(db, fn(t : sql_db::Db) -> Result[Unit, String] {
     let hid = field(began, "handoffId")
-    handoff_connect_commit_staged_in_tx(t, hid, session_key, se_map, sl_map, touched)?;
     handoff_connect_save_reserve_start_in_tx(t, hid, session_key, handoff_connect_collect_tids(values(prop(began, "reboundThreads")), values(prop(began, "threadMap"))))?;
+    handoff_connect_commit_staged_in_tx(t, hid, session_key, se_map, sl_map, touched)?;
     let rmap = handoff_connect_load_reserve_map_in_tx(t, hid)?
     handoff_connect_flush_staged_inbound_in_tx(t, hid, touched, reserve_map=rmap, data~)?;
     handoff_connect_apply_live_edits_in_tx(t, hid, touched, 0L, rec_opt=Some(began))?;

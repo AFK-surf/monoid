@@ -116,6 +116,7 @@ fn handoff_connect_flush_staged_inbound_in_tx(
   touched : Array[Int64],
   reserve_map~ : base_codec::Json = base_codec::json_obj([]),
   data~ : String = "",
+  allow_path_infer~ : Bool = true,
 ) -> Result[Unit, String] {
   if handoff_id == "" || !ix(t.has_schema("table", "handed_in"))? { return Ok(()) }
   let rows = ix(t.all(
@@ -180,8 +181,8 @@ fn handoff_connect_flush_staged_inbound_in_tx(
       let binding_id = station_connects::weixin_thread_binding_id(channel, thread_ts).unwrap_or("legacy")
       ix(insert_weixin_deferred_files_in_tx(t, tid, entry_n, connect_id, binding_id, deferred_items))?
     }
-    if late_files_a != "" { ix(record_deferred_files_in_tx(t, tid, entry_n, late_files_a))? }
-    if late_files_b != "" { ix(record_deferred_files_in_tx(t, tid, entry_n, late_files_b))? }
+    if late_files_a != "" { ix(record_deferred_files_in_tx(t, tid, entry_n, late_files_a, allow_path_infer~))? }
+    if late_files_b != "" { ix(record_deferred_files_in_tx(t, tid, entry_n, late_files_b, allow_path_infer~))? }
     if !touched.contains(tid) { touched.push(tid) }
   }
   let _ = ix(t.run("DELETE FROM handed_in WHERE handoff LIKE ?1 AND state='connect_inbound'", [base_codec::json_str("connect_inbound:" + handoff_id + ":%")]))?

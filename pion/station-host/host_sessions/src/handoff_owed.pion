@@ -83,7 +83,7 @@ let HANDOFF_SAID_WAITS : String = handoff_said(" INDEXED BY deliveries_pending")
 
 /// The letters that came for session ?1 to the threads it is in, those `which`.
 fn handoff_letters(which : String) -> String {
-  "SELECT l.ts,l.author,l.text,l.attachments,l.letter FROM thread_sessions m CROSS JOIN letter_deliveries d ON d.thread=m.thread AND d.session=m.session" +
+  "SELECT l.thread,l.n,l.ts,l.author,l.text,l.attachments,l.letter FROM thread_sessions m CROSS JOIN letter_deliveries d ON d.thread=m.thread AND d.session=m.session" +
   " CROSS JOIN letters l ON l.thread=d.thread AND l.n=d.n WHERE m.session=?1 AND m.left_at IS NULL AND (" + which + ") ORDER BY +d.rowid"
 }
 
@@ -130,6 +130,7 @@ fn handoff_along(db : sql_db::Db, said : Array[Map[String, base_codec::Json]], l
     msgs.push(base_codec::json_obj([
       ("channel", sql_db::row_val(r, "channel")), ("threadTs", sql_db::row_val(r, "thread_ts")), ("ts", sql_db::row_val(r, "ts")),
       ("own", base_codec::json_bool(handoff_is_native_surface(text_column(r, "surface")))),
+      ("sourceThreadId", sql_db::row_val(r, "thread")), ("sourceN", sql_db::row_val(r, "n")),
       ("author", sql_db::row_val(r, "author")), ("authorKind", base_codec::json_str("person")), ("text", as_edited(r, edit, "text")),
       ("attachments", as_edited(r, edit, "attachments")), ("quotes", as_edited(r, edit, "quotes")),
     ]))
@@ -139,6 +140,7 @@ fn handoff_along(db : sql_db::Db, said : Array[Map[String, base_codec::Json]], l
   for r in ix(db.all(letters, args))? {
     let head = match base_codec::json_parse(text_column(r, "letter")) { Ok(j) => j; Err(_) => base_codec::json_null() }
     msgs.push(base_codec::json_obj([
+      ("sourceThreadId", sql_db::row_val(r, "thread")), ("sourceN", sql_db::row_val(r, "n")),
       ("ts", sql_db::row_val(r, "ts")), ("author", sql_db::row_val(r, "author")), ("authorKind", base_codec::json_str("agent")), ("text", sql_db::row_val(r, "text")),
       ("attachments", sql_db::row_val(r, "attachments")), ("title", prop(head, "title")), ("link", prop(head, "link")),
     ]))
@@ -381,7 +383,13 @@ fn handoff_threads_go(
       let msgs : Array[base_codec::Json] = []
       let kept : Map[String, Bool] = Map::new()
       let keep = fn(m : base_codec::Json) -> Unit {
-        let id = [field(m, "channel"), field(m, "threadTs"), field(m, "ts"), field(m, "author")].join("\u{0000}")
+        let src_tid = handoff_json_i64(m, "sourceThreadId", 0L)
+        let src_n = handoff_json_i64(m, "sourceN", 0L)
+        let id = [
+          if src_tid > 0L { src_tid.to_string() } else { "" },
+          if src_n > 0L { src_n.to_string() } else { "" },
+          field(m, "channel"), field(m, "threadTs"), field(m, "ts"), field(m, "author"),
+        ].join("\u{0000}")
         if !kept.contains(id) { kept.set(id, true); msgs.push(m) }
       }
       let db_retired = match handoff_ws_of(t, key)? { Some(at) => handoff_ws_is_inactive(at); None => true }
@@ -429,25 +437,50 @@ fn handoff_threads_go(
 /// edited since its thread is here, as that edit came here alone. A letter comes where one to it here would (`letter_thread`), and what was
 /// said in a still.fail chat into its own one. `by`: who said what names nobody. Told once that is committed: that the threads `touched`
 /// changed, and the rows `told`.
-fn handoff_take_in_tx(t : sql_db::Db, key : String, m : base_codec::Json, by : String, now_ms : Int64, touched : Array[Int64], told : Array[base_codec::Json], reset_stale~ : Bool = false, skip_edit~ : Bool = false) -> Result[Unit, sql_db::SqlError] {
+fn handoff_take_in_tx(
+  t : sql_db::Db, key : String, m : base_codec::Json, by : String, now_ms : Int64, touched : Array[Int64], told : Array[base_codec::Json],
+  reset_stale~ : Bool = false, skip_edit~ : Bool = false, dst_tid_opt~ : Option[Int64] = None, dst_n_opt~ : Option[Int64] = None, only_existing~ : Bool = false,
+) -> Result[Unit, sql_db::SqlError] {
   let (k, ts, now) = (base_codec::json_str(key), field(m, "ts"), sql_db::int64_to_json(now_ms))
   if ts == "" { return Ok(()) }
   let author = optional(field(m, "author")).unwrap_or(by)
   let (text, files) = (field(m, "text"), nullable_text(field(m, "attachments")))
   let touches = fn(tid : Int64) -> Unit { if !touched.contains(tid) { touched.push(tid) } }
+  let base_ts = handoff_connect_base_ts(ts)
+  let base_ts_j = base_codec::json_str(base_ts)
+  let ts_like = base_codec::json_str(base_ts + "#h%")
+  let deliver_let = fn(ltid : Int64, ln : Int64, joined : base_codec::Json) -> Result[Unit, sql_db::SqlError] {
+    let added = station_store::deliver_letter_in_tx(t, ltid, ln, key, now_ms)?
+    if !added && reset_stale {
+      let _ = t.run("UPDATE letter_deliveries SET delivered_at=NULL WHERE thread=?1 AND n=?2 AND session=?3 AND delivered_at > 0 AND delivered_at <= ?4", [sql_db::int64_to_json(ltid), sql_db::int64_to_json(ln), k, joined])?
+    }
+    touches(ltid)
+    Ok(())
+  }
   if handoff_is_letter(m) {
+    if let Some(dtid) = dst_tid_opt {
+      let joined = match t.first("SELECT m.joined_at FROM thread_sessions m WHERE m.session=?1 AND m.thread=?2 AND m.left_at IS NULL LIMIT 1", [k, sql_db::int64_to_json(dtid)])? {
+        Some(r) => sql_db::row_val(r, "joined_at")
+        None => return Ok(())
+      }
+      let dtid_j = sql_db::int64_to_json(dtid)
+      let found = match dst_n_opt {
+        Some(dn) if dn > 0L => t.first("SELECT l.thread,l.n FROM letters l WHERE l.thread=?1 AND l.n=?2 AND (l.ts=?3 OR l.ts=?4 OR l.ts LIKE ?5) LIMIT 1", [dtid_j, sql_db::int64_to_json(dn), base_codec::json_str(ts), base_ts_j, ts_like])?
+        _ => None
+      }
+      let hit = match found {
+        Some(r) => Some(r)
+        None => t.first("SELECT l.thread,l.n FROM letters l WHERE l.thread=?1 AND (l.ts=?2 OR l.ts=?3 OR l.ts LIKE ?4) AND l.author=?5 ORDER BY l.n ASC LIMIT 1", [dtid_j, base_codec::json_str(ts), base_ts_j, ts_like, base_codec::json_str(author)])?
+      }
+      if let Some(r) = hit { return deliver_let(row_id(r, "thread")?, row_id(r, "n")?, joined) }
+      if only_existing { return Ok(()) }
+      append_letter(t, dtid_j, author, text, "in", field(m, "title"), now_ms, attachments=files, link=field(m, "link"), ts~, to=[key], told~)?
+      touches(dtid)
+      return Ok(())
+    }
     let had = "SELECT l.thread,l.n,m.joined_at FROM thread_sessions m CROSS JOIN letters l ON l.thread=m.thread AND l.ts=?2 AND l.author=?3 WHERE m.session=?1 AND m.left_at IS NULL LIMIT 1"
     if let Some(r) = t.first(had, [k, base_codec::json_str(ts), base_codec::json_str(author)])? {
-      let (ltid, ln, joined) = (row_id(r, "thread")?, row_id(r, "n")?, sql_db::row_val(r, "joined_at"))
-      let added = station_store::deliver_letter_in_tx(t, ltid, ln, key, now_ms)?
-      if !added && reset_stale {
-        let _ = t.run(
-          "UPDATE letter_deliveries SET delivered_at=NULL WHERE thread=?1 AND n=?2 AND session=?3 AND delivered_at > 0 AND delivered_at <= ?4",
-          [sql_db::int64_to_json(ltid), sql_db::int64_to_json(ln), k, joined],
-        )?
-      }
-      touches(ltid)
-      return Ok(())
+      return deliver_let(row_id(r, "thread")?, row_id(r, "n")?, sql_db::row_val(r, "joined_at"))
     }
     let comes = "SELECT t.id FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL ORDER BY (t.home=m.session) DESC,t.id DESC LIMIT 1"
     if let Some(r) = t.first(comes, [k])? {
@@ -456,15 +489,45 @@ fn handoff_take_in_tx(t : sql_db::Db, key : String, m : base_codec::Json, by : S
     }
     return Ok(())
   }
-  let own = if prop(m, "own") is Bool(true) {
-    let (room, _) = conversation_chat_in_tx(t, key, author, "", now_ms)?
-    let _ = join_chat(t, room, key, now_ms)?
-    sql_db::int64_to_json(room)
-  } else { base_codec::json_null() }
-  let its = "SELECT t.id,m.joined_at FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND CASE WHEN ?4 IS NULL THEN t.channel=?2 AND t.thread_ts=?3 ELSE t.id=?4 END LIMIT 1"
-  let (tid, since) = match t.first(its, [k, prop(m, "channel"), prop(m, "threadTs"), own])? { Some(r) => (row_id(r, "id")?, sql_db::row_val(r, "joined_at")); None => return Ok(()) }
+  let (tid, since) = match dst_tid_opt {
+    Some(dtid) => match t.first("SELECT t.id,m.joined_at FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND t.id=?2 LIMIT 1", [k, sql_db::int64_to_json(dtid)])? {
+      Some(r) => (row_id(r, "id")?, sql_db::row_val(r, "joined_at"))
+      None => return Ok(())
+    }
+    None => {
+      let own = if prop(m, "own") is Bool(true) {
+        let ch = { let c = field(m, "channel"); if c != "" { c } else { "CHAT" } }
+        let tts = field(m, "threadTs")
+        let exact = if tts != "" {
+          t.first("SELECT t.id FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND t.surface IN ('chat','stillfail','ember') AND t.channel=?2 AND t.thread_ts=?3 LIMIT 1", [k, base_codec::json_str(ch), base_codec::json_str(tts)])?
+        } else { None }
+        match exact {
+          Some(r) => sql_db::row_val(r, "id")
+          None => {
+            let (room, _) = conversation_chat_in_tx(t, key, author, "", now_ms)?
+            let _ = join_chat(t, room, key, now_ms)?
+            sql_db::int64_to_json(room)
+          }
+        }
+      } else { base_codec::json_null() }
+      let its = "SELECT t.id,m.joined_at FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND CASE WHEN ?4 IS NULL THEN t.channel=?2 AND t.thread_ts=?3 ELSE t.id=?4 END LIMIT 1"
+      match t.first(its, [k, prop(m, "channel"), prop(m, "threadTs"), own])? { Some(r) => (row_id(r, "id")?, sql_db::row_val(r, "joined_at")); None => return Ok(()) }
+    }
+  }
   let tid_j = sql_db::int64_to_json(tid)
-  let n = match t.first("SELECT n, author_kind, author, text, attachments, quotes FROM entries WHERE thread=?1 AND ts=?2 LIMIT 1", [tid_j, base_codec::json_str(ts)])? {
+  let hit_entry = match (dst_tid_opt, dst_n_opt) {
+    (Some(_), Some(dn)) if dn > 0L => t.first("SELECT n, author_kind, author, text, attachments, quotes FROM entries WHERE thread=?1 AND n=?2 AND kind='message' AND (ts=?3 OR ts=?4 OR ts LIKE ?5) LIMIT 1", [tid_j, sql_db::int64_to_json(dn), base_codec::json_str(ts), base_ts_j, ts_like])?
+    _ => None
+  }
+  let found_entry = match hit_entry {
+    Some(r) => Some(r)
+    None => if dst_tid_opt.is_some() {
+      t.first("SELECT n, author_kind, author, text, attachments, quotes FROM entries WHERE thread=?1 AND (ts=?2 OR ts=?3 OR ts LIKE ?4) AND kind='message' ORDER BY n ASC LIMIT 1", [tid_j, base_codec::json_str(ts), base_ts_j, ts_like])?
+    } else {
+      t.first("SELECT n, author_kind, author, text, attachments, quotes FROM entries WHERE thread=?1 AND ts=?2 LIMIT 1", [tid_j, base_codec::json_str(ts)])?
+    }
+  }
+  let n = match found_entry {
     // (one that is here from before)
     Some(r) => {
       if !skip_edit {
@@ -474,6 +537,7 @@ fn handoff_take_in_tx(t : sql_db::Db, key : String, m : base_codec::Json, by : S
       sql_db::row_val(r, "n")
     }
     None => {
+      if only_existing { return Ok(()) }
       let next = match t.first("SELECT COALESCE(MAX(n),0)+1 AS n FROM entries WHERE thread=?1", [tid_j])? { Some(r) => sql_db::row_val(r, "n"); None => base_codec::json_int(1) }
       let _ = t.run(
         "INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, attachments, quotes, at) VALUES(?1,?2,'message',?3,'person',?4,?5,?6,?7,?8)",

@@ -432,7 +432,7 @@ fn deferred_file_effective_id(fid : String, url : String) -> String {
 fn handoff_connect_deferred_resolved_compat_in_tx(
   t : sql_db::Db, tid : Int64, n : Int64, res_name : String, res_size : Int64, unres_name : String, unres_size : Int64,
   raw_url : String, res_fid : String, res_upload_name : String,
-  batch_uploads~ : Option[(Map[String, String], Map[String, Bool])] = None, force_ambiguous~ : Bool = false,
+  batch_uploads~ : Option[(Map[String, String], Map[String, Bool])] = None, force_ambiguous~ : Bool = false, allow_path_infer~ : Bool = true, unres_fid~ : String = "",
 ) -> Result[Bool, sql_db::SqlError] {
   if !handoff_connect_deferred_meta_compatible(res_name, res_size, unres_name, unres_size) { return Ok(false) }
   if res_size > 0L { return Ok(true) }
@@ -469,7 +469,7 @@ fn handoff_connect_deferred_resolved_compat_in_tx(
   let mut has_up = false
   for cr in t.all("PRAGMA table_info(deferred_files)", [])? { if text_column(cr, "name") == "upload_name" { has_up = true; break } }
   let up_sel = if has_up { "upload_name" } else { "'' AS upload_name" }
-  for orow in t.all("SELECT file_id, url, name, " + up_sel + " FROM deferred_files WHERE thread=?1 AND n=?2 AND (url<>?3 OR (resolved_at IS NOT NULL AND ?4<>'' AND file_id<>?4))", [tid_j, n_j, base_codec::json_str(raw_url), base_codec::json_str(res_fid)])? {
+  for orow in t.all("SELECT file_id, url, name, " + up_sel + " FROM deferred_files WHERE thread=?1 AND n=?2 AND (url<>?3 OR (?4<>'' AND file_id<>?4 AND (resolved_at IS NOT NULL OR (file_id<>'' AND file_id NOT LIKE 'url:%'))))", [tid_j, n_j, base_codec::json_str(raw_url), base_codec::json_str(res_fid)])? {
     let (ofid, ourl, onm, ou) = (text_column(orow, "file_id"), text_column(orow, "url"), text_column(orow, "name"), text_column(orow, "upload_name"))
     let opfx = remote_connect_plugin_loc_prefix(surface, ofid, ourl)
     if ou != "" {
@@ -485,6 +485,7 @@ fn handoff_connect_deferred_resolved_compat_in_tx(
     (if res_fid != "" { host_connects::group_safe_upload_name(res_fid, res_name) } else { "" },
       if res_fid == "" || res_fid.starts_with("url:") { host_connects::group_safe_upload_name(remote_connect_synth_cache_key(tid, n, res_fid, raw_url, res_name, res_size), res_name) } else { "" })
   }
+  let path_ok = allow_path_infer && !force_ambiguous && handoff_connect_unconfirmed_reserve_in_tx(t, tid)? <= 0L
   let mut any = false
   let mut ok = false
   let mut conflict = false
@@ -493,7 +494,7 @@ fn handoff_connect_deferred_resolved_compat_in_tx(
     let base = path_base(field(a, "path"))
     let (aid, aurl) = (att_id(a), field(a, "url").trim())
     let exact_id_url = (res_fid != "" && aid == res_fid) || (raw_url != "" && aurl == raw_url)
-    let hit = exact_id_url || (!force_ambiguous && base != "" && !other_uploads.contains(base) && (if res_upload_name != "" { base_matches(base, res_upload_name) } else { base_matches(base, safe_nm) || base_matches(base, synth_nm) }))
+    let hit = exact_id_url || (path_ok && base != "" && !other_uploads.contains(base) && (if res_upload_name != "" { base_matches(base, res_upload_name) } else { base_matches(base, safe_nm) || base_matches(base, synth_nm) }))
     if hit {
       any = true; let a_sz = handoff_json_i64(a, "size", 0L)
       if unres_size > 0L && a_sz > 0L && a_sz != unres_size { conflict = true }
@@ -501,8 +502,8 @@ fn handoff_connect_deferred_resolved_compat_in_tx(
     }
   }
   if res_upload_name != "" || any { return Ok(any && ok && !conflict) }
-  if atts.length() == 1 && field(atts[0], "path") == "" && att_id_url_ok(atts[0]) {
-    if t.first("SELECT 1 FROM deferred_files WHERE thread=?1 AND n=?2 AND resolved_at IS NOT NULL AND url<>?3 LIMIT 1", [tid_j, n_j, base_codec::json_str(raw_url)])?.is_none() { return Ok(att_matches(atts[0])) }
+  if path_ok && atts.length() == 1 && field(atts[0], "path") == "" && att_id_url_ok(atts[0]) {
+    if t.first("SELECT 1 FROM deferred_files WHERE thread=?1 AND n=?2 AND (url<>?3 OR (?4<>'' AND file_id<>?4 AND file_id<>?5 AND (resolved_at IS NOT NULL OR (file_id<>'' AND file_id NOT LIKE 'url:%')))) LIMIT 1", [tid_j, n_j, base_codec::json_str(raw_url), base_codec::json_str(res_fid), base_codec::json_str(unres_fid)])?.is_none() { return Ok(att_matches(atts[0])) }
   }
   Ok(false)
 }
@@ -511,12 +512,12 @@ fn handoff_connect_deferred_row_compat_in_tx(
   t : sql_db::Db, tid : Int64, n : Int64, in_unresolved : Bool, r_res : Bool,
   in_name : String, in_size : Int64, r_name : String, r_size : Int64,
   raw_url : String, res_fid : String, res_upload_name : String,
-  batch_uploads~ : Option[(Map[String, String], Map[String, Bool])] = None, force_ambiguous~ : Bool = false,
+  batch_uploads~ : Option[(Map[String, String], Map[String, Bool])] = None, force_ambiguous~ : Bool = false, allow_path_infer~ : Bool = true, unres_fid~ : String = "",
 ) -> Result[Bool, sql_db::SqlError] {
   if in_unresolved && r_res {
-    handoff_connect_deferred_resolved_compat_in_tx(t, tid, n, r_name, r_size, in_name, in_size, raw_url, res_fid, res_upload_name, batch_uploads~, force_ambiguous~)
+    handoff_connect_deferred_resolved_compat_in_tx(t, tid, n, r_name, r_size, in_name, in_size, raw_url, res_fid, res_upload_name, batch_uploads~, force_ambiguous~, allow_path_infer~, unres_fid~)
   } else if !in_unresolved && !r_res {
-    handoff_connect_deferred_resolved_compat_in_tx(t, tid, n, in_name, in_size, r_name, r_size, raw_url, res_fid, res_upload_name, batch_uploads~, force_ambiguous~)
+    handoff_connect_deferred_resolved_compat_in_tx(t, tid, n, in_name, in_size, r_name, r_size, raw_url, res_fid, res_upload_name, batch_uploads~, force_ambiguous~, allow_path_infer~, unres_fid~)
   } else { Ok(handoff_connect_deferred_meta_compatible(in_name, in_size, r_name, r_size)) }
 }
 
@@ -583,7 +584,7 @@ fn handoff_connect_specialize_deferred_placeholder_in_tx(
 fn handoff_connect_find_compatible_deferred_id_in_tx(
   t : sql_db::Db, tid : Int64, n : Int64, raw_url : String, in_name : String, in_size : Int64, in_ord : Int64,
   in_unresolved~ : Bool = false, in_fid~ : String = "", in_upload_name~ : String = "",
-  batch_uploads~ : Option[(Map[String, String], Map[String, Bool])] = None, force_ambiguous~ : Bool = false,
+  batch_uploads~ : Option[(Map[String, String], Map[String, Bool])] = None, force_ambiguous~ : Bool = false, allow_path_infer~ : Bool = true,
 ) -> Result[Option[String], sql_db::SqlError] {
   if raw_url == "" { return Ok(None) }
   let mut has_up = false
@@ -595,7 +596,8 @@ fn handoff_connect_find_compatible_deferred_id_in_tx(
   let row_compat = fn(r : Map[String, base_codec::Json]) -> Result[Bool, sql_db::SqlError] {
     let r_res = !(sql_db::row_val(r, "resolved_at") is Null)
     let (res_fid, res_up) = if in_unresolved && r_res { (text_column(r, "file_id"), if has_up { text_column(r, "upload_name") } else { "" }) } else { (in_fid, in_upload_name) }
-    handoff_connect_deferred_row_compat_in_tx(t, tid, n, in_unresolved, r_res, in_name, in_size, text_column(r, "name"), int_column(r, "size"), raw_url, res_fid, res_up, batch_uploads~, force_ambiguous~)
+    let unres_fid = if in_unresolved && r_res { in_fid } else { text_column(r, "file_id") }
+    handoff_connect_deferred_row_compat_in_tx(t, tid, n, in_unresolved, r_res, in_name, in_size, text_column(r, "name"), int_column(r, "size"), raw_url, res_fid, res_up, batch_uploads~, force_ambiguous~, allow_path_infer~, unres_fid~)
   }
   let hits : Array[Map[String, base_codec::Json]] = []
   for r in rows { if row_compat(r)? { hits.push(r) } }
@@ -622,7 +624,7 @@ fn handoff_connect_promote_deferred_placeholder_in_tx(
   in_thumb : base_codec::Json, in_width : base_codec::Json, in_height : base_codec::Json, in_upload_name : base_codec::Json,
   has_thumb : Bool, has_width : Bool, has_height : Bool, has_upload_name : Bool,
   in_ord~ : Int64 = -1L, inplace~ : Bool = false, in_unresolved~ : Bool = false,
-  batch_uploads~ : Option[(Map[String, String], Map[String, Bool])] = None, force_ambiguous~ : Bool = false,
+  batch_uploads~ : Option[(Map[String, String], Map[String, Bool])] = None, force_ambiguous~ : Bool = false, allow_path_infer~ : Bool = true,
 ) -> Result[(Option[String], base_codec::Json, String, Int64, base_codec::Json, base_codec::Json, base_codec::Json, base_codec::Json), sql_db::SqlError] {
   if raw_fid == "" || raw_fid.starts_with("url:") || raw_url == "" {
     return Ok((None, in_resolved, in_name, in_size, in_thumb, in_width, in_height, in_upload_name))
@@ -640,7 +642,8 @@ fn handoff_connect_promote_deferred_placeholder_in_tx(
   for r in rows {
     let r_res = !(sql_db::row_val(r, "resolved_at") is Null)
     let (res_fid, res_up) = if in_unresolved && r_res { (text_column(r, "file_id"), if has_upload_name { text_column(r, "upload_name") } else { "" }) } else { (raw_fid, match in_upload_name { Str(s) => s; _ => "" }) }
-    if handoff_connect_deferred_row_compat_in_tx(t, tid, n, in_unresolved, r_res, in_name, in_size, text_column(r, "name"), int_column(r, "size"), raw_url, res_fid, res_up, batch_uploads~, force_ambiguous~)? { hits.push(r) }
+    let unres_fid = if in_unresolved && r_res { raw_fid } else { text_column(r, "file_id") }
+    if handoff_connect_deferred_row_compat_in_tx(t, tid, n, in_unresolved, r_res, in_name, in_size, text_column(r, "name"), int_column(r, "size"), raw_url, res_fid, res_up, batch_uploads~, force_ambiguous~, allow_path_infer~, unres_fid~)? { hits.push(r) }
   }
   let ph = match handoff_connect_pick_unique_deferred(hits, in_ord) {
     Some(h) => h
@@ -670,10 +673,7 @@ fn handoff_connect_promote_deferred_placeholder_in_tx(
 
 /// Inserts deferred file metadata for `(tid, entry_n)` without clobbering existing rows or `resolved_at`.
 fn record_deferred_files_in_tx(
-  t : sql_db::Db,
-  tid : Int64,
-  entry_n : Int64,
-  files_json : String,
+  t : sql_db::Db, tid : Int64, entry_n : Int64, files_json : String, allow_path_infer~ : Bool = true,
 ) -> Result[Unit, sql_db::SqlError] {
   if files_json == "" { return Ok(()) }
   let tid_j = sql_db::int64_to_json(tid)
@@ -707,14 +707,14 @@ fn record_deferred_files_in_tx(
         let size : Int64 = match prop(f, "size") { Num(n, _) => n.to_int64(); _ => 0L }
         let thumb_url = optional(field(f, "thumbUrl")).unwrap_or(field(f, "thumb_url"))
         if (raw_fid == "" || raw_fid.starts_with("url:")) && url != "" {
-          if let Some(ex_fid) = handoff_connect_find_compatible_deferred_id_in_tx(t, tid, entry_n, url, name, size, -1L, in_unresolved=true, in_fid=raw_fid)? {
+          if let Some(ex_fid) = handoff_connect_find_compatible_deferred_id_in_tx(t, tid, entry_n, url, name, size, -1L, in_unresolved=true, in_fid=raw_fid, allow_path_infer~)? {
             let _ = handoff_connect_specialize_deferred_placeholder_in_tx(t, tid, entry_n, ex_fid, url, name, size)?
             continue
           }
           eff_fid = handoff_connect_alloc_synthetic_deferred_id_in_tx(t, tid, entry_n, eff_fid, url, name, size)?
         }
         let (ph_fid_opt, m_res, m_name, m_size, m_thumb, _, _, _) = handoff_connect_promote_deferred_placeholder_in_tx(
-          t, tid, entry_n, raw_fid, url, base_codec::json_null(), name, size, nullable_text(thumb_url), base_codec::json_null(), base_codec::json_null(), base_codec::json_null(), true, false, false, false, in_ord=-1L, inplace=true, in_unresolved=true,
+          t, tid, entry_n, raw_fid, url, base_codec::json_null(), name, size, nullable_text(thumb_url), base_codec::json_null(), base_codec::json_null(), base_codec::json_null(), true, false, false, false, in_ord=-1L, inplace=true, in_unresolved=true, allow_path_infer~,
         )?
         match t.first("SELECT 1 FROM deferred_files WHERE thread=?1 AND n=?2 AND file_id=?3 LIMIT 1", [tid_j, n_j, base_codec::json_str(eff_fid)])? {
           Some(_) => {

@@ -254,6 +254,7 @@ fn handoff_connect_apply_deltas_in_tx(
   fref_id~ : String = "",
   delta_deferred~ : Array[base_codec::Json] = [],
   pending_deferred_in~ : Option[Map[Int64, Array[(Int64, base_codec::Json)]]] = None,
+  flush_deferred~ : Bool = true,
 ) -> Result[(Map[String, Int64], Map[String, Int64]), String] {
   let mut cur_e = entry_n_map
   let mut cur_l = letter_n_map
@@ -288,6 +289,7 @@ fn handoff_connect_apply_deltas_in_tx(
     }
   }
   let qset_cache : Map[Int64, Map[Int64, Bool]] = Map::new()
+  let ts_remap_by_dst : Map[Int64, Map[String, String]] = Map::new()
   let pending_df : Map[Int64, Array[(Int64, base_codec::Json)]] = match pending_deferred_in { Some(ext) => ext; None => Map::new() }
   let apply_one = fn(table : String, item : base_codec::Json) -> Result[Unit, String] {
     let (dst, mid) = resolve_pair(item)?
@@ -314,7 +316,8 @@ fn handoff_connect_apply_deltas_in_tx(
     let ins_e = match ins_e_by_dst.get(dst) { Some(xs) => xs; None => { let xs : Array[Int64] = []; ins_e_by_dst.set(dst, xs); xs } }
     let ins_l = match ins_l_by_dst.get(dst) { Some(xs) => xs; None => { let xs : Array[Int64] = []; ins_l_by_dst.set(dst, xs); xs } }
     let pr = match restores_by_dst.get(dst) { Some(m) => m; None => { let m : Map[Int64, (Int64, Int64, Int64)] = Map::new(); restores_by_dst.set(dst, m); m } }
-    handoff_connect_insert_row_in_tx(t, table, dst, session_key, prop(item, "row"), e_map, l_map, ins_entries=ins_e, ins_letters=ins_l, fref_id~, is_delta=(table == "entries" || table == "letters"), defer_restore=Some(pr), qset_cache=Some(qset_cache), pending_deferred=Some(pending_df))?
+    let tr = match ts_remap_by_dst.get(dst) { Some(m) => m; None => { let m : Map[String, String] = Map::new(); ts_remap_by_dst.set(dst, m); m } }
+    handoff_connect_insert_row_in_tx(t, table, dst, session_key, prop(item, "row"), e_map, l_map, ins_entries=ins_e, ins_letters=ins_l, fref_id~, is_delta=(table == "entries" || table == "letters"), defer_restore=Some(pr), qset_cache=Some(qset_cache), pending_deferred=Some(pending_df), ts_remap=Some(tr))?
     cur_e = e_map
     cur_l = l_map
     if !touched.contains(dst) { touched.push(dst) }
@@ -328,7 +331,7 @@ fn handoff_connect_apply_deltas_in_tx(
   }
   handoff_connect_flush_frefs_in_tx(t, session_key, 0L, 0L, cur_e, cur_l, [], force=true, fref_id~, touched~, qset_cache=Some(qset_cache))?
   for item in delta_deferred { apply_one("deferred_files", item)? }
-  handoff_connect_flush_deferred_batches_map_in_tx(t, pending_df)?
+  if flush_deferred { handoff_connect_flush_deferred_batches_map_in_tx(t, pending_df)? }
   for item in delta_letters { apply_one("letters", item)? }
   Ok((cur_e, cur_l))
 }
@@ -482,26 +485,43 @@ fn handoff_connect_restore_returned_owed(
       for m in msgs {
         let ts = field(m, "ts")
         if ts == "" { continue }
+        let src_tid = handoff_json_i64(m, "sourceThreadId", 0L)
+        let src_n = handoff_json_i64(m, "sourceN", 0L)
+        let dtid_opt = if src_tid > 0L { Some(src_tid) } else { None }
+        let dn_opt = if src_n > 0L { Some(src_n) } else { None }
+        let base_ts = handoff_connect_base_ts(ts)
+        let base_ts_j = base_codec::json_str(base_ts)
+        let ts_like = base_codec::json_str(base_ts + "#h%")
         let replied = if handoff_is_letter(m) {
           let author = optional(field(m, "author")).unwrap_or(by)
-          match ix(t.first("SELECT l.thread, l.at FROM thread_sessions m JOIN letters l ON l.thread=m.thread AND l.ts=?2 AND l.author=?3 WHERE m.session=?1 AND m.left_at IS NULL LIMIT 1", [k, base_codec::json_str(ts), base_codec::json_str(author)]))? {
+          let lr = if src_tid > 0L {
+            ix(t.first("SELECT l.thread, l.at FROM letters l WHERE l.thread=?1 AND (CASE WHEN ?2>0 THEN l.n=?2 ELSE ((l.ts=?3 OR l.ts=?4 OR l.ts LIKE ?5) AND l.author=?6) END) LIMIT 1", [sql_db::int64_to_json(src_tid), sql_db::int64_to_json(src_n), base_codec::json_str(ts), base_ts_j, ts_like, base_codec::json_str(author)]))?
+          } else {
+            ix(t.first("SELECT l.thread, l.at FROM thread_sessions m JOIN letters l ON l.thread=m.thread AND l.ts=?2 AND l.author=?3 WHERE m.session=?1 AND m.left_at IS NULL LIMIT 1", [k, base_codec::json_str(ts), base_codec::json_str(author)]))?
+          }
+          match lr {
             Some(r) => ix(t.first("SELECT 1 FROM entries WHERE thread=?1 AND kind='message' AND author_kind='agent' AND author=?3 AND at>?2 LIMIT 1", [sql_db::row_val(r, "thread"), sql_db::row_val(r, "at"), k]))?.is_some()
             None => false
           }
         } else {
           let own = prop(m, "own") is Bool(true)
-          let q = if own {
-            "SELECT t.id AS thread, e.n FROM threads t JOIN entries e ON e.thread=t.id AND e.ts=?2 WHERE t.home=?1 AND t.surface IN ('chat','stillfail','ember') LIMIT 1"
+          let er = if src_tid > 0L {
+            ix(t.first("SELECT e.thread, e.n FROM entries e JOIN threads t ON t.id=e.thread JOIN thread_sessions m ON m.thread=t.id AND m.session=?1 AND m.left_at IS NULL WHERE e.thread=?2 AND (CASE WHEN ?3>0 THEN e.n=?3 ELSE (e.ts=?4 OR e.ts=?5 OR e.ts LIKE ?6) END) LIMIT 1", [k, sql_db::int64_to_json(src_tid), sql_db::int64_to_json(src_n), base_codec::json_str(ts), base_ts_j, ts_like]))?
           } else {
-            "SELECT t.id AS thread, e.n FROM thread_sessions m JOIN threads t ON t.id=m.thread JOIN entries e ON e.thread=t.id AND e.ts=?2 WHERE m.session=?1 AND m.left_at IS NULL AND t.channel=?3 AND t.thread_ts=?4 LIMIT 1"
+            let q = if own {
+              "SELECT t.id AS thread, e.n FROM threads t JOIN entries e ON e.thread=t.id AND e.ts=?2 WHERE t.home=?1 AND t.surface IN ('chat','stillfail','ember') LIMIT 1"
+            } else {
+              "SELECT t.id AS thread, e.n FROM thread_sessions m JOIN threads t ON t.id=m.thread JOIN entries e ON e.thread=t.id AND e.ts=?2 WHERE m.session=?1 AND m.left_at IS NULL AND t.channel=?3 AND t.thread_ts=?4 LIMIT 1"
+            }
+            let args = if own { [k, base_codec::json_str(ts)] } else { [k, base_codec::json_str(ts), prop(m, "channel"), prop(m, "threadTs")] }
+            ix(t.first(q, args))?
           }
-          let args = if own { [k, base_codec::json_str(ts)] } else { [k, base_codec::json_str(ts), prop(m, "channel"), prop(m, "threadTs")] }
-          match ix(t.first(q, args))? {
+          match er {
             Some(r) => ix(t.first("SELECT 1 FROM entries WHERE thread=?1 AND kind='message' AND author_kind='agent' AND author=?3 AND n>?2 LIMIT 1", [sql_db::row_val(r, "thread"), sql_db::row_val(r, "n"), k]))?.is_some()
             None => false
           }
         }
-        if !replied { ix(handoff_take_in_tx(t, key, m, by, now_ms, touched, told, reset_stale=true, skip_edit=true))? }
+        if !replied { ix(handoff_take_in_tx(t, key, m, by, now_ms, touched, told, reset_stale=true, skip_edit=true, dst_tid_opt=dtid_opt, dst_n_opt=dn_opt))? }
       }
       Ok(())
     })?

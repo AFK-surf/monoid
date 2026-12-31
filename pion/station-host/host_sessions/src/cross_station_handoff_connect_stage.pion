@@ -174,6 +174,7 @@ fn handoff_connect_commit_staged_in_tx(
   let restores_by_tid : Map[Int64, Map[Int64, (Int64, Int64, Int64)]] = Map::new()
   let qset_cache : Map[Int64, Map[Int64, Bool]] = Map::new()
   let pending_df : Map[Int64, Array[(Int64, base_codec::Json)]] = match pending_deferred_out { Some(ext) => ext; None => Map::new() }
+  let ts_remap_by_tid : Map[Int64, Map[String, String]] = Map::new()
   for r in rows {
     let rec = match base_codec::json_parse(text_column(r, "record")) { Ok(j) => j; Err(_) => continue }
     let tid = handoff_json_i64(rec, "tid", 0L)
@@ -201,9 +202,8 @@ fn handoff_connect_commit_staged_in_tx(
         }
         continue
       }
-      for item in values(prop(tb, "rows")) {
-        handoff_connect_insert_row_in_tx(t, tname, tid, session_key, item, e_map, l_map, from~, here~, link~, fref_id=handoff_id, flush_pending=false, is_delta=(is_delta_page && (tname == "entries" || tname == "letters")), defer_restore=Some(pr), qset_cache=Some(qset_cache), pending_deferred=Some(pending_df))?
-      }
+      let tr = match ts_remap_by_tid.get(tid) { Some(m) => m; None => { let m : Map[String, String] = Map::new(); ts_remap_by_tid.set(tid, m); m } }
+      for item in values(prop(tb, "rows")) { handoff_connect_insert_row_in_tx(t, tname, tid, session_key, item, e_map, l_map, from~, here~, link~, fref_id=handoff_id, flush_pending=false, is_delta=(is_delta_page && (tname == "entries" || tname == "letters")), defer_restore=Some(pr), qset_cache=Some(qset_cache), pending_deferred=Some(pending_df), ts_remap=Some(tr))? }
     }
     if !touched.contains(tid) { touched.push(tid) }
   }
@@ -293,7 +293,7 @@ fn handoff_merge_attachments_json(cur_att : base_codec::Json, row_att : base_cod
 
 /// Monotonically upserts a `deferred_files` row on `(thread, n, file_id)`, tolerating legacy schemas
 /// lacking optional columns (`thumb_url`, `width`, `height`, `upload_name`).
-fn handoff_connect_upsert_deferred_file_in_tx(t : sql_db::Db, tid : Int64, row : base_codec::Json, batch_uploads~ : Option[(Map[String, String], Map[String, Bool])] = None, force_ambiguous~ : Bool = false) -> Result[Unit, String] {
+fn handoff_connect_upsert_deferred_file_in_tx(t : sql_db::Db, tid : Int64, row : base_codec::Json, batch_uploads~ : Option[(Map[String, String], Map[String, Bool])] = None, force_ambiguous~ : Bool = false, allow_path_infer~ : Bool = true) -> Result[Unit, String] {
   if !ix(t.has_schema("table", "deferred_files"))? { return Ok(()) }
   let raw_fid = field(row, "file_id")
   let raw_url = field(row, "url")
@@ -306,7 +306,7 @@ fn handoff_connect_upsert_deferred_file_in_tx(t : sql_db::Db, tid : Int64, row :
   let in_unresolved = handoff_json_opt_val(row, "resolved_at") is Null
   let is_amb = force_ambiguous || (prop(row, "_ambiguousUploadName") is Bool(true))
   if (raw_fid == "" || raw_fid.starts_with("url:")) && raw_url != "" {
-    if let Some(ex_fid) = ix(handoff_connect_find_compatible_deferred_id_in_tx(t, tid, n, raw_url, in_name, in_size, in_ord, in_unresolved~, in_fid=raw_fid, in_upload_name=field(row, "upload_name"), batch_uploads~, force_ambiguous=is_amb))? {
+    if let Some(ex_fid) = ix(handoff_connect_find_compatible_deferred_id_in_tx(t, tid, n, raw_url, in_name, in_size, in_ord, in_unresolved~, in_fid=raw_fid, in_upload_name=field(row, "upload_name"), batch_uploads~, force_ambiguous=is_amb, allow_path_infer~))? {
       fid = ix(handoff_connect_specialize_deferred_placeholder_in_tx(t, tid, n, ex_fid, raw_url, in_name, in_size))?; matched_existing = true
     } else if fid != "" { fid = ix(handoff_connect_alloc_synthetic_deferred_id_in_tx(t, tid, n, fid, raw_url, in_name, in_size))? }
   }
@@ -317,7 +317,7 @@ fn handoff_connect_upsert_deferred_file_in_tx(t : sql_db::Db, tid : Int64, row :
   let (_, m_res, m_name, m_size, m_thumb, m_w, m_h, m_up) = ix(handoff_connect_promote_deferred_placeholder_in_tx(
     t, tid, n, raw_fid, raw_url, handoff_json_opt_val(row, "resolved_at"), in_name, in_size,
     handoff_json_opt_val(row, "thumb_url"), handoff_json_opt_val(row, "width"), handoff_json_opt_val(row, "height"), in_up,
-    cols.contains("thumb_url"), cols.contains("width"), cols.contains("height"), cols.contains("upload_name"), in_ord~, in_unresolved~, batch_uploads~, force_ambiguous=is_amb,
+    cols.contains("thumb_url"), cols.contains("width"), cols.contains("height"), cols.contains("upload_name"), in_ord~, in_unresolved~, batch_uploads~, force_ambiguous=is_amb, allow_path_infer~,
   ))?
   let names : Array[String] = ["thread", "n", "file_id", "name", "size", "url", "ord", "resolved_at"]
   let vals : Array[base_codec::Json] = [

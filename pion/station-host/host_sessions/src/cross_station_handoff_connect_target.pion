@@ -549,6 +549,9 @@ fn handoff_connect_activate_ws_in_tx(
     }
     handoff_connect_apply_staged_marks_in_tx(t, session_key, handoff_id, was_handed, rebound, from~, here~, link~)?
     handoff_connect_unbind_stale_native_homes_in_tx(t, session_key)?
+    if flush_inbound {
+      handoff_connect_save_reserve_start_in_tx(t, handoff_id, session_key, handoff_connect_collect_tids(rebound, tmap))?
+    }
     if !skip_stage_commit {
       handoff_connect_commit_staged_in_tx(t, handoff_id, session_key, entry_n_map, letter_n_map, touched, pending_deferred_out~)?
       if !defer_live_restore {
@@ -557,7 +560,6 @@ fn handoff_connect_activate_ws_in_tx(
       }
     }
     if flush_inbound {
-      handoff_connect_save_reserve_start_in_tx(t, handoff_id, session_key, handoff_connect_collect_tids(rebound, tmap))?
       let rmap = handoff_connect_load_reserve_map_in_tx(t, handoff_id)?
       handoff_connect_flush_staged_inbound_in_tx(t, handoff_id, touched, reserve_map=rmap, data~)?
     }

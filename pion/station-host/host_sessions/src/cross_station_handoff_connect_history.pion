@@ -303,7 +303,7 @@ fn handoff_connect_insert_row_in_tx(
   is_delta~ : Bool = false,
   defer_restore~ : Option[Map[Int64, (Int64, Int64, Int64)]] = None,
   qset_cache~ : Option[Map[Int64, Map[Int64, Bool]]] = None,
-  pending_deferred~ : Option[Map[Int64, Array[(Int64, base_codec::Json)]]] = None,
+  pending_deferred~ : Option[Map[Int64, Array[(Int64, base_codec::Json)]]] = None, ts_remap~ : Option[Map[String, String]] = None,
 ) -> Result[Unit, String] {
   let tid_j = sql_db::int64_to_json(tid)
   let tid_s = tid.to_string()
@@ -360,23 +360,21 @@ fn handoff_connect_insert_row_in_tx(
     }
     let ts = field(row, "ts")
     if ts == "" { row = with_key(row, "ts", base_codec::json_null()) }
+    let mut is_native_ts = false
     if ts != "" {
-      match t.first("SELECT n, kind, text FROM entries WHERE thread=?1 AND ts=?2 LIMIT 1", [tid_j, base_codec::json_str(ts)]) {
-        Ok(Some(ex)) => {
-          let ex_n = int_column(ex, "n")
-          let row_t = field(row, "text")
-          let dst_t = text_column(ex, "text")
-          if text_column(ex, "kind") == "message" && field(row, "kind") == "message" && !row_t.starts_with("> ") && dst_t.starts_with("> ") && handoff_connect_strip_quote_prefix(dst_t) == row_t {
-            entry_n_map.set(tid_s + ":_src_bare:" + ex_n.to_string(), 1L)
-          }
-          let _ = handoff_connect_merge_reused_message_in_tx(t, tid, ex_n, row, handoff_json_i64(row, "at", 0L), qset_cache~)?
-          ix(handoff_connect_note_row_qprefix_in_tx(t, tid, ex_n, row, actual_text=Some(dst_t)))?
-          note_dedup(entry_n_map, src_n, ex_n, is_bf, is_edit); note_ed_dedup(ex_n)?
-          if allow_fref && src_n > 0L { handoff_connect_flush_frefs_in_tx(t, session_key, tid, src_n, entry_n_map, letter_n_map, ins_entries, fref_id~, qset_cache~)? }
-          return Ok(())
+      let tr = match ts_remap { Some(m) => m; None => Map::new() }
+      let (dup_n_opt, row2, dst_t, nat_f) = handoff_connect_native_ts_dedup_or_disambig_in_tx(t, tid_j, tid, src_n, src_max0, row, raw_text, raw_att, raw_q, entry_n_map, tid_s, tr)?
+      row = row2; is_native_ts = nat_f
+      if let Some(ex_n) = dup_n_opt {
+        let row_t = field(row, "text")
+        if field(row, "kind") == "message" && !row_t.starts_with("> ") && dst_t.starts_with("> ") && handoff_connect_strip_quote_prefix(dst_t) == row_t {
+          entry_n_map.set(tid_s + ":_src_bare:" + ex_n.to_string(), 1L)
         }
-        Ok(None) => ()
-        Err(e) => return Err(e.message)
+        let _ = handoff_connect_merge_reused_message_in_tx(t, tid, ex_n, row, handoff_json_i64(row, "at", 0L), qset_cache~)?
+        ix(handoff_connect_note_row_qprefix_in_tx(t, tid, ex_n, row, actual_text=Some(dst_t)))?
+        note_dedup(entry_n_map, src_n, ex_n, is_bf, is_edit); note_ed_dedup(ex_n)?
+        if allow_fref && src_n > 0L { handoff_connect_flush_frefs_in_tx(t, session_key, tid, src_n, entry_n_map, letter_n_map, ins_entries, fref_id~, qset_cache~)? }
+        return Ok(())
       }
     } else {
       if src_n > 0L && entry_n_map.contains(tid_s + ":" + src_n.to_string()) && src_n <= src_max0 {
@@ -489,7 +487,7 @@ fn handoff_connect_insert_row_in_tx(
     if inserted_n > 0L {
       match t.first("SELECT 1 FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, sql_db::int64_to_json(inserted_n)]) {
         Ok(Some(_)) => {
-          ins_entries.push(inserted_n); note_last_dst(entry_n_map, inserted_n, is_bf, is_edit)
+          ins_entries.push(inserted_n); note_last_dst(entry_n_map, inserted_n, is_bf, is_edit); if is_native_ts && src_n > 0L { entry_n_map.set(tid_s + ":" + src_n.to_string(), inserted_n) }
           if is_edit && tgt_n > 0L {
             let sp_n = if max_ed_n > 0L { entry_n_map.get(tid_s + ":_ed_imp:" + tgt_n.to_string()).unwrap_or(0L) } else { tgt_n }
             let sp_info = if sp_n > 0L {
@@ -759,14 +757,15 @@ fn handoff_handle_connect_rows(
     let l_map = handoff_n_map_clone(base_letter_map)
     let (pr, qset_cache) : (Map[Int64, (Int64, Int64, Int64)], Map[Int64, Map[Int64, Bool]]) = (Map::new(), Map::new())
     let pending_df : Map[Int64, Array[(Int64, base_codec::Json)]] = Map::new()
+    let tr : Map[String, String] = Map::new()
     for tb in tables {
       let tname = field(tb, "table")
       for r in values(prop(tb, "rows")) {
-        handoff_connect_insert_row_in_tx(t, tname, target_tid, session_key, r, e_map, l_map, from=peer, here~, link~, fref_id=handoff_id, flush_pending=false, is_delta=(tname == "entries" || tname == "letters"), defer_restore=Some(pr), qset_cache=Some(qset_cache), pending_deferred=Some(pending_df))?
+        handoff_connect_insert_row_in_tx(t, tname, target_tid, session_key, r, e_map, l_map, from=peer, here~, link~, fref_id=handoff_id, flush_pending=false, is_delta=(tname == "entries" || tname == "letters"), defer_restore=Some(pr), qset_cache=Some(qset_cache), pending_deferred=Some(pending_df), ts_remap=Some(tr))?
       }
     }
     handoff_connect_flush_deferred_restores_in_tx(t, target_tid, pr, e_map, target_tid.to_string(), session_key~)?
-    handoff_connect_flush_deferred_batches_map_in_tx(t, pending_df)?
+    handoff_connect_flush_deferred_batches_map_in_tx(t, pending_df, allow_path_infer=false)?
     let row_touched : Array[Int64] = []
     handoff_connect_reconcile_edit_versions_in_tx(t, session_key, row_touched, now_ms)?
     handoff_connect_apply_live_edits_in_tx(t, field(meta, "handoffId"), row_touched, now_ms, rec_opt=Some(meta))?
