@@ -57,7 +57,7 @@ fn search_clear_node(parent : view::View, label : () -> String, clear : () -> Un
 ///|
 /// Shared body for list-top (`search_input_node`) and panel (`panel_search_input_node`) search fields.
 
-fn search_input_body(parent : view::View, field : ui::Field, placeholder_by : () -> String, kind : SearchInputKind, shorter : Array[String], edited : Option[(String) -> Unit], submitted : Option[(String) -> Unit], escape : Option[() -> Bool], step : Option[(Int) -> Bool], step_can : () -> Bool, cleared : () -> Unit, end : Option[(view::View) -> Unit], loc~ : String = "") -> view::View {
+fn search_input_body(parent : view::View, field : ui::Field, placeholder_by : () -> String, kind : SearchInputKind, shorter : Array[String], edited : Option[(String) -> Unit], submitted : Option[(String) -> Unit], escape : Option[() -> Bool], step : Option[(Int) -> Bool], step_can : () -> Bool, cleared : () -> Unit, end : Option[(view::View) -> Unit], h : Option[() -> Double], loc~ : String = "") -> view::View {
   let held = fn() { field.text() != "" }
   let made : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   parent.box(made_for=loc, fn(g) {
@@ -144,11 +144,17 @@ fn search_input_body(parent : view::View, field : ui::Field, placeholder_by : ()
         }, loc="src/controls/search_input_node.pion@ui")
       }
       SearchInputKind::Panel => {
+        let box_h = fn() {
+          match h {
+            Some(f) => f()
+            Option::None => menu_row_min
+          }
+        }
         panel_search_at_hand_node(typed)
         let hot = fn() { hovered_in_node(g) || typed.focused() }
         let hot_w = motion::NodeWay::new(if signals::untracked(hot) { 1.0 } else { 0.0 })
         g.reacts(hot, at_start=false, fn(h) { hot_w.go_ms(g, if h { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/search_input_node.pion@ui") })
-        style_node(g, fn() { panel_search_ground().then(ui::style(h=ui::Len::Fixed(menu_row_min))) }, loc="src/controls/search_input_node.pion@ui")
+        style_node(g, fn() { panel_search_ground().then(ui::style(h=ui::Len::Fixed(box_h()))) }, loc="src/controls/search_input_node.pion@ui")
         if comma_look_set.untracked() {
           // Rest as a quiet borderless well inside sheets and popovers; elevate with hairline on hover/focus.
           comma_ui::search_field_decorate(
@@ -179,7 +185,8 @@ fn search_input_body(parent : view::View, field : ui::Field, placeholder_by : ()
         g.show(along_row=true, held, fn(cl) {
           // (at the pill's very end, as wide as it is tall: its dot as far in from the end as from top and bottom)
           cl.margin(view::Live::By(fn() { (0.0, 0.0, -ui::Space::px(ui::Space::S3), 0.0) }), loc="src/controls/search_input_node.pion@ui") |> ignore
-          search_clear_node(cl, fn() { t("web-pages.drive.pickClear") }, fn() {
+          let clear_side = signals::untracked(box_h)
+          let btn = search_clear_node(cl, fn() { t("web-pages.drive.pickClear") }, fn() {
             field.set("")
             cleared()
             match edited {
@@ -190,8 +197,14 @@ fn search_input_body(parent : view::View, field : ui::Field, placeholder_by : ()
             if !(ui::pointing() is .Finger) && !(native_input() is .Finger) {
               typed.ask_focus() |> ignore
             }
-          }, w=menu_row_min, h=menu_row_min, loc="src/controls/search_input_node.pion@ui")
-          |> ignore
+          }, w=clear_side, h=clear_side, loc="src/controls/search_input_node.pion@ui")
+          if h is Some(_) {
+            btn
+            .width(.By(fn() { Some(box_h()) }), loc="src/controls/search_input_node.pion@ui")
+            .height(.By(fn() { Some(box_h()) }), loc="src/controls/search_input_node.pion@ui")
+            .radius(.By(fn() { box_h() / 2.0 }), loc="src/controls/search_input_node.pion@ui")
+            |> ignore
+          }
         }, loc="src/controls/search_input_node.pion@ui")
       }
     }
@@ -224,16 +237,17 @@ pub fn search_input_node(parent : view::View, field : ui::Field, placeholder_by 
   let step_can = match step_can { Some(v) => v, None => fn() { true } }
   let cleared = match cleared { Some(v) => v, None => fn() { } }
 
-  search_input_body(loc=loc, parent, field, placeholder_by, .ListTop(at), shorter, edited, submitted, escape, step, step_can, cleared, end)
+  search_input_body(loc=loc, parent, field, placeholder_by, .ListTop(at), shorter, edited, submitted, escape, step, step_can, cleared, end, Option::None)
 }
 
 ///|
-/// Compact search field inside a panel or sheet (`menu_row_min` tall capsule on `Tint`/`TintStrong`, 14pt search mark,
-/// reactive `placeholder_by`, the clear key's dot at its end, `panel_search_at_hand_node` auto-focus). Uses the `"Finder"`
-/// key context (`"finder.down"` / `"finder.up"`) gated by `step_can`; Escape clears non-empty text (calling `edited("")`)
-/// and consumes the key, or bubbles to close the panel when already empty.
+/// Compact search field inside a panel or sheet (`menu_row_min` tall by default, or `h()` when given, on
+/// `Tint`/`TintStrong`, 14pt search mark, reactive `placeholder_by`, the clear key's dot at its end,
+/// `panel_search_at_hand_node` auto-focus). Uses the `"Finder"` key context (`"finder.down"` / `"finder.up"`) gated by
+/// `step_can`; Escape clears non-empty text (calling `edited("")`) and consumes the key, or bubbles to close the panel
+/// when already empty.
 
-pub fn panel_search_input_node(parent : view::View, field : ui::Field, placeholder_by : () -> String, edited? : (String) -> Unit, submitted? : (String) -> Unit, step? : (Int) -> Bool, step_can? : () -> Bool, loc~ : String = "") -> view::View {
+pub fn panel_search_input_node(parent : view::View, field : ui::Field, placeholder_by : () -> String, h? : () -> Double, edited? : (String) -> Unit, submitted? : (String) -> Unit, step? : (Int) -> Bool, step_can? : () -> Bool, loc~ : String = "") -> view::View {
   let step_can = match step_can { Some(v) => v, None => fn() { true } }
 
   search_input_body(loc=loc, parent, field, placeholder_by, SearchInputKind::Panel, [], edited, submitted, Some(fn() {
@@ -247,7 +261,7 @@ pub fn panel_search_input_node(parent : view::View, field : ui::Field, placehold
     } else {
       false
     }
-  }), step, step_can, fn() { }, Option::None)
+  }), step, step_can, fn() { }, Option::None, h)
 }
 
 ///|

@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "dmath"
 import "settings"
 import "sf"
 import "sfbase"
@@ -240,4 +241,265 @@ test "model_triple panel search: live language switch, empty vs non-empty arrows
   if !((picks.length() - picks_before) == 1) { panic("assert_eq failed at panel_search_unify_wbtest.mbt:235: Enter must submit model pick exactly once") }
   if !(sffixture::new_fix.model == "gpt-oss-2") { panic("assert_eq failed at panel_search_unify_wbtest.mbt:236") }
   if !(t2.query(view::Role::Dialog) is Option::None) { panic("assertion failed at panel_search_unify_wbtest.mbt:237: expected true") }
+}
+
+///|
+test "model_triple scoped head: search box and station segmented control align without top clipping" {
+  let fails : Array[String] = []
+  let show_rect = fn(r : (Double, Double, Double, Double)) -> String {
+    "(\{dmath::format_double_shortest(r.0)}, \{dmath::format_double_shortest(r.1)}, \{dmath::format_double_shortest(r.2)}, \{dmath::format_double_shortest(r.3)})"
+  }
+  for comma in [true, false] {
+    for scale in [1.0, 2.0] {
+      for wh in [340.0, 420.0, 800.0] {
+        new_run()
+        let at = "comma=\{comma} scale=\{dmath::format_double_shortest(scale)} wh=\{dmath::format_double_shortest(wh)}"
+        let t = screen_in("newchat-station-models-many", ("desk", 1280.0, wh, 0, "wide"), "zh", comma=comma, font_scale=scale, loc="src/sfapp/panel_search_unify_wbtest_test.pion@stillfail")
+        let (fx, fy, fw, fh) = t.get(.TextField, label="搜索模型").rect
+        let r0 = t.get(.Radio, label="本机").rect
+        let r1 = t.get(.Radio, label="所有 station").rect
+        let seg_left = sf::dmin(r0.0, r1.0)
+        let seg_right = sf::dmax(r0.0 + r0.2, r1.0 + r1.2)
+        let seg_top = sf::dmin(r0.1, r1.1)
+        let seg_bot = sf::dmax(r0.1 + r0.3, r1.1 + r1.3)
+        let dlg = t.get(view::Role::Dialog).rect
+        let mut opus_rect : Option[(Double, Double, Double, Double)] = Option::None
+        let mut all_rect : Option[(Double, Double, Double, Double)] = Option::None
+        for btn in t.all(.Button) {
+          let r = btn.rect
+          let inside = r.0 >= dlg.0 - 0.5 && r.0 + r.2 <= dlg.0 + dlg.2 + 0.5 &&
+          r.1 >= dlg.1 - 0.5 && r.1 + r.3 <= dlg.1 + dlg.3 + 0.5
+          if !inside { continue }
+          if btn.label.contains("Opus 5.5") {
+            opus_rect = Some(r)
+          }
+          if btn.label == "全部模型" || btn.label.starts_with("全部模型") {
+            all_rect = Some(r)
+          }
+        }
+        let mut search_box : Option[((Double, Double, Double, Double), (Double, Double, Double, Double))] = Option::None
+        let mut seg_track : Option[((Double, Double, Double, Double), (Double, Double, Double, Double))] = Option::None
+        for item in t.drawn_cut() {
+          let (kind, x, y, w, h, clip) = item
+          if kind != 0 || h >= 100.0 { continue }
+          if x <= fx - 8.0 && x + w >= fx + fw + 8.0 && y <= fy + 0.5 && y + h >= fy + fh - 0.5 &&
+          collections::opt_map(search_box, fn(b) { w * h < b.0 .2 * b.0 .3 }).unwrap_or(true) {
+            search_box = Some(((x, y, w, h), clip))
+          }
+          if x <= seg_left + 0.5 && x + w >= seg_right - 0.5 && y <= seg_top + 0.5 && y + h >= seg_bot - 0.5 &&
+          collections::opt_map(seg_track, fn(b) { w * h < b.0 .2 * b.0 .3 }).unwrap_or(true) {
+            seg_track = Some(((x, y, w, h), clip))
+          }
+        }
+        match (search_box, seg_track) {
+          (Some((sb, sbc)), Some((st, stc))) => {
+            if (sb.1 - st.1).abs() > 0.5 || ((sb.1 + sb.3) - (st.1 + st.3)).abs() > 0.5 || (sb.3 - st.3).abs() > 0.5 {
+              fails.push("\{at}: search and seg misaligned: search=\{show_rect(sb)} seg=\{show_rect(st)}")
+            }
+            if sb.1 < sbc.1 - 0.01 {
+              fails.push("\{at}: search clipped at top: dlg=\{show_rect(dlg)} box=\{show_rect(sb)} clip=\{show_rect(sbc)} field=\{show_rect((fx, fy, fw, fh))} st=\{show_rect(st)} stc=\{show_rect(stc)}")
+            }
+            if st.1 < stc.1 - 0.01 {
+              fails.push("\{at}: seg track clipped at top: track=\{show_rect(st)} clip=\{show_rect(stc)} sb=\{show_rect(sb)}")
+            }
+            if !wholly_in_view(t, (fx, fy, fw, fh)) {
+              fails.push("\{at}: search field not wholly_in_view: field=\{show_rect((fx, fy, fw, fh))} dlg=\{show_rect(dlg)}")
+            }
+            if !wholly_in_view(t, r0) || !wholly_in_view(t, r1) {
+              fails.push("\{at}: segmented control not wholly_in_view: r0=\{show_rect(r0)} r1=\{show_rect(r1)} dlg=\{show_rect(dlg)}")
+            }
+            match opus_rect {
+              Some(or) => {
+                if !wholly_in_view(t, or) {
+                  fails.push("\{at}: selected row button 'Opus 5.5' not wholly_in_view: opus=\{show_rect(or)} dlg=\{show_rect(dlg)}")
+                }
+                match all_rect {
+                  Some(ar) => {
+                    if or.1 + or.3 > ar.1 + 0.5 {
+                      fails.push("\{at}: selected row 'Opus 5.5' overlaps '全部模型': opus_bot=\{dmath::format_double_shortest(or.1 + or.3)} all_top=\{dmath::format_double_shortest(ar.1)}")
+                    }
+                  }
+                  Option::None => {
+                    fails.push("\{at}: missing '全部模型' button inside dialog \{show_rect(dlg)}")
+                  }
+                }
+              }
+              Option::None => {
+                fails.push("\{at}: missing 'Opus 5.5' button inside dialog \{show_rect(dlg)}")
+              }
+            }
+            if comma && scale == 1.0 {
+              let faults = t.corner_faults()
+              if !(faults == []) {
+                fails.push("\{at}: corner_faults: " + faults.join(" | "))
+              }
+            }
+          }
+          _ => {
+            fails.push("\{at}: missing drawn search_box=\{search_box is Some(_)} seg_track=\{seg_track is Some(_)} field=\{show_rect((fx, fy, fw, fh))} r0=\{show_rect(r0)} r1=\{show_rect(r1)} dlg=\{show_rect(dlg)}")
+          }
+        }
+      }
+    }
+  }
+  sf::set_comma_look(false)
+  if fails.length() > 0 { panic(fails.join("\n")) }
+}
+
+///|
+/// Wraps `newchat-station-models-many` so `newChat.pick` holds 12 extra `claude` models, 4 efforts + 4 contexts
+/// (where `param_min_h` previously blocked `all_level` from shrinking below 360pt), and optionally 12 sidekick models.
+fn panel_search_short_src(base : sfbase::Source, with_sidekicks : Bool, drafts : Array[String]) -> sfbase::Source {
+  sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let got = base.topic(name, params).get().snapshot()
+    if name != "newChat.pick" && name != "pick" { return got }
+    let o = match got.value {
+      Some(codec::Json::Object(m)) => m.copy()
+      _ => return got
+    }
+    let opts : Array[codec::Json] = []
+    for x in settings::items(got.value, "options") {
+      opts.push(x)
+    }
+    for i in 1..<13 {
+      let id = "claude-extra-" + i.to_string()
+      let nm = "Claude Extra " + i.to_string()
+      opts.push(codec::Json::Object(collections::ordered_map_from_array([
+        ("model", codec::Json::String(id)),
+        ("name", codec::Json::String(nm)),
+        ("shortName", codec::Json::String(nm)),
+        ("family", codec::Json::String("Claude")),
+        ("maker", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("anthropic"))]))),
+        ("runtimes", codec::Json::Array([codec::Json::String("claude")])),
+        ("ids", codec::Json::Array([codec::Json::String(id)])),
+        ("availability", codec::Json::String("here")),
+      ])))
+    }
+    o.set("options", codec::Json::Array(opts))
+    o.set("efforts", codec::Json::Array([codec::Json::String("low"), codec::Json::String("medium"), codec::Json::String("high"), codec::Json::String("max")]))
+    o.set("contexts", codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("128k")), ("text", codec::Json::String("128K"))])),
+      codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("200k")), ("text", codec::Json::String("200K"))])),
+      codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("500k")), ("text", codec::Json::String("500K"))])),
+      codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("1m")), ("text", codec::Json::String("1M"))])),
+    ]))
+    if with_sidekicks {
+      let sks : Array[codec::Json] = [
+        codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("")), ("text", codec::Json::String("无"))])),
+      ]
+      for i in 1..<13 {
+        let sid = "sk-" + i.to_string()
+        let txt = "Sidekick " + i.to_string() + " · High"
+        sks.push(codec::Json::Object(collections::ordered_map_from_array([
+          ("id", codec::Json::String(sid)),
+          ("text", codec::Json::String(txt)),
+          ("model", codec::Json::String(sid)),
+          ("maker", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("anthropic"))]))),
+        ])))
+      }
+      o.set("sidekicks", codec::Json::Array(sks))
+      o.set("sidekickNow", codec::Json::String("sk-1"))
+    }
+    sfbase::Topic::{ ..got, value: Some(codec::Json::Object(o)) }
+  }, call: fn(method, params, cb) {
+    if method == "pick.set" {
+      drafts.push(params.stringify())
+    }
+    (base.call)(method, params, cb)
+  } }
+}
+
+///|
+fn panel_search_dlg_btn(t : ui::Tester, label : String) -> Option[(Double, Double, Double, Double)] {
+  let dlg = t.get(view::Role::Dialog).rect
+  for btn in t.all(.Button) {
+    let r = btn.rect
+    let inside = r.0 >= dlg.0 - 0.5 && r.0 + r.2 <= dlg.0 + dlg.2 + 0.5 &&
+    r.1 >= dlg.1 - 0.5 && r.1 + r.3 <= dlg.1 + dlg.3 + 0.5
+    if inside && (btn.label == label || btn.label.contains(label)) {
+      return Some(r)
+    }
+  }
+  Option::None
+}
+
+///|
+fn panel_search_scroll_to_btn(t : ui::Tester, label : String, wheel_x : Double, wheel_y : Double) -> (Double, Double, Double, Double) {
+  for _ in 0..<20 {
+    match panel_search_dlg_btn(t, label) {
+      Some(r) if wholly_in_view(t, r) => return r
+      _ => ()
+    }
+    t.wheel(wheel_x, wheel_y, 240.0)
+    t.run_for(ui::move_most_ms)
+  }
+  match panel_search_dlg_btn(t, label) {
+    Some(r) => panic("row '\{label}' did not become wholly_in_view after scrolling: rect=(\{r.0}, \{r.1}, \{r.2}, \{r.3}) dlg=(\{t.get(view::Role::Dialog).rect.0}, \{t.get(view::Role::Dialog).rect.1}, \{t.get(view::Role::Dialog).rect.2}, \{t.get(view::Role::Dialog).rect.3})")
+    Option::None => {
+      let labels = collections::arr_map(t.all(.Button), fn(b) { b.label })
+      panic("missing row '\{label}' inside dialog after scrolling; buttons=" + labels.join(" | "))
+    }
+  }
+}
+
+///|
+test "model_triple short window (wh=340): search, all models, and desktop sidekick scroll to last item" {
+  // 1) Search "claude" (12+ matches) with 4 efforts + 4 contexts: last item scrolls fully into view and is clickable
+  new_run()
+  let drafts1 : Array[String] = []
+  let src1 = panel_search_short_src(sffixture::fixture("newchat-station-models-many"), false, drafts1)
+  let t1 = ui::Tester::new(fn(c) { view(c, src1) }, tree=app_tree(src1), w=1280.0, h=340.0, platform=0, env=[("STILLFAIL_LOCALE", "zh"), ("INVAR_REDUCE_MOTION", "1"), ("STILLFAIL_LOOK", "comma")], keeps_sources=true, loc="src/sfapp/panel_search_unify_wbtest_test.pion@stillfail")
+  open_mode("newchat-station-models-many")
+  t1.draw()
+  t1.run_for(ui::move_most_ms)
+  t1.click(.TextField, label="搜索模型")
+  t1.type_text("claude")
+  t1.draw()
+  let dlg1 = t1.get(view::Role::Dialog).rect
+  let last1 = panel_search_scroll_to_btn(t1, "Claude Extra 12", dlg1.0 + 120.0, dlg1.1 + dlg1.3 * 0.5)
+  let d1_before = drafts1.length()
+  t1.tap(last1.0 + last1.2 / 2.0, last1.1 + last1.3 / 2.0)
+  t1.run_for(ui::move_most_ms)
+  if drafts1.length() <= d1_before || !drafts1[drafts1.length() - 1].contains("claude-extra-12") { panic("clicking last search result 'Claude Extra 12' did not emit pick.set for claude-extra-12: " + drafts1.join(", ")) }
+  // 2) "全部模型": last item scrolls fully into view and is clickable
+  new_run()
+  let drafts2 : Array[String] = []
+  let src2 = panel_search_short_src(sffixture::fixture("newchat-station-models-many"), false, drafts2)
+  let t2 = ui::Tester::new(fn(c) { view(c, src2) }, tree=app_tree(src2), w=1280.0, h=340.0, platform=0, env=[("STILLFAIL_LOCALE", "zh"), ("INVAR_REDUCE_MOTION", "1"), ("STILLFAIL_LOOK", "comma")], keeps_sources=true, loc="src/sfapp/panel_search_unify_wbtest_test.pion@stillfail")
+  open_mode("newchat-station-models-many")
+  t2.draw()
+  t2.run_for(ui::move_most_ms)
+  let all_r = match panel_search_dlg_btn(t2, "全部模型") {
+    Some(r) => r
+    Option::None => panic("missing '全部模型' button")
+  }
+  t2.tap(all_r.0 + all_r.2 / 2.0, all_r.1 + all_r.3 / 2.0)
+  t2.run_for(ui::move_most_ms)
+  let dlg2 = t2.get(view::Role::Dialog).rect
+  let last2 = panel_search_scroll_to_btn(t2, "Claude Extra 12", dlg2.0 + 260.0, dlg2.1 + dlg2.3 * 0.5)
+  let d2_before = drafts2.length()
+  t2.tap(last2.0 + last2.2 / 2.0, last2.1 + last2.3 / 2.0)
+  t2.run_for(ui::move_most_ms)
+  if drafts2.length() <= d2_before || !drafts2[drafts2.length() - 1].contains("claude-extra-12") { panic("clicking last item 'Claude Extra 12' in 全部模型 did not emit pick.set for claude-extra-12: " + drafts2.join(", ")) }
+  // 3) Desktop "副模型" (12 sidekicks + 无): last item scrolls fully into view and is clickable
+  new_run()
+  let drafts3 : Array[String] = []
+  let src3 = panel_search_short_src(sffixture::fixture("newchat-station-models-many"), true, drafts3)
+  let t3 = ui::Tester::new(fn(c) { view(c, src3) }, tree=app_tree(src3), w=1280.0, h=340.0, platform=0, env=[("STILLFAIL_LOCALE", "zh"), ("INVAR_REDUCE_MOTION", "1"), ("STILLFAIL_LOOK", "comma")], keeps_sources=true, loc="src/sfapp/panel_search_unify_wbtest_test.pion@stillfail")
+  open_mode("newchat-station-models-many")
+  t3.draw()
+  t3.run_for(ui::move_most_ms)
+  let sk_btn = match panel_search_dlg_btn(t3, "副模型") {
+    Some(r) => r
+    Option::None => panic("missing '副模型' button in desktop model picker")
+  }
+  t3.tap(sk_btn.0 + sk_btn.2 / 2.0, sk_btn.1 + sk_btn.3 / 2.0)
+  t3.run_for(ui::move_most_ms)
+  let dlg3 = t3.get(view::Role::Dialog).rect
+  let last3 = panel_search_scroll_to_btn(t3, "Sidekick 12", dlg3.0 + 120.0, dlg3.1 + dlg3.3 * 0.5)
+  let d3_before = drafts3.length()
+  t3.tap(last3.0 + last3.2 / 2.0, last3.1 + last3.3 / 2.0)
+  t3.run_for(ui::move_most_ms)
+  if drafts3.length() <= d3_before || !drafts3[drafts3.length() - 1].contains("sk-12") { panic("clicking last sidekick 'Sidekick 12' did not emit pick.set for sk-12: " + drafts3.join(", ")) }
+  sf::set_comma_look(false)
 }
