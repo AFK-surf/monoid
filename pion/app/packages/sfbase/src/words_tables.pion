@@ -2838,6 +2838,7 @@ let words_keys : String =
 "web-pages.backup.replica.paused\u{1e}" +
 "web-pages.backup.replica.puts\u{1e}" +
 "web-pages.backup.replica.putsFull\u{1e}" +
+"web-pages.backup.replica.rateLimited\u{1e}" +
 "web-pages.backup.replica.readOnly\u{1e}" +
 "web-pages.backup.replica.reconnect\u{1e}" +
 "web-pages.backup.replica.recover\u{1e}" +
@@ -4843,14 +4844,19 @@ let words_keys : String =
 "web-pages.settings.cloud.delete\u{1e}" +
 "web-pages.settings.cloud.deleteConfirm\u{1e}" +
 "web-pages.settings.cloud.deleted\u{1e}" +
+"web-pages.settings.cloud.detailNote\u{1e}" +
 "web-pages.settings.cloud.full\u{1e}" +
 "web-pages.settings.cloud.included\u{1e}" +
 "web-pages.settings.cloud.large\u{1e}" +
+"web-pages.settings.cloud.mark\u{1e}" +
 "web-pages.settings.cloud.own\u{1e}" +
 "web-pages.settings.cloud.platform\u{1e}" +
 "web-pages.settings.cloud.ready\u{1e}" +
+"web-pages.settings.cloud.slotOff\u{1e}" +
+"web-pages.settings.cloud.slotTitle\u{1e}" +
 "web-pages.settings.cloud.source\u{1e}" +
 "web-pages.settings.cloud.standard\u{1e}" +
+"web-pages.settings.cloud.startingNote\u{1e}" +
 "web-pages.settings.cloud.title\u{1e}" +
 "web-pages.settings.cloud.withUsage\u{1e}" +
 "web-pages.settings.garden.cancel\u{1e}" +
@@ -8773,6 +8779,7 @@ let zh_packed : String =
 "云备份已暂停，请重新连接。\u{1e}" +
 "本月写入次数接近上限（{n} / {limit}）\u{1e}" +
 "本月写入次数已达上限（{n} / {limit}）\u{1e}" +
+"{station} 云备份请求过于频繁，稍后会自动重试。\u{1e}" +
 "部分 Station 的备份设置只读，请联系管理员。\u{1e}" +
 "重新连接\u{1e}" +
 "接入已有云备份\u{1e}" +
@@ -10776,16 +10783,21 @@ let zh_packed : String =
 "已用 {used}/{limit} 台\u{1e}" +
 "创建云端 Station\u{1e}" +
 "删除云端 Station\u{1e}" +
-"云端 Station 和磁盘上的所有数据将一并删除，无法恢复。\u{1e}" +
+"将移除并清空该云端环境中的所有数据，无法恢复。若套餐包含名额，之后可随时重新开启。\u{1e}" +
 "已删除云端 Station\u{1e}" +
+"开启后接入当前工作区，空闲时自动休眠\u{1e}" +
 "已达上限\u{1e}" +
 "可创建 {limit} 台\u{1e}" +
 "4 核 8 GB Linux\u{1e}" +
+"云端\u{1e}" +
 "自有 L4ES\u{1e}" +
 "Monoid 云端\u{1e}" +
 "即开即用，{spec} 云端环境\u{1e}" +
+"{spec}，未开启\u{1e}" +
+"云端 Station {n}\u{1e}" +
 "来源\u{1e}" +
 "2 核 4 GB Linux\u{1e}" +
+"正在启动 {spec} 云端环境…\u{1e}" +
 "云端 Station\u{1e}" +
 "{ready}。{usage}\u{1e}" +
 "取消\u{1e}" +
@@ -14708,6 +14720,7 @@ let zh_tw_packed : String =
 "雲端備份已暫停，請重新連線。\u{1e}" +
 "本月寫入次數接近上限（{n} / {limit}）\u{1e}" +
 "本月寫入次數已達上限（{n} / {limit}）\u{1e}" +
+"{station} 雲端備份請求過於頻繁，稍後會自動重試。\u{1e}" +
 "部分 Station 的備份設定唯讀，請聯絡管理員。\u{1e}" +
 "重新連線\u{1e}" +
 "接入現有雲端備份\u{1e}" +
@@ -16711,16 +16724,21 @@ let zh_tw_packed : String =
 "已用 {used}/{limit} 台\u{1e}" +
 "建立雲端 Station\u{1e}" +
 "刪除雲端 Station\u{1e}" +
-"雲端 Station 和磁碟上的所有資料將一併刪除，無法復原。\u{1e}" +
+"將移除並清空此雲端環境中的所有資料，無法復原。若方案包含名額，之後可隨時重新開啟。\u{1e}" +
 "已刪除雲端 Station\u{1e}" +
+"開啟後接入目前工作區，閒置時自動休眠\u{1e}" +
 "已達上限\u{1e}" +
 "可建立 {limit} 台\u{1e}" +
 "4 核心 8 GB Linux\u{1e}" +
+"雲端\u{1e}" +
 "自有 L4ES\u{1e}" +
 "Monoid 雲端\u{1e}" +
 "即開即用，{spec} 雲端環境\u{1e}" +
+"{spec}，未開啟\u{1e}" +
+"雲端 Station {n}\u{1e}" +
 "來源\u{1e}" +
 "2 核心 4 GB Linux\u{1e}" +
+"正在啟動 {spec} 雲端環境…\u{1e}" +
 "雲端 Station\u{1e}" +
 "{ready}。{usage}\u{1e}" +
 "取消\u{1e}" +
@@ -20643,6 +20661,7 @@ let en_packed : String =
 "Cloud backup is paused. Reconnect to resume.\u{1e}" +
 "Nearing this month’s write limit ({n} / {limit})\u{1e}" +
 "Monthly write limit reached ({n} / {limit})\u{1e}" +
+"{station} cloud backup is being rate limited and will retry automatically.\u{1e}" +
 "Some Stations are read-only. Contact your administrator.\u{1e}" +
 "Reconnect\u{1e}" +
 "Use existing cloud backups\u{1e}" +
@@ -22646,16 +22665,21 @@ let en_packed : String =
 "{used} of {limit} in use\u{1e}" +
 "Create cloud station\u{1e}" +
 "Delete cloud station\u{1e}" +
-"This permanently deletes the cloud station and all data on its disk.\u{1e}" +
+"This removes the cloud station and permanently erases all data in its environment. If your plan includes a slot, you can turn it back on anytime.\u{1e}" +
 "Cloud station deleted\u{1e}" +
+"Connected to this workspace and sleeps automatically when idle\u{1e}" +
 "Limit reached\u{1e}" +
 "Up to {limit} stations\u{1e}" +
 "Linux with 4 cores and 8 GB\u{1e}" +
+"Cloud\u{1e}" +
 "Your L4ES\u{1e}" +
 "Monoid Cloud\u{1e}" +
 "Ready to use in the cloud. {spec}\u{1e}" +
+"{spec}, off\u{1e}" +
+"Cloud station {n}\u{1e}" +
 "Source\u{1e}" +
 "Linux with 2 cores and 4 GB\u{1e}" +
+"Starting {spec} cloud environment…\u{1e}" +
 "Cloud station\u{1e}" +
 "{ready}. {usage}\u{1e}" +
 "Cancel\u{1e}" +
@@ -26578,6 +26602,7 @@ let ja_packed : String =
 "クラウドバックアップは一時停止中です。再接続してください。\u{1e}" +
 "今月の書き込み回数が上限に近づいています（{n} / {limit}）\u{1e}" +
 "今月の書き込み回数が上限に達しました（{n} / {limit}）\u{1e}" +
+"{station} のクラウドバックアップはリクエスト制限中のため、後で自動再試行します。\u{1e}" +
 "一部の Station は設定を変更できません。管理者にご連絡ください。\u{1e}" +
 "再接続\u{1e}" +
 "既存のバックアップに接続\u{1e}" +
@@ -28581,16 +28606,21 @@ let ja_packed : String =
 "{limit} 台中 {used} 台を使用中\u{1e}" +
 "クラウド Station を作成\u{1e}" +
 "クラウド Station を削除\u{1e}" +
-"クラウド Station とディスク上のすべてのデータが削除されます。元に戻せません。\u{1e}" +
+"このクラウド環境を削除し、すべてのデータを消去します。元に戻せません。プランに枠が含まれている場合は、いつでも再びオンにできます。\u{1e}" +
 "クラウド Station を削除しました\u{1e}" +
+"オンにするとこのワークスペースに接続され、アイドル時に自動でスリープします\u{1e}" +
 "上限に達しました\u{1e}" +
 "最大 {limit} 台\u{1e}" +
 "4 コア、8 GB の Linux\u{1e}" +
+"クラウド\u{1e}" +
 "自分の L4ES\u{1e}" +
 "Monoid クラウド\u{1e}" +
 "すぐに使える {spec} クラウド環境\u{1e}" +
+"{spec}、オフ\u{1e}" +
+"クラウド Station {n}\u{1e}" +
 "提供元\u{1e}" +
 "2 コア、4 GB の Linux\u{1e}" +
+"{spec} のクラウド環境を起動中…\u{1e}" +
 "クラウド Station\u{1e}" +
 "{ready}。{usage}\u{1e}" +
 "キャンセル\u{1e}" +
@@ -32513,6 +32543,7 @@ let ko_packed : String =
 "클라우드 백업이 일시 중지됐습니다. 다시 연결하세요.\u{1e}" +
 "이번 달 쓰기 한도에 가까워졌습니다({n} / {limit})\u{1e}" +
 "이번 달 쓰기 한도에 도달했습니다({n} / {limit})\u{1e}" +
+"{station} 클라우드 백업 요청이 너무 많습니다. 잠시 후 자동으로 다시 시도합니다.\u{1e}" +
 "일부 Station의 백업 설정은 읽기 전용입니다. 관리자에게 문의하세요.\u{1e}" +
 "다시 연결\u{1e}" +
 "기존 클라우드 백업 연결\u{1e}" +
@@ -34516,16 +34547,21 @@ let ko_packed : String =
 "{limit}대 중 {used}대 사용 중\u{1e}" +
 "클라우드 Station 만들기\u{1e}" +
 "클라우드 Station 삭제\u{1e}" +
-"클라우드 Station과 디스크의 모든 데이터가 삭제됩니다. 이 작업은 되돌릴 수 없습니다.\u{1e}" +
+"이 클라우드 환경을 제거하고 모든 데이터를 영구적으로 삭제합니다. 요금제에 슬롯이 포함되어 있다면 언제든 다시 켤 수 있습니다.\u{1e}" +
 "클라우드 Station을 삭제했습니다\u{1e}" +
+"켜면 현재 워크스페이스에 연결되며 유휴 시 자동으로 절전됩니다\u{1e}" +
 "한도에 도달했습니다\u{1e}" +
 "최대 {limit}대\u{1e}" +
 "4코어 8 GB Linux\u{1e}" +
+"클라우드\u{1e}" +
 "내 L4ES\u{1e}" +
 "Monoid 클라우드\u{1e}" +
 "바로 쓸 수 있는 {spec} 클라우드 환경\u{1e}" +
+"{spec}, 꺼짐\u{1e}" +
+"클라우드 Station {n}\u{1e}" +
 "공급자\u{1e}" +
 "2코어 4 GB Linux\u{1e}" +
+"{spec} 클라우드 환경 시작 중…\u{1e}" +
 "클라우드 Station\u{1e}" +
 "{ready}. {usage}\u{1e}" +
 "취소\u{1e}" +

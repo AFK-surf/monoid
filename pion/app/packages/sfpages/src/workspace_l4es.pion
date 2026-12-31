@@ -48,10 +48,79 @@ fn l4es_bound(core : settings::Core, here : settings::Here) -> Bool {
 }
 
 ///|
+/// The platform-managed serverless station that is station `id` of the workspace, None for any other.
+pub fn platform_station(core : settings::Core, here : settings::Here, id : String) -> Option[codec::Json] {
+  match managed_station(core, here, id) {
+    Some(m) if settings::text(Some(m), "pool") == "platform" => Some(m)
+    _ => Option::None
+  }
+}
+
+///|
 /// Platform capacity is a manager-only field, independent of the workspace's own L4ES binding.
 fn cloud_quota(w : Option[codec::Json]) -> Option[codec::Json] {
   let q = settings::field(w, "cloud_station")
   if settings::number(q, "limit") > 0.0 { q } else { None }
+}
+
+///|
+/// Workspace/enterprise-scoped explicit platform grants keep the legacy create card & workspace panel.
+fn cloud_workspace_quota(w : Option[codec::Json]) -> Option[codec::Json] {
+  match cloud_quota(w) {
+    Some(q) if settings::text(Some(q), "scope") == "workspace" => Some(q)
+    _ => Option::None
+  }
+}
+
+///|
+/// Personal plan-included platform slots appear directly in the Station list as explicit opt-in switches.
+fn cloud_account_quota(w : Option[codec::Json]) -> Option[codec::Json] {
+  match cloud_quota(w) {
+    Some(q) if settings::text(Some(q), "scope") == "account" => Some(q)
+    _ => Option::None
+  }
+}
+
+fn cloud_account_slots(core : settings::Core, here : settings::Here) -> Array[Int] {
+  guard l4es_manager(core, here) else { return [] }
+  guard cloud_account_quota(settings::workspace_view(core, here).value) is Some(q) else { return [] }
+  let limit = settings::number(Some(q), "limit").to_int()
+  let used = settings::number(Some(q), "used").to_int()
+  let rem = limit - used
+  if rem <= 0 { return [] }
+  let start = limit - rem + 1
+  collections::arr_makei(rem, fn(i) { start + i })
+}
+
+fn cloud_account_pending(core : settings::Core, here : settings::Here) -> Array[codec::Json] {
+  collections::arr_filter(managed_of(core, here), fn(m) {
+    settings::text(Some(m), "station") == "" && settings::text(Some(m), "pool") == "platform"
+  })
+}
+
+pub fn cloud_account_offered(core : settings::Core, here : settings::Here) -> Bool {
+  !cloud_account_slots(core, here).is_empty() || !cloud_account_pending(core, here).is_empty()
+}
+
+fn cloud_slot_title(limit : Int, slot : Int) -> String {
+  if limit <= 1 {
+    sf::t("web-pages.settings.cloud.title")
+  } else {
+    sf::t("web-pages.settings.cloud.slotTitle", args=[("n", slot.to_string())])
+  }
+}
+
+fn cloud_slot_enable(core : settings::Core, here : settings::Here, q : Option[codec::Json]) -> Unit {
+  if !l4es_manager(core, here) { return }
+  let qs = settings::text(q, "size")
+  let size = if qs != "" { qs } else { "standard" }
+  let fields = [
+    ("size", settings::str(size)),
+    ("system", settings::str("linux")),
+    ("pool", settings::str("platform")),
+    ("sleep_mode", settings::str("auto")),
+  ]
+  settings::act(core, sf::t("web-pages.settings.cloud.title"), "workspace.addServerless", l4es_params(here, fields), done=sf::t("web-pages.settings.cloud.added"))
 }
 
 fn cloud_available(q : Option[codec::Json]) -> Bool {
@@ -72,7 +141,7 @@ fn cloud_spec(q : Option[codec::Json]) -> String {
 
 // A plan change can remove the quota while leaving platform stations to manage.
 fn cloud_listed(w : Option[codec::Json]) -> Bool {
-  cloud_quota(w) is Some(_) || collections::arr_iter(settings::items(w, "managed")).any(fn(m) { settings::text(Some(m), "pool") == "platform" })
+  cloud_workspace_quota(w) is Some(_) || collections::arr_iter(settings::items(w, "managed")).any(fn(m) { settings::text(Some(m), "pool") == "platform" })
 }
 
 fn cloud_title(w : Option[codec::Json]) -> String {
@@ -80,23 +149,29 @@ fn cloud_title(w : Option[codec::Json]) -> String {
 }
 
 fn serverless_ready(core : settings::Core, here : settings::Here) -> Bool {
-  cloud_quota(settings::workspace_view(core, here).value) is Some(_) || l4es_bound(core, here)
+  cloud_workspace_quota(settings::workspace_view(core, here).value) is Some(_) || l4es_bound(core, here)
 }
 
 fn serverless_add_label(core : settings::Core, here : settings::Here) -> String {
-  sf::t(if cloud_quota(settings::workspace_view(core, here).value) is Some(_) { "web-pages.settings.cloud.create" } else { "web-pages.settings.serverless.add" })
+  sf::t(if cloud_workspace_quota(settings::workspace_view(core, here).value) is Some(_) { "web-pages.settings.cloud.create" } else { "web-pages.settings.serverless.add" })
 }
 
 pub fn ws_l4es_offered(w : Option[codec::Json]) -> Bool {
-  cloud_quota(w) is Some(_) || settings::flag(w, "l4es_allowed")
+  cloud_workspace_quota(w) is Some(_) || settings::flag(w, "l4es_allowed")
   || settings::text(settings::field(w, "l4es"), "org_name") != ""
-  || !settings::items(w, "managed").is_empty()
+  || collections::arr_iter(settings::items(w, "managed")).any(fn(m) { settings::text(Some(m), "pool") != "platform" })
 }
 
 ///|
 /// All serverless stations in the workspace that have not joined yet (starting or failed).
 fn serverless_pending(core : settings::Core, here : settings::Here) -> Array[codec::Json] {
   collections::arr_filter(managed_of(core, here), fn(m) { settings::text(Some(m), "station") == "" })
+}
+
+fn serverless_non_platform_pending(core : settings::Core, here : settings::Here) -> Array[codec::Json] {
+  collections::arr_filter(managed_of(core, here), fn(m) {
+    settings::text(Some(m), "station") == "" && settings::text(Some(m), "pool") != "platform"
+  })
 }
 
 ///|
@@ -163,7 +238,7 @@ pub fn ws_l4es_panel(core : settings::Core, here : settings::Here, from : sf::An
       // With no Connect button, leave the same room under the last card as at its sides.
       sf::style_node(body, fn() { ui::style(gap=.S3, pb=if can_connect() { .S0 } else { .S4 }) })
       body.each_of(fn() {
-        match cloud_quota(view()) { Some(q) => [q]; None => [] }
+        match cloud_workspace_quota(view()) { Some(q) => [q]; None => [] }
       }, fn(card, q) {
         sf::dialog_facts_card_node(card, [(sf::t("web-pages.settings.cloud.platform"), cloud_count(Some(q)))])
       }) |> ignore
@@ -188,7 +263,7 @@ pub fn ws_l4es_panel(core : settings::Core, here : settings::Here, from : sf::An
         })
       }) |> ignore
     }) |> ignore
-    v.show(fn() { connect() && cloud_quota(view()) is None }, fn(body) {
+    v.show(fn() { connect() && cloud_workspace_quota(view()) is None }, fn(body) {
       sf::style_node(body, fn() { sf::panel_words_in_node(body) })
       sf::words_node(body, fn() { sf::t(if manager() { "web-pages.settings.l4es.lead" } else { "web-pages.settings.l4es.leadMember" }) }, fn() { pf_muted }) |> ignore
     }) |> ignore
@@ -279,11 +354,11 @@ fn serverless_form(core : settings::Core, here : () -> settings::Here) -> Server
 }
 
 fn ServerlessForm::platform(self : ServerlessForm) -> Bool {
-  cloud_quota((self.workspace)()) is Some(_) && (!(self.bound)() || !self.own.get())
+  cloud_workspace_quota((self.workspace)()) is Some(_) && (!(self.bound)() || !self.own.get())
 }
 
 fn ServerlessForm::full(self : ServerlessForm) -> Bool {
-  self.platform() && !cloud_available(cloud_quota((self.workspace)()))
+  self.platform() && !cloud_available(cloud_workspace_quota((self.workspace)()))
 }
 
 fn ServerlessForm::disabled(self : ServerlessForm) -> Bool {
@@ -293,7 +368,7 @@ fn ServerlessForm::disabled(self : ServerlessForm) -> Bool {
 fn ServerlessForm::subtitle(self : ServerlessForm) -> String {
   let w = (self.workspace)()
   if self.platform() {
-    let q = cloud_quota(w)
+    let q = cloud_workspace_quota(w)
     let ready = sf::t("web-pages.settings.cloud.ready", args=[("spec", cloud_spec(q))])
     if settings::number(q, "used") == 0.0 { return ready }
     return sf::t("web-pages.settings.cloud.withUsage", args=[("ready", ready), ("usage", cloud_count(q))])
@@ -303,7 +378,7 @@ fn ServerlessForm::subtitle(self : ServerlessForm) -> String {
 
 fn ServerlessForm::create(self : ServerlessForm, core : settings::Core, here : settings::Here, then : () -> Unit, first~ : Bool = false) -> Unit {
   if self.disabled() || !l4es_manager(core, here) { return }
-  let quota = cloud_quota((self.workspace)())
+  let quota = cloud_workspace_quota((self.workspace)())
   let platform = self.platform()
   let qs = settings::text(quota, "size")
   let size = if platform && qs != "" { qs } else if !platform && self.large.get() { "large" } else { "standard" }
@@ -320,7 +395,7 @@ fn ServerlessForm::create(self : ServerlessForm, core : settings::Core, here : s
 
 /// Only workspaces with both pools need a choice of where to run.
 fn serverless_source_node(v : view::View, form : ServerlessForm) -> Unit {
-  v.show(fn() { (form.bound)() && cloud_quota((form.workspace)()) is Some(_) }, fn(row) {
+  v.show(fn() { (form.bound)() && cloud_workspace_quota((form.workspace)()) is Some(_) }, fn(row) {
     row.row(.Is(true)).width_share(.Is(1.0)).lines_up(.Is(Some(.Middle))).gap(.Is(ui::Space::px(.S3))).wraps(.Is(Some(8.0))) |> ignore
     let label = fn() { sf::t("web-pages.settings.cloud.source") }
     sf::words_node(row, label, fn() { l4es_prop_label }) |> ignore
@@ -363,11 +438,11 @@ pub fn open_new_serverless(core : settings::Core, here : settings::Here, from : 
     panel.box(fn(v) {
       sf::style_node(v, fn() { sf::panel_words_in_node(v).then(ui::style(gap=.S3)) })
       serverless_source_node(v, form)
-      v.show(fn() { cloud_quota((form.workspace)()) is Some(_) }, fn(head) {
+      v.show(fn() { cloud_workspace_quota((form.workspace)()) is Some(_) }, fn(head) {
         sf::words_node(head, fn() { form.subtitle() }, fn() { pf_muted }) |> ignore
       }) |> ignore
       serverless_options(v, form, card=false)
-      v.show(fn() { cloud_quota((form.workspace)()) is None }, fn(lead) {
+      v.show(fn() { cloud_workspace_quota((form.workspace)()) is None }, fn(lead) {
         sf::words_node(lead, fn() {
           let org = settings::text(settings::field((form.workspace)(), "l4es"), "org_name")
           sf::t(if form.macos.get() { "web-pages.settings.serverless.leadMacos" } else { "web-pages.settings.serverless.lead" }, args=[("org", org)])
@@ -435,18 +510,77 @@ fn station_serverless_failed(core : settings::Core, here : settings::Here, id : 
 }
 
 ///|
-/// Managers may create from either pool. Everyone can see a station that is starting.
+/// Managers may create from either pool or toggle account slots; everyone sees stations that are starting.
 pub fn serverless_listed(core : settings::Core, here : settings::Here) -> Bool {
-  !serverless_pending(core, here).is_empty() || (l4es_manager(core, here) && serverless_ready(core, here))
+  !serverless_pending(core, here).is_empty() || !cloud_account_slots(core, here).is_empty() || (l4es_manager(core, here) && serverless_ready(core, here))
 }
 
 ///|
-/// The stations' list's serverless block in node `b`: those still starting (joined, a station is a row of the list
-/// above, marked), a row that says how it stands and is pressed for nothing, its managers' 删除 at its end, asked first;
-/// then 新建 serverless station while L4ES is connected.
+/// Explicit opt-in switch rows for personal account-scoped platform cloud station slots and pending platform rows.
+fn cloud_account_rows_node(g : view::View, core : settings::Core, here : () -> settings::Here) -> Unit {
+  let active_slot : signals::Signal[Option[Int]] = signals::signal(Option::None)
+  let creating = fn() { settings::is_doing(core, ["workspace.addServerless"], [("workspace", here().workspace)]) }
+  g.each_of(fn() { cloud_account_pending(core, here()) }, fn(row, m) {
+    let failed = settings::flag(Some(m), "failed")
+    let deleting = fn() { serverless_deleting(core, here(), m) }
+    let title = fn() { settings::text(Some(m), "name") }
+    if failed {
+      let note = fn() {
+        let why = serverless_why(m)
+        if why != "" { why } else { sf::t("web-pages.settings.serverless.failedTitle") }
+      }
+      sf::link_row_node(row, title, fn() { }, trouble=note, goes=false, chevron=false, lead=.LeadLine(fn(ic) {
+        sf::icon_node(ic, "exclamation-triangle", 16.0, .By(fn() { sf::theme().p.red }), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+      }), control=fn(c) {
+        c.show(fn() { l4es_manager(core, here()) }, fn(btn) {
+          sf::row_end_button_node(btn, fn() { sf::t("common.close") }, fn() { serverless_delete_ask(core, signals::untracked(here), m) }, tone=.GhostDanger, busy=deleting, disabled=deleting) |> ignore
+        }) |> ignore
+      }, loc="src/sfpages/workspace_l4es.pion@stillfail")
+    } else {
+      sf::link_row_node(row, title, fn() { }, note=fn() { sf::t("web-pages.settings.cloud.startingNote", args=[("spec", cloud_spec(Some(m)))]) }, goes=false, chevron=false, lead=.LeadLine(fn(ic) {
+        sf::spinner_node(ic, size=14.0, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+      }), control=fn(c) {
+        c.show(fn() { l4es_manager(core, here()) }, fn(sw) {
+          sf::switch_node(sw, fn() { true }, fn(next) {
+            if !next { serverless_delete_ask(core, signals::untracked(here), m) }
+          }, title, busy=fn() { true }, disabled=deleting, controlled=true, loc="src/sfpages/workspace_l4es.pion@stillfail")
+        }) |> ignore
+      }, loc="src/sfpages/workspace_l4es.pion@stillfail")
+    }
+  }) |> ignore
+  g.each_of(fn() { cloud_account_slots(core, here()) }, fn(row, slot) {
+    let q = fn() { cloud_account_quota(settings::workspace_view(core, here()).value) }
+    let title = fn() { cloud_slot_title(settings::number(q(), "limit").to_int(), slot) }
+    let busy_this = fn() {
+      creating() && (active_slot.get() == Some(slot) || active_slot.get() is Option::None)
+    }
+    sf::link_row_node(row, title, fn() { }, note=fn() { sf::t("web-pages.settings.cloud.slotOff", args=[("spec", cloud_spec(q()))]) }, goes=false, chevron=false, lead=.LeadLine(fn(ic) {
+      sf::station_mark_node(ic, fn() { "" }, fn() { "glyph:cloud" }, 16.0, fn() { sf::theme().p.muted }, fn() { 0 }, loc="src/sfpages/workspace_l4es.pion@stillfail")
+    }), control=fn(c) {
+      sf::switch_node(c, fn() { false }, fn(next) {
+        if next && !signals::untracked(creating) {
+          active_slot.set(Some(slot))
+          cloud_slot_enable(core, signals::untracked(here), signals::untracked(q))
+        }
+      }, title, busy=busy_this, disabled=creating, controlled=true, loc="src/sfpages/workspace_l4es.pion@stillfail")
+    }, loc="src/sfpages/workspace_l4es.pion@stillfail")
+  }) |> ignore
+}
+
+///|
+pub fn cloud_account_group_node(b : view::View, core : settings::Core, here : () -> settings::Here) -> Unit {
+  sf::group_node(b, fn(g) {
+    cloud_account_rows_node(g, core, here)
+  }, loc="src/sfpages/workspace_l4es.pion@stillfail")
+}
+
+///|
+/// The stations' list's serverless block in node `b`: account-scoped opt-in cloud station switches and pending platform
+/// rows, workspace-scoped starting/failed rows, and 新建无服务器 Station when own L4ES or workspace pool is ready.
 fn serverless_block_node(b : view::View, core : settings::Core, here : () -> settings::Here) -> Unit {
   sf::group_node(b, fn(g) {
-    g.each_of(fn() { collections::arr_filter(managed_of(core, here()), fn(m) { settings::text(Some(m), "station") == "" }) }, fn(row, m) {
+    cloud_account_rows_node(g, core, here)
+    g.each_of(fn() { serverless_non_platform_pending(core, here()) }, fn(row, m) {
       let deleting = fn() { serverless_deleting(core, here(), m) }
       sf::link_row_node(row, fn() { settings::text(Some(m), "name") }, fn() { }, value=fn() { serverless_state(m) }, trouble=fn() { serverless_why(m) }, goes=false, chevron=false, control=fn(c) {
         c.show(fn() { l4es_manager(core, here()) }, fn(btn) {
@@ -569,7 +703,7 @@ fn l4es_create_card_node(v : view::View, core : settings::Core, here : () -> set
       settings::peer_action_card_node(slot, fn() { sf::t("web-pages.settings.cloud.title") },
         fn() { form.subtitle() }, fn() { sf::t("web-pages.settings.cloud.create") },
         fn() { if form.platform() { form.create(core, signals::untracked(here), fn() { }, first=true) } },
-        primary, icon="cloud", busy=form.busy, disabled=fn() { form.disabled() })
+        primary, icon="server", busy=form.busy, disabled=fn() { form.disabled() })
     } else {
       l4es_own_card_node(slot, core, here, form)
     }
@@ -636,11 +770,12 @@ fn l4es_own_card_node(v : view::View, core : settings::Core, here : () -> settin
 ///|
 /// First-station onboarding L4ES card: connects L4ES, creates a serverless station inline once connected, or shows
 /// starting/failed serverless stations (read-only for non-managers).
-pub fn first_station_l4es_node(v : view::View, core : settings::Core, here : () -> settings::Here, connect_ink? : () -> Bool) -> Unit {
+pub fn first_station_l4es_node(v : view::View, core : settings::Core, here : () -> settings::Here, connect_ink? : () -> Bool, include_platform? : Bool) -> Unit {
   let connect_ink = connect_ink.unwrap_or(fn() { true })
+  let include_platform = include_platform.unwrap_or(true)
   let ready = fn() { serverless_ready(core, here()) }
   let manager = fn() { l4es_manager(core, here()) }
-  let pending = fn() { serverless_pending(core, here()) }
+  let pending = fn() { if include_platform { serverless_pending(core, here()) } else { serverless_non_platform_pending(core, here()) } }
   let mode = fn() {
     let items = pending()
     if !items.is_empty() {

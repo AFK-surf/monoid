@@ -178,7 +178,7 @@ fn workspace_block_node(b : view::View, core : settings::Core, here : () -> sett
           }, lead=.LeadIcon("cpu"), value_wraps=true, value=fn() {
             let name = settings::text(settings::field(view(), "l4es"), "org_name")
             if name != "" { return name }
-            if cloud_quota(view()) is Some(q) { return cloud_count(Some(q)) }
+            if cloud_workspace_quota(view()) is Some(q) { return cloud_count(Some(q)) }
             let n = settings::items(view(), "managed").length()
             if n > 0 { sf::t("android-settings.count", args=[("n", n.to_string())]) } else { sf::t("web-pages.settings.l4es.unbound") }
           })

@@ -61,7 +61,7 @@ fn replica_storage_full(status : Option[codec::Json], state : ReplicaCoverage) -
   let remaining = quota - settings::number(status, "used_bytes")
   // A rejected upload never adds its bytes. The largest replica object is 64 MiB.
   remaining <= 0.0 || (remaining < 67108864.0 && !replica_puts_full(status) &&
-    collections::arr_iter(state.failures).any(fn(f) { f.1 == .Http429 }))
+    collections::arr_iter(state.failures).any(fn(f) { f.1 == .Http429 || f.1 == .RateLimited }))
 }
 
 fn replica_puts_full(status : Option[codec::Json]) -> Bool {
@@ -336,14 +336,18 @@ enum ReplicaFailure {
   Auth
   Network
   Http429
+  RateLimited
   Other
 }
 
 fn replica_http_code(error : String, code : String) -> Bool {
   if !error.contains(code) { return false }
-  let words = error.replace(":", " ").split(" ")
+  let words = collections::arr_filter(
+    error.replace(":", " ").replace("(", " ").replace(")", " ").replace("=", " ").split(" "),
+    fn(w) { w != "" },
+  )
   for i in 0..<words.length() {
-    if words[i] == code && (i == 0 || words[i - 1] == "s3" || words[i - 1] == "http" || words[i - 1] == "broker") { return true }
+    if words[i] == code && (i == 0 || words[i - 1] == "s3" || words[i - 1] == "http" || words[i - 1] == "broker" || words[i - 1] == "live_publish" || words[i - 1] == "status") { return true }
   }
   false
 }
@@ -359,6 +363,11 @@ fn replica_auth_error(message : String) -> Bool {
 fn replica_failure(message : String) -> ReplicaFailure {
   if replica_auth_error(message) { return .Auth }
   let error = utf16::to_lower(message).trim()
+  let has_live_429 = error.contains("live_publish") &&
+  error.contains("429") &&
+  collections::arr_iter(error.replace(":", " ").replace("(", " ").replace(")", " ").replace("=", " ").split(" ")).any(fn(w) { w == "429" })
+  if error.contains("rate_limit") || error.contains("rate limit") || error.contains("too many requests") ||
+  has_live_429 { return .RateLimited }
   if replica_http_code(error, "429") { return .Http429 }
   if error.contains("not reached") || error.contains("timed out") || error.contains("timeout") ||
   error.contains("offline") || error.contains("cancelled") { return .Network }
@@ -409,7 +418,12 @@ fn replica_trouble(state : ReplicaCoverage, status : Option[codec::Json]) -> Str
     } else {
       for failure in state.failures {
         let (station, kind) = failure
-        lines.push(sf::t(if kind == .Auth { "web-pages.backup.replica.backupFailed" } else { "web-pages.backup.replica.temporary" }, args=[("station", station)]))
+        let key = match kind {
+          .Auth => "web-pages.backup.replica.backupFailed"
+          .RateLimited => "web-pages.backup.replica.rateLimited"
+          _ => "web-pages.backup.replica.temporary"
+        }
+        lines.push(sf::t(key, args=[("station", station)]))
       }
     }
   }
