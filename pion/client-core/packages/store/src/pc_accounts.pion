@@ -468,6 +468,23 @@ pub fn pc_connect_of(db : sql::Sql, address : String, cid : String) -> sql::SqlR
   pc_text_row(db, "SELECT row FROM pc_connect WHERE address = ? AND cid = ?", [pc_t(address), pc_t(cid)])
 }
 
+/// Connects `cids` of station `address` as kept (JSON text), keyed by cid in one PK-batched query.
+pub fn pc_connects_by_ids(db : sql::Sql, address : String, cids : Array[String]) -> sql::SqlResult[Map[String, String]] {
+  let out : Map[String, String] = Map::new()
+  if cids.length() == 0 { return sql::SqlResult::Ok(out) }
+  match db.query_each(
+    "SELECT cid, row FROM pc_connect WHERE address = ? AND cid IN (SELECT value FROM json_each(?))",
+    [pc_t(address), pc_t(json_str_array(cids))],
+    fn(r : sql::SqlRow) -> Bool {
+      out.set(r.col_text(0), r.col_text(1))
+      true
+    },
+  ) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(out)
+  }
+}
+
 // ── what the view is made of (`sync`'s settling alone writes these, each in its one transaction) ──
 
 /// A kept profile's facts: its station, id, place in its overview, raw JSON and the share it names (its id and host).

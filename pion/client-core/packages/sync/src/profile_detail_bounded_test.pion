@@ -247,3 +247,117 @@ test "profileDetail keeps only the account's own runtime plugin and stays within
     panic("non-plugin claude profileDetail must omit runtimePlugins")
   }
 }
+
+fn pdb_old_detail(p : base_codec::Json, lang : String) -> String {
+  let full = present::present_profile(p, lang)
+  let count = base_codec::json_int(present::cj_arr(full, "available").length())
+  let saving = base_codec::json_bool(present::cj_at(full, "modelsSaving") is base_codec::Json::Arr(_))
+  let named = match present::cj_text(full, "model") {
+    Some(m) => present::cj_with(full, "modelName", present::cj_at(present::cj_at(full, "names"), m))
+    None => full
+  }
+  base_codec::json_stringify(present::as_shaped("ProfileDetailProfile", present::cj_with(present::cj_with(named, "availableCount", count), "modelsSavingNow", saving)))
+}
+
+test "present_profile_detail matches present_profile summary fields across model modes" {
+  let cases : Array[(String, base_codec::Json)] = [
+    ("denylist-saving", base_codec::json_obj([
+      ("id", base_codec::json_str("p1")), ("name", base_codec::json_str("Work")), ("runtime", base_codec::json_str("claude")),
+      ("enabled", base_codec::json_bool(true)), ("serves", base_codec::json_bool(true)),
+      ("runtimes", base_codec::json_arr([base_codec::json_str("claude")])),
+      ("env", base_codec::json_arr([])), ("usedBy", base_codec::json_arr([])), ("loginCommand", base_codec::json_str("")),
+      ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription")), ("key", base_codec::json_str(""))])),
+      ("model", base_codec::json_str("claude-opus-4-6")),
+      ("models", base_codec::json_arr([base_codec::json_str("claude-opus-4-6"), base_codec::json_str("gpt-5-codex")])),
+      ("disabledModels", base_codec::json_arr([base_codec::json_str("claude-opus-4-6"), base_codec::json_str("gemini-3-pro")])),
+      ("modelsSaving", base_codec::json_arr([base_codec::json_str("gpt-5-codex")])),
+      ("check", base_codec::json_obj([("state", base_codec::json_str("ok")), ("detail", base_codec::json_str("ok"))])),
+    ])),
+    ("allowlist", base_codec::json_obj([
+      ("id", base_codec::json_str("p2")), ("name", base_codec::json_str("Allow")), ("runtime", base_codec::json_str("claude")),
+      ("enabled", base_codec::json_bool(true)), ("serves", base_codec::json_bool(true)),
+      ("runtimes", base_codec::json_arr([base_codec::json_str("claude")])),
+      ("env", base_codec::json_arr([])), ("usedBy", base_codec::json_arr([])), ("loginCommand", base_codec::json_str("")),
+      ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription")), ("key", base_codec::json_str(""))])),
+      ("modelPolicy", base_codec::json_str("allowlist")),
+      ("model", base_codec::json_str("custom-model")),
+      ("models", base_codec::json_arr([base_codec::json_str("m-a")])),
+      ("disabledModels", base_codec::json_arr([base_codec::json_str("m-a"), base_codec::json_str("m-b")])),
+      ("check", base_codec::json_obj([("state", base_codec::json_str("ok"))])),
+    ])),
+    ("qoder", base_codec::json_obj([
+      ("id", base_codec::json_str("p3")), ("name", base_codec::json_str("Qoder")), ("runtime", base_codec::json_str("acp")),
+      ("enabled", base_codec::json_bool(true)), ("serves", base_codec::json_bool(true)),
+      ("runtimes", base_codec::json_arr([base_codec::json_str("acp")])),
+      ("env", base_codec::json_arr([])), ("usedBy", base_codec::json_arr([])), ("loginCommand", base_codec::json_str("")),
+      ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription")), ("key", base_codec::json_str(""))])),
+      ("acp", base_codec::json_obj([("builtin", base_codec::json_str("qoder")), ("command", base_codec::json_str("qodercli")), ("args", base_codec::json_arr([base_codec::json_str("--acp")]))])),
+      ("model", base_codec::json_str("q-auto")),
+      ("models", base_codec::json_arr([base_codec::json_str("q-auto")])),
+      ("check", base_codec::json_obj([("state", base_codec::json_str("ok")), ("acpModelNames", base_codec::json_obj([("q-auto", base_codec::json_str("Auto (default)"))]))])),
+    ])),
+    ("unread-check", base_codec::json_obj([
+      ("id", base_codec::json_str("p4")), ("name", base_codec::json_str("Unread")), ("runtime", base_codec::json_str("claude")),
+      ("enabled", base_codec::json_bool(true)), ("serves", base_codec::json_bool(true)),
+      ("runtimes", base_codec::json_arr([base_codec::json_str("claude")])),
+      ("env", base_codec::json_arr([])), ("usedBy", base_codec::json_arr([])), ("loginCommand", base_codec::json_str("")),
+      ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription")), ("key", base_codec::json_str(""))])),
+    ])),
+    ("disabled", base_codec::json_obj([
+      ("id", base_codec::json_str("p5")), ("name", base_codec::json_str("Off")), ("runtime", base_codec::json_str("claude")),
+      ("enabled", base_codec::json_bool(false)), ("serves", base_codec::json_bool(true)),
+      ("runtimes", base_codec::json_arr([base_codec::json_str("claude")])),
+      ("env", base_codec::json_arr([])), ("usedBy", base_codec::json_arr([])), ("loginCommand", base_codec::json_str("")),
+      ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription")), ("key", base_codec::json_str(""))])),
+      ("check", base_codec::json_obj([("state", base_codec::json_str("ok")), ("detail", base_codec::json_str("ok"))])),
+    ])),
+  ]
+  for item in cases {
+    for lang in ["en", "zh"] {
+      let want = pdb_old_detail(item.1, lang)
+      let got = base_codec::json_stringify(present::as_shaped("ProfileDetailProfile", present::present_profile_detail(item.1, lang)))
+      if got != want {
+        panic("mismatch for " + item.0 + "/" + lang + ":\ngot:  " + got + "\nwant: " + want)
+      }
+    }
+  }
+}
+
+test "profileDetail batches station connects preserving usedBy order across missing entries" {
+  let rt = effect::Runtime::new()
+  let used : Array[base_codec::Json] = []
+  let connects : Array[base_codec::Json] = []
+  for i in 0..<(PD_CONNECTS + 3) {
+    let cid = "c" + i.to_string()
+    used.push(base_codec::json_str(cid))
+    if i != 1 && i != 4 {
+      connects.push(base_codec::json_obj([
+        ("id", base_codec::json_str(cid)), ("kind", base_codec::json_str("slack")), ("name", base_codec::json_str("Bot " + i.to_string())), ("enabled", base_codec::json_bool(true)),
+      ]))
+    }
+  }
+  let p = base_codec::json_obj([
+    ("id", base_codec::json_str("p-c")), ("name", base_codec::json_str("Work")), ("runtime", base_codec::json_str("claude")),
+    ("enabled", base_codec::json_bool(true)), ("serves", base_codec::json_bool(true)),
+    ("runtimes", base_codec::json_arr([base_codec::json_str("claude")])),
+    ("env", base_codec::json_arr([])), ("usedBy", base_codec::json_arr(used)), ("loginCommand", base_codec::json_str("")),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription")), ("key", base_codec::json_str(""))])),
+  ])
+  let core = ppa_open(rt, [p])
+  let ov_json = base_codec::json_stringify(base_codec::json_obj([("sharing", base_codec::json_bool(true)), ("profiles", base_codec::json_arr([p])), ("connects", base_codec::json_arr(connects))]))
+  let _ = core.db.run("INSERT OR REPLACE INTO station (address, kind, json, confirmed) VALUES (?, 'overview', ?, 1)", params=[base_codec::json_str(DL_ST), base_codec::json_str(ov_json)])
+  core.pc_station_written(OPS_WS)
+  ppa_settle(core, rt)
+  let topic = protocol::Topic::{
+    name: "profileDetail",
+    params: [("scope", base_codec::json_str(OPS_WS)), ("station", base_codec::json_str(DL_ST)), ("id", base_codec::json_str("p-c"))],
+  }
+  let detail = ppa_value(core.evaluate_view_topic(1L, topic), "batched connects")
+  let got = present::cj_arr(present::cj_at(present::cj_at(detail, "station"), "overview"), "connects")
+  let ids : Array[String] = []
+  for c in got { ids.push(present::cj_string(c, "id").unwrap_or("")) }
+  let want = "c0,c2,c3,c5,c6,c7,c8,c9"
+  if ids.join(",") != want {
+    panic("expected connects " + want + ", got " + ids.join(","))
+  }
+}
