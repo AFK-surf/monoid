@@ -229,7 +229,7 @@ fn walk_verified_roots_nofollow(
         Some(v) => v
         None => continue
       }
-      if cur_is_home && is_darwin_tcc_top_name(entry) { continue }
+      if (cur_is_home && is_darwin_tcc_top_name(entry)) || is_darwin_tcc_bundle_name(entry) { continue }
       let ekey = vw_dir_entry_key(cur_id, entry)
       if seen_entries.contains(ekey) || content_checked.contains(ekey) { continue }
       let path = vw_join_child(cur_disp, entry)
@@ -406,7 +406,7 @@ fn walk_verified_roots_nofollow(
       visited += 1
       if child_depth > max_depth { max_depth = child_depth }
       if entry == "" || entry.starts_with(".") { continue }
-      if in_tcc_home && is_darwin_tcc_top_name(entry) { continue }
+      if (in_tcc_home && is_darwin_tcc_top_name(entry)) || is_darwin_tcc_bundle_name(entry) { continue }
       let path = vw_join_child(item.display_path, entry)
       let canon = vw_join_child(item.canon_path, entry)
       if file_search_is_tcc_protected_path(path, priv_home, resolved_priv) ||

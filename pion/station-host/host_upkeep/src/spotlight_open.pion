@@ -106,7 +106,10 @@ fn resolve_home_with_aliases(
     }
     let seg = pending[pos]
     pos += 1
-    if seg == ".." {
+    let next_path = vw_join_child(vw_join_segs(cur_segs), seg)
+    if seg == ".." ||
+    is_darwin_tcc_bundle_name(seg) ||
+    file_search_is_tcc_protected_path(next_path, priv_home, resolved_priv) {
       let _ = fs::dir_close(w, cur_d)
       return ResolveHomeAliases::Unsafe
     }
@@ -254,7 +257,8 @@ fn open_dir_chain_from_root(
     let next_path = vw_join_child(cur_path, seg)
     if check_tcc && (
       file_search_is_tcc_protected_path(next_path, priv_home, resolved_priv) ||
-      (cur_id == home_id && is_darwin_tcc_top_name(seg))
+      (cur_id == home_id && is_darwin_tcc_top_name(seg)) ||
+      is_darwin_tcc_bundle_name(seg)
     ) {
       let _ = fs::dir_close(w, cur_d)
       return OpenVerifiedDir::SkipProtected
@@ -318,14 +322,21 @@ enum VerifyAliasResult {
 fn verify_alias_links(
   w : World,
   alias_links : Array[TrustedAliasLink],
+  priv_home : String,
+  resolved_priv : String,
   home_id : (Int64, Int64),
   is_cut : () -> Bool,
 ) -> VerifyAliasResult {
   for link in alias_links {
     if is_cut() { return VerifyAliasResult::Aborted }
-    let parent_d = match open_dir_chain_from_root(w, link.parent_segs, false, "", "", home_id, is_cut) {
+    let link_path = vw_join_child(vw_join_segs(link.parent_segs), link.name)
+    if is_darwin_tcc_bundle_name(link.name) ||
+    file_search_is_tcc_protected_path(link_path, priv_home, resolved_priv) {
+      return VerifyAliasResult::Changed
+    }
+    let parent_d = match open_dir_chain_from_root(w, link.parent_segs, true, priv_home, resolved_priv, home_id, is_cut) {
       OpenVerifiedDir::Opened(d, pid) => {
-        if pid != link.parent_id {
+        if pid != link.parent_id || (pid == home_id && is_darwin_tcc_top_name(link.name)) {
           let _ = fs::dir_close(w, d)
           return VerifyAliasResult::Changed
         }
@@ -347,7 +358,6 @@ fn verify_alias_links(
       _ => return VerifyAliasResult::Changed
     }
     if is_cut() { return VerifyAliasResult::Aborted }
-    let link_path = vw_join_child(vw_join_segs(link.parent_segs), link.name)
     let target_opt = station_sys::readlink(link_path)
     if is_cut() { return VerifyAliasResult::Aborted }
     match target_opt {
@@ -373,8 +383,11 @@ fn open_verified_dir_nofollow(
   home_id : (Int64, Int64),
   is_cut : () -> Bool,
 ) -> OpenVerifiedDir {
+  if file_search_is_tcc_protected_path(vw_join_segs(base_segs), priv_home, resolved_priv) {
+    return OpenVerifiedDir::SkipProtected
+  }
   if alias_links.length() > 0 {
-    match verify_alias_links(w, alias_links, home_id, is_cut) {
+    match verify_alias_links(w, alias_links, priv_home, resolved_priv, home_id, is_cut) {
       VerifyAliasResult::Ok => ()
       VerifyAliasResult::Changed => return OpenVerifiedDir::Changed
       VerifyAliasResult::Aborted => return OpenVerifiedDir::Aborted
@@ -401,7 +414,8 @@ fn open_verified_dir_nofollow(
     }
     let next_path = vw_join_child(cur_path, seg)
     if file_search_is_tcc_protected_path(next_path, priv_home, resolved_priv) ||
-    (cur_id == home_id && is_darwin_tcc_top_name(seg)) {
+    (cur_id == home_id && is_darwin_tcc_top_name(seg)) ||
+    is_darwin_tcc_bundle_name(seg) {
       let _ = fs::dir_close(w, cur_d)
       return OpenVerifiedDir::SkipProtected
     }
