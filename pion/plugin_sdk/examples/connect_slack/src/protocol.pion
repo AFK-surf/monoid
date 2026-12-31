@@ -14,6 +14,19 @@ pub let SLACK_MAX_UPLOAD_PER_CALL : Int = 4
 pub let SLACK_UPLOAD_TIMEOUT_MS : Int64 = 90000L
 pub let SLACK_DOWNLOAD_TIMEOUT_MS : Int64 = 90000L
 pub let SLACK_OPTION_CHARS : Int = 75
+pub let SLACK_DISCONNECT_REDIAL_MS : Int64 = 500L
+pub let SLACK_BACKOFF_FIRST_MS : Int64 = 1000L
+pub let SLACK_BACKOFF_MAX_MS : Int64 = 30000L
+
+pub fn sl_backoff_ms(attempt : Int) -> Int64 {
+  let mut delay = SLACK_BACKOFF_FIRST_MS
+  let mut i = 0
+  while i < attempt && delay < SLACK_BACKOFF_MAX_MS {
+    delay = delay * 2L
+    i = i + 1
+  }
+  if delay > SLACK_BACKOFF_MAX_MS { SLACK_BACKOFF_MAX_MS } else { delay }
+}
 
 pub fn sl_trim(s : String) -> String {
   let n = s.length()

@@ -24,6 +24,9 @@ struct SlackState {
   mut auth_url : String
   mut auth_stopped : Bool
   mut stopped : Bool
+  mut reconnect_attempt : Int
+  mut redial_scheduled : Bool
+  mut redial_due_ms : Int64
   seen_envelopes : Array[String]
 }
 
@@ -37,6 +40,9 @@ let ST : SlackState = SlackState::{
   auth_url: "",
   auth_stopped: false,
   stopped: false,
+  reconnect_attempt: 0,
+  redial_scheduled: false,
+  redial_due_ms: 0L,
   seen_envelopes: [],
 }
 
@@ -76,24 +82,6 @@ let TYP : TypingState = TypingState::{
   status: "",
 }
 
-struct EditState {
-  mut channel : String
-  mut message_id : String
-  mut text : String
-  mut has_blocks : Bool
-  mut blocks_json : String
-  mut tried_short : Bool
-}
-
-let ED : EditState = EditState::{
-  channel: "",
-  message_id: "",
-  text: "",
-  has_blocks: false,
-  blocks_json: "",
-  tried_short: false,
-}
-
 pub fn reset_state() -> Unit {
   ST.ws_conn = 0L
   ST.team_id = ""
@@ -104,7 +92,25 @@ pub fn reset_state() -> Unit {
   ST.auth_url = ""
   ST.auth_stopped = false
   ST.stopped = false
+  ST.reconnect_attempt = 0
+  ST.redial_scheduled = false
+  ST.redial_due_ms = 0L
   ST.seen_envelopes.clear()
+}
+
+fn schedule_redial(ctx : sdk::Ctx, fx : sdk::Effects, delay_ms : Int64) -> Unit {
+  if ST.stopped || ST.auth_stopped || ST.redial_scheduled { return }
+  let wait = if delay_ms < SLACK_DISCONNECT_REDIAL_MS { SLACK_DISCONNECT_REDIAL_MS } else { delay_ms }
+  ST.redial_scheduled = true
+  ST.redial_due_ms = ctx.now_ms + wait
+  let _ = fx.timer(wait)
+}
+
+fn schedule_backoff_redial(ctx : sdk::Ctx, fx : sdk::Effects) -> Unit {
+  if ST.stopped || ST.auth_stopped || ST.redial_scheduled { return }
+  let delay = sl_backoff_ms(ST.reconnect_attempt)
+  ST.reconnect_attempt = ST.reconnect_attempt + 1
+  schedule_redial(ctx, fx, delay)
 }
 
 fn post_form(fx : sdk::Effects, method : String, pairs : Array[(String, String)], secret_ref : String) -> Int64 {
@@ -138,6 +144,8 @@ fn start(_ctx : sdk::Ctx) -> proto::InvokeResult {
     return sdk::done(proto::Json::Null)
   }
   ST.ws_conn = 0L
+  ST.redial_scheduled = false
+  ST.redial_due_ms = 0L
   let fx = sdk::effects()
   emit_status(fx, "connecting", "auth.test")
   let _ = post_form(fx, "auth.test", [], "bot_token")
@@ -146,6 +154,8 @@ fn start(_ctx : sdk::Ctx) -> proto::InvokeResult {
 
 fn stop(_ctx : sdk::Ctx) -> proto::InvokeResult {
   ST.stopped = true
+  ST.redial_scheduled = false
+  ST.redial_due_ms = 0L
   let fx = sdk::effects()
   if ST.ws_conn > 0L {
     let _ = fx.ws_close(ST.ws_conn)
@@ -154,19 +164,39 @@ fn stop(_ctx : sdk::Ctx) -> proto::InvokeResult {
   fx.finish()
 }
 
-fn ws_closed(_ctx : sdk::Ctx, conn : Int64, code : Int64, reason : String) -> proto::InvokeResult {
+fn ws_closed(ctx : sdk::Ctx, conn : Int64, code : Int64, reason : String) -> proto::InvokeResult {
   if ST.ws_conn == conn { ST.ws_conn = 0L }
   if ST.stopped || ST.auth_stopped { return sdk::done(proto::Json::Null) }
   let fx = sdk::effects()
   emit_status(fx, "degraded", "ws_closed:" + code.to_string() + ":" + reason)
+  schedule_backoff_redial(ctx, fx)
   fx.finish()
 }
 
-fn timer(_ctx : sdk::Ctx, _tid : Int64) -> proto::InvokeResult {
-  sdk::done(proto::Json::Null)
+fn timer(ctx : sdk::Ctx, _tid : Int64) -> proto::InvokeResult {
+  if ST.stopped || ST.auth_stopped || ST.ws_conn > 0L || !ST.redial_scheduled {
+    ST.redial_scheduled = false
+    ST.redial_due_ms = 0L
+    return sdk::done(proto::Json::Null)
+  }
+  if ctx.now_ms < ST.redial_due_ms {
+    let fx = sdk::effects()
+    let _ = fx.timer(ST.redial_due_ms - ctx.now_ms)
+    return fx.finish()
+  }
+  ST.redial_scheduled = false
+  ST.redial_due_ms = 0L
+  let fx = sdk::effects()
+  if ST.bot_uid != "" && ST.team_id != "" {
+    let _ = post_form(fx, "apps.connections.open", [], "app_token")
+    return fx.then("after_open")
+  }
+  emit_status(fx, "connecting", "auth.test")
+  let _ = post_form(fx, "auth.test", [], "bot_token")
+  fx.then("after_auth")
 }
 
-fn ws_frame(_ctx : sdk::Ctx, conn : Int64, frame : String, binary : Bool) -> proto::InvokeResult {
+fn ws_frame(ctx : sdk::Ctx, conn : Int64, frame : String, binary : Bool) -> proto::InvokeResult {
   if binary || ST.stopped || ST.auth_stopped {
     return sdk::done(proto::Json::Null)
   }
@@ -178,6 +208,9 @@ fn ws_frame(_ctx : sdk::Ctx, conn : Int64, frame : String, binary : Bool) -> pro
   let eid = proto::jstr_or(msg, "envelope_id", "")
   let fx = sdk::effects()
   if mtype == "hello" {
+    ST.reconnect_attempt = 0
+    ST.redial_scheduled = false
+    ST.redial_due_ms = 0L
     emit_status(fx, "connected", if ST.bot_uid != "" { ST.bot_uid } else { "hello" })
     return fx.finish()
   }
@@ -186,6 +219,7 @@ fn ws_frame(_ctx : sdk::Ctx, conn : Int64, frame : String, binary : Bool) -> pro
     emit_status(fx, "degraded", "disconnect:" + reason)
     if ST.ws_conn == conn { ST.ws_conn = 0L }
     let _ = fx.ws_close(conn)
+    schedule_redial(ctx, fx, SLACK_DISCONNECT_REDIAL_MS)
     return fx.finish()
   }
   // Immediately ACK any frame carrying an envelope_id (well within Slack's 3s deadline).
@@ -471,16 +505,10 @@ fn edit(_ctx : sdk::Ctx, msg : proto::Json) -> proto::InvokeResult {
   let mid = proto::jstr_or(msg, "messageId", "")
   let text = proto::jstr_or(msg, "text", "")
   if channel == "" || mid == "" { return sdk::fail("bad_request", "missing channel or messageId") }
-  ED.channel = channel
-  ED.message_id = mid
-  ED.text = text
-  ED.has_blocks = false
-  ED.blocks_json = ""
-  ED.tried_short = false
   let first = sl_update_text(text, SLACK_UPDATE_TEXT_BYTES)
   let fx = sdk::effects()
   let _ = post_form(fx, "chat.update", [("channel", channel), ("ts", mid), ("text", first)], "bot_token")
-  fx.then("after_edit")
+  fx.then("after_simple_ok")
 }
 
 fn delete_msg(_ctx : sdk::Ctx, msg : proto::Json) -> proto::InvokeResult {
@@ -570,7 +598,7 @@ fn verify(_ctx : sdk::Ctx, _locale : String) -> proto::InvokeResult {
   fx.then("after_verify")
 }
 
-fn resume(_ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -> proto::InvokeResult {
+fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -> proto::InvokeResult {
   if state == "after_auth" {
     let (status, body) = match sdk::http_result(results, 2L) {
       Some(pair) => pair
@@ -578,11 +606,13 @@ fn resume(_ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) 
         Some((code, msg)) => {
           let fx = sdk::effects()
           emit_status(fx, "error", code + ": " + msg)
+          schedule_backoff_redial(ctx, fx)
           return fx.finish()
         }
         None => {
           let fx = sdk::effects()
           emit_status(fx, "error", "auth.test no response")
+          schedule_backoff_redial(ctx, fx)
           return fx.finish()
         }
       }
@@ -603,9 +633,12 @@ fn resume(_ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) 
         let fx = sdk::effects()
         if fatal {
           ST.auth_stopped = true
+          ST.redial_scheduled = false
+          ST.redial_due_ms = 0L
           emit_status(fx, "stopped_auth", "slack auth.test: " + code)
         } else {
           emit_status(fx, "error", "slack auth.test: " + code)
+          schedule_backoff_redial(ctx, fx)
         }
         return fx.finish()
       }
@@ -618,11 +651,13 @@ fn resume(_ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) 
         Some((code, msg)) => {
           let fx = sdk::effects()
           emit_status(fx, "error", code + ": " + msg)
+          schedule_backoff_redial(ctx, fx)
           return fx.finish()
         }
         None => {
           let fx = sdk::effects()
           emit_status(fx, "error", "apps.connections.open no response")
+          schedule_backoff_redial(ctx, fx)
           return fx.finish()
         }
       }
@@ -634,6 +669,7 @@ fn resume(_ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) 
           Err(e) => {
             let fx = sdk::effects()
             emit_status(fx, "error", e)
+            schedule_backoff_redial(ctx, fx)
             return fx.finish()
           }
         }
@@ -645,9 +681,12 @@ fn resume(_ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) 
         let fx = sdk::effects()
         if fatal {
           ST.auth_stopped = true
+          ST.redial_scheduled = false
+          ST.redial_due_ms = 0L
           emit_status(fx, "stopped_auth", "slack apps.connections.open: " + code)
         } else {
           emit_status(fx, "error", "slack apps.connections.open: " + code)
+          schedule_backoff_redial(ctx, fx)
         }
         return fx.finish()
       }
@@ -666,6 +705,7 @@ fn resume(_ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) 
         }
         let fx = sdk::effects()
         emit_status(fx, "error", detail)
+        schedule_backoff_redial(ctx, fx)
         return fx.finish()
       }
     }
@@ -735,26 +775,6 @@ fn resume(_ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) 
       Err((code, fatal)) => {
         if fatal { ST.auth_stopped = true }
         sdk::fail(code, "slack files.completeUploadExternal: " + code)
-      }
-    }
-  }
-  if state == "after_edit" {
-    let (status, body) = match sdk::http_result(results, 1L) {
-      Some(p) => p
-      None => return match sdk::failure(results, 1L) { Some((c, m)) => sdk::fail(c, m); None => sdk::fail("network", "slack edit failed") }
-    }
-    return match sl_check_api_ok(status, body) {
-      Ok(_) => sdk::done(proto::Json::Null)
-      Err((code, _)) if ED.has_blocks && !ED.tried_short && code.contains("msg_too_long") => {
-        ED.tried_short = true
-        let shorter = sl_update_text(ED.text, SLACK_UPDATE_FALLBACK_BYTES)
-        let fx = sdk::effects()
-        let _ = post_form(fx, "chat.update", [("channel", ED.channel), ("ts", ED.message_id), ("text", shorter), ("blocks", ED.blocks_json), ("unfurl_links", "false")], "bot_token")
-        fx.then("after_edit")
-      }
-      Err((code, fatal)) => {
-        if fatal { ST.auth_stopped = true }
-        sdk::fail(code, "slack chat.update: " + code)
       }
     }
   }

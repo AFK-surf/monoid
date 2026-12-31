@@ -41,8 +41,8 @@ let BUILTIN_SLACK_MANIFEST : String =
 "\"wasm\":{\"file\":\"plugin.wasm\",\"sha256\":\"" + host_connects::BUILTIN_SLACK_WASM_SHA256 + "\",\"profile\":\"core1+bulk+signext\"}," +
 "\"contributes\":{\"connect\":{\"kind\":\"slack\",\"identityMode\":\"claimed\",\"label\":\"Slack\"," +
 "\"transports\":[\"ws\"],\"capabilities\":[\"threads\",\"reply_to\",\"edit\",\"delete\",\"typing\",\"attachments_in\",\"attachments_out\",\"cards.options\",\"cards.multiple\",\"cards.text\",\"cards.close\",\"verify\"]}}," +
-"\"capabilities\":{\"http\":{\"outbound\":[\"https://slack.com/*\",\"https://*.slack.com/*\",\"https://files.slack.com/*\",\"https://*.slack-edge.com/*\"],\"allowPrivateIp\":true}," +
-"\"ws\":{\"outbound\":[\"wss://*.slack.com/*\",\"wss://slack.com/*\"],\"allowPrivateIp\":true}," +
+"\"capabilities\":{\"http\":{\"outbound\":[\"https://slack.com/*\",\"https://*.slack.com/*\",\"https://files.slack.com/*\",\"https://*.slack-edge.com/*\"],\"allowPrivateIp\":false}," +
+"\"ws\":{\"outbound\":[\"wss://*.slack.com/*\",\"wss://slack.com/*\"],\"allowPrivateIp\":false}," +
 "\"identityClaim\":true," +
 "\"secrets\":[{\"key\":\"bot_token\",\"label\":\"Slack bot token\",\"mode\":\"inject\",\"inject\":{\"hosts\":[\"slack.com\",\"files.slack.com\"],\"header\":\"Authorization\",\"prefix\":\"Bearer \"}}," +
 "{\"key\":\"app_token\",\"label\":\"Slack app-level token\",\"mode\":\"inject\",\"inject\":{\"hosts\":[\"slack.com\"],\"header\":\"Authorization\",\"prefix\":\"Bearer \"}}]}," +
@@ -78,7 +78,12 @@ pub fn load_builtin_slack_wasm() -> Result[Bytes, String] {
 }
 
 pub fn builtin_slack_manifest() -> Result[proto::Manifest, String] {
-  match proto::parse_manifest(BUILTIN_SLACK_MANIFEST) {
+  let raw = if builtin_slack_api_override().is_some() {
+    BUILTIN_SLACK_MANIFEST.replace("\"allowPrivateIp\":false", "\"allowPrivateIp\":true")
+  } else {
+    BUILTIN_SLACK_MANIFEST
+  }
+  match proto::parse_manifest(raw) {
     Ok(m) => Ok(m)
     Err(errs) => Err("invalid builtin slack manifest: " + errs.length().to_string())
   }

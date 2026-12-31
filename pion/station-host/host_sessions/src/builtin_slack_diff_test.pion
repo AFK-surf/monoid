@@ -187,11 +187,19 @@ test "builtin_slack_toggle_and_wasm_verify" (w : World) {
   }
   sldiff_ck(wasm.length() > 0 && wasm.length() < 122880, "connect_slack.wasm strictly < 122,880 B (got " + wasm.length().to_string() + ")")
   sldiff_ck(crypto::sha256_hex(wasm) == host_connects::BUILTIN_SLACK_WASM_SHA256, "embedded wasm sha256 matches")
+  sldiff_set_env("STILLFAIL_SLACK_API", "")
   let m = match builtin_slack_manifest() {
     Ok(v) => v
     Err(e) => { sldiff_ck(false, e); return }
   }
-  sldiff_ck(m.capabilities.http.allow_private_ip && m.capabilities.ws.allow_private_ip, "builtin manifest sets allowPrivateIp: true")
+  sldiff_ck(!m.capabilities.http.allow_private_ip && !m.capabilities.ws.allow_private_ip, "builtin manifest defaults to allowPrivateIp: false")
+  sldiff_set_env("STILLFAIL_SLACK_API", "http://127.0.0.1:9999/api")
+  let m_ov = match builtin_slack_manifest() {
+    Ok(v) => v
+    Err(e) => { sldiff_ck(false, e); return }
+  }
+  sldiff_ck(m_ov.capabilities.http.allow_private_ip && m_ov.capabilities.ws.allow_private_ip, "loopback override enables allowPrivateIp: true")
+  sldiff_set_env("STILLFAIL_SLACK_API", "")
   sldiff_ck(m.capabilities.secrets.length() == 2, "manifest declares dual secrets (bot_token, app_token)")
   sldiff_ck(m.capabilities.kv.is_none(), "no KV declared (zero secret/state persistence in KV)")
   sldiff_set_env("STILLFAIL_SLACK_PLUGIN", "1")
@@ -666,4 +674,112 @@ test "builtin_slack_loopback_media_and_slack_api_parity" (w : World) {
   api_hits.with_lock(fn(xs) {
     sldiff_ck(xs.length() >= 3, "loopback server received download + auth.test + postMessage")
   })
+}
+
+test "builtin_slack_disconnect_and_ws_closed_reconnect_once" (w : World) {
+  station_sys::set_world(w)
+  let dir = sldiff_tmpdir("redial")
+  let wasm = match load_builtin_slack_wasm() { Ok(b) => b; Err(e) => { sldiff_ck(false, e); return } }
+  let m = match builtin_slack_manifest() { Ok(v) => v; Err(e) => { sldiff_ck(false, e); return } }
+  let stop = host_runtime::CancelToken::new()
+  let now = AtomicInt::new(1000)
+  let opens = AtomicInt::new(0)
+  let closes = AtomicInt::new(0)
+  let sent_ws : Mutex[Array[String]] = Mutex::new([])
+  let net = host_plugins::Net::{
+    via: fn(_u) { "" },
+    resolve: fn(_h, _ms) { Ok(["23.21.0.1"]) },
+    send: fn(ask, _ms) {
+      if ask.url.ends_with("/auth.test") {
+        sldiff_mock_answer(200, "{\"ok\":true,\"team_id\":\"T1\",\"user_id\":\"U_BOT\",\"bot_id\":\"B_BOT\"}")
+      } else if ask.url.ends_with("/apps.connections.open") {
+        let n = opens.fetch_add(1) + 1
+        sldiff_mock_answer(200, "{\"ok\":true,\"url\":\"wss://wss-primary.slack.com/link/?ticket=t" + n.to_string() + "\"}")
+      } else {
+        sldiff_mock_answer(200, "{\"ok\":true}")
+      }
+    },
+  }
+  let driver = host_plugins::ConnectDriver::new(
+    host_plugins::PluginTools::new(dir, host_plugins::SyncBox::new()), SLDIFF_WS, BUILTIN_SLACK_PLUGIN_ID, m, host_connects::BUILTIN_SLACK_WASM_SHA256, wasm,
+    sldiff_wire(sent_ws, closes),
+    host_plugins::CallEnv::{ secret: sldiff_secret_fn(stop), net, stop, now_ms: 1000L, clock: fn() { now.load().to_int64() } },
+    fn(_m) { () },
+    instance_id="sl-redial",
+    enforce_emit_rate_limit=false,
+  )
+  sldiff_ck(driver.start().is_ok(), "initial start ok")
+  let c1 = driver.conns()[0]
+  sldiff_ck(driver.frame(c1, "{\"type\":\"hello\"}").is_ok(), "hello 1 ok")
+  sldiff_ck(opens.load() == 1, "initial connections.open count == 1")
+  // 1. disconnect(refresh_requested) -> closes c1 -> subsequent dropped(c1) is ignored -> due triggers EXACTLY 1 redial.
+  sldiff_ck(driver.frame(c1, "{\"type\":\"disconnect\",\"reason\":\"refresh_requested\"}").is_ok(), "disconnect ok")
+  sldiff_ck(closes.load() == 1 && driver.conns().length() == 0, "disconnect closed old conn")
+  driver.dropped(c1, code=1000, reason="after disconnect")
+  sldiff_ck(driver.next_due() > 1000L, "redial due scheduled after disconnect")
+  now.store(driver.next_due().to_int() + 10)
+  driver.fire_due()
+  sldiff_ck(opens.load() == 2 && driver.conns().length() == 1, "disconnect redialed exactly once (got opens=" + opens.load().to_string() + ")")
+  let c2 = driver.conns()[0]
+  sldiff_ck(c2 != c1, "reconnected socket has new conn id")
+  sldiff_ck(driver.frame(c2, "{\"type\":\"hello\"}").is_ok(), "hello 2 ok")
+  // 2. Unexpected ws_closed -> due triggers automatic reconnect.
+  driver.dropped(c2, code=1006, reason="abnormal")
+  sldiff_ck(driver.conns().length() == 0 && driver.next_due() > now.load().to_int64(), "ws_closed scheduled reconnect")
+  now.store(driver.next_due().to_int() + 10)
+  driver.fire_due()
+  sldiff_ck(opens.load() == 3 && driver.conns().length() == 1, "ws_closed reconnected cleanly")
+  driver.drain()
+}
+
+test "builtin_slack_startup_500_retries_and_connects" (w : World) {
+  station_sys::set_world(w)
+  let dir = sldiff_tmpdir("retry500")
+  let wasm = match load_builtin_slack_wasm() { Ok(b) => b; Err(e) => { sldiff_ck(false, e); return } }
+  let m = match builtin_slack_manifest() { Ok(v) => v; Err(e) => { sldiff_ck(false, e); return } }
+  let stop = host_runtime::CancelToken::new()
+  let now = AtomicInt::new(1000)
+  let auth_hits = AtomicInt::new(0)
+  let open_hits = AtomicInt::new(0)
+  let closes = AtomicInt::new(0)
+  let sent_ws : Mutex[Array[String]] = Mutex::new([])
+  let net = host_plugins::Net::{
+    via: fn(_u) { "" },
+    resolve: fn(_h, _ms) { Ok(["23.21.0.1"]) },
+    send: fn(ask, _ms) {
+      if ask.url.ends_with("/auth.test") {
+        if auth_hits.fetch_add(1) == 0 {
+          return sldiff_mock_answer(500, "{\"ok\":false,\"error\":\"internal_error\"}")
+        }
+        sldiff_mock_answer(200, "{\"ok\":true,\"team_id\":\"T1\",\"user_id\":\"U_BOT\",\"bot_id\":\"B_BOT\"}")
+      } else if ask.url.ends_with("/apps.connections.open") {
+        if open_hits.fetch_add(1) == 0 {
+          return sldiff_mock_answer(500, "{\"ok\":false,\"error\":\"internal_error\"}")
+        }
+        sldiff_mock_answer(200, "{\"ok\":true,\"url\":\"wss://wss-primary.slack.com/link/?ticket=retry-ok\"}")
+      } else {
+        sldiff_mock_answer(200, "{\"ok\":true}")
+      }
+    },
+  }
+  let driver = host_plugins::ConnectDriver::new(
+    host_plugins::PluginTools::new(dir, host_plugins::SyncBox::new()), SLDIFF_WS, BUILTIN_SLACK_PLUGIN_ID, m, host_connects::BUILTIN_SLACK_WASM_SHA256, wasm,
+    sldiff_wire(sent_ws, closes),
+    host_plugins::CallEnv::{ secret: sldiff_secret_fn(stop), net, stop, now_ms: 1000L, clock: fn() { now.load().to_int64() } },
+    fn(_m) { () },
+    instance_id="sl-retry500",
+    enforce_emit_rate_limit=false,
+  )
+  // Attempt 1: auth.test returns 500 -> transient error, NOT auth_stopped, retry scheduled.
+  let _ = driver.start()
+  sldiff_ck(!driver.auth_stopped && driver.conns().length() == 0 && driver.next_due() > 1000L, "auth.test 500 schedules retry")
+  // Attempt 2: auth.test succeeds, apps.connections.open returns 500 -> transient error, retry scheduled.
+  now.store(driver.next_due().to_int() + 10)
+  driver.fire_due()
+  sldiff_ck(!driver.auth_stopped && driver.conns().length() == 0 && driver.next_due() > now.load().to_int64(), "connections.open 500 schedules retry")
+  // Attempt 3: both succeed -> socket opened!
+  now.store(driver.next_due().to_int() + 10)
+  driver.fire_due()
+  sldiff_ck(driver.conns().length() == 1 && auth_hits.load() >= 2 && open_hits.load() >= 2, "startup 500s recovered automatically")
+  driver.drain()
 }

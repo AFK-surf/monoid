@@ -6,7 +6,7 @@
   "summary": "Bridges chats to Slack workspaces over Socket Mode WebSocket and Web API.",
   "abi": "monoid-plugin-v1",
   "apiVersions": { "connect": "v1alpha2" },
-  "wasm": { "file": "plugin.wasm", "sha256": "ec4e8650e5604d30e748f89da68c99153c0d12c4800048dac4fcb0ec366560b7", "profile": "core1+bulk+signext" },
+  "wasm": { "file": "plugin.wasm", "sha256": "e77bcab81aede36c928ffad3ff10bde4bd8c0e611a481a4d0fdfc76bba9ee4fc", "profile": "core1+bulk+signext" },
   "contributes": {
     "connect": {
       "kind": "slack",
@@ -37,14 +37,14 @@
         "https://files.slack.com/*",
         "https://*.slack-edge.com/*"
       ],
-      "allowPrivateIp": true
+      "allowPrivateIp": false
     },
     "ws": {
       "outbound": [
         "wss://*.slack.com/*",
         "wss://slack.com/*"
       ],
-      "allowPrivateIp": true
+      "allowPrivateIp": false
     },
     "identityClaim": true,
     "secrets": [

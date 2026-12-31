@@ -130,8 +130,49 @@ test "connect_slack block_actions extracts choices and disconnect closes ws" {
   }
   match ws_frame(ctx, 9L, "{\"type\":\"disconnect\",\"reason\":\"refresh_requested\"}", false) {
     proto::InvokeResult::Pending(es, _) => {
-      slt_ck(es.length() == 2 && ST.ws_conn == 0L, "disconnect emits degraded + ws_close")
+      slt_ck(es.length() == 3 && ST.ws_conn == 0L && ST.redial_scheduled, "disconnect emits degraded + ws_close + timer")
     }
     _ => slt_ck(false, "disconnect expected Pending")
   }
+  // Subsequent ws_closed for the closed connection must NOT schedule a duplicate redial.
+  match ws_closed(ctx, 9L, 1000L, "closed") {
+    proto::InvokeResult::Pending(es, _) => {
+      slt_ck(es.length() == 1, "ws_closed after disconnect emits degraded only (no duplicate timer)")
+    }
+    _ => slt_ck(false, "ws_closed expected Pending")
+  }
+  // Firing timer once due starts redial (auth.test since bot_uid/team_id unset).
+  let due_ctx = sdk::Ctx::{ request: proto::obj([]), config: proto::obj([]), now_ms: ST.redial_due_ms }
+  match timer(due_ctx, 1L) {
+    proto::InvokeResult::Pending(es, st) => {
+      slt_ck(!ST.redial_scheduled && st == "after_auth" && es.length() == 2, "timer triggers auth.test redial")
+    }
+    _ => slt_ck(false, "timer expected Pending after_auth")
+  }
+}
+
+test "connect_slack backoff escalates and hello resets" {
+  reset_state()
+  slt_ck(sl_backoff_ms(0) == 1000L, "backoff 0")
+  slt_ck(sl_backoff_ms(1) == 2000L, "backoff 1")
+  slt_ck(sl_backoff_ms(10) == 30000L, "backoff capped at 30s")
+  let ctx = sdk::Ctx::{ request: proto::obj([]), config: proto::obj([]), now_ms: 1000L }
+  ST.ws_conn = 5L
+  ST.team_id = "T1"
+  ST.bot_uid = "U1"
+  match ws_closed(ctx, 5L, 1006L, "abnormal") {
+    proto::InvokeResult::Pending(es, _) => {
+      slt_ck(es.length() == 2 && ST.redial_scheduled && ST.reconnect_attempt == 1, "ws_closed schedules backoff timer")
+    }
+    _ => slt_ck(false, "ws_closed expected Pending")
+  }
+  let due_ctx = sdk::Ctx::{ request: proto::obj([]), config: proto::obj([]), now_ms: ST.redial_due_ms }
+  match timer(due_ctx, 1L) {
+    proto::InvokeResult::Pending(_, st) => {
+      slt_ck(st == "after_open", "warm reconnect calls apps.connections.open directly")
+    }
+    _ => slt_ck(false, "timer expected after_open")
+  }
+  let _ = ws_frame(due_ctx, 6L, "{\"type\":\"hello\"}", false)
+  slt_ck(ST.reconnect_attempt == 0 && !ST.redial_scheduled, "hello resets reconnect backoff state")
 }
