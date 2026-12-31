@@ -548,7 +548,9 @@ fn handoff_handle_prepare(
       created_tids = prep.4
       rebound = prep.5
       handoff_connect_clear_done_for_session_in_tx(t, session_key)?
+      handoff_connect_save_prepare_reserve_in_tx(t, handoff_id, session_key, thread_map, rebound, threads, values(prop(request, "nativeThreads")))?
       handoff_connect_ingest_prepare_staged_edits_in_tx(t, handoff_id, session_key, thread_map, values(prop(request, "stagedEdits")))?
+      handoff_connect_ingest_live_edits_in_tx(t, handoff_id, session_key, thread_map, None, values(prop(request, "liveEdits")))?
     } else {
       bound_tids = handoff_legacy_prepare_threads_in_tx(
         t, session_key, local_connect, base_surface, ws, home_ws_str, created_by, now_ms, owner, threads,
@@ -717,6 +719,7 @@ fn handoff_handle_activate(
       handoff_connect_merge_edit_versions_in_tx(t, session_key, tmap, hop_opt, values(prop(request, "deltaEditVersions")), touched~, now_ms~)?
       if !use_chain_lookup { handoff_connect_flush_staged_inbound_in_tx(t, field(rec, "handoffId"), touched, data~)? }
       handoff_connect_activate_edits_in_tx(t, data, session_key, rec, record.unwrap_or(rec), arrived_hid, at.is_none(), cids, tmap, hop_opt, values(prop(request, "deltaStagedEdits")), touched, now_ms~)?
+      handoff_connect_ingest_live_edits_in_tx(t, field(rec, "handoffId"), session_key, tmap, hop_opt, values(prop(request, "deltaLiveEdits")))?
       handoff_connect_apply_live_edits_in_tx(t, field(rec, "handoffId"), touched, now_ms)?
       final_entry_map = fe; final_letter_map = fl
     }

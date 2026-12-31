@@ -232,7 +232,7 @@ fn edit_inbound_in_db(
       }
       let rej : Array[Bool] = []
       let did = edit_message_in_tx(t, tid, orig, ev.text, now, author=ev.author, event_at~, allow_equal_ver=(stream_hop == ""), ver_hop=stream_hop, ver_stream=eff_stream, ver_seq=eff_seq, rejected=rej)?
-      if rej.length() == 0 && (did || event_at > 0L) {
+      if rej.length() == 0 {
         handoff_connect_record_live_edit_in_tx(t, data, tid, ev.message_ts, ev.author, ev.text, now, event_at, eff_stream, eff_seq)?
       }
       if !did { return Ok(false) }

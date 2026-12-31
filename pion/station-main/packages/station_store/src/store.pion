@@ -971,7 +971,12 @@ pub fn insert_message_in_tx(
       Err(e) => return Err(e)
     }
   }
-  let eff_base = if floor_n > 0.to_int64() && floor_n > base_n { floor_n } else { base_n }
+  let res_n = match unconfirmed_connect_reserve_in_tx(t, msg.thread) {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  let eff_floor = if res_n > floor_n { res_n } else { floor_n }
+  let eff_base = if eff_floor > 0.to_int64() && eff_floor > base_n { eff_floor } else { base_n }
   let next_n = eff_base + 1.to_int64()
   let eff_ts = match explicit_ts {
     Some(s) => s

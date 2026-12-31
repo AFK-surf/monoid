@@ -650,7 +650,7 @@ fn execute_cross_station_handoff_with(
       ("reason", base_codec::json_str(job.reason)), ("onlyForward", base_codec::json_bool(true)),
     ])
     let prep_req = match export_opt {
-      Some(ex) => with_key(with_key(with_key(prep_req, "preserveSession", base_codec::json_bool(true)), "nativeThreads", base_codec::json_arr(ex.native_thread_metas)), "stagedEdits", base_codec::json_arr(ex.staged_edits))
+      Some(ex) => with_key(with_key(with_key(with_key(prep_req, "preserveSession", base_codec::json_bool(true)), "nativeThreads", base_codec::json_arr(ex.native_thread_metas)), "stagedEdits", base_codec::json_arr(ex.staged_edits)), "liveEdits", base_codec::json_arr(ex.live_edits))
       None => prep_req
     }
     let prep_req = if job.subscription_only { with_key(prep_req, "subscriptionOnly", base_codec::json_bool(true)) } else { prep_req }

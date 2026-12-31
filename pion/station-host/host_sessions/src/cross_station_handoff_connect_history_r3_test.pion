@@ -392,11 +392,11 @@ test "cross_station_handoff_connect_history: (p1-1..7) n-collision FK remap, bou
   // P1 #7: handoff_connect_send_rows returns wall() recorded before last send (and initial when 0 pages).
   let mut ticks = 100L
   let tick_wall = fn() -> Int64 { ticks = ticks + 10L; ticks }
-  let empty_ex = HandoffConnectExport::{ thread_metas: [], native_thread_metas: [], thread_pages: [], session_pages: [], watermarks: [], staged_edits: [] }
+  let empty_ex = HandoffConnectExport::{ thread_metas: [], native_thread_metas: [], thread_pages: [], session_pages: [], watermarks: [], staged_edits: [], live_edits: [] }
   let ts0 = match handoff_connect_send_rows("ws-1", "ho-t", "st-b", "s", 1L, [], empty_ex, chh_peer_desc(true), 55L, tick_wall, fn(_d, _r) { Ok(base_codec::json_obj([])) }) { Ok(t) => t; Err(e) => panic(e) }
   chh_must(ts0 == 55L, "0 pages keeps initial asked_at")
   let one_ex = HandoffConnectExport::{
-    thread_metas: [], native_thread_metas: [], session_pages: [], watermarks: [], staged_edits: [],
+    thread_metas: [], native_thread_metas: [], session_pages: [], watermarks: [], staged_edits: [], live_edits: [],
     thread_pages: [(1L, [base_codec::json_obj([("table", base_codec::json_str("entries")), ("rows", base_codec::json_arr([src_msg]))])])],
   }
   let mut seen_during_ask = 0L

@@ -106,3 +106,27 @@ pub fn handed_in_brings(t : sql_db::Db, handoff : String, session : String, whol
   let _ = t.run("UPDATE handed_in SET record=NULL WHERE session=?1 AND state='whole' AND handoff!=?2 AND record IS NOT NULL", [base_codec::json_str(session), base_codec::json_str(handoff)])?
   Ok(())
 }
+
+/// Returns the highest active `reserveStart` for `tid` across unconfirmed live `connect_nmap` rows
+/// (`0L` when none). Ignores handed/retired sessions so retired origins never jump future message numbers.
+pub fn unconfirmed_connect_reserve_in_tx(t : sql_db::Db, tid : Int64) -> Result[Int64, sql_db::SqlError] {
+  if tid <= 0L || !t.has_schema("table", "handed_in")? || !t.has_schema("table", "sessions")? { return Ok(0L) }
+  let tid_s = tid.to_string()
+  let mut best = 0L
+  for r in t.all(
+    "SELECT h.record FROM handed_in h JOIN sessions s ON s.key=h.session WHERE h.state='connect_nmap' AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'retired:%')) ORDER BY h.handoff ASC",
+    [],
+  )? {
+    match base_codec::json_parse(row_str(r, "record")) {
+      Ok(j) => match base_codec::json_get(j, "reserveStart") {
+        Some(rs) => match base_codec::json_get(rs, tid_s) {
+          Some(Num(v, _)) => { let n = v.to_int64(); if n > best { best = n } }
+          _ => ()
+        }
+        None => ()
+      }
+      Err(_) => ()
+    }
+  }
+  Ok(best)
+}

@@ -39,6 +39,9 @@ fn handoff_connect_finalize_source_db(
   let now = sql_db::int64_to_json(now_ms)
   handoff_step(db, fn(t : sql_db::Db) -> Result[Unit, String] {
     first(t)?
+    if preserve_session && ix(t.has_schema("table", "handed_in"))? {
+      let _ = ix(t.run("DELETE FROM handed_in WHERE session=?1 AND state IN ('connect_live_edit','connect_nmap')", [k]))?
+    }
     let went_tids : Array[Int64] = []
     let seen_went : Map[Int64, Bool] = Map::new()
     let add_went = fn(tid : Int64) -> Unit {

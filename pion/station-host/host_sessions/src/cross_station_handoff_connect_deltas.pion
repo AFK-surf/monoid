@@ -150,12 +150,32 @@ fn handoff_connect_deltas_in_tx(
     let tid_j = sql_db::int64_to_json(src_tid)
     let exp_n = handoff_json_i64(wm, "maxN", 0L)
     let exp_ln = handoff_json_i64(wm, "maxLetterN", 0L)
+    let has_snap_er = base_codec::json_get(wm, "snapEntryRowid").is_some()
+    let snap_er = handoff_json_i64(wm, "snapEntryRowid", 0L)
+    let has_snap_lr = base_codec::json_get(wm, "snapLetterRowid").is_some()
+    let snap_lr = handoff_json_i64(wm, "snapLetterRowid", 0L)
     let mut cur_n = exp_n
     let mut cur_ln = exp_ln
+    let mut bf_max_n = 0L
+    let mut bf_max_ln = 0L
     let end_n = match t.first("SELECT COALESCE(MAX(n),0) AS n FROM entries WHERE thread=?1", [tid_j]) {
       Ok(Some(r)) => int_column(r, "n")
       Ok(None) => 0L
       Err(e) => return Err(e.message)
+    }
+    let end_er = match t.first("SELECT COALESCE(MAX(rowid),0) AS r FROM entries WHERE thread=?1", [tid_j]) {
+      Ok(Some(r)) => int_column(r, "r")
+      Ok(None) => 0L
+      Err(e) => return Err(e.message)
+    }
+    let end_bf_n = if has_snap_er {
+      match t.first("SELECT COALESCE(MAX(n),0) AS n FROM entries WHERE thread=?1 AND n<=?2 AND rowid>?3", [tid_j, sql_db::int64_to_json(exp_n), sql_db::int64_to_json(snap_er)]) {
+        Ok(Some(r)) => int_column(r, "n")
+        Ok(None) => 0L
+        Err(e) => return Err(e.message)
+      }
+    } else {
+      0L
     }
     let end_ln = match t.first("SELECT COALESCE(MAX(n),0) AS n FROM letters WHERE thread=?1", [tid_j]) {
       Ok(Some(r)) => int_column(r, "n")
@@ -163,14 +183,38 @@ fn handoff_connect_deltas_in_tx(
       Err(e) if e.message.contains("no such table") => 0L
       Err(e) => return Err(e.message)
     }
+    let end_lr = match t.first("SELECT COALESCE(MAX(rowid),0) AS r FROM letters WHERE thread=?1", [tid_j]) {
+      Ok(Some(r)) => int_column(r, "r")
+      Ok(None) => 0L
+      Err(e) if e.message.contains("no such table") => 0L
+      Err(e) => return Err(e.message)
+    }
+    let end_bf_ln = if has_snap_lr {
+      match t.first("SELECT COALESCE(MAX(n),0) AS n FROM letters WHERE thread=?1 AND n<=?2 AND rowid>?3", [tid_j, sql_db::int64_to_json(exp_ln), sql_db::int64_to_json(snap_lr)]) {
+        Ok(Some(r)) => int_column(r, "n")
+        Ok(None) => 0L
+        Err(e) if e.message.contains("no such table") => 0L
+        Err(e) => return Err(e.message)
+      }
+    } else {
+      0L
+    }
     let mut e_capped = capped
-    match t.all(HANDOFF_NEW_ENTRIES, [tid_j, sql_db::int64_to_json(cur_n), most]) {
+    match t.all(
+      "SELECT * FROM entries WHERE thread=?1 AND (n > ?2 OR (?3 = 1 AND rowid > ?4)) ORDER BY n ASC LIMIT ?5",
+      [tid_j, sql_db::int64_to_json(exp_n), base_codec::json_int(if has_snap_er { 1 } else { 0 }), sql_db::int64_to_json(snap_er), most],
+    ) {
       Ok(rs) => {
+        if rs.length() > HANDOFF_CHAT_DELTA_ROWS { delta_pending = true }
         for r in rs {
           if e_capped { break }
           let row_n = int_column(r, "n")
           if add_item(out_entries, seen_entries, src_tid, handoff_row_to_json(r), "") {
-            if row_n > cur_n { cur_n = row_n }
+            if row_n <= exp_n {
+              if row_n > bf_max_n { bf_max_n = row_n }
+            } else if row_n > cur_n {
+              cur_n = row_n
+            }
           } else {
             e_capped = true
           }
@@ -179,13 +223,21 @@ fn handoff_connect_deltas_in_tx(
       Err(e) => return Err(e.message)
     }
     let mut l_capped = capped
-    match t.all(HANDOFF_NEW_LETTERS, [tid_j, sql_db::int64_to_json(cur_ln), most]) {
+    match t.all(
+      "SELECT * FROM letters WHERE thread=?1 AND (n > ?2 OR (?3 = 1 AND rowid > ?4)) ORDER BY n ASC LIMIT ?5",
+      [tid_j, sql_db::int64_to_json(exp_ln), base_codec::json_int(if has_snap_lr { 1 } else { 0 }), sql_db::int64_to_json(snap_lr), most],
+    ) {
       Ok(rs) => {
+        if rs.length() > HANDOFF_CHAT_DELTA_ROWS { delta_pending = true }
         for r in rs {
           if l_capped { break }
           let row_n = int_column(r, "n")
           if add_item(out_letters, seen_letters, src_tid, handoff_row_to_json(r), "") {
-            if row_n > cur_ln { cur_ln = row_n }
+            if row_n <= exp_ln {
+              if row_n > bf_max_ln { bf_max_ln = row_n }
+            } else if row_n > cur_ln {
+              cur_ln = row_n
+            }
           } else {
             l_capped = true
           }
@@ -204,13 +256,20 @@ fn handoff_connect_deltas_in_tx(
       Err(e) => return Err(e.message)
     }
     if bytes + df_bytes > HANDOFF_CONNECT_PAGE_MAX_BYTES { delta_pending = true }
-    if end_n > cur_n || end_ln > cur_ln { delta_pending = true }
-    delta_wms.push(base_codec::json_obj([
+    if e_capped || l_capped || end_n > cur_n || end_ln > cur_ln || (end_bf_n > 0L && bf_max_n < end_bf_n) || (end_bf_ln > 0L && bf_max_ln < end_bf_ln) {
+      delta_pending = true
+    }
+    let wm_fields : Array[(String, base_codec::Json)] = [
       ("sourceThreadId", tid_j), ("exportedMaxN", sql_db::int64_to_json(exp_n)), ("exportedMaxLetterN", sql_db::int64_to_json(exp_ln)),
       ("deltaCursorN", sql_db::int64_to_json(cur_n)), ("deltaCursorLetterN", sql_db::int64_to_json(cur_ln)),
       ("deltaEndN", sql_db::int64_to_json(end_n)), ("deltaEndLetterN", sql_db::int64_to_json(end_ln)),
+      ("deltaEndEntryRowid", sql_db::int64_to_json(end_er)), ("deltaEndLetterRowid", sql_db::int64_to_json(end_lr)),
+      ("deltaBackfillMaxN", sql_db::int64_to_json(end_bf_n)), ("deltaBackfillMaxLetterN", sql_db::int64_to_json(end_bf_ln)),
       ("channel", prop(wm, "channel")), ("threadTs", prop(wm, "threadTs")), ("isNative", prop(wm, "isNative")),
-    ]))
+    ]
+    if has_snap_er { wm_fields.push(("snapEntryRowid", sql_db::int64_to_json(snap_er))) }
+    if has_snap_lr { wm_fields.push(("snapLetterRowid", sql_db::int64_to_json(snap_lr))) }
+    delta_wms.push(base_codec::json_obj(wm_fields))
   }
   Ok((out_entries, out_letters, out_deferred, delta_wms, delta_pending))
 }
@@ -247,17 +306,27 @@ fn handoff_connect_send_delta_pages(
   }
   let mut page_idx = 0
   let lim_j = base_codec::json_int(HANDOFF_CHAT_PAGE_LIMIT)
-  let send_range = fn(wm : base_codec::Json, dst_tid : Int64, table : String, src_tid : Int64, start_n : Int64, end_n : Int64) -> Result[Unit, String] {
-    if end_n <= start_n { return Ok(()) }
+  let send_range = fn(wm : base_codec::Json, dst_tid : Int64, table : String, src_tid : Int64, start_n : Int64, end_n : Int64, has_snap_r : Bool, snap_r : Int64, end_r : Int64) -> Result[Unit, String] {
+    let need_bf = has_snap_r && end_r > snap_r
+    if end_n <= start_n && !need_bf { return Ok(()) }
     if table == "letters" && !has_letters { return Err("target station does not support letters catch-up") }
     let mut after_n = start_n
+    let mut has_after = false
     let tid_j = sql_db::int64_to_json(src_tid)
     let end_j = sql_db::int64_to_json(end_n)
-    while after_n < end_n {
-      let rows = match db.all(
-        "SELECT * FROM " + table + " WHERE thread=?1 AND n>?2 AND n<=?3 ORDER BY n ASC LIMIT ?4",
-        [tid_j, sql_db::int64_to_json(after_n), end_j, lim_j],
-      ) {
+    while true {
+      let rows = match (if has_snap_r {
+        db.all(
+          "SELECT * FROM " + table + " WHERE thread=?1 AND (n>?2 OR rowid>?3) AND (?4<=0 OR rowid<=?4) AND (?5=0 OR n>?6) ORDER BY n ASC LIMIT ?7",
+          [tid_j, sql_db::int64_to_json(start_n), sql_db::int64_to_json(snap_r), sql_db::int64_to_json(end_r), base_codec::json_int(if has_after { 1 } else { 0 }), sql_db::int64_to_json(after_n), lim_j],
+        )
+      } else {
+        if after_n >= end_n { break }
+        db.all(
+          "SELECT * FROM " + table + " WHERE thread=?1 AND n>?2 AND n<=?3 ORDER BY n ASC LIMIT ?4",
+          [tid_j, sql_db::int64_to_json(after_n), end_j, lim_j],
+        )
+      }) {
         Ok(rs) => rs
         Err(e) if table == "letters" && e.message.contains("no such table") => break
         Err(e) => return Err(e.message)
@@ -298,6 +367,7 @@ fn handoff_connect_send_delta_pages(
       }
       flush()?
       after_n = int_column(rows[rows.length() - 1], "n")
+      has_after = true
       if rows.length() < HANDOFF_CHAT_PAGE_LIMIT { break }
     }
     Ok(())
@@ -346,9 +416,9 @@ fn handoff_connect_send_delta_pages(
       if dst_tid <= 0L { return Err("target station did not map source thread " + src_tid.to_string()) }
       let e_start = if base_codec::json_get(wm, "exportedMaxN").is_some() { handoff_json_i64(wm, "exportedMaxN", 0L) } else { handoff_json_i64(wm, "deltaCursorN", 0L) }
       let l_start = if base_codec::json_get(wm, "exportedMaxLetterN").is_some() { handoff_json_i64(wm, "exportedMaxLetterN", 0L) } else { handoff_json_i64(wm, "deltaCursorLetterN", 0L) }
-      send_range(wm, dst_tid, "entries", src_tid, e_start, handoff_json_i64(wm, "deltaEndN", 0L))?
+      send_range(wm, dst_tid, "entries", src_tid, e_start, handoff_json_i64(wm, "deltaEndN", 0L), base_codec::json_get(wm, "snapEntryRowid").is_some(), handoff_json_i64(wm, "snapEntryRowid", 0L), handoff_json_i64(wm, "deltaEndEntryRowid", 0L))?
       send_deferred(wm, dst_tid, src_tid)?
-      send_range(wm, dst_tid, "letters", src_tid, l_start, handoff_json_i64(wm, "deltaEndLetterN", 0L))?
+      send_range(wm, dst_tid, "letters", src_tid, l_start, handoff_json_i64(wm, "deltaEndLetterN", 0L), base_codec::json_get(wm, "snapLetterRowid").is_some(), handoff_json_i64(wm, "snapLetterRowid", 0L), handoff_json_i64(wm, "deltaEndLetterRowid", 0L))?
     }
     Ok(())
   }
@@ -522,12 +592,23 @@ fn handoff_connect_export_thread_ro(
   db : sql_db::Db,
   tid : Int64,
   push_table_rows : (Array[base_codec::Json], String, Array[Map[String, base_codec::Json]]) -> Result[Unit, String],
-) -> Result[(Array[base_codec::Json], Int64, Int64), String] {
+) -> Result[(Array[base_codec::Json], Int64, Int64, Int64, Int64), String] {
   let pages : Array[base_codec::Json] = []
   let mut max_n = 0L
   let mut max_letter_n = 0L
   let tid_j = sql_db::int64_to_json(tid)
   let lim_j = base_codec::json_int(HANDOFF_CHAT_PAGE_LIMIT)
+  let snap_entry_rowid = match db.first("SELECT COALESCE(MAX(rowid),0) AS r FROM entries WHERE thread=?1", [tid_j]) {
+    Ok(Some(r)) => int_column(r, "r")
+    Ok(None) => 0L
+    Err(e) => return Err(e.message)
+  }
+  let snap_letter_rowid = match db.first("SELECT COALESCE(MAX(rowid),0) AS r FROM letters WHERE thread=?1", [tid_j]) {
+    Ok(Some(r)) => int_column(r, "r")
+    Ok(None) => 0L
+    Err(e) if e.message.contains("no such table") => 0L
+    Err(e) => return Err(e.message)
+  }
   for table in ["entries", "letters", "closed_cards", "entry_proposals", "proposal_outcomes"] {
     let optional_tbl = table != "entries"
     let mut after_n = -1L
@@ -601,5 +682,5 @@ fn handoff_connect_export_thread_ro(
     d_n = int_column(last, "n")
     if rows.length() < HANDOFF_CHAT_PAGE_LIMIT { break }
   }
-  Ok((pages, max_n, max_letter_n))
+  Ok((pages, max_n, max_letter_n, snap_entry_rowid, snap_letter_rowid))
 }

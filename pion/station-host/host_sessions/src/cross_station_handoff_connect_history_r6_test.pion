@@ -236,7 +236,7 @@ test "cross_station_handoff_connect_history: (r6-p0-2,p1-1,p1-3,p1-5,p2) exact u
   chh_must(chh_int(db, "SELECT COUNT(*) AS c FROM letters WHERE thread=?1 AND ts=''", [sql_db::int64_to_json(t5)]) == 2L, "P2 #1: both empty-string letters stored")
 
   // P2 #2: send_rows refuses non-empty letters chunk when target lacks sessionChatHandoffLetters.
-  let exp_l = HandoffConnectExport::{ thread_metas: [], native_thread_metas: [], thread_pages: [(1L, [base_codec::json_obj([("table", base_codec::json_str("letters")), ("rows", base_codec::json_arr([l1]))])])], session_pages: [], watermarks: [], staged_edits: [] }
+  let exp_l = HandoffConnectExport::{ thread_metas: [], native_thread_metas: [], thread_pages: [(1L, [base_codec::json_obj([("table", base_codec::json_str("letters")), ("rows", base_codec::json_arr([l1]))])])], session_pages: [], watermarks: [], staged_edits: [], live_edits: [] }
   let no_letters_desc = without_key(chh_peer_desc(true), HANDOFF_CHAT_LETTERS_FLAG)
   let sr = handoff_connect_send_rows("ws-1", "ho-r6-l", "station-b", k5, t5, [base_codec::json_obj([("from", base_codec::json_int(1)), ("to", sql_db::int64_to_json(t5))])], exp_l, no_letters_desc, now, fn() { now }, fn(_t, _r) { panic("must not send") })
   chh_must(sr.is_err(), "P2 #2: refuses letters handoff without capability")
