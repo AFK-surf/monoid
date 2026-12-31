@@ -522,66 +522,6 @@ fn lane_attach_failed(err : String) -> host_http::Reply {
   host_http::Reply::{ status: 503, body: generic_body(503, msg) }
 }
 
-let ATTACH_RETRY_INITIAL_MS : Int64 = 200L
-let ATTACH_RETRY_MAX_MS : Int64 = 5000L
-
-struct StoreAttachRetry {
-  mut next_try_ms : Int64
-  mut backoff_ms : Int64
-  mut failures : Int
-  mut last_err : String
-}
-
-fn StoreAttachRetry::new() -> StoreAttachRetry {
-  StoreAttachRetry::{
-    next_try_ms: 0L,
-    backoff_ms: ATTACH_RETRY_INITIAL_MS,
-    failures: 0,
-    last_err: "",
-  }
-}
-
-fn StoreAttachRetry::should_try(self : StoreAttachRetry, now_mono : Int64) -> Bool {
-  self.failures == 0 || now_mono >= self.next_try_ms
-}
-
-fn StoreAttachRetry::record_failure(self : StoreAttachRetry, now_mono : Int64, err : String) -> Int64 {
-  self.failures += 1
-  self.last_err = err
-  let delay = self.backoff_ms
-  self.next_try_ms = now_mono + delay
-  let doubled = self.backoff_ms * 2L
-  self.backoff_ms = if doubled > ATTACH_RETRY_MAX_MS { ATTACH_RETRY_MAX_MS } else { doubled }
-  delay
-}
-
-fn StoreAttachRetry::record_success(self : StoreAttachRetry) -> Unit {
-  self.next_try_ms = 0L
-  self.backoff_ms = ATTACH_RETRY_INITIAL_MS
-  self.failures = 0
-  self.last_err = ""
-}
-
-fn try_attach_store[T](
-  retry : StoreAttachRetry,
-  now_mono : () -> Int64,
-  attach : () -> Result[T, String],
-) -> Result[Option[T], (String, Int64)] {
-  if !retry.should_try(now_mono()) {
-    return Ok(None)
-  }
-  match attach() {
-    Ok(v) => {
-      retry.record_success()
-      Ok(Some(v))
-    }
-    Err(e) => {
-      let delay = retry.record_failure(now_mono(), e)
-      Err((e, delay))
-    }
-  }
-}
-
 fn MemberReadLane::serve(self : MemberReadLane, w : World, q : LaneQueue) -> Unit {
   // Attach the SQLite read connection lazily on the first job so cold startup
   // avoids opening and parsing the schema on idle lane threads.
@@ -605,31 +545,34 @@ fn MemberReadLane::serve(self : MemberReadLane, w : World, q : LaneQueue) -> Uni
         let is_ev = job.is_events_internal() && q.reserved > 0
         let handover_drain_job = job.is_events_internal()
         let may_run = self.stopped.load() == 0 && (handover_drain_job || !host_runtime::cancelled(active_read_cancel()))
+        let mut attach_err : Option[(String, Int64)] = None
         if may_run && conn.is_none() {
           match try_attach_store(retry, fn() -> Int64 { clock_monotonic_us() / 1000L }, fn() -> Result[ReadConn, String] {
             ReadConn::attach(self.path, stop=Some(stop_word_at(self.stop_word)))
           }) {
             Ok(Some(c)) => conn = Some(c)
             Ok(None) => ()
-            Err((e, delay)) => {
-              if self.stopped.load() == 0 {
-                io_eprintln(w, "the members' read lane could not open the store: " + e)
-                host_upkeep::station_log_emit_ms(
-                  clock_now_ms(w),
-                  host_upkeep::LogLevel::Warn,
-                  "sessions",
-                  "member_read_lane attach failed",
-                  [
-                    ("error", base_codec::json_str(e)),
-                    ("failures", base_codec::json_int(retry.failures)),
-                    ("retry_ms", base_codec::json_int64(delay)),
-                  ],
-                )
-              }
-            }
+            Err(ed) => attach_err = Some(ed)
           }
         }
         let run_now = self.stopped.load() == 0 && (handover_drain_job || !host_runtime::cancelled(active_read_cancel()))
+        match attach_err {
+          Some((e, delay)) if run_now => {
+            io_eprintln(w, "the members' read lane could not open the store: " + e)
+            host_upkeep::station_log_emit_ms(
+              clock_now_ms(w),
+              host_upkeep::LogLevel::Warn,
+              "sessions",
+              "member_read_lane attach failed",
+              [
+                ("error", base_codec::json_str(e)),
+                ("failures", base_codec::json_int(retry.failures)),
+                ("retry_ms", base_codec::json_int64(delay)),
+              ],
+            )
+          }
+          _ => ()
+        }
         match conn {
           Some(c) if run_now => {
             self.before_next(c)

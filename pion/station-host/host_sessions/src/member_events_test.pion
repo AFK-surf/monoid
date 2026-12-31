@@ -1354,6 +1354,23 @@ test "SharedOfJob::refuse and SessionsOfJob::refuse preserve status and detail, 
   debug_assert(!multiline_zh.contains("\r") && !multiline_zh.contains("\n") && multiline_zh.length() <= 256, "multibyte multiline stays single-line within 256 bytes")
   debug_assert(multiline_zh.starts_with("甲 乙 "), "multibyte chars preserved around folded CR/LF")
 
+  let stderr_failed = fail_shared_stderr_line("shared_read_failed", 503, "first\r\n" + zh, true, false, false, 0, 2, 1, 9L)
+  debug_assert(stderr_failed.contains("reason=shared_read_failed status=503 "), "stderr includes status=503: " + stderr_failed)
+  debug_assert(stderr_failed.contains(" detail=first "), "stderr includes collapsed detail: " + stderr_failed)
+  debug_assert(!stderr_failed.contains("\r") && !stderr_failed.contains("\n"), "stderr stays single-line")
+  let fields_failed_json = base_codec::json_stringify(base_codec::json_obj(fail_shared_log_fields("shared_read_failed", 503, "first\r\n" + zh, 2, 1, true, false)))
+  debug_assert(fields_failed_json.contains("\"status\":503") && fields_failed_json.contains("\"detail\":\"first "), "structured log includes status and detail: " + fields_failed_json)
+
+  let bad_body = "{\"title\":\"secret-chat-title\"," + zh
+  let bad_detail = shared_bad_json_detail(bad_body)
+  let expected_bad = "bad_shared_json len=" + bad_body.length().to_string()
+  debug_assert(bad_detail == expected_bad, "shared_bad_json_detail records length only: " + bad_detail)
+  let stderr_bad = fail_shared_stderr_line("shared_bad_json", 200, bad_detail, true, false, false, 0, 1, 0, 5L)
+  let fields_bad_json = base_codec::json_stringify(base_codec::json_obj(fail_shared_log_fields("shared_bad_json", 200, bad_detail, 1, 0, true, false)))
+  debug_assert(stderr_bad.contains("status=200") && stderr_bad.contains("detail=" + expected_bad), "bad json stderr carries status and len: " + stderr_bad)
+  debug_assert(fields_bad_json.contains("\"status\":200") && fields_bad_json.contains("\"detail\":\"" + expected_bad + "\""), "bad json log carries status and len: " + fields_bad_json)
+  debug_assert(!stderr_bad.contains("secret-chat-title") && !fields_bad_json.contains("secret-chat-title"), "bad json logs never leak payload contents")
+
   ev.shared.told = Some(Map::new())
   ev.listened = events_now()
   ev.fail_shared(reason="shared_read_failed", status=503, detail=zh)
@@ -1363,7 +1380,7 @@ test "SharedOfJob::refuse and SessionsOfJob::refuse preserve status and detail, 
   ev.listened = events_now()
   ev.shared.seq = 10L
   ev.shared.reading = true
-  ev.shared_read_done(SharedOfDone::{ dirty_gen: 1L, seq: 10L, is_baseline: false, ok: true, status: 200, body: "{\"title\":\"secret-chat-title\"," + zh }, fn(_) { None }, fn(_) { () })
+  ev.shared_read_done(SharedOfDone::{ dirty_gen: 1L, seq: 10L, is_baseline: false, ok: true, status: 200, body: bad_body }, fn(_) { None }, fn(_) { () })
   debug_assert(ev.shared.told.is_none() && !ev.shared.reading && ev.listened == 0L, "shared_bad_json passes redacted length detail and resets cleanly")
 
   ev.shared.told = Some(Map::new())

@@ -568,19 +568,22 @@ fn truncate_fail_shared_detail(detail : String) -> String {
   claude_auth_status_cut_bytes(cas_collapse_control_and_ws(detail), FAIL_SHARED_DETAIL_MAX_BYTES)
 }
 
-fn MemberEvents::fail_shared(
-  self : MemberEvents,
-  reason~ : String = "unknown",
-  status~ : Int = 0,
-  detail~ : String = "",
-) -> Unit {
-  let clients = self.clients.length()
-  let local_clients = self.local_clients.length()
-  let shared_reading = self.shared.reading
-  let shared_pending = self.shared_has_work()
-  let sessions_reading = self.shared.sessions.reading
-  let sessions_pending = self.shared.sessions.pending.length()
-  let listened = self.listened
+fn shared_bad_json_detail(body : String) -> String {
+  "bad_shared_json len=" + body.length().to_string()
+}
+
+fn fail_shared_stderr_line(
+  reason : String,
+  status : Int,
+  detail : String,
+  shared_reading : Bool,
+  shared_pending : Bool,
+  sessions_reading : Bool,
+  sessions_pending : Int,
+  clients : Int,
+  local_clients : Int,
+  listened : Int64,
+) -> String {
   let clipped_detail = truncate_fail_shared_detail(detail)
   let mut stderr_line = "events: fail_shared resetting event log reason=" + reason +
   " status=" + status.to_string() +
@@ -594,17 +597,19 @@ fn MemberEvents::fail_shared(
   if clipped_detail != "" {
     stderr_line = stderr_line + " detail=" + clipped_detail
   }
-  let _ = host_shim::write_stderr_line(stderr_line)
-  self.reset_shared()
-  self.log.clear()
-  for token in self.clients.keys() {
-    let _ = self.clients[token].ask.try_more("", true)
-  }
-  for token in self.local_clients.keys() {
-    self.local_clients[token].out.stop()
-  }
-  self.clear_streams()
-  self.listened = 0L
+  stderr_line
+}
+
+fn fail_shared_log_fields(
+  reason : String,
+  status : Int,
+  detail : String,
+  clients : Int,
+  local_clients : Int,
+  shared_reading : Bool,
+  sessions_reading : Bool,
+) -> Array[(String, base_codec::Json)] {
+  let clipped_detail = truncate_fail_shared_detail(detail)
   let fields : Array[(String, base_codec::Json)] = [
     ("reason", base_codec::json_str(reason)),
     ("status", base_codec::json_int(status)),
@@ -616,12 +621,52 @@ fn MemberEvents::fail_shared(
   if clipped_detail != "" {
     fields.push(("detail", base_codec::json_str(clipped_detail)))
   }
+  fields
+}
+
+fn MemberEvents::fail_shared(
+  self : MemberEvents,
+  reason~ : String = "unknown",
+  status~ : Int = 0,
+  detail~ : String = "",
+) -> Unit {
+  let clients = self.clients.length()
+  let local_clients = self.local_clients.length()
+  let shared_reading = self.shared.reading
+  let shared_pending = self.shared_has_work()
+  let sessions_reading = self.shared.sessions.reading
+  let sessions_pending = self.shared.sessions.pending.length()
+  let listened = self.listened
+  let _ = host_shim::write_stderr_line(
+    fail_shared_stderr_line(
+      reason,
+      status,
+      detail,
+      shared_reading,
+      shared_pending,
+      sessions_reading,
+      sessions_pending,
+      clients,
+      local_clients,
+      listened,
+    ),
+  )
+  self.reset_shared()
+  self.log.clear()
+  for token in self.clients.keys() {
+    let _ = self.clients[token].ask.try_more("", true)
+  }
+  for token in self.local_clients.keys() {
+    self.local_clients[token].out.stop()
+  }
+  self.clear_streams()
+  self.listened = 0L
   host_upkeep::station_log_emit_ms(
     events_now(),
     host_upkeep::LogLevel::Warn,
     "events",
     "fail_shared resetting event log",
-    fields,
+    fail_shared_log_fields(reason, status, detail, clients, local_clients, shared_reading, sessions_reading),
   )
 }
 
@@ -833,7 +878,7 @@ fn MemberEvents::shared_read_done(
   let read_json = match base_codec::json_parse(done.body) {
     Ok(j) => j
     Err(_) => {
-      self.fail_shared(reason="shared_bad_json", status=done.status, detail="bad_shared_json len=" + done.body.length().to_string())
+      self.fail_shared(reason="shared_bad_json", status=done.status, detail=shared_bad_json_detail(done.body))
       return
     }
   }
