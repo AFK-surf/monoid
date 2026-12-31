@@ -1052,6 +1052,7 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
   let received : Array[Int64] = [0L]
   let parsed_bytes : Array[Int64] = [0L]
   let req_epoch = link.catching_epoch
+  let req_prior_bytes = if !idle { link.first_batch_bytes } else { 0L }
   // (the read in a task of its own: cut as the batch ends before it, so the station stops sending what is not taken)
   let reading : Array[Option[effect::Fiber[Unit]]] = [None]
   let window = [false]
@@ -1238,6 +1239,14 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
       if !idle && self.history_stands(st, f) {
         self.history_record_first_bytes(link, req_epoch, piece_len)
       }
+      // Track this request's effective cumulative total independently of `link.first_batch_bytes` resets
+      // so resumed/stale requests keep the 512 KiB hard cap and multi-batch single chunks match streaming.
+      let req_received_total = req_prior_bytes + received[0]
+      let cur_received_total = if link.catching_epoch == req_epoch && link.first_batch_bytes > req_received_total {
+        link.first_batch_bytes
+      } else {
+        req_received_total
+      }
       let is_err = status_box[0] < 200 || status_box[0] >= 300
       if is_err || !lines_box[0] {
         if is_err {
@@ -1245,7 +1254,11 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
         } else {
           whole.push(piece)
         }
-        let over_hard = if is_err { history_first_hard_exceeded(link) } else { history_first_hard_over(link) }
+        let over_hard = if is_err {
+          cur_received_total >= FIRST_ROUND_BATCH_HARD_BYTES
+        } else {
+          cur_received_total > FIRST_ROUND_BATCH_HARD_BYTES
+        }
         if !idle && over_hard {
           budget_cut[0] = true
           finish(Err((Some(if is_err { status_box[0] } else { 0 }), "budget_cut")))
@@ -1271,7 +1284,7 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
                 break
               }
             }
-            if !idle && link.catching_epoch == req_epoch && parsed_bytes[0] >= FIRST_ROUND_BATCH_HARD_BYTES {
+            if !idle && req_prior_bytes + parsed_bytes[0] >= FIRST_ROUND_BATCH_HARD_BYTES {
               budget_cut[0] = true
               break
             }
@@ -1290,7 +1303,7 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
         finish(Err((Some(500), "bad batch")))
         return
       }
-      if budget_cut[0] || (!idle && history_first_hard_exceeded(link)) {
+      if budget_cut[0] || (!idle && cur_received_total >= FIRST_ROUND_BATCH_HARD_BYTES) {
         budget_cut[0] = true
         finish(Err((Some(0), "budget_cut")))
         return
@@ -1436,7 +1449,7 @@ fn ClientCore::history_one(self : ClientCore, st : String, sweep : Int, read : H
           }
         }
         tk(effect::Exit::Succeeded(()))
-      }, on_drop=fn() -> Unit { tk(effect::Exit::Succeeded(())) }, on_wire_bytes=if is_idle { None } else { Some(fn(n : Int64) -> Unit {
+      }, on_drop=fn() -> Unit { tk(effect::Exit::Succeeded(())) }, on_body_bytes=if is_idle { None } else { Some(fn(n : Int64) -> Unit {
         if self.history_stands(st, f) {
           self.history_record_first_bytes(link, req_epoch, n)
         }

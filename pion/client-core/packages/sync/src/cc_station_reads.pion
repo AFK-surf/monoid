@@ -154,12 +154,13 @@ fn ClientCore::station_get_k(
   on_raw : Option[(String) -> Unit] = None,
   read_parent : Option[ChatOpenReadParent] = None,
   headers : Array[(String, String)] = [],
-  on_wire_bytes : Option[(Int64) -> Unit] = None,
+  // Decoded response body bytes (`reply.body.length()`), reported before 304 cache substitution and JSON parsing.
+  on_body_bytes : Option[(Int64) -> Unit] = None,
 ) -> Bool {
   self.station_read_k(st, path, label, k, on_drop=on_drop, may=may, require_json=require_json,
     bounded=bounded, within=within, on_request=on_request, wake=wake, dial=dial, if_none_match=if_none_match,
     on_etag=on_etag, on_headers=on_headers, on_raw=on_raw, read_parent=read_parent, headers=headers,
-    on_wire_bytes=on_wire_bytes)
+    on_body_bytes=on_body_bytes)
 }
 
 /// As `station_get_k`, keeping member-door handshake refusals structured as `StationReply::Refused`.
@@ -211,13 +212,13 @@ fn ClientCore::station_read_k(
   read_parent : Option[ChatOpenReadParent] = None,
   headers : Array[(String, String)] = [],
   parse_reply : (Int) -> Bool = fn(_status : Int) -> Bool { true },
-  on_wire_bytes : Option[(Int64) -> Unit] = None,
+  on_body_bytes : Option[(Int64) -> Unit] = None,
 ) -> Bool {
   self.station_read_reply_k(st, path, label, fn(got : StationReply) -> Unit { k(got.to_got()) },
     held=held, on_lost_post=on_lost_post, on_drop=on_drop, may=may, require_json=require_json,
     bounded=bounded, within=within, on_request=on_request, wake=wake, dial=dial, if_none_match=if_none_match,
     on_etag=on_etag, on_headers=on_headers, on_raw=on_raw, read_parent=read_parent, headers=headers, parse_reply=parse_reply,
-    on_wire_bytes=on_wire_bytes)
+    on_body_bytes=on_body_bytes)
 }
 
 /// As `station_read_k`, keeping member-door handshake refusals structured as `StationReply::Refused`.
@@ -244,7 +245,8 @@ fn ClientCore::station_read_reply_k(
   read_parent : Option[ChatOpenReadParent] = None,
   headers : Array[(String, String)] = [],
   parse_reply : (Int) -> Bool = fn(_status : Int) -> Bool { true },
-  on_wire_bytes : Option[(Int64) -> Unit] = None,
+  // Decoded response body bytes (`reply.body.length()`), reported before 304 cache substitution and JSON parsing.
+  on_body_bytes : Option[(Int64) -> Unit] = None,
 ) -> Bool {
   if !self.station_read_open(st) {
     return false
@@ -321,7 +323,7 @@ fn ClientCore::station_read_reply_k(
       if stands {
         match station_http_outcome(ex) {
           effect::Exit::Succeeded(reply) => {
-            match on_wire_bytes {
+            match on_body_bytes {
               Some(cb) => cb(reply.body.length().to_int64())
               None => ()
             }

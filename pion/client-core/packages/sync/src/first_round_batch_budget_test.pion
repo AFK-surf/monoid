@@ -902,7 +902,7 @@ test "first_round_batch_budget: exact 512KiB single-chunk whole JSON parses clea
   let pad_len = FIRST_ROUND_BATCH_HARD_BYTES.to_int() - prefix.to_bytes().length() - suffix.to_bytes().length()
   let exact_body = (prefix + frb_pad(pad_len) + suffix).to_bytes()
   frb_must(exact_body.length().to_int64() == FIRST_ROUND_BATCH_HARD_BYTES, "exact 512KiB fixture")
-  let cancelled = [false]
+  let interrupted = [false]
   let reqs = [0]
   let streams = StationStreams::{
     note_answering: None,
@@ -912,7 +912,10 @@ test "first_round_batch_budget: exact 512KiB single-chunk whole JSON parses clea
       reqs[0] += 1
       on_head(200, [("content-type", "application/json")])
       on_piece(exact_body)
-      k(effect::Exit::Succeeded(()))
+      effect::pause_k(fn(ex : effect::Exit[Unit]) -> Unit {
+        if !(ex is effect::Exit::Succeeded(_)) { interrupted[0] = true }
+        k(ex)
+      })
     },
     duplex_k: None,
     screen_k: None,
@@ -926,7 +929,7 @@ test "first_round_batch_budget: exact 512KiB single-chunk whole JSON parses clea
   core.history_tally(DL_ST)
   let _ = rt.run_ready()
 
-  frb_must(reqs[0] == 1 && !cancelled[0], "exact 512KiB whole JSON delivered in 1 request")
+  frb_must(reqs[0] == 1 && !interrupted[0], "exact 512KiB whole JSON delivered in 1 request without cancellation")
   frb_must(frb_detail_count(db, DL_ST, 1) == 1, "exact 512KiB whole JSON parsed and applied")
   frb_must(link.first_batch_bytes == FIRST_ROUND_BATCH_HARD_BYTES, "recorded exact 512KiB")
   frb_must(link.batch_refused.is_none() && link.catching.is_none(), "clean completion")
@@ -1095,6 +1098,7 @@ test "first_round_batch_budget: legacy GET counts wire bytes on 304 hit as 0 and
   frb_seed_sessions(db, DL_ST, 2)
   let gets : Array[String] = []
   let warm_once = [false]
+  let status_304_count = [0]
   let tr = StationTransport::{
     request_k: fn(m, p, hs, _b, k) -> Unit {
       if m == "POST" && p == "/batch" {
@@ -1107,6 +1111,7 @@ test "first_round_batch_budget: legacy GET counts wire bytes on 304 hit as 0 and
         if se_ascii_lower(h.0) == "if-none-match" { inm = h.1 }
       }
       if inm == "\"v1\"" {
+        status_304_count[0] += 1
         k(effect::Exit::Succeeded(HttpReply::{ status: 304, headers: [("etag", "\"v1\"")], body: Bytes::new(0) }))
         return
       }
@@ -1132,8 +1137,10 @@ test "first_round_batch_budget: legacy GET counts wire bytes on 304 hit as 0 and
   core.history_tally(DL_ST)
   let _ = rt.run_ready()
 
-  frb_must(gets.length() == 2, "304 cache hit counted 0 wire bytes so sess-01 ran in !idle, got " + gets.length().to_string())
-  frb_must(link.first_batch_bytes < 1024L, "first_batch_bytes only counted small sess-01: " + link.first_batch_bytes.to_string())
+  frb_must(status_304_count[0] == 1, "server returned HTTP 304 once, got " + status_304_count[0].to_string())
+  frb_must(gets.length() == 2, "304 cache hit counted 0 decoded body bytes so sess-01 ran in !idle, got " + gets.length().to_string())
+  frb_must(frb_detail_count(db, DL_ST, 2) == 2, "300 KiB cached detail restored and sess-01 stored")
+  frb_must(link.first_batch_bytes < 1024L, "first_batch_bytes only counted 404 no-route + small sess-01: " + link.first_batch_bytes.to_string())
   sh.dispose()
 
   // (b) 300 KiB plain-text non-JSON 503 counts real wire bytes and triggers soft cap before sess-01.
@@ -1244,4 +1251,195 @@ test "first_round_batch_budget: normal resume does not carry pre-resume bytes in
   frb_must(link.first_batch_bytes < 40L * 1024L, "round 2 only counted round-2 bytes (~20 KiB), got " + link.first_batch_bytes.to_string())
   frb_must(link.catching.is_none(), "round 2 closed cleanly")
   sh.dispose()
+}
+
+test "first_round_batch_budget: resumed in-flight request keeps 512KiB hard cap on long-tail NDJSON and 503" {
+  // Run both cases directly through the request's own read_k fiber so interruption cancels the tail pump itself.
+  for as_503 in [false, true] {
+    let rt = effect::Runtime::new()
+    let name = if as_503 { "frb-resume-tail-503" } else { "frb-resume-tail-ndjson" }
+    let (core, sh, db) = frb_open_core(rt, name)
+    let base_hold = rt.holding()
+    frb_seed_sessions(db, DL_ST, 4)
+    let pad250 = frb_pad(250 * 1024 - 100)
+    let chunk64 = frb_pad(64 * 1024).to_bytes()
+    let tail_chunks : Array[Bytes] = []
+    for _ in 0..<9 { tail_chunks.push(chunk64) }
+    let start_tail : effect::Deferred[Unit] = effect::Deferred::new()
+    let cancelled = [false]
+    let tail_sent = [0]
+    let tail_bytes = [0L]
+    let reqs = [0]
+    let streams = StationStreams::{
+      note_answering: None,
+      bulk_lanes: fn() -> Int { 1 },
+      read_k: fn(m, p, _h, body, on_head, on_piece, k) -> Unit {
+        if m != "POST" || p != "/batch" { on_head(404, []); k(effect::Exit::Succeeded(())); return }
+        let paths = frb_request_paths(body)
+        reqs[0] += 1
+        if reqs[0] == 1 {
+          if as_503 {
+            on_head(503, [("content-type", "text/plain")])
+            on_piece(frb_pad(250 * 1024).to_bytes())
+          } else {
+            on_head(200, [("content-type", BATCH_LINES)])
+            on_piece(frb_session_line(frb_session_key_from_path(paths[0]), pad250))
+          }
+          start_tail.wait_k(fn(ex) -> Unit {
+            match ex {
+              effect::Exit::Succeeded(_) => frb_pump_chunks(tail_chunks, 0, tail_bytes, tail_sent, cancelled, on_piece, k)
+              _ => {
+                cancelled[0] = true
+                k(ex)
+              }
+            }
+          })
+        } else {
+          on_head(200, [("content-type", BATCH_LINES)])
+          for path in paths {
+            on_piece(frb_session_line(frb_session_key_from_path(path), "ok"))
+          }
+          k(effect::Exit::Succeeded(()))
+        }
+      },
+      duplex_k: None,
+      screen_k: None,
+    }
+    core.attach_station_transport(DL_ST, FileStation::new().transport(), workspace=OPS_WS, streams=Some(streams))
+    core.note_station_link(DL_ST, ConnectionState::Connected)
+    core.history_focus(base_codec::json_obj([("workspace", base_codec::json_str("other-ws"))]))
+    let link = core.history_link(DL_ST)
+    core.history_catching_from(DL_ST, false)
+    core.history_start(DL_ST)
+    core.history_tally(DL_ST)
+    let _ = rt.run_ready()
+
+    frb_must(reqs[0] == 1 && link.first_batch_bytes >= 249L * 1024L && link.first_batch_bytes < FIRST_ROUND_BATCH_SOFT_BYTES, "round 1 received ~250 KiB")
+    let sweep_before = link.sweep
+    let epoch_before = link.catching_epoch
+    core.history_stream_resumed(DL_ST, restored=false)
+    frb_must(link.sweep == sweep_before && link.catching_epoch == epoch_before + 1 && link.first_batch_bytes == 0L, "normal resume kept sweep and cleared bytes")
+
+    // Resume pumping 9x64 KiB (no newline for NDJSON, or streaming 503) on the old request.
+    let _ = start_tail.succeed(())
+    let _ = rt.run_ready()
+    rt.advance(HISTORY_FLUSH_MS + 100)
+    let _ = rt.run_ready()
+
+    frb_must(reqs[0] == 1 && cancelled[0], "resumed old request cancelled at hard cap")
+    frb_must(tail_sent[0] <= 7, "resumed tail stopped near 250+320 KiB (<= 5 chunks + 2-tick interrupt lag), got " + tail_sent[0].to_string())
+    frb_must(link.first_batch_bytes == 0L, "new epoch first_batch_bytes stayed 0")
+    frb_must(link.batch_refused.is_none() && link.catching.is_none(), "no batch_refused and catching closed")
+    let expected_applied = if as_503 { 0 } else { 1 }
+    frb_must(frb_detail_count(db, DL_ST, 4) == expected_applied, "expected applied rows kept before tail cut")
+    for i in expected_applied..<4 {
+      frb_must(!link.asked.contains(history_session_path(frb_session_key(i))), "unapplied tail session removed from asked: " + i.to_string())
+    }
+    let hold_after = rt.holding()
+    frb_must(hold_after.0 == base_hold.0 && hold_after.3 == base_hold.3, "0 root task leak after resumed tail hard cut")
+
+    core.history_focus(base_codec::json_obj([("workspace", base_codec::json_str(OPS_WS))]))
+    rt.advance(0)
+    let _ = rt.run_ready()
+    rt.advance(0)
+    let _ = rt.run_ready()
+    frb_must(frb_detail_count(db, DL_ST, 4) == 4, "idle recovered all 4 sessions losslessly")
+    sh.dispose()
+  }
+}
+
+test "first_round_batch_budget: two-batch single-chunk and line-by-line match exactly at 43/45" {
+  // Batch 1 = 40 x 6 KiB = 240 KiB (< 256 KiB soft); Batch 2 = 5 x 96 KiB (crosses 512 KiB at line 3 = 528 KiB).
+  for single_chunk in [false, true] {
+    let rt = effect::Runtime::new()
+    let name = if single_chunk { "frb-2batch-single" } else { "frb-2batch-lines" }
+    let (core, sh, db) = frb_open_core(rt, name)
+    for id in 1..=45 {
+      mt_run(
+        db,
+        "INSERT INTO thread(station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES (?, ?, 1, 1, 0, 1, ?, ?, 'chat', 's1', '{}')",
+        params=[base_codec::json_str(DL_ST), base_codec::json_int(id), base_codec::json_int64(id.to_int64()), base_codec::json_int64(id.to_int64())],
+      )
+    }
+    let mk_line = fn(path : String, target_bytes : Int) -> Bytes {
+      let id = path.split("/")[2]
+      let prefix = "{\"status\":200,\"body\":{\"last\":1,\"entries\":[{\"thread\":" + id + ",\"n\":1,\"text\":\""
+      let suffix = "\"}]}}\n"
+      let pad_len = target_bytes - prefix.to_bytes().length() - suffix.to_bytes().length()
+      (prefix + frb_pad(pad_len) + suffix).to_bytes()
+    }
+    let reqs = [0]
+    let b2_paths : Array[String] = []
+    let streams = StationStreams::{
+      note_answering: None,
+      bulk_lanes: fn() -> Int { 1 },
+      read_k: fn(m, p, _h, body, on_head, on_piece, k) -> Unit {
+        if m != "POST" || p != "/batch" { on_head(404, []); k(effect::Exit::Succeeded(())); return }
+        let paths = frb_request_paths(body)
+        reqs[0] += 1
+        on_head(200, [("content-type", BATCH_LINES)])
+        if reqs[0] == 1 {
+          frb_must(paths.length() == 40, "batch 1 has 40 threads")
+          for path in paths { on_piece(mk_line(path, 6 * 1024)) }
+          k(effect::Exit::Succeeded(()))
+        } else if reqs[0] == 2 {
+          frb_must(paths.length() == 5, "batch 2 has 5 threads")
+          for path in paths { b2_paths.push(path) }
+          if single_chunk {
+            let sb = StringBuilder::new()
+            for path in paths { sb.write_string(bytes_to_str(mk_line(path, 96 * 1024))) }
+            on_piece(sb.to_string().to_bytes())
+            k(effect::Exit::Succeeded(()))
+          } else {
+            let chunks : Array[Bytes] = []
+            for path in paths { chunks.push(mk_line(path, 96 * 1024)) }
+            let sb = [0L]
+            let sc = [0]
+            let cx = [false]
+            frb_pump_chunks(chunks, 0, sb, sc, cx, on_piece, k)
+          }
+        } else {
+          for path in paths { on_piece(mk_line(path, 256)) }
+          k(effect::Exit::Succeeded(()))
+        }
+      },
+      duplex_k: None,
+      screen_k: None,
+    }
+    core.attach_station_transport(DL_ST, FileStation::new().transport(), workspace=OPS_WS, streams=Some(streams))
+    core.note_station_link(DL_ST, ConnectionState::Connected)
+    core.history_focus(base_codec::json_obj([("workspace", base_codec::json_str("other-ws"))]))
+    let link = core.history_link(DL_ST)
+    core.history_catching_from(DL_ST, false)
+    core.history_start(DL_ST)
+    core.history_tally(DL_ST)
+    let _ = rt.run_ready()
+
+    let mut applied_first = 0
+    for id in 1..=45 {
+      if frb_entry_count(db, DL_ST, id) == 1 { applied_first += 1 }
+    }
+    let mode = if single_chunk { "single-chunk" } else { "line-by-line" }
+    frb_must(reqs[0] == 2, mode + ": expected exactly 2 !idle batches, got " + reqs[0].to_string())
+    frb_must(applied_first == 43, mode + ": expected 43 applied in first round (240 + 3x96 = 528 KiB), got " + applied_first.to_string())
+    for i in 0..<3 {
+      frb_must(link.asked.contains(b2_paths[i]), mode + ": applied batch-2 item stays asked")
+    }
+    for i in 3..<5 {
+      frb_must(!link.asked.contains(b2_paths[i]), mode + ": unapplied batch-2 item removed from asked")
+    }
+    frb_must(link.batch_refused.is_none() && link.catching.is_none(), mode + ": clean state")
+
+    core.history_focus(base_codec::json_obj([("workspace", base_codec::json_str(OPS_WS))]))
+    rt.advance(0)
+    let _ = rt.run_ready()
+    rt.advance(0)
+    let _ = rt.run_ready()
+    let mut final_got = 0
+    for id in 1..=45 {
+      if frb_entry_count(db, DL_ST, id) == 1 { final_got += 1 }
+    }
+    frb_must(final_got == 45, mode + ": idle caught up all 45 threads, got " + final_got.to_string())
+    sh.dispose()
+  }
 }
