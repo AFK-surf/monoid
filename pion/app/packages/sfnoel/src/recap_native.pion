@@ -1870,7 +1870,7 @@ fn recap_native_year_node(slot : view::View, sess : RecapSession, nat : RecapNat
       recap_action_pill(row, fn() { sf::t("web-main.recap.yearBack") }, Some("chevron-left"), false, fn() { nat.close_year() }, over_scene=true, compact=btn_compact)
       recap_action_pill(row, fn() {
         if sess.exporting.get() { sf::t("web-main.recap.saving") } else { sf::t("web-main.recap.savePoster3x") }
-      }, Some("download"), true, fn() { recap_export_poster_3x(sess, false) }, compact=btn_compact)
+      }, Some("download"), true, fn() { recap_export_poster_3x(sess, false) }, compact=btn_compact, in_turn=recap_save_says)
     }, loc=nr_loc)
     |> ignore
     // (the summary's cards frosted over, wiped clear by the pointer: over the panel, under none of its presses)

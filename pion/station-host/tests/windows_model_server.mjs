@@ -92,4 +92,4 @@ try {
   if (own) await within((late) => end(runner, [own.runner, own.pid], late));
   await rm(root, { recursive: true, force: true }).catch((e) => console.log(`left ${root}: ${e.message}`));
 }
-await passed();
+passed();

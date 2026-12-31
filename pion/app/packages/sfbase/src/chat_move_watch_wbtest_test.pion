@@ -3,6 +3,20 @@ import "collections"
 import "sf"
 import "signals"
 
+fn cmw_row(fields : Array[(String, codec::Json)]) -> codec::Json {
+  let m = collections::ordered_map_from_array([
+    ("id", codec::Json::String("k")),
+    ("session", codec::Json::String("k")),
+    ("title", codec::Json::String("Chat")),
+    ("agents", codec::Json::Array([])),
+    ("unread", codec::Json::False),
+    ("station", codec::Json::String("s1")),
+    ("stationName", codec::Json::String("Willow")),
+  ])
+  for kv in fields { m.set(kv.0, kv.1) }
+  codec::Json::Object(m)
+}
+
 ///|
 test "chat_move_watch toasts localized reason on newer moveFailed and releases subscription" {
   held_reset()
@@ -10,7 +24,7 @@ test "chat_move_watch toasts localized reason on newer moveFailed and releases s
   sf::set_words(fill)
   sf::set_language(Some("en"))
   app.toast.set(ToastSaid::{ words: "", n: 0, action: "", run: fn() { } })
-  let row : signals::Signal[Option[codec::Json]] = signals::signal(Some(codec::Json::Object(collections::ordered_map_from_array([("session", codec::Json::String("k1"))]))))
+  let row : signals::Signal[Option[codec::Json]] = signals::signal(Some(cmw_row([("session", codec::Json::String("k1"))])))
   let released : Array[String] = []
   let made = made_source(topic=fn(name, _) {
     if name == "chatRow" {
@@ -30,11 +44,11 @@ test "chat_move_watch toasts localized reason on newer moveFailed and releases s
   chat_move_watch(src, "s1", "k1", "s2", "Cedar", 100.0)
   // Next frame: stale failure (at <= prev_at) must not toast or release.
   held_build()
-  row.set(Some(codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("s1")), ("session", codec::Json::String("k1")), ("moveFailed", codec::Json::Object(collections::ordered_map_from_array([("to", codec::Json::String("s2")), ("toName", codec::Json::String("Cedar")), ("error", codec::Json::String("old error")), ("at", codec::Json::Number(Double::from_bits(0x4059000000000000UL.reinterpret_as_int64()), Option::None))])))]))))
+  row.set(Some(cmw_row([("station", codec::Json::String("s1")), ("session", codec::Json::String("k1")), ("moveFailed", codec::Json::Object(collections::ordered_map_from_array([("to", codec::Json::String("s2")), ("toName", codec::Json::String("Cedar")), ("error", codec::Json::String("old error")), ("at", codec::Json::Number(Double::from_bits(0x4059000000000000UL.reinterpret_as_int64()), Option::None))])))])))
   if !(toast_words() == "") { panic("assert_eq failed at chat_move_watch_wbtest.mbt:40") }
   if !(released == []) { panic("assert_eq failed at chat_move_watch_wbtest.mbt:41") }
   // Newer failure (at > prev_at) must toast with localized template + full reason and release subscription.
-  row.set(Some(codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("s1")), ("session", codec::Json::String("k1")), ("moveFailed", codec::Json::Object(collections::ordered_map_from_array([("to", codec::Json::String("s2")), ("toName", codec::Json::String("Cedar")), ("error", codec::Json::String("disk full on Cedar")), ("at", codec::Json::Number(Double::from_bits(0x4069000000000000UL.reinterpret_as_int64()), Option::None))])))]))))
+  row.set(Some(cmw_row([("station", codec::Json::String("s1")), ("session", codec::Json::String("k1")), ("moveFailed", codec::Json::Object(collections::ordered_map_from_array([("to", codec::Json::String("s2")), ("toName", codec::Json::String("Cedar")), ("error", codec::Json::String("disk full on Cedar")), ("at", codec::Json::Number(Double::from_bits(0x4069000000000000UL.reinterpret_as_int64()), Option::None))])))])))
   if !(toast_words() == "Couldn't move to “Cedar”: disk full on Cedar") { panic("assert_eq failed at chat_move_watch_wbtest.mbt:49") }
   if !(released == ["chatRow"]) { panic("assert_eq failed at chat_move_watch_wbtest.mbt:50") }
   sf::set_language(Option::None)
@@ -49,7 +63,7 @@ test "chat_move_watch leaves a failure to the card of the chat on screen, and sa
   sf::set_words(fill)
   sf::set_language(Some("en"))
   app.toast.set(ToastSaid::{ words: "", n: 0, action: "", run: fn() { } })
-  let row : signals::Signal[Option[codec::Json]] = signals::signal(Some(codec::Json::Object(collections::ordered_map_from_array([("session", codec::Json::String("k1"))]))))
+  let row : signals::Signal[Option[codec::Json]] = signals::signal(Some(cmw_row([("session", codec::Json::String("k1"))])))
   let released : Array[String] = []
   let made = made_source(topic=fn(name, _) {
     if name == "chatRow" {
@@ -68,7 +82,7 @@ test "chat_move_watch leaves a failure to the card of the chat on screen, and sa
   held_build()
   chat_move_watch(src, "s1", "k1", "s2", "Cedar", 100.0)
   let failed = fn(at : Double) {
-    Some(codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("s1")), ("session", codec::Json::String("k1")), ("moveFailed", codec::Json::Object(collections::ordered_map_from_array([("to", codec::Json::String("s2")), ("toName", codec::Json::String("Cedar")), ("error", codec::Json::String("disk full")), ("at", codec::Json::Number(at, Option::None))])))])))
+    Some(cmw_row([("station", codec::Json::String("s1")), ("session", codec::Json::String("k1")), ("moveFailed", codec::Json::Object(collections::ordered_map_from_array([("to", codec::Json::String("s2")), ("toName", codec::Json::String("Cedar")), ("error", codec::Json::String("disk full")), ("at", codec::Json::Number(at, Option::None))])))]))
   }
   app.nav.push(.Chat(ChatRef::{ station: "s1", session: "k1", title: "", station_name: "" }))
   held_build()
@@ -101,7 +115,7 @@ test "chat_move_watch toasts completion and releases subscription when chatRow l
   sf::set_language(Some("en"))
   app.toast.set(ToastSaid::{ words: "", n: 0, action: "", run: fn() { } })
   // Previously moved chat (`ws/s1` -> `ws/s2`) being retried toward `s3`: seeing `ws/s2` must not falsely complete.
-  let row : signals::Signal[Option[codec::Json]] = signals::signal(Some(codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws/s2")), ("stationName", codec::Json::String("Maple")), ("session", codec::Json::String("k3"))]))))
+  let row : signals::Signal[Option[codec::Json]] = signals::signal(Some(cmw_row([("station", codec::Json::String("ws/s2")), ("stationName", codec::Json::String("Maple")), ("session", codec::Json::String("k3"))])))
   let released : Array[String] = []
   let made = made_source(topic=fn(name, _) {
     if name == "chatRow" {
@@ -123,16 +137,16 @@ test "chat_move_watch toasts completion and releases subscription when chatRow l
   if !(toast_words() == "") { panic("intermediate station ws/s2 must not falsely trigger completion toast") }
   if !(released == []) { panic("watcher must keep watching while still on intermediate station ws/s2") }
   // The new station can appear before it opens the chat.
-  row.set(Some(op_json("{\"station\":\"ws/s3\",\"session\":\"k3\",\"moving\":{\"to\":\"Cedar\",\"held\":true}}")))
+  row.set(Some(op_json("{\"id\":\"k3\",\"session\":\"k3\",\"title\":\"Chat\",\"agents\":[],\"unread\":false,\"station\":\"ws/s3\",\"stationName\":\"Cedar\",\"moving\":{\"to\":\"Cedar\",\"text\":\"Moving\",\"held\":true}}")))
   if toast_words() != "" || !released.is_empty() { panic("completed before handover") }
   // Chat finishes moving -> chatRow resolves to destination station `ws/s3`.
-  row.set(Some(codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws/s3")), ("stationName", codec::Json::String("Pine")), ("session", codec::Json::String("k3"))]))))
+  row.set(Some(cmw_row([("station", codec::Json::String("ws/s3")), ("stationName", codec::Json::String("Pine")), ("session", codec::Json::String("k3"))])))
   if !(toast_words() == "Moved to “Pine”") { panic("expected completion toast with stationName, got: " + toast_words()) }
   if !(released == ["chatRow"]) { panic("expected chatRow released after completion") }
   // Fallback to `to_name` when row omits `stationName`.
   app.toast.set(ToastSaid::{ words: "", n: 0, action: "", run: fn() { } })
   let released2 : Array[String] = []
-  let row2 : signals::Signal[Option[codec::Json]] = signals::signal(Some(codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws/s1")), ("session", codec::Json::String("k4"))]))))
+  let row2 : signals::Signal[Option[codec::Json]] = signals::signal(Some(cmw_row([("station", codec::Json::String("ws/s1")), ("session", codec::Json::String("k4")), ("stationName", codec::Json::String(""))])))
   let made2 = made_source(topic=fn(name, _) { if name == "chatRow" { row2.get() } else { Option::None } })
   let src2 : Source = Source::{ ..made2, leave: fn(name, _, reason) {
     if reason is TopicLeave::Owned(stop) {
@@ -143,7 +157,7 @@ test "chat_move_watch toasts completion and releases subscription when chatRow l
   }, release: fn(name, _) { released2.push(name) } }
   chat_move_watch(src2, "ws/s1", "k4", "s2", "Cedar", 0.0)
   held_build()
-  row2.set(Some(codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws/s2")), ("session", codec::Json::String("k4"))]))))
+  row2.set(Some(cmw_row([("station", codec::Json::String("ws/s2")), ("session", codec::Json::String("k4")), ("stationName", codec::Json::String(""))])))
   if !(toast_words() == "Moved to “Cedar”") { panic("expected fallback completion toast, got: " + toast_words()) }
   if !(released2 == ["chatRow"]) { panic("expected chatRow released after fallback completion") }
   sf::set_language(Option::None)
@@ -158,7 +172,7 @@ test "chat_move_watch releases subscription without toasting when chatRow become
   sf::set_words(fill)
   sf::set_language(Some("en"))
   app.toast.set(ToastSaid::{ words: "", n: 0, action: "", run: fn() { } })
-  let row : signals::Signal[Option[codec::Json]] = signals::signal(Some(codec::Json::Object(collections::ordered_map_from_array([("session", codec::Json::String("k2"))]))))
+  let row : signals::Signal[Option[codec::Json]] = signals::signal(Some(cmw_row([("session", codec::Json::String("k2"))])))
   let released : Array[String] = []
   let made = made_source(topic=fn(name, _) {
     if name == "chatRow" {
@@ -221,7 +235,7 @@ test "chat_move_watch cannot lock a chat without an intermediate row or notify a
   workspace_owner_set("ws", "first")
   workspace_owner_set("other", "first")
   let answers : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
-  let row = signals::signal(op_json("{\"station\":\"ws/s1\",\"session\":\"k\"}"))
+  let row = signals::signal(op_json("{\"id\":\"k\",\"session\":\"k\",\"title\":\"Chat\",\"agents\":[],\"unread\":false,\"station\":\"ws/s1\",\"stationName\":\"Willow\"}"))
   let src = made_source(topic=fn(_, _) { Some(row.get()) }, call=fn(_, _, done) { answers.push(done) })
   held_build()
   let ask = fn(station : String) { chat_move_ask(src, station, "k", "s2", "Cedar", 0.0, codec::Json::Null) }
@@ -244,7 +258,7 @@ test "chat_move_watch cannot lock a chat without an intermediate row or notify a
   if chat_move_watchers.length() != 0 { panic("watch survived sign-out") }
   app.toast.set(ToastSaid::{ words: "", n: 0, action: "", run: fn() { } })
   (answers[2])(Ok(codec::Json::Null))
-  row.set(op_json("{\"station\":\"ws/s2\",\"session\":\"k\"}"))
+  row.set(op_json("{\"id\":\"k\",\"session\":\"k\",\"title\":\"Chat\",\"agents\":[],\"unread\":false,\"station\":\"ws/s2\",\"stationName\":\"Cedar\"}"))
   if !chat_move_asked("ws/s1", "k") || toast_words() != "" || chat_move_watchers.length() != 0 { panic("previous account answered a new request") }
   (answers[3])(Err(codec::Json::Null))
   if chat_move_asked("ws/s1", "k") { panic("refusal did not release the request") }

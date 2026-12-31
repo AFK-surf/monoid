@@ -719,7 +719,7 @@ pub let fix_folders : collections::OrderedMap[String, Array[core_bus::TypedDrive
 pub let fix_places : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
 
 // origin: drive_fixture.mbt:173:5:39:54
-pub let fix_transfers : Array[codec::Json] = []
+pub let fix_transfers : Array[core_bus::TypedDriveTransferShown] = []
 
 // origin: drive_fixture.mbt:385:5:35:50
 pub let fix_reads : Array[codec::Json] = []
@@ -856,6 +856,9 @@ pub let new_fix : NewFix = NewFix::{
   claude_mode: false,
   default_tui: false,
   tui: Option::None,
+  default_agy_file_input: false,
+  agy_file_input: Option::None,
+  d_agy_file_input: Option::None,
   speed: "",
   d_speed: "",
   d_context: "",

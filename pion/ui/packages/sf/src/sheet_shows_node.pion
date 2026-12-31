@@ -482,6 +482,7 @@ fn sheet_pick_node(col : view::View, choices : Array[Choice], chosen : String, l
       Some(k) => {
         all.box(fn(r) { style_node(r, fn() { sheet_rule_across() }, loc="src/controls/sheet_shows_node.pion@ui") }, loc="src/controls/sheet_shows_node.pion@ui") |> ignore
         all.box(fn(cell) {
+          cell.padding(.By(fn() { (0.0, 0.0, 0.0, if (k.note)() == "" { 4.0 } else { 0.0 }) }), loc="src/controls/sheet_shows_node.pion@ui") |> ignore
           sheet_row_node(cell, fn() { k.label }, k.on, fn() { (k.turn)(!signals::untracked(k.on)) }, note_by=k.note, disabled=k.fixed, mark=fn(b, _) { check_mark_node(b, k.on, loc="src/controls/sheet_shows_node.pion@ui") }, boxed=true, loc="src/controls/sheet_shows_node.pion@ui")
         }, loc="src/controls/sheet_shows_node.pion@ui")
         |> ignore
@@ -552,7 +553,7 @@ fn sheet_row_node(parent : view::View, label : () -> String, on : () -> Bool, pr
     style_node(r, fn() { sheet_row_across().then(panel_row_in_node(r)) }, loc="src/controls/sheet_shows_node.pion@ui")
     r
     .min_height(.By(fn() { Some(th().items.least) }), loc="src/controls/sheet_shows_node.pion@ui")
-    .lines_up(.Is(Some(if !noted { .Middle } else { view::Along::Start })), loc="src/controls/sheet_shows_node.pion@ui")
+    .lines_up(.By(fn() { Some(if !noted || note() == "" { .Middle } else { view::Along::Start }) }), loc="src/controls/sheet_shows_node.pion@ui")
     |> ignore
     r.focus_ring_theme(loc="src/controls/sheet_shows_node.pion@ui") |> ignore
     hover_ground_node(r, on=fn() { !disabled() })
@@ -624,11 +625,10 @@ fn sheet_row_node(parent : view::View, label : () -> String, on : () -> Bool, pr
         }, loc="src/controls/sheet_shows_node.pion@ui")
         |> ignore
         // (in past what leads it and the gap after it: lead_in)
-        lines.box(fn(under) {
+        lines.show(fn() { note() != "" }, at_once=true, fn(under) {
           under.padding(.By(fn() { (if leads() { th().items.mark + sheet_row_gap } else { 0.0 }, 0.0, 0.0, 0.0) }), loc="src/controls/sheet_shows_node.pion@ui") |> ignore
           words_node(under, note, fn() { sheet_row_note }, loc="src/controls/sheet_shows_node.pion@ui") |> ignore
         }, loc="src/controls/sheet_shows_node.pion@ui")
-        |> ignore
       }, loc="src/controls/sheet_shows_node.pion@ui")
       |> ignore
     }

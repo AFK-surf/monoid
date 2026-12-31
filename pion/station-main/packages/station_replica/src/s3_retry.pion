@@ -51,6 +51,7 @@ fn S3Client::send_with_retry(
   body : Bytes,
   hdrs : Map[String, String],
   limit : Int,
+  on_first_send~ : Option[() -> Result[Unit, S3ErrorKind]] = None,
 ) -> Result[S3HttpResponse, S3ErrorKind] {
   let max_retries = if self.retry_max > 0 && s3_is_idempotent_request(method_name, hdrs) {
     self.retry_max
@@ -62,6 +63,12 @@ fn S3Client::send_with_retry(
     let signed = sign_s3_request(self.target, method_name, key, query, body, hdrs, (self.now_ms)())
     // A local transport option. The host takes it out before it builds the HTTP headers.
     if limit > 0 { signed.headers.set(":response-limit", limit.to_string()) }
+    if attempt == 0 {
+      match on_first_send {
+        Some(f) => f()?
+        None => ()
+      }
+    }
     match (self.send)(method_name, signed.url, signed.headers, body) {
       Ok(res) => {
         if attempt < max_retries && s3_is_retryable_status(res.status) && self.can_retry_now() {

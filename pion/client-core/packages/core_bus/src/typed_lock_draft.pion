@@ -1,0 +1,70 @@
+// What turning a workspace's lock on would sign (`lockDraft`, `shared/shapes/lock.ts` `LockDraftView`), as the core
+// makes it and the app reads it, whole (`view_pipe.pion`). Field names and key order follow `shapes_gen.pion` 1:1:
+// `last_seen` stays snake_case and is validated as an exact `I54` integer (`typed_lock_draft_valid`); optional fields
+// (`time`, `version`, `stateText`) omit `None` on write via `strip_null_fields` and accept omitted or explicit `null` on read.
+
+import "json"
+
+let LD_I54_MIN : Int64 = -9007199254740991L
+let LD_I54_MAX : Int64 = 9007199254740991L
+
+pub fn typed_lock_draft_valid(v : TypedLockDraftView) -> Bool {
+  for d in v.devices.items {
+    if d.last_seen < LD_I54_MIN || d.last_seen > LD_I54_MAX { return false }
+  }
+  true
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedLockDraftMember {
+  pub sub : String
+  pub email : String
+  pub name : String
+  pub role : String
+  pub name_text : String
+  pub role_text : String
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedLockDraftDevice {
+  pub id : String
+  pub person : String
+  pub kind : String
+  pub label : String
+  pub older : Bool
+  pub current : Bool
+  #json(rename = "last_seen")
+  pub last_seen : Int64
+  pub on : Bool
+  pub fixed : Bool
+  pub name_text : String
+  pub how_text : String
+  pub time : Option[Fields[TypedStampEntry]]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedLockDraftStation {
+  pub id : String
+  pub name : String
+  pub version : Option[String]
+  pub state : String
+  pub on : Bool
+  pub fixed : Bool
+  pub state_text : Option[String]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedLockDraftView {
+  pub available : Bool
+  pub loading : Bool
+  pub can_sign : Bool
+  pub owner : Bool
+  pub ready : Bool
+  pub members : Rows[TypedLockDraftMember]
+  pub devices : Rows[TypedLockDraftDevice]
+  pub stations : Rows[TypedLockDraftStation]
+}

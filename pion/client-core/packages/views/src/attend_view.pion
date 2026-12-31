@@ -646,6 +646,7 @@ fn is_non_unread_notice_json(m : base_codec::Json) -> Bool {
   if cl_get(m, "install") is Some(iv) && cl_str(iv, "action").unwrap_or("") != "" { return false }
   if cl_get(notice, "software") is Some(sw) && cl_str(sw, "action").unwrap_or("") != "" { return false }
   if cl_str(notice, "proxyAction").unwrap_or("") != "" ||
+  cl_str(notice, "jobAction").unwrap_or("") != "" ||
   cl_str(notice, "retrySession").unwrap_or("") != "" ||
   cl_str(notice, "againSession").unwrap_or("") != "" ||
   cl_str(notice, "continueSession").unwrap_or("") != "" ||

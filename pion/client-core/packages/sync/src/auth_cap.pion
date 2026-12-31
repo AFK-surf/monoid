@@ -160,17 +160,17 @@ fn AuthGenTracker::resolve_topic_workspace(
   self : AuthGenTracker,
   topic : protocol::Topic,
 ) -> Option[String] {
-  match topic.param("workspace") {
-    Some(base_codec::Json::Str(w)) => if w.length() > 0 { return Some(w) }
-    _ => ()
+  match topic.param_nonempty_str("workspace") {
+    Some(w) => return Some(w)
+    None => ()
   }
-  match topic.param("scope") {
-    Some(base_codec::Json::Str(s)) => if s.length() > 0 { return Some(s) }
-    _ => ()
+  match topic.param_nonempty_str("scope") {
+    Some(s) => return Some(s)
+    None => ()
   }
   if topic.name == "composer" {
-    match topic.param("key") {
-      Some(base_codec::Json::Str(k)) => {
+    match topic.param_str("key") {
+      Some(k) => {
         if k.starts_with("new:") {
           let ws = k.slice(4, k.length())
           if ws.length() > 0 {
@@ -194,25 +194,23 @@ fn AuthGenTracker::resolve_topic_workspace(
           }
         }
       }
-      _ => ()
+      None => ()
     }
   }
-  match topic.param("station") {
-    Some(base_codec::Json::Str(st)) =>
-    if st.length() > 0 {
-      match st.index_of("/") {
-        idx if idx > 0 => return Some(st.slice(0, idx))
-        _ =>
-        match self.station_ws_resolver {
-          Some(resolve) => {
-            let ws = resolve(st)
-            if ws.length() > 0 { return Some(ws) } else { return Some(st) }
-          }
-          None => return Some(st)
+  match topic.param_nonempty_str("station") {
+    Some(st) =>
+    match st.index_of("/") {
+      idx if idx > 0 => return Some(st.slice(0, idx))
+      _ =>
+      match self.station_ws_resolver {
+        Some(resolve) => {
+          let ws = resolve(st)
+          if ws.length() > 0 { return Some(ws) } else { return Some(st) }
         }
+        None => return Some(st)
       }
     }
-    _ => ()
+    None => ()
   }
   if is_default_workspace_scoped_topic(topic.name) {
     match self.default_workspace_resolver {

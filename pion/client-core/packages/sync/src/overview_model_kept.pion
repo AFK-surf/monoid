@@ -23,7 +23,7 @@ fn ClientCore::model_overview_read(self : ClientCore, station : String) -> Optio
     return self.model_overview_read_whole(station)
   }
   match store::get_station_model_overview(self.db, station, fills=Some(oc.model_row_fills)) {
-    sql::SqlResult::Err(_) => None
+    sql::SqlResult::Err(_) => self.model_overview_read_whole(station)
     sql::SqlResult::Ok(None) => Some((None, 0))
     // (a field named twice: SQLite's `->` takes the first, a parse the last, so it is read whole)
     sql::SqlResult::Ok(Some("")) => self.model_overview_read_whole(station)

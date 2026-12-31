@@ -54,6 +54,10 @@ pub let NO_HEDGE_HEADER : String = "stillfail-no-hedge"
 pub let BULK_HEADER : String = "stillfail-bulk"
 pub let BULK_LANE_HEADER : String = "stillfail-bulk-lane"
 pub let WAKE_HEADER : String = "stillfail-wake"
+/// A write no person asked of its station (what the core carries to a workspace's stations by itself, a read of it
+/// sent as a `POST`): it never wakes a station the Hub keeps asleep (`wake_intent`), fails `station_sleeping` there and
+/// stays owed till the station's stream opens. Said to the wire alone, stripped before it is sent.
+pub let PASSIVE_HEADER : String = "stillfail-passive"
 /// Why the Hub handed the request to the P2P link (`requests.ts` `HUB_FALLBACK_CODE`): said on its dial's span as
 /// `stillfail.hub_fallback_code` (`hub_fallback_said`), said to the wire alone, stripped before it is sent.
 pub let HUB_FALLBACK_HEADER : String = "stillfail-hub-fallback"
@@ -82,7 +86,7 @@ pub fn wire_only_stripped(headers : Array[(String, String)]) -> Array[(String, S
   let out : Array[(String, String)] = []
   for h in headers {
     let k = ascii_lower(h.0)
-    if k != NO_HEDGE_HEADER && k != BULK_HEADER && k != BULK_LANE_HEADER && k != WAKE_HEADER && k != HUB_FALLBACK_HEADER && k != P2P_DIAL_HEADER && k != HUB_BYPASS_HEADER && k != HUB_PROBE_HEADER && k != HUB_VIA_HEADER {
+    if k != NO_HEDGE_HEADER && k != BULK_HEADER && k != BULK_LANE_HEADER && k != WAKE_HEADER && k != PASSIVE_HEADER && k != HUB_FALLBACK_HEADER && k != P2P_DIAL_HEADER && k != HUB_BYPASS_HEADER && k != HUB_PROBE_HEADER && k != HUB_VIA_HEADER {
       out.push(h)
     }
   }

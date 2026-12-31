@@ -39,6 +39,9 @@ test "handover stop: settle_for_handover_at finishes stopping warm runner aborte
     idle_at: -1L, holding_background: false,
     no_local_tools: false,
     lease: None,
+    claude_artifacts: true,
+    recycle_on_end: false,
+    is_takeover: false,
   }
   owner.warm.set("s-stop", stop_slot)
   owner.active.set("s-stop", hr_mk_running("t-stop", 1L, None, opening=false))
@@ -58,6 +61,9 @@ test "handover stop: settle_for_handover_at finishes stopping warm runner aborte
     idle_at: -1L, holding_background: false,
     no_local_tools: false,
     lease: None,
+    claude_artifacts: true,
+    recycle_on_end: false,
+    is_takeover: false,
   }
   owner.warm.set("s-switch", sw_slot)
   owner.active.set("s-switch", hr_mk_running("t-switch", 2L, None, opening=false))

@@ -1,52 +1,28 @@
-// Runs a program in a sandbox reached over SSH (station/src/agents/sandbox.ts), as if it ran here: what a job starts
-// in place of the program itself. One SSH exec channel carries everything, as the sandbox's front door forwards no
-// ports: the program's stdin, stdout and stderr, its exit, TCP connections it makes to the station's ports on
-// 127.0.0.1 (its tools, a job's notify), which the far side listens for at the same ports in the sandbox, and the files
-// the station and the program both use. The sandbox shares no file system with the station: what the station gives
-// the program (its home's settings and skills, the session's uploads) is copied there before it starts, and what the
-// program writes that the station reads (its transcripts, its memory and skills) is copied back as it changes.
+// Remote side of the sandbox bridge (host side: pion/station-host/host_sessions/src/sandbox_bridge.pion),
+// sent over SSH and run inside the sandbox to host a program as if it ran on the station.
+// One SSH exec channel carries everything, as the sandbox's front door forwards no ports: the program's stdin,
+// stdout and stderr, its exit, TCP connections it makes to the station's ports on 127.0.0.1 (its tools, a job's
+// notify), which this script listens for at the same ports in the sandbox, and the files both sides use.
 //
-//   node sandbox-bridge.mjs host '<json>'     here: {ssh: [argv…], program, args, cwd, ports: [n…]}; env is this process's.
-//                                            A port may be {sandbox, here} to be listened for at another port there.
-//                                            `create` (argv): run first, to make a sandbox of a size (l4es `create`).
-//                                            `agent`: a runtime's process; those started before in the sandbox are ended
-//                                            first (one runtime per sandbox: a session's, or a profile's shared host).
-//                                            `lostFile`: written when the connection is lost (sandbox.ts LOST_EXIT).
-//                                            `silentMs`: how long without a frame is lost once the far side was heard
-//                                            (SILENT_MS; tests shorten it); before, SILENT_MS at the least.
-//                                            `root`: {path, persist?}: the station's data directory, made at the same
-//                                            path there (a link to `persist`, storage the sandboxes keep, when given).
-//                                            `dirs`: directories made there. `sync`: what is copied (below).
-//                                            No `program`: only the copying, then it ends (a session's new uploads).
-//                                            `gh`: the station's GitHub login lent to the program (`lendGh`).
-//                                            `own`: "all" keeps every variable the sandbox has over the station's
-//                                            (a Colab VM's GPU libraries); by default only OWN's.
-//   node … -e '<this file>' remote            in the sandbox, started by the host side through ssh
+//   node --input-type=module -e "$(printf %s <base64> | base64 -d)" remote
 //
-// `sync`: [{path, to?, mode, skip?, push?, back?}]: a file or directory here (`path`) and there (`to`, the same path by
-// default). `mode` "whole": a file is copied whole when it changed; "append": a file only grows (a transcript), so what
-// it gained is copied. `push` (default true): copied there when newer here; `back` (default true): copied here when
+// `sync`: [{path, mode, skip?, back?, dir?}]: a file or directory here (`path`). `mode` "whole": copied whole when
+// changed; "append": only grows (a transcript), so what it gained is copied. `back` (default true): copied back when
 // newer there, at the start and as the program changes it. `skip`: names of entries left out, at any depth. A link
 // whose target is in the data directory is copied as the link; any other is followed. Newer: by size for "append", by
 // modification time (whole seconds) for "whole".
 //
 // Frames both ways: type (1 byte), stream (4, big-endian), length (4), then the payload. Each side pings the other every
-// PING_MS and takes the connection as lost after SILENT_MS without a frame: a connection broken without either end
-// being told (the front door does not notice its station gone) ends within that, not when TCP gives up.
-//
-// Lost once the far side answered (not the program's own end): `CONNECTION_LOST` on stderr, exit code `LOST_EXIT`, and
-// `lostFile` written; the station starts it again once (sessions/actor.ts, jobs/jobs.ts). Not only once the far side
-// said it started the program: the program ran (and wrote) while that word was on its way, and a connection lost then
-// was said never reached, the job not started again (its test waited on it past CI's time).
+// PING_MS and takes the connection as lost after SILENT_MS (or `silentMs` from INIT) without a frame: a connection
+// broken without either end being told ends within that, not when TCP gives up.
 import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync, closeSync, existsSync, ftruncateSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync,
   renameSync, rmSync, statSync, symlinkSync, utimesSync, watch, writeFileSync, writeSync,
 } from "node:fs";
 import { createHash } from "node:crypto";
-import { createConnection, createServer } from "node:net";
+import { createServer } from "node:net";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 
 const T = {
   init: 0, stdin: 1, stdinEnd: 2, signal: 3, ping: 4, data: 5, close: 6, prepare: 7, put: 8, want: 9, synced: 16,
@@ -54,12 +30,8 @@ const T = {
 };
 const PING_MS = 10_000;
 const SILENT_MS = 30_000;
-/// As agents/sandbox.ts has them.
-const CONNECTION_LOST = "sandbox: the connection to the sandbox was lost";
-const LOST_EXIT = 75;
-/// A file larger is not copied; nor anything more once this much has gone at the start.
+/// A file larger is not copied.
 const MAX_FILE = 64 * 1024 * 1024;
-const MAX_PUSH = 512 * 1024 * 1024;
 /// How long changes the program makes are gathered before they are copied back.
 const SETTLE_MS = 300;
 /// Where the runtime processes the bridge started in this sandbox are kept (their process groups), one a line.
@@ -214,191 +186,6 @@ function placeLink(path, target) {
     rmSync(path, { recursive: true, force: true });
   } catch {}
   symlinkSync(target, path);
-}
-
-/// The station's GitHub login (gh's, on this machine) lent to a program in the sandbox, as its subscriptions' are: its
-/// token, read now, as GH_TOKEN, and git's credentials for github.com from gh there (`gh auth git-credential`, through
-/// GIT_CONFIG_* so nothing is written there). Nothing when gh here is not signed in, or the program has a token already.
-function lendGh(env) {
-  if (env.GH_TOKEN || env.GITHUB_TOKEN) return;
-  const got = spawnSync("gh", ["auth", "token", "-h", "github.com"], { env, encoding: "utf8", timeout: 10_000 });
-  const token = got.status === 0 ? got.stdout.trim() : "";
-  if (token === "") return;
-  env.GH_TOKEN = token;
-  const n = Number(env.GIT_CONFIG_COUNT) || 0;
-  env[`GIT_CONFIG_KEY_${n}`] = "credential.https://github.com.helper";
-  env[`GIT_CONFIG_VALUE_${n}`] = "!gh auth git-credential";
-  env.GIT_CONFIG_COUNT = String(n + 1);
-}
-
-/// Here: makes the sandbox when asked to (its size), then stands in for the program.
-function host(spec) {
-  if (spec.create === undefined) return connect(spec);
-  const made = spawn(spec.create[0], spec.create.slice(1), { stdio: ["ignore", "pipe", "pipe"] });
-  let said = "";
-  made.stdout.on("data", (b) => (said += b));
-  made.stderr.on("data", (b) => (said += b));
-  made.on("error", (e) => {
-    process.stderr.write(`sandbox: ssh did not start: ${e.message}\n`);
-    process.exit(255);
-  });
-  made.on("close", (code) => {
-    // Made now, or there already with this size: on to it.
-    if (code === 0) return connect(spec);
-    process.stderr.write(`sandbox: the sandbox was not made: ${said.trim()}\n`);
-    process.exit(255);
-  });
-}
-
-/// Starts the far side through ssh and stands in for the program.
-function connect(spec) {
-  const source = readFileSync(fileURLToPath(import.meta.url), "utf8");
-  // The far side's own file, given on its command line: nothing to install in the sandbox.
-  const remote = `exec node --input-type=module -e "$(printf %s ${Buffer.from(source).toString("base64")} | base64 -d)" remote`;
-  const ssh = spawn(spec.ssh[0], [...spec.ssh.slice(1), remote], { stdio: ["pipe", "pipe", "inherit"] });
-  const send = (type, stream, payload) => {
-    if (ssh.stdin.writable) ssh.stdin.write(frame(type, stream, payload));
-  };
-  // ssh gone before it read what was sent: said by its close (below).
-  ssh.stdin.on("error", () => {});
-  const env = { ...process.env };
-  delete env.STILLFAIL_SANDBOX_BRIDGE;
-  if (spec.gh && spec.program !== undefined) lendGh(env);
-  const silent = spec.silentMs ?? SILENT_MS;
-  const sync = (spec.sync ?? []).map((e) => ({ ...e, to: e.to ?? e.path }));
-  const root = spec.root?.path ?? null;
-  // First the files: what each side has, then what goes either way; the program once both have them.
-  // A directory here (or one not made yet) is watched there as one; a single file (one fetched) is not.
-  const isDir = (e) => e.dir ?? (!existsSync(e.path) || statSync(e.path).isDirectory());
-  send(T.prepare, 0, JSON.stringify({ root: spec.root ?? null, dirs: spec.dirs ?? [], sync: sync.map((e) => ({ path: e.to, mode: e.mode, skip: e.skip, back: e.back, dir: isDir(e) })) }));
-  let heard = Date.now();
-  // (until the far side is first heard, SILENT_MS at the least: a shortened silence is for a connection once made, and
-  // ssh's start there took longer than 900 ms on a busy Mac, said not reached, side run 42932766861, 2026-11-11)
-  setInterval(() => {
-    if (Date.now() - heard > (reached ? silent : Math.max(silent, SILENT_MS))) ssh.kill("SIGKILL");
-    else send(T.ping, 0);
-  }, Math.min(PING_MS, silent / 3));
-  const run = spec.program !== undefined;
-  if (run) {
-    process.stdin.on("data", (b) => send(T.stdin, 0, b));
-    process.stdin.on("end", () => send(T.stdinEnd, 0));
-    process.stdin.on("error", () => {});
-    for (const name of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(name, () => send(T.signal, 0, name));
-  }
-
-  /// The manifest come: what is newer here goes there, what is newer there is asked for.
-  const exchange = (theirs) => {
-    let pushed = 0;
-    for (const e of sync) {
-      const mine = scan(e, e.path, root);
-      const there = new Map(Object.entries(theirs[e.to] ?? {}));
-      const asked = [];
-      const map = (path) => join(e.to, relative(e.path, path));
-      const unmap = (path) => join(e.path, relative(e.to, path));
-      for (const [path, [kind, size, mtime, link, exec]] of mine) {
-        const other = there.get(map(path));
-        if (kind === "l") {
-          if (e.push !== false && (!other || other[0] !== "l" || other[3] !== link)) send(T.put, 0, packed({ path: map(path), link }));
-          continue;
-        }
-        let newer = !other ? "here" : e.mode === "append" ? (size > other[1] ? "here" : size < other[1] ? "there" : null) : seconds(mtime) > seconds(other[2]) ? "here" : seconds(mtime) < seconds(other[2]) ? "there" : size !== other[1] ? "here" : null;
-        // Only the executable bit changed (chmod keeps the mtime): this side's is the one meant.
-        if (newer === null && e.mode !== "append" && other[4] !== undefined && other[4] !== exec && e.push !== false) newer = "here";
-        if (newer === "here" && e.push !== false) {
-          if (pushed + size > MAX_PUSH) {
-            process.stderr.write(`sandbox: over ${MAX_PUSH} bytes to copy there; ${path} and what follows left out\n`);
-            continue;
-          }
-          try {
-            send(T.put, 0, packed({ path: map(path), mtime, exec }, readFileSync(path)));
-            pushed += size;
-          } catch {}
-        } else if (newer === "there" && e.back !== false) asked.push(map(path));
-      }
-      if (e.back !== false) for (const [path, v] of there) if (v[0] === "f" && !mine.has(unmap(path))) asked.push(path);
-      for (const path of asked) send(T.want, 0, JSON.stringify({ path, have: e.mode === "append" ? (mine.get(unmap(path))?.[1] ?? 0) : 0 }));
-    }
-    if (run) {
-      send(T.init, 0, JSON.stringify({ program: spec.program, args: spec.args, cwd: spec.cwd, env, ports: spec.ports, agent: spec.agent === true, silentMs: silent, ...(spec.own === "all" ? { own: "all" } : {}) }));
-    } else send(T.synced, 0);
-  };
-  /// A file copied back: to its place here.
-  const receive = (header, bytes) => {
-    const e = sync.find((x) => within(x.to, header.path) && x.back !== false);
-    if (!e) return;
-    const path = join(e.path, relative(e.to, header.path));
-    try {
-      if (header.link !== undefined) placeLink(path, header.link);
-      else place(path, bytes, header.mtime, header.offset ?? null, header.exec);
-    } catch (error) {
-      process.stderr.write(`sandbox: ${path} not copied back: ${error.message}\n`);
-    }
-  };
-
-  const sockets = new Map();
-  let exit = null;
-  let reached = false;
-  let synced = false;
-  ssh.stdout.on(
-    "data",
-    reader((type, stream, payload) => {
-      heard = Date.now();
-      reached = true;
-      if (type === T.stdout) process.stdout.write(payload);
-      else if (type === T.manifest) exchange(JSON.parse(payload.toString()));
-      else if (type === T.file) receive(...unpacked(payload));
-      else if (type === T.synced) {
-        synced = true;
-        ssh.stdin.end();
-      } else if (type === T.stderr) process.stderr.write(payload);
-      else if (type === T.exit) exit = JSON.parse(payload.toString());
-      else if (type === T.error) process.stderr.write(`sandbox: ${payload.toString()}\n`);
-      else if (type === T.open) {
-        const asked = Number(payload.toString());
-        const port = spec.ports.map((p) => (typeof p === "number" ? { sandbox: p, here: p } : p)).find((p) => p.sandbox === asked);
-        if (port === undefined) return send(T.close, stream);
-        const socket = createConnection({ host: "127.0.0.1", port: port.here });
-        sockets.set(stream, socket);
-        socket.on("data", (b) => send(T.data, stream, b));
-        socket.on("close", () => {
-          if (sockets.delete(stream)) send(T.close, stream);
-        });
-        socket.on("error", () => socket.destroy());
-      } else if (type === T.data) sockets.get(stream)?.write(payload);
-      else if (type === T.close) {
-        const socket = sockets.get(stream);
-        sockets.delete(stream);
-        socket?.end();
-      }
-    }),
-  );
-  ssh.on("error", (e) => {
-    process.stderr.write(`sandbox: ssh did not start: ${e.message}\n`);
-    process.exit(255);
-  });
-  ssh.on("close", (code) => {
-    if (!run) {
-      if (synced) process.exit(0);
-      process.stderr.write(`sandbox: the files were not copied (ssh exited ${code})\n`);
-      process.exit(255);
-    }
-    if (exit === null && reached) {
-      process.stderr.write(`${CONNECTION_LOST} (ssh exited ${code})\n`);
-      if (spec.lostFile) writeFileSync(spec.lostFile, "");
-      process.exit(LOST_EXIT);
-    }
-    if (exit === null) {
-      process.stderr.write(`sandbox: the sandbox could not be reached (ssh exited ${code})\n`);
-      process.exit(255);
-    }
-    const done = () => {
-      if (exit.signal) process.kill(process.pid, exit.signal);
-      process.exit(exit.code ?? 1);
-    };
-    // What was written to stdout reaches the runner before this process says it ended.
-    if (process.stdout.writableLength > 0) process.stdout.once("drain", done);
-    else done();
-  });
 }
 
 /// In the sandbox: makes the files there as the station has them, runs the program, listens for its connections to the
@@ -736,10 +523,9 @@ async function endEarlier() {
   keep(null);
 }
 
-// `node -e` gives its arguments from argv[1] on, a file from argv[2].
+// `node -e` gives its arguments from argv[1] on.
 if (process.argv[1] === "remote") remote();
-else if (process.argv[2] === "host") host(JSON.parse(process.argv[3]));
 else {
-  process.stderr.write("usage: sandbox-bridge.mjs host '<json>' | remote\n");
+  process.stderr.write("usage: sandbox-bridge.mjs remote\n");
   process.exit(2);
 }

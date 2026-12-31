@@ -57,15 +57,22 @@ test "pc batch: a settling after the host changes 25 shares across 20 stations" 
     " shares=" + counts[1].to_string() + " sums=" + counts[2].to_string() + " account=" + counts[3].to_string() +
     " allow=" + counts[4].to_string() + " allowed=" + counts[5].to_string())
   cw_say("pc-batch kept=" + crypto::sha256_hex(pcs_kept(core).to_bytes()))
-  // (its shares placed `PC_REGROUP_KEYS` a turn, each placement one read of its members; each turn counting reads its
-  // accounts' members and rows once)
-  pcs_must(counts[1] == (25 + PC_REGROUP_KEYS - 1) / PC_REGROUP_KEYS && counts[0] <= counts[1] + 1, "one read of a slice's shares and their members")
+  // (its shares placed under both `PC_REGROUP_KEYS` and `PC_REGROUP_ROWS` across 20 stations -> 4/turn;
+  // incremental multi-turn shares defer after turn 1 so turn 1 stays materialize-only, each placement one read of its members)
+  let per_turn = {
+    let by_rows = PC_REGROUP_ROWS / 20
+    let cap = if by_rows < PC_REGROUP_KEYS { by_rows } else { PC_REGROUP_KEYS }
+    if cap > 0 { cap } else { 1 }
+  }
+  let share_turns = (25 + per_turn - 1) / per_turn
+  let key_turns = (25 + per_turn - 1) / per_turn
+  pcs_must(counts[1] == share_turns && counts[0] <= counts[1] + 1, "one read of a slice's shares and their members: " + counts[1].to_string() + " != " + share_turns.to_string())
   pcs_must(counts[2] == counts[3] && counts[3] >= 1 && counts[3] <= turns, "one read of each group a turn")
   // (every member's sum held as its station's reading wrote it: none read of `pc_profile`)
   pcs_must(sums_read == 0, "no member's sum read: " + sums_read.to_string())
   pcs_must(counts[4] == 1 && counts[5] == 0, "batch allow writes without reading back: " + counts[4].to_string())
   pcs_must(pcs_int(core, "SELECT count(*) FROM pc_account WHERE json_extract(seed, '$.shareStationCount') = 20") == 25, "count beyond the first page")
-  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 0 && turns <= (25 + 26 + PC_REGROUP_KEYS - 1) / PC_REGROUP_KEYS + 1, "settled in " + turns.to_string() + " turns")
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 0 && turns <= 1 + share_turns + key_turns, "settled in " + turns.to_string() + " turns")
   pcs_must(pcs_int(core, "SELECT count(*) FROM pc_share_allow") == 475, "all 19 names per share")
   core.stop()
 }

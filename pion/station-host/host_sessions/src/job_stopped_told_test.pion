@@ -1,7 +1,9 @@
 // station/test/jobs.test.ts: "a job stopped from the pages tells its agent who did", "… does not wake an idle agent",
-// through the members' `POST /jobs/:id/stop`.
+// through the members' `POST /jobs/:id/stop` (waiting asynchronously until the process exits and `stopped` is persisted).
+// Another station's task has no session here: whose it is, its job's key alone says.
 
 import "base_codec"
+import "host_mesh"
 import "host_shim"
 import "sql_db"
 import "station_jobs"
@@ -27,6 +29,7 @@ test "a job stopped from the pages tells the agent at work who did, and wakes no
   session("idle", 0, 360000L)
   session("at-work", 1, 360000L)
   let told : Array[(String, String)] = []
+  let schedule = JobSchedule::new()
   let jobs = station_jobs::JobManager::new(
     data,
     station_jobs::sys_fs(),
@@ -35,13 +38,39 @@ test "a job stopped from the pages tells the agent at work who did, and wakes no
     fn(session : String, text : String) -> Unit { told.push((session, text)) },
     fn(_j : station_jobs::JobRecord) -> Unit {},
   )
+  jobs.on_job_changed = fn(j : station_jobs::JobRecord) -> Unit {
+    let _ = persist_job_state(db, schedule, j, jobs=Some(jobs))
+  }
   let stop = fn(session : String, name : String, port : Option[Int]) -> String {
     let job = match jobs.start(station_jobs::JobStartRequest::{ session, name, command: "sleep 60", cwd: work, port, watch: false, id: None, queued: false, screen: false, small: false, pipe_stdio: false }, now) {
       Ok(j) => j
       Err(e) => panic(e)
     }
     debug_assert(station_store::insert_job(db, saved_job(job)).is_ok(), "keep the job")
-    let r = member_stop_job(w, db, jobs, data, ask, job.id)
+    let mut got : Option[host_http::Reply] = None
+    let told_before = told.length()
+    match member_stop_job_async(w, db, jobs, Some(schedule), None, ask, job.id, fn(rep : host_http::Reply) -> Unit { got = Some(rep) }) {
+      Some(rep) => got = Some(rep)
+      None => {
+        // Still stopping: must not have persisted `stopped` or notified the agent yet.
+        debug_assert(job_store_state(db, job.id) != "stopped", "must not persist stopped before process exits")
+        debug_assert(told.length() == told_before, "must not notify agent before stopped is persisted")
+        let deadline = host_shim::now_ms() + 10000L
+        while got is None && host_shim::now_ms() < deadline {
+          match host_shim::wait(100L) {
+            Some(host_shim::HostEvent::Sys(ev_id, bytes)) => {
+              match station_sys::decode_sys_event(bytes) {
+                Some(ev) => { let _ = jobs.handle_sys_event(ev_id, ev, clock_now_ms(w)) }
+                None => ()
+              }
+            }
+            _ => ()
+          }
+          let _ = jobs.tick_stops(clock_now_ms(w))
+        }
+      }
+    }
+    let r = match got { Some(rep) => rep; None => panic("member stop did not complete") }
     debug_assert(r.status == 200, r.body)
     debug_assert(job_store_state(db, job.id) == "stopped", "stopped")
     job.id
@@ -57,4 +86,28 @@ test "a job stopped from the pages tells the agent at work who did, and wakes no
     said == "lately: Job \"watch\" (" + watch + ")" + by + "\nat-work: Service \"web\" (" + web + ", port 47992)" + by + "\n",
     "told: " + said,
   )
+}
+
+test "another station's task is stopped from the pages by a member of the workspace it runs for, and is no job to any other" (w : World) {
+  host_shim::set_world(w)
+  let root = ds_tmp("remote-job-stopped")
+  let st = ds_open_station("station-A", root + "/data", [1700000000000L], 0L, 1L)
+  let id = "remote_stopped"
+  ds_must(rjf_new(st, id) is Ok(_), "a task of ws1's peer1")
+  // The answer to `POST /jobs/:id/stop` as `viewer`, and the job's state after it.
+  let stop = fn(viewer : host_mesh::Viewer) -> (Int, String) {
+    let ask = host_mesh::MemberAsk::new(viewer, "POST", "/jobs/" + id + "/stop", "{}", "{}", 1L, host_mesh::PlaneInbox::new())
+    let mut later : Option[host_http::Reply] = None
+    let now = member_stop_job_async(w, st.db, st.remoting.jobs, None, Some(st.remoting), ask, id, fn(r : host_http::Reply) -> Unit { later = Some(r) })
+    let status = match now { Some(r) => r.status; None => match later { Some(r) => r.status; None => 0 } }
+    (status, job_store_state(st.db, id))
+  }
+  // (whichever of the two is the station's home, the other joined)
+  for home in [true, false] {
+    debug_assert(stop(viewer_of("ws2", home, "owner")) == (404, "running"), "another workspace's member finds no such job")
+    debug_assert(stop(viewer_of("ws1", home, "viewer")) == (403, "running"), "a read-only member stops none")
+  }
+  debug_assert(stop(viewer_of("ws1", false, "member")) == (200, "stopped"), "a member of its workspace stops it")
+  st.close()
+  ds_rm_rf(root)
 }

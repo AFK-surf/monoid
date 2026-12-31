@@ -20,11 +20,10 @@ import "views"
 /// through, which only the numbered commit callback can advance. A missed generation,
 /// changed endpoint or authorization starts a new run and drops all its prefixes.
 struct PageEntryRun {
-  losses : Int64
-  db_id : Int
+  db : sql::Sql
+  entry_guard : store::DbGuard
   ws : String
   auth : Int
-  mut entry_gen : Int64
   mut through : Int
   started : Int64
   mut used : Int64
@@ -49,7 +48,7 @@ pub struct ChatPagesState {
   // each chat's things merged (`#thingsKept`), a few chats' at most (`THINGS_KEPT`)
   things_kept : Map[String, ThingsKept]
   // each chat's pictures merged for `imageNear` alone (of `entry_media_rows`), a few chats' at most (`THINGS_KEPT`)
-  pending_media : Array[(Int, Int64, base_codec::Json)]
+  pending_media : Array[(sql::Sql, store::DbGuard, base_codec::Json)]
   media_kept : Map[String, ThingsKept]
   mut things_tick : Int
   // how many times a chat's things were read of SQLite (`entry_things_rows`), for tests that count them
@@ -237,9 +236,9 @@ fn ChatPagesState::drop_stations(self : ChatPagesState, stations : Array[String]
 /// confirmed there; else what the topic answers meanwhile.
 fn ClientCore::page_chat(self : ClientCore, id : Int64, topic : protocol::Topic) -> Result[(String, Int), protocol::CoreEvent] {
   let raw = topic_text(topic, "station")
-  let th = match topic.param("thread") {
-    Some(base_codec::Json::Num(n, _)) => n.to_int()
-    _ => return Err(protocol::CoreEvent::Waiting(id))
+  let th = match topic.param_num("thread") {
+    Some(n) => n.to_int()
+    None => return Err(protocol::CoreEvent::Waiting(id))
   }
   if !self.page_station_open(raw, Some(th)) { return Err(protocol::CoreEvent::Waiting(id)) }
   let st = self.page_station(raw)
@@ -291,12 +290,21 @@ pub fn ClientCore::chat_held(self : ClientCore, st : String, th : Int) -> (Int, 
   // Keep actual endpoints, even if the summary is already ahead of storage.
   let (count, lo, hi) = match self.current_entry_run(st, th) {
     Some(run) if run.span.is_some() => run.span.unwrap_or((0, 0, 0))
-    _ => match store::entry_coverage(self.db, st, th) {
-      sql::SqlResult::Err(_) => return (0, head, false)
-      sql::SqlResult::Ok(span) => {
-        let run = self.page_entry_run(st, th, span.2)
-        run.span = Some(span)
-        span
+    _ => {
+      let cov_db = self.db
+      let cov_guard = store::DbGuard::new(["entry"], require_trusted=false)
+      let cov_ok = cov_guard.settle(cov_db) is store::DbSettle::Reset
+      match store::entry_coverage(cov_db, st, th) {
+        sql::SqlResult::Err(_) => return (0, head, false)
+        sql::SqlResult::Ok(span) => {
+          if cov_ok && physical_equal(cov_db, self.db) && cov_guard.is_current(self.db) {
+            let run = self.page_entry_run(st, th, span.2)
+            if physical_equal(run.db, self.db) && run.entry_guard.is_current(self.db) {
+              run.span = Some(span)
+            }
+          }
+          span
+        }
       }
     }
   }
@@ -620,14 +628,14 @@ fn ClientCore::page_md(self : ClientCore, st : String, th : Int) -> (String) -> 
 }
 
 fn PageEntryRun::usable(self : PageEntryRun, db : sql::Sql) -> Bool {
-  !db.is_closed() && !db.is_read_only() && self.db_id == db.id && self.losses == db.soon_rollback_count()
+  physical_equal(self.db, db) && self.entry_guard.same_epoch(db)
 }
 
 fn ClientCore::current_entry_run(self : ClientCore, st : String, th : Int) -> Option[PageEntryRun] {
   let key = st + "\u{1}" + th.to_string()
   match self.chat_page_reads.entry_runs.get(key) {
     Some(run) if !run.usable(self.db) => { self.chat_page_reads.entry_runs.remove(key); None }
-    Some(run) if run.entry_gen == self.db.table_generation("entry") &&
+    Some(run) if run.entry_guard.is_current(self.db) &&
     run.ws == self.membership.station_workspace(st, fallback_ws=self.workspace) && run.auth == self.auth.workspace_auth_gen(run.ws) => Some(run)
     _ => None
   }
@@ -648,9 +656,11 @@ fn ClientCore::page_entry_run(self : ClientCore, st : String, th : Int, through 
   let key = st + "\u{1}" + th.to_string()
   let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
   let auth = self.auth.workspace_auth_gen(ws)
-  let entry_gen = self.db.table_generation("entry")
-  let run = PageEntryRun::{ losses: self.db.soon_rollback_count(), db_id: self.db.id, ws, auth, entry_gen, through, started: pages.entry_tick, used: pages.entry_tick, span: None, people: None, legacy: None }
-  if !run.usable(self.db) { return run }
+  let db = self.db
+  let entry_guard = store::DbGuard::new(["entry"], require_trusted=false)
+  let guard_ok = entry_guard.settle(db) is store::DbSettle::Reset
+  let run = PageEntryRun::{ db, entry_guard, ws, auth, through, started: pages.entry_tick, used: pages.entry_tick, span: None, people: None, legacy: None }
+  if !guard_ok { return run }
   pages.entry_runs.set(key, run)
   if pages.entry_runs.length() > 16 {
     let mut oldest = key
@@ -671,17 +681,53 @@ fn ClientCore::page_entry_run(self : ClientCore, st : String, th : Int, through 
 
 fn ClientCore::outline_people_cached(self : ClientCore, st : String, th : Int, of : Int) -> Array[present::PersonMeta] {
   if of <= 0 { return [] }
+  // Check an active run first so latest == bound hot hits allocate no DbGuard arrays.
+  let cached = self.current_entry_run(st, th)
+  match cached {
+    Some(r) => {
+      let bound = if of < r.through { of } else { r.through }
+      if bound <= 0 { return [] }
+      let (latest, metas) = match r.people { Some(p) => p; None => (0, []) }
+      if latest >= bound {
+        self.chat_page_reads.entry_tick += 1L
+        r.used = self.chat_page_reads.entry_tick
+        if latest == bound { return metas }
+        let prefix : Array[present::PersonMeta] = []
+        for m in metas {
+          if m.seq > bound { break }
+          prefix.push(m)
+        }
+        return prefix
+      }
+    }
+    None => ()
+  }
+  let snap_db = self.db
+  let snap_guard = store::DbGuard::new(["entry"], require_trusted=false)
+  let snap_ok = snap_guard.settle(snap_db) is store::DbSettle::Reset
   // The summary and a caller's ceiling can run ahead of SQLite. The run
   // tracks the actual end even when this reader asks for a shorter prefix.
-  let held_last = match self.current_entry_run(st, th) {
+  let held_last = match cached {
     Some(r) => r.through
-    None => match store::log_max_n(self.db, "entry", st, th) {
+    None => match store::log_max_n(snap_db, "entry", st, th) {
       sql::SqlResult::Ok(n) => n
       sql::SqlResult::Err(_) => return []
     }
   }
   let bound = if of < held_last { of } else { held_last }
   if bound <= 0 { return [] }
+  if !(snap_ok && physical_equal(snap_db, self.db) && snap_guard.is_current(self.db)) {
+    self.chat_page_reads.outline_sql_reads += 1
+    return match store::people_outline(self.db, st, th, bound, low=1) {
+      sql::SqlResult::Ok(rows) => {
+        self.chat_page_reads.count_history("person", rows.length())
+        let out : Array[present::PersonMeta] = []
+        for r in rows { out.push(present::PersonMeta::{ seq: r.0, at: r.1, author: r.2 }) }
+        out
+      }
+      sql::SqlResult::Err(_) => []
+    }
+  }
   let run = self.page_entry_run(st, th, held_last)
   let (latest, metas) = match run.people {
     Some(p) => p
@@ -700,11 +746,16 @@ fn ClientCore::outline_people_cached(self : ClientCore, st : String, th : Int, o
   match store::people_outline(self.db, st, th, bound, low=latest + 1) {
     sql::SqlResult::Ok(rows) => {
       self.chat_page_reads.count_history("person", rows.length())
+      let out : Array[present::PersonMeta] = []
+      for m in metas { out.push(m) }
       for r in rows {
-        metas.push(present::PersonMeta::{ seq: r.0, at: r.1, author: r.2 })
+        out.push(present::PersonMeta::{ seq: r.0, at: r.1, author: r.2 })
       }
-      run.people = Some((bound, metas))
-      metas
+      if snap_ok && physical_equal(snap_db, self.db) && physical_equal(run.db, self.db) &&
+      snap_guard.is_current(self.db) && run.entry_guard.is_current(self.db) {
+        run.people = Some((bound, out))
+      }
+      out
     }
     sql::SqlResult::Err(_) => []
   }
@@ -909,47 +960,40 @@ fn ClientCore::evaluate_chat_things_topic(self : ClientCore, id : Int64, topic :
 /// chat held where it has a thread (its messages marked with what of the outbox they were), else of its page.
 fn ClientCore::evaluate_image_near_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let path = topic_text(topic, "path")
-  let own_media_first = topic.param("ownMediaFirst") is Some(base_codec::Json::Bool(true))
-  let at : Option[String] = match topic.param("at") {
-    Some(base_codec::Json::Str(s)) => Some(s)
-    _ => None
-  }
-  match topic.param("thread") {
-    Some(base_codec::Json::Num(_, _)) => {
-      let (st, th) = match self.page_chat(id, topic) {
-        Ok(c) => c
-        Err(ev) => return Some(ev)
-      }
-      let outgoing : Map[Int, String] = Map::new()
-      let (_, drawn, _, view) = match self.page_things(id, st, th, true, delivered_out=Some(outgoing)) {
-        Some(t) => t
-        None => return Some(protocol::CoreEvent::Waiting(id))
-      }
-      // (what of the outbox each was sent as, as the chat's page knows it)
-      for m in present::cj_arr(view, "messages") {
-        match (present::cj_num(m, "seq"), present::cj_text(m, "outgoing")) {
-          (Some(n), Some(o)) => outgoing.set(n.to_int(), o)
-          _ => ()
-        }
-      }
-      let result = drawn.order.near(path, at, outgoing, present::cj_arr(view, "outbox"), fn(p) { self.upload_of(st, p) }, own_media_first~)
-      Some(protocol::CoreEvent::Value(id, present::as_shaped("ImageNear", result), None))
+  let own_media_first = topic.param_bool("ownMediaFirst") == Some(true)
+  let at : Option[String] = topic.param_str("at")
+  if topic.param_num("thread").is_some() {
+    let (st, th) = match self.page_chat(id, topic) {
+      Ok(c) => c
+      Err(ev) => return Some(ev)
     }
-    _ => {
-      // (by its session alone: its page as the `chat` topic says it, `SESSION_FOLLOWS_KEY`)
-      let raw = topic_text(topic, "station")
-      if !self.page_station_open(raw, None) { return Some(protocol::CoreEvent::Waiting(id)) }
-      let t = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(self.page_station(raw))), ("session", base_codec::json_str(topic_text(topic, "session")))] }
-      match self.answer_chat_topic(id, t, self.own_topic_host(), for_sub=false, page_read=true) {
-        Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chat(tv))) => {
-          let v = present::typed_to_json(tv)
-          let agents = present::cj_arr(v, "agents")
-          let drawn = present::page_drawn(present::cj_arr(v, "messages"), agents, fn(_ : String) -> base_codec::Json { base_codec::json_null() })
-          let chat = base_codec::json_obj([("messages", base_codec::json_arr(drawn)), ("outbox", match base_codec::json_get(v, "outbox") { Some(o) => o; None => base_codec::json_null() })])
-          Some(protocol::CoreEvent::Value(id, present::as_shaped("ImageNear", present::image_near(chat, path, at, own_media_first~)), None))
-        }
-        other => other
+    let outgoing : Map[Int, String] = Map::new()
+    let (_, drawn, _, view) = match self.page_things(id, st, th, true, delivered_out=Some(outgoing)) {
+      Some(t) => t
+      None => return Some(protocol::CoreEvent::Waiting(id))
+    }
+    // (what of the outbox each was sent as, as the chat's page knows it)
+    for m in present::cj_arr(view, "messages") {
+      match (present::cj_num(m, "seq"), present::cj_text(m, "outgoing")) {
+        (Some(n), Some(o)) => outgoing.set(n.to_int(), o)
+        _ => ()
       }
+    }
+    match drawn.order.near(path, at, outgoing, present::cj_arr(view, "outbox"), fn(p) { self.upload_of(st, p) }, own_media_first~) {
+      Some(result) => Some(protocol::CoreEvent::View(id, core_bus::TypedView::ImageNear(result)))
+      None => Some(protocol::CoreEvent::Value(id, base_codec::json_null(), None))
+    }
+  } else {
+    // (by its session alone: its page as the `chat` topic says it, `SESSION_FOLLOWS_KEY`)
+    let raw = topic_text(topic, "station")
+    if !self.page_station_open(raw, None) { return Some(protocol::CoreEvent::Waiting(id)) }
+    let t = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(self.page_station(raw))), ("session", base_codec::json_str(topic_text(topic, "session")))] }
+    match self.answer_chat_topic(id, t, self.own_topic_host(), for_sub=false, page_read=true) {
+      Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chat(tv))) => {
+        let result = present::image_near_chat_typed(tv, path, at, own_media_first~)
+        Some(protocol::CoreEvent::View(id, core_bus::TypedView::ImageNear(result)))
+      }
+      other => other
     }
   }
 }
@@ -968,9 +1012,9 @@ pub fn ClientCore::page_topic_hidden(self : ClientCore, topic : protocol::Topic)
   if !chat_page_topic_names().contains(topic.name) {
     return
   }
-  let th = match topic.param("thread") {
-    Some(base_codec::Json::Num(n, _)) => n.to_int()
-    _ => return
+  let th = match topic.param_num("thread") {
+    Some(n) => n.to_int()
+    None => return
   }
   let st = self.page_station(topic_text(topic, "station"))
   if self.page_held(st, th) { return }

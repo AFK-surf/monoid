@@ -51,7 +51,16 @@ fn tcr_pieces_count(nodes : Array[base_codec::Json]) -> Int {
 }
 
 fn tcr_to_names_station(to : Option[base_codec::Json]) -> Bool {
-  match bfield(to, "station") {
+  let station = match to {
+    Some(base_codec::Json::Obj(fields)) => {
+      let mut i = fields.length() - 1
+      let mut found : Option[base_codec::Json] = None
+      while i >= 0 { if fields[i].0 == "station" { found = Some(fields[i].1); break }; i -= 1 }
+      found
+    }
+    _ => None
+  }
+  match station {
     Some(base_codec::Json::Str(s)) => s != ""
     Some(base_codec::Json::Null) | None => false
     Some(_) => true

@@ -1,0 +1,398 @@
+// Adaptive two-stage batching in `choose_borrow_overview_lazy`, shared `borrow_lenders` filtering, and
+// `choose_with_workspace` batch preloading on real SQLite (`sqlite_shell`).
+
+import "base_codec"
+import "present"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+let BLAB_BATCH_PARTS : String = "SELECT j.value, p.profiled IS NOT NULL"
+let BLAB_BATCH_GROUP : String = "group_concat(sp.json,char(30))"
+let BLAB_NOSHARE_SQL : String = "SELECT p.address, "
+let BLAB_NOSHARE_HAS : String = "FILTER (WHERE key='sharing')"
+
+fn blab_must(cond : Bool, what : String) -> Unit {
+  if !cond {
+    panic("borrow lazy adaptive batch: " + what)
+  }
+}
+
+fn blab_close(core : ClientCore, dbs : sqlite_shell::SqliteShell) -> Unit {
+  core.stop()
+  core.db.close()
+  dbs.dispose()
+}
+
+fn blab_overview(models : Array[String], sharing : Bool, id_prefix : String) -> String {
+  let ov = store::station_part_parsed(mm_overview(""))
+  let base = present::cj_arr(ov, "profiles")[0]
+  let ms : Array[base_codec::Json] = []
+  for m in models { ms.push(base_codec::json_str(m)) }
+  let p = j_set_field(
+    j_set_field(
+      j_set_field(base, "id", base_codec::json_str(id_prefix + "0")),
+      "name",
+      base_codec::json_str("Account " + id_prefix),
+    ),
+    "models",
+    base_codec::json_arr(ms),
+  )
+  let p2 = j_set_field(p, "runtimes", base_codec::json_arr([base_codec::json_str("claude")]))
+  base_codec::json_stringify(
+    j_set_field(j_set_field(ov, "profiles", base_codec::json_arr([p2])), "sharing", base_codec::json_bool(sharing)),
+  )
+}
+
+fn blab_meta(addr : String, id : String, online : Bool, joined : Bool, unprotected : Bool) -> present::ChooseStation {
+  present::ChooseStation::{
+    station: addr,
+    id,
+    name: id,
+    online,
+    joined,
+    unprotected,
+    overview: base_codec::Json::Null,
+    emoji: None,
+    icon: None,
+  }
+}
+
+fn blab_params_contain(dbs : sqlite_shell::SqliteShell, from : Int, to : Int, head : String, has : String, needle : String) -> Bool {
+  for i in from..<to {
+    let q = dbs.ran[i]
+    if !q.starts_with(head) || (has.length() > 0 && !q.contains(has)) { continue }
+    if q.contains(needle) { return true }
+    let ps = dbs.ran_params[i]
+    for p in ps {
+      if base_codec::json_stringify(p).contains(needle) { return true }
+    }
+  }
+  false
+}
+
+fn blab_lazy_panel(core : ClientCore, here : String) -> String {
+  base_codec::json_stringify(cf_panel(core, here))
+}
+
+fn blab_warm_fits(core : ClientCore, n : Int) -> Unit {
+  let remotes : Array[String] = []
+  for i in 2..<(n + 1) { remotes.push(pcs_address(i)) }
+  blab_must(core.preload_fits(remotes), "warm fits")
+}
+
+test "borrow_lazy_adaptive_batch: 12+ sharing lenders without early exit batch once" {
+  let n = 14
+  let (core, dbs) = pool_open(n)
+  let here = pcs_address(1)
+  // Every lender shares only a model `here` already owns, so `has_borrowable_options_lazy` scans all 13 lenders and returns false.
+  for i in 1..<(n + 1) {
+    ce_send(core, pcs_address(i), "overview", blab_overview(["claude-opus-5-5"], true, "s" + i.to_string()))
+  }
+  core.choose.other_stations.clear()
+  // Reference: read each remote lender individually first.
+  pbp_cold(core)
+  for i in 2..<(n + 1) {
+    let _ = core.choose_borrow_overview(pcs_address(i))
+  }
+  let expected = blab_lazy_panel(core, here)
+  // Cold adaptive run via `cf_panel`: exactly 1 remote point read and 1 `station_part_profiled_batch`.
+  pbp_cold(core)
+  let from = dbs.ran.length()
+  let got = blab_lazy_panel(core, here)
+  let to = dbs.ran.length()
+  let points = pcs_asked(dbs, from, to, MBB_PROFILED)
+  let batches = pbp_asked(dbs, from, to, BLAB_BATCH_PARTS, has=BLAB_BATCH_GROUP)
+  blab_must(got == expected, "panel matches individual reads byte-for-byte")
+  blab_must(!got.contains("\"otherStations\""), "no borrowable models found")
+  blab_must(points == 1, "expected exactly 1 remote point read, got " + points.to_string())
+  blab_must(batches == 1, "expected exactly 1 station_part_profiled_batch, got " + batches.to_string())
+  for i in 2..<(n + 1) {
+    blab_must(core.overview_cache.borrow_overviews.contains(pcs_address(i)), "lender " + i.to_string() + " cached")
+  }
+  for i in 3..<(n + 1) {
+    blab_must(core.overview_cache.profiled_overviews.contains(pcs_address(i)), "lender " + i.to_string() + " loaded via batch")
+  }
+  // Verify exact final stage == 3 via direct lazy scan.
+  let metas = core.choose_station_metas(OPS_WS)
+  let ov1 = core.choose_model_overview_or_null(here)
+  let own = core.choose_station_options(here, ov1)
+  pbp_cold(core)
+  let stage = [0]
+  let d_from = dbs.ran.length()
+  let found = present::has_borrowable_options_lazy(metas, here, ov1, own, None, fn(st : String) -> base_codec::Json {
+    core.choose_borrow_overview_lazy(here, metas, st, stage, None)
+  })
+  let d_to = dbs.ran.length()
+  blab_must(!found && stage[0] == 3, "expected stage == 3 after scanning 13 sharing lenders, got " + stage[0].to_string())
+  blab_must(pcs_asked(dbs, d_from, d_to, MBB_PROFILED) == 1, "direct scan executes exactly 1 remote point read")
+  blab_must(pbp_asked(dbs, d_from, d_to, BLAB_BATCH_PARTS, has=BLAB_BATCH_GROUP) == 1, "direct scan executes exactly 1 profiled batch")
+  blab_close(core, dbs)
+}
+
+test "borrow_lazy_adaptive_batch: O(1) early exit and unreadable prefix avoid batch" {
+  let n = 10
+  let (core, dbs) = pool_open(n)
+  let here = pcs_address(1)
+  ce_send(core, here, "overview", blab_overview(["claude-opus-5-5"], true, "h"))
+  // st2: non-sharing (resolved by preload_borrow_lazy negative batch)
+  ce_send(core, pcs_address(2), "overview", blab_overview(["model-noshare"], false, "n"))
+  // st3: sharing but unreadable (must not trigger preload or advance stage)
+  ce_send(core, pcs_address(3), "overview", blab_overview(["model-unreadable"], true, "u"))
+  // st4: first readable sharing lender with a borrowable model (early exit)
+  ce_send(core, pcs_address(4), "overview", blab_overview(["model-first-hit"], true, "f"))
+  // st5..st10: later sharing lenders (must remain unread)
+  for i in 5..<(n + 1) {
+    ce_send(core, pcs_address(i), "overview", blab_overview(["model-later-" + i.to_string()], true, "l" + i.to_string()))
+  }
+  // Confirm every station's `chats:<st>` except st3 so st3 fails `can_read_station_key`.
+  let preconfirm : Array[String] = ["workspace:" + OPS_WS, "stations:" + OPS_WS, "chats:" + here]
+  for i in 2..<(n + 1) {
+    if i != 3 { preconfirm.push("chats:" + pcs_address(i)) }
+  }
+  let next_gen = core.auth.workspace_auth_gen(OPS_WS).to_int64() + 1L
+  let _ = core.membership.install_pending_auth_confirm(OPS_WS, next_gen, 2L, preconfirm_keys=preconfirm)
+  core.auth.bump_workspace(OPS_WS)
+  blab_must(!core.can_read_station_key(pcs_address(3), "chats:" + pcs_address(3)), "st3 unreadable")
+  blab_must(core.can_read_station_key(pcs_address(4), "chats:" + pcs_address(4)), "st4 readable")
+
+  // Direct stage check: unreadable prefix does not advance stage.
+  let metas = core.choose_station_metas(OPS_WS)
+  pbp_cold(core)
+  let stage = [0]
+  let un_ov = core.choose_borrow_overview_lazy(here, metas, pcs_address(3), stage, None)
+  blab_must(un_ov is base_codec::Json::Null && stage[0] == 0, "unreadable prefix leaves stage at 0")
+
+  // Full lazy panel scan: st2 negative-cached, st4 hits and exits early, st5..st10 stay cold, 0 batches.
+  core.choose.other_stations.clear()
+  pbp_cold(core)
+  let from = dbs.ran.length()
+  let panel = cf_panel(core, here)
+  let to = dbs.ran.length()
+  blab_must(present::cj_in(panel, "otherStations"), "first readable lender yielded borrowable model")
+  blab_must(pbp_asked(dbs, from, to, BLAB_BATCH_PARTS, has=BLAB_BATCH_GROUP) == 0, "early exit performs 0 profiled batches")
+  blab_must(core.overview_cache.borrow_overviews.contains(pcs_address(2)), "non-sharing st2 negative-cached")
+  blab_must(!core.overview_cache.borrow_overviews.contains(pcs_address(3)) && !core.overview_cache.profiled_overviews.contains(pcs_address(3)), "unreadable st3 untouched")
+  blab_must(core.overview_cache.borrow_overviews.contains(pcs_address(4)), "first readable lender st4 cached")
+  for i in 5..<(n + 1) {
+    let a = pcs_address(i)
+    blab_must(!core.overview_cache.profiled_overviews.contains(a) && !core.overview_cache.borrow_overviews.contains(a), "later lender " + i.to_string() + " never read")
+  }
+  blab_close(core, dbs)
+}
+
+test "borrow_lazy_adaptive_batch: unprojected non-sharing prefix does not spend first sharing slot" {
+  let n = 10
+  let (core, dbs) = pool_open(n)
+  let here = pcs_address(1)
+  ce_send(core, here, "overview", blab_overview(["claude-opus-5-5"], true, "h"))
+  // st2: non-sharing station whose `profiled` projection is NULL so `preload_borrow_lazy` leaves it cold.
+  ce_send(core, pcs_address(2), "overview", blab_overview(["model-noshare"], false, "n"))
+  mbb_run(core.db, "UPDATE station_part_profiles SET profiled = NULL WHERE address = '" + pcs_address(2) + "'")
+  // st3: sharing but unreadable (must not trigger preload or advance stage).
+  ce_send(core, pcs_address(3), "overview", blab_overview(["model-unreadable"], true, "u"))
+  // st4: first readable sharing lender with a borrowable model (early exit).
+  ce_send(core, pcs_address(4), "overview", blab_overview(["model-first-hit"], true, "f"))
+  // st5..st10: cold sharing lenders (must stay unread).
+  for i in 5..<(n + 1) {
+    ce_send(core, pcs_address(i), "overview", blab_overview(["model-later-" + i.to_string()], true, "l" + i.to_string()))
+  }
+  let preconfirm : Array[String] = ["workspace:" + OPS_WS, "stations:" + OPS_WS, "chats:" + here]
+  for i in 2..<(n + 1) {
+    if i != 3 { preconfirm.push("chats:" + pcs_address(i)) }
+  }
+  let next_gen = core.auth.workspace_auth_gen(OPS_WS).to_int64() + 1L
+  let _ = core.membership.install_pending_auth_confirm(OPS_WS, next_gen, 2L, preconfirm_keys=preconfirm)
+  core.auth.bump_workspace(OPS_WS)
+
+  let metas = core.choose_station_metas(OPS_WS)
+  let ov1 = core.choose_model_overview_or_null(here)
+  let own = core.choose_station_options(here, ov1)
+  pbp_cold(core)
+  let stage = [0]
+  // st2 is non-sharing and unprojected: stage stays 1 (not 2).
+  let s2_ov = core.choose_borrow_overview_lazy(here, metas, pcs_address(2), stage, None)
+  blab_must(present::cj_false(s2_ov, "sharing"), "st2 resolved non-sharing")
+  blab_must(stage[0] == 1, "unprojected non-sharing st2 must leave stage at 1, got " + stage[0].to_string())
+  // st3 is unreadable: stage stays 1.
+  let s3_ov = core.choose_borrow_overview_lazy(here, metas, pcs_address(3), stage, None)
+  blab_must(s3_ov is base_codec::Json::Null && stage[0] == 1, "unreadable st3 leaves stage at 1")
+  // Full lazy search over cold state: st2 keeps stage at 1, st4 advances stage to 2 and exits early with 0 batches.
+  pbp_cold(core)
+  let scan_stage = [0]
+  let from = dbs.ran.length()
+  let found = present::has_borrowable_options_lazy(metas, here, ov1, own, None, fn(st : String) -> base_codec::Json {
+    core.choose_borrow_overview_lazy(here, metas, st, scan_stage, None)
+  })
+  let to = dbs.ran.length()
+  blab_must(found, "st4 provides borrowable model")
+  blab_must(scan_stage[0] == 2, "expected stage == 2 at first sharing lender early exit, got " + scan_stage[0].to_string())
+  blab_must(pbp_asked(dbs, from, to, BLAB_BATCH_PARTS, has=BLAB_BATCH_GROUP) == 0, "expected 0 profiled batches")
+  for i in 5..<(n + 1) {
+    let a = pcs_address(i)
+    blab_must(!core.overview_cache.profiled_overviews.contains(a) && !core.overview_cache.borrow_overviews.contains(a), "later lender " + i.to_string() + " never read")
+  }
+  blab_close(core, dbs)
+}
+
+test "borrow_lazy_adaptive_batch: non-candidate stations excluded and joined here runs zero SQL" {
+  let (core, dbs) = pool_open(6)
+  for i in 1..<7 {
+    ce_send(core, pcs_address(i), "overview", blab_overview(["claude-opus-5-5"], false, "c" + i.to_string()))
+  }
+  let here = pcs_address(1)
+  let offline = pcs_address(2)
+  let joined = pcs_address(3)
+  let diff_prot = pcs_address(4)
+  let ok1 = pcs_address(5)
+  let ok2 = pcs_address(6)
+  let metas : Array[present::ChooseStation] = [
+    blab_meta(here, "st1", true, false, false),
+    blab_meta(offline, "st2", false, false, false),
+    blab_meta(joined, "st3", true, true, false),
+    blab_meta(diff_prot, "st4", true, false, true),
+    blab_meta(ok1, "st5", true, false, false),
+    blab_meta(ok2, "st6", true, false, false),
+  ]
+  pbp_cold(core)
+  let from = dbs.ran.length()
+  core.preload_borrow_lazy(here, metas)
+  let to = dbs.ran.length()
+  for bad in [offline, joined, diff_prot] {
+    blab_must(!blab_params_contain(dbs, from, to, MBB_FITS, "", bad), "excluded station not in batch station_fit: " + bad)
+    blab_must(!blab_params_contain(dbs, from, to, MBB_FIT, "", bad), "excluded station not in point station_fit: " + bad)
+    blab_must(!blab_params_contain(dbs, from, to, BLAB_NOSHARE_SQL, BLAB_NOSHARE_HAS, bad), "excluded station not in cold_slim_noshare_sql: " + bad)
+    blab_must(!core.overview_cache.borrow_overviews.contains(bad), "excluded station not cached: " + bad)
+  }
+  blab_must(core.overview_cache.borrow_overviews.contains(ok1) && core.overview_cache.borrow_overviews.contains(ok2), "valid non-sharing lenders cached")
+
+  // `here.joined == true` runs 0 SQL for both preload helpers.
+  let joined_here : Array[present::ChooseStation] = [
+    blab_meta(here, "st1", true, true, false),
+    blab_meta(ok1, "st5", true, false, false),
+    blab_meta(ok2, "st6", true, false, false),
+  ]
+  pbp_cold(core)
+  let j_from = dbs.ran.length()
+  core.preload_borrow_lazy(here, joined_here)
+  core.preload_borrow_overviews(here, joined_here)
+  blab_must(dbs.ran.length() == j_from, "here.joined == true must execute 0 SQL, ran " + (dbs.ran.length() - j_from).to_string())
+  blab_close(core, dbs)
+}
+
+test "borrow_lazy_adaptive_batch: read-only, edits, transient SQL error, and choose_with_workspace" {
+  let n = 8
+  let (core, dbs) = pool_open(n)
+  let here = pcs_address(1)
+  for i in 1..<(n + 1) {
+    ce_send(core, pcs_address(i), "overview", blab_overview(["claude-opus-5-5"], i != 8, "m" + i.to_string()))
+  }
+  let metas = core.choose_station_metas(OPS_WS)
+  core.choose.other_stations.clear()
+
+  // 1) Read-only DB: writes no cache and matches writable output byte-for-byte.
+  pbp_cold(core)
+  let ref_panel = blab_lazy_panel(core, here)
+  pbp_cold(core)
+  core.db.set_read_only(true)
+  let ro_panel = blab_lazy_panel(core, here)
+  core.db.set_read_only(false)
+  blab_must(ro_panel == ref_panel, "read-only output matches writable output")
+  blab_must(core.overview_cache.borrow_overviews.length() == 0 && core.overview_cache.profiled_overviews.length() == 0 && core.overview_cache.fit_readable.length() == 0, "read-only does not populate caches")
+
+  // 2) Non-empty `profile_models.edits` with cold non-sharing st8: bypasses `preload_borrow_lazy` (0 noshare SQL), applies overlay, does not pollute `borrow_overviews`.
+  pbp_cold(core)
+  core.profile_models.edits.set(pm_key(pcs_address(2), "m20"), [dk_parse("{\"addModels\":[\"custom-overlay-model\"]}")])
+  let ed_from = dbs.ran.length()
+  core.preload_borrow_lazy(here, metas)
+  let ed_to = dbs.ran.length()
+  blab_must(core.overview_cache.borrow_overviews.length() == 0, "edits bypass preload_borrow_lazy")
+  blab_must(pbp_asked(dbs, ed_from, ed_to, BLAB_NOSHARE_SQL, has=BLAB_NOSHARE_HAS) == 0, "edits run 0 noshare SQL")
+  let stage_ed = [0]
+  let ed_map : Map[String, Bool] = Map::new()
+  ed_map.set(pcs_address(2), true)
+  let ed_ov = core.choose_borrow_overview_lazy(here, metas, pcs_address(2), stage_ed, Some(ed_map))
+  blab_must(base_codec::json_stringify(ed_ov).contains("custom-overlay-model"), "edit overlay applied")
+  blab_must(!core.overview_cache.borrow_overviews.contains(pcs_address(2)), "edited station not cached in borrow_overviews")
+  core.profile_models.edits.clear()
+
+  // 3) Transient SQL faults with `fit` pre-warmed so faults truly hit `cold_slim_noshare_sql` (stage 0) and `station_part_profiled_batch` (stage 2).
+  pbp_cold(core)
+  blab_warm_fits(core, n)
+  let stage_err = [0]
+  let noshare_tries = [0]
+  let failed_ov = core.db.with_read_trace(fn(q : String) -> Unit {
+    if q.starts_with(BLAB_NOSHARE_SQL) && q.contains(BLAB_NOSHARE_HAS) {
+      noshare_tries[0] += 1
+      dbs.refuse.set("sql.all", "transient noshare fault")
+    } else if q.starts_with(MBB_PROFILED) {
+      dbs.refuse.set("sql.all", "transient profiled fault")
+    }
+  }, fn() -> base_codec::Json {
+    core.choose_borrow_overview_lazy(here, metas, pcs_address(2), stage_err, None)
+  })
+  dbs.refuse.remove("sql.all")
+  blab_must(noshare_tries[0] >= 1, "expected noshare SQL attempt >= 1, got " + noshare_tries[0].to_string())
+  blab_must(stage_err[0] == 1, "stage 0 fault advances stage to 1 without spending first sharing slot, got " + stage_err[0].to_string())
+  blab_must(failed_ov is base_codec::Json::Null, "noshare + profiled SQL failure returns Null")
+  blab_must(!core.overview_cache.borrow_overviews.contains(pcs_address(2)) && !core.overview_cache.profiled_overviews.contains(pcs_address(2)), "stage 0 SQL failure does not cache Null")
+  let recovered_ov = core.choose_borrow_overview_lazy(here, metas, pcs_address(2), [0], None)
+  blab_must(present::cj_true(recovered_ov, "sharing"), "stage 0 recovers after transient SQL error")
+
+  pbp_cold(core)
+  blab_warm_fits(core, n)
+  let stage_err3 = [2]
+  let batch_tries = [0]
+  let failed_ov3 = core.db.with_read_trace(fn(q : String) -> Unit {
+    if q.starts_with(BLAB_BATCH_PARTS) && q.contains(BLAB_BATCH_GROUP) {
+      batch_tries[0] += 1
+      dbs.refuse.set("sql.all", "transient batch fault")
+    } else if q.starts_with(MBB_PROFILED) {
+      dbs.refuse.set("sql.all", "transient profiled fault")
+    }
+  }, fn() -> base_codec::Json {
+    core.choose_borrow_overview_lazy(here, metas, pcs_address(3), stage_err3, None)
+  })
+  dbs.refuse.remove("sql.all")
+  blab_must(batch_tries[0] >= 1, "expected profiled batch SQL attempt >= 1, got " + batch_tries[0].to_string())
+  blab_must(stage_err3[0] == 3, "stage 2 fault advances stage to 3, got " + stage_err3[0].to_string())
+  blab_must(failed_ov3 is base_codec::Json::Null && !core.overview_cache.borrow_overviews.contains(pcs_address(3)) && !core.overview_cache.profiled_overviews.contains(pcs_address(3)), "stage 2->3 SQL failure does not cache Null")
+  let rec_from = dbs.ran.length()
+  let recovered_ov3 = core.choose_borrow_overview_lazy(here, metas, pcs_address(3), [2], None)
+  let rec_to = dbs.ran.length()
+  blab_must(present::cj_true(recovered_ov3, "sharing"), "stage 3 recovers after transient SQL error")
+  blab_must(pbp_asked(dbs, rec_from, rec_to, BLAB_BATCH_PARTS, has=BLAB_BATCH_GROUP) == 1, "stage 3 recovery executes profiled batch")
+
+  // 4) `choose_with_workspace` on 7 cold sharing lenders batches once and matches unpreloaded byte-for-byte.
+  for i in 2..<(n + 1) {
+    ce_send(core, pcs_address(i), "overview", blab_overview(["distinct-model-" + i.to_string()], true, "w" + i.to_string()))
+  }
+  let ov1 = core.choose_model_overview_or_null(here)
+  let own = core.choose_station_options(here, ov1)
+  pbp_cold(core)
+  let ref_more = present::borrowable_options(
+    metas,
+    here,
+    own,
+    None,
+    core.choose_now(),
+    core.lang,
+    make_lent=Some(fn(st : String, ov : base_codec::Json, p : base_codec::Json, fr : Array[String]) -> Array[base_codec::Json] {
+      core.choose_lent_models(st, ov, p, fr, sort=false)
+    }),
+    overview_of=Some(fn(st : String) -> base_codec::Json { core.choose_borrow_overview_for_with(here, ov1, st, None) }),
+    station_prep=Some(fn(s : present::ChooseStation, ov : base_codec::Json) -> present::BorrowStationPrep { core.choose_borrow_station_prep_with(s, ov, None) }),
+  )
+  let ref_all = present::sourced_options(own, ov1, metas, core.lang).copy()
+  for m in ref_more { ref_all.push(m) }
+  let expected_ws = base_codec::json_stringify(base_codec::json_arr(ref_all))
+
+  pbp_cold(core)
+  let ws_from = dbs.ran.length()
+  let got_ws = core.choose_with_workspace(here, own, None)
+  let ws_to = dbs.ran.length()
+  blab_must(base_codec::json_stringify(base_codec::json_arr(got_ws)) == expected_ws, "choose_with_workspace matches unpreloaded byte-for-byte")
+  blab_must(pbp_asked(dbs, ws_from, ws_to, BLAB_BATCH_PARTS, has=BLAB_BATCH_GROUP) == 1, "choose_with_workspace runs 1 profiled batch")
+  blab_must(pcs_asked(dbs, ws_from, ws_to, MBB_PROFILED) == 0, "choose_with_workspace performs 0 lender point reads")
+  blab_close(core, dbs)
+}

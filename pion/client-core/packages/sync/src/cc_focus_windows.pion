@@ -140,16 +140,13 @@ pub fn ClientCore::chat_topic_matches_focus_targets(
   }
   let raw_st = topic_text(t, "station")
   let tst = if raw_st.length() > 0 { raw_st } else { self.station }
-  let t_th = match t.param("thread") {
-    Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
-    _ => None
+  let t_th = match t.param_num("thread") {
+    Some(n) => Some(n.to_int())
+    None => None
   }
-  let t_sess = match t.param("session") {
-    Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s)
-    _ => match t.param("key") {
-      Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s)
-      _ => None
-    }
+  let t_sess = match t.param_nonempty_str("session") {
+    Some(s) => Some(s)
+    None => t.param_nonempty_str("key")
   }
   let eff_tst = match t_sess {
     Some(s) if s.starts_with("new:") => match self.resolve_pending_station(tst, s) { Some(x) => x; None => return false }
@@ -242,9 +239,9 @@ pub fn ClientCore::reuse_focus_view(
   value.thread_moved == Some(true) { return false }
   let session = topic_text(topic, "session")
   if session == "" {
-    match topic.param("thread") {
-      Some(base_codec::Json::Num(n, _)) if n.to_int() == th => ()
-      _ => return false
+    match topic.param_num("thread") {
+      Some(n) => if n.to_int() != th { return false }
+      None => return false
     }
   } else {
     match topic.param("thread") {
@@ -720,9 +717,9 @@ pub fn ClientCore::apply_focus_view(
   value.thread_moved == Some(true) { return FocusViewStep::Rebuild }
   let session = topic_text(topic, "session")
   if session == "" {
-    match topic.param("thread") {
-      Some(base_codec::Json::Num(n, _)) if n.to_int() == th => ()
-      _ => return FocusViewStep::Rebuild
+    match topic.param_num("thread") {
+      Some(n) => if n.to_int() != th { return FocusViewStep::Rebuild }
+      None => return FocusViewStep::Rebuild
     }
   } else {
     match topic.param("thread") {

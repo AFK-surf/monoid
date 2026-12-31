@@ -124,7 +124,7 @@ fn RemoteCtx::sync_have_k(
   sync_id : String,
   blobs_req : base_codec::Json,
   check_active_k : ((effect::Exit[Unit]) -> Unit) -> Unit,
-  k : (effect::Exit[base_codec::Json]) -> Unit,
+  async k : (effect::Exit[base_codec::Json]) -> Unit,
 ) -> Unit {
   let req_items = match blobs_req {
     base_codec::Json::Arr(a) => a

@@ -1563,7 +1563,7 @@ fn preset_fields(v : view::View, src : sfbase::Source, scope_ : String, address 
           ""
         }
       }, fn(slot) {
-        let selected_name = fn(p : String) { settings::text(sfbase::folder_record(src, scope_, p), "name") }
+        let selected_name = fn(p : String) { match sfbase::folder_record(src, scope_, p) { Some(f) => f.name.unwrap_or(""); None => "" } }
         let has_proj = fn() {
           match e.folder.get() {
             Some(p) if p != "" => selected_name(p) != ""
@@ -2498,6 +2498,7 @@ fn preset_model_of(v : Option[codec::Json]) -> Option[core_bus::TypedPresetModel
     effort: settings::opt_text(v, "effort"),
     fast: flag("fast"),
     tui: flag("tui"),
+    agy_file_input: flag("agyFileInput"),
     speed: settings::opt_text(v, "speed"),
     context: Some(preset_context_num(v)),
     profile: settings::opt_text(v, "profile"),
@@ -2512,7 +2513,7 @@ fn preset_model_params(m : core_bus::TypedPresetModel, accounts : Bool) -> colle
   for x in [("runtime", m.runtime), ("effort", m.effort), ("speed", m.speed), ("profile", if accounts { m.profile } else { Option::None })] {
     if x.1 is Some(said) && said != "" { out.set(x.0, codec::Json::String(said)) }
   }
-  for x in [("fast", m.fast), ("tui", m.tui)] {
+  for x in [("fast", m.fast), ("tui", m.tui), ("agyFileInput", m.agy_file_input)] {
     if x.1 is Some(on) { out.set(x.0, if on { codec::Json::True } else { codec::Json::False }) }
   }
   if m.context is Some(n) && n > 0 { out.set("context", codec::Json::Number(n.to_double(), Option::None)) }

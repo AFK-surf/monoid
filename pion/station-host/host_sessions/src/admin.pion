@@ -107,6 +107,7 @@ struct OpenLocalOptions {
   fast : Option[Bool]
   context : Option[Int64]
   tui : Bool
+  agy_file_input : Option[Bool]
   preset_id : String
   preset_name : String
   preset_to_write : Option[base_codec::Json]
@@ -319,6 +320,18 @@ fn parse_open_local_options(
     }
   }
   let tui = mode == "claude" && prop(asked, "tui") is Bool(true)
+  let agy_file_input : Option[Bool] = if mode == "agy" {
+    match prop(asked, "agyFileInput") {
+      Bool(b) => Some(b)
+      _ => if bound_preset_model is Obj(_) {
+        match prop(bound_preset_model, "agyFileInput") { Bool(b) => Some(b); _ => None }
+      } else {
+        None
+      }
+    }
+  } else {
+    None
+  }
   let effective_preset_id = if preset_id != "" { preset_id } else { field(raw_preset_copy, "id").trim() }
   let preset_name = match raw_preset { Some(p) => field(p, "name").trim(); None => "" }
   let bound_accounts = if bound_preset_model is Obj(_) && (mode == "mar" || field(bound_preset_model, "runtime").trim() == "") {
@@ -327,7 +340,7 @@ fn parse_open_local_options(
     []
   }
   let stations = session_stations_asked(asked, raw_preset)
-  Ok(OpenLocalOptions::{ speed, fast, context, tui, preset_id: effective_preset_id, preset_name, preset_to_write, bound_accounts, stations })
+  Ok(OpenLocalOptions::{ speed, fast, context, tui, agy_file_input, preset_id: effective_preset_id, preset_name, preset_to_write, bound_accounts, stations })
 }
 
 fn apply_open_local_options(
@@ -350,12 +363,17 @@ fn apply_open_local_options(
     Some(n) => base_codec::json_int64(n)
     None => base_codec::json_null()
   }
-  let _ = t.run("UPDATE sessions SET speed=?2, fast=?3, context=?4, tui=?5 WHERE key=?1", [
+  let agy_file_val = match opts.agy_file_input {
+    Some(b) => base_codec::json_int(if b { 1 } else { 0 })
+    None => base_codec::json_null()
+  }
+  let _ = t.run("UPDATE sessions SET speed=?2, fast=?3, context=?4, tui=?5, agy_file_input=?6 WHERE key=?1", [
     base_codec::json_str(key),
     nullable_text(opts.speed),
     fast_val,
     context_val,
     base_codec::json_int(if opts.tui { 1 } else { 0 }),
+    agy_file_val,
   ])?
   session_stations_write_in_tx(t, key, opts.stations)?
   let sub_clean = creator_sub.trim()

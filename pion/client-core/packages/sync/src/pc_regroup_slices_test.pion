@@ -478,6 +478,7 @@ fn prs_window_topic(rows : Int) -> protocol::Topic {
 fn prs_ev_value(ev : Option[protocol::CoreEvent], what : String) -> base_codec::Json {
   match ev {
     Some(protocol::CoreEvent::Value(_, v, _)) => v
+    Some(protocol::CoreEvent::View(_, v)) => cst_parse(core_bus::view_text(v).1)
     _ => panic("pc regroup slices: expected Value for " + what)
   }
 }
@@ -541,6 +542,7 @@ test "pc regroup slices: 17-profile single-station increment finishes in one fre
 fn prs_event_id(ev : protocol::CoreEvent) -> Int64 {
   match ev {
     protocol::CoreEvent::Value(id, _, _) => id
+    protocol::CoreEvent::View(id, _) => id
     protocol::CoreEvent::Delta(id, _, _, _) => id
     protocol::CoreEvent::Waiting(id) => id
     protocol::CoreEvent::Err(id, _) => id
@@ -583,6 +585,7 @@ test "pc regroup slices: 200-profile increment (>128) holds subscriptions and ba
         protocol::CoreEvent::Value(201L, v, _) => pushed_win.push(v)
         protocol::CoreEvent::Value(202L, v, _) => pushed_detail.push(v)
         protocol::CoreEvent::Value(203L, v, _) => pushed_places.push(v)
+        protocol::CoreEvent::View(203L, v) => pushed_places.push(cst_parse(core_bus::view_text(v).1))
         _ => ()
       }
       true
@@ -707,16 +710,25 @@ test "pc regroup slices: exact thresholds (whole 16 vs 17, incremental 128 vs 12
     core.stop()
   }
 
-  // Incremental boundary: 128 plain finishes in 1 turn; 129 plain defers to PcRegroupLeft with PC_VIEW_PART.
+  // Incremental boundary: 128 plain places all rows in turn 1 (1 new key holding 128 members defers under PC_REGROUP_ROWS);
+  // 129 plain defers plain placement itself to PcRegroupLeft with PC_VIEW_PART.
   for count in [128, 129] {
     let rt = effect::Runtime::new()
     let (core, _) = pcs_open(rt, 2)
     prs_write(core, 1, prs_same_email_overview(count, "inc", "inc@example.com"))
     core.pc_settle(OPS_WS)
     let (st, part) = core.pc_standing_part(OPS_WS, prs_roster(core))
+    let placed_inc = pcs_int(core, "SELECT count(*) FROM pc_account_member WHERE pid LIKE 'inc-%'")
     if count == 128 {
-      pcs_must(!core.pc.regroup_left.contains(OPS_WS) && !part && st == "fresh", "inc 128: finishes in 1 turn")
+      pcs_must(placed_inc == 128, "inc 128: all 128 plain placed in turn 1, got " + placed_inc.to_string())
+      let cursor_ok = match core.pc.regroup_left.get(OPS_WS) { Some(l) => l.keys.length() == 3 && l.keys_at == 2; None => false }
+      pcs_must(cursor_ok && part && st == "stale", "inc 128: 2 old keys counted, 128-member new key deferred with PC_VIEW_PART")
+      core.pc_settle(OPS_WS)
+      let (st2, part2) = core.pc_standing_part(OPS_WS, prs_roster(core))
+      pcs_must(!core.pc.regroup_left.contains(OPS_WS) && !part2 && st2 == "fresh", "inc 128: single follow-up turn clears left and becomes fresh")
+      pcs_must(pcs_int(core, "SELECT count(*) FROM pc_account WHERE members = 128") == 1, "inc 128: new account has 128 members")
     } else {
+      pcs_must(placed_inc == 0, "inc 129: plain placement deferred in turn 1, got " + placed_inc.to_string())
       pcs_must(core.pc.regroup_left.contains(OPS_WS) && part && st == "stale", "inc 129: deferred with PC_VIEW_PART")
       let _ = prs_turns(core, rt)
       let (st2, part2) = core.pc_standing_part(OPS_WS, prs_roster(core))
@@ -743,5 +755,183 @@ test "pc regroup slices: exact thresholds (whole 16 vs 17, incremental 128 vs 12
   pcs_must(!core.pc.regroup_left.contains(OPS_WS) && prs_view_sig(core) == prs_roster(core).sig, "unlisted 20: done() wrote roster.sig with zero keys")
   pcs_must(core.pc_standing(OPS_WS, prs_roster(core)) == "fresh" && pcs_int(core, "SELECT count(*) FROM pc_account") == 0, "unlisted 20: fresh with 0 accounts")
   prs_same_as_whole_with_ranks(core, rt, "unlisted 20 zero-key")
+  core.stop()
+}
+
+test "pc regroup slices: PC_REGROUP_ROWS bounds wide share/key turns and advances >80-member account" {
+  // 25 stations, 10 shares each copied on 20 stations -> share_est=25 (<=3 shares/turn), key weight=20 (<=4 keys/turn).
+  let rt = effect::Runtime::new()
+  let (core, _, _) = prs_open_unsettled(rt, 25, fn(i : Int) -> String {
+    let ps : Array[base_codec::Json] = [pcs_own(i)]
+    if i <= 20 {
+      for j in 0..<10 {
+        let id = "wb-" + j.to_string()
+        let share = base_codec::json_obj([("id", base_codec::json_str(id)), ("role", base_codec::json_str(if i == 1 { "host" } else { "user" })), ("host", base_codec::json_str("st1"))])
+        ps.push(j_set_field(pcs_sub(id, "WB " + j.to_string(), id + "@example.com", true), "share", share))
+      }
+    }
+    pcs_overview(ps, 0)
+  })
+  let _ = prs_turns(core, rt)
+  core.note_station_link(pcs_address(1), ConnectionState::Disconnected("gone"))
+  let mut max_counted = 0
+  let mut max_placed = 0
+  let mut max_combined = 0
+  let mut share_turns = 0
+  let mut turns = 0
+  while turns < 40 && (pcs_int(core, "SELECT count(*) FROM pc_dirty") > 0 || core.pc.regroup_left.contains(OPS_WS)) {
+    let c0 = core.pc.counted
+    let at_sh = match core.pc.regroup_left.get(OPS_WS) { Some(l) => l.shares_at; None => 0 }
+    core.pc_settle(OPS_WS)
+    if turns == 0 {
+      let first_sh = match core.pc.regroup_left.get(OPS_WS) { Some(l) => l.shares_at; None => -1 }
+      pcs_must(first_sh == 0, "turn 1 defers share placement (shares_at == 0), got " + first_sh.to_string())
+    }
+    let dc = core.pc.counted - c0
+    if dc > max_counted { max_counted = dc }
+    let now_sh = match core.pc.regroup_left.get(OPS_WS) { Some(l) => l.shares_at; None => 10 }
+    let d_sh = now_sh - at_sh
+    let placed = if d_sh > 0 && now_sh <= 10 {
+      share_turns += 1
+      d_sh * 20
+    } else { 0 }
+    if placed > max_placed { max_placed = placed }
+    let combined = placed + dc * 20
+    if combined > max_combined { max_combined = combined }
+    turns += 1
+  }
+  pcs_must(share_turns >= 4, "wide shares split across >=4 turns under PC_REGROUP_ROWS, got " + share_turns.to_string())
+  pcs_must(max_placed <= 80, "placed share rows/turn <= 80, got " + max_placed.to_string())
+  pcs_must(max_counted <= 4, "counted wide keys/turn <= 4, got " + max_counted.to_string())
+  pcs_must(max_combined <= PC_REGROUP_ROWS, "combined share+key rows/turn <= 80, got " + max_combined.to_string())
+  pcs_must(!core.pc.regroup_left.contains(OPS_WS) && core.pc_standing(OPS_WS, prs_roster(core)) == "fresh", "wide shares fresh")
+  prs_same_as_whole_with_ranks(core, rt, "wide 25-station row budget")
+  core.stop()
+
+  // Single account with > PC_REGROUP_ROWS (85) members still makes forward progress (counted once) and converges fresh.
+  let rt2 = effect::Runtime::new()
+  let (core2, _, _) = prs_open_unsettled(rt2, 1, fn(_i : Int) -> String { prs_same_email_overview(85, "big", "big@example.com") })
+  let c2 = core2.pc.counted
+  let (_, big_most) = prs_turns(core2, rt2)
+  pcs_must(core2.pc.counted - c2 == 1 && big_most == 1 && !core2.pc.regroup_left.contains(OPS_WS) && core2.pc_standing(OPS_WS, prs_roster(core2)) == "fresh", "85-member account converged in 1 count")
+  pcs_must(pcs_int(core2, "SELECT count(*) FROM pc_account_member") == 85, "85 members kept")
+  prs_same_as_whole_with_ranks(core2, rt2, "85-member single account")
+  core2.stop()
+}
+
+test "pc regroup slices: P1-1 revoke + disconnect/reconnect uses materialized head online snapshot" {
+  let rt = effect::Runtime::new()
+  let (core, _, _) = prs_open_unsettled(rt, 30, fn(i : Int) -> String {
+    if i <= 2 { prs_overview(i, 3, 1) } else { pcs_overview([pcs_own(i)], 0) }
+  })
+  let _ = prs_turns(core, rt)
+  let _ = core.db.flush_soon()
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_account_member WHERE pid LIKE 'team-%'") == 6, "init: 6 team members")
+  prs_write(core, 1, pcs_overview([pcs_own(1)], 0))
+  core.pc_settle(OPS_WS)
+  pcs_must(core.pc.regroup_left.contains(OPS_WS), "turn 1: 3 shares deferred in PART")
+  core.note_station_link(pcs_address(1), ConnectionState::Disconnected("gone"))
+  core.pc_settle(OPS_WS)
+  core.note_station_link(pcs_address(1), ConnectionState::Connected)
+  let _ = prs_turns(core, rt)
+  let left = pcs_int(core, "SELECT count(*) FROM pc_account_member WHERE pid LIKE 'team-%'")
+  pcs_must(left == 0, "after revoke+disconnect+reconnect: 0 team members, got " + left.to_string())
+  prs_same_as_whole_with_ranks(core, rt, "p1-1 revoke+flap")
+  core.stop()
+}
+
+test "pc regroup slices: P1-2 single-station edit of 16 wide 30-station accounts caps keys by pc_account.members" {
+  let ov_of = fn(rev : Int) -> String {
+    let ps : Array[base_codec::Json] = []
+    for j in 0..<16 {
+      let p = pcs_sub("ep-" + j.to_string(), "EP " + j.to_string() + " r" + rev.to_string(), "ep-" + j.to_string() + "@example.com", true)
+      ps.push(j_set_field(p, "quota", base_codec::json_obj([("used", base_codec::json_int(rev)), ("limit", base_codec::json_int(100))])))
+    }
+    pcs_overview(ps, 0)
+  }
+  let rt = effect::Runtime::new()
+  let (core, _, _) = prs_open_unsettled(rt, 30, fn(_i : Int) -> String { ov_of(0) })
+  let _ = prs_turns(core, rt)
+  let _ = core.db.flush_soon()
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_account WHERE members = 30") == 16, "init: 16 accounts of 30 members")
+  prs_write(core, 1, ov_of(1))
+  let mut turns = 0
+  let mut max_dc = 0
+  while turns < 20 && (pcs_int(core, "SELECT count(*) FROM pc_dirty") > 0 || core.pc.regroup_left.contains(OPS_WS)) {
+    let c0 = core.pc.counted
+    core.pc_settle(OPS_WS)
+    let dc = core.pc.counted - c0
+    if dc > max_dc { max_dc = dc }
+    turns += 1
+  }
+  pcs_must(max_dc <= 2, "single-station edit of 16x30 accounts caps <=2 keys/turn (60 rows), got " + max_dc.to_string())
+  pcs_must(turns >= 8 && !core.pc.regroup_left.contains(OPS_WS) && core.pc_standing(OPS_WS, prs_roster(core)) == "fresh", "converged fresh in >=8 turns, got " + turns.to_string())
+  prs_same_as_whole_with_ranks(core, rt, "p1-2 single-station 16x30 edit")
+  core.stop()
+}
+
+test "pc regroup slices: 6th station adding 16 accounts budgets by net delta (5+1=6 -> 13 then 3)" {
+  let rt = effect::Runtime::new()
+  let (core, _, _) = prs_open_unsettled(rt, 6, fn(i : Int) -> String {
+    pss_overview(if i <= 5 { 16 } else { 0 }, 0, 1, 0)
+  })
+  let _ = prs_turns(core, rt)
+  let _ = core.db.flush_soon()
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_account WHERE members = 5") == 16, "init: 16 accounts of 5 members")
+  prs_write(core, 6, pss_overview(16, 0, 1, 0))
+  core.pc_settle(OPS_WS)
+  let first_at = match core.pc.regroup_left.get(OPS_WS) {
+    Some(l) => l.keys_at
+    None => -1
+  }
+  pcs_must(first_at == 13, "6th station add 16 (5+1=6/key): turn 1 counts 13 keys (78 rows), got " + first_at.to_string())
+  core.pc_settle(OPS_WS)
+  pcs_must(!core.pc.regroup_left.contains(OPS_WS) && core.pc_standing(OPS_WS, prs_roster(core)) == "fresh", "turn 2 clears remaining 3 keys")
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_account WHERE members = 6") == 16, "all 16 accounts have 6 members")
+  prs_same_as_whole_with_ranks(core, rt, "6th station add 16 net delta")
+  core.stop()
+}
+
+test "pc regroup slices: cross-key share move budgets old key by un-dropped pc_account_rank rows" {
+  let mk_share = fn(i : Int, j : Int, email : String) -> base_codec::Json {
+    let id = "mv-" + j.to_string()
+    let share = base_codec::json_obj([("id", base_codec::json_str(id)), ("role", base_codec::json_str(if i == 1 { "host" } else { "user" })), ("host", base_codec::json_str("st1"))])
+    j_set_field(pcs_sub(id, "MV " + j.to_string(), email, true), "share", share)
+  }
+  let rt = effect::Runtime::new()
+  let (core, _, _) = prs_open_unsettled(rt, 30, fn(i : Int) -> String {
+    let ps : Array[base_codec::Json] = []
+    for j in 0..<16 { ps.push(mk_share(i, j, "a-" + j.to_string() + "@example.com")) }
+    pcs_overview(ps, 0)
+  })
+  let _ = prs_turns(core, rt)
+  let _ = core.db.flush_soon()
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_account WHERE members = 30") == 16, "init: 16 accounts of 30 members")
+  // Host moves all 16 shares from A0..A15 to B0..B15 and adds 16 new plain profiles on A0..A15.
+  let next_ps : Array[base_codec::Json] = []
+  for j in 0..<16 { next_ps.push(mk_share(1, j, "b-" + j.to_string() + "@example.com")) }
+  for j in 0..<16 { next_ps.push(pcs_sub("pa-" + j.to_string(), "PA " + j.to_string(), "a-" + j.to_string() + "@example.com", true)) }
+  prs_write(core, 1, pcs_overview(next_ps, 0))
+  let mut checked_last_share = false
+  let mut max_dc_after = 0
+  let mut turns = 0
+  while turns < 40 && (pcs_int(core, "SELECT count(*) FROM pc_dirty") > 0 || core.pc.regroup_left.contains(OPS_WS)) {
+    let c0 = core.pc.counted
+    let sh0 = match core.pc.regroup_left.get(OPS_WS) { Some(l) => l.shares_at; None => 0 }
+    core.pc_settle(OPS_WS)
+    let dc = core.pc.counted - c0
+    let (sh1, k1) = match core.pc.regroup_left.get(OPS_WS) { Some(l) => (l.shares_at, l.keys_at); None => (16, 0) }
+    if sh0 < 16 && sh1 == 16 {
+      checked_last_share = true
+      pcs_must(core.pc.regroup_left.contains(OPS_WS) && k1 == 0 && dc == 0, "last share turn must not pack old A keys (un-dropped ranks=30): keys_at=" + k1.to_string() + " dc=" + dc.to_string())
+    } else if checked_last_share {
+      if dc > max_dc_after { max_dc_after = dc }
+    }
+    turns += 1
+  }
+  pcs_must(checked_last_share, "observed last share turn")
+  pcs_must(max_dc_after <= 2, "after share move, each turn counts <=2 keys (<=60 old ranks), got " + max_dc_after.to_string())
+  pcs_must(!core.pc.regroup_left.contains(OPS_WS) && core.pc_standing(OPS_WS, prs_roster(core)) == "fresh", "converged fresh")
+  prs_same_as_whole_with_ranks(core, rt, "cross-key share move rank budget")
   core.stop()
 }

@@ -256,6 +256,7 @@ fn describe(db : sql_db::Db, key : base_codec::Json) -> Result[base_codec::Json,
   for name in ["runtime","model","effort","speed","context","profile","created_by"] { fields.push((name,sql_db::row_val(row,name))) }
   let led = match sql_db::row_val(row,"led") { Num(n,_) => n != 0.0; _ => false }
   for name in ["fast","running"] { fields.push((name,match sql_db::row_val(row,name) { Num(n,_) => base_codec::json_bool(n != 0.0); _ => base_codec::json_null() })) }
+  match sql_db::row_val(row,"agy_file_input") { Num(n,_) => fields.push(("agyFileInput",base_codec::json_bool(n != 0.0))); _ => () }
   fields.push(("led",base_codec::json_bool(led)))
   let parent = text_column(row,"parent")
   let station = text_column(row,"parent_station")
@@ -388,6 +389,7 @@ fn parse_peer_change(raw : base_codec::Json) -> Result[Option[base_codec::Json],
     else if k == "speed" { out.push((k,speed_of(v)?)) }
     else if k == "fast" { match v { Null | Bool(_) => out.push((k,v)); _ => return Err(reject("fast must be true, false or null")) } }
     else if k == "tui" { match v { Null | Bool(_) => out.push((k,v)); _ => return Err(reject("tui must be true, false or null")) } }
+    else if k == "agyFileInput" { match v { Null | Bool(_) => out.push((k,v)); _ => return Err(reject("agyFileInput must be true, false or null")) } }
     else if k == "afresh" { match v { Null | Bool(_) => out.push((k,v)); _ => return Err(reject("afresh must be true, false or null")) } }
     else if k == "context" { out.push((k,context_of(v)?)) }
     else if k == "profile" { match v { Null | Str(_) => out.push((k,v)); _ => return Err(reject("profile must be a string or null")) } }
@@ -851,6 +853,8 @@ fn apply_session_change(t : sql_db::Db, key : String, change : base_codec::Json,
     match base_codec::json_get(change,"afresh") { Some(v) => { let _ = t.run("UPDATE sessions SET afresh=?1 WHERE key=?2",[settings_flag(v),k])? }; None => () }
     if runtime == "claude" {
       match base_codec::json_get(change,"tui") { Some(v) => { let _ = t.run("UPDATE sessions SET tui=?1 WHERE key=?2",[settings_flag(v),k])? }; None => () }
+    } else if runtime == "agy" {
+      match base_codec::json_get(change,"agyFileInput") { Some(v) => { let _ = t.run("UPDATE sessions SET agy_file_input=?1 WHERE key=?2",[settings_flag(v),k])? }; None => () }
     }
     return Ok(warning)
   }
@@ -949,6 +953,8 @@ fn apply_session_change(t : sql_db::Db, key : String, change : base_codec::Json,
   }
   if runtime == "claude" {
     match base_codec::json_get(change,"tui") { Some(v) => { let _ = t.run("UPDATE sessions SET tui=?1 WHERE key=?2",[settings_flag(v),k])? }; None => () }
+  } else if runtime == "agy" {
+    match base_codec::json_get(change,"agyFileInput") { Some(v) => { let _ = t.run("UPDATE sessions SET agy_file_input=?1 WHERE key=?2",[settings_flag(v),k])? }; None => () }
   }
   Ok(warning)
 }
@@ -1151,7 +1157,7 @@ fn has_non_afresh_change(change : Option[base_codec::Json]) -> Bool {
     Some(Obj(fs)) => {
       for pair in fs {
         let (k, _) = pair
-        if k != "afresh" { return true }
+        if k != "afresh" && k != "agyFileInput" { return true }
       }
       false
     }

@@ -42,7 +42,6 @@ test "multi-call dispatch: argv0 and reader-only flags route to reader_cli witho
   debug_assert(is_pion_reader_direct_args(["host", "--smoke-stdio"]), "smoke flag")
   debug_assert(is_pion_reader_direct_args(["host", "--data", "/d"]), "reader --data")
   debug_assert(is_pion_reader_direct_args(["host", "--data", "/d", "--sep", "\\"]), "reader --data --sep")
-  debug_assert(is_pion_reader_direct_args(["host", "--data", "/d", "--sessions", "1"]), "reader --sessions")
   debug_assert(is_pion_reader_direct_args(["host", "--data", "/d", "--serve", "/tmp/r.sock"]), "reader --serve")
   debug_assert(!is_pion_reader_direct_args(["host", "--data", "/d", "status"]), "station status subcommand not hijacked")
   debug_assert(!is_pion_reader_direct_args(["host", "--data", "/d", "bogus"]), "unknown subcommand not hijacked")

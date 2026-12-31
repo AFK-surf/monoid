@@ -80,9 +80,14 @@ pub fn first_text(db : sql_db::Db, thread : base_codec::Json) -> Result[base_cod
         Err(e) => return Err(map_step_err(e))
       }
       if ready {
+        let q = if merged_has_agy_text(sp_db) {
+          "SELECT substr(COALESCE(NULLIF(m.text, ''), m.agy_text), 1, 300) AS t FROM thread_state t JOIN merged m ON m.thread = t.thread AND m.n = t.person_n WHERE t.thread = ?"
+        } else {
+          "SELECT substr(m.text, 1, 300) AS t FROM thread_state t JOIN merged m ON m.thread = t.thread AND m.n = t.person_n WHERE t.thread = ?"
+        }
         return match one(
           sp_db,
-          "SELECT substr(m.text, 1, 300) AS t FROM thread_state t JOIN merged m ON m.thread = t.thread AND m.n = t.person_n WHERE t.thread = ?",
+          q,
           [thread],
         ) {
           Ok(Some(r)) => Ok(field(r, "t"))
@@ -222,8 +227,13 @@ pub fn first_text_batch(
         return Ok(None)
       }
       let out : Map[String, base_codec::Json] = Map::new()
+      let q = if merged_has_agy_text(sp_db) {
+        "SELECT CAST(t.thread AS TEXT) AS thread, substr(COALESCE(NULLIF(m.text, ''), m.agy_text), 1, 300) AS t FROM json_each(?1) j CROSS JOIN thread_state t ON t.thread = CAST(j.value AS INTEGER) CROSS JOIN merged m ON m.thread = t.thread AND m.n = t.person_n WHERE t.person_n IS NOT NULL"
+      } else {
+        "SELECT CAST(t.thread AS TEXT) AS thread, substr(m.text, 1, 300) AS t FROM json_each(?1) j CROSS JOIN thread_state t ON t.thread = CAST(j.value AS INTEGER) CROSS JOIN merged m ON m.thread = t.thread AND m.n = t.person_n WHERE t.person_n IS NOT NULL"
+      }
       match sp_db.each_row(
-        "SELECT CAST(t.thread AS TEXT) AS thread, substr(m.text, 1, 300) AS t FROM json_each(?1) j CROSS JOIN thread_state t ON t.thread = CAST(j.value AS INTEGER) CROSS JOIN merged m ON m.thread = t.thread AND m.n = t.person_n WHERE t.person_n IS NOT NULL",
+        q,
         [ids_json(id_strs)],
         fn(cur : sql_db::RowCursor) -> Unit {
           out.set(cur.str(0), cur.json(1))

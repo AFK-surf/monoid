@@ -113,6 +113,7 @@ fn committed_after(id : String, first : Int64, bytes : Bytes, sealed : Bool) -> 
 }
 
 pub fn mar_segment(client : core::ShellClient, path : String) -> Result[Bytes,String] {
+  client.going()?
   let sep = if path.contains("\\") { "\\" } else { "/" }
   let name = nodepath::basename(sep,path)
   let dir = nodepath::dirname(sep,path)
@@ -129,6 +130,7 @@ pub fn mar_segment(client : core::ShellClient, path : String) -> Result[Bytes,St
     let mut length = 0
     let frame = PackedFrame::{at:0L,from:0L,packed:n,size:0L}
     match stream_frame_zstd(client,sealed,frame,0L,None,false,fn(chunk : Bytes) -> Result[Bool,String] {
+      client.going()?
       if length > 201326592-chunk.length() { return Err("Oversized MAR segment") }
       pieces.push(chunk)
       length += chunk.length()
@@ -140,7 +142,10 @@ pub fn mar_segment(client : core::ShellClient, path : String) -> Result[Bytes,St
         for chunk in pieces { chunk.blit_to(raw,0,pos,chunk.length()); pos += chunk.length() }
         match mar_committed(sid,first,raw,true) { Ok(v) => return Ok(v); Err(e) => error = e }
       }
-      Err(e) => error = e
+      Err(e) => {
+        client.going()?
+        error = e
+      }
     }
   }
   let size = match meta_size(client,logical) { Some(v) => v; None => return Err(error) }
@@ -148,6 +153,7 @@ pub fn mar_segment(client : core::ShellClient, path : String) -> Result[Bytes,St
   let raw = Bytes::new(size.to_int())
   let mut pos = 0L
   while pos < size {
+    client.going()?
     let n = if size-pos > 1048576L { 1048576L } else { size-pos }
     let bytes = bytes_at(client,logical,pos,n)?
     bytes.blit_to(raw,0,pos.to_int(),n.to_int())
@@ -189,6 +195,7 @@ fn mar_plan(offset : Int64, stamp : String, packed : Option[Int64], plain : Opti
 }
 
 pub fn mar_delta(client : core::ShellClient,path : String,offset : Int64,stamp : String) -> Result[Option[MarDelta],String] {
+  client.going()?
   let packed = meta_size(client,path+".zst")
   let plain = if packed.is_some() { None } else { meta_size(client,path) }
   let from = match mar_plan(offset,stamp,packed,plain) { Some(v) => v; None => return Ok(None) }
@@ -207,6 +214,7 @@ pub fn mar_delta(client : core::ShellClient,path : String,offset : Int64,stamp :
   let raw = Bytes::new((size-from).to_int())
   let mut pos = from
   while pos < size {
+    client.going()?
     let n = if size-pos > 1048576L { 1048576L } else { size-pos }
     let bytes = bytes_at(client,path,pos,n)?
     bytes.blit_to(raw,0,(pos-from).to_int(),n.to_int())

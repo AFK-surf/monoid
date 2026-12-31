@@ -1,0 +1,99 @@
+test "agentRates round-trips full, unavailable, null chat kept, default activeCount, and rejects invalid shapes" {
+  let full = "{\"title\":\"实时输出速度\",\"total\":\"≈ 42.5 token/s\",\"totalRate\":42.5,\"status\":\"2 个会话正在输出\",\"basis\":\"按模型输出估算\",\"rows\":[{\"key\":\"ws/a\\nk1\",\"title\":\"Deploy\",\"sub\":\"Studio\",\"rate\":\"≈ 30 token/s\",\"station\":\"ws/a\",\"chat\":\"c1\"},{\"key\":\"ws/a\\nk2\",\"title\":\"Review\",\"sub\":\"Studio\",\"rate\":\"≈ 12.5 token/s\",\"station\":\"ws/a\",\"chat\":null}],\"activeCount\":2,\"more\":\"\",\"notes\":[\"1 台 station 未连接，未计入合计。\"]}"
+  guard view_read("agentRates", full) is Some(TypedView::AgentRates(v)) else { panic("full agentRates not read") }
+  if v.total_rate != Some(42.5) || v.active_count != 2L || v.rows.items.length() != 2 {
+    panic("full agentRates fields wrong")
+  }
+  if v.rows.items[0].chat != Some("c1") || v.rows.items[1].chat != None {
+    panic("agentRates row chat wrong")
+  }
+  let (name, text) = view_text(TypedView::AgentRates(v))
+  if name != "agentRates" || text != full { panic("full agentRates round-trip mismatch: " + text) }
+  if !is_view_topic("agentRates") { panic("agentRates must be a view topic") }
+  if view_is_sensitive(TypedView::AgentRates(v)) { panic("agentRates must not be sensitive") }
+
+  let unavail_want = "{\"title\":\"实时输出速度\",\"total\":\"—\",\"status\":\"无法读取\",\"basis\":\"按模型输出估算\",\"rows\":[],\"activeCount\":0,\"more\":\"\",\"notes\":[]}"
+  let unavail = TypedAgentRatesView::{
+    title: "实时输出速度",
+    total: "—",
+    total_rate: None,
+    status: "无法读取",
+    basis: "按模型输出估算",
+    rows: Rows::of([]),
+    active_count: 0L,
+    more: "",
+    notes: Rows::of([]),
+  }
+  let (uname, utext) = view_text(TypedView::AgentRates(unavail))
+  if uname != "agentRates" || utext != unavail_want { panic("unavailable agentRates wire mismatch: " + utext) }
+  if utext.contains("\"totalRate\"") { panic("unavailable agentRates must omit totalRate: " + utext) }
+  guard view_read("agentRates", utext) is Some(TypedView::AgentRates(uback)) && uback == unavail else {
+    panic("unavailable agentRates round-trip mismatch")
+  }
+
+  let zero_rate = TypedAgentRatesView::{ ..unavail, total: "≈ 0 token/s", total_rate: Some(0.0), status: "暂无会话" }
+  let (_, ztext) = view_text(TypedView::AgentRates(zero_rate))
+  if !ztext.contains("\"totalRate\":0") { panic("connected empty must emit totalRate 0: " + ztext) }
+  guard view_read("agentRates", ztext) is Some(TypedView::AgentRates(zback)) && zback == zero_rate else {
+    panic("zero agentRates round-trip mismatch")
+  }
+
+  let non_finite = TypedAgentRatesView::{ ..unavail, total_rate: Some(1.0 / 0.0) }
+  let (_, nftext) = view_text(TypedView::AgentRates(non_finite))
+  if nftext.contains("\"totalRate\"") { panic("non-finite totalRate must be omitted on wire: " + nftext) }
+
+  let no_count = "{\"title\":\"t\",\"total\":\"0\",\"status\":\"s\",\"basis\":\"b\",\"rows\":[],\"more\":\"\",\"notes\":[]}"
+  guard view_read("agentRates", no_count) is Some(TypedView::AgentRates(dc)) && dc.active_count == 0L && dc.total_rate == None else {
+    panic("missing activeCount must default to 0")
+  }
+
+  let float_int_count = "{\"title\":\"t\",\"total\":\"0\",\"status\":\"s\",\"basis\":\"b\",\"rows\":[],\"activeCount\":1.0,\"more\":\"\",\"notes\":[]}"
+  guard view_read("agentRates", float_int_count) is Some(TypedView::AgentRates(fc)) && fc.active_count == 1L else {
+    panic("exact integer float activeCount 1.0 must decode as 1")
+  }
+  let (_, fctext) = view_text(TypedView::AgentRates(fc))
+  if !fctext.contains("\"activeCount\":1,") { panic("decoded activeCount 1.0 must write integer 1: " + fctext) }
+
+  for count_str in ["2147483647", "2147483648", "4294967295"] {
+    let raw_c = "{\"title\":\"t\",\"total\":\"0\",\"status\":\"s\",\"basis\":\"b\",\"rows\":[],\"activeCount\":" + count_str + ",\"more\":\"\",\"notes\":[]}"
+    guard view_read("agentRates", raw_c) is Some(TypedView::AgentRates(cv)) else {
+      panic("u32 activeCount not accepted: " + count_str)
+    }
+    let (_, ctext) = view_text(TypedView::AgentRates(cv))
+    if ctext != raw_c { panic("u32 activeCount round-trip mismatch: want " + raw_c + " got " + ctext) }
+  }
+
+  let explicit_null_rate = "{\"title\":\"t\",\"total\":\"—\",\"totalRate\":null,\"status\":\"s\",\"basis\":\"b\",\"rows\":[],\"activeCount\":0,\"more\":\"\",\"notes\":[]}"
+  guard view_read("agentRates", explicit_null_rate) is Some(TypedView::AgentRates(nr)) && nr.total_rate == None else {
+    panic("explicit null totalRate must decode as None")
+  }
+
+  let bad = [
+    "{}",
+    "{\"title\":\"t\",\"total\":\"0\",\"status\":\"s\",\"basis\":\"b\",\"rows\":[],\"activeCount\":-1,\"more\":\"\",\"notes\":[]}",
+    "{\"title\":\"t\",\"total\":\"0\",\"status\":\"s\",\"basis\":\"b\",\"rows\":[],\"activeCount\":1.5,\"more\":\"\",\"notes\":[]}",
+    "{\"title\":\"t\",\"total\":\"0\",\"status\":\"s\",\"basis\":\"b\",\"rows\":[],\"activeCount\":4294967296,\"more\":\"\",\"notes\":[]}",
+    "{\"title\":\"t\",\"total\":\"0\",\"status\":\"s\",\"basis\":\"b\",\"rows\":[],\"activeCount\":1e309,\"more\":\"\",\"notes\":[]}",
+    "{\"title\":\"t\",\"total\":\"0\",\"status\":\"s\",\"basis\":\"b\",\"rows\":[],\"activeCount\":null,\"more\":\"\",\"notes\":[]}",
+    "{\"title\":\"t\",\"total\":\"0\",\"status\":\"s\",\"basis\":\"b\",\"rows\":[],\"activeCount\":\"2\",\"more\":\"\",\"notes\":[]}",
+    "{\"title\":\"t\",\"total\":\"0\",\"totalRate\":\"fast\",\"status\":\"s\",\"basis\":\"b\",\"rows\":[],\"activeCount\":0,\"more\":\"\",\"notes\":[]}",
+    "{\"title\":\"t\",\"total\":\"0\",\"totalRate\":1e309,\"status\":\"s\",\"basis\":\"b\",\"rows\":[],\"activeCount\":0,\"more\":\"\",\"notes\":[]}",
+    "{\"title\":\"t\",\"total\":\"0\",\"status\":\"s\",\"basis\":\"b\",\"rows\":[{\"key\":\"k\",\"title\":123,\"sub\":\"s\",\"rate\":\"r\",\"station\":\"st\",\"chat\":null}],\"activeCount\":0,\"more\":\"\",\"notes\":[]}",
+    "{\"title\":\"t\",\"total\":\"0\",\"status\":\"s\",\"basis\":\"b\",\"rows\":[{\"key\":\"k\",\"title\":\"t\",\"sub\":\"s\",\"rate\":\"r\",\"station\":\"st\",\"chat\":9}],\"activeCount\":0,\"more\":\"\",\"notes\":[]}",
+    "{\"title\":\"t\",\"total\":\"0\",\"status\":\"s\",\"basis\":\"b\",\"rows\":[],\"activeCount\":0,\"more\":\"\"}",
+  ]
+  for raw in bad {
+    if view_read("agentRates", raw) is Some(_) { panic("invalid agentRates accepted: " + raw) }
+  }
+
+  if same_view(Some(TypedView::AgentRates(v)), Some(TypedView::AgentRates(TypedAgentRatesView::{ ..v, active_count: 3L }))) {
+    panic("same_view ignored active_count change")
+  }
+  if same_view(Some(TypedView::AgentRates(unavail)), Some(TypedView::AgentRates(TypedAgentRatesView::{ ..unavail, total_rate: Some(0.0) }))) {
+    panic("same_view ignored total_rate change")
+  }
+  let changed_row = TypedAgentRateRow::{ ..v.rows.items[1], chat: Some("c2") }
+  if same_view(Some(TypedView::AgentRates(v)), Some(TypedView::AgentRates(TypedAgentRatesView::{ ..v, rows: Rows::of([v.rows.items[0], changed_row]) }))) {
+    panic("same_view ignored row chat change")
+  }
+}

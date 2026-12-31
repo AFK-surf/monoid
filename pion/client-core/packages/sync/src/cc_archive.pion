@@ -54,12 +54,15 @@ struct ArchivePending {
 }
 
 fn archive_topic(name : String) -> Bool {
-  name == "archive" || name == "fleet" || name == "chatSubchats"
+  name == "archive" || name == "fleet" || name == "chatSubchats" || name == "chatListPluginData"
 }
 
 fn ClientCore::archive_names_station(self : ClientCore, topic : protocol::Topic, st : String) -> Bool {
   match topic.name {
     "archive" | "fleet" => topic_scope(self, topic) == self.membership.station_workspace(st, fallback_ws=self.workspace)
+    "chatListPluginData" =>
+    clp_topic_is_archived(topic) &&
+    topic_scope(self, topic) == self.membership.station_workspace(st, fallback_ws=self.workspace)
     "chatSubchats" => {
       let named = self.membership.canonicalize(topic_text(topic, "station"), fallback_ws=self.workspace)
       if named == st { return true }
@@ -289,7 +292,7 @@ fn ClientCore::archive_refresh(self : ClientCore, st : String, rows_changed : Bo
   self.archive_look()
   if rows_changed {
     self.queue_view_refresh(fn(t) { self.archive_names_station(t, st) }, name=Some("fleet"))
-    self.push_subs_where(fn(t) { t.name == "chatSubchats" && self.archive_names_station(t, st) })
+    self.push_subs_where(fn(t) { (t.name == "chatSubchats" || t.name == "chatListPluginData") && self.archive_names_station(t, st) })
   }
 }
 

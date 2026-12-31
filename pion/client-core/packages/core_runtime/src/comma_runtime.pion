@@ -180,7 +180,7 @@ fn comma_counted_account(sess : RuntimeSession, comma : CommaProvider, me : sync
   comma.retry = 0
   comma.me_seq += 1L
   comma.me = Some(me)
-  emit_refresh_for(sess, sync::RefreshCause::CloudCommit)
+  cloud_committed_refresh_later(sess, sync::RefreshCause::CloudCommit, None)
   let _ = reconcile_station_autodial(sess)
   for ws in me.workspaces {
     comma_workspace_read_k(sess, comma, ws.id, fn() -> Unit {})

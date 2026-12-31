@@ -157,7 +157,7 @@ test "web notice in a tab: a cached tap goes straight to the message" {
   let src = sfbase::Source::{ ..base,
     topic_read: fn(name, params) {
       if name == "notify" && collections::ordered_map_contains_mapkey(params, "workspace") {
-        let value = codec::Json::Object(collections::ordered_map_from_array([("show", codec::Json::Array([shown]))]))
+        let value = codec::Json::Object(collections::ordered_map_from_array([("on", codec::Json::True), ("asked", codec::Json::True), ("push", codec::Json::True), ("show", codec::Json::Array([shown]))]))
         return sfbase::Topic::{ value: Some(value), error: None, version: 1 }
       }
       (base.topic_read)(name, params)
@@ -1013,7 +1013,7 @@ fn notice_while_accounts_load(outcome : String) -> Unit {
     topic_read: fn(name, params) {
       if name == "workspaces" { return data.get() }
       if cached && name == "notify" && collections::ordered_map_contains_mapkey(params, "workspace") {
-        let value = codec::Json::Object(collections::ordered_map_from_array([("show", codec::Json::Array([shown]))]))
+        let value = codec::Json::Object(collections::ordered_map_from_array([("on", codec::Json::True), ("asked", codec::Json::True), ("push", codec::Json::True), ("show", codec::Json::Array([shown]))]))
         return sfbase::Topic::{ value: Some(value), error: None, version: 1 }
       }
       (base.topic_read)(name, params)
@@ -1264,7 +1264,7 @@ test "desktop notice window disabled by default or off on this device routes par
           return sfbase::Topic::{ ..kept, value: Some(codec::Json::Object(fields)) }
         }
         if cached && name == "notify" && collections::ordered_map_contains_mapkey(params, "workspace") {
-          return sfbase::Topic::{ value: Some(settings::obj([("show", codec::Json::Array([shown]))])), error: None, version: 1 }
+          return sfbase::Topic::{ value: Some(settings::obj([("on", codec::Json::True), ("asked", codec::Json::True), ("push", codec::Json::True), ("show", codec::Json::Array([shown]))])), error: None, version: 1 }
         }
         (base.topic_read)(name, params)
       }, call: fn(name, params, done) {

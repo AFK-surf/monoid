@@ -287,6 +287,8 @@ test "a mini-program that put its functions in an imported table is let go of as
     state_most: viz_max_state,
     keys_most: viz_max_state_keys,
     held: false,
+    chat_slot: Option::None,
+    active_lane: signals::signal(""),
     defaults: collections::ordered_map_new(),
     dirty_persist: false,
     flush_cancel: Option::None,

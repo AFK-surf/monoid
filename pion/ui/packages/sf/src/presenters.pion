@@ -482,6 +482,7 @@ pub fn presenters_reset() -> Unit {
   opaque_layer_stacks.set([])
   opaque_layer_stacks.dispose()
   presented_last.v = 0
+  presented_last_window.v = 0
   presented_alone.v = false
   presented_how.clear()
   presented_sheets.set(false)
@@ -742,7 +743,9 @@ fn present_in_window(shows : Shows, from : Anchor, line : String, gone : () -> U
     _ => None
   }
   // (what is presented written whole, then told as one change: what reads it as it is told finds it there)
-  presented_window_of.set(presented_count.v, ui::current_window_id())
+  let win = ui::current_window_id()
+  presented_window_of.set(presented_count.v, win)
+  presented_last_window.v = presented_count.v
   presented_now.v.push(Presented::{
     serial: presented_count.v,
     shows: shows,
@@ -1159,6 +1162,31 @@ pub fn panel_words_in() -> ui::Style {
 /// The one presented last (what `close_presented_of` is given to close it).
 pub fn last_presented() -> Int {
   presented_last.v
+}
+
+///|
+/// Update the per-window last presented serial for window `win` if it is still live.
+fn set_last_presented_in(win : Int, serial : Int) -> Unit {
+  if win == ui::current_window_id() {
+    presented_last_window.v = serial
+  } else if win == 0 || ui::window_tree_of(win) is Some(_) {
+    ui::as_window(win, fn() { presented_last_window.v = serial })
+  }
+}
+
+///|
+/// The serial of what was last presented in window `wid` alone (0 if none or if `wid` is closed), so an overlay opened
+/// in another window does not cancel a wait in `wid`.
+pub fn last_presented_in(wid : Int) -> Int {
+  if wid == ui::current_window_id() {
+    presented_last_window.v
+  } else if wid == 0 || ui::window_tree_of(wid) is Some(_) {
+    let out = signals::ref_new(0)
+    ui::as_window(wid, fn() { out.v = presented_last_window.v })
+    out.v
+  } else {
+    0
+  }
 }
 
 ///|
@@ -1579,6 +1607,7 @@ fn panel_page(p : Presented, x : PanelOf, from : Anchor, gone : () -> Unit, is_c
   let a11y_description = match a11y_description { Some(v2) => v2, None => "" }
 
   presented_last.v = p.serial
+  set_last_presented_in(collections::ordered_map_get_mapkey(presented_window_of, p.serial).unwrap_or(0), p.serial)
   p.open = true
   p.closed_now = false
   p.ended = false
@@ -1675,6 +1704,7 @@ fn menu_change(p : Presented, depth : Int, next : Option[MenuLevel]) -> Unit {
 ///|
 fn menu_push_level(p : Presented, level : MenuLevel) -> Unit {
   presented_last.v = p.serial
+  set_last_presented_in(collections::ordered_map_get_mapkey(presented_window_of, p.serial).unwrap_or(0), p.serial)
   p.open = true
   p.closed_now = false
   p.ended = false

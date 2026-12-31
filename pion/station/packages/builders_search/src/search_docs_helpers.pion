@@ -790,9 +790,12 @@ fn in_list(ids : Array[base_codec::Json], numbered~ : Bool = false) -> (String, 
 
 /// A thread id as a map key, the same for an id read from `threads` and one from `search_scope_threads`.
 fn thread_key(v : base_codec::Json) -> String {
-  match v {
-    base_codec::Json::Num(n, _) => "n" + n.to_string()
-    _ => "j" + sql_db::stringify_json(v)
+  match exact_key(v) {
+    Some(i) => "n" + i.to_string()
+    None => match v {
+      base_codec::Json::Num(n, repr) => if repr != "" { "n" + repr } else { "n" + n.to_string() }
+      _ => "j" + sql_db::stringify_json(v)
+    }
   }
 }
 
@@ -1233,7 +1236,9 @@ fn ReadingStepper::read_thread_window(
         archived: t.archived,
         surface: surface,
         title: title,
+        requested_messages: wants_messages,
         wants_messages: wants_messages,
+        emitted_any: false,
         wants_chat: chat_hit,
         has_edits: None,
         has_letters: None,

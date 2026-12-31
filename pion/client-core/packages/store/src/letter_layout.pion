@@ -83,12 +83,12 @@ fn letter_layout_state(db : sql::Sql) -> sql::SqlResult[(Bool, String, String, B
   }
 }
 
-/// Whether `letter.layout` only needs to drop a redundant `letter_n` recreated on an already-rowid `letter` table
-/// after a downgrade (returns `false` on query error so `maint_letter_layout` reports it).
+/// Whether `letter.layout` only needs to drop a redundant `letter_n` on an already-rowid `letter`
+/// (`true` on query error to fail closed until hidden idle).
 pub fn letter_layout_only_index_drop(db : sql::Sql) -> Bool {
   match letter_layout_state(db) {
     sql::SqlResult::Ok(at) => !at.0 && at.1 == "" && !at.2.contains("WITHOUT ROWID") && at.3
-    sql::SqlResult::Err(_) => false
+    sql::SqlResult::Err(_) => true
   }
 }
 

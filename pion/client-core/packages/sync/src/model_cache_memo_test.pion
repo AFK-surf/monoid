@@ -285,11 +285,10 @@ test "modelCache memo: bypasses choose_rows, hits warm and unrelated updates, in
   mcm_must(core.model_cache_memo.misses == misses_l + 2L, "station online missed")
   mcm_must(v_on == mcm_fresh_view(core, OPS_WS, "h24"), "station online matches fresh")
 
-  // External DB writes (`profile_pace`, `profile_pace_part`, `workspace_pref`) invalidate via DbGuard.
+  // External DB writes (`profile_pace`, `profile_pace_part`) invalidate via DbGuard.
   for stmt in [
     "UPDATE profile_pace SET etag = '\"ext\"' WHERE address = '" + pow_address(3) + "'",
     "UPDATE profile_pace_part SET body = body WHERE 1 = 0",
-    "UPDATE workspace_pref SET json = json WHERE 1 = 0",
   ] {
     let misses_e = core.model_cache_memo.misses
     match core.db.exec(stmt) {
@@ -299,6 +298,15 @@ test "modelCache memo: bypasses choose_rows, hits warm and unrelated updates, in
     let _ = mcm_view(core, OPS_WS, "h24")
     mcm_must(core.model_cache_memo.misses == misses_e + 1L, "external write missed: " + stmt)
   }
+
+  // Unrelated typed `workspace_pref` writes do not invalidate `ModelCacheMemo`.
+  let hits_pref = core.model_cache_memo.hits
+  match store::put_workspace_pref(core.db, OPS_WS, "heard:s1", "{\"v\":1}") {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("modelCache memo: put_workspace_pref failed: " + e.message)
+  }
+  let _ = mcm_view(core, OPS_WS, "h24")
+  mcm_must(core.model_cache_memo.hits == hits_pref + 1L, "workspace_pref write preserved modelCache memo")
 
   // Deferred rollback (`soon_rollback_count`) invalidates via DbGuard.
   let misses_rb = core.model_cache_memo.misses

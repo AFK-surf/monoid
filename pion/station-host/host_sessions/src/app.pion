@@ -8,7 +8,6 @@ import "host_http"
 import "reader_sessions"
 import "sessions_core"
 import "sql_db"
-import "sessions_actors"
 import "js_json"
 import "station_sessions_host"
 
@@ -22,6 +21,8 @@ struct SessionEngine {
   app : reader_sessions::SessionsApp
   // The app's frames, drained after each event: the station's page changes and the programs' asks.
   tr : station_sessions_host::InProcessSessionsTransport
+  // The station's directory: whose words its writes post with (`turn_store_write`).
+  data : String
   // What its writes are to the plugins' event hooks (plugin_hooks_door.pion).
   hooks : HookFeed
   // The ends of turns the store has yet to take (owed_ends.pion).
@@ -35,20 +36,14 @@ struct SessionEngine {
 // brief background SQLite writers (`counter_schema`, `ReadIndexBuilder`, `usage_maintenance`) do
 // not surface as HTTP 500 "database is locked". Non-blocking ticks (`actor_card_tick`) explicitly
 // use `station_store::try_now_db` (`PRAGMA busy_timeout = 0`).
-let HOST_DB_BUSY_TIMEOUT_MS : Int = 5000
+let HOST_DB_BUSY_TIMEOUT_MS : Int = station_store::WRITER_WAIT_MS
 
-// A short-lived writer's connection (vault cards, sign-ins): its commits leave the log to the resident writer and the
-// checkpoint worker (`sql_db::WRITER_WAL_PRAGMAS`).
+// The connection of a short write off the actor (`station_store::attach_writer`), counted in the heartbeat's window.
 fn attach_host_db(path : String) -> Result[sql_db::Db, sql_db::SqlError] {
-  match sql_db::Db::attach(path, HOST_DB_BUSY_TIMEOUT_MS) {
-    Ok(db) => {
-      // (set before the timing, so the heartbeat's window counts the store's statements alone)
-      let _ = db.set_writer_wal_pragmas()
-      db.enable_global_timing(true)
-      Ok(db)
-    }
-    Err(e) => Err(e)
-  }
+  let db = station_store::attach_writer(path)?
+  // (after its settings, so the window counts the store's statements alone)
+  db.enable_global_timing(true)
+  Ok(db)
 }
 
 // The sessions actor's connection, the store's one resident writer (store.ts `open`: `sql_db::WRITER_CONN_PRAGMAS`).
@@ -71,23 +66,10 @@ fn attach(data : String, admin : host_runtime::Mailbox[host_http::Publication], 
   let base = sessions_core::HostTransport::{
     ..live,
     attach_db:fn(path : String, _ : Int) -> Result[sql_db::Db,sql_db::SqlError] { attach_primary_host_db(path) },
-    exit_process:fn(_ : Int) -> Unit { wake() },
   }
-  let store = fn(gen : sessions_core::HubGen) -> Option[sessions_actors::StoreDb] {
-    match gen.resources.db {
-      Some(db) => Some(sessions_actors::StoreDb::from_db(
-        db,
-        schedule_result=Some(fn(t : sql_db::Db, id : String, outcome : String, at : Int64) -> Result[Unit, sql_db::SqlError] {
-          job_check_schedule_result(t, id, outcome, at, data)
-        }),
-        turn_marked=Some(fn(t : sql_db::Db, turn : String, over : Bool) -> Result[Unit, sql_db::SqlError] { turn_marked_in_tx(t, turn, over) }),
-      ))
-      None => None
-    }
-  }
-  let tr = station_sessions_host::InProcessSessionsTransport::new_with(effect::Runtime::live(live.now_ms),base,"/",store,js_json::num_text)
-  (tr.as_transport().set_on_frame)(fn(frame : station_sessions_host::SaidFrame) -> Unit {
-    match base_codec::json_get(frame.head,"changes") {
+  let tr = station_sessions_host::InProcessSessionsTransport::new_with(effect::Runtime::live(live.now_ms),base,"/",js_json::num_text)
+  (tr.as_transport().set_on_frame)(fn(said : base_codec::Json) -> Unit {
+    match base_codec::json_get(said,"changes") {
       Some(Arr(rows)) if rows.length() > 0 => { let _ = admin.try_send(host_http::Publication::{name:"changes",data:base_codec::json_stringify(base_codec::json_arr(rows))}) }
       _ => ()
     }
@@ -96,7 +78,7 @@ fn attach(data : String, admin : host_runtime::Mailbox[host_http::Publication], 
   let app = tr.app
   app.heard_json(base_codec::json_obj([("db",base_codec::json_str(data + "/stillfail.db"))]))
   tr.drain()
-  let engine = SessionEngine::{app:app,tr:tr,hooks:HookFeed::new(),owed:OwedEnds::new(),owns_shell:true}
+  let engine = SessionEngine::{app:app,tr:tr,data:data,hooks:HookFeed::new(),owed:OwedEnds::new(),owns_shell:true}
   if app.gen().resources.db.is_none() {
     engine.close()
     return Err("sessions could not attach the station database")

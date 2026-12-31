@@ -254,6 +254,16 @@ fn HubInboxStore::load_pending_ws_entries(self : HubInboxStore, hub_id : String,
   }
 }
 
+fn HubInboxStore::drop_pending(self : HubInboxStore, hub_id : String, station_id : String, gone : Array[(Int64, String)]) -> Result[Unit, String] {
+  match self.open()? {
+    None => if self.required || self.explicit { Err("durable hub inbox store unavailable") } else { Ok(()) }
+    Some(db) => match station_store::hub_inbox_drop_pending(db, hub_id, station_id, gone) {
+      Ok(_) => Ok(())
+      Err(e) => Err(e.message)
+    }
+  }
+}
+
 fn HubInboxStore::load_cursor(self : HubInboxStore, hub_id : String, station_id : String) -> Result[(Int64, Int64), String] {
   match self.open()? {
     None => if self.required || self.explicit { Err("durable hub inbox store unavailable") } else { Ok((0L, 0L)) }

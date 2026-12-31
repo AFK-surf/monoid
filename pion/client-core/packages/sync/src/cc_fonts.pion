@@ -7,6 +7,7 @@
 // through host storage. The native host streams the downloads, supplies storage paths, and verifies unzipped files off-thread.
 
 import "base_codec"
+import "core_bus"
 import "crypto"
 import "i18n"
 import "present"
@@ -197,7 +198,7 @@ fn ClientCore::evaluate_fonts_topic(self : ClientCore, id : Int64, topic : proto
   if st.kept.is_none() {
     self.fonts_index(fn(core : ClientCore) { core.fonts_changed() })
   }
-  let whole : Array[base_codec::Json] = []
+  let whole : Array[String] = []
   match st.kept {
     Some(kept) => {
       for e in store::font_faces() {
@@ -208,42 +209,41 @@ fn ClientCore::evaluate_fonts_topic(self : ClientCore, id : Int64, topic : proto
           }
         }
         if all {
-          whole.push(base_codec::json_str(e.id))
+          whole.push(e.id)
         }
       }
     }
     None => ()
   }
-  let fetching : Array[(String, base_codec::Json)] = []
+  let fetching : Array[core_bus::TypedFontFetching] = []
   for p in st.fetching {
-    fetching.push((p.0, base_codec::json_num(p.1)))
+    fetching.push(core_bus::TypedFontFetching::{ id: p.0, progress: p.1 })
   }
-  let failed : Array[(String, base_codec::Json)] = []
+  let failed : Array[core_bus::TypedFontMessage] = []
   for p in st.failed {
-    failed.push((p.0, base_codec::json_str(p.1)))
+    failed.push(core_bus::TypedFontMessage::{ id: p.0, message: p.1 })
   }
-  let share : Array[(String, base_codec::Json)] = []
+  let share : Array[core_bus::TypedFontShareEntry] = []
   for p in st.sharing {
     let bytes = match present::share_looks_want(p.0) {
       Some((b, _)) => b
       None => 0L
     }
-    share.push((p.0, base_codec::json_obj([("got", base_codec::json_int64(p.1)), ("bytes", base_codec::json_int64(bytes))])))
+    share.push(core_bus::TypedFontShareEntry::{ key: p.0, share: core_bus::TypedFontShare::{ got: p.1, bytes } })
   }
-  let share_failed : Array[(String, base_codec::Json)] = []
+  let share_failed : Array[core_bus::TypedFontMessage] = []
   for p in st.share_failed {
-    share_failed.push((p.0, base_codec::json_str(p.1)))
+    share_failed.push(core_bus::TypedFontMessage::{ id: p.0, message: p.1 })
   }
-  Some(protocol::CoreEvent::Value(
+  Some(protocol::CoreEvent::View(
     id,
-    base_codec::json_obj([
-      ("fetching", base_codec::json_obj(fetching)),
-      ("failed", base_codec::json_obj(failed)),
-      ("kept", base_codec::json_arr(whole)),
-      ("share", base_codec::json_obj(share)),
-      ("shareFailed", base_codec::json_obj(share_failed)),
-    ]),
-    None,
+    core_bus::TypedView::Fonts(core_bus::TypedFontsView::{
+      fetching: core_bus::Rows::of(fetching),
+      failed: core_bus::Rows::of(failed),
+      kept: core_bus::Rows::of(whole),
+      share: core_bus::Rows::of(share),
+      share_failed: core_bus::Rows::of(share_failed),
+    }),
   ))
 }
 

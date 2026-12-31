@@ -911,6 +911,40 @@ test "a wide chat left before its answer releases it and reopens on a new subscr
 }
 
 ///|
+fn dt_test_view(copied : Double, total : Double) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([
+    ("supported", codec::Json::True),
+    ("loaded", codec::Json::True),
+    ("transfers", codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("id", codec::Json::String("t1")),
+        ("station", codec::Json::String("ws1/st2")),
+        ("stationName", codec::Json::String("Maple")),
+        ("fromStation", codec::Json::String("ws1/st1")),
+        ("fromStationName", codec::Json::String("Willow")),
+        ("fromRoot", codec::Json::String("/src")),
+        ("fromPath", codec::Json::String("")),
+        ("names", codec::Json::Array([codec::Json::String("a.zip")])),
+        ("toRoot", codec::Json::String("/dst")),
+        ("toPath", codec::Json::String("")),
+        ("toText", codec::Json::String("Maple › dst")),
+        ("title", codec::Json::String("a.zip")),
+        ("move", codec::Json::False),
+        ("state", codec::Json::String("copying")),
+        ("active", codec::Json::True),
+        ("progress", codec::Json::Number(copied / total, Option::None)),
+        ("total", codec::Json::Number(total, Option::None)),
+        ("copied", codec::Json::Number(copied, Option::None)),
+        ("count", codec::Json::Number(1.0, Option::None)),
+        ("files", codec::Json::Number(1.0, Option::None)),
+        ("statusText", codec::Json::String("\{copied.to_int()} B / \{total.to_int()} B")),
+        ("createdAt", codec::Json::Number(1.0, Option::None)),
+      ])),
+    ])),
+  ]))
+}
+
+///|
 test "home releases transfers while a chat covers it and reads current transfers on return" {
   new_run()
   let sent : Array[String] = []
@@ -934,7 +968,7 @@ test "home releases transfers while a chat covers it and reads current transfers
   match client.peek_topic("driveTransfers", params=params) {
     Some(first) => {
 
-      client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(first.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("transfers", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("active", codec::Json::True), ("copied", codec::Json::Number(Double::from_bits(0x4039000000000000UL.reinterpret_as_int64()), Option::None)), ("total", codec::Json::Number(Double::from_bits(0x4059000000000000UL.reinterpret_as_int64()), Option::None))]))]))])))])))
+      client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(first.id.to_double(), Option::None)), ("value", dt_test_view(25.0, 100.0))])))
       t.frame()
       if !(t.query(.Button, label="1 个传输 · 25% · 100 B") is Some(_)) { panic("assertion failed at core_signal_wbtest.mbt:951: home shows the transfer") }
       let covered_at = t.time()
@@ -957,7 +991,7 @@ test "home releases transfers while a chat covers it and reads current transfers
         Some(second) => {
 
           if !(second.id != first.id) { panic("assertion failed at core_signal_wbtest.mbt:969: expected true") }
-          client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(second.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("transfers", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("active", codec::Json::True), ("copied", codec::Json::Number(Double::from_bits(0x404E000000000000UL.reinterpret_as_int64()), Option::None)), ("total", codec::Json::Number(Double::from_bits(0x4059000000000000UL.reinterpret_as_int64()), Option::None))]))]))])))])))
+          client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(second.id.to_double(), Option::None)), ("value", dt_test_view(60.0, 100.0))])))
           t.frame()
           if !(t.query(.Button, label="1 个传输 · 60% · 100 B") is Some(_)) { panic("assertion failed at core_signal_wbtest.mbt:972: home shows the current transfer") }
           client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(second.id.to_double(), Option::None)), ("delta", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::Array([codec::Json::String("transfers"), codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::String("copied")])), ("set", codec::Json::Number(Double::from_bits(0x4052C00000000000UL.reinterpret_as_int64()), Option::None))]))]))])))
@@ -1820,7 +1854,7 @@ fn drive_place_row_case(intermediate : Bool) -> Unit {
       let first_ask = match codec::parse_json(sent[0]) { Ok(v) => Some(v), Err(_) => None }
       if !(settings::text(settings::field(first_ask, "subscribe"), "topic") == "drivePlace") { panic("assert_eq failed at core_signal_wbtest.mbt:1837") }
       if !(settings::number(first_ask, "id") == first.id.to_double()) { panic("assert_eq failed at core_signal_wbtest.mbt:1838") }
-      client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(first.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("at", codec::Json::Number(Double::from_bits(0x4034000000000000UL.reinterpret_as_int64()), Option::None)), ("of", codec::Json::Number(Double::from_bits(0x4059000000000000UL.reinterpret_as_int64()), Option::None))])))])))
+      client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(first.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("at", codec::Json::Number(Double::from_bits(0x4034000000000000UL.reinterpret_as_int64()), Option::None)), ("of", codec::Json::Number(Double::from_bits(0x4059000000000000UL.reinterpret_as_int64()), Option::None)), ("changed", codec::Json::Number(1000.0, Option::None))])))])))
       t.frame()
       if t.shown_of("20%") is Some((_, _, w, h)) && w > 0.0 && h > 0.0 {
 
@@ -1850,7 +1884,7 @@ fn drive_place_row_case(intermediate : Bool) -> Unit {
             let again = match codec::parse_json(sent[2]) { Ok(v) => Some(v), Err(_) => None }
             if !(settings::text(settings::field(again, "subscribe"), "topic") == "drivePlace") { panic("assert_eq failed at core_signal_wbtest.mbt:1864") }
             if !(settings::number(again, "id") == current.id.to_double()) { panic("assert_eq failed at core_signal_wbtest.mbt:1865") }
-            client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(current.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("at", codec::Json::Number(Double::from_bits(0x4052C00000000000UL.reinterpret_as_int64()), Option::None)), ("of", codec::Json::Number(Double::from_bits(0x4059000000000000UL.reinterpret_as_int64()), Option::None))])))])))
+            client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(current.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("at", codec::Json::Number(Double::from_bits(0x4052C00000000000UL.reinterpret_as_int64()), Option::None)), ("of", codec::Json::Number(Double::from_bits(0x4059000000000000UL.reinterpret_as_int64()), Option::None)), ("changed", codec::Json::Number(2000.0, Option::None))])))])))
             t.frame()
             if t.shown_of("75%") is Some((_, _, w, h)) && w > 0.0 && h > 0.0 {
 

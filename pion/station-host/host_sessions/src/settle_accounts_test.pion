@@ -125,6 +125,9 @@ test "settle: the runners a stop waited its whole time for are said by runtime, 
         id: "r", stamp: "t", signature: "sig", box: match turns { Ok(m) => m; Err(e) => panic(e) },
         stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(),
         joined, told: Channel::new(1), idle_at: 0L, holding_background: false, no_local_tools: false, lease: None,
+        claude_artifacts: true,
+        recycle_on_end: false,
+        is_takeover: false,
       })
     }
     let mut said = ""

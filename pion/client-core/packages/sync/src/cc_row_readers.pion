@@ -289,6 +289,11 @@ fn ClientCore::refresh_indexed_chat_rows(
   for id in ids {
     if readers.get(id) is Some(r) { batch.push((id, r)) }
   }
+  if batch.length() > 0 {
+    self.batch_xshare_active = true
+    self.batch_xshare_places = None
+    self.batch_xshare_roles.clear()
+  }
   for pair in batch {
     let (id, r) = pair
     if skip_chat_watch && r.topic.name == "chatWatch" {
@@ -318,6 +323,9 @@ fn ClientCore::refresh_indexed_chat_rows(
       if self.router.refresh_sub(id) is Some(ev) { out.push((r.topic, ev)) }
     }
   }
+  self.batch_xshare_active = false
+  self.batch_xshare_places = None
+  self.batch_xshare_roles.clear()
   out
 }
 
@@ -330,14 +338,20 @@ fn row_target_key(topic : protocol::Topic) -> String {
 
 /// Keep the destination the projection already read. A missing hint costs one ordinary refresh.
 /// Bound the hints even for a one-shot evaluation without a subscription.
-fn ClientCore::note_row_target(self : ClientCore, topic : protocol::Topic, station : String, row : base_codec::Json) -> Unit {
+fn ClientCore::note_row_target(self : ClientCore, topic : protocol::Topic, station : String, thread : Option[Int64]) -> Unit {
   let targets = self.holders.rows.targets
   if !targets.settle(self.db) { return }
   let key = row_target_key(topic)
-  match proto_int(row, "thread") {
-    Some(th) if th > 0 => targets.put(key, RowTarget::{
-      station, thread: th, epoch: self.account_epoch, auth: self.auth.auth_gen_of(topic),
-    })
+  match thread {
+    Some(th) => {
+      if th > 0L {
+        targets.put(key, RowTarget::{
+          station, thread: th.to_int(), epoch: self.account_epoch, auth: self.auth.auth_gen_of(topic),
+        })
+      } else {
+        targets.remove(key)
+      }
+    }
     _ => targets.remove(key)
   }
 }

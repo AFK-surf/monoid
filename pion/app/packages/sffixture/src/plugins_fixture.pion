@@ -62,6 +62,10 @@ fn fix_plugins_of(mode : String) -> Array[FixPlugin] {
     let w = fn(zh : String, en : String) { if sf::language() == "en" { en } else { zh } }
     collections::arr_insert(all, 0, FixPlugin::{ id: fix_list_plugin, name: w("草稿示例", "List view"), version: "0.1.0", tier: "Tier1PureWorkspace", enabled: true, state: "ready", summary: w("一页列表，点一行打开它的那一页。", "A page whose rows open a second page over it."), why: "", grants: [("ui.view", ["main_page", "Drafts"], "Tier1PureWorkspace")], traps: 0, views: [] })
   }
+  if fix_chat_list_view(mode) {
+    let w = fn(zh : String, en : String) { if sf::language() == "en" { en } else { zh } }
+    collections::arr_insert(all, 0, FixPlugin::{ id: fix_chat_list_plugin, name: w("状态分栏", "Chat board view"), version: "0.1.0", tier: "Tier1PureWorkspace", enabled: true, state: "ready", summary: w("按状态、机器、成员、标签查看对话列表，支持看板、日历与甘特图。", "Views chats as a board, calendar, or timeline over normalized OP_UI_DATA windows."), why: "", grants: [("ui.view", ["chat_list", "状态分栏"], "Tier1PureWorkspace"), ("workspace.read", ["chats.meta", "stations.meta", "members.public"], "Tier1PureWorkspace"), ("ui.action", ["chat.open", "chat.archive", "chat.new", "chat.set_tags"], "Tier2Networked")], traps: 0, views: [] })
+  }
   // (STILLFAIL_FILM_SPEECH_PLUGINS=1: two speech-to-text providers among them, the workspace's plugins on: the pictures of
   // 设置 › 插件 and a speech-to-text plugin's voice input)
   if fix_speech_plugins() {
@@ -132,7 +136,16 @@ let fix_view_plugin : String = "monoid.example.view-counter"
 /// Whether fixture `mode` shows a plugin's view (plugin-view-…, settings-plugin-view…, or names one of the examples'): the
 /// counter among the plugins, the workspace's plugins on.
 pub fn fix_plugin_views(mode : String) -> Bool {
-  mode.starts_with("plugin-view") || mode.starts_with("settings-plugin-view") || mode.contains(fix_view_plugin) || mode.contains(fix_signin_plugin) || mode.contains(fix_list_plugin) || mode.contains(fix_github_plugin)
+  mode.starts_with("plugin-view") || mode.starts_with("settings-plugin-view") || mode.contains(fix_view_plugin) || mode.contains(fix_signin_plugin) || mode.contains(fix_list_plugin) || mode.contains(fix_github_plugin) || mode.contains(fix_chat_list_plugin)
+}
+
+///|
+/// The plugin whose full-width `chat_list` view renders board, calendar, and gantt (`pion/plugin_sdk/examples/view_chat_list_demo`).
+let fix_chat_list_plugin : String = "monoid.example.view-chat-list"
+
+///|
+fn fix_chat_list_view(mode : String) -> Bool {
+  mode.starts_with("plugin-view-chat-list") || mode.contains(fix_chat_list_plugin)
 }
 
 ///|
@@ -201,6 +214,14 @@ fn fix_main_pages(id : String) -> Option[codec::Json] {
   }
 }
 
+fn fix_chat_list_views(id : String) -> Option[codec::Json] {
+  if id == fix_chat_list_plugin {
+    Some(codec::Json::Array([settings::obj([("id", settings::str("status_board")), ("title", settings::str("状态分栏")), ("icon", settings::str("boxes"))])]))
+  } else {
+    Option::None
+  }
+}
+
 ///|
 /// The SHA-256 manifest `m` names.
 fn fix_view_sha(m : String) -> String {
@@ -221,6 +242,8 @@ fn fixture_plugin_module(mode : String, params : codec::Json) -> Result[(codec::
     (pfx::view_list_manifest, pfx::view_list_wasm_b64, "[{\"key\":\"ui.view\",\"params\":[\"main_page\",\"Drafts\"]}]")
   } else if settings::text(p, "id") == fix_github_plugin && (fix_github_view(mode) || fix_builtin_asked(params)) {
     (pfx::view_github_manifest, pfx::view_github_wasm_b64, fix_github_granted)
+  } else if settings::text(p, "id") == fix_chat_list_plugin && fix_chat_list_view(mode) {
+    (pfx::view_chat_list_manifest, pfx::view_chat_list_wasm_b64, pfx::view_chat_list_granted)
   } else if settings::text(p, "id") == fix_view_plugin && fix_plugin_views(mode) {
     (pfx::view_counter_manifest, pfx::view_counter_wasm_b64, pfx::view_counter_granted)
   } else {
@@ -303,6 +326,10 @@ pub fn fixture_plugins_topic(mode : String, params : collections::OrderedMap[Str
         Some(ps) => r.push(("mainPages", ps))
         Option::None => ()
       }
+      match fix_chat_list_views(x.id) {
+        Some(ps) => r.push(("chatListViews", ps))
+        Option::None => ()
+      }
       match fix_plugin_stt(x.id) {
         Some(st) => r.push(("stt", st))
         Option::None => ()
@@ -359,6 +386,10 @@ pub fn fixture_plugin_topic(mode : String, params : collections::OrderedMap[Stri
         Some(ps) => o.push(("mainPages", ps))
         Option::None => ()
       }
+      match fix_chat_list_views(x.id) {
+        Some(ps) => o.push(("chatListViews", ps))
+        Option::None => ()
+      }
       match fix_plugin_stt(x.id) {
         Some(st) => o.push(("stt", st))
         Option::None => ()
@@ -370,7 +401,7 @@ pub fn fixture_plugin_topic(mode : String, params : collections::OrderedMap[Stri
       o.extend(fix_plugin_viewer(mode))
       o.push(("summary", settings::str(x.summary)))
       o.push(("why", settings::str(x.why)))
-      o.push(("wasmSha256", settings::str(if x.id == fix_view_plugin { fix_view_sha(pfx::view_counter_manifest) } else if x.id == fix_signin_plugin { fix_view_sha(pfx::view_signin_manifest) } else if x.id == fix_list_plugin { fix_view_sha(pfx::view_list_manifest) } else if x.id == fix_github_plugin { fix_view_sha(pfx::view_github_manifest) } else { "4f1c0b7e9a2d63c58e1f0a9b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d" })))
+      o.push(("wasmSha256", settings::str(if x.id == fix_view_plugin { fix_view_sha(pfx::view_counter_manifest) } else if x.id == fix_signin_plugin { fix_view_sha(pfx::view_signin_manifest) } else if x.id == fix_list_plugin { fix_view_sha(pfx::view_list_manifest) } else if x.id == fix_github_plugin { fix_view_sha(pfx::view_github_manifest) } else if x.id == fix_chat_list_plugin { fix_view_sha(pfx::view_chat_list_manifest) } else { "4f1c0b7e9a2d63c58e1f0a9b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d" })))
       o.push(("wasmSize", fix_num(48213)))
       // (the account who installed it, as the registry keeps it: a member's sub, 林's)
       o.push(("installedBy", settings::str("u1")))
@@ -386,6 +417,61 @@ pub fn fixture_plugin_topic(mode : String, params : collections::OrderedMap[Stri
     }
   }
   Some(codec::Json::Null)
+}
+
+///|
+/// The `chatListPluginData` topic of workspace `ws1` for `views.chat_list` fixtures and screenshots.
+/// Anchored to the week of 2026-12-28 (Monday 00:00 UTC = 1798416000000 ms), using fictional team members.
+pub fn fixture_chat_list_plugin_data_topic(mode : String, params : collections::OrderedMap[String, codec::Json]) -> Option[codec::Json] {
+  let ws = settings::text(Some(codec::Json::Object(params)), "scope")
+  if ws != "ws1" {
+    return Option::None
+  }
+  let now_ms = (sfbase::plugin_view_clock.v)().to_double()
+  let hr : Double = 3600000.0
+  let day : Double = 86400000.0
+  let week : Double = 604800000.0
+  let base : Double = if now_ms > 0.0 {
+    let shifted = now_ms + 3.0 * day
+    let rem = shifted - (shifted / week).floor() * week
+    now_ms - (if rem < 0.0 { rem + week } else { rem })
+  } else {
+    1798416000000.0
+  }
+  let num = fn(v : Double) { codec::Json::Number(v, Option::None) }
+  let mine_only = mode == "plugin-view-chat-list-mine"
+  let raw_chats : Array[codec::Json] = [
+    settings::obj([("k", settings::str("ws1/st1/s-c1")), ("s", fix_num(0)), ("st", settings::str("working")), ("p", codec::Json::Array([fix_num(0)])), ("t", codec::Json::Array([fix_num(0), fix_num(1)])), ("ca", num(base + 2.0 * hr)), ("at", num(base + day + 14.0 * hr)), ("u", codec::Json::True), ("m", codec::Json::True), ("pin", codec::Json::True)]),
+    settings::obj([("k", settings::str("ws1/st2/s-c3")), ("s", fix_num(1)), ("st", settings::str("need_human")), ("p", codec::Json::Array([fix_num(1)])), ("t", codec::Json::Array([fix_num(2)])), ("ca", num(base + 8.0 * hr)), ("at", num(base + day + 10.0 * hr)), ("u", codec::Json::True), ("m", codec::Json::False), ("pin", codec::Json::False)]),
+    settings::obj([("k", settings::str("ws1/st1/s-c2")), ("s", fix_num(0)), ("st", settings::str("working")), ("p", codec::Json::Array([fix_num(0), fix_num(2)])), ("t", codec::Json::Array([fix_num(3)])), ("ca", num(base + day + 1.0 * hr)), ("at", num(base + day + 16.0 * hr)), ("u", codec::Json::False), ("m", codec::Json::True), ("pin", codec::Json::False)]),
+    settings::obj([("k", settings::str("ws1/st1/s-c4")), ("s", fix_num(0)), ("st", settings::str("done")), ("p", codec::Json::Array([fix_num(2)])), ("t", codec::Json::Array([fix_num(1)])), ("ca", num(base + 2.0 * day + 3.0 * hr)), ("at", num(base + 2.0 * day + 9.0 * hr)), ("u", codec::Json::False), ("m", codec::Json::False), ("pin", codec::Json::False)]),
+    settings::obj([("k", settings::str("ws1/st2/s-c5")), ("s", fix_num(1)), ("st", settings::str("waiting")), ("p", codec::Json::Array([fix_num(1)])), ("t", codec::Json::Array([fix_num(0)])), ("ca", num(base + 3.0 * day + 2.0 * hr)), ("at", num(base + 3.0 * day + 11.0 * hr)), ("u", codec::Json::False), ("m", codec::Json::True), ("pin", codec::Json::False)]),
+    settings::obj([("k", settings::str("ws1/st1/s-c6")), ("s", fix_num(0)), ("st", settings::str("watching")), ("p", codec::Json::Array([fix_num(0)])), ("t", codec::Json::Array([fix_num(1), fix_num(3)])), ("ca", num(base + 4.0 * day + 4.0 * hr)), ("at", num(base + 4.0 * day + 12.0 * hr)), ("u", codec::Json::True), ("m", codec::Json::False), ("pin", codec::Json::False)]),
+  ]
+  let chats : Array[codec::Json] = []
+  for c in raw_chats {
+    if mine_only && !settings::flag(Some(c), "m") {
+      continue
+    }
+    chats.push(c)
+  }
+  let out = settings::obj([
+    ("stations", codec::Json::Array([
+      settings::obj([("id", settings::str("st1")), ("name", settings::str("Willow"))]),
+      settings::obj([("id", settings::str("st2")), ("name", settings::str("Maple"))]),
+    ])),
+    ("people", codec::Json::Array([
+      settings::obj([("id", settings::str("u1")), ("name", settings::str("Lin"))]),
+      settings::obj([("id", settings::str("u2")), ("name", settings::str("Kai"))]),
+      settings::obj([("id", settings::str("u3")), ("name", settings::str("Mei"))]),
+    ])),
+    ("tags", codec::Json::Array([settings::str("release"), settings::str("ui"), settings::str("bug"), settings::str("android")])),
+    ("folders", codec::Json::Array([])),
+    ("chats", codec::Json::Array(chats)),
+    ("page", settings::obj([("total", fix_num(chats.length())), ("truncated", codec::Json::False)])),
+    ("policy", settings::obj([("mineOnly", fix_bool(mine_only)), ("canWrite", codec::Json::True)])),
+  ])
+  Some(out)
 }
 
 ///|

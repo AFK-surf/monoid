@@ -43,7 +43,7 @@ test "a personal pairing prompt names each workspace bound to that lock" {
   })
   core.pair_prompts_changed()
   let prompt = core.lock_pairing_prompts[0]
-  pr_must(prompt.workspaces.length() == 1 && cj_string(prompt.workspaces[0], "id") == Some(LW_WS), "the prompt names the bound workspace")
+  pr_must(prompt.workspaces.length() == 1 && prompt.workspaces[0].id == LW_WS, "the prompt names the bound workspace")
   core.stop()
   ho_reset()
 }

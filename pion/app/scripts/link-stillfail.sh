@@ -46,6 +46,8 @@
 #   STILLFAIL_GHOSTTY_VT_DIR  libghostty-vt for this target already at hand (default: `scripts/native.ts path ghostty-vt`)
 #   STILLFAIL_PREBUILT_LIB / STILLFAIL_PREBUILT_RT  windows/linux: verified prebuilt staticlib and pion_rt object (skips rebuild)
 #   STILLFAIL_PREBUILT_DIR    windows/linux: prebuilt metadata dir (compat/moonbit.h, objects/, sys-args.txt; skips pionc fetch)
+#   STILLFAIL_EXPORT_RT       1 with --export-prebuilt-meta: compile pion_rt.o/.obj into the exported dir alongside pionc fetch
+#   STILLFAIL_FETCH_OFFLINE_ONLY 1: fail closed if `pionc fetch --locked --offline pion/app` fails (never run online fetch)
 #   PION_NO_ICF               1: disable lld safe ICF (-fuse-ld=lld -Wl,--icf=safe) on Android and Linux
 set -eu
 
@@ -54,12 +56,16 @@ APP_DIR="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"
 REPO_ROOT="$(CDPATH= cd -- "$APP_DIR/../.." && pwd)"
 
 EXPORT_PREBUILT_META=0
+COMPILE_RT_ONLY=0
 if [ "${1:-}" = "--export-prebuilt-meta" ]; then
   EXPORT_PREBUILT_META=1
   shift
+elif [ "${1:-}" = "--compile-rt" ]; then
+  COMPILE_RT_ONLY=1
+  shift
 fi
 
-[ "$#" -ge 2 ] || { echo "usage: $0 [--export-prebuilt-meta] <macos|ios-sim|ios|linux|windows|android> <out_program> [core link args...]" >&2; exit 2; }
+[ "$#" -ge 2 ] || { echo "usage: $0 [--export-prebuilt-meta|--compile-rt] <macos|ios-sim|ios|linux|windows|android> <out_program> [core link args...]" >&2; exit 2; }
 PLATFORM="$1"
 OUT="$2"
 shift 2
@@ -168,7 +174,7 @@ esac
 
 USE_PREBUILT_BIN=0
 USE_PREBUILT_META=0
-if [ "$EXPORT_PREBUILT_META" != 1 ] && { [ "$PLATFORM" = windows ] || [ "$PLATFORM" = linux ]; } &&
+if [ "$EXPORT_PREBUILT_META" != 1 ] && [ "$COMPILE_RT_ONLY" != 1 ] && { [ "$PLATFORM" = windows ] || [ "$PLATFORM" = linux ]; } &&
   [ -n "${STILLFAIL_PREBUILT_LIB:-}" ] && [ -s "${STILLFAIL_PREBUILT_LIB}" ] &&
   [ -n "${STILLFAIL_PREBUILT_RT:-}" ] && [ -s "${STILLFAIL_PREBUILT_RT}" ]; then
   USE_PREBUILT_BIN=1
@@ -180,7 +186,7 @@ if [ "$EXPORT_PREBUILT_META" != 1 ] && { [ "$PLATFORM" = windows ] || [ "$PLATFO
 fi
 
 # libghostty-vt for the target (the app's terminals), before anything is built: a link without it fails at once.
-if [ "$EXPORT_PREBUILT_META" != 1 ]; then
+if [ "$EXPORT_PREBUILT_META" != 1 ] && [ "$COMPILE_RT_ONLY" != 1 ]; then
   case "$PLATFORM" in
     macos) GVT_TARGET=darwin-arm64 ;;
     ios) GVT_TARGET=ios-arm64 ;;
@@ -215,7 +221,7 @@ if [ "$USE_PREBUILT_BIN" = 1 ]; then
   [ "$PLATFORM" != windows ] || ! command -v cygpath > /dev/null 2>&1 || RT="$(cygpath -m "$RT")"
 elif [ "$PLATFORM" = windows ] && [ -n "$RT" ] && command -v cygpath > /dev/null 2>&1; then
   RT="$(cygpath -m "$RT")"
-elif [ "$EXPORT_PREBUILT_META" != 1 ] && [ -z "$RT" ]; then
+elif [ "$COMPILE_RT_ONLY" = 1 ] || { { [ "$EXPORT_PREBUILT_META" != 1 ] || [ "${STILLFAIL_EXPORT_RT:-0}" = 1 ]; } && [ -z "$RT" ]; }; then
   PIONC_DIR="$(CDPATH= cd -- "$(dirname "$PIONC_BIN")" && pwd)"
   # (a bootstrapped pionc keeps its libpionrt.a beside it, where a link such as ~/.pion/bin/pionc points)
   PIONC_REAL_DIR="$PIONC_DIR"
@@ -228,7 +234,8 @@ elif [ "$EXPORT_PREBUILT_META" != 1 ] && [ -z "$RT" ]; then
   RT_SRC="${PION_RT_SRC:-$PIONC_DIR/../share/pion/runtime/pion_rt.c}"
   [ -f "$RT_SRC" ] || [ ! -f "$PIONC_REAL_DIR/../share/pion/runtime/pion_rt.c" ] || RT_SRC="$PIONC_REAL_DIR/../share/pion/runtime/pion_rt.c"
   if [ -f "$RT_SRC" ]; then
-    case "$PLATFORM" in windows) RT="$WORK/pion_rt.obj" ;; *) RT="$WORK/pion_rt.o" ;; esac
+    case "$PLATFORM" in windows) RT_NAME=pion_rt.obj ;; *) RT_NAME=pion_rt.o ;; esac
+    if [ "$COMPILE_RT_ONLY" = 1 ]; then RT="$OUT" RT_LOG="$WORK/pion_rt_compile.log"; elif [ "$EXPORT_PREBUILT_META" = 1 ]; then RT="$OUT/$RT_NAME" RT_LOG="$WORK/pion_rt.log"; else RT="$WORK/$RT_NAME" RT_LOG="$WORK/pion_rt.log"; fi
     RT_DIR="$(dirname "$RT_SRC")"
     RT_COMPILE_SRC="$RT_SRC"
     RT_INC_FLAG=""
@@ -242,16 +249,27 @@ elif [ "$EXPORT_PREBUILT_META" != 1 ] && [ -z "$RT" ]; then
     # -O3, not build-runtime.sh's -O2/-Os: that one holds libpionrt.a under its 64 KB gate, which an app's runtime is not
     # bound by, and the hot paths (RC, allocation, maps, array pushes) carry no PION_MINSIZE to keep them small.
     # shellcheck disable=SC2086 # CC_CMD is a command and its flags
-    $CC_CMD -O3 ${PION_RT_CFLAGS:-} -DPION_RT_WITH_MATH ${RT_INC_FLAG:+"$RT_INC_FLAG"} -c "$RT_COMPILE_SRC" -o "$RT" > "$WORK/pion_rt.log" 2>&1 &
+    $CC_CMD -O3 ${PION_RT_CFLAGS:-} -DPION_RT_WITH_MATH ${RT_INC_FLAG:+"$RT_INC_FLAG"} -c "$RT_COMPILE_SRC" -o "$RT" > "$RT_LOG" 2>&1 &
     PID_RT=$!
-  elif [ "$PLATFORM" = macos ] && [ -f "$PIONC_REAL_DIR/libpionrt.a" ]; then
+  elif [ "$EXPORT_PREBUILT_META" != 1 ] && [ "$COMPILE_RT_ONLY" != 1 ] && [ "$PLATFORM" = macos ] && [ -f "$PIONC_REAL_DIR/libpionrt.a" ]; then
     RT="$PIONC_REAL_DIR/libpionrt.a"
-  elif [ "$PLATFORM" = macos ] && [ -f "$PIONC_DIR/../lib/libpionrt.a" ]; then
+  elif [ "$EXPORT_PREBUILT_META" != 1 ] && [ "$COMPILE_RT_ONLY" != 1 ] && [ "$PLATFORM" = macos ] && [ -f "$PIONC_DIR/../lib/libpionrt.a" ]; then
     RT="$PIONC_DIR/../lib/libpionrt.a"
   else
     echo "link-stillfail.sh: no Pion runtime for $PLATFORM (set PION_RT_SRC to pion_rt.c, or PION_RT_LIB)" >&2
     exit 1
   fi
+fi
+if [ "$COMPILE_RT_ONLY" = 1 ]; then
+  RC_RT=0
+  if [ -n "$PID_RT" ]; then
+    wait "$PID_RT" || RC_RT=$?
+    cat "$RT_LOG" >&2
+  fi
+  trap - INT TERM
+  [ "$RC_RT" -eq 0 ] || exit "$RC_RT"
+  [ -s "$OUT" ] || { echo "link-stillfail.sh: --compile-rt produced no $OUT" >&2; exit 1; }
+  exit 0
 fi
 
 # The static library.
@@ -316,9 +334,29 @@ for a in out:
 ' "$STILLFAIL_PREBUILT_DIR/sys-args.txt" "$PREBUILT_DIR_WIN" | tr -d '\r')"
   [ -n "$SYS_ARGS" ] || { echo "link-stillfail.sh: empty prebuilt sys-args.txt in $STILLFAIL_PREBUILT_DIR" >&2; exit 1; }
 else
-  # `pionc fetch pion/app` (overlapped with pion_rt.c above).
+  # `pionc fetch pion/app` (overlapped with pion_rt.c above). Try locked offline fetch first so warm caches avoid
+  # network/git round-trips; callers running in parallel set STILLFAIL_FETCH_OFFLINE_ONLY=1 to fail closed instead of
+  # touching ~/.cache/pion/git online.
   FETCH="$WORK/link-fetch.json"
-  (cd "$REPO_ROOT" && "$PIONC_BIN" fetch pion/app) > "$FETCH" 2> "$WORK/link-fetch.err" &
+  FETCH_ERR="$WORK/link-fetch.err"
+  FETCH_OFFLINE_OUT="$WORK/link-fetch.offline.json"
+  FETCH_OFFLINE_ERR="$WORK/link-fetch.offline.err"
+  (
+    rm -f "$FETCH_OFFLINE_OUT" "$FETCH_OFFLINE_ERR"
+    if (cd "$REPO_ROOT" && "$PIONC_BIN" fetch --locked --offline pion/app) > "$FETCH_OFFLINE_OUT" 2> "$FETCH_OFFLINE_ERR" &&
+      [ -s "$FETCH_OFFLINE_OUT" ]; then
+      mv -f "$FETCH_OFFLINE_OUT" "$FETCH"
+      mv -f "$FETCH_OFFLINE_ERR" "$FETCH_ERR"
+      exit 0
+    fi
+    if [ "${STILLFAIL_FETCH_OFFLINE_ONLY:-0}" = 1 ]; then
+      mv -f "$FETCH_OFFLINE_OUT" "$FETCH" 2>/dev/null || : > "$FETCH"
+      mv -f "$FETCH_OFFLINE_ERR" "$FETCH_ERR" 2>/dev/null || : > "$FETCH_ERR"
+      exit 1
+    fi
+    rm -f "$FETCH_OFFLINE_OUT" "$FETCH_OFFLINE_ERR"
+    (cd "$REPO_ROOT" && "$PIONC_BIN" fetch pion/app) > "$FETCH" 2> "$FETCH_ERR"
+  ) &
   PID_FETCH=$!
   RC_RT=0
   if [ -n "$PID_RT" ]; then
@@ -328,8 +366,8 @@ else
   RC_FETCH=0
   wait "$PID_FETCH" || RC_FETCH=$?
   trap - INT TERM
-  if [ -s "$WORK/link-fetch.err" ]; then
-    cat "$WORK/link-fetch.err" >&2
+  if [ -s "$FETCH_ERR" ]; then
+    cat "$FETCH_ERR" >&2
   fi
   [ "$RC_RT" -eq 0 ] || exit "$RC_RT"
   [ "$RC_FETCH" -eq 0 ] || exit "$RC_FETCH"
@@ -517,6 +555,17 @@ for a in out:
     print(a)
 PY
   if [ "$EXPORT_PREBUILT_META" = 1 ]; then
+    if [ "${STILLFAIL_EXPORT_RT:-0}" = 1 ]; then
+      case "$PLATFORM" in windows) RT_NAME=pion_rt.obj ;; *) RT_NAME=pion_rt.o ;; esac
+      if [ ! -s "$OUT/$RT_NAME" ]; then
+        if [ -n "$RT" ] && [ -s "$RT" ]; then
+          cp -f "$RT" "$OUT/$RT_NAME"
+        else
+          echo "link-stillfail.sh: STILLFAIL_EXPORT_RT=1 produced no $OUT/$RT_NAME" >&2
+          exit 1
+        fi
+      fi
+    fi
     SYS_ARGS="$("$PY" "$WORK/link-sys-args.py" "$FETCH" "$HOST_PKG" "$OS" "$TARGET" "$WEAK" "$OUT" | tr -d '\r')"
     [ -n "$SYS_ARGS" ] || {
       echo "link-stillfail.sh: no system libraries for $PLATFORM while exporting prebuilt metadata" >&2
@@ -525,7 +574,7 @@ PY
     mkdir -p "$OUT/compat"
     cp -f "$HOST_DIR/compat/moonbit.h" "$OUT/compat/moonbit.h"
     printf '%s\n' "$SYS_ARGS" > "$OUT/sys-args.txt"
-    rm -f "$WORK/link-fetch.json" "$WORK/link-fetch.err" "$WORK/link-sys-args.py"
+    rm -f "$WORK/link-fetch.json" "$WORK/link-fetch.err" "$WORK/link-fetch.offline.json" "$WORK/link-fetch.offline.err" "$WORK/link-sys-args.py"
     exit 0
   fi
   SYS_ARGS="$("$PY" "$WORK/link-sys-args.py" "$FETCH" "$HOST_PKG" "$OS" "$TARGET" "$WEAK" | tr -d '\r')"

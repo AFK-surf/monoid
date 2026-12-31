@@ -98,6 +98,8 @@ test "viz state: a plugin view keeps 64 KiB of state with no count of keys" {
     state_most: plugin_view_state_most,
     keys_most: plugin_view_keys_most,
     held: false,
+    chat_slot: Option::None,
+    active_lane: signals::signal(""),
     defaults: collections::ordered_map_new(),
     dirty_persist: false,
     flush_cancel: Option::None,

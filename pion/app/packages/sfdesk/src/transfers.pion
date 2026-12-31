@@ -1,7 +1,6 @@
 import "codec"
 import "collections"
 import "core_bus"
-import "settings"
 import "sf"
 import "sfbase"
 import "sfpages"
@@ -41,8 +40,11 @@ pub fn transfers_open() -> Unit {
 
 ///|
 /// The person's transfers into the workspace's stations (the `driveTransfers` topic), newest first.
-fn transfer_list(src : sfbase::Source, ws : String) -> Array[codec::Json] {
-  settings::items(src.topic("driveTransfers", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(ws))]; collections::ordered_map_from_array(pairs) })).get().value, "transfers")
+fn transfer_list(src : sfbase::Source, ws : String) -> Array[core_bus::TypedDriveTransferShown] {
+  match sfbase::drive_transfers_of(src.topic("driveTransfers", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(ws))]; collections::ordered_map_from_array(pairs) })).get().value) {
+    Some(v) => v.transfers.items.to_array()
+    Option::None => []
+  }
 }
 
 ///|
@@ -50,7 +52,7 @@ fn transfer_list(src : sfbase::Source, ws : String) -> Array[codec::Json] {
 /// stations (a chat's file, a drive's, a folder zipped: the `downloads` topic) and what was opened and let go being
 /// brought after everything else (its `keeping`: client/core-ts fill.ts).
 struct Coming {
-  transfers : Array[codec::Json]
+  transfers : Array[core_bus::TypedDriveTransferShown]
   downloads : Array[core_bus::TypedDownload]
   keeping : Array[core_bus::TypedKeeping]
 }
@@ -81,15 +83,15 @@ struct Going {
 /// How many go (copies and downloads under way, the files being brought), how far they are in all, how big and how
 /// fast, and whether one failed.
 fn Coming::going(self : Coming) -> Going {
-  let going = collections::arr_filter(self.transfers, fn(x) { settings::flag(Some(x), "active") })
+  let going = collections::arr_filter(self.transfers, fn(x) { x.active })
   let coming = collections::arr_filter(self.downloads, fn(d) { d.active })
-  let failed = collections::arr_iter(self.transfers).any(fn(x) { settings::text(Some(x), "state") == "failed" }) || collections::arr_iter(self.downloads).any(fn(d) { d.state == "failed" })
+  let failed = collections::arr_iter(self.transfers).any(fn(x) { x.state == "failed" }) || collections::arr_iter(self.downloads).any(fn(d) { d.state == "failed" })
   let mut total = 0.0
   let mut copied = 0.0
   let mut rate = 0.0
   for x in going {
-    total += settings::number(Some(x), "total")
-    copied += settings::number(Some(x), "copied")
+    total += x.total.to_double()
+    copied += x.copied.to_double()
   }
   for d in coming {
     total += d.size.to_double()
@@ -228,7 +230,7 @@ fn transfers_body(v : view::View, src : sfbase::Source, ws : String, go : (sfbas
   let rowed = fn(row : view::View, made : (view::View) -> Unit) { row.box(made, loc="src/sfdesk/transfers.pion@stillfail") |> ignore }
   v.each(fn() { all().keeping }, fn(k) { k.station + "|" + k.id }, fn(row, k) { rowed(row, fn(r) { keeping_row(r, src, k) }) }, loc="src/sfdesk/transfers.pion@stillfail")
   v.each(fn() { all().downloads }, fn(d) { d.station + "|" + d.id }, fn(row, d) { rowed(row, fn(r) { download_row(r, src, d) }) }, loc="src/sfdesk/transfers.pion@stillfail")
-  v.each(fn() { all().transfers }, fn(x) { settings::text(Some(x), "station") + "|" + settings::text(Some(x), "id") }, fn(row, x) { rowed(row, fn(r) { transfer_row(r, src, x, go) }) }, loc="src/sfdesk/transfers.pion@stillfail")
+  v.each(fn() { all().transfers }, fn(x) { x.station + "|" + x.id }, fn(row, x) { rowed(row, fn(r) { transfer_row(r, src, x, go) }) }, loc="src/sfdesk/transfers.pion@stillfail")
 }
 
 ///|
@@ -350,17 +352,17 @@ fn open_coming(station : String, key : Option[String], root : Option[String], pa
 ///|
 /// A transfer (TransferRow) in `row` as the core says it (`x`): its mark, what goes and where, how far (a bar while it
 /// copies), how it stands; stopped while it goes, tried again once failed, its folder shown once done.
-fn transfer_row(row : view::View, src : sfbase::Source, x : signals::Signal[codec::Json], go : (sfbase::DriveAt) -> Unit) -> Unit {
-  let j = fn() { Some(x.get()) }
-  let state = fn() { settings::text(j(), "state") }
-  let (station, tid) = (settings::text(Some(x.untracked()), "station"), settings::text(Some(x.untracked()), "id"))
+fn transfer_row(row : view::View, src : sfbase::Source, x : signals::Signal[core_bus::TypedDriveTransferShown], go : (sfbase::DriveAt) -> Unit) -> Unit {
+  let state = fn() { x.get().state }
+  let (station, tid) = (x.untracked().station, x.untracked().id)
   let way = fn() {
-    let way = if settings::text(j(), "fromStation") == station {
-      sf::t("web-pages.files.into", args=[("to", settings::text(j(), "toText"))])
+    let cur = x.get()
+    let way = if cur.from_station == station {
+      sf::t("web-pages.files.into", args=[("to", cur.to_text)])
     } else {
-      sf::t("web-pages.files.fromInto", args=[("from", settings::text(j(), "fromStationName")), ("to", settings::text(j(), "toText"))])
+      sf::t("web-pages.files.fromInto", args=[("from", cur.from_station_name), ("to", cur.to_text)])
     }
-    if settings::flag(j(), "move") {
+    if cur.is_move {
       sf::t("web-pages.files.moving", args=[("way", way)])
     } else {
       way
@@ -398,22 +400,23 @@ fn transfer_row(row : view::View, src : sfbase::Source, x : signals::Signal[code
   }, fn(w) {
     w.box(fn(b) {
       sf::style_node(b, fn() { ftransfer_title() }, loc="src/sfdesk/transfers.pion@stillfail")
-      transfer_words(b, fn() { settings::text(j(), "title") }, fn() { ftransfer_title_words })
+      transfer_words(b, fn() { x.get().title }, fn() { ftransfer_title_words })
       transfer_words(b, way, fn() { ftransfer_way })
     }, loc="src/sfdesk/transfers.pion@stillfail")
     |> ignore
-    w.show(fn() { state() == "copying" }, fn(p) { transfer_bar(p, fn() { settings::number(j(), "progress") }) }, loc="src/sfdesk/transfers.pion@stillfail")
+    w.show(fn() { state() == "copying" }, fn(p) { transfer_bar(p, fn() { x.get().progress }) }, loc="src/sfdesk/transfers.pion@stillfail")
     transfer_words(w, fn() {
-      let files = settings::number(j(), "files").to_int()
-      settings::text(j(), "statusText") +
-      (if (state() == "copying" || state() == "done") && files > 1 {
+      let cur = x.get()
+      let files = cur.files.to_int()
+      cur.status_text +
+      (if (cur.state == "copying" || cur.state == "done") && files > 1 {
         " · " + sf::t("web-pages.files.filesCount", args=[("n", files.to_string())])
       } else {
         ""
       })
     }, fn() { if state() == "failed" { ftransfer_failed } else { ftransfer_status } })
   }, fn(a) {
-    a.show(fn() { settings::flag(j(), "active") }, fn(k) {
+    a.show(fn() { x.get().active }, fn(k) {
       tool(k, "drive.transfer.cancel", "close", fn() { sf::t("web-pages.files.cancelTransfer") })
     }, loc="src/sfdesk/transfers.pion@stillfail")
     a.show(fn() { state() == "failed" }, fn(k) {
@@ -422,8 +425,8 @@ fn transfer_row(row : view::View, src : sfbase::Source, x : signals::Signal[code
     a.show(fn() { state() == "done" }, fn(k) {
       sf::panel_button_node(k, fn() { sf::t("web-pages.files.show") }, fn() {
         ftransfers.open.set(false)
-        let j = x.untracked()
-        go(sfbase::DriveAt::{ station: station, root: Some(settings::text(Some(j), "toRoot")), path: settings::text(Some(j), "toPath") })
+        let cur = x.untracked()
+        go(sfbase::DriveAt::{ station: station, root: Some(cur.to_root), path: cur.to_path })
       }, loc="src/sfdesk/transfers.pion@stillfail")
       |> ignore
     }, loc="src/sfdesk/transfers.pion@stillfail")

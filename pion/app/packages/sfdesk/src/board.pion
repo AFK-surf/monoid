@@ -217,7 +217,7 @@ fn board_listed_back() -> Unit {
 /// view as yet). No line between it and the board: its paper sets it apart, and its edge's own line (sfpages'
 /// board_beside_edge) shows only under a pointer, focused or in hand, as the chat's side panel's (the user, 2026-10-26,
 /// #2012: 「这个分割线不对，去掉，搞坏了宽度调整的样式」; again 2026-11-17 of this one: 「这个分割线怎么又出现了」).
-fn board_beside(s : view::View, src : sfbase::Source, r : sfbase::ChatRef, tips : sf::TipLayer, serial : Int) -> Unit {
+fn board_beside(s : view::View, src : sfbase::Source, r : sfbase::ChatRef, tips : sf::TipLayer, serial : Int, on_expand? : () -> Unit, on_close? : () -> Unit) -> Unit {
   s.row(.Is(true), loc="src/sfdesk/board.pion@stillfail").grow(.Is(1.0), loc="src/sfdesk/board.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/board.pion@stillfail").ground(.By(fn() { sf::theme().p.bg }), loc="src/sfdesk/board.pion@stillfail") |> ignore
   // (its bar's end at the window's corner, as a chat's bar in the pane: pane_chat_bar_ends')
   let ends = pane_chat_bar_ends(src, s)
@@ -272,11 +272,21 @@ fn board_beside(s : view::View, src : sfbase::Source, r : sfbase::ChatRef, tips 
         |> ignore
         sf::bar_pill_group_node(inner, height=sf::bar_group_h(), pad=sf::bar_group_pad, keys=sf::bar_key_side(), gap=2.0, adaptive=true, fn(pill) {
           sf::icon_button_node(pill, "expand", fn() { sf::t("web-main.board.full") }, fn() {
-            sfbase::board_set(src, false)
-            sfbase::open_page(.Chat(r))
+            match on_expand {
+              Some(f) => f()
+              Option::None => {
+                sfbase::board_set(src, false)
+                sfbase::open_page(.Chat(r))
+              }
+            }
           }, tips=tips, loc="src/sfdesk/board.pion@stillfail")
           |> ignore
-          sf::icon_button_node(pill, "close", fn() { sf::t("web-main.board.close") }, fn() { sfbase::board_pick.set(Option::None) }, tips=tips, loc="src/sfdesk/board.pion@stillfail")
+          sf::icon_button_node(pill, "close", fn() { sf::t("web-main.board.close") }, fn() {
+            match on_close {
+              Some(f) => f()
+              Option::None => sfbase::board_pick.set(Option::None)
+            }
+          }, tips=tips, loc="src/sfdesk/board.pion@stillfail")
           |> ignore
         }, loc="src/sfdesk/board.pion@stillfail")
         |> ignore

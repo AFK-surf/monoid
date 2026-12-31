@@ -362,27 +362,205 @@ def match_known_fail(spec: dict, returncode: int, full_detail: str) -> tuple[boo
 TEST_SWITCH_ENV = ("INVAR_TEST_FPS", "INVAR_TEST_MOTION")
 
 
+def variant_reach_name(vkey: tuple[tuple[str, str], ...]) -> str:
+    """Deterministic per-define-variant filename inside --affected-from-dir / --write-reach-dir."""
+    if not vkey:
+        return "default.json"
+    parts = [re.sub(r"[^A-Za-z0-9._-]", "_", f"{k}-{v}") for k, v in vkey]
+    return "__".join(parts) + ".json"
+
+
+REACH_SNAP_FORMATS = ("reach-snap-v1", "reach-snap-v2")
+
+
+def _load_verified_reach_snap(path: str) -> dict | None:
+    """Return a parsed reach-snap-v1/v2 snapshot if valid and verified, else None (fail closed)."""
+    try:
+        with open(path, "rb") as f:
+            snap = json.loads(f.read())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(snap, dict) or snap.get("format") not in REACH_SNAP_FORMATS:
+        return None
+    if snap.get("verified") is not True:
+        return None
+    if not isinstance(snap.get("packages"), list) or len(snap["packages"]) != 1:
+        return None
+    return snap
+
+
+def _validate_selected_indices(
+    payload: dict,
+    bin_entry: dict,
+    ref_names: list[str],
+    pkg_dir: str,
+) -> set[int] | None:
+    """Validate pionc's `--affected-from` selection output; return None to fail closed (run all)."""
+    raw_sel = bin_entry.get("selected")
+    if not isinstance(raw_sel, list):
+        return None
+    n = len(ref_names)
+    sel: set[int] = set()
+    for item in raw_sel:
+        if type(item) is not int or item < 0 or item >= n:
+            return None
+        sel.add(item)
+    selection = payload.get("selection")
+    pkgs = selection.get("packages") if isinstance(selection, dict) else None
+    if not isinstance(pkgs, list) or len(pkgs) != 1 or not isinstance(pkgs[0], dict):
+        return None
+    sp = pkgs[0]
+    if sp.get("candidates") != n or sp.get("selected") != len(sel) or sp.get("skipped") != n - len(sel):
+        sys.stderr.write(
+            f"WARN: ignoring inconsistent --affected-from selection for {pkg_dir}: {sp!r} (expected {n} tests, {len(sel)} selected)\n"
+        )
+        return None
+    return sel
+
+
+def _write_verified_reach_snap(
+    raw_snap_path: str,
+    dst_path: str,
+    kept_names: set[str],
+    recovered_names: set[str],
+) -> None:
+    """Promote pionc's `--no-run --write-reach` snapshot to `verified: true` containing only
+    `kept_names - recovered_names` (every test that passed on first try or was skipped by a
+    verified baseline, strictly omitting tests outside the pass selection and isolated reruns)."""
+    with open(raw_snap_path, "rb") as f:
+        snap = json.loads(f.read())
+    if not isinstance(snap, dict) or snap.get("format") not in REACH_SNAP_FORMATS:
+        raise ValueError("raw snapshot is not reach-snap-v1 or reach-snap-v2")
+    pkgs = snap.get("packages")
+    if not isinstance(pkgs, list) or len(pkgs) != 1 or not isinstance(pkgs[0], dict):
+        raise ValueError("raw snapshot must contain exactly 1 package")
+    pkg = pkgs[0]
+    raw_tests = pkg.get("tests")
+    if not isinstance(raw_tests, list):
+        raise ValueError("raw snapshot package lacks tests list")
+    allow = kept_names - recovered_names
+    filtered_tests = [
+        t for t in raw_tests
+        if isinstance(t, dict) and isinstance(t.get("name"), str) and t["name"] in allow
+    ]
+    seen_names = {t["name"] for t in filtered_tests}
+    missing = sorted(allow - seen_names)
+    if missing:
+        raise ValueError(f"raw snapshot missing {len(missing)} passed/skipped test(s): {missing[:5]}")
+    promoted = {
+        "format": snap["format"],
+        "hash_mode": snap.get("hash_mode"),
+        "verified": True,
+        "packages": [
+            {
+                **pkg,
+                "tests": filtered_tests,
+            }
+        ],
+    }
+    os.makedirs(os.path.dirname(os.path.abspath(dst_path)), exist_ok=True)
+    tmp_path = f"{dst_path}.tmp.{os.getpid()}"
+    with open(tmp_path, "wb") as f:
+        f.write(json.dumps(promoted, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+    os.replace(tmp_path, dst_path)
+
+
+def _truncate_text(raw: str, keep_bytes: int = 2048) -> str:
+    raw_bytes = raw.encode("utf-8", errors="replace")
+    if len(raw_bytes) <= keep_bytes * 2:
+        return raw
+    omitted = len(raw_bytes) - keep_bytes * 2
+    head = raw_bytes[:keep_bytes].decode("utf-8", errors="replace")
+    tail = raw_bytes[-keep_bytes:].decode("utf-8", errors="replace")
+    return f"{head}\n... ({omitted} bytes omitted) ...\n{tail}"
+
+
+def _summarize_failed_build_stdout(raw_stdout: str) -> str:
+    if not raw_stdout:
+        return ""
+    if len(raw_stdout.encode("utf-8", errors="replace")) <= 4096:
+        return raw_stdout
+    try:
+        data = json.loads(raw_stdout)
+    except Exception:
+        return _truncate_text(raw_stdout)
+    if not isinstance(data, dict):
+        return _truncate_text(raw_stdout)
+    summary = dict(data)
+    bins = data.get("binaries")
+    if isinstance(bins, list):
+        compact_bins: list[object] = []
+        for item in bins:
+            if isinstance(item, dict):
+                entry = dict(item)
+                for list_key, count_key in (
+                    ("tests", "tests_count"),
+                    ("files", "files_count"),
+                    ("selected", "selected_count"),
+                ):
+                    val = entry.get(list_key)
+                    if isinstance(val, list):
+                        del entry[list_key]
+                        entry[count_key] = len(val)
+                compact_bins.append(entry)
+            else:
+                compact_bins.append(item)
+        summary["binaries"] = compact_bins
+    try:
+        compact = json.dumps(summary, ensure_ascii=False, separators=(",", ":"))
+    except Exception:
+        return _truncate_text(raw_stdout)
+    if len(compact.encode("utf-8", errors="replace")) > 16384:
+        return _truncate_text(compact, keep_bytes=4096)
+    return compact
+
+
+def _write_linked_file(path: str) -> None:
+    linked_abs = os.path.abspath(path)
+    os.makedirs(os.path.dirname(linked_abs), exist_ok=True)
+    tmp_path = f"{linked_abs}.tmp.{os.getpid()}"
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            f.write("ok\n")
+        os.replace(tmp_path, linked_abs)
+    except BaseException:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
 def build_and_find_testbin(
     pionc: str,
     pkg_dir: str,
     out_bin: str,
     defines: dict[str, str] | None = None,
     expected_test_list: tuple[list[str], list[str]] | None = None,
-) -> tuple[str, dict[str, str], list[str], list[str]]:
+    *,
+    affected_from: str | None = None,
+    write_reach: str | None = None,
+) -> tuple[str, dict[str, str], list[str], list[str], set[int] | None]:
     """Link `<pkg_dir>`'s testbin with `pionc test --release --no-run --json [-D K=V ...] -o <out_bin>` (pionc's own
     build-only contract, on the real CAS), validate its ordered `(tests, files)` lists, and when
-    `expected_test_list` is given require an exact match."""
+    `expected_test_list` is given require an exact match. When `affected_from` is supplied and verified,
+    returns the validated set of selected test indices (else None to run all)."""
     env = os.environ.copy()
-    define_args: list[str] = []
+    extra_args: list[str] = []
     for key, val in sorted((defines or {}).items()):
-        define_args += ["-D", f"{key}={val}"]
+        extra_args += ["-D", f"{key}={val}"]
+    if affected_from:
+        extra_args += ["--affected-from", affected_from]
+    if write_reach:
+        extra_args += ["--write-reach", write_reach]
     r = _run_managed(
-        [pionc, "test", "--release", "--no-run", "--json", *define_args, "-o", out_bin, pkg_dir],
+        [pionc, "test", "--release", "--no-run", "--json", *extra_args, "-o", out_bin, pkg_dir],
         env=env,
     )
     if r.returncode != 0:
+        stdout_summary = _summarize_failed_build_stdout(r.stdout)
         sys.stderr.write(
-            f"FAIL: pionc test --no-run failed for {pkg_dir} (rc={r.returncode}):\n{r.stdout}\n{r.stderr}\n"
+            f"FAIL: pionc test --no-run failed for {pkg_dir} (rc={r.returncode}):\n{stdout_summary}\n{r.stderr}\n"
         )
         sys.exit(2)
     try:
@@ -429,7 +607,8 @@ def build_and_find_testbin(
                     sys.stderr.write(f"  first diff at idx {i}: expected={(ef, en)!r} vs got={(cf, cn)!r}\n")
                     break
             sys.exit(2)
-    return binary, bin_env, compiled_names, compiled_files
+    selected_set = _validate_selected_indices(payload, bins[0], compiled_names, pkg_dir) if affected_from else None
+    return binary, bin_env, compiled_names, compiled_files, selected_set
 
 
 def parse_fps_list(raw: str | None) -> list[int | None]:
@@ -453,6 +632,8 @@ def run_chunk(
     testbin: str,
     chunk: list[tuple[int, str]],
     env: dict[str, str] | None = None,
+    *,
+    isolated_out: set[str] | None = None,
 ) -> list[tuple[str, bool, int, str]]:
     tok = f"__PION_SHARD_DONE_{secrets.token_hex(12)}__"
     k = len(chunk)
@@ -464,11 +645,14 @@ def run_chunk(
             return [(name, True, 0, "") for _, name in chunk]
     # Isolate individual test results on chunk failure (or single-test chunk)
     out: list[tuple[str, bool, int, str]] = []
+    isolated = k > 1
     for idx, name in chunk:
         tok1 = f"__PION_SHARD_DONE_{secrets.token_hex(12)}__"
         r2 = _run_managed([testbin, "-2", tok1, str(idx)], env=env)
         cnt, ended, clean_out = parse_batch_tokens(r2.stdout or "", tok1)
         if r2.returncode == 0 and cnt == 2 and ended:
+            if isolated and isolated_out is not None:
+                isolated_out.add(name)
             out.append((name, True, 0, ""))
         else:
             stderr_s = (r2.stderr or "").strip()
@@ -766,6 +950,11 @@ def _main_impl() -> int:
     ap.add_argument("--known-fail-file", default=None)
     ap.add_argument("--weights-file", default=None)
     ap.add_argument("--save-testbin", default=None)
+    ap.add_argument(
+        "--linked-file",
+        default=None,
+        help="Optional marker file written atomically after synchronous testbin linking (before --build-only exit or test execution)",
+    )
     ap.add_argument("--build-only", action="store_true", help="Link every testbin the passes ask for and run no test")
     ap.add_argument("--reuse-testbin", default=None)
     ap.add_argument("--chunk-size", type=int, default=8)
@@ -794,10 +983,26 @@ def _main_impl() -> int:
     ap.add_argument("--motion-weights-file", default=None)
     ap.add_argument("--motion-chunk-size", type=int, default=None)
     ap.add_argument("--motion-known-fail-file", default=None)
+    ap.add_argument(
+        "--affected-from-dir",
+        default=None,
+        help="Optional directory of per-define-variant verified reach-snap-v1/v2 snapshots to skip unchanged tests",
+    )
+    ap.add_argument(
+        "--write-reach-dir",
+        default=None,
+        help="Optional directory to write per-define-variant verified reach-snap-v1/v2 snapshots after all selected passes succeed",
+    )
     args = ap.parse_args()
 
     if args.save_testbin and args.reuse_testbin:
         sys.stderr.write("FAIL: --save-testbin and --reuse-testbin are mutually exclusive\n")
+        return 2
+    if (args.affected_from_dir or args.write_reach_dir) and (args.save_testbin or args.reuse_testbin):
+        sys.stderr.write("FAIL: --affected-from-dir/--write-reach-dir cannot be used with --save-testbin/--reuse-testbin\n")
+        return 2
+    if args.write_reach_dir and (load_known_fails(args.known_fail_file) or load_known_fails(args.motion_known_fail_file)):
+        sys.stderr.write("FAIL: --write-reach-dir cannot be used with known-fail files\n")
         return 2
 
     leaked = [k for k in TEST_SWITCH_ENV if k in os.environ]
@@ -906,17 +1111,54 @@ def _main_impl() -> int:
             normal_variants.setdefault(variant_key(d), d)
 
         built: dict[tuple[tuple[str, str], ...], tuple[str, dict[str, str]]] = {}
+        variant_selected: dict[tuple[tuple[str, str], ...], set[int] | None] = {}
+        raw_reach_paths: dict[tuple[tuple[str, str], ...], str] = {}
         # Builds whose defines differ must differ: one that came out the same was a run its switch never reached.
         by_sha: dict[str, tuple[tuple[str, str], ...]] = {}
 
-        def record_variant(key: tuple[tuple[str, str], ...], b: str, bin_env: dict[str, str], sha: str) -> None:
-            if sha in by_sha:
-                sys.stderr.write(
-                    f"FAIL: testbins built with {dict(by_sha[sha]) or 'no defines'} and {dict(key) or 'no defines'} are the "
-                    f"same bytes: {args.pkg_dir}'s tests read neither switch, so these passes would all run one test\n"
+        def _reach_args_for(key: tuple[tuple[str, str], ...]) -> tuple[str | None, str | None]:
+            aff: str | None = None
+            if args.affected_from_dir:
+                cand = os.path.join(args.affected_from_dir, variant_reach_name(key))
+                if _load_verified_reach_snap(cand) is not None:
+                    aff = cand
+            wr: str | None = None
+            if args.write_reach_dir:
+                wr = os.path.join(tmp_dir, f"reach-raw-{variant_reach_name(key)}")
+                raw_reach_paths[key] = wr
+            elif aff is None and not args.reuse_testbin:
+                # Populate ssa/*.reach in the shared CAS whenever a run can write back
+                # to main's cache (build-only on push:main, schedule/workflow_dispatch, or
+                # push:main fallback without --write-reach-dir) so ci_core_reach.py
+                # heal-manifests does not evict reach-less multi-chunk manifests later.
+                # Discarded with tmp_dir and never added to raw_reach_paths. Skip on PRs
+                # and local runs because those never save pion-ui-cas-* (+0.46s warm,
+                # +5.41s cold on sfapp_realsize).
+                saves_main_cas = (
+                    os.environ.get("GITHUB_REF") == "refs/heads/main"
+                    and os.environ.get("GITHUB_EVENT_NAME") in ("push", "schedule", "workflow_dispatch")
                 )
-                sys.exit(2)
-            by_sha[sha] = key
+                if args.build_only or saves_main_cas:
+                    wr = os.path.join(tmp_dir, f"reach-warm-{variant_reach_name(key)}")
+            return aff, wr
+
+        def record_variant(
+            key: tuple[tuple[str, str], ...],
+            b: str,
+            bin_env: dict[str, str],
+            sha: str,
+            sel: set[int] | None = None,
+        ) -> None:
+            variant_selected[key] = sel
+            # Empty affected selections need not produce distinct linked binaries (no test runs).
+            if sel is None or sel:
+                if sha in by_sha:
+                    sys.stderr.write(
+                        f"FAIL: testbins built with {dict(by_sha[sha]) or 'no defines'} and {dict(key) or 'no defines'} are the "
+                        f"same bytes: {args.pkg_dir}'s tests read neither switch, so these passes would all run one test\n"
+                    )
+                    sys.exit(2)
+                by_sha[sha] = key
             built[key] = (b, bin_env)
 
         linked_variants: list[tuple[tuple[tuple[str, str], ...], dict[str, str]]] = []
@@ -925,14 +1167,20 @@ def _main_impl() -> int:
         first_key, first_d = next(iter(normal_variants.items()))
         if not first_d and args.reuse_testbin:
             b0, env0, ref_names, ref_files = verify_reused_testbin(args.reuse_testbin, args.pkg_dir)
-            record_variant(first_key, b0, env0, sha256_file(b0))
+            record_variant(first_key, b0, env0, sha256_file(b0), None)
         else:
             t_build = time.monotonic()
-            b0, env0, ref_names, ref_files = build_and_find_testbin(
-                pionc, args.pkg_dir, os.path.join(tmp_dir, f"testbin{next_bin_idx}"), first_d
+            aff0, wr0 = _reach_args_for(first_key)
+            b0, env0, ref_names, ref_files, sel0 = build_and_find_testbin(
+                pionc,
+                args.pkg_dir,
+                os.path.join(tmp_dir, f"testbin{next_bin_idx}"),
+                first_d,
+                affected_from=aff0,
+                write_reach=wr0,
             )
             next_bin_idx += 1
-            record_variant(first_key, b0, env0, sha256_file(b0))
+            record_variant(first_key, b0, env0, sha256_file(b0), sel0)
             linked_variants.append((first_key, first_d))
 
         if not ref_names:
@@ -967,6 +1215,8 @@ def _main_impl() -> int:
         )
         if not shard_tests:
             if args.allow_empty_shard:
+                if args.linked_file:
+                    _write_linked_file(args.linked_file)
                 return 0
             sys.stderr.write(f"FAIL: shard {args.shard} selected 0 tests (only {len(selected)} selected tests total)\n")
             return 2
@@ -1019,32 +1269,39 @@ def _main_impl() -> int:
         # making it again side by side (3 variants: 31-33 CPU-s side by side, 10-11 CPU-s first-then-rest).
         ref_test_list = (ref_names, ref_files)
 
-        def link(idx: int, d: dict[str, str]) -> tuple[str, dict[str, str], str]:
-            b, bin_env, _, _ = build_and_find_testbin(
-                pionc, args.pkg_dir, os.path.join(tmp_dir, f"testbin{idx}"), d, ref_test_list
+        def link(idx: int, key: tuple[tuple[str, str], ...], d: dict[str, str]) -> tuple[str, dict[str, str], str, set[int] | None]:
+            aff, wr = _reach_args_for(key)
+            b, bin_env, _, _, sel = build_and_find_testbin(
+                pionc,
+                args.pkg_dir,
+                os.path.join(tmp_dir, f"testbin{idx}"),
+                d,
+                ref_test_list,
+                affected_from=aff,
+                write_reach=wr,
             )
-            return b, bin_env, sha256_file(b)
+            return b, bin_env, sha256_file(b), sel
 
         if not linked_variants and remaining_to_build:
             t_build = time.monotonic()
             key0, d0 = remaining_to_build.pop(0)
-            b0, env0, sha0 = link(next_bin_idx, d0)
+            b0, env0, sha0, sel0 = link(next_bin_idx, key0, d0)
             next_bin_idx += 1
-            record_variant(key0, b0, env0, sha0)
+            record_variant(key0, b0, env0, sha0, sel0)
             linked_variants.append((key0, d0))
 
         all_linked = linked_variants + remaining_to_build
-        overlap_links = bool(remaining_to_build) and args.jobs >= 2 and not (args.save_testbin or args.build_only)
+        overlap_links = bool(remaining_to_build) and args.jobs >= 2 and not (args.save_testbin or args.build_only or args.linked_file)
         if remaining_to_build and not overlap_links:
             bex = concurrent.futures.ThreadPoolExecutor(max_workers=len(remaining_to_build))
             try:
                 futs = {
-                    key: bex.submit(link, next_bin_idx + offset, d)
+                    key: bex.submit(link, next_bin_idx + offset, key, d)
                     for offset, (key, d) in enumerate(remaining_to_build)
                 }
                 for key, fut in futs.items():
-                    b, bin_env, sha = fut.result()
-                    record_variant(key, b, bin_env, sha)
+                    b, bin_env, sha, sel = fut.result()
+                    record_variant(key, b, bin_env, sha, sel)
             except BaseException:
                 _CANCEL_EVENT.set()
                 _terminate_active_procs()
@@ -1061,6 +1318,8 @@ def _main_impl() -> int:
         if args.save_testbin:
             testbin, bin_env = built[variant_key({})]
             save_testbin(testbin, args.save_testbin, args.pkg_dir, ref_names, ref_files, bin_env)
+        if args.linked_file:
+            _write_linked_file(args.linked_file)
         if args.build_only:
             print(f"Build only: ran no test of {args.pkg_dir}", flush=True)
             return 0
@@ -1124,27 +1383,64 @@ def _main_impl() -> int:
 
         ready_heap: list[tuple[float, int, int, list[tuple[int, str]]]] = []
         pass_envs: dict[int, tuple[str, dict[str, str]]] = {}
+        variant_skipped_names: dict[tuple[tuple[str, str], ...], set[str]] = {}
+        variant_run_names: dict[tuple[tuple[str, str], ...], set[str]] = {}
+
+        results_by_pass: dict[int, list[tuple[int, list[tuple[str, bool, int, str]]]]] = {
+            i: [] for i in range(len(passes))
+        }
+        variant_recovered: dict[tuple[tuple[str, str], ...], set[str]] = {}
+        pass_isolated: dict[int, set[str]] = {i: set() for i in range(len(passes))}
+        pass_remaining: dict[int, int] = {
+            i: len(passes[i][3]) for i in range(len(passes))
+        }
+        pass_elapsed: dict[int, float] = {i: 0.0 for i, rem in pass_remaining.items() if rem == 0}
 
         def enqueue_variant(vkey: tuple[tuple[str, str], ...]) -> None:
             b, bin_env = built[vkey]
+            sel_set = variant_selected.get(vkey)
+            v_skipped = variant_skipped_names.setdefault(vkey, set())
+            v_run = variant_run_names.setdefault(vkey, set())
             for pass_idx in pass_indices_by_key.get(vkey, ()):
-                _, _, _, p_chunks, _, p_scale = passes[pass_idx]
+                p_shard, p_tag, _, p_chunks, _, p_scale = passes[pass_idx]
                 e = os.environ.copy()
                 e.update(bin_env)
                 pass_envs[pass_idx] = (b, e)
+                if sel_set is not None:
+                    # Narrow each chunk strictly to pionc's validated affected set; skipped tests were verified by baseline.
+                    filtered_chunks: list[tuple[float, list[tuple[int, str]]]] = []
+                    total_p = 0
+                    kept_p = 0
+                    for w, chunk in p_chunks:
+                        total_p += len(chunk)
+                        sub = []
+                        for idx, name in chunk:
+                            if idx in sel_set:
+                                sub.append((idx, name))
+                                v_run.add(name)
+                                kept_p += 1
+                            else:
+                                v_skipped.add(name)
+                        if sub:
+                            filtered_chunks.append((w, sub))
+                    print(
+                        f"Affected filter for {args.pkg_dir}{p_tag}: {kept_p}/{total_p} selected ({total_p - kept_p} skipped by baseline)",
+                        flush=True,
+                    )
+                    p_chunks = filtered_chunks
+                    pass_remaining[pass_idx] = len(p_chunks)
+                    if not p_chunks:
+                        pass_elapsed[pass_idx] = 0.0
+                else:
+                    for _, chunk in p_chunks:
+                        for _, name in chunk:
+                            v_run.add(name)
                 for chunk_idx, (w, chunk) in enumerate(p_chunks):
                     heapq.heappush(ready_heap, (-w * p_scale, pass_idx, chunk_idx, chunk))
 
         for vkey in built:
             enqueue_variant(vkey)
 
-        results_by_pass: dict[int, list[tuple[int, list[tuple[str, bool, int, str]]]]] = {
-            i: [] for i in range(len(passes))
-        }
-        pass_remaining: dict[int, int] = {
-            i: len(passes[i][3]) for i in range(len(passes))
-        }
-        pass_elapsed: dict[int, float] = {i: 0.0 for i, rem in pass_remaining.items() if rem == 0}
         t_exec = time.monotonic()
         bex_ov: concurrent.futures.ThreadPoolExecutor | None = None
         link_futs: dict[concurrent.futures.Future, tuple[tuple[str, str], ...]] = {}
@@ -1154,7 +1450,7 @@ def _main_impl() -> int:
             if overlap_links:
                 bex_ov = concurrent.futures.ThreadPoolExecutor(max_workers=len(remaining_to_build))
                 for offset, (key, d) in enumerate(remaining_to_build):
-                    link_futs[bex_ov.submit(link, next_bin_idx + offset, d)] = key
+                    link_futs[bex_ov.submit(link, next_bin_idx + offset, key, d)] = key
                 print(
                     f"Linked {len(linked_variants)}/{len(all_linked)} testbin(s) for {args.pkg_dir} in {time.monotonic() - (t_build or t_all):.1f}s; "
                     f"overlapping {len(link_futs)} remaining link(s) with up to {max(1, args.jobs - len(link_futs))} chunk worker(s)",
@@ -1165,7 +1461,7 @@ def _main_impl() -> int:
                 while ready_heap and len(chunk_futs) < chunk_cap:
                     _, pass_idx, chunk_idx, chunk = heapq.heappop(ready_heap)
                     tb, env_p = pass_envs[pass_idx]
-                    chunk_futs[ex.submit(run_chunk, tb, chunk, env_p)] = (pass_idx, chunk_idx)
+                    chunk_futs[ex.submit(run_chunk, tb, chunk, env_p, isolated_out=pass_isolated[pass_idx])] = (pass_idx, chunk_idx)
                 done, _ = concurrent.futures.wait(
                     set(chunk_futs) | set(link_futs),
                     return_when=concurrent.futures.FIRST_COMPLETED,
@@ -1173,8 +1469,8 @@ def _main_impl() -> int:
                 for fut in done:
                     if fut in link_futs:
                         key = link_futs.pop(fut)
-                        b, bin_env, sha = fut.result()
-                        record_variant(key, b, bin_env, sha)
+                        b, bin_env, sha, sel = fut.result()
+                        record_variant(key, b, bin_env, sha, sel)
                         enqueue_variant(key)
                         if not link_futs:
                             print(
@@ -1201,7 +1497,9 @@ def _main_impl() -> int:
                 bex_ov.shutdown(wait=True)
         exec_elapsed = time.monotonic() - t_exec
 
-        for pass_idx, (shard_str, pass_tag, _, _, p_known_fails, _) in enumerate(passes):
+        variant_ok: dict[tuple[tuple[str, str], ...], bool] = {}
+        variant_passed: dict[tuple[tuple[str, str], ...], set[str]] = {}
+        for pass_idx, (shard_str, pass_tag, vkey, _, p_known_fails, _) in enumerate(passes):
             ordered = sorted(results_by_pass[pass_idx], key=lambda pair: pair[0])
             results: list[tuple[str, bool, int, str]] = []
             for _, batch in ordered:
@@ -1211,12 +1509,18 @@ def _main_impl() -> int:
             expected_failed = 0
             unexpected_failed: list[tuple[str, str]] = []
             unexpected_passed: list[str] = []
+            v_ok = variant_ok.get(vkey, True)
+            v_pass = variant_passed.setdefault(vkey, set())
+            v_rec = variant_recovered.setdefault(vkey, set())
+            v_rec.update(pass_isolated[pass_idx])
             for name, ok, rc, full_detail in results:
                 if ok:
                     passed += 1
+                    v_pass.add(name)
                     if name in p_known_fails:
                         unexpected_passed.append(name)
                 else:
+                    v_ok = False
                     if name in p_known_fails:
                         matched, why = match_known_fail(p_known_fails[name], rc, full_detail)
                         if matched:
@@ -1230,6 +1534,7 @@ def _main_impl() -> int:
                             )
                     else:
                         unexpected_failed.append((name, f"exit={rc}\n{full_detail[-2000:]}"))
+            variant_ok[vkey] = v_ok and not expected_failed and not unexpected_failed and not unexpected_passed
 
             p_elapsed = pass_elapsed.get(pass_idx, exec_elapsed)
             pool_note = f" (shared pool {exec_elapsed:.1f}s)" if len(passes) > 1 else ""
@@ -1247,6 +1552,17 @@ def _main_impl() -> int:
                 print(f"::error::FAIL{pass_tag}: {name}\n{detail}", flush=True)
             if unexpected_failed:
                 any_failed = True
+        if args.write_reach_dir and not any_failed:
+            for vkey, raw_path in raw_reach_paths.items():
+                if not variant_ok.get(vkey, False):
+                    continue
+                kept = variant_passed.get(vkey, set()) | variant_skipped_names.get(vkey, set())
+                recovered = variant_recovered.get(vkey, set())
+                dst_path = os.path.join(args.write_reach_dir, variant_reach_name(vkey))
+                try:
+                    _write_verified_reach_snap(raw_path, dst_path, kept, recovered)
+                except (OSError, ValueError) as e:
+                    print(f"::warning title=reach snapshot not written for {args.pkg_dir}::{variant_reach_name(vkey)}: {e}", flush=True)
     if len(passes) > 1:
         print(
             f"Shard {args.shard} all {len(passes)} passes done in {time.monotonic() - t_all:.1f}s",

@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "motion"
 import "settings"
@@ -3504,9 +3505,9 @@ test "available models panel follows the next page for the same account" {
     asked.push(cursor)
     signals::computed(fn(_) {
       let json = if cursor == "" {
-        "{\"state\":\"fresh\",\"items\":[{\"id\":\"a\",\"series\":\"S\"}],\"nextCursor\":\"1\",\"hasMore\":true}"
+        "{\"state\":\"fresh\",\"items\":[{\"id\":\"a\",\"name\":\"A\",\"maker\":\"\",\"series\":\"S\",\"named\":false,\"added\":false,\"disabled\":false,\"saving\":false},{\"id\":\"a\",\"name\":\"A-dup\",\"maker\":\"\",\"series\":\"S\",\"named\":true,\"added\":false,\"disabled\":true,\"saving\":false}],\"nextCursor\":\"1\",\"hasMore\":true}"
       } else if cursor == "1" && show_next.get() {
-        "{\"state\":\"fresh\",\"items\":[{\"id\":\"b\",\"series\":\"S\",\"named\":true}],\"hasMore\":false}"
+        "{\"state\":\"fresh\",\"items\":[{\"id\":\"a\",\"name\":\"A-cross\",\"maker\":\"\",\"series\":\"S\",\"named\":true,\"added\":false,\"disabled\":true,\"saving\":false},{\"id\":\"b\",\"name\":\"B\",\"maker\":\"\",\"series\":\"S\",\"named\":true,\"added\":false,\"disabled\":false,\"saving\":false}],\"hasMore\":false}"
       } else { "{\"state\":\"notReady\"}" }
       let value = match codec::parse_json(json) { Ok(v) => Some(v); Err(_) => panic("invalid test value") }
       settings::Read::{ value, error: None, version: 1 }
@@ -3517,6 +3518,7 @@ test "available models panel follows the next page for the same account" {
   show_next.set(true)
   let all = profile_model_pages(paged, here, "ws1/st1", "cc")
   if !all.complete || all.series != [("S", ["a", "b"])] || all.named != ["b"] { panic("merge both pages in series order") }
+  guard all.row("a") is Some(ra) && ra.name == "A" && !ra.named && !ra.disabled else { panic("first page row wins on duplicate id") }
   if asked != ["", "1", "", "1"] { panic("follow the cursor from the first page") }
 }
 
@@ -5184,12 +5186,21 @@ test "批量管理 no-op limits preserve protection and only explicit unlimited 
 }
 
 test "批量管理 newest models come from each complete catalog and guard the policy" {
-  let head = Some(settings::obj([("profileModelDelta", codec::Json::True), ("profileModelPolicy", codec::Json::True), ("modelPolicy", settings::str("allowlist"))]))
-  let row = fn(off : Bool) { settings::obj([("disabled", if off { codec::Json::True } else { codec::Json::False })]) }
+  let head = Some(core_bus::TypedProfileModelsView::{
+    ..core_bus::TypedProfileModelsView::bare("fresh"),
+    profile_model_delta: true,
+    profile_model_policy: Some(true),
+    model_policy: Some("allowlist"),
+  })
+  let row = fn(id : String, off : Bool) {
+    core_bus::TypedProfileModel::{ id, name: id, maker: "", series: "Opus", named: false, added: false, disabled: off, saving: false }
+  }
   let newer = "claude-opus-5-6"
   let old = "claude-opus-5-5"
-  let a = ProfileModelPages::{ head, rows: settings::obj([(newer, row(true)), (old, row(false))]), named: [], series: [("Opus", [newer, old])], complete: true }
-  let b = ProfileModelPages::{ ..a, rows: settings::obj([(old, row(false))]), series: [("Opus", [old])] }
+  let a = ProfileModelPages::{ head, rows: collections::ordered_map_from_array([(newer, row(newer, true)), (old, row(old, false))]), named: [], series: [("Opus", [newer, old])], complete: true }
+  let a_reordered = ProfileModelPages::{ ..a, rows: collections::ordered_map_from_array([(old, row(old, false)), (newer, row(newer, true))]) }
+  if a != a_reordered { panic("ProfileModelPages Eq must ignore rows insertion order") }
+  let b = ProfileModelPages::{ ..a, rows: collections::ordered_map_from_array([(old, row(old, false))]), series: [("Opus", [old])] }
   guard pb_model_change(a, "latest", "") is ProfileChange::Put(delta) else { panic("missing delta") }
   if settings::strings(Some(delta), "enableModels") != [newer] || settings::strings(Some(delta), "disableModels") != [old] || settings::text(Some(delta), "expectedPolicy") != "allowlist" { panic("bad delta or stale policy") }
   if pb_model_change(b, "latest", "") != .Same || pb_model_change(b, "on", newer) != .Unsupported { panic("one account must not dictate another catalog") }
@@ -5228,8 +5239,12 @@ test "批量管理 model policy requires the account's own model controls and a 
   let detail = fn(p : codec::Json) { Some(settings::obj([("station", station), ("profile", p)])) }
   if pb_models_available(detail(settings::obj([]))) || pb_models_available(detail(settings::obj([("decisionOnly", codec::Json::True), ("canAddModel", codec::Json::True)]))) { panic("station policy alone cannot grant an account model settings") }
   if !pb_models_available(detail(settings::obj([("canAddModel", codec::Json::True)]))) { panic("an account with custom models can choose policy") }
-  let h = settings::obj([("profileModelPolicy", codec::Json::True), ("modelsReading", codec::Json::True)])
-  let page = ProfileModelPages::{ head: Some(h), rows: settings::obj([]), series: [], named: [], complete: true }
+  let h = core_bus::TypedProfileModelsView::{
+    ..core_bus::TypedProfileModelsView::bare("fresh"),
+    profile_model_policy: Some(true),
+    models_reading: true,
+  }
+  let page = ProfileModelPages::{ head: Some(h), rows: collections::ordered_map_new(), series: [], named: [], complete: true }
   if pb_model_change(page, "allowlist", "") != .Unconfirmed { panic("wait until the initial probe finishes") }
 }
 

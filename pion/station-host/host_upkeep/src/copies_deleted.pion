@@ -11,9 +11,9 @@
 // is begun again. `due` stays on disk till all of it is done, so a stop anywhere is taken up as the station starts.
 
 import "base_codec"
-import "crypto"
 import "host_mesh"
 import "host_runtime"
+import "host_shim"
 import "proc"
 import "station_ops"
 import "station_replica"
@@ -97,11 +97,11 @@ fn pruned_put(root : String, ws : String, origin : String, p : Pruned) -> Result
   for hash in p.files { kept_put_file(root, ws, origin, hash, made_here(p.out + "/files/" + hash, KEPT_MOST)?)? }
   for name in p.batches {
     let bytes = made_here(p.out + "/log/" + name, KEPT_MOST)?
-    let sha = crypto::sha256_hex(bytes)
+    let sha = host_shim::sha256_hex(bytes)
     if !station_replica::is_batch(name) || !sha.starts_with(name.split("-")[2].slice(0, 8)) { return Err("a batch made anew is not what its name says") }
     kept_put(root, ws, origin, p.gen, "batch", name, bytes)?
     match kept_read(root, ws, origin, p.gen, name)? {
-      Some(b) if crypto::sha256_hex(b) == sha => ()
+      Some(b) if host_shim::sha256_hex(b) == sha => ()
       _ => return Err("a batch made anew does not read back")
     }
   }
@@ -312,7 +312,7 @@ fn prune_sees(root : String, ws : String, origin : String) -> Result[String, Str
   let out = [deleted_kept(root, ws, origin)?.sessions.length().to_string()]
   for gen in names_strict(root, base)? {
     if !station_replica::is_gen(gen) { continue }
-    match read_under(root, base + "/" + gen + "/head.json", DELETED_MOST)? { Some(b) => out.push(gen + " " + crypto::sha256_hex(b)); None => () }
+    match read_under(root, base + "/" + gen + "/head.json", DELETED_MOST)? { Some(b) => out.push(gen + " " + host_shim::sha256_hex(b)); None => () }
   }
   Ok(out.join("\n"))
 }

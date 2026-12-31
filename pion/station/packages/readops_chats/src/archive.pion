@@ -67,6 +67,10 @@ pub fn session_json(r : Map[String, base_codec::Json]) -> base_codec::Json {
   if is_one(readops_core::col(r, "tui")) {
     out.push(("tui", base_codec::json_bool(true)))
   }
+  match readops_core::col(r, "agy_file_input") {
+    Some(base_codec::Json::Num(n, _)) => out.push(("agyFileInput", base_codec::json_bool(n != 0.0)))
+    _ => ()
+  }
   match readops_core::col(r, "speed") {
     Some(base_codec::Json::Str(s)) => out.push(("speed", base_codec::json_str(s)))
     _ => ()

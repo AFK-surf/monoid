@@ -888,7 +888,7 @@ fn fixture_days_head(f : Fixture) -> Array[codec::Json] {
     row("c3", "夜里的构建又失败了", "ws1/st2", "15 分钟前", ({ let pairs : Array[(String, codec::Json)] = [(// (an agent asking for help: the core's tone for it is wait, the viewer's turn: decisions.ts tone)
       "state", codec::Json::String("block")), ("tone", codec::Json::String("wait")), ("stateText", codec::Json::String("要你帮忙：测试机的磁盘满了，要不要清理旧的缓存？")), ("stateLead", codec::Json::String("need")), ("stateRest", codec::Json::String("测试机的磁盘满了，要不要清理旧的缓存？")), ("unread", codec::Json::True), (// (what it waits on the viewer for, a card's or a need's alike: the core's chatRow askSeq)
       "askSeq", codec::Json::Number(4.0, Option::None))]; collections::ordered_map_from_array(pairs) })),
-    row("c4", "给设置页加一个深色模式开关", "ws1/st1", "40 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("unread", codec::Json::True), ("tone", codec::Json::String("done")), ("stateText", codec::Json::String("做完了：开关和三处颜色都改好了")), ("stateLead", codec::Json::String("done")), ("stateRest", codec::Json::String("开关和三处颜色都改好了")), ("last", codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(6.0, Option::None))]))), ("agents", codec::Json::Array([agent("deepseek", "dsh")]))]; collections::ordered_map_from_array(pairs) })),
+    row("c4", "给设置页加一个深色模式开关", "ws1/st1", "40 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("unread", codec::Json::True), ("tone", codec::Json::String("done")), ("stateText", codec::Json::String("做完了：开关和三处颜色都改好了")), ("stateLead", codec::Json::String("done")), ("stateRest", codec::Json::String("开关和三处颜色都改好了")), ("last", codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(6.0, Option::None)), ("preview", codec::Json::String(""))]))), ("agents", codec::Json::Array([agent("deepseek", "dsh")]))]; collections::ordered_map_from_array(pairs) })),
     row("c5", "盯着 CI，绿了告诉我", "ws1/st2", "1 小时前", ({ let pairs : Array[(String, codec::Json)] = [("stateText", codec::Json::String("监控中：每 5 分钟看一次主干的构建")), ("stateLead", codec::Json::String("watch")), ("stateRest", codec::Json::String("监控中：每 5 分钟看一次主干的构建")), ("stateAbout", codec::Json::Number(Double::from_bits(0x4028000000000000UL.reinterpret_as_int64()), Option::None)), ("watch", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("监控中：主干构建")), ("ask", codec::Json::String("「主干构建」仍在监控。归档会停止监控。"))])))]; collections::ordered_map_from_array(pairs) })),
   ]
   if f.mode.starts_with("projects-arc-order") {
@@ -1066,7 +1066,7 @@ fn fixture_chat_row(f : Fixture, params : collections::OrderedMap[String, codec:
         r.set("session", codec::Json::String(session))
         r.set("station", codec::Json::String(station))
         r.set("title", codec::Json::String("新对话"))
-        r.set("unread", codec::Json::Number(0.0, Option::None))
+        r.set("unread", codec::Json::False)
         return Some(codec::Json::Object(r))
       }
       _ => ()
@@ -1850,6 +1850,7 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
     "plugins" => fixture_plugins_topic(f.mode, params)
     "plugin" => fixture_plugin_topic(f.mode, params)
     "pluginChats" => fixture_plugin_chats_topic(f.mode, params)
+    "chatListPluginData" => fixture_chat_list_plugin_data_topic(f.mode, params)
     "passwords" => {
       // (chat-signin-bitwarden…: a site's sign-in card with the plugin on and connected here)
       let signin_bitwarden = f.mode.starts_with("chat-signin-bitwarden")

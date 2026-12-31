@@ -18,23 +18,27 @@ fn w10g_3way_present_same(cat : Catalog, step_pages : Map[String, String], hash 
 fn w10g_seed_two_packs(
   rig : LpuRig, level : S3Level, open_cat : () -> Catalog, cas_count : Int,
 ) -> (Map[String, Int64], Map[String, Int64], Array[String], String, Array[String], String, String, String) {
-  let cas_files = rig.parts("w10g-cas-", cas_count, small=false)
   let b0 = rig.parts("w10g-p0-", 2, small=true)
   let p1_hashes : Array[String] = []
   let chunks1 : Map[String, Int64] = Map::new()
   for h in b0.keys() { p1_hashes.push(h); chunks1.set(h, b0[h]) }
-  debug_assert(live_ok(lpu_publish(level, rig, lps_head(2L, cas_files, chunks1))) == 0, "seed pack 1")
-  let c1 = open_cat()
-  let loc1 = live_ok(c1.get("b:s:" + p1_hashes[0])).unwrap_or("")
-  let p1_hash = live_ok(live_bundle_pack(loc1))
-  debug_assert(live_ok(c1.get("b:s:" + p1_hashes[1])) == Some(loc1), "pack 1 holds both small chunks")
-
   let p1_buckets : Map[String, Bool] = Map::new()
   for h in p1_hashes {
     let r = catalog_route("c:" + h)
     let first = r.code_unit_at(1)
     p1_buckets.set(if first >= 48 && first <= 55 { r.slice(0, 3) } else { r.slice(0, 2) }, true)
   }
+  // Keep 1 real >=524288 B CAS object for `cas_h` (so callers doing `view.read` + sha256 verify pass
+  // end-to-end) and seed the remaining `cas_count - 1` split-page filler rows as tiny real sealed CAS objects.
+  let cas_files : Map[String, Int64] = Map::new()
+  let seed_one = rig.parts("w10g-cas-real-", 1, small=false)
+  for h in seed_one.keys() { cas_files.set(h, seed_one[h]) }
+  debug_assert(live_ok(lpu_publish(level, rig, lps_head(2L, cas_files, chunks1))) == 0, "seed pack 1")
+  let c1 = open_cat()
+  let loc1 = live_ok(c1.get("b:s:" + p1_hashes[0])).unwrap_or("")
+  let p1_hash = live_ok(live_bundle_pack(loc1))
+  debug_assert(live_ok(c1.get("b:s:" + p1_hashes[1])) == Some(loc1), "pack 1 holds both small chunks")
+
   let all_chunks = chunks1.copy()
   let p2_hashes : Array[String] = []
   for i in 0..<128 {
@@ -56,10 +60,25 @@ fn w10g_seed_two_packs(
   debug_assert(live_ok(lpu_publish(level, rig, lps_head(3L, cas_files, all_chunks))) == 0, "seed pack 2")
 
   let cat = open_cat()
+  for i in 1..<cas_count {
+    let payload = ("w10g-cas-filler-" + i.to_string()).to_bytes()
+    let h = crypto::sha256_hex(payload)
+    if cas_files.contains(h) { continue }
+    let path = rig.root + "/" + h
+    debug_assert(station_sys::write_file_atomic(path, payload, sync=false), "write filler")
+    rig.paths.set(h, path)
+    let rel = cat.allocate("cas")
+    let sealed = live_ok(station_replica::sfb1_seal(cat.key, cat.ctx("cas/" + h), payload, live_ok(ca_nonce())))
+    live_ok(cat.upload(rel, sealed))
+    live_ok(cat.set("c:" + h, Some(rel)))
+    live_ok(cat.set("f:" + h, Some("1")))
+    cas_files.set(h, payload.length().to_int64())
+  }
   let orig = live_ok(cat.page(""))
   match cat.pages.get("") { Some(id) => cat.retired.set(cat.path(id), true); None => () }
   cat.remove_page("")
   cat.loaded.clear()
+  let _ = cat.dirty.remove("")
   let a_rows : Map[String, String] = Map::new()
   let b_rows : Map[String, String] = Map::new()
   for k in orig.keys() {
@@ -94,14 +113,26 @@ fn w10g_seed_two_packs(
   let mut abs_h = ""
   for h in cas_files.keys() {
     let hb = check.bucket("c:" + h)
-    if !used_p1.contains(hb) && !used_p2.contains(hb) { abs_h = h; break }
+    if cas_files[h] < 524288L && !used_p1.contains(hb) && !used_p2.contains(hb) { abs_h = h; break }
+  }
+  if abs_h == "" {
+    for h in cas_files.keys() {
+      let hb = check.bucket("c:" + h)
+      if !used_p1.contains(hb) && !used_p2.contains(hb) { abs_h = h; break }
+    }
   }
   debug_assert(abs_h != "", "picked abs_h disjoint from pack 1/2 buckets")
   let b_abs = check.bucket("c:" + abs_h)
   let mut cas_h = ""
   for h in cas_files.keys() {
     let hb = check.bucket("c:" + h)
-    if h != abs_h && !used_p1.contains(hb) && !used_p2.contains(hb) && hb != b_abs { cas_h = h; break }
+    if cas_files[h] >= 524288L && h != abs_h && !used_p1.contains(hb) && !used_p2.contains(hb) && hb != b_abs { cas_h = h; break }
+  }
+  if cas_h == "" {
+    for h in cas_files.keys() {
+      let hb = check.bucket("c:" + h)
+      if h != abs_h && !used_p1.contains(hb) && !used_p2.contains(hb) && hb != b_abs { cas_h = h; break }
+    }
   }
   debug_assert(cas_h != "", "picked cas_h disjoint from pack 1/2/abs_h buckets")
 
@@ -140,7 +171,7 @@ test "s3_wave10g: allow_inv_yield tail seeds vp.step and next step reuses with 0
     base_send(method, url, headers, body)
   })
   let pin_box = W10dPinBox::from_client(plain_level.client)
-  let open_l = fn() { Ok(w10d_open_pinned(level.client, pin_box)) }
+  let open_l = fn() -> Result[Catalog, String] { Ok(w10d_open_pinned(level.client, pin_box)) }
 
   // Large step_ms + constant clock prevents mid-loop yield so only the tail yield fires.
   let ss1 = S3StepStats::new()
@@ -234,7 +265,7 @@ test "s3_wave10g: mid-loop allow_inv_yield caches only verified pack and fails c
     resp
   })
   let pin_box = W10dPinBox::from_client(plain_level.client)
-  let open_l = fn() { Ok(w10d_open_pinned(level.client, pin_box)) }
+  let open_l = fn() -> Result[Catalog, String] { Ok(w10d_open_pinned(level.client, pin_box)) }
 
   let ss1 = S3StepStats::new()
   match live_publish(level, rig.root, head, open_l, w10d_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
@@ -307,7 +338,7 @@ test "s3_wave10g: miss:ttl clears proven so deleted object is rechecked on S3" (
   for h in cas_files.keys() { target_h = h; break }
   let head = lps_head(10L, cas_files, Map::new())
   let pin_box = W10dPinBox::from_client(plain_level.client)
-  let open_l = fn() { Ok(w10d_open_pinned(plain_level.client, pin_box)) }
+  let open_l = fn() -> Result[Catalog, String] { Ok(w10d_open_pinned(plain_level.client, pin_box)) }
   let vp = LiveVerifiedPacks::new()
   let proven : Map[String, Bool] = Map::new()
   let t0 = 1000L
@@ -345,7 +376,7 @@ test "s3_wave10g: miss:ttl clears proven so deleted object is rechecked on S3" (
   let plan1 = match live_ok(live_build_plan(
     plain_level, head, true, Map::new(), Map::new(), false, fn(_) {}, open_l,
     None, "", proven, 1, init1, LiveCarry::new(), Some(vp), 60000L, fn() { false },
-    fn() { t0 + LIVE_VERIFIED_PACKS_TTL_MS }, step_stats=Some(ss1), allow_inv_yield=false,
+    fn() { t0 + LIVE_STEP_REUSE_TTL_MS }, step_stats=Some(ss1), allow_inv_yield=false,
   )) {
     Planned(p) => p
     PlanRetry(_) => panic("pass 1 unexpected PlanRetry")
@@ -400,7 +431,7 @@ test "s3_wave10g: hit:partial handles small bundle compaction and live_step_pres
     base_send(method, url, headers, body)
   })
   let pin_box = W10dPinBox::from_client(plain_level.client)
-  let open_l = fn() { Ok(w10d_open_pinned(level.client, pin_box)) }
+  let open_l = fn() -> Result[Catalog, String] { Ok(w10d_open_pinned(level.client, pin_box)) }
   let vp = LiveVerifiedPacks::new()
   let cat0 = w10d_open_pinned(level.client, pin_box)
   cat0.loaded_limit = LIVE_LOADED_LIMIT
@@ -529,7 +560,7 @@ test "s3_wave10g: inv_refreshed seeding keeps only untouched buckets in from_pla
   debug_assert(b_s1 != b_s2 && b_s1 != b_abs && b_s2 != b_abs && b_cas != b_s1 && b_cas != b_s2 && b_cas != b_abs,
     "inv_refreshed buckets pairwise disjoint")
   let pin_box = W10dPinBox::from_client(plain_level.client)
-  let open_l = fn() { Ok(w10d_open_pinned(plain_level.client, pin_box)) }
+  let open_l = fn() -> Result[Catalog, String] { Ok(w10d_open_pinned(plain_level.client, pin_box)) }
   let head = lps_head(10L, cas_files, all_chunks)
 
   let cat0 = w10d_open_pinned(plain_level.client, pin_box)

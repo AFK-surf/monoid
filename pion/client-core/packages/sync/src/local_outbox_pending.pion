@@ -203,6 +203,10 @@ fn LocalOutbox::stage_pending_reconcile_in_burst(
         if !self.pending_load_failed {
           return sql::SqlResult::Ok(())
         }
+        let db_l = b.db
+        let ro_l = outbox_entry_read_only(db_l, b.db, self.db)
+        let (pre_l, pre_l_ok) = outbox_write_guard(db_l)
+        if !ro_l && (!pre_l_ok || !outbox_handle_ok(db_l, b.db, self.db)) { return sql::SqlResult::Err(shell::ShellError::{ message: "pending reconcile handle unavailable" }) }
         match store::row_typed(b.db, store::sql_pending_one(), [sql::SqlParam::Text(client_key), sql::SqlParam::Text(st)], fn(r : sql::SqlRow) -> String { r.col_text(2) }) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(found) =>
@@ -212,9 +216,16 @@ fn LocalOutbox::stage_pending_reconcile_in_burst(
             match base_codec::json_parse(found.unwrap_or("")) {
               base_codec::JsonParseResult::Ok(pj) => pending_op_of_row(st, client_key, pj)
               base_codec::JsonParseResult::Err(_) => {
+                if ro_l {
+                  if !outbox_handle_same_open(db_l, b.db, self.db) { return sql::SqlResult::Err(shell::ShellError::{ message: "pending reconcile handle unavailable" }) }
+                  return sql::SqlResult::Ok(())
+                }
                 return match b.run_typed(sql_pending_delete(), params=[sql::SqlParam::Text(client_key), sql::SqlParam::Text(st)]) {
                   sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-                  sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+                  sql::SqlResult::Ok(_) => {
+                    if !outbox_handle_ok(db_l, b.db, self.db) || !pre_l.same_epoch(b.db) { return sql::SqlResult::Err(shell::ShellError::{ message: "pending row delete invalidated" }) }
+                    sql::SqlResult::Ok(())
+                  }
                 }
               }
             }
@@ -227,6 +238,10 @@ fn LocalOutbox::stage_pending_reconcile_in_burst(
   if self.staged.pending_keys.contains(outbox_pair(st, eff_client_key)) {
     return sql::SqlResult::Ok(())
   }
+  let db0 = b.db
+  let ro_entry = outbox_entry_read_only(db0, b.db, self.db)
+  let (pre, pre_ok) = outbox_write_guard(db0)
+  if !ro_entry && (!pre_ok || !outbox_handle_ok(db0, b.db, self.db)) { return sql::SqlResult::Err(shell::ShellError::{ message: "pending reconcile handle unavailable" }) }
   let (eff_sess, th) = match op.made {
     Some((ms, mth)) if mth > 0 => (ms, mth)
     _ =>
@@ -277,48 +292,43 @@ fn LocalOutbox::stage_pending_reconcile_in_burst(
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => ()
       }
+      if !outbox_handle_ok(db0, b.db, self.db) || !pre.is_current_at(b.db, 0) {
+        return sql::SqlResult::Err(shell::ShellError::{ message: "pending outbox write handle invalidated" })
+      }
       let raw = base_codec::json_stringify(base_codec::json_arr(existing))
-      let before_gen = b.db.table_generation("outbox")
       match b.run_typed(sql_outbox_put(), params=[sql::SqlParam::Text(st), sql::SqlParam::Int(th), sql::SqlParam::Text(raw)]) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(_) => self.notify_outbox_db_changed(st, th, before_gen, b.db.table_generation("outbox"))
+        sql::SqlResult::Ok(_) => {
+          if !outbox_handle_ok(db0, b.db, self.db) || !pre.same_epoch(b.db) {
+            return sql::SqlResult::Err(shell::ShellError::{ message: "pending outbox write invalidated" })
+          }
+          self.notify_outbox_write(db0, b.db, pre, pre_ok, st, th)
+        }
       }
     }
   }
-  if mark_listed {
-    // Keep the `pending` row with `listed: true` (matching `views/local.ts:404`) when the station row
-    // carries no `clientKey`, so `pending_thread(station, "new:...")` continues resolving follow-up sends.
-    let listed_op = PendingChatOp::{
-      station: op.station,
-      client_key: op.client_key,
-      title: op.title,
-      created_at: op.created_at,
-      ask: op.ask,
-      place_ask: None,
-      from_station: op.from_station,
-      made: if th > 0 { Some((eff_sess, th)) } else { op.made },
-      failed: op.failed,
-      failed_code: op.failed_code,
-      listed: true,
-      making: false,
-      unsent: false,
-      queue: [],
-      inbox_done: op.inbox_done,
-    }
-    match b.run_typed(sql_pending_put(), params=[sql::SqlParam::Text(eff_client_key), sql::SqlParam::Text(st), sql::SqlParam::Text(pending_row_json(listed_op))]) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => ()
-    }
+  if ro_entry {
+    if !outbox_handle_same_open(db0, b.db, self.db) { return sql::SqlResult::Err(shell::ShellError::{ message: "pending reconcile handle unavailable" }) }
   } else {
-    match b.run_typed(sql_pending_delete(), params=[sql::SqlParam::Text(eff_client_key), sql::SqlParam::Text(st)]) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => ()
+    if mark_listed {
+      let listed_op = PendingChatOp::{ ..op, place_ask: None, made: if th > 0 { Some((eff_sess, th)) } else { op.made }, listed: true, making: false, unsent: false, queue: [] }
+      match b.run_typed(sql_pending_put(), params=[sql::SqlParam::Text(eff_client_key), sql::SqlParam::Text(st), sql::SqlParam::Text(pending_row_json(listed_op))]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+    } else {
+      match b.run_typed(sql_pending_delete(), params=[sql::SqlParam::Text(eff_client_key), sql::SqlParam::Text(st)]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
     }
-  }
-  if op.from_station is Some(origin) && origin != st && th > 0 {
-    match write_pending_moved_in_burst(b, origin, st, eff_client_key, eff_sess, th, op.created_at) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => ()
+    if !outbox_handle_ok(db0, b.db, self.db) || !pre.same_epoch(b.db) { return sql::SqlResult::Err(shell::ShellError::{ message: "pending row write invalidated" }) }
+    if op.from_station is Some(origin) && origin != st && th > 0 {
+      match write_pending_moved_in_burst(b, origin, st, eff_client_key, eff_sess, th, op.created_at) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+      if !outbox_handle_ok(db0, b.db, self.db) || !pre.same_epoch(b.db) { return sql::SqlResult::Err(shell::ShellError::{ message: "pending moved write invalidated" }) }
     }
   }
   self.staged.add_pending(StagedPendingReconcile::{
@@ -348,6 +358,15 @@ fn LocalOutbox::stage_entry_reconcile_in_burst(
   if self.staged.acked.contains(key) || (!self.by_client.spans.contains(key) && !self.staged.transferred.contains(key)) {
     return sql::SqlResult::Ok(())
   }
+  let db0 = b.db
+  if outbox_entry_read_only(db0, b.db, self.db) {
+    self.staged.add_entry((st, thread, client_key, server_n))
+    return sql::SqlResult::Ok(())
+  }
+  let (pre, pre_ok) = outbox_write_guard(db0)
+  if !pre_ok || !outbox_handle_ok(db0, b.db, self.db) {
+    return sql::SqlResult::Err(shell::ShellError::{ message: "entry reconcile handle unavailable" })
+  }
   let items = match self.read_thread_outbox_items_in_burst(b, st, thread) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(xs) => xs
@@ -362,17 +381,22 @@ fn LocalOutbox::stage_entry_reconcile_in_burst(
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
   }
-  let before_gen = b.db.table_generation("outbox")
-  if filtered.length() == 0 {
-    match b.run_typed(sql_outbox_delete(), params=[sql::SqlParam::Text(st), sql::SqlParam::Int(thread)]) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => self.notify_outbox_db_changed(st, thread, before_gen, b.db.table_generation("outbox"))
-    }
+  if !outbox_handle_ok(db0, b.db, self.db) || !pre.is_current_at(b.db, 0) {
+    return sql::SqlResult::Err(shell::ShellError::{ message: "entry reconcile handle invalidated" })
+  }
+  let run_res = if filtered.length() == 0 {
+    b.run_typed(sql_outbox_delete(), params=[sql::SqlParam::Text(st), sql::SqlParam::Int(thread)])
   } else {
     let raw = base_codec::json_stringify(base_codec::json_arr(filtered))
-    match b.run_typed(sql_outbox_put(), params=[sql::SqlParam::Text(st), sql::SqlParam::Int(thread), sql::SqlParam::Text(raw)]) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => self.notify_outbox_db_changed(st, thread, before_gen, b.db.table_generation("outbox"))
+    b.run_typed(sql_outbox_put(), params=[sql::SqlParam::Text(st), sql::SqlParam::Int(thread), sql::SqlParam::Text(raw)])
+  }
+  match run_res {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => {
+      if !outbox_handle_ok(db0, b.db, self.db) || !pre.same_epoch(b.db) {
+        return sql::SqlResult::Err(shell::ShellError::{ message: "entry reconcile write invalidated" })
+      }
+      self.notify_outbox_write(db0, b.db, pre, pre_ok, st, thread)
     }
   }
   self.staged.add_entry((st, thread, client_key, server_n))
@@ -599,20 +623,6 @@ pub fn LocalOutbox::pending_chats_all(self : LocalOutbox) -> Array[PendingChatOp
   self.queued_pending.values()
 }
 
-fn LocalOutbox::keep_pending(self : LocalOutbox, op : PendingChatOp) -> sql::SqlResult[Unit] {
-  match self.keep_refused() {
-    Some(e) => return sql::SqlResult::Err(e)
-    None => ()
-  }
-  let burst = sql::Burst::new(self.db)
-  burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-    match b.run_typed(sql_pending_put(), params=[sql::SqlParam::Text(op.client_key), sql::SqlParam::Text(op.station), sql::SqlParam::Text(pending_row_json(op))]) {
-      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
-    }
-  })
-}
-
 /// Optimistically create a title-only pending chat in local SQLite `pending` table (`POST /sessions`).
 pub fn LocalOutbox::create_pending_chat(
   self : LocalOutbox,
@@ -794,7 +804,9 @@ fn LocalOutbox::pending_failed(self : LocalOutbox, op : PendingChatOp, why : Str
   if !again { self.late_end_pending(op, "refused") }
   self.pending_activity(op)
   op.queue = queue_marked(op.queue, "failed", Some(why), again, code=code)
+  let (db0, ep0) = (self.db, self.station_epoch(op.station))
   let _ = self.keep_pending(op)
+  if !self.same_outbox_ctx(db0, op.station, ep0) { return }
   self.outbox.tell(CoreEvent::OverlayRolledBack(op.station, op.client_key, "session.new", "pending_failed", why))
 }
 
@@ -881,12 +893,14 @@ fn LocalOutbox::dispatch_pending_chat(self : LocalOutbox, rt : effect::Runtime, 
               match base_codec::json_parse(bytes_to_str(reply.body)) {
                 base_codec::JsonParseResult::Ok(j) => {
                   let cid = j_str(j, "key", fallback=j_str(j, "id", fallback=op.client_key))
-                  let burst = sql::Burst::new(self.db)
-                  match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+                  let (db0, ep0) = (self.db, self.station_epoch(op.station))
+                  let mut ran = false
+                  match self.in_fresh_station_tx(db0, op.station, ep0, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+                    ran = true
                     self.reconcile_pending_chat_in_burst(b, cid, op.client_key, station=Some(op.station))
                   }) {
-                    sql::SqlResult::Ok(_) => self.commit_staged_pending(rt=Some(rt))
-                    sql::SqlResult::Err(_) => self.rollback_staged_pending()
+                    sql::SqlResult::Ok(_) => if self.same_outbox_ctx(db0, op.station, ep0) { self.commit_staged_pending(rt=Some(rt)) }
+                    sql::SqlResult::Err(_) => if ran && physical_equal(self.db, db0) { self.rollback_staged_pending() }
                   }
                 }
                 base_codec::JsonParseResult::Err(_) => ()
@@ -900,16 +914,16 @@ fn LocalOutbox::dispatch_pending_chat(self : LocalOutbox, rt : effect::Runtime, 
               Some(_) => self.pending_failed(op, recovery, false, code=station_error_code(reply.body))
               None =>
               if reply.status >= 400 && reply.status < 500 {
-                self.late_end_pending(op, "refused")
-                let _ = self.remove_queued_pending(op.station, op.client_key)
-                let burst = sql::Burst::new(self.db)
-                let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-                  match b.run_typed(sql_pending_delete(), params=[sql::SqlParam::Text(op.client_key), sql::SqlParam::Text(op.station)]) {
-                    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-                    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+                let (db0, ep0) = (self.db, self.station_epoch(op.station))
+                match self.in_fresh_station_tx(db0, op.station, ep0, fn(b : sql::Burst) -> sql::SqlResult[Unit] { delete_pending_row_in_burst(b, op) }) {
+                  sql::SqlResult::Ok(_) =>
+                  if self.same_outbox_ctx(db0, op.station, ep0) {
+                    self.late_end_pending(op, "refused")
+                    let _ = self.remove_queued_pending(op.station, op.client_key)
+                    self.outbox.tell(CoreEvent::OverlayRolledBack(op.station, op.client_key, "session.new", code, recovery))
                   }
-                })
-                self.outbox.tell(CoreEvent::OverlayRolledBack(op.station, op.client_key, "session.new", code, recovery))
+                  sql::SqlResult::Err(e) => if self.same_outbox_ctx(db0, op.station, ep0) { self.pending_failed(op, OUTBOX_STORAGE + e.message, false) }
+                }
               }
             }
           }
@@ -1010,6 +1024,7 @@ fn LocalOutbox::pending_answered(self : LocalOutbox, rt : effect::Runtime, op : 
       if self.pending_of(op.client_key).is_some() && !op.listed && s.length() > 0 {
         self.unlisted_made_pending.set(station_item_key(op.station, s), op.client_key)
       }
+      let (db0, ep0) = (self.db, self.station_epoch(op.station))
       if op.queue.length() > 0 {
         self.flush_pending_queue(rt, op)
       } else if self.pending_of(op.client_key).is_some() {
@@ -1019,6 +1034,7 @@ fn LocalOutbox::pending_answered(self : LocalOutbox, rt : effect::Runtime, op : 
           let _ = self.keep_pending(op)
         }
       }
+      if !self.same_outbox_ctx(db0, op.station, ep0) { return }
       self.outbox.tell(CoreEvent::OverlayApplied(op.station, op.client_key, "pending_made"))
       self.reconciling_pending_inbox = Some((op.station, op.client_key, op.inbox_done, op.created_at, Some(op)))
       (self.on_pending_made)(op.station, op.client_key)
@@ -1098,45 +1114,33 @@ pub fn LocalOutbox::pending_queue(self : LocalOutbox, key : String, message : ba
   fields.push(("after", base_codec::json_int(0)))
   fields.push(("createdAt", base_codec::json_int64(now)))
   let entry = base_codec::json_obj(fields)
-  let (was_failed, was_code, was_making, was_unsent, was_queue) = (op.failed, op.failed_code, op.making, op.unsent, op.queue)
-  let asked_again = match again {
-    Some(_) => op.failed.is_some()
-    None => false
+  let (db0, ep0) = (self.db, self.station_epoch(op.station))
+  let (staged, asked_again) = match self.in_fresh_station_tx(db0, op.station, ep0, fn(b : sql::Burst) -> sql::SqlResult[(PendingChatOp, Bool)] {
+    match self.keep_refused() {
+      Some(e) => return sql::SqlResult::Err(e)
+      None => ()
+    }
+    match self.pending_of(op.client_key) {
+      Some(cur) if physical_equal(cur, op) && cur.made.is_none() => ()
+      _ => return sql::SqlResult::Err(shell::ShellError::{ message: "outbox pending changed" })
+    }
+    let (staged, asked_again) = stage_pending_queue(op, entry, again.is_some())
+    match put_pending_row_in_burst(b, staged) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok((staged, asked_again))
+    }
+  }) {
+    sql::SqlResult::Err(e) => return Err(e)
+    sql::SqlResult::Ok(res) => res
   }
-  if asked_again {
-    let all : Array[base_codec::Json] = []
-    for q in op.queue {
-      all.push(q)
-    }
-    all.push(entry)
-    op.failed = None
-    op.failed_code = None
-    op.making = true
-    op.unsent = false
-    op.queue = queue_marked(all, "sending", None, false)
-  } else {
-    let marked = match op.failed {
-      Some(f) => queue_marked([entry], "failed", Some(f), op.unsent, code=op.failed_code)
-      None => queue_marked([entry], "sending", None, false)
-    }
-    let all : Array[base_codec::Json] = []
-    for q in op.queue {
-      all.push(q)
-    }
-    all.push(marked[0])
-    op.queue = all
+  if !self.same_outbox_ctx(db0, op.station, ep0) {
+    return Err(shell::ShellError::{ message: "outbox station cleared" })
   }
-  match self.keep_pending(op) {
-    sql::SqlResult::Err(e) => {
-      op.failed = was_failed
-      op.failed_code = was_code
-      op.making = was_making
-      op.unsent = was_unsent
-      op.queue = was_queue
-      return Err(e)
-    }
-    sql::SqlResult::Ok(_) => ()
-  }
+  op.failed = staged.failed
+  op.failed_code = staged.failed_code
+  op.making = staged.making
+  op.unsent = staged.unsent
+  op.queue = staged.queue
   self.count_key(id, 1)
   self.pending_activity(op)
   self.outbox.tell(CoreEvent::OverlayApplied(op.station, op.client_key, "pending_queue"))
@@ -1171,42 +1175,49 @@ pub fn LocalOutbox::pending_discard(self : LocalOutbox, key : String, id : Strin
     Some(e) => return Err(e)
     None => ()
   }
-  let kept : Array[base_codec::Json] = []
-  let dropped : Array[base_codec::Json] = []
-  for i in 0..<op.queue.length() {
-    if j_str(op.queue[i], "id") != id {
-      kept.push(op.queue[i])
-    } else {
-      dropped.push(op.queue[i])
-    }
-  }
-  let gone = kept.length() == 0 && op.failed.is_some()
+  let (db0, ep0) = (self.db, self.station_epoch(op.station))
   // (written first; held as written only once it is, and its files let go of only then: `pendingDiscard`'s `release`)
-  if gone {
-    let burst = sql::Burst::new(self.db)
-    match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-      match b.run_typed(sql_pending_delete(), params=[sql::SqlParam::Text(op.client_key), sql::SqlParam::Text(op.station)]) {
-        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
-      }
-    }) {
-      sql::SqlResult::Err(e) => return Err(e)
-      sql::SqlResult::Ok(_) => { let _ = self.remove_queued_pending(op.station, op.client_key) }
+  let (kept, dropped, gone) = match self.in_fresh_station_tx(db0, op.station, ep0, fn(b : sql::Burst) -> sql::SqlResult[Option[(Array[base_codec::Json], Array[base_codec::Json], Bool)]] {
+    match self.keep_refused() {
+      Some(e) => return sql::SqlResult::Err(e)
+      None => ()
     }
+    match self.pending_of(op.client_key) {
+      Some(cur) if physical_equal(cur, op) && cur.made.is_none() => ()
+      _ => return sql::SqlResult::Ok(None)
+    }
+    let kept : Array[base_codec::Json] = []
+    let dropped : Array[base_codec::Json] = []
+    for i in 0..<op.queue.length() {
+      if j_str(op.queue[i], "id") != id {
+        kept.push(op.queue[i])
+      } else {
+        dropped.push(op.queue[i])
+      }
+    }
+    let gone = kept.length() == 0 && op.failed.is_some()
+    let written = if gone {
+      delete_pending_row_in_burst(b, op)
+    } else {
+      put_pending_row_in_burst(b, PendingChatOp::{ ..op, queue: kept })
+    }
+    match written {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(Some((kept, dropped, gone)))
+    }
+  }) {
+    sql::SqlResult::Err(e) => return Err(e)
+    sql::SqlResult::Ok(None) => return Ok(false)
+    sql::SqlResult::Ok(Some(res)) => res
+  }
+  if !self.same_outbox_ctx(db0, op.station, ep0) { return Ok(false) }
+  if gone {
+    let _ = self.remove_queued_pending(op.station, op.client_key)
     op.queue = kept
   } else {
-    let was_queue = op.queue
     op.queue = kept
-    match self.keep_pending(op) {
-      sql::SqlResult::Err(e) => {
-        op.queue = was_queue
-        return Err(e)
-      }
-      sql::SqlResult::Ok(_) => {
-        self.count_queue(dropped, -1)
-        self.pending_activity(op)
-      }
-    }
+    self.count_queue(dropped, -1)
+    self.pending_activity(op)
   }
   for d in dropped {
     (self.on_uploads_sent)(upload_ids_of(d))
@@ -1226,9 +1237,11 @@ fn LocalOutbox::flush_pending_queue(self : LocalOutbox, rt : effect::Runtime, op
     Some(m) => m
     None => return
   }
+  let (db0, ep0) = (self.db, self.station_epoch(op.station))
   self.pending_trace_target(op.station, op.client_key, Some((session, th)))
   let queue = op.queue
   for i in 0..<queue.length() {
+    if !self.same_outbox_ctx(db0, op.station, ep0) { return }
     let m = queue[i]
     let ck = j_str(m, "idem", fallback=j_str(m, "id"))
     if ck.length() == 0 || self.outbox_entry(op.station, th, ck).is_some() {
@@ -1251,6 +1264,7 @@ fn LocalOutbox::flush_pending_queue(self : LocalOutbox, rt : effect::Runtime, op
     ) {
       // (kept with the pending chat: tried again as its station is next reached)
       sql::SqlResult::Err(_) => {
+        if !self.same_outbox_ctx(db0, op.station, ep0) { return }
         if self.pending_of(op.client_key).is_some() && self.chat_of_client_key(op.station, op.client_key).is_none() {
           let _ = self.keep_pending(op)
         }
@@ -1259,6 +1273,7 @@ fn LocalOutbox::flush_pending_queue(self : LocalOutbox, rt : effect::Runtime, op
       sql::SqlResult::Ok(_) => ()
     }
   }
+  if !self.same_outbox_ctx(db0, op.station, ep0) { return }
   self.empty_pending_queue(op)
   if self.pending_of(op.client_key).is_some() {
     if self.made_shown_elsewhere(op, session) {
@@ -1310,18 +1325,23 @@ pub fn LocalOutbox::retry_message(self : LocalOutbox, rt : effect::Runtime, stat
   if was_refused { m.raw_json = j_set_field(m.raw_json, "queued", base_codec::json_bool(true)) }
   m.unreached = false
   m.error = None
-  let burst = sql::Burst::new(self.db)
-  match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+  let (db0, ep0) = (self.db, self.station_epoch(station))
+  match self.in_fresh_station_tx(db0, station, ep0, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     self.write_thread_outbox_in_burst(b, station, thread)
   }) {
     sql::SqlResult::Err(e) => {
-      self.set_message_state(m, was_state)
-      m.unreached = was_unreached
-      m.error = was_error
-      m.raw_json = was_raw
+      if self.same_outbox_ctx(db0, station, ep0) {
+        self.set_message_state(m, was_state)
+        m.unreached = was_unreached
+        m.error = was_error
+        m.raw_json = was_raw
+      }
       return Err(OUTBOX_STORAGE + e.message)
     }
-    sql::SqlResult::Ok(_) => self.refusal_dirty.remove(thread_flight_key(station, thread))
+    sql::SqlResult::Ok(_) => {
+      if !self.same_outbox_ctx(db0, station, ep0) { return Err(OUTBOX_STORAGE + "outbox station cleared") }
+      self.refusal_dirty.remove(thread_flight_key(station, thread))
+    }
   }
   if self.message_slot(station, thread, m.client_key) is Some(slot) {
     self.set_awaiting(station, slot, outbox_active(m))
@@ -1365,12 +1385,13 @@ pub fn LocalOutbox::discard_message(self : LocalOutbox, rt : effect::Runtime, st
     None => ()
   }
   // (written without it first; taken out of what is held, and its files let go of, only once that is written)
-  let burst = sql::Burst::new(self.db)
-  match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+  let (db0, ep0) = (self.db, self.station_epoch(station))
+  match self.in_fresh_station_tx(db0, station, ep0, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     self.write_thread_outbox_in_burst(b, station, thread, omit=Some(m))
   }) {
     sql::SqlResult::Err(e) => return Err(OUTBOX_STORAGE + e.message)
     sql::SqlResult::Ok(_) => {
+      if !self.same_outbox_ctx(db0, station, ep0) { return Err(OUTBOX_STORAGE + "outbox station cleared") }
       self.late_end(m.client_key, "discarded")
       let _ = self.remove_queued_message_in_thread(station, thread, m.client_key)
       self.refusal_dirty.remove(thread_flight_key(station, thread))
@@ -1445,15 +1466,10 @@ fn LocalOutbox::going_firsts(self : LocalOutbox) -> Map[String, Map[Int, Bool]] 
 }
 
 fn LocalOutbox::give_up_pending(self : LocalOutbox, op : PendingChatOp) -> sql::SqlResult[Unit] {
-  let burst = sql::Burst::new(self.db)
-  match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-    match b.run_typed(sql_pending_delete(), params=[sql::SqlParam::Text(op.client_key), sql::SqlParam::Text(op.station)]) {
-      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
-    }
-  }) {
+  let (db0, ep0) = (self.db, self.station_epoch(op.station))
+  match self.in_fresh_station_tx(db0, op.station, ep0, fn(b : sql::Burst) -> sql::SqlResult[Unit] { delete_pending_row_in_burst(b, op) }) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Ok(_) => if !self.same_outbox_ctx(db0, op.station, ep0) { return sql::SqlResult::Ok(()) }
   }
   self.late_end_pending(op, "discarded")
   let _ = self.remove_queued_pending(op.station, op.client_key)

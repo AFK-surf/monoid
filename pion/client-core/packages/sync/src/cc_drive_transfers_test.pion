@@ -3,7 +3,9 @@
 // again.
 
 import "base_codec"
+import "core_bus"
 import "effect"
+import "protocol"
 import "sql"
 import "store"
 import "wire"
@@ -79,6 +81,11 @@ test "driveTransfers: read as shown, what was told meanwhile kept over the read,
   dt_must(dt_field(xs[0], "statusText") == "\"1.0 KB / 4.0 KB\"", "copying: " + dt_field(xs[0], "statusText"))
   dt_must(dt_field(xs[0], "title").contains("a.png") && dt_field(xs[0], "title").contains("2"), "many: " + dt_field(xs[0], "title"))
   dt_must(dt_field(xs[1], "statusText") == "\"已完成 · 2.0 KB\"", "done: " + dt_field(xs[1], "statusText"))
+  match core.evaluate_drive_transfers_topic(99L, protocol::Topic::{ name: "driveTransfers", params: [("workspace", base_codec::json_str(OPS_WS))] }) {
+    Some(protocol::CoreEvent::View(99L, core_bus::TypedView::DriveTransfers(tv))) =>
+    dt_must(tv.supported && tv.loaded && tv.transfers.length() == 2 && tv.transfers.items[0].id == "t1" && tv.transfers.items[1].state == "done", "direct TypedView::DriveTransfers")
+    _ => panic("expected TypedView::DriveTransfers from evaluate_drive_transfers_topic")
+  }
   // a change told later: in place, pushed
   let _ = ops_frames(core)
   core.station_memory_told(station, "drive-transfers", base_codec::json_obj([("transfer", base_codec::json_obj([("id", base_codec::json_str("t1")), ("state", base_codec::json_str("failed")), ("error", base_codec::json_str("disk full")), ("createdAt", base_codec::json_int(100))]))]))

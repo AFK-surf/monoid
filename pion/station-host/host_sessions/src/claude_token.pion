@@ -909,7 +909,7 @@ fn claude_subscription_check_core(
   } else {
     ("", "", "")
   }
-  if active_token != "" { ensure_privacy(active_token) }
+  if active_token != "" && live_restricted == "" { ensure_privacy(active_token) }
   let (cred_sub, cred_tier) = if machine { ("", "") } else { stored_plan_meta() }
   let eff_sub = if live_sub != "" { live_sub } else if sub_type != "" { sub_type } else { cred_sub }
   let eff_tier = if live_tier != "" { live_tier } else if rate_tier != "" { rate_tier } else { cred_tier }

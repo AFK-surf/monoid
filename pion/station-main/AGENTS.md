@@ -42,6 +42,7 @@ Set the shared `World` once before filesystem access in each entry point and tes
 - Async child process manager:
   - `PROC_EXPLICIT_ENV`; `ChildProcess::kill` signals through the handle, with no PID-reuse window.
   - Windows `STS_PROC_NEW_PGID` creates processes `CREATE_SUSPENDED`, assigns a Job Object without `KILL_ON_JOB_CLOSE` before `ResumeThread` (fail-closed), and ends the whole process tree non-blockingly with `TerminateJobObject`.
+  - Windows job logs must be opened by the parent with pure `FILE_APPEND_DATA` (no `FILE_WRITE_DATA`) and inherited directly as stdout/stderr, never redirected via MSYS `exec >>` (which causes NUL-padded holes after in-place truncation).
 - Signals, `process_usage`, `sts_exec_replace`, `sts_resolve_host_for_tunnel`, machine/OS/PSI (C11 in `station_sys.c`).
 - Keep the stream table lock separate from each file lock. Close removes the handle from use immediately. The last borrower closes the file outside the table lock.
   - POSIX: `O_NONBLOCK` + `S_ISREG` guard against FIFOs, `O_NOFOLLOW` on `.part` writes.
@@ -87,9 +88,9 @@ Set the shared `World` once before filesystem access in each entry point and tes
 
 ### `packages/station_sessions_host`
 
-In-process sessions host driving `reader_sessions::SessionsApp` directly inside `stillfail-station-pion` (no `stillfail-pion --sessions` child process). It is the default and only runtime path for sessions (fail-fast on `STILLFAIL_PION_SESSIONS_HOST=0`).
+In-process host of `reader_sessions::SessionsApp` (`#jobs`, `#live`, `#remote`) inside `stillfail-station-pion`, the only way they run (fail-fast on `STILLFAIL_PION_SESSIONS_HOST=0`). A chat's turns are `host_sessions`' own.
 
-- Transport: `InProcessSessionsTransport` (in-process `reader_sessions::SessionsApp` over `EdgeMuxHub` `shell_call`, `host_shim` clocks/sync, and `sql_db::Db::attach`) passes frames with no stdout/stdin line framing (`on_direct_frame` / `heard_json` / `told_agent_json`, a re-entrancy-safe `drain`), while keeping the JSON-RPC message envelopes of the `--sessions` CLI, which `stillfail-pion` still serves.
+- Transport: `InProcessSessionsTransport` (in-process `reader_sessions::SessionsApp` over `EdgeMuxHub` `shell_call`, `host_shim` clocks, and `sql_db::Db::attach`) passes JSON-RPC message envelopes with no line framing (`on_frame` / `heard_json`, a re-entrancy-safe `drain`).
 - Hosts, all async and callback-replied:
   - `ActorsHost`/`ProgramShell` (`actors_types.pion`, `actors_host.pion`): the timers, and which program an ask goes to.
   - `#live`: `LiveHost`/`LiveFsWatchHub`.

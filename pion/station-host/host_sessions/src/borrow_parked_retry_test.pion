@@ -19,6 +19,7 @@ let BPR_PROFILE : String = "bp"
 // A store as a station's start leaves it, its read indexes made (a look at the inbox reads some of them), and in it
 // `sessions`, each with its thread and its failed turn: made once for all the scenes of a test, each on a copy of it.
 let BPR_STORES : Mutex[Map[String, String]] = Mutex::new(Map::new())
+let BPR_MEM_TPLS : Mutex[Map[String, sql_db::BackupTemplate]] = Mutex::new(Map::new())
 
 fn bpr_store(path : String, sessions : Array[String]) -> Unit {
   let of = sessions.join(",")
@@ -84,13 +85,53 @@ struct BprPool {
   mut uses : Int
 }
 
-fn bpr_pool_new(w : World, name : String, sessions : Array[String]) -> BprPool {
+fn bpr_build_mem_tpl(sessions : Array[String]) -> sql_db::BackupTemplate {
+  let src = match sql_db::Db::create_isolated(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(src, wait_ms=1).is_ok(), "bpr mem init_schema")
+  debug_assert(read_indexes(src).is_ok(), "read indexes")
+  bpr_sessions(src, sessions)
+  match src.into_backup_template() {
+    Some(tpl) => tpl
+    None => { src.close(); panic("bpr mem backup template") }
+  }
+}
+
+fn bpr_mem_open(sessions : Array[String], uri : String) -> sql_db::Db {
+  let of = sessions.join(",")
+  let need = BPR_MEM_TPLS.with_lock(fn(m : Map[String, sql_db::BackupTemplate]) -> Bool { !m.contains(of) })
+  if need {
+    let built = bpr_build_mem_tpl(sessions)
+    BPR_MEM_TPLS.with_lock(fn(m : Map[String, sql_db::BackupTemplate]) -> Unit {
+      if !m.contains(of) { m.set(of, built) } else { built.close() }
+    })
+  }
+  let db = match sql_db::Db::create_isolated(uri) { Ok(d) => d; Err(e) => panic(e.message) }
+  let ok = BPR_MEM_TPLS.with_lock(fn(m : Map[String, sql_db::BackupTemplate]) -> Bool {
+    match m.get(of) { Some(tpl) => db.backup_from_template(tpl).is_ok(); None => false }
+  })
+  debug_assert(ok, "copy bpr mem template")
+  let _ = db.set_writer_pragmas()
+  db.enable_global_timing(true)
+  db
+}
+
+fn bpr_pool_new(w : World, name : String, sessions : Array[String], shared~ : Bool = false) -> BprPool {
   station_sys::set_world(w)
-  let (dir, engine, db) = bpr_station("pool-" + name, sessions)
-  cr_assert_table_cols(db, "sessions", 35)
+  let dir = scratch("borrow-parked-pool-" + name)
+  let cfg = bpr_cfg(dir)
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), sync=false), "config.json")
+  debug_assert(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_atomic(dir + "/mesh/cloud.json", bpr_cloud().to_bytes(), 384, sync=false), "cloud.json")
+  let uri = if shared { test_mem_uri("bpr") } else { ":memory:" }
+  let db = bpr_mem_open(sessions, uri)
+  let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
+  let admin = match admin_res { Ok(m) => m; Err(e) => panic(e) }
+  let engine = match test_mem_attach(dir, admin, db) { Ok(e) => e; Err(e) => panic(e) }
+  for key in sessions { debug_assert(station_sys::mkdir_p(dir + "/sessions/" + key), "its workspace") }
+  debug_assert(db.run("UPDATE sessions SET workspace=?1||key", [base_codec::json_str(dir + "/sessions/")]).is_ok(), "where that is")
+  cr_assert_table_cols(db, "sessions", 36)
   cr_assert_table_cols(db, "threads", 24)
   cr_assert_table_cols(db, "thread_sessions", 5)
-  cr_assert_table_cols(db, "entries", 23)
+  cr_assert_table_cols(db, "entries", 24)
   cr_assert_table_cols(db, "turns", 25)
   let base_triggers : Map[String, Bool] = Map::new()
   match db.all("SELECT name FROM sqlite_master WHERE type='trigger'", []) {
@@ -190,7 +231,7 @@ fn bpr_pool_reset(pool : BprPool) -> Unit {
     if has_tbl.contains("sqlite_sequence") && t.first("SELECT 1 FROM sqlite_sequence WHERE name!='threads' OR seq!=?1 LIMIT 1", [sql_db::int64_to_json(ns)])?.is_some() {
       let _ = t.run("DELETE FROM sqlite_sequence", [])?
     }
-    // Check sessions (all 35 columns).
+    // Check sessions (all 36 columns).
     let mut s_ok = match t.first("SELECT COUNT(*) AS c FROM sessions", [])? {
       Some(r) => int_column(r, "c") == ns
       None => false
@@ -199,7 +240,7 @@ fn bpr_pool_reset(pool : BprPool) -> Unit {
       for i in 0..<sessions.length() {
         let k = sessions[i]
         let ok = t.first(
-          "SELECT 1 FROM sessions WHERE key=?1 AND connect='ember' AND scope=?1 AND title IS NULL AND created_by IS NULL AND runtime='codex' AND profile=?2 AND profile_pinned=0 AND profiles IS NULL AND model IS NULL AND effort IS NULL AND fast IS NULL AND speed IS NULL AND tui IS NULL AND afresh IS NULL AND context IS NULL AND context_before IS NULL AND compactions IS NULL AND runtime_session_id='rs-1' AND workspace=?3 AND token=?4 AND running=0 AND created_at=1 AND last_active_at=1 AND archived_at IS NULL AND archived_by IS NULL AND shown_at IS NULL AND cwd IS NULL AND original_runtime IS NULL AND conv IS NULL AND told_notes IS NULL AND ws=?5 AND came_from IS NULL AND began_on IS NULL AND cloud_evicted_at IS NULL",
+          "SELECT 1 FROM sessions WHERE key=?1 AND connect='ember' AND scope=?1 AND title IS NULL AND created_by IS NULL AND runtime='codex' AND profile=?2 AND profile_pinned=0 AND profiles IS NULL AND model IS NULL AND effort IS NULL AND fast IS NULL AND speed IS NULL AND tui IS NULL AND agy_file_input IS NULL AND afresh IS NULL AND context IS NULL AND context_before IS NULL AND compactions IS NULL AND runtime_session_id='rs-1' AND workspace=?3 AND token=?4 AND running=0 AND created_at=1 AND last_active_at=1 AND archived_at IS NULL AND archived_by IS NULL AND shown_at IS NULL AND cwd IS NULL AND original_runtime IS NULL AND conv IS NULL AND told_notes IS NULL AND ws=?5 AND came_from IS NULL AND began_on IS NULL AND cloud_evicted_at IS NULL",
           [base_codec::json_str(k), base_codec::json_str(BPR_PROFILE), base_codec::json_str(work_prefix + k), base_codec::json_str("tok-" + k), base_codec::json_str(BPR_WS)],
         )?.is_some()
         if !ok { s_ok = false; break }
@@ -260,7 +301,7 @@ fn bpr_pool_reset(pool : BprPool) -> Unit {
         let _ = t.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,'ember',1)", [tid, base_codec::json_str(k)])?
       }
     }
-    // Check entries (all 23 columns) plus trigger-maintained thread_state / thread_people.
+    // Check entries (all 24 columns) plus trigger-maintained thread_state / thread_people.
     let mut e_ok = match (t.first("SELECT COUNT(*) AS c FROM entries", [])?, t.first("SELECT COUNT(*) AS c FROM thread_state", [])?, t.first("SELECT COUNT(*) AS c FROM thread_people", [])?) {
       (Some(a), Some(b), Some(c)) => int_column(a, "c") == ns && int_column(b, "c") == ns && int_column(c, "c") == ns
       _ => false
@@ -269,7 +310,7 @@ fn bpr_pool_reset(pool : BprPool) -> Unit {
       for i in 0..<sessions.length() {
         let tid = sql_db::int64_to_json((i + 1).to_int64())
         let ok = t.first(
-          "SELECT 1 FROM entries WHERE thread=?1 AND n=1 AND kind='message' AND target IS NULL AND ts='1.1' AND author_kind='person' AND author='lin@example.com' AND text='hi' AND attachments IS NULL AND quotes IS NULL AND declared IS NULL AND at=1 AND client IS NULL AND profile IS NULL AND runtime IS NULL AND options IS NULL AND card IS NULL AND proposal IS NULL AND agent_identity IS NULL AND change IS NULL AND letter IS NULL AND notice IS NULL AND from_bot IS NULL",
+          "SELECT 1 FROM entries WHERE thread=?1 AND n=1 AND kind='message' AND target IS NULL AND ts='1.1' AND author_kind='person' AND author='lin@example.com' AND text='hi' AND attachments IS NULL AND quotes IS NULL AND declared IS NULL AND at=1 AND client IS NULL AND profile IS NULL AND runtime IS NULL AND options IS NULL AND card IS NULL AND proposal IS NULL AND agent_identity IS NULL AND change IS NULL AND letter IS NULL AND notice IS NULL AND from_bot IS NULL AND agy_text IS NULL",
           [tid],
         )?.is_some() &&
         t.first("SELECT 1 FROM thread_state WHERE thread=?1 AND last_n=1 AND said_n=1 AND person_n=1 AND letters=0 LIMIT 1", [tid])?.is_some() &&

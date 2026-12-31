@@ -103,41 +103,44 @@ pub fn chat_move_watch(src : Source, station : String, session : String, to : St
         acted_here_done(acted, false)
         chat_move_stop_watch(key)
       }
-      v if (match v { Some(codec::Json::Object(_)) => true, _ => false }) => {
-        let row_station = settings::text(v, "station")
-        let reached = row_station != "" && row_station != station && (to == "" || row_station == to || row_station.ends_with("/" + to))
-        if reached && !(settings::field(v, "moving") is Some(codec::Json::Object(_))) {
-          let landed = settings::text(v, "stationName")
-          let dest = if landed != "" { landed } else { to_name }
-          if dest != "" {
-            toast_later(sf::t("web-main.chat.moveDone", args=[("station", dest)]))
-          }
-          acted_here_done(acted, true)
-          chat_move_stop_watch(key)
-          return
-        }
-        match settings::field(v, "moveFailed") {
-          mf if (match mf { Some(codec::Json::Object(_)) => true, _ => false }) => {
-            let at = settings::number(mf, "at")
-            let err = settings::text(mf, "error")
-            if at > prev_at && err != "" {
-              let to_name_ = settings::text(mf, "toName")
-              ui::haptic(.Reject)
-              let msg = if to_name_ != "" {
-                sf::t("web-main.chat.moveFailedToast", args=[("station", to_name_), ("error", err)])
-              } else {
-                err
-              }
-              // (the chat on screen says it in its own card, with what to do: a toast would lie over that)
-              if !move_failed_on_screen(station, session, settings::text(v, "session")) { toast_later(msg) }
-              acted_here_done(acted, false)
-              chat_move_stop_watch(key)
+      v =>
+      match chat_row_typed_of(v) {
+        Some(row) => {
+          let row_station = row.station
+          let reached = row_station != "" && row_station != station && (to == "" || row_station == to || row_station.ends_with("/" + to))
+          if reached && row.moving.is_none() {
+            let landed = row.station_name
+            let dest = if landed != "" { landed } else { to_name }
+            if dest != "" {
+              toast_later(sf::t("web-main.chat.moveDone", args=[("station", dest)]))
             }
+            acted_here_done(acted, true)
+            chat_move_stop_watch(key)
+            return
           }
-          _ => ()
+          match row.move_failed {
+            Some(mf) => {
+              let at = mf.at.to_double()
+              let err = mf.error
+              if at > prev_at && err != "" {
+                let to_name_ = mf.to_name
+                ui::haptic(.Reject)
+                let msg = if to_name_ != "" {
+                  sf::t("web-main.chat.moveFailedToast", args=[("station", to_name_), ("error", err)])
+                } else {
+                  err
+                }
+                // (the chat on screen says it in its own card, with what to do: a toast would lie over that)
+                if !move_failed_on_screen(station, session, row.session) { toast_later(msg) }
+                acted_here_done(acted, false)
+                chat_move_stop_watch(key)
+              }
+            }
+            None => ()
+          }
         }
+        None => ()
       }
-      _ => ()
     }
   }, loc="src/sfbase/chat_move_watch.pion@stillfail")
   if stopped.v {

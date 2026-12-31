@@ -37,7 +37,7 @@ test "Peer deletion shutdown offers S3 first and still brings an online keeper l
 }
 
 fn peer_close_case(scenario : String) -> Unit {
-  let rig = CaRig::new()
+  let rig = CaRig::new_disk()
   rig.now_ref[0] = 1700000000000L
   let db = rig.db
   let ws = "ws"

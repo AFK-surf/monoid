@@ -1,0 +1,97 @@
+// Fail-open yield cursor for `kept_stations_for_profiles`.
+// Holds partial progress across cooperative yields on `ProfilePartsMemo` while invalidating
+// immediately on any gate mismatch, read-only handle, DB write, memory `allowed` drift,
+// non-yielding call, or error.
+
+import "base_codec"
+
+struct ItemsMadeCursor {
+  addresses : Array[String]
+  stations : Map[String, StationSlots]
+  need_pi_rows : Array[(String, Int)]
+  mut pi_off : Int
+  mut pi_ok : Int
+  need_sp : Array[(String, Int)]
+  mut sp_off : Int
+  mut pi_done : Bool
+}
+
+struct ProfilesYieldCursor {
+  mk : String
+  ws : String
+  briefed : Bool
+  ranged : Bool
+  slim : Bool
+  mut write_gen : Int64
+  /// 0 = `slim_addrs` pass, 1 = `kept` pass, 2 = post-`items_made` assembly yield.
+  mut phase : Int
+  rows : Array[Array[base_codec::Json]]
+  legacy : Array[String]
+  cold_profiles : Map[String, String]
+  whole : Map[String, String]
+  itemized : Map[String, ItemRows]
+  rows_texts : Map[String, String]
+  mut allowed_snap : Option[Array[Bool]]
+  mut im : Option[ItemsMadeCursor]
+}
+
+/// Drops any suspended profiles yield cursor held on `self`.
+pub fn ProfilePartsMemo::clear_cursor(self : ProfilePartsMemo) -> Unit {
+  self.cursor = None
+}
+
+/// Drops a suspended profiles yield cursor matching `ws` exactly.
+pub fn ProfilePartsMemo::forget_cursor(self : ProfilePartsMemo, ws : String) -> Unit {
+  match self.cursor {
+    Some(c) if c.ws == ws => self.cursor = None
+    _ => ()
+  }
+}
+
+fn allowed_for_row(address : String, allowed : Option[(String) -> Bool]) -> Bool {
+  match allowed {
+    Some(f) => f(address)
+    None => true
+  }
+}
+
+fn snapshot_allowed(rows : Array[Array[base_codec::Json]], allowed : Option[(String) -> Bool]) -> Array[Bool] {
+  let snap : Array[Bool] = Array::with_capacity(rows.length())
+  for r in rows {
+    snap.push(allowed_for_row(sql::col_text(r, 0), allowed))
+  }
+  snap
+}
+
+fn allowed_matches(rows : Array[Array[base_codec::Json]], allowed : Option[(String) -> Bool], snap : Array[Bool]) -> Bool {
+  if rows.length() != snap.length() { return false }
+  for i in 0..<rows.length() {
+    if allowed_for_row(sql::col_text(rows[i], 0), allowed) != snap[i] { return false }
+  }
+  true
+}
+
+/// Takes and clears `m.cursor` unconditionally so any non-yielding exit, error, or mismatch leaves `m.cursor == None`.
+/// Read-only handles never reuse a cursor because an external writer can modify the file without bumping `write_gen`.
+fn take_valid_cursor(
+  m : ProfilePartsMemo,
+  mk : String, ws : String, is_ro : Bool, briefed : Bool, ranged : Bool, slim : Bool,
+  write_gen : Int64, can_yield : Bool, allowed : Option[(String) -> Bool],
+) -> Option[ProfilesYieldCursor] {
+  match m.cursor {
+    Some(c) => {
+      m.cursor = None
+      if is_ro || !can_yield || c.mk != mk || c.ws != ws || c.briefed != briefed || c.ranged != ranged || c.slim != slim || c.write_gen != write_gen {
+        return None
+      }
+      if c.phase >= 1 {
+        match c.allowed_snap {
+          Some(snap) if allowed_matches(c.rows, allowed, snap) => ()
+          _ => return None
+        }
+      }
+      Some(c)
+    }
+    None => None
+  }
+}

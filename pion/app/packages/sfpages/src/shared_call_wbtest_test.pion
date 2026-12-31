@@ -38,7 +38,6 @@ fn occ_others(t : ui::Tester, labels : Array[String]) -> Array[(String, (Bool, B
 test "two switches of a page that one call saves, turned one after the other: each asked as it is pressed and at work till its own is answered, the page's others as they stood; one refused, it alone is back" {
   aw_words()
   for c in [
-    (settings::Route::Workspace, "settings", "workspaceSettings.set", "工作区插件", sf::t("web-pages.agyFileInput.title")),
     (settings::Route::Workspace, "settings", "workspaceSettings.set", sf::t("web-pages.experimental.telegram.title"), "工作区插件"),
     (settings::Route::Connect("ws1/st1", "k1"), "settings-connect-comma-auto-worker", "connect.put", sf::t("web-pages.connect.auto"), sf::t("web-pages.connect.workerAuto")),
     (settings::Route::StationBackup("ws1/st1"), "settings-backup-station", "copies.setSettings", sf::t("web-pages.backup.originals"), sf::t("web-pages.backup.history")),

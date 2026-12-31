@@ -4,9 +4,7 @@
 // Pure `#derive(Eq, Json)` matching `shared/shapes/chat.ts` 1:1; `view_text` strips `None`-as-`null` fields
 // via `strip_null_fields`, keeping `ChatsView`'s `keepNone` keys and `note.text`.
 //
-// Also retains the shared `b*` / `j*` / `rows_same` / `bus_json_equal` helpers used by
-// the remaining unmigrated `core_bus` bridge files (`typed_chat`, `typed_chat_letters`, `typed_history`,
-// `typed_profile`, `typed_station`, `typed_station_parts`, `typed_connect`).
+// Also retains the shared `rows_same` / `bus_json_equal` helpers used across `core_bus`.
 
 import "base_codec"
 import "json"
@@ -19,13 +17,16 @@ pub enum TypedView {
   VaultUses(TypedVaultUsesView)
   LinkRooms(TypedLinkRoomsView)
   PluginChats(TypedPluginChatsView)
+  ChatListPluginData(TypedChatListPluginDataView)
   VaultItems(TypedVaultItemsView)
+  VaultGrants(TypedVaultGrantsView)
   Drive(TypedDriveView)
   UsageWorkload(TypedWorkloadView)
   UsageRecap(TypedUsageRecapView)
   Usage(TypedUsageView)
   WsRecords(TypedWsRecordsView)
   StationRecords(TypedStationRecordsView)
+  ChatViews(TypedChatViewsView)
   Notices(TypedNoticesView)
   StationMove(TypedStationMoveView)
   ChatThings(TypedChatThingsView)
@@ -40,6 +41,8 @@ pub enum TypedView {
   Connects(TypedConnectsView)
   Connect(TypedConnectView)
   ProfilesOverview(TypedProfilesOverviewView)
+  ProfileModels(TypedProfileModelsView)
+  ProfilePlaces(TypedProfilePlacesView)
   ModelCache(TypedModelCacheView)
   Fleet(TypedFleetView)
   StationUpdates(TypedStationUpdates)
@@ -51,6 +54,7 @@ pub enum TypedView {
   Hub(TypedHubView)
   Doing(TypedDoingView)
   Downloads(TypedDownloadsView)
+  DriveTransfers(TypedDriveTransfersView)
   ConnectFlow(TypedConnectFlow)
   ProfileFlow(TypedProfileFlow)
   SlackTokens(TypedTokenForm)
@@ -66,6 +70,40 @@ pub enum TypedView {
   PreviewLoad(TypedPreviewLoadView)
   Joinable(TypedJoinableView)
   ChatFeedback(TypedChatFeedbackView)
+  ChatWatch(TypedChatWatchView)
+  AgentRates(TypedAgentRatesView)
+  Releases(TypedReleasesView)
+  SttSession(TypedSttSessionView)
+  ChatSubchats(TypedChatSubchatsView)
+  TerminalCard(TypedTerminalCardView)
+  AdbCard(TypedAdbCardView)
+  Status(TypedStatusView)
+  ImageNear(TypedImageNearView)
+  ScreenCard(TypedScreenCardView)
+  Connection(TypedConnectionView)
+  BoardDrafts(TypedBoardDraftsView)
+  MessagePeek(TypedMessagePeekView)
+  FilePeek(TypedFilePeekView)
+  WorkspaceWays(TypedWorkspaceWaysView)
+  Folders(TypedPersonalFoldersView)
+  Folder(TypedPersonalFolderView)
+  ChatRow(TypedChatItem)
+  ChatPeek(TypedChatItem)
+  Terminals(TypedTerminalsView)
+  Projects(TypedProjectsView)
+  Project(TypedProjectDetailView)
+  Live(TypedLiveView)
+  FilesTabs(TypedFilesTabsView)
+  DrivePlace(TypedDrivePlace)
+  Fonts(TypedFontsView)
+  Settings(TypedSettingsView)
+  DriveBrowse(TypedDriveBrowseView)
+  LockDraft(TypedLockDraftView)
+  LockLive(Bool)
+  ShareIn(TypedShareInView)
+  Notify(TypedNotifyView)
+  LockPrompts(TypedLockPromptsView)
+  StationRates(TypedStationRatesView)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -531,13 +569,16 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::VaultUses(x), TypedView::VaultUses(y)) => x == y
     (TypedView::LinkRooms(x), TypedView::LinkRooms(y)) => x == y
     (TypedView::PluginChats(x), TypedView::PluginChats(y)) => x == y
+    (TypedView::ChatListPluginData(x), TypedView::ChatListPluginData(y)) => x == y
     (TypedView::VaultItems(x), TypedView::VaultItems(y)) => x == y
+    (TypedView::VaultGrants(x), TypedView::VaultGrants(y)) => x == y
     (TypedView::Drive(x), TypedView::Drive(y)) => x == y
     (TypedView::UsageWorkload(x), TypedView::UsageWorkload(y)) => x == y
     (TypedView::UsageRecap(x), TypedView::UsageRecap(y)) => x == y
     (TypedView::Usage(x), TypedView::Usage(y)) => x == y
     (TypedView::WsRecords(x), TypedView::WsRecords(y)) => x == y
     (TypedView::StationRecords(x), TypedView::StationRecords(y)) => x == y
+    (TypedView::ChatViews(x), TypedView::ChatViews(y)) => x == y
     (TypedView::Notices(x), TypedView::Notices(y)) => x == y
     (TypedView::StationMove(x), TypedView::StationMove(y)) => x == y
     (TypedView::ChatThings(x), TypedView::ChatThings(y)) => x == y
@@ -552,6 +593,8 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::Connects(x), TypedView::Connects(y)) => x == y
     (TypedView::Connect(x), TypedView::Connect(y)) => x == y
     (TypedView::ProfilesOverview(x), TypedView::ProfilesOverview(y)) => x == y
+    (TypedView::ProfileModels(x), TypedView::ProfileModels(y)) => x == y
+    (TypedView::ProfilePlaces(x), TypedView::ProfilePlaces(y)) => typed_profile_places_same(x, y)
     (TypedView::ModelCache(x), TypedView::ModelCache(y)) => x == y
     (TypedView::Fleet(x), TypedView::Fleet(y)) => x == y
     (TypedView::StationUpdates(x), TypedView::StationUpdates(y)) => x == y
@@ -563,6 +606,7 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::Hub(x), TypedView::Hub(y)) => x == y
     (TypedView::Doing(x), TypedView::Doing(y)) => x == y
     (TypedView::Downloads(x), TypedView::Downloads(y)) => x == y
+    (TypedView::DriveTransfers(x), TypedView::DriveTransfers(y)) => x == y
     (TypedView::ConnectFlow(x), TypedView::ConnectFlow(y)) => x == y
     (TypedView::ProfileFlow(x), TypedView::ProfileFlow(y)) => x == y
     (TypedView::SlackTokens(x), TypedView::SlackTokens(y)) => x == y
@@ -578,26 +622,46 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::PreviewLoad(x), TypedView::PreviewLoad(y)) => x == y
     (TypedView::Joinable(x), TypedView::Joinable(y)) => x == y
     (TypedView::ChatFeedback(x), TypedView::ChatFeedback(y)) => x == y
+    (TypedView::ChatWatch(x), TypedView::ChatWatch(y)) => x == y
+    (TypedView::AgentRates(x), TypedView::AgentRates(y)) => x == y
+    (TypedView::Releases(x), TypedView::Releases(y)) => x == y
+    (TypedView::SttSession(x), TypedView::SttSession(y)) => x == y
+    (TypedView::ChatSubchats(x), TypedView::ChatSubchats(y)) => x == y
+    (TypedView::TerminalCard(x), TypedView::TerminalCard(y)) => x == y
+    (TypedView::AdbCard(x), TypedView::AdbCard(y)) => x == y
+    (TypedView::Status(x), TypedView::Status(y)) => x == y
+    (TypedView::ImageNear(x), TypedView::ImageNear(y)) => x == y
+    (TypedView::ScreenCard(x), TypedView::ScreenCard(y)) => x == y
+    (TypedView::Connection(x), TypedView::Connection(y)) => x == y
+    (TypedView::BoardDrafts(x), TypedView::BoardDrafts(y)) => x == y
+    (TypedView::MessagePeek(x), TypedView::MessagePeek(y)) => x == y
+    (TypedView::FilePeek(x), TypedView::FilePeek(y)) => x == y
+    (TypedView::WorkspaceWays(x), TypedView::WorkspaceWays(y)) => x == y
+    (TypedView::Folders(x), TypedView::Folders(y)) => x == y
+    (TypedView::Folder(x), TypedView::Folder(y)) => x == y
+    (TypedView::ChatRow(x), TypedView::ChatRow(y)) => physical_equal(x, y) || x == y
+    (TypedView::ChatPeek(x), TypedView::ChatPeek(y)) => physical_equal(x, y) || x == y
+    (TypedView::Terminals(x), TypedView::Terminals(y)) => x == y
+    (TypedView::Projects(x), TypedView::Projects(y)) => x == y
+    (TypedView::Project(x), TypedView::Project(y)) => x == y
+    (TypedView::Live(x), TypedView::Live(y)) => x == y
+    (TypedView::FilesTabs(x), TypedView::FilesTabs(y)) => x == y
+    (TypedView::DrivePlace(x), TypedView::DrivePlace(y)) => x == y
+    (TypedView::Fonts(x), TypedView::Fonts(y)) => x == y
+    (TypedView::Settings(x), TypedView::Settings(y)) => x == y
+    (TypedView::DriveBrowse(x), TypedView::DriveBrowse(y)) => x == y
+    (TypedView::LockDraft(x), TypedView::LockDraft(y)) => x == y
+    (TypedView::LockLive(x), TypedView::LockLive(y)) => x == y
+    (TypedView::ShareIn(x), TypedView::ShareIn(y)) => x == y
+    (TypedView::Notify(x), TypedView::Notify(y)) => x == y
+    (TypedView::LockPrompts(x), TypedView::LockPrompts(y)) => x == y
+    (TypedView::StationRates(x), TypedView::StationRates(y)) => x == y
     _ => false
   }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Shared helpers retained for the remaining unmigrated `core_bus` bridge files.
-
-fn bfield(v : Option[base_codec::Json], key : String) -> Option[base_codec::Json] {
-  match v {
-    Some(base_codec::Json::Obj(fields)) => {
-      let mut i = fields.length() - 1
-      while i >= 0 {
-        if fields[i].0 == key { return Some(fields[i].1) }
-        i = i - 1
-      }
-      None
-    }
-    _ => None
-  }
-}
+// Shared equality helpers for typed views and `BusJson`.
 
 fn bdouble_eq(a : Double, b : Double) -> Bool { a == b || (a != a && b != b) }
 
@@ -607,26 +671,6 @@ fn bopt_double_eq(a : Option[Double], b : Option[Double]) -> Bool {
     (None, None) => true
     _ => false
   }
-}
-
-fn btext(v : Option[base_codec::Json], key : String) -> String {
-  match bfield(v, key) { Some(base_codec::Json::Str(s)) => s; _ => "" }
-}
-
-fn bopt_text(v : Option[base_codec::Json], key : String) -> Option[String] {
-  match bfield(v, key) { Some(base_codec::Json::Str(s)) => Some(s); _ => None }
-}
-
-fn bflag(v : Option[base_codec::Json], key : String) -> Bool {
-  match bfield(v, key) { Some(base_codec::Json::Bool(true)) => true; _ => false }
-}
-
-fn bitems(v : Option[base_codec::Json], key : String) -> Array[base_codec::Json] {
-  match bfield(v, key) { Some(base_codec::Json::Arr(a)) => a; _ => [] }
-}
-
-fn bis_obj(v : Option[base_codec::Json]) -> Bool {
-  match v { Some(base_codec::Json::Obj(_)) => true; _ => false }
 }
 
 fn rows_same[T : Eq](a : ImmArray[T], b : ImmArray[T]) -> Bool {

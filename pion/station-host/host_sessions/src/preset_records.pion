@@ -142,6 +142,7 @@ fn preset_model_of(v : base_codec::Json) -> Option[base_codec::Json] {
   for k in ["runtime","effort"] { let t = trimmed_text(prop(v,k)); if t != "" { out.push((k,base_codec::json_str(t))) } }
   match prop(v,"fast") { Bool(b) => out.push(("fast",base_codec::json_bool(b))); _ => () }
   if prop(v,"tui") is Bool(true) { out.push(("tui",base_codec::json_bool(true))) }
+  match prop(v,"agyFileInput") { Bool(b) => out.push(("agyFileInput",base_codec::json_bool(b))); _ => () }
   match prop(v,"speed") { Str(s) if s == "standard" || s == "fast" || s == "ultrafast" => out.push(("speed",base_codec::json_str(s))); _ => () }
   match preset_context(v) { Null => (); cap => out.push(("context",cap)) }
   let p = trimmed_text(prop(v,"profile"))

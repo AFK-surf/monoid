@@ -495,6 +495,9 @@ test "B6c-2e removed station: a list-only refresh updates an open list outside t
   rcw_must(h.fetches_of(rct_ws_url()) == 1, "the visible subscription needs the missing detail")
   unsafe { pion_rt_test_emitted_clear() }
   rct_reply(h, rct_ws_url(), 200, rct_view(2, "full"))
+  let mut drain_steps = 0
+  while frame_refreshes_left([sess]) && drain_steps < 200 { let _ = drain_and_emit(sess); drain_steps += 1 }
+  rcw_must(!frame_refreshes_left([sess]), "refreshes drained within bound")
   rcw_must(emitted("\"op\":\"drop\"") > 0 || (emitted(IT_ST1) > 0 && emitted(IT_ST2) == 0), "the open list drops the station")
   b6c2e_cloud_event(h, "{\"type\":\"workspaces\"}")
   answer_me(h, [IT_WS1, IT_WS2])
@@ -528,6 +531,9 @@ test "B6c-2e removed station: a list-only refresh repairs only the workspace who
   rcw_must(rct_held(sess).contains(IT_ST2), "a count cannot identify the removed station")
   unsafe { pion_rt_test_emitted_clear() }
   rct_reply(h, rct_ws_url(), 200, rct_view(2, "full"))
+  let mut drain_steps = 0
+  while frame_refreshes_left([sess]) && drain_steps < 200 { let _ = drain_and_emit(sess); drain_steps += 1 }
+  rcw_must(!frame_refreshes_left([sess]), "refreshes drained within bound")
   rcw_must(!rct_held(sess).contains(IT_ST2) && rct_held(sess).contains(IT_ST1), "the first workspace drops the station")
   rcw_must(emitted("\"op\":\"drop\"") > 0 || (emitted(IT_ST1) > 0 && emitted(IT_ST2) == 0), "the open list drops the station")
   send(h, sess, "{\"id\":311,\"subscribe\":{\"topic\":\"stations\",\"scope\":\"" + IT_WS2 + "\"}}")
@@ -650,6 +656,9 @@ test "B6c-2e removed station: WorkspaceChanged refresh rejected by newer /v1/me 
   h.reply(ws_fetch, 200, workspace_json(IT_WS1, [IT_ST1]))
   rcw_must(h.fetches_of(rct_ws_url()) == 1, "rejected event workspace GET must be retried; pending=" + h.fetches_of(rct_ws_url()).to_string())
   answer_workspace(h, IT_WS1, [IT_ST1])
+  let mut drain_steps = 0
+  while frame_refreshes_left([sess]) && drain_steps < 200 { let _ = drain_and_emit(sess); drain_steps += 1 }
+  rcw_must(!frame_refreshes_left([sess]), "refreshes drained within bound")
   rcw_must(!rct_held(sess).contains(IT_ST2) && rct_held(sess).contains(IT_ST1), "stored workspace doc drops removed station")
   rcw_must(emitted("\"op\":\"drop\"") > 0 || (emitted(IT_ST1) > 0 && emitted(IT_ST2) == 0), "live stations subscription drops removed station")
 }
@@ -688,6 +697,9 @@ test "B6c-2e removed station: unlinked workspace with open stations subscription
   b6c2e_cloud_event(h, "{\"type\":\"workspace\",\"id\":\"" + IT_WS1 + "\"}")
   rcw_must(h.fetches_of(rct_ws_url()) == 1, "watched stations subscription must still trigger workspace GET; pending=" + h.fetches_of(rct_ws_url()).to_string())
   answer_workspace(h, IT_WS1, [IT_ST1])
+  let mut drain_steps = 0
+  while frame_refreshes_left([sess]) && drain_steps < 200 { let _ = drain_and_emit(sess); drain_steps += 1 }
+  rcw_must(!frame_refreshes_left([sess]), "refreshes drained within bound")
   rcw_must(!rct_held(sess).contains(IT_ST2) && rct_held(sess).contains(IT_ST1), "stored workspace doc drops removed station for watched workspace")
   rcw_must(emitted("\"op\":\"drop\"") > 0 || (emitted(IT_ST1) > 0 && emitted(IT_ST2) == 0), "live stations subscription drops removed station")
 }

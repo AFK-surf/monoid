@@ -26,8 +26,8 @@ fn garden_asks_reset() -> Unit {
 /// Whether Garden workspace `slug` of the Garden at `origin` offers reply suggestions, as `person` (the `settings` topic's) says: none where no
 /// station could tell, or it is another Garden workspace's word.
 fn garden_suggests(person : Option[codec::Json], origin : String, slug : String) -> Option[Bool] {
-  let said = settings::field(person, "gardenSuggests")
-  if slug == "" || settings::text(said, "origin") != origin || settings::text(said, "tenant") != slug { Option::None } else { Some(settings::flag(said, "on")) }
+  guard slug != "" && sfbase::settings_view(person) is Some(s) && s.garden_suggests is Some(said) else { return Option::None }
+  if said.origin != origin || said.tenant != slug { Option::None } else { Some(said.on) }
 }
 
 ///|
@@ -52,8 +52,9 @@ pub fn garden_ask_part(src : sfbase::Source, ws : String, tips : sf::TipLayer, o
   // (a person's one choice for all their workspaces: put away for the account, not the workspace)
   let suggest = "suggest:" + owner
   let person = src.topic("settings", collections::ordered_map_from_array([("scope", settings::str(ws))])).get().value
+  let ask = match sfbase::settings_view(person) { Some(s) => s.reply_suggest_ask; None => false }
   // (only where this Garden is known to offer them: turned on otherwise, nothing would come of it)
-  if settings::flag(person, "replySuggestAsk") && garden_suggests(person, garden.origin, garden.tenant_slug) == Some(true) && left(suggest) {
+  if ask && garden_suggests(person, garden.origin, garden.tenant_slug) == Some(true) && left(suggest) {
     return Some(NodePart::{ key: "garden-ask-" + suggest, make: fn(p) { garden_suggest_card_node(p, src, ws, suggest, tips, on_page=on_page) } })
   }
   Option::None

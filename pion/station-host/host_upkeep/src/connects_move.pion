@@ -1,5 +1,5 @@
 import "base_codec"
-import "crypto"
+import "host_shim"
 import "sql_db"
 
 // A connect of this station's moved to another station of its workspace, and one moved here (station/src/connects/
@@ -130,7 +130,7 @@ pub fn connects_in(w : World, data : String, home : String, ws : String) -> Resu
 
 fn moving_dir(data : String) -> String { data + "/replica/connects-moving" }
 
-fn moving_file(data : String, id : String) -> String { moving_dir(data) + "/" + crypto::sha256_hex(id.to_bytes()).slice(0,32) + ".json" }
+fn moving_file(data : String, id : String) -> String { moving_dir(data) + "/" + host_shim::sha256_hex(id.to_bytes()).slice(0,32) + ".json" }
 
 fn keep_moving(w : World, data : String, m : ConnectMoving) -> Result[Unit,String] {
   let _ = fs_mkdir_p(w,moving_dir(data))
@@ -389,7 +389,7 @@ pub fn connect_fingerprint(w : World, data : String, id : String) -> String {
   match entry_of(w,data,id) { Ok(Some(e)) => entry_print(e); _ => "" }
 }
 
-fn entry_print(e : base_codec::Json) -> String { crypto::sha256_hex(base_codec::json_stringify(e).to_bytes()) }
+fn entry_print(e : base_codec::Json) -> String { host_shim::sha256_hex(base_codec::json_stringify(e).to_bytes()) }
 
 // Profile ids for binding connects and chats, including logins the other station already hosted.
 fn mapped_all(w : World, data : String) -> Result[Array[(String,base_codec::Json)],String] {
@@ -458,7 +458,7 @@ fn fingerprint_of(entry : base_codec::Json) -> String {
     "telegram" => jstr(own,"botId")
     _ => jstr(own,"botToken")
   }
-  if secret == "" { "" } else { crypto::sha256_hex((kind + "\n" + secret).to_bytes()) }
+  if secret == "" { "" } else { host_shim::sha256_hex((kind + "\n" + secret).to_bytes()) }
 }
 
 // The moves under way to `peer` ("": all) settled by asking that station whether it holds the connect (workspace.ts
@@ -532,12 +532,12 @@ fn connect_taking_end(data : String, id : String) -> Unit {
 }
 
 fn recovery_id_hash(id : String) -> String {
-  crypto::sha256_hex(id.to_bytes()).slice(0, 32)
+  host_shim::sha256_hex(id.to_bytes()).slice(0, 32)
 }
 
 fn recovery_file_name(id : String, transfer_id : String) -> String {
   let tid = if transfer_id != "" { transfer_id } else { "take-" + random_hex(12) }
-  recovery_id_hash(id) + "__" + crypto::sha256_hex(tid.to_bytes()).slice(0, 32) + ".json"
+  recovery_id_hash(id) + "__" + host_shim::sha256_hex(tid.to_bytes()).slice(0, 32) + ".json"
 }
 
 fn connect_take_recovery_dir(data : String) -> String {

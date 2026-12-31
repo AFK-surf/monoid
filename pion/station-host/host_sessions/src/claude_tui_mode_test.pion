@@ -42,7 +42,7 @@ fn ctm_typed(line : String) -> Array[String] {
   out
 }
 
-test "claude tui: a message that comes while it works waits for the next turn, never written to its process" (w : World) {
+test "claude tui: a message that comes while it works is steered at once, except during /compact" (w : World) {
   station_sys::set_world(w)
   let (dir, engine, db) = ctm_setup(w, "steer", 0L)
   let launches : Channel[ActorRunnerRequest] = Channel::new(8)
@@ -63,9 +63,25 @@ test "claude tui: a message that comes while it works waits for the next turn, n
     let got = fn(key : String) -> String { match owner.active[key].input.try_recv() { Ok(Some(l)) => l; _ => "" } }
     debug_assert(got("print").contains("one more thing"), "a print-mode Claude is given it at once")
     let to_tui = got("tui")
-    debug_assert(to_tui == "", "written to the terminal: " + to_tui)
-    let waits = ma_row(db, "SELECT COUNT(*) AS n FROM deliveries WHERE session='tui' AND delivered_at IS NULL")
-    debug_assert(int_column(waits, "n") == 1L, "it waits for the next turn")
+    debug_assert(to_tui.contains("one more thing"), "a TUI-mode Claude is steered at once: " + to_tui)
+    debug_assert(owner.active["tui"].steerable, "TUI turn is steerable")
+    // A second deliver_pending does not re-send the already queued mid-turn steer.
+    match deliver_pending(w, s, engine, db, owner) { Err(e) => panic(e); Ok(_) => () }
+    debug_assert(got("tui") == "", "in-flight steer is not duplicated before receipt")
+
+    // During /compact, a TUI turn stays non-steerable and holds new messages for the next turn.
+    owner.active_drop("tui")
+    r2_seed_turn(db, "tui", "t-tui-compact", "cc", "compact", 3L)
+    match start_runner(w, s, engine, db, owner, ctm_row(db, "tui"), "tui", "t-tui-compact", compact_line(ctm_row(db, "tui")), true) { Err(e) => panic(e); Ok(_) => () }
+    let crun = match owner.active.get("tui") { Some(r) => r; None => panic("no compact run") }
+    crun.opening = false
+    crun.thread_id = 1L
+    debug_assert(!crun.steerable, "compact turn is not steerable")
+    debug_assert(db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,3,'message','3.1','person','lin@example.com','after compact',3);INSERT INTO deliveries(thread,n,session) VALUES(1,3,'tui')").is_ok(), "compact msg")
+    match deliver_pending(w, s, engine, db, owner) { Err(e) => panic(e); Ok(_) => () }
+    debug_assert(got("tui") == "", "nothing steered during /compact")
+    let cwaits = ma_row(db, "SELECT COUNT(*) AS n FROM deliveries WHERE session='tui' AND n=3 AND delivered_at IS NULL")
+    debug_assert(int_column(cwaits, "n") == 1L, "message waits until /compact ends")
     launches.close()
   })
   engine.close()
@@ -122,7 +138,7 @@ test "claude tui: started again before its token runs out, and not started on on
   debug_assert(lease.is_some(), "it is known when its token runs out")
   let made : Result[host_runtime::Mailbox[WarmTurn], String] = host_runtime::Mailbox::new(1)
   let box = match made { Ok(m) => m; Err(e) => panic(e) }
-  let warm = WarmRunner::{ id: "claude-x", stamp: "t", signature: "s", box, stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: 0L, holding_background: false, no_local_tools: false, lease }
+  let warm = WarmRunner::{ id: "claude-x", stamp: "t", signature: "s", box, stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: 0L, holding_background: false, no_local_tools: false, lease, claude_artifacts: true, recycle_on_end: false, is_takeover: false }
   debug_assert(!warm_runner_outlived(warm, now - 360000L), "kept with ten minutes left")
   debug_assert(warm_runner_outlived(warm, now), "started again with four")
   debug_assert(claude_tui_lease(w, owner, station_drivers::DriverLaunchSpec::{ ..spec, pty_mode: false }, "cc", "W1").is_none(), "print mode renews as it runs")
@@ -146,6 +162,56 @@ test "claude tui: a runner taken up is known for a terminal by its command, and 
   let print = warm_signature(station_drivers::RuntimeKind::Claude, row)
   row.set("tui", base_codec::json_int(1))
   debug_assert(warm_signature(station_drivers::RuntimeKind::Claude, row) != print, "another process")
+}
+
+test "claude tui: claude_tui_steerable_runner distinguishes steerable vs legacy TUI runners and written_look skips TUI" (w : World) {
+  station_sys::set_world(w)
+  debug_assert(claude_tui_steerable_env(["IS_DEMO=1", "STILLFAIL_TUI_STEER=1"]), "STILLFAIL_TUI_STEER=1 marks steerable TUI runner")
+  debug_assert(!claude_tui_steerable_env(["IS_DEMO=1"]), "legacy TUI runner without STILLFAIL_TUI_STEER is not steerable")
+
+  let runners = scratch("claude-tui-steerable-runners")
+  let me = host_shim::pid()
+  debug_assert(
+    station_sys::write_file_atomic(
+      runners + "/claude-old.json",
+      ("{\"runner\":2,\"pid\":" + me.to_string() + ",\"args\":[\"claude-tui\",\"/opt/station\",\"claude\"]}").to_bytes(),
+    ),
+    "old runner record",
+  )
+  debug_assert(claude_tui_runner(runners, "claude-old") && !claude_tui_steerable_runner(runners, "claude-old"), "legacy TUI runner process without STILLFAIL_TUI_STEER is not steerable")
+
+  let (dir, engine, db) = ctm_setup(w, "written-look", 0L)
+  let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+  let owner = ctm_owner(dir, launches)
+  let p = PendingInput::{ deliveries: [InputMark::{ letter: false, thread: base_codec::json_int(1), n: base_codec::json_int(2) }], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "", deferred_marks: [] }
+  let uid_tui = written_id_for(db, "tui", "t-tui-1", p, 100L)
+  debug_assert(uid_tui != "", "written_id_for records steer id for TUI")
+  debug_assert(written_look(w, db, owner, "tui", "t-tui-1").is_none(), "written_look returns None for tui=1")
+
+  debug_assert(db.exec("UPDATE sessions SET runtime_session_id='22222222-2222-4222-8222-222222222222' WHERE key='print'").is_ok(), "print sid")
+  let uid_print = written_id_for(db, "print", "t-print-1", p, 100L)
+  debug_assert(uid_print != "", "written_id_for records steer id for print")
+  debug_assert(written_look(w, db, owner, "print", "t-print-1").is_some(), "written_look still looks up print sessions")
+
+  // Restart recovery for a cut-off TUI turn: written_ids_left + written_steers_left undelivers the
+  // unread steer for redelivery and cleans up written_ids without leaving orphan rows.
+  r2_seed_turn(db, "tui", "t-tui-1", "cc", "message", 1L)
+  debug_assert(db.exec("UPDATE turns SET ended_at=150, detail='other: cut off by restart' WHERE id='t-tui-1'").is_ok(), "cut off turn")
+  debug_assert(db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,2,'message','2.1','person','lin@example.com','retry me',2);INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(1,2,'tui',120)").is_ok(), "delivered steer")
+  debug_assert(written_steers_keep(db, "tui", "t-tui-1", p).is_ok(), "keep written_steer")
+  // Simulate `written_steers_keep` having recorded the unread steer before restart marked delivered_at.
+  debug_assert(db.exec("INSERT OR REPLACE INTO written_steers(session,turn,kind,thread,n) VALUES('tui','t-tui-1',0,1,2)").is_ok(), "seed written_steer")
+  let next_owner = ctm_owner(dir, launches)
+  written_ids_left(w, db, next_owner, Map::new(), fn(why : String) -> Unit { panic(why) })
+  written_steers_left(db, next_owner, fn(why : String) -> Unit { panic(why) })
+  let deliv_after = ma_row(db, "SELECT delivered_at FROM deliveries WHERE session='tui' AND thread=1 AND n=2")
+  debug_assert(deliv_after.get("delivered_at") is Some(base_codec::Json::Null), "unread TUI steer returned for redelivery")
+  let ws_left = ma_row(db, "SELECT COUNT(*) AS n FROM written_steers WHERE session='tui'")
+  debug_assert(int_column(ws_left, "n") == 0L, "written_steers cleared when TUI process is gone")
+  let wid_left = ma_row(db, "SELECT COUNT(*) AS n FROM written_ids WHERE session='tui'")
+  debug_assert(int_column(wid_left, "n") == 0L, "written_ids cleaned up with no orphan rows")
+  launches.close()
+  engine.close()
 }
 
 test "claude tui: a retry on a token about to run out says why as a failed turn does, once" (w : World) {

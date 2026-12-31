@@ -9,13 +9,14 @@
 // A macOS one runs L4ES's own macOS image, which no workspace can add (its golden disk is the operator's), and starts
 // the station from its boot command (`macosBootCommand`).
 import * as oauth from "oauth4webapi";
-import { readText, reply } from "./auth";
+import { clock, readText, reply } from "./auth";
 import { L4ES_IMAGE_MANIFEST } from "./install.ts";
 import { serveRelease, upstreamRelease } from "./releases.ts";
 import type { Directory } from "./directory";
-import type { L4esAccess, ManagedSize, ManagedSystem, Unstarted } from "./directory/l4es";
-import { MANAGED_SIZES, MANAGED_SYSTEMS } from "./directory/l4es";
-import { DirectoryError } from "./directory/types";
+import type { L4esAccess, ManagedPool, ManagedSize, ManagedSleepMode, ManagedSystem, Unstarted } from "./directory/l4es";
+import { MANAGED_POOLS, MANAGED_SIZES, MANAGED_SLEEP_MODES, MANAGED_SYSTEMS, parsePlatformL4es } from "./directory/l4es";
+export { parsePlatformL4es };
+import { DirectoryError, sockets } from "./directory/types";
 import { cloudEnterprise } from "./enterprise";
 import type { Env } from "./env";
 import { validKeyHex } from "./grants";
@@ -350,7 +351,7 @@ async function stationImage(env: Env): Promise<StationImage | null> {
  * The workspace's L4ES has the station image as now published: kept when it has this one, replaced when it has an
  * older one (a soft delete there: sandboxes on it keep it), added when it has none; a Response when it cannot be.
  */
-async function ensureStationImage(access: L4esAccess, image: StationImage): Promise<Response | null> {
+async function ensureStationImage(access: L4esAccess, image: StationImage, isPlatform = false): Promise<Response | null> {
   const at = `/api/workspaces/${access.org_id}/images`;
   const listed = await l4esCall(access, "GET", at);
   if (listed.status === 401 || listed.status === 403) return unreachable();
@@ -373,7 +374,12 @@ async function ensureStationImage(access: L4esAccess, image: StationImage): Prom
     const again = await l4esCall(access, "GET", at);
     if (again.status === 200 && Array.isArray(again.data.images) && again.data.images.some((i) => isImage(i) && i.name === STATION_IMAGE && i.sha256 === image.sha256)) return null;
   }
-  if (added.status !== 200 && added.status !== 201) return reply({ error: "l4es_refused", ...(typeof added.data.error === "string" ? { message: added.data.error.slice(0, 512) } : {}) }, 502);
+  if (added.status !== 200 && added.status !== 201) {
+    const safeMsg = !isPlatform && typeof added.data.error === "string" && !(access.token && added.data.error.includes(access.token))
+      ? added.data.error.slice(0, 512)
+      : undefined;
+    return reply({ error: "l4es_refused", ...(safeMsg !== undefined ? { message: safeMsg } : {}) }, 502);
+  }
   return null;
 }
 
@@ -384,17 +390,35 @@ async function ensureStationImage(access: L4esAccess, image: StationImage): Prom
  * a volume of its own, named as its sandbox: a Linux one at `/var/lib/stillfail`, a macOS one under `/workspace`.
  */
 export async function createServerlessStation(dir: DurableObjectStub<Directory>, sub: string, workspace: string, input: Record<string, unknown>, env: Env): Promise<Response | object> {
-  const size = input.size === undefined ? "standard" : input.size;
+  const rawSize = input.size;
   const system = input.system === undefined ? "linux" : input.system;
-  if (!MANAGED_SIZES.includes(size as ManagedSize) || !MANAGED_SYSTEMS.includes(system as ManagedSystem)) return reply({ error: "invalid_request" }, 400);
+  const rawPool = input.pool;
+  const sleepMode = input.sleep_mode === undefined ? "auto" : input.sleep_mode;
+  if (
+    (rawSize !== undefined && !MANAGED_SIZES.includes(rawSize as ManagedSize))
+    || !MANAGED_SYSTEMS.includes(system as ManagedSystem)
+    || (rawPool !== undefined && !MANAGED_POOLS.includes(rawPool as ManagedPool))
+    || !MANAGED_SLEEP_MODES.includes(sleepMode as ManagedSleepMode)
+  ) return reply({ error: "invalid_request" }, 400);
+  const size = rawSize as ManagedSize | undefined;
+  const pool = rawPool as ManagedPool | undefined;
   const macos = system === "macos";
   const image = macos ? null : await stationImage(env);
   if (!macos && !image) return reply({ error: "station_image_unavailable" }, 503);
-  const made = await dir.createManaged(sub, workspace, size as ManagedSize, system as ManagedSystem);
+  const made = await dir.createManaged(sub, workspace, size, system as ManagedSystem, {
+    ...(pool !== undefined ? { pool } : {}),
+    sleep_mode: sleepMode as ManagedSleepMode,
+  });
+  const isPlatform = made.pool === "platform";
+  const access = isPlatform ? parsePlatformL4es(env) : made.l4es;
+  if (!access) {
+    await dir.managedFailed(workspace, made.managed.id, false);
+    return reply({ error: isPlatform ? "l4es_platform_not_configured" : "l4es_not_connected" }, isPlatform ? 503 : 409);
+  }
   const name = sandboxName(made.managed.id);
   let refused: Response | null = null;
   try {
-    if (image) refused = await ensureStationImage(made.l4es, image);
+    if (image) refused = await ensureStationImage(access, image, isPlatform);
   } catch {
     refused = unavailable();
   }
@@ -405,7 +429,7 @@ export async function createServerlessStation(dir: DurableObjectStub<Directory>,
   }
   let answer: Response;
   try {
-    const { status, data } = await l4esCall(made.l4es, "POST", `/api/workspaces/${made.l4es.org_id}/sandboxes`, {
+    const { status, data } = await l4esCall(access, "POST", `/api/workspaces/${access.org_id}/sandboxes`, {
       name,
       volume: name,
       ...(macos ? { image: MACOS_IMAGE } : {
@@ -413,27 +437,42 @@ export async function createServerlessStation(dir: DurableObjectStub<Directory>,
         // (where the station keeps its home, data and identity, station/l4es: said here, L4ES's default is its own)
         volume_mount: "/var/lib/stillfail",
       }),
-      ...(size === "large" ? { size } : {}),
+      ...(made.managed.size === "large" ? { size: "large" } : {}),
       semi_persistent: true,
       keep: true,
       start: true,
       // (the installer the station runs is this cloud's: a monoid workspace's station installs monoid)
       env: {
         STILLFAIL_ORIGIN: env.PUBLIC_ORIGIN,
+        ...(isPlatform ? { STILLFAIL_SLEEP_MODE: sleepMode as ManagedSleepMode, STILLFAIL_CLOUD_STATION: "1" } : {}),
         ...(macos ? { SBX_XNU_BOOT_COMMAND: macosBootCommand(), SBX_XNU_BOOT_POWEROFF: "1" } : {}),
       },
       secrets: { STILLFAIL_ENROLL_TOKEN: made.token },
       required_secrets: [],
-      metadata: { monoid_workspace: workspace },
+      metadata: {
+        monoid_workspace: workspace,
+        ...(isPlatform ? { monoid_pool: "platform" } : {}),
+      },
     });
     if ((status === 200 || status === 201) && positiveId(data.id)) {
-      await dir.managedMade(workspace, made.managed.id, data.id);
+      const saved = await dir.managedMade(workspace, made.managed.id, data.id);
+      if (isPlatform && !saved) {
+        const waitMs = Number(env.L4ES_VOLUME_WAIT_MS ?? VOLUME_WAIT_MS);
+        const cleaned = await removeAtL4es(access, made.managed.id, Number.isFinite(waitMs) ? waitMs : VOLUME_WAIT_MS);
+        if (cleaned === null) await dir.platformCleanupDone(made.managed.id);
+        else console.warn(`platform station create cancelled mid-flight; queued for cleanup retry: ${made.managed.id}`);
+        return reply({ error: "managed_not_found" }, 404);
+      }
       return { managed: made.managed };
     }
     // (refused outright, nothing made: the record goes as if never begun)
     if (status >= 400 && status < 500) {
       await dir.managedFailed(workspace, made.managed.id, false);
-      return status === 401 || status === 403 ? unreachable() : reply({ error: "l4es_refused", ...(typeof data.error === "string" ? { message: data.error.slice(0, 512) } : {}) }, 502);
+      if (status === 401 || status === 403) return unreachable();
+      const safeMsg = !isPlatform && typeof data.error === "string" && !(access.token && data.error.includes(access.token))
+        ? data.error.slice(0, 512)
+        : undefined;
+      return reply({ error: "l4es_refused", ...(safeMsg !== undefined ? { message: safeMsg } : {}) }, 502);
     }
     answer = reply({ error: "l4es_refused" }, 502);
   } catch {
@@ -482,7 +521,9 @@ async function removeAtL4es(l4es: L4esAccess, id: string, waitMs: number): Promi
       }
       if (status === 409 && waits.length) {
         // (L4ES names the active sandbox still on the volume: the one being deleted, or another started on it since)
-        console.warn(`serverless station volume still busy at L4ES: ${String(data.error ?? "").slice(0, 200)}`);
+        const rawErr = String(data.error ?? "");
+        const safeErr = l4es.token && rawErr.includes(l4es.token) ? rawErr.replaceAll(l4es.token, "[redacted]") : rawErr;
+        console.warn(`serverless station volume still busy at L4ES: ${safeErr.slice(0, 200)}`);
         return unavailable();
       }
       if (status < 200 || status > 299) return reply({ error: "l4es_refused" }, 502);
@@ -499,11 +540,13 @@ const VOLUME_WAIT_MS = 20_000;
  * `DELETE /v1/workspaces/:id/serverless-stations/:managed[?force=1]`: its sandbox and volume deleted at L4ES, then the
  * station out of the workspace and the record dropped; with `force`, the record alone (`l4es_unreachable`).
  */
-export async function deleteServerlessStation(dir: DurableObjectStub<Directory>, sub: string, workspace: string, id: string, force: boolean, env: Pick<Env, "L4ES_VOLUME_WAIT_MS">): Promise<Response | object> {
+export async function deleteServerlessStation(dir: DurableObjectStub<Directory>, sub: string, workspace: string, id: string, force: boolean, env: Pick<Env, "L4ES_VOLUME_WAIT_MS" | "L4ES_PLATFORM_JSON">): Promise<Response | object> {
   // (`force`: L4ES cannot be reached for it, and its manager said to remove what Monoid keeps of it alone, its sandbox
   // and volume theirs to delete at L4ES)
-  if (force) return dir.managedDeleted(sub, workspace, id);
-  const { l4es } = await dir.managedDeleting(sub, workspace, id);
+  if (force) return dir.managedDeleted(sub, workspace, id, true);
+  const deleting = await dir.managedDeleting(sub, workspace, id);
+  const l4es = deleting.pool === "platform" ? parsePlatformL4es(env) : deleting.l4es;
+  if (!l4es) return reply({ error: deleting.pool === "platform" ? "l4es_platform_not_configured" : "l4es_unreachable" }, deleting.pool === "platform" ? 503 : 409);
   const waitMs = Number(env.L4ES_VOLUME_WAIT_MS ?? VOLUME_WAIT_MS);
   return (await removeAtL4es(l4es, id, Number.isFinite(waitMs) ? waitMs : VOLUME_WAIT_MS)) ?? dir.managedDeleted(sub, workspace, id);
 }
@@ -515,6 +558,8 @@ function positiveId(value: unknown): value is number {
 const SANDBOX_RESPONSE_BYTES = 256 * 1024;
 /** The sandbox read's own deadline: with `/v1/wake`'s 10 s it stays within Hub's 15 s for a wake's answer. */
 const SANDBOX_READ_MS = 3_000;
+/** A last attempt's stop comes after both and has the rest of Hub's 15 s. It is asked by then, whether or not Hub still hears the answer. */
+const SANDBOX_STOP_MS = 2_000;
 const WHY_BYTES = 1024;
 
 /** A managed station's sandbox as L4ES keeps it: its answer's status and body, null when L4ES did not answer. */
@@ -562,13 +607,14 @@ function sandboxWhy(got: Awaited<ReturnType<typeof readSandbox>>, token: string,
 }
 
 /**
- * The sandbox of a station that can never join, stopped: it is made with `keep`, so L4ES would run it (and count its
- * use) until its manager deletes it. Its disk and volume stay. Asked once, without `force`: L4ES refuses while someone
- * is connected to it. Not stopped, it is said in the log, and the manager's delete ends it.
+ * A sandbox that runs no station, stopped: it is made with `keep`, so L4ES would run it (and count its use) until its
+ * manager deletes it. Its disk and volume stay. Asked once, without `force`: L4ES refuses while someone is connected to
+ * it. Not stopped, it is said in the log with `whose` it is. A station that can never join is then ended by its
+ * manager's delete; one that did not connect is asked again at the end of the next wake.
  */
-async function stopSandbox(l4es: L4esAccess, managed: string): Promise<void> {
-  const answer = await l4esCall(l4es, "POST", `/api/workspaces/${l4es.org_id}/sandboxes/${encodeURIComponent(sandboxName(managed))}/stop`).catch(() => null);
-  if (!answer || answer.status < 200 || answer.status > 299) console.warn(`serverless station not joined, its sandbox not stopped: L4ES answered ${answer?.status ?? "nothing"}`);
+async function stopSandbox(l4es: L4esAccess, managed: string, whose = "serverless station not joined", timeoutMs?: number): Promise<void> {
+  const answer = await l4esCall(l4es, "POST", `/api/workspaces/${l4es.org_id}/sandboxes/${encodeURIComponent(sandboxName(managed))}/stop`, undefined, timeoutMs ? { timeoutMs } : {}).catch(() => null);
+  if (!answer || answer.status < 200 || answer.status > 299) console.warn(`${whose}, its sandbox not stopped: L4ES answered ${answer?.status ?? "nothing"}`);
 }
 
 /** The stations still starting that one minute of the cron reads at L4ES. */
@@ -585,7 +631,10 @@ const ENDED = new Set(["stopped", "failed", "lost", "deleted"]);
  */
 export async function settleStarting(env: Env): Promise<void> {
   const dir = env.DIRECTORY.getByName("primary");
-  for (const { workspace, managed, made, late, l4es } of await dir.managedStarting(STARTING_READS)) {
+  const platform = parsePlatformL4es(env);
+  for (const row of await dir.managedStarting(STARTING_READS)) {
+    const { workspace, managed, made, late, pool } = row;
+    const l4es = pool === "platform" ? platform : row.l4es;
     const got = l4es && (await readSandbox(l4es, managed));
     let code: Unstarted | null = got?.status === 200 && ENDED.has(String(got.data.state)) ? "ended" : null;
     // (a 404 is also what a workspace the token's member is no longer in answers: `removeAtL4es`)
@@ -597,15 +646,120 @@ export async function settleStarting(env: Env): Promise<void> {
     const failed = await dir.managedUnstarted(workspace, managed, code, l4es && sandboxWhy(got, l4es.token));
     if (failed && code === "late" && l4es && got?.status !== 404) await stopSandbox(l4es, managed);
   }
+  if (platform) {
+    const waitMs = Number(env.L4ES_VOLUME_WAIT_MS ?? VOLUME_WAIT_MS);
+    const boundedWait = Number.isFinite(waitMs) ? waitMs : VOLUME_WAIT_MS;
+    for (const id of await dir.platformCleanupDue(STARTING_READS)) {
+      if ((await removeAtL4es(platform, id, boundedWait)) === null) await dir.platformCleanupDone(id);
+      else await dir.platformCleanupRetry(id);
+    }
+  }
 }
 
 const refuse = (status: number, code: string, error: string) => reply({ status: "failed", code, error }, status);
 const unauthorized = () => refuse(401, "unauthorized", "Hub wake credential is invalid");
 const upstreamError = () => reply({ status: "retry", code: "upstream_error", retry_after_ms: 10_000 }, 502);
 
+/** Hub's wake deadline. A station that works writes to its volume, and L4ES saves what is written every 1 to 5 minutes. */
+const UNSAVED_MS = 20 * 60_000;
+
+/**
+ * Whether a station whose sandbox runs, and which Hub does not reach, hangs: it holds no connection to this cloud
+ * either, and nothing it wrote was saved for as long as the wake took. One cut off from both that still works saves,
+ * and an agent's turn in it goes on. What cannot be read is no sign that it hangs, nor is a run of the sandbox that
+ * never saved: it may have just begun, or its volume may be written too fast for a save to finish.
+ */
+async function stationHangs(env: Env, l4es: L4esAccess, managed: string, station: string): Promise<boolean> {
+  try {
+    const connected = sockets.where(env) === "primary"
+      ? await env.DIRECTORY.getByName("primary").isStationOnline(station)
+      : await env.STATIONS.getByName(station).isOnline();
+    if (connected) return false;
+    const volume = await l4esCall(l4es, "GET", `/api/workspaces/${l4es.org_id}/volumes/${encodeURIComponent(sandboxName(managed))}`, undefined, { timeoutMs: SANDBOX_READ_MS });
+    // (not `last_sync_at`: a lease renewal with nothing to save moves it too, also in a sandbox that hangs)
+    const last = volume.status === 200 ? (volume.data.latest_checkpoint as { created_at?: unknown; epoch?: unknown } | null | undefined) : null;
+    // (each run of the sandbox takes its volume under a new epoch)
+    if (typeof last?.created_at !== "string" || !positiveId(last.epoch) || last.epoch !== volume.data.current_epoch) return false;
+    return clock.now() - Date.parse(last.created_at) > UNSAVED_MS;
+  } catch {
+    return false;
+  }
+}
+
+async function wakeAtL4es(
+  env: Env,
+  dir: DurableObjectStub<Directory>,
+  workspace: string,
+  station: string | null,
+  managed: string,
+  access: L4esAccess,
+  initialSandboxId: number | null,
+  last = false,
+  target = "",
+): Promise<Response> {
+  try {
+    // The station can enroll before the create reply arrives, or that reply can be lost.
+    let sandbox_id = initialSandboxId;
+    const recovering = sandbox_id === null;
+    if (sandbox_id === null) {
+      if (!station) return refuse(409, "station_starting", "station is still starting");
+      const got = await readSandbox(access, managed);
+      if (got?.status !== 200 || got.data.name !== sandboxName(managed) || !positiveId(got.data.id)) return upstreamError();
+      const metadata = got.data.metadata;
+      if (!metadata || typeof metadata !== "object" || !("monoid_workspace" in metadata) || metadata.monoid_workspace !== workspace) return upstreamError();
+      const saved = await dir.recoverSandbox(workspace, managed, station, got.data.id);
+      if (saved === null) return refuse(404, "station_not_managed", "station is not a serverless station of this workspace");
+      sandbox_id = saved;
+    }
+    const { status, data } = await l4esCall(access, "POST", "/v1/wake", { sandbox_id, wait_ms: 5000 });
+    const state = data.status;
+    const safeWord = (value: unknown): value is string =>
+      typeof value === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(value) && !value.includes(access.token);
+    if (status < 200 || status === 204 || status === 205 || status > 599 || !safeWord(state)) return upstreamError();
+    if (last && !recovering && (state === "running" || state === "waking" || state === "pending")) {
+      const [read, hangs] = await Promise.all([readSandbox(access, managed), state === "running" && station !== null && stationHangs(env, access, managed, station)]);
+      const why = sandboxWhy(read, access.token, target);
+      // A wake does nothing to a sandbox that runs, so one whose system or volume hangs would stay so until someone
+      // stopped it by hand. Stopped here at the end of a whole wake (Hub's last attempt is its first past the wake's
+      // deadline), after the read that says why, the next wake starts it anew.
+      if (hangs) await stopSandbox(access, managed, "serverless station not connecting", SANDBOX_STOP_MS);
+      if (why) return refuse(409, state === "running" ? "station_not_connecting" : "wake_timeout", why);
+    }
+    return reply({
+      status: state,
+      ...(safeWord(data.code) ? { code: data.code } : {}),
+      ...(typeof data.error === "string" && data.error.length <= 1024 && !data.error.includes(access.token) ? { error: data.error } : {}),
+      ...(positiveId(data.retry_after_ms) ? { retry_after_ms: data.retry_after_ms } : {}),
+    }, status);
+  } catch {
+    return upstreamError();
+  }
+}
+
+/**
+ * `POST /v1/workspaces/:ws/serverless-stations/:target/wake`: direct Hub-free wake for any workspace member, matching
+ * either `managed_stations.id` or an enrolled 64-hex `managed_stations.station`.
+ */
+export async function wakeServerlessStation(
+  dir: DurableObjectStub<Directory>,
+  sub: string,
+  workspace: string,
+  target: string,
+  env: Env,
+): Promise<Response> {
+  const found = await dir.wakeManagedTarget(sub, workspace, target);
+  if ("retry_after_ms" in found) {
+    return reply({ status: "retry", code: "waking", retry_after_ms: found.retry_after_ms }, 202);
+  }
+  const access = found.pool === "platform" ? parsePlatformL4es(env) : found.l4es;
+  if (!access) {
+    return refuse(found.pool === "platform" ? 503 : 409, found.pool === "platform" ? "l4es_platform_not_configured" : "l4es_unreachable", "L4ES compute is unavailable");
+  }
+  return wakeAtL4es(env, dir, workspace, found.station, found.managed, access, found.sandbox_id);
+}
 /**
  * `POST /v1/hub/wake` from a Hub pod: the station's managed record names its sandbox (what the station advertises
- * is not asked), woken at L4ES with the workspace's token.
+ * is not asked), woken at L4ES with the workspace's token. Platform cloud stations never connect to Hub and are rejected.
  */
 export async function receiveHubWake(request: Request, env: Env): Promise<Response> {
   const token = hubBearerToken(request);
@@ -645,35 +799,10 @@ export async function receiveHubWake(request: Request, env: Env): Promise<Respon
     if (found.error === "l4es_unreachable") return refuse(409, found.error, "the workspace's L4ES token no longer unseals: connect L4ES again");
     return refuse(404, "station_not_managed", "station is not a serverless station of this workspace");
   }
-  try {
-    // The station can enroll before the create reply arrives, or that reply can be lost.
-    let sandbox_id = found.sandbox_id;
-    const recovering = sandbox_id === null;
-    if (sandbox_id === null) {
-      const got = await readSandbox(found, found.managed);
-      if (got?.status !== 200 || got.data.name !== sandboxName(found.managed) || !positiveId(got.data.id)) return upstreamError();
-      const metadata = got.data.metadata;
-      if (!metadata || typeof metadata !== "object" || !("monoid_workspace" in metadata) || metadata.monoid_workspace !== workspace) return upstreamError();
-      const saved = await dir.recoverSandbox(workspace, found.managed, station, got.data.id);
-      if (saved === null) return refuse(404, "station_not_managed", "station is not a serverless station of this workspace");
-      sandbox_id = saved;
-    }
-    const { status, data } = await l4esCall(found, "POST", "/v1/wake", { sandbox_id, wait_ms: 5000 });
-    const state = data.status;
-    const safeWord = (value: unknown): value is string =>
-      typeof value === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(value) && !value.includes(found.token);
-    if (status < 200 || status === 204 || status === 205 || status > 599 || !safeWord(state)) return upstreamError();
-    if (last && !recovering && (state === "running" || state === "waking" || state === "pending")) {
-      const why = sandboxWhy(await readSandbox(found, found.managed), found.token, target);
-      if (why) return refuse(409, state === "running" ? "station_not_connecting" : "wake_timeout", why);
-    }
-    return reply({
-      status: state,
-      ...(safeWord(data.code) ? { code: data.code } : {}),
-      ...(typeof data.error === "string" && data.error.length <= 1024 && !data.error.includes(found.token) ? { error: data.error } : {}),
-      ...(positiveId(data.retry_after_ms) ? { retry_after_ms: data.retry_after_ms } : {}),
-    }, status);
-  } catch {
-    return upstreamError();
+  if ("retry_after_ms" in found) {
+    return reply({ status: "retry", code: "waking", retry_after_ms: found.retry_after_ms }, 202);
   }
+  const access = found.pool === "platform" ? parsePlatformL4es(env) : found;
+  if (!access) return refuse(404, "station_not_managed", "station is not a serverless station of this workspace");
+  return wakeAtL4es(env, dir, workspace, station, found.managed, access, found.sandbox_id, last, target);
 }

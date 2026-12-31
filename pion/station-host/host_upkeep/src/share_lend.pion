@@ -451,6 +451,28 @@ fn Sharing::try_kept_lend(
   }
 }
 
+fn Sharing::pool_other_ws_ok(self : Sharing, host : String, share : String, ws : String, serves : Array[String]) -> Bool {
+  if ws == "" { return false }
+  match self.state.borrowed.get(share) {
+    Some(h) => {
+      let had = base_codec::json_obj(h)
+      if jtrue(had, "pool") && jstr(had, "host") == host && jstr(had, "hostWorkspace") != "" {
+        for a in self.pool_trusted(had) {
+          if a != ws && station_common::str_array_contains(serves, a) { return true }
+        }
+      }
+    }
+    None => ()
+  }
+  let home = self.rosters.home
+  for h in pool_array(self.pool, "hosts") {
+    if jstr(h, "station") != host { continue }
+    let cws = if jstr(h, "consumerWorkspace") != "" { jstr(h, "consumerWorkspace") } else { home }
+    if cws != "" && cws != ws && station_common::str_array_contains(serves, cws) { return true }
+  }
+  false
+}
+
 // Asks the host of borrowed profile `id` for its login, for a process starting here, in a workspace both are in.
 fn Sharing::borrow_lend(
   self : Sharing,
@@ -468,7 +490,7 @@ fn Sharing::borrow_lend(
   let serves = json_strings(jget(jget(p,"share"),"workspaces"))
   let ws_ok = ws == "" || station_common::str_array_contains(serves, ws)
   if self.is_pool_borrowed(share) {
-    if !ws_ok { to.tell(Err(self.not_lent_for(w,id))); return }
+    if !ws_ok { to.tell(Err(if self.pool_other_ws_ok(host, share, ws, serves) { self.not_lent(w) } else { self.not_lent_for(w,id) })); return }
     match self.pool_link_of(host, id=share, as_ws=ws) {
       Some((host_ws, pick_as)) => {
         let fields : Array[(String,base_codec::Json)] = [("method",base_codec::json_str("share.lend")),("id",base_codec::json_str(share)),
@@ -490,7 +512,7 @@ fn Sharing::borrow_lend(
             return
           }
         }
-        to.tell(Err(self.not_lent_for(w,id)))
+        to.tell(Err(if self.pool_other_ws_ok(host, share, ws, serves) { self.not_lent(w) } else { self.not_lent_for(w,id) }))
         return
       }
     }
@@ -509,7 +531,8 @@ fn Sharing::borrow_lend(
         return
       }
     }
-    to.tell(Err(self.not_lent_for(w,id)))
+    let other_ok = (!ws_ok && !self.rosters.known && serves.length() > 0) || (ws != "" && self.rosters.known && lend_workspace("",self.rosters,serves,theirs) != "")
+    to.tell(Err(if other_ok { self.not_lent(w) } else { self.not_lent_for(w,id) }))
     return
   }
   let fields : Array[(String,base_codec::Json)] = [("method",base_codec::json_str("share.lend")),("id",base_codec::json_str(share)),
@@ -539,7 +562,11 @@ fn lend_workspace(ws : String, rosters : Rosters, serves : Array[String], theirs
   ""
 }
 
-fn Sharing::lent_here(self : Sharing, w : Option[World], id : String, host : String, share : String, gen : Int, rejected : Bool, to : host_mesh::Reply, result : Result[host_mesh::PeerAnswer,String], unreached : Bool, suppress_mark~ : Bool = false) -> Unit {
+fn is_ws_local_or_transient_lend_refusal(e : String) -> Bool {
+  e == NOT_THERE || e == "the station is busy; try again shortly" || e == AUTO_UNKNOWN || e == STATIONS_UNKNOWN || e == "the login is being moved to another pool machine"
+}
+
+fn Sharing::lent_here(self : Sharing, w : Option[World], id : String, host : String, share : String, gen : Int, rejected : Bool, to : host_mesh::Reply, result : Result[host_mesh::PeerAnswer,String], unreached : Bool, suppress_mark~ : Bool = false, stale_refusal~ : Bool = false) -> Unit {
   // (the copy as it is now: the same host's same share, nothing since that takes a lent login away, or nothing is used
   // of the answer; its host telling of it again, a new version, leaves the lend standing)
   let p = match borrowed_of(w,self.data,id) { Some((p,h,s)) if h == host && s == share && self.lend_stands(share,host,gen) => p; _ => { to.tell(Err(self.not_lent(w))); return } }
@@ -592,13 +619,15 @@ fn Sharing::lent_here(self : Sharing, w : Option[World], id : String, host : Str
             match self.state.save(w,self.data) { Err(err) => sh_log(w,"share: " + err); Ok(_) => () }
           }
           match self.state.borrowed.get(share) { Some(had) => { base_codec::json_obj_set(had,"stale",base_codec::json_bool(true)); self.bump(share) }; None => () }
+          if id != "" { self.emit_borrow_unavailable(id) }
           self.pass(w)
           sh_log(w,"share: its host does not lend it: " + id + ": " + e)
           to.tell(Err(e))
         }
         Refused => {
           sh_log(w,"share: the host did not lend it: " + id + ": " + e)
-          to.tell(Err(if e.contains(HOST_LOGIN_EXPIRED_PREFIX) { e } else if !unreached && not_renewed_there(e) { self.not_renewed_for(w,id) } else if suppress_mark { self.not_lent(w) } else { self.not_lent_for(w,id) }))
+          let local_refusal = !unreached && (is_ws_local_or_transient_lend_refusal(e) || (stale_refusal && e != NOT_SHARED))
+          to.tell(Err(if e.contains(HOST_LOGIN_EXPIRED_PREFIX) { e } else if !unreached && not_renewed_there(e) { self.not_renewed_for(w,id) } else if suppress_mark || local_refusal { self.not_lent(w) } else { self.not_lent_for(w,id) }))
         }
       }
     }

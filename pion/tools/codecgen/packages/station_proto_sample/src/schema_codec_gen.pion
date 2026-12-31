@@ -213,7 +213,7 @@ fn ErrorPayload::_from_json_at(v : base_codec::Json, path : String) -> Result[Er
     None => None
     Some(base_codec::Json::Null) => None
     Some(_raw) =>
-    match Ok(_raw) {
+    match codecgen_rt::as_json(_raw, path + "." + "details") {
       Ok(_x) => Some(_x)
       Err(e) => return Err(e)
     }

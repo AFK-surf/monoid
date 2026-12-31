@@ -236,7 +236,7 @@ fn ws_vault_links_node(b : view::View, core : settings::Core, ws : () -> String,
       sf::link_row_node(g, fn() { sf::t("web-pages.vault.sharedItems") }, fn() { (core.push)(.WsVaultItems) }, loc="src/sfpages/ws_vault.pion@stillfail")
     }
     let grants = vault_grants_of(core, ws)
-    sf::link_row_node(g, fn() { sf::t("web-pages.vault.grants.title") }, fn() { (core.push)(.VaultGrants) }, value=fn() { settings::text(grants(), "countText") }, loc="src/sfpages/ws_vault.pion@stillfail")
+    sf::link_row_node(g, fn() { sf::t("web-pages.vault.grants.title") }, fn() { (core.push)(.VaultGrants) }, value=fn() { match grants() { Some(x) => x.count_text; Option::None => "" } }, loc="src/sfpages/ws_vault.pion@stillfail")
     if !shared {
       sf::link_row_node(g, fn() { sf::t("web-pages.vault.personalInSettings") }, fn() { (core.push)(.Vault) }, note=fn() { sf::t("web-pages.vault.personalInSettingsNote") }, loc="src/sfpages/ws_vault.pion@stillfail")
     }

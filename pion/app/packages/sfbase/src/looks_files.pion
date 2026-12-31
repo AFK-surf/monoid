@@ -96,7 +96,7 @@ pub enum LooksStand {
 
 ///|
 pub fn looks_stand(src : Source, files : Array[String]) -> LooksStand {
-  let going = settings::field(src.topic("fonts", collections::ordered_map_new()).get().value, "share")
+  let view = fonts_view(src.topic("fonts", collections::ordered_map_new()).get().value)
   let mut got = 0.0
   let mut whole = 0.0
   let mut known = true
@@ -110,12 +110,15 @@ pub fn looks_stand(src : Source, files : Array[String]) -> LooksStand {
       }
       _ => {
         coming = true
-        match settings::field(going, file) {
-          f if (match f { Some(codec::Json::Object(_)) => true, _ => false }) => {
-            got += settings::number(f, "got")
-            whole += settings::number(f, "bytes")
+        match view {
+          Some(v) => match v.share_of(file) {
+            Some(s) => {
+              got += s.got.to_double()
+              whole += s.bytes.to_double()
+            }
+            None => known = false
           }
-          _ => known = false
+          None => known = false
         }
       }
     }

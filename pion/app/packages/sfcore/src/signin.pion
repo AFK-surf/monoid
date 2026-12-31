@@ -240,6 +240,7 @@ pub fn frame(accounts : core::Sub) -> Unit {
   }
   login_back()
   oauth_back()
+  org_sso_back()
 }
 
 ///|
@@ -286,6 +287,7 @@ fn accounts_told(list : codec::Json) -> Unit {
   }
   signed_in.v = Some(who)
   if changed {
+    org_sso_cancel()
     // Another tab can sign in after an explicit sign-out. The page still gets only one automatic attempt.
     if ui::platform() == 4 && !subs.is_empty() && !web_auto_used.v { state.web_auto = true }
     (on_accounts_told.v)(subs)
@@ -432,6 +434,19 @@ fn pending_web_auth_back_with(url : String) -> Unit {
   }
   let query = core::query_of(url)
   if query == "" {
+    return
+  }
+  if sso_query_param(query, "sso") == "1" {
+    match sso_mobile_pending.v {
+      Some((turn, org, ws, account, expected_state, done)) if turn == sso_turn.v => {
+        sso_mobile_pending.v = Option::None
+        sso_expected_state.v = ""
+        org_sso_finish_query(org, ws, account, expected_state, query, done)
+      }
+      _ => {
+        hostapi::log("Cold-start SSO callback without matching pending turn: ignored")
+      }
+    }
     return
   }
   // Suppress competing auto sign-in when finishing a cold-start OAuth return.

@@ -1,6 +1,9 @@
 // scripts/test-sleeps.ts: real waits in the tests are counted by file and held to a list that only falls.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { MAIN_SCOPE_SOURCE, META_TRIGGER_SOURCE, PION_UNIT, PION_UNIT_SOURCE, SCOPE, baseCounts, judge, matchesFilter, parseCliArgs, parseDiffBaseMap, sideFiles, waits } from "../scripts/test-sleeps.ts";
 
@@ -17,8 +20,8 @@ test("each way of waiting on the wall is counted, a comment's and a test clock's
 });
 
 test("the tests in scope, and what scripts/side.sh runs left out", () => {
-  for (const f of ["station/test/a.test.ts", "cloud/test/a.test.ts", "test/b.test.ts", "e2e/peer.ts", "pion/station-host/tests/e2e/c.test.ts", "pion/station-host/host_connects/tests/src/d.pion", "client/shell/src/tests.rs"]) assert.ok(SCOPE.test(f), f);
-  for (const f of ["station/assets/a.mjs", "cloud/src/a.ts", "station/side/a.test.ts", "client/shell/src/lib.rs", "pion/station-host/host_main/src/a.pion"]) assert.ok(!SCOPE.test(f), f);
+  for (const f of ["station/test/a.test.ts", "cloud/test/a.test.ts", "test/b.test.ts", "e2e/peer.ts", "pion/station-host/tests/e2e/c.test.ts", "pion/client-core/test/fb241-core-pion-e2e.test.mjs", "pion/station-host/host_connects/tests/src/d.pion", "client/shell/src/tests.rs", "client/shell/src/net.rs"]) assert.ok(SCOPE.test(f), f);
+  for (const f of ["station/assets/a.mjs", "cloud/src/a.ts", "station/side/a.test.ts", "vendor/iroh/src/lib.rs", "pion/station-host/host_main/src/a.pion"]) assert.ok(!SCOPE.test(f), f);
   const side = sideFiles("run e2e/rigs.ts and pion/station-host/tests/steady/*.test.ts", ["e2e/rigs.ts", "e2e/peer.ts", "pion/station-host/tests/steady/load.test.ts", "pion/station-host/tests/e2e/x.test.ts"]);
   assert.deepEqual([...side].sort(), ["e2e/rigs.ts", "pion/station-host/tests/steady/load.test.ts"]);
 });
@@ -122,6 +125,29 @@ test("parseDiffBaseMap follows renames (R) to their old path and keeps copies (C
   const plusOne = judge(new Map([["pion/x/tests/moved.rs", 2]]), { "pion/x/tests/moved.rs": 2 }, base);
   assert.deepEqual(plusOne.off, []);
   assert.deepEqual(plusOne.raised, [{ file: "pion/x/tests/moved.rs", now: 2, was: 1 }]);
+
+  // Bidirectional same-extension Rust rename classifies old text by oldPath, while keying results by newPath.
+  const mixedSrc = "fn prod() { std::thread::sleep(d); }\n#[cfg(test)] mod t { fn a() { tokio::time::sleep(d).await; } }";
+  // tests.rs (whole-file: 2) -> mixed.rs (cfg(test)-only: 1)
+  const t2mMap = parseDiffBaseMap("R099\0client/shell/src/tests.rs\0client/shell/src/mixed.rs\0");
+  const t2mBase = baseCounts(
+    [...t2mMap.keys()],
+    () => mixedSrc,
+    (f) => t2mMap.get(f) ?? f,
+  );
+  assert.deepEqual(t2mBase, new Map([["client/shell/src/mixed.rs", 2]]));
+  // mixed.rs (cfg(test)-only: 1) -> tests.rs (whole-file: 2)
+  const m2tMap = parseDiffBaseMap("R099\0client/shell/src/mixed.rs\0client/shell/src/tests.rs\0");
+  const m2tBase = baseCounts(
+    [...m2tMap.keys()],
+    () => mixedSrc,
+    (f) => m2tMap.get(f) ?? f,
+  );
+  assert.deepEqual(m2tBase, new Map([["client/shell/src/tests.rs", 1]]));
+  assert.deepEqual(
+    judge(new Map([["client/shell/src/tests.rs", waits(mixedSrc, "client/shell/src/tests.rs")]]), { "client/shell/src/tests.rs": 2 }, m2tBase).raised,
+    [{ file: "client/shell/src/tests.rs", now: 2, was: 1 }],
+  );
 });
 
 test("pion unit *_test.pion files are in scope and checked inline via check.sh without parser gate", () => {
@@ -237,10 +263,20 @@ test("scripts/check.sh sleeps_main stays aligned with SCOPE including cloud/test
     "test/b.test.ts",
     "e2e/peer.ts",
     "pion/station-host/tests/e2e/c.test.ts",
+    "pion/client-core/test/fb241-core-pion-e2e.test.mjs",
+    "pion/client-core/test/scale/asked.ts",
     "client/shell/src/tests.rs",
+    "client/shell/src/net.rs",
+    "client/shell/src/screen_dgram.rs",
+    "client/iroh-wasm/src/lib.rs",
     "client/shell/tests/iroh_transport_contract.rs",
+    "libs/mesh-transport/src/lib.rs",
     "libs/mesh-transport/tests/backup_timing_matrix.rs",
+    "station/native/mesh/src/lib.rs",
+    "station/native/rescue/src/direct.rs",
     "station/native/rescue/tests/direct_dial_security.rs",
+    "station/native/screen/src/encode.rs",
+    "station/native/screen-linux/src/x11.rs",
   ]) {
     assert.ok(SCOPE.test(f), `SCOPE matches ${f}`);
     assert.ok(sleepsMain.test(f), `sleeps_main matches ${f}`);
@@ -257,9 +293,9 @@ test("scripts/check.sh sleeps_main stays aligned with SCOPE including cloud/test
   for (const f of [
     "station/assets/a.mjs",
     "cloud/src/a.ts",
-    "client/shell/src/lib.rs",
-    "libs/mesh-transport/src/lib.rs",
-    "station/native/rescue/src/lib.rs",
+    "vendor/netwatch/src/lib.rs",
+    "vendor/iroh/src/endpoint.rs",
+    "pion/station-host/host_main/src/a.pion",
   ]) {
     assert.ok(!SCOPE.test(f), `SCOPE excludes ${f}`);
     assert.ok(!sleepsMain.test(f), `sleeps_main excludes ${f}`);
@@ -302,4 +338,293 @@ test("scripts/check.sh sleeps_main stays aligned with SCOPE including cloud/test
   const res = judge(after, {}, baseCounts([file], () => ""));
   assert.deepEqual(res.off, [{ file, now: 2, allowed: undefined }]);
   assert.deepEqual(res.raised, [{ file, now: 2, was: 0 }]);
+});
+
+test("non-TS call prefilter keeps line splices, comments, raw idents, and avoids non-calls", () => {
+  assert.equal(waits("sleep\\\n(10);", "pion/app/native/a_test.c"), 1);
+  assert.equal(waits("sleep /* wait */ (10);", "pion/app/native/a_test.c"), 1);
+  assert.equal(waits("sleep // wait\n(10);", "pion/app/native/a_test.pion"), 1);
+  assert.equal(waits("r#sleep(d);", "client/shell/src/tests.rs"), 1);
+  assert.equal(waits("SleepEx (10, 0);", "pion/app/native/a_test.c"), 1);
+  assert.equal(waits("foo_sleep(10); let until_ok = true; // until", "pion/app/native/a_test.pion"), 0);
+  assert.equal(waits("fn a() { let until = 1; assert(until == 1); }", "pion/app/native/a_test.pion"), 0);
+});
+
+test("first-party Rust production files scan only #[cfg(test)] / #[cfg(all(test, ...))] items", () => {
+  const prod = "client/shell/src/net.rs";
+  // Production waits outside #[cfg(test)] are ignored.
+  assert.equal(waits("fn prod() { std::thread::sleep(d); tokio::time::sleep(d).await; }", prod), 0);
+  // Pseudo #[cfg(test)] in comments, strings, or raw strings never triggers scanning.
+  assert.equal(
+    waits(
+      [
+        "// #[cfg(test)]",
+        "/* #[cfg(test)] */",
+        'let a = "#[cfg(test)] mod s { std::thread::sleep(d); }";',
+        'let b = r#"#[cfg(test)] mod r { tokio::time::sleep(d).await; }"#;',
+        "fn after() { std::thread::sleep(d); }",
+      ].join("\n"),
+      prod,
+    ),
+    0,
+  );
+  // Non-test-only cfg predicates are ignored.
+  assert.equal(
+    waits(
+      [
+        "#[cfg(not(test))] fn a() { std::thread::sleep(d); }",
+        "#[cfg(any(test, unix))] fn b() { std::thread::sleep(d); }",
+        "#[cfg(all(not(test), unix))] fn c() { std::thread::sleep(d); }",
+        "#[cfg_attr(test, allow(dead_code))] fn d() { std::thread::sleep(d); }",
+      ].join("\n"),
+      prod,
+    ),
+    0,
+  );
+  // Real #[cfg(test)] items tested individually so false positives and false negatives cannot cancel.
+  assert.equal(waits("fn prod_before() { std::thread::sleep(d); }", prod), 0);
+  assert.equal(
+    waits(
+      [
+        "#[cfg(test)]",
+        "mod tests {",
+        "    fn sleep() {}",
+        "    fn one() {",
+        "        std::thread::sleep(d);",
+        "        tokio::time::sleep(d).await; // test-clock: paused",
+        "    }",
+        "}",
+      ].join("\n"),
+      prod,
+    ),
+    1,
+  );
+  assert.equal(waits("#[cfg(test)]\n#[allow(dead_code)]\nmod t { fn two() { tokio::time::sleep(d); } }", prod), 1);
+  assert.equal(
+    waits(
+      [
+        "#[cfg(all(test, unix))]",
+        "async fn foo<T>(x: T)",
+        "where",
+        "    T: Send,",
+        "    T: Sync,",
+        "{",
+        "    tokio::time::sleep(d).await;",
+        "}",
+        "fn prod_after() { tokio::time::sleep(d).await; }",
+      ].join("\n"),
+      prod,
+    ),
+    1,
+  );
+  assert.equal(waits("#[cfg(all(unix, test))] const SLEEP_ITEM: u32 = 1;\nfn prod() { std::thread::sleep(d); }", prod), 0);
+  // Macro invocation blocks end at their matching `}` without swallowing following production functions.
+  assert.equal(
+    waits(
+      [
+        "#[cfg(test)]",
+        "thread_local! { static X: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }",
+        "fn prod() { std::thread::sleep(d); }",
+      ].join("\n"),
+      prod,
+    ),
+    0,
+  );
+  assert.equal(
+    waits(
+      [
+        "#[cfg(test)]",
+        "thread_local! { static X: () = { std::thread::sleep(d); }; }",
+        "fn prod() { std::thread::sleep(d); }",
+      ].join("\n"),
+      prod,
+    ),
+    1,
+  );
+  assert.equal(
+    waits(
+      [
+        "#[cfg(test)]",
+        "foo::bar! { static X: () = { std::thread::sleep(d); }; }",
+        "fn prod() { std::thread::sleep(d); }",
+      ].join("\n"),
+      prod,
+    ),
+    1,
+  );
+  assert.equal(waits("#[cfg(test)] foo!(std::thread::sleep(d));\nfn prod() { std::thread::sleep(d); }", prod), 1);
+  assert.equal(waits("#[cfg(test)] foo![std::thread::sleep(d)];\nfn prod() { std::thread::sleep(d); }", prod), 1);
+  // Statements and const/static items scan past generic commas and block initializers to the top-level `;`.
+  assert.equal(
+    waits(
+      "#[cfg(test)] let _: Result<(), ()> = { std::thread::sleep(d); Ok(()) };\nfn prod() { std::thread::sleep(d); }",
+      prod,
+    ),
+    1,
+  );
+  assert.equal(
+    waits(
+      "#[cfg(test)] const X: Result<(), ()> = { std::thread::sleep(d); Ok(()) };\nfn prod() { std::thread::sleep(d); }",
+      prod,
+    ),
+    1,
+  );
+  // Comparison `<` in let statements never swallows `;`, and const-generic or condition blocks do not end the item early.
+  assert.equal(waits("#[cfg(test)] let b = x < 1;\nfn prod() { std::thread::sleep(d); }", prod), 0);
+  assert.equal(
+    waits("#[cfg(test)] if { cond() } { std::thread::sleep(d); }\nfn prod() { std::thread::sleep(d); }", prod),
+    1,
+  );
+  assert.equal(
+    waits("#[cfg(test)] if a < b { std::thread::sleep(d); }\nfn prod() { std::thread::sleep(d); }", prod),
+    1,
+  );
+  assert.equal(
+    waits("#[cfg(test)] fn f() -> Arr<{ 1 }> { std::thread::sleep(d); }\nfn prod() { std::thread::sleep(d); }", prod),
+    1,
+  );
+  // Nested generics inside a control-flow turbofish and standalone blocks following if/else bodies.
+  assert.equal(
+    waits("#[cfg(test)] if Result::<Option<u8>, ()>::Ok(None).is_ok() { std::thread::sleep(d); }", prod),
+    1,
+  );
+  assert.equal(waits("#[cfg(test)] if flag { return; }\n{ std::thread::sleep(d); }", prod), 0);
+  assert.equal(
+    waits("#[cfg(test)] if { cond() } { std::thread::sleep(d); }\n{ std::thread::sleep(d); }", prod),
+    1,
+  );
+  assert.equal(
+    waits("#[cfg(test)] if let Some(x) = { get() } { std::thread::sleep(d); }\n{ std::thread::sleep(d); }", prod),
+    1,
+  );
+  assert.equal(
+    waits("#[cfg(test)] if flag { return; } else if { cond() } { std::thread::sleep(d); }\n{ std::thread::sleep(d); }", prod),
+    1,
+  );
+  // Pattern destructuring blocks, closed turbofish generics, comparison `>`, let-chains, and else-if-let.
+  assert.equal(
+    waits("#[cfg(test)] if let InputOp::Paste { .. } = op { std::thread::sleep(d); }\n{ std::thread::sleep(d); }", prod),
+    1,
+  );
+  assert.equal(
+    waits("#[cfg(test)] for Point { x, .. } in points { std::thread::sleep(d); }\n{ std::thread::sleep(d); }", prod),
+    1,
+  );
+  assert.equal(
+    waits("#[cfg(test)] if value == None::<u8> { return; }\nstd::thread::sleep(d);", prod),
+    0,
+  );
+  assert.equal(
+    waits("#[cfg(test)] if a > { b() } { std::thread::sleep(d); }\n{ std::thread::sleep(d); }", prod),
+    1,
+  );
+  assert.equal(
+    waits("#[cfg(test)] if let S { a } = x && let T { b } = y { std::thread::sleep(d); }\n{ std::thread::sleep(d); }", prod),
+    1,
+  );
+  assert.equal(
+    waits("#[cfg(test)] if flag { return; } else if let InputOp::Paste { .. } = op { std::thread::sleep(d); }\n{ std::thread::sleep(d); }", prod),
+    1,
+  );
+  // Const generic blocks inside control-flow turbofish and generic path patterns before `=`.
+  assert.equal(
+    waits("#[cfg(test)] if a::<u8, { 1 + 1 }>() > { b() } { std::thread::sleep(d); }\n{ std::thread::sleep(d); }", prod),
+    1,
+  );
+  assert.equal(
+    waits("#[cfg(test)] if let None::<u8> = value { return; }\nstd::thread::sleep(d);", prod),
+    0,
+  );
+  // Parameter / field attributes balance generics and stop at `,` without bleeding into production code.
+  assert.equal(
+    waits(
+      [
+        "fn with_param(a: i32, #[cfg(test)] parked: Option<()>) {",
+        "    std::thread::sleep(d);",
+        "}",
+        "struct S { #[cfg(test)] flag: bool, x: u8 }",
+        "impl S { fn run(&self) { tokio::time::sleep(d).await; } }",
+      ].join("\n"),
+      prod,
+    ),
+    0,
+  );
+  assert.equal(
+    waits(
+      [
+        "struct G {",
+        "    #[cfg(test)] f: Result<(), ()>,",
+        "    prod_next: (),",
+        "}",
+        "impl G { fn run(&self) { std::thread::sleep(d); } }",
+      ].join("\n"),
+      prod,
+    ),
+    0,
+  );
+  assert.equal(
+    waits(
+      [
+        "struct G2 {",
+        "    #[cfg(test)] f: Arr<{ std::thread::sleep(d) }, ()>,",
+        "    prod_next: (),",
+        "}",
+        "impl G2 { fn run(&self) { std::thread::sleep(d); } }",
+      ].join("\n"),
+      prod,
+    ),
+    1,
+  );
+  // Inline #[cfg(test)] if/else scans both branches and stops before subsequent production code.
+  assert.equal(
+    waits(
+      [
+        "fn paced(flag: bool) {",
+        "    #[cfg(test)]",
+        "    if flag {",
+        "        tokio::time::sleep(d).await;",
+        "    } else {",
+        "        std::thread::sleep(d);",
+        "    }",
+        "    tokio::time::sleep(d).await;",
+        "}",
+      ].join("\n"),
+      prod,
+    ),
+    2,
+  );
+  // Pure test Rust files still scan the whole file without #[cfg(test)].
+  assert.equal(waits("fn helper() { std::thread::sleep(d); }", "client/shell/src/tests.rs"), 1);
+  assert.equal(waits("fn helper() { std::thread::sleep(d); }", "client/shell/tests/a.rs"), 1);
+});
+
+test("pipeline check-base sparse checkout includes every tracked MAIN_SCOPE_SOURCE file without binary fixtures", () => {
+  const root = join(import.meta.dirname, "..");
+  const yml = readFileSync(join(root, ".github/workflows/pipeline.yml"), "utf8");
+  const m = yml.match(/INPUT_SPARSE_CHECKOUT: &check-base-sparse \|\n((?:            .*\n)+)/);
+  assert.ok(m, "&check-base-sparse found in .github/workflows/pipeline.yml");
+  const rules = m[1]!.split("\n").map((l) => l.replace(/^            /, "")).join("\n");
+  const dir = mkdtempSync(join(tmpdir(), "test-sleeps-sparse-"));
+  try {
+    const rf = join(dir, "rules");
+    writeFileSync(rf, rules);
+    const trackedBuf = execFileSync("git", ["ls-files", "-z"], { cwd: root, maxBuffer: 16 << 20 });
+    const tracked = trackedBuf.toString("utf8").split("\0").filter(Boolean);
+    const selected = new Set(
+      execFileSync("git", ["sparse-checkout", "check-rules", "--no-cone", "--rules-file", rf, "-z"], {
+        cwd: root,
+        input: trackedBuf,
+        encoding: "utf8",
+        maxBuffer: 16 << 20,
+      }).split("\0").filter(Boolean),
+    );
+    const mainScope = new RegExp(MAIN_SCOPE_SOURCE);
+    const sourceExt = /\.(ts|mts|cts|js|mjs|cjs|rs|pion|c)$/;
+    const missing = tracked.filter((f) => mainScope.test(f) && sourceExt.test(f) && !PION_UNIT.test(f) && !selected.has(f));
+    assert.deepEqual(missing, [], "every tracked MAIN_SCOPE_SOURCE non-unit file must be checked out in check-base");
+    const binaryFixtures = [...selected].filter((f) => /^pion\/client-core\/test\/.*\.(sqlite\.gz|json\.gz|json\.br)$/.test(f));
+    assert.deepEqual(binaryFixtures, [], "binary fixtures under pion/client-core/test/ must stay excluded from check-base");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

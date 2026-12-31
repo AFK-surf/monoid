@@ -170,6 +170,7 @@ pub fn share_face_carried_ready() -> Bool {
   let mut i = 0
   while i < files.length() {
     if files[i].0.length() == 0 {
+      share_face_wanted.v = true
       return false
     }
     i += 1

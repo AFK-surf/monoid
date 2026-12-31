@@ -1,0 +1,36 @@
+// A station's terminals (`terminals`), as the core makes it and the app reads it, whole (`view_pipe.pion`).
+// Names match `shared/shapes/devices.ts` (`TerminalItem`, `TerminalsView`) 1:1.
+
+import "json"
+
+pub fn typed_terminals_valid(v : TypedTerminalsView) -> Bool {
+  for t in v.terminals.items {
+    if !t.at.is_finite() { return false }
+  }
+  true
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedTerminalItem {
+  pub id : String
+  pub by : String
+  pub by_email : Option[String]
+  pub at : Double
+  pub cwd : String
+  pub chat : Option[String]
+  pub typing : Option[String]
+  pub looking : Rows[String]
+  #json(default = false)
+  pub ended : Bool
+}
+
+#derive(Eq, Json)
+pub struct TypedTerminalsView {
+  pub terminals : Rows[TypedTerminalItem]
+  pub outdated : Bool
+  pub open : Bool
+  pub known : Bool
+  pub confirmed : Bool
+  pub denied : Option[Bool]
+}

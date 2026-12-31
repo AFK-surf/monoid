@@ -86,7 +86,7 @@ function main() {
   }
 
   const OVER: Record<string, number> = {
-    "pion/station/AGENTS.md": 25_400,
+    "pion/station/AGENTS.md": 23_200,
   };
 
   const missing: string[] = [];

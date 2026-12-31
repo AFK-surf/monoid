@@ -252,13 +252,20 @@ fn frame_does(
       Some(_) => false
     }
     if (status == 401.0 || status == 403.0) && no_auth_failure && !renewing {
+      let default_err = if status == 401.0 { "authentication failed" } else { "" }
       let error_u16 = match live_wire::field(f, "error") {
-        None => js_json::utf16_units("authentication failed")
-        Some(js_json::JValue::Str(u)) => u
+        None => js_json::utf16_units(default_err)
+        Some(js_json::JValue::Str(u)) => if u16_is_blank(u) { js_json::utf16_units(default_err) } else { u }
         Some(v) => js_json::utf16_units(js_json::stringify_with_num(v, fmt_num))
       }
-      let prefix = js_json::utf16_units(number_text_with(status, fmt_num) + " ")
-      turn.auth_failure = Some(live_wire::u16_concat(prefix, error_u16))
+      let status_u16 = js_json::utf16_units(number_text_with(status, fmt_num))
+      turn.auth_failure = Some(
+        if error_u16.length() > 0 {
+          live_wire::u16_concat(live_wire::u16_concat(status_u16, [0x20]), error_u16)
+        } else {
+          status_u16
+        },
+      )
       interrupt()
       turn.aborting = true
     }
@@ -847,70 +854,4 @@ pub fn Live::state(self : Live) -> js_json::JValue {
     ("blocks", js_json::JValue::Arr(blocks)),
     ("tools", js_json::JValue::Arr(tools)),
   ])
-}
-
-/// The live state a snapshot said (live.ts's constructor).
-pub fn Live::of_state(state : js_json::JValue) -> Live {
-  let s = Some(state)
-  let blocks : Array[(Int, Block)] = []
-  match live_wire::field(s, "blocks") {
-    Some(js_json::JValue::Arr(all)) => {
-      for i in 0..<all.length() {
-        match all[i] {
-          js_json::JValue::Arr(pair) => {
-            if pair.length() == 2 {
-              match (pair[0], pair[1]) {
-                (js_json::JValue::Num(idx), js_json::JValue::Obj(_)) => {
-                  let bb = Some(pair[1])
-                  let step = if live_wire::is_str(live_wire::field(bb, "step"), "tool") {
-                    "tool"
-                  } else if live_wire::is_str(live_wire::field(bb, "step"), "thinking") {
-                    "thinking"
-                  } else {
-                    "text"
-                  }
-                  let id = match live_wire::str_u16(live_wire::field(bb, "id")) {
-                    Some(u) => u
-                    None => []
-                  }
-                  blocks.push(
-                    (
-                      idx.to_int(),
-                      Block::{
-                        id: id,
-                        step: step,
-                        tool: live_wire::str_u16(live_wire::field(bb, "tool")),
-                        input: live_wire::str_u16(live_wire::field(bb, "input")),
-                        subagent: live_wire::str_u16(live_wire::field(bb, "subagent")),
-                      },
-                    ),
-                  )
-                }
-                _ => ()
-              }
-            }
-          }
-          _ => ()
-        }
-      }
-    }
-    _ => ()
-  }
-  let tools : Array[Array[Int]] = []
-  match live_wire::field(s, "tools") {
-    Some(js_json::JValue::Arr(all)) => {
-      for i in 0..<all.length() {
-        match live_wire::str_u16(Some(all[i])) {
-          Some(u) => tools.push(u)
-          None => ()
-        }
-      }
-    }
-    _ => ()
-  }
-  let message = match live_wire::str_u16(live_wire::field(s, "message")) {
-    Some(u) => u
-    None => []
-  }
-  Live::{ message: message, blocks: blocks, tools: tools }
 }

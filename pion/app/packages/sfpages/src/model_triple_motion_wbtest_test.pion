@@ -155,26 +155,26 @@ test "model_triple_node releases hover pick lease on unmount" {
   let cy = btn.rect.1 + btn.rect.3 / 2.0
   t.move_to(cx, cy)
   t.draw()
-  let leased_on_hover = match triple_ahead.lease {
-    Some(l) => l.alive() && triple_ahead.of == "ws/s1\u{1}new"
+  let leased_on_hover = match triple_ahead.hover_lease {
+    Some(l) => l.alive() && triple_ahead.hover_of == "ws/s1\u{1}new"
     Option::None => false
   }
   if !leased_on_hover {
     triple_reset()
     ui::set_pointing(Option::None)
-    panic("hovering model_triple_node should acquire triple_ahead.lease")
+    panic("hovering model_triple_node should acquire triple_ahead.hover_lease")
   }
   // Unmount while still hovered (simulating switching chats or leaving New Chat without pointer exit).
   shown.set(false)
   t.draw()
-  let leaked = match triple_ahead.lease {
+  let leaked = match triple_ahead.hover_lease {
     Some(l) => l.alive()
     Option::None => false
   }
   triple_reset()
   ui::set_pointing(Option::None)
   if leaked {
-    panic("unmounting hovered model_triple_node must release triple_ahead.lease")
+    panic("unmounting hovered model_triple_node must release triple_ahead.hover_lease")
   }
 }
 
@@ -187,14 +187,14 @@ test "model_triple_node releases a pending pick when a move starts before the pa
   let key = sfbase::chat_move_key("ws/s1", "k")
   let of = "session:k"
   triple_ask(src, "ws/s1", of)
-  if triple_ahead.lease is None { panic("pick was not held") }
+  if triple_ahead.hover_lease is None { panic("pick was not held") }
   sfbase::acting.doing.put(key, true)
   let released = signals::ref_new(0)
   open_triple_panel(src, "ws/s1", of, .Unanchored, gone=fn() {
     released.v += 1
     triple_let_go("ws/s1\u{1}" + of)
   })
-  if sf::presenting() || triple.open.length() > 0 || triple_ahead.lease is Some(_) || released.v != 1 { panic("moving chat opened or retained its pick") }
+  if sf::presenting() || triple.open.length() > 0 || triple_ahead.hover_lease is Some(_) || released.v != 1 { panic("moving chat opened or retained its pick") }
   sfbase::acting.doing.remove(key)
   triple_reset()
   sfbase::reset()

@@ -51,7 +51,7 @@ fn csb_kept(core : ClientCore, id : String, thread : Int, listed : Bool) -> Unit
     ("me", base_codec::json_str("")), ("selves", base_codec::json_arr([])), ("archiveHint", base_codec::json_str("done")),
     ("members", base_codec::json_str(marks.members_key)), ("thread", base_codec::json_int(thread)),
   ]))
-  let key = if listed { store::LISTED_CHAT_KEY_PREFIX + "en/" + ctx } else { "k-" + id }
+  let key = if listed { store::LISTED_CHAT_KEY_PREFIX + core.lang + "/" + ctx } else { "k-" + id }
   mt_run(core.db, "INSERT OR REPLACE INTO chat_row (station, id, key, whole, sent) VALUES (?, ?, ?, '{}', '{}')", params=[
     base_codec::json_str(TS_ST), base_codec::json_str(id), base_codec::json_str(key),
   ])

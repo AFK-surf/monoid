@@ -98,3 +98,41 @@ test "a write's wake the Hub does not finish in time fails the write as a failed
   hub_must(out.length() == 1 && out[0] is effect::Exit::Failed(effect::EffectError::Custom("station_wake_failed")), "the write failed as a failed wake")
   h.stop()
 }
+
+test "a write no person asked of a station asleep is not sent and wakes nothing, while a write a person asked wakes it" {
+  let h = FakeHub::new()
+  let out : Array[effect::Exit[HttpReply]] = []
+  h.request("PUT", "/inbox-state", out, headers=[(PASSIVE_HEADER, "1")])
+  wake_asleep_welcomed(h, "[{\"station\":\"station\",\"status\":\"sleeping\",\"mode\":\"serverless\"}]")
+  hub_must(wake_asleep_sent(h).length() == 0 && h.sent.length() == 0, "no wake asked of the Hub, nothing sent the station")
+  hub_must(out.length() == 1 && out[0] is effect::Exit::Failed(effect::EffectError::Custom("station_sleeping")), "answered as asleep")
+  h.request("PUT", "/inbox-state", out)
+  hub_must(wake_asleep_sent(h).length() == 1, "a write a person asked wakes it")
+  h.stop()
+}
+
+test "a write no person asked of a station that is up is sent it without the mark" {
+  let h = FakeHub::new()
+  let out : Array[effect::Exit[HttpReply]] = []
+  h.request("PUT", "/inbox-state", out, headers=[(PASSIVE_HEADER, "1")])
+  h.welcome()
+  hub_must(h.sent.length() == 1 && !base_codec::json_stringify(h.meta(0)).contains(PASSIVE_HEADER), "sent, the mark stripped")
+  h.stop()
+}
+
+test "an ask on P2P alone that no person made of a station asleep wakes nothing, while one a person made wakes it" {
+  let h = FakeHub::new()
+  let out : Array[effect::Exit[HttpReply]] = []
+  h.request("GET", "/chats", out)
+  wake_asleep_welcomed(h, "[{\"station\":\"station\",\"status\":\"sleeping\",\"mode\":\"serverless\"}]")
+  hub_must(wake_asleep_sent(h).length() == 0, "a read wakes nothing")
+  let before = out.length()
+  h.request("POST", "/adb", out, headers=[(PASSIVE_HEADER, "1")])
+  h.drain()
+  hub_must(wake_asleep_sent(h).length() == 0, "no wake asked of the Hub")
+  hub_must(out.length() == before + 1 && out[before] is effect::Exit::Failed(effect::EffectError::Custom("station_sleeping")), "answered as asleep")
+  h.request("POST", "/adb", out)
+  h.drain()
+  hub_must(wake_asleep_sent(h).length() == 1, "an ask a person made wakes it")
+  h.stop()
+}

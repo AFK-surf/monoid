@@ -291,8 +291,9 @@ test("every other login a terminal made is taken up, each home on the machine's 
   await given("the local door told", () => door()?.token, up.err);
   const core = await localCore(fresh("core-data"));
   assert.deepEqual((await core.call(1, "local.open", { door: door() })).ok, { open: true });
-  await given("the logins taken up", () => config()?.profiles?.length === 5, () => `${JSON.stringify(config())}\n${up.err()}`, 60_000);
-  assert.deepEqual([...config().localLogins].sort(), ["agy", "copilot", "devin", "grok", "kiro"]);
+  await given("the logins taken up", () => config()?.profiles?.length === 4, () => `${JSON.stringify(config())}\n${up.err()}`, 60_000);
+  assert.deepEqual([...config().localLogins].sort(), ["agy", "devin", "grok", "kiro"]);
+  assert.equal(config().profiles.some((p: any) => p.id === "machine-copilot"), false, "Copilot terminal login is not adopted over ACP");
   assert.ok(config().profiles.every((p: any) => p.localOnly === true), "this machine's own chats' alone");
   const at = (id: string, ...rest: string[]) => path.join(s.data, "homes", id, ...rest);
   await given("the homes made", () => fs.existsSync(at("machine-agy", "agy", ".gemini", "antigravity-cli", "antigravity-oauth-token")), up.err);

@@ -1,7 +1,6 @@
 // The `projects`, `project` and `tags` topics (`client/core-ts/src/views/views.ts` `#stationsOr` then
 // `views/projects.ts`): a workspace's stations whose chats may be read now, counted from what is kept of them here.
 
-import "base_codec"
 import "core_bus"
 import "protocol"
 import "sql"
@@ -9,10 +8,7 @@ import "store"
 import "views"
 
 fn topic_text(topic : protocol::Topic, name : String) -> String {
-  match topic.param(name) {
-    Some(base_codec::Json::Str(s)) => s
-    _ => ""
-  }
+  topic.param_str(name).unwrap_or("")
 }
 
 /// The addresses of `ws_scope`'s stations whose chats this viewer may read now; None where the workspace is not.
@@ -40,13 +36,6 @@ fn ClientCore::projects_unread(self : ClientCore, id : Int64, ws_scope : String)
     protocol::CoreEvent::Waiting(id)
   } else {
     protocol::CoreEvent::Err(id, self.gate_err())
-  }
-}
-
-fn topic_answer(id : Int64, r : sql::SqlResult[base_codec::Json]) -> Option[protocol::CoreEvent] {
-  match r {
-    sql::SqlResult::Ok(j) => Some(protocol::CoreEvent::Value(id, j, None))
-    sql::SqlResult::Err(e) => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
 }
 
@@ -120,9 +109,14 @@ fn ClientCore::project_topic(self : ClientCore, id : Int64, topic : protocol::To
     Err(event) => return Some(event)
   }
   let cursor = topic_text(topic, "cursor")
-  if topic.name == "project" { return topic_answer(id, shown.detail(name, cursor)) }
+  if topic.name == "project" {
+    return match shown.detail(name, cursor) {
+      sql::SqlResult::Ok(v) => Some(protocol::CoreEvent::View(id, core_bus::TypedView::Project(v)))
+      sql::SqlResult::Err(e) => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+    }
+  }
   let page = shown.page(ws, self.project_pages, cursor, topic_text(topic, "q"), Some(self.browse_collate))
-  Some(protocol::CoreEvent::Value(id, page, None))
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::Projects(page)))
 }
 
 fn ClientCore::evaluate_projects_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {

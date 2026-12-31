@@ -213,7 +213,16 @@ test "Comma look side_panel_node paints its full-height hairline left divider ab
 ///|
 test "a station's screen tab with no title is named by its kind, and a tab of no known kind is never named agent 往来" {
   let card = fn(kind : String) -> Option[codec::Json] {
-    Some(codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("")), ("kind", codec::Json::String(kind))])))
+    Some(codec::Json::Object(collections::ordered_map_from_array([
+      ("kind", codec::Json::String(kind)),
+      ("title", codec::Json::String("")),
+      ("line", codec::Json::String("")),
+      ("link", codec::Json::String("")),
+      ("gone", codec::Json::False),
+      ("peek", codec::Json::False),
+      ("width", codec::Json::Number(0.0, Option::None)),
+      ("height", codec::Json::Number(0.0, Option::None)),
+    ])))
   }
   let src = sfbase::made_source(topic=fn(name, params) {
     guard name == "screenCard" else { return Option::None }

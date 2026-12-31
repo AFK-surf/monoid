@@ -23,7 +23,7 @@ const TABLE: Record<string, Record<string, unknown>> = JSON.parse(readFileSync(n
 
 const KEY = /^station\.[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)+$/;
 const RULES = new Set(["startReason", "compactReason", "codexUpdateReason"]);
-const MEMBERS = new Set(["external", "profileAction", "software", "words", "then", "note", "quotes", "mark", "openedChat"]);
+const MEMBERS = new Set(["external", "profileAction", "software", "words", "then", "note", "quotes", "mark", "openedChat", "jobAction"]);
 
 /// The `{names}` a value takes, each once, sorted; undefined when it is not there.
 function names(value: Words[string] | undefined): string[] | undefined {
@@ -57,12 +57,26 @@ test("every key of the table is a station key every language says alike", () => 
   assert.ok(Object.keys(TABLE).length >= 60, String(Object.keys(TABLE).length));
 });
 
+test("quota notices use the time as a clock fallback and the note for the reason alone", () => {
+  for (const key of ["station.notice.rateLimitWhen", "station.notice.rateLimitWithWhy"]) {
+    const { words, then, note, external } = TABLE[key]!;
+    assert.equal(external, true);
+    assert.equal(words, "core-views.notice.rateLimit");
+    assert.equal(then, "core-views.notice.rateLimitWhenNote");
+    assert.equal(note, key === "station.notice.rateLimitWithWhy" ? "why" : undefined);
+    for (const lang of LANGS) {
+      assert.equal(part(lang, "core-views.json")[then], "{when}", lang + " " + key);
+    }
+  }
+});
+
 test("what the table says of a key is only what a client knows", () => {
   const wrong: string[] = [];
   for (const [key, entry] of Object.entries(TABLE)) {
     for (const m of Object.keys(entry)) if (!MEMBERS.has(m)) wrong.push(`${key}: ${m}?`);
-    const { external, profileAction, software, words, then, note, quotes, mark, openedChat } = entry;
+    const { external, profileAction, software, words, then, note, quotes, mark, openedChat, jobAction } = entry;
     if (openedChat !== undefined && openedChat !== true) wrong.push(`${key}: openedChat ${JSON.stringify(openedChat)}`);
+    if (jobAction !== undefined && jobAction !== true) wrong.push(`${key}: jobAction ${JSON.stringify(jobAction)}`);
     if (quotes !== undefined && quotes !== true) wrong.push(`${key}: quotes ${JSON.stringify(quotes)}`);
     if (external !== undefined && external !== true && !(typeof external === "string" && RULES.has(external))) wrong.push(`${key}: external ${JSON.stringify(external)}`);
     if (profileAction !== undefined && profileAction !== "auth" && profileAction !== "refused") wrong.push(`${key}: profileAction ${JSON.stringify(profileAction)}`);

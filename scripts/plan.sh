@@ -311,11 +311,11 @@ decide() {
   fi
   # Run the Windows on ARM64 PowerShell installer tests when any file in its transitive closure changes (without triggering a station release on main).
   win_installer_test=false
-  if has '^(cloud/(package\.json|test/install-windows\.test\.ts|src/(install-windows|i18n|here)\.ts)|client/i18n/(brand\.ts|catalog/[^/]+/(common|cloud)\.json)|bin/stillfail\.ps1|\.node-version|scripts/plan\.sh)$' || has_but '^\.github/' "$not_ci" || pipeline_runs win_installer_test; then win_installer_test=true; fi
+  if has '^(cloud/(package\.json|test/install-(windows|move-windows)\.test\.ts|src/(install-windows|i18n|here)\.ts)|client/i18n/(brand\.ts|catalog/[^/]+/(common|cloud)\.json)|bin/stillfail\.(ps1|cmd)|\.node-version|scripts/plan\.sh)$' || has_but '^\.github/' "$not_ci" || pipeline_runs win_installer_test; then win_installer_test=true; fi
   # Run the station's Windows tests (ui-windows, station-win-arm64) when only those tests, or the support modules they import, change,
   # which plan no station (and release none on main).
   station_windows_test=false
-  if has '^scripts/windows-checks\.ts$|^cloud/test/install-windows(-waiting)?\.test\.ts$|^test/stillfail-admin-wrapper\.test\.ts$|^station/test/(runner-windows|job-cli|ui-live)\.test\.ts$|^station/test/support/|^pion/station-host/(tests/(windows_[a-z_]+\.mjs|e2e/member-door\.ts)|host_connects/native/drive_write_win_test\.c|host_upkeep/native/command_win_test\.c|host_upkeep/native/memory_watch_win_test\.c|host_upkeep/native/share_files_win_test\.c|host_upkeep/native/runner_proc_win_test\.c|host_runtime/native/tree_win_test\.c|host_main/native/identity_win_test\.c|host_native/native/net_wake_win_test\.c|host_sessions/native/runner_socket_win_test\.c)$'; then station_windows_test=true; fi
+  if has '^scripts/windows-checks\.ts$|^cloud/test/install-(windows(-waiting)?|move-windows)\.test\.ts$|^test/stillfail-admin-wrapper\.test\.ts$|^station/test/(runner-windows|job-cli|ui-live)\.test\.ts$|^station/test/support/|^pion/station-host/(tests/(windows_[a-z_]+\.mjs|e2e/member-door\.ts)|host_connects/native/drive_write_win_test\.c|host_upkeep/native/command_win_test\.c|host_upkeep/native/memory_watch_win_test\.c|host_upkeep/native/share_files_win_test\.c|host_upkeep/native/runner_proc_win_test\.c|host_runtime/native/tree_win_test\.c|host_main/native/identity_win_test\.c|host_native/native/net_wake_win_test\.c|host_sessions/native/runner_socket_win_test\.c)$'; then station_windows_test=true; fi
   # Run station-win-arm64-tests only when its transitive inputs (runner, pion-reader, cli, and its tests; jobs.pion,
   # whose words job-cli.test.ts holds the job command to)
   # change, decoupling it from pion/station-host/, pion/station-main/, cloud/src/install*.ts, and release scripts.
@@ -337,7 +337,7 @@ decide() {
       local base_safe="${pure_safe}|^pion/(station-main|station-host)/.*_test\.(pion|c)$|^pion/tui/(packages/[^/]+/)?pion\.(toml|lock)$"
       # This shortcut must work without a base job. Only the probe below can delegate parser gates.
       local linux_safe="${pure_safe}|^pion/base/pion\.toml$|^pion/station-main/packages/.*\.pion$|^pion/station-host/host_[^/]+/.*\.pion$|^pion/station-host/host_[^/]+/native/.*\.(c|h|m)$|^pion/(station|rules|sched|plugin_sdk|plugin_registry)/packages/.*\.pion$"
-      local linux_excl="${pure_excl}|^pion/station-main/packages/station_cli/src/release_keys|^pion/tui/|^pion/client-core/scripts/gen-pc-scale-fixture\.mjs$|^pion/(.+/)?tests/"
+      local linux_excl="${pure_excl}|^pion/station-main/packages/station_cli/src/release_keys|^pion/tui/|^pion/client-core/scripts/gen-pc-scale-fixture\.mjs$|^pion/(.+/)?tests?/"
       if [ "$station_tests" = false ] && only_safe "$base_safe" "$pure_excl"; then check_base=false; fi
       if only_safe "$linux_safe" "$linux_excl"; then check_linux=false; fi
     fi

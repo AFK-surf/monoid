@@ -520,10 +520,12 @@ test "round 8: StopScheduleForMove defers 200 until process group exits and retu
       alive.set(pid, true)
       Ok(station_sys::ChildProcess::{ handle: pid.to_int64(), pid: pid })
     },
+    spawn_proc_log: None,
     kill_handle: fn(cp : station_sys::ChildProcess, sig : Int, _group : Bool) -> Int {
       if sig == station_sys::SIG_KILL { alive.remove(cp.pid) }
       0
     },
+    group_alive_handle: None,
     close_handle: fn(_cp : station_sys::ChildProcess) -> Bool { true },
     kill_pid: fn(pid : Int, sig : Int, _group : Bool) -> Int {
       if sig == station_sys::SIG_PROBE { return if alive.contains(pid) { 0 } else { -1 } }
@@ -569,7 +571,8 @@ test "round 8: StopScheduleForMove defers 200 until process group exits and retu
   }
   // Actor shutdown fails any unfinished pending stops with 503 (never 200).
   let ch3 : Channel[host_http::Reply] = Channel::new(1)
-  pending.push(PendingMoveStop::{ job_id: id, snap: base_codec::json_null(), done: host_http::Pending::waiting(ch3), plain_ok: false })
+  let p3 = host_http::Pending::waiting(ch3)
+  pending.push(PendingMoveStop::{ job_id: id, snap: base_codec::json_null(), send: fn(rep : host_http::Reply) -> Unit { let _ = p3.send(rep) }, plain_ok: false, on_ok: None })
   fail_pending_move_stops_stopping(pending)
   js_must(pending.length() == 0, "cleared on shutdown")
   match ch3.try_recv() {
@@ -599,10 +602,12 @@ test "round 9: SIGKILL leaving group alive returns 503 on initial and replay unt
       alive.set(pid, true)
       Ok(station_sys::ChildProcess::{ handle: pid.to_int64(), pid: pid })
     },
+    spawn_proc_log: None,
     kill_handle: fn(cp : station_sys::ChildProcess, sig : Int, _group : Bool) -> Int {
       if sig == station_sys::SIG_KILL && !immortal { alive.remove(cp.pid) }
       0
     },
+    group_alive_handle: None,
     close_handle: fn(_cp : station_sys::ChildProcess) -> Bool { true },
     kill_pid: fn(pid : Int, sig : Int, _group : Bool) -> Int {
       if sig == station_sys::SIG_PROBE { return if alive.contains(pid) { 0 } else { -1 } }

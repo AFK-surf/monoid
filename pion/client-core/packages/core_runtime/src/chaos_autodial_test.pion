@@ -56,7 +56,7 @@ fn ca_check(sess : RuntimeSession, listed : Option[Map[String, Bool]]) -> Option
 fn ca_take_live_fetch(h : Harness, url : String) -> Option[HeldCall] {
   for i in 0..<h.held.length() {
     let c = h.held[i]
-    if !c.taken && c.op == "fetch" && call_url(c) == url {
+    if !c.taken && c.op == "fetch" && fetch_url_matches(c, url) {
       c.taken = true
       if h.cancelled_fetches.contains(c.id) {
         continue
@@ -72,7 +72,7 @@ fn ca_live_fetches_of(h : Harness, url : String) -> Int {
   let mut n = 0
   for i in 0..<h.held.length() {
     let c = h.held[i]
-    if !c.taken && c.op == "fetch" && call_url(c) == url && !h.cancelled_fetches.contains(c.id) {
+    if !c.taken && c.op == "fetch" && fetch_url_matches(c, url) && !h.cancelled_fetches.contains(c.id) {
       n += 1
     }
   }

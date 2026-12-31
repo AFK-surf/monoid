@@ -123,11 +123,11 @@ test "handover recovery syncs the row undo before it removes files" (w : World) 
   let ins = hsa_ins(dir, [])
   hsa_not_kept(dir)
   hsa_rows(w, ins)
-  hsa_sql(dir, "CREATE TABLE sample(level INTEGER); CREATE TRIGGER sample_drop AFTER UPDATE OF ctx ON handover_in WHEN json_type(NEW.ctx,'$.dropped')='true' BEGIN INSERT INTO sample SELECT synchronous FROM pragma_synchronous; END")
+  hsa_sql(dir, "CREATE TABLE sample(level TEXT); CREATE TRIGGER sample_drop AFTER UPDATE OF ctx ON handover_in WHEN json_type(NEW.ctx,'$.dropped')='true' BEGIN INSERT INTO sample SELECT synchronous||'/'||fullfsync FROM pragma_synchronous, pragma_fullfsync; END")
   hsa_ask(w, ins, "handover.drop")
   let level = hsa_one(dir, "SELECT level AS v FROM sample")
   hsa_cleanup(dir)
-  hsa_check(level == "2", "synchronous drop=" + level)
+  hsa_check(level == "\"2/1\"", "synchronous drop=" + level)
 }
 
 test "handover recovery rolls the row undo back if SQLite refuses its marker" (w : World) {
@@ -193,6 +193,7 @@ test "handover drop after held false retries until the receiver releases the key
   hdr_start(w, ins)
   hdr_live(a)
   hsa_sql(a, "INSERT INTO handed_over(session,station,ws,at) VALUES('chat:c1','st-here','w1',5)")
+  hsa_sql(a, "CREATE TABLE sample(level TEXT); CREATE TRIGGER sample_back AFTER DELETE ON handed_over BEGIN INSERT INTO sample SELECT synchronous||'/'||fullfsync FROM pragma_synchronous, pragma_fullfsync; END")
   let path = out_meta(a, "h-1")
   htr_write(path, "{\"v\":1,\"id\":\"h-1\",\"to\":\"st-here\",\"ws\":\"w1\",\"keys\":[\"chat:c1\"],\"step\":\"gone\"}")
   let record = fn() -> base_codec::Json { match base_codec::json_parse(htr_read(path)) { Ok(m) => m; Err(e) => panic(e) } }
@@ -210,6 +211,7 @@ test "handover drop after held false retries until the receiver releases the key
   }
   settle()
   hsa_check(asked == ["handover.held"] && hsa_one(a, "SELECT COUNT(*) AS v FROM handed_over") == "0", "chat reclaimed")
+  hsa_check(hsa_one(a, "SELECT level AS v FROM sample") == "\"2/1\"", "on the disk before the file says so: " + hsa_one(a, "SELECT level AS v FROM sample"))
   hsa_check(jstr(record(), "step") == "failed" && jtrue(record(), "dropOwed"), "file cleanup still owed after held false")
   settle()
   hsa_check(jtrue(record(), "dropOwed") && ins.taking_snapshot().length() == 1, "file undo failed again")

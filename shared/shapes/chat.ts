@@ -622,10 +622,12 @@ export const CHAT_SHAPES: Record<string, Shape> = {
   LinkedChat: struct([
     ["href", "String", { doc: "The link as it is written in the message." }],
     ["title", "String", { said: true, doc: "The chat's title as its list says it: what a link to it written bare reads as." }],
+    ["untitled", opt("bool"), { doc: "True when `title` is the generic untitled fallback rather than a resolved chat title. Absent when titled." }],
     ["archived", opt("bool"), { doc: "It is archived (its station's archivedRows). Absent otherwise." }],
     ["note", opt("String"), { doc: "Where it stands in words, where its list's row is not there to say it: 已归档. Absent otherwise." }],
     ["thread", opt("i64"), { client: opt("I54"), doc: "Its thread, for a link to one of its messages (`messagePeek`). Absent for a chat with none." }],
     ["agents", opt(vec("LinkedAgent")), { doc: "Its agents, one of each model maker in the order they come, for the marks its mention leads with. Absent when\narchived, its record not read, or with none." }],
+    ["status", opt("String"), { doc: "Live status of a listed linked chat: \"busy\", \"waiting\", \"wait\", \"alert\", or \"done\". Absent when archived or idle." }],
   ], { doc: "A chat a message links to (views.ts #linkedChats)." }),
   LinkedAgent: struct([
     ["runtime", "RuntimeKind"],
@@ -683,6 +685,8 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["count", opt("u32"), { doc: "Failures said in the same words one after another, folded into this one (views.ts foldNotices): how many\n(2 or more), drawn after `words` as ×n. Absent for one." }],
     ["lastSeq", opt("i64"), { client: opt("I54"), doc: "With `count`: the last folded notice's `seq`, what is acted on (`session.retry`, `session.cancelRetry`,\n`session.reassign`, `chat.report`) and read up to." }],
     ["openedChat", opt("bool"), { doc: "still.fail's notice that an agent opened another chat (`station.session.opened` / `station.session.openedForPerson`): kept standalone when consecutive notices fold. Absent otherwise." }],
+    ["jobAction", opt("String"), { said: true, doc: "The action label that opens a failing scheduled check's job log (or background jobs when no job id is carried)." }],
+    ["jobId", opt("String"), { doc: "With `jobAction`: the scheduled job's id from `change.jobId` to open directly. Absent for legacy notices." }],
   ], { doc: "still.fail's notice as a chat shows it (core views.ts noticeOf)." }),
   NoticeStanding: struct([
     ["session", "String", { doc: "The agent's session." }],
@@ -717,12 +721,18 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["action", opt("String"), { doc: "The button's label (安装, 重试) when the viewer can install it now. Absent otherwise." }],
     ["percent", opt("i64"), { client: opt("I54"), doc: "While installing, how much of its download is in, 0–100, when known." }],
   ], { doc: "A runtime the station does not have (a chat's notice says so, or a plan's sign-in needs it), and installing it there\n(core present.ts `installView`): once installed, the station gives the chat's waiting messages to the agent." }),
+  DecisionQuestion: struct([
+    ["question", "String", { said: true, doc: "The question text." }],
+    ["multiple", opt("bool"), { doc: "True when the viewer may pick more than one option for this question. Absent for single-select." }],
+    ["options", vec("DecisionOption")],
+  ], { doc: "One question in a multi-question decision card." }),
   MessageCard: struct([
     ["assignee", opt("String"), { doc: "The person the agent asks to decide, by email. Absent on legacy cards." }],
     ["assigneeText", opt("String"), { said: true, doc: "Who needs to decide, in the viewer's words; prepared by the core." }],
-    ["type", "String", { doc: "options | text | login" }],
+    ["type", "String", { doc: "options | questions | text | login" }],
     ["options", opt(vec("DecisionOption"))],
     ["multiple", opt("bool"), { doc: "For an options card: true when the viewer may pick more than one option. Absent for single-select." }],
+    ["questions", opt(vec("DecisionQuestion")), { doc: "For a questions card: 2–4 questions answered together in one reply." }],
     ["placeholder", opt("String"), { said: true, doc: "A text card: the hint its field shows while nothing is written in it, as the agent said it." }],
     ["vault", opt("String"), { doc: "An agent's request to use a vault item: the request's id. An app shows approving it (the options,\nthen the person confirms: `vault.approve` with the option's scope, `vault.deny`) rather than answering in the chat;\na web page says to approve it in the app. Absent where a later post of the chat asks the same request again (its card\nalone)." }],
     ["phoneAsk", opt("PhoneAsk"), { doc: "An agent's request for its person's phone (station/src/adb/grants.ts): drawn in place of the post's words, answered with `adb.decide` (the chat's station)." }],
@@ -735,7 +745,11 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["signinAsk", opt("SignInAsk"), { doc: "An agent's ask to sign in to a site (station/src/vault/signin.ts): drawn in place of the post's words, answered\nwith `signin.fill` (from this device's password manager), `signin.self`, `signin.deny` (the chat's station)." }],
     ["login", opt("String"), { doc: "A login card: the login's id on its station (the `machineLogin` topic has the rest); absent where a later post of the chat\nasks for the same login (its card alone)." }],
     ["station", opt("String"), { doc: "A login card for a login on another station than the chat's: that station's key." }],
-  ], { doc: "What an agent's message asks people to answer it with (core decisions.ts): `type` options (`options`, as shown: the\nrecommended one last; a tap answers, `decision.answer`) or text (a field to write in;\n`decision.reply`). A type a UI does not know: answered by writing in the chat." }),
+    ["title", opt("String"), { said: true, doc: "Optional single-line human heading for options, questions, or text cards." }],
+    ["context", opt("String"), { said: true, doc: "Optional short background text for options, questions, or text cards (supports Markdown links)." }],
+    ["contextMd", opt("Value"), { doc: "Optional parsed Markdown AST for `context`, prepared by the core." }],
+    ["quote", opt("Quote"), { doc: "Optional quoted message this decision card responds to (clicking jumps to its message)." }],
+  ], { doc: "What an agent's message asks people to answer it with (core decisions.ts): `type` options (`options`, as shown: the\nrecommended one last; a tap answers, `decision.answer`), questions (`questions`: 2–4 questions answered together in one\nreply, `decision.answer` with `answers`), or text (a field to write in; `decision.reply`). A type a UI does not know:\nanswered by writing in the chat." }),
   EnrollAsk: struct([
     ["request", "String", { doc: "Its id (`station.decideEnroll`)." }],
     ["ws", "String", { doc: "Workspace id the new station will join." }],
@@ -830,6 +844,7 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["dismissed", opt("bool"), { doc: "Still waiting, and the viewer dismissed it (off their list; the options still work)." }],
     ["chosen", opt("String"), { doc: "The option they picked (their message quoted it with an option's label), its label." }],
     ["chosenOptions", opt(vec("String")), { doc: "For a multi-select options card: the chosen option labels in card order. Absent for single-select." }],
+    ["chosenAnswers", opt(vec(vec("String"))), { doc: "For a questions card: the chosen option labels per question in card order. Absent when unmatched or for other card types." }],
     ["text", opt("String"), { said: true, doc: "Resolved, in words: 林晓 选了「先不改」, 林晓 回复了, 已换成新的问题." }],
   ], { doc: "Where a decision in a chat's messages stands (core, decisions.ts): still waiting (no person has written since it was\nasked, and no newer one replaced it), or `resolved`, and whether by picking an option (`text` says who answered how)." }),
   RowDecision: struct([

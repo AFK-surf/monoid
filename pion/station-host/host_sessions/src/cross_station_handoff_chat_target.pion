@@ -82,11 +82,11 @@ fn handoff_chat_insert_row_in_tx(
   let g = fn(k : String) -> base_codec::Json { handoff_json_opt_val(r, k) }
   let res = match table {
     "entries" => t.run(
-      "INSERT OR IGNORE INTO entries(thread,n,kind,target,ts,author_kind,author,text,attachments,quotes,declared,at,client,profile,runtime,options,card,proposal,agent_identity,change,letter,notice,from_bot) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23)",
+      "INSERT OR IGNORE INTO entries(thread,n,kind,target,ts,author_kind,author,text,attachments,quotes,declared,at,client,profile,runtime,options,card,proposal,agent_identity,change,letter,notice,from_bot,agy_text) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24)",
       [
         tid_j, g("n"), g("kind"), g("target"), g("ts"), g("author_kind"), g("author"), g("text"),
         g("attachments"), g("quotes"), g("declared"), g("at"), g("client"), g("profile"), g("runtime"),
-        g("options"), g("card"), g("proposal"), g("agent_identity"), g("change"), g("letter"), g("notice"), g("from_bot"),
+        g("options"), g("card"), g("proposal"), g("agent_identity"), g("change"), g("letter"), g("notice"), g("from_bot"), g("agy_text"),
       ],
     )
     "letters" => t.run(
@@ -209,7 +209,7 @@ fn handoff_handle_chat_prepare(
   // Conflict check + bounce-back (`handed:<ws>`) detection.
   let mut was_handed = false
   let mut prev_session = base_codec::json_null()
-  match db.first("SELECT ws, runtime, profile, profile_pinned, profiles, fast, tui, came_from, archived_at, began_on, title, model, effort, speed, context, runtime_session_id, afresh FROM sessions WHERE key=?1", [base_codec::json_str(session_key)]) {
+  match db.first("SELECT ws, runtime, profile, profile_pinned, profiles, fast, tui, agy_file_input, came_from, archived_at, began_on, title, model, effort, speed, context, runtime_session_id, afresh FROM sessions WHERE key=?1", [base_codec::json_str(session_key)]) {
     Ok(Some(existing)) => {
       let ex_ws = text_column(existing, "ws")
       if ex_ws == "handed:" + ws {
@@ -222,6 +222,7 @@ fn handoff_handle_chat_prepare(
           ("profiles", sql_db::row_val(existing, "profiles")),
           ("fast", sql_db::row_val(existing, "fast")),
           ("tui", sql_db::row_val(existing, "tui")),
+          ("agy_file_input", sql_db::row_val(existing, "agy_file_input")),
           ("came_from", sql_db::row_val(existing, "came_from")),
           ("archived_at", sql_db::row_val(existing, "archived_at")),
           ("began_on", sql_db::row_val(existing, "began_on")),
@@ -270,7 +271,7 @@ fn handoff_handle_chat_prepare(
     match (if kept.is_ok() { kept } else { admit(bound, speed) }) {
       Err(e) if bound.length() > 0 => {
         let waits = if field(request, "reason") == "manual" {
-          handoff_kept_waits(w_opt, db, owner, cfg, home, now_ms, rt_in, model_opt, ws, speed, own, bound)
+          handoff_kept_waits(w_opt, db, owner, cfg, home, now_ms, rt_in, model_opt, ws, speed, own, bound, only_paid=subscription_only)
         } else { None }
         match waits { Some(p) => Ok((rt_in, p)); None => Err(handoff_kept_refusal(e)) }
       }
@@ -409,7 +410,7 @@ fn handoff_handle_chat_prepare(
       }
     }
     // (on MAR, or whenever explicit off/standard is kept across runtimes: Fast turned off there is not to come on here by the account's default)
-    if reason == "model_change" || admit_rt == "mar" || (base_codec::string_in(FAST_RUNTIMES, admit_rt) && handoff_explicit_off(sess)) {
+    if reason == "model_change" || admit_rt == "mar" || (admit_rt == "agy" && base_codec::json_get(sess, "agyFileInput").is_some()) || (base_codec::string_in(FAST_RUNTIMES, admit_rt) && handoff_explicit_off(sess)) {
       handoff_prepare_flags(t, session_key, admit_rt, sess, speed, copy_tui=reason == "model_change")?
     }
     let _ = ix(t.run(

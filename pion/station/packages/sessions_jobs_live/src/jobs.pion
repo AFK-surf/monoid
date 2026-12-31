@@ -19,7 +19,13 @@ pub struct Run {
   pub mut stopping : Bool
 }
 
-/// Pure-value timer actions for `#jobs` (ZERO closures, ZERO `host.hub_timers` cycles).
+pub struct PendingExit {
+  pub mut stopping : Bool
+  pub token : String
+  pub ran_at : Option[Int64]
+}
+
+/// Pure-value timer actions for `#jobs` (ZERO closures).
 pub enum JobsTimerAction {
   LookLater
   RestartService(String)
@@ -29,6 +35,7 @@ pub enum JobsTimerAction {
 /// `EffectScope`, or `SessionDispatch` (strictly acyclic).
 pub struct JobsState {
   pub running : Map[String, Run]
+  pub pending_exits : Map[String, PendingExit]
   pub mut claims : Array[admit::Claim]
   pub last_of : Map[String, Double]
   pub mut pressure : Option[String]
@@ -50,6 +57,7 @@ pub struct JobsState {
 pub fn JobsState::new() -> JobsState {
   JobsState::{
     running: Map::new(),
+    pending_exits: Map::new(),
     claims: [],
     last_of: Map::new(),
     pressure: None,
@@ -69,6 +77,7 @@ pub fn JobsState::new() -> JobsState {
 /// Clear all in-memory maps/state on Hub generation retirement.
 pub fn JobsState::reset(self : JobsState) -> Unit {
   self.running.clear()
+  self.pending_exits.clear()
   self.claims = []
   self.last_of.clear()
   self.pressure = None
@@ -340,7 +349,7 @@ fn sort_waiting_by_queued_at(waiting : Array[admit::Waiting]) -> Unit {
 pub fn JobsCtx::locked_k[X](
   self : JobsCtx,
   f : ((effect::Exit[X]) -> Unit) -> Unit,
-  k : (effect::Exit[X]) -> Unit,
+  async k : (effect::Exit[X]) -> Unit,
 ) -> Unit {
   self.state.lock.with_permit_k(f, k)
 }
@@ -349,18 +358,18 @@ pub fn JobsCtx::jstore_k(
   self : JobsCtx,
   f : String,
   args : Array[base_codec::Json],
-  k : (effect::Exit[base_codec::Json]) -> Unit,
+  async k : (effect::Exit[base_codec::Json]) -> Unit,
 ) -> Unit {
-  self.gen.rpc_k(self.host, jobs_key, "store." + f, args, self.dispatch.mirror_actor, k)
+  self.gen.rpc_k(self.host, jobs_key, "store." + f, args, k)
 }
 
 pub fn JobsCtx::jnode_k(
   self : JobsCtx,
   f : String,
   args : Array[base_codec::Json],
-  k : (effect::Exit[base_codec::Json]) -> Unit,
+  async k : (effect::Exit[base_codec::Json]) -> Unit,
 ) -> Unit {
-  self.gen.rpc_k(self.host, jobs_key, "node." + f, args, self.dispatch.mirror_actor, k)
+  self.gen.rpc_k(self.host, jobs_key, "node." + f, args, k)
 }
 
 fn JobsCtx::tell(
@@ -372,7 +381,6 @@ fn JobsCtx::tell(
   if self.gen.counters.sealed {
     return
   }
-  (self.dispatch.mirror_actor)(key)
   self.gen.say_node([
     ("tell", sessions_core::jstr(f)),
     ("actor", sessions_core::jstr(key)),
@@ -448,45 +456,33 @@ pub fn JobsCtx::remote_changed(self : JobsCtx, id : String, status : String) -> 
 }
 
 /// A notice for a job's agent (`jobs.ts` `tell`): a remote task's is kept by its job and returned by Remote.
-fn JobsCtx::jtell_k(
+async fn JobsCtx::jtell_k(
   self : JobsCtx,
   job : base_codec::Json,
   text : String,
   run~ : String = "",
-  k : (effect::Exit[Unit]) -> Unit,
-) -> Unit {
+) -> effect::Exit[Unit] {
   let session = (sessions_core::str_of(sessions_core::jget(job, "sessionKey"))).unwrap_or("")
   if session.starts_with("remote:") {
     let id = (sessions_core::str_of(sessions_core::jget(job, "id"))).unwrap_or("")
     self.remote_changed(id, "notify")
-    k(effect::Exit::Succeeded(()))
-    return
+    return effect::Exit::Succeeded(())
   }
-  sessions_core::catch_k(
-    fn(bk : (effect::Exit[Unit]) -> Unit) -> Unit {
-      let said = [sessions_core::jstr(session), sessions_core::jstr(text)]
-      if run != "" {
-        said.push(sessions_core::jstr(run))
-      }
-      self.jnode_k("notify", said, fn(
-        ex : effect::Exit[base_codec::Json],
-      ) -> Unit {
-        match ex {
-          effect::Exit::Succeeded(_) => bk(effect::Exit::Succeeded(()))
-          effect::Exit::Failed(e) => bk(effect::Exit::Failed(e))
-          effect::Exit::Interrupted => bk(effect::Exit::Interrupted)
-        }
-      })
-    },
-    fn(e : effect::EffectError, rk : (effect::Exit[Unit]) -> Unit) -> Unit {
+  let said = [sessions_core::jstr(session), sessions_core::jstr(text)]
+  if run != "" {
+    said.push(sessions_core::jstr(run))
+  }
+  match self.jnode_k("notify", said).await {
+    effect::Exit::Succeeded(_) => effect::Exit::Succeeded(())
+    effect::Exit::Failed(e) => {
       self.jlog("warn", "job notice not given", [
         ("session", sessions_core::jstr(session)),
         ("error", sessions_core::jstr(sessions_core::error_message(e))),
       ])
-      rk(effect::Exit::Succeeded(()))
-    },
-    k,
-  )
+      effect::Exit::Succeeded(())
+    }
+    effect::Exit::Interrupted => effect::Exit::Interrupted
+  }
 }
 
 // ── Public cross-subsystem entrypoints (`SessionDispatch`) ──
@@ -495,20 +491,14 @@ fn JobsCtx::jtell_k(
 pub fn JobsCtx::jstore_get_job_k(
   self : JobsCtx,
   id : String,
-  k : (effect::Exit[base_codec::Json]) -> Unit,
+  async k : (effect::Exit[base_codec::Json]) -> Unit,
 ) -> Unit {
   self.jstore_k("getJob", [sessions_core::jstr(id)], k)
 }
 
 /// Locked `queue_of` for `SessionDispatch.queue_of_locked_k`.
-pub fn JobsCtx::queue_of_locked_k(
-  self : JobsCtx,
-  id : String,
-  k : (effect::Exit[base_codec::Json]) -> Unit,
-) -> Unit {
-  self.locked_k(fn(lk : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
-    self.queue_of_k(id, lk)
-  }, k)
+pub async fn JobsCtx::queue_of_locked_k(self : JobsCtx, id : String) -> effect::Exit[base_codec::Json] {
+  self.locked_k(async fn() -> effect::Exit[base_codec::Json] { self.queue_of_k(id).await }).await
 }
 
 /// Top-level `#jobs` call handler (1:1 `actors.mbt:886-899`).
@@ -521,56 +511,47 @@ pub fn JobsCtx::handle_call(
   if self.gen.counters.sealed {
     return
   }
-  self.gen.spawn_work(fn(wk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    self.jobs_called_k(method, args, fn(ex : effect::Exit[base_codec::Json]) -> Unit {
-      match ex {
-        effect::Exit::Succeeded(value) => {
-          self.gen.say_node([
-            ("returned", sessions_core::jnum(id)),
-            ("value", value),
-          ])
-          wk(effect::Exit::Succeeded(()))
-        }
-        effect::Exit::Failed(e) => {
-          let fields : Array[(String, base_codec::Json)] = [
-            ("returned", sessions_core::jnum(id)),
-            ("error", sessions_core::jstr(sessions_core::error_message(e))),
-          ]
-          match sessions_core::decode_asked_error(e) {
-            Some(a) => fields.push(("cause", a.cause))
-            None => ()
-          }
-          fields.push(("value", base_codec::json_null()))
-          self.gen.say_node(fields)
-          wk(effect::Exit::Succeeded(()))
-        }
-        effect::Exit::Interrupted => wk(effect::Exit::Interrupted)
+  self.gen.spawn_work(async fn() -> effect::Exit[Unit] {
+    match self.jobs_called_k(method, args).await {
+      effect::Exit::Succeeded(value) => {
+        self.gen.say_node([
+          ("returned", sessions_core::jnum(id)),
+          ("value", value),
+        ])
       }
-    })
+      effect::Exit::Failed(e) => {
+        let fields : Array[(String, base_codec::Json)] = [
+          ("returned", sessions_core::jnum(id)),
+          ("error", sessions_core::jstr(sessions_core::error_message(e))),
+        ]
+        match sessions_core::decode_asked_error(e) {
+          Some(a) => fields.push(("cause", a.cause))
+          None => ()
+        }
+        fields.push(("value", base_codec::json_null()))
+        self.gen.say_node(fields)
+      }
+      effect::Exit::Interrupted => return effect::Exit::Interrupted
+    }
+    effect::Exit::Succeeded(())
   })
 }
 
 /// What Node asks of the jobs (`mb-jobs.ts`): `method` with `args`.
-pub fn JobsCtx::jobs_called_k(
+pub async fn JobsCtx::jobs_called_k(
   self : JobsCtx,
   method : String,
   args : Array[base_codec::Json],
-  k : (effect::Exit[base_codec::Json]) -> Unit,
-) -> Unit {
+) -> effect::Exit[base_codec::Json] {
   if self.gen.counters.sealed {
-    k(effect::Exit::Interrupted)
-    return
+    return effect::Exit::Interrupted
   }
   if method == "startId" {
-    self.locked_k(fn(lk : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
-      self.start_id_k(args, lk)
-    }, k)
-    return
+    return self.locked_k(async fn() -> effect::Exit[base_codec::Json] { self.start_id_k(args).await }).await
   }
   if method == "stop" {
     let id = (sessions_core::str_of(Some(arg_at(args, 0)))).unwrap_or("")
-    self.job_stop_k(id, k)
-    return
+    return self.job_stop_k(id).await
   }
   if method == "exited" {
     let id = (sessions_core::str_of(Some(arg_at(args, 0)))).unwrap_or("")
@@ -583,107 +564,63 @@ pub fn JobsCtx::jobs_called_k(
       None => None
     }
     let ran_ms = (sessions_core::num_of(Some(arg_at(args, 3)))).unwrap_or(0.0)
-    self.locked_k(fn(lk : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
-      self.ended_k(id, pgid, code, ran_ms, lk)
-    }, k)
-    return
+    return self.locked_k(async fn() -> effect::Exit[base_codec::Json] {
+      self.ended_k(id, pgid, code, ran_ms).await
+    }).await
   }
   if method == "relaunch" {
     if is_true(sessions_core::jget(arg_at(args, 0), "processesAdopted")) {
       // The in-process host adopted running processes before opening the queue.
-      self.locked_k(fn(lk : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
-        self.start_next_k(fn(ex : effect::Exit[Unit]) -> Unit {
-          match ex {
-            effect::Exit::Succeeded(_) => lk(effect::Exit::Succeeded(base_codec::json_null()))
-            effect::Exit::Failed(e) => lk(effect::Exit::Failed(e))
-            effect::Exit::Interrupted => lk(effect::Exit::Interrupted)
-          }
-        })
-      }, k)
-    } else {
-      self.relaunch_k(k)
+      self.locked_k(async fn() -> effect::Exit[Unit] { self.start_next_k().await }).await?
+      return effect::Exit::Succeeded(base_codec::json_null())
     }
-    return
+    return self.relaunch_k().await
   }
   if method == "shutdown" {
     self.state.closing = true
-    k(effect::Exit::Succeeded(base_codec::json_null()))
-    return
+    return effect::Exit::Succeeded(base_codec::json_null())
   }
   if method == "noticeChanged" {
     self.remote_changed(sessions_core::str_of(Some(arg_at(args, 0))).unwrap_or(""), "notify")
-    k(effect::Exit::Succeeded(base_codec::json_null()))
-    return
+    return effect::Exit::Succeeded(base_codec::json_null())
   }
   if method == "notified" {
     let tok = arg_at(args, 0)
     let raw_said = (sessions_core::str_of(Some(arg_at(args, 1)))).unwrap_or("")
-    self.locked_k(fn(lk : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
-      self.jstore_k("jobByToken", [tok], fn(ex : effect::Exit[base_codec::Json]) -> Unit {
-        match ex {
-          effect::Exit::Succeeded(job) => {
-            if is_null(job) {
-              lk(effect::Exit::Failed(fail_asked("unknown job token")))
-              return
-            }
-            let said = chars_of(trim_space_mb(raw_said), 4000)
-            if said == "" {
-              lk(effect::Exit::Failed(fail_asked("nothing to say")))
-              return
-            }
-            let job_id_json = sessions_core::field_of(job, "id")
-            self.jstore_k("addJobNotice", [job_id_json, sessions_core::jstr(said)], fn(
-              ex2 : effect::Exit[base_codec::Json],
-            ) -> Unit {
-              match ex2 {
-                effect::Exit::Succeeded(run) => {
-                  // (the run it opened told with it, bound to the turn its notice is handed to: the actor's `notify`)
-                  let opened = match run { base_codec::Json::Str(r) => r; _ => "" }
-                  self.jtell_k(job, named(job) + " says: " + said, run=opened, fn(
-                    ex3 : effect::Exit[Unit],
-                  ) -> Unit {
-                    match ex3 {
-                      effect::Exit::Succeeded(_) => lk(effect::Exit::Succeeded(base_codec::json_null()))
-                      effect::Exit::Failed(e) => lk(effect::Exit::Failed(e))
-                      effect::Exit::Interrupted => lk(effect::Exit::Interrupted)
-                    }
-                  })
-                }
-                effect::Exit::Failed(e) => lk(effect::Exit::Failed(e))
-                effect::Exit::Interrupted => lk(effect::Exit::Interrupted)
-              }
-            })
-          }
-          effect::Exit::Failed(e) => lk(effect::Exit::Failed(e))
-          effect::Exit::Interrupted => lk(effect::Exit::Interrupted)
-        }
-      })
-    }, k)
-    return
+    return self.locked_k(async fn() -> effect::Exit[base_codec::Json] {
+      let job = self.jstore_k("jobByToken", [tok]).await?
+      if is_null(job) {
+        return effect::Exit::Failed(fail_asked("unknown job token"))
+      }
+      let said = chars_of(trim_space_mb(raw_said), 4000)
+      if said == "" {
+        return effect::Exit::Failed(fail_asked("nothing to say"))
+      }
+      let job_id_json = sessions_core::field_of(job, "id")
+      let run = self.jstore_k("addJobNotice", [job_id_json, sessions_core::jstr(said)]).await?
+      // (the run it opened told with it, bound to the turn its notice is handed to: the actor's `notify`)
+      let opened = match run { base_codec::Json::Str(r) => r; _ => "" }
+      self.jtell_k(job, named(job) + " says: " + said, run=opened).await?
+      effect::Exit::Succeeded(base_codec::json_null())
+    }).await
   }
   if method == "memorySeen" {
     self.note_pressure(sessions_core::str_of(Some(arg_at(args, 0))))
-    k(effect::Exit::Succeeded(base_codec::json_null()))
-    return
+    return effect::Exit::Succeeded(base_codec::json_null())
   }
   if method == "queueOf" {
     let id = (sessions_core::str_of(Some(arg_at(args, 0)))).unwrap_or("")
-    self.queue_of_locked_k(id, k)
-    return
+    return self.queue_of_locked_k(id).await
   }
   if method == "screenHolder" {
     let except = sessions_core::str_of(Some(arg_at(args, 0)))
-    self.locked_k(fn(lk : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
-      self.screen_holder_k(except, fn(ex : effect::Exit[Option[String]]) -> Unit {
-        match ex {
-          effect::Exit::Succeeded(Some(s)) => lk(effect::Exit::Succeeded(sessions_core::jstr(s)))
-          effect::Exit::Succeeded(None) => lk(effect::Exit::Succeeded(base_codec::json_null()))
-          effect::Exit::Failed(e) => lk(effect::Exit::Failed(e))
-          effect::Exit::Interrupted => lk(effect::Exit::Interrupted)
-        }
-      })
-    }, k)
-    return
+    let holder = self.locked_k(async fn() -> effect::Exit[Option[String]] {
+      self.screen_holder_k(except).await
+    }).await?
+    return effect::Exit::Succeeded(match holder {
+      Some(s) => sessions_core::jstr(s)
+      None => base_codec::json_null()
+    })
   }
   if method == "screenAsked" {
     let token = (sessions_core::str_of(Some(arg_at(args, 0)))).unwrap_or("")
@@ -692,26 +629,20 @@ pub fn JobsCtx::jobs_called_k(
       Some(n) => n.to_int()
       None => 0
     }
-    self.locked_k(fn(lk : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
-      self.screen_asked_k(token, ask, pid, lk)
-    }, k)
-    return
+    return self.locked_k(async fn() -> effect::Exit[base_codec::Json] {
+      self.screen_asked_k(token, ask, pid).await
+    }).await
   }
   if method == "claims" {
     self.state.claims = claims_of_json(arg_at(args, 0))
-    k(effect::Exit::Succeeded(base_codec::json_null()))
-    return
+    return effect::Exit::Succeeded(base_codec::json_null())
   }
-  k(effect::Exit::Failed(fail_asked("no jobs method " + method)))
+  effect::Exit::Failed(fail_asked("no jobs method " + method))
 }
 
 // ── startId ──
 
-fn JobsCtx::start_id_k(
-  self : JobsCtx,
-  args : Array[base_codec::Json],
-  k : (effect::Exit[base_codec::Json]) -> Unit,
-) -> Unit {
+async fn JobsCtx::start_id_k(self : JobsCtx, args : Array[base_codec::Json]) -> effect::Exit[base_codec::Json] {
   let session = (sessions_core::str_of(Some(arg_at(args, 0)))).unwrap_or("")
   let name = (sessions_core::str_of(Some(arg_at(args, 1)))).unwrap_or("")
   let command = (sessions_core::str_of(Some(arg_at(args, 2)))).unwrap_or("")
@@ -723,353 +654,193 @@ fn JobsCtx::start_id_k(
   let queue = arg_at(args, 8)
   let sandbox = arg_at(args, 9)
 
-  let check_after_id = fn() -> Unit {
-    if trim_space_mb(command) == "" {
-      k(effect::Exit::Failed(fail_asked("command is empty")))
-      return
-    }
-    let screen = is_true(sessions_core::jget(queue, "screen"))
-    let small = is_true(sessions_core::jget(queue, "small"))
-    if screen && small {
-      k(effect::Exit::Failed(fail_asked("a small task cannot use the screen")))
-      return
-    }
-    let after_dir = fn() -> Unit {
-      let port_is_num = match port {
-        base_codec::Json::Num(p, _) => {
-          if p < 1024.0 {
-            k(effect::Exit::Failed(fail_asked("a service's port is 1024 or above")))
-            return
-          }
-          true
-        }
-        _ => false
-      }
-      if watch && port_is_num {
-        k(effect::Exit::Failed(fail_asked("a watch is a job, not a web service: give it no port")))
-        return
-      }
-      if !is_null(sandbox) && (port_is_num || !is_null(queue)) {
-        k(effect::Exit::Failed(fail_asked("a sandbox's task is neither a service nor queued here")))
-        return
-      }
-      // (its schedules counted, paused ones too: host_sessions `chat_jobs_full`, as a schedule's start counts them)
-      self.jstore_k(
-        "jobsHeldFull",
-        [sessions_core::jstr(session)],
-        fn(ex : effect::Exit[base_codec::Json]) -> Unit {
-          match ex {
-            effect::Exit::Succeeded(at_least) => {
-              if sessions_core::truthy(at_least) {
-                k(effect::Exit::Failed(fail_asked(
-                  "this session runs " + MAX_RUNNING.to_string() + " jobs already; stop some first",
-                )))
-                return
-              }
-              let create_job = fn() -> Unit {
-                self.jnode_k(
-                  "newJob",
-                  [
-                    sessions_core::jstr(session),
-                    sessions_core::jstr(name),
-                    sessions_core::jstr(command),
-                    sessions_core::jstr(cwd),
-                    port,
-                    sessions_core::jbool(watch),
-                    id,
-                    queue,
-                    sandbox,
-                  ],
-                  fn(ex_new : effect::Exit[base_codec::Json]) -> Unit {
-                    match ex_new {
-                      effect::Exit::Succeeded(job) => {
-                        let job_id = (sessions_core::str_of(sessions_core::jget(job, "id"))).unwrap_or("")
-                        if !is_null(queue) {
-                          self.start_next_k(fn(ex_sn : effect::Exit[Unit]) -> Unit {
-                            match ex_sn {
-                              effect::Exit::Succeeded(_) => {
-                                self.jstore_k("getJob", [sessions_core::jstr(job_id)], fn(
-                                  ex_get : effect::Exit[base_codec::Json],
-                                ) -> Unit {
-                                  match ex_get {
-                                    effect::Exit::Succeeded(now_raw) => {
-                                      let now = if is_null(now_raw) { job } else { now_raw }
-                                      if is_true(sessions_core::jget(now, "queued")) {
-                                        let why_j = match self.state.why {
-                                          Some(w) => sessions_core::jstr(w)
-                                          None => base_codec::json_null()
-                                        }
-                                        self.jlog("info", "job queued", [
-                                          ("job", sessions_core::jstr(job_id)),
-                                          ("session", sessions_core::jstr(session)),
-                                          ("name", sessions_core::field_of(job, "name")),
-                                          ("why", why_j),
-                                        ])
-                                      }
-                                      k(effect::Exit::Succeeded(now))
-                                    }
-                                    effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-                                    effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                                  }
-                                })
-                              }
-                              effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-                              effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                            }
-                          })
-                          return
-                        }
-                        sessions_core::catch_k(
-                          fn(sk : (effect::Exit[Unit]) -> Unit) -> Unit {
-                            self.spawn_job_k(job, false, base_codec::json_obj([]), sk)
-                          },
-                          fn(e : effect::EffectError, rk : (effect::Exit[Unit]) -> Unit) -> Unit {
-                            self.jstore_k(
-                              "jobEnded",
-                              [
-                                sessions_core::jstr(job_id),
-                                sessions_core::jstr("failed"),
-                                base_codec::json_null(),
-                              ],
-                              fn(ex_end : effect::Exit[base_codec::Json]) -> Unit {
-                                match ex_end {
-                                  effect::Exit::Succeeded(_) => rk(effect::Exit::Failed(e))
-                                  effect::Exit::Failed(e2) => rk(effect::Exit::Failed(e2))
-                                  effect::Exit::Interrupted => rk(effect::Exit::Interrupted)
-                                }
-                              },
-                            )
-                          },
-                          fn(ex_sp : effect::Exit[Unit]) -> Unit {
-                            match ex_sp {
-                              effect::Exit::Succeeded(_) => {
-                                self.jlog("info", "job started", [
-                                  ("job", sessions_core::jstr(job_id)),
-                                  ("session", sessions_core::jstr(session)),
-                                  ("name", sessions_core::field_of(job, "name")),
-                                  ("port", port),
-                                ])
-                                self.jstore_k("getJob", [sessions_core::jstr(job_id)], fn(
-                                  ex_get : effect::Exit[base_codec::Json],
-                                ) -> Unit {
-                                  match ex_get {
-                                    effect::Exit::Succeeded(now_raw) => {
-                                      let now = if is_null(now_raw) { job } else { now_raw }
-                                      k(effect::Exit::Succeeded(now))
-                                    }
-                                    effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-                                    effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                                  }
-                                })
-                              }
-                              effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-                              effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                            }
-                          },
-                        )
-                      }
-                      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-                      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                    }
-                  },
-                )
-              }
-              if port_is_num {
-                self.jstore_k("jobAtPort", [port], fn(
-                  ex_p : effect::Exit[base_codec::Json],
-                ) -> Unit {
-                  match ex_p {
-                    effect::Exit::Succeeded(taken) => {
-                      if !is_null(taken) {
-                        let port_str = base_codec::json_stringify(builders_core::normalize_json(port))
-                        k(effect::Exit::Failed(fail_asked(
-                          "port " + port_str + " is " + named(taken) + "'s already",
-                        )))
-                        return
-                      }
-                      create_job()
-                    }
-                    effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-                    effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                  }
-                })
-              } else {
-                create_job()
-              }
-            }
-            effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-            effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-          }
-        },
-      )
-    }
-    if !checked {
-      self.jnode_k("isDir", [sessions_core::jstr(cwd)], fn(
-        ex_d : effect::Exit[base_codec::Json],
-      ) -> Unit {
-        match ex_d {
-          effect::Exit::Succeeded(ok) => {
-            if !sessions_core::truthy(ok) {
-              k(effect::Exit::Failed(fail_asked("no such directory: " + cwd)))
-              return
-            }
-            after_dir()
-          }
-          effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-          effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-        }
-      })
-    } else {
-      after_dir()
+  if id is base_codec::Json::Str(_) {
+    let job = self.jstore_k("getJob", [id]).await?
+    if !is_null(job) {
+      return effect::Exit::Succeeded(job)
     }
   }
-
-  match id {
-    base_codec::Json::Str(_) => {
-      self.jstore_k("getJob", [id], fn(ex : effect::Exit[base_codec::Json]) -> Unit {
-        match ex {
-          effect::Exit::Succeeded(job) => {
-            if !is_null(job) {
-              k(effect::Exit::Succeeded(job))
-              return
-            }
-            check_after_id()
-          }
-          effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-          effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-        }
-      })
-    }
-    _ => check_after_id()
+  if trim_space_mb(command) == "" {
+    return effect::Exit::Failed(fail_asked("command is empty"))
   }
+  let screen = is_true(sessions_core::jget(queue, "screen"))
+  let small = is_true(sessions_core::jget(queue, "small"))
+  if screen && small {
+    return effect::Exit::Failed(fail_asked("a small task cannot use the screen"))
+  }
+  if !checked && !sessions_core::truthy(self.jnode_k("isDir", [sessions_core::jstr(cwd)]).await?) {
+    return effect::Exit::Failed(fail_asked("no such directory: " + cwd))
+  }
+  let port_is_num = match port {
+    base_codec::Json::Num(p, _) => {
+      if p < 1024.0 {
+        return effect::Exit::Failed(fail_asked("a service's port is 1024 or above"))
+      }
+      true
+    }
+    _ => false
+  }
+  if watch && port_is_num {
+    return effect::Exit::Failed(fail_asked("a watch is a job, not a web service: give it no port"))
+  }
+  if !is_null(sandbox) && (port_is_num || !is_null(queue)) {
+    return effect::Exit::Failed(fail_asked("a sandbox's task is neither a service nor queued here"))
+  }
+  // (its schedules counted, paused ones too: host_sessions `chat_jobs_full`, as a schedule's start counts them)
+  if sessions_core::truthy(self.jstore_k("jobsHeldFull", [sessions_core::jstr(session)]).await?) {
+    return effect::Exit::Failed(fail_asked(
+      "this session runs " + MAX_RUNNING.to_string() + " jobs already; stop some first",
+    ))
+  }
+  if port_is_num {
+    let taken = self.jstore_k("jobAtPort", [port]).await?
+    if !is_null(taken) {
+      let port_str = base_codec::json_stringify(builders_core::normalize_json(port))
+      return effect::Exit::Failed(fail_asked("port " + port_str + " is " + named(taken) + "'s already"))
+    }
+  }
+  let job = self.jnode_k("newJob", [
+    sessions_core::jstr(session),
+    sessions_core::jstr(name),
+    sessions_core::jstr(command),
+    sessions_core::jstr(cwd),
+    port,
+    sessions_core::jbool(watch),
+    id,
+    queue,
+    sandbox,
+  ]).await?
+  let job_id = (sessions_core::str_of(sessions_core::jget(job, "id"))).unwrap_or("")
+  if !is_null(queue) {
+    self.start_next_k().await?
+    let now_raw = self.jstore_k("getJob", [sessions_core::jstr(job_id)]).await?
+    let now = if is_null(now_raw) { job } else { now_raw }
+    if is_true(sessions_core::jget(now, "queued")) {
+      let why_j = match self.state.why {
+        Some(w) => sessions_core::jstr(w)
+        None => base_codec::json_null()
+      }
+      self.jlog("info", "job queued", [
+        ("job", sessions_core::jstr(job_id)),
+        ("session", sessions_core::jstr(session)),
+        ("name", sessions_core::field_of(job, "name")),
+        ("why", why_j),
+      ])
+    }
+    return effect::Exit::Succeeded(now)
+  }
+  match self.spawn_job_k(job, false, base_codec::json_obj([])).await {
+    effect::Exit::Succeeded(_) => ()
+    effect::Exit::Failed(e) => {
+      self.job_failed_k(job_id).await?
+      return effect::Exit::Failed(e)
+    }
+    effect::Exit::Interrupted => return effect::Exit::Interrupted
+  }
+  self.jlog("info", "job started", [
+    ("job", sessions_core::jstr(job_id)),
+    ("session", sessions_core::jstr(session)),
+    ("name", sessions_core::field_of(job, "name")),
+    ("port", port),
+  ])
+  let now_raw = self.jstore_k("getJob", [sessions_core::jstr(job_id)]).await?
+  effect::Exit::Succeeded(if is_null(now_raw) { job } else { now_raw })
 }
 
-fn JobsCtx::spawn_job_k(
+async fn JobsCtx::spawn_job_k(
   self : JobsCtx,
   job : base_codec::Json,
   restarted : Bool,
   extra : base_codec::Json,
-  k : (effect::Exit[Unit]) -> Unit,
-) -> Unit {
+) -> effect::Exit[Unit] {
   let id = (sessions_core::str_of(sessions_core::jget(job, "id"))).unwrap_or("")
-  self.jnode_k(
-    "spawn",
-    [sessions_core::jstr(id), sessions_core::jbool(restarted), extra],
-    fn(ex : effect::Exit[base_codec::Json]) -> Unit {
-      match ex {
-        effect::Exit::Succeeded(res) => {
-          let pgid = match sessions_core::num_of(Some(res)) {
-            Some(n) => n.to_int()
-            None => 0
+  let res = self.jnode_k("spawn", [sessions_core::jstr(id), sessions_core::jbool(restarted), extra]).await?
+  let pgid = match sessions_core::num_of(Some(res)) {
+    Some(n) => n.to_int()
+    None => 0
+  }
+  let _ = self.state.pending_exits.remove(id)
+  self.state.running.set(id, Run::{ pgid: pgid, stopping: false })
+  effect::Exit::Succeeded(())
+}
+
+/// A job that did not start, kept as ended: it failed, with no exit code.
+async fn JobsCtx::job_failed_k(self : JobsCtx, id : String) -> effect::Exit[Unit] {
+  let _ = self.jstore_k("jobEnded", [
+    sessions_core::jstr(id),
+    sessions_core::jstr("failed"),
+    base_codec::json_null(),
+  ]).await?
+  effect::Exit::Succeeded(())
+}
+
+async fn JobsCtx::stored_now_k(self : JobsCtx) -> effect::Exit[Double] {
+  let v = self.jstore_k("now", []).await?
+  effect::Exit::Succeeded((sessions_core::num_of(Some(v))).unwrap_or(self.gen.counters.now))
+}
+
+async fn JobsCtx::line_k(self : JobsCtx) -> effect::Exit[(Array[admit::Waiting], Array[admit::Started])] {
+  let v = self.jstore_k("remoteQueueJobs", []).await?
+  let waiting : Array[admit::Waiting] = []
+  let running : Array[admit::Started] = []
+  // (a station that counts task CPU slots says them beside its jobs: `{jobs, cpuSlots}`; else its jobs alone)
+  let (rows_v, slots) = match v {
+    base_codec::Json::Arr(_) => (v, -1)
+    _ => (sessions_core::field_of(v, "jobs"), (sessions_core::num_of(sessions_core::jget(v, "cpuSlots"))).unwrap_or(-1.0).to_int())
+  }
+  self.state.cpu_slots = slots
+  match rows_v {
+    base_codec::Json::Arr(rows) => {
+      for i in 0..<rows.length() {
+        let j = rows[i]
+        let id = (sessions_core::str_of(sessions_core::jget(j, "id"))).unwrap_or("")
+        let screen = is_true(sessions_core::jget(j, "screen"))
+        let small = is_true(sessions_core::jget(j, "small"))
+        let cpus = (sessions_core::num_of(sessions_core::jget(j, "cpus"))).unwrap_or(1.0).to_int()
+        if is_true(sessions_core::jget(j, "queued")) {
+          let sess = (sessions_core::str_of(sessions_core::jget(j, "sessionKey"))).unwrap_or("")
+          let qat = (sessions_core::num_of(sessions_core::jget(j, "startedAt"))).unwrap_or(0.0)
+          waiting.push(admit::Waiting::{
+            id: id,
+            session: sess,
+            screen: screen,
+            queued_at: qat,
+            small: small,
+            cpus: cpus,
+          })
+        } else {
+          // Node's `startedAt` of a started queued job is when it began; the Pion station says so in `ranAt`.
+          let ran_at = match sessions_core::num_of(sessions_core::jget(j, "ranAt")) {
+            Some(r) => r
+            None => (sessions_core::num_of(sessions_core::jget(j, "startedAt"))).unwrap_or(0.0)
           }
-          self.state.running.set(id, Run::{ pgid: pgid, stopping: false })
-          k(effect::Exit::Succeeded(()))
+          running.push(admit::Started::of(id, screen, small, cpus, ran_at, self.gen.counters.now))
         }
-        effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-        effect::Exit::Interrupted => k(effect::Exit::Interrupted)
       }
-    },
+    }
+    _ => ()
+  }
+  sort_waiting_by_queued_at(waiting)
+  effect::Exit::Succeeded((waiting, running))
+}
+
+async fn JobsCtx::chosen_k(self : JobsCtx) -> effect::Exit[Option[admit::Picked]] {
+  let (waiting, running) = self.line_k().await?
+  let chosen = admit::pick(
+    waiting,
+    running,
+    self.state.pressure,
+    self.state.person,
+    fn(s : String) -> Option[Double] { self.state.last_of.get(s) },
+    admit::claims_held(self.state.claims),
+    slots=self.state.cpu_slots,
+    now=self.gen.counters.now,
   )
-}
-
-fn JobsCtx::stored_now_k(
-  self : JobsCtx,
-  k : (effect::Exit[Double]) -> Unit,
-) -> Unit {
-  self.jstore_k("now", [], fn(ex : effect::Exit[base_codec::Json]) -> Unit {
-    match ex {
-      effect::Exit::Succeeded(v) => {
-        let n = (sessions_core::num_of(Some(v))).unwrap_or(self.gen.counters.now)
-        k(effect::Exit::Succeeded(n))
-      }
-      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-    }
-  })
-}
-
-fn JobsCtx::line_k(
-  self : JobsCtx,
-  k : (effect::Exit[(Array[admit::Waiting], Array[admit::Started])]) -> Unit,
-) -> Unit {
-  self.jstore_k("remoteQueueJobs", [], fn(ex : effect::Exit[base_codec::Json]) -> Unit {
-    match ex {
-      effect::Exit::Succeeded(v) => {
-        let waiting : Array[admit::Waiting] = []
-        let running : Array[admit::Started] = []
-        // (a station that counts task CPU slots says them beside its jobs: `{jobs, cpuSlots}`; else its jobs alone)
-        let (rows_v, slots) = match v {
-          base_codec::Json::Arr(_) => (v, -1)
-          _ => (sessions_core::field_of(v, "jobs"), (sessions_core::num_of(sessions_core::jget(v, "cpuSlots"))).unwrap_or(-1.0).to_int())
-        }
-        self.state.cpu_slots = slots
-        match rows_v {
-          base_codec::Json::Arr(rows) => {
-            for i in 0..<rows.length() {
-              let j = rows[i]
-              let id = (sessions_core::str_of(sessions_core::jget(j, "id"))).unwrap_or("")
-              let screen = is_true(sessions_core::jget(j, "screen"))
-              let small = is_true(sessions_core::jget(j, "small"))
-              let cpus = (sessions_core::num_of(sessions_core::jget(j, "cpus"))).unwrap_or(1.0).to_int()
-              if is_true(sessions_core::jget(j, "queued")) {
-                let sess = (sessions_core::str_of(sessions_core::jget(j, "sessionKey"))).unwrap_or("")
-                let qat = (sessions_core::num_of(sessions_core::jget(j, "startedAt"))).unwrap_or(0.0)
-                waiting.push(admit::Waiting::{
-                  id: id,
-                  session: sess,
-                  screen: screen,
-                  queued_at: qat,
-                  small: small,
-                  cpus: cpus,
-                })
-              } else {
-                // Node's `startedAt` of a started queued job is when it began; the Pion station says so in `ranAt`.
-                let ran_at = match sessions_core::num_of(sessions_core::jget(j, "ranAt")) {
-                  Some(r) => r
-                  None => (sessions_core::num_of(sessions_core::jget(j, "startedAt"))).unwrap_or(0.0)
-                }
-                running.push(admit::Started::of(id, screen, small, cpus, ran_at, self.gen.counters.now))
-              }
-            }
-          }
-          _ => ()
-        }
-        sort_waiting_by_queued_at(waiting)
-        k(effect::Exit::Succeeded((waiting, running)))
-      }
-      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-    }
-  })
-}
-
-fn JobsCtx::chosen_k(
-  self : JobsCtx,
-  k : (effect::Exit[Option[admit::Picked]]) -> Unit,
-) -> Unit {
-  self.line_k(fn(ex : effect::Exit[(Array[admit::Waiting], Array[admit::Started])]) -> Unit {
-    match ex {
-      effect::Exit::Succeeded((waiting, running)) => {
-        let chosen = admit::pick(
-          waiting,
-          running,
-          self.state.pressure,
-          self.state.person,
-          fn(s : String) -> Option[Double] { self.state.last_of.get(s) },
-          admit::claims_held(self.state.claims),
-          slots=self.state.cpu_slots,
-          now=self.gen.counters.now,
-        )
-        self.state.why = match chosen {
-          Some(admit::Picked::Wait(w)) => Some(w)
-          _ => None
-        }
-        k(effect::Exit::Succeeded(chosen))
-      }
-      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-    }
-  })
+  self.state.why = match chosen {
+    Some(admit::Picked::Wait(w)) => Some(w)
+    _ => None
+  }
+  effect::Exit::Succeeded(chosen)
 }
 
 fn JobsCtx::watch_queue(self : JobsCtx) -> Unit {
@@ -1085,884 +856,409 @@ fn JobsCtx::look_later(self : JobsCtx) -> Unit {
 }
 
 fn JobsCtx::run_look_later(self : JobsCtx) -> Unit {
-  self.gen.spawn_work(fn(wk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    sessions_core::catch_k(
-      fn(bk : (effect::Exit[Bool]) -> Unit) -> Unit {
-        if self.state.closing {
-          bk(effect::Exit::Succeeded(false))
-          return
-        }
-        sessions_core::catch_k(
-          fn(pk : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
-            self.jnode_k("pressure", [], pk)
-          },
-          fn(_e : effect::EffectError, rk : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
-            rk(effect::Exit::Succeeded(base_codec::json_null()))
-          },
-          fn(ex_p : effect::Exit[base_codec::Json]) -> Unit {
-            match ex_p {
-              effect::Exit::Succeeded(pressure) => {
-                self.note_pressure(sessions_core::str_of(Some(pressure)))
-                self.look_person_k(fn(ex_lp : effect::Exit[Unit]) -> Unit {
-                  match ex_lp {
-                    effect::Exit::Succeeded(_) => {
-                      self.locked_k(fn(lk : (effect::Exit[Bool]) -> Unit) -> Unit {
-                        self.start_next_k(fn(ex_sn : effect::Exit[Unit]) -> Unit {
-                          match ex_sn {
-                            effect::Exit::Succeeded(_) => {
-                              self.line_k(fn(
-                                ex_ln : effect::Exit[(Array[admit::Waiting], Array[admit::Started])],
-                              ) -> Unit {
-                                match ex_ln {
-                                  effect::Exit::Succeeded((waiting, _)) => {
-                                    lk(effect::Exit::Succeeded(!self.state.closing && waiting.length() > 0))
-                                  }
-                                  effect::Exit::Failed(e) => lk(effect::Exit::Failed(e))
-                                  effect::Exit::Interrupted => lk(effect::Exit::Interrupted)
-                                }
-                              })
-                            }
-                            effect::Exit::Failed(e) => lk(effect::Exit::Failed(e))
-                            effect::Exit::Interrupted => lk(effect::Exit::Interrupted)
-                          }
-                        })
-                      }, bk)
-                    }
-                    effect::Exit::Failed(e) => bk(effect::Exit::Failed(e))
-                    effect::Exit::Interrupted => bk(effect::Exit::Interrupted)
-                  }
-                })
-              }
-              effect::Exit::Failed(e) => bk(effect::Exit::Failed(e))
-              effect::Exit::Interrupted => bk(effect::Exit::Interrupted)
-            }
-          },
-        )
-      },
-      fn(_e : effect::EffectError, rk : (effect::Exit[Bool]) -> Unit) -> Unit {
-        rk(effect::Exit::Succeeded(false))
-      },
-      fn(ex_go : effect::Exit[Bool]) -> Unit {
-        match ex_go {
-          effect::Exit::Succeeded(go_on) => {
-            if go_on {
-              self.look_later()
-            } else {
-              self.state.looking = false
-              self.state.why = None
-            }
-            wk(effect::Exit::Succeeded(()))
-          }
-          effect::Exit::Failed(_) => {
-            self.state.looking = false
-            self.state.why = None
-            wk(effect::Exit::Succeeded(()))
-          }
-          effect::Exit::Interrupted => {
-            self.state.looking = false
-            self.state.why = None
-            wk(effect::Exit::Interrupted)
-          }
-        }
-      },
-    )
+  self.gen.spawn_work(async fn() -> effect::Exit[Unit] {
+    let looked = self.look_k().await
+    if looked is effect::Exit::Succeeded(true) {
+      self.look_later()
+    } else {
+      self.state.looking = false
+      self.state.why = None
+    }
+    if looked is effect::Exit::Interrupted { effect::Exit::Interrupted } else { effect::Exit::Succeeded(()) }
   })
 }
 
-fn JobsCtx::look_person_k(
-  self : JobsCtx,
-  k : (effect::Exit[Unit]) -> Unit,
-) -> Unit {
+/// A look at the queue: the memory and the person read again, and what may start now started. Whether to look again.
+async fn JobsCtx::look_k(self : JobsCtx) -> effect::Exit[Bool] {
+  if self.state.closing {
+    return effect::Exit::Succeeded(false)
+  }
+  let pressure = match self.jnode_k("pressure", []).await {
+    effect::Exit::Succeeded(said) => sessions_core::str_of(Some(said))
+    effect::Exit::Failed(_) => None
+    effect::Exit::Interrupted => return effect::Exit::Interrupted
+  }
+  self.note_pressure(pressure)
+  self.look_person_k().await?
+  self.locked_k(async fn() -> effect::Exit[Bool] {
+    self.start_next_k().await?
+    let (waiting, _) = self.line_k().await?
+    effect::Exit::Succeeded(!self.state.closing && waiting.length() > 0)
+  }).await
+}
+
+async fn JobsCtx::look_person_k(self : JobsCtx) -> effect::Exit[Unit] {
   if self.state.reading_person {
-    k(effect::Exit::Succeeded(()))
-    return
+    return effect::Exit::Succeeded(())
   }
   self.state.reading_person = true
-  sessions_core::catch_k(
-    fn(bk : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
-      self.jnode_k("inputIdle", [], bk)
-    },
-    fn(_e : effect::EffectError, rk : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
-      rk(effect::Exit::Succeeded(base_codec::json_null()))
-    },
-    fn(ex : effect::Exit[base_codec::Json]) -> Unit {
-      self.state.reading_person = false
-      match ex {
-        effect::Exit::Succeeded(idle) => {
-          self.state.person = match idle {
-            base_codec::Json::Num(n, _) => n < admit::PERSON_IDLE_MS
-            _ => false
-          }
-          k(effect::Exit::Succeeded(()))
-        }
-        effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-        effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-      }
-    },
-  )
-}
-
-fn JobsCtx::start_next_k(
-  self : JobsCtx,
-  k : (effect::Exit[Unit]) -> Unit,
-) -> Unit {
-  if self.state.closing {
-    k(effect::Exit::Succeeded(()))
-    return
+  let idle = self.jnode_k("inputIdle", []).await
+  self.state.reading_person = false
+  if idle is effect::Exit::Interrupted {
+    return effect::Exit::Interrupted
   }
-  self.prune_k(fn(ex1 : effect::Exit[Unit]) -> Unit {
-    match ex1 {
-      effect::Exit::Succeeded(_) => {
-        self.admit_next_k(fn(ex2 : effect::Exit[Unit]) -> Unit {
-          match ex2 {
-            effect::Exit::Succeeded(_) => {
-              self.line_k(fn(
-                ex3 : effect::Exit[(Array[admit::Waiting], Array[admit::Started])],
-              ) -> Unit {
-                match ex3 {
-                  effect::Exit::Succeeded((waiting, running)) => {
-                    let mut any_small_w = false
-                    for i in 0..<waiting.length() {
-                      if waiting[i].small {
-                        any_small_w = true
-                        break
-                      }
-                    }
-                    let mut any_small_r = false
-                    for i in 0..<running.length() {
-                      if running[i].small {
-                        any_small_r = true
-                        break
-                      }
-                    }
-                    let after_second = fn() -> Unit {
-                      self.serve_k(fn(ex4 : effect::Exit[Unit]) -> Unit {
-                        match ex4 {
-                          effect::Exit::Succeeded(_) => self.tell_long_k(k)
-                          other => k(other)
-                        }
-                      })
-                    }
-                    if any_small_w && !any_small_r {
-                      self.admit_next_k(fn(ex_a2 : effect::Exit[Unit]) -> Unit {
-                        match ex_a2 {
-                          effect::Exit::Succeeded(_) => after_second()
-                          other => k(other)
-                        }
-                      })
-                    } else {
-                      after_second()
-                    }
-                  }
-                  effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-                  effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                }
-              })
-            }
-            other => k(other)
-          }
-        })
-      }
-      other => k(other)
-    }
-  })
+  self.state.person = match idle {
+    effect::Exit::Succeeded(base_codec::Json::Num(n, _)) => n < admit::PERSON_IDLE_MS
+    _ => false
+  }
+  effect::Exit::Succeeded(())
 }
 
-fn JobsCtx::admit_next_k(
-  self : JobsCtx,
-  k : (effect::Exit[Unit]) -> Unit,
-) -> Unit {
-  self.chosen_k(fn(ex : effect::Exit[Option[admit::Picked]]) -> Unit {
-    match ex {
-      effect::Exit::Succeeded(chosen) => {
-        match chosen {
-          Some(admit::Picked::Wait(_)) => {
-            self.watch_queue()
-            k(effect::Exit::Succeeded(()))
-            return
-          }
-          Some(admit::Picked::Start(w)) => {
-            self.jstore_k("getJob", [sessions_core::jstr(w.id)], fn(
-              ex_job : effect::Exit[base_codec::Json],
-            ) -> Unit {
-              match ex_job {
-                effect::Exit::Succeeded(job) => {
-                  if is_null(job) ||
-                  !opt_str_is(sessions_core::str_of(sessions_core::jget(job, "state")), "running") ||
-                  !is_true(sessions_core::jget(job, "queued"))
-                  {
-                    k(effect::Exit::Succeeded(()))
-                    return
-                  }
-                  self.state.last_of.set(w.session, self.gen.counters.now)
-                  let extra = if is_true(sessions_core::jget(job, "small")) {
-                    base_codec::json_obj([
-                      ("STILLFAIL_CPUS", sessions_core::jstr("1")),
-                      ("MAKEFLAGS", sessions_core::jstr("-j1")),
-                      ("CARGO_BUILD_JOBS", sessions_core::jstr("1")),
-                      ("CMAKE_BUILD_PARALLEL_LEVEL", sessions_core::jstr("1")),
-                    ])
-                  } else {
-                    base_codec::json_obj([])
-                  }
-                  let check_more = fn() -> Unit {
-                    self.line_k(fn(
-                      ex_l : effect::Exit[(Array[admit::Waiting], Array[admit::Started])],
-                    ) -> Unit {
-                      match ex_l {
-                        effect::Exit::Succeeded((waiting, _)) => {
-                          if waiting.length() > 0 {
-                            self.watch_queue()
-                          }
-                          k(effect::Exit::Succeeded(()))
-                        }
-                        effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-                        effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                      }
-                    })
-                  }
-                  sessions_core::catch_k(
-                    fn(sk : (effect::Exit[Unit]) -> Unit) -> Unit {
-                      self.spawn_job_k(job, false, extra, fn(ex_sp : effect::Exit[Unit]) -> Unit {
-                        match ex_sp {
-                          effect::Exit::Succeeded(_) => {
-                            self.jlog("info", "queued job started", [
-                              ("job", sessions_core::jstr(w.id)),
-                              ("session", sessions_core::field_of(job, "sessionKey")),
-                              ("name", sessions_core::field_of(job, "name")),
-                            ])
-                            sk(effect::Exit::Succeeded(()))
-                          }
-                          other => sk(other)
-                        }
-                      })
-                    },
-                    fn(e : effect::EffectError, rk : (effect::Exit[Unit]) -> Unit) -> Unit {
-                      let m = sessions_core::error_message(e)
-                      self.jstore_k("getJob", [sessions_core::jstr(w.id)], fn(
-                        ex_cur : effect::Exit[base_codec::Json],
-                      ) -> Unit {
-                        match ex_cur {
-                          effect::Exit::Succeeded(cur) if !is_null(cur) &&
-                          sessions_core::str_of(sessions_core::jget(cur, "state")).unwrap_or("") !=
-                          "running" => {
-                            rk(effect::Exit::Succeeded(()))
-                            return
-                          }
-                          _ => ()
-                        }
-                        self.jlog("warn", "queued job not started", [
-                          ("job", sessions_core::jstr(w.id)),
-                          ("error", sessions_core::jstr(m)),
-                        ])
-                        sessions_core::catch_k(
-                          fn(ak : (effect::Exit[Unit]) -> Unit) -> Unit {
-                            self.jnode_k(
-                              "append",
-                              [
-                                sessions_core::field_of(job, "log"),
-                                sessions_core::jstr("[still.fail] could not start: " + m + "\n"),
-                              ],
-                              fn(ex_a : effect::Exit[base_codec::Json]) -> Unit {
-                                match ex_a {
-                                  effect::Exit::Succeeded(_) => ak(effect::Exit::Succeeded(()))
-                                  effect::Exit::Failed(e2) => ak(effect::Exit::Failed(e2))
-                                  effect::Exit::Interrupted => ak(effect::Exit::Interrupted)
-                                }
-                              },
-                            )
-                          },
-                          fn(_e2 : effect::EffectError, rk2 : (effect::Exit[Unit]) -> Unit) -> Unit {
-                            rk2(effect::Exit::Succeeded(()))
-                          },
-                          fn(ex_ap : effect::Exit[Unit]) -> Unit {
-                            match ex_ap {
-                              effect::Exit::Succeeded(_) => {
-                                self.jstore_k(
-                                  "jobEnded",
-                                  [
-                                    sessions_core::jstr(w.id),
-                                    sessions_core::jstr("failed"),
-                                    base_codec::json_null(),
-                                  ],
-                                  fn(ex_je : effect::Exit[base_codec::Json]) -> Unit {
-                                    match ex_je {
-                                      effect::Exit::Succeeded(_) => {
-                                        self.jtell_k(
-                                          job,
-                                          named(job) + " could not be started: " + m,
-                                          rk,
-                                        )
-                                      }
-                                      effect::Exit::Failed(e3) => rk(effect::Exit::Failed(e3))
-                                      effect::Exit::Interrupted => rk(effect::Exit::Interrupted)
-                                    }
-                                  },
-                                )
-                              }
-                              other => rk(other)
-                            }
-                          },
-                        )
-                      })
-                    },
-                    fn(ex_done : effect::Exit[Unit]) -> Unit {
-                      match ex_done {
-                        effect::Exit::Succeeded(_) => check_more()
-                        other => k(other)
-                      }
-                    },
-                  )
-                }
-                effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-                effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-              }
-            })
-          }
-          None => k(effect::Exit::Succeeded(()))
-        }
-      }
-      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+async fn JobsCtx::start_next_k(self : JobsCtx) -> effect::Exit[Unit] {
+  if self.state.closing {
+    return effect::Exit::Succeeded(())
+  }
+  self.prune_k().await?
+  self.admit_next_k().await?
+  let (waiting, running) = self.line_k().await?
+  let mut any_small_w = false
+  for i in 0..<waiting.length() {
+    if waiting[i].small {
+      any_small_w = true
+      break
     }
-  })
+  }
+  let mut any_small_r = false
+  for i in 0..<running.length() {
+    if running[i].small {
+      any_small_r = true
+      break
+    }
+  }
+  if any_small_w && !any_small_r {
+    self.admit_next_k().await?
+  }
+  self.serve_k().await?
+  self.tell_long_k().await
 }
 
-fn JobsCtx::queue_of_k(
+async fn JobsCtx::admit_next_k(self : JobsCtx) -> effect::Exit[Unit] {
+  let w = match self.chosen_k().await? {
+    Some(admit::Picked::Start(w)) => w
+    Some(admit::Picked::Wait(_)) => {
+      self.watch_queue()
+      return effect::Exit::Succeeded(())
+    }
+    None => return effect::Exit::Succeeded(())
+  }
+  let job = self.jstore_k("getJob", [sessions_core::jstr(w.id)]).await?
+  if is_null(job) ||
+  !opt_str_is(sessions_core::str_of(sessions_core::jget(job, "state")), "running") ||
+  !is_true(sessions_core::jget(job, "queued"))
+  {
+    return effect::Exit::Succeeded(())
+  }
+  self.state.last_of.set(w.session, self.gen.counters.now)
+  let extra = if is_true(sessions_core::jget(job, "small")) {
+    base_codec::json_obj([
+      ("STILLFAIL_CPUS", sessions_core::jstr("1")),
+      ("MAKEFLAGS", sessions_core::jstr("-j1")),
+      ("CARGO_BUILD_JOBS", sessions_core::jstr("1")),
+      ("CMAKE_BUILD_PARALLEL_LEVEL", sessions_core::jstr("1")),
+    ])
+  } else {
+    base_codec::json_obj([])
+  }
+  match self.spawn_job_k(job, false, extra).await {
+    effect::Exit::Succeeded(_) => {
+      self.jlog("info", "queued job started", [
+        ("job", sessions_core::jstr(w.id)),
+        ("session", sessions_core::field_of(job, "sessionKey")),
+        ("name", sessions_core::field_of(job, "name")),
+      ])
+    }
+    effect::Exit::Failed(e) => self.queued_failed_k(w.id, job, sessions_core::error_message(e)).await?
+    effect::Exit::Interrupted => return effect::Exit::Interrupted
+  }
+  let (waiting, _) = self.line_k().await?
+  if waiting.length() > 0 {
+    self.watch_queue()
+  }
+  effect::Exit::Succeeded(())
+}
+
+/// A queued job that could not be started (`m`: why): said in its log and to its agent. One ended meanwhile is left as
+/// it is.
+async fn JobsCtx::queued_failed_k(
   self : JobsCtx,
   id : String,
-  k : (effect::Exit[base_codec::Json]) -> Unit,
-) -> Unit {
-  self.jstore_k("getJob", [sessions_core::jstr(id)], fn(
-    ex_job : effect::Exit[base_codec::Json],
-  ) -> Unit {
-    match ex_job {
-      effect::Exit::Succeeded(job) => {
-        if is_null(job) ||
-        !opt_str_is(sessions_core::str_of(sessions_core::jget(job, "state")), "running") ||
-        !is_true(sessions_core::jget(job, "queued"))
-        {
-          k(effect::Exit::Succeeded(base_codec::json_null()))
-          return
-        }
-        self.line_k(fn(
-          ex_ln : effect::Exit[(Array[admit::Waiting], Array[admit::Started])],
-        ) -> Unit {
-          match ex_ln {
-            effect::Exit::Succeeded((waiting, running)) => {
-              let mut found_idx = -1
-              for i in 0..<waiting.length() {
-                if waiting[i].id == id {
-                  found_idx = i
-                  break
-                }
-              }
-              if found_idx < 0 {
-                k(effect::Exit::Succeeded(base_codec::json_null()))
-                return
-              }
-              let task = waiting[found_idx]
-              let same_kind : Array[admit::Waiting] = []
-              for i in 0..<waiting.length() {
-                if waiting[i].small == task.small {
-                  same_kind.push(waiting[i])
-                }
-              }
-              let place_opt = admit::place(same_kind, id, fn(s : String) -> Option[Double] {
-                self.state.last_of.get(s)
-              })
-              let p = match place_opt {
-                Some(x) => x
-                None => {
-                  k(effect::Exit::Succeeded(base_codec::json_null()))
-                  return
-                }
-              }
-              let why = match admit::pick(
-                [task],
-                running,
-                self.state.pressure,
-                self.state.person,
-                fn(s : String) -> Option[Double] { self.state.last_of.get(s) },
-                admit::claims_held(self.state.claims),
-                slots=self.state.cpu_slots,
-                now=self.gen.counters.now,
-              ) {
-                Some(admit::Picked::Wait(w)) => Some(w)
-                _ => None
-              }
-              let pressure_j = match self.state.pressure {
-                Some(pr) => sessions_core::jstr(pr)
-                None => base_codec::json_null()
-              }
-              let why_j = match why {
-                Some(w) => sessions_core::jstr(w)
-                None => base_codec::json_null()
-              }
-              let out : Array[(String, base_codec::Json)] = [
-                ("place", sessions_core::jnum(p.to_double())),
-                ("why", why_j),
-                ("decision", base_codec::json_obj([("memoryPressure", pressure_j)])),
-              ]
-              if opt_str_is(why, "screen") {
-                self.screen_holder_k(Some(id), fn(ex_h : effect::Exit[Option[String]]) -> Unit {
-                  match ex_h {
-                    effect::Exit::Succeeded(Some(h)) => {
-                      out.push(("holder", sessions_core::jstr(h)))
-                      k(effect::Exit::Succeeded(base_codec::json_obj(out)))
-                    }
-                    effect::Exit::Succeeded(None) => {
-                      k(effect::Exit::Succeeded(base_codec::json_obj(out)))
-                    }
-                    effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-                    effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                  }
-                })
-              } else {
-                k(effect::Exit::Succeeded(base_codec::json_obj(out)))
-              }
-            }
-            effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-            effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-          }
-        })
-      }
-      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+  job : base_codec::Json,
+  m : String,
+) -> effect::Exit[Unit] {
+  match self.jstore_k("getJob", [sessions_core::jstr(id)]).await {
+    effect::Exit::Succeeded(cur) if !is_null(cur) &&
+    sessions_core::str_of(sessions_core::jget(cur, "state")).unwrap_or("") != "running" => {
+      return effect::Exit::Succeeded(())
     }
-  })
+    _ => ()
+  }
+  self.jlog("warn", "queued job not started", [
+    ("job", sessions_core::jstr(id)),
+    ("error", sessions_core::jstr(m)),
+  ])
+  let said = self.jnode_k("append", [
+    sessions_core::field_of(job, "log"),
+    sessions_core::jstr("[still.fail] could not start: " + m + "\n"),
+  ]).await
+  if said is effect::Exit::Interrupted {
+    return effect::Exit::Interrupted
+  }
+  self.job_failed_k(id).await?
+  self.jtell_k(job, named(job) + " could not be started: " + m).await
 }
 
-fn JobsCtx::format_holder_k(
+async fn JobsCtx::queue_of_k(self : JobsCtx, id : String) -> effect::Exit[base_codec::Json] {
+  let job = self.jstore_k("getJob", [sessions_core::jstr(id)]).await?
+  if is_null(job) ||
+  !opt_str_is(sessions_core::str_of(sessions_core::jget(job, "state")), "running") ||
+  !is_true(sessions_core::jget(job, "queued"))
+  {
+    return effect::Exit::Succeeded(base_codec::json_null())
+  }
+  let (waiting, running) = self.line_k().await?
+  let mut found_idx = -1
+  for i in 0..<waiting.length() {
+    if waiting[i].id == id {
+      found_idx = i
+      break
+    }
+  }
+  if found_idx < 0 {
+    return effect::Exit::Succeeded(base_codec::json_null())
+  }
+  let task = waiting[found_idx]
+  let same_kind : Array[admit::Waiting] = []
+  for i in 0..<waiting.length() {
+    if waiting[i].small == task.small {
+      same_kind.push(waiting[i])
+    }
+  }
+  let place_opt = admit::place(same_kind, id, fn(s : String) -> Option[Double] {
+    self.state.last_of.get(s)
+  })
+  let p = match place_opt {
+    Some(x) => x
+    None => return effect::Exit::Succeeded(base_codec::json_null())
+  }
+  let why = match admit::pick(
+    [task],
+    running,
+    self.state.pressure,
+    self.state.person,
+    fn(s : String) -> Option[Double] { self.state.last_of.get(s) },
+    admit::claims_held(self.state.claims),
+    slots=self.state.cpu_slots,
+    now=self.gen.counters.now,
+  ) {
+    Some(admit::Picked::Wait(w)) => Some(w)
+    _ => None
+  }
+  let pressure_j = match self.state.pressure {
+    Some(pr) => sessions_core::jstr(pr)
+    None => base_codec::json_null()
+  }
+  let why_j = match why {
+    Some(w) => sessions_core::jstr(w)
+    None => base_codec::json_null()
+  }
+  let out : Array[(String, base_codec::Json)] = [
+    ("place", sessions_core::jnum(p.to_double())),
+    ("why", why_j),
+    ("decision", base_codec::json_obj([("memoryPressure", pressure_j)])),
+  ]
+  if opt_str_is(why, "screen") {
+    match self.screen_holder_k(Some(id)).await? {
+      Some(h) => out.push(("holder", sessions_core::jstr(h)))
+      None => ()
+    }
+  }
+  effect::Exit::Succeeded(base_codec::json_obj(out))
+}
+
+async fn JobsCtx::format_holder_k(
   self : JobsCtx,
   id : String,
   since : Double,
   now : Double,
-  k : (effect::Exit[Option[String]]) -> Unit,
-) -> Unit {
-  self.jstore_k("getJob", [sessions_core::jstr(id)], fn(
-    ex : effect::Exit[base_codec::Json],
-  ) -> Unit {
-    match ex {
-      effect::Exit::Succeeded(job) => {
-        if is_null(job) {
-          k(effect::Exit::Succeeded(None))
-          return
-        }
-        let raw_name = (sessions_core::str_of(sessions_core::jget(job, "name"))).unwrap_or("")
-        let name = replace_dquotes(raw_name)
-        let sess = (sessions_core::str_of(sessions_core::jget(job, "sessionKey"))).unwrap_or("")
-        let m = round_double((now - since) / 60000.0)
-        let mins = if m < 1.0 { 1 } else { m.to_int() }
-        k(effect::Exit::Succeeded(Some(
-          name + " (" + id + ") of " + chat_of(sess) + ", for " + mins.to_string() + " min",
-        )))
-      }
-      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-    }
-  })
+) -> effect::Exit[Option[String]] {
+  let job = self.jstore_k("getJob", [sessions_core::jstr(id)]).await?
+  if is_null(job) {
+    return effect::Exit::Succeeded(None)
+  }
+  let raw_name = (sessions_core::str_of(sessions_core::jget(job, "name"))).unwrap_or("")
+  let name = replace_dquotes(raw_name)
+  let sess = (sessions_core::str_of(sessions_core::jget(job, "sessionKey"))).unwrap_or("")
+  let m = round_double((now - since) / 60000.0)
+  let mins = if m < 1.0 { 1 } else { m.to_int() }
+  effect::Exit::Succeeded(Some(name + " (" + id + ") of " + chat_of(sess) + ", for " + mins.to_string() + " min"))
 }
 
-fn JobsCtx::screen_holder_k(
-  self : JobsCtx,
-  except : Option[String],
-  k : (effect::Exit[Option[String]]) -> Unit,
-) -> Unit {
-  self.stored_now_k(fn(ex_now : effect::Exit[Double]) -> Unit {
-    match ex_now {
-      effect::Exit::Succeeded(now) => {
-        let claims = self.state.claims
-        let mut ci = 0
-        let mut found_holder : Option[String] = None
-        sessions_core::iter_sync_k(
-          fn(sk : (effect::Exit[sessions_core::IterStep]) -> Unit) -> Unit {
-            while ci < claims.length() {
-              let c = claims[ci]
-              ci = ci + 1
-              if c.held && !opt_str_eq(Some(c.job), except) {
-                let since = (c.since).unwrap_or(c.at)
-                self.format_holder_k(c.job, since, now, fn(
-                  ex_f : effect::Exit[Option[String]],
-                ) -> Unit {
-                  match ex_f {
-                    effect::Exit::Succeeded(Some(s)) => {
-                      found_holder = Some(s)
-                      sk(effect::Exit::Succeeded(sessions_core::IterStep::Stop))
-                    }
-                    effect::Exit::Succeeded(None) => {
-                      sk(effect::Exit::Succeeded(sessions_core::IterStep::Continue))
-                    }
-                    effect::Exit::Failed(e) => sk(effect::Exit::Failed(e))
-                    effect::Exit::Interrupted => sk(effect::Exit::Interrupted)
-                  }
-                })
-                return
-              }
-            }
-            sk(effect::Exit::Succeeded(sessions_core::IterStep::Stop))
-          },
-          fn(ex_c : effect::Exit[Unit]) -> Unit {
-            match ex_c {
-              effect::Exit::Succeeded(_) => {
-                match found_holder {
-                  Some(s) => {
-                    k(effect::Exit::Succeeded(Some(s)))
-                    return
-                  }
-                  None => ()
-                }
-                self.line_k(fn(
-                  ex_ln : effect::Exit[(Array[admit::Waiting], Array[admit::Started])],
-                ) -> Unit {
-                  match ex_ln {
-                    effect::Exit::Succeeded((_, running)) => {
-                      let mut ri = 0
-                      let mut run_holder : Option[String] = None
-                      let mut run_returned = false
-                      sessions_core::iter_sync_k(
-                        fn(sk : (effect::Exit[sessions_core::IterStep]) -> Unit) -> Unit {
-                          while ri < running.length() {
-                            let r = running[ri]
-                            ri = ri + 1
-                            if r.screen && !opt_str_eq(Some(r.id), except) {
-                              self.jstore_k("getJob", [sessions_core::jstr(r.id)], fn(
-                                ex_j : effect::Exit[base_codec::Json],
-                              ) -> Unit {
-                                match ex_j {
-                                  effect::Exit::Succeeded(job) => {
-                                    if !is_null(job) {
-                                      let since = (sessions_core::num_of(sessions_core::jget(job, "startedAt"))).unwrap_or(now)
-                                      self.format_holder_k(r.id, since, now, fn(
-                                        ex_f : effect::Exit[Option[String]],
-                                      ) -> Unit {
-                                        match ex_f {
-                                          effect::Exit::Succeeded(res) => {
-                                            run_holder = res
-                                            run_returned = true
-                                            sk(effect::Exit::Succeeded(sessions_core::IterStep::Stop))
-                                          }
-                                          effect::Exit::Failed(e) => sk(effect::Exit::Failed(e))
-                                          effect::Exit::Interrupted => sk(effect::Exit::Interrupted)
-                                        }
-                                      })
-                                    } else {
-                                      sk(effect::Exit::Succeeded(sessions_core::IterStep::Continue))
-                                    }
-                                  }
-                                  effect::Exit::Failed(e) => sk(effect::Exit::Failed(e))
-                                  effect::Exit::Interrupted => sk(effect::Exit::Interrupted)
-                                }
-                              })
-                              return
-                            }
-                          }
-                          sk(effect::Exit::Succeeded(sessions_core::IterStep::Stop))
-                        },
-                        fn(ex_r : effect::Exit[Unit]) -> Unit {
-                          match ex_r {
-                            effect::Exit::Succeeded(_) => {
-                              if run_returned {
-                                k(effect::Exit::Succeeded(run_holder))
-                              } else if self.state.person {
-                                k(effect::Exit::Succeeded(Some("a person using this machine")))
-                              } else {
-                                k(effect::Exit::Succeeded(None))
-                              }
-                            }
-                            effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-                            effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                          }
-                        },
-                      )
-                    }
-                    effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-                    effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                  }
-                })
-              }
-              effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-              effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-            }
-          },
-        )
+async fn JobsCtx::screen_holder_k(self : JobsCtx, except : Option[String]) -> effect::Exit[Option[String]] {
+  let now = self.stored_now_k().await?
+  let claims = self.state.claims
+  for i in 0..<claims.length() {
+    let c = claims[i]
+    if c.held && !opt_str_eq(Some(c.job), except) {
+      let holder = self.format_holder_k(c.job, (c.since).unwrap_or(c.at), now).await?
+      if holder.is_some() {
+        return effect::Exit::Succeeded(holder)
       }
-      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
     }
-  })
+  }
+  let (_, running) = self.line_k().await?
+  for i in 0..<running.length() {
+    let r = running[i]
+    if r.screen && !opt_str_eq(Some(r.id), except) {
+      let job = self.jstore_k("getJob", [sessions_core::jstr(r.id)]).await?
+      if !is_null(job) {
+        let since = (sessions_core::num_of(sessions_core::jget(job, "startedAt"))).unwrap_or(now)
+        return self.format_holder_k(r.id, since, now).await
+      }
+    }
+  }
+  effect::Exit::Succeeded(if self.state.person { Some("a person using this machine") } else { None })
 }
 
-fn JobsCtx::screen_asked_k(
+async fn JobsCtx::screen_asked_k(
   self : JobsCtx,
   token : String,
   ask : String,
   pid : Int,
-  k : (effect::Exit[base_codec::Json]) -> Unit,
-) -> Unit {
-  self.jstore_k("jobByToken", [sessions_core::jstr(token)], fn(
-    ex_job : effect::Exit[base_codec::Json],
-  ) -> Unit {
-    match ex_job {
-      effect::Exit::Succeeded(job) => {
-        if is_null(job) {
-          k(effect::Exit::Failed(fail_asked("unknown job token")))
-          return
-        }
-        if !opt_str_is(sessions_core::str_of(sessions_core::jget(job, "state")), "running") ||
-        is_true(sessions_core::jget(job, "queued"))
-        {
-          k(effect::Exit::Failed(fail_asked(named(job) + " is not running")))
-          return
-        }
-        let id = (sessions_core::str_of(sessions_core::jget(job, "id"))).unwrap_or("")
-        if ask == "give" {
-          let kept : Array[admit::Claim] = []
-          for i in 0..<self.state.claims.length() {
-            let c = self.state.claims[i]
-            if !(c.job == id && c.pid == pid) {
-              kept.push(c)
-            }
-          }
-          self.state.claims = kept
-          self.keep_claims_k(fn(ex_kc : effect::Exit[Unit]) -> Unit {
-            match ex_kc {
-              effect::Exit::Succeeded(_) => {
-                self.start_next_k(fn(ex_sn : effect::Exit[Unit]) -> Unit {
-                  match ex_sn {
-                    effect::Exit::Succeeded(_) => {
-                      k(effect::Exit::Succeeded(
-                        base_codec::json_obj([("screen", sessions_core::jstr("given"))]),
-                      ))
-                    }
-                    effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-                    effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                  }
-                })
-              }
-              effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-              effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-            }
-          })
-          return
-        }
-        self.jnode_k("pidAlive", [sessions_core::jnum(pid.to_double())], fn(
-          ex_pa : effect::Exit[base_codec::Json],
-        ) -> Unit {
-          match ex_pa {
-            effect::Exit::Succeeded(alive) => {
-              if !sessions_core::truthy(alive) {
-                k(effect::Exit::Failed(fail_asked(
-                  "no process " + pid.to_string() + " on this machine",
-                )))
-                return
-              }
-              let mut has_mine = false
-              for i in 0..<self.state.claims.length() {
-                if self.state.claims[i].job == id && self.state.claims[i].pid == pid {
-                  has_mine = true
-                  break
-                }
-              }
-              let after_claim = fn() -> Unit {
-                self.gen.spawn_work(fn(wk : (effect::Exit[Unit]) -> Unit) -> Unit {
-                  sessions_core::catch_k(
-                    fn(bk : (effect::Exit[Unit]) -> Unit) -> Unit { self.look_person_k(bk) },
-                    fn(_e : effect::EffectError, rk : (effect::Exit[Unit]) -> Unit) -> Unit {
-                      rk(effect::Exit::Succeeded(()))
-                    },
-                    wk,
-                  )
-                })
-                self.start_next_k(fn(ex_sn : effect::Exit[Unit]) -> Unit {
-                  match ex_sn {
-                    effect::Exit::Succeeded(_) => {
-                      let mut wait_idx = -1
-                      let mut wpos = 0
-                      for i in 0..<self.state.claims.length() {
-                        let c = self.state.claims[i]
-                        if !c.held {
-                          if c.job == id && c.pid == pid {
-                            wait_idx = wpos
-                            break
-                          }
-                          wpos = wpos + 1
-                        }
-                      }
-                      if wait_idx < 0 {
-                        k(effect::Exit::Succeeded(
-                          base_codec::json_obj([("screen", sessions_core::jstr("yours"))]),
-                        ))
-                      } else {
-                        self.screen_holder_k(Some(id), fn(
-                          ex_h : effect::Exit[Option[String]],
-                        ) -> Unit {
-                          match ex_h {
-                            effect::Exit::Succeeded(who_opt) => {
-                              let who = match who_opt {
-                                Some(s) => sessions_core::jstr(s)
-                                None => base_codec::json_null()
-                              }
-                              k(effect::Exit::Succeeded(base_codec::json_obj([
-                                ("screen", sessions_core::jstr("waiting")),
-                                ("place", sessions_core::jnum((wait_idx + 1).to_double())),
-                                ("who", who),
-                              ])))
-                            }
-                            effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-                            effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                          }
-                        })
-                      }
-                    }
-                    effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-                    effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                  }
-                })
-              }
-              if !has_mine {
-                self.stored_now_k(fn(ex_now : effect::Exit[Double]) -> Unit {
-                  match ex_now {
-                    effect::Exit::Succeeded(now) => {
-                      self.state.claims.push(admit::Claim::{
-                        job: id,
-                        pid: pid,
-                        at: now,
-                        held: false,
-                        since: None,
-                      })
-                      after_claim()
-                    }
-                    effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-                    effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                  }
-                })
-              } else {
-                after_claim()
-              }
-            }
-            effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-            effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-          }
-        })
+) -> effect::Exit[base_codec::Json] {
+  let job = self.jstore_k("jobByToken", [sessions_core::jstr(token)]).await?
+  if is_null(job) {
+    return effect::Exit::Failed(fail_asked("unknown job token"))
+  }
+  if !opt_str_is(sessions_core::str_of(sessions_core::jget(job, "state")), "running") ||
+  is_true(sessions_core::jget(job, "queued"))
+  {
+    return effect::Exit::Failed(fail_asked(named(job) + " is not running"))
+  }
+  let id = (sessions_core::str_of(sessions_core::jget(job, "id"))).unwrap_or("")
+  if ask == "give" {
+    let kept : Array[admit::Claim] = []
+    for i in 0..<self.state.claims.length() {
+      let c = self.state.claims[i]
+      if !(c.job == id && c.pid == pid) {
+        kept.push(c)
       }
-      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+    }
+    self.state.claims = kept
+    self.keep_claims_k().await?
+    self.start_next_k().await?
+    return effect::Exit::Succeeded(base_codec::json_obj([("screen", sessions_core::jstr("given"))]))
+  }
+  let alive = self.jnode_k("pidAlive", [sessions_core::jnum(pid.to_double())]).await?
+  if !sessions_core::truthy(alive) {
+    return effect::Exit::Failed(fail_asked("no process " + pid.to_string() + " on this machine"))
+  }
+  let mut has_mine = false
+  for i in 0..<self.state.claims.length() {
+    if self.state.claims[i].job == id && self.state.claims[i].pid == pid {
+      has_mine = true
+      break
+    }
+  }
+  if !has_mine {
+    let now = self.stored_now_k().await?
+    self.state.claims.push(admit::Claim::{
+      job: id,
+      pid: pid,
+      at: now,
+      held: false,
+      since: None,
+    })
+  }
+  self.gen.spawn_work(async fn() -> effect::Exit[Unit] {
+    match self.look_person_k().await {
+      effect::Exit::Failed(_) => effect::Exit::Succeeded(())
+      other => other
     }
   })
+  self.start_next_k().await?
+  let mut wait_idx = -1
+  let mut wpos = 0
+  for i in 0..<self.state.claims.length() {
+    let c = self.state.claims[i]
+    if !c.held {
+      if c.job == id && c.pid == pid {
+        wait_idx = wpos
+        break
+      }
+      wpos = wpos + 1
+    }
+  }
+  if wait_idx < 0 {
+    return effect::Exit::Succeeded(base_codec::json_obj([("screen", sessions_core::jstr("yours"))]))
+  }
+  let who = match self.screen_holder_k(Some(id)).await? {
+    Some(s) => sessions_core::jstr(s)
+    None => base_codec::json_null()
+  }
+  effect::Exit::Succeeded(base_codec::json_obj([
+    ("screen", sessions_core::jstr("waiting")),
+    ("place", sessions_core::jnum((wait_idx + 1).to_double())),
+    ("who", who),
+  ]))
 }
 
-fn JobsCtx::prune_k(self : JobsCtx, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+async fn JobsCtx::prune_k(self : JobsCtx) -> effect::Exit[Unit] {
   let claims : Array[admit::Claim] = []
   for i in 0..<self.state.claims.length() {
     claims.push(self.state.claims[i])
   }
   let kept : Array[admit::Claim] = []
-  let mut idx = 0
-  sessions_core::iter_sync_k(
-    fn(sk : (effect::Exit[sessions_core::IterStep]) -> Unit) -> Unit {
-      if idx >= claims.length() {
-        sk(effect::Exit::Succeeded(sessions_core::IterStep::Stop))
-        return
-      }
-      let c = claims[idx]
-      idx = idx + 1
-      self.jstore_k("getJob", [sessions_core::jstr(c.job)], fn(
-        ex_j : effect::Exit[base_codec::Json],
-      ) -> Unit {
-        match ex_j {
-          effect::Exit::Succeeded(job) => {
-            if opt_str_is(sessions_core::str_of(sessions_core::jget(job, "state")), "running") &&
-            !is_true(sessions_core::jget(job, "queued"))
-            {
-              self.jnode_k("pidAlive", [sessions_core::jnum(c.pid.to_double())], fn(
-                ex_p : effect::Exit[base_codec::Json],
-              ) -> Unit {
-                match ex_p {
-                  effect::Exit::Succeeded(alive) => {
-                    if sessions_core::truthy(alive) {
-                      kept.push(c)
-                    }
-                    sk(effect::Exit::Succeeded(sessions_core::IterStep::Continue))
-                  }
-                  effect::Exit::Failed(e) => sk(effect::Exit::Failed(e))
-                  effect::Exit::Interrupted => sk(effect::Exit::Interrupted)
-                }
-              })
-            } else {
-              sk(effect::Exit::Succeeded(sessions_core::IterStep::Continue))
-            }
-          }
-          effect::Exit::Failed(e) => sk(effect::Exit::Failed(e))
-          effect::Exit::Interrupted => sk(effect::Exit::Interrupted)
-        }
-      })
-    },
-    fn(ex : effect::Exit[Unit]) -> Unit {
-      match ex {
-        effect::Exit::Succeeded(_) => {
-          if kept.length() == self.state.claims.length() {
-            k(effect::Exit::Succeeded(()))
-            return
-          }
-          self.state.claims = kept
-          self.keep_claims_k(k)
-        }
-        other => k(other)
-      }
-    },
-  )
-}
-
-fn JobsCtx::serve_k(self : JobsCtx, k : (effect::Exit[Unit]) -> Unit) -> Unit {
-  self.line_k(fn(ex : effect::Exit[(Array[admit::Waiting], Array[admit::Started])]) -> Unit {
-    match ex {
-      effect::Exit::Succeeded((_, running)) => {
-        let screen_jobs : Array[String] = []
-        for i in 0..<running.length() {
-          if running[i].screen {
-            screen_jobs.push(running[i].id)
-          }
-        }
-        let mut before = 0
-        for i in 0..<self.state.claims.length() {
-          if self.state.claims[i].held {
-            before = before + 1
-          }
-        }
-        self.stored_now_k(fn(ex_now : effect::Exit[Double]) -> Unit {
-          match ex_now {
-            effect::Exit::Succeeded(now) => {
-              self.state.claims = admit::served(
-                self.state.claims,
-                screen_jobs,
-                now,
-                self.state.person,
-              )
-              let mut after = 0
-              for i in 0..<self.state.claims.length() {
-                if self.state.claims[i].held {
-                  after = after + 1
-                }
-              }
-              if after != before {
-                self.keep_claims_k(k)
-              } else {
-                k(effect::Exit::Succeeded(()))
-              }
-            }
-            effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-            effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-          }
-        })
-      }
-      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+  for i in 0..<claims.length() {
+    let c = claims[i]
+    let job = self.jstore_k("getJob", [sessions_core::jstr(c.job)]).await?
+    if opt_str_is(sessions_core::str_of(sessions_core::jget(job, "state")), "running") &&
+    !is_true(sessions_core::jget(job, "queued")) &&
+    sessions_core::truthy(self.jnode_k("pidAlive", [sessions_core::jnum(c.pid.to_double())]).await?)
+    {
+      kept.push(c)
     }
-  })
+  }
+  if kept.length() == self.state.claims.length() {
+    return effect::Exit::Succeeded(())
+  }
+  self.state.claims = kept
+  self.keep_claims_k().await
 }
 
-fn JobsCtx::keep_claims_k(self : JobsCtx, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+async fn JobsCtx::serve_k(self : JobsCtx) -> effect::Exit[Unit] {
+  let (_, running) = self.line_k().await?
+  let screen_jobs : Array[String] = []
+  for i in 0..<running.length() {
+    if running[i].screen {
+      screen_jobs.push(running[i].id)
+    }
+  }
+  let mut before = 0
+  for i in 0..<self.state.claims.length() {
+    if self.state.claims[i].held {
+      before = before + 1
+    }
+  }
+  let now = self.stored_now_k().await?
+  self.state.claims = admit::served(
+    self.state.claims,
+    screen_jobs,
+    now,
+    self.state.person,
+  )
+  let mut after = 0
+  for i in 0..<self.state.claims.length() {
+    if self.state.claims[i].held {
+      after = after + 1
+    }
+  }
+  if after == before {
+    return effect::Exit::Succeeded(())
+  }
+  self.keep_claims_k().await
+}
+
+async fn JobsCtx::keep_claims_k(self : JobsCtx) -> effect::Exit[Unit] {
   let held : Array[base_codec::Json] = []
   for i in 0..<self.state.claims.length() {
     let c = self.state.claims[i]
@@ -1979,932 +1275,452 @@ fn JobsCtx::keep_claims_k(self : JobsCtx, k : (effect::Exit[Unit]) -> Unit) -> U
       held.push(base_codec::json_obj(o))
     }
   }
-  self.jnode_k("keepClaims", [base_codec::json_arr(held)], fn(
-    ex : effect::Exit[base_codec::Json],
-  ) -> Unit {
-    match ex {
-      effect::Exit::Succeeded(_) => k(effect::Exit::Succeeded(()))
-      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-    }
-  })
+  let _ = self.jnode_k("keepClaims", [base_codec::json_arr(held)]).await?
+  effect::Exit::Succeeded(())
 }
 
-fn JobsCtx::tell_long_k(self : JobsCtx, k : (effect::Exit[Unit]) -> Unit) -> Unit {
-  self.stored_now_k(fn(ex_now : effect::Exit[Double]) -> Unit {
-    match ex_now {
-      effect::Exit::Succeeded(now) => {
-        let over = admit::overstaying(self.state.claims, now)
-        let mut idx = 0
-        sessions_core::iter_sync_k(
-          fn(sk : (effect::Exit[sessions_core::IterStep]) -> Unit) -> Unit {
-            while idx < over.length() {
-              let c = over[idx]
-              idx = idx + 1
-              let since = (c.since).unwrap_or(c.at)
-              let key = c.job + " " + c.pid.to_string() + " " + since.to_string()
-              if self.state.told_long.contains(key) {
-                continue
-              }
-              self.state.told_long.set(key, true)
-              self.jstore_k("getJob", [sessions_core::jstr(c.job)], fn(
-                ex_j : effect::Exit[base_codec::Json],
-              ) -> Unit {
-                match ex_j {
-                  effect::Exit::Succeeded(job) => {
-                    if is_null(job) {
-                      sk(effect::Exit::Succeeded(sessions_core::IterStep::Continue))
-                      return
-                    }
-                    let mut waiting = 0
-                    for wi in 0..<self.state.claims.length() {
-                      if !self.state.claims[wi].held {
-                        waiting = waiting + 1
-                      }
-                    }
-                    let mins = round_double((now - since) / 60000.0).to_int()
-                    let plural = if waiting == 1 { "" } else { "s" }
-                    let text = named(job) +
-                    " has held this machine's screen " +
-                    mins.to_string() +
-                    " min (its `stillfail-job screen` command, pid " +
-                    c.pid.to_string() +
-                    ") while " +
-                    waiting.to_string() +
-                    " other command" +
-                    plural +
-                    " wait for it. The screen is for work done in minutes (screenshots, a scripted run, a simulator's tests); a window kept up for a person (a virtual machine, a simulator to look at) is `stillfail-job show <command>`'s, which holds nothing. Finish with the screen, or put the window up again that way."
-                    let sess = (sessions_core::str_of(sessions_core::jget(job, "sessionKey"))).unwrap_or("")
-                    let log_and_next = fn(ex_t : effect::Exit[Unit]) -> Unit {
-                      match ex_t {
-                        effect::Exit::Succeeded(_) => {
-                          self.jlog("info", "a command told it holds the screen long", [
-                            ("job", sessions_core::jstr(c.job)),
-                            ("pid", sessions_core::jnum(c.pid.to_double())),
-                            ("waiting", sessions_core::jnum(waiting.to_double())),
-                          ])
-                          sk(effect::Exit::Succeeded(sessions_core::IterStep::Continue))
-                        }
-                        effect::Exit::Failed(e) => sk(effect::Exit::Failed(e))
-                        effect::Exit::Interrupted => sk(effect::Exit::Interrupted)
-                      }
-                    }
-                    if sess.starts_with("remote:") {
-                      self.jstore_k(
-                        "addJobNotice",
-                        [sessions_core::jstr(c.job), sessions_core::jstr(text)],
-                        fn(ex_an : effect::Exit[base_codec::Json]) -> Unit {
-                          match ex_an {
-                            effect::Exit::Succeeded(_) => log_and_next(effect::Exit::Succeeded(()))
-                            effect::Exit::Failed(e) => log_and_next(effect::Exit::Failed(e))
-                            effect::Exit::Interrupted => log_and_next(effect::Exit::Interrupted)
-                          }
-                        },
-                      )
-                    } else {
-                      self.jtell_k(job, text, log_and_next)
-                    }
-                  }
-                  effect::Exit::Failed(e) => sk(effect::Exit::Failed(e))
-                  effect::Exit::Interrupted => sk(effect::Exit::Interrupted)
-                }
-              })
-              return
-            }
-            sk(effect::Exit::Succeeded(sessions_core::IterStep::Stop))
-          },
-          k,
-        )
-      }
-      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+async fn JobsCtx::tell_long_k(self : JobsCtx) -> effect::Exit[Unit] {
+  let now = self.stored_now_k().await?
+  let over = admit::overstaying(self.state.claims, now)
+  for i in 0..<over.length() {
+    let c = over[i]
+    let since = (c.since).unwrap_or(c.at)
+    let key = c.job + " " + c.pid.to_string() + " " + since.to_string()
+    if self.state.told_long.contains(key) {
+      continue
     }
-  })
+    self.state.told_long.set(key, true)
+    let job = self.jstore_k("getJob", [sessions_core::jstr(c.job)]).await?
+    if is_null(job) {
+      continue
+    }
+    let mut waiting = 0
+    for wi in 0..<self.state.claims.length() {
+      if !self.state.claims[wi].held {
+        waiting = waiting + 1
+      }
+    }
+    let mins = round_double((now - since) / 60000.0).to_int()
+    let plural = if waiting == 1 { "" } else { "s" }
+    let text = named(job) +
+    " has held this machine's screen " +
+    mins.to_string() +
+    " min (its `stillfail-job screen` command, pid " +
+    c.pid.to_string() +
+    ") while " +
+    waiting.to_string() +
+    " other command" +
+    plural +
+    " wait for it. The screen is for work done in minutes (screenshots, a scripted run, a simulator's tests); a window kept up for a person (a virtual machine, a simulator to look at) is `stillfail-job show <command>`'s, which holds nothing. Finish with the screen, or put the window up again that way."
+    let sess = (sessions_core::str_of(sessions_core::jget(job, "sessionKey"))).unwrap_or("")
+    if sess.starts_with("remote:") {
+      let _ = self.jstore_k("addJobNotice", [sessions_core::jstr(c.job), sessions_core::jstr(text)]).await?
+    } else {
+      self.jtell_k(job, text).await?
+    }
+    self.jlog("info", "a command told it holds the screen long", [
+      ("job", sessions_core::jstr(c.job)),
+      ("pid", sessions_core::jnum(c.pid.to_double())),
+      ("waiting", sessions_core::jnum(waiting.to_double())),
+    ])
+  }
+  effect::Exit::Succeeded(())
 }
 
 // ── ended / ended_record ──
 
-fn JobsCtx::ended_k(
+async fn JobsCtx::ended_k(
   self : JobsCtx,
   id : String,
   pgid : Option[Int],
   code : Option[Int],
   ran_ms : Double,
-  k : (effect::Exit[base_codec::Json]) -> Unit,
-) -> Unit {
+) -> effect::Exit[base_codec::Json] {
   if self.state.closing {
-    k(effect::Exit::Succeeded(base_codec::json_null()))
-    return
+    return effect::Exit::Succeeded(base_codec::json_null())
   }
   let run = self.state.running.get(id)
   let _ = self.state.running.remove(id)
+  let prev_stopping = match self.state.pending_exits.get(id) {
+    Some(pe) => Some(pe.stopping)
+    None => None
+  }
+  let _ = self.state.pending_exits.remove(id)
   let stopped = match run {
     Some(r) => r.stopping
-    None => false
+    None => prev_stopping.unwrap_or(false)
   }
-  self.ended_record_k(id, pgid, code, stopped, ran_ms, fn(ex1 : effect::Exit[Unit]) -> Unit {
-    match ex1 {
-      effect::Exit::Succeeded(_) => {
-        self.start_next_k(fn(ex2 : effect::Exit[Unit]) -> Unit {
-          match ex2 {
-            effect::Exit::Succeeded(_) => k(effect::Exit::Succeeded(base_codec::json_null()))
-            effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-            effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-          }
-        })
-      }
-      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+  let committed = [false]
+  let exit_token = [""]
+  let exit_ran_at : Array[Option[Int64]] = [None]
+  let recorded = self.ended_record_k(id, pgid, code, stopped, ran_ms, committed, exit_token, exit_ran_at).await
+  let failure = match recorded {
+    effect::Exit::Succeeded(_) => None
+    effect::Exit::Failed(e) => Some(sessions_core::error_message(e))
+    effect::Exit::Interrupted => Some("interrupted")
+  }
+  match failure {
+    Some(m) if !committed[0] => {
+      self.state.pending_exits.set(id, PendingExit::{ stopping: stopped, token: exit_token[0], ran_at: exit_ran_at[0] })
+      return effect::Exit::Failed(fail_asked("job_exit_uncommitted: " + m))
     }
-  })
+    _ => recorded?
+  }
+  self.start_next_k().await?
+  effect::Exit::Succeeded(base_codec::json_null())
 }
 
-fn JobsCtx::ended_record_k(
+fn is_already_stopped(v : base_codec::Json) -> Bool {
+  sessions_core::truthy(sessions_core::field_of(v, "already_stopped"))
+}
+
+async fn JobsCtx::ended_record_k(
   self : JobsCtx,
   id : String,
   pgid : Option[Int],
   code : Option[Int],
   stopped : Bool,
   ran_ms : Double,
-  k : (effect::Exit[Unit]) -> Unit,
-) -> Unit {
-  let after_pgid = fn() -> Unit {
-    self.jstore_k("getJob", [sessions_core::jstr(id)], fn(
-      ex_j : effect::Exit[base_codec::Json],
-    ) -> Unit {
-      match ex_j {
-        effect::Exit::Succeeded(job) => {
-          if is_null(job) {
-            k(effect::Exit::Succeeded(()))
-            return
-          }
-          let code_json = match code {
-            Some(c) => sessions_core::jnum(c.to_double())
-            None => base_codec::json_null()
-          }
-          if stopped {
-            self.jstore_k(
-              "jobEnded",
-              [sessions_core::jstr(id), sessions_core::jstr("stopped"), code_json],
-              fn(ex_e : effect::Exit[base_codec::Json]) -> Unit {
-                match ex_e {
-                  effect::Exit::Succeeded(_) => {
-                    self.remote_changed(id, "stopped")
-                    k(effect::Exit::Succeeded(()))
-                  }
-                  effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-                  effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                }
-              },
-            )
-            return
-          }
-          let said = match code {
-            Some(c) => "exit code " + c.to_string()
-            None => "a signal"
-          }
-          self.jnode_k("tail", [sessions_core::field_of(job, "log"), sessions_core::jnum(20.0)], fn(
-            ex_t : effect::Exit[base_codec::Json],
-          ) -> Unit {
-            match ex_t {
-              effect::Exit::Succeeded(tail_val) => {
-                let lines = (sessions_core::str_of(Some(tail_val))).unwrap_or("")
-                let last = if lines == "" {
-                  ""
-                } else {
-                  "\nIts last lines:\n```\n" + lines + "\n```"
-                }
-                let restarts = match sessions_core::num_of(sessions_core::jget(job, "restarts")) {
-                  Some(n) => n.to_int()
-                  None => 0
-                }
-                if !has_port(job) {
-                  self.jnode_k("lost", [sessions_core::jstr(id)], fn(
-                    ex_l : effect::Exit[base_codec::Json],
-                  ) -> Unit {
-                    match ex_l {
-                      effect::Exit::Succeeded(lost_val) => {
-                        if sessions_core::truthy(lost_val) && restarts == 0 {
-                          self.jstore_k(
-                            "jobEnded",
-                            [sessions_core::jstr(id), sessions_core::jstr("exited"), code_json],
-                            fn(ex_je : effect::Exit[base_codec::Json]) -> Unit {
-                              match ex_je {
-                                effect::Exit::Succeeded(_) => {
-                                  self.jtell_k(
-                                    job,
-                                    named(job) +
-                                    " lost the connection to the sandbox it ran in (what it was running was ended); the station starts it again once." +
-                                    last,
-                                    fn(ex_nt : effect::Exit[Unit]) -> Unit {
-                                      match ex_nt {
-                                        effect::Exit::Succeeded(_) => {
-                                          self.jlog(
-                                            "info",
-                                            "job's sandbox connection lost; starting it again",
-                                            [("job", sessions_core::jstr(id))],
-                                          )
-                                          self.jstore_k("getJob", [sessions_core::jstr(id)], fn(
-                                            ex_gj : effect::Exit[base_codec::Json],
-                                          ) -> Unit {
-                                            match ex_gj {
-                                              effect::Exit::Succeeded(again) => {
-                                                self.spawn_job_k(again, true, base_codec::json_obj([]), k)
-                                              }
-                                              effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-                                              effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                                            }
-                                          })
-                                        }
-                                        other => k(other)
-                                      }
-                                    },
-                                  )
-                                }
-                                effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-                                effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                              }
-                            },
-                          )
-                          return
-                        }
-                        self.jstore_k(
-                          "jobEnded",
-                          [sessions_core::jstr(id), sessions_core::jstr("exited"), code_json],
-                          fn(ex_je : effect::Exit[base_codec::Json]) -> Unit {
-                            match ex_je {
-                              effect::Exit::Succeeded(_) => {
-                                self.jtell_k(job, named(job) + " ended with " + said + "." + last, k)
-                              }
-                              effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-                              effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                            }
-                          },
-                        )
-                      }
-                      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-                      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                    }
-                  })
-                  return
-                }
-                let pause = admit::restart_pause(restarts, ran_ms)
-                self.jstore_k(
-                  "jobEnded",
-                  [sessions_core::jstr(id), sessions_core::jstr("exited"), code_json],
-                  fn(ex_je : effect::Exit[base_codec::Json]) -> Unit {
-                    match ex_je {
-                      effect::Exit::Succeeded(_) => {
-                        let when = if pause == 0.0 {
-                          ""
-                        } else {
-                          " in " + (pause / 1000.0).to_int().to_string() + " s"
-                        }
-                        self.jtell_k(
-                          job,
-                          named(job) +
-                          " ended with " +
-                          said +
-                          "; the station starts it again" +
-                          when +
-                          "." +
-                          last,
-                          fn(ex_nt : effect::Exit[Unit]) -> Unit {
-                            match ex_nt {
-                              effect::Exit::Succeeded(_) => {
-                                let _ = self.after_action(pause, JobsTimerAction::RestartService(id))
-                                k(effect::Exit::Succeeded(()))
-                              }
-                              other => k(other)
-                            }
-                          },
-                        )
-                      }
-                      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-                      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                    }
-                  },
-                )
-              }
-              effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-              effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-            }
-          })
-        }
-        effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-        effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-      }
-    })
-  }
+  committed : Array[Bool],
+  exit_token : Array[String],
+  exit_ran_at : Array[Option[Int64]],
+) -> effect::Exit[Unit] {
   match pgid {
     Some(g) => {
-      self.jstore_k("forgetProcess", [sessions_core::jnum(g.to_double())], fn(
-        ex1 : effect::Exit[base_codec::Json],
-      ) -> Unit {
-        match ex1 {
-          effect::Exit::Succeeded(_) => {
-            self.jnode_k(
-              "signal",
-              [sessions_core::jnum(g.to_double()), sessions_core::jstr("SIGTERM")],
-              fn(ex2 : effect::Exit[base_codec::Json]) -> Unit {
-                match ex2 {
-                  effect::Exit::Succeeded(_) => after_pgid()
-                  effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-                  effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                }
-              },
-            )
-          }
-          effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-          effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-        }
-      })
+      let _ = self.jstore_k("forgetProcess", [sessions_core::jnum(g.to_double())]).await?
+      let _ = self.jnode_k("signal", [sessions_core::jnum(g.to_double()), sessions_core::jstr("SIGTERM")]).await?
     }
-    None => after_pgid()
+    None => ()
   }
+  let job = self.jstore_k("getJob", [sessions_core::jstr(id)]).await?
+  if is_null(job) {
+    return effect::Exit::Succeeded(())
+  }
+  exit_token[0] = (sessions_core::str_of(sessions_core::jget(job, "token"))).unwrap_or("")
+  exit_ran_at[0] = match sessions_core::num_of(sessions_core::jget(job, "ranAt")) {
+    Some(n) => Some(n.to_int64())
+    None => None
+  }
+  if !stopped && opt_str_is(sessions_core::str_of(sessions_core::jget(job, "state")), "stopped") {
+    return effect::Exit::Succeeded(())
+  }
+  let code_json = match code {
+    Some(c) => sessions_core::jnum(c.to_double())
+    None => base_codec::json_null()
+  }
+  if stopped {
+    let _ = self.jstore_k("jobEnded", [sessions_core::jstr(id), sessions_core::jstr("stopped"), code_json]).await?
+    committed[0] = true
+    self.remote_changed(id, "stopped")
+    return effect::Exit::Succeeded(())
+  }
+  let said = match code {
+    Some(c) => "exit code " + c.to_string()
+    None => "a signal"
+  }
+  let tail_val = self.jnode_k("tail", [sessions_core::field_of(job, "log"), sessions_core::jnum(20.0)]).await?
+  let lines = (sessions_core::str_of(Some(tail_val))).unwrap_or("")
+  let last = if lines == "" {
+    ""
+  } else {
+    "\nIts last lines:\n```\n" + lines + "\n```"
+  }
+  let restarts = match sessions_core::num_of(sessions_core::jget(job, "restarts")) {
+    Some(n) => n.to_int()
+    None => 0
+  }
+  let service = has_port(job)
+  let lost = !service && sessions_core::truthy(self.jnode_k("lost", [sessions_core::jstr(id)]).await?) && restarts == 0
+  let ended = self.jstore_k("jobEnded", [sessions_core::jstr(id), sessions_core::jstr("exited"), code_json]).await?
+  committed[0] = true
+  if is_already_stopped(ended) {
+    return effect::Exit::Succeeded(())
+  }
+  if service {
+    let pause = admit::restart_pause(restarts, ran_ms)
+    let when = if pause == 0.0 {
+      ""
+    } else {
+      " in " + (pause / 1000.0).to_int().to_string() + " s"
+    }
+    self.jtell_k(job, named(job) + " ended with " + said + "; the station starts it again" + when + "." + last).await?
+    let _ = self.after_action(pause, JobsTimerAction::RestartService(id))
+    return effect::Exit::Succeeded(())
+  }
+  if !lost {
+    return self.jtell_k(job, named(job) + " ended with " + said + "." + last).await
+  }
+  self.jtell_k(
+    job,
+    named(job) +
+    " lost the connection to the sandbox it ran in (what it was running was ended); the station starts it again once." +
+    last,
+  ).await?
+  self.jlog("info", "job's sandbox connection lost; starting it again", [("job", sessions_core::jstr(id))])
+  let again = self.jstore_k("getJob", [sessions_core::jstr(id)]).await?
+  self.spawn_job_k(again, true, base_codec::json_obj([])).await
 }
 
 // ── stop ──
 
 fn JobsCtx::run_restart_service(self : JobsCtx, id : String) -> Unit {
-  self.gen.spawn_work(fn(wk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    sessions_core::catch_k(
-      fn(bk : (effect::Exit[Unit]) -> Unit) -> Unit {
-        self.locked_k(fn(lk : (effect::Exit[Unit]) -> Unit) -> Unit {
-          self.jstore_k("getJob", [sessions_core::jstr(id)], fn(
-            ex_n : effect::Exit[base_codec::Json],
-          ) -> Unit {
-            match ex_n {
-              effect::Exit::Succeeded(now) => {
-                if !is_null(now) &&
-                opt_str_is(sessions_core::str_of(sessions_core::jget(now, "state")), "exited") &&
-                !self.state.closing
-                {
-                  sessions_core::catch_k(
-                    fn(sk : (effect::Exit[Unit]) -> Unit) -> Unit {
-                      self.spawn_job_k(now, true, base_codec::json_obj([]), sk)
-                    },
-                    fn(e : effect::EffectError, rk : (effect::Exit[Unit]) -> Unit) -> Unit {
-                      let m = sessions_core::error_message(e)
-                      self.jlog("warn", "service not started again", [
-                        ("job", sessions_core::jstr(id)),
-                        ("error", sessions_core::jstr(m)),
-                      ])
-                      self.jstore_k(
-                        "jobEnded",
-                        [
-                          sessions_core::jstr(id),
-                          sessions_core::jstr("failed"),
-                          base_codec::json_null(),
-                        ],
-                        fn(ex_f : effect::Exit[base_codec::Json]) -> Unit {
-                          match ex_f {
-                            effect::Exit::Succeeded(_) => {
-                              self.jtell_k(
-                                now,
-                                named(now) + " could not be started again: " + m,
-                                rk,
-                              )
-                            }
-                            effect::Exit::Failed(e2) => rk(effect::Exit::Failed(e2))
-                            effect::Exit::Interrupted => rk(effect::Exit::Interrupted)
-                          }
-                        },
-                      )
-                    },
-                    lk,
-                  )
-                } else {
-                  lk(effect::Exit::Succeeded(()))
-                }
-              }
-              effect::Exit::Failed(e) => lk(effect::Exit::Failed(e))
-              effect::Exit::Interrupted => lk(effect::Exit::Interrupted)
-            }
-          })
-        }, bk)
-      },
-      fn(_e : effect::EffectError, rk : (effect::Exit[Unit]) -> Unit) -> Unit {
-        rk(effect::Exit::Succeeded(()))
-      },
-      wk,
-    )
+  self.gen.spawn_work(async fn() -> effect::Exit[Unit] {
+    match self.locked_k(async fn() -> effect::Exit[Unit] { self.restart_service_k(id).await }).await {
+      effect::Exit::Failed(_) => effect::Exit::Succeeded(())
+      other => other
+    }
   })
 }
 
-fn JobsCtx::job_stop_k(
-  self : JobsCtx,
-  id : String,
-  k : (effect::Exit[base_codec::Json]) -> Unit,
-) -> Unit {
-  self.locked_k(
-    fn(lk : (effect::Exit[(base_codec::Json, Option[Int])]) -> Unit) -> Unit {
-      self.jstore_k("getJob", [sessions_core::jstr(id)], fn(
-        ex_j : effect::Exit[base_codec::Json],
-      ) -> Unit {
-        match ex_j {
-          effect::Exit::Succeeded(job) => {
-            if is_null(job) {
-              lk(effect::Exit::Failed(fail_asked("no job " + id)))
-              return
-            }
-            match self.state.running.get(id) {
-              Some(run) => {
-                run.stopping = true
-                let pgid = run.pgid
-                self.jnode_k(
-                  "signal",
-                  [sessions_core::jnum(pgid.to_double()), sessions_core::jstr("SIGTERM")],
-                  fn(ex_s : effect::Exit[base_codec::Json]) -> Unit {
-                    match ex_s {
-                      effect::Exit::Succeeded(_) => lk(effect::Exit::Succeeded((job, Some(pgid))))
-                      effect::Exit::Failed(e) => lk(effect::Exit::Failed(e))
-                      effect::Exit::Interrupted => lk(effect::Exit::Interrupted)
-                    }
-                  },
-                )
-              }
-              None => lk(effect::Exit::Succeeded((job, None)))
-            }
-          }
-          effect::Exit::Failed(e) => lk(effect::Exit::Failed(e))
-          effect::Exit::Interrupted => lk(effect::Exit::Interrupted)
+async fn JobsCtx::restart_service_k(self : JobsCtx, id : String) -> effect::Exit[Unit] {
+  let now = self.jstore_k("getJob", [sessions_core::jstr(id)]).await?
+  if is_null(now) ||
+  !opt_str_is(sessions_core::str_of(sessions_core::jget(now, "state")), "exited") ||
+  self.state.closing
+  {
+    return effect::Exit::Succeeded(())
+  }
+  match self.spawn_job_k(now, true, base_codec::json_obj([])).await {
+    effect::Exit::Failed(e) => {
+      let m = sessions_core::error_message(e)
+      self.jlog("warn", "service not started again", [
+        ("job", sessions_core::jstr(id)),
+        ("error", sessions_core::jstr(m)),
+      ])
+      self.job_failed_k(id).await?
+      self.jtell_k(now, named(now) + " could not be started again: " + m).await
+    }
+    other => other
+  }
+}
+
+async fn JobsCtx::job_stop_k(self : JobsCtx, id : String) -> effect::Exit[base_codec::Json] {
+  let (job, group) = self.locked_k(async fn() -> effect::Exit[(base_codec::Json, Option[Int])] {
+    let job = self.jstore_k("getJob", [sessions_core::jstr(id)]).await?
+    if is_null(job) {
+      return effect::Exit::Failed(fail_asked("no job " + id))
+    }
+    match self.state.pending_exits.get(id) {
+      Some(pe) => {
+        let job_state = (sessions_core::str_of(sessions_core::jget(job, "state"))).unwrap_or("")
+        let job_token = (sessions_core::str_of(sessions_core::jget(job, "token"))).unwrap_or("")
+        let job_ran_at : Option[Int64] = match sessions_core::num_of(sessions_core::jget(job, "ranAt")) {
+          Some(n) => Some(n.to_int64())
+          None => None
         }
-      })
-    },
-    fn(ex : effect::Exit[(base_codec::Json, Option[Int])]) -> Unit {
-      match ex {
-        effect::Exit::Succeeded((job, group)) => {
-          let fetch_now = fn() -> Unit {
-            self.jstore_k("getJob", [sessions_core::jstr(id)], fn(
-              ex_n : effect::Exit[base_codec::Json],
-            ) -> Unit {
-              match ex_n {
-                effect::Exit::Succeeded(now) => {
-                  k(effect::Exit::Succeeded(if is_null(now) { job } else { now }))
-                }
-                effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-                effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-              }
-            })
-          }
-          match group {
-            Some(pgid) => {
-              self.jnode_k(
-                "grace",
-                [sessions_core::jstr(id), sessions_core::jnum(pgid.to_double())],
-                fn(ex_g : effect::Exit[base_codec::Json]) -> Unit {
-                  match ex_g {
-                    effect::Exit::Succeeded(_) => fetch_now()
-                    effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-                    effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                  }
-                },
-              )
-            }
-            None => {
-              let state = sessions_core::str_of(sessions_core::jget(job, "state"))
-              if opt_str_is(state, "running") || opt_str_is(state, "exited") {
-                let mark_stopped = fn() -> Unit {
-                  self.locked_k(
-                    fn(lk2 : (effect::Exit[Unit]) -> Unit) -> Unit {
-                      self.jstore_k(
-                        "jobEnded",
-                        [
-                          sessions_core::jstr(id),
-                          sessions_core::jstr("stopped"),
-                          sessions_core::field_of(job, "exitCode"),
-                        ],
-                        fn(ex_je : effect::Exit[base_codec::Json]) -> Unit {
-                          match ex_je {
-                            effect::Exit::Succeeded(_) => {
-                              self.remote_changed(id, "stopped")
-                              lk2(effect::Exit::Succeeded(()))
-                            }
-                            effect::Exit::Failed(e) => lk2(effect::Exit::Failed(e))
-                            effect::Exit::Interrupted => lk2(effect::Exit::Interrupted)
-                          }
-                        },
-                      )
-                    },
-                    fn(ex_m : effect::Exit[Unit]) -> Unit {
-                      match ex_m {
-                        effect::Exit::Succeeded(_) => fetch_now()
-                        effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-                        effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                      }
-                    },
-                  )
-                }
-                match sessions_core::num_of(sessions_core::jget(job, "pgid")) {
-                  Some(g) => {
-                    self.jnode_k(
-                      "endLeftBehind",
-                      [sessions_core::jnum(g), sessions_core::jstr(id)],
-                      fn(ex_e : effect::Exit[base_codec::Json]) -> Unit {
-                        match ex_e {
-                          effect::Exit::Succeeded(_) => mark_stopped()
-                          effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-                          effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                        }
-                      },
-                    )
-                  }
-                  None => mark_stopped()
-                }
-              } else {
-                fetch_now()
-              }
-            }
-          }
+        let is_terminal = job_state == "stopped" || job_state == "exited" || job_state == "failed"
+        let stale = is_terminal ||
+        (pe.token != "" && job_token != pe.token) ||
+        (pe.ran_at.is_some() && job_ran_at != pe.ran_at)
+        if stale {
+          let _ = self.state.pending_exits.remove(id)
+        } else {
+          pe.stopping = true
+          return effect::Exit::Failed(fail_asked("job exit commit still pending"))
         }
-        effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-        effect::Exit::Interrupted => k(effect::Exit::Interrupted)
       }
-    },
-  )
+      None => ()
+    }
+    match self.state.running.get(id) {
+      Some(run) => {
+        run.stopping = true
+        let pgid = run.pgid
+        let _ = self.jnode_k("signal", [sessions_core::jnum(pgid.to_double()), sessions_core::jstr("SIGTERM")]).await?
+        effect::Exit::Succeeded((job, Some(pgid)))
+      }
+      None => effect::Exit::Succeeded((job, None))
+    }
+  }).await?
+  match group {
+    Some(pgid) => {
+      let _ = self.jnode_k("grace", [sessions_core::jstr(id), sessions_core::jnum(pgid.to_double())]).await?
+    }
+    None => {
+      let state = sessions_core::str_of(sessions_core::jget(job, "state"))
+      if opt_str_is(state, "running") || opt_str_is(state, "exited") {
+        match sessions_core::num_of(sessions_core::jget(job, "pgid")) {
+          Some(g) => {
+            let _ = self.jnode_k("endLeftBehind", [sessions_core::jnum(g), sessions_core::jstr(id)]).await?
+          }
+          None => ()
+        }
+        self.locked_k(async fn() -> effect::Exit[Unit] {
+          let _ = self.jstore_k("jobEnded", [
+            sessions_core::jstr(id),
+            sessions_core::jstr("stopped"),
+            sessions_core::field_of(job, "exitCode"),
+          ]).await?
+          self.remote_changed(id, "stopped")
+          effect::Exit::Succeeded(())
+        }).await?
+      }
+    }
+  }
+  let now = self.jstore_k("getJob", [sessions_core::jstr(id)]).await?
+  effect::Exit::Succeeded(if is_null(now) { job } else { now })
 }
 
 // ── relaunch ──
 
-fn JobsCtx::relaunch_k(
-  self : JobsCtx,
-  k : (effect::Exit[base_codec::Json]) -> Unit,
-) -> Unit {
-  self.jnode_k("recordedGroups", [], fn(ex : effect::Exit[base_codec::Json]) -> Unit {
-    match ex {
-      effect::Exit::Succeeded(recorded) => {
-        let ours : Map[Int, Bool] = Map::new()
-        let groups : Map[Int, base_codec::Json] = Map::new()
-        let group_keys : Array[Int] = []
-        match recorded {
-          base_codec::Json::Arr(rows) => {
-            for i in 0..<rows.length() {
-              let r = rows[i]
-              let g = match sessions_core::num_of(sessions_core::jget(r, "pgid")) {
-                Some(n) => n.to_int()
-                None => 0
-              }
-              if !groups.contains(g) {
-                group_keys.push(g)
-              }
-              groups.set(g, r)
-              if is_true(sessions_core::jget(r, "ours")) {
-                ours.set(g, true)
-              }
-            }
-          }
-          _ => ()
+async fn JobsCtx::relaunch_k(self : JobsCtx) -> effect::Exit[base_codec::Json] {
+  let recorded = self.jnode_k("recordedGroups", []).await?
+  let ours : Map[Int, Bool] = Map::new()
+  let groups : Map[Int, base_codec::Json] = Map::new()
+  let group_keys : Array[Int] = []
+  match recorded {
+    base_codec::Json::Arr(rows) => {
+      for i in 0..<rows.length() {
+        let r = rows[i]
+        let g = match sessions_core::num_of(sessions_core::jget(r, "pgid")) {
+          Some(n) => n.to_int()
+          None => 0
         }
-        self.locked_k(fn(lk : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
-          self.relaunched_k(groups, group_keys, ours, lk)
-        }, k)
+        if !groups.contains(g) {
+          group_keys.push(g)
+        }
+        groups.set(g, r)
+        if is_true(sessions_core::jget(r, "ours")) {
+          ours.set(g, true)
+        }
       }
-      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
     }
-  })
+    _ => ()
+  }
+  self.locked_k(async fn() -> effect::Exit[base_codec::Json] {
+    self.relaunched_k(groups, group_keys, ours).await
+  }).await
 }
 
-fn JobsCtx::relaunched_k(
+async fn JobsCtx::relaunched_k(
   self : JobsCtx,
   groups : Map[Int, base_codec::Json],
   group_keys : Array[Int],
   ours : Map[Int, Bool],
-  k : (effect::Exit[base_codec::Json]) -> Unit,
-) -> Unit {
+) -> effect::Exit[base_codec::Json] {
   let followed : Map[Int, Bool] = Map::new()
-  self.jstore_k("jobsUp", [], fn(ex_up : effect::Exit[base_codec::Json]) -> Unit {
-    match ex_up {
-      effect::Exit::Succeeded(up_val) => {
-        let jobs : Array[base_codec::Json] = match up_val {
-          base_codec::Json::Arr(rows) => rows
-          _ => []
-        }
-        // Pass 1: running, non-queued jobs
-        let mut idx1 = 0
-        sessions_core::iter_sync_k(
-          fn(sk : (effect::Exit[sessions_core::IterStep]) -> Unit) -> Unit {
-            while idx1 < jobs.length() {
-              let job = jobs[idx1]
-              idx1 = idx1 + 1
-              // (a job on its own schedule has no process between its runs: the station's timer, not a restart, runs it)
-              if !opt_str_is(sessions_core::str_of(sessions_core::jget(job, "state")), "running") ||
-              is_true(sessions_core::jget(job, "queued")) ||
-              opt_str_is(sessions_core::str_of(sessions_core::jget(job, "kind")), "schedule")
-              {
-                continue
-              }
-              let id = (sessions_core::str_of(sessions_core::jget(job, "id"))).unwrap_or("")
-              let pgid = match sessions_core::num_of(sessions_core::jget(job, "pgid")) {
-                Some(n) => Some(n.to_int())
-                None => None
-              }
-              let restart_gone = fn() -> Unit {
-                if id.starts_with("remote_") {
-                  self.jstore_k(
-                    "jobEnded",
-                    [
-                      sessions_core::jstr(id),
-                      sessions_core::jstr("failed"),
-                      base_codec::json_null(),
-                    ],
-                    fn(ex_je : effect::Exit[base_codec::Json]) -> Unit {
-                      match ex_je {
-                        effect::Exit::Succeeded(_) => {
-                          self.remote_changed(id, "failed")
-                          sk(effect::Exit::Succeeded(sessions_core::IterStep::Continue))
-                        }
-                        effect::Exit::Failed(e) => sk(effect::Exit::Failed(e))
-                        effect::Exit::Interrupted => sk(effect::Exit::Interrupted)
-                      }
-                    },
-                  )
-                  return
-                }
-                sessions_core::catch_k(
-                  fn(bk : (effect::Exit[Unit]) -> Unit) -> Unit {
-                    self.spawn_job_k(job, true, base_codec::json_obj([]), fn(
-                      ex_sp : effect::Exit[Unit],
-                    ) -> Unit {
-                      match ex_sp {
-                        effect::Exit::Succeeded(_) => {
-                          self.jtell_k(
-                            job,
-                            "The station restarted; " + named(job) + " was started again.",
-                            bk,
-                          )
-                        }
-                        other => bk(other)
-                      }
-                    })
-                  },
-                  fn(e : effect::EffectError, rk : (effect::Exit[Unit]) -> Unit) -> Unit {
-                    let m = sessions_core::error_message(e)
-                    self.jlog("warn", "job not started again", [
-                      ("job", sessions_core::jstr(id)),
-                      ("error", sessions_core::jstr(m)),
-                    ])
-                    self.jstore_k(
-                      "jobEnded",
-                      [
-                        sessions_core::jstr(id),
-                        sessions_core::jstr("failed"),
-                        base_codec::json_null(),
-                      ],
-                      fn(ex_je : effect::Exit[base_codec::Json]) -> Unit {
-                        match ex_je {
-                          effect::Exit::Succeeded(_) => {
-                            self.jtell_k(
-                              job,
-                              "The station restarted; " +
-                              named(job) +
-                              " could not be started again: " +
-                              m,
-                              rk,
-                            )
-                          }
-                          effect::Exit::Failed(e2) => rk(effect::Exit::Failed(e2))
-                          effect::Exit::Interrupted => rk(effect::Exit::Interrupted)
-                        }
-                      },
-                    )
-                  },
-                  fn(ex_d : effect::Exit[Unit]) -> Unit {
-                    match ex_d {
-                      effect::Exit::Succeeded(_) => {
-                        sk(effect::Exit::Succeeded(sessions_core::IterStep::Continue))
-                      }
-                      effect::Exit::Failed(e) => sk(effect::Exit::Failed(e))
-                      effect::Exit::Interrupted => sk(effect::Exit::Interrupted)
-                    }
-                  },
-                )
-              }
-              match pgid {
-                Some(g) => {
-                  if groups.contains(g) {
-                    if ours.contains(g) {
-                      self.jlog("info", "job went on through the restart; following it again", [
-                        ("job", sessions_core::jstr(id)),
-                        ("pgid", sessions_core::jnum(g.to_double())),
-                      ])
-                      self.jnode_k(
-                        "follow",
-                        [sessions_core::jstr(id), sessions_core::jnum(g.to_double())],
-                        fn(ex_f : effect::Exit[base_codec::Json]) -> Unit {
-                          match ex_f {
-                            effect::Exit::Succeeded(_) => {
-                              self.state.running.set(id, Run::{ pgid: g, stopping: false })
-                              followed.set(g, true)
-                              sk(effect::Exit::Succeeded(sessions_core::IterStep::Continue))
-                            }
-                            effect::Exit::Failed(e) => sk(effect::Exit::Failed(e))
-                            effect::Exit::Interrupted => sk(effect::Exit::Interrupted)
-                          }
-                        },
-                      )
-                      return
-                    }
-                    self.jstore_k("forgetProcess", [sessions_core::jnum(g.to_double())], fn(
-                      ex_fp : effect::Exit[base_codec::Json],
-                    ) -> Unit {
-                      match ex_fp {
-                        effect::Exit::Succeeded(_) => {
-                          self.jnode_k("readExit", [sessions_core::jstr(id)], fn(
-                            ex_re : effect::Exit[base_codec::Json],
-                          ) -> Unit {
-                            match ex_re {
-                              effect::Exit::Succeeded(base_codec::Json::Num(code_d, _)) => {
-                                self.stored_now_k(fn(ex_now : effect::Exit[Double]) -> Unit {
-                                  match ex_now {
-                                    effect::Exit::Succeeded(now) => {
-                                      let started = (sessions_core::num_of(sessions_core::jget(job, "startedAt"))).unwrap_or(now)
-                                      let ran = if now - started < 0.0 { 0.0 } else { now - started }
-                                      let code_i = code_d.to_int()
-                                      self.gen.spawn_work(fn(
-                                        wk : (effect::Exit[Unit]) -> Unit,
-                                      ) -> Unit {
-                                        sessions_core::catch_k(
-                                          fn(bk : (effect::Exit[Unit]) -> Unit) -> Unit {
-                                            self.locked_k(
-                                              fn(lk : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
-                                                self.ended_k(id, None, Some(code_i), ran, lk)
-                                              },
-                                              fn(ex_e : effect::Exit[base_codec::Json]) -> Unit {
-                                                match ex_e {
-                                                  effect::Exit::Succeeded(_) => bk(effect::Exit::Succeeded(()))
-                                                  effect::Exit::Failed(e) => bk(effect::Exit::Failed(e))
-                                                  effect::Exit::Interrupted => bk(effect::Exit::Interrupted)
-                                                }
-                                              },
-                                            )
-                                          },
-                                          fn(
-                                            _e : effect::EffectError,
-                                            rk : (effect::Exit[Unit]) -> Unit,
-                                          ) -> Unit {
-                                            rk(effect::Exit::Succeeded(()))
-                                          },
-                                          wk,
-                                        )
-                                      })
-                                      sk(effect::Exit::Succeeded(sessions_core::IterStep::Continue))
-                                    }
-                                    effect::Exit::Failed(e) => sk(effect::Exit::Failed(e))
-                                    effect::Exit::Interrupted => sk(effect::Exit::Interrupted)
-                                  }
-                                })
-                              }
-                              effect::Exit::Succeeded(_) => restart_gone()
-                              effect::Exit::Failed(e) => sk(effect::Exit::Failed(e))
-                              effect::Exit::Interrupted => sk(effect::Exit::Interrupted)
-                            }
-                          })
-                        }
-                        effect::Exit::Failed(e) => sk(effect::Exit::Failed(e))
-                        effect::Exit::Interrupted => sk(effect::Exit::Interrupted)
-                      }
-                    })
-                    return
-                  }
-                  restart_gone()
-                  return
-                }
-                None => {
-                  restart_gone()
-                  return
-                }
-              }
-            }
-            sk(effect::Exit::Succeeded(sessions_core::IterStep::Stop))
-          },
-          fn(ex_p1 : effect::Exit[Unit]) -> Unit {
-            match ex_p1 {
-              effect::Exit::Succeeded(_) => {
-                // Pass 2: exited services (has_port)
-                let mut idx2 = 0
-                sessions_core::iter_sync_k(
-                  fn(sk : (effect::Exit[sessions_core::IterStep]) -> Unit) -> Unit {
-                    while idx2 < jobs.length() {
-                      let job = jobs[idx2]
-                      idx2 = idx2 + 1
-                      if !opt_str_is(sessions_core::str_of(sessions_core::jget(job, "state")), "exited") ||
-                      !has_port(job)
-                      {
-                        continue
-                      }
-                      sessions_core::catch_k(
-                        fn(bk : (effect::Exit[Unit]) -> Unit) -> Unit {
-                          self.spawn_job_k(job, true, base_codec::json_obj([]), bk)
-                        },
-                        fn(e : effect::EffectError, rk : (effect::Exit[Unit]) -> Unit) -> Unit {
-                          self.jlog("warn", "service not started again", [
-                            ("job", sessions_core::field_of(job, "id")),
-                            ("error", sessions_core::jstr(sessions_core::error_message(e))),
-                          ])
-                          self.jstore_k(
-                            "jobEnded",
-                            [
-                              sessions_core::field_of(job, "id"),
-                              sessions_core::jstr("failed"),
-                              base_codec::json_null(),
-                            ],
-                            fn(ex_je : effect::Exit[base_codec::Json]) -> Unit {
-                              match ex_je {
-                                effect::Exit::Succeeded(_) => rk(effect::Exit::Succeeded(()))
-                                effect::Exit::Failed(e2) => rk(effect::Exit::Failed(e2))
-                                effect::Exit::Interrupted => rk(effect::Exit::Interrupted)
-                              }
-                            },
-                          )
-                        },
-                        fn(ex_s : effect::Exit[Unit]) -> Unit {
-                          match ex_s {
-                            effect::Exit::Succeeded(_) => {
-                              sk(effect::Exit::Succeeded(sessions_core::IterStep::Continue))
-                            }
-                            effect::Exit::Failed(e) => sk(effect::Exit::Failed(e))
-                            effect::Exit::Interrupted => sk(effect::Exit::Interrupted)
-                          }
-                        },
-                      )
-                      return
-                    }
-                    sk(effect::Exit::Succeeded(sessions_core::IterStep::Stop))
-                  },
-                  fn(ex_p2 : effect::Exit[Unit]) -> Unit {
-                    match ex_p2 {
-                      effect::Exit::Succeeded(_) => {
-                        // Pass 3: unfollowed groups
-                        let mut idx3 = 0
-                        sessions_core::iter_sync_k(
-                          fn(sk : (effect::Exit[sessions_core::IterStep]) -> Unit) -> Unit {
-                            while idx3 < group_keys.length() {
-                              let g = group_keys[idx3]
-                              idx3 = idx3 + 1
-                              if followed.contains(g) {
-                                continue
-                              }
-                              if ours.contains(g) {
-                                let label = match groups.get(g) {
-                                  Some(entry) => sessions_core::field_of(entry, "label")
-                                  None => base_codec::json_null()
-                                }
-                                self.jlog("warn", "ending the group of a job no longer running", [
-                                  ("pgid", sessions_core::jnum(g.to_double())),
-                                  ("label", label),
-                                ])
-                                self.tell(jobs_key, "node.endGroup", [sessions_core::jnum(g.to_double())])
-                              }
-                              self.jstore_k("forgetProcess", [sessions_core::jnum(g.to_double())], fn(
-                                ex_fp : effect::Exit[base_codec::Json],
-                              ) -> Unit {
-                                match ex_fp {
-                                  effect::Exit::Succeeded(_) => {
-                                    sk(effect::Exit::Succeeded(sessions_core::IterStep::Continue))
-                                  }
-                                  effect::Exit::Failed(e) => sk(effect::Exit::Failed(e))
-                                  effect::Exit::Interrupted => sk(effect::Exit::Interrupted)
-                                }
-                              })
-                              return
-                            }
-                            sk(effect::Exit::Succeeded(sessions_core::IterStep::Stop))
-                          },
-                          fn(ex_p3 : effect::Exit[Unit]) -> Unit {
-                            match ex_p3 {
-                              effect::Exit::Succeeded(_) => {
-                                self.start_next_k(fn(ex_sn : effect::Exit[Unit]) -> Unit {
-                                  match ex_sn {
-                                    effect::Exit::Succeeded(_) => {
-                                      k(effect::Exit::Succeeded(base_codec::json_null()))
-                                    }
-                                    effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-                                    effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                                  }
-                                })
-                              }
-                              effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-                              effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                            }
-                          },
-                        )
-                      }
-                      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-                      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                    }
-                  },
-                )
-              }
-              effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-              effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-            }
-          },
-        )
-      }
-      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+  let jobs : Array[base_codec::Json] = match self.jstore_k("jobsUp", []).await? {
+    base_codec::Json::Arr(rows) => rows
+    _ => []
+  }
+  // Pass 1: running, non-queued jobs
+  for i in 0..<jobs.length() {
+    let job = jobs[i]
+    // (a job on its own schedule has no process between its runs: the station's timer, not a restart, runs it)
+    if !opt_str_is(sessions_core::str_of(sessions_core::jget(job, "state")), "running") ||
+    is_true(sessions_core::jget(job, "queued")) ||
+    opt_str_is(sessions_core::str_of(sessions_core::jget(job, "kind")), "schedule")
+    {
+      continue
     }
+    let id = (sessions_core::str_of(sessions_core::jget(job, "id"))).unwrap_or("")
+    let pgid = match sessions_core::num_of(sessions_core::jget(job, "pgid")) {
+      Some(n) => Some(n.to_int())
+      None => None
+    }
+    match pgid {
+      Some(g) if groups.contains(g) => {
+        if ours.contains(g) {
+          self.jlog("info", "job went on through the restart; following it again", [
+            ("job", sessions_core::jstr(id)),
+            ("pgid", sessions_core::jnum(g.to_double())),
+          ])
+          let _ = self.jnode_k("follow", [sessions_core::jstr(id), sessions_core::jnum(g.to_double())]).await?
+          self.state.running.set(id, Run::{ pgid: g, stopping: false })
+          followed.set(g, true)
+          continue
+        }
+        let _ = self.jstore_k("forgetProcess", [sessions_core::jnum(g.to_double())]).await?
+        match self.jnode_k("readExit", [sessions_core::jstr(id)]).await? {
+          base_codec::Json::Num(code_d, _) => {
+            let now = self.stored_now_k().await?
+            let started = (sessions_core::num_of(sessions_core::jget(job, "startedAt"))).unwrap_or(now)
+            let ran = if now - started < 0.0 { 0.0 } else { now - started }
+            self.run_ended(id, code_d.to_int(), ran)
+            continue
+          }
+          _ => ()
+        }
+      }
+      _ => ()
+    }
+    self.restart_gone_k(job, id).await?
+  }
+  // Pass 2: exited services (has_port)
+  for i in 0..<jobs.length() {
+    let job = jobs[i]
+    if !opt_str_is(sessions_core::str_of(sessions_core::jget(job, "state")), "exited") || !has_port(job) {
+      continue
+    }
+    match self.spawn_job_k(job, true, base_codec::json_obj([])).await {
+      effect::Exit::Succeeded(_) => ()
+      effect::Exit::Failed(e) => {
+        self.jlog("warn", "service not started again", [
+          ("job", sessions_core::field_of(job, "id")),
+          ("error", sessions_core::jstr(sessions_core::error_message(e))),
+        ])
+        let _ = self.jstore_k("jobEnded", [
+          sessions_core::field_of(job, "id"),
+          sessions_core::jstr("failed"),
+          base_codec::json_null(),
+        ]).await?
+      }
+      effect::Exit::Interrupted => return effect::Exit::Interrupted
+    }
+  }
+  // Pass 3: unfollowed groups
+  for i in 0..<group_keys.length() {
+    let g = group_keys[i]
+    if followed.contains(g) {
+      continue
+    }
+    if ours.contains(g) {
+      let label = match groups.get(g) {
+        Some(entry) => sessions_core::field_of(entry, "label")
+        None => base_codec::json_null()
+      }
+      self.jlog("warn", "ending the group of a job no longer running", [
+        ("pgid", sessions_core::jnum(g.to_double())),
+        ("label", label),
+      ])
+      self.tell(jobs_key, "node.endGroup", [sessions_core::jnum(g.to_double())])
+    }
+    let _ = self.jstore_k("forgetProcess", [sessions_core::jnum(g.to_double())]).await?
+  }
+  self.start_next_k().await?
+  effect::Exit::Succeeded(base_codec::json_null())
+}
+
+/// A job whose process ended while the station was away, its exit code read from what it left: recorded as a step of
+/// its own once the relaunch let go of the jobs.
+fn JobsCtx::run_ended(self : JobsCtx, id : String, code : Int, ran_ms : Double) -> Unit {
+  self.gen.spawn_work(async fn() -> effect::Exit[Unit] {
+    let ended = self.locked_k(async fn() -> effect::Exit[base_codec::Json] {
+      self.ended_k(id, None, Some(code), ran_ms).await
+    }).await
+    if ended is effect::Exit::Interrupted { effect::Exit::Interrupted } else { effect::Exit::Succeeded(()) }
   })
+}
+
+/// A job whose process is gone and left no exit code: a remote task failed, any other is started again.
+async fn JobsCtx::restart_gone_k(self : JobsCtx, job : base_codec::Json, id : String) -> effect::Exit[Unit] {
+  if id.starts_with("remote_") {
+    self.job_failed_k(id).await?
+    self.remote_changed(id, "failed")
+    return effect::Exit::Succeeded(())
+  }
+  match self.spawn_job_k(job, true, base_codec::json_obj([])).await {
+    effect::Exit::Succeeded(_) => {
+      self.jtell_k(job, "The station restarted; " + named(job) + " was started again.").await
+    }
+    effect::Exit::Failed(e) => {
+      let m = sessions_core::error_message(e)
+      self.jlog("warn", "job not started again", [
+        ("job", sessions_core::jstr(id)),
+        ("error", sessions_core::jstr(m)),
+      ])
+      self.job_failed_k(id).await?
+      self.jtell_k(job, "The station restarted; " + named(job) + " could not be started again: " + m).await
+    }
+    effect::Exit::Interrupted => effect::Exit::Interrupted
+  }
 }

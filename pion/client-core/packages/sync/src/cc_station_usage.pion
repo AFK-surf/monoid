@@ -362,8 +362,10 @@ struct UsageViewKept {
   view : core_bus::TypedUsageView
 }
 
+let USAGE_STATION_TABLES : Array[String] = ["station"]
+
 struct UsageMemoState {
-  mut db_id : Int
+  mut db : Option[sql::Sql]
   mut next_rev : Int64
   mut sync_epoch : Int64
   usage_revs : Map[String, Int64]
@@ -380,14 +382,14 @@ struct UsageMemoState {
   corrupt_keys : Map[String, Array[String]]
   usage_tags : Map[String, Option[(String, String)]]
   mut rollup_backfill_failed : Bool
-  mut ws_usage_doc : Option[(store::DbGuard, String, UsageDocCached)]
+  mut ws_usage_doc : Option[(ScopedGenGuard, String, UsageDocCached)]
   summary_cache : Map[String, UsageSummaryKept]
   view_cache : Map[String, UsageViewKept]
 }
 
 fn UsageMemoState::new() -> UsageMemoState {
   UsageMemoState::{
-    db_id: -1,
+    db: None,
     next_rev: 0L,
     sync_epoch: 0L,
     usage_revs: Map::new(),
@@ -614,8 +616,12 @@ fn UsageMemoState::clear_entries(self : UsageMemoState) -> Unit {
   self.usage_revs.clear()
 }
 
+fn UsageMemoState::same_db(self : UsageMemoState, db : sql::Sql) -> Bool {
+  match self.db { Some(d) => physical_equal(d, db); None => false }
+}
+
 fn UsageMemoState::clear(self : UsageMemoState) -> Unit {
-  self.db_id = -1
+  self.db = None
   self.sync_epoch += 1L
   self.rollup_backfill_failed = false
   self.clear_entries()
@@ -718,12 +724,13 @@ fn usage_doc_cached_make(raw_json : Option[String], doc : base_codec::Json, rev 
   }
 }
 
-fn ClientCore::usage_memo_note_station_doc(self : ClientCore, st : String, doc_opt : Option[base_codec::Json], before_gen : Int64) -> Unit {
+fn ClientCore::usage_memo_note_station_doc(self : ClientCore, st : String, doc_opt : Option[base_codec::Json], db0 : sql::Sql, before_guard : store::DbGuard) -> Unit {
   self.usage_memo.bump_usage_rev(st)
   self.usage_memo.remove_rollup(st)
-  if !self.db.verified_tables.contains("station_fit") || self.db.is_read_only() || self.usage_memo.db_id != self.db.id {
+  if !physical_equal(db0, self.db) || !self.usage_memo.same_db(self.db) || !before_guard.same_epoch(self.db) {
     return
   }
+  let before_gen = before_guard.gen_at(0)
   match self.db.row_caches.get("station_usage_gen") {
     Some((cached_gen, _)) if cached_gen == before_gen => {
       self.usage_memo.next_rev += 1L
@@ -756,20 +763,20 @@ fn ClientCore::usage_topic_hidden(self : ClientCore, topic : protocol::Topic) ->
 /// P2-9: Unified generation sync guard — whenever SQLite `station` generation moves externally,
 /// atomically clear ALL usage caches (`docs`, `rollups`, `summary_cache`, `view_cache`) and LRU queues at once.
 fn ClientCore::ensure_usage_memo_synced(self : ClientCore) -> Bool {
-  let can_trust_gen = self.db.verified_tables.contains("station_fit") && !self.db.is_read_only()
+  let can_trust_gen = store::row_cache_trusted(self.db) && !self.db.is_closed()
   if !can_trust_gen {
-    if self.usage_memo.db_id != self.db.id {
+    if !self.usage_memo.same_db(self.db) {
       self.usage_memo.sync_epoch += 1L
       self.usage_memo.clear_entries()
-      self.usage_memo.db_id = self.db.id
+      self.usage_memo.db = Some(self.db)
     }
     return false
   }
   let gen_ok = store::station_usage_cache_sync(self.db)
-  if self.usage_memo.db_id != self.db.id || !gen_ok {
+  if !self.usage_memo.same_db(self.db) || !gen_ok {
     self.usage_memo.sync_epoch += 1L
     self.usage_memo.clear_entries()
-    self.usage_memo.db_id = self.db.id
+    self.usage_memo.db = Some(self.db)
   }
   true
 }
@@ -930,12 +937,15 @@ fn ClientCore::write_held_station_usage_json(
     _ => None
   }
   let _ = self.cache_in_soon_tx(fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
-    let before_gen = self.db.table_generation("station")
-    match store::upsert_station_doc_with_tag(self.db, st, "usage", json, confirmed=Some(self.rt.now()), tag=tag, usage_meta_json=meta_json) {
+    let db0 = self.db
+    let before_guard = store::DbGuard::new(USAGE_STATION_TABLES)
+    let _ = before_guard.settle(db0)
+    match store::upsert_station_doc_with_tag(db0, st, "usage", json, confirmed=Some(self.rt.now()), tag=tag, usage_meta_json=meta_json) {
       sql::SqlResult::Ok(_) => {
+        if !physical_equal(db0, self.db) { return sql::SqlResult::Ok(()) }
         written = !self.db.is_read_only()
         self.usage_memo.usage_tags.set(st, tag)
-        self.usage_memo_note_station_doc(st, Some(doc), before_gen)
+        self.usage_memo_note_station_doc(st, Some(doc), db0, before_guard)
         // P1-5: Write-through `usage_rollup` (`policy: "written"` parity with TS `KEPT.usageRollup`): the 7-day and the
         // 30-day window's, both of the one document in hand, in one pass.
         let offset = self.utc_offset_min
@@ -947,8 +957,9 @@ fn ClientCore::write_held_station_usage_json(
               let rjson = base_codec::json_stringify(rdoc)
               match store::put_usage_rollup(self.db, st, rkey, rjson) {
                 sql::SqlResult::Ok(_) => {
+                  if !physical_equal(db0, self.db) { return sql::SqlResult::Ok(()) }
                   self.usage_memo.rollup_backfill_failed = false
-                  let can_trust_gen = self.db.verified_tables.contains("station_fit") && !self.db.is_read_only()
+                  let can_trust_gen = store::row_cache_trusted(self.db) && !self.db.is_closed()
                   self.usage_memo.next_rev += 1L
                   let rentry = UsageDocCached::{
                     raw_json: if can_trust_gen { None } else { Some(rjson) },
@@ -957,7 +968,7 @@ fn ClientCore::write_held_station_usage_json(
                     index: None,
                     rev: self.usage_memo.next_rev,
                   }
-                  self.usage_memo.put_rollup(st, rkey, rentry)
+                  if !self.db.is_read_only() && !self.db.is_closed() && (before_guard.same_epoch(self.db) || (!can_trust_gen && !before_guard.is_valid())) { self.usage_memo.put_rollup(st, rkey, rentry) }
                 }
                 sql::SqlResult::Err(_) => ()
               }
@@ -1004,9 +1015,11 @@ fn ClientCore::handle_station_usage_failure(
       cur_slot.inflight_req_id = 0L
       cur_slot.retry_attempt = 0
       let _ = self.cache_in_soon_tx(fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
-        let before_gen = self.db.table_generation("station")
-        match store::delete_station_doc_with_tag(self.db, st, "usage") {
-          sql::SqlResult::Ok(_) => self.usage_memo_note_station_doc(st, None, before_gen)
+        let db0 = self.db
+        let before_guard = store::DbGuard::new(USAGE_STATION_TABLES)
+        let _ = before_guard.settle(db0)
+        match store::delete_station_doc_with_tag(db0, st, "usage") {
+          sql::SqlResult::Ok(_) => self.usage_memo_note_station_doc(st, None, db0, before_guard)
           sql::SqlResult::Err(_) => self.usage_memo.drop_stations([st])
         }
         sql::SqlResult::Ok(())

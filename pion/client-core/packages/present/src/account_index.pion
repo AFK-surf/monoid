@@ -112,35 +112,32 @@ pub fn account_title(p : base_codec::Json) -> String {
   if (subscription || cj_string(access, "kind") == Some("service")) && email != "" { email } else { wp_str(cj_at(p, "name")) }
 }
 
-/// A station's row of an account's sharing (`stations`' rows): who it is, whether the account may be used there (by
-/// `share`, the account's share where it has one; anywhere where it has none), and how it is.
-pub fn account_place_row(share : base_codec::Json, x : ProfilesStation) -> base_codec::Json {
-  let has_share = cj_is_obj(share)
-  let allowed = if has_share {
+/// A station's typed row of an account's sharing (`profilePlaces`' items): who it is, whether the account may be used
+/// there (by `share`, the account's share where it has one; anywhere where it has none), and how it is.
+pub fn account_place_typed_row(share : base_codec::Json, x : ProfilesStation) -> core_bus::TypedProfilePlaceRow {
+  let allowed = if cj_is_obj(share) {
     WpCtx::new([x], "", "").allowed(share, x.id)
   } else {
     true
   }
-  let r : Array[(String, base_codec::Json)] = [
-    ("id", base_codec::json_str(x.id)),
-    ("station", base_codec::json_str(x.station)),
-    ("name", base_codec::json_str(x.name)),
-    ("online", base_codec::json_bool(x.online)),
-    ("allowed", base_codec::json_bool(allowed)),
-    ("acceptAutoChats", base_codec::json_bool(cj_true(cj_at(x.overview, "autoChats"), "enabled"))),
-    ("tasksOnly", base_codec::json_bool(x.mode == "tasks")),
-  ]
-  if x.unprotected {
-    r.push(("unprotected", base_codec::json_bool(true)))
+  let labels = match pp_opt_str_entries(station_labels_of(x.overview)) {
+    Some(fs) => if fs.items.length() > 0 { Some(fs) } else { None }
+    None => None
   }
-  if x.too_old {
-    r.push(("tooOld", base_codec::json_bool(true)))
+  let egress = station_egress_of(x.overview)
+  core_bus::TypedProfilePlaceRow::{
+    id: x.id,
+    name: x.name,
+    online: x.online,
+    allowed,
+    accept_auto_chats: cj_true(cj_at(x.overview, "autoChats"), "enabled"),
+    tasks_only: x.mode == "tasks",
+    unprotected: if x.unprotected { Some(true) } else { None },
+    too_old: if x.too_old { Some(true) } else { None },
+    can_protect: if x.can_protect { Some(true) } else { None },
+    labels,
+    egress_group: if egress != "" { Some(egress) } else { None },
   }
-  if x.can_protect {
-    r.push(("canProtect", base_codec::json_bool(true)))
-  }
-  push_station_scheduling(r, x)
-  base_codec::json_obj(r)
 }
 
 /// One account's item whole (`items.push`), of its members alone (`list`: each with its station, in the workspace's

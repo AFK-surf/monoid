@@ -1,0 +1,45 @@
+// Workspace-wide settings (`settings`), as the core makes it and the app reads it, whole (`view_pipe.pion`).
+// Names match `shared/shapes/prefs.ts` (`GardenSuggests`, `GitPersonalShown`, `SettingsView`) 1:1.
+
+import "json"
+
+pub fn typed_settings_valid(v : TypedSettingsView) -> Bool {
+  v.progress_minutes >= 0L && v.progress_minutes <= 4294967295L
+}
+
+#derive(Eq, Json)
+pub struct TypedGardenSuggests {
+  pub origin : String
+  pub tenant : String
+  pub on : Bool
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedGitPersonalShown {
+  pub git_name : String
+  pub git_email : String
+  pub outdated : Rows[String]
+  pub suggest_name : Option[String]
+  pub suggest_email : Option[String]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedSettingsView {
+  #json(default = 0L)
+  pub progress_minutes : Int64
+  #json(default = "")
+  pub progress_strength : String
+  #json(default = false)
+  pub progress_during_turn : Bool
+  #json(default = 0L)
+  pub progress_seq : Int64
+  pub reply_suggest : Option[Bool]
+  #json(default = false)
+  pub reply_suggest_ask : Bool
+  #json(default = 0L)
+  pub reply_suggest_seq : Int64
+  pub garden_suggests : Option[TypedGardenSuggests]
+  pub git_personal : Option[TypedGitPersonalShown]
+}

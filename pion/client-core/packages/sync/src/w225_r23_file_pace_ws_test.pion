@@ -1,0 +1,608 @@
+// Regression tests for `sync` `DbGuard` + `physical_equal` cache guards:
+//   - `file_kept_total_held` / `file_kept_total_hold` / `keep_file` / `file_kept_trim_step`
+//   - `PaceDisk` / `PaceHeld.pending` (`cc_profile_pace.pion`, `cc_pace_overview.pion`)
+//   - `ProfileRowsKept` (`cc_topics_workspace.pion`)
+// Every `stood_in` capture is cleared and every core/handle/shell is cleaned up.
+
+import "base_codec"
+import "effect"
+import "present"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn w225s_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("w225_r23_file_pace_ws_test: " + msg)
+  }
+}
+
+fn w225s_ok[T](res : sql::SqlResult[T], what : String) -> T {
+  match res {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("w225_r23_file_pace_ws_test: " + what + ": " + e.message)
+  }
+}
+
+fn w225s_exec_one(db : sql::Sql, stmt : String, params~ : Array[base_codec::Json] = [], what~ : String) -> Unit {
+  let n = w225s_ok(db.run(stmt, params=params), what)
+  w225s_must(n == 1, what + ": expected Ok(1), got Ok(" + n.to_string() + ")")
+}
+
+fn w225s_same_gens(a : store::DbGuard, b : store::DbGuard) -> Bool {
+  if a.gens.length() != b.gens.length() { return false }
+  for i in 0..<a.gens.length() {
+    if a.gens[i] != b.gens[i] { return false }
+  }
+  true
+}
+
+fn w225s_open_stood_in(
+  rt : effect::Runtime,
+  name : String,
+  hook : (sqlite_shell::SqliteShell, String, base_codec::Json) -> Unit,
+) -> (sqlite_shell::SqliteShell, sql::Sql) {
+  let backing = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(backing, name)
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let res = backing.answer(op, args)
+      hook(backing, op, args)
+      res
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = w225s_ok(store::open_account_db(sh, name), "open " + name).db
+  (backing, db)
+}
+
+fn w225s_ran_count(sh : sqlite_shell::SqliteShell, from : Int, needle : String) -> Int {
+  let mut n = 0
+  for i in from..<sh.ran.length() {
+    if sh.ran[i].contains(needle) { n += 1 }
+  }
+  n
+}
+
+fn w225s_rollback_check(
+  db : sql::Sql,
+  guard_ : store::DbGuard,
+  label : String,
+  extra_invalid : () -> Bool,
+) -> Unit {
+  let rb0 = db.soon_rollback_count()
+  let _ = db.in_soon_tx(fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+    tx.run("DELETE FROM chat_row WHERE 0", params=[])
+  })
+  let saw_rb = [false]
+  let rb_delta = [0L]
+  let gens_same = [false]
+  let current_during = [true]
+  let extra_during = [false]
+  db.observe_writes(fn(stmt : String) -> Unit {
+    if stmt == "ROLLBACK" {
+      saw_rb[0] = true
+      rb_delta[0] = db.soon_rollback_count() - rb0
+      gens_same[0] = guard_.matches_gens(db, guard_.gens)
+      current_during[0] = guard_.is_current(db)
+      extra_during[0] = extra_invalid()
+    }
+  })
+  db.rollback_soon()
+  db.observe_writes(fn(_ : String) -> Unit {})
+  w225s_must(saw_rb[0], label + ": observe_writes saw ROLLBACK")
+  w225s_must(rb_delta[0] == 1L, label + ": soon_rollback_count bumped before ROLLBACK observer")
+  w225s_must(gens_same[0], label + ": gens unchanged during ROLLBACK observer")
+  w225s_must(!current_during[0], label + ": DbGuard invalid during ROLLBACK observer")
+  w225s_must(extra_during[0], label + ": caller guard invalid during ROLLBACK observer")
+}
+
+fn w225s_align_rollback(db : sql::Sql) -> Unit {
+  let _ = db.in_soon_tx(fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+    tx.run("DELETE FROM chat_row WHERE 0", params=[])
+  })
+  db.rollback_soon()
+}
+
+fn w225s_core_with_db(rt : effect::Runtime, db : sql::Sql) -> ClientCore {
+  let st = FileStation::new()
+  let core = ClientCore::new(OPS_WS, DL_ST, rt, db, st.transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-lin")
+  core.attach_station_transport(DL_ST, st.transport(), workspace=OPS_WS)
+  let a1 = pow_address(1)
+  let a2 = pow_address(2)
+  let stations = base_codec::json_arr([
+    base_codec::json_obj([("id", base_codec::json_str("st1")), ("name", base_codec::json_str("S1")), ("online", base_codec::json_bool(true)), ("joined", base_codec::json_bool(true))]),
+    base_codec::json_obj([("id", base_codec::json_str("st2")), ("name", base_codec::json_str("S2")), ("online", base_codec::json_bool(true)), ("joined", base_codec::json_bool(true))]),
+  ])
+  let ws = base_codec::json_obj([
+    ("id", base_codec::json_str(OPS_WS)), ("name", base_codec::json_str("W")), ("rev", base_codec::json_int(1)),
+    ("role", base_codec::json_str("owner")), ("members", base_codec::json_arr([])), ("stations", stations),
+  ])
+  let _ = store::upsert_workspace(core.db, OPS_WS, base_codec::json_stringify(ws), confirmed=Some(1000L))
+  for i in 1..<3 {
+    let a = pow_address(i)
+    if a != DL_ST { core.attach_station_transport(a, st.transport(), workspace=OPS_WS) }
+    core.note_station_link(a, ConnectionState::Connected)
+    w225s_exec_one(
+      core.db,
+      "INSERT INTO station (address, kind, json, confirmed) VALUES (?, 'overview', ?, 1)",
+      params=[base_codec::json_str(a), base_codec::json_str(pow_overview(i, 2, 0))],
+      what="seed overview " + i.to_string(),
+    )
+  }
+  let _ = a1
+  let _ = a2
+  core
+}
+
+test "w225 file_kept_total_held: hit, write, missing-losses, ROLLBACK observer, read-only/closed, and mid-op mutations" {
+  let rt = effect::Runtime::new_at(None, 100000L)
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let (core, _) = pow_open_on(rt, sh, 1, 1)
+  let db = core.db
+  core.drive_kept = DriveKept::none(fn() -> Int64 { 100000L })
+
+  // 1. keep_file holds exact total; flush so table survives the rollback check below.
+  core.keep_file(pow_address(1), "s1", "a.png", "thumb", "image/png", "ABCD")
+  let _ = w225s_ok(db.flush_soon(), "flush initial keep_file")
+  w225s_must(file_kept_total_held(db) == Some(4L), "initial total held == 4")
+
+  // 2. Missing 'l' key in row_caches fails closed.
+  let snap_l = store::DbGuard::new(["file_kept"])
+  w225s_must(snap_l.settle(db) is store::DbSettle::Reset, "settle snap_l")
+  let bad_map : Map[String, (Option[Int64], String)] = Map::new()
+  bad_map.set("v", (Some(4L), ""))
+  db.row_caches.set(FILE_KEPT_TOTAL_CACHE, (snap_l.gens[0], bad_map))
+  w225s_must(file_kept_total_held(db).is_none(), "missing losses key fails closed")
+
+  // 3. Re-hold via file_kept_total_hold; ROLLBACK observer sees None while gens stay unchanged.
+  file_kept_total_hold(db, snap_l, 4L)
+  w225s_must(file_kept_total_held(db) == Some(4L), "re-held total == 4")
+  w225s_rollback_check(db, snap_l, "file_kept_total_held", fn() -> Bool {
+    file_kept_total_held(db).is_none()
+  })
+  w225s_must(file_kept_total_held(db).is_none(), "none after rollback")
+
+  // 4. Write invalidates.
+  let snap_w = store::DbGuard::new(["file_kept"])
+  let _ = snap_w.settle(db)
+  file_kept_total_hold(db, snap_w, 4L)
+  w225s_exec_one(db, "DELETE FROM file_kept WHERE name = 'a.png'", what="delete a.png")
+  w225s_must(file_kept_total_held(db).is_none(), "delete invalidates total held")
+
+  // 5. Read-only and closed refuse hold & lookup.
+  let snap_ro = store::DbGuard::new(["file_kept"])
+  let _ = snap_ro.settle(db)
+  file_kept_total_hold(db, snap_ro, 0L)
+  db.set_read_only(true)
+  w225s_must(file_kept_total_held(db).is_none(), "read-only returns None")
+  db.row_caches.remove(FILE_KEPT_TOTAL_CACHE)
+  file_kept_total_hold(db, snap_ro, 99L)
+  w225s_must(db.row_caches.get(FILE_KEPT_TOTAL_CACHE).is_none(), "read-only hold writes nothing")
+  db.set_read_only(false)
+  w225s_must(file_kept_total_held(db).is_none(), "read-only hold did not overwrite cache")
+  core.stop()
+  db.close()
+  w225s_must(file_kept_total_held(db).is_none(), "closed returns None")
+  sh.dispose()
+
+  // 6. stood_in mid-write handle swap in keep_file and mid-step write in file_kept_trim_step skip caching.
+  let mode = [""]
+  let fired = [false]
+  let trim_rejected = [false]
+  let core_cell : Array[Option[ClientCore]] = [None]
+  let swap_cell : Array[Option[sql::Sql]] = [None]
+  let (shm, dbm) = w225s_open_stood_in(rt, "w225s-fk-mid", fn(_b, op, args) -> Unit {
+    if mode[0] == "" || (op != "sql.run" && op != "sql.exec") { return }
+    let q = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+    if mode[0] == "keep_swap" && q.contains("INSERT INTO file_kept") {
+      mode[0] = ""
+      fired[0] = true
+      match (core_cell[0], swap_cell[0]) {
+        (Some(c), Some(alt)) => c.db = alt
+        _ => ()
+      }
+    } else if mode[0] == "trim_write" && op == "sql.exec" && q == "COMMIT" {
+      mode[0] = ""
+      fired[0] = true
+      match core_cell[0] {
+        Some(c) =>
+        match c.db.run("INSERT INTO file_kept (station, session, name, kind, type, size, used, bytes) VALUES (?, 'sx', 'extra.png', 'thumb', 'image/png', 8, 1, 'BBBBBBBB')", params=[base_codec::json_str(pow_address(1))]) {
+          sql::SqlResult::Err(e) if e.message.contains("settling") => trim_rejected[0] = true
+          sql::SqlResult::Err(e) => panic("w225_r23_file_pace_ws_test: unexpected trim_write err: " + e.message)
+          sql::SqlResult::Ok(_) => panic("w225_r23_file_pace_ws_test: trim_write must be rejected while settling")
+        }
+        None => ()
+      }
+    }
+  })
+  let sh_alt = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh_alt, "w225s-fk-alt")
+  let db_alt = w225s_ok(store::open_account_db(sh_alt.sh, "w225s-fk-alt"), "open alt").db
+  let cm = w225s_core_with_db(rt, dbm)
+  cm.drive_kept = DriveKept::none(fn() -> Int64 { 100000L })
+  core_cell[0] = Some(cm)
+  swap_cell[0] = Some(db_alt)
+  w225s_ok(dbm.exec(FILE_KEPT_DDL), "ddl dbm")
+  w225s_ok(db_alt.exec(FILE_KEPT_DDL), "ddl alt")
+  dbm.verified_tables.set("file_kept", true)
+
+  mode[0] = "keep_swap"
+  fired[0] = false
+  cm.keep_file(pow_address(1), "s1", "swap.png", "thumb", "image/png", "AAAA")
+  w225s_must(fired[0], "keep_swap hook fired")
+  w225s_must(file_kept_total_held(dbm).is_none() && file_kept_total_held(db_alt).is_none(), "swap mid keep_file skips caching on both handles")
+  cm.db = dbm
+  let _ = w225s_ok(dbm.flush_soon(), "flush after keep_swap")
+
+  // Verify COMMIT hook re-entrant write is rejected while settling, then a post-commit write invalidates total held.
+  dbm.row_caches.remove(FILE_KEPT_TOTAL_CACHE)
+  mode[0] = "trim_write"
+  fired[0] = false
+  trim_rejected[0] = false
+  let _ = cm.file_kept_trim_step(None, FILE_KEPT_EVICT_SLICE)
+  w225s_must(fired[0] && trim_rejected[0], "trim_write hook fired and rejected while settling")
+  let stale_snap = store::DbGuard::new(["file_kept"])
+  let _ = stale_snap.settle(dbm)
+  w225s_exec_one(dbm, "INSERT INTO file_kept (station, session, name, kind, type, size, used, bytes) VALUES (?, 'sx', 'extra.png', 'thumb', 'image/png', 8, 1, 'BBBBBBBB')", params=[base_codec::json_str(pow_address(1))], what="post trim insert")
+  w225s_must(file_kept_total_held(dbm).is_none(), "post-commit write invalidates total held")
+  dbm.row_caches.remove(FILE_KEPT_TOTAL_CACHE)
+  w225s_exec_one(dbm, "DELETE FROM file_kept WHERE name = 'extra.png'", what="drop extra.png")
+  file_kept_total_hold(dbm, stale_snap, 999L)
+  w225s_must(file_kept_total_held(dbm).is_none(), "file_kept_total_hold ignores stale snap")
+
+  core_cell[0] = None
+  swap_cell[0] = None
+  cm.stop()
+  db_alt.close()
+  sh_alt.dispose()
+  dbm.close()
+  shm.dispose()
+}
+
+test "w225 PaceDisk & PaceHeld.pending: distinct guards on move, rollback, collision, stale head_guard, and mid-read" {
+  let rt = effect::Runtime::new()
+  let sh1 = sqlite_shell::SqliteShell::new(rt)
+  let sh2 = sqlite_shell::SqliteShell::new(rt)
+  let (core1, _) = pow_open_on(rt, sh1, 3, 2)
+  let (core2, _) = pow_open_on(rt, sh2, 2, 2)
+  let a1 = pow_address(1)
+  let a2 = pow_address(2)
+  let a3 = pow_address(3)
+
+  // 1. Write pace for st1, st2, st3; pace_disks_moved advances st2 and st3 with independent DbGuard copies.
+  let h1 = pov_write(core1, 1, pwa_view(1, 100), "e1")
+  let h2 = pov_write(core1, 2, pwa_view(2, 100), "e2")
+  let h3 = pov_write(core1, 3, pwa_view(3, 100), "e3")
+  let d1_before = match pace_disk_holds(h1, core1.db) { Some(d) => d; None => panic("w225s: missing d1") }
+  let d2_before = match pace_disk_holds(h2, core1.db) { Some(d) => d; None => panic("w225s: missing d2") }
+  let d3_before = match pace_disk_holds(h3, core1.db) { Some(d) => d; None => panic("w225s: missing d3") }
+  w225s_must(!physical_equal(d1_before.guard_, d2_before.guard_) && !physical_equal(d2_before.guard_, d3_before.guard_), "distinct guards initially")
+
+  // Re-write st1 with new etag/body so pace_disks_moved advances both st2 and st3.
+  h1.etag = "e1b"
+  h1.body_dirty = true
+  core1.write_profile_pace_now(a1, h1)
+  let _ = w225s_ok(core1.db.flush_soon(), "flush st1 rewrite")
+  let d1_after = match pace_disk_holds(h1, core1.db) { Some(d) => d; None => panic("w225s: missing d1_after") }
+  let d2_after = match pace_disk_holds(h2, core1.db) { Some(d) => d; None => panic("w225s: missing d2_after") }
+  let d3_after = match pace_disk_holds(h3, core1.db) { Some(d) => d; None => panic("w225s: missing d3_after") }
+  w225s_must(
+    !physical_equal(d1_after.guard_, d2_after.guard_) &&
+    !physical_equal(d1_after.guard_, d3_after.guard_) &&
+    !physical_equal(d2_after.guard_, d3_after.guard_) &&
+    !physical_equal(d1_after.guard_.gens, d2_after.guard_.gens) &&
+    !physical_equal(d2_after.guard_.gens, d3_after.guard_.gens),
+    "pace_disks_moved copies guard and gens independently for all 3 stations",
+  )
+  let saved_g0 = d3_after.guard_.gen_at(0)
+  d2_after.guard_.gens[0] = saved_g0 + 999L
+  w225s_must(d3_after.guard_.gen_at(0) == saved_g0 && d1_after.guard_.gen_at(0) == saved_g0, "mutating st2 guard does not affect st1 or st3")
+  d2_after.guard_.gens[0] = saved_g0
+  let _ = a3
+
+  // 2. pace_disk_of rejects stale head_guard.
+  let stale_hg = pace_head_guard(core1.db)
+  w225s_exec_one(core1.db, "UPDATE profile_pace SET rev = 'r-bump' WHERE address = ?", params=[base_codec::json_str(a1)], what="bump profile_pace")
+  w225s_must(pace_disk_of(core1.db, None, Some([]), Some([]), head_guard=Some(stale_hg)).is_none(), "stale head_guard returns None")
+  let _ = pov_write(core1, 1, pwa_view(1, 100), "e1c")
+
+  // 3. ROLLBACK observer invalidates both PaceDisk and PaceHeld.pending (pace_row_to_pack).
+  let _ = pov_cold(core1)
+  let _ = pov_write(core1, 2, pwa_view(2, 100), "e2b")
+  let h1_cur = core1.pace_held(a1)
+  let h2_cur = core1.pace_held(a2)
+  let row1 = match w225s_ok(store::get_profile_pace_head(core1.db, a1), "head1") { Some(r) => r; None => panic("w225s: no row1") }
+  let raw1 = match present::pace_raw(row1.body) { Some(r) => r; None => panic("w225s: no raw1") }
+  h1_cur.raw = Some(raw1)
+  h1_cur.pending = Some((core1.db, a1, row1, pace_head_guard(core1.db)))
+  let g_rb = pace_guard(core1.db)
+  w225s_rollback_check(core1.db, g_rb, "PaceDisk+pending", fn() -> Bool {
+    pace_disk_holds(h2_cur, core1.db).is_none() &&
+    !(match h1_cur.pending { Some((_, _, _, pg)) => pg.is_current(core1.db); None => false })
+  })
+
+  // 4. Symmetric independent SqliteShell collision on PaceDisk and pending (fresh identical cores).
+  let shc1 = sqlite_shell::SqliteShell::new(rt)
+  let shc2 = sqlite_shell::SqliteShell::new(rt)
+  let (col1, _) = pow_open_on(rt, shc1, 2, 2)
+  let (col2, _) = pow_open_on(rt, shc2, 2, 2)
+  let c1_h2 = pov_write(col1, 2, pwa_view(2, 100), "e2col")
+  let c2_h2 = pov_write(col2, 2, pwa_view(2, 100), "e2col")
+  let d1_col = match pace_disk_holds(c1_h2, col1.db) { Some(d) => d; None => panic("w225s: missing d1_col") }
+  let d2_col = match pace_disk_holds(c2_h2, col2.db) { Some(d) => d; None => panic("w225s: missing d2_col") }
+  w225s_must(col1.db.id == col2.db.id && w225s_same_gens(d1_col.guard_, d2_col.guard_) && col1.db.soon_rollback_count() == col2.db.soon_rollback_count(), "pace shells collide")
+  w225s_must(pace_disk_holds(c1_h2, col2.db).is_none(), "db2 rejects db1 PaceDisk")
+  w225s_must(pace_disk_holds(c2_h2, col1.db).is_none(), "db1 rejects db2 PaceDisk")
+
+  // pace_disks_moved refuses to advance a colliding handle's disk or run on a non-current handle.
+  let before_col = d1_col.guard_.copy()
+  w225s_exec_one(col1.db, "UPDATE profile_pace SET rev = 'col-move' WHERE address = ?", params=[base_codec::json_str(a2)], what="bump col1 head")
+  let saved_col2_g0 = d2_col.guard_.gen_at(0)
+  col1.pace_disks_moved(col2.db, a2, before_col)
+  w225s_must(d2_col.guard_.gen_at(0) == saved_col2_g0, "pace_disks_moved ignores mismatched db handle")
+  let foreign_key = "ws/foreign-col"
+  let h_foreign = pace_held_of(base_codec::Json::Null, 0)
+  let g_foreign = before_col.copy()
+  h_foreign.disk = Some(PaceDisk::{ db: col2.db, guard_: g_foreign, body: None, cache: None, speed: None, ov: None })
+  col1.profile_pace.set(foreign_key, h_foreign)
+  col1.pace_disks_moved(col1.db, a2, before_col)
+  w225s_must(g_foreign.gen_at(0) == before_col.gen_at(0), "pace_disks_moved refuses colliding shell disk with same db.id")
+  col1.profile_pace.remove(foreign_key)
+
+  // pending on col1 forces SQL re-read when queried with colliding col2.
+  let row_col = match w225s_ok(store::get_profile_pace_head(col1.db, a2), "head2 col") { Some(r) => r; None => panic("w225s: missing row_col") }
+  let raw_col = match present::pace_raw(row_col.body) { Some(r) => r; None => panic("w225s: missing raw_col") }
+  c1_h2.raw = Some(raw_col)
+  c1_h2.pending = Some((col1.db, a2, row_col, pace_head_guard(col1.db)))
+  let s_from = shc2.ran.length()
+  w225s_must(pace_row_to_pack(col2.db, a2, c1_h2).is_some(), "pace_row_to_pack re-reads on collision")
+  w225s_must(w225s_ran_count(shc2, s_from, "FROM profile_pace WHERE address = ?") == 1, "collision forced SQL head re-read")
+
+  col1.stop()
+  col2.stop()
+  col1.db.close()
+  col2.db.close()
+  shc1.dispose()
+  shc2.dispose()
+  core1.stop()
+  core2.stop()
+  core1.db.close()
+  core2.db.close()
+  sh1.dispose()
+  sh2.dispose()
+
+  // 5. stood_in mid-read mutations in read_kept_profile_pace and pace_read_document drop disk to None.
+  let mode = [""]
+  let fired = [false]
+  let db_cell : Array[Option[sql::Sql]] = [None]
+  let (shm, dbm) = w225s_open_stood_in(rt, "w225s-pace-mid", fn(_b, op, args) -> Unit {
+    if mode[0] == "" || (op != "sql.all" && op != "sql.query_each") { return }
+    let q = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+    let match_head = (mode[0] == "head_write" || mode[0] == "head_rb") && q.contains("FROM profile_pace WHERE address = ?")
+    let match_part = mode[0] == "part_write" && q.contains("FROM profile_pace_part WHERE address = ?")
+    if !match_head && !match_part { return }
+    let cur = mode[0]
+    mode[0] = ""
+    fired[0] = true
+    match db_cell[0] {
+      Some(d) => if cur == "head_write" {
+        w225s_exec_one(d, "UPDATE profile_pace SET rev = 'mid' WHERE address = ?", params=[base_codec::json_str(a1)], what="mid head write")
+      } else if cur == "head_rb" {
+        d.rollback_soon()
+      } else if cur == "part_write" {
+        let _ = w225s_ok(d.run("UPDATE profile_pace_part SET body = body WHERE address = ? AND kind = 'cache'", params=[base_codec::json_str(a1)]), "mid part write")
+      }
+      None => ()
+    }
+  })
+  let cm = w225s_core_with_db(rt, dbm)
+  let _ = pov_write(cm, 1, pwa_view(1, 100), "e-mid")
+  db_cell[0] = Some(dbm)
+  for m in ["head_write", "head_rb", "part_write"] {
+    if m == "head_rb" {
+      let _ = dbm.in_soon_tx(fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+        tx.run("DELETE FROM chat_row WHERE 0", params=[])
+      })
+    }
+    mode[0] = m
+    fired[0] = false
+    let kept = cm.read_kept_profile_pace(a1)
+    w225s_must(fired[0], "pace mid hook fired for " + m)
+    w225s_must(kept.disk.is_none(), "pace mid " + m + " drops disk to None")
+  }
+  db_cell[0] = None
+  cm.stop()
+  dbm.close()
+  shm.dispose()
+}
+
+test "w225 ProfileRowsKept: hit, stale, ROLLBACK, collision, read-only stamp, and mid-read db swap" {
+  let rt = effect::Runtime::new()
+  let sh1 = sqlite_shell::SqliteShell::new(rt)
+  let sh2 = sqlite_shell::SqliteShell::new(rt)
+  let (core1, _) = pow_open_on(rt, sh1, 2, 2)
+  let (core2, _) = pow_open_on(rt, sh2, 2, 2)
+  let infos1 = match core1.page_stations(1L, OPS_WS) { Ok(xs) => xs; Err(_) => panic("w225s: infos1") }
+  let infos2 = match core2.page_stations(1L, OPS_WS) { Ok(xs) => xs; Err(_) => panic("w225s: infos2") }
+
+  // 1. Cold -> warm hit (0 station_part_profiles reads).
+  let k1 = match core1.profile_rows_cached(core1.profile_rows_memo, OPS_WS, infos1, false) { Ok(k) => k; Err(e) => panic("w225s: k1: " + e) }
+  let s_hit = sh1.ran.length()
+  let k1_hit = match core1.profile_rows_cached(core1.profile_rows_memo, OPS_WS, infos1, false) { Ok(k) => k; Err(e) => panic("w225s: k1_hit: " + e) }
+  w225s_must(physical_equal(k1, k1_hit) && w225s_ran_count(sh1, s_hit, "FROM station_part_profiles") == 0, "warm hit skips station_part_profiles")
+
+  // 2. stale_profile_rows_memos sets stale = true and clears guard_.
+  core1.stale_profile_rows_memos()
+  w225s_must(k1.stale && !k1.guard_.is_valid(), "stale_profile_rows_memos marks stale and clears guard")
+  let _ = match core1.profile_rows_cached(core1.profile_rows_memo, OPS_WS, infos1, false) { Ok(k) => k; Err(e) => panic("w225s: k1_after_stale: " + e) }
+  w225s_must(!k1.stale && k1.guard_.is_valid(), "re-checked entry clears stale")
+
+  // 3. ROLLBACK observer invalidates guard_; subsequent call misses fast-hit.
+  w225s_rollback_check(core1.db, k1.guard_, "ProfileRowsKept", fn() -> Bool {
+    !k1.guard_.is_current(core1.db)
+  })
+  let s_rb = sh1.ran.length()
+  let _ = match core1.profile_rows_cached(core1.profile_rows_memo, OPS_WS, infos1, false) { Ok(k) => k; Err(e) => panic("w225s: k1_rb: " + e) }
+  w225s_must(w225s_ran_count(sh1, s_rb, "FROM station_part_profiles") > 0, "rollback forces re-read")
+
+  // 4. Independent SqliteShell collision rejected by physical_equal (swap core1.db -> core2.db with aligned gens/losses).
+  let k2 = match core2.profile_rows_cached(core2.profile_rows_memo, OPS_WS, infos2, false) { Ok(k) => k; Err(e) => panic("w225s: k2: " + e) }
+  while core2.db.soon_rollback_count() < core1.db.soon_rollback_count() { w225s_align_rollback(core2.db) }
+  while core1.db.soon_rollback_count() < core2.db.soon_rollback_count() { w225s_align_rollback(core1.db) }
+  let ov1 = store::station_overview_gen_sync(core1.db)
+  let ov2 = store::station_overview_gen_sync(core2.db)
+  let _ = core2.profile_rows_cached(core2.profile_rows_memo, OPS_WS, infos2, false)
+  let _ = core1.profile_rows_cached(core1.profile_rows_memo, OPS_WS, infos1, false)
+  let m1 = match core1.profile_rows_memo.get(OPS_WS) { Some(k) => k; None => panic("w225s: missing m1") }
+  let m2 = match core2.profile_rows_memo.get(OPS_WS) { Some(k) => k; None => panic("w225s: missing m2") }
+  w225s_must(core1.db.id == core2.db.id && ov1 == ov2 && w225s_same_gens(m1.guard_, m2.guard_) && core1.db.soon_rollback_count() == core2.db.soon_rollback_count(), "ProfileRowsKept shells collide")
+  let saved_db1 = core1.db
+  core1.db = core2.db
+  let s_col = sh2.ran.length()
+  let k_col = match core1.profile_rows_cached(core1.profile_rows_memo, OPS_WS, infos1, false) { Ok(k) => k; Err(e) => panic("w225s: k_col: " + e) }
+  core1.db = saved_db1
+  w225s_must(!physical_equal(k_col, m1) && w225s_ran_count(sh2, s_col, "FROM station_part_profiles") > 0, "colliding db2 rejects db1 ProfileRowsKept")
+  let _ = k2
+
+  // 5. Read-only handle emits "-1" in stamp and refuses writing/hitting cache.
+  core1.db.set_read_only(true)
+  let ro_stamp = core1.profile_rows_stamp(OPS_WS, infos1)
+  w225s_must(ro_stamp.contains("\u{1}-1\u{1}-1\u{1}-1\u{1}-1\u{1}"), "read-only stamp uses -1 sentinels")
+  core1.profile_rows_memo.remove(OPS_WS)
+  let _ = match core1.profile_rows_cached(core1.profile_rows_memo, OPS_WS, infos1, false) { Ok(k) => k; Err(e) => panic("w225s: ro cached: " + e) }
+  w225s_must(core1.profile_rows_memo.get(OPS_WS).is_none(), "read-only skips writing cache")
+  core1.db.set_read_only(false)
+
+  core1.stop()
+  core2.stop()
+  core1.db.close()
+  core2.db.close()
+  sh1.dispose()
+  sh2.dispose()
+
+  // 6. stood_in mid-read handle swap and input mutations during profile_station_parts_of.
+  let mode = [""]
+  let fired = [false]
+  let trim_rejected = [false]
+  let core_cell : Array[Option[ClientCore]] = [None]
+  let swap_cell : Array[Option[sql::Sql]] = [None]
+  let (shm, dbm) = w225s_open_stood_in(rt, "w225s-pr-mid", fn(_b, op, args) -> Unit {
+    if mode[0] == "" || (op != "sql.all" && op != "sql.query_each") { return }
+    let q = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+    if !q.contains("FROM station_part_profiles") { return }
+    let cur = mode[0]
+    mode[0] = ""
+    fired[0] = true
+    match core_cell[0] {
+      Some(c) => if cur == "swap" {
+        match swap_cell[0] { Some(alt) => c.db = alt; None => () }
+      } else if cur == "spp" {
+        w225s_exec_one(c.db, "UPDATE station_part_profiles SET profiled = profiled WHERE address = ?", params=[base_codec::json_str(pow_address(1))], what="mid spp write")
+      } else if cur == "ws" {
+        w225s_exec_one(c.db, "UPDATE workspace SET json = json WHERE id = ?", params=[base_codec::json_str(OPS_WS)], what="mid workspace write")
+      } else if cur == "rb" {
+        c.db.rollback_soon()
+      } else if cur == "profile_row" {
+        let _ = w225s_ok(c.db.run("DELETE FROM profile_row WHERE 0"), "mid profile_row touch")
+      }
+      None => ()
+    }
+  })
+  let sh_alt = sqlite_shell::SqliteShell::new(rt)
+  let (core_alt, _) = pow_open_on(rt, sh_alt, 2, 2)
+  let cm = w225s_core_with_db(rt, dbm)
+  let infosm = match cm.page_stations(1L, OPS_WS) { Ok(xs) => xs; Err(_) => panic("w225s: infosm") }
+  let seed_k = match cm.profile_rows_cached(cm.profile_rows_memo, OPS_WS, infosm, false) { Ok(k) => k; Err(e) => panic("w225s: seed_k: " + e) }
+  cm.stale_profile_rows_memos()
+  core_cell[0] = Some(cm)
+  swap_cell[0] = Some(core_alt.db)
+
+  for m in ["swap", "spp", "ws", "rb"] {
+    cm.db = dbm
+    cm.profile_rows_memo.set(OPS_WS, seed_k)
+    cm.profiles_overview_rows_memo.clear()
+    cm.profile_parts.clear()
+    cm.stale_profile_rows_memos()
+    if m == "rb" {
+      let _ = dbm.in_soon_tx(fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+        tx.run("DELETE FROM chat_row WHERE 0", params=[])
+      })
+    }
+    mode[0] = m
+    fired[0] = false
+    let _ = match cm.profile_rows_cached(cm.profile_rows_memo, OPS_WS, infosm, false) { Ok(k) => k; Err(e) => panic("w225s: mid_k " + m + ": " + e) }
+    w225s_must(fired[0], "pr mid hook fired for " + m)
+    let after_entry = match cm.profile_rows_memo.get(OPS_WS) { Some(k) => k; None => panic("w225s: seed_k evicted on " + m) }
+    w225s_must(physical_equal(after_entry, seed_k) && seed_k.stale && !seed_k.guard_.is_valid(), "mid-read " + m + " left pr_same_parts stale")
+    cm.db = dbm
+    // Cold empty cache stays empty on mid-read invalidation.
+    cm.profile_rows_memo.clear()
+    cm.profiles_overview_rows_memo.clear()
+    cm.profile_parts.clear()
+    if m == "rb" {
+      let _ = dbm.in_soon_tx(fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+        tx.run("DELETE FROM chat_row WHERE 0", params=[])
+      })
+    }
+    mode[0] = m
+    fired[0] = false
+    let _ = match cm.profile_rows_cached(cm.profile_rows_memo, OPS_WS, infosm, false) { Ok(k) => k; Err(e) => panic("w225s: cold_k " + m + ": " + e) }
+    w225s_must(fired[0], "pr cold hook fired for " + m)
+    w225s_must(cm.profile_rows_memo.get(OPS_WS).is_none(), "cold mid-read " + m + " skipped caching")
+  }
+
+  // Positive control: a mid-read profile_row write (index 1 alone) still caches normally.
+  cm.db = dbm
+  cm.profile_rows_memo.clear()
+  cm.profiles_overview_rows_memo.clear()
+  cm.profile_parts.clear()
+  mode[0] = "profile_row"
+  fired[0] = false
+  let pr_ok = match cm.profile_rows_cached(cm.profile_rows_memo, OPS_WS, infosm, false) { Ok(k) => k; Err(e) => panic("w225s: pr_ok: " + e) }
+  w225s_must(fired[0], "pr profile_row hook fired")
+  w225s_must(!pr_ok.stale && pr_ok.guard_.is_current(dbm) && cm.profile_rows_memo.get(OPS_WS).is_some(), "mid-read profile_row touch still caches")
+
+  // Read-only yielded profiles reload converges without discarding profiles_said progress.
+  let sh_ro = sqlite_shell::SqliteShell::new(rt)
+  let (core_ro, _) = pow_open_on(rt, sh_ro, 20, 1)
+  core_ro.db.set_read_only(true)
+  let ro_topic = protocol::Topic::{ name: "profiles", params: [("scope", base_codec::json_str(OPS_WS))] }
+  let mut ro_ev : Option[protocol::CoreEvent] = None
+  let mut ro_wakes = 0
+  let mut saw_said_stage = false
+  let mut max_restarts = 0
+  while ro_ev.is_none() && ro_wakes < 5 {
+    core_ro.profiles_resume.asking = Some((71L, "profiles", OPS_WS))
+    core_ro.set_profiles_yield(Some(fn() { true }), resumed=ro_wakes > 0)
+    ro_ev = core_ro.evaluate_profiles_topic(71L, ro_topic)
+    let _ = core_ro.take_profiles_yielded()
+    if core_ro.profiles_resume.waiting.get(71L) is Some(w) {
+      if w.said_stage.length() > 0 { saw_said_stage = true }
+      if w.restarts > max_restarts { max_restarts = w.restarts }
+    }
+    ro_wakes += 1
+  }
+  core_ro.profiles_resume.asking = None
+  core_ro.profiles_let_go(71L)
+  w225s_must(ro_ev is Some(protocol::CoreEvent::Value(_, _, _)), "read-only yielded profiles returned Value")
+  w225s_must(!saw_said_stage && max_restarts == 0 && core_ro.profiles_yield_now.is_none() && core_ro.profile_rows_memo.get(OPS_WS).is_none(), "read-only cleared profiles_yield_now before profiles_said and stayed uncached")
+  core_ro.db.set_read_only(false)
+  core_ro.stop()
+  core_ro.db.close()
+  sh_ro.dispose()
+
+  core_cell[0] = None
+  swap_cell[0] = None
+  cm.db = dbm
+  cm.stop()
+  core_alt.stop()
+  core_alt.db.close()
+  sh_alt.dispose()
+  dbm.close()
+  shm.dispose()
+}

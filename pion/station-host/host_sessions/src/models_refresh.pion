@@ -9,6 +9,9 @@ import "sched_core"
 // How old a subscription's model list may grow before it is asked again (accounts/index.ts MODELS_EVERY_MS).
 let MODELS_EVERY_MS : Int64 = 3600000L
 
+// Claude subscriptions refresh their model list once a day instead of hourly to reduce background OAuth traffic.
+let CLAUDE_MODELS_EVERY_MS : Int64 = 86400000L
+
 // The same for an account used with a key (accounts/index.ts API_MODELS_EVERY_MS): its check also reads the limits
 // its provider gives each model (`learn_provider_model_facts`), which seldom change.
 let API_MODELS_EVERY_MS : Int64 = 86400000L
@@ -94,7 +97,8 @@ fn ProfileDoor::models_due(self : ProfileDoor, db : sql_db::Db, p : base_codec::
       None => ()
     }
   }
-  now - at >= MODELS_EVERY_MS
+  let every_ms = if claude_subscription(p) { CLAUDE_MODELS_EVERY_MS } else { MODELS_EVERY_MS }
+  now - at >= every_ms
 }
 
 // Asks own subscription `p`'s models again in the background, as its check (never by its login: `recheck` revokes

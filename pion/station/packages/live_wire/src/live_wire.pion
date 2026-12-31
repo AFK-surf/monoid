@@ -267,33 +267,6 @@ pub fn set_entry_u16(
   }
 }
 
-pub fn load_entries_u16(
-  state : js_json::JValue,
-  key : String,
-  entries : Array[(Array[Int], Array[Int])],
-) -> Unit {
-  match state.get(key) {
-    Some(js_json::JValue::Arr(items)) => {
-      for i in 0..<items.length() {
-        match items[i] {
-          js_json::JValue::Arr(pair) => {
-            if pair.length() >= 2 {
-              match (pair[0], pair[1]) {
-                (js_json::JValue::Str(ku), js_json::JValue::Str(vu)) => {
-                  set_entry_u16(entries, ku, vu)
-                }
-                _ => ()
-              }
-            }
-          }
-          _ => ()
-        }
-      }
-    }
-    _ => ()
-  }
-}
-
 pub fn entries_json_u16(entries : Array[(Array[Int], Array[Int])]) -> js_json::JValue {
   let out : Array[js_json::JValue] = []
   for i in 0..<entries.length() {

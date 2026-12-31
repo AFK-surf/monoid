@@ -72,20 +72,25 @@ fn ClientCore::lineage_find(
     }
   }
   seen_reads.set(self.drawn_named_seq, key, found)
-  found
-}
-
-fn shown_opener(source : base_codec::Json, station : String, session : String, found : Option[store::ChatNamed], lang : String) -> base_codec::Json {
-  let (title, arch, text) = shown_opener_parts(present::cj_text(source, "title"), found, lang)
-  let fields : Array[(String, base_codec::Json)] = [("station", base_codec::json_str(station)), ("session", base_codec::json_str(session)), ("title", base_codec::json_str(title)), ("text", base_codec::json_str(text))]
-  if arch { fields.push(("archived", base_codec::json_bool(true))); fields.push(("note", base_codec::json_str(i18n::tr(lang, "core-views.search.archived")))) }
-  if present::cj_true(source, "led") { fields.push(("led", base_codec::json_bool(true))) }
-  base_codec::json_obj(fields)
+  match found {
+    Some(hit) => Some(hit)
+    None => linked_meta_hit(self.linked_meta_named_fallback([(station, session)], Map::new()), key)
+  }
 }
 
 fn shown_opener_parts(raw_title : Option[String], found : Option[store::ChatNamed], lang : String) -> (String, Bool, String) {
   let title = views::chat_title_first([match found { Some(rec) => rec.title; None => None }, raw_title], lang)
   (title, match found { Some(rec) => rec.archived; None => false }, i18n::tr(lang, "core-views.opener", args=[("title", title)]))
+}
+
+fn chat_opener_of_json(source : base_codec::Json, station : String, session : String, found : Option[store::ChatNamed], lang : String) -> core_bus::TypedChatOpener {
+  let (title, arch, text) = shown_opener_parts(present::cj_text(source, "title"), found, lang)
+  core_bus::TypedChatOpener::{
+    station, session, title, text,
+    archived: if arch { Some(true) } else { None },
+    note: if arch { Some(i18n::tr(lang, "core-views.search.archived")) } else { None },
+    led: if present::cj_true(source, "led") { Some(true) } else { None },
+  }
 }
 
 fn shown_opener_typed(source : core_bus::TypedOpener, station : String, session : String, found : Option[store::ChatNamed], lang : String) -> core_bus::TypedOpener {
@@ -111,10 +116,12 @@ fn ClientCore::chat_list_openers(self : ClientCore, rows : Array[core_bus::Typed
   }
   if positions.length() == 0 { return rows }
   let names = self.chat_find_by_ids(targets, columns_only=true)
+  let lm_fb = self.linked_meta_named_fallback(targets, names)
   for i in positions.keys() {
     match positions.get(i) {
       Some((station, session, opener)) => {
-        let name = names.get(station + "\u{1}" + session)
+        let key = station + "\u{1}" + session
+        let name = match names.get(key) { Some(n) => Some(n); None => linked_meta_hit(lm_fb, key) }
         rows[i] = core_bus::TypedChatItem::{ ..rows[i], opener: Some(shown_opener_typed(opener, station, session, name, lang)) }
       }
       None => ()
@@ -134,9 +141,8 @@ fn ClientCore::with_chat_lineage(self : ClientCore, value : core_bus::TypedChatV
   }
   let led = present::cj_true(opener, "led")
   let first = self.lineage_find(first_station, first_session, led, prior, reads)
-  let direct = shown_opener(opener, first_station, first_session, first, lang)
-  let direct_typed : Option[core_bus::TypedChatOpener] = present::typed_from_json(direct)
-  let result = core_bus::TypedChatView::{ ..value, opener: direct_typed }
+  let direct_typed = chat_opener_of_json(opener, first_station, first_session, first, lang)
+  let result = core_bus::TypedChatView::{ ..value, opener: Some(direct_typed) }
   if !led { return result }
 
   let visited : Map[String, Bool] = Map::new()
@@ -169,8 +175,8 @@ fn ClientCore::with_chat_lineage(self : ClientCore, value : core_bus::TypedChatV
     visited.set(key, true)
     if id != "" { visited.set(prefix + id, true) }
     if name != "" { visited.set(prefix + name, true) }
-    let entry : Option[core_bus::TypedChatOpener] = if i == 0 { direct_typed } else { present::typed_from_json(shown_opener(next, parent_station, session, hit, lang)) }
-    if let Some(op) = entry { chain.push(op) }
+    let entry = if i == 0 { direct_typed } else { chat_opener_of_json(next, parent_station, session, hit, lang) }
+    chain.push(entry)
     at = parent_station
     next = present::cj_at(parent, "opener")
   }

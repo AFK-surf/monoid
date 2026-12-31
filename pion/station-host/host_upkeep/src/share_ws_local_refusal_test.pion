@@ -1,0 +1,223 @@
+// Unit tests verifying that workspace-local, transient, and stale `share.lend`
+// refusals never emit global `ShareEvent::BorrowUnavailable`, while real global
+// withdrawals (`NOT_FOR_IT`, `HOST_DISABLED`, `NOT_SHARED`) and fresh unreached
+// timeouts still fire.
+
+import "base_codec"
+import "host_mesh"
+import "station_sys"
+
+test "share_ws_local_refusal: local, transient, and stale refusals skip BorrowUnavailable while global withdrawals stay strict" (w : World) {
+  station_sys::set_world(w)
+  let tmp = station_sys::tmpdir()
+  let root = tmp + "/stillfail-share-ws-refusal-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(root + "/share"), "mkdir root")
+  let cfg = "{\"profiles\":[{\"id\":\"p-1\",\"runtime\":\"codex\",\"home\":\"homes/p-1\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"sh-1\",\"host\":\"st-peer\",\"borrowed\":true}}]}"
+  debug_assert(station_sys::write_file_atomic(root + "/config.json", cfg.to_bytes(), mode=384), "write cfg")
+  let home = root + "/homes/p-1"
+  debug_assert(station_sys::mkdir_p(home), "mkdir home")
+  let sharing = sp_sharing(root)
+  let ev_q = ShareEventQueue::new()
+  sharing.lending.events = Some(ev_q)
+  let host = "st-peer"
+  let req = base_codec::json_obj([("method", base_codec::json_str("share.lend"))])
+  let lend_q = host_mesh::ReplyQueue::new(16)
+  let lend_reply = host_mesh::Reply::{ queue: lend_q, token: 1L, wake: 0L }
+
+  // 1. Fresh workspace-local and transient refusals return clean not_lent with 0 BorrowUnavailable.
+  sharing.state.borrowed.set("sh-1", [("host", base_codec::json_str(host))])
+  for msg in [
+    NOT_THERE,
+    "the station is busy; try again shortly",
+    AUTO_UNKNOWN,
+    STATIONS_UNKNOWN,
+    "the login is being moved to another pool machine",
+  ] {
+    sharing.ask(host, Some("W1"), req, LendUp("p-1", host, "sh-1", 0, false, lend_reply))
+    let asked = match sr_pop_reply(sharing.plane) { Ok(r) => r; Err(e) => panic(e) }
+    asked.tell_refused(msg)
+    sharing.handle_heard(None, match sr_pop_heard(sharing) { Ok(h) => h; Err(e) => panic(e) })
+    debug_assert(ev_q.drain().length() == 0, "no BorrowUnavailable for: " + msg)
+    debug_assert(!sharing.is_host_unreachable_now(host), "host stays reachable for: " + msg)
+    let lr = match lend_q.try_recv() { Ok(Some(r)) => r; _ => panic("missing reply for: " + msg) }
+    debug_assert(match lr.result { Err(e) => sr_clean_not_lent(e); Ok(_) => false }, "clean not_lent for: " + msg)
+  }
+
+  // 2. Stale non-NOT_SHARED refusal after a newer Ok reply suppresses BorrowUnavailable.
+  let gen0 = sharing.lending.gens.get("sh-1").unwrap_or(0)
+  sharing.ask(host, Some("W1"), req, LendUp("p-1", host, "sh-1", gen0, false, lend_reply))
+  let r_stale = match sr_pop_reply(sharing.plane) { Ok(r) => r; Err(e) => panic(e) }
+  sharing.ask(host, Some("W2"), req, LendUp("p-1", host, "sh-1", gen0, false, lend_reply))
+  let r_newer = match sr_pop_reply(sharing.plane) { Ok(r) => r; Err(e) => panic(e) }
+  r_newer.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("runtime", base_codec::json_str("codex")), ("tokens", base_codec::json_obj([]))]), None)))
+  sharing.handle_heard(None, match sr_pop_heard(sharing) { Ok(h) => h; Err(e) => panic(e) })
+  let lr_newer = match lend_q.try_recv() { Ok(Some(r)) => r; _ => panic("missing newer reply") }
+  debug_assert(lr_newer.result.is_ok(), "newer Ok succeeds")
+  r_stale.tell_refused("temporary host limit")
+  sharing.handle_heard(None, match sr_pop_heard(sharing) { Ok(h) => h; Err(e) => panic(e) })
+  debug_assert(ev_q.drain().length() == 0, "stale refusal after newer Ok suppresses BorrowUnavailable")
+  let lr_stale = match lend_q.try_recv() { Ok(Some(r)) => r; _ => panic("missing stale reply") }
+  debug_assert(match lr_stale.result { Err(e) => sr_clean_not_lent(e); Ok(_) => false }, "stale refusal replies clean not_lent")
+
+  // 3. Stale NOT_SHARED still emits BorrowUnavailable (share removed on host).
+  sharing.ask(host, Some("W1"), req, LendUp("p-1", host, "sh-1", gen0, false, lend_reply))
+  let r_ns_stale = match sr_pop_reply(sharing.plane) { Ok(r) => r; Err(e) => panic(e) }
+  sharing.ask(host, Some("W2"), req, LendUp("p-1", host, "sh-1", gen0, false, lend_reply))
+  let r_ns_newer = match sr_pop_reply(sharing.plane) { Ok(r) => r; Err(e) => panic(e) }
+  r_ns_newer.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("runtime", base_codec::json_str("codex")), ("tokens", base_codec::json_obj([]))]), None)))
+  sharing.handle_heard(None, match sr_pop_heard(sharing) { Ok(h) => h; Err(e) => panic(e) })
+  let _ = lend_q.try_recv()
+  r_ns_stale.tell_refused(NOT_SHARED)
+  sharing.handle_heard(None, match sr_pop_heard(sharing) { Ok(h) => h; Err(e) => panic(e) })
+  let ns_evs = ev_q.drain()
+  debug_assert(ns_evs.length() == 1, "NOT_SHARED still emits BorrowUnavailable even when stale")
+  match ns_evs[0] { ShareEvent::BorrowUnavailable(pid, nr) => debug_assert(pid == "p-1" && !nr, "NOT_SHARED matches p-1"); _ => panic("expected BorrowUnavailable") }
+  let _ = lend_q.try_recv()
+
+  // 4. Real global withdrawals (`NOT_FOR_IT`, `HOST_DISABLED`) withdraw immediately, bump gen, mark stale, and remove cached creds.
+  for w_msg in [NOT_FOR_IT, HOST_DISABLED] {
+    sharing.state.borrowed.set("sh-1", [("host", base_codec::json_str(host))])
+    debug_assert(station_sys::write_file_atomic(home + "/auth.json", "{}".to_bytes(), mode=384), "seed auth.json")
+    let g_before = sharing.lending.gens.get("sh-1").unwrap_or(0)
+    sharing.ask(host, Some("W1"), req, LendUp("p-1", host, "sh-1", g_before, false, lend_reply))
+    let r_w = match sr_pop_reply(sharing.plane) { Ok(r) => r; Err(e) => panic(e) }
+    sharing.ask(host, Some("W2"), req, LendUp("p-1", host, "sh-1", g_before, false, lend_reply))
+    let r_w2 = match sr_pop_reply(sharing.plane) { Ok(r) => r; Err(e) => panic(e) }
+    r_w.tell_refused(w_msg)
+    sharing.handle_heard(None, match sr_pop_heard(sharing) { Ok(h) => h; Err(e) => panic(e) })
+    let lw = match lend_q.try_recv() { Ok(Some(r)) => r; _ => panic("missing withdrawn reply") }
+    debug_assert(match lw.result { Err(e) => e == w_msg; Ok(_) => false }, "withdrawn returns exact error: " + w_msg)
+    let w_evs = ev_q.drain()
+    debug_assert(w_evs.length() == 1, "withdrawn emits BorrowUnavailable: " + w_msg)
+    match w_evs[0] { ShareEvent::BorrowUnavailable(pid, nr) => debug_assert(pid == "p-1" && !nr, "withdrawn matches p-1: " + w_msg); _ => panic("expected BorrowUnavailable for withdrawn: " + w_msg) }
+    debug_assert(sharing.lending.gens.get("sh-1").unwrap_or(0) > g_before, "withdrawn bumps lend gen: " + w_msg)
+    debug_assert(station_sys::lstat_raw(home + "/auth.json").is_none(), "withdrawn removes auth.json: " + w_msg)
+    debug_assert(match sharing.state.borrowed.get("sh-1") { Some(had) => jtrue(base_codec::json_obj(had), "stale"); None => false }, "withdrawn marks stale: " + w_msg)
+    // Sibling W2 reply from before withdrawal is rejected by lend_stands.
+    r_w2.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("runtime", base_codec::json_str("codex")), ("tokens", base_codec::json_obj([]))]), None)))
+    sharing.handle_heard(None, match sr_pop_heard(sharing) { Ok(h) => h; Err(e) => panic(e) })
+    let lw2 = match lend_q.try_recv() { Ok(Some(r)) => r; _ => panic("missing sibling W2 reply") }
+    debug_assert(lw2.result.is_err(), "sibling W2 reply rejected after withdrawal: " + w_msg)
+  }
+
+  // 5. Fresh non-stale unknown refusal still emits BorrowUnavailable.
+  let g_final = sharing.lending.gens.get("sh-1").unwrap_or(0)
+  sharing.ask(host, Some("W1"), req, LendUp("p-1", host, "sh-1", g_final, false, lend_reply))
+  let r_unk = match sr_pop_reply(sharing.plane) { Ok(r) => r; Err(e) => panic(e) }
+  r_unk.tell_refused("unexpected host refusal")
+  sharing.handle_heard(None, match sr_pop_heard(sharing) { Ok(h) => h; Err(e) => panic(e) })
+  let unk_evs = ev_q.drain()
+  debug_assert(unk_evs.length() == 1, "fresh unknown refusal still emits BorrowUnavailable")
+  let _ = lend_q.try_recv()
+
+  let _ = remove_tree_under_root(tmp, root)
+}
+
+test "share_ws_local_refusal: workspace-local missing route skips BorrowUnavailable while all-workspace missing route emits it" (w : World) {
+  station_sys::set_world(w)
+  let tmp = station_sys::tmpdir()
+  let root = tmp + "/stillfail-share-ws-route-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(root + "/share") && station_sys::mkdir_p(root + "/homes/p-1"), "mkdir root")
+  let host = "st-peer"
+  let write_cfg = fn(wss : String) -> Unit {
+    let cfg = "{\"profiles\":[{\"id\":\"p-1\",\"runtime\":\"codex\",\"home\":\"homes/p-1\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"sh-1\",\"host\":\"" + host + "\",\"borrowed\":true,\"workspaces\":" + wss + "}}]}"
+    debug_assert(station_sys::write_file_atomic(root + "/config.json", cfg.to_bytes(), mode=384), "write cfg")
+  }
+  let sharing = sp_sharing(root)
+  let ev_q = ShareEventQueue::new()
+  sharing.lending.events = Some(ev_q)
+  let lend_q = host_mesh::ReplyQueue::new(16)
+  let lend_reply = host_mesh::Reply::{ queue: lend_q, token: 1L, wake: 0L }
+  let take_clean = fn(label : String) -> Unit {
+    debug_assert(ev_q.drain().length() == 0, label + ": 0 BorrowUnavailable")
+    let lr = match lend_q.try_recv() { Ok(Some(r)) => r; _ => panic(label + ": missing reply") }
+    debug_assert(match lr.result { Err(e) => sr_clean_not_lent(e); Ok(_) => false }, label + ": clean not_lent")
+  }
+  let take_unavail = fn(label : String) -> Unit {
+    let evs = ev_q.drain()
+    debug_assert(evs.length() == 1, label + ": 1 BorrowUnavailable")
+    match evs[0] { ShareEvent::BorrowUnavailable(pid, nr) => debug_assert(pid == "p-1" && !nr, label + ": matches p-1"); _ => panic(label + ": expected BorrowUnavailable") }
+    let lr = match lend_q.try_recv() { Ok(Some(r)) => r; _ => panic(label + ": missing reply") }
+    debug_assert(match lr.result { Err(e) => sr_clean_not_lent(e); Ok(_) => false }, label + ": clean not_lent")
+  }
+
+  // 1. Non-pool: host absent from W1 roster but still present in W2 roster -> clean not_lent, 0 BorrowUnavailable.
+  write_cfg("[\"W1\",\"W2\"]")
+  sharing.state.borrowed.set("sh-1", [("host", base_codec::json_str(host))])
+  sharing.rosters = parse_rosters(share_json("{\"current\":true,\"station\":\"st-local\",\"home\":\"W1\",\"workspaces\":[{\"workspace\":\"W1\",\"stations\":[\"st-local\"]},{\"workspace\":\"W2\",\"stations\":[\"st-local\",\"" + host + "\"]}]}"))
+  sharing.borrow_lend(None, "p-1", "W1", "", lend_reply)
+  take_clean("non-pool W1 missing peer, W2 healthy")
+
+  // 2. Non-pool !ws_ok: W1 not in serves, W2 served and reachable -> clean not_lent, 0 BorrowUnavailable.
+  write_cfg("[\"W2\"]")
+  sharing.rosters = parse_rosters(share_json("{\"current\":true,\"station\":\"st-local\",\"home\":\"W1\",\"workspaces\":[{\"workspace\":\"W1\",\"stations\":[\"st-local\",\"" + host + "\"]},{\"workspace\":\"W2\",\"stations\":[\"st-local\",\"" + host + "\"]}]}"))
+  sharing.borrow_lend(None, "p-1", "W1", "", lend_reply)
+  take_clean("non-pool W1 not in serves, W2 healthy")
+
+  // 2b. Non-pool !ws_ok before rosters.known -> still clean not_lent, 0 global BorrowUnavailable.
+  sharing.rosters = no_rosters()
+  sharing.borrow_lend(None, "p-1", "W1", "", lend_reply)
+  take_clean("non-pool W1 not in serves before rosters.known")
+
+  // 2c-2e. Non-pool !ws_ok with rosters.known=true but host unreachable in every served workspace -> emits BorrowUnavailable.
+  sharing.rosters = parse_rosters(share_json("{\"current\":true,\"station\":\"st-local\",\"home\":\"W1\",\"workspaces\":[{\"workspace\":\"W1\",\"stations\":[\"st-local\"]},{\"workspace\":\"W2\",\"stations\":[\"st-local\"]},{\"workspace\":\"W3\",\"stations\":[\"st-local\",\"" + host + "\"]}]}"))
+  sharing.borrow_lend(None, "p-1", "W1", "", lend_reply)
+  take_unavail("non-pool !ws_ok known roster host only in unserved W3")
+
+  sharing.rosters = parse_rosters(share_json("{\"current\":true,\"station\":\"st-local\",\"home\":\"W1\",\"workspaces\":[{\"workspace\":\"W1\",\"stations\":[\"st-local\",\"" + host + "\"]},{\"workspace\":\"W2\",\"stations\":[\"st-local\"]}]}"))
+  sharing.borrow_lend(None, "p-1", "W1", "", lend_reply)
+  take_unavail("non-pool !ws_ok known roster host only in unserved W1")
+
+  sharing.rosters = parse_rosters(share_json("{\"current\":true,\"station\":\"st-local\",\"home\":\"W1\",\"workspaces\":[{\"workspace\":\"W1\",\"stations\":[\"st-local\"]},{\"workspace\":\"W2\",\"stations\":[\"st-local\"]}]}"))
+  sharing.borrow_lend(None, "p-1", "W1", "", lend_reply)
+  take_unavail("non-pool !ws_ok known roster host absent")
+
+  // 3. Non-pool reverse: host absent from both W1 and W2 -> emits BorrowUnavailable.
+  write_cfg("[\"W1\",\"W2\"]")
+  sharing.rosters = parse_rosters(share_json("{\"current\":true,\"station\":\"st-local\",\"home\":\"W1\",\"workspaces\":[{\"workspace\":\"W1\",\"stations\":[\"st-local\"]},{\"workspace\":\"W2\",\"stations\":[\"st-local\"]}]}"))
+  sharing.borrow_lend(None, "p-1", "W1", "", lend_reply)
+  take_unavail("non-pool W1 and W2 both missing peer")
+
+  // 4. Pool !ws_ok (line 471): W1 not in serves while W2 has trusted pool link -> clean not_lent, 0 BorrowUnavailable.
+  write_cfg("[\"W2\"]")
+  sharing.state.borrowed.set("sh-1", [
+    ("host", base_codec::json_str(host)),
+    ("pool", base_codec::json_bool(true)),
+    ("hostWorkspace", base_codec::json_str("pool-ws")),
+    ("ases", station_common::json_str_arr(["W2"])),
+  ])
+  sharing.pool = share_json("{\"revision\":1,\"role\":\"consumer\",\"hosts\":[{\"station\":\"" + host + "\",\"workspace\":\"pool-ws\",\"consumerWorkspace\":\"W2\"}]}")
+  sharing.borrow_lend(None, "p-1", "W1", "", lend_reply)
+  take_clean("pool !ws_ok with W2 trusted")
+
+  // 5. Pool !ws_ok reverse: no workspace has a pool link -> emits BorrowUnavailable.
+  sharing.pool = pool_empty()
+  sharing.borrow_lend(None, "p-1", "W1", "", lend_reply)
+  take_unavail("pool !ws_ok with no pool links")
+
+  // 6. Pool pool_link_of == None (line 493): W1 has no pool host entry while W2 does and is served -> clean not_lent.
+  write_cfg("[\"W1\",\"W2\"]")
+  sharing.state.borrowed.set("sh-1", [
+    ("host", base_codec::json_str(host)),
+    ("pool", base_codec::json_bool(true)),
+    ("hostWorkspace", base_codec::json_str("")),
+    ("ases", station_common::json_str_arr(["W1", "W2"])),
+  ])
+  sharing.pool = share_json("{\"revision\":1,\"role\":\"consumer\",\"hosts\":[{\"station\":\"" + host + "\",\"workspace\":\"pool-ws\",\"consumerWorkspace\":\"W2\"}]}")
+  sharing.rosters = parse_rosters(share_json("{\"current\":true,\"station\":\"st-local\",\"home\":\"W1\",\"workspaces\":[{\"workspace\":\"W1\",\"stations\":[\"st-local\"]},{\"workspace\":\"W2\",\"stations\":[\"st-local\"]}]}"))
+  sharing.borrow_lend(None, "p-1", "W1", "", lend_reply)
+  take_clean("pool missing W1 link, W2 served")
+
+  // 7. Pool pool_link_of == None reverse (W2 not in serves) -> emits BorrowUnavailable.
+  write_cfg("[\"W1\"]")
+  sharing.borrow_lend(None, "p-1", "W1", "", lend_reply)
+  take_unavail("pool missing W1 link, W2 not served")
+
+  // 8. Pool pool_link_of == None reverse (no pool links at all) -> emits BorrowUnavailable.
+  write_cfg("[\"W1\",\"W2\"]")
+  sharing.pool = pool_empty()
+  sharing.borrow_lend(None, "p-1", "W1", "", lend_reply)
+  take_unavail("pool missing W1 and W2 links")
+
+  let _ = remove_tree_under_root(tmp, root)
+}

@@ -120,8 +120,17 @@ test "vault 6B-2: an item's request granted once, sealed to its box and signed, 
     Some(o) => vt_must(vj_text(o, "status") == "granted" && vj_text(o, "scope") == "once", "decided here")
     None => panic("no outcome")
   }
-  let card = core.vault_card_decided("r_1", base_codec::json_obj([("answer", base_codec::json_str("approve"))]))
-  vt_must(vj_text(card, "status") == "granted", "shown on its card: " + base_codec::json_stringify(card))
+  let ask = core_bus::TypedVaultAsk::{
+    name: "", reason: "", timeout_kind: None, timeout_seconds: None,
+    approved_timeout_kind: None, approved_timeout_seconds: None, command: None,
+    mode: "", hosts: core_bus::Rows::of([]), how_text: None, status: None,
+    grant_scope: None, save: None, describe: None, remove: None, browse: None,
+    cross: None, browse_workspaces: None, browse_items: None, station: None,
+    answer: Some("approve"), lasts: None, mine: None, mine_ask: None,
+    save_targets: None, save_plain: None,
+  }
+  let card = core.vault_card_decided("r_1", ask)
+  vt_must(card.status == Some("granted"), "shown on its card: " + card.status.unwrap_or("none"))
   // (a scope past the item's, or a timeout on a once, refused before anything is asked)
   st.requests.clear()
   st.requests.push(vs_request("r_2", id, item, []))
@@ -486,7 +495,7 @@ test "vault 6B-2: a new device approved face to face handed the vaults its perso
   let cert = vs_cert(k.a2_sign, vs_phone_device(), 63, 400)
   let certs = base_codec::json_obj([(LW_WS, cert)])
   let preview = core.vault_preview_handover(vs_phone_device(), [], [LW_WS], Some(certs))
-  vt_must(preview.length() == 1 && vj_text(preview[0], "id") == id, "previewed: " + base_codec::json_stringify(base_codec::json_arr(preview)))
+  vt_must(preview.length() == 1 && preview[0].id == id, "previewed: " + preview.length().to_string())
   vt_must(!core.vault_needs_box_for_handover(vs_phone_device(), [], [LW_WS], Some(certs)), "the key is unsealed here: no box key read")
   // (a certificate of another key than the one its hello said hands nothing)
   let handed_none : Array[Array[base_codec::Json]] = []

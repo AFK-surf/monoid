@@ -119,3 +119,582 @@ test "F08 from_of: parameter key-order independence, highest id wins, cleanup on
   c.reset()
   if !(c.from_of(want_extra) is Option::None) { panic("expected None after reset") }
 }
+
+///|
+fn assert_o1_indices_match_oracle(c : Client, step : String) -> Unit {
+  // 1. echo_waits_by_sub exact counts
+  let exp_echo : Map[Int, Int] = Map::new()
+  {
+    let it = collections::ordered_map_iter_lazy(c.echo_waits)
+    while true {
+      match (it.next)() {
+        Some((_, w)) => {
+          let sub = w.0
+          match exp_echo.get(sub) {
+            Some(n) => exp_echo.set(sub, n + 1)
+            Option::None => exp_echo.set(sub, 1)
+          }
+        }
+        None => break
+      }
+    }
+  }
+  if c.echo_waits_by_sub.length() != exp_echo.length() {
+    panic("echo_waits_by_sub len drift at \{step}: got \{c.echo_waits_by_sub.length()} exp \{exp_echo.length()}")
+  }
+  for k in exp_echo.keys() {
+    let v = exp_echo.get(k).unwrap_or(0)
+    if c.echo_waits_by_sub.get(k) != Some(v) {
+      panic("echo_waits_by_sub value drift at \{step} sub \{k}")
+    }
+    if !c.has_echo_wait(k) || !c.drafts_wait(k) {
+      panic("has_echo_wait/drafts_wait false drift at \{step} sub \{k}")
+    }
+  }
+
+  // 2. from_counts exact counts
+  let exp_from : Map[Int, Int] = Map::new()
+  {
+    let it = collections::ordered_map_iter_lazy(c.subs)
+    while true {
+      match (it.next)() {
+        Some((_, s)) =>
+        match s.from {
+          Some(f) =>
+          match exp_from.get(f) {
+            Some(n) => exp_from.set(f, n + 1)
+            Option::None => exp_from.set(f, 1)
+          }
+          Option::None => ()
+        }
+        None => break
+      }
+    }
+  }
+  if c.from_counts.length() != exp_from.length() {
+    panic("from_counts len drift at \{step}: got \{c.from_counts.length()} exp \{exp_from.length()}")
+  }
+  for k in exp_from.keys() {
+    let v = exp_from.get(k).unwrap_or(0)
+    if c.from_counts.get(k) != Some(v) {
+      panic("from_counts value drift at \{step} target \{k}")
+    }
+    if !c.has_from_waiter(k) {
+      panic("has_from_waiter false drift at \{step} target \{k}")
+    }
+  }
+
+  // 3. after_keep_by_target exact reverse map
+  let mut exp_ak_total = 0
+  {
+    let it = collections::ordered_map_iter_lazy(c.subs)
+    while true {
+      match (it.next)() {
+        Some((_, s)) =>
+        match s.after_keep {
+          Some(target) => {
+            exp_ak_total += 1
+            match collections::ordered_map_get_mapkey(c.after_keep_by_target, target) {
+              Some(bucket) =>
+              match collections::ordered_map_get_mapkey(bucket, s.id) {
+                Some(got) if physical_equal(got, s) => ()
+                _ => panic("after_keep_by_target missing waiter \{s.id} for \{target} at \{step}")
+              }
+              Option::None => panic("after_keep_by_target missing bucket \{target} at \{step}")
+            }
+          }
+          Option::None => ()
+        }
+        None => break
+      }
+    }
+  }
+  let mut got_ak_total = 0
+  {
+    let it = collections::ordered_map_iter_lazy(c.after_keep_by_target)
+    while true {
+      match (it.next)() {
+        Some((_, bucket)) => {
+          if bucket.is_empty() {
+            panic("after_keep_by_target empty bucket at \{step}")
+          }
+          got_ak_total += bucket.length()
+        }
+        None => break
+      }
+    }
+  }
+  if got_ak_total != exp_ak_total {
+    panic("after_keep_by_target total drift at \{step}: got \{got_ak_total} exp \{exp_ak_total}")
+  }
+
+  // 4. kept_order and kept_by_name exact partition and order
+  let exp_kept_all = collections::ordered_map_keys_iter(c.kept).collect()
+  let got_kept_all = c.kept_order.to_array()
+  if got_kept_all.length() != exp_kept_all.length() {
+    panic("kept_order len drift at \{step}: got \{got_kept_all.length()} exp \{exp_kept_all.length()}")
+  }
+  for i in 0..<exp_kept_all.length() {
+    if got_kept_all[i] != exp_kept_all[i] {
+      panic("kept_order drift at \{step}[\{i}]")
+    }
+  }
+  let exp_kept_names : collections::OrderedMap[String, Array[String]] = collections::ordered_map_new()
+  {
+    let it = collections::ordered_map_iter_lazy(c.kept)
+    while true {
+      match (it.next)() {
+        Some((look, entry)) => {
+          let name = entry.2
+          match collections::ordered_map_get_mapkey(exp_kept_names, name) {
+            Some(arr) => arr.push(look)
+            Option::None => exp_kept_names.set(name, [look])
+          }
+        }
+        None => break
+      }
+    }
+  }
+  if c.kept_by_name.length() != exp_kept_names.length() {
+    panic("kept_by_name len drift at \{step}: got \{c.kept_by_name.length()} exp \{exp_kept_names.length()}")
+  }
+  {
+    let it = collections::ordered_map_iter_lazy(exp_kept_names)
+    while true {
+      match (it.next)() {
+        Some((name, exp_looks)) =>
+        match c.kept_by_name.get(name) {
+          Some(bucket) => {
+            let got_looks = bucket.to_array()
+            if got_looks.length() != exp_looks.length() {
+              panic("kept_by_name bucket len drift for \{name} at \{step}")
+            }
+            for i in 0..<exp_looks.length() {
+              if got_looks[i] != exp_looks[i] {
+                panic("kept_by_name order drift for \{name}[\{i}] at \{step}")
+              }
+            }
+          }
+          Option::None => panic("kept_by_name missing bucket \{name} at \{step}")
+        }
+        None => break
+      }
+    }
+  }
+
+  // 5. drag_deferred_ids contains no duplicate keys, matches linked list length, and tracks every live drag_later
+  let dq_arr = c.drag_deferred_ids.to_array()
+  if dq_arr.length() != c.drag_deferred_ids.len {
+    panic("drag_deferred_ids len drift at \{step}: arr=\{dq_arr.length()} len=\{c.drag_deferred_ids.len}")
+  }
+  {
+    let it = collections::ordered_map_iter_lazy(c.subs)
+    while true {
+      match (it.next)() {
+        Some((id, s)) =>
+        if s.drag_later is Some(_) && !(c.drag_deferred_ids.present.get(id) is Some(_)) {
+          panic("drag_deferred_ids missing sub \{id} at \{step}")
+        }
+        None => break
+      }
+    }
+  }
+}
+
+///|
+test "PR-A echo_waits_by_sub: add, remove, rebind on refresh, topic_said/drafts_wait, and clear on restarted/reset" {
+  let (c, _) = idx_test_client()
+  let params = collections::ordered_map_from_array([("station", codec::Json::String("ws/st")), ("form", codec::Json::String("f1"))])
+  let s = c.subscribe("agentEnvForm", params=params)
+  if !c.receive("{\"id\":\{s.id},\"value\":{\"ok\":true}}") { panic("receive s") }
+  let msg_val = collections::ordered_map_from_array([("id", codec::Json::Number(s.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_new()))])
+  if !c.topic_said(msg_val) { panic("expected topic_said true before echo_wait") }
+  if c.drafts_wait(s.id) { panic("expected drafts_wait false before echo_wait") }
+
+  let c1 = c.call("agentEnv.form.edit", params=codec::Json::Object(params))
+  let c2 = c.call("agentEnv.form.edit", params=codec::Json::Object(params))
+  if c.topic_said(msg_val) { panic("expected topic_said false while echo_waits active") }
+  if !c.drafts_wait(s.id) { panic("expected drafts_wait true while echo_waits active") }
+  assert_o1_indices_match_oracle(c, "after two echo calls")
+
+  // Answer c1 Ok before draft arrives: still waiting until draft_came
+  c.receive("{\"id\":\{c1},\"ok\":true}") |> ignore
+  if !c.drafts_wait(s.id) { panic("expected drafts_wait true after c1 ok") }
+  // Refresh rebinds both c1 and c2 from old_id to new_id
+  let old_id = s.id
+  c.refresh_topic("agentEnvForm", params=params)
+  let new_id = s.id
+  if old_id == new_id { panic("expected new id after refresh") }
+  if c.drafts_wait(old_id) { panic("expected old_id cleared after refresh") }
+  if !c.drafts_wait(new_id) { panic("expected new_id rebound after refresh") }
+  let msg_new = collections::ordered_map_from_array([("id", codec::Json::Number(new_id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_new()))])
+  if c.topic_said(msg_new) { panic("expected topic_said false on rebound id") }
+  assert_o1_indices_match_oracle(c, "after refresh rebind")
+
+  // Draft arrives: c1 (answered) finishes, c2 (unanswered) stays waiting with seen=true
+  c.draft_came(new_id)
+  if !c.drafts_wait(new_id) { panic("expected c2 still waiting after draft_came") }
+  // Answer c2 Err: removes c2 and clears echo_waits_by_sub
+  c.receive("{\"id\":\{c2},\"error\":{\"code\":\"x\"}}") |> ignore
+  if c.drafts_wait(new_id) { panic("expected drafts_wait false after c2 err") }
+  if !c.topic_said(msg_new) { panic("expected topic_said true after echo_waits cleared") }
+  assert_o1_indices_match_oracle(c, "after c2 err")
+
+  // Restarted clears echo_waits_by_sub
+  c.call("agentEnv.form.edit", params=codec::Json::Object(params)) |> ignore
+  if !c.drafts_wait(new_id) { panic("expected drafts_wait true before restarted") }
+  c.restarted()
+  if c.drafts_wait(new_id) { panic("expected drafts_wait false after restarted") }
+  assert_o1_indices_match_oracle(c, "after restarted")
+
+  // Reset clears echo_waits_by_sub
+  let s2 = c.subscribe("agentEnvForm", params=params)
+  c.call("agentEnv.form.edit", params=codec::Json::Object(params)) |> ignore
+  if !c.drafts_wait(s2.id) { panic("expected drafts_wait true before reset") }
+  c.reset()
+  if c.drafts_wait(s2.id) { panic("expected drafts_wait false after reset") }
+  assert_o1_indices_match_oracle(c, "after reset")
+}
+
+///|
+test "PR-A from_counts: multiple waiters, later_at retention, first value release, restarted and reset" {
+  let (c, sent) = idx_test_client()
+  let base_params = collections::ordered_map_from_array([("scope", codec::Json::String("ws1")), ("limit", codec::Json::Number(20.0, Option::None))])
+  let s1 = c.subscribe("chats", params=base_params)
+  if !c.receive("{\"id\":\{s1.id},\"value\":[]}") { panic("receive s1") }
+  let s2 = c.subscribe("chats", params=collections::ordered_map_from_array([("scope", codec::Json::String("ws1")), ("limit", codec::Json::Number(40.0, Option::None))]))
+  let s3 = c.subscribe("chats", params=collections::ordered_map_from_array([("scope", codec::Json::String("ws1")), ("limit", codec::Json::Number(60.0, Option::None))]))
+  if !(s2.from == Some(s1.id)) { panic("expected s2.from == s1.id") }
+  if !(s3.from == Some(s1.id)) { panic("expected s3.from == s1.id") }
+  assert_o1_indices_match_oracle(c, "two from waiters")
+
+  // Unsubscribing s1 must keep s1 ending while s2 and s3 still wait.
+  c.unsubscribe(s1)
+  if !s1.ending || !c.has_from_waiter(s1.id) { panic("expected s1 held ending for waiters") }
+  // later_at keeps unread message while has_from_waiter(s1.id) is true.
+  if !c.later("{\"id\":\{s1.id},\"value\":[1]}") { panic("expected later_at to accept for s1") }
+
+  // First value for s2 releases s2's from, but s3 still holds s1.
+  if !c.receive("{\"id\":\{s2.id},\"value\":[1,2]}") { panic("receive s2") }
+  if !c.has_from_waiter(s1.id) { panic("expected s1 still held for s3") }
+  assert_o1_indices_match_oracle(c, "after s2 came_from")
+
+  // First value for s3 releases s1 completely and sends unsubscribe.
+  let sent_before = sent.length()
+  if !c.receive("{\"id\":\{s3.id},\"value\":[1,2,3]}") { panic("receive s3") }
+  if c.has_from_waiter(s1.id) { panic("expected no waiter after s3 came_from") }
+  if collections::ordered_map_contains_mapkey(c.subs, s1.id) { panic("expected s1 dropped") }
+  if sent.length() <= sent_before { panic("expected unsubscribe sent for s1") }
+  assert_o1_indices_match_oracle(c, "after s3 came_from")
+
+  // Restarted clears from_counts.
+  let s4 = c.subscribe("chats", params=collections::ordered_map_from_array([("scope", codec::Json::String("ws1")), ("limit", codec::Json::Number(80.0, Option::None))]))
+  if !c.has_from_waiter(s3.id) || !(s4.from == Some(s3.id)) { panic("expected s4.from == s3.id") }
+  c.restarted()
+  if c.has_from_waiter(s3.id) || !(s4.from is Option::None) { panic("expected from cleared on restarted") }
+  assert_o1_indices_match_oracle(c, "after restarted")
+
+  c.reset()
+  assert_o1_indices_match_oracle(c, "after reset")
+}
+
+///|
+test "PR-A after_keep_by_target: multiple waiters woken in ascending id order and keep_settled_by" {
+  let (c, sent) = idx_test_client()
+  c.keep(fn(name, _) { if name == "stations" { 4 } else { 0 } })
+  let p = collections::ordered_map_from_array([("scope", codec::Json::String("ws1"))])
+  let s1 = c.subscribe("stations", params=p)
+  if !c.receive("{\"id\":\{s1.id},\"value\":{\"n\":1}}") { panic("receive s1") }
+  c.unsubscribe(s1)
+
+  // Construct two waiters on s1 by direct subscription + manual second waiter in after_keep_by_target
+  let w_first = c.subscribe("stations", params=p)
+  if !(w_first.after_keep == Some(s1.id)) { panic("expected w_first waiting on s1") }
+  let w_second = c.subscribe("chat", params=collections::ordered_map_from_array([("station", codec::Json::String("ws/st")), ("session", codec::Json::String("x"))]))
+  c.sub_set_after_keep(w_second, Some(s1.id))
+  assert_o1_indices_match_oracle(c, "two after_keep waiters")
+
+  // Settle s1: both waiters woken in ascending id order
+  let before_len = sent.length()
+  c.keep_settled(s1.id)
+  let asked_ids : Array[Int] = []
+  for i in before_len..<sent.length() {
+    match sent[i] {
+      codec::Json::Object(o) if collections::ordered_map_contains_mapkey(o, "subscribe") =>
+      match collections::ordered_map_get_mapkey(o, "id") {
+        Some(codec::Json::Number(d, _)) => asked_ids.push(d.to_int())
+        _ => ()
+      }
+      _ => ()
+    }
+  }
+  if asked_ids.length() != 2 || asked_ids[0] != w_first.id || asked_ids[1] != w_second.id {
+    panic("expected waiters woken in ascending id order, got \{asked_ids.length()}")
+  }
+  if !c.after_keep_by_target.is_empty() { panic("expected after_keep_by_target empty after settle") }
+  assert_o1_indices_match_oracle(c, "after keep_settled")
+
+  // keep_settled_by wakes waiters whose target matches gone()
+  c.sub_set_after_keep(w_second, Some(9999))
+  c.keep_settled_by(fn(_) { false })
+  if !(w_second.after_keep is Option::None) { panic("expected missing target waiter settled by keep_settled_by") }
+  assert_o1_indices_match_oracle(c, "after keep_settled_by")
+}
+
+///|
+test "PR-A kept_by_name: same-topic FIFO eviction and global kept_most eviction" {
+  let (c, _) = idx_test_client()
+  c.keep(fn(name, _) { if name == "stations" || name == "profiles" { 2 } else { 0 } })
+  c.kept_most = fn() { 3 }
+  for i in 0..<3 {
+    let s = c.subscribe("stations", params=collections::ordered_map_from_array([("scope", codec::Json::String("ws\{i}"))]))
+    if !c.receive("{\"id\":\{s.id},\"value\":{\"i\":\{i}}}") { panic("receive st\{i}") }
+    c.unsubscribe(s)
+    if !c.receive("{\"id\":\{s.id},\"v\":\"v\{i}\"}") { panic("settle st\{i}") }
+    assert_o1_indices_match_oracle(c, "after stations \{i}")
+  }
+  // Only ws1 and ws2 survive for stations (FIFO evicted ws0)
+  match c.kept_by_name.get("stations") {
+    Some(b) => {
+      if b.len != 2 { panic("expected 2 stations kept, got \{b.len}") }
+      let ks = b.to_array()
+      if !ks[0].contains("ws1") || !ks[1].contains("ws2") { panic("wrong FIFO order in stations bucket") }
+    }
+    Option::None => panic("missing stations bucket")
+  }
+  // Now add 2 profiles: global kept_most = 3 evicts oldest overall (stations ws1)
+  for i in 0..<2 {
+    let s = c.subscribe("profiles", params=collections::ordered_map_from_array([("scope", codec::Json::String("p\{i}"))]))
+    if !c.receive("{\"id\":\{s.id},\"value\":{\"p\":\{i}}}") { panic("receive p\{i}") }
+    c.unsubscribe(s)
+    if !c.receive("{\"id\":\{s.id},\"v\":\"pv\{i}\"}") { panic("settle p\{i}") }
+    assert_o1_indices_match_oracle(c, "after profiles \{i}")
+  }
+  if c.kept.length() != 3 { panic("expected global kept_most=3, got \{c.kept.length()}") }
+  assert_o1_indices_match_oracle(c, "after global eviction")
+  c.forget_kept()
+  if !c.kept_by_name.is_empty() { panic("expected kept_by_name empty after forget_kept") }
+  if !c.kept_order.is_empty() { panic("expected kept_order empty after forget_kept") }
+}
+
+///|
+test "PR-D IntFifo and StrFifo: head/mid/tail remove, reinsert to tail, dedup, drain to empty and reuse" {
+  let q = IntFifo::new()
+  if !q.is_empty() || !(q.pop_front() is Option::None) { panic("new IntFifo not empty") }
+  q.push_back(10)
+  q.push_back(20)
+  q.push_back(30)
+  q.push_back(40)
+  q.push_back(20) // dup: must keep original order
+  if q.to_array().length() != 4 { panic("dup push changed len") }
+  q.remove(10) // head
+  q.remove(30) // middle
+  q.remove(40) // tail
+  q.remove(99) // absent
+  let rem = q.to_array()
+  if rem.length() != 1 || rem[0] != 20 { panic("expected [20] remaining") }
+  q.push_back(10) // reinserted goes to tail
+  q.push_back(50)
+  if q.pop_front() != Some(20) { panic("expected 20") }
+  if q.pop_front() != Some(10) { panic("expected 10") }
+  if q.pop_front() != Some(50) { panic("expected 50") }
+  if !q.is_empty() || !(q.pop_front() is Option::None) { panic("expected empty after drain") }
+  q.push_back(77)
+  if q.head != Some(77) || q.tail != Some(77) || q.len != 1 { panic("reinsert after empty failed") }
+
+  let s = StrFifo::new()
+  if !s.is_empty() || !(s.peek_front() is Option::None) { panic("new StrFifo not empty") }
+  s.push_back("a")
+  s.push_back("b")
+  s.push_back("c")
+  s.push_back("b")
+  if s.peek_front() != Some("a") { panic("expected peek_front a") }
+  s.remove("a")
+  s.push_back("a") // now [b, c, a]
+  let sa = s.to_array()
+  if sa.length() != 3 || sa[0] != "b" || sa[1] != "c" || sa[2] != "a" { panic("wrong StrFifo order") }
+  if s.pop_front() != Some("b") || s.peek_front() != Some("c") { panic("StrFifo pop/peek mismatch") }
+  s.clear()
+  if !s.is_empty() || !(s.head is Option::None) || !(s.tail is Option::None) { panic("StrFifo clear failed") }
+}
+
+///|
+test "PR-A drag_deferred_ids: dedup, FIFO order, mid-queue discard, take_one_drag_deferred" {
+  let (c, _) = idx_test_client()
+  c.conn_id = 1L
+  let ids : Array[Int] = []
+  for i in 0..<5 {
+    let s = c.subscribe("chat", params=collections::ordered_map_from_array([("station", codec::Json::String("ws/st")), ("session", codec::Json::String("d\{i}"))]))
+    if !c.receive("{\"id\":\{s.id},\"value\":{\"i\":\{i}},\"conn\":1,\"authGen\":0}") { panic("receive d\{i}") }
+    ids.push(s.id)
+  }
+  // Enqueue with duplicates: first-seen FIFO order is [0, 2, 4, 1, 3]
+  let order = [0, 2, 0, 4, 2, 1, 3, 4]
+  for idx in order {
+    let id = ids[idx]
+    if !(c.drag_later_at(id, true, "{\"id\":\{id},\"value\":{\"n\":\{idx}},\"conn\":1,\"authGen\":0}") is DragLater::Deferred) {
+      panic("expected deferred for \{id}")
+    }
+  }
+  if c.drag_deferred_ids.len != 5 { panic("expected 5 unique deferred ids") }
+  // Discard middle element (ids[4])
+  match collections::ordered_map_get_mapkey(c.subs, ids[4]) {
+    Some(s) => c.discard_drag_later(s)
+    Option::None => panic("missing sub 4")
+  }
+  assert_o1_indices_match_oracle(c, "after discard middle")
+  // Drain with take_one_drag_deferred: must come out [0, 2, 1, 3]
+  let got : Array[Int] = []
+  while c.take_one_drag_deferred() is Some((id, _)) {
+    got.push(id)
+  }
+  let want = [ids[0], ids[2], ids[1], ids[3]]
+  if got.length() != want.length() { panic("expected 4 drained items, got \{got.length()}") }
+  for i in 0..<want.length() {
+    if got[i] != want[i] { panic("wrong FIFO order at \{i}") }
+  }
+  if !c.drag_deferred_ids.is_empty() { panic("expected drag_deferred_ids empty after drain") }
+}
+
+///|
+test "PR-A holds_value: Json::String exact physical identity (including collision) and non-String path" {
+  let (c, _) = idx_test_client()
+  let s1 = c.subscribe("stations", params=collections::ordered_map_from_array([("scope", codec::Json::String("ws1"))]))
+  let s2 = c.subscribe("stations", params=collections::ordered_map_from_array([("scope", codec::Json::String("ws2"))]))
+  let str_a = codec::Json::String("same-content")
+  let str_b = codec::Json::String("same-content")
+  let str_c = codec::Json::String("same-content")
+  let obj_a = codec::Json::Object(collections::ordered_map_from_array([("k", codec::Json::Number(1.0, Option::None))]))
+  c.sub_set_value(s1, Some(str_a))
+  c.sub_set_value(s2, Some(str_b))
+  if !c.holds_value(str_a) { panic("expected str_a held") }
+  if !c.holds_value(str_b) { panic("expected str_b held (collision)") }
+  if c.holds_value(str_c) { panic("expected distinct str_c not held") }
+  c.sub_set_value(s1, Some(obj_a))
+  if c.holds_value(str_a) { panic("expected str_a released") }
+  if !c.holds_value(str_b) { panic("expected str_b still held after str_a release") }
+  if !c.holds_value(obj_a) { panic("expected non-String obj_a held") }
+  c.sub_set_value(s1, Option::None)
+  if c.holds_value(obj_a) { panic("expected non-String obj_a released") }
+}
+
+///|
+test "PR-A randomized model check: all 5 O(1) indices match naive linear oracle with zero drift" {
+  let (c, _) = idx_test_client()
+  c.keep(fn(name, _) { if name == "stations" || name == "profiles" { 3 } else { 0 } })
+  c.kept_most = fn() { 5 }
+  let live_subs : Array[Sub] = []
+  let mut seed = 1337
+  let next_rand = fn() -> Int {
+    seed = (seed * 1103515245 + 12345) & 0x7fffffff
+    seed
+  }
+  for step in 0..<250 {
+    let op = next_rand() % 8
+    if op == 0 || op == 1 {
+      let kind = next_rand() % 3
+      let s = if kind == 0 {
+        let p = collections::ordered_map_from_array([("station", codec::Json::String("ws/st")), ("form", codec::Json::String("f\{next_rand() % 4}"))])
+        c.subscribe("agentEnvForm", params=p)
+      } else if kind == 1 {
+        let p = collections::ordered_map_from_array([("scope", codec::Json::String("ws\{next_rand() % 5}")), ("limit", codec::Json::Number((10 + (next_rand() % 5) * 10).to_double(), Option::None))])
+        c.subscribe("chats", params=p)
+      } else {
+        let nm = if next_rand() % 2 == 0 { "stations" } else { "profiles" }
+        let p = collections::ordered_map_from_array([("scope", codec::Json::String("k\{next_rand() % 6}"))])
+        c.subscribe(nm, params=p)
+      }
+      live_subs.push(s)
+    } else if op == 2 && !live_subs.is_empty() {
+      let s = live_subs[next_rand() % live_subs.length()]
+      c.receive("{\"id\":\{s.id},\"value\":{\"step\":\{step}}}") |> ignore
+    } else if op == 3 && !live_subs.is_empty() {
+      let idx = next_rand() % live_subs.length()
+      let s = collections::arr_remove(live_subs, idx)
+      c.unsubscribe(s)
+      if next_rand() % 2 == 0 {
+        c.receive("{\"id\":\{s.id},\"v\":\"rv\{step}\"}") |> ignore
+      }
+    } else if op == 4 && !live_subs.is_empty() {
+      let s = live_subs[next_rand() % live_subs.length()]
+      if topic_name(s.topic) == "agentEnvForm" {
+        c.call("agentEnv.form.edit", params=s.topic) |> ignore
+      } else if next_rand() % 2 == 0 {
+        c.conn_id = 1L
+        c.drag_later_at(s.id, true, "{\"id\":\{s.id},\"value\":{\"d\":\{step}},\"conn\":1,\"authGen\":0}") |> ignore
+      } else {
+        c.discard_drag_later(s)
+      }
+    } else if op == 5 {
+      c.take_one_drag_deferred() |> ignore
+    } else if op == 6 && !live_subs.is_empty() {
+      let s = live_subs[next_rand() % live_subs.length()]
+      if s.topic is codec::Json::Object(o) {
+        c.refresh_topic(topic_name(s.topic), params=o)
+      }
+    } else if step % 50 == 49 {
+      c.restarted()
+    }
+    assert_o1_indices_match_oracle(c, "step \{step} op \{op}")
+  }
+  c.reset()
+  assert_o1_indices_match_oracle(c, "final reset")
+}
+
+///|
+test "PR-A regression: unsubscribing after_keep waiter with from does not double-decrement from_counts" {
+  let (c, sent) = idx_test_client()
+  let f = c.subscribe("chats", params=collections::ordered_map_from_array([("scope", codec::Json::String("ws1")), ("limit", codec::Json::Number(20.0, Option::None))]))
+  if !c.receive("{\"id\":\{f.id},\"value\":[]}") { panic("receive f") }
+  let s1 = c.subscribe("chats", params=collections::ordered_map_from_array([("scope", codec::Json::String("ws1")), ("limit", codec::Json::Number(40.0, Option::None))]))
+  let s2 = c.subscribe("chats", params=collections::ordered_map_from_array([("scope", codec::Json::String("ws1")), ("limit", codec::Json::Number(60.0, Option::None))]))
+  if !(s1.from == Some(f.id)) || !(s2.from == Some(f.id)) {
+    panic("expected both s1 and s2 to depend on f")
+  }
+  c.sub_set_after_keep(s1, Some(9999))
+  c.unsubscribe(f)
+  if !f.ending { panic("expected f ending") }
+  let sent_before = sent.length()
+
+  // Unsubscribe s1 (has both after_keep and from == Some(f.id)): must decrement from_counts[f.id] from 2 to 1 only!
+  c.unsubscribe(s1)
+  if c.from_counts.get(f.id) != Some(1) {
+    panic("expected from_counts[f.id] == Some(1) after unsubscribing s1")
+  }
+  if !c.has_from_waiter(f.id) {
+    panic("expected has_from_waiter(f.id) == true while s2 still waits")
+  }
+  if !collections::ordered_map_contains_mapkey(c.subs, f.id) {
+    panic("expected f still live in subs while s2 waits")
+  }
+  for i in sent_before..<sent.length() {
+    match sent[i] {
+      codec::Json::Object(o) if collections::ordered_map_contains_mapkey(o, "unsubscribe") =>
+      match collections::ordered_map_get_mapkey(o, "id") {
+        Some(codec::Json::Number(d, _)) if d.to_int() == f.id => panic("premature unsubscribe sent for f")
+        _ => ()
+      }
+      _ => ()
+    }
+  }
+  assert_o1_indices_match_oracle(c, "after unsubscribing s1 with after_keep+from")
+
+  // Now s2 receives its first value: f must be released and unsubscribe sent.
+  let sent_before_s2 = sent.length()
+  if !c.receive("{\"id\":\{s2.id},\"value\":[1,2]}") { panic("receive s2") }
+  if c.has_from_waiter(f.id) { panic("expected no waiter after s2 came_from") }
+  if collections::ordered_map_contains_mapkey(c.subs, f.id) { panic("expected f dropped after s2 came_from") }
+  let mut unsub_f = false
+  for i in sent_before_s2..<sent.length() {
+    match sent[i] {
+      codec::Json::Object(o) if collections::ordered_map_contains_mapkey(o, "unsubscribe") =>
+      match collections::ordered_map_get_mapkey(o, "id") {
+        Some(codec::Json::Number(d, _)) if d.to_int() == f.id => unsub_f = true
+        _ => ()
+      }
+      _ => ()
+    }
+  }
+  if !unsub_f { panic("expected unsubscribe sent for f after s2 came_from") }
+  assert_o1_indices_match_oracle(c, "after s2 came_from")
+}

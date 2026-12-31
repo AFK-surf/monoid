@@ -186,7 +186,9 @@ fn op_present_row(row : base_codec::Json, lang : String) -> base_codec::Json {
       if op_dismissed(c) {
         fields.push(("dismissed", base_codec::json_bool(true)))
       } else {
-        fields.push(("text", base_codec::json_str(views::decision_line(hw_s(hw_at(c, "message"), "text"), lang))))
+        let card_obj = hw_at(c, "card")
+        fields.push(("card", card_obj))
+        fields.push(("text", base_codec::json_str(views::card_decision_line(card_obj, hw_s(hw_at(c, "message"), "text"), lang))))
       }
       out = op_with(out, "decision", base_codec::json_obj(fields))
     }
@@ -355,11 +357,18 @@ fn op_row_state_line(
 ) -> Option[(String, Option[OpLead])] {
   let (pending, let_go) = asks
   let p = if keep_card { pending } else { None }
+  let mut card_has_title = false
   let card : Option[(String, Option[OpLead])] = match p {
     Some(c) => {
-      let line = match hw_str(c, "text") {
-        Some(g) => g
-        None => views::decision_line(hw_s(hw_at(c, "message"), "text"), lang)
+      let card_obj = hw_at(c, "card")
+      let explicit = views::card_explicit_title(card_obj)
+      card_has_title = explicit.is_some()
+      let line = match explicit {
+        Some(t) => i18n::tr(lang, "core-logic.decisions.line", args=[("text", t)])
+        None => match hw_str(c, "text") {
+          Some(g) => g
+          None => views::card_decision_line(card_obj, hw_s(hw_at(c, "message"), "text"), lang)
+        }
       }
       let word = match ctx { Some(x) => x.decision_empty_word; None => i18n::tr(lang, "core-logic.decisions.line.empty") }
       let lead = if line.starts_with(word) {
@@ -398,7 +407,7 @@ fn op_row_state_line(
       for i in 0..<agents.length() {
         if stood[i].status == "block" {
           let need = op_turn_said(agents[i].as_json(), "need").is_some()
-          if card.is_some() && !need {
+          if card.is_some() && (card_has_title || !need) {
             return card
           }
           return said(agents[i])
@@ -597,7 +606,19 @@ fn op_row_line_and_tone(
 }
 
 fn op_last_preview(raw : base_codec::Json, lang : String, ctx : Option[OpenedItemCtx]) -> String {
-  let text = views::plain_text_preview(hw_s(raw, "text"), lang=lang)
+  let raw_text = hw_s(raw, "text")
+  let eff_text = if js_trim(raw_text).length() == 0 {
+    match ctx {
+      Some(c) => match c.agy_last_text {
+        Some(f) => f(raw).unwrap_or(raw_text)
+        None => raw_text
+      }
+      None => raw_text
+    }
+  } else {
+    raw_text
+  }
+  let text = views::plain_text_preview(eff_text, lang=lang)
   let cut = if cp_len(text) > OPENED_LAST_MOST { cp_head(text, OPENED_LAST_MOST) + "…" } else { text }
   if cut.length() == 0 {
     match ctx { Some(c) => c.file_label; None => i18n::tr(lang, "core-views.file") }
@@ -738,9 +759,10 @@ pub struct OpenedItemCtx {
   decision_empty_word : String
   // (`op_shaped_agent` of each `(runtime, model, effort)`, in `lang`: the same for every row)
   shaped_agents : Map[String, Option[core_bus::TypedChatRowAgent]]
+  pub agy_last_text : Option[(base_codec::Json) -> Option[String]]
 }
 
-pub fn OpenedItemCtx::of(lang : String) -> OpenedItemCtx {
+pub fn OpenedItemCtx::of(lang : String, agy_last_text : Option[(base_codec::Json) -> Option[String]] = None) -> OpenedItemCtx {
   OpenedItemCtx::{
     lang,
     untitled: views::chat_untitled(lang),
@@ -749,6 +771,7 @@ pub fn OpenedItemCtx::of(lang : String) -> OpenedItemCtx {
     done_label: i18n::tr(lang, "core-views.present.done"),
     decision_empty_word: i18n::tr(lang, "core-logic.decisions.line.empty"),
     shaped_agents: Map::new(),
+    agy_last_text,
   }
 }
 
@@ -955,6 +978,38 @@ pub fn opened_since(row : base_codec::Json) -> Option[Double] {
   since
 }
 
+/// Shared active-state tone for a listed child chat, matching `opened_tone` and `opened_row_summary_tone`:
+/// "fail", "need", "run", "waiting", or "" when none.
+fn opened_active_tone_of(
+  agents : Array[base_codec::Json],
+  raw : Array[session_state::RawSession],
+  stood : Array[OpStood],
+  asks : (Option[base_codec::Json], Bool),
+) -> String {
+  let state = op_row_state(stood)
+  if state == Some("failed") { return "fail" }
+  if state == Some("block") || asks.0.is_some() { return "need" }
+  if state == Some("run") {
+    for s in stood { if op_at_work(s) { return "run" } }
+    for i in 0..<stood.length() {
+      let s = stood[i]
+      if s.status == "failed" || s.status == "unexpected" || s.status == "aborted" {
+        return if hw_str(agents[i], "statusLead") == Some("wait") { "waiting" } else { "run" }
+      }
+    }
+    for i in 0..<stood.length() {
+      if stood[i].waiting { return if session_state::is_session_watching(raw[i]) { "run" } else { "waiting" } }
+    }
+    return "run"
+  }
+  for i in 0..<stood.length() {
+    if stood[i].status == "aborted" {
+      return if hw_str(agents[i], "statusLead") == Some("need") { "need" } else { "" }
+    }
+  }
+  ""
+}
+
 /// The tone of a listed child in its leader's opened summary, without shaping a display item.
 /// Keep this in sync with op_row_state_line, op_row_tone and opened_item_tone.
 pub fn opened_row_summary_tone(row : base_codec::Json) -> Option[String] {
@@ -968,26 +1023,23 @@ pub fn opened_row_summary_tone(row : base_codec::Json) -> Option[String] {
   if opened_since(row) is Some(t) && !sh_kind_fits(base_codec::json_num(t), SH_KIND_I64) { return None }
   let raw = session_state::raw_sessions(agents)
   let stood = op_stood(raw)
-  let state = op_row_state(stood)
-  if state == Some("failed") { return Some("fail") }
-  if state == Some("block") || op_asks(row).0.is_some() { return Some("need") }
-  if state == Some("run") {
-    for s in stood { if op_at_work(s) { return Some("run") } }
-    for i in 0..<stood.length() {
-      let s = stood[i]
-      if s.status == "failed" || s.status == "unexpected" || s.status == "aborted" {
-        return Some(if hw_str(agents[i], "statusLead") == Some("wait") { "waiting" } else { "run" })
-      }
-    }
-    for i in 0..<stood.length() {
-      if stood[i].waiting { return Some(if session_state::is_session_watching(raw[i]) { "run" } else { "waiting" }) }
-    }
-    return Some("run")
+  Some(opened_active_tone_of(agents, raw, stood, op_asks(row)))
+}
+
+/// Live status of a listed linked chat, parsed from its record JSON object:
+/// "alert", "wait", "busy", "waiting", "done", or None when idle/unknown.
+/// Shares `opened_active_tone_of` with `opened_row_summary_tone`.
+fn linked_chat_status_of(record : base_codec::Json) -> Option[String] {
+  if !op_obj(record) { return None }
+  let agents = hw_arr(record, "agents")
+  let raw = session_state::raw_sessions(agents)
+  let stood = op_stood(raw)
+  let asks = op_asks(record)
+  match opened_active_tone_of(agents, raw, stood, asks) {
+    "fail" => Some("alert")
+    "need" => Some("wait")
+    "run" => Some("busy")
+    "waiting" => Some("waiting")
+    _ => if op_settled(record, asks.0, stood, true) { Some("done") } else { None }
   }
-  for i in 0..<stood.length() {
-    if stood[i].status == "aborted" {
-      return Some(if hw_str(agents[i], "statusLead") == Some("need") { "need" } else { "" })
-    }
-  }
-  Some("")
 }

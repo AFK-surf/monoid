@@ -1,0 +1,180 @@
+// Unit tests for decision card context (`title`, `context`, `context_md`, `quote`),
+// 4-cell backwards compatibility, `row_state_what`/`row_asks`/`row_decision_shown` preferring `card.title`,
+// and guaranteeing agent messages carrying `quotes` never settle pending cards or queue agents.
+
+import "base_codec"
+import "core_bus"
+import "store"
+
+fn ccx_must(ok : Bool, what : String) -> Unit {
+  if !ok { panic(what) }
+}
+
+fn ccx_json(raw : String) -> base_codec::Json {
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("bad json: " + e)
+  }
+}
+
+fn ccx_msg(seq : Int64, ts : String, author_kind : String, author : String, mine : Bool, text : String, card : Option[core_bus::TypedMessageCard], quotes : Array[core_bus::TypedQuote]) -> core_bus::TypedChatMessage {
+  core_bus::TypedChatMessage::{
+    outgoing: None,
+    seq,
+    thread: 7L,
+    ts,
+    author_kind,
+    author,
+    text,
+    md: None,
+    words: None,
+    attachments: core_bus::Rows::of([]),
+    quotes: core_bus::Rows::of(quotes),
+    ending: None,
+    created_at: 1000L + seq,
+    mine,
+    system: false,
+    profile: None,
+    runtime: None,
+    install: None,
+    chats: None,
+    notice: None,
+    reportable: None,
+    blocked: None,
+    by: core_bus::TypedMessageBy::{
+      name: if author_kind == "agent" { "Claude" } else { "Lin" },
+      agent: if author_kind == "agent" { Some("sess-a") } else { None },
+      maker: None,
+      runtime: if author_kind == "agent" { Some("claude") } else { None },
+      picture: None,
+      from: None,
+    },
+    waiting: false,
+    followed: None,
+    joined: None,
+    said: None,
+    time: None,
+    options: match card { Some(c) => c.options; None => None },
+    card,
+    decision: None,
+    asked: None,
+    elsewhere: None,
+    placed: None,
+    way: None,
+    proposal: None,
+  }
+}
+
+test "card context: projects title/context/context_md/quote and keeps legacy cards all-None" {
+  // Legacy station card without context fields (old station x new client).
+  let legacy_raw = ccx_json("{\"type\":\"options\",\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]}")
+  let (legacy, _) = project_card(legacy_raw, lang="en")
+  ccx_must(legacy.title is None, "legacy title must be None")
+  ccx_must(legacy.context is None, "legacy context must be None")
+  ccx_must(legacy.context_md is None, "legacy context_md must be None")
+  ccx_must(legacy.quote is None, "legacy quote must be None")
+
+  // New options card with title, context (with link), and quote.
+  let new_raw = ccx_json("{\"type\":\"options\",\"title\":\"Roll out v2?\",\"context\":\"See [plan](https://example.com/plan)\",\"quote\":{\"ts\":\"100.1\",\"author\":\"Lin\",\"text\":\"Ship tonight?\",\"role\":\"person\"},\"options\":[{\"label\":\"Ship\"},{\"label\":\"Hold\"}]}")
+  let (shown, _) = project_card(new_raw, lang="en")
+  ccx_must(shown.title == Some("Roll out v2?"), "title projected")
+  ccx_must(shown.context == Some("See [plan](https://example.com/plan)"), "context projected")
+  match shown.quote {
+    Some(q) => ccx_must(q.ts == Some("100.1") && q.author == "Lin" && q.text == "Ship tonight?" && q.role == Some("person") && q.comment == "", "quote projected")
+    None => panic("expected card quote")
+  }
+
+  // Login card ignores conversational context fields even if present.
+  let login_raw = ccx_json("{\"type\":\"login\",\"login\":\"l1\",\"title\":\"No\",\"context\":\"No\",\"quote\":{\"ts\":\"1.1\",\"author\":\"A\",\"text\":\"B\"}}")
+  let (login, _) = project_card(login_raw, lang="en")
+  ccx_must(login.title is None && login.context is None && login.quote is None, "login ignores context fields")
+
+  // `card_context_md` populates `context_md` AST with link node.
+  let (_, db) = mat_db()
+  let md_store = store::MdStore::new(db, "ws/a")
+  let msgs = [ccx_msg(1L, "100.2", "agent", "sess-a", false, "Pick", Some(shown), [])]
+  let with_md = card_context_md(msgs, md_store, 7, 2000L)
+  match with_md[0].card {
+    Some(c) => match c.context_md {
+      Some(md) => ccx_must(md.raw.contains("https://example.com/plan"), "context_md contains link: " + md.raw)
+      None => panic("expected context_md")
+    }
+    None => panic("expected card")
+  }
+}
+
+test "agent quotes never settle pending cards or mark agents queued" {
+  let (card, _) = project_card(ccx_json("{\"type\":\"options\",\"title\":\"Deploy?\",\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]}"), lang="en")
+  let q_card = core_bus::TypedQuote::{ author: "Claude", text: "Deploy?", comment: "", ts: Some("100.10"), role: Some("agent"), file: None }
+  let m_card = ccx_msg(10L, "100.10", "agent", "sess-a", false, "Deploy?", Some(card), [])
+  let m_agent_quote = ccx_msg(11L, "100.11", "agent", "sess-a", false, "Yes, following up on that earlier card", None, [q_card])
+
+  // `cards_in_messages`: agent message quoting the pending card must NOT settle it.
+  let msgs = [m_card, m_agent_quote]
+  cards_in_messages(msgs, Some(Some((10, false))), [], "en")
+  match msgs[0].decision {
+    Some(d) => ccx_must(!d.resolved, "agent message with quotes must not settle pending card")
+    None => panic("expected decision state")
+  }
+
+  // `chat_agents_answered`: agent message quoting its own card must NOT mark it queued.
+  let agent = shown_chat_agent_typed(ct_agent_of("{\"session\":{\"key\":\"sess-a\"},\"status\":\"idle\"}"))
+  let raw_agent = session_state::raw_session(ccx_json("{\"key\":\"sess-a\",\"status\":\"idle\",\"lastTurn\":{\"startedAt\":500}}"))
+  let agents_arr = [agent]
+  chat_agents_answered(agents_arr, [raw_agent], msgs, [])
+  ccx_must(agents_arr[0].status() == "idle", "agent with quotes must stay idle, got " + agents_arr[0].status())
+}
+
+test "row_state_line, row_state_what, row_asks, and row_decision_shown prefer card.title" {
+  let row = ccx_json("{\"id\":\"k1\",\"session\":\"k1\",\"thread\":7,\"mine\":true,\"creator\":{\"email\":\"lin@example.com\"},\"agents\":[{\"key\":\"sess-a\",\"runtime\":\"claude\",\"status\":\"idle\"}],\"card\":{\"seq\":10,\"text\":\"Needs attention · **Heading** raw text\",\"card\":{\"type\":\"options\",\"title\":\"Roll out v2?\",\"options\":[{\"label\":\"Ship\"},{\"label\":\"Hold\"}]},\"message\":{\"seq\":10,\"text\":\"**Heading** raw text\",\"createdAt\":1000}}}")
+  let line = match row_state_line(row, "en") {
+    Some(l) => l
+    None => panic("expected row_state_line")
+  }
+  ccx_must(line.what == "Roll out v2?", "row_state_line.what should prefer card.title, got " + line.what)
+  let agents = session_state::raw_sessions_of_row(row)
+  ccx_must(row_state_what(row, agents, "en") == "Roll out v2?", "row_state_what should prefer card.title")
+
+  let asks = row_asks(row, ccx_json("{\"email\":\"lin@example.com\"}"), fn(_) { false }, "en")
+  ccx_must(asks.length() == 1 && asks[0].text == "Roll out v2?", "row_asks should prefer card.title")
+
+  let dec = row_decision_shown(base_codec::json_get(row, "card").unwrap_or(base_codec::Json::Null), "en")
+  ccx_must(dec.text.unwrap_or("").contains("Roll out v2?"), "row_decision_shown should prefer card.title: " + dec.text.unwrap_or(""))
+
+  // Questions card without title summarizes the first question text.
+  let q_row = ccx_json("{\"id\":\"k2\",\"session\":\"k2\",\"thread\":8,\"mine\":true,\"creator\":{\"email\":\"lin@example.com\"},\"agents\":[{\"key\":\"sess-b\",\"runtime\":\"claude\",\"status\":\"idle\"}],\"card\":{\"seq\":12,\"card\":{\"type\":\"questions\",\"questions\":[{\"question\":\"Which region?\",\"options\":[{\"label\":\"US\"},{\"label\":\"EU\"}]},{\"question\":\"Backup?\",\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]}]},\"message\":{\"seq\":12,\"text\":\"Two quick checks\",\"createdAt\":1000}}}")
+  let q_asks = row_asks(q_row, ccx_json("{\"email\":\"lin@example.com\"}"), fn(_) { false }, "en")
+  ccx_must(q_asks.length() == 1 && q_asks[0].text == "Which region?", "questions card without title falls back to first question")
+}
+
+test "card.title wins over block+need across listed_row_state and chat_decisions; untitled cards keep need priority" {
+  // With explicit card.title and agent blocked with non-empty need: card.title wins everywhere.
+  let titled_block = ccx_json("{\"id\":\"k3\",\"session\":\"k3\",\"thread\":9,\"mine\":true,\"creator\":{\"email\":\"lin@example.com\"},\"agents\":[{\"key\":\"sess-c\",\"runtime\":\"claude\",\"status\":\"block\",\"statusText\":\"Waiting on need\",\"lastTurn\":{\"kind\":\"message\",\"ending\":\"need_help\",\"need\":\"Fallback need text\",\"endedAt\":2000}}],\"card\":{\"seq\":15,\"card\":{\"type\":\"options\",\"title\":\"Approve schema change\",\"options\":[{\"label\":\"Approve\"},{\"label\":\"Reject\"}]},\"message\":{\"seq\":15,\"text\":\"Detailed body text\",\"createdAt\":1500}}}")
+  let line_titled = match row_state_line(titled_block, "en") {
+    Some(l) => l
+    None => panic("expected titled_block row_state_line")
+  }
+  ccx_must(line_titled.what == "Approve schema change", "row_state_line.what prefers card.title over block+need, got " + line_titled.what)
+  let agents_titled = session_state::raw_sessions_of_row(titled_block)
+  ccx_must(row_state_what(titled_block, agents_titled, "en") == "Approve schema change", "row_state_what prefers card.title over block+need")
+  let asks_titled = row_asks(titled_block, ccx_json("{\"email\":\"lin@example.com\"}"), fn(_) { false }, "en")
+  ccx_must(asks_titled.length() == 1 && asks_titled[0].text == "Approve schema change", "row_asks prefers card.title over block+need")
+  let d_titled = base_codec::json_get(titled_block, "card").unwrap_or(base_codec::Json::Null)
+  ccx_must(lr_ask_text(titled_block, d_titled, "en") == "Approve schema change", "lr_ask_text prefers card.title over block+need")
+  ccx_must(card_decision_line(base_codec::json_get(d_titled, "card").unwrap_or(base_codec::Json::Null), "Detailed body text", "en").contains("Approve schema change"), "card_decision_line uses card.title")
+
+  // Without card.title and agent blocked with non-empty need: need retains priority.
+  let untitled_block = ccx_json("{\"id\":\"k4\",\"session\":\"k4\",\"thread\":10,\"mine\":true,\"creator\":{\"email\":\"lin@example.com\"},\"agents\":[{\"key\":\"sess-d\",\"runtime\":\"claude\",\"status\":\"block\",\"statusText\":\"Waiting on need\",\"lastTurn\":{\"kind\":\"message\",\"ending\":\"need_help\",\"need\":\"Confirm migration window\",\"endedAt\":2000}}],\"card\":{\"seq\":16,\"card\":{\"type\":\"options\",\"options\":[{\"label\":\"Approve\"},{\"label\":\"Reject\"}]},\"message\":{\"seq\":16,\"text\":\"Detailed body text\",\"createdAt\":1500}}}")
+  let line_untitled = match row_state_line(untitled_block, "en") {
+    Some(l) => l
+    None => panic("expected untitled_block row_state_line")
+  }
+  ccx_must(line_untitled.text == "Waiting on need", "untitled card keeps block+need priority, got " + line_untitled.text)
+  let agents_untitled = session_state::raw_sessions_of_row(untitled_block)
+  let got_untitled_what = row_state_what(untitled_block, agents_untitled, "en")
+  ccx_must(got_untitled_what == "Confirm migration window", "row_state_what keeps untitled block+need priority, got " + got_untitled_what)
+  let asks_untitled = row_asks(untitled_block, ccx_json("{\"email\":\"lin@example.com\"}"), fn(_) { false }, "en")
+  ccx_must(asks_untitled.length() == 1 && asks_untitled[0].text == "Confirm migration window", "row_asks keeps untitled block+need priority")
+  let d_untitled = base_codec::json_get(untitled_block, "card").unwrap_or(base_codec::Json::Null)
+  ccx_must(lr_ask_text(untitled_block, d_untitled, "en") == "Confirm migration window", "lr_ask_text keeps untitled block+need priority")
+}

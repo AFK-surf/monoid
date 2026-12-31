@@ -40,7 +40,7 @@ test "parity(storage-classes): STORAGE_MANIFEST entries have unique names, valid
       }
     }
   }
-  for lasting in ["stillfail.db", "config.json", "transcripts", "uploads", "homes"] {
+  for lasting in ["stillfail.db", "config.json", "transcripts", "uploads", "homes", "uninstalled", "stopped"] {
     match storage_entry(lasting) {
       Some(e) => sc_assert(e.class is StorageClass::Authoritative, lasting + " must be authoritative")
       None => panic("missing manifest entry: " + lasting)

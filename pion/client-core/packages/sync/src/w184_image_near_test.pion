@@ -2,6 +2,7 @@
 // with an empty outbox, and skip `with_opened` / cards / share / tabs when `page_read=true`.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "present"
 import "protocol"
@@ -113,7 +114,10 @@ fn w184in_full_near_baseline(core : ClientCore, full : base_codec::Json, path : 
       _ => ()
     }
   }
-  present::as_shaped("ImageNear", drawn.order.near(path, Some(at), outgoing, present::cj_arr(full, "outbox"), fn(p) { core.upload_of(CO_ST, p) }))
+  match drawn.order.near(path, Some(at), outgoing, present::cj_arr(full, "outbox"), fn(p) { core.upload_of(CO_ST, p) }) {
+    Some(v) => cst_parse(core_bus::view_text(core_bus::TypedView::ImageNear(v)).1)
+    None => base_codec::json_null()
+  }
 }
 
 fn w184in_eval_near_thread(core : ClientCore, id : Int64, st : String, th : Int, path : String, at : String) -> base_codec::Json {
@@ -127,7 +131,7 @@ fn w184in_eval_near_thread(core : ClientCore, id : Int64, st : String, th : Int,
     ],
   }
   match core.evaluate_view_topic(id, topic) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::ImageNear(v))) => cst_parse(core_bus::view_text(core_bus::TypedView::ImageNear(v)).1)
     _ => panic("w184: missing imageNear value for " + st + ":" + th.to_string())
   }
 }
@@ -249,7 +253,7 @@ test "w184 4: imageNear by session without thread skips opened SQL" {
   }
   let from = s.ran.length()
   let got = match core.evaluate_view_topic(40L, topic) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::ImageNear(v))) => cst_parse(core_bus::view_text(core_bus::TypedView::ImageNear(v)).1)
     _ => panic("w184: missing session imageNear value")
   }
   let got_s = base_codec::json_stringify(got)
@@ -259,15 +263,15 @@ test "w184 4: imageNear by session without thread skips opened SQL" {
   w184in_must(got_s.contains("shot1.png") && got_s.contains("shot3.png"), "session neighbors missing: " + got_s)
   let from_ctrl = s.ran.length()
   let t_ctrl = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(CO_ST)), ("session", base_codec::json_str("parent-0"))] }
-  let ctrl = match core.answer_chat_topic(41L, t_ctrl, core.own_topic_host(), for_sub=false, page_read=false) {
-    Some(ev) => st_ev_json(ev)
+  let ctrl_tv = match core.answer_chat_topic(41L, t_ctrl, core.own_topic_host(), for_sub=false, page_read=false) {
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chat(tv))) => tv
     _ => panic("w184: session control chat missing")
   }
   w184in_must(co_ran(s, from_ctrl, "chat_opened_named") > 0, "control: session page_read=false must query chat_opened_named")
-  let drawn_ctrl = present::page_drawn(present::cj_arr(ctrl, "messages"), present::cj_arr(ctrl, "agents"), fn(_ : String) -> base_codec::Json { base_codec::json_null() })
-  let chat_ctrl = base_codec::json_obj([("messages", base_codec::json_arr(drawn_ctrl)), ("outbox", match base_codec::json_get(ctrl, "outbox") { Some(o) => o; None => base_codec::json_null() })])
-  let want = present::as_shaped("ImageNear", present::image_near(chat_ctrl, "/w/k1/shot2.png", Some("m:2.0/f")))
-  w184in_must(got_s == base_codec::json_stringify(want), "session imageNear mismatch vs full path: " + got_s + " vs " + base_codec::json_stringify(want))
+  let want = present::image_near_chat_typed(ctrl_tv, "/w/k1/shot2.png", Some("m:2.0/f"))
+  w184in_must(got_s == core_bus::view_text(core_bus::TypedView::ImageNear(want)).1, "session imageNear mismatch vs full path: " + got_s + " vs " + core_bus::view_text(core_bus::TypedView::ImageNear(want)).1)
+  let fixed_want = "{\"before\":{\"name\":\"shot1.png\",\"path\":\"/w/k1/shot1.png\",\"size\":10,\"owner\":\"parent-0\"},\"after\":{\"name\":\"shot3.png\",\"path\":\"/w/k1/shot3.png\",\"size\":10,\"owner\":\"parent-0\"},\"beforeAt\":\"m:1.0/f\",\"afterAt\":\"m:3.0/f\",\"index\":1,\"count\":3}"
+  w184in_must(got_s == fixed_want, "session imageNear mismatch vs fixed oracle: " + got_s + " vs " + fixed_want)
   core.stop()
   s.dispose()
 }

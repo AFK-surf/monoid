@@ -23,7 +23,7 @@ pub enum Command {
   StartJobRaw(String, String, String, String, Option[Int], Bool)
   ListSessionJobs(String)
   UpJobsIn(String)
-  CheckHandoffMoveReady(String, String, Int64)
+  CheckHandoffMoveReady(String, String, Int64, Option[ExpectedActiveJobs])
   PushLocalNotice(String, String)
   StopSessionJobs(String)
   StopAllJobs(String)
@@ -99,7 +99,9 @@ pub enum Request {
   Http(Command, host_http::Pending)
   PoolBrowserAccess(String,Int64,Bool,Channel[Result[PoolBrowserAccess,host_http::Reply]])
   ConnectInbound(host_connects::ConnectInboundEvent)
-  ConnectRouteSettled(String, String, String, String, String, Bool, Bool)
+  // A thread's turn is over: its route key, connect, channel and thread, the station that took what it was marked for ("": none), and
+  // whether its pin goes.
+  ConnectRouteSettled(String, String, String, String, String, Bool)
   // A fresh conversation's station chosen: its route key, connect, channel, thread, the station and its attempt, the
   // thread to be pinned and marked before the job hands it the message (connect_route_intents.pion).
   ConnectRouteChosen(String, String, String, String, String, Int)
@@ -108,7 +110,7 @@ pub enum Request {
   NativeChatHandoffPrepared(NativeChatHandoffOutcome)
   HandoffChatActivateDone(String, String, String, String, Int64, Int64, String, Bool, Option[HandoffWaiter], Int64)
   CancelHandoff(String)
-  CrossStationHandoffRecovered(ImmArray[(String, String)], ImmArray[(String, String)], ImmArray[(String, String)], Int)
+  CrossStationHandoffRecovered(ImmArray[(String, String)], ImmArray[(String, String)], ImmArray[(String, String)], ImmArray[(String, String, Bool)], Int)
   HandoffLocalRouteCas(String, String, String, String, String, Channel[Result[Unit, String]])
   HandoffPreparedVerified(String, String, Bool, Bool, String)
   HandoffActivateDone(String, Bool)
@@ -138,6 +140,7 @@ pub enum Request {
   // The overview changed: by itself (it waits out the rest, `OverviewsTold::asked`), or by what a person did.
   PublishOverview
   PersonChangedOverview
+  OrgArtifactsChanged(String)
   ProfilesConfigChanged
   CatalogRepriced(String)
   CatalogNewModels(String)
@@ -165,8 +168,7 @@ pub enum Request {
   Usage(String,String,String,String)
   // What a turn said as its result (runner.pion), the words forwarded if it and its nudges end without a state.
   Answer(String,String,String)
-  Notice(String,String,String)
-  // As `Notice`, one of the station's own words by its key (`station.notice.…`, none of its places filled): (key, turn, word).
+  // One of the station's own words in a turn's chat, by its key (`station.notice.…`, none of its places filled): (key, turn, word).
   CodedNotice(String,String,String)
   // One-time deduplicated notice that the upstream model is overloaded and retrying (FB-192): (key, turn).
   OverloadNotice(String,String)
@@ -176,6 +178,8 @@ pub enum Request {
   Compacted(String,String)
   // An ACP runtime's station MCP tool failed as unreachable (`parse_acp` `toolsLost`): (key, turn, why).
   ToolsLost(String,String,String)
+  // What a turn's program wrote on stderr before it ended by itself, "" for nothing (exit_words.pion): (key, turn, words).
+  ExitWords(String,String,String)
   // A word of the station's for a session's agent from another thread: an inbox notice.
   StationNotice(String,String)
   // The same of a workspace over its limit, which is measured again after a restart: not kept.
@@ -296,6 +300,8 @@ pub enum Request {
   HoldStopped(String,Channel[Bool])
   // Release only the arrived-stopped hold (never clears an active Hold/maintenance lease).
   ReleaseStopped(String)
+  // What other moves staged here of the threads of the chats that come with their files let go of (handoff_staged.pion).
+  StagedLetGo(Channel[Bool])
   // Chats handed away, shown here or back (\n-joined keys): their turns and devices told; those of them that were said
   // to be somewhere else until now: their devices told where they are (`chat_is_at`).
   Moved(String, String)

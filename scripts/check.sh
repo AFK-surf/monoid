@@ -603,7 +603,7 @@ case "$mode" in
   commit) sleeps_base="--base $against" ;;
   push|full) sleeps_base="--base ${range%%..*}" ;;
 esac
-sleeps_main='^(station/test|cloud/test|test|e2e)/|^pion/(.+/)?tests/|^client/shell/(src/tests|tests/.+)\.rs$|^libs/mesh-transport/tests/.+\.rs$|^station/native/rescue/tests/.+\.rs$|^scripts/(test-sleeps\.(ts|allow\.json)|side\.sh|lex\.ts)$'
+sleeps_main='^(station/test|cloud/test|test|e2e)/|^pion/(.+/)?tests?/|^client/(shell|iroh-wasm)/src/.+\.rs$|^client/shell/tests/.+\.rs$|^libs/mesh-transport/(src|tests)/.+\.rs$|^station/native/(mesh|rescue|screen|screen-linux)/src/.+\.rs$|^station/native/rescue/tests/.+\.rs$|^scripts/(test-sleeps\.(ts|allow\.json)|side\.sh|lex\.ts)$'
 parser_gates() {
   if [ "$delegate" = true ]; then return 0; fi
   # The tests wait on nothing real (AGENTS.md): what waits on the wall in them only falls (scripts/test-sleeps.ts).
@@ -1252,6 +1252,9 @@ if part ts; then
   if [ $tests_ran = 0 ] && touches '^(web/src/Sidebar\.css\.ts|cloud/src/page\.ts|website/(css/(00-base|10-page)\.css|stillfail/styles\.css)|test/web-cursor-hygiene\.test\.ts)$'; then
     step "hover-bg controls keep default cursor across web, cloud and website" node --test test/web-cursor-hygiene.test.ts
   fi
+  if touches '^(web/src/prefs\.ts|web/test/prefs\.test\.mjs)$'; then
+    step --inline "web prefs rollback and ordered patch queue test" node --test web/test/prefs.test.mjs
+  fi
   # core-alloc-gate's budgets file is one sorted line a budget, as pion/client-core/scripts/alloc-budget.mjs writes it,
   # and the script takes no argument it does not know (neither needs pionc).
   if touches '^pion/client-core/(test/core-alloc-budget\.(txt|mjs)|scripts/alloc-budget\.mjs|test/core-alloc-gate\.test\.mjs)$'; then
@@ -1260,6 +1263,11 @@ if part ts; then
   fi
   if [ $tests_ran = 0 ] && touches '^scripts/gen-pion-i18n\.mjs$|^test/gen-pion-i18n\.test\.ts$'; then
     step "pion catalogs' generator's own test" node --test test/gen-pion-i18n.test.ts
+  fi
+  if [ $tests_ran = 0 ] && touches '^(shared/(chat-view|ws-records)\.ts|test/chat-view\.test\.ts)$'; then
+    prep root deps .
+    root_tests_ran="${root_tests_ran:+$root_tests_ran }test/chat-view.test.ts"
+    step "chat view canonical schema and strict JSON tests" after root node --test test/chat-view.test.ts
   fi
   # A station's coded notices as clients show them (client/i18n/notice-codes.json): station keys every language says.
   if [ $tests_ran = 0 ] && touches '^client/i18n/|^test/notice-codes\.test\.ts$'; then

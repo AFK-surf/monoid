@@ -1,0 +1,2195 @@
+// Layer 2 v2.1 deterministic acceptance tests covering spec §5 (groups 1–10, sans real SQLite tests in
+// `host_vault/src/vault_priors_test.pion` and `host_sessions/src/connects_releases_test.pion`).
+// Every assertion uses `vt_must` (`panic`), never `debug_assert`.
+
+import "base_codec"
+import "effect"
+import "form"
+import "sql"
+import "store"
+import "vault"
+import "vault_core"
+
+/// Station wrapper modeling Layer 2 `vault_priors`, `?copy=1&priorOf`, `?copy=1&needPrior`, and `serves`.
+struct L2Station {
+  st : VtStation
+  core : ClientCore
+  priors : Map[String, Array[base_codec::Json]]
+  mut serves_priors : Bool
+  mut max_priors : Int
+  mut prior_missing_once : Bool
+  mut prior_of_calls : Int
+  mut need_prior_409s : Int
+  mut need_prior_calls : Int
+  need_prior_sigs : Array[String]
+  mut vault_pref_writes : Int
+  mut reject_item_writes : Bool
+  mut reject_item_reads : Bool
+  mut on_put_item : Option[(String, base_codec::Json) -> Unit]
+  mut on_put_vault_before_reply : Option[(String, base_codec::Json) -> Unit]
+  mut on_put_vault_hold : Option[(String, base_codec::Json, (effect::Exit[HttpReply]) -> Unit) -> Bool]
+}
+
+fn l2_station(st : VtStation, core : ClientCore, serves_priors : Bool = true) -> L2Station {
+  L2Station::{
+    st,
+    core,
+    priors: Map::new(),
+    serves_priors,
+    max_priors: 32,
+    prior_missing_once: false,
+    prior_of_calls: 0,
+    need_prior_409s: 0,
+    need_prior_calls: 0,
+    need_prior_sigs: [],
+    vault_pref_writes: 0,
+    reject_item_writes: false,
+    reject_item_reads: false,
+    on_put_item: None,
+    on_put_vault_before_reply: None,
+    on_put_vault_hold: None,
+  }
+}
+
+fn L2Station::has_prior_or_cur(self : L2Station, vid : String, sig : String) -> Bool {
+  match self.st.vaults.get(vid) {
+    Some(cur) if !vj_true(cur, "deleted") && vj_sig(cur) == sig => return true
+    _ => ()
+  }
+  match self.priors.get(vid) {
+    Some(xs) => {
+      for p in xs {
+        if vj_sig(p) == sig { return true }
+      }
+      false
+    }
+    None => false
+  }
+}
+
+fn L2Station::archive_prior(self : L2Station, vid : String, pv : base_codec::Json, cur_ep : Int64) -> String {
+  if !vault_record_usable_live(pv) { return "skip" }
+  let psig = vj_sig(pv)
+  if psig.length() == 0 { return "skip" }
+  let list = match self.priors.get(vid) { Some(xs) => xs; None => { let xs : Array[base_codec::Json] = []; self.priors.set(vid, xs); xs } }
+  for p in list {
+    if vj_sig(p) == psig { return "already" }
+  }
+  if list.length() >= self.max_priors {
+    let live_eps : Array[Int64] = []
+    for k in self.st.items.keys() {
+      if k.starts_with(vid + "/") {
+        match self.st.items.get(k) {
+          Some(it) if !vj_true(it, "deleted") => {
+            let e = vj_num(it, "epoch")
+            if !live_eps.contains(e) { live_eps.push(e) }
+          }
+          _ => ()
+        }
+      }
+    }
+    let mut evict_idx = -1
+    for i in 0..<list.length() {
+      let pe = vj_num(list[i], "epoch")
+      if pe <= cur_ep && !live_eps.contains(pe) {
+        evict_idx = i
+        break
+      }
+    }
+    if evict_idx < 0 { return "full" }
+    let next : Array[base_codec::Json] = []
+    for i in 0..<list.length() {
+      if i != evict_idx { next.push(list[i]) }
+    }
+    self.priors.set(vid, next)
+    next.push(pv)
+    return "saved"
+  }
+  list.push(pv)
+  "saved"
+}
+
+fn L2Station::active_signer(self : L2Station, v : base_codec::Json) -> Bool {
+  match self.core.vault_lock_of(LW_WS) {
+    Ok(l) => self.core.vault_active_lock_signer(l, v)
+    Err(_) => false
+  }
+}
+
+fn L2Station::transport(self : L2Station) -> StationTransport {
+  let under = self.st.transport()
+  StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      let path = match p.index_of("?") { i if i >= 0 => p.slice(0, i); _ => p }
+      if self.st.down {
+        (under.request_k)(m, p, h, b, k)
+        return
+      }
+      if m == "GET" && path == "/vault/boxes" && self.serves_priors {
+        self.st.seen.push(m + " " + p)
+        let fs : Array[(String, base_codec::Json)] = [
+          ("boxes", base_codec::json_arr(self.st.boxes)),
+          ("serves", base_codec::json_arr([base_codec::json_str("vault-reset"), base_codec::json_str("vault-priors")])),
+        ]
+        for x in self.st.boxes_more { fs.push(x) }
+        k(vt_reply(200, base_codec::json_obj(fs)))
+        return
+      }
+      if m == "GET" && path == "/vault/vaults" && !self.st.no_vaults {
+        self.st.seen.push(m + " " + p)
+        let vs : Array[base_codec::Json] = []
+        let ps : Array[base_codec::Json] = []
+        for vk in self.st.vaults.keys() {
+          match self.st.vaults.get(vk) {
+            Some(v) => {
+              vs.push(v)
+              if !vj_true(v, "deleted") && self.serves_priors {
+                match self.priors.get(vk) {
+                  Some(xs) => { for pr in xs { ps.push(pr) } }
+                  None => ()
+                }
+              }
+            }
+            None => ()
+          }
+        }
+        let fs : Array[(String, base_codec::Json)] = [("vaults", base_codec::json_arr(vs))]
+        if ps.length() > 0 { fs.push(("priors", base_codec::json_arr(ps))) }
+        k(vt_reply(200, base_codec::json_obj(fs)))
+        return
+      }
+      if m == "GET" && path == "/vault/items" && self.reject_item_reads {
+        self.st.seen.push(m + " " + p)
+        k(vrr_refuse(500, "vault_error", "read failed"))
+        return
+      }
+      if m == "PUT" && path == "/vault/vaults" {
+        let body = vrr_parse(b)
+        let vid = vj_text(body, "id")
+        let copy = vt_query(p, "copy") == Some("1")
+        let prior_of = vt_query(p, "priorOf")
+        match prior_of {
+          Some(po) if po.length() > 0 => {
+            self.prior_of_calls += 1
+            self.st.seen.push(m + " " + p)
+            self.st.bodies.push(bytes_to_str(b))
+            let prev = match self.st.vaults.get(vid) {
+              Some(v) if !vj_true(v, "deleted") => v
+              _ => { k(vrr_refuse(404, "vault_unknown", "unknown")); return }
+            }
+            if vj_sig(prev) != po {
+              k(vt_reply(409, base_codec::json_obj([("code", base_codec::json_str("vault_conflict")), ("vault", prev)])))
+              return
+            }
+            if !self.active_signer(body) {
+              k(vt_reply(200, base_codec::json_obj([("vault", prev)])))
+              return
+            }
+            match self.archive_prior(vid, body, vj_num(prev, "epoch")) {
+              "saved" | "already" => k(vt_reply(200, base_codec::json_obj([("vault", prev), ("priorSaved", base_codec::json_bool(true))])))
+              "full" => k(vt_reply(200, base_codec::json_obj([("vault", prev), ("priorSaved", base_codec::json_bool(false)), ("priorFull", base_codec::json_bool(true))])))
+              _ => k(vt_reply(200, base_codec::json_obj([("vault", prev)])))
+            }
+            return
+          }
+          _ => ()
+        }
+        let had_opt = self.st.vaults.get(vid)
+        match had_opt {
+          Some(had) => {
+            if copy && vj_num(body, "seq") <= vj_num(had, "seq") && (vj_num(body, "seq") < vj_num(had, "seq") || !vault_supersedes(body, had)) {
+              self.st.seen.push(m + " " + p)
+              if self.serves_priors && vault_diff_key_or_epoch(body, had) && self.active_signer(body) {
+                match self.archive_prior(vid, body, vj_num(had, "epoch")) {
+                  "saved" | "already" => { k(vt_reply(200, base_codec::json_obj([("vault", had), ("priorSaved", base_codec::json_bool(true))]))); return }
+                  _ => ()
+                }
+              }
+              k(vt_reply(200, base_codec::json_obj([("vault", had)])))
+              return
+            }
+            let will_write = if copy { vj_num(body, "seq") >= vj_num(had, "seq") && vault_supersedes(body, had) } else { vj_num(body, "seq") == vj_num(had, "seq") + 1L }
+            if will_write {
+              if vj_true(body, "deleted") {
+                self.priors.remove(vid)
+              } else if self.serves_priors && vault_diff_key_or_epoch(had, body) {
+                let _ = self.archive_prior(vid, had, vj_num(body, "epoch"))
+                // Remove new current sig from priors if present.
+                match self.priors.get(vid) {
+                  Some(xs) => {
+                    let keep : Array[base_codec::Json] = []
+                    for pr in xs { if vj_sig(pr) != vj_sig(body) { keep.push(pr) } }
+                    self.priors.set(vid, keep)
+                  }
+                  None => ()
+                }
+              }
+            }
+          }
+          None => ()
+        }
+        match self.on_put_vault_hold {
+          Some(hold) =>
+          if !copy && hold(vid, body, k) {
+            self.st.seen.push(m + " " + p)
+            return
+          }
+          None => ()
+        }
+        match self.on_put_vault_before_reply {
+          Some(hook) => hook(vid, body)
+          None => ()
+        }
+      }
+      if m == "PUT" && path == "/vault/items" {
+        if self.reject_item_writes {
+          self.st.seen.push(m + " " + p)
+          k(vrr_refuse(500, "vault_error", "injected failure"))
+          return
+        }
+        let body = vrr_parse(b)
+        let vid = vj_text(body, "vault")
+        let iid = vj_text(body, "id")
+        match self.on_put_item {
+          Some(hook) => hook(vid, body)
+          None => ()
+        }
+        match vt_query(p, "prevSig") {
+          Some("none") =>
+          match self.st.items.get(vid + "/" + iid) {
+            Some(had_it) => {
+              self.st.seen.push(m + " " + p)
+              k(vt_reply(409, base_codec::json_obj([("error", base_codec::json_str("prevSig mismatch")), ("code", base_codec::json_str("vault_conflict")), ("item", had_it)])))
+              return
+            }
+            None => ()
+          }
+          Some(ps) if ps.length() > 0 =>
+          match self.st.items.get(vid + "/" + iid) {
+            Some(had_it) if vj_sig(had_it) == ps => ()
+            Some(had_it) => {
+              self.st.seen.push(m + " " + p)
+              k(vt_reply(409, base_codec::json_obj([("error", base_codec::json_str("prevSig mismatch")), ("code", base_codec::json_str("vault_conflict")), ("item", had_it)])))
+              return
+            }
+            None => {
+              self.st.seen.push(m + " " + p)
+              k(vrr_refuse(409, "vault_conflict", "prevSig mismatch"))
+              return
+            }
+          }
+          _ => ()
+        }
+        match vt_query(p, "needPrior") {
+          Some(np) if np.length() > 0 => {
+            self.need_prior_calls += 1
+            self.need_prior_sigs.push(np)
+            let sigs : Array[String] = []
+            for part in np.split(",") {
+              if part.length() == 0 || part.length() > 256 || part.contains(" ") {
+                self.st.seen.push(m + " " + p)
+                k(vrr_refuse(400, "vault_invalid", "bad needPrior"))
+                return
+              }
+              sigs.push(part)
+            }
+            if sigs.length() == 0 || sigs.length() > 16 {
+              self.st.seen.push(m + " " + p)
+              k(vrr_refuse(400, "vault_invalid", "bad needPrior count"))
+              return
+            }
+            if self.prior_missing_once {
+              self.prior_missing_once = false
+              self.priors.remove(vid)
+            }
+            let mut missing = false
+            for sg in sigs {
+              if !self.has_prior_or_cur(vid, sg) {
+                missing = true
+                break
+              }
+            }
+            if missing {
+              self.need_prior_409s += 1
+              self.st.seen.push(m + " " + p)
+              k(vrr_refuse(409, "vault_prior_missing", "missing required prior"))
+              return
+            }
+          }
+          _ => ()
+        }
+      }
+      (under.request_k)(m, p, h, b, k)
+    },
+    stream_k: under.stream_k,
+  }
+}
+
+fn l2_attach(core : ClientCore, addr : String, st : L2Station) -> Unit {
+  core.attach_station_transport(addr, st.transport(), workspace=LW_WS)
+  core.note_station_link(addr, ConnectionState::Connected)
+}
+
+fn l2_vault(vid : String, signer : Bytes, owner : String, vscope : String, seq : Int64, epoch : Int64, members : Array[String], key : Bytes, certs : Array[base_codec::Json], name : String = "V", at : Int64 = 500L, rec_pub : Option[String] = None) -> base_codec::Json {
+  let ctx = vault_core::key_context(LW_WS, vid, epoch)
+  let ms : Array[form::Json] = []
+  for m in members { ms.push(lw_s(m)) }
+  let ks = vrr_seal_entries(certs, key, LW_WS, vid, epoch, 220 + seq.to_int() * 5 + epoch.to_int())
+  let fs : Array[(String, form::Json)] = [
+    ("v", form::Json::Num(1.0)),
+    ("ws", lw_s(LW_WS)),
+    ("id", lw_s(vid)),
+    ("seq", form::Json::Num(seq.to_double())),
+    ("owner", lw_s(owner)),
+    ("name", lw_s(name)),
+    ("members", form::Json::Arr(ms)),
+    ("epoch", form::Json::Num(epoch.to_double())),
+    ("keys", form::Json::Arr(ks)),
+    ("at", form::Json::Num(at.to_double())),
+  ]
+  if vscope != "" { fs.push(("scope", lw_s(vscope))) }
+  match rec_pub {
+    Some(rp) => {
+      let rs = match vault_core::seal_with(rp, key, ctx, lw_seed(290 + epoch.to_int())) { Ok(s) => s; Err(e) => panic(e) }
+      fs.push(("recovery", lw_s(rs)))
+      fs.push(("recoveryPub", lw_s(rp)))
+      fs.push(("recoveryEpoch", form::Json::Num(epoch.to_double())))
+    }
+    None => ()
+  }
+  match vault_core::sign_record(signer, vault_core::tag_vault, form::Json::Obj(fs)) {
+    Ok(s) => form_to_codec(s)
+    Err(e) => panic("l2_vault: " + e)
+  }
+}
+
+fn l2_promote_bob(core : ClientCore, keys : LwKeys) -> Unit {
+  let g = lw_genesis(keys, LW_WS)
+  let e1 = lw_entry(keys.a1_sign, LW_WS, 1, Some(lw_hash(g)), 1.0, "member", form::Json::Obj([
+    ("sub", lw_s("u-bob")),
+    ("email", lw_s("bob@example.com")),
+    ("role", lw_s("admin")),
+  ]))
+  match core.apply_lock_chain([g, e1], lw_hash(g)) {
+    Ok(_) => ()
+    Err(e) => panic("l2_promote_bob: " + e)
+  }
+}
+
+fn l2_add_bob_and_x(core : ClientCore, keys : LwKeys) -> Unit {
+  let g = lw_genesis(keys, LW_WS)
+  let e1 = lw_entry(keys.a1_sign, LW_WS, 1, Some(lw_hash(g)), 1.0, "member", form::Json::Obj([
+    ("sub", lw_s("u-bob")),
+    ("email", lw_s("bob@example.com")),
+    ("role", lw_s("admin")),
+  ]))
+  let e2 = lw_entry(keys.a1_sign, LW_WS, 2, Some(lw_hash(e1)), 2.0, "member", form::Json::Obj([
+    ("sub", lw_s("u-x")),
+    ("email", lw_s("x@example.com")),
+    ("role", lw_s("member")),
+  ]))
+  match core.apply_lock_chain([g, e1, e2], lw_hash(g)) {
+    Ok(_) => ()
+    Err(e) => panic("l2_add_bob_and_x: " + e)
+  }
+}
+
+fn l2_add_z(core : ClientCore, keys : LwKeys, prev_hash : String, seq : Int) -> String {
+  let e = lw_entry(keys.a1_sign, LW_WS, seq, Some(prev_hash), (seq + 1).to_double(), "member", form::Json::Obj([
+    ("sub", lw_s("u-z")),
+    ("email", lw_s("z@example.com")),
+    ("role", lw_s("member")),
+  ]))
+  let cur_chain = match core.held_lock_of(LW_WS) { Some((_, _, es, _)) => es; None => panic("no chain") }
+  let next = cur_chain.copy()
+  next.push(e)
+  match core.apply_lock_chain(next, lw_hash(next[0])) {
+    Ok(_) => lw_hash(e)
+    Err(err) => panic("l2_add_z: " + err)
+  }
+}
+
+fn l2_setup_workspace(rt : effect::Runtime, name : String, keys : LwKeys) -> (ClientCore, L2Station, L2Station, VtHost) {
+  let s1_raw = VtStation::new()
+  let s2_raw = VtStation::new()
+  let host = VtHost::new()
+  let core = vt_core(rt, name, s1_raw, host)
+  let s1 = l2_station(s1_raw, core, true)
+  let s2 = l2_station(s2_raw, core, true)
+  wvt_roster(core, [LW_ST, LW_ST2])
+  l2_attach(core, LW_WS + "/" + LW_ST, s1)
+  l2_attach(core, LW_WS + "/" + LW_ST2, s2)
+  (core, s1, s2, host)
+}
+
+test "vault_priors 1: bidirectional concurrent same-epoch rekey opens I_A losslessly and carries in one unlock" {
+  let rt = effect::Runtime::new()
+  let keys = lw_keys()
+  let (core, s1, s2, host) = l2_setup_workspace(rt, "l2-bidir", keys)
+  l2_promote_bob(core, keys)
+  let vid = "v_01J00000000000000000000BD1"
+  let iid = "i_01J00000000000000000000BD1"
+  let c_alice = vt_cert(keys, 100)
+  let c_bob = vs_cert(keys.b_sign, vs_bob_device(), 61, 101)
+  s1.st.boxes.push(c_bob)
+  s2.st.boxes.push(c_bob)
+  let k0 = lw_seed(11)
+  let k_a = lw_seed(12)
+  let k_b = lw_seed(13)
+  let v0 = l2_vault(vid, keys.a1_sign, "u-alice", "workspace", 0L, 0L, ["u-alice", "u-bob"], k0, [c_alice, c_bob], name="Team", at=100L)
+  let v_a = l2_vault(vid, keys.a1_sign, "u-alice", "workspace", 1L, 1L, ["u-alice", "u-bob"], k_a, [c_alice, c_bob], name="BranchA", at=110L)
+  let v_b = vrr_competing_vault(l2_vault(vid, keys.b_sign, "u-bob", "workspace", 1L, 1L, ["u-alice", "u-bob"], k_b, [c_alice, c_bob], name="BranchB", at=111L), keys.b_sign, LW_WS, k_b, [c_alice, c_bob])
+  let i_a = vrr_signed_item(keys.a1_sign, LW_WS, vid, iid, 0L, 1L, k_a, "bidir-secret-from-a")
+  // S1 holds winner v_b + archived loser v_a + i_a; S2 holds winner v_b + archived loser v_a (via priorOf).
+  s1.st.vaults.set(vid, v_a)
+  s1.st.items.set(vid + "/" + iid, i_a)
+  let _ = s1.archive_prior(vid, v_a, 1L)
+  s1.st.vaults.set(vid, v_b)
+  s2.st.vaults.set(vid, v_b)
+  let _ = vt_topic(core, 1, "vaults", "")
+  let _ = rt.run_ready()
+  // Spread must replicate missing prior v_a to S2 via `?copy=1&priorOf=<v_b.sig>`
+  // and guard same-epoch I_A copy with `&needPrior=<v_a.sig>`.
+  vt_must(s2.has_prior_or_cur(vid, vj_sig(v_a)), "S2 received missing prior v_a via priorOf")
+  vt_must(s2.prior_of_calls >= 1, "spread sent explicit priorOf")
+  vt_must(s2.need_prior_sigs.contains(vj_sig(v_a)), "same-epoch I_A spread must carry needPrior=<v_a.sig>")
+  // Lock cached keys so vault.open must unseal K_cur and prior v_a locally in a single prompt and carry I_A once.
+  let _ = vt_call(core, 2, "vault.lock", "{" + vt_ws() + "}")
+  let asked0 = host.asked.length()
+  let opened = vt_ok(vt_call(core, 3, "vault.open", "{" + vt_ws() + ",\"vault\":\"" + vid + "\",\"item\":\"" + iid + "\"}"))
+  vt_must(base_codec::json_stringify(opened).contains("bidir-secret-from-a"), "opened I_A losslessly: " + base_codec::json_stringify(opened))
+  vt_must(host.asked.length() == asked0 + 1, "single box_key prompt opened and carried I_A: " + host.asked.join(" | "))
+  let carried = match s1.st.items.get(vid + "/" + iid) { Some(x) => x; None => panic("missing item") }
+  vt_must(vj_num(carried, "version") == 1L && vault_core::decrypt(k_b, vj_text(carried, "ct"), vault_core::item_context(LW_WS, vid, iid, 1L, 1L)).is_ok(), "I_A carried onto winning key K_B")
+  vault_core::zero_bytes(k0); vault_core::zero_bytes(k_a); vault_core::zero_bytes(k_b)
+}
+
+test "vault_priors 2: TOCTOU needPrior 409 triggers prior resend then item copy succeeds" {
+  let rt = effect::Runtime::new()
+  let keys = lw_keys()
+  let (core, s1, s2, _host) = l2_setup_workspace(rt, "l2-toctou", keys)
+  let vid = "v_01J00000000000000000000TC1"
+  let iid = "i_01J00000000000000000000TC1"
+  let c_alice = vt_cert(keys, 100)
+  let k0 = lw_seed(21)
+  let k1 = lw_seed(22)
+  let v0 = l2_vault(vid, keys.a1_sign, "u-alice", "workspace", 0L, 0L, ["u-alice"], k0, [c_alice], name="T", at=100L)
+  let v1 = l2_vault(vid, keys.a1_sign, "u-alice", "workspace", 1L, 1L, ["u-alice"], k1, [c_alice], name="T", at=110L)
+  let i0 = vrr_signed_item(keys.a1_sign, LW_WS, vid, iid, 0L, 0L, k0, "toctou-secret")
+  s1.st.vaults.set(vid, v1)
+  let _ = s1.archive_prior(vid, v0, 1L)
+  s1.st.items.set(vid + "/" + iid, i0)
+  s2.st.vaults.set(vid, v1)
+  s2.prior_missing_once = true
+  let _ = vt_topic(core, 1, "vaults", "")
+  let _ = rt.run_ready()
+  vt_must(s2.need_prior_calls >= 1 && s2.need_prior_409s == 1, "expected 1 TOCTOU 409 vault_prior_missing, got calls=" + s2.need_prior_calls.to_string() + " 409s=" + s2.need_prior_409s.to_string())
+  vt_must(s2.has_prior_or_cur(vid, vj_sig(v0)), "S2 holds resent prior v0")
+  vt_must(s2.st.items.get(vid + "/" + iid).is_some(), "item copied to S2 after resending v0")
+  vault_core::zero_bytes(k0); vault_core::zero_bytes(k1)
+}
+
+test "vault_priors 3: remove J resume uses vaultCarryAllowed while post-removal J-signed item is never laundered" {
+  let rt = effect::Runtime::new()
+  let keys = lw_keys()
+  let (core, s1, s2, _host) = l2_setup_workspace(rt, "l2-signer-guard", keys)
+  let g = lw_genesis(keys, LW_WS)
+  let e_st2 = lw_entry(keys.a1_sign, LW_WS, 1, Some(lw_hash(g)), 1.0, "station", form::Json::Obj([("key", lw_s(LW_ST2)), ("name", lw_s("Two"))]))
+  let e_bob = lw_entry(keys.a1_sign, LW_WS, 2, Some(lw_hash(e_st2)), 2.0, "member", form::Json::Obj([
+    ("sub", lw_s("u-bob")),
+    ("email", lw_s("bob@example.com")),
+    ("role", lw_s("admin")),
+  ]))
+  vt_must(core.apply_lock_chain([g, e_st2, e_bob], lw_hash(g)).is_ok(), "add bob and both stations")
+  let vid = "v_01J00000000000000000000SG1"
+  let iid_pre = "i_01J00000000000000000000SG1"
+  let iid_post = "i_01J00000000000000000000SG2"
+  let c_alice = vt_cert(keys, 100)
+  let c_bob = vs_cert(keys.b_sign, vs_bob_device(), 61, 101)
+  s1.st.boxes.push(c_bob)
+  s2.st.boxes.push(c_bob)
+  let k0 = lw_seed(31)
+  let k1 = lw_seed(32)
+  let v0 = l2_vault(vid, keys.a1_sign, "u-alice", "workspace", 0L, 0L, ["u-alice", "u-bob"], k0, [c_alice, c_bob], name="SG", at=100L)
+  let i_pre = vrr_signed_item(keys.b_sign, LW_WS, vid, iid_pre, 0L, 0L, k0, "pre-removal-bob-item")
+  s1.st.vaults.set(vid, v0)
+  s1.st.items.set(vid + "/" + iid_pre, i_pre)
+  s2.st.vaults.set(vid, v0)
+  s2.st.items.set(vid + "/" + iid_pre, i_pre)
+  let _ = vt_topic(core, 1, "vaults", "")
+  let _ = rt.run_ready()
+  // Remove bob from lock -> local snapshot captures `i_pre` in `vaultCarryAllowed`.
+  let rm = lw_entry(keys.a1_sign, LW_WS, 3, Some(lw_hash(e_bob)), 3.0, "member.remove", form::Json::Obj([("sub", lw_s("u-bob"))]))
+  vt_must(core.apply_lock_chain([g, e_st2, e_bob, rm], lw_hash(g)).is_ok(), "remove bob")
+  core.vault_snapshot_carry_allowed(LW_WS)
+  vt_must(core.vault_carry_allowed_has(LW_WS, vid, iid_pre, vj_sig(i_pre)), "i_pre snapshotted in vaultCarryAllowed")
+  // Rotate to v1 without bob; S1 lost, S2 holds v1 + prior v0 + i_pre + late post-removal forged-timing i_post.
+  let v1 = l2_vault(vid, keys.a1_sign, "u-alice", "workspace", 1L, 1L, ["u-alice"], k1, [c_alice], name="SG", at=110L)
+  let i_post = vrr_signed_item(keys.b_sign, LW_WS, vid, iid_post, 0L, 0L, k0, "post-removal-bob-item")
+  s1.st.down = true
+  s2.st.vaults.set(vid, v1)
+  let _ = s2.archive_prior(vid, v0, 1L)
+  s2.st.items.set(vid + "/" + iid_post, i_post)
+  // Read S2 so client learns v1 + prior v0 + i_post while keeping local i_pre.
+  core.vault_read_station_k(LW_WS + "/" + LW_ST2, true, fn() -> Unit { () })
+  let _ = rt.run_ready()
+  let pre_open = vt_ok(vt_call(core, 3, "vault.open", "{" + vt_ws() + ",\"vault\":\"" + vid + "\",\"item\":\"" + iid_pre + "\"}"))
+  let _ = rt.run_ready()
+  vt_must(base_codec::json_stringify(pre_open).contains("pre-removal-bob-item"), "opened i_pre: " + base_codec::json_stringify(pre_open))
+  let pre_after = match s2.st.items.get(vid + "/" + iid_pre) { Some(x) => x; None => panic("missing i_pre") }
+  vt_must(vj_num(pre_after, "epoch") == 1L && vj_num(pre_after, "version") == 1L, "snapshotted i_pre resumes onto K1: " + base_codec::json_stringify(pre_after))
+  // Opening i_post (signed by removed bob, NOT in vaultCarryAllowed) returns plaintext read-only, never launders it.
+  let post_open = vt_ok(vt_call(core, 4, "vault.open", "{" + vt_ws() + ",\"vault\":\"" + vid + "\",\"item\":\"" + iid_post + "\"}"))
+  vt_must(base_codec::json_stringify(post_open).contains("post-removal-bob-item"), "read-only open still reads i_post")
+  let post_after = match s2.st.items.get(vid + "/" + iid_post) { Some(x) => x; None => panic("missing i_post") }
+  vt_must(vj_num(post_after, "epoch") == 0L && vj_num(post_after, "version") == 0L, "i_post must NOT be laundered onto K1: " + base_codec::json_stringify(post_after))
+  vault_core::zero_bytes(k0); vault_core::zero_bytes(k1)
+}
+
+test "vault_priors 4: member removal guard blocks carry back to X but never blocks newly added member Z" {
+  let rt = effect::Runtime::new()
+  let keys = lw_keys()
+  let (core, s1, s2, _host) = l2_setup_workspace(rt, "l2-member-guard", keys)
+  l2_add_bob_and_x(core, keys)
+  let vid = "v_01J00000000000000000000MG1"
+  let iid_a = "i_01J00000000000000000000MG1"
+  let iid_z = "i_01J00000000000000000000MG2"
+  let c_alice = vt_cert(keys, 100)
+  let c_bob = vs_cert(keys.b_sign, vs_bob_device(), 61, 101)
+  let k0 = lw_seed(41); let k_a = lw_seed(42); let k_b = lw_seed(43); let k_z = lw_seed(44)
+  // (a) A removes X on S1 and writes I_A; B rekeys keeping X on S2 and wins -> member guard MUST block carry!
+  let v0 = l2_vault(vid, keys.a1_sign, "u-alice", "workspace", 0L, 0L, ["u-alice", "u-bob", "u-x"], k0, [c_alice, c_bob], at=100L)
+  let v_a = l2_vault(vid, keys.a1_sign, "u-alice", "workspace", 1L, 1L, ["u-alice", "u-bob"], k_a, [c_alice, c_bob], name="NoX", at=110L)
+  let v_b = vrr_competing_vault(l2_vault(vid, keys.b_sign, "u-bob", "workspace", 1L, 1L, ["u-alice", "u-bob", "u-x"], k_b, [c_alice, c_bob], name="KeepX", at=111L), keys.b_sign, LW_WS, k_b, [c_alice, c_bob])
+  let i_a = vrr_signed_item(keys.a1_sign, LW_WS, vid, iid_a, 0L, 1L, k_a, "no-x-secret")
+  s1.st.vaults.set(vid, v_b); let _ = s1.archive_prior(vid, v0, 1L); let _ = s1.archive_prior(vid, v_a, 1L); s1.st.items.set(vid + "/" + iid_a, i_a)
+  s2.st.vaults.set(vid, v_b)
+  let _ = vt_topic(core, 1, "vaults", ""); let _ = rt.run_ready()
+  let h_a = match core.vault_held(LW_WS) { Ok(x) => VaultHeldEdit::of(x); Err(e) => panic(e.message) }
+  vt_must(!core.vault_member_guard_allows(LW_WS, h_a, v_a, v_b), "member guard must block carry when X was removed in v_a and present in v_b")
+  let ro = vt_ok(vt_call(core, 2, "vault.open", "{" + vt_ws() + ",\"vault\":\"" + vid + "\",\"item\":\"" + iid_a + "\"}"))
+  vt_must(base_codec::json_stringify(ro).contains("no-x-secret"), "alice can still read-only open I_A")
+  let still = match s1.st.items.get(vid + "/" + iid_a) { Some(x) => x; None => panic("missing") }
+  vt_must(vj_num(still, "version") == 0L, "I_A must NOT be carried onto K_B while X is still in v_b")
+  // (b) Remove X interrupted, then Z added -> member guard MUST allow carry onto [alice, bob, z]!
+  let prev_h = match core.held_lock_of(LW_WS) { Some((_, _, es, _)) => lw_hash(es[es.length() - 1]); None => panic("chain") }
+  let _ = l2_add_z(core, keys, prev_h, 3)
+  let v_z = l2_vault(vid, keys.a1_sign, "u-alice", "workspace", 2L, 2L, ["u-alice", "u-bob", "u-z"], k_z, [c_alice, c_bob], name="WithZ", at=120L)
+  let i_z = vrr_signed_item(keys.a1_sign, LW_WS, vid, iid_z, 0L, 1L, k_a, "carry-to-z-secret")
+  let _ = core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.set_in("vaults", vid, Some(v_z))
+    vault_put_prior(LW_WS, h, v_a, 2L)
+  })
+  let h_z = match core.vault_held(LW_WS) { Ok(x) => VaultHeldEdit::of(x); Err(e) => panic(e.message) }
+  vt_must(core.vault_member_guard_allows(LW_WS, h_z, v_a, v_z), "member guard must NOT block newly added member Z when p.epoch < v_cur.epoch")
+  // Actually stage v_z + prior v_a + i_z on S1, open i_z, and assert it carries onto k_z.
+  s1.st.vaults.set(vid, v_z)
+  let _ = s1.archive_prior(vid, v_a, 2L)
+  s1.st.items.set(vid + "/" + iid_z, i_z)
+  s2.st.vaults.set(vid, v_z)
+  let _ = vt_topic(core, 3, "vaults", ""); let _ = rt.run_ready()
+  let z_open = vt_ok(vt_call(core, 4, "vault.open", "{" + vt_ws() + ",\"vault\":\"" + vid + "\",\"item\":\"" + iid_z + "\"}"))
+  vt_must(base_codec::json_stringify(z_open).contains("carry-to-z-secret"), "opened i_z: " + base_codec::json_stringify(z_open))
+  let z_carried = match s1.st.items.get(vid + "/" + iid_z) { Some(x) => x; None => panic("missing carried i_z") }
+  vt_must(vj_num(z_carried, "version") == 1L && vj_num(z_carried, "epoch") == 2L &&
+    vault_core::decrypt(k_z, vj_text(z_carried, "ct"), vault_core::item_context(LW_WS, vid, iid_z, 1L, 2L)).is_ok(),
+    "i_z must be carried onto k_z for newly added member Z: " + base_codec::json_stringify(z_carried))
+  vault_core::zero_bytes(k0); vault_core::zero_bytes(k_a); vault_core::zero_bytes(k_b); vault_core::zero_bytes(k_z)
+}
+
+test "vault_priors 5: 24-word ordinary recovery and reanchor multi-candidate clear stale unrecoverableReanchor" {
+  // Part A: Ordinary 24-word recovery migrates same-epoch I_A and earlier I_0 from priors without hasResumableReanchor.
+  let rt = effect::Runtime::new()
+  let w = w2_core(rt, "l2-recover-priors")
+  let (words, rpub, _, _) = w2_words(511)
+  let keys = lw_keys()
+  let c_alice = vt_cert(keys, 100)
+  let k0 = lw_seed(51); let k_a = lw_seed(52); let k_b = lw_seed(53)
+  let v0 = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 0L, 0L, ["u-alice"], k0, [c_alice], name="Rec", at=100L, rec_pub=Some(rpub))
+  let v_a = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 1L, 1L, ["u-alice"], k_a, [c_alice], name="RecA", at=110L, rec_pub=Some(rpub))
+  let v_b = vrr_competing_vault(l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 1L, 1L, ["u-alice"], k_b, [c_alice], name="RecB", at=111L, rec_pub=Some(rpub)), keys.a1_sign, LW_WS, k_b, [c_alice])
+  let iid_0 = "i_01J00000000000000000000R01"
+  let iid_a = "i_01J00000000000000000000RA1"
+  let i0 = vrr_signed_item(keys.a1_sign, LW_WS, W2_VAULT, iid_0, 0L, 0L, k0, "rec-e0")
+  let ia = vrr_signed_item(keys.a1_sign, LW_WS, W2_VAULT, iid_a, 0L, 1L, k_a, "rec-ea")
+  w.st.boxes.push(c_alice)
+  w.st.vaults.set(W2_VAULT, v_b)
+  w.st.items.set(W2_VAULT + "/" + iid_0, i0)
+  w.st.items.set(W2_VAULT + "/" + iid_a, ia)
+  let _ = w.core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.set_in("vaults", W2_VAULT, Some(v_b))
+    vault_put_prior(LW_WS, h, v0, 1L)
+    vault_put_prior(LW_WS, h, v_a, 1L)
+  })
+  let _ = rt.run_ready()
+  let rec = vt_ok(vt_call(w.core, 1, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words + "\"}"))
+  vt_must(vj_num(rec, "recovered") == 1L, "ordinary recover succeeded: " + base_codec::json_stringify(rec))
+  let it0_after = match w.st.items.get(W2_VAULT + "/" + iid_0) { Some(x) => x; None => panic("missing i0") }
+  let ita_after = match w.st.items.get(W2_VAULT + "/" + iid_a) { Some(x) => x; None => panic("missing ia") }
+  vt_must(vj_num(it0_after, "epoch") == 1L && vault_core::decrypt(k_b, vj_text(it0_after, "ct"), vault_core::item_context(LW_WS, W2_VAULT, iid_0, 1L, 1L)).is_ok(), "i0 migrated to k_b via 24 words")
+  vt_must(vj_num(ita_after, "version") == 1L && vault_core::decrypt(k_b, vj_text(ita_after, "ct"), vault_core::item_context(LW_WS, W2_VAULT, iid_a, 1L, 1L)).is_ok(), "ia migrated to k_b via 24 words")
+  // Part B: Arriving new prior clears stale `unrecoverableReanchor` marker for that epoch.
+  let stale_id = "i_01J00000000000000000000ST1"
+  let i_stale = vrr_signed_item(keys.a1_sign, LW_WS, W2_VAULT, stale_id, 0L, 0L, k0, "stale-e0")
+  let v0_new = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 0L, 0L, ["u-alice"], k0, [c_alice], name="RecNew", at=105L, rec_pub=Some(rpub))
+  let _ = w.core.vault_change_items(LW_WS, W2_VAULT, fn(all : Array[(String, base_codec::Json)]) -> Bool { base_codec::json_obj_set(all, stale_id, i_stale); true })
+  let _ = w.core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.set_in("unrecoverableReanchor", W2_VAULT, Some(base_codec::json_obj([(stale_id, base_codec::json_int(0))])))
+  })
+  let _ = w.core.vault_settle_before_with(LW_WS, W2_VAULT, [(stale_id, i_stale)], incoming_priors=[v0_new])
+  let h_after = match w.core.vault_held(LW_WS) { Ok(x) => VaultHeldEdit::of(x); Err(e) => panic(e.message) }
+  vt_must(h_after.get_in("unrecoverableReanchor", W2_VAULT).is_none() || (match h_after.get_in("unrecoverableReanchor", W2_VAULT) { Some(m) => base_codec::json_get(m, stale_id).is_none(); None => true }), "new prior cleared stale unrecoverableReanchor marker")
+  vault_core::zero_bytes(k0); vault_core::zero_bytes(k_a); vault_core::zero_bytes(k_b)
+}
+
+test "vault_priors 6: high-seq low-epoch, same-epoch removal deadlock, removed signer rejected, old station gated" {
+  let rt = effect::Runtime::new()
+  let keys = lw_keys()
+  let (core, s1, s2, _host) = l2_setup_workspace(rt, "l2-converge", keys)
+  let vid = "v_01J00000000000000000000CV1"
+  let iid_a = "i_01J00000000000000000000CV1"
+  let iid_0 = "i_01J00000000000000000000CV2"
+  let c_alice = vt_cert(keys, 100)
+  let k0 = lw_seed(61); let k_a = lw_seed(62)
+  let v_a = l2_vault(vid, keys.a1_sign, "u-alice", "workspace", 1L, 1L, ["u-alice"], k_a, [c_alice], name="A", at=110L)
+  let v_b2 = l2_vault(vid, keys.a1_sign, "u-alice", "workspace", 2L, 0L, ["u-alice"], k0, [c_alice], name="B2", at=120L)
+  let i_a = vrr_signed_item(keys.a1_sign, LW_WS, vid, iid_a, 0L, 1L, k_a, "high-epoch-a")
+  let i_0 = vrr_signed_item(keys.a1_sign, LW_WS, vid, iid_0, 0L, 0L, k0, "low-epoch-0")
+  // S1 lacks `vault-priors` -> must not converge yet.
+  s1.serves_priors = false
+  s1.st.vaults.set(vid, v_b2)
+  let _ = s1.archive_prior(vid, v_a, 0L)
+  s2.st.vaults.set(vid, v_b2)
+  let _ = s2.archive_prior(vid, v_a, 0L)
+  let _ = vt_topic(core, 1, "vaults", ""); let _ = rt.run_ready()
+  let _ = core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit { vault_put_prior(LW_WS, h, v_a, 0L) })
+  // Verify VaultFits::item retains high-epoch I_A via priors instead of evicting it with I_0.
+  let h_fit = match core.vault_held(LW_WS) { Ok(x) => VaultHeldEdit::of(x); Err(e) => panic(e.message) }
+  let fit = core.vault_fits(LW_WS)
+  vt_must(fit.item(h_fit, i_a) && fit.item(h_fit, i_0), "VaultFits::item accepts both high-epoch prior item I_A and current I_0")
+  core.vault_converge_epochs_soon(LW_WS); let _ = rt.run_ready()
+  vt_must(vj_num(vk_station_vault(s2.st, vid), "epoch") == 0L, "no convergence while S1 lacks vault-priors")
+  // Genuinely add device J to the lock, then remove it, and test a prior signed by J at epoch = cur + 1 (1L <= 1024).
+  let j_sign = lw_seed(68); let j_dev = lw_pub_hex(lw_seed(69))
+  let g_cv = lw_genesis(keys, LW_WS)
+  let e_st2_cv = lw_entry(keys.a1_sign, LW_WS, 1, Some(lw_hash(g_cv)), 1.0, "station", form::Json::Obj([("key", lw_s(LW_ST2)), ("name", lw_s("Two"))]))
+  let e_j_add = lw_entry(keys.a1_sign, LW_WS, 2, Some(lw_hash(e_st2_cv)), 2.0, "device", form::Json::Obj([("id", lw_s(j_dev)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("J")), ("sign_key", lw_s(ed25519_key_id(j_sign)))]))
+  let e_j_rm = lw_entry(keys.a1_sign, LW_WS, 3, Some(lw_hash(e_j_add)), 3.0, "device.remove", form::Json::Obj([("id", lw_s(j_dev))]))
+  vt_must(core.apply_lock_chain([g_cv, e_st2_cv, e_j_add, e_j_rm], lw_hash(g_cv)).is_ok(), "add then remove J")
+  s1.serves_priors = true
+  let _ = core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.set_in("servesPriors", LW_ST, Some(base_codec::json_bool(true)))
+    h.set_in("servesPriors", LW_ST2, Some(base_codec::json_bool(true)))
+    h.set_in("priors", vid, None)
+    let v_evil = l2_vault(vid, j_sign, "u-alice", "workspace", 0L, 1L, ["u-alice"], lw_seed(98), [c_alice], name="Evil", at=130L)
+    vault_put_prior(LW_WS, h, v_evil, 0L)
+  })
+  core.vault_converge_epochs_soon(LW_WS); let _ = rt.run_ready()
+  vt_must(vj_num(vk_station_vault(s2.st, vid), "epoch") == 0L, "removed signer J at cur+1 must never trigger convergence")
+  // Now place active-signer v_a (epoch 1 > cur epoch 0) while vault is LOCKED -> MUST converge to (seq 3, epoch 2)
+  // on S2 and copy to S1 WITHOUT keeping the new key unsealed in memory (P0 lock bypass check).
+  let _ = vt_call(core, 2, "vault.lock", "{" + vt_ws() + "}")
+  vt_must(core.vault_kept_key(LW_WS, v_b2).is_none(), "precondition: vault is locked before convergence")
+  let _ = core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.set_in("priors", vid, None)
+    vault_put_prior(LW_WS, h, v_a, 0L)
+  })
+  core.vault_converge_epochs_soon(LW_WS); let _ = rt.run_ready()
+  let conv_v = vk_station_vault(s2.st, vid)
+  vt_must(vj_num(conv_v, "epoch") == 2L && vj_num(conv_v, "seq") == 3L, "high-seq low-epoch converged to (3, 2)")
+  vt_must(core.vault_kept_key(LW_WS, conv_v).is_none(), "background convergence must never unlock a locked vault")
+  vt_must(vj_num(vk_station_vault(s1.st, vid), "epoch") == 2L, "convergence spread to S1")
+  // Same-epoch removal deadlock: V_A(seq 4, epoch 3, [alice, bob]) vs V_B2(seq 5, epoch 3, [alice]) -> converges to epoch 4!
+  let c_bob = vs_cert(keys.b_sign, vs_bob_device(), 61, 101)
+  let k3 = lw_seed(63); let k3_b = lw_seed(64)
+  let v_a3 = l2_vault(vid, keys.a1_sign, "u-alice", "workspace", 4L, 3L, ["u-alice", "u-bob"], k3, [c_alice, c_bob], name="A3", at=140L)
+  let v_b3 = l2_vault(vid, keys.a1_sign, "u-alice", "workspace", 5L, 3L, ["u-alice"], k3_b, [c_alice], name="B3", at=150L)
+  s1.st.vaults.set(vid, v_b3); s2.st.vaults.set(vid, v_b3)
+  let _ = core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.set_in("vaults", vid, Some(v_b3))
+    h.set_in("priors", vid, None)
+    vault_put_prior(LW_WS, h, v_a3, 3L)
+    h.set_in("on", vid, Some(base_codec::json_obj([
+      (LW_ST, base_codec::json_obj([("seq", base_codec::json_int(5)), ("items", base_codec::json_obj([])), ("sig", base_codec::json_str(vj_sig(v_b3)))])),
+      (LW_ST2, base_codec::json_obj([("seq", base_codec::json_int(5)), ("items", base_codec::json_obj([])), ("sig", base_codec::json_str(vj_sig(v_b3)))])),
+    ])))
+  })
+  core.vault_converge_epochs_soon(LW_WS); let _ = rt.run_ready()
+  vt_must(vj_num(vk_station_vault(s2.st, vid), "epoch") == 4L, "same-epoch removal deadlock converged to epoch 4")
+  vault_core::zero_bytes(k0); vault_core::zero_bytes(k_a); vault_core::zero_bytes(k3); vault_core::zero_bytes(k3_b)
+}
+
+test "vault_priors 8: steady-state read does zero double-writes and vault_lacks backfills missing prior" {
+  let rt = effect::Runtime::new()
+  let keys = lw_keys()
+  let (core, s1, s2, _host) = l2_setup_workspace(rt, "l2-steady", keys)
+  let vid = "v_01J00000000000000000000SS1"
+  let iid = "i_01J00000000000000000000SS1"
+  let c_alice = vt_cert(keys, 100)
+  let k0 = lw_seed(81); let k1 = lw_seed(82)
+  let v0 = l2_vault(vid, keys.a1_sign, "u-alice", "workspace", 0L, 0L, ["u-alice"], k0, [c_alice], name="S0", at=100L)
+  let v1 = l2_vault(vid, keys.a1_sign, "u-alice", "workspace", 1L, 1L, ["u-alice"], k1, [c_alice], name="S1", at=110L)
+  let i0 = vrr_signed_item(keys.a1_sign, LW_WS, vid, iid, 0L, 0L, k0, "steady-e0")
+  s1.st.vaults.set(vid, v1)
+  let _ = s1.archive_prior(vid, v0, 1L)
+  s1.st.items.set(vid + "/" + iid, i0)
+  s2.st.vaults.set(vid, v1)
+  s2.st.items.set(vid + "/" + iid, i0)
+  let _ = vt_topic(core, 1, "vaults", ""); let _ = rt.run_ready()
+  // S2 already has latest seq=1, yet lacked v0 prior; spread backfills it.
+  vt_must(s2.has_prior_or_cur(vid, vj_sig(v0)), "vault_lacks backfilled missing prior even when seq already matched")
+  // Measure raw `workspace_pref("vault")` value and table generation across a second steady-state read -> 0 writes.
+  let before_pref = match store::get_workspace_pref(core.db, LW_WS, "vault") { sql::SqlResult::Ok(Some(s)) => s; _ => "" }
+  let gen_before = core.db.table_generation("workspace_pref")
+  core.vault_read_station_k(LW_WS + "/" + LW_ST, true, fn() -> Unit { () })
+  let _ = rt.run_ready()
+  let after_pref = match store::get_workspace_pref(core.db, LW_WS, "vault") { sql::SqlResult::Ok(Some(s)) => s; _ => "" }
+  let gen_after = core.db.table_generation("workspace_pref")
+  vt_must(before_pref == after_pref && gen_before == gen_after, "steady-state read with prior caused 0 vault pref writes (gen " + gen_before.to_string() + " -> " + gen_after.to_string() + ")")
+  vault_core::zero_bytes(k0); vault_core::zero_bytes(k1)
+}
+
+test "vault_priors 9: vaultTookBySig survives store_put_vault_took overwrite of vaultTook" {
+  let rt = effect::Runtime::new()
+  let keys = lw_keys()
+  let (core, s1, _s2, _host) = l2_setup_workspace(rt, "l2-took-sig", keys)
+  let vid = "v_01J00000000000000000000TS1"
+  let c_alice = vt_cert(keys, 100)
+  let k_a = lw_seed(91); let k_b = lw_seed(92)
+  let v_a = l2_vault(vid, keys.a1_sign, "u-alice", "workspace", 1L, 1L, ["u-alice"], k_a, [c_alice], name="VA", at=100L)
+  let v_b = l2_vault(vid, keys.a1_sign, "u-alice", "workspace", 2L, 1L, ["u-alice"], k_b, [c_alice], name="VB", at=110L)
+  s1.st.vaults.set(vid, v_a)
+  let _ = vt_topic(core, 1, "vaults", ""); let _ = rt.run_ready()
+  let lock = match core.vault_lock_of(LW_WS) { Ok(l) => l; Err(e) => panic(e.message) }
+  let slice_a = form_to_codec(vault_core::took_slice(lock, codec_to_form(v_a), None))
+  let slice_b = form_to_codec(vault_core::took_slice(lock, codec_to_form(v_b), None))
+  vt_must(store_put_vault_took(core, LW_WS, [(vid, slice_a)], sig_entry=Some((vid, vj_sig(v_a), slice_a))), "save VA proof")
+  vt_must(store_put_vault_took(core, LW_WS, [(vid, slice_b)], sig_entry=Some((vid, vj_sig(v_b), slice_b))), "overwrite vaultTook with VB proof")
+  vt_must(core.vault_kept_sig_for(LW_WS, v_a).is_some(), "vaultTookBySig preserved VA proof across store_put_vault_took")
+  vt_must(core.vault_kept_sig_for(LW_WS, v_b).is_some(), "vaultTookBySig also holds VB proof")
+  vault_core::zero_bytes(k_a); vault_core::zero_bytes(k_b)
+}
+
+test "vault_priors 10: Held.priors drops corrupt leaf, caps at 64 protecting keep_epochs=[3] and high epoch, vault_let_go clears" {
+  let rt = effect::Runtime::new()
+  let keys = lw_keys()
+  let (core, _s1, _s2, _host) = l2_setup_workspace(rt, "l2-held", keys)
+  let vid = "v_01J00000000000000000000HD1"
+  let c_alice = vt_cert(keys, 100)
+  let k0 = lw_seed(101)
+  let v0 = l2_vault(vid, keys.a1_sign, "u-alice", "workspace", 0L, 0L, ["u-alice"], k0, [c_alice], name="H0", at=100L)
+  let bad = base_codec::json_obj([("v", base_codec::json_int(1)), ("ws", base_codec::json_str(LW_WS)), ("id", base_codec::json_str(vid)), ("deleted", base_codec::json_bool(true))])
+  let raw_held = base_codec::json_obj([
+    ("vaults", base_codec::json_obj([(vid, v0)])),
+    ("priors", base_codec::json_obj([(vid, base_codec::json_obj([(vj_sig(v0), v0), ("corrupt-sig", bad)]))])),
+  ])
+  let sanitized = match vault_core::held_of(LW_WS, Some(base_codec::json_stringify(raw_held))) {
+    Ok(x) => x
+    Err(e) => panic("held_of failed: " + e.to_string())
+  }
+  let h = VaultHeldEdit::of(sanitized)
+  vt_must(h.get_in("vaults", vid).is_some(), "corrupt Held.priors leaf must not poison Held")
+  vt_must(vault_priors_of(h, vid).length() == 1 && vj_sig(vault_priors_of(h, vid)[0]) == vj_sig(v0), "corrupt leaf dropped, valid prior kept")
+  // Cap at 64 protecting epoch > cur_epoch and live-item epoch 3.
+  let _ = core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.set_in("vaults", vid, Some(l2_vault(vid, keys.a1_sign, "u-alice", "workspace", 10L, 10L, ["u-alice"], k0, [c_alice], name="Cur", at=100L)))
+    let p_keep3 = l2_vault(vid, keys.a1_sign, "u-alice", "workspace", 0L, 3L, ["u-alice"], k0, [c_alice], name="Keep3", at=99L)
+    vault_put_prior(LW_WS, he, p_keep3, 10L, keep_epochs=[3L])
+    for i in 0..<70 {
+      let ep = if i == 69 { 50L } else { i.to_int64() % 10L }
+      let p = l2_vault(vid, keys.a1_sign, "u-alice", "workspace", i.to_int64(), ep, ["u-alice"], k0, [c_alice], name="P" + i.to_string(), at=(100 + i).to_int64())
+      vault_put_prior(LW_WS, he, p, 10L, keep_epochs=[3L])
+    }
+  })
+  let h_cap = match core.vault_held(LW_WS) { Ok(x) => VaultHeldEdit::of(x); Err(e) => panic(e.message) }
+  vt_must(vault_priors_of(h_cap, vid).length() <= 64, "local priors capped at 64")
+  let mut has_high = false
+  let mut has_keep3 = false
+  for p in vault_priors_of(h_cap, vid) {
+    if vj_num(p, "epoch") == 50L { has_high = true }
+    if vj_num(p, "epoch") == 3L && vj_text(p, "name") == "Keep3" { has_keep3 = true }
+  }
+  vt_must(has_high, "high-epoch prior survives local cap eviction")
+  vt_must(has_keep3, "keep_epochs=[3] prior survives local cap eviction")
+  // `vault_let_go` clears priors[id]; station `vault_reset` preservation is verified in host_vault.
+  let _ = core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit { vault_let_go(he, vid, LW_ST) })
+  let h_gone = match core.vault_held(LW_WS) { Ok(x) => VaultHeldEdit::of(x); Err(e) => panic(e.message) }
+  vt_must(vault_priors_of(h_gone, vid).length() == 0, "vault_let_go clears priors[id]")
+  vault_core::zero_bytes(k0)
+}
+
+test "vault_priors 11: removed member X and removed device J cannot overwrite live v5@ep1 item" {
+  let rt = effect::Runtime::new()
+  let keys = lw_keys()
+  let (core, s1, _s2, _host) = l2_setup_workspace(rt, "l2-p02", keys)
+  l2_add_bob_and_x(core, keys)
+  let x_sign = lw_seed(111)
+  let x_dev = lw_pub_hex(lw_seed(112))
+  let j_sign = lw_seed(113)
+  let j_dev = lw_pub_hex(lw_seed(114))
+  let g = lw_genesis(keys, LW_WS)
+  let e1 = lw_entry(keys.a1_sign, LW_WS, 1, Some(lw_hash(g)), 1.0, "member", form::Json::Obj([("sub", lw_s("u-bob")), ("email", lw_s("bob@example.com")), ("role", lw_s("admin"))]))
+  let e2 = lw_entry(keys.a1_sign, LW_WS, 2, Some(lw_hash(e1)), 2.0, "member", form::Json::Obj([("sub", lw_s("u-x")), ("email", lw_s("x@example.com")), ("role", lw_s("member"))]))
+  let e3 = lw_entry(keys.a1_sign, LW_WS, 3, Some(lw_hash(e2)), 3.0, "device", form::Json::Obj([("id", lw_s(x_dev)), ("sub", lw_s("u-x")), ("kind", lw_s("app")), ("label", lw_s("X1")), ("sign_key", lw_s(ed25519_key_id(x_sign)))]))
+  let e4 = lw_entry(keys.a1_sign, LW_WS, 4, Some(lw_hash(e3)), 4.0, "device", form::Json::Obj([("id", lw_s(j_dev)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("J")), ("sign_key", lw_s(ed25519_key_id(j_sign)))]))
+  vt_must(core.apply_lock_chain([g, e1, e2, e3, e4], lw_hash(g)).is_ok(), "seed X and J devices")
+  let vid = "v_01J0000000000000000000P021"
+  let iid = "i_01J0000000000000000000P021"
+  let iid_post = "i_01J0000000000000000000P022"
+  let c_alice = vt_cert(keys, 100)
+  let k0 = lw_seed(115); let k1 = lw_seed(116)
+  let v0 = l2_vault(vid, keys.a1_sign, "u-alice", "workspace", 0L, 0L, ["u-alice", "u-x"], k0, [c_alice], name="P02", at=100L)
+  let live = vrr_signed_item(keys.a1_sign, LW_WS, vid, iid, 5L, 1L, k1, "live-secret")
+  s1.st.vaults.set(vid, v0)
+  let _ = vt_topic(core, 1, "vaults", ""); let _ = rt.run_ready()
+  // Remove X and revoke J, rotate vault to v1 (epoch 1, only u-alice).
+  let e5 = lw_entry(keys.a1_sign, LW_WS, 5, Some(lw_hash(e4)), 5.0, "member.remove", form::Json::Obj([("sub", lw_s("u-x"))]))
+  let e6 = lw_entry(keys.a1_sign, LW_WS, 6, Some(lw_hash(e5)), 6.0, "device.remove", form::Json::Obj([("id", lw_s(j_dev))]))
+  vt_must(core.apply_lock_chain([g, e1, e2, e3, e4, e5, e6], lw_hash(g)).is_ok(), "remove X and revoke J")
+  core.vault_snapshot_carry_allowed(LW_WS)
+  let v1 = l2_vault(vid, keys.a1_sign, "u-alice", "workspace", 1L, 1L, ["u-alice"], k1, [c_alice], name="P02", at=110L)
+  let _ = core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.set_in("vaults", vid, Some(v1))
+    vault_put_prior(LW_WS, h, v0, 1L)
+  })
+  let _ = core.vault_take_items(LW_WS, vid, [live])
+  let x_forge = vrr_signed_item(x_sign, LW_WS, vid, iid, 50L, 0L, k0, "x-overwrite")
+  let j_forge = vrr_signed_item(j_sign, LW_WS, vid, iid, 9999L, 0L, k0, "j-overwrite")
+  let fit = core.vault_fits(LW_WS)
+  let h = match core.vault_held(LW_WS) { Ok(x) => VaultHeldEdit::of(x); Err(e) => panic(e.message) }
+  vt_must(!fit.item(h, x_forge), "removed member X v50@ep0 must be rejected by VaultFits::item")
+  vt_must(!fit.item(h, j_forge), "removed device J v9999@ep0 must be rejected by VaultFits::item")
+  let _ = core.vault_take_items(LW_WS, vid, [x_forge, j_forge])
+  let kept = match core.vault_items(LW_WS, vid) { Ok(xs) => base_codec::json_obj_get(xs, iid); Err(e) => panic(e.message) }
+  vt_must(match kept { Some(it) => vj_num(it, "version") == 5L && vj_num(it, "epoch") == 1L; None => false }, "live v5@ep1 must remain intact")
+  // Brand-new item ID from removed X can still be accepted read-only for visibility without laundering.
+  let i_post = vrr_signed_item(x_sign, LW_WS, vid, iid_post, 0L, 0L, k0, "x-new-readonly")
+  let _ = core.vault_take_items(LW_WS, vid, [i_post])
+  s1.st.vaults.set(vid, v1); let _ = s1.archive_prior(vid, v0, 1L); s1.st.items.set(vid + "/" + iid_post, i_post)
+  let ro = vt_ok(vt_call(core, 2, "vault.open", "{" + vt_ws() + ",\"vault\":\"" + vid + "\",\"item\":\"" + iid_post + "\"}"))
+  vt_must(base_codec::json_stringify(ro).contains("x-new-readonly"), "brand-new i_post still readable")
+  vt_must(vj_num(match s1.st.items.get(vid + "/" + iid_post) { Some(x) => x; None => panic("missing") }, "version") == 0L, "i_post never carried")
+  vault_core::zero_bytes(k0); vault_core::zero_bytes(k1)
+}
+
+test "vault_priors 12: flagship X-removal race stays read-only after convergence, prune, and new device open" {
+  let rt = effect::Runtime::new()
+  let keys = lw_keys()
+  let (core, s1, s2, _host) = l2_setup_workspace(rt, "l2-p03", keys)
+  let g = lw_genesis(keys, LW_WS)
+  let e_st2 = lw_entry(keys.a1_sign, LW_WS, 1, Some(lw_hash(g)), 1.0, "station", form::Json::Obj([("key", lw_s(LW_ST2)), ("name", lw_s("Two"))]))
+  let e1 = lw_entry(keys.a1_sign, LW_WS, 2, Some(lw_hash(e_st2)), 2.0, "member", form::Json::Obj([("sub", lw_s("u-bob")), ("email", lw_s("bob@example.com")), ("role", lw_s("admin"))]))
+  let e2 = lw_entry(keys.a1_sign, LW_WS, 3, Some(lw_hash(e1)), 3.0, "member", form::Json::Obj([("sub", lw_s("u-x")), ("email", lw_s("x@example.com")), ("role", lw_s("member"))]))
+  vt_must(core.apply_lock_chain([g, e_st2, e1, e2], lw_hash(g)).is_ok(), "setup bob and X")
+  let vid = "v_01J0000000000000000000P031"
+  let iid_a = "i_01J0000000000000000000P031"
+  let c_alice = vt_cert(keys, 100)
+  let c_bob = vs_cert(keys.b_sign, vs_bob_device(), 61, 101)
+  let k0 = lw_seed(121); let k_a = lw_seed(122); let k_c = lw_seed(123)
+  let v0 = l2_vault(vid, keys.a1_sign, "u-alice", "workspace", 0L, 0L, ["u-alice", "u-bob", "u-x"], k0, [c_alice, c_bob], name="Flagship", at=100L)
+  let v_a = l2_vault(vid, keys.a1_sign, "u-alice", "workspace", 1L, 1L, ["u-alice", "u-bob"], k_a, [c_alice, c_bob], name="NoX", at=110L)
+  let v_b = l2_vault(vid, keys.b_sign, "u-bob", "workspace", 2L, 0L, ["u-alice", "u-bob", "u-x"], k0, [c_alice, c_bob], name="KeepX", at=111L)
+  let v_conv = l2_vault(vid, keys.a1_sign, "u-alice", "workspace", 3L, 2L, ["u-alice", "u-bob", "u-x"], k_c, [c_alice, c_bob], name="Conv", at=120L)
+  let i_a = vrr_signed_item(keys.a1_sign, LW_WS, vid, iid_a, 0L, 1L, k_a, "x-must-never-see")
+  s1.st.vaults.set(vid, v_conv); s2.st.vaults.set(vid, v_conv)
+  let _ = s1.archive_prior(vid, v0, 2L); let _ = s1.archive_prior(vid, v_a, 2L); let _ = s1.archive_prior(vid, v_b, 2L)
+  let _ = s2.archive_prior(vid, v0, 2L); let _ = s2.archive_prior(vid, v_a, 2L); let _ = s2.archive_prior(vid, v_b, 2L)
+  s1.st.items.set(vid + "/" + iid_a, i_a); s2.st.items.set(vid + "/" + iid_a, i_a)
+  let _ = vt_topic(core, 1, "vaults", ""); let _ = rt.run_ready()
+  // Trigger full-read settle/prune: v0 (evidence for v_a) MUST be kept alongside v_a.
+  let _ = core.vault_settle_before_with(LW_WS, vid, [(iid_a, i_a)], assume_fresh=Some(LW_WS + "/" + LW_ST))
+  let h = match core.vault_held(LW_WS) { Ok(x) => VaultHeldEdit::of(x); Err(e) => panic(e.message) }
+  vt_must(!core.vault_member_guard_allows(LW_WS, h, v_a, v_conv), "flagship X-removal guard must remain read-only after prune")
+  // Also fail-closed when v0 evidence is completely absent and p.epoch > 0.
+  let _ = core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.set_in("priors", vid, None)
+    vault_put_prior(LW_WS, he, v_a, 2L)
+  })
+  let h_no_ev = match core.vault_held(LW_WS) { Ok(x) => VaultHeldEdit::of(x); Err(e) => panic(e.message) }
+  vt_must(!core.vault_member_guard_allows(LW_WS, h_no_ev, v_a, v_conv), "missing earlier evidence at p.epoch > 0 must fail-closed")
+  let ro = vt_ok(vt_call(core, 2, "vault.open", "{" + vt_ws() + ",\"vault\":\"" + vid + "\",\"item\":\"" + iid_a + "\"}"))
+  vt_must(base_codec::json_stringify(ro).contains("x-must-never-see"), "alice reads I_A read-only")
+  vt_must(vj_num(match s1.st.items.get(vid + "/" + iid_a) { Some(x) => x; None => panic("missing") }, "epoch") == 1L, "I_A must NEVER be carried onto K_conv containing X")
+  vault_core::zero_bytes(k0); vault_core::zero_bytes(k_a); vault_core::zero_bytes(k_c)
+}
+
+test "vault_priors 13: post-removal J item arriving before unrelated lock change never enters vaultCarryAllowed" {
+  let rt = effect::Runtime::new()
+  let keys = lw_keys()
+  let (core, s1, _s2, _host) = l2_setup_workspace(rt, "l2-p11", keys)
+  let g = lw_genesis(keys, LW_WS)
+  let j_sign = lw_seed(131); let j_dev = lw_pub_hex(lw_seed(132))
+  let e1 = lw_entry(keys.a1_sign, LW_WS, 1, Some(lw_hash(g)), 1.0, "device", form::Json::Obj([("id", lw_s(j_dev)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("J")), ("sign_key", lw_s(ed25519_key_id(j_sign)))]))
+  vt_must(core.apply_lock_chain([g, e1], lw_hash(g)).is_ok(), "add J")
+  let vid = "v_01J0000000000000000000P111"
+  let iid_late = "i_01J0000000000000000000P111"
+  let c_alice = vt_cert(keys, 100)
+  let k0 = lw_seed(133)
+  let v0 = l2_vault(vid, keys.a1_sign, "u-alice", "workspace", 0L, 0L, ["u-alice"], k0, [c_alice], name="P11", at=100L)
+  s1.st.vaults.set(vid, v0)
+  let _ = vt_topic(core, 1, "vaults", ""); let _ = rt.run_ready()
+  let e2 = lw_entry(keys.a1_sign, LW_WS, 2, Some(lw_hash(e1)), 2.0, "device.remove", form::Json::Obj([("id", lw_s(j_dev))]))
+  vt_must(core.apply_lock_chain([g, e1, e2], lw_hash(g)).is_ok(), "revoke J")
+  core.vault_snapshot_carry_allowed(LW_WS)
+  // Late J-signed item lands locally AFTER J was already recorded in seenRemovedKeys.
+  let late_j = vrr_signed_item(j_sign, LW_WS, vid, iid_late, 0L, 0L, k0, "late-from-j")
+  let _ = core.vault_change_items(LW_WS, vid, fn(all : Array[(String, base_codec::Json)]) -> Bool {
+    base_codec::json_obj_set(all, iid_late, late_j)
+    true
+  })
+  // Unrelated lock change triggers another snapshot.
+  let e3 = lw_entry(keys.a1_sign, LW_WS, 3, Some(lw_hash(e2)), 3.0, "member", form::Json::Obj([("sub", lw_s("u-z")), ("email", lw_s("z@example.com")), ("role", lw_s("member"))]))
+  vt_must(core.apply_lock_chain([g, e1, e2, e3], lw_hash(g)).is_ok(), "unrelated lock change")
+  core.vault_snapshot_carry_allowed(LW_WS)
+  vt_must(!core.vault_carry_allowed_has(LW_WS, vid, iid_late, vj_sig(late_j)), "late J item must never enter vaultCarryAllowed on unrelated lock change")
+  vault_core::zero_bytes(k0)
+}
+
+test "vault_priors 14: 64 forged unverified high-epoch priors cannot evict real live-item prior or block spread" {
+  let rt = effect::Runtime::new()
+  let keys = lw_keys()
+  let (core, s1, s2, _host) = l2_setup_workspace(rt, "l2-p12", keys)
+  let g = lw_genesis(keys, LW_WS)
+  let e_st2 = lw_entry(keys.a1_sign, LW_WS, 1, Some(lw_hash(g)), 1.0, "station", form::Json::Obj([("key", lw_s(LW_ST2)), ("name", lw_s("Two"))]))
+  vt_must(core.apply_lock_chain([g, e_st2], lw_hash(g)).is_ok(), "both stations in lock")
+  let vid = "v_01J0000000000000000000P121"
+  let iid = "i_01J0000000000000000000P121"
+  let c_alice = vt_cert(keys, 100)
+  let k0 = lw_seed(141); let k1 = lw_seed(142); let fake_sig = lw_seed(143)
+  let v0 = l2_vault(vid, keys.a1_sign, "u-alice", "workspace", 0L, 0L, ["u-alice"], k0, [c_alice], name="Real0", at=100L)
+  let v1 = l2_vault(vid, keys.a1_sign, "u-alice", "workspace", 1L, 1L, ["u-alice"], k1, [c_alice], name="Real1", at=110L)
+  let i0 = vrr_signed_item(keys.a1_sign, LW_WS, vid, iid, 0L, 0L, k0, "keep-real-prior")
+  let lock = match core.vault_lock_of(LW_WS) { Ok(l) => l; Err(e) => panic(e.message) }
+  let vf = Some(fn(p : base_codec::Json) -> Bool { core.vault_prior_verified(LW_WS, Some(lock), p) })
+  let _ = core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.set_in("vaults", vid, Some(v1))
+    vault_put_prior(LW_WS, h, v0, 1L, keep_epochs=[0L], verified_fn=vf)
+    for k in 0..<64 {
+      let f = l2_vault(vid, fake_sig, "u-alice", "workspace", 0L, (100 + k).to_int64(), ["u-alice"], k0, [c_alice], name="Fake" + k.to_string(), at=(200 + k).to_int64())
+      vault_put_prior(LW_WS, h, f, 1L, keep_epochs=[0L], verified_fn=vf)
+    }
+  })
+  let h_after = match core.vault_held(LW_WS) { Ok(x) => VaultHeldEdit::of(x); Err(e) => panic(e.message) }
+  let mut has_v0 = false
+  for p in vault_priors_of(h_after, vid) {
+    if vj_sig(p) == vj_sig(v0) { has_v0 = true }
+  }
+  vt_must(has_v0, "64 forged unverified priors must never evict verified live-item prior v0")
+  // Spread must skip unverified forged priors and still replicate v0 and i0 to S2.
+  s1.st.vaults.set(vid, v1); let _ = s1.archive_prior(vid, v0, 1L); s1.st.items.set(vid + "/" + iid, i0)
+  s2.st.vaults.set(vid, v1)
+  let _ = vt_topic(core, 1, "vaults", ""); let _ = rt.run_ready()
+  vt_must(s2.has_prior_or_cur(vid, vj_sig(v0)), "verified prior v0 replicated to S2 despite forged priors")
+  vt_must(s2.st.items.get(vid + "/" + iid).is_some(), "item i0 replicated to S2 without forged priors blocking spread")
+  // Full 64 verified priors with unreadable lock (fit.lock == None) must skip Tier 1 eviction.
+  let vid_nl = "v_01J0000000000000000000P14L"
+  let mut first_nl_sig = ""
+  let v_nl_cur = l2_vault(vid_nl, keys.a1_sign, "u-alice", "workspace", 1L, 100L, ["u-alice"], k1, [c_alice], name="NL-cur", at=500L)
+  let _ = core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.set_in("vaults", vid_nl, Some(v_nl_cur))
+    for k in 0..<64 {
+      let pk = lw_seed(1400 + k)
+      let p = l2_vault(vid_nl, keys.a1_sign, "u-alice", "workspace", 0L, k.to_int64(), ["u-alice"], pk, [c_alice], name="NL" + k.to_string(), at=(300 + k).to_int64())
+      if k == 0 { first_nl_sig = vj_sig(p) }
+      vault_put_prior(LW_WS, h, p, 1L, verified_fn=vf)
+      vault_core::zero_bytes(pk)
+    }
+  })
+  let k_extra = lw_seed(1499)
+  let v_nl_extra = l2_vault(vid_nl, keys.a1_sign, "u-alice", "workspace", 0L, 64L, ["u-alice"], k_extra, [c_alice], name="NL-extra", at=400L)
+  let fit_nolock = VaultFits::{
+    checks: core.vault_verify_crypto(),
+    ws: LW_WS,
+    lock: None,
+    waiting: fn(_v : base_codec::Json) -> Option[vault::LockView] { None },
+    took_as: fn(_v : base_codec::Json) -> Option[vault::LockView] { None },
+    prior_item_allowed: fn(_v_cur : base_codec::Json, _i : base_codec::Json) -> Bool { false },
+    live_epochs: fn(_vid : String) -> (Array[Int64], Bool) { ([], true) },
+  }
+  let _ = core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    vault_take(h, v_nl_extra, fit_nolock)
+  })
+  let h_nl = match core.vault_held(LW_WS) { Ok(x) => VaultHeldEdit::of(x); Err(e) => panic(e.message) }
+  let nl_priors = vault_priors_of(h_nl, vid_nl)
+  let mut kept_first_nl = false
+  for p in nl_priors {
+    if vj_sig(p) == first_nl_sig { kept_first_nl = true }
+  }
+  vt_must(nl_priors.length() == 64 && kept_first_nl, "unreadable lock must skip Tier 1 eviction when 64 verified priors are held: len=" + nl_priors.length().to_string())
+  vault_core::zero_bytes(k_extra)
+  vault_core::zero_bytes(k0); vault_core::zero_bytes(k1)
+}
+
+test "vault_priors 15: keyless device returns localized vault_no_key with 0 biometric prompts" {
+  let rt = effect::Runtime::new()
+  let keys = lw_keys()
+  let (core, s1, _s2, host) = l2_setup_workspace(rt, "l2-p22", keys)
+  let vid = "v_01J0000000000000000000P221"
+  let iid = "i_01J0000000000000000000P221"
+  let c_bob = vs_cert(keys.b_sign, vs_bob_device(), 61, 101)
+  let k0 = lw_seed(151)
+  let v0 = l2_vault(vid, keys.a1_sign, "u-alice", "workspace", 0L, 0L, ["u-alice", "u-bob"], k0, [c_bob], name="NoKeyForAlice", at=100L)
+  let i0 = vrr_signed_item(keys.a1_sign, LW_WS, vid, iid, 0L, 0L, k0, "secret")
+  s1.st.vaults.set(vid, v0); s1.st.items.set(vid + "/" + iid, i0)
+  let _ = vt_topic(core, 1, "vaults", ""); let _ = rt.run_ready()
+  let asked0 = host.asked.length()
+  let res = vt_call(core, 2, "vault.open", "{" + vt_ws() + ",\"vault\":\"" + vid + "\",\"item\":\"" + iid + "\"}")
+  vt_must(vt_code(res) == "vault_no_key", "expected vault_no_key, got: " + base_codec::json_stringify(res))
+  vt_must(host.asked.length() == asked0, "keyless device must NOT prompt biometrics")
+  vault_core::zero_bytes(k0)
+}
+
+test "vault_priors 16: same-key member/device diff converges, S2 offline uses S1 ?copy=1, and 409 retries stay bounded" {
+  let rt = effect::Runtime::new()
+  let keys = lw_keys()
+  let (core, s1, s2, _host) = l2_setup_workspace(rt, "l2-conv-extra", keys)
+  let g = lw_genesis(keys, LW_WS)
+  let e_st2 = lw_entry(keys.a1_sign, LW_WS, 1, Some(lw_hash(g)), 1.0, "station", form::Json::Obj([("key", lw_s(LW_ST2)), ("name", lw_s("Two"))]))
+  let e1 = lw_entry(keys.a1_sign, LW_WS, 2, Some(lw_hash(e_st2)), 2.0, "member", form::Json::Obj([("sub", lw_s("u-bob")), ("email", lw_s("bob@example.com")), ("role", lw_s("admin"))]))
+  vt_must(core.apply_lock_chain([g, e_st2, e1], lw_hash(g)).is_ok(), "add bob and both stations")
+  let vid = "v_01J0000000000000000000C161"
+  let c_alice = vt_cert(keys, 100)
+  let c_bob = vs_cert(keys.b_sign, vs_bob_device(), 61, 101)
+  s1.st.boxes.push(c_bob); s2.st.boxes.push(c_bob)
+  let k0 = lw_seed(161)
+  // Same epoch & exact same `c_alice` key wrap (so `vault_share_key_enc` is true), differing `(device, box)` and member list, AND S2 offline -> S1 `?copy=1`!
+  let v_a = l2_vault(vid, keys.a1_sign, "u-alice", "workspace", 1L, 0L, ["u-alice", "u-bob"], k0, [c_alice, c_bob], name="WithBob", at=100L)
+  let alice_wrap = match base_codec::json_get(v_a, "keys") {
+    Some(base_codec::Json::Arr(xs)) if xs.length() > 0 => codec_to_form(xs[0])
+    _ => panic("missing v_a keys")
+  }
+  let v_b = match vault_core::sign_record(keys.a1_sign, vault_core::tag_vault, form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", lw_s(LW_WS)),
+    ("id", lw_s(vid)),
+    ("seq", form::Json::Num(2.0)),
+    ("owner", lw_s("u-alice")),
+    ("name", lw_s("NoBob")),
+    ("scope", lw_s("workspace")),
+    ("members", form::Json::Arr([lw_s("u-alice")])),
+    ("epoch", form::Json::Num(0.0)),
+    ("keys", form::Json::Arr([alice_wrap])),
+    ("at", form::Json::Num(110.0)),
+  ])) { Ok(s) => form_to_codec(s); Err(e) => panic("v_b sign: " + e) }
+  vt_must(vault_share_key_enc(v_a, v_b) && vault_gone(v_a, v_b), "precondition: same-key device/member diff")
+  s1.st.vaults.set(vid, v_a); s2.st.vaults.set(vid, v_b)
+  // Gate initial read with S2 not yet reporting `vault-priors` so we verify no convergence runs before S2 goes down.
+  s2.serves_priors = false
+  let _ = vt_topic(core, 1, "vaults", ""); let _ = rt.run_ready()
+  vt_must(vj_num(vk_station_vault(s1.st, vid), "epoch") == 0L, "not converged before S2 goes down")
+  s1.st.seen.clear()
+  s2.serves_priors = true
+  s2.st.down = true
+  let _ = core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.set_in("vaults", vid, Some(v_b))
+    h.set_in("priors", vid, None)
+    vault_put_prior(LW_WS, h, v_a, 0L)
+    h.set_in("on", vid, Some(base_codec::json_obj([
+      (LW_ST, base_codec::json_obj([("seq", base_codec::json_int(1)), ("items", base_codec::json_obj([])), ("sig", base_codec::json_str(vj_sig(v_a)))])),
+      (LW_ST2, base_codec::json_obj([("seq", base_codec::json_int(2)), ("items", base_codec::json_obj([])), ("sig", base_codec::json_str(vj_sig(v_b)))])),
+    ])))
+    h.set_in("servesPriors", LW_ST, Some(base_codec::json_bool(true)))
+    h.set_in("servesPriors", LW_ST2, Some(base_codec::json_bool(true)))
+  })
+  core.vault_converge_epochs_soon(LW_WS); let _ = rt.run_ready()
+  vt_must(s1.st.seen.contains("PUT /vault/vaults?copy=1"), "S1 must receive ?copy=1 PUT when S2 is offline")
+  vt_must(vj_num(vk_station_vault(s1.st, vid), "epoch") == 1L && vj_num(vk_station_vault(s1.st, vid), "seq") == 3L, "S2 offline converged via S1 ?copy=1: " + base_codec::json_stringify(vk_station_vault(s1.st, vid)))
+  // Bounded 409 retries: route PUT /vault/vaults to constant 409 -> stops after <= 3 attempts (retries 0, 1, 2).
+  let vid2 = "v_01J0000000000000000000C162"
+  let k2 = lw_seed(162)
+  let v2_a = l2_vault(vid2, keys.a1_sign, "u-alice", "workspace", 1L, 1L, ["u-alice"], k2, [c_alice], name="A", at=100L)
+  let v2_b = l2_vault(vid2, keys.a1_sign, "u-alice", "workspace", 2L, 0L, ["u-alice"], k0, [c_alice], name="B", at=110L)
+  s1.st.vaults.set(vid2, v2_b)
+  s1.st.routes.set("PUT /vault/vaults", (409, "{\"code\":\"vault_conflict\",\"error\":\"stuck\"}"))
+  s1.st.seen.clear()
+  let _ = core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.set_in("vaults", vid2, Some(v2_b))
+    vault_put_prior(LW_WS, h, v2_a, 0L)
+    h.set_in("on", vid2, Some(base_codec::json_obj([
+      (LW_ST, base_codec::json_obj([("seq", base_codec::json_int(2)), ("items", base_codec::json_obj([])), ("sig", base_codec::json_str(vj_sig(v2_b)))])),
+    ])))
+  })
+  core.vault_converge_epochs_soon(LW_WS); let _ = rt.run_ready()
+  let mut puts409 = 0
+  for s in s1.st.seen {
+    if s == "PUT /vault/vaults" || s == "PUT /vault/vaults?copy=1" {
+      puts409 += 1
+    }
+  }
+  vt_must(puts409 >= 1 && puts409 <= 3, "convergence 409 retries must be bounded (<=3), got " + puts409.to_string())
+  vault_core::zero_bytes(k0); vault_core::zero_bytes(k2)
+}
+
+test "vault_priors 17: approve carry refusal falls back to read-only grant cleanly" {
+  let rt = effect::Runtime::new()
+  let keys = lw_keys()
+  let (core, s1, _s2, _host) = l2_setup_workspace(rt, "l2-approve-ro", keys)
+  let vid = "v_01J0000000000000000000AP11"
+  let iid = "i_01J0000000000000000000AP11"
+  let c_alice = vt_cert(keys, 100)
+  let k0 = lw_seed(171); let k1 = lw_seed(172)
+  let v0 = l2_vault(vid, keys.a1_sign, "u-alice", "workspace", 0L, 0L, ["u-alice"], k0, [c_alice], name="AP", at=100L)
+  let v1 = l2_vault(vid, keys.a1_sign, "u-alice", "workspace", 1L, 1L, ["u-alice"], k1, [c_alice], name="AP", at=110L)
+  let i0 = vrr_signed_item(keys.a1_sign, LW_WS, vid, iid, 0L, 0L, k0, "approve-ro-secret")
+  s1.st.vaults.set(vid, v1); let _ = s1.archive_prior(vid, v0, 1L); s1.st.items.set(vid + "/" + iid, i0)
+  let req = b6b3c_request("r_ap_ro", vid, iid, [])
+  s1.st.requests.push(req)
+  let _ = vt_topic(core, 1, "vaults", ""); let _ = rt.run_ready()
+  core.station_memory_told(LW_WS + "/" + LW_ST, "vault-request", req)
+  s1.reject_item_writes = true
+  let ap = vt_call(core, 2, "vault.approve", "{" + vt_ws() + ",\"request\":\"r_ap_ro\",\"scope\":\"once\"}")
+  let _ = vt_ok(ap)
+  vt_must(s1.st.count("POST /vault/grants") == 1, "approve fell back to read-only grant when carry write failed")
+  vt_must(vj_num(match s1.st.items.get(vid + "/" + iid) { Some(x) => x; None => panic("missing") }, "version") == 0L, "item stayed at version 0 after carry refusal")
+  vault_core::zero_bytes(k0); vault_core::zero_bytes(k1)
+}
+
+test "vault_priors 18: vault.open carry reconciles concurrent v2 and same-version signature replacement" {
+  let rt = effect::Runtime::new()
+  let keys = lw_keys()
+  let (core, s1, _s2, _host) = l2_setup_workspace(rt, "l2-open-race", keys)
+  let vid = "v_01J00000000000000000000R11"
+  let iid = "i_01J00000000000000000000R11"
+  let c_alice = vt_cert(keys, 100)
+  let k0 = lw_seed(181); let k1 = lw_seed(182)
+  let v0 = l2_vault(vid, keys.a1_sign, "u-alice", "workspace", 0L, 0L, ["u-alice"], k0, [c_alice], name="OR", at=100L)
+  let v1 = l2_vault(vid, keys.a1_sign, "u-alice", "workspace", 1L, 1L, ["u-alice"], k1, [c_alice], name="OR", at=110L)
+  let i0 = vrr_signed_item(keys.a1_sign, LW_WS, vid, iid, 0L, 0L, k0, "old-value")
+  let i_conc = vrr_signed_item(keys.a1_sign, LW_WS, vid, iid, 2L, 1L, k1, "new-concurrent-value")
+  s1.st.vaults.set(vid, v1); let _ = s1.archive_prior(vid, v0, 1L); s1.st.items.set(vid + "/" + iid, i0)
+  let _ = vt_topic(core, 1, "vaults", ""); let _ = rt.run_ready()
+  // (a) Swap S1 item to concurrent v2 right when carry's PUT /vault/items arrives: open refreshes and returns v2 plaintext.
+  let injected = [false]
+  s1.on_put_item = Some(fn(pv : String, _body : base_codec::Json) -> Unit {
+    if pv == vid && !injected[0] {
+      injected[0] = true
+      s1.st.items.set(vid + "/" + iid, i_conc)
+    }
+  })
+  let res = vt_call(core, 2, "vault.open", "{" + vt_ws() + ",\"vault\":\"" + vid + "\",\"item\":\"" + iid + "\"}")
+  vt_must(injected[0], "carry PUT /vault/items must have hit S1")
+  let ok_a = vt_ok(res)
+  let sa = base_codec::json_stringify(ok_a)
+  vt_must(vj_num(ok_a, "version") == 2L && sa.contains("new-concurrent-value") && !sa.contains("old-value"), "concurrent v2 must return new plaintext: " + sa)
+  // (b) Same-version different-signature replacement: carry sends prevSig=sigA, station rejects with 409 keeping sigB,
+  // and vault.open refreshes and returns sigB's plaintext.
+  let vid_b = "v_01J00000000000000000000R12"
+  let iid_b = "i_01J00000000000000000000R12"
+  let v0_b = l2_vault(vid_b, keys.a1_sign, "u-alice", "workspace", 0L, 0L, ["u-alice"], k0, [c_alice], name="ORB", at=100L)
+  let v1_b = l2_vault(vid_b, keys.a1_sign, "u-alice", "workspace", 1L, 1L, ["u-alice"], k1, [c_alice], name="ORB", at=110L)
+  let i_sig_a = vrr_signed_item(keys.a1_sign, LW_WS, vid_b, iid_b, 0L, 0L, k0, "old-value-a")
+  let i_sig_b = vrr_signed_item(keys.a1_sign, LW_WS, vid_b, iid_b, 0L, 1L, k1, "sig-b-value")
+  s1.st.vaults.set(vid_b, v1_b); let _ = s1.archive_prior(vid_b, v0_b, 1L); s1.st.items.set(vid_b + "/" + iid_b, i_sig_a)
+  let _ = vt_topic(core, 3, "vaults", ""); let _ = rt.run_ready()
+  s1.st.seen.clear()
+  let injected_b = [false]
+  s1.on_put_item = Some(fn(pv : String, _body : base_codec::Json) -> Unit {
+    if pv == vid_b && !injected_b[0] {
+      injected_b[0] = true
+      s1.st.items.set(vid_b + "/" + iid_b, i_sig_b)
+    }
+  })
+  let res_b = vt_call(core, 4, "vault.open", "{" + vt_ws() + ",\"vault\":\"" + vid_b + "\",\"item\":\"" + iid_b + "\"}")
+  vt_must(injected_b[0], "same-version carry PUT /vault/items must have hit S1")
+  let expected_prev_sig = "prevSig=" + encode_uri_component(vj_sig(i_sig_a))
+  let mut saw_prev_sig = false
+  for line in s1.st.seen {
+    if line.contains("PUT /vault/items") && line.contains(expected_prev_sig) { saw_prev_sig = true }
+  }
+  vt_must(saw_prev_sig, "carry PUT must carry prevSig=sigA")
+  let kept_b = match s1.st.items.get(vid_b + "/" + iid_b) { Some(x) => x; None => panic("missing sigB") }
+  vt_must(vj_sig(kept_b) == vj_sig(i_sig_b), "station must keep sigB after prevSig 409")
+  let ok_b = vt_ok(res_b)
+  let sb = base_codec::json_stringify(ok_b)
+  vt_must(vj_num(ok_b, "version") == 0L && sb.contains("sig-b-value") && !sb.contains("old-value-a"), "open must return sigB plaintext: " + sb)
+  vault_core::zero_bytes(k0); vault_core::zero_bytes(k1)
+}
+
+test "vault_priors 19: ordinary recovery counts unreadable item in incomplete, and reanchor resumes from priors-only candidate" {
+  let rt = effect::Runtime::new()
+  let w = w2_core(rt, "l2-rec-incomplete")
+  let (words, rpub, _, _) = w2_words(519)
+  let keys = lw_keys()
+  let c_alice = vt_cert(keys, 100)
+  let k0 = lw_seed(191); let k1 = lw_seed(192); let k_lost = lw_seed(193)
+  let v0 = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 0L, 0L, ["u-alice"], k0, [c_alice], name="RI", at=100L, rec_pub=Some(rpub))
+  let v1 = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 1L, 1L, ["u-alice"], k1, [c_alice], name="RI", at=110L, rec_pub=Some(rpub))
+  let iid_bad = "i_01J0000000000000000000RB11"
+  let i_bad = vrr_signed_item(keys.a1_sign, LW_WS, W2_VAULT, iid_bad, 0L, 0L, k_lost, "unreadable-by-v0")
+  w.st.boxes.push(c_alice)
+  w.st.vaults.set(W2_VAULT, v1)
+  w.st.items.set(W2_VAULT + "/" + iid_bad, i_bad)
+  let _ = w.core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.set_in("vaults", W2_VAULT, Some(v1))
+    vault_put_prior(LW_WS, h, v0, 1L)
+  })
+  let _ = rt.run_ready()
+  let rec = vt_call(w.core, 1, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words + "\"}")
+  let rec_s = base_codec::json_stringify(rec)
+  vt_must(vj_num(vt_ok(rec), "unrecoverable") >= 1L, "unreadable item must be counted as unrecoverable when all stations read cleanly: " + rec_s)
+  // Two-station workspace with one unreachable station and missing e0 prior -> incomplete >= 1, unrecoverable == 0.
+  let rt_inc = effect::Runtime::new()
+  let w_inc = w2_core(rt_inc, "l2-rec-partial-station")
+  let (words_inc, rpub_inc, _, _) = w2_words(521)
+  wvt_roster(w_inc.core, [LW_ST, LW_ST2])
+  let v1_inc = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 1L, 1L, ["u-alice"], k1, [c_alice], name="RI2", at=110L, rec_pub=Some(rpub_inc))
+  let iid_inc = "i_01J0000000000000000000RI21"
+  let i_inc = vrr_signed_item(keys.a1_sign, LW_WS, W2_VAULT, iid_inc, 0L, 0L, k_lost, "missing-prior-offline-peer")
+  w_inc.st.boxes.push(c_alice)
+  w_inc.st.vaults.set(W2_VAULT, v1_inc)
+  w_inc.st.items.set(W2_VAULT + "/" + iid_inc, i_inc)
+  let _ = w_inc.core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.set_in("vaults", W2_VAULT, Some(v1_inc))
+  })
+  let _ = rt_inc.run_ready()
+  let rec_inc = vt_call(w_inc.core, 1, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words_inc + "\"}")
+  let rec_inc_s = base_codec::json_stringify(rec_inc)
+  vt_must(vt_code(rec_inc) == "vault_recovery_incomplete", "incomplete station read must fail with vault_recovery_incomplete: " + rec_inc_s)
+  let (rpub_i2, rpriv_i2) = match vault_core::recovery_pair(lw_seed(522)) { Ok(p) => p; Err(e) => panic(e) }
+  let (spub_i2, sseed_i2) = match vault_core::recovery_sign_pair(lw_seed(522)) { Ok(p) => p; Err(e) => panic(e) }
+  let lock_inc = match w_inc.core.vault_lock_of(LW_WS) { Ok(l) => l; Err(e) => panic(e.message) }
+  let vr_inc = VaultRecovering::{
+    ws: LW_WS,
+    sub: "u-alice",
+    device: lw_pub_hex(keys.a1_base),
+    lock: lock_inc,
+    here: Some(c_alice),
+    cert_published: true,
+    start: w_inc.core.auth.capture(),
+    epoch: w_inc.core.account_epoch,
+    rpub: rpub_i2,
+    rpriv: rpriv_i2,
+    spub: spub_i2,
+    sseed: sseed_i2,
+    entropy: lw_seed(522),
+    tag: w2_tag(),
+    ids: [W2_VAULT],
+    recovered: 0,
+    others: 0,
+    root: None,
+    waited: None,
+    roots: [("old-root", lock_inc)],
+    succession: 0,
+    cert: Some(c_alice),
+    at_base: 100L,
+    unrecoverable: 0,
+    incomplete: 0,
+    root_missing: false,
+    unverified: 0,
+    key_err: None,
+    init_read_incomplete: false,
+    init_missed_sids: [],
+    catchup_done: false,
+    seen_ids: Map::new(),
+    done_ids: Map::new(),
+    skipped_sigs: Map::new(),
+    unverified_ids: Map::new(),
+  }
+  let mig_done = [false]
+  w_inc.core.vault_recover_migrate_priors_k(vr_inc, v1_inc, k1, w_inc.core.vault_cap(LW_WS, W2_VAULT), fn() -> Option[protocol::CoreError] { None }, fn() -> Unit { mig_done[0] = true }, fn(_r : Result[base_codec::Json, protocol::CoreError]) -> Unit { mig_done[0] = true })
+  let _ = rt_inc.run_ready()
+  vt_must(mig_done[0] && vr_inc.incomplete >= 1 && vr_inc.unrecoverable == 0, "incomplete station read must record incomplete>=1 and unrecoverable==0, got inc=" + vr_inc.incomplete.to_string() + " unrec=" + vr_inc.unrecoverable.to_string())
+  vault_core::zero_bytes(rpriv_i2); vault_core::zero_bytes(sseed_i2)
+  // Reanchor resume with candidate ONLY in `priors` (no `reanchorBefore`, no `before`).
+  let rt2 = effect::Runtime::new()
+  let w2 = w2_core(rt2, "l2-reanchor-priors-only")
+  let ent2 = lw_seed(520)
+  let (rpub2, rpriv2) = match vault_core::recovery_pair(ent2) { Ok(p) => p; Err(e) => panic(e) }
+  let (spub2, sseed2) = match vault_core::recovery_sign_pair(ent2) { Ok(p) => p; Err(e) => panic(e) }
+  let old_lock = match w2.core.vault_lock_of(LW_WS) { Ok(l) => l; Err(e) => panic(e.message) }
+  let r_roots : Array[(String, vault::LockView)] = [("old-root", old_lock)]
+  let iid_r = "i_01J0000000000000000000RR11"
+  let i_r = vrr_signed_item(keys.a1_sign, LW_WS, W2_VAULT, iid_r, 0L, 0L, k0, "reanchor-prior-only")
+  let v0_p = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 0L, 0L, ["u-alice"], k0, [c_alice], name="R0", at=100L, rec_pub=Some(rpub2))
+  let v1_cur = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 1L, 1L, ["u-alice"], k1, [c_alice], name="R1", at=110L, rec_pub=Some(rpub2))
+  w2.st.boxes.push(c_alice)
+  w2.st.vaults.set(W2_VAULT, v1_cur)
+  w2.st.items.set(W2_VAULT + "/" + iid_r, i_r)
+  let _ = w2.core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.set_in("vaults", W2_VAULT, Some(v1_cur))
+    h.set_in("before", W2_VAULT, None)
+    h.set_in("reanchorBefore", W2_VAULT, None)
+    h.set_in("on", W2_VAULT, Some(base_codec::json_obj([
+      (LW_ST, base_codec::json_obj([("seq", base_codec::json_int(1)), ("items", base_codec::json_obj([])), ("sig", base_codec::json_str(vj_sig(v1_cur)))])),
+    ])))
+    vault_put_prior(LW_WS, h, v0_p, 1L)
+  })
+  let _ = w2.core.vault_take_items(LW_WS, W2_VAULT, [i_r])
+  let _ = rt2.run_ready()
+  let cap_r = w2.core.vault_cap(LW_WS, W2_VAULT)
+  let vr = VaultRecovering::{
+    ws: LW_WS,
+    sub: "u-alice",
+    device: lw_pub_hex(keys.a1_base),
+    lock: old_lock,
+    here: Some(c_alice),
+    cert_published: true,
+    start: w2.core.auth.capture(),
+    epoch: w2.core.account_epoch,
+    rpub: rpub2,
+    rpriv: rpriv2,
+    spub: spub2,
+    sseed: sseed2,
+    entropy: ent2,
+    tag: w2_tag(),
+    ids: [W2_VAULT],
+    recovered: 0,
+    others: 0,
+    root: None,
+    waited: None,
+    roots: r_roots,
+    succession: 0,
+    cert: Some(c_alice),
+    at_base: 100L,
+    unrecoverable: 0,
+    incomplete: 0,
+    root_missing: false,
+    unverified: 0,
+    key_err: None,
+    init_read_incomplete: false,
+    init_missed_sids: [],
+    catchup_done: false,
+    seen_ids: Map::new(),
+    done_ids: Map::new(),
+    skipped_sigs: Map::new(),
+    unverified_ids: Map::new(),
+  }
+  let mut out : Option[Result[(Int, Int), protocol::CoreError]] = None
+  w2.core.vault_migrate_earlier_k(vr, v1_cur, k1, [], cap_r, fn() -> Option[protocol::CoreError] { None }, 1L, fn(r : Result[(Int, Int), protocol::CoreError]) -> Unit {
+    out = Some(r)
+  })
+  let _ = rt2.run_ready()
+  match out {
+    Some(Ok((left, lost))) => vt_must(left == 0 && lost == 0, "reanchor from priors-only candidate migrated cleanly: left=" + left.to_string() + " lost=" + lost.to_string())
+    other => panic("unexpected reanchor result: " + (match other { Some(Err(e)) => e.code + ":" + e.message; _ => "none" }))
+  }
+  let migrated = match w2.st.items.get(W2_VAULT + "/" + iid_r) { Some(x) => x; None => panic("missing migrated") }
+  vt_must(vj_num(migrated, "epoch") == 1L && vault_core::decrypt(k1, vj_text(migrated, "ct"), vault_core::item_context(LW_WS, W2_VAULT, iid_r, 1L, 1L)).is_ok(), "priors-only item re-encrypted under k1")
+  // Legitimate stationless workspace recovery succeeds when all items are already at current epoch.
+  let rt_sl = effect::Runtime::new()
+  let w_sl = w2_core(rt_sl, "l2-rec-stationless")
+  let (words_sl, rpub_sl, _, _) = w2_words(523)
+  let ok_view = "{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"stations\":[]}"
+  let _ = w_sl.core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(ok_view), base_codec::json_int64(2000L)])
+  w_sl.st.down = true
+  let v0_sl = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 0L, 0L, ["u-alice"], k0, [c_alice], name="SL0", at=100L, rec_pub=Some(rpub_sl))
+  let v1_sl = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 1L, 1L, ["u-alice"], k1, [c_alice], name="SL1", at=110L, rec_pub=Some(rpub_sl))
+  let iid_sl = "i_01J0000000000000000000SL11"
+  let i1_sl = vrr_signed_item(keys.a1_sign, LW_WS, W2_VAULT, iid_sl, 0L, 1L, k1, "stationless-ok")
+  let _ = w_sl.core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.set_in("vaults", W2_VAULT, Some(v1_sl))
+    h.set_in("on", W2_VAULT, None)
+    h.set_in("at", W2_VAULT, None)
+    vault_put_prior(LW_WS, h, v0_sl, 1L)
+  })
+  let _ = w_sl.core.vault_take_items(LW_WS, W2_VAULT, [i1_sl])
+  let _ = rt_sl.run_ready()
+  vt_must(w_sl.core.vault_stationless(LW_WS, W2_VAULT), "stationless workspace recognized")
+  let rec_sl = vt_call(w_sl.core, 1, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words_sl + "\"}")
+  let rec_sl_s = base_codec::json_stringify(rec_sl)
+  let rec_sl_ok = vt_ok(rec_sl)
+  vt_must(vj_num(rec_sl_ok, "unrecoverable") == 0L, "stationless recovery must not report incomplete or unrecoverable: " + rec_sl_s)
+  // Station read whose local vaultItems write fails must not report recovery success.
+  let rt_wf = effect::Runtime::new()
+  let w_wf = w2_core(rt_wf, "l2-rec-items-write-fail")
+  let (words_wf, rpub_wf, _, _) = w2_words(524)
+  let v0_wf = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 0L, 0L, ["u-alice"], k0, [c_alice], name="WF0", at=100L, rec_pub=Some(rpub_wf))
+  let v1_wf = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 1L, 1L, ["u-alice"], k1, [c_alice], name="WF1", at=110L, rec_pub=Some(rpub_wf))
+  let iid_wf = "i_01J0000000000000000000WF11"
+  let i0_wf = vrr_signed_item(keys.a1_sign, LW_WS, W2_VAULT, iid_wf, 0L, 0L, k0, "remote-only-write-fail")
+  w_wf.st.boxes.push(c_alice)
+  w_wf.st.vaults.set(W2_VAULT, v1_wf)
+  w_wf.st.items.set(W2_VAULT + "/" + iid_wf, i0_wf)
+  let _ = w_wf.core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.set_in("vaults", W2_VAULT, Some(v1_wf))
+    vault_put_prior(LW_WS, h, v0_wf, 1L)
+  })
+  let _ = rt_wf.run_ready()
+  w_wf.sim.fail_pref_key = "vaultItems:" + W2_VAULT
+  let rec_wf = vt_call(w_wf.core, 1, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words_wf + "\"}")
+  let rec_wf_s = base_codec::json_stringify(rec_wf)
+  vt_must(vt_code(rec_wf) == "vault_recovery_incomplete", "failed vaultItems write during station read must return vault_recovery_incomplete: " + rec_wf_s)
+  // Remote-only prior and old item: initial stale read write failure returns incomplete, retry migrates item to e1.
+  let rt_rp = effect::Runtime::new()
+  let w_rp = w2_core(rt_rp, "l2-rec-remote-prior-write-fail")
+  let s_rp = l2_station(w_rp.st, w_rp.core, true)
+  l2_attach(w_rp.core, LW_WS + "/" + LW_ST, s_rp)
+  let (words_rp, rpub_rp, _, _) = w2_words(525)
+  let v0_rp = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 0L, 0L, ["u-alice"], k0, [c_alice], name="RP0", at=100L, rec_pub=Some(rpub_rp))
+  let v1_rp = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 1L, 1L, ["u-alice"], k1, [c_alice], name="RP1", at=110L, rec_pub=Some(rpub_rp))
+  let iid_rp = "i_01J0000000000000000000RP11"
+  let i0_rp = vrr_signed_item(keys.a1_sign, LW_WS, W2_VAULT, iid_rp, 0L, 0L, k0, "remote-prior-and-item")
+  w_rp.st.boxes.push(c_alice)
+  w_rp.st.vaults.set(W2_VAULT, v1_rp)
+  let _ = s_rp.archive_prior(W2_VAULT, v0_rp, 1L)
+  w_rp.st.items.set(W2_VAULT + "/" + iid_rp, i0_rp)
+  let _ = w_rp.core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.set_in("vaults", W2_VAULT, Some(v1_rp))
+  })
+  let _ = rt_rp.run_ready()
+  w_rp.sim.fail_pref_key = "vaultItems:" + W2_VAULT
+  let rec_rp1 = vt_call(w_rp.core, 1, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words_rp + "\"}")
+  let rec_rp1_s = base_codec::json_stringify(rec_rp1)
+  vt_must(vt_code(rec_rp1) == "vault_recovery_incomplete", "remote-only prior with failed vaultItems write must return vault_recovery_incomplete: " + rec_rp1_s)
+  w_rp.sim.fail_pref_key = ""
+  let rec_rp2 = vt_call(w_rp.core, 2, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words_rp + "\"}")
+  let rec_rp2_s = base_codec::json_stringify(rec_rp2)
+  vt_must(vj_num(vt_ok(rec_rp2), "unrecoverable") == 0L, "retry after clearing write failure must succeed: " + rec_rp2_s)
+  let migrated_rp = match w_rp.st.items.get(W2_VAULT + "/" + iid_rp) { Some(x) => x; None => panic("missing migrated remote-prior item") }
+  vt_must(vj_num(migrated_rp, "epoch") == 1L && vault_core::decrypt(k1, vj_text(migrated_rp, "ct"), vault_core::item_context(LW_WS, W2_VAULT, iid_rp, 1L, 1L)).is_ok(), "remote-only old item migrated to e1")
+  // Two-station workspace with unreachable peer and only current-epoch items succeeds both with and without e0 prior.
+  for with_prior in [false, true] {
+    let rt_off = effect::Runtime::new()
+    let w_off = w2_core(rt_off, if with_prior { "l2-rec-offline-peer-prior" } else { "l2-rec-offline-peer-noprior" })
+    let (words_off, rpub_off, _, _) = w2_words(if with_prior { 526 } else { 527 })
+    wvt_roster(w_off.core, [LW_ST, LW_ST2])
+    let v0_off = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 0L, 0L, ["u-alice"], k0, [c_alice], name="OF0", at=100L, rec_pub=Some(rpub_off))
+    let v1_off = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 1L, 1L, ["u-alice"], k1, [c_alice], name="OF1", at=110L, rec_pub=Some(rpub_off))
+    let iid_off = "i_01J0000000000000000000OF11"
+    let i1_off = vrr_signed_item(keys.a1_sign, LW_WS, W2_VAULT, iid_off, 0L, 1L, k1, "current-epoch-only")
+    w_off.st.boxes.push(c_alice)
+    w_off.st.vaults.set(W2_VAULT, v1_off)
+    w_off.st.items.set(W2_VAULT + "/" + iid_off, i1_off)
+    let _ = w_off.core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+      h.set_in("vaults", W2_VAULT, Some(v1_off))
+      if with_prior { vault_put_prior(LW_WS, h, v0_off, 1L) }
+    })
+    let _ = w_off.core.vault_take_items(LW_WS, W2_VAULT, [i1_off])
+    let _ = rt_off.run_ready()
+    let rec_off = vt_call(w_off.core, 1, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words_off + "\"}")
+    let rec_off_s = base_codec::json_stringify(rec_off)
+    vt_must(vj_num(vt_ok(rec_off), "unrecoverable") == 0L, "offline peer with current-epoch items must succeed (with_prior=" + with_prior.to_string() + "): " + rec_off_s)
+  }
+  vault_core::zero_bytes(k0); vault_core::zero_bytes(k1); vault_core::zero_bytes(k_lost); vault_core::zero_bytes(rpriv2); vault_core::zero_bytes(sseed2); vault_core::zero_bytes(ent2)
+}
+
+test "vault_priors 20: single-table vaultCarryAllowed orderings and removeMember reply/SSE orderings" {
+  let rt = effect::Runtime::new()
+  let keys = lw_keys()
+  let (core, s1, _s2, _host) = l2_setup_workspace(rt, "l2-onetable", keys)
+  let x_sign = lw_seed(201); let x_dev = lw_pub_hex(lw_seed(202))
+  let j_sign = lw_seed(203); let j_dev = lw_pub_hex(lw_seed(204))
+  let g = lw_genesis(keys, LW_WS)
+  let e1 = lw_entry(keys.a1_sign, LW_WS, 1, Some(lw_hash(g)), 1.0, "member", form::Json::Obj([("sub", lw_s("u-x")), ("email", lw_s("x@example.com")), ("role", lw_s("member"))]))
+  let e2 = lw_entry(keys.a1_sign, LW_WS, 2, Some(lw_hash(e1)), 2.0, "device", form::Json::Obj([("id", lw_s(x_dev)), ("sub", lw_s("u-x")), ("kind", lw_s("app")), ("label", lw_s("X1")), ("sign_key", lw_s(ed25519_key_id(x_sign)))]))
+  let e3 = lw_entry(keys.a1_sign, LW_WS, 3, Some(lw_hash(e2)), 3.0, "device", form::Json::Obj([("id", lw_s(j_dev)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("J1")), ("sign_key", lw_s(ed25519_key_id(j_sign)))]))
+  vt_must(core.apply_lock_chain([g, e1, e2, e3], lw_hash(g)).is_ok(), "seed X and J")
+  let vid = "v_01J00000000000000000001T01"
+  let c_alice = vt_cert(keys, 100)
+  let c_x = vs_cert(x_sign, x_dev, 205, 101)
+  s1.st.boxes.push(c_x)
+  let k0 = lw_seed(206); let k1 = lw_seed(207)
+  let v0 = l2_vault(vid, keys.a1_sign, "u-alice", "workspace", 0L, 0L, ["u-alice", "u-x"], k0, [c_alice, c_x], name="OT", at=100L)
+  s1.st.vaults.set(vid, v0)
+  let _ = vt_topic(core, 1, "vaults", ""); let _ = rt.run_ready()
+  // (a) X leaves vault -> writes new item -> X leaves lock: late item NOT listed.
+  let v_no_x = l2_vault(vid, keys.a1_sign, "u-alice", "workspace", 1L, 0L, ["u-alice"], k0, [c_alice], name="OT", at=101L)
+  let _ = core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit { h.set_in("vaults", vid, Some(v_no_x)) })
+  let i_x_late = vrr_signed_item(x_sign, LW_WS, vid, "i_01J00000000000000000001T11", 0L, 0L, k0, "x-late")
+  let _ = core.vault_change_items(LW_WS, vid, fn(all : Array[(String, base_codec::Json)]) -> Bool { base_codec::json_obj_set(all, "i_01J00000000000000000001T11", i_x_late); true })
+  let e4 = lw_entry(keys.a1_sign, LW_WS, 4, Some(lw_hash(e3)), 4.0, "member.remove", form::Json::Obj([("sub", lw_s("u-x"))]))
+  vt_must(core.apply_lock_chain([g, e1, e2, e3, e4], lw_hash(g)).is_ok(), "X leaves lock")
+  core.vault_snapshot_carry_allowed(LW_WS)
+  vt_must(!core.vault_carry_allowed_has(LW_WS, vid, "i_01J00000000000000000001T11", vj_sig(i_x_late)), "(a) X late item after vault removal must not be listed")
+  // (b) J revoked -> writes new item -> owner leaves vault (or removed): late J item NOT listed.
+  let e5 = lw_entry(keys.a1_sign, LW_WS, 5, Some(lw_hash(e4)), 5.0, "device.remove", form::Json::Obj([("id", lw_s(j_dev))]))
+  vt_must(core.apply_lock_chain([g, e1, e2, e3, e4, e5], lw_hash(g)).is_ok(), "J revoked")
+  core.vault_snapshot_carry_allowed(LW_WS)
+  let i_j_late = vrr_signed_item(j_sign, LW_WS, vid, "i_01J00000000000000000001T21", 0L, 0L, k0, "j-late")
+  let _ = core.vault_change_items(LW_WS, vid, fn(all : Array[(String, base_codec::Json)]) -> Bool { base_codec::json_obj_set(all, "i_01J00000000000000000001T21", i_j_late); true })
+  let v_empty = l2_vault(vid, keys.a1_sign, "u-alice", "workspace", 2L, 0L, [], k0, [c_alice], name="OT", at=102L)
+  let _ = core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit { h.set_in("vaults", vid, Some(v_empty)) })
+  vt_must(!core.vault_carry_allowed_has(LW_WS, vid, "i_01J00000000000000000001T21", vj_sig(i_j_late)), "(b) J late item after revocation must not be listed")
+  // (c) X re-added to lock and vault -> writes item -> removed again -> listed!
+  let e6 = lw_entry(keys.a1_sign, LW_WS, 6, Some(lw_hash(e5)), 6.0, "member", form::Json::Obj([("sub", lw_s("u-x")), ("email", lw_s("x@example.com")), ("role", lw_s("member"))]))
+  let e7 = lw_entry(keys.a1_sign, LW_WS, 7, Some(lw_hash(e6)), 7.0, "device", form::Json::Obj([("id", lw_s(x_dev)), ("sub", lw_s("u-x")), ("kind", lw_s("app")), ("label", lw_s("X1")), ("sign_key", lw_s(ed25519_key_id(x_sign)))]))
+  vt_must(core.apply_lock_chain([g, e1, e2, e3, e4, e5, e6, e7], lw_hash(g)).is_ok(), "re-add X")
+  let v_with_x = l2_vault(vid, keys.a1_sign, "u-alice", "workspace", 3L, 0L, ["u-alice", "u-x"], k0, [c_alice, c_x], name="OT", at=103L)
+  let _ = core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit { h.set_in("vaults", vid, Some(v_with_x)) })
+  let i_x_ok = vrr_signed_item(x_sign, LW_WS, vid, "i_01J00000000000000000001T31", 0L, 0L, k0, "x-legit-readded")
+  let _ = core.vault_change_items(LW_WS, vid, fn(all : Array[(String, base_codec::Json)]) -> Bool { base_codec::json_obj_set(all, "i_01J00000000000000000001T31", i_x_ok); true })
+  let v_no_x2 = l2_vault(vid, keys.a1_sign, "u-alice", "workspace", 4L, 1L, ["u-alice"], k1, [c_alice], name="OT", at=104L)
+  let _ = core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit { h.set_in("vaults", vid, Some(v_no_x2)) })
+  vt_must(core.vault_carry_allowed_has(LW_WS, vid, "i_01J00000000000000000001T31", vj_sig(i_x_ok)), "(c) re-added X item written as member must be listed on removal")
+  // (d) `vault.removeMember` carries X's item to epoch 1 in BOTH orderings (reply before SSE, SSE before reply).
+  for sse_first in [false, true] {
+    let rt_d = effect::Runtime::new()
+    let (core_d, sd, _sd2, _hd) = l2_setup_workspace(rt_d, if sse_first { "l2-rm-sse" } else { "l2-rm-reply" }, keys)
+    let gd = lw_genesis(keys, LW_WS)
+    let ed1 = lw_entry(keys.a1_sign, LW_WS, 1, Some(lw_hash(gd)), 1.0, "member", form::Json::Obj([("sub", lw_s("u-x")), ("email", lw_s("x@example.com")), ("role", lw_s("member"))]))
+    let ed2 = lw_entry(keys.a1_sign, LW_WS, 2, Some(lw_hash(ed1)), 2.0, "device", form::Json::Obj([("id", lw_s(x_dev)), ("sub", lw_s("u-x")), ("kind", lw_s("app")), ("label", lw_s("X1")), ("sign_key", lw_s(ed25519_key_id(x_sign)))]))
+    vt_must(core_d.apply_lock_chain([gd, ed1, ed2], lw_hash(gd)).is_ok(), "d lock")
+    let vd = "v_01J00000000000000000001D01"
+    let iid_d = "i_01J00000000000000000001D01"
+    let kd = lw_seed(208)
+    let v0_d = l2_vault(vd, keys.a1_sign, "u-alice", "workspace", 0L, 0L, ["u-alice", "u-x"], kd, [c_alice, c_x], name="RM", at=100L)
+    let ix_d = vrr_signed_item(x_sign, LW_WS, vd, iid_d, 0L, 0L, kd, "x-item-carried")
+    sd.st.boxes.push(c_x)
+    sd.st.vaults.set(vd, v0_d)
+    sd.st.items.set(vd + "/" + iid_d, ix_d)
+    let _ = vt_topic(core_d, 1, "vaults", ""); let _ = rt_d.run_ready()
+    if sse_first {
+      sd.on_put_vault_before_reply = Some(fn(pv : String, body : base_codec::Json) -> Unit {
+        if pv == vd { core_d.station_memory_told(LW_WS + "/" + LW_ST, "vault", body) }
+      })
+    }
+    let rm = vt_ok(vt_call(core_d, 2, "vault.removeMember", "{" + vt_ws() + ",\"vault\":\"" + vd + "\",\"sub\":\"u-x\"}"))
+    let _ = rt_d.run_ready()
+    if !sse_first {
+      core_d.station_memory_told(LW_WS + "/" + LW_ST, "vault", vk_station_vault(sd.st, vd))
+      let _ = rt_d.run_ready()
+    }
+    vt_must(vj_true(rm, "removed"), "(d) removeMember succeeded sse_first=" + sse_first.to_string())
+    let carried = match sd.st.items.get(vd + "/" + iid_d) { Some(x) => x; None => panic("missing carried item") }
+    vt_must(vj_num(carried, "epoch") == 1L && vj_num(carried, "version") == 1L, "(d) X item carried to epoch 1 (sse_first=" + sse_first.to_string() + "): " + base_codec::json_stringify(carried))
+    vault_core::zero_bytes(kd)
+  }
+  vault_core::zero_bytes(k0); vault_core::zero_bytes(k1)
+}
+
+test "vault_priors 21: priorFull defers dependent item without blocking independent items or deletes" {
+  let rt = effect::Runtime::new()
+  let keys = lw_keys()
+  let (core, s1, s2, _host) = l2_setup_workspace(rt, "l2-prior-full", keys)
+  let g = lw_genesis(keys, LW_WS)
+  let e_st2 = lw_entry(keys.a1_sign, LW_WS, 1, Some(lw_hash(g)), 1.0, "station", form::Json::Obj([("key", lw_s(LW_ST2)), ("name", lw_s("Two"))]))
+  vt_must(core.apply_lock_chain([g, e_st2], lw_hash(g)).is_ok(), "both stations")
+  let vid = "v_01J0000000000000000000PF01"
+  let iid_dep = "i_01J0000000000000000000PF11"
+  let iid_ind = "i_01J0000000000000000000PF12"
+  let iid_del = "i_01J0000000000000000000PF13"
+  let c_alice = vt_cert(keys, 100)
+  let k0 = lw_seed(211); let k1 = lw_seed(212)
+  let v0 = l2_vault(vid, keys.a1_sign, "u-alice", "workspace", 0L, 0L, ["u-alice"], k0, [c_alice], name="PF", at=100L)
+  let v_cur = l2_vault(vid, keys.a1_sign, "u-alice", "workspace", 33L, 33L, ["u-alice"], k1, [c_alice], name="PF", at=500L)
+  let i_dep = vrr_signed_item(keys.a1_sign, LW_WS, vid, iid_dep, 0L, 0L, k0, "needs-v0-prior")
+  let i_ind = vrr_signed_item(keys.a1_sign, LW_WS, vid, iid_ind, 0L, 33L, k1, "independent-cur")
+  let i_del = match vault_core::sign_record(keys.a1_sign, vault_core::tag_item, form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", lw_s(LW_WS)),
+    ("id", lw_s(iid_del)),
+    ("vault", lw_s(vid)),
+    ("version", form::Json::Num(1.0)),
+    ("epoch", form::Json::Num(33.0)),
+    ("ct", lw_s("")),
+    ("at", form::Json::Num(500.0)),
+    ("deleted", form::Json::Bool(true)),
+  ])) { Ok(s) => form_to_codec(s); Err(e) => panic("sign del: " + e) }
+  // Fill S2 with 32 live-item-protected priors (epochs 1..32) so priorOf(v0) returns `priorFull: true`.
+  s2.st.vaults.set(vid, v_cur)
+  for k in 0..<32 {
+    let ep = (1 + k).to_int64()
+    let hp = l2_vault(vid, keys.a1_sign, "u-alice", "workspace", ep, ep, ["u-alice"], k1, [c_alice], name="HP" + k.to_string(), at=(200 + k).to_int64())
+    let _ = s2.archive_prior(vid, hp, 33L)
+    let hi_id = "i_01J0000000000000000000PH" + (if k < 10 { "0" + k.to_string() } else { k.to_string() })
+    let hi = vrr_signed_item(keys.a1_sign, LW_WS, vid, hi_id, 0L, ep, k1, "hp-" + k.to_string())
+    s2.st.items.set(vid + "/" + hi_id, hi)
+  }
+  s1.st.vaults.set(vid, v_cur)
+  let _ = s1.archive_prior(vid, v0, 33L)
+  s1.st.items.set(vid + "/" + iid_dep, i_dep)
+  s1.st.items.set(vid + "/" + iid_ind, i_ind)
+  s1.st.items.set(vid + "/" + iid_del, i_del)
+  let _ = vt_topic(core, 1, "vaults", ""); let _ = rt.run_ready()
+  vt_must(s2.prior_of_calls >= 1, "S2 must receive priorOf attempt for v0")
+  vt_must(s2.st.items.get(vid + "/" + iid_dep).is_none(), "item depending on priorFull v0 must be deferred")
+  vt_must(s2.st.items.get(vid + "/" + iid_ind).is_some(), "independent item under K1 must still replicate")
+  vt_must(s2.st.items.get(vid + "/" + iid_del).is_some(), "delete tombstone must still replicate")
+  // Same-epoch diff-key priorFull triggers automatic convergence and advances the vault epoch.
+  let rt_se = effect::Runtime::new()
+  let (core_se, s1_se, s2_se, _host_se) = l2_setup_workspace(rt_se, "l2-prior-full-se", keys)
+  vt_must(core_se.apply_lock_chain([g, e_st2], lw_hash(g)).is_ok(), "both stations se")
+  let vid_se = "v_01J0000000000000000000PF02"
+  let iid_se = "i_01J0000000000000000000PF21"
+  let k_se = lw_seed(213)
+  let v_cur_se = l2_vault(vid_se, keys.a1_sign, "u-alice", "workspace", 33L, 33L, ["u-alice"], k1, [c_alice], name="PFSE", at=500L)
+  let v_se = l2_vault(vid_se, keys.a1_sign, "u-alice", "workspace", 32L, 33L, ["u-alice"], k_se, [c_alice], name="PFSE-ALT", at=490L)
+  let i_se = vrr_signed_item(keys.a1_sign, LW_WS, vid_se, iid_se, 0L, 33L, k_se, "same-ep-diff-key")
+  s2_se.st.vaults.set(vid_se, v_cur_se)
+  for k in 0..<32 {
+    let ep = (1 + k).to_int64()
+    let hp = l2_vault(vid_se, keys.a1_sign, "u-alice", "workspace", ep, ep, ["u-alice"], k1, [c_alice], name="SHP" + k.to_string(), at=(200 + k).to_int64())
+    let _ = s2_se.archive_prior(vid_se, hp, 33L)
+    let hi_id = "i_01J0000000000000000000SP" + (if k < 10 { "0" + k.to_string() } else { k.to_string() })
+    let hi = vrr_signed_item(keys.a1_sign, LW_WS, vid_se, hi_id, 0L, ep, k1, "shp-" + k.to_string())
+    s2_se.st.items.set(vid_se + "/" + hi_id, hi)
+  }
+  s1_se.st.vaults.set(vid_se, v_cur_se)
+  let _ = s1_se.archive_prior(vid_se, v_se, 33L)
+  s1_se.st.items.set(vid_se + "/" + iid_se, i_se)
+  let _ = vt_topic(core_se, 1, "vaults", ""); let _ = rt_se.run_ready()
+  vt_must(s2_se.prior_of_calls >= 1, "S2 must receive priorOf attempt for same-epoch prior v_se")
+  vt_must(vj_num(vk_station_vault(s1_se.st, vid_se), "epoch") == 34L, "same-epoch priorFull must converge and advance epoch to 34: " + base_codec::json_stringify(vk_station_vault(s1_se.st, vid_se)))
+  vault_core::zero_bytes(k0); vault_core::zero_bytes(k1); vault_core::zero_bytes(k_se)
+}
+
+test "vault_priors 22: open routes carry to station holding item, tolerates stale sibling, and awaits queued carry" {
+  let keys = lw_keys()
+  let c_alice = vt_cert(keys, 100)
+  // (a) S1 (lexicographically earlier) lacks the item; S2 holds it -> open returns plaintext and routes carry to S2.
+  let rt_a = effect::Runtime::new()
+  let (core_a, s1_a, s2_a, _h_a) = l2_setup_workspace(rt_a, "l2-open-route-s2", keys)
+  let g = lw_genesis(keys, LW_WS)
+  let e_st2 = lw_entry(keys.a1_sign, LW_WS, 1, Some(lw_hash(g)), 1.0, "station", form::Json::Obj([("key", lw_s(LW_ST2)), ("name", lw_s("Two"))]))
+  vt_must(core_a.apply_lock_chain([g, e_st2], lw_hash(g)).is_ok(), "two stations a")
+  let vid_a = "v_01J000000000000000000022A1"
+  let iid_a = "i_01J000000000000000000022A1"
+  let k0 = lw_seed(221); let k1 = lw_seed(222)
+  let v0_a = l2_vault(vid_a, keys.a1_sign, "u-alice", "workspace", 0L, 0L, ["u-alice"], k0, [c_alice], name="R22A", at=100L)
+  let v1_a = l2_vault(vid_a, keys.a1_sign, "u-alice", "workspace", 1L, 1L, ["u-alice"], k1, [c_alice], name="R22A", at=110L)
+  let i_a = vrr_signed_item(keys.a1_sign, LW_WS, vid_a, iid_a, 0L, 0L, k0, "on-s2-only")
+  s1_a.st.vaults.set(vid_a, v1_a); let _ = s1_a.archive_prior(vid_a, v0_a, 1L)
+  s2_a.st.vaults.set(vid_a, v1_a); let _ = s2_a.archive_prior(vid_a, v0_a, 1L)
+  let _ = vt_topic(core_a, 1, "vaults", ""); let _ = rt_a.run_ready()
+  s2_a.st.items.set(vid_a + "/" + iid_a, i_a)
+  vt_must(core_a.vault_take_items(LW_WS, vid_a, [i_a]), "take i_a")
+  let _ = core_a.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    vault_holds_items(h, vid_a, LW_ST2, [i_a])
+  })
+  s1_a.st.seen.clear(); s2_a.st.seen.clear()
+  let ok_a = vt_ok(vt_call(core_a, 2, "vault.open", "{" + vt_ws() + ",\"vault\":\"" + vid_a + "\",\"item\":\"" + iid_a + "\"}"))
+  let sa = base_codec::json_stringify(ok_a)
+  vt_must(sa.contains("on-s2-only"), "open must return plaintext when only S2 holds item: " + sa)
+  let mut s2_got_put = false
+  let mut s1_got_carry_put = false
+  for line in s2_a.st.seen { if line.contains("PUT /vault/items") && line.contains("prevSig=") { s2_got_put = true } }
+  for line in s1_a.st.seen { if line.contains("PUT /vault/items") && line.contains("prevSig=") { s1_got_carry_put = true } }
+  vt_must(s2_got_put && !s1_got_carry_put, "carry must route directly to S2 holding item (s2=" + s2_got_put.to_string() + ", s1_carry=" + s1_got_carry_put.to_string() + ")")
+  let carried_a = match s2_a.st.items.get(vid_a + "/" + iid_a) { Some(x) => x; None => panic("missing carried_a") }
+  vt_must(vj_num(carried_a, "epoch") == 1L && vj_num(carried_a, "version") == 1L, "carried_a advanced on S2")
+  // (b) S1 has only an older version of the item -> vault.open returns the newer plaintext without error.
+  let rt_b = effect::Runtime::new()
+  let (core_b, s1_b, s2_b, _h_b) = l2_setup_workspace(rt_b, "l2-open-stale-s1", keys)
+  vt_must(core_b.apply_lock_chain([g, e_st2], lw_hash(g)).is_ok(), "two stations b")
+  let vid_b = "v_01J000000000000000000022B1"
+  let iid_b = "i_01J000000000000000000022B1"
+  let v0_b = l2_vault(vid_b, keys.a1_sign, "u-alice", "workspace", 0L, 0L, ["u-alice"], k0, [c_alice], name="R22B", at=100L)
+  let v1_b = l2_vault(vid_b, keys.a1_sign, "u-alice", "workspace", 1L, 1L, ["u-alice"], k1, [c_alice], name="R22B", at=110L)
+  let i_b_old = vrr_signed_item(keys.a1_sign, LW_WS, vid_b, iid_b, 0L, 0L, k0, "older-on-s1")
+  let i_b_new = vrr_signed_item(keys.a1_sign, LW_WS, vid_b, iid_b, 1L, 0L, k0, "newer-on-s2")
+  s1_b.st.vaults.set(vid_b, v1_b); let _ = s1_b.archive_prior(vid_b, v0_b, 1L); s1_b.st.items.set(vid_b + "/" + iid_b, i_b_old)
+  s2_b.st.vaults.set(vid_b, v1_b); let _ = s2_b.archive_prior(vid_b, v0_b, 1L); s2_b.st.items.set(vid_b + "/" + iid_b, i_b_new)
+  let _ = vt_topic(core_b, 1, "vaults", ""); let _ = rt_b.run_ready()
+  s1_b.st.items.set(vid_b + "/" + iid_b, i_b_old)
+  let ok_b = vt_ok(vt_call(core_b, 2, "vault.open", "{" + vt_ws() + ",\"vault\":\"" + vid_b + "\",\"item\":\"" + iid_b + "\"}"))
+  let sb = base_codec::json_stringify(ok_b)
+  vt_must(sb.contains("newer-on-s2") && !sb.contains("older-on-s1"), "open must return newer plaintext when S1 lags: " + sb)
+  // (c) Opening an uncarried item while a rekey carry holds the vault queue returns Ok with the carried version plaintext.
+  let rt_c = effect::Runtime::new()
+  let (core_c, s1_c, _s2_c, _h_c) = l2_setup_workspace(rt_c, "l2-open-queued-carry", keys)
+  let vid_c = "v_01J000000000000000000022C1"
+  let iid_c = "i_01J000000000000000000022C1"
+  let v0_c = l2_vault(vid_c, keys.a1_sign, "u-alice", "workspace", 0L, 0L, ["u-alice"], k0, [c_alice], name="R22C", at=100L)
+  let v1_c = l2_vault(vid_c, keys.a1_sign, "u-alice", "workspace", 1L, 1L, ["u-alice"], k1, [c_alice], name="R22C", at=110L)
+  let i_c0 = vrr_signed_item(keys.a1_sign, LW_WS, vid_c, iid_c, 0L, 0L, k0, "queued-carry-val")
+  let i_c1 = vrr_signed_item(keys.a1_sign, LW_WS, vid_c, iid_c, 1L, 1L, k1, "queued-carry-val")
+  s1_c.st.vaults.set(vid_c, v1_c); let _ = s1_c.archive_prior(vid_c, v0_c, 1L); s1_c.st.items.set(vid_c + "/" + iid_c, i_c0)
+  let _ = vt_topic(core_c, 1, "vaults", ""); let _ = rt_c.run_ready()
+  let cap_c = core_c.vault_cap(LW_WS, vid_c)
+  vt_must(core_c.vault_keep_key(LW_WS, v1_c, vault_bytes_copy(k1), cap_c), "keep k1")
+  vt_must(core_c.vault_keep_key(LW_WS, v0_c, vault_bytes_copy(k0), cap_c, allow_history=true), "keep k0")
+  let held_end : Array[Option[() -> Unit]] = [None]
+  core_c.vault_giving_k(LW_WS, vid_c, fn(end : () -> Unit) -> Unit { held_end[0] = Some(end) }, fn() -> Unit { () })
+  vt_must(held_end[0].is_some(), "giving queue held")
+  let mut open_out : Option[Result[base_codec::Json, protocol::CoreError]] = None
+  core_c.vault_open_k(LW_WS, iid_c, Some(vid_c), fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    open_out = Some(r)
+  })
+  let _ = rt_c.run_ready()
+  vt_must(open_out.is_none(), "open must wait behind queued carry")
+  s1_c.st.items.set(vid_c + "/" + iid_c, i_c1)
+  vt_must(core_c.vault_take_items(LW_WS, vid_c, [i_c1]), "queued carry saves i_c1")
+  match held_end[0] { Some(end) => end(); None => panic("missing end") }
+  let _ = rt_c.run_ready()
+  match open_out {
+    Some(Ok(ans)) => {
+      let sc = base_codec::json_stringify(ans)
+      vt_must(vj_num(ans, "version") == 1L && sc.contains("queued-carry-val"), "queued open must return version 1 plaintext: " + sc)
+    }
+    Some(Err(e)) => panic("queued open failed: " + e.code + ":" + e.message)
+    None => panic("queued open never finished")
+  }
+  vault_core::zero_bytes(k0); vault_core::zero_bytes(k1)
+}
+
+test "vault_priors 23: single-flight convergence deduplicates triggers while S1 PUT is in flight" {
+  let rt = effect::Runtime::new()
+  let keys = lw_keys()
+  let (core, s1, s2, _host) = l2_setup_workspace(rt, "l2-converge-single-flight", keys)
+  let g = lw_genesis(keys, LW_WS)
+  let e_st2 = lw_entry(keys.a1_sign, LW_WS, 1, Some(lw_hash(g)), 1.0, "station", form::Json::Obj([("key", lw_s(LW_ST2)), ("name", lw_s("Two"))]))
+  vt_must(core.apply_lock_chain([g, e_st2], lw_hash(g)).is_ok(), "two stations")
+  let vid = "v_01J000000000000000000023C1"
+  let c_alice = vt_cert(keys, 100)
+  let k0 = lw_seed(231); let k1 = lw_seed(232)
+  let v_a = l2_vault(vid, keys.a1_sign, "u-alice", "workspace", 1L, 1L, ["u-alice"], k0, [c_alice], name="CSF", at=100L)
+  let v_b = l2_vault(vid, keys.a1_sign, "u-alice", "workspace", 2L, 0L, ["u-alice"], k1, [c_alice], name="CSF", at=110L)
+  // Seed both stations with `v_b` and only add `v_a` locally after reading so the first PUT starts deterministically.
+  s1.st.vaults.set(vid, v_b)
+  s2.st.vaults.set(vid, v_b)
+  let _ = vt_topic(core, 1, "vaults", ""); let _ = rt.run_ready()
+  let s1_puts = [0]
+  let s2_puts = [0]
+  let held_reply : Array[Option[(effect::Exit[HttpReply]) -> Unit]] = [None]
+  s1.on_put_vault_hold = Some(fn(pv : String, body : base_codec::Json, rk : (effect::Exit[HttpReply]) -> Unit) -> Bool {
+    if pv == vid && vj_num(body, "epoch") == 2L {
+      s1_puts[0] += 1
+      held_reply[0] = Some(rk)
+      return true
+    }
+    false
+  })
+  s2.on_put_vault_hold = Some(fn(pv : String, body : base_codec::Json, _rk : (effect::Exit[HttpReply]) -> Unit) -> Bool {
+    if pv == vid && vj_num(body, "epoch") == 2L {
+      s2_puts[0] += 1
+    }
+    false
+  })
+  let _ = core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    vault_put_prior(LW_WS, h, v_a, 0L)
+  })
+  core.vault_converge_epochs_soon(LW_WS)
+  let _ = rt.run_ready()
+  vt_must(s1_puts[0] == 1 && held_reply[0].is_some(), "S1 must receive first convergence PUT and hold it")
+  vt_must(s2_puts[0] == 0, "S2 must not be called while S1 PUT is held")
+  // Trigger convergence again while S1 PUT is in flight: must be suppressed by single-flight flag.
+  core.vault_converge_epochs_soon(LW_WS)
+  let _ = rt.run_ready()
+  vt_must(s1_puts[0] == 1 && s2_puts[0] == 0, "duplicate trigger during in-flight PUT must not send another PUT")
+  // Release S1 with 409 conflict: client re-reads S1, marks S1 failed, and retries on S2.
+  match held_reply[0] {
+    Some(rk) => rk(vrr_refuse(409, "vault_conflict", "conflict"))
+    None => panic("missing held reply")
+  }
+  let _ = rt.run_ready()
+  vt_must(s1_puts[0] == 1, "S1 must receive exactly 1 convergence PUT, got " + s1_puts[0].to_string())
+  vt_must(s2_puts[0] == 1, "S2 must receive exactly 1 convergence PUT, got " + s2_puts[0].to_string())
+  vt_must(vj_num(vk_station_vault(s2.st, vid), "epoch") == 2L, "vault converged on S2 to epoch 2")
+  // (b) Reset via production `station_stream_opened(..., resumed=false)` clears failed_stations and retry count.
+  let vid_r = "v_01J000000000000000000023R1"
+  let v_ra = l2_vault(vid_r, keys.a1_sign, "u-alice", "workspace", 1L, 1L, ["u-alice"], k0, [c_alice], name="CSR", at=120L)
+  let v_rb = l2_vault(vid_r, keys.a1_sign, "u-alice", "workspace", 2L, 0L, ["u-alice"], k1, [c_alice], name="CSR", at=130L)
+  s1.st.vaults.set(vid_r, v_rb)
+  s2.st.vaults.set(vid_r, v_rb)
+  let _ = core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    vault_holds(h, v_rb, LW_ST, None, core.vault_fits(LW_WS))
+    vault_holds(h, v_rb, LW_ST2, None, core.vault_fits(LW_WS))
+    vault_put_prior(LW_WS, h, v_ra, 0L)
+  })
+  let sr1_puts = [0]
+  let sr2_puts = [0]
+  let fail_once = [true]
+  s1.on_put_vault_hold = Some(fn(pv : String, body : base_codec::Json, rk : (effect::Exit[HttpReply]) -> Unit) -> Bool {
+    if pv == vid_r && vj_num(body, "epoch") == 2L {
+      sr1_puts[0] += 1
+      if fail_once[0] {
+        rk(vrr_refuse(409, "vault_conflict", "conflict"))
+        return true
+      }
+      return false
+    }
+    false
+  })
+  s2.on_put_vault_hold = Some(fn(pv : String, body : base_codec::Json, rk : (effect::Exit[HttpReply]) -> Unit) -> Bool {
+    if pv == vid_r && vj_num(body, "epoch") == 2L {
+      sr2_puts[0] += 1
+      rk(vrr_refuse(409, "vault_conflict", "conflict"))
+      return true
+    }
+    false
+  })
+  core.vault_converge_epochs_soon(LW_WS)
+  let _ = rt.run_ready()
+  vt_must(sr1_puts[0] == 1 && sr2_puts[0] == 1, "both stations failed once before stream reset")
+  fail_once[0] = false
+  core.station_stream_opened(LW_WS + "/" + LW_ST, resumed=false)
+  let _ = rt.run_ready()
+  vt_must(sr1_puts[0] == 2 && vj_num(vk_station_vault(s1.st, vid_r), "epoch") == 2L, "stream reset cleared failed state and retried S1 to success")
+  // (c) Higher-epoch prior injected while e2 PUT is in flight marks dirty and triggers e4 right after e2 succeeds.
+  let vid_d = "v_01J000000000000000000023D1"
+  let k2 = lw_seed(233)
+  let v_da = l2_vault(vid_d, keys.a1_sign, "u-alice", "workspace", 1L, 1L, ["u-alice"], k0, [c_alice], name="CSD", at=140L)
+  let v_db = l2_vault(vid_d, keys.a1_sign, "u-alice", "workspace", 2L, 0L, ["u-alice"], k1, [c_alice], name="CSD", at=150L)
+  let v_dc = l2_vault(vid_d, keys.a1_sign, "u-alice", "workspace", 3L, 3L, ["u-alice"], k2, [c_alice], name="CSD", at=160L)
+  s1.st.vaults.set(vid_d, v_db)
+  s2.st.vaults.set(vid_d, v_db)
+  let _ = core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    vault_holds(h, v_db, LW_ST, None, core.vault_fits(LW_WS))
+    vault_holds(h, v_db, LW_ST2, None, core.vault_fits(LW_WS))
+    vault_put_prior(LW_WS, h, v_da, 0L)
+  })
+  let d_hold : Array[Option[(base_codec::Json, (effect::Exit[HttpReply]) -> Unit)]] = [None]
+  let saw_e4 = [false]
+  s1.on_put_vault_hold = Some(fn(pv : String, body : base_codec::Json, rk : (effect::Exit[HttpReply]) -> Unit) -> Bool {
+    if pv == vid_d && vj_num(body, "epoch") == 2L && d_hold[0].is_none() {
+      d_hold[0] = Some((body, rk))
+      return true
+    }
+    if pv == vid_d && vj_num(body, "epoch") == 4L { saw_e4[0] = true }
+    false
+  })
+  s2.on_put_vault_hold = Some(fn(pv : String, body : base_codec::Json, _rk : (effect::Exit[HttpReply]) -> Unit) -> Bool {
+    if pv == vid_d && vj_num(body, "epoch") == 4L { saw_e4[0] = true }
+    false
+  })
+  core.vault_converge_epochs_soon(LW_WS)
+  let _ = rt.run_ready()
+  vt_must(d_hold[0].is_some(), "e2 PUT for dirty-flag test held on S1")
+  let _ = core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    vault_put_prior(LW_WS, h, v_dc, 0L)
+  })
+  core.vault_converge_epochs_soon(LW_WS)
+  let _ = rt.run_ready()
+  vt_must(!saw_e4[0], "e4 must wait until in-flight e2 completes")
+  match d_hold[0] {
+    Some((body2, rk2)) => {
+      s1.st.vaults.set(vid_d, body2)
+      rk2(vt_reply(200, base_codec::json_obj([("vault", body2)])))
+    }
+    None => panic("missing held e2")
+  }
+  let _ = rt.run_ready()
+  vt_must(saw_e4[0], "dirty trigger must automatically run e4 convergence after e2 succeeds")
+  // (d) `resumed=true` with fresh station clears failed_stations and reschedules convergence without full read.
+  let vid_rf = "v_01J000000000000000000023E1"
+  let v_rfa = l2_vault(vid_rf, keys.a1_sign, "u-alice", "workspace", 1L, 1L, ["u-alice"], k0, [c_alice], name="CRF", at=170L)
+  let v_rfb = l2_vault(vid_rf, keys.a1_sign, "u-alice", "workspace", 2L, 0L, ["u-alice"], k1, [c_alice], name="CRF", at=180L)
+  s1.st.vaults.set(vid_rf, v_rfb)
+  s2.st.vaults.set(vid_rf, v_rfb)
+  let _ = core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    vault_holds(h, v_rfb, LW_ST, None, core.vault_fits(LW_WS))
+    vault_holds(h, v_rfb, LW_ST2, None, core.vault_fits(LW_WS))
+    vault_put_prior(LW_WS, h, v_rfa, 0L)
+  })
+  let rf_puts = [0]
+  let rf_fail = [true]
+  s1.on_put_vault_hold = Some(fn(pv : String, body : base_codec::Json, rk : (effect::Exit[HttpReply]) -> Unit) -> Bool {
+    if pv == vid_rf && vj_num(body, "epoch") == 2L {
+      rf_puts[0] += 1
+      if rf_fail[0] { rk(vrr_refuse(409, "vault_conflict", "conflict")); return true }
+      return false
+    }
+    false
+  })
+  s2.on_put_vault_hold = Some(fn(pv : String, body : base_codec::Json, rk : (effect::Exit[HttpReply]) -> Unit) -> Bool {
+    if pv == vid_rf && vj_num(body, "epoch") == 2L {
+      rk(vrr_refuse(409, "vault_conflict", "conflict")); return true
+    }
+    false
+  })
+  core.vault_converge_epochs_soon(LW_WS); let _ = rt.run_ready()
+  vt_must(rf_puts[0] == 1, "resumed-fresh initial fail on S1")
+  rf_fail[0] = false
+  core.vault.station_read_fresh.set(LW_WS + "/" + LW_ST, true)
+  let gen_rf_before = core.vault.station_read_gen.get(LW_WS + "/" + LW_ST).unwrap_or(0L)
+  core.station_stream_opened(LW_WS + "/" + LW_ST, resumed=true)
+  let _ = rt.run_ready()
+  let gen_rf_after = core.vault.station_read_gen.get(LW_WS + "/" + LW_ST).unwrap_or(0L)
+  vt_must(gen_rf_after == gen_rf_before, "resumed=true with fresh read must reschedule without forcing full read")
+  vt_must(rf_puts[0] == 2 && vj_num(vk_station_vault(s1.st, vid_rf), "epoch") == 2L, "resumed=true with fresh read must retry and converge S1")
+  // (e) `resumed=true` with stale station forces full station read before converging S1.
+  let vid_rs = "v_01J000000000000000000023F1"
+  let v_rsa = l2_vault(vid_rs, keys.a1_sign, "u-alice", "workspace", 1L, 1L, ["u-alice"], k0, [c_alice], name="CRS", at=190L)
+  let v_rsb = l2_vault(vid_rs, keys.a1_sign, "u-alice", "workspace", 2L, 0L, ["u-alice"], k1, [c_alice], name="CRS", at=200L)
+  s1.st.vaults.set(vid_rs, v_rsb)
+  s2.st.vaults.set(vid_rs, v_rsb)
+  let _ = core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    vault_holds(h, v_rsb, LW_ST, None, core.vault_fits(LW_WS))
+    vault_holds(h, v_rsb, LW_ST2, None, core.vault_fits(LW_WS))
+    vault_put_prior(LW_WS, h, v_rsa, 0L)
+  })
+  let rs_puts = [0]
+  let rs_fail = [true]
+  s1.on_put_vault_hold = Some(fn(pv : String, body : base_codec::Json, rk : (effect::Exit[HttpReply]) -> Unit) -> Bool {
+    if pv == vid_rs && vj_num(body, "epoch") == 2L {
+      rs_puts[0] += 1
+      if rs_fail[0] { rk(vrr_refuse(409, "vault_conflict", "conflict")); return true }
+      return false
+    }
+    false
+  })
+  s2.on_put_vault_hold = Some(fn(pv : String, body : base_codec::Json, rk : (effect::Exit[HttpReply]) -> Unit) -> Bool {
+    if pv == vid_rs && vj_num(body, "epoch") == 2L {
+      rk(vrr_refuse(409, "vault_conflict", "conflict")); return true
+    }
+    false
+  })
+  core.vault_converge_epochs_soon(LW_WS); let _ = rt.run_ready()
+  vt_must(rs_puts[0] == 1, "resumed-stale initial fail on S1")
+  core.vault.station_read_fresh.set(LW_WS + "/" + LW_ST, false)
+  s1.reject_item_reads = true
+  let gen_rs0 = core.vault.station_read_gen.get(LW_WS + "/" + LW_ST).unwrap_or(0L)
+  core.station_stream_opened(LW_WS + "/" + LW_ST, resumed=true)
+  let _ = rt.run_ready()
+  let gen_rs1 = core.vault.station_read_gen.get(LW_WS + "/" + LW_ST).unwrap_or(0L)
+  vt_must(gen_rs1 > gen_rs0 && core.vault.station_read_fresh.get(LW_WS + "/" + LW_ST) != Some(true) && rs_puts[0] == 1, "first resumed=true with 500 items read leaves station stale")
+  s1.reject_item_reads = false
+  rs_fail[0] = false
+  core.station_stream_opened(LW_WS + "/" + LW_ST, resumed=true)
+  let _ = rt.run_ready()
+  let gen_rs2 = core.vault.station_read_gen.get(LW_WS + "/" + LW_ST).unwrap_or(0L)
+  vt_must(gen_rs2 > gen_rs1, "second resumed=true with stale read must run full station read")
+  vt_must(rs_puts[0] == 2 && vj_num(vk_station_vault(s1.st, vid_rs), "epoch") == 2L, "second resumed=true with stale read must converge S1 after full read")
+  vault_core::zero_bytes(k0); vault_core::zero_bytes(k1); vault_core::zero_bytes(k2)
+}
+
+test "vault_priors 24: conflict with failed follow-up read returns vault_conflict instead of stale plaintext" {
+  let rt = effect::Runtime::new()
+  let keys = lw_keys()
+  let (core, s1, _s2, _host) = l2_setup_workspace(rt, "l2-conflict-unread", keys)
+  let vid = "v_01J000000000000000000024A1"
+  let iid = "i_01J000000000000000000024A1"
+  let c_alice = vt_cert(keys, 100)
+  let k0 = lw_seed(241); let k1 = lw_seed(242)
+  let v0 = l2_vault(vid, keys.a1_sign, "u-alice", "workspace", 0L, 0L, ["u-alice"], k0, [c_alice], name="CU24", at=100L)
+  let v1 = l2_vault(vid, keys.a1_sign, "u-alice", "workspace", 1L, 1L, ["u-alice"], k1, [c_alice], name="CU24", at=110L)
+  let i0 = vrr_signed_item(keys.a1_sign, LW_WS, vid, iid, 0L, 0L, k0, "stale-secret-a")
+  s1.st.vaults.set(vid, v1); let _ = s1.archive_prior(vid, v0, 1L); s1.st.items.set(vid + "/" + iid, i0)
+  let _ = vt_topic(core, 1, "vaults", ""); let _ = rt.run_ready()
+  let cap = core.vault_cap(LW_WS, vid)
+  vt_must(core.vault_keep_key(LW_WS, v1, vault_bytes_copy(k1), cap), "keep k1")
+  vt_must(core.vault_keep_key(LW_WS, v0, vault_bytes_copy(k0), cap, allow_history=true), "keep k0")
+  s1.on_put_item = Some(fn(pv : String, _body : base_codec::Json) -> Unit {
+    if pv == vid {
+      // Remove item so `prevSig` rejects with 409 without `said.item`, and fail follow-up GET /vault/items.
+      s1.st.items.remove(vid + "/" + iid)
+      s1.reject_item_reads = true
+    }
+  })
+  let mut got_err = ""
+  core.vault_open_k(LW_WS, iid, Some(vid), fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    match r {
+      Err(e) => got_err = e.code
+      Ok(ans) => panic("expected vault_conflict when 409 follow-up read failed, got: " + base_codec::json_stringify(ans))
+    }
+  })
+  let _ = rt.run_ready()
+  vt_must(got_err == "vault_conflict", "expected vault_conflict, got: " + got_err)
+  // Subcase: 409 carries untrusted high-epoch item B + GET /vault/items returns 500 -> must NOT trust B as adopted.
+  let rt_u = effect::Runtime::new()
+  let (core_u, s1_u, _s2_u, _h_u) = l2_setup_workspace(rt_u, "l2-conflict-untrusted", keys)
+  let vid_u = "v_01J000000000000000000024B1"
+  let iid_u = "i_01J000000000000000000024B1"
+  let v0_u = l2_vault(vid_u, keys.a1_sign, "u-alice", "workspace", 0L, 0L, ["u-alice"], k0, [c_alice], name="CU24B", at=100L)
+  let v1_u = l2_vault(vid_u, keys.a1_sign, "u-alice", "workspace", 1L, 1L, ["u-alice"], k1, [c_alice], name="CU24B", at=110L)
+  let i0_u = vrr_signed_item(keys.a1_sign, LW_WS, vid_u, iid_u, 0L, 0L, k0, "stale-secret-u")
+  let i_untrusted = vrr_signed_item(lw_seed(249), LW_WS, vid_u, iid_u, 1L, 9L, k1, "untrusted-high-epoch")
+  s1_u.st.vaults.set(vid_u, v1_u); let _ = s1_u.archive_prior(vid_u, v0_u, 1L); s1_u.st.items.set(vid_u + "/" + iid_u, i0_u)
+  let _ = vt_topic(core_u, 1, "vaults", ""); let _ = rt_u.run_ready()
+  let cap_u = core_u.vault_cap(LW_WS, vid_u)
+  vt_must(core_u.vault_keep_key(LW_WS, v1_u, vault_bytes_copy(k1), cap_u), "keep k1_u")
+  vt_must(core_u.vault_keep_key(LW_WS, v0_u, vault_bytes_copy(k0), cap_u, allow_history=true), "keep k0_u")
+  s1_u.on_put_item = Some(fn(pv : String, _body : base_codec::Json) -> Unit {
+    if pv == vid_u {
+      s1_u.st.items.set(vid_u + "/" + iid_u, i_untrusted)
+      s1_u.reject_item_reads = true
+    }
+  })
+  let mut got_err_u = ""
+  core_u.vault_open_k(LW_WS, iid_u, Some(vid_u), fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    match r {
+      Err(e) => got_err_u = e.code
+      Ok(ans) => panic("untrusted 409 item with failed follow-up read must return vault_conflict, got: " + base_codec::json_stringify(ans))
+    }
+  })
+  let _ = rt_u.run_ready()
+  vt_must(got_err_u == "vault_conflict", "expected vault_conflict for untrusted 409 item, got: " + got_err_u)
+  // Subcase: 409 carries legitimate higher-epoch item B@v1/e2 and GET /vault/items returns 200 [B] while client stays on e1.
+  let rt_h = effect::Runtime::new()
+  let (core_h, s1_h, _s2_h, _h_h) = l2_setup_workspace(rt_h, "l2-conflict-unadopted-get200", keys)
+  let vid_h = "v_01J000000000000000000024C1"
+  let iid_h = "i_01J000000000000000000024C1"
+  let k2 = lw_seed(243)
+  let v0_h = l2_vault(vid_h, keys.a1_sign, "u-alice", "workspace", 0L, 0L, ["u-alice"], k0, [c_alice], name="CU24C", at=100L)
+  let v1_h = l2_vault(vid_h, keys.a1_sign, "u-alice", "workspace", 1L, 1L, ["u-alice"], k1, [c_alice], name="CU24C", at=110L)
+  let v2_h = l2_vault(vid_h, keys.a1_sign, "u-alice", "workspace", 2L, 2L, ["u-alice"], k2, [c_alice], name="CU24C", at=120L)
+  let i0_h = vrr_signed_item(keys.a1_sign, LW_WS, vid_h, iid_h, 0L, 0L, k0, "stale-secret-h")
+  let i_b_e2 = vrr_signed_item(keys.a1_sign, LW_WS, vid_h, iid_h, 1L, 2L, k2, "newer-epoch-b")
+  s1_h.st.vaults.set(vid_h, v1_h); let _ = s1_h.archive_prior(vid_h, v0_h, 1L); s1_h.st.items.set(vid_h + "/" + iid_h, i0_h)
+  let _ = vt_topic(core_h, 1, "vaults", ""); let _ = rt_h.run_ready()
+  let cap_h = core_h.vault_cap(LW_WS, vid_h)
+  vt_must(core_h.vault_keep_key(LW_WS, v1_h, vault_bytes_copy(k1), cap_h), "keep k1_h")
+  vt_must(core_h.vault_keep_key(LW_WS, v0_h, vault_bytes_copy(k0), cap_h, allow_history=true), "keep k0_h")
+  s1_h.on_put_item = Some(fn(pv : String, _body : base_codec::Json) -> Unit {
+    if pv == vid_h {
+      s1_h.st.vaults.set(vid_h, v2_h)
+      s1_h.st.items.set(vid_h + "/" + iid_h, i_b_e2)
+    }
+  })
+  let mut got_err_h = ""
+  core_h.vault_open_k(LW_WS, iid_h, Some(vid_h), fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    match r {
+      Err(e) => got_err_h = e.code
+      Ok(ans) => panic("unadopted GET 200 higher-epoch item must return vault_conflict, got: " + base_codec::json_stringify(ans))
+    }
+  })
+  let _ = rt_h.run_ready()
+  vt_must(got_err_h == "vault_conflict", "expected vault_conflict for unadopted higher-epoch GET 200 item, got: " + got_err_h)
+  // Subcase: lagging station returns older v2@e0 on 409 while local holds v3@e0 -> open returns v3 plaintext.
+  let rt_lag = effect::Runtime::new()
+  let (core_lag, s1_lag, _s2_lag, _h_lag) = l2_setup_workspace(rt_lag, "l2-conflict-lagging-v2", keys)
+  let vid_lag = "v_01J000000000000000000024D1"
+  let iid_lag = "i_01J000000000000000000024D1"
+  let v0_lag = l2_vault(vid_lag, keys.a1_sign, "u-alice", "workspace", 0L, 0L, ["u-alice"], k0, [c_alice], name="CU24D", at=100L)
+  let v1_lag = l2_vault(vid_lag, keys.a1_sign, "u-alice", "workspace", 1L, 1L, ["u-alice"], k1, [c_alice], name="CU24D", at=110L)
+  let i_v2 = vrr_signed_item(keys.a1_sign, LW_WS, vid_lag, iid_lag, 2L, 0L, k0, "older-secret-v2")
+  let i_v3 = vrr_signed_item(keys.a1_sign, LW_WS, vid_lag, iid_lag, 3L, 0L, k0, "current-secret-v3")
+  s1_lag.st.vaults.set(vid_lag, v1_lag); let _ = s1_lag.archive_prior(vid_lag, v0_lag, 1L); s1_lag.st.items.set(vid_lag + "/" + iid_lag, i_v3)
+  let _ = vt_topic(core_lag, 1, "vaults", ""); let _ = rt_lag.run_ready()
+  let cap_lag = core_lag.vault_cap(LW_WS, vid_lag)
+  vt_must(core_lag.vault_keep_key(LW_WS, v1_lag, vault_bytes_copy(k1), cap_lag), "keep k1_lag")
+  vt_must(core_lag.vault_keep_key(LW_WS, v0_lag, vault_bytes_copy(k0), cap_lag, allow_history=true), "keep k0_lag")
+  s1_lag.on_put_item = Some(fn(pv : String, _body : base_codec::Json) -> Unit {
+    if pv == vid_lag {
+      s1_lag.st.items.set(vid_lag + "/" + iid_lag, i_v2)
+    }
+  })
+  let mut got_lag = ""
+  core_lag.vault_open_k(LW_WS, iid_lag, Some(vid_lag), fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    match r {
+      Ok(ans) => {
+        vt_must(vj_num(ans, "version") == 3L, "expected v3 answer, got: " + base_codec::json_stringify(ans))
+        got_lag = base_codec::json_stringify(ans)
+      }
+      Err(e) => panic("lagging station returning older v2 on 409 must not report conflict, got: " + e.code + ":" + e.message)
+    }
+  })
+  let _ = rt_lag.run_ready()
+  vt_must(got_lag.contains("current-secret-v3"), "expected v3 plaintext from lagging 409, got: " + got_lag)
+  vault_core::zero_bytes(k0); vault_core::zero_bytes(k1); vault_core::zero_bytes(k2)
+}
+
+test "vault_priors 25: reanchor 409 never overwrites a concurrently adopted same-version winner" {
+  let rt = effect::Runtime::new()
+  let w = w2_core(rt, "l2-reanchor-409-winner")
+  let keys = lw_keys()
+  let c_alice = vt_cert(keys, 100)
+  let ent = lw_seed(525)
+  let (rpub, rpriv) = match vault_core::recovery_pair(ent) { Ok(p) => p; Err(e) => panic(e) }
+  let (spub, sseed) = match vault_core::recovery_sign_pair(ent) { Ok(p) => p; Err(e) => panic(e) }
+  let old_lock = match w.core.vault_lock_of(LW_WS) { Ok(l) => l; Err(e) => panic(e.message) }
+  let r_roots : Array[(String, vault::LockView)] = [("old-root", old_lock)]
+  let k0 = lw_seed(251); let k1 = lw_seed(252)
+  let iid = "i_01J000000000000000000025R1"
+  let i_old_a = vrr_signed_item(keys.a1_sign, LW_WS, W2_VAULT, iid, 0L, 0L, k0, "stale-source-a")
+  let i_win_b = vrr_signed_item(keys.a1_sign, LW_WS, W2_VAULT, iid, 0L, 0L, k0, "concurrent-winner-b")
+  let v0 = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 0L, 0L, ["u-alice"], k0, [c_alice], name="R25", at=100L, rec_pub=Some(rpub))
+  let v1 = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 1L, 1L, ["u-alice"], k1, [c_alice], name="R25", at=110L, rec_pub=Some(rpub))
+  w.st.boxes.push(c_alice)
+  w.st.vaults.set(W2_VAULT, v1)
+  // Leave station empty initially so `vault_read_all_items_k` and conflict follow-up GET see `there == false`.
+  let s1 = l2_station(w.st, w.core, true)
+  l2_attach(w.core, LW_WS + "/" + LW_ST, s1)
+  let put_calls = [0]
+  s1.on_put_item = Some(fn(pv : String, body : base_codec::Json) -> Unit {
+    if pv == W2_VAULT && vj_text(body, "id") == iid {
+      put_calls[0] += 1
+      if put_calls[0] == 2 {
+        // Plant winner B right before the station validates `copy=true&prevSig=none`.
+        w.st.items.set(W2_VAULT + "/" + iid, i_win_b)
+      }
+    }
+  })
+  let _ = w.core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.set_in("vaults", W2_VAULT, Some(v1))
+    h.set_in("on", W2_VAULT, Some(base_codec::json_obj([
+      (LW_ST, base_codec::json_obj([("seq", base_codec::json_int(1)), ("items", base_codec::json_obj([])), ("sig", base_codec::json_str(vj_sig(v1)))])),
+    ])))
+    vault_put_prior(LW_WS, h, v0, 1L)
+  })
+  let _ = w.core.vault_take_items(LW_WS, W2_VAULT, [i_old_a])
+  let _ = rt.run_ready()
+  let cap_r = w.core.vault_cap(LW_WS, W2_VAULT)
+  let vr = VaultRecovering::{
+    ws: LW_WS,
+    sub: "u-alice",
+    device: lw_pub_hex(keys.a1_base),
+    lock: old_lock,
+    here: Some(c_alice),
+    cert_published: true,
+    start: w.core.auth.capture(),
+    epoch: w.core.account_epoch,
+    rpub,
+    rpriv,
+    spub,
+    sseed,
+    entropy: ent,
+    tag: w2_tag(),
+    ids: [W2_VAULT],
+    recovered: 0,
+    others: 0,
+    root: None,
+    waited: None,
+    roots: r_roots,
+    succession: 0,
+    cert: Some(c_alice),
+    at_base: 100L,
+    unrecoverable: 0,
+    incomplete: 0,
+    root_missing: false,
+    unverified: 0,
+    key_err: None,
+    init_read_incomplete: false,
+    init_missed_sids: [],
+    catchup_done: false,
+    seen_ids: Map::new(),
+    done_ids: Map::new(),
+    skipped_sigs: Map::new(),
+    unverified_ids: Map::new(),
+  }
+  let mut out : Option[Result[(Int, Int), protocol::CoreError]] = None
+  w.core.vault_migrate_earlier_k(vr, v1, k1, [], cap_r, fn() -> Option[protocol::CoreError] { None }, 1L, fn(r : Result[(Int, Int), protocol::CoreError]) -> Unit {
+    out = Some(r)
+  })
+  let _ = rt.run_ready()
+  let mut saw_prev_none = false
+  for req in w.st.seen {
+    if req.starts_with("PUT /vault/items") && req.contains("copy=1") && req.contains("prevSig=none") {
+      saw_prev_none = true
+    }
+  }
+  vt_must(put_calls[0] == 2 && saw_prev_none, "reanchor must send copy=1&prevSig=none on PUT #2 after empty GET")
+  match w.st.items.get(W2_VAULT + "/" + iid) {
+    Some(kept) => vt_must(vj_num(kept, "version") == 0L && vj_sig(kept) == vj_sig(i_win_b), "prevSig=none 409 must preserve concurrent winner B without overwriting with stale A v+1")
+    None => panic("missing item after reanchor prevSig=none 409")
+  }
+  match out {
+    Some(Ok((left, _))) => vt_must(left >= 1, "reanchor retry counter must increment when prevSig=none rejects with 409")
+    _ => panic("unexpected reanchor result")
+  }
+  vault_core::zero_bytes(k0); vault_core::zero_bytes(k1); vault_core::zero_bytes(rpriv); vault_core::zero_bytes(sseed); vault_core::zero_bytes(ent)
+}
+
+test "vault_priors 26: convergence ignores a removed workspace station lingering in Held.on" {
+  let rt = effect::Runtime::new()
+  let keys = lw_keys()
+  let (core, s1, s2, _host) = l2_setup_workspace(rt, "l2-converge-removed-station", keys)
+  let st3 = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+  let g = lw_genesis(keys, LW_WS)
+  let e_st2 = lw_entry(keys.a1_sign, LW_WS, 1, Some(lw_hash(g)), 1.0, "station", form::Json::Obj([("key", lw_s(LW_ST2)), ("name", lw_s("Two"))]))
+  vt_must(core.apply_lock_chain([g, e_st2], lw_hash(g)).is_ok(), "two stations in lock")
+  let vid = "v_01J000000000000000000026R1"
+  let c_alice = vt_cert(keys, 100)
+  let k0 = lw_seed(261); let k1 = lw_seed(262)
+  let v_a = l2_vault(vid, keys.a1_sign, "u-alice", "workspace", 1L, 1L, ["u-alice"], k0, [c_alice], name="RS3", at=100L)
+  let v_b = l2_vault(vid, keys.a1_sign, "u-alice", "workspace", 2L, 0L, ["u-alice"], k1, [c_alice], name="RS3", at=110L)
+  s1.st.vaults.set(vid, v_b)
+  s2.st.vaults.set(vid, v_b)
+  wvt_roster(core, [LW_ST, LW_ST2, st3])
+  let _ = vt_topic(core, 1, "vaults", ""); let _ = rt.run_ready()
+  // Seed lingering `on[vid][st3]` record with no `vault-priors` capability, then remove `st3` from roster.
+  let wrote = core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    let on = vj_fields(h.get_in("on", vid)).copy()
+    base_codec::json_obj_set(on, st3, base_codec::json_obj([("seq", base_codec::json_int(1)), ("items", base_codec::json_obj([])), ("sig", base_codec::json_str(vj_sig(v_a)))]))
+    h.set_in("on", vid, Some(base_codec::json_obj(on)))
+    vault_put_prior(LW_WS, h, v_a, 0L)
+  })
+  vt_must(wrote, "seeded lingering st3 and divergent prior")
+  let h_check = match core.vault_held(LW_WS) { Ok(x) => VaultHeldEdit::of(x); Err(e) => panic(e.message) }
+  vt_must(base_codec::json_obj_get(vj_fields(h_check.get_in("on", vid)), st3).is_some() && !vault_serves_priors(h_check, st3), "st3 must linger in Held.on without vault-priors")
+  wvt_roster(core, [LW_ST, LW_ST2])
+  core.vault_converge_epochs_soon(LW_WS)
+  let _ = rt.run_ready()
+  vt_must(vj_num(vk_station_vault(s1.st, vid), "epoch") == 2L, "convergence must proceed when only a removed station lingers in Held.on")
+  vault_core::zero_bytes(k0); vault_core::zero_bytes(k1)
+}

@@ -17,26 +17,6 @@ pub fn Live::new() -> Live {
   Live::{ open: [], calls: [], message: 0, phase: None }
 }
 
-/// What `state` said: pi.ts `PiLiveState`.
-pub fn Live::of_state(state : js_json::JValue) -> Live {
-  let live = Live::new()
-  live_wire::load_entries_u16(state, "open", live.open)
-  live_wire::load_entries_u16(state, "calls", live.calls)
-  match state.get("message") {
-    Some(js_json::JValue::Num(n)) => {
-      if n >= 0.0 {
-        live.message = n.to_int()
-      }
-    }
-    _ => ()
-  }
-  match state.get("phase") {
-    Some(js_json::JValue::Str(p)) => live.phase = Some(p)
-    _ => ()
-  }
-  live
-}
-
 pub fn Live::state(self : Live) -> js_json::JValue {
   live_wire::obj([
     ("open", live_wire::entries_json_u16(self.open)),
@@ -264,26 +244,6 @@ pub fn Turn::json(self : Turn) -> js_json::JValue {
   live_wire::obj(fields)
 }
 
-pub fn Turn::of_json(v : js_json::JValue) -> Turn {
-  let busy = match v.get("busy") {
-    Some(js_json::JValue::Bool(true)) => true
-    _ => false
-  }
-  let prompted = match v.get("prompted") {
-    Some(js_json::JValue::Bool(true)) => true
-    _ => false
-  }
-  let aborting = match v.get("aborting") {
-    Some(js_json::JValue::Bool(true)) => true
-    _ => false
-  }
-  let error = match v.get("error") {
-    Some(js_json::JValue::Str(e)) => Some(e)
-    _ => None
-  }
-  Turn::{ busy: busy, prompted: prompted, aborting: aborting, error: error }
-}
-
 fn Turn::answered(self : Turn, message : Option[js_json::JValue]) -> Unit {
   if !live_wire::is_str(live_wire::field(message, "role"), "assistant") {
     return
@@ -494,25 +454,4 @@ pub fn Session::cut_short(self : Session) -> Array[js_json::JValue] {
   } else {
     []
   }
-}
-
-/// What a station that crashed had read of its output, read again (pi.ts `crashed`).
-pub struct Replay {
-  pub session : Session
-}
-
-pub fn Replay::new() -> Replay {
-  Replay::{ session: Session::new(Turn::new(), Live::new()) }
-}
-
-pub fn Replay::line_with(
-  self : Replay,
-  message : js_json::JValue,
-  fmt_num : (Double) -> String,
-) -> Unit {
-  let _ = self.session.line_with(message, fmt_num)
-}
-
-pub fn Replay::line(self : Replay, message : js_json::JValue) -> Unit {
-  self.line_with(message, js_json::num_text)
 }

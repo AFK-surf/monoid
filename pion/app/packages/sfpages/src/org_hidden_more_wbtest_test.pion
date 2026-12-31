@@ -45,7 +45,7 @@ test "an agent's card where the workspace's org hid 后台任务: no row of its 
 /// An archive with no chat, whose chats have `tags`.
 fn ohm_archive(tags : Array[String]) -> core_bus::TypedArchiveView {
   core_bus::TypedArchiveView::{
-    days: core_bus::Rows::of([]), errors: core_bus::Rows::of([]), wait: core_bus::TypedUsageWait::{ reading: false, text: Option::None, failing: core_bus::Rows::of([]), empty: false }, note: Option::None,
+    days: core_bus::Rows::of([]), errors: core_bus::Rows::of([]), wait: core_bus::TypedUsageWait::{ reading: false, text: Option::None, failing: core_bus::Rows::of([]), empty: false, has_offline: None }, note: Option::None,
     total: 0, more: false, projects: Option::None, unclassified: false, tags: Some(core_bus::Rows::of(tags)), more_filters: false, filters_version: Option::None, subchats_hidden: 0,
   }
 }

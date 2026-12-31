@@ -1,0 +1,233 @@
+// Verifies Wave 13A-1 chat open telemetry counters on real `ChatOpeningTrace` spans over real SQLite.
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "sync"
+import "wire"
+
+fn w216_int_attr(span : base_codec::Json, key : String) -> String {
+  match ct_get(ct_attribute(span, "stillfail." + key), "intValue") {
+    base_codec::Json::Str(s) => s
+    other => "(missing:" + base_codec::json_stringify(other) + ")"
+  }
+}
+
+fn w216_expect(span : base_codec::Json, key : String, want : String) -> Unit {
+  let got = w216_int_attr(span, key)
+  ct_must(got == want, key + ": got " + got + " want " + want + " in " + base_codec::json_stringify(span))
+}
+
+fn w216_expect_no_prefix(span : base_codec::Json, prefix : String) -> Unit {
+  for entry in ct_array(ct_get(span, "attributes")) {
+    if ct_get(entry, "key") is base_codec::Json::Str(k) && k.starts_with(prefix) {
+      panic("unexpected attribute " + k + " in " + base_codec::json_stringify(span))
+    }
+  }
+}
+
+test "w216 chat.open span emits opened_stats, draw, elsewhere, hot hit omission, and patch_summary counters" {
+  let base = Harness::new()
+  let sqlite = sqlite_shell::SqliteShell::new(base.rt,
+    asks=Some(fn(op, args) { base.sh.ask(op, args) }),
+    calls=Some(fn(id, op, args, b) { base.held.push(HeldCall::{ id, op, args, bytes: b, taken: false }) }))
+  let h = Harness::{ ..base, sh: sqlite.sh }
+  sqlite.seed_empty_account("account-u-a")
+  let db = match store::open_account_db(h.sh, "account-u-a") {
+    sql::SqlResult::Ok(opened) => opened.db
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let sess = signed_in_db(h, db, false)
+  let core = sess.core
+  core.set_cloud_origin(IT_ORIGIN)
+  core.init_client_reporting(base_codec::json_obj([]))
+  ct_reports(h, sess, true)
+  queue_fill(sess, 0)
+  let st = IT_WS1 + "/" + IT_ST1
+  let station = RgnStation::{ asked: [], answered: [] }
+  let raw = station.transport()
+  let transport = sync::StationTransport::{ ..raw, request_k: fn(_m, p, _hs, _b, k) {
+    let body = if p == "/threads?archived=0&page=" || p == "/sessions" || p.starts_with("/chats?shared") { "[]" }
+    else if p.starts_with("/lock?") { "{\"head\":null,\"entries\":[],\"serves\":[\"told\"]}" }
+    else { "{}" }
+    k(effect::Exit::Succeeded(sync::HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
+  } }
+  core.attach_station_transport(st, transport, workspace=IT_WS1)
+  core.start()
+  rgn_settle(h, sess)
+
+  // Parent chat with 4 led children (plain, nonplain, alias->plain, missing) + 1 unled child, and 1 Slack agent.
+  let opened_json = "[{\"session\":\"sub-plain\",\"title\":\"Plain\",\"led\":true},{\"session\":\"sub-nonplain\",\"title\":\"Run\",\"led\":true},{\"session\":\"sub-alias-req\",\"title\":\"Alias\",\"led\":true},{\"session\":\"sub-missing\",\"title\":\"Miss\",\"led\":true},{\"session\":\"sub-unled\",\"title\":\"Unled\",\"led\":false}]"
+  let parent_json = "{\"id\":\"parent-7\",\"session\":\"parent-7\",\"thread\":7,\"title\":\"Parent\",\"agents\":[{\"key\":\"ag-1\",\"runtime\":\"claude\"}],\"opened\":" + opened_json + "}"
+  mg_exec(db, "INSERT INTO chat(station,id,archived,ord,thread,session,last_active,json,state,led,made) VALUES ('" + st + "','parent-7',0,1.0,7,'parent-7',100,'" + parent_json + "',NULL,0,8)")
+  // Active child rows: plain (chat_summary_plain hit), nonplain (state='run'), alias (id != session, plain).
+  mg_exec(db, "INSERT INTO chat(station,id,archived,ord,session,last_active,json,state,led,made) VALUES ('" + st + "','sub-plain',0,2.0,'sub-plain',90,'{\"id\":\"sub-plain\",\"session\":\"sub-plain\",\"title\":\"Plain\",\"led\":true}',NULL,1,8)")
+  mg_exec(db, "INSERT INTO chat(station,id,archived,ord,session,last_active,json,state,led,made) VALUES ('" + st + "','sub-nonplain',0,3.0,'sub-nonplain',91,'{\"id\":\"sub-nonplain\",\"session\":\"sub-nonplain\",\"title\":\"Run\",\"led\":true,\"state\":\"run\"}','run',1,8)")
+  mg_exec(db, "INSERT INTO chat(station,id,archived,ord,session,last_active,json,state,led,made) VALUES ('" + st + "','sub-alias-actual',0,4.0,'sub-alias-req',92,'{\"id\":\"sub-alias-actual\",\"session\":\"sub-alias-req\",\"title\":\"Alias\",\"led\":true}',NULL,1,8)")
+  // One listed chat resolved directly from `chat` for cross-chat link.
+  mg_exec(db, "INSERT INTO chat(station,id,archived,ord,thread,session,last_active,json,state,led,made) VALUES ('" + st + "','linked-in-chat',0,5.0,8,'linked-in-chat',80,'{\"id\":\"linked-in-chat\",\"thread\":8,\"session\":\"linked-in-chat\",\"title\":\"Linked\",\"agents\":[]}',NULL,0,8)")
+  // One unresolved chat link served from `chat_linked_meta`.
+  let now = h.rt.now()
+  let lm_res = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    store::put_linked_meta_in_burst(
+      b,
+      st,
+      "linked-in-meta",
+      store::ChatLinkedMeta::archived_of("linked-in-meta", Some("Archived Linked"), Some(9), "{\"~slim\":1,\"agents\":[]}", now),
+    )
+  })
+  ct_must(lm_res is sql::SqlResult::Ok(_), "seed chat_linked_meta")
+
+  // Thread 7 with 2 messages: 1 card message + 1 message carrying 2 cross-chat links (chat + linked_meta).
+  mg_exec(db, "INSERT INTO thread(station,id,listed,last,read,unread,surface,json) VALUES ('" + st + "',7,1,2,2,0,'chat','{\"id\":7,\"title\":\"Parent\",\"surface\":\"chat\",\"channel\":\"CHAT\",\"threadTs\":\"7.1\",\"sessions\":[{\"session\":\"ag-1\"}]}')")
+  let m1 = "{\"n\":1,\"seq\":1,\"thread\":7,\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"ag-1\",\"text\":\"pick\",\"at\":100,\"card\":{\"type\":\"options\",\"options\":[{\"label\":\"OK\"}]}}"
+  let link1 = IT_ORIGIN + "/o/" + IT_WS1 + "/" + IT_ST1 + "/chats/linked-in-chat"
+  let link2 = IT_ORIGIN + "/o/" + IT_WS1 + "/" + IT_ST1 + "/chats/linked-in-meta"
+  let m2 = "{\"n\":2,\"seq\":2,\"thread\":7,\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"ag-1\",\"text\":\"see " + link1 + " and " + link2 + "\",\"at\":101}"
+  mg_exec(db, "INSERT INTO entry(station,thread,n,json) VALUES ('" + st + "',7,1,'" + m1 + "')")
+  mg_exec(db, "INSERT INTO entry(station,thread,n,json) VALUES ('" + st + "',7,2,'" + m2 + "')")
+
+  // External threads + session_detail + slack_said so `sent_elsewhere_of` passes 2 thread IDs to `session_detail_threads_many`.
+  mg_exec(db, "INSERT INTO thread(station,id,listed,last,read,unread,surface,json) VALUES ('" + st + "',101,0,1,1,0,'slack','{\"id\":101,\"surface\":\"slack\",\"channel\":\"C1\",\"threadTs\":\"1.0\"}')")
+  mg_exec(db, "INSERT INTO thread(station,id,listed,last,read,unread,surface,json) VALUES ('" + st + "',102,0,1,1,0,'slack','{\"id\":102,\"surface\":\"slack\",\"channel\":\"C2\",\"threadTs\":\"2.0\"}')")
+  mg_exec(db, "INSERT INTO session(station,key,listed,ord,connect,summary) VALUES ('" + st + "','ag-1',1,1.0,'slack','{\"key\":\"ag-1\",\"connect\":\"slack\"}')")
+  mg_exec(db, "INSERT INTO session_detail(station,key,detail) VALUES ('" + st + "','ag-1','{\"session\":{\"key\":\"ag-1\",\"connect\":\"slack\"},\"threadIds\":[101,102]}')")
+  mg_exec(db, "INSERT INTO slack_said(station,session,i,k,out,at,dest,text) VALUES ('" + st + "','ag-1',1,0,1,100,'C1/1.0','hello from slack')")
+
+  send(h, sess, "{\"id\":1,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + st + "\",\"thread\":7,\"openedSummary\":true}}")
+  ct_pass(h, sess, 3000)
+  let fetch = ct_take(h, CT_EXPORT)
+  let span = ct_named(ct_body(fetch), "chat.open")
+  h.reply(fetch, 200, "{}")
+
+  w216_expect(span, "n.chat.opened_stats.ask", "4")
+  w216_expect(span, "n.chat.opened_stats.plain", "2")
+  w216_expect(span, "n.chat.opened_stats.nonplain", "1")
+  w216_expect(span, "n.chat.opened_stats.alias_miss", "2")
+  w216_expect(span, "n.chat.draw.links", "2")
+  w216_expect(span, "n.chat.draw.cards", "1")
+  w216_expect(span, "n.chat.draw.lm_hits", "1")
+  w216_expect(span, "n.chat.elsewhere.threads", "2")
+  w216_expect(span, "n.chat.summary.first", "1")
+  // Confirm none of the new keys leaked under `n.chat.summary.*`.
+  let mut summary_delta_keys = 0
+  for entry in ct_array(ct_get(span, "attributes")) {
+    if ct_get(entry, "key") is base_codec::Json::Str(k) && k.starts_with("stillfail.n.chat.summary.") {
+      summary_delta_keys += 1
+    }
+  }
+  ct_must(summary_delta_keys == 1, "expected only one n.chat.summary.* key, got " + summary_delta_keys.to_string())
+
+  // Hot reopen of inline `opened` takes `take_of` with empty `ask`: must omit `n.chat.opened_stats.*`.
+  send(h, sess, "{\"id\":1,\"unsubscribe\":true}")
+  send(h, sess, "{\"id\":2,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + st + "\",\"thread\":7,\"openedSummary\":true}}")
+  ct_pass(h, sess, 3000)
+  let hot_fetch = ct_take(h, CT_EXPORT)
+  let hot_span = ct_named(ct_body(hot_fetch), "chat.open")
+  h.reply(hot_fetch, 200, "{}")
+  w216_expect(hot_span, "n.chat.summary.patched", "1")
+  w216_expect_no_prefix(hot_span, "stillfail.n.chat.opened_stats.")
+
+  // Dirty one plain child and one aliased child (turned nonplain) to exercise `patch_summary`.
+  send(h, sess, "{\"id\":2,\"unsubscribe\":true}")
+  let ev = match core.station_events(st) {
+    Some(e) => e
+    None => panic("station events missing")
+  }
+  let plain_upd = "{\"id\":\"sub-plain\",\"session\":\"sub-plain\",\"title\":\"Plain Updated\",\"led\":true,\"archived\":false,\"lastActiveAt\":1001,\"agents\":[]}"
+  let alias_upd = "{\"id\":\"sub-alias-actual\",\"session\":\"sub-alias-req\",\"title\":\"Alias Failed\",\"led\":true,\"archived\":false,\"lastActiveAt\":1002,\"agents\":[{\"key\":\"worker\",\"runtime\":\"claude\",\"model\":\"test\",\"lastTurn\":{\"outcome\":\"failed\",\"endedAt\":3}}]}"
+  ct_must(ev.apply_sse_batch([
+    wire::Event::{ id: None, name: "chat-shared", data: plain_upd },
+    wire::Event::{ id: None, name: "chat-shared", data: alias_upd },
+  ]) is sql::SqlResult::Ok(_), "apply dirty child SSE events")
+  let _ = drain_and_emit(sess)
+  send(h, sess, "{\"id\":3,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + st + "\",\"thread\":7,\"openedSummary\":true}}")
+  ct_pass(h, sess, 3000)
+  let patch_span = ct_named(ct_body(ct_take(h, CT_EXPORT)), "chat.open")
+  w216_expect(patch_span, "n.chat.summary.patched", "1")
+  w216_expect(patch_span, "n.chat.opened_stats.ask", "2")
+  w216_expect(patch_span, "n.chat.opened_stats.plain", "1")
+  w216_expect(patch_span, "n.chat.opened_stats.nonplain", "1")
+  w216_expect(patch_span, "n.chat.opened_stats.alias_miss", "1")
+  sqlite.dispose()
+}
+
+test "w216 patch_summary records opened_stats for dual-name alias requests" {
+  let base = Harness::new()
+  let sqlite = sqlite_shell::SqliteShell::new(base.rt,
+    asks=Some(fn(op, args) { base.sh.ask(op, args) }),
+    calls=Some(fn(id, op, args, b) { base.held.push(HeldCall::{ id, op, args, bytes: b, taken: false }) }))
+  let h = Harness::{ ..base, sh: sqlite.sh }
+  sqlite.seed_empty_account("account-u-a")
+  let db = match store::open_account_db(h.sh, "account-u-a") {
+    sql::SqlResult::Ok(opened) => opened.db
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let sess = signed_in_db(h, db, false)
+  let core = sess.core
+  core.set_cloud_origin(IT_ORIGIN)
+  core.init_client_reporting(base_codec::json_obj([]))
+  ct_reports(h, sess, true)
+  queue_fill(sess, 0)
+  let st = IT_WS1 + "/" + IT_ST1
+  let station = RgnStation::{ asked: [], answered: [] }
+  let raw = station.transport()
+  let transport = sync::StationTransport::{ ..raw, request_k: fn(_m, p, _hs, _b, k) {
+    let body = if p == "/threads?archived=0&page=" || p == "/sessions" || p.starts_with("/chats?shared") { "[]" }
+    else if p.starts_with("/lock?") { "{\"head\":null,\"entries\":[],\"serves\":[\"told\"]}" }
+    else { "{}" }
+    k(effect::Exit::Succeeded(sync::HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
+  } }
+  core.attach_station_transport(st, transport, workspace=IT_WS1)
+  core.start()
+  rgn_settle(h, sess)
+
+  // Seed parent-12 through SSE so `opened` is split into `chat_opened` (`~opened`), allowing `summary.hit` and `patch_summary`.
+  let ev = match core.station_events(st) {
+    Some(e) => e
+    None => panic("station events missing")
+  }
+  let opened_json = "[{\"session\":\"both-id\",\"title\":\"Direct\",\"led\":true},{\"session\":\"both-alias\",\"title\":\"Alias\",\"led\":true}]"
+  let parent_json = "{\"id\":\"parent-12\",\"session\":\"parent-12\",\"thread\":12,\"title\":\"Parent 12\",\"lastActiveAt\":1000,\"agents\":[],\"opened\":" + opened_json + "}"
+  ct_must(ev.apply_sse_batch([wire::Event::{ id: None, name: "chat-shared", data: parent_json }]) is sql::SqlResult::Ok(_), "seed split parent-12")
+  mg_exec(db, "INSERT INTO chat(station,id,archived,ord,session,last_active,json,state,led,made) VALUES ('" + st + "','both-id',0,2.0,'both-alias',90,'{\"id\":\"both-id\",\"session\":\"both-alias\",\"title\":\"Both\",\"led\":true}',NULL,1,8)")
+  mg_exec(db, "INSERT INTO thread(station,id,listed,last,read,unread,surface,json) VALUES ('" + st + "',12,1,1,1,0,'chat','{\"id\":12,\"title\":\"Parent 12\",\"surface\":\"chat\"}')")
+  let _ = drain_and_emit(sess)
+
+  send(h, sess, "{\"id\":10,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + st + "\",\"thread\":12,\"openedSummary\":true}}")
+  ct_pass(h, sess, 3000)
+  let first_fetch = ct_take(h, CT_EXPORT)
+  let first_span = ct_named(ct_body(first_fetch), "chat.open")
+  h.reply(first_fetch, 200, "{}")
+  w216_expect(first_span, "n.chat.summary.first", "1")
+  w216_expect(first_span, "n.chat.opened_stats.ask", "2")
+  w216_expect(first_span, "n.chat.opened_stats.plain", "2")
+  w216_expect(first_span, "n.chat.opened_stats.alias_miss", "1")
+  w216_expect_no_prefix(first_span, "stillfail.n.chat.opened_stats.nonplain")
+
+  // Hot reopen of split `chat_opened` hits cache (`summary.hit`) and omits `n.chat.opened_stats.*`.
+  send(h, sess, "{\"id\":10,\"unsubscribe\":true}")
+  send(h, sess, "{\"id\":11,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + st + "\",\"thread\":12,\"openedSummary\":true}}")
+  ct_pass(h, sess, 3000)
+  let hit_fetch = ct_take(h, CT_EXPORT)
+  let hit_span = ct_named(ct_body(hit_fetch), "chat.open")
+  h.reply(hit_fetch, 200, "{}")
+  w216_expect(hit_span, "n.chat.summary.hit", "1")
+  w216_expect_no_prefix(hit_span, "stillfail.n.chat.opened_stats.")
+
+  // Updating `both-id` dirties both the direct request and its alias request inside `patch_summary`.
+  send(h, sess, "{\"id\":11,\"unsubscribe\":true}")
+  let upd = "{\"id\":\"both-id\",\"session\":\"both-alias\",\"title\":\"Both Fail\",\"led\":true,\"archived\":false,\"lastActiveAt\":1005,\"agents\":[{\"key\":\"worker\",\"runtime\":\"claude\",\"model\":\"test\",\"lastTurn\":{\"outcome\":\"failed\",\"endedAt\":5}}]}"
+  ct_must(ev.apply_sse_batch([wire::Event::{ id: None, name: "chat-shared", data: upd }]) is sql::SqlResult::Ok(_), "apply dual-name SSE event")
+  let _ = drain_and_emit(sess)
+  send(h, sess, "{\"id\":12,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + st + "\",\"thread\":12,\"openedSummary\":true}}")
+  ct_pass(h, sess, 3000)
+  let patch_span = ct_named(ct_body(ct_take(h, CT_EXPORT)), "chat.open")
+  w216_expect(patch_span, "n.chat.summary.patched", "1")
+  w216_expect(patch_span, "n.chat.opened_stats.ask", "2")
+  w216_expect(patch_span, "n.chat.opened_stats.nonplain", "2")
+  w216_expect(patch_span, "n.chat.opened_stats.alias_miss", "1")
+  w216_expect_no_prefix(patch_span, "stillfail.n.chat.opened_stats.plain")
+  sqlite.dispose()
+}

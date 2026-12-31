@@ -79,8 +79,6 @@ struct Triple {
   // (a chat on its way to another station: nothing is picked for it here meanwhile)
   going : Map[String, Bool]
   mut accounts_asked : Bool
-  mut borrow_asking : String
-  mut borrow_serial : Int
 }
 
 ///|
@@ -101,6 +99,7 @@ struct TriplePanel {
   mut serial : Int
   mut closing_for_borrow : Bool
   mut committed : Bool
+  owned_lease : Option[signals::Ref[Option[sfbase::TopicLease]]]
   edits : PickEdits
   instant : () -> Bool
   instant_now : () -> Bool
@@ -133,11 +132,25 @@ struct TriplePanel {
 }
 
 ///|
+fn TriplePanel::pick_live(self : TriplePanel, src : sfbase::Source, station : String, of : String) -> Option[codec::Json] {
+  match self.owned_lease {
+    Some(r) => match r.v {
+      Some(l) => match l.follow() {
+        Some(st) => st.value
+        Option::None => Option::None
+      }
+      Option::None => Option::None
+    }
+    Option::None => src.topic("pick", pick_params(station, of)).get().value
+  }
+}
+
+///|
 fn TriplePanel::pick_now(self : TriplePanel, src : sfbase::Source, station : String, of : String) -> Option[codec::Json] {
   // (open, or not yet told its serial as what it holds is first made)
   if self.serial == 0 || sf::presented_open_of(self.serial) {
     // (its last as it leaves: what it shows stays while it goes)
-    { let subject = (src.topic("pick", pick_params(station, of)).get().value); match subject {
+    { let subject = self.pick_live(src, station, of); match subject {
       Option::Some(_) => { let v = subject; self.pick = v }
       Option::None => ()
     } }
@@ -162,24 +175,29 @@ fn triple_reset() -> Unit {
   triple.unsaved.clear()
   triple.going.clear()
   triple.accounts_asked = false
-  triple.borrow_asking = ""
   triple_ahead_stop()
-  triple_ahead.of = ""
+  triple_ahead.hover_of = ""
   // (a lease of a run before is that run's source's: let go with it)
-  triple_ahead.lease = Option::None
+  triple_ahead.hover_lease = Option::None
 }
 
 ///|
-/// A control drawn of its face (a new chat's: its `pick` as the page has it, NewChatPick) asks its panel's own `pick` as
-/// the hand comes to it (a pointer resting over it, a finger or a pointer going down on it, a press) and opens that panel
-/// once it is answered, whole: what it holds of it meanwhile (`lease`, of `of`: its station and pick), and the press
-/// waiting for it to be answered (`wait`: sfbase's press_wait, which waits only while what it was pressed in stays as it
-/// was, and lets go of what it asked when it stops). The panel holds it while it is open, and a borrowing asked from it
-/// while that is asked.
+/// A pending click waiting for a panel's full `pick` in one window (`waits` key is `wid`).
+struct TripleWait {
+  token : Int
+  me : String
+  wait : sfbase::PressWait
+  lease : sfbase::TopicLease
+}
+
+///|
+/// A control drawn of its face keeps hover prefetch (`hover_of`/`hover_lease`) completely separate from per-window
+/// click waits (`waits`), so hovering another control never steals or strands a pending click.
 struct TripleAhead {
-  mut lease : Option[sfbase::TopicLease]
-  mut of : String
-  mut wait : Option[sfbase::PressWait]
+  mut hover_lease : Option[sfbase::TopicLease]
+  mut hover_of : String
+  waits : Map[Int, TripleWait]
+  mut next_token : Int
 }
 
 ///|
@@ -215,88 +233,259 @@ fn triple_in_use(me : String, but : Int) -> Bool {
 }
 
 ///|
-/// Whether a press waits for a panel's pick.
+/// Whether any window's press waits for a panel's pick.
 fn triple_waiting() -> Bool {
-  triple_ahead.wait is Some(w) && w.waiting()
+  !triple_ahead.waits.is_empty()
 }
 
 ///|
-/// What waits to open a panel ended, letting go of nothing (the same asked again, or the panel opened holds it).
+/// Whether any window's press waits for `me`.
+fn triple_waiting_for(me : String) -> Bool {
+  for wid in triple_ahead.waits.keys() {
+    if triple_ahead.waits.get(wid) is Some(w) && w.me == me { return true }
+  }
+  false
+}
+
+///|
+/// Drop all pending waits without running their caller callbacks (reset between runs).
 fn triple_ahead_stop() -> Unit {
-  match triple_ahead.wait {
-    Some(w) => {
-      triple_ahead.wait = Option::None
-      w.end()
+  let waits : Array[TripleWait] = []
+  for wid in triple_ahead.waits.keys() {
+    if triple_ahead.waits.get(wid) is Some(w) { waits.push(w) }
+  }
+  triple_ahead.waits.clear()
+  for w in waits {
+    w.wait.end()
+  }
+}
+
+///|
+/// Cancel and remove any pending wait in window `wid`, running its cleanup exactly once.
+fn triple_wait_cancel_wid(wid : Int) -> Unit {
+  match triple_ahead.waits.get(wid) {
+    Some(old) => {
+      triple_ahead.waits.remove(wid)
+      old.wait.give_up()
     }
     Option::None => ()
   }
 }
 
 ///|
-/// The pick `of` on `station` asked of the core ahead of its panel (held till triple_let_go), unless it is held already;
-/// one held for another let go of.
+/// Cancel the pending wait identified by `wait_token`, regardless of the current reactive window id.
+fn triple_wait_cancel(wait_token : signals::Ref[Option[Int]]) -> Unit {
+  guard wait_token.v is Some(token) else { return }
+  wait_token.v = Option::None
+  let mut found : Option[Int] = Option::None
+  for wid in triple_ahead.waits.keys() {
+    if triple_ahead.waits.get(wid) is Some(cur) && cur.token == token {
+      found = Some(wid)
+      break
+    }
+  }
+  if found is Some(wid) {
+    triple_wait_cancel_wid(wid)
+  }
+}
+
+///|
+/// Prefetch the pick `of` on `station` for hover (held till triple_let_go), independent of any pending click wait.
 fn triple_ask(src : sfbase::Source, station : String, of : String) -> Unit {
   let me = triple_pick_key(station, of)
-  match triple_ahead.lease {
-    Some(l) if triple_ahead.of == me && l.alive() => return
+  match triple_ahead.hover_lease {
+    Some(l) if triple_ahead.hover_of == me && l.alive() => return
     Some(l) => l.cancel()
     Option::None => ()
   }
-  triple_ahead.of = me
-  triple_ahead.lease = Some(src.lease_topic("pick", pick_params(station, of)))
+  triple_ahead.hover_of = me
+  triple_ahead.hover_lease = Some(src.lease_topic("pick", pick_params(station, of)))
 }
 
 ///|
-/// What was asked ahead of the panel of `me` let go of, where nothing reads it: its panel not open, nothing waiting to
-/// open it, no borrowing of it asked, the hand not on its control (`hand`).
+/// Release the hover prefetch for `me` once the pointer is no longer over its control. Open panels, pending click
+/// waits, and borrow confirmations each hold their own lease and never depend on hover prefetch.
 fn triple_let_go(me : String, hand? : Bool) -> Unit {
   let hand = match hand { Some(v) => v, None => false }
 
-  guard triple_ahead.of == me && !hand && !triple_open_in_any(me) && !triple_waiting() && triple.borrow_asking != me else {
+  guard triple_ahead.hover_of == me && !hand else {
     return
   }
-  match triple_ahead.lease {
+  match triple_ahead.hover_lease {
     Some(l) => {
-      triple_ahead.lease = Option::None
-      l.cancel()
+      triple_ahead.hover_lease = Option::None
+      triple_ahead.hover_of = ""
+      if triple_in_use(me, -1) || triple_waiting_for(me) {
+        l.release()
+      } else {
+        l.cancel()
+      }
     }
     Option::None => ()
   }
 }
 
 ///|
-/// The panel of the pick `of` on `station` opened beside `from` once its own pick is answered (asked now where it is
-/// not held already): at once where it is, else the moment it is, whole, never on what the control's face has nor in
-/// its bones; a press that waits for it as sfbase's press_wait says (not at all once what it was pressed in is gone,
-/// what it asked let go of then). Opened already, it closes (as open_triple_panel). On `side` of `from` (an agent's
-/// card's: Right).
-fn open_triple_whole(src : sfbase::Source, station : String, of : String, from : sf::Anchor, saved : String, side? : view::Side, up? : Bool, chat? : sfbase::ChatRef, opener? : sf::Anchor, on_commit? : () -> Unit) -> Unit {
+fn triple_present_window(from : sf::Anchor, opener : Option[sf::Anchor]) -> Option[Int] {
+  let anchor = match from {
+    sf::Anchor::Node(_) => from
+    _ => opener.unwrap_or(from)
+  }
+  match anchor {
+    sf::Anchor::Node(v) => ui::window_of_view(v)
+    _ => Some(ui::reactive_window_id())
+  }
+}
+
+///|
+fn triple_window_root(win : Int) -> Option[view::View] {
+  match ui::window_tree_of(win) {
+    Some(tree) => Some(tree.root())
+    Option::None => if win == 0 {
+      match ui::view_tree() {
+        Some(tree) => Some(tree.root())
+        Option::None => Option::None
+      }
+    } else {
+      Option::None
+    }
+  }
+}
+
+///|
+fn triple_detach_to_window(lease : sfbase::TopicLease, win : Int) -> Option[sfbase::TopicLease] {
+  match triple_window_root(win) {
+    Some(root) => lease.detach_to(root)
+    Option::None => if win == 0 && lease.alive() { Some(lease) } else { Option::None }
+  }
+}
+
+///|
+fn triple_window_lease(src : sfbase::Source, station : String, of : String, win : Int) -> Option[sfbase::TopicLease] {
+  let lease = src.lease_topic("pick", pick_params(station, of))
+  match triple_detach_to_window(lease, win) {
+    Some(moved) => Some(moved)
+    Option::None => {
+      lease.cancel()
+      Option::None
+    }
+  }
+}
+
+///|
+/// The panel of the pick `of` on `station` opened beside `from` once its own pick is answered (with a lease owned by
+/// this wait, independent of hover prefetch): at once where it is, else the moment it is, whole, never on what the
+/// control's face has nor in its bones; a press that waits for it as sfbase's press_wait says (not at all once what it
+/// was pressed in is gone, replaced in the same window, rested, or unmounted). Opened already, it closes (as
+/// open_triple_panel). On `side` of `from` (an agent's card's: Right).
+fn open_triple_whole(src : sfbase::Source, station : String, of : String, from : sf::Anchor, saved : String, side? : view::Side, up? : Bool, chat? : sfbase::ChatRef, opener? : sf::Anchor, on_commit? : () -> Unit, gone? : () -> Unit, asks? : (Option[codec::Json]) -> Unit, still_shown? : () -> Bool, wait_token? : signals::Ref[Option[Int]]) -> Unit {
   let side = match side { Some(v) => v, None => .Bottom }
   let up = match up { Some(v) => v, None => false }
+  let done = [false]
+  let leave = fn() {
+    if done[0] { return }
+    done[0] = true
+    match gone {
+      Some(f) => f()
+      Option::None => ()
+    }
+  }
 
   let me = triple_pick_key(station, of)
   if triple_open_here(me) is Some(shown) {
     sf::close_presented_of(shown)
+    leave()
     return
   }
   if pick_move_refused(src, station, of, chat) {
     triple_let_go(me)
+    leave()
     return
   }
-  triple_ahead_stop()
-  triple_ask(src, station, of)
-  // (the pick read through what holds it, never through the page's source, which would hold it while the page is there)
-  let w = sfbase::press_wait(fn() {
-    match triple_ahead.lease {
-      Some(l) if triple_ahead.of == me => l.follow() is Some(st) && sfbase::opens_answered(st)
-      _ => false
+  let wid = ui::reactive_window_id()
+  // Acquire the new wait's lease before cancelling any prior wait on `wid` or releasing hover prefetch so re-clicking
+  // or clicking a hovered control never drops and re-subscribes the underlying topic refcount.
+  let lease = src.lease_topic("pick", pick_params(station, of))
+  if triple_ahead.hover_of == me {
+    match triple_ahead.hover_lease {
+      Some(hl) => {
+        triple_ahead.hover_lease = Option::None
+        triple_ahead.hover_of = ""
+        hl.release()
+      }
+      Option::None => ()
     }
+  }
+  triple_wait_cancel_wid(wid)
+  triple_ahead.next_token += 1
+  let token = triple_ahead.next_token
+  let cancelled = [false]
+  let settled = [false]
+  let release_token = fn() {
+    match triple_ahead.waits.get(wid) {
+      Some(cur) if cur.token == token => triple_ahead.waits.remove(wid)
+      _ => ()
+    }
+    match wait_token {
+      Some(wt) if wt.v == Some(token) => wt.v = Option::None
+      _ => ()
+    }
+  }
+  // (the pick read through this wait's own lease, never through the page's source nor hover's prefetch slot;
+  // wait for a fresh confirmed answer or explicit error, never a retained cached draft such as version=-2)
+  let w = sfbase::press_wait(fn() {
+    lease.follow() is Some(st) && (st.is_confirmed() || st.error is Some(_))
   }, fn() {
-    guard triple_open_here(me) is Option::None else { return }
-    // (gone: what it held let go of where nothing else holds it)
-    open_triple_panel(src, station, of, from, saved=saved, side=side, up=up, chat?=chat, gone=fn() { triple_let_go(me) }, opener?=opener, on_commit?=on_commit)
-  }, let_go=fn() { triple_let_go(me) })
-  triple_ahead.wait = if w.waiting() { Some(w) } else { Option::None }
+    if settled[0] { return }
+    settled[0] = true
+    release_token()
+    let shown = match still_shown { Some(f) => f(); Option::None => true }
+    guard !cancelled[0] && shown && triple_open_here(me) is Option::None else {
+      lease.cancel()
+      triple_let_go(me)
+      leave()
+      return
+    }
+    // (move the wait's lease to the presenting window's root view before opening so closing a side bar or header
+    // never drops it; hand it to the panel, and on to borrow_ask when borrowing through the default path)
+    let moved = match triple_present_window(from, opener) {
+      Some(win) => triple_detach_to_window(lease, win)
+      Option::None => Option::None
+    }
+    guard moved is Some(detached) else {
+      lease.cancel()
+      triple_let_go(me)
+      leave()
+      return
+    }
+    let panel_lease : signals::Ref[Option[sfbase::TopicLease]] = signals::ref_new(Some(detached))
+    open_triple_panel_inner(src, station, of, from, saved=saved, side=side, up=up, chat?=chat, gone=fn() {
+      match panel_lease.v {
+        Some(l) => {
+          panel_lease.v = Option::None
+          l.cancel()
+        }
+        Option::None => ()
+      }
+      triple_let_go(me)
+      leave()
+    }, asks?=asks, opener?=opener, on_commit?=on_commit, owned_lease=panel_lease)
+  }, let_go=fn() {
+    if settled[0] { return }
+    settled[0] = true
+    cancelled[0] = true
+    release_token()
+    lease.cancel()
+    triple_let_go(me)
+    leave()
+  })
+  if w.waiting() && !settled[0] {
+    triple_ahead.waits.set(wid, TripleWait::{ token, me, wait: w, lease })
+    match wait_token {
+      Some(wt) => wt.v = Some(token)
+      Option::None => ()
+    }
+  }
 }
 
 ///|
@@ -340,6 +529,7 @@ fn pick_edits_current(station : String, of : String, contents : TriplePanel) -> 
 /// Window `wid` closed: the panel open in it, or asking to borrow, closes as any does, none of it a later window's of the
 /// same id.
 fn triple_window_closed(wid : Int) -> Unit {
+  triple_wait_cancel_wid(wid)
   if triple.open.get(wid) is Some(o) {
     (o.left)()
     triple.open.remove(wid)
@@ -362,6 +552,17 @@ fn triple_shut(station : String, of : String, contents : TriplePanel) -> Unit {
   }
 }
 
+/// Remove `contents` from `triple.open` and run its idempotent `left` hook (`panel_nodes`'s `done` closes without firing `gone`).
+fn triple_close_left(station : String, of : String, contents : TriplePanel) -> Unit {
+  match triple.open.get(contents.win) {
+    Some(o) if o.me == triple_pick_key(station, of) && triple_panel_current(station, of, contents) => {
+      triple.open.remove(contents.win)
+      (o.left)()
+    }
+    _ => ()
+  }
+}
+
 ///|
 /// The pick's topic's params.
 fn pick_params(station : String, of : String) -> collections::OrderedMap[String, codec::Json] {
@@ -369,9 +570,20 @@ fn pick_params(station : String, of : String) -> collections::OrderedMap[String,
 }
 
 ///|
+/// The pick's summary topic's params (`summary: true`, closed control face without full options).
+fn pick_summary_params(station : String, of : String) -> collections::OrderedMap[String, codec::Json] {
+  let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("of", codec::Json::String(of)), ("summary", codec::Json::True)]
+  collections::ordered_map_from_array(pairs)
+}
+
+///|
 /// Whether a pick `v` (the `pick` topic's) offers a model to run on: models to pick, or another station's.
 fn pick_offers(v : Option[codec::Json]) -> Bool {
-  settings::items(v, "options").length() > 0 || triple_other_stations(v)
+  match settings::field(v, "offers") {
+    Some(codec::Json::True) => true
+    Some(codec::Json::False) => false
+    _ => settings::items(v, "options").length() > 0 || triple_other_stations(v)
+  }
 }
 
 ///|
@@ -379,6 +591,12 @@ fn pick_offers(v : Option[codec::Json]) -> Bool {
 /// what is beside the control handed it (model_triple_node's `held`) reads the same pick, nothing asked twice.
 pub fn triple_pick_held(src : sfbase::Source, station : String, of : String) -> signals::Computed[Option[codec::Json]] {
   sfbase::topic_value_held(src, "pick", pick_params(station, of))
+}
+
+///|
+/// The closed-control `pick` summary topic (`summary: true`) of `of` on `station`.
+pub fn triple_pick_summary_held(src : sfbase::Source, station : String, of : String) -> signals::Computed[Option[codec::Json]] {
+  sfbase::topic_value_held(src, "pick", pick_summary_params(station, of))
 }
 
 ///|
@@ -565,6 +783,7 @@ fn can_confirm(v : Option[codec::Json], allow_unchanged : Bool = false) -> Bool 
   let draft = settings::field(v, "draft")
   let acp = settings::text(draft, "runtime") == "acp" && settings::text(draft, "profile") != ""
   let mode_only = settings::flag(v, "claudeModeAvailable") && settings::flag(draft, "tui") != settings::flag(value, "tui")
+  let agy_file_only = settings::flag(v, "agyFileInputAvailable") && settings::flag(v, "agyFileInputChanged")
   let clear_mar_fast = settings::text(value, "runtime") == "mar" &&
   settings::text(draft, "runtime") == "mar" &&
   settings::text(draft, "model") != "" &&
@@ -574,7 +793,7 @@ fn can_confirm(v : Option[codec::Json], allow_unchanged : Bool = false) -> Bool 
   (settings::text(value, "speed") == "fast" || (settings::text(value, "speed") == "" && settings::flag(value, "fast"))) &&
   !settings::flag(draft, "fast") &&
   settings::flag(v, "fastUnavailable")
-  (allow_unchanged || settings::flag(v, "changed")) && (settings::text(v, "option") != "" || acp || mode_only || clear_mar_fast)
+  (allow_unchanged || settings::flag(v, "changed")) && (settings::text(v, "option") != "" || acp || mode_only || agy_file_only || clear_mar_fast)
 }
 
 /// Whether what is picked is used up or out of reach here while another station has it: which to run on is confirmed even
@@ -636,10 +855,10 @@ fn pick_on_its_way(station : String, of : String, contents : TriplePanel) -> Boo
 /// holding nobody in the panel, and one refused is told in words, what was picked kept for the next time it opens.
 fn pick_committed(station : String, of : String, contents : TriplePanel, close : () -> Unit) -> Unit {
   contents.committed = true
-  triple_shut(station, of, contents)
   // (another window's panel shows it as asked: nothing picked over it yet)
   if triple_open_in_any(triple_pick_key(station, of), but=contents.win) { contents.edits.edited.set(false) }
   close()
+  triple_close_left(station, of, contents)
   (contents.on_commit)()
 }
 
@@ -673,8 +892,8 @@ fn pick_gone_said(result : Option[codec::Json]) -> Bool {
 
 fn pick_model(src : sfbase::Source, station : String, of : String, contents : TriplePanel, option : Option[codec::Json], close : () -> Unit) -> Unit {
   if settings::flag(option, "unrunnable") {
-    triple.open.remove(contents.win)
     close()
+    triple_close_left(station, of, contents)
     sfbase::open_page(.Setting(settings::Route::Station(station)))
     return
   }
@@ -693,8 +912,8 @@ fn pick_model(src : sfbase::Source, station : String, of : String, contents : Tr
   } else {
     match settings::field(option, "usual") {
       Some(codec::Json::Object(u)) => {
-        for k in ["runtime", "effort", "fast", "speed", "tui", "context"] {
-          if of != "new" || k != "tui" {
+        for k in ["runtime", "effort", "fast", "speed", "tui", "agyFileInput", "context"] {
+          if of != "new" || (k != "tui" && k != "agyFileInput") {
             p.set(k, collections::ordered_map_get_mapkey(u, k).unwrap_or(codec::Json::Null))
           }
         }
@@ -737,6 +956,10 @@ fn pick_double(r : view::View, contents : TriplePanel, key : String) -> Bool {
 /// what opened it stands low in the window, the panel going up from it (said by what opened it, where it stands as it
 /// is pressed: nothing laid out is read back for it), what it keeps nearest what opened it at its foot.
 pub fn open_triple_panel(src : sfbase::Source, station : String, of : String, from : sf::Anchor, saved? : String, side? : view::Side, gone? : () -> Unit, asks? : (Option[codec::Json]) -> Unit, accounts? : Bool, up? : Bool, chat? : sfbase::ChatRef, opener? : sf::Anchor, on_commit? : () -> Unit) -> Unit {
+  open_triple_panel_inner(src, station, of, from, saved?=saved, side?=side, gone?=gone, asks?=asks, accounts?=accounts, up?=up, chat?=chat, opener?=opener, on_commit?=on_commit)
+}
+
+fn open_triple_panel_inner(src : sfbase::Source, station : String, of : String, from : sf::Anchor, saved? : String, side? : view::Side, gone? : () -> Unit, asks? : (Option[codec::Json]) -> Unit, accounts? : Bool, up? : Bool, chat? : sfbase::ChatRef, opener? : sf::Anchor, on_commit? : () -> Unit, owned_lease? : signals::Ref[Option[sfbase::TopicLease]]) -> Unit {
   let saved = match saved { Some(v) => v, None => "" }
   let on_commit = match on_commit { Some(v) => v, None => fn() { } }
   let side = match side { Some(v) => v, None => .Bottom }
@@ -746,6 +969,16 @@ pub fn open_triple_panel(src : sfbase::Source, station : String, of : String, fr
 
   let me = triple_pick_key(station, of)
   if triple_open_here(me) is Some(shown) {
+    match owned_lease {
+      Some(r) => match r.v {
+        Some(l) => {
+          r.v = Option::None
+          l.cancel()
+        }
+        Option::None => ()
+      }
+      Option::None => ()
+    }
     sf::close_presented_of(shown)
     return
   }
@@ -753,7 +986,7 @@ pub fn open_triple_panel(src : sfbase::Source, station : String, of : String, fr
     gone()
     return
   }
-  let win = ui::reactive_window_id()
+  let win = triple_present_window(from, opener).unwrap_or(ui::reactive_window_id())
   // (open in another window too: what is picked there stays as it is, one pick shown in both)
   let shared = triple_in_use(me, win)
   let edits = match triple.edits.get(me) {
@@ -782,6 +1015,7 @@ pub fn open_triple_panel(src : sfbase::Source, station : String, of : String, fr
     serial: 0,
     closing_for_borrow: false,
     committed: false,
+    owned_lease,
     edits,
     instant: fn() { sfbase::classic_on_station(station, "modelInstant") },
     instant_now: fn() { sfbase::classic_on_station_now(station, "modelInstant") },
@@ -888,8 +1122,18 @@ pub fn model_triple_node(parent : view::View, src : sfbase::Source, station : St
       fn() { v_held.get() }
     }
   }
-  // (a face is drawn only of a control that runs on a model: there are models to pick)
-  let offers = fn() { face is Some(_) || pick_offers(v()) }
+  // (a face is drawn only of a control that runs on a model: there are models to pick; a summary face names `offers`,
+  // while an older core ignoring `summary` returns a full PickView carrying `options` without `offers`)
+  let offers = fn() {
+    match settings::field(v(), "offers") {
+      Some(codec::Json::True) => true
+      Some(codec::Json::False) => false
+      _ => match settings::field(v(), "options") {
+        Some(codec::Json::Array(_)) => pick_offers(v())
+        _ => face is Some(_) || pick_offers(v())
+      }
+    }
+  }
   // (`instead`: words said in place of what it runs, as long as they are there; picked as ever)
   let full = fn() { offers() && instead() == "" }
   let (name_look, words_look, muted_look) = if small {
@@ -907,8 +1151,6 @@ pub fn model_triple_node(parent : view::View, src : sfbase::Source, station : St
   }
   let runtime = fn() { settings::text(value(), "runtime") }
   let opened = signals::signal(false, same=fn(a, b) { a == b })
-  // borrowing a model of another station's, asked first (borrow_dialog's, put up by the presenters)
-  let asks = fn(borrow : Option[codec::Json]) { borrow_ask(src, station, of, borrow, chat?=chat) }
   parent.show(fn() {
     v() is Some(codec::Json::Object(_)) && (match chat {
       Some(r) => !sfbase::chat_moving(src, r)
@@ -946,6 +1188,9 @@ pub fn model_triple_node(parent : view::View, src : sfbase::Source, station : St
     }
     // (`bound`: what it runs is another's to say, a preset's: shown, not opened, no chevron)
     let can = fn() { offers() && !pick_held(station, of) && !bound() }
+    let resting = [false]
+    let my_wait : signals::Ref[Option[Int]] = signals::ref_new(Option::None)
+    let open_gen = [0]
     // (drawn of its face: its panel's pick asked as the hand comes to it, ahead of the press it opens at: a pointer come
     // to rest over it, a finger or a pointer gone down on it; let go as it leaves, where nothing else holds it)
     if face is Some(_) && !src.read_only && !b.in_bones() {
@@ -956,9 +1201,20 @@ pub fn model_triple_node(parent : view::View, src : sfbase::Source, station : St
           triple_let_go(me)
         }
       })
-      b.owns(fn() { triple_let_go(me) }) |> ignore
+      b.on_rest(fn() {
+        resting[0] = true
+        triple_wait_cancel(my_wait)
+        triple_let_go(me)
+      }, wake=fn() {
+        resting[0] = false
+      }) |> ignore
+      b.owns(fn() {
+        triple_wait_cancel(my_wait)
+        triple_let_go(me)
+      }) |> ignore
     }
     let go = fn() {
+      if signals::untracked(fn() { resting[0] || !b.alive() }) { return }
       let (x, y, w, h) = b.placed_window_now()
       let up = triple_opens_up(b)
       if signals::untracked(bound) {
@@ -969,7 +1225,11 @@ pub fn model_triple_node(parent : view::View, src : sfbase::Source, station : St
         return
       }
       guard signals::untracked(can) && triple_open_here(me) is Option::None else { return }
+      open_gen[0] += 1
+      let gen = open_gen[0]
       opened.set(true)
+      let done_opened = fn() { if open_gen[0] == gen { opened.set(false) } }
+      let still = fn() { !resting[0] && b.alive() && signals::untracked(src.topic_alive) }
       // (whether the keys pressed it, read at the press: a model picked gives what it is picked for the focus only
       // where a pointer did, on_commit's; the panel stands beside where it was pressed, the focus back to the control
       // where the keys or a screen reader pressed it (`opener`), else to what had it as it opened (a phone's composer
@@ -978,8 +1238,8 @@ pub fn model_triple_node(parent : view::View, src : sfbase::Source, station : St
       let commit = collections::opt_map(on_commit, fn(f) { fn() { f(b, by_key) } })
       let opener = if by_key || ui::screen_reader_on() { Some(sf::Anchor::Node(b)) } else { Option::None }
       match face {
-        Some(_) => open_triple_whole(src, station, of, sf::Anchor::At(x, y, w, h), saved, up=up, chat?=chat, opener?=opener, on_commit?=commit)
-        Option::None => open_triple_panel(src, station, of, sf::Anchor::At(x, y, w, h), saved=saved, gone=fn() { opened.set(false) }, asks=asks, up=up, chat?=chat, opener?=opener, on_commit?=commit)
+        Some(_) => open_triple_whole(src, station, of, sf::Anchor::At(x, y, w, h), saved, gone=done_opened, up=up, chat?=chat, opener?=opener, on_commit?=commit, still_shown=still, wait_token=my_wait)
+        Option::None => open_triple_panel(src, station, of, sf::Anchor::At(x, y, w, h), saved=saved, gone=done_opened, up=up, chat?=chat, opener?=opener, on_commit?=commit)
       }
     }
     // (said to a screen reader as the button it is, by what it shows: its model, then each part shown after it, a dot
@@ -1610,7 +1870,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
   // sidekick, how it is shown; triple_run_chips's "column". What it runs on stays at the foot beside who runs it)
   let run_lines = fn() {
     let p = v()
-    (if has_speed() { 1 } else { 0 }) + (if all_contexts().is_empty() { 0 } else { 1 }) + (if settings::items(p, "sidekicks").is_empty() { 0 } else { 1 }) + (if settings::flag(p, "claudeModeAvailable") { 1 } else { 0 })
+    (if has_speed() { 1 } else { 0 }) + (if all_contexts().is_empty() { 0 } else { 1 }) + (if settings::items(p, "sidekicks").is_empty() { 0 } else { 1 }) + (if settings::flag(p, "claudeModeAvailable") { 1 } else { 0 }) + (if settings::flag(p, "agyFileInputAvailable") { 1 } else { 0 })
   }
   let has_params = fn() { !all_efforts().is_empty() || has_speed() || (!sheet && run_lines() > 0) || (sheet && !all_contexts().is_empty()) }
   let search_step = fn(delta : Int) {
@@ -2489,6 +2749,9 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
       if settings::flag(p, "claudeModeAvailable") {
         w = sf::dmax(w, line(sf::t("web-main.model.claudeMode"), ["Print", "TUI"]))
       }
+      if settings::flag(p, "agyFileInputAvailable") {
+        w = sf::dmax(w, line(sf::t("web-main.model.agyFileInput"), [sf::t("web-main.model.agyFileInputDirect"), sf::t("web-main.model.agyFileInputFile")]))
+      }
     }
     w.ceil()
   }, same=fn(a, b) { a == b }, loc="src/sfpages/model_triple.pion@stillfail")
@@ -2851,8 +3114,8 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
           |> ignore
         }
         safe_mode_inline_hint_node(n, src, fn() { station }, fn() { "" }, fn() { settings::field(v(), "safeModeBlock") }, fn(route) {
-          triple.open.remove(contents.win)
           close()
+          triple_close_left(station, of, contents)
           sfbase::open_page(.Setting(route))
         }, compact=true)
       }, loc="src/sfpages/model_triple.pion@stillfail")
@@ -3168,6 +3431,43 @@ fn triple_run_chips(row : view::View, src : sfbase::Source, station : String, of
       |> ignore
     }, loc="src/sfpages/model_triple.pion@stillfail")
   }
+  let agy_file_part = fn() {
+    row.show(fn() { settings::flag(v(), "agyFileInputAvailable") }, fn(x) {
+      if line { sf::style_node(x, fn() { ui::css("w=Full") }, loc="src/sfpages/model_triple.pion@stillfail") }
+      let head = sf::t("web-main.model.agyFileInput")
+      let direct = sf::t("web-main.model.agyFileInputDirect")
+      let as_file = sf::t("web-main.model.agyFileInputFile")
+      let now = fn() { if settings::flag(settings::field(v(), "draft"), "agyFileInput") { as_file } else { direct } }
+      triple_chip_node(line=sheet, column=column, x, head, now, option_count=fn() { 3 }, words_min_w=fn(b) {
+        if line {
+          0.0
+        } else {
+          b.words_redone() |> ignore
+          let meta = sf::node_sp(b, sf::theme().t.meta)
+          sf::dmax(sf::node_words_w(direct, meta, weight=500), sf::node_words_w(as_file, meta, weight=500)).ceil()
+        }
+      }, fn(c) {
+        let chosen = if settings::flag(settings::field(signals::untracked(v), "draft"), "agyFileInput") { "on" } else { "off" }
+        let choices = [
+          sf::choice("off", direct),
+          sf::choice("on", as_file, note=sf::t("web-main.model.agyFileInputNote")),
+        ]
+        sf::pick(head, choices, chosen, fn(k) {
+          pick_draft(src, station, of, contents, ({ let pairs : Array[(String, codec::Json)] = [("agyFileInput", if k == "on" { codec::Json::True } else { codec::Json::False })]; collections::ordered_map_from_array(pairs) }))
+        }, from=.Node(c), search=false, tick=sf::pick_tick(
+          sf::t("web-main.model.defaultAgyFileInput"),
+          fn() { settings::flag(v(), "defaultAgyFileInput") },
+          fn(next) {
+            (src.call)("pick.defaultAgyFileInput", codec::Json::Object(collections::ordered_map_from_array([("agyFileInput", if next { codec::Json::True } else { codec::Json::False })])), fn(res) {
+              if res is Err(e) { sfbase::toast_later(sf::t("web-main.pick.failed", args=[("error", sfbase::error_words(e))])) }
+            })
+          },
+          note=fn() { "" },
+        ))
+      })
+      |> ignore
+    }, loc="src/sfpages/model_triple.pion@stillfail")
+  }
   if !sheet && !column { who_part() }
   row.show(fn() { !sheet && !column && settings::items(v(), "efforts").is_empty() && settings::text(v(), "effortNote") != "" }, fn(x) { triple_effort_note_node(x, v, false) }, loc="src/sfpages/model_triple.pion@stillfail")
   // what it runs on where its model runs on more than one, beside who runs it (2026-11-02 用户「运行时不应该放那个
@@ -3193,8 +3493,8 @@ fn triple_run_chips(row : view::View, src : sfbase::Source, station : String, of
       }
       sf::pick(head, choices, signals::untracked(now), fn(r) {
         if r == triple_install_runtimes {
-          triple.open.remove(contents.win)
           close()
+          triple_close_left(station, of, contents)
           sfbase::open_page(.Setting(settings::Route::Station(station)))
         } else {
           pick_draft(src, station, of, contents, ({ let pairs : Array[(String, codec::Json)] = [("runtime", codec::Json::String(r))]; collections::ordered_map_from_array(pairs) }))
@@ -3257,7 +3557,10 @@ fn triple_run_chips(row : view::View, src : sfbase::Source, station : String, of
     })
     |> ignore
   }, loc="src/sfpages/model_triple.pion@stillfail")
-  if column { mode_part() }
+  if column {
+    mode_part()
+    agy_file_part()
+  }
   // how much context it is kept to: on 小屏 a footer capsule; on 中屏/大屏 shown directly in the right parameter column
   row.show(fn() { sheet || (column && !settings::items(v(), "contexts").is_empty()) }, fn(x) {
     sf::style_node(x, fn() { ui::css("w=Full") }, loc="src/sfpages/model_triple.pion@stillfail")
@@ -3284,6 +3587,7 @@ fn triple_run_chips(row : view::View, src : sfbase::Source, station : String, of
   if sheet {
     side_part()
     mode_part()
+    agy_file_part()
     who_part()
   }
 }
@@ -3348,6 +3652,9 @@ fn triple_run_said_node(parent : view::View, src : sfbase::Source, station : Str
     }
     if settings::flag(v(), "claudeModeAvailable") {
       out.push(("mode", sf::t("web-main.model.claudeMode"), if settings::flag(draft, "tui") { "TUI" } else { "Print" }))
+    }
+    if settings::flag(v(), "agyFileInputAvailable") {
+      out.push(("agyFileInput", sf::t("web-main.model.agyFileInput"), sf::t(if settings::flag(draft, "agyFileInput") { "web-main.model.agyFileInputFile" } else { "web-main.model.agyFileInputDirect" })))
     }
     out
   }
@@ -3547,7 +3854,7 @@ fn triple_combo_is_usual(x : Option[codec::Json], usual : Option[codec::Json]) -
   for k in ["runtime", "effort", "speed"] {
     if settings::text(x, k) != settings::text(usual, k) { return false }
   }
-  settings::flag(x, "fast") == settings::flag(usual, "fast") && settings::flag(x, "tui") == settings::flag(usual, "tui") && settings::number(x, "context") == settings::number(usual, "context")
+  settings::flag(x, "fast") == settings::flag(usual, "fast") && settings::flag(x, "tui") == settings::flag(usual, "tui") && settings::flag(x, "agyFileInput") == settings::flag(usual, "agyFileInput") && settings::number(x, "context") == settings::number(usual, "context")
 }
 
 ///|
@@ -3564,7 +3871,7 @@ fn triple_run_line() -> ui::Style {
 fn triple_hub_chips(pick : Option[codec::Json], sheet : Bool) -> Bool {
   let effort_info = settings::items(pick, "efforts").is_empty() && settings::text(pick, "effortNote") != ""
   let runtimes = !settings::flag(pick, "runtimeFixed") && settings::items(pick, "runtimes").length() > 1
-  effort_info || runtimes || !settings::items(pick, "sidekicks").is_empty() || settings::flag(pick, "claudeModeAvailable") || (sheet && (settings::flag(pick, "fastAvailable") || settings::flag(pick, "fastUnavailable") || !settings::items(pick, "contexts").is_empty()))
+  effort_info || runtimes || !settings::items(pick, "sidekicks").is_empty() || settings::flag(pick, "claudeModeAvailable") || settings::flag(pick, "agyFileInputAvailable") || (sheet && (settings::flag(pick, "fastAvailable") || settings::flag(pick, "fastUnavailable") || !settings::items(pick, "contexts").is_empty()))
 }
 
 fn triple_foot_visible(src : sfbase::Source, station : String, of : String, contents : TriplePanel) -> Bool {
@@ -3620,23 +3927,31 @@ fn triple_foot_node(f : view::View, src : sfbase::Source, station : String, of :
           go_there(src, station, of, contents, borrow, close)
           return
         }
-        triple.open.remove(contents.win)
-        // (the panel shut first: shutting it shuts what is over it, the ask put up after it is not; asked of the
-        // control's build, said before it shuts, so what the panel held of the pick is held on for it)
-        if contents.asks is Option::None {
-          triple.borrow_asking = triple_pick_key(station, of)
-          triple.borrow_serial += 1
+        // (the panel shut first: shutting it shuts what is over it, the ask put up after it is not; take over the
+        // panel's owned lease when present, else acquire one, so closing the panel never drops the topic before the
+        // user decides)
+        let borrow_lease : Option[sfbase::TopicLease] = match contents.asks {
+          Some(_) => Option::None
+          Option::None => match contents.owned_lease {
+            Some(r) => match r.v {
+              Some(l) => {
+                r.v = Option::None
+                Some(l)
+              }
+              Option::None => triple_window_lease(src, station, of, contents.win)
+            }
+            Option::None => triple_window_lease(src, station, of, contents.win)
+          }
         }
-        let serial = triple.borrow_serial
         contents.closing_for_borrow = true
         close()
+        triple_close_left(station, of, contents)
         match contents.asks {
           Some(ask) => ask(borrow)
           Option::None => borrow_ask(src, station, of, borrow, chat?=contents.chat, gone=fn() {
-            let me = triple_pick_key(station, of)
-            if triple.borrow_asking == me && triple.borrow_serial == serial {
-              triple.borrow_asking = ""
-              triple_let_go(me)
+            match borrow_lease {
+              Some(l) => l.cancel()
+              Option::None => ()
             }
           })
         }
@@ -3655,7 +3970,7 @@ fn triple_foot_node(f : view::View, src : sfbase::Source, station : String, of :
           main(x)
           return
         }
-        let done = sf::button_node(x, fn() { sf::t("common.done") }, fn() { if at == "" { close() } else { sf::panel_back() |> ignore } }, across=true, loc="src/sfpages/model_triple.pion@stillfail")
+        let done = sf::button_node(x, fn() { sf::t("common.done") }, fn() { if at == "" { close(); triple_close_left(station, of, contents) } else { sf::panel_back() |> ignore } }, across=true, loc="src/sfpages/model_triple.pion@stillfail")
         done.min_height(.Is(Some(44.0)), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
         done |> sf::comma_concentric_node(loc="src/sfpages/model_triple.pion@stillfail")
       }, loc="src/sfpages/model_triple.pion@stillfail")
@@ -4191,7 +4506,7 @@ fn triple_combo_row_node(r : view::View, src : sfbase::Source, station : String,
   let params = fn() {
     let xx = signals::untracked(x)
     let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("model", codec::Json::String(settings::text(xx, "model")))])
-    for k in ["runtime", "effort", "fast", "speed", "tui", "context"] {
+    for k in ["runtime", "effort", "fast", "speed", "tui", "agyFileInput", "context"] {
       p.set(k, settings::field(xx, k).unwrap_or(codec::Json::Null))
     }
     p
@@ -4214,7 +4529,7 @@ fn triple_combo_row_node(r : view::View, src : sfbase::Source, station : String,
     let p = params()
     if !signals::untracked(own) {
       let now = settings::field(signals::untracked(o), "usual")
-      for k in ["runtime", "effort", "fast", "speed", "tui", "context"] {
+      for k in ["runtime", "effort", "fast", "speed", "tui", "agyFileInput", "context"] {
         p.set(k, settings::field(now, k).unwrap_or(codec::Json::Null))
       }
     }
@@ -4312,7 +4627,8 @@ fn triple_combo_key(x : Option[codec::Json]) -> String {
     Some(codec::Json::Number(n, _)) => n.to_int64().to_string()
     _ => ""
   }
-  "combo/" + settings::text(x, "model") + "/" + settings::text(x, "runtime") + "/" + settings::text(x, "effort") + "/" + fast + "/" + context + (if settings::flag(x, "tui") { "/tui" } else { "" })
+  let agy_key = match settings::field(x, "agyFileInput") { Some(codec::Json::True) => "/agy1"; Some(codec::Json::False) => "/agy0"; _ => "" }
+  "combo/" + settings::text(x, "model") + "/" + settings::text(x, "runtime") + "/" + settings::text(x, "effort") + "/" + fast + "/" + context + (if settings::flag(x, "tui") { "/tui" } else { "" }) + agy_key
 }
 
 ///|
@@ -4483,7 +4799,7 @@ fn triple_selected_accounts(draft : Option[codec::Json]) -> Option[Array[String]
 /// clears to 全不选 so tapping one account pins it directly; closing on 全不选 reverts to the saved selection), a quiet
 /// rule, then each account on two crisp non-wrapping lines with 当前 at the active row's end.
 fn triple_accounts_node(n : view::View, src : sfbase::Source, station : String, of : String, contents : TriplePanel, _close : () -> Unit) -> Unit {
-  let v = fn() { src.topic("pick", pick_params(station, of)).get().value }
+  let v = fn() { contents.pick_now(src, station, of) }
   let draft = fn() { settings::field(v(), "draft") }
   let accounts = fn() { settings::items(v(), "accounts") }
   let is_acp = fn() { settings::text(draft(), "runtime") == "acp" }

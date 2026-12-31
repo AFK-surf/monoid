@@ -16,7 +16,7 @@ test "runtime missing: launch, notice, repeat, retry and changed failure" (w : W
   let other_gen = register_read_status_procs(dir + "/other", StatusProcesses::new(), updates=Some(other))
   unregister_read_status_procs(dir, old)
   let words = host_upkeep::Words::{ lang: station_ops::lang_of(Some("zh")), product: station_ops::stillfail_product() }
-  for pair in [("dsh", "DeepSeek Harness"), ("claude", "Claude Code"), ("cursor", "Cursor"), ("copilot", "GitHub Copilot")] {
+  for pair in [("dsh", "DeepSeek Harness"), ("pi", "Pi"), ("claude", "Claude Code"), ("cursor", "Cursor"), ("copilot", "GitHub Copilot")] {
     let (rt, label) = pair
     fo_seed_session(db, rt, rt, "cc1", 0, "NULL", "test")
     let failure = [TurnFailKind::Other]
@@ -103,7 +103,7 @@ test "runtime missing: member reads and status socket, store isolation and targe
   let made : Result[host_runtime::Mailbox[WarmTurn], String] = host_runtime::Mailbox::new(1)
   let box = match made { Ok(m) => m; Err(e) => panic(e) }
   let stop = host_runtime::CancelToken::new()
-  owner.warm.set("s1", WarmRunner::{ id: "r", stamp: "t", signature: "sig", box, stop, leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: 0L, holding_background: false, no_local_tools: false, lease: None })
+  owner.warm.set("s1", WarmRunner::{ id: "r", stamp: "t", signature: "sig", box, stop, leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: 0L, holding_background: false, no_local_tools: false, lease: None, claude_artifacts: true, recycle_on_end: false, is_takeover: false })
   sync_owner_read_procs(owner)
   let _ = sp.sync(owner.active, owner.warm)
   debug_assert(sp.snapshot()[0].1 == "warm" && sp.read_snapshot()[0].1 == "warmFailed", "warm failure")
@@ -140,5 +140,83 @@ test "runtime missing: resume before SDK install returns readable refusal or one
   let count = ma_row(db, "SELECT COUNT(*) AS n FROM entries WHERE runtime='cursor' AND notice LIKE '%station.notice.runtimeMissing%'")
   debug_assert(int_column(count, "n") == 1L, "one notice")
   engine.close()
+  nce_rm(dir)
+}
+
+test "runtime missing: runtime_changed clears failed_input once per external JS runtime and leaves other/archived/held untouched" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, base, engine) = nr_setup("runtime-recover-4")
+  let sp = StatusProcesses::new()
+  let owner = TurnOwner::{ ..base, status_procs: Some(sp) }
+  let reg_gen = register_read_status_procs(dir, sp)
+  let other_rt = "claude"
+  fo_seed_session(db, "s-other", other_rt, "cc1", 0, "NULL", "m")
+  fail_input(owner, "s-other", "m-other")
+
+  for rt in ["copilot", "cursor", "dsh", "pi"] {
+    let active = "s-act-" + rt
+    let archived = "s-arc-" + rt
+    let held = "s-held-" + rt
+    fo_seed_session(db, active, rt, "cc1", 0, "NULL", "m")
+    fo_seed_session(db, archived, rt, "cc1", 0, "NULL", "m")
+    debug_assert(db.exec("UPDATE sessions SET archived_at=123 WHERE key='" + archived + "'").is_ok(), "archive " + archived)
+    fo_seed_session(db, held, rt, "cc1", 0, "NULL", "m")
+    fail_input(owner, active, "m-" + rt)
+    fail_input(owner, archived, "ma-" + rt)
+    hold_unanswered(owner, held, "mh-" + rt)
+
+    let cleared1 = runtime_changed(db, owner, rt, true, false)
+    debug_assert(cleared1.length() == 1 && cleared1[0] == active, rt + " clears only active non-held session")
+    debug_assert(!owner.failed_input.contains(active), rt + " active failed_input cleared")
+    debug_assert(owner.failed_input.contains("s-other"), rt + " other runtime untouched")
+    debug_assert(owner.failed_input.contains(archived), rt + " archived session untouched")
+    debug_assert(owner.failed_input.contains(held), rt + " held_unanswered session untouched")
+
+    let cleared2 = runtime_changed(db, owner, rt, true, false)
+    debug_assert(cleared2.length() == 0, rt + " delivered only once")
+  }
+
+  // Verify newly installed own-node + global binaries resolve for all four runtimes.
+  let os = station_sys::os_name()
+  if os != "win32" {
+    let arch = station_sys::arch_name()
+    let empty_sys = dir + "/empty-sys"
+    let own_bin = dir + "/node/node-v24.22.1-" + os + "-" + arch + "/bin"
+    let global_bin = dir + "/node/global/bin"
+    debug_assert(station_sys::mkdir_p(empty_sys), "mkdir empty_sys")
+    debug_assert(station_sys::mkdir_p(own_bin), "mkdir own_bin")
+    debug_assert(station_sys::mkdir_p(global_bin), "mkdir global_bin")
+    for name in ["node", "npm"] {
+      debug_assert(station_sys::write_file_atomic(own_bin + "/" + name, "#!/bin/sh\nexit 0\n".to_bytes()), "write " + name)
+      debug_assert(station_sys::chmod(own_bin + "/" + name, 493), "chmod " + name)
+    }
+    for name in ["dsh", "pi"] {
+      debug_assert(station_sys::write_file_atomic(global_bin + "/" + name, "#!/bin/sh\nexit 0\n".to_bytes()), "write " + name)
+      debug_assert(station_sys::chmod(global_bin + "/" + name, 493), "chmod " + name)
+    }
+    let words = host_upkeep::words_for("zh")
+    for pair in [
+      (station_drivers::RuntimeKind::Copilot, "copilot", "node"),
+      (station_drivers::RuntimeKind::Cursor, "cursor", "node"),
+      (station_drivers::RuntimeKind::Dsh, "dsh", "dsh"),
+      (station_drivers::RuntimeKind::Pi, "pi", "pi"),
+    ] {
+      let (kind, rt, prog) = pair
+      let spec = make_test_launch_spec(kind, prog, [])
+      match apply_own_node_path_to_launch(spec, rt, empty_sys, dir, os, arch, words) {
+        Ok(launched) => {
+          let child_path = launched.env_var("PATH").unwrap_or("")
+          debug_assert(child_path == empty_sys + ":" + global_bin + ":" + own_bin, rt + " child PATH has global and own bin: " + child_path)
+          let want = if prog == "node" { own_bin + "/node" } else { global_bin + "/" + prog }
+          debug_assert(host_upkeep::resolve_program_on_path_for_os(child_path, prog, os) == Some(want), rt + " resolves new binary: " + want)
+        }
+        Err(e) => panic(rt + " failed to resolve after install: " + e)
+      }
+    }
+  }
+
+  unregister_read_status_procs(dir, reg_gen)
+  engine.close()
+  db.close()
   nce_rm(dir)
 }

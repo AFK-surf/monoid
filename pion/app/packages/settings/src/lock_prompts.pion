@@ -1,6 +1,6 @@
 import "codec"
 import "collections"
-import "dmath"
+import "core_bus"
 import "sf"
 import "signals"
 import "text"
@@ -18,9 +18,8 @@ import "view"
 // moved to 00_init_order.pion: prompts_closed
 
 ///|
-fn ask_of(r : codec::Json) -> String {
-  let ask = Some(r)
-  text(ask, "device") + " " + text(ask, "code") + " " + dmath::format_double_shortest(number(ask, "until"))
+fn ask_of(r : core_bus::TypedLockPairing) -> String {
+  r.device + " " + r.code + " " + r.until.to_string()
 }
 
 ///|
@@ -34,9 +33,15 @@ fn lock_prompts_reset() -> Unit {
 /// app's up): done as what it reads changes, over the pages (sfapp's signed_in_prompts).
 /// After live pairing requests, offers any persisted pending approvals (`pendingApprovals`) that did not finish.
 pub fn lock_prompts(core : Core, free : Bool) -> Unit {
-  let prompts = (core.topic)("lockPrompts", collections::ordered_map_new()).get().value
-  let pairing = items(prompts, "pairing")
-  let pending = items(prompts, "pendingApprovals")
+  let prompts = lock_prompts_now(core)
+  let pairing : Array[core_bus::TypedLockPairing] = match prompts {
+    Some(lp) => lp.pairing.items.to_array()
+    None => []
+  }
+  let pending : Array[core_bus::TypedLockPendingApproval] = match prompts {
+    Some(lp) => lp.pending_approvals.items.to_array()
+    None => []
+  }
   if prompts is Some(_) {
     collections::arr_retain(prompts_closed, fn(d) {
       for i in 0..<pairing.length() {
@@ -48,14 +53,14 @@ pub fn lock_prompts(core : Core, free : Bool) -> Unit {
     })
     collections::arr_retain(pending_closed, fn(pid) {
       for i in 0..<pending.length() {
-        if text(Some(pending[i]), "id") == pid {
+        if pending[i].id == pid {
           return true
         }
       }
       false
     })
   }
-  let mut waiting : Option[codec::Json] = Option::None
+  let mut waiting : Option[core_bus::TypedLockPairing] = Option::None
   for r in pairing {
     if !prompts_closed.contains(ask_of(r)) {
       waiting = Some(r)
@@ -70,14 +75,14 @@ pub fn lock_prompts(core : Core, free : Bool) -> Unit {
     Some(_) => return
     None => ()
   }
-  let mut pending_item : Option[codec::Json] = Option::None
+  let mut pending_item : Option[core_bus::TypedLockPendingApproval] = Option::None
   for r in pending {
-    let pid = text(Some(r), "id")
+    let pid = r.id
     // (one whose live code is still shown is offered by that code's sheet: never a second sheet of the same device)
-    let dev = text(Some(r), "device")
+    let dev = r.device
     let mut live = false
     for i in 0..<pairing.length() {
-      if text(Some(pairing[i]), "device") == dev {
+      if pairing[i].device == dev {
         live = true
       }
     }
@@ -94,11 +99,10 @@ pub fn lock_prompts(core : Core, free : Bool) -> Unit {
 
 ///|
 /// Show the device and what it asks for before revealing the code. Close when this request ends.
-pub fn pair_sheet(core : Core, r : codec::Json) -> Unit {
-  let rv = Some(r)
-  let device = text(rv, "device")
+pub fn pair_sheet(core : Core, r : core_bus::TypedLockPairing) -> Unit {
+  let device = r.device
   let ask = ask_of(r)
-  let now = fn() { prompt_now(core, "pairing", fn(x) { ask_of(x) == ask }) }
+  let now = fn() { pairing_now(core, fn(x) { ask_of(x) == ask }) }
   let live = fn() { now() is Some(Some(_)) }
   let accepted = signals::signal(false)
   // (put up once: closed by hand or by the core's drop alike, not again)
@@ -122,44 +126,47 @@ pub fn pair_sheet(core : Core, r : codec::Json) -> Unit {
       close()
     }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
     |> ignore
-    sf::foot_place_node(v, fn() { !accepted.get() }, fn(actions) {
-      sf::button_node(actions, fn() { tr("web-pages.security.pairAccept") }, fn() {
-        if live() {
-          accepted.set(true)
-        }
-      }, tone=.Primary, disabled=fn() { !live() }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-      |> ignore
-    }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
+    // (there still once pressed: 拒绝 would take its room, under the finger that pressed it)
+    sf::button_node(v, fn() { tr("web-pages.security.pairAccept") }, fn() {
+      if live() {
+        accepted.set(true)
+      }
+    }, tone=.Primary, disabled=fn() { accepted.get() || !live() }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
+    |> ignore
   }
   sf::panel_nodes(tr("web-pages.security.pairTitle"), from=.Unanchored, gone=fn() { finish(!accepted.get()) }, foot=foot, fn(v, close) {
     // done or turned away on another device: gone here too, as the core says so; asked in one more workspace
     // meanwhile, named too (what it shows bound to the ask as the core holds it now, as it was put up till then)
     prompt_goes(v, now, close)
-    let shown = fn() -> Option[codec::Json] {
+    let shown = fn() -> core_bus::TypedLockPairing {
       match now() {
-        Some(Some(x)) => Some(x)
-        _ => rv
+        Some(Some(x)) => x
+        _ => r
       }
     }
-    let places = fn() { items(shown(), "workspaces") }
-    let handover = fn() { items(shown(), "handoverVaults") }
-    let has_grants = fn() { flag(shown(), "willSign") || !handover().is_empty() }
+    let places = fn() { shown().workspaces.items.to_array() }
+    let handover = fn() {
+      match shown().handover_vaults {
+        Some(vs) => vs.items.to_array()
+        None => []
+      }
+    }
+    let has_grants = fn() { shown().will_sign == Some(true) || !handover().is_empty() }
     let person_text = fn() {
       let s = shown()
-      let name_part = match text(s, "name") {
-        "" => text(s, "email")
+      let name_part = match s.name {
+        "" => s.email
         n => n
       }
-      let email = text(s, "email")
-      if email != "" && email != name_part { name_part + " · " + email } else { name_part }
+      if s.email != "" && s.email != name_part { name_part + " · " + s.email } else { name_part }
     }
     let has_meta = fn() {
       let s = shown()
-      text(s, "deviceText") != "" || person_text() != "" || text(s, "deviceCode") != "" || text(s, "build") != ""
+      s.device_text != "" || person_text() != "" || s.device_code.unwrap_or("") != "" || s.build.unwrap_or("") != ""
     }
     let code = fn() {
       match now() {
-        Some(Some(x)) if accepted.get() => text(Some(x), "code")
+        Some(Some(x)) if accepted.get() => x.code
         _ => ""
       }
     }
@@ -170,8 +177,8 @@ pub fn pair_sheet(core : Core, r : codec::Json) -> Unit {
       col.show(has_meta, fn(m) {
         sf::style_node(m, fn() { pair_meta_box().then(sf::panel_card_out_node(m)) }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
         m.radius(.Is(sf::look_corner(sf::quiet_card_corner)), loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
-        m.show(fn() { text(shown(), "deviceText") != "" }, fn(dev) {
-          sf::words_node(dev, fn() { text(shown(), "deviceText") }, fn() { pair_device_hero }, loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
+        m.show(fn() { shown().device_text != "" }, fn(dev) {
+          sf::words_node(dev, fn() { shown().device_text }, fn() { pair_device_hero }, loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
         }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
         m.show(fn() { person_text() != "" }, fn(line) {
           sf::style_node(line, fn() { pair_meta_kv() }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
@@ -179,7 +186,7 @@ pub fn pair_sheet(core : Core, r : codec::Json) -> Unit {
           sf::words_node(line, fn() { tr("web-pages.security.pairRequester") }, fn() { pair_meta_key }, loc="src/sfapp/settings/lock_prompts.pion@stillfail").shrink(.Is(0.0), loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
           sf::words_node(line, person_text, fn() { pair_meta_val }, loc="src/sfapp/settings/lock_prompts.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/settings/lock_prompts.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
         }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-        m.show(fn() { text(shown(), "deviceCode") != "" }, fn(line) {
+        m.show(fn() { shown().device_code.unwrap_or("") != "" }, fn(line) {
           sf::style_node(line, fn() { pair_meta_kv() }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
           line.wraps(.Is(Some(2.0)), loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
           sf::words_node(line, fn() { tr("web-pages.security.pairDeviceCode") }, fn() { pair_meta_key }, loc="src/sfapp/settings/lock_prompts.pion@stillfail").shrink(.Is(0.0), loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
@@ -187,14 +194,14 @@ pub fn pair_sheet(core : Core, r : codec::Json) -> Unit {
             code_box
             .shrink(.Is(1.0), loc="src/sfapp/settings/lock_prompts.pion@stillfail")
             .min_width(.Is(Some(0.0)), loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-            .words_runs(.By(fn() { [text::span(text(shown(), "deviceCode"), mono=true, bold=true, color=sf::theme().p.text)] }), loc="src/sfapp/settings/lock_prompts.pion@stillfail")
+            .words_runs(.By(fn() { [text::span(shown().device_code.unwrap_or(""), mono=true, bold=true, color=sf::theme().p.text)] }), loc="src/sfapp/settings/lock_prompts.pion@stillfail")
             .words_look(.By(fn() { ui::style_words(pair_code_val) }), loc="src/sfapp/settings/lock_prompts.pion@stillfail")
             |> ignore
           }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
           |> ignore
         }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-        m.show(fn() { text(shown(), "build") != "" }, fn(line) {
-          sf::words_node(line, fn() { fill("web-pages.security.pairBuild", [("build", text(shown(), "build"))]) }, fn() { pair_body }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
+        m.show(fn() { shown().build.unwrap_or("") != "" }, fn(line) {
+          sf::words_node(line, fn() { fill("web-pages.security.pairBuild", [("build", shown().build.unwrap_or(""))]) }, fn() { pair_body }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
           |> ignore
         }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
       }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
@@ -207,36 +214,36 @@ pub fn pair_sheet(core : Core, r : codec::Json) -> Unit {
       col.show(fn() { !places().is_empty() }, fn(p) {
         sf::style_node(p, fn() { pair_places() }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
         sf::words_node(p, fn() { tr("web-pages.security.promptFor") }, fn() { pair_places_head }, loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
-        p.each(places, fn(w) { text(Some(w), "id") }, fn(line, w) {
-          let wv = fn() { Some(w.get()) }
+        p.each(places, fn(w) { w.id }, fn(line, w) {
+          let wv = fn() { w.get() }
           // its mark before its name, its letter where it has none
           sf::style_node(line, fn() { pair_place_line() }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-          sf::workspace_badge_node(line, fn() { text(wv(), "name") }, fn() { text(wv(), "emoji") }, fn() { text(wv(), "icon") }, pair_place_mark, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-          sf::words_node(line, fn() { text(wv(), "name") }, fn() { pair_place }, loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
+          sf::workspace_badge_node(line, fn() { wv().name }, fn() { wv().emoji.unwrap_or("") }, fn() { wv().icon.unwrap_or("") }, pair_place_mark, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
+          sf::words_node(line, fn() { wv().name }, fn() { pair_place }, loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
         }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
         // (someone's first device in an upgraded workspace: the role approving lets them in as, the core's `roleText`,
         // from where 申请访问 and the workspaces' marks start)
-        p.show(fn() { text(shown(), "roleText") != "" }, fn(r) {
-          sf::words_node(r, fn() { text(shown(), "roleText") }, fn() { pair_body }, loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
+        p.show(fn() { shown().role_text.unwrap_or("") != "" }, fn(r) {
+          sf::words_node(r, fn() { shown().role_text.unwrap_or("") }, fn() { pair_body }, loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
         }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
       }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
       // explicit grant scope: signing capability and vaults whose keys will be handed over automatically
       col.show(has_grants, fn(g) {
         sf::style_node(g, fn() { pair_places() }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
         sf::words_node(g, fn() { tr("web-pages.security.pairGrantHead") }, fn() { pair_places_head }, loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
-        g.show(fn() { flag(shown(), "willSign") }, fn(s) {
+        g.show(fn() { shown().will_sign == Some(true) }, fn(s) {
           sf::words_node(s, fn() {
-            if flag(shown(), "ownRequest") { tr("web-pages.security.pairGrantSignOwn") } else { tr("web-pages.security.pairGrantSign") }
+            if shown().own_request == Some(true) { tr("web-pages.security.pairGrantSignOwn") } else { tr("web-pages.security.pairGrantSign") }
           }, fn() { pair_grant_item }, loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
         }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-        g.each(handover, fn(v) { text(Some(v), "id") }, fn(row, v) {
-          let vv = fn() { Some(v.get()) }
+        g.each(handover, fn(v) { v.id }, fn(row, v) {
+          let vv = fn() { v.get() }
           sf::words_node(row, fn() {
-            let name = text(vv(), "name")
-            let n = count(vv(), "items").to_string()
-            let ws_name = text(vv(), "workspaceName")
+            let name = vv().name
+            let n = vv().items.to_string()
+            let ws_name = vv().workspace_name
             let multi_ws = places().length() > 1 && ws_name != ""
-            let is_ws = text(vv(), "scope") == "workspace"
+            let is_ws = vv().vault_scope == "workspace"
             match (is_ws, multi_ws) {
               (true, true) => fill("web-pages.security.pairGrantVaultWorkspaceIn", [("name", name), ("workspace", ws_name), ("n", n)])
               (true, false) => fill("web-pages.security.pairGrantVaultWorkspace", [("name", name), ("n", n)])
@@ -250,8 +257,8 @@ pub fn pair_sheet(core : Core, r : codec::Json) -> Unit {
       col.show(fn() { code() != "" }, fn(revealed) {
         sf::style_node(revealed, fn() { pair_column() }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
         sf::code_display_node(revealed, code, loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
-        revealed.show(fn() { text(shown(), "untilText") != "" }, fn(u) {
-          sf::words_node(u, fn() { text(shown(), "untilText") }, fn() { pair_until }, loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
+        revealed.show(fn() { shown().until_text != "" }, fn(u) {
+          sf::words_node(u, fn() { shown().until_text }, fn() { pair_until }, loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
         }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
         sf::words_node(revealed, fn() { tr("web-pages.security.pairNote") }, fn() { sf::note.then(sf::full_words) }, loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
       }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
@@ -264,15 +271,14 @@ pub fn pair_sheet(core : Core, r : codec::Json) -> Unit {
 /// Show a persisted pending approval whose security code was already verified on this device,
 /// letting the user finish approving (`lockPrompt.approvePending`) or ignore (`lockPrompt.dismissPending`)
 /// without re-entering a 6-digit security code. Also callable from Settings › Security to reopen manually.
-pub fn open_pending_approval(core : Core, r : codec::Json) -> Unit {
+pub fn open_pending_approval(core : Core, r : core_bus::TypedLockPendingApproval) -> Unit {
   pending_approval_sheet(core, r)
 }
 
 ///|
-pub fn pending_approval_sheet(core : Core, r : codec::Json) -> Unit {
-  let rv = Some(r)
-  let pid = text(rv, "id")
-  let now = fn() { prompt_now(core, "pendingApprovals", fn(x) { text(Some(x), "id") == pid }) }
+pub fn pending_approval_sheet(core : Core, r : core_bus::TypedLockPendingApproval) -> Unit {
+  let pid = r.id
+  let now = fn() { pending_now(core, fn(x) { x.id == pid }) }
   let live = fn() { now() is Some(Some(_)) }
   // (its approval under way, asked here or from 设置 › 安全: not asked again till it is answered)
   let approving = fn() { is_doing(core, ["lockPrompt.approvePending"], [("id", pid)]) }
@@ -328,35 +334,39 @@ pub fn pending_approval_sheet(core : Core, r : codec::Json) -> Unit {
   }
   sf::panel_nodes(tr("web-pages.security.pendingTitle"), from=.Unanchored, foot=foot, fn(v, close) {
     prompt_goes(v, now, close)
-    let shown = fn() -> Option[codec::Json] {
+    let shown = fn() -> core_bus::TypedLockPendingApproval {
       match now() {
-        Some(Some(x)) => Some(x)
-        _ => rv
+        Some(Some(x)) => x
+        _ => r
       }
     }
-    let places = fn() { items(shown(), "workspaces") }
-    let handover = fn() { items(shown(), "handoverVaults") }
-    let has_grants = fn() { flag(shown(), "willSign") || !handover().is_empty() }
+    let places = fn() { shown().workspaces.items.to_array() }
+    let handover = fn() {
+      match shown().handover_vaults {
+        Some(vs) => vs.items.to_array()
+        None => []
+      }
+    }
+    let has_grants = fn() { shown().will_sign == Some(true) || !handover().is_empty() }
     let person_text = fn() {
       let s = shown()
-      let name_part = match text(s, "name") {
-        "" => text(s, "email")
+      let name_part = match s.name {
+        "" => s.email
         n => n
       }
-      let email = text(s, "email")
-      if email != "" && email != name_part { name_part + " · " + email } else { name_part }
+      if s.email != "" && s.email != name_part { name_part + " · " + s.email } else { name_part }
     }
     let has_meta = fn() {
       let s = shown()
-      text(s, "deviceText") != "" || person_text() != "" || text(s, "deviceCode") != ""
+      s.device_text != "" || person_text() != "" || s.device_code.unwrap_or("") != ""
     }
     v.box(fn(col) {
       sf::style_node(col, fn() { pair_column() }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
       col.show(has_meta, fn(m) {
         sf::style_node(m, fn() { pair_meta_box().then(sf::panel_card_out_node(m)) }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
         m.radius(.Is(sf::look_corner(sf::quiet_card_corner)), loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
-        m.show(fn() { text(shown(), "deviceText") != "" }, fn(dev) {
-          sf::words_node(dev, fn() { text(shown(), "deviceText") }, fn() { pair_device_hero }, loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
+        m.show(fn() { shown().device_text != "" }, fn(dev) {
+          sf::words_node(dev, fn() { shown().device_text }, fn() { pair_device_hero }, loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
         }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
         m.show(fn() { person_text() != "" }, fn(line) {
           sf::style_node(line, fn() { pair_meta_kv() }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
@@ -364,7 +374,7 @@ pub fn pending_approval_sheet(core : Core, r : codec::Json) -> Unit {
           sf::words_node(line, fn() { tr("web-pages.security.pairRequester") }, fn() { pair_meta_key }, loc="src/sfapp/settings/lock_prompts.pion@stillfail").shrink(.Is(0.0), loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
           sf::words_node(line, person_text, fn() { pair_meta_val }, loc="src/sfapp/settings/lock_prompts.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/settings/lock_prompts.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
         }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-        m.show(fn() { text(shown(), "deviceCode") != "" }, fn(line) {
+        m.show(fn() { shown().device_code.unwrap_or("") != "" }, fn(line) {
           sf::style_node(line, fn() { pair_meta_kv() }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
           line.wraps(.Is(Some(2.0)), loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
           sf::words_node(line, fn() { tr("web-pages.security.pairDeviceCode") }, fn() { pair_meta_key }, loc="src/sfapp/settings/lock_prompts.pion@stillfail").shrink(.Is(0.0), loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
@@ -372,14 +382,14 @@ pub fn pending_approval_sheet(core : Core, r : codec::Json) -> Unit {
             code_box
             .shrink(.Is(1.0), loc="src/sfapp/settings/lock_prompts.pion@stillfail")
             .min_width(.Is(Some(0.0)), loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-            .words_runs(.By(fn() { [text::span(text(shown(), "deviceCode"), mono=true, bold=true, color=sf::theme().p.text)] }), loc="src/sfapp/settings/lock_prompts.pion@stillfail")
+            .words_runs(.By(fn() { [text::span(shown().device_code.unwrap_or(""), mono=true, bold=true, color=sf::theme().p.text)] }), loc="src/sfapp/settings/lock_prompts.pion@stillfail")
             .words_look(.By(fn() { ui::style_words(pair_code_val) }), loc="src/sfapp/settings/lock_prompts.pion@stillfail")
             |> ignore
           }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
           |> ignore
         }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
       }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-      sf::words_node(col, fn() { tr(if flag(shown(), "ownRequest") { "web-pages.security.pendingBody" } else { "web-pages.security.pendingBodyOther" }) }, fn() { pair_body }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
+      sf::words_node(col, fn() { tr(if shown().own_request == Some(true) { "web-pages.security.pendingBody" } else { "web-pages.security.pendingBodyOther" }) }, fn() { pair_body }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
       |> ignore
       col.show(fn() { places().is_empty() }, fn(p) {
         sf::words_node(p, fn() { tr("web-pages.security.pairPersonal") }, fn() { pair_places_head }, loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
@@ -387,32 +397,32 @@ pub fn pending_approval_sheet(core : Core, r : codec::Json) -> Unit {
       col.show(fn() { !places().is_empty() }, fn(p) {
         sf::style_node(p, fn() { pair_places() }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
         sf::words_node(p, fn() { tr("web-pages.security.promptFor") }, fn() { pair_places_head }, loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
-        p.each(places, fn(w) { text(Some(w), "id") }, fn(line, w) {
-          let wv = fn() { Some(w.get()) }
+        p.each(places, fn(w) { w.id }, fn(line, w) {
+          let wv = fn() { w.get() }
           sf::style_node(line, fn() { pair_place_line() }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-          sf::workspace_badge_node(line, fn() { text(wv(), "name") }, fn() { text(wv(), "emoji") }, fn() { text(wv(), "icon") }, pair_place_mark, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-          sf::words_node(line, fn() { text(wv(), "name") }, fn() { pair_place }, loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
+          sf::workspace_badge_node(line, fn() { wv().name }, fn() { wv().emoji.unwrap_or("") }, fn() { wv().icon.unwrap_or("") }, pair_place_mark, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
+          sf::words_node(line, fn() { wv().name }, fn() { pair_place }, loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
         }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-        p.show(fn() { text(shown(), "roleText") != "" }, fn(r) {
-          sf::words_node(r, fn() { text(shown(), "roleText") }, fn() { pair_body }, loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
+        p.show(fn() { shown().role_text.unwrap_or("") != "" }, fn(r) {
+          sf::words_node(r, fn() { shown().role_text.unwrap_or("") }, fn() { pair_body }, loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
         }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
       }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
       col.show(has_grants, fn(g) {
         sf::style_node(g, fn() { pair_places() }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
         sf::words_node(g, fn() { tr("web-pages.security.pairGrantHead") }, fn() { pair_places_head }, loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
-        g.show(fn() { flag(shown(), "willSign") }, fn(s) {
+        g.show(fn() { shown().will_sign == Some(true) }, fn(s) {
           sf::words_node(s, fn() {
-            if flag(shown(), "ownRequest") { tr("web-pages.security.pairGrantSignOwn") } else { tr("web-pages.security.pairGrantSign") }
+            if shown().own_request == Some(true) { tr("web-pages.security.pairGrantSignOwn") } else { tr("web-pages.security.pairGrantSign") }
           }, fn() { pair_grant_item }, loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
         }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-        g.each(handover, fn(v) { text(Some(v), "id") }, fn(row, v) {
-          let vv = fn() { Some(v.get()) }
+        g.each(handover, fn(v) { v.id }, fn(row, v) {
+          let vv = fn() { v.get() }
           sf::words_node(row, fn() {
-            let name = text(vv(), "name")
-            let n = count(vv(), "items").to_string()
-            let ws_name = text(vv(), "workspaceName")
+            let name = vv().name
+            let n = vv().items.to_string()
+            let ws_name = vv().workspace_name
             let multi_ws = places().length() > 1 && ws_name != ""
-            let is_ws = text(vv(), "scope") == "workspace"
+            let is_ws = vv().vault_scope == "workspace"
             match (is_ws, multi_ws) {
               (true, true) => fill("web-pages.security.pairGrantVaultWorkspaceIn", [("name", name), ("workspace", ws_name), ("n", n)])
               (true, false) => fill("web-pages.security.pairGrantVaultWorkspace", [("name", name), ("n", n)])
@@ -423,8 +433,8 @@ pub fn pending_approval_sheet(core : Core, r : codec::Json) -> Unit {
           |> ignore
         }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
       }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-      col.show(fn() { text(shown(), "untilText") != "" }, fn(u) {
-        sf::words_node(u, fn() { text(shown(), "untilText") }, fn() { pair_until }, loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
+      col.show(fn() { shown().until_text != "" }, fn(u) {
+        sf::words_node(u, fn() { shown().until_text }, fn() { pair_until }, loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
       }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
     }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
     |> ignore

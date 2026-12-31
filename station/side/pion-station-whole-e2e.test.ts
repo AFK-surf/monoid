@@ -1119,12 +1119,12 @@ test("W17E-3A: real SQLite about.{thread,seq,ts}, retry (2 failures + ordinary n
   assert.equal(refusedRetry.status, 409, `refused: failure must be 409, got ${refusedRetry.status}`);
 
   // 4. Exact bound `cutOffByRestart` (`outcome='aborted', detail='other: cut off by restart'`) MUST succeed (200)
-  //    AND when `--sessions` `sessions_actors` fails to open `stillfail-runner` (no `claude` in `emptyBinDir`),
-  //    `node.notice` writes a real `author_kind='station', author='station'` failure notice entry in `entries`!
+  //    AND when the station fails to open `stillfail-runner` (no `claude` in `emptyBinDir`), it writes a real
+  //    `author_kind='station', author='station'` failure notice entry in `entries`!
   db.prepare(`UPDATE turns SET outcome = 'aborted', detail = 'other: cut off by restart' WHERE id = 't-fail-2'`).run();
   const cutRetry = await adminCall(conn, "POST", `/sessions/${encodeURIComponent(sessKey)}/retry`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ thread: threadId, seq: 2 })));
   assert.equal(cutRetry.status, 200, `cutOffByRestart seq=2 must be 200, got ${cutRetry.status}: ${cutRetry.body.toString()}`);
-  const noticeEntry = await until("sessions_actors wrote station failure notice after retry open failure", () => {
+  const noticeEntry = await until("the station's failure notice after retry open failure", () => {
     const r = db.prepare(`SELECT n, kind, author, author_kind, ts, text FROM entries WHERE thread = ? AND n > 3 AND author_kind = 'station' ORDER BY n DESC LIMIT 1`).get(threadId) as any;
     return r ?? null;
   }, 8_000);
@@ -1253,7 +1253,7 @@ test("W17E-3A: real SQLite about.{thread,seq,ts}, retry (2 failures + ordinary n
   // Verify retrying the real startup-recovered turn succeeds with 200 and posts a station failure notice!
   const retryRecovered = await adminCall(conn2, "POST", `/sessions/${encodeURIComponent(orphanKey)}/retry`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ thread: orphanThread, seq: recoveredTurn.about_n })));
   assert.equal(retryRecovered.status, 200, `retry on startup-recovered cutOffByRestart must be 200, got ${retryRecovered.status}: ${retryRecovered.body.toString()}`);
-  const retryNotice = await until("sessions_actors wrote station failure notice for orphanKey retry", () => {
+  const retryNotice = await until("the station's failure notice for orphanKey retry", () => {
     const r = db.prepare(`SELECT n, ts, text FROM entries WHERE thread = ? AND n > ? AND author_kind = 'station' ORDER BY n DESC LIMIT 1`).get(orphanThread, recoveredTurn.about_n) as { n: number; ts: string; text: string } | undefined;
     return r ?? null;
   }, 8_000);

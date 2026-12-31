@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "sf"
 import "sfbase"
 import "signals"
@@ -9,7 +10,7 @@ import "signals"
 
 ///|
 test "the rest menu: 暂停 1 小时, 3 小时, 至明早 9:00 and 通知设置…; resting, 立即恢复 first; each asked of the core" {
-  let notify : signals::Signal[codec::Json] = signals::signal(codec::Json::Object(collections::ordered_map_new()))
+  let notify : signals::Signal[codec::Json] = signals::signal(codec::Json::Object(collections::ordered_map_from_array([("on", codec::Json::True), ("asked", codec::Json::True), ("push", codec::Json::True), ("show", codec::Json::Array([]))])))
   let asked : Array[codec::Json] = []
   let src = sfbase::made_source(topic=fn(name, _) { if name == "notify" { Some(notify.get()) } else { Option::None } }, call=fn(name, params, done) {
     if name == "notify.set" {
@@ -46,7 +47,7 @@ test "the rest menu: 暂停 1 小时, 3 小时, 至明早 9:00 and 通知设置�
   if until < now + 3599000.0 || until > now + 3601000.0 {
     panic("an hour from now: " + until.to_string())
   }
-  notify.set(codec::Json::Object(collections::ordered_map_from_array([("dndUntil", codec::Json::Number(until, Option::None))])))
+  notify.set(codec::Json::Object(collections::ordered_map_from_array([("on", codec::Json::True), ("asked", codec::Json::True), ("push", codec::Json::True), ("show", codec::Json::Array([])), ("dndUntil", codec::Json::Number(until, Option::None))])))
   let resting = labels()
   if resting.length() != 7 || resting[0] != sf::t("web-main.attention.rest.resume") || resting[1] != "—" {
     panic("resting: " + resting.join(" | "))
@@ -65,7 +66,19 @@ test "a rest's end said as its time of day, the next day's said so" {
   if !said.contains("09:00") || !said.contains(sf::t("web-pages.notifications.rest.tomorrowAt", args=[("time", "09:00")])) {
     panic("the next morning: " + said)
   }
-  if sfbase::rest_until_of(Some(codec::Json::Object(collections::ordered_map_from_array([("dndUntil", codec::Json::Number(now - 1.0, Option::None))]))), now) != 0.0 {
+  let past_notify = core_bus::TypedNotifyView::{
+    on: true, asked: true, push: true,
+    kinds: core_bus::TypedNotifyKinds::default(),
+    preview: true,
+    muted: core_bus::Rows::of([]),
+    workspaces: core_bus::Rows::of([]),
+    permission: "granted",
+    dnd_until: (now - 1.0).to_int64(),
+    suppress_when_active: true,
+    withdraw: core_bus::TypedNotifyWithdraw::empty(),
+    show: core_bus::Rows::of([]),
+  }
+  if sfbase::rest_until_of(Some(past_notify), now) != 0.0 {
     panic("a rest over is none")
   }
 }

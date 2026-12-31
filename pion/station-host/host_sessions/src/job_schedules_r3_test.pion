@@ -230,17 +230,19 @@ test "r3 p2-2: settle checks job_id, waking marks only first NULL->0, and OnceRu
   occ_run(db, "INSERT INTO job_runs(id,job_id,trigger_kind,started_at,outcome,trigger_text) VALUES('r_retry','j_other','schedule',1,'running','wake after cmd')")
   occ_run(db, "CREATE TRIGGER trig_abort_exit BEFORE UPDATE OF exit_code ON job_runs BEGIN SELECT RAISE(ABORT, 'forced'); END")
   let fake_child = station_sys::ChildProcess::{ handle: 0L, pid: 1 }
-  spy_jobs.once_exited.push(station_jobs::OnceRun::{ job_id: "j_other", child: fake_child, pgid: 1, run_id: "r_retry", prompt: "wake after cmd", manual: false, code: 0 })
+  spy_jobs.once_exited.push(station_jobs::OnceRun::{ job_id: "j_other", child: fake_child, pgid: 1, run_id: "r_retry", prompt: "wake after cmd", manual: false, code: 0, stop_deadline_at: None, kill_failed: false })
   let errs : Array[String] = []
   let wait1 = schedules_wait(db, spy_jobs, notices, t0 + 100L, log_err=fn(m : String) -> Unit { errs.push(m) })
   js_must(wait1 == 1000L, "retry waits SCHEDULE_RETRY_MS, got " + wait1.to_string())
   js_must(spy_jobs.once_exited.length() == 1, "failed OnceRun retained for retry")
+  js_must(spy_jobs.has_active_once_runs(), "failed once_exited keeps station awake")
   js_must(notified[0] == 0 && errs.length() == 1, "not notified on failed exit write")
   js_must(aaa_count(db, "SELECT COUNT(*) AS n FROM job_runs WHERE id='r_retry' AND exit_code IS NULL AND outcome='running'") == 1L, "run stays exit_code NULL")
 
   occ_run(db, "DROP TRIGGER trig_abort_exit")
   let _ = schedules_wait(db, spy_jobs, notices, t0 + 1100L, log_err=fn(m : String) -> Unit { errs.push(m) })
   js_must(spy_jobs.once_exited.length() == 0, "OnceRun drained after retry succeeds")
+  js_must(!spy_jobs.has_active_once_runs(), "idle again after once_exited drained")
   js_must(notified[0] == 1, "notified once after retry succeeds")
   js_must(aaa_count(db, "SELECT COUNT(*) AS n FROM job_runs WHERE id='r_retry' AND exit_code=0 AND outcome='running'") == 1L, "exit_code=0 committed on retry")
   db.close()

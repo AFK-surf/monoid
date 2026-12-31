@@ -169,12 +169,37 @@ fn archive_pressure(free : Int64, total : Int64) -> Bool {
   total > 0L && !(disk_tier(free, total) is DiskTier::Ok)
 }
 
+/// Pure Low-tier predicate: true only when `total > 0` and `free` is in the Low tier.
+pub fn disk_is_low(free : Int64, total : Int64) -> Bool {
+  total > 0L && (disk_tier(free, total) is DiskTier::Low)
+}
+
+/// True only when the disk holding `path` is in the Low tier.
+pub fn is_disk_low(path : String) -> Bool {
+  match disk_space(path) {
+    Some(s) => disk_is_low(s.free, s.total)
+    None => false
+  }
+}
+
 /// Accelerate archive eviction on Soft without pausing incoming copies.
 pub fn is_disk_soft_or_low(path : String) -> Bool {
   match disk_space(path) {
     Some(s) => archive_pressure(s.free, s.total)
     None => false
   }
+}
+
+test "disk_is_low matches Low tier only and ignores unavailable disk sizes" {
+  let gib = 1073741824L
+  let total = 440L * gib
+  debug_assert(!disk_is_low(disk_soft(total), total))
+  debug_assert(!disk_is_low(38L * gib, total))
+  debug_assert(disk_is_low(19L * gib, total))
+  debug_assert(!disk_is_low(disk_low(total), total))
+  debug_assert(disk_is_low(disk_low(total) - 1L, total))
+  debug_assert(disk_is_low(0L, total))
+  debug_assert(!disk_is_low(0L, 0L) && !disk_is_low(0L, -1L))
 }
 
 test "archive pressure starts at soft and ignores unavailable disk sizes" {

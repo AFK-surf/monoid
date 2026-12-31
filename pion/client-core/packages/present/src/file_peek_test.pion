@@ -1,0 +1,150 @@
+test "file_peek_typed matches as_shaped(FilePeek, present_times(stamp_of(v, mtime))) across variants and guards bad inputs" {
+  let c = PresentClock::{ now: 1791277200000L, offset_min: 480, lang: "en", origin: "" }
+  let old_shape = fn(v : base_codec::Json) -> base_codec::Json {
+    let stamped = match base_codec::json_get(v, "mtime") {
+      Some(base_codec::Json::Num(at, _)) =>
+      if at > 0.0 && at.is_finite() {
+        match v {
+          base_codec::Json::Obj(fs) => {
+            let out : Array[(String, base_codec::Json)] = []
+            for f in fs {
+              if f.0 != "time" { out.push(f) }
+            }
+            out.push(("time", base_codec::json_obj([("mtime", present_stamp(at, c))])))
+            base_codec::Json::Obj(out)
+          }
+          _ => v
+        }
+      } else { v }
+      _ => v
+    }
+    as_shaped("FilePeek", present_times(stamped, c))
+  }
+  let parse = fn(s : String) -> base_codec::Json {
+    match base_codec::json_parse(s) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(e) => panic("bad json: " + e)
+    }
+  }
+  let samples = [
+    "{\"kind\":\"text\",\"path\":\"/w/a.pion\",\"name\":\"a.pion\",\"size\":42,\"mtime\":1791277140000,\"type\":\"text/plain\",\"lines\":{\"start\":10,\"text\":[\"l1\",\"l2\"],\"at\":11}}",
+    "{\"kind\":\"image\",\"path\":\"/w/s.png\",\"name\":\"s.png\",\"size\":2048,\"mtime\":1791277000000,\"type\":\"image/png\",\"image\":{\"type\":\"image/png\",\"picture\":\"tok-1\"}}",
+    "{\"kind\":\"dir\",\"path\":\"/w/src/\",\"name\":\"src\",\"size\":0,\"mtime\":0,\"type\":\"\",\"entries\":[\"a\",\"b/\"],\"count\":2}",
+    "{\"kind\":\"binary\",\"path\":\"/w/a.bin\",\"name\":\"a.bin\",\"size\":9,\"mtime\":0,\"type\":\"application/octet-stream\"}",
+    "{\"kind\":\"text\",\"path\":\"/w/neg\",\"name\":\"neg\",\"size\":5,\"mtime\":-1000,\"type\":\"text/plain\"}",
+    "{\"kind\":\"text\",\"name\":\"f\",\"text\":\"t0\"}",
+  ]
+  for raw in samples {
+    let j = parse(raw)
+    let want_j = old_shape(j)
+    match file_peek_typed(j, c) {
+      Some(fv) => {
+        let (_, got_text) = core_bus::view_text(core_bus::TypedView::FilePeek(fv))
+        let got_j = parse(got_text)
+        if !base_codec::json_eq(got_j, want_j) {
+          panic("mismatch for " + raw + "\ngot:  " + got_text + "\nwant: " + base_codec::json_stringify(want_j))
+        }
+      }
+      None =>
+      if !base_codec::json_eq(base_codec::json_null(), want_j) {
+        panic("returned None but as_shaped produced: " + base_codec::json_stringify(want_j))
+      }
+    }
+  }
+  // Non-finite mtime returns None without crashing.
+  let nan_j = base_codec::json_obj([
+    ("kind", base_codec::json_str("text")),
+    ("path", base_codec::json_str("/w/x")),
+    ("name", base_codec::json_str("x")),
+    ("size", base_codec::json_int(1)),
+    ("mtime", base_codec::Json::Num(0.0 / 0.0, "")),
+    ("type", base_codec::json_str("text/plain")),
+  ])
+  if file_peek_typed(nan_j, c) is Some(_) { panic("NaN mtime must return None") }
+  let inf_j = base_codec::json_obj([
+    ("kind", base_codec::json_str("text")),
+    ("path", base_codec::json_str("/w/x")),
+    ("name", base_codec::json_str("x")),
+    ("size", base_codec::json_int(1)),
+    ("mtime", base_codec::Json::Num(1.0 / 0.0, "")),
+    ("type", base_codec::json_str("text/plain")),
+  ])
+  if file_peek_typed(inf_j, c) is Some(_) { panic("Inf mtime must return None") }
+  // Invalid optional fields return None.
+  for bad in [
+    "null",
+    "[]",
+    "\"str\"",
+    "1",
+    "{\"kind\":\"text\",\"path\":\"/w/x\",\"name\":\"x\",\"size\":1,\"mtime\":0,\"type\":\"\",\"lines\":{\"start\":1,\"text\":[1]}}",
+    "{\"kind\":\"image\",\"path\":\"/w/x\",\"name\":\"x\",\"size\":1,\"mtime\":0,\"type\":\"\",\"image\":{\"type\":\"image/png\"}}",
+    "{\"kind\":\"dir\",\"path\":\"/w/x\",\"name\":\"x\",\"size\":1,\"mtime\":0,\"type\":\"\",\"entries\":[1]}",
+    "{\"kind\":\"dir\",\"path\":\"/w/x\",\"name\":\"x\",\"size\":1,\"mtime\":0,\"type\":\"\",\"count\":1.5}",
+  ] {
+    if file_peek_typed(parse(bad), c) is Some(_) {
+      panic("invalid filePeek must return None: " + bad)
+    }
+  }
+}
+
+test "file_peek_typed time field parity: invalid time[], preserved valid time.mtime when mtime<=0, and createdAt" {
+  let c = PresentClock::{ now: 1791277200000L, offset_min: 480, lang: "en", origin: "" }
+  let old_shape = fn(v : base_codec::Json) -> base_codec::Json {
+    let stamped = match base_codec::json_get(v, "mtime") {
+      Some(base_codec::Json::Num(at, _)) =>
+      if at > 0.0 && at.is_finite() {
+        match v {
+          base_codec::Json::Obj(fs) => {
+            let out : Array[(String, base_codec::Json)] = []
+            for f in fs {
+              if f.0 != "time" { out.push(f) }
+            }
+            out.push(("time", base_codec::json_obj([("mtime", present_stamp(at, c))])))
+            base_codec::Json::Obj(out)
+          }
+          _ => v
+        }
+      } else { v }
+      _ => v
+    }
+    as_shaped("FilePeek", present_times(stamped, c))
+  }
+  let parse = fn(s : String) -> base_codec::Json {
+    match base_codec::json_parse(s) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(e) => panic("bad json: " + e)
+    }
+  }
+  // 1) mtime=0 with invalid time:[] -> both return None/null.
+  let bad_time = "{\"kind\":\"dir\",\"path\":\"/w\",\"name\":\"w\",\"size\":0,\"mtime\":0,\"type\":\"\",\"time\":[]}"
+  if file_peek_typed(parse(bad_time), c) is Some(_) { panic("mtime=0 time:[] must return None") }
+  if !base_codec::json_eq(base_codec::json_null(), old_shape(parse(bad_time))) { panic("expected old_shape null for time:[]") }
+
+  // 2) mtime=0 with valid time.mtime -> preserved verbatim.
+  let keep_time = "{\"kind\":\"dir\",\"path\":\"/w\",\"name\":\"w\",\"size\":0,\"mtime\":0,\"type\":\"\",\"time\":{\"mtime\":{\"at\":1000.0,\"ago\":\"kept ago\",\"full\":\"10/26 11:00\",\"until\":\"\",\"past\":true}}}"
+  let want2 = old_shape(parse(keep_time))
+  guard file_peek_typed(parse(keep_time), c) is Some(fv2) else { panic("expected preserved time.mtime") }
+  let got2_text = core_bus::view_text(core_bus::TypedView::FilePeek(fv2)).1
+  if !base_codec::json_eq(parse(got2_text), want2) {
+    panic("preserved time mismatch\ngot:  " + got2_text + "\nwant: " + base_codec::json_stringify(want2))
+  }
+  guard fv2.time is Some(t2) && t2.items.length() == 1 && t2.items[0].stamp.ago == "kept ago" else {
+    panic("expected kept ago in preserved time")
+  }
+
+  // 3) createdAt: 123 -> also generates time.createdAt matching present_times.
+  let created = "{\"kind\":\"dir\",\"path\":\"/w\",\"name\":\"w\",\"size\":0,\"mtime\":0,\"type\":\"\",\"createdAt\":123}"
+  let want3 = old_shape(parse(created))
+  guard file_peek_typed(parse(created), c) is Some(fv3) else { panic("expected Some for createdAt") }
+  let got3_text = core_bus::view_text(core_bus::TypedView::FilePeek(fv3)).1
+  if !base_codec::json_eq(parse(got3_text), want3) {
+    panic("createdAt time mismatch\ngot:  " + got3_text + "\nwant: " + base_codec::json_stringify(want3))
+  }
+  guard fv3.time is Some(t3) && t3.items.length() == 1 && t3.items[0].key == "createdAt" && t3.items[0].stamp.at == 123.0 else {
+    panic("expected time.createdAt")
+  }
+
+  // Also invalid stamp entry inside time when mtime=0 -> None.
+  let bad_entry = "{\"kind\":\"dir\",\"path\":\"/w\",\"name\":\"w\",\"size\":0,\"mtime\":0,\"type\":\"\",\"time\":{\"other\":{}}}"
+  if file_peek_typed(parse(bad_entry), c) is Some(_) { panic("invalid time entry must return None") }
+}

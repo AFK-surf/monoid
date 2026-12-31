@@ -1,8 +1,6 @@
 // The `connect` topic as the core makes it and the app and the terminal read it, whole (`view_pipe.pion`): one connect's
-// page. Its JSON's names are `shared/shapes/connect.ts`' own. Below them, what reads a number, a flag or a list of a
-// JSON tree for the views still made of one.
+// page. Its JSON's names are `shared/shapes/connect.ts`' own.
 
-import "base_codec"
 import "json"
 
 #derive(Eq, Json)
@@ -285,75 +283,5 @@ pub fn TypedConnectView::of(station : String, station_name : String, connect : T
     hub_can_manage: None, hub_can_resume: None, offline: None, origin: None, directory_id: None, can_takeover: None,
     targets: None, runtime_changes: true, telegram_pairing: None, telegram_pairing_qr: None, auto: None,
     default_visibility: None, sessions: Rows::of([]), bound: None, changes: Rows::of([]),
-  }
-}
-
-fn tc_finite_num(j : Option[base_codec::Json]) -> Option[Double] {
-  match j {
-    Some(base_codec::Json::Num(d, _)) if d == d && d - d == 0.0 => Some(if d == 0.0 { 0.0 } else { d })
-    _ => None
-  }
-}
-
-fn tc_num(v : Option[base_codec::Json], key : String) -> Double {
-  tc_finite_num(bfield(v, key)).unwrap_or(0.0)
-}
-
-fn tc_opt_int(v : Option[base_codec::Json], key : String) -> Option[Int] {
-  match tc_finite_num(bfield(v, key)) {
-    Some(n) => Some(n.to_int())
-    None => None
-  }
-}
-
-fn tc_int(v : Option[base_codec::Json], key : String) -> Int {
-  tc_opt_int(v, key).unwrap_or(0)
-}
-
-fn tc_opt_i64(v : Option[base_codec::Json], key : String) -> Option[Int64] {
-  match tc_finite_num(bfield(v, key)) {
-    Some(n) => Some(n.to_int64())
-    None => None
-  }
-}
-
-fn tc_i64(v : Option[base_codec::Json], key : String) -> Int64 {
-  tc_opt_i64(v, key).unwrap_or(0L)
-}
-
-fn tc_opt_bool(v : Option[base_codec::Json], key : String) -> Option[Bool] {
-  match bfield(v, key) {
-    Some(base_codec::Json::Bool(b)) => Some(b)
-    _ => None
-  }
-}
-
-fn tc_strings_of(j : base_codec::Json) -> ImmArray[String] {
-  match j {
-    base_codec::Json::Arr(rows) => {
-      let out : Array[String] = Array::with_capacity(rows.length())
-      for row in rows {
-        match row {
-          base_codec::Json::Str(s) => out.push(s)
-          _ => ()
-        }
-      }
-      out.take_imm()
-    }
-    _ => ImmArray::new()
-  }
-}
-
-fn tc_strings(v : Option[base_codec::Json], key : String) -> ImmArray[String] {
-  match bfield(v, key) {
-    Some(j) => tc_strings_of(j)
-    None => ImmArray::new()
-  }
-}
-
-fn tc_opt_strings(v : Option[base_codec::Json], key : String) -> Option[ImmArray[String]] {
-  match bfield(v, key) {
-    Some(j) if j is base_codec::Json::Arr(_) => Some(tc_strings_of(j))
-    _ => None
   }
 }

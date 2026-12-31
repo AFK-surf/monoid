@@ -7,6 +7,7 @@
 
 import "base_codec"
 import "host_runtime"
+import "jscase"
 import "sql_db"
 import "station_drivers"
 import "station_sys"
@@ -194,22 +195,85 @@ pub fn drop_left_agy(db : sql_db::Db, data : String, key : String, id : String, 
   }).unwrap_or(0)
 }
 
-// Session `key` went on from Antigravity conversation `id` to another, and no other session names `id` (store.ts
-// `TRANSCRIPT_REFERENCED`, its runtime as `COALESCE(r.runtime, s.original_runtime, s.runtime)` says). An unreadable
-// store says no.
+let AGY_LEFT_GONE_SQL : String =
+"SELECT 0, s.runtime_session_id, NULL, NULL, NULL, NULL, NULL" +
+" FROM sessions s JOIN runtime_sessions r ON r.session_key = s.key" +
+" WHERE s.key = ?1 AND r.id = ?2" +
+" AND COALESCE(r.runtime, s.original_runtime, s.runtime) = 'agy'" +
+" UNION ALL" +
+" SELECT 1, NULL, NULL, runtime, original_runtime, NULL, NULL" +
+" FROM sessions WHERE runtime_session_id = ?2" +
+" UNION ALL" +
+" SELECT 2, NULL, rs.session_key, rs.runtime, s.key, s.runtime, s.original_runtime" +
+" FROM runtime_sessions rs LEFT JOIN sessions s ON s.key = rs.session_key WHERE rs.id = ?2"
+
+// Session `key` went on from Antigravity conversation `id` to another valid session ID, and no other session or
+// runtime segment names `id` (one UNION ALL snapshot reusing `transcript_ref.pion` fail-closed classifiers).
+// An unreadable store says no.
 fn agy_left_gone(db : sql_db::Db, key : String, id : String) -> Bool {
-  match db.first(
-    "SELECT 1 FROM sessions s JOIN runtime_sessions r ON r.session_key = s.key" +
-    " WHERE s.key = ?1 AND r.id = ?2 AND s.runtime_session_id IS NOT NULL AND s.runtime_session_id <> ?2" +
-    " AND COALESCE(r.runtime, s.original_runtime, s.runtime) = 'agy'" +
-    " AND NOT EXISTS (SELECT 1 FROM runtime_sessions r2 JOIN sessions s2 ON s2.key = r2.session_key" +
-    " WHERE r2.id = ?2 AND s2.key <> ?1 AND COALESCE(r2.runtime, s2.original_runtime, s2.runtime) = 'agy')" +
-    " AND NOT EXISTS (SELECT 1 FROM sessions s3 WHERE s3.runtime_session_id = ?2 AND s3.runtime = 'agy' AND s3.key <> ?1)" +
-    " LIMIT 1",
+  let left_ok = [false]
+  let blocked = [false]
+  match db.each_row_while(
+    AGY_LEFT_GONE_SQL,
     [base_codec::json_str(key), base_codec::json_str(id)],
+    fn(row : sql_db::RowCursor) -> Bool {
+      match row.strict_i64(0) {
+        Some(0L) => {
+          match row.opt_str(1) {
+            Some(raw) => {
+              let trimmed = jscase::trim_white(raw)
+              if trimmed == "" || trimmed == id {
+                blocked[0] = true
+                return false
+              }
+              left_ok[0] = true
+              true
+            }
+            None => {
+              blocked[0] = true
+              false
+            }
+          }
+        }
+        Some(1L) => {
+          if !left_ok[0] { return false }
+          if session_runtimes_may_match(
+            classify_runtime_col(row, 3),
+            classify_runtime_col(row, 4),
+            "agy",
+          ) {
+            blocked[0] = true
+            return false
+          }
+          true
+        }
+        Some(2L) => {
+          if !left_ok[0] { return false }
+          match row.opt_str(2) {
+            Some(sk) if sk == key => return true
+            _ => ()
+          }
+          if segment_runtimes_may_match(
+            classify_runtime_col(row, 3),
+            !row.is_null(4),
+            classify_runtime_col(row, 5),
+            classify_runtime_col(row, 6),
+            "agy",
+          ) {
+            blocked[0] = true
+            return false
+          }
+          true
+        }
+        _ => {
+          blocked[0] = true
+          false
+        }
+      }
+    },
   ) {
-    Ok(Some(_)) => true
-    _ => false
+    Ok(_) => left_ok[0] && !blocked[0]
+    Err(_) => false
   }
 }
 

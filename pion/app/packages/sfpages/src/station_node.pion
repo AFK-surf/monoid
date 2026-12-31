@@ -524,8 +524,10 @@ fn station_overview_keys(core : settings::Core, here : () -> settings::Here, add
   // (no station said (its row gone, one taken out): no screens to read of it)
   let screens = if address == "" || hidden.contains("remote") { Option::None } else { station_part_read(core, address, station_screens_ask(address)).value }
   let terminals = if offered && online && terminals_here() {
-    let v = (core.topic)("terminals", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(pairs) })).get().value
-    settings::flag(v, "known") && !settings::flag(v, "outdated") && (settings::flag(v, "open") || settings::items(v, "terminals").length() > 0)
+    match sfbase::terminals_view((core.topic)("terminals", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(pairs) })).get().value) {
+      Some(tv) => tv.known && !tv.outdated && (tv.open || tv.terminals.length() > 0)
+      None => false
+    }
   } else {
     false
   }
@@ -1305,8 +1307,10 @@ fn all_screens_count_sliced(core : settings::Core, address : String, online : Bo
   let screens = collections::arr_filter(settings::items(v, "screens"), fn(sc) { !is_browser_screen(Some(sc)) }).length()
   let tabs = collections::arr_filter(settings::items(v, "screens"), fn(sc) { is_agent_screen(Some(sc)) }).length()
   let terminals = if offered && online {
-    let tv = (core.topic)("terminals", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(pairs) })).get().value
-    if online && settings::flag(tv, "known") && !settings::flag(tv, "outdated") && terminals_here() { settings::items(tv, "terminals").length() } else { 0 }
+    match sfbase::terminals_view((core.topic)("terminals", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(pairs) })).get().value) {
+      Some(tv) => if online && tv.known && !tv.outdated && terminals_here() { tv.terminals.length() } else { 0 }
+      None => 0
+    }
   } else {
     0
   }
@@ -1344,8 +1348,10 @@ fn all_screens_rows_by(online : Bool, v : Option[codec::Json], terminals : Bool)
 
 fn all_screens_rows_sliced(core : settings::Core, address : String, online : Bool, offered : Bool) -> Array[String] {
   let terminals = if offered && online && terminals_here() {
-    let tv = (core.topic)("terminals", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(pairs) })).get().value
-    settings::flag(tv, "known") && !settings::flag(tv, "outdated") && (settings::flag(tv, "open") || settings::items(tv, "terminals").length() > 0)
+    match sfbase::terminals_view((core.topic)("terminals", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(pairs) })).get().value) {
+      Some(tv) => tv.known && !tv.outdated && (tv.open || tv.terminals.length() > 0)
+      None => false
+    }
   } else {
     false
   }

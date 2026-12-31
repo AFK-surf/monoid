@@ -770,7 +770,7 @@ test "b6e3 R6 P1-2, Sol P2-1, Astra P2-2: bare station alias canonicalization, a
   }
   let mut lookups = 0
   for stmt in sim.ran {
-    if stmt == store::sql_chat_by_client_key() { lookups += 1 }
+    if stmt == store::sql_chat_by_client_key() || stmt == store::sql_chat_by_client_key_any() { lookups += 1 }
   }
   b6e3_mk_must(lookups <= 2, "expected <= 2 indexed sql_chat_by_client_key lookups for 101 changed rows, got " + lookups.to_string())
 

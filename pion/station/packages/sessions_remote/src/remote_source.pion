@@ -10,223 +10,148 @@ import "sessions_core"
 pub let CLOSE_FOR_MS : Double = 30.0 * 24.0 * 3600.0 * 1000.0
 pub let CLOSE_EVERY_MS : Double = 60000.0
 
-fn pushes(got : base_codec::Json) -> Bool {
-  match sessions_core::field_of(sessions_core::field_of(got, "result"), "push") {
-    base_codec::Json::Bool(true) => true
-    _ => false
+/// What a step gave, or `None` where it failed: such a failure ends nothing. Being interrupted is handed on.
+fn attempt[T](ex : effect::Exit[T]) -> effect::Exit[Option[T]] {
+  match ex {
+    effect::Exit::Succeeded(v) => effect::Exit::Succeeded(Some(v))
+    effect::Exit::Failed(_) => effect::Exit::Succeeded(None)
+    effect::Exit::Interrupted => effect::Exit::Interrupted
   }
 }
 
+fn pushes(got : base_codec::Json) -> Bool {
+  sessions_core::field_of(sessions_core::field_of(got, "result"), "push") is Bool(true)
+}
+
+/// Whether the end of the task of `entry` (its record in `outgoing`) was told here, or it is no longer followed.
+fn is_delivered(entry : base_codec::Json) -> Bool {
+  sessions_core::field_of(entry, "delivered") is Bool(true)
+}
+
+fn delivered(entry : base_codec::Json) -> base_codec::Json {
+  with_field(entry, "delivered", sessions_core::jbool(true))
+}
+
+/// What the session of the task of `entry` is told of it.
+fn of_task(entry : base_codec::Json, said : String) -> String {
+  "Remote task " + sessions_core::text_of(entry, "key") + " on " + sessions_core::text_of(entry, "station") + ": " + said
+}
+
 /// Resume undelivered outgoing tasks after transport attaches (`remote_source.mbt:14-53`).
-pub fn RemoteCtx::resume_k(self : RemoteCtx, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+pub async fn RemoteCtx::resume_k(self : RemoteCtx) -> effect::Exit[Unit] {
   let outgoing = self.rjoin([self.state.root, "outgoing"])
-  self.readdir_names_k(outgoing, fn(rex : effect::Exit[Array[String]]) -> Unit {
-    bind_k(rex, k, fn(names) {
-      let followed : Array[String] = []
-      for_each_k(
-        names,
-        fn(_i : Int, name : String, nk : (effect::Exit[Unit]) -> Unit) -> Unit {
-          if self.state.stopped || !name.ends_with(".json") {
-            nk(effect::Exit::Succeeded(()))
-            return
-          }
-          let path = self.rjoin([outgoing, name])
-          self.read_json_k(path, fn(jex : effect::Exit[base_codec::Json]) -> Unit {
-            match jex {
-              effect::Exit::Interrupted => nk(effect::Exit::Interrupted)
-              effect::Exit::Failed(_) => nk(effect::Exit::Succeeded(()))
-              effect::Exit::Succeeded(v) => {
-                match sessions_core::field_of(v, "delivered") {
-                  base_codec::Json::Bool(true) => ()
-                  _ => followed.push(path)
-                }
-                nk(effect::Exit::Succeeded(()))
-              }
-            }
-          })
-        },
-        fn(fex : effect::Exit[Unit]) -> Unit {
-          bind_k(fex, k, fn(_) {
-            if self.state.stopped {
-              k(effect::Exit::Succeeded(()))
-              return
-            }
-            let groups : Map[String, Array[String]] = Map::new()
-            let group_order : Array[String] = []
-            for_each_k(
-              followed,
-              fn(_i : Int, path : String, gk : (effect::Exit[Unit]) -> Unit) -> Unit {
-                self.read_json_k(path, fn(jex : effect::Exit[base_codec::Json]) -> Unit {
-                  match jex {
-                    effect::Exit::Interrupted => gk(effect::Exit::Interrupted)
-                    effect::Exit::Failed(_) => gk(effect::Exit::Succeeded(()))
-                    effect::Exit::Succeeded(entry) => {
-                      let group = self.js_text(base_codec::json_arr([
-                        sessions_core::jstr(sessions_core::text_of(entry, "station")),
-                        sessions_core::field_of(entry, "workspace"),
-                      ]))
-                      match groups.get(group) {
-                        Some(g) => g.push(path)
-                        None => {
-                          group_order.push(group)
-                          groups.set(group, [path])
-                        }
-                      }
-                      gk(effect::Exit::Succeeded(()))
-                    }
-                  }
-                })
-              },
-              fn(gex : effect::Exit[Unit]) -> Unit {
-                bind_k(gex, k, fn(_) {
-                  for i in 0..<group_order.length() {
-                    let group = group_order[i]
-                    let paths = (groups.get(group)).unwrap_or([])
-                    match sessions_core::parse_json_strict(group) {
-                      Ok(base_codec::Json::Arr(parts)) => {
-                        if parts.length() == 2 {
-                          match parts[0] {
-                            base_codec::Json::Str(station) => {
-                              let ws = parts[1]
-                              self.spawn_work(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-                                self.round_k(station, ws, paths, true, fn(oex : effect::Exit[Array[(String, base_codec::Json, base_codec::Json)]]) -> Unit {
-                                  match oex {
-                                    effect::Exit::Interrupted => fk(effect::Exit::Interrupted)
-                                    effect::Exit::Failed(_) => fk(effect::Exit::Succeeded(()))
-                                    effect::Exit::Succeeded(outcomes) => {
-                                      for j in 0..<outcomes.length() {
-                                        let (op, oo, og) = outcomes[j]
-                                        self.after_outcome(op, oo, og)
-                                      }
-                                      fk(effect::Exit::Succeeded(()))
-                                    }
-                                  }
-                                })
-                              })
-                            }
-                            _ => ()
-                          }
-                        }
-                      }
-                      _ => ()
-                    }
-                  }
-                  k(effect::Exit::Succeeded(()))
-                })
-              },
-            )
-          })
-        },
-      )
-    })
-  })
+  let followed : Array[String] = []
+  for name in self.readdir_names_k(outgoing).await? {
+    if self.state.stopped || !name.ends_with(".json") { continue }
+    let path = self.rjoin([outgoing, name])
+    match attempt(self.read_json_k(path).await)? {
+      Some(entry) if !is_delivered(entry) => followed.push(path)
+      _ => ()
+    }
+  }
+  if self.state.stopped {
+    return effect::Exit::Succeeded(())
+  }
+  // One round for each station and workspace.
+  let groups : Array[(String, base_codec::Json, Array[String])] = []
+  let group_at : Map[String, Int] = Map::new()
+  for path in followed {
+    let entry = match attempt(self.read_json_k(path).await)? { Some(v) => v; None => continue }
+    let station = sessions_core::text_of(entry, "station")
+    let workspace = sessions_core::field_of(entry, "workspace")
+    let name = self.js_text(base_codec::json_arr([sessions_core::jstr(station), workspace]))
+    match group_at.get(name) {
+      Some(at) => groups[at].2.push(path)
+      None => {
+        group_at.set(name, groups.length())
+        groups.push((station, workspace, [path]))
+      }
+    }
+  }
+  for group in groups {
+    let (station, workspace, paths) = group
+    // Held as `check` holds them: that station may tell of one while this round is out.
+    let mine : Array[String] = []
+    for path in paths {
+      if !self.state.checking.contains(path) {
+        self.state.checking.set(path, false)
+        mine.push(path)
+      }
+    }
+    self.spawn_work(fn(fk) { self.resume_round_k(station, workspace, mine, fk) })
+  }
+  effect::Exit::Succeeded(())
+}
+
+/// The round that looks again at the tasks `paths`, held in `checking` until it is over. It never fails: work spawned
+/// that fails is counted as running for good.
+async fn RemoteCtx::resume_round_k(
+  self : RemoteCtx,
+  station : String,
+  workspace : base_codec::Json,
+  paths : Array[String],
+) -> effect::Exit[Unit] {
+  // (one the round says nothing of was told before, or the round broke off: looked at again then)
+  let (outcomes, unsaid) = match attempt(self.round_k(station, workspace, paths).await)? {
+    Some(outcomes) => (outcomes, "over")
+    None => ([], "again")
+  }
+  let ended : Map[String, (base_codec::Json, base_codec::Json)] = Map::new()
+  for each in outcomes { ended.set(each.0, (each.1, each.2)) }
+  for path in paths {
+    let (outcome, got) = ended.get(path).unwrap_or((sessions_core::jstr(unsaid), base_codec::json_null()))
+    self.look_ended(path, outcome, got)
+  }
+  effect::Exit::Succeeded(())
 }
 
 /// Re-push any incoming tasks whose last state wasn't pushed yet (`remote_source.mbt:56-67`).
 /// Batches job state + notices lookups off-actor via `store.jobsEnds(..., withNotices=true)` in 500-item
 /// chunks instead of firing 2N synchronous `getJob` + `jobNotices` RPCs across thousands of historical dirs.
-pub fn RemoteCtx::push_missed_k(self : RemoteCtx, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+pub async fn RemoteCtx::push_missed_k(self : RemoteCtx) -> effect::Exit[Unit] {
   let incoming = self.rjoin([self.state.root, "incoming"])
-  self.readdir_names_k(incoming, fn(rex : effect::Exit[Array[String]]) -> Unit {
-    bind_k(rex, k, fn(names) {
-      let candidates : Array[(String, base_codec::Json)] = []
-      let job_ids : Array[String] = []
-      for_each_k(
-        names,
-        fn(_i : Int, name : String, nk : (effect::Exit[Unit]) -> Unit) -> Unit {
-          if self.state.stopped {
-            nk(effect::Exit::Succeeded(()))
-            return
-          }
-          let record = self.rjoin([incoming, name, "task.json"])
-          self.read_json_k(record, fn(jex : effect::Exit[base_codec::Json]) -> Unit {
-            match jex {
-              effect::Exit::Interrupted => nk(effect::Exit::Interrupted)
-              effect::Exit::Failed(_) => nk(effect::Exit::Succeeded(()))
-              effect::Exit::Succeeded(meta) => {
-                if sessions_core::text_of(meta, "push") != "" {
-                  candidates.push((name, sessions_core::field_of(meta, "pushed")))
-                  job_ids.push("remote_" + name)
-                }
-                nk(effect::Exit::Succeeded(()))
-              }
-            }
-          })
-        },
-        fn(fex : effect::Exit[Unit]) -> Unit {
-          bind_k(fex, k, fn(_) {
-            if self.state.stopped || candidates.length() == 0 {
-              k(effect::Exit::Succeeded(()))
-              return
-            }
-            self.jobs_ends_map_k(
-              job_ids,
-              false,
-              fn(eex : effect::Exit[Map[String, base_codec::Json]]) -> Unit {
-                bind_k(eex, k, fn(ends) {
-                  if self.state.stopped {
-                    k(effect::Exit::Succeeded(()))
-                    return
-                  }
-                  let fallback : Array[(String, base_codec::Json)] = []
-                  for i in 0..<candidates.length() {
-                    if self.state.stopped {
-                      break
-                    }
-                    let (name, pushed) = candidates[i]
-                    match ends.get("remote_" + name) {
-                      None => ()
-                      Some(end) => match sessions_core::jget(end, "notices") {
-                        Some(base_codec::Json::Arr(items)) => {
-                          let h = self.rhash(base_codec::json_arr([
-                            sessions_core::field_of(end, "state"),
-                            sessions_core::field_of(end, "endedAt"),
-                            base_codec::json_arr(items),
-                          ]))
-                          if !json_equal(pushed, sessions_core::jstr(h)) {
-                            self.push_out(name)
-                          }
-                        }
-                        _ => fallback.push((name, pushed))
-                      }
-                    }
-                  }
-                  if fallback.length() == 0 {
-                    k(effect::Exit::Succeeded(()))
-                    return
-                  }
-                  for_each_k(
-                    fallback,
-                    fn(_i : Int, pair : (String, base_codec::Json), nk : (effect::Exit[Unit]) -> Unit) -> Unit {
-                      if self.state.stopped {
-                        nk(effect::Exit::Succeeded(()))
-                        return
-                      }
-                      let (name, pushed) = pair
-                      self.said_k(name, fn(sex : effect::Exit[base_codec::Json]) -> Unit {
-                        match sex {
-                          effect::Exit::Interrupted => nk(effect::Exit::Interrupted)
-                          effect::Exit::Failed(e) => nk(effect::Exit::Failed(e))
-                          effect::Exit::Succeeded(said) => {
-                            if !json_equal(pushed, said) {
-                              self.push_out(name)
-                            }
-                            nk(effect::Exit::Succeeded(()))
-                          }
-                        }
-                      })
-                    },
-                    k,
-                  )
-                })
-              },
-              with_notices=true,
-            )
-          })
-        },
-      )
-    })
-  })
+  let candidates : Array[(String, base_codec::Json)] = []
+  let job_ids : Array[String] = []
+  for name in self.readdir_names_k(incoming).await? {
+    if self.state.stopped { continue }
+    match attempt(self.read_json_k(self.rjoin([incoming, name, "task.json"])).await)? {
+      Some(meta) if sessions_core::text_of(meta, "push") != "" => {
+        candidates.push((name, sessions_core::field_of(meta, "pushed")))
+        job_ids.push("remote_" + name)
+      }
+      _ => ()
+    }
+  }
+  if self.state.stopped || candidates.length() == 0 {
+    return effect::Exit::Succeeded(())
+  }
+  let ends = self.jobs_ends_map_k(job_ids, false, with_notices=true).await?
+  if self.state.stopped {
+    return effect::Exit::Succeeded(())
+  }
+  // (what `jobsEnds` says no notices of is asked for one by one)
+  let unsaid : Array[(String, base_codec::Json)] = []
+  for each in candidates {
+    let (name, pushed) = each
+    let end = match ends.get("remote_" + name) { Some(v) => v; None => continue }
+    match sessions_core::jget(end, "notices") {
+      Some(base_codec::Json::Arr(items)) => {
+        let said = self.rhash(base_codec::json_arr([
+          sessions_core::field_of(end, "state"),
+          sessions_core::field_of(end, "endedAt"),
+          base_codec::json_arr(items),
+        ]))
+        if !json_equal(pushed, sessions_core::jstr(said)) { self.push_out(name) }
+      }
+      _ => unsaid.push(each)
+    }
+  }
+  for each in unsaid {
+    if self.state.stopped { continue }
+    let (name, pushed) = each
+    if !json_equal(pushed, self.said_k(name).await?) { self.push_out(name) }
+  }
+  effect::Exit::Succeeded(())
 }
 
 /// Notify source station that incoming task `id` changed (`remote_source.mbt:72-112`).
@@ -242,92 +167,40 @@ pub fn RemoteCtx::push_out(self : RemoteCtx, id : String) -> Unit {
   self.start_again(AgainKind::PushOut(id))
 }
 
-fn RemoteCtx::push_out_once_k(
-  self : RemoteCtx,
-  id : String,
-  ok : (effect::Exit[Bool]) -> Unit,
-) -> Unit {
+/// Whether there is nothing (more) to tell: false where it is to be tried again.
+async fn RemoteCtx::push_out_once_k(self : RemoteCtx, id : String) -> effect::Exit[Bool] {
   let record = self.rjoin([self.state.root, "incoming", id, "task.json"])
   self.state.pushing.set(id, false)
-  self.read_json_k(record, fn(jex : effect::Exit[base_codec::Json]) -> Unit {
-    match jex {
-      effect::Exit::Interrupted => ok(effect::Exit::Interrupted)
-      effect::Exit::Failed(_) => ok(effect::Exit::Succeeded(true))
-      effect::Exit::Succeeded(meta) => {
-        let push = sessions_core::text_of(meta, "push")
-        self.said_k(id, fn(sex : effect::Exit[base_codec::Json]) -> Unit {
-          match sex {
-            effect::Exit::Interrupted => ok(effect::Exit::Interrupted)
-            effect::Exit::Failed(_) => ok(effect::Exit::Succeeded(false))
-            effect::Exit::Succeeded(said) => {
-              if push == "" {
-                ok(effect::Exit::Succeeded(true))
-                return
-              }
-              match said {
-                base_codec::Json::Null => {
-                  ok(effect::Exit::Succeeded(true))
-                  return
-                }
-                _ => ()
-              }
-              if json_equal(sessions_core::field_of(meta, "pushed"), said) {
-                ok(effect::Exit::Succeeded(true))
-                return
-              }
-              let req = base_codec::json_obj([
-                ("method", sessions_core::jstr("task.changed")),
-                ("workspace", sessions_core::field_of(meta, "workspace")),
-                ("ref", sessions_core::jstr(push)),
-              ])
-              self.ask_k(sessions_core::text_of(meta, "station"), req, fn(aex : effect::Exit[base_codec::Json]) -> Unit {
-                match aex {
-                  effect::Exit::Interrupted => ok(effect::Exit::Interrupted)
-                  effect::Exit::Failed(e) => {
-                    if !refused(e) {
-                      ok(effect::Exit::Succeeded(false))
-                      return
-                    }
-                    self.update_json_k(
-                      record,
-                      fn(now : base_codec::Json) -> Option[base_codec::Json] { Some(with_field(now, "pushed", said)) },
-                      None,
-                      fn(uex : effect::Exit[Bool]) -> Unit {
-                        match uex {
-                          effect::Exit::Interrupted => ok(effect::Exit::Interrupted)
-                          _ => ok(effect::Exit::Succeeded(true))
-                        }
-                      },
-                    )
-                  }
-                  effect::Exit::Succeeded(_) => {
-                    self.update_json_k(
-                      record,
-                      fn(now : base_codec::Json) -> Option[base_codec::Json] { Some(with_field(now, "pushed", said)) },
-                      None,
-                      fn(uex : effect::Exit[Bool]) -> Unit {
-                        match uex {
-                          effect::Exit::Interrupted => ok(effect::Exit::Interrupted)
-                          _ => ok(effect::Exit::Succeeded(true))
-                        }
-                      },
-                    )
-                  }
-                }
-              })
-            }
-          }
-        })
-      }
-    }
-  })
+  let meta = match attempt(self.read_json_k(record).await)? {
+    Some(v) => v
+    None => return effect::Exit::Succeeded(true)
+  }
+  let said = match attempt(self.said_k(id).await)? {
+    Some(v) => v
+    None => return effect::Exit::Succeeded(false)
+  }
+  let push = sessions_core::text_of(meta, "push")
+  if push == "" || said is Null || json_equal(sessions_core::field_of(meta, "pushed"), said) {
+    return effect::Exit::Succeeded(true)
+  }
+  let request = base_codec::json_obj([
+    ("method", sessions_core::jstr("task.changed")),
+    ("workspace", sessions_core::field_of(meta, "workspace")),
+    ("ref", sessions_core::jstr(push)),
+  ])
+  match self.ask_k(sessions_core::text_of(meta, "station"), request).await {
+    effect::Exit::Interrupted => return effect::Exit::Interrupted
+    effect::Exit::Failed(e) if !refused(e) => return effect::Exit::Succeeded(false)
+    // (that station follows it no more where it refuses: told as well)
+    _ => ()
+  }
+  let told = fn(now : base_codec::Json) -> Option[base_codec::Json] { Some(with_field(now, "pushed", said)) }
+  let _ = attempt(self.update_json_k(record, told, None).await)?
+  effect::Exit::Succeeded(true)
 }
 
 fn RemoteCtx::push_out_ended(self : RemoteCtx, id : String) -> Unit {
-  let more = match self.state.pushing.get(id) {
-    Some(true) => true
-    _ => false
-  }
+  let more = self.state.pushing.get(id) is Some(true)
   let _ = self.state.pushing.remove(id)
   if more {
     self.push_out(id)
@@ -335,32 +208,22 @@ fn RemoteCtx::push_out_ended(self : RemoteCtx, id : String) -> Unit {
 }
 
 /// `task.changed` handler (`remote_source.mbt:116-129`).
-pub fn RemoteCtx::changed_there_k(
+pub async fn RemoteCtx::changed_there_k(
   self : RemoteCtx,
   workspace : String,
   request : base_codec::Json,
-  k : (effect::Exit[base_codec::Json]) -> Unit,
-) -> Unit {
+) -> effect::Exit[base_codec::Json] {
   let ref_ = sessions_core::text_of(request, "ref")
   if !is_hex64(ref_) {
-    k(effect::Exit::Failed(refusal("ref is required")))
-    return
+    return refuse("ref is required")
   }
   let path = self.rjoin([self.state.root, "outgoing", ref_ + ".json"])
-  self.read_json_k(path, fn(jex : effect::Exit[base_codec::Json]) -> Unit {
-    match jex {
-      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-      effect::Exit::Failed(_) => k(effect::Exit::Failed(refusal("unknown task")))
-      effect::Exit::Succeeded(entry) => {
-        if sessions_core::text_of(entry, "workspace") != workspace {
-          k(effect::Exit::Failed(refusal("unknown task")))
-          return
-        }
-        self.check(path)
-        k(effect::Exit::Succeeded(base_codec::json_obj([("taken", sessions_core::jbool(true))])))
-      }
-    }
-  })
+  match attempt(self.read_json_k(path).await)? {
+    Some(entry) if sessions_core::text_of(entry, "workspace") == workspace => ()
+    _ => return refuse("unknown task")
+  }
+  self.check(path)
+  effect::Exit::Succeeded(base_codec::json_obj([("taken", sessions_core::jbool(true))]))
 }
 
 pub fn RemoteCtx::after_outcome(
@@ -372,18 +235,7 @@ pub fn RemoteCtx::after_outcome(
   match outcome {
     base_codec::Json::Str("again") => self.check(path)
     base_codec::Json::Num(at, _) => self.later(path, at)
-    base_codec::Json::Str("wait") => {
-      if !pushes(got) {
-        self.spawn_work(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-          self.unfollowed_k(path, fn(ex : effect::Exit[Unit]) -> Unit {
-            match ex {
-              effect::Exit::Interrupted => fk(effect::Exit::Interrupted)
-              _ => fk(effect::Exit::Succeeded(()))
-            }
-          })
-        })
-      }
-    }
+    base_codec::Json::Str("wait") if !pushes(got) => self.spawn_work(fn(fk) { self.unfollowed_k(path, fk) })
     _ => ()
   }
 }
@@ -401,64 +253,42 @@ pub fn RemoteCtx::check(self : RemoteCtx, path : String) -> Unit {
   self.start_again(AgainKind::CheckTask(path))
 }
 
-fn RemoteCtx::check_once_k(
-  self : RemoteCtx,
-  path : String,
-  ok : (effect::Exit[Bool]) -> Unit,
-) -> Unit {
+/// Whether the task of `path` need not be asked about again now. What came of it is kept in `check_last`.
+async fn RemoteCtx::check_once_k(self : RemoteCtx, path : String) -> effect::Exit[Bool] {
   self.state.checking.set(path, false)
-  self.read_json_k(path, fn(jex : effect::Exit[base_codec::Json]) -> Unit {
-    match jex {
-      effect::Exit::Interrupted => ok(effect::Exit::Interrupted)
-      effect::Exit::Failed(_) => ok(effect::Exit::Succeeded(true))
-      effect::Exit::Succeeded(entry) => {
-        self.round_k(
-          sessions_core::text_of(entry, "station"),
-          sessions_core::field_of(entry, "workspace"),
-          [path],
-          true,
-          fn(rex : effect::Exit[Array[(String, base_codec::Json, base_codec::Json)]]) -> Unit {
-            match rex {
-              effect::Exit::Interrupted => ok(effect::Exit::Interrupted)
-              effect::Exit::Failed(_) => ok(effect::Exit::Succeeded(false))
-              effect::Exit::Succeeded(rounds) => {
-                let (outcome, got) = if rounds.length() == 0 {
-                  (sessions_core::jstr("over"), base_codec::json_null())
-                } else {
-                  let (_, o, g) = rounds[0]
-                  (o, g)
-                }
-                self.state.check_last.set(path, (outcome, got))
-                let done = match outcome {
-                  base_codec::Json::Str("again") => false
-                  _ => true
-                }
-                ok(effect::Exit::Succeeded(done))
-              }
-            }
-          },
-        )
-      }
-    }
-  })
+  let entry = match attempt(self.read_json_k(path).await)? {
+    Some(v) => v
+    None => return effect::Exit::Succeeded(true)
+  }
+  let station = sessions_core::text_of(entry, "station")
+  let looked = match attempt(self.round_k(station, sessions_core::field_of(entry, "workspace"), [path]).await)? {
+    Some(v) => v
+    None => return effect::Exit::Succeeded(false)
+  }
+  let last = if looked.length() == 0 {
+    (sessions_core::jstr("over"), base_codec::json_null())
+  } else {
+    (looked[0].1, looked[0].2)
+  }
+  self.state.check_last.set(path, last)
+  effect::Exit::Succeeded(!(last.0 is Str("again")))
 }
 
 fn RemoteCtx::check_ended(self : RemoteCtx, path : String) -> Unit {
-  let more = match self.state.checking.get(path) {
-    Some(true) => true
-    _ => false
-  }
-  let _ = self.state.checking.remove(path)
-  let (last_outcome, last_got) = (self.state.check_last.get(path)).unwrap_or((sessions_core::jstr("over"), base_codec::json_null()))
+  let (last, got) = self.state.check_last.get(path).unwrap_or((sessions_core::jstr("over"), base_codec::json_null()))
   let _ = self.state.check_last.remove(path)
+  self.look_ended(path, if last is Str("again") { sessions_core::jstr("wait") } else { last }, got)
+}
+
+/// Lets go of the task of `path`, held in `checking` while it was asked about: asked about again when its station told of
+/// it meanwhile, else as `outcome` says.
+fn RemoteCtx::look_ended(self : RemoteCtx, path : String, outcome : base_codec::Json, got : base_codec::Json) -> Unit {
+  let more = self.state.checking.get(path) is Some(true)
+  let _ = self.state.checking.remove(path)
   if more {
     self.check(path)
   } else {
-    let final_outcome = match last_outcome {
-      base_codec::Json::Str("again") => sessions_core::jstr("wait")
-      other => other
-    }
-    self.after_outcome(path, final_outcome, last_got)
+    self.after_outcome(path, outcome, got)
   }
 }
 
@@ -466,124 +296,55 @@ pub fn RemoteCtx::later(self : RemoteCtx, path : String, at : Double) -> Unit {
   if self.state.stopped {
     return
   }
-  self.spawn_work(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    self.remote_now_k(fn(nex : effect::Exit[Double]) -> Unit {
-      match nex {
-        effect::Exit::Interrupted => fk(effect::Exit::Interrupted)
-        _ => {
-          let now = match nex {
-            effect::Exit::Succeeded(t) => t
-            _ => at
-          }
-          let wait = if at - now < 0.0 { 0.0 } else { at - now }
-          let _ = self.rafter_action(wait, RemoteTimerAction::CheckLater(path))
-          fk(effect::Exit::Succeeded(()))
-        }
-      }
-    })
+  self.spawn_work(async fn() -> effect::Exit[Unit] {
+    let now = attempt(self.remote_now_k().await)?.unwrap_or(at)
+    let wait = if at - now < 0.0 { 0.0 } else { at - now }
+    let _ = self.rafter_action(wait, RemoteTimerAction::CheckLater(path))
+    effect::Exit::Succeeded(())
   })
 }
 
-pub fn RemoteCtx::unfollowed_k(self : RemoteCtx, path : String, k : (effect::Exit[Unit]) -> Unit) -> Unit {
-  self.read_json_k(path, fn(jex : effect::Exit[base_codec::Json]) -> Unit {
-    match jex {
-      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-      effect::Exit::Failed(_) => k(effect::Exit::Succeeded(()))
-      effect::Exit::Succeeded(entry) => {
-        match sessions_core::field_of(entry, "delivered") {
-          base_codec::Json::Bool(true) => {
-            k(effect::Exit::Succeeded(()))
-            return
-          }
-          _ => ()
-        }
-        let message = "Remote task " +
-        sessions_core::text_of(entry, "key") +
-        " on " +
-        sessions_core::text_of(entry, "station") +
-        ": that station is from before it tells how its tasks go, so this one is not followed. Update that station, or ask with get."
-        self.told_then_written_k(
-          path,
-          sessions_core::text_of(entry, "session"),
-          message,
-          with_field(entry, "delivered", sessions_core::jbool(true)),
-          fn(tex : effect::Exit[Unit]) -> Unit {
-            match tex {
-              effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-              _ => k(effect::Exit::Succeeded(()))
-            }
-          },
-        )
-      }
-    }
-  })
+/// The task of `path`, whose station does not tell how its tasks go, is no longer followed, and its session told so. It
+/// never fails, as `resume_round_k`.
+pub async fn RemoteCtx::unfollowed_k(self : RemoteCtx, path : String) -> effect::Exit[Unit] {
+  let entry = match attempt(self.read_json_k(path).await)? {
+    Some(v) if !is_delivered(v) => v
+    _ => return effect::Exit::Succeeded(())
+  }
+  let message = of_task(entry, "that station is from before it tells how its tasks go, so this one is not followed. Update that station, or ask with get.")
+  let session = sessions_core::text_of(entry, "session")
+  let _ = attempt(self.told_then_written_k(path, session, message, delivered(entry)).await)?
+  effect::Exit::Succeeded(())
 }
 
-pub fn RemoteCtx::round_k(
+/// Asks `station` how the tasks `paths` go, and settles each. The outcome of each not delivered before, with the answer.
+pub async fn RemoteCtx::round_k(
   self : RemoteCtx,
   station : String,
   workspace : base_codec::Json,
   paths : Array[String],
-  batched : Bool,
-  k : (effect::Exit[Array[(String, base_codec::Json, base_codec::Json)]]) -> Unit,
-) -> Unit {
-  let entries : Array[(String, base_codec::Json)] = []
-  for_each_k(
-    paths,
-    fn(_i : Int, path : String, pk : (effect::Exit[Unit]) -> Unit) -> Unit {
-      self.read_json_k(path, fn(jex : effect::Exit[base_codec::Json]) -> Unit {
-        match jex {
-          effect::Exit::Interrupted => pk(effect::Exit::Interrupted)
-          effect::Exit::Failed(_) => pk(effect::Exit::Succeeded(()))
-          effect::Exit::Succeeded(entry) => {
-            match sessions_core::field_of(entry, "delivered") {
-              base_codec::Json::Bool(true) => ()
-              _ => entries.push((path, entry))
-            }
-            pk(effect::Exit::Succeeded(()))
-          }
-        }
-      })
-    },
-    fn(fex : effect::Exit[Unit]) -> Unit {
-      bind_k(fex, k, fn(_) {
-        if entries.length() == 0 {
-          k(effect::Exit::Succeeded([]))
-          return
-        }
-        let entry_vals : Array[base_codec::Json] = []
-        for i in 0..<entries.length() {
-          let (_, ev) = entries[i]
-          entry_vals.push(ev)
-        }
-        self.states_k(station, workspace, entry_vals, batched, fn(sex : effect::Exit[Array[base_codec::Json]]) -> Unit {
-          bind_k(sex, k, fn(got) {
-            let out : Array[(String, base_codec::Json, base_codec::Json)] = []
-            for_each_k(
-              entries,
-              fn(i : Int, pair : (String, base_codec::Json), ek : (effect::Exit[Unit]) -> Unit) -> Unit {
-                let (ep, ev) = pair
-                let g = got[i]
-                self.settle_k(ep, ev, g, fn(stex : effect::Exit[base_codec::Json]) -> Unit {
-                  bind_k(stex, ek, fn(outcome) {
-                    out.push((ep, outcome, g))
-                    ek(effect::Exit::Succeeded(()))
-                  })
-                })
-              },
-              fn(eex : effect::Exit[Unit]) -> Unit {
-                match eex {
-                  effect::Exit::Succeeded(_) => k(effect::Exit::Succeeded(out))
-                  effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-                  effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                }
-              },
-            )
-          })
-        })
-      })
-    },
-  )
+) -> effect::Exit[Array[(String, base_codec::Json, base_codec::Json)]] {
+  let followed : Array[String] = []
+  let entries : Array[base_codec::Json] = []
+  for path in paths {
+    match attempt(self.read_json_k(path).await)? {
+      Some(entry) if !is_delivered(entry) => {
+        followed.push(path)
+        entries.push(entry)
+      }
+      _ => ()
+    }
+  }
+  if entries.length() == 0 {
+    return effect::Exit::Succeeded([])
+  }
+  let got = self.states_k(station, workspace, entries).await?
+  let out : Array[(String, base_codec::Json, base_codec::Json)] = []
+  for i in 0..<entries.length() {
+    let outcome = self.settle_k(followed[i], entries[i], got[i]).await?
+    out.push((followed[i], outcome, got[i]))
+  }
+  effect::Exit::Succeeded(out)
 }
 
 fn task_ref_json(e : base_codec::Json) -> base_codec::Json {
@@ -593,487 +354,307 @@ fn task_ref_json(e : base_codec::Json) -> base_codec::Json {
   ])
 }
 
-pub fn RemoteCtx::states_k(
+/// What `station` says of each of `entries`: its `result`, why it is `refused`, or null where that station is not reached.
+pub async fn RemoteCtx::states_k(
   self : RemoteCtx,
   station : String,
   workspace : base_codec::Json,
   entries : Array[base_codec::Json],
-  batched : Bool,
-  k : (effect::Exit[Array[base_codec::Json]]) -> Unit,
-) -> Unit {
-  let fallback = fn() -> Unit {
-    let out : Array[base_codec::Json] = []
-    for_each_k(
-      entries,
-      fn(_i : Int, e : base_codec::Json, ek : (effect::Exit[Unit]) -> Unit) -> Unit {
-        let req = with_field(
-          with_field(
-            with_field(task_ref_json(e), "method", sessions_core::jstr("task.get")),
-            "workspace",
-            workspace,
-          ),
-          "session",
-          sessions_core::field_of(e, "session"),
-        )
-        self.ask_k(station, req, fn(aex : effect::Exit[base_codec::Json]) -> Unit {
-          match aex {
-            effect::Exit::Interrupted => ek(effect::Exit::Interrupted)
-            effect::Exit::Succeeded(ans) => {
-              out.push(base_codec::json_obj([("result", ans)]))
-              ek(effect::Exit::Succeeded(()))
-            }
-            effect::Exit::Failed(err) => {
-              if refused(err) {
-                out.push(base_codec::json_obj([("refused", sessions_core::jstr(sessions_core::error_message(err)))]))
-              } else {
-                out.push(base_codec::json_null())
-              }
-              ek(effect::Exit::Succeeded(()))
-            }
-          }
-        })
-      },
-      fn(fex : effect::Exit[Unit]) -> Unit {
-        match fex {
-          effect::Exit::Succeeded(_) => k(effect::Exit::Succeeded(out))
-          effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-          effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-        }
-      },
-    )
-  }
-  if !batched {
-    fallback()
-    return
-  }
+) -> effect::Exit[Array[base_codec::Json]] {
   let out : Array[base_codec::Json] = []
-  let mut idx = 0
-  let mut unreached = false
-  let mut batch_refused = false
-  sessions_core::iter_sync_k(
-    fn(sk : (effect::Exit[sessions_core::IterStep]) -> Unit) -> Unit {
-      if idx >= entries.length() {
-        sk(effect::Exit::Succeeded(sessions_core::IterStep::Stop))
-        return
+  while out.length() < entries.length() {
+    let asked : Array[base_codec::Json] = []
+    let mut at = out.length()
+    while at < entries.length() && asked.length() < GETS_MAX {
+      asked.push(task_ref_json(entries[at]))
+      at = at + 1
+    }
+    let request = base_codec::json_obj([
+      ("method", sessions_core::jstr("task.gets")),
+      ("workspace", workspace),
+      ("tasks", base_codec::json_arr(asked)),
+    ])
+    let answer = match self.ask_k(station, request).await {
+      effect::Exit::Succeeded(v) => v
+      effect::Exit::Failed(e) => {
+        if refused(e) { return self.states_one_by_one_k(station, workspace, entries).await }
+        let unknown : Array[base_codec::Json] = []
+        for _entry in entries { unknown.push(base_codec::json_null()) }
+        return effect::Exit::Succeeded(unknown)
       }
-      let end = if idx + GETS_MAX < entries.length() { idx + GETS_MAX } else { entries.length() }
-      let part_refs : Array[base_codec::Json] = []
-      for j in idx..<end {
-        part_refs.push(task_ref_json(entries[j]))
-      }
-      let part_len = end - idx
-      idx = end
-      let req = base_codec::json_obj([
-        ("method", sessions_core::jstr("task.gets")),
-        ("workspace", workspace),
-        ("tasks", base_codec::json_arr(part_refs)),
-      ])
-      self.ask_k(station, req, fn(aex : effect::Exit[base_codec::Json]) -> Unit {
-        match aex {
-          effect::Exit::Interrupted => sk(effect::Exit::Interrupted)
-          effect::Exit::Failed(e) => {
-            if !refused(e) {
-              unreached = true
-            } else {
-              batch_refused = true
-            }
-            sk(effect::Exit::Succeeded(sessions_core::IterStep::Stop))
-          }
-          effect::Exit::Succeeded(answer) => {
-            match sessions_core::field_of(answer, "tasks") {
-              base_codec::Json::Arr(tasks) => {
-                if tasks.length() == part_len {
-                  for t in 0..<tasks.length() {
-                    let item = tasks[t]
-                    match sessions_core::field_of(item, "error") {
-                      base_codec::Json::Str(e) => out.push(base_codec::json_obj([("refused", sessions_core::jstr(e))]))
-                      _ => out.push(base_codec::json_obj([("result", sessions_core::field_of(item, "result"))]))
-                    }
-                  }
-                  sk(effect::Exit::Succeeded(sessions_core::IterStep::Continue))
-                } else {
-                  batch_refused = true
-                  sk(effect::Exit::Succeeded(sessions_core::IterStep::Stop))
-                }
-              }
-              _ => {
-                batch_refused = true
-                sk(effect::Exit::Succeeded(sessions_core::IterStep::Stop))
-              }
-            }
-          }
-        }
-      })
-    },
-    fn(iex : effect::Exit[Unit]) -> Unit {
-      match iex {
-        effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-        effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-        effect::Exit::Succeeded(_) => {
-          if unreached {
-            let nulls : Array[base_codec::Json] = []
-            for _i in 0..<entries.length() {
-              nulls.push(base_codec::json_null())
-            }
-            k(effect::Exit::Succeeded(nulls))
-          } else if batch_refused {
-            fallback()
-          } else {
-            k(effect::Exit::Succeeded(out))
-          }
-        }
-      }
-    },
-  )
+      effect::Exit::Interrupted => return effect::Exit::Interrupted
+    }
+    let tasks = match sessions_core::field_of(answer, "tasks") {
+      base_codec::Json::Arr(items) if items.length() == asked.length() => items
+      _ => return self.states_one_by_one_k(station, workspace, entries).await
+    }
+    for item in tasks {
+      out.push(base_codec::json_obj([match sessions_core::field_of(item, "error") {
+        base_codec::Json::Str(why) => ("refused", sessions_core::jstr(why))
+        _ => ("result", sessions_core::field_of(item, "result"))
+      }]))
+    }
+  }
+  effect::Exit::Succeeded(out)
 }
 
-/// Settle one round's answer for an outgoing task (`remote_source.mbt:274-380`).
-pub fn RemoteCtx::settle_k(
+/// As `states_k`, of a station that does not answer for several at once.
+async fn RemoteCtx::states_one_by_one_k(
+  self : RemoteCtx,
+  station : String,
+  workspace : base_codec::Json,
+  entries : Array[base_codec::Json],
+) -> effect::Exit[Array[base_codec::Json]] {
+  let out : Array[base_codec::Json] = []
+  for entry in entries {
+    let request = with_field(
+      with_field(task_ref_json(entry), "method", sessions_core::jstr("task.get")),
+      "workspace",
+      workspace,
+    )
+    let said = match self.ask_k(station, request).await {
+      effect::Exit::Succeeded(result) => base_codec::json_obj([("result", result)])
+      effect::Exit::Failed(e) if refused(e) => base_codec::json_obj([("refused", sessions_core::jstr(sessions_core::error_message(e)))])
+      effect::Exit::Failed(_) => base_codec::json_null()
+      effect::Exit::Interrupted => return effect::Exit::Interrupted
+    }
+    out.push(said)
+  }
+  effect::Exit::Succeeded(out)
+}
+
+/// Settle one round's answer for an outgoing task (`remote_source.mbt:274-380`): "again" where it is to be asked about
+/// again, "wait" where its station will tell of it, "over", or when to look at it again.
+pub async fn RemoteCtx::settle_k(
   self : RemoteCtx,
   path : String,
-  entry0 : base_codec::Json,
+  entry : base_codec::Json,
   got : base_codec::Json,
-  k : (effect::Exit[base_codec::Json]) -> Unit,
-) -> Unit {
-  match got {
-    base_codec::Json::Null => {
-      k(effect::Exit::Succeeded(sessions_core::jstr("again")))
-      return
+) -> effect::Exit[base_codec::Json] {
+  if got is Null {
+    return effect::Exit::Succeeded(sessions_core::jstr("again"))
+  }
+  let now = self.remote_now_k().await?
+  // (a step that fails, as a word not told or a station not reached, is done again with all of it)
+  let outcome = attempt(self.settled_k(path, entry, got, now).await)?
+  effect::Exit::Succeeded(outcome.unwrap_or(sessions_core::jstr("again")))
+}
+
+async fn RemoteCtx::settled_k(
+  self : RemoteCtx,
+  path : String,
+  asked : base_codec::Json,
+  got : base_codec::Json,
+  now : Double,
+) -> effect::Exit[base_codec::Json] {
+  let dated = sessions_core::field_of(asked, "since") is Num(_, _)
+  let entry = if dated { asked } else { with_field(asked, "since", sessions_core::jnum(now)) }
+  if !dated {
+    self.write_json_k(path, entry).await?
+  }
+  let since = sessions_core::num_of(Some(sessions_core::field_of(entry, "since"))).unwrap_or(now)
+  let result = sessions_core::field_of(got, "result")
+  let job = sessions_core::field_of(result, "job")
+  let unknown = match sessions_core::field_of(got, "refused") {
+    base_codec::Json::Str(why) => why.contains("unknown task")
+    _ => false
+  }
+  if unknown || (!(result is Null) && job is Null) {
+    if now - since < GIVE_UP_MS {
+      return effect::Exit::Succeeded(sessions_core::jnum(since + GIVE_UP_MS))
+    }
+    let why = if unknown { "that station does not know it" } else { "it is prepared there but was never started" }
+    let minutes = (GIVE_UP_MS / 60000.0).to_int().to_string()
+    let message = of_task(entry, why + " " + minutes + " minutes after its start was asked for, and is no longer followed. Ask with get, or prepare and start it again.")
+    let lost = with_field(delivered(entry), "lost", sessions_core::jbool(true))
+    self.told_then_written_k(path, sessions_core::text_of(entry, "session"), message, lost).await?
+    return effect::Exit::Succeeded(sessions_core::jstr("over"))
+  }
+  if result is Null {
+    return effect::Exit::Succeeded(sessions_core::jstr("again"))
+  }
+  let state = sessions_core::text_of(job, "state")
+  if state == "" || state == "running" {
+    return self.settle_running_k(path, entry, result).await
+  }
+  self.settle_ended_k(path, entry, result, since, now).await
+}
+
+/// A task that still runs: its session is told of it only where it said something new.
+async fn RemoteCtx::settle_running_k(
+  self : RemoteCtx,
+  path : String,
+  entry : base_codec::Json,
+  result : base_codec::Json,
+) -> effect::Exit[base_codec::Json] {
+  let notices = sessions_core::field_of(result, "notices")
+  let said = notices is Arr(items) && items.length() > 0
+  if said && !json_equal(sessions_core::field_of(entry, "notices"), notices) {
+    let next = with_field(with_field(entry, "notices", notices), "delivered", sessions_core::jbool(false))
+    let message = of_task(entry, self.js_text(result))
+    self.told_then_written_k(path, sessions_core::text_of(entry, "session"), message, next).await?
+  }
+  effect::Exit::Succeeded(sessions_core::jstr("wait"))
+}
+
+/// A task that ended: what it made is brought back, its station told so, and its session told how it ended.
+async fn RemoteCtx::settle_ended_k(
+  self : RemoteCtx,
+  path : String,
+  asked : base_codec::Json,
+  result : base_codec::Json,
+  since : Double,
+  now : Double,
+) -> effect::Exit[base_codec::Json] {
+  let entry = self.collected_k(self.brought_back_k(path, asked).await?).await?
+  let told = match (sessions_core::jget(entry, "brought"), result) {
+    (Some(brought), base_codec::Json::Obj(_)) => with_field(result, "back", brought)
+    _ => result
+  }
+  self.trace_task(entry, sessions_core::field_of(result, "job"), since, now)
+  let next = delivered(with_field(entry, "notices", sessions_core::field_of(result, "notices")))
+  let message = of_task(entry, self.js_text(told))
+  self.told_then_written_k(path, sessions_core::text_of(entry, "session"), message, next).await?
+  effect::Exit::Succeeded(sessions_core::jstr("over"))
+}
+
+/// `entry` with what its ended task made (its `back` files, the changes in its directory) brought back here, or why it
+/// was not; as it is where it was before, or there is nothing to bring.
+async fn RemoteCtx::brought_back_k(
+  self : RemoteCtx,
+  path : String,
+  entry : base_codec::Json,
+) -> effect::Exit[base_codec::Json] {
+  let wanted = sessions_core::field_of(entry, "back") is Arr(_) || sessions_core::field_of(entry, "dir") is Str(_)
+  if !wanted || sessions_core::jget(entry, "brought") is Some(_) {
+    return effect::Exit::Succeeded(entry)
+  }
+  let brought = match self.rnode_k("bringBack", [entry]).await {
+    effect::Exit::Succeeded(v) => v
+    effect::Exit::Failed(e) => {
+      if unreached(e) { return effect::Exit::Failed(e) }
+      base_codec::json_obj([("error", sessions_core::jstr(sessions_core::error_message(e)))])
+    }
+    effect::Exit::Interrupted => return effect::Exit::Interrupted
+  }
+  let next = with_field(entry, "brought", brought)
+  self.write_json_k(path, next).await?
+  effect::Exit::Succeeded(next)
+}
+
+/// Whether the other station was not reached, so that what was asked of it may be asked again.
+fn unreached(e : effect::EffectError) -> Bool {
+  match sessions_core::decode_asked_error(e) {
+    Some(asked) => sessions_core::field_of(asked.cause, "kind") is Str("Unreached")
+    None => false
+  }
+}
+
+/// Tells the station of an ended task that all it made in its mirror is here, so that the next task may use that mirror.
+/// Where some is not, `entry` says what its session can do.
+async fn RemoteCtx::collected_k(self : RemoteCtx, entry : base_codec::Json) -> effect::Exit[base_codec::Json] {
+  let brought = match (sessions_core::field_of(entry, "dir"), sessions_core::jget(entry, "brought")) {
+    (base_codec::Json::Str(_), Some(v)) => v
+    _ => return effect::Exit::Succeeded(entry)
+  }
+  if !all_brought(brought) {
+    let pending = "Some results were not brought back. Preserve them with station_file; then station_task release permits the next task in this mirror."
+    return effect::Exit::Succeeded(with_field(entry, "brought", with_field(brought, "pending", sessions_core::jstr(pending))))
+  }
+  let request = base_codec::json_obj([
+    ("method", sessions_core::jstr("task.collected")),
+    ("workspace", sessions_core::field_of(entry, "workspace")),
+    ("session", sessions_core::field_of(entry, "session")),
+    ("key", sessions_core::field_of(entry, "key")),
+  ])
+  match self.ask_k(sessions_core::text_of(entry, "station"), request).await {
+    effect::Exit::Succeeded(_) => ()
+    effect::Exit::Failed(e) => {
+      // (a station from before keeps no mirror for it)
+      if !refused(e) || !sessions_core::error_message(e).contains("unsupported peer method") { return effect::Exit::Failed(e) }
+    }
+    effect::Exit::Interrupted => return effect::Exit::Interrupted
+  }
+  effect::Exit::Succeeded(entry)
+}
+
+fn all_brought(brought : base_codec::Json) -> Bool {
+  let changed = sessions_core::field_of(brought, "changed")
+  if !(sessions_core::field_of(brought, "error") is Null) || !(sessions_core::field_of(changed, "error") is Null) {
+    return false
+  }
+  if sessions_core::field_of(changed, "more") is Bool(true) {
+    return false
+  }
+  match sessions_core::field_of(changed, "notInPatch") {
+    base_codec::Json::Arr(files) => if files.length() > 0 { return false }
+    _ => ()
+  }
+  match sessions_core::field_of(sessions_core::field_of(brought, "files"), "missing") {
+    base_codec::Json::Arr(missing) => {
+      for each in missing {
+        // (one the task did not make is nothing left there)
+        match each {
+          base_codec::Json::Str(why) => if !why.ends_with(": not there") { return false }
+          _ => return false
+        }
+      }
     }
     _ => ()
   }
-  self.remote_now_k(fn(nex : effect::Exit[Double]) -> Unit {
-    bind_k(nex, k, fn(now) {
-      let ensure_since = fn(after_since : (base_codec::Json) -> Unit) -> Unit {
-        match sessions_core::field_of(entry0, "since") {
-          base_codec::Json::Num(_, _) => after_since(entry0)
-          _ => {
-            let e = with_field(entry0, "since", sessions_core::jnum(now))
-            self.write_json_k(path, e, fn(wex : effect::Exit[Unit]) -> Unit {
-              match wex {
-                effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                effect::Exit::Failed(_) => k(effect::Exit::Succeeded(sessions_core::jstr("again")))
-                effect::Exit::Succeeded(_) => after_since(e)
-              }
-            })
-          }
-        }
-      }
-      ensure_since(fn(entry_s : base_codec::Json) -> Unit {
-        let since = (sessions_core::num_of(Some(sessions_core::field_of(entry_s, "since")))).unwrap_or(now)
-        let result0 = sessions_core::field_of(got, "result")
-        let unknown = match sessions_core::field_of(got, "refused") {
-          base_codec::Json::Str(r) => r.contains("unknown task")
-          _ => false
-        }
-        let result_is_null = match result0 {
-          base_codec::Json::Null => true
-          _ => false
-        }
-        let job_is_null = match sessions_core::field_of(result0, "job") {
-          base_codec::Json::Null => true
-          _ => false
-        }
-        if unknown || (!result_is_null && job_is_null) {
-          if now - since < GIVE_UP_MS {
-            k(effect::Exit::Succeeded(sessions_core::jnum(since + GIVE_UP_MS)))
-            return
-          }
-          let why = if unknown { "that station does not know it" } else { "it is prepared there but was never started" }
-          let mins = (GIVE_UP_MS / 60000.0).to_int().to_string()
-          let message = "Remote task " +
-          sessions_core::text_of(entry_s, "key") +
-          " on " +
-          sessions_core::text_of(entry_s, "station") +
-          ": " +
-          why +
-          " " +
-          mins +
-          " minutes after its start was asked for, and is no longer followed. Ask with get, or prepare and start it again."
-          let next_entry = with_field(
-            with_field(entry_s, "delivered", sessions_core::jbool(true)),
-            "lost",
-            sessions_core::jbool(true),
-          )
-          self.told_then_written_k(path, sessions_core::text_of(entry_s, "session"), message, next_entry, fn(tex : effect::Exit[Unit]) -> Unit {
-            match tex {
-              effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-              effect::Exit::Failed(_) => k(effect::Exit::Succeeded(sessions_core::jstr("again")))
-              effect::Exit::Succeeded(_) => k(effect::Exit::Succeeded(sessions_core::jstr("over")))
-            }
-          })
-          return
-        }
-        if result_is_null {
-          k(effect::Exit::Succeeded(sessions_core::jstr("again")))
-          return
-        }
-        let state = sessions_core::text_of(sessions_core::field_of(result0, "job"), "state")
-        let notices = sessions_core::field_of(result0, "notices")
-        let finished = state != "" && state != "running"
-        let has_brought = match sessions_core::jget(entry_s, "brought") {
-          Some(_) => true
-          None => false
-        }
-        let has_back_or_dir = match sessions_core::field_of(entry_s, "back") {
-          base_codec::Json::Arr(_) => true
-          _ => {
-            match sessions_core::field_of(entry_s, "dir") {
-              base_codec::Json::Str(_) => true
-              _ => false
-            }
-          }
-        }
-        let after_bring = fn(entry_b : base_codec::Json) -> Unit {
-          let after_collect = fn(entry_c : base_codec::Json) -> Unit {
-            let result_f = match (finished, sessions_core::jget(entry_c, "brought"), result0) {
-              (true, Some(b), base_codec::Json::Obj(_)) => with_field(result0, "back", b)
-              _ => result0
-            }
-            let new_notices = match notices {
-              base_codec::Json::Arr(n) => n.length() > 0 && !json_equal(sessions_core::field_of(entry_c, "notices"), notices)
-              _ => false
-            }
-            if finished || new_notices {
-              if finished {
-                let job = sessions_core::field_of(result_f, "job")
-                let exit_code = sessions_core::field_of(job, "exitCode")
-                let failed = state != "exited" || match exit_code {
-                  base_codec::Json::Num(n, _) => n != 0.0
-                  _ => false
-                }
-                let small_b = match sessions_core::field_of(entry_c, "small") {
-                  base_codec::Json::Bool(true) => true
-                  _ => false
-                }
-                let screen_b = match sessions_core::field_of(entry_c, "screen") {
-                  base_codec::Json::Bool(true) => true
-                  _ => false
-                }
-                let sync_b = match sessions_core::field_of(entry_c, "dir") {
-                  base_codec::Json::Str(_) => true
-                  _ => false
-                }
-                let attrs : Array[(String, base_codec::Json)] = [
-                  ("stillfail.task.small", sessions_core::jbool(small_b)),
-                  ("stillfail.task.screen", sessions_core::jbool(screen_b)),
-                  ("stillfail.task.sync", sessions_core::jbool(sync_b)),
-                ]
-                match exit_code {
-                  base_codec::Json::Num(n, _) => attrs.push(("stillfail.task.exit_code", sessions_core::jnum(js_json::js_trunc(n))))
-                  _ => ()
-                }
-                self.tell_trace(
-                  remote_key,
-                  base_codec::json_obj([
-                    ("name", sessions_core::jstr("station.task")),
-                    ("startMs", sessions_core::jnum(since)),
-                    ("endMs", sessions_core::jnum(now)),
-                    ("attributes", base_codec::json_obj(attrs)),
-                    ("failed", sessions_core::jbool(failed)),
-                    ("alwaysKeep", sessions_core::jbool(true)),
-                    ("slowMs", sessions_core::jnum(-1.0)),
-                  ]),
-                )
-              }
-              let message = "Remote task " +
-              sessions_core::text_of(entry_c, "key") +
-              " on " +
-              sessions_core::text_of(entry_c, "station") +
-              ": " +
-              self.js_text(result_f)
-              let next_entry = with_field(
-                with_field(entry_c, "notices", notices),
-                "delivered",
-                sessions_core::jbool(finished),
-              )
-              self.told_then_written_k(path, sessions_core::text_of(entry_c, "session"), message, next_entry, fn(tex : effect::Exit[Unit]) -> Unit {
-                match tex {
-                  effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                  effect::Exit::Failed(_) => k(effect::Exit::Succeeded(sessions_core::jstr("again")))
-                  effect::Exit::Succeeded(_) => k(effect::Exit::Succeeded(sessions_core::jstr(if finished { "over" } else { "wait" })))
-                }
-              })
-            } else {
-              k(effect::Exit::Succeeded(sessions_core::jstr(if finished { "over" } else { "wait" })))
-            }
-          }
-          let has_dir = match sessions_core::field_of(entry_b, "dir") {
-            base_codec::Json::Str(_) => true
-            _ => false
-          }
-          if finished && has_dir {
-            match sessions_core::jget(entry_b, "brought") {
-              Some(brought) => {
-                let missing = match sessions_core::field_of(sessions_core::field_of(brought, "files"), "missing") {
-                  base_codec::Json::Arr(m) => m
-                  _ => []
-                }
-                let changed = sessions_core::field_of(brought, "changed")
-                let mut any_real_missing = false
-                for i in 0..<missing.length() {
-                  let is_not_there = match missing[i] {
-                    base_codec::Json::Str(s) => s.ends_with(": not there")
-                    _ => false
-                  }
-                  if !is_not_there {
-                    any_real_missing = true
-                    break
-                  }
-                }
-                let brought_err = match sessions_core::field_of(brought, "error") {
-                  base_codec::Json::Null => false
-                  _ => true
-                }
-                let changed_err = match sessions_core::field_of(changed, "error") {
-                  base_codec::Json::Null => false
-                  _ => true
-                }
-                let changed_more = match sessions_core::field_of(changed, "more") {
-                  base_codec::Json::Bool(true) => true
-                  _ => false
-                }
-                let not_in_patch = match sessions_core::field_of(changed, "notInPatch") {
-                  base_codec::Json::Arr(a) => a.length() > 0
-                  _ => false
-                }
-                let incomplete = brought_err || changed_err || changed_more || not_in_patch || any_real_missing
-                if incomplete {
-                  let pending_msg = "Some results were not brought back. Preserve them with station_file; then station_task release permits the next task in this mirror."
-                  after_collect(with_field(entry_b, "brought", with_field(brought, "pending", sessions_core::jstr(pending_msg))))
-                } else {
-                  let creq = base_codec::json_obj([
-                    ("method", sessions_core::jstr("task.collected")),
-                    ("workspace", sessions_core::field_of(entry_b, "workspace")),
-                    ("session", sessions_core::field_of(entry_b, "session")),
-                    ("key", sessions_core::field_of(entry_b, "key")),
-                  ])
-                  self.ask_k(sessions_core::text_of(entry_b, "station"), creq, fn(cex : effect::Exit[base_codec::Json]) -> Unit {
-                    match cex {
-                      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                      effect::Exit::Succeeded(_) => after_collect(entry_b)
-                      effect::Exit::Failed(e) => {
-                        if refused(e) && sessions_core::error_message(e).contains("unsupported peer method") {
-                          after_collect(entry_b)
-                        } else {
-                          k(effect::Exit::Succeeded(sessions_core::jstr("again")))
-                        }
-                      }
-                    }
-                  })
-                }
-              }
-              None => after_collect(entry_b)
-            }
-          } else {
-            after_collect(entry_b)
-          }
-        }
-        if finished && !has_brought && has_back_or_dir {
-          self.rnode_k("bringBack", [entry_s], fn(bex : effect::Exit[base_codec::Json]) -> Unit {
-            match bex {
-              effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-              effect::Exit::Failed(e) => {
-                match sessions_core::decode_asked_error(e) {
-                  Some(a) => {
-                    match sessions_core::jget(a.cause, "kind") {
-                      Some(base_codec::Json::Str("Unreached")) => {
-                        k(effect::Exit::Succeeded(sessions_core::jstr("again")))
-                        return
-                      }
-                      _ => ()
-                    }
-                  }
-                  None => ()
-                }
-                let brought = base_codec::json_obj([("error", sessions_core::jstr(sessions_core::error_message(e)))])
-                let next_e = with_field(entry_s, "brought", brought)
-                self.write_json_k(path, next_e, fn(wex : effect::Exit[Unit]) -> Unit {
-                  match wex {
-                    effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                    effect::Exit::Failed(_) => k(effect::Exit::Succeeded(sessions_core::jstr("again")))
-                    effect::Exit::Succeeded(_) => after_bring(next_e)
-                  }
-                })
-              }
-              effect::Exit::Succeeded(brought) => {
-                let next_e = with_field(entry_s, "brought", brought)
-                self.write_json_k(path, next_e, fn(wex : effect::Exit[Unit]) -> Unit {
-                  match wex {
-                    effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                    effect::Exit::Failed(_) => k(effect::Exit::Succeeded(sessions_core::jstr("again")))
-                    effect::Exit::Succeeded(_) => after_bring(next_e)
-                  }
-                })
-              }
-            }
-          })
-        } else {
-          after_bring(entry_s)
-        }
-      })
-    })
-  })
+  true
 }
 
-pub fn RemoteCtx::unfollow_session_k(self : RemoteCtx, session : String, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+fn RemoteCtx::trace_task(
+  self : RemoteCtx,
+  entry : base_codec::Json,
+  job : base_codec::Json,
+  since : Double,
+  now : Double,
+) -> Unit {
+  let attrs : Array[(String, base_codec::Json)] = [
+    ("stillfail.task.small", sessions_core::jbool(sessions_core::field_of(entry, "small") is Bool(true))),
+    ("stillfail.task.screen", sessions_core::jbool(sessions_core::field_of(entry, "screen") is Bool(true))),
+    ("stillfail.task.sync", sessions_core::jbool(sessions_core::field_of(entry, "dir") is Str(_))),
+  ]
+  let mut failed = sessions_core::text_of(job, "state") != "exited"
+  match sessions_core::field_of(job, "exitCode") {
+    base_codec::Json::Num(code, _) => {
+      attrs.push(("stillfail.task.exit_code", sessions_core::jnum(js_json::js_trunc(code))))
+      if code != 0.0 { failed = true }
+    }
+    _ => ()
+  }
+  self.tell_trace(
+    remote_key,
+    base_codec::json_obj([
+      ("name", sessions_core::jstr("station.task")),
+      ("startMs", sessions_core::jnum(since)),
+      ("endMs", sessions_core::jnum(now)),
+      ("attributes", base_codec::json_obj(attrs)),
+      ("failed", sessions_core::jbool(failed)),
+      ("alwaysKeep", sessions_core::jbool(true)),
+      ("slowMs", sessions_core::jnum(-1.0)),
+    ]),
+  )
+}
+
+/// The tasks of `session` are no longer followed, nor its prepared ones kept.
+pub async fn RemoteCtx::unfollow_session_k(self : RemoteCtx, session : String) -> effect::Exit[Unit] {
   let outgoing = self.rjoin([self.state.root, "outgoing"])
-  self.readdir_names_k(outgoing, fn(rex : effect::Exit[Array[String]]) -> Unit {
-    bind_k(rex, k, fn(names) {
-      for_each_k(
-        names,
-        fn(_i : Int, name : String, nk : (effect::Exit[Unit]) -> Unit) -> Unit {
-          let file = self.rjoin([outgoing, name])
-          self.read_json_k(file, fn(jex : effect::Exit[base_codec::Json]) -> Unit {
-            match jex {
-              effect::Exit::Interrupted => nk(effect::Exit::Interrupted)
-              effect::Exit::Failed(_) => nk(effect::Exit::Succeeded(()))
-              effect::Exit::Succeeded(seen) => {
-                let delivered = match sessions_core::field_of(seen, "delivered") {
-                  base_codec::Json::Bool(true) => true
-                  _ => false
-                }
-                if sessions_core::text_of(seen, "session") != session || delivered {
-                  nk(effect::Exit::Succeeded(()))
-                  return
-                }
-                self.update_json_k(
-                  file,
-                  fn(e : base_codec::Json) -> Option[base_codec::Json] {
-                    match sessions_core::field_of(e, "delivered") {
-                      base_codec::Json::Bool(true) => None
-                      _ => Some(with_field(e, "delivered", sessions_core::jbool(true)))
-                    }
-                  },
-                  None,
-                  fn(uex : effect::Exit[Bool]) -> Unit {
-                    match uex {
-                      effect::Exit::Interrupted => nk(effect::Exit::Interrupted)
-                      _ => nk(effect::Exit::Succeeded(()))
-                    }
-                  },
-                )
-              }
-            }
-          })
-        },
-        fn(fex : effect::Exit[Unit]) -> Unit {
-          match fex {
-            effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-            effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-            effect::Exit::Succeeded(_) => {
-              self.remove_k(self.prepared_dir(session), true, fn(rem : effect::Exit[Unit]) -> Unit {
-                match rem {
-                  effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                  _ => k(effect::Exit::Succeeded(()))
-                }
-              })
-            }
-          }
-        },
-      )
-    })
-  })
+  for name in self.readdir_names_k(outgoing).await? {
+    let path = self.rjoin([outgoing, name])
+    match attempt(self.read_json_k(path).await)? {
+      Some(entry) if sessions_core::text_of(entry, "session") == session && !is_delivered(entry) => ()
+      _ => continue
+    }
+    let over = fn(entry : base_codec::Json) -> Option[base_codec::Json] {
+      if is_delivered(entry) { None } else { Some(delivered(entry)) }
+    }
+    let _ = attempt(self.update_json_k(path, over, None).await)?
+  }
+  let _ = attempt(self.remove_k(self.prepared_dir(session), true).await)?
+  effect::Exit::Succeeded(())
 }
 
 pub fn RemoteCtx::prepared_dir(self : RemoteCtx, session : String) -> String {
@@ -1100,7 +681,7 @@ pub fn RemoteCtx::outgoing_path(
 }
 
 /// Directory sync run coalescer (`remote_source.mbt:411-437`).
-pub fn RemoteCtx::sync_of_k(
+pub async fn RemoteCtx::sync_of_k(
   self : RemoteCtx,
   id : String,
   key : String,
@@ -1108,156 +689,118 @@ pub fn RemoteCtx::sync_of_k(
   workspace : String,
   session : String,
   dir : String,
-  k : (effect::Exit[SyncRun]) -> Unit,
-) -> Unit {
-  self.remote_now_k(fn(nex : effect::Exit[Double]) -> Unit {
-    bind_k(nex, k, fn(now) {
-      let was = self.state.syncs.get(id)
-      match was {
-        Some(w) => {
-          let fresh = match w.ended_at {
-            None => true
-            Some(at) => now - at < SYNC_KEPT_MS
-          }
-          if w.key == key && fresh {
-            k(effect::Exit::Succeeded(w))
-            return
-          }
-        }
-        None => ()
+) -> effect::Exit[SyncRun] {
+  let now = self.remote_now_k().await?
+  let was = self.state.syncs.get(id)
+  match was {
+    Some(run) => {
+      let fresh = match run.ended_at {
+        None => true
+        Some(at) => now - at < SYNC_KEPT_MS
       }
-      let run = SyncRun::{
-        id: self.state.alloc_gen(),
-        key: key,
-        result: effect::Deferred::new(),
-        ended_at: None,
-      }
-      self.state.syncs.set(id, run)
-      self.spawn_work(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-        let start_sync = fn() -> Unit {
-          let trace = SyncTrace::new(self.host.transport.wall_ms)
-          let work = trace.wrap(self.work_host())
-          let start = (self.host.transport.wall_ms)()
-          (self.dirsync.sync_dir_k)(
-            work,
-            station,
-            workspace,
-            session,
-            key,
-            dir,
-            fn(sex : effect::Exit[base_codec::Json]) -> Unit {
-              trace.finish(self, start, sex)
-              match sex {
-                effect::Exit::Interrupted => {
-                  let _ = run.result.succeed(base_codec::json_obj([
-                    ("error", base_codec::json_obj([("message", sessions_core::jstr("interrupted"))])),
-                  ]))
-                  fk(effect::Exit::Interrupted)
-                }
-                _ => {
-                  let got = match sex {
-                    effect::Exit::Succeeded(v) => base_codec::json_obj([("ok", v)])
-                    effect::Exit::Failed(e) => {
-                      match sessions_core::decode_asked_error(e) {
-                        Some(a) => base_codec::json_obj([("error", a.cause)])
-                        None => base_codec::json_obj([
-                          ("error", base_codec::json_obj([("message", sessions_core::jstr(sessions_core::error_message(e)))])),
-                        ])
-                      }
-                    }
-                    effect::Exit::Interrupted => base_codec::json_null()
-                  }
-                  self.remote_now_k(fn(aex : effect::Exit[Double]) -> Unit {
-                    let at = match aex {
-                      effect::Exit::Succeeded(t) => t
-                      _ => 0.0
-                    }
-                    run.ended_at = Some(at)
-                    let _ = run.result.succeed(got)
-                    fk(effect::Exit::Succeeded(()))
-                  })
-                }
-              }
-            },
-          )
-        }
-        match was {
-          Some(w) => {
-            w.result.wait_k(fn(wex : effect::Exit[base_codec::Json]) -> Unit {
-              match wex {
-                effect::Exit::Interrupted => fk(effect::Exit::Interrupted)
-                _ => start_sync()
-              }
-            })
-          }
-          None => start_sync()
-        }
-      })
-      k(effect::Exit::Succeeded(run))
-    })
-  })
-}
-
-pub fn RemoteCtx::task_workspace_k(
-  self : RemoteCtx,
-  own : base_codec::Json,
-  k : (effect::Exit[String]) -> Unit,
-) -> Unit {
-  self.rnode_k("cloudState", [], fn(cex : effect::Exit[base_codec::Json]) -> Unit {
-    bind_k(cex, k, fn(state) {
-      match state {
-        base_codec::Json::Null => {
-          k(effect::Exit::Failed(refusal("station has no workspace")))
-          return
-        }
-        _ => ()
-      }
-      match sessions_core::field_of(state, "removed_at") {
-        base_codec::Json::Null => ()
-        _ => {
-          k(effect::Exit::Failed(refusal("station was removed from workspace")))
-          return
-        }
-      }
-      let home = sessions_core::text_of(state, "workspace")
-      if home == "" {
-        k(effect::Exit::Failed(refusal("station has no workspace")))
-        return
-      }
-      let ws = match own {
-        base_codec::Json::Str(w) => w
-        _ => home
-      }
-      let joined = match sessions_core::field_of(state, "joined") {
-        base_codec::Json::Arr(j) => j
-        _ => []
-      }
-      if ws != home {
-        let mut found = false
-        for i in 0..<joined.length() {
-          if sessions_core::text_of(joined[i], "workspace") == ws {
-            found = true
-            break
-          }
-        }
-        if !found {
-          k(effect::Exit::Failed(refusal("station is no longer in this chat's workspace")))
-          return
-        }
-      }
-      k(effect::Exit::Succeeded(ws))
-    })
-  })
-}
-
-pub fn RemoteCtx::own_id_k(self : RemoteCtx, k : (effect::Exit[String]) -> Unit) -> Unit {
-  self.rnode_k("cloudState", [], fn(cex : effect::Exit[base_codec::Json]) -> Unit {
-    match cex {
-      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-      effect::Exit::Succeeded(state) => k(effect::Exit::Succeeded(sessions_core::text_of(state, "station")))
-      effect::Exit::Failed(_) => k(effect::Exit::Succeeded(""))
+      if run.key == key && fresh { return effect::Exit::Succeeded(run) }
     }
+    None => ()
+  }
+  let run = SyncRun::{
+    id: self.state.alloc_gen(),
+    key: key,
+    result: effect::Deferred::new(),
+    ended_at: None,
+  }
+  self.state.syncs.set(id, run)
+  self.spawn_work(async fn() -> effect::Exit[Unit] {
+    match was {
+      Some(before) => if before.result.wait_k().await is Interrupted { return effect::Exit::Interrupted }
+      None => ()
+    }
+    self.sync_run_k(run, station, workspace, session, dir).await
   })
+  effect::Exit::Succeeded(run)
+}
+
+/// Syncs `dir` to `station` for the task of `run`, and says in `run` how it went: `ok`, or its `error`.
+async fn RemoteCtx::sync_run_k(
+  self : RemoteCtx,
+  run : SyncRun,
+  station : String,
+  workspace : String,
+  session : String,
+  dir : String,
+) -> effect::Exit[Unit] {
+  let trace = SyncTrace::new(self.host.transport.wall_ms)
+  let host = trace.wrap(self.work_host())
+  let start = (self.host.transport.wall_ms)()
+  let ended = self.sync_dir_k(host, station, workspace, session, run.key, dir).await
+  trace.finish(self, start, ended)
+  let got = match ended {
+    effect::Exit::Succeeded(v) => base_codec::json_obj([("ok", v)])
+    effect::Exit::Failed(e) => {
+      let why = match sessions_core::decode_asked_error(e) {
+        Some(asked) => asked.cause
+        None => base_codec::json_obj([("message", sessions_core::jstr(sessions_core::error_message(e)))])
+      }
+      base_codec::json_obj([("error", why)])
+    }
+    effect::Exit::Interrupted => {
+      let why = base_codec::json_obj([("message", sessions_core::jstr("interrupted"))])
+      let _ = run.result.succeed(base_codec::json_obj([("error", why)]))
+      return effect::Exit::Interrupted
+    }
+  }
+  // (whoever waits for it is told how it went, whatever comes of asking for the time)
+  run.ended_at = Some(match self.remote_now_k().await { effect::Exit::Succeeded(at) => at; _ => 0.0 })
+  let _ = run.result.succeed(got)
+  effect::Exit::Succeeded(())
+}
+
+fn RemoteCtx::sync_dir_k(
+  self : RemoteCtx,
+  host : RemoteHost,
+  station : String,
+  workspace : String,
+  session : String,
+  key : String,
+  dir : String,
+  async k : (effect::Exit[base_codec::Json]) -> Unit,
+) -> Unit {
+  (self.dirsync.sync_dir_k)(host, station, workspace, session, key, dir, k)
+}
+
+/// The workspace a task of a chat runs in: the chat's own, or the station's where it has none.
+pub async fn RemoteCtx::task_workspace_k(self : RemoteCtx, own : base_codec::Json) -> effect::Exit[String] {
+  let state = self.rnode_k("cloudState", []).await?
+  if state is Null {
+    return refuse("station has no workspace")
+  }
+  if !(sessions_core::field_of(state, "removed_at") is Null) {
+    return refuse("station was removed from workspace")
+  }
+  let home = sessions_core::text_of(state, "workspace")
+  if home == "" {
+    return refuse("station has no workspace")
+  }
+  let workspace = match own {
+    base_codec::Json::Str(w) => w
+    _ => home
+  }
+  if workspace == home {
+    return effect::Exit::Succeeded(workspace)
+  }
+  match sessions_core::field_of(state, "joined") {
+    base_codec::Json::Arr(joined) => {
+      for each in joined {
+        if sessions_core::text_of(each, "workspace") == workspace { return effect::Exit::Succeeded(workspace) }
+      }
+    }
+    _ => ()
+  }
+  refuse("station is no longer in this chat's workspace")
+}
+
+pub async fn RemoteCtx::own_id_k(self : RemoteCtx) -> effect::Exit[String] {
+  let state = attempt(self.rnode_k("cloudState", []).await)?
+  effect::Exit::Succeeded(sessions_core::text_of(state.unwrap_or(base_codec::json_null()), "station"))
 }
 
 pub fn parse_remote_sandbox_id(named : String) -> Option[(String, String)] {
@@ -1275,150 +818,93 @@ pub fn parse_remote_sandbox_id(named : String) -> Option[(String, String)] {
   }
 }
 
-pub fn RemoteCtx::station_named_k(
+/// The id of the station or sandbox an agent named. A name nothing here has goes as it is: whoever it is asked of says so.
+pub async fn RemoteCtx::station_named_k(
   self : RemoteCtx,
   workspace : String,
   named : String,
-  k : (effect::Exit[String]) -> Unit,
-) -> Unit {
+) -> effect::Exit[String] {
   if named == "" {
-    k(effect::Exit::Succeeded(named))
-    return
+    return effect::Exit::Succeeded(named)
   }
   let lower = ascii_lower(named)
-  self.rnode_k("sandboxes", [sessions_core::jstr(workspace)], fn(sex : effect::Exit[base_codec::Json]) -> Unit {
-    bind_k(sex, k, fn(sb_val) {
-      match sb_val {
-        base_codec::Json::Arr(list) => {
-          for i in 0..<list.length() {
-            let name = sessions_core::text_of(list[i], "name")
-            if ascii_lower("sandbox:" + name) == lower || ascii_lower(name) == lower {
-              k(effect::Exit::Succeeded("sandbox:" + name))
-              return
-            }
-          }
+  match self.rnode_k("sandboxes", [sessions_core::jstr(workspace)]).await? {
+    base_codec::Json::Arr(own) => {
+      for each in own {
+        let name = sessions_core::text_of(each, "name")
+        if ascii_lower("sandbox:" + name) == lower || ascii_lower(name) == lower {
+          return effect::Exit::Succeeded("sandbox:" + name)
         }
-        _ => ()
       }
-      let peers_req = base_codec::json_obj([
-        ("method", sessions_core::jstr("peers")),
-        ("workspace", sessions_core::jstr(workspace)),
-      ])
-      self.ask_k("", peers_req, fn(pex : effect::Exit[base_codec::Json]) -> Unit {
-        match pex {
-          effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-          effect::Exit::Failed(_) => k(effect::Exit::Succeeded(named))
-          effect::Exit::Succeeded(roster) => {
-            let stations : Array[base_codec::Json] = []
-            let keys = ["stations", "rigs", "unprotected"]
-            for ki in 0..<keys.length() {
-              match sessions_core::field_of(roster, keys[ki]) {
-                base_codec::Json::Arr(l) => {
-                  for li in 0..<l.length() {
-                    stations.push(l[li])
-                  }
-                }
-                _ => ()
-              }
-            }
-            let after_remote_sb = fn() -> Unit {
-              for i in 0..<stations.length() {
-                if sessions_core::text_of(stations[i], "id") == named {
-                  k(effect::Exit::Succeeded(named))
-                  return
-                }
-              }
-              let same : Array[base_codec::Json] = []
-              for i in 0..<stations.length() {
-                if ascii_lower(sessions_core::text_of(stations[i], "name")) == lower {
-                  same.push(stations[i])
-                }
-              }
-              if same.length() > 1 {
-                k(effect::Exit::Failed(refusal(same.length().to_string() + " stations are named " + named + "; give the id station_list shows for the one meant")))
-                return
-              }
-              if same.length() == 1 {
-                k(effect::Exit::Succeeded(sessions_core::text_of(same[0], "id")))
-                return
-              }
-              match sessions_core::field_of(roster, "rigsWaiting") {
-                base_codec::Json::Arr(w) => {
-                  for i in 0..<w.length() {
-                    let r = w[i]
-                    if sessions_core::text_of(r, "id") == named || ascii_lower(sessions_core::text_of(r, "name")) == lower {
-                      let rname = if sessions_core::text_of(r, "name") != "" { sessions_core::text_of(r, "name") } else { named }
-                      let owner = if sessions_core::text_of(r, "owner_email") != "" { sessions_core::text_of(r, "owner_email") } else { sessions_core::text_of(r, "owner") }
-                      k(effect::Exit::Failed(refusal("the station " + rname + " is not taken into this workspace yet: its owner " + owner + " has to check its security code in still.fail first")))
-                      return
-                    }
-                  }
-                }
-                _ => ()
-              }
-              self.rnode_k("remoteSandboxes", [sessions_core::jstr(workspace)], fn(rsex : effect::Exit[base_codec::Json]) -> Unit {
-                match rsex {
-                  effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                  effect::Exit::Succeeded(base_codec::Json::Arr(list)) => {
-                    let matches : Array[base_codec::Json] = []
-                    for i in 0..<list.length() {
-                      let d = list[i]
-                      let did = ascii_lower(sessions_core::text_of(d, "id"))
-                      let dname = ascii_lower(sessions_core::text_of(d, "name"))
-                      if did == lower || ("sandbox:" + dname) == lower || dname == lower {
-                        matches.push(d)
-                      }
-                    }
-                    if matches.length() > 1 {
-                      let sb = StringBuilder::new()
-                      for i in 0..<matches.length() {
-                        if i > 0 {
-                          sb.write_string(", ")
-                        }
-                        sb.write_string(sessions_core::text_of(matches[i], "id"))
-                      }
-                      k(effect::Exit::Failed(refusal(matches.length().to_string() + " stations offer sandbox " + named + "; give the full id station_list shows (" + sb.to_string() + ")")))
-                      return
-                    }
-                    if matches.length() == 1 {
-                      k(effect::Exit::Succeeded(sessions_core::text_of(matches[0], "id")))
-                      return
-                    }
-                    k(effect::Exit::Succeeded(named))
-                  }
-                  _ => k(effect::Exit::Succeeded(named))
-                }
-              })
-            }
-            match parse_remote_sandbox_id(named) {
-              Some((host_id, sb_name)) => {
-                self.own_id_k(fn(oex : effect::Exit[String]) -> Unit {
-                  match oex {
-                    effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                    effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-                    effect::Exit::Succeeded(own) => {
-                      if host_id == own {
-                        k(effect::Exit::Succeeded("sandbox:" + sb_name))
-                        return
-                      }
-                      for i in 0..<stations.length() {
-                        if sessions_core::text_of(stations[i], "id") == host_id {
-                          k(effect::Exit::Succeeded("sandbox:" + host_id + ":" + sb_name))
-                          return
-                        }
-                      }
-                      after_remote_sb()
-                    }
-                  }
-                })
-              }
-              None => after_remote_sb()
-            }
-          }
-        }
-      })
-    })
-  })
+    }
+    _ => ()
+  }
+  let request = base_codec::json_obj([
+    ("method", sessions_core::jstr("peers")),
+    ("workspace", sessions_core::jstr(workspace)),
+  ])
+  let roster = match attempt(self.ask_k("", request).await)? {
+    Some(v) => v
+    None => return effect::Exit::Succeeded(named)
+  }
+  let stations : Array[base_codec::Json] = []
+  for kind in ["stations", "rigs", "unprotected"] {
+    match sessions_core::field_of(roster, kind) {
+      base_codec::Json::Arr(rows) => { for row in rows { stations.push(row) } }
+      _ => ()
+    }
+  }
+  match parse_remote_sandbox_id(named) {
+    Some((host_id, name)) => {
+      if host_id == self.own_id_k().await? { return effect::Exit::Succeeded("sandbox:" + name) }
+      for each in stations {
+        if sessions_core::text_of(each, "id") == host_id { return effect::Exit::Succeeded("sandbox:" + host_id + ":" + name) }
+      }
+    }
+    None => ()
+  }
+  let same : Array[String] = []
+  for each in stations {
+    let id = sessions_core::text_of(each, "id")
+    if id == named { return effect::Exit::Succeeded(named) }
+    if ascii_lower(sessions_core::text_of(each, "name")) == lower { same.push(id) }
+  }
+  if same.length() > 1 {
+    return refuse(same.length().to_string() + " stations are named " + named + "; give the id station_list shows for the one meant")
+  }
+  if same.length() == 1 {
+    return effect::Exit::Succeeded(same[0])
+  }
+  match rig_waiting(roster, named) { Some(why) => return refuse(why); None => () }
+  let offered = match attempt(self.rnode_k("remoteSandboxes", [sessions_core::jstr(workspace)]).await)? {
+    Some(base_codec::Json::Arr(rows)) => rows
+    _ => return effect::Exit::Succeeded(named)
+  }
+  let matches : Array[String] = []
+  for each in offered {
+    let id = sessions_core::text_of(each, "id")
+    let name = ascii_lower(sessions_core::text_of(each, "name"))
+    if ascii_lower(id) == lower || "sandbox:" + name == lower || name == lower { matches.push(id) }
+  }
+  if matches.length() > 1 {
+    return refuse(matches.length().to_string() + " stations offer sandbox " + named + "; give the full id station_list shows (" + matches.join(", ") + ")")
+  }
+  effect::Exit::Succeeded(if matches.length() == 1 { matches[0] } else { named })
+}
+
+/// Why the station `named` cannot be asked yet, where it is one the workspace has not taken in.
+fn rig_waiting(roster : base_codec::Json, named : String) -> Option[String] {
+  let waiting = match sessions_core::field_of(roster, "rigsWaiting") { base_codec::Json::Arr(rows) => rows; _ => return None }
+  let lower = ascii_lower(named)
+  for rig in waiting {
+    let name = sessions_core::text_of(rig, "name")
+    if sessions_core::text_of(rig, "id") == named || ascii_lower(name) == lower {
+      let email = sessions_core::text_of(rig, "owner_email")
+      let owner = if email != "" { email } else { sessions_core::text_of(rig, "owner") }
+      return Some("the station " + (if name != "" { name } else { named }) + " is not taken into this workspace yet: its owner " + owner + " has to check its security code in still.fail first")
+    }
+  }
+  None
 }
 
 fn back_paths_valid(sep : String, back : base_codec::Json) -> Bool {
@@ -1454,520 +940,325 @@ fn back_paths_valid(sep : String, back : base_codec::Json) -> Bool {
 }
 
 /// `station_list` / `station_task` / `station_file` tool dispatcher (`remote_source.mbt:568-747`).
-pub fn RemoteCtx::tool_k(
+pub async fn RemoteCtx::tool_k(
   self : RemoteCtx,
   tool : String,
   session : String,
   args : base_codec::Json,
-  k : (effect::Exit[base_codec::Json]) -> Unit,
-) -> Unit {
-  self.rstore_k("getSession", [sessions_core::jstr(session)], fn(rex : effect::Exit[base_codec::Json]) -> Unit {
-    bind_k(rex, k, fn(row) {
-      match row {
-        base_codec::Json::Null => {
-          k(effect::Exit::Failed(refusal("unknown session")))
-          return
-        }
-        _ => ()
-      }
-      self.task_workspace_k(sessions_core::field_of(row, "ws"), fn(wex : effect::Exit[String]) -> Unit {
-        bind_k(wex, k, fn(workspace) {
-          self.station_named_k(workspace, sessions_core::text_of(args, "station"), fn(sex : effect::Exit[String]) -> Unit {
-            bind_k(sex, k, fn(station) {
-              if tool == "station_list" {
-                self.rnode_k("listStations", [sessions_core::jstr(workspace), sessions_core::jstr(session), sessions_core::jstr(station)], k)
-                return
-              }
-              let key = sessions_core::text_of(args, "key")
-              let action = if tool == "station_task" { sessions_core::text_of(args, "action") } else { "" }
-              let session_action = action == "list" || action == "mirrors" || action == "clean"
-              if station == "" || (key == "" && !session_action) {
-                k(effect::Exit::Failed(refusal("station and key are required (list, mirrors and clean need only station)")))
-                return
-              }
-              let after_record_use = fn() -> Unit {
-                let mut req_obj = base_codec::json_obj([
-                  ("workspace", sessions_core::jstr(workspace)),
-                  ("session", sessions_core::jstr(session)),
-                  ("key", sessions_core::jstr(key)),
-                ])
-                if tool != "station_task" {
-                  let root = sessions_core::field_of(row, "workspace")
-                  // (its bytes go by iroh, which wakes nobody: try a marked `describe` first as best effort so a
-                  // sleeping station wakes before the transfer; whatever it answers except Interrupted, still try
-                  // `stationFile`, and if the transfer itself fails, add the wake's failure beside it)
-                  let req_obj = req_obj
-                  let wake = base_codec::json_obj([("method", sessions_core::jstr("describe")), ("workspace", sessions_core::jstr(workspace))])
-                  self.work_k(station, wake, fn(woke : effect::Exit[base_codec::Json]) -> Unit {
-                    let wake_err = match woke {
-                      effect::Exit::Interrupted => { k(effect::Exit::Interrupted); return }
-                      effect::Exit::Failed(e) => Some(sessions_core::error_message(e))
-                      effect::Exit::Succeeded(_) => None
-                    }
-                    self.rnode_k(
-                      "stationFile",
-                      [sessions_core::jstr(station), req_obj, args, root],
-                      fn(fex : effect::Exit[base_codec::Json]) -> Unit {
-                        match fex {
-                          effect::Exit::Failed(e) => {
-                            let root_text = match root {
-                              base_codec::Json::Str(r) => r
-                              _ => ""
-                            }
-                            let msg = sessions_core::error_message(e)
-                            let said = file_advice(
-                              msg,
-                              sessions_core::text_of(args, "station"),
-                              key,
-                              sessions_core::text_of(args, "direction"),
-                              root_text,
-                            )
-                            let base = match said {
-                              Some(m) => m
-                              None => msg
-                            }
-                            match wake_err {
-                              Some(we) if we != "" => k(effect::Exit::Failed(with_message(e, base + " (wake: " + we + ")")))
-                              _ => match said {
-                                Some(m) => k(effect::Exit::Failed(with_message(e, m)))
-                                None => k(fex)
-                              }
-                            }
-                          }
-                          _ => k(fex)
-                        }
-                      },
-                    )
-                  })
-                  return
-                }
-                let valid_action = action == "prepare" ||
-                action == "start" ||
-                action == "get" ||
-                action == "log" ||
-                action == "stop" ||
-                action == "release" ||
-                action == "list" ||
-                action == "mirrors" ||
-                action == "clean"
-                if !valid_action {
-                  k(effect::Exit::Failed(refusal("unknown task action")))
-                  return
-                }
-                req_obj = with_field(req_obj, "method", sessions_core::jstr(if action == "release" { "task.collected" } else { "task." + action }))
-                if action == "mirrors" || action == "clean" {
-                  if action == "clean" {
-                    req_obj = with_field(req_obj, "mirror", sessions_core::field_of(args, "mirror"))
-                  }
-                  self.work_k(station, req_obj, k)
-                  return
-                }
-                req_obj = with_field(req_obj, "lines", sessions_core::field_of(args, "lines"))
-                let mut spec_obj = base_codec::json_obj([
-                  ("name", sessions_core::field_of(args, "name")),
-                  ("command", sessions_core::field_of(args, "command")),
-                  ("requestedBy", sessions_core::field_of(row, "createdBy")),
-                ])
-                match sessions_core::field_of(args, "screen") {
-                  base_codec::Json::Bool(true) => spec_obj = with_field(spec_obj, "screen", sessions_core::jbool(true))
-                  _ => ()
-                }
-                match sessions_core::field_of(args, "small") {
-                  base_codec::Json::Bool(true) => spec_obj = with_field(spec_obj, "small", sessions_core::jbool(true))
-                  _ => ()
-                }
-                spec_obj = with_task_asks(spec_obj, args)
-                let prepared_name = self.rhash(base_codec::json_arr([
-                  sessions_core::jstr(workspace),
-                  sessions_core::jstr(session),
-                  sessions_core::jstr(station),
-                  sessions_core::jstr(key),
-                ])) + ".json"
-                let prepared = self.rjoin([self.prepared_dir(session), prepared_name])
-                if action == "prepare" {
-                  self.tool_prepare_k(workspace, session, station, key, args, req_obj, spec_obj, prepared, k)
-                  return
-                }
-                req_obj = with_field(req_obj, "spec", spec_obj)
-                if action == "start" {
-                  self.tool_start_k(workspace, session, station, key, req_obj, prepared, prepared_name, k)
-                  return
-                }
-                self.work_k(station, req_obj, k)
-              }
-              if !session_action {
-                self.record_use_k(workspace, session, station, fn(uex : effect::Exit[base_codec::Json]) -> Unit {
-                  bind_k(uex, k, fn(_) { after_record_use() })
-                })
-              } else {
-                after_record_use()
-              }
-            })
-          })
-        })
-      })
-    })
-  })
+) -> effect::Exit[base_codec::Json] {
+  let row = self.rstore_k("getSession", [sessions_core::jstr(session)]).await?
+  if row is Null {
+    return refuse("unknown session")
+  }
+  let workspace = self.task_workspace_k(sessions_core::field_of(row, "ws")).await?
+  let station = self.station_named_k(workspace, sessions_core::text_of(args, "station")).await?
+  if tool == "station_list" {
+    return self.rnode_k("listStations", [sessions_core::jstr(workspace), sessions_core::jstr(session), sessions_core::jstr(station)]).await
+  }
+  let key = sessions_core::text_of(args, "key")
+  let action = if tool == "station_task" { sessions_core::text_of(args, "action") } else { "" }
+  let of_session = action == "list" || action == "mirrors" || action == "clean"
+  if station == "" || (key == "" && !of_session) {
+    return refuse("station and key are required (list, mirrors and clean need only station)")
+  }
+  if !of_session {
+    let _ = self.record_use_k(workspace, session, station).await?
+  }
+  let named = base_codec::json_obj([
+    ("workspace", sessions_core::jstr(workspace)),
+    ("session", sessions_core::jstr(session)),
+    ("key", sessions_core::jstr(key)),
+  ])
+  if tool != "station_task" {
+    return self.tool_file_k(workspace, station, named, args, sessions_core::field_of(row, "workspace")).await
+  }
+  let method = match action {
+    "release" => "task.collected"
+    "prepare" | "start" | "get" | "log" | "stop" | "list" | "mirrors" | "clean" => "task." + action
+    _ => return refuse("unknown task action")
+  }
+  let asked = with_field(named, "method", sessions_core::jstr(method))
+  match action {
+    "mirrors" => return self.work_k(station, asked).await
+    "clean" => return self.work_k(station, with_field(asked, "mirror", sessions_core::field_of(args, "mirror"))).await
+    _ => ()
+  }
+  let request = with_field(asked, "lines", sessions_core::field_of(args, "lines"))
+  let mut spec = base_codec::json_obj([
+    ("name", sessions_core::field_of(args, "name")),
+    ("command", sessions_core::field_of(args, "command")),
+    ("requestedBy", sessions_core::field_of(row, "createdBy")),
+  ])
+  for flag in ["screen", "small"] {
+    if sessions_core::field_of(args, flag) is Bool(true) { spec = with_field(spec, flag, sessions_core::jbool(true)) }
+  }
+  spec = with_task_asks(spec, args)
+  let prepared_name = self.rhash(base_codec::json_arr([
+    sessions_core::jstr(workspace),
+    sessions_core::jstr(session),
+    sessions_core::jstr(station),
+    sessions_core::jstr(key),
+  ])) + ".json"
+  let prepared = self.rjoin([self.prepared_dir(session), prepared_name])
+  if action == "prepare" {
+    return self.tool_prepare_k(workspace, session, station, key, args, request, spec, prepared).await
+  }
+  let full = with_field(request, "spec", spec)
+  if action == "start" {
+    return self.tool_start_k(workspace, session, station, key, full, prepared, prepared_name).await
+  }
+  self.work_k(station, full).await
 }
 
-fn RemoteCtx::tool_prepare_k(
+async fn RemoteCtx::tool_file_k(
+  self : RemoteCtx,
+  workspace : String,
+  station : String,
+  named : base_codec::Json,
+  args : base_codec::Json,
+  root : base_codec::Json,
+) -> effect::Exit[base_codec::Json] {
+  // (its bytes go by iroh, which wakes nobody: try a marked `describe` first as best effort so a
+  // sleeping station wakes before the transfer; whatever it answers except Interrupted, still try
+  // `stationFile`, and if the transfer itself fails, add the wake's failure beside it)
+  let wake = base_codec::json_obj([("method", sessions_core::jstr("describe")), ("workspace", sessions_core::jstr(workspace))])
+  let unwoken = match self.work_k(station, wake).await {
+    effect::Exit::Succeeded(_) => ""
+    effect::Exit::Failed(e) => sessions_core::error_message(e)
+    effect::Exit::Interrupted => return effect::Exit::Interrupted
+  }
+  let e = match self.rnode_k("stationFile", [sessions_core::jstr(station), named, args, root]).await {
+    effect::Exit::Failed(e) => e
+    went => return went
+  }
+  let message = sessions_core::error_message(e)
+  let advice = file_advice(
+    message,
+    sessions_core::text_of(args, "station"),
+    sessions_core::text_of(named, "key"),
+    sessions_core::text_of(args, "direction"),
+    match root { base_codec::Json::Str(r) => r; _ => "" },
+  )
+  if unwoken != "" {
+    return effect::Exit::Failed(with_message(e, advice.unwrap_or(message) + " (wake: " + unwoken + ")"))
+  }
+  effect::Exit::Failed(match advice { Some(said) => with_message(e, said); None => e })
+}
+
+/// What names a task on another station, as its records here begin.
+fn task_named(workspace : String, session : String, station : String, key : String) -> Array[(String, base_codec::Json)] {
+  [
+    ("workspace", sessions_core::jstr(workspace)),
+    ("session", sessions_core::jstr(session)),
+    ("station", sessions_core::jstr(station)),
+    ("key", sessions_core::jstr(key)),
+  ]
+}
+
+async fn RemoteCtx::tool_prepare_k(
   self : RemoteCtx,
   workspace : String,
   session : String,
   station : String,
   key : String,
   args : base_codec::Json,
-  req_obj0 : base_codec::Json,
-  spec_obj0 : base_codec::Json,
+  request : base_codec::Json,
+  asks : base_codec::Json,
   prepared : String,
-  k : (effect::Exit[base_codec::Json]) -> Unit,
-) -> Unit {
-  self.mkdirs_k(self.prepared_dir(session), fn(mex) {
-    bind_k(mex, k, fn(_) {
-      self.random_hex_k(16, fn(hex_ex) {
-        bind_k(hex_ex, k, fn(attempt) {
-          let mut spec_obj = spec_obj0
-          let mut pool_hint : Option[(String, String)] = None
-          let fence = base_codec::json_obj([
-            ("workspace", sessions_core::jstr(workspace)),
-            ("session", sessions_core::jstr(session)),
-            ("station", sessions_core::jstr(station)),
-            ("key", sessions_core::jstr(key)),
-            ("preparing", sessions_core::jstr(attempt)),
-          ])
-          self.write_json_k(prepared, fence, fn(wex) {
-            bind_k(wex, k, fn(_) {
-              let dir = sessions_core::field_of(args, "dir")
-              let back = sessions_core::field_of(args, "back")
-              let small = match sessions_core::field_of(args, "small") { base_codec::Json::Bool(true) => true; _ => false }
-              let screen = match sessions_core::field_of(args, "screen") { base_codec::Json::Bool(true) => true; _ => false }
-              if small && screen { k(effect::Exit::Failed(refusal("a small task cannot use the screen"))); return }
-              let has_dir = match dir {
-                base_codec::Json::Null => false
-                base_codec::Json::Str(d) => {
-                  if !nodepath::is_absolute(self.sep, d) {
-                    k(effect::Exit::Failed(refusal("dir must be an absolute path on this machine"))); return
-                  }
-                  true
-                }
-                _ => { k(effect::Exit::Failed(refusal("dir must be an absolute path on this machine"))); return }
-              }
-              let after_describe = fn(described : base_codec::Json) -> Unit {
-                if small && !json_equal(sessions_core::field_of(described, "smallTasks"), sessions_core::jnum(1.0)) {
-                  k(effect::Exit::Failed(refusal(station + " cannot run small tasks; update that station first"))); return
-                }
-                let after_dir = fn() -> Unit {
-                  if !back_paths_valid(self.sep, back) {
-                    k(effect::Exit::Failed(refusal("back must be paths relative to the task's directory (at most 100)"))); return
-                  }
-                  match back { base_codec::Json::Arr(_) => spec_obj = with_field(spec_obj, "back", back); _ => () }
-                  let mut req_obj = with_field(req_obj0, "spec", spec_obj)
-                  match pool_hint {
-                    Some((pid, slug)) => {
-                      req_obj = with_field(with_field(req_obj, "pool", sessions_core::jstr(pid)), "poolSlug", sessions_core::jstr(slug))
-                    }
-                    None => ()
-                  }
-                  self.work_k(station, req_obj, fn(aex) {
-                    bind_k(aex, k, fn(answer) {
-                      self.read_json_k(prepared, fn(rex) {
-                        bind_k(rex, k, fn(cur) {
-                          if sessions_core::text_of(cur, "preparing") != attempt {
-                            k(effect::Exit::Failed(refusal("a newer prepare superseded this one; prepare again before starting"))); return
-                          }
-                          let small_v = match sessions_core::jget(spec_obj, "small") { Some(v) => v; None => sessions_core::jbool(false) }
-                          let screen_v = match sessions_core::jget(spec_obj, "screen") { Some(v) => v; None => sessions_core::jbool(false) }
-                          let rec_fields : Array[(String, base_codec::Json)] = [
-                            ("workspace", sessions_core::jstr(workspace)),
-                            ("session", sessions_core::jstr(session)),
-                            ("station", sessions_core::jstr(station)),
-                            ("key", sessions_core::jstr(key)),
-                            ("dir", sessions_core::field_of(spec_obj, "dir")),
-                            ("back", sessions_core::field_of(spec_obj, "back")),
-                            ("small", small_v),
-                            ("screen", screen_v),
-                          ]
-                          match sessions_core::field_of(answer, "dir") {
-                            base_codec::Json::Str(m) => if m != "" { rec_fields.push(("mirror", sessions_core::jstr(m))) }
-                            _ => ()
-                          }
-                          self.write_json_k(prepared, base_codec::json_obj(rec_fields), fn(fwex) {
-                            bind_k(fwex, k, fn(_) { k(effect::Exit::Succeeded(answer)) })
-                          })
-                        })
-                      })
-                    })
-                  })
-                }
-                match dir {
-                  base_codec::Json::Str(d) => {
-                    self.rnode_k("directory", [sessions_core::jstr(d)], fn(dex) {
-                      bind_k(dex, k, fn(_) {
-                        match sessions_core::field_of(described, "sync") {
-                          base_codec::Json::Null => {
-                            k(effect::Exit::Failed(refusal(station + " is from before directory sync and would run the task without the files; update that station first, or upload inputs with station_file"))); return
-                          }
-                          _ => ()
-                        }
-                        self.rnode_k("resolve", [sessions_core::jstr(d)], fn(resex) {
-                          bind_k(resex, k, fn(resolved) {
-                            spec_obj = with_field(spec_obj, "dir", resolved)
-                            self.compute_pool_hint_k(d, fn(pex) {
-                              match pex {
-                                effect::Exit::Interrupted => { k(effect::Exit::Interrupted); return }
-                                effect::Exit::Succeeded(h) => pool_hint = h
-                                effect::Exit::Failed(_) => ()
-                              }
-                              after_dir()
-                            })
-                          })
-                        })
-                      })
-                    })
-                  }
-                  _ => after_dir()
-                }
-              }
-              if has_dir || small {
-                let dreq = base_codec::json_obj([("method", sessions_core::jstr("describe")), ("workspace", sessions_core::jstr(workspace))])
-                self.work_k(station, dreq, fn(dex) { bind_k(dex, k, after_describe) })
-              } else { after_describe(base_codec::json_null()) }
-            })
-          })
-        })
-      })
-    })
-  })
+) -> effect::Exit[base_codec::Json] {
+  self.mkdirs_k(self.prepared_dir(session)).await?
+  // This prepare's own mark, until it is through: `start` refuses the key while it is there, and a newer prepare puts its own.
+  let mark = self.random_hex_k(16).await?
+  let begun = task_named(workspace, session, station, key)
+  begun.push(("preparing", sessions_core::jstr(mark)))
+  self.write_json_k(prepared, base_codec::json_obj(begun)).await?
+  let small = sessions_core::field_of(args, "small") is Bool(true)
+  if small && sessions_core::field_of(args, "screen") is Bool(true) {
+    return refuse("a small task cannot use the screen")
+  }
+  let dir = match sessions_core::field_of(args, "dir") {
+    base_codec::Json::Null => None
+    base_codec::Json::Str(d) if nodepath::is_absolute(self.sep, d) => Some(d)
+    _ => return refuse("dir must be an absolute path on this machine")
+  }
+  let described = if dir is Some(_) || small {
+    let describe = base_codec::json_obj([("method", sessions_core::jstr("describe")), ("workspace", sessions_core::jstr(workspace))])
+    self.work_k(station, describe).await?
+  } else {
+    base_codec::json_null()
+  }
+  if small && !json_equal(sessions_core::field_of(described, "smallTasks"), sessions_core::jnum(1.0)) {
+    return refuse(station + " cannot run small tasks; update that station first")
+  }
+  let mut spec = asks
+  let mut pool : Option[(String, String)] = None
+  match dir {
+    Some(d) => {
+      let _ = self.rnode_k("directory", [sessions_core::jstr(d)]).await?
+      if sessions_core::field_of(described, "sync") is Null {
+        return refuse(station + " is from before directory sync and would run the task without the files; update that station first, or upload inputs with station_file")
+      }
+      spec = with_field(spec, "dir", self.rnode_k("resolve", [sessions_core::jstr(d)]).await?)
+      pool = attempt(self.compute_pool_hint_k(d).await)?.unwrap_or(None)
+    }
+    None => ()
+  }
+  let back = sessions_core::field_of(args, "back")
+  if !back_paths_valid(self.sep, back) {
+    return refuse("back must be paths relative to the task's directory (at most 100)")
+  }
+  if back is Arr(_) {
+    spec = with_field(spec, "back", back)
+  }
+  let mut full = with_field(request, "spec", spec)
+  match pool {
+    Some((id, slug)) => full = with_field(with_field(full, "pool", sessions_core::jstr(id)), "poolSlug", sessions_core::jstr(slug))
+    None => ()
+  }
+  let answer = self.work_k(station, full).await?
+  if sessions_core::text_of(self.read_json_k(prepared).await?, "preparing") != mark {
+    return refuse("a newer prepare superseded this one; prepare again before starting")
+  }
+  let record = task_named(workspace, session, station, key)
+  record.push(("dir", sessions_core::field_of(spec, "dir")))
+  record.push(("back", sessions_core::field_of(spec, "back")))
+  for flag in ["small", "screen"] {
+    record.push((flag, sessions_core::jget(spec, flag).unwrap_or(sessions_core::jbool(false))))
+  }
+  match sessions_core::field_of(answer, "dir") {
+    base_codec::Json::Str(mirror) if mirror != "" => record.push(("mirror", sessions_core::jstr(mirror)))
+    _ => ()
+  }
+  self.write_json_k(prepared, base_codec::json_obj(record)).await?
+  effect::Exit::Succeeded(answer)
 }
 
-fn RemoteCtx::tool_start_k(
+/// What `tool_prepare_k` kept of a task, or null where nothing is kept.
+async fn RemoteCtx::prepared_here_k(self : RemoteCtx, prepared : String, name : String) -> effect::Exit[base_codec::Json] {
+  // (a station from before kept it without its session's directory; it may be moved between the two looks)
+  for path in [prepared, self.rjoin([self.state.root, "prepared", name]), prepared] {
+    match attempt(self.read_json_k(path).await)? { Some(v) => return effect::Exit::Succeeded(v); None => () }
+  }
+  effect::Exit::Succeeded(base_codec::json_null())
+}
+
+async fn RemoteCtx::tool_start_k(
   self : RemoteCtx,
   workspace : String,
   session : String,
   station : String,
   key : String,
-  req_obj : base_codec::Json,
+  request : base_codec::Json,
   prepared : String,
   prepared_name : String,
-  k : (effect::Exit[base_codec::Json]) -> Unit,
-) -> Unit {
-  let read_local_k = fn(lk : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
-    self.read_json_k(prepared, fn(ex1 : effect::Exit[base_codec::Json]) -> Unit {
-      match ex1 {
-        effect::Exit::Interrupted => lk(effect::Exit::Interrupted)
-        effect::Exit::Succeeded(v) => lk(effect::Exit::Succeeded(v))
-        effect::Exit::Failed(_) => {
-          let legacy = self.rjoin([self.state.root, "prepared", prepared_name])
-          self.read_json_k(legacy, fn(ex2 : effect::Exit[base_codec::Json]) -> Unit {
-            match ex2 {
-              effect::Exit::Interrupted => lk(effect::Exit::Interrupted)
-              effect::Exit::Succeeded(v) => lk(effect::Exit::Succeeded(v))
-              effect::Exit::Failed(_) => {
-                self.read_json_k(prepared, fn(ex3 : effect::Exit[base_codec::Json]) -> Unit {
-                  match ex3 {
-                    effect::Exit::Interrupted => lk(effect::Exit::Interrupted)
-                    effect::Exit::Succeeded(v) => lk(effect::Exit::Succeeded(v))
-                    effect::Exit::Failed(_) => lk(effect::Exit::Succeeded(base_codec::json_null()))
-                  }
-                })
-              }
-            }
-          })
-        }
-      }
-    })
+) -> effect::Exit[base_codec::Json] {
+  let unready = "the last prepare failed or is still in progress; prepare again before starting this key"
+  let local = self.prepared_here_k(prepared, prepared_name).await?
+  if sessions_core::field_of(local, "preparing") is Str(_) {
+    return refuse(unready)
   }
-  read_local_k(fn(lex : effect::Exit[base_codec::Json]) -> Unit {
-    bind_k(lex, k, fn(local) {
-      match sessions_core::field_of(local, "preparing") {
-        base_codec::Json::Str(_) => {
-          k(effect::Exit::Failed(refusal("the last prepare failed or is still in progress; prepare again before starting this key")))
-          return
-        }
-        _ => ()
-      }
-      let after_sync = fn(synced : base_codec::Json) -> Unit {
-        self.read_json_k(prepared, fn(lat_ex : effect::Exit[base_codec::Json]) -> Unit {
-          match lat_ex {
-            effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-            _ => {
-              let latest = match lat_ex {
-                effect::Exit::Succeeded(v) => v
-                _ => base_codec::json_null()
-              }
-              match sessions_core::field_of(latest, "preparing") {
-                base_codec::Json::Str(_) => {
-                  k(effect::Exit::Failed(refusal("the last prepare failed or is still in progress; prepare again before starting this key")))
-                  return
-                }
-                _ => ()
-              }
-              let path = self.outgoing_path(workspace, session, station, key)
-              // `again`: the key had a start refused or given up on, and the other station may answer this one with that task,
-              // long over: asked for at once, as it tells of an end only as it comes.
-              let after_persist = fn(again : Bool) -> Unit {
-                let base = self.rbasename(path)
-                let push_ref = if base.length() >= 5 { base.slice(0, base.length() - 5) } else { base }
-                let start_req = with_field(req_obj, "push", sessions_core::jstr(push_ref))
-                self.work_k(station, start_req, fn(aex : effect::Exit[base_codec::Json]) -> Unit {
-                  match aex {
-                    effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                    effect::Exit::Succeeded(answer) => {
-                      match sessions_core::field_of(answer, "push") {
-                        base_codec::Json::Bool(true) => if again { self.check(path) }
-                        _ => {
-                          self.spawn_work(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-                            self.unfollowed_k(path, fn(uex : effect::Exit[Unit]) -> Unit {
-                              match uex {
-                                effect::Exit::Interrupted => fk(effect::Exit::Interrupted)
-                                _ => fk(effect::Exit::Succeeded(()))
-                              }
-                            })
-                          })
-                        }
-                      }
-                      let final_ans = match synced {
-                        base_codec::Json::Null => answer
-                        _ => with_field(answer, "sync", synced)
-                      }
-                      k(effect::Exit::Succeeded(final_ans))
-                    }
-                    effect::Exit::Failed(e) => {
-                      if !refused(e) {
-                        self.read_json_k(path, fn(rex : effect::Exit[base_codec::Json]) -> Unit {
-                          let entry = match rex {
-                            effect::Exit::Succeeded(v) => v
-                            _ => base_codec::json_null()
-                          }
-                          self.remote_now_k(fn(nex : effect::Exit[Double]) -> Unit {
-                            let now = match nex {
-                              effect::Exit::Succeeded(t) => t
-                              _ => self.gen.counters.now
-                            }
-                            let since = (as_i64(sessions_core::field_of(entry, "since"))).unwrap_or(now)
-                            self.later(path, since + GIVE_UP_MS)
-                            k(effect::Exit::Failed(e))
-                          })
-                        })
-                      } else {
-                        self.update_json_k(
-                          path,
-                          fn(entry : base_codec::Json) -> Option[base_codec::Json] {
-                            Some(with_field(with_field(entry, "delivered", sessions_core::jbool(true)), "refused", sessions_core::jbool(true)))
-                          },
-                          None,
-                          fn(_uex : effect::Exit[Bool]) -> Unit {
-                            k(effect::Exit::Failed(e))
-                          },
-                        )
-                      }
-                    }
-                  }
-                })
-              }
-              self.read_json_k(path, fn(was_ex : effect::Exit[base_codec::Json]) -> Unit {
-                match was_ex {
-                  effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                  _ => {
-                    let was = match was_ex {
-                      effect::Exit::Succeeded(v) => v
-                      _ => base_codec::json_null()
-                    }
-                    // (`lost`: given up on before its end was known, by `settle_k`)
-                    let again = sessions_core::field_of(was, "refused") is base_codec::Json::Bool(true) ||
-                    sessions_core::field_of(was, "lost") is base_codec::Json::Bool(true)
-                    if !again && !(was is base_codec::Json::Null) {
-                      after_persist(false)
-                      return
-                    }
-                    self.remote_now_k(fn(nex : effect::Exit[Double]) -> Unit {
-                      bind_k(nex, k, fn(now) {
-                        let fields : Array[(String, base_codec::Json)] = [
-                          ("workspace", sessions_core::jstr(workspace)),
-                          ("session", sessions_core::jstr(session)),
-                          ("station", sessions_core::jstr(station)),
-                          ("key", sessions_core::jstr(key)),
-                          ("delivered", sessions_core::jbool(false)),
-                          ("since", sessions_core::jnum(now)),
-                        ]
-                        match local {
-                          base_codec::Json::Null => ()
-                          _ => {
-                            fields.push(("dir", sessions_core::field_of(local, "dir")))
-                            fields.push(("back", sessions_core::field_of(local, "back")))
-                            fields.push(("small", sessions_core::field_of(local, "small")))
-                            fields.push(("screen", sessions_core::field_of(local, "screen")))
-                            fields.push(("prefix", sessions_core::jstr(sessions_core::text_of(synced, "prefix"))))
-                          }
-                        }
-                        self.write_json_k(path, base_codec::json_obj(fields), fn(wex : effect::Exit[Unit]) -> Unit {
-                          bind_k(wex, k, fn(_) { after_persist(again) })
-                        })
-                      })
-                    })
-                  }
-                }
-              })
-            }
-          }
-        })
-      }
-      match sessions_core::field_of(local, "dir") {
-        base_codec::Json::Str(dir) => {
-          let sync_target = match sessions_core::field_of(local, "mirror") {
-            base_codec::Json::Str(m) => if m != "" { m } else { dir }
-            _ => dir
-          }
-          let id = self.rhash(base_codec::json_arr([
-            sessions_core::jstr(workspace),
-            sessions_core::jstr(session),
-            sessions_core::jstr(station),
-            sessions_core::jstr(sync_target),
-          ]))
-          self.sync_of_k(id, key, station, workspace, session, dir, fn(sex : effect::Exit[SyncRun]) -> Unit {
-            bind_k(sex, k, fn(sync) {
-              self.bounded_k(sync.result, SYNC_ANSWER_MS, fn(bex : effect::Exit[Option[base_codec::Json]]) -> Unit {
-                match bex {
-                  effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-                  effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                  effect::Exit::Succeeded(None) => {
-                    k(effect::Exit::Succeeded(base_codec::json_obj([
-                      ("key", sessions_core::jstr(key)),
-                      ("syncing", sessions_core::jbool(true)),
-                      ("dir", sessions_core::jstr(dir)),
-                      ("note", sessions_core::jstr(dir + " is still being synced to " + station + "; nothing was started yet. Call start again with the same key: it waits on this sync rather than beginning another")),
-                    ])))
-                  }
-                  effect::Exit::Succeeded(Some(got)) => {
-                    match self.state.syncs.get(id) {
-                      Some(cur) => {
-                        if cur.id == sync.id {
-                          let _ = self.state.syncs.remove(id)
-                        }
-                      }
-                      None => ()
-                    }
-                    match sessions_core::jget(got, "error") {
-                      Some(err) => {
-                        let message = sessions_core::text_of(err, "message")
-                        if sessions_core::text_of(err, "kind") == "Refused" && message.contains("unsupported peer method") {
-                          k(effect::Exit::Failed(refusal(station + " cannot sync directories (it is from before); nothing was started. Update that station first")))
-                        } else {
-                          k(effect::Exit::Failed(refusal(dir + " was not synced to " + station + ", so nothing was started: " + message)))
-                        }
-                      }
-                      None => after_sync(sessions_core::field_of(got, "ok"))
-                    }
-                  }
-                }
-              })
-            })
-          })
-        }
-        _ => after_sync(base_codec::json_null())
-      }
-    })
-  })
+  let synced = match sessions_core::field_of(local, "dir") {
+    base_codec::Json::Str(dir) => match self.synced_k(workspace, session, station, key, dir, sessions_core::text_of(local, "mirror")).await? {
+      Some(v) => v
+      None => return effect::Exit::Succeeded(base_codec::json_obj([
+        ("key", sessions_core::jstr(key)),
+        ("syncing", sessions_core::jbool(true)),
+        ("dir", sessions_core::jstr(dir)),
+        ("note", sessions_core::jstr(dir + " is still being synced to " + station + "; nothing was started yet. Call start again with the same key: it waits on this sync rather than beginning another")),
+      ]))
+    }
+    _ => base_codec::json_null()
+  }
+  let latest = attempt(self.read_json_k(prepared).await)?.unwrap_or(base_codec::json_null())
+  if sessions_core::field_of(latest, "preparing") is Str(_) {
+    return refuse(unready)
+  }
+  let path = self.outgoing_path(workspace, session, station, key)
+  let was = attempt(self.read_json_k(path).await)?.unwrap_or(base_codec::json_null())
+  // `again`: the key had a start refused or given up on (`lost`: before its end was known, by `settle_k`), and the other
+  // station may answer this one with that task, long over: asked for at once, as it tells of an end only as it comes.
+  let again = sessions_core::field_of(was, "refused") is Bool(true) || sessions_core::field_of(was, "lost") is Bool(true)
+  if again || was is Null {
+    let entry = task_named(workspace, session, station, key)
+    entry.push(("delivered", sessions_core::jbool(false)))
+    entry.push(("since", sessions_core::jnum(self.remote_now_k().await?)))
+    if !(local is Null) {
+      for field in ["dir", "back", "small", "screen"] { entry.push((field, sessions_core::field_of(local, field))) }
+      entry.push(("prefix", sessions_core::jstr(sessions_core::text_of(synced, "prefix"))))
+    }
+    self.write_json_k(path, base_codec::json_obj(entry)).await?
+  }
+  let file = self.rbasename(path)
+  let ref_ = if file.length() >= 5 { file.slice(0, file.length() - 5) } else { file }
+  let answer = match self.work_k(station, with_field(request, "push", sessions_core::jstr(ref_))).await {
+    effect::Exit::Succeeded(v) => v
+    effect::Exit::Failed(e) => return self.start_failed_k(path, e).await
+    effect::Exit::Interrupted => return effect::Exit::Interrupted
+  }
+  if !(sessions_core::field_of(answer, "push") is Bool(true)) {
+    self.spawn_work(fn(fk) { self.unfollowed_k(path, fk) })
+  } else if again {
+    self.check(path)
+  }
+  effect::Exit::Succeeded(if synced is Null { answer } else { with_field(answer, "sync", synced) })
+}
+
+/// The start of the task of `path` failed with `e`: refused, there is nothing to follow; else that station may have
+/// begun it all the same, which is looked at once a start is given up on.
+async fn RemoteCtx::start_failed_k(
+  self : RemoteCtx,
+  path : String,
+  e : effect::EffectError,
+) -> effect::Exit[base_codec::Json] {
+  // (whatever comes of these steps, interrupted too, what the agent is told is why its start failed)
+  if refused(e) {
+    let over = fn(entry : base_codec::Json) -> Option[base_codec::Json] {
+      Some(with_field(delivered(entry), "refused", sessions_core::jbool(true)))
+    }
+    let _ = self.update_json_k(path, over, None).await
+    return effect::Exit::Failed(e)
+  }
+  let entry = match self.read_json_k(path).await { effect::Exit::Succeeded(v) => v; _ => base_codec::json_null() }
+  let now = match self.remote_now_k().await { effect::Exit::Succeeded(t) => t; _ => self.gen.counters.now }
+  self.later(path, as_i64(sessions_core::field_of(entry, "since")).unwrap_or(now) + GIVE_UP_MS)
+  effect::Exit::Failed(e)
+}
+
+/// What the sync of the task's directory `dir` to its station made there, or `None` while it goes on after
+/// `SYNC_ANSWER_MS`.
+async fn RemoteCtx::synced_k(
+  self : RemoteCtx,
+  workspace : String,
+  session : String,
+  station : String,
+  key : String,
+  dir : String,
+  mirror : String,
+) -> effect::Exit[Option[base_codec::Json]] {
+  let id = self.rhash(base_codec::json_arr([
+    sessions_core::jstr(workspace),
+    sessions_core::jstr(session),
+    sessions_core::jstr(station),
+    sessions_core::jstr(if mirror != "" { mirror } else { dir }),
+  ]))
+  let sync = self.sync_of_k(id, key, station, workspace, session, dir).await?
+  let got = match self.bounded_k(sync.result, SYNC_ANSWER_MS).await? {
+    Some(v) => v
+    None => return effect::Exit::Succeeded(None)
+  }
+  match self.state.syncs.get(id) {
+    Some(cur) if cur.id == sync.id => { let _ = self.state.syncs.remove(id) }
+    _ => ()
+  }
+  let error = match sessions_core::jget(got, "error") {
+    Some(v) => v
+    None => return effect::Exit::Succeeded(Some(sessions_core::field_of(got, "ok")))
+  }
+  let message = sessions_core::text_of(error, "message")
+  if sessions_core::text_of(error, "kind") == "Refused" && message.contains("unsupported peer method") {
+    return refuse(station + " cannot sync directories (it is from before); nothing was started. Update that station first")
+  }
+  refuse(dir + " was not synced to " + station + ", so nothing was started: " + message)
 }
 
 // ── Chat station-use records (`remote/used/<hash(session)>.json`) ──
@@ -1981,112 +1272,54 @@ pub fn RemoteCtx::used_told(self : RemoteCtx, path : String, v : base_codec::Jso
   self.tell(remote_key, "used", [sessions_core::jstr(path), v])
 }
 
-pub fn RemoteCtx::load_used_k(self : RemoteCtx, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+/// How often `path` was written: one read while that changes is no longer what is there.
+fn RemoteCtx::writes_of(self : RemoteCtx, path : String) -> Int { self.state.writes.get(path).unwrap_or(0) }
+
+pub async fn RemoteCtx::load_used_k(self : RemoteCtx) -> effect::Exit[Unit] {
   let dir = self.rjoin([self.state.root, "used"])
-  self.readdir_names_k(dir, fn(rex : effect::Exit[Array[String]]) -> Unit {
-    match rex {
-      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-      _ => {
-        let names = match rex {
-          effect::Exit::Succeeded(n) => n
-          _ => []
-        }
-        for_each_k(
-          names,
-          fn(_i : Int, name : String, nk : (effect::Exit[Unit]) -> Unit) -> Unit {
-            if !name.ends_with(".json") {
-              nk(effect::Exit::Succeeded(()))
-              return
-            }
-            let path = self.rjoin([dir, name])
-            match self.state.used.get(path) {
-              Some(v) => {
-                self.tell(remote_key, "used", [sessions_core::jstr(path), v])
-                nk(effect::Exit::Succeeded(()))
-                return
-              }
-              None => ()
-            }
-            let before = match self.state.writes.get(path) { Some(n) => n; None => 0 }
-            self.read_text_k(path, fn(tex : effect::Exit[Option[String]]) -> Unit {
-              match tex {
-                effect::Exit::Interrupted => nk(effect::Exit::Interrupted)
-                effect::Exit::Succeeded(Some(text)) => {
-                  match sessions_core::parse_json_strict(text) {
-                    Ok(v) => {
-                      let after = match self.state.writes.get(path) { Some(n) => n; None => 0 }
-                      if !self.state.used.contains(path) && after == before {
-                        self.used_told(path, v)
-                      }
-                    }
-                    Err(_) => ()
-                  }
-                  nk(effect::Exit::Succeeded(()))
-                }
-                _ => nk(effect::Exit::Succeeded(()))
-              }
-            })
-          },
-          fn(fex : effect::Exit[Unit]) -> Unit {
-            match fex {
-              effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-              _ => {
-                self.tell(remote_key, "usedReady", [])
-                k(effect::Exit::Succeeded(()))
-              }
-            }
-          },
-        )
+  for name in attempt(self.readdir_names_k(dir).await)?.unwrap_or([]) {
+    if !name.ends_with(".json") { continue }
+    let path = self.rjoin([dir, name])
+    match self.state.used.get(path) {
+      Some(v) => {
+        self.tell(remote_key, "used", [sessions_core::jstr(path), v])
+        continue
       }
+      None => ()
     }
-  })
+    let before = self.writes_of(path)
+    let text = match attempt(self.read_text_k(path).await)? { Some(Some(t)) => t; _ => continue }
+    match sessions_core::parse_json_strict(text) {
+      Ok(v) => if !self.state.used.contains(path) && self.writes_of(path) == before { self.used_told(path, v) }
+      Err(_) => ()
+    }
+  }
+  self.tell(remote_key, "usedReady", [])
+  effect::Exit::Succeeded(())
 }
 
-pub fn RemoteCtx::used_record_k(
-  self : RemoteCtx,
-  path : String,
-  k : (effect::Exit[base_codec::Json]) -> Unit,
-) -> Unit {
-  match self.state.used.get(path) {
-    Some(v) => {
-      k(effect::Exit::Succeeded(v))
-      return
+pub async fn RemoteCtx::used_record_k(self : RemoteCtx, path : String) -> effect::Exit[base_codec::Json] {
+  match self.state.used.get(path) { Some(v) => return effect::Exit::Succeeded(v); None => () }
+  let before = self.writes_of(path)
+  self.written_k(path).await?
+  let v = match self.read_text_k(path).await? {
+    Some(text) => match sessions_core::parse_json_strict(text) {
+      Ok(parsed) => parsed
+      Err(_) => return effect::Exit::Failed(sessions_core::FsError::new(path + ": not JSON").to_effect_error())
     }
-    None => ()
+    None => base_codec::json_null()
   }
-  let before = match self.state.writes.get(path) { Some(n) => n; None => 0 }
-  self.written_k(path, fn(wex : effect::Exit[Unit]) -> Unit {
-    bind_k(wex, k, fn(_) {
-      self.read_text_k(path, fn(rex : effect::Exit[Option[String]]) -> Unit {
-        bind_k(rex, k, fn(text_opt) {
-          let v = match text_opt {
-            Some(text) => {
-              match sessions_core::parse_json_strict(text) {
-                Ok(parsed) => parsed
-                Err(_) => {
-                  k(effect::Exit::Failed(sessions_core::FsError::new(path + ": not JSON").to_effect_error()))
-                  return
-                }
-              }
-            }
-            None => base_codec::json_null()
-          }
-          let after = match self.state.writes.get(path) { Some(n) => n; None => 0 }
-          if !self.state.used.contains(path) && after == before {
-            self.state.used.set(path, v)
-          }
-          k(effect::Exit::Succeeded(v))
-        })
-      })
-    })
-  })
+  if !self.state.used.contains(path) && self.writes_of(path) == before {
+    self.state.used.set(path, v)
+  }
+  effect::Exit::Succeeded(v)
 }
 
 pub fn RemoteCtx::in_used_k[X](
   self : RemoteCtx,
   path : String,
   work_k : ((effect::Exit[X]) -> Unit) -> Unit,
-  k : (effect::Exit[X]) -> Unit,
+  async k : (effect::Exit[X]) -> Unit,
 ) -> Unit {
   self.in_lane_k("used:" + path, work_k, k)
 }
@@ -2105,228 +1338,121 @@ fn json_arr_contains_str(arr : Array[base_codec::Json], target : String) -> Bool
   false
 }
 
-pub fn RemoteCtx::record_use_k(
+/// `arr` and `s` after it, `arr` as it was.
+fn json_arr_with(arr : Array[base_codec::Json], s : String) -> base_codec::Json {
+  let out = arr.copy()
+  out.push(sessions_core::jstr(s))
+  base_codec::json_arr(out)
+}
+
+fn is_closing(used : base_codec::Json) -> Bool { sessions_core::field_of(used, "closing") is Bool(true) }
+
+pub async fn RemoteCtx::record_use_k(
   self : RemoteCtx,
   workspace : String,
   session : String,
   station : String,
-  k : (effect::Exit[base_codec::Json]) -> Unit,
-) -> Unit {
+) -> effect::Exit[base_codec::Json] {
   let path = self.used_path(session)
-  self.in_used_k(
-    path,
-    fn(uk : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
-      self.used_record_k(path, fn(rex : effect::Exit[base_codec::Json]) -> Unit {
-        match rex {
-          effect::Exit::Interrupted => uk(effect::Exit::Interrupted)
-          _ => {
-            let had = match rex {
-              effect::Exit::Succeeded(v) => v
-              _ => base_codec::json_null()
-            }
-            let known = match sessions_core::field_of(had, "stations") {
-              base_codec::Json::Arr(s) => json_arr_contains_str(s, station)
-              _ => false
-            }
-            let closing = match sessions_core::field_of(had, "closing") {
-              base_codec::Json::Bool(true) => true
-              _ => false
-            }
-            if known && !closing {
-              uk(effect::Exit::Succeeded(had))
-              return
-            }
-            let mut v = match had {
-              base_codec::Json::Null => {
-                base_codec::json_obj([
-                  ("session", sessions_core::jstr(session)),
-                  ("workspace", sessions_core::jstr(workspace)),
-                  ("stations", base_codec::json_arr([])),
-                ])
-              }
-              _ => had
-            }
-            if !known {
-              match sessions_core::field_of(v, "stations") {
-                base_codec::Json::Arr(s) => {
-                  let next_s : Array[base_codec::Json] = []
-                  for i in 0..<s.length() {
-                    next_s.push(s[i])
-                  }
-                  next_s.push(sessions_core::jstr(station))
-                  v = with_field(v, "stations", base_codec::json_arr(next_s))
-                }
-                _ => {
-                  uk(effect::Exit::Failed(sessions_core::FsError::new("bad record").to_effect_error()))
-                  return
-                }
-              }
-            }
-            v = with_field(
-              with_field(
-                with_field(v, "closing", sessions_core::jbool(false)),
-                "closed",
-                base_codec::json_arr([]),
-              ),
-              "workspace",
-              sessions_core::jstr(workspace),
-            )
-            self.used_told(path, v)
-            self.write_json_k(path, v, fn(wex : effect::Exit[Unit]) -> Unit {
-              match wex {
-                effect::Exit::Interrupted => uk(effect::Exit::Interrupted)
-                effect::Exit::Failed(e) => {
-                  self.rlog("warn", "a session's use of a station not written", [
-                    ("session", sessions_core::jstr(session)),
-                    ("error", sessions_core::jstr(sessions_core::error_message(e))),
-                  ])
-                  uk(effect::Exit::Succeeded(v))
-                }
-                effect::Exit::Succeeded(_) => uk(effect::Exit::Succeeded(v))
-              }
-            })
-          }
-        }
-      })
-    },
-    k,
-  )
+  self.in_used_k(path, async fn() -> effect::Exit[base_codec::Json] {
+    let had = attempt(self.used_record_k(path).await)?.unwrap_or(base_codec::json_null())
+    let known = match sessions_core::field_of(had, "stations") {
+      base_codec::Json::Arr(stations) => json_arr_contains_str(stations, station)
+      _ => false
+    }
+    if known && !is_closing(had) {
+      return effect::Exit::Succeeded(had)
+    }
+    let mut v = if had is Null {
+      base_codec::json_obj([
+        ("session", sessions_core::jstr(session)),
+        ("workspace", sessions_core::jstr(workspace)),
+        ("stations", base_codec::json_arr([])),
+      ])
+    } else {
+      had
+    }
+    if !known {
+      match sessions_core::field_of(v, "stations") {
+        base_codec::Json::Arr(stations) => v = with_field(v, "stations", json_arr_with(stations, station))
+        _ => return effect::Exit::Failed(sessions_core::FsError::new("bad record").to_effect_error())
+      }
+    }
+    v = with_field(with_field(v, "closing", sessions_core::jbool(false)), "closed", base_codec::json_arr([]))
+    v = with_field(v, "workspace", sessions_core::jstr(workspace))
+    self.used_told(path, v)
+    match self.write_json_k(path, v).await {
+      effect::Exit::Succeeded(_) => ()
+      effect::Exit::Failed(e) => self.rlog("warn", "a session's use of a station not written", [
+        ("session", sessions_core::jstr(session)),
+        ("error", sessions_core::jstr(sessions_core::error_message(e))),
+      ])
+      effect::Exit::Interrupted => return effect::Exit::Interrupted
+    }
+    effect::Exit::Succeeded(v)
+  }).await
 }
 
-pub fn RemoteCtx::close_session_k(
+pub async fn RemoteCtx::close_session_k(
   self : RemoteCtx,
   session : String,
   since : Double,
-  k : (effect::Exit[base_codec::Json]) -> Unit,
-) -> Unit {
+) -> effect::Exit[base_codec::Json] {
   let path = self.used_path(session)
-  self.in_used_k(
-    path,
-    fn(uk : (effect::Exit[(base_codec::Json, Bool)]) -> Unit) -> Unit {
-      self.used_record_k(path, fn(rex : effect::Exit[base_codec::Json]) -> Unit {
-        match rex {
-          effect::Exit::Interrupted => uk(effect::Exit::Interrupted)
-          effect::Exit::Failed(_) => uk(effect::Exit::Succeeded((base_codec::json_null(), false)))
-          effect::Exit::Succeeded(had) => {
-            match had {
-              base_codec::Json::Null => {
-                uk(effect::Exit::Succeeded((had, false)))
-                return
-              }
-              _ => ()
-            }
-            let v = with_field(
-              with_field(had, "closing", sessions_core::jbool(true)),
-              "since",
-              sessions_core::jnum(since),
-            )
-            self.used_told(path, v)
-            self.write_json_k(path, v, fn(wex : effect::Exit[Unit]) -> Unit {
-              match wex {
-                effect::Exit::Interrupted => uk(effect::Exit::Interrupted)
-                effect::Exit::Succeeded(_) => uk(effect::Exit::Succeeded((v, true)))
-                effect::Exit::Failed(_) => uk(effect::Exit::Succeeded((v, false)))
-              }
-            })
-          }
-        }
-      })
-    },
-    fn(ex : effect::Exit[(base_codec::Json, Bool)]) -> Unit {
-      match ex {
-        effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-        effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-        effect::Exit::Succeeded((v, wrote)) => {
-          match v {
-            base_codec::Json::Null => {
-              k(effect::Exit::Succeeded(v))
-              return
-            }
-            _ => ()
-          }
-          self.spawn_work(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-            self.unfollow_session_k(session, fn(uex : effect::Exit[Unit]) -> Unit {
-              match uex {
-                effect::Exit::Interrupted => fk(effect::Exit::Interrupted)
-                _ => fk(effect::Exit::Succeeded(()))
-              }
-            })
-          })
-          if wrote {
-            self.closer(path)
-          }
-          k(effect::Exit::Succeeded(v))
-        }
-      }
-    },
-  )
+  let (v, written) = self.in_used_k(path, async fn() -> effect::Exit[(base_codec::Json, Bool)] {
+    let had = attempt(self.used_record_k(path).await)?.unwrap_or(base_codec::json_null())
+    if had is Null {
+      return effect::Exit::Succeeded((had, false))
+    }
+    let closing = with_field(with_field(had, "closing", sessions_core::jbool(true)), "since", sessions_core::jnum(since))
+    self.used_told(path, closing)
+    let wrote = attempt(self.write_json_k(path, closing).await)?
+    effect::Exit::Succeeded((closing, wrote is Some(_)))
+  }).await?
+  if v is Null {
+    return effect::Exit::Succeeded(v)
+  }
+  self.spawn_work(async fn() -> effect::Exit[Unit] {
+    let _ = attempt(self.unfollow_session_k(session).await)?
+    effect::Exit::Succeeded(())
+  })
+  if written {
+    self.closer(path)
+  }
+  effect::Exit::Succeeded(v)
 }
 
-pub fn RemoteCtx::used_update_k(
+pub async fn RemoteCtx::used_update_k(
   self : RemoteCtx,
   path : String,
   edit : (base_codec::Json) -> Option[base_codec::Json],
-  k : (effect::Exit[Unit]) -> Unit,
-) -> Unit {
-  self.in_used_k(
-    path,
-    fn(uk : (effect::Exit[Unit]) -> Unit) -> Unit {
-      let mut got : Option[base_codec::Json] = None
-      self.update_json_k(
-        path,
-        fn(v : base_codec::Json) -> Option[base_codec::Json] {
-          let next = edit(v)
-          got = next
-          next
-        },
-        None,
-        fn(uex : effect::Exit[Bool]) -> Unit {
-          bind_k(uex, uk, fn(ok) {
-            if ok {
-              match got {
-                Some(next) => self.used_told(path, next)
-                None => ()
-              }
-            }
-            uk(effect::Exit::Succeeded(()))
-          })
-        },
-      )
-    },
-    k,
-  )
+) -> effect::Exit[Unit] {
+  self.in_used_k(path, async fn() -> effect::Exit[Unit] {
+    let mut next : Option[base_codec::Json] = None
+    let edited = fn(v : base_codec::Json) -> Option[base_codec::Json] {
+      next = edit(v)
+      next
+    }
+    let written = self.update_json_k(path, edited, None).await?
+    match next {
+      Some(v) if written => self.used_told(path, v)
+      _ => ()
+    }
+    effect::Exit::Succeeded(())
+  }).await
 }
 
-pub fn RemoteCtx::resume_closing_k(self : RemoteCtx, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+pub async fn RemoteCtx::resume_closing_k(self : RemoteCtx) -> effect::Exit[Unit] {
   let dir = self.rjoin([self.state.root, "used"])
-  self.readdir_names_k(dir, fn(rex : effect::Exit[Array[String]]) -> Unit {
-    bind_k(rex, k, fn(names) {
-      for_each_k(
-        names,
-        fn(_i : Int, name : String, nk : (effect::Exit[Unit]) -> Unit) -> Unit {
-          if self.state.stopped || !name.ends_with(".json") {
-            nk(effect::Exit::Succeeded(()))
-            return
-          }
-          let path = self.rjoin([dir, name])
-          self.read_json_k(path, fn(jex : effect::Exit[base_codec::Json]) -> Unit {
-            match jex {
-              effect::Exit::Interrupted => nk(effect::Exit::Interrupted)
-              effect::Exit::Failed(_) => nk(effect::Exit::Succeeded(()))
-              effect::Exit::Succeeded(v) => {
-                match sessions_core::field_of(v, "closing") {
-                  base_codec::Json::Bool(true) => self.closer(path)
-                  _ => ()
-                }
-                nk(effect::Exit::Succeeded(()))
-              }
-            }
-          })
-        },
-        k,
-      )
-    })
-  })
+  for name in self.readdir_names_k(dir).await? {
+    if self.state.stopped || !name.ends_with(".json") { continue }
+    let path = self.rjoin([dir, name])
+    match attempt(self.read_json_k(path).await)? {
+      Some(v) if is_closing(v) => self.closer(path)
+      _ => ()
+    }
+  }
+  effect::Exit::Succeeded(())
 }
 
 pub fn RemoteCtx::closer(self : RemoteCtx, path : String) -> Unit {
@@ -2338,161 +1464,95 @@ pub fn RemoteCtx::closer(self : RemoteCtx, path : String) -> Unit {
 }
 
 fn RemoteCtx::closing_round(self : RemoteCtx, path : String) -> Unit {
-  self.spawn_work(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    self.close_round_k(path, fn(cex : effect::Exit[Bool]) -> Unit {
-      match cex {
-        effect::Exit::Interrupted => fk(effect::Exit::Interrupted)
-        _ => {
-          let done = match cex {
-            effect::Exit::Succeeded(b) => b
-            _ => false
-          }
-          if done || self.state.stopped || self.gen.counters.sealed {
-            let _ = self.state.closing.remove(path)
-            fk(effect::Exit::Succeeded(()))
-            return
-          }
-          let _ = self.rafter_action(CLOSE_EVERY_MS, RemoteTimerAction::ClosingRound(path))
-          fk(effect::Exit::Succeeded(()))
-        }
-      }
-    })
+  self.spawn_work(async fn() -> effect::Exit[Unit] {
+    let done = attempt(self.close_round_k(path).await)?.unwrap_or(false)
+    if done || self.state.stopped || self.gen.counters.sealed {
+      let _ = self.state.closing.remove(path)
+    } else {
+      let _ = self.rafter_action(CLOSE_EVERY_MS, RemoteTimerAction::ClosingRound(path))
+    }
+    effect::Exit::Succeeded(())
   })
 }
 
-pub fn RemoteCtx::close_round_k(self : RemoteCtx, path : String, k : (effect::Exit[Bool]) -> Unit) -> Unit {
-  self.read_json_k(path, fn(jex : effect::Exit[base_codec::Json]) -> Unit {
-    match jex {
-      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-      effect::Exit::Failed(_) => k(effect::Exit::Succeeded(true))
-      effect::Exit::Succeeded(v) => {
-        match sessions_core::field_of(v, "closing") {
-          base_codec::Json::Bool(true) => ()
-          _ => {
-            k(effect::Exit::Succeeded(true))
-            return
-          }
-        }
-        let closed = match sessions_core::field_of(v, "closed") {
-          base_codec::Json::Arr(c) => c
-          _ => []
-        }
-        let pending : Array[String] = []
-        match sessions_core::field_of(v, "stations") {
-          base_codec::Json::Arr(s) => {
-            for i in 0..<s.length() {
-              match s[i] {
-                base_codec::Json::Str(st) => {
-                  if !json_arr_contains_str(closed, st) {
-                    pending.push(st)
-                  }
-                }
-                _ => ()
-              }
-            }
-          }
+/// Of `named` (what a chat's tools were given as a station), those the workspace has. The agent may have given a wrong
+/// name or an id it made up, recorded before the ask of it failed: no one of that id ever answers, nor had a room made.
+/// All of `named` while the roster is not known to be current.
+async fn RemoteCtx::in_workspace_k(
+  self : RemoteCtx,
+  workspace : String,
+  named : Array[String],
+) -> effect::Exit[Array[String]] {
+  let request = base_codec::json_obj([("method", sessions_core::jstr("peers")), ("workspace", sessions_core::jstr(workspace))])
+  let roster = attempt(self.ask_k("", request).await)?.unwrap_or(base_codec::json_null())
+  if !(sessions_core::field_of(roster, "current") is Bool(true)) || sessions_core::text_of(roster, "workspace") == "" {
+    return effect::Exit::Succeeded(named)
+  }
+  let ids : Array[String] = []
+  for key in ["stations", "rigs", "rigsWaiting"] {
+    match sessions_core::field_of(roster, key) {
+      base_codec::Json::Arr(rows) => { for row in rows { ids.push(sessions_core::text_of(row, "id")) } }
+      _ => ()
+    }
+  }
+  let there : Array[String] = []
+  for name in named {
+    let host = match parse_remote_sandbox_id(name) { Some((host_id, _)) => host_id; None => name }
+    // (`sandbox:<name>`: this station's own)
+    if host.starts_with("sandbox:") || ids.contains(host) { there.push(name) }
+  }
+  effect::Exit::Succeeded(there)
+}
+
+/// Asks the stations that a closed chat used, and that did not say so yet, to close it there too. Whether that is over.
+pub async fn RemoteCtx::close_round_k(self : RemoteCtx, path : String) -> effect::Exit[Bool] {
+  let used = match attempt(self.read_json_k(path).await)? {
+    Some(v) if is_closing(v) => v
+    _ => return effect::Exit::Succeeded(true)
+  }
+  let closed = match sessions_core::field_of(used, "closed") { base_codec::Json::Arr(c) => c; _ => [] }
+  let left : Array[String] = []
+  match sessions_core::field_of(used, "stations") {
+    base_codec::Json::Arr(stations) => {
+      for each in stations {
+        match each {
+          base_codec::Json::Str(station) if !json_arr_contains_str(closed, station) => left.push(station)
           _ => ()
         }
-        self.remote_now_k(fn(nex : effect::Exit[Double]) -> Unit {
-          bind_k(nex, k, fn(now) {
-            let since = (as_i64(sessions_core::field_of(v, "since"))).unwrap_or(0.0)
-            if pending.length() == 0 || now - since > CLOSE_FOR_MS {
-              self.used_update_k(
-                path,
-                fn(cur : base_codec::Json) -> Option[base_codec::Json] {
-                  match sessions_core::field_of(cur, "closing") {
-                    base_codec::Json::Bool(true) => Some(base_codec::json_null())
-                    _ => None
-                  }
-                },
-                fn(uex : effect::Exit[Unit]) -> Unit {
-                  match uex {
-                    effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                    _ => k(effect::Exit::Succeeded(true))
-                  }
-                },
-              )
-              return
-            }
-            for_each_k(
-              pending,
-              fn(_i : Int, st : String, sk : (effect::Exit[Unit]) -> Unit) -> Unit {
-                let req = base_codec::json_obj([
-                  ("method", sessions_core::jstr("session.close")),
-                  ("workspace", sessions_core::field_of(v, "workspace")),
-                  ("session", sessions_core::field_of(v, "session")),
-                ])
-                self.ask_k(st, req, fn(aex : effect::Exit[base_codec::Json]) -> Unit {
-                  match aex {
-                    effect::Exit::Interrupted => sk(effect::Exit::Interrupted)
-                    effect::Exit::Succeeded(_) => {
-                      self.used_update_k(
-                        path,
-                        fn(cur : base_codec::Json) -> Option[base_codec::Json] {
-                          match (sessions_core::field_of(cur, "closing"), sessions_core::field_of(cur, "closed")) {
-                            (base_codec::Json::Bool(true), base_codec::Json::Arr(c)) => {
-                              let next_c : Array[base_codec::Json] = []
-                              for ci in 0..<c.length() {
-                                next_c.push(c[ci])
-                              }
-                              next_c.push(sessions_core::jstr(st))
-                              Some(with_field(cur, "closed", base_codec::json_arr(next_c)))
-                            }
-                            _ => None
-                          }
-                        },
-                        fn(uex : effect::Exit[Unit]) -> Unit {
-                          match uex {
-                            effect::Exit::Interrupted => sk(effect::Exit::Interrupted)
-                            _ => sk(effect::Exit::Succeeded(()))
-                          }
-                        },
-                      )
-                    }
-                    effect::Exit::Failed(e) => {
-                      if refused(e) {
-                        self.used_update_k(
-                          path,
-                          fn(cur : base_codec::Json) -> Option[base_codec::Json] {
-                            match (sessions_core::field_of(cur, "closing"), sessions_core::field_of(cur, "closed")) {
-                              (base_codec::Json::Bool(true), base_codec::Json::Arr(c)) => {
-                                let next_c : Array[base_codec::Json] = []
-                                for ci in 0..<c.length() {
-                                  next_c.push(c[ci])
-                                }
-                                next_c.push(sessions_core::jstr(st))
-                                Some(with_field(cur, "closed", base_codec::json_arr(next_c)))
-                              }
-                              _ => None
-                            }
-                          },
-                          fn(uex : effect::Exit[Unit]) -> Unit {
-                            match uex {
-                              effect::Exit::Interrupted => sk(effect::Exit::Interrupted)
-                              _ => sk(effect::Exit::Succeeded(()))
-                            }
-                          },
-                        )
-                      } else {
-                        sk(effect::Exit::Succeeded(()))
-                      }
-                    }
-                  }
-                })
-              },
-              fn(fex : effect::Exit[Unit]) -> Unit {
-                match fex {
-                  effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                  effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-                  effect::Exit::Succeeded(_) => k(effect::Exit::Succeeded(false))
-                }
-              },
-            )
-          })
-        })
       }
     }
-  })
+    _ => ()
+  }
+  let pending = self.in_workspace_k(sessions_core::text_of(used, "workspace"), left).await?
+  let now = self.remote_now_k().await?
+  if pending.length() == 0 || now - as_i64(sessions_core::field_of(used, "since")).unwrap_or(0.0) > CLOSE_FOR_MS {
+    let forget = fn(v : base_codec::Json) -> Option[base_codec::Json] {
+      if is_closing(v) { Some(base_codec::json_null()) } else { None }
+    }
+    let _ = attempt(self.used_update_k(path, forget).await)?
+    return effect::Exit::Succeeded(true)
+  }
+  let request = base_codec::json_obj([
+    ("method", sessions_core::jstr("session.close")),
+    ("workspace", sessions_core::field_of(used, "workspace")),
+    ("session", sessions_core::field_of(used, "session")),
+  ])
+  for station in pending {
+    match self.ask_k(station, request).await {
+      effect::Exit::Interrupted => return effect::Exit::Interrupted
+      effect::Exit::Failed(e) if !refused(e) => continue
+      // (one that refuses has nothing of it to close)
+      _ => ()
+    }
+    let closed_there = fn(v : base_codec::Json) -> Option[base_codec::Json] {
+      match sessions_core::field_of(v, "closed") {
+        base_codec::Json::Arr(before) if is_closing(v) => Some(with_field(v, "closed", json_arr_with(before, station)))
+        _ => None
+      }
+    }
+    let _ = attempt(self.used_update_k(path, closed_there).await)?
+  }
+  effect::Exit::Succeeded(false)
 }
 
 /// What station_file's agent is told where the bare refusal leaves it guessing what to do next: a key not known there (a

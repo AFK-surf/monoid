@@ -664,3 +664,386 @@ test "delta: longJobs drops only the matching station in a nested group and clea
     #|"want":{"groups":[]}}
   )
 }
+
+///|
+fn kr_mk_items(n : Int) -> Array[codec::Json] {
+  collections::arr_makei(n, fn(i) {
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("id", codec::Json::String("k\{i}")),
+      ("v", codec::Json::Number(i.to_double(), Option::None)),
+    ]))
+  })
+}
+
+///|
+fn kr_op_obj(pairs : Array[(String, codec::Json)]) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array(pairs))
+}
+
+///|
+fn kr_check_ref(label : String, old : codec::Json, ops : Array[codec::Json]) -> codec::Json {
+  let old_snap = old.stringify()
+  let ops_snap = codec::Json::Array(ops).stringify()
+  let want = ref_apply_delta(old, ops).stringify()
+  let got = apply_delta(old, ops)
+  if got.stringify() != want {
+    panic("kr_check_ref mismatch (\{label}):\ngot =\{got.stringify()}\nwant=\{want}")
+  }
+  if old.stringify() != old_snap {
+    panic("kr_check_ref mutated input (\{label})")
+  }
+  if codec::Json::Array(ops).stringify() != ops_snap {
+    panic("kr_check_ref mutated ops (\{label})")
+  }
+  got
+}
+
+///|
+test "cow_keyed_run: N=120 mixed reorder/patch/put/drop matches reference and warms index" {
+  let old = kr_op_obj([("items", codec::Json::Array(kr_mk_items(120)))])
+  let path = codec::Json::Array([codec::Json::String("items")])
+  let key = codec::Json::Array([codec::Json::String("id")])
+  let ops : Array[codec::Json] = []
+  for let mut k = 0; k < 40; k = k + 1 {
+    let src = "k\{(k * 3 + 10) % 120}"
+    let dst = "k\{(k * 2) % 60}"
+    ops.push(kr_op_obj([("path", path), ("key", key), ("move", codec::Json::String(src)), ("before", codec::Json::String(dst))]))
+    ops.push(kr_op_obj([("path", path), ("key", key), ("patch", codec::Json::String(src)), ("ops", codec::Json::Array([kr_op_obj([("path", codec::Json::Array([codec::Json::String("v")])), ("set", codec::Json::Number((1000 + k).to_double(), Option::None))])]))]))
+  }
+  for let mut k = 0; k < 20; k = k + 1 {
+    ops.push(kr_op_obj([("path", path), ("key", key), ("drop", codec::Json::String("k\{100 + k}"))]))
+  }
+  for let mut k = 0; k < 20; k = k + 1 {
+    ops.push(kr_op_obj([("path", path), ("key", key), ("put", kr_op_obj([("id", codec::Json::String("n\{k}")), ("v", codec::Json::Number((2000 + k).to_double(), Option::None))])), ("before", codec::Json::String("k\{k}"))]))
+    ops.push(kr_op_obj([("path", path), ("key", key), ("put", kr_op_obj([("id", codec::Json::String("k\{k}")), ("v", codec::Json::Number((3000 + k).to_double(), Option::None))]))]))
+  }
+  let res = kr_check_ref("mixed-120", old, ops)
+  // Verify the materialized result array actually warmed `keyed_ats` with exact indices
+  let fields : Array[codec::Json] = [codec::Json::String("id")]
+  match res {
+    .Object(m) => match collections::ordered_map_get_mapkey(m, "items") {
+      Some(Array(res_arr)) => {
+        match keyed_at_lookup(res_arr, fields) {
+          Some(at) => {
+            if at.length() != 120 {
+              panic("warmed index length mismatch: \{at.length()}")
+            }
+            for let mut i = 0; i < res_arr.length(); i = i + 1 {
+              let k = ref_wire_text(ref_key_of(res_arr[i], fields))
+              if collections::ordered_map_get_mapkey(at, k) != Some(i) {
+                panic("warmed index mismatch at \{i} for key \{k}")
+              }
+            }
+          }
+          Option::None => panic("expected warmed index for mixed-120 result")
+        }
+      }
+      _ => panic("missing items in mixed-120 result")
+    }
+    _ => panic("expected object in mixed-120 result")
+  }
+  // Follow-up delta hits the warmed index cleanly
+  let ops2 : Array[codec::Json] = [
+    kr_op_obj([("path", path), ("key", key), ("patch", codec::Json::String("n15")), ("ops", codec::Json::Array([kr_op_obj([("path", codec::Json::Array([codec::Json::String("v")])), ("set", codec::Json::Number(9999.0, Option::None))])]))]),
+    kr_op_obj([("path", path), ("key", key), ("move", codec::Json::String("n15")), ("before", codec::Json::String("n0"))]),
+  ]
+  kr_check_ref("mixed-120-followup", res, ops2) |> ignore
+}
+
+///|
+test "cow_keyed_run: self-move, self-put, before null, and before missing match reference" {
+  let old = kr_op_obj([("items", codec::Json::Array(kr_mk_items(40)))])
+  let path = codec::Json::Array([codec::Json::String("items")])
+  let key = codec::Json::Array([codec::Json::String("id")])
+  let ops : Array[codec::Json] = [
+    // self-move: k2 before k2 must land at tail
+    kr_op_obj([("path", path), ("key", key), ("move", codec::Json::String("k2")), ("before", codec::Json::String("k2"))]),
+    // self-put: existing k5 with before: k5 must update and land at tail
+    kr_op_obj([("path", path), ("key", key), ("put", kr_op_obj([("id", codec::Json::String("k5")), ("v", codec::Json::Number(555.0, Option::None))])), ("before", codec::Json::String("k5"))]),
+    // existing k1 with before: null must update and land at tail
+    kr_op_obj([("path", path), ("key", key), ("put", kr_op_obj([("id", codec::Json::String("k1")), ("v", codec::Json::Number(111.0, Option::None))])), ("before", codec::Json::Null)]),
+    // existing k3 with before: missing must update and land at tail
+    kr_op_obj([("path", path), ("key", key), ("move", codec::Json::String("k3")), ("before", codec::Json::String("no_such_key"))]),
+    // patch without ops inside a shift run is skipped
+    kr_op_obj([("path", path), ("key", key), ("patch", codec::Json::String("k4"))]),
+    // new item with before: missing lands at tail
+    kr_op_obj([("path", path), ("key", key), ("put", kr_op_obj([("id", codec::Json::String("new1")), ("v", codec::Json::Number(777.0, Option::None))])), ("before", codec::Json::String("missing2"))]),
+  ]
+  let got = kr_check_ref("self-and-null", old, ops)
+  match got {
+    .Object(m) => match collections::ordered_map_get_mapkey(m, "items") {
+      Some(Array(xs)) => {
+        let tail = xs.length() - 1
+        if xs[tail - 4].stringify() != "{\"id\":\"k2\",\"v\":2}" { panic("self-move k2 did not land before k5: " + xs[tail - 4].stringify()) }
+        if xs[tail - 3].stringify() != "{\"id\":\"k5\",\"v\":555}" { panic("self-put k5 failed: " + xs[tail - 3].stringify()) }
+        if xs[tail - 2].stringify() != "{\"id\":\"k1\",\"v\":111}" { panic("put before null k1 failed: " + xs[tail - 2].stringify()) }
+        if xs[tail - 1].stringify() != "{\"id\":\"k3\",\"v\":3}" { panic("move before missing k3 failed: " + xs[tail - 1].stringify()) }
+        if xs[tail].stringify() != "{\"id\":\"new1\",\"v\":777}" { panic("put before missing new1 failed: " + xs[tail].stringify()) }
+      }
+      _ => panic("missing items")
+    }
+    _ => panic("expected object")
+  }
+}
+
+///|
+test "cow_keyed_run: patch key rename (unique and colliding mid-run/last-op) and initial duplicates" {
+  let path = codec::Json::Array([codec::Json::String("items")])
+  let key = codec::Json::Array([codec::Json::String("id")])
+  let old = kr_op_obj([("items", codec::Json::Array(kr_mk_items(40)))])
+  // Unique rename followed by ops targeting new key and old key
+  let ops_unique : Array[codec::Json] = [
+    kr_op_obj([("path", path), ("key", key), ("move", codec::Json::String("k1")), ("before", codec::Json::String("k0"))]),
+    kr_op_obj([("path", path), ("key", key), ("patch", codec::Json::String("k1")), ("ops", codec::Json::Array([kr_op_obj([("path", codec::Json::Array([codec::Json::String("id")])), ("set", codec::Json::String("k1_renamed"))])]))]),
+    kr_op_obj([("path", path), ("key", key), ("patch", codec::Json::String("k1_renamed")), ("ops", codec::Json::Array([kr_op_obj([("path", codec::Json::Array([codec::Json::String("v")])), ("set", codec::Json::Number(888.0, Option::None))])]))]),
+    kr_op_obj([("path", path), ("key", key), ("drop", codec::Json::String("k1"))]),
+    kr_op_obj([("path", path), ("key", key), ("move", codec::Json::String("k1_renamed")), ("before", codec::Json::Null)]),
+  ]
+  kr_check_ref("unique-rename", old, ops_unique) |> ignore
+  // Mid-run key collision triggers fallback keeping first-occurrence semantics
+  let ops_mid_patch : Array[codec::Json] = [
+    kr_op_obj([("path", path), ("key", key), ("move", codec::Json::String("k2")), ("before", codec::Json::String("k0"))]),
+    kr_op_obj([("path", path), ("key", key), ("patch", codec::Json::String("k2")), ("ops", codec::Json::Array([kr_op_obj([("path", codec::Json::Array([codec::Json::String("id")])), ("set", codec::Json::String("k10"))])]))]),
+    kr_op_obj([("path", path), ("key", key), ("patch", codec::Json::String("k10")), ("ops", codec::Json::Array([kr_op_obj([("path", codec::Json::Array([codec::Json::String("v")])), ("set", codec::Json::Number(1234.0, Option::None))])]))]),
+  ]
+  let after_mid_patch = kr_check_ref("mid-run-collision-patch", old, ops_mid_patch)
+  match after_mid_patch {
+    .Object(m) => match collections::ordered_map_get_mapkey(m, "items") {
+      Some(Array(xs)) => {
+        if xs[0].stringify() != "{\"id\":\"k10\",\"v\":1234}" { panic("mid-run first k10 wrong: " + xs[0].stringify()) }
+        if xs[10].stringify() != "{\"id\":\"k10\",\"v\":10}" { panic("mid-run second k10 wrong: " + xs[10].stringify()) }
+      }
+      _ => panic("missing items")
+    }
+    _ => panic("expected object")
+  }
+  let ops_mid_drop : Array[codec::Json] = [
+    kr_op_obj([("path", path), ("key", key), ("drop", codec::Json::String("k10"))]),
+  ]
+  let after_mid_drop = kr_check_ref("mid-run-collision-drop", after_mid_patch, ops_mid_drop)
+  match after_mid_drop {
+    .Object(m) => match collections::ordered_map_get_mapkey(m, "items") {
+      Some(Array(xs)) => {
+        if xs[9].stringify() != "{\"id\":\"k10\",\"v\":10}" { panic("mid-run drop did not remove first k10: " + xs[9].stringify()) }
+      }
+      _ => panic("missing items")
+    }
+    _ => panic("expected object")
+  }
+  // Collision on the very last op must NOT warm a corrupted key_index for the next delta
+  let ops_last : Array[codec::Json] = [
+    kr_op_obj([("path", path), ("key", key), ("move", codec::Json::String("k2")), ("before", codec::Json::String("k0"))]),
+    kr_op_obj([("path", path), ("key", key), ("patch", codec::Json::String("k2")), ("ops", codec::Json::Array([kr_op_obj([("path", codec::Json::Array([codec::Json::String("id")])), ("set", codec::Json::String("k10"))])]))]),
+  ]
+  let after_last = kr_check_ref("last-op-collision", old, ops_last)
+  match after_last {
+    .Object(m) => match collections::ordered_map_get_mapkey(m, "items") {
+      Some(Array(xs)) => {
+        if xs[0].stringify() != "{\"id\":\"k10\",\"v\":2}" { panic("last-op first k10 wrong: " + xs[0].stringify()) }
+        if xs[10].stringify() != "{\"id\":\"k10\",\"v\":10}" { panic("last-op second k10 wrong: " + xs[10].stringify()) }
+      }
+      _ => panic("missing items")
+    }
+    _ => panic("expected object")
+  }
+  let ops_after : Array[codec::Json] = [
+    kr_op_obj([("path", path), ("key", key), ("patch", codec::Json::String("k10")), ("ops", codec::Json::Array([kr_op_obj([("path", codec::Json::Array([codec::Json::String("v")])), ("set", codec::Json::Number(4321.0, Option::None))])]))]),
+  ]
+  let after_patch = kr_check_ref("after-last-op-collision-patch", after_last, ops_after)
+  match after_patch {
+    .Object(m) => match collections::ordered_map_get_mapkey(m, "items") {
+      Some(Array(xs)) => {
+        if xs[0].stringify() != "{\"id\":\"k10\",\"v\":4321}" { panic("after-last first k10 wrong: " + xs[0].stringify()) }
+        if xs[10].stringify() != "{\"id\":\"k10\",\"v\":10}" { panic("after-last second k10 wrong: " + xs[10].stringify()) }
+      }
+      _ => panic("missing items")
+    }
+    _ => panic("expected object")
+  }
+  kr_check_ref("after-last-op-collision-drop", after_patch, ops_mid_drop) |> ignore
+  // Initial duplicate keys trigger immediate fallback and keep first-match semantics
+  let dup_old = long_keyed(45)
+  let ops_dup : Array[codec::Json] = [
+    kr_op_obj([("path", path), ("key", key), ("move", codec::Json::String("k0")), ("before", codec::Json::String("k5"))]),
+    kr_op_obj([("path", path), ("key", key), ("patch", codec::Json::String("k5")), ("ops", codec::Json::Array([kr_op_obj([("path", codec::Json::Array([codec::Json::String("n")])), ("set", codec::Json::Number(777.0, Option::None))])]))]),
+    kr_op_obj([("path", path), ("key", key), ("drop", codec::Json::String("k5"))]),
+  ]
+  kr_check_ref("initial-dup", dup_old, ops_dup) |> ignore
+}
+
+///|
+test "cow_keyed_run: all-miss shift run keeps physical_equal and nested keyed paths preserve siblings" {
+  let path = codec::Json::Array([codec::Json::String("items")])
+  let key = codec::Json::Array([codec::Json::String("id")])
+  let old = kr_op_obj([("items", codec::Json::Array(kr_mk_items(50)))])
+  let miss_ops : Array[codec::Json] = [
+    kr_op_obj([("path", path), ("key", key), ("drop", codec::Json::String("m1"))]),
+    kr_op_obj([("path", path), ("key", key), ("move", codec::Json::String("m2")), ("before", codec::Json::String("k0"))]),
+    kr_op_obj([("path", path), ("key", key), ("patch", codec::Json::String("m3")), ("ops", codec::Json::Array([kr_op_obj([("path", codec::Json::Array([codec::Json::String("v")])), ("set", codec::Json::Number(1.0, Option::None))])]))]),
+    kr_op_obj([("path", path), ("key", key), ("drop", codec::Json::String("m4"))]),
+  ]
+  let out_miss = apply_delta(old, miss_ops)
+  if !physical_equal(out_miss, old) {
+    panic("all-miss mixed shift run did not preserve physical_equal")
+  }
+  // Nested path ["days", 0, "items"] and outer keyed days containing inner keyed items
+  let sib = kr_op_obj([("day", codec::Json::String("d1")), ("items", codec::Json::Array(kr_mk_items(4)))])
+  let nested_old = kr_op_obj([("days", codec::Json::Array([kr_op_obj([("day", codec::Json::String("d0")), ("items", codec::Json::Array(kr_mk_items(40)))]), sib]))])
+  let np = codec::Json::Array([codec::Json::String("days"), codec::Json::Number(0.0, Option::None), codec::Json::String("items")])
+  let nested_ops : Array[codec::Json] = [
+    kr_op_obj([("path", np), ("key", key), ("move", codec::Json::String("k3")), ("before", codec::Json::String("k0"))]),
+    kr_op_obj([("path", np), ("key", key), ("patch", codec::Json::String("k3")), ("ops", codec::Json::Array([kr_op_obj([("path", codec::Json::Array([codec::Json::String("v")])), ("set", codec::Json::Number(99.0, Option::None))])]))]),
+    kr_op_obj([("path", np), ("key", key), ("drop", codec::Json::String("k1"))]),
+    // Outer keyed days patch containing inner keyed items shift run
+    kr_op_obj([
+      ("path", codec::Json::Array([codec::Json::String("days")])),
+      ("key", codec::Json::Array([codec::Json::String("day")])),
+      ("patch", codec::Json::String("d0")),
+      ("ops", codec::Json::Array([
+        kr_op_obj([("path", path), ("key", key), ("move", codec::Json::String("k10")), ("before", codec::Json::String("k2"))]),
+        kr_op_obj([("path", path), ("key", key), ("patch", codec::Json::String("k10")), ("ops", codec::Json::Array([kr_op_obj([("path", codec::Json::Array([codec::Json::String("v")])), ("set", codec::Json::Number(101.0, Option::None))])]))]),
+      ])),
+    ]),
+  ]
+  let nested_got = kr_check_ref("nested-keyed", nested_old, nested_ops)
+  match nested_got {
+    .Object(m) => match collections::ordered_map_get_mapkey(m, "days") {
+      Some(Array(days)) => if !physical_equal(days[1], sib) { panic("untouched sibling day not shared") }
+      _ => panic("missing days")
+    }
+    _ => panic("expected object")
+  }
+}
+
+///|
+test "cow_keyed_run: deterministic pseudo-random 300-step mixed run matches reference" {
+  let old = kr_op_obj([("items", codec::Json::Array(kr_mk_items(60)))])
+  let path = codec::Json::Array([codec::Json::String("items")])
+  let key = codec::Json::Array([codec::Json::String("id")])
+  let ops : Array[codec::Json] = []
+  let mut seed : Int64 = 123456789L
+  let next_i = fn(bound : Int) -> Int {
+    seed = (seed * 6364136223846793005L + 1442695040888963407L) & 0x7FFFFFFFFFFFFFFFL
+    ((seed >> 16) % bound.to_int64()).to_int()
+  }
+  let rand_key = fn() -> codec::Json {
+    let r = next_i(80)
+    if r < 60 { codec::Json::String("k\{r}") } else if r < 75 { codec::Json::String("r\{r - 60}") } else { codec::Json::String("miss\{r}") }
+  }
+  for let mut step = 0; step < 300; step = step + 1 {
+    let kind = next_i(10)
+    if kind < 2 {
+      ops.push(kr_op_obj([("path", path), ("key", key), ("drop", rand_key())]))
+    } else if kind < 5 {
+      let b = next_i(5)
+      let before = if b == 0 { codec::Json::Null } else { rand_key() }
+      ops.push(kr_op_obj([("path", path), ("key", key), ("move", rand_key()), ("before", before)]))
+    } else if kind < 8 {
+      let rk = rand_key()
+      let rename = next_i(20) == 0
+      let inner = if rename {
+        let newk = if next_i(2) == 0 { "k\{next_i(60)}" } else { "ren\{step}" }
+        kr_op_obj([("path", codec::Json::Array([codec::Json::String("id")])), ("set", codec::Json::String(newk))])
+      } else {
+        kr_op_obj([("path", codec::Json::Array([codec::Json::String("v")])), ("set", codec::Json::Number(step.to_double(), Option::None))])
+      }
+      ops.push(kr_op_obj([("path", path), ("key", key), ("patch", rk), ("ops", codec::Json::Array([inner]))]))
+    } else {
+      let rk = rand_key()
+      let item = kr_op_obj([("id", rk), ("v", codec::Json::Number((10000 + step).to_double(), Option::None))])
+      let mode = next_i(3)
+      if mode == 0 {
+        ops.push(kr_op_obj([("path", path), ("key", key), ("put", item)]))
+      } else if mode == 1 {
+        ops.push(kr_op_obj([("path", path), ("key", key), ("put", item), ("before", codec::Json::Null)]))
+      } else {
+        ops.push(kr_op_obj([("path", path), ("key", key), ("put", item), ("before", rand_key())]))
+      }
+    }
+  }
+  kr_check_ref("fuzz-300", old, ops) |> ignore
+}
+
+///|
+test "cow_keyed_run: R2 regression suite (fields alias, dup drop run, warmed miss, put+patch, empty cycle, path switch)" {
+  // (a) P2 #1: mutating caller's `fields` array after a warmed `keyed_at_keep` must not alias the cached key fields
+  let f : Array[codec::Json] = [codec::Json::String("id")]
+  let root_old = codec::Json::Array(kr_mk_items(34))
+  let root_path = codec::Json::Array([])
+  let drop_two : Array[codec::Json] = [
+    kr_op_obj([("path", root_path), ("key", codec::Json::Array(f)), ("drop", codec::Json::String("k0"))]),
+    kr_op_obj([("path", root_path), ("key", codec::Json::Array(f)), ("drop", codec::Json::String("k1"))]),
+  ]
+  let after_two = kr_check_ref("fields-alias-warm", root_old, drop_two)
+  f[0] = codec::Json::String("v")
+  let drop_by_v : Array[codec::Json] = [
+    kr_op_obj([("path", root_path), ("key", codec::Json::Array(f)), ("drop", codec::Json::Number(2.0, Option::None))]),
+  ]
+  let after_v = kr_check_ref("fields-alias-drop-v", after_two, drop_by_v)
+  match after_v {
+    Array(xs) => if xs.length() != 31 { panic("expected 31 items after dropping v=2, got \{xs.length()}") }
+    _ => panic("expected root array")
+  }
+  // (b) P2 #2: duplicate-key consecutive drop run (all-miss preserves physical_equal, partial hits drop first occurrences)
+  let dup_old = long_keyed(40)
+  let items_path = codec::Json::Array([codec::Json::String("items")])
+  let id_key = codec::Json::Array([codec::Json::String("id")])
+  let dup_miss : Array[codec::Json] = [
+    kr_op_obj([("path", items_path), ("key", id_key), ("drop", codec::Json::String("miss_a"))]),
+    kr_op_obj([("path", items_path), ("key", id_key), ("drop", codec::Json::String("miss_b"))]),
+    kr_op_obj([("path", items_path), ("key", id_key), ("drop", codec::Json::String("miss_c"))]),
+  ]
+  if !physical_equal(apply_delta(dup_old, dup_miss), dup_old) {
+    panic("dup-key all-miss drop run did not preserve physical_equal")
+  }
+  let dup_hits : Array[codec::Json] = [
+    kr_op_obj([("path", items_path), ("key", id_key), ("drop", codec::Json::String("k5"))]),
+    kr_op_obj([("path", items_path), ("key", id_key), ("drop", codec::Json::String("miss_x"))]),
+    kr_op_obj([("path", items_path), ("key", id_key), ("drop", codec::Json::String("k39"))]),
+    kr_op_obj([("path", items_path), ("key", id_key), ("drop", codec::Json::String("k5"))]),
+    kr_op_obj([("path", items_path), ("key", id_key), ("drop", codec::Json::String("k5"))]),
+  ]
+  kr_check_ref("dup-drop-run-hits", dup_old, dup_hits) |> ignore
+  // (c) P2 #3: warmed large list with all-miss move/drop/patch run preserves physical_equal
+  let base40 = kr_op_obj([("items", codec::Json::Array(kr_mk_items(40)))])
+  let warmed40 = kr_check_ref("warm-40", base40, [
+    kr_op_obj([("path", items_path), ("key", id_key), ("patch", codec::Json::String("k10")), ("ops", codec::Json::Array([kr_op_obj([("path", codec::Json::Array([codec::Json::String("v")])), ("set", codec::Json::Number(100.0, Option::None))])]))]),
+  ])
+  let warmed_miss : Array[codec::Json] = [
+    kr_op_obj([("path", items_path), ("key", id_key), ("move", codec::Json::String("no1")), ("before", codec::Json::String("k0"))]),
+    kr_op_obj([("path", items_path), ("key", id_key), ("drop", codec::Json::String("no2"))]),
+    kr_op_obj([("path", items_path), ("key", id_key), ("patch", codec::Json::String("no3")), ("ops", codec::Json::Array([kr_op_obj([("path", codec::Json::Array([codec::Json::String("v")])), ("set", codec::Json::Number(1.0, Option::None))])]))]),
+    kr_op_obj([("path", items_path), ("key", id_key), ("patch", codec::Json::String("k0"))]),
+  ]
+  if !physical_equal(apply_delta(warmed40, warmed_miss), warmed40) {
+    panic("warmed all-miss shift run did not preserve physical_equal")
+  }
+  // (d) put new item then patch its nested child field in the same shift run
+  let ops_put_patch : Array[codec::Json] = [
+    kr_op_obj([("path", items_path), ("key", id_key), ("put", kr_op_obj([("id", codec::Json::String("fresh")), ("meta", kr_op_obj([("count", codec::Json::Number(1.0, Option::None))]))])), ("before", codec::Json::String("k0"))]),
+    kr_op_obj([("path", items_path), ("key", id_key), ("patch", codec::Json::String("fresh")), ("ops", codec::Json::Array([kr_op_obj([("path", codec::Json::Array([codec::Json::String("meta"), codec::Json::String("count")])), ("set", codec::Json::Number(42.0, Option::None))])]))]),
+  ]
+  kr_check_ref("put-then-patch-nested", base40, ops_put_patch) |> ignore
+  // (e) empty -> single -> empty -> insert again
+  let empty_old = kr_op_obj([("items", codec::Json::Array([]))])
+  let ops_empty_cycle : Array[codec::Json] = [
+    kr_op_obj([("path", items_path), ("key", id_key), ("put", kr_op_obj([("id", codec::Json::String("only")), ("v", codec::Json::Number(1.0, Option::None))])), ("before", codec::Json::Null)]),
+    kr_op_obj([("path", items_path), ("key", id_key), ("move", codec::Json::String("only")), ("before", codec::Json::String("only"))]),
+    kr_op_obj([("path", items_path), ("key", id_key), ("drop", codec::Json::String("only"))]),
+    kr_op_obj([("path", items_path), ("key", id_key), ("put", kr_op_obj([("id", codec::Json::String("again")), ("v", codec::Json::Number(2.0, Option::None))])), ("before", codec::Json::String("missing"))]),
+  ]
+  kr_check_ref("empty-cycle", empty_old, ops_empty_cycle) |> ignore
+  // (f) pure patch run on ["a"] followed by path switch to ["b"] shift run and back to ["a"]
+  let ab_old = kr_op_obj([("a", codec::Json::Array(kr_mk_items(40))), ("b", codec::Json::Array(kr_mk_items(40)))])
+  let pa = codec::Json::Array([codec::Json::String("a")])
+  let pb = codec::Json::Array([codec::Json::String("b")])
+  let ops_switch : Array[codec::Json] = [
+    kr_op_obj([("path", pa), ("key", id_key), ("patch", codec::Json::String("k1")), ("ops", codec::Json::Array([kr_op_obj([("path", codec::Json::Array([codec::Json::String("v")])), ("set", codec::Json::Number(11.0, Option::None))])]))]),
+    kr_op_obj([("path", pa), ("key", id_key), ("patch", codec::Json::String("k2")), ("ops", codec::Json::Array([kr_op_obj([("path", codec::Json::Array([codec::Json::String("v")])), ("set", codec::Json::Number(22.0, Option::None))])]))]),
+    kr_op_obj([("path", pb), ("key", id_key), ("move", codec::Json::String("k3")), ("before", codec::Json::String("k0"))]),
+    kr_op_obj([("path", pb), ("key", id_key), ("patch", codec::Json::String("k3")), ("ops", codec::Json::Array([kr_op_obj([("path", codec::Json::Array([codec::Json::String("v")])), ("set", codec::Json::Number(33.0, Option::None))])]))]),
+    kr_op_obj([("path", pa), ("key", id_key), ("move", codec::Json::String("k2")), ("before", codec::Json::String("k0"))]),
+    kr_op_obj([("path", pa), ("key", id_key), ("drop", codec::Json::String("k1"))]),
+  ]
+  kr_check_ref("pure-patch-then-switch", ab_old, ops_switch) |> ignore
+}

@@ -7,7 +7,9 @@
 //   in   3 input  JSON  {op:"touch", type:"begin"|"move"|"end", x, y, edge?}, {op:"scroll", x, y, dx, dy},
 //                       {op:"key", type:"down"|"up", usage} (a USB HID keyboard usage), {op:"button", name}
 //                       ("home", "lock", "siri", "side_button", "app_switcher", "keyboard": the software
-//                       keyboard shown or hidden), {op:"paste", text} (the device's pasteboard set, then ⌘V);
+//                       keyboard shown or hidden), {op:"hid", page, usage, down, epoch?, seq?} (a hardware
+//                       button ordered per simulator UDID), {op:"paste", text} (the device's pasteboard set,
+//                       then ⌘V);
 //                       {op:"pose", name} (an iPhone Duo's hinge: "closed", "book", "open"), {op:"rotate"} (the device
 //                       turned a quarter; its picture follows what its UI does);
 //                       x, y 0..1 of the device's screen, edge 0 none, 2 top, 3 bottom (a system gesture)
@@ -43,10 +45,13 @@ final class SimulatorView: ScreenView {
   var rotationPool: CVPixelBufferPool?
   var rotationSize = (0, 0)
   var rotationFormat: OSType = 0
-  /// When a button of the device last went down (`hid`), until it comes up.
-  var buttonDown: ContinuousClock.Instant?
-  /// The ops posted, one after another.
-  var ops: AsyncStream<[String: Any]>.Continuation?
+  /// Per-UDID hardware button coordinator and shared button injector across concurrent views of the same simulator.
+  private let buttonCoordinator: SimulatorButtonCoordinator
+  private let buttonInjector: SharedSimulatorButtonInjector
+  private let buttonViewID: UInt64
+  private let buttonReleased = Once()
+  /// The ops posted, one after another (release draining separated from cancellable non-release ops).
+  private let opQueue = SimulatorOpQueue()
   /// The bounds and the part of the device's screen as the capture reads them (on its own queue), and the part the
   /// latest picture shows (nil: the whole).
   let scaling = NSLock()
@@ -67,8 +72,27 @@ final class SimulatorView: ScreenView {
 
   init(channel: Channel, options: [String: Any], udid: String) {
     self.udid = udid
+    let buttonEpoch = (options["buttonEpoch"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+    let acquired = SimulatorButtonHub.shared.acquire(udid: udid, epoch: buttonEpoch)
+    self.buttonCoordinator = acquired.coordinator
+    self.buttonInjector = acquired.injector
+    self.buttonViewID = acquired.viewID
     super.init(channel: channel, options: options)
     limits = (maxWidth, maxHeight)
+  }
+
+  deinit {
+    if let removed = releaseButtonHub() {
+      Task { await removed.close() }
+    }
+  }
+
+  private func releaseButtonHub() -> SharedSimulatorButtonInjector? {
+    if buttonReleased.take() {
+      buttonCoordinator.unregisterOpenView(viewID: buttonViewID)
+      return SimulatorButtonHub.shared.release(udid: udid)
+    }
+    return nil
   }
 
   override func start() {
@@ -78,6 +102,7 @@ final class SimulatorView: ScreenView {
       do {
         let helper = Bundle.main.resourceURL?.appendingPathComponent("stillfail-duo-hid").path ?? ""
         try await injector.setup(deviceUDID: udid, duoHelper: helper)
+        try await buttonInjector.ensureReady(deviceUDID: udid, duoHelper: helper)
         if await injector.isFoldable() {
           await followPanels()
         } else if let said = await enumerated() {
@@ -131,10 +156,8 @@ final class SimulatorView: ScreenView {
       }
     }
     started.wait()
-    let (stream, continuation) = AsyncStream<[String: Any]>.makeStream()
-    ops = continuation
-    background { [weak self] in
-      for await op in stream { await self?.perform(op) }
+    opQueue.start { [self] op in
+      await self.perform(op)
     }
   }
 
@@ -169,12 +192,25 @@ final class SimulatorView: ScreenView {
     if bootLog?.isRunning == true { bootLog?.terminate() }
     followed?.finish()
     if let rotation { VTPixelRotationSessionInvalidate(rotation) }
-    ops?.finish()
     super.stop()
     let done = DispatchSemaphore(value: 0)
-    Task {
-      await capture.stop()
-      await injector.close()
+    Task { [self] in
+      await self.opQueue.shutdown(
+        coordinator: self.buttonCoordinator,
+        viewID: self.buttonViewID,
+        sendRelease: { [buttonInjector] page, usage, down in
+          await buttonInjector.sendHardwareButton(page: page, usage: usage, down: down)
+        },
+        close: { [capture, injector] in
+          await capture.stop()
+          await injector.close()
+        },
+        releaseHub: { [self] in
+          if let removed = self.releaseButtonHub() {
+            await removed.close()
+          }
+        }
+      )
       done.signal()
     }
     _ = done.wait(timeout: .now() + 2)
@@ -286,8 +322,49 @@ final class SimulatorView: ScreenView {
     unturned(p, (4 - turn) % 4)
   }
 
+  static func parseButtonStamp(_ op: [String: Any]) -> (epoch: String?, seq: Int64?)? {
+    let rawEpoch = op["epoch"]
+    let rawSeq = op["seq"]
+    let hasEpoch = rawEpoch != nil && !(rawEpoch is NSNull)
+    let hasSeq = rawSeq != nil && !(rawSeq is NSNull)
+    if !hasEpoch && !hasSeq {
+      return (nil, nil)
+    }
+    guard hasEpoch && hasSeq,
+      let epoch = rawEpoch as? String, !epoch.isEmpty,
+      let number = rawSeq as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+      let seq = Int64(exactly: number), seq > 0
+    else {
+      return nil
+    }
+    return (epoch, seq)
+  }
+
+  static func parseHIDOp(_ op: [String: Any]) -> (page: UInt32, usage: UInt32, down: Bool, epoch: String?, seq: Int64?)? {
+    guard let pageNum = op["page"] as? NSNumber, CFGetTypeID(pageNum) != CFBooleanGetTypeID(),
+      let page = UInt32(exactly: pageNum),
+      let usageNum = op["usage"] as? NSNumber, CFGetTypeID(usageNum) != CFBooleanGetTypeID(),
+      let usage = UInt32(exactly: usageNum),
+      let down = op["down"] as? Bool,
+      let stamp = parseButtonStamp(op)
+    else {
+      return nil
+    }
+    return (page, usage, down, stamp.epoch, stamp.seq)
+  }
+
+  static func namedButtonHID(_ name: String) -> (page: UInt32, usage: UInt32)? {
+    switch name {
+    case "home": return (0x0C, 0x40)
+    case "lock", "side_button": return (0x0C, 0x30)
+    case "volume_up": return (0x0C, 0xE9)
+    case "volume_down": return (0x0C, 0xEA)
+    default: return nil
+    }
+  }
+
   override func post(_ op: [String: Any]) {
-    ops?.yield(op)
+    opQueue.yield(op)
   }
 
   func perform(_ op: [String: Any]) async {
@@ -313,21 +390,41 @@ final class SimulatorView: ScreenView {
       guard let type = op["type"] as? String, ["down", "up"].contains(type), let usage = (op["usage"] as? NSNumber)?.uint32Value, usage > 0, usage < 0x100 else { return }
       await injector.sendKey(type: type, usage: usage)
     case "button":
-      switch op["name"] as? String {
-      case "keyboard": await injector.toggleSoftwareKeyboard()
-      case let name? where ["home", "lock", "siri", "side_button", "app_switcher", "volume_up", "volume_down"].contains(name): await injector.sendButton(button: name, deviceUDID: udid)
-      default: return
+      guard let name = op["name"] as? String else { return }
+      if let hid = Self.namedButtonHID(name) {
+        guard let stamp = Self.parseButtonStamp(op) else { return }
+        await buttonCoordinator.performMomentary(
+          viewID: buttonViewID,
+          page: hid.page,
+          usage: hid.usage,
+          epoch: stamp.epoch,
+          seq: stamp.seq,
+          sendRelease: { [buttonInjector] page, usage, down in
+            await buttonInjector.sendHardwareButton(page: page, usage: usage, down: down)
+          },
+          sendTap: { [buttonInjector, udid] in
+            await buttonInjector.sendButton(button: name, deviceUDID: udid)
+          }
+        )
+      } else {
+        switch name {
+        case "keyboard": await injector.toggleSoftwareKeyboard()
+        case "siri", "app_switcher": await injector.sendButton(button: name, deviceUDID: udid)
+        default: return
+        }
       }
     case "hid":
-      guard let page = (op["page"] as? NSNumber)?.uint32Value, let usage = (op["usage"] as? NSNumber)?.uint32Value, let down = op["down"] as? Bool else { return }
-      // (a press as short as a click's is not seen as one by the device: held as long as injector.sendButton holds its own)
-      if down {
-        buttonDown = .now
-      } else if let at = buttonDown {
-        buttonDown = nil
-        try? await Task.sleep(until: at + .milliseconds(80), clock: .continuous)
+      guard let parsed = Self.parseHIDOp(op) else { return }
+      await buttonCoordinator.perform(
+        viewID: buttonViewID,
+        page: parsed.page,
+        usage: parsed.usage,
+        down: parsed.down,
+        epoch: parsed.epoch,
+        seq: parsed.seq
+      ) { [buttonInjector] page, usage, down in
+        await buttonInjector.sendHardwareButton(page: page, usage: usage, down: down)
       }
-      await injector.sendHardwareButton(page: page, usage: usage, down: down)
     case "memory_warning":
       await injector.simulateMemoryWarning()
     case "pose":
@@ -623,13 +720,15 @@ final class SimulatorView: ScreenView {
       // (CoreDevice's own devicectl: Xcode's, as its simctl, is a script that may first run `xcodebuild -runFirstLaunch`, which
       // waits for an administrator's password nobody at this view can give)
       let copied = await Self.piped(text, "/Library/Developer/PrivateFrameworks/CoreDevice.framework/Versions/A/Resources/bin/devicectl", ["device", "pasteboard", "copy", "--device", udid, "--timeout", "5", "--quiet"])
-      if copied { return true }
+      if copied || Task.isCancelled { return copied }
     }
+    if Task.isCancelled { return false }
     return await Self.piped(text, "/Library/Developer/PrivateFrameworks/CoreSimulator.framework/Versions/A/Resources/bin/simctl", ["pbcopy", udid])
   }
 
   /// `file` run with `text` on its stdin; whether it succeeded. Ended after `limit`: a person's next keys wait on it.
   static func piped(_ text: String, _ file: String, _ arguments: [String], limit: TimeInterval = 8) async -> Bool {
+    guard !Task.isCancelled else { return false }
     let process = Process()
     process.executableURL = URL(fileURLWithPath: file)
     process.arguments = arguments
@@ -638,29 +737,51 @@ final class SimulatorView: ScreenView {
     process.standardOutput = FileHandle.nullDevice
     process.standardError = FileHandle.nullDevice
     let timer = DispatchWorkItem { if process.isRunning { process.terminate() } }
-    return await withCheckedContinuation { done in
-      process.terminationHandler = {
-        // (cancelled, the timer does nothing at its time; the queue still keeps it, and the process with it, until then. The
-        // handler is let go of here: it holds the timer, which holds the process)
-        timer.cancel()
-        $0.terminationHandler = nil
-        done.resume(returning: $0.terminationStatus == 0)
+    let stateLock = NSLock()
+    var cancelled = false
+    var launched = false
+    return await withTaskCancellationHandler {
+      await withCheckedContinuation { done in
+        process.terminationHandler = {
+          // (cancelled, the timer does nothing at its time; the queue still keeps it, and the process with it, until then. The
+          // handler is let go of here: it holds the timer, which holds the process)
+          timer.cancel()
+          $0.terminationHandler = nil
+          done.resume(returning: $0.terminationStatus == 0)
+        }
+        stateLock.lock()
+        if cancelled {
+          stateLock.unlock()
+          process.terminationHandler = nil
+          done.resume(returning: false)
+          return
+        }
+        do {
+          try process.run()
+          launched = true
+          stateLock.unlock()
+        } catch {
+          stateLock.unlock()
+          process.terminationHandler = nil
+          done.resume(returning: false)
+          return
+        }
+        Deadlines.queue.asyncAfter(deadline: .now() + limit, execute: timer)
+        // In a thread of its own: more than the pipe holds waits until the program reads it, and here that would keep one of
+        // the few threads that every task shares (one a core), in the shared queue one of its own.
+        Thread.detachNewThread {
+          // (never `write(_:)`: to a program that is gone it throws an exception that Swift cannot catch, which ends this app)
+          try? input.fileHandleForWriting.write(contentsOf: Data(text.utf8))
+          try? input.fileHandleForWriting.close()
+        }
       }
-      do {
-        try process.run()
-      } catch {
-        process.terminationHandler = nil
-        done.resume(returning: false)
-        return
-      }
-      Deadlines.queue.asyncAfter(deadline: .now() + limit, execute: timer)
-      // In a thread of its own: more than the pipe holds waits until the program reads it, and here that would keep one of
-      // the few threads that every task shares (one a core), in the shared queue one of its own.
-      Thread.detachNewThread {
-        // (never `write(_:)`: to a program that is gone it throws an exception that Swift cannot catch, which ends this app)
-        try? input.fileHandleForWriting.write(contentsOf: Data(text.utf8))
-        try? input.fileHandleForWriting.close()
-      }
+    } onCancel: {
+      stateLock.lock()
+      cancelled = true
+      let shouldTerminate = launched
+      stateLock.unlock()
+      timer.cancel()
+      if shouldTerminate && process.isRunning { process.terminate() }
     }
   }
 }

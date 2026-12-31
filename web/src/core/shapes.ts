@@ -558,7 +558,7 @@ export interface PrefsView {
 	onlyMine?: boolean;
 	/** The chat list shows only the watching chats (监控中); never with `only_mine`. */
 	onlyWatching?: boolean;
-	/** How a workspace's chats are shown on this device, by workspace: `board` (by columns), or none (its list). */
+	/** How a workspace's chats are shown on this device, by workspace: `board`, `builtin:<plugin>/<view>`, `plugin:<plugin>/<view>`, or none (its list). */
 	boardViews?: Record<string, string>;
 	/** How a workspace's board columns are grouped on this device, by workspace; none: `state`. */
 	boardGroups?: Record<string, BoardGroup>;
@@ -569,6 +569,8 @@ export interface PrefsView {
 	 * taken into the `boardDrafts` topic's once and left out of here.
 	 */
 	boardDrafts?: Record<string, BoardDraft[]>;
+	/** Per-view local display options keyed by `<workspace>\n<viewId>`, shallow-merged per option (`null` deletes one option or the whole view entry). */
+	chatViewOptions?: Record<string, Record<string, string>>;
 	/**
 	 * The list filter chosen in each workspace, by workspace; one not there goes by `only_mine` and `only_watching`
 	 * (one filter for all, as devices kept it before).

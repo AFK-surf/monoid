@@ -446,7 +446,7 @@ fn test_group_connect_parity_e2e(w : World, base : String) -> Result[Unit, Strin
         let _ = opened_ch.recv()
         let post_file = fn(rel : String, name : String) -> Result[String, String] {
           let reply : Channel[Result[String, String]] = Channel::new(1)
-          let meta = host_connects::GroupPostMeta::{ session: "s1", identity: "", state: "" }
+          let meta = host_connects::GroupPostMeta::{ session: "s1", identity: "", state: "", db_text: None, db_card_raw: None, db_quotes_raw: None }
           let files = ImmArray::from_array([host_connects::GroupOutFile::{ root_dir: files_dir, rel_path: rel, name: name }])
           let cmd = host_connects::GroupOutboundCmd::Post("ws-g", "sp_team", "lobby", name, None, files, meta, clock_monotonic_us() / 1000L + 30000L, AtomicInt::new(0), reply)
           if !bridge.send_outbound("g1", cmd) { return Err("send_outbound failed") }

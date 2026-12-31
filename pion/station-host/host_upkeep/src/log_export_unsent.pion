@@ -18,7 +18,6 @@
 //
 // A disk that is full, read-only or broken, or a damaged file: the lines are given up, and neither start nor stop fails.
 import "base_codec"
-import "crypto"
 import "host_mesh"
 import "host_native"
 import "host_runtime"
@@ -174,7 +173,7 @@ pub fn LogExportHandle::say_kept(self : LogExportHandle, lines : Array[LogLine],
   let station = if enrolled_station_id(self.data) is None { "" } else {
     match unsent_station(self.data) { Some(id) => id; None => return true }
   }
-  let own = crypto::sha256_hex(raw.to_bytes()).slice(0, 8)
+  let own = host_shim::sha256_hex(raw.to_bytes()).slice(0, 8)
   if self.write_unsent(station, lines, lines[0].ms, if at > 0L { at } else { 0L }, own, 0) { return true }
   for line in lines { self.add(line) }
   false

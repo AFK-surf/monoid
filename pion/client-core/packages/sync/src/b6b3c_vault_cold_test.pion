@@ -243,7 +243,10 @@ test "vault B6b-3c: an interrupted item rewrite resumes after opening, restart, 
       st.routes.remove("GET /vault/items")
       core.vault_station_opened(vt_addr())
       let _ = rt.run_ready()
-      vt_must(w2_held(core).get_in("before", vid).is_none(), "a complete station read settles the earlier envelope")
+      vt_must(w2_held(core).get_in("before", vid).is_some(), "an unread second station keeps the earlier envelope until read")
+      core.vault_station_opened(addr)
+      let _ = rt.run_ready()
+      vt_must(w2_held(core).get_in("before", vid).is_none(), "a complete read of every station holding the vault settles the earlier envelope")
     }
   }
 }

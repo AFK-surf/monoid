@@ -8,6 +8,7 @@ struct SlotConfigIndex {
   hosted : Map[String, base_codec::Json]
   all : Map[String, base_codec::Json]
   profile_ak : Map[String, String]
+  lease_caps : Map[String, Int]
   account_cap : Map[String, Option[Int]]
   shares_by_ak : Map[String, Array[(String, base_codec::Json)]]
   local_active_by_ak : Map[String, Int]
@@ -19,13 +20,70 @@ fn SlotBook::account_key(self : SlotBook, data : String, p : base_codec::Json) -
   account_key_for_email(p, email_of_disk_with(Some(self.email_cache), data, p))
 }
 
-fn profile_cap(slots : SlotBook, p : base_codec::Json, initial : Option[Int]) -> Option[Int] {
+fn lease_cap(l : base_codec::Json) -> Option[Int] {
+  match whole_from(jget(l, "max_concurrent_sessions"), 1.0) {
+    Some(n) if n <= 64.0 => Some(n.to_int())
+    _ => None
+  }
+}
+
+fn pool_lease_caps(leases : Array[base_codec::Json]) -> Map[String, Int] {
+  let caps : Map[String, Int] = Map::new()
+  for l in leases {
+    let pid = jstr(l, "profile_id")
+    if pid == "" { continue }
+    if let Some(c) = lease_cap(l) {
+      if c <= caps.get(pid).unwrap_or(c) { caps.set(pid, c) }
+    }
+  }
+  caps
+}
+
+// Compare the effective leases after a write, including recovery after a failed write.
+fn Sharing::push_changed_lease_caps(self : Sharing, before : Array[base_codec::Json], w : Option[World]) -> Unit {
+  let old = pool_lease_caps(before)
+  let current = pool_lease_caps(self.pool_leases())
+  let changed : Array[String] = []
+  for pid in old.keys() { if old.get(pid) != current.get(pid) { changed.push(pid) } }
+  for pid in current.keys() { if !old.contains(pid) { changed.push(pid) } }
+  if changed.length() == 0 { return }
+  // pass queues a roster request. Publish the new version before sending any slot update.
+  let _ = self.sync_hosted(w)
+  let now = sh_now(w)
+  let idx = self.build_slot_index()
+  idx.count_remote(self.slots, now)
+  let accounts : Map[String, Bool] = Map::new()
+  for pid in changed {
+    if let Some(ak) = idx.profile_ak.get(pid) { accounts.set(ak, true) }
+  }
+  // Compare both sets of limits over the same profiles, including other logins for the account.
+  let prior = SlotConfigIndex::{ ..idx, lease_caps: old, account_cap: Map::new() }
+  for pid in idx.profiles.keys() {
+    let ak = idx.profile_ak[pid]
+    if accounts.contains(ak) { prior.account_cap.set(ak, prior.cap_for(self.slots, idx.profiles[pid], ak)) }
+  }
+  let mut opened = false
+  for ak in accounts.keys() {
+    self.broadcast_slots_for_account(idx, ak, "", now~)
+    match (prior.account_cap[ak], idx.account_cap[ak]) {
+      (Some(_), None) => opened = true
+      (Some(a), Some(b)) if b > a => opened = true
+      _ => ()
+    }
+  }
+  if opened { self.wake_slot_freed() }
+}
+
+fn profile_cap(slots : SlotBook, p : base_codec::Json, initial : Option[Int], override_cap~ : Option[Int] = None) -> Option[Int] {
   let mut best = initial
   let consider = fn(c : Int) -> Unit {
     if c <= 0 { return }
     match best { Some(b) if c >= b => (); _ => best = Some(c) }
   }
-  match jget(pool_run_profile(p), "maxConcurrentSessions") { Num(n, _) => consider(n.to_int()); _ => () }
+  match override_cap {
+    Some(c) => consider(c)
+    None => match jget(pool_run_profile(p), "maxConcurrentSessions") { Num(n, _) => consider(n.to_int()); _ => () }
+  }
   let sid = jstr(jget(p, "share"), "id")
   if sid != "" {
     match slots.borrowed_host_cap.get(sid) { Some(Some(c)) => consider(c); _ => () }
@@ -33,8 +91,15 @@ fn profile_cap(slots : SlotBook, p : base_codec::Json, initial : Option[Int]) ->
   best
 }
 
+// Replace only this profile's local limit. Other profiles of the account still constrain it.
+fn SlotConfigIndex::cap_for(self : SlotConfigIndex, slots : SlotBook, p : base_codec::Json, ak : String) -> Option[Int] {
+  let cap = if borrowed_profile(p) { None } else { self.lease_caps.get(jstr(p, "id")) }
+  profile_cap(slots, p, self.account_cap.get(ak).unwrap_or(None), override_cap=cap)
+}
+
 fn Sharing::build_slot_index(self : Sharing, include_pool~ : Bool = true) -> SlotConfigIndex {
   let idx = SlotConfigIndex::{
+    lease_caps: pool_lease_caps(self.pool_leases()),
     profiles: Map::new(), leases: Map::new(), hosted: Map::new(), all: Map::new(),
     profile_ak: Map::new(), account_cap: Map::new(), shares_by_ak: Map::new(),
     local_active_by_ak: Map::new(), remote: Map::new(), by_peer: Map::new(),
@@ -44,7 +109,7 @@ fn Sharing::build_slot_index(self : Sharing, include_pool~ : Bool = true) -> Slo
     let ak = self.slots.account_key(self.data, p)
     if !idx.profiles.contains(pid) { idx.profiles.set(pid, p) }
     idx.profile_ak.set(pid, ak)
-    idx.account_cap.set(ak, profile_cap(self.slots, p, idx.account_cap.get(ak).unwrap_or(None)))
+    idx.account_cap.set(ak, idx.cap_for(self.slots, p, ak))
     let share = jget(p, "share")
     let sid = jstr(share, "id")
     if sid != "" && !jtrue(share, "borrowed") {

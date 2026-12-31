@@ -1,16 +1,8 @@
-// Deterministic tests for the production zero-stub `reader_sessions` assembly.
+// Unit tests for `reader_sessions`: which program each message of the host's is for, and what a new generation keeps.
 
-import "base_codec"
-import "effect"
-import "sessions_actors"
-import "sessions_agents"
 import "sessions_core"
 import "sessions_jobs_live"
 import "sessions_remote"
-
-fn test_store_provider(_gen : sessions_core::HubGen) -> Option[sessions_actors::StoreDb] {
-  None
-}
 
 fn test_fmt_num(n : Double) -> String {
   let i = n.to_int64()
@@ -22,305 +14,203 @@ fn test_fmt_num(n : Double) -> String {
 }
 
 fn new_test_app(host : sessions_core::SessionHost) -> SessionsApp {
-  SessionsApp::new_with(host, "/", test_store_provider, test_fmt_num)
+  SessionsApp::new_with(host, "/", test_fmt_num)
 }
 
-fn assert_holding_zero(host : sessions_core::SessionHost) -> Unit {
+/// Hand the app a message and run what it set going, as its host does.
+fn hear(app : SessionsApp, line : String) -> Unit {
+  match sessions_core::parse_json_strict(line) {
+    Ok(said) => app.heard_json(said)
+    Err(_) => assert(false)
+  }
+  app.quiet()
+  app.host.tick()
+}
+
+fn close_clean(app : SessionsApp) -> Unit {
+  let host = app.host
+  app.close()
+  host.tick()
   let (h0, h1, h2, h3, h4, h5) = host.rt.holding()
   assert(h0 == 0 && h1 == 0 && h2 == 0 && h3 == 0 && h4 == 0 && h5 == 0)
 }
 
-fn str_has(haystack : String, needle : String) -> Bool {
-  haystack.index_of(needle) >= 0
+fn last_said(mem : sessions_core::MemHostTransport) -> String {
+  mem.stdout_lines[mem.stdout_lines.length() - 1]
 }
 
-test "reader_sessions: production assembly has ZERO stubs (has_stubs == false)" {
-  let mem = sessions_core::MemHostTransport::new()
-  let host = sessions_core::SessionHost::for_test(mem)
-  let app = new_test_app(host)
-  assert(!app.has_stubs())
-  assert(!app.actors.has_stubs())
-  assert(!app.dispatch_ref().is_stub)
-  app.close()
+/// The first message said since `from` that has `needle` in it, or "".
+fn said_with(mem : sessions_core::MemHostTransport, from : Int, needle : String) -> String {
+  for i in from..<mem.stdout_lines.length() {
+    if mem.stdout_lines[i].index_of(needle) >= 0 {
+      return mem.stdout_lines[i]
+    }
+  }
+  ""
 }
 
-test "reader_sessions: emits ready without active/seen, handles db:null, quiet, and clean EOF 0" {
+fn rpc_id(said : String) -> Int {
+  match sessions_core::parse_json_strict(said) {
+    Ok(j) => match sessions_core::num_of(sessions_core::jget(j, "rpc")) {
+      Some(id) => id.to_int()
+      None => -1
+    }
+    Err(_) => -1
+  }
+}
+
+test "reader_sessions: a new generation is quiet, and an answer or a timer nobody knows only counts as seen" {
   let mem = sessions_core::MemHostTransport::new()
-  mem.push_stdin("{\"db\":null}\n")
-  mem.push_eof()
+  let app = new_test_app(sessions_core::SessionHost::for_test(mem))
+  hear(app, "{\"db\":null}")
+  assert(mem.stdout_lines == ["{\"quiet\":true,\"active\":0,\"seen\":1}"])
 
-  let host = sessions_core::SessionHost::for_test(mem)
-  let app = new_test_app(host)
-  assert(!app.has_stubs())
+  hear(app, "{\"answer\":999,\"value\":null}")
+  assert(last_said(mem) == "{\"quiet\":true,\"active\":0,\"seen\":2}")
+  hear(app, "{\"due\":888}")
+  assert(last_said(mem) == "{\"quiet\":true,\"active\":0,\"seen\":3}")
+  hear(app, "{\"call\":1,\"actor\":\"#nobody\",\"method\":\"start\",\"args\":[]}")
+  assert(last_said(mem) == "{\"quiet\":true,\"active\":0,\"seen\":4}")
 
-  let code = sessions_core::run_host_loop(host, fn(_h : sessions_core::SessionHost, k) -> Unit {
-    serve_sessions_k(app, k)
-  })
-  assert(code == 0)
+  assert(mem.stdout_lines.length() == 4)
   assert(mem.stderr_lines.length() == 0)
-  assert(mem.exit_codes.length() == 1)
-  assert(mem.exit_codes[0] == 0)
-  assert(mem.stdout_lines.length() == 2)
-  assert(mem.stdout_lines[0] == "{\"ready\":true}")
-  assert(mem.stdout_lines[1] == "{\"quiet\":true,\"active\":0,\"seen\":1}")
-  assert_holding_zero(host)
-  assert(app.agents.delta_timer_count() == 0)
+  close_clean(app)
 }
 
-test "reader_sessions: same-chunk freeze (numeric) + routed (numeric) through real Agents and Actors" {
-  let mem = sessions_core::MemHostTransport::new()
-  // Real Node payloads: `{"freeze":1}` (mb-agents.ts:297) + `{"routed":2}` (mb-actor.ts:655) in one chunk.
-  mem.push_stdin("{\"freeze\":1}\n{\"routed\":2}\n")
-  mem.push_round_barrier()
-  mem.push_eof()
-
-  let host = sessions_core::SessionHost::for_test(mem)
-  let code = run_sessions_with_host_and(host, "/", test_store_provider, test_fmt_num)
-  assert(code == 0)
-  assert(mem.stderr_lines.length() == 0)
-  assert(mem.stdout_lines.length() == 3)
-  assert(mem.stdout_lines[0] == "{\"ready\":true}")
-  assert(mem.stdout_lines[1] == "{\"frozen\":1,\"states\":{}}")
-  assert(mem.stdout_lines[2] == "{\"quiet\":true,\"active\":0,\"seen\":1}")
-  assert_holding_zero(host)
-}
-
-test "reader_sessions: same-chunk answer + due emits quiet before EOF, and non-actor line emits no quiet" {
+test "reader_sessions: a message with db and due makes a new generation, and what is for the old one is dropped" {
   let mem = sessions_core::MemHostTransport::new()
   let host = sessions_core::SessionHost::for_test(mem)
   let app = new_test_app(host)
+  hear(app, "{\"db\":null}")
 
-  // Non-actor line (`{"codexReplay":7,"notices":[]}`) goes to Agents and must NOT emit `quiet`.
-  mem.push_stdin("{\"codexReplay\":7,\"notices\":[]}\n")
-  mem.push_round_barrier()
-  // Same-chunk `answer` + `due` (unknown ids still increment `seen` and emit `quiet` before EOF).
-  mem.push_stdin("{\"answer\":999,\"value\":null}\n{\"due\":888}\n")
-  mem.push_round_barrier()
-  mem.push_eof()
+  // A stop waits for the store's answer, and a hold of `#live` for its timer.
+  hear(app, "{\"call\":5,\"actor\":\"#jobs\",\"method\":\"stop\",\"args\":[\"j1\"]}")
+  let asked = rpc_id(said_with(mem, 0, "\"store.getJob\""))
+  assert(asked > 0)
+  let old_live = app.live_ctx()
+  let old_epoch = app.gen().counters.epoch
+  let timer = host.alloc_id()
+  old_live.state.holds.set("s1", 1)
+  old_live.state.timer_actions.set(timer, (old_epoch, sessions_jobs_live::LiveTimerAction::ReleaseHold("s1")))
 
-  let code = sessions_core::run_host_loop(host, fn(_h : sessions_core::SessionHost, k) -> Unit {
-    serve_sessions_k(app, k)
-  })
-  assert(code == 0)
+  hear(app, "{\"due\":" + timer.to_string() + ",\"db\":null}")
+  assert(app.gen().counters.epoch == old_epoch + 1)
+  assert(last_said(mem) == "{\"quiet\":true,\"active\":0,\"seen\":1}")
+
+  let before = mem.stdout_lines.length()
+  hear(app, "{\"answer\":" + asked.to_string() + ",\"value\":null}")
+  hear(app, "{\"due\":" + timer.to_string() + "}")
+  assert(said_with(mem, before, "\"returned\"") == "")
+  assert(mem.stdout_lines.length() == before + 2)
+  assert(last_said(mem) == "{\"quiet\":true,\"active\":0,\"seen\":3}")
   assert(mem.stderr_lines.length() == 0)
-  assert(mem.stdout_lines.length() == 3)
-  assert(mem.stdout_lines[0] == "{\"ready\":true}")
-  assert(mem.stdout_lines[1] == "{\"quiet\":true,\"active\":0,\"seen\":1}")
-  assert(mem.stdout_lines[2] == "{\"quiet\":true,\"active\":0,\"seen\":2}")
-  assert_holding_zero(host)
-  assert(app.agents.delta_timer_count() == 0)
+  close_clean(app)
 }
 
-test "reader_sessions: db priority over due (actors.mbt:799) and stale post-db answer/due/routed discarded" {
+test "reader_sessions: a new generation has programs of its own, and keeps the root of the remote one" {
   let mem = sessions_core::MemHostTransport::new()
   let host = sessions_core::SessionHost::for_test(mem)
   let app = new_test_app(host)
+  hear(app, "{\"db\":null}")
+  hear(app, "{\"call\":1,\"actor\":\"#remote\",\"method\":\"start\",\"args\":[\"/data/remote\"]}")
+  assert(app.remote_ctx().state.root == "/data/remote")
+  app.jobs_ctx().state.looking = true
 
-  // Seed a timer and an actor in epoch 0 before testing branch priority + rotation discard.
-  let stale_tid = host.alloc_id()
-  let mut stale_fired = false
-  app.gen().register_timer(host, stale_tid, fn() -> Unit {
-    stale_fired = true
-  })
-  let _ = app.actors.actor("s-old", "claude")
-
-  // Frame 1: db:null (seen=1), Frame 2: drainCapQueue:true (seen=2),
-  // Frame 3: {"due":123,"db":null} MUST take the `db` rotation branch (resets seen=1) and NOT fire due!
-  app.heard("{\"db\":null}")
-  app.actors.quiet()
-  app.heard("{\"drainCapQueue\":true}")
-  app.actors.quiet()
-  let epoch_before = app.gen().counters.epoch
-  app.heard("{\"due\":" + stale_tid.to_string() + ",\"db\":null}")
-  app.actors.quiet()
-  assert(app.gen().counters.epoch == epoch_before + 1)
-  assert(!stale_fired)
-  assert(app.gen().counters.seen == 1)
-  assert(mem.stdout_lines[mem.stdout_lines.length() - 1] == "{\"quiet\":true,\"active\":0,\"seen\":1}")
-
-  // Stale old-gen answer / due / routed frames after rotation must be silently discarded with 0 errors.
-  let out_before = mem.stdout_lines.length()
-  app.heard("{\"answer\":777,\"value\":null}")
-  app.heard("{\"due\":" + stale_tid.to_string() + "}")
-  app.heard("{\"routed\":99,\"batch\":1,\"generation\":1,\"actor\":\"s-old\"}")
-  assert(!stale_fired)
-  assert(mem.stdout_lines.length() == out_before)
-  assert(mem.stderr_lines.length() == 0)
-
-  app.close()
-  host.tick()
-  assert_holding_zero(host)
-  assert(app.agents.delta_timer_count() == 0)
+  let epoch = app.gen().counters.epoch
+  hear(app, "{\"db\":null}")
+  assert(app.gen().counters.epoch == epoch + 1)
+  assert(app.jobs_ctx().gen.counters.epoch == epoch + 1)
+  assert(app.live_ctx().gen.counters.epoch == epoch + 1)
+  assert(app.remote_ctx().gen.counters.epoch == epoch + 1)
+  assert(!app.gen().counters.sealed)
+  assert(!app.jobs_ctx().state.looking)
+  assert(app.remote_ctx().state.root == "/data/remote")
+  close_clean(app)
 }
 
-test "reader_sessions: db rotation rebuilds Jobs/Live/Remote on new HubGen while keeping Agents alive" {
-  let mem = sessions_core::MemHostTransport::new()
-  let host = sessions_core::SessionHost::for_test(mem)
-  let app = new_test_app(host)
-
-  // Seed process-scoped Agents with a Codex replay before `{"db":null}` rotation.
-  app.agents.told("{\"codexReplay\":42,\"notices\":[]}")
-  assert(app.agents.replay_count() == 1)
-
-  let epoch0 = app.gen().counters.epoch
-  assert(app.jobs_ctx().gen.counters.epoch == epoch0)
-  assert(app.live_ctx().gen.counters.epoch == epoch0)
-  assert(app.remote_ctx().gen.counters.epoch == epoch0)
-
-  // Rotate generation via `{"db":null}`.
-  app.heard("{\"db\":null}")
-  let epoch1 = app.gen().counters.epoch
-  assert(epoch1 == epoch0 + 1)
-  assert(app.jobs_ctx().gen.counters.epoch == epoch1)
-  assert(app.live_ctx().gen.counters.epoch == epoch1)
-  assert(app.remote_ctx().gen.counters.epoch == epoch1)
-  assert(!app.jobs_ctx().gen.counters.sealed)
-  assert(!app.live_ctx().gen.counters.sealed)
-  assert(!app.remote_ctx().gen.counters.sealed)
-
-  // Agents survived rotation with its pending replay intact!
-  assert(app.agents.replay_count() == 1)
-  app.agents.told("{\"codexReplayed\":42}")
-  assert(app.agents.replay_count() == 0)
-
-  app.close()
-  host.tick()
-  assert_holding_zero(host)
-  assert(app.agents.delta_timer_count() == 0)
-}
-
-test "reader_sessions: due routes across Actors, Jobs, Live, Remote, and HubGen timer tables with real side effects" {
+test "reader_sessions: a timer runs in the program that set it" {
   let mem = sessions_core::MemHostTransport::new()
   let host = sessions_core::SessionHost::for_test(mem)
   let app = new_test_app(host)
   let epoch = app.gen().counters.epoch
 
-  // 1. HubGen timer
-  let mut hub_fired = false
-  let hub_tid = host.alloc_id()
-  app.gen().register_timer(host, hub_tid, fn() -> Unit {
-    hub_fired = true
-  })
-
-  // 2. Jobs timer (`JobsState.timer_actions`) — LookLater clears `looking` flag and spawns look()
-  let jobs_tid = host.alloc_id()
+  let jobs_timer = host.alloc_id()
   app.jobs_ctx().state.looking = true
-  app.jobs_ctx().state.timer_actions.set(jobs_tid, (epoch, sessions_jobs_live::JobsTimerAction::LookLater))
-
-  // 3. Live timer (`LiveState.timer_actions`) — ReleaseHold removes hold from `holds`
-  let live_tid = host.alloc_id()
+  app.jobs_ctx().state.timer_actions.set(jobs_timer, (epoch, sessions_jobs_live::JobsTimerAction::LookLater))
+  let live_timer = host.alloc_id()
   app.live_ctx().state.holds.set("s1", 1)
   app.live_ctx().state.holds_order.push("s1")
-  app.live_ctx().state.releases.set("s1", live_tid)
-  app.live_ctx().state.timer_actions.set(live_tid, (epoch, sessions_jobs_live::LiveTimerAction::ReleaseHold("s1")))
-
-  // 4. Remote timer (`RemoteState.timers`) — SweepHourly triggers remote sweep work
-  let remote_tid = host.alloc_id()
+  app.live_ctx().state.releases.set("s1", live_timer)
+  app.live_ctx().state.timer_actions.set(live_timer, (epoch, sessions_jobs_live::LiveTimerAction::ReleaseHold("s1")))
+  let remote_timer = host.alloc_id()
   app.remote_ctx().state.root = "/tmp/remote-test"
   app.remote_ctx().state.timers.set(
-    remote_tid,
+    remote_timer,
     sessions_remote::RemoteTimerEntry::{ epoch: epoch, action: sessions_remote::RemoteTimerAction::SweepHourly },
   )
 
-  // 5. Actor timer (`ActorsGen.actor_timers`) — FireWait clears `a.timers` entry and enqueues wait work
-  let a = app.actors.actor("s1", "claude")
-  let actor_tid = host.alloc_id()
-  a.timers.set("wait", sessions_actors::ActorTimerRef::{ timer_id: actor_tid, gen: 1 })
-  app.actors.current.actor_timers.set(
-    actor_tid,
-    sessions_actors::PendingActorTimer::{
-      actor_key: "s1",
-      name: "wait",
-      gen: 1,
-      action: sessions_actors::ActorTimerAction::FireWait(1, 100.0),
-    },
-  )
-
-  // Fire HubGen timer -> callback ran, active == 0, quiet emitted
-  app.heard("{\"due\":" + hub_tid.to_string() + "}")
-  assert(hub_fired)
-  assert(app.gen().counters.active == 0)
-  assert(str_has(mem.stdout_lines[mem.stdout_lines.length() - 1], "\"quiet\":true"))
-
-  // Fire Live timer -> hold removed, active == 0, quiet emitted
-  let out_live_before = mem.stdout_lines.length()
-  app.heard("{\"due\":" + live_tid.to_string() + "}")
-  assert(!app.live_ctx().state.timer_actions.contains(live_tid))
+  // `#live`: the hold is let go.
+  hear(app, "{\"due\":" + live_timer.to_string() + "}")
+  assert(!app.live_ctx().state.timer_actions.contains(live_timer))
   assert(!app.live_ctx().state.holds.contains("s1"))
+  assert(app.jobs_ctx().state.timer_actions.contains(jobs_timer))
+  assert(app.remote_ctx().state.timers.contains(remote_timer))
   assert(app.gen().counters.active == 0)
-  assert(mem.stdout_lines.length() > out_live_before)
-  assert(str_has(mem.stdout_lines[mem.stdout_lines.length() - 1], "\"quiet\":true"))
+  assert(last_said(mem) == "{\"quiet\":true,\"active\":0,\"seen\":1}")
 
-  // Fire Jobs timer -> consumed & `LookLater` spawns `node.pressure` RPC on tick
-  let out_jobs_before = mem.stdout_lines.length()
-  app.heard("{\"due\":" + jobs_tid.to_string() + "}")
-  assert(!app.jobs_ctx().state.timer_actions.contains(jobs_tid))
-  host.tick()
-  let mut saw_jobs_rpc = false
-  for i in out_jobs_before..<mem.stdout_lines.length() {
-    if str_has(mem.stdout_lines[i], "\"node.pressure\"") {
-      saw_jobs_rpc = true
-    }
-  }
-  assert(saw_jobs_rpc)
+  // `#jobs`: it looks at the machine again.
+  let jobs_from = mem.stdout_lines.length()
+  hear(app, "{\"due\":" + jobs_timer.to_string() + "}")
+  assert(!app.jobs_ctx().state.timer_actions.contains(jobs_timer))
+  assert(app.remote_ctx().state.timers.contains(remote_timer))
+  assert(said_with(mem, jobs_from, "\"node.pressure\"").index_of("\"#jobs\"") >= 0)
 
-  // Fire Remote timer -> consumed & `SweepHourly` spawns `store.now` RPC on tick
-  let out_remote_before = mem.stdout_lines.length()
-  app.heard("{\"due\":" + remote_tid.to_string() + "}")
-  assert(!app.remote_ctx().state.timers.contains(remote_tid))
-  host.tick()
-  let mut saw_remote_rpc = false
-  for i in out_remote_before..<mem.stdout_lines.length() {
-    if str_has(mem.stdout_lines[i], "\"#remote\"") && str_has(mem.stdout_lines[i], "\"store.now\"") {
-      saw_remote_rpc = true
-    }
-  }
-  assert(saw_remote_rpc)
-
-  // Fire Actor timer -> consumed, timer ref removed, and `FireWait` enqueues wait work on actor
-  app.heard("{\"due\":" + actor_tid.to_string() + "}")
-  assert(!app.actors.current.actor_timers.contains(actor_tid))
-  assert(!a.timers.contains("wait"))
-  host.tick()
-  assert(a.pump_starts >= 1)
-
-  app.close()
-  host.tick()
-  assert_holding_zero(host)
-  assert(app.agents.delta_timer_count() == 0)
+  // `#remote`: the hourly sweep begins.
+  let remote_from = mem.stdout_lines.length()
+  hear(app, "{\"due\":" + remote_timer.to_string() + "}")
+  assert(!app.remote_ctx().state.timers.contains(remote_timer))
+  assert(said_with(mem, remote_from, "\"store.now\"").index_of("\"#remote\"") >= 0)
+  close_clean(app)
 }
 
-test "reader_sessions: abnormal non-EOF exit (interrupted serve_sessions_k) closes app cleanly with 0 leaks" {
+test "reader_sessions: a call is answered with its value, with its error and the cause, or as interrupted" {
   let mem = sessions_core::MemHostTransport::new()
   let host = sessions_core::SessionHost::for_test(mem)
   let app = new_test_app(host)
-  app.agents.told("{\"codexReplay\":99,\"notices\":[]}")
-  app.live_ctx().state.holds.set("s1", 1)
-  let pending_tid = host.alloc_id()
-  app.gen().register_timer(host, pending_tid, fn() -> Unit { () })
-  assert(host.hub_timers.contains(pending_tid))
+  hear(app, "{\"db\":null}")
 
-  let mut exit_was_interrupted = false
-  let fiber = host.proc_scope.fork_named("serve-test", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
-    serve_sessions_k(app, fn(ex : effect::Exit[Unit]) -> Unit {
-      match ex {
-        effect::Exit::Interrupted => exit_was_interrupted = true
-        _ => ()
-      }
-      k(ex)
-    })
-  })
-  host.tick()
-  assert(mem.stdout_lines.length() == 1 && mem.stdout_lines[0] == "{\"ready\":true}")
+  hear(app, "{\"call\":11,\"actor\":\"#jobs\",\"method\":\"memorySeen\",\"args\":[\"normal\"]}")
+  assert(said_with(mem, 0, "\"returned\":11") == "{\"returned\":11,\"value\":null,\"active\":1,\"seen\":2}")
+  assert(last_said(mem) == "{\"quiet\":true,\"active\":0,\"seen\":2}")
 
-  // Interrupt `serve_sessions_k` without pushing EOF -> must invoke `app.close()` and clear `hub_timers`.
-  fiber.interrupt()
+  // The store's own words of a failure go on as they came.
+  hear(app, "{\"call\":12,\"actor\":\"#jobs\",\"method\":\"stop\",\"args\":[\"j1\"]}")
+  let asked = rpc_id(said_with(mem, 0, "\"store.getJob\""))
+  hear(app, "{\"answer\":" + asked.to_string() + ",\"error\":{\"message\":\"no store\",\"code\":\"busy\"}}")
+  assert(
+    said_with(mem, 0, "\"returned\":12") ==
+    "{\"returned\":12,\"error\":\"no store\",\"cause\":{\"message\":\"no store\",\"code\":\"busy\"},\"value\":null,\"active\":1,\"seen\":4}",
+  )
+
+  hear(app, "{\"call\":13,\"actor\":\"#jobs\",\"method\":\"stop\",\"args\":[\"j2\"]}")
+  app.gen().fibers.close_now()
   host.tick()
-  assert(exit_was_interrupted)
-  assert(!host.hub_timers.contains(pending_tid))
-  assert(host.hub_timers.length() == 0)
-  assert(!app.live_ctx().state.holds.contains("s1"))
-  assert(app.agents.replay_count() == 0)
-  assert(app.agents.delta_timer_count() == 0)
-  assert_holding_zero(host)
+  assert(
+    said_with(mem, 0, "\"returned\":13") ==
+    "{\"returned\":13,\"error\":\"interrupted\",\"value\":null,\"active\":1,\"seen\":5}",
+  )
+  assert(mem.stderr_lines.length() == 0)
+  close_clean(app)
+}
+
+test "reader_sessions: a change of a task's notice told to the jobs program is told to the remote one" {
+  let mem = sessions_core::MemHostTransport::new()
+  let host = sessions_core::SessionHost::for_test(mem)
+  let app = new_test_app(host)
+  hear(app, "{\"db\":null}")
+  hear(app, "{\"call\":1,\"actor\":\"#remote\",\"method\":\"start\",\"args\":[\"/data/remote\"]}")
+  assert(!app.remote_ctx().state.pushing.contains("task-1"))
+  hear(app, "{\"call\":2,\"actor\":\"#jobs\",\"method\":\"noticeChanged\",\"args\":[\"remote_task-1\"]}")
+  assert(app.remote_ctx().state.pushing.contains("task-1"))
+  close_clean(app)
 }

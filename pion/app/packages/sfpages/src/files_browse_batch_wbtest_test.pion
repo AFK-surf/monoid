@@ -34,10 +34,19 @@ fn batch_browse_source(folders : Map[String, Array[core_bus::TypedDriveEntry]], 
         let names_json = collections::arr_map(chosen_names, fn(n) { codec::Json::String(n) })
         sfbase::Topic::{
           value: Some(codec::Json::Object(collections::ordered_map_from_array([
+            ("arrangement", codec::Json::Object(collections::ordered_map_from_array([
+              ("by", codec::Json::String("name")),
+              ("down", codec::Json::False),
+              ("hidden", codec::Json::False),
+            ]))),
+            ("folders", codec::Json::Object(collections::ordered_map_new())),
             ("chosen", codec::Json::Object(collections::ordered_map_from_array([
               ("folder", codec::Json::String(chosen_folder)),
               ("names", codec::Json::Array(names_json)),
             ]))),
+            ("open", codec::Json::Array([])),
+            ("widths", codec::Json::Object(collections::ordered_map_new())),
+            ("keys", codec::Json::Array([])),
           ]))),
           error: Option::None,
           version: 1,

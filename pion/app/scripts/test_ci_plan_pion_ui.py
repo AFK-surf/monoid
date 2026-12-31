@@ -3195,6 +3195,203 @@ class WorkflowConditionsTest(unittest.TestCase):
             for line in re.findall(r"^        if: (.*needs\.plan\.outputs.*)$", block, re.M):
                 self.assertTrue(line.startswith("needs.plan.result != 'success' || "), f"{name}: {line}")
 
+    def test_pion_app_stage1a_reach_invariants(self) -> None:
+        from ci_plan_pion_ui import _APP_SCRIPT_GROUPS
+        self.assertEqual(
+            _APP_SCRIPT_GROUPS["pion/app/scripts/ci_core_reach.py"],
+            ("ui_check", "ui_smoke", "ui_suites", "client_core_test"),
+        )
+        for job_name, artifact_prefix, build_only_out, run_step_id, write_step_id in (
+            ("pion-app-sfapp-smoke", "app-smoke-reach-linux-x64-", "ui_smoke_build_only", "run-smoke", "run-smoke"),
+            ("pion-app-realsize", "app-realsize-reach-linux-x64-", "ui_suites_build_only", "run-realsize", "run-replay-motion"),
+        ):
+            block = self.blocks[job_name]
+            job_head = block.split("    steps:\n", 1)[0]
+            self.assertIn("timeout-minutes: 3", job_head, job_name)
+            self.assertIn("permissions:\n      actions: read\n      contents: read", job_head, job_name)
+
+            # Zero new Actions cache steps referencing reach bundles.
+            steps = _steps_text(block)
+            for st in steps:
+                if "uses: actions/cache/" in st:
+                    self.assertNotIn("reach", st, job_name)
+
+            # Background take-bundle starts early with timeout -k 1 15 and skips BUILD_ONLY via env/run.
+            take_steps = [st for st in steps if "ci_core_reach.py take-bundle" in st]
+            self.assertEqual(len(take_steps), 1, job_name)
+            ts = take_steps[0]
+            self.assertIn(f"needs.plan.outputs.{build_only_out} == 'true' && '--build-only' || ''", ts, job_name)
+            self.assertIn('if [ -n "$BUILD_ONLY" ]; then', ts, job_name)
+            self.assertIn("timeout -k 1 15", ts, job_name)
+            self.assertIn(artifact_prefix, ts, job_name)
+            self.assertNotIn("needs.plan.outputs", re.search(r"^if: (.+)$", ts, re.M).group(1) if re.search(r"^if: (.+)$", ts, re.M) else "", job_name)
+
+            # Upload uses 1-day artifact (overwrite: true), gated on merge_group or push:main, run_attempt == 1, keep_reach.
+            upload_steps = [st for st in steps if "uses: actions/upload-artifact@" in st]
+            self.assertEqual(len(upload_steps), 1, job_name)
+            up = upload_steps[0]
+            self.assertIn("retention-days: 1", up, job_name)
+            self.assertIn("overwrite: true", up, job_name)
+            self.assertIn(f"name: {artifact_prefix}", up, job_name)
+            cond = re.search(r"^        if: (.+)$", up, re.M).group(1)
+            self.assertIn("merge_group", cond, job_name)
+            self.assertIn("refs/heads/main", cond, job_name)
+            self.assertIn("github.run_attempt == 1", cond, job_name)
+            self.assertIn(f"steps.{write_step_id}.outputs.keep_reach == 'true'", cond, job_name)
+            self.assertNotIn("needs.plan.outputs", cond, job_name)
+
+            # heal-manifests runs before tests; keep_reach is only set when BUILD_ONLY is empty.
+            run_step = next(st for st in steps if f"id: {run_step_id}\n" in st)
+            self.assertIn("ci_core_reach.py heal-manifests", run_step, job_name)
+            write_step = next(st for st in steps if f"id: {write_step_id}\n" in st)
+            self.assertIn('keep_reach=true', write_step, job_name)
+            self.assertIn('BUILD_ONLY', write_step, job_name)
+
+        # sfstorybook must NEVER receive --write-reach-dir or --affected-from-dir.
+        smoke_run = next(st for st in _steps_text(self.blocks["pion-app-sfapp-smoke"]) if "id: run-smoke\n" in st)
+        self.assertIn("sfapp_reach_args", smoke_run)
+        sfstorybook_block = smoke_run.split("PID_STILLFAIL=$!", 1)[1].split("PID_SFSTORYBOOK=$!", 1)[0]
+        self.assertNotIn("write-reach-dir", sfstorybook_block)
+        self.assertNotIn("affected-from-dir", sfstorybook_block)
+        self.assertNotIn("sfapp_reach_args", sfstorybook_block)
+
+        # sfreplay_flows stays strictly AFTER Save realsize CAS and before Upload.
+        rs_steps = _steps_text(self.blocks["pion-app-realsize"])
+        idx_save = next(i for i, st in enumerate(rs_steps) if st.startswith("name: Save realsize CAS"))
+        idx_replay = next(i for i, st in enumerate(rs_steps) if "id: run-replay-motion\n" in st)
+        idx_upload = next(i for i, st in enumerate(rs_steps) if "uses: actions/upload-artifact@" in st)
+        self.assertLess(idx_save, idx_replay)
+        self.assertLess(idx_replay, idx_upload)
+
+    def test_pion_app_stage1b_reach_invariants(self) -> None:
+        from ci_plan_pion_ui import _APP_SCRIPT_GROUPS
+        self.assertEqual(
+            _APP_SCRIPT_GROUPS["pion/app/scripts/ci_core_reach.py"],
+            ("ui_check", "ui_smoke", "ui_suites", "client_core_test"),
+        )
+        self.assertEqual(
+            _APP_SCRIPT_GROUPS["pion/app/scripts/ci_run_sharded_tests.py"],
+            ("ui_check", "ui_smoke", "ui_suites", "fullstack"),
+        )
+        specs = (
+            ("pion-app-sfpages", "app-sfpages-reach-linux-x64-", "run-sfpages", "timeout-minutes: ${{ github.event_name != 'schedule' && 3 || 5 }}", True),
+            ("pion-app-pages-test", "app-pages-test-reach-linux-x64-", "run-pages-test", "timeout-minutes: 3", True),
+            ("pion-app-pages-motion", "app-pages-motion-reach-linux-x64-", "run-pages-motion", "timeout-minutes: 3", False),
+            ("pion-app-ui-motion", "app-ui-motion-", "run-ui-motion", "timeout-minutes: 3", False),
+            ("pion-app-replay-flows", "app-replay-flows-reach-linux-x64-", "run-replay-flows", "timeout-minutes: ${{ github.event_name != 'schedule' && 3 || 5 }}", True),
+        )
+        for job_name, artifact_prefix, step_id, timeout_line, job_allows_schedule in specs:
+            block = self.blocks[job_name]
+            job_head = block.split("    steps:\n", 1)[0]
+            self.assertIn(timeout_line, job_head, job_name)
+            self.assertIn("permissions:\n      actions: read\n      contents: read", job_head, job_name)
+
+            steps = _steps_text(block)
+            for st in steps:
+                if "uses: actions/cache/" in st:
+                    self.assertNotIn("reach", st, job_name)
+
+            take_steps = [st for st in steps if "ci_core_reach.py take-bundle" in st]
+            self.assertEqual(len(take_steps), 1, job_name)
+            ts = take_steps[0]
+            self.assertIn("needs.plan.outputs.ui_suites_build_only == 'true' && '--build-only' || ''", ts, job_name)
+            self.assertIn("timeout -k 1 15", ts, job_name)
+            self.assertIn(artifact_prefix, ts, job_name)
+            ts_if = re.search(r"^        if: (.+)$", ts, re.M)
+            self.assertIsNotNone(ts_if, job_name)
+            self.assertNotIn("needs.plan.outputs", ts_if.group(1), job_name)
+            self.assertNotIn("schedule", ts_if.group(1), job_name)
+
+            upload_steps = [st for st in steps if "uses: actions/upload-artifact@" in st]
+            self.assertEqual(len(upload_steps), 1, job_name)
+            up = upload_steps[0]
+            self.assertIn("retention-days: 1", up, job_name)
+            self.assertIn("overwrite: true", up, job_name)
+            self.assertIn(f"name: {artifact_prefix}", up, job_name)
+            up_if = re.search(r"^        if: (.+)$", up, re.M).group(1)
+            self.assertIn("merge_group", up_if, job_name)
+            self.assertIn("refs/heads/main", up_if, job_name)
+            self.assertIn("github.run_attempt == 1", up_if, job_name)
+            self.assertIn(f"steps.{step_id}.outputs.keep_reach == 'true'", up_if, job_name)
+            self.assertNotIn("needs.plan.outputs", up_if, job_name)
+
+            run_step = next(st for st in steps if f"id: {step_id}\n" in st)
+            self.assertIn("ci_core_reach.py heal-manifests", run_step, job_name)
+            self.assertIn("keep_reach=true", run_step, job_name)
+            self.assertIn("BUILD_ONLY", run_step, job_name)
+            if job_allows_schedule:
+                self.assertIn("schedule", run_step, job_name)
+
+        # ui-motion isolates 1/2 and 2/2 and preserves --known-fail-file with empty-allowlist guard.
+        um_block = self.blocks["pion-app-ui-motion"]
+        um_steps = _steps_text(um_block)
+        um_take = next(st for st in um_steps if "ci_core_reach.py take-bundle" in st)
+        um_run = next(st for st in um_steps if "id: run-ui-motion\n" in st)
+        um_up = next(st for st in um_steps if "uses: actions/upload-artifact@" in st)
+        self.assertIn("SHARD_TAG: ${{ matrix.shard == '1/2' && '1-2' || (matrix.shard == '2/2' && '2-2' || '') }}", um_take)
+        self.assertIn("SHARD_TAG: ${{ matrix.shard == '1/2' && '1-2' || (matrix.shard == '2/2' && '2-2' || '') }}", um_run)
+        self.assertIn("--known-fail-file pion/app/scripts/ui-motion-known-red.json", um_run)
+        self.assertIn("KNOWN_RED_EMPTY", um_run)
+        self.assertIn("app-ui-motion-${{ matrix.shard == '1/2' && '1-2' || '2-2' }}-reach-linux-x64-", um_up)
+        self.assertIn("app-ui-motion-${{ matrix.shard == '1/2' && '1-2' || '2-2' }}-reach-out", um_up)
+
+        # replay-flows keeps schedule 1/2 branch untouched and passes reach args only in else branch.
+        rf_run = next(st for st in _steps_text(self.blocks["pion-app-replay-flows"]) if "id: run-replay-flows\n" in st)
+        sched_part, else_part = rf_run.split("          else\n", 1)
+        self.assertIn("ci_run_replay_motion.sh --fused 1,2,3,4/4 1/2 $BUILD_ONLY", sched_part)
+        self.assertNotIn("replay_reach_args", sched_part)
+        self.assertIn('ci_run_replay_motion.sh --fused 1,2,3,4/4 1/4 $BUILD_ONLY ${replay_reach_args[@]+"${replay_reach_args[@]}"}', else_part)
+
+    def test_pion_app_reach_write_cache_headroom_and_smoke_link_order(self) -> None:
+        jobs_and_steps = (
+            ("pion-app-sfpages", ("run-sfpages",)),
+            ("pion-app-pages-test", ("run-pages-test",)),
+            ("pion-app-sfapp-smoke", ("run-smoke",)),
+            ("pion-app-ui-motion", ("run-ui-motion",)),
+            ("pion-app-pages-motion", ("run-pages-motion",)),
+            ("pion-app-realsize", ("run-realsize", "run-replay-motion")),
+            ("pion-app-replay-flows", ("run-replay-flows",)),
+        )
+        for job_name, step_ids in jobs_and_steps:
+            block = self.blocks[job_name]
+            job_head = _code_of(block.split("    steps:\n", 1)[0])
+            self.assertRegex(job_head, r"(?m)^      PION_CACHE_MAX_MB: \"1024\"$", job_name)
+            steps = _steps_text(block)
+            for step_id in step_ids:
+                step = next(st for st in steps if f"id: {step_id}\n" in st)
+                step_env = _code_of(step.split("        run: |\n", 1)[0])
+                self.assertRegex(step_env, r"(?m)^        env:\n(?:          .*\n)*          PION_CACHE_MAX_MB: \"4096\"$", f"{job_name}/{step_id}")
+
+        smoke_raw = next(st for st in _steps_text(self.blocks["pion-app-sfapp-smoke"]) if "id: run-smoke\n" in st)
+        smoke_run = _code_of(smoke_raw)
+        self.assertIn('SFAPP_LINKED="$RUNNER_TEMP/sfapp-linked.ok"', smoke_run)
+        self.assertIn('rm -f "$SFAPP_LINKED"', smoke_run)
+        self.assertIn('--linked-file "$SFAPP_LINKED"', smoke_run)
+        idx_rm = smoke_run.index('rm -f "$SFAPP_LINKED"')
+        idx_linked_arg = smoke_run.index('--linked-file "$SFAPP_LINKED"')
+        idx_pid_sfapp = smoke_run.index("PID_SFAPP=$!")
+        wait_m = re.search(
+            r'while \[ ! -e "\$SFAPP_LINKED" \] && kill -0 "\$PID_SFAPP" 2>/dev/null; do\n(.*?)\n          done',
+            smoke_run,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(wait_m, "missing sfapp linked wait loop")
+        wait_body = wait_m.group(1)
+        self.assertIn("sleep ", wait_body)
+        self.assertNotIn("break", wait_body)
+        idx_wait = wait_m.start()
+        idx_wait_end = wait_m.end()
+        idx_pid_stillfail = smoke_run.index("PID_STILLFAIL=$!")
+        idx_pid_sfstorybook = smoke_run.index("PID_SFSTORYBOOK=$!")
+        self.assertLess(idx_rm, idx_linked_arg)
+        self.assertLess(idx_linked_arg, idx_pid_sfapp)
+        self.assertLess(idx_pid_sfapp, idx_wait)
+        self.assertLess(idx_wait_end, idx_pid_stillfail)
+        self.assertLess(idx_pid_stillfail, idx_pid_sfstorybook)
+        for pid, rc in (("PID_SFAPP", "RC_SFAPP"), ("PID_STILLFAIL", "RC_STILLFAIL"), ("PID_SFSTORYBOOK", "RC_SFSTORYBOOK")):
+            self.assertIn(f'wait "${pid}" || {rc}=$?', smoke_run)
+            self.assertIn(f'test "${rc}" -eq 0', smoke_run)
+
     def test_pion_ui_check_reuses_cold_cas_and_keeps_save_budget_reachable(self) -> None:
         block = self.blocks["pion-ui-check"]
         self.assertIn("needs: [plan, pion-ui-cold-cas]", block)
@@ -6600,6 +6797,104 @@ class PlanLaneGatesTest(unittest.TestCase):
             re.sub(r"\\\n\s*", " ", core_calls),
         )
         self.assertEqual(compile_flags.split(), [*every.split(), *flags.split()])
+
+    def test_pion_ui_check_reach_snapshot_guards(self) -> None:
+        block = _job_blocks(self.workflow)["pion-ui-check"]
+        self.assertIn("permissions:\n      actions: read\n      contents: read", block)
+        self.assertIn("--affected-from-dir \"$REACH_IN/sf\"", block)
+        self.assertIn("--write-reach-dir \"$REACH_OUT/sf\"", block)
+        self.assertIn("take-bundle", block)
+        self.assertIn("ui-prepare", block)
+        self.assertIn("retention-days: 1", block)
+        # Non-main runs must never write actions/cache/save for reach.
+        save_step = block.split("- name: Save ui-check reach cache", 1)[1].split("      - name: ", 1)[0]
+        self.assertIn("github.ref == 'refs/heads/main'", save_step)
+        self.assertIn("github.run_attempt == 1", save_step)
+        # Upload artifact is merge_group-only and attempt 1 only.
+        up_step = block.split("- name: Upload ui-check reach bundle", 1)[1].split("      - name: ", 1)[0]
+        self.assertIn("github.event_name == 'merge_group'", up_step)
+        self.assertIn("github.run_attempt == 1", up_step)
+        # Cold CAS miss on main, schedule, and workflow_dispatch must run full (no --affected-from).
+        self.assertIn('[ "${CAS_CACHE_HIT:-}" = "true" ]', block)
+        # Subset-package runs have deps_skipped > 0; check must pass --deps-untested.
+        self.assertIn('ci_core_reach.py check --deps-untested "$REACH_OUT/app16.json" "$RUNNER_TEMP/test_app.json"', block)
+        self.assertIn('ci_core_reach.py check --deps-untested "$REACH_OUT/ui_other4.json" "$RUNNER_TEMP/test_ui_other.json"', block)
+        # Queue bundle fetch must start before the toolchain/git/CAS restores to overlap them.
+        take_idx = block.index("- name: Start taking the merge queue's ui-check reach bundle")
+        tc_idx = block.index("- name: Restore pinned Pion toolchain")
+        self.assertLess(take_idx, tc_idx)
+        # reach-need skips main reach cache restore when a single-commit queue bundle is ready.
+        self.assertIn("id: reach-need", block)
+        restore_step = block.split("- name: Restore ui-check reach snapshot", 1)[1].split("      - name: ", 1)[0]
+        self.assertIn("steps.reach-need.outputs.skip != 'true'", restore_step)
+        # Heal reach-less multi-chunk objs-v2 manifests before running pionc with --write-reach.
+        self.assertIn('ci_core_reach.py heal-manifests "${PION_CACHE_DIR:-$HOME/.cache/pion/cas}"', block)
+        # Job-level CAS budget stays 1024 MB for packing, while git-prune raises live run headroom to 4096 MB.
+        job_head = block.split("    steps:\n", 1)[0]
+        self.assertIn('PION_CACHE_MAX_MB: "1024"', job_head)
+        git_prune = block.split("        id: git-prune\n", 1)[1].split("      - name: ", 1)[0]
+        git_prune_env, git_prune_run = git_prune.split("        run: |\n", 1)
+        self.assertIn('PION_CACHE_MAX_MB: "4096"', git_prune_env)
+        # REACH_WRITE=1 runs only for merge_group and main push/workflow_dispatch/schedule,
+        # while pull_request still runs heal-manifests and REACH_USE_AFFECTED=1 on attempt 1.
+        guard = re.search(
+            r"(?m)^( +)(REACH_WRITE=0\n\1REACH_USE_AFFECTED=0\n\1if \[ \"\$\{GITHUB_RUN_ATTEMPT:-1\}\" = \"1\" \]; then\n.*?\n\1fi\n)",
+            git_prune_run,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(guard)
+        guard_lines = guard.group(2)
+        self.assertIn("heal-manifests", guard_lines)
+        self.assertIn("REACH_USE_AFFECTED=1", guard_lines)
+        self.assertIn('[ "${GITHUB_EVENT_NAME:-}" = "pull_request" ]', guard_lines)
+        # Execute the real shell guard with stubbed python3 to verify event/ref/attempt gating.
+        with tempfile.TemporaryDirectory() as tmp:
+            stub_bin = os.path.join(tmp, "bin")
+            os.makedirs(stub_bin)
+            stub_py = os.path.join(stub_bin, "python3")
+            with open(stub_py, "w", encoding="utf-8") as fh:
+                fh.write("#!/bin/sh\nif [ \"$2\" = \"pion/app/scripts/ci_core_reach.py\" ] && [ \"$3\" = \"pick\" ]; then echo picked; fi\nexit 0\n")
+            os.chmod(stub_py, 0o755)
+            probe = (
+                "set -euo pipefail\n"
+                f"REACH_IN={tmp}/in\nREACH_OUT={tmp}/out\nRUNNER_TEMP={tmp}\nHOME={tmp}\n"
+                + guard_lines
+                + "echo \"WRITE=$REACH_WRITE AFF=$REACH_USE_AFFECTED DIR=$([ -d \"$REACH_OUT/sf\" ] && echo 1 || echo 0)\"\n"
+            )
+            cases = [
+                ("pull_request", "refs/pull/1/merge", "1", "0", "1", "0"),
+                ("merge_group", "refs/heads/gh-readonly-queue/main/pr-1", "1", "1", "1", "1"),
+                ("merge_group", "refs/heads/gh-readonly-queue/main/pr-1", "2", "0", "0", "0"),
+                ("push", "refs/heads/main", "1", "1", "1", "1"),
+                ("push", "refs/heads/feature", "1", "0", "0", "0"),
+                ("workflow_dispatch", "refs/heads/main", "1", "1", "0", "1"),
+                ("workflow_dispatch", "refs/heads/feature", "1", "0", "0", "0"),
+                ("schedule", "refs/heads/main", "1", "1", "0", "1"),
+            ]
+            for event, ref, attempt, want_w, want_a, want_d in cases:
+                out_dir = os.path.join(tmp, "out")
+                if os.path.exists(out_dir):
+                    shutil.rmtree(out_dir)
+                env = dict(
+                    os.environ,
+                    PATH=stub_bin + os.pathsep + os.environ.get("PATH", ""),
+                    GITHUB_EVENT_NAME=event,
+                    GITHUB_REF=ref,
+                    GITHUB_RUN_ATTEMPT=attempt,
+                    CAS_CACHE_HIT="true",
+                )
+                res = subprocess.run(["bash", "-c", probe], env=env, capture_output=True, text=True, check=True)
+                self.assertEqual(
+                    res.stdout.splitlines()[-1],
+                    f"WRITE={want_w} AFF={want_a} DIR={want_d}",
+                    f"event={event} ref={ref} attempt={attempt}",
+                )
+        # pion-ui-cold-cas must pass --write-reach on all 3 sfapp --no-run prewarm commands.
+        cold = _job_blocks(self.workflow)["pion-ui-cold-cas"]
+        self.assertIn('--write-reach "$RUNNER_TEMP/no-run-reach-plain.json"', cold)
+        self.assertIn('--write-reach "$RUNNER_TEMP/no-run-reach-60.json"', cold)
+        self.assertIn('--write-reach "$RUNNER_TEMP/no-run-reach-120.json"', cold)
+        self.assertIn('"$RUNNER_TEMP"/no-run-reach-*.json', cold)
 
     def test_core_turn_watch_cleanup_on_early_exit(self) -> None:
         """Stop early background workers cleans wal-bg.pid safely and prints wal.log on abort."""

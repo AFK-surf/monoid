@@ -67,19 +67,58 @@ test "screenCard / terminalCard: as the station's list has them, else gone or no
   let core = mlc_core(rt, st)
   let station = OPS_WS + "/st1"
   let remote = scd_sub(core, 1, "screenCard", ",\"screen\":\"browser:t1\"")
-  scd_must(remote.contains("\"kind\":\"browser\"") && remote.contains("\"gone\":false") && remote.contains("/screen/browser%3At1"), "none held: what its id says: " + remote)
+  scd_must(remote.contains("\"view\":\"screenCard\"") && remote.contains("\"kind\":\"browser\"") && remote.contains("\"gone\":false") && remote.contains("\"peek\":false") && remote.contains("\"width\":0") && remote.contains("\"height\":0") && remote.contains("/screen/browser%3At1"), "none held: what its id says: " + remote)
   let missing = scd_sub(core, 9, "screenCard", "")
   scd_must(missing.contains("\"error\""), "no screen named: " + missing)
-  core.station_memory_said("screens", station, scd_json("{\"screens\":[{\"id\":\"browser:t1\",\"kind\":\"browser\",\"title\":\"Docs\",\"width\":800,\"height\":600}]}"))
+  let empty_param = scd_sub(core, 12, "screenCard", ",\"screen\":\"\"")
+  scd_must(empty_param.contains("\"error\""), "empty screen param: " + empty_param)
+  core.station_memory_said("screens", station, scd_json("{\"screens\":[{\"id\":\"browser:t1\",\"kind\":\"browser\",\"title\":\"Docs\",\"width\":800,\"height\":600,\"peek\":true}]}"))
   let listed = scd_sub(core, 2, "screenCard", ",\"screen\":\"browser:t1\"")
-  scd_must(listed.contains("\"title\":\"Docs\"") && listed.contains("\"width\":800") && listed.contains("\"gone\":false"), "as listed: " + listed)
+  scd_must(listed.contains("\"view\":\"screenCard\"") && listed.contains("\"title\":\"Docs\"") && listed.contains("\"width\":800") && listed.contains("\"height\":600") && listed.contains("\"peek\":true") && listed.contains("\"gone\":false"), "as listed: " + listed)
   let gone = scd_sub(core, 3, "screenCard", ",\"screen\":\"desktop\"")
-  scd_must(gone.contains("\"kind\":\"desktop\"") && gone.contains("\"peek\":false"), "not listed: " + gone)
+  scd_must(gone.contains("\"view\":\"screenCard\"") && gone.contains("\"kind\":\"desktop\"") && gone.contains("\"gone\":true") && gone.contains("\"peek\":false") && gone.contains("\"width\":0") && gone.contains("\"height\":0"), "not listed: " + gone)
+  core.hold_station_memory("screens", station, scd_json("{\"screens\":[]}"), true)
+  let screen_outdated = scd_sub(core, 13, "screenCard", ",\"screen\":\"browser:t1\"")
+  scd_must(screen_outdated.contains("\"view\":\"screenCard\"") && screen_outdated.contains("\"kind\":\"browser\"") && screen_outdated.contains("\"gone\":false") && screen_outdated.contains("\"peek\":false") && screen_outdated.contains("\"width\":0") && screen_outdated.contains("\"height\":0"), "outdated screenCard: " + screen_outdated)
+  let plain_screen_outdated = screen_outdated.replace("\"id\":13", "\"id\":1")
+  scd_must(plain_screen_outdated != remote, "outdated screenCard differs from remote: " + screen_outdated)
+  let dim_cases : Array[(Int, String, String, Bool)] = [
+    (14, "4294967295", "800", true),
+    (15, "4294967295.5", "800", false),
+    (16, "4294967296", "800", false),
+    (17, "800", "4294967295", true),
+    (18, "800", "4294967295.5", false),
+    (19, "800", "4294967296", false),
+  ]
+  for dc in dim_cases {
+    core.station_memory_said("screens", station, scd_json("{\"screens\":[{\"id\":\"browser:b\",\"kind\":\"browser\",\"title\":\"B\",\"width\":" + dc.1 + ",\"height\":" + dc.2 + ",\"peek\":true}]}"))
+    let ans = scd_sub(core, dc.0, "screenCard", ",\"screen\":\"browser:b\"")
+    if dc.3 {
+      scd_must(ans.contains("\"view\":\"screenCard\"") && ans.contains("\"peek\":true") && ans.contains("\"width\":" + dc.1) && ans.contains("\"height\":" + dc.2), "screenCard u32 max accepted " + dc.1 + "x" + dc.2 + ": " + ans)
+    } else {
+      scd_must(ans.contains("\"value\":null") && !ans.contains("\"view\":\"screenCard\""), "screenCard over-u32 rejected as null " + dc.1 + "x" + dc.2 + ": " + ans)
+    }
+  }
   let term = scd_sub(core, 4, "terminalCard", ",\"terminal\":\"t9\"")
-  scd_must(term.contains("\"id\":\"t9\"") && term.contains("/terminal/t9") && term.contains("\"cwd\":\"\""), "a terminal not held: " + term)
-  core.station_memory_said("terminals", station, scd_json("{\"terminals\":[{\"id\":\"t9\",\"by\":\"lin\",\"cwd\":\"/w/proj/\",\"typing\":\"Bo\"}]}"))
+  scd_must(term.contains("\"view\":\"terminalCard\"") && term.contains("\"id\":\"t9\"") && term.contains("/terminal/t9") && term.contains("\"cwd\":\"\"") && term.contains("\"gone\":false"), "a terminal not held: " + term)
+  let term_missing = scd_sub(core, 10, "terminalCard", "")
+  scd_must(term_missing.contains("\"error\""), "no terminal named: " + term_missing)
+  core.station_memory_said("terminals", station, scd_json("{\"terminals\":[{\"id\":\"t9\",\"cwd\":\"/bad/no-by\"},{\"id\":\"t9\",\"by\":\"lin\"},{\"id\":\"t9\",\"by\":\"lin\",\"cwd\":\"/bad/ended\",\"ended\":false},{\"id\":\"t9\",\"by\":\"lin\",\"cwd\":\"/w/proj/\",\"typing\":\"Bo\"}]}"))
   let held = scd_sub(core, 5, "terminalCard", ",\"terminal\":\"t9\"")
-  scd_must(held.contains("\"title\":\"proj\"") && held.contains("\"cwd\":\"/w/proj/\"") && held.contains("\"gone\":false"), "as listed: " + held)
+  scd_must(held.contains("\"view\":\"terminalCard\"") && held.contains("\"title\":\"proj\"") && held.contains("\"cwd\":\"/w/proj/\"") && held.contains("\"gone\":false") && held.contains("Bo"), "as listed with typing: " + held)
+  core.station_memory_said("terminals", station, scd_json("{\"terminals\":[{\"id\":\"t9\",\"by\":\"lin\",\"cwd\":\"/w/plain\"}]}"))
+  let plain = scd_sub(core, 6, "terminalCard", ",\"terminal\":\"t9\"")
+  scd_must(plain.contains("\"view\":\"terminalCard\"") && plain.contains("\"id\":\"t9\"") && plain.contains("\"title\":\"plain\"") && plain.contains("\"line\":\"/w/plain\"") && plain.contains("\"gone\":false") && plain.contains("\"cwd\":\"/w/plain\""), "as listed without typing: " + plain)
+  let term_gone = scd_sub(core, 7, "terminalCard", ",\"terminal\":\"t-missing\"")
+  scd_must(term_gone.contains("\"view\":\"terminalCard\"") && term_gone.contains("\"id\":\"t-missing\"") && term_gone.contains("\"gone\":true") && term_gone.contains("\"cwd\":\"\""), "not listed when held: " + term_gone)
+  core.station_memory_said("terminals", station, scd_json("{\"terminals\":[{\"id\":\"t9\",\"by\":\"lin\",\"cwd\":\"/w/ended\",\"ended\":true}]}"))
+  let ended = scd_sub(core, 8, "terminalCard", ",\"terminal\":\"t9\"")
+  scd_must(ended.contains("\"view\":\"terminalCard\"") && ended.contains("\"gone\":true") && ended.contains("\"cwd\":\"\""), "ended yields gone: " + ended)
+  core.hold_station_memory("terminals", station, scd_json("{\"terminals\":[]}"), true)
+  let outdated = scd_sub(core, 11, "terminalCard", ",\"terminal\":\"t9\"")
+  scd_must(outdated.contains("\"view\":\"terminalCard\"") && outdated.contains("\"gone\":false") && outdated.contains("\"cwd\":\"\"") && !outdated.contains("\"line\":\"\""), "outdated fallback: " + outdated)
+  let plain_outdated = outdated.replace("\"id\":11", "\"id\":4")
+  scd_must(plain_outdated != term, "outdated fallback differs from remote: " + outdated)
 }
 
 test "previewLoad: each resource counted as it begins, heads and ends; a page's document begins it anew; station.preview answers with its body beside" {

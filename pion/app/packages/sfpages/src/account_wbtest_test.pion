@@ -129,8 +129,8 @@ test "账号's picture, at each width and with either hand: its face pressed ask
     if sf::presenting() { panic("assertion failed at account_wbtest.mbt:144: " + at) }
     if !(t.pick_asks().length() == 1) { panic("assert_eq failed at account_wbtest.mbt:145: " + at) }
     if !(t.pick_asks()[0] == .Photos) { panic("assertion failed at account_wbtest.mbt:146: " + at) }
-    // (none but the referrals the page reads as it shows: account.referral)
-    if !(collections::arr_iter(calls).all(fn(c) { !c.0.starts_with("account.") || c.0 == "account.referral" })) { panic("assertion failed at account_wbtest.mbt:147: " + at) }
+    // (none but the referral/billing status the page reads as it shows: account.referral, account.billing)
+    if !(collections::arr_iter(calls).all(fn(c) { !c.0.starts_with("account.") || c.0 == "account.referral" || c.0 == "account.billing" })) { panic("assertion failed at account_wbtest.mbt:147: " + at) }
     // pressed again, a picture picked: read, made its face and put up as its own
     t.picks([("face.jpg", "\xFF\xD8\xFF\xE0".to_bytes())])
     t.click(.Button, label="更换头像")
@@ -305,6 +305,7 @@ test "账号's Git 提交署名, at each width and with either hand: used by eve
     tu.run_for(ui::move_most_ms)
     if !(first.length() == 1 && settings::text(Some(first[0].1), "gitName") == "Lin" && settings::text(Some(first[0].1), "gitEmail") == "lin@personal.example.com") { panic("does not begin from the workspace's own: " + at) }
     sf::presenters_reset()
+    t.dispose()
   }
 }
 
@@ -559,4 +560,1764 @@ test "signing out one account asks for the accounts again when the global genera
 ///|
 test "deleting one account asks for the accounts again after success or failure" {
   check_account_change("auth.deleteAccount")
+}
+
+///|
+fn sub_signed_in(new_sub : String) -> (sfbase::Source) -> sfbase::Source {
+  fn(s : sfbase::Source) -> sfbase::Source {
+    let rewrite = fn(a : codec::Json) -> codec::Json {
+      match a {
+        codec::Json::Object(m) if collections::ordered_map_get_mapkey(m, "sub") is Some(codec::Json::String("u1")) => {
+          let o = m.copy()
+          o.set("sub", codec::Json::String(new_sub))
+          codec::Json::Object(o)
+        }
+        _ => a
+      }
+    }
+    sfbase::Source::{ ..s, topic_read: fn(name, params) {
+      let got = s.topic(name, params).get().snapshot()
+      match got.value {
+        Some(codec::Json::Array(accounts)) if name == "accounts" => sfbase::Topic::{ ..got, value: Some(codec::Json::Array(collections::arr_map(accounts, rewrite))) }
+        Some(codec::Json::Array(entries)) if name == "workspaces" =>
+        sfbase::Topic::{ ..got, value: Some(codec::Json::Array(collections::arr_map(entries, fn(e) {
+          match e {
+            codec::Json::Object(m) => {
+              let o = m.copy()
+              if collections::ordered_map_get_mapkey(m, "account") is Some(acc) {
+                o.set("account", rewrite(acc))
+              }
+              codec::Json::Object(o)
+            }
+            _ => e
+          }
+        })),) }
+        _ => got
+      }
+    } }
+  }
+}
+
+///|
+test "AFK accounts (usr_ and afk-) display AFK 账号, never Google 账号" {
+  for sub in ["usr_01JAFKDEMO", "afk-01JAFKDEMO"] {
+    let t = setting_tester(.Me, 390.0, platform=2, over=sub_signed_in(sub))
+    if !(t.find("AFK 账号") is Some(_)) { panic("expected AFK 账号 for " + sub) }
+    if !(t.find("Google 账号") is Option::None) { panic("must not show Google 账号 for " + sub) }
+  }
+}
+
+///|
+fn billing_tester(w : Double, platform : Int, mode : String, calls : Array[(String, codec::Json)]) -> ui::Tester {
+  setting_tester(.Me, w, platform=platform, h=1200.0, mode=mode, over=fn(s) {
+    sfbase::Source::{ ..s, call: fn(name, params, done) {
+      calls.push((name, params))
+      (s.call)(name, params, done)
+    } }
+  })
+}
+
+///|
+test "billing free on non-iOS: shows upgrade, opens two-tier dialog, picks team yearly and calls account.billingCheckout" {
+  for case in [(390.0, 2), (1280.0, 0)] {
+    let (w, platform) = case
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    let calls : Array[(String, codec::Json)] = []
+    let t = billing_tester(w, platform, "settings-me-billing", calls)
+    if !(t.find("套餐与订阅") is Some(_)) { panic("expected 套餐与订阅: " + at) }
+    if !(t.find("免费版") is Some(_)) { panic("expected 免费版: " + at) }
+    if !(t.find("扩容进度") is Some(_)) { panic("expected 扩容进度 on free plan: " + at) }
+    if !(t.find("升级") is Some(_)) { panic("expected 升级 button: " + at) }
+    t.click(.Button, label="升级")
+    t.run_for(ui::move_most_ms)
+    if !(t.find("选择方案") is Some(_)) { panic("expected multi-plan upgrade dialog title: " + at) }
+    if !(t.find("$8 / 月") is Some(_)) { panic("expected Pro monthly price: " + at) }
+    if !(t.find("$29 / 月") is Some(_)) { panic("expected Team monthly price: " + at) }
+    if !(t.find("含 1 台 2C/4G 云站 + 50 GB 加密存储") is Some(_)) { panic("expected Pro cloud summary: " + at) }
+    if !(t.find("含 3 台 4C/8G 云站 + 500 GB 加密存储") is Some(_)) { panic("expected Team cloud summary: " + at) }
+    if !(t.find("当前为测试模式，不会产生实际扣费。") is Some(_)) { panic("expected test mode note: " + at) }
+    t.tap_text("年付")
+    t.run_for(ui::move_most_ms)
+    if !(t.find("$79 / 年") is Some(_)) { panic("expected Pro yearly price: " + at) }
+    if !(t.find("$290 / 年") is Some(_)) { panic("expected Team yearly price: " + at) }
+    if !(t.find("省 18%") is Some(_)) { panic("expected Pro annual savings badge: " + at) }
+    if !(t.find("省 17%") is Some(_)) { panic("expected Team annual savings badge: " + at) }
+    t.tap_text("OPC & Teams")
+    t.frame()
+    t.click(.Button, label="前往付款")
+    t.run_for(ui::move_most_ms)
+    let co = collections::arr_filter(calls, fn(c) { c.0 == "account.billingCheckout" })
+    if !(co.length() == 1) { panic("expected one account.billingCheckout call: " + at) }
+    if !(settings::text(Some(co[0].1), "plan") == "team") { panic("expected plan=team: " + at) }
+    if !(settings::text(Some(co[0].1), "interval") == "year") { panic("expected interval=year: " + at) }
+    if !(settings::text(Some(co[0].1), "expected_env") == "test") { panic("expected expected_env=test: " + at) }
+    if !(settings::number(Some(co[0].1), "expected_amount_cents").to_int() == 29000) { panic("expected expected_amount_cents=29000: " + at) }
+    if !(settings::text(Some(co[0].1), "expected_currency") == "usd") { panic("expected expected_currency=usd: " + at) }
+    sf::presenters_reset()
+    t.dispose()
+  }
+}
+
+///|
+test "billing team and enterprise plan labels and cloud_station graceful fallback" {
+  let calls : Array[(String, codec::Json)] = []
+  let t_team = billing_tester(1280.0, 0, "settings-me-billing-team", calls)
+  if !(t_team.find("OPC & Teams") is Some(_)) { panic("expected OPC & Teams plan label") }
+  if !(t_team.find("生效中") is Some(_)) { panic("expected 生效中 status on team plan") }
+  if !(t_team.find("扩容进度") is Option::None) { panic("must hide referral progress on team plan") }
+  if !(t_team.find("管理订阅") is Some(_)) { panic("expected 管理订阅 button on team plan") }
+  t_team.dispose()
+
+  let n = fn(v : Double) { codec::Json::Number(v, Option::None) }
+  let caps = fn(w : Double, m : Double, s : Double, r : Double) { settings::obj([("workspaces", n(w)), ("members", n(m)), ("stations", n(s)), ("rigs", n(r))]) }
+  let t_ent = setting_tester(.Me, 1280.0, platform=0, h=1200.0, mode="settings-me-billing", over=fn(s) {
+    sfbase::Source::{ ..s, call: fn(name, params, done) {
+      if name == "account.billing" {
+        done(Ok(settings::obj([
+          ("enabled", codec::Json::True),
+          ("test_mode", codec::Json::False),
+          ("plan", settings::str("enterprise")),
+          ("limits", caps(100.0, 200.0, 500.0, 500.0)),
+          ("subscription", codec::Json::Null),
+          ("can_manage", codec::Json::False),
+          ("offers", codec::Json::Array([])),
+        ])))
+      } else {
+        (s.call)(name, params, done)
+      }
+    } }
+  })
+  if !(t_ent.find("企业版") is Some(_)) { panic("expected 企业版 plan label") }
+  if !(t_ent.find("扩容进度") is Option::None) { panic("must hide referral progress on enterprise plan") }
+  t_ent.dispose()
+
+  // Old cloud offer without cloud_station still renders limits cleanly.
+  let t_old_offer = setting_tester(.Me, 1280.0, platform=0, h=1200.0, mode="settings-me-billing", over=fn(s) {
+    sfbase::Source::{ ..s, call: fn(name, params, done) {
+      if name == "account.billing" {
+        done(Ok(settings::obj([
+          ("enabled", codec::Json::True),
+          ("test_mode", codec::Json::True),
+          ("plan", settings::str("free")),
+          ("limits", caps(2.0, 2.0, 3.0, 3.0)),
+          ("subscription", codec::Json::Null),
+          ("can_manage", codec::Json::False),
+          ("offers", codec::Json::Array([
+            settings::obj([("plan", settings::str("pro")), ("interval", settings::str("month")), ("amount_cents", n(500.0)), ("currency", settings::str("usd")), ("limits", caps(5.0, 5.0, 10.0, 10.0))]),
+          ])),
+        ])))
+      } else {
+        (s.call)(name, params, done)
+      }
+    } }
+  })
+  t_old_offer.click(.Button, label="升级")
+  t_old_offer.run_for(ui::move_most_ms)
+  if !(t_old_offer.find("选择方案") is Some(_)) { panic("single-plan offer uses neutral 选择方案 title") }
+  if !(t_old_offer.find("$5 / 月") is Some(_)) { panic("single-plan offer shows $5 / 月") }
+  if !(t_old_offer.find("加密云存储") is Option::None) { panic("missing cloud_station must omit cloud summary cleanly") }
+  if !(t_old_offer.find("加密存储") is Option::None) { panic("missing cloud_station must omit cloud summary cleanly") }
+  sf::presenters_reset()
+  t_old_offer.dispose()
+
+  // Backward compatibility: explicit active_hours_per_month > 0 keeps the hours format.
+  let t_hours_offer = setting_tester(.Me, 1280.0, platform=0, h=1200.0, mode="settings-me-billing", over=fn(s) {
+    sfbase::Source::{ ..s, call: fn(name, params, done) {
+      if name == "account.billing" {
+        done(Ok(settings::obj([
+          ("enabled", codec::Json::True),
+          ("test_mode", codec::Json::True),
+          ("plan", settings::str("free")),
+          ("limits", caps(2.0, 2.0, 3.0, 3.0)),
+          ("subscription", codec::Json::Null),
+          ("can_manage", codec::Json::False),
+          ("offers", codec::Json::Array([
+            settings::obj([
+              ("plan", settings::str("pro")),
+              ("interval", settings::str("month")),
+              ("amount_cents", n(800.0)),
+              ("currency", settings::str("usd")),
+              ("limits", caps(5.0, 5.0, 10.0, 10.0)),
+              ("cloud_station", settings::obj([
+                ("included", n(1.0)),
+                ("vcpus", n(2.0)),
+                ("ram_gib", n(4.0)),
+                ("active_hours_per_month", n(100.0)),
+                ("storage_gib", n(50.0)),
+              ])),
+            ]),
+          ])),
+        ])))
+      } else {
+        (s.call)(name, params, done)
+      }
+    } }
+  })
+  t_hours_offer.click(.Button, label="升级")
+  t_hours_offer.run_for(ui::move_most_ms)
+  if !(t_hours_offer.find("1 台 2C/4G 云站（100h/月）+ 50 GB 加密云存储") is Some(_)) {
+    panic("explicit active_hours_per_month > 0 must keep hours cloud summary")
+  }
+  sf::presenters_reset()
+  t_hours_offer.dispose()
+}
+
+///|
+test "delete account confirmation warns about immediate subscription cancellation on all platforms including iOS" {
+  for plat in [0, 1] {
+    let calls_sub : Array[(String, codec::Json)] = []
+    let t_sub = billing_tester(if plat == 1 { 390.0 } else { 1280.0 }, plat, "settings-me-billing-pro", calls_sub)
+    t_sub.scroll_to_end()
+    t_sub.run_for(ui::move_most_ms)
+    t_sub.tap_text("注销账号")
+    t_sub.run_for(ui::move_most_ms)
+    if !(t_sub.find("删除账号将立即取消当前订阅并停止后续扣费") is Some(_)) {
+      panic("active subscription delete confirmation must warn about immediate cancellation on platform=\{plat}")
+    }
+    sf::presenters_reset()
+    t_sub.dispose()
+
+    let calls_free : Array[(String, codec::Json)] = []
+    let t_free = billing_tester(if plat == 1 { 390.0 } else { 1280.0 }, plat, "settings-me-billing", calls_free)
+    t_free.scroll_to_end()
+    t_free.run_for(ui::move_most_ms)
+    t_free.tap_text("注销账号")
+    t_free.run_for(ui::move_most_ms)
+    if !(t_free.find("注销后无法恢复") is Some(_)) {
+      panic("free account delete confirmation dialog did not open on platform=\{plat}")
+    }
+    if !(t_free.find("删除账号将立即取消当前订阅并停止后续扣费") is Option::None) {
+      panic("free account delete confirmation must keep original wording on platform=\{plat}")
+    }
+    sf::presenters_reset()
+    t_free.dispose()
+  }
+}
+
+///|
+test "billing pro, canceling and past_due on non-iOS: status, dates, hides referral progress and opens portal" {
+  let calls : Array[(String, codec::Json)] = []
+  let t_pro = billing_tester(1280.0, 0, "settings-me-billing-pro", calls)
+  if !(t_pro.find("Pro") is Some(_)) { panic("expected Pro plan") }
+  if !(t_pro.find("生效中") is Some(_)) { panic("expected 生效中 status") }
+  if !(t_pro.find("扩容进度") is Option::None) { panic("must hide referral progress on Pro") }
+  if !(t_pro.find("管理订阅") is Some(_)) { panic("expected 管理订阅 button") }
+  t_pro.click(.Button, label="管理订阅")
+  t_pro.run_for(ui::move_most_ms)
+  let po = collections::arr_filter(calls, fn(c) { c.0 == "account.billingPortal" })
+  if !(po.length() == 1) { panic("expected one account.billingPortal call") }
+
+  let c2 : Array[(String, codec::Json)] = []
+  let t_can = billing_tester(1280.0, 0, "settings-me-billing-canceling", c2)
+  if !(t_can.find("即将结束") is Some(_)) { panic("expected 即将结束 status") }
+  if !(t_can.find("年付，将于") is Some(_)) { panic("expected yearly end date note") }
+
+  let c3 : Array[(String, codec::Json)] = []
+  let t_due = billing_tester(1280.0, 0, "settings-me-billing-past-due", c3)
+  if !(t_due.find("付款逾期") is Some(_)) { panic("expected 付款逾期 status") }
+  if !(t_due.find("续费扣款失败，请管理订阅并更新付款方式。") is Some(_)) { panic("expected past due note") }
+  t_pro.dispose()
+  t_can.dispose()
+  t_due.dispose()
+}
+
+///|
+test "billing on iOS (platform=1): strictly read-only with neutral title and no upgrade, manage, price or payment copy" {
+  for mode in ["settings-me-billing", "settings-me-billing-pro", "settings-me-billing-past-due"] {
+    let calls : Array[(String, codec::Json)] = []
+    let t = billing_tester(390.0, 1, mode, calls)
+    if !(collections::arr_iter(t.words()).any(fn(w) { w.0 == "套餐" })) { panic("iOS should show exact neutral title 套餐 in " + mode) }
+    if !(collections::arr_iter(t.words()).all(fn(w) { w.0 != "套餐与订阅" })) { panic("iOS must not show 套餐与订阅 in " + mode) }
+    if !(collections::arr_iter(t.words()).all(fn(w) { w.0 != "升级" })) { panic("iOS must not render 升级 in " + mode) }
+    if !(t.find("管理订阅") is Option::None) { panic("iOS must not render 管理订阅 in " + mode) }
+    if !(t.find("$") is Option::None) { panic("iOS must not render any $ pricing in " + mode) }
+    if !(t.find("更新付款方式") is Option::None) { panic("iOS must not mention payment method update in " + mode) }
+    if !(t.find("付款") is Option::None || mode == "settings-me-billing-past-due") { panic("iOS must not mention 付款 in " + mode) }
+    if mode == "settings-me-billing" {
+      if !(t.find("免费版") is Some(_)) { panic("iOS should still display free plan read-only") }
+    } else {
+      if !(t.find("Pro") is Some(_)) { panic("iOS should still display Pro plan read-only") }
+    }
+    if mode == "settings-me-billing-past-due" {
+      if !(t.find("续费扣款失败。") is Some(_)) { panic("iOS should show read-only past due text") }
+    }
+    t.dispose()
+  }
+}
+
+///|
+test "billing abandoned checkout and canceled/inactive subscriptions keep upgrade button, restore referral progress and never show renewal date" {
+  let n = fn(v : Double) { codec::Json::Number(v, Option::None) }
+  let caps = fn(w : Double, m : Double, s : Double, r : Double) { settings::obj([("workspaces", n(w)), ("members", n(m)), ("stations", n(s)), ("rigs", n(r))]) }
+  let pro_limits = caps(10.0, 10.0, 30.0, 30.0)
+  let offers = codec::Json::Array([
+    settings::obj([("plan", settings::str("pro")), ("interval", settings::str("month")), ("amount_cents", n(1500.0)), ("currency", settings::str("usd")), ("limits", pro_limits)]),
+    settings::obj([("plan", settings::str("pro")), ("interval", settings::str("year")), ("amount_cents", n(14400.0)), ("currency", settings::str("usd")), ("limits", pro_limits)]),
+  ])
+  let make_billing = fn(sub : codec::Json, can_manage : Bool) {
+    settings::obj([
+      ("enabled", codec::Json::True),
+      ("test_mode", codec::Json::True),
+      ("plan", settings::str("free")),
+      ("limits", caps(3.0, 3.0, 6.0, 6.0)),
+      ("subscription", sub),
+      ("can_manage", if can_manage { codec::Json::True } else { codec::Json::False }),
+      ("offers", offers),
+    ])
+  }
+  let make_tester = fn(bill : codec::Json) {
+    setting_tester(.Me, 1280.0, platform=0, h=1200.0, mode="settings-me-billing", over=fn(s) {
+      sfbase::Source::{ ..s, call: fn(name, params, done) {
+        if name == "account.billing" {
+          done(Ok(bill))
+        } else {
+          (s.call)(name, params, done)
+        }
+      } }
+    })
+  }
+  // 1. Abandoned checkout: free + can_manage=true + subscription=null
+  let t_abandoned = make_tester(make_billing(codec::Json::Null, true))
+  if !(t_abandoned.find("升级") is Some(_)) { panic("abandoned checkout must keep 升级") }
+  if !(t_abandoned.find("扩容进度") is Some(_)) { panic("abandoned checkout must keep 扩容进度") }
+  if !(t_abandoned.find("续费") is Option::None) { panic("abandoned checkout must not mention 续费") }
+
+  // 2. Canceled subscription: free + can_manage=true + status=canceled
+  let canceled_sub = settings::obj([("plan", settings::str("pro")), ("interval", settings::str("month")), ("status", settings::str("canceled")), ("current_period_end", n(1801267200.0)), ("cancel_at", n(1798000000.0)), ("cancel_at_period_end", codec::Json::False)])
+  let t_canceled = make_tester(make_billing(canceled_sub, true))
+  if !(t_canceled.find("升级") is Some(_)) { panic("canceled subscription must restore 升级") }
+  if !(t_canceled.find("扩容进度") is Some(_)) { panic("canceled subscription must restore 扩容进度") }
+  if !(t_canceled.find("已取消") is Some(_)) { panic("canceled subscription must show 已取消") }
+  if !(t_canceled.find("管理订阅") is Some(_)) { panic("canceled subscription with can_manage should keep 管理订阅 on subscription row") }
+  if !(t_canceled.find("续费") is Option::None) { panic("canceled subscription must never show 续费") }
+
+  // 3. Non-terminal inactive statuses (incomplete / unpaid / paused): block duplicate upgrade, offer Manage, show localized labels (never raw English code)
+  for case in [("incomplete", "未完成"), ("unpaid", "未支付"), ("paused", "已暂停")] {
+    let (bad_status, zh_label) = case
+    let sub = settings::obj([("plan", settings::str("pro")), ("interval", settings::str("month")), ("status", settings::str(bad_status)), ("current_period_end", n(1801267200.0)), ("cancel_at", codec::Json::Null), ("cancel_at_period_end", codec::Json::False)])
+    let t_bad = make_tester(make_billing(sub, true))
+    if !(t_bad.find("生效中") is Option::None) { panic(bad_status + " must not display 生效中") }
+    if !(t_bad.find("续费") is Option::None) { panic(bad_status + " must not display 续费") }
+    if !(collections::arr_iter(t_bad.words()).all(fn(w) { w.0 != "升级" })) { panic(bad_status + " must not offer duplicate 升级") }
+    if !(t_bad.find("管理订阅") is Some(_)) { panic(bad_status + " must offer 管理订阅") }
+    if !(t_bad.find(zh_label) is Some(_)) { panic(bad_status + " must display localized label " + zh_label) }
+    if !(collections::arr_iter(t_bad.words()).all(fn(w) { w.0 != bad_status })) { panic(bad_status + " must not leak raw English status code") }
+    if !(t_bad.find("扩容进度") is Some(_)) { panic(bad_status + " must keep 扩容进度 while still on free plan") }
+  }
+  // 4. Active subscription with cancel_at set (even when cancel_at_period_end=false) and unknown interval
+  let cancel_at_sub = settings::obj([("plan", settings::str("pro")), ("interval", settings::str("week")), ("status", settings::str("active")), ("current_period_end", n(1801267200.0)), ("cancel_at", n(1801267200.0)), ("cancel_at_period_end", codec::Json::False)])
+  let t_ca = make_tester(make_billing(cancel_at_sub, true))
+  if !(t_ca.find("即将结束") is Some(_)) { panic("cancel_at must show 即将结束 even when cancel_at_period_end is false") }
+  if !(t_ca.find("续费") is Option::None) { panic("cancel_at must not display 续费") }
+  if !(t_ca.find("月付") is Option::None) { panic("unknown interval must not be labeled 月付") }
+  if !(t_ca.find("将于") is Some(_) && t_ca.find("结束") is Some(_)) { panic("cancel_at with unknown interval must show ending date") }
+  t_ca.dispose()
+}
+
+///|
+test "billing checkout return to foreground triggers account.billingSync with session_id and updates card" {
+  let n = fn(v : Double) { codec::Json::Number(v, Option::None) }
+  let caps = fn(w : Double, m : Double, s : Double, r : Double) { settings::obj([("workspaces", n(w)), ("members", n(m)), ("stations", n(s)), ("rigs", n(r))]) }
+  let pro_limits = caps(10.0, 10.0, 30.0, 30.0)
+  let offers = codec::Json::Array([
+    settings::obj([("plan", settings::str("pro")), ("interval", settings::str("year")), ("amount_cents", n(14400.0)), ("currency", settings::str("usd")), ("limits", pro_limits)]),
+  ])
+  let calls : Array[(String, codec::Json)] = []
+  let t = setting_tester(.Me, 1280.0, platform=0, h=1200.0, mode="settings-me-billing", over=fn(s) {
+    sfbase::Source::{ ..s, call: fn(name, params, done) {
+      calls.push((name, params))
+      if name == "account.billing" {
+        done(Ok(settings::obj([("enabled", codec::Json::True), ("test_mode", codec::Json::True), ("plan", settings::str("free")), ("limits", caps(3.0, 3.0, 6.0, 6.0)), ("subscription", codec::Json::Null), ("can_manage", codec::Json::False), ("offers", offers)])))
+      } else if name == "account.billingCheckout" {
+        done(Ok(settings::obj([("url", settings::str("https://checkout.stripe.test/s9")), ("session_id", settings::str("cs_test_ret9"))])))
+      } else if name == "account.billingSync" {
+        done(Ok(settings::obj([("enabled", codec::Json::True), ("test_mode", codec::Json::True), ("plan", settings::str("pro")), ("limits", pro_limits), ("subscription", settings::obj([("plan", settings::str("pro")), ("interval", settings::str("year")), ("status", settings::str("active")), ("current_period_end", n(1830211200.0)), ("cancel_at", codec::Json::Null), ("cancel_at_period_end", codec::Json::False)])), ("can_manage", codec::Json::True), ("offers", offers)])))
+      } else {
+        (s.call)(name, params, done)
+      }
+    } }
+  })
+  // Single yearly offer defaults to yearly and hides monthly
+  t.click(.Button, label="升级")
+  t.run_for(ui::move_most_ms)
+  if !(t.find("$15 / 月") is Option::None) { panic("single-offer dialog must not invent monthly offer") }
+  if !(t.find("$144 / 年") is Some(_)) { panic("single-offer dialog must show yearly offer") }
+  t.click(.Button, label="前往付款")
+  t.run_for(ui::move_most_ms)
+  let co = collections::arr_filter(calls, fn(c) { c.0 == "account.billingCheckout" })
+  if !(co.length() == 1 && settings::text(Some(co[0].1), "interval") == "year") { panic("single yearly offer must checkout interval=year") }
+  // App leaves to browser and returns to foreground
+  t.set_window_state(0, true, false)
+  t.run_for(ui::move_most_ms)
+  t.set_window_state(0, true, true)
+  t.run_for(ui::move_most_ms)
+  let syncs = collections::arr_filter(calls, fn(c) { c.0 == "account.billingSync" })
+  if !(syncs.length() == 1 && settings::text(Some(syncs[0].1), "session_id") == "cs_test_ret9") { panic("expected account.billingSync with session_id on foreground return") }
+  if !(t.find("生效中") is Some(_)) { panic("expected card updated to 生效中 after sync") }
+  if !(t.find("扩容进度") is Option::None) { panic("expected referral progress hidden after upgrading to Pro") }
+  sf::presenters_reset()
+  t.dispose()
+}
+
+///|
+test "old cloud without account.billing falls back silently to referral card" {
+  let calls : Array[(String, codec::Json)] = []
+  let t = setting_tester(.Me, 1280.0, platform=0, mode="settings-me-referral", over=fn(s) {
+    sfbase::Source::{ ..s, call: fn(name, params, done) {
+      calls.push((name, params))
+      if name == "account.billing" {
+        done(Err(settings::obj([("code", settings::str("not_found")), ("message", settings::str("not found"))])))
+      } else {
+        (s.call)(name, params, done)
+      }
+    } }
+  })
+  let asked = collections::arr_filter(calls, fn(c) { c.0 == "account.billing" })
+  if !(asked.length() == 1) { panic("expected account.billing to be called before falling back") }
+  if !(t.find("邀请好友") is Some(_)) { panic("expected 邀请好友 fallback") }
+  if !(t.find("1 / 3") is Some(_)) { panic("expected referral progress preserved") }
+  if !(t.find("not found") is Option::None) { panic("must not show error text") }
+  t.dispose()
+}
+
+///|
+test "in-flight account.billingSync is not preempted by same-account stint re-entry" {
+  let n = fn(v : Double) { codec::Json::Number(v, Option::None) }
+  let caps = fn(w : Double, m : Double, s : Double, r : Double) { settings::obj([("workspaces", n(w)), ("members", n(m)), ("stations", n(s)), ("rigs", n(r))]) }
+  let pro_limits = caps(10.0, 10.0, 30.0, 30.0)
+  let offers = codec::Json::Array([
+    settings::obj([("plan", settings::str("pro")), ("interval", settings::str("month")), ("amount_cents", n(1500.0)), ("currency", settings::str("usd")), ("limits", pro_limits)]),
+  ])
+  let calls : Array[String] = []
+  let pending_sync : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let t = setting_tester(.Me, 1280.0, platform=0, h=1200.0, mode="settings-me-billing", over=fn(s) {
+    sfbase::Source::{ ..s, call: fn(name, params, done) {
+      calls.push(name)
+      if name == "account.billing" {
+        done(Ok(settings::obj([("enabled", codec::Json::True), ("test_mode", codec::Json::True), ("plan", settings::str("free")), ("limits", caps(3.0, 3.0, 6.0, 6.0)), ("subscription", codec::Json::Null), ("can_manage", codec::Json::False), ("offers", offers)])))
+      } else if name == "account.billingCheckout" {
+        done(Ok(settings::obj([("url", settings::str("https://checkout.stripe.test/s-race")), ("session_id", settings::str("cs_race_1"))])))
+      } else if name == "account.billingSync" {
+        pending_sync.push(done)
+      } else {
+        (s.call)(name, params, done)
+      }
+    } }
+  })
+  let initial_reads = collections::arr_filter(calls, fn(c) { c == "account.billing" }).length()
+  if !(initial_reads == 1) { panic("expected 1 initial account.billing read") }
+  t.click(.Button, label="升级")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="前往付款")
+  t.run_for(ui::move_most_ms)
+  // Return to foreground: fires account.billingSync and holds its callback open.
+  t.set_window_state(0, true, false)
+  t.run_for(ui::move_most_ms)
+  t.set_window_state(0, true, true)
+  t.run_for(ui::move_most_ms)
+  if !(pending_sync.length() == 1) { panic("expected 1 pending account.billingSync") }
+  // Same-account stint re-entry while billingSync is in flight must not preempt with account.billing GET.
+  me_stint.set(1)
+  t.run_for(ui::move_most_ms)
+  let reads_during_sync = collections::arr_filter(calls, fn(c) { c == "account.billing" }).length()
+  if !(reads_during_sync == initial_reads) { panic("stint re-entry must not send account.billing while billingSync is in flight") }
+  // Late Pro sync response lands cleanly.
+  (pending_sync[0])(Ok(settings::obj([("enabled", codec::Json::True), ("test_mode", codec::Json::True), ("plan", settings::str("pro")), ("limits", pro_limits), ("subscription", settings::obj([("plan", settings::str("pro")), ("interval", settings::str("month")), ("status", settings::str("active")), ("current_period_end", n(1830211200.0)), ("cancel_at", codec::Json::Null), ("cancel_at_period_end", codec::Json::False)])), ("can_manage", codec::Json::True), ("offers", offers)])))
+  t.run_for(ui::move_most_ms)
+  if !(t.find("生效中") is Some(_)) { panic("expected Pro active status after delayed billingSync") }
+  if !(t.find("扩容进度") is Option::None) { panic("expected referral progress hidden after delayed billingSync") }
+  sf::presenters_reset()
+  t.dispose()
+}
+
+///|
+test "closing upgrade dialog before late checkout reply skips open_url and sync queueing" {
+  let n = fn(v : Double) { codec::Json::Number(v, Option::None) }
+  let caps = fn(w : Double, m : Double, s : Double, r : Double) { settings::obj([("workspaces", n(w)), ("members", n(m)), ("stations", n(s)), ("rigs", n(r))]) }
+  let pro_limits = caps(10.0, 10.0, 30.0, 30.0)
+  let offers = codec::Json::Array([
+    settings::obj([("plan", settings::str("pro")), ("interval", settings::str("month")), ("amount_cents", n(1500.0)), ("currency", settings::str("usd")), ("limits", pro_limits)]),
+  ])
+  let calls : Array[String] = []
+  let pending_co : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let t = setting_tester(.Me, 1280.0, platform=0, h=1200.0, mode="settings-me-billing", over=fn(s) {
+    sfbase::Source::{ ..s, call: fn(name, params, done) {
+      calls.push(name)
+      if name == "account.billing" {
+        done(Ok(settings::obj([("enabled", codec::Json::True), ("test_mode", codec::Json::True), ("plan", settings::str("free")), ("limits", caps(3.0, 3.0, 6.0, 6.0)), ("subscription", codec::Json::Null), ("can_manage", codec::Json::False), ("offers", offers)])))
+      } else if name == "account.billingCheckout" {
+        pending_co.push(done)
+      } else {
+        (s.call)(name, params, done)
+      }
+    } }
+  })
+  t.click(.Button, label="升级")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="前往付款")
+  t.run_for(ui::move_most_ms)
+  if !(pending_co.length() == 1) { panic("expected 1 pending checkout call") }
+  // Close the dialog before the reply arrives.
+  sf::presenters_reset()
+  t.run_for(ui::move_most_ms)
+  (pending_co[0])(Ok(settings::obj([("url", settings::str("https://checkout.stripe.test/late")), ("session_id", settings::str("cs_late"))])))
+  t.run_for(ui::move_most_ms)
+  // Foreground cycle must not fire account.billingSync because on_opened was skipped.
+  t.set_window_state(0, true, false)
+  t.run_for(ui::move_most_ms)
+  t.set_window_state(0, true, true)
+  t.run_for(ui::move_most_ms)
+  let syncs = collections::arr_filter(calls, fn(c) { c == "account.billingSync" })
+  if !(syncs.length() == 0) { panic("late checkout reply after dialog close must not open URL or queue billingSync") }
+  sf::presenters_reset()
+  t.dispose()
+}
+
+///|
+test "billing_offer_of rejects invalid offers and billing_https_url rejects malformed URLs" {
+  let n = fn(v : Double) { codec::Json::Number(v, Option::None) }
+  let bad_offers = settings::obj([("offers", codec::Json::Array([
+    settings::obj([("interval", settings::str("month")), ("amount_cents", n(1500.0)), ("currency", settings::str("usd"))]),
+    settings::obj([("plan", settings::str("pro")), ("interval", settings::str("month")), ("amount_cents", n(0.0)), ("currency", settings::str("usd"))]),
+    settings::obj([("plan", settings::str("pro")), ("interval", settings::str("year")), ("amount_cents", n(14400.0)), ("currency", settings::str(""))]),
+    settings::obj([("plan", settings::str("standard")), ("interval", settings::str("year")), ("amount_cents", n(9900.0)), ("currency", settings::str("usd"))]),
+  ]))])
+  if !(billing_offer_of(Some(bad_offers), "pro", "month") is Option::None) { panic("expected missing-plan/zero-cent month offer rejected") }
+  if !(billing_offer_of(Some(bad_offers), "pro", "year") is Option::None) { panic("expected empty-currency/non-pro year offer rejected") }
+  if billing_https_url("https://") { panic("empty host must be rejected") }
+  if billing_https_url("https:///checkout") { panic("leading slash empty host must be rejected") }
+  if billing_https_url("https://checkout.stripe.test/a b") { panic("whitespace in URL must be rejected") }
+  if billing_https_url("https://checkout.stripe.test/a\nb") { panic("control char in URL must be rejected") }
+  if !billing_https_url("https://checkout.stripe.test/c/pay/cs_123") { panic("valid HTTPS URL must be accepted") }
+}
+
+///|
+test "billing_env_changed closes dialog, refreshes billing status, and shows localized notice" {
+  let n = fn(v : Double) { codec::Json::Number(v, Option::None) }
+  let caps = fn(w : Double, m : Double, s : Double, r : Double) { settings::obj([("workspaces", n(w)), ("members", n(m)), ("stations", n(s)), ("rigs", n(r))]) }
+  let pro_limits = caps(10.0, 10.0, 30.0, 30.0)
+  let offers = codec::Json::Array([
+    settings::obj([("plan", settings::str("pro")), ("interval", settings::str("month")), ("amount_cents", n(1500.0)), ("currency", settings::str("usd")), ("limits", pro_limits)]),
+  ])
+  let reads : Array[Int] = [0]
+  let t = setting_tester(.Me, 1280.0, platform=0, h=1200.0, mode="settings-me-billing", over=fn(s) {
+    sfbase::Source::{ ..s, call: fn(name, params, done) {
+      if name == "account.billing" {
+        reads[0] += 1
+        let is_live = reads[0] > 1
+        done(Ok(settings::obj([("enabled", codec::Json::True), ("test_mode", if is_live { codec::Json::False } else { codec::Json::True }), ("plan", settings::str("free")), ("limits", caps(3.0, 3.0, 6.0, 6.0)), ("subscription", codec::Json::Null), ("can_manage", codec::Json::False), ("offers", offers)])))
+      } else if name == "account.billingCheckout" {
+        if settings::text(Some(params), "expected_env") != "test" {
+          panic("expected expected_env=test on initial checkout")
+        }
+        done(Err(settings::obj([("code", settings::str("billing_env_changed")), ("message", settings::str("changed"))])))
+      } else {
+        (s.call)(name, params, done)
+      }
+    } }
+  })
+  if !(reads[0] == 1) { panic("expected 1 initial billing read") }
+  t.click(.Button, label="升级")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="前往付款")
+  t.run_for(ui::move_most_ms)
+  if !(reads[0] == 2) { panic("billing_env_changed must refresh account.billing") }
+  if !(sfbase::toast_words().contains("计费环境或报价已更新")) { panic("expected localized billing_env_changed notice, got: " + sfbase::toast_words()) }
+  if !(t.find("选择方案") is Option::None) { panic("billing_env_changed must close stale dialog") }
+  sf::presenters_reset()
+  t.dispose()
+}
+
+///|
+test "/account?billing=success deep link triggers account.billingSync once, updates card, and reports sync error" {
+  let n = fn(v : Double) { codec::Json::Number(v, Option::None) }
+  let caps = fn(w : Double, m : Double, s : Double, r : Double) { settings::obj([("workspaces", n(w)), ("members", n(m)), ("stations", n(s)), ("rigs", n(r))]) }
+  let pro_limits = caps(10.0, 10.0, 30.0, 30.0)
+  let offers = codec::Json::Array([
+    settings::obj([("plan", settings::str("pro")), ("interval", settings::str("month")), ("amount_cents", n(1500.0)), ("currency", settings::str("usd")), ("limits", pro_limits)]),
+  ])
+  let calls : Array[(String, codec::Json)] = []
+  let fail_sync : Array[Bool] = [false]
+  let t = setting_tester(.Me, 1280.0, platform=0, h=1200.0, mode="settings-me-billing", ready=fn() {
+    sfbase::billing_link_pending.set(Some(("success", "cs_deep_1")))
+  }, over=fn(s) {
+    sfbase::Source::{ ..s, call: fn(name, params, done) {
+      calls.push((name, params))
+      if name == "account.billingSync" {
+        if fail_sync[0] {
+          done(Err(settings::obj([("code", settings::str("stripe_error")), ("message", settings::str(""))])))
+        } else {
+          done(Ok(settings::obj([("enabled", codec::Json::True), ("test_mode", codec::Json::True), ("plan", settings::str("pro")), ("limits", pro_limits), ("subscription", settings::obj([("plan", settings::str("pro")), ("interval", settings::str("month")), ("status", settings::str("active")), ("current_period_end", n(1830211200.0)), ("cancel_at", codec::Json::Null), ("cancel_at_period_end", codec::Json::False)])), ("can_manage", codec::Json::True), ("offers", offers)])))
+        }
+      } else {
+        (s.call)(name, params, done)
+      }
+    } }
+  })
+  let syncs = collections::arr_filter(calls, fn(c) { c.0 == "account.billingSync" })
+  if !(syncs.length() == 1 && settings::text(Some(syncs[0].1), "session_id") == "cs_deep_1") { panic("deep link must call account.billingSync with session_id") }
+  if !(sfbase::billing_link_pending.get() is Option::None) { panic("deep link pending flag must be cleared") }
+  if !(t.find("生效中") is Some(_)) { panic("deep link sync must update card to 生效中") }
+  // Now trigger a failing portal deep link and confirm localized error is surfaced (not swallowed).
+  fail_sync[0] = true
+  sfbase::billing_link_pending.set(Some(("portal", "")))
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::toast_words().contains("同步订阅状态失败")) { panic("failing deep link sync must show localized syncFailed notice, got: " + sfbase::toast_words()) }
+  sf::presenters_reset()
+}
+
+///|
+test "/account?billing=cancel only refreshes read-only and pending checkout row binds attempt_id" {
+  let n = fn(v : Double) { codec::Json::Number(v, Option::None) }
+  let caps = fn(w : Double, m : Double, s : Double, r : Double) { settings::obj([("workspaces", n(w)), ("members", n(m)), ("stations", n(s)), ("rigs", n(r))]) }
+  let free_limits = caps(2.0, 2.0, 3.0, 3.0)
+  let pro_limits = caps(10.0, 10.0, 30.0, 30.0)
+  let offers = codec::Json::Array([
+    settings::obj([("plan", settings::str("pro")), ("interval", settings::str("month")), ("amount_cents", n(1500.0)), ("currency", settings::str("usd")), ("limits", pro_limits)]),
+    settings::obj([("plan", settings::str("pro")), ("interval", settings::str("year")), ("amount_cents", n(14400.0)), ("currency", settings::str("usd")), ("limits", pro_limits)]),
+  ])
+  let pending_obj = settings::obj([("plan", settings::str("pro")), ("interval", settings::str("year")), ("attempt_id", settings::str("att_year_1"))])
+  let calls : Array[(String, codec::Json)] = []
+  let has_pending : Array[Bool] = [true]
+  let make_status = fn() {
+    settings::obj([
+      ("enabled", codec::Json::True),
+      ("test_mode", codec::Json::True),
+      ("plan", settings::str("free")),
+      ("limits", free_limits),
+      ("subscription", codec::Json::Null),
+      ("pending_checkout", if has_pending[0] { pending_obj } else { codec::Json::Null }),
+      ("can_manage", codec::Json::False),
+      ("offers", offers),
+    ])
+  }
+  // Desktop, cross-account, and iOS `/account?billing=cancel` must never send cancel:true.
+  for plat in [0, 1] {
+    for sid in ["", "cs_cancel_1"] {
+      calls.clear()
+      let tc = setting_tester(.Me, if plat == 1 { 390.0 } else { 1280.0 }, platform=plat, h=1200.0, mode="settings-me-billing", ready=fn() {
+        sfbase::billing_link_pending.set(Some(("cancel", sid)))
+      }, over=fn(s) {
+        sfbase::Source::{ ..s, call: fn(name, params, done) {
+          calls.push((name, params))
+          if name == "account.billing" || name == "account.billingSync" {
+            done(Ok(make_status()))
+          } else {
+            (s.call)(name, params, done)
+          }
+        } }
+      })
+      let cancel_syncs = collections::arr_filter(calls, fn(c) { c.0 == "account.billingSync" })
+      if !(cancel_syncs.length() == 0) { panic("/account?billing=cancel must never call account.billingSync (platform=\{plat}, sid=\{sid})") }
+      let reads = collections::arr_filter(calls, fn(c) { c.0 == "account.billing" })
+      if !(reads.length() >= 1) { panic("/account?billing=cancel must trigger read-only account.billing refresh") }
+      if !(sfbase::billing_link_pending.get() is Option::None) { panic("/account?billing=cancel must clear pending flag") }
+      sf::presenters_reset()
+      tc.dispose()
+    }
+  }
+  // Now test pending checkout row UI directly (Continue + Discard with attempt_id).
+  has_pending[0] = true
+  calls.clear()
+  let t2 = setting_tester(.Me, 390.0, platform=2, h=1200.0, mode="settings-me-billing", over=fn(s) {
+    sfbase::Source::{ ..s, call: fn(name, params, done) {
+      calls.push((name, params))
+      if name == "account.billing" {
+        done(Ok(make_status()))
+      } else if name == "account.billingSync" {
+        if settings::flag(Some(params), "cancel") {
+          has_pending[0] = false
+        }
+        done(Ok(make_status()))
+      } else if name == "account.billingCheckout" {
+        done(Ok(settings::obj([("url", settings::str("https://checkout.stripe.test/resume")), ("session_id", settings::str("cs_resumed"))])))
+      } else {
+        (s.call)(name, params, done)
+      }
+    } }
+  })
+  if !(t2.find("未完成结账") is Some(_)) { panic("pending checkout row must be visible on non-iOS Free accounts") }
+  t2.click(.Button, label="继续付款")
+  t2.run_for(ui::move_most_ms)
+  let resumes = collections::arr_filter(calls, fn(c) { c.0 == "account.billingCheckout" && settings::text(Some(c.1), "interval") == "year" && settings::text(Some(c.1), "expected_env") == "test" && settings::text(Some(c.1), "expected_attempt_id") == "att_year_1" })
+  if !(resumes.length() == 1) { panic("Continue must call account.billingCheckout with pending interval=year, expected_env and expected_attempt_id") }
+  t2.click(.Button, label="放弃")
+  t2.run_for(ui::move_most_ms)
+  let discards = collections::arr_filter(calls, fn(c) { c.0 == "account.billingSync" && settings::flag(Some(c.1), "cancel") && settings::text(Some(c.1), "attempt_id") == "att_year_1" })
+  if !(discards.length() == 1) { panic("Discard must call account.billingSync with cancel:true and attempt_id") }
+  if !(t2.find("未完成结账") is Option::None) { panic("pending checkout row must disappear after Discard") }
+  // Without attempt_id, Discard falls back to read-only refresh without calling billingSync.
+  calls.clear()
+  let t2b = setting_tester(.Me, 390.0, platform=2, h=1200.0, mode="settings-me-billing", over=fn(s) {
+    sfbase::Source::{ ..s, call: fn(name, params, done) {
+      calls.push((name, params))
+      if name == "account.billing" {
+        done(Ok(settings::obj([
+          ("enabled", codec::Json::True),
+          ("test_mode", codec::Json::True),
+          ("plan", settings::str("free")),
+          ("limits", free_limits),
+          ("subscription", codec::Json::Null),
+          ("pending_checkout", settings::obj([("interval", settings::str("month"))])),
+          ("can_manage", codec::Json::False),
+          ("offers", offers),
+        ])))
+      } else {
+        (s.call)(name, params, done)
+      }
+    } }
+  })
+  t2b.click(.Button, label="放弃")
+  t2b.run_for(ui::move_most_ms)
+  if !(collections::arr_filter(calls, fn(c) { c.0 == "account.billingSync" }).length() == 0) { panic("Discard without attempt_id must not call account.billingSync") }
+  if !(collections::arr_filter(calls, fn(c) { c.0 == "account.billing" }).length() >= 2) { panic("Discard without attempt_id must refresh account.billing") }
+  // iOS must never render pending checkout row.
+  has_pending[0] = true
+  let t3 = setting_tester(.Me, 390.0, platform=1, h=1200.0, mode="settings-me-billing", over=fn(s) {
+    sfbase::Source::{ ..s, call: fn(name, params, done) {
+      if name == "account.billing" {
+        done(Ok(make_status()))
+      } else {
+        (s.call)(name, params, done)
+      }
+    } }
+  })
+  if !(t3.find("未完成结账") is Option::None) { panic("iOS must never show pending checkout row") }
+  // When Stripe sends an incomplete subscription while Checkout is still open, show Continue/Discard instead of Manage.
+  let t4 = setting_tester(.Me, 390.0, platform=2, h=1200.0, mode="settings-me-billing", over=fn(s) {
+    sfbase::Source::{ ..s, call: fn(name, params, done) {
+      if name == "account.billing" {
+        done(Ok(settings::obj([
+          ("enabled", codec::Json::True),
+          ("test_mode", codec::Json::True),
+          ("plan", settings::str("free")),
+          ("limits", free_limits),
+          ("subscription", settings::obj([("plan", settings::str("pro")), ("interval", settings::str("month")), ("status", settings::str("incomplete")), ("current_period_end", codec::Json::Null), ("cancel_at", codec::Json::Null), ("cancel_at_period_end", codec::Json::False)])),
+          ("pending_checkout", settings::obj([("interval", settings::str("month")), ("attempt_id", settings::str("att_inc_1"))])),
+          ("can_manage", codec::Json::True),
+          ("offers", offers),
+        ])))
+      } else {
+        (s.call)(name, params, done)
+      }
+    } }
+  })
+  if !(t4.find("继续付款") is Some(_) && t4.find("放弃") is Some(_)) { panic("incomplete + pending_checkout must show Continue/Discard") }
+  if !(t4.find("管理订阅") is Option::None) { panic("incomplete + pending_checkout must not route to Manage portal") }
+  sf::presenters_reset()
+  t2.dispose()
+  t2b.dispose()
+  t3.dispose()
+  t4.dispose()
+}
+
+///|
+test "cold-start billingSync failure falls back to read_billing instead of staying stuck loading" {
+  let n = fn(v : Double) { codec::Json::Number(v, Option::None) }
+  let caps = fn(w : Double, m : Double, s : Double, r : Double) { settings::obj([("workspaces", n(w)), ("members", n(m)), ("stations", n(s)), ("rigs", n(r))]) }
+  let free_limits = caps(2.0, 2.0, 3.0, 3.0)
+  let calls : Array[String] = []
+  let t = setting_tester(.Me, 1280.0, platform=0, h=1200.0, mode="settings-me-billing", ready=fn() {
+    sfbase::billing_link_pending.set(Some(("success", "cs_cold_fail")))
+  }, over=fn(s) {
+    sfbase::Source::{ ..s, call: fn(name, params, done) {
+      calls.push(name)
+      if name == "account.billingSync" {
+        done(Err(settings::obj([("code", settings::str("stripe_error")), ("message", settings::str(""))])))
+      } else if name == "account.billing" {
+        done(Ok(settings::obj([("enabled", codec::Json::True), ("test_mode", codec::Json::True), ("plan", settings::str("free")), ("limits", free_limits), ("subscription", codec::Json::Null), ("can_manage", codec::Json::False), ("offers", codec::Json::Array([]))])))
+      } else if name == "account.referral" {
+        done(Err(settings::obj([("code", settings::str("not_found")), ("message", settings::str(""))])))
+      } else {
+        (s.call)(name, params, done)
+      }
+    } }
+  })
+  let gets = collections::arr_filter(calls, fn(c) { c == "account.billing" })
+  if !(gets.length() == 1) { panic("failed cold-start billingSync must fall back to account.billing GET, got \{gets.length()}") }
+  if !(t.find("免费版") is Some(_)) { panic("fallback read_billing must render the plan card") }
+  if !(sfbase::toast_words().contains("同步订阅状态失败")) { panic("expected localized sync error toast") }
+  sf::presenters_reset()
+  t.dispose()
+}
+
+///|
+test "cross-account billingSync 403 keeps pending link and retries automatically after switching account" {
+  let n = fn(v : Double) { codec::Json::Number(v, Option::None) }
+  let caps = fn(w : Double, m : Double, s : Double, r : Double) { settings::obj([("workspaces", n(w)), ("members", n(m)), ("stations", n(s)), ("rigs", n(r))]) }
+  let free_limits = caps(2.0, 2.0, 3.0, 3.0)
+  let pro_limits = caps(10.0, 10.0, 30.0, 30.0)
+  for err_code in ["forbidden", "no_billing_customer", "billing_not_configured"] {
+    let active_sub = signals::signal("sub_wrong")
+    let calls : Array[(String, String, String)] = []
+    sfbase::reset()
+    reset()
+    settings::reset()
+    sf::presenters_reset()
+    sf::set_words(sfbase::fill)
+    let src = sffixture::account_pages_over(sffixture::fixture("settings-me-billing"))
+    let base_core = sfbase::settings_core(src, rig_workspace)
+    let core = settings::Core::{
+      ..base_core,
+      call: fn(name, params, done) {
+        let acct = settings::text(Some(params), "account")
+        calls.push((name, acct, settings::text(Some(params), "session_id")))
+        if name == "account.billingSync" {
+          if acct == "sub_wrong" {
+            done(Err(settings::obj([("code", settings::str(err_code)), ("message", settings::str("wrong account"))])))
+          } else {
+            done(Ok(settings::obj([("enabled", codec::Json::True), ("test_mode", codec::Json::True), ("plan", settings::str("pro")), ("limits", pro_limits), ("subscription", settings::obj([("plan", settings::str("pro")), ("interval", settings::str("month")), ("status", settings::str("active")), ("current_period_end", n(1830211200.0)), ("cancel_at", codec::Json::Null), ("cancel_at_period_end", codec::Json::False)])), ("can_manage", codec::Json::True), ("offers", codec::Json::Array([]))])))
+          }
+        } else if name == "account.billing" {
+          done(Ok(settings::obj([("enabled", codec::Json::True), ("test_mode", codec::Json::True), ("plan", settings::str("free")), ("limits", free_limits), ("subscription", codec::Json::Null), ("can_manage", codec::Json::False), ("offers", codec::Json::Array([]))])))
+        } else if name == "account.referral" {
+          done(Err(settings::obj([("code", settings::str("not_found")), ("message", settings::str(""))])))
+        } else {
+          (base_core.call)(name, params, done)
+        }
+      },
+    }
+    let here = fn() {
+      let s = active_sub.get()
+      settings::Here::{ sub: s, email: s + "@example.com", name: s, person: s, picture: "", workspace: "" }
+    }
+    let t = ui::Tester::new(ui::old_views_here, tree=fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      me_node(root, core, here, on_back=fn() { }, frame=fn() { sf::PageFrame::{ back: Option::None, top: 0.0, foot: 0.0, named: false } }, stint=fn() { 0 })
+      sf::presented_nodes(root, loc="src/sfpages/account_wbtest.mbt@stillfail")
+    }, w=1280.0, h=1200.0, platform=0)
+    sfbase::billing_link_pending.set(Some(("success", "cs_owned_by_right")))
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    if !(sfbase::toast_words().contains("此付款会话属于其他账号")) {
+      panic(err_code + " cross-account sync must tell user to switch accounts, got: " + sfbase::toast_words())
+    }
+    match sfbase::billing_link_pending.get() {
+      Some(("success", "cs_owned_by_right")) => ()
+      _ => panic(err_code + " cross-account sync must preserve pending link for retry")
+    }
+    // Switch to the owning account; sync must retry automatically and upgrade card to Pro.
+    active_sub.set("sub_right")
+    t.run_for(ui::move_most_ms)
+    let right_syncs = collections::arr_filter(calls, fn(c) { c.0 == "account.billingSync" && c.1 == "sub_right" && c.2 == "cs_owned_by_right" })
+    if !(right_syncs.length() == 1) { panic(err_code + " expected 1 retry billingSync on sub_right, got \{right_syncs.length()}") }
+    if !(sfbase::billing_link_pending.get() is Option::None) { panic(err_code + " pending link must clear after successful retry") }
+    if !(t.find("生效中") is Some(_)) { panic(err_code + " successful cross-account retry must update card to 生效中") }
+    sf::presenters_reset()
+    t.dispose()
+  }
+}
+
+///|
+test "switching account before hung billingSync returns still syncs owning account and drops late error" {
+  let n = fn(v : Double) { codec::Json::Number(v, Option::None) }
+  let caps = fn(w : Double, m : Double, s : Double, r : Double) { settings::obj([("workspaces", n(w)), ("members", n(m)), ("stations", n(s)), ("rigs", n(r))]) }
+  let free_limits = caps(2.0, 2.0, 3.0, 3.0)
+  let pro_limits = caps(10.0, 10.0, 30.0, 30.0)
+  let active_sub = signals::signal("sub_b")
+  let calls : Array[(String, String, String)] = []
+  let deferred_b : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let src = sffixture::account_pages_over(sffixture::fixture("settings-me-billing"))
+  let base_core = sfbase::settings_core(src, rig_workspace)
+  let core = settings::Core::{
+    ..base_core,
+    call: fn(name, params, done) {
+      let acct = settings::text(Some(params), "account")
+      calls.push((name, acct, settings::text(Some(params), "session_id")))
+      if name == "account.billingSync" {
+        if acct == "sub_b" {
+          deferred_b.push(done)
+        } else {
+          done(Ok(settings::obj([("enabled", codec::Json::True), ("test_mode", codec::Json::True), ("plan", settings::str("pro")), ("limits", pro_limits), ("subscription", settings::obj([("plan", settings::str("pro")), ("interval", settings::str("month")), ("status", settings::str("active")), ("current_period_end", n(1830211200.0)), ("cancel_at", codec::Json::Null), ("cancel_at_period_end", codec::Json::False)])), ("can_manage", codec::Json::True), ("offers", codec::Json::Array([]))])))
+        }
+      } else if name == "account.billing" {
+        done(Ok(settings::obj([("enabled", codec::Json::True), ("test_mode", codec::Json::True), ("plan", settings::str("free")), ("limits", free_limits), ("subscription", codec::Json::Null), ("can_manage", codec::Json::False), ("offers", codec::Json::Array([]))])))
+      } else if name == "account.referral" {
+        done(Err(settings::obj([("code", settings::str("not_found")), ("message", settings::str(""))])))
+      } else {
+        (base_core.call)(name, params, done)
+      }
+    },
+  }
+  let here = fn() {
+    let s = active_sub.get()
+    settings::Here::{ sub: s, email: s + "@example.com", name: s, person: s, picture: "", workspace: "" }
+  }
+  let t = ui::Tester::new(ui::old_views_here, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    me_node(root, core, here, on_back=fn() { }, frame=fn() { sf::PageFrame::{ back: Option::None, top: 0.0, foot: 0.0, named: false } }, stint=fn() { 0 })
+    sf::presented_nodes(root, loc="src/sfpages/account_wbtest.mbt@stillfail")
+  }, w=1280.0, h=1200.0, platform=0)
+  sfbase::billing_link_pending.set(Some(("success", "cs_race_1")))
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if !(deferred_b.length() == 1) { panic("expected hung billingSync for sub_b") }
+  // Switch to sub_a before sub_b's request returns.
+  active_sub.set("sub_a")
+  t.run_for(ui::move_most_ms)
+  let a_syncs = collections::arr_filter(calls, fn(c) { c.0 == "account.billingSync" && c.1 == "sub_a" && c.2 == "cs_race_1" })
+  if !(a_syncs.length() == 1) { panic("sub_a must immediately retry billingSync while sub_b is still in flight") }
+  if !(sfbase::billing_link_pending.get() is Option::None) { panic("pending link must clear after sub_a succeeds") }
+  if !(t.find("生效中") is Some(_)) { panic("sub_a must display 生效中") }
+  // Deliver sub_b's late error and confirm it is dropped without toast or clobbering sub_a.
+  (deferred_b[0])(Err(settings::obj([("code", settings::str("forbidden")), ("message", settings::str("late"))])))
+  t.run_for(ui::move_most_ms)
+  if sfbase::toast_words().contains("此付款会话属于其他账号") { panic("late sub_b error must not toast after switching to sub_a") }
+  if !(t.find("生效中") is Some(_)) { panic("late sub_b error must not clobber sub_a Pro card") }
+  sf::presenters_reset()
+  t.dispose()
+}
+
+///|
+test "portal deep link syncs each switched account at most once and clears on leaving page" {
+  let n = fn(v : Double) { codec::Json::Number(v, Option::None) }
+  let caps = fn(w : Double, m : Double, s : Double, r : Double) { settings::obj([("workspaces", n(w)), ("members", n(m)), ("stations", n(s)), ("rigs", n(r))]) }
+  let free_limits = caps(2.0, 2.0, 3.0, 3.0)
+  let pro_limits = caps(10.0, 10.0, 30.0, 30.0)
+  let active_sub = signals::signal("sub_b")
+  let calls : Array[(String, String)] = []
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let src = sffixture::account_pages_over(sffixture::fixture("settings-me-billing"))
+  let base_core = sfbase::settings_core(src, rig_workspace)
+  let core = settings::Core::{
+    ..base_core,
+    call: fn(name, params, done) {
+      let acct = settings::text(Some(params), "account")
+      calls.push((name, acct))
+      if name == "account.billingSync" {
+        if acct == "sub_a" {
+          done(Ok(settings::obj([("enabled", codec::Json::True), ("test_mode", codec::Json::True), ("plan", settings::str("pro")), ("limits", pro_limits), ("subscription", settings::obj([("plan", settings::str("pro")), ("interval", settings::str("month")), ("status", settings::str("active")), ("current_period_end", n(1830211200.0)), ("cancel_at", codec::Json::Null), ("cancel_at_period_end", codec::Json::False)])), ("can_manage", codec::Json::True), ("offers", codec::Json::Array([]))])))
+        } else {
+          done(Ok(settings::obj([("enabled", codec::Json::True), ("test_mode", codec::Json::True), ("plan", settings::str("free")), ("limits", free_limits), ("subscription", codec::Json::Null), ("can_manage", codec::Json::False), ("offers", codec::Json::Array([]))])))
+        }
+      } else if name == "account.billing" {
+        done(Ok(settings::obj([("enabled", codec::Json::True), ("test_mode", codec::Json::True), ("plan", settings::str("free")), ("limits", free_limits), ("subscription", codec::Json::Null), ("can_manage", codec::Json::False), ("offers", codec::Json::Array([]))])))
+      } else if name == "account.referral" {
+        done(Err(settings::obj([("code", settings::str("not_found")), ("message", settings::str(""))])))
+      } else {
+        (base_core.call)(name, params, done)
+      }
+    },
+  }
+  let here = fn() {
+    let s = active_sub.get()
+    settings::Here::{ sub: s, email: s + "@example.com", name: s, person: s, picture: "", workspace: "" }
+  }
+  let t = ui::Tester::new(ui::old_views_here, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    me_node(root, core, here, on_back=fn() { }, frame=fn() { sf::PageFrame::{ back: Option::None, top: 0.0, foot: 0.0, named: false } }, stint=fn() { 0 })
+    sf::presented_nodes(root, loc="src/sfpages/account_wbtest.mbt@stillfail")
+  }, w=1280.0, h=1200.0, platform=0)
+  sfbase::billing_link_pending.set(Some(("portal", "")))
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if !(collections::arr_filter(calls, fn(c) { c.0 == "account.billingSync" && c.1 == "sub_b" }).length() == 1) { panic("portal deep link must sync sub_b once") }
+  active_sub.set("sub_a")
+  t.run_for(ui::move_most_ms)
+  if !(collections::arr_filter(calls, fn(c) { c.0 == "account.billingSync" && c.1 == "sub_a" }).length() == 1) { panic("portal deep link must also sync sub_a after switch") }
+  if !(t.find("生效中") is Some(_)) { panic("sub_a portal sync must update card to 生效中") }
+  active_sub.set("sub_b")
+  t.run_for(ui::move_most_ms)
+  if !(collections::arr_filter(calls, fn(c) { c.0 == "account.billingSync" && c.1 == "sub_b" }).length() == 1) { panic("portal deep link must not re-sync sub_b") }
+  sf::presenters_reset()
+  t.dispose()
+  if !(sfbase::billing_link_pending.get() is Option::None) { panic("leaving account page must clear portal pending link") }
+}
+
+///|
+test "billing_not_configured closes upgrade dialog and refreshes billing status" {
+  let n = fn(v : Double) { codec::Json::Number(v, Option::None) }
+  let caps = fn(w : Double, m : Double, s : Double, r : Double) { settings::obj([("workspaces", n(w)), ("members", n(m)), ("stations", n(s)), ("rigs", n(r))]) }
+  let pro_limits = caps(10.0, 10.0, 30.0, 30.0)
+  let offers = codec::Json::Array([
+    settings::obj([("plan", settings::str("pro")), ("interval", settings::str("month")), ("amount_cents", n(1500.0)), ("currency", settings::str("usd")), ("limits", pro_limits)]),
+  ])
+  let reads : Array[Int] = [0]
+  let t = setting_tester(.Me, 1280.0, platform=0, h=1200.0, mode="settings-me-billing", over=fn(s) {
+    sfbase::Source::{ ..s, call: fn(name, params, done) {
+      if name == "account.billing" {
+        reads[0] += 1
+        let enabled = reads[0] == 1
+        done(Ok(settings::obj([("enabled", if enabled { codec::Json::True } else { codec::Json::False }), ("test_mode", codec::Json::True), ("plan", settings::str("free")), ("limits", caps(3.0, 3.0, 6.0, 6.0)), ("subscription", codec::Json::Null), ("can_manage", codec::Json::False), ("offers", offers)])))
+      } else if name == "account.billingCheckout" {
+        done(Err(settings::obj([("code", settings::str("billing_not_configured")), ("message", settings::str("disabled"))])))
+      } else {
+        (s.call)(name, params, done)
+      }
+    } }
+  })
+  t.click(.Button, label="升级")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="前往付款")
+  t.run_for(ui::move_most_ms)
+  if !(reads[0] == 2) { panic("billing_not_configured must refresh account.billing") }
+  if !(t.find("选择方案") is Option::None) { panic("billing_not_configured must close stale dialog") }
+  sf::presenters_reset()
+  t.dispose()
+}
+
+///|
+test "delete confirmation warns conditionally while billing is loading or failing, and explicitly for all 6 non-terminal statuses including iOS" {
+  let n = fn(v : Double) { codec::Json::Number(v, Option::None) }
+  let caps = fn(w : Double, m : Double, s : Double, r : Double) { settings::obj([("workspaces", n(w)), ("members", n(m)), ("stations", n(s)), ("rigs", n(r))]) }
+  let limits = caps(5.0, 5.0, 10.0, 10.0)
+  for plat in [0, 1] {
+    let w = if plat == 1 { 390.0 } else { 1280.0 }
+    // 1. Slow/loading billing => conditional warning
+    let deferred : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+    let t_load = setting_tester(.Me, w, platform=plat, h=1200.0, mode="settings-me-billing", over=fn(s) {
+      sfbase::Source::{ ..s, call: fn(name, params, done) {
+        if name == "account.billing" {
+          deferred.push(done)
+        } else {
+          (s.call)(name, params, done)
+        }
+      } }
+    })
+    t_load.scroll_to_end()
+    t_load.run_for(ui::move_most_ms)
+    t_load.tap_text("注销账号")
+    t_load.run_for(ui::move_most_ms)
+    if !(t_load.find("如有未结束的订阅，删除账号将立即取消并停止后续扣费") is Some(_)) {
+      panic("loading billing must show conditional delete warning on platform=\{plat}")
+    }
+    sf::presenters_reset()
+    t_load.dispose()
+
+    // 2. Transient billing error (500) => conditional warning
+    let t_err = setting_tester(.Me, w, platform=plat, h=1200.0, mode="settings-me-billing", over=fn(s) {
+      sfbase::Source::{ ..s, call: fn(name, params, done) {
+        if name == "account.billing" {
+          done(Err(settings::obj([("code", settings::str("server_error")), ("message", settings::str("boom"))])))
+        } else {
+          (s.call)(name, params, done)
+        }
+      } }
+    })
+    t_err.scroll_to_end()
+    t_err.run_for(ui::move_most_ms)
+    t_err.tap_text("注销账号")
+    t_err.run_for(ui::move_most_ms)
+    if !(t_err.find("如有未结束的订阅，删除账号将立即取消并停止后续扣费") is Some(_)) {
+      panic("transient billing error must show conditional delete warning on platform=\{plat}")
+    }
+    sf::presenters_reset()
+    t_err.dispose()
+
+    // 3. Old cloud (not_found) => original delete wording
+    let t_old = setting_tester(.Me, w, platform=plat, h=1200.0, mode="settings-me-billing", over=fn(s) {
+      sfbase::Source::{ ..s, call: fn(name, params, done) {
+        if name == "account.billing" {
+          done(Err(settings::obj([("code", settings::str("not_found")), ("message", settings::str(""))])))
+        } else {
+          (s.call)(name, params, done)
+        }
+      } }
+    })
+    t_old.scroll_to_end()
+    t_old.run_for(ui::move_most_ms)
+    t_old.tap_text("注销账号")
+    t_old.run_for(ui::move_most_ms)
+    if !(t_old.find("删除账号将立即取消") is Option::None && t_old.find("如有未结束的订阅") is Option::None) {
+      panic("old cloud not_found must keep plain delete wording on platform=\{plat}")
+    }
+    sf::presenters_reset()
+    t_old.dispose()
+
+    // 4. All 6 non-terminal statuses => explicit immediate cancellation warning
+    for st in ["active", "trialing", "past_due", "incomplete", "unpaid", "paused"] {
+      let t_st = setting_tester(.Me, w, platform=plat, h=1200.0, mode="settings-me-billing", over=fn(s) {
+        sfbase::Source::{ ..s, call: fn(name, params, done) {
+          if name == "account.billing" {
+            done(Ok(settings::obj([
+              ("enabled", codec::Json::True),
+              ("test_mode", codec::Json::True),
+              ("plan", settings::str(if st == "incomplete" { "free" } else { "pro" })),
+              ("limits", limits),
+              ("subscription", settings::obj([("plan", settings::str("pro")), ("interval", settings::str("month")), ("status", settings::str(st)), ("current_period_end", n(1830211200.0)), ("cancel_at", codec::Json::Null), ("cancel_at_period_end", if st == "active" { codec::Json::True } else { codec::Json::False })])),
+              ("can_manage", codec::Json::True),
+              ("offers", codec::Json::Array([])),
+            ])))
+          } else {
+            (s.call)(name, params, done)
+          }
+        } }
+      })
+      t_st.scroll_to_end()
+      t_st.run_for(ui::move_most_ms)
+      t_st.tap_text("注销账号")
+      t_st.run_for(ui::move_most_ms)
+      if !(t_st.find("删除账号将立即取消当前订阅并停止后续扣费") is Some(_)) {
+        panic("non-terminal status " + st + " must warn about immediate cancellation on platform=\{plat}")
+      }
+      sf::presenters_reset()
+      t_st.dispose()
+    }
+  }
+}
+
+///|
+test "iOS billing deep links (success and portal) only call read-only account.billing and never account.billingSync" {
+  let n = fn(v : Double) { codec::Json::Number(v, Option::None) }
+  let caps = fn(w : Double, m : Double, s : Double, r : Double) { settings::obj([("workspaces", n(w)), ("members", n(m)), ("stations", n(s)), ("rigs", n(r))]) }
+  let free_limits = caps(2.0, 2.0, 3.0, 3.0)
+  for case in [("success", "cs_ios_1"), ("portal", "")] {
+    let (kind, sid) = case
+    let calls : Array[String] = []
+    let t = setting_tester(.Me, 390.0, platform=1, h=1200.0, mode="settings-me-billing", over=fn(s) {
+      sfbase::Source::{ ..s, call: fn(name, params, done) {
+        calls.push(name)
+        if name == "account.billing" {
+          done(Ok(settings::obj([("enabled", codec::Json::True), ("test_mode", codec::Json::True), ("plan", settings::str("free")), ("limits", free_limits), ("subscription", codec::Json::Null), ("can_manage", codec::Json::False), ("offers", codec::Json::Array([]))])))
+        } else {
+          (s.call)(name, params, done)
+        }
+      } }
+    })
+    calls.clear()
+    sfbase::billing_link_pending.set(Some((kind, sid)))
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    if collections::arr_any(calls, fn(c) { c == "account.billingSync" }) {
+      panic("iOS must never call account.billingSync for deep link " + kind)
+    }
+    if !(collections::arr_any(calls, fn(c) { c == "account.billing" })) {
+      panic("iOS must call read-only account.billing for deep link " + kind)
+    }
+    if !(sfbase::billing_link_pending.get() is Option::None) {
+      panic("iOS must clear pending billing link for " + kind)
+    }
+    sf::presenters_reset()
+    t.dispose()
+  }
+}
+
+///|
+test "pending checkout carries expected_attempt_id from upgrade dialog, resumes team plan, and refreshes without checkout when missing fields" {
+  let n = fn(v : Double) { codec::Json::Number(v, Option::None) }
+  let caps = fn(w : Double, m : Double, s : Double, r : Double) { settings::obj([("workspaces", n(w)), ("members", n(m)), ("stations", n(s)), ("rigs", n(r))]) }
+  let free_limits = caps(2.0, 2.0, 3.0, 3.0)
+  let pro_limits = caps(5.0, 5.0, 10.0, 10.0)
+  let team_limits = caps(10.0, 20.0, 30.0, 30.0)
+  let offers = codec::Json::Array([
+    settings::obj([("plan", settings::str("pro")), ("interval", settings::str("month")), ("amount_cents", n(500.0)), ("currency", settings::str("usd")), ("limits", pro_limits)]),
+    settings::obj([("plan", settings::str("team")), ("interval", settings::str("year")), ("amount_cents", n(29000.0)), ("currency", settings::str("usd")), ("limits", team_limits)]),
+  ])
+  let calls : Array[(String, codec::Json)] = []
+  let t = setting_tester(.Me, 1280.0, platform=0, h=1200.0, mode="settings-me-billing", over=fn(s) {
+    sfbase::Source::{ ..s, call: fn(name, params, done) {
+      calls.push((name, params))
+      if name == "account.billing" {
+        done(Ok(settings::obj([
+          ("enabled", codec::Json::True),
+          ("test_mode", codec::Json::True),
+          ("plan", settings::str("free")),
+          ("limits", free_limits),
+          ("subscription", codec::Json::Null),
+          ("pending_checkout", settings::obj([("plan", settings::str("team")), ("interval", settings::str("year")), ("attempt_id", settings::str("att_team_yr"))])),
+          ("can_manage", codec::Json::False),
+          ("offers", offers),
+        ])))
+      } else if name == "account.billingCheckout" {
+        done(Ok(settings::obj([("url", settings::str("https://checkout.stripe.test/team")), ("session_id", settings::str("cs_team_1"))])))
+      } else {
+        (s.call)(name, params, done)
+      }
+    } }
+  })
+  // Note includes plan label.
+  if !(t.find("OPC & Teams（年付）结账尚未完成") is Some(_)) { panic("pending checkout note must include plan label") }
+  // Upgrade dialog sends expected_attempt_id.
+  t.click(.Button, label="升级")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="前往付款")
+  t.run_for(ui::move_most_ms)
+  let dlg_co = collections::arr_filter(calls, fn(c) { c.0 == "account.billingCheckout" })
+  if !(dlg_co.length() == 1 && settings::text(Some(dlg_co[0].1), "expected_attempt_id") == "att_team_yr") {
+    panic("upgrade dialog must carry expected_attempt_id from pending_checkout")
+  }
+  sf::presenters_reset()
+  // Resume team yearly directly.
+  calls.clear()
+  t.click(.Button, label="继续付款")
+  t.run_for(ui::move_most_ms)
+  let res_co = collections::arr_filter(calls, fn(c) { c.0 == "account.billingCheckout" })
+  if !(res_co.length() == 1 && settings::text(Some(res_co[0].1), "plan") == "team" && settings::text(Some(res_co[0].1), "interval") == "year" && settings::text(Some(res_co[0].1), "expected_attempt_id") == "att_team_yr") {
+    panic("resume button must send plan=team, interval=year, expected_attempt_id")
+  }
+  t.dispose()
+
+  // Missing plan field on pending_checkout => refresh only, zero account.billingCheckout.
+  let miss_calls : Array[String] = []
+  let t_miss = setting_tester(.Me, 1280.0, platform=0, h=1200.0, mode="settings-me-billing", over=fn(s) {
+    sfbase::Source::{ ..s, call: fn(name, params, done) {
+      miss_calls.push(name)
+      if name == "account.billing" {
+        done(Ok(settings::obj([
+          ("enabled", codec::Json::True),
+          ("test_mode", codec::Json::True),
+          ("plan", settings::str("free")),
+          ("limits", free_limits),
+          ("subscription", codec::Json::Null),
+          ("pending_checkout", settings::obj([("interval", settings::str("year")), ("attempt_id", settings::str("att_no_plan"))])),
+          ("can_manage", codec::Json::False),
+          ("offers", offers),
+        ])))
+      } else {
+        (s.call)(name, params, done)
+      }
+    } }
+  })
+  miss_calls.clear()
+  t_miss.click(.Button, label="继续付款")
+  t_miss.run_for(ui::move_most_ms)
+  if collections::arr_any(miss_calls, fn(c) { c == "account.billingCheckout" }) {
+    panic("resume with missing plan must not guess pro and call checkout")
+  }
+  if !(collections::arr_any(miss_calls, fn(c) { c == "account.billing" })) {
+    panic("resume with missing plan must refresh account.billing")
+  }
+  sf::presenters_reset()
+  t_miss.dispose()
+}
+
+///|
+test "dark launch Ok(enabled=false) with no referral and no subscription renders zero plan card" {
+  let n = fn(v : Double) { codec::Json::Number(v, Option::None) }
+  let caps = fn(w : Double, m : Double, s : Double, r : Double) { settings::obj([("workspaces", n(w)), ("members", n(m)), ("stations", n(s)), ("rigs", n(r))]) }
+  let t = setting_tester(.Me, 1280.0, platform=0, h=1200.0, mode="settings-me-billing", over=fn(s) {
+    sfbase::Source::{ ..s, call: fn(name, params, done) {
+      if name == "account.referral" {
+        done(Err(settings::obj([("code", settings::str("not_found")), ("message", settings::str(""))])))
+      } else if name == "account.billing" {
+        done(Ok(settings::obj([
+          ("enabled", codec::Json::False),
+          ("test_mode", codec::Json::True),
+          ("plan", settings::str("free")),
+          ("limits", caps(2.0, 2.0, 3.0, 3.0)),
+          ("subscription", codec::Json::Null),
+          ("can_manage", codec::Json::False),
+          ("offers", codec::Json::Array([])),
+        ])))
+      } else {
+        (s.call)(name, params, done)
+      }
+    } }
+  })
+  if !(t.find("套餐与订阅") is Option::None && t.find("套餐") is Option::None && t.find("免费版") is Option::None) {
+    panic("dark-launch enabled=false without referral or subscription must hide plan card")
+  }
+  sf::presenters_reset()
+  t.dispose()
+}
+
+///|
+test "A->B->A under same stint refreshes account.billing for A" {
+  let n = fn(v : Double) { codec::Json::Number(v, Option::None) }
+  let caps = fn(w : Double, m : Double, s : Double, r : Double) { settings::obj([("workspaces", n(w)), ("members", n(m)), ("stations", n(s)), ("rigs", n(r))]) }
+  let active_sub = signals::signal("sub_a")
+  let calls : Array[(String, String)] = []
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let src = sffixture::account_pages_over(sffixture::fixture("settings-me-billing"))
+  let base_core = sfbase::settings_core(src, rig_workspace)
+  let core = settings::Core::{
+    ..base_core,
+    call: fn(name, params, done) {
+      let acct = settings::text(Some(params), "account")
+      calls.push((name, acct))
+      if name == "account.billing" {
+        done(Ok(settings::obj([("enabled", codec::Json::True), ("test_mode", codec::Json::True), ("plan", settings::str("free")), ("limits", caps(2.0, 2.0, 3.0, 3.0)), ("subscription", codec::Json::Null), ("can_manage", codec::Json::False), ("offers", codec::Json::Array([]))])))
+      } else if name == "account.referral" {
+        done(Err(settings::obj([("code", settings::str("not_found")), ("message", settings::str(""))])))
+      } else {
+        (base_core.call)(name, params, done)
+      }
+    },
+  }
+  let here = fn() {
+    let s = active_sub.get()
+    settings::Here::{ sub: s, email: s + "@example.com", name: s, person: s, picture: "", workspace: "" }
+  }
+  let t = ui::Tester::new(ui::old_views_here, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    me_node(root, core, here, on_back=fn() { }, frame=fn() { sf::PageFrame::{ back: Option::None, top: 0.0, foot: 0.0, named: false } }, stint=fn() { 0 })
+    sf::presented_nodes(root, loc="src/sfpages/account_wbtest.mbt@stillfail")
+  }, w=1280.0, h=1200.0, platform=0)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  active_sub.set("sub_b")
+  t.run_for(ui::move_most_ms)
+  active_sub.set("sub_a")
+  t.run_for(ui::move_most_ms)
+  let a_reads = collections::arr_filter(calls, fn(c) { c.0 == "account.billing" && c.1 == "sub_a" })
+  if !(a_reads.length() == 2) { panic("A->B->A under same stint must re-read account.billing for sub_a, got \{a_reads.length()}") }
+  sf::presenters_reset()
+  t.dispose()
+}
+
+///|
+test "delete confirmation checks freshness across refresh/failure and exact non-terminal grading" {
+  let n = fn(v : Double) { codec::Json::Number(v, Option::None) }
+  let caps = fn(w : Double, m : Double, s : Double, r : Double) { settings::obj([("workspaces", n(w)), ("members", n(m)), ("stations", n(s)), ("rigs", n(r))]) }
+  let free_limits = caps(2.0, 2.0, 3.0, 3.0)
+  let pro_limits = caps(5.0, 5.0, 10.0, 10.0)
+  let free_body = settings::obj([
+    ("enabled", codec::Json::True),
+    ("test_mode", codec::Json::True),
+    ("plan", settings::str("free")),
+    ("limits", free_limits),
+    ("subscription", codec::Json::Null),
+    ("can_manage", codec::Json::False),
+    ("has_any_non_terminal", codec::Json::False),
+    ("has_any_non_terminal_subscription", codec::Json::False),
+    ("offers", codec::Json::Array([])),
+  ])
+  let active_sub_body = settings::obj([
+    ("enabled", codec::Json::True),
+    ("test_mode", codec::Json::True),
+    ("plan", settings::str("pro")),
+    ("limits", pro_limits),
+    ("subscription", settings::obj([
+      ("plan", settings::str("pro")),
+      ("interval", settings::str("month")),
+      ("status", settings::str("active")),
+      ("current_period_end", n(1830211200.0)),
+      ("cancel_at", codec::Json::Null),
+      ("cancel_at_period_end", codec::Json::False),
+    ])),
+    ("can_manage", codec::Json::True),
+    ("has_any_non_terminal", codec::Json::True),
+    ("has_any_non_terminal_subscription", codec::Json::True),
+    ("offers", codec::Json::Array([])),
+  ])
+  let disabled_with_nt_sub = settings::obj([
+    ("enabled", codec::Json::False),
+    ("test_mode", codec::Json::True),
+    ("plan", settings::str("free")),
+    ("limits", free_limits),
+    ("subscription", codec::Json::Null),
+    ("can_manage", codec::Json::False),
+    ("has_any_non_terminal", codec::Json::True),
+    ("has_any_non_terminal_subscription", codec::Json::True),
+    ("offers", codec::Json::Array([])),
+  ])
+  let cross_env_pending_only = settings::obj([
+    ("enabled", codec::Json::True),
+    ("test_mode", codec::Json::True),
+    ("plan", settings::str("free")),
+    ("limits", free_limits),
+    ("subscription", codec::Json::Null),
+    ("pending_checkout", codec::Json::Null),
+    ("can_manage", codec::Json::False),
+    ("has_any_non_terminal", codec::Json::True),
+    ("has_any_non_terminal_subscription", codec::Json::False),
+    ("offers", codec::Json::Array([])),
+  ])
+  let real_pending_only = settings::obj([
+    ("enabled", codec::Json::True),
+    ("test_mode", codec::Json::True),
+    ("plan", settings::str("free")),
+    ("limits", free_limits),
+    ("subscription", codec::Json::Null),
+    ("pending_checkout", settings::obj([
+      ("plan", settings::str("pro")),
+      ("interval", settings::str("month")),
+      ("attempt_id", settings::str("att_1")),
+    ])),
+    ("can_manage", codec::Json::False),
+    ("has_any_non_terminal", codec::Json::True),
+    ("has_any_non_terminal_subscription", codec::Json::False),
+    ("offers", codec::Json::Array([])),
+  ])
+  for plat in [0, 1] {
+    let w = if plat == 1 { 390.0 } else { 1280.0 }
+    // 1. Free confirmed -> refresh in flight -> transient failure: both show conditional warning (including iOS).
+    let step : Array[Int] = [0]
+    let deferred : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+    let t = setting_tester(.Me, w, platform=plat, h=1200.0, mode="settings-me-billing", over=fn(s) {
+      sfbase::Source::{ ..s, call: fn(name, params, done) {
+        if name == "account.billing" {
+          step[0] += 1
+          if step[0] == 1 {
+            done(Ok(free_body))
+          } else {
+            deferred.push(done)
+          }
+        } else {
+          (s.call)(name, params, done)
+        }
+      } }
+    })
+    // Trigger a refresh via cancel deep link (read-only on all platforms).
+    sfbase::billing_link_pending.set(Some(("cancel", "")))
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    if !(deferred.length() == 1) { panic("expected deferred refresh read on platform=\{plat}") }
+    t.scroll_to_end()
+    t.run_for(ui::move_most_ms)
+    t.tap_text("注销账号")
+    t.run_for(ui::move_most_ms)
+    if !(t.find("如有未结束的订阅，删除账号将立即取消并停止后续扣费") is Some(_)) {
+      panic("in-flight billing refresh after cached free must show conditional delete warning on platform=\{plat}")
+    }
+    sf::presenters_reset()
+    // Fail the refresh transiently: card stays cached free, delete still shows conditional warning.
+    (deferred[0])(Err(settings::obj([("code", settings::str("server_error")), ("message", settings::str("boom"))])))
+    t.run_for(ui::move_most_ms)
+    t.tap_text("注销账号")
+    t.run_for(ui::move_most_ms)
+    if !(t.find("如有未结束的订阅，删除账号将立即取消并停止后续扣费") is Some(_)) {
+      panic("failed billing refresh after cached free must keep conditional delete warning on platform=\{plat}")
+    }
+    sf::presenters_reset()
+    t.dispose()
+
+    // 2. Cached active subscription -> refresh fails transiently: must show conditional warning (not stale certainty).
+    let sub_step : Array[Int] = [0]
+    let sub_deferred : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+    let t_sub = setting_tester(.Me, w, platform=plat, h=1200.0, mode="settings-me-billing", over=fn(s) {
+      sfbase::Source::{ ..s, call: fn(name, params, done) {
+        if name == "account.billing" {
+          sub_step[0] += 1
+          if sub_step[0] == 1 {
+            done(Ok(active_sub_body))
+          } else {
+            sub_deferred.push(done)
+          }
+        } else {
+          (s.call)(name, params, done)
+        }
+      } }
+    })
+    sfbase::billing_link_pending.set(Some(("cancel", "")))
+    t_sub.draw()
+    t_sub.run_for(ui::move_most_ms)
+    if !(sub_deferred.length() == 1) { panic("expected deferred refresh read for cached active sub on platform=\{plat}") }
+    (sub_deferred[0])(Err(settings::obj([("code", settings::str("server_error")), ("message", settings::str("boom"))])))
+    t_sub.scroll_to_end()
+    t_sub.run_for(ui::move_most_ms)
+    t_sub.tap_text("注销账号")
+    t_sub.run_for(ui::move_most_ms)
+    if !(t_sub.find("如有未结束的订阅，删除账号将立即取消并停止后续扣费") is Some(_)) {
+      panic("failed refresh after cached active subscription must show conditional warning on platform=\{plat}")
+    }
+    if t_sub.find("删除账号将立即取消当前订阅并停止后续扣费") is Some(_) {
+      panic("failed refresh after cached active subscription must not show certainty warning on platform=\{plat}")
+    }
+    sf::presenters_reset()
+    t_sub.dispose()
+
+    // 3. enabled=false with has_any_non_terminal_subscription=true => explicit immediate cancellation warning.
+    let t_nt = setting_tester(.Me, w, platform=plat, h=1200.0, mode="settings-me-billing", over=fn(s) {
+      sfbase::Source::{ ..s, call: fn(name, params, done) {
+        if name == "account.billing" {
+          done(Ok(disabled_with_nt_sub))
+        } else {
+          (s.call)(name, params, done)
+        }
+      } }
+    })
+    t_nt.scroll_to_end()
+    t_nt.run_for(ui::move_most_ms)
+    t_nt.tap_text("注销账号")
+    t_nt.run_for(ui::move_most_ms)
+    if !(t_nt.find("删除账号将立即取消当前订阅并停止后续扣费") is Some(_)) {
+      panic("enabled=false with has_any_non_terminal_subscription=true must warn immediately on platform=\{plat}")
+    }
+    sf::presenters_reset()
+    t_nt.dispose()
+
+    // 4. Cross-env pending-only (has_any_non_terminal=true, has_any_non_terminal_subscription=false) => conditional warning.
+    let t_cp = setting_tester(.Me, w, platform=plat, h=1200.0, mode="settings-me-billing", over=fn(s) {
+      sfbase::Source::{ ..s, call: fn(name, params, done) {
+        if name == "account.billing" {
+          done(Ok(cross_env_pending_only))
+        } else {
+          (s.call)(name, params, done)
+        }
+      } }
+    })
+    t_cp.scroll_to_end()
+    t_cp.run_for(ui::move_most_ms)
+    t_cp.tap_text("注销账号")
+    t_cp.run_for(ui::move_most_ms)
+    if !(t_cp.find("如有未结束的订阅，删除账号将立即取消并停止后续扣费") is Some(_)) {
+      panic("cross-env pending-only must show conditional delete warning on platform=\{plat}")
+    }
+    if t_cp.find("删除账号将立即取消当前订阅并停止后续扣费") is Some(_) {
+      panic("cross-env pending-only must not show explicit subscription warning on platform=\{plat}")
+    }
+    sf::presenters_reset()
+    t_cp.dispose()
+
+    // 5. Real pending-only (pending_checkout present, no subscription) => conditional warning (not WithSub).
+    let t_po = setting_tester(.Me, w, platform=plat, h=1200.0, mode="settings-me-billing", over=fn(s) {
+      sfbase::Source::{ ..s, call: fn(name, params, done) {
+        if name == "account.billing" {
+          done(Ok(real_pending_only))
+        } else {
+          (s.call)(name, params, done)
+        }
+      } }
+    })
+    t_po.scroll_to_end()
+    t_po.run_for(ui::move_most_ms)
+    t_po.tap_text("注销账号")
+    t_po.run_for(ui::move_most_ms)
+    if !(t_po.find("如有未结束的订阅，删除账号将立即取消并停止后续扣费") is Some(_)) {
+      panic("real pending-only must show conditional delete warning on platform=\{plat}")
+    }
+    if t_po.find("删除账号将立即取消当前订阅并停止后续扣费") is Some(_) {
+      panic("real pending-only must not show explicit subscription warning on platform=\{plat}")
+    }
+    sf::presenters_reset()
+    t_po.dispose()
+  }
+}
+
+///|
+test "checkout start invalidates delete freshness even when open fails and old read returns late" {
+  let n = fn(v : Double) { codec::Json::Number(v, Option::None) }
+  let caps = fn(w : Double, m : Double, s : Double, r : Double) { settings::obj([("workspaces", n(w)), ("members", n(m)), ("stations", n(s)), ("rigs", n(r))]) }
+  let free_limits = caps(2.0, 2.0, 3.0, 3.0)
+  let pro_limits = caps(5.0, 5.0, 10.0, 10.0)
+  let offers = codec::Json::Array([
+    settings::obj([("plan", settings::str("pro")), ("interval", settings::str("month")), ("amount_cents", n(500.0)), ("currency", settings::str("usd")), ("limits", pro_limits)]),
+  ])
+  let free_body = settings::obj([
+    ("enabled", codec::Json::True),
+    ("test_mode", codec::Json::True),
+    ("plan", settings::str("free")),
+    ("limits", free_limits),
+    ("subscription", codec::Json::Null),
+    ("can_manage", codec::Json::False),
+    ("has_any_non_terminal", codec::Json::False),
+    ("has_any_non_terminal_subscription", codec::Json::False),
+    ("offers", offers),
+  ])
+  let step : Array[Int] = [0]
+  let deferred_reads : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let t = setting_tester(.Me, 1280.0, platform=0, h=1200.0, mode="settings-me-billing", over=fn(s) {
+    sfbase::Source::{ ..s, call: fn(name, params, done) {
+      if name == "account.billing" {
+        step[0] += 1
+        if step[0] == 1 {
+          done(Ok(free_body))
+        } else {
+          deferred_reads.push(done)
+        }
+      } else if name == "account.billingCheckout" {
+        done(Ok(settings::obj([("url", settings::str("http://invalid")), ("session_id", settings::str("cs_bad"))])))
+      } else {
+        (s.call)(name, params, done)
+      }
+    } }
+  })
+  // Trigger a refresh read that stays in flight while checkout starts.
+  sfbase::billing_link_pending.set(Some(("cancel", "")))
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if !(deferred_reads.length() == 1) { panic("expected deferred in-flight read_billing before checkout") }
+  // Start checkout -> URL is non-HTTPS so open fails without focus refresh.
+  t.click(.Button, label="升级")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="前往付款")
+  t.run_for(ui::move_most_ms)
+  sf::presenters_reset()
+  // Late old Free read reply must NOT restore delete freshness.
+  (deferred_reads[0])(Ok(free_body))
+  t.run_for(ui::move_most_ms)
+  t.scroll_to_end()
+  t.run_for(ui::move_most_ms)
+  t.tap_text("注销账号")
+  t.run_for(ui::move_most_ms)
+  if !(t.find("如有未结束的订阅，删除账号将立即取消并停止后续扣费") is Some(_)) {
+    panic("checkout start must keep delete warning conditional even after open fails and stale free read arrives")
+  }
+  sf::presenters_reset()
+  t.dispose()
+}
+
+///|
+test "first explicit sync_billing increments billing_generation while initial read_billing does not" {
+  let n = fn(v : Double) { codec::Json::Number(v, Option::None) }
+  let caps = fn(w : Double, m : Double, s : Double, r : Double) { settings::obj([("workspaces", n(w)), ("members", n(m)), ("stations", n(s)), ("rigs", n(r))]) }
+  let free_body = settings::obj([
+    ("enabled", codec::Json::True),
+    ("test_mode", codec::Json::True),
+    ("plan", settings::str("free")),
+    ("limits", caps(2.0, 2.0, 3.0, 3.0)),
+    ("subscription", codec::Json::Null),
+    ("can_manage", codec::Json::False),
+    ("has_any_non_terminal", codec::Json::False),
+    ("has_any_non_terminal_subscription", codec::Json::False),
+    ("offers", codec::Json::Array([])),
+  ])
+  // 1. Initial read_billing alone must not bump billing_generation.
+  let gen_before_read : Array[Int] = [0]
+  let deferred_init_read : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let t_read = setting_tester(.Me, 1280.0, platform=0, h=1200.0, mode="settings-me-billing", over=fn(s) {
+    sfbase::Source::{ ..s, call: fn(name, params, done) {
+      if name == "account.billing" {
+        deferred_init_read.push(done)
+      } else {
+        (s.call)(name, params, done)
+      }
+    } }
+  })
+  gen_before_read[0] = sfbase::billing_generation.untracked()
+  if !(deferred_init_read.length() == 1) { panic("expected initial read_billing") }
+  (deferred_init_read[0])(Ok(free_body))
+  t_read.run_for(ui::move_most_ms)
+  if !(sfbase::billing_generation.untracked() == gen_before_read[0]) {
+    panic("initial read_billing must not bump billing_generation")
+  }
+  sf::presenters_reset()
+  t_read.dispose()
+
+  // 2. First explicit sync_billing (before any read_billing succeeds) must bump billing_generation.
+  let deferred_sync : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let t_sync = setting_tester(.Me, 1280.0, platform=0, h=1200.0, mode="settings-me-billing", over=fn(s) {
+    sfbase::Source::{ ..s, call: fn(name, params, done) {
+      if name == "account.billing" {
+        // Hold initial GET without answering so billing_gen_obs stays None.
+        ()
+      } else if name == "account.billingSync" {
+        deferred_sync.push(done)
+      } else {
+        (s.call)(name, params, done)
+      }
+    } }
+  })
+  let gen_before_sync = sfbase::billing_generation.untracked()
+  sfbase::billing_link_pending.set(Some(("success", "cs_first")))
+  t_sync.draw()
+  t_sync.run_for(ui::move_most_ms)
+  if !(deferred_sync.length() == 1) { panic("expected explicit billingSync before any read_billing succeeded") }
+  (deferred_sync[0])(Ok(free_body))
+  t_sync.run_for(ui::move_most_ms)
+  if !(sfbase::billing_generation.untracked() == gen_before_sync + 1) {
+    panic("first explicit sync_billing returning Ok must bump billing_generation")
+  }
+  sf::presenters_reset()
+  t_sync.dispose()
+}
+
+///|
+test "cancel deep link clears in-flight billing_syncing so subsequent focus still syncs" {
+  let n = fn(v : Double) { codec::Json::Number(v, Option::None) }
+  let caps = fn(w : Double, m : Double, s : Double, r : Double) { settings::obj([("workspaces", n(w)), ("members", n(m)), ("stations", n(s)), ("rigs", n(r))]) }
+  let free_limits = caps(2.0, 2.0, 3.0, 3.0)
+  let pro_limits = caps(5.0, 5.0, 10.0, 10.0)
+  let offers = codec::Json::Array([
+    settings::obj([("plan", settings::str("pro")), ("interval", settings::str("month")), ("amount_cents", n(500.0)), ("currency", settings::str("usd")), ("limits", pro_limits)]),
+  ])
+  let calls : Array[String] = []
+  let pending_syncs : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let co_count : Array[Int] = [0]
+  let t = setting_tester(.Me, 1280.0, platform=0, h=1200.0, mode="settings-me-billing", over=fn(s) {
+    sfbase::Source::{ ..s, call: fn(name, params, done) {
+      calls.push(name)
+      if name == "account.billing" {
+        done(Ok(settings::obj([("enabled", codec::Json::True), ("test_mode", codec::Json::True), ("plan", settings::str("free")), ("limits", free_limits), ("subscription", codec::Json::Null), ("can_manage", codec::Json::False), ("offers", offers)])))
+      } else if name == "account.billingCheckout" {
+        co_count[0] += 1
+        done(Ok(settings::obj([("url", settings::str("https://checkout.stripe.test/c\{co_count[0]}")), ("session_id", settings::str("cs_\{co_count[0]}"))])))
+      } else if name == "account.billingSync" {
+        pending_syncs.push(done)
+      } else {
+        (s.call)(name, params, done)
+      }
+    } }
+  })
+  // First checkout -> blur/focus triggers sync (deferred).
+  t.click(.Button, label="升级")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="前往付款")
+  t.run_for(ui::move_most_ms)
+  t.set_window_state(0, true, false)
+  t.run_for(ui::move_most_ms)
+  t.set_window_state(0, true, true)
+  t.run_for(ui::move_most_ms)
+  if !(pending_syncs.length() == 1) { panic("expected first focus sync to be in flight") }
+  // Cancel deep link triggers read_billing, superseding and clearing billing_syncing.
+  calls.clear()
+  sfbase::billing_link_pending.set(Some(("cancel", "")))
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if !(collections::arr_any(calls, fn(c) { c == "account.billing" })) { panic("cancel deep link must call read_billing") }
+  // Late first sync reply must be ignored.
+  (pending_syncs[0])(Ok(settings::obj([("enabled", codec::Json::True), ("test_mode", codec::Json::True), ("plan", settings::str("pro")), ("limits", pro_limits), ("subscription", settings::obj([("plan", settings::str("pro")), ("interval", settings::str("month")), ("status", settings::str("active")), ("current_period_end", n(1830211200.0)), ("cancel_at", codec::Json::Null), ("cancel_at_period_end", codec::Json::False)])), ("can_manage", codec::Json::True), ("offers", offers)])))
+  t.run_for(ui::move_most_ms)
+  // Second checkout -> blur/focus must still fire sync (not locked out by stale billing_syncing).
+  t.click(.Button, label="升级")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="前往付款")
+  t.run_for(ui::move_most_ms)
+  t.set_window_state(0, true, false)
+  t.run_for(ui::move_most_ms)
+  t.set_window_state(0, true, true)
+  t.run_for(ui::move_most_ms)
+  if !(pending_syncs.length() == 2) { panic("expected second focus sync after cancel GET cleared billing_syncing") }
+  sf::presenters_reset()
+  t.dispose()
+}
+
+///|
+test "focus sync with sid deduplicates arriving success deep link with same sid" {
+  let n = fn(v : Double) { codec::Json::Number(v, Option::None) }
+  let caps = fn(w : Double, m : Double, s : Double, r : Double) { settings::obj([("workspaces", n(w)), ("members", n(m)), ("stations", n(s)), ("rigs", n(r))]) }
+  let free_limits = caps(2.0, 2.0, 3.0, 3.0)
+  let pro_limits = caps(5.0, 5.0, 10.0, 10.0)
+  let offers = codec::Json::Array([
+    settings::obj([("plan", settings::str("pro")), ("interval", settings::str("month")), ("amount_cents", n(500.0)), ("currency", settings::str("usd")), ("limits", pro_limits)]),
+  ])
+  let pending_syncs : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let t = setting_tester(.Me, 1280.0, platform=0, h=1200.0, mode="settings-me-billing", over=fn(s) {
+    sfbase::Source::{ ..s, call: fn(name, params, done) {
+      if name == "account.billing" {
+        done(Ok(settings::obj([("enabled", codec::Json::True), ("test_mode", codec::Json::True), ("plan", settings::str("free")), ("limits", free_limits), ("subscription", codec::Json::Null), ("can_manage", codec::Json::False), ("offers", offers)])))
+      } else if name == "account.billingCheckout" {
+        done(Ok(settings::obj([("url", settings::str("https://checkout.stripe.test/dup")), ("session_id", settings::str("cs_dup"))])))
+      } else if name == "account.billingSync" {
+        pending_syncs.push(done)
+      } else {
+        (s.call)(name, params, done)
+      }
+    } }
+  })
+  t.click(.Button, label="升级")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="前往付款")
+  t.run_for(ui::move_most_ms)
+  t.set_window_state(0, true, false)
+  t.run_for(ui::move_most_ms)
+  t.set_window_state(0, true, true)
+  t.run_for(ui::move_most_ms)
+  if !(pending_syncs.length() == 1) { panic("expected 1 focus sync for cs_dup") }
+  // Success deep link with the same sid arrives while focus sync is still in flight.
+  sfbase::billing_link_pending.set(Some(("success", "cs_dup")))
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if !(pending_syncs.length() == 1) { panic("same-sid success deep link must not double-POST account.billingSync") }
+  // Resolving the single in-flight sync updates the card to Pro and clears billing_link_pending.
+  (pending_syncs[0])(Ok(settings::obj([("enabled", codec::Json::True), ("test_mode", codec::Json::True), ("plan", settings::str("pro")), ("limits", pro_limits), ("subscription", settings::obj([("plan", settings::str("pro")), ("interval", settings::str("month")), ("status", settings::str("active")), ("current_period_end", n(1830211200.0)), ("cancel_at", codec::Json::Null), ("cancel_at_period_end", codec::Json::False)])), ("can_manage", codec::Json::True), ("offers", offers)])))
+  t.run_for(ui::move_most_ms)
+  if !(t.find("Pro") is Some(_)) { panic("resolved sync must update card to Pro") }
+  if !(sfbase::billing_link_pending.get() is Option::None) { panic("resolved same-sid focus sync must clear pending billing link") }
+  sf::presenters_reset()
+  t.dispose()
 }

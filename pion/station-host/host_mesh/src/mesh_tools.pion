@@ -162,6 +162,11 @@ fn tools_alpn_wire_err(err : mesh_wire::WireError) -> String {
 }
 
 fn Plane::tools_alpn_dispatch_req(self : Plane, w : Option[World], ts : ToolsAlpnStream, req_j : base_codec::Json, now : Int64, proc_scope : Option[Scope] = None) -> Unit {
+  if self.hub.sleep_committed || self.inbox.busy.is_sleep_committed() {
+    self.tools_alpn_send_reply(ts, base_codec::json_stringify(station_devices::dt_err("unavailable", "the station is going to sleep; try again shortly")), now)
+    return
+  }
+  self.inbox.busy.note_activity()
   let async_id = "alpn:" + ts.id.to_string()
   let st = self.mesh_ops.tools_alpn
   st.by_async_id.set(async_id, ts.id)
@@ -225,7 +230,7 @@ fn Plane::tools_alpn_completed(self : Plane, w : Option[World], d : host_shim::S
       let next_accept = self.issue(mesh_door::direct_conn_accept_bi(tc.conn))
       tc.accept_call_id = next_accept
       st.by_accept_call.set(next_accept, tc.id)
-      if st.streams.length() >= TOOLS_ALPN_MAX_STREAMS {
+      if self.hub.sleep_committed || self.inbox.busy.is_sleep_committed() || st.streams.length() >= TOOLS_ALPN_MAX_STREAMS {
         let _ = self.issue(mesh_door::direct_istream_reset(sid, 1))
         return true
       }

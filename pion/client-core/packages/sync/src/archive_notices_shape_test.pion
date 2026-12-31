@@ -11,7 +11,7 @@ fn ans_is(shape : String, topic : String, view : core_bus::TypedView, what : Str
 }
 
 test "the archive as sent is ArchiveView: none, a row with nothing it may lack, everything" {
-  let wait = core_bus::TypedUsageWait::{ reading: false, text: None, failing: core_bus::Rows::of([]), empty: false }
+  let wait = core_bus::TypedUsageWait::{ reading: false, text: None, failing: core_bus::Rows::of([]), empty: false, has_offline: None }
   let none = core_bus::TypedArchiveView::{
     days: core_bus::Rows::of([]), errors: core_bus::Rows::of([]), wait, note: None, total: 0, more: false, projects: None, unclassified: false,
     tags: None, more_filters: false, filters_version: None, subchats_hidden: 0,
@@ -46,6 +46,6 @@ test "the notices as sent are NoticesView: none, a message's, an account's with 
   of([plain], "plain", false)
   let target = cst_parse("{\"route\":\"profile\",\"station\":\"ws/s\",\"id\":\"p\"}")
   of([views::NoticeItemInput::{
-    ..plain, station: "ws/s", station_id: "s", session: "c", thread: Some(2), seq: Some(3), url: "/c", at: 1791277080000L, station_name: Some("S"), target: Some(target),
+    ..plain, station: "ws/s", station_id: "s", session: "c", thread: Some(2L), seq: Some(3L), url: "/c", at: 1791277080000L, station_name: Some("S"), target: Some(target),
   }], "whole", true)
 }

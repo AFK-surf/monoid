@@ -411,6 +411,7 @@ pub fn Things::append(self : Things, messages : Array[base_codec::Json]) -> Unit
     let words = if atts.length() > 0 { thing_words_of(m) } else { "" }
     for f in atts {
       let name = match cj_string(f, "name") { Some(s) => s; None => continue }
+      if views::is_agy_file_input_name(name) { continue }
       let said = tg_said(m, seq, ch_num_text(seq) + "/" + cj_string(f, "path").unwrap_or(name), words)
       let kind = if is_media_name(name) { self.media } else { self.files }
       kind.push(SaidThing::{ ..said, row: core_bus::TypedChatThing::{ ..said.row, file: Some(tg_file(f)) } })
@@ -870,9 +871,91 @@ fn ImageOrder::find(self : ImageOrder, path : String, at : Option[String], outgo
   index
 }
 
+fn json_i64_of(v : base_codec::Json) -> Option[Int64] {
+  match v {
+    base_codec::Json::Num(n, repr) => if repr != "" {
+      core_bus::parse_exact_json_i64(repr)
+    } else if n.is_finite() && n == n.floor() && n >= -9223372036854775808.0 && n < 9223372036854775808.0 {
+      Some(n.to_int64())
+    } else {
+      None
+    }
+    _ => None
+  }
+}
+
+fn image_att_opt_i64(f : base_codec::Json, k : String) -> Option[Option[Int64]] {
+  match base_codec::json_get(f, k) {
+    None => Some(None)
+    Some(base_codec::Json::Null) => Some(None)
+    Some(v) => match json_i64_of(v) { Some(i) => Some(Some(i)); None => None }
+  }
+}
+
+fn image_att_opt_str(f : base_codec::Json, k : String) -> Option[Option[String]] {
+  match base_codec::json_get(f, k) {
+    None => Some(None)
+    Some(base_codec::Json::Null) => Some(None)
+    Some(base_codec::Json::Str(s)) => Some(Some(s))
+    Some(_) => None
+  }
+}
+
+fn image_att_opt_bool(f : base_codec::Json, k : String) -> Option[Option[Bool]] {
+  match base_codec::json_get(f, k) {
+    None => Some(None)
+    Some(base_codec::Json::Null) => Some(None)
+    Some(base_codec::Json::Bool(b)) => Some(Some(b))
+    Some(_) => None
+  }
+}
+
+fn image_att_of_json(f : base_codec::Json, upload_override : Option[String]) -> Option[core_bus::TypedChatAttachment] {
+  match f { base_codec::Json::Obj(_) => (); _ => return None }
+  let name = match cj_string(f, "name") { Some(s) => s; None => return None }
+  let path = match cj_string(f, "path") { Some(s) => s; None => return None }
+  let size = match base_codec::json_get(f, "size") {
+    Some(v) => match json_i64_of(v) { Some(i) => i; None => return None }
+    None => return None
+  }
+  let width = match image_att_opt_i64(f, "width") { Some(v) => v; None => return None }
+  let height = match image_att_opt_i64(f, "height") { Some(v) => v; None => return None }
+  let thumbhash = match image_att_opt_str(f, "thumbhash") { Some(v) => v; None => return None }
+  let duration = match image_att_opt_i64(f, "duration") { Some(v) => v; None => return None }
+  let frames = match image_att_opt_i64(f, "frames") { Some(v) => v; None => return None }
+  let owner = match image_att_opt_str(f, "owner") { Some(v) => v; None => return None }
+  let upload = match upload_override {
+    Some(id) => Some(id)
+    None => match image_att_opt_str(f, "upload") { Some(v) => v; None => return None }
+  }
+  let sub = match image_att_opt_str(f, "sub") { Some(v) => v; None => return None }
+  let unsigned = match image_att_opt_bool(f, "unsigned") { Some(v) => v; None => return None }
+  let join = match image_att_opt_bool(f, "join") { Some(v) => v; None => return None }
+  let old_station = match image_att_opt_bool(f, "oldStation") { Some(v) => v; None => return None }
+  let held = match image_att_opt_bool(f, "held") { Some(v) => v; None => return None }
+  Some(core_bus::TypedChatAttachment::{
+    name,
+    path,
+    size,
+    width,
+    height,
+    thumbhash,
+    duration,
+    frames,
+    owner,
+    upload,
+    sub,
+    unsigned,
+    join,
+    old_station,
+    held,
+    pv: None,
+  })
+}
+
 /// The outbox is a separately drawn tail. Resolve the two neighbors' current
 /// delivery identities and upload tokens only after looking up the occurrence.
-pub fn ImageOrder::near(self : ImageOrder, path : String, at : Option[String], outgoing : Map[Int, String], outbox : Array[base_codec::Json], upload : (String) -> Option[String], own_media_first~ : Bool = false) -> base_codec::Json {
+pub fn ImageOrder::near(self : ImageOrder, path : String, at : Option[String], outgoing : Map[Int, String], outbox : Array[base_codec::Json], upload : (String) -> Option[String], own_media_first~ : Bool = false) -> Option[core_bus::TypedImageNearView] {
   let tail = ImageOrder::new()
   for o in outbox {
     tail.message(o, "o:" + (match cj_get(o, "id") { Some(base_codec::Json::Str(s)) => s; Some(base_codec::Json::Num(n, _)) => ch_num_text(n); _ => "" }), -1, true)
@@ -891,47 +974,213 @@ pub fn ImageOrder::near(self : ImageOrder, path : String, at : Option[String], o
     let (shown, stored) = tail.media_first.get(j).unwrap_or((j, j))
     (n + shown, n + stored)
   }
-  let item = fn(slot : Int) -> (base_codec::Json, String) {
+  let item = fn(slot : Int) -> Option[(core_bus::TypedChatAttachment, String)] {
     let (_, i) = positions(slot)
     let (file, row, suffix, seq) = if i < n { self.files[i] } else { tail.files[i - n] }
-    let now = match outgoing.get(seq) { Some(id) if id != "" => "o:" + id; _ => row }
-    let f = if i >= n { file } else {
-      match upload(cj_text(file, "path").unwrap_or("")) {
-        Some(id) => cj_with(file, "upload", base_codec::json_str(id))
-        None => file
-      }
+    let now = match outgoing.get(seq) {
+      Some(id) => if id != "" { "o:" + id } else { row }
+      None => row
     }
-    (f, now + suffix)
+    let f = if i >= n {
+      image_att_of_json(file, None)
+    } else {
+      image_att_of_json(file, upload(cj_text(file, "path").unwrap_or("")))
+    }
+    match f {
+      Some(att) => Some((att, now + suffix))
+      None => None
+    }
   }
   if index < 0 {
-    return base_codec::json_obj([("count", base_codec::json_int(count))])
+    return Some(core_bus::TypedImageNearView::{ before: None, after: None, before_at: None, after_at: None, index: None, count: count.to_int64() })
   }
   index = positions(index).0
-  let out : Array[(String, base_codec::Json)] = []
+  let mut before : Option[core_bus::TypedChatAttachment] = None
+  let mut before_at : Option[String] = None
   if index > 0 {
-    let (bf, bat) = item(index - 1)
-    out.push(("before", bf))
-    if at.is_some() {
-      out.push(("beforeAt", base_codec::json_str(bat)))
-    }
+    let (bf, bat) = match item(index - 1) { Some(pair) => pair; None => return None }
+    before = Some(bf)
+    if at.is_some() { before_at = Some(bat) }
   }
+  let mut after : Option[core_bus::TypedChatAttachment] = None
+  let mut after_at : Option[String] = None
   if index + 1 < count {
-    let (af, aat) = item(index + 1)
-    out.push(("after", af))
-    if at.is_some() {
-      out.push(("afterAt", base_codec::json_str(aat)))
-    }
+    let (af, aat) = match item(index + 1) { Some(pair) => pair; None => return None }
+    after = Some(af)
+    if at.is_some() { after_at = Some(aat) }
   }
-  out.push(("index", base_codec::json_int(index)))
-  out.push(("count", base_codec::json_int(count)))
-  base_codec::json_obj(out)
+  Some(core_bus::TypedImageNearView::{ before, after, before_at, after_at, index: Some(index.to_int64()), count: count.to_int64() })
 }
 
-/// The same order for a one-off page without a retained thread.
-pub fn image_near(chat : base_codec::Json, path : String, at : Option[String], own_media_first~ : Bool = false) -> base_codec::Json {
-  let order = ImageOrder::new()
-  for m in cj_arr(chat, "messages") { order.append(m) }
-  order.near(path, at, Map::new(), cj_arr(chat, "outbox"), fn(_) { None }, own_media_first~)
+struct TypedImageOrder {
+  files : Array[(core_bus::TypedChatAttachment, String, String, Int)]
+  first : Map[String, Int]
+  places : Map[String, Array[Int]]
+  media_first : Map[Int, (Int, Int)]
+}
+
+fn TypedImageOrder::new() -> TypedImageOrder {
+  TypedImageOrder::{ files: [], first: Map::new(), places: Map::new(), media_first: Map::new() }
+}
+
+fn TypedImageOrder::message(
+  self : TypedImageOrder,
+  files : Array[core_bus::TypedChatAttachment],
+  quotes : ImmArray[core_bus::TypedQuote],
+  placed : Array[String],
+  row : String,
+  seq : Int,
+  mine : Bool,
+) -> Unit {
+  let add = fn(f : core_bus::TypedChatAttachment, suffix : String) -> Unit {
+    if f.owner.is_some() && is_image_name(f.name) {
+      let i = self.files.length()
+      let clean = if f.pv.is_some() { core_bus::TypedChatAttachment::{ ..f, pv: None } } else { f }
+      self.files.push((clean, row, suffix, seq))
+      if clean.path != "" {
+        if !self.first.contains(clean.path) { self.first.set(clean.path, i) }
+        let key = image_key(clean.path, row + suffix)
+        match self.places.get(key) {
+          Some(indices) => indices.push(i)
+          None => self.places.set(key, [i])
+        }
+      }
+    }
+  }
+  let start = self.files.length()
+  let quoted : Array[String] = []
+  for i in 0..<quotes.length() {
+    let qf = match quotes[i].file {
+      Some(s) => if s.length() > 0 { s } else { continue }
+      None => continue
+    }
+    quoted.push(qf)
+    for f in files {
+      if f.name == qf {
+        add(f, "/q:" + i.to_string())
+        break
+      }
+    }
+  }
+  let split = self.files.length()
+  let beside : Array[core_bus::TypedChatAttachment] = []
+  for f in files {
+    if !tg_in(quoted, f.name) { beside.push(f) }
+  }
+  let first_idx : Array[Int] = []
+  for pn in placed {
+    for i in 0..<beside.length() {
+      if beside[i].name == pn {
+        first_idx.push(i)
+        break
+      }
+    }
+  }
+  for i in first_idx { add(beside[i], "/f") }
+  for i in 0..<beside.length() {
+    let mut is_placed = false
+    for j in first_idx {
+      if j == i { is_placed = true }
+    }
+    if !is_placed { add(beside[i], "/f") }
+  }
+  let size = self.files.length() - start
+  let q = split - start
+  if mine && q > 0 && q < size {
+    for i in 0..<size {
+      self.media_first.set(start + i, (start + (i + size - q) % size, start + (i + q) % size))
+    }
+  }
+}
+
+fn TypedImageOrder::find(self : TypedImageOrder, path : String, at : Option[String]) -> Int {
+  let place = match at { Some(a) => a; None => return self.first.get(path).unwrap_or(-1) }
+  match self.places.get(image_key(path, place)) {
+    Some(indices) => if indices.length() > 0 { indices[0] } else { -1 }
+    None => -1
+  }
+}
+
+/// Compute `imageNear` directly from a `TypedChatView` without converting the whole chat to JSON.
+pub fn image_near_chat_typed(chat : core_bus::TypedChatView, path : String, at : Option[String], own_media_first~ : Bool = false) -> core_bus::TypedImageNearView {
+  let owner_of = attachment_owner_typed(chat.agents.items)
+  let order = TypedImageOrder::new()
+  for m in chat.messages.items {
+    if m.attachments.items.length() == 0 { continue }
+    let is_agent = m.author_kind == "agent"
+    let author = if is_agent && m.author != "" { Some(m.author) } else { None }
+    let files : Array[core_bus::TypedChatAttachment] = []
+    for f in m.attachments.items {
+      let owned = match owner_of(Some(f.path), author) {
+        Some(k) => core_bus::TypedChatAttachment::{ ..f, owner: Some(k), pv: None }
+        None => if f.pv.is_some() { core_bus::TypedChatAttachment::{ ..f, pv: None } } else { f }
+      }
+      files.push(owned)
+    }
+    let placed : Array[String] = if is_agent {
+      let names = placed_names_typed(m.text, files)
+      if names.length() > 0 {
+        names
+      } else {
+        match m.placed { Some(ps) => ps.items.to_array(); None => [] }
+      }
+    } else {
+      match m.placed { Some(ps) => ps.items.to_array(); None => [] }
+    }
+    let row = match m.outgoing {
+      Some(o) => if o != "" { "o:" + o } else { "m:" + m.ts }
+      None => "m:" + m.ts
+    }
+    order.message(files, m.quotes.items, placed, row, m.seq.to_int(), m.mine)
+  }
+  let tail = TypedImageOrder::new()
+  for o in chat.outbox.items {
+    if o.attachments.items.length() == 0 { continue }
+    let out_files : Array[core_bus::TypedChatAttachment] = []
+    for f in o.attachments.items {
+      let clean = if f.pv.is_some() { core_bus::TypedChatAttachment::{ ..f, pv: None } } else { f }
+      out_files.push(clean)
+    }
+    tail.message(out_files, o.quotes.items, [], "o:" + o.id, -1, true)
+  }
+  let n = order.files.length()
+  let count = n + tail.files.length()
+  let mut index = order.find(path, at)
+  if index < 0 && count > n {
+    let j = tail.find(path, at)
+    if j >= 0 { index = n + j }
+  }
+  let positions = fn(i : Int) -> (Int, Int) {
+    if !own_media_first { return (i, i) }
+    if i < n { return order.media_first.get(i).unwrap_or((i, i)) }
+    let j = i - n
+    let (shown, stored) = tail.media_first.get(j).unwrap_or((j, j))
+    (n + shown, n + stored)
+  }
+  let item = fn(slot : Int) -> (core_bus::TypedChatAttachment, String) {
+    let (_, i) = positions(slot)
+    let (file, row, suffix, _) = if i < n { order.files[i] } else { tail.files[i - n] }
+    (file, row + suffix)
+  }
+  if index < 0 {
+    return core_bus::TypedImageNearView::{ before: None, after: None, before_at: None, after_at: None, index: None, count: count.to_int64() }
+  }
+  index = positions(index).0
+  let mut before : Option[core_bus::TypedChatAttachment] = None
+  let mut before_at : Option[String] = None
+  if index > 0 {
+    let (bf, bat) = item(index - 1)
+    before = Some(bf)
+    if at.is_some() { before_at = Some(bat) }
+  }
+  let mut after : Option[core_bus::TypedChatAttachment] = None
+  let mut after_at : Option[String] = None
+  if index + 1 < count {
+    let (af, aat) = item(index + 1)
+    after = Some(af)
+    if at.is_some() { after_at = Some(aat) }
+  }
+  core_bus::TypedImageNearView::{ before, after, before_at, after_at, index: Some(index.to_int64()), count: count.to_int64() }
 }
 
 /// A message's `ts` as a row key reads it (`${m?.ts ?? ""}`).

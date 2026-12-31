@@ -322,6 +322,7 @@
   "station.connect.pluginUpdate": "워크스페이스에 새 알림이 있습니다.",
   "station.connect.stationAway": "이 대화가 실행되는 station({station})에 현재 연결할 수 없어 메시지가 전달되지 않았습니다. 다시 온라인이 되면 다시 보내세요.",
   "station.connect.stationGone": "이 대화가 실행되던 station({station})이 더 이상 이 워크스페이스에 없어 이 스레드에서 나왔으며, 이후 메시지는 전달되지 않습니다. 여기서 새로 시작하려면 저를 @멘션하세요(이전 대화 내용은 이어지지 않습니다).",
+  "station.connect.threadWent": "메시지를 보낼 때 이 대화가 다른 station으로 옮겨지는 중이어서 메시지가 전달되지 않았습니다. 다시 보내세요.",
   "station.connect.ownerEmail": "소유자는 이메일 주소여야 합니다",
   "station.connect.ownerWho": "워크스페이스 소유자, 관리자 또는 현재 소유자만 소유자를 변경할 수 있습니다",
   "station.connect.stationManagersOnly": "워크스페이스 소유자 또는 관리자만 연결이 실행되는 station을 변경할 수 있습니다",
@@ -607,6 +608,8 @@
   "station.session.adoptedByAgent": "이제 “{from}”의 하위 대화로 관리됩니다",
   "station.session.modelOff": "“{profile}”에서는 {model}을(를) 실행할 수 없습니다. 다른 모델을 선택하세요",
   "station.session.allProfilesDisabled": "{runtime}을(를) 실행할 수 있는 계정이 모두 비활성화되어 있습니다. 계정 하나를 활성화한 뒤 다시 시도하세요.",
+  "station.session.pinnedProfileUnavailable": "이 대화에 고정된 {runtime} 계정을 더 이상 사용할 수 없습니다. 다른 계정을 선택한 뒤 다시 시도해 주세요.",
+  "station.session.profileUnavailable": "이 대화에서 사용하던 {runtime} 계정을 더 이상 사용할 수 없으며 지금 다른 계정으로 전환하지 못했습니다. 잠시 후 다시 시도하거나 다른 계정 또는 station으로 전환해 주세요.",
   "station.session.noProfile": "{runtime}을(를) 실행할 수 있는 Profile이 없습니다",
   "station.session.noProfileHere": "이 워크스페이스의 대화에서 {runtime}을(를) 실행할 수 있는 Profile이 없습니다. station이 속한 기본 워크스페이스의 관리자가 Profile에 이 워크스페이스를 허용할 수 있습니다",
   "station.session.noProfileLent": "이 워크스페이스의 대화에서 {runtime}을(를) 실행할 수 있는 Profile이 없습니다. {profiles}은(는) 다른 station에서 공유받은 것이지만, 해당 station이 이 워크스페이스에 속해 있지 않아 여기 대화를 지원할 수 없습니다. 해당 station을 이 워크스페이스에 추가한 뒤 다시 공유하거나, 이 워크스페이스의 station에 해당 계정을 새 Profile로 추가하세요",
@@ -1541,5 +1544,11 @@
   "station.rateLimit.when.unknown": "초기화 시간은 아직 알 수 없습니다. 잠시 후 수동으로 다시 시도하세요.",
   "station.quota.limitHit": "한도에 도달함",
   "station.quota.limitHitRefreshing": "한도에 도달함 · 새로고침 중",
-  "station.quota.limitHitFailed": "한도에 도달함 · 일시적으로 업데이트할 수 없음"
+  "station.quota.limitHitFailed": "한도에 도달함 · 일시적으로 업데이트할 수 없음",
+  "station.questions.single": "단일 선택",
+  "station.questions.multiple": "복수 선택",
+  "station.questions.recommended": "추천",
+  "station.questions.replyHint": "한 메시지에 번호별로 답변을 적어 회신해 주세요 (예: 1. 선택A / 2. 선택B, 선택C).",
+  "station.move.vaultOldDest": "대상 station 버전이 너무 오래되어 안전한 시크릿 이전을 지원하지 않습니다. 먼저 업데이트한 뒤 다시 시도하세요",
+  "station.move.vaultLegacyKept": "시크릿 {count}개는 업그레이드 전에 이전되어 원본 station을 판별할 수 없어 대상 station에 남겨졌습니다. 삭제하려면 한 번 더 되돌리세요(또는 다시 이전한 뒤 되돌리기). 다른 station에서 이전된 대화가 이 시크릿을 계속 사용 중이라면 삭제 후 접근할 수 없게 됩니다."
 }

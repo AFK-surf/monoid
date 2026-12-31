@@ -95,19 +95,19 @@ test "fb248 client-core: linked Feishu starter gets mayShare, ChatView.xshare.ma
     ("createdBy", base_codec::json_str("lin@example.com")),
   ])
   match core.xshare_shown(st_a, th_feishu_creator, Some("Lin@Example.com")) {
-    Some(x) => xsls_cc_must(j_bool(x, "may"), "ChatView.xshare.may true for Feishu creator")
+    Some(x) => xsls_cc_must(x.may, "ChatView.xshare.may true for Feishu creator")
     None => panic("expected xshare for th_feishu_creator")
   }
   match core.xshare_shown(st_a, th_feishu_created_by, Some("Lin@Example.com")) {
-    Some(x) => xsls_cc_must(j_bool(x, "may"), "ChatView.xshare.may true for Feishu createdBy")
+    Some(x) => xsls_cc_must(x.may, "ChatView.xshare.may true for Feishu createdBy")
     None => panic("expected xshare for th_feishu_created_by")
   }
   match core.xshare_shown(st_a, th_feishu_other, Some("Lin@Example.com")) {
-    Some(x) => xsls_cc_must(!j_bool(x, "may"), "ChatView.xshare.may false for non-starter Feishu")
+    Some(x) => xsls_cc_must(!x.may, "ChatView.xshare.may false for non-starter Feishu")
     None => panic("expected xshare for th_feishu_other")
   }
   match core.xshare_shown(st_a, th_email_case, Some("Lin@Example.com")) {
-    Some(x) => xsls_cc_must(j_bool(x, "may"), "ChatView.xshare.may true for case-insensitive email")
+    Some(x) => xsls_cc_must(x.may, "ChatView.xshare.may true for case-insensitive email")
     None => panic("expected xshare for th_email_case")
   }
 
@@ -129,7 +129,7 @@ test "fb248 client-core: linked Feishu starter gets mayShare, ChatView.xshare.ma
   core.set_viewer("Lin@Example.com", sub="u-lin", role="member", selves=Some(["ou_lin"]))
   xsls_put_overview(core, st_a, "[]")
   match core.xshare_shown(st_a, th_feishu_creator, Some("Lin@Example.com")) {
-    Some(x) => xsls_cc_must(!j_bool(x, "may"), "unlinked station overview slackUsers=[] overrides selves")
+    Some(x) => xsls_cc_must(!x.may, "unlinked station overview slackUsers=[] overrides selves")
     None => panic("expected xshare after unlink")
   }
 }

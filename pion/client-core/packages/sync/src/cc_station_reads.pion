@@ -56,7 +56,7 @@ fn ClientCore::station_transport_of(self : ClientCore, st : String) -> Option[St
 fn ClientCore::station_upload_writer_of(
   self : ClientCore,
   st : String,
-) -> Option[(String, String, Array[(String, String)], Bytes, (Int) -> Unit, (effect::Exit[HttpReply]) -> Unit) -> Unit] {
+) -> Option[(String, String, Array[(String, String)], Bytes, (Int) -> Unit, () -> Bool, (effect::Exit[HttpReply]) -> Unit) -> Unit] {
   let canon = self.membership.canonicalize(st, fallback_ws=self.workspace)
   match self.station_upload_writers.get(canon) {
     Some(w) => Some(w)
@@ -629,6 +629,9 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
   if topic.name == "longJobs" || topic.name == "chatJobs" || topic.name == "fleet" {
     self.jobs_surface_topic_shown(topic)
   }
+  if topic.name == "wsRecords" || topic.name == "chatViews" {
+    self.ws_records_topic_shown(topic)
+  }
 }
 
 /// A station's stream opened (`station/sync.ts` `#opened` / `#goesOn`): what no event of its log keeps current read in
@@ -640,6 +643,7 @@ fn ClientCore::station_stream_opened(
   restored : Bool = false,
 ) -> Unit {
   self.station_contact(st).heard(self.choose_now(), self.rt, self.station_contact_due)
+  let _ = self.ws_records_tx.tried_on_connect.remove(st)
   // (its inbox owed from now where its stream went on from a cursor a run before kept, till a carry settles)
   if restored { self.inbox_mark_needed(st) }
   self.downloads_station_back(st)
@@ -653,12 +657,13 @@ fn ClientCore::station_stream_opened(
   if !resumed {
     self.read_chat_moves(st)
     self.read_station_marks(st)
-    self.read_ws_records(st)
+    self.read_ws_records(st, mark_unknown=true)
   } else {
     match store::list_moved_from_stations(self.db, [st]) {
       sql::SqlResult::Ok(xs) if xs.length() > 0 => self.read_chat_moves(st)
       _ => ()
     }
+    self.read_ws_records_if_needed(st)
   }
   // (a chat's sub-chats searched on it: asked as it is reached, `views.ts` `#chatSubchats`' `link` source)
   self.subchats_link_moved()
@@ -912,11 +917,17 @@ fn ClientCore::run_reconnect_bg_block(self : ClientCore, st : String, resumed : 
   }
   // (a vault whose keying anew no station took while it was away keyed anew now, whatever the read came to: `vault.ts`
   // `rekeyOn`)
-  if resumed && (store::get_workspace_pref(self.db, ws, "vault") is sql::SqlResult::Ok(Some(_))) {
+  let had_conv_reset = self.vault_station_stream_reset(st, resumed=resumed)
+  let want_conv = had_conv_reset || self.vault_ws_has_priors(ws)
+  let need_full_conv = want_conv && self.vault.station_read_fresh.get(st) != Some(true)
+  if resumed && !need_full_conv && (store::get_workspace_pref(self.db, ws, "vault") is sql::SqlResult::Ok(Some(_))) {
     self.vault_backfill_asks(st, [])
     self.vault_backfill_joins(st, None)
     self.vault.opening_read.set(st, open_seq)
     self.vault_rekey_gone_soon(ws)
+    if want_conv {
+      self.vault_converge_epochs_soon(ws)
+    }
     read_personal()
   } else {
     self.vault.opening_read.set(st, open_seq)
@@ -1091,8 +1102,9 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
   } else if name == "wsRecords" {
     // (the workspace's records changed there: views/ws-records.ts reads what changed since it read last)
     if cj_string(data, "workspace") == Some(choose_scope_of(st)) {
-      // (read on till the rev it told is reached: a page it cut short read on even with no word of more)
+      // Persist the observed event target alongside the SSE cursor before issuing GET so failures recover cleanly.
       let told = match base_codec::json_get(data, "rev") { Some(base_codec::Json::Num(n, _)) => Some(n.to_int64()); _ => None }
+      self.ws_records_note_event(st, told)
       self.read_ws_records(st, want=told)
     }
   } else if name == "folders" {
@@ -1120,6 +1132,9 @@ pub fn ClientCore::topic_hidden(self : ClientCore, topic : protocol::Topic) -> U
     self.choose.records_by_topic.remove(key)
     self.made.topic_gone(key)
     if topic.name == "project" || topic.name == "projects" || topic.name == "tags" { self.rows_memo.forget_projects() }
+    if topic.name == "pick" && topic.param("summary") is Some(base_codec::Json::Bool(true)) {
+      self.choose.summary_other_deps.remove(choose_pick_key(topic_text(topic, "station"), topic_text(topic, "of")))
+    }
   }
   if topic.name == "profilesOverview" { self.profiles_overview_hidden(topic) }
   if topic.name == "profiles" { self.profile_rows_hidden(topic) }
@@ -1139,6 +1154,8 @@ pub fn ClientCore::topic_hidden(self : ClientCore, topic : protocol::Topic) -> U
   } else if topic.name == "chatSubchats" && !self.topic_held_now(protocol::topic_key(topic)) {
     self.subchats_watch(topic, [])
     self.subchats_deps.remove(protocol::topic_key(topic))
+  } else if topic.name == "history" && !self.topic_held_now(protocol::topic_key(topic)) {
+    self.history_lm_deps.remove(protocol::topic_key(topic))
   } else if topic.name == "driveBrowse" {
     self.browse_held.stopped(topic_text(topic, "place"))
   } else if topic.name == "drive" {

@@ -88,6 +88,13 @@ fn cloud_error_key(code : String) -> Option[String] {
     "referral_already_claimed" => Some("core-misc.cloud.referral_already_claimed")
     "referral_cycle" => Some("core-misc.cloud.referral_cycle")
     "referral_ineligible" => Some("core-misc.cloud.referral_ineligible")
+    "active_subscription" => Some("core-misc.cloud.active_subscription")
+    "already_subscribed" => Some("core-misc.cloud.already_subscribed")
+    "billing_not_configured" => Some("core-misc.cloud.billing_not_configured")
+    "checkout_in_progress" => Some("core-misc.cloud.checkout_in_progress")
+    "billing_env_changed" => Some("core-misc.cloud.billing_env_changed")
+    "stripe_error" => Some("core-misc.cloud.stripe_error")
+    "account_deleting" => Some("core-misc.cloud.account_deleting")
     "not_beta" => Some("core-misc.cloud.not_beta")
     "org_iam_managed_member" => Some("core-misc.cloud.org_iam_managed_member")
     "org_guests_disabled" => Some("core-misc.cloud.org_guests_disabled")
@@ -102,6 +109,10 @@ fn cloud_error_key(code : String) -> Option[String] {
     "device_revoked" => Some("core-misc.cloud.device_revoked")
     "device_exception_expired" => Some("core-misc.cloud.device_exception_expired")
     "device_request_already_pending" => Some("core-misc.cloud.device_request_already_pending")
+    "sso_required" => Some("core-misc.cloud.sso_required")
+    "sso_identity_mismatch" => Some("core-misc.cloud.sso_identity_mismatch")
+    "sso_identity_taken" => Some("core-misc.cloud.sso_identity_taken")
+    "sso_expired" => Some("core-misc.cloud.sso_expired")
     "reason_required" => Some("core-misc.cloud.reason_required")
     "reason_too_long" => Some("core-misc.cloud.reason_too_long")
     "org_station_boundary" => Some("core-misc.cloud.org_station_boundary")
@@ -110,6 +121,20 @@ fn cloud_error_key(code : String) -> Option[String] {
     "invalid_role" => Some("core-misc.cloud.invalid_role")
     "agent_station_single_workspace" => Some("core-misc.cloud.agent_station_single_workspace")
     "compute_station_pool_managed" => Some("core-misc.cloud.compute_station_pool_managed")
+    "l4es_platform_not_configured" => Some("core-misc.cloud.l4es_platform_not_configured")
+    "cloud_station_system_not_allowed" => Some("core-misc.cloud.cloud_station_system_not_allowed")
+    "cloud_station_size_not_allowed" => Some("core-misc.cloud.cloud_station_size_not_allowed")
+    "too_many_cloud_stations" => Some("core-misc.cloud.too_many_cloud_stations")
+    "platform_force_delete_forbidden" => Some("core-misc.cloud.platform_force_delete_forbidden")
+    "station_failed" => Some("core-misc.cloud.station_failed")
+    "station_starting" => Some("core-misc.cloud.station_starting")
+    "managed_not_found" => Some("core-misc.cloud.managed_not_found")
+    "storage_not_available" => Some("core-misc.cloud.storage_not_available")
+    "replica_not_configured" => Some("core-misc.cloud.replica_not_configured")
+    "replica_put_limit" => Some("core-misc.cloud.replica_put_limit")
+    "replica_storage_limit" => Some("core-misc.cloud.replica_storage_limit")
+    "key_conflict" => Some("core-misc.cloud.key_conflict")
+    "fence_busy" => Some("core-misc.cloud.fence_busy")
     _ => None
   }
 }
@@ -209,9 +234,23 @@ pub fn cloud_answer_of(reply : CloudReply, lang : String, origin : String) -> Re
   if reply.status >= 200 && reply.status < 300 {
     return Ok(reply.body)
   }
-  let code = match base_codec::json_get(reply.body, "error") {
-    Some(base_codec::Json::Str(c)) => c
-    _ => "http_" + reply.status.to_string()
+  let status_word = match base_codec::json_get(reply.body, "status") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+  let code = if status_word == "failed" || status_word == "retry" {
+    match base_codec::json_get(reply.body, "code") {
+      Some(base_codec::Json::Str(c)) if is_error_word(c) => c
+      _ => match base_codec::json_get(reply.body, "error") {
+        Some(base_codec::Json::Str(c)) => c
+        _ => "http_" + reply.status.to_string()
+      }
+    }
+  } else {
+    match base_codec::json_get(reply.body, "error") {
+      Some(base_codec::Json::Str(c)) => c
+      _ => "http_" + reply.status.to_string()
+    }
   }
   Err(cloud_error(lang, origin, code))
 }
@@ -237,6 +276,7 @@ fn cloud_op_send_k(
   span_factory : Option[() -> mesh::Span] = None,
   timeout_ms : Option[Int64] = None,
   called : (Int64) -> Unit = fn(_ : Int64) -> Unit {},
+  may_send : () -> Bool = fn() -> Bool { true },
 ) -> Unit {
   let headers : Array[(String, String)] = [("authorization", "Bearer " + token)]
   match cloud_channel_header() {
@@ -266,7 +306,7 @@ fn cloud_op_send_k(
     }
     (span.end_fn)()
     k(ex)
-  }, timeout_ms=timeout_ms, called=called, traceparent_at_send=span.traceparent_at_send)
+  }, timeout_ms=timeout_ms, called=called, traceparent_at_send=span.traceparent_at_send, may_send=may_send)
 }
 
 /// One cloud request as an account (`cloud.ts` `request`), answered as it came (`CloudReply`, any status): the
@@ -306,6 +346,7 @@ pub fn cloud_raw_k(
     }
     let mut active_call = 0L
     let mut aborted = false
+    let mut dispatched = false
     let fiber = sh.rt.fork_quiet_named("cloud:" + method + " " + path, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
       // (looked at again as the task runs, just before the request goes: it may run after what it was for ended)
       if aborted || !(auth.still_current)() || !may_send() {
@@ -313,12 +354,16 @@ pub fn cloud_raw_k(
         sk(Err(if (auth.still_current)() { protocol::CoreError::{ code: "cloud_request_dropped", message: "the request was no longer wanted" } } else { stale }))
         return
       }
-      match on_dispatch {
-        Some(f) => f()
-        None => ()
-      }
       cloud_op_send_k(sh, origin, token, method, path, body, span_factory=span_factory, timeout_ms=timeout_ms,
+        may_send=fn() -> Bool { !aborted && (auth.still_current)() && may_send() },
         called=fn(id : Int64) -> Unit {
+          if !dispatched {
+            dispatched = true
+            match on_dispatch {
+              Some(f) => f()
+              None => ()
+            }
+          }
           active_call = id
           if aborted {
             active_call = 0L
@@ -334,6 +379,8 @@ pub fn cloud_raw_k(
           }
           match ex {
             effect::Exit::Interrupted => sk(Err(host_failure(lang, "interrupted")))
+            effect::Exit::Failed(effect::EffectError::Custom("request_dropped")) =>
+            sk(Err(if (auth.still_current)() { protocol::CoreError::{ code: "cloud_request_dropped", message: "the request was no longer wanted" } } else { stale }))
             effect::Exit::Failed(e) => {
               unanswered = true
               sk(Err(host_failure(lang, effect_error_text(e))))
@@ -547,11 +594,14 @@ pub fn cloud_op_rereads(
   let made = method == "POST" && at == "/v1/workspaces"
   let joined = at.starts_with("/v1/invitations/") && at.ends_with("/accept")
   let declined = method == "POST" && at.starts_with("/v1/invitations/") && at.ends_with("/decline")
+  let sso_finished = method == "POST" && p.length() == 5 && p[0] == "v1" && p[1] == "orgs" && p[3] == "sso" && p[4] == "finish"
   let reaches = made ||
   joined ||
   declined ||
+  sso_finished ||
   at == "/v1/me" ||
   at.starts_with("/v1/me/") ||
+  at == "/v1/billing/sync" ||
   (method == "DELETE" && in_ws && (p.length() == 3 || (p.length() == 5 && p[3] == "members" && decode_segment(p[4]) == sub)))
   let workspaces : Array[String] = []
   let mut took : Option[(String, base_codec::Json)] = None
@@ -572,8 +622,10 @@ pub fn cloud_op_rereads(
     None => ()
   }
   // A write inside a workspace still the account's that did not answer with its view (a bug report's
-  // answer is read by its own path).
-  if in_ws && p.length() > 3 && p[3] != "feedback" && view.is_none() && !reaches && owner_of(id) == sub {
+  // answer is read by its own path; direct wakes and replica token ops do not change the workspace view).
+  let is_serverless_wake = method == "POST" && p.length() == 6 && p[3] == "serverless-stations" && p[5] == "wake"
+  let is_replica = p.length() > 3 && p[3] == "replica"
+  if in_ws && p.length() > 3 && p[3] != "feedback" && !is_serverless_wake && !is_replica && view.is_none() && !reaches && owner_of(id) == sub {
     workspaces.push(id)
   }
   CloudOpRereads::{ me: reaches, workspaces: workspaces, took: took, sessions: at.starts_with("/v1/auth/") }

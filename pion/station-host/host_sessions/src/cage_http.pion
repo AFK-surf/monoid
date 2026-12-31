@@ -1,0 +1,504 @@
+import "base_codec"
+import "host_connects"
+import "host_runtime"
+import "host_upkeep"
+import "proc"
+import "station_jobs"
+import "station_sys"
+
+// Routes station-internal HTTP requests (`profile_http_request`) for Linux `monoid-cage`
+// accounts through `[self_exe, "launch-socket", sock, launch_key, self_exe, "--internal-http"]`
+// so OAuth refresh/check/quota/reset traffic enters the account's cgroup and eBPF egress cage
+// with fail-closed semantics (never downgrading to explicit `Proxy(...)` or direct egress).
+
+let CAGE_HTTP_STDIN_MAX : Int = 32 * 1024 * 1024
+let CAGE_HTTP_TIMEOUT_MIN : Int = 1
+let CAGE_HTTP_TIMEOUT_MAX : Int = 300000
+let CAGE_HTTP_TIMEOUT_DEFAULT : Int = 30000
+let CAGE_HTTP_MOST_MIN : Int = 1
+let CAGE_HTTP_MOST_MAX : Int = 67108864
+let CAGE_HTTP_STDERR_MAX : Int = 16384
+let CAGE_HTTP_STDOUT_OVERHEAD : Int = 4 * 1024 * 1024
+let CAGE_HTTP_STDOUT_CAP_MAX : Int = 134217728
+
+let CAGE_HTTP_KEEP_ENV_KEYS : Array[String] = [
+  "PATH",
+  "HOME",
+  "TZ",
+  "SSL_CERT_FILE",
+  "NODE_EXTRA_CA_CERTS",
+]
+
+fn cage_http_clamp_timeout(timeout_ms : Int) -> Int {
+  if timeout_ms <= 0 { CAGE_HTTP_TIMEOUT_DEFAULT }
+  else if timeout_ms < CAGE_HTTP_TIMEOUT_MIN { CAGE_HTTP_TIMEOUT_MIN }
+  else if timeout_ms > CAGE_HTTP_TIMEOUT_MAX { CAGE_HTTP_TIMEOUT_MAX }
+  else { timeout_ms }
+}
+
+fn cage_http_clamp_most(most : Int) -> Int {
+  if most <= 0 { 16 * 1024 * 1024 }
+  else if most < CAGE_HTTP_MOST_MIN { CAGE_HTTP_MOST_MIN }
+  else if most > CAGE_HTTP_MOST_MAX { CAGE_HTTP_MOST_MAX }
+  else { most }
+}
+
+fn cage_http_stdout_cap(most : Int) -> Int {
+  let cap64 = most.to_int64() * 2L + CAGE_HTTP_STDOUT_OVERHEAD.to_int64()
+  if cap64 > CAGE_HTTP_STDOUT_CAP_MAX.to_int64() { CAGE_HTTP_STDOUT_CAP_MAX } else { cap64.to_int() }
+}
+
+fn cage_http_encode_req(
+  method : String,
+  url : String,
+  headers : Array[(String, String)],
+  body : String,
+  timeout_ms : Int,
+  most : Int,
+) -> String {
+  let hdr_arr : Array[base_codec::Json] = []
+  for kv in headers {
+    hdr_arr.push(base_codec::json_arr([base_codec::json_str(kv.0), base_codec::json_str(kv.1)]))
+  }
+  base_codec::json_stringify(base_codec::json_obj([
+    ("method", base_codec::json_str(method)),
+    ("url", base_codec::json_str(url)),
+    ("headers", base_codec::json_arr(hdr_arr)),
+    ("body", base_codec::json_str(body)),
+    ("timeout_ms", base_codec::json_int(timeout_ms)),
+    ("most", base_codec::json_int(most)),
+  ]))
+}
+
+fn cage_http_parse_resp(raw : String) -> Result[(Int, String, String), String] {
+  let trimmed = raw.trim()
+  if trimmed == "" {
+    return Err("cage HTTP helper returned empty response")
+  }
+  let doc = match base_codec::json_parse(trimmed) {
+    Ok(Obj(f)) => base_codec::json_obj(f)
+    _ => return Err("cage HTTP helper returned invalid JSON")
+  }
+  match base_codec::json_get(doc, "ok") {
+    Some(Bool(true)) => {
+      let status = match base_codec::json_get(doc, "status") {
+        Some(Num(n, _)) => n.to_int()
+        _ => return Err("cage HTTP helper response missing status")
+      }
+      let body = match base_codec::json_get(doc, "body") {
+        Some(Str(s)) => s
+        _ => return Err("cage HTTP helper response missing body")
+      }
+      let etag = match base_codec::json_get(doc, "etag") {
+        Some(Str(s)) => s
+        None | Some(Null) => ""
+        _ => return Err("cage HTTP helper response has invalid etag")
+      }
+      Ok((status, body, etag))
+    }
+    Some(Bool(false)) => {
+      let msg = match base_codec::json_get(doc, "error") {
+        Some(Str(s)) if s != "" => s
+        _ => "cage HTTP request failed"
+      }
+      Err(msg)
+    }
+    _ => Err("cage HTTP helper returned invalid response envelope")
+  }
+}
+
+/// Builds a minimal clean environment for `launch-socket` + `--internal-http` (preserving only
+/// PATH/HOME/TZ/SSL_CERT_FILE/NODE_EXTRA_CA_CERTS; stripping all proxy and STILLFAIL_LAUNCH_* vars).
+fn cage_http_clean_env(env_reader~ : Option[(String) -> String] = None) -> Map[String, String] {
+  let out : Map[String, String] = Map::new()
+  for k in CAGE_HTTP_KEEP_ENV_KEYS {
+    let v = match env_reader {
+      Some(f) => f(k)
+      None => station_sys::env_get(k).unwrap_or("")
+    }
+    if v != "" {
+      out.set(k, v)
+    }
+  }
+  out
+}
+
+fn cage_http_is_dir(path : String) -> Bool {
+  match station_sys::stat_raw(path) {
+    Some(raw) => match station_jobs::parse_lstat_str(raw) {
+      Some(st) => st.is_dir()
+      None => false
+    }
+    None => false
+  }
+}
+
+fn cage_http_pick_cwd(data : String) -> String {
+  if data != "" && cage_http_is_dir(data) {
+    return data
+  }
+  let home = station_sys::env_homedir()
+  if home != "" && cage_http_is_dir(home) {
+    return home
+  }
+  "/"
+}
+
+fn cage_http_append_bytes(dst : Array[Byte], src : Bytes, cap : Int) -> Bool {
+  if dst.length() + src.length() > cap { return false }
+  for i in 0..<src.length() { dst.push(src[i]) }
+  true
+}
+
+fn cage_http_bytes_to_string(buf : Array[Byte]) -> String {
+  let sb = StringBuilder::new()
+  for i in 0..<buf.length() { sb.write_byte(buf[i]) }
+  sb.to_string()
+}
+
+fn cage_http_run_spawn(
+  w : World,
+  stop : host_runtime::CancelToken,
+  argv : Array[String],
+  cwd : String,
+  env_set : Map[String, String],
+  req_json : String,
+  timeout_ms : Int,
+  most : Int,
+  grace_ms~ : Int = 5000,
+) -> Result[(Int, String, String), String] {
+  if host_runtime::cancelled(stop) {
+    return Err("HTTP request cancelled")
+  }
+  let req_bytes = req_json.to_bytes()
+  if req_bytes.length() > CAGE_HTTP_STDIN_MAX {
+    return Err("cage HTTP request exceeds 32 MiB limit")
+  }
+  let eff_grace = if grace_ms < 0 { 0 } else { grace_ms }
+  let deadline_ms = clock_monotonic_us() / 1000L + (timeout_ms + eff_grace).to_int64()
+  let opts = proc::SpawnOptions::{ ..proc::spawn_options(), cwd: cwd, env_set: env_set, clear_env: true }
+  let child = match proc::child_spawn(w, move argv, move opts) {
+    Ok(c) => c
+    Err(e) => return Err("cage HTTP spawn failed: " + e.to_string())
+  }
+  let stdout_cap = cage_http_stdout_cap(most)
+  let stdout_buf : Array[Byte] = []
+  let stderr_buf : Array[Byte] = []
+  let mut stdout_eof = false
+  let mut stderr_eof = false
+  let mut overflow = false
+  let mut cancelled = false
+  let mut timed_out = false
+  let mut read_err : Option[String] = None
+  let mut exit_status : Option[Result[proc::ExitStatus, String]] = None
+  let write_done : Channel[Result[Unit, String]] = Channel::new(1)
+  scope(w, fn(s) {
+    spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "cage_http_stdin", fn(_s : Scope) -> Unit {
+      let bs = req_json.to_bytes()
+      let wr = match proc::child_write_stdin(w, child, bs) {
+        Ok(n) if n == bs.length() => Ok(())
+        Ok(_) => Err("cage HTTP helper short stdin write")
+        Err(e) => Err("cage HTTP helper stdin write failed: " + e.to_string())
+      }
+      proc::child_close_stdin(w, child)
+      let _ = write_done.send(wr)
+    }) })
+    while !stdout_eof {
+      if host_runtime::cancelled(stop) {
+        cancelled = true
+        break
+      }
+      let now_ms = clock_monotonic_us() / 1000L
+      if now_ms >= deadline_ms {
+        timed_out = true
+        break
+      }
+      let rem = deadline_ms - now_ms
+      let step = if rem < 50L { if rem <= 0L { 1 } else { rem.to_int() } } else { 50 }
+      match proc::child_read_stdout_timeout(w, child, 65536, step) {
+        Ok(Data(bs)) if bs.length() > 0 => {
+          if !cage_http_append_bytes(stdout_buf, bs, stdout_cap) {
+            overflow = true
+            break
+          }
+        }
+        Ok(Data(_)) | Ok(Timeout) => ()
+        Ok(Eof) => stdout_eof = true
+        Err(e) => {
+          read_err = Some("cage HTTP helper stdout read failed: " + e.to_string())
+          break
+        }
+      }
+      if !stderr_eof {
+        match proc::child_read_stderr_timeout(w, child, 4096, 0) {
+          Ok(Data(bs)) if bs.length() > 0 => {
+            let _ = cage_http_append_bytes(stderr_buf, bs, CAGE_HTTP_STDERR_MAX)
+          }
+          Ok(Data(_)) | Ok(Timeout) => ()
+          _ => stderr_eof = true
+        }
+      }
+    }
+    if cancelled || timed_out || overflow || read_err.is_some() {
+      proc::child_close_stdin(w, child)
+      let _ = proc::child_kill_tree(w, child)
+    } else {
+      // Wait for process exit within the unified deadline while draining stderr.
+      while exit_status.is_none() {
+        match proc::child_try_wait(w, child) {
+          Ok(Some(st)) => {
+            exit_status = Some(Ok(st))
+            break
+          }
+          Ok(None) => ()
+          Err(e) => {
+            exit_status = Some(Err(e.to_string()))
+            break
+          }
+        }
+        if host_runtime::cancelled(stop) {
+          cancelled = true
+          proc::child_close_stdin(w, child)
+          let _ = proc::child_kill_tree(w, child)
+          break
+        }
+        let now_ms = clock_monotonic_us() / 1000L
+        if now_ms >= deadline_ms {
+          timed_out = true
+          proc::child_close_stdin(w, child)
+          let _ = proc::child_kill_tree(w, child)
+          break
+        }
+        let rem = deadline_ms - now_ms
+        let step = if rem < 20L { if rem <= 0L { 1 } else { rem.to_int() } } else { 20 }
+        if !stderr_eof {
+          match proc::child_read_stderr_timeout(w, child, 4096, step) {
+            Ok(Data(bs)) if bs.length() > 0 => {
+              let _ = cage_http_append_bytes(stderr_buf, bs, CAGE_HTTP_STDERR_MAX)
+            }
+            Ok(Data(_)) | Ok(Timeout) => ()
+            _ => stderr_eof = true
+          }
+        } else {
+          sleep_ms(w, step)
+        }
+      }
+      // Drain any remaining buffered stderr quickly after exit.
+      while !stderr_eof && clock_monotonic_us() / 1000L < deadline_ms {
+        match proc::child_read_stderr_timeout(w, child, 4096, 0) {
+          Ok(Data(bs)) if bs.length() > 0 => {
+            let _ = cage_http_append_bytes(stderr_buf, bs, CAGE_HTTP_STDERR_MAX)
+          }
+          _ => stderr_eof = true
+        }
+      }
+    }
+  })
+  write_done.close()
+  let write_res = write_done.recv().unwrap_or(Ok(()))
+  let status : Result[proc::ExitStatus, String] = match exit_status {
+    Some(st) => st
+    None => match proc::child_wait(w, child) {
+      Ok(st) => Ok(st)
+      Err(e) => Err(e.to_string())
+    }
+  }
+  proc::child_close(w, child)
+  if cancelled { return Err("HTTP request cancelled") }
+  if overflow { return Err("cage HTTP helper response exceeded size limit") }
+  match read_err {
+    Some(e) => return Err(e)
+    None => ()
+  }
+  if timed_out { return Err("cage HTTP request timed out") }
+  let err_tail = cage_http_bytes_to_string(stderr_buf).trim()
+  match status {
+    Ok(Exited(0)) => {
+      match write_res {
+        Err(e) => return Err(e)
+        Ok(_) => cage_http_parse_resp(cage_http_bytes_to_string(stdout_buf))
+      }
+    }
+    Ok(Exited(code)) => {
+      if err_tail != "" {
+        Err("cage HTTP helper exited with code " + code.to_string() + ": " + err_tail)
+      } else {
+        Err("cage HTTP helper exited with code " + code.to_string())
+      }
+    }
+    Ok(Signaled(sig)) => Err("cage HTTP helper terminated by signal " + sig.to_string())
+    Err(e) => Err("cage HTTP helper wait failed: " + e)
+  }
+}
+
+fn cage_http_request(
+  w : World,
+  stop : host_runtime::CancelToken,
+  data : String,
+  sock : String,
+  launch_key : String,
+  method : String,
+  url : String,
+  headers : Array[(String, String)],
+  body : String,
+  timeout_ms : Int,
+  most : Int,
+  check_socket~ : Option[(String) -> Result[Unit, String]] = None,
+  self_exe~ : Option[String] = None,
+) -> Result[(Int, String, String), String] {
+  if host_runtime::cancelled(stop) {
+    return Err("HTTP request cancelled")
+  }
+  if launch_key == "" || !host_upkeep::pool_is_launch_socket(sock) {
+    return Err("launch_socket refused: invalid socket path or key")
+  }
+  match check_socket {
+    Some(f) => f(sock)?
+    None => pool_launch_socket_check(sock)?
+  }
+  let exe = match self_exe {
+    Some(p) if p != "" => p
+    _ => match host_self_executable() {
+      Some(p) if p != "" => p
+      _ => return Err("launch_socket unavailable: cannot resolve station executable")
+    }
+  }
+  let eff_timeout = cage_http_clamp_timeout(timeout_ms)
+  let eff_most = cage_http_clamp_most(most)
+  let req_json = cage_http_encode_req(method, url, headers, body, eff_timeout, eff_most)
+  let argv : Array[String] = [exe, "launch-socket", sock, launch_key, exe, "--internal-http"]
+  let cwd = cage_http_pick_cwd(data)
+  let env_set = cage_http_clean_env()
+  cage_http_run_spawn(w, stop, argv, cwd, env_set, req_json, eff_timeout, eff_most)
+}
+
+fn profile_http_request_with(
+  w : World,
+  stop : host_runtime::CancelToken,
+  data : String,
+  method : String,
+  url : String,
+  headers : Array[(String, String)],
+  body : String,
+  timeout_ms : Int,
+  profile_id~ : String = "",
+  proxy_url~ : Option[String] = None,
+  most~ : Int = 16 * 1024 * 1024,
+  os_name~ : String = "",
+  now_ms~ : Int64 = -1L,
+  check_socket~ : Option[(String) -> Result[Unit, String]] = None,
+  self_exe~ : Option[String] = None,
+  cage_runner~ : Option[(World, host_runtime::CancelToken, String, String, String, String, String, Array[(String, String)], String, Int, Int) -> Result[(Int, String, String), String]] = None,
+) -> Result[(Int, String, String), String] {
+  if let Some(u) = proxy_url {
+    if !host_upkeep::pool_is_proxy_url(u) {
+      return Err("invalid egress proxy URL: " + host_upkeep::pool_redact_proxy_url(u))
+    }
+    return host_connects::http_request_cancel_proxy(
+      w,
+      stop,
+      method,
+      url,
+      headers,
+      body,
+      timeout_ms,
+      host_connects::HttpProxyMode::Proxy(u),
+      most~,
+    )
+  }
+  let raw_profile = if data != "" && profile_id != "" { profile_entry_json(w, data, profile_id) } else { base_codec::json_null() }
+  if data != "" && profile_id != "" {
+    let share_id = field(prop(raw_profile, "share"), "id")
+    let pool_borrowed = match raw_profile {
+      Obj(_) => Some(host_upkeep::is_pool_borrowed_profile(raw_profile))
+      _ => None
+    }
+    let effective_os = if os_name != "" { os_name } else { station_sys::os_name() }
+    let (route, ls_res) = host_upkeep::pool_egress_resolve_for(
+      Some(w),
+      data,
+      profile_id,
+      share_id=share_id,
+      pool_borrowed=pool_borrowed,
+      now_ms=now_ms,
+      os_name=effective_os,
+    )
+    match route {
+      host_upkeep::PoolEgressRoute::EgressRefused(why) => return Err(why)
+      host_upkeep::PoolEgressRoute::EgressCage(launch_key, sock) => {
+        if effective_os != "linux" {
+          return Err("launch_socket egress requires Linux")
+        }
+        return match cage_runner {
+          Some(run) => run(w, stop, data, sock, launch_key, method, url, headers, body, timeout_ms, most)
+          None => cage_http_request(w, stop, data, sock, launch_key, method, url, headers, body, timeout_ms, most, check_socket=check_socket, self_exe=self_exe)
+        }
+      }
+      _ => ()
+    }
+    let url_matches_pool = match route {
+      host_upkeep::PoolEgressRoute::EgressProxy(_, hosts) => host_upkeep::pool_egress_url_matches_hosts(url, hosts)
+      host_upkeep::PoolEgressRoute::EgressBind(_, _, hosts) => host_upkeep::pool_egress_url_matches_hosts(url, hosts)
+      _ => true
+    }
+    if effective_os == "linux" && url_matches_pool {
+      match ls_res? {
+        Some((launch_key, sock)) => {
+          return match cage_runner {
+            Some(run) => run(w, stop, data, sock, launch_key, method, url, headers, body, timeout_ms, most)
+            None => cage_http_request(w, stop, data, sock, launch_key, method, url, headers, body, timeout_ms, most, check_socket=check_socket, self_exe=self_exe)
+          }
+        }
+        None => ()
+      }
+    }
+    match route {
+      host_upkeep::PoolEgressRoute::EgressProxy(upstream_url, hosts) => {
+        if host_upkeep::pool_egress_url_matches_hosts(url, hosts) {
+          return host_connects::http_request_cancel_proxy(
+            w,
+            stop,
+            method,
+            url,
+            headers,
+            body,
+            timeout_ms,
+            host_connects::HttpProxyMode::Proxy(upstream_url),
+            most~,
+          )
+        }
+      }
+      host_upkeep::PoolEgressRoute::EgressBind(source_ip, dns_opt, hosts) => {
+        if host_upkeep::pool_egress_url_matches_hosts(url, hosts) {
+          return host_connects::http_request_cancel_bound(
+            w,
+            stop,
+            method,
+            url,
+            headers,
+            body,
+            timeout_ms,
+            source_ip,
+            dns_opt.unwrap_or(""),
+            most~,
+          )
+        }
+      }
+      host_upkeep::PoolEgressRoute::EgressRefused(why) => return Err(why)
+      host_upkeep::PoolEgressRoute::EgressCage(_, _) => return Err("launch_socket egress requires Linux")
+      host_upkeep::PoolEgressRoute::EgressCgroup(_) => return Err(host_upkeep::egress_cgroup_refusal(data))
+      host_upkeep::PoolEgressRoute::EgressDefault => ()
+    }
+  }
+  host_connects::http_request_cancel_proxy(
+    w,
+    stop,
+    method,
+    url,
+    headers,
+    body,
+    timeout_ms,
+    profile_proxy_mode_for_url(w, data, url, entry=raw_profile)?,
+    most~,
+  )
+}

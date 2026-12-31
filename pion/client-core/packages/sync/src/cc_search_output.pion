@@ -647,7 +647,7 @@ fn ClientCore::search_listed_whole(
   }
   let b = match brief { Some(b) => b; None => return None }
   // (what it asks as the station settles it, answered from anywhere, for its row and its whole alike: `answered_here.pion`)
-  let raw = views::row_answered_by(raw, station, self.answered_fn())
+  let raw = self.with_agy_last_row(station, views::row_answered_by(raw, station, self.answered_fn()))
   let part = self.search_ctx_part(ctx, station)
   let marks = self.search_ctx_marks(ctx, station, part)
   // (what the viewer read of it is kept beside its record: read where the hit did not say it)

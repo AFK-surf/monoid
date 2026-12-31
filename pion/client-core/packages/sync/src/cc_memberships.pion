@@ -114,7 +114,7 @@ fn ClientCore::memberships_env(self : ClientCore, address : String) -> views::Me
 }
 
 /// Whether the link to `st` is up, as the host's links say (where it gives none: a transport mounted).
-fn ClientCore::link_up(self : ClientCore, st : String) -> Bool {
+pub fn ClientCore::link_up(self : ClientCore, st : String) -> Bool {
   match self.choose.online {
     Some(f) => f(st)
     None => self.station_transport_of(st).is_some()

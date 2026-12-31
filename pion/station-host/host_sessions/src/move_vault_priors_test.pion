@@ -1,0 +1,328 @@
+// Dedicated test verifying `move_single_vault` rejects a destination station lacking `"vault-priors"`
+// on the very first `plain` probe reply, before sending any encrypted vault record.
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "host_vault"
+import "sql_db"
+import "station_sys"
+
+test "move_single_vault rejects old destination lacking vault-priors before sending encrypted vaults" (w : World) {
+  station_sys::set_world(w)
+  let dir = mcr_station("move-vault-old-dst", [])
+  let db = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db.exec("CREATE TABLE IF NOT EXISTS vaults (ws TEXT NOT NULL, id TEXT NOT NULL, seq INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY (ws,id));").is_ok(), "vaults")
+  debug_assert(db.exec("CREATE TABLE IF NOT EXISTS vault_plain (ws TEXT NOT NULL, owner TEXT NOT NULL, id TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (ws,owner,id));").is_ok(), "vault_plain")
+  debug_assert(db.exec("CREATE TABLE IF NOT EXISTS vault_items (ws TEXT NOT NULL, vault TEXT NOT NULL, id TEXT NOT NULL, version INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY (ws,vault,id));").is_ok(), "vault_items")
+  debug_assert(db.run(
+    "INSERT INTO vaults(ws,id,seq,body) VALUES('ws1','v_01J00000000000000000000MV1',0,'{\"id\":\"v_01J00000000000000000000MV1\",\"ws\":\"ws1\",\"owner\":\"lin@example.com\",\"seq\":0,\"epoch\":0}')",
+    [],
+  ).is_ok(), "seed encrypted vault")
+  db.close()
+
+  let sent : Channel[String] = Channel::new(16)
+  let mut out = base_codec::json_null()
+  scope(w, fn(s : Scope) -> Unit {
+    let plane = host_mesh::PlaneInbox::new()
+    spawn(s, fn() -> Unit {
+      let ok = fn(raw : String) -> Result[host_mesh::PeerAnswer, String] { Ok(host_mesh::PeerAnswer::of(mcr_json(raw), None)) }
+      while true {
+        match plane.input.recv() {
+          None => break
+          Some(host_mesh::PlaneMessage::Ask(_, _, raw, _, _, to)) | Some(host_mesh::PlaneMessage::AskBackground(_, _, raw, _, _, to)) => {
+            if field(mcr_json(raw), "method") == "move.vault.batch.put" {
+              let _ = sent.send(raw)
+              // Old destination reply: no `"serves":["vault-priors"]`.
+              to.tell(ok("{\"ok\":true,\"serves\":[\"vault-reset\"]}"))
+            } else {
+              to.tell(ok("{\"ok\":true}"))
+            }
+          }
+          _ => ()
+        }
+      }
+    })
+    let h = w7b_move_handle(dir)
+    out = h.move_single_vault(w, dir, plane, "st-b", "ws1", "vault:lin@example.com@ws1", [])
+    plane.input.close()
+  })
+  let sent_bodies : Array[String] = []
+  while true { match sent.try_recv() { Ok(Some(x)) => sent_bodies.push(x); _ => break } }
+  let err = field(out, "error")
+  debug_assert(err.contains("vault-priors"), "expected vault-priors refusal, got: " + base_codec::json_stringify(out))
+  debug_assert(sent_bodies.length() == 1, "must stop after initial plain probe, sent=" + sent_bodies.length().to_string())
+  debug_assert(!sent_bodies[0].contains("\"vault\":"), "initial probe must not send any encrypted vault: " + sent_bodies[0])
+}
+
+test "move_single_vault sends plain first, paginates priors over 200 rows, sends items, and puts tombstones last" (w : World) {
+  station_sys::set_world(w)
+  let dir = mcr_station("move-vault-pages", [])
+  let db = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db.exec("CREATE TABLE IF NOT EXISTS vaults (ws TEXT NOT NULL, id TEXT NOT NULL, seq INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY (ws,id));").is_ok(), "vaults")
+  debug_assert(db.exec("CREATE TABLE IF NOT EXISTS vault_plain (ws TEXT NOT NULL, owner TEXT NOT NULL, id TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (ws,owner,id));").is_ok(), "vault_plain")
+  debug_assert(db.exec("CREATE TABLE IF NOT EXISTS vault_priors (ws TEXT NOT NULL, vault TEXT NOT NULL, sig TEXT NOT NULL, seq INTEGER NOT NULL, epoch INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY (ws,vault,sig));").is_ok(), "vault_priors")
+  debug_assert(db.exec("CREATE TABLE IF NOT EXISTS vault_items (ws TEXT NOT NULL, vault TEXT NOT NULL, id TEXT NOT NULL, version INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY (ws,vault,id));").is_ok(), "vault_items")
+  debug_assert(db.run(
+    "INSERT INTO vault_plain(ws,owner,id,body) VALUES('ws1','lin@example.com','p1','{\"id\":\"p1\",\"ws\":\"ws1\",\"owner\":\"lin@example.com\",\"version\":1}')",
+    [],
+  ).is_ok(), "seed plain")
+  let vid_live = "v_01J00000000000000000000MVL"
+  let vid_dead = "v_01J00000000000000000000MVD"
+  debug_assert(db.run(
+    "INSERT INTO vaults(ws,id,seq,body) VALUES('ws1',?1,5,?2)",
+    [base_codec::json_str(vid_live), base_codec::json_str("{\"id\":\"" + vid_live + "\",\"ws\":\"ws1\",\"owner\":\"lin@example.com\",\"seq\":5,\"epoch\":5}")],
+  ).is_ok(), "seed live vault")
+  debug_assert(db.run(
+    "INSERT INTO vaults(ws,id,seq,body) VALUES('ws1',?1,2,?2)",
+    [base_codec::json_str(vid_dead), base_codec::json_str("{\"id\":\"" + vid_dead + "\",\"ws\":\"ws1\",\"owner\":\"lin@example.com\",\"seq\":2,\"epoch\":2,\"deleted\":true}")],
+  ).is_ok(), "seed dead vault")
+  for i in 0..<205 {
+    let psig = "sig_" + i.to_string()
+    let pbody = "{\"id\":\"" + vid_live + "\",\"ws\":\"ws1\",\"owner\":\"lin@example.com\",\"seq\":" + i.to_string() + ",\"epoch\":" + i.to_string() + ",\"sig\":{\"sig\":\"" + psig + "\"}}"
+    debug_assert(db.run(
+      "INSERT INTO vault_priors(ws,vault,sig,seq,epoch,body) VALUES('ws1',?1,?2,?3,?3,?4)",
+      [base_codec::json_str(vid_live), base_codec::json_str(psig), base_codec::json_int64(i.to_int64()), base_codec::json_str(pbody)],
+    ).is_ok(), "seed prior " + i.to_string())
+  }
+  debug_assert(db.run(
+    "INSERT INTO vault_items(ws,vault,id,version,body) VALUES('ws1',?1,'i1',1,?2)",
+    [base_codec::json_str(vid_live), base_codec::json_str("{\"id\":\"i1\",\"ws\":\"ws1\",\"vault\":\"" + vid_live + "\",\"version\":1,\"epoch\":5}")],
+  ).is_ok(), "seed item")
+  db.close()
+
+  let sent : Channel[String] = Channel::new(64)
+  let mut out = base_codec::json_null()
+  scope(w, fn(s : Scope) -> Unit {
+    let plane = host_mesh::PlaneInbox::new()
+    spawn(s, fn() -> Unit {
+      let ok = fn(raw : String) -> Result[host_mesh::PeerAnswer, String] { Ok(host_mesh::PeerAnswer::of(mcr_json(raw), None)) }
+      while true {
+        match plane.input.recv() {
+          None => break
+          Some(host_mesh::PlaneMessage::Ask(_, _, raw, _, _, to)) | Some(host_mesh::PlaneMessage::AskBackground(_, _, raw, _, _, to)) => {
+            if field(mcr_json(raw), "method") == "move.vault.batch.put" {
+              let _ = sent.send(raw)
+              to.tell(ok("{\"ok\":true,\"serves\":[\"vault-reset\",\"vault-priors\"]}"))
+            } else {
+              to.tell(ok("{\"ok\":true}"))
+            }
+          }
+          _ => ()
+        }
+      }
+    })
+    let h = w7b_move_handle(dir)
+    out = h.move_single_vault(w, dir, plane, "st-b", "ws1", "vault:lin@example.com@ws1", [])
+    plane.input.close()
+  })
+  let sent_bodies : Array[String] = []
+  while true { match sent.try_recv() { Ok(Some(x)) => sent_bodies.push(x); _ => break } }
+  debug_assert(field(out, "error") == "", "expected move_single_vault success, got: " + base_codec::json_stringify(out))
+  debug_assert(sent_bodies.length() >= 4, "expected plain + 2 prior pages + tombstone (>=4 asks), got " + sent_bodies.length().to_string())
+  debug_assert(sent_bodies[0].contains("\"plain\":"), "first call must carry plain probe: " + sent_bodies[0])
+  let mut prior_msgs = 0
+  let mut item_msgs = 0
+  let mut dead_idx = -1
+  let mut live_last_idx = -1
+  for i in 0..<sent_bodies.length() {
+    let body = sent_bodies[i]
+    if body.contains("\"priors\":[") { prior_msgs = prior_msgs + 1 }
+    if body.contains("\"items\":[{\"id\":\"i1\"") { item_msgs = item_msgs + 1 }
+    if body.contains(vid_live) { live_last_idx = i }
+    if body.contains(vid_dead) { dead_idx = i }
+  }
+  debug_assert(prior_msgs >= 2, "205 priors must paginate into at least 2 messages, got " + prior_msgs.to_string())
+  debug_assert(item_msgs == 1, "item i1 must be sent once, got " + item_msgs.to_string())
+  debug_assert(dead_idx > live_last_idx && live_last_idx >= 1, "tombstone vault must be sent after live vault and its pages")
+}
+
+test "move_single_vault commits same-epoch priors atomically with each item page before trailing priors" (w : World) {
+  station_sys::set_world(w)
+  let src_dir = mcr_station("move-vault-paged-src", [])
+  let dst_dir = mcr_station("move-vault-paged-dst", [])
+  let vid = "v_01J0000000000000000000MVP1"
+  let v_cur = "{\"id\":\"" + vid + "\",\"ws\":\"ws1\",\"owner\":\"lin@example.com\",\"seq\":2,\"epoch\":2,\"members\":[\"lin@example.com\"],\"keys\":[{\"cert\":{\"box\":\"b2\"},\"wrapped\":\"w2\"}],\"sig\":{\"sig\":\"sig_cur\"}}"
+  let p_e1 = "{\"id\":\"" + vid + "\",\"ws\":\"ws1\",\"owner\":\"lin@example.com\",\"seq\":1,\"epoch\":1,\"members\":[\"lin@example.com\"],\"keys\":[{\"cert\":{\"box\":\"b1\"},\"wrapped\":\"w1\"}],\"sig\":{\"sig\":\"sig_e1\"}}"
+  let p_e99 = "{\"id\":\"" + vid + "\",\"ws\":\"ws1\",\"owner\":\"lin@example.com\",\"seq\":9,\"epoch\":99,\"members\":[\"lin@example.com\"],\"keys\":[{\"cert\":{\"box\":\"b9\"},\"wrapped\":\"w9\"}],\"sig\":{\"sig\":\"sig_e99\"}}"
+  let v_tgt0 = "{\"id\":\"" + vid + "\",\"ws\":\"ws1\",\"owner\":\"lin@example.com\",\"seq\":0,\"epoch\":0,\"members\":[\"lin@example.com\"],\"keys\":[{\"cert\":{\"box\":\"b0\"},\"wrapped\":\"w0\"}],\"sig\":{\"sig\":\"sig_e0\"}}"
+  let it_tgt0 = "{\"id\":\"i_000\",\"ws\":\"ws1\",\"vault\":\"" + vid + "\",\"version\":0,\"epoch\":0,\"ct\":\"old\",\"sig\":{\"sig\":\"isig_0\"}}"
+  let it_src1 = "{\"id\":\"i_000\",\"ws\":\"ws1\",\"vault\":\"" + vid + "\",\"version\":1,\"epoch\":1,\"ct\":\"new-e1\",\"sig\":{\"sig\":\"isig_1\"}}"
+  let db_s = match sql_db::Db::attach(src_dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db_s.exec("CREATE TABLE IF NOT EXISTS vaults (ws TEXT NOT NULL, id TEXT NOT NULL, seq INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY (ws,id));").is_ok(), "src vaults")
+  debug_assert(db_s.exec("CREATE TABLE IF NOT EXISTS vault_plain (ws TEXT NOT NULL, owner TEXT NOT NULL, id TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (ws,owner,id));").is_ok(), "src plain")
+  debug_assert(db_s.exec("CREATE TABLE IF NOT EXISTS vault_priors (ws TEXT NOT NULL, vault TEXT NOT NULL, sig TEXT NOT NULL, seq INTEGER NOT NULL, epoch INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY (ws,vault,sig));").is_ok(), "src priors")
+  debug_assert(db_s.exec("CREATE TABLE IF NOT EXISTS vault_items (ws TEXT NOT NULL, vault TEXT NOT NULL, id TEXT NOT NULL, version INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY (ws,vault,id));").is_ok(), "src items")
+  debug_assert(db_s.run("INSERT INTO vaults(ws,id,seq,body) VALUES('ws1',?1,2,?2)", [base_codec::json_str(vid), base_codec::json_str(v_cur)]).is_ok(), "src vault")
+  debug_assert(db_s.run("INSERT INTO vault_priors(ws,vault,sig,seq,epoch,body) VALUES('ws1',?1,'sig_e1',1,1,?2)", [base_codec::json_str(vid), base_codec::json_str(p_e1)]).is_ok(), "src p_e1")
+  debug_assert(db_s.run("INSERT INTO vault_priors(ws,vault,sig,seq,epoch,body) VALUES('ws1',?1,'sig_e99',9,99,?2)", [base_codec::json_str(vid), base_codec::json_str(p_e99)]).is_ok(), "src p_e99")
+  debug_assert(db_s.run("INSERT INTO vault_items(ws,vault,id,version,body) VALUES('ws1',?1,'i_000',1,?2)", [base_codec::json_str(vid), base_codec::json_str(it_src1)]).is_ok(), "src i_000")
+  for idx in 1..<201 {
+    let iid = "i_" + (if idx < 10 { "00" } else if idx < 100 { "0" } else { "" }) + idx.to_string()
+    let ibody = "{\"id\":\"" + iid + "\",\"ws\":\"ws1\",\"vault\":\"" + vid + "\",\"version\":0,\"epoch\":2,\"ct\":\"cur\",\"sig\":{\"sig\":\"isig_" + iid + "\"}}"
+    debug_assert(db_s.run("INSERT INTO vault_items(ws,vault,id,version,body) VALUES('ws1',?1,?2,0,?3)", [base_codec::json_str(vid), base_codec::json_str(iid), base_codec::json_str(ibody)]).is_ok(), "src item " + iid)
+  }
+  db_s.close()
+  // Seed destination with `v_tgt0` and `i_000@v0` so page 1 overwrites `i_000` with `i_000@v1` (epoch 1).
+  debug_assert(host_vault::move_vault_put_local(dst_dir, "ws1", mcr_json("{\"ws\":\"ws1\",\"owner\":\"lin@example.com\",\"vault\":" + v_tgt0 + ",\"items\":[" + it_tgt0 + "]}")).is_ok(), "seed dst")
+  let sent : Channel[String] = Channel::new(16)
+  let mut out = base_codec::json_null()
+  scope(w, fn(s : Scope) -> Unit {
+    let plane = host_mesh::PlaneInbox::new()
+    spawn(s, fn() -> Unit {
+      let ok = fn(raw : String) -> Result[host_mesh::PeerAnswer, String] { Ok(host_mesh::PeerAnswer::of(mcr_json(raw), None)) }
+      while true {
+        match plane.input.recv() {
+          None => break
+          Some(host_mesh::PlaneMessage::Ask(_, _, raw, _, _, to)) | Some(host_mesh::PlaneMessage::AskBackground(_, _, raw, _, _, to)) => {
+            let j = mcr_json(raw)
+            if field(j, "method") == "move.vault.batch.put" {
+              let _ = sent.send(raw)
+              let has_items = match prop(j, "items") { Arr(_) => true; _ => false }
+              let has_e99 = raw.contains("sig_e99")
+              if !has_items && has_e99 {
+                // Simulate interruption right before the trailing unreferenced-prior page commits.
+                to.tell(Err("interrupted before trailing priors"))
+              } else {
+                match host_vault::move_vault_put_local(dst_dir, "ws1", j) {
+                  Ok(ans) => to.tell(ok(ans))
+                  Err(e) => to.tell(Err(e))
+                }
+              }
+            } else {
+              to.tell(ok("{\"ok\":true}"))
+            }
+          }
+          _ => ()
+        }
+      }
+    })
+    let h = w7b_move_handle(src_dir)
+    out = h.move_single_vault(w, src_dir, plane, "st-b", "ws1", "vault:lin@example.com@ws1", [])
+    plane.input.close()
+  })
+  debug_assert(field(out, "error").contains("interrupted"), "expected simulated interruption, got: " + base_codec::json_stringify(out))
+  let db_d = match sql_db::Db::attach(dst_dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let it_after = match db_d.first("SELECT version,body FROM vault_items WHERE ws='ws1' AND vault=?1 AND id='i_000'", [base_codec::json_str(vid)]) {
+    Ok(Some(r)) => match sql_db::row_val(r, "body") { Str(b) => b; _ => "" }
+    _ => ""
+  }
+  let p_cnt = match db_d.first("SELECT COUNT(*) AS c FROM vault_priors WHERE ws='ws1' AND vault=?1 AND sig='sig_e1'", [base_codec::json_str(vid)]) {
+    Ok(Some(r)) => match sql_db::row_val(r, "c") { Num(d, _) => d.to_int(); _ => -1 }
+    _ => -1
+  }
+  let p99_cnt = match db_d.first("SELECT COUNT(*) AS c FROM vault_priors WHERE ws='ws1' AND vault=?1 AND sig='sig_e99'", [base_codec::json_str(vid)]) {
+    Ok(Some(r)) => match sql_db::row_val(r, "c") { Num(d, _) => d.to_int(); _ => -1 }
+    _ => -1
+  }
+  db_d.close()
+  debug_assert(it_after.contains("\"version\":1") && it_after.contains("\"epoch\":1"), "page 1 must commit i_000@v1: " + it_after)
+  debug_assert(p_cnt == 1, "page 1 must commit e1 prior atomically with i_000@v1, count=" + p_cnt.to_string())
+  debug_assert(p99_cnt == 0, "interrupted trailing prior page must not be committed, count=" + p99_cnt.to_string())
+}
+
+test "move_single_vault repeats same-epoch prior on later page when earlier losing item did not pin it" (w : World) {
+  station_sys::set_world(w)
+  let src_dir = mcr_station("move-vault-repeat-src", [])
+  let dst_dir = mcr_station("move-vault-repeat-dst", [])
+  let vid = "v_01J0000000000000000000MVR1"
+  let v_src = "{\"id\":\"" + vid + "\",\"ws\":\"ws1\",\"owner\":\"lin@example.com\",\"seq\":1,\"epoch\":10,\"members\":[\"lin@example.com\"],\"keys\":[{\"cert\":{\"box\":\"b10\"},\"wrapped\":\"w10\"}],\"sig\":{\"sig\":\"sig_src10\"}}"
+  let v_e10 = "{\"id\":\"" + vid + "\",\"ws\":\"ws1\",\"owner\":\"lin@example.com\",\"seq\":10,\"epoch\":10,\"members\":[\"lin@example.com\"],\"keys\":[{\"cert\":{\"box\":\"b10\"},\"wrapped\":\"w10\"}],\"sig\":{\"sig\":\"sig_e10\"}}"
+  let v_e11 = "{\"id\":\"" + vid + "\",\"ws\":\"ws1\",\"owner\":\"lin@example.com\",\"seq\":11,\"epoch\":11,\"members\":[\"lin@example.com\"],\"keys\":[{\"cert\":{\"box\":\"b11\"},\"wrapped\":\"w11\"}],\"sig\":{\"sig\":\"sig_e11\"}}"
+  let p_e1 = "{\"id\":\"" + vid + "\",\"ws\":\"ws1\",\"owner\":\"lin@example.com\",\"seq\":1,\"epoch\":1,\"members\":[\"lin@example.com\"],\"keys\":[{\"cert\":{\"box\":\"b1\"},\"wrapped\":\"w1\"}],\"sig\":{\"sig\":\"sig_e1\"}}"
+  let it_src_0 = "{\"id\":\"i_000\",\"ws\":\"ws1\",\"vault\":\"" + vid + "\",\"version\":0,\"epoch\":1,\"ct\":\"lose-e1\",\"sig\":{\"sig\":\"isig_0_e1\"}}"
+  let it_dst_0 = "{\"id\":\"i_000\",\"ws\":\"ws1\",\"vault\":\"" + vid + "\",\"version\":1,\"epoch\":10,\"ct\":\"win-e10\",\"sig\":{\"sig\":\"isig_0_e10\"}}"
+  let it_src_200 = "{\"id\":\"i_200\",\"ws\":\"ws1\",\"vault\":\"" + vid + "\",\"version\":0,\"epoch\":1,\"ct\":\"need-e1\",\"sig\":{\"sig\":\"isig_200_e1\"}}"
+  let db_s = match sql_db::Db::attach(src_dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db_s.exec("CREATE TABLE IF NOT EXISTS vaults (ws TEXT NOT NULL, id TEXT NOT NULL, seq INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY (ws,id));").is_ok(), "src vaults")
+  debug_assert(db_s.exec("CREATE TABLE IF NOT EXISTS vault_plain (ws TEXT NOT NULL, owner TEXT NOT NULL, id TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (ws,owner,id));").is_ok(), "src plain")
+  debug_assert(db_s.exec("CREATE TABLE IF NOT EXISTS vault_priors (ws TEXT NOT NULL, vault TEXT NOT NULL, sig TEXT NOT NULL, seq INTEGER NOT NULL, epoch INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY (ws,vault,sig));").is_ok(), "src priors")
+  debug_assert(db_s.exec("CREATE TABLE IF NOT EXISTS vault_items (ws TEXT NOT NULL, vault TEXT NOT NULL, id TEXT NOT NULL, version INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY (ws,vault,id));").is_ok(), "src items")
+  debug_assert(db_s.run("INSERT INTO vaults(ws,id,seq,body) VALUES('ws1',?1,1,?2)", [base_codec::json_str(vid), base_codec::json_str(v_src)]).is_ok(), "src vault")
+  debug_assert(db_s.run("INSERT INTO vault_priors(ws,vault,sig,seq,epoch,body) VALUES('ws1',?1,'sig_e1',1,1,?2)", [base_codec::json_str(vid), base_codec::json_str(p_e1)]).is_ok(), "src p_e1")
+  debug_assert(db_s.run("INSERT INTO vault_items(ws,vault,id,version,body) VALUES('ws1',?1,'i_000',0,?2)", [base_codec::json_str(vid), base_codec::json_str(it_src_0)]).is_ok(), "src i_000")
+  for idx in 1..<200 {
+    let iid = "i_" + (if idx < 10 { "00" } else if idx < 100 { "0" } else { "" }) + idx.to_string()
+    let ibody = "{\"id\":\"" + iid + "\",\"ws\":\"ws1\",\"vault\":\"" + vid + "\",\"version\":0,\"epoch\":10,\"ct\":\"cur\",\"sig\":{\"sig\":\"isig_" + iid + "\"}}"
+    debug_assert(db_s.run("INSERT INTO vault_items(ws,vault,id,version,body) VALUES('ws1',?1,?2,0,?3)", [base_codec::json_str(vid), base_codec::json_str(iid), base_codec::json_str(ibody)]).is_ok(), "src item " + iid)
+  }
+  debug_assert(db_s.run("INSERT INTO vault_items(ws,vault,id,version,body) VALUES('ws1',?1,'i_200',0,?2)", [base_codec::json_str(vid), base_codec::json_str(it_src_200)]).is_ok(), "src i_200")
+  db_s.close()
+  // Seed destination with `v_e10`, winning `i_000@v1,e10`, and 8 unreferenced priors `e2..e9`.
+  let seed_priors : Array[String] = []
+  for ep in 2..<10 {
+    seed_priors.push("{\"id\":\"" + vid + "\",\"ws\":\"ws1\",\"owner\":\"lin@example.com\",\"seq\":" + ep.to_string() + ",\"epoch\":" + ep.to_string() + ",\"members\":[\"lin@example.com\"],\"keys\":[{\"cert\":{\"box\":\"b" + ep.to_string() + "\"},\"wrapped\":\"w" + ep.to_string() + "\"}],\"sig\":{\"sig\":\"sig_e" + ep.to_string() + "\"}}")
+  }
+  let mut seed_p_json = "["
+  for i in 0..<seed_priors.length() {
+    if i > 0 { seed_p_json = seed_p_json + "," }
+    seed_p_json = seed_p_json + seed_priors[i]
+  }
+  seed_p_json = seed_p_json + "]"
+  debug_assert(host_vault::move_vault_put_local(dst_dir, "ws1", mcr_json("{\"ws\":\"ws1\",\"owner\":\"lin@example.com\",\"vault\":" + v_e10 + ",\"priors\":" + seed_p_json + ",\"items\":[" + it_dst_0 + "]}")).is_ok(), "seed dst e10")
+  let pages_ch : Channel[Int] = Channel::new(8)
+  let pruned_ch : Channel[Bool] = Channel::new(4)
+  let mut out = base_codec::json_null()
+  scope(w, fn(s : Scope) -> Unit {
+    let plane = host_mesh::PlaneInbox::new()
+    spawn(s, fn() -> Unit {
+      let mut item_pages = 0
+      let ok = fn(raw : String) -> Result[host_mesh::PeerAnswer, String] { Ok(host_mesh::PeerAnswer::of(mcr_json(raw), None)) }
+      while true {
+        match plane.input.recv() {
+          None => break
+          Some(host_mesh::PlaneMessage::Ask(_, _, raw, _, _, to)) | Some(host_mesh::PlaneMessage::AskBackground(_, _, raw, _, _, to)) => {
+            let j = mcr_json(raw)
+            if field(j, "method") == "move.vault.batch.put" {
+              let has_items = match prop(j, "items") { Arr(xs) => xs.length() > 0; _ => false }
+              match host_vault::move_vault_put_local(dst_dir, "ws1", j) {
+                Ok(ans) => {
+                  if has_items {
+                    item_pages = item_pages + 1
+                    let _ = pages_ch.send(item_pages)
+                    if item_pages == 1 {
+                      // Between page 1 and page 2, target advances e10 -> e11 so trigger prunes unreferenced `sig_e1`.
+                      let db_m = match sql_db::Db::attach(dst_dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+                      debug_assert(db_m.run("UPDATE vaults SET seq=11, body=?1 WHERE ws='ws1' AND id=?2", [base_codec::json_str(v_e11), base_codec::json_str(vid)]).is_ok(), "advance dst e10 -> e11")
+                      let p_mid = match db_m.first("SELECT COUNT(*) AS c FROM vault_priors WHERE ws='ws1' AND vault=?1 AND sig='sig_e1'", [base_codec::json_str(vid)]) {
+                        Ok(Some(r)) => match sql_db::row_val(r, "c") { Num(d, _) => d.to_int(); _ => -1 }
+                        _ => -1
+                      }
+                      db_m.close()
+                      let _ = pruned_ch.send(p_mid == 0)
+                    }
+                  }
+                  to.tell(ok(ans))
+                }
+                Err(e) => to.tell(Err(e))
+              }
+            } else {
+              to.tell(ok("{\"ok\":true}"))
+            }
+          }
+          _ => ()
+        }
+      }
+    })
+    let h = w7b_move_handle(src_dir)
+    out = h.move_single_vault(w, src_dir, plane, "st-b", "ws1", "vault:lin@example.com@ws1", [])
+    plane.input.close()
+  })
+  let mut item_pages = 0
+  while true { match pages_ch.try_recv() { Ok(Some(n)) => item_pages = n; _ => break } }
+  let pruned_mid_move = match pruned_ch.try_recv() { Ok(Some(b)) => b; _ => false }
+  debug_assert(field(out, "error") == "", "expected move_single_vault success, got: " + base_codec::json_stringify(out))
+  debug_assert(item_pages == 2, "expected 2 item pages, got " + item_pages.to_string())
+  debug_assert(pruned_mid_move, "unreferenced sig_e1 must have been pruned between page 1 and page 2")
+  let db_d = match sql_db::Db::attach(dst_dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let has_i200 = match db_d.first("SELECT body FROM vault_items WHERE ws='ws1' AND vault=?1 AND id='i_200'", [base_codec::json_str(vid)]) {
+    Ok(Some(r)) => match sql_db::row_val(r, "body") { Str(b) => b.contains("\"epoch\":1"); _ => false }
+    _ => false
+  }
+  let p_after = match db_d.first("SELECT COUNT(*) AS c FROM vault_priors WHERE ws='ws1' AND vault=?1 AND sig='sig_e1'", [base_codec::json_str(vid)]) {
+    Ok(Some(r)) => match sql_db::row_val(r, "c") { Num(d, _) => d.to_int(); _ => -1 }
+    _ => -1
+  }
+  db_d.close()
+  debug_assert(has_i200, "page 2 must commit i_200@e1")
+  debug_assert(p_after == 1, "page 2 must re-send sig_e1 atomically with i_200@e1, count=" + p_after.to_string())
+}

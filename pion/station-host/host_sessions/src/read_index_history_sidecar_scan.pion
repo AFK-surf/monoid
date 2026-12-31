@@ -27,6 +27,10 @@ let HISTORY_SIDECAR_PERM_ERRORS_FILE : String = "history-perm-errors.json"
 let HISTORY_SIDECAR_PERM_ERRORS_MAX_BYTES : Int64 = 262144L
 let HISTORY_SIDECAR_COOLDOWN_CAP : Int = 256
 let HISTORY_SIDECAR_SEAL_BUSY_ERR : String = "__history_seal_busy__"
+let HISTORY_SIDECAR_PERIODIC_SEAL_MS : Int64 = 30000L
+let HISTORY_SIDECAR_PERIODIC_SEAL_WAL_BYTES : Int64 = 16777216L
+let HISTORY_SIDECAR_STOP_SEAL_MAX_WAL_BYTES : Int64 = 16777216L
+let HISTORY_SIDECAR_STOP_SEAL_BUSY_MS : Int = 50
 
 fn history_sidecar_data_dir(db_path : String) -> String {
   if db_path == "" || db_path == ":memory:" {
@@ -254,16 +258,17 @@ fn history_resolve_profile_home(data : String, home : String) -> String {
   }
 }
 
-fn load_history_scan_profiles(data : String) -> Array[(String, String)] {
+fn load_history_scan_profiles(data : String) -> (Array[(String, String)], Option[String]) {
   let out : Array[(String, String)] = []
   let cfg_path = data + "/config.json"
   let raw = match station_sys::read_file_strict_capped(cfg_path, 1048576L) {
     Ok(bytes) => bytes.to_string()
-    Err(_) => return out
+    Err(station_sys::StrictReadErr::NotFound) => return (out, None)
+    Err(_) => return (out, Some("config_read_error"))
   }
   let parsed = match base_codec::json_parse(raw) {
     Ok(v) => v
-    Err(_) => return out
+    Err(_) => return (out, Some("config_parse_error"))
   }
   match base_codec::json_get(parsed, "profiles") {
     Some(base_codec::Json::Arr(arr)) => {
@@ -279,9 +284,10 @@ fn load_history_scan_profiles(data : String) -> Array[(String, String)] {
         out.push((id, history_resolve_profile_home(data, home)))
       }
     }
-    _ => ()
+    None | Some(base_codec::Json::Null) => ()
+    _ => return (out, Some("config_parse_error"))
   }
-  out
+  (out, None)
 }
 
 fn load_hot_sessions_ro(main_db : sql_db::Db) -> Result[Array[(String, String, String)], String] {
@@ -408,6 +414,9 @@ struct HistorySidecarWorkerState {
   // Cached hot-session scan cursor (strictly read-only against `stillfail.db`).
   mut scan_initialized : Bool
   mut scan_done : Bool
+  mut startup_seal_checked : Bool
+  mut logged_scan_err : Bool
+  mut logged_cfg_err_sig : String
   mut scan_sessions : Array[(String, String, String)]
   mut scan_sess_idx : Int
   mut scan_paths : Array[(String, String)]
@@ -416,8 +425,17 @@ struct HistorySidecarWorkerState {
   mut scan_profiles_loaded : Bool
   mut scan_finder : Option[locate::Finder]
   scan_seen_paths : Map[String, Bool]
+  // One-shot background self-heal O(1) scalar cursor for legacy multi-entry `unindexed = 1` blocks.
+  mut multi_unidx_heal_gen : Int64
+  mut multi_unidx_heal_fid : String
+  mut multi_unidx_heal_after_fid : Int64
+  mut multi_unidx_heal_max_fid : Int64
+  mut multi_unidx_heal_done : Bool
   // Bounded delayed retry queue: (path, runtime, due_ms, force_rebuild, attempts).
   racy_retry : Array[(String, String, Int64, Bool, Int)]
+  mut racy_evict_rescan_due_ms : Int64
+  mut racy_evict_rescan_attempts : Int
+  mut racy_evict_saw_in_scan : Bool
   // Persistent permanent-error cache keyed by path -> (file_id, size, mtime_ns, is_zst).
   mut perm_errors_data : String
   mut perm_errors_loaded : Bool
@@ -433,6 +451,9 @@ struct HistorySidecarWorkerState {
   mut cnt_blocks : Int64
   mut seal_count : Int
   mut skip_seal_count : Int
+  mut periodic_seal_count : Int
+  mut last_seal_ms : Int64
+  mut periodic_seal_cooldown_until_ms : Int64
   mut fsync_count : Int
   mut open_writer_count : Int
   mut open_reader_count : Int
@@ -476,6 +497,9 @@ fn HistorySidecarWorkerState::new() -> HistorySidecarWorkerState {
     backoff_until_ms: 0L,
     scan_initialized: false,
     scan_done: false,
+    startup_seal_checked: false,
+    logged_scan_err: false,
+    logged_cfg_err_sig: "",
     scan_sessions: [],
     scan_sess_idx: 0,
     scan_paths: [],
@@ -484,7 +508,15 @@ fn HistorySidecarWorkerState::new() -> HistorySidecarWorkerState {
     scan_profiles_loaded: false,
     scan_finder: None,
     scan_seen_paths: Map::new(),
+    multi_unidx_heal_gen: 0L,
+    multi_unidx_heal_fid: "",
+    multi_unidx_heal_after_fid: 0L,
+    multi_unidx_heal_max_fid: 0L,
+    multi_unidx_heal_done: false,
     racy_retry: [],
+    racy_evict_rescan_due_ms: 0L,
+    racy_evict_rescan_attempts: 0,
+    racy_evict_saw_in_scan: false,
     perm_errors_data: "",
     perm_errors_loaded: false,
     perm_errors_dirty: false,
@@ -498,6 +530,9 @@ fn HistorySidecarWorkerState::new() -> HistorySidecarWorkerState {
     cnt_blocks: 0L,
     seal_count: 0,
     skip_seal_count: 0,
+    periodic_seal_count: 0,
+    last_seal_ms: 0L,
+    periodic_seal_cooldown_until_ms: 0L,
     fsync_count: 0,
     open_writer_count: 0,
     open_reader_count: 0,
@@ -518,21 +553,16 @@ fn HistorySidecarWorkerState::reset_counters(self : HistorySidecarWorkerState) -
 }
 
 fn HistorySidecarWorkerState::reset_scan(self : HistorySidecarWorkerState) -> Unit {
-  self.scan_initialized = false
-  self.scan_done = false
-  self.scan_sessions = []
-  self.scan_sess_idx = 0
-  self.scan_paths = []
-  self.scan_path_idx = 0
-  self.scan_profiles = []
-  self.scan_profiles_loaded = false
-  self.scan_finder = None
-  self.scan_seen_paths.clear()
+  self.reset_scan_keep_seal()
+  self.startup_seal_checked = false
 }
 
 fn HistorySidecarWorkerState::needs_main_db(self : HistorySidecarWorkerState) -> Bool {
   if self.scan_done && builders_search::history_sidecar_urgent_pending() > 0 {
     return false
+  }
+  if builders_search::has_history_sidecar_urgent_overflow() || (self.scan_done && self.racy_evict_rescan_due_ms > 0L) {
+    return true
   }
   !self.scan_done && self.scan_path_idx >= self.scan_paths.length()
 }
@@ -549,6 +579,206 @@ fn HistorySidecarWorkerState::clear_active(self : HistorySidecarWorkerState) -> 
   self.dirty = false
   self.need_prune_on_open = false
   self.build_start_us = 0L
+  self.last_seal_ms = 0L
+  self.periodic_seal_cooldown_until_ms = 0L
+}
+
+fn HistorySidecarWorkerState::reset_multi_unidx_heal(self : HistorySidecarWorkerState) -> Unit {
+  self.multi_unidx_heal_gen = 0L
+  self.multi_unidx_heal_fid = ""
+  self.multi_unidx_heal_after_fid = 0L
+  self.multi_unidx_heal_max_fid = 0L
+  self.multi_unidx_heal_done = false
+}
+
+fn HistorySidecarWorkerState::upgrade_racy_retry_force(self : HistorySidecarWorkerState, fpath : String) -> Bool {
+  for i in 0..<self.racy_retry.length() {
+    let item = self.racy_retry[i]
+    if item.0 == fpath {
+      if !item.3 {
+        self.racy_retry[i] = (item.0, item.1, item.2, true, item.4)
+      }
+      return true
+    }
+  }
+  false
+}
+
+fn ReadIndexBuilder::step_history_sidecar_reopen_for_heal(
+  self : ReadIndexBuilder,
+  state : HistorySidecarWorkerState,
+  data : String,
+  db_path : String,
+  now : Int64,
+  read_now_us : () -> Int64,
+  wall_ms : Int64,
+  w_opt : Option[World],
+  log_fn : Option[(String) -> Unit],
+) -> Option[Result[Bool, builders_core::StepError]] {
+  if !state.scan_done || !state.scan_initialized || state.active_is_new {
+    return None
+  }
+  match history_current_v2_or_zero(data) {
+    Ok(g) if g > 0L => {
+      let cur_gen_fid = sql_db::file_id_of(builders_search::history_sidecar_db_path(data, g)).unwrap_or("")
+      if state.multi_unidx_heal_done && state.multi_unidx_heal_gen == g && state.multi_unidx_heal_fid == cur_gen_fid && cur_gen_fid != "" {
+        return None
+      }
+      if cur_gen_fid != "" && (state.multi_unidx_heal_gen != g || state.multi_unidx_heal_fid != cur_gen_fid) {
+        state.reset_multi_unidx_heal()
+      }
+      // Never auto-open a resumable unpublished compaction gen just to run Step 2.5 healing.
+      match choose_resumable_history_compaction_gen(builders_search::history_sidecar_dir(data), g) {
+        Ok(Some(_)) => {
+          state.multi_unidx_heal_gen = g
+          state.multi_unidx_heal_fid = cur_gen_fid
+          state.multi_unidx_heal_done = true
+          return None
+        }
+        Err(_) => { let _ = state.enter_backoff(now, w_opt, log_fn, "readdir_failed"); return Some(Ok(true)) }
+        Ok(None) => ()
+      }
+      match self.prepare_history_writer(state, data, db_path, now, read_now_us, wall_ms, w_opt, log_fn) {
+        Ok(Some(_)) => Some(Ok(false))
+        Ok(None) => Some(Ok(state.backoff_until_ms > now))
+        Err(e) => Some(Err(e))
+      }
+    }
+    Ok(_) => { state.multi_unidx_heal_done = true; None }
+    Err(_) => { let _ = state.enter_backoff(now, w_opt, log_fn, "current_read_error", abandon=true); Some(Ok(true)) }
+  }
+}
+
+/// Step 2.5: rebuilds at most one live file with legacy multi-entry `unindexed=1` blocks per step
+/// along `(after_fid, max_fid]` bound to `(active_gen, active_gen_fid)`, yielding `Ok(false)`.
+fn ReadIndexBuilder::step_history_sidecar_heal_multi_unindexed(
+  self : ReadIndexBuilder,
+  wr : builders_search::HistorySidecarWriter,
+  state : HistorySidecarWorkerState,
+  data : String,
+  now : Int64,
+  read_now_us : () -> Int64,
+  read_wall : () -> Int64,
+  w_opt : Option[World],
+  log_fn : Option[(String) -> Unit],
+  now_ms : () -> Int64,
+  periodic_seal_interval_ms : Int64,
+  periodic_seal_wal_cap_bytes : Int64,
+  page_limit~ : Int = 8,
+) -> Option[Result[Bool, builders_core::StepError]] {
+  if !state.scan_done || state.active_is_new {
+    return None
+  }
+  match state.verify_active_pointer(data) {
+    Ok(_) => ()
+    Err(e) if is_history_interrupt_msg(e) => return Some(Ok(false))
+    Err(e) => {
+      let code = if e.starts_with("current_read_error:") { "current_read_error" } else { "pointer_changed" }
+      let _ = state.enter_backoff(now, w_opt, log_fn, code, abandon=true)
+      return Some(Ok(false))
+    }
+  }
+  match state.ensure_multi_unidx_heal_frozen(wr) {
+    Ok(()) => ()
+    Err(e) => {
+      if is_history_interrupt_msg(e) || e == "deadline_exceeded" { return Some(Ok(false)) }
+      if is_busy_msg(e) { return Some(Err(builders_core::StepError::Sql(sql_db::SqlError::{ code: 5, message: e }))) }
+      if history_sidecar_needs_rotate(e) {
+        emit_history_sidecar_build_log(w_opt, log_fn, "rotated", e, state.active_gen, state.cnt_indexed, state.cnt_delta, state.cnt_rebuilt, state.cnt_skipped_racy, state.cnt_pruned, state.cnt_blocks, 0L)
+        let _ = state.schedule_rotation(data, now, false)
+        return Some(Ok(false))
+      }
+      let _ = state.enter_backoff(now, w_opt, log_fn, e)
+      return Some(Ok(true))
+    }
+  }
+  if state.multi_unidx_heal_done {
+    return None
+  }
+  if state.multi_unidx_heal_after_fid >= state.multi_unidx_heal_max_fid {
+    state.multi_unidx_heal_done = true
+    return None
+  }
+  let eff_limit = if page_limit > 0 { page_limit } else { 8 }
+  let cancel_cb = Some(fn() -> Bool {
+    self.is_history_cancelled() || self.fg_writes.load() > 0
+  })
+  let cands = match wr.find_multi_entry_unindexed_files(
+    state.multi_unidx_heal_after_fid,
+    state.multi_unidx_heal_max_fid,
+    eff_limit,
+    is_cancelled=cancel_cb,
+  ) {
+    Ok(xs) => xs
+    Err(e) => {
+      if is_history_interrupt_msg(e) || e == "deadline_exceeded" {
+        return Some(Ok(false))
+      }
+      if is_busy_msg(e) {
+        return Some(Err(builders_core::StepError::Sql(sql_db::SqlError::{ code: 5, message: e })))
+      }
+      if history_sidecar_needs_rotate(e) {
+        emit_history_sidecar_build_log(w_opt, log_fn, "rotated", e, state.active_gen, state.cnt_indexed, state.cnt_delta, state.cnt_rebuilt, state.cnt_skipped_racy, state.cnt_pruned, state.cnt_blocks, 0L)
+        let _ = state.schedule_rotation(data, now, false)
+        return Some(Ok(false))
+      }
+      let _ = state.enter_backoff(now, w_opt, log_fn, e)
+      return Some(Ok(true))
+    }
+  }
+  let mut picked : Option[(Int64, String, String)] = None
+  for item in cands {
+    let (fid, fpath, rt) = item
+    if fid <= state.multi_unidx_heal_after_fid { continue }
+    if fpath == "" || rt == "" || state.should_skip_perm_error(data, fpath) {
+      state.multi_unidx_heal_after_fid = fid
+      continue
+    }
+    picked = Some(item)
+    break
+  }
+  let (fid, fpath, rt) = match picked {
+    Some(x) => x
+    None => {
+      if cands.length() >= eff_limit {
+        return Some(Ok(false))
+      }
+      state.multi_unidx_heal_done = true
+      return None
+    }
+  }
+  if self.is_history_cancelled() || self.fg_writes.load() > 0 {
+    return Some(Ok(false))
+  }
+  // If already queued in `racy_retry`, upgrade it in-place to `force_rebuild=true` (keeping due_ms/attempts).
+  if state.upgrade_racy_retry_force(fpath) {
+    state.multi_unidx_heal_after_fid = fid
+    return Some(Ok(false))
+  }
+  if state.last_work_reason == "" {
+    state.last_work_reason = "incremental"
+  }
+  match self.index_one_history_sidecar_file(wr, state, data, fpath, rt, now, read_wall(), w_opt, log_fn, force_rebuild=true, now_ms_fn=now_ms) {
+    Ok(true) => {
+      if !self.is_history_cancelled() {
+        state.multi_unidx_heal_after_fid = fid
+        state.maybe_periodic_seal(data, now_ms(), read_now_us, read_wall(), w_opt, log_fn, "incremental", interval_ms=periodic_seal_interval_ms, wal_cap_bytes=periodic_seal_wal_cap_bytes)
+      }
+      Some(Ok(false))
+    }
+    Ok(false) => {
+      if !self.is_history_cancelled() && self.fg_writes.load() == 0 {
+        state.multi_unidx_heal_after_fid = fid
+      }
+      Some(Ok(false))
+    }
+    Err(e) => {
+      if !is_step_busy(e) && !self.is_history_cancelled() && self.fg_writes.load() == 0 {
+        state.multi_unidx_heal_after_fid = fid
+      }
+      Some(Err(e))
+    }
+  }
 }
 
 fn HistorySidecarWorkerState::close_writer_discard(self : HistorySidecarWorkerState) -> Unit {

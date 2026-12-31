@@ -4,6 +4,7 @@ version = "0.1.0"
 
 [dependencies]
 url = { workspace = true }
+http1 = { workspace = true }
 mesh_wire = { path = "../../station-main/packages/mesh_wire" }
 mesh_door = { path = "../../station-main/packages/mesh_door" }
 mesh_accept = { path = "../../station-main/packages/mesh_accept" }
@@ -30,9 +31,9 @@ station_rig = { path = "../../station-main/packages/station_rig" }
 station_vault = { path = "../../station-main/packages/station_vault" }
 station_ops = { path = "../../station-main/packages/station_ops" }
 proc = { workspace = true }
-crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.8.8", subdir = "packages/crypto" }
-net = { git = "https://github.com/AFK-surf/pion.git", rev = "5bb3d4d694ecf9fe916d56c6038f6d979cdd0c50", subdir = "std/net" }
-http = { git = "https://github.com/AFK-surf/pion.git", rev = "5bb3d4d694ecf9fe916d56c6038f6d979cdd0c50", subdir = "std/http" }
+crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.8.12", subdir = "packages/crypto" }
+net = { git = "https://github.com/AFK-surf/pion.git", rev = "98464bb17d60bc5f49df26330345f64e9f8f3307", subdir = "std/net" }
+http = { git = "https://github.com/AFK-surf/pion.git", rev = "98464bb17d60bc5f49df26330345f64e9f8f3307", subdir = "std/http" }
 
 [dev-dependencies]
 prop = { workspace = true }
@@ -53,7 +54,10 @@ c_sources = ["native/mesh_sock.c"]
 libs = ["ws2_32", "bcrypt", "advapi32", "kernel32", "ntdll", "userenv", "iphlpapi", "shell32"]
 
 [link.test.linux]
-c_sources = ["../tmpdir_guard_test.c"]
+c_sources = ["../tmpdir_guard_test.c", "native/tmpdir_sweep_test.c"]
 
 [link.test.macos]
-c_sources = ["../tmpdir_guard_test.c"]
+c_sources = ["../tmpdir_guard_test.c", "native/tmpdir_sweep_test.c"]
+
+[link.test.windows]
+c_sources = ["native/tmpdir_sweep_test.c"]

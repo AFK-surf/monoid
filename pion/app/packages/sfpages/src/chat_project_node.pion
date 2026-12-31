@@ -78,7 +78,7 @@ pub fn pin_label(src : sfbase::Source, r : sfbase::ChatRef, view : () -> Option[
   let ws = settings::workspace_of(r.station)
   let current = fn() { collections::opt_bind(view(), fn(cv) { cv.pin_folder }) }
   if current() is Some(id) {
-    let name = settings::text(sfbase::folder_record(src, ws, id), "name")
+    let name = match sfbase::folder_record(src, ws, id) { Some(f) => f.name.unwrap_or(""); None => "" }
     if name != "" { return name }
     let cached = folder_label(src, ws, id)
     return if cached != "" { cached } else { sf::t("web-main.folders.view_folders") }

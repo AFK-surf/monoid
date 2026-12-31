@@ -1,0 +1,217 @@
+// End-to-end runtime tests for Wave 13B-A `ProfilesYieldCursor`:
+// 100x30 single-pass `ITEMS_MADE_HELD_SQL` convergence (`kp_sql == 1`, `held_sql == 1`),
+// 40x2 progress under continuous unrelated `meta` writes, unsubscribe cursor clearing
+// (`profiles_let_go`), and zero duplicate `profile_item` slot writes.
+
+fn w215_open_n(tr : W198Trace, n : Int, many : Int, pi_writes : Array[Int]) -> PfFix {
+  let s_base = Harness::new()
+  let s = sqlite_shell::SqliteShell::new(s_base.rt)
+  let sh = shell::Shell::stood_in(s_base.rt, fn(_, _, _, _) {},
+    fn(op, args) {
+      if op == "sql.all" {
+        let q = present::cj_string(args, "sql").unwrap_or("")
+        if q.contains("pi.digest,pi.row FROM t LEFT JOIN profile_item") { tr.cold_sql += 1 }
+        if q.contains("pi.digest FROM t LEFT JOIN profile_item") { tr.held_sql += 1 }
+        if q.contains("FROM station AS s LEFT JOIN profile_row r") { tr.kp_sql += 1 }
+        if py_source(q) || w198_pi_source(q) {
+          let params = present::cj_arr(args, "params")
+          if params[0] is base_codec::Json::Str(t) && rh_json(t) is base_codec::Json::Arr(slots) {
+            if py_source(q) { tr.sp_batches.push(slots) } else { tr.pi_batches.push(slots) }
+          }
+        }
+      } else if op == "sql.run" {
+        let q = present::cj_string(args, "sql").unwrap_or("")
+        if q.starts_with("INSERT INTO profile_item") {
+          pi_writes[0] += present::cj_arr(args, "params").length() / 5
+        }
+      } else if op == "sql.batch" || op == "sql.exec_tx" {
+        for entry in present::cj_arr(args, "ops") {
+          let q = present::cj_string(entry, "sql").unwrap_or("")
+          if q.starts_with("INSERT INTO profile_item") {
+            pi_writes[0] += present::cj_arr(entry, "params").length() / 5
+          }
+        }
+      }
+      s.sh.ask(op, args)
+    }, fn(n_bytes) { Bytes::new(n_bytes) })
+  let h = Harness::{ ..s_base, sh }
+  let net = PfNet::{ rounds: [], profiles: [], now: [], asked: [], unexpected: [] }
+  for i in 1..<(n + 1) {
+    net.rounds.push(0)
+    net.profiles.push(pf_profiles(i, 0, many))
+    net.now.push(pf_overview(i, 0, many))
+  }
+  s.seed_empty_account("account-u-a")
+  let db = match store::open_account_db(h.sh, "account-u-a") {
+    sql::SqlResult::Ok(db) => db.db
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  unsafe { pion_rt_test_emitted_clear() }
+  let sess = signed_in_db(h, db, false)
+  set_current_session(Some(sess))
+  unsafe { pion_rt_test_set_queued(0L, 0L) }
+  let core = sess.core
+  core.set_frame_driven(fn() { true })
+  let me = match sync::parse_cloud_me_strict(rh_json(me_json("u-a", [IT_WS1]))) {
+    Ok(m) => m
+    Err(e) => panic(e)
+  }
+  pf_must(core.commit_cloud_me(me, req_seq=1L).is_ok(), "w215 workspace kept")
+  let ids : Array[String] = []
+  for i in 1..<(n + 1) { ids.push("st-" + i.to_string()) }
+  match store::upsert_workspace(core.db, IT_WS1, workspace_json(IT_WS1, ids), confirmed=Some(1000L)) {
+    sql::SqlResult::Err(e) => panic(e.message)
+    _ => ()
+  }
+  core.set_viewer("alice@example.com", sub="u-a", role="owner")
+  sess.db.verified_tables.set("station_fit", true)
+  for i in 1..<(n + 1) {
+    let st = pf_address(i)
+    core.attach_station_transport(st, py_transport(net, i), workspace=IT_WS1)
+    core.note_station_link(st, sync::ConnectionState::Connected)
+    sess.station_online.set(st, true)
+    rpi_push_overview(sess, st, net.now[i - 1])
+  }
+  let f = PfFix::{ h, s, sess, net, n, many, keyed: [] }
+  pf_quiet(f, "w215 setup")
+  pf_marked(f, n)
+  py_sql(f, "DELETE FROM profile_item; DELETE FROM profile_row")
+  pf_must(pf_int(f.sess, "SELECT count(*) FROM station_profile") == n * many, "w215 source slots")
+  unsafe { pion_rt_test_emitted_clear() }
+  tr.clear()
+  pi_writes[0] = 0
+  f
+}
+
+test "w215 100x30 queued yield runs held_sql once and kp_sql once, matching baseline without duplicate writes" {
+  let tr_base = W198Trace::new()
+  let pi_base = [0]
+  let alone = w215_open_n(tr_base, 100, 30, pi_base)
+  pf_send(py_sub("profiles"))
+  let want = py_hash(alone)
+  let base_writes = pi_base[0]
+  pf_must(base_writes == 3000, "w215 baseline wrote 3000 profile_item slots: " + base_writes.to_string())
+  pf_close(alone, "w215 baseline")
+
+  let tr = W198Trace::new()
+  let pi_y = [0]
+  let f = w215_open_n(tr, 100, 30, pi_y)
+  unsafe { pion_rt_test_set_queued(1L, 0L) }
+  pf_send(py_sub("profiles"))
+  pf_must(f.sess.deferred_subs.length() == 1 && tr.kp_sql == 1 && tr.held_sql == 1 && tr.sp_batches.is_empty(),
+    "w215 initial queued subscribe scanned all stations once and yielded before slot reads")
+  let mut turns = 0
+  while turns < 600 && pf_frames(71) == 0 {
+    let _ = unsafe { pion_core_runtime_on_wake() }
+    turns += 1
+  }
+  unsafe { pion_rt_test_set_queued(0L, 0L) }
+  pf_must(pf_frames(71) == 1, "w215 100x30 finished within 600 turns: turns=" + turns.to_string() + " kp=" + tr.kp_sql.to_string() + " held=" + tr.held_sql.to_string() + " sp=" + tr.sp_batches.length().to_string())
+  pf_must(py_hash(f) == want, "w215 100x30 resumed view SHA matches baseline")
+  pf_must(tr.kp_sql == 1, "w215 ran kept_profiles_stmt exactly once: " + tr.kp_sql.to_string())
+  pf_must(tr.held_sql == 1, "w215 ran ITEMS_MADE_HELD_SQL exactly once: " + tr.held_sql.to_string())
+  pf_must(tr.cold_sql == 0 && tr.pi_batches.is_empty(), "w215 0 cold SQL and 0 pi.row blobs")
+  pf_must(pi_y[0] == base_writes, "w215 cold yield wrote zero duplicate profile_item slots: " + pi_y[0].to_string())
+  let seen : Map[String, Bool] = Map::new()
+  for batch in tr.sp_batches {
+    for pair in batch {
+      let k = base_codec::json_stringify(pair)
+      pf_must(!seen.contains(k), "w215 source slot read once")
+      seen.set(k, true)
+    }
+  }
+  pf_must(seen.length() == 3000, "w215 read all 3000 source slots")
+  pf_close(f, "w215 100x30")
+}
+
+test "w215 unsubscribe clears held yield cursor and resubscribe matches baseline" {
+  let alone = py_open()
+  pf_send(py_sub("profiles"))
+  let want = py_hash(alone)
+  pf_close(alone, "w215 unsub baseline")
+  for keep in [false, true] {
+    let tr = W198Trace::new()
+    let f = w198_open(tr)
+    py_pause(f, "profiles")
+    pf_send("{\"id\":71,\"unsubscribe\":true,\"keep\":" + keep.to_string() + "}")
+    unsafe { pion_rt_test_emitted_clear() }
+    tr.clear()
+    pf_send(py_sub("profiles"))
+    pf_must(py_hash(f) == want, "w215 resubscribe matches baseline")
+    pf_must(tr.kp_sql == 1, "w215 unsubscribe dropped cursor so resubscribe ran kp_sql once")
+    pf_close(f, "w215 unsub")
+  }
+}
+
+test "w215 cold 300-slot yield writes exact 300 profile_item slots with zero duplicates" {
+  let tr_base = W198Trace::new()
+  let pi_base = [0]
+  let alone = w215_open_n(tr_base, 10, 30, pi_base)
+  pf_send(py_sub("profiles"))
+  let want = py_hash(alone)
+  pf_must(pi_base[0] == 300, "w215 10x30 baseline wrote 300 slots")
+  pf_close(alone, "w215 10x30 baseline")
+
+  let tr = W198Trace::new()
+  let pi_y = [0]
+  let f = w215_open_n(tr, 10, 30, pi_y)
+  py_pause(f, "profiles")
+  unsafe { pion_rt_test_set_queued(1L, 0L) }
+  let mut turns = 0
+  while turns < 60 && pf_frames(71) == 0 {
+    let _ = unsafe { pion_core_runtime_on_wake() }
+    turns += 1
+  }
+  unsafe { pion_rt_test_set_queued(0L, 0L) }
+  pf_must(py_hash(f) == want, "w215 10x30 resumed SHA matches")
+  pf_must(pi_y[0] == 300, "w215 10x30 cold yield wrote exact 300 slots: " + pi_y[0].to_string())
+  pf_close(f, "w215 10x30")
+}
+
+test "w215 P1: 40x2 completes within 30 wakes under unrelated meta db.run writes (Phase 0 and Phase 1)" {
+  let tr_base = W198Trace::new()
+  let pi_base = [0]
+  let alone = w215_open_n(tr_base, 40, 2, pi_base)
+  pf_send(py_sub("profiles"))
+  let want = py_hash(alone)
+  pf_must(pi_base[0] == 80, "w215 p1 baseline wrote 80 slots")
+  pf_close(alone, "w215 p1 baseline")
+
+  for phase in [0, 1] {
+    let tr = W198Trace::new()
+    let pi_y = [0]
+    let f = w215_open_n(tr, 40, 2, pi_y)
+    if phase == 1 {
+      store::kept_for_language(f.sess.core.db, f.sess.core.lang)
+      py_sql(f, "INSERT INTO profile_row(address,key,profiled_rev,rows) SELECT address,'pion/1/" + f.sess.core.lang + "/accounts-v9',profiled_rev,'' FROM station_part_profiles")
+      tr.clear()
+      pi_y[0] = 0
+    }
+    unsafe { pion_rt_test_set_queued(1L, 0L) }
+    pf_send(py_sub("profiles"))
+    pf_must(f.sess.deferred_subs.length() == 1, "w215 p1 phase=" + phase.to_string() + " initial subscribe yielded")
+    let mut turns = 0
+    while turns < 30 && pf_frames(71) == 0 {
+      // Use `db.run` (not `py_sql`/`exec`) so only `meta` and `write_generation()` advance between wakes.
+      match f.sess.core.db.run(
+        "INSERT OR REPLACE INTO meta(key,value) VALUES ('p1_noise',?)",
+        params=[base_codec::json_str(turns.to_string())],
+      ) {
+        sql::SqlResult::Ok(_) => ()
+        sql::SqlResult::Err(e) => panic(e.message)
+      }
+      let _ = unsafe { pion_core_runtime_on_wake() }
+      turns += 1
+    }
+    unsafe { pion_rt_test_set_queued(0L, 0L) }
+    // `PROFILES_SLICE = 16` yields across 40 stations / 80 profiles in sync after `items_made` finishes;
+    // the key P1 guarantee is that `kept_profiles_stmt` / `ITEMS_MADE_HELD_SQL` finish in <= 6 passes
+    // (no 0-slot livelock under continuous unrelated `meta` writes) and all 80 slots persist with zero dupes.
+    pf_must(pf_frames(71) == 1 && turns <= 30 && tr.kp_sql <= 6 && tr.held_sql <= 6,
+      "w215 p1 phase=" + phase.to_string() + " starved under unrelated meta writes: turns=" + turns.to_string() + " kp=" + tr.kp_sql.to_string() + " held=" + tr.held_sql.to_string() + " sp=" + tr.sp_batches.length().to_string() + " pi=" + pi_y[0].to_string() + " frames=" + pf_frames(71).to_string())
+    pf_must(tr.sp_batches.length() == 3, "w215 p1 phase=" + phase.to_string() + " read 32+32+16 in 3 batches: " + tr.sp_batches.length().to_string())
+    pf_must(py_hash(f) == want, "w215 p1 phase=" + phase.to_string() + " view SHA matches baseline")
+    pf_must(pi_y[0] == 80, "w215 p1 phase=" + phase.to_string() + " wrote exact 80 slots: " + pi_y[0].to_string())
+    pf_close(f, "w215 p1 phase=" + phase.to_string())
+  }
+}

@@ -115,6 +115,8 @@ enum BurstSharedOp {
   Forget(String)
   ForgetSession(String)
   ForgetThread(Int)
+  Pending(String, LeftTold)
+  ForgetPending(String)
 }
 
 fn StationEvents::apply_burst_shared_op(self : StationEvents, op : BurstSharedOp) -> Unit {
@@ -123,6 +125,25 @@ fn StationEvents::apply_burst_shared_op(self : StationEvents, op : BurstSharedOp
     BurstSharedOp::Forget(id) => self.forget_shared_event(id)
     BurstSharedOp::ForgetSession(key) => self.forget_shared_events_for_session(key)
     BurstSharedOp::ForgetThread(th) => self.forget_shared_events_for_thread(th)
+    BurstSharedOp::Pending(key, left) => {
+      for id in self.shared_events.keys() {
+        match self.shared_events.get(id) {
+          Some(Some(row)) => match chat_row_with_pending_update(row, key, left.pending, left.waits) {
+            Some(updated) => self.shared_events.set(id, Some(updated))
+            None => ()
+          }
+          _ => ()
+        }
+      }
+      if self.shared_list_read || self.marks_pending || self.woke.shared_slice_touched.is_some() ||
+      self.staged_shared.is_some() || self.woke.staged_delta_raw.is_some() || self.woke.staged_delta_changed.is_some() {
+        self.handoff.shared_pending_left.set(key, left)
+      }
+    }
+    BurstSharedOp::ForgetPending(key) => {
+      self.handoff.detail_left.remove(key)
+      self.handoff.shared_pending_left.remove(key)
+    }
   }
 }
 
@@ -163,6 +184,7 @@ fn StationEvents::forget_shared_events_for_thread(self : StationEvents, thread :
 fn StationEvents::clear_shared_events(self : StationEvents) -> Unit {
   self.shared_events.clear()
   self.shared_event_ids.clear()
+  self.handoff.shared_pending_left.clear()
   self.woke.shared_dirty_ids.clear()
   self.woke.shared_dirty_untracked = false
 }

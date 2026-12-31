@@ -91,10 +91,10 @@ fn path_of(ask : host_mesh::MemberAsk) -> String {
 // None: answered later, by `pool` (the short waits', never the grants' commands') or the members' read lane (a read,
 // handed on once what an archived session forwarded closed was told the plane: `drain_archived`, in order). A keyed
 // write's answer is kept by `member_once.pion` as it is given, whichever.
-fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, pool : WaitPool, remoting : Remoting, devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], moves : Option[MoveHandle], ask : host_mesh::MemberAsk, passwords : Option[host_passwords::PasswordsService] = None, control_fd : Int = -1, app : String = "", updates : Option[host_upkeep::UpdatesDoor] = None, previews : Option[PreviewPool] = None, etag_out : Option[Array[String]] = None, lengths : Option[TranscriptLengthsGatherer] = None) -> Option[host_http::Reply] {
+fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, pool : WaitPool, remoting : Remoting, devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], moves : Option[MoveHandle], ask : host_mesh::MemberAsk, passwords : Option[host_passwords::PasswordsService] = None, control_fd : Int = -1, app : String = "", updates : Option[host_upkeep::UpdatesDoor] = None, previews : Option[PreviewPool] = None, etag_out : Option[Array[String]] = None, lengths : Option[TranscriptLengthsGatherer] = None, schedule : Option[JobSchedule] = None, pending_move_stops : Option[Array[PendingMoveStop]] = None) -> Option[host_http::Reply] {
   let parts = if ask.method == "GET" { [] } else { path_of(ask).split("/") }
   let action = if parts.length() == 4 && (parts[1] == "sessions" || parts[1] == "threads") { parts[3] } else { "" }
-  match member_request_now(w,s,engine,db,jobs,owner,pool,remoting,devices,connects,moves,ask,passwords=passwords,control_fd=control_fd,app=app,updates=updates,previews=previews,etag_out=etag_out,lengths=lengths) {
+  match member_request_now(w,s,engine,db,jobs,owner,pool,remoting,devices,connects,moves,ask,passwords=passwords,control_fd=control_fd,app=app,updates=updates,previews=previews,etag_out=etag_out,lengths=lengths,schedule=schedule,pending_move_stops=pending_move_stops) {
     Some(r) if is_later(r) => {
       drain_archived(w,db,owner,remoting,passwords,connects,devices=devices)
       if action == "archive" || action == "title" {
@@ -120,7 +120,7 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
   }
 }
 
-fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, pool : WaitPool, remoting : Remoting, devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], moves : Option[MoveHandle], ask : host_mesh::MemberAsk, passwords : Option[host_passwords::PasswordsService] = None, control_fd : Int = -1, app : String = "", updates : Option[host_upkeep::UpdatesDoor] = None, previews : Option[PreviewPool] = None, etag_out : Option[Array[String]] = None, lengths : Option[TranscriptLengthsGatherer] = None) -> Option[host_http::Reply] {
+fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, pool : WaitPool, remoting : Remoting, devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], moves : Option[MoveHandle], ask : host_mesh::MemberAsk, passwords : Option[host_passwords::PasswordsService] = None, control_fd : Int = -1, app : String = "", updates : Option[host_upkeep::UpdatesDoor] = None, previews : Option[PreviewPool] = None, etag_out : Option[Array[String]] = None, lengths : Option[TranscriptLengthsGatherer] = None, schedule : Option[JobSchedule] = None, pending_move_stops : Option[Array[PendingMoveStop]] = None) -> Option[host_http::Reply] {
   let at = ask.path.index_of("?")
   let path = path_of(ask)
   let query = if at >= 0 { ask.path.slice(at+1,ask.path.length()) } else { "" }
@@ -237,7 +237,7 @@ fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db:
   if ask.method == "PUT" && path_of(ask) == "/xshare/hosts" {
     return xshare_asked(remoting,pool,ask,xshare_page_of(ask.viewer,ask.method,path,ask.body))
   }
-  match member_residual_route(w, db, jobs, owner, pool, remoting.plane, connects, control_fd, ask, path, query) { Some(r) => return r; None => () }
+  match member_residual_route(w, db, jobs, owner, pool, remoting.plane, connects, control_fd, ask, path, query, schedule=schedule, remoting=Some(remoting), pending_move_stops=pending_move_stops) { Some(r) => return r; None => () }
   if path == "/rigs" || path.starts_with("/rigs/") { return rig_route(db, devices, pool, remoting.plane, ask, path, query) }
   match terminal_route(connects,ask,path) { Some(r) => return Some(r); None => () }
   if path == "/drive" || path.starts_with("/drive/") { return drive_route(connects,pool,owner.box,ask,path,query) }
@@ -477,7 +477,7 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
       post_member_message_with_cc(w, db, owner, events, ask, thread, author)
     }
     ("PUT",4) if thread != "" && parts[3] == "closed-card" => close_card(w,db,thread,ask.body,author,owner=Some(owner),role=viewer.role,ws=Some(viewer.workspace),hooks=Some(engine.hooks),lang=ask_lang(ask),read=Some(events),press=Some(SchedPress::{viewer:viewer,set:sched_set}))
-    ("GET",2) if parts[1] == "status" => member_status(w,db,owner.data,viewer,owner,connects,!engine.app.host.exited && !engine.app.host.flags.failed)
+    ("GET",2) if parts[1] == "status" => member_status(w,db,owner.data,viewer,owner,connects,!engine.app.host.flags.failed)
     // (read by the reader's own readops on the members' read lane: a timeline's end told back for its lengths)
     _ if ask.method == "GET" || (ask.method == "POST" && path.starts_with("/changed/")) => {
       let changed = if ask.method == "POST" { Some(ask.body) } else { None }

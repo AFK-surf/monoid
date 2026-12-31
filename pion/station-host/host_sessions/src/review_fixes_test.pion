@@ -94,7 +94,9 @@ test "JobSchedule::delay notifies on_adopted_ended and on_remote_changed when an
   let mut alive_flag = true
   let fake_backend = station_jobs::ProcBackend::{
     spawn_proc: fn(_ev : Int64, _opts : station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String] { Err("unused") },
+    spawn_proc_log: None,
     kill_handle: fn(_cp : station_sys::ChildProcess, _sig : Int, _group : Bool) -> Int { 0 },
+    group_alive_handle: None,
     close_handle: fn(_cp : station_sys::ChildProcess) -> Bool { true },
     kill_pid: fn(_pid : Int, _sig : Int, _group : Bool) -> Int { if alive_flag { 0 } else { -1 } },
     proc_start_time_ms: fn(_pid : Int) -> Option[Int64] { if alive_flag { Some(1000L) } else { None } },

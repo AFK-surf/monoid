@@ -68,6 +68,17 @@ export const PREF_SHAPES: Record<string, Shape> = {
     ["folders", vec("StationFolder")],
     ["items", vec("StationItem")],
   ], { doc: "The stations' folders of a workspace and what is in them: the `wsRecords` topic asked for those kinds." }),
+  ChatViewRow: struct([
+    ["realm", "String", { doc: "Whose it is: team | personal." }],
+    ["id", "String"],
+    ["rank", "String"],
+    ["name", "String"],
+    ["layout", "String"],
+    ["bodyJson", "String", { doc: "Canonical `{name,where?,display}` JSON matching `ws_records` validation." }],
+  ], { doc: "One saved view definition (personal from `workspace_pref`, or team from `ws_record` `kind = \"chat_view\"`)." }),
+  ChatViewsView: struct([
+    ["views", vec("ChatViewRow")],
+  ], { doc: "Saved views of a workspace (`chatViews` topic or `wsRecords` asked for `chat_view`), keyed by `(realm, id)`." }),
   ClosedTabBatch: struct([
     ["tabs", vec("String")],
     ["at", "u32"],
@@ -87,10 +98,11 @@ export const PREF_SHAPES: Record<string, Shape> = {
   PrefsView: struct([
     ["onlyMine", "bool", { default: true, doc: "The lists show only the chats and connects the viewer takes part in." }],
     ["onlyWatching", "bool", { default: true, doc: "The chat list shows only the watching chats (监控中); never with `only_mine`." }],
-    ["boardViews", map("String"), { default: true, doc: "How a workspace's chats are shown on this device, by workspace: `board` (by columns), or none (its list)." }],
+    ["boardViews", map("String"), { default: true, doc: "How a workspace's chats are shown on this device, by workspace: `board`, `builtin:<plugin>/<view>`, `plugin:<plugin>/<view>`, or none (its list)." }],
     ["boardGroups", map("BoardGroup"), { default: true, doc: "How a workspace's board columns are grouped on this device, by workspace; none: `state`." }],
     ["boardShowEmpty", map("bool"), { default: true, doc: "A workspace's board leaving out its empty columns on this device, by workspace: `false`; none: shown." }],
     ["boardDrafts", map(vec("BoardDraft")), { default: true, doc: "Unstarted tasks a workspace's 待派发 kept on this device before they were carried (by workspace):\ntaken into the `boardDrafts` topic's once and left out of here." }],
+    ["chatViewOptions", map(map("String")), { default: true, doc: "Per-view local display options keyed by `<workspace>\\n<viewId>`, shallow-merged per option (`null` deletes one option or the whole view entry)." }],
     ["listFilter", map("ListFilter"), { default: true, doc: "The list filter chosen in each workspace, by workspace; one not there goes by `only_mine` and `only_watching`\n(one filter for all, as devices kept it before)." }],
     ["listScope", map("String"), { default: true, doc: "The chat list's project, tag and unread filters as last chosen on this device, by workspace (JSON\n`{\"p\"?:project,\"c\"?:true,\"t\"?:tag,\"r\"?:true}`: `c` the unclassified, `r` unread alone; none: the whole list)." }],
     ["groupCollapsed", map("String"), { default: true, doc: "Collapsed project group state on this device, by workspace (JSON `{\"d\":bool,\"x\":[groupKey,...]}`: default collapsed flag + exception keys)." }],

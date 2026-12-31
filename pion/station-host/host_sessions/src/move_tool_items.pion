@@ -524,16 +524,35 @@ fn MoveHandle::follow_jobs_out(self : MoveHandle, w : World, data : String, plan
 }
 
 // Ensures any `vault` items needed by chat `key` are on `to` before handing the chat over (Node `chats.ts:149`).
-// If already moved (`vault-moved.json`), passes; if missing and `with_needs == true`, moves them first; else refuses.
+// Checks per-destination `vault-batches.json` (falling back to `vault-moved.json`); moves missing items if `with_needs == true`.
 fn MoveHandle::ensure_chat_vaults(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, to : String, ws : String, key : String, with_needs : Bool, done : Array[base_codec::Json]) -> Result[Unit, String] {
   let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
   let wanted = host_upkeep::chat_needs(db, ws, key)
+  let needs_res = match wanted {
+    Ok(ns) => {
+      let pairs : Array[(String, String, String)] = []
+      let mut bad = ""
+      for v in ns {
+        match parse_vault_item(v) {
+          Some((owner, vws)) if vws == ws => match host_upkeep::vault_owner_sub(db, ws, owner) {
+            Ok(s) => pairs.push((v, owner, s))
+            Err(e) => { bad = e; break }
+          }
+          _ => { bad = "invalid vault item " + v; break }
+        }
+      }
+      if bad != "" { Err(bad) } else { Ok(pairs) }
+    }
+    Err(e) => Err(e)
+  }
   db.close()
-  let needs = wanted?
+  let needs = needs_res?
   if needs.length() == 0 { return Ok(()) }
-  let moved = host_upkeep::move_vault_moved_load(data)
   let missing : Array[String] = []
-  for v in needs { if !moved.contains(v) { missing.push(v) } }
+  for vp in needs {
+    let is_there = host_upkeep::move_vault_is_moved_to(data, ws, to, vp.1, vp.0, sub=vp.2)?
+    if !is_there { missing.push(vp.0) }
+  }
   if missing.length() == 0 { return Ok(()) }
   if !with_needs {
     return Err("move " + missing.join(", ") + " first (or pass withNeeds: true)")
@@ -679,99 +698,354 @@ fn MoveHandle::move_single_vault(self : MoveHandle, w : World, data : String, pl
   if item_ws != ws { return failed_item("vault", item, "vault item belongs to another workspace") }
   let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => return failed_item("vault", item, e.message) }
   let plain_all : Array[base_codec::Json] = []
-  match db.all("SELECT body FROM vault_plain WHERE ws=?1 AND owner=?2", [base_codec::json_str(ws), base_codec::json_str(owner)]) {
-    Ok(rows) => { for r in rows { match sql_db::row_val(r, "body") { Str(b) => match base_codec::json_parse(b) { Ok(j) => plain_all.push(j); Err(_) => () }; _ => () } } }
-    Err(_) => ()
-  }
-  let library = match host_vault::moved_library_said(db, ws, owner) { Ok(f) => f; Err(e) => { db.close(); return failed_item("vault", item, e) } }
   let vaults_all : Array[(String, base_codec::Json)] = []
-  match db.all("SELECT id, body FROM vaults WHERE ws=?1 AND json_extract(body,'$.owner')=?2", [base_codec::json_str(ws), base_codec::json_str(owner)]) {
-    Ok(rows) => {
-      for r in rows {
-        let vid = text_column(r, "id")
-        match sql_db::row_val(r, "body") { Str(b) => match base_codec::json_parse(b) { Ok(j) => vaults_all.push((vid, j)); Err(_) => () }; _ => () }
-      }
-    }
-    Err(_) => ()
-  }
-  self.set("moving", base_codec::json_obj([("module", base_codec::json_str("vault")), ("id", base_codec::json_str(item)), ("label", base_codec::json_str(owner + "'s secrets")), ("progress", base_codec::json_null()), ("ws", base_codec::json_str(ws))]))
-  let mut i = 0
-  while i < plain_all.length() || i == 0 {
-    let batch : Array[base_codec::Json] = []
-    let end = if i + 200 < plain_all.length() { i + 200 } else { plain_all.length() }
-    for j in i..<end { batch.push(plain_all[j]) }
-    let said = [("method", base_codec::json_str("move.vault.put")), ("workspace", base_codec::json_str(ws)), ("ws", base_codec::json_str(ws)), ("owner", base_codec::json_str(owner)), ("plain", base_codec::json_arr(batch))]
-    for kv in library { said.push(kv) }
-    let req = base_codec::json_obj(said)
-    match ask_station(lang, plane, ws, to, req, None) { Err(e) => { db.close(); return failed_item("vault", item, e) }; Ok(_) => () }
-    i += 200
-  }
-  for vp in vaults_all {
-    let (vid, vj) = vp
-    let vitems : Array[base_codec::Json] = []
-    match db.all("SELECT body FROM vault_items WHERE ws=?1 AND vault=?2", [base_codec::json_str(ws), base_codec::json_str(vid)]) {
-      Ok(rows) => { for r in rows { match sql_db::row_val(r, "body") { Str(b) => match base_codec::json_parse(b) { Ok(j) => vitems.push(j); Err(_) => () }; _ => () } } }
-      Err(_) => ()
-    }
-    let mut k = 0
-    while k < vitems.length() || k == 0 {
-      let batch : Array[base_codec::Json] = []
-      let end = if k + 200 < vitems.length() { k + 200 } else { vitems.length() }
-      for j in k..<end { batch.push(vitems[j]) }
-      let req = base_codec::json_obj([("method", base_codec::json_str("move.vault.put")), ("workspace", base_codec::json_str(ws)), ("ws", base_codec::json_str(ws)), ("owner", base_codec::json_str(owner)), ("vault", vj), ("items", base_codec::json_arr(batch))])
-      match ask_station(lang, plane, ws, to, req, None) { Err(e) => { db.close(); return failed_item("vault", item, e) }; Ok(_) => () }
-      k += 200
-    }
-  }
-  // P0-4: Send ONLY `owner_sub`'s `vault_resets` with matching `resetChains`,
-  // distinguish `"no such table"` from real DB errors, and verify the receiver supports `vault-reset`.
+  let priors_by_vault : Map[String, Array[base_codec::Json]] = Map::new()
+  let items_by_vault : Map[String, Array[base_codec::Json]] = Map::new()
+  let mut library : Array[(String, base_codec::Json)] = []
   let mut owner_sub = ""
-  if !owner.contains("@") {
-    owner_sub = owner
-  } else {
-    let lower_owner = jscase::lower(owner)
-    match station_sys::read_file_strict(data + "/mesh/seen-devices.json") {
-      Ok(raw_seen) => {
-        match base_codec::json_parse(raw_seen.to_string()) {
-          Ok(Arr(items)) => {
-            for it in items {
-              if field(it, "workspace") == ws && jscase::lower(field(it, "email").trim()) == lower_owner {
-                let s = field(it, "sub").trim()
-                if s != "" { owner_sub = s; break }
-              }
-            }
-          }
-          _ => ()
-        }
-      }
-      Err(_) => ()
-    }
-    if owner_sub == "" {
-      for vp in vaults_all {
-        let s = field(vp.1, "owner").trim()
-        if s != "" && !s.contains("@") { owner_sub = s; break }
-      }
-    }
-  }
   let resets_all : Array[base_codec::Json] = []
-  if owner_sub != "" {
-    match db.all("SELECT body FROM vault_resets WHERE ws=?1 AND sub=?2 ORDER BY gen ASC, hash ASC", [base_codec::json_str(ws), base_codec::json_str(owner_sub)]) {
+  let snap_res = db.read_snapshot_err(fn(e : sql_db::SqlError) -> String { e.message }, fn() -> Result[Unit, String] {
+    match db.all("SELECT body FROM vault_plain WHERE ws=?1 AND owner=?2", [base_codec::json_str(ws), base_codec::json_str(owner)]) {
       Ok(rows) => {
         for r in rows {
           match sql_db::row_val(r, "body") {
-            Str(b) => match base_codec::json_parse(b) { Ok(j) => resets_all.push(j); Err(e) => { db.close(); return failed_item("vault", item, "corrupt vault_resets row: " + e) } }
+            Str(b) => match base_codec::json_parse(b) {
+              Ok(j) => plain_all.push(j)
+              Err(e) => return Err("corrupt vault_plain row: " + e)
+            }
             _ => ()
           }
         }
       }
       Err(e) => {
         if !jscase::lower(e.message).contains("no such table") {
-          db.close()
-          return failed_item("vault", item, "failed reading vault_resets: " + e.message)
+          return Err("failed reading vault_plain: " + e.message)
+        }
+      }
+    }
+    library = match host_vault::moved_library_said(db, ws, owner) {
+      Ok(f) => f
+      Err(e) => return Err(e)
+    }
+    let live_vaults : Array[(String, base_codec::Json)] = []
+    let dead_vaults : Array[(String, base_codec::Json)] = []
+    match db.all("SELECT id, body FROM vaults WHERE ws=?1 AND json_extract(body,'$.owner')=?2 ORDER BY id ASC", [base_codec::json_str(ws), base_codec::json_str(owner)]) {
+      Ok(rows) => {
+        for r in rows {
+          let vid = text_column(r, "id")
+          match sql_db::row_val(r, "body") {
+            Str(b) => match base_codec::json_parse(b) {
+              Ok(j) => {
+                let is_del = match prop(j, "deleted") { Bool(true) => true; _ => false }
+                if is_del { dead_vaults.push((vid, j)) } else { live_vaults.push((vid, j)) }
+              }
+              Err(e) => return Err("corrupt vaults row: " + e)
+            }
+            _ => ()
+          }
+        }
+      }
+      Err(e) => {
+        if !jscase::lower(e.message).contains("no such table") {
+          return Err("failed reading vaults: " + e.message)
+        }
+      }
+    }
+    for vp in live_vaults { vaults_all.push(vp) }
+    for vp in dead_vaults { vaults_all.push(vp) }
+    for vp in vaults_all {
+      let vid = vp.0
+      let vpriors : Array[base_codec::Json] = []
+      match db.all("SELECT body FROM vault_priors WHERE ws=?1 AND vault=?2 ORDER BY epoch ASC, seq ASC, sig ASC", [base_codec::json_str(ws), base_codec::json_str(vid)]) {
+        Ok(rows) => {
+          for r in rows {
+            match sql_db::row_val(r, "body") {
+              Str(b) => match base_codec::json_parse(b) {
+                Ok(j) => vpriors.push(j)
+                Err(e) => return Err("corrupt vault_priors row: " + e)
+              }
+              _ => ()
+            }
+          }
+        }
+        Err(e) => {
+          if !jscase::lower(e.message).contains("no such table") {
+            return Err("failed reading vault_priors: " + e.message)
+          }
+        }
+      }
+      priors_by_vault.set(vid, vpriors)
+      let vitems : Array[base_codec::Json] = []
+      match db.all("SELECT body FROM vault_items WHERE ws=?1 AND vault=?2 ORDER BY id ASC", [base_codec::json_str(ws), base_codec::json_str(vid)]) {
+        Ok(rows) => {
+          for r in rows {
+            match sql_db::row_val(r, "body") {
+              Str(b) => match base_codec::json_parse(b) {
+                Ok(j) => vitems.push(j)
+                Err(e) => return Err("corrupt vault_items row: " + e)
+              }
+              _ => ()
+            }
+          }
+        }
+        Err(e) => {
+          if !jscase::lower(e.message).contains("no such table") {
+            return Err("failed reading vault_items: " + e.message)
+          }
+        }
+      }
+      items_by_vault.set(vid, vitems)
+    }
+    if !owner.contains("@") {
+      owner_sub = owner
+    } else {
+      let lower_owner = jscase::lower(owner)
+      match station_sys::read_file_strict(data + "/mesh/seen-devices.json") {
+        Ok(raw_seen) => {
+          match base_codec::json_parse(raw_seen.to_string()) {
+            Ok(Arr(items)) => {
+              for it in items {
+                if field(it, "workspace") == ws && jscase::lower(field(it, "email").trim()) == lower_owner {
+                  let s = field(it, "sub").trim()
+                  if s != "" { owner_sub = s; break }
+                }
+              }
+            }
+            _ => ()
+          }
+        }
+        Err(_) => ()
+      }
+      if owner_sub == "" {
+        for vp in vaults_all {
+          let s = field(vp.1, "owner").trim()
+          if s != "" && !s.contains("@") { owner_sub = s; break }
+        }
+      }
+    }
+    if owner_sub != "" {
+      match db.all("SELECT body FROM vault_resets WHERE ws=?1 AND sub=?2 ORDER BY gen ASC, hash ASC", [base_codec::json_str(ws), base_codec::json_str(owner_sub)]) {
+        Ok(rows) => {
+          for r in rows {
+            match sql_db::row_val(r, "body") {
+              Str(b) => match base_codec::json_parse(b) {
+                Ok(j) => resets_all.push(j)
+                Err(e) => return Err("corrupt vault_resets row: " + e)
+              }
+              _ => ()
+            }
+          }
+        }
+        Err(e) => {
+          if !jscase::lower(e.message).contains("no such table") {
+            return Err("failed reading vault_resets: " + e.message)
+          }
+        }
+      }
+    }
+    Ok(())
+  })
+  let entry_sub = match host_upkeep::vault_owner_sub(db, ws, owner) {
+    Ok(s) => s
+    Err(e) => { db.close(); return failed_item("vault", item, e) }
+  }
+  db.close()
+  match snap_res {
+    Err(e) => return failed_item("vault", item, e)
+    Ok(_) => ()
+  }
+  let batch_entry = match host_upkeep::move_vault_batch_ensure(data, ws, to, owner, sub=entry_sub) {
+    Ok(e) => e
+    Err(e) => return failed_item("vault", item, e)
+  }
+  let batch_id = batch_entry.batch
+  let is_fresh = batch_entry.fresh
+  let rpc_owner = if batch_entry.remote_owner != "" { batch_entry.remote_owner } else { owner }
+  let json_serves = fn(ans : base_codec::Json, cap : String) -> Bool {
+    match prop(ans, "serves") {
+      Arr(svs) => {
+        for sv in svs {
+          match sv { Str(s) if s == cap => return true; _ => () }
+        }
+        false
+      }
+      _ => false
+    }
+  }
+  self.set("moving", base_codec::json_obj([("module", base_codec::json_str("vault")), ("id", base_codec::json_str(item)), ("label", base_codec::json_str(owner + "'s secrets")), ("progress", base_codec::json_null()), ("ws", base_codec::json_str(ws))]))
+  let mut i = 0
+  while i < plain_all.length() || i == 0 {
+    let batch : Array[base_codec::Json] = []
+    let end = if i + 200 < plain_all.length() { i + 200 } else { plain_all.length() }
+    for j in i..<end {
+      let pj = plain_all[j]
+      let out_pj = if rpc_owner == owner {
+        pj
+      } else {
+        match pj {
+          Obj(fs) => {
+            let nfs : Array[(String, base_codec::Json)] = []
+            for kv in fs { nfs.push(kv) }
+            base_codec::json_obj_set(nfs, "owner", base_codec::json_str(rpc_owner))
+            base_codec::json_obj(nfs)
+          }
+          other => other
+        }
+      }
+      batch.push(out_pj)
+    }
+    let said = [("method", base_codec::json_str("move.vault.batch.put")), ("workspace", base_codec::json_str(ws)), ("ws", base_codec::json_str(ws)), ("owner", base_codec::json_str(rpc_owner)), ("batch", base_codec::json_str(batch_id)), ("plain", base_codec::json_arr(batch))]
+    if i == 0 && is_fresh { said.push(("fresh", base_codec::json_bool(true))) }
+    for kv in library { said.push(kv) }
+    let req = base_codec::json_obj(said)
+    match ask_station(lang, plane, ws, to, req, None) {
+      Err(e) => return failed_item("vault", item, vault_back_rpc_err(lang, e))
+      Ok(ans) => {
+        if i == 0 && vaults_all.length() > 0 && !json_serves(ans, "vault-priors") {
+          return failed_item("vault", item, "destination station does not support vault-priors")
+        }
+      }
+    }
+    i += 200
+  }
+  let max_prior_page_bytes = 4 * 1024 * 1024
+  let make_preq = fn(vj : base_codec::Json, pbatch : Array[base_codec::Json]) -> base_codec::Json {
+    base_codec::json_obj([("method", base_codec::json_str("move.vault.batch.put")), ("workspace", base_codec::json_str(ws)), ("ws", base_codec::json_str(ws)), ("owner", base_codec::json_str(rpc_owner)), ("batch", base_codec::json_str(batch_id)), ("vault", vj), ("priors", base_codec::json_arr(pbatch))])
+  }
+  for vp in vaults_all {
+    let (vid, vj) = vp
+    let vpriors = priors_by_vault.get(vid).unwrap_or([])
+    let vitems = items_by_vault.get(vid).unwrap_or([])
+    if vpriors.length() <= 200 && vitems.length() <= 200 {
+      let combined_fs : Array[(String, base_codec::Json)] = [
+        ("method", base_codec::json_str("move.vault.batch.put")),
+        ("workspace", base_codec::json_str(ws)),
+        ("ws", base_codec::json_str(ws)),
+        ("owner", base_codec::json_str(rpc_owner)),
+        ("batch", base_codec::json_str(batch_id)),
+        ("vault", vj),
+        ("items", base_codec::json_arr(vitems)),
+      ]
+      if vpriors.length() > 0 {
+        combined_fs.push(("priors", base_codec::json_arr(vpriors)))
+      }
+      let combined = base_codec::json_obj(combined_fs)
+      if base_codec::json_stringify(combined).to_bytes().length() <= max_prior_page_bytes {
+        match ask_station(lang, plane, ws, to, combined, None) {
+          Err(e) => return failed_item("vault", item, vault_back_rpc_err(lang, e))
+          Ok(_) => ()
+        }
+        continue
+      }
+    }
+    let make_ibreq = fn(vj : base_codec::Json, ibatch : Array[base_codec::Json], pbatch : Array[base_codec::Json]) -> base_codec::Json {
+      let fs : Array[(String, base_codec::Json)] = [
+        ("method", base_codec::json_str("move.vault.batch.put")),
+        ("workspace", base_codec::json_str(ws)),
+        ("ws", base_codec::json_str(ws)),
+        ("owner", base_codec::json_str(rpc_owner)),
+        ("batch", base_codec::json_str(batch_id)),
+        ("vault", vj),
+        ("items", base_codec::json_arr(ibatch)),
+      ]
+      if pbatch.length() > 0 {
+        fs.push(("priors", base_codec::json_arr(pbatch)))
+      }
+      base_codec::json_obj(fs)
+    }
+    let json_epoch = fn(j : base_codec::Json) -> Option[Int64] {
+      match prop(j, "epoch") { Num(d, _) => Some(d.to_int64()); _ => None }
+    }
+    let sent_prior : Array[Bool] = []
+    for _ in 0..<vpriors.length() { sent_prior.push(false) }
+    let mut k = 0
+    while k < vitems.length() || k == 0 {
+      let batch : Array[base_codec::Json] = []
+      let pbatch : Array[base_codec::Json] = []
+      let pbatch_idxs : Array[Int] = []
+      while k < vitems.length() && batch.length() < 200 {
+        let cur_it = vitems[k]
+        let is_del = match prop(cur_it, "deleted") { Bool(true) => true; _ => false }
+        let it_ep = json_epoch(cur_it)
+        let add_idxs : Array[Int] = []
+        if !is_del {
+          match it_ep {
+            Some(ep) => {
+              for pi in 0..<vpriors.length() {
+                if !pbatch_idxs.contains(pi) && json_epoch(vpriors[pi]) == Some(ep) {
+                  add_idxs.push(pi)
+                }
+              }
+            }
+            None => ()
+          }
+        }
+        let trial_ibatch = batch.copy()
+        trial_ibatch.push(cur_it)
+        let trial_pbatch = pbatch.copy()
+        for pi in add_idxs { trial_pbatch.push(vpriors[pi]) }
+        let too_many_priors = trial_pbatch.length() > 200
+        let trial_bytes = if too_many_priors {
+          max_prior_page_bytes + 1
+        } else {
+          base_codec::json_stringify(make_ibreq(vj, trial_ibatch, trial_pbatch)).to_bytes().length()
+        }
+        if too_many_priors || trial_bytes > max_prior_page_bytes {
+          if batch.length() == 0 {
+            return failed_item("vault", item, "vault item and same-epoch priors exceed move page limit")
+          }
+          break
+        }
+        batch.push(cur_it)
+        for pi in add_idxs {
+          pbatch.push(vpriors[pi])
+          pbatch_idxs.push(pi)
+        }
+        k += 1
+      }
+      let req = make_ibreq(vj, batch, pbatch)
+      match ask_station(lang, plane, ws, to, req, None) {
+        Err(e) => return failed_item("vault", item, vault_back_rpc_err(lang, e))
+        Ok(_) => ()
+      }
+      for pi in pbatch_idxs { sent_prior[pi] = true }
+      if vitems.length() == 0 { break }
+    }
+    let mut pi = 0
+    while pi < vpriors.length() {
+      if sent_prior[pi] {
+        pi += 1
+        continue
+      }
+      let pbatch : Array[base_codec::Json] = []
+      while pi < vpriors.length() && pbatch.length() < 200 {
+        if sent_prior[pi] {
+          pi += 1
+          continue
+        }
+        pbatch.push(vpriors[pi])
+        let trial_bytes = base_codec::json_stringify(make_preq(vj, pbatch)).to_bytes().length()
+        if trial_bytes > max_prior_page_bytes {
+          let _ = pbatch.pop()
+          if pbatch.length() == 0 {
+            return failed_item("vault", item, "vault prior exceeds 4 MiB move page limit")
+          }
+          break
+        }
+        sent_prior[pi] = true
+        pi += 1
+      }
+      if pbatch.length() > 0 {
+        let preq = make_preq(vj, pbatch)
+        match ask_station(lang, plane, ws, to, preq, None) {
+          Err(e) => return failed_item("vault", item, vault_back_rpc_err(lang, e))
+          Ok(_) => ()
         }
       }
     }
   }
+  // P0-4: Send ONLY `owner_sub`'s `vault_resets` with matching `resetChains`,
+  // and verify the receiver supports `vault-reset`.
   if resets_all.length() > 0 {
     let files = host_native::cloud_files(w)
     let st = station_cloud::CloudStore::open(data, files)
@@ -798,29 +1072,20 @@ fn MoveHandle::move_single_vault(self : MoveHandle, w : World, data : String, pl
       let end = if ri + 200 < resets_all.length() { ri + 200 } else { resets_all.length() }
       for j in ri..<end { batch.push(resets_all[j]) }
       let req = base_codec::json_obj([
-        ("method", base_codec::json_str("move.vault.put")),
+        ("method", base_codec::json_str("move.vault.batch.put")),
         ("workspace", base_codec::json_str(ws)),
         ("ws", base_codec::json_str(ws)),
-        ("owner", base_codec::json_str(owner)),
+        ("owner", base_codec::json_str(rpc_owner)),
+        ("batch", base_codec::json_str(batch_id)),
         ("ownerSub", base_codec::json_str(owner_sub)),
         ("resets", base_codec::json_arr(batch)),
         ("resetChains", reset_chains_json),
       ])
       match ask_station(lang, plane, ws, to, req, None) {
-        Err(e) => { db.close(); return failed_item("vault", item, e) }
+        Err(e) => return failed_item("vault", item, vault_back_rpc_err(lang, e))
         Ok(ans) => {
-          let mut supports_reset = false
-          match prop(ans, "serves") {
-            Arr(svs) => {
-              for sv in svs {
-                match sv { Str("vault-reset") => supports_reset = true; _ => () }
-              }
-            }
-            _ => ()
-          }
           let has_count = match prop(ans, "resetsAccepted") { Num(_, _) => true; _ => false }
-          if !supports_reset || !has_count {
-            db.close()
+          if !json_serves(ans, "vault-reset") || !has_count {
             return failed_item("vault", item, "destination station does not support vault-reset")
           }
         }
@@ -828,8 +1093,12 @@ fn MoveHandle::move_single_vault(self : MoveHandle, w : World, data : String, pl
       ri += 200
     }
   }
-  db.close()
-  let _ = host_upkeep::move_vault_moved_set(data, item, true)
+  if let Err(e) = host_upkeep::move_vault_batch_mark_moved(data, ws, to, owner, batch_id, sub=entry_sub) {
+    return failed_item("vault", item, e)
+  }
+  if let Err(e) = host_upkeep::move_vault_moved_set(data, item, true) {
+    return failed_item("vault", item, e)
+  }
   done.push(base_codec::json_str("vault " + item))
   base_codec::json_null()
 }

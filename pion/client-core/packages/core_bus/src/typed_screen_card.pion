@@ -1,0 +1,24 @@
+// A link to one of a station's screens as a message shows it (`screenCard`), as the core makes it and the app reads
+// it, whole (`view_pipe.pion`). Names match `shared/shapes/devices.ts` (`ScreenCard`) 1:1.
+
+import "json"
+
+fn sc_is_u32(n : Int64) -> Bool {
+  n >= 0L && n <= 4294967295L
+}
+
+pub fn typed_screen_card_valid(v : TypedScreenCardView) -> Bool {
+  sc_is_u32(v.width) && sc_is_u32(v.height)
+}
+
+#derive(Eq, Json)
+pub struct TypedScreenCardView {
+  pub kind : String
+  pub title : String
+  pub line : String
+  pub link : String
+  pub gone : Bool
+  pub peek : Bool
+  pub width : Int64
+  pub height : Int64
+}

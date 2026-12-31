@@ -1,0 +1,385 @@
+// Deterministic coverage for Wave 10M-2B 3-scalar reserve-at-send S3 pacer.
+
+fn psa_pace(p : Pace, ceiling_ref : Array[Double], now_ref : Array[Double], rtts_ref : Array[Array[RttSample]], sleeps : Array[Double], sleep_ok : () -> Bool) -> S3Pace {
+  S3Pace::{
+    wait_prior: fn(c : Double, at : Double, r : Array[RttSample]) -> Double { p.wait_prior_ms(c, at, r) },
+    reserve: fn(n : Int, c : Double, at : Double, r : Array[RttSample]) -> Result[PaceTicket, S3ErrorKind] { Ok(p.reserve(n, c, at, r)) },
+    wait_ticket: fn(t : PaceTicket, c : Double, at : Double, r : Array[RttSample]) -> Double { p.wait_ticket_ms(t, c, at, r) },
+    rate: fn() -> Double { ceiling_ref[0] },
+    now_ms: fn() -> Double { now_ref[0] },
+    rtts: fn() -> Array[RttSample] { rtts_ref[0] },
+    sleep: fn(ms : Double) -> Bool {
+      sleeps.push(ms)
+      now_ref[0] = now_ref[0] + ms
+      sleep_ok()
+    },
+  }
+}
+
+fn psa_near(a : Double, b : Double, eps : Double) -> Bool {
+  let d = a - b
+  (if d < 0.0 { -d } else { d }) <= eps
+}
+
+fn psa_broker_cfg() -> BrokerConfig {
+  match BrokerConfig::new(
+    "https://broker.example.test",
+    "dom-psa",
+    "backup",
+    "tok-psa",
+    "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+    presign_ttl_sec=180L,
+    max_object_bytes=broker_default_max_object_bytes,
+  ) {
+    Ok(c) => c
+    Err(e) => panic(e)
+  }
+}
+
+fn psa_grant(key : String, sha : String, size : Int64, now_ms : Int64, url : String) -> Bytes {
+  base_codec::json_stringify(base_codec::json_obj([
+    ("url", base_codec::json_str(url)),
+    ("method", base_codec::json_str("PUT")),
+    ("key", base_codec::json_str(key)),
+    ("sha256", base_codec::json_str(sha)),
+    ("maxBytes", base_codec::json_int64(size)),
+    ("issuedAtMs", base_codec::json_int64(now_ms)),
+    ("expiresAtMs", base_codec::json_int64(now_ms + 180000L)),
+    ("headers", base_codec::json_obj([
+      ("if-none-match", base_codec::json_str("*")),
+      ("x-sf-sha256", base_codec::json_str(sha)),
+    ])),
+  ])).to_bytes()
+}
+
+test "pace reserve-at-send: single 4 MB PUT at 8 Mbps matches max(pace, send)" {
+  let payload = Bytes::new(4000000)
+  let target = pm_target()
+
+  // 1. Slow send (4000ms) -> 0ms post-send sleep, total 4000ms (never 7750ms).
+  let p_slow = Pace::new()
+  let now_slow = [0.0]
+  let sleeps_slow : Array[Double] = []
+  let c_slow = S3Client::new(
+    target,
+    fn() -> Int64 { now_slow[0].to_int64() },
+    fn(_m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      now_slow[0] = now_slow[0] + 4000.0
+      Ok(S3HttpResponse::{ status: 200, headers: Map::new(), body: Bytes::new(0) })
+    },
+    pace=Some(psa_pace(p_slow, [1000000.0], now_slow, [[]], sleeps_slow, fn() { true })),
+  )
+  debug_assert(c_slow.object_request("PUT", "k1", Map::new(), payload).is_ok(), "slow 4MB PUT ok")
+  debug_assert(sleeps_slow.length() == 0, "slow send needs 0 post-send sleep")
+  debug_assert(psa_near(now_slow[0], 4000.0, 0.001), "slow send finishes at 4000ms")
+
+  // 2. Fast LAN send (100ms) -> sleeps 3650ms (burst 250ms absorbs 250KB).
+  let p_fast = Pace::new()
+  let now_fast = [0.0]
+  let sleeps_fast : Array[Double] = []
+  let c_fast = S3Client::new(
+    target,
+    fn() -> Int64 { now_fast[0].to_int64() },
+    fn(_m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      now_fast[0] = now_fast[0] + 100.0
+      Ok(S3HttpResponse::{ status: 200, headers: Map::new(), body: Bytes::new(0) })
+    },
+    pace=Some(psa_pace(p_fast, [1000000.0], now_fast, [[]], sleeps_fast, fn() { true })),
+  )
+  debug_assert(c_fast.object_request("PUT", "k2", Map::new(), payload).is_ok(), "fast 4MB PUT ok")
+  debug_assert(psa_near(now_fast[0], 3750.0, 0.001), "fast send enforces 8 Mbps ceiling (3750ms after 250ms burst)")
+
+  // 3. Two consecutive 4 MB PUTs with 4000ms sends -> total 8000ms (no double charge).
+  debug_assert(c_slow.object_request("PUT", "k3", Map::new(), payload).is_ok(), "second 4MB PUT ok")
+  debug_assert(sleeps_slow.length() == 0 && psa_near(now_slow[0], 8000.0, 0.001), "back-to-back 4MB PUTs take 8000ms total")
+}
+
+test "pace reserve-at-send: broker presign failure/expiry/secret URL leave zero ghost debt" {
+  let cfg = psa_broker_cfg()
+  let key = "backup/ws/objects/cas/clean.enc"
+  let payload = Bytes::new(1000000)
+  let sha = crypto::sha256_hex(payload)
+  let base_ms = 1700000000000L
+  let p = Pace::new()
+  let now_ref = [base_ms.to_double()]
+  let sleeps : Array[Double] = []
+  let mode = [0] // 0=presign 500, 1=expired grant, 2=secret URL, 3=ok
+
+  let client = BrokerClient::new(
+    cfg,
+    fn() -> Int64 { now_ref[0].to_int64() },
+    fn(m : String, u : String, _hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      if m == "POST" && u.ends_with("/v1/replica/presign-put") {
+        if mode[0] == 0 {
+          return Ok(S3HttpResponse::{ status: 500, headers: Map::new(), body: Bytes::new(0) })
+        }
+        if mode[0] == 1 {
+          return Ok(S3HttpResponse::{ status: 200, headers: Map::new(), body: psa_grant(key, sha, payload.length().to_int64(), base_ms - 180000L, "https://storage.example.test/" + key + "?s=1") })
+        }
+        if mode[0] == 2 {
+          return Ok(S3HttpResponse::{ status: 200, headers: Map::new(), body: psa_grant(key, sha, payload.length().to_int64(), base_ms, "https://storage.example.test/" + key + "?k=" + cfg.encryption_key) })
+        }
+        return Ok(S3HttpResponse::{ status: 200, headers: Map::new(), body: psa_grant(key, sha, payload.length().to_int64(), base_ms, "https://storage.example.test/" + key + "?s=ok") })
+      }
+      let hs : Map[String, String] = Map::new()
+      hs.set("etag", "\"ok1\"")
+      Ok(S3HttpResponse::{ status: 200, headers: hs, body: Bytes::new(0) })
+    },
+    pace=Some(psa_pace(p, [1000000.0], now_ref, [[]], sleeps, fn() { true })),
+  )
+  debug_assert(client.put_immutable(key, payload).is_err(), "presign 500 fails")
+  mode[0] = 1
+  debug_assert(client.put_immutable(key, payload).is_err(), "expired grant fails")
+  mode[0] = 2
+  debug_assert(client.put_immutable(key, payload).is_err(), "secret URL fails")
+  debug_assert(p.wait_prior_ms(1000000.0, now_ref[0], []) == 0.0, "zero ghost debt after failed presigns")
+  mode[0] = 3
+  debug_assert(client.put_immutable(key, payload).is_ok(), "subsequent valid PUT succeeds")
+  debug_assert(psa_near(now_ref[0] - base_ms.to_double(), 750.0, 0.001), "only the valid PUT was billed")
+}
+
+test "pace reserve-at-send: dynamic ceiling, LEDBAT slow start, 0->2Mbps exemption, and epoch invalidation" {
+  // 1. 8 Mbps -> 0.1 Mbps piecewise integration via note_ceiling.
+  let p = Pace::new()
+  let t1 = p.reserve(1000000, bytes_per_second(8.0), 0.0, [])
+  // After 500ms at 8 Mbps (1MB/s), budget is 500,000 B; drop ceiling to 0.1 Mbps (12,500 B/s).
+  p.note_ceiling(bytes_per_second(0.1), 500.0)
+  // After 1000ms more (t=1500) at 12,500 B/s, budget is 512,500 B; target is 750,000 B; rem = 237,500 B -> 19,000 ms.
+  let w_down = p.wait_ticket_ms(t1, bytes_per_second(0.1), 1500.0, [])
+  debug_assert(psa_near(w_down, 19000.0, 0.01), "piecewise 8->0.1 Mbps integration exact, got " + w_down.to_string())
+
+  // 2. 0.1 -> 8 Mbps without RTT speeds up immediately.
+  p.note_ceiling(bytes_per_second(8.0), 1500.0)
+  let w_up = p.wait_ticket_ms(t1, bytes_per_second(8.0), 1500.0, [])
+  debug_assert(psa_near(w_up, 237.5, 0.01), "no-RTT 0.1->8 Mbps speeds up immediately, got " + w_up.to_string())
+
+  // 3. 0.1 -> 8 Mbps with RTT retains LEDBAT gradual recovery (not jumped straight to ceiling).
+  let p_rtt = Pace::new()
+  let rtts = [RttSample::{ key: "peer", ms: 20.0 }]
+  let _ = p_rtt.reserve(100000, bytes_per_second(0.1), 0.0, rtts)
+  let r_low = p_rtt.current_rate().unwrap_or(0.0)
+  p_rtt.note_ceiling(bytes_per_second(8.0), 100.0)
+  let r_after = p_rtt.current_rate().unwrap_or(0.0)
+  debug_assert(psa_near(r_after, r_low, 0.001), "with RTT samples, note_ceiling preserves LEDBAT rate")
+
+  // 4. 0 -> 2 Mbps in-flight exemption and LEDBAT slow start preserved.
+  let p_zero = Pace::new()
+  let t_exempt = p_zero.reserve(500000, 0.0, 0.0, [])
+  debug_assert(t_exempt.epoch < 0L, "ceiling=0 reserve returns none ticket")
+  p_zero.note_ceiling(bytes_per_second(2.0), 100.0)
+  debug_assert(p_zero.current_rate().is_none(), "note_ceiling after unpaced preserves slow start")
+  let c2 = bytes_per_second(2.0) // 250,000 B/s
+  debug_assert(p_zero.wait_ticket_ms(t_exempt, c2, 100.0, []) == 0.0, "in-flight exempt ticket never sleeps")
+  // Fresh 0 -> 2 Mbps transition with RTT samples on the first advance still starts in LEDBAT slow start.
+  let p_zero_rtt = Pace::new()
+  let t_exempt_rtt = p_zero_rtt.reserve(500000, 0.0, 0.0, [])
+  p_zero_rtt.note_ceiling(c2, 100.0)
+  debug_assert(p_zero_rtt.current_rate().is_none(), "note_ceiling after unpaced preserves slow start")
+  let _ = p_zero_rtt.reserve(1000, c2, 200.0, rtts)
+  let r_start = p_zero_rtt.current_rate().unwrap_or(0.0)
+  debug_assert(r_start < c2 * 0.5, "new RTT-sampled request after 0->2Mbps starts in LEDBAT slow start, got " + r_start.to_string())
+  debug_assert(p_zero_rtt.wait_ticket_ms(t_exempt_rtt, c2, 200.0, rtts) == 0.0, "exempt ticket still never sleeps under RTT")
+
+  // 5. 0.1 -> 0 -> 0.1 epoch invalidation blocks ghost ticket resurrection.
+  let p_ep = Pace::new()
+  let t_old = p_ep.reserve(1000000, bytes_per_second(0.1), 0.0, [])
+  debug_assert(p_ep.wait_ticket_ms(t_old, 0.0, 100.0, []) == 0.0, "ceiling=0 clears wait and bumps epoch")
+  debug_assert(p_ep.wait_ticket_ms(t_old, bytes_per_second(0.1), 250.0, []) == 0.0, "stale epoch ticket never resurrects")
+}
+
+test "pace reserve-at-send: concurrency interleaving, reverse completion, and 65-request overtake" {
+  let c = 1000000.0
+
+  // 1. B@0..4600ms and A@4500..4700ms produce identical waits in both completion orders.
+  let p1 = Pace::new()
+  let tb1 = p1.reserve(4694345, c, 0.0, [])
+  let ta1 = p1.reserve(4000000, c, 4500.0, [])
+  debug_assert(p1.wait_ticket_ms(tb1, c, 4600.0, []) == 0.0, "order 1: B wait=0")
+  debug_assert(psa_near(p1.wait_ticket_ms(ta1, c, 4700.0, []), 3744.345, 0.001), "order 1: A wait=3744.345ms")
+  debug_assert(psa_near(p1.spent_bytes, 8444345.0, 0.001), "order 1: spent=8,444,345")
+
+  let p2 = Pace::new()
+  let tb2 = p2.reserve(4694345, c, 0.0, [])
+  let ta2 = p2.reserve(4000000, c, 4500.0, [])
+  debug_assert(psa_near(p2.wait_ticket_ms(ta2, c, 4700.0, []), 3744.345, 0.001), "order 2: A wait=3744.345ms")
+  debug_assert(p2.wait_ticket_ms(tb2, c, 4600.0, []) == 0.0, "order 2: B wait=0")
+  debug_assert(psa_near(p2.spent_bytes, 8444345.0, 0.001), "order 2: spent=8,444,345")
+
+  // 2. Reverse completion A@0ms, B@100ms preserves full tail debt.
+  let p_rev = Pace::new()
+  let ta = p_rev.reserve(500000, c, 0.0, [])
+  let tb = p_rev.reserve(500000, c, 100.0, [])
+  debug_assert(psa_near(p_rev.wait_ticket_ms(tb, c, 150.0, []), 600.0, 0.001), "B waits full combined debt")
+  debug_assert(psa_near(p_rev.wait_ticket_ms(ta, c, 200.0, []), 50.0, 0.001), "A waits its own remaining debt")
+
+  // 3. 65 fast requests overtaking slow A@0ms (no 64-entry ring overflow).
+  let p_many = Pace::new()
+  let t_slow = p_many.reserve(1000000, c, 0.0, [])
+  for i in 0..<65 {
+    let tf = p_many.reserve(10000, c, (i + 1).to_double(), [])
+    let _ = p_many.wait_ticket_ms(tf, c, (i + 1).to_double(), [])
+  }
+  debug_assert(psa_near(p_many.wait_ticket_ms(t_slow, c, 100.0, []), 650.0, 0.001), "slow A ticket unaffected by 65 fast overtakers")
+
+  // 4. wait=false control write interleaving charges debt and never sleeps.
+  let p_ctrl = Pace::new()
+  let sleeps_ctrl : Array[Double] = []
+  let now_ctrl = [0.0]
+  let ctrl_cli = S3Client::new(
+    pm_target(),
+    fn() -> Int64 { 0L },
+    fn(_m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      Ok(S3HttpResponse::{ status: 200, headers: Map::new(), body: Bytes::new(0) })
+    },
+    pace=Some(psa_pace(p_ctrl, [c], now_ctrl, [[]], sleeps_ctrl, fn() { true })),
+  )
+  debug_assert(ctrl_cli.put_conditional("p/fence.enc", Bytes::new(500000), None).is_err() || sleeps_ctrl.length() == 0, "control write never sleeps")
+  debug_assert(sleeps_ctrl.length() == 0 && psa_near(p_ctrl.wait_prior_ms(c, 0.0, []), 250.0, 0.001), "control write charged shared debt without sleeping")
+}
+
+test "pace reserve-at-send: BYO S3 cancel during signing leaves zero debt, cancel in send retains debt" {
+  let c = 1000000.0
+  let payload = Bytes::new(500000)
+
+  // 1. Cancel flipped inside S3Client.now_ms (during sign_s3_request): 0 sends, 0 ghost debt.
+  let p_sign = Pace::new()
+  let now_sign = [0.0]
+  let stop_sign = [false]
+  let sends_sign = [0]
+  let pace_sign = S3Pace::{
+    wait_prior: fn(ceil : Double, at : Double, r : Array[RttSample]) -> Double { p_sign.wait_prior_ms(ceil, at, r) },
+    reserve: fn(n : Int, ceil : Double, at : Double, r : Array[RttSample]) -> Result[PaceTicket, S3ErrorKind] {
+      if stop_sign[0] { return Err(S3ErrorKind::Cancelled) }
+      Ok(p_sign.reserve(n, ceil, at, r))
+    },
+    wait_ticket: fn(t : PaceTicket, ceil : Double, at : Double, r : Array[RttSample]) -> Double { p_sign.wait_ticket_ms(t, ceil, at, r) },
+    rate: fn() -> Double { c },
+    now_ms: fn() -> Double { now_sign[0] },
+    rtts: fn() -> Array[RttSample] { [] },
+    sleep: fn(_ms : Double) -> Bool { true },
+  }
+  let cli_sign = S3Client::new(
+    pm_target(),
+    fn() -> Int64 { stop_sign[0] = true; 0L },
+    fn(_m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      sends_sign[0] = sends_sign[0] + 1
+      Ok(S3HttpResponse::{ status: 200, headers: Map::new(), body: Bytes::new(0) })
+    },
+    pace=Some(pace_sign),
+  )
+  match cli_sign.object_request("PUT", "k-sign-cancel", Map::new(), payload) {
+    Err(S3ErrorKind::Cancelled) => ()
+    _ => panic("expected Cancelled when stop flipped during signing")
+  }
+  debug_assert(sends_sign[0] == 0, "cancel during signing sends 0 HTTP requests")
+  debug_assert(p_sign.wait_prior_ms(c, 0.0, []) == 0.0, "cancel during signing leaves zero ghost debt")
+
+  // 2. Cancel flipped inside send after entering transport: 1 send, debt retained (no refund).
+  let p_send = Pace::new()
+  let now_send = [0.0]
+  let stop_send = [false]
+  let sends_send = [0]
+  let pace_send = S3Pace::{
+    wait_prior: fn(ceil : Double, at : Double, r : Array[RttSample]) -> Double { p_send.wait_prior_ms(ceil, at, r) },
+    reserve: fn(n : Int, ceil : Double, at : Double, r : Array[RttSample]) -> Result[PaceTicket, S3ErrorKind] {
+      if stop_send[0] { return Err(S3ErrorKind::Cancelled) }
+      Ok(p_send.reserve(n, ceil, at, r))
+    },
+    wait_ticket: fn(t : PaceTicket, ceil : Double, at : Double, r : Array[RttSample]) -> Double { p_send.wait_ticket_ms(t, ceil, at, r) },
+    rate: fn() -> Double { c },
+    now_ms: fn() -> Double { now_send[0] },
+    rtts: fn() -> Array[RttSample] { [] },
+    sleep: fn(_ms : Double) -> Bool { true },
+  }
+  let cli_send = S3Client::new(
+    pm_target(),
+    fn() -> Int64 { 0L },
+    fn(_m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      sends_send[0] = sends_send[0] + 1
+      stop_send[0] = true
+      Err("S3 request cancelled")
+    },
+    pace=Some(pace_send),
+  )
+  match cli_send.object_request("PUT", "k-send-cancel", Map::new(), payload) {
+    Err(S3ErrorKind::Cancelled) => ()
+    _ => panic("expected Cancelled when cancelled in send")
+  }
+  debug_assert(sends_send[0] == 1, "transport entered once")
+  debug_assert(p_send.wait_prior_ms(c, 0.0, []) > 0.0, "debt retained after entering send")
+}
+
+test "pace reserve-at-send: Broker pre-send cancel leaves zero debt, cancel in send retains debt" {
+  let cfg = psa_broker_cfg()
+  let key = "backup/ws/objects/cas/cancel.enc"
+  let payload = Bytes::new(500000)
+  let sha = crypto::sha256_hex(payload)
+  let base_ms = 1700000000000L
+  let c = 1000000.0
+
+  // 1. put_immutable: abort_send flips after presign-put succeeds and before PUT -> 0 PUTs, 0 ghost debt.
+  let p_pre = Pace::new()
+  let now_pre = [base_ms.to_double()]
+  let abort_pre = [false]
+  let puts_pre = [0]
+  let cli_pre = BrokerClient::new(
+    cfg,
+    fn() -> Int64 { base_ms },
+    fn(m : String, u : String, _hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      if m == "POST" && u.ends_with("/v1/replica/presign-put") {
+        abort_pre[0] = true
+        return Ok(S3HttpResponse::{ status: 200, headers: Map::new(), body: psa_grant(key, sha, payload.length().to_int64(), base_ms, "https://storage.example.test/" + key + "?s=1") })
+      }
+      puts_pre[0] = puts_pre[0] + 1
+      Ok(S3HttpResponse::{ status: 200, headers: Map::new(), body: Bytes::new(0) })
+    },
+    abort_send=Some(fn() { abort_pre[0] }),
+    pace=Some(psa_pace(p_pre, [c], now_pre, [[]], [], fn() { true })),
+  )
+  match cli_pre.put_immutable(key, payload) {
+    Err(S3ErrorKind::Cancelled) => ()
+    _ => panic("expected Cancelled before Broker PUT")
+  }
+  debug_assert(puts_pre[0] == 0, "no PUT sent after pre-send abort")
+  debug_assert(p_pre.wait_prior_ms(c, now_pre[0], []) == 0.0, "zero ghost debt after Broker pre-send abort")
+
+  // 2. put_conditional (control write): abort_send already true -> 0 sends, 0 ghost debt.
+  let p_ctrl = Pace::new()
+  let sends_ctrl = [0]
+  let cli_ctrl = BrokerClient::new(
+    cfg,
+    fn() -> Int64 { base_ms },
+    fn(_m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      sends_ctrl[0] = sends_ctrl[0] + 1
+      Ok(S3HttpResponse::{ status: 200, headers: Map::new(), body: Bytes::new(0) })
+    },
+    abort_send=Some(fn() { true }),
+    pace=Some(psa_pace(p_ctrl, [c], now_pre, [[]], [], fn() { true })),
+  )
+  match cli_ctrl.put_conditional("backup/ws/origin.enc", Bytes::new(500000), None) {
+    Err(S3ErrorKind::Cancelled) => ()
+    _ => panic("expected Cancelled on aborted Broker control write")
+  }
+  debug_assert(sends_ctrl[0] == 0 && p_ctrl.wait_prior_ms(c, now_pre[0], []) == 0.0, "aborted control write leaves zero debt")
+
+  // 3. put_immutable: cancel inside PUT send retains debt (no refund).
+  let p_in = Pace::new()
+  let puts_in = [0]
+  let cli_in = BrokerClient::new(
+    cfg,
+    fn() -> Int64 { base_ms },
+    fn(m : String, u : String, _hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      if m == "POST" && u.ends_with("/v1/replica/presign-put") {
+        return Ok(S3HttpResponse::{ status: 200, headers: Map::new(), body: psa_grant(key, sha, payload.length().to_int64(), base_ms, "https://storage.example.test/" + key + "?s=1") })
+      }
+      puts_in[0] = puts_in[0] + 1
+      Err("S3 request cancelled")
+    },
+    pace=Some(psa_pace(p_in, [c], now_pre, [[]], [], fn() { true })),
+  )
+  match cli_in.put_immutable(key, payload) {
+    Err(S3ErrorKind::Cancelled) => ()
+    _ => panic("expected Cancelled inside Broker PUT send")
+  }
+  debug_assert(puts_in[0] == 1 && p_in.wait_prior_ms(c, now_pre[0], []) > 0.0, "debt retained after entering Broker PUT send")
+}

@@ -879,3 +879,32 @@ pub fn row_to_json_cols(
   }
   base_codec::json_obj(fields)
 }
+
+/// Matches `^pasted-text-a9f10000-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.txt$` (length 52).
+pub fn is_agy_file_input_name(name : String) -> Bool {
+  if name.length() != 52 || !name.starts_with("pasted-text-a9f10000-") || !name.ends_with(".txt") { return false }
+  let is_hex = fn(c : Int) -> Bool { (c >= 48 && c <= 57) || (c >= 97 && c <= 102) }
+  for i in 21..<48 {
+    let c = name.code_unit_at(i)
+    if i == 25 || i == 30 || i == 35 {
+      if c != 45 { return false }
+    } else if i == 26 {
+      if c != 52 { return false }
+    } else if i == 31 {
+      if c != 56 && c != 57 && c != 97 && c != 98 { return false }
+    } else if !is_hex(c) {
+      return false
+    }
+  }
+  true
+}
+
+/// Whether the `merged` view projects `agy_text` (which `station_store` only builds after
+/// `entries.agy_text` exists). Reads the already-cached `sqlite_master_sql("view", "merged")`
+/// populated by `merged_read_ready` / `words_of`, costing zero extra SQLite VM steps.
+pub fn merged_has_agy_text(db : sql_db::Db) -> Bool {
+  match db.sqlite_master_sql("view", "merged") {
+    Ok(Some(sql)) => sql.contains("agy_text")
+    _ => false
+  }
+}

@@ -1,0 +1,35 @@
+// One file's peek for its card (`filePeek`, `shared/shapes/common.ts` `FilePeek`, `FilePeekLines`, `FilePeekImage`),
+// as the core makes it and the app reads it, whole (`view_pipe.pion`). Optional fields omit `None` on write via
+// `strip_null_fields` and accept omitted keys or explicit `null` on decode.
+
+import "json"
+
+#derive(Eq, Json)
+pub struct TypedFilePeekLines {
+  pub start : Int64
+  pub text : Rows[String]
+  pub at : Option[Int64]
+}
+
+#derive(Eq, Json)
+pub struct TypedFilePeekImage {
+  #json(rename = "type")
+  pub mime_type : String
+  pub picture : String
+}
+
+#derive(Eq, Json)
+pub struct TypedFilePeekView {
+  pub kind : String
+  pub path : String
+  pub name : String
+  pub size : Int64
+  pub mtime : Int64
+  #json(rename = "type")
+  pub mime_type : String
+  pub lines : Option[TypedFilePeekLines]
+  pub image : Option[TypedFilePeekImage]
+  pub entries : Option[Rows[String]]
+  pub count : Option[Int64]
+  pub time : Option[Fields[TypedStampEntry]]
+}

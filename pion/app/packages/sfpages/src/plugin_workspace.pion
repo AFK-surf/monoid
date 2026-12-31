@@ -419,6 +419,15 @@ fn plugin_detail_views(pv : Option[codec::Json]) -> Array[(String, String)] {
       out.push((vid, if title != "" { title } else { vid }))
     }
   }
+  for cl in settings::items(pv, "chatListViews") {
+    let m = Some(cl)
+    let vid = settings::text(m, "id")
+    if vid != "" && !seen.contains(vid) {
+      let title = settings::text(m, "title")
+      seen.push(vid)
+      out.push((vid, if title != "" { title } else { vid }))
+    }
+  }
   out
 }
 

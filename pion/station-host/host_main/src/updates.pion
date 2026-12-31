@@ -221,6 +221,7 @@ struct Updates {
   station_only : Bool
   door : host_upkeep::UpdatesDoor
   stop : host_runtime::CancelToken
+  mut busy : Option[host_mesh::PlaneInbox]
   works : Works
   // The keys the station's releases are signed with.
   trusted : Map[String, String]

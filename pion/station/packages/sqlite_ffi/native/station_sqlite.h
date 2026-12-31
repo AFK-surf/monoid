@@ -21,6 +21,8 @@ int32_t stq_file_id(const char *path, int64_t *out_dev, int64_t *out_ino);
 int32_t stq_file_stamp(const char *path, int64_t *out_w0, int64_t *out_w1, int64_t *out_w2, int64_t *out_w3);
 int32_t stq_file_stamp_handle(int64_t db, const char *path, int64_t *out_w0, int64_t *out_w1, int64_t *out_w2, int64_t *out_w3);
 int32_t stq_sync_main(int64_t db);
+int64_t stq_main_file_size(int64_t db);
+int32_t stq_preheat_main_chunk(int64_t db, int64_t offset, int32_t len, void *buf);
 int32_t stq_disable_memstatus(void);
 int32_t stq_has_search_match(void);
 int64_t stq_open(const char *path, int32_t flags, int32_t busy_timeout_ms);
@@ -107,6 +109,10 @@ int64_t stq_db_memory_highwater(int32_t reset);
 // Frees what the connection's page caches keep but need not (`sqlite3_db_release_memory`: clean, unpinned pages), on
 // the thread holding it as every call on it; 0 once done, STQ_SQLITE_MISUSE for a handle closed or never opened.
 int32_t stq_db_release_memory(int64_t db);
+// Updates this connection's cached page-cache byte count in `stq_db_memory_used` using `STQ_DBSTATUS_CACHE_USED`
+// alone (O(1), no lock, no schema/statement walk, leaves stale flags and tick counter untouched). Returns 0 if
+// closed or invalid.
+int64_t stq_refresh_cache_mem(int64_t db);
 // As `stq_db_release_memory`, and its parsed schema too (`PRAGMA writable_schema=RESET`), for a connection going idle:
 // each keeps its own, megabytes on a store of many triggers. It stays open with every setting it has; its next
 // statement reads the schema again. In a transaction only the pages go.

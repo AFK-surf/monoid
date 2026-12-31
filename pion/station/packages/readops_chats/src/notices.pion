@@ -1246,8 +1246,11 @@ pub fn said_notices(
       if base_codec::json_eq(ak, base_codec::json_str("person")) {
         let author = readops_core::js_text(readops_core::json_val_or_null(e, "author"))
         let raw_text = match readops_core::json_val(e, "text") {
-          Some(base_codec::Json::Str(s)) => s
-          _ => ""
+          Some(base_codec::Json::Str(s)) if s != "" => s
+          _ => match readops_core::json_val(e, "agyText") {
+            Some(base_codec::Json::Str(s)) => s
+            _ => ""
+          }
         }
         let ms = member_mentions_in(raw_text, exclude=Some(author))
         last_person = Some((e, ms))
@@ -1322,8 +1325,11 @@ pub fn said_notices(
           Err(e) => return Err(e)
         }
         let raw_text = match readops_core::json_val(pe, "text") {
-          Some(base_codec::Json::Str(s)) => s
-          _ => ""
+          Some(base_codec::Json::Str(s)) if s != "" => s
+          _ => match readops_core::json_val(pe, "agyText") {
+            Some(base_codec::Json::Str(s)) => s
+            _ => ""
+          }
         }
         let text = if !js_blank(raw_text) { raw_text } else { word_of(args, "file") }
         match notice(db, known, untitled, id, readops_core::json_val_or_null(pe, "n"), session, "message", by, text, Some(author), mentioned=pm.1, only_mentioned=true) {
@@ -1339,8 +1345,11 @@ pub fn said_notices(
         Err(e) => return Err(e)
       }
       let raw_text = match readops_core::json_val(p, "text") {
-        Some(base_codec::Json::Str(s)) => s
-        _ => ""
+        Some(base_codec::Json::Str(s)) if s != "" => s
+        _ => match readops_core::json_val(p, "agyText") {
+          Some(base_codec::Json::Str(s)) => s
+          _ => ""
+        }
       }
       let text = if !js_blank(raw_text) { raw_text } else { word_of(args, "file") }
       match notice(

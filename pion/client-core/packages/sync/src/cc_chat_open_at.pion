@@ -20,10 +20,16 @@ fn ClientCore::open_at_weighted(
   held : Option[ChatOpenHeld],
 ) -> Bool {
   let (from, to, latest, span_max) = win
-  let gen = self.db.table_generation("entry")
+  let db = self.db
+  let entry_guard = store::DbGuard::new(["entry"])
+  let guard_ok = entry_guard.settle(db) is store::DbSettle::Reset
   let w = match store::chat_window_at_weighted(self.md_store_for(st), th, at.0, at.1, from, to) {
     sql::SqlResult::Ok(w) if w.raw.length() > 0 => w
     _ => return false
+  }
+  if !physical_equal(db, self.db) || self.db.is_closed() || (guard_ok && !entry_guard.is_current(self.db)) {
+    if held is Some(h) { h.at_window.clear() }
+    return false
   }
   // (a hole above it asked of the station with the screen whole short of `to`: opened as before, so what that read
   // brings up to `to` is in its window)
@@ -39,9 +45,11 @@ fn ClientCore::open_at_weighted(
   page.at_offset = at_offset
   page.has_gap = w.fwd_gap
   // (held only on a trusted handle, as `ChatOpenHeld` holds what it reads)
-  if held is Some(h) && !self.db.is_closed() && store::row_cache_trusted(self.db) {
+  if held is Some(h) {
     h.at_window.clear()
-    h.at_window.push((st, th, gen, w))
+    if guard_ok && physical_equal(db, self.db) && entry_guard.is_current(self.db) {
+      h.at_window.push((st, th, db, entry_guard, w))
+    }
   }
   self.chat_page_opened(st, th, page)
   guard slot is Some(slot) else { return true }
@@ -59,12 +67,15 @@ fn ClientCore::open_at_weighted(
 /// `entry` since, none read yet), their trees read as a page read ahead of its view reads them.
 fn ClientCore::page_at_window(self : ClientCore, p : ChatPage, st : String, th : Int, held : Option[ChatOpenHeld]) -> Option[Array[(Int, base_codec::Json)]] {
   guard held is Some(h) && h.at_window.length() > 0 else { return None }
-  let (hs, hth, gen, w) = h.at_window[0]
+  let (hs, hth, hdb, entry_guard, w) = h.at_window[0]
   h.at_window.clear()
-  if self.db.is_closed() || !store::row_cache_trusted(self.db) || hs != st || hth != th || gen != self.db.table_generation("entry") || p.entries.is_some() || p.first != Some(w.raw[0].0) {
+  if !physical_equal(hdb, self.db) || !entry_guard.is_current(self.db) || hs != st || hth != th || p.entries.is_some() || p.first != Some(w.raw[0].0) {
     return None
   }
   let _ = store::preload_chat_markdown(self.md_store_for(st), w.entries, w.raw)
+  if !physical_equal(hdb, self.db) || !entry_guard.is_current(self.db) || p.entries.is_some() || p.first != Some(w.raw[0].0) {
+    return None
+  }
   p.has_gap = w.fwd_gap
   p.tail_changed = false
   p.entries = Some(w.raw)

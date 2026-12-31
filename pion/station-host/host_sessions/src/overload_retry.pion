@@ -1,7 +1,6 @@
 import "base_codec"
 import "host_runtime"
 import "host_upkeep"
-import "sessions_actors"
 import "sql_db"
 import "station_ops"
 import "station_store"
@@ -21,7 +20,7 @@ fn overloaded_wait(
   now_mono_ms : Int64,
 ) -> Bool {
   let tries = owner.failover.overloaded_retries.get(key).unwrap_or(0)
-  let secs = sessions_actors::retry_after(tries).to_int64()
+  let secs = retry_after(tries).to_int64()
   owner.failover.overloaded_retries.set(key, tries + 1)
   if !overloaded_said_in(db, owner, key, run.turn) {
     net_tell(w_opt, db, owner, key, run.turn, now_ms, notice="station.notice.overloaded")

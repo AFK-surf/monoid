@@ -1768,11 +1768,23 @@ test "trusted devices: approval prompts and return data are scoped to the active
   if security_return_for(settings::Here::{ ..here, workspace: "elsewhere" }) is Some(_) { panic("wrong workspace") }
   sfbase::reset()
   if security_return_for(here) is Some(_) { panic("retained on reset") }
-  for list in ["pairing", "pendingApprovals"] {
-    let row = settings::obj([("email", settings::str(here.email)), ("kind", settings::str("app")), ("ownRequest", codec::Json::True)])
-    let data = Some(settings::obj([(list, codec::Json::Array([row]))]))
-    if my_new_device(data, list, here.email) is None || my_new_device(data, list, "other@example.com") is Some(_) { panic(list) }
+  let pair_row = core_bus::TypedLockPairing::{
+    device: "d1", name: "Lin", email: here.email, kind: "app", label: "Mac", code: "482915", device_text: "Mac",
+    device_code: None, build: None, own_request: Some(true), will_sign: None, handover_vaults: None, role_text: None,
+    workspaces: core_bus::Rows::of([]), created_at: 0L, time: None, until: 1000L, until_text: "14:05",
   }
+  let pend_row = core_bus::TypedLockPendingApproval::{
+    id: "p1", device: "d2", name: "Lin", email: here.email, kind: "app", label: "iPad", device_text: "iPad",
+    device_code: None, own_request: Some(true), will_sign: None, handover_vaults: None, role_text: None,
+    workspaces: core_bus::Rows::of([]), created_at: 0L, expires_at: 1000L, until_text: "14:05",
+  }
+  let data = Some(core_bus::TypedLockPromptsView::{
+    pairing: core_bus::Rows::of([pair_row]),
+    asks: core_bus::Rows::of([]),
+    pending_approvals: core_bus::Rows::of([pend_row]),
+  })
+  if my_new_pairing(data, here.email) is None || my_new_pairing(data, "other@example.com") is Some(_) { panic("pairing") }
+  if my_new_pending(data, here.email) is None || my_new_pending(data, "other@example.com") is Some(_) { panic("pendingApprovals") }
 }
 
 test "trusted devices: another window cannot see the return, revocation and workspace handover clear it even in the background" {

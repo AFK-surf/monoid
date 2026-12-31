@@ -64,6 +64,7 @@ fn refuse_stopping(req : Request, data : String = "") -> Unit {
     ReleaseHandoffMoveReserve(_,_,ch) => { let _ = ch.send(false) }
     PruneTurnWaiter(_,_) => ()
     HoldStopped(_,ch) => { let _ = ch.send(false) }
+    StagedLetGo(ch) => { let _ = ch.send(false) }
     LeasePath(_,ch) => { let _ = ch.send(false) }
     RunningSessions(ch) => { let _ = ch.send("") }
     EvictAllIdle(ch) => { let _ = ch.send(0) }

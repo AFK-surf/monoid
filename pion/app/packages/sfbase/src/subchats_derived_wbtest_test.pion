@@ -30,7 +30,7 @@ fn sc_json_item(station : String, session : String, title : String, mark? : Stri
     ("archived", if archived { codec::Json::True } else { codec::Json::False }),
     ("note", codec::Json::String(if archived { "archived" } else { "" })),
     ("led", if led { codec::Json::True } else { codec::Json::False }),
-    ("last", codec::Json::Object(collections::ordered_map_from_array([("preview", codec::Json::String("last-" + session))]))),
+    ("last", codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(1.0, Option::None)), ("preview", codec::Json::String("last-" + session))]))),
     ("stationEmoji", codec::Json::String("")),
     ("stationIcon", codec::Json::String("glyph:laptop:teal")),
     ("agents", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("a1")), ("maker", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("openai"))]))), ("runtime", codec::Json::String("codex")), ("agentText", codec::Json::String("Agent"))]))])),
@@ -266,7 +266,10 @@ test "opened_list_now with non-empty fallback bypasses chatSubchats subscription
   let changes = signals::signal(0)
   let src = sc_source(value, changes, reads=reads)
   let r = sc_chat_ref("ws1/st1", "lead")
-  let fb = [opened_item_of(Some(sc_json_item("ws1/st1", "fb", "Fallback")))]
+  let fb = match subchats_search_view(Some(sc_wrap([sc_json_item("ws1/st1", "fb", "Fallback")]))) {
+    Some(sv) => [sv.items[0].opened]
+    Option::None => panic("expected fallback SubchatsSearchView")
+  }
 
   let got = opened_list_now(src, r, fb)
   if reads.v != 0 {

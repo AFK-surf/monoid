@@ -3,7 +3,7 @@ import "protocol"
 
 fn rtn_notices(title : String) -> core_bus::TypedView {
   core_bus::TypedView::Notices(core_bus::TypedNoticesView::{ items: core_bus::Rows::of([core_bus::TypedNotice::{
-    id: "n", kind: "done", station: IT_WS1 + "/s", workspace: IT_WS1, station_id: "s", station_name: None, session: "c", thread: Some(1), seq: Some(1),
+    id: "n", kind: "done", station: IT_WS1 + "/s", workspace: IT_WS1, station_id: "s", station_name: None, session: "c", thread: Some(1L), seq: Some(1L),
     title, body: "b", tag: "t", url: "/c", target: None, at: 1L,
   }]) })
 }
@@ -15,7 +15,7 @@ fn rtn_archive(title : String) -> core_bus::TypedView {
   }
   core_bus::TypedView::Archive(core_bus::TypedArchiveView::{
     days: core_bus::Rows::of([core_bus::TypedArchiveDay::{ label: "today", items: core_bus::Rows::of([item]) }]), errors: core_bus::Rows::of([]),
-    wait: core_bus::TypedUsageWait::{ reading: false, text: None, failing: core_bus::Rows::of([]), empty: false }, note: None, total: 1, more: false, projects: None, unclassified: false, tags: None, more_filters: false,
+    wait: core_bus::TypedUsageWait::{ reading: false, text: None, failing: core_bus::Rows::of([]), empty: false, has_offline: None }, note: None, total: 1, more: false, projects: None, unclassified: false, tags: None, more_filters: false,
     filters_version: None, subchats_hidden: 0,
   })
 }

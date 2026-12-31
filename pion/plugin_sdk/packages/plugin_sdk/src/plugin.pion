@@ -163,6 +163,59 @@ pub struct ConnectPlugin {
   pub resume : (Ctx, String, Array[proto::AsyncResult]) -> proto::InvokeResult
 }
 
+/// Extended `contributes.connect` `v1alpha2` plugin covering all ops `0x0401..0x040C`.
+pub struct ConnectV2Plugin {
+  pub start : (Ctx) -> proto::InvokeResult
+  pub stop : (Ctx) -> proto::InvokeResult
+  pub post : (Ctx, proto::Json) -> proto::InvokeResult
+  pub card : (Ctx, proto::Json) -> proto::InvokeResult
+  /// `(ctx, connection, frame, binary)`.
+  pub ws_frame : (Ctx, Int64, String, Bool) -> proto::InvokeResult
+  pub timer : (Ctx, Int64) -> proto::InvokeResult
+  /// `(ctx, conn, code, reason)`.
+  pub ws_closed : (Ctx, Int64, Int64, String) -> proto::InvokeResult
+  pub edit : (Ctx, proto::Json) -> proto::InvokeResult
+  pub delete : (Ctx, proto::Json) -> proto::InvokeResult
+  /// `(ctx, channel, thread_id, status)`.
+  pub typing : (Ctx, String, String, String) -> proto::InvokeResult
+  /// `(ctx, locale)`: stateless config probe (no `wsConns`).
+  pub verify : (Ctx, String) -> proto::InvokeResult
+  /// `(ctx, file, max_bytes)`.
+  pub media_download : (Ctx, proto::Json, Int64) -> proto::InvokeResult
+  pub resume : (Ctx, String, Array[proto::AsyncResult]) -> proto::InvokeResult
+}
+
+/// Dispatches any `0x0401..0x040C` connect op to a `ConnectV2Plugin`.
+pub fn dispatch_connect_v2(h : ConnectV2Plugin, op : Int, ctx : Ctx, req : proto::Json) -> proto::InvokeResult {
+  if op == proto::OP_CONNECT_START {
+    (h.start)(ctx)
+  } else if op == proto::OP_CONNECT_STOP {
+    (h.stop)(ctx)
+  } else if op == proto::OP_CONNECT_POST {
+    (h.post)(ctx, proto::jget(req, "message").unwrap_or(proto::Json::Null))
+  } else if op == proto::OP_CONNECT_CARD {
+    (h.card)(ctx, proto::jget(req, "card").unwrap_or(proto::Json::Null))
+  } else if op == proto::OP_CONNECT_WS_FRAME {
+    (h.ws_frame)(ctx, proto::jint_or(req, "conn", 0L), proto::jstr_or(req, "frame", ""), proto::jbool(req, "binary").unwrap_or(false))
+  } else if op == proto::OP_CONNECT_TIMER {
+    (h.timer)(ctx, proto::jint_or(req, "timer", 0L))
+  } else if op == proto::OP_CONNECT_WS_CLOSED {
+    (h.ws_closed)(ctx, proto::jint_or(req, "conn", 0L), proto::jint_or(req, "code", 0L), proto::jstr_or(req, "reason", ""))
+  } else if op == proto::OP_CONNECT_EDIT {
+    (h.edit)(ctx, proto::jget(req, "message").unwrap_or(proto::Json::Null))
+  } else if op == proto::OP_CONNECT_DELETE {
+    (h.delete)(ctx, proto::jget(req, "message").unwrap_or(proto::Json::Null))
+  } else if op == proto::OP_CONNECT_TYPING {
+    (h.typing)(ctx, proto::jstr_or(req, "channel", ""), proto::jstr_or(req, "threadId", ""), proto::jstr_or(req, "status", ""))
+  } else if op == proto::OP_CONNECT_VERIFY {
+    (h.verify)(ctx, proto::jstr_or(req, "locale", ""))
+  } else if op == proto::OP_CONNECT_MEDIA_DOWNLOAD {
+    (h.media_download)(ctx, proto::jget(req, "file").unwrap_or(proto::Json::Null), proto::jint_or(req, "maxBytes", 0L))
+  } else {
+    unsupported(op)
+  }
+}
+
 pub struct HookPlugin {
   /// `(ctx, event name, event body)`.
   pub event : (Ctx, String, proto::Json) -> proto::InvokeResult
@@ -368,6 +421,7 @@ pub struct Plugin {
   pub ui_data : Option[(Ctx, proto::Json) -> proto::InvokeResult]
   pub tool : Option[ToolPlugin]
   pub connect : Option[ConnectPlugin]
+  pub connect_v2 : Option[ConnectV2Plugin]
   pub hook : Option[HookPlugin]
   pub cred : Option[CredPlugin]
   pub stt : Option[SttPlugin]
@@ -389,6 +443,7 @@ pub fn Plugin::new() -> Plugin {
     ui_data: None,
     tool: None,
     connect: None,
+    connect_v2: None,
     hook: None,
     cred: None,
     stt: None,
@@ -428,6 +483,10 @@ pub fn Plugin::with_tool(self : Plugin, h : ToolPlugin) -> Plugin {
 
 pub fn Plugin::with_connect(self : Plugin, h : ConnectPlugin) -> Plugin {
   Plugin::{ ..self, connect: Some(h) }
+}
+
+pub fn Plugin::with_connect_v2(self : Plugin, h : ConnectV2Plugin) -> Plugin {
+  Plugin::{ ..self, connect_v2: Some(h) }
 }
 
 pub fn Plugin::with_hook(self : Plugin, h : HookPlugin) -> Plugin {
@@ -639,6 +698,11 @@ fn resume(p : Plugin, ctx : Ctx, req : proto::Json) -> proto::InvokeResult {
       Some(h) => tag_state("connect", (h.resume)(ctx, inner, results))
       None => err("bad_state", "no connect surface")
     }
+  } else if tag == "connect_v2" {
+    match p.connect_v2 {
+      Some(h) => tag_state("connect_v2", (h.resume)(ctx, inner, results))
+      None => err("bad_state", "no connect_v2 surface")
+    }
   } else if tag == "ui" {
     match p.ui {
       Some(h) => tag_state("ui", (h.resume)(ctx, inner, results))
@@ -711,25 +775,31 @@ pub fn Plugin::dispatch(self : Plugin, op : Int, req : proto::Json) -> proto::In
       None => unsupported(op)
     }
     proto::OpClass::Connect =>
-    match self.connect {
-      Some(h) =>
-      tag_state(
-        "connect",
-        if op == proto::OP_CONNECT_START {
-          (h.start)(ctx)
-        } else if op == proto::OP_CONNECT_STOP {
-          (h.stop)(ctx)
-        } else if op == proto::OP_CONNECT_POST {
-          (h.post)(ctx, proto::jget(req, "message").unwrap_or(proto::Json::Null))
-        } else if op == proto::OP_CONNECT_CARD {
-          (h.card)(ctx, proto::jget(req, "card").unwrap_or(proto::Json::Null))
-        } else if op == proto::OP_CONNECT_WS_FRAME {
-          (h.ws_frame)(ctx, proto::jint_or(req, "conn", 0L), proto::jstr_or(req, "frame", ""))
-        } else {
-          (h.timer)(ctx, proto::jint_or(req, "timer", 0L))
-        },
-      )
-      None => unsupported(op)
+    match self.connect_v2 {
+      Some(h) => tag_state("connect_v2", dispatch_connect_v2(h, op, ctx, req))
+      None =>
+      match self.connect {
+        Some(h) =>
+        tag_state(
+          "connect",
+          if op == proto::OP_CONNECT_START {
+            (h.start)(ctx)
+          } else if op == proto::OP_CONNECT_STOP {
+            (h.stop)(ctx)
+          } else if op == proto::OP_CONNECT_POST {
+            (h.post)(ctx, proto::jget(req, "message").unwrap_or(proto::Json::Null))
+          } else if op == proto::OP_CONNECT_CARD {
+            (h.card)(ctx, proto::jget(req, "card").unwrap_or(proto::Json::Null))
+          } else if op == proto::OP_CONNECT_WS_FRAME {
+            (h.ws_frame)(ctx, proto::jint_or(req, "conn", 0L), proto::jstr_or(req, "frame", ""))
+          } else if op == proto::OP_CONNECT_TIMER {
+            (h.timer)(ctx, proto::jint_or(req, "timer", 0L))
+          } else {
+            unsupported(op)
+          },
+        )
+        None => unsupported(op)
+      }
     }
     proto::OpClass::Hook =>
     match self.hook {

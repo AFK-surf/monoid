@@ -9,6 +9,7 @@ import "station_sys"
 let HCR_DEFAULT_POLICY_JSON : String = "{\"version\":1,\"mode\":\"enforce\",\"accountResilience\":{\"maxCallsPerHour\":10},\"pools\":[],\"rules\":[{\"id\":\"r\"}]}"
 let CR_DEFAULT_POLICY : Mutex[Array[SchedPolicy]] = Mutex::new([])
 let CR_STORES : Mutex[Map[String, String]] = Mutex::new(Map::new())
+let CR_MEM_TPLS : Mutex[Map[String, sql_db::BackupTemplate]] = Mutex::new(Map::new())
 let CR_BASE_CLOUD : String = "{\"station\":\"station-rpf\",\"workspace\":\"W1\"}"
 
 fn hcr_default_policy() -> SchedPolicy {
@@ -140,12 +141,58 @@ fn cr_drop_temp_objects(db : sql_db::Db) -> Unit {
   }
 }
 
-fn cr_pool_new(name : String) -> CrPool {
-  let (dir, engine, db) = cr_station("pool-" + name, true)
-  cr_assert_table_cols(db, "sessions", 35)
+fn cr_build_mem_tpl(hourly : Bool) -> sql_db::BackupTemplate {
+  let pol = hcr_default_policy()
+  let src = match sql_db::Db::create_isolated(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  sched_must(station_store::init_schema(src, wait_ms=1).is_ok(), "cr mem init_schema")
+  sched_must(read_indexes(src).is_ok(), "read indexes")
+  sched_must(sched_policy_ensure(src).is_ok(), "ensure scheduling_policy")
+  sched_must(cr_seed_rows(src, "", hourly, pol).is_ok(), "seed cr rows")
+  match src.into_backup_template() {
+    Some(tpl) => tpl
+    None => { src.close(); panic("cr mem backup template") }
+  }
+}
+
+fn cr_mem_open(hourly : Bool) -> sql_db::Db {
+  let of = if hourly { "calls" } else { "sessions" }
+  let need = CR_MEM_TPLS.with_lock(fn(m : Map[String, sql_db::BackupTemplate]) -> Bool { !m.contains(of) })
+  if need {
+    let built = cr_build_mem_tpl(hourly)
+    CR_MEM_TPLS.with_lock(fn(m : Map[String, sql_db::BackupTemplate]) -> Unit {
+      if !m.contains(of) { m.set(of, built) } else { built.close() }
+    })
+  }
+  let db = match sql_db::Db::create_isolated(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  let ok = CR_MEM_TPLS.with_lock(fn(m : Map[String, sql_db::BackupTemplate]) -> Bool {
+    match m.get(of) { Some(tpl) => db.backup_from_template(tpl).is_ok(); None => false }
+  })
+  sched_must(ok, "copy cr mem template")
+  let _ = db.set_writer_pragmas()
+  db.enable_global_timing(true)
+  db
+}
+
+fn cr_pool_new(name : String, mem~ : Bool = true) -> CrPool {
+  let (dir, engine, db) = if mem {
+    let dir = scratch("resume-profile-failover-pool-" + name + "-calls")
+    sched_must(station_sys::mkdir_p(dir + "/mesh") && station_sys::mkdir_p(dir + "/homes/p1") && station_sys::mkdir_p(dir + "/sessions/chat"), "cr dirs")
+    sched_must(station_sys::write_file_atomic(dir + "/config.json", cr_cfg_for(dir, true).to_bytes(), mode=384, sync=false), "config.json")
+    sched_must(station_sys::write_file_atomic(dir + "/mesh/cloud.json", CR_BASE_CLOUD.to_bytes(), mode=384, sync=false), "cloud.json")
+    let db = cr_mem_open(true)
+    let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
+    let admin = match admin_res { Ok(m) => m; Err(e) => panic(e) }
+    let engine = match test_mem_attach(dir, admin, db) { Ok(e) => e; Err(e) => panic(e) }
+    sched_must(db.run("UPDATE sessions SET workspace=?1 WHERE key='chat'", [base_codec::json_str(dir + "/sessions/chat")]).is_ok(), "workspace")
+    sched_policy_kept("W1", hcr_default_policy())
+    (dir, engine, db)
+  } else {
+    cr_station("pool-" + name, true)
+  }
+  cr_assert_table_cols(db, "sessions", 36)
   cr_assert_table_cols(db, "threads", 24)
   cr_assert_table_cols(db, "thread_sessions", 5)
-  cr_assert_table_cols(db, "entries", 23)
+  cr_assert_table_cols(db, "entries", 24)
   cr_assert_table_cols(db, "profile_status", 5)
   cr_assert_table_cols(db, "scheduling_policy", 4)
   CrPool::{
@@ -258,7 +305,7 @@ fn cr_pool_use(pool : CrPool, hourly : Bool) -> (String, SessionEngine, sql_db::
       let _ = t.run("DELETE FROM sessions WHERE key!='chat'", [])?
     }
     let s_ok = t.first(
-      "SELECT 1 FROM sessions WHERE key='chat' AND connect='ember' AND scope='chat' AND title IS NULL AND created_by IS NULL AND runtime='claude' AND profile='p1' AND profile_pinned=?1 AND profiles IS NULL AND model='claude-opus-4-1' AND effort IS NULL AND fast IS NULL AND speed IS NULL AND tui IS NULL AND afresh IS NULL AND context IS NULL AND context_before IS NULL AND compactions IS NULL AND runtime_session_id='rt-chat' AND workspace=?2 AND token='tok-chat' AND running=0 AND created_at=1 AND last_active_at=1 AND archived_at IS NULL AND archived_by IS NULL AND shown_at IS NULL AND cwd IS NULL AND original_runtime IS NULL AND conv IS NULL AND told_notes IS NULL AND ws='W1' AND came_from IS NULL AND began_on IS NULL AND cloud_evicted_at IS NULL",
+      "SELECT 1 FROM sessions WHERE key='chat' AND connect='ember' AND scope='chat' AND title IS NULL AND created_by IS NULL AND runtime='claude' AND profile='p1' AND profile_pinned=?1 AND profiles IS NULL AND model='claude-opus-4-1' AND effort IS NULL AND fast IS NULL AND speed IS NULL AND tui IS NULL AND agy_file_input IS NULL AND afresh IS NULL AND context IS NULL AND context_before IS NULL AND compactions IS NULL AND runtime_session_id='rt-chat' AND workspace=?2 AND token='tok-chat' AND running=0 AND created_at=1 AND last_active_at=1 AND archived_at IS NULL AND archived_by IS NULL AND shown_at IS NULL AND cwd IS NULL AND original_runtime IS NULL AND conv IS NULL AND told_notes IS NULL AND ws='W1' AND came_from IS NULL AND began_on IS NULL AND cloud_evicted_at IS NULL",
       [base_codec::json_int(pinned), base_codec::json_str(workdir)],
     )?.is_some()
     if !s_ok {
@@ -515,7 +562,7 @@ test "cap restart: what is said to a chat goes first there, over a restart too, 
         cr_rounds(w, s, engine, db, before, clock, hourly, true)
         if has == "switched" { switched_go_on(w, s, engine, db, before, "chat", 1L) }
         if has == "cut off" { launch_auto_resume_turn(w, s, engine, db, before, "chat", "cut", 1L) }
-        hcr_says(db, "go on, please")
+        hcr_says(db, "go on, please", by=hcr_who_waits(hourly))
         cr_rounds(w, s, engine, db, before, clock, hourly, true)
         sched_must(cr_stands(db, before) == "2 turns, 1 told, queued" && hcr_line(db, before) == "chat is given" && cr_goes_on(db), at + "said: " + cr_stands(db, before) + ", " + hcr_line(db, before))
         if !back {

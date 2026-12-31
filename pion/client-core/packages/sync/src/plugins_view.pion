@@ -326,8 +326,8 @@ fn pv_views_of(manifest : String, granted : String) -> Array[String] {
   out
 }
 
-/// The granted full-width main-pane views (`contributes.views[]` of slot `main_page`), `PLUGIN_ROW_VIEWS` at most.
-fn pv_main_pages_json(e : reg::InstalledPlugin) -> Array[base_codec::Json] {
+/// The granted views of a titled slot (`main_page`, `chat_list`), `PLUGIN_ROW_VIEWS` at most.
+fn pv_slot_views_json(e : reg::InstalledPlugin, slot : String) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
   let m = match base_codec::json_parse(e.manifest_json) {
     base_codec::JsonParseResult::Ok(m) => m
@@ -338,7 +338,7 @@ fn pv_main_pages_json(e : reg::InstalledPlugin) -> Array[base_codec::Json] {
     Some(c) =>
     if pv_is_obj(c) {
       for v in pv_arr(base_codec::json_get(c, "views")) {
-        if pv_is_obj(v) && pv_str(base_codec::json_get(v, "slot")) == "main_page" {
+        if pv_is_obj(v) && pv_str(base_codec::json_get(v, "slot")) == slot {
           pages.push(v)
         }
       }
@@ -348,7 +348,7 @@ fn pv_main_pages_json(e : reg::InstalledPlugin) -> Array[base_codec::Json] {
   if pages.length() == 0 {
     return out
   }
-  let given = pv_views_granted(e.granted_caps, "main_page")
+  let given = pv_views_granted(e.granted_caps, slot)
   for v in pages {
     if out.length() >= PLUGIN_ROW_VIEWS {
       break
@@ -378,6 +378,16 @@ fn pv_main_pages_json(e : reg::InstalledPlugin) -> Array[base_codec::Json] {
     }
   }
   out
+}
+
+/// The granted full-width main-pane views (`contributes.views[]` of slot `main_page`), `PLUGIN_ROW_VIEWS` at most.
+fn pv_main_pages_json(e : reg::InstalledPlugin) -> Array[base_codec::Json] {
+  pv_slot_views_json(e, "main_page")
+}
+
+/// The granted full-width chat-list views (`contributes.views[]` of slot `chat_list`), `PLUGIN_ROW_VIEWS` at most.
+fn pv_chat_list_views_json(e : reg::InstalledPlugin) -> Array[base_codec::Json] {
+  pv_slot_views_json(e, "chat_list")
 }
 
 fn pv_views_json(e : reg::InstalledPlugin) -> Array[base_codec::Json] {
@@ -606,6 +616,10 @@ fn pv_row_fields(read : PluginsRead, e : reg::InstalledPlugin) -> Array[(String,
   let main_pages = pv_main_pages_json(e)
   if main_pages.length() > 0 {
     out.push(("mainPages", base_codec::Json::Arr(main_pages)))
+  }
+  let chat_list_views = pv_chat_list_views_json(e)
+  if chat_list_views.length() > 0 {
+    out.push(("chatListViews", base_codec::Json::Arr(chat_list_views)))
   }
   match plugin_stt_of(e.manifest_json, e.granted_caps) {
     Some(st) => out.push(("stt", st))

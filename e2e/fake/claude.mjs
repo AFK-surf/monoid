@@ -24,6 +24,8 @@
 //   devtalk:<device>|<reason>|<line>            device_use the device (or asks for it, a card for its owner); where it
 //                                               is put on a port here, sends <line> there and chat_posts `devtalk:`
 //                                               and what came back, else what device_use answered
+//   calls:<n>|<json>                            the station's tools it names, one after another (`[[<tool>, <arguments>], …]`),
+//                                               then chat_post `calls <n>: ` and what each answered (a JSON array)
 // The move drill's (e2e/move.ts), each a turn ending all done with one chat_post:
 //   drill-remember:<word>                       `drill-remembered <word>` (the word is in its transcript, as it was said)
 //   drill-recall:<nonce>                        what it finds of its own past in its transcript (the file the real one
@@ -216,10 +218,11 @@ async function turn(first) {
 
 // What the station tells a chat of a request its agent made, by the request's id: the vault's `r_…` (host_vault
 // told.pion), a rig's or a device's `rq_…` (station_rig rigs_requests.pion), how a remote task went (pion/station's
-// sessions_remote remote_source.pion), and what a call moved to the background answered (`MOVED`).
+// sessions_remote remote_source.pion), what a call moved to the background answered (`MOVED`), and a job that ended or
+// came due (station_jobs jobs.pion, pion/station's job_runs schedule_store.pion).
 const GRANTED = /Granted: 「[^」]*」, grant (rq?_[\w-]+)/;
 const DENIED = /\(rq?_[\w-]+\) was (refused|let go)/;
-const NOTICE = /Your (?:request|grant) rq?_[\w-]+ (?:for|of) |Remote task \S+ on |^#\d+ \([\w-]+\), moved to the background before, /m;
+const NOTICE = /Your (?:request|grant) rq?_[\w-]+ (?:for|of) |Remote task \S+ on |^#\d+ \([\w-]+\), moved to the background before, |^Job "[^"]*" \(job_[\w-]+\) (?:ended\b|is due:)/m;
 
 // One message of a turn: what it posted.
 async function handle(text) {
@@ -238,6 +241,12 @@ async function handle(text) {
     return said;
   }
   if (/(^|\s)drill-[a-z]+:/.test(text)) return drill(text, to, line);
+  const asked = /(?:^|\s)calls:(\d+)\|(.*)/.exec(text);
+  if (asked) {
+    const answers = [];
+    for (const [name, args] of JSON.parse(asked[2])) answers.push(await tool(name, args));
+    return post(to, { text: `calls ${asked[1]}: ${JSON.stringify(answers)}`, kind: "all_done", done: "called the tools it was asked to" });
+  }
   if (text.includes("text-card:")) {
     const [question, placeholder] = line("text-card:").split("|");
     said = await post(to, { text: question, kind: "need_human", need: question, card: { type: "text", placeholder: placeholder ?? "" } });
@@ -353,9 +362,9 @@ async function handle(text) {
     record("assistant", [{ type: "text", text: started }]);
     said = await post(to, { text: words ?? name, kind: "all_done", done: "started the service that was asked for" });
   } else if (NOTICE.test(text)) {
-    // A rig or device grant, refusal or end, how a remote task went, or a moved call's answer (taken as it came): ended
-    // here with chat_state, since still.fail's fake answers it with no MCP call, which the station takes for its tools
-    // lost and restarts it mid-session.
+    // A rig or device grant, refusal or end, how a remote task went, a moved call's answer (taken as it came), or a
+    // job that ended or came due: ended here with chat_state, since still.fail's fake answers it with no MCP call,
+    // which the station takes for its tools lost and restarts it mid-session.
     said = await tool("chat_state", { kind: "all_done", done: "noted the station notice" });
   } else {
     // steps: a command and what it printed, an edit, then the answer
@@ -416,7 +425,7 @@ async function drill(text, to, line) {
   return done(`drill: no such word in ${text.slice(0, 200)}`);
 }
 
-const ours = (text) => /still has no title, and nobody is at work in it now/.test(text) || /(^|\s)(card:|text-card:|steps:|serve:|md:|secret:|rig:|rigtask:|devtalk:|drill-[a-z]+:)/.test(text) || [GRANTED, DENIED, NOTICE].some((said) => said.test(text));
+const ours = (text) => /still has no title, and nobody is at work in it now/.test(text) || /(^|\s)(card:|text-card:|steps:|serve:|md:|secret:|rig:|rigtask:|devtalk:|calls:|drill-[a-z]+:)/.test(text) || [GRANTED, DENIED, NOTICE].some((said) => said.test(text));
 readline.createInterface({ input: process.stdin }).on("line", (line) => {
   let msg = null;
   try {

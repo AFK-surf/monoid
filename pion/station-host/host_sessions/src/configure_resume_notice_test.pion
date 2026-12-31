@@ -522,6 +522,113 @@ test "cfgreg: afresh-only change skips goOn and runChanged; switching away from 
   debug_assert(eff.before.tui && !eff.after.tui, "switching off claude clears eff.after.tui")
   let tui_after = match db.first("SELECT tui FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => sql_db::row_val(r, "tui"); _ => base_codec::json_int(99) }
   debug_assert(tui_after is Null, "DB tui column is NULL after switching off claude")
+
+  // 3) agyFileInput-only change on agy does NOT trigger eff.updated, notice, compact/deliver/goOn, or afresh log
+  let agy_res = configure_settings_at(
+    None,
+    db,
+    owner,
+    key,
+    base_codec::json_obj([("agyFileInput", base_codec::json_bool(false))]),
+    5200L,
+    now_switch=true,
+    on_compact=Some(fn(_ : Option[Scope], k : String) -> Unit { compacted.push(k) }),
+    on_deliver=Some(fn(_ : Option[Scope], k : String) -> Unit { delivered.push(k) }),
+    on_resume=Some(fn(_ : Option[Scope], _srow : Map[String, base_codec::Json], _tid : Int64, words : String) -> Bool { resumed.push(words); true }),
+  )
+  debug_assert(agy_res.is_ok(), "agyFileInput-only configure ok")
+  let agy_val = match db.first("SELECT agy_file_input FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => sql_db::row_val(r, "agy_file_input"); _ => base_codec::json_int(99) }
+  debug_assert(match agy_val { Num(n, _) => n == 0.0; _ => false }, "agy_file_input persisted as 0")
+  debug_assert(cfgreg_notices(db).length() == 0, "agyFileInput-only posts zero notices")
+  debug_assert(compacted.length() == 0 && delivered.length() == 0 && resumed.length() == 0, "agyFileInput-only triggers no restart/compact/deliver/goOn")
+  let (_, agy_eff) = match configure_settings_db(None, db, owner, key, base_codec::json_obj([("agyFileInput", base_codec::json_bool(true))]), 5250L) {
+    Ok(v) => v
+    Err(e) => panic(e.message)
+  }
+  debug_assert(!agy_eff.updated && agy_eff.afresh_only && agy_eff.afresh.is_none(), "agyFileInput-only takes light path without afresh log")
+  debug_assert(session_configured_log(key, agy_eff).is_none(), "agyFileInput-only emits no afresh log line")
+
+  // 4) switching away from agy clears agy_file_input to NULL
+  let (_, off_agy_eff) = match configure_settings_db(None, db, owner, key, base_codec::json_obj([("runtime", base_codec::json_str("claude"))]), 5300L) {
+    Ok(v) => v
+    Err(e) => panic(e.message)
+  }
+  debug_assert(off_agy_eff.updated, "switching off agy sets eff.updated")
+  let agy_after = match db.first("SELECT agy_file_input FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => sql_db::row_val(r, "agy_file_input"); _ => base_codec::json_int(99) }
+  debug_assert(agy_after is Null, "DB agy_file_input column is NULL after switching off agy")
+
+  // 5) preset_model_of preserves explicit agyFileInput true and false
+  let pm_on = preset_model_of(base_codec::json_obj([("model", base_codec::json_str("gemini-4-neon")), ("runtime", base_codec::json_str("agy")), ("agyFileInput", base_codec::json_bool(true))]))
+  let pm_off = preset_model_of(base_codec::json_obj([("model", base_codec::json_str("gemini-4-neon")), ("runtime", base_codec::json_str("agy")), ("agyFileInput", base_codec::json_bool(false))]))
+  debug_assert(pm_on is Some(m) && prop(m, "agyFileInput") is Bool(true), "preset_model_of keeps true")
+  debug_assert(pm_off is Some(m) && prop(m, "agyFileInput") is Bool(false), "preset_model_of keeps false")
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "cfgreg: parse_open_local_options falls back to bound preset model.agyFileInput and persists it" (w : World) {
+  station_sys::set_world(w)
+  let dir = fo_temp("cfgreg-open-preset-agy")
+  let key_on = "chat:open-agy-on"
+  let key_off = "chat:open-agy-off"
+  let key_override = "chat:open-agy-override"
+  let (db, _owner) = cfgreg_setup(dir, key_on, "completed", "", "NULL")
+  debug_assert(db.run("UPDATE sessions SET workspace=?1 WHERE key=?2", [base_codec::json_str(dir), base_codec::json_str(key_on)]).is_ok(), "update workspace")
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES(?1,'web','s','agy','p1',?2,'tok-off',1,1)", [base_codec::json_str(key_off), base_codec::json_str(dir)]).is_ok(), "seed off")
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES(?1,'web','s','agy','p1',?2,'tok-ovr',1,1)", [base_codec::json_str(key_override), base_codec::json_str(dir)]).is_ok(), "seed ovr")
+  let lookup = fn(pid : String) -> Option[base_codec::Json] {
+    if pid == "p-on" {
+      Some(base_codec::json_obj([("id", base_codec::json_str("p-on")), ("name", base_codec::json_str("On")), ("runtime", base_codec::json_str("agy")), ("model", base_codec::json_obj([("model", base_codec::json_str("gemini-4-neon")), ("runtime", base_codec::json_str("agy")), ("agyFileInput", base_codec::json_bool(true))]))]))
+    } else if pid == "p-off" {
+      Some(base_codec::json_obj([("id", base_codec::json_str("p-off")), ("name", base_codec::json_str("Off")), ("runtime", base_codec::json_str("agy")), ("model", base_codec::json_obj([("model", base_codec::json_str("gemini-4-neon")), ("runtime", base_codec::json_str("agy")), ("agyFileInput", base_codec::json_bool(false))]))]))
+    } else {
+      None
+    }
+  }
+  let opts_on = match parse_open_local_options("agy", base_codec::json_obj([("runtime", base_codec::json_str("agy")), ("preset", base_codec::json_str("p-on")), ("model", base_codec::json_str("gemini-4-neon"))]), lookup, req_model=Some("gemini-4-neon")) { Ok(o) => o; Err(e) => panic(e.raw + e.key) }
+  let opts_off = match parse_open_local_options("agy", base_codec::json_obj([("runtime", base_codec::json_str("agy")), ("preset", base_codec::json_str("p-off")), ("model", base_codec::json_str("gemini-4-neon"))]), lookup, req_model=Some("gemini-4-neon")) { Ok(o) => o; Err(e) => panic(e.raw + e.key) }
+  let opts_ovr = match parse_open_local_options("agy", base_codec::json_obj([("runtime", base_codec::json_str("agy")), ("preset", base_codec::json_str("p-on")), ("model", base_codec::json_str("gemini-4-neon")), ("agyFileInput", base_codec::json_bool(false))]), lookup, req_model=Some("gemini-4-neon")) { Ok(o) => o; Err(e) => panic(e.raw + e.key) }
+  match apply_open_local_options(db, key_on, "agy", "lin@example.com", "sub-lin", opts_on) { Ok(_) => (); Err(e) => panic("apply on: " + e.message) }
+  match apply_open_local_options(db, key_off, "agy", "lin@example.com", "sub-lin", opts_off) { Ok(_) => (); Err(e) => panic("apply off: " + e.message) }
+  match apply_open_local_options(db, key_override, "agy", "lin@example.com", "sub-lin", opts_ovr) { Ok(_) => (); Err(e) => panic("apply ovr: " + e.message) }
+  let read_flag = fn(k : String) -> Double {
+    match db.first("SELECT agy_file_input FROM sessions WHERE key=?1", [base_codec::json_str(k)]) {
+      Ok(Some(r)) => match sql_db::row_val(r, "agy_file_input") { Num(n, _) => n; _ => -1.0 }
+      _ => -2.0
+    }
+  }
+  debug_assert(read_flag(key_on) == 1.0, "preset true persisted as 1")
+  debug_assert(read_flag(key_off) == 0.0, "preset false persisted as 0")
+  debug_assert(read_flag(key_override) == 0.0, "explicit asked false overrides preset true")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "cfgreg: handoff_row_to_json maps agy_file_input to agyFileInput and apply_handoff_target preserves or clears on switch" {
+  let row_on : Map[String, base_codec::Json] = Map::new()
+  row_on.set("runtime", base_codec::json_str("agy"))
+  row_on.set("model", base_codec::json_str("gemini-4-neon"))
+  row_on.set("agy_file_input", base_codec::json_int(1))
+  let j_on = handoff_row_to_json(row_on)
+  debug_assert(prop(j_on, "agyFileInput") is Bool(true), "handoff maps 1 -> true")
+  let kept_on = apply_handoff_target(j_on, Some(base_codec::json_obj([("model", base_codec::json_str("gemini-4-neon"))])))
+  debug_assert(prop(kept_on, "agyFileInput") is Bool(true), "same runtime keeps true")
+  let off_rt = apply_handoff_target(j_on, Some(base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("model", base_codec::json_str("claude-opus-5-5"))])))
+  debug_assert(prop(off_rt, "agyFileInput") is Null, "switching off agy clears agyFileInput")
+
+  let row_off : Map[String, base_codec::Json] = Map::new()
+  row_off.set("runtime", base_codec::json_str("agy"))
+  row_off.set("model", base_codec::json_str("gemini-4-neon"))
+  row_off.set("agy_file_input", base_codec::json_int(0))
+  let j_off = handoff_row_to_json(row_off)
+  debug_assert(prop(j_off, "agyFileInput") is Bool(false), "handoff maps 0 -> false")
+  let kept_off = apply_handoff_target(j_off, Some(base_codec::json_obj([("effort", base_codec::json_str("high"))])))
+  debug_assert(prop(kept_off, "agyFileInput") is Bool(false), "same runtime keeps false")
+
+  let row_null : Map[String, base_codec::Json] = Map::new()
+  row_null.set("runtime", base_codec::json_str("agy"))
+  row_null.set("model", base_codec::json_str("gemini-4-neon"))
+  row_null.set("agy_file_input", base_codec::json_null())
+  let j_null = handoff_row_to_json(row_null)
+  debug_assert(prop(j_null, "agyFileInput") is Null, "handoff maps NULL -> null")
 }

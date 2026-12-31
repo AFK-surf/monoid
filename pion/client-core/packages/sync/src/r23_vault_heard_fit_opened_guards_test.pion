@@ -1,0 +1,523 @@
+// Regression tests for DbGuard and physical_equal migrations across vault lock,
+// heard mirror transactions, overview fit writes, opened-named logs, and related P2 fixes.
+// Every stood_in capture cell is cleared and every core/handle/shell is stopped/closed/disposed.
+
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+
+fn vhf_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("vhf_r23_test: " + msg)
+  }
+}
+
+fn vhf_ok[T](res : sql::SqlResult[T], what : String) -> T {
+  match res {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("vhf_r23_test: " + what + ": " + e.message)
+  }
+}
+
+fn vhf_gen(db : sql::Sql, table : String) -> Int64 {
+  let g = store::DbGuard::new([table], require_trusted=false)
+  let _ = g.settle(db)
+  g.gen_at(0)
+}
+
+fn vhf_open_stood_in(
+  rt : effect::Runtime,
+  name : String,
+  hook : (String, base_codec::Json) -> Option[shell::AskResult],
+) -> (sqlite_shell::SqliteShell, shell::Shell, sql::Sql) {
+  let backing = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(backing, name)
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      match hook(op, args) {
+        Some(r) => r
+        None => backing.answer(op, args)
+      }
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = vhf_ok(store::open_account_db(sh, name), "open " + name).db
+  (backing, sh, db)
+}
+
+fn vhf_sql_of(args : base_codec::Json) -> String {
+  match base_codec::json_get(args, "sql") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+}
+
+fn vhf_brief(addr : String, id : String) -> views::StationBrief {
+  views::StationBrief::{
+    address: addr,
+    id,
+    name: id,
+    emoji: None,
+    icon: None,
+    online: true,
+    updating: false,
+    late: false,
+    offline_text: None,
+    reconnecting_text: None,
+    running: 0,
+  }
+}
+
+fn vhf_sample_doc(id : String, sess : String, title : String) -> base_codec::Json {
+  match base_codec::json_parse(
+    "{\"id\":\"" + id + "\",\"mineOf\":[],\"digest\":\"d-" + id + "\",\"thread\":101,\"session\":\"" + sess + "\",\"title\":\"" + title + "\",\"lastActiveAt\":1797200001000,\"agents\":[{\"key\":\"a\",\"runtime\":\"claude\"}]}",
+  ) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("vhf_r23_test: parse doc: " + e)
+  }
+}
+
+test "r23_guards: vault_personal_lock_checked and vault_ws_locked_checked handle collisions, rollback, and ask memo cacheability" {
+  let rt = effect::Runtime::new()
+  let fail_ws_read = [false]
+  let fail_ws_read_hits = [0]
+  let fail_ws_locked = [false]
+  let fail_ws_locked_hits = [0]
+  let mutate_ws_on_read = [false]
+  let ws_reads = [0]
+  let db_cell : Array[Option[sql::Sql]] = [None]
+  let (b1, sh1, db1) = vhf_open_stood_in(rt, "vhf-vault-1", fn(op : String, args : base_codec::Json) -> Option[shell::AskResult] {
+    if op == "sql.all" || op == "sql.query_each" || op == "sql.get" {
+      let q = vhf_sql_of(args)
+      if fail_ws_locked[0] && q.contains("FROM workspace WHERE id = ?") {
+        fail_ws_locked_hits[0] += 1
+        return Some(shell::AskResult::Err(shell::ShellError::{ message: "transient workspace lock read error" }))
+      }
+      if q.contains("FROM workspace") {
+        ws_reads[0] += 1
+        if fail_ws_read[0] {
+          fail_ws_read_hits[0] += 1
+          return Some(shell::AskResult::Err(shell::ShellError::{ message: "transient workspace read error" }))
+        }
+        if mutate_ws_on_read[0] {
+          mutate_ws_on_read[0] = false
+          match db_cell[0] {
+            Some(d) => { let _ = d.run("DELETE FROM workspace WHERE 0") }
+            None => ()
+          }
+        }
+      }
+    }
+    None
+  })
+  db_cell[0] = Some(db1)
+  let s2 = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(s2, "vhf-vault-2")
+  let db2 = vhf_ok(store::open_account_db(s2.sh, "vhf-vault-2"), "open vhf-vault-2").db
+  vhf_must(db1.id == db2.id && !physical_equal(db1, db2), "independent shells collide on db.id")
+
+  let core = vjm_open(rt, b1, VtStation::new())
+  let old_db = core.db
+  core.db = db1
+  let _ = vhf_ok(
+    db1.run("INSERT OR REPLACE INTO workspace (id, json) VALUES (?, ?)", params=[base_codec::json_str(LW_WS), base_codec::json_str("{\"locked\":false}")]),
+    "seed ws1",
+  )
+  let _ = vhf_ok(
+    db2.run("INSERT OR REPLACE INTO workspace (id, json) VALUES (?, ?)", params=[base_codec::json_str(LW_WS), base_codec::json_str("{\"locked\":true}")]),
+    "seed ws2",
+  )
+  // Align workspace generations across db1 and db2 so only physical handle differs.
+  while vhf_gen(db1, "workspace") < vhf_gen(db2, "workspace") {
+    let _ = vhf_ok(db1.run("DELETE FROM workspace WHERE 0"), "bump ws1")
+  }
+  while vhf_gen(db2, "workspace") < vhf_gen(db1, "workspace") {
+    let _ = vhf_ok(db2.run("DELETE FROM workspace WHERE 0"), "bump ws2")
+  }
+  // Ensure old_db has bob seeded nowhere; copy workspace_pref vault state from old_db to db1 if absent.
+  core.vault.clear_lock_views()
+  core.overview_cache.clear_entries()
+
+  // 1. vault_ws_locked_checked warm hit on db1, then colliding handle switch to db2 clears ws_locked.
+  let (l1, c1) = core.vault_ws_locked_checked(LW_WS)
+  vhf_must(!l1 && c1, "db1 ws_locked false and cacheable")
+  let (l1_hit, c1_hit) = core.vault_ws_locked_checked(LW_WS)
+  vhf_must(!l1_hit && c1_hit, "db1 ws_locked warm hit")
+  core.db = db2
+  let (l2, c2) = core.vault_ws_locked_checked(LW_WS)
+  vhf_must(l2 && c2, "colliding db2 must clear ws_locked and read locked=true")
+
+  // 2. vault_personal_lock_checked warm hit, handle switch clear, mid-read mutation skip, read-only & closed fail-closed.
+  core.db = db1
+  let (p1, pc1) = core.vault_personal_lock_checked(LW_WS)
+  vhf_must(p1 is Ok(_) && pc1 && core.vault.personal_lock_cache.length() == 1, "db1 personal lock cached")
+  let ws_before_hit = ws_reads[0]
+  let (p1h, pc1h) = core.vault_personal_lock_checked(LW_WS)
+  vhf_must(p1h is Ok(_) && pc1h && ws_reads[0] == ws_before_hit, "db1 personal lock warm hit does 0 workspace reads")
+
+  // Colliding switch to db2 clears personal_lock_cache and rebinds personal_lock_db.
+  core.db = db2
+  let (p2, pc2) = core.vault_personal_lock_checked(LW_WS)
+  vhf_must(p2 is Ok(_) && pc2 && core.vault.personal_lock_cache.length() == 1, "colliding db2 resets personal_lock_cache")
+  vhf_must(match core.vault.personal_lock_db { Some(d) => physical_equal(d, db2); None => false }, "personal_lock_db rebound to db2")
+
+  // Mid-read workspace mutation during vault_personal_lock_checked skips caching and returns cacheable=false.
+  core.db = db1
+  core.vault.clear_lock_views()
+  core.station_searches.workspace_docs.clear()
+  db1.row_caches.clear()
+  mutate_ws_on_read[0] = true
+  let (_, pc_mut) = core.vault_personal_lock_checked(LW_WS)
+  vhf_must(!mutate_ws_on_read[0], "mid-read workspace hook must fire")
+  vhf_must(!pc_mut && core.vault.personal_lock_cache.length() == 0, "mid-read workspace mutation skips personal_lock_cache")
+
+  // Transient vault_ws_read error prevents personal_lock_cache and VaultAskMemo from caching.
+  core.vault.ask_memo.clear()
+  core.station_searches.workspace_docs.clear()
+  db1.row_caches.clear()
+  fail_ws_read[0] = true
+  let _ = core.vault_ask_memo_for(LW_WS)
+  vhf_must(fail_ws_read_hits[0] > 0, "transient vault_ws_read hook must fire")
+  vhf_must(!core.vault.ask_memo.contains(LW_WS), "transient vault_ws_read error must not populate VaultAskMemo")
+  vhf_must(core.vault.personal_lock_cache.length() == 0, "transient vault_ws_read error must not populate personal_lock_cache")
+  fail_ws_read[0] = false
+
+  // Transient vault_ws_locked_checked failure also prevents VaultAskMemo from caching.
+  core.overview_cache.clear_entries()
+  core.overview_cache.ws_locked.clear()
+  core.vault.ask_memo.clear()
+  core.station_searches.workspace_docs.clear()
+  db1.row_caches.clear()
+  fail_ws_locked[0] = true
+  let _ = core.vault_ask_memo_for(LW_WS)
+  vhf_must(fail_ws_locked_hits[0] > 0, "transient vault_ws_locked hook must fire")
+  vhf_must(!core.vault.ask_memo.contains(LW_WS), "transient vault_ws_locked error must not populate VaultAskMemo")
+  fail_ws_locked[0] = false
+
+  // ROLLBACK observer: old personal_lock_guard epoch is invalidated and re-read bypasses stale cache.
+  let (pr_ok, pr_c) = core.vault_personal_lock_checked(LW_WS)
+  vhf_must(pr_ok is Ok(_) && pr_c && core.vault.personal_lock_cache.length() == 1, "re-warm personal lock before rollback")
+  let _ = db1.in_soon_tx(fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+    tx.run("DELETE FROM chat_row WHERE 0", params=[])
+  })
+  let saw_rb = [false]
+  let epoch_valid_during = [true]
+  let rejected_during = [false]
+  db1.observe_writes(fn(stmt : String) -> Unit {
+    if stmt == "ROLLBACK" {
+      saw_rb[0] = true
+      epoch_valid_during[0] = core.vault.personal_lock_guard.same_epoch(db1)
+      let (pr_during, _) = core.vault_personal_lock_checked(LW_WS)
+      rejected_during[0] = pr_during is Err(_)
+    }
+  })
+  db1.rollback_soon()
+  db1.observe_writes(fn(_ : String) -> Unit {})
+  let r0 = ws_reads[0]
+  let _ = core.vault_personal_lock_checked(LW_WS)
+  let reads_after = ws_reads[0] - r0
+  vhf_must(saw_rb[0] && !epoch_valid_during[0] && rejected_during[0] && reads_after >= 1, "ROLLBACK observer invalidates personal_lock_guard, rejects settling read, and re-reads workspace after rollback")
+
+  // Read-only and closed handles return cacheable=false and clear cache.
+  core.vault.clear_lock_views()
+  let (_, _) = core.vault_personal_lock_checked(LW_WS)
+  vhf_must(core.vault.personal_lock_cache.length() == 1, "re-warm before read-only")
+  db1.set_read_only(true)
+  let (_, pc_ro) = core.vault_personal_lock_checked(LW_WS)
+  vhf_must(!pc_ro && core.vault.personal_lock_cache.length() == 0, "read-only clears personal_lock_cache")
+  db1.set_read_only(false)
+  let (_, _) = core.vault_personal_lock_checked(LW_WS)
+  vhf_must(core.vault.personal_lock_cache.length() == 1, "re-warm before close")
+  db1.close()
+  let (_, pc_closed) = core.vault_personal_lock_checked(LW_WS)
+  vhf_must(!pc_closed && core.vault.personal_lock_cache.length() == 0, "closed handle clears personal_lock_cache")
+
+  db_cell[0] = None
+  core.db = old_db
+  core.stop()
+  old_db.close()
+  db2.close()
+  b1.dispose()
+  s2.dispose()
+  let _ = sh1
+}
+
+test "r23_guards: mirror_in_tx notifies on_written_alone only for clean same-handle same-epoch writes" {
+  let rt = effect::Runtime::new()
+  let (b1, sh1, db1) = vhf_open_stood_in(rt, "vhf-heard-1", fn(_ : String, _ : base_codec::Json) -> Option[shell::AskResult] { None })
+  let s2 = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(s2, "vhf-heard-2")
+  let db2 = vhf_ok(store::open_account_db(s2.sh, "vhf-heard-2"), "open vhf-heard-2").db
+  vhf_must(db1.id == db2.id && !physical_equal(db1, db2), "independent shells collide on db.id")
+
+  let core = ClientCore::new(OPS_WS, DL_ST, rt, db1, core_offline_transport(), fn() -> Unit {})
+  let ev = match core.station_events(DL_ST) {
+    Some(e) => e
+    None => panic("vhf_r23_test: expected station events")
+  }
+  let told : Array[String] = []
+  ev.rd.on_written_alone = fn(_st : String, table : String, before : Int64, after : Int64) -> Unit {
+    if after > before { told.push(table) }
+  }
+
+  // 1. Clean writes to shared_mark, session, and list emit all three notifications.
+  let _ = vhf_ok(ev.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    let _ = b.run("DELETE FROM shared_mark WHERE 0")
+    let _ = b.run("DELETE FROM session WHERE 0")
+    b.run("DELETE FROM list WHERE 0")
+  }), "clean mirror_in_tx")
+  vhf_must(told.length() == 3 && told.contains("shared_mark") && told.contains("session") && told.contains("list"), "clean mirror_in_tx emits shared_mark/session/list")
+
+  // 2. Bumping ANY_TABLE (any_table_gen) suppresses notifications.
+  told.clear()
+  let _ = vhf_ok(ev.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    let _ = b.run("DELETE FROM shared_mark WHERE 0")
+    b.db.invalidate_caches()
+    sql::SqlResult::Ok(0)
+  }), "ANY_TABLE bump mirror_in_tx")
+  vhf_must(told.length() == 0, "ANY_TABLE bump suppresses on_written_alone")
+
+  // 3. Handle switch to colliding db2 inside mirror_in_tx suppresses notifications.
+  told.clear()
+  let _ = vhf_ok(ev.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    let _ = b.run("DELETE FROM shared_mark WHERE 0")
+    ev.db = db2
+    sql::SqlResult::Ok(0)
+  }), "handle switch mirror_in_tx")
+  ev.db = db1
+  vhf_must(told.length() == 0, "colliding handle switch suppresses on_written_alone")
+
+  // 4. Failed tx suppresses notifications.
+  told.clear()
+  let fail_res = ev.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    let _ = b.run("DELETE FROM shared_mark WHERE 0")
+    sql::SqlResult::Err(shell::ShellError::{ message: "force rollback" })
+  })
+  vhf_must(fail_res is sql::SqlResult::Err(_) && told.length() == 0, "error tx suppresses on_written_alone")
+
+  // 5. Read-only and closed handles suppress notifications.
+  told.clear()
+  db1.set_read_only(true)
+  let _ = ev.mirror_in_tx(fn(_b : sql::Burst) -> sql::SqlResult[Int] { sql::SqlResult::Ok(0) })
+  vhf_must(told.length() == 0, "read-only suppresses on_written_alone")
+  db1.set_read_only(false)
+  db1.close()
+  let _ = ev.mirror_in_tx(fn(_b : sql::Burst) -> sql::SqlResult[Int] { sql::SqlResult::Ok(0) })
+  vhf_must(told.length() == 0, "closed suppresses on_written_alone")
+
+  core.stop()
+  db2.close()
+  b1.dispose()
+  s2.dispose()
+  let _ = sh1
+}
+
+test "r23_guards: keep_overview_fit_checked guards station_fit row cache across write, rollback, and read-only" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(s, "vhf-fit")
+  let db = vhf_ok(store::open_account_db(s.sh, "vhf-fit"), "open vhf-fit").db
+  let ov = match base_codec::json_parse("{\"station\":{\"id\":\"s1\",\"name\":\"One\"}}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("vhf_r23_test: parse ov: " + e)
+  }
+
+  let _ = store::station_fit_row_gen_sync(db, DL_ST)
+  let (fit1, changed1) = vhf_ok(keep_overview_fit_checked(db, DL_ST, ov, None, "en"), "fit write 1")
+  vhf_must(changed1, "first fit write reports changed")
+  let g1 = vhf_gen(db, "station_fit")
+  let cached1 = match db.row_caches.get("station_fit_row_gen") {
+    Some((gen, m)) => gen == g1 && m.get(DL_ST) is Some((Some(rgen), _)) && rgen == g1
+    None => false
+  }
+  vhf_must(cached1, "fit row cache updated cleanly after write")
+
+  // Read-only handle is a no-op write and must not advance station_fit or populate its row cache.
+  db.set_read_only(true)
+  let wg_ro = db.write_generation()
+  let _ = vhf_ok(keep_overview_fit_checked(db, DL_ST, ov, Some(fit1), "en"), "read-only fit write returns Ok(no-op)")
+  vhf_must(db.row_caches.get("station_fit_row_gen").is_none(), "read-only fit write leaves station_fit row cache empty")
+  vhf_must(db.write_generation() == wg_ro, "read-only fit write must not advance write_generation")
+  db.set_read_only(false)
+
+  // ROLLBACK during fit write leaves cache valid at the new epoch only on fail-closed re-read.
+  let rb0 = db.soon_rollback_count()
+  let _ = db.in_soon_tx(fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+    tx.run("DELETE FROM chat_row WHERE 0", params=[])
+  })
+  let saw_rb = [false]
+  db.observe_writes(fn(stmt : String) -> Unit {
+    if stmt == "ROLLBACK" {
+      saw_rb[0] = true
+      vhf_must(db.soon_rollback_count() > rb0, "rollback count bumped during observer")
+    }
+  })
+  db.rollback_soon()
+  db.observe_writes(fn(_ : String) -> Unit {})
+  vhf_must(saw_rb[0], "saw rollback")
+
+  db.close()
+  let closed_res = keep_overview_fit_checked(db, DL_ST, ov, Some(fit1), "en")
+  vhf_must(closed_res is sql::SqlResult::Err(_), "closed fit write fails")
+  s.dispose()
+}
+
+test "r23_guards: OpenedWrites and OpenedNamedLog fail closed on colliding handle, rollback, read-only, and closed db" {
+  let rt = effect::Runtime::new()
+  let s1 = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(s1, "vhf-open-1")
+  let db1 = vhf_ok(store::open_account_db(s1.sh, "vhf-open-1"), "open vhf-open-1").db
+  let s2 = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(s2, "vhf-open-2")
+  let db2 = vhf_ok(store::open_account_db(s2.sh, "vhf-open-2"), "open vhf-open-2").db
+  vhf_must(db1.id == db2.id && !physical_equal(db1, db2), "independent shells collide on db.id")
+
+  let doc = vhf_sample_doc("c1", "sess-1", "Title 1")
+  let w1 = match sql::Burst::new(db1).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Option[OpenedWrites]] {
+    write_opened_targets(b, DL_ST, "c1", true, true, doc, doc, Some("sess-1"), Some(101L), 0)
+  }) {
+    sql::SqlResult::Ok(Some(w)) => w
+    _ => panic("vhf_r23_test: expected w1")
+  }
+  vhf_must(w1.valid && w1.db.is_some() && w1.pre.is_some(), "valid write records db and pre guard")
+
+  let w2 = match sql::Burst::new(db2).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Option[OpenedWrites]] {
+    write_opened_targets(b, DL_ST, "c1", true, true, doc, doc, Some("sess-1"), Some(101L), 0)
+  }) {
+    sql::SqlResult::Ok(Some(w)) => w
+    _ => panic("vhf_r23_test: expected w2")
+  }
+  // Colliding handle switch breaks OpenedNamedLog and committed_opened.
+  let log = OpenedNamedLog::new()
+  log.note_write("c1", w1)
+  log.note_write("c1", w2)
+  vhf_must(log.broken, "colliding handle switch breaks OpenedNamedLog")
+  let fin_col = log.finish([], ArchivedTold::{ touched: false, keys: [], all: false })
+  vhf_must(fin_col.0 == -1L && fin_col.1 == -1L && fin_col.2.length() == 0, "broken log returns (-1, -1, [])")
+
+  let r1 = RowTold::{ opened: Some(w1), id: "c1", before: None, after: None, counts: None }
+  let r2 = RowTold::{ opened: Some(w2), id: "c1", before: None, after: None, counts: None }
+  let co_col = committed_opened([r1, r2], ArchivedTold::{ touched: false, keys: [], all: false })
+  vhf_must(co_col.0 == -1L && co_col.1 == -1L && co_col.2.length() == 0, "committed_opened rejects colliding handles")
+
+  // note_gen breaks on colliding handle switch, read-only, and closed db.
+  let lg = OpenedNamedLog::new()
+  let _ = vhf_ok(db1.run("DELETE FROM chat_opened_named WHERE 0"), "bump opened 1")
+  lg.note_gen(db1)
+  vhf_must(!lg.broken, "note_gen valid on db1")
+  let _ = vhf_ok(db2.run("DELETE FROM chat_opened_named WHERE 0"), "bump opened 2")
+  lg.note_gen(db2)
+  vhf_must(lg.broken, "note_gen rejects colliding db2")
+
+  let lg_ro = OpenedNamedLog::new()
+  db1.set_read_only(true)
+  lg_ro.note_gen(db1)
+  vhf_must(lg_ro.broken, "note_gen rejects read-only db")
+  db1.set_read_only(false)
+
+  // Rollback between note_write and finish fails closed.
+  let w3 = match sql::Burst::new(db1).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Option[OpenedWrites]] {
+    write_opened_targets(b, DL_ST, "c3", true, false, doc, doc, None, Some(101L), 0)
+  }) {
+    sql::SqlResult::Ok(Some(w)) => w
+    _ => panic("vhf_r23_test: expected w3")
+  }
+  let lg_rb = OpenedNamedLog::new()
+  lg_rb.note_write("c3", w3)
+  let _ = db1.in_soon_tx(fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+    tx.run("DELETE FROM chat_row WHERE 0", params=[])
+  })
+  db1.rollback_soon()
+  let fin_rb = lg_rb.finish([], ArchivedTold::{ touched: false, keys: [], all: false })
+  vhf_must(fin_rb.0 == -1L && fin_rb.1 == -1L && fin_rb.2.length() == 0, "finish fails closed after rollback")
+
+  // Closed db breaks note_gen.
+  db1.close()
+  let lg_cl = OpenedNamedLog::new()
+  lg_cl.note_gen(db1)
+  vhf_must(lg_cl.broken, "note_gen rejects closed db")
+
+  // Invalid OpenedWrites and mixed real/synthetic fail closed.
+  let lg_inv = OpenedNamedLog::new()
+  lg_inv.note_write("c1", OpenedWrites::{ before: 0L, statements: 1, rows: [], kept_id: false, kept_sess: None, db: None, pre: None, valid: false })
+  vhf_must(lg_inv.broken, "invalid OpenedWrites breaks OpenedNamedLog")
+
+  let lg_mix = OpenedNamedLog::new()
+  lg_mix.note_write("c1", OpenedWrites::{ before: 0L, statements: 1, rows: [], kept_id: false, kept_sess: None, db: None, pre: None, valid: true })
+  lg_mix.note_write("c2", w2)
+  vhf_must(lg_mix.broken, "mixing synthetic and real OpenedWrites breaks OpenedNamedLog")
+
+  db2.close()
+  s1.dispose()
+  s2.dispose()
+}
+
+test "r23_guards: P2 fixes skip read-only batch SQL, clear set_list_known on switch, and clear catching on read-only history apply" {
+  let rt = effect::Runtime::new()
+  let batch_sql_count = [0]
+  let (b1, sh1, db1) = vhf_open_stood_in(rt, "vhf-p2-1", fn(op : String, args : base_codec::Json) -> Option[shell::AskResult] {
+    if (op == "sql.all" || op == "sql.query_each") && vhf_sql_of(args).contains("FROM station_part WHERE") && vhf_sql_of(args).contains("json_each") {
+      batch_sql_count[0] += 1
+    }
+    None
+  })
+  let s2 = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(s2, "vhf-p2-2")
+  let db2 = vhf_ok(store::open_account_db(s2.sh, "vhf-p2-2"), "open vhf-p2-2").db
+  vhf_must(db1.id == db2.id && !physical_equal(db1, db2), "independent shells collide on db.id")
+
+  let core = ClientCore::new(OPS_WS, DL_ST, rt, db1, core_offline_transport(), fn() -> Unit {})
+
+  // 1. Read-only chat_station_parts skips wasted station_part_batch SQL.
+  db1.set_read_only(true)
+  let _ = core.chat_station_parts([vhf_brief("ws/a", "a"), vhf_brief("ws/b", "b")])
+  vhf_must(batch_sql_count[0] == 0, "read-only chat_station_parts must skip batch SQL, got " + batch_sql_count[0].to_string())
+  db1.set_read_only(false)
+
+  // 2. HotSessionRows::set_list_known clears stale rows/least on colliding handle switch.
+  let hs = HotSessionRows::new()
+  hs.rows.set("old-k", None)
+  hs.least = Some(42.0)
+  hs.mark_rows(db1)
+  vhf_must(hs.rows.length() == 1 && hs.least == Some(42.0), "seeded hot session row on db1")
+  hs.set_list_known(db2, true)
+  vhf_must(hs.rows.length() == 0 && hs.least.is_none() && hs.list_known == Some(true), "set_list_known clears old rows/least on colliding handle switch")
+
+  // 3. cc_list_marks sentinel "\u{1}l" does not collide with station named "l".
+  let _ = vhf_ok(db1.run("INSERT INTO list (station, list) VALUES ('l', 'archived'), ('\u{1}l', 'archived'), ('ws/ok', 'archived')"), "seed list rows")
+  prefetch_list_marks(db1, "archived", ["l", "\u{1}l", "ws/ok"])
+  vhf_must(list_mark_held(db1, "archived", "l") == Some(true), "station l held normally")
+  vhf_must(list_mark_held(db1, "archived", "ws/ok") == Some(true), "ws/ok held normally")
+  vhf_must(list_mark_held(db1, "archived", "\u{1}l").is_none(), "sentinel never held")
+
+  // 4. Read-only early returns in history_apply_entries_group and history_apply mark catching.behind caught up.
+  let link = core.history_link(DL_ST)
+  let behind : Map[Int, Bool] = Map::new()
+  behind.set(11, true)
+  link.catching = Some(HistoryCatching::{ epoch: 1, tallied: true, tallying: false, caught: Map::new(), behind, boosted: Map::new() })
+  db1.set_read_only(true)
+  let empty_body = base_codec::json_obj([("entries", base_codec::json_arr([]))])
+  let _ = core.history_apply(DL_ST, HistoryRead::Entries(11, TRead::Latest), 200, empty_body)
+  vhf_must(link.catching.is_none(), "read-only history_apply clears catching.behind")
+
+  let behind2 : Map[Int, Bool] = Map::new()
+  behind2.set(12, true)
+  behind2.set(13, true)
+  link.catching = Some(HistoryCatching::{ epoch: 2, tallied: true, tallying: false, caught: Map::new(), behind: behind2, boosted: Map::new() })
+  let _ = core.history_apply_entries_group(DL_ST, [(12, TRead::Latest, empty_body), (13, TRead::Latest, empty_body)], false)
+  vhf_must(link.catching.is_none(), "read-only history_apply_entries_group clears catching.behind")
+  db1.set_read_only(false)
+
+  core.stop()
+  db1.close()
+  db2.close()
+  b1.dispose()
+  s2.dispose()
+  let _ = sh1
+}

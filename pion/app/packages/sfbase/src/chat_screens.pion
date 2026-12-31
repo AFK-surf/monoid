@@ -130,16 +130,30 @@ pub fn live_screen_confirmed(sr : TopicState, id : String) -> Bool {
 /// confirmed by the station, explicitly confirmed `outdated` (404), explicitly `denied` (401/403), or answered with an error
 /// (never a cold-start `confirmed: false` cache).
 pub fn cap_settled(st : TopicState) -> Bool {
-  st.is_confirmed_known() ||
-  (st.is_confirmed() && settings::flag(st.value, "confirmed") && settings::flag(st.value, "outdated")) ||
-  (st.is_confirmed() && settings::flag(st.value, "denied")) ||
-  st.error is Some(_)
+  if st.error is Some(_) { return true }
+  if st.is_confirmed_known() { return true }
+  if !st.is_confirmed() { return false }
+  match terminals_typed_only(st.value) {
+    Some(tv) => (tv.confirmed && tv.outdated) || tv.denied == Some(true)
+    None => (settings::flag(st.value, "confirmed") && settings::flag(st.value, "outdated")) || settings::flag(st.value, "denied")
+  }
 }
 
 ///|
-/// What station capability `st` (`screens` / `terminals`) may be offered from, whether its station answered in this run or
+/// What station terminals `st` may be offered from, whether its station answered in this run or this is what it said
+/// last: none where it refused, is too old to say or has said nothing.
+pub fn terminals_said(st : TopicState) -> Option[core_bus::TypedTerminalsView] {
+  guard st.error is None else { return Option::None }
+  match terminals_view(st.value) {
+    Some(tv) => if tv.known && !tv.outdated { Some(tv) } else { Option::None }
+    None => Option::None
+  }
+}
+
+///|
+/// What station capability `st` (`screens` JSON view) may be offered from, whether its station answered in this run or
 /// this is what it said last: none where it refused, is too old to say or has said nothing, whose value still tells what
-/// the person's role lets them do (a terminal's `open`, a screen's `control`).
+/// the person's role lets them do (`control`).
 pub fn cap_said(st : TopicState) -> Option[codec::Json] {
   if st.error is None && settings::flag(st.value, "known") && !settings::flag(st.value, "outdated") { st.value } else { Option::None }
 }
@@ -155,10 +169,14 @@ pub fn new_tab_offered(sr : TopicState) -> Bool {
 ///|
 /// Whether 新建终端 stands in its place, quiet, in what opens now, by `terms`, a station's terminals as they are said now:
 /// it has not answered in this run (nor could not be asked) and the person's role, where the core tells it, would let
-/// them. A press on it goes once the station lets it, in this run or by what it said last (cap_said), never by the role
-/// alone, which the core tells of one that refused them too.
+/// them. A press on it goes once the station lets it, in this run or by what it said last (terminals_said), never by the
+/// role alone, which the core tells of one that refused them too.
 pub fn new_terminal_waits(terms : TopicState) -> Bool {
-  !cap_settled(terms) && (terms.value is None || settings::flag(terms.value, "open"))
+  if cap_settled(terms) { return false }
+  match terminals_view(terms.value) {
+    Some(tv) => tv.open
+    None => terms.value is None
+  }
 }
 
 ///|
@@ -181,7 +199,7 @@ pub fn chat_remote_first(src : Source, r : ChatRef, v : ChatView) -> Unit {
 
 ///|
 /// Build and show the unified remote menu for chat `r`.
-fn chat_remote_menu_show(src : Option[Source], r : ChatRef, screens : Array[core_bus::TypedChatScreen], can_browser : Bool, can_terminal : Bool, terminals_val : Option[codec::Json], from : sf::Beside, along : view::Along, terms_sig? : Option[signals::Computed[TopicState]], screens_sig? : Option[signals::Computed[TopicState]], on_gone? : () -> Unit) -> Unit {
+fn chat_remote_menu_show(src : Option[Source], r : ChatRef, screens : Array[core_bus::TypedChatScreen], can_browser : Bool, can_terminal : Bool, terminals_val : Option[core_bus::TypedTerminalsView], from : sf::Beside, along : view::Along, terms_sig? : Option[signals::Computed[TopicState]], screens_sig? : Option[signals::Computed[TopicState]], on_gone? : () -> Unit) -> Unit {
   let terms_sig = match terms_sig { Some(v2) => v2, None => Option::None }
   let screens_sig = match screens_sig { Some(v2) => v2, None => Option::None }
   let on_gone = match on_gone { Some(v2) => v2, None => fn() { } }
@@ -211,8 +229,11 @@ fn chat_remote_menu_show(src : Option[Source], r : ChatRef, screens : Array[core
   let user_tabs = collections::arr_filter(screens, chat_screen_user_tab)
   let agent_tabs = collections::arr_filter(screens, fn(s) { s.kind == "browser" && !chat_screen_user_tab(s) })
   let other_screens = collections::arr_filter(screens, fn(s) { s.kind != "browser" })
-  let open_terms = if term_ok {
-    collections::arr_filter(settings::items(terminals_val, "terminals"), fn(t) { !settings::flag(Some(t), "ended") })
+  let open_terms : Array[core_bus::TypedTerminalItem] = if term_ok {
+    match terminals_val {
+      Some(tv) => collections::arr_filter(tv.terminals.items.to_array(), fn(t) { !t.ended })
+      None => []
+    }
   } else {
     []
   }
@@ -275,15 +296,14 @@ fn chat_remote_menu_show(src : Option[Source], r : ChatRef, screens : Array[core
       })))
     }
     for t in open_terms {
-      let tv = Some(t)
-      let tid = settings::text(tv, "id")
-      let cwd = settings::text(tv, "cwd")
-      let chat_id = settings::text(tv, "chat")
+      let tid = t.id
+      let cwd = t.cwd
+      let chat_id = t.chat.unwrap_or("")
       let label = settings::terminal_name(cwd) + (if chat_id == r.session && r.session != "" { " · " + r.title } else { "" })
       items_out.push(Some(sf::menu_item_of(label, icon="terminal", fn() {
         // (only looked at where the station says so now)
         let watch = match terms_sig {
-          Some(sig) => !settings::flag(sig.untracked().value, "open")
+          Some(sig) => match terminals_view(sig.untracked().value) { Some(tv) => !tv.open; None => true }
           Option::None => false
         }
         release_once()
@@ -347,7 +367,7 @@ pub fn chat_remote_open(src : Source, r : ChatRef, v : ChatView, from~ : sf::Bes
   let sub = hold(src, scope_, "terminals", ask_params)
   press_wait(fn() { cap_settled(sub.get()) && cap_settled(ssub.get()) }, fn() {
     let st = signals::untracked(fn() { sub.get() })
-    chat_remote_menu_show(Some(src), r, v.screens, v.can_browser(), true, st.value, from, along, terms_sig=Some(sub), screens_sig=Some(ssub), on_gone=fn() { let_go(src, scope_) })
+    chat_remote_menu_show(Some(src), r, v.screens, v.can_browser(), true, terminals_view(st.value), from, along, terms_sig=Some(sub), screens_sig=Some(ssub), on_gone=fn() { let_go(src, scope_) })
   }, let_go=fn() { let_go(src, scope_) }, most=sf::open_hold_ms)
   |> ignore
 }

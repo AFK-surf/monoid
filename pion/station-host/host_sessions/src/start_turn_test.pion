@@ -44,8 +44,8 @@ test "a turn gone on with whose process does not start is told of twice: at work
   station_sys::set_world(w)
   let (dir, engine, db) = hcr_station("idle-again")
   let told : Array[Int] = []
-  (engine.tr.as_transport().set_on_frame)(fn(frame : station_sessions_host::SaidFrame) -> Unit {
-    if base_codec::json_get(frame.head, "changes") is Some(_) { told.push(hr_running_flag(db, "chat")) }
+  (engine.tr.as_transport().set_on_frame)(fn(said : base_codec::Json) -> Unit {
+    if base_codec::json_get(said, "changes") is Some(_) { told.push(hr_running_flag(db, "chat")) }
   })
   let launches : Channel[ActorRunnerRequest] = Channel::new(1)
   launches.close()

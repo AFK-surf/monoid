@@ -13,6 +13,7 @@
 // by then ends it: the workspace keeps its own.
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "present"
 import "protocol"
@@ -328,10 +329,11 @@ fn ClientCore::gp_wants(self : ClientCore, ws : String, sub : String, id : Strin
 
 /// What 设置 › 账号 shows (`GitPersonalShown`): the person's words; where none are set, the workspace's own set last,
 /// to begin from; the stations from before, by name.
-fn ClientCore::gp_shown(self : ClientCore, ws : String) -> base_codec::Json {
+fn ClientCore::gp_shown(self : ClientCore, ws : String) -> Option[core_bus::TypedGitPersonalShown] {
   let mut name = ""
   let mut email = ""
-  let fields : Array[(String, base_codec::Json)] = []
+  let mut suggest_name : Option[String] = None
+  let mut suggest_email : Option[String] = None
   let outdated : Array[String] = []
   match self.progress_who(ws) {
     Some(sub) =>
@@ -360,8 +362,8 @@ fn ClientCore::gp_shown(self : ClientCore, ws : String) -> base_codec::Json {
         }
         match last {
           Some(l) => {
-            fields.push(("suggestName", base_codec::json_str(l.name)))
-            fields.push(("suggestEmail", base_codec::json_str(l.email)))
+            suggest_name = Some(l.name)
+            suggest_email = Some(l.email)
           }
           None => ()
         }
@@ -369,10 +371,13 @@ fn ClientCore::gp_shown(self : ClientCore, ws : String) -> base_codec::Json {
     }
     None => ()
   }
-  fields.push(("gitName", base_codec::json_str(name)))
-  fields.push(("gitEmail", base_codec::json_str(email)))
-  fields.push(("outdated", present::ch_str_arr(outdated)))
-  base_codec::json_obj(fields)
+  Some(core_bus::TypedGitPersonalShown::{
+    git_name: name,
+    git_email: email,
+    outdated: core_bus::Rows::of(outdated),
+    suggest_name,
+    suggest_email,
+  })
 }
 
 /// `gitIdentity.setPersonal {workspace, gitName, gitEmail}`: kept at once and carried to every workspace's stations;

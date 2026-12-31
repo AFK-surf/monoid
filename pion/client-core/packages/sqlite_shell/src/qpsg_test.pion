@@ -1,0 +1,82 @@
+// Verifies `shell_open_db` enables SQLite's query planner stability guarantee (SQLITE_DBCONFIG_ENABLE_QPSG) and checks
+// `Db::set_qpsg`'s failure return on a closed handle.
+
+import "effect"
+import "sql"
+import "sqlite_ffi"
+
+fn qpsg_plan_detail(db : sql::Sql, query : String, params : Array[sql::SqlParam]) -> String {
+  let out = [""]
+  let _ = cor_ok(db.query_each(query, params, fn(row : sql::SqlRow) -> Bool {
+    let detail = row.col_text(3)
+    if detail.length() > 0 {
+      out[0] = out[0] + detail + "\n"
+    }
+    true
+  }))
+  out[0]
+}
+
+fn qpsg_raw_plan_detail(db : sqlite_ffi::Db, query : String, bind_one : Bool) -> String {
+  let stmt = match db.prepare(query) {
+    Ok(s) => s
+    Err(e) => panic("sqlite_shell qpsg prepare: " + e.message)
+  }
+  if bind_one {
+    let rc = stmt.bind_int64(1, 1L)
+    if rc != 0 {
+      let _ = stmt.finalize()
+      panic("sqlite_shell qpsg bind rc=" + rc.to_string())
+    }
+  }
+  let mut out = ""
+  while true {
+    let rc = stmt.step()
+    if rc == sqlite_ffi::SQLITE_ROW {
+      let detail = stmt.column_text(3)
+      if detail.length() > 0 {
+        out = out + detail + "\n"
+      }
+    } else if rc == sqlite_ffi::SQLITE_DONE {
+      break
+    } else {
+      let _ = stmt.finalize()
+      panic("sqlite_shell qpsg step rc=" + rc.to_string())
+    }
+  }
+  let _ = stmt.finalize()
+  out
+}
+
+test "shell_open_db enables QPSG and closed handle returns false" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  for name in [":memory:", "qpsg_named"] {
+    let db = cor_ok(sql::Sql::open(s.sh, name))
+    let _ = cor_ok(db.exec("CREATE TABLE t (a INTEGER, b INTEGER); CREATE INDEX idx_b_one ON t(a) WHERE b = 1;"))
+    let lit_plan = qpsg_plan_detail(db, "EXPLAIN QUERY PLAN SELECT a FROM t WHERE b = 1", [])
+    must(lit_plan.length() > 0 && lit_plan.contains("idx_b_one"), name + " literal plan should use partial index: " + lit_plan)
+    let param_plan = qpsg_plan_detail(db, "EXPLAIN QUERY PLAN SELECT a FROM t WHERE b = ?", [sql::SqlParam::Int(1)])
+    must(param_plan.length() > 0 && !param_plan.contains("idx_b_one"), name + " param plan must keep QPSG stability: " + param_plan)
+    db.close()
+  }
+  s.dispose()
+
+  let flags = sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_CREATE | sqlite_ffi::OPEN_NO_MUTEX
+  let raw = match shell_open_db(":memory:", flags) {
+    Ok(d) => d
+    Err(e) => panic("shell_open_db failed: " + e.message)
+  }
+  match raw.exec("CREATE TABLE t (a INTEGER, b INTEGER); CREATE INDEX idx_b_one ON t(a) WHERE b = 1;") {
+    Ok(_) => ()
+    Err(e) => panic("sqlite_shell qpsg exec: " + e.message)
+  }
+  let enabled_plan = qpsg_raw_plan_detail(raw, "EXPLAIN QUERY PLAN SELECT a FROM t WHERE b = ?", true)
+  must(enabled_plan.length() > 0 && !enabled_plan.contains("idx_b_one"), "shell_open_db raw QPSG on: " + enabled_plan)
+  // Prove the probe distinguishes QPSG off from QPSG on.
+  must(raw.set_qpsg(false), "set_qpsg(false) should succeed on open handle")
+  let disabled_plan = qpsg_raw_plan_detail(raw, "EXPLAIN QUERY PLAN SELECT a FROM t WHERE b = ?", true)
+  must(disabled_plan.length() > 0 && disabled_plan.contains("idx_b_one"), "raw QPSG off should use partial index: " + disabled_plan)
+  must(raw.set_qpsg(true), "set_qpsg(true) should succeed on open handle")
+  let _ = raw.close()
+  must(!raw.set_qpsg(true), "set_qpsg(true) must return false on closed handle")
+}

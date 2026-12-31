@@ -15,12 +15,16 @@ fn index_error(e : builders_core::StepError) -> String {
   match e { Sql(s) => s.message; App(message) => message; Fallback => "search index unavailable" }
 }
 
-fn is_text_ext(name : String) -> Bool {
-  let lower = station_common::ascii_lower(name)
+fn is_text_ext_lower(lower : String) -> Bool {
+  if !lower.contains(".") { return false }
   for ext in [".txt", ".md", ".json", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".pion", ".mbt", ".rs", ".py", ".go", ".c", ".h", ".cpp", ".hpp", ".sh", ".toml", ".yaml", ".yml", ".html", ".css", ".sql", ".log", ".csv", ".xml", ".ini", ".conf", ".cfg"] {
     if lower.ends_with(ext) { return true }
   }
   false
+}
+
+fn is_text_ext(name : String) -> Bool {
+  is_text_ext_lower(station_common::ascii_lower(name))
 }
 
 fn contains_all_words(haystack_lower : String, words : Array[String]) -> Bool {
@@ -406,6 +410,31 @@ fn try_enqueue_search_index(
   }
 }
 
+fn wake_history_sidecar_urgent(db : sql_db::Db) -> Bool {
+  let mut found : Option[SearchIndexTo] = None
+  SEARCH_INDEX_ENQUEUER.with_lock(fn(cur) { if cur.length() > 0 { found = Some(cur[0]) } })
+  match found {
+    Some(to) => {
+      let path = search_db_main_path(db)
+      if path == "" { return false }
+      if path != to.path && path != to.real && station_sys::realpath(path).unwrap_or(path) != to.real { return false }
+      let _ = to.asks.try_send((false, false, false, false, true))
+      if to.woken.fetch_add(1) == 0 { let _ = to.wake.send(true) }
+      true
+    }
+    None => false
+  }
+}
+
+/// Enqueues an archived `.jsonl.zst` transcript's logical path for urgent `history_sidecar`
+/// reconciliation and wakes the search index builder (bypasses the 1s search wake throttle and
+/// guarantees a builder wake even if `asks` is full; no-op if `path` or `runtime` is empty).
+pub fn notify_history_sidecar_archived(db : sql_db::Db, path : String, runtime : String) -> Unit {
+  if path == "" || runtime == "" { return }
+  builders_search::enqueue_history_sidecar_path(path, runtime=runtime)
+  let _ = wake_history_sidecar_urgent(db)
+}
+
 // Take bounded preparation steps for each dirty index so search_scope_meta
 // finishes promptly without monopolizing the actor.
 pub fn run_local_search(
@@ -670,6 +699,7 @@ pub fn run_local_search_with(
     jobs_idx_delta_rows : Int,
     hist_idx_status : String,
     deadline_truncated : Bool,
+    trunc_kinds : (Bool, Bool, Bool, Bool, Bool),
     more_hits : Bool,
     kind_ms : (Int64, Int64, Int64, Int64, Int64, Int64),
     extra_cpu_ns : Int64,
@@ -703,6 +733,7 @@ pub fn run_local_search_with(
         jobs_idx_delta_rows~,
         hist_idx_status~,
         deadline_truncated~,
+        trunc_kinds~,
         more_hits~,
         idx_eligible=eff_eligible,
         kind_ms~,
@@ -722,7 +753,7 @@ pub fn run_local_search_with(
   match typing {
     Some((_, tok)) if host_runtime::cancelled(tok) => {
       if host_runtime::cancelled(stop) { return Err("search cancelled") }
-      emit_summary("none", true, false, 0, "disabled", 0, 0, 0, "disabled", 0, 0, "disabled", false, false, (0L, 0L, 0L, 0L, 0L, 0L), 0L, Some(false), None, None)
+      emit_summary("none", true, false, 0, "disabled", 0, 0, 0, "disabled", 0, 0, "disabled", false, (false, false, false, false, false), false, (0L, 0L, 0L, 0L, 0L, 0L), 0L, Some(false), None, None)
       return Ok(upkeep_routes_wire::SearchResult::{ groups: [], building: false }.to_json())
     }
     _ => ()
@@ -810,7 +841,7 @@ pub fn run_local_search_with(
     match typing { Some((turn_id, _)) => typing_state.end_typing(turn_id); None => () }
     let sorted = search_sort_groups(reused_groups)
     let (truncated, hits) = summarize_search_groups(sorted)
-    emit_summary(cache_hit, false, truncated, hits, "disabled", 0, 0, 0, "disabled", 0, 0, "disabled", false, truncated, (0L, 0L, 0L, 0L, 0L, 0L), 0L, Some(false), None, None)
+    emit_summary(cache_hit, false, truncated, hits, "disabled", 0, 0, 0, "disabled", 0, 0, "disabled", false, (false, false, false, false, false), truncated, (0L, 0L, 0L, 0L, 0L, 0L), 0L, Some(false), None, None)
     let _ = maybe_log_search_corpus(db, now_ms, log_info, state=corpus_state)
     return Ok(upkeep_routes_wire::SearchResult::{ groups: sorted, building: false }.to_json())
   }
@@ -941,7 +972,7 @@ pub fn run_local_search_with(
     Err(e) => {
       match typing {
         Some((_, tok)) if e == "search cancelled" && host_runtime::cancelled(tok) && !host_runtime::cancelled(stop) => {
-          emit_summary(cache_hit, true, false, 0, "disabled", 0, 0, 0, "disabled", 0, 0, "disabled", false, false, (0L, 0L, 0L, 0L, 0L, 0L), 0L, Some(false), None, None)
+          emit_summary(cache_hit, true, false, 0, "disabled", 0, 0, 0, "disabled", 0, 0, "disabled", false, (false, false, false, false, false), false, (0L, 0L, 0L, 0L, 0L, 0L), 0L, Some(false), None, None)
           return Ok(upkeep_routes_wire::SearchResult::{ groups: [], building: false }.to_json())
         }
         _ => return Err(e)
@@ -1022,6 +1053,7 @@ pub fn run_local_search_with(
       jobs_t_delta_rows,
       eff_hist_idx_status,
       q_obs.deadline_truncated,
+      (q_obs.trunc_threads, q_obs.trunc_jobs, q_obs.trunc_memory, q_obs.trunc_history, q_obs.trunc_file),
       q_obs.more_hits || reused_more,
       (q_obs.msg_ms, q_obs.chat_ms, q_obs.history_ms, q_obs.file_ms, q_obs.job_ms, q_obs.other_ms),
       q_obs.extra_cpu_ns,

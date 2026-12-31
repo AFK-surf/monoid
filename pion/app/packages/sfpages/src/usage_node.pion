@@ -57,23 +57,36 @@ fn ug_card_node(parent : view::View, body : (view::View) -> Unit, rows? : Bool) 
 /// How it is counted (usage_notes'): the core's notes, then its basis, 4 apart, the meta's subtle. Each line a row by
 /// its words: a line said otherwise is that one going and the other coming in its place, one way down the column, not
 /// a row by its place given other words at once as another makes its way under it (all of it dipping and growing back).
-fn usage_notes_lines_node(parent : view::View, lines_fn : () -> Array[String]) -> Unit {
+let usage_offline_hint_key : String = "__billing_offline_hint__"
+
+fn usage_notes_lines_node(parent : view::View, lines_fn : () -> Array[String], offline_hint? : (() -> Bool, () -> Unit)) -> Unit {
   parent.box(fn(n) {
     n.gap(.Is(4.0), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
     n.each(fn() {
-      collections::arr_filter(lines_fn(), fn(l) { l != "" })
-    }, fn(l) { l }, fn(row, l) { sf::words_node(row, fn() { l.get() }, fn() { ug_note }, loc="src/sfpages/usage_node.pion@stillfail") |> ignore }, loc="src/sfpages/usage_node.pion@stillfail")
+      let out = collections::arr_filter(lines_fn(), fn(l) { l != "" })
+      match offline_hint {
+        Some((show_hint, _)) => if show_hint() { out.push(usage_offline_hint_key) }
+        Option::None => ()
+      }
+      out
+    }, fn(l) { l }, fn(row, l) {
+      if l.untracked() == usage_offline_hint_key {
+        match offline_hint {
+          Some((_, go_upgrade)) => {
+            row.box(fn(hr) {
+              hr.row(.Is(true), loc="src/sfpages/usage_node.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/usage_node.pion@stillfail").wraps(.Is(Some(4.0)), loc="src/sfpages/usage_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
+              sf::words_node(hr, fn() { sf::t("web-pages.settings.account.billing.offlineUsageHint") }, fn() { ug_note }, loc="src/sfpages/usage_node.pion@stillfail") |> ignore
+              sf::button_node(hr, fn() { sf::t("web-pages.settings.account.billing.offlineUsageAction") }, go_upgrade, tone=.Ghost, compact=true, loc="src/sfpages/usage_node.pion@stillfail") |> ignore
+            }, loc="src/sfpages/usage_node.pion@stillfail") |> ignore
+          }
+          Option::None => ()
+        }
+      } else {
+        sf::words_node(row, fn() { l.get() }, fn() { ug_note }, loc="src/sfpages/usage_node.pion@stillfail") |> ignore
+      }
+    }, loc="src/sfpages/usage_node.pion@stillfail")
   }, loc="src/sfpages/usage_node.pion@stillfail")
   |> ignore
-}
-
-///|
-fn usage_notes_node(parent : view::View, v : () -> Option[codec::Json]) -> Unit {
-  usage_notes_lines_node(parent, fn() {
-    let lines = settings::strings(v(), "notes")
-    lines.push(settings::text(v(), "basis"))
-    lines
-  })
 }
 
 ///|
@@ -1704,30 +1717,39 @@ fn workload_charts_body(k : view::View, wl : () -> Option[core_bus::TypedWorkloa
 /// Live output in the workspace: the total includes every session, the rows show the fastest ones as the core says them.
 /// Its card is the page's last, under what was spent and the workload charts, so live row-count changes never shift
 /// anything below it; the total on the title's line, as a row's cost, where a hero's figure would be cut on a phone.
-fn usage_rates_node(parent : view::View, rates : () -> Option[codec::Json]) -> Unit {
-  parent.show(fn() { rates() is Some(codec::Json::Object(_)) }, fn(at) {
+fn usage_rates_node(parent : view::View, rates : () -> Option[core_bus::TypedAgentRatesView]) -> Unit {
+  parent.show(fn() { rates() is Some(_) }, fn(at) {
     at.padding(.Is((0.0, ug_body_gap, 0.0, 0.0)), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
     ug_card_node(at, fn(k) {
       k.box(fn(summary) {
         summary.gap(.Is(4.0), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
         ug_line_node(summary, fn(line) {
-          ug_grow_words(line, fn() { settings::text(rates(), "title") }, ug_named_title) |> ignore
-          sf::words_node(line, fn() { settings::text(rates(), "total") }, fn() { ug_cost }, loc="src/sfpages/usage_node.pion@stillfail") |> ignore
+          ug_grow_words(line, fn() { match rates() { Some(r) => r.title; Option::None => "" } }, ug_named_title) |> ignore
+          sf::words_node(line, fn() { match rates() { Some(r) => r.total; Option::None => "" } }, fn() { ug_cost }, loc="src/sfpages/usage_node.pion@stillfail") |> ignore
         }, first=true)
-        sf::words_node(summary, fn() { settings::text(rates(), "status") }, fn() { ug_row_sub_lines }, loc="src/sfpages/usage_node.pion@stillfail") |> ignore
+        sf::words_node(summary, fn() { match rates() { Some(r) => r.status; Option::None => "" } }, fn() { ug_row_sub_lines }, loc="src/sfpages/usage_node.pion@stillfail") |> ignore
       }, loc="src/sfpages/usage_node.pion@stillfail") |> ignore
-      k.each(fn() { settings::items(rates(), "rows") }, fn(r) { settings::text(Some(r), "key") }, fn(row, r) {
+      k.each(fn() { match rates() { Some(r) => r.rows.items.to_array(); Option::None => [] } }, fn(r) { r.key }, fn(row, r) {
         row.gap(.Is(2.0), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
         ug_line_node(row, fn(line) {
-          ug_grow_words(line, fn() { settings::text(Some(r.get()), "title") }, ug_row_title) |> ignore
-          sf::words_node(line, fn() { settings::text(Some(r.get()), "rate") }, fn() { ug_cost }, loc="src/sfpages/usage_node.pion@stillfail") |> ignore
+          ug_grow_words(line, fn() { r.get().title }, ug_row_title) |> ignore
+          sf::words_node(line, fn() { r.get().rate }, fn() { ug_cost }, loc="src/sfpages/usage_node.pion@stillfail") |> ignore
         }, first=true)
-        sf::words_node(row, fn() { settings::text(Some(r.get()), "sub") }, fn() { ug_row_sub_lines }, loc="src/sfpages/usage_node.pion@stillfail") |> ignore
+        sf::words_node(row, fn() { r.get().sub }, fn() { ug_row_sub_lines }, loc="src/sfpages/usage_node.pion@stillfail") |> ignore
       }, loc="src/sfpages/usage_node.pion@stillfail")
-      k.show(fn() { settings::text(rates(), "more") != "" }, fn(m) {
-        sf::words_node(m, fn() { settings::text(rates(), "more") }, fn() { ug_note }, loc="src/sfpages/usage_node.pion@stillfail") |> ignore
+      k.show(fn() { match rates() { Some(r) => r.more != ""; Option::None => false } }, fn(m) {
+        sf::words_node(m, fn() { match rates() { Some(r) => r.more; Option::None => "" } }, fn() { ug_note }, loc="src/sfpages/usage_node.pion@stillfail") |> ignore
       }, loc="src/sfpages/usage_node.pion@stillfail")
-      usage_notes_node(k, rates)
+      usage_notes_lines_node(k, fn() {
+        match rates() {
+          Some(r) => {
+            let lines = r.notes.items.to_array()
+            lines.push(r.basis)
+            lines
+          }
+          Option::None => []
+        }
+      })
     })
   }, loc="src/sfpages/usage_node.pion@stillfail")
 }
@@ -1736,7 +1758,7 @@ fn usage_rates_node(parent : view::View, rates : () -> Option[codec::Json]) -> U
 /// The page's body under its head: for `7 天` / `30 天`, the period overview + daily trend card first, then the
 /// 4-tab spending breakdown card (`对话 | 人 | 模型 | 账号`), then basis notes; for `累计`, the clean all-time summary
 /// & 12-month heatmap card.
-fn usage_body_node(parent : view::View, core : settings::Core, v : () -> Option[core_bus::TypedUsageView], chart : () -> Option[core_bus::TypedUsageView], chart_shown : () -> Option[core_bus::TypedUsageView], error : () -> Option[codec::Json], page_w : () -> Double, press : UsagePress, tips? : sf::TipLayer, inline_export? : (() -> Bool, () -> Unit), inline_share? : (() -> Bool, () -> Unit)) -> Unit {
+fn usage_body_node(parent : view::View, core : settings::Core, v : () -> Option[core_bus::TypedUsageView], chart : () -> Option[core_bus::TypedUsageView], chart_shown : () -> Option[core_bus::TypedUsageView], error : () -> Option[codec::Json], page_w : () -> Double, press : UsagePress, tips? : sf::TipLayer, inline_export? : (() -> Bool, () -> Unit), inline_share? : (() -> Bool, () -> Unit), offline_hint? : (() -> Bool, () -> Unit)) -> Unit {
   let details_pending = fn() {
     (match v() { Some(uv) => uv.details_preparing; Option::None => false }) ||
     (match chart() { Some(c) => c.details_preparing; Option::None => false })
@@ -1801,7 +1823,7 @@ fn usage_body_node(parent : view::View, core : settings::Core, v : () -> Option[
             }
             Option::None => []
           }
-        })
+        }, offline_hint?=offline_hint)
       }
     }, loc="src/sfpages/usage_node.pion@stillfail")
   }, loc="src/sfpages/usage_node.pion@stillfail")
@@ -2184,7 +2206,57 @@ pub fn usage_node(v : view::View, core : settings::Core, src : sfbase::Source, h
     }
   }, same=sfbase::opt_usage_same, loc="src/sfpages/usage_node.pion@stillfail")
   let chart_shown = fn() { chart_shown_c.get() }
+  let body_mounted : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
+  let page_gone : signals::Ref[Bool] = signals::ref_new(false)
+  let is_ios = ui::platform() == 1
+  let offline_billing : signals::Signal[(String, Bool)] = signals::signal(("", false))
+  let offline_billing_seq : signals::Ref[Int] = signals::ref_new(0)
+  let wait_has_offline = fn(w : Option[core_bus::TypedUsageWait]) -> Bool {
+    match w {
+      Some(wait) => wait.has_offline == Some(true) || wait.failing.items.length() > 0
+      Option::None => false
+    }
+  }
+  let has_offline_station = fn() -> Bool {
+    (match value() { Some(uv) => wait_has_offline(uv.wait); Option::None => false }) ||
+    (match chart() { Some(cv) => wait_has_offline(cv.wait); Option::None => false })
+  }
+  if !is_ios {
+    let last_billing_gen : signals::Ref[Int] = signals::ref_new(sfbase::billing_generation.untracked())
+    v.reacts(fn() { (here().sub, has_offline_station(), body_mounted.get(), !usage_pick.summary.get(), sfbase::billing_generation.get()) }, fn(st) {
+      let (sub, off, mounted, not_summary, gen) = st
+      if gen != last_billing_gen.v {
+        last_billing_gen.v = gen
+        offline_billing_seq.v += 1
+        offline_billing.set(("", false))
+      }
+      if !off || !mounted || !not_summary || sub == "" {
+        offline_billing_seq.v += 1
+        offline_billing.set(("", false))
+        return
+      }
+      offline_billing_seq.v += 1
+      offline_billing.set(("", false))
+      let mine = offline_billing_seq.v
+      (core.call)("account.billing", settings::obj([("account", settings::str(sub))]), fn(r) {
+        if page_gone.v || offline_billing_seq.v != mine || signals::untracked(here).sub != sub { return }
+        match r {
+          Ok(got) => offline_billing.set((sub, billing_can_upgrade(Some(got))))
+          Err(_) => offline_billing.set((sub, false))
+        }
+      })
+    })
+  }
+  let show_offline_upgrade = fn() -> Bool {
+    if is_ios || !has_offline_station() { return false }
+    let (bsub, can_up) = offline_billing.get()
+    bsub != "" && bsub == here().sub && can_up
+  }
+  let open_upgrade_account = fn() {
+    sfbase::open_page(.Setting(settings::Route::Me))
+  }
   v.owns(fn() {
+    page_gone.v = true
     chart_shown_c.dispose()
     chart_c.dispose()
     value_c.dispose()
@@ -2193,7 +2265,7 @@ pub fn usage_node(v : view::View, core : settings::Core, src : sfbase::Source, h
   // A separate live topic keeps fast rate updates from rebuilding the historical usage view.
   let rates = fn() {
     if (src.asks_agent_rates)() {
-      (core.topic)("agentRates", ({ let pairs : Array[(String, codec::Json)] = [("scope", settings::str(here().workspace))]; collections::ordered_map_from_array(pairs) })).get().value
+      sfbase::agent_rates_of((core.topic)("agentRates", ({ let pairs : Array[(String, codec::Json)] = [("scope", settings::str(here().workspace))]; collections::ordered_map_from_array(pairs) })).get().value)
     } else {
       None
     }
@@ -2484,7 +2556,6 @@ pub fn usage_node(v : view::View, core : settings::Core, src : sfbase::Source, h
       Option::None => false
     }
   }
-  let body_mounted : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
   let workload_mounted : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
   let rates_mounted : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
   // On non-phone windows (>= 600pt), keep `usageWorkload` warm while the workload block is still
@@ -2561,7 +2632,7 @@ pub fn usage_node(v : view::View, core : settings::Core, src : sfbase::Source, h
       let inline_export = (fn() { !export_in_bar() && can_export_csv() }, export_csv)
       let inline_share = (fn() { !share_in_bar() && can_share() }, fn() { (core.share_card)() })
       match state {
-        0 => usage_body_node(p, core, value, chart, chart_shown, fn() { read().error }, page_w, choice, tips=tips, inline_export=inline_export, inline_share=inline_share)
+        0 => usage_body_node(p, core, value, chart, chart_shown, fn() { read().error }, page_w, choice, tips=tips, inline_export=inline_export, inline_share=inline_share, offline_hint=(show_offline_upgrade, open_upgrade_account))
         1 => {
           p.gap(.Is(ug_body_gap), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
           usage_inline_actions_bar(p, inline_export=inline_export, inline_share=inline_share, tips=tips)

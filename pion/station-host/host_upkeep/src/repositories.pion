@@ -1,5 +1,5 @@
+import "host_shim"
 import "station_common"
-import "crypto"
 import "base_codec"
 import "host_runtime"
 import "station_sys"
@@ -64,7 +64,7 @@ fn repo_bundle_key(name : String) -> String {
     if (c>=48 && c<=57) || (c>=65 && c<=90) || (c>=97 && c<=122) || c==46 || c==95 || c==45 { slug.write_char(c.unsafe_to_char()) }
     else { slug.write_string(if c == 47 || c == 92 { "_" } else { "-" }) }
   }
-  ".r-" + slug.to_string() + "~" + crypto::sha256_hex(raw).slice(0,16)
+  ".r-" + slug.to_string() + "~" + host_shim::sha256_hex(raw).slice(0,16)
 }
 
 struct BranchTip { ref : String; sha : String }

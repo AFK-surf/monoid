@@ -65,7 +65,7 @@ fn cfp_doc(opened : String, tail : String) -> String {
   "\"opened\":" + opened + "," +
   "\"last\":{\"text\":\"we deploy now\",\"author\":\"lin\"},\"agents\":[{\"key\":\"k1\",\"kind\":\"claude\"},{\"key\":\"k2\"}]," +
   "\"project\":\"Proj\",\"tags\":[\"tag1\",\"tag2\",3],\"xshare\":{\"to\":[\"ws2\",\"ws3\"]},\"pending\":false," +
-  "\"opener\":{\"led\":false},\"hidden\":false,\"outside\":\"\",\"session\":\"s9\"" + tail + "}"
+  "\"opener\":{\"led\":false},\"hidden\":false,\"outside\":\"\",\"session\":\"s9\",\"thread\":7" + tail + "}"
 }
 
 test "a chat's record read of its search keys alone finds it as the whole record does" {

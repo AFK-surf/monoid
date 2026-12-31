@@ -209,6 +209,12 @@
 //    its row themselves. So too each of the call's params it is waited for by (`("<param>", …)` in what follows the
 //    names, or in a `let` that names): one `is_doing_public_param` keeps on that call's row, or the row is never found.
 //
+// 27. No production source under `packages/` (`*_test.pion` and the test drivers in `GATE_DRIVERS` aside) compares the
+//    result of `json_stringify(...)` (with optional `base_codec::` prefix) with `==` or `!=` on either side: held to
+//    `R27_JSON_STRINGIFY_EQ_MOST` exactly (more fails, and fewer or none fails until its entry falls or goes). To
+//    avoid full-string serialization, use `base_codec::json_stringify_equal` or
+//    `base_codec::json_matches_canonical` instead.
+//
 //   node pion/client-core/scripts/check-structure.mjs [--self-test]
 
 import fs from "node:fs";
@@ -262,6 +268,7 @@ const STATION_ROW_WRITE = [
   /\b(INSERT(\s+OR\s+REPLACE)?\s+INTO|DELETE\s+FROM|UPDATE)\s+station(_fit|_part(_profiles)?)?(?![A-Za-z0-9_])/gi,
   /(?<![A-Za-z0-9_])(?<!fn\s+)sql_guarded_upsert(?:_parts)?\s*\(\s*"station(?:_fit|_part(?:_profiles)?)?"/g,
   /(?<![A-Za-z0-9_])(?<!fn\s+)sql_station_page_clean_put\s*\(\s*\)/g,
+  /(?<![A-Za-z0-9_])(?<!fn\s+)upsert_station_overview_in_burst\s*\(/g,
 ];
 const STATION_DOC_SQL_CALL = /(?<![A-Za-z0-9_])(?<!fn\s+)sql_station_doc_(put|delete[a-z_]*)\s*\(\s*\)/g;
 const STATION_DOC_HELPER_CALL = /(?<![A-Za-z0-9_])(?<!fn\s+)(upsert_station_doc_in_burst|upsert_station_doc|delete_station_doc|delete_workspace_station_docs)\s*\(/g;
@@ -274,8 +281,8 @@ const STATION_ROW_WRITERS = {
   "packages/store/src/station_usage_store.pion": 2,
   // (store trigger definitions for `station_part` / `station_part_profiles` synced on overview writes)
   "packages/store/src/station_parts.pion": 2,
-  // (1 guarded `station_fit` upsert definition + 2 `sql_station_page_clean_put()` calls in `write_station_page_clean` / `write_station_page_clean_in_burst`; callers bump `station_fit_row_written` or rely on `station_fit` table gen)
-  "packages/store/src/station_page_docs.pion": 3,
+  // (1 guarded `station_fit` upsert definition + 2 `sql_station_page_clean_put()` calls in `write_station_page_clean` / `write_station_page_clean_in_burst` + 1 `upsert_station_doc_in_burst` call in `upsert_station_overview_in_burst` updating warm page caches via `station_brief_committed` while callers clear baselines and tell `OverlayApplied`; callers bump `station_fit_row_written` or rely on `station_fit` table gen)
+  "packages/store/src/station_page_docs.pion": 4,
   // The station upsert, both projections and deletion of stale fit shapes share the SSE transaction and OverviewChanged.
   "packages/store/src/station_parts_project.pion": 6,
   // (store `prune_station_memory_kind`: deletes non-overview `memory\n*` rows and calls `station_brief_cache_preserved`)
@@ -286,11 +293,13 @@ const STATION_ROW_WRITERS = {
   "packages/sync/src/station_events_sse.pion": 1,
   // (what that write says)
   "packages/sync/src/station_events.pion": 1,
-  // (2 `store::sql_station_page_clean_put()` calls: `keep_overview_fit_value_in_burst` writes `OVERVIEW_FIT_KEY` alongside `OverviewChanged`, and `keep_overview_fit_checked` bumps `station_fit_row_written` using `table_generation("station_fit")`)
+  // (2 `store::sql_station_page_clean_put()` calls: `keep_overview_fit_value_in_burst` writes `OVERVIEW_FIT_KEY` alongside `OverviewChanged`, and `keep_overview_fit_checked` bumps `station_fit_row_written` using `DbGuard`)
   "packages/sync/src/overview_fit.pion": 2,
+  // (1 batched `station_fit` upsert writing `OVERVIEW_FIT_KEY`/`PAGE_CLEAN_KEY` rows under `DbGuard` + `data_version`; relies on `station_fit` table gen)
+  "packages/sync/src/overview_fit_backfill.pion": 1,
   // (a station's updates kept: `overview_changed` told, its tally lets it go + `rows_account_step`)
   "packages/sync/src/cc_calls_software.pion": 1,
-  // (an overview a call answered with: `OverlayApplied(…, "overview", "overview")` told, its tally lets it go + `rows_account_step`)
+  // (an overview a call answered with via `upsert_station_overview_in_burst`: clears baselines, tells `OverlayApplied(…, "overview", "overview")`, and calls `rows_account_step`)
   "packages/sync/src/cc_calls_choose.pion": 1,
   // (writes only `CONTACT_DOC` (`memory\nlastSeen`) via `run_soon` and calls `station_brief_cache_preserved`)
   "packages/sync/src/cc_station_contact.pion": 1,
@@ -342,30 +351,29 @@ const R21_WIDE_WITHOUT_ROWID = new Set([
 ]);
 // Rule 22: the topics that go on the core bus as untyped JSON, no `core_bus::TypedView` of theirs, which only fall.
 const R22_UNTYPED_TOPICS = new Set([
-  "accounts", "adbCard", "adbShare", "agentCard", "agentRates",
-  "boardDrafts", "chatJobs", "chatPeek", "chatRow",
-  "chatSubchats", "chatWatch", "composer",
-  "connection", "devices", "draft", "driveBrowse", "drivePlace",
-  "driveTransfers", "filePeek", "filesTabs", "folder", "folders", "fonts",
-  "imageNear", "job", "jobs", "letters", "link", "linkPreview", "live", "lock", "lockDraft",
-  "lockLive", "lockPrompts", "loginSessions", "longJobs", "machineLogin", "machineLoginScreen", "machineLogins",
-  "memory", "messagePeek", "net", "newChat", "notify",
+  "accounts", "adbShare", "agentCard",
+  "chatJobs",
+  "composer",
+  "devices", "draft",
+  "job", "jobs", "letters", "link", "linkPreview", "lock",
+  "loginSessions", "longJobs", "machineLogin", "machineLoginScreen", "machineLogins",
+  "memory", "net", "newChat",
   "overview", "passwords", "pick", "plugin", "plugins", "prefs", "profile",
-  "profileDetail", "profileModels", "profilePlaces", "profiles",
-  "project", "projects", "releases", "resources", "rigs", "screenCard", "screens", "session", "sessions",
-  "settings", "shareIn", "slackApp",
-  "stationRates", "stationResources", "stationSearch",
-  "stations", "status", "sttSession", "terminalCard", "terminals", "thread",
-  "vaultGrants", "vaults", "way", "workspace", "workspaceMarks", "workspaceWays",
+  "profileDetail", "profiles",
+  "resources", "rigs", "screens", "session", "sessions",
+  "slackApp",
+  "stationResources", "stationSearch",
+  "stations", "thread",
+  "vaults", "way", "workspace", "workspaceMarks",
 ]);
 // How many those are, held exactly: a topic added there fails, and one made typed lowers it.
-const R22_UNTYPED_MOST = 82;
+const R22_UNTYPED_MOST = 44;
 // How many functions of `core_bus` still read a view's struct back out of JSON (`typed_*_from_base`), held exactly.
 const R22_BRIDGE_MOST = 0;
 // Honest R3 drop-only ratchets (1:1 aligned with tools/r3-pr-gate.py's honest_r3_scoreboard()).
-const R22_CB_JSON_FN_MOST = 47;
-const R22_CB_PUB_BRIDGE_MOST = 1;
-const R22_TV_DECODE_MOST = 8;
+const R22_CB_JSON_FN_MOST = 2;
+const R22_CB_PUB_BRIDGE_MOST = 0;
+const R22_TV_DECODE_MOST = 7;
 const R22_APP_ROUNDTRIP_MOST = 1;
 const R22_CB_JSON_FN = /^\s*(?:pub )?fn [A-Za-z0-9_]+.*base_codec::Json/;
 const R22_CB_PUB_RET = /-> (?:Typed|Option\[Typed|Rows\[Typed|Array\[Typed)/;
@@ -376,7 +384,6 @@ const BUS_OUT_SRC = "packages/core_runtime/src/bus_out.pion";
 const VIEW_PIPE_SRC = "packages/core_bus/src/view_pipe.pion";
 // Rule 23: how many times each production file calls `.table_generation(` by hand, which only falls.
 const R23_TABLE_GEN_MOST = {
-  "packages/store/src/chat_held.pion": 1,
   "packages/store/src/chat_list.pion": 13,
   "packages/store/src/chat_marks.pion": 2,
   "packages/store/src/chat_named.pion": 10,
@@ -390,87 +397,27 @@ const R23_TABLE_GEN_MOST = {
   "packages/store/src/open_reads.pion": 21,
   "packages/store/src/ops.pion": 13,
   "packages/store/src/prefs.pion": 5,
-  "packages/store/src/profile_pace.pion": 2,
   "packages/store/src/row_cache.pion": 16,
   "packages/store/src/session_agent_reads.pion": 2,
   "packages/store/src/station_doc_vals.pion": 3,
-  "packages/store/src/station_link_previews.pion": 1,
   "packages/store/src/station_parts.pion": 15,
   "packages/store/src/station_parts_project.pion": 4,
   "packages/store/src/station_parts_slim.pion": 3,
-  "packages/store/src/station_usage_store.pion": 2,
   "packages/store/src/thread_writes.pion": 1,
   "packages/store/src/transcript.pion": 8,
-  "packages/store/src/usage_days.pion": 1,
-  "packages/sync/src/cc_attachment_revision.pion": 2,
-  "packages/sync/src/cc_calls_choose.pion": 1,
-  "packages/sync/src/cc_calls_device.pion": 2,
-  "packages/sync/src/cc_calls_notice.pion": 1,
-  "packages/sync/src/cc_calls_software.pion": 1,
-  "packages/sync/src/cc_chat_moves.pion": 2,
-  "packages/sync/src/cc_chat_open_at.pion": 2,
-  "packages/sync/src/cc_chat_open_held.pion": 3,
   "packages/sync/src/cc_chat_opened.pion": 9,
   "packages/sync/src/cc_chat_opened_pack.pion": 8,
-  "packages/sync/src/cc_chat_pages.pion": 2,
-  "packages/sync/src/cc_chat_station.pion": 2,
-  "packages/sync/src/cc_chat_things.pion": 3,
-  "packages/sync/src/cc_elsewhere.pion": 2,
-  "packages/sync/src/cc_entry_gap.pion": 3,
-  "packages/sync/src/cc_history.pion": 7,
-  "packages/sync/src/cc_history_focus.pion": 5,
-  "packages/sync/src/cc_history_holes.pion": 3,
-  "packages/sync/src/cc_history_span.pion": 7,
-  "packages/sync/src/cc_job_chats.pion": 2,
-  "packages/sync/src/cc_linked_meta.pion": 6,
-  "packages/sync/src/cc_list_marks.pion": 8,
-  "packages/sync/src/cc_overlay_refresh.pion": 1,
-  "packages/sync/src/cc_pc_accounts.pion": 3,
-  "packages/sync/src/cc_pc_settle.pion": 3,
-  "packages/sync/src/cc_peek_readers.pion": 1,
-  "packages/sync/src/cc_profile_pace.pion": 2,
-  "packages/sync/src/cc_read_asked.pion": 3,
-  "packages/sync/src/cc_said_mine.pion": 2,
-  "packages/sync/src/cc_station_contact.pion": 1,
-  "packages/sync/src/cc_station_file_whole.pion": 4,
-  "packages/sync/src/cc_station_forget.pion": 1,
   "packages/sync/src/cc_station_hooks.pion": 1,
-  "packages/sync/src/cc_station_rows_memo.pion": 5,
-  "packages/sync/src/cc_station_usage.pion": 2,
-  "packages/sync/src/cc_thread_list.pion": 9,
-  "packages/sync/src/cc_topics_chat.pion": 2,
-  "packages/sync/src/cc_topics_workspace.pion": 3,
-  "packages/sync/src/cc_touched_refresh.pion": 1,
-  "packages/sync/src/cc_vault_asks.pion": 1,
-  "packages/sync/src/cc_vault_lock.pion": 1,
-  "packages/sync/src/cc_workspace_doc.pion": 1,
-  "packages/sync/src/local_outbox_pending.pion": 5,
-  "packages/sync/src/local_outbox_writes.pion": 2,
-  "packages/sync/src/outbox_kept.pion": 3,
-  "packages/sync/src/overview_fit.pion": 1,
-  "packages/sync/src/station_chat_hot.pion": 19,
   "packages/sync/src/station_chat_slice.pion": 2,
   "packages/sync/src/station_events_burst.pion": 7,
-  "packages/sync/src/station_events_heard.pion": 4,
-  "packages/sync/src/station_events_snapshot.pion": 12,
   "packages/sync/src/station_events_sse.pion": 2,
-  "packages/sync/src/station_events_stream.pion": 2,
-  "packages/sync/src/station_marks_whole.pion": 1,
-  "packages/sync/src/station_opened_write.pion": 1,
-  "packages/sync/src/station_session_hot.pion": 3,
-  "packages/sync/src/station_shared_row.pion": 12,
-  "packages/views/src/chat_list_overlays.pion": 1,
-  "packages/views/src/chat_list_reuse.pion": 1,
-  "packages/views/src/chat_view_params.pion": 2,
-  "packages/views/src/chats_groups.pion": 2,
   "packages/views/src/chats_view.pion": 3,
   "packages/views/src/group_focus.pion": 3,
-  "packages/views/src/kept_profiles.pion": 1,
   "packages/views/src/marks_changing.pion": 1,
   "packages/views/src/marks_cold.pion": 5,
   "packages/views/src/marks_outbox.pion": 2,
   "packages/views/src/marks_preload.pion": 2,
-  "packages/views/src/marks_rows.pion": 3,
+  "packages/views/src/marks_rows.pion": 1,
 };
 // Rule 24: the most unguarded `ON CONFLICT … DO UPDATE SET` writes of each table each file may hold (`<file>#<table>`,
 // `*` where a value names the table or the statement begins elsewhere), which only fall.
@@ -491,6 +438,9 @@ const R24_UNGUARDED_UPSERT_MOST = {
   "packages/sync/src/cc_jobs_kept.pion#list": 1,
   "packages/sync/src/drive_kept_counts.pion#part_bytes": 5,
 };
+// Rule 27: the most `json_stringify(...)` equality/inequality comparisons (`==` / `!=`) each file may hold, which only
+// fall (zero allowed on `main`).
+const R27_JSON_STRINGIFY_EQ_MOST = {};
 // Rule 18: the controls, what names a write on its way, the words of a control beside the one that acts, and the
 // controls whose feedback is elsewhere (`<package>/src/<file>#<its words' key>`: where), which only fall.
 const R18_CONTROLS = [
@@ -3299,6 +3249,264 @@ function checkTableGeneration(files, read, most = R23_TABLE_GEN_MOST) {
 /// table in lower case, `*` where a value names it or its `INSERT INTO` is outside this chain.
 const UNGUARDED_UPSERTS = new Map();
 
+/// Rule 27: `json_stringify(...)` calls (with optional `base_codec::` prefix) adjacent to `==` or `!=`.
+const R27_JSON_STRINGIFY_CALL = /(?<![A-Za-z0-9_])(?:base_codec\s*::\s*)?json_stringify[ \t\r]*\(/g;
+const R27_GROUP_KEYWORDS = new Set(["if", "else", "guard", "return", "match", "while", "in"]);
+
+/// Rule 27: strip comments, raw lines, char literals, and string body characters while preserving `"` quotes and
+/// `\{` / `}` interpolation boundaries so `"p\{json_stringify(x)}" == raw` stays bounded inside `{...}` while
+/// `"a\{json_stringify(x) == y}b"` still exposes its comparison.
+function r27Strip(text) {
+  const n = text.length;
+  const out = [];
+  const blankRange = (from, to) => {
+    for (let j = from; j < to; j++) out.push(text[j] === "\n" ? "\n" : " ");
+  };
+  let i = 0;
+  if (text.startsWith("#!") && !text.startsWith("#![")) {
+    const end = text.indexOf("\n");
+    const stop = end < 0 ? n : end;
+    blankRange(0, stop);
+    i = stop;
+  }
+  const interpDepths = [];
+  const readString = (openCh) => {
+    out.push(openCh);
+    i++;
+    while (i < n) {
+      const ch = text[i];
+      if (ch === '"') {
+        out.push('"');
+        i++;
+        return;
+      }
+      if (ch === "\n") {
+        out.push("\n");
+        i++;
+        return;
+      }
+      if (ch === "\\" && i + 1 < n) {
+        if (text[i + 1] === "\n") {
+          out.push(" ", "\n");
+          i += 2;
+          return;
+        }
+        if (text[i + 1] === "{") {
+          out.push(" ", "{");
+          i += 2;
+          interpDepths.push(0);
+          return;
+        }
+        blankRange(i, i + 2);
+        i += 2;
+        continue;
+      }
+      out.push(" ");
+      i++;
+    }
+  };
+  while (i < n) {
+    const ch = text[i];
+    const nx = text[i + 1];
+    if (ch === "/" && nx === "/") {
+      const end = text.indexOf("\n", i);
+      const stop = end < 0 ? n : end;
+      blankRange(i, stop);
+      i = stop;
+      continue;
+    }
+    if (ch === "#" && nx === "|") {
+      const end = text.indexOf("\n", i);
+      const stop = end < 0 ? n : end;
+      out.push("#", "|");
+      blankRange(i + 2, stop);
+      i = stop;
+      continue;
+    }
+    if (ch === '"') {
+      readString('"');
+      continue;
+    }
+    if (ch === "'" || (ch === "b" && nx === "'" && !/[A-Za-z0-9_]/.test(text[i - 1] ?? ""))) {
+      if (ch === "b") {
+        out.push("b", "'");
+        i += 2;
+      } else {
+        out.push("'");
+        i++;
+      }
+      const bodyStart = i;
+      while (i < n && text[i] !== "'" && text[i] !== "\n") {
+        if (text[i] === "\\" && i + 1 < n) {
+          if (text[i + 1] === "\n") {
+            i++;
+            break;
+          }
+          i += 2;
+          continue;
+        }
+        i++;
+      }
+      blankRange(bodyStart, i);
+      if (i < n && text[i] === "'") {
+        out.push("'");
+        i++;
+      }
+      continue;
+    }
+    if (interpDepths.length > 0) {
+      if (ch === "{") {
+        interpDepths[interpDepths.length - 1]++;
+        out.push("{");
+        i++;
+        continue;
+      }
+      if (ch === "}") {
+        if (interpDepths[interpDepths.length - 1] > 0) {
+          interpDepths[interpDepths.length - 1]--;
+          out.push("}");
+          i++;
+          continue;
+        }
+        interpDepths.pop();
+        readString("}");
+        continue;
+      }
+    }
+    out.push(ch);
+    i++;
+  }
+  return out.join("");
+}
+
+/// Rule 27: the lines of `text` whose full `json_stringify(...)` operand is directly compared with `==` or `!=` on
+/// either side, scanned with balanced parentheses after stripping comments and non-interpolated string contents while
+/// keeping `"` and `\{`/`}` boundaries.
+function jsonStringifyEqCalls(text) {
+  const code = r27Strip(text);
+  const n = code.length;
+  const out = [];
+  for (const m of code.matchAll(R27_JSON_STRINGIFY_CALL)) {
+    const start = m.index;
+    let prev = start - 1;
+    while (prev >= 0 && /\s/.test(code[prev])) prev--;
+    // Skip function declarations (`fn json_stringify(...)`), method calls (`.json_stringify`), and other qualifiers
+    // (`other::json_stringify`).
+    if (prev >= 1 && code.slice(prev - 1, prev + 1) === "fn" && (prev < 2 || !/[A-Za-z0-9_]/.test(code[prev - 2]))) {
+      continue;
+    }
+    if (prev >= 0 && (code[prev] === "." || (code[prev] === ":" && prev >= 1 && code[prev - 1] === ":"))) {
+      continue;
+    }
+    let p = start + m[0].length - 1;
+    let depth = 0;
+    while (p < n) {
+      if (code[p] === "(") depth++;
+      else if (code[p] === ")") {
+        depth--;
+        if (depth === 0) break;
+      }
+      p++;
+    }
+    if (depth !== 0) continue;
+    let exprStart = start;
+    let exprEnd = p + 1;
+    // Unwrap balanced outer grouping parentheses, skipping calls like `foo(json_stringify(x))`.
+    while (true) {
+      let gl = exprStart - 1;
+      while (gl >= 0 && /\s/.test(code[gl])) gl--;
+      let gr = exprEnd;
+      while (gr < n && /\s/.test(code[gr])) gr++;
+      if (gl < 0 || code[gl] !== "(" || gr >= n || code[gr] !== ")") break;
+      let bl = gl - 1;
+      while (bl >= 0 && /\s/.test(code[bl])) bl--;
+      if (bl >= 0 && /[A-Za-z0-9_\]\)]/.test(code[bl])) {
+        const sameLineBefore = !code.slice(bl + 1, gl).includes("\n");
+        let ws = bl;
+        while (ws >= 0 && /[A-Za-z0-9_]/.test(code[ws])) ws--;
+        const word = code.slice(ws + 1, bl + 1);
+        if (sameLineBefore) {
+          if (!R27_GROUP_KEYWORDS.has(word)) break;
+        } else if (/^[A-Z]/.test(word)) {
+          let pre = ws;
+          while (pre >= 0 && /\s/.test(code[pre])) pre--;
+          if (pre >= 0 && code[pre] === ".") {
+            let rec = pre - 1;
+            while (rec >= 0 && /\s/.test(code[rec])) rec--;
+            const sameLineDot = rec >= 0 && !code.slice(rec + 1, pre).includes("\n");
+            let hasReceiver = false;
+            if (sameLineDot && /[A-Za-z0-9_\]\)]/.test(code[rec])) {
+              let rs = rec;
+              while (rs >= 0 && /[A-Za-z0-9_]/.test(code[rs])) rs--;
+              const rword = code.slice(rs + 1, rec + 1);
+              hasReceiver = !R27_GROUP_KEYWORDS.has(rword);
+            }
+            if (!hasReceiver) break;
+          }
+        }
+      }
+      exprStart = gl;
+      exprEnd = gr + 1;
+    }
+    let l = exprStart - 1;
+    while (l >= 0 && /\s/.test(code[l])) l--;
+    let r = exprEnd;
+    while (r < n && /\s/.test(code[r])) r++;
+    const leftOp = l >= 1 && (code.slice(l - 1, l + 1) === "==" || code.slice(l - 1, l + 1) === "!=")
+      && (l < 2 || (code[l - 2] !== "=" && code[l - 2] !== "!"));
+    const rightOp = r + 1 < n && (code.slice(r, r + 2) === "==" || code.slice(r, r + 2) === "!=")
+      && (r + 2 >= n || code[r + 2] !== "=");
+    const sameLineRight = !code.slice(exprEnd, r).includes("\n");
+    let dotRight = false;
+    if (code[r] === ".") {
+      if (sameLineRight) {
+        dotRight = true;
+      } else {
+        let nr = r + 1;
+        while (nr < n && /\s/.test(code[nr])) nr++;
+        dotRight = nr < n && /[a-z0-9_]/.test(code[nr]);
+      }
+    }
+    const contLeft = l >= 0 && (/[.+\-*/%]/.test(code[l]) || (code[l] === ":" && l >= 1 && code[l - 1] === ":"));
+    const contRight = r < n && (
+      dotRight ||
+      /[+*/%]/.test(code[r]) ||
+      (sameLineRight && /[([\-]/.test(code[r])) ||
+      (code[r] === ":" && r + 1 < n && code[r + 1] === ":")
+    );
+    if ((leftOp && !contRight) || (rightOp && !contLeft)) {
+      out.push(code.slice(0, start).split("\n").length);
+    }
+  }
+  return out;
+}
+
+/// Rule 27: each file of `files` (read by `read`) comparing `json_stringify(...)` with `==` or `!=` other than `most`
+/// says (more, or fewer: held exactly, so it only falls), and a `most` that is no count above 0.
+function checkJsonStringifyEq(files, read, most = R27_JSON_STRINGIFY_EQ_MOST) {
+  const errors = [];
+  for (const [k, v] of Object.entries(most)) {
+    if (!Number.isInteger(v) || v <= 0) errors.push(`rule 27: R27_JSON_STRINGIFY_EQ_MOST's \`${k}\` is ${v}, not a count above 0 (delete an entry at 0)`);
+  }
+  const held = new Map();
+  for (const rel of sqlSources(files)) {
+    const lines = jsonStringifyEqCalls(read(rel));
+    if (lines.length === 0) continue;
+    held.set(rel, lines.length);
+    const cap = Object.hasOwn(most, rel) ? most[rel] : 0;
+    if (lines.length > cap) errors.push(`rule 27: ${rel}:${lines.join(",")}: ${lines.length} json_stringify equality comparison(s), ${!Number.isInteger(cap) || cap <= 0 ? "none" : `at most ${cap}`} allowed (R27_JSON_STRINGIFY_EQ_MOST, which only falls): use base_codec::json_stringify_equal or base_codec::json_matches_canonical instead`);
+  }
+  for (const [k, cap] of Object.entries(most)) {
+    if (!Number.isInteger(cap) || cap <= 0) continue;
+    const actual = held.get(k) ?? 0;
+    if (actual >= cap) continue;
+    errors.push(actual === 0
+      ? `rule 27: R27_JSON_STRINGIFY_EQ_MOST's \`${k}\` allows ${cap} and it has no json_stringify equality comparison (or is gone): delete its entry, so none comes back`
+      : `rule 27: R27_JSON_STRINGIFY_EQ_MOST's \`${k}\` allows ${cap} and it has ${actual}: lower it to ${actual}, so none comes back`);
+  }
+  return errors;
+}
+
 const R25_DRIVER = "packages/sql_native/src/sql_native.pion";
 const R25_MANIFEST = "packages/sql_native/pion.toml";
 const R25_ENGINE = {
@@ -4012,6 +4220,8 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
       "packages/store/src/h.pion": 'let P : String = sql_guarded_upsert("station_profile", ["address", "ord"], ["json"])\n// sql_guarded_upsert("station", [], [])\npub fn sql_guarded_upsert(table : String) -> String {\n  table\n}\n',
       "packages/sync/src/p.pion": 'fn w() {\n  db.run_typed(store::sql_station_page_clean_put(), [])\n}\n',
       "packages/store/src/p_def.pion": '// store::sql_station_page_clean_put()\npub fn sql_station_page_clean_put() -> String {\n  ""\n}\n',
+      "packages/sync/src/ov.pion": 'fn w() {\n  store::upsert_station_overview_in_burst(b, st, ov, 1000L)\n}\n',
+      "packages/store/src/ov_def.pion": '// store::upsert_station_overview_in_burst(b, st, ov, 1L)\npub fn upsert_station_overview_in_burst(b : sql::Burst) -> sql::SqlResult[Int] {\n  sql::SqlResult::Ok(1)\n}\n',
     };
     const r = (rel) => src[rel];
     assert(checkStationRowWriters(["packages/store/src/g.pion"], r, { "packages/store/src/g.pion": 2 }).length === 0, "rule 13: sql_guarded_upsert(\"station\") and sql_guarded_upsert_parts(\"station_part\") counted");
@@ -4019,6 +4229,8 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     assert(checkStationRowWriters(["packages/store/src/h.pion"], r, {}).length === 0, "rule 13: station_profile, a comment and the definition are no station write");
     assert(checkStationRowWriters(["packages/sync/src/p.pion"], r, {}).length === 1, "rule 13: an unlisted sql_station_page_clean_put() call fails");
     assert(checkStationRowWriters(["packages/store/src/p_def.pion"], r, {}).length === 0, "rule 13: a comment or definition of sql_station_page_clean_put is no station write");
+    assert(checkStationRowWriters(["packages/sync/src/ov.pion"], r, {}).length === 1, "rule 13: an unlisted upsert_station_overview_in_burst(...) call fails");
+    assert(checkStationRowWriters(["packages/store/src/ov_def.pion"], r, {}).length === 0, "rule 13: a comment or definition of upsert_station_overview_in_burst is no station write");
   }
   // Rule 13: a write of a station's overview no entry says fails, as does an entry no longer true.
   {
@@ -4462,6 +4674,115 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     assert(engine(toml, driver + "\n// PRAGMA mmap_size = 1;\n", lock) === "", "rule 25: a comment sets no PRAGMA");
     assert(engine(toml, driver, lock.replace(/version = .*/, 'version = "9.9.9"')) === "sqlite", "rule 25: another SQLite version fails");
   }
+  // Rule 27: json_stringify(...) equality/inequality comparisons held to R27_JSON_STRINGIFY_EQ_MOST exactly.
+  {
+    const rel = "packages/sync/src/x.pion";
+    const one = (text, most = {}, files = [rel]) => checkJsonStringifyEq(files, () => text, most);
+    const sample = [
+      'if base_codec::json_stringify(self.garden_suggests_shown(ws)) != before { }',
+      'let ok = raw == json_stringify(obj)',
+      'let same = base_codec::json_stringify(a) == base_codec::json_stringify(b)',
+      'let ml = base_codec::json_stringify(f(x)) // comment before op',
+      '  != "null"',
+      'let s = "a\\{json_stringify(x) == y}b"',
+      'let g1 = (json_stringify(x)) == raw',
+      'let g2 = raw == (base_codec::json_stringify(x))',
+      'let g3 = ((json_stringify(x))) != raw',
+      'let g4 = "a\\{y == json_stringify(x)}b"',
+      'if (json_stringify(x) == raw) { }',
+      'let a1 = [json_stringify(x) == raw]',
+      'let s1 = S::{ flag: json_stringify(x) == raw }',
+      'let i3 = "p\\{if (json_stringify(x) == raw) { 1 } else { 2 }}"',
+    ].join("\n") + "\n";
+    assert(jsonStringifyEqCalls(sample).join() === "1,2,3,3,4,6,7,8,9,10,11,12,13,14", `rule 27: found lines ${jsonStringifyEqCalls(sample).join()}`);
+    const clean = [
+      '// base_codec::json_stringify(a) == b',
+      '/// json_stringify(a) != b',
+      'let s = "json_stringify(a) == b"',
+      'let r =',
+      '  #|json_stringify(a) == b',
+      'fn json_stringify(x : Json) -> String { "" }',
+      'let a = base_codec::json_stringify(x)',
+      'let b = json_stringify(x).length() == 0',
+      'let b2 = 0 == json_stringify(x).length()',
+      'let c = json_stringify(x) + "1" == "2"',
+      'let c2 = "2" == json_stringify(x) + "1"',
+      'let c3 = "a" + json_stringify(x) == raw',
+      'let c4 = raw == "a" + json_stringify(x)',
+      'let c5 = raw == json_stringify(x)[0]',
+      'let c6 = raw == json_stringify(x)(arg)',
+      'let c7 = raw == json_stringify(x)::sub',
+      'let c8 = raw == json_stringify(x) - "!"',
+      'let c9 = raw == json_stringify(x) * 2',
+      'let c10 = raw == json_stringify(x) / 2',
+      'let c11 = raw == json_stringify(x) % 2',
+      'let d = my_json_stringify(x) == y',
+      'let e = foo::other(x) == json_stringify_equal(a, b)',
+      'let m1 = obj.json_stringify(x) == raw',
+      'let m2 = raw == obj.json_stringify(x)',
+      'let q1 = other::json_stringify(x) == raw',
+      'let q2 = raw == other::json_stringify(x)',
+      'let w1 = foo(json_stringify(x)) == raw',
+      'let w2 = raw == foo(json_stringify(x))',
+      'let i1 = "p\\{json_stringify(x)}" == raw',
+      'let i2 = raw == "p\\{json_stringify(x)}"',
+      'let g5 = raw == (json_stringify(x)).length()',
+      'let g6 = "a" + (json_stringify(x)) == raw',
+    ].join("\n") + "\n";
+    assert(jsonStringifyEqCalls(clean).length === 0, `rule 27: unexpected hits ${jsonStringifyEqCalls(clean).join()}`);
+    const unlisted = one(sample);
+    assert(unlisted.length === 1 && unlisted[0].includes(`${rel}:1,2,3,3,4,6,7,8,9,10,11,12,13,14`) && unlisted[0].includes("none allowed") && unlisted[0].includes("json_stringify_equal"), "rule 27: unlisted file fails with lines and guidance");
+    assert(one(sample, { [rel]: 14 }).length === 0, "rule 27: at its cap exactly passes");
+    assert(one(sample, { [rel]: 13 })[0]?.includes("at most 13"), "rule 27: past its cap fails");
+    assert(one(sample, { [rel]: 15 })[0]?.includes("lower it to 14"), "rule 27: cap above actual fails with lower it to");
+    assert(one(clean, { [rel]: 1 })[0]?.includes("delete its entry"), "rule 27: cleared entry fails with delete its entry");
+    assert(one(sample, { [rel]: 1 }, [])[0]?.includes("delete its entry"), "rule 27: gone file entry fails with delete its entry");
+    assert(one(clean, { a: 0 }).length === 1 && one(clean, { a: -1 }).length === 1 && one(clean, { a: 1.5 }).length === 1, "rule 27: non-positive or non-integer cap fails");
+    assert(one(sample, {}, ["packages/sync/src/x_test.pion", "packages/core_gate/src/g.pion"]).length === 0, "rule 27: tests and core_gate are not read");
+    assert(one(sample, { ["__proto__"]: 9 }).filter((e) => e.includes(`${rel}:1,2,3,3,4,6,7,8,9,10,11,12,13,14`)).length === 1, "rule 27: prototype key is no cap");
+    assert(checkJsonStringifyEq(["constructor"], () => sample, {})[0]?.includes("constructor:1,2,3,3,4,6,7,8,9,10,11,12,13,14"), "rule 27: file named constructor has no cap");
+    const read = cachedReader(root);
+    const files = productionSources();
+    assert(checkJsonStringifyEq(files, read).length === 0, "rule 27: the sources as they stand pass");
+    const probe = "packages/sync/src/cc_reply_suggest.pion";
+    assert(checkJsonStringifyEq(files, (rel) => rel === probe ? read(rel) + "\nlet _ = base_codec::json_stringify(f(x)) != \"x\"\n" : read(rel)).length === 1, "rule 27: one added json_stringify equality fails");
+    // Lexical edge cases: inline `#|`, interpolation `}` quote scoping, and cross-line `(`, `[`, `-`.
+    assert(jsonStringifyEqCalls('let r = #|json_stringify(a) == b').length === 0, "rule 27: inline raw #| is stripped");
+    const inlineRawInterp = 'let r = #|"\\{\nfn f() {\n  let x = json_stringify(a) == b\n}';
+    assert(!r27Strip(inlineRawInterp).includes('"'), "rule 27: inline raw #| does not leak quote or interpolation state");
+    assert(jsonStringifyEqCalls(inlineRawInterp).join() === "3", "rule 27: code after inline raw #| with quote and \\{ is scanned");
+    assert(!r27Strip('fn f() { let x = 1 }\n').includes('"'), "rule 27: normal block } does not emit quote");
+    const escapedNewline = 'let s = "a\\\nlet x = json_stringify(a) == b';
+    assert(jsonStringifyEqCalls(escapedNewline).join() === "2", "rule 27: escaped newline terminates string literal");
+    const nestedInterp = 'let s = "a\\{match x { A => 1; _ => 2 }}";\nfn g() { let y = json_stringify(a) == b }';
+    assert(r27Strip(nestedInterp).length === nestedInterp.length && r27Strip(nestedInterp) === 'let s = "  {match x { A => 1; _ => 2 }}";\nfn g() { let y = json_stringify(a) == b }', "rule 27: nested interpolation keeps exact length without extra quote");
+    assert(r27Strip(nestedInterp).endsWith("}"), "rule 27: block } after closed interpolation does not emit quote");
+    assert(jsonStringifyEqCalls(nestedInterp).join() === "2", "rule 27: equality after closed interpolation is caught");
+    const ci = '"a\\{x}b\\{y}c"';
+    assert(r27Strip(ci).length === ci.length && r27Strip(ci) === '"  {x}  {y} "', "rule 27: consecutive interpolations keep exact length without extra quotes");
+    const identB = 'let x = "a\\{foo_b\'{\'}"';
+    assert(r27Strip(identB).length === identB.length && r27Strip(identB) === 'let x = "  {foo_b\' \'}"', "rule 27: ident_b char-like token retains foo_b and length");
+    assert(jsonStringifyEqCalls(identB + '\nlet y = json_stringify(a) == b').join() === "2", "rule 27: ident_b char-like token does not corrupt interpolation");
+    assert(jsonStringifyEqCalls('let s = raw + #|b\nbase_codec::json_stringify(j) == s').join() === "2", "rule 27: inline raw #| operand keeps + boundary across newline");
+    assert(jsonStringifyEqCalls('let _ = raw == #|b\nbase_codec::json_stringify(j)').length === 0, "rule 27: inline raw #| operand keeps == boundary across newline");
+    assert(jsonStringifyEqCalls('let _ = raw == \'a\'\nbase_codec::json_stringify(j)').length === 0, "rule 27: char literal operand keeps == boundary across newline");
+    assert(jsonStringifyEqCalls('let c = \'\\\nlet x = json_stringify(a) == b').join() === "2", "rule 27: char literal escaped newline ends on line 1");
+    assert(jsonStringifyEqCalls('let s = raw\n(base_codec::json_stringify(j)) == s').join() === "2", "rule 27: previous-line identifier does not block outer paren unwrapping");
+    assert(jsonStringifyEqCalls('let ok = raw == base_codec::json_stringify(j)\n.Some(ok)').join() === "1", "rule 27: next-line uppercase enum variant .Some does not suppress equality");
+    assert(jsonStringifyEqCalls('let ok = raw == json_stringify\n(x)').length === 0, "rule 27: newline before ( is not a json_stringify call");
+    assert(jsonStringifyEqCalls('let ok = raw == json_stringify(x)\n(foo())').join() === "1", "rule 27: next-line ( does not suppress equality");
+    assert(jsonStringifyEqCalls('let ok = raw == json_stringify(x)\n[1, 2]').join() === "1", "rule 27: next-line [ does not suppress equality");
+    assert(jsonStringifyEqCalls('let ok = raw == json_stringify(x)\n-1').join() === "1", "rule 27: next-line unary - does not suppress equality");
+    assert(jsonStringifyEqCalls('let ok = raw == json_stringify(x) // comment\n(foo())').join() === "1", "rule 27: next-line ( after comment does not suppress equality");
+    assert(jsonStringifyEqCalls('let ok = raw == json_stringify(x)\n.length()').length === 0, "rule 27: cross-line method chain still continues");
+    assert(jsonStringifyEqCalls('0 == base_codec::json_stringify(j)\n. length()').length === 0, "rule 27: cross-line dot with space before method still continues");
+    assert(jsonStringifyEqCalls('0 == base_codec::json_stringify(j)\n. // comment\nlength()').length === 0, "rule 27: cross-line dot with comment before method still continues");
+    assert(jsonStringifyEqCalls('.Some\n(base_codec::json_stringify(j)) == expected').length === 0, "rule 27: leading-dot variant with next-line arg keeps parens");
+    assert(jsonStringifyEqCalls('return .Some\n(base_codec::json_stringify(j)) == expected').length === 0, "rule 27: leading-dot variant after keyword keeps parens");
+    assert(jsonStringifyEqCalls('row.Text\n(json_stringify(x)) == a').join() === "2", "rule 27: member access with receiver unwraps next-line grouping parens");
+    assert(jsonStringifyEqCalls('guard (base_codec::json_stringify(j)) == raw else { return false }').join() === "1", "rule 27: guard unwraps outer grouping parens");
+    assert(jsonStringifyEqCalls('let ok = raw == json_stringify(x)\n+ "1"').length === 0, "rule 27: cross-line + still continues");
+  }
   console.log("check-structure self-test: ok");
 }
 
@@ -4530,6 +4851,7 @@ if (process.argv.includes("--self-test")) {
     ...checkTableGeneration(files, read),
     ...checkUnguardedUpserts(files, read),
     ...checkEngine(read(R25_MANIFEST), read(R25_DRIVER), need("client/Cargo.lock", 25)),
+    ...checkJsonStringifyEq(files, read),
   ];
   if (errors.length > 0) {
     console.error(errors.join("\n"));
@@ -4539,5 +4861,5 @@ if (process.argv.includes("--self-test")) {
   const bus = busTopicCounts(read(PROTOCOL_SRC));
   const honest = honestCoreCounts(files, read);
   const appRt = appRoundtripHits(appProdFiles, appProdRead).length;
-  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files, bounded views reading what is kept alone, every gated read asked by the app (${shipped.length} shipped sources) and the list read of what is kept, ${names.size} operations and calls each classed once (${(classes.todo ?? []).length} todo), rows on doing put by cc_call_doing.pion alone, its policy of every write decided and every call the app waits for there put there, no counted row kept by an ignored insert, a person's lock verified through the core's cache and no lock's signatures checked with the workspace crypto made without it, ${SESSION_TOPICS.length} topics addressed to a session, no route no station serves in ${routed.length} .pion, .c and .h files, a chat's title said by ${TITLES_SRC} alone and a row's named read by ${NAMED_READERS.length} sources, every shipped control showing a write of its own on its way, every event the stream's memory takes let through to it, no INSERT OR REPLACE past R20_REPLACE_MOST (${Object.keys(R20_REPLACE_MOST).length} file tables), no wide WITHOUT ROWID table past R21_WIDE_WITHOUT_ROWID (${R21_WIDE_WITHOUT_ROWID.size}), no untyped bus topic past R22_UNTYPED_TOPICS (${bus.typed} typed, ${bus.untyped} untyped of ${bus.known}), ${R22_BRIDGE_MOST} typed_*_from_base bridges in core_bus (honest: cb_json_fn ${honest.cbJsonFn}/${R22_CB_JSON_FN_MOST}, cb_pub_bridge ${honest.cbPubBridge}/${R22_CB_PUB_BRIDGE_MOST}, tv_decode ${honest.tvDecode}/${R22_TV_DECODE_MOST}, app_roundtrip ${appRt}/${R22_APP_ROUNDTRIP_MOST}), no hand-written .table_generation( past R23_TABLE_GEN_MOST (${Object.keys(R23_TABLE_GEN_MOST).length} files, ${Object.values(R23_TABLE_GEN_MOST).reduce((a, b) => a + b, 0)} calls), no unguarded ON CONFLICT DO UPDATE past R24_UNGUARDED_UPSERT_MOST (${Object.keys(R24_UNGUARDED_UPSERT_MOST).length} file tables, ${Object.values(R24_UNGUARDED_UPSERT_MOST).reduce((a, b) => a + b, 0)} writes), the apps' SQLite the one R25_ENGINE says (${R25_ENGINE.sqlite})`);
+  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files, bounded views reading what is kept alone, every gated read asked by the app (${shipped.length} shipped sources) and the list read of what is kept, ${names.size} operations and calls each classed once (${(classes.todo ?? []).length} todo), rows on doing put by cc_call_doing.pion alone, its policy of every write decided and every call the app waits for there put there, no counted row kept by an ignored insert, a person's lock verified through the core's cache and no lock's signatures checked with the workspace crypto made without it, ${SESSION_TOPICS.length} topics addressed to a session, no route no station serves in ${routed.length} .pion, .c and .h files, a chat's title said by ${TITLES_SRC} alone and a row's named read by ${NAMED_READERS.length} sources, every shipped control showing a write of its own on its way, every event the stream's memory takes let through to it, no INSERT OR REPLACE past R20_REPLACE_MOST (${Object.keys(R20_REPLACE_MOST).length} file tables), no wide WITHOUT ROWID table past R21_WIDE_WITHOUT_ROWID (${R21_WIDE_WITHOUT_ROWID.size}), no untyped bus topic past R22_UNTYPED_TOPICS (${bus.typed} typed, ${bus.untyped} untyped of ${bus.known}), ${R22_BRIDGE_MOST} typed_*_from_base bridges in core_bus (honest: cb_json_fn ${honest.cbJsonFn}/${R22_CB_JSON_FN_MOST}, cb_pub_bridge ${honest.cbPubBridge}/${R22_CB_PUB_BRIDGE_MOST}, tv_decode ${honest.tvDecode}/${R22_TV_DECODE_MOST}, app_roundtrip ${appRt}/${R22_APP_ROUNDTRIP_MOST}), no hand-written .table_generation( past R23_TABLE_GEN_MOST (${Object.keys(R23_TABLE_GEN_MOST).length} files, ${Object.values(R23_TABLE_GEN_MOST).reduce((a, b) => a + b, 0)} calls), no unguarded ON CONFLICT DO UPDATE past R24_UNGUARDED_UPSERT_MOST (${Object.keys(R24_UNGUARDED_UPSERT_MOST).length} file tables, ${Object.values(R24_UNGUARDED_UPSERT_MOST).reduce((a, b) => a + b, 0)} writes), the apps' SQLite the one R25_ENGINE says (${R25_ENGINE.sqlite}), no json_stringify equality past R27_JSON_STRINGIFY_EQ_MOST (${Object.keys(R27_JSON_STRINGIFY_EQ_MOST).length} files, ${Object.values(R27_JSON_STRINGIFY_EQ_MOST).reduce((a, b) => a + b, 0)} calls)`);
 }

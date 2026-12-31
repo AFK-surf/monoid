@@ -10,7 +10,7 @@ import "station_store"
 
 test "backup removal: a wake queues another deletion behind the first request's fence" (w : World) {
   station_sys::set_world(w)
-  let rig = CaRig::new()
+  let rig = CaRig::new_disk()
   let stop = host_runtime::CancelToken::new()
   let worker = rig.cloud(is_stopping=fn() { host_runtime::cancelled(stop) })
   let store = station_store::Store::{db:rig.db,path:rig.root+"/stillfail.db",schema_version:0,tracker:station_store::TimedTracker::new(),efforts_index:false}

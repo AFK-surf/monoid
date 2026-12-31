@@ -1,7 +1,7 @@
 // One immutable catalog view per restore or publication. See live-roots.ts.
 import "base_codec"
 import "builders_replica"
-import "crypto"
+import "host_shim"
 import "station_replica"
 
 struct LiveView {
@@ -249,7 +249,7 @@ fn LiveView::read_head(self : LiveView, gen : String, key : String) -> Result[Li
     }
     None => ()
   }
-  Ok(LiveHead::{has_file_meta:base_codec::json_get(json,"fileMeta").is_some(),head:head,meta:meta,key:key,legacy:legacy,digest:crypto::sha256_hex(raw),logs:logs,chunks:chunks,manifests:manifests})
+  Ok(LiveHead::{has_file_meta:base_codec::json_get(json,"fileMeta").is_some(),head:head,meta:meta,key:key,legacy:legacy,digest:host_shim::sha256_hex(raw),logs:logs,chunks:chunks,manifests:manifests})
 }
 
 fn LiveView::all_heads(self : LiveView, verified : Option[LiveHead] = None,

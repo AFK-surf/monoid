@@ -514,11 +514,17 @@ test "runtime: one workspace reply rebuilds just its own workspace page readers"
   send(h, sess, "{\"id\":802,\"subscribe\":{\"topic\":\"workspace\",\"workspace\":\"" + IT_WS2 + "\"}}")
   send(h, sess, "{\"id\":803,\"subscribe\":{\"topic\":\"workspace\",\"workspace\":\"" + IT_WS1 + "\"}}")
   rcw_must(evaluated == [IT_WS1, IT_WS2, IT_WS1], "each observer makes its first value")
+  let mut drain_steps = 0
+  while frame_refreshes_left([sess]) && drain_steps < 200 { let _ = drain_and_emit(sess); drain_steps += 1 }
+  rcw_must(!frame_refreshes_left([sess]), "refreshes drained within bound")
   evaluated.clear()
   unsafe { pion_rt_test_emitted_clear() }
   trigger_workspace_confirm_fetch(sess, IT_WS1)
   let _ = h.rt.run_ready()
   rct_reply(h, rct_ws_url(), 200, rct_view(2, "full", name="Renamed"))
+  let mut drain_steps2 = 0
+  while frame_refreshes_left([sess]) && drain_steps2 < 200 { let _ = drain_and_emit(sess); drain_steps2 += 1 }
+  rcw_must(!frame_refreshes_left([sess]), "refreshes drained within bound")
   rcw_must(evaluated == [IT_WS1, IT_WS1], "the two readers of the changed workspace run once each, the other never")
   rcw_must(emitted("\"id\":801,") == 1 && emitted("\"id\":803,") == 1 && emitted("\"id\":802,") == 0, "only the affected observers receive the new name")
   evaluated.clear()
@@ -526,6 +532,9 @@ test "runtime: one workspace reply rebuilds just its own workspace page readers"
   trigger_workspace_confirm_fetch(sess, IT_WS1)
   let _ = h.rt.run_ready()
   rct_reply(h, rct_ws_url(), 200, rct_view(3, "full", name="Renamed again"))
+  let mut drain_steps3 = 0
+  while frame_refreshes_left([sess]) && drain_steps3 < 200 { let _ = drain_and_emit(sess); drain_steps3 += 1 }
+  rcw_must(!frame_refreshes_left([sess]), "refreshes drained within bound")
   rcw_must(evaluated == [IT_WS1], "one observation remains after dropping its sibling")
 }
 
@@ -543,6 +552,9 @@ test "runtime: a workspace reply refreshes a joinable station in another workspa
   trigger_workspace_confirm_fetch(sess, IT_WS1)
   let _ = h.rt.run_ready()
   rct_reply(h, rct_ws_url(), 200, rct_view(2, "full", station_name="Renamed source"))
+  let mut drain_steps = 0
+  while frame_refreshes_left([sess]) && drain_steps < 200 { let _ = drain_and_emit(sess); drain_steps += 1 }
+  rcw_must(!frame_refreshes_left([sess]), "refreshes drained within bound")
   let updated = base_codec::json_stringify(emitted_view(804L, previous=first))
   rcw_must(updated.contains("\"name\":\"Renamed source\""), "the other workspace sees the renamed station: " + updated)
 }

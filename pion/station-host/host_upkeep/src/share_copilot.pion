@@ -2,6 +2,7 @@ import "base_codec"
 import "crypto"
 import "host_mesh"
 import "host_runtime"
+import "host_shim"
 import "station_common"
 
 extern "C" fn hn_http_bytes_via(method : Ptr, url : Ptr, headers : Ptr, body : Ptr, body_len : Int, wake : Int, timeout_ms : Int, most : Int, proxy_mode : Int, proxy : Ptr, status : Ptr, received : Ptr) -> Ptr
@@ -134,7 +135,7 @@ fn CopilotLeases::new() -> CopilotLeases {
 }
 
 fn CopilotLeases::get_cached(self : CopilotLeases, id : String, login : String, now : Int64, rejected : String) -> Option[CopilotLease] {
-  let identity = crypto::sha256_hex(login.to_bytes())
+  let identity = host_shim::sha256_hex(login.to_bytes())
   match self.current.get(id) {
     Some(prev) if prev.identity == identity && prev.lease.token != rejected && prev.lease.expires_at > now + COPILOT_LEASE_MARGIN_MS => Some(prev.lease)
     _ => None
@@ -142,7 +143,7 @@ fn CopilotLeases::get_cached(self : CopilotLeases, id : String, login : String, 
 }
 
 fn CopilotLeases::put(self : CopilotLeases, id : String, login : String, lease : CopilotLease) -> Unit {
-  let identity = crypto::sha256_hex(login.to_bytes())
+  let identity = host_shim::sha256_hex(login.to_bytes())
   self.current.set(id, CachedHostLease::{ identity: identity, lease: lease })
 }
 
@@ -319,7 +320,7 @@ fn Sharing::serve_copilot_lease(self : Sharing, w : Option[World], req : host_me
     None => ()
   }
   // Coalesce concurrent exchanges per login identity and profile (its way out is its own) and offload to the 4-worker pool.
-  let identity = crypto::sha256_hex(login.to_bytes()) + ":" + pid
+  let identity = host_shim::sha256_hex(login.to_bytes()) + ":" + pid
   self.next += 1L
   let tok = self.next
   self.copilot_leases.pending.set(tok, PendingCopilotLease::{ req: req, share_id: id, profile_id: pid, login: login })

@@ -86,7 +86,7 @@ pub fn set_session_runtime(
   ]
   for g in guarded { params.push(g) }
   db.run_opened_view_session(
-    "UPDATE sessions SET original_runtime = COALESCE(original_runtime, " + first + "runtime), runtime = ?1, profile = ?2, profile_pinned = ?3, profiles = ?4, model = ?5, effort = ?6, fast = ?7, speed = CASE WHEN ?1 = 'mar' AND ?7 = 1 THEN 'fast' END, tui = NULL, context = ?8 WHERE key = ?9" + only_from,
+    "UPDATE sessions SET original_runtime = COALESCE(original_runtime, " + first + "runtime), runtime = ?1, profile = ?2, profile_pinned = ?3, profiles = ?4, model = ?5, effort = ?6, fast = ?7, speed = CASE WHEN ?1 = 'mar' AND ?7 = 1 THEN 'fast' END, tui = NULL, agy_file_input = NULL, context = ?8 WHERE key = ?9" + only_from,
     params,
     key,
     false,
@@ -228,6 +228,7 @@ pub struct SessionSwitchSnapshot {
   fast : base_codec::Json
   speed : base_codec::Json
   tui : base_codec::Json
+  agy_file_input : base_codec::Json
   context : base_codec::Json
   context_before : base_codec::Json
   compactions : base_codec::Json
@@ -242,7 +243,7 @@ pub struct SessionSwitchSnapshot {
 pub fn snapshot_session_switch(db : sql_db::Db, key : String, turn_id~ : String = "") -> Result[Option[SessionSwitchSnapshot], sql_db::SqlError] {
   let k = base_codec::json_str(key)
   let row = match db.first(
-    "SELECT runtime, original_runtime, profile, profile_pinned, profiles, model, effort, fast, speed, tui, context, context_before, compactions, runtime_session_id FROM sessions WHERE key = ?1",
+    "SELECT runtime, original_runtime, profile, profile_pinned, profiles, model, effort, fast, speed, tui, agy_file_input, context, context_before, compactions, runtime_session_id FROM sessions WHERE key = ?1",
     [k],
   )? {
     Some(r) => r
@@ -295,6 +296,7 @@ pub fn snapshot_session_switch(db : sql_db::Db, key : String, turn_id~ : String 
     fast: sql_db::row_val(row, "fast"),
     speed: sql_db::row_val(row, "speed"),
     tui: sql_db::row_val(row, "tui"),
+    agy_file_input: sql_db::row_val(row, "agy_file_input"),
     context: sql_db::row_val(row, "context"),
     context_before: sql_db::row_val(row, "context_before"),
     compactions: sql_db::row_val(row, "compactions"),
@@ -310,7 +312,7 @@ pub fn restore_session_switch(db : sql_db::Db, key : String, snap : SessionSwitc
   let k = base_codec::json_str(key)
   db.tx(fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
     let changed = t.run_opened_view_session(
-      "UPDATE sessions SET runtime = ?2, original_runtime = ?3, profile = ?4, profile_pinned = ?5, profiles = ?6, model = ?7, effort = ?8, fast = ?9, speed = ?10, tui = ?11, context = ?12, context_before = ?13, compactions = ?14, runtime_session_id = ?15 WHERE key = ?1",
+      "UPDATE sessions SET runtime = ?2, original_runtime = ?3, profile = ?4, profile_pinned = ?5, profiles = ?6, model = ?7, effort = ?8, fast = ?9, speed = ?10, tui = ?11, agy_file_input = ?16, context = ?12, context_before = ?13, compactions = ?14, runtime_session_id = ?15 WHERE key = ?1",
       [
         k,
         snap.runtime,
@@ -327,6 +329,7 @@ pub fn restore_session_switch(db : sql_db::Db, key : String, snap : SessionSwitc
         snap.context_before,
         snap.compactions,
         snap.runtime_session_id_val,
+        snap.agy_file_input,
       ],
       key,
       false,

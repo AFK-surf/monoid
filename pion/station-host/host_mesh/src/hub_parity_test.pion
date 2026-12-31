@@ -916,3 +916,19 @@ test "parity(hub-transport): work asked of a station by name wakes it, though it
   hp_must(asked_wake("{\"method\":\"task.get\",\"workspace\":\"" + ws + "\",\"wake\":true}"), "a task.get marked wake wakes")
   hp_must(asked_wake("{\"method\":\"task.prepare\",\"workspace\":\"" + ws + "\"}"), "task.prepare wakes by its method")
 }
+
+test "parity(hub-transport): the clean-up after an archived chat does not wake a sleeping station" (w : World) {
+  station_sys::set_world(w)
+  let ws = "01HZZZZZZZZZZZZZZZZZZZZZZZ"
+  let id_a = hss_hex_id(1)
+  let id_b = hss_hex_id(2)
+  let peers_json = "[{\"id\":\"" + id_a + "\",\"name\":\"a\"},{\"id\":\"" + id_b + "\",\"name\":\"b\"}]"
+  let a = hp_make_plane(id_a, ws, peers_json, MemFs::{ files: Map::new() }, "/hub-close-a", "resident", false, true)
+  let rq = ReplyQueue::new(1)
+  let request = decoded("{\"method\":\"session.close\",\"workspace\":\"" + ws + "\",\"session\":\"s1\"}")
+  hp_must(a.hub_ask(Some(ws), id_b, request, None, Reply::{ queue: rq, token: 1L, wake: 0L }, 100L, 100L), "asked through the hub")
+  let out = hp_drain_outbox(a)
+  hp_must(out.length() == 1 && hub_text(out[0], "type") == "ask", "one ask frame")
+  // (it is asked again until it is answered: a station asleep is left so and takes it once it is up)
+  hp_must(base_codec::json_get(out[0], "wake") is Some(Bool(false)), "session.close does not wake")
+}

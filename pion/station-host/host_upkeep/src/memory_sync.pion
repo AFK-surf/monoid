@@ -1,5 +1,4 @@
 import "base_codec"
-import "crypto"
 import "host_native"
 import "host_shim"
 import "station_cloud"
@@ -35,7 +34,7 @@ fn mem_stat(path : String) -> Option[MemStat] {
   }
 }
 
-fn sha_hex(b : Bytes) -> String { crypto::sha256_hex(b) }
+fn sha_hex(b : Bytes) -> String { host_shim::sha256_hex(b) }
 
 fn dirname_of(p : String) -> String {
   let parts = p.split("/")

@@ -1,0 +1,36 @@
+// A speech-to-text session this device began on a station or locally (`sttSession`), as the core makes it and the app
+// reads it, whole (`view_pipe.pion`). Names match `shared/shapes/plugins.ts` (`SttSessionView`, `SttSegment`,
+// `SttEnded`) 1:1. `segment` is a required `u32` (0..=4294967295) stored in `Int64`; `ended` is omitted when `None`
+// via `strip_null_fields`. Sensitive (`view_is_sensitive`): never kept past what holds it.
+
+import "json"
+
+pub fn typed_stt_session_valid(v : TypedSttSessionView) -> Bool {
+  for s in v.segments.items {
+    if s.segment < 0L || s.segment > 4294967295L { return false }
+  }
+  true
+}
+
+#derive(Eq, Json)
+pub struct TypedSttEnded {
+  pub reason : String
+  pub code : String
+  pub message : String
+}
+
+#derive(Eq, Json)
+pub struct TypedSttSegment {
+  pub segment : Int64
+  pub text : String
+  #json(rename = "final")
+  pub is_final : Bool
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedSttSessionView {
+  pub session_id : String
+  pub segments : Rows[TypedSttSegment]
+  pub ended : Option[TypedSttEnded]
+}

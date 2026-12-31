@@ -47,12 +47,17 @@ const referral = async (who: As) => {
   return [r.plan, r.limits, r.cap];
 };
 
-test("each plan holds at least the one before it in every bound: free ≤ standard ≤ beta ≤ admin", () => {
-  const order = [PLANS.free, PLANS.standard, PLANS.beta, PLANS.admin];
-  for (const bound of ["workspaces", "members", "stations", "rigs"] as const) {
+test("each plan holds at least the one before it in every bound: free ≤ standard ≤ pro ≤ team ≤ beta ≤ admin", () => {
+  const order = [PLANS.free, PLANS.standard, PLANS.pro, PLANS.team, PLANS.beta, PLANS.admin];
+  const sizeRank = (size: string | null) => (size === "large" ? 2 : size === "standard" ? 1 : 0);
+  for (const bound of ["workspaces", "members", "stations", "rigs", "cloud_stations", "storage_gib", "replica_monthly_puts"] as const) {
     for (let i = 1; i < order.length; i++) assert.ok(order[i - 1]![bound] <= order[i]![bound], `${bound}: ${order.map((p) => p[bound]).join(" ≤ ")}`);
   }
-  assert.ok(PLANS.beta.stations > PLANS.standard.stations && PLANS.beta.members > PLANS.standard.members, "the test channel's is above the standard plan");
+  for (let i = 1; i < order.length; i++) {
+    assert.ok(sizeRank(order[i - 1]!.cloud_station_size) <= sizeRank(order[i]!.cloud_station_size), `cloud_station_size: ${order.map((p) => String(p.cloud_station_size)).join(" ≤ ")}`);
+  }
+  assert.ok(PLANS.team.stations > PLANS.pro.stations && PLANS.team.members > PLANS.pro.members, "team is above pro");
+  assert.ok(PLANS.beta.stations >= PLANS.team.stations && PLANS.beta.members >= PLANS.team.members, "beta is at least team");
 });
 
 test("an account let into the test channel holds the test channel's plan; let out, it keeps what it holds and takes no more", async () => {
@@ -71,10 +76,10 @@ test("an account let into the test channel holds the test channel's plan; let ou
     assert.deepEqual(await user(admin, bobSub), ["beta", false, true], "its own plan is still free (may_create false)");
     assert.deepEqual(await referral(bob), ["beta", { ...PLANS.beta }, { ...PLANS.standard }], "/v1/me/referral: the plan it is on; the cap referrals raise to stays the standard plan's");
 
-    // People: the sixth (past the standard plan's five) and up to ten; the eleventh refused.
+    // People: the sixth (past the standard plan's five) and up to twenty; the twenty-first refused.
     assert.equal(await addPeople(bob, w, ["p1@example.test", "p2@example.test", "p3@example.test", "p4@example.test", "p5@example.test"]), 200, "the sixth person");
-    assert.equal(await addPeople(bob, w, ["p6@example.test", "p7@example.test", "p8@example.test", "p9@example.test"]), 200, "the tenth");
-    assert.deepEqual(await addPeople(bob, w, ["p10@example.test"]), [429, "too_many_members"]);
+    assert.equal(await addPeople(bob, w, Array.from({ length: 14 }, (_, i) => `p${i + 6}@example.test`)), 200, "up to the twentieth");
+    assert.deepEqual(await addPeople(bob, w, ["p20@example.test"]), [429, "too_many_members"]);
     // Stations: the eleventh (past the standard plan's ten), and up to sixty; rigs alike.
     const directory = (await h.object("DIRECTORY", "primary")) as { fillStations(workspace: string, n: number): Promise<void>; fillRigs(workspace: string, n: number): Promise<void> };
     await directory.fillStations(w, 10);
@@ -97,9 +102,9 @@ test("an account let into the test channel holds the test channel's plan; let ou
     assert.deepEqual(await listed(admin, w), ["free", 2, 3, 3]);
     assert.deepEqual((await referral(bob))[0], "free");
     const view = (await (await bob("GET", `/v1/workspaces/${w}`)).json()) as any;
-    assert.deepEqual([view.members.length + view.added.length, view.stations.length], [10, 11], "none taken out");
+    assert.deepEqual([view.members.length + view.added.length, view.stations.length], [PLANS.beta.members, 11], "none taken out");
     assert.deepEqual(((await (await bob("GET", `/v1/workspaces/${second}`)).json()) as any).rigs.length, PLANS.beta.rigs);
-    assert.deepEqual(await addPeople(bob, w, ["p10@example.test"]), [429, "too_many_members"]);
+    assert.deepEqual(await addPeople(bob, w, ["p20@example.test"]), [429, "too_many_members"]);
     assert.deepEqual(await enroll(h, bob, w), [429, "too_many_stations"]);
     assert.deepEqual(await enroll(h, bob, second, true), [429, "too_many_rigs"]);
     assert.deepEqual(await said(await bob("POST", "/v1/workspaces", { name: "B11" })), [429, "too_many_workspaces"]);

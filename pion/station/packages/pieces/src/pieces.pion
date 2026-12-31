@@ -1,7 +1,4 @@
-// Stream line assembly from arbitrary byte chunks and chunked base64 output
-// (1:1 port of `station/mb/src/pieces/pieces.mbt`).
-
-import "base64"
+// Stream line assembly from arbitrary byte chunks (1:1 port of `station/mb/src/pieces/pieces.mbt`).
 
 pub struct Pieces {
   pub parts : Array[Bytes]
@@ -82,25 +79,4 @@ pub fn Pieces::rest(self : Pieces) -> Option[Bytes] {
   self.parts.clear()
   self.size = 0
   Some(line)
-}
-
-/// `bytes` then `tail` written to `out` as standard padded base64 in 48 KiB chunks.
-pub fn base64_into(out : StringBuilder, bytes : Bytes, tail : Bytes) -> Unit {
-  let whole = (bytes.length() / 3) * 3
-  let mut i = 0
-  while i < whole {
-    let end = if whole - i < 49152 { whole } else { i + 49152 }
-    let chunk = copy_slice(bytes, i, end - i)
-    out.write_string(base64::encode(chunk))
-    i = end
-  }
-  let rem_len = bytes.length() - whole
-  let rest = Bytes::new(rem_len + tail.length())
-  for k in 0..<rem_len {
-    rest[k] = bytes[whole + k]
-  }
-  for k in 0..<tail.length() {
-    rest[rem_len + k] = tail[k]
-  }
-  out.write_string(base64::encode(rest))
 }

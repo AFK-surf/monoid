@@ -11,10 +11,10 @@ import "i18n"
 let CHOOSE_NEAR : Int = 4
 
 /// What a chat runs on, as it is kept (`FIELDS`).
-pub let CHOOSE_FIELDS : Array[String] = ["runtime", "model", "effort", "profile", "profiles", "fast", "speed", "tui", "context"]
+pub let CHOOSE_FIELDS : Array[String] = ["runtime", "model", "effort", "profile", "profiles", "fast", "speed", "tui", "agyFileInput", "context"]
 
 /// How a model runs, apart from who runs it (`HOW`): what is set by hand in a control's panel.
-pub let CHOOSE_HOW : Array[String] = ["runtime", "effort", "fast", "speed", "tui", "context"]
+pub let CHOOSE_HOW : Array[String] = ["runtime", "effort", "fast", "speed", "tui", "agyFileInput", "context"]
 
 /// Sentinel kept in `ws:<scope>:last` when new chats are assigned across allowlisted stations (`AUTO_STATION`).
 pub let AUTO_STATION : String = "__auto__"
@@ -472,6 +472,7 @@ pub fn bound_choice(pm : base_codec::Json, base : base_codec::Json) -> base_code
       fields.push(kept[i])
     }
   }
+  set_bound_agy_file(fields, pm)
   base_codec::json_obj_set(fields, "fast", match cj_bool(pm, "fast") { Some(b) => base_codec::json_bool(b); None => base_codec::Json::Null })
   base_codec::json_obj_set(fields, "speed", cj_opt_str(model_speed_of(cj_get(pm, "speed"))))
   base_codec::json_obj_set(fields, "context", match cj_get(pm, "context") { Some(c) => c; None => base_codec::Json::Null })
@@ -724,6 +725,7 @@ pub struct Resolved {
   fast : Option[Bool]
   speed : Option[String]
   tui : Bool
+  agy_file_input : Option[Bool]
   context : Option[Double]
   profile : Option[String]
   profiles : Option[Array[String]]
@@ -852,6 +854,7 @@ pub fn resolve_choice_entry(
     fast,
     speed,
     tui: runtime == Some("claude") && cj_true(choice, "tui"),
+    agy_file_input: if runtime == Some("agy") { agy_file_opt(choice) } else { None },
     context,
     profile,
     profiles,
@@ -913,9 +916,8 @@ pub fn picked_value(r : Resolved) -> base_codec::Json {
     ("fast", cj_opt_bool(r.fast)),
   ]
   push_speed(out, r.speed)
-  if r.tui {
-    out.push(("tui", base_codec::json_bool(true)))
-  }
+  if r.tui { out.push(("tui", base_codec::json_bool(true))) }
+  push_agy_file(out, r.agy_file_input)
   out.push(("context", cj_opt_num(r.context)))
   out.push(("profile", cj_opt_str(r.profile)))
   match r.profiles {
@@ -1164,7 +1166,7 @@ pub fn same_combo(a : base_codec::Json, b : base_codec::Json) -> Bool {
   }
   let sa = if fast_runtime(cj_string(a, "runtime")) { chosen_speed(a) } else { None }
   let sb = if fast_runtime(cj_string(b, "runtime")) { chosen_speed(b) } else { None }
-  sa == sb && cj_true(a, "tui") == cj_true(b, "tui") && context_of(cj_get(a, "context")) == context_of(cj_get(b, "context"))
+  sa == sb && cj_true(a, "tui") == cj_true(b, "tui") && agy_file_opt(a).unwrap_or(false) == agy_file_opt(b).unwrap_or(false) && context_of(cj_get(a, "context")) == context_of(cj_get(b, "context"))
 }
 
 /// `recordCombo`: a combination used here, once more; at most 64, the most recent first.
@@ -1189,9 +1191,8 @@ pub fn record_combo(history : Array[base_codec::Json], choice : base_codec::Json
     ("fast", cj_opt_bool(combo_fast(choice))),
   ]
   push_speed(fields, model_speed_of(cj_get(choice, "speed")))
-  if cj_true(choice, "tui") {
-    fields.push(("tui", base_codec::json_bool(true)))
-  }
+  if cj_true(choice, "tui") { fields.push(("tui", base_codec::json_bool(true))) }
+  push_agy_file(fields, agy_file_opt(choice))
   fields.push(("context", cj_opt_num(context_of(cj_get(choice, "context")))))
   fields.push(("count", cj_opt_num(Some(count))))
   fields.push(("last", cj_opt_num(Some(now.to_double()))))
@@ -1310,9 +1311,8 @@ pub fn frequent_combos(
       Some(f) => if runtime != f { continue }
       None => ()
     }
-    if cj_true(v, "tui") && (runtime != "claude" || !overview_known) {
-      continue
-    }
+    if cj_true(v, "tui") && (runtime != "claude" || !overview_known) { continue }
+    if agy_file_opt(v).is_some() && runtime != "agy" { continue }
     let effort = match cj_text(v, "effort") {
       Some(e) => Some(e)
       None =>
@@ -1339,9 +1339,8 @@ pub fn frequent_combos(
       ("fast", cj_opt_bool(fast)),
     ]
     push_speed(probe, speed)
-    if cj_true(v, "tui") {
-      probe.push(("tui", base_codec::json_bool(true)))
-    }
+    if cj_true(v, "tui") { probe.push(("tui", base_codec::json_bool(true))) }
+    push_agy_file(probe, agy_file_opt(v))
     probe.push(("context", cj_opt_num(context)))
     probe.push(("profile", cj_opt_str(current.profile)))
     probe.push(("profiles", match current.profiles { Some(ps) => ch_str_arr(ps); None => base_codec::Json::Null }))
@@ -1349,7 +1348,7 @@ pub fn frequent_combos(
     if r.effort != effort || r.context != context || (runtime == "mar" && fast == Some(true) && r.fast != fast) {
       continue
     }
-    let key = m + "\u{1}" + runtime + "\u{1}" + (match effort { Some(e) => e; None => "\u{2}" }) + "\u{1}" + (match chosen_speed(v) { Some(s) => s; None => "\u{2}" }) + "\u{1}" + (if cj_true(v, "tui") { "t" } else { "f" }) + "\u{1}" + (match context { Some(c) => ch_num_text(c); None => "\u{2}" })
+    let key = m + "\u{1}" + runtime + "\u{1}" + (match effort { Some(e) => e; None => "\u{2}" }) + "\u{1}" + (match chosen_speed(v) { Some(s) => s; None => "\u{2}" }) + "\u{1}" + (if cj_true(v, "tui") { "t" } else { "f" }) + agy_file_combo_key(v) + "\u{1}" + (match context { Some(c) => ch_num_text(c); None => "\u{2}" })
     if ch_has(seen, key) {
       continue
     }
@@ -1383,9 +1382,8 @@ pub fn frequent_combos(
       Some(s) => label_parts.push(s)
       None => ()
     }
-    if cj_true(v, "tui") {
-      label_parts.push("TUI")
-    }
+    if cj_true(v, "tui") { label_parts.push("TUI") }
+    push_agy_file_label(label_parts, v, lang)
     let runtime_shown = entry_rts.length() > 1 || (show_runtime && fixed.is_none())
     let parts : Array[String] = []
     if fixed.is_none() && runtime_shown {
@@ -1396,9 +1394,8 @@ pub fn frequent_combos(
       Some(s) => parts.push(s)
       None => ()
     }
-    if cj_true(v, "tui") {
-      parts.push("TUI")
-    }
+    if cj_true(v, "tui") { parts.push("TUI") }
+    push_agy_file_label(parts, v, lang)
     match context {
       Some(c) => parts.push(compact_number(c))
       None => ()
@@ -1408,7 +1405,7 @@ pub fn frequent_combos(
       None => None
     }
     let cur_value = base_codec::json_obj([("speed", cj_opt_str(current.speed)), ("fast", cj_opt_bool(current.fast))])
-    let selected = !speed_unavailable && current.entry.is_some() && cur_model == Some(m) && current.runtime == Some(runtime) && current.effort == effort && chosen_speed(cur_value) == chosen_speed(v) && current.tui == cj_true(v, "tui") && current.context == context
+    let selected = !speed_unavailable && current.entry.is_some() && cur_model == Some(m) && current.runtime == Some(runtime) && current.effort == effort && chosen_speed(cur_value) == chosen_speed(v) && current.tui == cj_true(v, "tui") && (runtime != "agy" || current.agy_file_input.unwrap_or(false) == agy_file_opt(v).unwrap_or(false)) && current.context == context
     let fields : Array[(String, base_codec::Json)] = [
       ("model", base_codec::json_str(m)),
       ("runtime", base_codec::json_str(runtime)),
@@ -1416,9 +1413,8 @@ pub fn frequent_combos(
       ("fast", cj_opt_bool(fast)),
     ]
     push_speed(fields, speed)
-    if cj_true(v, "tui") {
-      fields.push(("tui", base_codec::json_bool(true)))
-    }
+    if cj_true(v, "tui") { fields.push(("tui", base_codec::json_bool(true))) }
+    push_agy_file(fields, agy_file_opt(v))
     fields.push(("context", cj_opt_num(context)))
     match speed_text {
       Some(s) => fields.push(("speedText", base_codec::json_str(s)))

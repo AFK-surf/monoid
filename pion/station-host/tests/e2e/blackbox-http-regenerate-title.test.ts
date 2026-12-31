@@ -347,11 +347,13 @@ rl.on("close", () => {
     const turnsOf = () => {
       const d = new DatabaseSync(join(a2.data, "stillfail.db"), { readOnly: true, timeout: 5000 });
       try {
-        return d.prepare("SELECT * FROM turns WHERE session_key = ? ORDER BY rowid").all(sClaude.json.key).map((r) => ({ ...(r as object) }));
+        return d.prepare("SELECT * FROM turns WHERE session_key = ? ORDER BY rowid").all(sClaude.json.key).map((r) => ({ ...(r as Record<string, unknown>) }));
       } finally {
         d.close();
       }
     };
+    // (the station writes the prompt to the agent, then notes that the agent has it: `turn-started` may come before the note)
+    await given("the main turn's prompt noted as read", () => turnsOf()[0]?.read_seq != null, station.err);
     const turnsBefore = turnsOf();
     assert.equal(turnsBefore.length, 1, JSON.stringify(turnsBefore));
     const regenActive = await ask("POST", `/threads/${tidClaude}/regenerate-title`, {});

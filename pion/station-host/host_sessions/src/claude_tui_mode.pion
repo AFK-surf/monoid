@@ -2,9 +2,10 @@ import "base_codec"
 import "host_upkeep"
 import "station_drivers"
 
-// Claude Code in a terminal of its own (a session's `tui`), kept by station_hooks_tui's claude_tui.pion: it takes one
-// message a turn, ends on a second one, compacts by a packet of its own, and cannot be handed a new token as it runs
-// (claude.ts `ClaudeSession`: `steer`, `compact`, `outlived`, `begin`).
+// Claude Code in a terminal of its own (a session's `tui`), kept by station_hooks_tui's claude_tui.pion: it accepts
+// mid-turn steers (serialized bracketed pastes tracked via its transcript queue-operation log), compacts by a packet
+// of its own, and cannot be handed a new token as it runs (claude.ts `ClaudeSession`: `steer`, `compact`, `outlived`,
+// `begin`).
 
 fn claude_tui_row(row : Map[String,base_codec::Json]) -> Bool {
   text_column(row,"runtime") == "claude" && int_column(row,"tui") == 1L
@@ -17,6 +18,18 @@ fn claude_tui_runner(runners : String, id : String) -> Bool {
       for arg in args { if arg == "claude-tui" || arg == "claude-tui.mjs" || arg.ends_with("/claude-tui.mjs") || arg.ends_with("\\claude-tui.mjs") { return true } }
       false
     }
+    None => false
+  }
+}
+
+fn claude_tui_steerable_env(env : Array[String]) -> Bool {
+  env_value(env, "STILLFAIL_TUI_STEER") == "1"
+}
+
+// Whether a left TUI runner supports mid-turn steering (marked in its launch environment by `STILLFAIL_TUI_STEER=1`).
+fn claude_tui_steerable_runner(runners : String, id : String) -> Bool {
+  match left_agent_env(runners, id) {
+    Some((_, env)) => claude_tui_steerable_env(env)
     None => false
   }
 }

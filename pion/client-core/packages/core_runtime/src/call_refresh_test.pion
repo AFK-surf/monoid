@@ -284,3 +284,55 @@ test "call refresh: soon tx rollback invalidates CallRefresh, OverlayLists, and 
   must_hold(!call2.can_slice_chats(sess), "chat_guard invalidated by chat_agent write")
   set_current_session(None)
 }
+
+test "agy_text_put refreshes subscribed chats and chat topics via device_touch" {
+  let sess = refresh_scene(true)
+  let st = IT_WS1 + "/" + IT_ST1
+  let agy_name = "pasted-text-a9f10000-5555-4222-8333-444444444444.txt"
+  let agy_path = "/srv/w/" + agy_name
+  let ev = match sess.core.station_events(st) { Some(e) => e; None => panic("station") }
+  let agy_row = rh_json(
+    "{\"id\":\"c-agy\",\"session\":\"chat:c-agy\",\"thread\":44,\"title\":\"Agy\",\"mine\":true,\"lastActiveAt\":5000," +
+    "\"last\":{\"seq\":1,\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"\",\"agyFile\":{\"name\":\"" + agy_name + "\",\"path\":\"" + agy_path + "\"}}," +
+    "\"agents\":[{\"key\":\"chat:c-agy\",\"runtime\":\"agy\",\"workspace\":\"/srv/w\"}]}",
+  )
+  must_hold(ev.apply_snapshot(base_codec::json_arr([agy_row])) is sql::SqlResult::Ok(_), "agy snapshot")
+  must_hold(ev.put_thread_one(rh_json("{\"id\":44,\"surface\":\"ember\",\"title\":\"Agy\",\"home\":\"chat:c-agy\",\"last\":1,\"read\":0,\"sessions\":[{\"session\":\"chat:c-agy\"}]}")), "agy thread")
+  must_hold(
+    sess.db.run(
+      "INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES (?, 44, 1, ?)",
+      params=[
+        base_codec::json_str(st),
+        base_codec::json_str("{\"kind\":\"message\",\"seq\":1,\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"\",\"createdAt\":5000,\"attachments\":[{\"name\":\"" + agy_name + "\",\"path\":\"" + agy_path + "\",\"size\":19}]}"),
+      ],
+    ) is sql::SqlResult::Ok(_),
+    "agy entry",
+  )
+  let _ = sess.sh.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  unsafe { pion_rt_test_emitted_clear() }
+  pf_send("{\"id\":30,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\"}}")
+  refresh_open(31, "chat", st, "\"thread\":44")
+  refresh_open(32, "chatOutline", st, "\"thread\":44")
+  fsl_wakes(sess)
+  let init_out = emitted_text()
+  must_hold(init_out.contains("\"id\":30") && init_out.contains("c-agy"), "initial chats contains c-agy: " + init_out)
+  unsafe { pion_rt_test_emitted_clear() }
+  (sess.core.local_outbox.on_inline_uploaded)(st, agy_path, "hydrated in runtime")
+  let _ = drain_and_emit(sess)
+  fsl_wakes(sess)
+  let out = emitted_text()
+  let mut chats_now = "missing"
+  for sub in sess.runtime_subs.named("chats") {
+    chats_now = match sess.core.answer_chats_topic(30L, sub.topic, runtime_topic_host(sess), for_sub=false) {
+      Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
+      Some(protocol::CoreEvent::View(_, v)) => core_bus::view_text(v).1
+      Some(protocol::CoreEvent::Waiting(_)) => "waiting"
+      _ => "other"
+    }
+  }
+  must_hold(out.contains("\"id\":30") && out.contains("hydrated in runtime"), "chats must re-emit hydrated text (subs=" + sess.runtime_subs.named("chats").length().to_string() + " cached_after=" + sess.core.rows_memo.cached_count().to_string() + " texts=" + sess.core.agy_texts.texts.length().to_string() + " dks_after=" + sess.core.rows_memo.memo_dks.keys().join(",").replace("\u{1}", ":") + " now=" + chats_now + "): " + out)
+  must_hold(out.contains("\"id\":31"), "chat subscriber must refresh on agy_text_put: " + out)
+  must_hold(out.contains("\"id\":32"), "chatOutline subscriber must refresh on agy_text_put: " + out)
+  set_current_session(None)
+}

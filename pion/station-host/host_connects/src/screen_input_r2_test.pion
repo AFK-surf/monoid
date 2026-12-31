@@ -1,0 +1,291 @@
+import "base_codec"
+import "host_runtime"
+import "station_common"
+import "station_sys"
+
+test "sim-button r2: post-drain control loss blocks all 6 non-button commands and preserves local state" {
+  let msgs = [
+    "{\"t\":\"device\",\"name\":\"lock\"}",
+    "{\"t\":\"pose\",\"name\":\"open\"}",
+    "{\"t\":\"pointer\",\"kind\":\"down\",\"x\":0.5,\"y\":0.5,\"buttons\":1}",
+    "{\"t\":\"wheel\",\"x\":0.5,\"y\":0.5,\"dx\":150,\"dy\":250}",
+    "{\"t\":\"key\",\"kind\":\"down\",\"key\":\"a\",\"code\":\"KeyA\",\"mods\":0}",
+    "{\"t\":\"text\",\"text\":\"hi\"}",
+  ]
+  for i in 0..<msgs.length() {
+    let screen = "simulator:udid-r2-6cmd-" + i.to_string()
+    let views = ScreenViews::new()
+    let wa = CapturedWires::new()
+    let wb = CapturedWires::new()
+    let pa = sim_pipe(wa, screen)
+    let va = views.join(screen, sim_reader("a", "dev-a"), true, false, 1L)
+    let ia = ScreenInput::new(views=Some(views), view=Some(va))
+    send_button(ia, pa, 12, 233, true)
+    let vb = views.join(screen, sim_reader("b", "dev-b"), true, true, 2L)
+    let ib = ScreenInput::new(views=Some(views), view=Some(vb))
+    let mut c_joined = false
+    let pb = ScreenCapture::{
+      ..sim_pipe(wb, screen),
+      input: fn(m : base_codec::Json, l : base_codec::Json, p : base_codec::Json) -> Result[Unit, String] {
+        wb.mac.push(m); wb.linux.push(l); wb.portal.push(p)
+        if !c_joined && sim_btn_is(p, 12, 233, false) {
+          c_joined = true
+          let _ = views.join(screen, sim_reader("c", "dev-c"), true, true, 3L)
+        }
+        Ok(())
+      },
+    }
+    debug_assert(ib.receive(pb, msgs[i]).is_ok(), "receive ok")
+    debug_assert(c_joined && vb.control.load() == 0, "C took control during drain")
+    debug_assert(wb.portal.length() == 1 && sim_btn_is(wb.portal[0], 12, 233, false), "only drain up emitted for " + msgs[i])
+    debug_assert(ib.buttons == 0 && ib.held.length() == 0 && ib.wheel_x == 0.0 && ib.wheel_y == 0.0, "local state untouched for " + msgs[i])
+  }
+}
+
+test "sim-button r2: handoff stamps monotonic seq, failed release stays deferred-evicted, and refresh retires gate" (w : World) {
+  station_sys::set_world(w)
+  // (a) handoff_sim_buttons stamps strictly increasing (epoch, seq).
+  let s1 = "simulator:udid-r2-handoff-seq"
+  let v1 = ScreenViews::new()
+  let wa1 = CapturedWires::new(); let wb1 = CapturedWires::new()
+  let pa1 = sim_pipe(wa1, s1); let pb1 = sim_pipe(wb1, s1)
+  let va1 = v1.join(s1, sim_reader("a", "dev-a"), true, false, 1L)
+  let ia1 = ScreenInput::new(views=Some(v1), view=Some(va1))
+  send_button(ia1, pa1, 12, 233, true)
+  let ep0 = station_common::json_str_field(wa1.portal[0], "epoch").unwrap_or("")
+  let sq0 = station_common::json_int64_field(wa1.portal[0], "seq").unwrap_or(0L)
+  let vb1 = v1.join(s1, sim_reader("b", "dev-b"), true, true, 2L)
+  debug_assert(v1.handoff_sim_buttons(pb1, Some(vb1)).is_ok(), "handoff ok")
+  let ep1 = station_common::json_str_field(wb1.portal[0], "epoch").unwrap_or("")
+  let sq1 = station_common::json_int64_field(wb1.portal[0], "seq").unwrap_or(0L)
+  debug_assert(ep0 != "" && ep1 == ep0 && sq1 > sq0, "handoff drain carries monotonic (epoch, seq)")
+
+  // (b) forget_screen during active_ops with FAILING release leaves held non-empty; eviction depends on forgotten == 1.
+  let s2 = "simulator:udid-r2-defer-fail"
+  let v2 = ScreenViews::new()
+  let wa2 = CapturedWires::new(); let pa2 = sim_pipe(wa2, s2)
+  let va2 = v2.join(s2, sim_reader("a", "dev-a"), true, false, 1L)
+  let ia2 = ScreenInput::new(views=Some(v2), view=Some(va2))
+  send_button(ia2, pa2, 12, 233, true)
+  let mut forgot = false
+  let pf2 = ScreenCapture::{
+    ..sim_pipe(CapturedWires::new(), s2),
+    input: fn(_m : base_codec::Json, _l : base_codec::Json, _p : base_codec::Json) -> Result[Unit, String] {
+      if !forgot {
+        forgot = true
+        v2.leave(va2.id)
+        v2.forget_screen(s2)
+        debug_assert(v2.sim_buttons.with_lock(fn(g) { g.contains(s2) }), "deferred while active_ops > 0")
+      }
+      Err("pipe failed")
+    },
+  }
+  ia2.release(pf2)
+  debug_assert(forgot && v2.sim_buttons.with_lock(fn(g) { !g.contains(s2) }), "evicted via forgotten==1 despite non-empty held")
+
+  // (c) SimulatorScreens::refresh removal path retires a non-empty failed-release gate.
+  let dir = make_temp_dir("sim-r2-refresh")
+  let (fake_simctl, _mode, _log) = sim_test_fake_simctl(dir)
+  sim_test_set_reply(dir, "empty", "")
+  let s3 = "simulator:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+  let v3 = ScreenViews::new()
+  let sims = SimulatorScreens::new(v3, None, Mutex::new(Map::new()), simctl=fake_simctl, devices_dir=dir, darwin=true, list_timeout_ms=60000)
+  let entry = SimulatorEntry::{
+    screen: SimulatorScreen::{ id: s3, udid: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", title: "sim", model: "", type_id: "", details: None, since: 0L, install_folder: "" },
+    stop: host_runtime::CancelToken::new(),
+    strikes: Mutex::new(android_strikes_new()),
+  }
+  sims.entries.with_lock(fn(_) { sims.entries.set([entry]) })
+  let ok_w = CapturedWires::new(); let ok_p = sim_pipe(ok_w, s3)
+  let va3 = v3.join(s3, sim_reader("a", "dev-a"), true, false, 1L)
+  let ia3 = ScreenInput::new(views=Some(v3), view=Some(va3))
+  send_button(ia3, ok_p, 12, 233, true)
+  ia3.release(ScreenCapture::{ ..sim_pipe(CapturedWires::new(), s3), input: fn(_m, _l, _p) { Err("down") } })
+  v3.leave(va3.id)
+  debug_assert(v3.sim_buttons.with_lock(fn(g) { g.contains(s3) }), "failed-release gate retained before refresh")
+  debug_assert(sims.refresh(w, host_runtime::CancelToken::new()), "refresh succeeded")
+  debug_assert(v3.sim_buttons.with_lock(fn(g) { !g.contains(s3) }), "refresh evicted gate for removed simulator")
+}
+
+test "sim-button r2: cancelled or failing press preserves forgotten and stale finish_forget preserves fresh gate" {
+  // (a) Cancelled/failing press during forgotten screen does NOT clear forgotten and does NOT leak gate.
+  let s1 = "simulator:udid-r2-cancel-forget"
+  let v1 = ScreenViews::new()
+  let wa1 = CapturedWires::new(); let pa1 = sim_pipe(wa1, s1)
+  let va1 = v1.join(s1, sim_reader("a", "dev-a"), true, false, 1L)
+  let ia1 = ScreenInput::new(views=Some(v1), view=Some(va1))
+  send_button(ia1, pa1, 12, 233, true)
+  let vb1 = v1.join(s1, sim_reader("b", "dev-b"), true, true, 2L)
+  let ib1 = ScreenInput::new(views=Some(v1), view=Some(vb1))
+  let gone_b = host_runtime::CancelToken::new()
+  let mut forgot = false
+  let pb1 = ScreenCapture::{
+    ..sim_pipe(CapturedWires::new(), s1),
+    gone: Some(gone_b),
+    input: fn(_m : base_codec::Json, _l : base_codec::Json, p : base_codec::Json) -> Result[Unit, String] {
+      if !forgot && sim_btn_is(p, 12, 233, false) {
+        forgot = true
+        host_runtime::cancel(gone_b)
+        v1.forget_screen(s1)
+      }
+      Ok(())
+    },
+  }
+  send_button(ib1, pb1, 12, 234, true)
+  debug_assert(forgot, "drain triggered cancel + forget")
+  debug_assert(v1.sim_buttons.with_lock(fn(g) { match g.get(s1) { Some(gt) => gt.forgotten.load() == 1; None => false } }), "forgotten preserved on cancelled pipe")
+  v1.leave(va1.id); v1.leave(vb1.id)
+  debug_assert(v1.sim_buttons.with_lock(fn(g) { !g.contains(s1) }), "gate evicted cleanly on leave")
+
+  // Failing send on non-cancelled pipe also leaves forgotten == 1 intact.
+  let s2 = "simulator:udid-r2-fail-forget"
+  let v2 = ScreenViews::new()
+  let wa2 = CapturedWires::new(); let pa2 = sim_pipe(wa2, s2)
+  let va2 = v2.join(s2, sim_reader("a", "dev-a"), true, false, 1L)
+  let ia2 = ScreenInput::new(views=Some(v2), view=Some(va2))
+  send_button(ia2, pa2, 12, 233, true)
+  v2.forget_screen(s2)
+  let pf2 = ScreenCapture::{
+    ..sim_pipe(CapturedWires::new(), s2),
+    input: fn(_m, _l, _p) { Err("helper gone") },
+  }
+  debug_assert(ib_err(ia2, pf2, 12, 234, true), "failing press returns Err")
+  debug_assert(v2.sim_buttons.with_lock(fn(g) { match g.get(s2) { Some(gt) => gt.forgotten.load() == 1; None => false } }), "forgotten preserved on failed send")
+  v2.leave(va2.id)
+  debug_assert(v2.sim_buttons.with_lock(fn(g) { !g.contains(s2) }), "gate evicted after leave")
+
+  // (b) Stale finish_forget after re-add + fresh press + failed release keeps fresh recovery gate.
+  let s3 = "simulator:12345678-1234-1234-1234-1234567890ab"
+  let v3 = ScreenViews::new()
+  let sims = SimulatorScreens::new(v3, None, Mutex::new(Map::new()), simctl="", devices_dir="", darwin=false)
+  let entry = SimulatorEntry::{
+    screen: SimulatorScreen::{ id: s3, udid: "12345678-1234-1234-1234-1234567890ab", title: "sim", model: "", type_id: "", details: None, since: 0L, install_folder: "" },
+    stop: host_runtime::CancelToken::new(),
+    strikes: Mutex::new(android_strikes_new()),
+  }
+  sims.entries.with_lock(fn(_) { sims.entries.set([entry]) })
+  let removed = sims.forget_unlocked(s3)
+  debug_assert(removed.is_some(), "old entry removed")
+  // Simulate rebooted simulator re-added and fresh press failing to release before stale finish_forget runs.
+  let wa3 = CapturedWires::new(); let pa3 = sim_pipe(wa3, s3)
+  let va3 = v3.join(s3, sim_reader("a", "dev-a"), true, false, 3L)
+  let ia3 = ScreenInput::new(views=Some(v3), view=Some(va3))
+  send_button(ia3, pa3, 12, 233, true)
+  ia3.release(ScreenCapture::{ ..sim_pipe(CapturedWires::new(), s3), input: fn(_m, _l, _p) { Err("down") } })
+  v3.leave(va3.id)
+  sims.finish_forget(removed)
+  debug_assert(v3.sim_buttons.with_lock(fn(g) { g.contains(s3) }), "stale finish_forget preserves fresh generation gate")
+}
+
+fn ib_err(inp : ScreenInput, pipe : ScreenCapture, page : Int, usage : Int, down : Bool) -> Bool {
+  let msg = base_codec::json_stringify(base_codec::json_obj([("t", base_codec::json_str("button")), ("page", base_codec::json_int(page)), ("usage", base_codec::json_int(usage)), ("down", base_codec::json_bool(down))]))
+  inp.receive(pipe, msg) is Err(_)
+}
+
+test "sim-button r2: named simulator device button stamps authoritative (epoch, seq) through SimulatorInput::convert" {
+  let screen = "simulator:udid-r2-named-btn"
+  let views = ScreenViews::new()
+  let wa = CapturedWires::new()
+  let pa = sim_pipe(wa, screen)
+  let va = views.join(screen, sim_reader("a", "dev-a"), true, false, 1L)
+  let ia = ScreenInput::new(views=Some(views), view=Some(va))
+  send_button(ia, pa, 12, 233, true)
+  debug_assert(ia.receive(pa, "{\"t\":\"device\",\"name\":\"volume_up\",\"epoch\":\"spoof\",\"seq\":1}").is_ok(), "device volume_up ok")
+  debug_assert(wa.portal.length() == 2, "two portal frames emitted")
+  let ep0 = station_common::json_str_field(wa.portal[0], "epoch").unwrap_or("")
+  let sq0 = station_common::json_int64_field(wa.portal[0], "seq").unwrap_or(0L)
+  let ep1 = station_common::json_str_field(wa.portal[1], "epoch").unwrap_or("")
+  let sq1 = station_common::json_int64_field(wa.portal[1], "seq").unwrap_or(0L)
+  debug_assert(ep0 != "" && ep1 == ep0 && sq1 > sq0, "named device button stamped monotonically and overwrote spoof")
+  let sim = SimulatorInput::{ edge: -1, held: 0, temporary: Map::new() }
+  let ops = sim.convert(wa.portal[1])
+  debug_assert(ops.length() == 1, "converted to one button op")
+  debug_assert(station_common::json_str_field(ops[0], "op") == Some("button"), "op=button")
+  debug_assert(station_common::json_str_field(ops[0], "name") == Some("volume_up"), "name=volume_up")
+  debug_assert(station_common::json_str_field(ops[0], "epoch") == Some(ep1), "button carries epoch")
+  debug_assert(station_common::json_int64_field(ops[0], "seq") == Some(sq1), "button carries seq")
+
+  // side_button and KeyH(mods=12)/KeyL(mods=4) shortcuts also stamp monotonically and convert with epoch/seq.
+  debug_assert(ia.receive(pa, "{\"t\":\"device\",\"name\":\"side_button\"}").is_ok(), "device side_button ok")
+  debug_assert(ia.receive(pa, "{\"t\":\"key\",\"kind\":\"down\",\"key\":\"h\",\"code\":\"KeyH\",\"mods\":12}").is_ok(), "KeyH+12 ok")
+  debug_assert(ia.receive(pa, "{\"t\":\"key\",\"kind\":\"down\",\"key\":\"l\",\"code\":\"KeyL\",\"mods\":4}").is_ok(), "KeyL+4 ok")
+  debug_assert(wa.portal.length() == 5, "all 5 stamped frames emitted")
+  let expected = [("side_button", 2), ("home", 3), ("lock", 4)]
+  let mut prev = sq1
+  for pair in expected {
+    let frame = wa.portal[pair.1]
+    let ep = station_common::json_str_field(frame, "epoch").unwrap_or("")
+    let sq = station_common::json_int64_field(frame, "seq").unwrap_or(0L)
+    debug_assert(ep == ep0 && sq > prev, "monotonic stamp for " + pair.0)
+    prev = sq
+    let conv = sim.convert(frame)
+    debug_assert(conv.length() == 1, "one op for " + pair.0)
+    debug_assert(station_common::json_str_field(conv[0], "op") == Some("button"), "op=button for " + pair.0)
+    debug_assert(station_common::json_str_field(conv[0], "name") == Some(pair.0), "name=" + pair.0)
+    debug_assert(station_common::json_str_field(conv[0], "epoch") == Some(ep), "epoch carried for " + pair.0)
+    debug_assert(station_common::json_int64_field(conv[0], "seq") == Some(sq), "seq carried for " + pair.0)
+  }
+}
+
+test "sim-button r2: mid-send cancel and forget_screen during down or re-press never revives gate" {
+  // (a) Normal first down: cancel pipe.gone + forget_screen inside Ok(()) write callback.
+  let s1 = "simulator:udid-r3-midsend-first"
+  let v1 = ScreenViews::new()
+  let gone1 = host_runtime::CancelToken::new()
+  let va1 = v1.join(s1, sim_reader("a", "dev-a"), true, false, 1L)
+  let ia1 = ScreenInput::new(views=Some(v1), view=Some(va1))
+  let mut hit1 = false
+  let pa1 = ScreenCapture::{
+    ..sim_pipe(CapturedWires::new(), s1),
+    gone: Some(gone1),
+    input: fn(_m, _l, p) {
+      if !hit1 && sim_btn_is(p, 12, 233, true) {
+        hit1 = true
+        host_runtime::cancel(gone1)
+        v1.forget_screen(s1)
+      }
+      Ok(())
+    },
+  }
+  send_button(ia1, pa1, 12, 233, true)
+  debug_assert(hit1, "first-down callback ran")
+  ia1.release(ScreenCapture::{ ..sim_pipe(CapturedWires::new(), s1), input: fn(_m, _l, _p) { Err("gone") } })
+  v1.leave(va1.id)
+  debug_assert(v1.sim_buttons.with_lock(fn(g) { !g.contains(s1) }), "first-down mid-send forget evicted gate")
+
+  // (b) Same-device re-press (action == 1): cancel pipe.gone + forget_screen inside down Ok(()) callback.
+  let s2 = "simulator:udid-r3-midsend-repress"
+  let v2 = ScreenViews::new()
+  let gone2 = host_runtime::CancelToken::new()
+  let va2 = v2.join(s2, sim_reader("a", "same"), true, false, 1L)
+  let vb2 = v2.join(s2, sim_reader("a", "same"), true, false, 2L)
+  let ia2 = ScreenInput::new(views=Some(v2), view=Some(va2))
+  let ib2 = ScreenInput::new(views=Some(v2), view=Some(vb2))
+  send_button(ia2, sim_pipe(CapturedWires::new(), s2), 12, 233, true)
+  let mut hit2 = false
+  let pb2 = ScreenCapture::{
+    ..sim_pipe(CapturedWires::new(), s2),
+    gone: Some(gone2),
+    input: fn(_m, _l, p) {
+      if !hit2 && sim_btn_is(p, 12, 233, true) {
+        hit2 = true
+        host_runtime::cancel(gone2)
+        v2.forget_screen(s2)
+      }
+      Ok(())
+    },
+  }
+  send_button(ib2, pb2, 12, 233, true)
+  debug_assert(hit2, "re-press callback ran")
+  let fail_p2 = ScreenCapture::{ ..sim_pipe(CapturedWires::new(), s2), input: fn(_m, _l, _p) { Err("gone") } }
+  ia2.release(fail_p2); ib2.release(fail_p2)
+  v2.leave(va2.id); v2.leave(vb2.id)
+  debug_assert(v2.sim_buttons.with_lock(fn(g) { !g.contains(s2) }), "re-press mid-send forget evicted gate")
+}
+
+test "sim-button r3: simulator.view handshake carries matching buttonEpoch" {
+  let opts = desktop_video_options(base_codec::json_obj([("codecs", base_codec::json_arr([base_codec::json_str("jpeg")])), input_int("maxWidth", 800), input_int("maxHeight", 600)]))
+  let req = base_codec::json_obj(simulator_view_fields(opts, "jpeg", "tok", "UDID-EPOCH-1"))
+  let ep = station_common::json_str_field(req, "buttonEpoch").unwrap_or("")
+  debug_assert(ep != "" && ep == sim_button_epoch(), "simulator.view request carries authoritative buttonEpoch")
+}

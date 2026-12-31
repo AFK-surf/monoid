@@ -88,7 +88,7 @@ test "Qoder chat, list and profile use the session account without changing the 
   co_must(cj_string(shown,"modelName") == Some("Qwen4-Max") && cj_string(shown,"agentText") == Some("Qwen4-Max · Extra high"), "chat bar and card")
   co_must(cj_string(shown,"model") == Some("qmodel_latest") && cj_string(shown,"effort") == Some("xhigh"), "stable model and effort")
   let page = profile_models_page(cn, base_codec::json_null(), false, false, 0, "en")
-  co_must(base_codec::json_stringify(page).contains("Qwen4-Max"), "profile model page")
+  co_must(core_bus::view_text(core_bus::TypedView::ProfileModels(page)).1.contains("Qwen4-Max"), "profile model page")
   cg_sync_put_overview(core.db, CO_ST, base_codec::json_stringify(base_codec::json_obj([("profiles",base_codec::json_arr([global]))])))
   co_must(text(stv_item_json(core.chat_list_models(typed_rows.copy(), "en")[0])) == text(rows[0]), "no name from another profile")
   let missing = ch_topic(core, 17, "{\"topic\":\"chatRow\",\"station\":\"ws/a\",\"session\":\"parent-0\"}")

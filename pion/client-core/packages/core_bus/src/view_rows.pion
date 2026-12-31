@@ -41,6 +41,42 @@ pub fn Rows::read_json[T : json::FromJson](r : json::Reader) -> Result[Rows[T], 
   }
 }
 
+/// A non-generic immutable string list for nested arrays (`Rows[StringList]`), serialized as a JSON array of strings.
+pub struct StringList {
+  pub items : ImmArray[String]
+}
+
+pub impl Eq for StringList {
+  fn equal(a : StringList, b : StringList) -> Bool {
+    rows_same(a.items, b.items)
+  }
+}
+
+pub fn StringList::of(items : Array[String]) -> StringList {
+  StringList::{ items: items.take_imm() }
+}
+
+pub impl json::WriteJson for StringList {
+  fn write_json(self : StringList, sb : StringBuilder) -> Unit {
+    sb.write_char('[')
+    for i in 0..<self.items.length() {
+      if i > 0 { sb.write_char(',') }
+      json::write_json_string(sb, self.items[i])
+    }
+    sb.write_char(']')
+  }
+}
+
+pub impl json::FromJson for StringList {
+  fn read_json(r : json::Reader) -> Result[StringList, json::DecodeError] {
+    let got : Result[Array[String], json::DecodeError] = json::read_array(r)
+    match got {
+      Ok(xs) => Ok(StringList::of(xs))
+      Err(e) => Err(e)
+    }
+  }
+}
+
 fn opt_rows[T](items : Option[ImmArray[T]]) -> Option[Rows[T]] {
   match items { Some(xs) => Some(Rows::{ items: xs }); None => None }
 }
@@ -93,10 +129,18 @@ pub fn Fields::write_json[T : Field](self : Fields[T], sb : StringBuilder) -> Un
 pub fn Fields::read_json[T : Field](r : json::Reader) -> Result[Fields[T], json::DecodeError] {
   r.begin_object()?
   let items : Array[T] = []
+  let idx : Map[String, Int] = Map::new()
   while r.next_key()? {
     let name = r.key()
     let got : Result[T, json::DecodeError] = T::read_value(name, r)
-    items.push(json::at_key(got, name)?)
+    let entry = json::at_key(got, name)?
+    match idx.get(name) {
+      Some(i) => items[i] = entry
+      None => {
+        idx.set(name, items.length())
+        items.push(entry)
+      }
+    }
   }
   Ok(Fields::of(items))
 }

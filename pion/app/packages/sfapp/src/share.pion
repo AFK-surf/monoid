@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "hostapi"
 import "pixels"
 import "settings"
@@ -609,23 +610,28 @@ fn share_parts_node(v : view::View, src : sfbase::Source, scope_ : String, look 
   }
   // (once a chat is picked, what it shows kept as it was while it sinks away: what the core says of it after, the chat
   // it went to now its last, not followed; once said, never back to reading)
-  let last : signals::Ref[Option[codec::Json]] = signals::ref_new(Option::None)
+  let last : signals::Ref[Option[core_bus::TypedShareInView]] = signals::ref_new(Option::None)
   let value_cell = signals::computed(fn(_) {
     if share_in.opening.get() is Some(_) || !share_in.raised.get() {
       return last.v
     }
     // (and once said, kept while it is asked anew: a search's words, what is shared another time)
-    { let subject = (topic().value); match subject {
-      Option::Some(_) => { let v = subject; {
-        last.v = v
-        v
-      } }
+    match sfbase::share_in_view(topic().value) {
+      Option::Some(v) => {
+        last.v = Some(v)
+        Some(v)
+      }
       None => last.v
-    } }
+    }
   }, loc="src/sfapp/share.pion@stillfail")
   let value = fn() { value_cell.get() }
-  let rows = fn() { settings::items(value(), "items") }
-  shared_head_node(v, Some(fn() { settings::text(value(), "site") }), look)
+  let rows = fn() {
+    match value() {
+      Some(sv) => sv.items.items.to_array()
+      None => []
+    }
+  }
+  shared_head_node(v, Some(fn() { match value() { Some(sv) => sv.site.unwrap_or(""); None => "" } }), look)
   // 发到, and at its end 搜索 (取消 while searching)
   v.box(fn(line) {
     sf::style_node(line, fn() {
@@ -665,29 +671,29 @@ fn share_parts_node(v : view::View, src : sfbase::Source, scope_ : String, look 
   let keys = signals::computed(fn(_) {
     let v = value()
     let out : Array[ShareRow] = []
-    guard v is Option::Some(_) else { return out }
-    match settings::text(v, "note") {
-      "" => ()
-      n => out.push(ShareRow::ShareNote(n))
+    guard v is Some(sv) else { return out }
+    match sv.note {
+      Some(n) if n != "" => out.push(ShareRow::ShareNote(n))
+      _ => ()
     }
-    for item in settings::items(v, "items") {
-      out.push(.ShareChat(settings::text(Some(item), "station"), settings::text(Some(item), "id")))
+    for item in sv.items.items {
+      out.push(.ShareChat(item.station, item.id))
     }
-    if settings::items(v, "items").length() == 0 && searching() {
+    if sv.items.length() == 0 && searching() && !sv.loading {
       out.push(.ShareNote(sh("android-chat.ref.none.match")))
     }
     // 新建对话: on the station new chats start on, which its page lets be changed as any new chat's does
-    let stations = settings::items(v, "stations")
-    let new_on = settings::text(v, "newOn")
-    let mut on = collections::arr_get(stations, 0)
+    let stations = sv.stations.items
+    let new_on = sv.new_on.unwrap_or("")
+    let mut on : Option[core_bus::TypedShareInStation] = if stations.length() > 0 { Some(stations[0]) } else { Option::None }
     for i in 0..<stations.length() {
-      if settings::text(Some(stations[i]), "station") == new_on {
+      if stations[i].station == new_on {
         on = Some(stations[i])
         break
       }
     }
     match on {
-      Some(s) if !searching() => out.push(ShareRow::ShareNew(settings::text(Some(s), "station")))
+      Some(s) if !searching() => out.push(ShareRow::ShareNew(s.station))
       _ => ()
     }
     out
@@ -711,7 +717,7 @@ fn share_parts_node(v : view::View, src : sfbase::Source, scope_ : String, look 
     sf::style_node(list, fn() { share_whole() }, loc="src/sfapp/share.pion@stillfail")
     // (its chats by station and id once: each row reads its own, told only as that one changes)
     let by_chat = list.keyed_by(rows, fn(i) {
-      share_chat_key(settings::text(Some(i), "station"), settings::text(Some(i), "id"))
+      share_chat_key(i.station, i.id)
     })
     list.each(fn() { keys.get() }, fn(k) { k }, fn(b, k) {
       let row = signals::untracked(fn() { k.get() })
@@ -721,20 +727,44 @@ fn share_parts_node(v : view::View, src : sfbase::Source, scope_ : String, look 
           let it = fn() { by_chat.get(share_chat_key(station, id)) }
           // (its session as it is now, kept for its press by what reads it: never read outside a reader)
           let session = signals::ref_new("")
-          b.reacts(fn() { settings::text(it(), "session") }, fn(x) { session.v = x })
+          b.reacts(fn() { match it() { Some(r) => r.session; None => "" } }, fn(x) { session.v = x })
           let sub = fn() {
-            let kept = settings::field(value(), "kept")
+            let kept = match value() { Some(sv) => sv.kept; None => Option::None }
             let (source, _) = share_in.shared.get().unwrap_or(("", Option::None))
             // (where things of a site went last: files have no site)
-            if settings::text(kept, "station") == station && settings::text(kept, "id") == id && source.trim() != "" {
-              settings::text(kept, "text")
-            } else {
-              settings::text(settings::field(it(), "last"), "preview")
+            match kept {
+              Some(k) if k.station == station && k.id == id && source.trim() != "" => k.text
+              _ => match it() {
+                Some(r) => match r.last { Some(l) => l.preview; None => "" }
+                None => ""
+              }
             }
           }
-          share_row_node(b, look, fn() { settings::text(it(), "title") }, sub, fn() { if look.wide { settings::text(settings::field(settings::field(it(), "time"), "lastActiveAt"), "ago") } else { "" } }, fn() { share_in.opening.get() == Some((station, id)) }, fn(m) {
-            let agent = fn() { collections::arr_get(settings::items(it(), "agents"), 0) }
-            m.pick(fn() { collections::opt_map(agent(), fn(a) { (settings::text(settings::field(Some(a), "maker"), "id"), settings::text(Some(a), "runtime")) }) }, fn(k, made) {
+          share_row_node(b, look, fn() { match it() { Some(r) => r.title; None => "" } }, sub, fn() {
+            if look.wide {
+              match it() {
+                Some(r) => match r.time {
+                  Some(t) => match t.last_active_at { Some(s) => s.ago; None => "" }
+                  None => ""
+                }
+                None => ""
+              }
+            } else {
+              ""
+            }
+          }, fn() { share_in.opening.get() == Some((station, id)) }, fn(m) {
+            let agent = fn() {
+              match it() {
+                Some(r) if r.agents.length() > 0 => Some(r.agents.items[0])
+                _ => Option::None
+              }
+            }
+            m.pick(fn() {
+              match agent() {
+                Some(a) => Some((match a.maker { Some(mk) => mk.id; None => "" }, a.runtime))
+                None => Option::None
+              }
+            }, fn(k, made) {
               match made {
                 Some((maker, runtime)) =>
                 if look.wide {

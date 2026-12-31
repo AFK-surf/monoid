@@ -51,28 +51,27 @@ fn md_bare_spans(text : String) -> Array[(Int, Int)] {
   if !text.contains("://") {
     return out
   }
-  let b = mm_bytes(text)
-  let n = b.length()
+  let n = text.length()
   let mut p = 0
   while p < n {
-    let c = b[p]
-    if (c == 104 || c == 72) && (p == 0 || !mp_alnum(b[p - 1])) {
+    let c = text.code_unit_at(p)
+    if (c == 104 || c == 72) && (p == 0 || !mp_alnum(text.code_unit_at(p - 1))) {
       // `https?://`, case aside
       let mut k = p + 1
       let mut ok = true
       for want in [116, 116, 112] {
-        if k < n && (b[k] == want || b[k] == want - 32) {
+        if k < n && (text.code_unit_at(k) == want || text.code_unit_at(k) == want - 32) {
           k += 1
         } else {
           ok = false
         }
       }
-      if ok && k < n && (b[k] == 115 || b[k] == 83) {
+      if ok && k < n && (text.code_unit_at(k) == 115 || text.code_unit_at(k) == 83) {
         k += 1
       }
-      if ok && k + 2 < n && b[k] == 58 && b[k + 1] == 47 && b[k + 2] == 47 {
+      if ok && k + 2 < n && text.code_unit_at(k) == 58 && text.code_unit_at(k + 1) == 47 && text.code_unit_at(k + 2) == 47 {
         let mut e = k + 3
-        while e < n && mp_address(b[e]) {
+        while e < n && mp_address(text.code_unit_at(e)) {
           e += 1
         }
         if e > k + 3 {
@@ -81,19 +80,20 @@ fn md_bare_spans(text : String) -> Array[(Int, Int)] {
           let mut parens = 0
           let mut squares = 0
           for x in p..<e {
-            if b[x] == 40 {
+            let cx = text.code_unit_at(x)
+            if cx == 40 {
               parens += 1
-            } else if b[x] == 41 {
+            } else if cx == 41 {
               parens -= 1
-            } else if b[x] == 91 {
+            } else if cx == 91 {
               squares += 1
-            } else if b[x] == 93 {
+            } else if cx == 93 {
               squares -= 1
             }
           }
           let mut z = e
           while z > p {
-            let last = b[z - 1]
+            let last = text.code_unit_at(z - 1)
             if mp_tail_mark(last) {
               z -= 1
             } else if last == 41 && parens < 0 {
@@ -106,8 +106,8 @@ fn md_bare_spans(text : String) -> Array[(Int, Int)] {
               break
             }
           }
-          let cut = e + 2 < n && b[e] == 0xe2 && b[e + 1] == 0x80 && b[e + 2] == 0xa6
-          if z > k + 3 && mp_alnum(b[k + 3]) && !cut {
+          let cut = e + 2 < n && text.code_unit_at(e) == 0xe2 && text.code_unit_at(e + 1) == 0x80 && text.code_unit_at(e + 2) == 0xa6
+          if z > k + 3 && mp_alnum(text.code_unit_at(k + 3)) && !cut {
             out.push((p, z))
           }
           p = e

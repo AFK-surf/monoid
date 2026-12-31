@@ -1,4 +1,6 @@
 import "codec"
+import "collections"
+import "core_bus"
 import "settings"
 import "ui"
 
@@ -6,9 +8,48 @@ fn island_value(raw : String) -> codec::Json {
   match codec::parse_json(raw) { Ok(v) => v, Err(_) => panic("fixture") }
 }
 
+fn island_watch(
+  authorized : Bool,
+  exists : Bool,
+  preview : Bool,
+  title~ : String = "",
+  state~ : String = "",
+  tone~ : String = "",
+  request_kind~ : Option[String] = None,
+  request_at~ : Option[Int64] = None,
+  agents~ : Option[core_bus::TypedWords] = None,
+  station~ : Option[String] = None,
+  session~ : Option[String] = None,
+  since~ : Int64 = 0L,
+  offline~ : String = "",
+  reconnecting~ : String = "",
+) -> core_bus::TypedChatWatchView {
+  core_bus::TypedChatWatchView::{
+    station,
+    session,
+    request_kind,
+    request_at,
+    agents,
+    authorized,
+    exists,
+    preview,
+    title,
+    state,
+    tone,
+    state_text: "secret",
+    activity: "secret",
+    last_text: "secret",
+    last_mine: false,
+    last_seq: 0L,
+    since,
+    offline,
+    reconnecting,
+  }
+}
+
 test "Live Activity: waiting and retained values are neither completion nor permission to show a title" {
   let target = Some(island_value("{\"id\":\"row\",\"titles\":true}"))
-  let raw = island_value("{\"station\":\"ws/new\",\"session\":\"k\",\"exists\":true,\"authorized\":true,\"preview\":true,\"state\":\"run\",\"title\":\"Build\",\"since\":12,\"stateText\":\"secret\",\"activity\":\"secret\",\"lastText\":\"secret\"}")
+  let raw = island_value("{\"station\":\"ws/new\",\"session\":\"k\",\"requestKind\":\"\",\"requestAt\":0,\"agents\":{},\"exists\":true,\"authorized\":true,\"preview\":true,\"state\":\"run\",\"tone\":\"busy\",\"title\":\"Build\",\"since\":12,\"stateText\":\"secret\",\"activity\":\"secret\",\"lastText\":\"secret\",\"lastMine\":false,\"lastSeq\":0,\"offline\":\"\",\"reconnecting\":\"\"}")
   let watch = TopicState::{ value: Some(raw), waiting: false, error: None, version: 0 }
   for stale in [TopicState::{ ..watch, waiting: true }, TopicState::{ ..watch, version: -2 }] {
     if activity_reading(target, stale).is_some() { panic("unconfirmed") }
@@ -19,27 +60,95 @@ test "Live Activity: waiting and retained values are neither completion nor perm
   }
   if row is Some(v) && v.stringify().contains("secret") { panic("private fields") }
   if settings::text(activity_reading(None, watch), "title") != "" { panic("default must be private") }
-  let hidden = island_value("{\"exists\":true,\"authorized\":true,\"preview\":false,\"title\":\"secret\"}")
+  let hidden = island_value("{\"exists\":true,\"authorized\":true,\"preview\":false,\"title\":\"secret\",\"state\":\"\",\"tone\":\"\",\"stateText\":\"\",\"activity\":\"\",\"lastText\":\"\",\"lastMine\":false,\"lastSeq\":0,\"since\":0,\"offline\":\"\",\"reconnecting\":\"\"}")
   if settings::text(activity_reading(target, TopicState::{ ..watch, value: Some(hidden) }), "title") != "" { panic("preview disabled") }
-  let revoked = island_value("{\"exists\":true,\"authorized\":false,\"preview\":true,\"title\":\"secret\"}")
+  let revoked = island_value("{\"exists\":true,\"authorized\":false,\"preview\":true,\"title\":\"secret\",\"state\":\"\",\"tone\":\"\",\"stateText\":\"\",\"activity\":\"\",\"lastText\":\"\",\"lastMine\":false,\"lastSeq\":0,\"since\":0,\"offline\":\"\",\"reconnecting\":\"\"}")
   let removed = activity_reading(target, TopicState::{ ..watch, value: Some(revoked) })
   if removed != Some(island_value("{\"id\":\"row\"}")) { panic("revocation must remove the row") }
+  let undecoded = activity_reading(target, TopicState::{ ..watch, value: Some(island_value("{}")) })
+  if undecoded != Some(island_value("{\"id\":\"row\"}")) { panic("undecoded watch must return id only") }
+}
+
+test "Live Activity: typed native mark feeds allowlisted readings, agents maps, requestAt clock, and destination" {
+  let target = Some(island_value("{\"id\":\"row\",\"titles\":true}"))
+  let mark = codec::Json::String("chatWatch mark 1")
+  let watch = TopicState::{ value: Some(mark), waiting: false, error: None, version: 1 }
+  let empty_agents = island_watch(true, true, false, title="secret", state="run", tone="busy", agents=Some(core_bus::TypedWords::{ items: ImmArray::new() }), station=Some("ws/st"), session=Some("k1"), since=99L)
+  let row_empty = dl_marked(mark, core_bus::TypedView::ChatWatch(empty_agents), fn() { activity_reading(target, watch) })
+  if settings::text(row_empty, "phase") != "running" || settings::number(row_empty, "since") != 99.0 || settings::text(row_empty, "title") != "" {
+    panic("empty agents / preview=false reading")
+  }
+  guard settings::field(row_empty, "agents") is Some(codec::Json::Object(am)) && am.size() == 0 else {
+    panic("empty agents map must be kept as {}")
+  }
+  if row_empty is Some(v) && v.stringify().contains("secret") { panic("private fields leaked on typed mark") }
+  let approval = island_watch(
+    true, true, true,
+    title="Approve deploy", state="block", tone="wait",
+    request_kind=Some("approval"), request_at=Some(456L),
+    agents=Some(core_bus::TypedWords::{ items: [("a1", "wait"), ("a2", "run")].take_imm() }),
+    station=Some("ws/st"), session=Some("k2"), since=123L,
+  )
+  let row_wait = dl_marked(mark, core_bus::TypedView::ChatWatch(approval), fn() { activity_reading(target, watch) })
+  if settings::text(row_wait, "phase") != "approval" || settings::number(row_wait, "since") != 456.0 || settings::text(row_wait, "title") != "Approve deploy" {
+    panic("approval reading must use requestAt and title")
+  }
+  if settings::text(settings::field(row_wait, "agents"), "a1") != "wait" || settings::text(settings::field(row_wait, "agents"), "a2") != "run" {
+    panic("multi-agent map mismatch")
+  }
+  let refused = core_bus::TypedChatWatchView::empty(false, false, false)
+  let row_refused = dl_marked(mark, core_bus::TypedView::ChatWatch(refused), fn() { activity_reading(target, watch) })
+  if row_refused != Some(island_value("{\"id\":\"row\"}")) { panic("refused typed mark must keep only id") }
+  let unavail = island_watch(true, true, true, title="Hidden", state="run", tone="busy", reconnecting="again", station=Some("ws/st"), session=Some("k3"), since=10L)
+  let row_unavail = dl_marked(mark, core_bus::TypedView::ChatWatch(unavail), fn() { activity_reading(target, watch) })
+  if settings::text(row_unavail, "phase") != "unavailable" || settings::text(row_unavail, "title") != "" {
+    panic("unavailable must hide title")
+  }
+  // non-lasting: chatWatch never enters last_said
+  let empty = ordered_none()
+  let src : Source = Source::{ ..made_source(), topic_read: fn(_, _) { Topic::{ value: Some(mark), error: Option::None, version: 1 } }, reads_ahead: fn() { true } }
+  last_said_set([])
+  dl_marked(mark, core_bus::TypedView::ChatWatch(approval), fn() { read_topic_state(src, "chatWatch", empty) |> ignore })
+  if last_said.v.length() != 0 { panic("non-lasting chatWatch entered last_said") }
+  // activity_destination reads typed native mark
+  let ws_raw = island_value("[{\"account\":{\"sub\":\"u1\",\"email\":\"lin@example.com\",\"name\":\"Lin\",\"picture\":\"\"},\"workspaces\":[{\"id\":\"ws\",\"name\":\"WS\",\"role\":\"member\",\"stations\":1,\"members\":1}],\"ownedWorkspaces\":[\"ws\"],\"invitations\":[],\"loaded\":true,\"ownPicture\":false,\"beta\":false}]")
+  let prefs_raw = island_value("{\"workspace\":\"ws\"}")
+  let tap = island_value("{\"workspace\":\"ws\",\"account\":\"u1\",\"station\":\"ws/st\",\"session\":\"k2\"}")
+  let dest_src : Source = Source::{
+    ..made_source(),
+    topic_read: fn(name, _) {
+      if name == "chatWatch" { Topic::{ value: Some(mark), error: Option::None, version: 1 } }
+      else if name == "workspaces" { Topic::{ value: Some(ws_raw), error: Option::None, version: 1 } }
+      else if name == "prefs" { Topic::{ value: Some(prefs_raw), error: Option::None, version: 1 } }
+      else { Topic::{ value: None, error: Option::None, version: 0 } }
+    },
+  }
+  let saved_tap = activity_bridge.tap.get()
+  let saved_picked = app.picked.get()
+  app.picked.set("ws")
+  activity_bridge.tap.set(Some(tap))
+  let dest_ok = dl_marked(mark, core_bus::TypedView::ChatWatch(approval), fn() { activity_destination(dest_src) })
+  let dest_revoked = dl_marked(mark, core_bus::TypedView::ChatWatch(refused), fn() { activity_destination(dest_src) })
+  activity_bridge.tap.set(saved_tap)
+  app.picked.set(saved_picked)
+  if dest_ok != Some(("ws/st", "k2")) { panic("activity_destination over typed mark failed") }
+  if dest_revoked != Some(("", "")) { panic("revoked activity_destination must clear destination") }
 }
 
 test "Live Activity: use typed requests, connectivity and outcome, never request text" {
   for pair in [
-    ("{\"tone\":\"wait\",\"requestKind\":\"approval\"}", "approval"),
-    ("{\"tone\":\"wait\",\"requestKind\":\"reply\",\"state\":\"run\"}", "reply"),
-    ("{\"tone\":\"wait\",\"stateText\":\"Approve?\"}", "attention"),
-    ("{\"state\":\"block\"}", "attention"),
-    ("{\"state\":\"block\",\"tone\":\"busy\"}", "running"),
-    ("{\"state\":\"run\",\"reconnecting\":\"again\"}", "unavailable"),
-    ("{\"state\":\"run\",\"offline\":\"offline\"}", "unavailable"),
-    ("{\"tone\":\"busy\"}", "running"),
-    ("{\"state\":\"failed\"}", "failed"),
-    ("{\"tone\":\"done\"}", "done"),
+    (island_watch(true, true, true, tone="wait", request_kind=Some("approval")), "approval"),
+    (island_watch(true, true, true, tone="wait", request_kind=Some("reply"), state="run"), "reply"),
+    (island_watch(true, true, true, tone="wait"), "attention"),
+    (island_watch(true, true, true, state="block"), "attention"),
+    (island_watch(true, true, true, state="block", tone="busy"), "running"),
+    (island_watch(true, true, true, state="run", reconnecting="again"), "unavailable"),
+    (island_watch(true, true, true, state="run", offline="offline"), "unavailable"),
+    (island_watch(true, true, true, tone="busy"), "running"),
+    (island_watch(true, true, true, state="failed"), "failed"),
+    (island_watch(true, true, true, tone="done"), "done"),
   ] {
-    if activity_phase(Some(island_value(pair.0))) != pair.1 { panic(pair.0) }
+    if activity_phase(pair.0) != pair.1 { panic(pair.1) }
   }
 }
 

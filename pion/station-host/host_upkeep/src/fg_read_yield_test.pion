@@ -1,0 +1,108 @@
+// Deterministic unit tests for foreground HTTP read tracking (`with_fg_read`),
+// cooperative background yielding (`yield_for_fg_reads`),
+// and thread background priority lowering (`host_shim::set_thread_background_io`).
+
+import "host_shim"
+
+test "fg_read counter tracks nesting, error returns, and concurrent pairs" (w : World) {
+  let base = active_fg_reads()
+  debug_assert(base == 0, "starts at 0")
+
+  let ok_val = with_fg_read(fn() -> Int {
+    debug_assert(active_fg_reads() == 1, "active inside body")
+    42
+  })
+  debug_assert(ok_val == 42, "returns body value")
+  debug_assert(active_fg_reads() == 0, "restored after normal return")
+
+  let err_res : Result[Int, String] = with_fg_read(fn() -> Result[Int, String] {
+    debug_assert(active_fg_reads() == 1, "active inside failing body")
+    Err("boom")
+  })
+  debug_assert(err_res.is_err(), "propagates Err")
+  debug_assert(active_fg_reads() == 0, "restored after Err return")
+
+  let mut inner_seen = 0
+  let mut after_inner = -1
+  with_fg_read(fn() -> Unit {
+    debug_assert(active_fg_reads() == 1, "outer active")
+    with_fg_read(fn() -> Unit {
+      inner_seen = active_fg_reads()
+    })
+    after_inner = active_fg_reads()
+  })
+  debug_assert(inner_seen == 2 && after_inner == 1 && active_fg_reads() == 0, "nested refcount balanced")
+
+  // Concurrent balanced reads never drop count to 0 prematurely or leak after both exit.
+  let entered : Channel[Bool] = Channel::new(2)
+  let release : Channel[Bool] = Channel::new(2)
+  scope(w, fn(s : Scope) -> Unit {
+    for _ in 0..<2 {
+      spawn(s, fn() -> Unit {
+        with_fg_read(fn() -> Unit {
+          let _ = entered.send(true)
+          let _ = release.recv()
+        })
+      })
+    }
+    let _ = entered.recv()
+    let _ = entered.recv()
+    debug_assert(active_fg_reads() == 2, "two concurrent reads counted")
+    let _ = release.send(true)
+    let _ = release.send(true)
+  })
+  debug_assert(active_fg_reads() == 0, "back to 0 after concurrent reads exit")
+}
+
+test "yield_for_fg_reads yields deterministically, caps starvation, and respects cancel" (_w : World) {
+  debug_assert(active_fg_reads() == 0, "clean start")
+
+  // Idle foreground: zero yields.
+  let mut calls = 0
+  let waited0 = yield_for_fg_reads(fn() -> Bool { false }, fn(_ms : Int64) -> Unit { calls = calls + 1 }, slice_ms=50L, max_ms=200L)
+  debug_assert(waited0 == 0L && calls == 0, "no yield when fg reads == 0")
+
+  // Active foreground: capped at max_ms (anti-starvation) with final remainder slice.
+  with_fg_read(fn() -> Unit {
+    let mut total_arg = 0L
+    let mut cap_calls = 0
+    let waited_cap = yield_for_fg_reads(fn() -> Bool { false }, fn(ms : Int64) -> Unit { cap_calls = cap_calls + 1; total_arg = total_arg + ms }, slice_ms=50L, max_ms=130L)
+    debug_assert(waited_cap == 130L && total_arg == 130L && cap_calls == 3, "capped at 130ms in 50+50+30 slices")
+
+    // Already cancelled: zero yields even while foreground read is active.
+    let mut cancel_calls0 = 0
+    let waited_c0 = yield_for_fg_reads(fn() -> Bool { true }, fn(_ms : Int64) -> Unit { cancel_calls0 = cancel_calls0 + 1 }, slice_ms=50L, max_ms=200L)
+    debug_assert(waited_c0 == 0L && cancel_calls0 == 0, "no yield when already cancelled")
+
+    // Cancel fires during slice 1: stops immediately without waiting remaining budget.
+    let mut stopped = false
+    let mut mid_cancel_calls = 0
+    let waited_mid = yield_for_fg_reads(fn() -> Bool { stopped }, fn(_ms : Int64) -> Unit {
+      mid_cancel_calls = mid_cancel_calls + 1
+      stopped = true
+    }, slice_ms=50L, max_ms=200L)
+    debug_assert(waited_mid == 50L && mid_cancel_calls == 1, "stops immediately on cancel")
+  })
+  debug_assert(active_fg_reads() == 0, "restored after active tests")
+
+  // Foreground drops to 0 after 1 slice: stops immediately.
+  begin_fg_read()
+  let mut drop_calls = 0
+  let waited_drop = yield_for_fg_reads(fn() -> Bool { false }, fn(_ms : Int64) -> Unit {
+    drop_calls = drop_calls + 1
+    end_fg_read()
+  }, slice_ms=50L, max_ms=200L)
+  debug_assert(waited_drop == 50L && drop_calls == 1 && active_fg_reads() == 0, "resumes immediately once fg reads == 0")
+}
+
+test "set_thread_background_io succeeds on a dedicated worker thread" (w : World) {
+  let ch : Channel[Int] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let rc = host_shim::set_thread_background_io()
+      let _ = ch.send(rc)
+    })
+  })
+  let rc = ch.recv().unwrap_or(-99)
+  debug_assert(rc == 0, "set_thread_background_io returns 0 on macOS/Linux")
+}

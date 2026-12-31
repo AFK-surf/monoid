@@ -199,8 +199,9 @@ test "a thread's -clear or -compact after a message that is held is done at once
 
 test "a message whose start fails at once holds up no -clear or -compact that came with it, nor what was said after" (w : World) {
   station_sys::set_world(w)
+  let pool = os_pool_new("tc-start-fails")
   for command in ["-clear", "-compact"] {
-    let (dir, engine, db) = hcr_station("start-fails" + command)
+    let (dir, engine, db) = os_pool_use(pool, true, check_idx=false, check_cloud=false)
     os_no_context(db)
     let clock = ActorClock::new(HCR_NOW, 100L)
     let launches : Channel[ActorRunnerRequest] = Channel::new(8)
@@ -227,8 +228,8 @@ test "a message whose start fails at once holds up no -clear or -compact that ca
       tc_must(went.length() == 2 && went[1].contains("say M") && went[1].contains("say N") && !went[1].contains(command) && owner.active.contains("chat"), command + ": then both given: " + went.join(" | "))
       launches.close()
     })
-    engine.close()
   }
+  os_pool_close(pool)
 }
 
 test "a thread command not handed on to be done is given back to wait, and taken the next round" (w : World) {
@@ -499,6 +500,7 @@ test "a thread's command changed on its platform before it is done is what it sa
   // (what was said, what the first of it was changed to; whether that is given to the agent ("given"), is a command, done
   // ("done"), or waits for room on its account ("waits"); whether the context is cleared. "": not changed, but the store is
   // not read as the command is to be done)
+  let pool = os_pool_new("tc-command-changed")
   for c in [
     (["-clear"], "keep my notes", "given", false),
     (["-clear"], "-stop", "done", false),
@@ -510,7 +512,7 @@ test "a thread's command changed on its platform before it is done is what it sa
   ] {
     let (said, now, then, cleared) = c
     let at = said.join(", ") + " to \"" + now + "\", " + then + ": "
-    let (dir, engine, db) = hcr_station("command-changed")
+    let (dir, engine, db) = os_pool_use(pool, true, check_idx=false, check_cloud=false)
     let clock = ActorClock::new(HCR_NOW, 100L)
     hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
       let owner = hcr_process(dir, clock, launches)
@@ -529,8 +531,8 @@ test "a thread's command changed on its platform before it is done is what it sa
       sched_must(if then == "given" { went.length() == 1 && went[0].contains(now) } else { went.length() == 0 && has_pending_delivery(db, "chat") == (then == "waits") }, at + "given: " + stands)
       sched_must((sql_db::row_val(ma_row(db, "SELECT runtime_session_id r FROM sessions WHERE key='chat'"), "r") is Null) == cleared, at + "cleared: " + stands)
     })
-    engine.close()
   }
+  os_pool_close(pool)
 }
 
 // `said` said in `chat`, which is looked at: what its agent is given, whether its context is cleared, whether anything waits
@@ -612,10 +614,44 @@ test "commands two chats asked for with one look are each done in their own chat
 
 test "a thread's command is done once, whatever its turn was given and has yet to read was changed into on its platform" (w : World) {
   station_sys::set_world(w)
+  let dir = fo_temp("written-changed-pool")
+  let db = hr_open_db(dir)
+  dreg_seed_base(db, WS_KEY, "t")
+  let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
+  let admin = match admin_res { Ok(m) => m; Err(e) => panic(e) }
+  let engine = match test_mem_attach(dir, admin, db) { Ok(e) => e; Err(e) => panic(e) }
+  let ws_cands = "('deliveries','written_steers','turns','station_notices','notices_rest','jobs','sidebar_said','runtime_sessions','turn_sync_seq','letter_deliveries','letters','usage')"
+  let ws_rows_m = match db.all("SELECT name FROM sqlite_master WHERE type='table' AND name IN " + ws_cands, []) { Ok(rs) => rs; Err(e) => panic(e.message) }
+  let ws_tbls : Array[String] = []
+  for r in ws_rows_m { ws_tbls.push(text_column(r, "name")) }
+  let mut uses = 0
   for now in ["", "go on", "-stop", "-compact", "-clear"] { for said in ["-stop", "-compact", "-clear"] {
     let at = "\"" + now + "\", then " + said + ": "
-    let (dir, db, owner, run) = ws_written(w, "changed" + now.replace(" ", "") + said)
-    let engine = r2_test_engine(dir, owner.events)
+    if uses > 0 {
+      cr_reset_engine(engine)
+      sched_must(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        for tbl in ws_tbls {
+          if t.first("SELECT 1 FROM " + tbl + " LIMIT 1", [])?.is_some() {
+            let _ = t.run("DELETE FROM " + tbl, [])?
+          }
+        }
+        let _ = t.run("DELETE FROM entries", [])?
+        for n in 1..<22 {
+          let _ = t.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(1,?1,'0.000' || ?1,'message','person','lin@example.com','hist',100)", [base_codec::json_int(n)])?
+        }
+        let _ = t.run("UPDATE sessions SET running=1, runtime_session_id=NULL, model='opus', profile='cc1' WHERE key=?1", [base_codec::json_str(WS_KEY)])?
+        Ok(())
+      }).is_ok(), at + "reset")
+      r2_seed_turn(db, WS_KEY, "t", "cc1", "message", 1000L)
+    }
+    uses += 1
+    let owner = wt_test_owner(dir)
+    let run = Running::{ ..r2_make_run("cc1", "t", ["cc1"]), steerable: true, opening: false, queue: steer_queue("claude") }
+    owner.active.set(WS_KEY, run)
+    dreg_insert_incoming(db, WS_KEY, false, 100, "unread words", 2010L)
+    debug_assert(pt_deliver(w, db, owner, WS_KEY, [], [], 2050L).is_ok() && run.input.try_recv() is Ok(Some(_)), at + "written to the process")
+    debug_assert(batch_receipt(db, owner, WS_KEY, "t", 1, BatchReceipt::Wrote, 2100L).is_ok() && ws_rows(db) == 1L, at + "wrote")
+    debug_assert(dreg_stamp_of(db, WS_KEY, false, "unread words") == -1L, at + "not delivered till read")
     hcr_run(w, fn(s : Scope, _launches : Channel[ActorRunnerRequest], _launched : Channel[String]) -> Unit {
       if now != "" { sched_must(insert_edit_entry_in_tx(db, 1L, 100L, "person", "lin@example.com", now, base_codec::json_null(), base_codec::json_null(), 2120L).is_ok(), at + "changed") }
       dreg_insert_incoming(db, WS_KEY, false, 102, said, 2140L)
@@ -632,17 +668,18 @@ test "a thread's command is done once, whatever its turn was given and has yet t
       sched_must(done == 1 && !owner.inbox_changed && host_runtime::cancelled(run.stop) == (said == "-stop"), at + "done " + done.to_string() + " times")
       sched_must(int_column(ma_row(db, "SELECT count(*) n FROM deliveries WHERE n=102 AND delivered_at IS NOT NULL"), "n") == 1L, at + "taken")
     })
-    engine.close()
-    ws_close(dir, db)
   } }
+  engine.close()
+  ws_close(dir, db)
 }
 
 test "a thread's -clear or -compact waits while its chat is handed to another station, asked for before that or not, and is done once that is over; -stop is done at once" (w : World) {
   station_sys::set_world(w)
   // (`held`: behind a message whose start failed; `late`: the hand-over begins once the command was asked for)
+  let pool = os_pool_new("tc-handed-over")
   for held in [false, true] { for cmd in ["-stop", "-compact", "-clear"] { for late in [false, true] {
     let at = cmd + (if held { ", behind what is held" } else { "" }) + (if late { ", asked for before" } else { "" }) + ": "
-    let (dir, engine, db) = hcr_station("handed-over" + cmd)
+    let (dir, engine, db) = os_pool_use(pool, true, check_idx=false, check_cloud=false)
     let clock = ActorClock::new(HCR_NOW, 100L)
     hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], _launched : Channel[String]) -> Unit {
       let owner = hcr_process(dir, clock, launches)
@@ -658,6 +695,6 @@ test "a thread's -clear or -compact waits while its chat is handed to another st
       let _ = os_alone(w, s, engine, db, owner, clock, dir, 1000L)
       sched_must(tc_delivered(db, "chat", 10), at + "once that is over")
     })
-    engine.close()
   } } }
+  os_pool_close(pool)
 }

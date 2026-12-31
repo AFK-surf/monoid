@@ -1,0 +1,117 @@
+// Regression tests for PR-H: O(1) dedup in `own_xshare_places` and batch memo in `refresh_row_readers`.
+
+import "base_codec"
+import "effect"
+import "protocol"
+import "store"
+
+test "PR-H: own_xshare_places deduplicates 64 workspaces with duplicates in O(1) keeping first order" {
+  let rt = effect::Runtime::new()
+  let (_, db) = make_sim_db(rt)
+  let ws_list : Array[(String, String, String)] = []
+  for i in 0..<64 {
+    let suffix = if i < 10 { "0" + i.to_string() } else { i.to_string() }
+    let wid = "01ARZ3NDEKTSV4RRFFQ69G5P" + suffix
+    ws_list.push((wid, "WS-" + suffix, "owner"))
+  }
+  // Append duplicates of first 16 workspaces.
+  for i in 0..<16 {
+    let suffix = if i < 10 { "0" + i.to_string() } else { i.to_string() }
+    let wid = "01ARZ3NDEKTSV4RRFFQ69G5P" + suffix
+    ws_list.push((wid, "WS-DUP-" + suffix, "member"))
+  }
+  let st = ws_list[0].0 + "/st-1"
+  let core = ClientCore::new(ws_list[0].0, st, rt, db, core_offline_transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-dup")
+  core.set_viewer("lin@example.com", sub="u-dup", role="owner")
+  let _ = core.commit_cloud_me(mt_make_me("u-dup", "lin@example.com", ws_list), req_seq=1L)
+
+  let places = core.own_xshare_places()
+  crx_must(places.length() == 64, "expected 64 unique workspaces, got " + places.length().to_string())
+  for i in 0..<64 {
+    let suffix = if i < 10 { "0" + i.to_string() } else { i.to_string() }
+    let expected = "01ARZ3NDEKTSV4RRFFQ69G5P" + suffix
+    crx_must(places[i].id == expected, "order mismatch at " + i.to_string() + ": " + places[i].id)
+    crx_must(places[i].name == "WS-" + suffix, "expected first occurrence kept at " + i.to_string() + ": " + places[i].name)
+  }
+}
+
+test "PR-H: refresh_row_readers reuses batch xshare snapshot across 20 chatRow hits and resets after batch" {
+  let rt = effect::Runtime::new()
+  let (_, db) = make_sim_db(rt)
+  let ws_list : Array[(String, String, String)] = []
+  for i in 0..<64 {
+    let suffix = if i < 10 { "0" + i.to_string() } else { i.to_string() }
+    let wid = "01ARZ3NDEKTSV4RRFFQ69G5R" + suffix
+    ws_list.push((wid, "R-" + suffix, "owner"))
+  }
+  let ws0 = ws_list[0].0
+  let st = ws0 + "/st-1"
+  let core = ClientCore::new(ws0, st, rt, db, core_offline_transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-batch")
+  core.set_viewer("lin@example.com", sub="u-batch", role="owner")
+  let _ = core.commit_cloud_me(mt_make_me("u-batch", "lin@example.com", ws_list), req_seq=1L)
+  let _ = core.membership.bind_station_checked(ws0, "st-1")
+  for i in 0..<64 {
+    let wid = ws_list[i].0
+    let _ = store::upsert_workspace(db, wid, "{\"id\":\"" + wid + "\",\"name\":\"R\",\"role\":\"owner\",\"members\":[]}")
+  }
+  let changed : Array[(String, String)] = []
+  for i in 0..<20 {
+    let key = "c-" + i.to_string()
+    crx_put_chat(core, st, key, 100 + i, "other@example.com")
+    let _ = mt_sub(core, (100 + i).to_int64(), "chatRow", [("station", base_codec::json_str(st)), ("session", base_codec::json_str(key))])
+    changed.push((st, key))
+  }
+
+  // Update each chat's preview so all 20 chatRow subscriptions actually re-project and emit.
+  for i in 0..<20 {
+    let key = "c-" + i.to_string()
+    let raw2 =
+    "{\"id\":\"" + key + "\",\"session\":\"" + key + "\",\"thread\":" + (100 + i).to_string() +
+    ",\"title\":\"Cross-ws share test\",\"lastActiveAt\":1700000001000,\"creator\":{\"id\":\"other@example.com\"},\"agents\":[],\"last\":{\"seq\":2,\"preview\":\"hi2\"}}"
+    zu_put_chat(core, st, key, 100 + i, raw2, 0, None)
+  }
+
+  let evs = core.refresh_indexed_chat_rows(false, changed, None)
+  crx_must(evs.length() == 20, "expected 20 chatRow refreshes, got " + evs.length().to_string())
+  let seen_ids : Map[Int64, Bool] = Map::new()
+  for pair in evs {
+    let eid = match pair.1 {
+      protocol::CoreEvent::Value(i, _, _) => i
+      protocol::CoreEvent::View(i, _) => i
+      protocol::CoreEvent::Delta(i, _, _, _) => i
+      _ => -1L
+    }
+    seen_ids.set(eid, true)
+  }
+  for i in 0..<20 {
+    let want = (100 + i).to_int64()
+    crx_must(seen_ids.contains(want), "missing refresh for original sub id " + want.to_string())
+  }
+  crx_must(!core.batch_xshare_active, "batch_xshare_active must reset after refresh_indexed_chat_rows")
+  crx_must(core.batch_xshare_places.is_none(), "batch_xshare_places must clear after refresh_indexed_chat_rows")
+  crx_must(core.batch_xshare_roles.length() == 0, "batch_xshare_roles must clear after refresh_indexed_chat_rows")
+
+  // Cross-batch freshness: shrinking /v1/me to 1 workspace immediately flips mayShare to false on original sub id 100.
+  let _ = core.commit_cloud_me(mt_make_me("u-batch", "lin@example.com", [(ws0, "R-00", "owner")]), req_seq=2L)
+  let evs2 = core.refresh_indexed_chat_rows(false, [(st, "c-0")], None)
+  crx_must(evs2.length() == 1, "expected 1 chatRow refresh after me shrink, got " + evs2.length().to_string())
+  match evs2[0].1 {
+    protocol::CoreEvent::Value(id, j, _) => {
+      crx_must(id == 100L, "expected original sub id 100, got " + id.to_string())
+      crx_must(!j_bool(j, "mayShare"), "mayShare must flip false on sub 100: " + base_codec::json_stringify(j))
+    }
+    protocol::CoreEvent::View(id, v) => {
+      crx_must(id == 100L, "expected original sub id 100, got " + id.to_string())
+      let txt = core_bus::view_text(v).1
+      crx_must(!txt.contains("\"mayShare\":true"), "mayShare must flip false on sub 100: " + txt)
+    }
+    protocol::CoreEvent::Delta(id, ops, _, _) => {
+      crx_must(id == 100L, "expected original sub id 100, got " + id.to_string())
+      let txt = base_codec::json_stringify(base_codec::json_arr(ops))
+      crx_must(!txt.contains("\"mayShare\":true"), "mayShare must not be true in delta for sub 100: " + txt)
+    }
+    _ => panic("unexpected event kind for chatRow sub 100 after shrink")
+  }
+}

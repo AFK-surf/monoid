@@ -10,3 +10,22 @@ test "excerpt never matches spelling or fuzzy in a message" {
   let (_, marks) = excerpt("登录页面闪退 ÉQUIPE", ["登录闪退", "équipe"])
   if marks != [(0, 2), (4, 6), (7, 13)] { panic("unicode marks") }
 }
+
+test "Things::append skips internal agy file input attachment and keeps real files and links" {
+  let things = Things::new()
+  let agy_name = "pasted-text-a9f10000-1111-4222-8333-444444444444.txt"
+  let msg = base_codec::json_obj([
+    ("seq", base_codec::json_int(1)),
+    ("authorKind", base_codec::json_str("person")),
+    ("text", base_codec::json_str("check https://github.com/AFK-surf/monoid/pull/18418")),
+    ("attachments", base_codec::json_arr([
+      base_codec::json_obj([("name", base_codec::json_str(agy_name)), ("path", base_codec::json_str("/w/" + agy_name))]),
+      base_codec::json_obj([("name", base_codec::json_str("spec.pdf")), ("path", base_codec::json_str("/w/spec.pdf"))]),
+    ])),
+  ])
+  things.append([msg])
+  if things.files.length() != 1 { panic("expected only spec.pdf, got " + things.files.length().to_string()) }
+  let kept_name = match things.files[0].row.file { Some(f) => f.name; None => "" }
+  if kept_name != "spec.pdf" { panic("expected spec.pdf, got " + kept_name) }
+  if things.pulls.values().length() != 1 { panic("expected PR link extracted from hydrated text") }
+}

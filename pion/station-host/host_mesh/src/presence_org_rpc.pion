@@ -2,6 +2,7 @@
 // Mirrors `station/src/accounts/org-rpc.ts`, dispatching typed `accounts.*` calls through the
 // existing `PlaneMessage::ToolMemberAsk` queue off the Plane actor thread.
 import "base_codec"
+import "host_runtime"
 import "station_cloud"
 import "station_common"
 
@@ -267,6 +268,15 @@ fn org_rpc_viewer(actor_raw : Option[base_codec::Json], workspace : String) -> V
   }
 }
 
+fn org_rpc_is_read_only_method(method : String) -> Bool {
+  method == "accounts.list" || desk_is_read_only_method(method)
+}
+
+enum OrgRpcDispatch {
+  Accounts(String, String, String, String)
+  Desk(DeskEndpoint, String, String, String, String)
+}
+
 fn Plane::handle_org_rpc_async(self : Plane, call_id : String, frame_j : base_codec::Json, proc_scope : Option[Scope] = None) -> Option[(Int, base_codec::Json)] {
   let store = self.client.store
   if !station_cloud::provider_eq(store.provider(), station_cloud::Provider::Stillfail) || store.removed() || !store.managed_by_org() || store.org_mode() != "agent" {
@@ -285,12 +295,39 @@ fn Plane::handle_org_rpc_async(self : Plane, call_id : String, frame_j : base_co
   }
   let viewer = org_rpc_viewer(base_codec::json_get(frame_j, "actor"), home_ws)
   let read_only = viewer.read_only()
-  if read_only && method != "accounts.list" {
+  if read_only && !org_rpc_is_read_only_method(method) {
     return Some((403, org_rpc_err("forbidden")))
   }
-  let (http_method, path, body_j, project_kind) = match org_rpc_plan(method, base_codec::json_get(frame_j, "params")) {
-    Refuse(status, err) => return Some((status, org_rpc_err(err)))
-    Call(hm, p, b, k) => (hm, p, b, k)
+  let dispatch = if method.starts_with("desk.") {
+    let (ep, bearer_key) = match desk_config_from_env() {
+      NotConfigured => return Some((503, org_rpc_err("desk_not_configured")))
+      InvalidUrl => return Some((503, org_rpc_err("desk_invalid_url")))
+      Ok(ep, key) => (ep, key)
+    }
+    match desk_rpc_plan(method, base_codec::json_get(frame_j, "params")) {
+      Refuse(status, err) => return Some((status, org_rpc_err(err)))
+      Call(hm, target, body_j) => {
+        let body_s = match body_j {
+          base_codec::Json::Null => ""
+          _ => base_codec::json_stringify(body_j)
+        }
+        OrgRpcDispatch::Desk(ep, bearer_key, hm, target, body_s)
+      }
+    }
+  } else {
+    match org_rpc_plan(method, base_codec::json_get(frame_j, "params")) {
+      Refuse(status, err) => return Some((status, org_rpc_err(err)))
+      Call(hm, p, b, k) => {
+        let body_s = match b {
+          base_codec::Json::Null => ""
+          _ => base_codec::json_stringify(b)
+        }
+        OrgRpcDispatch::Accounts(hm, p, body_s, k)
+      }
+    }
+  }
+  if self.tools.stopping.load() != 0 || host_runtime::cancelled(self.tools.stop_token) {
+    return Some((503, org_rpc_err("station_stopping")))
   }
   let sc = match proc_scope {
     Some(v) => v
@@ -303,35 +340,39 @@ fn Plane::handle_org_rpc_async(self : Plane, call_id : String, frame_j : base_co
   let ws_gen = self.tools.ws_gen
   let inbox = self.inbox
   let inflight = self.tools.inflight
-  let body_s = match body_j {
-    base_codec::Json::Null => ""
-    _ => base_codec::json_stringify(body_j)
-  }
+  let stop_token = self.tools.stop_token
   spawn(sc, fn() -> Unit {
-    let reply : Channel[(Int, String)] = Channel::new(1)
-    let msg = PlaneMessage::ToolMemberAsk(viewer, http_method, path, body_s, reply)
-    let (status, resp_json) = if !inbox.input.send(move msg) {
-      (503, base_codec::json_stringify(org_rpc_err("station_stopping")))
-    } else {
-      match reply.recv_timeout(25000L) {
-        Ok(Some((st, raw))) => {
-          if st == 0 {
-            (503, base_codec::json_stringify(org_rpc_err("station_starting")))
-          } else if st >= 300 || project_kind == "" {
-            let trimmed = if raw.length() == 0 { "{}" } else { raw }
-            (st, trimmed)
-          } else {
-            let parsed = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
-            (st, base_codec::json_stringify(org_rpc_project_overview(parsed, project_kind, read_only=read_only)))
+    let (status, resp_json) = match dispatch {
+      Desk(ep, bearer_key, http_method, target, body_s) => {
+        desk_forward_http(ep, bearer_key, http_method, target, body_s, stop=stop_token)
+      }
+      Accounts(http_method, path, body_s, project_kind) => {
+        let reply : Channel[(Int, String)] = Channel::new(1)
+        let msg = PlaneMessage::ToolMemberAsk(viewer, http_method, path, body_s, reply)
+        if !inbox.input.send(move msg) {
+          (503, base_codec::json_stringify(org_rpc_err("station_stopping")))
+        } else {
+          match reply.recv_timeout(25000L) {
+            Ok(Some((st, raw))) => {
+              if st == 0 {
+                (503, base_codec::json_stringify(org_rpc_err("station_starting")))
+              } else if st >= 300 || project_kind == "" {
+                let trimmed = if raw.length() == 0 { "{}" } else { raw }
+                (st, trimmed)
+              } else {
+                let parsed = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
+                (st, base_codec::json_stringify(org_rpc_project_overview(parsed, project_kind, read_only=read_only)))
+              }
+            }
+            Ok(None) => (503, base_codec::json_stringify(org_rpc_err("station_stopping")))
+            Err(_) => (504, base_codec::json_stringify(org_rpc_err("outcome_unknown")))
           }
         }
-        Ok(None) => (503, base_codec::json_stringify(org_rpc_err("station_stopping")))
-        Err(_) => (504, base_codec::json_stringify(org_rpc_err("outcome_unknown")))
       }
     }
-    let _ = inflight.fetch_add(-1)
     let done = PlaneMessage::OrgRpcResult(call_id, ws_gen, status, resp_json)
     let _ = inbox.input.send(move done)
+    let _ = inflight.fetch_add(-1)
   })
   None
 }

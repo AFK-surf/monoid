@@ -170,6 +170,7 @@ fn add_archive_columns(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     ("fast", "INTEGER"),
     ("speed", "TEXT"),
     ("tui", "INTEGER"),
+    ("agy_file_input", "INTEGER"),
     ("afresh", "INTEGER"),
     ("context", "INTEGER"),
     ("context_before", "INTEGER"),
@@ -362,6 +363,8 @@ fn add_client_columns_and_merged(db : sql_db::Db) -> Result[Unit, sql_db::SqlErr
     ("notice", "TEXT"),
     // 1 when an external platform message was sent by a bot/app rather than a human user; NULL otherwise.
     ("from_bot", "INTEGER"),
+    // Display-only copy of an Antigravity anti-filter file-input message's text (`entries.text` stays "" for agent delivery).
+    ("agy_text", "TEXT"),
   ]
   for i in 0..<cols.length() {
     let (col, kind) = cols[i]
@@ -409,7 +412,7 @@ fn add_client_columns_and_merged(db : sql_db::Db) -> Result[Unit, sql_db::SqlErr
   }
   let _ = install_legacy_edits(db, prefer_native=true)?
   add_login_card_index(db)?
-  // Ensure `merged` view exists and includes client, agent_identity, letter, and from_bot.
+  // Ensure `merged` view exists and includes client, agent_identity, letter, from_bot, and agy_text.
   let has_view = match db.has_schema("view", "merged") {
     Ok(v) => v
     Err(e) => return Err(e)
@@ -417,11 +420,12 @@ fn add_client_columns_and_merged(db : sql_db::Db) -> Result[Unit, sql_db::SqlErr
   let need_rebuild = if !has_view {
     true
   } else {
-    let c1 = match has_column(db, "merged", "client") { Ok(v) => v, Err(e) => return Err(e) }
-    let c2 = match has_column(db, "merged", "agent_identity") { Ok(v) => v, Err(e) => return Err(e) }
-    let c3 = match has_column(db, "merged", "letter") { Ok(v) => v, Err(e) => return Err(e) }
-    let c4 = match has_column(db, "merged", "from_bot") { Ok(v) => v, Err(e) => return Err(e) }
-    !c1 || !c2 || !c3 || !c4
+    let c1 = match has_column(db, "merged", "client") { Ok(v) => v; Err(e) => return Err(e) }
+    let c2 = match has_column(db, "merged", "agent_identity") { Ok(v) => v; Err(e) => return Err(e) }
+    let c3 = match has_column(db, "merged", "letter") { Ok(v) => v; Err(e) => return Err(e) }
+    let c4 = match has_column(db, "merged", "from_bot") { Ok(v) => v; Err(e) => return Err(e) }
+    let c5 = match has_column(db, "merged", "agy_text") { Ok(v) => v; Err(e) => return Err(e) }
+    !c1 || !c2 || !c3 || !c4 || !c5
   }
   if need_rebuild {
     match with_write_tx(db, "st_schema_mig", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
@@ -584,7 +588,111 @@ fn add_remaining_columns_and_indexes(db : sql_db::Db) -> Result[Unit, sql_db::Sq
   add_thread_sessions_joined_index(db)?
   add_archived_key_index(db)?
   add_effort_index(db)?
+  add_threads_live_index(db)?
+  add_opened_chats_led_waiting_index(db)?
   install_latest_thread_index(db)
+}
+
+/// Active threads partial index (`threads_live`): skips archived rows (`hidden_at IS NOT NULL`)
+/// during `search_chats` active-only scans (`archived_mode == 1`).
+/// Built inline through 512 rows; larger existing DBs build it once in background via ReadIndexBuilder.
+pub let THREADS_LIVE_INDEX : String = "CREATE INDEX IF NOT EXISTS main.threads_live ON threads (id) WHERE hidden_at IS NULL"
+let THREADS_LIVE_INLINE_CAP : Int = 512
+
+/// Covering partial index for led waiting chats (`WAITING_LED_ALL_SQL` / `WAITING_LED_OF_SQL`).
+/// Uses `NOT IN ('all_done', 'stopped')` verbatim so SQLite matches the partial index predicate.
+/// Built inline through 512 rows; larger existing DBs build it once in background via ReadIndexBuilder.
+pub let OPENED_CHATS_LED_WAITING_INDEX : String = "CREATE INDEX IF NOT EXISTS main.opened_chats_led_waiting ON opened_chats (parent_station, parent, child_station, child, led, state) WHERE led = 1 AND (state IS NULL OR state NOT IN ('all_done', 'stopped'))"
+let OPENED_CHATS_LED_WAITING_INLINE_CAP : Int = 512
+
+fn has_threads_live_cols(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+  let cols = match db.first("SELECT COUNT(*) AS n FROM main.pragma_table_info('threads', 'main') WHERE name IN ('id', 'hidden_at')", [])? {
+    Some(r) => match r.get("n") { Some(base_codec::Json::Num(n, _)) => n.to_int(); _ => 0 }
+    None => 0
+  }
+  Ok(cols == 2)
+}
+
+fn has_opened_chats_led_waiting_cols(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+  let cols = match db.first("SELECT COUNT(*) AS n FROM main.pragma_table_info('opened_chats', 'main') WHERE name IN ('parent_station', 'parent', 'child_station', 'child', 'led', 'state')", [])? {
+    Some(r) => match r.get("n") { Some(base_codec::Json::Num(n, _)) => n.to_int(); _ => 0 }
+    None => 0
+  }
+  Ok(cols == 6)
+}
+
+/// Bounded `threads_live` installation: installs on new or small stores (<= 512 threads) inside a
+/// write transaction, rechecking both index presence and row count under the lock.
+pub fn add_threads_live_index(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  if db.has_schema("index", "threads_live")? || !db.has_schema("table", "threads")? {
+    return Ok(())
+  }
+  if !has_threads_live_cols(db)? {
+    return Ok(())
+  }
+  if db.first("SELECT 1 FROM main.threads LIMIT 1 OFFSET ?1", [base_codec::json_int(THREADS_LIVE_INLINE_CAP)])?.is_some() {
+    return Ok(())
+  }
+  with_write_tx(db, "st_add_threads_live_index", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    if t.has_schema("index", "threads_live")? || !t.has_schema("table", "threads")? {
+      return Ok(())
+    }
+    if !has_threads_live_cols(t)? {
+      return Ok(())
+    }
+    if t.first("SELECT 1 FROM main.threads LIMIT 1 OFFSET ?1", [base_codec::json_int(THREADS_LIVE_INLINE_CAP)])?.is_some() {
+      return Ok(())
+    }
+    t.exec(THREADS_LIVE_INDEX)
+  })
+}
+
+/// Builds `threads_live` once in background (`ReadIndexBuilder`) for large existing DBs.
+pub fn install_threads_live_index(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  if db.has_schema("index", "threads_live")? || !db.has_schema("table", "threads")? {
+    return Ok(())
+  }
+  if !has_threads_live_cols(db)? {
+    return Ok(())
+  }
+  db.exec(THREADS_LIVE_INDEX)
+}
+
+/// Bounded `opened_chats_led_waiting` installation: installs on new or small stores (<= 512 rows)
+/// inside a write transaction, rechecking both index presence and row count under the lock.
+pub fn add_opened_chats_led_waiting_index(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  if db.has_schema("index", "opened_chats_led_waiting")? || !db.has_schema("table", "opened_chats")? {
+    return Ok(())
+  }
+  if !has_opened_chats_led_waiting_cols(db)? {
+    return Ok(())
+  }
+  if db.first("SELECT 1 FROM main.opened_chats LIMIT 1 OFFSET ?1", [base_codec::json_int(OPENED_CHATS_LED_WAITING_INLINE_CAP)])?.is_some() {
+    return Ok(())
+  }
+  with_write_tx(db, "st_add_opened_chats_led_waiting_index", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    if t.has_schema("index", "opened_chats_led_waiting")? || !t.has_schema("table", "opened_chats")? {
+      return Ok(())
+    }
+    if !has_opened_chats_led_waiting_cols(t)? {
+      return Ok(())
+    }
+    if t.first("SELECT 1 FROM main.opened_chats LIMIT 1 OFFSET ?1", [base_codec::json_int(OPENED_CHATS_LED_WAITING_INLINE_CAP)])?.is_some() {
+      return Ok(())
+    }
+    t.exec(OPENED_CHATS_LED_WAITING_INDEX)
+  })
+}
+
+/// Builds `opened_chats_led_waiting` once in background (`ReadIndexBuilder`) for large existing DBs.
+pub fn install_opened_chats_led_waiting_index(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  if db.has_schema("index", "opened_chats_led_waiting")? || !db.has_schema("table", "opened_chats")? {
+    return Ok(())
+  }
+  if !has_opened_chats_led_waiting_cols(db)? {
+    return Ok(())
+  }
+  db.exec(OPENED_CHATS_LED_WAITING_INDEX)
 }
 
 /// Bounded `thread_sessions_thread_joined` installation (`station/src/store/schema.ts` `addThreadSessionsJoinedIndex`):

@@ -6,6 +6,11 @@
 // move of the chat, which lets go of it first.
 // A station from before lets go of the chat itself, by whichever move that came there since. So it is asked till it says that it did, and
 // the chat, which goes on here all the same, goes nowhere till then (`handoff_owed_back`).
+// So it is with a platform's threads that did not go (handoff_keeper.pion says so of theirs), but that the other station has a session
+// of its own of them. It lets go of that by itself only once their keeper says that they are not its, and a new keeper of theirs hears from
+// it that it has them. So it is asked till it says that it did (`handoff_untold`), which nothing here waits for but the next move there,
+// with the chat's files or without: that has it let go of it first (`handoff_let_go_there`). A chat that comes there with its files from yet
+// another station finds that let go of as it is shown (`handoff_let_go_beside_coming`).
 import "base_codec"
 import "host_mesh"
 import "host_runtime"
@@ -28,11 +33,14 @@ fn handoff_new_id(here : String, key : String, token : Int64, now_ms : Int64) ->
   handoff_hash([here, key, token.to_string(), now_ms.to_string(), station_sys::random_hex(16).unwrap_or("")].join("\u{0000}"))
 }
 
-/// Keeps that hand-over `handoff_id` of a chat here is over: this station, its origin, commits it no more.
-fn handoff_keep_abandoned(data : String, handoff_id : String, session : String, now_ms : Int64) -> Result[Unit, String] {
+/// Keeps that hand-over `handoff_id` of a chat here is over: this station, its origin, commits it no more. `to`: who may still have
+/// something of it, of a platform's threads, and is asked in `ws` to let go of that.
+fn handoff_keep_abandoned(data : String, handoff_id : String, session : String, now_ms : Int64, to~ : String = "", ws~ : String = "") -> Result[Unit, String] {
   let kept = handoff_write_json(handoff_abandoned_path(data, handoff_id), base_codec::json_obj([
     ("handoffId", base_codec::json_str(handoff_id)),
     ("session", base_codec::json_str(session)),
+    ("to", base_codec::json_str(to)),
+    ("workspace", base_codec::json_str(ws)),
     ("at", sql_db::int64_to_json(now_ms)),
   ]))
   if kept { Ok(()) } else { Err("that the handoff is over could not be written") }
@@ -42,7 +50,24 @@ fn handoff_is_abandoned(data : String, handoff_id : String) -> Result[Bool, Stri
   Ok(handoff_record(handoff_abandoned_path(data, handoff_id))?.is_some())
 }
 
-/// What `to` was given for hand-over `handoff_id`, asked back: once, and nobody waits for the answer.
+/// Whether the other station of the hand-over that record `rec` says to be over is still to be asked to let go of what it has of that. For
+/// a day: it may never be back.
+fn handoff_untold(owner : TurnOwner, rec : base_codec::Json) -> Bool {
+  field(rec, "to") != "" && !(prop(rec, "told") is Bool(true)) && owner.wall_ms_opt(None) - handoff_json_i64(rec, "at", 0L) < HANDOFF_ID_STALE_MS
+}
+
+/// Keeps that it said so of hand-over `handoff_id`, whose record stays: what it was given may come there late, before the next move does.
+/// False: that could not be kept.
+fn handoff_told(data : String, handoff_id : String) -> Bool {
+  let path = handoff_abandoned_path(data, handoff_id)
+  match handoff_record(path) {
+    Ok(Some(rec)) => handoff_write_json(path, with_key(rec, "told", base_codec::json_bool(true)))
+    Ok(None) => true
+    Err(_) => false
+  }
+}
+
+/// What `to` was given of a chat for hand-over `handoff_id`, asked back: once, and nobody waits for the answer.
 pub struct HandoffAbortJob {
   pub ws : String
   pub to : String
@@ -56,14 +81,15 @@ fn HandoffAbortJob::run(self : HandoffAbortJob) -> Unit {
   let _ = self.plane.ask_cancel_reply(self.stop, Some(self.ws), self.to, handoff_abort_request(self.ws, self.handoff_id, self.session), None)
 }
 
-/// (`once`: no other hand-over is ever given that name, so the station asked may keep that it is over, or answer for that one alone)
+/// (`once`: no other hand-over is ever given that name, so the station asked may keep that it is over, or answer for that one alone. For
+/// a platform's threads, `session` "", it is `over`: a station from before lets go of nothing of theirs that it is told `once` of)
 fn handoff_abort_request(ws : String, handoff_id : String, session : String) -> base_codec::Json {
   base_codec::json_obj([
     ("method", base_codec::json_str(HANDOFF_ABORT)),
     ("workspace", base_codec::json_str(ws)),
     ("handoffId", base_codec::json_str(handoff_id)),
     ("session", base_codec::json_str(session)),
-    ("once", base_codec::json_bool(true)),
+    (if session == "" { "over" } else { "once" }, base_codec::json_bool(true)),
   ])
 }
 
@@ -99,4 +125,31 @@ fn handoff_call_off(owner : TurnOwner, key : String, ws : String, to : String, h
     }
     _ => ()
   }
+}
+
+/// Calls the move of the threads of session `key` to `to` off, which are this station's. From now on `to` is asked to let go of what it
+/// has of it, at once first (handoff_recover.pion). An error: not yet, it is held still.
+fn handoff_threads_call_off(owner : TurnOwner, key : String, ws : String, to : String, handoff_id : String, now_ms : Int64) -> Result[Unit, String] {
+  handoff_keep_abandoned(owner.data, handoff_id, key, now_ms, to~, ws~)?
+  let _ = station_sys::unlink(handoff_out_path(owner.data, key))
+  owner.failover.handoff_recover_next_mono = 1L
+  Ok(())
+}
+
+/// Has `to` let go of what it may still have of the moves of sessions `keys` there that were called off, as they go there: a word of one of
+/// those on its way yet would begin that there beside what this move brings. An error: it did not say so.
+fn handoff_let_go_there(data : String, ws : String, keys : Array[String], to : String, ask_fn : (String, base_codec::Json) -> Result[base_codec::Json, String]) -> Result[Unit, String] {
+  let dir = handoff_dir(data)
+  let names = match station_sys::read_dir_strict(dir) { Ok(Some(ns)) => ns; Ok(None) => []; Err(_) => return Err("what was called off could not be read") }
+  for name in names {
+    if !name.starts_with("abandoned-") { continue }
+    match handoff_record(dir + "/" + name)? {
+      Some(one) if keys.contains(field(one, "session")) && field(one, "to") == to => {
+        let _ = ask_fn(to, handoff_abort_request(ws, field(one, "handoffId"), ""))?
+        let _ = station_sys::unlink(dir + "/" + name)
+      }
+      _ => ()
+    }
+  }
+  Ok(())
 }

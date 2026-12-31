@@ -7,6 +7,52 @@ import "store"
 /// What a view says of the roster it is of while a making's accounts are left to count (`PcRegroupLeft`): of none.
 let PC_VIEW_PART : String = "\u{1}part"
 
+fn ClientCore::pc_same_db(self : ClientCore, db : sql::Sql) -> Bool {
+  match self.pc.db {
+    Some(d) => physical_equal(d, db)
+    None => false
+  }
+}
+
+fn ClientCore::pc_reset_guards(self : ClientCore, db : sql::Sql) -> Unit {
+  self.pc.profile_guard.clear()
+  self.pc.account_guard.clear()
+  if self.pc.profile_guard.settle(db) is store::DbSettle::Unusable || self.pc.account_guard.settle(db) is store::DbSettle::Unusable {
+    self.pc.db = None
+    self.pc.profile_guard.clear()
+    self.pc.account_guard.clear()
+  } else {
+    self.pc.db = Some(db)
+  }
+}
+
+fn ClientCore::pc_check_profile_generation(self : ClientCore) -> Unit {
+  let db = self.db
+  if !self.pc_same_db(db) {
+    self.pc.profile_sums.clear()
+    self.pc.forget_lists()
+    self.pc.parsed_reading = self.pc.parsed_reading + 1L
+    self.pc_reset_guards(db)
+    return
+  }
+  if !self.pc.profile_guard.is_current(db) {
+    self.pc.profile_sums.clear()
+    self.pc.forget_lists()
+    // (what is parsed is kept, but asked again before it is taken: a write not of a making may have moved it)
+    self.pc.parsed_reading = self.pc.parsed_reading + 1L
+    let _ = self.pc.profile_guard.settle(db)
+  }
+  if !self.pc.account_guard.is_current(db) {
+    self.pc.forget_lists()
+    let _ = self.pc.account_guard.settle(db)
+  }
+  if !self.pc.profile_guard.is_valid() || !self.pc.account_guard.is_valid() {
+    self.pc.db = None
+    self.pc.profile_guard.clear()
+    self.pc.account_guard.clear()
+  }
+}
+
 /// A turn's making of the workspace's kept accounts: where its roster changed (or it was never whole and no making is
 /// under way), what is kept of the roster let go of (`pc_forget_ws_roster`) and every station marked, those of the
 /// roster and those something is kept of that are of it no more (each a station's own kept against what its overview
@@ -21,6 +67,7 @@ let PC_VIEW_PART : String = "\u{1}part"
 /// before any station is read again.
 fn ClientCore::pc_settle(self : ClientCore, ws : String) -> Unit {
   self.pc_sync_losses()
+  if self.pc.dirty_retry.length() > 0 { return }
   self.pc_check_profile_generation()
   let roster = match self.pc_roster(ws) {
     Some(r) => r
@@ -67,7 +114,8 @@ fn ClientCore::pc_settle(self : ClientCore, ws : String) -> Unit {
   let kept_at : Map[String, Bool] = Map::new()
   // (written in the account's deferred transaction, its own savepoint: one that fails rolls back its own writes alone,
   // and the commit, shared with the account's other kept writes, never waits on the disk in this turn)
-  let b = sql::Burst::new(self.db)
+  let db0 = self.db
+  let b = sql::Burst::new(db0)
   let deadline = Some(self.rt.now() + HISTORY_FLUSH_MS.to_int64())
   let made = b.in_soon_tx(history_commit_timer(self.rt), fn(b : sql::Burst) -> sql::SqlResult[(Bool, Bool, Option[PcRegroupLeft])] {
     if whole_again {
@@ -145,28 +193,46 @@ fn ClientCore::pc_settle(self : ClientCore, ws : String) -> Unit {
   let (more, write_view, left) = match made {
     sql::SqlResult::Ok(x) => x
     sql::SqlResult::Err(_) => {
-      self.pc.forget_parsed(ws)
+      if !physical_equal(db0, self.db) || !self.pc_same_db(db0) {
+        self.pc.forget_parsed_all()
+        self.pc.soon_pending = false
+        self.pc.db = None
+        self.pc.profile_guard.clear()
+        self.pc.account_guard.clear()
+      } else {
+        self.pc.forget_parsed(ws)
+      }
       return
     }
+  }
+  if !physical_equal(db0, self.db) || !self.pc_same_db(db0) {
+    self.pc.forget_parsed_all()
+    self.pc.soon_pending = false
+    self.pc.db = None
+    self.pc.profile_guard.clear()
+    self.pc.account_guard.clear()
+    return
   }
   // (what is held in memory below is of writes not yet committed: held only while the deferred transaction that
   // carries them is not lost, `pc_sync_losses`)
   if b.committed() > 0 {
     self.pc.soon_pending = true
-    self.pc.soon_losses = self.db.soon_rollback_count()
-    self.pc.soon_commits = self.db.soon_commit_count()
+    self.pc.soon_losses = db0.soon_rollback_count()
+    self.pc.soon_commits = db0.soon_commit_count()
   }
   // (profiles written: another workspace's list whole of one of their stations is of them no more, `pc_profile` keeping
   // a station's profiles once whichever workspace's making wrote them)
-  let profiles = self.db.table_generation("pc_profile")
-  if profiles != self.pc.profile_generation {
+  if !self.pc.profile_guard.is_current(db0) {
     let stale : Array[String] = []
     let held = self.pc.whole.keys()
     for w in self.pc.partial.keys() { if !held.contains(w) { held.push(w) } }
     for w in held {
       if w == ws { continue }
       let shares = match self.pc.rosters.get(w) {
-        Some(r) => {
+        Some(r) =>
+        if !physical_equal(r.db, db0) {
+          true
+        } else {
           let mut any = false
           for item in settled {
             if r.by_address.get(item.address).is_some() { any = true }
@@ -182,8 +248,11 @@ fn ClientCore::pc_settle(self : ClientCore, ws : String) -> Unit {
       self.pc.partial.remove(w)
     }
   }
-  self.pc.profile_generation = profiles
-  self.pc.account_generation = self.db.table_generation("pc_account")
+  self.pc_reset_guards(db0)
+  if self.pc.db.is_none() {
+    self.pc.forget_parsed_all()
+    return
+  }
   for item in settled {
     let mut kept_any = false
     match item.slice {
@@ -276,7 +345,8 @@ fn ClientCore::pc_settle(self : ClientCore, ws : String) -> Unit {
 /// of the roster once the last is. One whose savepoint fails lets go of the making (`PcState::forget_parsed`): made
 /// whole again.
 fn ClientCore::pc_settle_left(self : ClientCore, ws : String, roster : PcRoster, left : PcRegroupLeft, was_part : Bool) -> Unit {
-  let b = sql::Burst::new(self.db)
+  let db0 = self.db
+  let b = sql::Burst::new(db0)
   let deadline = Some(self.rt.now() + HISTORY_FLUSH_MS.to_int64())
   let made = b.in_soon_tx(history_commit_timer(self.rt), fn(b : sql::Burst) -> sql::SqlResult[(Array[String], Bool)] {
     let said = match self.pc_regroup_step(b, ws, roster, left) {
@@ -295,16 +365,36 @@ fn ClientCore::pc_settle_left(self : ClientCore, ws : String, roster : PcRoster,
   let (said, marked) = match made {
     sql::SqlResult::Ok(x) => x
     sql::SqlResult::Err(_) => {
-      self.pc.forget_parsed(ws)
+      if !physical_equal(db0, self.db) || !self.pc_same_db(db0) {
+        self.pc.forget_parsed_all()
+        self.pc.soon_pending = false
+        self.pc.db = None
+        self.pc.profile_guard.clear()
+        self.pc.account_guard.clear()
+      } else {
+        self.pc.forget_parsed(ws)
+      }
       return
     }
   }
+  if !physical_equal(db0, self.db) || !self.pc_same_db(db0) {
+    self.pc.forget_parsed_all()
+    self.pc.soon_pending = false
+    self.pc.db = None
+    self.pc.profile_guard.clear()
+    self.pc.account_guard.clear()
+    return
+  }
   if b.committed() > 0 {
     self.pc.soon_pending = true
-    self.pc.soon_losses = self.db.soon_rollback_count()
-    self.pc.soon_commits = self.db.soon_commit_count()
+    self.pc.soon_losses = db0.soon_rollback_count()
+    self.pc.soon_commits = db0.soon_commit_count()
   }
-  self.pc.account_generation = self.db.table_generation("pc_account")
+  if self.pc.account_guard.settle(db0) is store::DbSettle::Unusable {
+    self.pc.db = None
+    self.pc.profile_guard.clear()
+    self.pc.account_guard.clear()
+  }
   self.pw_note_making(ws, said, false)
   let done = left.done()
   let more = !done || marked
@@ -346,5 +436,59 @@ fn PcState::parsed_drop_station(self : PcState, address : String) -> Unit {
     for k in gone {
       m.remove(k)
     }
+  }
+}
+
+fn ClientCore::pc_sync_losses(self : ClientCore) -> Unit {
+  self.pc_sync_losses_at(true)
+}
+
+fn ClientCore::pc_flush_moved(self : ClientCore, ws : String) -> Unit {
+  if self.pc.moved.get(ws) is Some(xs) {
+    self.pc.moved.remove(ws)
+    self.pc.moved_seen.remove(ws)
+    let dirty : Array[String] = []
+    for st in xs {
+      if self.pc_link_differs(st) { dirty.push(st) }
+    }
+    self.pc_write_dirty(dirty)
+  } else {
+    self.pc_write_dirty([])
+  }
+}
+
+fn ClientCore::pc_mark_stations(self : ClientCore, stations : Array[String]) -> Unit {
+  self.pc_sync_losses_at(false)
+  self.pc_write_dirty(stations)
+}
+
+fn ClientCore::pc_write_dirty(self : ClientCore, stations : Array[String]) -> Unit {
+  if stations.length() == 0 && self.pc.dirty_retry.length() == 0 { return }
+  let batch : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  for st in self.pc.dirty_retry.keys() { pc_push_new(batch, seen, st) }
+  for st in stations { pc_push_new(batch, seen, st) }
+  let db0 = self.db
+  if db0.is_read_only() {
+    for st in batch { self.pc.dirty_retry.set(st, true) }
+    return
+  }
+  let r = self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    store::pc_mark_dirty(b, batch)
+  })
+  if self.db.id != db0.id { return }
+  if r is sql::SqlResult::Ok(_) && !db0.is_read_only() {
+    self.pc.dirty_retry.clear()
+    if db0.has_soon_open() {
+      if !self.pc.soon_pending {
+        self.pc.soon_pending = true
+        self.pc.soon_losses = db0.soon_rollback_count()
+        self.pc.soon_commits = db0.soon_commit_count()
+      }
+      for st in batch { self.pc.dirty_soon.set(st, true) }
+    }
+  } else {
+    for st in batch { self.pc.dirty_retry.set(st, true) }
+    self.pc_sync_losses_at(false)
   }
 }

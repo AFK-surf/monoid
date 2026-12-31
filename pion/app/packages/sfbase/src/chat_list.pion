@@ -16,9 +16,10 @@ import "utf16"
 // chat.place). Each frame draws the rows its own way.
 
 ///|
-/// Metadata (and optional pre-decoded items) for a collapsed run of consecutive non-opened-chat system notices.
-/// Full-list `chat_entries` populates `items`; keyed `chat_body_keyed` leaves `items` empty while collapsed and decodes
-/// only the visible tail on demand so cold-open decode count stays O(1).
+/// Metadata (and optional pre-decoded items) for a collapsed run of consecutive foldable system notices of the same
+/// kind (plain facts with `opened_chats: false`, or `openedChat` notices with `opened_chats: true`). Full-list
+/// `chat_entries` populates `items`; keyed `chat_body_keyed` leaves `items` empty while collapsed and decodes only the
+/// visible tail on demand so cold-open decode count stays O(1).
 #derive(Eq)
 pub struct NoticeGroupInfo {
   pub first_ts : String
@@ -29,6 +30,7 @@ pub struct NoticeGroupInfo {
   pub count : Int
   pub failed : Bool
   pub last_said : Bool
+  pub opened_chats : Bool
   pub items : Array[Message]
 }
 
@@ -444,7 +446,7 @@ fn sent_here_view(r : ChatRef, v : ChatView, list : Array[Entry]) -> (ChatView, 
   let said = sf::t("core-logic.decisions.replied", args=[("name", sf::t("core-logic.decisions.you"))])
   let messages = v.messages.copy()
   // (no more asked: letting it go is not offered under it)
-  messages[at] = Message::{ ..m, asked: false, decision: Some(core_bus::TypedMessageDecision::{ resolved: true, dismissed: Some(false), text: Some(said), chosen: Option::None, chosen_options: Option::None }) }
+  messages[at] = Message::{ ..m, asked: false, decision: Some(core_bus::TypedMessageDecision::{ resolved: true, dismissed: Some(false), text: Some(said), chosen: Option::None, chosen_options: Option::None, chosen_answers: Option::None }) }
   let asks = collections::arr_filter(v.asks, fn(seq) { seq != m.seq })
   let made = ChatView::{ ..v, messages: messages, asks: asks, ask_clear: v.ask_clear && !asks.is_empty(), state: Option::None, state_ask: Option::None }
   let out = (made, chat_entries(made).0)
@@ -511,23 +513,32 @@ pub fn notice_stands(m : Message) -> Bool {
   if !m.system {
     return false
   }
-  m.notice_standing is Some(_) || m.notice_note != "" || m.notice_said != "" || m.install is Some(_) || m.notice_software is Some(_) || m.notice_proxy_action != "" || (m.profile != "" && m.notice_profile_action != "") || m.notice_retry_session != "" || m.notice_again_session != "" || m.notice_continue_session != "" || m.notice_compact_session != "" || m.notice_reassign_session != ""
+  m.notice_standing is Some(_) || m.notice_note != "" || m.notice_said != "" || m.install is Some(_) || m.notice_software is Some(_) || m.notice_proxy_action != "" || m.notice_job_action != "" || (m.profile != "" && m.notice_profile_action != "") || m.notice_retry_session != "" || m.notice_again_session != "" || m.notice_continue_session != "" || m.notice_compact_session != "" || m.notice_reassign_session != ""
 }
 
 ///|
-/// Whether a system notice may fold into a run with the ones beside it: a fact alone, but one that says a chat was
-/// opened (`openedChat`), whose link is what it is for, and what a person asked still.fail (`asked`).
+/// What folding run a system notice belongs to: `0` never folds (non-system, `asked`, or standing), `1` plain fact,
+/// `2` `openedChat` notice. Plain facts and `openedChat` notices never merge into the same group.
+pub fn notice_fold_kind(m : Message) -> Int {
+  if !m.system || m.asked || notice_stands(m) {
+    return 0
+  }
+  if m.notice_opened_chat { 2 } else { 1 }
+}
+
+///|
+/// Whether a system notice may fold into a run of plain facts (excluding `openedChat` and `asked`).
 pub fn notice_group_foldable(m : Message) -> Bool {
-  m.system && !m.notice_opened_chat && !m.asked && !notice_stands(m)
+  notice_fold_kind(m) == 1
 }
 
 ///|
-/// Raw-JSON counterpart of `notice_group_foldable` for keyed message lists (`chat_body_keyed`): inspects only the
-/// fields that govern it without decoding the full `Message`.
-pub fn notice_group_foldable_raw(j : codec::Json) -> Bool {
+/// Raw-JSON counterpart of `notice_fold_kind` for keyed message lists (`chat_body_keyed`): inspects only the fields
+/// that govern it without decoding the full `Message`.
+pub fn notice_fold_kind_raw(j : codec::Json) -> Int {
   let s = Some(j)
   if !settings::flag(s, "system") || settings::flag(s, "asked") {
-    return false
+    return 0
   }
   let n = settings::field(s, "notice")
   let object = fn(of : Option[codec::Json], key : String) -> Bool {
@@ -536,15 +547,24 @@ pub fn notice_group_foldable_raw(j : codec::Json) -> Bool {
       _ => false
     }
   }
-  if settings::flag(n, "openedChat") || object(n, "standing") || object(n, "software") || object(s, "install") {
-    return false
+  if object(n, "standing") || object(n, "software") || object(s, "install") {
+    return 0
   }
-  for key in ["note", "said", "proxyAction", "retrySession", "againSession", "continueSession", "compactSession", "reassignSession"] {
+  for key in ["note", "said", "proxyAction", "jobAction", "retrySession", "againSession", "continueSession", "compactSession", "reassignSession"] {
     if settings::text(n, key) != "" {
-      return false
+      return 0
     }
   }
-  settings::text(s, "profile") == "" || settings::text(n, "profileAction") == ""
+  if settings::text(s, "profile") != "" && settings::text(n, "profileAction") != "" {
+    return 0
+  }
+  if settings::flag(n, "openedChat") { 2 } else { 1 }
+}
+
+///|
+/// Raw-JSON counterpart of `notice_group_foldable` for keyed message lists (`chat_body_keyed`).
+pub fn notice_group_foldable_raw(j : codec::Json) -> Bool {
+  notice_fold_kind_raw(j) == 1
 }
 
 ///|
@@ -553,11 +573,12 @@ fn chat_entry_message(out : Array[Entry], m : Message, unread : Option[Double]) 
     Some(l) if l == m.seq => out.push(Entry::Line)
     _ => ()
   }
-  if notice_group_foldable(m) && out.length() > 0 {
+  let kind = notice_fold_kind(m)
+  if kind > 0 && out.length() > 0 {
     let last_at = out.length() - 1
     let m_cnt = if m.notice_count > 1 { m.notice_count } else { 1 }
     match out[last_at] {
-      Entry::Said(prev) if notice_group_foldable(prev) => {
+      Entry::Said(prev) if notice_fold_kind(prev) == kind => {
         let prev_cnt = if prev.notice_count > 1 { prev.notice_count } else { 1 }
         out[last_at] = Entry::NoticeGroup(NoticeGroupInfo::{
           first_ts: prev.ts,
@@ -568,10 +589,11 @@ fn chat_entry_message(out : Array[Entry], m : Message, unread : Option[Double]) 
           count: 2,
           failed: m.notice_failed,
           last_said: m.said,
+          opened_chats: kind == 2,
           items: [prev, m],
         })
       }
-      Entry::NoticeGroup(g) => {
+      Entry::NoticeGroup(g) if g.opened_chats == (kind == 2) => {
         g.items.push(m)
         out[last_at] = Entry::NoticeGroup(NoticeGroupInfo::{
           ..g,

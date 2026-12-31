@@ -140,12 +140,19 @@ test "W27e: ClientCore W28a runtime topics, lock_corrupt, compact chat & auth.co
   // `status`, `lockPrompts`, `notices`, `notify` all evaluate through real W28a projectors
   w27e_must(core.handle_request(protocol::CoreRequest::Subscribe(9L, protocol::Topic::{ name: "notices", params: [] }, false, None, None, protocol::SubGen::none())) is
     Some(protocol::CoreEvent::View(_, core_bus::TypedView::Notices(_))), "expected real projector value for notices")
-  let tnames = ["status", "lockPrompts", "notify"]
+  let tnames = ["status", "lockPrompts"]
   for i in 0..<tnames.length() {
     match core.handle_request(protocol::CoreRequest::Subscribe((10 + i).to_int64(), protocol::Topic::{ name: tnames[i], params: [] }, false, None, None, protocol::SubGen::none())) {
       Some(protocol::CoreEvent::Value(_, _, _)) => ()
       _ => w27e_must(false, "expected real projector value for " + tnames[i])
     }
+  }
+  match core.handle_request(protocol::CoreRequest::Subscribe(12L, protocol::Topic::{ name: "notify", params: [] }, false, None, None, protocol::SubGen::none())) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => {
+      let ns = base_codec::json_stringify(v)
+      w27e_must(ns.contains("\"permission\"") && ns.contains("\"dndUntil\""), "notify topic missing expected fields: " + ns)
+    }
+    _ => w27e_must(false, "expected real projector value for notify")
   }
 
   // `auth.begin` + `auth.complete { query }` (no verifier/code/error_description leak)

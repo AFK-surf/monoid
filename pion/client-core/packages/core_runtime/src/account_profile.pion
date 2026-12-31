@@ -86,7 +86,7 @@ fn sign_in_profile_k(
   let current = fn() -> Bool {
     !sess.stopped && sess.session_gen == generation && session_now(sess, account.sub) == Some(sid)
   }
-  sess.sh.fetch_k("GET", base + "/v1/me", [("authorization", "Bearer " + account.access)], None, fn(ex : effect::Exit[shell::FetchResponse]) -> Unit {
+  sess.sh.fetch_k("GET", base + "/v1/me?sso=1", [("authorization", "Bearer " + account.access)], None, fn(ex : effect::Exit[shell::FetchResponse]) -> Unit {
     if sess.stopped { on_stop(); return }
     if !current() { k(account); return }
     let user = match ex {

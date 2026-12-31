@@ -3,6 +3,11 @@
 // `fresh_schema_test.pion` checks the store given is the store the steps make. A store that is not empty, or that
 // another connection holds, still runs the steps.
 
+import "sqlite_ffi"
 import "station_store"
 
 let FRESH_SCHEMAS_KEPT : Bool = station_store::keep_fresh_schemas_in_tests()
+
+// As host_main before its first open, no count of the memory SQLite holds: it takes one lock of the whole process and
+// asks the allocator the size of the block at every allocation, and no test here reads it.
+let SQLITE_UNCOUNTED : Bool = sqlite_ffi::disable_memstatus() == 0

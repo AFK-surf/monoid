@@ -64,12 +64,13 @@ fn handoff_kept_waits(
   speed : String,
   own : String,
   kept : Array[String],
+  only_paid~ : Bool = false,
 ) -> Option[station_drivers::Profile] {
   let snap = ProfileStatusSnapshot::load(db)
   let order = if kept.contains(own) { [own] } else { [] }
   for id in kept { if !order.contains(id) { order.push(id) } }
   for id in order {
-    match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, Some(ws), [id], [], true, allow_unhealthy_fallback=true, uncapped=true, snap=Some(snap), speed~) {
+    match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, Some(ws), [id], [], true, only_paid~, allow_unhealthy_fallback=true, uncapped=true, snap=Some(snap), speed~) {
       Ok(p) => {
         let runs = match model { Some(m) if m != "" => m; _ => p.model.unwrap_or("") }
         if !owner.failover.is_model_unsupported(snap.resolve_account_key(p), runs, snap.status(id).check, now_ms) { return Some(p) }

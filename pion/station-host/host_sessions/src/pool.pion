@@ -353,7 +353,14 @@ fn MemberDrive::run(self : MemberDrive, w : World, stop : host_runtime::CancelTo
   }
   let ch : Channel[host_http::Headed] = Channel::new(1)
   let (data, box) = (self.data, self.box)
-  host_connects::execute_drive_http(w,data,viewer,self.drive,self.action,params,self.ask.body,host_http::Pending::headed(ch),stage_into=Some(fn(name : String) -> Result[(String,String),String] { upload_place(data,name,host_shim::wall_ms()) }),stop=stop,roots_put=fn() -> Unit { overview_changed_by_person(box) })
+  let run_drive = fn() -> Unit {
+    host_connects::execute_drive_http(w,data,viewer,self.drive,self.action,params,self.ask.body,host_http::Pending::headed(ch),stage_into=Some(fn(name : String) -> Result[(String,String),String] { upload_place(data,name,host_shim::wall_ms()) }),stop=stop,roots_put=fn() -> Unit { overview_changed_by_person(box) })
+  }
+  if self.action == "read" || self.action == "list" {
+    host_upkeep::with_fg_read(run_drive)
+  } else {
+    run_drive()
+  }
   let h = match ch.try_recv() {
     Ok(Some(h)) => h
     _ => host_http::Headed::{ status: 500, headers: [], body: "{\"error\":\"the drive did not answer\"}" }
@@ -441,6 +448,7 @@ struct ConnectPostJob {
   files : ImmArray[String]
   card_raw : Option[String]
   slack_card_raw : Option[String]
+  quotes_raw : Option[String]
   kind : String
   state : String
   why : String
@@ -720,29 +728,29 @@ fn WaitPool::run_worker(
       Some(PeerRename(job)) => job.run(w)
       Some(LoginCallback(job)) => job.run(w)
       Some(OpsAsked(job)) => job.run(w, assets=assets_dir, leaving~)
-      Some(MemberSearch(job)) => job.run(w, read_conn=Some(search_conn), reads~)
+      Some(MemberSearch(job)) => host_upkeep::with_fg_read(fn() -> Unit { job.run(w, read_conn=Some(search_conn), reads~) })
       Some(PeerOutflowRead(job)) => job.run(w)
       Some(CommaRouterTitle(job)) => job.run()
       Some(CommaCapabilities(job)) => job.run(w)
-      Some(MemberPace(job)) => job.run(w, reads=reads)
+      Some(MemberPace(job)) => host_upkeep::with_fg_read(fn() -> Unit { job.run(w, reads=reads) })
       Some(MemberHost(job)) => job.run(w, s)
       Some(ProfileCreate(job)) => job.run(w, plugins=plugins_opt, vault=vault_opt)
       Some(MemberMachineProfile(job)) => job.run(w)
       Some(CmftMcp(job)) => job.run(w, s)
       Some(CopiesAsked(job)) => job.run(w)
-      Some(MachineAsked(job)) => job.run(w)
+      Some(MachineAsked(job)) => host_upkeep::with_fg_read(fn() -> Unit { job.run(w) })
       Some(MemberScreens(job)) => job.run(w, stop_tok)
       Some(ScreenSnapshot(job)) => job.run(w, stop_tok)
       Some(ChangeScreenService(service,ask,data)) => change_screen_service(w,service,ask,data)
       Some(ScreenTool(job)) => job.run(w, stop_tok)
-      Some(SessionPreview(job)) => job.run(w)
+      Some(SessionPreview(job)) => host_upkeep::with_fg_read(fn() -> Unit { job.run(w) })
       Some(NoticeReport(job)) => job.run(w, reads=reads)
       Some(TellFixed(stop,data,box)) => match tell_fixed_for_station(w,stop,data,box) {
         Ok(_) => ()
         Err(e) => io_eprintln(w,"feedback: fixed bug reports not read: " + e)
       }
       Some(Tier(job)) => job.run(w)
-      Some(JobUpkeepAsked(job)) => job.run()
+      Some(JobUpkeepAsked(job)) => job.run(stop=fn() -> Bool { host_runtime::cancelled(stop_tok) })
       Some(LocalUploadCopy(job)) => job.run()
       Some(RemoteBackTidy(job)) => job.run()
       Some(SyncPatch(job)) => job.run(w, stop_tok)
@@ -1086,7 +1094,7 @@ fn StationTool::stepped(self : StationTool, w : World, reads~ : Option[IndexStop
   if ["chat_list","chat_read","chat_archive","session_history","chat_configure","search","chat_create","session_send"].contains(self.name) {
     return peer_tool(w,self,home,params,reads~)
   }
-  if self.name == "session_usage" { return Ok(ToolSaid(session_usage_tool(self.data,self.session,stop=reads))) }
+  if self.name == "session_usage" { return Ok(ToolSaid(session_usage_tool(self.data,self.session,stop=reads,cancel=Some(self.stop)))) }
   if self.name == "feedback_send" { return Ok(ToolSaid(feedback_send_tool(w,self.stop,self.data,self.session,params))) }
   if self.name == "feedback_reply" { return Ok(ToolSaid(feedback_reply_tool(w,self.stop,self.data,self.session,params))) }
   if self.name == "relays" { return Ok(ToolSaid(relays_tool(w,self,home,params))) }

@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -33,7 +34,9 @@ pub fn workspace_node(v : view::View, core : settings::Core, here : () -> settin
     role == "owner" || role == "admin"
   }
   // (how its members' devices reach its stations: the core's `workspaceWays`, from what `/v1/me` said, there at once)
-  let ways = fn() { (core.topic)("workspaceWays", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(settings::text(view(), "id")))]; collections::ordered_map_from_array(pairs) })).get().value }
+  let ways = fn() -> Option[core_bus::TypedWorkspaceWaysView] {
+    sfbase::workspace_ways_view((core.topic)("workspaceWays", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(settings::text(view(), "id")))]; collections::ordered_map_from_array(pairs) })).get().value)
+  }
   // (every shell already subscribes to the workspace's `lock`; only shows the switch card while a legacy still.fail origin is active)
   let lock = fn() { (core.topic)("lock", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(here().workspace))]; collections::ordered_map_from_array(pairs) })).get().value }
   sf::page_node(v, fn() {
@@ -47,7 +50,8 @@ pub fn workspace_node(v : view::View, core : settings::Core, here : () -> settin
         // (an org's workspace: its L4ES and provision keys the org's console's, its Monoid Garden a row of its own;
         // leaving it a guest's alone, deleting it the org's: no block where neither is left)
         let org = ws_org(w)
-        ws_block_keys(manager() || settings::strings(w, "relays").length() > 0 || settings::number(ways(), "off") > 0.0, auto_chats=settings::items(w, "stations").length() > 0, switch_monoid=settings::flag(l, "locked") && settings::text(l, "legacyOrigin") != "", git_identity=settings::text(w, "role") != "viewer", l4es=manager() && !org, garden=(!manager() && garden_slug != "") || (org && manager()), leave=!org || ws_member_source(w, here().sub) == "guest")
+        let ways_off = match ways() { Some(ww) => ww.off > 0L; None => false }
+        ws_block_keys(manager() || settings::strings(w, "relays").length() > 0 || ways_off, auto_chats=settings::items(w, "stations").length() > 0, switch_monoid=settings::flag(l, "locked") && settings::text(l, "legacyOrigin") != "", git_identity=settings::text(w, "role") != "viewer", l4es=manager() && !org, garden=(!manager() && garden_slug != "") || (org && manager()), leave=!org || ws_member_source(w, here().sub) == "guest")
       }
     }
   }, fn(b, key) {
@@ -74,7 +78,7 @@ pub fn workspace_node(v : view::View, core : settings::Core, here : () -> settin
 /// A block of the workspace's page by its `key`, as its view (`view`) says it now: its name and its mark ("name",
 /// renamed and picked by its managers), what is on for everyone in it ("everyone"), how its members' devices reach its stations ("ways"),
 /// switching a legacy still.fail workspace to monoid ("switch-monoid"), leaving or deleting it ("leave").
-fn workspace_block_node(b : view::View, core : settings::Core, here : () -> settings::Here, view : () -> Option[codec::Json], lock : () -> Option[codec::Json], ways : () -> Option[codec::Json], stint : () -> Int, tips : Option[sf::TipLayer], key : String) -> Unit {
+fn workspace_block_node(b : view::View, core : settings::Core, here : () -> settings::Here, view : () -> Option[codec::Json], lock : () -> Option[codec::Json], ways : () -> Option[core_bus::TypedWorkspaceWaysView], stint : () -> Int, tips : Option[sf::TipLayer], key : String) -> Unit {
   let role = fn() { settings::text(view(), "role") }
   let manager = fn() { role() == "owner" || role() == "admin" }
   let ws = fn() { settings::text(view(), "id") }
@@ -159,7 +163,7 @@ fn workspace_block_node(b : view::View, core : settings::Core, here : () -> sett
         sf::link_row_node(at, fn() { sf::t("android-settings.ways.title") }, fn() {
           let (x, y, w, h) = at.placed_window_now()
           ws_ways_panel(core, signals::untracked(here), .At(x, y, w, h))
-        }, value=fn() { settings::text((core.topic)("workspaceWays", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(pairs) })).get().value, "offLabel") }, loc="src/sfpages/workspace_page.pion@stillfail")
+        }, value=fn() { match ways() { Some(ww) => ww.off_label; None => "" } }, loc="src/sfpages/workspace_page.pion@stillfail")
       }, loc="src/sfpages/workspace_page.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/workspace_page.pion@stillfail")
@@ -643,15 +647,20 @@ fn ws_ways_panel(core : settings::Core, here : settings::Here, from : sf::Anchor
       role == "owner" || role == "admin"
     }
     let ws = fn() { settings::text(view(), "id") }
-    let ways = fn() { settings::items((core.topic)("workspaceWays", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(pairs) })).get().value, "ways") }
-    let ours_ways = fn() { collections::arr_filter(ways(), fn(w) { settings::text(Some(w), "kind") == "relay" && !settings::flag(Some(w), "own") }) }
-    let relays = fn() { collections::arr_map(collections::arr_filter(ways(), fn(w) { settings::flag(Some(w), "own") }), fn(w) { settings::text(Some(w), "id") }) }
+    let ways = fn() -> ImmArray[core_bus::TypedWayRow] {
+      match sfbase::workspace_ways_view((core.topic)("workspaceWays", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(pairs) })).get().value) {
+        Some(ww) => ww.ways.items
+        None => ImmArray::new()
+      }
+    }
+    let ours_ways = fn() { collections::arr_filter(ways().to_array(), fn(w) { w.kind == "relay" && !w.own }) }
+    let relays = fn() { collections::arr_map(collections::arr_filter(ways().to_array(), fn(w) { w.own }), fn(w) { w.id }) }
     // on only while every one of them is: one turned off alone (by the apps from before this one switch) shows it off,
     // and turning it on takes them all back (station's mesh/ways.ts `setWay` of `ours`)
-    let ours_on = fn() { collections::arr_iter(ours_ways()).all(fn(w) { settings::flag(Some(w), "on") }) }
+    let ours_on = fn() { collections::arr_iter(ours_ways()).all(fn(w) { w.on }) }
     let ours_note = fn() {
       if !manager() {
-        collections::arr_filter(collections::arr_map(ours_ways(), fn(w) { settings::text(Some(w), "name") }), fn(n) { n != "" }).join(sf::t("web-main.list.separator"))
+        collections::arr_filter(collections::arr_map(ours_ways(), fn(w) { w.name }), fn(n) { n != "" }).join(sf::t("web-main.list.separator"))
       } else if relays().is_empty() && ours_on() {
         sf::t("android-settings.ways.oursNeedOwn")
       } else {
@@ -661,14 +670,14 @@ fn ws_ways_panel(core : settings::Core, here : settings::Here, from : sf::Anchor
     let busy = fn() { settings::is_doing(core, ["workspace.setWay"], [("workspace", ws())]) }
     // (one call saves the relays: `+` adding one, each its own taking out)
     let relays_asker = fn(by : String) { core.asker(by, "workspace.setRelays", fn() { [("workspace", ws())] }) }
-    let id = fn(w : codec::Json) { settings::text(Some(w), "id") }
     let host = fn(url : String) { utf16::replace_first(utf16::replace_first(url, old="https://", new=""), old="http://", new="") }
     // (who added each, as its stations keep it: an agent's chat, a person)
     let added_by = fn(url : String) {
-      match collections::arr_get(collections::arr_filter(ways(), fn(w) { id(w) == url }), 0) {
-        Some(w) => {
-          let by = settings::text(Some(w), "by")
-          if by == "" { "" } else { sf::t("android-settings.relays.by", args=[("by", by)]) }
+      match collections::arr_get(collections::arr_filter(ways().to_array(), fn(w) { w.id == url }), 0) {
+        Some(w) =>
+        match w.by {
+          Some(by) => if by == "" { "" } else { sf::t("android-settings.relays.by", args=[("by", by)]) }
+          None => ""
         }
         Option::None => ""
       }

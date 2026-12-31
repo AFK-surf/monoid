@@ -24,8 +24,11 @@ test "lasting_job_args appends directly to log file and passes exit file and com
 
 test "lasting_job_args and with_windows_utf8_env enable UTF-8 only on Windows and keep caller overrides" {
   let win_args = lasting_job_args("echo hi", "/jobs/exit/w1", "/jobs/logs/w1.log", windows=true)
-  if win_args[1] != "exec >>\"$3\" 2>&1; " + WINDOWS_UTF8_JOB_WRAPPER {
-    panic("expected Windows UTF-8 wrapper: " + win_args[1])
+  if win_args[1] != WINDOWS_UTF8_JOB_WRAPPER {
+    panic("expected Windows UTF-8 wrapper without MSYS exec >> redirect: " + win_args[1])
+  }
+  if win_args[1].index_of("exec >>") >= 0 {
+    panic("Windows wrapper must not redirect log via MSYS exec >>")
   }
   if !station_common::str_has_prefix(WINDOWS_UTF8_JOB_WRAPPER, "trap 'exit 143' TERM; ") {
     panic("WINDOWS_UTF8_JOB_WRAPPER must keep SIGTERM trap first")
@@ -50,7 +53,7 @@ test "lasting_job_args and with_windows_utf8_env enable UTF-8 only on Windows an
     panic("lasting_job_args_under must use POSIX wrapper by default")
   }
   let under_win = lasting_job_args_under(None, "echo hi", "/jobs/exit/w2", "/jobs/logs/w2.log", windows=true)
-  if under_win[1] != "exec >>\"$3\" 2>&1; " + WINDOWS_UTF8_JOB_WRAPPER {
-    panic("lasting_job_args_under must forward windows=true to Windows UTF-8 wrapper")
+  if under_win[1] != WINDOWS_UTF8_JOB_WRAPPER {
+    panic("lasting_job_args_under must forward windows=true to Windows UTF-8 wrapper without exec >>")
   }
 }

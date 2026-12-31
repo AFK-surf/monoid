@@ -1,0 +1,57 @@
+test "chatWatch round-trips full, empty/refused, empty agents object, explicit nulls, and rejects invalid shapes" {
+  let full = "{\"station\":\"ws1/st1\",\"session\":\"k1\",\"requestKind\":\"approval\",\"requestAt\":975,\"agents\":{\"k1\":\"run\",\"k2\":\"done\"},\"authorized\":true,\"exists\":true,\"preview\":true,\"title\":\"Deploy\",\"state\":\"run\",\"tone\":\"busy\",\"stateText\":\"Running\",\"activity\":\"node --test\",\"lastText\":\"ok\",\"lastMine\":true,\"lastSeq\":42,\"since\":4567,\"offline\":\"\",\"reconnecting\":\"\"}"
+  guard view_read("chatWatch", full) is Some(TypedView::ChatWatch(v)) else { panic("full chatWatch not read") }
+  if v.station != Some("ws1/st1") || v.session != Some("k1") || v.request_kind != Some("approval") || v.request_at != Some(975L) {
+    panic("full chatWatch optional fields wrong")
+  }
+  guard v.agents is Some(words) && words.items.length() == 2 && words.get("k1") == "run" && words.get("k2") == "done" else {
+    panic("full chatWatch agents wrong")
+  }
+  if !v.authorized || !v.exists || !v.preview || v.title != "Deploy" || !v.last_mine || v.last_seq != 42L || v.since != 4567L {
+    panic("full chatWatch scalar fields wrong")
+  }
+  let (name, text) = view_text(TypedView::ChatWatch(v))
+  if name != "chatWatch" || text != full { panic("full chatWatch round-trip mismatch: " + text) }
+  if !is_view_topic("chatWatch") { panic("chatWatch must be a view topic") }
+  if view_is_sensitive(TypedView::ChatWatch(v)) { panic("chatWatch must not be sensitive") }
+
+  let empty_want = "{\"authorized\":false,\"exists\":false,\"preview\":false,\"title\":\"\",\"state\":\"\",\"tone\":\"\",\"stateText\":\"\",\"activity\":\"\",\"lastText\":\"\",\"lastMine\":false,\"lastSeq\":0,\"since\":0,\"offline\":\"\",\"reconnecting\":\"\"}"
+  let empty = TypedChatWatchView::empty(false, false, false)
+  let (ename, etext) = view_text(TypedView::ChatWatch(empty))
+  if ename != "chatWatch" || etext != empty_want { panic("empty chatWatch wire mismatch: " + etext) }
+  guard view_read("chatWatch", etext) is Some(TypedView::ChatWatch(eback)) && eback == empty else {
+    panic("empty chatWatch round-trip mismatch")
+  }
+
+  let with_empty_agents = TypedChatWatchView::{ ..empty, authorized: true, exists: true, station: Some("ws1/st1"), session: Some("k1"), request_kind: Some(""), request_at: Some(0L), agents: Some(TypedWords::{ items: ImmArray::new() }) }
+  let (_, atext) = view_text(TypedView::ChatWatch(with_empty_agents))
+  if !atext.contains("\"agents\":{}") { panic("empty agents object must stay on wire: " + atext) }
+  guard view_read("chatWatch", atext) is Some(TypedView::ChatWatch(aback)) && aback == with_empty_agents else {
+    panic("empty agents object round-trip mismatch")
+  }
+  let without_agents = TypedChatWatchView::{ ..with_empty_agents, agents: None }
+  if same_view(Some(TypedView::ChatWatch(with_empty_agents)), Some(TypedView::ChatWatch(without_agents))) {
+    panic("Some({}) agents must differ from None")
+  }
+
+  let explicit_nulls = "{\"station\":null,\"session\":null,\"requestKind\":null,\"requestAt\":null,\"agents\":null,\"authorized\":false,\"exists\":false,\"preview\":false,\"title\":\"\",\"state\":\"\",\"tone\":\"\",\"stateText\":\"\",\"activity\":\"\",\"lastText\":\"\",\"lastMine\":false,\"lastSeq\":0,\"since\":0,\"offline\":\"\",\"reconnecting\":\"\"}"
+  guard view_read("chatWatch", explicit_nulls) is Some(TypedView::ChatWatch(nv)) && nv == empty else {
+    panic("explicit null optional fields must decode equal to empty")
+  }
+
+  let bad = [
+    "{}",
+    "{\"authorized\":true,\"exists\":true,\"preview\":false,\"title\":\"\",\"state\":\"\",\"tone\":\"\",\"stateText\":\"\",\"activity\":\"\",\"lastText\":\"\",\"lastMine\":false,\"lastSeq\":12.5,\"since\":0,\"offline\":\"\",\"reconnecting\":\"\"}",
+    "{\"authorized\":true,\"exists\":true,\"preview\":false,\"title\":\"\",\"state\":\"\",\"tone\":\"\",\"stateText\":\"\",\"activity\":\"\",\"lastText\":\"\",\"lastMine\":false,\"lastSeq\":0,\"since\":0,\"offline\":\"\"}",
+  ]
+  for raw in bad {
+    if view_read("chatWatch", raw) is Some(_) { panic("invalid chatWatch accepted: " + raw) }
+  }
+
+  if same_view(Some(TypedView::ChatWatch(v)), Some(TypedView::ChatWatch(TypedChatWatchView::{ ..v, offline: "offline" }))) {
+    panic("same_view ignored offline change")
+  }
+  if same_view(Some(TypedView::ChatWatch(v)), Some(TypedView::ChatWatch(TypedChatWatchView::{ ..v, since: 4568L }))) {
+    panic("same_view ignored since change")
+  }
+}

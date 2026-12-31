@@ -132,10 +132,11 @@ test "vault joins memo: every pinned entry, the standing, signer, language and a
   core.membership.account_sub = "u-other"
   vt_must(vjm_lock(core).members.contains("u-other"), "changed account")
   core.membership.account_sub = "u-alice"
-  for i in 0..<25 {
+  for i in 0..<72 {
     let _ = core.vault_personal_lock("other-" + i.to_string())
-    vt_must(cache.length() <= 16, "bounded cache")
+    vt_must(cache.length() <= 64, "bounded cache")
   }
+  vt_must(cache.length() == 64, "filled to 64 without clear thrashing")
   core.vault_let_go_account()
   vt_must(cache.length() == 0, "account cleared")
   core.stop()

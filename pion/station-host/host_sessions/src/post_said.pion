@@ -27,6 +27,29 @@ fn options_said(card : base_codec::Json) -> String {
   " People can pick, numbered as the card shows them: " + labels.join("; ") + "; a reply option reaches you as their message quoting this one with the option's label (action=close ends the wait silently: you are told the choice with what you are next handed)." + CARD_CLOSED_BY
 }
 
+fn questions_said(card : base_codec::Json) -> String {
+  let qs = match prop(card, "questions") { Arr(xs) => xs; _ => [] }
+  let parts : Array[String] = []
+  let recommended = fn(o : base_codec::Json) -> Bool { prop(o, "recommended") is Bool(true) }
+  for qi in 0..<qs.length() {
+    let q = qs[qi]
+    let multiple = prop(q, "multiple") is Bool(true)
+    let all = match prop(q, "options") { Arr(xs) => xs; _ => [] }
+    let labels : Array[String] = []
+    let say = fn(o : base_codec::Json) -> Unit {
+      labels.push(field(o, "label") + (if recommended(o) { " (recommended)" } else { "" }))
+    }
+    if multiple {
+      for o in all { say(o) }
+    } else {
+      for o in all { if !recommended(o) { say(o) } }
+      for o in all { if recommended(o) { say(o) } }
+    }
+    parts.push("Q" + (qi + 1).to_string() + (if multiple { " (multi)" } else { "" }) + ": " + field(q, "question") + " [" + labels.join("; ") + "]")
+  }
+  " People answer all " + qs.length().to_string() + " questions together (" + parts.join(" | ") + "); their reply reaches you as one message quoting this one with numbered answers." + CARD_CLOSED_BY
+}
+
 fn card_post_said(card : Option[String], ts : String) -> String {
   let c = match card {
     Some(raw) => match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => return "" }
@@ -34,10 +57,13 @@ fn card_post_said(card : Option[String], ts : String) -> String {
   }
   let how = match field(c, "type") {
     "options" => options_said(c)
+    "questions" => questions_said(c)
     "login" => " People finish the login from the card (or its link) in their own browser; when it ends you get a station notice and the card closes."
     _ => " People can write their answer in the card's field; it reaches you as their message quoting this one." + CARD_CLOSED_BY
   }
-  how + " Card message ts: " + ts + "."
+  let title = field(c, "title").trim()
+  let titled = if title != "" { " Card title: " + base_codec::json_stringify(base_codec::json_str(title)) + "." } else { "" }
+  how + titled + " Card message ts: " + ts + "."
 }
 
 // A post that went up off the actor, its answer waiting for what the actor alone knows its agent has not read.

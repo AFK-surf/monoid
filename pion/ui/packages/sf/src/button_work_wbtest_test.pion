@@ -770,6 +770,47 @@ test "an icon button, a bar's round key, its tool, a round button floating over 
 }
 
 ///|
+test "a chip among toggles at work: a spinner in its mark's place, as far across as that and in its ink, never the two at once, the chip not faded; its words read still, they, it and the one beside it where they were; no press taken till it is back" {
+  for comma in [false, true] {
+    for fs in [1.0, 1.3] {
+      let busy = signals::signal(false, same=fn(a, b) { a == b })
+      let pressed = signals::ref_new(0)
+      let t = bw_case(comma, 0, fs, 300.0, fn(col) {
+        col.box(fn(row) {
+          row.row(.Is(true), loc="src/controls/button_work_wbtest_test.pion@ui").gap(.Is(8.0), loc="src/controls/button_work_wbtest_test.pion@ui") |> ignore
+          press_chip_node(row, fn() { "Stop" }, fn() { pressed.v += 1 }, icon="stop", busy=fn() { busy.get() }, loc="src/controls/button_work_wbtest_test.pion@ui") |> ignore
+          toggle_chip_node(row, fn() { "Details" }, fn() { false }, fn() { }, loc="src/controls/button_work_wbtest_test.pion@ui") |> ignore
+        }, loc="src/controls/button_work_wbtest_test.pion@ui")
+        |> ignore
+      })
+      let tag = "comma=\{comma} words at \{bw_n(fs)}"
+      // (all of it but its mark: the words of both, and what is under them)
+      let places = fn() { (t.glyphs_shown(), t.get(.Button, label="Stop").rect, t.get(.Button, label="Details").rect) }
+      let at = places()
+      let mark = (at.1.0 + 10.0, at.1.1, toggle_chip_icon, at.1.3)
+      guard bw_icon(t, mark) is Some((_, _, ink)) else { panic("\{tag}: at rest, no mark") }
+      let steady = fn() {
+        if places() != at { panic("\{tag}: its words, it or the one beside it moved, or faded") }
+        if bw_icon(t, mark) is Some(_) && bw_shown(t, mark).1 is Some(_) { panic("\{tag}: its mark and its spinner one over the other") }
+      }
+      if bw_shown(t, mark).1 is Some(_) || t.wanted_after() != dmath::inf() { panic("\{tag}: something turning at rest") }
+      busy.set(true)
+      bw_frames(t, 300.0, steady)
+      bw_in_place(t, mark, mark, toggle_chip_icon * icon_spin_share, tag)
+      if bw_icon(t, mark) is Some(_) || bw_spin_ink(t) != ink { panic("\{tag}: at work, its mark still shows, or its spinner not in its ink") }
+      if !t.get(.Button, label="Stop").disabled { panic("\{tag}: at work, said to be pressed") }
+      t.click(.Button, label="Stop")
+      busy.set(false)
+      bw_frames(t, 300.0, steady)
+      if !(bw_icon(t, mark) is Some(_)) || !t.drawn_arcs().is_empty() { panic("\{tag}: done, its mark not back, or still turning") }
+      t.click(.Button, label="Stop")
+      if pressed.v != 1 { panic("\{tag}: pressed \{pressed.v} times, once at rest") }
+    }
+  }
+  bw_over()
+}
+
+///|
 test "an icon button said not to be pressed fades, but not at work: that is drawn as at work alone; one that may be at work is at rest drawn as one that never is" {
   for comma in [false, true] {
     let drawn = fn(busy : Option[Bool], held : Bool) {
@@ -1044,7 +1085,7 @@ test "a way of telling turned off, that on its way: shown so at once, a ring in 
 ///|
 test "a control at work in a row that is pressed too: a press on it, by the mouse or a finger, is neither its own nor the row's; not lit under the pointer, nothing of it sunk or rippling as it is held, read out as it says it is, as one that cannot be pressed; done, its own again, but of no hand that was down before it was drawn done, let go or heard of after" {
   for comma in [false, true] {
-    for kind in ["icon", "button", "box", "ripple", "words", "send", "round", "panel", "float", "pill"] {
+    for kind in ["icon", "button", "box", "ripple", "words", "send", "round", "chip", "panel", "float", "pill"] {
       // (named by its words alone, or saying more of itself: of a floating button what is given back is its room)
       for more in if kind == "float" { [false] } else { [false, true] } {
         let name = if more { "Key of this row" } else { "Key" }
@@ -1067,6 +1108,7 @@ test "a control at work in a row that is pressed too: a press on it, by the mous
               "send" => send_button_node(row, label, fn() { !on() }, on, go, loc="src/controls/button_work_wbtest_test.pion@ui")
               "words" => text_action_node(row, label, go, busy=on, loc="src/controls/button_work_wbtest_test.pion@ui")
               "round" => round_key_node_by(row, "close", label, fn(_) { go() }, 34.0, 20.0, fn() { theme().p.text }, Option::None, Option::None, "", busy=on)
+              "chip" => press_chip_node(row, label, go, icon="stop", busy=on, loc="src/controls/button_work_wbtest_test.pion@ui")
               // (its words' ink the hand's as well as its ground)
               "panel" => panel_button_node(row, label, go, tone=.Quiet, busy=on)
               "float" => float_button_node(row, "arrow-down", label, go, busy=on)

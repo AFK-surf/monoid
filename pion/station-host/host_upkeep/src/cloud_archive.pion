@@ -5,6 +5,7 @@
 // `cloud_archive_upkeep.pion`.
 
 import "host_mesh"
+import "host_shim"
 import "transcript_io"
 import "base_codec"
 import "crypto"
@@ -496,7 +497,7 @@ fn ca_files_under(dir : String, real_root : String, skip : Array[String] = [], m
 fn ca_uploads_of(data_dir : String, session_key : String, workspace : String, real_data : String) -> Result[Array[String], String] {
   let dir = match station_sys::realpath_err(workspace) {
     Ok(real_ws) if within(real_ws, real_data + "/sessions") => real_ws + "/uploads"
-    _ => real_data + "/session-uploads/" + crypto::sha256_hex(session_key.to_bytes()).slice(0, 24)
+    _ => real_data + "/session-uploads/" + host_shim::sha256_hex(session_key.to_bytes()).slice(0, 24)
   }
   let _ = data_dir
   if !within(dir, real_data) { return Ok([]) }
@@ -693,7 +694,7 @@ fn CloudArchive::catalog(self : CloudArchive, db : sql_db::Db, t : station_repli
   ws : String, origin : String) -> Result[Catalog,String] {
   let access = catalog_access(db,t,ws,origin,self.cfg.origin,(self.cfg.formerly)(),self.cfg.backup)?
   let sink = self.sink_of(t)?
-  Catalog::open(self.client_of(t),ws,origin,Some(access),sink=Some(sink))
+  Catalog::open(self.client_of(t),ws,origin,Some(access),sink=Some(sink),leaf_cache_root=cloud_leaf_cache_root(self.cfg.data))
 }
 
 struct ArchiveWriter {

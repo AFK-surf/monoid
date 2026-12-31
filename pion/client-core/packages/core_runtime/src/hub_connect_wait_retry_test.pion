@@ -238,6 +238,7 @@ test "hub_connect_wait_retry: transient Hub WS disconnect keeps Hub rows as reco
 
   unsafe { pion_rt_test_emitted_clear() }
   hcw_disconnect_ws(h)
+  let _ = drain_and_emit(sess)
   let disconnected = emitted_view(81L, previous=initial)
   let disc_wait = present::cj_at(disconnected, "wait")
   hcw_must(present::cj_arr(disconnected, "items").length() == 1, "Hub row retained during disconnect")
@@ -256,6 +257,7 @@ test "hub_connect_wait_retry: transient Hub WS disconnect keeps Hub rows as reco
   let _ = h.rt.run_ready()
   hcw_connect_hub(h, url, 18)
   let second = hub_ws_sent(h, "connect.list")
+  let _ = drain_and_emit(sess)
   let handshaked = emitted_view(81L, previous=disconnected)
   hcw_must(present::cj_arr(handshaked, "items").length() == 1, "Hub row retained while post-reconnect connect.list is in flight")
   hcw_must(!hcw_hub_available(handshaked), "hubCanManage stays false before fresh connect.list.ok")
@@ -268,6 +270,7 @@ test "hub_connect_wait_retry: transient Hub WS disconnect keeps Hub rows as reco
   // Fresh connect.list.ok replaces the retained row with live data.
   unsafe { pion_rt_test_emitted_clear() }
   hub_ws_reply(h, "{\"type\":\"connect.list.ok\",\"id\":\"" + second + "\",\"connects\":[" + hcw_hub_row("hub-bot-fresh") + "]}")
+  let _ = drain_and_emit(sess)
   let recovered = emitted_view(81L, previous=handshaked)
   let rec_wait = present::cj_at(recovered, "wait")
   hcw_must(present::cj_arr(recovered, "items").length() == 1, "fresh Hub row present after reconnect")
@@ -309,6 +312,7 @@ test "hub_connect_wait_retry: transient Hub WS disconnect keeps Hub rows as reco
 
   unsafe { pion_rt_test_emitted_clear() }
   hcw_disconnect_ws(h)
+  let _ = drain_and_emit(sess)
   let disconnected = emitted_view(82L, previous=initial)
   let disc_wait = present::cj_at(disconnected, "wait")
   hcw_must(present::cj_arr(disconnected, "items").length() == 2, "station and retained Hub row remain while Hub reconnects")
@@ -327,6 +331,7 @@ test "hub_connect_wait_retry: transient Hub WS disconnect keeps Hub rows as reco
   hcw_connect_hub(h, url, 22)
   let second = hub_ws_sent(h, "connect.list")
   hub_ws_reply(h, "{\"type\":\"connect.list.ok\",\"id\":\"" + second + "\",\"connects\":[" + hcw_hub_row("hub-bot") + "]}")
+  let _ = drain_and_emit(sess)
   let recovered = emitted_view(82L, previous=disconnected)
   let rec_wait = present::cj_at(recovered, "wait")
   hcw_must(present::cj_arr(recovered, "items").length() == 2, "station and Hub rows both restored")
@@ -358,6 +363,7 @@ test "hub_connect_wait_retry: connect.list error frame and timeout show failing 
 
   unsafe { pion_rt_test_emitted_clear() }
   hub_ws_reply(h, "{\"type\":\"error\",\"id\":\"" + first + "\",\"error\":\"hub list temporarily unavailable\"}")
+  let _ = drain_and_emit(sess)
   let after_err = emitted_view(83L, previous=loading)
   let err_wait = present::cj_at(after_err, "wait")
   let err_failing = present::cj_arr(err_wait, "failing")
@@ -381,6 +387,7 @@ test "hub_connect_wait_retry: connect.list error frame and timeout show failing 
   unsafe { pion_rt_test_emitted_clear() }
   h.rt.advance(7000)
   let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
   let after_timeout = emitted_view(83L, previous=after_err)
   let timeout_wait = present::cj_at(after_timeout, "wait")
   let timeout_failing = present::cj_arr(timeout_wait, "failing")
@@ -397,6 +404,7 @@ test "hub_connect_wait_retry: connect.list error frame and timeout show failing 
 
   unsafe { pion_rt_test_emitted_clear() }
   hub_ws_reply(h, "{\"type\":\"connect.list.ok\",\"id\":\"" + third + "\",\"connects\":[" + hcw_hub_row("hub-recovered") + "]}")
+  let _ = drain_and_emit(sess)
   let recovered = emitted_view(83L, previous=after_timeout)
   let rec_wait = present::cj_at(recovered, "wait")
   hcw_must(present::cj_arr(recovered, "items").length() == 1, "recovered Hub row shown")
@@ -460,6 +468,7 @@ test "hub_connect_wait_retry: permanent token refusal and welcome without connec
 
   unsafe { pion_rt_test_emitted_clear() }
   h1.reply(grant1, 403, "{\"error\":\"forbidden\"}")
+  let _ = drain_and_emit(sess1)
   let refused = emitted_view(87L, previous=pending1)
   let refused_wait = present::cj_at(refused, "wait")
   hcw_must(!present::cj_true(refused_wait, "reading"), "403 refusal clears wait.reading")
@@ -481,6 +490,7 @@ test "hub_connect_wait_retry: permanent token refusal and welcome without connec
 
   unsafe { pion_rt_test_emitted_clear() }
   hcw_connect_hub(h2, url, 51, caps="[\"streams-v1\"]")
+  let _ = drain_and_emit(sess2)
   let no_cap = emitted_view(88L, previous=pending2)
   let no_cap_wait = present::cj_at(no_cap, "wait")
   hcw_must(!present::cj_true(no_cap_wait, "reading"), "welcome without connectors clears wait.reading")
@@ -576,6 +586,7 @@ test "hub_connect_wait_retry: retained snapshot clears on terminal states and st
   let _ = h1.rt.run_ready()
   guard h1.take_fetch(IT_ORIGIN + "/v1/hub/token") is Some(refuse_grant) else { panic("no retry grant requested") }
   h1.reply(refuse_grant, 403, "{\"error\":\"forbidden\"}")
+  let _ = drain_and_emit(sess1)
   let v1_ref = emitted_view(91L, previous=v1_disc)
   hcw_must(present::cj_arr(v1_ref, "items").length() == 0, "403 refusal clears retained Hub rows")
   hcw_must(!present::cj_true(present::cj_at(v1_ref, "wait"), "reading"), "403 refusal clears wait.reading")
@@ -597,12 +608,14 @@ test "hub_connect_wait_retry: retained snapshot clears on terminal states and st
   let v2 = emitted_view(92L)
   unsafe { pion_rt_test_emitted_clear() }
   hcw_disconnect_ws(h2)
+  let _ = drain_and_emit(sess2)
   let v2_disc = emitted_view(92L, previous=v2)
   hcw_must(present::cj_arr(v2_disc, "items").length() == 1, "retained before welcome without connectors")
   unsafe { pion_rt_test_emitted_clear() }
   h2.rt.advance(2000)
   let _ = h2.rt.run_ready()
   hcw_connect_hub(h2, url, 73, caps="[\"streams-v1\"]")
+  let _ = drain_and_emit(sess2)
   let v2_nocap = emitted_view(92L, previous=v2_disc)
   hcw_must(present::cj_arr(v2_nocap, "items").length() == 0, "missing connectors cap clears retained Hub rows")
   hcw_must(!present::cj_true(present::cj_at(v2_nocap, "wait"), "reading"), "missing connectors cap clears wait.reading")
@@ -649,6 +662,7 @@ test "hub_connect_wait_retry: retained snapshot clears on terminal states and st
 
   unsafe { pion_rt_test_emitted_clear() }
   hcw_disconnect_ws(h3)
+  let _ = drain_and_emit(sess3)
   let v3_disc = emitted_view(93L, previous=v3)
   let d3_disc = emitted_view(94L, previous=d3)
   hcw_must(present::cj_arr(v3_disc, "items").length() == 2, "no duplicate offline claim while Hub row is retained")
@@ -671,6 +685,7 @@ test "hub_connect_wait_retry: retained snapshot clears on terminal states and st
   hcw_connect_hub(h3, url, 75)
   let list3_err = hub_ws_sent(h3, "connect.list")
   hub_ws_reply(h3, "{\"type\":\"error\",\"id\":\"" + list3_err + "\",\"error\":\"list boom\"}")
+  let _ = drain_and_emit(sess3)
   let v3_err = emitted_view(93L, previous=v3_disc)
   hcw_must(present::cj_arr(v3_err, "items").length() == 2, "retained rows remain on post-reconnect connect.list error")
   hcw_must(!hcw_hub_available(v3_err), "hubCanManage stays false on post-reconnect error")
@@ -681,6 +696,7 @@ test "hub_connect_wait_retry: retained snapshot clears on terminal states and st
   let _ = h3.rt.run_ready()
   let list3_empty = hub_ws_sent(h3, "connect.list")
   hub_ws_reply(h3, "{\"type\":\"connect.list.ok\",\"id\":\"" + list3_empty + "\",\"connects\":[]}")
+  let _ = drain_and_emit(sess3)
   let v3_empty = emitted_view(93L, previous=v3_err)
   hcw_must(present::cj_arr(v3_empty, "items").length() == 1, "empty list replaces retained Hub rows so offline claim shows once")
   hcw_must(hcw_hub_available(v3_empty), "hubCanManage true on empty fresh list")
@@ -690,14 +706,17 @@ test "hub_connect_wait_retry: retained snapshot clears on terminal states and st
   let _ = sess3.core.auth.bump_workspace(IT_WS1)
   let list3_reloaded = hub_ws_sent(h3, "connect.list")
   hub_ws_reply(h3, "{\"type\":\"connect.list.ok\",\"id\":\"" + list3_reloaded + "\",\"connects\":[" + hcw_hub_row("hub-bot") + "]}")
+  let _ = drain_and_emit(sess3)
   let v3_reloaded = emitted_view(93L, previous=v3_empty)
   hcw_must(hcw_find_item(v3_reloaded, "hub", "hub-bot").is_some(), "Hub row reloaded before bump_workspace")
   unsafe { pion_rt_test_emitted_clear() }
   let _ = sess3.core.auth.bump_workspace(IT_WS1)
+  let _ = drain_and_emit(sess3)
   let v3_bump = emitted_view(93L, previous=v3_reloaded)
   hcw_must(present::cj_arr(v3_bump, "items").length() == 1 && hcw_find_item(v3_bump, "hub", "hub-bot").is_none(), "bump_workspace hides old Hub row immediately")
   let list3_after_bump = hub_ws_sent(h3, "connect.list")
   hub_ws_reply(h3, "{\"type\":\"connect.list.ok\",\"id\":\"" + list3_after_bump + "\",\"connects\":[" + hcw_hub_row("hub-bot") + "]}")
+  let _ = drain_and_emit(sess3)
   let v3_after_bump = emitted_view(93L, previous=v3_bump)
   hcw_must(hcw_find_item(v3_after_bump, "hub", "hub-bot").is_some(), "fresh row returns after bump_workspace")
 
@@ -707,6 +726,7 @@ test "hub_connect_wait_retry: retained snapshot clears on terminal states and st
   url2_routes.set(IT_WS1, url2)
   unsafe { pion_rt_test_emitted_clear() }
   pool3.configure(url2_routes)
+  let _ = drain_and_emit(sess3)
   let v3_url2 = emitted_view(93L, previous=v3_after_bump)
   hcw_must(hcw_find_item(v3_url2, "hub", "hub-bot").is_none(), "Hub URL switch clears old Hub row immediately")
 
@@ -719,6 +739,7 @@ test "hub_connect_wait_retry: retained snapshot clears on terminal states and st
   hcw_connect_hub_ws(h3, url, 76, [IT_WS1])
   let list3_u1 = hub_ws_sent(h3, "connect.list")
   hcw_ws_reply_for(h3, 76, "{\"type\":\"connect.list.ok\",\"id\":\"" + list3_u1 + "\",\"connects\":[" + hcw_hub_row("hub-bot") + "]}")
+  let _ = drain_and_emit(sess3)
   let v3_u1 = emitted_view(93L, previous=v3_url2)
   hcw_must(hcw_find_item(v3_u1, "hub", "hub-bot").is_some(), "Hub row loaded on url1")
 
@@ -727,6 +748,7 @@ test "hub_connect_wait_retry: retained snapshot clears on terminal states and st
   sibling_routes.set(IT_WS2, url)
   unsafe { pion_rt_test_emitted_clear() }
   pool3.configure(sibling_routes)
+  let _ = drain_and_emit(sess3)
   let v3_sib = emitted_view(93L, previous=v3_u1)
   match hcw_find_item(v3_sib, "hub", "hub-bot") {
     Some(item) => hcw_must(hcw_item_presence(item) == Some("busy"), "sibling route rebuild retains Hub row as reconnecting")
@@ -738,6 +760,7 @@ test "hub_connect_wait_retry: retained snapshot clears on terminal states and st
   hcw_connect_hub_ws(h3, url, 77, [IT_WS1, IT_WS2])
   let list3_sib = hub_ws_sent(h3, "connect.list")
   hcw_ws_reply_for(h3, 77, "{\"type\":\"connect.list.ok\",\"id\":\"" + list3_sib + "\",\"connects\":[" + hcw_hub_row("hub-bot") + "]}")
+  let _ = drain_and_emit(sess3)
   let v3_sib_ok = emitted_view(93L, previous=v3_sib)
   match hcw_find_item(v3_sib_ok, "hub", "hub-bot") {
     Some(item) => hcw_must(hcw_item_presence(item) == Some("online"), "Hub row returns online after sibling rebuild")
@@ -746,6 +769,7 @@ test "hub_connect_wait_retry: retained snapshot clears on terminal states and st
 
   unsafe { pion_rt_test_emitted_clear() }
   pool3.configure(Map::new())
+  let _ = drain_and_emit(sess3)
   let v3_removed = emitted_view(93L, previous=v3_sib_ok)
   let d3_removed = emitted_view(94L, previous=d3_disc)
   hcw_must(hcw_find_item(v3_removed, "hub", "hub-bot").is_none(), "route removal clears Hub row immediately")
@@ -786,6 +810,7 @@ test "hub_connect_wait_retry: review guards cover error display, welcomed-stale 
   let d1 = emitted_view(96L)
   unsafe { pion_rt_test_emitted_clear() }
   hcw_disconnect_ws_for(h1, 81)
+  let _ = drain_and_emit(sess1)
   let v1_disc = emitted_view(95L, previous=v1)
   let d1_disc = emitted_view(96L, previous=d1)
   let d1_conn = present::cj_at(present::cj_at(d1_disc, "connect"), "connection")
@@ -826,6 +851,7 @@ test "hub_connect_wait_retry: review guards cover error display, welcomed-stale 
   unsafe { pion_rt_test_emitted_clear() }
   h1.rt.advance(30000)
   let _ = h1.rt.run_ready()
+  let _ = drain_and_emit(sess1)
   let v1_timeout = emitted_view(95L, previous=v1_disc)
   hcw_must(hcw_find_item(v1_timeout, "hub", "hub-ok").is_some(), "retained row stays on post-reconnect connect.list timeout")
   hcw_must(present::cj_arr(present::cj_at(v1_timeout, "wait"), "failing").length() == 1, "wait.failing populated on post-reconnect timeout")
@@ -838,6 +864,7 @@ test "hub_connect_wait_retry: review guards cover error display, welcomed-stale 
   let list1_forb = hcw_ws_sent_for(h1, 83, "connect.list")
   unsafe { pion_rt_test_emitted_clear() }
   hcw_ws_reply_for(h1, 83, "{\"type\":\"error\",\"id\":\"" + list1_forb + "\",\"code\":\"forbidden\",\"error\":\"denied\"}")
+  let _ = drain_and_emit(sess1)
   let v1_forb = emitted_view(95L, previous=v1_timeout)
   hcw_must(present::cj_arr(v1_forb, "items").length() == 0, "connect.list forbidden clears retained rows immediately")
   let forb_calls = [
@@ -893,10 +920,12 @@ test "hub_connect_wait_retry: review guards cover error display, welcomed-stale 
   unsafe { pion_rt_test_emitted_clear() }
   hcw_ws_reply_for(h2, 85, "{\"type\":\"welcome\",\"caps\":[\"streams-v1\"]}")
   let _ = hcw_ws_sent_for(h2, 85, "client.stations")
+  let _ = drain_and_emit(sess2)
   let v2_welcome = emitted_view(97L, previous=v2_disc)
   hcw_must(present::cj_arr(v2_welcome, "items").length() == 0, "welcome without connectors clears retained rows before rosters finish")
   h2.rt.advance(25000)
   let _ = h2.rt.run_ready()
+  let _ = drain_and_emit(sess2)
   let v2_after = emitted_view(97L, previous=v2_welcome)
   hcw_must(present::cj_arr(v2_after, "items").length() == 0, "retained rows stay cleared after roster handshake timeout")
   clear_hub_pool(sess2)
@@ -915,10 +944,12 @@ test "hub_connect_wait_retry: review guards cover error display, welcomed-stale 
   send(h3, sess3, "{\"id\":98,\"subscribe\":{\"topic\":\"connects\",\"scope\":\"" + IT_WS1 + "\"}}")
   let v3 = emitted_view(98L)
   hcw_disconnect_ws_for(h3, 86)
+  let _ = drain_and_emit(sess3)
   let v3_stale = emitted_view(98L, previous=v3)
   hcw_must(hcw_find_item(v3_stale, "hub", "hub-bot").is_some(), "stale row held before bump")
   unsafe { pion_rt_test_emitted_clear() }
   let _ = sess3.core.auth.bump_workspace(IT_WS1)
+  let _ = drain_and_emit(sess3)
   let v3_bump = emitted_view(98L, previous=v3_stale)
   hcw_must(present::cj_arr(v3_bump, "items").length() == 0, "bump_workspace clears already-stale row")
   h3.rt.advance(2000)
@@ -934,6 +965,7 @@ test "hub_connect_wait_retry: review guards cover error display, welcomed-stale 
   url2_routes.set(IT_WS1, url2)
   unsafe { pion_rt_test_emitted_clear() }
   pool3.configure(url2_routes)
+  let _ = drain_and_emit(sess3)
   let v3_url = emitted_view(98L, previous=v3b_stale)
   hcw_must(present::cj_arr(v3_url, "items").length() == 0, "URL switch clears already-stale row")
   clear_hub_pool(sess3)
@@ -961,6 +993,7 @@ test "hub_connect_wait_retry: review guards cover error display, welcomed-stale 
   hcw_connect_hub_ws(h4, url, 89, [IT_WS1], org_exp=now_secs + 3600L, expires_at=now_secs + 7200L)
   // Disconnect B (89) and reconnect to C (90), leaving C's connect.list pending.
   hcw_disconnect_ws_for(h4, 89)
+  let _ = drain_and_emit(sess4)
   let v4_disc = emitted_view(99L, previous=v4)
   h4.rt.advance(2000)
   let _ = h4.rt.run_ready()
@@ -969,6 +1002,7 @@ test "hub_connect_wait_retry: review guards cover error display, welcomed-stale 
   // Late reply from draining link A arrives while C's connect.list is in flight.
   unsafe { pion_rt_test_emitted_clear() }
   hcw_ws_reply_for(h4, 88, "{\"type\":\"connect.list.ok\",\"id\":\"" + list4_a + "\",\"connects\":[" + hcw_hub_row("hub-from-a") + "]}")
+  let _ = drain_and_emit(sess4)
   let v4_late = emitted_view(99L, previous=v4_disc)
   hcw_must(!hcw_hub_available(v4_late), "late draining reply must not flip hubCanManage true")
   hcw_must(hcw_find_item(v4_late, "hub", "hub-from-a").is_none(), "late draining reply must not overwrite retained snapshot")
@@ -976,6 +1010,7 @@ test "hub_connect_wait_retry: review guards cover error display, welcomed-stale 
   // C fails: wait.failing must still appear (not hidden by late draining A reply).
   unsafe { pion_rt_test_emitted_clear() }
   hcw_ws_reply_for(h4, 90, "{\"type\":\"error\",\"id\":\"" + list4_c + "\",\"error\":\"c failed\"}")
+  let _ = drain_and_emit(sess4)
   let v4_err = emitted_view(99L, previous=v4_late)
   hcw_must(!hcw_hub_available(v4_err), "hubCanManage stays false after C error")
   hcw_must(present::cj_arr(present::cj_at(v4_err, "wait"), "failing").length() == 1, "C error surfaces in wait.failing after ignored draining reply")
@@ -1004,6 +1039,7 @@ test "hub_connect_wait_retry: review guards cover error display, welcomed-stale 
   let _ = h5.rt.run_ready()
   hcw_connect_hub_ws(h5, url, 92, [IT_WS1], caps="[\"streams-v1\"]", org_exp=now5 + 3600L, expires_at=now5 + 7200L)
   let _ = h5.rt.run_ready()
+  let _ = drain_and_emit(sess5)
   let v5_nocap = emitted_view(100L, previous=v5)
   let d5_nocap = emitted_view(101L, previous=d5)
   hcw_must(present::cj_arr(v5_nocap, "items").length() == 0, "rotation to Hub without connectors clears list immediately")
@@ -1012,6 +1048,7 @@ test "hub_connect_wait_retry: review guards cover error display, welcomed-stale 
   hcw_must(d5_nocap is base_codec::Json::Null, "rotation without connectors clears detail immediately")
   unsafe { pion_rt_test_emitted_clear() }
   hcw_disconnect_ws_for(h5, 92)
+  let _ = drain_and_emit(sess5)
   let v5_disc = emitted_view(100L, previous=v5_nocap)
   hcw_must(present::cj_arr(v5_disc, "items").length() == 0, "disconnecting rotated Hub without connectors does not restore old rows")
   clear_hub_pool(sess5)

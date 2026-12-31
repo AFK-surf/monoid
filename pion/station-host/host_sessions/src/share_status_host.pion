@@ -163,7 +163,7 @@ fn ProfileDoor::handle_host_status_ask(
 ) -> Bool {
   self.flush_pending_profile(db, profile_id)
   let (_, stored_q) = status_of(db, profile_id)
-  if restricted != "" && station_drivers::account_restricted(restricted) {
+  if restricted != "" && station_drivers::provider_account_restricted(restricted) {
     let was_restricted = stored_is_restricted_blocked(stored_q)
     if !was_restricted {
       write_restricted_quota_status(db, failover_words_for(w_opt, self.data), profile_id, restricted, now_ms)
@@ -635,17 +635,24 @@ fn drain_borrow_wake(
   owner.borrow.renew(w, s, owner.data, owner)
   phase(PHASE_BORROW_STATUSES)
   owner.borrow.drain_placed_statuses(w, db, owner=Some(owner))
+  // Snapshot pending lend replies before draining share events so events emitted before a reply
+  // are committed first, while HostRecovered only clears older errors and never wipes replies in this batch.
+  let pending_replies = owner.borrow.take_replies()
   phase(PHASE_BORROW_EVENTS)
   let ev_changed = profiles.drain_share_events_at(Some(w), db, owner, owner.wall_ms(w))
   if owner.borrow.publish_placed || ev_changed { owner.borrow.publish_placed = false; publish() }
   phase(PHASE_BORROW_DRAIN)
-  let drained = owner.borrow.drain(w)
+  let drained = owner.borrow.apply_replies(w, pending_replies)
   // (after: what a lender said with an answer is heard before the answer is, so whoever goes on with it knows)
   let limits = team_take(Some(w), db, owner, owner.wall_ms(w))
   if limits { publish() }
   let changed = limits || drained
   if changed {
     phase(PHASE_BORROW_REPLAY)
+    // Snapshot both waiter sets before replay_parked can consume lent[key].
+    for k in ready_login_starts(owner, None) {
+      owner.borrow.woken_login_starts.set(k, owner.failover.login_starts[k].turn)
+    }
     for k in owner.borrow.ready_resumes() { replay_parked(w, s, engine, db, owner, k) }
   }
   phase(0)

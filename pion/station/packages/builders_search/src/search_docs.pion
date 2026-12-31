@@ -31,7 +31,9 @@ struct ThreadMsgState {
   archived : Bool
   surface : String
   title : String
+  requested_messages : Bool
   mut wants_messages : Bool
+  mut emitted_any : Bool
   mut has_edits : Option[Bool]
   // Whether the thread holds a letter, as the window's snapshot read it (`read_thread_window`); None: not known.
   mut has_letters : Option[Bool]
@@ -171,6 +173,20 @@ pub struct ReadingStepper {
   mut sidecar_state : Option[SidecarActiveState]
   mut jobs_sidecar_state : Option[JobsSidecarActiveState]
   mut win_used_sidecar : Bool
+  mut cand_direct : Bool
+  mut cand_includes_chat : Bool
+  mut cand_chat_drifted : Bool
+  mut cand_end : Int64
+  mut cand_queue : Array[Int64]
+  mut cand_queue_pos : Int
+  mut cand_cursor : Option[Int64]
+  mut cand_page_direct : Bool
+  mut cand_dirty_page : Bool
+  mut cand_need_reval : Bool
+  mut cand_drifted_tail : Bool
+  mut win_stale_meta : Bool
+  mut scope_checked_dv : Int64
+  cand_skip_full : Map[Int64, Bool]
   mut idx_status : String
   mut idx_cand_threads : Int
   mut idx_cand_blocks : Int
@@ -318,6 +334,20 @@ pub fn ReadingStepper::new(
     sidecar_state: None,
     jobs_sidecar_state: None,
     win_used_sidecar: false,
+    cand_direct: false,
+    cand_includes_chat: false,
+    cand_chat_drifted: false,
+    cand_end: 0L,
+    cand_queue: [],
+    cand_queue_pos: 0,
+    cand_cursor: None,
+    cand_page_direct: false,
+    cand_dirty_page: false,
+    cand_need_reval: false,
+    cand_drifted_tail: false,
+    win_stale_meta: false,
+    scope_checked_dv: -1L,
+    cand_skip_full: Map::new(),
     idx_status: "disabled",
     idx_cand_threads: 0,
     idx_cand_blocks: 0,
@@ -404,6 +434,32 @@ fn ReadingStepper::emit_pending(self : ReadingStepper, client : builders_core::S
   }
 }
 
+fn check_scope_ready(db : sql_db::Db) -> Result[Bool, String] {
+  let has_tbl = match db_exists(db, "table", "search_scope_meta") {
+    Ok(v) => v
+    Err(_) => return Ok(false)
+  }
+  if !has_tbl {
+    return Ok(false)
+  }
+  let meta = match db_one(
+    db,
+    "SELECT version, threads_done, members_done,\n      EXISTS (SELECT 1 FROM search_scope_sessions_dirty LIMIT 1) OR EXISTS (SELECT 1 FROM search_scope_members_dirty LIMIT 1)\n        OR EXISTS (SELECT 1 FROM search_scope_threads_dirty LIMIT 1) AS dirty FROM search_scope_meta WHERE id = 1",
+    [],
+  ) {
+    Ok(Some(m)) => m
+    Ok(None) => return Ok(false)
+    Err(_) => return Ok(false)
+  }
+  let is1 = fn(k : String) -> Bool {
+    match meta.get(k) {
+      Some(base_codec::Json::Num(n, _)) => n == 1.0
+      _ => false
+    }
+  }
+  Ok(is1("version") && is1("threads_done") && is1("members_done") && !is1("dirty"))
+}
+
 fn ReadingStepper::scope_page(
   self : ReadingStepper,
   db : sql_db::Db,
@@ -461,7 +517,7 @@ fn ReadingStepper::scope_page(
       if asker.home {
         scopes.push((0, ""))
       }
-      let candidates : Array[Double] = []
+      let candidates : Array[base_codec::Json] = []
       let lim = base_codec::json_int(SEARCH_BATCH)
       let desc = self.bounded
       for i in 0..<scopes.length() {
@@ -494,9 +550,9 @@ fn ReadingStepper::scope_page(
           }
         }
         for j in 0..<rows.length() {
-          match json_num_of(row_field(rows[j], "thread")) {
-            Some(t) => candidates.push(t)
-            None => ()
+          let tv = row_field(rows[j], "thread")
+          if exact_key(tv).is_some() || json_num_of(tv).is_some() {
+            candidates.push(tv)
           }
         }
       }
@@ -522,17 +578,17 @@ fn ReadingStepper::scope_page(
           }
         }
         for j in 0..<rows.length() {
-          match json_num_of(row_field(rows[j], "thread")) {
-            Some(t) => candidates.push(t)
-            None => ()
+          let tv = row_field(rows[j], "thread")
+          if exact_key(tv).is_some() || json_num_of(tv).is_some() {
+            candidates.push(tv)
           }
         }
       }
-      let seen : Map[Int64, Bool] = Map::new()
-      let out : Array[Double] = []
+      let seen : Map[String, Bool] = Map::new()
+      let out : Array[base_codec::Json] = []
       for i in 0..<candidates.length() {
         let c = candidates[i]
-        let ck = c.to_int64()
+        let ck = thread_key(c)
         match seen.get(ck) {
           Some(_) => ()
           None => {
@@ -543,15 +599,25 @@ fn ReadingStepper::scope_page(
       }
       sort_by(
         out,
-        fn(a : Double, b : Double) -> Int {
-          let c = if a < b { -1 } else if a > b { 1 } else { 0 }
+        fn(a : base_codec::Json, b : base_codec::Json) -> Int {
+          let c = match (exact_key(a), exact_key(b)) {
+            (Some(ai), Some(bi)) => if ai < bi { -1 } else if ai > bi { 1 } else { 0 }
+            _ => {
+              let ad = json_num_of(a).unwrap_or(0.0)
+              let bd = json_num_of(b).unwrap_or(0.0)
+              if ad < bd { -1 } else if ad > bd { 1 } else { 0 }
+            }
+          }
           if desc { -c } else { c }
         },
       )
       let res : Array[base_codec::Json] = []
       let take_n = if out.length() < SEARCH_BATCH { out.length() } else { SEARCH_BATCH }
       for i in 0..<take_n {
-        res.push(sql_db::double_to_json(out[i]))
+        match exact_key(out[i]) {
+          Some(v) => res.push(sql_db::int64_to_json(v))
+          None => res.push(out[i])
+        }
       }
       Ok(Some(res))
     },
@@ -590,7 +656,20 @@ fn ReadingStepper::take_thread(
     let end = if ids.length() < bound { ids.length() } else { bound }
     self.thread_win = Map::new()
     self.win_page = -1
+    self.win_stale_meta = false
+    let had_sc = self.sidecar_state.is_some()
     let win = self.read_thread_window(db, ids, idx, end)?
+    if self.cand_dirty_page || self.win_stale_meta || (had_sc && self.window_revision.is_none()) {
+      let k = thread_key(ids[idx])
+      let prep = win.get(k)
+      self.thread_win = Map::new()
+      self.win_page = -1
+      return match prep {
+        Some(ThreadPrep::Ready(st)) => Ok((Some(st), true))
+        Some(ThreadPrep::Broken(e)) => Err(e)
+        _ => Ok((None, true))
+      }
+    }
     self.thread_win = win
     self.win_page = self.thread_page
     self.win_start = idx
@@ -687,6 +766,7 @@ fn ReadingStepper::add_messages(self : ReadingStepper, db : sql_db::Db, st : Thr
     self.pages.add_matched_message(st.ws, at, fn() -> Result[Doc, String] {
       self.message_doc(db, st, m, at)
     }, tie~)?
+    st.emitted_any = true
   }
   Ok(())
 }
@@ -907,15 +987,26 @@ fn ReadingStepper::take_pin(self : ReadingStepper, prev_dv : Int64, pin : Sideca
   }
   match pin {
     SidecarPin::Held(v, tc, window_ok) => {
+      if self.cand_includes_chat && !window_ok {
+        self.cand_chat_drifted = true
+      }
       if v != prev_dv {
         match self.window_revision {
           Some((wv, wc)) if window_ok && wv == prev_dv && wc == tc => self.window_revision = Some((v, tc))
-          _ => self.window_revision = None
+          _ => {
+            self.window_revision = None
+            self.win_page = -1
+            self.thread_win = Map::new()
+            self.win_stale_meta = true
+          }
         }
       }
       true
     }
     SidecarPin::Refreshed(_, _, touched) => {
+      if self.cand_includes_chat {
+        self.cand_chat_drifted = true
+      }
       match self.sidecar_state {
         Some(sc) => {
           self.idx_cand_threads = sc.candidates.cand_threads
@@ -928,19 +1019,47 @@ fn ReadingStepper::take_pin(self : ReadingStepper, prev_dv : Int64, pin : Sideca
         None => ()
       }
       self.window_revision = None
+      self.win_page = -1
+      self.thread_win = Map::new()
+      self.win_stale_meta = true
       if touched.length() > 0 {
-        self.win_page = -1
-        self.thread_win = Map::new()
+        if self.cand_direct && !self.cand_includes_chat {
+          let cur_tid = match cur {
+            Some(st) => exact_key(st.id)
+            None => None
+          }
+          let eff_cursor = match cur_tid {
+            Some(ct) => Some(ct)
+            None => self.cand_cursor
+          }
+          let add : Array[Int64] = []
+          for t in touched {
+            if t <= self.cand_end && self.cand_after(t, eff_cursor) {
+              add.push(t)
+            }
+          }
+          if add.length() > 0 {
+            self.merge_cand_queue(add)
+            self.cand_dirty_page = true
+          }
+        }
         match cur {
-          Some(st) if st.sidecar_blocks.is_some() => {
+          Some(st) => {
             let grew = match exact_key(st.id) {
               Some(t) => touched.contains(t)
               None => true
             }
             if grew {
-              st.sidecar_blocks = None
-              st.sidecar_block_idx = 0
-              st.sidecar_buf.clear()
+              if st.sidecar_blocks.is_some() {
+                st.sidecar_blocks = None
+                st.sidecar_block_idx = 0
+                st.sidecar_buf.clear()
+              }
+              if st.requested_messages && !st.wants_messages {
+                st.wants_messages = true
+                st.has_edits = None
+                st.has_letters = None
+              }
             }
           }
           _ => ()
@@ -949,6 +1068,16 @@ fn ReadingStepper::take_pin(self : ReadingStepper, prev_dv : Int64, pin : Sideca
       true
     }
     SidecarPin::Drifted => {
+      match cur {
+        Some(st) => {
+          if st.requested_messages && !st.wants_messages {
+            st.wants_messages = true
+            st.has_edits = None
+            st.has_letters = None
+          }
+        }
+        None => ()
+      }
       self.drop_sidecar_on_drift()
       false
     }
@@ -1036,6 +1165,336 @@ fn ReadingStepper::step_data_version(self : ReadingStepper, db : sql_db::Db) -> 
     Err(_) => ()
   }
   dv
+}
+
+fn ReadingStepper::has_remaining_threads(
+  self : ReadingStepper,
+  db : sql_db::Db,
+  end : base_codec::Json,
+  after : base_codec::Json,
+) -> Bool {
+  let lim = base_codec::json_int(self.cand_skip_full.length() + 1)
+  let (sql, args) = if json_is_null(after) {
+    if self.bounded {
+      ("SELECT id FROM threads WHERE id <= ? ORDER BY id DESC LIMIT ?", [end, lim])
+    } else {
+      ("SELECT id FROM threads WHERE id <= ? ORDER BY id LIMIT ?", [end, lim])
+    }
+  } else if self.bounded {
+    ("SELECT id FROM threads WHERE id < ? ORDER BY id DESC LIMIT ?", [after, lim])
+  } else {
+    ("SELECT id FROM threads WHERE id > ? AND id <= ? ORDER BY id LIMIT ?", [after, end, lim])
+  }
+  match db.all(sql, args) {
+    Ok(rows) => {
+      for r in rows {
+        match exact_key(row_field(r, "id")) {
+          Some(tid) if self.cand_skip_full.contains(tid) => ()
+          _ => return true
+        }
+      }
+      false
+    }
+    Err(_) => true
+  }
+}
+
+fn ReadingStepper::cand_after(self : ReadingStepper, tid : Int64, cursor : Option[Int64]) -> Bool {
+  match cursor {
+    None => true
+    Some(c) => if self.bounded { tid < c } else { tid > c }
+  }
+}
+
+fn ReadingStepper::cand_after_cursor(self : ReadingStepper, tid : Int64) -> Bool {
+  self.cand_after(tid, self.cand_cursor)
+}
+
+fn ReadingStepper::cand_queue_has_more(self : ReadingStepper) -> Bool {
+  self.cand_queue_pos < self.cand_queue.length()
+}
+
+fn ReadingStepper::cand_must_abort(self : ReadingStepper) -> Bool {
+  self.sidecar_state.is_none() || (self.cand_includes_chat && self.cand_chat_drifted)
+}
+
+fn ReadingStepper::ensure_cand_reval(self : ReadingStepper, db : sql_db::Db) -> Bool {
+  if self.cand_need_reval {
+    self.cand_need_reval = false
+    if !self.sidecar_hold(db, None) {
+      self.drop_sidecar_on_drift()
+      return false
+    }
+    if self.cand_must_abort() {
+      return false
+    }
+  }
+  true
+}
+
+fn ReadingStepper::cand_cursor_json(self : ReadingStepper) -> base_codec::Json {
+  match self.cand_cursor {
+    None => base_codec::json_null()
+    Some(c) => sql_db::int64_to_json(c)
+  }
+}
+
+fn ReadingStepper::cand_advance_cursor(self : ReadingStepper, id : base_codec::Json) -> Unit {
+  match exact_key(id) {
+    Some(tid) => {
+      if self.cand_after_cursor(tid) {
+        self.cand_cursor = Some(tid)
+      }
+    }
+    None => ()
+  }
+}
+
+fn ReadingStepper::merge_cand_queue(self : ReadingStepper, extra : Array[Int64]) -> Unit {
+  let combined : Array[Int64] = []
+  for i in self.cand_queue_pos..<self.cand_queue.length() {
+    combined.push(self.cand_queue[i])
+  }
+  for t in extra { combined.push(t) }
+  self.cand_queue_pos = 0
+  if combined.length() == 0 {
+    self.cand_queue = []
+    return
+  }
+  sort_i64s(combined)
+  let dedup = dedupe_sorted_i64s(combined)
+  if self.bounded {
+    let desc : Array[Int64] = []
+    let mut i = dedup.length() - 1
+    while i >= 0 {
+      desc.push(dedup[i])
+      i = i - 1
+    }
+    self.cand_queue = desc
+  } else {
+    self.cand_queue = dedup
+  }
+}
+
+fn ReadingStepper::init_cand_threads_mode(self : ReadingStepper, db : sql_db::Db, end : base_codec::Json) -> Unit {
+  self.cand_direct = false
+  self.cand_includes_chat = false
+  self.cand_chat_drifted = false
+  self.cand_end = 0L
+  self.cand_queue = []
+  self.cand_queue_pos = 0
+  self.cand_cursor = None
+  self.cand_page_direct = false
+  self.cand_dirty_page = false
+  self.cand_need_reval = false
+  self.cand_drifted_tail = false
+  self.scope_checked_dv = -1L
+  self.cand_skip_full.clear()
+  if !self.wants("message") {
+    return
+  }
+  let sc = match self.sidecar_state {
+    Some(s) => s
+    None => return
+  }
+  let end_i64 = match exact_key(end) {
+    Some(v) => v
+    None => return
+  }
+  if !self.wants("chat") {
+    match check_scope_ready(db) {
+      Ok(true) => ()
+      Ok(false) => self.scope_pending = true
+      Err(_) => self.scope_pending = true
+    }
+    self.scope_checked_dv = sc.snap_dv
+    let qs : Array[Int64] = []
+    for tid in sc.candidates.thread_keys {
+      if tid <= end_i64 {
+        qs.push(tid)
+      }
+    }
+    self.cand_direct = true
+    self.cand_end = end_i64
+    self.cand_queue = []
+    self.merge_cand_queue(qs)
+    return
+  }
+  if !self.prefilter || self.legacy || !sql_db::has_search_match() {
+    return
+  }
+  let spec_one = match chat_prefilter_term(self.words) {
+    Some(s) => s
+    None => return
+  }
+  let has_auto_title = match db.has_columns([("threads", "auto_title")]) {
+    Ok(xs) if xs.length() == 1 => xs[0]
+    _ => return
+  }
+  let has_ts_idx = match db.has_schema("index", "thread_sessions_session") {
+    Ok(v) => v
+    _ => return
+  }
+  if !has_ts_idx {
+    return
+  }
+  let was_auto = db.autocommit()
+  let prev_dv = sc.snap_dv
+  let before = SidecarGens::before(was_auto)
+  let mut drifted = false
+  let mut refreshed = false
+  let mut held_dv : Option[Int64] = None
+  let mut bad_key = false
+  let mut scope_ok = false
+  let chat_tids : Array[Int64] = []
+  let end_param = sql_db::int64_to_json(end_i64)
+  let spec_param = base_codec::json_str(spec_one)
+  let sp_res = db.savepoint_swallow_err(
+    "search_chat_cands",
+    fn(tx : sql_db::Db) -> Result[Unit, String] {
+      let pin = pin_snapshot_rev(tx, sc, before)?
+      match pin {
+        SidecarPin::Drifted => {
+          drifted = true
+          return Ok(())
+        }
+        SidecarPin::Held(v, tc, window_ok) => {
+          if !window_ok {
+            sc.reval_guard = reval_guard_after(tx, before)
+          }
+          held_dv = Some(v)
+          self.step_dv = Some((v, tc))
+        }
+        SidecarPin::Refreshed(v, tc, _) => {
+          refreshed = true
+          self.step_dv = Some((v, tc))
+        }
+      }
+      match tx.each_row(chat_candidate_threads_sql(has_auto_title), [end_param, spec_param], fn(c : sql_db::RowCursor) -> Unit {
+        if bad_key { return }
+        match exact_key(c.json(0)) {
+          Some(tid) => {
+            if c.is_one(1) || (trimmed_title(c.opt_str(2)) == "" && trimmed_title(c.opt_str(3)) == "") {
+              chat_tids.push(tid)
+            }
+          }
+          None => bad_key = true
+        }
+      }) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
+      if bad_key {
+        return Ok(())
+      }
+      match tx.each_row(chat_candidate_session_threads_sql(), [end_param, spec_param], fn(c : sql_db::RowCursor) -> Unit {
+        if bad_key { return }
+        match exact_key(c.json(0)) {
+          Some(tid) => chat_tids.push(tid)
+          None => bad_key = true
+        }
+      }) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
+      if bad_key {
+        return Ok(())
+      }
+      scope_ok = match check_scope_ready(tx) {
+        Ok(v) => v
+        Err(_) => false
+      }
+      Ok(())
+    },
+    fn(e : sql_db::SqlError) -> String { e.message },
+  )
+  if refreshed {
+    self.idx_cand_threads = sc.candidates.cand_threads
+    self.idx_cand_blocks = sc.candidates.cand_blocks
+    self.idx_delta_rows = sc.candidates.delta_rows
+    if sc.candidates.delta_rows >= SIDECAR_DELTA_WAKE_ROWS {
+      self.idx_needs_build = true
+    }
+    self.window_revision = None
+  } else {
+    match held_dv {
+      Some(v) if v != prev_dv => self.window_revision = None
+      _ => ()
+    }
+  }
+  if drifted {
+    self.drop_sidecar_on_drift()
+    return
+  }
+  match sp_res {
+    Ok(_) => ()
+    Err(_) => {
+      self.step_dv = None
+      return
+    }
+  }
+  if bad_key {
+    return
+  }
+  if !scope_ok {
+    self.scope_pending = true
+  }
+  self.scope_checked_dv = sc.snap_dv
+  let qs : Array[Int64] = []
+  for tid in chat_tids {
+    if tid <= end_i64 {
+      qs.push(tid)
+    }
+  }
+  for tid in sc.candidates.thread_keys {
+    if tid <= end_i64 {
+      qs.push(tid)
+    }
+  }
+  self.cand_direct = true
+  self.cand_includes_chat = true
+  self.cand_chat_drifted = false
+  self.cand_end = end_i64
+  self.cand_queue = []
+  self.merge_cand_queue(qs)
+}
+
+fn ReadingStepper::abort_cand_direct_to_full(self : ReadingStepper, end : base_codec::Json) -> Unit {
+  self.cand_direct = false
+  self.cand_includes_chat = false
+  self.cand_chat_drifted = false
+  self.cand_page_direct = false
+  self.cand_dirty_page = false
+  self.cand_need_reval = false
+  self.cand_drifted_tail = true
+  self.cand_queue = []
+  self.cand_queue_pos = 0
+  self.win_page = -1
+  self.thread_win = Map::new()
+  self.phase = ReadingPhase::ThreadsNextPage(end, self.cand_cursor_json())
+}
+
+fn ReadingStepper::requeue_cand_page(
+  self : ReadingStepper,
+  end : base_codec::Json,
+  ids : Array[base_codec::Json],
+  from_idx : Int,
+) -> Unit {
+  let rem : Array[Int64] = []
+  for i in from_idx..<ids.length() {
+    match exact_key(ids[i]) {
+      Some(tid) => rem.push(tid)
+      None => ()
+    }
+  }
+  if rem.length() > 0 {
+    self.merge_cand_queue(rem)
+  }
+  self.cand_dirty_page = false
+  self.cand_page_direct = false
+  self.win_page = -1
+  self.thread_win = Map::new()
+  self.phase = ReadingPhase::ThreadsNextPage(end, self.cand_cursor_json())
 }
 
 fn ReadingStepper::drop_sidecar_on_drift(self : ReadingStepper) -> Unit {
@@ -1564,6 +2023,7 @@ fn ReadingStepper::finish_thread(self : ReadingStepper, st : ThreadMsgState) -> 
         _ => None
       },
     )
+    st.emitted_any = true
   }
 }
 
@@ -1789,6 +2249,7 @@ fn ReadingStepper::step_one(
         }
         if !json_is_null(end) {
           self.init_sidecar_candidates(db)
+          self.init_cand_threads_mode(db, end)
           self.phase = ReadingPhase::ThreadsNextPage(end, base_codec::json_null())
         } else {
           self.phase = ReadingPhase::JobsStart
@@ -1798,7 +2259,62 @@ fn ReadingStepper::step_one(
       }
     }
     ReadingPhase::ThreadsNextPage(end, after) => {
+      if self.cand_direct {
+        if self.cand_must_abort() {
+          self.abort_cand_direct_to_full(end)
+          return None
+        }
+        if !self.ensure_cand_reval(db) {
+          self.abort_cand_direct_to_full(end)
+          return None
+        }
+        let avail = self.cand_queue.length() - self.cand_queue_pos
+        if avail == 0 {
+          if self.thread_page > 0 {
+            if !self.sidecar_hold(db, None) {
+              self.drop_sidecar_on_drift()
+              self.abort_cand_direct_to_full(end)
+              return None
+            }
+            if self.cand_must_abort() {
+              self.abort_cand_direct_to_full(end)
+              return None
+            }
+            if self.cand_queue_has_more() {
+              return None
+            }
+          }
+          self.cand_direct = false
+          self.cand_includes_chat = false
+          self.cand_chat_drifted = false
+          self.cand_page_direct = false
+          self.cand_need_reval = false
+          self.phase = ReadingPhase::JobsStart
+          return None
+        }
+        if self.threads_expired() {
+          self.stop_threads()
+          return None
+        }
+        let take_n = if avail < SEARCH_BATCH { avail } else { SEARCH_BATCH }
+        let ids : Array[base_codec::Json] = []
+        let start = self.cand_queue_pos
+        for i in 0..<take_n {
+          ids.push(sql_db::int64_to_json(self.cand_queue[start + i]))
+        }
+        self.cand_queue_pos = start + take_n
+        self.cand_page_direct = true
+        self.cand_dirty_page = false
+        self.thread_page = self.thread_page + 1
+        self.phase = ReadingPhase::ThreadsWalkIds(end, after, ids, true, 0)
+        return None
+      }
       if self.threads_expired() {
+        if self.cand_drifted_tail && !self.has_remaining_threads(db, end, after) {
+          self.cand_drifted_tail = false
+          self.phase = ReadingPhase::JobsStart
+          return None
+        }
         self.stop_threads()
         return None
       }
@@ -1838,40 +2354,106 @@ fn ReadingStepper::step_one(
         }
       }
       if ids.length() == 0 {
+        self.cand_drifted_tail = false
         self.phase = ReadingPhase::JobsStart
       } else {
+        self.cand_drifted_tail = false
         self.thread_page = self.thread_page + 1
         self.phase = ReadingPhase::ThreadsWalkIds(end, after, ids, is_scoped, 0)
       }
     }
     ReadingPhase::ThreadsWalkIds(end, after, ids, is_scoped, idx) => {
+      let mut checked_reval = false
+      if self.cand_page_direct {
+        if self.cand_must_abort() {
+          self.abort_cand_direct_to_full(end)
+          return None
+        }
+        if self.cand_need_reval {
+          checked_reval = true
+          if !self.ensure_cand_reval(db) {
+            self.abort_cand_direct_to_full(end)
+            return None
+          }
+        }
+        if self.cand_dirty_page {
+          self.requeue_cand_page(end, ids, idx)
+          return None
+        }
+      }
       if idx >= ids.length() {
         let next_after = ids[ids.length() - 1]
         self.phase = ReadingPhase::ThreadsAfterPage(end, next_after, is_scoped, ids.length())
+        if self.cand_page_direct { self.cand_need_reval = true }
         self.emit_pending(client)
         return Some(ReadStepResult::Yielded) // P3
+      }
+      if !self.cand_page_direct && self.cand_skip_full.length() > 0 {
+        match exact_key(ids[idx]) {
+          Some(tid) if self.cand_skip_full.contains(tid) => {
+            let next_idx = idx + 1
+            self.phase = ReadingPhase::ThreadsWalkIds(end, after, ids, is_scoped, next_idx)
+            if (next_idx % self.win_size()) == 0 && next_idx < ids.length() {
+              self.emit_pending(client)
+              return Some(ReadStepResult::Yielded) // P2
+            }
+            return None
+          }
+          _ => ()
+        }
       }
       if self.threads_expired() {
         self.stop_threads()
         return None
       }
-      let checked_sc = self.win_used_sidecar
-      if checked_sc && !self.sidecar_hold(db, None) {
+      let checked_sc = self.win_used_sidecar || checked_reval
+      if !checked_reval && self.win_used_sidecar && !self.sidecar_hold(db, None) {
         self.drop_sidecar_on_drift()
+        if self.cand_page_direct {
+          self.abort_cand_direct_to_full(end)
+          return None
+        }
+      }
+      if self.cand_page_direct && self.cand_must_abort() {
+        self.abort_cand_direct_to_full(end)
+        return None
+      }
+      if self.cand_page_direct && self.cand_dirty_page {
+        self.requeue_cand_page(end, ids, idx)
+        return None
       }
       match self.take_thread(db, ids, idx) {
         Ok((Some(st), loaded)) => {
+          if self.cand_page_direct && self.cand_must_abort() {
+            self.abort_cand_direct_to_full(end)
+            return None
+          }
+          if self.cand_page_direct && self.cand_dirty_page {
+            self.requeue_cand_page(end, ids, idx)
+            return None
+          }
           match self.step_thread_batch(db, st, sidecar_checked_fresh=checked_sc && !loaded) {
             Ok(true) => {
               self.phase = ReadingPhase::ThreadsInThread(end, after, ids, is_scoped, idx, st)
+              if self.cand_page_direct { self.cand_need_reval = true }
               self.emit_pending(client)
               return Some(ReadStepResult::Yielded) // P1
             }
             Ok(false) => {
+              if self.cand_page_direct && self.cand_must_abort() {
+                match exact_key(ids[idx]) {
+                  Some(tid) => self.cand_skip_full.set(tid, true)
+                  None => ()
+                }
+                self.abort_cand_direct_to_full(end)
+                return None
+              }
+              if self.cand_page_direct { self.cand_advance_cursor(ids[idx]) }
               // Thread finished without yielding; check P2 mid-page pause
               let next_idx = idx + 1
               self.phase = ReadingPhase::ThreadsWalkIds(end, after, ids, is_scoped, next_idx)
               if (next_idx % self.win_size()) == 0 && next_idx < ids.length() {
+                if self.cand_page_direct { self.cand_need_reval = true }
                 self.emit_pending(client)
                 return Some(ReadStepResult::Yielded) // P2
               }
@@ -1880,9 +2462,21 @@ fn ReadingStepper::step_one(
               if !is_swallowed_thread_err(e) {
                 return Some(ReadStepResult::Failed(e))
               }
+              if self.cand_page_direct && self.cand_must_abort() {
+                if st.emitted_any {
+                  match exact_key(ids[idx]) {
+                    Some(tid) => self.cand_skip_full.set(tid, true)
+                    None => ()
+                  }
+                }
+                self.abort_cand_direct_to_full(end)
+                return None
+              }
+              if self.cand_page_direct { self.cand_advance_cursor(ids[idx]) }
               let next_idx = idx + 1
               self.phase = ReadingPhase::ThreadsWalkIds(end, after, ids, is_scoped, next_idx)
               if (next_idx % self.win_size()) == 0 && next_idx < ids.length() {
+                if self.cand_page_direct { self.cand_need_reval = true }
                 self.emit_pending(client)
                 return Some(ReadStepResult::Yielded) // P2
               }
@@ -1890,9 +2484,19 @@ fn ReadingStepper::step_one(
           }
         }
         Ok((None, _)) => {
+          if self.cand_page_direct && self.cand_must_abort() {
+            self.abort_cand_direct_to_full(end)
+            return None
+          }
+          if self.cand_page_direct && self.cand_dirty_page {
+            self.requeue_cand_page(end, ids, idx)
+            return None
+          }
+          if self.cand_page_direct { self.cand_advance_cursor(ids[idx]) }
           let next_idx = idx + 1
           self.phase = ReadingPhase::ThreadsWalkIds(end, after, ids, is_scoped, next_idx)
           if (next_idx % self.win_size()) == 0 && next_idx < ids.length() {
+            if self.cand_page_direct { self.cand_need_reval = true }
             self.emit_pending(client)
             return Some(ReadStepResult::Yielded) // P2
           }
@@ -1901,9 +2505,15 @@ fn ReadingStepper::step_one(
           if !is_swallowed_thread_err(e) {
             return Some(ReadStepResult::Failed(e))
           }
+          if self.cand_page_direct && self.cand_must_abort() {
+            self.abort_cand_direct_to_full(end)
+            return None
+          }
+          if self.cand_page_direct { self.cand_advance_cursor(ids[idx]) }
           let next_idx = idx + 1
           self.phase = ReadingPhase::ThreadsWalkIds(end, after, ids, is_scoped, next_idx)
           if (next_idx % self.win_size()) == 0 && next_idx < ids.length() {
+            if self.cand_page_direct { self.cand_need_reval = true }
             self.emit_pending(client)
             return Some(ReadStepResult::Yielded) // P2
           }
@@ -1936,24 +2546,44 @@ fn ReadingStepper::step_one(
           match self.window_revision {
             Some((cur_v, cur_c)) => match dv {
               Ok(v) if v == cur_v && tc == cur_c => ()
-              _ => self.window_revision = None
+              _ => {
+                self.window_revision = None
+                self.win_page = -1
+                self.thread_win = Map::new()
+              }
             }
             None => ()
           }
         }
         None => ()
       }
+      self.cand_need_reval = false
       if need_sc && !(if rev_checked_sc { sc_ok } else { self.sidecar_fresh(db) }) && !self.refresh_sidecar(db, Some(st)) {
         self.drop_sidecar_on_drift()
         st.sidecar_blocks = None
         st.sidecar_block_idx = 0
         st.sidecar_buf.clear()
+        if st.requested_messages && !st.wants_messages {
+          st.wants_messages = true
+          st.has_edits = None
+          st.has_letters = None
+        }
       }
       if st.last_rows_len < SEARCH_BATCH {
         self.finish_thread(st)
+        if self.cand_page_direct && self.cand_must_abort() {
+          match exact_key(ids[idx]) {
+            Some(tid) => self.cand_skip_full.set(tid, true)
+            None => ()
+          }
+          self.abort_cand_direct_to_full(end)
+          return None
+        }
+        if self.cand_page_direct { self.cand_advance_cursor(ids[idx]) }
         let next_idx = idx + 1
         self.phase = ReadingPhase::ThreadsWalkIds(end, after, ids, is_scoped, next_idx)
         if (next_idx % self.win_size()) == 0 && next_idx < ids.length() {
+          if self.cand_page_direct { self.cand_need_reval = true }
           self.emit_pending(client)
           return Some(ReadStepResult::Yielded) // P2
         }
@@ -1961,13 +2591,24 @@ fn ReadingStepper::step_one(
         match self.step_thread_batch(db, st, sidecar_checked_fresh=need_sc) {
           Ok(true) => {
             self.phase = ReadingPhase::ThreadsInThread(end, after, ids, is_scoped, idx, st)
+            if self.cand_page_direct { self.cand_need_reval = true }
             self.emit_pending(client)
             return Some(ReadStepResult::Yielded) // P1
           }
           Ok(false) => {
+            if self.cand_page_direct && self.cand_must_abort() {
+              match exact_key(ids[idx]) {
+                Some(tid) => self.cand_skip_full.set(tid, true)
+                None => ()
+              }
+              self.abort_cand_direct_to_full(end)
+              return None
+            }
+            if self.cand_page_direct { self.cand_advance_cursor(ids[idx]) }
             let next_idx = idx + 1
             self.phase = ReadingPhase::ThreadsWalkIds(end, after, ids, is_scoped, next_idx)
             if (next_idx % self.win_size()) == 0 && next_idx < ids.length() {
+              if self.cand_page_direct { self.cand_need_reval = true }
               self.emit_pending(client)
               return Some(ReadStepResult::Yielded) // P2
             }
@@ -1976,9 +2617,21 @@ fn ReadingStepper::step_one(
             if !is_swallowed_thread_err(e) {
               return Some(ReadStepResult::Failed(e))
             }
+            if self.cand_page_direct && self.cand_must_abort() {
+              if st.emitted_any {
+                match exact_key(ids[idx]) {
+                  Some(tid) => self.cand_skip_full.set(tid, true)
+                  None => ()
+                }
+              }
+              self.abort_cand_direct_to_full(end)
+              return None
+            }
+            if self.cand_page_direct { self.cand_advance_cursor(ids[idx]) }
             let next_idx = idx + 1
             self.phase = ReadingPhase::ThreadsWalkIds(end, after, ids, is_scoped, next_idx)
             if (next_idx % self.win_size()) == 0 && next_idx < ids.length() {
+              if self.cand_page_direct { self.cand_need_reval = true }
               self.emit_pending(client)
               return Some(ReadStepResult::Yielded) // P2
             }
@@ -1988,9 +2641,41 @@ fn ReadingStepper::step_one(
     }
     ReadingPhase::ThreadsAfterPage(end, next_after, is_scoped, last_ids_len) => {
       // Resumed after P3
-      // A short scoped page is the last too (every scope's page was short), told so while bounded: a deadline
-      // then would call it cut. Unbounded reads one more, empty, page as before.
-      if (!is_scoped || self.bounded) && last_ids_len < SEARCH_BATCH {
+      if self.cand_page_direct {
+        if self.cand_must_abort() {
+          self.abort_cand_direct_to_full(end)
+        } else if !self.ensure_cand_reval(db) {
+          self.abort_cand_direct_to_full(end)
+        } else {
+          let dv_after = match self.sidecar_state {
+            Some(sc) => sc.snap_dv
+            None => self.scope_checked_dv
+          }
+          if dv_after != self.scope_checked_dv {
+            self.scope_checked_dv = dv_after
+            if !self.scope_pending {
+              match check_scope_ready(db) {
+                Ok(true) => ()
+                _ => self.scope_pending = true
+              }
+            }
+          }
+          if !self.cand_queue_has_more() {
+            self.cand_direct = false
+            self.cand_includes_chat = false
+            self.cand_chat_drifted = false
+            self.cand_page_direct = false
+            self.cand_need_reval = false
+            self.phase = ReadingPhase::JobsStart
+          } else if self.threads_expired() {
+            self.stop_threads()
+          } else {
+            self.phase = ReadingPhase::ThreadsNextPage(end, self.cand_cursor_json())
+          }
+        }
+        // A short scoped page is the last too (every scope's page was short), told so while bounded: a deadline
+        // then would call it cut. Unbounded reads one more, empty, page as before.
+      } else if (!is_scoped || self.bounded) && last_ids_len < SEARCH_BATCH {
         self.phase = ReadingPhase::JobsStart
       } else if self.threads_expired() {
         self.stop_threads()

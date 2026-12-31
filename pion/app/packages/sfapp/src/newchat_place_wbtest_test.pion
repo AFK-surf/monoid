@@ -1130,7 +1130,10 @@ test "cross-station threadMoved: strict trap source rejects any unwhitelisted ws
         }
         if name == "terminals" {
           return sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([
+            ("outdated", codec::Json::False),
             ("open", codec::Json::True),
+            ("known", codec::Json::True),
+            ("confirmed", codec::Json::True),
             ("terminals", codec::Json::Array([])),
           ]))), error: Option::None, version: 1 }
         }

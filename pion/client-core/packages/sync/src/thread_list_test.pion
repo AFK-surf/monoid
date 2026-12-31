@@ -1042,7 +1042,7 @@ test "thread list retries only the digests still available after two rounds of w
   let _ = rt.run_ready()
   let kept = match link.thread_held { Some(h) => h; None => panic("lost filtered offer") }
   hrb_must(physical_equal(kept, old) && kept.partial && kept.sums.length() == 2 && !kept.sums.contains(7), "same filtered offer")
-  hrb_must(kept.gen == db.table_generation("thread") && core.thread_held_valid(DL_ST, kept), "new start")
+  hrb_must(kept.guard_.gen_at(0) == db.table_generation("thread") && core.thread_held_valid(DL_ST, kept), "new start")
   hrb_must(answers == [false] && core.events.cursor.has_owed(), "still owed")
   rt.advance(1999)
   let _ = rt.run_ready()
@@ -1365,7 +1365,7 @@ test "thread list digest slices reject stale work between turns" {
     hrb_must(link.thread_held.is_some() == (tracked || race == "other"), "publish with continuous coverage " + race)
     if tracked {
       let h = match link.thread_held { Some(h) => h; None => panic("missing offer") }
-      hrb_must(h.gen == gen && h.sums.length() == 17, "anchor before the write")
+      hrb_must(h.guard_.gen_at(0) == gen && h.sums.length() == 17, "anchor before the write")
       let _ = tl_read_at(core, DL_ST, fs, "af.2", "POST /changed/threads?archived=0")
       hrb_must(h.partial && !h.sums.contains(7) && h.sums.length() == 16, "omit only the changed thread " + race)
     } else if race == "lease" {

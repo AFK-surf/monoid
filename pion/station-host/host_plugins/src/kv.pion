@@ -88,13 +88,15 @@ fn kv_save(data : String, ws : String, id : String, kv : Map[String, String]) ->
 }
 
 /// A KV effect of plugin `id` (already passed `check_effect`), answered as its result.
-fn kv_effect(lock : Mutex[Map[String, Int]], data : String, ws : String, m : proto::Manifest, e : proto::Effect) -> proto::AsyncResult {
-  lock.with_lock(fn(_) { kv_apply(data, ws, m, e) })
+/// When `store_id` is non-empty, it isolates storage and quota under that key instead of `m.id`.
+fn kv_effect(lock : Mutex[Map[String, Int]], data : String, ws : String, m : proto::Manifest, e : proto::Effect, store_id~ : String = "") -> proto::AsyncResult {
+  lock.with_lock(fn(_) { kv_apply(data, ws, m, e, store_id=store_id) })
 }
 
-fn kv_apply(data : String, ws : String, m : proto::Manifest, e : proto::Effect) -> proto::AsyncResult {
+fn kv_apply(data : String, ws : String, m : proto::Manifest, e : proto::Effect, store_id~ : String = "") -> proto::AsyncResult {
   let id = proto::effect_id(e)
-  let kv = match kv_load(data, ws, m.id) {
+  let key_id = if store_id != "" { store_id } else { m.id }
+  let kv = match kv_load(data, ws, key_id) {
     Ok(kv) => kv
     Err(why) => return proto::AsyncResult::Failed(id, "kv_unavailable", why)
   }
@@ -110,7 +112,7 @@ fn kv_apply(data : String, ws : String, m : proto::Manifest, e : proto::Effect) 
     }
     _ => return proto::AsyncResult::Failed(id, "effect_forbidden", "not a KV effect")
   }
-  match kv_save(data, ws, m.id, kv) {
+  match kv_save(data, ws, key_id, kv) {
     Ok(_) => proto::AsyncResult::Ack(id)
     Err((code, why)) => proto::AsyncResult::Failed(id, code, why)
   }

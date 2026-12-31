@@ -1053,7 +1053,7 @@ fn ClientCore::vault_rekey_members_k(self : ClientCore, ws : String, v : base_co
             k(Err(vault_err("vault_conflict", "the vault changed while it was being written")))
             return
           }
-          self.vault_carry_now_k(ws, vid, [(old_epoch, old), (next_epoch, key)], cap, epoch, fn(_n : Int) -> Unit { k(Ok(bound)) })
+          self.vault_carry_now_k(ws, vid, [(old_epoch, old), (next_epoch, key)], cap, epoch, fn(_n : Int) -> Unit { k(Ok(bound)) }, known_by_sig=[(vj_sig(v), old), (vj_sig(bound), key)])
         }
       }
     }, fence=fn() -> Option[protocol::CoreError] { if live() { None } else { Some(self.vault_stale()) } })
@@ -1201,13 +1201,24 @@ struct VaultCarry {
   todo : Array[(base_codec::Json, Bytes)]
   cap : VaultCapability
   epoch : Int64
+  conflict_unread : Array[String]
   mut wrote : Int
 }
 
-/// Vault `vid`'s items left under an earlier key written again under its key (`#carryNow`), the keys given in
-/// `known` (`(epoch, key)`): only those that held under the version of their key kept as its last (`before`), and
-/// only where the lock takes that version as it is. How many it wrote; one failing stops none of the rest.
-fn ClientCore::vault_carry_now_k(self : ClientCore, ws : String, vid : String, known : Array[(Int64, Bytes)], cap : VaultCapability, epoch : Int64, k : (Int) -> Unit) -> Unit {
+/// Vault `vid`'s items left under an earlier or diff-key same-epoch prior written again under its key (`#carryNow`),
+/// the keys given in `known` (`(epoch, key)`) and `known_by_sig` (`(sig, key)`): only those that held under a verified
+/// prior (`priors ∪ before`) and pass both the member-removal guard and the signer guard (§3.3).
+fn ClientCore::vault_carry_now_k(
+  self : ClientCore,
+  ws : String,
+  vid : String,
+  known : Array[(Int64, Bytes)],
+  cap : VaultCapability,
+  epoch : Int64,
+  k : (Int) -> Unit,
+  known_by_sig~ : Array[(String, Bytes)] = [],
+  conflict_unread~ : Array[String] = [],
+) -> Unit {
   let (lock, device, me) = match self.vault_ready(ws) {
     Ok(x) => x
     Err(_) => {
@@ -1237,7 +1248,17 @@ fn ClientCore::vault_carry_now_k(self : ClientCore, ws : String, vid : String, k
     }
     None
   }
-  let key = match key_of(vj_num(v, "epoch")) {
+  let key_of_sig = fn(sig : String) -> Option[Bytes] {
+    for x in known_by_sig {
+      if x.0 == sig {
+        return Some(x.1)
+      }
+    }
+    None
+  }
+  let cur_ep = vj_num(v, "epoch")
+  let cur_sig = vj_sig(v)
+  let key = match key_of(cur_ep) {
     Some(x) => x
     None => {
       k(0)
@@ -1248,27 +1269,40 @@ fn ClientCore::vault_carry_now_k(self : ClientCore, ws : String, vid : String, k
     k(0)
     return
   }
-  let todo : Array[(base_codec::Json, Bytes)] = []
-  for it in self.vault_items_or_none(ws, vid) {
-    let i = it.1
-    if vj_true(i, "deleted") || vj_num(i, "epoch") >= vj_num(v, "epoch") {
-      continue
-    }
-    let b = match h.get_in("before", vid) {
-      Some(m) => base_codec::json_get(m, vj_num(i, "epoch").to_string())
+  let todo = self.vault_collect_carry_todo(ws, lock, h, vid, v, key, key_of_sig)
+  self.vault_carry_step(VaultCarry::{ ws, vid, v, key, todo, cap, epoch, conflict_unread, wrote: 0 }, 0, k)
+}
+
+/// Prefer the first online writable station that already holds the item's exact `orig_sig`.
+fn ClientCore::vault_prefer_station_for_sig(self : ClientCore, ws : String, vid : String, iid : String, orig_sig : String) -> Option[String] {
+  if orig_sig.length() == 0 {
+    return None
+  }
+  match self.vault_held(ws) {
+    Ok(hx) =>
+    match VaultHeldEdit::of(hx).get_in("on", vid) {
+      Some(on_obj) => {
+        for st in self.vault_write_hosts(ws, vid) {
+          let addr = ws + "/" + st
+          if self.station_down(addr) || !self.stars_reached(addr) { continue }
+          match base_codec::json_get(on_obj, st) {
+            Some(at_obj) =>
+            match base_codec::json_get(at_obj, "sigs") {
+              Some(sigs_obj) =>
+              if vj_field(sigs_obj, iid) == Some(orig_sig) {
+                return Some(st)
+              }
+              None => ()
+            }
+            None => ()
+          }
+        }
+        None
+      }
       None => None
     }
-    // (the items the lock took then under the last version held of that key, `tookAs`)
-    match (b, key_of(vj_num(i, "epoch"))) {
-      (Some(bv), Some(old)) =>
-      match self.vault_took_as(ws, bv) {
-        Some(was) => if self.vault_item_trusted(was, bv, i) { todo.push((i, old)) }
-        None => ()
-      }
-      _ => ()
-    }
+    Err(_) => None
   }
-  self.vault_carry_step(VaultCarry::{ ws, vid, v, key, todo, cap, epoch, wrote: 0 }, 0, k)
 }
 
 fn vault_keyed_to_device(v : base_codec::Json, device : String) -> Bool {
@@ -1290,6 +1324,21 @@ fn ClientCore::vault_carry_step(self : ClientCore, c : VaultCarry, n : Int, k : 
   }
   let (i, old) = c.todo[n]
   let iid = vj_text(i, "id")
+  // CAS-check that local held item still matches the exact source `(epoch, version, sig)` before rewriting.
+  match self.vault_items(c.ws, c.vid) {
+    Ok(all) =>
+    match base_codec::json_obj_get(all, iid) {
+      Some(cur_it) if vj_num(cur_it, "epoch") == vj_num(i, "epoch") && vj_num(cur_it, "version") == vj_num(i, "version") && vj_sig(cur_it) == vj_sig(i) => ()
+      _ => {
+        self.vault_carry_step(c, n + 1, k)
+        return
+      }
+    }
+    Err(_) => {
+      self.vault_carry_step(c, n + 1, k)
+      return
+    }
+  }
   let plain = match vault_core::decrypt(old, vj_text(i, "ct"), vault_core::item_context(c.ws, c.vid, iid, vj_num(i, "version"), vj_num(i, "epoch"))) {
     Ok(p) => p
     Err(_) => {
@@ -1324,120 +1373,22 @@ fn ClientCore::vault_carry_step(self : ClientCore, c : VaultCarry, n : Int, k : 
   fs.push(("at", base_codec::json_int64(self.vault_now_s())))
   match self.vault_sign(base_codec::json_obj(fs), vault_core::tag_item) {
     Err(_) => self.vault_carry_step(c, n + 1, k)
-    Ok(item) =>
-    self.vault_put_item_k(c.ws, item, c.v, c.cap, false, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
-      match r {
-        Ok(_) => c.wrote += 1
-        Err(_) => ()
-      }
-      self.vault_carry_step(c, n + 1, k)
-    })
-  }
-}
-
-/// Vault `vid`'s items left under an earlier key carried on to its key, in its giving's turn (`carryOn`): the keys
-/// kept unsealed here, else opened with this device's box key read once, the person asked saying `reason` (as opening
-/// the item would); each key opened kept a while as `#key` keeps it. `k` once it is done, whatever it wrote.
-fn ClientCore::vault_carry_on_k(self : ClientCore, ws : String, vid : String, device : String, reason : String, cap : VaultCapability, k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
-  let epoch = self.account_epoch
-  let h = match self.vault_held(ws) {
-    Ok(x) => VaultHeldEdit::of(x)
-    Err(e) => {
-      k(Err(e))
-      return
-    }
-  }
-  let v = match h.get_in("vaults", vid) {
-    Some(x) => x
-    None => {
-      k(Ok(()))
-      return
-    }
-  }
-  // (the versions whose keys it needs: the vault's, and the last kept of each earlier key an item sits under)
-  let needs : Array[base_codec::Json] = [v]
-  for it in self.vault_items_or_none(ws, vid) {
-    let e = vj_num(it.1, "epoch")
-    if vj_true(it.1, "deleted") || e >= vj_num(v, "epoch") {
-      continue
-    }
-    match h.get_in("before", vid) {
-      Some(m) =>
-      match base_codec::json_get(m, e.to_string()) {
-        Some(b) => {
-          let mut had = false
-          for x in needs {
-            if vj_num(x, "epoch") == e {
-              had = true
-            }
-          }
-          if !had {
-            needs.push(b)
-          }
+    Ok(item) => {
+      let strict = self.vault_station_ids(c.ws).length() > 0
+      let orig_sig = vj_sig(i)
+      let prev_sig : Option[String] = if orig_sig.length() > 0 { Some(orig_sig) } else { None }
+      let preferred_st = self.vault_prefer_station_for_sig(c.ws, c.vid, iid, orig_sig)
+      self.vault_put_item_k(c.ws, item, c.v, c.cap, strict, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+        match r {
+          Ok(_) => c.wrote += 1
+          Err(_) => ()
         }
-        None => ()
-      }
-      None => ()
-    }
-  }
-  if needs.length() < 2 {
-    k(Ok(()))
-    return
-  }
-  let carry = fn(known : Array[(Int64, Bytes)]) -> Unit {
-    if !self.vault_cap_ok(cap, epoch) {
-      k(Err(self.vault_stale()))
-      return
-    }
-    self.vault_giving_k(ws, vid, fn(end : () -> Unit) -> Unit {
-      self.vault_carry_now_k(ws, vid, known, cap, epoch, fn(_n : Int) -> Unit {
-        end()
-        k(Ok(()))
+        self.vault_carry_step(c, n + 1, k)
+      }, prefer=preferred_st, prev_sig=prev_sig, on_conflict_unread=fn() -> Unit {
+        if !c.conflict_unread.contains(iid) {
+          c.conflict_unread.push(iid)
+        }
       })
-    }, fn() -> Unit { k(Err(self.vault_stale())) })
-  }
-  let known : Array[(Int64, Bytes)] = []
-  let mut lacking = false
-  for x in needs {
-    match self.vault_kept_key(ws, x) {
-      Some(key) => known.push((vj_num(x, "epoch"), key))
-      None => lacking = true
     }
   }
-  if !lacking {
-    carry(known)
-    return
-  }
-  self.vault_box_key_k(reason, fn(b : Result[Bytes, protocol::CoreError]) -> Unit {
-    let priv_key = match b {
-      Ok(p) => p
-      Err(e) => {
-        k(Err(e))
-        return
-      }
-    }
-    let pub_key = match vault_core::box_public(priv_key, kem=self.vault_kem()) { Ok(p) => p; Err(_) => "" }
-    for x in needs {
-      if self.vault_kept_key(ws, x).is_some() {
-        continue
-      }
-      match vault_key_of_device(x, device) {
-        Some(mine) =>
-        if match base_codec::json_get(mine, "cert") { Some(c) => vj_text(c, "box") == pub_key; None => false } {
-          match vault_core::open_seal(priv_key, vj_text(mine, "wrapped"), vault_core::key_context(ws, vid, vj_num(x, "epoch")), kem=self.vault_kem()) {
-            Ok(key) =>
-            if self.vault_keep_key(ws, x, key, cap, allow_history=(vj_num(x, "epoch") != vj_num(v, "epoch"))) {
-              known.push((vj_num(x, "epoch"), key))
-            } else {
-              vault_core::zero_bytes(key)
-            }
-            Err(_) => ()
-          }
-        }
-        None => ()
-      }
-    }
-    vault_core::zero_bytes(priv_key)
-    carry(known)
-  })
 }

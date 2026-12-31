@@ -1,0 +1,902 @@
+// Per-call context, lazy translation cache, station-row templates, and sparse
+// place construction for `workspace_profiles.pion`. Keeping these here keeps
+// every file in `present` comfortably under the 1,500-line limit.
+
+import "base_codec"
+import "i18n"
+
+fn wp_state(text : String, tone : String) -> base_codec::Json {
+  base_codec::json_obj([("text", base_codec::json_str(text)), ("tone", base_codec::json_str(tone))])
+}
+
+fn wp_state_kind(text : String, tone : String, kind : String) -> base_codec::Json {
+  base_codec::json_obj([("text", base_codec::json_str(text)), ("tone", base_codec::json_str(tone)), ("kind", base_codec::json_str(kind))])
+}
+
+/// Fixed parameterless strings and per-group titles resolved at most once per `WpCtx`.
+struct WpWords {
+  sep : String
+  own_login : String
+  own_key : String
+  shared_none : String
+  disabled : String
+  disabled_here : String
+  away_here : String
+  unprotected : String
+  unprotected_too_old : String
+  wait_sync_state : base_codec::Json
+  reading_state : base_codec::Json
+  mut cut_off : Option[String]
+  group_titles : Map[String, String]
+}
+
+/// Prebuilt immutable station-row objects for `!skip_station_rows`.
+struct WpRowTemplates {
+  allowed_objs : Array[base_codec::Json]
+  denied_objs : Array[base_codec::Json]
+}
+
+/// What `workspaceProfiles` holds of the stations it is given.
+struct WpCtx {
+  mut visible : Option[Array[ProfilesStation]]
+  mut visible_id_counts : Option[Map[String, Int]]
+  mut auto_indices : Option[Array[Int]]
+  mut words_cache : Option[WpWords]
+  mut row_templates : Option[WpRowTemplates]
+  mut cut_by_id : Option[Map[String, Bool]]
+  mut auto_by_id : Option[Map[String, Bool]]
+  stations : Array[ProfilesStation]
+  by_id_map : Map[String, ProfilesStation]
+  station_order_idx : Map[String, Int]
+  has_dup_ids : Bool
+  lang : String
+  /// The cloud's address, for the words that name still.fail.
+  origin : String
+  overview_only : Bool
+  /// The accounts' list's own (`skip_station_rows`): no rows of each station (`stations`), which only an account's own
+  /// page (`WorkspaceProfile`) says; its members, places, allow and all else as they are.
+  skip_station_rows : Bool
+}
+
+fn WpCtx::new(stations : Array[ProfilesStation], lang : String, origin : String, overview_only : Bool = false, skip_station_rows : Bool = false) -> WpCtx {
+  let by_id_map : Map[String, ProfilesStation] = Map::new()
+  let station_order_idx : Map[String, Int] = Map::new()
+  let mut has_dup_ids = false
+  for i in 0..<stations.length() {
+    let s = stations[i]
+    if by_id_map.get(s.id).is_none() {
+      by_id_map.set(s.id, s)
+      station_order_idx.set(s.id, i)
+    } else {
+      has_dup_ids = true
+    }
+  }
+  WpCtx::{
+    visible: None,
+    visible_id_counts: None,
+    auto_indices: None,
+    words_cache: None,
+    row_templates: None,
+    cut_by_id: None,
+    auto_by_id: None,
+    stations,
+    by_id_map,
+    station_order_idx,
+    has_dup_ids,
+    lang,
+    origin,
+    overview_only,
+    skip_station_rows,
+  }
+}
+
+fn WpCtx::by_id(self : WpCtx, id : String) -> Option[ProfilesStation] {
+  self.by_id_map.get(id)
+}
+
+/// `name`: a station by its name; one the list has not (gone, or another workspace's) as another station, never by its id.
+fn WpCtx::name(self : WpCtx, id : String) -> String {
+  match self.by_id(id) {
+    Some(s) => s.name
+    None => unlisted_station_name(id, self.lang)
+  }
+}
+
+fn WpCtx::words(self : WpCtx) -> WpWords {
+  match self.words_cache {
+    Some(w) => return w
+    None => ()
+  }
+  let lang = self.lang
+  let w = WpWords::{
+    sep: i18n::tr(lang, "core-views.list_separator"),
+    own_login: i18n::tr(lang, "core-views.profiles.ownLogin"),
+    own_key: i18n::tr(lang, "core-views.profiles.ownKey"),
+    shared_none: i18n::tr(lang, "core-views.profiles.sharedNone"),
+    disabled: i18n::tr(lang, "core-views.present.profile.disabled"),
+    disabled_here: i18n::tr(lang, "core-views.present.profile.disabledHere"),
+    away_here: i18n::tr(lang, "core-views.profiles.awayHere"),
+    unprotected: i18n::tr(lang, "core-views.profiles.unprotected"),
+    unprotected_too_old: i18n::tr(lang, "core-views.profiles.unprotectedTooOld"),
+    wait_sync_state: wp_state(i18n::tr(lang, "core-views.profiles.waitSync"), "neutral"),
+    reading_state: wp_state(i18n::tr(lang, "core-views.profiles.reading"), "neutral"),
+    cut_off: None,
+    group_titles: Map::new(),
+  }
+  self.words_cache = Some(w)
+  w
+}
+
+fn WpCtx::cut_off_word(self : WpCtx) -> String {
+  let w = self.words()
+  match w.cut_off {
+    Some(s) => s
+    None => {
+      let s = i18n::tr_branded(self.lang, "core-views.profiles.cutOff", self.origin)
+      w.cut_off = Some(s)
+      s
+    }
+  }
+}
+
+fn WpCtx::group_title(self : WpCtx, kind : String) -> String {
+  let titles = self.words().group_titles
+  match titles.get(kind) {
+    Some(t) => t
+    None => {
+      let t = profile_group_title(kind, self.lang)
+      titles.set(kind, t)
+      t
+    }
+  }
+}
+
+fn WpCtx::visible_id_count(self : WpCtx, id : String) -> Int {
+  let counts = match self.visible_id_counts {
+    Some(m) => m
+    None => {
+      let m : Map[String, Int] = Map::new()
+      for x in self.visible_stations() {
+        m.set(x.id, m.get(x.id).unwrap_or(0) + 1)
+      }
+      self.visible_id_counts = Some(m)
+      m
+    }
+  }
+  counts.get(id).unwrap_or(0)
+}
+
+/// Counts visible stations matching `host` or any string in `allow`, preserving
+/// exact dedup on `allow` and exact multiplicity when `visible_stations()` has duplicate ids.
+fn WpCtx::share_station_count(self : WpCtx, host : String, allow : Array[base_codec::Json]) -> Int {
+  let mut n = self.visible_id_count(host)
+  if allow.length() <= 8 {
+    let seen : Array[String] = []
+    for item in allow {
+      match item {
+        base_codec::Json::Str(id) if id != host && !seen.contains(id) => {
+          seen.push(id)
+          n += self.visible_id_count(id)
+        }
+        _ => ()
+      }
+    }
+  } else {
+    let seen : Map[String, Bool] = Map::new()
+    for item in allow {
+      match item {
+        base_codec::Json::Str(id) if id != host && !seen.contains(id) => {
+          seen.set(id, true)
+          n += self.visible_id_count(id)
+        }
+        _ => ()
+      }
+    }
+  }
+  n
+}
+
+fn WpCtx::auto_station_indices(self : WpCtx) -> Array[Int] {
+  match self.auto_indices {
+    Some(xs) => return xs
+    None => ()
+  }
+  let xs : Array[Int] = []
+  for i in 0..<self.stations.length() {
+    if wp_on_whitelist(Some(self.stations[i])) {
+      xs.push(i)
+    }
+  }
+  self.auto_indices = Some(xs)
+  xs
+}
+
+fn WpCtx::station_row_templates(self : WpCtx) -> WpRowTemplates {
+  match self.row_templates {
+    Some(t) => return t
+    None => ()
+  }
+  let vis = self.visible_stations()
+  let n = vis.length()
+  let allowed_objs : Array[base_codec::Json] = Array::with_capacity(n)
+  let denied_objs : Array[base_codec::Json] = Array::with_capacity(n)
+  for x in vis {
+    let id_v = base_codec::json_str(x.id)
+    let st_v = base_codec::json_str(x.station)
+    let name_v = base_codec::json_str(x.name)
+    let online_v = base_codec::json_bool(x.online)
+    let auto_v = base_codec::json_bool(cj_true(cj_at(x.overview, "autoChats"), "enabled"))
+    let tasks_v = base_codec::json_bool(x.mode == "tasks")
+    let tail : Array[(String, base_codec::Json)] = []
+    if x.unprotected {
+      tail.push(("unprotected", base_codec::json_bool(true)))
+    }
+    if x.too_old {
+      tail.push(("tooOld", base_codec::json_bool(true)))
+    }
+    if x.can_protect {
+      tail.push(("canProtect", base_codec::json_bool(true)))
+    }
+    push_station_scheduling(tail, x)
+    let rt : Array[(String, base_codec::Json)] = Array::with_capacity(7 + tail.length())
+    let rf : Array[(String, base_codec::Json)] = Array::with_capacity(7 + tail.length())
+    rt.push(("id", id_v))
+    rt.push(("station", st_v))
+    rt.push(("name", name_v))
+    rt.push(("online", online_v))
+    rt.push(("allowed", base_codec::json_bool(true)))
+    rt.push(("acceptAutoChats", auto_v))
+    rt.push(("tasksOnly", tasks_v))
+    rf.push(("id", id_v))
+    rf.push(("station", st_v))
+    rf.push(("name", name_v))
+    rf.push(("online", online_v))
+    rf.push(("allowed", base_codec::json_bool(false)))
+    rf.push(("acceptAutoChats", auto_v))
+    rf.push(("tasksOnly", tasks_v))
+    for kv in tail {
+      rt.push(kv)
+      rf.push(kv)
+    }
+    let ot = base_codec::json_obj(rt)
+    let of_ = base_codec::json_obj(rf)
+    allowed_objs.push(ot)
+    denied_objs.push(of_)
+  }
+  let tpl = WpRowTemplates::{ allowed_objs, denied_objs }
+  self.row_templates = Some(tpl)
+  tpl
+}
+
+/// `profileAvailability`: whether a station can use its copy, and which station to name if it cannot.
+fn WpCtx::availability_of(self : WpCtx, s : ProfilesStation, share : base_codec::Json, access : base_codec::Json) -> (Bool, String) {
+  let borrowed = cj_is_obj(share) && cj_string(share, "role") == Some("user") && cj_string(access, "kind") == Some("subscription")
+  // (a pool's copy: its station's word on its host, which is in no station list here)
+  if borrowed && ps_pooled(share) {
+    return (s.online && !cj_false(share, "reachable"), if s.online { ps_pool_name(share) } else { s.name })
+  }
+  let host = wp_str(cj_at(share, "host"))
+  let host_up = !borrowed || (match self.by_id(host) { Some(h) => h.online; None => false } && !cj_false(share, "reachable"))
+  let away = if s.online && borrowed { host } else { s.id }
+  (s.online && host_up, self.name(away))
+}
+
+/// The station a copy's host is, by name (its pool's is said by `profile_host_disabled_text`; "": not a copy).
+fn WpCtx::copy_host_name(self : WpCtx, p : base_codec::Json) -> String {
+  let host = wp_str(cj_at(cj_at(p, "share"), "host"))
+  if host == "" { "" } else { self.name(host) }
+}
+
+/// How an account nobody can use is, of all its copies whichever is listed first: turned off where it is lent from
+/// (`host_off`: its pool's name, its host station's name; only where none of its own is here, whose people's word
+/// stands over a copy's), else away (`avail`: a copy turned on and serving here is only not reached), else withheld
+/// from this workspace, else turned off by hand.
+fn WpCtx::off_state(self : WpCtx, host_off : Option[(Option[String], String)], avail : Bool, any_serves : Bool, host_name : String) -> (base_codec::Json, Bool) {
+  let lang = self.lang
+  match host_off {
+    Some((pool, host)) => return (wp_state_kind(host_disabled_words(pool, host, lang), "amber", "host"), false)
+    None => ()
+  }
+  if avail {
+    let words = if host_name == "" { self.words().away_here } else { i18n::tr(lang, "core-views.profiles.away", [("station", host_name)]) }
+    return (wp_state(words, "red"), true)
+  }
+  if !any_serves {
+    return (wp_state_kind(self.words().disabled_here, "neutral", "manual"), false)
+  }
+  (wp_state_kind(self.words().disabled, "neutral", "manual"), false)
+}
+
+/// `stateOf`: how an account is where that is not simply fine (null), and whether it needs a look; `kind` says why it
+/// is off where it is (`manual`, `host`, `provider`).
+/// `copy_host` names a copy's host station, as `profile_host_disabled_text` says it ("" when not known): never the
+/// station named away (`host_name`), which may be none.
+fn WpCtx::state_of(self : WpCtx, usable : Bool, host_name : String, copy_host : String, p : base_codec::Json, on : Option[(Array[String], base_codec::Json)], serves_here : Bool) -> (base_codec::Json, Bool) {
+  let lang = self.lang
+  if profile_host_disabled(p) && !usable {
+    return (wp_state_kind(profile_host_disabled_text(p, copy_host, lang), "amber", "host"), false)
+  }
+  if cj_false(p, "enabled") && !usable {
+    return (wp_state_kind(self.words().disabled, "neutral", "manual"), false)
+  }
+  if !serves_here && !usable {
+    return (wp_state_kind(self.words().disabled_here, "neutral", "manual"), false)
+  }
+  if !usable {
+    let words = if host_name == "" { self.words().away_here } else { i18n::tr(lang, "core-views.profiles.away", [("station", host_name)]) }
+    return (wp_state(words, "red"), true)
+  }
+  match on {
+    Some((stations, q)) => {
+      let (state, look) = self.state_of(true, host_name, "", q, None, true)
+      if cj_none(state) || stations.length() == 0 {
+        return (state, look)
+      }
+      let words = i18n::tr(lang, "core-views.profiles.troubleOn", [
+        ("station", stations.join(self.words().sep)),
+        ("trouble", cj_string(state, "text").unwrap_or("")),
+      ])
+      return (cj_with(state, "text", base_codec::json_str(words)), look)
+    }
+    None => ()
+  }
+  let green = cj_string(p, "checkTone") == Some("green")
+  let check_text = wp_str(cj_at(p, "checkText"))
+  if cj_is_obj(cj_at(p, "trouble")) {
+    let trouble = cj_at(p, "trouble")
+    return if green {
+      (wp_trouble_kind(wp_state(wp_str(cj_at(trouble, "title")), "amber"), p), true)
+    } else {
+      (wp_trouble_kind(wp_state(check_text, wp_js(cj_at(p, "checkTone"))), p), true)
+    }
+  }
+  if green || check_text == "" {
+    return (base_codec::Json::Null, false)
+  }
+  (wp_state(check_text, match cj_string(p, "checkTone") { Some(t) => t; None => "neutral" }), false)
+}
+
+fn WpCtx::placed_place(self : WpCtx, is_pool : Bool, profile : base_codec::Json, m : base_codec::Json, serves : Bool) -> base_codec::Json {
+  let source_name = if cj_string(m, "role") == Some("user") {
+    let sh = cj_at(profile, "share")
+    if is_pool { ps_pool_name(sh) } else { self.name(wp_str(cj_at(sh, "host"))) }
+  } else {
+    ""
+  }
+  let (state, _) = self.state_of(serves && !cj_false(profile, "enabled"), source_name, source_name, profile, None, serves)
+  wp_place(m, cj_at(m, "profileId"), cj_true(m, "usable"), source_name, state)
+}
+
+fn WpCtx::waiting_place(self : WpCtx, st : ProfilesStation, rule : WpSharePre) -> base_codec::Json {
+  let lang = self.lang
+  let host = rule.host
+  let mismatch = st.id != host && st.unprotected != rule.unprotected
+  let cut_off = if self.cut_of(st.id) { Some(st.id) } else if rule.cut { Some(host) } else { None }
+  let state = if mismatch {
+    if st.unprotected {
+      let w = self.words()
+      wp_state(if st.too_old { w.unprotected_too_old } else { w.unprotected }, "amber")
+    } else {
+      wp_state(i18n::tr(lang, "core-views.profiles.hostUnprotected", [("station", self.name(host))]), "amber")
+    }
+  } else if !st.online {
+    base_codec::Json::Null
+  } else if cut_off == Some(st.id) {
+    wp_state(self.cut_off_word(), "amber")
+  } else if cut_off.is_some() {
+    wp_state(i18n::tr_branded(lang, "core-views.profiles.hostCutOff", self.origin, args=[("station", self.name(cut_off.unwrap_or("")))]), "amber")
+  } else {
+    let w = self.words()
+    if cj_is_obj(st.overview) { w.wait_sync_state } else { w.reading_state }
+  }
+  base_codec::json_obj([
+    ("station", base_codec::json_str(st.station)),
+    ("stationId", base_codec::json_str(st.id)),
+    ("stationName", base_codec::json_str(st.name)),
+    ("profileId", base_codec::json_str("")),
+    ("online", base_codec::json_bool(st.online)),
+    ("usable", base_codec::json_bool(false)),
+    ("sourceName", base_codec::json_str(if st.id == host { "" } else { self.name(host) })),
+    ("state", state),
+  ])
+}
+
+fn wp_push_rule_indices(cx : WpCtx, rule : WpSharePre, out : Array[Int]) -> Unit {
+  if !rule.pool {
+    match cx.station_order_idx.get(rule.host) { Some(idx) => out.push(idx); None => () }
+  }
+  match rule.ids {
+    Some(ids) => {
+      for id in ids.keys() {
+        match cx.station_order_idx.get(id) { Some(idx) => out.push(idx); None => () }
+      }
+    }
+    None => ()
+  }
+  if !rule.pool && rule.auto {
+    for idx in cx.auto_station_indices() { out.push(idx) }
+  }
+}
+
+fn wp_sort_dedup_ints(xs : Array[Int], max_idx : Int) -> Array[Int] {
+  let n = xs.length()
+  if n <= 1 {
+    return xs
+  }
+  if n > 32 {
+    let marks : Array[Bool] = Array::make(max_idx, false)
+    for idx in xs {
+      marks[idx] = true
+    }
+    let out : Array[Int] = []
+    for i in 0..<max_idx {
+      if marks[i] { out.push(i) }
+    }
+    return out
+  }
+  for i in 1..<n {
+    let v = xs[i]
+    let mut j = i
+    while j > 0 && xs[j - 1] > v {
+      xs[j] = xs[j - 1]
+      j -= 1
+    }
+    xs[j] = v
+  }
+  let mut has_dup = false
+  for i in 1..<n {
+    if xs[i] == xs[i - 1] {
+      has_dup = true
+      break
+    }
+  }
+  if !has_dup {
+    return xs
+  }
+  let out : Array[Int] = Array::with_capacity(n)
+  out.push(xs[0])
+  for i in 1..<n {
+    if xs[i] != xs[i - 1] {
+      out.push(xs[i])
+    }
+  }
+  out
+}
+
+fn wp_has_two_owned_stations(members : Array[base_codec::Json]) -> Bool {
+  let mut first = ""
+  let mut has_first = false
+  for m in members {
+    if cj_string(m, "role") != Some("user") {
+      let sid = wp_str(cj_at(m, "stationId"))
+      if !has_first {
+        first = sid
+        has_first = true
+      } else if sid != first {
+        return true
+      }
+    }
+  }
+  false
+}
+
+/// Collects candidate station indices in `O(S)` regardless of rule count `serving.length()`.
+/// For multiple rules, uses `sources.named` and pushes `auto_indices` at most once.
+fn wp_sparse_candidates(
+  cx : WpCtx,
+  by_ids : Array[String],
+  serving : Array[WpSharePre],
+  sources : Option[WpSources],
+) -> Array[Int] {
+  let cand : Array[Int] = []
+  for sid in by_ids {
+    match cx.station_order_idx.get(sid) { Some(idx) => cand.push(idx); None => () }
+  }
+  match sources {
+    Some(m) => {
+      for sid in m.named.keys() {
+        match cx.station_order_idx.get(sid) { Some(idx) => cand.push(idx); None => () }
+      }
+      if m.auto < serving.length() {
+        for idx in cx.auto_station_indices() { cand.push(idx) }
+      }
+    }
+    None => if serving.length() == 1 { wp_push_rule_indices(cx, serving[0], cand) }
+  }
+  cand
+}
+
+/// Iterative bottom-up merge sort (`O(k log k)`) for station-order pairs, skipping work when already ordered.
+fn wp_sort_pairs_by_first(xs : Array[(Int, Int)]) -> Array[(Int, Int)] {
+  let n = xs.length()
+  if n <= 1 {
+    return xs
+  }
+  let mut ordered = true
+  for i in 1..<n {
+    if xs[i].0 < xs[i - 1].0 {
+      ordered = false
+      break
+    }
+  }
+  if ordered {
+    return xs
+  }
+  let mut src = xs
+  let mut dst : Array[(Int, Int)] = Array::make(n, (0, 0))
+  let mut width = 1
+  while width < n {
+    let mut lo = 0
+    while lo < n {
+      let mid = if lo + width < n { lo + width } else { n }
+      let hi = if lo + width * 2 < n { lo + width * 2 } else { n }
+      let mut i = lo
+      let mut j = mid
+      let mut k = lo
+      while i < mid && j < hi {
+        if src[i].0 <= src[j].0 {
+          dst[k] = src[i]
+          i += 1
+        } else {
+          dst[k] = src[j]
+          j += 1
+        }
+        k += 1
+      }
+      while i < mid {
+        dst[k] = src[i]
+        i += 1
+        k += 1
+      }
+      while j < hi {
+        dst[k] = src[j]
+        j += 1
+        k += 1
+      }
+      lo += width * 2
+    }
+    let tmp = src
+    src = dst
+    dst = tmp
+    width *= 2
+  }
+  src
+}
+
+/// Builds `places` for a single-station-unique (`!self.has_dup_ids`) item whose serving shares contain no `open` rule.
+fn WpCtx::places_sparse(
+  self : WpCtx,
+  is_pool : Bool,
+  list : Array[(ProfilesStation, base_codec::Json)],
+  members : Array[base_codec::Json],
+  serves_here : Array[Bool],
+  by_ids : Array[String],
+  by_station : Map[String, (Int, Int)],
+  serving : Array[WpSharePre],
+) -> Array[base_codec::Json] {
+  let sources = if serving.length() > 1 { Some(wp_sources(serving)) } else { None }
+  let cand = wp_sparse_candidates(self, by_ids, serving, sources)
+  let ordered = wp_sort_dedup_ints(cand, self.stations.length())
+  let out : Array[base_codec::Json] = Array::with_capacity(ordered.length())
+  for idx in ordered {
+    let st = self.stations[idx]
+    match by_station.get(st.id) {
+      Some((i, _)) => out.push(self.placed_place(is_pool, list[i].1, members[i], serves_here[i]))
+      None => {
+        let rule = match sources {
+          Some(m) => {
+            let ri = m.first(self, st.id)
+            if ri == serving.length() { continue }
+            serving[ri]
+          }
+          None => serving[0]
+        }
+        out.push(self.waiting_place(st, rule))
+      }
+    }
+  }
+  out
+}
+
+/// Same sparse path for a single-member item with one serving non-open share (`!self.has_dup_ids`).
+fn WpCtx::places_single_sparse(
+  self : WpCtx,
+  is_pool : Bool,
+  profile : base_codec::Json,
+  m0 : base_codec::Json,
+  serves0 : Bool,
+  sid0 : String,
+  keep0 : Bool,
+  rule : WpSharePre,
+) -> Array[base_codec::Json] {
+  let cand : Array[Int] = []
+  if keep0 {
+    match self.station_order_idx.get(sid0) { Some(idx) => cand.push(idx); None => () }
+  }
+  wp_push_rule_indices(self, rule, cand)
+  let ordered = wp_sort_dedup_ints(cand, self.stations.length())
+  let out : Array[base_codec::Json] = Array::with_capacity(ordered.length())
+  for idx in ordered {
+    let st = self.stations[idx]
+    if keep0 && st.id == sid0 {
+      out.push(self.placed_place(is_pool, profile, m0, serves0))
+    } else {
+      out.push(self.waiting_place(st, rule))
+    }
+  }
+  out
+}
+
+/// One account's item of its members as `WpCtx::member` made them (`list`'s, in its order).
+fn WpCtx::item_of_inner(self : WpCtx, key : String, list : Array[(ProfilesStation, base_codec::Json)], members : Array[base_codec::Json], want_sort : Bool) -> (base_codec::Json, WpSortKey) {
+  let is_pool = key.starts_with("pool:")
+  let owns = fn(m : base_codec::Json) -> Bool { cj_string(m, "role") != Some("user") }
+  // Fast path for the common single-member account: skips counts/serves_here/shares/by_station/places_by_id maps.
+  if members.length() == 1 {
+    let (s, p) = list[0]
+    let m0 = members[0]
+    let access = cj_at(p, "access")
+    let subscription = cj_string(access, "kind") == Some("subscription") || cj_true(access, "login")
+    let role_user = cj_string(m0, "role") == Some("user")
+    let editable = !role_user
+    let serves0 = cj_true(m0, "serves")
+    let share0 = cj_at(p, "share")
+    let share0_has_id = cj_is_obj(share0) && cj_string(share0, "id").is_some()
+    let sid0 = wp_str(cj_at(m0, "stationId"))
+    let keep0 = serves0 && (!role_user || is_pool || self.allowed(share0, sid0))
+    let chosen : Array[Int] = if keep0 { [0] } else { [] }
+    if self.overview_only {
+      return self.item_rest_inner(key, is_pool, list, members, chosen, s, p, access, editable, false, subscription, [serves0], [], None, want_sort)
+    }
+    let mut reused_rule : Option[(base_codec::Json, WpSharePre)] = None
+    let places_out : Array[base_codec::Json] = if serves0 && share0_has_id {
+      let rule = self.prepare_share(share0, is_pool, list)
+      reused_rule = Some((share0, rule))
+      if !self.has_dup_ids && (rule.pool || !rule.open) {
+        self.places_single_sparse(is_pool, p, m0, serves0, sid0, keep0, rule)
+      } else if !self.has_dup_ids {
+        let out : Array[base_codec::Json] = Array::with_capacity(self.stations.length())
+        for st in self.stations {
+          if keep0 && st.id == sid0 {
+            out.push(self.placed_place(is_pool, p, m0, serves0))
+          } else if rule.allows(self, st.id) {
+            out.push(self.waiting_place(st, rule))
+          }
+        }
+        out
+      } else {
+        let places_by_id : Map[String, base_codec::Json] = Map::new()
+        if keep0 {
+          places_by_id.set(sid0, self.placed_place(is_pool, p, m0, serves0))
+        }
+        for st in self.stations {
+          if keep0 && st.id == sid0 { continue }
+          if rule.allows(self, st.id) {
+            places_by_id.set(st.id, self.waiting_place(st, rule))
+          }
+        }
+        let out : Array[base_codec::Json] = []
+        for st in self.stations {
+          match places_by_id.get(st.id) { Some(pl) => out.push(pl); None => () }
+        }
+        out
+      }
+    } else if !keep0 {
+      []
+    } else if !self.has_dup_ids {
+      if self.station_order_idx.contains(sid0) {
+        [self.placed_place(is_pool, p, m0, serves0)]
+      } else {
+        []
+      }
+    } else {
+      let pl = self.placed_place(is_pool, p, m0, serves0)
+      let out : Array[base_codec::Json] = []
+      for st in self.stations {
+        if st.id == sid0 { out.push(pl) }
+      }
+      out
+    }
+    return self.item_rest_inner(key, is_pool, list, members, chosen, s, p, access, editable, false, subscription, [serves0], places_out, reused_rule, want_sort)
+  }
+  // (a station with two of its profiles of the account: each named by its profile too)
+  if !self.overview_only {
+    let counts : Map[String, Int] = Map::new()
+    for m in members {
+      let sid = wp_str(cj_at(m, "stationId"))
+      counts.set(sid, counts.get(sid).unwrap_or(0) + 1)
+    }
+    for i in 0..<members.length() {
+      let m = members[i]
+      let sid = wp_str(cj_at(m, "stationId"))
+      let pname = wp_str(cj_at(m, "profileName"))
+      if counts.get(sid).unwrap_or(0) > 1 && pname != "" {
+        members[i] = cj_with(m, "title", base_codec::json_str(wp_str(cj_at(m, "stationName")) + " · " + pname))
+      }
+    }
+  }
+  let troubled = fn(i : Int) -> Bool { cj_is_obj(cj_at(list[i].1, "trouble")) }
+  // (what the row shows: an owning copy usable without trouble, else usable, else on a station up, else any)
+  let mut at = 0
+  let mut at_rank = wp_member_rank(members[0], list[0].1)
+  for i in 1..<members.length() {
+    let r = wp_member_rank(members[i], list[i].1)
+    if r > at_rank {
+      at = i
+      at_rank = r
+    }
+  }
+  let (s, p) = list[at]
+  let access = cj_at(p, "access")
+  let subscription = cj_string(access, "kind") == Some("subscription") || cj_true(access, "login")
+  let editable = owns(members[at])
+  let mut owners = 0
+  let serves_here : Array[Bool] = Array::with_capacity(members.length())
+  for m in members {
+    if owns(m) {
+      owners += 1
+    }
+    serves_here.push(cj_true(m, "serves"))
+  }
+  let several = owners > 1
+  // (the host's sharing and scope over an old copy's; each share once)
+  let share_ids : Array[String] = []
+  let shares : Map[String, (base_codec::Json, Bool)] = Map::new()
+  for i in 0..<list.length() {
+    let share = cj_at(list[i].1, "share")
+    let sid = match cj_string(share, "id") {
+      Some(x) => if cj_is_obj(share) { x } else { continue }
+      None => continue
+    }
+    let take = match shares.get(sid) {
+      None => true
+      Some((before, serves)) => cj_string(share, "role") == Some("host") || (cj_string(before, "role") != Some("host") && serves_here[i] && !serves)
+    }
+    if take {
+      if !shares.contains(sid) {
+        share_ids.push(sid)
+      }
+      shares.set(sid, (share, serves_here[i]))
+    }
+  }
+  // (a station a place once: its working copy, one of its own before a borrowed one)
+  let by_ids : Array[String] = []
+  let by_station : Map[String, (Int, Int)] = Map::new()
+  for i in 0..<members.length() {
+    let m = members[i]
+    if !serves_here[i] {
+      continue
+    }
+    let share = cj_at(list[i].1, "share")
+    let sid = wp_str(cj_at(m, "stationId"))
+    if cj_string(m, "role") == Some("user") {
+      let authoritative = shares.get(wp_str(cj_at(share, "id")))
+      match authoritative {
+        Some((_, false)) => continue
+        _ => ()
+      }
+      let by = match authoritative { Some((sh, _)) => sh; None => share }
+      if !is_pool && !self.allowed(by, sid) {
+        continue
+      }
+    }
+    let tone = cj_string(m, "checkTone")
+    let trouble = troubled(i) || tone == Some("red") || tone == Some("amber")
+    let rank = if cj_true(m, "usable") { if trouble { 2 } else { 3 } } else if cj_true(m, "online") { 1 } else { 0 }
+    let better = match by_station.get(sid) {
+      None => true
+      Some((bi, brank)) => rank > brank || (rank == brank && owns(m) && !owns(members[bi]))
+    }
+    if better {
+      if !by_station.contains(sid) {
+        by_ids.push(sid)
+      }
+      by_station.set(sid, (i, rank))
+    }
+  }
+  let chosen : Array[Int] = Array::with_capacity(by_ids.length())
+  for sid in by_ids {
+    match by_station.get(sid) {
+      Some((x, _)) => chosen.push(x)
+      None => ()
+    }
+  }
+  if self.overview_only {
+    return self.item_rest_inner(key, is_pool, list, members, chosen, s, p, access, editable, several, subscription, serves_here, [], None, want_sort)
+  }
+  // (allowed before a copy of it came: its place kept, waiting)
+  let serving : Array[WpSharePre] = []
+  let mut reused_rule : Option[(base_codec::Json, WpSharePre)] = None
+  let mut has_open = false
+  for id in share_ids {
+    match shares.get(id) {
+      Some((sh, true)) => {
+        let pre = self.prepare_share(sh, is_pool, list)
+        if !pre.pool && pre.open { has_open = true }
+        if reused_rule.is_none() { reused_rule = Some((sh, pre)) }
+        serving.push(pre)
+      }
+      _ => ()
+    }
+  }
+  let places_out : Array[base_codec::Json] = if !self.has_dup_ids && !has_open {
+    if serving.length() == 0 {
+      if chosen.length() == 0 {
+        []
+      } else if chosen.length() == 1 {
+        if self.station_order_idx.contains(by_ids[0]) {
+          [self.placed_place(is_pool, list[chosen[0]].1, members[chosen[0]], serves_here[chosen[0]])]
+        } else {
+          []
+        }
+      } else {
+        let indexed : Array[(Int, Int)] = []
+        for ci in 0..<chosen.length() {
+          match self.station_order_idx.get(by_ids[ci]) {
+            Some(idx) => indexed.push((idx, chosen[ci]))
+            None => ()
+          }
+        }
+        let sorted = wp_sort_pairs_by_first(indexed)
+        let out : Array[base_codec::Json] = Array::with_capacity(sorted.length())
+        for pair in sorted {
+          let i = pair.1
+          out.push(self.placed_place(is_pool, list[i].1, members[i], serves_here[i]))
+        }
+        out
+      }
+    } else {
+      self.places_sparse(is_pool, list, members, serves_here, by_ids, by_station, serving)
+    }
+  } else if !self.has_dup_ids {
+    let sources = if serving.length() > 1 { Some(wp_sources(serving)) } else { None }
+    let out : Array[base_codec::Json] = Array::with_capacity(self.stations.length())
+    for st in self.stations {
+      match by_station.get(st.id) {
+        Some((i, _)) => out.push(self.placed_place(is_pool, list[i].1, members[i], serves_here[i]))
+        None => {
+          let rule = match sources {
+            Some(m) => {
+              let ri = m.first(self, st.id)
+              if ri == serving.length() { continue }
+              serving[ri]
+            }
+            None => if serving[0].allows(self, st.id) { serving[0] } else { continue }
+          }
+          out.push(self.waiting_place(st, rule))
+        }
+      }
+    }
+    out
+  } else {
+    let places_by_id : Map[String, base_codec::Json] = Map::new()
+    for ci in 0..<chosen.length() {
+      let i = chosen[ci]
+      places_by_id.set(by_ids[ci], self.placed_place(is_pool, list[i].1, members[i], serves_here[i]))
+    }
+    if serving.length() > 0 {
+      let sources = if serving.length() > 1 { Some(wp_sources(serving)) } else { None }
+      for st in self.stations {
+        if by_station.contains(st.id) { continue }
+        let rule = match sources {
+          Some(m) => {
+            let ri = m.first(self, st.id)
+            if ri == serving.length() { continue }
+            serving[ri]
+          }
+          None => if serving[0].allows(self, st.id) { serving[0] } else { continue }
+        }
+        places_by_id.set(st.id, self.waiting_place(st, rule))
+      }
+    }
+    let out : Array[base_codec::Json] = []
+    for st in self.stations {
+      match places_by_id.get(st.id) {
+        Some(pl) => out.push(pl)
+        None => ()
+      }
+    }
+    out
+  }
+  self.item_rest_inner(key, is_pool, list, members, chosen, s, p, access, editable, several, subscription, serves_here, places_out, reused_rule, want_sort)
+}

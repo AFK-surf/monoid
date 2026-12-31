@@ -530,9 +530,14 @@ test "parity(vault): ES256 p256 signing, multi-station ?copy=1 vault/item conver
   debug_assert(station_vault::handle_put_vault(ctx2, v_alice, v1_out, []).status == 200, "st2 v1_out")
   debug_assert(station_vault::handle_put_vault(ctx1, v_alice, v1_out, [("copy", "1")]).status == 200, "st1 copy v1_out")
   debug_assert(station_vault::handle_put_vault(ctx2, v_alice, v1_added, [("copy", "1")]).status == 200, "st2 copy v1_added")
-  let g1 = body_str(station_vault::handle_get_vaults(ctx1, v_alice))
-  let g2 = body_str(station_vault::handle_get_vaults(ctx2, v_alice))
-  debug_assert(g1 == g2 && g1.contains("\"epoch\":1"), "both stations converge on higher epoch v1_out")
+  let gv1_obj = station_vault::handle_get_vaults(ctx1, v_alice).body
+  let gv2_obj = station_vault::handle_get_vaults(ctx2, v_alice).body
+  let g1 = form::json_stringify(gv1_obj)
+  let g2 = form::json_stringify(gv2_obj)
+  let v1_arr = form::json_stringify(match form::json_field(Some(gv1_obj), "vaults") { Some(x) => x; None => form::Json::Null })
+  let v2_arr = form::json_stringify(match form::json_field(Some(gv2_obj), "vaults") { Some(x) => x; None => form::Json::Null })
+  debug_assert(v1_arr == v2_arr && v1_arr.contains("\"epoch\":1"), "both stations converge on higher epoch v1_out")
+  debug_assert(g1.contains("\"priors\"") && g2.contains("\"priors\""), "both stations retain losing v1_added prior")
 
   // Concurrent same-version items on st1 (alice) and st2 (bob): both converge deterministically
   let v2_both = mk_vault(vid, 2.0, 1.0, [form::Json::Str("alice"), form::Json::Str("bob")], [alice_cert], false, "workspace")

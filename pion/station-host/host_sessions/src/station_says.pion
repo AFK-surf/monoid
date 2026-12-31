@@ -401,12 +401,12 @@ fn station_said_post_entry(
   }
 }
 
-// Whether `p.session` is the platform thread's own, so that thread may be told its page: begun by the thread, or that chat
-// handed here by another station (`handoff:`, under a key of its own), of this thread alone. A chat bound to a
-// single-session connect, or one also in other threads, can lead elsewhere.
+// Whether `p.session` is the platform thread's own, so that thread may be told its page: begun by it, by it again after its
+// first went on (`key_in_thread`), or handed here (`handoff:`). One also in other threads, or of a single-session connect, is not.
 fn thread_own_session(db : sql_db::Db, data : String, p : StationSaysOnly, thread : Int64) -> Bool {
   if p.session == p.connect_id + ":" + p.channel + ":" + p.thread_ts { return true }
-  if !p.session.starts_with("handoff:") || connect_mode_of(data, p.connect_id) == "single-session" { return false }
+  let its = p.session.starts_with("handoff:") || p.session.starts_with(p.connect_id + ":s-")
+  if !its || connect_mode_of(data, p.connect_id) == "single-session" { return false }
   match db.all("SELECT thread FROM thread_sessions WHERE session=?1 LIMIT 2", [base_codec::json_str(p.session)]) {
     Ok(rows) => rows.length() == 1 && int_column(rows[0], "thread") == thread
     Err(_) => false
@@ -488,7 +488,7 @@ fn station_post_job(owner : ConnectPoster, sayer : StationSayer, home_ws : Strin
     comma_bridge: owner.comma_bridge.clone(), group_bridge: owner.group_bridge.clone(), session, connect_id, want_ws,
     home_ws, is_slack, is_comma, is_group, is_weixin, is_telegram, is_plugin, session_workspace: "", channel,
     reply_ts_opt: Some(tts), explicit_reply_to: None, edit_ts_opt: None, can_fold_opening: false, existing_tid: thread,
-    to: channel + "/" + tts, text: if mark { mark_station_notice(text) } else { text }, files: ImmArray::new(), card_raw: None, slack_card_raw: None,
+    to: channel + "/" + tts, text: if mark { mark_station_notice(text) } else { text }, files: ImmArray::new(), card_raw: None, slack_card_raw: None, quotes_raw: None,
     kind: "", state: "", why: "", about: None, turn_id: "", held_id: "", identity: "", is_progress: false, args_str: "{}", signin: None, runtime_settle: None, asked: 0L,
     rid: "null", done: host_http::Pending::waiting(Channel::new(1)),
   })

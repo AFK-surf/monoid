@@ -278,6 +278,29 @@ test "hub_multi_alias_R2_E1_and_dual_active: direct cross-ws isolation, relayed 
   debug_assert(db.exec("UPDATE thread_sessions SET joined_at=400 WHERE thread=3;").is_ok(), "equal joined_at tie")
   hma_expect_alias(remote_hub_alias_for_thread(db, data, "st-A", ws_a, ws_a, "hub-bot", desc_a, "CDEMO", "852.1"), Some("hub-bot@hub.ws-a"), "equal joined_at picks higher rowid")
 
+  // 4. With none in the thread, the last that was: one that went on to another station (no `handed_over` row) too.
+  hma_write_aliases(data, [("legacy@st-old", "hub-bot", desc_a), ("hub-bot@hub.ws-a", "hub-bot", desc_a)])
+  hma_seed_session(db, data, "s-left", "legacy@st-old", ws_a)
+  hma_seed_session(db, data, "s-went", "hub-bot@hub.ws-a", "handed:" + ws_a)
+  debug_assert(
+    db.exec(
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(4,'slack:T_DEMO','CDEMO','853.1',100);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(4,'s-left','legacy@st-old',200,300);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(4,'s-went','hub-bot@hub.ws-a',100,500);",
+    ).is_ok(),
+    "seed a chat that left and one that went on after it",
+  )
+  for row in [
+    ("", "hub-bot@hub.ws-a", "the chat that went on had it last"),
+    ("UPDATE thread_sessions SET left_at=600 WHERE session='s-left'", "legacy@st-old", "the chat that left had it last"),
+    ("DELETE FROM thread_sessions WHERE session='s-left'", "hub-bot@hub.ws-a", "the chat that went on alone had it"),
+    ("UPDATE sessions SET ws='handed:ws-b' WHERE key='s-went'", "legacy@st-old", "one of another workspace is none"),
+  ] {
+    let (then, picks, why) = row
+    if then != "" { debug_assert(db.run(then, []).is_ok(), then) }
+    hma_expect_alias(remote_hub_alias_for_thread(db, data, "st-A", ws_a, ws_a, "hub-bot", desc_a, "CDEMO", "853.1"), Some(picks), why)
+  }
+
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }

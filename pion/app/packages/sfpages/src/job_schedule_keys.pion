@@ -34,7 +34,7 @@ pub fn job_chat_moving(src : sfbase::Source, chat : Option[sfbase::ChatRef]) -> 
   if sfbase::chat_moving(src, r) { return true }
   // A station's jobs can be open without the chat. Read just the owning row, never its history.
   let row = src.topic("chatRow", sfbase::whole_params(r.station, r.session)).get()
-  settings::field(row.value, "moving") is Some(codec::Json::Object(_))
+  match sfbase::chat_row_typed_of(row.value) { Some(item) => item.moving.is_some(); None => false }
 }
 
 ///|

@@ -1,5 +1,7 @@
 // The account's model panel, 1:1 with client/core-ts/src/views/profile-models.ts.
 import "base_codec"
+import "core_bus"
+import "json"
 import "present"
 import "protocol"
 import "sql"
@@ -16,7 +18,7 @@ fn pm_topic_keys(profile : base_codec::Json, field_name : String, key_of : (Stri
   out
 }
 
-fn profile_models_page(profile : base_codec::Json, makers : base_codec::Json, delta : Bool, disabled_models : Bool, cursor : Int, lang : String, supported~ : Bool = false) -> base_codec::Json {
+fn profile_models_page(profile : base_codec::Json, makers : base_codec::Json, delta : Bool, disabled_models : Bool, cursor : Int, lang : String, supported~ : Bool = false) -> core_bus::TypedProfileModelsView {
   let p = present::present_profile(profile, lang)
   let kimi = present::kimi_code_profile(profile)
   let allowlist = present::cj_text(p, "modelPolicy") == Some("allowlist")
@@ -42,12 +44,12 @@ fn profile_models_page(profile : base_codec::Json, makers : base_codec::Json, de
     }
   }
   let series = present::present_series(views::js_sort(catalog, protocol::compare_utf16), lang)
-  let items : Array[base_codec::Json] = []
+  let items : Array[core_bus::TypedProfileModel] = []
   let mut index = 0
   let mut bytes = 0
   let mut next = ""
   for group in present::cj_arr_of(series) {
-    let series_name = present::cj_at(group, "name")
+    let series_name = present::cj_text(group, "name").unwrap_or("")
     for item in present::cj_arr(group, "models") {
       if index < cursor {
         index += 1
@@ -59,47 +61,47 @@ fn profile_models_page(profile : base_codec::Json, makers : base_codec::Json, de
       let maker = if !kimi || present::cj_text(said, "maker").is_some() || !present::cj_in(present::cj_at(p, "makers"), id) {
         present::model_maker_said(Some(id), said, lang)
       } else { present::cj_at(present::cj_at(p, "makers"), id) }
-      let fields : Array[(String, base_codec::Json)] = [
-        ("id", item),
-        ("name", base_codec::json_str(match present::qoder_model_title(profile, id) { Some(n) => n; None => present::model_name(id, lang) })),
-        ("maker", base_codec::json_str(present::cj_text(maker, "id").unwrap_or(""))),
-        ("series", series_name),
-      ]
-      for field_name in ["named", "added", "disabled", "saving"] {
-        fields.push((field_name, base_codec::json_bool(false)))
+      let base = core_bus::TypedProfileModel::{
+        id,
+        name: match present::qoder_model_title(profile, id) { Some(n) => n; None => present::model_name(id, lang) },
+        maker: present::cj_text(maker, "id").unwrap_or(""),
+        series: series_name,
+        named: false,
+        added: false,
+        disabled: false,
+        saving: false,
       }
-      let size = pd_bytes(base_codec::json_obj(fields)) + 1
+      let size = pd_utf8_len(json::to_string(base)) + 1
       if items.length() > 0 && bytes + size > PROFILE_MODEL_PAGE_BYTES {
         next = index.to_string()
         break
       }
-      base_codec::json_obj_set(fields, "named", base_codec::json_bool(named.contains(key)))
-      base_codec::json_obj_set(fields, "added", base_codec::json_bool(added.contains(key)))
-      base_codec::json_obj_set(fields, "disabled", base_codec::json_bool(disabled.contains(key)))
-      base_codec::json_obj_set(fields, "saving", base_codec::json_bool(saving.contains(key)))
-      items.push(base_codec::json_obj(fields))
+      items.push(core_bus::TypedProfileModel::{
+        ..base,
+        named: named.contains(key),
+        added: added.contains(key),
+        disabled: disabled.contains(key),
+        saving: saving.contains(key),
+      })
       bytes += size
       index += 1
     }
     if next != "" { break }
   }
-  let fields : Array[(String, base_codec::Json)] = [
-    ("state", base_codec::json_str("fresh")),
-    ("items", base_codec::json_arr(items)),
-    ("hasMore", base_codec::json_bool(next != "")),
-    ("profileModelDelta", base_codec::json_bool(delta)),
-    ("profileDisabledModels", base_codec::json_bool(disabled_models)),
-    ("modelsReading", base_codec::json_bool(present::cj_true(p, "modelsReading"))),
-    ("modelsSaving", base_codec::json_bool(present::cj_at(p, "modelsSaving") is base_codec::Json::Arr(_))),
-  ]
-  if supported { fields.push(("profileModelPolicy", base_codec::json_bool(true))) }
-  if allowlist { fields.push(("modelPolicy", base_codec::json_str("allowlist"))) }
-  if cursor == 0 {
-    fields.push(("enabledCount", base_codec::json_int(enabled_count)))
-    fields.push(("totalCount", base_codec::json_int(catalog.length())))
+  core_bus::TypedProfileModelsView::{
+    state: "fresh",
+    items: core_bus::Rows::of(items),
+    enabled_count: if cursor == 0 { Some(enabled_count) } else { None },
+    total_count: if cursor == 0 { Some(catalog.length()) } else { None },
+    next_cursor: if next != "" { Some(next) } else { None },
+    has_more: next != "",
+    profile_model_delta: delta,
+    profile_model_policy: if supported { Some(true) } else { None },
+    model_policy: if allowlist { Some("allowlist") } else { None },
+    profile_disabled_models: disabled_models,
+    models_reading: present::cj_true(p, "modelsReading"),
+    models_saving: present::cj_at(p, "modelsSaving") is base_codec::Json::Arr(_),
   }
-  if next != "" { fields.push(("nextCursor", base_codec::json_str(next))) }
-  base_codec::json_obj(fields)
 }
 
 fn ClientCore::evaluate_profile_models_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
@@ -111,7 +113,7 @@ fn ClientCore::evaluate_profile_models_topic(self : ClientCore, id : Int64, topi
   let station = topic_text(topic, "station")
   let pid = topic_text(topic, "id")
   let bare = fn(state : String) -> Option[protocol::CoreEvent] {
-    Some(protocol::CoreEvent::Value(id, present::as_shaped("ProfileModels", base_codec::json_obj([("state", base_codec::json_str(state))])), None))
+    Some(protocol::CoreEvent::View(id, core_bus::TypedView::ProfileModels(core_bus::TypedProfileModelsView::bare(state))))
   }
   if pd_roster_at(roster, station).is_none() || self.profile_removed(station, pid) { return bare("absent") }
   if !self.can_read_station(station) { return Some(protocol::CoreEvent::Err(id, self.gate_err())) }
@@ -133,5 +135,5 @@ fn ClientCore::evaluate_profile_models_topic(self : ClientCore, id : Int64, topi
       cursor = cursor * 10 + digit
     }
   }
-  Some(protocol::CoreEvent::Value(id, present::as_shaped("ProfileModels", profile_models_page(profile, makers, delta, filter, cursor, self.lang, supported~)), None))
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::ProfileModels(profile_models_page(profile, makers, delta, filter, cursor, self.lang, supported~))))
 }

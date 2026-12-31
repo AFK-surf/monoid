@@ -87,7 +87,7 @@ test "account env: a bound account goes out by its pool's way alone, and one ref
 test "account env: a bound account's renewal is given its pool's way out alone" (w : World) {
   if station_sys::os_name() == "win32" { return }
   station_sys::set_world(w)
-  let root = ace_root("{}", pool="{\"revision\":1,\"role\":\"pool\",\"egress_strict\":true,\"account_egress\":{\"agy\":{\"proxy_url\":\"http://slot1:pw1@127.0.0.1:18091\",\"launch_socket\":\"/run/stillfail/spawn.sock\"}}}\n")
+  let root = ace_root("{}", pool="{\"revision\":1,\"role\":\"pool\",\"egress_strict\":true,\"account_egress\":{\"agy\":{\"proxy_url\":\"http://slot1:pw1@127.0.0.1:18091\"}}}\n")
   let theirs = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"]
   let mut agent = "\"PATH\":\"" + root + "/bin:" + station_sys::env_get("PATH").unwrap_or("/usr/bin:/bin") + "\""
   let mut own = ""

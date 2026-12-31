@@ -1,5 +1,5 @@
 // Shared helpers, error types, Exit combinators, and same-task iterative trampoline
-// for `--sessions` subsystems (1:1 aligned with `wave8-plan.md` v5 §2.1 & §2.5).
+// for the station's `#jobs`, `#live` and `#remote` (1:1 aligned with `wave8-plan.md` v5 §2.1 & §2.5).
 
 import "base_codec"
 import "builders_core"
@@ -197,22 +197,7 @@ pub fn error_message(e : effect::EffectError) -> String {
   }
 }
 
-// ── Interrupt-preserving Exit combinators (`try_k` / `catch_k`) ──
-
-/// Run `body_k`; convert `Succeeded(x)` -> `Succeeded(Ok(x))`, `Failed(e)` -> `Succeeded(Err(e))`,
-/// and ALWAYS propagate `Exit::Interrupted` untouched.
-pub fn try_k[X](
-  body_k : ((effect::Exit[X]) -> Unit) -> Unit,
-  k : (effect::Exit[Result[X, effect::EffectError]]) -> Unit,
-) -> Unit {
-  body_k(fn(ex : effect::Exit[X]) -> Unit {
-    match ex {
-      effect::Exit::Succeeded(x) => k(effect::Exit::Succeeded(Ok(x)))
-      effect::Exit::Failed(e) => k(effect::Exit::Succeeded(Err(e)))
-      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-    }
-  })
-}
+// ── Interrupt-preserving Exit combinator (`catch_k`) ──
 
 /// Run `body_k`; on `Failed(e)` run `recover_k(e, k)`; ALWAYS propagate `Exit::Interrupted` untouched.
 pub fn catch_k[X](

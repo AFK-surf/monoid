@@ -154,7 +154,7 @@ static const char station_uninstall_ps[] =
     "  # (out of the release: this script and its command are in it)\n"
     "  Set-Location $env:TEMP\n"
     "  if ($purge) {\n"
-    "    Remove-Item -LiteralPath $full -Recurse -Force -ErrorAction SilentlyContinue\n"
+    "    Purge-StationData $full\n"
     "    Write-Host \"stillfail: uninstalled, $full removed\"\n"
     "  } else {\n"
     "    foreach ($part in @('app', 'app.failed', 'app.before-replace', 'bundled', 'node', 'helper', 'run', 'windows.json')) {\n"

@@ -143,6 +143,36 @@ fn settings_core_of(src : Source, w : Workspace, home~ : () -> Unit, share_card~
       }
     },
     vault_oauth: fn(ws, vault, provider, request, done) { (vault_oauth_of.v)(ws, vault, provider, request, done) },
+    org_sso: fn(ws, org, done) {
+      let raw_owner = workspace_owner_of(ws)
+      let account = if raw_owner.starts_with("\u{3}") { "" } else { raw_owner }
+      match org_sso_of.v {
+        Some(f) => f(ws, org, account, done)
+        Option::None => {
+          let fields : Array[(String, codec::Json)] = [("org", codec::Json::String(org))]
+          if account != "" {
+            fields.push(("account", codec::Json::String(account)))
+          }
+          if ws != "" {
+            fields.push(("workspace", codec::Json::String(ws)))
+          }
+          let params = codec::Json::Object(collections::ordered_map_from_array(fields))
+          (src.call)("org.sso.start", params, fn(r) {
+            match r {
+              Ok(ok) => {
+                let url = settings::text(Some(ok), "authorize_url")
+                if url != "" && ui::open_url(url) {
+                  done(Ok("waiting"))
+                } else {
+                  done(Err(""))
+                }
+              }
+              Err(e) => done(Err(settings::text(Some(e), "message")))
+            }
+          })
+        }
+      }
+    },
     open_screen: fn(station, screen) { open_page(Page::Screen(ScreenAt::{ station: station, screen: screen, title: "", until_gone: true })) },
     pick_picture: fn(done) {
       ui::pick(hostapi::PickKind::Photos, on_got=fn(files) { done(collections::opt_map(collections::arr_get(files, 0), fn(f) { f.bytes })) }) is Some(_)

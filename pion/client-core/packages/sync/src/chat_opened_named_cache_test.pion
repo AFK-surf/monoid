@@ -44,11 +44,15 @@ fn onc_read(db : sql::Sql, targets : Array[(String, String)], pending : store::O
 
 /// A read through `pending`, beside the same read with nothing held in memory (a pending of its own, its fills let
 /// go of): the same answer, and the statements of `chat_opened_named` and `chat` the first asked.
-fn onc_check(s : sqlite_shell::SqliteShell, db : sql::Sql, targets : Array[(String, String)], pending : store::OpenedMetaPending, step : String, columns_only : Bool = false) -> (Int, Int) {
+fn onc_check(s : sqlite_shell::SqliteShell, db : sql::Sql, targets : Array[(String, String)], pending : store::OpenedMetaPending, step : String, columns_only : Bool = false, want_active~ : Int = -1, want_fallback~ : Int = -1) -> (Int, Int) {
   let from = s.ran.length()
   let said = onc_read(db, targets, pending, columns_only=columns_only)
   let kept_reads = co_ran(s, from, store::sql_chat_opened_named_many()) + co_ran(s, from, store::sql_chat_opened_named_station())
-  let chat_reads = co_ran(s, from, store::sql_chat_named_many())
+  let active_reads = co_ran(s, from, store::sql_chat_opened_active_many()) + co_ran(s, from, store::sql_chat_opened_active_columns_many())
+  let fallback_reads = co_ran(s, from, store::sql_chat_opened_fallback_many())
+  let chat_reads = co_ran(s, from, store::sql_chat_named_many()) + active_reads + fallback_reads
+  if want_active >= 0 { onc_must(active_reads == want_active, step + ": active reads: " + active_reads.to_string()) }
+  if want_fallback >= 0 { onc_must(fallback_reads == want_fallback, step + ": fallback reads: " + fallback_reads.to_string()) }
   let fresh = store::OpenedMetaPending::new()
   let cold = onc_read(db, targets, fresh, columns_only=columns_only)
   fresh.clear()
@@ -78,8 +82,8 @@ test "chat_opened_named cache: read again asks nothing of SQLite, its own flush 
   let db = core.db
   let targets = onc_targets()
   let p = store::OpenedMetaPending::new()
-  let (k0, c0) = onc_check(s, db, targets, p, "cold")
-  onc_must(k0 == 1 && c0 == 1 && p.held() == targets.length(), "cold: read of both, all held: " + k0.to_string() + "/" + c0.to_string() + "/" + p.held().to_string())
+  let (k0, c0) = onc_check(s, db, targets, p, "cold", want_active=1, want_fallback=1)
+  onc_must(k0 == 1 && c0 == 2 && p.held() == targets.length(), "cold: read of kept + active + fallback, all held: " + k0.to_string() + "/" + c0.to_string() + "/" + p.held().to_string())
   onc_flush(db, p)
   onc_must(p.written == targets.length() && p.cached() == targets.length(), "flushed and held: " + p.written.to_string() + "/" + p.cached().to_string())
   // (read again: nothing asked, every one a hit)
@@ -153,7 +157,7 @@ test "chat_opened_named cache: a write not known, an outside write of chat_opene
   onc_run(db, "DELETE FROM chat_opened_named")
   let misses = p.misses
   let (k2, c2) = onc_check(s, db, targets, p, "emptied")
-  onc_must(k2 == 1 && c2 == 1 && p.misses > misses, "emptied: read of chat again: " + k2.to_string() + "/" + c2.to_string())
+  onc_must(k2 == 1 && c2 == 2 && p.misses > misses, "emptied: read of chat again: " + k2.to_string() + "/" + c2.to_string())
   onc_flush(db, p)
   // (a span that does not start where it stands: nothing carried)
   let g = db.table_generation("chat")
@@ -188,8 +192,8 @@ test "chat_opened_named cache: the links' columns never take a record held away,
   let targets = onc_targets()
   let p = store::OpenedMetaPending::new()
   // (the links first: their columns kept, records not)
-  let (k0, c0) = onc_check(s, db, targets, p, "links cold", columns_only=true)
-  onc_must(k0 == 1 && c0 == 1, "links cold")
+  let (k0, c0) = onc_check(s, db, targets, p, "links cold", columns_only=true, want_active=1, want_fallback=1)
+  onc_must(k0 == 1 && c0 == 2, "links cold")
   onc_flush(db, p)
   let (k1, c1) = onc_check(s, db, targets, p, "links warm", columns_only=true)
   onc_must(k1 == 0 && c1 == 0, "links warm: nothing asked: " + k1.to_string() + "/" + c1.to_string())
@@ -279,11 +283,11 @@ test "before flush opened targets keep full records, skip ambiguous sessions and
   let touched : Map[String, Bool] = Map::new()
   for id in ["sub-0", "sub-1", "shared"] { touched.set(id, true) }
   p.advance_over_chat_writes(db, CO_ST, touched, g, db.table_generation("chat"))
-  let (k, c) = onc_check(s, db, targets, p, "changed")
-  onc_must(k == 1 && c == 1, "changed rows read again")
+  let (k, c) = onc_check(s, db, targets, p, "changed", want_active=1, want_fallback=0)
+  onc_must(k == 1 && c == 1, "changed rows read again: " + k.to_string() + "/" + c.to_string())
   for i in 0..<2 {
-    let (a, b) = onc_check(s, db, [(CO_ST, "shared")], p, "ambiguous")
-    onc_must(a == 1 && b == 1, "multiple sessions cannot be held")
+    let (a, b) = onc_check(s, db, [(CO_ST, "shared")], p, "ambiguous", want_active=1, want_fallback=1)
+    onc_must(a == 1 && b == 2, "multiple sessions cannot be held: " + a.to_string() + "/" + b.to_string())
   }
   s.dispose()
 }
@@ -373,7 +377,7 @@ test "opened columns and unresolved names share one record batch and omit a vani
   p.clear()
   let at = s.ran.length()
   onc_must(onc_read(db, keys, p) == expected, "mixed bytes")
-  onc_must(co_ran(s, at, store::sql_chat_named_many()) == 1 && co_ran(s, at, store::sql_chat_records_many()) == 1 && p.misses == 2 && p.held() == 2, "mixed batch")
+  onc_must(co_ran(s, at, store::sql_chat_opened_active_many()) == 1 && co_ran(s, at, store::sql_chat_opened_fallback_many()) == 0 && co_ran(s, at, store::sql_chat_records_many()) == 1 && p.misses == 2 && p.held() == 2, "mixed batch")
   onc_flush(db, p)
   p.clear()
   // Simulate a key that disappears after resolution.
@@ -381,7 +385,7 @@ test "opened columns and unresolved names share one record batch and omit a vani
   let start = s.ran.length()
   let gone = dns_ok(store::chat_named_many(db, [keys[0]], false, opened_meta=Some(p)))
   onc_must(gone.length() == 0 && p.held() == 0 && p.misses == 2, "nothing to keep")
-  onc_must(co_ran(s, start, store::sql_chat_named_many()) == 0 && co_ran(s, start, store::sql_chat_records_many()) == 1, "direct read")
+  onc_must(co_ran(s, start, store::sql_chat_named_many()) + co_ran(s, start, store::sql_chat_opened_active_many()) + co_ran(s, start, store::sql_chat_opened_fallback_many()) == 0 && co_ran(s, start, store::sql_chat_records_many()) == 1, "direct read")
   s.dispose()
 }
 
@@ -395,7 +399,7 @@ test "draw reads the archived record by key after the opened list kept its colum
   let start = s.ran.length()
   let draw = fn() -> String { laa_chats(st_view_json(c.draw_files_and_links(st_view_of(laa_view(["old"])), CO_ST, DrawReads::new(), "en"))) }
   let shown = draw()
-  onc_must(shown.contains("old:archived=[{") && co_ran(s, start, store::sql_chat_named_many()) == 0 && co_ran(s, start, store::sql_chat_records_many()) == 1, "archived record only")
+  onc_must(shown.contains("old:archived=[{") && co_ran(s, start, store::sql_chat_named_many()) + co_ran(s, start, store::sql_chat_opened_active_many()) + co_ran(s, start, store::sql_chat_opened_fallback_many()) == 0 && co_ran(s, start, store::sql_chat_records_many()) == 1, "archived record only")
   onc_flush(c.db, c.opened_meta)
   c.opened_meta.clear()
   let cold = s.ran.length()
@@ -608,7 +612,7 @@ test "T4: archive_page_put on station A preserves station B opened_meta, opened_
   let (k0, c0) = onc_check(s, db, all, core.opened_meta, "t4 warm")
   onc_must(k0 == 0 && c0 == 0, "t4 warm 0 SQL")
   // Warm job_chats_memo and queue a real opened_pack pending entry for ws/b.
-  let _ = core.job_chats_memo.guard_.settle(db)
+  core.job_chats_memo.sync(db)
   let items_b : Array[base_codec::Json] = []
   for i in 0..<32 {
     items_b.push(base_codec::json_obj([("station", base_codec::json_str("b")), ("session", base_codec::json_str("sb-" + i.to_string()))]))
@@ -665,11 +669,11 @@ test "T5: fail-closed matrix on external SQL, flush rollback, non-contiguous com
   onc_flush(db, p)
   // 3) Non-contiguous committed_opened -> returns (-1, -1, []) so cache_advance fails closed.
   let r1 = RowTold::{
-    opened: Some(OpenedWrites::{ before: 10L, statements: 1, rows: [], kept_id: false, kept_sess: None }),
+    opened: Some(OpenedWrites::{ before: 10L, statements: 1, rows: [], kept_id: false, kept_sess: None, db: None, pre: None, valid: true }),
     id: "sub-0", before: None, after: None, counts: None,
   }
   let r2 = RowTold::{
-    opened: Some(OpenedWrites::{ before: 12L, statements: 1, rows: [], kept_id: false, kept_sess: None }),
+    opened: Some(OpenedWrites::{ before: 12L, statements: 1, rows: [], kept_id: false, kept_sess: None, db: None, pre: None, valid: true }),
     id: "sub-1", before: None, after: None, counts: None,
   }
   let (nb, na, nr) = committed_opened([r1, r2], ArchivedTold::{ touched: false, keys: [], all: false })
@@ -805,12 +809,12 @@ test "opened named log keeps the new owner when the previous owner writes or dro
   for drop in [false, true] {
     let a = store::ChatNamed::{ id: "a", marked: false, json: None, title: Some("old"), thread: None, archived: false, mine: false, creator: None }
     let b = store::ChatNamed::{ ..a, id: "b", title: Some("new") }
-    log.note_write("a", OpenedWrites::{ before: 0L, statements: 2, rows: [("a", a), ("k", a)], kept_id: true, kept_sess: Some("k") })
-    log.note_write("b", OpenedWrites::{ before: 2L, statements: 1, rows: [("k", b)], kept_id: false, kept_sess: Some("k") })
+    log.note_write("a", OpenedWrites::{ before: 0L, statements: 2, rows: [("a", a), ("k", a)], kept_id: true, kept_sess: Some("k"), db: None, pre: None, valid: true })
+    log.note_write("b", OpenedWrites::{ before: 2L, statements: 1, rows: [("k", b)], kept_id: false, kept_sess: Some("k"), db: None, pre: None, valid: true })
     if drop {
       log.note_drop("a", None, None)
     } else {
-      log.note_write("a", OpenedWrites::{ before: 3L, statements: 1, rows: [], kept_id: false, kept_sess: None })
+      log.note_write("a", OpenedWrites::{ before: 3L, statements: 1, rows: [], kept_id: false, kept_sess: None, db: None, pre: None, valid: true })
     }
     let kept = log.finish([], ArchivedTold::{ touched: false, keys: [], all: false }).2
     onc_must(kept.length() == 1 && kept[0].0 == "k" && kept[0].1.id == "b" && kept[0].1.title == Some("new"), "lost replacement")

@@ -915,7 +915,7 @@ fi
 printf '%s\n' "$channel" > "$tmp/stillfail/CHANNEL"
 
 # Current releases carry no NODE_VERSION and no bundled Node: fresh installs stay zero-Node, while in-place upgrades
-# preserve an existing <app>/node link/dir (zero downloads) during the 7-day hook-shim window until 2027-01-04.
+# preserve an existing <app>/node link/dir (zero downloads) during the 7-day hook-shim window until 7 days after the first zero-bundled-Node stable deploy (actual_zero_node_stable_deploy_utc + 604,800s).
 # Legacy releases carrying NODE_VERSION keep their runtime in node/v<version> beside the data and link it at <app>/node.
 node_dir=""
 need_put_node=""
@@ -980,7 +980,7 @@ if [ -f "$tmp/stillfail/NODE_VERSION" ]; then
   take_node
   ln -s "$node_dir" "$tmp/stillfail/node"
 elif [ ! -e "$tmp/stillfail/node" ] && [ ! -L "$tmp/stillfail/node" ] && [ -x "$app/node/bin/node" ]; then
-  # 7-day in-place upgrade compatibility (until 2027-01-04): preserve existing <app>/node with zero downloads
+  # 7-day in-place upgrade compatibility (until 7 days after the first zero-bundled-Node stable deploy (actual_zero_node_stable_deploy_utc + 604,800s)): preserve existing <app>/node with zero downloads
   # so Wave 2's hook .mjs shims continue to run; fresh installs have no <app>/node and stay zero-Node.
   if [ -L "$app/node" ]; then
     prev_node_target=$(readlink "$app/node" 2>/dev/null || true)
@@ -2154,6 +2154,9 @@ mkdir -p "$HOME/.local/bin" || rollback_restart "failed to create bin directory"
 ln -sf "$app/bin/stillfail" "$HOME/.local/bin/$product" || rollback_restart "failed to link command"
 # Installed again after stillfail uninstall (or the app's 卸载本机 Station): no longer said so.
 rm -f "$data/uninstalled"
+if [ -z "$run_id" ] && [ -z "\${STILLFAIL_SELF_HEAL:-}" ] && [ -z "\${STILLFAIL_BACKGROUND_UPDATE:-}" ] && [ -z "\${STILLFAIL_RELEASE_SHA256:-}" ] && [ -z "\${STILLFAIL_INSTALLER_HANDED:-}" ] && [ ! -L "$data/stopped" ] && [ -f "$data/stopped" ]; then
+  rm -f "$data/stopped" 2>/dev/null || true
+fi
 
 # Wait for the new launcher+station to publish a fresh \`startedAt\` receipt (written only after Node/station takes over)
 # with a live PID. Returns 0 on verified takeover, 1 on premature crash/timeout.

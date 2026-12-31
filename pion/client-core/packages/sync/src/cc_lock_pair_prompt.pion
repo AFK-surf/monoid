@@ -2,6 +2,7 @@
 // `cc_lock_pair_trusted.pion`, and the workspaces that admit this person's devices through their own lock.
 
 import "base_codec"
+import "core_bus"
 import "views"
 
 /// Workspaces that admit this person's devices through the lock pinned here (`pair.ts` `boundTo`).
@@ -61,7 +62,7 @@ fn ClientCore::pair_prompts_changed(self : ClientCore) -> Unit {
   for i in 0..<shown.length() {
     let a = shown[i]
     let joins : Array[String] = []
-    let wss : Array[base_codec::Json] = []
+    let wss : Array[core_bus::TypedLockPromptWorkspace] = []
     let listed = self.pair_personal_workspaces(a.personal)
     let admits : Array[(String, String)] = []
     for j in 0..<a.places.length() {
@@ -78,21 +79,18 @@ fn ClientCore::pair_prompts_changed(self : ClientCore) -> Unit {
     }
     for ws in listed {
       let v = self.lock_workspace_view(ws)
-      let opt = fn(k : String) -> base_codec::Json {
+      let opt = fn(k : String) -> Option[String] {
         match v {
-          Some(vv) => match pair_jstr(vv, k) {
-            Some(x) => base_codec::json_str(x)
-            None => base_codec::json_null()
-          }
-          None => base_codec::json_null()
+          Some(vv) => pair_jstr(vv, k)
+          None => None
         }
       }
-      wss.push(base_codec::json_obj([
-        ("id", base_codec::json_str(ws)),
-        ("name", base_codec::json_str(self.pair_ws_name(ws))),
-        ("emoji", opt("emoji")),
-        ("icon", opt("icon")),
-      ]))
+      wss.push(core_bus::TypedLockPromptWorkspace::{
+        id: ws,
+        name: self.pair_ws_name(ws),
+        emoji: opt("emoji"),
+        icon: opt("icon"),
+      })
     }
     let mut text = self.lock_device_text(a.kind, a.label, false)
     if joins.length() > 0 {

@@ -146,6 +146,15 @@ fn thread_route_try_enter(key : String, item : PendingInboundItem) -> Bool {
   acquired
 }
 
+/// `item` before all that waits behind thread `key`'s route: the first to be looked at again as that settles.
+fn thread_route_first(key : String, item : PendingInboundItem) -> Unit {
+  THREAD_ROUTE_GATES.with_lock(fn(m : Map[String, Array[PendingInboundItem]]) -> Unit {
+    let waiting = [item]
+    for next in m.get(key).unwrap_or([]) { waiting.push(next) }
+    m.set(key, waiting)
+  })
+}
+
 fn thread_route_finish(key : String) -> Array[PendingInboundItem] {
   let drained : Array[PendingInboundItem] = []
   THREAD_ROUTE_GATES.with_lock(fn(m : Map[String, Array[PendingInboundItem]]) -> Unit {

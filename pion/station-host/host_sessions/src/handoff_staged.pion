@@ -8,6 +8,7 @@
 // not be let go of is looked at again (`handoff_sweep_stale_files`), as what could not be read is: neither is ever taken for
 // nothing.
 import "base_codec"
+import "host_runtime"
 import "host_shim"
 import "host_upkeep"
 import "sql_db"
@@ -24,6 +25,10 @@ let HANDOFF_ROW_OWES_NONE : String = "NOT EXISTS (SELECT 1 FROM opener_owed w WH
 let HANDOFF_LET_GO : String = "UPDATE deliveries SET delivered_at=?4 WHERE session=?1 AND thread=?2 AND n IN (SELECT value FROM json_each(?3)) AND (delivered_at IS NULL OR delivered_at<0)"
 let HANDOFF_LET_GO_LETTERS : String = "UPDATE letter_deliveries SET delivered_at=?4 WHERE session=?1 AND thread=?2 AND n IN (SELECT value FROM json_each(?3)) AND delivered_at IS NULL"
 
+/// The other sessions of the threads that chats here are in which come with their files, by the same connect, whatever each names its
+/// thread's surface.
+let HANDOFF_BESIDE_COMING : String = "SELECT DISTINCT h.session AS session FROM sessions s JOIN thread_sessions c ON c.session=s.key AND c.left_at IS NULL JOIN threads b ON b.id=c.thread JOIN threads a ON a.channel=b.channel AND a.thread_ts=b.thread_ts JOIN thread_sessions h ON h.thread=a.id AND h.connect=c.connect AND h.session!=c.session WHERE COALESCE(s.ws,'')>='coming:' AND COALESCE(s.ws,'')<'coming;'"
+
 /// The workspace column of session `key` (`coming:<ws>` while a chat is staged here); none where there is no such session.
 fn handoff_ws_of(db : sql_db::Db, key : String) -> Result[Option[String], String] {
   match db.first("SELECT ws FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
@@ -31,6 +36,18 @@ fn handoff_ws_of(db : sql_db::Db, key : String) -> Result[Option[String], String
     Ok(None) => Ok(None)
     Err(e) => Err(e.message)
   }
+}
+
+/// How long after a station gave a move up what it asked for that may still come here, at the most.
+let HANDOFF_LATE_MS : Int64 = 86400000L
+
+/// Whether chat `key` came here with its files no longer ago than that, and is here yet. One that never came is another one: a
+/// platform thread's session is named after its thread at every station.
+fn handoff_came_lately(db : sql_db::Db, key : String, now_ms : Int64) -> Result[Bool, String] {
+  if !ix(db.has_schema("table", "hub_handover_peers"))? { return Ok(false) }
+  let since = sql_db::int64_to_json(now_ms - HANDOFF_LATE_MS)
+  let came = ix(db.first("SELECT ws FROM sessions WHERE key=?1 AND EXISTS (SELECT 1 FROM hub_handover_peers WHERE session_key=?1 AND at>?2)", [base_codec::json_str(key), since]))?
+  Ok(match came { Some(r) => !handoff_ws_is_inactive(text_column(r, "ws")); None => false })
 }
 
 /// What the hand-over that has chat `key` staged here said of it. None: none has.
@@ -278,6 +295,27 @@ fn handoff_cleanup_prepared(db : sql_db::Db, owner : TurnOwner, data : String, s
   true
 }
 
+/// Lets go of what moves of threads staged here, and never began, beside the chats that come with their files: those have their threads
+/// from now on, and what people say there goes to the last session that joined. An error: not all of it went.
+fn handoff_let_go_beside_coming(db : sql_db::Db, owner : TurnOwner, data : String) -> Result[Unit, String] {
+  for r in ix(db.all(HANDOFF_BESIDE_COMING, []))? {
+    let key = text_column(r, "session")
+    match handoff_record(handoff_in_path(data, key))? {
+      Some(m) if field(m, "state") == "prepared" && field(m, "kind") != "chat" => if !handoff_cleanup_prepared(db, owner, data, key, field(m, "handoffId")) { return Err("it is looked at again") }
+      _ => ()
+    }
+  }
+  Ok(())
+}
+
+/// Has the sessions actor do so, for the mover's thread, which shows them next.
+fn staged_let_go(box : host_runtime::Mailbox[Request]) -> Bool {
+  let done : Channel[Bool] = Channel::new(1)
+  if !box.send(Request::StagedLetGo(done)) { return false }
+  wake()
+  done.recv() == Some(true)
+}
+
 /// Lets go of native chat `session_key` as the hand-over of record `meta` staged it here, which is over then. One this station
 /// had handed on before (`wasHanded`: a bounce-back) is `handed:<ws>` again, as it was. What is staged here by another, or began,
 /// stays as it is. False: nothing was let go of, and it is looked at again (`handoff_let_go_of_staged`).
@@ -326,7 +364,7 @@ fn handoff_chat_unstage_in_tx(t : sql_db::Db, session_key : String, ws : String,
     ))?
   }
   handoff_cleared(t.run_opened_view_session(
-    "UPDATE sessions SET ws=?1, came_from=?2, archived_at=?3, title=?4, model=?5, effort=?6, speed=?7, tui=?8, context=?9 WHERE key=?10",
+    "UPDATE sessions SET ws=?1, came_from=?2, archived_at=?3, title=?4, model=?5, effort=?6, speed=?7, tui=?8, agy_file_input=?11, context=?9 WHERE key=?10",
     [
       base_codec::json_str(prev_ws),
       handoff_json_opt_val(prev, "came_from"),
@@ -338,6 +376,7 @@ fn handoff_chat_unstage_in_tx(t : sql_db::Db, session_key : String, ws : String,
       handoff_json_opt_val(prev, "tui"),
       handoff_json_opt_val(prev, "context"),
       k,
+      handoff_json_opt_val(prev, "agy_file_input"),
     ],
     session_key,
     true,

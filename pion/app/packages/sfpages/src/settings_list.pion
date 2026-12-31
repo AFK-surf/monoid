@@ -128,9 +128,10 @@ fn settings_rows_of(core : settings::Core, here : settings::Here, bars~ : Bool, 
     _ => sf::t("android-settings.theme.system")
   } }
   // notifications as the core's `notify` says, or as switched until the core's `notify` says the same; refused by the system, in red
-  let notify = (core.topic)("notify", collections::ordered_map_new()).get().value
-  let on = settings::notify_on(notify, notify is None || settings::flag(notify, "on"))
-  let refused = settings::text(notify, "permission") == "denied"
+  let notify_raw = (core.topic)("notify", collections::ordered_map_new()).get().value
+  let notify = sfbase::notify_view(notify_raw)
+  let on = settings::notify_on(notify_raw, match notify { Some(n) => n.on; None => true })
+  let refused = match notify { Some(n) => n.permission == "denied"; None => false }
   let device : Array[SettingsRow] = []
   // (通用 on every device: its language, whether a finger's swipe left archives a chat, and where it can, whether it starts at sign-in, what a dropped file is sent as and clearing built-in browser data)
   let general_words = "通用 常规 语言 拖拽 左滑 滑动 归档 对话列表 手势 浏览器 内置浏览器 清除数据 general language drag drop swipe archive gesture browser"
@@ -676,7 +677,7 @@ fn settings_children_of(row : SettingsRow, core : settings::Core, here : setting
     [("git", sf::t("web-pages.settings.account.git.title"), .Me, "Git 提交署名 作者 邮箱 姓名 commit identity author user.name user.email"), ("devices", sf::t("web-pages.settings.account.sessions"), .Me, "登录设备 会话 session device"), ("sign-out", sf::t("android-settings.me.signOutOnly"), .Me, "登出 切换账号 logout sign out"), ("delete-account", sf::t("android-settings.me.delete"), .Me, "删除账号 销户 delete account")]
     "workspace" => {
       // non-ui: settings search keywords
-      let a : Array[(String, String, settings::Route, String)] = [("name", sf::t("android-settings.workspace.name"), .Workspace, "工作区名称 重命名 图标 emoji rename icon"), ("wsPlugins", sf::t("web-pages.experimental.plugins.title"), .Workspace, "插件 外掛 全员功能 plugins extensions"), ("wsTelegram", sf::t("web-pages.experimental.telegram.title"), .Workspace, "Telegram 电报 机器人 连接 全员功能 telegram bot connect"), ("agyFileInput", sf::t("web-pages.agyFileInput.title"), .Workspace, "agyFileInput Antigravity agy 文件传参"), ("git", sf::t("web-pages.workspace.gitIdentity"), .Workspace, "Git 提交署名 作者 邮箱 姓名 commit identity author user.name user.email"), ("relays", sf::t("android-settings.ways.title"), .Workspace, "中继 转发 网络 节点 relay iroh mesh")]
+      let a : Array[(String, String, settings::Route, String)] = [("name", sf::t("android-settings.workspace.name"), .Workspace, "工作区名称 重命名 图标 emoji rename icon"), ("wsPlugins", sf::t("web-pages.experimental.plugins.title"), .Workspace, "插件 外掛 全员功能 plugins extensions"), ("wsTelegram", sf::t("web-pages.experimental.telegram.title"), .Workspace, "Telegram 电报 机器人 连接 全员功能 telegram bot connect"), ("git", sf::t("web-pages.workspace.gitIdentity"), .Workspace, "Git 提交署名 作者 邮箱 姓名 commit identity author user.name user.email"), ("relays", sf::t("android-settings.ways.title"), .Workspace, "中继 转发 网络 节点 relay iroh mesh")]
       if settings::text(settings::field(settings::workspace_view(core, here).value, "garden"), "tenant_slug") != "" {
         // non-ui: settings search keywords
         a.push(("replySuggest", sf::t("web-pages.settings.garden.replySuggest.title"), .Workspace, "回复建议 推荐回复 下一步 建议 reply suggest suggestion garden"))

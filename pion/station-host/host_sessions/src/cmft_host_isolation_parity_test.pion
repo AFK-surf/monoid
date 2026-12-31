@@ -295,12 +295,9 @@ test "parity(comma-cmft-v2): cmft_pick/cmft_converge account pool fallback, re-p
   }
   debug_assert(!pick_pool.pinned && pick_pool.profiles == Some(["p-claude-1", "p-claude-2"]), "multi-account pool stays unpinned with bound list")
 
-  // 2. Fallback when requested runtime has no account -> falls back to first available account runtime.
-  let pick_fallback = match cmft_pick_with(db, cfg, dir, accounts, "grok", Some("grok-3"), None, first_choose) {
-    Ok(p) => p
-    Err(e) => panic("pick_fallback: " + e)
-  }
-  debug_assert(pick_fallback.runtime == "claude" && pick_fallback.model.is_none(), "unavailable runtime falls back cleanly dropping incompatible model")
+  // 2. Unavailable explicit runtime fails closed instead of silently falling back to another runtime.
+  let pick_unavailable = cmft_pick_with(db, cfg, dir, accounts, "grok", Some("grok-3"), None, first_choose)
+  debug_assert(pick_unavailable.is_err(), "unavailable explicit runtime must fail closed rather than falling back to claude")
 
   // 3. Effort retention & convergence across runtime/profile switches via cmft_converge_with.
   let key = "channel:c:comma-1:cmft:worker:p1:conv1"

@@ -80,7 +80,11 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
   let retold_marks : Array[SharedMarkChange] = []
   // (what is held of the shared rows, or let go of as this burst's writes stand over it: done once it commits, in order)
   let shared_ops : Array[BurstSharedOp] = []
-  let before_entry = self.db.table_generation("entry")
+  let write_db = self.db
+  let write_losses = write_db.soon_rollback_count()
+  let pre_entry = store::DbGuard::new(["entry"], require_trusted=false)
+  let _ = pre_entry.settle(write_db)
+  let before_entry = pre_entry.gen_at(0)
   let replaced : Array[(Int, Int)] = []
   let entry_writes = [0]
   let pending_events : Array[CoreEvent] = []
@@ -99,6 +103,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
   self.handoff.threads_gone.clear()
   let lock_payloads : Array[base_codec::Json] = []
   let staged_job_ops : Array[StagedJobOp] = []
+  let pending_told : Array[(String, LeftTold)] = []
   let workload_flag : Array[Bool] = [false]
   let letter_changes : Array[LetterChange] = []
   let notifications : Array[(String, base_codec::Json, Bool)] = []
@@ -266,14 +271,23 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
       let first = replaced.length()
       let changed_before = changed_chats.length()
       let updates_before = self.rd.held.updates_of(self.db.id, self.station)
-      match self.apply_one_sse_event(b, ev_name, payload, changed_chats, pending_events, missed_flag, marks_dirty, newly_dirty, lock_payloads, staged_job_ops, replaced=replaced, entry_writes~, sub_ends~, live_moves=if ev_again { None } else { moves_told }, held_marks=Some(held_marks), raw=if ev_name == "overview" { ev.data } else { "" }) {
+      match self.apply_one_sse_event(b, ev_name, payload, changed_chats, pending_events, missed_flag, marks_dirty, newly_dirty, lock_payloads, staged_job_ops, replaced=replaced, entry_writes~, sub_ends~, live_moves=if ev_again { None } else { moves_told }, held_marks=Some(held_marks), raw=if ev_name == "overview" { ev.data } else { "" }, pending_told=Some(pending_told)) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(count) => {
           let mut n = count
           // (rows gone with their session or thread: nothing held of them told again)
-          if ev_name == "session-removed" {
+          if ev_name == "session-pending" {
+            match (j_opt_str(payload, "key"), j_opt_u64(payload, "pending")) {
+              (Some(k), Some(p)) if k.length() > 0 =>
+              shared_ops.push(BurstSharedOp::Pending(k, LeftTold::{ at: eid, pending: p, waits: base_codec::json_get(payload, "waits") }))
+              _ => ()
+            }
+          } else if ev_name == "session-removed" {
             match j_opt_str(payload, "key") {
-              Some(k) => if k.length() > 0 { shared_ops.push(BurstSharedOp::ForgetSession(k)) }
+              Some(k) => if k.length() > 0 {
+                shared_ops.push(BurstSharedOp::ForgetSession(k))
+                shared_ops.push(BurstSharedOp::ForgetPending(k))
+              }
               None => ()
             }
           } else if ev_name == "thread-removed" {
@@ -384,6 +398,12 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
           }
         }
       }
+      if event.0 == "wsRecords" {
+        match (self.on_ws_records.persist)(b, event.1) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => ()
+        }
+      }
       notifications.push(event)
     }
     // Written down in the same write as what the events changed (`link.ts` `toKeep`): a core after this one takes up
@@ -391,7 +411,15 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
     // Keep the old cursor while it would pass a shared row still waiting for marks in memory.
     let shared_not_saved = !(held_unwritten_now[0] is SharedUnwritten::Unheld) || self.heard_held()
     if !missed_flag[0] && !shared_not_saved {
-      match self.cursor.to_keep() {
+      let keep_id = self.cursor.to_keep()
+      if keep_id.is_some() && (self.on_ws_records.pending)() {
+        // Flush any unpersisted wsRecords catch-up obligation inside the same burst transaction before advancing the cursor.
+        match (self.on_ws_records.persist)(b, base_codec::json_null()) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => ()
+        }
+      }
+      match keep_id {
         Some(id) if !b.is_open() && self.heard_commit_timer.is_some() => {
           // Consume the id even when skipping, so a later marks reply cannot write it over another mirror's position.
           if self.heard_can_skip() {
@@ -455,8 +483,12 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
       }
       for change in letter_changes { change.publish(self) }
       self.note_sse_burst_written(burst_wrote[0])
-      let after_entry = self.db.table_generation("entry")
-      if before_entry != after_entry {
+      let after_g = store::DbGuard::new(["entry"], require_trusted=false)
+      let after_entry = if after_g.settle(write_db) != store::DbSettle::Unusable { after_g.gen_at(0) } else { -1L }
+      if before_entry != after_entry || !physical_equal(write_db, self.db) || write_db.soon_rollback_count() != write_losses {
+        if !physical_equal(write_db, self.db) || write_db.soon_rollback_count() != write_losses || after_entry < 0L {
+          if self.log_indices is Some(cache) { cache.clear() }
+        }
         let threads = removed_peek_threads.copy()
         let numbers : Array[(Int, Int)] = []
         for pair in replaced {
@@ -472,8 +504,10 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
             _ => ()
           }
         }
-        if numbers.length() > 0 || removed_peek_threads.length() > 0 { self.notify_entry_numbers(before_entry, after_entry, numbers, removed_peek_threads, entry_writes[0]) }
-        if threads.length() > 0 { (self.on_entries_committed)(before_entry, after_entry, threads) }
+        self.with_entry_write(write_db, write_losses, entry_writes[0], removed_peek_threads.length(), fn() -> Unit {
+          if numbers.length() > 0 || removed_peek_threads.length() > 0 { self.notify_entry_numbers(before_entry, after_entry, numbers, removed_peek_threads, entry_writes[0]) }
+          if threads.length() > 0 { (self.on_entries_committed)(before_entry, after_entry, threads) }
+        })
       }
       self.burst_committed()
       if eligible_md_threads.length() > 0 || removed_peek_threads.length() > 0 {
@@ -495,6 +529,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
         self.revisions.moved(th)
       }
       self.retell_overview(overview_told)
+      for pair in pending_told { self.note_left_told_entry(pair.0, pair.1) }
       for op in shared_ops { self.apply_burst_shared_op(op) }
       self.note_shared_unwritten(held_unwritten_now[0])
       if retold_marks.length() > 0 {
@@ -509,26 +544,23 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
         Some(eid) => self.last_event_id = Some(eid)
         None => ()
       }
-      for i in 0..<staged_job_ops.length() {
-        self.apply_committed_job_op(staged_job_ops[i])
+      for op in staged_job_ops {
+        self.apply_committed_job_op(op)
       }
       for pin in pin_events { (self.on_marks_dirty)("pin",pin) }
       self.publish_changed_rows(changed_chats, unlisted[0])
       self.commit_batch_watermark(missed_flag[0], replay_ended)
       if live_thread_entries.length() > 0 {
-        match self.woke.on_live_entries {
-          Some(cb) => {
-            for li in 0..<live_thread_entries.length() {
-              cb(live_thread_entries[li].0, live_thread_entries[li].1)
-            }
+        if let Some(cb) = self.woke.on_live_entries {
+          for item in live_thread_entries {
+            cb(item.0, item.1)
           }
-          None => ()
         }
       }
       let mut overview_written = false
       let changed : Array[String] = []
-      for i in 0..<pending_events.length() {
-        match pending_events[i] {
+      for ev in pending_events {
+        match ev {
           CoreEvent::EntryAdded(_, th, entry, _) => {
             (self.on_entry_written)(th, entry.n, Some(entry.edits))
           }
@@ -538,17 +570,14 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
           }
           _ => ()
         }
-        self.outbox.tell(pending_events[i])
+        self.outbox.tell(ev)
       }
       if overview_written {
-        match self.burst_overview_delta {
-          Some(bd) => {
-            self.pending_overview_delta = match self.pending_overview_delta {
-              Some(prev_d) => Some(prev_d.merge(bd))
-              None => Some(bd)
-            }
+        if let Some(bd) = self.burst_overview_delta {
+          self.pending_overview_delta = match self.pending_overview_delta {
+            Some(prev_d) => Some(prev_d.merge(bd))
+            None => Some(bd)
           }
-          None => ()
         }
         let cb = self.on_overview_written
         cb(self.station, changed, batch_updates)
@@ -560,17 +589,17 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
         _ => ()
       }
       self.tell_readings(overview_written, updates=batch_updates)
-      for i in 0..<lock_payloads.length() {
-        let _ = self.notify_lock_payload_result(lock_payloads[i])
+      for lp in lock_payloads {
+        let _ = self.notify_lock_payload_result(lp)
       }
-      for i in 0..<marks_dirty.length() {
+      for md in marks_dirty {
         self.marks_dirty_count += 1
         let cb = self.on_marks_dirty
-        cb(marks_dirty[i].0, marks_dirty[i].1)
+        cb(md.0, md.1)
       }
-      for i in 0..<newly_dirty.length() {
+      for th in newly_dirty {
         let cb = self.on_thread_dirty
-        cb(newly_dirty[i])
+        cb(th)
       }
       let partial = self.partial_reads.copy()
       self.partial_reads.clear()
@@ -770,12 +799,9 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
   let pending_reconcile : Array[Bool] = [false]
   let reconcile_target : Array[Int] = [-1]
   let stop_local_health = fn() -> Unit {
-    match local_health[0] {
-      Some(f) => {
-        local_health[0] = None
-        f.interrupt()
-      }
-      None => ()
+    if let Some(f) = local_health[0] {
+      local_health[0] = None
+      f.interrupt()
     }
     if self.stream_epoch == my_epoch {
       self.woke.health_watch = None
@@ -789,12 +815,9 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
     eof_pending[0] = None
     pending_reconcile[0] = false
     reconcile_target[0] = -1
-    match burst_fiber[0] {
-      Some(f) => {
-        burst_fiber[0] = None
-        f.interrupt()
-      }
-      None => ()
+    if let Some(f) = burst_fiber[0] {
+      burst_fiber[0] = None
+      f.interrupt()
     }
   }
   let span_closed : Array[Bool] = [false]
@@ -884,8 +907,9 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         local_replaced[0] = self.watch_replaced(rt, my_epoch, hub_watched, aborted, ended, done_sig)
       }
     }
+    let stream_live = fn() -> Bool { !aborted[0] && !self.stopped && self.stream_epoch == my_epoch && self.current_account_epoch() == stream_account_epoch }
     let on_chunk = fn(chunk : Bytes) -> Unit {
-      if aborted[0] || self.stopped || self.stream_epoch != my_epoch || self.current_account_epoch() != stream_account_epoch {
+      if !stream_live() {
         return
       }
       if !self.is_admitted_for_current_auth() {
@@ -1012,9 +1036,9 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         // (what it was wanted for meanwhile asked after this chunk updates the cursor)
         pending_reconcile[0] = true
       }
+      let is_ready = fn() -> Bool { established[0] || (!has_build_header[0] && !saw_made[0]) }
       let maybe_reconcile = fn() -> Unit {
-        let ready = established[0] || (!has_build_header[0] && !saw_made[0])
-        if pending_reconcile[0] && ready && !aborted[0] && !self.stopped && self.stream_epoch == my_epoch && self.current_account_epoch() == stream_account_epoch {
+        if pending_reconcile[0] && is_ready() && stream_live() && (reconcile_target[0] < 0 || burst_told[0] >= reconcile_target[0]) {
           pending_reconcile[0] = false
           reconcile_target[0] = -1
           self.handoff.first_done = true
@@ -1027,6 +1051,9 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
             for ev in raw_evs {
               if ev.name == "made" {
                 saw_made[0] = true
+                if !established[0] {
+                  reconcile_target[0] = -1
+                }
               }
               let done = sse_event_establishes_stream(ev, stream_resumed[0], has_build_header[0], has_replay_end[0], saw_made[0])
               if done {
@@ -1050,35 +1077,30 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
           let evs = self.sse_parsed(self.handoff_skip(raw_evs), defer_non_coalesced=true)
           let expected_uid = if hub_watched[0] { 0 } else { stream_link_uid_box[0] }
           let abort_stream = fn() -> Unit {
+            let admitted = self.is_admitted_for_current_auth()
             let link_swapped = !hub_watched[0] && stream_link_uid_box[0] != 0 && self.current_serving_link_uid() != stream_link_uid_box[0]
-            if !self.is_admitted_for_current_auth() {
+            if !admitted {
               self.paused_for_admission = true
               self.clear_handover()
-              aborted[0] = true
-              self.cancel_active_stream()
-              let _ = done_sig.succeed(false)
-            } else {
-              // Set `ended[0]` BEFORE `cancel_active_stream()` (same order as `on_chunk` link swap).
-              if !self.woke.sql_failed_in_stream {
-                ended[0] = if link_swapped { ENDED_REPLACED } else { ENDED_AUTH_ROTATED }
-              }
-              aborted[0] = true
-              self.cancel_active_stream()
-              let _ = done_sig.succeed(true)
+            } else if !self.woke.sql_failed_in_stream {
+              ended[0] = if link_swapped { ENDED_REPLACED } else { ENDED_AUTH_ROTATED }
             }
+            aborted[0] = true
+            self.cancel_active_stream()
+            let _ = done_sig.succeed(admitted)
           }
           let limit = if self.woke.burst_slice_limit > 0 { self.woke.burst_slice_limit } else { DEFAULT_EVENTS_BURST_SLICE }
-          if !burst_draining[0] && !sse_chunk_needs_slicing(evs, limit) && self.woke.is_page_waiting.is_none() {
-            match self.sse_applied(evs, stream_cap, expected_uid) {
+          if !burst_draining[0] && !sse_chunk_needs_slicing(evs, limit) && self.woke.is_page_waiting.is_none() && !self.sse_open_waiting_now() {
+            match self.sse_applied(evs, stream_cap, expected_uid, can_continue=Some(fn() -> Bool { stream_live() && self.source_live(expected_uid) })) {
               Ok(true) => maybe_reconcile()
-              Ok(false) | Err(_) => abort_stream()
+              Ok(false) | Err(_) => if stream_live() { abort_stream() }
             }
           } else {
             let base_told = if burst_draining[0] { burst_told[0] } else { 0 }
-            for i in 0..<evs.length() {
-              pending_evs.push(evs[i])
+            for ev in evs {
+              pending_evs.push(ev)
             }
-            if pending_reconcile[0] && reconcile_target[0] < 0 && (established[0] || (!has_build_header[0] && !saw_made[0])) {
+            if pending_reconcile[0] && reconcile_target[0] < 0 && is_ready() {
               reconcile_target[0] = base_told + (pending_evs.length() - pending_head[0])
             }
             if pending_evs.length() > self.woke.burst_max_queue_len {
@@ -1088,9 +1110,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
               burst_draining[0] = true
               burst_told[0] = 0
               let on_slice = fn() -> Unit {
-                if pending_reconcile[0] && reconcile_target[0] >= 0 && burst_told[0] >= reconcile_target[0] {
-                  maybe_reconcile()
-                }
+                if reconcile_target[0] >= 0 { maybe_reconcile() }
               }
               let on_drained = fn() -> Unit {
                 match eof_pending[0] {
@@ -1098,7 +1118,10 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
                     eof_pending[0] = None
                     let _ = done_sig.succeed(reconnect)
                   }
-                  None => maybe_reconcile()
+                  None => {
+                    maybe_reconcile()
+                    reconcile_target[0] = -1
+                  }
                 }
               }
               burst_fiber[0] = Some(
@@ -1144,7 +1167,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
             self.next_hub_bypass = true
           }
           let reconnect = !self.paused_for_admission && self.is_admitted_for_current_auth()
-          if burst_draining[0] && pending_head[0] < pending_evs.length() && !aborted[0] && !self.stopped && self.stream_epoch == my_epoch && self.current_account_epoch() == stream_account_epoch {
+          if burst_draining[0] && pending_head[0] < pending_evs.length() && stream_live() {
             // Transport ended (EOF or I/O read error) while complete received events are still draining:
             // finish draining queued events in order before signalling `done_sig` to reconnect!
             eof_pending[0] = Some(reconnect)
@@ -1415,6 +1438,28 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
       }
     }
   })
+}
+
+/// Burst-scoped callbacks for keeping `wsRecords` sync obligations atomic with the SSE cursor.
+pub struct WsRecordsHooks {
+  pub persist : (sql::Burst, base_codec::Json) -> sql::SqlResult[Unit]
+  pub pending : () -> Bool
+}
+
+pub fn ws_records_hooks_none() -> WsRecordsHooks {
+  WsRecordsHooks::{
+    persist: fn(_b : sql::Burst, _d : base_codec::Json) -> sql::SqlResult[Unit] { sql::SqlResult::Ok(()) },
+    pending: fn() -> Bool { false },
+  }
+}
+
+/// Install a burst-scoped callback that persists `wsRecords` sync obligations in the same transaction as the SSE cursor.
+pub fn StationEvents::set_on_ws_records_persist(
+  self : StationEvents,
+  cb : (sql::Burst, base_codec::Json) -> sql::SqlResult[Unit],
+  pending : () -> Bool = fn() -> Bool { false },
+) -> Unit {
+  self.on_ws_records = WsRecordsHooks::{ persist: cb, pending }
 }
 
 /// An event of what a station's searches find (`sync.ts` `SEARCHED`).

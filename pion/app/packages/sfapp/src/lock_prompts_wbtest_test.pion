@@ -246,7 +246,7 @@ test "on a wide window: Escape and a press outside deny an unaccepted request" {
 }
 
 ///|
-test "where its words stand on each screen: whose and what, where it asks in, the code in the middle, until when, 拒绝 in its foot" {
+test "where its words stand on each screen: whose and what, where it asks in, the code in the middle, until when, 拒绝 in its foot where it was before 接受 was pressed, that pressed again nothing" {
   // (touch on a small window, a sheet; keyboard and mouse there, a sheet too; a wide window, a dialog in its middle)
   for screen in [(2, false), (0, false), (0, true)] {
     let t = pair_asked(platform=screen.0, wide=screen.1)
@@ -260,7 +260,10 @@ test "where its words stand on each screen: whose and what, where it asks in, th
     if !(t.find("482") is Option::None) { panic("assertion failed at lock_prompts_wbtest.mbt:248: " + about) }
     if !(t.audit() == []) { panic("assert_eq failed at lock_prompts_wbtest.mbt:249") }
     pair_accept(t)
-    if !(t.find("接受") is Option::None) { panic("assertion failed at lock_prompts_wbtest.mbt:251: " + about) }
+    // (there still, greyed: 拒绝 would take its room, under the finger that pressed it)
+    if !t.get(.Button, label="接受").disabled { panic("接受 pressed, to be pressed again: " + about) }
+    pair_accept(t)
+    if !sf::presenting() || settings::fixture_pair_ended() == "deny" { panic("接受 pressed twice, turned away: " + about) }
     let body = pair_word(t, "在新设备上输入下方安全码。")
     let head = pair_word(t, "申请访问")
     let (star, mine) = (pair_word(t, "星火工作室", under=head.1), pair_word(t, "个人", under=head.1))
@@ -281,13 +284,12 @@ test "where its words stand on each screen: whose and what, where it asks in, th
     for r in [code, until] {
       if !((mid(r) - middle).abs() < 1.0) { panic("assertion failed at lock_prompts_wbtest.mbt:270: \{about}: \{repr_tuple([dmath::format_double_shortest(r.0), dmath::format_double_shortest(r.1), dmath::format_double_shortest(r.2), dmath::format_double_shortest(r.3)])} not in the middle of \{repr_tuple([dmath::format_double_shortest(body.0), dmath::format_double_shortest(body.1), dmath::format_double_shortest(body.2), dmath::format_double_shortest(body.3)])}") }
     }
-    // (拒绝 in the panel's foot: across a sheet's, at a dialog's end in its corner)
+    // (拒绝 in the panel's foot, where it was)
+    if (deny.0, deny.2) != (deny_x, deny_width) { panic("\{about}: 拒绝 \{deny_width} wide at \{deny_x}, then \{deny.2} at \{deny.0}") }
     if screen.1 {
       if !(deny.0 > middle) { panic("assertion failed at lock_prompts_wbtest.mbt:274: \{about}: \{repr_tuple([dmath::format_double_shortest(deny.0), dmath::format_double_shortest(deny.1), dmath::format_double_shortest(deny.2), dmath::format_double_shortest(deny.3)])} not at the end of \{repr_tuple([dmath::format_double_shortest(body.0), dmath::format_double_shortest(body.1), dmath::format_double_shortest(body.2), dmath::format_double_shortest(body.3)])}") }
       if !(t.audit() == []) { panic("assert_eq failed at lock_prompts_wbtest.mbt:275") }
       if !(t.corner_faults() == []) { panic("assert_eq failed at lock_prompts_wbtest.mbt:276") }
-    } else {
-      if !((mid(deny) - middle).abs() < 1.0) { panic("assertion failed at lock_prompts_wbtest.mbt:278: \{about}: \{repr_tuple([dmath::format_double_shortest(deny.0), dmath::format_double_shortest(deny.1), dmath::format_double_shortest(deny.2), dmath::format_double_shortest(deny.3)])} not in the middle of \{repr_tuple([dmath::format_double_shortest(body.0), dmath::format_double_shortest(body.1), dmath::format_double_shortest(body.2), dmath::format_double_shortest(body.3)])}") }
     }
   }
 }

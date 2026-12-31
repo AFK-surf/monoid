@@ -1914,6 +1914,14 @@ pub fn ActiveQuery::truncated_jobs(self : ActiveQuery) -> Bool {
   self.reading.truncated_jobs
 }
 
+pub fn ActiveQuery::truncated_memory(self : ActiveQuery) -> Bool {
+  self.reading.truncated_memory
+}
+
+pub fn ActiveQuery::truncated_history(self : ActiveQuery) -> Bool {
+  self.history_deadline_truncated
+}
+
 pub fn ActiveQuery::deadline_truncated(self : ActiveQuery) -> Bool {
   self.reading.truncated_threads || self.reading.truncated_jobs || self.reading.truncated_memory || self.history_deadline_truncated
 }

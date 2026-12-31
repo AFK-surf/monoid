@@ -270,10 +270,10 @@ test "settle_outs replays routes when show(done=true) succeeded on peer but rout
     sent_plain(fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
       ins.answer_from(w, "st-a", "w1", base_codec::json_stringify(req), None, spool=hpt_spooled(dst, f), flushing=Some(hpt_noop_flush))
     }),
-    routes=Some(fn(_o : HandOut, _db : sql_db::Db) -> Result[Unit, String] {
+    routes=Some(HandRoutes::{ own: fn(_, _) { Ok(()) }, others: fn(_, _) {
       route_calls += 1
       Err("hub route timeout")
-    }),
+    } }),
   )
   hpt_check(res.is_err(), "hand_over must fail when routes fails")
   hpt_check(route_calls == 1, "initial routes called once")
@@ -306,10 +306,10 @@ test "settle_outs replays routes when show(done=true) succeeded on peer but rout
     "",
     hooks,
     ask_for,
-    routes=Some(fn(_o : HandOut, _db : sql_db::Db) -> Result[Unit, String] {
+    routes=Some(HandRoutes::{ own: fn(_, _) { Ok(()) }, others: fn(_, _) {
       route_calls += 1
       Err("hub still unavailable")
-    }),
+    } }),
     told=Some(told),
   )
   hpt_check(route_calls == 2, "settle_outs retried routes")
@@ -324,10 +324,10 @@ test "settle_outs replays routes when show(done=true) succeeded on peer but rout
     "",
     hooks,
     ask_for,
-    routes=Some(fn(_o : HandOut, _db : sql_db::Db) -> Result[Unit, String] {
+    routes=Some(HandRoutes::{ own: fn(_, _) { Ok(()) }, others: fn(_, _) {
       route_calls += 1
       Ok(())
-    }),
+    } }),
     told=Some(told),
   )
   hpt_check(route_calls == 3, "settle_outs replayed routes on recovery")

@@ -39,7 +39,7 @@ fn guard_read(core : ClientCore, changed : Bool, warm : Bool) -> Unit {
   if !warm {
     let rows = mt_rows(db, "SELECT thread FROM chat WHERE station='ws/b' AND id='guard'")
     co_must(sql::col_int(rows[0], 0) == th, "destination")
-    core.note_row_target(topic, "ws/b", base_codec::json_obj([("thread", base_codec::json_int(th))]))
+    core.note_row_target(topic, "ws/b", Some(th.to_int64()))
   }
   co_must(core.row_may_read_thread(topic, "ws/b", th), "current thread")
   co_must(core.current_entry_run(CO_ST, 71).is_some() == warm, "page run " + name)

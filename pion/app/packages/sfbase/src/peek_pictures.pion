@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "signals"
 import "ui"
@@ -100,13 +101,30 @@ pub fn file_peek_picture(src : Source, station : String, key : String, path : St
 ///|
 /// The picture of the peek `v` of file `path` (file_peek_picture's): what it is kept by, its token's; None where it
 /// names none or is of no station.
-fn file_peek_picture_id(station : String, key : String, path : String, line : Option[Int], v : Option[codec::Json]) -> Option[String] {
-  let token = settings::text(settings::field(v, "image"), "picture")
+fn file_peek_picture_id_typed(station : String, key : String, path : String, line : Option[Int], v : core_bus::TypedFilePeekView) -> Option[String] {
+  let token = match v.image {
+    Some(im) => im.picture
+    Option::None => ""
+  }
   if token == "" || station == "" {
     Option::None
   } else {
     Some("peek\u{1}" + station + "\u{1}" + key + "\u{1}" + path + "\u{1}" + collections::opt_map(line, fn(n) { n.to_string() }).unwrap_or("") +
       "\u{1}" + token,)
+  }
+}
+
+pub fn file_peek_picture_typed(src : Source, station : String, key : String, path : String, line : Option[Int], v : core_bus::TypedFilePeekView) -> String {
+  match file_peek_picture_id_typed(station, key, path, line, v) {
+    Some(id) => peek_picture_of(src, station, id, "file.peek.picture", file_peek_picture_params(station, key, path, line))
+    Option::None => "!"
+  }
+}
+
+fn file_peek_picture_id(station : String, key : String, path : String, line : Option[Int], v : Option[codec::Json]) -> Option[String] {
+  match file_peek_view(v) {
+    Some(fv) => file_peek_picture_id_typed(station, key, path, line, fv)
+    Option::None => Option::None
   }
 }
 
@@ -175,6 +193,21 @@ pub fn file_peek_picture_told(src : Source, station : String, key : String, path
 /// shown, never as a binding runs.
 pub fn file_peek_picture_ask(src : Source, station : String, key : String, path : String, line : Option[Int], v : Option[codec::Json]) -> Unit {
   file_peek_picture(src, station, key, path, line, v) |> ignore
+}
+
+///|
+/// The picture of file `path`'s typed peek `v` read by a node: told as it comes; asks nothing.
+pub fn file_peek_picture_typed_told(src : Source, station : String, key : String, path : String, line : Option[Int], v : core_bus::TypedFilePeekView) -> String {
+  match file_peek_picture_id_typed(station, key, path, line, v) {
+    Some(id) => peek_picture_told(src, id)
+    Option::None => "!"
+  }
+}
+
+///|
+/// The picture of file `path`'s typed peek `v`, asked of the core (once): what a node does as it reacts to the peek it is shown.
+pub fn file_peek_picture_typed_ask(src : Source, station : String, key : String, path : String, line : Option[Int], v : core_bus::TypedFilePeekView) -> Unit {
+  file_peek_picture_typed(src, station, key, path, line, v) |> ignore
 }
 
 ///|

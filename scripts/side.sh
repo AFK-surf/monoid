@@ -10,7 +10,7 @@
 #   sh scripts/side.sh rigs      one part's
 set -u
 cd "$(dirname "$0")/.."
-parts=${*:-core-abi station station-pion pion-scale rust locks locks-moved locks-as-moved rigs rigs-as-moved pair move cloud}
+parts=${*:-core-abi station station-pion pion-scale rust locks locks-moved locks-as-moved rigs rigs-as-moved pair move tasks cloud}
 status=0
 for part in $parts; do
   echo "· side: $part"
@@ -25,7 +25,10 @@ for part in $parts; do
       for f in side/*.test.ts; do
         case $f in side/pion-station-*.test.ts|side/pion-scale-gate.test.ts) ;; *) set -- "$@" "$f" ;; esac
       done
-      node --import ./test/setup-env.mjs --test --test-concurrency="${STILLFAIL_SIDE_STATION_JOBS:-4}" "$@"
+      node ../scripts/native.ts run station-pion -- sh -ec '
+        export STILLFAIL_MB_STATION_BIN="${STILLFAIL_STATION_PION:?}"
+        exec node --import ./test/setup-env.mjs --test --test-concurrency="${STILLFAIL_SIDE_STATION_JOBS:-4}" "$@"
+      ' -- "$@"
     ) || status=1 ;;
     # The full Pion station's real-machine E2E suite (station/side/pion-station-*.test.ts), using the prebuilt
     # `station-pion` and `pion-reader` binaries via scripts/native.ts instead of resolving/building per test file.
@@ -100,6 +103,11 @@ for part in $parts; do
     # ports and directories of its own.
     move) (E2E_WORK=${RUNNER_TEMP:-/tmp}/side-move E2E_STATION=/tmp/side-move-$(id -u) E2E_PORT=28820 \
       E2E_RELAY=28829 bash scripts/e2e-local.sh move-all) || status=1 ;;
+    # The tasks two stations give each other (e2e/tasks.ts): a directory taken there and what was made of it brought back,
+    # what waits its turn, the screen, a task's own words, a handover, either station losing power; asked for by a chat's
+    # agent and followed by alice's device, on ports and directories of its own.
+    tasks) (E2E_WORK=${RUNNER_TEMP:-/tmp}/side-tasks E2E_STATION=/tmp/side-tasks-$(id -u) E2E_PORT=28980 \
+      E2E_RELAY=28989 bash scripts/e2e-local.sh run-all e2e/tasks.ts) || status=1 ;;
     # The Pion core's C bridge to `core_api.h` (pion/client-core/packages/core_abi/native/core_abi_test.c): its threads,
     # wakes and timers on real time, each held to a bound of milliseconds (a timer fires in under 1000, a stop ends in
     # under 200), so a loaded machine can miss one; and the end-to-end runs' stdio driver's framing

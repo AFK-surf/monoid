@@ -115,11 +115,11 @@ async function runPs(
     });
     return { status: 0, stdout, stderr };
   } catch (e) {
-    const err = e as { code?: number | string; stdout?: string; stderr?: string; message?: string };
+    const err = e as { code?: number | string | null; signal?: NodeJS.Signals | null; stdout?: string; stderr?: string; message?: string };
     return {
       status: typeof err.code === "number" ? err.code : 1,
       stdout: err.stdout ?? "",
-      stderr: err.stderr || err.message || String(e),
+      stderr: err.stderr || `${(err.message || String(e)).trimEnd()} (code=${err.code ?? "null"} signal=${err.signal ?? "null"})`,
     };
   }
 }
@@ -742,6 +742,29 @@ test("what an update keeps in windows.json is ASCII with no byte order mark: the
 /** Whether the script has administrator rights: `$admin` in a test, as Windows alone can say. */
 const isAdmin = "([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)";
 
+// Each file has its own scope. Its exit sets LASTEXITCODE in the caller, but a normal return leaves the old code.
+// These scripts write directly to the console, outside the pipeline that runSharedPs reads.
+async function runRightsCase(file: string): Promise<PsResult> {
+  const ran = await runSharedPs(powershell!, { command: `
+$ErrorActionPreference = 'Stop'
+$savedOut, $savedErr, $savedCode = [Console]::Out, [Console]::Error, $global:LASTEXITCODE
+$stdout, $stderr = [IO.StringWriter]::new(), [IO.StringWriter]::new()
+try {
+  [Console]::SetOut($stdout)
+  [Console]::SetError($stderr)
+  $global:LASTEXITCODE = 0
+  & '${q(file)}' | ForEach-Object { $stdout.WriteLine([string]$_) }
+  @{ status = $LASTEXITCODE; stdout = $stdout.ToString(); stderr = $stderr.ToString() } | ConvertTo-Json -Compress
+} finally {
+  [Console]::SetOut($savedOut)
+  [Console]::SetError($savedErr)
+  $global:LASTEXITCODE = $savedCode
+}
+` });
+  assert.equal(ran.status, 0, ran.stderr);
+  return JSON.parse(ran.stdout) as PsResult;
+}
+
 test("an update that has to restart a station it lacks the rights for stops nothing, puts the release back and says so", { skip: powershell ? false : "no PowerShell here" }, async () => {
   const script = windowsInstallScript("https://app.monoid.build", "stable", "en");
   const fn = (name: string) => script.match(new RegExp(`^function ${name}(?:\\(.*?)? \\{.*?^\\}$`, "ms"))![0].replace(isAdmin, "$admin");
@@ -769,55 +792,52 @@ test("an update that has to restart a station it lacks the rights for stops noth
     { name: "no task", before: "$haveTask = $false", code: 0, app: "new" },
   ];
   try {
-    await Promise.all(
-      cases.map(async ({ name, before, fresh, code, app, rev }, i) => {
-        const data = join(dir, String(i));
-        const release = (at: string, version: string, build: string) => {
-          mkdirSync(join(data, at), { recursive: true });
-          writeFileSync(join(data, at, "VERSION"), version + "\n");
-          writeFileSync(join(data, at, "BUILD"), build + "\n");
-        };
-        release("given", "new", "2");
-        if (fresh) release("app", "old", "1");
-        else {
-          release("app", "new", "2");
-          release("app.old-1700000000", "old", "1");
-        }
-        const word = join(data, "run", "service-template-rev");
-        if (rev) {
-          mkdirSync(join(data, "run"));
-          writeFileSync(word, rev[0] + "\n");
-        }
-        const file = join(data, "lacks.ps1");
-        writeFileSync(
-          file,
-          "\ufeff" +
-            [
-              "$ErrorActionPreference = 'Stop'",
-              loadCmdlets,
-              `$data = '${q(data)}'; $app = Join-Path $data 'app'; $new = Join-Path $data 'given'; $version = Join-Path $app 'VERSION'; $task = 'monoid station'`,
-              "$handed = $false; $forceRestart = $true; $haveTask = $true; $prevTaskXml = '<Task/>'; $adminRun = $false; $swap = @{ done = $false; aside = $null }",
-              "$admin = $false; $level = 'Highest'; $refuse = $true; $ran = '0.1.1'",
-              before ?? "",
-              "function Get-ScheduledTask { param($TaskName, $ErrorAction) [pscustomobject]@{ Principal = [pscustomobject]@{ RunLevel = $level } } }",
-              "function Register-ScheduledTask { param($TaskName, $Xml, [switch]$Force, $ErrorAction) if ($refuse) { throw 'Access is denied.' } }",
-              "function Said { [pscustomobject]@{ version = $ran } }",
-              "function Fail([string]$text) { throw $text }",
-              "function KeepApart([string]$named) { [Console]::Out.Write(\"kept $named $adminRun \") }",
-              "$run = Join-Path $data 'run'; $rename = @{ left = $false; refused = $false }", script.match(/^\$watch = .*$/m)![0],
-              script.match(/^function ServiceTemplateRev .*$/m)![0], fn("WriteServiceTemplateRev"), takenBack(script),
-              fn("PutBack"), fn("LacksRights"), fn("AskRights"), block, "}",
-              "[Console]::Out.Write('went on'); if (Test-Path $run) { WriteServiceTemplateRev }",
-            ].join("\n"),
-        );
-        const ran = await runPs(powershell!, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file]);
-        assert.deepEqual([ran.status, ran.stdout], code ? [code, "kept monoid station True "] : [0, "went on"], `${name}: ${ran.stderr}`);
-        if (code) assert.match(ran.stderr, /administrator/, name);
-        assert.equal(readFileSync(join(data, "app", "VERSION"), "utf8").trim(), app, name);
-        assert.equal(existsSync(join(data, "app.failed")), false, name);
-        assert.equal(existsSync(word) ? readFileSync(word, "utf8").trim() : undefined, rev?.[1], name);
-      }),
-    );
+    for (const [i, { name, before, fresh, code, app, rev }] of cases.entries()) {
+      const data = join(dir, String(i));
+      const release = (at: string, version: string, build: string) => {
+        mkdirSync(join(data, at), { recursive: true });
+        writeFileSync(join(data, at, "VERSION"), version + "\n");
+        writeFileSync(join(data, at, "BUILD"), build + "\n");
+      };
+      release("given", "new", "2");
+      if (fresh) release("app", "old", "1");
+      else {
+        release("app", "new", "2");
+        release("app.old-1700000000", "old", "1");
+      }
+      const word = join(data, "run", "service-template-rev");
+      if (rev) {
+        mkdirSync(join(data, "run"));
+        writeFileSync(word, rev[0] + "\n");
+      }
+      const file = join(data, "lacks.ps1");
+      writeFileSync(
+        file,
+        "\ufeff" +
+          [
+            "$ErrorActionPreference = 'Stop'",
+            `$data = '${q(data)}'; $app = Join-Path $data 'app'; $new = Join-Path $data 'given'; $version = Join-Path $app 'VERSION'; $task = 'monoid station'`,
+            "$handed = $false; $forceRestart = $true; $haveTask = $true; $prevTaskXml = '<Task/>'; $adminRun = $false; $swap = @{ done = $false; aside = $null }",
+            "$admin = $false; $level = 'Highest'; $refuse = $true; $ran = '0.1.1'",
+            before ?? "",
+            "function Get-ScheduledTask { param($TaskName, $ErrorAction) [pscustomobject]@{ Principal = [pscustomobject]@{ RunLevel = $level } } }",
+            "function Register-ScheduledTask { param($TaskName, $Xml, [switch]$Force, $ErrorAction) if ($refuse) { throw 'Access is denied.' } }",
+            "function Said { [pscustomobject]@{ version = $ran } }",
+            "function Fail([string]$text) { throw $text }",
+            "function KeepApart([string]$named) { [Console]::Out.Write(\"kept $named $adminRun \") }",
+            "$run = Join-Path $data 'run'; $rename = @{ left = $false; refused = $false }", script.match(/^\$watch = .*$/m)![0],
+            script.match(/^function ServiceTemplateRev .*$/m)![0], fn("WriteServiceTemplateRev"), takenBack(script),
+            fn("PutBack"), fn("LacksRights"), fn("AskRights"), block, "}",
+            "[Console]::Out.Write('went on'); if (Test-Path $run) { WriteServiceTemplateRev }",
+          ].join("\n"),
+      );
+      const ran = await runRightsCase(file);
+      assert.deepEqual([ran.status, ran.stdout], code ? [code, "kept monoid station True "] : [0, "went on"], `${name}: ${ran.stderr}`);
+      if (code) assert.match(ran.stderr, /administrator/, name);
+      assert.equal(readFileSync(join(data, "app", "VERSION"), "utf8").trim(), app, name);
+      assert.equal(existsSync(join(data, "app.failed")), false, name);
+      assert.equal(existsSync(word) ? readFileSync(word, "utf8").trim() : undefined, rev?.[1], name);
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -847,41 +867,38 @@ test("an update that may not rename the tasks hands nothing over, once, for the 
     { name: "one that joins", before: "$Token = 'a-token'", code: 0, rev: ["4 again", "4 again kept", "4 again"] },
   ];
   try {
-    await Promise.all(
-      cases.map(async ({ name, before, code, rev }, i) => {
-        const data = join(dir, String(i));
-        const word = join(data, "run", "service-template-rev");
-        mkdirSync(join(data, "run"), { recursive: true });
-        writeFileSync(word, rev[0] + "\n");
-        const file = join(data, "asked.ps1");
-        writeFileSync(
-          file,
-          "\ufeff" +
-            [
-              "$ErrorActionPreference = 'Stop'",
-              loadCmdlets,
-              `$data = '${q(data)}'; $run = Join-Path $data 'run'; $task = 'still.fail station'; $runId = '1'; $Token = ''; $forceRestart = $false; $haveTask = $true; $prevTaskXml = '<Task/>'; $adminRun = $false`,
-              "$product = 'stillfail'; $productName = 'still.fail'; $cloudName = 'monoid'; $env:STILLFAIL_TASK = $null; $launch = 'station-w.exe'; $arguments = 'run'; $rescueBin = 'rescue.exe'",
-              "$admin = $false; $level = 'Highest'; $rename = @{ left = $false; refused = $false }; $tasks = @{ 'still.fail station' = @{ Execute = $launch; Arguments = $arguments } }",
-              before ?? "",
-              "function Get-ScheduledTask { param($TaskName, $ErrorAction) if ($tasks.ContainsKey($TaskName)) { return [pscustomobject]@{ Principal = [pscustomobject]@{ RunLevel = $level }; Actions = @([pscustomobject]$tasks[$TaskName]) } }; if ($ErrorAction -eq 'Stop') { throw 'no such task' } }",
-              "function Export-ScheduledTask { param($TaskName, $ErrorAction) '<Task/>' }",
-              "function Register-ScheduledTask { param($TaskName, $Xml, [switch]$Force, $ErrorAction) if (-not $admin) { throw 'Access is denied.' }; $tasks[$TaskName] = @{ Execute = $launch; Arguments = $arguments } }",
-              "function Unregister-ScheduledTask { param($TaskName, [switch]$Confirm, $ErrorAction) $tasks.Remove($TaskName) }",
-              "function KeepApart([string]$named) { [Console]::Out.Write(\"kept $named $adminRun \") }",
-              script.match(/^\$watch = .*$/m)![0],
-              script.match(/^function ServiceTemplateRev .*$/m)![0], fn("TaskRuns"), fn("TasksToRename"), fn("RenameTasks"), fn("WriteServiceTemplateRev"), takenBack(script),
-              fn("LacksRights"), fn("AskRights"), block,
-              "function KeepApart([string]$named) {}",
-              "[Console]::Out.Write('went on ' + (ServiceTemplateRev))",
-              "$task = RenameTasks; WriteServiceTemplateRev",
-            ].join("\n"),
-        );
-        const ran = await runPs(powershell!, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file]);
-        assert.deepEqual([ran.status, ran.stdout], code ? [code, "kept still.fail station True "] : [0, "went on " + rev[1]], `${name}: ${ran.stderr}`);
-        assert.equal(readFileSync(word, "utf8").trim(), code ? rev[1] : rev[2], name);
-      }),
-    );
+    for (const [i, { name, before, code, rev }] of cases.entries()) {
+      const data = join(dir, String(i));
+      const word = join(data, "run", "service-template-rev");
+      mkdirSync(join(data, "run"), { recursive: true });
+      writeFileSync(word, rev[0] + "\n");
+      const file = join(data, "asked.ps1");
+      writeFileSync(
+        file,
+        "\ufeff" +
+          [
+            "$ErrorActionPreference = 'Stop'",
+            `$data = '${q(data)}'; $run = Join-Path $data 'run'; $task = 'still.fail station'; $runId = '1'; $Token = ''; $forceRestart = $false; $haveTask = $true; $prevTaskXml = '<Task/>'; $adminRun = $false`,
+            "$product = 'stillfail'; $productName = 'still.fail'; $cloudName = 'monoid'; $env:STILLFAIL_TASK = $null; $launch = 'station-w.exe'; $arguments = 'run'; $rescueBin = 'rescue.exe'",
+            "$admin = $false; $level = 'Highest'; $rename = @{ left = $false; refused = $false }; $tasks = @{ 'still.fail station' = @{ Execute = $launch; Arguments = $arguments } }",
+            before ?? "",
+            "function Get-ScheduledTask { param($TaskName, $ErrorAction) if ($tasks.ContainsKey($TaskName)) { return [pscustomobject]@{ Principal = [pscustomobject]@{ RunLevel = $level }; Actions = @([pscustomobject]$tasks[$TaskName]) } }; if ($ErrorAction -eq 'Stop') { throw 'no such task' } }",
+            "function Export-ScheduledTask { param($TaskName, $ErrorAction) '<Task/>' }",
+            "function Register-ScheduledTask { param($TaskName, $Xml, [switch]$Force, $ErrorAction) if (-not $admin) { throw 'Access is denied.' }; $tasks[$TaskName] = @{ Execute = $launch; Arguments = $arguments } }",
+            "function Unregister-ScheduledTask { param($TaskName, [switch]$Confirm, $ErrorAction) $tasks.Remove($TaskName) }",
+            "function KeepApart([string]$named) { [Console]::Out.Write(\"kept $named $adminRun \") }",
+            script.match(/^\$watch = .*$/m)![0],
+            script.match(/^function ServiceTemplateRev .*$/m)![0], fn("TaskRuns"), fn("TasksToRename"), fn("RenameTasks"), fn("WriteServiceTemplateRev"), takenBack(script),
+            fn("LacksRights"), fn("AskRights"), block,
+            "function KeepApart([string]$named) {}",
+            "[Console]::Out.Write('went on ' + (ServiceTemplateRev))",
+            "$task = RenameTasks; WriteServiceTemplateRev",
+          ].join("\n"),
+      );
+      const ran = await runRightsCase(file);
+      assert.deepEqual([ran.status, ran.stdout], code ? [code, "kept still.fail station True "] : [0, "went on " + rev[1]], `${name}: ${ran.stderr}`);
+      assert.equal(readFileSync(word, "utf8").trim(), code ? rev[1] : rev[2], name);
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -907,7 +924,6 @@ test("uninstall without the administrator rights that the station has changes no
         "\ufeff" +
           [
             "$ErrorActionPreference = 'Stop'",
-            loadCmdlets,
             `function Get-ScheduledTask { param($TaskName, $ErrorAction) if ($TaskName -eq 'still.fail station') { [pscustomobject]@{ TaskName = $TaskName; Principal = [pscustomobject]@{ RunLevel = '${high ? "Highest" : "Limited"}' }; Actions = @() } } }`,
             "function Export-ScheduledTask { param($TaskName, $ErrorAction) '<Task/>' }",
             `function Register-ScheduledTask { param($TaskName, $Xml, [switch]$Force, $ErrorAction) ${allowed ? "" : "throw 'Access is denied.'"} }`,
@@ -918,7 +934,7 @@ test("uninstall without the administrator rights that the station has changes no
             "[Console]::Out.Write(', went on'); exit 0",
           ].join("\n"),
       );
-      const ran = await runPs(powershell!, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file]);
+      const ran = await runRightsCase(file);
       assert.deepEqual([ran.status, ran.stdout], admin || allowed ? [0, "ended still.fail station, taken still.fail station, went on"] : [5, ""], ran.stderr);
       if (!admin && !allowed) assert.match(ran.stderr, /nothing was changed\. This station was installed as administrator: open PowerShell as administrator, then run stillfail uninstall/);
     }
@@ -2989,6 +3005,101 @@ test("Windows Extract-ZipMember and Expand-ZipFast handle single-member handoff 
     assert.equal(existsSync(join(dest, "stillfail", "empty")), true);
     assert.equal(existsSync(join(dir, "escape.txt")), false);
     assert.equal(existsSync(join(dir, "bad-dest")), true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("manual Windows install removes regular non-reparse stopped sentinel while background runId, self-heal, background update, and legacy signed/handed envs preserve it", { skip: !powershell && "no PowerShell" }, async () => {
+  const script = windowsInstallScript("https://ember.test", "stable", "en");
+  const block = /Remove-Item \(Join-Path \$data 'uninstalled'\) -ErrorAction SilentlyContinue\n(  if \(-not \$runId -and -not \$env:STILLFAIL_SELF_HEAL -and -not \$env:STILLFAIL_BACKGROUND_UPDATE -and -not \$env:STILLFAIL_RELEASE_SHA256 -and -not \$env:STILLFAIL_INSTALLER_HANDED\) \{[\s\S]*?\n  \})/.exec(script)?.[1];
+  assert.ok(block, "Windows stopped cleanup block found");
+  const dir = mkdtempSync(join(tmpdir(), "win-install-stopped-"));
+  const decoy = join(dir, "decoy");
+  mkdirSync(decoy, { recursive: true });
+  writeFileSync(join(decoy, "stopped"), "decoy");
+  try {
+    const manualFile = join(dir, "manual-file");
+    const manualDir = join(dir, "manual-dir");
+    const manualLink = join(dir, "manual-link");
+    const bgFile = join(dir, "bg-file");
+    const healFile = join(dir, "heal-file");
+    const bgEnvFile = join(dir, "bg-env-file");
+    const legacyShaFile = join(dir, "legacy-sha-file");
+    const legacyHandedFile = join(dir, "legacy-handed-file");
+    for (const d of [manualFile, manualDir, manualLink, bgFile, healFile, bgEnvFile, legacyShaFile, legacyHandedFile]) mkdirSync(d, { recursive: true });
+    writeFileSync(join(manualFile, "stopped"), "");
+    mkdirSync(join(manualDir, "stopped"));
+    const target = join(dir, "target.txt");
+    writeFileSync(target, "keep");
+    let linkMade = false;
+    try {
+      symlinkSync(target, join(manualLink, "stopped"));
+      linkMade = true;
+    } catch {
+      linkMade = false;
+    }
+    writeFileSync(join(bgFile, "stopped"), "");
+    writeFileSync(join(healFile, "stopped"), "");
+    writeFileSync(join(bgEnvFile, "stopped"), "");
+    writeFileSync(join(legacyShaFile, "stopped"), "");
+    writeFileSync(join(legacyHandedFile, "stopped"), "");
+    const psFile = join(dir, "run.ps1");
+    writeFileSync(
+      psFile,
+      "\ufeff" +
+        [
+          "$ErrorActionPreference = 'Stop'",
+          loadCmdlets,
+          "Remove-Item -LiteralPath 'Env:STILLFAIL_SELF_HEAL' -ErrorAction SilentlyContinue",
+          "Remove-Item -LiteralPath 'Env:STILLFAIL_BACKGROUND_UPDATE' -ErrorAction SilentlyContinue",
+          "Remove-Item -LiteralPath 'Env:STILLFAIL_RELEASE_SHA256' -ErrorAction SilentlyContinue",
+          "Remove-Item -LiteralPath 'Env:STILLFAIL_INSTALLER_HANDED' -ErrorAction SilentlyContinue",
+          `$data = '${q(manualFile)}'; $runId = ''`,
+          block,
+          `$data = '${q(manualDir)}'; $runId = ''`,
+          block,
+          ...(linkMade ? [`$data = '${q(manualLink)}'; $runId = ''`, block] : []),
+          `$data = '${q(bgFile)}'; $runId = '12345'`,
+          block,
+          `$data = '${q(healFile)}'; $runId = ''; $env:STILLFAIL_SELF_HEAL = '1'`,
+          block,
+          `Remove-Item -LiteralPath 'Env:STILLFAIL_SELF_HEAL' -ErrorAction SilentlyContinue`,
+          `$data = '${q(bgEnvFile)}'; $runId = ''; $env:STILLFAIL_BACKGROUND_UPDATE = '1'`,
+          block,
+          `Remove-Item -LiteralPath 'Env:STILLFAIL_BACKGROUND_UPDATE' -ErrorAction SilentlyContinue`,
+          `$data = '${q(legacyShaFile)}'; $runId = ''; $env:STILLFAIL_RELEASE_SHA256 = '${"a".repeat(64)}'`,
+          block,
+          `Remove-Item -LiteralPath 'Env:STILLFAIL_RELEASE_SHA256' -ErrorAction SilentlyContinue`,
+          `$data = '${q(legacyHandedFile)}'; $runId = ''; $env:STILLFAIL_INSTALLER_HANDED = '1'`,
+          block,
+          "Write-Output 'STOPPED_OK'",
+        ].join("\n") +
+        "\n",
+    );
+    const env: Record<string, string> = { STILLFAIL_DATA: decoy };
+    for (const k of ["PATH", "Path", "SYSTEMROOT", "SystemRoot", "WINDIR", "COMSPEC", "TEMP", "TMP", "HOME", "USERPROFILE", "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT"]) {
+      if (process.env[k]) env[k] = process.env[k]!;
+    }
+    const res = await runPs(
+      powershell!,
+      ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", psFile],
+      { env: env as unknown as NodeJS.ProcessEnv, timeout: 60_000 },
+    );
+    assert.equal(res.status, 0, res.stdout + res.stderr);
+    assert.match(res.stdout, /STOPPED_OK/);
+    assert.equal(existsSync(join(manualFile, "stopped")), false, "manual install removes regular stopped");
+    assert.equal(statSync(join(manualDir, "stopped")).isDirectory(), true, "manual install preserves stopped directory");
+    if (linkMade) {
+      assert.equal(existsSync(join(manualLink, "stopped")), true, "manual install preserves stopped symlink");
+      assert.equal(readFileSync(target, "utf8"), "keep", "manual install preserves symlink target");
+    }
+    assert.equal(existsSync(join(bgFile, "stopped")), true, "background update preserves stopped");
+    assert.equal(existsSync(join(healFile, "stopped")), true, "self-heal install preserves stopped");
+    assert.equal(existsSync(join(bgEnvFile, "stopped")), true, "STILLFAIL_BACKGROUND_UPDATE=1 preserves stopped");
+    assert.equal(existsSync(join(legacyShaFile, "stopped")), true, "legacy STILLFAIL_RELEASE_SHA256 preserves stopped");
+    assert.equal(existsSync(join(legacyHandedFile, "stopped")), true, "legacy STILLFAIL_INSTALLER_HANDED=1 preserves stopped");
+    assert.equal(readFileSync(join(decoy, "stopped"), "utf8"), "decoy", "decoy STILLFAIL_DATA untouched");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

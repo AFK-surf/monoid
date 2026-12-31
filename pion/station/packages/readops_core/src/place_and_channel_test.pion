@@ -4,7 +4,7 @@
 import "builders_core"
 
 fn pc_env(sep : String) -> PlaceEnv {
-  PlaceEnv::{ client: builders_core::ShellClient::new(), cache: PlaceCache::new(), sep: sep, home: "", homedir: "", mac: false, now: 0.0 }
+  PlaceEnv::{ client: builders_core::ShellClient::new(), cache: PlaceCache::new(), sep: sep, home: "", homedir: "", mac: false, own_roots: [], now: 0.0 }
 }
 
 test "session place: a path under a directory is named from it, and nothing beside or above it is" {
@@ -40,4 +40,121 @@ test "comma channel: a message that names nobody is from its channel, one of no 
   assert(said(" event_kind=\"user_message\"", "{\"provider\":\"lark\"}") == "hello / Lark")
   assert(said(" event_kind=\"user_message\" channel=\"carrier-pigeon\"", "{\"provider\":\"lark\"}") == "hello / Comma")
   assert(said(" event_kind=\"user_message\" channel=\"slack\"", "{\"provider_context\":{\"sender_name\":\"Lin\"}}") == "hello / Lin")
+}
+
+fn pc_mac_env(own_roots : Array[String], mounts : Array[String]) -> PlaceEnv {
+  let cache = PlaceCache::new()
+  cache.mounted = Some((0.0, mounts))
+  PlaceEnv::{
+    client: builders_core::ShellClient::new(),
+    cache: cache,
+    sep: "/",
+    home: "/Users/me",
+    homedir: "/Users/me",
+    mac: true,
+    own_roots: own_roots,
+    now: 0.0,
+  }
+}
+
+test "session place: station data dir on a non-/Volumes mount is exempt without weakening siblings, mount root, or escapes" {
+  let mnt = "/private/tmp/mnt"
+  let data = "/private/tmp/mnt/data"
+  let env = pc_mac_env([data], [mnt])
+  let prot = Protected::new("/", "/Users/me", [mnt])
+
+  let links : Map[String, String] = Map::new()
+  links.set(data + "/link-to-repos", data + "/repos/stale/src/file.ts")
+  links.set(data + "/link-parent", "..")
+  links.set(data + "/link-rel-other", "../other")
+  links.set(data + "/link-abs-other", "/private/tmp/mnt/other")
+  links.set(data + "/link-docs", "/Users/me/Documents/secret")
+  links.set(data + "/link-vol-ext", "/Volumes/Ext/secret")
+
+  let stated : Array[String] = []
+  let stat_kind = fn(p : String) -> Option[String] {
+    stated.push(p)
+    match links.get(p) {
+      Some(_) => Some("link")
+      None => Some("file")
+    }
+  }
+  let read_link = fn(p : String) -> Option[String] { links.get(p) }
+  let vol_stat = fn(top : String) -> Option[String] {
+    if top == "/Volumes/Ext" {
+      Some("dir")
+    } else if top == "/Volumes/RootLink" {
+      Some("link")
+    } else {
+      None
+    }
+  }
+  let is_rejected_protected = fn(path : String) -> Bool {
+    stated.clear()
+    match follow_with(env, prot, path, stat_kind, read_link, vol_stat) {
+      Err(Some(blocked)) => protected_place_with_stat(env, prot, blocked, vol_stat).is_some()
+      _ => false
+    }
+  }
+
+  // 1. Inside data and data/repos (including case-insensitive macOS path and internal symlink).
+  assert(protected_place_with_stat(env, prot, data, vol_stat) is None)
+  assert(protected_place_with_stat(env, prot, data + "/repos/stale/src/file.ts", vol_stat) is None)
+  assert(protected_place_with_stat(env, prot, "/private/tmp/mnt/DATA/sub", vol_stat) is None)
+  match follow_with(env, prot, data + "/repos/stale/src/file.ts", stat_kind, read_link, vol_stat) {
+    Ok(p) => assert(p == data + "/repos/stale/src/file.ts")
+    _ => panic("expected data/repos path to pass")
+  }
+  match follow_with(env, prot, data + "/link-to-repos", stat_kind, read_link, vol_stat) {
+    Ok(p) => assert(p == data + "/repos/stale/src/file.ts")
+    _ => panic("expected internal symlink to pass")
+  }
+  match follow_with(env, prot, "/private/tmp/mnt/DATA/sub", stat_kind, read_link, vol_stat) {
+    Ok(p) => assert(p == "/private/tmp/mnt/DATA/sub")
+    _ => panic("expected case-insensitive data path to pass")
+  }
+
+  // 2. Mount root itself is rejected without lstat'ing it.
+  assert(protected_place_with_stat(env, prot, mnt, vol_stat) is Some(_))
+  assert(is_rejected_protected(mnt))
+  assert(!stated.contains(mnt))
+
+  // 3. Sibling path and prefix-collision path (/mnt/data2) are rejected without lstat'ing mount root.
+  assert(protected_place_with_stat(env, prot, "/private/tmp/mnt/other", vol_stat) is Some(_))
+  assert(is_rejected_protected("/private/tmp/mnt/other"))
+  assert(!stated.contains(mnt))
+  assert(protected_place_with_stat(env, prot, "/private/tmp/mnt/data2", vol_stat) is Some(_))
+  assert(is_rejected_protected("/private/tmp/mnt/data2/file.ts"))
+  assert(!stated.contains(mnt))
+  assert(protected_place_with_stat(env, prot, "/private/tmp/mnt/DATA2/file.ts", vol_stat) is Some(_))
+  assert(is_rejected_protected("/private/tmp/mnt/DATA2/file.ts"))
+
+  // 4. `..` traversal and symlinks escaping data (to mount root, sibling, ~/Documents, or /Volumes/Ext) are rejected.
+  assert(is_rejected_protected(data + "/../other"))
+  assert(is_rejected_protected(data + "/link-parent"))
+  assert(is_rejected_protected(data + "/link-rel-other"))
+  assert(!stated.contains("/private/tmp/mnt/other"))
+  assert(is_rejected_protected(data + "/link-abs-other"))
+  assert(!stated.contains("/private/tmp/mnt/other"))
+  assert(is_rejected_protected(data + "/link-docs"))
+  assert(!stated.contains("/Users/me/Documents"))
+  assert(protected_place_with_stat(env, prot, "/Volumes/Ext/secret", vol_stat) is Some(_))
+  assert(protected_place_with_stat(env, prot, "/Volumes/RootLink/file", vol_stat) is None)
+  assert(is_rejected_protected(data + "/link-vol-ext"))
+  assert(!stated.contains("/Volumes/Ext"))
+
+  // 5. Empty/root data paths are rejected by own_roots_with and never exempt protected paths.
+  let no_real = fn(_p : String) -> Option[String] { None }
+  let empty_roots_env = pc_env("/")
+  assert(own_roots_with(empty_roots_env, "", no_real).length() == 0)
+  assert(own_roots_with(empty_roots_env, "/", no_real).length() == 0)
+  assert(own_roots_with(empty_roots_env, "/tmp/data", fn(_p : String) -> Option[String] { Some("/") }).length() == 1)
+  let win_env = pc_env("\\")
+  assert(own_roots_with(win_env, "", no_real).length() == 0)
+  assert(own_roots_with(win_env, "\\", no_real).length() == 0)
+  assert(own_roots_with(win_env, "C:\\", no_real).length() == 0)
+  let unexempt = pc_mac_env([], [mnt])
+  let unexempt_prot = Protected::new("/", "/Users/me", [mnt])
+  assert(protected_place_with_stat(unexempt, unexempt_prot, data + "/repos/stale/src/file.ts", vol_stat) is Some(_))
+  assert(protected_place_with_stat(unexempt, unexempt_prot, "/Users/me/Documents/secret", vol_stat) is Some(_))
 }

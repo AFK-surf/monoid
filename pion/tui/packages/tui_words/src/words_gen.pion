@@ -59,14 +59,17 @@ fn word(lang : String, key : String) -> String {
       "tui.ui.cards.copyDeviceCode" => "{code}   Ctrl+C  复制设备码"
       "tui.ui.cards.footerLoginActive" => "Enter  继续   Esc  返回"
       "tui.ui.cards.footerMulti" => "Space/1–6  勾选   ↑↓  移动   Enter  提交 ({count})"
+      "tui.ui.cards.footerQuestions" => "Tab/←→ 切题   Space/1–6 选择   Enter 提交 ({answered}/{total})"
       "tui.ui.cards.footerSingle" => "1–6  选择   ↑↓  移动   Enter  提交"
       "tui.ui.cards.footerText" => "Enter  提交   Esc  返回"
       "tui.ui.cards.loginStatusFallback" => "正在获取登录状态…"
       "tui.ui.cards.loginTitle" => "登录"
       "tui.ui.cards.openDomain" => "打开 {domain} ↗"
+      "tui.ui.cards.questionsIncomplete" => "请先完成全部 {total} 个问题（已答 {answered}/{total}）"
       "tui.ui.cards.recommended" => "+ 推荐"
       "tui.ui.cards.replyPlaceholder" => "输入回复"
       "tui.ui.cards.titleMulti" => "待处理 · 多选回复"
+      "tui.ui.cards.titleQuestions" => "待处理 · 回答 {count} 个问题"
       "tui.ui.cards.titleSingle" => "待处理 · 选择回复"
       "tui.ui.cards.titleText" => "待处理 · 输入回复"
       "tui.ui.chat.archive" => "归档对话"
@@ -85,6 +88,7 @@ fn word(lang : String, key : String) -> String {
       "tui.ui.chat.pasted#one" => "[已粘贴 #{id} · {n} 行]"
       "tui.ui.chat.pickChat" => "选择对话"
       "tui.ui.chat.pickChatHint" => "Ctrl+X b  对话列表   Ctrl+X n  新建对话"
+      "tui.ui.chat.questionsCardHint" => "多问题卡片（{count} 题） · Enter 回复"
       "tui.ui.chat.rename" => "重命名"
       "tui.ui.chat.sending" => "正在发送"
       "tui.ui.chat.sent" => "已发送"
@@ -782,14 +786,17 @@ fn word(lang : String, key : String) -> String {
       "tui.ui.cards.copyDeviceCode" => "{code}   Ctrl+C  複製裝置碼"
       "tui.ui.cards.footerLoginActive" => "Enter  繼續   Esc  返回"
       "tui.ui.cards.footerMulti" => "Space/1–6  勾選   ↑↓  移動   Enter  送出 ({count})"
+      "tui.ui.cards.footerQuestions" => "Tab/←→ 切題   Space/1–6 選擇   Enter 送出 ({answered}/{total})"
       "tui.ui.cards.footerSingle" => "1–6  選擇   ↑↓  移動   Enter  送出"
       "tui.ui.cards.footerText" => "Enter  送出   Esc  返回"
       "tui.ui.cards.loginStatusFallback" => "正在取得登入狀態…"
       "tui.ui.cards.loginTitle" => "登入"
       "tui.ui.cards.openDomain" => "開啟 {domain} ↗"
+      "tui.ui.cards.questionsIncomplete" => "請先完成全部 {total} 個問題（已答 {answered}/{total}）"
       "tui.ui.cards.recommended" => "+ 推薦"
       "tui.ui.cards.replyPlaceholder" => "輸入回覆"
       "tui.ui.cards.titleMulti" => "待處理 · 多選回覆"
+      "tui.ui.cards.titleQuestions" => "待處理 · 回答 {count} 個問題"
       "tui.ui.cards.titleSingle" => "待處理 · 選擇回覆"
       "tui.ui.cards.titleText" => "待處理 · 輸入回覆"
       "tui.ui.chat.archive" => "封存對話"
@@ -808,6 +815,7 @@ fn word(lang : String, key : String) -> String {
       "tui.ui.chat.pasted#one" => "[已貼上 #{id} · {n} 行]"
       "tui.ui.chat.pickChat" => "選擇對話"
       "tui.ui.chat.pickChatHint" => "Ctrl+X b  對話清單   Ctrl+X n  新增對話"
+      "tui.ui.chat.questionsCardHint" => "多問題卡片（{count} 題） · Enter 回覆"
       "tui.ui.chat.rename" => "重新命名"
       "tui.ui.chat.sending" => "正在傳送"
       "tui.ui.chat.sent" => "已傳送"
@@ -1505,14 +1513,17 @@ fn word(lang : String, key : String) -> String {
       "tui.ui.cards.copyDeviceCode" => "{code}   Ctrl+C  デバイスコードをコピー"
       "tui.ui.cards.footerLoginActive" => "Enter  続行   Esc  戻る"
       "tui.ui.cards.footerMulti" => "Space/1–6  選択   ↑↓  移動   Enter  送信（{count}）"
+      "tui.ui.cards.footerQuestions" => "Tab/←→ 切替   Space/1–6 選択   Enter 送信 ({answered}/{total})"
       "tui.ui.cards.footerSingle" => "1–6  選択   ↑↓  移動   Enter  送信"
       "tui.ui.cards.footerText" => "Enter  送信   Esc  戻る"
       "tui.ui.cards.loginStatusFallback" => "サインイン状況を取得しています…"
       "tui.ui.cards.loginTitle" => "サインイン"
       "tui.ui.cards.openDomain" => "{domain} を開く ↗"
+      "tui.ui.cards.questionsIncomplete" => "全 {total} 件の質問に回答してください（{answered}/{total}）"
       "tui.ui.cards.recommended" => "+ 推奨"
       "tui.ui.cards.replyPlaceholder" => "返信を入力"
       "tui.ui.cards.titleMulti" => "未対応 · 返信を複数選択"
+      "tui.ui.cards.titleQuestions" => "未対応 · {count} 件の質問に回答"
       "tui.ui.cards.titleSingle" => "未対応 · 返信を選択"
       "tui.ui.cards.titleText" => "未対応 · 返信を入力"
       "tui.ui.chat.archive" => "チャットをアーカイブ"
@@ -1531,6 +1542,7 @@ fn word(lang : String, key : String) -> String {
       "tui.ui.chat.pasted#one" => "[貼り付け #{id} · {n} 行]"
       "tui.ui.chat.pickChat" => "チャットを選択"
       "tui.ui.chat.pickChatHint" => "Ctrl+X b  チャット一覧   Ctrl+X n  新規チャット"
+      "tui.ui.chat.questionsCardHint" => "質問カード（{count} 件） · Enter で返信"
       "tui.ui.chat.rename" => "名前を変更"
       "tui.ui.chat.sending" => "送信中"
       "tui.ui.chat.sent" => "送信済み"
@@ -2228,14 +2240,17 @@ fn word(lang : String, key : String) -> String {
       "tui.ui.cards.copyDeviceCode" => "{code}   Ctrl+C  기기 코드 복사"
       "tui.ui.cards.footerLoginActive" => "Enter  계속   Esc  뒤로"
       "tui.ui.cards.footerMulti" => "Space/1–6  선택   ↑↓  이동   Enter  제출 ({count})"
+      "tui.ui.cards.footerQuestions" => "Tab/←→ 전환   Space/1–6 선택   Enter 제출 ({answered}/{total})"
       "tui.ui.cards.footerSingle" => "1–6  선택   ↑↓  이동   Enter  제출"
       "tui.ui.cards.footerText" => "Enter  제출   Esc  뒤로"
       "tui.ui.cards.loginStatusFallback" => "로그인 상태를 가져오는 중…"
       "tui.ui.cards.loginTitle" => "로그인"
       "tui.ui.cards.openDomain" => "{domain} 열기 ↗"
+      "tui.ui.cards.questionsIncomplete" => "모든 {total}개 질문에 먼저 답하세요 ({answered}/{total})"
       "tui.ui.cards.recommended" => "+ 추천"
       "tui.ui.cards.replyPlaceholder" => "답장 입력"
       "tui.ui.cards.titleMulti" => "대기 중 · 답장 여러 개 선택"
+      "tui.ui.cards.titleQuestions" => "대기 중 · 질문 {count}개 답변"
       "tui.ui.cards.titleSingle" => "대기 중 · 답장 선택"
       "tui.ui.cards.titleText" => "대기 중 · 답장 입력"
       "tui.ui.chat.archive" => "대화 보관"
@@ -2254,6 +2269,7 @@ fn word(lang : String, key : String) -> String {
       "tui.ui.chat.pasted#one" => "[붙여넣기 #{id} · {n}줄]"
       "tui.ui.chat.pickChat" => "대화 선택"
       "tui.ui.chat.pickChatHint" => "Ctrl+X b  대화 목록   Ctrl+X n  새 대화"
+      "tui.ui.chat.questionsCardHint" => "질문 카드 ({count}개) · Enter 답장"
       "tui.ui.chat.rename" => "이름 바꾸기"
       "tui.ui.chat.sending" => "보내는 중"
       "tui.ui.chat.sent" => "보냄"
@@ -2951,14 +2967,17 @@ fn word(lang : String, key : String) -> String {
       "tui.ui.cards.copyDeviceCode" => "{code}   Ctrl+C  Copy device code"
       "tui.ui.cards.footerLoginActive" => "Enter  Continue   Esc  Back"
       "tui.ui.cards.footerMulti" => "Space/1–6  Toggle   ↑↓  Move   Enter  Submit ({count})"
+      "tui.ui.cards.footerQuestions" => "Tab/←→ Switch   Space/1–6 Pick   Enter Submit ({answered}/{total})"
       "tui.ui.cards.footerSingle" => "1–6  Choose   ↑↓  Move   Enter  Submit"
       "tui.ui.cards.footerText" => "Enter  Submit   Esc  Back"
       "tui.ui.cards.loginStatusFallback" => "Getting sign-in status…"
       "tui.ui.cards.loginTitle" => "Sign in"
       "tui.ui.cards.openDomain" => "Open {domain} ↗"
+      "tui.ui.cards.questionsIncomplete" => "Answer all {total} questions first ({answered}/{total})"
       "tui.ui.cards.recommended" => "+ Recommended"
       "tui.ui.cards.replyPlaceholder" => "Type a reply"
       "tui.ui.cards.titleMulti" => "To do · Choose replies"
+      "tui.ui.cards.titleQuestions" => "To do · Answer {count} questions"
       "tui.ui.cards.titleSingle" => "To do · Choose a reply"
       "tui.ui.cards.titleText" => "To do · Type a reply"
       "tui.ui.chat.archive" => "Archive chat"
@@ -2977,6 +2996,7 @@ fn word(lang : String, key : String) -> String {
       "tui.ui.chat.pasted#one" => "[Pasted #{id} · {n} line]"
       "tui.ui.chat.pickChat" => "Choose a chat"
       "tui.ui.chat.pickChatHint" => "Ctrl+X b  Chats   Ctrl+X n  New chat"
+      "tui.ui.chat.questionsCardHint" => "Questions card ({count}) · Enter to reply"
       "tui.ui.chat.rename" => "Rename"
       "tui.ui.chat.sending" => "Sending"
       "tui.ui.chat.sent" => "Sent"
@@ -3679,14 +3699,17 @@ fn all_keys() -> Array[String] {
     "tui.ui.cards.copyDeviceCode",
     "tui.ui.cards.footerLoginActive",
     "tui.ui.cards.footerMulti",
+    "tui.ui.cards.footerQuestions",
     "tui.ui.cards.footerSingle",
     "tui.ui.cards.footerText",
     "tui.ui.cards.loginStatusFallback",
     "tui.ui.cards.loginTitle",
     "tui.ui.cards.openDomain",
+    "tui.ui.cards.questionsIncomplete",
     "tui.ui.cards.recommended",
     "tui.ui.cards.replyPlaceholder",
     "tui.ui.cards.titleMulti",
+    "tui.ui.cards.titleQuestions",
     "tui.ui.cards.titleSingle",
     "tui.ui.cards.titleText",
     "tui.ui.chat.archive",
@@ -3705,6 +3728,7 @@ fn all_keys() -> Array[String] {
     "tui.ui.chat.pasted#one",
     "tui.ui.chat.pickChat",
     "tui.ui.chat.pickChatHint",
+    "tui.ui.chat.questionsCardHint",
     "tui.ui.chat.rename",
     "tui.ui.chat.sending",
     "tui.ui.chat.sent",

@@ -37,7 +37,7 @@ fn w10j11_seed_clean_pin(rig : CaRig) -> (station_replica::NormalizedS3Target, s
 test "s3 wave10j11: steady-state no-op sync_pending, catalog_open_plan_unlocked, and clear_deferred skip BEGIN IMMEDIATE" (w : World) {
   station_sys::set_world(w)
   cdr_clear_confirmed_cache()
-  let rig = CaRig::new()
+  let rig = CaRig::new_disk()
   let (t, pin, client, backup) = w10j11_seed_clean_pin(rig)
   let db_path = rig.root + "/stillfail.db"
   debug_assert(rig.db.exec("PRAGMA busy_timeout = 250;").is_ok(), "set busy_timeout=250")
@@ -114,7 +114,7 @@ test "s3 wave10j11: steady-state no-op sync_pending, catalog_open_plan_unlocked,
 test "s3 wave10j11: real pending writes still enter db.tx and persist correctly after lock release" (w : World) {
   station_sys::set_world(w)
   cdr_clear_confirmed_cache()
-  let rig = CaRig::new()
+  let rig = CaRig::new_disk()
   let (t, pin, _, backup) = w10j11_seed_clean_pin(rig)
   let db_path = rig.root + "/stillfail.db"
   debug_assert(rig.db.exec("PRAGMA busy_timeout = 250;").is_ok(), "set busy_timeout=250")

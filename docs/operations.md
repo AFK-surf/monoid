@@ -16,7 +16,7 @@ docker run -d --name stillfail --restart unless-stopped -v stillfail:/home/still
 
 卸载：`stillfail uninstall` 停掉 station 并移除开机自启服务（macOS 的 launchd、Linux 的 systemd user service、WSL 的启动脚本、Windows 的计划任务）、still.fail Helper、发布包（`<数据目录>/app`）、它的 Node 和 `~/.local/bin` 里的命令；对话、记忆、密钥等数据留在数据目录，并写一个 `<数据目录>/uninstalled` 标记，app 看到它就显示「已卸载」、不再自动装回来。`stillfail uninstall --purge` 连数据目录一起删。app 的「本机 Station」⋯ 菜单里的「卸载本机 Station」做同样的事（不需要发布包还在）；Windows 上卸载 still.fail 或 youdid.wtf 桌面 app（另一个通道的 app 不在时）也会这样卸掉本机 station。重新安装或在 app 里「启动」会去掉这个标记。app 里点「停止」会同时停用自启（launchd disable、systemd disable、计划任务停用），重启电脑后不再自己起来，「启动」再打开。
 
-station 必须加入 workspace 才接 Slack、运行 agent。数据默认在 `~/.stillfail`（`STILLFAIL_DATA` 可改，那样会被当作开发用的另一台 station：不占固定端口，app 和 `stillfail` 命令也不认它）。monoid 的安装命令默认装在 `~/.monoid`；这台电脑上已有 still.fail 的 station（`~/.stillfail`）而还没有 monoid 自己的时，它接着用原来那台，对话、账号和所在的 workspace 都在，不会再装出第二台空的（新装的或原来那台只跑任务时除外）。确实要两台并存，就用 `STILLFAIL_DATA=~/.monoid` 运行安装命令。要把本机 station 的数据放到别的盘（比如外接盘），用 `stillfail move <文件夹>` 或 app「本机 Station」⋯ 菜单里的「更改存储位置…」（macOS、Linux）：停掉 station 和它跑着的进程，把数据复制到 `<文件夹>/stillfail`（同一块盘上直接改名），`~/.stillfail` 换成指向它的链接，再启动；新位置上 station 没起来（磁盘对 station 不可访问、太慢）就自动移回原处，起来了才删旧的。选个人文件夹则移回 `~/.stillfail`。盘没接上时服务启动不了，接上后 launchd/systemd 会自己再拉起；`stillfail uninstall --purge` 会连链接指向的数据一起删。开发测试使用独立数据目录，不使用已有真实会话的 station。
+station 必须加入 workspace 才接 Slack、运行 agent。数据默认在 `~/.stillfail`（`STILLFAIL_DATA` 可改，那样会被当作开发用的另一台 station：不占固定端口，app 和 `stillfail` 命令也不认它）。monoid 的安装命令默认装在 `~/.monoid`；这台电脑上已有 still.fail 的 station（`~/.stillfail`）而还没有 monoid 自己的时，它接着用原来那台，对话、账号和所在的 workspace 都在，不会再装出第二台空的（新装的或原来那台只跑任务时除外）。确实要两台并存，就用 `STILLFAIL_DATA=~/.monoid` 运行安装命令。要把本机 station 的数据放到别的盘（比如外接盘或 Windows 的其他本地固定 NTFS/ReFS 分区），用 `stillfail move <文件夹>` 或 app「本机 Station」⋯ 菜单里的「更改存储位置…」（macOS、Linux、Windows）：停掉 station 和它跑着的进程，把数据复制到 `<文件夹>/stillfail`（`.monoid` 对应 `<文件夹>/monoid`；同一块盘上直接改名），`~/.stillfail`（或 `~/.monoid`）换成指向它的链接（Windows 为目录 junction），再启动；新位置上 station 没起来（磁盘对 station 不可访问、太慢）就自动移回原处，起来了才删旧的。选个人文件夹则移回 `~/.stillfail`（或 `~/.monoid`）。盘没接上时服务启动不了；接上后 macOS/Linux 下 launchd/systemd 会再拉起，Windows 下需要重新登录、等待计划任务再次触发或在 app/命令行手动启动；`stillfail uninstall --purge` 会连链接指向的数据一起删。开发测试使用独立数据目录，不使用已有真实会话的 station。
 
 station 在用哪个引擎、为什么、什么时候换回来：`stillfail engine`。它只读不改，输出不含账号和聊天内容，报告问题时可以直接贴上。station 自己卡住退出（退出码 75）与崩溃分开计：30 分钟内 5 次才先换上一个能用的 Pion 版，1 小时后自动再试新版，再失败间隔翻倍，最长 24 小时。没有能换的版本时 station 停着，启动器约 1 分钟后自己再试，之后每次间隔翻倍，最长 1 小时；同时检查更新，装上新版本就立刻启动。启动器不再启动 Node 版：配置里选 Node 的选项（`config.json` 的 `"engine"`、`STILLFAIL_STATION_ENGINE`）已经不起作用，旧记录里写着 Node 也一样，都只启动 Pion。更新失败、安装器放回旧版本后，如果旧版本带的是另一个启动器，现在的启动器不会替它启动 station，而是交给它自己的启动器。
 
@@ -127,7 +127,7 @@ stillfail admin workspaces delete <id> --yes
 
 勾选「新对话默认使用 TUI」后，从当前设备新建的 Claude 对话会在支持 TUI 的 station 上优先使用 TUI。可以单独为其中一个对话选择 Print。已有对话和绑定了模型的预设沿用各自的运行模式。
 
-Claude Code 需要用该 profile 信任聊天的工作目录才能执行 hooks。在 Claude Code 中一次信任该 station 数据目录下的 `sessions`，即可覆盖其下的会话。组织策略禁用 hooks 时请使用默认模式。TUI 会话通过 MCP 发言，运行中收到的新消息由 station 排队，当前回合结束后投递。中断会结束该 TUI 进程，下次使用原会话的 transcript 恢复。重新生成标题使用默认模式。
+Claude Code 需要用该 profile 信任聊天的工作目录才能执行 hooks。在 Claude Code 中一次信任该 station 数据目录下的 `sessions`，即可覆盖其下的会话。组织策略禁用 hooks 时请使用默认模式。TUI 会话通过 MCP 发言，运行中收到的新消息会实时插话（steer）并按序投递给 Claude（`/compact` 期间除外）。中断会结束该 TUI 进程，下次使用原会话的 transcript 恢复。重新生成标题使用默认模式。
 
 ## config.json
 

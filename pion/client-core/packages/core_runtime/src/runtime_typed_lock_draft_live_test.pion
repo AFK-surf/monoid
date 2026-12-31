@@ -1,0 +1,169 @@
+// Native typed-bus regression test for `lockDraft` and `lockLive` through a real `RuntimeSession` + `ClientCore`.
+
+import "core_bus"
+
+fn rtld_check(errs : Array[String], cond : Bool, msg : String) -> Unit {
+  if !cond {
+    errs.push(msg)
+  }
+}
+
+fn rtld_take_draft(frames : Array[core_bus::CoreBusFrame], id : Int64) -> (Array[core_bus::TypedLockDraftView], String) {
+  let out : Array[core_bus::TypedLockDraftView] = []
+  let other = StringBuilder::new()
+  for f in frames {
+    if core_bus::frame_id(f) != id { continue }
+    match f.kind {
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::LockDraft(v)) => out.push(v)
+      core_bus::CoreFrameKind::Value(_, _) => other.write_string("v")
+      core_bus::CoreFrameKind::Delta(_, _, _, _) => other.write_string("d")
+      core_bus::CoreFrameKind::Same(_) => other.write_string("s")
+      core_bus::CoreFrameKind::Ok(_, _) => other.write_string("o")
+      core_bus::CoreFrameKind::Err(_, _) => other.write_string("e")
+      _ => other.write_string("?")
+    }
+  }
+  (out, other.to_string())
+}
+
+fn rtld_take_live(frames : Array[core_bus::CoreBusFrame], id : Int64) -> (Array[Bool], String) {
+  let out : Array[Bool] = []
+  let other = StringBuilder::new()
+  for f in frames {
+    if core_bus::frame_id(f) != id { continue }
+    match f.kind {
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::LockLive(v)) => out.push(v)
+      core_bus::CoreFrameKind::Value(_, _) => other.write_string("v")
+      core_bus::CoreFrameKind::Delta(_, _, _, _) => other.write_string("d")
+      core_bus::CoreFrameKind::Same(_) => other.write_string("s")
+      core_bus::CoreFrameKind::Ok(_, _) => other.write_string("o")
+      core_bus::CoreFrameKind::Err(_, _) => other.write_string("e")
+      _ => other.write_string("?")
+    }
+  }
+  (out, other.to_string())
+}
+
+fn rtld_assert_quiet(errs : Array[String], frames : Array[core_bus::CoreBusFrame], label : String, check_ws : Bool, check_live : Bool) -> Unit {
+  let (d0s, d0o) = rtld_take_draft(frames, 121L)
+  rtld_check(errs, emitted("{\"id\":121,") == 0, label + " must not emit raw JSON for id 121")
+  rtld_check(errs, d0s.length() == 0 && d0o == "", label + " id 121 must stay quiet: len=" + d0s.length().to_string() + " other=" + d0o)
+  if check_ws {
+    let (d1s, d1o) = rtld_take_draft(frames, 122L)
+    rtld_check(errs, emitted("{\"id\":122,") == 0, label + " must not emit raw JSON for id 122")
+    rtld_check(errs, d1s.length() == 0 && d1o == "", label + " id 122 must stay quiet: len=" + d1s.length().to_string() + " other=" + d1o)
+  }
+  if check_live {
+    let (ls, lo) = rtld_take_live(frames, 123L)
+    rtld_check(errs, emitted("{\"id\":123,") == 0, label + " must not emit raw JSON for id 123")
+    rtld_check(errs, ls.length() == 0 && lo == "", label + " id 123 must stay quiet: len=" + ls.length().to_string() + " other=" + lo)
+  }
+}
+
+test "runtime: lockDraft and lockLive go typed on the native bus and stay quiet when unchanged" {
+  let errs : Array[String] = []
+  let snap_dir = "/it".to_bytes()
+  let prev_st = unsafe { pion_core_accounts_read(bytes_data_ptr(snap_dir), snap_dir.length().to_int64()) }
+  let prev_raw : Option[String] = if prev_st == 1 {
+    Some(unsafe { ptr_to_string(pion_core_accounts_data(), pion_core_accounts_len()) })
+  } else {
+    None
+  }
+  let _ = snap_dir.length()
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  sess.core.set_viewer("alice@example.com", sub="u-a", role="owner")
+  let _ = core_bus::enable(typed=true)
+
+  // 1) lockDraft initial subscribe with empty workspace delivers 1 native TypedView::LockDraft(NO_DRAFT).
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":121,\"subscribe\":{\"topic\":\"lockDraft\",\"workspace\":\"\"}}")
+  let _ = drain_and_emit(sess)
+  let f1 = rtc_frames()
+  let (d0s, d0o) = rtld_take_draft(f1, 121L)
+  rtld_check(errs, emitted("{\"id\":121,") == 0, "initial empty lockDraft must not emit raw JSON for id 121")
+  rtld_check(errs, d0s.length() == 1 && d0o == "", "initial empty lockDraft must be one Typed frame: len=" + d0s.length().to_string() + " other=" + d0o)
+  if d0s.length() == 1 {
+    rtld_check(errs, !d0s[0].available && !d0s[0].loading && !d0s[0].ready && d0s[0].members.length() == 0, "empty lockDraft must match NO_DRAFT")
+  }
+
+  // 2) Refresh empty lockDraft with no change emits 0 frames.
+  unsafe { pion_rt_test_emitted_clear() }
+  emit_topic_refresh(sess, "lockDraft")
+  let _ = drain_and_emit(sess)
+  rtld_assert_quiet(errs, rtc_frames(), "unchanged empty lockDraft", false, false)
+
+  // 3) Subscribe lockDraft for a real workspace; verify typed frame on 122L and silence on 121L.
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":122,\"subscribe\":{\"topic\":\"lockDraft\",\"workspace\":\"" + IT_WS1 + "\"}}")
+  let _ = drain_and_emit(sess)
+  let f3 = rtc_frames()
+  let (d1s, d1o) = rtld_take_draft(f3, 122L)
+  let (d0_3, d0_3o) = rtld_take_draft(f3, 121L)
+  rtld_check(errs, emitted("{\"id\":121,") == 0 && emitted("{\"id\":122,") == 0, "ws lockDraft must not emit raw JSON for id 121 or 122")
+  rtld_check(errs, d1s.length() == 1 && d1o == "", "ws lockDraft must be one Typed frame: len=" + d1s.length().to_string() + " other=" + d1o)
+  rtld_check(errs, d0_3.length() == 0 && d0_3o == "", "empty lockDraft must stay quiet on ws subscribe: other=" + d0_3o)
+  if d1s.length() == 1 {
+    rtld_check(errs, d1s[0].available && d1s[0].owner, "ws lockDraft must be available for owner")
+  }
+  unsafe { pion_rt_test_emitted_clear() }
+  emit_topic_refresh(sess, "lockDraft")
+  let _ = drain_and_emit(sess)
+  rtld_assert_quiet(errs, rtc_frames(), "unchanged ws lockDraft", true, false)
+
+  // 4) lockLive initial subscribe delivers 1 native TypedView::LockLive(true) on 123L while 121L/122L stay quiet.
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":123,\"subscribe\":{\"topic\":\"lockLive\",\"workspace\":\"" + IT_WS1 + "\"}}")
+  let _ = drain_and_emit(sess)
+  let f4 = rtc_frames()
+  let (l0s, l0o) = rtld_take_live(f4, 123L)
+  let (d0_4, d0_4o) = rtld_take_draft(f4, 121L)
+  let (d1_4, d1_4o) = rtld_take_draft(f4, 122L)
+  rtld_check(errs, emitted("{\"id\":121,") == 0 && emitted("{\"id\":122,") == 0 && emitted("{\"id\":123,") == 0, "initial lockLive must not emit raw JSON")
+  rtld_check(errs, l0s.length() == 1 && l0o == "" && l0s[0], "initial lockLive must be one Typed(true) frame: len=" + l0s.length().to_string() + " other=" + l0o)
+  rtld_check(errs, d0_4.length() == 0 && d0_4o == "" && d1_4.length() == 0 && d1_4o == "", "lockDraft subs must stay quiet on lockLive subscribe")
+
+  // 5) Unchanged lockLive refresh emits 0 frames across all three subscriptions.
+  unsafe { pion_rt_test_emitted_clear() }
+  emit_topic_refresh(sess, "lockLive")
+  let _ = drain_and_emit(sess)
+  rtld_assert_quiet(errs, rtc_frames(), "unchanged lockLive", true, true)
+
+  // 6) Real workspace auth_gen change + lockLive refresh re-emits TypedView::LockLive(true) on 123L and TypedView::LockDraft on 122L while 121L stays quiet.
+  unsafe { pion_rt_test_emitted_clear() }
+  let _ = sess.core.auth.bump_workspace(IT_WS1)
+  emit_topic_refresh(sess, "lockLive")
+  let _ = drain_and_emit(sess)
+  let f6 = rtc_frames()
+  let (l1s, l1o) = rtld_take_live(f6, 123L)
+  let (d0_6, d0_6o) = rtld_take_draft(f6, 121L)
+  let (d1_6, d1_6o) = rtld_take_draft(f6, 122L)
+  rtld_check(errs, emitted("{\"id\":121,") == 0 && emitted("{\"id\":122,") == 0 && emitted("{\"id\":123,") == 0, "updated lockLive must not emit raw JSON")
+  rtld_check(errs, l1s.length() == 1 && l1o == "" && l1s[0], "auth_gen bump must re-emit one Typed(true) on lockLive: len=" + l1s.length().to_string() + " other=" + l1o)
+  rtld_check(errs, d1_6.length() == 1 && d1_6o == "", "auth_gen bump must re-emit one Typed frame on ws lockDraft id 122: len=" + d1_6.length().to_string() + " other=" + d1_6o)
+  rtld_check(errs, d0_6.length() == 0 && d0_6o == "", "empty lockDraft id 121 must stay quiet on IT_WS1 auth_gen bump: other=" + d0_6o)
+
+  // Unconditionally stop session and restore global typed-bus, session, accounts, and emitted state before any panic.
+  stop_runtime_session(sess)
+  core_bus::disable()
+  set_current_session(None)
+  match prev_raw {
+    Some(raw) => {
+      let bs = raw.to_bytes()
+      unsafe { pion_rt_test_accounts_set(bytes_data_ptr(bs), bs.length().to_int64()) }
+      let _ = bs.length()
+    }
+    None => {
+      let dbs = "/it".to_bytes()
+      let _ = unsafe { pion_core_accounts_remove_atomic(bytes_data_ptr(dbs), dbs.length().to_int64()) }
+      let _ = dbs.length()
+    }
+  }
+  unsafe { pion_rt_test_emitted_clear() }
+  if errs.length() > 0 {
+    panic(errs.join("\n"))
+  }
+}

@@ -22,7 +22,7 @@ export type WorkspaceTransportMode = "hybrid" | "hub_only";
  * ways its devices do not go to its stations (relay URLs, `lan`, `tailnet`, `direct`), only when some are turned off.
  * `hub_url`: Monoid Hub WebSocket URL when this workspace is enabled for Hub in the admin console.
  * `transport_mode`: `"hub_only"` only for an org workspace opted into Hub-only routing with an active Hub URL; omitted otherwise. */
-export interface WorkspaceSummary { id: string; name: string; emoji?: string; icon?: string; role: Role; created_at: number; stations: number; /** Tasks-only rigs (including active org one-way compute nodes); absent from a cloud before rig counts were added. */ rigs?: number; members: number; /** Version of what the workspace view says alike to every member (directory/workspaces.ts `#told`, matching `WorkspaceView.rev`); absent before the first tracked change or from an older cloud. */ rev?: number; relays?: string[]; ways_off?: string[]; hub_url?: string; transport_mode?: WorkspaceTransportMode; /** Connected Monoid Garden summary; absent when disconnected. */ garden?: WorkspaceGarden | null; /** The enterprise org it belongs to (directory/orgs.ts); absent for a workspace of no org. */ org?: WorkspaceOrgRef; /** What the operator or the org turned off of this member's app (`WorkspaceUiConfig`); absent with nothing turned off. */ ui_config?: WorkspaceUiConfig }
+export interface WorkspaceSummary { id: string; name: string; emoji?: string; icon?: string; role: Role; created_at: number; stations: number; /** Tasks-only rigs (including active org one-way compute nodes); absent from a cloud before rig counts were added. */ rigs?: number; members: number; /** Version of what the workspace view says alike to every member (directory/workspaces.ts `#told`, matching `WorkspaceView.rev`); absent before the first tracked change or from an older cloud. */ rev?: number; relays?: string[]; ways_off?: string[]; hub_url?: string; transport_mode?: WorkspaceTransportMode; /** Connected Monoid Garden summary; absent when disconnected. */ garden?: WorkspaceGarden | null; /** The enterprise org it belongs to (directory/orgs.ts); absent for a workspace of no org. */ org?: WorkspaceOrgRef; /** What the operator or the org turned off of this member's app (`WorkspaceUiConfig`); absent with nothing turned off. */ ui_config?: WorkspaceUiConfig; /** Set on `?sso=1` placeholder rows when this session still owes org SSO verification. */ locked?: boolean; hub_enabled?: boolean; sso_required?: { org: string; label: string } }
 /** The org an org's workspace belongs to, with what its guardrails let the workspace do now (directory/orgs.ts
  * `allows`): guests let in, members' own stations, sharing outside the org. Absent for a workspace of no org. */
 export interface WorkspaceOrgRef { id: string; name: string; allow_guests: boolean; allow_byod_station: boolean; allow_external_xshare: boolean }
@@ -96,9 +96,11 @@ export interface WorkspaceL4es { url: string; org_id: number; org_name: string; 
 /** Read-only summary of a workspace's connected Monoid Garden binding (never carries secrets). */
 export interface WorkspaceGarden { origin: string; tenant_slug: string; handle: string; updated_at: number; /** Whether the chats' attachments are uploaded there, as a manager chose; absent (also from a cloud before it), nobody chose and none are. */ files?: boolean }
 /** A station still.fail runs for the workspace at its connected provider (directory/l4es.ts): `station` once it enrolled. */
-export interface ManagedStationView { id: string; provider: "l4es"; name: string; size: "standard" | "large"; /** Absent for Linux (and from a cloud before macOS ones). */ system?: "macos"; station?: string; /** A create went wrong and what it may have made at L4ES is not deleted yet: delete it again; or its sandbox ended before it joined. */ failed?: true; /** Why it did not join, for the app to say in its words: its sandbox `ended`, is `gone` from L4ES, or its enrollment ran out (`late`). */ failed_code?: "ended" | "gone" | "late"; /** Its sandbox in one line, where L4ES said. */ failed_why?: string; created_at: number }
+export interface ManagedStationView { id: string; provider: "l4es"; name: string; size: "standard" | "large"; /** Absent for Linux (and from a cloud before macOS ones). */ system?: "macos"; /** Present only for platform-managed cloud stations. */ pool?: "platform"; /** Present for platform-managed cloud stations or when explicitly set to `always_on`. */ sleep_mode?: "auto" | "always_on"; station?: string; /** A create went wrong and what it may have made at L4ES is not deleted yet: delete it again; or its sandbox ended before it joined. */ failed?: true; /** Why it did not join, for the app to say in its words: its sandbox `ended`, is `gone` from L4ES, or its enrollment ran out (`late`). */ failed_code?: "ended" | "gone" | "late"; /** Its sandbox in one line, where L4ES said. */ failed_why?: string; created_at: number }
+/** Manager-only quota summary for platform-managed cloud stations (shown only when `cloud_stations > 0` and platform pool is configured). */
+export interface CloudStationQuotaView { limit: number; used: number; size: "standard" | "large"; scope: "account" | "workspace"; expires_at?: number }
 
-export interface WorkspaceView { org?: WorkspaceOrgRef; transport_mode?: WorkspaceTransportMode; /** As `WorkspaceSummary`'s: absent with nothing turned off. */ ui_config?: WorkspaceUiConfig; l4es?: WorkspaceL4es; /** Manager-only: this workspace may use L4ES compute (allowlisted, admin-created, or existing binding/managed station); absent when not. */ l4es_allowed?: true; /** Read-only Monoid Garden summary visible to all members; absent when disconnected. */ garden?: WorkspaceGarden | null; /** Absent with none. */ managed?: ManagedStationView[]; /** Manager-only active workspace provisioning keys; absent with none. */ provision_keys?: ProvisionKeyView[]; /** Manager-only: platform operators may make its provisioning keys without being its owners; absent when not. */ operator_provision?: true; rev?: number; id: string; name: string; emoji?: string; icon?: string; role: Role; created_at: number; members: MemberView[]; stations: StationView[]; /** Absent with none (and from a cloud before them). */ rigs?: RigView[]; /** Manager-only, computed live on GET alone (never in mutation responses or pushed events): workspaces each shared station/rig in this workspace belongs to, with each workspace's owners. */ station_memberships?: StationMembershipsEntry[]; invitations: InvitationView[]; added: AddedView[]; relays?: string[]; ways_off?: string[]; /** Every way, on or off (setWay). */ ways?: WayView[]; lock?: LockHead | null; /** In security mode now: a lock not turned off. */ locked?: true; lock_requests?: number }
+export interface WorkspaceView { org?: WorkspaceOrgRef; transport_mode?: WorkspaceTransportMode; /** As `WorkspaceSummary`'s: absent with nothing turned off. */ ui_config?: WorkspaceUiConfig; l4es?: WorkspaceL4es; /** Manager-only: this workspace may use L4ES compute (allowlisted, admin-created, or existing binding/managed station); absent when not. */ l4es_allowed?: true; /** Manager-only platform cloud station quota summary; absent when unavailable or unconfigured. */ cloud_station?: CloudStationQuotaView; /** Manager-only: explicit opt-in allowing this workspace's single-workspace platform cloud station to connect via trusted Hub. */ platform_hub_opt_in?: true; /** Read-only Monoid Garden summary visible to all members; absent when disconnected. */ garden?: WorkspaceGarden | null; /** Absent with none. */ managed?: ManagedStationView[]; /** Manager-only active workspace provisioning keys; absent with none. */ provision_keys?: ProvisionKeyView[]; /** Manager-only: platform operators may make its provisioning keys without being its owners; absent when not. */ operator_provision?: true; rev?: number; id: string; name: string; emoji?: string; icon?: string; role: Role; created_at: number; members: MemberView[]; stations: StationView[]; /** Absent with none (and from a cloud before them). */ rigs?: RigView[]; /** Manager-only, computed live on GET alone (never in mutation responses or pushed events): workspaces each shared station/rig in this workspace belongs to, with each workspace's owners. */ station_memberships?: StationMembershipsEntry[]; invitations: InvitationView[]; added: AddedView[]; relays?: string[]; ways_off?: string[]; /** Every way, on or off (setWay). */ ways?: WayView[]; lock?: LockHead | null; /** In security mode now: a lock not turned off. */ locked?: true; lock_requests?: number }
 
 /** How far the workspace's lock goes as the cloud keeps it: null, none. */
 export interface LockHead { seq: number; hash: string; genesis: string }
@@ -245,8 +247,10 @@ export type StationEvent =
  * creating a workspace on the free plan, or three referrals counted (`referral`, the standard plan).
  */
 export type Admission = "admin" | "code" | "granted" | "invitation" | "early" | "free" | "referral";
+/** Billing environment configured in Stripe (live vs test). */
+export type BillingEnv = "test" | "live";
 /** Which plan an account, or a workspace (its creator's), is on (directory.ts PLANS). */
-export type PlanName = "free" | "standard" | "beta" | "admin";
+export type PlanName = "free" | "standard" | "pro" | "team" | "beta" | "admin";
 export interface AdminUser extends UserView {
   created_at: number;
   /** When they last signed in or opened still.fail (its events socket); null before this was recorded. */
@@ -258,10 +262,12 @@ export interface AdminUser extends UserView {
   beta?: boolean;
   /** Whether they are on the standard plan (create up to 5 workspaces of 5 people); `creator`: kept it by having made one (before the free plan). Missing from a cloud from before. */
   may_create?: boolean;
-  /** Its plan, as what it makes is capped by (accountCaps): `beta` while let into the test channel, else may_create as
-   * a plan. Missing from a cloud from before; creator is false from the free plan on. */
+  /** Its plan, as what it makes is capped by (accountCaps): `beta` while let into the test channel, else active
+   * subscription (`team` / `pro`), else may_create as a plan. Missing from a cloud from before; creator is false from the free plan on. */
   plan?: PlanName;
   creator?: boolean;
+  /** Operator override for Stripe billing environment (`test`, `live`, or `null` for default). */
+  billing_env?: BillingEnv | null;
   /** Blocked by the admin from the console. Missing from a cloud from before. */
   blocked?: boolean;
 }
@@ -288,10 +294,24 @@ export interface AdminWorkspace {
   station_seats?: number;
   /** How many tasks-only stations (rigs) it may hold. Missing from older clouds. */
   rig_seats?: number;
+  /** Explicit workspace override for platform-managed cloud stations (omitted when null). */
+  cloud_stations?: number;
+  /** Explicit workspace override size for platform-managed cloud stations (omitted when null). */
+  cloud_station_size?: "standard" | "large";
+  /** Independent unix-seconds expiration for timed platform cloud stations (omitted when null). */
+  cloud_stations_expires_at?: number;
+  /** Whether single-workspace platform cloud stations in this workspace are explicitly opted into trusted Hub routing. */
+  platform_hub_opt_in?: boolean;
+  /** Explicit workspace override for encrypted replica storage quota in GiB (omitted when null). */
+  storage_gib?: number;
+  /** Explicit workspace override for monthly encrypted replica PUT quota (omitted when null). */
+  replica_monthly_puts?: number;
   /** Older clouds said this when the free plan had no station limit. */
   stations_unlimited?: true;
   /** Its creator's plan, or `enterprise`: limits of its own, the admin made it for a company. Missing from a cloud from before. */
   plan?: PlanName | "enterprise";
+  /** Its creator's operator billing environment override, if set. */
+  billing_env?: BillingEnv | null;
   /** Emails added that have not signed in yet (a company's owners, at first). Missing from a cloud from before. */
   added?: AddedView[];
   /** Whether the admin may put a station in it: made for a company, none of its owners signed in yet. */
@@ -407,6 +427,14 @@ export interface InviteCodeView {
   note: string;
   /** Whoever redeems it is let into the test channel too. Missing from a cloud from before. */
   beta?: boolean;
+  /** Optional platform cloud station quota granted to the created workspace. */
+  cloud_stations?: number;
+  /** Optional platform cloud station size granted to the created workspace. */
+  cloud_station_size?: "standard" | "large";
+  /** Optional TTL in seconds for the created workspace's platform cloud station grant. */
+  cloud_station_ttl_seconds?: number;
+  /** Whether the created workspace opts single-workspace platform cloud stations into trusted Hub routing. */
+  platform_hub_opt_in?: boolean;
   created_at: number;
   expires_at: number;
   revoked_at: number | null;

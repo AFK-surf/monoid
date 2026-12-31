@@ -647,15 +647,27 @@ fn MemberReadLane::ran(self : MemberReadLane, token : Option[Int64]) -> Unit {
   }
 }
 
-fn MemberReadLane::run(self : MemberReadLane, w : World, conn : ReadConn, job : LaneJob) -> Unit {
-  match job {
-    Read(r) => r.run(w, conn, clock_now_ms(w))
-    Line(l) => l.run(w, conn, clock_now_ms(w))
-    Whole(b) => b.run(w, conn, clock_now_ms(w))
-    SharedOf(j) => j.execute(conn, clock_now_ms(w), bring=Some(lane_events_bring_budget()))
-    SessionsOf(j) => j.execute(conn, clock_now_ms(w), bring=Some(lane_events_bring_budget()))
-    JobsEnds(j) => j.run_on(conn)
+fn LaneJob::is_fg_read(self : LaneJob) -> Bool {
+  match self {
+    Read(_) | Line(_) | Whole(_) => true
+    SharedOf(_) | SessionsOf(_) | JobsEnds(_) => false
   }
+}
+
+fn MemberReadLane::run(self : MemberReadLane, w : World, conn : ReadConn, job : LaneJob) -> Unit {
+  // Only interactive member reads count as foreground reads; internal events and remote syncs do not.
+  let is_fg = job.is_fg_read()
+  let run_job = fn() -> Unit {
+    match job {
+      Read(r) => r.run(w, conn, clock_now_ms(w))
+      Line(l) => l.run(w, conn, clock_now_ms(w))
+      Whole(b) => b.run(w, conn, clock_now_ms(w))
+      SharedOf(j) => j.execute(conn, clock_now_ms(w), bring=Some(lane_events_bring_budget()))
+      SessionsOf(j) => j.execute(conn, clock_now_ms(w), bring=Some(lane_events_bring_budget()))
+      JobsEnds(j) => j.run_on(conn)
+    }
+  }
+  if is_fg { host_upkeep::with_fg_read(run_job) } else { run_job() }
   // (a read that left its snapshot open, or a step its write, as `builder_loop` guards: the next read starts afresh)
   let _ = conn.db.rollback_if_in_tx()
   match conn.writer {

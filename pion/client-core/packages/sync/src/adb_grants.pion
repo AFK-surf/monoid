@@ -4,6 +4,7 @@
 // The words and checks here are pure; `cc_adb.pion` holds them on the core.
 
 import "base_codec"
+import "core_bus"
 import "crypto"
 import "form"
 import "i18n"
@@ -128,6 +129,9 @@ struct AdbState {
   deferred : Map[String, Int]
   /// The last stream opening noted in `deferred`: a read taken clears only the opening it began after.
   mut deferred_seq : Int
+  /// The stations whose grants were let go of as their authorization moved and not read since: read as their stream
+  /// opens, though nothing held here says one is live (`adb_owe_read`).
+  owed : Map[String, Bool]
 }
 
 fn AdbState::new() -> AdbState {
@@ -171,6 +175,7 @@ fn AdbState::new() -> AdbState {
     left_subs: Map::new(),
     deferred: Map::new(),
     deferred_seq: 0,
+    owed: Map::new(),
   }
 }
 
@@ -179,6 +184,7 @@ fn AdbState::clear_account(self : AdbState) -> Unit {
   self.buckets = form::OrderedMap::new()
   self.refreshing.clear()
   self.deferred.clear()
+  self.owed.clear()
   self.pending_revokes = []
   self.pending_checked = None
   self.old.clear()
@@ -485,11 +491,11 @@ fn adb_sort(items : Array[base_codec::Json], before : (base_codec::Json, base_co
 }
 
 /// The `adbCard` topic on a core that cannot lend this device's adb (`Lend.card` where `lends()` is false).
-fn adb_card_unlendable(lang : String) -> base_codec::Json {
-  base_codec::json_obj([
-    ("title", base_codec::json_str(i18n::tr(lang, "core-views.adb.card.title"))),
-    ("line", base_codec::json_str(i18n::tr(lang, "core-misc.adb.unsupported"))),
-    ("sharing", base_codec::json_bool(false)),
-    ("lendable", base_codec::json_bool(false)),
-  ])
+fn adb_card_unlendable(lang : String) -> core_bus::TypedAdbCardView {
+  core_bus::TypedAdbCardView::{
+    title: i18n::tr(lang, "core-views.adb.card.title"),
+    line: i18n::tr(lang, "core-misc.adb.unsupported"),
+    sharing: false,
+    lendable: false,
+  }
 }

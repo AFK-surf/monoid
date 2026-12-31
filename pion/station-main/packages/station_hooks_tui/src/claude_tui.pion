@@ -30,6 +30,9 @@ pub let TUI_STARTUP_TIMEOUT_MSG : String = "Claude TUI is waiting for its startu
 /// Submission acknowledgment timeout message.
 pub let TUI_SUBMIT_TIMEOUT_MSG : String = "Claude TUI did not acknowledge the submitted message. Check the profile's interactive Claude setup and hooks."
 
+/// Queued follow-up dequeue timeout message.
+pub let TUI_DEQUEUE_TIMEOUT_MSG : String = "Claude TUI did not dequeue the queued follow-up message"
+
 /// Dispatched subcommand mode of `claude-tui.mjs`.
 pub enum ClaudeTuiMode {
   Hook
@@ -43,6 +46,10 @@ pub enum TuiEffect {
   StderrLine(String)
   PtyWrite(Bytes)
   PtyCloseStdin
+  /// Watch `transcript_path` from its current EOF for queued steer consumption.
+  WatchTranscript(String)
+  /// Stop watching the transcript file.
+  UnwatchTranscript
   /// Arm a one-shot deadline `(generation, ms, reason)`.
   ArmDeadline(Int, Int, String)
   ClearDeadline
@@ -55,6 +62,8 @@ pub enum TuiRunEvent {
   StdinEof
   /// Incoming local hook line `(conn_id, raw_line)`.
   HookLine(Int, String)
+  /// Filesystem watch notification that the transcript file may have appended lines.
+  TranscriptChanged
   DeadlineFired(Int)
   PtyExit(Option[Int], Option[String])
 }
@@ -107,6 +116,12 @@ pub struct ClaudeTuiIo {
   pub pty_close_stdin : () -> Unit
   pub arm_deadline : (Int, Int) -> Unit
   pub clear_deadline : () -> Unit
+  /// Start or update watching `transcript_path` from its current EOF.
+  pub watch_transcript : (String) -> Unit
+  /// Stop watching the transcript file and clear watch state.
+  pub unwatch_transcript : () -> Unit
+  /// Read newly appended bytes from the watched transcript file.
+  pub read_transcript_delta : () -> Bytes
   /// Poll next event for `run` mode (`None` exits the loop).
   pub next_run_event : () -> Option[TuiRunEvent]
 }
@@ -406,6 +421,16 @@ pub fn eval_claude_tui_hook(
     }
     _ => ()
   }
+  match base_codec::json_get(h, "prompt_id") {
+    Some(base_codec::Json::Str(pid)) if pid.length() > 0 =>
+    fields.push(("prompt_id", base_codec::json_str(pid)))
+    _ => ()
+  }
+  match base_codec::json_get(h, "transcript_path") {
+    Some(base_codec::Json::Str(tp)) if tp.length() > 0 =>
+    fields.push(("transcript_path", base_codec::json_str(tp)))
+    _ => ()
+  }
   Ok(Some(base_codec::json_stringify(base_codec::json_obj(fields))))
 }
 
@@ -511,14 +536,44 @@ pub enum PendingTurn {
   NonString
 }
 
+/// An in-flight bracketed paste waiting for its matching `UserPromptSubmit` hook.
+pub struct TuiPaste {
+  pub is_initial : Bool
+  pub uuid : String
+  pub digest : String
+  pub wrapped : String
+}
+
+/// A mid-turn steer waiting in FIFO order to be pasted once no paste is in flight.
+pub struct TuiSteer {
+  pub uuid : String
+  pub text : String
+}
+
+/// A mid-turn steer acknowledged by `UserPromptSubmit` into Claude's queue, awaiting consumption.
+pub struct QueuedSteer {
+  pub uuid : String
+  pub digest : String
+}
+
 /// Pure, deterministic state machine for `claude-tui.mjs` bridge (`run` mode).
 pub struct TuiBridgeMachine {
   pub key : String
   pub mut tools_listed : Bool
   pub mut ready : Bool
-  pub mut submitted : Bool
+  pub mut active_turn : Bool
+  pub mut turn_acked : Bool
+  pub mut active_prompt_id : String
+  pub mut stopped_while_pasting : Bool
+  pub mut awaiting_dequeue : Bool
   pub mut pending : PendingTurn
-  pub mut expected_prompt : Option[String]
+  pub mut pending_uuid : String
+  pub mut in_flight_paste : Option[TuiPaste]
+  pub mut outbound_steers : Array[TuiSteer]
+  pub mut queued_steers : Array[QueuedSteer]
+  pub mut transcript_path : String
+  pub mut watching_transcript : Bool
+  pub mut transcript_partial : Array[Byte]
   pub mut compact : Bool
   pub mut closing : Bool
   pub mut deadline_gen : Int
@@ -530,9 +585,19 @@ pub fn TuiBridgeMachine::new(key : String) -> TuiBridgeMachine {
     key: key,
     tools_listed: false,
     ready: false,
-    submitted: false,
+    active_turn: false,
+    turn_acked: false,
+    active_prompt_id: "",
+    stopped_while_pasting: false,
+    awaiting_dequeue: false,
     pending: PendingTurn::None,
-    expected_prompt: None,
+    pending_uuid: "",
+    in_flight_paste: None,
+    outbound_steers: [],
+    queued_steers: [],
+    transcript_path: "",
+    watching_transcript: false,
+    transcript_partial: [],
     compact: false,
     closing: false,
     deadline_gen: 0,
@@ -541,10 +606,57 @@ pub fn TuiBridgeMachine::new(key : String) -> TuiBridgeMachine {
 }
 
 pub fn TuiBridgeMachine::has_pending(self : TuiBridgeMachine) -> Bool {
-  match self.pending {
-    PendingTurn::None => false
-    _ => true
+  self.active_turn
+}
+
+pub fn TuiBridgeMachine::wants_transcript_sync(self : TuiBridgeMachine) -> Bool {
+  !self.closing && self.queued_steers.length() > 0
+}
+
+fn TuiBridgeMachine::has_in_flight_steer(self : TuiBridgeMachine) -> Bool {
+  match self.in_flight_paste {
+    Some(p) => !p.is_initial
+    None => false
   }
+}
+
+fn TuiBridgeMachine::has_unconsumed_steers(self : TuiBridgeMachine) -> Bool {
+  self.queued_steers.length() > 0 || self.outbound_steers.length() > 0 || self.has_in_flight_steer()
+}
+
+fn TuiBridgeMachine::ensure_watch_transcript(
+  self : TuiBridgeMachine,
+  fx : Array[TuiEffect],
+) -> Unit {
+  if !self.watching_transcript && self.transcript_path.length() > 0 {
+    self.watching_transcript = true
+    fx.push(TuiEffect::WatchTranscript(self.transcript_path))
+  }
+}
+
+fn TuiBridgeMachine::stop_watch_transcript(
+  self : TuiBridgeMachine,
+  fx : Array[TuiEffect],
+) -> Unit {
+  if self.watching_transcript {
+    self.watching_transcript = false
+    self.transcript_partial.clear()
+    fx.push(TuiEffect::UnwatchTranscript)
+  }
+}
+
+fn TuiBridgeMachine::clear_turn_state(self : TuiBridgeMachine) -> Unit {
+  self.active_turn = false
+  self.turn_acked = false
+  self.compact = false
+  self.active_prompt_id = ""
+  self.stopped_while_pasting = false
+  self.awaiting_dequeue = false
+  self.pending = PendingTurn::None
+  self.pending_uuid = ""
+  self.in_flight_paste = None
+  self.outbound_steers = []
+  self.queued_steers = []
 }
 
 fn TuiBridgeMachine::clear_deadline(self : TuiBridgeMachine, fx : Array[TuiEffect]) -> Unit {
@@ -576,6 +688,7 @@ fn TuiBridgeMachine::close(
   }
   self.closing = true
   self.clear_deadline(fx)
+  self.stop_watch_transcript(fx)
   let err_str = match error {
     Some(e) => {
       if e.length() > 0 {
@@ -585,7 +698,7 @@ fn TuiBridgeMachine::close(
     }
     None => ""
   }
-  if self.has_pending() {
+  if self.active_turn {
     let frame_json = base_codec::json_stringify(
       base_codec::json_obj([
         ("type", base_codec::json_str("result")),
@@ -594,37 +707,100 @@ fn TuiBridgeMachine::close(
       ]),
     )
     fx.push(TuiEffect::StdoutFrame(frame_json + "\n"))
-    self.pending = PendingTurn::None
   }
+  self.clear_turn_state()
   fx.push(TuiEffect::PtyCloseStdin)
 }
 
-fn TuiBridgeMachine::deliver(self : TuiBridgeMachine, fx : Array[TuiEffect]) -> Unit {
-  if !self.ready || !self.tools_listed || self.submitted || self.closing {
+fn emit_requesting_frame(uuids : Array[String], fx : Array[TuiEffect]) -> Unit {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("type", base_codec::json_str("system")),
+    ("subtype", base_codec::json_str("status")),
+    ("status", base_codec::json_str("requesting")),
+  ]
+  let non_empty : Array[base_codec::Json] = []
+  for i in 0..<uuids.length() {
+    if uuids[i].length() > 0 {
+      non_empty.push(base_codec::json_str(uuids[i]))
+    }
+  }
+  if non_empty.length() > 0 {
+    fields.push(("user_message_uuids", base_codec::json_arr(non_empty)))
+  }
+  fx.push(TuiEffect::StdoutFrame(base_codec::json_stringify(base_codec::json_obj(fields)) + "\n"))
+}
+
+fn pop_front_steer(xs : Array[TuiSteer]) -> (TuiSteer, Array[TuiSteer]) {
+  let head = xs[0]
+  let rest : Array[TuiSteer] = []
+  for i in 1..<xs.length() {
+    rest.push(xs[i])
+  }
+  (head, rest)
+}
+
+fn remove_queued_at(xs : Array[QueuedSteer], idx : Int) -> (QueuedSteer, Array[QueuedSteer]) {
+  let item = xs[idx]
+  let rest : Array[QueuedSteer] = []
+  for i in 0..<xs.length() {
+    if i != idx {
+      rest.push(xs[i])
+    }
+  }
+  (item, rest)
+}
+
+fn TuiBridgeMachine::pump_outbound(self : TuiBridgeMachine, fx : Array[TuiEffect]) -> Unit {
+  if !self.ready || !self.tools_listed || self.closing || self.in_flight_paste.is_some() {
     return
   }
-  let p = match self.pending {
-    PendingTurn::None => return
-    PendingTurn::Text(s) => s
+  match self.pending {
+    PendingTurn::Text(p) => {
+      let text = if self.compact {
+        "/compact"
+      } else {
+        "<station_message>\n" + tui_literal(p) + "\n</station_message>"
+      }
+      let digest = tui_digest(tui_normalize_pasted(text))
+      let uuid = self.pending_uuid
+      self.pending = PendingTurn::None
+      self.pending_uuid = ""
+      self.in_flight_paste = Some(TuiPaste::{ is_initial: true, uuid, digest, wrapped: text })
+      let payload = "\x1b[200~" + text + "\x1b[201~\r"
+      fx.push(TuiEffect::PtyWrite(payload.to_bytes()))
+      self.expect_hook(TUI_SUBMIT_TIMEOUT_MSG, fx)
+      return
+    }
     PendingTurn::NonString => {
       if self.compact {
-        ""
+        let text = "/compact"
+        let digest = tui_digest(tui_normalize_pasted(text))
+        self.pending = PendingTurn::None
+        self.pending_uuid = ""
+        self.in_flight_paste = Some(TuiPaste::{ is_initial: true, uuid: "", digest, wrapped: text })
+        let payload = "\x1b[200~" + text + "\x1b[201~\r"
+        fx.push(TuiEffect::PtyWrite(payload.to_bytes()))
+        self.expect_hook(TUI_SUBMIT_TIMEOUT_MSG, fx)
       } else {
         // Matches JS `pending.replace(...)` throwing TypeError when `content[0].text` is non-string.
         self.close(Some("TypeError: pending.replace is not a function"), fx)
-        return
       }
+      return
     }
+    PendingTurn::None => ()
   }
-  let text = if self.compact {
-    "/compact"
-  } else {
-    "<station_message>\n" + tui_literal(p) + "\n</station_message>"
+  if self.outbound_steers.length() == 0 {
+    return
   }
-  self.expected_prompt = Some(tui_digest(tui_normalize_pasted(text)))
+  let (steer, rest) = pop_front_steer(self.outbound_steers)
+  self.outbound_steers = rest
+  // Ensure transcript watch is positioned before the PTY paste enters Claude's queue.
+  self.ensure_watch_transcript(fx)
+  let text = "<station_message>\n" + tui_literal(steer.text) + "\n</station_message>"
+  let digest = tui_digest(tui_normalize_pasted(text))
+  self.in_flight_paste = Some(TuiPaste::{ is_initial: false, uuid: steer.uuid, digest, wrapped: text })
   let payload = "\x1b[200~" + text + "\x1b[201~\r"
   fx.push(TuiEffect::PtyWrite(payload.to_bytes()))
-  self.submitted = true
   self.expect_hook(TUI_SUBMIT_TIMEOUT_MSG, fx)
 }
 
@@ -633,6 +809,32 @@ pub fn TuiBridgeMachine::start(self : TuiBridgeMachine) -> Array[TuiEffect] {
   let fx : Array[TuiEffect] = []
   self.expect_hook(TUI_STARTUP_TIMEOUT_MSG, fx)
   fx
+}
+
+fn extract_user_text(packet : base_codec::Json) -> Result[PendingTurn, String] {
+  let item0 = match base_codec::json_get(packet, "message") {
+    Some(base_codec::Json::Obj(mfs)) =>
+    match base_codec::json_obj_get(mfs, "content") {
+      Some(base_codec::Json::Arr(items)) =>
+      if items.length() > 0 {
+        Some(items[0])
+      } else {
+        None
+      }
+      _ => None
+    }
+    _ => None
+  }
+  match item0 {
+    None => Err("TypeError: Cannot read properties of undefined (reading 'text')")
+    Some(base_codec::Json::Null) => Err("TypeError: Cannot read properties of null (reading 'text')")
+    Some(first_item) =>
+    match base_codec::json_get(first_item, "text") {
+      None => Ok(PendingTurn::None)
+      Some(base_codec::Json::Str(t)) => Ok(PendingTurn::Text(t))
+      Some(_) => Ok(PendingTurn::NonString)
+    }
+  }
 }
 
 /// Handle one JSON line from the station runner on stdin.
@@ -659,45 +861,20 @@ pub fn TuiBridgeMachine::on_stdin_line(
     _ => ()
   }
   let ptype = json_str_field(packet, "type")
-  if opt_str_eq(ptype, "user") || opt_str_eq(ptype, "compact") {
-    if self.has_pending() {
+  let uuid = json_str_field(packet, "uuid").unwrap_or("")
+  if opt_str_eq(ptype, "compact") {
+    if self.active_turn {
       self.close(Some("Claude TUI received overlapping turns"), fx)
       return fx
     }
-    self.compact = opt_str_eq(ptype, "compact")
-    if self.compact {
-      self.pending = PendingTurn::Text("")
-    } else {
-      let item0 = match base_codec::json_get(packet, "message") {
-        Some(base_codec::Json::Obj(mfs)) =>
-        match base_codec::json_obj_get(mfs, "content") {
-          Some(base_codec::Json::Arr(items)) =>
-          if items.length() > 0 {
-            Some(items[0])
-          } else {
-            None
-          }
-          _ => None
-        }
-        _ => None
-      }
-      match item0 {
-        None => {
-          self.close(Some("TypeError: Cannot read properties of undefined (reading 'text')"), fx)
-          return fx
-        }
-        Some(base_codec::Json::Null) => {
-          self.close(Some("TypeError: Cannot read properties of null (reading 'text')"), fx)
-          return fx
-        }
-        Some(first_item) =>
-        match base_codec::json_get(first_item, "text") {
-          None => self.pending = PendingTurn::None
-          Some(base_codec::Json::Str(t)) => self.pending = PendingTurn::Text(t)
-          Some(_) => self.pending = PendingTurn::NonString
-        }
-      }
-    }
+    self.active_turn = true
+    self.compact = true
+    self.turn_acked = false
+    self.active_prompt_id = ""
+    self.stopped_while_pasting = false
+    self.awaiting_dequeue = false
+    self.pending = PendingTurn::Text("")
+    self.pending_uuid = ""
     let init_frame = base_codec::json_stringify(
       base_codec::json_obj([
         ("type", base_codec::json_str("system")),
@@ -705,8 +882,59 @@ pub fn TuiBridgeMachine::on_stdin_line(
       ]),
     )
     fx.push(TuiEffect::StdoutFrame(init_frame + "\n"))
-    self.deliver(fx)
+    self.pump_outbound(fx)
     return fx
+  }
+  if opt_str_eq(ptype, "user") {
+    if self.compact {
+      self.close(Some("Claude TUI received overlapping turns"), fx)
+      return fx
+    }
+    let extracted = match extract_user_text(packet) {
+      Ok(v) => v
+      Err(e) => {
+        self.close(Some(e), fx)
+        return fx
+      }
+    }
+    if !self.active_turn {
+      let init_frame = base_codec::json_stringify(
+        base_codec::json_obj([
+          ("type", base_codec::json_str("system")),
+          ("subtype", base_codec::json_str("init")),
+        ]),
+      )
+      fx.push(TuiEffect::StdoutFrame(init_frame + "\n"))
+      match extracted {
+        PendingTurn::None => return fx
+        _ => {
+          self.active_turn = true
+          self.compact = false
+          self.turn_acked = false
+          self.active_prompt_id = ""
+          self.stopped_while_pasting = false
+          self.awaiting_dequeue = false
+          self.pending = extracted
+          self.pending_uuid = uuid
+          self.pump_outbound(fx)
+          return fx
+        }
+      }
+    }
+    // Mid-turn steer: queue for serialized PTY paste without emitting a new init frame.
+    match extracted {
+      PendingTurn::None => return fx
+      PendingTurn::NonString => {
+        self.close(Some("TypeError: pending.replace is not a function"), fx)
+        return fx
+      }
+      PendingTurn::Text(t) => {
+        self.outbound_steers.push(TuiSteer::{ uuid, text: t })
+        self.ensure_watch_transcript(fx)
+        self.pump_outbound(fx)
+        return fx
+      }
+    }
   }
   let subtype = match base_codec::json_get(packet, "request") {
     Some(req) => json_str_field(req, "subtype")
@@ -714,7 +942,7 @@ pub fn TuiBridgeMachine::on_stdin_line(
   }
   if opt_str_eq(subtype, "interrupt") {
     self.close(None, fx)
-  } else if opt_str_eq(subtype, "background_tasks") && self.submitted {
+  } else if opt_str_eq(subtype, "background_tasks") && self.turn_acked && self.in_flight_paste.is_none() {
     let ctrl_b = Bytes::new(1)
     ctrl_b[0] = 0x02 as Byte
     fx.push(TuiEffect::PtyWrite(ctrl_b))
@@ -757,30 +985,73 @@ fn TuiBridgeMachine::apply_hook_event(
   h : base_codec::Json,
   fx : Array[TuiEffect],
 ) -> Unit {
+  match json_str_field(h, "transcript_path") {
+    Some(tp) if tp.length() > 0 => {
+      if tp != self.transcript_path {
+        self.transcript_path = tp
+        if self.watching_transcript {
+          self.transcript_partial.clear()
+          fx.push(TuiEffect::WatchTranscript(tp))
+        } else if self.has_unconsumed_steers() {
+          self.ensure_watch_transcript(fx)
+        }
+      } else if !self.watching_transcript && self.has_unconsumed_steers() {
+        self.ensure_watch_transcript(fx)
+      }
+    }
+    _ => ()
+  }
   let ev_name = match json_str_field(h, "event") {
     Some(s) => s
     None => return
   }
-  let mut ends = false
   if ev_name == "ToolsListed" || ev_name == "SessionStart" {
     if ev_name == "ToolsListed" {
       self.tools_listed = true
     } else {
       self.ready = true
     }
-    if self.ready && self.tools_listed && !self.submitted {
+    if self.ready && self.tools_listed && !self.turn_acked && self.in_flight_paste.is_none() {
       self.clear_deadline(fx)
-      self.deliver(fx)
+      self.pump_outbound(fx)
     }
     return
   }
   if ev_name == "UserPromptSubmit" {
-    if self.submitted && !self.compact {
-      match (self.expected_prompt, json_str_field(h, "prompt")) {
-        (Some(want), Some(got)) =>
-        if want == got {
-          self.expected_prompt = None
+    if !self.compact {
+      match (self.in_flight_paste, json_str_field(h, "prompt")) {
+        (Some(paste), Some(got)) if paste.digest == got => {
+          self.in_flight_paste = None
           self.clear_deadline(fx)
+          let hook_prompt_id = json_str_field(h, "prompt_id").unwrap_or("")
+          if paste.is_initial {
+            self.turn_acked = true
+            self.active_prompt_id = hook_prompt_id
+            if paste.uuid.length() > 0 {
+              emit_requesting_frame([paste.uuid], fx)
+            }
+          } else {
+            let is_stop_race = self.stopped_while_pasting ||
+            (!self.awaiting_dequeue && hook_prompt_id.length() > 0 && self.active_prompt_id.length() > 0 && hook_prompt_id != self.active_prompt_id)
+            if is_stop_race {
+              emit_requesting_frame([paste.uuid], fx)
+              self.active_turn = true
+              self.turn_acked = true
+              self.stopped_while_pasting = false
+              self.awaiting_dequeue = false
+              self.active_prompt_id = hook_prompt_id
+            } else {
+              if self.active_prompt_id == "" && hook_prompt_id.length() > 0 {
+                self.active_prompt_id = hook_prompt_id
+              }
+              self.queued_steers.push(QueuedSteer::{ uuid: paste.uuid, digest: paste.digest })
+              self.ensure_watch_transcript(fx)
+            }
+          }
+          self.pump_outbound(fx)
+          if self.awaiting_dequeue && self.in_flight_paste.is_none() {
+            self.expect_hook(TUI_DEQUEUE_TIMEOUT_MSG, fx)
+          }
         }
         _ => ()
       }
@@ -789,6 +1060,8 @@ fn TuiBridgeMachine::apply_hook_event(
   }
   if ev_name == "PreCompact" {
     if self.compact {
+      self.turn_acked = true
+      self.in_flight_paste = None
       self.clear_deadline(fx)
     }
     return
@@ -801,42 +1074,287 @@ fn TuiBridgeMachine::apply_hook_event(
       ]),
     )
     fx.push(TuiEffect::StdoutFrame(cb + "\n"))
-    if self.compact {
-      ends = true
+    if self.compact && self.active_turn {
+      self.clear_deadline(fx)
+      let res_frame = base_codec::json_stringify(
+        base_codec::json_obj([
+          ("type", base_codec::json_str("result")),
+          ("is_error", base_codec::json_bool(false)),
+          ("result", base_codec::json_str("")),
+        ]),
+      )
+      fx.push(TuiEffect::StdoutFrame(res_frame + "\n"))
+      self.clear_turn_state()
     }
-  } else if ev_name == "Stop" || ev_name == "StopFailure" {
-    ends = true
+    return
   }
-  if ends && self.submitted {
-    if !self.has_pending() {
+  if ev_name == "Stop" {
+    if !self.active_turn {
       return
     }
-    if ev_name == "Stop" && !self.compact && opt_str_is_some(self.expected_prompt) {
+    if !self.compact && !self.turn_acked {
       self.close(Some("Claude TUI ended before acknowledging the complete submitted message"), fx)
       return
-    }
-    self.clear_deadline(fx)
-    let failed = ev_name == "StopFailure"
-    let result_val = if failed {
-      match base_codec::json_get(h, "error") {
-        Some(v) => v
-        None => base_codec::json_null()
-      }
-    } else {
-      base_codec::json_str("")
     }
     let res_frame = base_codec::json_stringify(
       base_codec::json_obj([
         ("type", base_codec::json_str("result")),
-        ("is_error", base_codec::json_bool(failed)),
+        ("is_error", base_codec::json_bool(false)),
+        ("result", base_codec::json_str("")),
+      ]),
+    )
+    fx.push(TuiEffect::StdoutFrame(res_frame + "\n"))
+    if self.queued_steers.length() > 0 {
+      // Path B: Claude will dequeue queued follow-up messages shortly after Stop #1.
+      self.awaiting_dequeue = true
+      if !self.has_in_flight_steer() {
+        self.expect_hook(TUI_DEQUEUE_TIMEOUT_MSG, fx)
+      }
+    } else if self.has_in_flight_steer() {
+      // Path C (stop-race): keep active_turn and the in-flight paste submit deadline.
+      self.stopped_while_pasting = true
+    } else if self.outbound_steers.length() > 0 {
+      self.stopped_while_pasting = true
+      self.pump_outbound(fx)
+    } else {
+      self.clear_deadline(fx)
+      self.stop_watch_transcript(fx)
+      self.clear_turn_state()
+    }
+    return
+  }
+  if ev_name == "StopFailure" {
+    if !self.active_turn {
+      return
+    }
+    if self.has_unconsumed_steers() {
+      let err_str = match base_codec::json_get(h, "error") {
+        Some(base_codec::Json::Str(s)) if s.length() > 0 => s
+        Some(v) => {
+          let s = js_string_of_json(v)
+          if s.length() > 0 { s } else { "Claude API error" }
+        }
+        None => "Claude API error"
+      }
+      self.close(Some(err_str), fx)
+      return
+    }
+    self.clear_deadline(fx)
+    self.stop_watch_transcript(fx)
+    let result_val = match base_codec::json_get(h, "error") {
+      Some(v) => v
+      None => base_codec::json_null()
+    }
+    let res_frame = base_codec::json_stringify(
+      base_codec::json_obj([
+        ("type", base_codec::json_str("result")),
+        ("is_error", base_codec::json_bool(true)),
         ("result", result_val),
       ]),
     )
     fx.push(TuiEffect::StdoutFrame(res_frame + "\n"))
-    self.pending = PendingTurn::None
-    self.submitted = false
-    self.compact = false
+    self.clear_turn_state()
   }
+}
+
+fn bytes_slice_to_string(buf : Array[Byte], start : Int, end : Int) -> String {
+  let sb = StringBuilder::new()
+  for i in start..<end {
+    sb.write_byte(buf[i])
+  }
+  sb.to_string()
+}
+
+fn find_substr(s : String, pat : String, from : Int) -> Int {
+  let slen = s.length()
+  let plen = pat.length()
+  if plen == 0 || from < 0 || from + plen > slen {
+    return -1
+  }
+  let end_excl = slen - plen + 1
+  for i in from..<end_excl {
+    let mut ok = true
+    for j in 0..<plen {
+      if s.code_unit_at(i + j) != pat.code_unit_at(j) {
+        ok = false
+        break
+      }
+    }
+    if ok {
+      return i
+    }
+  }
+  -1
+}
+
+fn TuiBridgeMachine::consume_queued_by_digest(
+  self : TuiBridgeMachine,
+  digest : String,
+  consumed_uuids : Array[String],
+) -> Bool {
+  for k in 0..<self.queued_steers.length() {
+    if self.queued_steers[k].digest == digest {
+      let (item, rest) = remove_queued_at(self.queued_steers, k)
+      self.queued_steers = rest
+      consumed_uuids.push(item.uuid)
+      return true
+    }
+  }
+  false
+}
+
+fn TuiBridgeMachine::match_and_consume_text(
+  self : TuiBridgeMachine,
+  text : String,
+  consumed_uuids : Array[String],
+) -> Int {
+  if text.length() == 0 || self.queued_steers.length() == 0 {
+    return 0
+  }
+  let full_digest = tui_digest(tui_normalize_pasted(tui_unpasted(text)))
+  if self.consume_queued_by_digest(full_digest, consumed_uuids) {
+    return 1
+  }
+  let open_tag = "<station_message>"
+  let close_tag = "</station_message>"
+  let mut matched = 0
+  let mut pos = 0
+  while pos < text.length() && self.queued_steers.length() > 0 {
+    let start = find_substr(text, open_tag, pos)
+    if start < 0 {
+      break
+    }
+    let end = find_substr(text, close_tag, start + open_tag.length())
+    if end < 0 {
+      break
+    }
+    let block_end = end + close_tag.length()
+    let block = text.slice(start, block_end)
+    let d = tui_digest(tui_normalize_pasted(tui_unpasted(block)))
+    if self.consume_queued_by_digest(d, consumed_uuids) {
+      matched = matched + 1
+    }
+    pos = block_end
+  }
+  matched
+}
+
+/// Consume newly appended transcript JSONL bytes to detect Path A (`absorbed_mid_turn`)
+/// and Path B (`user` / content-bearing `dequeue` / `popAll`) consumption of queued steers.
+pub fn TuiBridgeMachine::on_transcript_bytes(
+  self : TuiBridgeMachine,
+  bytes : Bytes,
+) -> Array[TuiEffect] {
+  let fx : Array[TuiEffect] = []
+  if self.closing || self.queued_steers.length() == 0 {
+    // Safe to drop partial bytes: any consumption line is written only after UserPromptSubmit returns.
+    self.transcript_partial.clear()
+    return fx
+  }
+  for i in 0..<bytes.length() {
+    self.transcript_partial.push(bytes[i])
+  }
+  let lines : Array[String] = []
+  let mut line_start = 0
+  let total = self.transcript_partial.length()
+  for i in 0..<total {
+    if (self.transcript_partial[i].to_int() & 0xFF) == 10 {
+      let mut line_end = i
+      if line_end > line_start && (self.transcript_partial[line_end - 1].to_int() & 0xFF) == 13 {
+        line_end = line_end - 1
+      }
+      if line_end > line_start {
+        lines.push(bytes_slice_to_string(self.transcript_partial, line_start, line_end))
+      }
+      line_start = i + 1
+    }
+  }
+  if line_start > 0 {
+    let rem : Array[Byte] = []
+    for i in line_start..<total {
+      rem.push(self.transcript_partial[i])
+    }
+    self.transcript_partial = rem
+  }
+  let consumed_uuids : Array[String] = []
+  let mut consumed_count = 0
+  let mut consumed_by_user = false
+  let mut user_prompt_id = ""
+  for i in 0..<lines.length() {
+    if self.queued_steers.length() == 0 {
+      break
+    }
+    let j = match base_codec::json_parse(lines[i]) {
+      base_codec::JsonParseResult::Ok(v) => v
+      base_codec::JsonParseResult::Err(_) => continue
+    }
+    let kind = json_str_field(j, "type").unwrap_or("")
+    if kind == "queue-operation" {
+      let op = json_str_field(j, "operation").unwrap_or("")
+      if (op == "remove" && opt_str_eq(json_str_field(j, "reason"), "absorbed_mid_turn")) ||
+      op == "dequeue" || op == "popAll" {
+        match json_str_field(j, "content") {
+          Some(c) if c.length() > 0 => {
+            consumed_count = consumed_count + self.match_and_consume_text(c, consumed_uuids)
+          }
+          _ => ()
+        }
+      }
+    } else if kind == "user" {
+      let is_sidechain = match base_codec::json_get(j, "isSidechain") {
+        Some(base_codec::Json::Bool(true)) => true
+        _ => false
+      }
+      if !is_sidechain {
+        let mut line_consumed = 0
+        match base_codec::json_get(j, "message") {
+          Some(msg) =>
+          match base_codec::json_get(msg, "content") {
+            Some(base_codec::Json::Str(c)) if c.length() > 0 => {
+              line_consumed = self.match_and_consume_text(c, consumed_uuids)
+            }
+            Some(base_codec::Json::Arr(blocks)) => {
+              for b in blocks {
+                if self.queued_steers.length() == 0 {
+                  break
+                }
+                if opt_str_eq(json_str_field(b, "type"), "text") {
+                  match json_str_field(b, "text") {
+                    Some(t) if t.length() > 0 => {
+                      line_consumed = line_consumed + self.match_and_consume_text(t, consumed_uuids)
+                    }
+                    _ => ()
+                  }
+                }
+              }
+            }
+            _ => ()
+          }
+          None => ()
+        }
+        if line_consumed > 0 {
+          consumed_count = consumed_count + line_consumed
+          consumed_by_user = true
+          user_prompt_id = json_str_field(j, "promptId").unwrap_or("")
+        }
+      }
+    }
+  }
+  if consumed_count > 0 {
+    if self.awaiting_dequeue || consumed_by_user {
+      self.awaiting_dequeue = false
+      self.stopped_while_pasting = false
+      self.active_prompt_id = user_prompt_id
+      if self.in_flight_paste.is_none() {
+        self.clear_deadline(fx)
+      }
+    }
+    emit_requesting_frame(consumed_uuids, fx)
+    if !self.has_unconsumed_steers() {
+      self.stop_watch_transcript(fx)
+    }
+  }
+  fx
 }
 
 /// Handle a deadline timer firing for `generation`. Stale generations are ignored.
@@ -1160,6 +1678,8 @@ fn execute_tui_effects(io : ClaudeTuiIo, fx : Array[TuiEffect]) -> Bool {
       TuiEffect::StderrLine(s) => (io.write_stderr)(s + "\n")
       TuiEffect::PtyWrite(b) => (io.pty_write)(b)
       TuiEffect::PtyCloseStdin => (io.pty_close_stdin)()
+      TuiEffect::WatchTranscript(path) => (io.watch_transcript)(path)
+      TuiEffect::UnwatchTranscript => (io.unwatch_transcript)()
       TuiEffect::ArmDeadline(gen, ms, _) => (io.arm_deadline)(gen, ms)
       TuiEffect::ClearDeadline => (io.clear_deadline)()
       TuiEffect::Shutdown => should_shutdown = true
@@ -1229,10 +1749,30 @@ fn run_bridge_mode(
     let shutdown = match ev {
       TuiRunEvent::StdinLine(line) => execute_tui_effects(io, machine.on_stdin_line(line))
       TuiRunEvent::StdinEof => execute_tui_effects(io, machine.on_stdin_eof())
+      TuiRunEvent::TranscriptChanged => {
+        let delta = (io.read_transcript_delta)()
+        if delta.length() > 0 {
+          execute_tui_effects(io, machine.on_transcript_bytes(delta))
+        } else {
+          false
+        }
+      }
       TuiRunEvent::HookLine(conn_id, line) => {
+        let mut sd = false
+        if machine.wants_transcript_sync() {
+          let delta = (io.read_transcript_delta)()
+          if delta.length() > 0 {
+            if execute_tui_effects(io, machine.on_transcript_bytes(delta)) {
+              sd = true
+            }
+          }
+        }
         let (accepted, fx) = machine.on_hook_line(line)
         (io.reply_hook_conn)(conn_id, accepted)
-        execute_tui_effects(io, fx)
+        if execute_tui_effects(io, fx) {
+          sd = true
+        }
+        sd
       }
       TuiRunEvent::DeadlineFired(gen) => execute_tui_effects(io, machine.on_deadline(gen))
       TuiRunEvent::PtyExit(code, sig) => execute_tui_effects(io, machine.on_pty_exit(code, sig))
@@ -1241,6 +1781,7 @@ fn run_bridge_mode(
       break
     }
   }
+  (io.unwatch_transcript)()
   (io.close_local_hook)()
   0
 }

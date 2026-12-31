@@ -92,6 +92,7 @@ fn ClientCore::chats_project(
     made_here=self.local_outbox.made_here,
     out_working=working,
     moves=a.move_parts,
+    agy_last_text=Some(fn(s : String, r : base_codec::Json) -> Option[String] { self.resolve_agy_last_text(s, r) }),
     prepare_body=Some(fn(body : core_bus::TypedChatsView) -> core_bus::TypedChatsView {
       let decorated = self.with_chats_moves(body, a.ws, a.moves)
       match a.work { Some(w) => w.rows_to_here(); None => () }
@@ -103,6 +104,7 @@ fn ClientCore::chats_project(
     arc_pins~,
     arc_apart~,
     arc_prefetched=arc_pre,
+    moved_rows=Some(fn(db : sql::Sql, sts : Array[String]) -> Option[(Int64, Array[(String, String)])] { self.moved_rows_if_held(db, sts) }),
     answered=self.answered_fn(),
     answered_ahead=self.answered_ahead_fn(),
     personal_collapsed~,
@@ -202,14 +204,14 @@ fn ClientCore::personal_arc_list(
   // Include filed pins outside the recent window through the same filtered overlay read as named Arc pins.
   let threads : Array[String] = []
   let sessions : Array[String] = []
-  let doc = self.folder_doc_now(a.ws)
+  let stations : Array[String] = []
+  for st in brief_addresses(a.briefs) { if self.can_read_station(st) { stations.push(st) } }
+  let doc = self.folder_doc_now(a.ws, extra_stations=stations)
   let created : Map[String,Int64] = Map::new()
   let active : Map[String,Int64] = Map::new()
   let mut read : Option[Array[store::ArcApartRow]] = None
   // (each read apart once, with what the list's counts and rows read apart would read of it again: `arc_pre`)
   let pre : Array[store::ArcApartRow] = []
-  let stations : Array[String] = []
-  for st in brief_addresses(a.briefs) { if self.can_read_station(st) { stations.push(st) } }
   // Bring in only the named top pins that can occupy this window, including older pins.
   match self.arc_top_named(a,flat,doc,stations,window,threads,sessions,pre) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -698,8 +700,20 @@ fn ClientCore::arc_top_named(self : ClientCore, a : ChatsAsk, flat : views::Chat
   }
   let asked : Array[String] = []
   for h in hits { if !asked.contains(h.row.station) { asked.push(h.row.station) } }
-  // (each station's changes from here read once and made overlays once, as `arc_overlay` makes them a chat at a time)
-  let changing = match store::changing_for_chat_rows(self.db,asked) { sql::SqlResult::Ok(m) => Some(m); sql::SqlResult::Err(_) => None }
+  // (each station's changes from here read once and made overlays once; on a trusted handle include all list
+  // stations so `read_list_overlays_slot` hits `CACHE_CHANGING_STATION` with 0 extra SQL)
+  let changing_ask = asked.copy()
+  if asked.length() > 0 && store::row_cache_trusted(self.db) {
+    let seen : Map[String, Bool] = Map::new()
+    for st in asked { seen.set(st, true) }
+    for st in stations { if !seen.contains(st) { seen.set(st, true); changing_ask.push(st) } }
+  }
+  let changing = match store::changing_for_chat_rows(self.db, changing_ask) {
+    sql::SqlResult::Ok(m) => Some(m)
+    sql::SqlResult::Err(_) => if changing_ask.length() > asked.length() {
+      match store::changing_for_chat_rows(self.db, asked) { sql::SqlResult::Ok(m) => Some(m); sql::SqlResult::Err(_) => None }
+    } else { None }
+  }
   let overlays : Map[String, (Map[String, views::ChatChangeOverlay], Map[Int, views::ChatChangeOverlay])] = Map::new()
   let mut taken = 0
   for h in hits {
@@ -780,6 +794,19 @@ struct ListKnown {
   unknown : Array[String]
 }
 
+fn row_agents_known(row : core_bus::TypedChatItem, known : Array[String], unknown : Array[String]) -> core_bus::TypedChatItem {
+  let agents = row.agents.items
+  let mut kept : Option[Array[core_bus::TypedRowAgent]] = None
+  for ai in 0..<agents.length() {
+    let agent = agents[ai]
+    if !known.contains(agent.runtime) {
+      if !unknown.contains(agent.runtime) { unknown.push(agent.runtime) }
+      if kept.is_none() { let prev : Array[core_bus::TypedRowAgent] = []; for j in 0..<ai { prev.push(agents[j]) }; kept = Some(prev) }
+    } else if kept is Some(ks) { ks.push(agent) }
+  }
+  match kept { Some(ks) => core_bus::TypedChatItem::{ ..row, agents: core_bus::Rows::of(ks) }; None => row }
+}
+
 fn list_buckets_known[T](
   buckets : core_bus::Rows[T], known : Array[String], unknown : Array[String],
   items_of : (T) -> core_bus::Rows[core_bus::TypedChatItem],
@@ -792,18 +819,10 @@ fn list_buckets_known[T](
     let mut next_rows : Option[Array[core_bus::TypedChatItem]] = None
     for ri in 0..<cur.items.length() {
       let row = cur.items[ri]
-      let agents = row.agents.items
-      let mut kept : Option[Array[core_bus::TypedRowAgent]] = None
-      for ai in 0..<agents.length() {
-        let agent = agents[ai]
-        if !known.contains(agent.runtime) {
-          if !unknown.contains(agent.runtime) { unknown.push(agent.runtime) }
-          if kept.is_none() { let prev : Array[core_bus::TypedRowAgent] = []; for j in 0..<ai { prev.push(agents[j]) }; kept = Some(prev) }
-        } else if kept is Some(ks) { ks.push(agent) }
-      }
-      if kept is Some(ks) {
+      let filtered = row_agents_known(row, known, unknown)
+      if !physical_equal(filtered, row) {
         let copy = match next_rows { Some(ys) => ys; None => cur.items.to_array() }
-        copy[ri] = core_bus::TypedChatItem::{ ..row, agents: core_bus::Rows::of(ks) }
+        copy[ri] = filtered
         next_rows = Some(copy)
       }
     }

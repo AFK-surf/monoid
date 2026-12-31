@@ -60,7 +60,7 @@ enum CoalescedSlots {
 /// and the workspace and project edits shown at once by their own engine. None for what is no write there.
 fn call_doing_written(name : String) -> Option[CallDoingPolicy] {
   match name {
-    "account.claimReferral" | "account.removePicture" | "account.setPicture" | "adb.decide" | "adb.grant" | "adb.pair" |
+    "account.billingCheckout" | "account.billingPortal" | "account.billingSync" | "account.claimReferral" | "account.removePicture" | "account.setPicture" | "adb.decide" | "adb.grant" | "adb.pair" |
     "adb.personalConfirm" | "adb.personalJoin" | "adb.personalOpen" | "adb.personalRemove" | "adb.personalRestart" |
     "adb.revoke" | "agentEnv.form.save" |
     "agentEnv.set" | "auth.begin" | "auth.cancel" | "auth.complete" | "auth.deleteAccount" |
@@ -117,10 +117,10 @@ fn call_doing_written(name : String) -> Option[CallDoingPolicy] {
     "vault.putItem" | "vault.recover" | "vault.rejectTofu" | "vault.removeMember" | "vault.requestJoin" | "vault.reset" | "vault.revertReset" | "vault.revokeGrant" |
     "vault.setLasts" | "vault.setMembers" | "vault.setup" | "weixin.cancelRegistration" | "weixin.createConnect" |
     "weixin.register" | "weixin.verify" | "workspace.addMembers" | "workspace.addServerless" | "workspace.connectGarden" | "workspace.connectL4es" |
-    "workspace.create" | "org.createProvisionKey" | "org.device_request.create" | "workspace.createProvisionKey" | "workspace.delete" | "workspace.deleteGarden" | "workspace.deleteL4es" | "workspace.deleteServerless" |
-    "workspace.enroll" | "workspace.feedbackReply" | "workspace.finishGarden" | "workspace.finishL4es" | "workspace.invite" | "workspace.removeAdded" | "workspace.setGardenFiles" |
-    "workspace.removeMember" | "workspace.removeStation" | "workspace.renameStation" | "workspace.revokeInvitation" | "workspace.revokeOperatorProvision" | "workspace.revokeProvisionKey" | "workspace.setRelays" |
-    "workspace.setRole" | "workspace.setWay" | "workspaceSettings.set" => Some(CallDoingPolicy::TrackInFlight)
+    "workspace.create" | "org.createProvisionKey" | "org.device_request.create" | "org.sso.finish" | "org.sso.start" | "workspace.createProvisionKey" | "workspace.delete" | "workspace.deleteGarden" | "workspace.deleteL4es" | "workspace.deleteServerless" |
+    "workspace.enroll" | "workspace.feedbackReply" | "workspace.finishGarden" | "workspace.finishL4es" | "workspace.invite" | "workspace.issueReplicaToken" | "workspace.removeAdded" | "workspace.setGardenFiles" |
+    "workspace.removeMember" | "workspace.removeStation" | "workspace.renameStation" | "workspace.revokeInvitation" | "workspace.revokeOperatorProvision" | "workspace.revokeProvisionKey" | "workspace.revokeReplicaToken" | "workspace.setRelays" |
+    "workspace.setRole" | "workspace.setServerlessSleepMode" | "workspace.setWay" | "workspace.wakeServerless" | "workspaceSettings.set" => Some(CallDoingPolicy::TrackInFlight)
     "archiving.save" | "autoChats.save" | "connect.put" | "context.setAfresh" |
     "diagnostics.setLogs" | "drive.setRoots" | "network.setCongestion" | "network.setDht" | "profile.addModel" | "profile.delete" | "profile.put" |
     "profile.share" | "runtime.setEnabled" | "search.setPersonal" | "skill.share" | "slack.identity" |

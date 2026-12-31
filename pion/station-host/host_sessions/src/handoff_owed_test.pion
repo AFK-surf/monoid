@@ -5,6 +5,7 @@ import "host_http"
 import "host_runtime"
 import "sql_db"
 import "station_jobs"
+import "station_mesh"
 import "station_store"
 import "station_sys"
 
@@ -16,22 +17,64 @@ fn ho_said(db : sql_db::Db, tid : Int, n : Int, text : String, at : Int64, by~ :
   jno_must_run(db, "INSERT INTO deliveries(thread,n,session) VALUES(?1,?2,'s-1')", [t, m])
 }
 
+/// Letter `n` of another agent, "<n>@", comes to the chat of s-1: it waits.
+fn ho_letter(db : sql_db::Db, n : Int, at : Int64) -> Unit {
+  debug_assert(append_letter(db, base_codec::json_int(3), "s-9", n.to_string() + "@", "in", "T", at, ts="m-" + n.to_string(), to=["s-1"]).is_ok(), "a letter")
+}
+
+/// All that waits, a message or a letter: `sets`.
+fn ho_waiting(db : sql_db::Db, sets : String, at : base_codec::Json) -> Unit {
+  for its in ["deliveries", "letter_deliveries"] { jno_must_run(db, "UPDATE " + its + " SET " + sets + " WHERE delivered_at IS NULL", [at]) }
+}
+
 /// A store where session s-1 of a connect has two threads of it, om_1 (1) and om_2 (2), and a chat of still.fail itself (3).
-fn ho_store(tag : String) -> (String, station_store::Store) {
+fn ho_mem_store(dir : String) -> station_store::Store {
+  let key = "tpl:hs-base"
+  let need = CR_MEM_TPLS.with_lock(fn(m : Map[String, sql_db::BackupTemplate]) -> Bool { !m.contains(key) })
+  if need {
+    let src = match sql_db::Db::create_isolated(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+    debug_assert(station_store::init_schema(src, 1).is_ok(), "hs mem init_schema")
+    debug_assert(sched_policy_ensure(src).is_ok(), "policies table")
+    let ok_chk = "{\"state\":\"ok\",\"checkedAt\":100}"
+    let q0 = "{\"state\":\"ok\",\"windows\":[{\"usedPercent\":0}],\"checkedAt\":100}"
+    for p in ["a", "b", "or"] { fo_set_status(src, p, ok_chk, q0) }
+    let built = match src.into_backup_template() {
+      Some(t) => t
+      None => { src.close(); panic("hs mem backup template") }
+    }
+    CR_MEM_TPLS.with_lock(fn(m : Map[String, sql_db::BackupTemplate]) -> Unit {
+      if !m.contains(key) { m.set(key, built) } else { built.close() }
+    })
+  }
+  let db = match sql_db::Db::create_isolated(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  let ok = CR_MEM_TPLS.with_lock(fn(m : Map[String, sql_db::BackupTemplate]) -> Bool {
+    match m.get(key) { Some(tpl) => db.backup_from_template(tpl).is_ok(); None => false }
+  })
+  debug_assert(ok, "copy hs mem template")
+  let _ = db.exec("PRAGMA synchronous = OFF;")
+  let efforts_index = db.has_schema("index", "sessions_efforts").unwrap_or(false)
+  let tracker = station_store::TimedTracker::new()
+  db.enable_global_timing(true)
+  db.set_timing_hook(Some(fn(who : String, sql : String, ms : Int64, rows : Int, failed : Option[String]) -> Unit { tracker.record(sql, ms, rows, who, failed=failed) }))
+  station_store::Store::{ db: db, path: dir + "/stillfail.db", schema_version: station_store::SCHEMA_VERSION, tracker: tracker, efforts_index: efforts_index }
+}
+
+fn ho_store(tag : String, mem~ : Bool = false) -> (String, station_store::Store) {
   let dir = hs_dir("owed-" + tag)
   hs_config(dir, false, false)
-  let store = hs_store(dir)
+  let store = if mem { ho_mem_store(dir) } else { hs_store(dir) }
   hs_seed_connect(store.db, "s-1", "a", "om_1")
   jno_must_run(store.db, "DELETE FROM entries", [])
   jno_must_run(store.db, "INSERT INTO threads(id,surface,channel,thread_ts,title,created_by,created_at) VALUES(2,'feishu:feishu-1','oc_1','om_2','T','lin@example.com',1),(3,'chat','CHAT','3.1','T','lin@example.com',1)", [])
   jno_must_run(store.db, "INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(2,'s-1','feishu-1',1,NULL),(3,'s-1','',1,NULL)", [])
+  debug_assert(station_store::ensure_turn_seq_columns(store.db).is_ok(), "what it counts")
   (dir, store)
 }
 
-/// What happens in s-1, word by word. "2": message 2 is said in its first thread, "2b": in the other, "2c": in its chat, "2*": by
-/// another agent, "2:-stop": that text, "2!-stop": a command that is taken at once, "2=new": message 2 is edited, "2=!-stop": into a
-/// command that is taken at once, "2-": a station from before puts it aside. "(": a turn begins with all that waits, "(job": one of that
-/// kind, "old(": at a station from before. ")done" and so on end it, ")stopped" as the station does itself, "old)stopped" as one from
+/// What happens in s-1, word by word. "2": message 2 is said in its first thread, "2b": in the other, "2c": in its chat, "2@": letter 2
+/// comes there, "2*": another agent says it in its first thread, "2:-stop": that text, "2!-stop": a command that is taken at once, "2=new":
+/// message 2 is edited, "2=!-stop": into a command that is taken at once, "2-": a station from before puts it aside. "(": a turn begins
+/// with all that waits, "(job": one of that kind, "old(": at a station from before. ")done" and so on end it, ")stopped" as the station does itself, "old)stopped" as one from
 /// before did for a person. "switched": it goes on on another account, "restarted": at the next station, "newer": at this one, which
 /// was one from before till then, "older": at one from before again.
 /// "says": its agent posts, "done": it says that it is done, "waits": that it waits. "asks": it asks for a post that comes later,
@@ -59,7 +102,7 @@ fn ho_happens(db : sql_db::Db, owner : TurnOwner, story : String) -> Unit {
     )
   }
   let under_way = fn() -> String { chr_text(db, "SELECT COALESCE((SELECT id FROM turns WHERE ended_at IS NULL),'') AS v", []) }
-  // (as this station begins or ends a turn: sessions_actors' store)
+  // (as this station begins or ends a turn: turn_store.pion)
   let marked = fn(turn : String, over : Bool) -> Unit { debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { turn_marked_in_tx(t, turn, over) }).is_ok(), "marked") }
   for word in story.split(" ") {
     clock += 10L
@@ -78,7 +121,7 @@ fn ho_happens(db : sql_db::Db, owner : TurnOwner, story : String) -> Unit {
       )
       if !before { marked(begun, false) }
       q = steer_queue(runtime, asked=calls_before(db, owner, begun))
-      jno_must_run(db, "UPDATE deliveries SET delivered_at=?1+1" + (if before { "" } else { ",turn='" + begun + "',turn_seq=" + q.given_at().to_string() }) + " WHERE delivered_at IS NULL", [at])
+      ho_waiting(db, "delivered_at=?1+1" + (if before { "" } else { ",turn='" + begun + "',turn_seq=" + q.given_at().to_string() }), at)
       continue
     }
     match word {
@@ -90,7 +133,7 @@ fn ho_happens(db : sql_db::Db, owner : TurnOwner, story : String) -> Unit {
       ")cut" => ends(clock, "aborted", "", "other: cut off by restart")
       ")stopped" => ends(clock, "aborted", "", "other: stopped")
       "old)stopped" => {
-        jno_must_run(db, "UPDATE deliveries SET delivered_at=?1 WHERE delivered_at IS NULL", [at])
+        ho_waiting(db, "delivered_at=?1", at)
         ends(clock, "aborted", "", "other: stopped")
       }
       "switched" | "restarted" | "newer" => {
@@ -106,7 +149,7 @@ fn ho_happens(db : sql_db::Db, owner : TurnOwner, story : String) -> Unit {
         if word == "says" { owner.called(q) }
         if before { jno_must_run(db, "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) SELECT t.thread,(SELECT MAX(e.n)+1 FROM entries e WHERE e.thread=t.thread),'message','a-'||?1,'agent','s-1','said',?1 FROM turns t ORDER BY t.rowid DESC LIMIT 1", [at]) } else {
           let (seq, whose) = if word == "says" { (q.asked, turn) } else { asked }
-          let _ = ho_posts(db, owner, whose, "", seq, clock)
+          if ho_thread(db) == "3" { ho_writes(db, owner, seq, clock) } else { let _ = ho_posts(db, owner, whose, "", seq, clock) }
         }
       }
       "card" => { let _ = ho_posts(db, owner, turn, "", 0L, clock) }
@@ -115,11 +158,13 @@ fn ho_happens(db : sql_db::Db, owner : TurnOwner, story : String) -> Unit {
       "waits" => { let _ = ho_says(db, owner, q, turn, "waiting") }
       "read" | "heard" | "noted" => {
         // (a station from before notes when, and no more)
-        if before { jno_must_run(db, "UPDATE deliveries SET delivered_at=?1 WHERE delivered_at IS NULL", [at]); continue }
+        if before { ho_waiting(db, "delivered_at=?1", at); continue }
         if word != "noted" {
           heard = []
-          for r in match db.all("SELECT thread,n FROM deliveries WHERE delivered_at IS NULL ORDER BY rowid", []) { Ok(rows) => rows; Err(e) => panic(e.message) } {
-            heard.push(InputMark::{ letter: false, thread: sql_db::row_val(r, "thread"), n: sql_db::row_val(r, "n") })
+          for its in ["deliveries", "letter_deliveries"] {
+            for r in match db.all("SELECT thread,n FROM " + its + " WHERE delivered_at IS NULL ORDER BY rowid", []) { Ok(rows) => rows; Err(e) => panic(e.message) } {
+              heard.push(InputMark::{ letter: its != "deliveries", thread: sql_db::row_val(r, "thread"), n: sql_db::row_val(r, "n") })
+            }
           }
           q.heard_read()
         }
@@ -160,6 +205,7 @@ fn ho_happens(db : sql_db::Db, owner : TurnOwner, story : String) -> Unit {
           continue
         }
         if how == "-" { jno_must_run(db, "UPDATE deliveries SET delivered_at=-?1 WHERE n=?2", [at, its]); continue }
+        if how == "@" { ho_letter(db, n, clock); continue }
         let tid = if how == "b" { 2 } else if how == "c" { 3 } else { 1 }
         ho_said(db, tid, n, if how.length() < 2 { word } else { how.slice(1, how.length()) }, clock, by=if how == "*" { "agent" } else { "person" })
         if how.starts_with("!") { ho_command(db, owner, thread_command(how.slice(1, how.length())), (10 * n).to_int64(), clock, under_way() != "") }
@@ -181,10 +227,19 @@ fn ho_says(db : sql_db::Db, owner : TurnOwner, q : SteerQueue, turn : String, ki
   match says_state_in_tx(db, key, turn, said_state(kind), q.asked) { Ok(Stands(at, _)) => at; _ => panic("not said: " + kind) }
 }
 
+/// The thread of its last turn.
+fn ho_thread(db : sql_db::Db) -> String { chr_text(db, "SELECT CAST(thread AS TEXT) AS v FROM turns ORDER BY rowid DESC LIMIT 1", []) }
+
+/// Its agent posts in its chat with its call `asked`.
+fn ho_writes(db : sql_db::Db, owner : TurnOwner, asked : Int64, at : Int64) -> Unit {
+  let args = base_codec::json_obj([("to", base_codec::json_str("CHAT/3.1")), ("text", base_codec::json_str("said"))])
+  debug_assert(post_state_core(db, None, owner.data, "s-1", args, true, at, asked~) is Ok(said) && !(prop(said, "isError") is Bool(true)), "posted")
+}
+
 /// The platform took at `at` what the agent of `turn` asked for with its call `asked`: a post in the thread of its last turn, which says
 /// the state `kind`, "" none.
 fn ho_posts(db : sql_db::Db, owner : TurnOwner, turn : String, kind : String, asked : Int64, at : Int64) -> ConnectPostCommitted {
-  let tid = chr_text(db, "SELECT CAST(thread AS TEXT) AS v FROM turns ORDER BY rowid DESC LIMIT 1", [])
+  let tid = ho_thread(db)
   let state = if kind == "all_done" { "final" } else { kind }
   let job = ConnectPostJob::{ ..fpr_post_job(owner.data, "s-1", "feishu-1", "ws1", if tid == "2" { 2L } else { 1L }, "oc_1", Some("om_" + tid), "oc_1/om_" + tid, "posted", turn_id=turn, kind~, state~), asked }
   match with_turn_seq_tx(db, fn(t : sql_db::Db) -> Result[ConnectPostCommitted, sql_db::SqlError] { connect_post_commit_in_tx(t, job, base_codec::json_obj([("seconds", base_codec::json_int(60))]), "p-" + at.to_string(), None, at) }) {
@@ -210,7 +265,7 @@ fn ho_clears(db : sql_db::Db, owner : TurnOwner, at : Int64, at_work : Bool) -> 
 fn ho_told(list : Array[base_codec::Json]) -> String {
   let out : Array[String] = []
   for m in list {
-    let own = field(m, "ts").slice(2, field(m, "ts").length()) + (if field(m, "threadTs") == "om_2" { "b" } else { "" })
+    let own = field(m, "ts").slice(2, field(m, "ts").length()) + (if handoff_is_letter(m) { "@" } else if handoff_beside(m) { "c" } else if field(m, "threadTs") == "om_2" { "b" } else { "" })
     out.push(if field(m, "text") == own { own } else { own + "=" + field(m, "text") })
   }
   out.join(" ")
@@ -220,8 +275,29 @@ fn ho_owed(db : sql_db::Db, waiting_only~ : Bool = false) -> String {
   match handoff_owed(db, "s-1", waiting_only~) { Ok(list) => ho_told(list); Err(e) => "error: " + e }
 }
 
+fn ho_reset_story(db : sql_db::Db, has_tbl : Map[String, Bool]) -> Unit {
+  let res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for tbl in ["deliveries", "letter_deliveries", "letters", "turns", "entries", "thread_state", "thread_people", "sidebar_said", "station_notices", "notices_rest", "cut_off_let_be", "handed_over", "card_choices", "turn_sync_seq", "usage_chat_dirty", "usage_chat_dirty_scope", "latest_thread_change_ids"] {
+      if has_tbl.contains(tbl) && t.first("SELECT 1 FROM " + tbl + " LIMIT 1", [])?.is_some() {
+        let _ = t.run("DELETE FROM " + tbl, [])?
+      }
+    }
+    let _ = t.run("UPDATE sessions SET runtime_session_id=NULL WHERE key='s-1' AND runtime_session_id IS NOT NULL", [])?
+    let _ = t.run("UPDATE thread_sessions SET left_at=NULL WHERE session='s-1' AND left_at IS NOT NULL", [])?
+    Ok(())
+  })
+  debug_assert(res.is_ok(), "ho_reset_story")
+}
+
 test "handoff_owed: what was given and is not settled goes along, with what waits, and nothing that was answered or put to rest" (w : World) {
   station_sys::set_world(w)
+  let (story_dir, story_store) = ho_store("story", mem=true)
+  let story_tbls : Map[String, Bool] = Map::new()
+  match story_store.db.all("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('deliveries','letter_deliveries','letters','turns','entries','thread_state','thread_people','sidebar_said','station_notices','notices_rest','cut_off_let_be','handed_over','card_choices','turn_sync_seq','usage_chat_dirty','usage_chat_dirty_scope','latest_thread_change_ids')", []) {
+    Ok(rs) => { for r in rs { story_tbls.set(text_column(r, "name"), true) } }
+    Err(e) => panic("ho tables: " + e.message)
+  }
+  let mut story_uses = 0
   for row in [
     // (the turn that is handed on is open still)
     ("1 (", "1"),
@@ -329,6 +405,9 @@ test "handoff_owed: what was given and is not settled goes along, with what wait
     ("1 old( 2 says read )silent", "2"),
     ("1 old( )silent 2 old( says )failed", "1 2"),
     ("1 ( says )silent 2 old( )failed", "2"),
+    // (nor does it say in which turn it gave a message: one that was given to a turn of this station's goes by when)
+    ("1 ( says older 2 read newer )silent", "2"),
+    ("1 ( says older 2 read newer says )silent", ""),
     // (so does one that such a station began or ended, but for what it was given here where it ended here)
     ("1 old( says newer )silent", ""),
     ("1 old( newer 2 asks read sent )silent", "2"),
@@ -401,9 +480,34 @@ test "handoff_owed: what was given and is not settled goes along, with what wait
     ("1 ( says )waits", "1"),
     ("1 ( )waits 2 ( says )waits", "2"),
     ("1 ( )broke stop 2 ( )done ( )waits", "2"),
-    // (nothing is owed where it is no more, or in its chat here, or to another agent)
+    // (nothing is owed where it is no more, or to another agent. What was said in its chat here is, till it is answered there)
     ("1b ( )failed 2 left", "2"),
-    ("1c 2* ( )failed 3c 4* 5", "5"),
+    ("1c 2* ( )failed 3c 4* 5", "1c 3c 5"),
+    ("1c ( says )silent", ""),
+    ("1c ( says 2c read )silent", "2c"),
+    ("1 2c ( says )silent", "2c"),
+    ("1c 2 ( says )silent", "2"),
+    ("1c 2 ( )failed (job says )silent", "1c"),
+    ("1c old( says )silent 2c old( )silent", "2c"),
+    ("1c ( done 2c read )failed 3c ( )waits", "3c"),
+    // (a letter of another agent is alike, but asks for no word: a turn that ended as it should is enough. What was said comes first)
+    ("1@ (", "1@"),
+    ("1@ ( )done 2@", "2@"),
+    ("1@ ( )failed 2 3@", "2 1@ 3@"),
+    ("1@ ( )silent", ""),
+    ("1@ ( )waits", ""),
+    ("1@ ( )failed (job )silent", ""),
+    ("1@ ( done 2@ read )failed", "2@"),
+    ("1 ( 2@ read )failed", "1 2@"),
+    ("1 ( 2@ read )silent", "1"),
+    ("1@ ( )done (job )failed", ""),
+    ("agy 1 ( 2@ read done )failed", "2@"),
+    ("1@ ( )cut dismissed 2@ ( )failed", "2@"),
+    ("1@ ( )failed 2!-stop 3@", "3@"),
+    ("1 ( 2@ stop (resume )failed", "1"),
+    ("1 ( 2@ stop back 3 ( )failed", "3"),
+    ("1@ old( )done 2@ old( )failed 3@", "2@ 3@"),
+    ("1@ old( )failed ( )silent", ""),
     // (as it reads now)
     ("1 ( )failed 2 1=one 2=two 1=uno", "1=uno 2=two"),
     // (by its turn and its number there, whatever the clock said. One that a station from before gave says none: it goes by when)
@@ -417,17 +521,18 @@ test "handoff_owed: what was given and is not settled goes along, with what wait
     ("1 old( says slips 2 read )silent", "2"),
     ("1 old( )done 2 old( )failed 3", "2 3"),
   ] {
-    let (dir, store) = ho_store("story")
-    ho_happens(store.db, wt_test_owner(dir), row.0)
-    let got = ho_owed(store.db)
+    if story_uses > 0 { ho_reset_story(story_store.db, story_tbls) }
+    story_uses += 1
+    ho_happens(story_store.db, wt_test_owner(story_dir), row.0)
+    let got = ho_owed(story_store.db)
     debug_assert(got == row.1, row.0 + ": owed " + got + ", wanted " + row.1)
-    store.close()
-    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
   }
+  story_store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(story_dir)
   // (a store that could not gain the counts as it was opened, and no turn began since: all goes by when, and by how its turns ended)
-  for row in [("1 old( )done 2 old( 3 read )failed 4", "2 3 4"), ("1 old( )failed 2b old( says )silent", "1"), ("1 old( )waits", "1"), ("1 old( )failed 2 stop 3", "3"), ("1 old( )cut old=dismissed 2", "2"), ("1 old( )cut old=dismissed old(resume )failed", "1")] {
-    let (dir, store) = ho_store("without")
-    let columns = ["deliveries turn", "deliveries turn_seq", "turns read_seq", "turns posted", "turns end_seq", "turns let_be"]
+  for row in [("1 old( )done 2 old( 3 read )failed 4", "2 3 4"), ("1@ old( )done 2@ old( )failed 3c", "3c 2@"), ("1 old( )failed 2b old( says )silent", "1"), ("1 old( )waits", "1"), ("1 old( )failed 2 stop 3", "3"), ("1 old( )cut old=dismissed 2", "2"), ("1 old( )cut old=dismissed old(resume )failed", "1")] {
+    let (dir, store) = ho_store("without", mem=true)
+    let columns = ["deliveries turn", "deliveries turn_seq", "letter_deliveries turn", "letter_deliveries turn_seq", "turns read_seq", "turns posted", "turns end_seq", "turns let_be"]
     for column in columns { jno_must_run(store.db, "ALTER TABLE " + column.replace(" ", " DROP COLUMN "), []) }
     ho_happens(store.db, wt_test_owner(dir), row.0)
     let got = ho_owed(store.db)
@@ -436,9 +541,9 @@ test "handoff_owed: what was given and is not settled goes along, with what wait
     store.close()
     let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
   }
-  let (dir, store) = ho_store("waits")
-  ho_happens(store.db, wt_test_owner(dir), "1 ( )failed 2 3b")
-  debug_assert(ho_owed(store.db, waiting_only=true) == "2 3b", "what waits alone: " + ho_owed(store.db, waiting_only=true))
+  let (dir, store) = ho_store("waits", mem=true)
+  ho_happens(store.db, wt_test_owner(dir), "1 4@ ( )failed 2 3b 5@ 6c")
+  debug_assert(ho_owed(store.db, waiting_only=true) == "2 3b 6c 5@", "what waits alone: " + ho_owed(store.db, waiting_only=true))
   store.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
@@ -447,7 +552,7 @@ test "handoff_owed: a state said in a post is not recorded where its agent read 
   station_sys::set_world(w)
   // (its state, whether it read message 2 before that was posted, and whether anybody asked: the station's own words are no agent's)
   for kind in ["all_done", "waiting"] { for since in [true, false] { for asked in [true, false] {
-    let (dir, store) = ho_store("posted")
+    let (dir, store) = ho_store("posted", mem=true)
     let (db, owner) = (store.db, wt_test_owner(dir))
     ho_happens(db, owner, "1 ( asks 2" + (if since { " read 3b" } else { " 3b" }))
     owner.active.set("s-1", r2_make_run("a", "t-1", []))
@@ -468,9 +573,9 @@ test "handoff_owed: a state said in a post is not recorded where its agent read 
 
 test "handoff_owed: a post that a platform is to take goes with the number of the call its agent asked for it with" (w : World) {
   station_sys::set_world(w)
-  let (dir, store) = ho_store("asks")
+  let (dir, store) = ho_store("asks", mem=true)
   let admin : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
-  let engine = match admin { Ok(m) => match attach(dir, m) { Ok(e) => e; Err(e) => panic(e) }; Err(e) => panic(e) }
+  let engine = match admin { Ok(m) => match test_mem_attach(dir, m, store.db) { Ok(e) => e; Err(e) => panic(e) }; Err(e) => panic(e) }
   let owner = wt_test_owner(dir)
   ho_happens(store.db, owner, "1 (")
   let run = r2_make_run("a", "t-1", [])
@@ -486,32 +591,96 @@ test "handoff_owed: a post that a platform is to take goes with the number of th
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "handoff_owed: all of it goes, or as much of the newest as one request takes" (w : World) {
+test "handoff_owed: what is more than one request takes goes in pieces, each as much as one takes, and is the same where they came" (w : World) {
   station_sys::set_world(w)
-  let (dir, store) = ho_store("much")
+  let (dir, store) = ho_store("much", mem=true)
   let numbers : Array[String] = []
   for n in 1..<121 { ho_said(store.db, 1, n, n.to_string(), 1000L); numbers.push(n.to_string()) }
   debug_assert(ho_owed(store.db) == numbers.join(" "), "all of them: " + ho_owed(store.db))
-  jno_must_run(store.db, "UPDATE entries SET text=hex(zeroblob(50000)) WHERE n>1170", [])
-  let last = match handoff_owed(store.db, "s-1") { Ok(list) => list; Err(e) => panic(e) }
-  let size = base_codec::json_stringify(base_codec::json_arr(last)).to_bytes().length()
-  debug_assert(last.length() == 2 && field(last[0], "ts") == "m-119" && field(last[1], "ts") == "m-120" && size <= HANDOFF_CHAT_DELTA_MAX_BYTES, "the newest: " + last.length().to_string() + ", " + size.to_string())
-  jno_must_run(store.db, "UPDATE entries SET text=hex(zeroblob(150000)) WHERE n=1200", [])
-  debug_assert(match handoff_owed(store.db, "s-1") { Ok(list) => list.length() == 1; Err(_) => false }, "the newest one always")
+  let there = hs_owner(dir)
+  // `long` of `letter`, and a short one after it, beside a thread of a `name`
+  let rec = fn(name : Int, letter : String, long : Int) -> base_codec::Json {
+    let text = fn(what : String, times : Int) -> base_codec::Json { base_codec::json_str(chr_text(store.db, "SELECT replace(hex(zeroblob(?1)),'00',?2) AS v", [base_codec::json_int(times), base_codec::json_str(what)])) }
+    let said = fn(ts : String, its : base_codec::Json) -> base_codec::Json { base_codec::json_obj([("ts", base_codec::json_str(ts)), ("text", its)]) }
+    base_codec::json_obj([
+      ("workspace", base_codec::json_str("ws1")), ("handoffId", base_codec::json_str("h-1")), ("targetSession", base_codec::json_str("there")),
+      ("threads", base_codec::json_arr([base_codec::json_obj([("title", text("t", name))])])),
+      ("triggeringMessages", base_codec::json_arr([said("m-1", text(letter, long)), said("m-2", base_codec::json_str("2"))])),
+    ])
+  }
+  let empty = rec(0, "a", 0)
+  let bytes = fn(j : base_codec::Json) -> Int { base_codec::json_stringify(j).to_bytes().length() }
+  let room = HANDOFF_CHAT_DELTA_MAX_BYTES - bytes(prop(empty, "threads")) - bytes(prop(empty, "triggeringMessages"))
+  // (the fifth is more than a station takes at once that is reached directly)
+  for row in [(0, "a", 0, 1), (0, "a", room, 1), (0, "a", room + 1, 2), (1, "a", room, 2), (0, "a", 1100000, 6), (0, "\u{8BDD}\"", 60000, 2)] {
+    let (name, letter, long, want) = row
+    let its = rec(name, letter, long)
+    let asks : Array[base_codec::Json] = []
+    let told = handoff_threads_tell(its, fn(req : base_codec::Json) -> Result[base_codec::Json, String] {
+      if field(req, "method") == "describe" { return Ok(hg_desc()) }
+      asks.push(req)
+      Ok(base_codec::json_null())
+    })
+    let what = name.to_string() + ", " + long.to_string() + " of " + letter + ": "
+    debug_assert(told.is_ok() && asks.length() == want, what + asks.length().to_string())
+    for i in 0..<want {
+      let by_hub = station_mesh::hub_encode(station_mesh::hub_ask("1", "ws1", "st2", asks[i], 30000L, false))
+      let directly = station_mesh::encode_peer_request(station_mesh::PeerRequestEnvelope::{ workspace: "ws1", request: asks[i], has_bytes: false }, true)
+      debug_assert(by_hub.is_ok() && directly.is_ok(), what + "too large, " + i.to_string())
+      match handoff_whole(there, "st1", asks[i]) {
+        Ok(Some(whole)) if i + 1 == want => debug_assert(base_codec::json_stringify(whole) == base_codec::json_stringify(handoff_threads_request(its)), what + "the same")
+        Ok(None) if i + 1 < want => ()
+        _ => panic(what + "not taken, " + i.to_string())
+      }
+    }
+  }
   store.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "handoff_owed: a message says which turn it was given to, and one that a stop let go of that it was given to none" (w : World) {
+test "handoff_owed: pieces make a request in their order alone, and of each station only the one that it began last" (w : World) {
   station_sys::set_world(w)
-  let (dir, store) = ho_store("turn")
+  let dir = hs_dir("owed-pieces")
+  // ("1a0": station 1 sends the first of the three pieces of a. What comes of each: "." waits for more, "!" is not taken)
+  for row in [
+    ("1a0 1a1 1a2", ". . a"),
+    ("1a1", "!"),
+    ("1a0 1a2 1a1 1a1 1a2", ". ! . ! a"),
+    ("1a0 1a1 1a0 1a1 1a2 1a2", ". . . . a !"),
+    ("1a0 1b0 1a1 1b1 1b2", ". . ! . b"),
+    ("1a0 2b0 1a1 2b1 1a2 2b2", ". . . . a b"),
+    ("1a0 2a1 1a1 1a2", ". ! . a"),
+  ] {
+    let owner = hs_owner(dir)
+    let came : Array[String] = []
+    for one in row.0.split(" ") {
+      let (from, id, nth) = (one.slice(0, 1), one.slice(1, 2), one.code_unit_at(2) - 48)
+      let text = base_codec::base64_encode(("{\"is\":\"" + id + "\"}").to_bytes())
+      let piece = base_codec::json_obj([
+        ("handoffId", base_codec::json_str(id)), ("piece", base_codec::json_int(nth)), ("text", base_codec::json_str(text.slice(5 * nth, if nth == 2 { text.length() } else { 5 * nth + 5 }))),
+        ("more", base_codec::json_bool(nth < 2)),
+      ])
+      came.push(match handoff_whole(owner, from, piece) { Ok(Some(whole)) if !owner.failover.handoff_pieces.contains(from) => field(whole, "is"); Ok(None) => "."; Err(_) => "!"; _ => "still kept" })
+    }
+    debug_assert(came.join(" ") == row.1, row.0 + ": " + came.join(" "))
+  }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "handoff_owed: a message or a letter says which turn it was given to, and one that a stop let go of that it was given to none" (w : World) {
+  station_sys::set_world(w)
+  let (dir, store) = ho_store("turn", mem=true)
   let owner = hs_owner(dir)
-  ho_happens(store.db, owner, "1 2 3b")
-  let given = PendingInput::{ ..br_pending(), deliveries: [InputMark::{ letter: false, thread: base_codec::json_int(1), n: base_codec::json_int(10) }] }
-  debug_assert(commit_pending_input(store.db, owner.notices, "s-1", given, 5000L, turn="t-7") is Ok(Some(left)) && left.count == 2L, "given")
+  ho_happens(store.db, owner, "1 2 3b 4@ 5@")
+  // (as in a store that did not gain it for letters yet)
+  for column in ["turn", "turn_seq"] { jno_must_run(store.db, "ALTER TABLE letter_deliveries DROP COLUMN " + column, []) }
+  let mark = fn(letter : Bool, thread : Int, n : Int) -> InputMark { InputMark::{ letter, thread: base_codec::json_int(thread), n: base_codec::json_int(n) } }
+  let given = PendingInput::{ ..br_pending(), deliveries: [mark(false, 1, 10), mark(true, 3, 1)] }
+  debug_assert(commit_pending_input(store.db, owner.notices, "s-1", given, 5000L, turn="t-7", read_at=3L) is Ok(Some(left)) && left.count == 3L, "given")
   debug_assert(drop_pending(store.db, "s-1", 6000L) is Ok(true), "let go of")
-  let got = chr_text(store.db, "SELECT group_concat(v,' ') AS v FROM (SELECT (n/10)||':'||COALESCE(turn,'none')||'@'||delivered_at AS v FROM deliveries ORDER BY rowid)", [])
-  debug_assert(got == "1:t-7@5000 2:@6000 3:@6000", got)
+  let of = fn(table : String) -> String { chr_text(store.db, "SELECT group_concat(v,' ') AS v FROM (SELECT n||':'||COALESCE(turn,'none')||' '||COALESCE(turn_seq,'none')||' '||delivered_at AS v FROM " + table + " ORDER BY rowid)", []) }
+  let got = of("deliveries") + "; " + of("letter_deliveries")
+  debug_assert(got == "10:t-7 3 5000 20: none 6000 30: none 6000; 1:t-7 3 5000 2: none 6000", got)
   store.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
@@ -519,7 +688,7 @@ test "handoff_owed: a message says which turn it was given to, and one that a st
 test "handoff_owed: what a turn declared goes with the write that notes what its agent read since, and stays where that was not read yet" (w : World) {
   station_sys::set_world(w)
   for row in [(true, "none 3"), (false, "all_done none")] {
-    let (dir, store) = ho_store("undeclares")
+    let (dir, store) = ho_store("undeclares", mem=true)
     let owner = wt_test_owner(dir)
     ho_happens(store.db, owner, "1 ( done 2")
     let given = PendingInput::{ ..br_pending(), deliveries: [InputMark::{ letter: false, thread: base_codec::json_int(1), n: base_codec::json_int(20) }] }
@@ -545,11 +714,12 @@ fn ho_unnoted(db : sql_db::Db) -> () -> Unit {
 
 test "handoff_owed: what a turn read since it said that it is done is known from what it had before, however late it is heard to read it" (w : World) {
   // ("refused": the store takes no note of it at first. "says": it says once more that it is done)
+  let pool = co_pool_new(w, "ho-done")
   for runtime in ["claude", "codex", "agy"] { for heard in ["written, read", "read, written", "read, says, written", "refused, read", "refused, says, read"] { for notice in [false, true] {
     // (one of Claude Code says what it read of what it said was written. A notice alone is always taken)
     if runtime == "claude" && heard.starts_with("read") || notice && heard.starts_with("refused") { continue }
     let at = runtime + ", " + heard + (if notice { ", a notice: " } else { ": " })
-    let (engine, db, owner, told) = ar_asked(w, "done " + at, runtime, begins=true)
+    let (_, db, owner, told) = co_pool_asked(pool, w, "done " + at, runtime, begins=true)
     co_put(db, "INSERT INTO deliveries(thread,n,session,delivered_at,turn,turn_seq) VALUES(5,1,?1,1400,'t1',1)", [base_codec::json_str(CO_KEY)])
     let says = fn() -> Unit { let _ = ho_says(db, owner, owner.active[CO_KEY].queue, "t1", "all_done", key=CO_KEY) }
     says()
@@ -575,14 +745,15 @@ test "handoff_owed: what a turn read since it said that it is done is known from
     cac_check(ho_given(db) == "1:t1@1" + read + end && ar_noted(db, owner, 2, notice), at + "in the end: " + ho_given(db))
     let tells = if heard == "refused, says, read" { 0 } else { 1 }
     cac_check(told.length() == before + tells, at + "its apps told " + (told.length() - before).to_string() + " times")
-    engine.close()
   } } }
+  co_pool_close(pool)
 }
 
 test "handoff_owed: a turn had what it began with before it said anything, however late that is heard or noted" (w : World) {
+  let pool = co_pool_new(w, "ho-opening")
   for runtime in ["claude", "codex", "agy"] { for refused in [false, true] {
     let at = runtime + (if refused { ", refused: " } else { ": " })
-    let (engine, db, owner, _) = ar_asked(w, "opening " + at, runtime, begins=true)
+    let (_, db, owner, _) = co_pool_asked(pool, w, "opening " + at, runtime, begins=true)
     co_put(db, "INSERT INTO deliveries(thread,n,session) VALUES(5,1,?1)", [base_codec::json_str(CO_KEY)])
     let begins = PendingInput::{ ..br_pending(), deliveries: [InputMark::{ letter: false, thread: base_codec::json_int(5), n: base_codec::json_int(1) }] }
     owner.active.set(CO_KEY, Running::{ ..owner.active[CO_KEY], opening: true, pending: Some(begins) })
@@ -595,6 +766,6 @@ test "handoff_owed: a turn had what it began with before it said anything, howev
     // (what it reads after that is told from it as ever)
     let _ = ar_writes(w, db, owner, 2, false, at)
     cac_check(ar_says(db, owner, false) && ar_says(db, owner, true) && ho_given(db) == "1:t1@1 2:t1@" + (if runtime == "agy" { "4" } else { "3" }) + " end 2", at + "it reads another: " + ho_given(db))
-    engine.close()
   } }
+  co_pool_close(pool)
 }

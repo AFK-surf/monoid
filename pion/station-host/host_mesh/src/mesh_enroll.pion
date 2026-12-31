@@ -62,6 +62,20 @@ fn EnrollState::new() -> EnrollState {
   EnrollState::{ conns: Map::new(), by_call: Map::new(), next: 0L }
 }
 
+fn EnrollState::is_busy(self : EnrollState) -> Bool {
+  for id in self.conns.keys() {
+    match self.conns.get(id) {
+      Some(c) => match c.stage {
+        AcceptBi | ReadLine | WaitAnswer | WriteReply(_) | FinishStream(_) => return true
+        Watching => if c.write_call_id != 0L { return true }
+        WaitClosed => ()
+      }
+      None => ()
+    }
+  }
+  false
+}
+
 fn Plane::enroll_issue(self : Plane, ec : EnrollConn, stage : EnrollStage, op : mesh_door::ShellEnvelope) -> Unit {
   ec.stage = stage
   let serial = self.issue(op)

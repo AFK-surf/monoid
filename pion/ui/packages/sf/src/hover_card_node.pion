@@ -101,7 +101,7 @@ fn hover_layer_keeps(v : view::View, whole : (Double, Double, Double, Double), o
 /// Shared controller for `hover_card_node` and `hover_panel_node`, delegating Escape, outside-press (`close_on_outside`
 /// + `keeps`), `hold()`, `close()`, and card semantics to `@headless.HoverCard`.
 
-fn hover_surface_controller(layer : TipLayer, anchor : view::View, owner : view::View, open_delay_ms : Double, close_delay_ms : Double, held : () -> Bool, held_blocks_dismiss : Bool, wheel_passes : Bool, pointed : Option[() -> Bool], yields_to : Option[view::View], build_card : (view::View, view::View, motion::NodeWay, signals::Ref[OpenGate], signals::Signal[Option[view::View]], Int, () -> Unit, ) -> Unit, post_card? : (view::View) -> Unit, quiet? : () -> Bool, loc~ : String = "") -> HoverHand {
+fn hover_surface_controller(layer : TipLayer, anchor : view::View, owner : view::View, open_delay_ms : Double, close_delay_ms : Double, horizontal_corridor : Bool, held : () -> Bool, held_blocks_dismiss : Bool, wheel_passes : Bool, pointed : Option[() -> Bool], pointed_at : Option[() -> Option[(Double, Double)]], yields_to : Option[view::View], build_card : (view::View, view::View, motion::NodeWay, signals::Ref[OpenGate], signals::Signal[Option[view::View]], Int, () -> Unit, ) -> Unit, post_card? : (view::View) -> Unit, quiet? : () -> Bool, loc~ : String = "") -> HoverHand {
   let post_card = match post_card { Some(v2) => v2, None => fn(_) { } }
   let quiet = match quiet { Some(q) => q, None => fn() { false } }
 
@@ -213,10 +213,40 @@ fn hover_surface_controller(layer : TipLayer, anchor : view::View, owner : view:
     }, loc="src/controls/hover_card_node.pion@ui")
     true
   }
+  let tracks_anchor_ptr = horizontal_corridor && pointed_at is Option::None
+  let anchor_was = signals::ref_new(false)
+  let last_on_anchor : signals::Ref[Option[(Double, Double)]] = signals::ref_new(Option::None)
+  let stop_anchor_ptr : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  let anchor_ptr_on = signals::ref_new(false)
+  let detach_anchor_ptr = fn() {
+    if anchor_ptr_on.v {
+      anchor_ptr_on.v = false
+      let stop = stop_anchor_ptr.v
+      stop_anchor_ptr.v = fn() { }
+      stop()
+    }
+  }
+  let attach_anchor_ptr = fn() {
+    guard tracks_anchor_ptr && !anchor_ptr_on.v && owner.alive() else { return }
+    anchor_ptr_on.v = true
+    stop_anchor_ptr.v = owner.on_window_pointer(fn(pos) {
+      if pos is Some(_) && anchor.alive() && signals::untracked(fn() {
+        ui::pointing() is .Mouse && !quiet() && !yielded(yields_to)
+      }) {
+        let (px, py) = owner.tree.pointer_said()
+        let (ax, ay, aw, ah) = anchor.placed_window_now()
+        if px >= ax && px <= ax + aw && py >= ay && py <= ay + ah {
+          last_on_anchor.v = Some((px, py))
+        }
+      }
+    })
+  }
   set_open.v = fn(on : Bool) {
     stop_due()
     if !on {
       by_hand.v = false
+      detach_anchor_ptr()
+      last_on_anchor.v = Option::None
       transient_release(hover_id.v)
       row_open.set(Option::None)
     }
@@ -244,6 +274,10 @@ fn hover_surface_controller(layer : TipLayer, anchor : view::View, owner : view:
       Some(h) if h.alive() => view::transition(within=h, fn() { open.set(on) })
       _ => open.set(on)
     }
+    if on && tracks_anchor_ptr && anchor_was.v {
+      last_on_anchor.v = Some(owner.tree.pointer_said())
+      attach_anchor_ptr()
+    }
   }
   // (its owner parked (a page switched away from, kept): closed at once, its timers called off by their own
   // (at_moment_active), nothing opened till it is back, so no card stands over the page come in its place where its
@@ -254,6 +288,9 @@ fn hover_surface_controller(layer : TipLayer, anchor : view::View, owner : view:
     fn() {
       active.v = false
       stop_due()
+      detach_anchor_ptr()
+      last_on_anchor.v = Option::None
+      anchor_was.v = false
       (set_open.v)(false)
     }
   })
@@ -261,9 +298,38 @@ fn hover_surface_controller(layer : TipLayer, anchor : view::View, owner : view:
   let rests_was = signals::ref_new(false)
   let keep_was = signals::ref_new(false)
   let takes_was = signals::ref_new(true)
+  let in_aim_corridor = fn() -> Bool {
+    if !horizontal_corridor {
+      return false
+    }
+    let leave_pt = match pointed_at {
+      Some(f) => f()
+      Option::None => last_on_anchor.v
+    }
+    match (leave_pt, card.untracked()) {
+      (Some((lx, ly)), Some(c)) if c.alive() => {
+        let (mx, my, mw, mh) = c.placed_window_now()
+        let (px, py) = owner.tree.pointer_said()
+        headless::submenu_in_aim_corridor(px, py, lx, ly, mx, my, mw, mh, buffer=floating_surface_gap)
+      }
+      _ => false
+    }
+  }
   owner.reacts(state, fn(s) {
     let (on_anchor, on_card, pressed, takes_now, keep) = s
     let at = owner.cause_at()
+    let was_on_anchor = anchor_was.v
+    anchor_was.v = on_anchor
+    if tracks_anchor_ptr && on_anchor {
+      last_on_anchor.v = Some(owner.tree.pointer_said())
+      if open.untracked() {
+        attach_anchor_ptr()
+      } else {
+        detach_anchor_ptr()
+      }
+    } else {
+      detach_anchor_ptr()
+    }
     if !held_blocks_dismiss {
       if !on_anchor && takes_now && takes_was.v {
         dismissed.v = false
@@ -308,7 +374,12 @@ fn hover_surface_controller(layer : TipLayer, anchor : view::View, owner : view:
       if by_hand.v || keep || on_anchor || on_card {
         stop_due()
       } else if due.v is Option::None {
-        due.v = Some(owner.at_moment_active(at + close_delay_ms, fn() {
+        let delay = if was_on_anchor && !on_anchor && in_aim_corridor() {
+          dmax(close_delay_ms, submenu_corridor_ms)
+        } else {
+          close_delay_ms
+        }
+        due.v = Some(owner.at_moment_active(at + delay, fn() {
           due.v = Option::None
           let (a, c, _, _, k) = signals::untracked(state)
           if !(a || c || k || by_hand.v) {
@@ -336,8 +407,11 @@ fn hover_surface_controller(layer : TipLayer, anchor : view::View, owner : view:
   }
   owner.owns(fn() {
     stop_due()
+    detach_anchor_ptr()
     transient_release(hover_id.v)
     way.put(0.0, loc="src/controls/hover_card_node.pion@ui")
+    last_on_anchor.v = Option::None
+    anchor_was.v = false
     set_open.v = fn(_) { }
     hc_ref.v = Option::None
   })
@@ -357,7 +431,7 @@ pub fn hover_card_node(layer : TipLayer, anchor : view::View, body : (view::View
 
   let owner = owner.unwrap_or(anchor)
   let quiet = match quiet { Some(q) => q, None => fn() { false } }
-  let hand = hover_surface_controller(layer, anchor, owner, hover_card_open_ms, hover_card_close_ms, held, true, true, pointed, yields_to, fn(t, holder, way, gate, row_open, hover_id, _close) {
+  let hand = hover_surface_controller(layer, anchor, owner, hover_card_open_ms, hover_card_close_ms, side == .Left || side == .Right, held, true, true, pointed, Option::None, yields_to, fn(t, holder, way, gate, row_open, hover_id, _close) {
     let look = fn() {
       let p = way.shown(t)
       (if way.target() > 0.5 { pop_in_for(t) } else { pop_out_for(t) }).at(p, p)
@@ -599,12 +673,12 @@ fn hover_panel_surface(t : view::View, holder : view::View, anchor : view::View,
 /// pointer leaves all of them and `!held()`. Escape (when no submenu is open), an outside press, or `anchor.takes_input()`
 /// becoming false closes it immediately (and closes any open submenu). When `pointed` is supplied, `anchor`'s gesture is untouched.
 
-pub fn hover_panel_node(layer : TipLayer, anchor : view::View, title : String, body : (view::View, () -> Unit) -> Unit, spec? : HoverPanelSpec, held? : () -> Bool, pointed? : () -> Bool, owner? : view::View, loc~ : String = "") -> HoverHand {
+pub fn hover_panel_node(layer : TipLayer, anchor : view::View, title : String, body : (view::View, () -> Unit) -> Unit, spec? : HoverPanelSpec, held? : () -> Bool, pointed? : () -> Bool, pointed_at? : () -> Option[(Double, Double)], owner? : view::View, loc~ : String = "") -> HoverHand {
   let spec = match spec { Some(x) => x, None => hover_panel_spec() }
   let held = match held { Some(x) => x, None => fn() { false } }
 
   let owner = owner.unwrap_or(anchor)
-  let hand = hover_surface_controller(layer, anchor, owner, spec.open_delay, spec.close_delay, held, false, false, pointed, Option::None, fn(t, holder, way, gate, row_open, hover_id, close) {
+  let hand = hover_surface_controller(layer, anchor, owner, spec.open_delay, spec.close_delay, spec.side == .Left || spec.side == .Right, held, false, false, pointed, pointed_at, Option::None, fn(t, holder, way, gate, row_open, hover_id, close) {
     t.lends(transient_parent_lent, hover_id) |> ignore
     hover_panel_surface(t, holder, anchor, Some(view::Opener::ByNode(anchor.id())), title, body, spec, way, gate, row_open, close, loc=loc)
   }, post_card=fn(v) { v.says(.Is(Some(view::said(.Dialog, label=title))), loc="src/controls/hover_card_node.pion@ui") |> ignore }, loc=loc)

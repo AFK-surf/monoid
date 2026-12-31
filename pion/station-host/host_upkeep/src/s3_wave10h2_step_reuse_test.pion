@@ -99,7 +99,7 @@ test "s3_wave10h2: non-stored_refs step_present hits on hit and hit:partial and 
     base_send(method, url, headers, body)
   })
   let pin_box = W10dPinBox::from_client(plain_level.client)
-  let open_l = fn() { Ok(w10d_open_pinned(level.client, pin_box)) }
+  let open_l = fn() -> Result[Catalog, String] { Ok(w10d_open_pinned(level.client, pin_box)) }
   let head = lps_head(10L, cas_files, all_chunks)
   let vp = LiveVerifiedPacks::new()
 
@@ -208,7 +208,7 @@ test "s3_wave10h2: step_present contention and sweep fail closed with 0 locked S
     if catalog_write_locks_held() > 0 { let _ = locked_s3_calls.fetch_add(1) }
     base_send(method, url, headers, body)
   })
-  let open_obs = fn() { Ok(w10d_open_pinned(obs_level.client, pin_box)) }
+  let open_obs = fn() -> Result[Catalog, String] { Ok(w10d_open_pinned(obs_level.client, pin_box)) }
   let single_cas : Map[String, Int64] = Map::new()
   single_cas.set(cas_h, cas_files[cas_h])
   let tf_s2 : Map[String, Int64] = Map::new()
@@ -296,7 +296,7 @@ test "s3_wave10h2: step_present contention and sweep fail closed with 0 locked S
     Retry(false) => panic("deleted c:<cas_h> must trigger Retry(true) in live_commit_pass, got Retry(false)")
     RetryKeepPacks => panic("deleted c:<cas_h> must trigger Retry(true) in live_commit_pass, got RetryKeepPacks")
     Committed(_) => panic("deleted c:<cas_h> must trigger Retry(true) in live_commit_pass, got Committed")
-    Stepped => panic("deleted c:<cas_h> must trigger Retry(true) in live_commit_pass, got Stepped")
+    Stepped(_) => panic("deleted c:<cas_h> must trigger Retry(true) in live_commit_pass, got Stepped")
   }
 
   // (b2) Replacing c:<cas_h> with an invalid object value also fails closed (Ok(None)).
@@ -405,7 +405,7 @@ test "s3_wave10h2: inv_state.refreshed keeps untouched reused_absent bucket and 
     }
     base_send(method, url, headers, body)
   })
-  let open_l = fn() { Ok(w10d_open_pinned(level.client, pin_box)) }
+  let open_l = fn() -> Result[Catalog, String] { Ok(w10d_open_pinned(level.client, pin_box)) }
   let want_s1 : Map[String, Int64] = Map::new()
   want_s1.set(h1, cas_files[h1])
   want_s1.set(h2, cas_files[h2])
@@ -479,7 +479,7 @@ test "s3_wave10h2: full live_publish commit writes f:/c: and restores bytes for 
   debug_assert(live_ok(open_cat().entries("h:")).length() == 0 && live_ok(open_cat().entries("f:")).length() == 0,
     "heads and f: cleared")
   let pin_box = W10dPinBox::from_client(level.client)
-  let open_l = fn() { Ok(w10d_open_pinned(level.client, pin_box)) }
+  let open_l = fn() -> Result[Catalog, String] { Ok(w10d_open_pinned(level.client, pin_box)) }
   let tf : Map[String, Int64] = Map::new()
   tf.set(s2, all_chunks[s2])
   tf.set(cas_h, cas_files[cas_h])
@@ -550,7 +550,7 @@ test "s3_wave10h2: allow_inv_yield hands off non-stored_refs step_present via se
     }
     base_send(method, url, headers, body)
   })
-  let open_l = fn() { Ok(w10d_open_pinned(level.client, pin_box)) }
+  let open_l = fn() -> Result[Catalog, String] { Ok(w10d_open_pinned(level.client, pin_box)) }
   let tf1 : Map[String, Int64] = Map::new()
   tf1.set(s2, all_chunks[s2])
   let cas1 : Map[String, Int64] = Map::new()

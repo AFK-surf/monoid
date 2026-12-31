@@ -104,6 +104,13 @@ fn ClientCore::said_mine_held(self : ClientCore, st : String, th : Int, before :
       oi -= 1
     }
   }
+  let agy_agents = match store::get_chat_by_thread_any(self.db, st, th) {
+    sql::SqlResult::Ok(Some(rec)) => match base_codec::json_parse(rec.json) {
+      base_codec::JsonParseResult::Ok(j) => present::cj_arr(j, "agents")
+      _ => []
+    }
+    _ => []
+  }
   let batches : Array[Array[base_codec::Json]] = []
   let batch_size = 64
   let mut end = candidates.length()
@@ -125,7 +132,8 @@ fn ClientCore::said_mine_held(self : ClientCore, st : String, th : Int, before :
         let out : Array[base_codec::Json] = []
         for m in present::merge_messages(xs, self.lang) {
           if present::cj_text(m, "authorKind") == Some("person") {
-            out.push(m)
+            let (expanded, _) = self.resolve_agy_entry(st, agy_agents, m)
+            out.push(expanded)
           }
         }
         out
@@ -164,12 +172,14 @@ fn ClientCore::said_mine_step(self : ClientCore, id : Int64, st : String, th : I
   if self.station_confirm_pending(st) {
     return Some(protocol::CoreEvent::Err(id, ClientCore::pending_confirm_err()))
   }
+  let snap_db = self.db
+  let snap_guard = store::DbGuard::new(["thread", "entry"], require_trusted=false)
+  let guard_ok = snap_guard.settle(snap_db) is store::DbSettle::Reset
   let last = self.entry_last(st, th, walk)
   let held = self.entry_top(st, th, walk)
   let high = held.unwrap_or(-1)
   let of = if high > last.unwrap_or(0) { high } else { last.unwrap_or(0) }
   let top = ceiling.unwrap_or(of)
-  let stamp = self.db.table_generation("entry")
   let mut page : Option[EntryGap] = None
   let mut failed = held.is_none() || last.is_none()
   let low : Option[Int] = if failed {
@@ -208,7 +218,7 @@ fn ClientCore::said_mine_step(self : ClientCore, id : Int64, st : String, th : I
   let waiting = answer(true)
   // Reuse a gap only at the current maximum, in this turn. Latest and After
   // need no descent. A different ceiling leaves the highest gap to another turn.
-  if stamp == self.db.table_generation("entry") && (page.is_some() || high < of || high < 0) {
+  if guard_ok && physical_equal(snap_db, self.db) && snap_guard.is_current(self.db) && (page.is_some() || high < of || high < 0) {
     return self.said_bring_page(id, st, th, before, top, epoch, ws, gen, walk, waiting, planned=page)
   }
   self.entry_resume(fn() -> Option[protocol::CoreEvent] {

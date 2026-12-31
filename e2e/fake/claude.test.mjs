@@ -17,10 +17,11 @@ const moved = (n) => `Moved to the background as #${n}, as a new message came. I
 const answered = (n, said, how = "ended") => `<message via="station" from="station" ts="1.${n}">\n#${n} (station_task), moved to the background before, ${how}:\n${said}\n</message>`;
 const PREPARED = '{"prepared":true}';
 
-/// The agent asked to prepare and start a task, on a station of these answers: to its `prepare`, to its `start`, and what
-/// comes as it waits for the answer of its nth call moved to the background (`waits`). What it called, what it posted of
-/// the two, its turn's result and its exit. It is ended with the test `t`, whose time may run out first.
-async function rigtask(t, { prepare, start = () => "started", waits = () => {} }) {
+/// The agent asked to prepare and start a task (in the words `asks`), on a station of these answers: to its `prepare`, to
+/// its `start`, and what comes as it waits for the answer of its nth call moved to the background (`waits`). What it
+/// called, what it posted of the two, its turn's result and its exit. It is ended with the test `t`, whose time may run
+/// out first.
+async function rigtask(t, { asks = "rigtask:box|true", prepare, start = () => "started", waits = () => {} }) {
   const dir = mkdtempSync(join(tmpdir(), "e2e-fake-"));
   const calls = [];
   let agent;
@@ -55,7 +56,7 @@ async function rigtask(t, { prepare, start = () => "started", waits = () => {} }
       signal: t.signal,
     });
     const exit = new Promise((done) => agent.on("exit", done).on("error", done));
-    hands.give('<message via="web" thread="CHAT/1.1" from="lin@example.com" ts="1.2">\nrigtask:box|true\n</message>');
+    hands.give(`<message via="web" thread="CHAT/1.1" from="lin@example.com" ts="1.2">\n${asks}\n</message>`);
     // (it says each time that it reads what came: first this message, then what may have come as a call of its was moved)
     let reads = 0;
     let result;
@@ -65,8 +66,8 @@ async function rigtask(t, { prepare, start = () => "started", waits = () => {} }
       if (frame.type === "result") hands.end((result = frame));
     }
     const code = await exit;
-    const post = calls.find((c) => c.startsWith("rigtask "));
-    return { calls: calls.map((c) => (c === post ? "post" : c)), posted: post?.replace(/^rigtask \S+: /, ""), result, code };
+    const post = calls.find((c) => /^(rigtask|calls) /.test(c));
+    return { calls: calls.map((c) => (c === post ? "post" : c)), posted: post?.replace(/^\w+ \S+: /, ""), result, code };
   } finally {
     agent?.kill("SIGKILL");
     station.close();
@@ -113,4 +114,63 @@ test("a call moved to the background that no message answers: the turn fails, an
   assert.match(ran.result.result, /moved to the background as #3 was never answered/);
   assert.deepEqual(ran.calls, ["prepare"]);
   assert.equal(ran.code, 1);
+});
+
+async function notice(t, text) {
+  const dir = mkdtempSync(join(tmpdir(), "e2e-fake-"));
+  const calls = [];
+  let agent;
+  const station = createServer(async (req, res) => {
+    let body = "";
+    for await (const part of req) body += part;
+    const { id, method, params } = JSON.parse(body);
+    if (method === "tools/call") calls.push({ name: params.name, args: params.arguments });
+    res.end(JSON.stringify({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: "Recorded." }] } }));
+  });
+  try {
+    await once(station.listen(0, "127.0.0.1"), "listening");
+    const mcp = { mcpServers: { stillfail: { url: `http://127.0.0.1:${station.address().port}/mcp` } } };
+    agent = spawn(process.execPath, [fileURLToPath(new URL("claude.mjs", import.meta.url)), "--session-id", "s", "--mcp-config", JSON.stringify(mcp)], {
+      cwd: dir,
+      env: { PATH: dirname(process.execPath), HOME: dir, STILLFAIL_MCP_TOKEN: "t", FAKE_DUMP: join(dir, "dump") },
+      stdio: ["pipe", "pipe", "inherit"],
+      signal: t.signal,
+    });
+    const exit = new Promise((done) => agent.on("exit", done).on("error", done));
+    agent.stdin.write(JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "text", text }] } }) + "\n");
+    let result;
+    for await (const line of createInterface({ input: agent.stdout })) {
+      const frame = JSON.parse(line);
+      if (frame.type === "result") {
+        result = frame;
+        agent.stdin.end();
+      }
+    }
+    return { calls, result, code: await exit };
+  } finally {
+    agent?.kill("SIGKILL");
+    station.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+for (const [label, line] of [
+  ["ended with a signal", 'Job "drill-3a6958" (job_19b62cb5) ended with a signal.'],
+  ["ended with exit code 0", 'Job "drill-3a6958" (job_19b62cb5) ended with exit code 0.'],
+  ["is due", 'Job "reflect" (job_19b62cb5) is due: Run the check'],
+]) {
+  test(`a station job notice (${label}) calls chat_state`, LIMIT, async (t) => {
+    const ran = await notice(t, `<message via="station" from="station" ts="1.9">\n${line}\n</message>`);
+    assert.deepEqual(ran.calls, [{ name: "chat_state", args: { kind: "all_done", done: "noted the station notice" } }]);
+    assert.equal(ran.result?.is_error, false);
+    assert.equal(ran.code, 0);
+  });
+}
+
+test("the calls a message names, one after another: the second waits for the first's answer from the background", LIMIT, async (t) => {
+  const asks = `calls:7|${JSON.stringify([["station_task", { action: "prepare" }], ["station_task", { action: "start" }]])}`;
+  const ran = await rigtask(t, { asks, prepare: () => moved(3), waits: (n, { give }) => n === 1 && give(answered(3, PREPARED)) });
+  assert.deepEqual(JSON.parse(ran.posted), [PREPARED, "started"]);
+  assert.deepEqual(ran.calls, ["prepare", "start", "post", "chat_state"]);
+  assert.equal(ran.code, 0);
 });

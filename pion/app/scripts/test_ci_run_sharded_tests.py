@@ -555,6 +555,8 @@ def main() -> int:
             "head, rest = args[:4], args[4:]",
             "while rest[:1] == ['-D']:",
             "    defines.append(rest[1]); rest = rest[2:]",
+            "if rest[:1] == ['--write-reach'] and len(rest) >= 2 and os.path.basename(rest[1]).startswith('reach-warm-'):",
+            "    rest = rest[2:]",
             "if head != ['test', '--release', '--no-run', '--json'] or rest[:1] != ['-o'] or len(rest) != 3:",
             "    print(f'unexpected pionc args {args}', file=sys.stderr); sys.exit(9)",
             "if 'INVAR_TEST_MOTION' in os.environ or 'INVAR_TEST_FPS' in os.environ:",
@@ -1212,6 +1214,168 @@ class ShardedRunnerSignalTests(unittest.TestCase):
     def test_build_sigterm_cleans_pionc_process_group(self) -> None:
         self._run_cancel_scenario(stage="build", sig=signal.SIGTERM, expected_rc=143)
 
+    def _run_with_reach_stub(self, extra_args: list[str], env_override: dict[str, str] | None = None) -> tuple[subprocess.CompletedProcess[str], list[list[str]], str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = os.path.join(tmp, "pkg_warm")
+            os.makedirs(os.path.join(pkg, "src"))
+            Path(os.path.join(pkg, "pion.toml")).write_text('[package]\nname = "pkg_warm"\nversion = "0.1.0"\n')
+            Path(os.path.join(pkg, "src", "alpha_test.pion")).write_text("test alpha { }\n")
+            log_path = os.path.join(tmp, "invocations.jsonl")
+            stub = os.path.join(tmp, "stub_pionc.py")
+            stub_src = "\n".join([
+                "#!/usr/bin/env python3",
+                "import json, os, pathlib, sys",
+                "args = sys.argv[1:]",
+                "with open(os.environ['STUB_LOG'], 'a', encoding='utf-8') as lf:",
+                "    lf.write(json.dumps(args) + chr(10))",
+                "out = args[args.index('-o') + 1]",
+                "defines = [args[i + 1] for i in range(len(args)) if args[i] == '-D']",
+                "baked = ','.join(defines)",
+                "bin_lines = [",
+                "    '#!/usr/bin/env python3',",
+                "    'import sys',",
+                "    '# built with: ' + baked,",
+                "    'if \"--list\" in sys.argv:',",
+                "    '    print(\"alpha\")',",
+                "    'else:',",
+                "    '    tok = sys.argv[2]',",
+                "    '    print(tok)',",
+                "    '    for _ in sys.argv[3:]:',",
+                "    '        print(tok)',",
+                "]",
+                "pathlib.Path(out).write_text(chr(10).join(bin_lines) + chr(10), encoding='utf-8')",
+                "os.chmod(out, 0o755)",
+                "if '--write-reach' in args:",
+                "    wr = args[args.index('--write-reach') + 1]",
+                "    snap = {",
+                "        'format': 'reach-snap-v1',",
+                "        'hash_mode': 'ast-v1',",
+                "        'verified': False,",
+                "        'defines': defines,",
+                "        'packages': [{'package': 'pkg_warm', 'env_fp': '0' * 64, 'tests': [{'name': 'alpha', 'fp': '1' * 64}]}],",
+                "    }",
+                "    pathlib.Path(wr).write_text(json.dumps(snap), encoding='utf-8')",
+                "entry = {'package': 'pkg_warm', 'binary': out, 'env': {'PION_TEST_PKG_DIR': '/stub/pkg'}, 'tests': ['alpha'], 'files': ['src/alpha_test.pion'], 'selected': [0]}",
+                "print(json.dumps({'ok': True, 'no_run': True, 'binaries': [entry]}))",
+            ]) + "\n"
+            Path(stub).write_text(stub_src, encoding="utf-8")
+            os.chmod(stub, 0o755)
+            # Clear GitHub event env so tests are deterministic regardless of host env.
+            env = {k: v for k, v in os.environ.items() if k not in ("GITHUB_REF", "GITHUB_EVENT_NAME")}
+            env.update({"PIONC": stub, "STUB_LOG": log_path})
+            if env_override:
+                env.update(env_override)
+            proc = run_runner([pkg, "--shard", "1/1", *extra_args], env)
+            calls = [json.loads(ln) for ln in Path(log_path).read_text(encoding="utf-8").splitlines()] if os.path.exists(log_path) else []
+            return proc, calls, tmp
+
+    def test_build_only_warms_distinct_temp_reach_per_variant(self) -> None:
+        proc, calls, _ = self._run_with_reach_stub(["--build-only", "--motion-fps", "60,120"])
+        self.assertEqual(proc.returncode, 0, msg=proc.stdout + proc.stderr)
+        self.assertEqual(len(calls), 3, msg=calls)
+        wr_paths: list[str] = []
+        for argv in calls:
+            self.assertIn("--write-reach", argv, msg=argv)
+            wr = argv[argv.index("--write-reach") + 1]
+            self.assertTrue(os.path.basename(wr).startswith("reach-warm-"), msg=wr)
+            self.assertFalse(os.path.exists(wr), msg=f"temp reach file leaked: {wr}")
+            self.assertFalse(os.path.exists(os.path.dirname(wr)), msg=f"temp dir leaked: {os.path.dirname(wr)}")
+            wr_paths.append(wr)
+        self.assertEqual(len(set(wr_paths)), 3, msg=wr_paths)
+
+    def test_build_only_with_known_fail_file_is_allowed_and_warms_reach(self) -> None:
+        with tempfile.TemporaryDirectory() as ktmp:
+            kf = os.path.join(ktmp, "kf.json")
+            Path(kf).write_text(json.dumps({"tests": {"alpha": {"expected_lines": ["x"]}}}))
+            proc, calls, _ = self._run_with_reach_stub(["--build-only", "--known-fail-file", kf])
+        self.assertEqual(proc.returncode, 0, msg=proc.stdout + proc.stderr)
+        self.assertEqual(len(calls), 1, msg=calls)
+        self.assertIn("--write-reach", calls[0])
+        self.assertTrue(os.path.basename(calls[0][calls[0].index("--write-reach") + 1]).startswith("reach-warm-"))
+
+    def test_main_cas_saving_events_warm_reach_while_pr_does_not(self) -> None:
+        for ev in ("push", "schedule", "workflow_dispatch"):
+            proc, calls, _ = self._run_with_reach_stub([], {"GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": ev})
+            self.assertEqual(proc.returncode, 0, msg=f"{ev}: {proc.stdout}{proc.stderr}")
+            self.assertEqual(len(calls), 1, msg=ev)
+            self.assertIn("--write-reach", calls[0], msg=ev)
+            wr = calls[0][calls[0].index("--write-reach") + 1]
+            self.assertTrue(os.path.basename(wr).startswith("reach-warm-"), msg=wr)
+            self.assertFalse(os.path.exists(wr), msg=wr)
+        # PRs never save pion-ui-cas-*, so they must not pay extra --write-reach cost.
+        proc_pr, calls_pr, _ = self._run_with_reach_stub([], {"GITHUB_REF": "refs/pull/1/merge", "GITHUB_EVENT_NAME": "pull_request"})
+        self.assertEqual(proc_pr.returncode, 0, msg=proc_pr.stdout + proc_pr.stderr)
+        self.assertEqual(len(calls_pr), 1)
+        self.assertNotIn("--write-reach", calls_pr[0])
+
+    def test_affected_from_valid_skips_temp_reach_while_missing_falls_back(self) -> None:
+        with tempfile.TemporaryDirectory() as atmp:
+            snap = {
+                "format": "reach-snap-v1",
+                "hash_mode": "ast-v1",
+                "verified": True,
+                "packages": [{"package": "pkg_warm", "env_fp": "0" * 64, "tests": [{"name": "alpha", "fp": "1" * 64}]}],
+            }
+            Path(os.path.join(atmp, "default.json")).write_text(json.dumps(snap))
+            proc_hit, calls_hit, _ = self._run_with_reach_stub(["--build-only", "--affected-from-dir", atmp])
+            self.assertEqual(proc_hit.returncode, 0, msg=proc_hit.stdout + proc_hit.stderr)
+            self.assertEqual(len(calls_hit), 1)
+            self.assertIn("--affected-from", calls_hit[0])
+            self.assertNotIn("--write-reach", calls_hit[0])
+        with tempfile.TemporaryDirectory() as etmp:
+            proc_miss, calls_miss, _ = self._run_with_reach_stub(["--build-only", "--affected-from-dir", etmp])
+            self.assertEqual(proc_miss.returncode, 0, msg=proc_miss.stdout + proc_miss.stderr)
+            self.assertEqual(len(calls_miss), 1)
+            self.assertNotIn("--affected-from", calls_miss[0])
+            self.assertIn("--write-reach", calls_miss[0])
+            self.assertTrue(os.path.basename(calls_miss[0][calls_miss[0].index("--write-reach") + 1]).startswith("reach-warm-"))
+
+    def test_reach_snap_v1_v2_accept_preserve_fields_and_reject_v3(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pure_fp = "a" * 64
+            for fmt in ("reach-snap-v1", "reach-snap-v2"):
+                raw = Path(tmp, f"{fmt}.raw.json")
+                dst = Path(tmp, f"{fmt}.verified.json")
+                pkg_entry = {
+                    "package": "host_sessions",
+                    "stable_id": "host_sessions",
+                    "env_fp": "0" * 64,
+                    "tests": [
+                        {"name": "keep_me", "fp": "1" * 64},
+                        {"name": "drop_me", "fp": "2" * 64},
+                    ],
+                }
+                if fmt == "reach-snap-v2":
+                    pkg_entry["pure_inits_fp"] = pure_fp
+                raw.write_text(json.dumps({
+                    "format": fmt,
+                    "hash_mode": "noline-v1",
+                    "verified": False,
+                    "packages": [pkg_entry],
+                }))
+                runner_mod._write_verified_reach_snap(str(raw), str(dst), {"keep_me"}, set())
+                loaded = runner_mod._load_verified_reach_snap(str(dst))
+                self.assertIsNotNone(loaded, fmt)
+                assert loaded is not None
+                self.assertEqual(loaded["format"], fmt)
+                self.assertTrue(loaded["verified"])
+                self.assertEqual([t["name"] for t in loaded["packages"][0]["tests"]], ["keep_me"])
+                if fmt == "reach-snap-v2":
+                    self.assertEqual(loaded["packages"][0].get("pure_inits_fp"), pure_fp)
+                else:
+                    self.assertNotIn("pure_inits_fp", loaded["packages"][0])
+
+            bad_v3 = Path(tmp, "v3.raw.json")
+            bad_v3.write_text(json.dumps({
+                "format": "reach-snap-v3",
+                "hash_mode": "noline-v1",
+                "verified": True,
+                "packages": [{"package": "p", "stable_id": "p", "env_fp": "0" * 64, "tests": []}],
+            }))
+            self.assertIsNone(runner_mod._load_verified_reach_snap(str(bad_v3)))
+            with self.assertRaises(ValueError):
+                runner_mod._write_verified_reach_snap(str(bad_v3), str(Path(tmp, "v3.out.json")), set(), set())
+
     def test_parallel_build_sigterm_cleans_pionc_process_group(self) -> None:
         self._run_cancel_scenario(stage="build_parallel", sig=signal.SIGTERM, expected_rc=143)
 
@@ -1469,6 +1633,289 @@ class ShardedRunnerOverlapTests(unittest.TestCase):
                 data = json.load(f)
             self.assertTrue(_wait_pid_dead(data["child_pid"], 2.0))
             self.assertTrue(_wait_pid_dead(data["grand_pid"], 2.0))
+
+    def test_affected_from_dir_and_write_reach_dir_per_variant(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="test-sharded-reach-") as tmp:
+            pkg = _make_stub_pkg(tmp)
+            reach_out = os.path.join(tmp, "reach-out")
+            stub_pionc = os.path.join(tmp, "stub_pionc.py")
+            # Stub testbin passes chunk; if STUB_ISOLATE_BETA=1, chunk fails and isolated rerun passes beta.
+            chunk_code = (
+                "#!/usr/bin/env python3\n"
+                "import os, sys\n"
+                "tok = sys.argv[2]\n"
+                "idxs = sys.argv[3:]\n"
+                "if os.environ.get('STUB_ISOLATE_BETA') == '1' and len(idxs) > 1 and '1' in idxs:\n"
+                "    print(f'{tok}')\n"
+                "    sys.exit(1)\n"
+                "for _ in idxs:\n"
+                "    print(tok)\n"
+                "print(tok)\n"
+            )
+            Path(stub_pionc).write_text("\n".join([
+                "#!/usr/bin/env python3",
+                "import json, os, sys",
+                "args = sys.argv[1:]",
+                "out = args[args.index('-o') + 1]",
+                "d = dict(args[i + 1].split('=', 1) for i in range(len(args)) if args[i] == '-D')",
+                "fps = d.get('INVAR_TEST_FPS', 'plain')",
+                "wr = args[args.index('--write-reach') + 1] if '--write-reach' in args else None",
+                "aff = args[args.index('--affected-from') + 1] if '--affected-from' in args else None",
+                "names = ['sig_alpha', 'sig_beta']",
+                "files = ['src/alpha_test.pion', 'src/beta_test.pion']",
+                "if wr:",
+                "    snap = {'format': 'reach-snap-v1', 'hash_mode': 'noline-v1', 'verified': False, 'packages': [{'package': 'sig_selftest', 'stable_id': 'packages/sig_selftest', 'env_fp': fps * 8, 'tests': [{'name': n, 'fp': f'{fps}:{n}'} for n in names]}]}",
+                "    open(wr, 'w', encoding='utf-8').write(json.dumps(snap))",
+                "sel = [0, 1]",
+                "if aff and os.path.isfile(aff):",
+                "    base = json.loads(open(aff, encoding='utf-8').read())",
+                "    if base.get('verified') is True and base['packages'][0]['env_fp'] == fps * 8:",
+                "        held = {t['name']: t['fp'] for t in base['packages'][0]['tests']}",
+                "        sel = [i for i, n in enumerate(names) if held.get(n) != f'{fps}:{n}']",
+                "        if os.environ.get('STUB_BAD_SELECTION') == '1': sel = [99]",
+                f"with open(out, 'w', encoding='utf-8') as f: f.write({chunk_code!r} + '# ' + fps + '\\n')",
+                "os.chmod(out, 0o755)",
+                "entry = {'package': 'sig_selftest', 'binary': out, 'env': {}, 'tests': names, 'files': files, 'selected': sel}",
+                "payload = {'ok': True, 'no_run': True, 'binaries': [entry]}",
+                "if aff:",
+                "    payload['selection'] = {'packages': [{'package': 'sig_selftest', 'candidates': len(names), 'selected': len(sel), 'skipped': len(names) - len(sel)}]}",
+                "print(json.dumps(payload))",
+            ]) + "\n")
+            os.chmod(stub_pionc, 0o755)
+            env = dict(os.environ, PIONC=stub_pionc)
+            cmd = [
+                pkg, "--shard", "1/1", "--motion-fps", "60,120",
+                "--motion-include-file", "beta_test.pion",
+                "--chunk-size", "2", "--jobs", "2",
+                "--write-reach-dir", reach_out,
+            ]
+            r1 = run_runner(cmd, env)
+            self.assertEqual(r1.returncode, 0, r1.stderr + r1.stdout)
+            plain = json.loads(Path(reach_out, "default.json").read_text())
+            m60 = json.loads(Path(reach_out, "INVAR_TEST_FPS-60__INVAR_TEST_MOTION-judge.json").read_text())
+            m120 = json.loads(Path(reach_out, "INVAR_TEST_FPS-120__INVAR_TEST_MOTION-judge.json").read_text())
+            self.assertTrue(plain["verified"] and m60["verified"] and m120["verified"])
+            self.assertEqual([t["name"] for t in plain["packages"][0]["tests"]], ["sig_alpha", "sig_beta"])
+            # Motion subset variants must ONLY keep tests selected in the motion pass.
+            self.assertEqual([t["name"] for t in m60["packages"][0]["tests"]], ["sig_beta"])
+            self.assertEqual([t["name"] for t in m120["packages"][0]["tests"]], ["sig_beta"])
+
+            # Zero-change rerun with --affected-from-dir skips 2/2 plain and 1/1 per motion variant.
+            r2 = run_runner(cmd + ["--affected-from-dir", reach_out], env)
+            self.assertEqual(r2.returncode, 0, r2.stderr + r2.stdout)
+            self.assertIn("Affected filter for " + pkg + ": 0/2 selected (2 skipped by baseline)", r2.stdout)
+            self.assertIn("[motion 60fps]: 0/1 selected (1 skipped by baseline)", r2.stdout)
+            self.assertIn("[motion 120fps]: 0/1 selected (1 skipped by baseline)", r2.stdout)
+
+            # Inconsistent selection fails closed and runs all tests.
+            r_bad = run_runner(cmd + ["--affected-from-dir", reach_out], dict(env, STUB_BAD_SELECTION="1"))
+            self.assertEqual(r_bad.returncode, 0, r_bad.stderr + r_bad.stdout)
+            self.assertNotIn("0/2 selected", r_bad.stdout)
+            self.assertIn("passed=2", r_bad.stdout)
+
+            # Isolated rerun omits every test from the failed batch so the next run re-verifies them.
+            reach_iso = os.path.join(tmp, "reach-iso")
+            cmd_iso = [pkg, "--shard", "1/1", "--chunk-size", "2", "--jobs", "1", "--write-reach-dir", reach_iso]
+            r_iso = run_runner(cmd_iso, dict(env, STUB_ISOLATE_BETA="1"))
+            self.assertEqual(r_iso.returncode, 0, r_iso.stderr + r_iso.stdout)
+            iso_snap = json.loads(Path(reach_iso, "default.json").read_text())
+            self.assertEqual([t["name"] for t in iso_snap["packages"][0]["tests"]], [])
+
+
+    def test_write_reach_dir_known_fail_guard(self) -> None:
+        import subprocess
+        import sys
+        import tempfile
+
+        runner = str(Path(__file__).resolve().parent / "ci_run_sharded_tests.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            missing_pkg = os.path.join(tmp, "no_such_pkg")
+            out_dir = os.path.join(tmp, "reach_out")
+            empty_kf = os.path.join(tmp, "empty.json")
+            nonempty_kf = os.path.join(tmp, "nonempty.json")
+            Path(empty_kf).write_text(json.dumps({"tests": {}}), encoding="utf-8")
+            Path(nonempty_kf).write_text(
+                json.dumps({"tests": {"foo": {"expected_lines": ["boom"]}}}),
+                encoding="utf-8",
+            )
+
+            for flag in ("--known-fail-file", "--motion-known-fail-file"):
+                r_bad = subprocess.run(
+                    [sys.executable, "-B", runner, missing_pkg, "--shard", "1/1", flag, nonempty_kf, "--write-reach-dir", out_dir],
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(r_bad.returncode, 2, r_bad.stderr)
+                self.assertIn("cannot be used with known-fail files", r_bad.stderr)
+
+                r_empty = subprocess.run(
+                    [sys.executable, "-B", runner, missing_pkg, "--shard", "1/1", flag, empty_kf, "--write-reach-dir", out_dir],
+                    capture_output=True, text=True,
+                )
+                self.assertNotIn("cannot be used with known-fail files", r_empty.stderr)
+
+    def test_linked_file_written_before_tests_and_on_build_only(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="test-sharded-linked-") as tmp:
+            pkg = _make_stub_pkg(tmp)
+            stub_pionc = os.path.join(tmp, "stub_pionc.py")
+            # Testbin asserts the --linked-file marker already exists before running any test.
+            chunk_code = (
+                "#!/usr/bin/env python3\n"
+                "import os, sys\n"
+                "marker = os.environ['STUB_LINKED_FILE']\n"
+                "if os.environ.get('STUB_BUILD_ONLY') == '1':\n"
+                "    print('testbin must not run in build-only', file=sys.stderr)\n"
+                "    sys.exit(9)\n"
+                "if not os.path.isfile(marker):\n"
+                "    print(f'missing linked marker before test: {marker}', file=sys.stderr)\n"
+                "    sys.exit(1)\n"
+                "tok = sys.argv[2]\n"
+                "print(tok)\n"
+                "for _ in sys.argv[3:]: print(tok)\n"
+            )
+            Path(stub_pionc).write_text("\n".join([
+                "#!/usr/bin/env python3",
+                "import json, os, sys",
+                "marker = os.environ['STUB_LINKED_FILE']",
+                "if os.path.exists(marker):",
+                "    print(f'linked marker created prematurely before link completed: {marker}', file=sys.stderr)",
+                "    sys.exit(8)",
+                "if os.environ.get('STUB_LINK_FAIL') == '1':",
+                "    print('simulated link rc=4', file=sys.stderr)",
+                "    sys.exit(4)",
+                "args = sys.argv[1:]",
+                "out = args[args.index('-o') + 1]",
+                f"with open(out, 'w', encoding='utf-8') as f: f.write({chunk_code!r})",
+                "os.chmod(out, 0o755)",
+                "entry = {'package': 'sig_selftest', 'binary': out, 'env': {}, 'tests': ['sig_alpha', 'sig_beta'], 'files': ['src/alpha_test.pion', 'src/beta_test.pion'], 'selected': [0, 1]}",
+                "print(json.dumps({'ok': True, 'no_run': True, 'binaries': [entry]}))",
+            ]) + "\n")
+            os.chmod(stub_pionc, 0o755)
+
+            linked_run = os.path.join(tmp, "nested", "dir", "sfapp-linked.ok")
+            r_run = run_runner(
+                [pkg, "--shard", "1/1", "--chunk-size", "2", "--jobs", "1", "--linked-file", linked_run],
+                dict(os.environ, PIONC=stub_pionc, STUB_LINKED_FILE=linked_run),
+            )
+            self.assertEqual(r_run.returncode, 0, r_run.stderr + r_run.stdout)
+            self.assertIn("passed=2, expected_upstream_red=0, unexpected_failed=0", r_run.stdout)
+            self.assertTrue(os.path.isfile(linked_run))
+            self.assertEqual(os.listdir(os.path.dirname(linked_run)), ["sfapp-linked.ok"])
+
+            linked_bo = os.path.join(tmp, "bo", "sfapp-linked.ok")
+            r_bo = run_runner(
+                [pkg, "--shard", "1/1", "--build-only", "--linked-file", linked_bo],
+                dict(os.environ, PIONC=stub_pionc, STUB_LINKED_FILE=linked_bo, STUB_BUILD_ONLY="1"),
+            )
+            self.assertEqual(r_bo.returncode, 0, r_bo.stderr + r_bo.stdout)
+            self.assertIn("Build only: ran no test", r_bo.stdout)
+            self.assertTrue(os.path.isfile(linked_bo))
+            self.assertEqual(os.listdir(os.path.dirname(linked_bo)), ["sfapp-linked.ok"])
+
+            linked_empty = os.path.join(tmp, "empty", "sfapp-linked.ok")
+            r_empty = run_runner(
+                [pkg, "--shard", "3/3", "--allow-empty-shard", "--linked-file", linked_empty],
+                dict(os.environ, PIONC=stub_pionc, STUB_LINKED_FILE=linked_empty),
+            )
+            self.assertEqual(r_empty.returncode, 0, r_empty.stderr + r_empty.stdout)
+            self.assertTrue(os.path.isfile(linked_empty))
+            self.assertEqual(os.listdir(os.path.dirname(linked_empty)), ["sfapp-linked.ok"])
+
+            linked_fail = os.path.join(tmp, "fail", "sfapp-linked.ok")
+            r_fail = run_runner(
+                [pkg, "--shard", "1/1", "--linked-file", linked_fail],
+                dict(os.environ, PIONC=stub_pionc, STUB_LINKED_FILE=linked_fail, STUB_LINK_FAIL="1"),
+            )
+            self.assertEqual(r_fail.returncode, 2, r_fail.stderr + r_fail.stdout)
+            self.assertIn("simulated link rc=4", r_fail.stderr)
+            self.assertFalse(os.path.exists(linked_fail))
+
+    def test_failed_build_summarizes_large_json_and_truncates_non_json(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="test-sharded-rc4-") as tmp:
+            pkg = _make_stub_pkg(tmp)
+            stub_pionc = os.path.join(tmp, "stub_pionc_rc4.py")
+            Path(stub_pionc).write_text("\n".join([
+                "#!/usr/bin/env python3",
+                "import json, os, sys",
+                "mode = os.environ['STUB_RC4_MODE']",
+                "if mode == 'json':",
+                "    tests = [f'test_case_{i}' for i in range(3000)]",
+                "    files = [f'src/file_{i}_test.pion' for i in range(3000)]",
+                "    selected = list(range(3000))",
+                "    payload = {",
+                "        'ok': False,",
+                "        'no_run': True,",
+                "        'error': 'reach snapshot verification failed',",
+                "        'diagnostics': [{'code': 'E_WARN', 'message': 'kept top-level diagnostic'}],",
+                "        'packages': ['sfapp'],",
+                "        'reach_snapshot': {'ok': False, 'error': 'reach_mismatch'},",
+                "        'selection': {'packages': [{'package': 'sfapp', 'candidates': 3000, 'selected': 0, 'skipped': 0}]},",
+                "        'binaries': [{'package': 'sfapp', 'binary': '/tmp/sfapp-testbin', 'tests': tests, 'files': files, 'selected': selected}],",
+                "    }",
+                "    print(json.dumps(payload))",
+                "    print('drv_reach_rebuild_pkg_no_qbe: reach_mismatch', file=sys.stderr)",
+                "    sys.exit(4)",
+                "if mode == 'diag':",
+                "    print(json.dumps({'ok': False, 'diagnostics': [{'code': 'E_TYPE', 'message': 'bad type'}]}))",
+                "    sys.exit(1)",
+                "if mode == 'nested':",
+                "    print('[' * 2500 + ']' * 2500)",
+                "    print('deep nested stderr', file=sys.stderr)",
+                "    sys.exit(4)",
+                "print('HEAD_SENTINEL_' + ('x' * 10000) + '_TAIL_SENTINEL')",
+                "print('non-json stderr detail', file=sys.stderr)",
+                "sys.exit(4)",
+            ]) + "\n")
+            os.chmod(stub_pionc, 0o755)
+
+            r_json = run_runner(
+                [pkg, "--shard", "1/1"],
+                dict(os.environ, PIONC=stub_pionc, STUB_RC4_MODE="json"),
+            )
+            self.assertEqual(r_json.returncode, 2)
+            self.assertIn("rc=4", r_json.stderr)
+            self.assertIn('"error":"reach_mismatch"', r_json.stderr)
+            self.assertIn('"selection":', r_json.stderr)
+            self.assertIn('"diagnostics":', r_json.stderr)
+            self.assertIn("E_WARN", r_json.stderr)
+            self.assertIn('"tests_count":3000', r_json.stderr)
+            self.assertIn('"files_count":3000', r_json.stderr)
+            self.assertIn('"selected_count":3000', r_json.stderr)
+            self.assertIn('"package":"sfapp"', r_json.stderr)
+            self.assertIn('"binary":"/tmp/sfapp-testbin"', r_json.stderr)
+            self.assertIn("drv_reach_rebuild_pkg_no_qbe: reach_mismatch", r_json.stderr)
+            self.assertNotIn("test_case_2999", r_json.stderr)
+            self.assertNotIn("src/file_2999_test.pion", r_json.stderr)
+            self.assertNotIn('"selected":[', r_json.stderr)
+            self.assertLess(len(r_json.stderr), 1200)
+
+            r_diag = run_runner(
+                [pkg, "--shard", "1/1"],
+                dict(os.environ, PIONC=stub_pionc, STUB_RC4_MODE="diag"),
+            )
+            self.assertEqual(r_diag.returncode, 2)
+            self.assertIn('"diagnostics"', r_diag.stderr)
+            self.assertIn("E_TYPE", r_diag.stderr)
+            self.assertIn("bad type", r_diag.stderr)
+
+            r_nested = run_runner(
+                [pkg, "--shard", "1/1"],
+                dict(os.environ, PIONC=stub_pionc, STUB_RC4_MODE="nested"),
+            )
+            self.assertEqual(r_nested.returncode, 2)
+            self.assertIn("bytes omitted", r_nested.stderr)
+            self.assertIn("deep nested stderr", r_nested.stderr)
+            self.assertNotIn("Traceback", r_nested.stderr)
+
+            r_text = run_runner(
+                [pkg, "--shard", "1/1"],
+                dict(os.environ, PIONC=stub_pionc, STUB_RC4_MODE="text"),
+            )
+            self.assertEqual(r_text.returncode, 2)
+            self.assertIn("HEAD_SENTINEL_", r_text.stderr)
+            self.assertIn("_TAIL_SENTINEL", r_text.stderr)
+            self.assertIn("bytes omitted", r_text.stderr)
+            self.assertIn("non-json stderr detail", r_text.stderr)
+            self.assertLess(len(r_text.stderr), 5000)
 
 
 if __name__ == "__main__":

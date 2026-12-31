@@ -25,11 +25,13 @@ import type { Node } from "typescript";
 import { type Lang, lex } from "./lex.ts";
 
 export const MAIN_SCOPE_SOURCE =
-  "^(station/test|cloud/test|test|e2e)/|^pion/(.+/)?tests/|^client/shell/(src/tests|tests/.+)\\.rs$|^libs/mesh-transport/tests/.+\\.rs$|^station/native/rescue/tests/.+\\.rs$";
+  "^(station/test|cloud/test|test|e2e)/|^pion/(.+/)?tests?/|^client/(shell|iroh-wasm)/src/.+\\.rs$|^client/shell/tests/.+\\.rs$|^libs/mesh-transport/(src|tests)/.+\\.rs$|^station/native/(mesh|rescue|screen|screen-linux)/src/.+\\.rs$|^station/native/rescue/tests/.+\\.rs$";
 export const PION_UNIT_SOURCE = "^pion/.+_test\\.(pion|c)$";
 export const META_TRIGGER_SOURCE = "^scripts/(test-sleeps\\.(ts|allow\\.json)|side\\.sh|lex\\.ts)$";
 export const SCOPE = new RegExp(`(?:${MAIN_SCOPE_SOURCE})|(?:${PION_UNIT_SOURCE})`);
 export const PION_UNIT = new RegExp(PION_UNIT_SOURCE);
+const RUST_EMBEDDED_SRC =
+  /^(?:client\/(?:shell|iroh-wasm)|libs\/mesh-transport|station\/native\/(?:mesh|rescue|screen|screen-linux))\/src\/(?!tests(?:\.rs$|\/)).+\.rs$/;
 const SOURCE = /\.(ts|mts|cts|js|mjs|cjs|rs|pion|c)$/;
 const WAITS = new Set(["setTimeout", "setInterval", "usleep", "nanosleep", "waitFor", "until"]);
 const SLEEPS = new Set(["sleep", "sleep_ms", "sleep_us", "Sleep", "SleepEx"]);
@@ -39,6 +41,9 @@ const TIMER_FNS = new Set(["setTimeout", "setInterval"]);
 // An identifier can precede the arguments, type arguments, an optional chain or a comment.
 // Let the parser handle Unicode escapes, non-ASCII trivia and merge conflict markers.
 const callStart = new RegExp(String.raw`(?:${[...WAITS, ...SLEEPS].join("|")})\s*[(<?/\u0085\u200b]|\\u|=======|>>>>>>>|\|{7}`);
+// Non-TS files (Pion, C, Rust) have no JS Unicode escapes or JSX/TS generic call syntax. A call token `word (`
+// must be separated from `(` only by whitespace, comments (`//`, `/*`), or C line splices (`\`).
+const nonTsCallStart = new RegExp(String.raw`\b(?:${[...WAITS, ...SLEEPS].join("|")})\b[\s\\]*(?:\(|\/\/|\/\*)`);
 // Importing or requiring a timer module can alias setTimeout/setInterval to any local name.
 const timerModuleStart = /["'`](?:node:)?timers(?:\/promises)?["'`]/;
 
@@ -54,6 +59,7 @@ export function waits(text: string, file = "x.ts"): number {
   const maybeTimerModule = lang === "ts" && timerModuleStart.test(text);
   if (!/setTimeout|setInterval|usleep|nanosleep|waitFor|until|sleep|Sleep/.test(text) && !maybeTimerModule) return 0;
   if (lang === "ts" && !callStart.test(text) && !maybeTimerModule) return 0;
+  if (lang !== "ts" && !nonTsCallStart.test(text)) return 0;
   const lines = text.split("\n");
   const clocked = (line: number) => (lines[line - 1] ?? "").includes("test-clock:");
   let n = 0;
@@ -250,6 +256,8 @@ export function waits(text: string, file = "x.ts"): number {
     return n;
   }
   const toks = lex(text, lang);
+  const scanRanges = lang === "rust" && RUST_EMBEDDED_SRC.test(file) ? rustCfgTestRanges(toks) : [[0, toks.length - 1] as const];
+  if (scanRanges.length === 0) return 0;
   const isCFnDef = (k: number): boolean => {
     if (lang !== "c") return false;
     let depth = 0;
@@ -260,14 +268,284 @@ export function waits(text: string, file = "x.ts"): number {
     }
     return false;
   };
-  toks.forEach((t, k) => {
-    if (t.kind !== "word" || toks[k + 1]?.text !== "(" || clocked(t.line)) return;
-    const prev = toks[k - 1]?.text;
-    const isFnDecl = prev === "fn" || (prev === ":" && toks[k - 2]?.text === ":" && toks[k - 4]?.text === "fn") || isCFnDef(k);
-    if (isFnDecl) return;
-    if (WAITS.has(t.text) || (SLEEPS.has(t.text) && prev !== ".")) n++;
-  });
+  for (const [start, end] of scanRanges) {
+    for (let k = start; k <= end; k++) {
+      const t = toks[k]!;
+      if (t.kind !== "word" || toks[k + 1]?.text !== "(" || clocked(t.line)) continue;
+      const prev = toks[k - 1]?.text;
+      const isFnDecl = prev === "fn" || (prev === ":" && toks[k - 2]?.text === ":" && toks[k - 4]?.text === "fn") || isCFnDef(k);
+      if (isFnDecl) continue;
+      if (WAITS.has(t.text) || (SLEEPS.has(t.text) && prev !== ".")) n++;
+    }
+  }
   return n;
+}
+
+type Token = ReturnType<typeof lex>[number];
+
+function findMatching(toks: readonly Token[], openIdx: number, open: string, close: string): number {
+  let depth = 0;
+  for (let j = openIdx; j < toks.length; j++) {
+    const t = toks[j]!;
+    if (t.kind !== "punct") continue;
+    if (t.text === open) depth++;
+    else if (t.text === close && --depth === 0) return j;
+  }
+  return -1;
+}
+
+function isCfgTestPredicate(pred: readonly Token[]): boolean {
+  if (pred.length === 0) return false;
+  if (pred.length === 1) return pred[0]!.kind === "word" && pred[0]!.text === "test";
+  if (
+    pred[0]!.kind === "word" &&
+    pred[0]!.text === "all" &&
+    pred[1]?.kind === "punct" &&
+    pred[1]!.text === "(" &&
+    findMatching(pred, 1, "(", ")") === pred.length - 1
+  ) {
+    let depth = 0;
+    let argStart = 2;
+    for (let i = 2; i < pred.length - 1; i++) {
+      const t = pred[i]!;
+      if (t.kind === "punct") {
+        if (t.text === "(" || t.text === "[" || t.text === "{") depth++;
+        else if (t.text === ")" || t.text === "]" || t.text === "}") depth--;
+        else if (t.text === "," && depth === 0) {
+          if (isCfgTestPredicate(pred.slice(argStart, i))) return true;
+          argStart = i + 1;
+        }
+      }
+    }
+    return isCfgTestPredicate(pred.slice(argStart, pred.length - 1));
+  }
+  return false;
+}
+
+function isCfgTestAttr(toks: readonly Token[], hashIdx: number): number {
+  if (toks[hashIdx]?.kind !== "punct" || toks[hashIdx]?.text !== "#") return -1;
+  if (toks[hashIdx + 1]?.kind !== "punct" || toks[hashIdx + 1]?.text !== "[") return -1;
+  const closeIdx = findMatching(toks, hashIdx + 1, "[", "]");
+  if (closeIdx < 0) return -1;
+  const inner = toks.slice(hashIdx + 2, closeIdx);
+  if (
+    inner.length < 3 ||
+    inner[0]!.kind !== "word" ||
+    inner[0]!.text !== "cfg" ||
+    inner[1]!.kind !== "punct" ||
+    inner[1]!.text !== "(" ||
+    findMatching(inner, 1, "(", ")") !== inner.length - 1
+  ) {
+    return -1;
+  }
+  return isCfgTestPredicate(inner.slice(2, -1)) ? closeIdx : -1;
+}
+
+function cfgTestItemEnd(toks: readonly Token[], start: number): number {
+  let h = start;
+  let sawQual = false;
+  let sawUnsafeOrAsync = false;
+  while (h < toks.length && toks[h]!.kind === "word") {
+    const w = toks[h]!.text;
+    if (w === "pub") {
+      h++;
+      if (toks[h]?.kind === "punct" && toks[h]?.text === "(") {
+        const e = findMatching(toks, h, "(", ")");
+        if (e < 0) break;
+        h = e + 1;
+      }
+    } else if (w === "extern") {
+      h++;
+      if (toks[h]?.kind === "lit") h++;
+    } else if (w === "default") {
+      h++;
+    } else if (w === "const") {
+      sawQual = true;
+      h++;
+    } else if (w === "unsafe" || w === "async") {
+      sawUnsafeOrAsync = true;
+      sawQual = true;
+      h++;
+    } else {
+      break;
+    }
+  }
+  const lead = toks[h]?.kind === "word" ? toks[h]!.text : "";
+  let m = h;
+  if (toks[m]?.kind === "punct" && toks[m]?.text === ":" && toks[m + 1]?.kind === "punct" && toks[m + 1]?.text === ":") {
+    m += 2;
+  }
+  let isMacroPath = false;
+  if (toks[m]?.kind === "word") {
+    m++;
+    while (
+      toks[m]?.kind === "punct" &&
+      toks[m]?.text === ":" &&
+      toks[m + 1]?.kind === "punct" &&
+      toks[m + 1]?.text === ":" &&
+      toks[m + 2]?.kind === "word"
+    ) {
+      m += 3;
+    }
+    if (toks[m]?.kind === "punct" && toks[m]?.text === "!") {
+      isMacroPath = true;
+      m++;
+      if (toks[m]?.kind === "word") m++;
+    }
+  }
+  const isMacroBlock = isMacroPath && toks[m]?.kind === "punct" && toks[m]?.text === "{";
+  const hasWhere =
+    lead === "fn" || lead === "impl" || lead === "trait" || lead === "struct" || lead === "enum" || lead === "union" || lead === "type";
+  const semiOnly =
+    !isMacroBlock &&
+    (lead === "let" || lead === "use" || lead === "static" || lead === "type" || (sawQual && lead !== "fn" && lead !== "impl" && lead !== "trait" && lead !== "struct" && lead !== "enum" && lead !== "union" && lead !== "mod" && !(sawUnsafeOrAsync && toks[h]?.kind === "punct" && toks[h]?.text === "{")));
+  const isBlock =
+    isMacroBlock ||
+    lead === "mod" ||
+    lead === "fn" ||
+    lead === "impl" ||
+    lead === "trait" ||
+    lead === "struct" ||
+    lead === "enum" ||
+    lead === "union" ||
+    lead === "if" ||
+    lead === "match" ||
+    lead === "for" ||
+    lead === "while" ||
+    lead === "loop" ||
+    (sawUnsafeOrAsync && toks[h]?.kind === "punct" && toks[h]?.text === "{") ||
+    (!sawQual && toks[start]?.kind === "punct" && toks[start]?.text === "{");
+  const isCtrl = lead === "if" || lead === "while" || lead === "match" || lead === "for";
+  const condStartWords = new Set(["if", "while", "match", "in", "unsafe", "async", "const"]);
+  const condStartPunct = new Set(["=", "!", "&", "|", "+", "-", "*", "/", "%", "^", "<", ">"]);
+  let ctrlState: "pattern" | "expr" | "body" = !isCtrl
+    ? "body"
+    : lead === "for" || ((lead === "if" || lead === "while") && toks[h + 1]?.kind === "word" && toks[h + 1]?.text === "let")
+      ? "pattern"
+      : "expr";
+  let paren = 0;
+  let bracket = 0;
+  let brace = 0;
+  let angle = 0;
+  let inCondBlock = false;
+  let lastClosedGenericIdx = -1;
+  let allowElse = lead === "if";
+  for (let j = start; j < toks.length; j++) {
+    const t = toks[j]!;
+    if (isCtrl && paren === 0 && bracket === 0 && brace === 0 && angle === 0 && t.kind === "word") {
+      if (ctrlState === "pattern" && lead === "for" && t.text === "in") {
+        ctrlState = "expr";
+        continue;
+      }
+      if (ctrlState === "expr" && t.text === "let") {
+        ctrlState = "pattern";
+        continue;
+      }
+    }
+    if (t.kind !== "punct") continue;
+    if (t.text === "(") paren++;
+    else if (t.text === ")") {
+      if (paren === 0 && bracket === 0 && brace === 0) return j - 1;
+      if (paren > 0) paren--;
+    } else if (t.text === "[") bracket++;
+    else if (t.text === "]") {
+      if (paren === 0 && bracket === 0 && brace === 0) return j - 1;
+      if (bracket > 0) bracket--;
+    } else if (t.text === "{") {
+      if (isCtrl && paren === 0 && bracket === 0 && brace === 0 && angle === 0) {
+        if (ctrlState === "pattern") {
+          inCondBlock = true;
+        } else if (ctrlState === "expr") {
+          const prev = toks[j - 1];
+          const isCondStart = Boolean(
+            prev &&
+              ((prev.kind === "word" && condStartWords.has(prev.text)) ||
+                (prev.kind === "punct" &&
+                  condStartPunct.has(prev.text) &&
+                  !(prev.text === ">" && lastClosedGenericIdx === j - 1))),
+          );
+          if (isCondStart) {
+            inCondBlock = true;
+          } else {
+            inCondBlock = false;
+            ctrlState = "body";
+          }
+        } else {
+          inCondBlock = false;
+        }
+      }
+      brace++;
+    } else if (t.text === "}") {
+      if (paren === 0 && bracket === 0 && brace === 0) return j - 1;
+      if (brace > 0) {
+        brace--;
+        if (brace === 0 && paren === 0 && bracket === 0 && angle === 0 && isBlock) {
+          if (inCondBlock) {
+            inCondBlock = false;
+            continue;
+          }
+          const next = toks[j + 1];
+          if (allowElse && next?.kind === "word" && next.text === "else") {
+            if (toks[j + 2]?.kind === "word" && toks[j + 2]?.text === "if") {
+              allowElse = true;
+              ctrlState = toks[j + 3]?.kind === "word" && toks[j + 3]?.text === "let" ? "pattern" : "expr";
+              j += 2;
+            } else {
+              allowElse = false;
+              ctrlState = "body";
+              j += 1;
+            }
+            continue;
+          }
+          return j;
+        }
+      }
+    } else if (paren === 0 && bracket === 0 && brace === 0) {
+      if (t.text === "<") {
+        const next = toks[j + 1]?.text;
+        const prev = toks[j - 1]?.text;
+        const isTurbofish = prev === ":" && toks[j - 2]?.text === ":";
+        if (next !== "=" && next !== "<" && prev !== "<" && (!isCtrl || angle > 0 || isTurbofish)) angle++;
+      } else if (t.text === ">") {
+        const prev = toks[j - 1]?.text;
+        if (angle > 0 && prev !== "-" && prev !== "=") {
+          angle--;
+          if (angle === 0) lastClosedGenericIdx = j;
+        }
+      } else if (t.text === ";") {
+        return j;
+      } else if (t.text === "," && angle === 0 && !hasWhere && !semiOnly) {
+        return j - 1;
+      } else if (isCtrl && ctrlState === "pattern" && lead !== "for" && angle === 0 && t.text === "=") {
+        const prev = toks[j - 1]?.text;
+        const next = toks[j + 1]?.text;
+        if (prev !== "=" && prev !== "!" && prev !== "<" && (prev !== ">" || lastClosedGenericIdx === j - 1) && next !== "=" && next !== ">") {
+          ctrlState = "expr";
+        }
+      }
+    }
+  }
+  return toks.length - 1;
+}
+
+/// Token ranges `[start, end]` (inclusive) guarded by `#[cfg(test)]` or `#[cfg(all(test, ...))]`.
+function rustCfgTestRanges(toks: readonly Token[]): Array<readonly [number, number]> {
+  const ranges: Array<readonly [number, number]> = [];
+  for (let i = 0; i < toks.length; i++) {
+    const attrEnd = isCfgTestAttr(toks, i);
+    if (attrEnd < 0) continue;
+    let pos = attrEnd + 1;
+    while (toks[pos]?.kind === "punct" && toks[pos]?.text === "#" && toks[pos + 1]?.kind === "punct" && toks[pos + 1]?.text === "[") {
+      const nextEnd = findMatching(toks, pos + 1, "[", "]");
+      if (nextEnd < 0) return ranges;
+      pos = nextEnd + 1;
+    }
+    if (pos >= toks.length) break;
+    const end = cfgTestItemEnd(toks, pos);
+    if (end >= pos) ranges.push([pos, end]);
+    i = Math.max(pos - 1, end);
+  }
+  return ranges;
 }
 
 /// A shell script's commands: each line up to a `#` that begins a word outside quotes (a comment), the rest gone.
@@ -326,12 +604,17 @@ export function parseDiffBaseMap(nulOutput: string): Map<string, string> {
   return out;
 }
 
-/// What each file held at the base, counted by this counter (none where it was not there): `read` gives its text then.
-export function baseCounts(files: readonly string[], read: (file: string) => string | undefined): Map<string, number> {
+/// What each file held at the base, counted by this counter (none where it was not there): `read` gives its text then,
+/// and `basePathOf` names the path at the base so renames keep the old file's language and test-file classification.
+export function baseCounts(
+  files: readonly string[],
+  read: (file: string) => string | undefined,
+  basePathOf: (file: string) => string = (f) => f,
+): Map<string, number> {
   const out = new Map<string, number>();
   for (const f of files) {
     const text = read(f);
-    out.set(f, text === undefined ? 0 : waits(text, f));
+    out.set(f, text === undefined ? 0 : waits(text, basePathOf(f)));
   }
   return out;
 }
@@ -436,14 +719,18 @@ if (import.meta.main) {
     const diffOut = execFileSync("git", ["diff", "--name-status", "-M90%", "-z", baseRef, "--"], { cwd: root, encoding: "utf8" });
     const diffMap = parseDiffBaseMap(diffOut);
     const touched = [...diffMap.keys()].filter((f) => f !== "" && SCOPE.test(f) && SOURCE.test(f) && !side.has(f) && matchesFilter(f, opts));
-    base = baseCounts(touched, (f) => {
-      const basePath = diffMap.get(f) ?? f;
-      try {
-        return execFileSync("git", ["show", `${baseRef}:${basePath}`], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 1 << 28 });
-      } catch {
-        return undefined;
-      }
-    });
+    base = baseCounts(
+      touched,
+      (f) => {
+        const basePath = diffMap.get(f) ?? f;
+        try {
+          return execFileSync("git", ["show", `${baseRef}:${basePath}`], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 1 << 28 });
+        } catch {
+          return undefined;
+        }
+      },
+      (f) => diffMap.get(f) ?? f,
+    );
   }
   const { off, lowered, raised } = judge(counts, allow, base);
   if (opts.write) {

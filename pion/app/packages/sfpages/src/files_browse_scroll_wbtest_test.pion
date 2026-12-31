@@ -40,6 +40,11 @@ fn scroll_source(count : Int, chosen : signals::Signal[Array[String]], press_ret
         let ch_names = collections::arr_map(chosen.get(), fn(n) { codec::Json::String(n) })
         sfbase::Topic::{
           value: Some(codec::Json::Object(collections::ordered_map_from_array([
+            ("arrangement", codec::Json::Object(collections::ordered_map_from_array([
+              ("by", codec::Json::String("name")),
+              ("down", codec::Json::False),
+              ("hidden", codec::Json::False),
+            ]))),
             ("folders", codec::Json::Object(collections::ordered_map_from_array([
               ("", codec::Json::Array(names)),
             ]))),
@@ -47,6 +52,9 @@ fn scroll_source(count : Int, chosen : signals::Signal[Array[String]], press_ret
               ("folder", codec::Json::String("")),
               ("names", codec::Json::Array(ch_names)),
             ]))),
+            ("open", codec::Json::Array([])),
+            ("widths", codec::Json::Object(collections::ordered_map_new())),
+            ("keys", codec::Json::Array([])),
           ]))),
           error: Option::None,
           version: 1,

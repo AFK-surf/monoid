@@ -269,8 +269,9 @@ test "a terminal's row in 远程's list, its × pressed under the pointer: a spi
   let terminals = codec::Json::Object(collections::ordered_map_from_array([
     ("known", codec::Json::True),
     ("confirmed", codec::Json::True),
+    ("outdated", codec::Json::False),
     ("open", codec::Json::True),
-    ("terminals", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("term-1")), ("cwd", codec::Json::String("/work"))]))])),
+    ("terminals", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("term-1")), ("by", codec::Json::String("Lin")), ("at", codec::Json::Number(1794650000000.0, Option::None)), ("cwd", codec::Json::String("/work")), ("looking", codec::Json::Array([]))]))])),
   ]))
   let src : sfbase::Source = sfbase::Source::{ ..core, topic_read: fn(name, params) {
     if name == "terminals" { sfbase::Topic::{ value: Some(terminals), error: Option::None, version: 1 } } else { (core.topic_read)(name, params) }
@@ -656,7 +657,6 @@ test "a switch of the settings whose turning is on its way till it is answered (
     ("password.setSettings", sf::t("web-pages.plugins.bitwarden.indexWhileLocked"), page(bitwarden, "settings-plugin-bitwarden-connected")),
     ("plugin.setEnabled", sf::t("web-pages.plugins.ws.enable"), fn(core) { aw_open(core, .Plugin("st1#dev.example.audit-hook"), "settings-plugin-quarantined", ready=fn() { sfbase::plugins_feature.set(true) }) }),
     ("workspaceSettings.set", "工作区插件", page(.Workspace, "settings")),
-    ("workspaceSettings.set", sf::t("web-pages.agyFileInput.title"), page(.Workspace, "settings")),
     ("workspaceSettings.set", sf::t("web-pages.experimental.telegram.title"), page(.Workspace, "settings")),
     ("workspace.setWay", "使用官方中继", aw_ways),
     ("copies.setSettings", sf::t("web-pages.backup.originals"), page(.StationBackup("ws1/st1"), "settings-backup-station")),

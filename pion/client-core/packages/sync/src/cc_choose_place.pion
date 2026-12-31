@@ -41,7 +41,7 @@ struct ChooseRoute {
 }
 
 /// What was picked on the station shown that the chat takes where the scheduler puts it.
-let CHOOSE_CARRIED : Array[String] = ["runtime", "model", "effort", "fast", "speed", "tui", "context"]
+let CHOOSE_CARRIED : Array[String] = ["runtime", "model", "effort", "fast", "speed", "tui", "agyFileInput", "context"]
 
 /// `autoMode`: whether `scope_ws`'s new chats are placed by automatic assignment now.
 fn ClientCore::choose_auto_mode(self : ClientCore, scope_ws : String) -> Bool {
@@ -197,35 +197,80 @@ fn ClientCore::choose_place_name(self : ClientCore, scope_ws : String, station :
   }
 }
 
+enum ChooseCreatePlan {
+  AsyncPlace(base_codec::Json, String, base_codec::Json)
+  Ready(base_codec::Json, Bool)
+  Fail(protocol::CoreError)
+}
+
+fn ClientCore::new_chat_read_once_k[T](self : ClientCore, f : ((T) -> Unit) -> Unit, k : (T) -> Unit) -> Unit {
+  let in_scope = [true]
+  let sync_out : Array[T] = []
+  self.new_chat_read_once(fn() -> Unit { f(fn(res : T) -> Unit { if in_scope[0] { sync_out.push(res) } else { k(res) } }) })
+  in_scope[0] = false
+  for res in sync_out { k(res) }
+}
+
+fn ClientCore::choose_create_async_plan(self : ClientCore, station : String, of_name : String, key : String, project~ : Option[String] = None, folder~ : Option[String] = None, cwd~ : Option[String] = None) -> Result[(base_codec::Json, String, base_codec::Json), protocol::CoreError] {
+  let ws = choose_scope_of(station)
+  self.new_chat_read_once(fn() -> Result[(base_codec::Json, String, base_codec::Json), protocol::CoreError] {
+    let preview = self.choose_ask_on(station, of_name, None, preview=true)?
+    let auto_flag = !(present::cj_get(preview, "presetCopy").is_some() && present::cj_get(preview, "stations").is_none())
+    let tentative_ask = self.choose_finalize_ask(ws, preview, project=project, folder=folder, cwd=cwd, auto_station=auto_flag)?
+    if self.write_refused(station) is Some(e) { return Err(e) }
+    let picked = self.choose_picked_json(ws)
+    let made_key = if key.length() > 0 { key } else { self.pending_key_made() }
+    let pa = self.place_pending_snapshot(ws, station, of_name, made_key, "", preview, picked, project=project, folder=folder, cwd=cwd)
+    Ok((tentative_ask, made_key, pa))
+  })
+}
+
+fn ClientCore::choose_create_async_commit(self : ClientCore, id : Int64, station : String, key : String, tentative_ask : base_codec::Json, made_key : String, pa : base_codec::Json) -> protocol::CoreEvent {
+  if self.local_outbox.ask_new_chat(self.rt, made_key, tentative_ask, self.rt.now(), station, place_ask=Some(pa), dispatch=false) is Err(e) {
+    return protocol::CoreEvent::Err(id, invalid_params(e))
+  }
+  self.choose_used(station, tentative_ask, Some(key), record_auto_recent=false)
+  if self.local_outbox.online {
+    if self.local_outbox.pending_of(made_key) is Some(op) { self.local_outbox.dispatch_pending_chat(self.rt, op) }
+  }
+  protocol::CoreEvent::Ok(id, base_codec::json_obj([
+    ("station", base_codec::json_str(station)), ("key", base_codec::json_str(made_key)),
+    ("runtime", present::cj_at(tentative_ask, "runtime")), ("model", present::cj_at(tentative_ask, "model")),
+    ("effort", present::cj_at(tentative_ask, "effort")),
+  ]), None)
+}
+
 /// `placeNew` (`newChat.place`): where a new chat of `scope_ws` by key `key`, shown on `station` ("": none), goes:
 /// `k` told the station it is to be made on and its name. Not automatic assignment: `station` as it is, nothing asked.
 /// `ahead`: asked as the page's first words or files are put in, before they are sent, to learn the route alone (None
 /// told).
 fn ClientCore::choose_place_new(self : ClientCore, scope_ws : String, station : String, key : String, of_name : String, k : (Result[Option[(String, Option[String])], protocol::CoreError]) -> Unit, ahead? : Bool) -> Unit {
   let ahead = ahead.unwrap_or(false)
-  if of_name != "new" || !self.choose_auto_mode(scope_ws) {
-    if ahead {
-      k(Ok(None))
-    } else if station.length() == 0 {
-      k(Err(invalid_params(i18n::tr(self.lang, "core-logic.choose.error.auto_empty"))))
-    } else {
-      k(Ok(Some((station, None))))
-    }
-    return
-  }
-  if ahead {
-    self.choose_place_decide(scope_ws, station, key, of_name, fn(_) -> Unit { k(Ok(None)) }, ahead=true)
-    return
-  }
-  self.choose_place_decide(scope_ws, station, key, of_name, fn(got : Result[ChoosePlacement, protocol::CoreError]) -> Unit {
-    match got {
-      Ok(p) => {
-        self.choose.placements.set(key, p)
-        k(Ok(Some((p.station, self.choose_place_name(scope_ws, p.station)))))
+  self.new_chat_read_once_k(fn(deliver : (Result[Option[(String, Option[String])], protocol::CoreError]) -> Unit) -> Unit {
+    if of_name != "new" || !self.choose_auto_mode(scope_ws) {
+      if ahead {
+        deliver(Ok(None))
+      } else if station.length() == 0 {
+        deliver(Err(invalid_params(i18n::tr(self.lang, "core-logic.choose.error.auto_empty"))))
+      } else {
+        deliver(Ok(Some((station, None))))
       }
-      Err(e) => k(Err(e))
+      return
     }
-  })
+    if ahead {
+      self.choose_place_decide(scope_ws, station, key, of_name, fn(_) -> Unit { deliver(Ok(None)) }, ahead=true)
+      return
+    }
+    self.choose_place_decide(scope_ws, station, key, of_name, fn(got : Result[ChoosePlacement, protocol::CoreError]) -> Unit {
+      match got {
+        Ok(p) => {
+          self.choose.placements.set(key, p)
+          deliver(Ok(Some((p.station, self.choose_place_name(scope_ws, p.station)))))
+        }
+        Err(e) => deliver(Err(e))
+      }
+    })
+  }, k)
 }
 
 /// `placeStationBack`: station `st`'s stream opened again: what it said of the route on the one before known no more.
@@ -242,21 +287,23 @@ fn ClientCore::choose_route_of(self : ClientCore, at : String) -> ChooseRoute {
 /// as placed there (None: not automatic assignment, nothing asked).
 fn ClientCore::choose_place_here(self : ClientCore, station : String, key : String, of_name : String, k : (Result[Option[ChoosePlacement], protocol::CoreError]) -> Unit) -> Unit {
   let scope_ws = choose_scope_of(station)
-  if of_name != "new" || !self.choose_auto_mode(scope_ws) {
-    k(Ok(None))
-    return
-  }
-  self.choose_place_decide(scope_ws, station, key, of_name, fn(got : Result[ChoosePlacement, protocol::CoreError]) -> Unit {
-    match got {
-      Ok(p) => if p.station == station {
-        k(Ok(Some(p)))
-      } else {
-        let name = match self.choose_place_name(scope_ws, p.station) { Some(n) => n; None => p.station }
-        k(Err(invalid_params(i18n::tr(self.lang, "core-logic.choose.error.place_elsewhere", [("name", name)]))))
-      }
-      Err(e) => k(Err(e))
+  self.new_chat_read_once_k(fn(deliver : (Result[Option[ChoosePlacement], protocol::CoreError]) -> Unit) -> Unit {
+    if of_name != "new" || !self.choose_auto_mode(scope_ws) {
+      deliver(Ok(None))
+      return
     }
-  })
+    self.choose_place_decide(scope_ws, station, key, of_name, fn(got : Result[ChoosePlacement, protocol::CoreError]) -> Unit {
+      match got {
+        Ok(p) => if p.station == station {
+          deliver(Ok(Some(p)))
+        } else {
+          let name = match self.choose_place_name(scope_ws, p.station) { Some(n) => n; None => p.station }
+          deliver(Err(invalid_params(i18n::tr(self.lang, "core-logic.choose.error.place_elsewhere", [("name", name)]))))
+        }
+        Err(e) => deliver(Err(e))
+      }
+    })
+  }, k)
 }
 
 /// Resolve a preset's bound model snapshot `pm` against `there`'s options and attach `picked`.
@@ -314,6 +361,18 @@ fn ClientCore::choose_place_bound(self : ClientCore, scope_ws : String, station 
   if there == station || !ready(there) { return None }
   guard self.choose_bound_carry(there, pm_eff, preview, picked) is Some(carry) else { return None }
   Some(ChoosePlacement::{ station: there, policy: false, gen, carry: Some(carry) })
+}
+
+fn push_place_prefs(fields : Array[(String, base_codec::Json)], sticky : Option[String], avoid : Option[String], station_order : Array[String]) -> Unit {
+  if sticky is Some(s) {
+    let bare = present::choose_station_id(s)
+    if bare.length() > 0 { fields.push(("stickyStation", base_codec::json_str(bare))) }
+  }
+  if avoid is Some(s) {
+    let bare = present::choose_station_id(s)
+    if bare.length() > 0 { fields.push(("avoidStation", base_codec::json_str(bare))) }
+  }
+  if station_order.length() > 0 { fields.push(("stationOrder", present::ch_str_arr(station_order))) }
 }
 
 /// `decide`: `POST /scheduling/place` asked of the station shown, else of any of the workspace's up (an empty
@@ -462,23 +521,7 @@ fn ClientCore::choose_place_decide_with_snapshot(
     None => present::cj_text(present::cj_at(preview, "presetCopy"), "id")
   }
   match preset { Some(p) => fields.push(("presetId", base_codec::json_str(p))); None => () }
-  match sticky {
-    Some(s) => {
-      let bare = present::choose_station_id(s)
-      if bare.length() > 0 { fields.push(("stickyStation", base_codec::json_str(bare))) }
-    }
-    None => ()
-  }
-  match avoid {
-    Some(s) => {
-      let bare = present::choose_station_id(s)
-      if bare.length() > 0 { fields.push(("avoidStation", base_codec::json_str(bare))) }
-    }
-    None => ()
-  }
-  if station_order.length() > 0 {
-    fields.push(("stationOrder", present::ch_str_arr(station_order)))
-  }
+  push_place_prefs(fields, sticky, avoid, station_order)
   let gen = self.auth.workspace_auth_gen(scope_ws)
   let failed = fn(error : String) -> protocol::CoreError { invalid_params(i18n::tr(lang, "core-logic.choose.error.place_failed", [("error", error)])) }
   let unread = fn() -> protocol::CoreError { failed(i18n::tr(lang, "core-logic.choose.error.place_unread")) }
@@ -777,24 +820,7 @@ fn ClientCore::place_pending_snapshot(
   match project { Some(p) => fields.push(("project", base_codec::json_str(p))); None => () }
   match folder { Some(f) => fields.push(("folder", base_codec::json_str(f))); None => () }
   match cwd { Some(d) => fields.push(("cwd", base_codec::json_str(d))); None => () }
-  match self.choose.auto_shown.get(scope_ws) {
-    Some(s) => {
-      let bare = present::choose_station_id(s)
-      if bare.length() > 0 { fields.push(("stickyStation", base_codec::json_str(bare))) }
-    }
-    None => ()
-  }
-  match self.choose_last_recent(scope_ws) {
-    Some(s) => {
-      let bare = present::choose_station_id(s)
-      if bare.length() > 0 { fields.push(("avoidStation", base_codec::json_str(bare))) }
-    }
-    None => ()
-  }
-  let station_order = self.choose_station_order(scope_ws)
-  if station_order.length() > 0 {
-    fields.push(("stationOrder", present::ch_str_arr(station_order)))
-  }
+  push_place_prefs(fields, self.choose.auto_shown.get(scope_ws), self.choose_last_recent(scope_ws), self.choose_station_order(scope_ws))
   base_codec::json_obj(fields)
 }
 
@@ -978,7 +1004,9 @@ fn ClientCore::place_pending_chat(self : ClientCore, op : PendingChatOp, pa : ba
   self.rt.after(HUB_WAKE_MS + HUB_REQ_TIMEOUT_MS + 5000, fn() -> Unit { // timer: deadline for async /scheduling/place RPC
     fail(protocol::CoreError::{ code: "timeout", message: network_error_hint(old_st) }, true, None)
   })
-  self.choose_place_decide_with_snapshot(scope_ws, shown_st, op.client_key, of_name, preview, picked, bound_model, sticky, avoid, station_order, fn(got : Result[ChoosePlacement, (protocol::CoreError, Bool, Option[base_codec::Json])]) -> Unit {
+  self.new_chat_read_once_k(fn(deliver : (Result[ChoosePlacement, (protocol::CoreError, Bool, Option[base_codec::Json])]) -> Unit) -> Unit {
+    self.choose_place_decide_with_snapshot(scope_ws, shown_st, op.client_key, of_name, preview, picked, bound_model, sticky, avoid, station_order, deliver)
+  }, fn(got : Result[ChoosePlacement, (protocol::CoreError, Bool, Option[base_codec::Json])]) -> Unit {
     if settled[0] { return }
     settled[0] = true
     self.local_outbox.in_flight_pending.remove(pk)

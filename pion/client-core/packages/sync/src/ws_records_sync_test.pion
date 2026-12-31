@@ -34,12 +34,13 @@ test "wsRecords: read as the link opens, then from where it was read as the stat
   core.attach_station_transport(ch_st("st1"), b6b_sim_with_http(stream, station))
   core.start()
   rt.advance(10)
-  station.answer("GET", "/ws-records", 200, WSR_ROWS)
+  let ks = "&kinds=" + ws_records_all_kinds_query()
+  station.answer("GET", ws_records_path(Some(0L)), 200, WSR_ROWS)
   let _ = rt.run_ready()
   let v = wsr_value(core, 100)
   ch_must(wsr_ids(v) == "f1,t1", "kept and shown in order: " + base_codec::json_stringify(v))
   b6b_event(core, "wsRecords", "{\"workspace\":\"" + CH_WS + "\",\"rev\":3}")
-  station.answer("GET", "/ws-records?sinceRev=2", 200, "{\"rev\":3,\"viewer\":\"ana@x\",\"rows\":[{\"kind\":\"remote_folder\",\"scope\":\"personal\",\"owner\":\"ana@x\",\"id\":\"f1\",\"rank\":\"\",\"body\":{},\"updatedAt\":9,\"updatedBy\":\"st1\",\"deletedAt\":9}]}")
+  station.answer("GET", "/ws-records?sinceRev=2" + ks, 200, "{\"rev\":3,\"viewer\":\"ana@x\",\"rows\":[{\"kind\":\"remote_folder\",\"scope\":\"personal\",\"owner\":\"ana@x\",\"id\":\"f1\",\"rank\":\"\",\"body\":{},\"updatedAt\":9,\"updatedBy\":\"st1\",\"deletedAt\":9}]}")
   let _ = rt.run_ready()
   ch_must(wsr_ids(wsr_value(core, 101)) == "t1", "the deletion taken")
   core.stop()
@@ -53,7 +54,7 @@ test "wsRecords.batch: the station's rows kept; a refused op never sent" {
   core.attach_station_transport(ch_st("st1"), b6b_sim_with_http(stream, station))
   core.start()
   rt.advance(10)
-  station.answer("GET", "/ws-records", 200, WSR_ROWS)
+  station.answer("GET", ws_records_path(Some(0L)), 200, WSR_ROWS)
   let _ = rt.run_ready()
   ch_start(core, 7, "wsRecords.batch", "{\"workspace\":\"" + CH_WS + "\",\"ops\":[{\"op\":\"upsert\",\"kind\":\"remote_folder\",\"scope\":\"personal\",\"id\":\"f2\",\"body\":{\"name\":\"Two\"}}]}")
   let _ = rt.run_ready()
@@ -103,7 +104,7 @@ test "wsRecords.batch: two writes of one row on their way, the first answered le
   core.attach_station_transport(ch_st("st1"), b6b_sim_with_http(stream, station))
   core.start()
   rt.advance(10)
-  station.answer("GET", "/ws-records", 200, "{\"rev\":0,\"viewer\":\"ana@x\",\"rows\":[]}")
+  station.answer("GET", ws_records_path(Some(0L)), 200, "{\"rev\":0,\"viewer\":\"ana@x\",\"rows\":[]}")
   let _ = rt.run_ready()
   let op = fn(name : String) -> String {
     "{\"workspace\":\"" + CH_WS + "\",\"ops\":[{\"op\":\"upsert\",\"kind\":\"remote_folder\",\"scope\":\"personal\",\"id\":\"f1\",\"body\":{\"name\":\"" + name + "\"}}]}"
@@ -122,12 +123,12 @@ test "wsRecords.batch: two writes of one row on their way, the first answered le
   core.stop()
 }
 
-fn wsr_page(from : Int, n : Int, rev : Int) -> String {
+fn wsr_page(from : Int, n : Int, rev : Int, more : Bool = false) -> String {
   let rows : Array[String] = []
   for i in from..<(from + n) {
     rows.push("{\"kind\":\"remote_folder\",\"scope\":\"team\",\"owner\":\"\",\"id\":\"r" + i.to_string() + "\",\"rank\":\"V\",\"body\":{\"name\":\"n\"},\"updatedAt\":5,\"updatedBy\":\"st1\"}")
   }
-  "{\"rev\":" + rev.to_string() + ",\"viewer\":\"ana@x\",\"rows\":[" + rows.join(",") + "]}"
+  "{\"rev\":" + rev.to_string() + ",\"viewer\":\"ana@x\",\"more\":" + (if more { "true" } else { "false" }) + ",\"rows\":[" + rows.join(",") + "]}"
 }
 
 fn wsr_count(v : base_codec::Json) -> Int {
@@ -143,20 +144,19 @@ test "wsRecords: a first read cut at the limit keeps no rev and is read on from 
   core.start()
   rt.advance(10)
   let most = ws_records::WS_RECORDS_READ_MOST
-  // (the live rows in their order, the workspace's rev: cut at the limit)
-  station.answer("GET", "/ws-records", 200, wsr_page(0, most, most + 2))
+  let ks = "&kinds=" + ws_records_all_kinds_query()
+  // (first read on an empty DB always starts at sinceRev=0 with tombstones and explicit full kinds: P1-7)
+  station.answer("GET", ws_records_path(Some(0L)), 200, wsr_page(0, most, most, more=true))
   let _ = rt.run_ready()
-  ch_must(station.count("GET", "/ws-records?sinceRev=" + (most + 2).to_string()) == 0, "never read on from the workspace's rev")
-  // (every row in rev's order from the first: a page cut at its last row's rev, then the rest)
-  station.answer("GET", "/ws-records?sinceRev=0", 200, wsr_page(0, most, most))
-  let _ = rt.run_ready()
-  station.answer("GET", "/ws-records?sinceRev=" + most.to_string(), 200, wsr_page(most, 2, most + 2))
+  ch_must(station.count("GET", "/ws-records?sinceRev=" + (most + 2).to_string() + ks) == 0, "never read on from the workspace's rev")
+  // (next page from the rev of the previous page)
+  station.answer("GET", "/ws-records?sinceRev=" + most.to_string() + ks, 200, wsr_page(most, 2, most + 2, more=false))
   let _ = rt.run_ready()
   ch_must(wsr_count(wsr_value(core, 120)) == most + 2, "every row kept: " + wsr_count(wsr_value(core, 121)).to_string())
   // (read on from where it reached at last)
   b6b_event(core, "wsRecords", "{\"workspace\":\"" + CH_WS + "\",\"rev\":" + (most + 3).to_string() + "}")
   let _ = rt.run_ready()
-  ch_must(station.count("GET", "/ws-records?sinceRev=" + (most + 2).to_string()) == 1, "its rev kept at last")
+  ch_must(station.count("GET", "/ws-records?sinceRev=" + (most + 2).to_string() + ks) == 1, "its rev kept at last")
   core.stop()
 }
 
@@ -168,12 +168,13 @@ test "wsRecords: a first read under the limit keeps the workspace's rev and read
   core.attach_station_transport(ch_st("st1"), b6b_sim_with_http(stream, station))
   core.start()
   rt.advance(10)
-  station.answer("GET", "/ws-records", 200, wsr_page(0, 3, 9))
+  let ks = "&kinds=" + ws_records_all_kinds_query()
+  station.answer("GET", ws_records_path(Some(0L)), 200, wsr_page(0, 3, 9))
   let _ = rt.run_ready()
-  ch_must(station.count("GET", "/ws-records?sinceRev=0") == 0 && wsr_count(wsr_value(core, 130)) == 3, "read once")
+  ch_must(station.count("GET", "/ws-records?sinceRev=0" + ks) == 1 && wsr_count(wsr_value(core, 130)) == 3, "read once from 0")
   b6b_event(core, "wsRecords", "{\"workspace\":\"" + CH_WS + "\",\"rev\":10}")
   let _ = rt.run_ready()
-  ch_must(station.count("GET", "/ws-records?sinceRev=9") == 1, "read on from the rev it said")
+  ch_must(station.count("GET", "/ws-records?sinceRev=9" + ks) == 1, "read on from the rev it said")
   core.stop()
 }
 
@@ -206,18 +207,33 @@ fn SimAccountDb::ws_rows(self : SimAccountDb, ws : String) -> Array[base_codec::
 struct SimWsAnswerQueries {
   index : Map[String, Int]
   q_ws_records_made : Int
+  q_ws_records_schema_probe : Int
   q_ws_record_stamps : Int
+  q_ws_record_visibles : Int
   q_ws_record_put : Int
   q_ws_record_live : Int
   q_ws_records_has_any : Int
   q_ws_records_query_only : Int
   q_ws_record_rev_get : Int
   q_ws_record_rev_put : Int
+  q_ws_record_meta_made : Int
   q_ws_record_viewer_get : Int
   q_ws_record_viewer_put : Int
+  q_ws_record_kinds_made : Int
+  q_ws_record_kinds_has_covered : Int
+  q_ws_record_kinds_has_incomplete : Int
+  q_ws_record_kinds_has_target : Int
+  q_ws_record_kinds_get : Int
+  q_ws_record_kinds_get_target : Int
+  q_ws_record_kinds_get_ints : Int
+  q_ws_record_kinds_put : Int
+  q_ws_record_chat_view_live : Int
+  q_ws_record_chat_view_idx_made : Int
+  q_ws_record_chat_view_idx_has_rank : Int
   q_delete_from_ws_record_where_ws : Int
   q_delete_from_ws_record_rev_where_ws : Int
   q_delete_from_ws_record_meta_where_ws : Int
+  q_delete_from_ws_record_kinds_where_ws : Int
 }
 
 let SIM_WS_ANSWER_QUERIES : Array[SimWsAnswerQueries] = []
@@ -234,18 +250,33 @@ fn sim_ws_answer_queries() -> SimWsAnswerQueries {
     SIM_WS_ANSWER_QUERIES.push(SimWsAnswerQueries::{
       index,
       q_ws_records_made: add(store::WS_RECORDS_MADE),
+      q_ws_records_schema_probe: add(store::WS_RECORDS_SCHEMA_PROBE),
       q_ws_record_stamps: add(store::WS_RECORD_STAMPS),
+      q_ws_record_visibles: add(store::WS_RECORD_VISIBLES),
       q_ws_record_put: add(store::WS_RECORD_PUT),
       q_ws_record_live: add(store::WS_RECORD_LIVE),
       q_ws_records_has_any: add(store::WS_RECORDS_HAS_ANY),
       q_ws_records_query_only: add(store::WS_RECORDS_QUERY_ONLY),
       q_ws_record_rev_get: add(store::WS_RECORD_REV_GET),
       q_ws_record_rev_put: add(store::WS_RECORD_REV_PUT),
+      q_ws_record_meta_made: add(store::WS_RECORD_META_MADE),
       q_ws_record_viewer_get: add(store::WS_RECORD_VIEWER_GET),
       q_ws_record_viewer_put: add(store::WS_RECORD_VIEWER_PUT),
+      q_ws_record_kinds_made: add(store::WS_RECORD_KINDS_MADE),
+      q_ws_record_kinds_has_covered: add(store::WS_RECORD_KINDS_HAS_COVERED),
+      q_ws_record_kinds_has_incomplete: add(store::WS_RECORD_KINDS_HAS_INCOMPLETE),
+      q_ws_record_kinds_has_target: add(store::WS_RECORD_KINDS_HAS_TARGET),
+      q_ws_record_kinds_get: add(store::WS_RECORD_KINDS_GET),
+      q_ws_record_kinds_get_target: add(store::WS_RECORD_KINDS_GET_TARGET),
+      q_ws_record_kinds_get_ints: add(store::WS_RECORD_KINDS_GET_INTS),
+      q_ws_record_kinds_put: add(store::WS_RECORD_KINDS_PUT),
+      q_ws_record_chat_view_live: add(store::WS_RECORD_CHAT_VIEW_LIVE),
+      q_ws_record_chat_view_idx_made: add(store::WS_RECORD_CHAT_VIEW_IDX_MADE),
+      q_ws_record_chat_view_idx_has_rank: add(store::WS_RECORD_CHAT_VIEW_IDX_HAS_RANK),
       q_delete_from_ws_record_where_ws: add("DELETE FROM ws_record WHERE ws = ?"),
       q_delete_from_ws_record_rev_where_ws: add("DELETE FROM ws_record_rev WHERE ws = ?"),
       q_delete_from_ws_record_meta_where_ws: add("DELETE FROM ws_record_meta WHERE ws = ?"),
+      q_delete_from_ws_record_kinds_where_ws: add("DELETE FROM ws_record_kinds WHERE ws = ?"),
     })
   }
   SIM_WS_ANSWER_QUERIES[0]
@@ -258,6 +289,10 @@ fn SimAccountDb::ws_answer(self : SimAccountDb, op : String, stmt : String, p : 
   let mut changed = 0
   if stmt_id == queries.q_ws_records_made {
     if self.ws_recs.contains("made") { rows.push(base_codec::json_arr([base_codec::json_int(1)])) }
+  } else if stmt_id == queries.q_ws_records_schema_probe {
+    let made = if self.ws_recs.contains("made") { 1 } else { 0 }
+    let mask = if self.ws_recs.contains("made") { 15 } else { 0 }
+    rows.push(base_codec::json_arr([base_codec::json_int(made), base_codec::json_int(made), base_codec::json_int(mask), base_codec::json_int(made)]))
   } else if stmt_id == queries.q_ws_record_stamps {
     let ws = p_str(p, 0)
     match wsr_sim_json(p_str(p, 1)) {
@@ -333,8 +368,100 @@ fn SimAccountDb::ws_answer(self : SimAccountDb, op : String, stmt : String, p : 
   } else if stmt_id == queries.q_ws_record_viewer_put {
     self.ws_recs.set("m\u{1}" + p_str(p, 0), p_str(p, 1))
     changed = 1
-  } else if stmt_id == queries.q_delete_from_ws_record_where_ws || stmt_id == queries.q_delete_from_ws_record_rev_where_ws || stmt_id == queries.q_delete_from_ws_record_meta_where_ws {
-    let mark = if stmt.contains("ws_record_rev") { "v" } else if stmt.contains("ws_record_meta") { "m" } else { "r" }
+  } else if stmt_id == queries.q_ws_record_meta_made {
+    if self.ws_recs.contains("made") { rows.push(base_codec::json_arr([base_codec::json_int(1)])) }
+  } else if stmt_id == queries.q_ws_record_visibles {
+    let ws = p_str(p, 0)
+    match wsr_sim_json(p_str(p, 1)) {
+      base_codec::Json::Arr(keys) => {
+        for k in keys {
+          match k {
+            base_codec::Json::Arr(parts) if parts.length() == 4 => {
+              let t = fn(i : Int) -> String { match parts[i] { base_codec::Json::Str(s) => s; _ => "" } }
+              match self.ws_recs.get(wsr_sim_row_key(ws, t(0), t(1), t(2), t(3))) {
+                Some(raw) => {
+                  let r = wsr_sim_json(raw)
+                  let del = match base_codec::json_get(r, "deletedAt") { Some(v) => v; None => base_codec::json_null() }
+                  rows.push(base_codec::json_arr([
+                    base_codec::json_str(t(0)), base_codec::json_str(t(1)), base_codec::json_str(t(2)), base_codec::json_str(t(3)),
+                    base_codec::json_str(wsr_sim_text(r, "rank")),
+                    base_codec::json_str(base_codec::json_stringify(base_codec::json_get(r, "body").unwrap_or(base_codec::json_obj([])))),
+                    del,
+                  ]))
+                }
+                None => ()
+              }
+            }
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+  } else if stmt_id == queries.q_ws_record_kinds_made || stmt_id == queries.q_ws_record_kinds_has_covered || stmt_id == queries.q_ws_record_kinds_has_incomplete || stmt_id == queries.q_ws_record_kinds_has_target || stmt_id == queries.q_ws_record_chat_view_idx_made || stmt_id == queries.q_ws_record_chat_view_idx_has_rank {
+    if self.ws_recs.contains("made") { rows.push(base_codec::json_arr([base_codec::json_int(1)])) }
+  } else if stmt_id == queries.q_ws_record_kinds_get_ints {
+    match self.ws_recs.get("k\u{1}" + p_str(p, 0) + "\u{1}" + p_str(p, 1)) {
+      Some(v) => {
+        let parts = v.split("\u{0}")
+        let ks = if parts.length() > 0 { parts[0] } else { "" }
+        let rev = if parts.length() > 1 { parts[1].to_int64().unwrap_or(0L) } else { 0L }
+        let inc = if parts.length() > 2 { parts[2].to_int().unwrap_or(0) } else { 0 }
+        let tgt = if parts.length() > 3 { parts[3].to_int64().unwrap_or(0L) } else { 0L }
+        let same = if ks == p_str(p, 2) { 1 } else { 0 }
+        let base_cov = if same == 1 { rev } else { 0L }
+        rows.push(base_codec::json_arr([base_codec::json_int64(base_cov), base_codec::json_int64(tgt), base_codec::json_int(inc), base_codec::json_int(same)]))
+      }
+      None => ()
+    }
+  } else if stmt_id == queries.q_ws_record_kinds_get_target {
+    match self.ws_recs.get("k\u{1}" + p_str(p, 0) + "\u{1}" + p_str(p, 1)) {
+      Some(v) => {
+        let parts = v.split("\u{0}")
+        let ks = if parts.length() > 0 { parts[0] } else { "" }
+        let tgt = if parts.length() > 3 { parts[3].to_int64().unwrap_or(0L) } else { 0L }
+        if ks == p_str(p, 2) { rows.push(base_codec::json_arr([base_codec::json_int64(tgt)])) }
+      }
+      None => ()
+    }
+  } else if stmt_id == queries.q_ws_record_kinds_get {
+    match self.ws_recs.get("k\u{1}" + p_str(p, 0) + "\u{1}" + p_str(p, 1)) {
+      Some(v) => {
+        let parts = v.split("\u{0}")
+        let ks = if parts.length() > 0 { parts[0] } else { "" }
+        let rev = if parts.length() > 1 { parts[1].to_int64().unwrap_or(0L) } else { 0L }
+        let inc = if parts.length() > 2 { parts[2].to_int().unwrap_or(0) } else { 0 }
+        let tgt = if parts.length() > 3 { parts[3].to_int64().unwrap_or(0L) } else { 0L }
+        rows.push(base_codec::json_arr([base_codec::json_str(ks), base_codec::json_int64(rev), base_codec::json_int(inc), base_codec::json_int64(tgt)]))
+      }
+      None => ()
+    }
+  } else if stmt_id == queries.q_ws_record_kinds_put {
+    let rev = match p[3] { base_codec::Json::Num(n, _) => n.to_int64(); _ => 0L }
+    let inc = match p[4] { base_codec::Json::Num(n, _) => n.to_int(); _ => 0 }
+    let tgt = match p[5] { base_codec::Json::Num(n, _) => n.to_int64(); _ => 0L }
+    self.ws_recs.set("k\u{1}" + p_str(p, 0) + "\u{1}" + p_str(p, 1), p_str(p, 2) + "\u{0}" + rev.to_string() + "\u{0}" + inc.to_string() + "\u{0}" + tgt.to_string())
+    changed = 1
+  } else if stmt_id == queries.q_ws_record_chat_view_live {
+    let prefix = "r\u{1}" + p_str(p, 0) + "\u{1}"
+    for k in self.ws_recs.keys() {
+      guard k.starts_with(prefix) else { continue }
+      let r = wsr_sim_json(self.ws_recs[k])
+      if wsr_sim_text(r, "kind") == "chat_view" && wsr_sim_text(r, "scope") == "team" && wsr_sim_text(r, "owner") == "" && base_codec::json_get(r, "deletedAt") is None {
+        let at = match base_codec::json_get(r, "updatedAt") { Some(base_codec::Json::Num(n, _)) => n.to_int64(); _ => 0L }
+        rows.push(base_codec::json_arr([
+          base_codec::json_str(wsr_sim_text(r, "kind")),
+          base_codec::json_str(wsr_sim_text(r, "scope")),
+          base_codec::json_str(wsr_sim_text(r, "owner")),
+          base_codec::json_str(wsr_sim_text(r, "id")),
+          base_codec::json_str(wsr_sim_text(r, "rank")),
+          base_codec::json_str(base_codec::json_stringify(base_codec::json_get(r, "body").unwrap_or(base_codec::json_obj([])))),
+          base_codec::json_int64(at),
+        ]))
+      }
+    }
+  } else if stmt_id == queries.q_delete_from_ws_record_where_ws || stmt_id == queries.q_delete_from_ws_record_rev_where_ws || stmt_id == queries.q_delete_from_ws_record_meta_where_ws || stmt_id == queries.q_delete_from_ws_record_kinds_where_ws {
+    let mark = if stmt.contains("ws_record_rev") { "v" } else if stmt.contains("ws_record_meta") { "m" } else if stmt.contains("ws_record_kinds") { "k" } else { "r" }
     let prefix = mark + "\u{1}" + p_str(p, 0)
     for k in self.ws_recs.keys() {
       if k == prefix || k.starts_with(prefix + "\u{1}") {
@@ -380,7 +507,11 @@ fn wsr_retry_case(n : Int, status : Int, code : String, second : String) -> Unit
     ch_must(next.count("POST", path) == 1 && next.body_of("POST", path) == body, "same atomic batch")
     ch_must(core.ws_records_pending.length() == n, "pending until final reply")
     if second == "ok" {
-      next.answer("POST", path, 200, "{\"rev\":1,\"rows\":[]}")
+      let replied : Array[String] = []
+      for i in 0..<n {
+        replied.push("{\"kind\":\"remote_folder\",\"scope\":\"team\",\"owner\":\"\",\"id\":\"f" + i.to_string() + "\",\"rank\":\"\",\"body\":{},\"updatedAt\":1,\"updatedBy\":\"st2\",\"deletedAt\":1}")
+      }
+      next.answer("POST", path, 200, "{\"rev\":1,\"rows\":[" + replied.join(",") + "]}")
     } else {
       next.answer("POST", path, 400, "{\"code\":\"station.refused.records." + second + "\"}")
     }
@@ -420,7 +551,7 @@ test "wsRecords: the stations' folders where only their kinds are asked, in any 
   core.attach_station_transport(ch_st("st1"), b6b_sim_with_http(stream, station))
   core.start()
   rt.advance(10)
-  station.answer("GET", "/ws-records", 200, "{\"rev\":1,\"viewer\":\"ana@x\",\"rows\":[" +
+  station.answer("GET", ws_records_path(Some(0L)), 200, "{\"rev\":1,\"viewer\":\"ana@x\",\"more\":false,\"rows\":[" +
     "{\"kind\":\"station_folder\",\"scope\":\"team\",\"owner\":\"\",\"id\":\"sf1\",\"rank\":\"V\",\"body\":{\"name\":\"GPU\"},\"updatedAt\":5,\"updatedBy\":\"st1\"}," +
     "{\"kind\":\"station_item\",\"scope\":\"team\",\"owner\":\"\",\"id\":\"st1\",\"rank\":\"V\",\"body\":{\"folderId\":\"sf1\",\"station\":\"st1\"},\"updatedAt\":6,\"updatedBy\":\"st1\"}," +
     "{\"kind\":\"remote_folder\",\"scope\":\"team\",\"owner\":\"\",\"id\":\"rf1\",\"rank\":\"V\",\"body\":{\"name\":\"Ops\"},\"updatedAt\":7,\"updatedBy\":\"st1\"}]}")

@@ -46,6 +46,22 @@ fn is_schema_default_empty_card(value : base_codec::Json, kind~ : String = "") -
             }
             has_schema_placeholder_key = true
           }
+          "questions" => {
+            match v {
+              Null => ()
+              Arr(xs) if xs.length() == 0 => ()
+              _ => return false
+            }
+            has_schema_placeholder_key = true
+          }
+          "title" | "context" => {
+            if !is_blank_json_str(v) { return false }
+            has_schema_placeholder_key = true
+          }
+          "quote" => {
+            if !card_quote_is_blank_default(v) { return false }
+            has_schema_placeholder_key = true
+          }
           _ => return false
         }
       }
@@ -67,7 +83,7 @@ fn effective_card_arg(args : base_codec::Json) -> base_codec::Json {
 fn is_empty_optional_post_arg(name : String, value : base_codec::Json, kind : String) -> Bool {
   match name {
     "text" | "title" | "withdraw" | "reply_to" | "edit" => is_blank_json_str(value)
-    "files" => match value {
+    "files" | "quotes" => match value {
       Null => true
       Arr(xs) => xs.length() == 0
       _ => false
@@ -113,6 +129,32 @@ fn has_explicit_recommended_tag(label : String) -> Bool {
   false
 }
 
+fn normalize_options_recommended_arr(opts : Array[base_codec::Json]) -> base_codec::Json {
+  let out_opts : Array[base_codec::Json] = []
+  for opt in opts {
+    match opt {
+      Obj(opt_fields) => {
+        let norm_opt : Array[(String, base_codec::Json)] = []
+        for okv in opt_fields {
+          let (ok, ov) = okv
+          if ok == "recommended" {
+            match ov {
+              Str("true") => norm_opt.push((ok, base_codec::json_bool(true)))
+              Str("false") => norm_opt.push((ok, base_codec::json_bool(false)))
+              _ => norm_opt.push((ok, ov))
+            }
+          } else {
+            norm_opt.push((ok, ov))
+          }
+        }
+        out_opts.push(base_codec::json_obj(norm_opt))
+      }
+      _ => out_opts.push(opt)
+    }
+  }
+  base_codec::json_arr(out_opts)
+}
+
 fn normalize_option_recommended(value : base_codec::Json) -> base_codec::Json {
   match value {
     Obj(fields) => {
@@ -121,30 +163,34 @@ fn normalize_option_recommended(value : base_codec::Json) -> base_codec::Json {
         let (k, v) = kv
         if k == "options" {
           match v {
-            Arr(opts) => {
-              let out_opts : Array[base_codec::Json] = []
-              for opt in opts {
-                match opt {
-                  Obj(opt_fields) => {
-                    let norm_opt : Array[(String, base_codec::Json)] = []
-                    for okv in opt_fields {
-                      let (ok, ov) = okv
-                      if ok == "recommended" {
-                        match ov {
-                          Str("true") => norm_opt.push((ok, base_codec::json_bool(true)))
-                          Str("false") => norm_opt.push((ok, base_codec::json_bool(false)))
-                          _ => norm_opt.push((ok, ov))
+            Arr(opts) => out_fields.push((k, normalize_options_recommended_arr(opts)))
+            _ => out_fields.push((k, v))
+          }
+        } else if k == "questions" {
+          match v {
+            Arr(qs) => {
+              let out_qs : Array[base_codec::Json] = []
+              for q in qs {
+                match q {
+                  Obj(q_fields) => {
+                    let norm_q : Array[(String, base_codec::Json)] = []
+                    for qkv in q_fields {
+                      let (qk, qv) = qkv
+                      if qk == "options" {
+                        match qv {
+                          Arr(opts) => norm_q.push((qk, normalize_options_recommended_arr(opts)))
+                          _ => norm_q.push((qk, qv))
                         }
                       } else {
-                        norm_opt.push((ok, ov))
+                        norm_q.push((qk, qv))
                       }
                     }
-                    out_opts.push(base_codec::json_obj(norm_opt))
+                    out_qs.push(base_codec::json_obj(norm_q))
                   }
-                  _ => out_opts.push(opt)
+                  _ => out_qs.push(q)
                 }
               }
-              out_fields.push((k, base_codec::json_arr(out_opts)))
+              out_fields.push((k, base_codec::json_arr(out_qs)))
             }
             _ => out_fields.push((k, v))
           }
@@ -182,6 +228,24 @@ fn login_card_kept(card : base_codec::Json, data : String) -> base_codec::Json {
 // Keeps `"multiple": true` only when explicitly true on an `options` card (omits `false` so single-select
 // JSON stays byte-identical). Rejects `multiple: true` on non-options cards, with < 2 options, or with
 // `action: "close"`. Allows 0..N `recommended` options when `multiple: true` (at most 1 for single-select).
+fn has_non_empty_json_arr(value : base_codec::Json, key : String) -> Bool {
+  match base_codec::json_get(value, key) {
+    Some(Arr(xs)) => xs.length() > 0
+    Some(Null) | None => false
+    Some(_) => true
+  }
+}
+
+fn has_system_card_field(value : base_codec::Json) -> Bool {
+  for k in ["vault", "adb", "rig", "password", "signin", "plugin", "enroll", "folderOrganize", "move", "retire", "mcpServer"] {
+    match base_codec::json_get(value, k) {
+      None | Some(Null) => ()
+      Some(_) => return true
+    }
+  }
+  false
+}
+
 fn validate_and_serialize_card(value : base_codec::Json, data~ : String = "") -> Result[String, String] {
   if field(value, "type") == "login" {
     match base_codec::json_get(value, "multiple") {
@@ -189,18 +253,35 @@ fn validate_and_serialize_card(value : base_codec::Json, data~ : String = "") ->
       Some(Bool(true)) => return Err("card.multiple is only allowed when card.type is \"options\"")
       Some(_) => return Err("card.multiple must be a boolean")
     }
+    if has_non_empty_json_arr(value, "questions") {
+      return Err("card.questions is only allowed when card.type is \"questions\"")
+    }
+    if !is_blank_json_str(prop(value, "title")) || !is_blank_json_str(prop(value, "context")) || !card_quote_is_blank_default(prop(value, "quote")) {
+      return Err("card.title, card.context, and card.quote are only allowed on options, questions, or text cards")
+    }
     if field(value, "login").trim() == "" { return Err("login card requires login id") }
     return Ok(base_codec::json_stringify(login_card_kept(value, data)))
   }
-  let card = match ConversationCard::from_json_value(normalize_option_recommended(value)) {
+  let raw_quote = prop(value, "quote")
+  if !card_quote_is_blank_default(raw_quote) {
+    let _ = parse_single_quote_ref(raw_quote, "card.quote", true)?
+  }
+  let card = match ConversationCard::from_json_value(strip_raw_card_quote_for_decode(normalize_option_recommended(value))) {
     Ok(c) => c
     Err(e) => return Err(e)
   }
+  let final_title = clean_card_title_opt(card.title)?
+  let final_context = clean_card_context_opt(card.context)?
   let is_multi = card.multiple == Some(true)
   if is_multi && card.kind != "options" {
     return Err("card.multiple is only allowed when card.type is \"options\"")
   }
+  if card.kind != "questions" && has_non_empty_json_arr(value, "questions") {
+    return Err("card.questions is only allowed when card.type is \"questions\"")
+  }
   let mut final_options = card.options
+  let mut final_questions : Option[Array[CardQuestion]] = None
+  let mut final_placeholder = card.placeholder
   if card.kind == "options" {
     let opts = card.options.unwrap_or([])
     if is_multi {
@@ -251,15 +332,92 @@ fn validate_and_serialize_card(value : base_codec::Json, data~ : String = "") ->
         final_options = Some(updated)
       }
     }
+  } else if card.kind == "questions" {
+    if has_non_empty_json_arr(value, "options") {
+      return Err("card.options is not allowed when card.type is \"questions\"")
+    }
+    if !is_blank_json_str(prop(value, "placeholder")) || !is_blank_json_str(prop(value, "login")) || !is_blank_json_str(prop(value, "station")) || has_system_card_field(value) {
+      return Err("questions card cannot mix with other card fields")
+    }
+    let qs = card.questions.unwrap_or([])
+    if qs.length() < 2 || qs.length() > 4 {
+      return Err("questions card must have 2 to 4 questions")
+    }
+    let norm_qs : Array[CardQuestion] = []
+    for q in qs {
+      let q_text = q.question.trim()
+      if q_text == "" || q.question.contains("\n") || q.question.contains("\r") {
+        return Err("each question must have single-line non-empty text")
+      }
+      let q_multi = q.multiple == Some(true)
+      let opts = q.options
+      if opts.length() < 2 || opts.length() > 6 {
+        return Err("each question must have 2 to 6 options")
+      }
+      let labels : Array[String] = []
+      let mut rec_count = 0
+      for opt in opts {
+        let label = opt.label.trim()
+        if label == "" || opt.label.contains("\n") || opt.label.contains("\r") {
+          return Err("invalid option")
+        }
+        if q_multi && label.contains(", ") {
+          return Err("multi-select option label cannot contain \", \"")
+        }
+        if opt.action == Some("close") {
+          return Err("options action cannot be \"close\" in a questions card")
+        }
+        if opt.action.is_some() && opt.action != Some("reply") {
+          return Err("invalid option")
+        }
+        if labels.contains(label) {
+          return Err("duplicate option label: " + label)
+        }
+        labels.push(label)
+        if opt.recommended == Some(true) {
+          rec_count = rec_count + 1
+        }
+      }
+      if !q_multi && rec_count > 1 {
+        return Err("only one option may be recommended per single-select question")
+      }
+      let tagged : Array[Int] = []
+      if rec_count == 0 {
+        for i in 0..<opts.length() {
+          if has_explicit_recommended_tag(opts[i].label) {
+            tagged.push(i)
+          }
+        }
+      }
+      let use_tagged = rec_count == 0 && ((q_multi && tagged.length() > 0) || (!q_multi && tagged.length() == 1))
+      let norm_opts : Array[CardOption] = []
+      for i in 0..<opts.length() {
+        let opt = opts[i]
+        let rec = if opt.recommended == Some(true) || (use_tagged && tagged.contains(i)) { Some(true) } else { None }
+        norm_opts.push(CardOption::{ label: opt.label.trim(), detail: opt.detail, recommended: rec, action: None })
+      }
+      norm_qs.push(CardQuestion::{
+        question: q_text,
+        multiple: if q_multi { Some(true) } else { None },
+        options: norm_opts,
+      })
+    }
+    final_options = None
+    final_placeholder = None
+    final_questions = Some(norm_qs)
   } else if card.kind != "text" {
     return Err("unsupported conversational card")
   }
   let normalized = ConversationCard::{
     kind: card.kind,
     assignee: card.assignee,
-    placeholder: card.placeholder,
+    placeholder: final_placeholder,
     options: final_options,
     multiple: if is_multi { Some(true) } else { None },
+    questions: final_questions,
+    title: final_title,
+    context: final_context,
+    quote: None,
   }
   Ok(normalized.to_json())
 }

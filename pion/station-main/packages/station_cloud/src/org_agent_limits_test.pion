@@ -22,7 +22,7 @@ test "org agent_limits: zero-byte omission in normal mode, parse/persist round-t
   // 1. State frame sets agent_limits on home (rev 5) and joined ws_j (rev 2); joined ws_normal has none.
   apply(
     "{\"type\":\"state\",\"workspace\":\"ws_home\",\"workspace_name\":\"Home\",\"name\":\"st1\",\"origin\":\"https://app.still.fail\",\"peers\":[]," +
-    "\"agent_limits\":{\"own_chats\":true,\"own_feishu\":false,\"rev\":5}," +
+    "\"agent_limits\":{\"own_chats\":true,\"own_feishu\":false,\"no_claude_artifacts\":true,\"rev\":5}," +
     "\"workspaces\":[" +
     "{\"workspace\":\"ws_j\",\"workspace_name\":\"OrgJoined\",\"name\":\"st1\",\"peers\":[],\"agent_limits\":{\"own_chats\":false,\"own_feishu\":true,\"rev\":2}}," +
     "{\"workspace\":\"ws_normal\",\"workspace_name\":\"Normal\",\"name\":\"st1\",\"peers\":[]}" +
@@ -30,14 +30,15 @@ test "org agent_limits: zero-byte omission in normal mode, parse/persist round-t
   )
   match store.membership("ws_home", 1700000100.0) {
     Some(m) => match m.agent_limits {
-      Some(l) => assert_true(l.own_chats && !l.own_feishu && l.rev == 5L)
+      Some(l) => assert_true(l.own_chats && !l.own_feishu && l.no_claude_artifacts && l.rev == 5L)
       None => panic("expected home agent_limits")
     }
     None => panic("expected home membership")
   }
   match store.membership("ws_j", 1700000100.0) {
     Some(m) => match m.agent_limits {
-      Some(l) => assert_true(!l.own_chats && l.own_feishu && l.rev == 2L)
+      // Missing `no_claude_artifacts` defaults to false for backward compatibility.
+      Some(l) => assert_true(!l.own_chats && l.own_feishu && !l.no_claude_artifacts && l.rev == 2L)
       None => panic("expected joined ws_j agent_limits")
     }
     None => panic("expected ws_j membership")
@@ -51,14 +52,14 @@ test "org agent_limits: zero-byte omission in normal mode, parse/persist round-t
   let reopened = CloudStore::open("/al", fs)
   match reopened.membership("ws_home", 1700000100.0) {
     Some(m) => match m.agent_limits {
-      Some(l) => assert_true(l.own_chats && !l.own_feishu && l.rev == 5L)
+      Some(l) => assert_true(l.own_chats && !l.own_feishu && l.no_claude_artifacts && l.rev == 5L)
       None => panic("home agent_limits lost on restart")
     }
     None => panic("expected home membership after restart")
   }
   match reopened.membership("ws_j", 1700000100.0) {
     Some(m) => match m.agent_limits {
-      Some(l) => assert_true(!l.own_chats && l.own_feishu && l.rev == 2L)
+      Some(l) => assert_true(!l.own_chats && l.own_feishu && !l.no_claude_artifacts && l.rev == 2L)
       None => panic("joined agent_limits lost on restart")
     }
     None => panic("expected ws_j membership after restart")
@@ -71,22 +72,22 @@ test "org agent_limits: zero-byte omission in normal mode, parse/persist round-t
   // 3. Stale rev (rev < prev.rev) is ignored (monotonic guard).
   apply(
     "{\"type\":\"state\",\"workspace\":\"ws_home\",\"workspace_name\":\"Home\",\"name\":\"st1\",\"origin\":\"https://app.still.fail\",\"peers\":[]," +
-    "\"agent_limits\":{\"own_chats\":false,\"own_feishu\":false,\"rev\":4}," +
+    "\"agent_limits\":{\"own_chats\":false,\"own_feishu\":false,\"no_claude_artifacts\":false,\"rev\":4}," +
     "\"workspaces\":[" +
-    "{\"workspace\":\"ws_j\",\"workspace_name\":\"OrgJoined\",\"name\":\"st1\",\"peers\":[],\"agent_limits\":{\"own_chats\":true,\"own_feishu\":false,\"rev\":1}}," +
+    "{\"workspace\":\"ws_j\",\"workspace_name\":\"OrgJoined\",\"name\":\"st1\",\"peers\":[],\"agent_limits\":{\"own_chats\":true,\"own_feishu\":false,\"no_claude_artifacts\":true,\"rev\":1}}," +
     "{\"workspace\":\"ws_normal\",\"workspace_name\":\"Normal\",\"name\":\"st1\",\"peers\":[]}" +
     "]}",
   )
   match store.membership("ws_home", 1700000100.0) {
     Some(m) => match m.agent_limits {
-      Some(l) => assert_true(l.own_chats && !l.own_feishu && l.rev == 5L)
+      Some(l) => assert_true(l.own_chats && !l.own_feishu && l.no_claude_artifacts && l.rev == 5L)
       None => panic("stale rev must not clear home agent_limits")
     }
     None => panic("expected home membership")
   }
   match store.membership("ws_j", 1700000100.0) {
     Some(m) => match m.agent_limits {
-      Some(l) => assert_true(!l.own_chats && l.own_feishu && l.rev == 2L)
+      Some(l) => assert_true(!l.own_chats && l.own_feishu && !l.no_claude_artifacts && l.rev == 2L)
       None => panic("stale rev must not overwrite ws_j agent_limits")
     }
     None => panic("expected ws_j membership")
@@ -102,14 +103,14 @@ test "org agent_limits: zero-byte omission in normal mode, parse/persist round-t
   )
   match store.membership("ws_home", 1700000100.0) {
     Some(m) => match m.agent_limits {
-      Some(l) => assert_true(l.own_chats && !l.own_feishu && l.rev == 5L)
+      Some(l) => assert_true(l.own_chats && !l.own_feishu && l.no_claude_artifacts && l.rev == 5L)
       None => panic("absent key must preserve home agent_limits")
     }
     None => panic("expected home membership")
   }
   match store.membership("ws_j", 1700000100.0) {
     Some(m) => match m.agent_limits {
-      Some(l) => assert_true(!l.own_chats && l.own_feishu && l.rev == 2L)
+      Some(l) => assert_true(!l.own_chats && l.own_feishu && !l.no_claude_artifacts && l.rev == 2L)
       None => panic("absent key must preserve ws_j agent_limits")
     }
     None => panic("expected ws_j membership")
@@ -118,7 +119,7 @@ test "org agent_limits: zero-byte omission in normal mode, parse/persist round-t
   // 5. Equal or newer rev updates; explicit `null` clears to None.
   apply(
     "{\"type\":\"state\",\"workspace\":\"ws_home\",\"workspace_name\":\"Home\",\"name\":\"st1\",\"origin\":\"https://app.still.fail\",\"peers\":[]," +
-    "\"agent_limits\":{\"own_chats\":true,\"own_feishu\":true,\"rev\":5}," +
+    "\"agent_limits\":{\"own_chats\":true,\"own_feishu\":true,\"no_claude_artifacts\":false,\"rev\":5}," +
     "\"workspaces\":[" +
     "{\"workspace\":\"ws_j\",\"workspace_name\":\"OrgJoined\",\"name\":\"st1\",\"peers\":[],\"agent_limits\":null}," +
     "{\"workspace\":\"ws_normal\",\"workspace_name\":\"Normal\",\"name\":\"st1\",\"peers\":[]}" +
@@ -126,7 +127,7 @@ test "org agent_limits: zero-byte omission in normal mode, parse/persist round-t
   )
   match store.membership("ws_home", 1700000100.0) {
     Some(m) => match m.agent_limits {
-      Some(l) => assert_true(l.own_chats && l.own_feishu && l.rev == 5L)
+      Some(l) => assert_true(l.own_chats && l.own_feishu && !l.no_claude_artifacts && l.rev == 5L)
       None => panic("equal rev must update home agent_limits")
     }
     None => panic("expected home membership")
@@ -157,19 +158,19 @@ test "org agent_limits: zero-byte omission in normal mode, parse/persist round-t
     Err(e) => panic(e)
   }
   match parse_agent_limits(Some(no_rev)) {
-    Some(l) => assert_true(l.own_chats && !l.own_feishu && l.rev == 0L)
+    Some(l) => assert_true(l.own_chats && !l.own_feishu && !l.no_claude_artifacts && l.rev == 0L)
     None => panic("missing rev should default to 0L")
   }
-  let prev = Some(AgentLimits::{ own_chats: true, own_feishu: false, rev: 5L })
+  let prev = Some(AgentLimits::{ own_chats: true, own_feishu: false, no_claude_artifacts: true, rev: 5L })
   for bad_rev in ["-1", "\"7\"", "1.5", "9007199254740992"] {
-    let raw = "{\"agent_limits\":{\"own_chats\":false,\"own_feishu\":true,\"rev\":" + bad_rev + "}}"
+    let raw = "{\"agent_limits\":{\"own_chats\":false,\"own_feishu\":true,\"no_claude_artifacts\":false,\"rev\":" + bad_rev + "}}"
     let obj = match base_codec::json_parse(raw) {
       Ok(j) => j
       Err(e) => panic(e)
     }
     assert_true(parse_agent_limits(base_codec::json_get(obj, "agent_limits")) is None)
     match merge_agent_limits(prev, obj) {
-      Some(kept) => assert_true(kept.own_chats && !kept.own_feishu && kept.rev == 5L)
+      Some(kept) => assert_true(kept.own_chats && !kept.own_feishu && kept.no_claude_artifacts && kept.rev == 5L)
       None => panic("invalid rev " + bad_rev + " must preserve prev")
     }
   }

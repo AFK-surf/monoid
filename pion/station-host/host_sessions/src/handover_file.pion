@@ -1448,6 +1448,10 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
         }
       }
       Some(PostSaid(said)) => said.answer(db, owner)
+      // (what its end is judged by: whether it owes a state)
+      Some(Answer(key, turn, text)) => heard_answer(owner, key, turn, text)
+      Some(ToolsLost(key, turn, why)) => heard_tools_lost(owner, key, turn, why)
+      Some(RuntimeMode(key, turn, has_mcp)) => match owner.active.get(key) { Some(r) if r.turn == turn => note_runtime_mode(owner, key, turn, has_mcp); _ => () }
       Some(req) => drain_stopping_request(w_opt, db, owner, req)
       None => ()
     }
@@ -1457,6 +1461,12 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
   let handed : Map[String, String] = Map::new()
   // (a place held while what was kept waits for a login is no turn under way: let go of first, claude_handed.pion)
   settle_login_holds_for_handover(db, owner, wall_now(), fn(m : host_runtime::Mailbox[String]) -> Unit { match w_opt { Some(w) => m.release(w); None => () } })
+  // (the seconds that a chat which asks a person still waits beside that: kept_ask.pion)
+  let kept_asks : Map[String, Int64] = Map::new()
+  let arm_waits = fn(key : String, turn : String) -> Unit {
+    arm_waiting_after_turn(db, owner, key, turn, owner.mono_ms())
+    match kept_asks.get(key) { Some(seconds) => arm_kept_wait(owner, key, seconds, owner.mono_ms()); None => () }
+  }
   let settle = fn(key : String) -> Unit {
     let run = owner.active[key]
     if left.contains(key) && codex_left_runner(told.get(key).unwrap_or("")) == "" && (match ended.get(key) { Some((Some("agent stopped"), _)) => true; _ => false }) {
@@ -1567,10 +1577,14 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
       }
       return
     }
-    // (what the leader of a chat whose turn was over is told is kept with its end, and told by the next station)
-    let opener = if was_over { Some(fn(_ : String, _ : String, _ : String, _ : String) -> Unit { () }) } else { None }
+    // (one that said no state is asked for it by the next process: nudge.pion)
+    if error.is_none() && w_opt is Some(w) && !is_no_mcp_runtime_turn(owner, key, run.turn) { let _ = state_owed(w, db, owner, key, run, now=false) }
+    if error.is_none() { match keep_ask(db, owner, key, run) { Some(seconds) => kept_asks.set(key, seconds); None => () } }
+    // (what the leader of a chat whose turn was over is told is kept with its end, and told by the next station: nothing of
+    // one that asks as before)
+    let opener = if was_over && !kept_asks.contains(key) { Some(fn(_ : String, _ : String, _ : String, _ : String) -> Unit { () }) } else { None }
     match finish_with(w_opt, e, db, key, run.turn, error, wall_now(), ran=ran, opener~, opener_said=gave_up_kept(owner, key, run.turn), group_bridge=Some(owner.group_bridge), data=owner.data, fail_kind=fail_kind, owner=Some(owner), owe=true) {
-      Ok(_) => if error.is_none() { owner.active_drop(key); sync_owner_read_procs(owner); wake_turn_waiters(owner, key); arm_waiting_after_turn(db, owner, key, run.turn, owner.mono_ms()) }
+      Ok(_) => if error.is_none() { owner.active_drop(key); sync_owner_read_procs(owner); wake_turn_waiters(owner, key); arm_waits(key, run.turn) }
       Err(why) => log_err("handover: a turn under way not ended: " + why)
     }
   }
@@ -1585,7 +1599,7 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
         sync_owner_read_procs(owner)
         wake_turn_waiters(owner, key)
         match w_opt { Some(w) => run.input.release(w); None => () }
-        arm_waiting_after_turn(db, owner, key, turn, owner.mono_ms())
+        arm_waits(key, turn)
       }
       _ => ()
     }

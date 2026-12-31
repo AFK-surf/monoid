@@ -1070,6 +1070,8 @@ fn nc_foot_node(p : view::View, core : settings::Core, f : NcFlow, view : () -> 
     }
     let words = fn(key : String) { fn() { sf::t(key) } }
     let never = fn() { false }
+    // (what is typed is checked, then added: the two buttons as wide as each other)
+    let in_turn = fn(check : String) { fn() { [sf::t(check), sf::t("web-pages.connect.addConnect")] } }
     match kind {
       "" => cancel(true)
       "platform" => {
@@ -1129,12 +1131,12 @@ fn nc_foot_node(p : view::View, core : settings::Core, f : NcFlow, view : () -> 
             // (a webhook the bot has is removed only as the person allows it)
             sf::button_node(b, words("web-pages.connect.addConnect"), fn() { nc_act(core, f, "create") }, tone=.Primary, busy=fn() { busy() || tg().creating }, disabled=fn() {
               tg().webhook is Some(_) && !tg().take_over
-            }, loc="src/sfpages/new_connect.pion@stillfail")
+            }, in_turn=in_turn("web-pages.connect.telegram.verify"), loc="src/sfpages/new_connect.pion@stillfail")
             |> ignore
           } else {
             sf::button_node(b, words("web-pages.connect.telegram.verify"), fn() { nc_act(core, f, "verify") }, tone=.Primary, busy=busy, disabled=fn() {
               !tg().can_verify
-            }, loc="src/sfpages/new_connect.pion@stillfail")
+            }, in_turn=in_turn("web-pages.connect.telegram.verify"), loc="src/sfpages/new_connect.pion@stillfail")
             |> ignore
           }
         }, loc="src/sfpages/new_connect.pion@stillfail")
@@ -1214,12 +1216,12 @@ fn nc_foot_node(p : view::View, core : settings::Core, f : NcFlow, view : () -> 
           if verified {
             sf::button_node(b, words("web-pages.connect.addConnect"), fn() {
               nc_act(core, f, "create", done=fn(a) { nc_added(core, f, settings::text(Some(a), "id"), close, "feishu") })
-            }, tone=.Primary, busy=fn() { busy() || fe().creating }, loc="src/sfpages/new_connect.pion@stillfail")
+            }, tone=.Primary, busy=fn() { busy() || fe().creating }, in_turn=in_turn("web-pages.connect.feishu.verify"), loc="src/sfpages/new_connect.pion@stillfail")
             |> ignore
           } else {
             sf::button_node(b, words("web-pages.connect.feishu.verify"), fn() { nc_act(core, f, "verify") }, tone=.Primary, busy=busy, disabled=fn() {
               !fe().can_verify
-            }, loc="src/sfpages/new_connect.pion@stillfail")
+            }, in_turn=in_turn("web-pages.connect.feishu.verify"), loc="src/sfpages/new_connect.pion@stillfail")
             |> ignore
           }
         }, loc="src/sfpages/new_connect.pion@stillfail")

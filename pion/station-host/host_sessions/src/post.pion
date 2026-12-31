@@ -424,6 +424,7 @@ fn post_state_core(
         let mut post_num = 0L
         let mut post_identity = ""
         let mut post_card : Option[String] = None
+        let mut post_quotes : Option[String] = None
         let mut post_text = ""
         let mut post_ws = ""
         let mut post_paths : Array[String] = []
@@ -455,9 +456,16 @@ fn post_state_core(
           let card = match card_arg {
             Null => None
             value => match validate_and_serialize_card(value, data=owner_data) {
-              Ok(s) => Some(s)
+              Ok(s) => match resolve_and_attach_card_quote_in_tx(t, num, value, s, data=owner_data) {
+                Ok(with_quote) => Some(with_quote)
+                Err(e) => return Err(reject(e))
+              }
               Err(e) => return Err(reject(e))
             }
+          }
+          let quotes_resolved = match resolve_agent_quotes_in_tx(t, num, prop(args, "quotes"), data=owner_data) {
+            Ok(qs) => qs
+            Err(e) => return Err(reject(e))
           }
           match runner_assignee_refusal(t,owner_data,Some(tid),card_arg)? { Some(e) => return Err(reject(e)); None => () }
           let ws_dir = text_column(th, "workspace")
@@ -481,6 +489,7 @@ fn post_state_core(
           post_num = num
           post_identity = identity
           post_card = card
+          post_quotes = quotes_resolved
           post_text = final_text
           post_ws = ws_dir
           post_paths = final_paths
@@ -616,13 +625,12 @@ fn post_state_core(
               None
             }
           }
-          let msg = station_store::NewMessage::{thread:post_num,ts:None,author_kind:"agent",author:key,agent_identity:Some(post_identity),text:Some(post_text),attachments:final_attachments,quotes:None,declared:optional(state),client:None,card:post_card,options:None,proposal:None,at:now_ms}
+          let msg = station_store::NewMessage::{thread:post_num,ts:None,author_kind:"agent",author:key,agent_identity:Some(post_identity),text:Some(post_text),attachments:final_attachments,quotes:post_quotes,declared:optional(state),client:None,card:post_card,options:None,proposal:None,at:now_ms}
           let mentioned_viewers : Array[String] = []
           let (n,_) = station_store::insert_agent_message_in_tx(t,msg,mentioned_out=Some(mentioned_viewers))?
+          if let Some(r) = turn { posted_in_tx(t, text_column(r, "id"), post_num, asked)? }
           posted.push(agent_post_change(msg, n))
-          for mv in mentioned_viewers {
-            posted.push(mentioned_change_json(mv, post_num, n))
-          }
+          for mv in mentioned_viewers { posted.push(mentioned_change_json(mv, post_num, n)) }
           thread = post_tid
           number = sql_db::int64_to_json(n)
           stamp = base_codec::json_str(station_store::format_message_ts(msg.at,n))

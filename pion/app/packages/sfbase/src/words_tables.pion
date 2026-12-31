@@ -622,6 +622,10 @@ let words_keys : String =
 "common.notices.more\u{1e}" +
 "common.notices.newer\u{1e}" +
 "common.notices.older\u{1e}" +
+"common.notices.opened_for_you\u{1e}" +
+"common.notices.opened_many\u{1e}" +
+"common.notices.opened_more\u{1e}" +
+"common.notices.opened_one\u{1e}" +
 "common.opening\u{1e}" +
 "common.pathOn\u{1e}" +
 "common.provider.uses\u{1e}" +
@@ -1147,9 +1151,11 @@ let words_keys : String =
 "web-main.composer.speech.settings\u{1e}" +
 "web-main.composer.speech.unavailable\u{1e}" +
 "web-main.composer.speech.unconfigured\u{1e}" +
+"web-main.decisions.answerQuestions\u{1e}" +
 "web-main.decisions.answerSome\u{1e}" +
 "web-main.decisions.answerWhat\u{1e}" +
 "web-main.decisions.dismissWhat\u{1e}" +
+"web-main.decisions.multiHint\u{1e}" +
 "web-main.decisions.otherGo\u{1e}" +
 "web-main.decisions.otherText\u{1e}" +
 "web-main.decisions.otherTitle\u{1e}" +
@@ -1157,6 +1163,7 @@ let words_keys : String =
 "web-main.decisions.reply\u{1e}" +
 "web-main.decisions.replyCount\u{1e}" +
 "web-main.decisions.replyPlaceholder\u{1e}" +
+"web-main.decisions.replyProgress\u{1e}" +
 "web-main.decisions.shutArchived\u{1e}" +
 "web-main.decisions.shutNetwork\u{1e}" +
 "web-main.decisions.shutOffline\u{1e}" +
@@ -1533,6 +1540,10 @@ let words_keys : String =
 "web-main.mode.single.description\u{1e}" +
 "web-main.mode.single.label\u{1e}" +
 "web-main.model.account\u{1e}" +
+"web-main.model.agyFileInput\u{1e}" +
+"web-main.model.agyFileInputDirect\u{1e}" +
+"web-main.model.agyFileInputFile\u{1e}" +
+"web-main.model.agyFileInputNote\u{1e}" +
 "web-main.model.allModels\u{1e}" +
 "web-main.model.auto\u{1e}" +
 "web-main.model.borrowed\u{1e}" +
@@ -1542,6 +1553,7 @@ let words_keys : String =
 "web-main.model.confirm\u{1e}" +
 "web-main.model.context\u{1e}" +
 "web-main.model.current\u{1e}" +
+"web-main.model.defaultAgyFileInput\u{1e}" +
 "web-main.model.defaultEffort\u{1e}" +
 "web-main.model.defaultTui\u{1e}" +
 "web-main.model.effort\u{1e}" +
@@ -2736,7 +2748,6 @@ let words_keys : String =
 "web-pages.addProfile.region\u{1e}" +
 "web-pages.addProfile.station\u{1e}" +
 "web-pages.admin.hub\u{1e}" +
-"web-pages.agyFileInput.note\u{1e}" +
 "web-pages.appearance.archive.note\u{1e}" +
 "web-pages.appearance.language.failed\u{1e}" +
 "web-pages.appearance.theme.title\u{1e}" +
@@ -2974,6 +2985,13 @@ let words_keys : String =
 "web-pages.cloud.joinFailed\u{1e}" +
 "web-pages.cloud.slackInstalled.done\u{1e}" +
 "web-pages.cloud.slackInstalled.workspace\u{1e}" +
+"web-pages.cloud.ssoComplete.forbidden\u{1e}" +
+"web-pages.cloud.ssoComplete.org_not_found\u{1e}" +
+"web-pages.cloud.ssoComplete.sso_denied\u{1e}" +
+"web-pages.cloud.ssoComplete.sso_expired\u{1e}" +
+"web-pages.cloud.ssoComplete.sso_identity_mismatch\u{1e}" +
+"web-pages.cloud.ssoComplete.sso_identity_taken\u{1e}" +
+"web-pages.cloud.ssoComplete.sso_unavailable\u{1e}" +
 "web-pages.connect.addConnect\u{1e}" +
 "web-pages.connect.addTeamToken\u{1e}" +
 "web-pages.connect.added\u{1e}" +
@@ -3335,6 +3353,15 @@ let words_keys : String =
 "web-pages.deviceAccess.rejected\u{1e}" +
 "web-pages.deviceAccess.revokedLead\u{1e}" +
 "web-pages.deviceAccess.revokedTitle\u{1e}" +
+"web-pages.deviceAccess.ssoAction\u{1e}" +
+"web-pages.deviceAccess.ssoActionNamed\u{1e}" +
+"web-pages.deviceAccess.ssoCancel\u{1e}" +
+"web-pages.deviceAccess.ssoDone\u{1e}" +
+"web-pages.deviceAccess.ssoFailed\u{1e}" +
+"web-pages.deviceAccess.ssoLead\u{1e}" +
+"web-pages.deviceAccess.ssoTitle\u{1e}" +
+"web-pages.deviceAccess.ssoTitleNamed\u{1e}" +
+"web-pages.deviceAccess.ssoWaiting\u{1e}" +
 "web-pages.deviceAccess.submit\u{1e}" +
 "web-pages.deviceAccess.submitted\u{1e}" +
 "web-pages.deviceAccess.unread\u{1e}" +
@@ -3710,6 +3737,7 @@ let words_keys : String =
 "web-pages.plugins.view.embedStationMissing\u{1e}" +
 "web-pages.plugins.view.failed\u{1e}" +
 "web-pages.plugins.view.loading\u{1e}" +
+"web-pages.plugins.view.nativeList\u{1e}" +
 "web-pages.plugins.view.refused\u{1e}" +
 "web-pages.plugins.view.removed\u{1e}" +
 "web-pages.plugins.view.section\u{1e}" +
@@ -6478,6 +6506,10 @@ let zh_packed : String =
 "另有 {n} 条\u{1e}" +
 "显示较新的 {n} 条\u{1e}" +
 "显示更早的 {n} 条\u{1e}" +
+"已为你创建\u{1e}" +
+"已创建 {n} 个对话\u{1e}" +
+"展开其余 {n} 个\u{1e}" +
+"已创建对话\u{1e}" +
 "正在打开\u{1e}" +
 "{station} 上的文件：{path}\u{1e}" +
 "可用于：{uses}\u{1e}" +
@@ -7003,9 +7035,11 @@ let zh_packed : String =
 "前往插件设置\u{1e}" +
 "这里用不了语音输入\u{1e}" +
 "请先在「设置 › 插件」里开启语音输入\u{1e}" +
+"回复 {n} 个问题\u{1e}" +
 "回复所选的 {n} 项\u{1e}" +
 "回复「{option}」\u{1e}" +
 "不再提醒\u{1e}" +
+"可多选\u{1e}" +
 "代为回答\u{1e}" +
 "{who}。你的回答会直接交给 agent。\u{1e}" +
 "代为回答？\u{1e}" +
@@ -7013,6 +7047,7 @@ let zh_packed : String =
 "回复\u{1e}" +
 "回复 {n} 项\u{1e}" +
 "写下你的回复\u{1e}" +
+"回复 ({n}/{total})\u{1e}" +
 "已归档，还原对话后可回复\u{1e}" +
 "本机网络不可用，联网后可回复\u{1e}" +
 "Station 离线，恢复连接后可回复\u{1e}" +
@@ -7389,6 +7424,10 @@ let zh_packed : String =
 "它看到的所有 thread 都进入同一个会话，适合长期值守的助手\u{1e}" +
 "所有 thread 共用一个会话\u{1e}" +
 "账号\u{1e}" +
+"抗审核\u{1e}" +
+"关\u{1e}" +
+"开\u{1e}" +
+"通过发送文件实现\u{1e}" +
 "全部模型\u{1e}" +
 "自动\u{1e}" +
 "已发起分享，账号同步到此 station 后可用\u{1e}" +
@@ -7398,6 +7437,7 @@ let zh_packed : String =
 "确认\u{1e}" +
 "上下文\u{1e}" +
 "当前\u{1e}" +
+"新对话默认开启抗审核\u{1e}" +
 "默认深度\u{1e}" +
 "新对话默认使用 TUI\u{1e}" +
 "思考深度\u{1e}" +
@@ -8592,7 +8632,6 @@ let zh_packed : String =
 "区域\u{1e}" +
 "添加到 station\u{1e}" +
 "Monoid Hub\u{1e}" +
-"发给 Antigravity 的消息改成临时文件，由 agent 自己读；聊天里仍显示原文\u{1e}" +
 "做完、没有待你决定的事、你也读过的对话，在侧栏里变淡。只对这台设备生效\u{1e}" +
 "「{language}」的文字还没下载下来，先用现在的语言。检查网络，连上后会自动换过去\u{1e}" +
 "主题\u{1e}" +
@@ -8830,6 +8869,13 @@ let zh_packed : String =
 "无法加入：{error}\u{1e}" +
 "已安装到「{team}」\u{1e}" +
 "工作区\u{1e}" +
+"这次验证不是由当前浏览器已登录的账号发起的，未做任何更改。请回到工作区用原账号重新验证。\u{1e}" +
+"找不到该组织，或你已不是该组织成员。\u{1e}" +
+"你已取消公司账号验证。准备好后可回到工作区重试。\u{1e}" +
+"这次验证已过期或已使用，请回到工作区重新发起。\u{1e}" +
+"此账号已绑定其他公司身份，请联系组织管理员处理。\u{1e}" +
+"该公司身份已绑定其他账号，请联系组织管理员处理。\u{1e}" +
+"暂时无法完成公司账号验证，请稍后回到工作区重试。\u{1e}" +
 "添加并连接\u{1e}" +
 "添加工作区的配置 token\u{1e}" +
 "已添加连接，正在连接 Slack\u{1e}" +
@@ -9191,6 +9237,15 @@ let zh_packed : String =
 "上一次申请未获批准，可修改后重新提交。\u{1e}" +
 "管理员已撤销此设备对 {name} 的访问权限。如需访问，请重新申请。\u{1e}" +
 "此设备的访问权限已撤销\u{1e}" +
+"用公司账号验证\u{1e}" +
+"用 {label} 验证\u{1e}" +
+"取消\u{1e}" +
+"验证成功，正在恢复访问。\u{1e}" +
+"验证未完成，请重试。\u{1e}" +
+"完成验证后即可继续访问 {name}。\u{1e}" +
+"需要用公司账号验证\u{1e}" +
+"需要用 {label} 验证\u{1e}" +
+"已在浏览器打开验证页面，完成后将自动返回。\u{1e}" +
 "提交申请\u{1e}" +
 "已提交申请\u{1e}" +
 "无法读取申请记录，请检查网络后重试。\u{1e}" +
@@ -9566,6 +9621,7 @@ let zh_packed : String =
 "未在当前工作区找到 station「{station}」，请确认该 station 已加入当前工作区并在线。\u{1e}" +
 "插件视图出错：{error}。再点一次会重新运行。\u{1e}" +
 "正在载入插件视图…\u{1e}" +
+"切回原生列表\u{1e}" +
 "插件模块没有通过本机校验，没有运行：{why}\u{1e}" +
 "这个插件或它的视图已不在工作区，视图已关闭。\u{1e}" +
 "视图\u{1e}" +
@@ -12334,6 +12390,10 @@ let zh_tw_packed : String =
 "另有 {n} 則\u{1e}" +
 "顯示較新的 {n} 則\u{1e}" +
 "顯示更早的 {n} 則\u{1e}" +
+"已為你建立\u{1e}" +
+"已建立 {n} 個對話\u{1e}" +
+"展開其餘 {n} 個\u{1e}" +
+"已建立對話\u{1e}" +
 "正在開啟\u{1e}" +
 "{station} 上的檔案：{path}\u{1e}" +
 "可用於：{uses}\u{1e}" +
@@ -12859,9 +12919,11 @@ let zh_tw_packed : String =
 "前往外掛設定\u{1e}" +
 "這裡無法使用語音輸入\u{1e}" +
 "請先在「設定 › 外掛」裡開啟語音輸入\u{1e}" +
+"回覆 {n} 個問題\u{1e}" +
 "回覆所選的 {n} 項\u{1e}" +
 "回覆「{option}」\u{1e}" +
 "不再提醒\u{1e}" +
+"可多選\u{1e}" +
 "代為回答\u{1e}" +
 "{who}。你的回答會直接交給 agent。\u{1e}" +
 "代為回答？\u{1e}" +
@@ -12869,6 +12931,7 @@ let zh_tw_packed : String =
 "回覆\u{1e}" +
 "回覆 {n} 項\u{1e}" +
 "寫下你的回覆\u{1e}" +
+"回覆 ({n}/{total})\u{1e}" +
 "已封存，還原對話後可回覆\u{1e}" +
 "本機網路無法使用，連上網路後可回覆\u{1e}" +
 "Station 離線，恢復連線後可回覆\u{1e}" +
@@ -13245,6 +13308,10 @@ let zh_tw_packed : String =
 "它看到的所有 thread 都進入同一個會話，適合長期值守的助手\u{1e}" +
 "所有 thread 共用一個會話\u{1e}" +
 "帳號\u{1e}" +
+"抗審核\u{1e}" +
+"關\u{1e}" +
+"開\u{1e}" +
+"透過傳送檔案實現\u{1e}" +
 "全部模型\u{1e}" +
 "自動\u{1e}" +
 "已發起分享，帳號同步到此 station 後可用\u{1e}" +
@@ -13254,6 +13321,7 @@ let zh_tw_packed : String =
 "確認\u{1e}" +
 "上下文\u{1e}" +
 "目前\u{1e}" +
+"新對話預設開啟抗審核\u{1e}" +
 "預設深度\u{1e}" +
 "新對話預設使用 TUI\u{1e}" +
 "思考深度\u{1e}" +
@@ -14448,7 +14516,6 @@ let zh_tw_packed : String =
 "區域\u{1e}" +
 "新增至 station\u{1e}" +
 "Monoid Hub\u{1e}" +
-"傳給 Antigravity 的訊息改成暫存檔，由 agent 自己讀；對話裡仍顯示原文\u{1e}" +
 "做完、沒有待你決定的事、你也讀過的對話，在側欄裡變淡。只對這台裝置生效\u{1e}" +
 "「{language}」的文字還沒下載下來，先用現在的語言。檢查網路，連上後會自動換過去\u{1e}" +
 "主題\u{1e}" +
@@ -14686,6 +14753,13 @@ let zh_tw_packed : String =
 "無法加入：{error}\u{1e}" +
 "已安裝至「{team}」\u{1e}" +
 "工作區\u{1e}" +
+"這次驗證不是由目前瀏覽器已登入的帳號發起的，未做任何變更。請回到工作區用原帳號重新驗證。\u{1e}" +
+"找不到該組織，或你已不是該組織成員。\u{1e}" +
+"你已取消公司帳號驗證。準備好後可回到工作區重試。\u{1e}" +
+"這次驗證已過期或已使用，請回到工作區重新發起。\u{1e}" +
+"此帳號已綁定其他公司身分，請聯絡組織管理員處理。\u{1e}" +
+"該公司身分已綁定其他帳號，請聯絡組織管理員處理。\u{1e}" +
+"暫時無法完成公司帳號驗證，請稍後回到工作區重試。\u{1e}" +
 "新增並連線\u{1e}" +
 "新增工作區的設定 token\u{1e}" +
 "已新增連線，正在連線至 Slack\u{1e}" +
@@ -15047,6 +15121,15 @@ let zh_tw_packed : String =
 "上一次申請未獲核准，可修改後重新提交。\u{1e}" +
 "管理員已撤銷此裝置對 {name} 的存取權限。如需存取，請重新申請。\u{1e}" +
 "此裝置的存取權限已撤銷\u{1e}" +
+"用公司帳號驗證\u{1e}" +
+"用 {label} 驗證\u{1e}" +
+"取消\u{1e}" +
+"驗證成功，正在恢復存取。\u{1e}" +
+"驗證未完成，請重試。\u{1e}" +
+"完成驗證後即可繼續存取 {name}。\u{1e}" +
+"需要用公司帳號驗證\u{1e}" +
+"需要用 {label} 驗證\u{1e}" +
+"已在瀏覽器開啟驗證頁面，完成後將自動返回。\u{1e}" +
 "提交申請\u{1e}" +
 "已提交申請\u{1e}" +
 "無法讀取申請紀錄，請檢查網路後重試。\u{1e}" +
@@ -15422,6 +15505,7 @@ let zh_tw_packed : String =
 "未在目前工作區找到 station「{station}」，請確認該 station 已加入目前工作區且在線。\u{1e}" +
 "外掛視圖出錯：{error}。再點一次會重新執行。\u{1e}" +
 "正在載入外掛視圖…\u{1e}" +
+"切回原生列表\u{1e}" +
 "外掛模組沒有通過本機驗證，沒有執行：{why}\u{1e}" +
 "這個外掛或它的視圖已不在工作區，視圖已關閉。\u{1e}" +
 "視圖\u{1e}" +
@@ -18190,6 +18274,10 @@ let en_packed : String =
 "{n} more\u{1e}" +
 "Show {n} newer\u{1e}" +
 "Show {n} older\u{1e}" +
+"Opened for you\u{1e}" +
+"Opened {n} chats\u{1e}" +
+"Show {n} more\u{1e}" +
+"Opened chat\u{1e}" +
 "Opening\u{1e}" +
 "File on {station}: {path}\u{1e}" +
 "Works for: {uses}\u{1e}" +
@@ -18715,9 +18803,11 @@ let en_packed : String =
 "Plugin settings\u{1e}" +
 "Voice input isn't available here\u{1e}" +
 "Turn on voice input in Settings › Plugins first\u{1e}" +
+"Reply to {n} questions\u{1e}" +
 "Reply with {n} selected\u{1e}" +
 "reply \"{option}\"\u{1e}" +
 "dismiss it\u{1e}" +
+"Multiple\u{1e}" +
 "Answer anyway\u{1e}" +
 "{who}. Your answer goes straight to the agent.\u{1e}" +
 "Answer for someone else?\u{1e}" +
@@ -18725,6 +18815,7 @@ let en_packed : String =
 "Reply\u{1e}" +
 "Reply with {n}\u{1e}" +
 "Write your reply\u{1e}" +
+"Reply ({n}/{total})\u{1e}" +
 "Archived. Restore the chat to answer\u{1e}" +
 "No network connection on this device. You can answer once it is back online\u{1e}" +
 "Station offline. You can answer once it reconnects\u{1e}" +
@@ -19101,6 +19192,10 @@ let en_packed : String =
 "Every thread it sees shares one session. Suited to an always-on assistant.\u{1e}" +
 "One shared session\u{1e}" +
 "Account\u{1e}" +
+"Anti-filter\u{1e}" +
+"Off\u{1e}" +
+"On\u{1e}" +
+"Sent as a text file\u{1e}" +
 "All models\u{1e}" +
 "Auto\u{1e}" +
 "Sharing started; the account can be used once it reaches this station\u{1e}" +
@@ -19110,6 +19205,7 @@ let en_packed : String =
 "Confirm\u{1e}" +
 "Context\u{1e}" +
 "Current\u{1e}" +
+"Enable by default for new chats\u{1e}" +
 "Default effort\u{1e}" +
 "Use TUI by default for new chats\u{1e}" +
 "Effort\u{1e}" +
@@ -20304,7 +20400,6 @@ let en_packed : String =
 "Region\u{1e}" +
 "Add to station\u{1e}" +
 "Monoid Hub\u{1e}" +
-"Messages to Antigravity go as temporary files the agent reads; chats still show the text\u{1e}" +
 "Fades a chat in the sidebar once it is done, nothing waits for your decision and you have read it. Only on this device\u{1e}" +
 "{language} text couldn’t be downloaded yet, so the current language stays for now. Check your connection. It will switch by itself once you’re back online\u{1e}" +
 "Theme\u{1e}" +
@@ -20542,6 +20637,13 @@ let en_packed : String =
 "Couldn't join: {error}\u{1e}" +
 "Installed in “{team}”\u{1e}" +
 "workspace\u{1e}" +
+"This verification was not started by an account signed in on this browser, so nothing changed. Try again from the workspace with the same account.\u{1e}" +
+"This organization could not be found, or you are no longer a member.\u{1e}" +
+"Company account verification was canceled. Return to the workspace to try again when ready.\u{1e}" +
+"This verification expired or was already used. Start again from the workspace.\u{1e}" +
+"This account is already linked to a different company identity. Contact your organization administrator.\u{1e}" +
+"This company identity is already linked to another account. Contact your organization administrator.\u{1e}" +
+"Could not complete company account verification. Return to the workspace and try again shortly.\u{1e}" +
 "Add and connect\u{1e}" +
 "Add Slack workspace\u{1e}" +
 "Connect added, connecting\u{1e}" +
@@ -20903,6 +21005,15 @@ let en_packed : String =
 "Your last request wasn't approved. You can change it and submit again.\u{1e}" +
 "An administrator revoked this device's access to {name}. Submit a new request if you still need it.\u{1e}" +
 "This device's access was revoked\u{1e}" +
+"Verify with company account\u{1e}" +
+"Verify with {label}\u{1e}" +
+"Cancel\u{1e}" +
+"Verified. Restoring access.\u{1e}" +
+"Verification didn't finish. Try again.\u{1e}" +
+"Complete verification to keep using {name}.\u{1e}" +
+"Verify with your company account\u{1e}" +
+"Verify with {label}\u{1e}" +
+"Opened in your browser. Return here after finishing.\u{1e}" +
 "Submit request\u{1e}" +
 "Request submitted\u{1e}" +
 "Couldn't load your requests. Check your connection and try again.\u{1e}" +
@@ -21045,7 +21156,7 @@ let en_packed : String =
 "Previous chats\u{1e}" +
 "View previous chats\u{1e}" +
 "Add to favorites\u{1e}" +
-"Already in favorites\u{1e}" +
+"Already added\u{1e}" +
 "Do this for the other {n}\u{1f}Do this for the other {n}\u{1e}" +
 "Cancel transfer\u{1e}" +
 "“{folder}” already has “{name}”\u{1e}" +
@@ -21278,6 +21389,7 @@ let en_packed : String =
 "Station \"{station}\" was not found in this workspace. Check that it belongs to this workspace and is online.\u{1e}" +
 "The plugin view failed: {error}. Press it again to run it again.\u{1e}" +
 "Loading the plugin view…\u{1e}" +
+"Switch to native list\u{1e}" +
 "The plugin module failed this device's checks and did not run: {why}\u{1e}" +
 "This plugin or its view is no longer in the workspace, so the view was closed.\u{1e}" +
 "Views\u{1e}" +
@@ -24046,6 +24158,10 @@ let ja_packed : String =
 "ほか {n} 件\u{1e}" +
 "新しい {n} 件を表示\u{1e}" +
 "さらに {n} 件を表示\u{1e}" +
+"あなた向けに作成\u{1e}" +
+"{n} 件のチャットを作成\u{1e}" +
+"他 {n} 件を表示\u{1e}" +
+"チャット作成\u{1e}" +
 "開いています\u{1e}" +
 "{station} 上のファイル：{path}\u{1e}" +
 "対応用途：{uses}\u{1e}" +
@@ -24571,9 +24687,11 @@ let ja_packed : String =
 "プラグイン設定\u{1e}" +
 "ここでは音声入力を使えません\u{1e}" +
 "先に「設定 › プラグイン」で音声入力をオンにしてください\u{1e}" +
+"{n} 件の質問に返信\u{1e}" +
 "選んだ {n} 件で返信\u{1e}" +
 "「{option}」と返信\u{1e}" +
 "非表示にする\u{1e}" +
+"複数選択可\u{1e}" +
 "代わりに回答\u{1e}" +
 "{who}。あなたの回答はそのまま agent に渡されます。\u{1e}" +
 "代わりに回答しますか？\u{1e}" +
@@ -24581,6 +24699,7 @@ let ja_packed : String =
 "返信\u{1e}" +
 "{n} 件で返信\u{1e}" +
 "返信を入力\u{1e}" +
+"返信 ({n}/{total})\u{1e}" +
 "アーカイブ済みです。チャットを復元すると回答できます\u{1e}" +
 "このデバイスはネットワークに接続されていません。接続が戻ると回答できます\u{1e}" +
 "Station がオフラインです。再接続後に回答できます\u{1e}" +
@@ -24957,6 +25076,10 @@ let ja_packed : String =
 "表示されるすべてのスレッドで 1 つのセッションを共有します。常駐アシスタントに適しています。\u{1e}" +
 "全スレッドで 1 つのセッション\u{1e}" +
 "アカウント\u{1e}" +
+"検閲回避\u{1e}" +
+"オフ\u{1e}" +
+"オン\u{1e}" +
+"ファイル送信で実現\u{1e}" +
 "モデル一覧\u{1e}" +
 "自動\u{1e}" +
 "共有を開始しました。アカウントがこの station に同期されると利用できます\u{1e}" +
@@ -24966,6 +25089,7 @@ let ja_packed : String =
 "確定\u{1e}" +
 "コンテキスト\u{1e}" +
 "現在\u{1e}" +
+"新規チャットでデフォルトでオン\u{1e}" +
 "デフォルトの深さ\u{1e}" +
 "新規チャットでデフォルトで TUI を使用\u{1e}" +
 "思考の深さ\u{1e}" +
@@ -26160,7 +26284,6 @@ let ja_packed : String =
 "リージョン\u{1e}" +
 "station に追加\u{1e}" +
 "Monoid Hub\u{1e}" +
-"Antigravity へのメッセージを一時ファイルにし、agent が読み込みます。チャットには原文が表示されます\u{1e}" +
 "完了し、あなたの判断待ちがなく、既読のチャットをサイドバーで薄く表示します。このデバイスにのみ適用されます\u{1e}" +
 "「{language}」の文言をまだダウンロードできていないため、今の言語のまま表示します。接続を確認してください。つながると自動で切り替わります\u{1e}" +
 "テーマ\u{1e}" +
@@ -26398,6 +26521,13 @@ let ja_packed : String =
 "参加できませんでした：{error}\u{1e}" +
 "「{team}」にインストールしました\u{1e}" +
 "ワークスペース\u{1e}" +
+"この認証はこのブラウザにサインイン中のアカウントから開始されたものではないため、何も変更されませんでした。ワークスペースから同じアカウントでやり直してください。\u{1e}" +
+"この組織が見つからないか、メンバーではなくなっています。\u{1e}" +
+"会社アカウントの認証はキャンセルされました。準備ができたらワークスペースからもう一度お試しください。\u{1e}" +
+"この認証は期限切れか使用済みです。ワークスペースからもう一度開始してください。\u{1e}" +
+"このアカウントは別の会社の ID に紐付けられています。組織の管理者に連絡してください。\u{1e}" +
+"この会社の ID はすでに別のアカウントに紐付けられています。組織の管理者に連絡してください。\u{1e}" +
+"会社アカウントの認証を完了できませんでした。しばらくしてからワークスペースでやり直してください。\u{1e}" +
 "追加して接続\u{1e}" +
 "ワークスペースの設定トークンを追加\u{1e}" +
 "接続を追加しました。Slack に接続中\u{1e}" +
@@ -26759,6 +26889,15 @@ let ja_packed : String =
 "前回の申請は承認されませんでした。内容を変更してもう一度申請できます。\u{1e}" +
 "管理者がこのデバイスの {name} へのアクセス権を取り消しました。必要な場合はもう一度申請してください。\u{1e}" +
 "このデバイスのアクセス権は取り消されました\u{1e}" +
+"会社のアカウントで認証\u{1e}" +
+"{label} で認証\u{1e}" +
+"キャンセル\u{1e}" +
+"認証しました。アクセスを復元しています。\u{1e}" +
+"認証を完了できませんでした。もう一度お試しください。\u{1e}" +
+"続けるには {name} の認証を完了してください。\u{1e}" +
+"会社のアカウントで認証してください\u{1e}" +
+"{label} で認証してください\u{1e}" +
+"ブラウザで開きました。完了したらここに戻ってください。\u{1e}" +
 "申請を送信\u{1e}" +
 "申請を送信しました\u{1e}" +
 "申請の記録を読み込めませんでした。ネットワークを確認して、もう一度お試しください。\u{1e}" +
@@ -26901,7 +27040,7 @@ let ja_packed : String =
 "以前のチャット\u{1e}" +
 "以前のチャットを見る\u{1e}" +
 "お気に入りに追加\u{1e}" +
-"お気に入りに追加済み\u{1e}" +
+"追加済み\u{1e}" +
 "残り {n} 項目にも同じ操作を適用\u{1f}残り {n} 項目にも同じ操作を適用\u{1e}" +
 "転送をキャンセル\u{1e}" +
 "「{folder}」にはすでに「{name}」があります\u{1e}" +
@@ -27134,6 +27273,7 @@ let ja_packed : String =
 "このワークスペースに station「{station}」が見つかりません。ワークスペースに所属しオンラインか確認してください。\u{1e}" +
 "プラグインのビューでエラーが起きました：{error}。もう一度押すと再実行します。\u{1e}" +
 "プラグインのビューを読み込んでいます…\u{1e}" +
+"標準リストに戻す\u{1e}" +
 "プラグインのモジュールがこの端末での検証に通らなかったため、実行していません：{why}\u{1e}" +
 "このプラグインまたはそのビューはワークスペースにないため、ビューを閉じました。\u{1e}" +
 "ビュー\u{1e}" +
@@ -29902,6 +30042,10 @@ let ko_packed : String =
 "외 {n}건\u{1e}" +
 "최신 알림 {n}건 보기\u{1e}" +
 "이전 알림 {n}건 보기\u{1e}" +
+"나를 위해 열림\u{1e}" +
+"대화 {n}개 열림\u{1e}" +
+"{n}개 더 보기\u{1e}" +
+"열린 대화\u{1e}" +
 "여는 중\u{1e}" +
 "{station}의 파일: {path}\u{1e}" +
 "사용 가능: {uses}\u{1e}" +
@@ -30427,9 +30571,11 @@ let ko_packed : String =
 "플러그인 설정\u{1e}" +
 "여기서는 음성 입력을 쓸 수 없습니다\u{1e}" +
 "먼저 「설정 › 플러그인」에서 음성 입력을 켜세요\u{1e}" +
+"질문 {n}개에 답장\u{1e}" +
 "선택한 {n}개로 답장\u{1e}" +
 "\"{option}\" 답장\u{1e}" +
 "알림 해제\u{1e}" +
+"복수 선택\u{1e}" +
 "대신 답하기\u{1e}" +
 "{who}. 내 답변이 agent에게 바로 전달됩니다.\u{1e}" +
 "대신 답할까요?\u{1e}" +
@@ -30437,6 +30583,7 @@ let ko_packed : String =
 "답장\u{1e}" +
 "{n}개로 답장\u{1e}" +
 "답장 입력\u{1e}" +
+"답장 ({n}/{total})\u{1e}" +
 "보관됨. 대화를 복원하면 답할 수 있습니다\u{1e}" +
 "이 기기가 네트워크에 연결되어 있지 않습니다. 연결되면 답할 수 있습니다\u{1e}" +
 "Station이 오프라인입니다. 다시 연결되면 답할 수 있습니다\u{1e}" +
@@ -30813,6 +30960,10 @@ let ko_packed : String =
 "확인하는 모든 스레드가 하나의 세션을 공유합니다. 상시 대기하는 어시스턴트에 적합합니다.\u{1e}" +
 "모든 스레드가 하나의 세션 공유\u{1e}" +
 "계정\u{1e}" +
+"검열 우회\u{1e}" +
+"끔\u{1e}" +
+"켬\u{1e}" +
+"파일 전송으로 구현\u{1e}" +
 "전체 모델\u{1e}" +
 "자동\u{1e}" +
 "공유가 시작되었으며 계정이 이 station에 동기화되면 사용할 수 있습니다\u{1e}" +
@@ -30822,6 +30973,7 @@ let ko_packed : String =
 "확인\u{1e}" +
 "컨텍스트\u{1e}" +
 "현재\u{1e}" +
+"새 대화에서 기본으로 켜기\u{1e}" +
 "기본 추론 깊이\u{1e}" +
 "새 대화에서 기본적으로 TUI 사용\u{1e}" +
 "추론 깊이\u{1e}" +
@@ -32016,7 +32168,6 @@ let ko_packed : String =
 "리전\u{1e}" +
 "station에 추가\u{1e}" +
 "Monoid Hub\u{1e}" +
-"Antigravity로 보내는 메시지를 임시 파일로 전달해 agent가 읽습니다. 대화에는 원문이 표시됩니다\u{1e}" +
 "완료되었고 결정할 일이 없으며 이미 읽은 대화를 사이드바에서 흐리게 표시합니다. 이 기기에만 적용됩니다\u{1e}" +
 "“{language}” 문구를 아직 내려받지 못해 지금 언어를 그대로 씁니다. 네트워크를 확인해 주세요. 연결되면 자동으로 바뀝니다\u{1e}" +
 "테마\u{1e}" +
@@ -32254,6 +32405,13 @@ let ko_packed : String =
 "참여할 수 없음: {error}\u{1e}" +
 "‘{team}’에 설치됨\u{1e}" +
 "워크스페이스\u{1e}" +
+"이 인증은 이 브라우저에 로그인된 계정으로 시작하지 않아 변경된 내용이 없습니다. 워크스페이스에서 원래 계정으로 다시 시도하세요.\u{1e}" +
+"이 조직을 찾을 수 없거나 더 이상 멤버가 아닙니다.\u{1e}" +
+"회사 계정 인증을 취소했습니다. 준비되면 워크스페이스에서 다시 시도하세요.\u{1e}" +
+"이 인증이 만료되었거나 이미 사용되었습니다. 워크스페이스에서 다시 시작하세요.\u{1e}" +
+"이 계정은 이미 다른 회사 신원과 연결되어 있습니다. 조직 관리자에게 문의하세요.\u{1e}" +
+"이 회사 신원은 이미 다른 계정과 연결되어 있습니다. 조직 관리자에게 문의하세요.\u{1e}" +
+"회사 계정 인증을 완료할 수 없습니다. 잠시 후 워크스페이스에서 다시 시도하세요.\u{1e}" +
 "추가 및 연결\u{1e}" +
 "워크스페이스 구성 토큰 추가\u{1e}" +
 "연결 추가됨, Slack에 연결하는 중\u{1e}" +
@@ -32615,6 +32773,15 @@ let ko_packed : String =
 "지난 신청은 승인되지 않았습니다. 내용을 고쳐 다시 신청할 수 있습니다.\u{1e}" +
 "관리자가 이 기기의 {name} 접근 권한을 취소했습니다. 필요하면 다시 신청하세요.\u{1e}" +
 "이 기기의 접근 권한이 취소되었습니다\u{1e}" +
+"회사 계정으로 인증\u{1e}" +
+"{label}(으)로 인증\u{1e}" +
+"취소\u{1e}" +
+"인증되었습니다. 접근을 복구하는 중입니다.\u{1e}" +
+"인증을 완료하지 못했습니다. 다시 시도하세요.\u{1e}" +
+"{name}을(를) 계속 사용하려면 인증을 완료하세요.\u{1e}" +
+"회사 계정으로 인증해 주세요\u{1e}" +
+"{label}(으)로 인증해 주세요\u{1e}" +
+"브라우저에서 열었습니다. 완료 후 여기로 돌아오세요.\u{1e}" +
 "신청 제출\u{1e}" +
 "신청을 보냈습니다\u{1e}" +
 "신청 기록을 불러오지 못했습니다. 네트워크를 확인한 뒤 다시 시도해 주세요.\u{1e}" +
@@ -32757,7 +32924,7 @@ let ko_packed : String =
 "이전 채팅\u{1e}" +
 "이전 채팅 보기\u{1e}" +
 "즐겨찾기에 추가\u{1e}" +
-"이미 즐겨찾기에 있음\u{1e}" +
+"이미 추가됨\u{1e}" +
 "나머지 {n}개 항목에도 동일하게 적용\u{1f}나머지 {n}개 항목에도 동일하게 적용\u{1e}" +
 "전송 취소\u{1e}" +
 "“{folder}”에 이미 “{name}” 항목이 있습니다\u{1e}" +
@@ -32990,6 +33157,7 @@ let ko_packed : String =
 "이 워크스페이스에서 station \"{station}\"을(를) 찾을 수 없습니다. 워크스페이스 소속 및 온라인 상태를 확인하세요.\u{1e}" +
 "플러그인 보기에서 오류가 났습니다: {error}. 다시 누르면 다시 실행합니다.\u{1e}" +
 "플러그인 보기를 불러오는 중…\u{1e}" +
+"기본 목록으로 돌아가기\u{1e}" +
 "플러그인 모듈이 이 기기의 검사를 통과하지 못해 실행하지 않았습니다: {why}\u{1e}" +
 "이 플러그인 또는 보기가 워크스페이스에 없어 보기를 닫았습니다.\u{1e}" +
 "보기\u{1e}" +

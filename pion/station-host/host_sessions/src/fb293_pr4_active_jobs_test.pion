@@ -357,6 +357,7 @@ test "fb293_pr4: move precheck rejects exhausted target and old target before to
   let ok_desc = base_codec::json_obj([
     ("sessionChatHandoff", base_codec::json_bool(true)),
     (HANDOFF_CHAT_ACTIVE_JOBS_FLAG, base_codec::json_bool(true)),
+    (HANDOFF_MOVE_POST_GUARDS_FLAG, base_codec::json_bool(true)),
     ("scheduling", base_codec::json_obj([
       ("accountSummary", base_codec::json_arr([
         base_codec::json_obj([
@@ -450,7 +451,7 @@ test "fb293_pr4: move post-jobs uses real schedule_carried_row & carried_of_up s
       if n == "one-shot" {
         Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("over", base_codec::json_bool(true)), ("adoptedAt", sql_db::int64_to_json(10000L))]))
       } else if n == "bad-cron-job" {
-        Err("bad cron expression")
+        Err(ScheduleStartErr::Rejected("bad cron expression"))
       } else {
         Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("adoptedAt", sql_db::int64_to_json(10000L))]))
       }
@@ -493,7 +494,7 @@ test "fb293_pr4: v3 regressions (unlockAuto strict false, HandEnd 3-way, movePos
   // Shelved negative delivered_at (-1) must NOT be overwritten to NULL!
   let _ = db.run("INSERT INTO entries(thread, n, ts, kind, author_kind, author, text, at) VALUES(?1, 1, '1.1', 'message', 'person', 'lin@example.com', 'shelved msg', 1000)", [sql_db::int64_to_json(tid)])
   let _ = db.run("INSERT INTO deliveries(thread, n, session, delivered_at) VALUES(?1, 1, ?2, -1)", [sql_db::int64_to_json(tid), base_codec::json_str(key)])
-  match peer_handoff_move_post_at(Some(w), db, owner, dir, "ws-1", "ws-1", base_codec::json_obj([("session", base_codec::json_str(key)), ("resumeUnanswered", base_codec::json_bool(true))]), 5000L) {
+  match peer_handoff_move_post_at(Some(w), db, owner, dir, "ws-1", "ws-1", base_codec::json_obj([("session", base_codec::json_str(key)), ("resumeUnanswered", base_codec::json_bool(true)), ("subscriptionOnly", base_codec::json_bool(false))]), 5000L) {
     Ok((_, woke)) => pr4_must(!woke, "movePost must not wake a shelved (delivered_at < 0) person message")
     Err(e) => pr4_must(false, "movePost with local account failed: " + e.message)
   }
@@ -504,7 +505,7 @@ test "fb293_pr4: v3 regressions (unlockAuto strict false, HandEnd 3-way, movePos
   // HANDOFF_DONE_WITH: completed turn after person message suppresses resumeUnanswered re-queue!
   let _ = db.run("INSERT INTO entries(thread, n, ts, kind, author_kind, author, text, at) VALUES(?1, 2, '2.1', 'message', 'person', 'lin@example.com', 'already handled', 2000)", [sql_db::int64_to_json(tid)])
   pr4_must(db.run("INSERT INTO turns(id, session_key, kind, started_at, ended_at, outcome, declared) VALUES('t-done', ?1, 'message', 2100, 2500, 'completed', 'all_done')", [base_codec::json_str(key)]).is_ok(), "insert t-done turn")
-  match peer_handoff_move_post_at(Some(w), db, owner, dir, "ws-1", "ws-1", base_codec::json_obj([("session", base_codec::json_str(key)), ("resumeUnanswered", base_codec::json_bool(true))]), 5000L) {
+  match peer_handoff_move_post_at(Some(w), db, owner, dir, "ws-1", "ws-1", base_codec::json_obj([("session", base_codec::json_str(key)), ("resumeUnanswered", base_codec::json_bool(true)), ("subscriptionOnly", base_codec::json_bool(false))]), 5000L) {
     Ok((_, woke)) => pr4_must(!woke, "movePost must not re-queue when HANDOFF_DONE_WITH is satisfied")
     Err(e) => pr4_must(false, "movePost done_with failed: " + e.message)
   }
@@ -556,6 +557,7 @@ test "fb293_pr4: v4 regressions (movePost moveId dedup + coming:, A->B->A->C no-
     ("moveId", base_codec::json_str("mv-dedup-1")),
     ("sourceStation", base_codec::json_str("st-a")),
     ("resumeUnanswered", base_codec::json_bool(true)),
+    ("subscriptionOnly", base_codec::json_bool(false)),
   ])
   match peer_handoff_move_post_at(Some(w), db, owner, dir, "ws-1", "ws-1", post_ask, 2000L) {
     Ok((_, woke1)) => pr4_must(woke1, "first movePost must wake unanswered person message")
@@ -635,10 +637,12 @@ test "fb293_pr4: v4 regressions (movePost moveId dedup + coming:, A->B->A->C no-
       alive.set(pid, true)
       Ok(station_sys::ChildProcess::{ handle: pid.to_int64(), pid: pid })
     },
+    spawn_proc_log: None,
     kill_handle: fn(cp : station_sys::ChildProcess, sig : Int, _group : Bool) -> Int {
       if sig == station_sys::SIG_KILL { alive.remove(cp.pid) }
       0
     },
+    group_alive_handle: None,
     close_handle: fn(_cp : station_sys::ChildProcess) -> Bool { true },
     kill_pid: fn(pid : Int, sig : Int, _group : Bool) -> Int {
       if sig == station_sys::SIG_PROBE { return if alive.contains(pid) { 0 } else { -1 } }

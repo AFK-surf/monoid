@@ -210,7 +210,7 @@ fn ClientCore::vault_take_before(self : ClientCore, ws : String, id : String) ->
   if !put {
     next.push((id, base_codec::json_obj([(epoch, slice)])))
   }
-  if !store_put_vault_took(self, ws, next) {
+  if !store_put_vault_took(self, ws, next, sig_entry=Some((id, vj_sig(theirs), slice))) {
     return false
   }
   let fit = self.vault_fits(ws)
@@ -230,33 +230,6 @@ fn ClientCore::vault_take_before(self : ClientCore, ws : String, id : String) ->
     let _ = self.vault_forget_items(ws, id)
   }
   wrote && adopted[0]
-}
-
-fn ClientCore::vault_out_matches(self : ClientCore, ws : String, gone : Array[(String, String)]) -> Array[(String, String)] {
-  let outs = match self.vault.out.get(ws) { Some(xs) => xs; None => return [] }
-  let hit : Array[(String, String)] = []
-  for x in gone {
-    if x.1.length() > 0 && outs.contains(x) && !hit.contains(x) { hit.push(x) }
-  }
-  hit
-}
-
-fn ClientCore::vault_consume_out(self : ClientCore, ws : String, consumed : Array[(String, String)]) -> Unit {
-  if consumed.length() == 0 { return }
-  let outs = match self.vault.out.get(ws) { Some(xs) => xs; None => return }
-  let left : Array[(String, String)] = []
-  for o in outs {
-    if !consumed.contains(o) { left.push(o) }
-  }
-  self.vault.out.set(ws, left)
-}
-
-fn store_put_vault_took(self : ClientCore, ws : String, took : Array[(String, base_codec::Json)]) -> Bool {
-  let text = base_codec::json_stringify(base_codec::json_obj([("took", base_codec::json_obj(took))]))
-  match store::put_workspace_pref(self.db, ws, "vaultTook", text) {
-    sql::SqlResult::Ok(_) => true
-    sql::SqlResult::Err(_) => false
-  }
 }
 
 /// The vaults of this person's own that a device or member taken out since holds a key of, written anew (`rekeyGone`):
@@ -964,7 +937,7 @@ fn ClientCore::vault_rekey_write_k(
             // as it waits its turn)
             self.vault_give_kept_soon(ws)
             done(Ok(()))
-          })
+          }, known_by_sig=[(vj_sig(v), history), (vj_sig(bound), key)])
         }
       }
     }, attempted=fn(s : String) -> Unit {

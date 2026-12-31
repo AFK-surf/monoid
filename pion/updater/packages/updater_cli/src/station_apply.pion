@@ -21,8 +21,8 @@ let PIPE_WRITE_TIMEOUT_MS : Int64 = 5000L
 // Bump STATION_APPLY_REV on ANY behavior change in pion/updater so stations refresh run/stillfail-apply;
 // bump STATION_APPLY_ABI whenever the lock/swap/handoff protocol changes (also triggers pass-2 relay).
 pub let STATION_APPLY_ABI : Int = 4
-pub let STATION_APPLY_REV : Int = 1
-let STATION_APPLY_ABI_MARKER : String = "stillfail-station-apply-abi=4;rev=1;"
+pub let STATION_APPLY_REV : Int = 3
+let STATION_APPLY_ABI_MARKER : String = "stillfail-station-apply-abi=4;rev=3;"
 let PENDING_FALLBACK_FILE : String = "update.fallback.json"
 let PENDING_FALLBACK_WAIT_MS : Int64 = 2000L
 let PENDING_FALLBACK_POLL_MS : Int64 = 50L
@@ -489,7 +489,7 @@ fn should_rollback_after_handoff_failure(
   prev_started : Int64,
 ) -> Bool {
   if notify_err.length() > 0 {
-    return true
+    return prev_alive
   }
   has_handoff_failed && prev_alive && cur_started == prev_started
 }
@@ -935,6 +935,64 @@ fn windows_default_task(data : String) -> String {
   let trimmed = data.slice(0, end)
   let leaf = updater::ascii_lower(path_basename(trimmed))
   if leaf == ".monoid" { "Monoid station" } else { "still.fail station" }
+}
+
+fn remove_run_fallback_records(run_dir : String, run_id : String, is_win : Bool) -> Unit {
+  if run_id.length() == 0 || !is_valid_run_id(run_id) {
+    return
+  }
+  let cands = pending_fallback_candidates(run_dir, run_id)
+  for i in 0..<cands.length() {
+    let fb_path = cands[i].0
+    let is_shared = cands[i].1
+    if updater_sys::path_kind(fb_path) != updater_sys::PathKind::File {
+      continue
+    }
+    if is_shared {
+      // Peek shared `update.fallback.json` before renaming so foreign consumers never observe a
+      // transient missing file while another run owns it (aligned with `updates_station_native.pion`).
+      match updater_sys::read_file_text(fb_path) {
+        Some(peek_text) => match json_string_run_field(peek_text) {
+          Some(r) if r == run_id => ()
+          _ => continue
+        }
+        None => continue
+      }
+    }
+    let rand = updater_sys::random_hex(4)
+    let suffix = if rand.length() > 0 { rand } else { updater_sys::pid().to_string() }
+    let claim_path = fb_path + ".claim-" + updater_sys::wall_unix().to_string() + "-" + suffix
+    if !rename_fallback(fb_path, claim_path, is_win) {
+      continue
+    }
+    if is_shared {
+      match updater_sys::read_file_text(claim_path) {
+        Some(text) => match json_string_run_field(text) {
+          Some(r) if r == run_id => {
+            let _ = updater_sys::rm_rf(claim_path)
+          }
+          _ => {
+            if !restore_shared_fallback(claim_path, fb_path, is_win) &&
+            updater_sys::path_kind(fb_path) != updater_sys::PathKind::Missing {
+              let _ = updater_sys::rm_rf(claim_path)
+            }
+          }
+        }
+        None => {
+          if !restore_shared_fallback(claim_path, fb_path, is_win) &&
+          updater_sys::path_kind(fb_path) != updater_sys::PathKind::Missing {
+            let _ = updater_sys::rm_rf(claim_path)
+          }
+        }
+      }
+    } else {
+      let _ = updater_sys::rm_rf(claim_path)
+    }
+  }
+}
+
+fn is_user_stopped(data : String) -> Bool {
+  updater_sys::exists(join_path(data, "stopped"))
 }
 
 fn read_windows_task_config(data : String) -> (String, String, Bool) {
@@ -2168,7 +2226,7 @@ fn cmd_station_apply(args : Array[String]) -> Int {
   if updater_sys::exists(join_path(opts.app, "OVERRIDE")) {
     return fallback_exit(opts, run_dir, preflight_stage_root, Some(lk), "app/OVERRIDE appeared under lock")
   }
-  let rec = match check_handoff_ready(run_dir, opts.data, opts.app, is_win) {
+  let mut rec = match check_handoff_ready(run_dir, opts.data, opts.app, is_win) {
     Ok(r) => r
     Err(why) => return fallback_exit(opts, run_dir, preflight_stage_root, Some(lk), why + " (under lock)")
   }
@@ -2341,7 +2399,13 @@ fn cmd_station_apply(args : Array[String]) -> Int {
               }
             }
             Err(e) => {
-              sa_log(opts, "self-upgrade copy failed, continuing with current updater: " + e)
+              return fallback_exit(
+                opts,
+                run_dir,
+                stage_root,
+                Some(lk),
+                "self-upgrade copy failed: " + e,
+              )
             }
           }
         }
@@ -2414,7 +2478,7 @@ fn cmd_station_apply(args : Array[String]) -> Int {
       }
     }
   } else if !updater_sys::exists(join_path(staged, "node")) {
-    // 7-day in-place upgrade compatibility (until 2027-01-04): when NODE_VERSION is absent, fresh installs stay
+    // 7-day in-place upgrade compatibility (until 7 days after the first zero-bundled-Node stable deploy (actual_zero_node_stable_deploy_utc + 604,800s)): when NODE_VERSION is absent, fresh installs stay
     // zero-Node and upgrades best-effort preserve an existing opts.app/node with zero downloads (never exit 75).
     let node_root = join_path(opts.data, "node")
     let staged_node = join_path(staged, "node")
@@ -2624,7 +2688,15 @@ fn cmd_station_apply(args : Array[String]) -> Int {
     }
   }
 
+  // Re-read station.json right before swapping so a launcher restart during extraction never leaves
+  // handoff signaling a stale PID.
+  match check_handoff_ready(run_dir, opts.data, opts.app, is_win) {
+    Ok(fresh) => rec = fresh
+    Err(why) => return fallback_exit(opts, run_dir, stage_root, Some(lk), why + " (before swap)")
+  }
+
   // 9. Atomic directory swap.
+  let post_swap_fp = app_fingerprint(staged)
   let t_swap0 = updater_sys::mono_ms()
   let old_path = match swap_staged_into_app(staged, opts.app, is_win) {
     Ok(p) => p
@@ -2731,6 +2803,32 @@ fn cmd_station_apply(args : Array[String]) -> Int {
     }
     let cur_alive = is_healthy_receipt_alive(cur_rec, opts.data, opts.app, is_win)
     if is_dead_station(prev_alive, cur_alive) {
+      // Guard self-heal with post-swap `is_superseded`, the `<data>/stopped` sentinel written by
+      // desktop stop, and atomic `update.fallback.<run>.json` claiming.
+      if is_superseded(run_dir, opts.app, opts.run_id, post_swap_fp) {
+        sa_log(opts, "superseded after swap before dead-station self-heal; exiting 0")
+        if opts.write_exit && opts.run_id.length() > 0 && is_valid_run_id(opts.run_id) {
+          let _ = write_text(join_path(run_dir, "update.exit." + opts.run_id), "0\n")
+        }
+        cleanup_stage_if_owned(opts.data, stage_root)
+        cleanup_handed_archive_dir(opts.archive)
+        release_install_lock(lk)
+        return 0
+      }
+      if is_user_stopped(opts.data) {
+        sa_log(opts, "user stop sentinel present (" + fail_reason + "); skipping dead-station self-heal")
+        remove_run_fallback_records(run_dir, opts.run_id, is_win)
+        cleanup_stage_if_owned(opts.data, stage_root)
+        cleanup_handed_archive_dir(opts.archive)
+        if old_path.length() > 0 {
+          let _ = updater_sys::rm_rf(old_path)
+        }
+        if opts.write_exit {
+          write_update_exit(run_dir, opts.run_id, 0)
+        }
+        release_install_lock(lk)
+        return 0
+      }
       match claim_pending_fallback(run_dir, opts.run_id, is_win) {
         Ok((fb, claim_path)) => {
           // Reuse STILLFAIL_UPDATE_BASE computed on `staged` in Step 8.5 before swap (same-volume rename

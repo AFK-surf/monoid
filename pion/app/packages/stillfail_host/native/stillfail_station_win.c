@@ -13,6 +13,7 @@
 // token a workspace joined, without one the station here brought up to date and run as the task, the desktop app's
 // carried one among them).
 #include <windows.h>
+#include <winioctl.h>
 #include <objbase.h>
 #include <shellapi.h>
 #include <shobjidl.h>
@@ -84,6 +85,7 @@ static SRWLOCK local_lock = SRWLOCK_INIT;
 static char local_doing[16];     // what is being done ("": nothing), under local_lock
 static WCHAR *local_failed;      // what went wrong last (NULL: nothing), under local_lock
 static WCHAR *local_said;        // the last the installer said, under local_lock
+static int local_percent = -1;   // move copy progress (0..100, -1 unknown), under local_lock
 
 static void local_set(WCHAR **at, const WCHAR *s) {
   free(*at);
@@ -318,6 +320,128 @@ static int local_file_exists(const WCHAR *path) {
   return attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY);
 }
 
+// Reads a Windows directory junction or symlink target (preferring SubstituteName, stripping \??\ or \\?\),
+// returning 1 on success and 0 on error or if the resolved path does not fit in `cap`.
+static int local_read_junction(const WCHAR *path, WCHAR *target, size_t cap) {
+  if (!path || !*path || !target || cap == 0) return 0;
+  target[0] = 0;
+  DWORD attrs = GetFileAttributesW(path);
+  if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_REPARSE_POINT)) return 0;
+  HANDLE h = CreateFileW(path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                         OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, NULL);
+  if (h == INVALID_HANDLE_VALUE) return 0;
+  unsigned char *buf = (unsigned char *)calloc(1, 16384);
+  DWORD returned = 0;
+  int ok = 0;
+  if (buf && DeviceIoControl(h, FSCTL_GET_REPARSE_POINT, NULL, 0, buf, 16384, &returned, NULL) && returned >= 16) {
+    DWORD tag = 0;
+    memcpy(&tag, buf, 4);
+    size_t hdr = 0;
+    DWORD sym_flags = 0;
+    if (tag == 0xA0000003u /* IO_REPARSE_TAG_MOUNT_POINT */) hdr = 16;
+    else if (tag == 0xA000000Cu /* IO_REPARSE_TAG_SYMLINK */ && returned >= 20) {
+      hdr = 20;
+      memcpy(&sym_flags, buf + 16, 4);
+    }
+    if (hdr) {
+      unsigned short sub_off = 0, sub_len = 0, prt_off = 0, prt_len = 0;
+      memcpy(&sub_off, buf + 8, 2);
+      memcpy(&sub_len, buf + 10, 2);
+      memcpy(&prt_off, buf + 12, 2);
+      memcpy(&prt_len, buf + 14, 2);
+      size_t off = sub_len > 0 ? sub_off : prt_off;
+      size_t len = sub_len > 0 ? sub_len : prt_len;
+      if (len >= sizeof(WCHAR) && hdr + off + len <= returned) {
+        size_t chars = len / sizeof(WCHAR);
+        const WCHAR *src = (const WCHAR *)(buf + hdr + off);
+        if (tag == 0xA000000Cu && (sym_flags & 1u) /* SYMLINK_FLAG_RELATIVE */) {
+          WCHAR combined[MAX_PATH * 4];
+          const WCHAR *slash = wcsrchr(path, L'\\');
+          const WCHAR *fslash = wcsrchr(path, L'/');
+          if (fslash && (!slash || fslash > slash)) slash = fslash;
+          size_t dir_len = slash ? (size_t)(slash - path + 1) : 0;
+          if (dir_len + chars < MAX_PATH * 4) {
+            if (dir_len) memcpy(combined, path, dir_len * sizeof(WCHAR));
+            memcpy(combined + dir_len, src, chars * sizeof(WCHAR));
+            combined[dir_len + chars] = 0;
+            DWORD full_n = GetFullPathNameW(combined, (DWORD)cap, target, NULL);
+            if (full_n > 0 && full_n < cap) ok = 1;
+            else target[0] = 0;
+          }
+        } else if (chars > 4 && (wcsncmp(src, L"\\??\\", 4) == 0 || wcsncmp(src, L"\\\\?\\", 4) == 0)) {
+          src += 4;
+          chars -= 4;
+          if (chars > 4 && _wcsnicmp(src, L"UNC\\", 4) == 0) {
+            if (chars - 4 + 3 <= cap) {
+              target[0] = L'\\';
+              target[1] = L'\\';
+              memcpy(target + 2, src + 4, (chars - 4) * sizeof(WCHAR));
+              target[2 + chars - 4] = 0;
+              ok = 1;
+            }
+          } else if (chars + 1 <= cap) {
+            memcpy(target, src, chars * sizeof(WCHAR));
+            target[chars] = 0;
+            ok = 1;
+          }
+        } else if (chars + 1 <= cap) {
+          memcpy(target, src, chars * sizeof(WCHAR));
+          target[chars] = 0;
+          ok = 1;
+        }
+      }
+    }
+  }
+  free(buf);
+  CloseHandle(h);
+  return ok;
+}
+
+// Whether its release's script can move its data (bin/stillfail.ps1's `function Move-StationData`).
+static int local_moves(const WCHAR *data) {
+  WCHAR path[MAX_PATH * 2];
+  _snwprintf(path, MAX_PATH * 2, L"%ls\\app\\bin\\stillfail.ps1", data);
+  path[MAX_PATH * 2 - 1] = 0;
+  HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+  if (f == INVALID_HANDLE_VALUE) return 0;
+  LARGE_INTEGER sz;
+  if (!GetFileSizeEx(f, &sz) || sz.QuadPart <= 0 || sz.QuadPart > 512 * 1024) {
+    CloseHandle(f);
+    return 0;
+  }
+  size_t want = (size_t)sz.QuadPart;
+  char *buf = (char *)malloc(want + 1);
+  if (!buf) {
+    CloseHandle(f);
+    return 0;
+  }
+  DWORD got = 0;
+  BOOL ok = ReadFile(f, buf, (DWORD)want, &got, NULL);
+  CloseHandle(f);
+  int moves = 0;
+  if (ok) {
+    buf[got] = 0;
+    moves = strstr(buf, "function Move-StationData") != NULL;
+  }
+  free(buf);
+  return moves;
+}
+
+// Parses a "NN%" progress line (0..100), returning -1 for anything else.
+static int local_parse_percent(const char *s) {
+  if (!s) return -1;
+  while (*s == ' ' || *s == '\t') s++;
+  size_t n = strlen(s);
+  while (n > 0 && (s[n - 1] == ' ' || s[n - 1] == '\t')) n--;
+  if (n < 2 || n > 4 || s[n - 1] != '%') return -1;
+  int v = 0;
+  for (size_t i = 0; i < n - 1; i++) {
+    if (s[i] < '0' || s[i] > '9') return -1;
+    v = v * 10 + (s[i] - '0');
+  }
+  return v <= 100 ? v : -1;
+}
+
 // Whether Git Bash (sh.exe) is installed on this Windows machine, matching station/src/platform/windows.ts and
 // cloud/src/install-windows.ts Test-GitBash.
 static int local_has_git_bash(void) {
@@ -482,9 +606,13 @@ static void local_probe(station_probe *out) {
     return;
   }
   WCHAR path[MAX_PATH * 2];
+  WCHAR moved[MAX_PATH * 2] = L"";
   const WCHAR *data = k->data;
   local_resolve_target(&svc, k->data, MAX_PATH, k->task_name, 128);
-  int there = GetFileAttributesW(data) != INVALID_FILE_ATTRIBUTES;
+  int is_moved = local_read_junction(data, moved, MAX_PATH * 2);
+  DWORD tattr = is_moved ? GetFileAttributesW(moved) : INVALID_FILE_ATTRIBUTES;
+  int away = is_moved && (tattr == INVALID_FILE_ATTRIBUTES || !(tattr & FILE_ATTRIBUTE_DIRECTORY));
+  int there = GetFileAttributesW(data) != INVALID_FILE_ATTRIBUTES || is_moved;
   int task = local_task_for_data(&svc, k->task_name, data);
   if (svc) svc->lpVtbl->Release(svc);
   if (SUCCEEDED(co)) CoUninitialize();
@@ -499,6 +627,13 @@ static void local_probe(station_probe *out) {
   double pid = jnumber(&run, "pid");
   int alive = local_alive(pid);
   said_put(b, &o, cap, "\"runner\":\"%s\"", !alive ? "none" : task ? "service" : "other");
+  if (is_moved) {
+    said_put(b, &o, cap, ",\"at\":\"");
+    o = json_put(b, o, cap - 8, moved, (int)wcslen(moved));
+    said_put(b, &o, cap, "\"");
+    if (away) said_put(b, &o, cap, ",\"away\":true");
+  }
+  if (!away && local_moves(data)) said_put(b, &o, cap, ",\"moves\":true");
   const char *version = alive ? jtext(&run, "version") : "";
   char build[32] = "";
   if (!*version && task) {
@@ -614,6 +749,7 @@ static void sf_station_said_utf8(invar_utf8_sink_fn reply, void *reply_ctx) {
   free(body);
   if (doing) {
     said_put(b, &o, cap, ",\"doing\":\"%s\"", local_doing);
+    if (local_percent >= 0) said_put(b, &o, cap, ",\"percent\":%d", local_percent);
     if (local_said) {
       said_put(b, &o, cap, ",\"said\":\"");
       o = json_put(b, o, cap - 8, local_said, (int)said_n);
@@ -645,12 +781,13 @@ static void sf_station_door_utf8(invar_utf8_sink_fn reply, void *reply_ctx) {
   if (reply && k.door[0]) reply(reply_ctx, k.door, strlen(k.door));
 }
 
-// `command` run with no window, what it says read as it comes (the installer's steps: its last line, local_said);
-// NULL when it ended well, else what it said last (malloc'd)
-static WCHAR *local_run(WCHAR *command, const WCHAR *channel, const WCHAR *data) {
+// `command` run with no window, what it says read as it comes (the installer's steps: its last line, local_said; for
+// `move`, "NN%" lines update local_percent without overwriting local_said); NULL when it ended well, else what it said
+// last or "move.<code>" for move exits 2..8 (malloc'd).
+static WCHAR *local_run(WCHAR *command, const WCHAR *channel, const WCHAR *data, int move) {
   SECURITY_ATTRIBUTES sa = {sizeof sa, NULL, TRUE};
   HANDLE r = NULL, w = NULL;
-  if (!CreatePipe(&r, &w, &sa, 0)) return _wcsdup(L"pipe");
+  if (!CreatePipe(&r, &w, &sa, 0)) return _wcsdup(move ? L"move:pipe" : L"pipe");
   SetHandleInformation(r, HANDLE_FLAG_INHERIT, 0);
   STARTUPINFOW si = {sizeof si};
   si.dwFlags = STARTF_USESTDHANDLES;
@@ -674,7 +811,7 @@ static WCHAR *local_run(WCHAR *command, const WCHAR *channel, const WCHAR *data)
   CloseHandle(w);
   if (!started) {
     CloseHandle(r);
-    return _wcsdup(L"not started");
+    return _wcsdup(move ? L"move:not started" : L"not started");
   }
   char buf[4096], line[1024];
   size_t ln = 0;
@@ -693,10 +830,20 @@ static WCHAR *local_run(WCHAR *command, const WCHAR *channel, const WCHAR *data)
       WCHAR said[1024];
       if (MultiByteToWideChar(CP_UTF8, 0, line, -1, said, 1024) <= 1) continue;
       lstrcpynW(last, said, 1024);
-      AcquireSRWLockExclusive(&local_lock);
-      local_set(&local_said, said);
-      ReleaseSRWLockExclusive(&local_lock);
-      station_changed();
+      if (move) {
+        int pct = local_parse_percent(line);
+        if (pct >= 0) {
+          AcquireSRWLockExclusive(&local_lock);
+          local_percent = pct;
+          ReleaseSRWLockExclusive(&local_lock);
+          station_changed();
+        }
+      } else {
+        AcquireSRWLockExclusive(&local_lock);
+        local_set(&local_said, said);
+        ReleaseSRWLockExclusive(&local_lock);
+        station_changed();
+      }
     }
   }
   CloseHandle(r);
@@ -709,6 +856,19 @@ static WCHAR *local_run(WCHAR *command, const WCHAR *channel, const WCHAR *data)
   fprintf(stdout, "win: station command exited %lu\n", (unsigned long)code);
   fflush(stdout);
   if (code == 0) return NULL;
+  if (move) {
+    if (code >= 2 && code <= 8) {
+      WCHAR why[16];
+      _snwprintf(why, 16, L"move.%lu", (unsigned long)code);
+      return _wcsdup(why);
+    }
+    size_t l = wcslen(last);
+    WCHAR *why = (WCHAR *)calloc(l + 32, sizeof(WCHAR));
+    if (!why) return _wcsdup(L"move:");
+    if (l > 0) _snwprintf(why, l + 31, L"move:%ls", last);
+    else _snwprintf(why, l + 31, L"move:%lu", (unsigned long)code);
+    return why;
+  }
   if (last[0]) return _wcsdup(last);
   WCHAR why[32];
   _snwprintf(why, 32, L"exit %lu", (unsigned long)code);
@@ -722,6 +882,7 @@ typedef struct {
   WCHAR *data;
   char *join;      // `join {…}` JSON payload, resolved and unpacked on local_thread
   int decide;      // open, start, stop, restart: what is run found on the act's thread (local_decide)
+  int move;        // move: parse "NN%" into local_percent and map exit 2..8 to "move.<code>"
 } local_job;
 
 // What a station's runners hold as a person stops the station: each runner and its agent, by handles that keep their pids
@@ -943,7 +1104,7 @@ static WCHAR *own_release(const WCHAR *data, WCHAR *out, size_t cap) {
     out[cap - 1] = 0;
     _snwprintf(bin, MAX_PATH * 2, L"%ls\\mesh\\target\\release\\stillfail-station.exe", out);
   }
-  WCHAR *failed = local_file_exists(bin) ? NULL : local_run(command, NULL, data);
+  WCHAR *failed = local_file_exists(bin) ? NULL : local_run(command, NULL, data, 0);
   ReleaseMutex(one);
   CloseHandle(one);
   if (!failed && local_file_exists(bin)) return NULL;
@@ -1113,6 +1274,78 @@ static WCHAR *own_open(const WCHAR *data) {
   return _wcsdup(own_running() ? L"slow" : L"ended");
 }
 
+// Remember a person's stop (<data>\stopped) so background auto-update self-heal leaves the station stopped until
+// they start, restart, or open it again. Follows a moved <data> symlink/junction, never follows a reparse point named
+// `stopped`, and never recursively removes a directory named `stopped`. Returns NULL on success (or absent/non-dir).
+static int local_stopped_path(const WCHAR *data, WCHAR *out, size_t cap) {
+  if (!data || !*data || !cap) return 0;
+  int n = _snwprintf(out, cap, L"%ls\\stopped", data);
+  if (n < 0 || (size_t)n >= cap) {
+    out[cap - 1] = 0;
+    return 0;
+  }
+  return 1;
+}
+
+static WCHAR *local_stopped_err(DWORD code) {
+  WCHAR buf[64];
+  _snwprintf(buf, 64, L"stopped: %lu", (unsigned long)code);
+  buf[63] = 0;
+  return _wcsdup(buf);
+}
+
+static WCHAR *local_stopped_write(const WCHAR *data) {
+  if (!data || !*data) return NULL;
+  HANDLE dh = CreateFileW(data, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                          FILE_FLAG_BACKUP_SEMANTICS, NULL);
+  if (dh == INVALID_HANDLE_VALUE) {
+    DWORD err = GetLastError();
+    if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) return NULL;
+    return local_stopped_err(err);
+  }
+  BY_HANDLE_FILE_INFORMATION dinfo;
+  DWORD derr = GetFileInformationByHandle(dh, &dinfo) ? 0 : GetLastError();
+  CloseHandle(dh);
+  if (derr) return local_stopped_err(derr);
+  if (!(dinfo.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) return NULL;
+  WCHAR path[MAX_PATH * 2];
+  if (!local_stopped_path(data, path, MAX_PATH * 2)) return _wcsdup(L"stopped: path too long");
+  DWORD attrs = GetFileAttributesW(path);
+  if (attrs != INVALID_FILE_ATTRIBUTES) {
+    if (attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) return local_stopped_err(ERROR_ACCESS_DENIED);
+  } else {
+    DWORD err = GetLastError();
+    if (err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND) return local_stopped_err(err);
+  }
+  HANDLE h = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, CREATE_NEW,
+                         FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+  if (h == INVALID_HANDLE_VALUE) {
+    DWORD err = GetLastError();
+    if (err != ERROR_FILE_EXISTS && err != ERROR_ALREADY_EXISTS) return local_stopped_err(err);
+    h = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                    FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (h == INVALID_HANDLE_VALUE) return local_stopped_err(GetLastError());
+  }
+  BY_HANDLE_FILE_INFORMATION info;
+  WCHAR *failed = NULL;
+  if (!GetFileInformationByHandle(h, &info)) failed = local_stopped_err(GetLastError());
+  else if (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) failed = local_stopped_err(ERROR_ACCESS_DENIED);
+  else if (!SetEndOfFile(h)) failed = local_stopped_err(GetLastError());
+  CloseHandle(h);
+  return failed;
+}
+
+static WCHAR *local_stopped_clear(const WCHAR *data) {
+  if (!data || !*data) return NULL;
+  WCHAR path[MAX_PATH * 2];
+  if (!local_stopped_path(data, path, MAX_PATH * 2)) return _wcsdup(L"stopped: path too long");
+  if (!DeleteFileW(path)) {
+    DWORD err = GetLastError();
+    if (err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND) return local_stopped_err(err);
+  }
+  return NULL;
+}
+
 // start, stop or restart: by the installer's task where it has one (the Task Scheduler asked here, on the act's own
 // thread, never the window's), else a station started by hand only stopped; its command put in `j`, NULL, or why not.
 static WCHAR *local_decide(local_job *j) {
@@ -1128,6 +1361,8 @@ static WCHAR *local_decide(local_job *j) {
   j->data = _wcsdup(data);
   if (open) {
     own_watch(data);
+    WCHAR *stopped_err = local_stopped_clear(data);
+    if (stopped_err) return stopped_err;
     // whichever there is made to run: up, let be; stopped, its task run; none, the app's own (own_open)
     _snwprintf(path, MAX_PATH * 2, L"%ls\\run\\station.json", data);
     jv up = local_json(path);
@@ -1143,11 +1378,13 @@ static WCHAR *local_decide(local_job *j) {
   }
   if (task) {
     // for good: stopped, the task is disabled (not run at the next sign-in) and ended, one not running stopped already;
-    // started or restarted, it is enabled again and the station no longer said taken away (schtasks's own, cmd only to
-    // put them in a row)
+    // started or restarted, it is enabled again and the station no longer said taken away or stopped (schtasks's own,
+    // cmd only to put them in a row)
     if (!stop) {
       _snwprintf(path, MAX_PATH * 2, L"%ls\\uninstalled", data);
       DeleteFileW(path);
+      WCHAR *stopped_err = local_stopped_clear(data);
+      if (stopped_err) return stopped_err;
     }
     j->command = (WCHAR *)calloc(512, sizeof(WCHAR));
     const WCHAR *t = task_name;
@@ -1198,6 +1435,10 @@ static WCHAR *local_join(local_job *j) {
 // person who stops it all that works for it. Started again, its agents go on: their runners are no children of it.
 static WCHAR *local_act(local_job *j) {
   int stop = !strcmp(j->verb, "stop");
+  if (stop) {
+    WCHAR *stopped_err = local_stopped_write(j->data);
+    if (stopped_err) return stopped_err;
+  }
   if (!strcmp(j->verb, "restart")) {
     local_held launcher = local_launcher(j->data);
     if (launcher.h) local_end_held(&launcher, 1);
@@ -1205,7 +1446,7 @@ static WCHAR *local_act(local_job *j) {
   // (noted before: a runner of a release from before ends with its station, its agent does not)
   local_held *held = stop ? (local_held *)calloc(LOCAL_HELD_MOST, sizeof *held) : NULL;
   int n = held ? local_runners(j->data, held) : 0;
-  WCHAR *failed = j->command ? local_run(j->command, j->channel, j->data) : NULL;
+  WCHAR *failed = j->command ? local_run(j->command, j->channel, j->data, j->move) : NULL;
   if (failed) {
     for (int i = 0; i < n; i++) CloseHandle(held[i].h);
   } else if (stop) {
@@ -1233,6 +1474,7 @@ static DWORD WINAPI local_thread(void *arg) {
   local_doing[0] = 0;
   local_set(&local_failed, failed);
   local_set(&local_said, NULL);
+  local_percent = -1;
   ReleaseSRWLockExclusive(&local_lock);
   free(failed);
   free(j->command);
@@ -1253,7 +1495,7 @@ static void local_fail(const WCHAR *why) {
 
 // `verb` begun with `command` (or one local_decide / local_join finds) on a thread of its own, unless something is
 // being done already ("busy")
-static void local_begin_job(const char *verb, WCHAR *command, const WCHAR *channel, const WCHAR *data, int decide, const char *join) {
+static void local_begin_job(const char *verb, WCHAR *command, const WCHAR *channel, const WCHAR *data, int decide, const char *join, int move) {
   AcquireSRWLockExclusive(&local_lock);
   if (local_doing[0]) {
     local_set(&local_failed, L"busy");
@@ -1265,6 +1507,7 @@ static void local_begin_job(const char *verb, WCHAR *command, const WCHAR *chann
   lstrcpynA(local_doing, verb, sizeof local_doing);
   local_set(&local_failed, NULL);
   local_set(&local_said, NULL);
+  local_percent = -1;
   ReleaseSRWLockExclusive(&local_lock);
   local_job *j = (local_job *)calloc(1, sizeof *j);
   if (!j || (join && !(j->join = _strdup(join)))) {
@@ -1285,6 +1528,7 @@ static void local_begin_job(const char *verb, WCHAR *command, const WCHAR *chann
   j->channel = channel ? _wcsdup(channel) : NULL;
   j->data = data ? _wcsdup(data) : NULL;
   j->decide = decide;
+  j->move = move;
   HANDLE t = CreateThread(NULL, 0, local_thread, j, 0, NULL);
   if (t) CloseHandle(t);
   else local_thread(j);
@@ -1292,7 +1536,94 @@ static void local_begin_job(const char *verb, WCHAR *command, const WCHAR *chann
 }
 
 static void local_begin(const char *verb, WCHAR *command, const WCHAR *channel, const WCHAR *data) {
-  local_begin_job(verb, command, channel, data, 0, NULL);
+  local_begin_job(verb, command, channel, data, 0, NULL, 0);
+}
+
+// Appends `s` quoted for CommandLineToArgvW into `out` (at `*pos`, capacity `cap`).
+static void win_append_quoted(WCHAR *out, size_t *pos, size_t cap, const WCHAR *s) {
+  if (*pos + 2 >= cap) return;
+  out[(*pos)++] = L'"';
+  size_t bs = 0;
+  for (const WCHAR *p = s; *p && *pos + 2 < cap; p++) {
+    if (*p == L'\\') {
+      bs++;
+    } else if (*p == L'"') {
+      for (size_t i = 0; i < bs * 2 + 1 && *pos + 2 < cap; i++) out[(*pos)++] = L'\\';
+      out[(*pos)++] = L'"';
+      bs = 0;
+    } else {
+      for (size_t i = 0; i < bs && *pos + 2 < cap; i++) out[(*pos)++] = L'\\';
+      bs = 0;
+      out[(*pos)++] = *p;
+    }
+  }
+  for (size_t i = 0; i < bs * 2 && *pos + 2 < cap; i++) out[(*pos)++] = L'\\';
+  if (*pos + 1 < cap) out[(*pos)++] = L'"';
+  out[*pos] = 0;
+}
+
+static LONG local_pick_move_open;
+
+// `move`: picks the target folder via IFileOpenDialog on its own STA thread, then runs `<data>\app\bin\stillfail.ps1 move <folder>`.
+static DWORD WINAPI local_pick_move(void *arg) {
+  WCHAR *data = (WCHAR *)arg;
+  if (!data) {
+    InterlockedExchange(&local_pick_move_open, 0);
+    return 0;
+  }
+  if (FAILED(CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE))) {
+    free(data);
+    InterlockedExchange(&local_pick_move_open, 0);
+    return 0;
+  }
+  IFileOpenDialog *d = NULL;
+  IShellItem *item = NULL;
+  WCHAR *folder = NULL;
+  DWORD how = 0;
+  if (SUCCEEDED(CoCreateInstance(&CLSID_FileOpenDialog, NULL, CLSCTX_INPROC_SERVER, &IID_IFileOpenDialog, (void **)&d)) && d) {
+    if (SUCCEEDED(d->lpVtbl->GetOptions(d, &how))) d->lpVtbl->SetOptions(d, how | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
+    if (SUCCEEDED(d->lpVtbl->Show(d, NULL)) && SUCCEEDED(d->lpVtbl->GetResult(d, &item)) && item &&
+        SUCCEEDED(item->lpVtbl->GetDisplayName(item, SIGDN_FILESYSPATH, &folder)) && folder && *folder) {
+      WCHAR sysdir[MAX_PATH], ps_exe[MAX_PATH * 2], ps1[MAX_PATH * 2];
+      UINT sn = GetSystemDirectoryW(sysdir, MAX_PATH);
+      if (sn > 0 && sn < MAX_PATH) {
+        _snwprintf(ps_exe, MAX_PATH * 2, L"%ls\\WindowsPowerShell\\v1.0\\powershell.exe", sysdir);
+        ps_exe[MAX_PATH * 2 - 1] = 0;
+        _snwprintf(ps1, MAX_PATH * 2, L"%ls\\app\\bin\\stillfail.ps1", data);
+        ps1[MAX_PATH * 2 - 1] = 0;
+        size_t cap = wcslen(ps_exe) * 2 + wcslen(ps1) * 2 + wcslen(folder) * 2 + 256;
+        WCHAR *cmd = (WCHAR *)calloc(cap, sizeof(WCHAR));
+        if (cmd) {
+          size_t pos = 0;
+          win_append_quoted(cmd, &pos, cap, ps_exe);
+          const WCHAR *flags = L" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ";
+          size_t flags_n = wcslen(flags);
+          if (pos + flags_n < cap) {
+            memcpy(cmd + pos, flags, flags_n * sizeof(WCHAR));
+            pos += flags_n;
+            cmd[pos] = 0;
+          }
+          win_append_quoted(cmd, &pos, cap, ps1);
+          const WCHAR *mid = L" move ";
+          size_t mid_n = wcslen(mid);
+          if (pos + mid_n < cap) {
+            memcpy(cmd + pos, mid, mid_n * sizeof(WCHAR));
+            pos += mid_n;
+            cmd[pos] = 0;
+          }
+          win_append_quoted(cmd, &pos, cap, folder);
+          local_begin_job("move", cmd, NULL, data, 0, NULL, 1);
+        }
+      }
+      CoTaskMemFree(folder);
+    }
+    if (item) item->lpVtbl->Release(item);
+    d->lpVtbl->Release(d);
+  }
+  CoUninitialize();
+  free(data);
+  InterlockedExchange(&local_pick_move_open, 0);
+  return 0;
 }
 
 // `pick_folder`: the system's folder dialog, on a thread of its own (it runs its own messages; the app goes on drawing)
@@ -1371,11 +1702,24 @@ static void sf_station_act_utf8(const char *arg, size_t arg_len) {
     char *j8 = u > 0 ? (char *)malloc((size_t)u + 1) : NULL;
     if (j8) WideCharToMultiByte(CP_UTF8, 0, a + 5, -1, j8, u, NULL, NULL);
     if (j8 && j8[0]) {
-      local_begin_job("join", NULL, NULL, data, 0, j8);
+      local_begin_job("join", NULL, NULL, data, 0, j8, 0);
     } else {
       local_fail(L"origin");
     }
     free(j8);
+    free(a);
+    return;
+  }
+  if (!wcscmp(a, L"move")) {
+    if (!InterlockedExchange(&local_pick_move_open, 1)) {
+      WCHAR *d = _wcsdup(data);
+      HANDLE t = d ? CreateThread(NULL, 0, local_pick_move, d, 0, NULL) : NULL;
+      if (t) CloseHandle(t);
+      else {
+        free(d);
+        InterlockedExchange(&local_pick_move_open, 0);
+      }
+    }
     free(a);
     return;
   }
@@ -1418,7 +1762,7 @@ static void sf_station_act_utf8(const char *arg, size_t arg_len) {
   }
   char verb[16];
   WideCharToMultiByte(CP_UTF8, 0, a, -1, verb, sizeof verb, NULL, NULL);
-  local_begin_job(verb, NULL, NULL, data, 1, NULL);
+  local_begin_job(verb, NULL, NULL, data, 1, NULL, 0);
   free(a);
 }
 

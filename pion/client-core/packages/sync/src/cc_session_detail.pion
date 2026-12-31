@@ -36,23 +36,44 @@ pub fn ClientCore::session_detail_read(self : ClientCore, st : String, key : Str
   let current = fn() -> Bool { self.tr_stands(st, fence) && self.transcripts.detail_reading.get(tkey) == Some(read) }
   let path = "/sessions/" + encode_uri_component(key) + "?turns=0&jobs=now"
   let cut = self.revision_cut(st)
+  let ev_opt = self.station_events(st)
+  let head : Array[Option[String]] = [None]
+  let headers = fn(hs : Array[(String, String)]) -> Unit { head[0] = valid_watermark(header_said(hs, "stillfail-event")) }
+  let tok = match ev_opt { Some(ev) => ev.detail_left_begin(key); None => 0L }
+  let end_left = fn() -> DetailLeft {
+    if tok == 0L { return DetailLeft::Unchanged }
+    match ev_opt { Some(ev) => ev.detail_left_end(key, tok); None => DetailLeft::Stale }
+  }
   let sent = self.station_get_k(st, path, "session", fn(got : StationGot) -> Unit {
+    let left = end_left()
     if !current() {
       return
     }
     self.transcripts.detail_reading.remove(tkey)
+    if left is DetailLeft::Stale {
+      return
+    }
     match got {
-      StationGot::Answered(status, body) => self.session_detail_took(st, key, status, body, cut=cut)
+      StationGot::Answered(status, body) => {
+        let body = match (ev_opt, left) {
+          (Some(ev), DetailLeft::Told(l)) => ev.detail_as_told(body, Some(l), head[0])
+          _ => body
+        }
+        self.session_detail_took(st, key, status, body, cut=cut)
+      }
       StationGot::NotAnswered(_) => self.wake_uncached_chat_waiters(st)
     }
   }, may=fn() -> Bool { current() && self.auth.workspace_auth_gen(ws) == gen && self.station_read_open(st) }, on_drop=fn() -> Unit {
+    let _ = end_left()
     if current() {
       self.transcripts.detail_reading.remove(tkey)
       self.wake_uncached_chat_waiters(st)
     }
-  })
+  }, on_headers=Some(headers))
   if sent {
     self.transcripts.detail_reading.set(tkey, read)
+  } else {
+    let _ = end_left()
   }
 }
 
@@ -275,6 +296,31 @@ pub fn ClientCore::sessions_read(self : ClientCore, st : String, done : Option[(
   let headers = fn(hs : Array[(String, String)]) -> Unit { head[0] = valid_watermark(header_said(hs, "stillfail-event")) }
   let take = fn(list : Array[base_codec::Json]) -> Unit {
     let list = match self.station_events(st) { Some(ev) => ev.sessions_as_told(list, head[0]); None => list }
+    // Collect open chat agent keys for `st` (O(open chats), 0 SQL when none) before `keep_session_list` overwrites summaries.
+    let norm_st = self.page_station(st)
+    let open_keys : Map[String, Bool] = Map::new()
+    for ident in self.transcripts.chat_agents.keys() {
+      for pair in self.transcripts.chat_agents.get(ident).unwrap_or([]) {
+        if pair.0 == st || pair.0 == norm_st || self.page_station(pair.0) == norm_st {
+          open_keys.set(pair.1, true)
+        }
+      }
+    }
+    let changed_open : Array[String] = []
+    if open_keys.length() > 0 {
+      for row in list {
+        let key = j_str(row, "key")
+        if !open_keys.contains(key) { continue }
+        open_keys.remove(key)
+        let changed = match store::session_summary(self.db, st, key) {
+          Some(prev) =>
+          j_opt_u64(prev, "pending") != j_opt_u64(row, "pending") ||
+          !opt_json_equal(base_codec::json_get(prev, "waits"), base_codec::json_get(row, "waits"))
+          None => true
+        }
+        if changed { changed_open.push(key) }
+      }
+    }
     if !self.keep_session_list(st, list) {
       failed(false)
       return
@@ -282,6 +328,7 @@ pub fn ClientCore::sessions_read(self : ClientCore, st : String, done : Option[(
     self.transcripts.sessions_listed.set(st, true)
     self.pick_session_changed(st, None)
     self.transcripts.stations_touched = true
+    for key in changed_open { self.session_touch(st, key) }
     match self.station_events(st) {
       Some(ev) => {
         ev.handoff.sessions_retryable = false
@@ -368,4 +415,34 @@ pub fn ClientCore::sessions_read(self : ClientCore, st : String, done : Option[(
       done(ex)
     })
   })
+}
+
+/// `#onSession`'s `goesTo`: a session's summary changed: how far its transcript goes, and its detail read again where
+/// shown and its turns changed (`putSummary`'s answer).
+pub fn ClientCore::transcript_session_changed(self : ClientCore, st : String, key : String, remove_if_unknown~ : Bool = true) -> Unit {
+  // (a session its station took away leaves no row: `session-removed`, never asked of again)
+  if !store::session_known(self.db, st, key) {
+    if remove_if_unknown {
+      self.transcript_session_removed(st, key)
+    } else {
+      self.session_touch(st, key)
+    }
+    return
+  }
+  let summary = store::session_summary(self.db, st, key)
+  self.transcript_session_summary_goes_to(st, key, summary)
+  let turns = match summary {
+    Some(s) => match tr_u64(base_codec::json_get(s, "turns")) { Some(t) => t; None => -1 }
+    None => -1
+  }
+  let k = tk(st, key)
+  let again = match self.transcripts.detail_turns.get(k) {
+    Some(t) => t != turns
+    None => true
+  }
+  if again && self.session_detail_shown(st, key) {
+    self.session_detail_read(st, key)
+  }
+  self.transcripts.stations_touched = true
+  self.session_touch(st, key)
 }

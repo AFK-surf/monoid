@@ -627,20 +627,111 @@ fn pending_person_recovery_ok(j : base_codec::Json) -> Bool {
   })
 }
 
+/// Local cap on cached priors per vault (`Held.priors`).
+pub let VAULT_MAX_LOCAL_PRIORS : Int = 64
+
+/// Whether a prior vault record is well-formed, non-deleted, and keyed by its own signature.
+pub fn vault_prior_leaf_ok(ws : String, id : String, sig_key : String, j : base_codec::Json) -> Bool {
+  if sig_key.length() == 0 || !vault_leaf_ok(ws, id, j) {
+    return false
+  }
+  if match bj_get(j, "deleted") { Some(base_codec::Json::Bool(true)) => true; _ => false } {
+    return false
+  }
+  match bj_get(j, "sig") {
+    Some(sig) => bj_str(sig, "sig") == Some(sig_key)
+    None => false
+  }
+}
+
+fn prior_rank_gt(a : base_codec::Json, a_sig : String, b : base_codec::Json, b_sig : String) -> Bool {
+  let num_of = fn(j : base_codec::Json, k : String) -> Int64 {
+    match bj_get(j, k) {
+      Some(base_codec::Json::Num(d, _)) => d.to_int64()
+      _ => 0L
+    }
+  }
+  let (ae, be) = (num_of(a, "epoch"), num_of(b, "epoch"))
+  if ae != be { return ae > be }
+  let (as_, bs) = (num_of(a, "seq"), num_of(b, "seq"))
+  if as_ != bs { return as_ > bs }
+  a_sig > b_sig
+}
+
+/// Sanitize `Held.priors`, dropping malformed/deleted/mismatched entries without poisoning `held_of`.
+/// Caps each vault at `VAULT_MAX_LOCAL_PRIORS` (keeping newest `(epoch, seq, sig)`). Returns `None` to drop the field.
+fn sanitize_priors(ws : String, v : base_codec::Json) -> (Bool, Option[base_codec::Json]) {
+  let outer = match v {
+    base_codec::Json::Obj(fs) => fs
+    _ => return (true, None)
+  }
+  let mut changed = false
+  let kept_vaults : Array[(String, base_codec::Json)] = []
+  for f in outer {
+    let vid = f.0
+    let inner = match f.1 {
+      base_codec::Json::Obj(es) => es
+      _ => {
+        changed = true
+        continue
+      }
+    }
+    let valid : Array[(String, base_codec::Json)] = []
+    for e in inner {
+      if vault_prior_leaf_ok(ws, vid, e.0, e.1) {
+        valid.push(e)
+      } else {
+        changed = true
+      }
+    }
+    if valid.length() > VAULT_MAX_LOCAL_PRIORS {
+      changed = true
+      for i in 1..<valid.length() {
+        let cur = valid[i]
+        let mut j = i - 1
+        while j >= 0 && prior_rank_gt(cur.1, cur.0, valid[j].1, valid[j].0) {
+          valid[j + 1] = valid[j]
+          j -= 1
+        }
+        valid[j + 1] = cur
+      }
+      let trimmed : Array[(String, base_codec::Json)] = []
+      for i in 0..<VAULT_MAX_LOCAL_PRIORS {
+        trimmed.push(valid[i])
+      }
+      kept_vaults.push((vid, base_codec::json_obj(trimmed)))
+    } else if valid.length() > 0 {
+      kept_vaults.push((vid, base_codec::json_obj(valid)))
+    } else {
+      changed = true
+    }
+  }
+  if !changed {
+    return (false, Some(v))
+  }
+  if kept_vaults.length() == 0 {
+    (true, None)
+  } else {
+    (true, Some(base_codec::json_obj(kept_vaults)))
+  }
+}
+
 /// Whether `v`, the value of the `Held` field `key`, is of the shape written; a field not known is taken as it is.
 fn held_field_ok(ws : String, key : String, v : base_codec::Json) -> Bool {
   match key {
     "vaults" | "later" => vaults_by_id_ok(ws, v)
     "before" | "reanchorBefore" => vaults_by_epoch_ok(ws, v)
+    "priors" => true
     "on" => each_value(v, fn(x) { each_value(x, holding_ok) })
     "boxes" | "requests" | "plain" | "discoverable" => each_value(v, obj_v)
     "at" | "asked" | "refused" | "memberRoles" => each_value(v, is_str_v)
     "keeps" | "plainOn" => each_item(v, is_str_v)
     "hidden" => each_value(v, is_num_v)
-    "incompleteReanchor" | "servesReset" => each_value(v, is_bool_v)
+    "incompleteReanchor" | "incompleteWordRecovery" | "recoveredByWords" | "saveFailedStations" | "servesReset" | "servesPriors" => each_value(v, is_bool_v)
     "uses" | "crossUses" | "memberChains" | "ownStationChains" | "vaultResets" => each_value(v, fn(x) { each_item(x, obj_v) })
     "extraBoxes" | "asks" | "joins" | "joinDismisses" => each_value(v, fn(x) { each_value(x, obj_v) })
     "unrecoverableReanchor" => each_value(v, fn(x) { each_value(x, is_num_v) })
+    "unrecoverableSigs" => each_value(v, fn(x) { each_value(x, is_str_v) })
     "extraAsks" => each_value(v, fn(x) { each_value(x, fn(y) { each_value(y, obj_v) }) })
     "pendingPersonRecovery" => pending_person_recovery_ok(v)
     "plainLasts" | "resetWal" => bj_is_obj(v)
@@ -661,12 +752,24 @@ pub fn held_of(ws : String, raw : Option[String]) -> Result[VaultHeld, VaultDisk
     Ok(_) => return disk_err(key, "not an object")
     Err(e) => return Err(e)
   }
+  let out : Array[(String, base_codec::Json)] = []
+  let mut sanitized = false
   for f in fs {
+    if f.0 == "priors" {
+      let (changed, next) = sanitize_priors(ws, f.1)
+      if changed { sanitized = true }
+      match next {
+        Some(v) => out.push((f.0, v))
+        None => ()
+      }
+      continue
+    }
     if !held_field_ok(ws, f.0, f.1) {
       return disk_err(key, "its " + f.0 + " is not of the shape written")
     }
+    out.push(f)
   }
-  Ok(VaultHeld::{ fields: fs })
+  Ok(VaultHeld::{ fields: if sanitized { out } else { fs } })
 }
 
 /// A field of the record; none where it has none.

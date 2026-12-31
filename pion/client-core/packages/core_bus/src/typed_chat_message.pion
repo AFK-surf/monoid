@@ -100,10 +100,12 @@ pub struct TypedLinkedAgent {
 pub struct TypedLinkedChat {
   pub href : String
   pub title : String
+  pub untitled : Option[Bool]
   pub archived : Option[Bool]
   pub note : Option[String]
   pub thread : Option[Int64]
   pub agents : Option[Rows[TypedLinkedAgent]]
+  pub status : Option[String]
 }
 
 #derive(Eq, Json)
@@ -164,6 +166,8 @@ pub struct TypedNoticeShown {
   pub count : Option[Int64]
   pub last_seq : Option[Int64]
   pub opened_chat : Option[Bool]
+  pub job_action : Option[String]
+  pub job_id : Option[String]
 }
 
 #derive(Eq, Json)
@@ -173,6 +177,7 @@ pub struct TypedMessageDecision {
   pub dismissed : Option[Bool]
   pub chosen : Option[String]
   pub chosen_options : Option[Rows[String]]
+  pub chosen_answers : Option[Rows[StringList]]
   pub text : Option[String]
 }
 
@@ -395,6 +400,14 @@ pub struct TypedSignInAsk {
 
 #derive(Eq, Json)
 #json(rename_all = "camelCase")
+pub struct TypedDecisionQuestion {
+  pub question : String
+  pub multiple : Option[Bool]
+  pub options : Rows[TypedDecisionOption]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedMessageCard {
   pub assignee : Option[String]
   pub assignee_text : Option[String]
@@ -402,6 +415,7 @@ pub struct TypedMessageCard {
   pub card_type : String
   pub options : Option[Rows[TypedDecisionOption]]
   pub multiple : Option[Bool]
+  pub questions : Option[Rows[TypedDecisionQuestion]]
   pub placeholder : Option[String]
   pub vault : Option[String]
   pub phone_ask : Option[TypedPhoneAsk]
@@ -414,6 +428,10 @@ pub struct TypedMessageCard {
   pub signin_ask : Option[TypedSignInAsk]
   pub login : Option[String]
   pub station : Option[String]
+  pub title : Option[String]
+  pub context : Option[String]
+  pub context_md : Option[TypedMd]
+  pub quote : Option[TypedQuote]
 }
 
 #derive(Eq, Json)
@@ -480,17 +498,29 @@ fn chat_msg_notice_stands(m : TypedChatMessage) -> Bool {
   if m.install.is_some() { return true }
   guard m.notice is Some(n) else { return false }
   if n.standing.is_some() || n.software.is_some() { return true }
-  let said = [n.note, n.said, n.proxy_action, n.retry_session, n.again_session, n.continue_session, n.compact_session, n.reassign_session]
+  let said = [n.note, n.said, n.proxy_action, n.job_action, n.retry_session, n.again_session, n.continue_session, n.compact_session, n.reassign_session]
   for v in said {
     if v.unwrap_or("") != "" { return true }
   }
   m.profile.unwrap_or("") != "" && n.profile_action.unwrap_or("") != ""
 }
 
-/// Whether `m` may fold into a run of notices (sfbase `notice_group_foldable_raw`): a fact alone, but one that says a chat
-/// was opened, and what a person asked.
+/// What folding run a system notice belongs to (sfbase `notice_fold_kind_raw`):
+/// 0 = never folds, 1 = plain fact, 2 = openedChat notice.
+pub fn chat_msg_notice_fold_kind(m : TypedChatMessage) -> Int {
+  if !m.system || m.asked == Some(true) || chat_msg_notice_stands(m) {
+    return 0
+  }
+  if m.notice is Some(n) && n.opened_chat == Some(true) {
+    return 2
+  }
+  1
+}
+
+/// Whether `m` may fold into a run of plain-fact notices (sfbase `notice_group_foldable_raw`): a fact alone, but one that
+/// says a chat was opened, and what a person asked.
 pub fn chat_msg_notice_foldable(m : TypedChatMessage) -> Bool {
-  m.system && m.asked != Some(true) && !(m.notice is Some(n) && n.opened_chat == Some(true)) && !chat_msg_notice_stands(m)
+  chat_msg_notice_fold_kind(m) == 1
 }
 
 /// Whether `m.card` renders inline in place of `m.text` (excluding `pluginAsk`).

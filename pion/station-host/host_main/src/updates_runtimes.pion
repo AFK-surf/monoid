@@ -69,13 +69,13 @@ fn last_index(s : String, sub : String) -> Int {
 /// A command as a PATH finds it: where (the entry on PATH) and what it is.
 struct Found { on_path : String; real : String }
 
-fn find_command_for_os(path : String, name : String, os : String, pathext : String = ".COM;.EXE;.BAT;.CMD") -> Option[Found] {
+fn find_command_for_os_where(path : String, name : String, os : String, accept : (String) -> Bool, pathext : String = ".COM;.EXE;.BAT;.CMD") -> Option[Found] {
   if os == "win32" {
     let env : Map[String, String] = Map::new()
     env.set("PATH", path)
     if pathext != "" { env.set("PATHEXT", pathext) }
     return match station_ops::win_find_command_with(name, env, fn(on : String) -> Bool {
-      match station_sys::stat_raw_err(on) { Ok(raw) => raw.starts_with("file|"); Err(_) => false }
+      match station_sys::stat_raw_err(on) { Ok(raw) => raw.starts_with("file|") && accept(on); Err(_) => false }
     }) {
       Some(on) => Some(Found::{ on_path: on, real: station_sys::realpath(on).unwrap_or(on) })
       None => None
@@ -84,11 +84,15 @@ fn find_command_for_os(path : String, name : String, os : String, pathext : Stri
   for dir in path.split(":") {
     let on = (if dir == "" { "." } else { dir }) + "/" + name
     match station_sys::stat_raw_err(on) {
-      Ok(raw) if raw.starts_with("file|") && station_sys::is_executable(on) => return Some(Found::{ on_path: on, real: station_sys::realpath(on).unwrap_or(on) })
+      Ok(raw) if raw.starts_with("file|") && station_sys::is_executable(on) && accept(on) => return Some(Found::{ on_path: on, real: station_sys::realpath(on).unwrap_or(on) })
       _ => ()
     }
   }
   None
+}
+
+fn find_command_for_os(path : String, name : String, os : String, pathext : String = ".COM;.EXE;.BAT;.CMD") -> Option[Found] {
+  find_command_for_os_where(path, name, os, fn(_on : String) -> Bool { true }, pathext=pathext)
 }
 
 fn env_pathext() -> String {

@@ -94,7 +94,7 @@ pub fn viz_widget_vocabulary() -> Array[(String, Array[String])] {
       ],
     ),
     ("spark|sparkline", ["color", "height", "tone", "values", "width"]),
-    ("svg", ["height", "shapes", "svg", "texts", "viewBox", "width", "xml"]),
+    ("svg", ["height", "shapes", "shapes[].chatKey", "shapes[].id", "svg", "texts", "viewBox", "width", "xml"]),
     ("divider|sep|hr", []),
     ("slider", ["bind", "disabled", "key", "label", "max", "min", "state_key", "step", "unit", "value"]),
     ("stepper", ["bind", "disabled", "key", "label", "max", "min", "state_key", "step", "unit", "value"]),
@@ -115,8 +115,9 @@ pub fn viz_widget_vocabulary() -> Array[(String, Array[String])] {
     (
       "range_bar|timeline",
       [
-        "highlight_overlap", "items", "label", "lanes", "lanes[].color", "lanes[].detail", "lanes[].end", "lanes[].label",
-        "lanes[].start", "lanes[].tone", "lanes[].value_text", "max", "min", "overlap", "rows", "ticks", "title", "unit",
+        "highlight_overlap", "items", "label", "lanes", "lanes[].chatKey", "lanes[].color", "lanes[].detail", "lanes[].end",
+        "lanes[].id", "lanes[].label", "lanes[].start", "lanes[].tone", "lanes[].value_text", "max", "min", "now",
+        "overlap", "rows", "ticks", "title", "unit",
       ],
     ),
     ("link", ["detail", "href", "label", "subtitle", "title", "url"]),
@@ -130,6 +131,9 @@ pub fn viz_widget_vocabulary() -> Array[(String, Array[String])] {
     ),
     ("patch", ["patch"]),
     ("pages", ["items", "items[].children", "items[].title", "items[].width"]),
+    ("scroll", ["axis", "minWidth", "min_width"]),
+    ("lanes", ["colMinWidth", "col_min_width", "columns", "columns[].badge", "columns[].children", "columns[].count", "columns[].id", "columns[].title", "columns[].tone", "gap"]),
+    ("chat_section", ["emptyText", "empty_text", "keys", "variant"]),
   ]
 }
 

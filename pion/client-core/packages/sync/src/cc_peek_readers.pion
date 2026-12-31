@@ -54,15 +54,16 @@ struct PeekReaders {
   original : Map[String, PeekGroup]
   resolved : Map[String, PeekGroup]
   pending : PeekGroup
+  guard_ : store::DbGuard
   mut epoch : Int64
-  mut generation : Int64
   mut station : String
 }
 
 fn PeekReaders::new() -> PeekReaders {
   PeekReaders::{
     readers: Map::new(), original: Map::new(), resolved: Map::new(), pending: PeekGroup::new(),
-    epoch: 0L, generation: 0L, station: "",
+    guard_: store::DbGuard::new(["moved"], require_trusted=false),
+    epoch: 0L, station: "",
   }
 }
 
@@ -122,13 +123,18 @@ fn PeekReaders::reset_routes(self : PeekReaders) -> Unit {
 
 fn ClientCore::resolve_peek_readers(self : ClientCore, key : Option[String], failed : (Int64, String) -> Unit) -> Unit {
   let p = self.peek_readers
-  let generation = self.db.table_generation("moved")
-  let same = self.peek_db is Some(db) && physical_equal(db, self.db)
-  if !same || p.epoch != self.account_epoch || p.generation != generation || p.station != self.station {
+  let same_handle = self.peek_db is Some(prev) && physical_equal(prev, self.db)
+  if !same_handle {
+    p.guard_.clear()
+  }
+  let reuse = match p.guard_.settle(self.db) {
+    store::DbSettle::Kept => same_handle && p.epoch == self.account_epoch && p.station == self.station
+    store::DbSettle::Reset | store::DbSettle::Unusable => false
+  }
+  if !reuse {
     p.reset_routes()
-    self.peek_db = Some(self.db)
+    self.peek_db = if p.guard_.is_valid() { Some(self.db) } else { None }
     p.epoch = self.account_epoch
-    p.generation = generation
     p.station = self.station
   }
   for id in p.pending.ids(key) {

@@ -12,6 +12,7 @@ import "core_bus"
 import "i18n"
 import "session_state"
 import "protocol"
+import "shell"
 import "sql"
 import "store"
 import "vault_core"
@@ -221,10 +222,7 @@ fn ClientCore::with_chat_station(
     old: cj_string(link, "old"),
     cause: cj_string(link, "cause"),
   }
-  let connection : Option[core_bus::TypedLinkShown] = match views::link_shown(link, name, lang) {
-    Some(c) => present::typed_from_json(c)
-    None => None
-  }
+  let connection : Option[core_bus::TypedLinkShown] = views::link_shown(link, name, lang)
   let role = self.ws_view_role(ws, false)
   let manager = role == "owner" || role == "admin"
   let dismissed = match self.current_prefs_doc() {
@@ -232,21 +230,12 @@ fn ClientCore::with_chat_station(
     sql::SqlResult::Err(_) => None
   }
   let open = self.device_pages.notices_open.get(station).is_some()
-  let mut outbox_j : Array[base_codec::Json] = []
-  if v.outbox.items.length() > 0 {
-    for o in v.outbox.items { outbox_j.push(present::typed_to_json(o)) }
-  }
-  let update = views::station_update(
-    overview,
-    base_codec::json_obj([("link", link), ("outbox", base_codec::json_arr(outbox_j))]),
-    dismissed, open, manager, name, lang, kept=kept,
+  let mut outbox : Array[core_bus::TypedOutgoing] = if v.outbox.items.length() > 0 { v.outbox.items.to_array() } else { [] }
+  let station_update : Option[core_bus::TypedStationUpdateNotice] = views::station_update(
+    overview, link, outbox, dismissed, open, manager, name, lang, kept=kept,
   )
-  let station_update : Option[core_bus::TypedStationUpdateNotice] = match update {
-    Some(u) => present::typed_from_json(u)
-    None => None
-  }
-  if outbox_j.length() > 0 {
-    outbox_j = views::outbox_worded(views::outbox_waits(views::outbox_shown(outbox_j, kept), update, kept, lang), kept, lang)
+  if outbox.length() > 0 {
+    outbox = views::outbox_worded(views::outbox_waits(views::outbox_shown(outbox, kept), station_update, kept, lang), kept, lang)
   }
   let offline = v.offline
   let usable = !offline && self.station_link_usable(station, host_up)
@@ -280,19 +269,14 @@ fn ClientCore::with_chat_station(
     if cj_string(link, "cause") == Some("updating") {
       updating = Some(true)
     }
-    if outbox_j.length() > 0 {
-      outbox_j = views::outbox_held(outbox_j, kept, lang)
+    if outbox.length() > 0 {
+      outbox = views::outbox_held(outbox, kept, lang)
     }
   }
-  let outbox_rows : core_bus::Rows[core_bus::TypedOutgoing] = if outbox_j.length() == 0 {
+  let outbox_rows : core_bus::Rows[core_bus::TypedOutgoing] = if outbox.length() == 0 {
     v.outbox
   } else {
-    let typed_obs : Array[core_bus::TypedOutgoing] = []
-    for o in outbox_j {
-      let to : Option[core_bus::TypedOutgoing] = present::typed_from_json(o)
-      if let Some(to) = to { typed_obs.push(to) }
-    }
-    core_bus::Rows::of(typed_obs)
+    core_bus::Rows::of(outbox)
   }
   let move_keys : Array[String] = []
   match session {
@@ -366,7 +350,7 @@ fn ClientCore::with_chat_station(
   }
   match self.stuck_refills_at(station, out, row_agents, host.now_ms.to_double()) {
     Some((session, at)) => {
-      out = with_refill_at(out, session, at.to_int64())
+      out = with_refill_at(out, session, at.to_int64(), host.now_ms)
       self.chat_again_in(at - host.now_ms.to_double(), host.now_ms)
     }
     None => ()
@@ -378,10 +362,7 @@ fn ClientCore::with_chat_station(
       _ => None
     }
     let (cold, cold_in) = present::cache_cold(cold_agents(views::shown_chat_agents_of_view(out), row_agents), host.now_ms.to_double(), present::cj_true(context, "afreshWhenCold"), above, lang, agy_hour=present::cj_true(context, "agyColdAfterHour"))
-    match cold {
-      base_codec::Json::Obj(_) => out = core_bus::TypedChatView::{ ..out, cache_cold: present::typed_from_json(cold) }
-      _ => ()
-    }
+    if cold.is_some() { out = core_bus::TypedChatView::{ ..out, cache_cold: cold } }
     self.chat_again_in(cold_in, host.now_ms)
   }
   if out.pin_folder is Some(fid) {
@@ -751,7 +732,7 @@ fn ClientCore::call_chat_dismiss_move_failed(self : ClientCore, id : Int64, para
   // (and the list and `chatRow`, whose row of it said the move failed: `local.ts` `dismissMoveFailed`'s `rowsChanged`)
   self.device_touch("chats")
   self.push_subs_where(fn(t : protocol::Topic) -> Bool {
-    if t.name == "chats" { return true }
+    if t.name == "chats" || t.name == "chatListPluginData" { return true }
     if t.name == "chatRow" {
       let address = topic_text(t, "station")
       let source = self.membership.canonicalize(if address.length() > 0 { address } else { self.station }, fallback_ws=self.workspace)
@@ -979,19 +960,40 @@ fn ClientCore::settle_chat_outbox(
   settled : views::SettledOutbox,
   memo~ : Option[views::ChatMessages] = None,
 ) -> sql::SqlResult[Unit] {
-  match outbox_set_aside_on(self.db, station, th) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    _ => ()
-  }
-  let args = [base_codec::json_str(station), base_codec::json_int(th)]
-  let stmt = if settled.kept.length() == 0 { sql_outbox_delete() } else {
-    args.push(base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(settled.kept))))
-    sql_outbox_put()
-  }
-  let before_gen = self.db.table_generation("outbox")
-  match self.db.run(stmt, params=args) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    _ => self.workspace_marks.outbox_changed(station, th, before_gen, self.db.table_generation("outbox"))
+  let db0 = self.db
+  let ro_entry = outbox_entry_read_only(db0, self.db, self.local_outbox.db)
+  if !ro_entry {
+    let (pre0, pre0_ok) = outbox_write_guard(db0)
+    if !pre0_ok || !outbox_handle_ok(db0, self.db, self.local_outbox.db) {
+      return sql::SqlResult::Err(shell::ShellError::{ message: "settle outbox handle unavailable" })
+    }
+    match outbox_set_aside_on(db0, station, th) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+    if !outbox_handle_ok(db0, self.db, self.local_outbox.db) || !pre0.is_current_at(db0, 0) {
+      return sql::SqlResult::Err(shell::ShellError::{ message: "settle outbox handle invalidated" })
+    }
+    let args = [base_codec::json_str(station), base_codec::json_int(th)]
+    let stmt = if settled.kept.length() == 0 { sql_outbox_delete() } else {
+      args.push(base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(settled.kept))))
+      sql_outbox_put()
+    }
+    match db0.run(stmt, params=args) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => {
+        // Swapped handle, read-only no-op, closed handle, or rollback: fail closed before local settlement side effects.
+        if !outbox_handle_ok(db0, self.db, self.local_outbox.db) || !pre0.same_epoch(db0) {
+          return sql::SqlResult::Err(shell::ShellError::{ message: "settle outbox write invalidated" })
+        }
+        // On the same persisted handle, skip `outbox_changed` when another write moved the generation (fail closed)
+        // while still applying local settlement because this write persisted.
+        match outbox_write_gen_pair(db0, self.db, pre0, pre0_ok) {
+          Some((before_gen, after_gen)) => self.workspace_marks.outbox_changed(station, th, before_gen, after_gen)
+          None => ()
+        }
+      }
+    }
   }
   // (what is kept, as the view settled it (`after` moved on), held as written: a later write of the thread's outbox
   // writes it, never what was held before)

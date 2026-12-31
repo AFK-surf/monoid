@@ -9,7 +9,7 @@ import "present"
 let OVERVIEW_PROFILED_FIELDS : Array[String] = ["profiles", "sharing", "shareAllowAuto", "autoChats", "mesh", "machineLogins", "profileMode"]
 
 /// Non-volatile overview fields read by model pickers (`choose.ts` `MODEL_OVERVIEW_FIELDS`).
-let MODEL_OVERVIEW_FIELDS : Array[String] = ["profiles", "sharing", "modelMakers", "contextCaps", "updates", "schedulingEnforced"]
+let MODEL_OVERVIEW_FIELDS : Array[String] = ["profiles", "sharing", "modelMakers", "contextCaps", "updates", "schedulingEnforced", "features"]
 
 /// Non-volatile overview fields read by `agentCard` (`views.ts` `AGENT_OVERVIEW_FIELDS`).
 let AGENT_OVERVIEW_FIELDS : Array[String] = ["profiles", "connects", "modelMakers", "contextCaps", "disk"]
@@ -286,6 +286,7 @@ pub struct OverviewCache {
   mut db_gen : Int64
   mut scope_depth : Int
   ws_locked : store::DbKeyedCache[Bool]
+  mut ws_locked_db : Option[sql::Sql]
   full : Map[String, Option[base_codec::Json]]
   /// Each station's overview as last parsed (`overview_raw_cached`), kept across evaluations and taken again while its
   /// row reads the same text, whatever else is written or shown over it; let go of as its station leaves
@@ -327,6 +328,7 @@ pub struct OverviewCache {
   profiled_overviews : Map[String, Option[base_codec::Json]]
   liked_profiles : Map[String, Option[base_codec::Json]]
   ov_index_cache : Map[String, (base_codec::Json, ChooseOvIndex)]
+  ov_index_order : Array[String]
   pool_profiles : Map[String, Bool]
   fit_readable : Map[String, Option[Bool]]
   switch_chats : Map[String, Bool]
@@ -367,6 +369,7 @@ pub fn OverviewCache::new() -> OverviewCache {
     db_gen: -1L,
     scope_depth: 0,
     ws_locked: store::DbKeyedCache::new(["workspace"], require_trusted=false),
+    ws_locked_db: None,
     full: Map::new(),
     kept: Map::new(),
     kept_text: 0,
@@ -390,6 +393,7 @@ pub fn OverviewCache::new() -> OverviewCache {
     profiled_overviews: Map::new(),
     liked_profiles: Map::new(),
     ov_index_cache: Map::new(),
+    ov_index_order: [],
     pool_profiles: Map::new(),
     fit_readable: Map::new(),
     switch_chats: Map::new(),
@@ -427,6 +431,7 @@ pub fn OverviewCache::clear_transient(self : OverviewCache) -> Unit {
 
 pub fn OverviewCache::clear_entries(self : OverviewCache) -> Unit {
   self.clear_transient()
+  self.ws_locked_db = None
   self.kept.clear()
   self.kept_text = 0
   self.profiled_shown.clear()
@@ -437,16 +442,7 @@ pub fn OverviewCache::clear_entries(self : OverviewCache) -> Unit {
   self.row_epoch += 1L
   self.row_versions.clear()
   self.invalidated_tables.clear()
-  self.station_rows.rows.clear()
-  self.station_rows.homes.clear()
-  self.station_rows.fits_checked.clear()
-  self.station_rows.kept_by_ws.clear()
-  self.station_rows.choose_row_parts.clear()
-  self.station_rows.chat_parts.clear()
-  self.station_rows.chat_parts_absent.clear()
-  self.station_rows.last_seen_kept.clear()
-  self.station_rows.last_seen_db_id = -1
-  self.station_rows.last_seen_gen = -1L
+  self.station_rows.clear()
 }
 
 pub fn OverviewCache::reset_counters(self : OverviewCache) -> Unit {
@@ -498,7 +494,7 @@ pub fn OverviewCache::drop_stations(self : OverviewCache, owns : (String) -> Boo
   self.model_row_fills.clear()
   for st in self.profiled_overviews.keys() { if owns(st) { self.profiled_overviews.remove(st) } }
   for st in self.liked_profiles.keys() { if owns(st) { self.liked_profiles.remove(st) } }
-  for st in self.ov_index_cache.keys() { if owns(st) { self.ov_index_cache.remove(st) } }
+  map_fifo_remove_where(self.ov_index_cache, self.ov_index_order, owns)
   self.page_pool = None
   for st in self.pool_profiles.keys() { if owns(st) { self.pool_profiles.remove(st) } }
   for st in self.fit_readable.keys() { if owns(st) { self.fit_readable.remove(st) } }
@@ -506,16 +502,7 @@ pub fn OverviewCache::drop_stations(self : OverviewCache, owns : (String) -> Boo
   for st in self.row_versions.keys() { if owns(st) { self.row_versions.remove(st) } }
   for st in self.invalidated_tables.keys() { if owns(st) { self.invalidated_tables.remove(st) } }
   self.row_epoch += 1L
-  self.station_rows.rows.clear()
-  self.station_rows.homes.clear()
-  self.station_rows.fits_checked.clear()
-  self.station_rows.kept_by_ws.clear()
-  self.station_rows.choose_row_parts.clear()
-  self.station_rows.chat_parts.clear()
-  self.station_rows.chat_parts_absent.clear()
-  self.station_rows.last_seen_kept.clear()
-  self.station_rows.last_seen_db_id = -1
-  self.station_rows.last_seen_gen = -1L
+  self.station_rows.clear()
   for ws in self.new_chat_reads.keys() {
     match self.new_chat_reads.get(ws) {
       Some(m) => {
@@ -599,7 +586,7 @@ fn ClientCore::choose_stations_answer(self : ClientCore, scope_ws : String) -> O
   }
   // (making it may keep a station's missing fit, a write: what is held is of the database as it stands after)
   self.sync_overview_cache()
-  if scoped {
+  if scoped && made is Some(protocol::CoreEvent::Value(_, _, _)) {
     self.overview_cache.stations_answers.set(scope_ws, made)
   }
   made
@@ -792,7 +779,7 @@ fn OverviewCache::drop_borrow(self : OverviewCache, station : String) -> Unit {
   self.model_let_go(station)
   self.profiled_overviews.remove(station)
   self.liked_profiles.remove(station)
-  self.ov_index_cache.remove(station)
+  map_fifo_remove(self.ov_index_cache, self.ov_index_order, station)
   self.page_pool = None
   self.pool_profiles.remove(station)
   self.fit_readable.remove(station)
@@ -805,6 +792,7 @@ fn OverviewCache::reset_borrow(self : OverviewCache, tables : String) -> Unit {
   self.profiled_overviews.clear()
   self.liked_profiles.clear()
   self.ov_index_cache.clear()
+  self.ov_index_order.clear()
   self.page_pool = None
   self.pool_profiles.clear()
   self.fit_readable.clear()
@@ -1252,13 +1240,16 @@ fn edits_touch_any(edits : Map[String, Option[base_codec::Json]], fields : Array
 fn keep_overview_fit_checked(db : sql::Sql, station : String, value : base_codec::Json, prior : Option[Bool], lang : String, kept_readable : Option[Bool] = None, page_clean : Option[Int64] = None) -> sql::SqlResult[(Bool, Bool)] {
   let fit = present::overview_fits(value, fit_clock(lang), station)
   if kept_readable == Some(fit) { return sql::SqlResult::Ok((fit, prior != Some(fit))) }
-  let fit_gen_before = db.table_generation("station_fit")
+  let pre = store::DbGuard::new(["station_fit"], require_trusted=false)
+  let pre_ok = !(pre.settle(db) is store::DbSettle::Unusable)
   match db.run_typed(store::sql_station_page_clean_put(),
     params=[sql::SqlParam::Text(station), sql::SqlParam::Text(store::OVERVIEW_FIT_KEY), sql::SqlParam::Int64(if fit { 1L } else { 0L })]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => {
       if page_clean is Some(m) && store::write_station_page_clean(db, station, m) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
-      store::station_fit_row_written(db, station, fit_gen_before)
+      if pre_ok && pre.same_epoch(db) && !db.is_read_only() && !db.is_closed() {
+        store::station_fit_row_written(db, station, pre.gen_at(0))
+      }
       sql::SqlResult::Ok((fit, prior != Some(fit)))
     }
   }

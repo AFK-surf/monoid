@@ -7,6 +7,7 @@
 import "base_codec"
 import "effect"
 import "sql"
+import "sqlite_shell"
 import "store"
 
 /// A station that keeps what it was asked (method, path, body) and holds each reply until the test answers the first
@@ -355,4 +356,226 @@ test "agy: a station answering a part with no file and no headway (or past the e
   st.answer("POST", "/uploads/parts?id=", 200, "{\"have\":-3}")
   let _ = rt.run_ready()
   ag_must(st.count("POST", "/uploads/parts?id=") == 2, "a headway backwards: stopped")
+}
+
+test "agy hydration covers outline rows, chatThings, saidMine, chat find, last previews, messagePeek, and agy_text_put broadcast" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let st = AgStation::new()
+  let addr = ch_st("st1")
+  seed_empty_account(sh, "agy-hyd")
+  let h = match store::open_account_db(sh.sh, "agy-hyd") {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("open_account_db: " + e.message)
+  }
+  let core = ClientCore::new(CH_WS, addr, rt, h.db, st.transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  match core.commit_cloud_me(mt_make_me("u-alice", "lin@example.com", [(CH_WS, "Core", "owner")]), req_seq=1L) {
+    Ok(true) => ()
+    _ => ag_must(false, "me committed")
+  }
+  core.set_viewer("lin@example.com", sub="u-alice", role="owner")
+  let raw_ws = "{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"}]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(raw_ws), base_codec::json_int64(1000L)])
+  core.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { 1000000L })
+  core.set_online(true)
+  let agy_name = "pasted-text-a9f10000-0000-4000-8000-000000000000.txt"
+  let agy_words = "inspect https://github.com/AFK-surf/monoid/pull/18418 unique_agy_token"
+  let _ = core.events.apply_snapshot(base_codec::json_obj([
+    ("chats", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("c-1")),
+        ("session", base_codec::json_str("s-1")),
+        ("thread", base_codec::json_int(4)),
+        ("title", base_codec::json_str("Agy chat")),
+        ("lastActiveAt", base_codec::json_int64(3000L)),
+        ("last", base_codec::json_obj([
+          ("seq", base_codec::json_int(1)),
+          ("authorKind", base_codec::json_str("person")),
+          ("author", base_codec::json_str("lin@example.com")),
+          ("text", base_codec::json_str("")),
+          ("agyFile", base_codec::json_obj([("name", base_codec::json_str(agy_name)), ("path", base_codec::json_str(AG_PATH))])),
+        ])),
+        ("agents", base_codec::json_arr([base_codec::json_obj([("key", base_codec::json_str("s-1")), ("runtime", base_codec::json_str("agy")), ("workspace", base_codec::json_str("/srv/w"))])])),
+      ]),
+    ])),
+  ]))
+  let _ = core.events.put_thread_one(base_codec::json_obj([
+    ("id", base_codec::json_int(4)),
+    ("last", base_codec::json_int(1)),
+    ("sessions", base_codec::json_arr([base_codec::json_obj([("session", base_codec::json_str("s-1"))])])),
+  ]))
+  let r_ent = core.db.run(
+    "INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES (?, 4, 1, ?)",
+    params=[
+      base_codec::json_str(addr),
+      base_codec::json_str("{\"kind\":\"message\",\"seq\":1,\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"\",\"createdAt\":1000,\"attachments\":[" + AG_FILE + ",{\"path\":\"/srv/w/real.pdf\",\"name\":\"real.pdf\",\"size\":42}]}"),
+    ],
+  )
+  ag_must(r_ent is sql::SqlResult::Ok(_), "entry inserted")
+  let _ = rt.run_ready()
+
+  // 1) Cold outline row reports pending: true
+  let outline_cold = ch_ok(core, 10, "chat.outline.rows", "{\"station\":\"" + addr + "\",\"thread\":4,\"seqs\":[1]}")
+  let cold_rows = present::cj_arr(outline_cold, "rows")
+  ag_must(cold_rows.length() == 1 && present::cj_true(cold_rows[0], "pending"), "cold outline row is pending: " + base_codec::json_stringify(outline_cold))
+
+  // 2) Cold chatThings skips internal .txt and marks provisional = true
+  let summary = match core.page_summary(addr, 4) { Some((s, _)) => s; None => base_codec::json_null() }
+  let kept = match core.page_things_read(addr, 4, summary, 1) { Some(k) => k; None => panic("things kept") }
+  let drawn_cold = core.things_drawn(kept, addr, 4, summary, [], false)
+  ag_must(drawn_cold.provisional, "cold things drawn is provisional")
+  match drawn_cold.things {
+    Some(t) => ag_must(t.files.length() == 1 && t.pulls().length() == 0, "cold things skips agy txt and keeps real.pdf")
+    None => panic("cold things missing")
+  }
+
+  // Subscribe to topics to verify agy_text_put broadcasts refreshes
+  let _ = core.handle_wire("{\"id\":20,\"subscribe\":{\"topic\":\"chatOutline\",\"station\":\"" + addr + "\",\"thread\":4}}")
+  let _ = core.handle_wire("{\"id\":21,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + CH_WS + "\"}}")
+  let _ = core.handle_wire("{\"id\":22,\"subscribe\":{\"topic\":\"chatThings\",\"station\":\"" + addr + "\",\"thread\":4}}")
+  let _ = core.handle_wire("{\"id\":23,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + addr + "\",\"thread\":4}}")
+
+  // 7) Hydrate via agy_text_put (invalidates provisional things_kept, rows_memo, broadcasts)
+  core.agy_text_put(addr, AG_PATH, agy_words)
+  let _ = rt.run_ready()
+
+  // 1b) Hydrated outline row has actual words and no pending flag
+  let outline_warm = ch_ok(core, 11, "chat.outline.rows", "{\"station\":\"" + addr + "\",\"thread\":4,\"seqs\":[1]}")
+  let warm_rows = present::cj_arr(outline_warm, "rows")
+  ag_must(warm_rows.length() == 1 && !present::cj_true(warm_rows[0], "pending") && present::cj_string(warm_rows[0], "words").unwrap_or("").contains("unique_agy"), "hydrated outline row: " + base_codec::json_stringify(outline_warm))
+
+  // 2b) Hydrated chatThings extracts PR link from agy text and keeps only real.pdf
+  let kept2 = match core.page_things_read(addr, 4, summary, 1) { Some(k) => k; None => panic("things kept2") }
+  let drawn_warm = core.things_drawn(kept2, addr, 4, summary, [], false)
+  ag_must(!drawn_warm.provisional, "hydrated things drawn is not provisional")
+  match drawn_warm.things {
+    Some(t) => ag_must(t.files.length() == 1 && t.pulls().length() == 1, "hydrated things extracts PR link and skips agy txt")
+    None => panic("warm things missing")
+  }
+
+  // 3) chat.said.mine returns hydrated text
+  let mine = ch_ok(core, 12, "chat.said.mine", "{\"station\":\"" + addr + "\",\"thread\":4}")
+  ag_must(base_codec::json_stringify(mine).contains("unique_agy_token"), "said.mine hydrated: " + base_codec::json_stringify(mine))
+
+  // 4) chat.find & chat.outline.find match hydrated text
+  let find_res = ch_ok(core, 13, "chat.find", "{\"station\":\"" + addr + "\",\"thread\":4,\"query\":\"unique_agy_token\"}")
+  ag_must(present::cj_arr(find_res, "hits").length() == 1, "chat.find hit: " + base_codec::json_stringify(find_res))
+  let out_find = ch_ok(core, 14, "chat.outline.find", "{\"station\":\"" + addr + "\",\"thread\":4,\"query\":\"unique_agy_token\"}")
+  ag_must(base_codec::json_stringify(out_find).contains("unique_agy"), "chat.outline.find snippet: " + base_codec::json_stringify(out_find))
+
+  // 5) row.last.agyFile preview hydration across chats, search find doc, and opened_found
+  let row_raw = match store::get_chat_by_thread_any(core.db, addr, 4) {
+    sql::SqlResult::Ok(Some(rec)) => match base_codec::json_parse(rec.json) { Ok(j) => j; _ => panic("chat json") }
+    _ => panic("chat row")
+  }
+  let patched_doc = core.with_agy_last_row(addr, row_raw)
+  let made_find = views::listed_search_find(addr, "c-1", Some(4), 3000L, patched_doc, "zh")
+  ag_must(made_find.rest.contains("unique_agy_token"), "listed_search_find indexes hydrated agy last text: " + made_find.rest)
+  let slim_row = store::slim_opened_doc(row_raw)
+  ag_must(base_codec::json_stringify(slim_row).contains(agy_name), "slim_opened_doc preserves last.agyFile: " + base_codec::json_stringify(slim_row))
+  let opened_f = core.hydrate_opened_found(addr, Some(present::OpenedFound::{ row: Some(slim_row), title: None, thread: Some(4), archived: false }))
+  match opened_f {
+    Some(of) => match of.row {
+      Some(r) => ag_must(base_codec::json_stringify(present::opened_state_json(present::opened_state(r, "zh"))).contains("unique_agy_token"), "opened_state hydrated preview")
+      None => panic("opened row missing")
+    }
+    None => panic("opened_f missing")
+  }
+
+  // 6) messagePeek hydrates first message entry and strips internal .txt
+  let peek_said = match base_codec::json_parse("{\"entries\":[{\"kind\":\"message\",\"seq\":1,\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"\",\"attachments\":[" + AG_FILE + "]}]}") {
+    Ok(j) => j
+    _ => panic("peek_said")
+  }
+  let peek_hydrated = core.hydrate_message_peek(addr, Some(4), peek_said)
+  let peek_txt = base_codec::json_stringify(peek_hydrated)
+  ag_must(peek_txt.contains("unique_agy_token") && !peek_txt.contains(agy_name), "messagePeek hydrated & stripped: " + peek_txt)
+
+  // 7) agy_text_put marks only waiting chat dirty, never whole station (unsubscribe chats so pending_dirty_rows stays inspectable)
+  let _ = core.handle_wire("{\"id\":21,\"unsubscribe\":true}")
+  core.pending_dirty_stations.clear()
+  core.pending_dirty_rows.clear()
+  core.pending_dirty_index = None
+  let waiting_name = "pasted-text-a9f10000-2222-4222-8333-444444444444.txt"
+  let waiting_path = "/srv/w/" + waiting_name
+  core.note_agy_waiting_chat(addr, waiting_path, "c-1", 3000L)
+  core.agy_text_put(addr, waiting_path, "second hydrated")
+  ag_must(!core.pending_dirty_stations.contains(addr), "must not dirty whole station")
+  ag_must(core.pending_dirty_rows.length() == 1 && core.pending_dirty_rows[0] == (addr, "c-1"), "must mark waiting chat dirty")
+  ag_must(core.agy_texts.waiting_chats.get(agy_key(addr, waiting_path)).is_none(), "waiting_chats drained after put")
+
+  // 8) resolve_agy_entry prefers raw.agyText synchronously without fetching
+  let before_asks = st.count("GET", "/files")
+  let with_agy_text = match base_codec::json_parse("{\"kind\":\"message\",\"seq\":9,\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"\",\"agyText\":\"direct-from-station\",\"attachments\":[" + AG_FILE + "]}") {
+    Ok(j) => j
+    _ => panic("with_agy_text")
+  }
+  let (direct_out, direct_pending) = core.resolve_agy_entry(addr, [], with_agy_text)
+  ag_must(!direct_pending && present::cj_string(direct_out, "text") == Some("direct-from-station") && present::cj_arr(direct_out, "attachments").length() == 0, "resolve_agy_entry uses raw.agyText")
+  ag_must(st.count("GET", "/files") == before_asks, "resolve_agy_entry with raw.agyText never fetches")
+}
+
+test "chatThings with nested session agents triggers cold station fetch and hydrates links without pre-seeding" {
+  let rt = effect::Runtime::new()
+  let st = AgStation::new()
+  let addr = ch_st("st1")
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, "agy-nested")
+  let h = match store::open_account_db(sh.sh, "agy-nested") {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("open_account_db: " + e.message)
+  }
+  let core = ClientCore::new(CH_WS, addr, rt, h.db, st.transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  match core.commit_cloud_me(mt_make_me("u-alice", "lin@example.com", [(CH_WS, "Core", "owner")]), req_seq=1L) {
+    Ok(true) => ()
+    _ => ag_must(false, "me committed")
+  }
+  core.set_viewer("lin@example.com", sub="u-alice", role="owner")
+  let raw_ws = "{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"}]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(raw_ws), base_codec::json_int64(1000L)])
+  core.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { 1000000L })
+  core.set_online(true)
+  let _ = core.events.apply_snapshot(base_codec::json_obj([
+    ("chats", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("c-n1")),
+        ("session", base_codec::json_str("s-nested")),
+        ("thread", base_codec::json_int(7)),
+        ("title", base_codec::json_str("Nested")),
+        ("lastActiveAt", base_codec::json_int64(2000L)),
+        ("agents", base_codec::json_arr([base_codec::json_obj([("key", base_codec::json_str("s-nested")), ("runtime", base_codec::json_str("agy")), ("workspace", base_codec::json_str("/srv/w"))])])),
+      ]),
+    ])),
+  ]))
+  let _ = core.events.put_thread_one(base_codec::json_obj([
+    ("id", base_codec::json_int(7)),
+    ("last", base_codec::json_int(1)),
+    ("sessions", base_codec::json_arr([base_codec::json_obj([("session", base_codec::json_str("s-nested"))])])),
+  ]))
+  let _ = core.db.run(
+    "INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES (?, 7, 1, ?)",
+    params=[
+      base_codec::json_str(addr),
+      base_codec::json_str("{\"kind\":\"message\",\"seq\":1,\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"\",\"createdAt\":1000,\"attachments\":[" + AG_FILE + "]}"),
+    ],
+  )
+  let nested_agents = [base_codec::json_obj([("session", base_codec::json_obj([("key", base_codec::json_str("s-nested")), ("workspace", base_codec::json_str("/srv/w"))]))])]
+  ag_must(agy_owner_session(nested_agents, AG_PATH) == Some("s-nested"), "agy_owner_session reads nested session.key/workspace")
+
+  let summary = match core.page_summary(addr, 7) { Some((s, _)) => s; None => base_codec::json_null() }
+  let kept = match core.page_things_read(addr, 7, summary, 1) { Some(k) => k; None => panic("things kept") }
+  let cold = core.things_drawn(kept, addr, 7, summary, nested_agents, false)
+  ag_must(cold.provisional, "cold nested things is provisional")
+  let _ = rt.run_ready()
+  st.answer("GET", "/sessions/s-nested/files", 200, "check https://github.com/AFK-surf/monoid/pull/18418 please")
+  let _ = rt.run_ready()
+  let kept2 = match core.page_things_read(addr, 7, summary, 1) { Some(k) => k; None => panic("things kept2") }
+  let warm = core.things_drawn(kept2, addr, 7, summary, nested_agents, false)
+  ag_must(!warm.provisional, "warm nested things is settled")
+  match warm.things {
+    Some(t) => ag_must(t.files.length() == 0 && t.pulls().length() == 1, "warm nested things hides agy .txt and extracts PR link")
+    None => panic("warm nested things missing")
+  }
 }

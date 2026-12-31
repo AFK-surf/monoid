@@ -2854,3 +2854,47 @@ test "the desktop picker groups windows once and keeps unassigned windows on the
   if collections::arr_map(groups[0].windows, fn(w) { w.id }) != [1.0, 3.0, 4.0] { panic("missing fallback windows") }
   if groups[0].current || groups[1].current || groups[1].windows.length() != 1 || !groups[1].windows[0].current { panic("window selection") }
 }
+
+///|
+test "切换远程会话 closes open menu when terminals topic is revoked with denied:true on both JSON and native view_mark" {
+  let raw_open = "{\"terminals\":[{\"id\":\"term-1\",\"by\":\"Lin\",\"at\":1794650000000,\"cwd\":\"/work/station\",\"looking\":[],\"ended\":false}],\"outdated\":false,\"open\":true,\"known\":true,\"confirmed\":true}"
+  let raw_denied = "{\"terminals\":[],\"outdated\":false,\"open\":true,\"known\":false,\"confirmed\":false,\"denied\":true}"
+  let mark_open = codec::Json::String("view terms open")
+  let mark_denied = codec::Json::String("view terms denied")
+  guard core_bus::view_read("terminals", raw_open) is Some(view_open) else { panic("bad open terminals") }
+  guard core_bus::view_read("terminals", raw_denied) is Some(view_denied) else { panic("bad denied terminals") }
+  let was_lookup = sfbase::chats_typed_lookup.v
+  sfbase::chats_typed_lookup.v = fn(v) {
+    if physical_equal(v, mark_open) {
+      Some(view_open)
+    } else if physical_equal(v, mark_denied) {
+      Some(view_denied)
+    } else {
+      was_lookup(v)
+    }
+  }
+  for mode in ["json", "mark"] {
+    let init_t = if mode == "mark" { mark_open } else { switch_terminals(true) }
+    let deny_t = if mode == "mark" { mark_denied } else { switch_nothing("terminals", true) }
+    let terms = signals::signal(init_t)
+    let screens = signals::signal(switch_screens(false, false))
+    let r = switch_saying(terms, screens)
+    r.tap_label(tr("web-pages.remote.switchSession"))
+    r.t.run_for(ui::move_most_ms)
+    let open_now = switch_shown(r)
+    if !open_now.contains("station") {
+      sfbase::chats_typed_lookup.v = was_lookup
+      screen_done(r.t)
+      panic(mode + ": expected terminal row while open, got " + open_now)
+    }
+    switch_told(terms, deny_t)
+    r.t.run_for(ui::move_most_ms)
+    let after = switch_shown(r)
+    screen_done(r.t)
+    if after != "none" {
+      sfbase::chats_typed_lookup.v = was_lookup
+      panic(mode + ": expected open menu to close after terminals 403 denied, got " + after)
+    }
+  }
+  sfbase::chats_typed_lookup.v = was_lookup
+}

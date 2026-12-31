@@ -14,6 +14,34 @@ pub fn Topic::param(self : Topic, key : String) -> Option[base_codec::Json] {
   base_codec::json_obj_get(self.params, key)
 }
 
+pub fn Topic::param_str(self : Topic, key : String) -> Option[String] {
+  match self.param(key) {
+    Some(base_codec::Json::Str(s)) => Some(s)
+    _ => None
+  }
+}
+
+pub fn Topic::param_nonempty_str(self : Topic, key : String) -> Option[String] {
+  match self.param_str(key) {
+    Some(s) => if s.length() > 0 { Some(s) } else { None }
+    None => None
+  }
+}
+
+pub fn Topic::param_bool(self : Topic, key : String) -> Option[Bool] {
+  match self.param(key) {
+    Some(base_codec::Json::Bool(b)) => Some(b)
+    _ => None
+  }
+}
+
+pub fn Topic::param_num(self : Topic, key : String) -> Option[Double] {
+  match self.param(key) {
+    Some(base_codec::Json::Num(n, _)) => Some(n)
+    _ => None
+  }
+}
+
 pub fn Topic::to_json(self : Topic) -> base_codec::Json {
   let fields : Array[(String, base_codec::Json)] = [("topic", base_codec::json_str(self.name))]
   for i in 0..<self.params.length() {
@@ -253,6 +281,9 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
   if name == "wsRecords" {
     return Some([("workspace", ParamKind::PStr, ParamHow::HReq), ("kinds", ParamKind::PStr, ParamHow::HDef)])
   }
+  if name == "chatViews" {
+    return Some([("workspace", ParamKind::PStr, ParamHow::HReq)])
+  }
   if name == "chatRow" || name == "chatWatch" || name == "chatFeedback" {
     return Some([("station", req_s.0, req_s.1), ("session", req_s.0, req_s.1)])
   }
@@ -439,7 +470,7 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
     ])
   }
   if name == "pick" {
-    return Some([("station", req_s.0, req_s.1), ("of", req_s.0, req_s.1)])
+    return Some([("station", req_s.0, req_s.1), ("of", req_s.0, req_s.1), ("summary", ParamKind::PBool, ParamHow::HSkipFalse)])
   }
   // (`every`: the 后台任务 page's, each running job and watch whatever its age: `protocol.ts` `longJobs`)
   if name == "longJobs" {
@@ -567,6 +598,18 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
   }
   if name == "pluginChats" {
     return Some([("workspace", req_s.0, req_s.1), ("session", ParamKind::PStr, ParamHow::HSkip)])
+  }
+  if name == "chatListPluginData" {
+    return Some([
+      ("scope", ParamKind::PStr, ParamHow::HReq),
+      ("query", ParamKind::PObj, ParamHow::HSkip),
+      ("includeMeta", ParamKind::PBool, ParamHow::HSkipFalse),
+      ("includeTitle", ParamKind::PBool, ParamHow::HSkipFalse),
+      ("includeStations", ParamKind::PBool, ParamHow::HSkipFalse),
+      ("includePeople", ParamKind::PBool, ParamHow::HSkipFalse),
+      ("includeFolders", ParamKind::PBool, ParamHow::HSkipFalse),
+      ("maxBytes", ParamKind::PU32, ParamHow::HSkip),
+    ])
   }
   if name == "sttSession" {
     return Some([("workspace", req_s.0, req_s.1), ("station", req_s.0, req_s.1), ("id", req_s.0, req_s.1)])
@@ -706,7 +749,8 @@ pub fn is_view(t : Topic) -> Bool {
   n == "chatThings" || n == "chatOutline" || n == "chatSubchats" || n == "imageNear" || n == "longJobs" ||
   n == "workspaceMarks" || n == "decisions" || n == "usage" || n == "usageRecap" || n == "usageWorkload" || n == "agentRates" || n == "fleet" ||
   n == "stationUpdates" || n == "settings" || n == "resources" ||
-  n == "workspaceWays" || n == "folders" || n == "folder" || n == "projects" || n == "project" || n == "tags" || n == "hub"
+  n == "workspaceWays" || n == "folders" || n == "folder" || n == "projects" || n == "project" || n == "tags" || n == "hub" ||
+  n == "chatListPluginData"
 }
 
 /// Sensitive topics (`client/core-ts/src/topic-policy.ts:91-231`):
@@ -733,6 +777,7 @@ pub fn is_sensitive_topic(t : Topic) -> Bool {
   n == "plugins" ||
   n == "plugin" ||
   n == "pluginChats" ||
+  n == "chatListPluginData" ||
   n == "sttSession" ||
   n == "vaultItems" ||
   n == "vaultUses" ||

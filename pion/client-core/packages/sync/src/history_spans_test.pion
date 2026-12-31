@@ -128,7 +128,7 @@ test "history spans track SSE, pages and snapshots and lose unaccounted writes" 
 test "history partial hits append no reads if either SQL batch fails" {
   let rt = effect::Runtime::new()
   let fail = [""]
-  let (core, _) = hrb_open_with_hook(rt, fn(_op : String, stmt : String) -> Option[shell::AskResult] {
+  let (core, sh) = hrb_open_with_hook(rt, fn(_op : String, stmt : String) -> Option[shell::AskResult] {
     if fail[0] != "" && stmt.starts_with(fail[0]) {
       return Some(shell::AskResult::Err(shell::ShellError::{ message: "database is locked" }))
     }
@@ -143,6 +143,7 @@ test "history partial hits append no reads if either SQL batch fails" {
     hrb_must(reads.length() == 0 && core.entry_span_cached(DL_ST, 2).is_none(), "no partial output")
   }
   core.stop()
+  sh.dispose()
 }
 
 test "history keeps 167 slices warm across a single entry commit" {
@@ -160,10 +161,11 @@ test "history keeps 167 slices warm across a single entry commit" {
     hrb_must(sh.ran.length() == (if pass == 0 { 167 } else { 0 }) && hrb_count_batch_queries(sh.ran) == (if pass == 0 { 167 } else { 0 }), "one batch per cold slice, none warm")
     if pass == 0 {
       hrb_must(core.events.apply_thread_entries(1, shape_parse(cw_entries(DL_ST, 1, 1, 1))) is sql::SqlResult::Ok(1), "append to empty thread")
-      hrb_must(core.history.entry_spans.length() == 10688 && core.history.entry_span_gen == core.db.table_generation("entry"), "one generation for all spans")
+      hrb_must(core.history.entry_spans.length() == 10688 && core.history.entry_span_guard.is_current(core.db), "one generation for all spans")
     }
   }
   core.stop()
+  sh.dispose()
 }
 
 test "history mixed slice probes a thread past 512 while its short neighbor stays warm" {

@@ -224,6 +224,27 @@ struct HubThread {
   connect : String
   // (its thread's mark of a notice told (`away_key_of`), undone where the notice could not be posted)
   away : String
+  // What the Hub handed here and why it was refused, which this notice ticks off (none: it is answered already).
+  asked : Option[(host_mesh::PeerRequest, String)]
+}
+
+// Ends what the Hub handed here as its notice did: ticked off once the thread was told, else given again. The Hub says
+// alike of a platform that took no post just now and of one that never will, so no error ends it here: a message whose
+// notice goes on failing is given up as any other is (host_mesh `GIVE_UP_FAILURES`, `GIVE_UP_AGE_MS`).
+fn HubThread::told_done(self : HubThread, told : Result[base_codec::Json, String]) -> Unit {
+  match (self.asked, told) {
+    (Some((req, why)), Ok(_)) => req.reject(why)
+    (Some((req, _)), Err(e)) => req.retry_hub_event(e)
+    (None, _) => ()
+  }
+}
+
+// What the Hub knows a post of this notice by: one key a message, however often it is given here, so a post whose
+// answer was lost is not made again while the Hub keeps that answer (some 15 minutes; a message given again after that
+// is told again). "": of no message, a key of its own each time.
+fn HubThread::notice_key(self : HubThread) -> String {
+  let key = match self.asked { Some((req, _)) => req.hub_inbox_key(); None => None }
+  match key { Some(k) => "refused:" + k.workspace_id + ":" + k.seq.to_string() + ":" + k.msg_id; None => "" }
 }
 
 // A message whose new chat the policy let no account of this station run, said in its thread in the connect's words
@@ -255,6 +276,10 @@ struct ConnectRefusedJob {
 
 // The job did not run (the station is stopping): its update is not acked and its thread told on the next delivery.
 fn ConnectRefusedJob::refuse(self : ConnectRefusedJob) -> Unit {
+  if let Some(hub) = self.hub {
+    if hub.away != "" { away_told_clear(hub.away) }
+    hub.told_done(Err("station stopping"))
+  }
   if self.away != "" && (self.ack.is_some() || self.kind == "plugin") { away_told_clear(self.away) }
   match self.ack {
     Some(ch) => { let _ = ch.send(false) }
@@ -272,8 +297,10 @@ fn refused_reason_of(error : String) -> String {
 }
 
 // Formats a session-creation refusal reason into a user-facing notice, mapping the bare internal
-// "no profile to run on" string to the localized `station.copies.handoff.noProfile` message.
+// "no profile to run on" string to the localized `station.copies.handoff.noProfile` message. A message whose thread just went on from its
+// station (`THREAD_WENT`) began no session: it is to be said again.
 fn refused_error_notice(words : host_upkeep::Words, error : String) -> String {
+  if thread_went_of(error).is_some() { return "⚠️ " + words.tr("station.connect.threadWent", []) }
   let detail = if error == "no profile to run on" {
     words.tr("station.copies.handoff.noProfile", [])
   } else {
@@ -301,10 +328,9 @@ fn ConnectRefusedJob::run(self : ConnectRefusedJob, w : World, stop : host_runti
   match self.hub {
     Some(hub) => {
       let ask = fn(kind : String, request : base_codec::Json) -> Result[base_codec::Json, String] { hub.plane.connector_ask(hub.stop, self.ws, kind, request) }
-      match hub_refused_post(ask, hub.connect, self.channel, self.thread_ts, notice, away=hub.away) {
-        Ok(_) => ()
-        Err(e) => io_eprintln(w, "connect inbound: a chat refused here could not be told in its Hub thread: " + e)
-      }
+      let told = hub_refused_post(ask, hub.connect, self.channel, self.thread_ts, notice, away=hub.away, key=hub.notice_key())
+      if let Err(e) = told { io_eprintln(w, "connect inbound: a chat refused here could not be told in its Hub thread: " + e) }
+      hub.told_done(told)
     }
     None => {
       let told = post_connect_route_notice_told(w, stop, self.data, self.home_ws, self.ws, self.connect_id, self.kind, self.channel, self.thread_ts, notice, self.groups, refused=self.error != "")
@@ -333,32 +359,37 @@ fn ConnectRefusedJob::told_done(self : ConnectRefusedJob, told : Result[Unit, Ro
 
 // The notice posted in a Hub connect's thread: the Hub's connector asked to post it there (`ask`: the plane's
 // `connector_ask`), marked as the station's own words as every route notice is. One not posted undoes its thread's
-// mark (`away`), so the thread is told on the next message.
-fn hub_refused_post(ask : (String, base_codec::Json) -> Result[base_codec::Json, String], connect : String, channel : String, thread_ts : String, notice : String, away~ : String = "") -> Result[base_codec::Json, String] {
+// mark (`away`), so the thread is told on the next message. `key`: `HubThread::notice_key`.
+fn hub_refused_post(ask : (String, base_codec::Json) -> Result[base_codec::Json, String], connect : String, channel : String, thread_ts : String, notice : String, away~ : String = "", key~ : String = "") -> Result[base_codec::Json, String] {
   let thread = base_codec::json_obj([("channel", base_codec::json_str(channel)), ("threadTs", base_codec::json_str(thread_ts))])
   let args = base_codec::json_arr([thread, base_codec::json_str("\u{200b}" + notice), base_codec::json_arr([]), base_codec::json_null()])
-  let idem = hub_idempotency_key("post", "")
+  let idem = if key != "" { key } else { hub_idempotency_key("post", "") }
   let said = hub_connect_call_idempotent_with(ask, host_runtime::CancelToken::new(), connect, "post", args, idem)
   if said is Err(_) && away != "" { away_told_clear(away) }
   said
 }
 
+// The channel and thread of a message Monoid Hub hands here (`event`: its request's), as the Hub names them.
+fn hub_message_thread(event : base_codec::Json) -> (String, String) {
+  let message = prop(event, "message")
+  (field(message, "channel"), optional(field(message, "threadTs")).unwrap_or(field(message, "ts")))
+}
+
 // What is told of a message Monoid Hub handed here whose new chat this station does not begin (`error`:
 // `connect.event refused: …`), read of the Hub's request alone (its connect as the Hub names it, the message's channel
 // and thread), never of a row here: none was kept. None where it is no such refusal or names no thread, or the thread
-// was told already and is not mentioned again.
-fn hub_refused_job(owner : TurnOwner, plane : Option[host_mesh::PlaneInbox], home : Option[String], ws : String, request : base_codec::Json, error : String) -> Option[ConnectRefusedJob] {
-  let wire = field(request, "connect")
+// was told already and is not mentioned again. Of a message that its thread went on before, always (no mark): each is
+// to be said again, whatever the thread was told before.
+fn hub_refused_job(owner : TurnOwner, plane : Option[host_mesh::PlaneInbox], home : Option[String], req : host_mesh::PeerRequest, request : base_codec::Json, error : String) -> Option[ConnectRefusedJob] {
+  let (ws, wire) = (req.workspace, field(request, "connect"))
   let event = prop(request, "event")
   let acp = error.contains(ACP_REFUSED)
   if (!error.starts_with(CONNECT_REFUSED) && !acp) || field(event, "type") != "message" || !wire.ends_with("@hub") || wire.length() <= 4 { return None }
-  let message = prop(event, "message")
-  let channel = field(message, "channel")
-  let thread_ts = optional(field(message, "threadTs")).unwrap_or(field(message, "ts"))
+  let (channel, thread_ts) = hub_message_thread(event)
   if channel == "" || thread_ts == "" { return None }
-  let away = away_key_of(ws, wire, channel, thread_ts)
-  let hub = match plane { Some(p) => HubThread::{ plane: p, stop: owner.stop, connect: wire.slice(0, wire.length() - 4), away }; None => return None }
-  if !away_told_should_post(away, prop(message, "addressed") is Bool(true)) { return None }
+  let away = if thread_went_of(refused_reason_of(error)).is_some() { "" } else { away_key_of(ws, wire, channel, thread_ts) }
+  let hub = match plane { Some(p) => HubThread::{ plane: p, stop: owner.stop, connect: wire.slice(0, wire.length() - 4), away, asked: Some((req, error)) }; None => return None }
+  if away != "" && !away_told_should_post(away, prop(prop(event, "message"), "addressed") is Bool(true)) { return None }
   Some(ConnectRefusedJob::{
     data: owner.data, home_ws: home.unwrap_or(""), ws, connect_id: hub.connect, kind: field(prop(request, "described"), "kind"),
     channel, thread_ts, groups: None, hub: Some(hub), error: if acp { ACP_REFUSED } else { refused_reason_of(error) }, passed: false, said: "", ack: None, away: "",
@@ -367,10 +398,11 @@ fn hub_refused_job(owner : TurnOwner, plane : Option[host_mesh::PlaneInbox], hom
 
 // A chat the Hub handed here and this station refused is told in its thread, on the pool: the Hub gave the event to
 // this station's mailbox and went on, so it hears no refusal and places the chat nowhere else; said nowhere, the
-// message would be lost without a word. None: nothing is to be told; else whether the pool took the job. One the pool
-// could not take has its thread's mark undone, and the Hub is to give the event again (never acknowledged untold).
-fn hub_refused_told(owner : TurnOwner, plane : Option[host_mesh::PlaneInbox], home : Option[String], ws : String, request : base_codec::Json, error : String) -> Option[Bool] {
-  let job = match hub_refused_job(owner, plane, home, ws, request, error) { Some(j) => j; None => return None }
+// message would be lost without a word. None: nothing is to be told; else whether the pool took the job, which answers
+// `req` then (`HubThread::told_done`: never acknowledged untold). One the pool could not take has its thread's mark
+// undone, and the Hub is to give the event again.
+fn hub_refused_told(owner : TurnOwner, plane : Option[host_mesh::PlaneInbox], home : Option[String], req : host_mesh::PeerRequest, request : base_codec::Json, error : String) -> Option[Bool] {
+  let job = match hub_refused_job(owner, plane, home, req, request, error) { Some(j) => j; None => return None }
   let away = match job.hub { Some(h) => h.away; None => "" }
   let given = match owner.cmft.pool { Some(pool) => pool.submit(Job::ConnectRefused(job)); None => false }
   if !given { away_told_clear(away) }
@@ -384,7 +416,7 @@ fn hub_login_refused_told(w : World, owner : TurnOwner, plane : Option[host_mesh
   let plane = match plane { Some(p) => p; None => return }
   let job = ConnectRefusedJob::{
     data: owner.data, home_ws: "", ws, connect_id: connect, kind: "slack",
-    channel, thread_ts, groups: None, hub: Some(HubThread::{ plane, stop: owner.stop, connect, away: "" }), error: "", passed: false,
+    channel, thread_ts, groups: None, hub: Some(HubThread::{ plane, stop: owner.stop, connect, away: "", asked: None }), error: "", passed: false,
     said: "⚠️ " + said, ack: None, away: "",
   }
   let given = match owner.cmft.pool { Some(pool) => pool.submit(Job::ConnectRefused(job)); None => false }

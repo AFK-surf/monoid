@@ -648,7 +648,7 @@ pub fn relieve_if_low(
     None => DedicatedCacheState::new()
   }
   kick_on_pressure(ded_state, p.sessions is Some(_), tier, now, cloud_kick)
-  renewables(w, t, data, p, lock, ded_state, tier_str, now, dedicated_hooks=dedicated_hooks, steps=steps)
+  renewables(w, t, data, p, lock, ded_state, tier_str, now, dedicated_hooks=dedicated_hooks, steps=steps, db=Some(db))
   if host_runtime::cancelled(t) { return delay }
   let done = ReliefDone::new()
   (p.remote)(RemoteMaintenance::Relieve(now, total, free < low, done))

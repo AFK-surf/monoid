@@ -837,7 +837,7 @@ fn fx_projects_topic(name : String, params : collections::OrderedMap[String, cod
   let record = fn(id : String) {
     let (prompt, refs, _) = fx_project_info(id)
     let icon = collections::ordered_map_get_mapkey(fx_arc_icons, id).unwrap_or("")
-    settings::obj([("id", codec::Json::String(id)), ("name", codec::Json::String(id)), ("prompt", codec::Json::String(prompt)), ("refs", codec::Json::Array(collections::arr_map(refs, codec::Json::string))), ("icon", codec::Json::String(icon))])
+    settings::obj([("id", codec::Json::String(id)), ("name", codec::Json::String(id)), ("prompt", codec::Json::String(prompt)), ("refs", codec::Json::Array(collections::arr_map(refs, codec::Json::string))), ("icon", codec::Json::String(icon)), ("rev", codec::Json::Number(1.0, Some("1"))), ("updatedAt", codec::Json::Number(1.0, Some("1")))])
   }
   if name == "folder" {
     let id = settings::text(p, "id")

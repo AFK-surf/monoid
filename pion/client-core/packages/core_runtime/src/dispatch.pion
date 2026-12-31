@@ -376,9 +376,6 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
   let reply = sess.core.with_deferred_marks_push(policy.defer_marks_push, fn() {
     sess.core.handle_request(req, read_unchanged=read_unchanged, defer_marks_push=policy.defer_marks_push, defer_prefs_push=policy.defer_prefs_push, defer_overlay_push=defer_overlay_push, deferred_overlays=deferred_overlays)
   })
-  if sess.core.lang != previous_lang || req is protocol::CoreRequest::Call(_, "client.device", _, _) {
-    use_core_words(sess.core.lang)
-  }
   if yielding {
     sess.core.set_profiles_yield(None)
     if sess.core.take_profiles_yielded() && req is protocol::CoreRequest::Subscribe(id, _, _, _, _, _) {
@@ -743,6 +740,15 @@ fn try_fast_chat_send(sess : RuntimeSession, call : Option[CallRefresh], target 
   let q = sess.refreshes
   if q.epoch == sess.core.account_epoch {
     for i in q.head..<q.waiting.length() {
+      if q.waiting[i].cloud_batch || q.waiting[i].cloud_from_batch {
+        for ci in q.cloud_head..<q.cloud_items.length() {
+          let (cn, is_arch) = q.cloud_items[ci]
+          if is_arch || (cn != "workspaceMarks" && cn != "chats" && cn != "chatRow" && cn != "chatWatch") {
+            return false
+          }
+        }
+        if q.waiting[i].cloud_batch { continue }
+      }
       let qn = q.waiting[i].name
       if qn != "workspaceMarks" && qn != "chats" && qn != "chatRow" && qn != "chatWatch" {
         return false

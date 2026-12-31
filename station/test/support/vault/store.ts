@@ -78,6 +78,16 @@ CREATE TABLE IF NOT EXISTS vault_joins (
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS vault_joins_vault_at ON vault_joins (ws, vault, state, at DESC, sub);
 CREATE INDEX IF NOT EXISTS vault_joins_vault_dismiss ON vault_joins (ws, vault, sub) WHERE dismiss_body IS NOT NULL;
+CREATE TABLE IF NOT EXISTS vault_priors (
+  ws TEXT NOT NULL,
+  vault TEXT NOT NULL,
+  sig TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  epoch INTEGER NOT NULL,
+  body TEXT NOT NULL,
+  PRIMARY KEY (ws, vault, sig)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS vault_priors_vault_epoch ON vault_priors (ws, vault, epoch, seq, sig);
 -- A previous station can have validated a write before this station commits a deletion. These checks also apply to
 -- its already-prepared UPSERT statements when it resumes, without scanning old rows during installation.
 CREATE TRIGGER IF NOT EXISTS vault_item_deleted_insert BEFORE INSERT ON vault_items
@@ -117,6 +127,66 @@ CREATE TRIGGER IF NOT EXISTS vault_deleted_joins_insert AFTER INSERT ON vaults
 CREATE TRIGGER IF NOT EXISTS vault_deleted_joins_update AFTER UPDATE OF body ON vaults
   WHEN CASE WHEN json_valid(NEW.body) THEN json_type(NEW.body, '$.deleted') = 'true' ELSE 0 END
   BEGIN DELETE FROM vault_joins WHERE ws = NEW.ws AND vault = NEW.id; END;
+CREATE TRIGGER IF NOT EXISTS vault_archive_prior_update AFTER UPDATE OF body ON vaults
+  WHEN json_valid(OLD.body) AND json_valid(NEW.body)
+    AND json_type(OLD.body, '$.deleted') IS NOT 'true'
+    AND json_type(NEW.body, '$.deleted') IS NOT 'true'
+    AND json_type(OLD.body, '$.sig.sig') = 'text' AND length(json_extract(OLD.body, '$.sig.sig')) > 0
+    AND ((json_type(OLD.body, '$.keys') = 'array' AND json_array_length(OLD.body, '$.keys') > 0)
+      OR (json_type(OLD.body, '$.recovery') = 'text' AND length(json_extract(OLD.body, '$.recovery')) > 0))
+    AND (COALESCE(CAST(json_extract(OLD.body, '$.epoch') AS INTEGER), 0) <> COALESCE(CAST(json_extract(NEW.body, '$.epoch') AS INTEGER), 0)
+      OR ((json_type(OLD.body, '$.recovery') = 'text' AND length(json_extract(OLD.body, '$.recovery')) > 0
+          AND json_extract(OLD.body, '$.recovery') = json_extract(NEW.body, '$.recovery')) IS NOT TRUE
+        AND NOT EXISTS (
+          SELECT 1 FROM json_each(CASE WHEN json_type(OLD.body, '$.keys') = 'array' THEN OLD.body ELSE '{"keys":[]}' END, '$.keys') ok
+          WHERE json_type(ok.value, '$.cert.box') = 'text' AND length(json_extract(ok.value, '$.cert.box')) > 0
+            AND json_type(ok.value, '$.wrapped') = 'text' AND length(json_extract(ok.value, '$.wrapped')) > 0
+            AND (json_extract(ok.value, '$.cert.box'), json_extract(ok.value, '$.wrapped')) IN (
+              SELECT json_extract(nk.value, '$.cert.box'), json_extract(nk.value, '$.wrapped')
+              FROM json_each(CASE WHEN json_type(NEW.body, '$.keys') = 'array' THEN NEW.body ELSE '{"keys":[]}' END, '$.keys') nk
+              WHERE json_type(nk.value, '$.cert.box') = 'text' AND json_type(nk.value, '$.wrapped') = 'text'
+            )
+        )))
+  BEGIN
+    INSERT INTO vault_priors (ws, vault, sig, seq, epoch, body)
+    VALUES (OLD.ws, OLD.id, json_extract(OLD.body, '$.sig.sig'), OLD.seq, COALESCE(CAST(json_extract(OLD.body, '$.epoch') AS INTEGER), 0), OLD.body)
+    ON CONFLICT(ws, vault, sig) DO NOTHING;
+    DELETE FROM vault_priors WHERE ws = NEW.ws AND vault = NEW.id AND json_type(NEW.body, '$.sig.sig') = 'text' AND sig = json_extract(NEW.body, '$.sig.sig');
+    DELETE FROM vault_priors
+    WHERE ws = NEW.ws AND vault = NEW.id
+      AND sig <> json_extract(OLD.body, '$.sig.sig')
+      AND epoch <= COALESCE(CAST(json_extract(NEW.body, '$.epoch') AS INTEGER), 0)
+      AND NOT EXISTS (
+        SELECT 1 FROM vault_items i
+        WHERE i.ws = vault_priors.ws AND i.vault = vault_priors.vault
+          AND json_valid(i.body) AND json_type(i.body, '$.deleted') IS NOT 'true'
+          AND CAST(json_extract(i.body, '$.epoch') AS INTEGER) = vault_priors.epoch
+      )
+      AND sig NOT IN (
+        SELECT p.sig FROM vault_priors p
+        WHERE p.ws = NEW.ws AND p.vault = NEW.id
+          AND p.epoch <= COALESCE(CAST(json_extract(NEW.body, '$.epoch') AS INTEGER), 0)
+          AND NOT EXISTS (
+            SELECT 1 FROM vault_items i
+            WHERE i.ws = p.ws AND i.vault = p.vault
+              AND json_valid(i.body) AND json_type(i.body, '$.deleted') IS NOT 'true'
+              AND CAST(json_extract(i.body, '$.epoch') AS INTEGER) = p.epoch
+          )
+        ORDER BY p.epoch DESC, p.seq DESC, p.sig DESC LIMIT 8
+      );
+  END;
+CREATE TRIGGER IF NOT EXISTS vault_deleted_priors_insert AFTER INSERT ON vaults
+  WHEN CASE WHEN json_valid(NEW.body) THEN json_type(NEW.body, '$.deleted') = 'true' ELSE 0 END
+  BEGIN DELETE FROM vault_priors WHERE ws = NEW.ws AND vault = NEW.id; END;
+CREATE TRIGGER IF NOT EXISTS vault_deleted_priors_update AFTER UPDATE OF body ON vaults
+  WHEN CASE WHEN json_valid(NEW.body) THEN json_type(NEW.body, '$.deleted') = 'true' ELSE 0 END
+  BEGIN DELETE FROM vault_priors WHERE ws = NEW.ws AND vault = NEW.id; END;
+CREATE TRIGGER IF NOT EXISTS vault_prior_deleted_insert BEFORE INSERT ON vault_priors
+  WHEN EXISTS (SELECT 1 FROM vaults v WHERE v.ws = NEW.ws AND v.id = NEW.vault
+    AND CASE WHEN json_valid(v.body) THEN json_type(v.body, '$.deleted') = 'true' ELSE 0 END)
+  BEGIN SELECT RAISE(ABORT, '${DELETED_WRITE}'); END;
+CREATE TRIGGER IF NOT EXISTS vault_drop_priors_delete AFTER DELETE ON vaults
+  BEGIN DELETE FROM vault_priors WHERE ws = OLD.ws AND vault = OLD.id; END;
 `;
 
 /// Every write that stops an item being shared with its owner's chats (`listing.mine`), whoever makes it (a member's, a
@@ -345,6 +415,7 @@ export class VaultStore {
       this.#db.prepare("DELETE FROM vault_items WHERE ws = ? AND vault = ?").run(v.ws, v.id);
       this.#db.prepare("DELETE FROM vault_ask_signers WHERE ws = ? AND vault = ?").run(v.ws, v.id);
       this.#db.prepare("DELETE FROM vault_joins WHERE ws = ? AND vault = ?").run(v.ws, v.id);
+      this.#db.prepare("DELETE FROM vault_priors WHERE ws = ? AND vault = ?").run(v.ws, v.id);
       this.#db.exec("RELEASE vault_delete");
     } catch (error) {
       try { this.#db.exec("ROLLBACK TO vault_delete; RELEASE vault_delete"); } catch { /* SQLite may already have rolled back. */ }
@@ -425,6 +496,7 @@ export class VaultStore {
         this.#db.prepare("DELETE FROM vault_items WHERE ws = ? AND vault = ?").run(v.ws, v.id);
         this.#db.prepare("DELETE FROM vault_ask_signers WHERE ws = ? AND vault = ?").run(v.ws, v.id);
         this.#db.prepare("DELETE FROM vault_joins WHERE ws = ? AND vault = ?").run(v.ws, v.id);
+        this.#db.prepare("DELETE FROM vault_priors WHERE ws = ? AND vault = ?").run(v.ws, v.id);
       } else if (opts?.addedSubs && opts.addedSubs.length > 0) {
         const bump = this.#db.prepare(
           "UPDATE vault_joins SET joined_up_to = CASE WHEN at > joined_up_to THEN at ELSE joined_up_to END WHERE ws = ? AND vault = ? AND sub = ?",
@@ -473,6 +545,7 @@ export class VaultStore {
     this.#db.prepare("DELETE FROM vault_items WHERE ws = ? AND vault = ?").run(ws, id);
     this.#db.prepare("DELETE FROM vault_ask_signers WHERE ws = ? AND vault = ?").run(ws, id);
     this.#db.prepare("DELETE FROM vault_joins WHERE ws = ? AND vault = ?").run(ws, id);
+    this.#db.prepare("DELETE FROM vault_priors WHERE ws = ? AND vault = ?").run(ws, id);
     this.#db.prepare("DELETE FROM vaults WHERE ws = ? AND id = ?").run(ws, id);
     this.#notify(ws);
   }

@@ -194,7 +194,7 @@ test "plugin view: a tree that leaves its lists to the state is drawn anew as th
       Ok(codec::Json::Object(o)) => pv_put_all(st.patch, o)
       _ => panic("the state")
     }
-    pv_shown(v, st, 0)
+    pv_shown(v, proto::OP_UI_EVENT, st, 0)
     ghv_shows(v)
   }
   let row = fn(t : String) { "{\"title\":\"" + t + "\"}" }

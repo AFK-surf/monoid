@@ -143,7 +143,7 @@ test "longJobs SQLite: chat parts follow the station and column across writes an
   core.membership.revoked.remove(CF_WS)
   db.set_read_only(true)
   let _ = core.chat_station_parts(briefs)
-  ts_must(memo.chat_parts_db_id == -1 && memo.chat_parts.length() == 0, "read only")
+  ts_must(memo.chat_parts_db.is_none() && memo.chat_parts.length() == 0, "read only")
   db.set_read_only(false)
   ts_must(core.chat_row_part(b).is_some(), "writable")
   core.db = cf_core(rt, sh, "jobs-other").db

@@ -297,6 +297,121 @@ fn match_multi_answer(options : ImmArray[core_bus::TypedDecisionOption], said : 
   Some(out)
 }
 
+fn match_multi_labels_dfs(
+  labels : Array[String],
+  s : String,
+  pos : Int,
+  start_idx : Int,
+  cur : Array[String],
+  found : Array[Int],
+  best : Array[String],
+) -> Unit {
+  if found[0] > 1 {
+    return
+  }
+  if pos == s.length() {
+    if cur.length() > 0 {
+      found[0] = found[0] + 1
+      if found[0] == 1 {
+        best.clear()
+        for item in cur {
+          best.push(item)
+        }
+      }
+    }
+    return
+  }
+  for li in start_idx..<labels.length() {
+    let lbl = labels[li]
+    let part = if cur.length() > 0 { ", " + lbl } else { lbl }
+    if pos + part.length() <= s.length() && s.slice(pos, pos + part.length()) == part {
+      cur.push(lbl)
+      match_multi_labels_dfs(labels, s, pos + part.length(), li + 1, cur, found, best)
+      let _ = cur.pop()
+      if found[0] > 1 {
+        return
+      }
+    }
+  }
+}
+
+/// Backtracking unique-subset match for multi-select answers joined by `", "` in card order.
+/// Returns `Some(labels)` only if there is exactly one valid ordered subset decomposition.
+fn match_multi_labels_unique(labels : Array[String], s : String) -> Option[Array[String]] {
+  let found : Array[Int] = [0]
+  let best : Array[String] = []
+  let cur : Array[String] = []
+  match_multi_labels_dfs(labels, s, 0, 0, cur, found, best)
+  if found[0] == 1 { Some(best) } else { None }
+}
+
+/// Matches a quoted reply to a `questions` card against `questions` in card order.
+/// Expects one numbered line per question (`"{i+1}. ..."`), matching known option labels for each question.
+/// Silently returns `None` on free-text replies or any mismatch so the caller degrades to "replied".
+fn match_questions_answer(questions : ImmArray[core_bus::TypedDecisionQuestion], said : String) -> Option[Array[Array[String]]] {
+  if said.length() == 0 || questions.length() == 0 {
+    return None
+  }
+  let lines : Array[String] = []
+  for raw in said.split("\n") {
+    let t = raw.trim()
+    if t.length() > 0 {
+      lines.push(t)
+    }
+  }
+  if lines.length() != questions.length() {
+    return None
+  }
+  let out : Array[Array[String]] = []
+  for qi in 0..<questions.length() {
+    let q = questions[qi]
+    let prefix = (qi + 1).to_string() + ". "
+    let line = lines[qi]
+    if !line.starts_with(prefix) {
+      return None
+    }
+    let rest = line.slice(prefix.length(), line.length()).trim()
+    let bold_q = "**" + q.question + "**: "
+    let plain_q = q.question + ": "
+    let ans_part = if rest.starts_with(bold_q) {
+      rest.slice(bold_q.length(), rest.length()).trim()
+    } else if rest.starts_with(plain_q) {
+      rest.slice(plain_q.length(), rest.length()).trim()
+    } else {
+      rest
+    }
+    if ans_part.length() == 0 {
+      return None
+    }
+    let labels : Array[String] = []
+    for o in q.options.items {
+      labels.push(o.label)
+    }
+    if labels.length() == 0 {
+      return None
+    }
+    if q.multiple == Some(true) {
+      match match_multi_labels_unique(labels, ans_part) {
+        Some(picked) => out.push(picked)
+        None => return None
+      }
+    } else {
+      let mut matched : Option[String] = None
+      for l in labels {
+        if l == ans_part {
+          matched = Some(l)
+          break
+        }
+      }
+      match matched {
+        Some(l) => out.push([l])
+        None => return None
+      }
+    }
+  }
+  Some(out)
+}
+
 /// Builds the resolved `TypedMessageDecision` for a card answered by text/quotes (`cards_in_messages` `!waiting`).
 pub fn resolve_card_decision_fields(
   card : core_bus::TypedMessageCard,
@@ -318,6 +433,43 @@ pub fn resolve_card_decision_fields(
     }
   }
   let said = answer_text.trim()
+  if card.card_type == "questions" {
+    let matched = match (quoted, card.questions) {
+      (true, Some(qs)) => match_questions_answer(qs.items, said)
+      _ => None
+    }
+    return match matched {
+      Some(ans_lists) => {
+        let rows : Array[core_bus::StringList] = []
+        for list in ans_lists {
+          rows.push(core_bus::StringList::of(list))
+        }
+        core_bus::TypedMessageDecision::{
+          resolved: true,
+          dismissed: None,
+          chosen: None,
+          chosen_options: None,
+          chosen_answers: Some(core_bus::Rows::of(rows)),
+          text: Some(
+            i18n::tr(
+              lang,
+              "core-logic.decisions.answeredQuestions",
+              [("name", name), ("count", ans_lists.length().to_string())],
+            ),
+          ),
+        }
+      }
+      None =>
+      core_bus::TypedMessageDecision::{
+        resolved: true,
+        dismissed: None,
+        chosen: None,
+        chosen_options: None,
+        chosen_answers: None,
+        text: Some(i18n::tr(lang, "core-logic.decisions.replied", [("name", name)])),
+      }
+    }
+  }
   if card.multiple == Some(true) {
     let matched = if quoted { match_multi_answer(options, said) } else { None }
     match matched {
@@ -328,6 +480,7 @@ pub fn resolve_card_decision_fields(
           dismissed: None,
           chosen: Some(c),
           chosen_options: Some(core_bus::Rows::of([c])),
+          chosen_answers: None,
           text: Some(i18n::tr(lang, "core-logic.decisions.chose", [("name", name), ("label", c)])),
         }
       }
@@ -339,6 +492,7 @@ pub fn resolve_card_decision_fields(
           dismissed: None,
           chosen: None,
           chosen_options: Some(core_bus::Rows::of(list)),
+          chosen_answers: None,
           text: Some(
             i18n::tr(
               lang,
@@ -359,6 +513,7 @@ pub fn resolve_card_decision_fields(
         dismissed: None,
         chosen: None,
         chosen_options: None,
+        chosen_answers: None,
         text: Some(i18n::tr(lang, "core-logic.decisions.replied", [("name", name)])),
       }
     }
@@ -379,6 +534,7 @@ pub fn resolve_card_decision_fields(
         dismissed: None,
         chosen: Some(c),
         chosen_options: None,
+        chosen_answers: None,
         text: Some(i18n::tr(lang, "core-logic.decisions.chose", [("name", name), ("label", c)])),
       }
       None =>
@@ -387,6 +543,7 @@ pub fn resolve_card_decision_fields(
         dismissed: None,
         chosen: None,
         chosen_options: None,
+        chosen_answers: None,
         text: Some(i18n::tr(lang, "core-logic.decisions.replied", [("name", name)])),
       }
     }
@@ -499,6 +656,7 @@ fn cards_in_messages(
           dismissed: None,
           chosen: None,
           chosen_options: None,
+          chosen_answers: None,
           text: if replaced { Some(i18n::tr(lang, "core-logic.decisions.replaced")) } else { None },
         }
       }
@@ -508,6 +666,7 @@ fn cards_in_messages(
         dismissed: if dismissed { Some(true) } else { None },
         chosen: None,
         chosen_options: None,
+        chosen_answers: None,
         text: if dismissed { Some(i18n::tr(lang, "core-logic.decisions.dismissed")) } else { None },
       }
     }
@@ -524,6 +683,35 @@ fn cards_in_messages(
 fn ask_question(text : String, lang : String) -> String {
   let first = decision_first_line(text, lang)
   if first.length() == 0 { i18n::tr(lang, "core-logic.decisions.line.empty") } else { first }
+}
+
+/// Returns the explicit trimmed `card.title` when present and non-empty.
+pub fn card_explicit_title(card : base_codec::Json) -> Option[String] {
+  trimmed_str(card, "title")
+}
+
+/// Prefers `card.title` when present; for a `questions` card without a title falls back to its first question text.
+pub fn card_ask_summary(card : base_codec::Json, fallback_text : String, lang : String) -> String {
+  if let Some(t) = card_explicit_title(card) {
+    return t
+  }
+  if j_str(card, "type") == "questions" {
+    let qs = j_arr(card, "questions")
+    if qs.length() > 0 {
+      if let Some(q0) = trimmed_str(qs[0], "question") {
+        return q0
+      }
+    }
+  }
+  ask_question(fallback_text, lang)
+}
+
+/// Formats a pending card's one-line decision label, preferring explicit `card.title` when present.
+pub fn card_decision_line(card : base_codec::Json, fallback_text : String, lang : String) -> String {
+  match card_explicit_title(card) {
+    Some(t) => i18n::tr(lang, "core-logic.decisions.line", args=[("text", t)])
+    None => decision_line(fallback_text, lang)
+  }
 }
 
 /// What a chat asks that no one has decided and the viewer has not let go (`views.ts` `#chat`'s `asks`: of its row,
@@ -546,12 +734,15 @@ fn row_asks(row : base_codec::Json, me : base_codec::Json, answered : (Int) -> B
       }
     }
     let message = base_codec::json_get(d, "message").unwrap_or(base_codec::Json::Null)
-    let text = match need {
-      Some(n) => n
-      None => ask_question(j_str(message, "text"), lang)
+    let card = base_codec::json_get(d, "card").unwrap_or(base_codec::Json::Null)
+    let text = match card_explicit_title(card) {
+      Some(t) => t
+      None => match need {
+        Some(n) => n
+        None => card_ask_summary(card, j_str(message, "text"), lang)
+      }
     }
     let creator = base_codec::json_get(row, "creator").unwrap_or(base_codec::Json::Null)
-    let card = base_codec::json_get(d, "card").unwrap_or(base_codec::Json::Null)
     let mine = match decider_of(card, creator) {
       Some(who) => !is_led_subchat(row) && is_viewer_match(me, who)
       None => false
@@ -568,7 +759,8 @@ fn row_asks(row : base_codec::Json, me : base_codec::Json, answered : (Int) -> B
 
 /// `decisions.ts` `shown`: the card a chat's row waits on as the clients show it (`RowDecision`).
 fn row_decision_shown(card : base_codec::Json, lang : String) -> core_bus::TypedChatRowDecision {
-  let (s, opts) = project_card(base_codec::json_get(card, "card").unwrap_or(base_codec::Json::Null), lang=lang)
+  let card_obj = base_codec::json_get(card, "card").unwrap_or(base_codec::Json::Null)
+  let (s, opts) = project_card(card_obj, lang=lang)
   let seq = tv_i64(card, "seq").unwrap_or(0L)
   let dismissed = is_dismissed_card(card)
   core_bus::TypedChatRowDecision::{
@@ -580,7 +772,7 @@ fn row_decision_shown(card : base_codec::Json, lang : String) -> core_bus::Typed
       None
     } else {
       let message = base_codec::json_get(card, "message").unwrap_or(base_codec::Json::Null)
-      Some(decision_line(j_str(message, "text"), lang))
+      Some(card_decision_line(card_obj, j_str(message, "text"), lang))
     },
   }
 }
@@ -710,4 +902,86 @@ pub fn resolve_card_options(
     out.push(item.1)
   }
   Some(out)
+}
+
+/// Validates and resolves per-question answers on a `questions` card.
+/// Checks question count, single-select == 1, multi-select >= 1, and that every label belongs to its question.
+/// Returns `(question_text, chosen_labels_in_card_order)` per question.
+pub fn resolve_card_questions(
+  card_raw : base_codec::Json,
+  answers : Array[Array[String]],
+) -> Option[Array[(String, Array[String])]] {
+  match base_codec::json_get(card_raw, "type") {
+    Some(base_codec::Json::Str("questions")) => ()
+    _ => return None
+  }
+  let raw_qs = j_arr(card_raw, "questions")
+  if raw_qs.length() < 2 || answers.length() != raw_qs.length() {
+    return None
+  }
+  let resolved : Array[(String, Array[String])] = []
+  for qi in 0..<raw_qs.length() {
+    let q = raw_qs[qi]
+    let q_text = match trimmed_str(q, "question") {
+      Some(s) => s
+      None => return None
+    }
+    let is_multi = j_bool(q, "multiple")
+    let raw_opts = j_arr(q, "options")
+    let known : Array[(Int, String)] = []
+    for oi in 0..<raw_opts.length() {
+      match trimmed_str(raw_opts[oi], "label") {
+        Some(l) => known.push((oi, l))
+        None => continue
+      }
+    }
+    let ans = answers[qi]
+    if ans.length() == 0 {
+      return None
+    }
+    let picked : Array[(Int, String)] = []
+    let seen : Map[Int, Bool] = Map::new()
+    for raw_label in ans {
+      let want = raw_label.trim()
+      if want.length() == 0 {
+        return None
+      }
+      let mut hit : Option[(Int, String)] = None
+      for item in known {
+        if item.1 == want {
+          hit = Some(item)
+          break
+        }
+      }
+      match hit {
+        Some((idx, label)) => {
+          if !seen.contains(idx) {
+            seen.set(idx, true)
+            picked.push((idx, label))
+          }
+        }
+        None => return None
+      }
+    }
+    if (!is_multi && picked.length() != 1) || picked.length() == 0 {
+      return None
+    }
+    let sorted = js_sort(picked, fn(a, b) { a.0 - b.0 })
+    let labels : Array[String] = []
+    for item in sorted {
+      labels.push(item.1)
+    }
+    resolved.push((q_text, labels))
+  }
+  Some(resolved)
+}
+
+/// Formats resolved `questions` card answers as a deterministic numbered Markdown reply.
+pub fn format_questions_answer(resolved : Array[(String, Array[String])]) -> String {
+  let lines : Array[String] = []
+  for i in 0..<resolved.length() {
+    let (q_text, labels) = resolved[i]
+    lines.push((i + 1).to_string() + ". **" + q_text + "**: " + labels.join(", "))
+  }
+  lines.join("\n")
 }

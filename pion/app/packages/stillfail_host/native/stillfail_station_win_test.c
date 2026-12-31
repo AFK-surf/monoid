@@ -246,6 +246,181 @@ static void stopped(void) {
   ended("a runner that has another's pid", other.hProcess, 0);
   ended("a program that has a runner's pid", plain.hProcess, 0);
   over(&other), over(&plain), over(&another);
+  WCHAR *clear_err = local_stopped_clear(data);
+  if (clear_err) {
+    bad = 1;
+    printf("stillfail_station_win_test: FAIL: clear after stopped failed: %ls\n", clear_err);
+    free(clear_err);
+  }
+}
+
+static int sentinel_is_empty(const WCHAR *data) {
+  WCHAR path[MAX_PATH * 2];
+  if (!local_stopped_path(data, path, MAX_PATH * 2)) return 0;
+  HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                         FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+  LARGE_INTEGER size;
+  BY_HANDLE_FILE_INFORMATION info;
+  int ok = h != INVALID_HANDLE_VALUE && GetFileInformationByHandle(h, &info) &&
+           !(info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) &&
+           GetFileSizeEx(h, &size) && size.QuadPart == 0;
+  if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+  return ok;
+}
+
+static void expect_err(const char *what, WCHAR *err) {
+  if (err) {
+    free(err);
+    return;
+  }
+  bad = 1;
+  printf("stillfail_station_win_test: FAIL: expected error: %s\n", what);
+}
+
+static void expect_ok(const char *what, WCHAR *err) {
+  if (!err) return;
+  bad = 1;
+  printf("stillfail_station_win_test: FAIL: %s: %ls\n", what, err);
+  free(err);
+}
+
+// Stopping writes an empty <data>\stopped sentinel before running the stop command (or ending the launcher), only when
+// <data> exists as a directory; clearing deletes it non-recursively and tolerates a missing file.
+static void stopped_sentinel(void) {
+  WCHAR data[MAX_PATH], missing[MAX_PATH], file_path[MAX_PATH], cmd[MAX_PATH * 3], stopped_dir[MAX_PATH * 2],
+      keep_path[MAX_PATH * 2], ran_path[MAX_PATH * 2];
+  int n;
+  profile();
+  n = _snwprintf(missing, MAX_PATH, L"%ls\\.missing", home);
+  if (n < 0 || n >= MAX_PATH) {
+    bad = 1;
+    printf("stillfail_station_win_test: FAIL: missing path truncated\n");
+    return;
+  }
+  expect_ok("write missing dir is no-op", local_stopped_write(missing));
+  if (GetFileAttributesW(missing) != INVALID_FILE_ATTRIBUTES) {
+    bad = 1;
+    printf("stillfail_station_win_test: FAIL: stopped sentinel created missing data dir\n");
+  }
+  expect_ok("clear missing dir is no-op", local_stopped_clear(missing));
+
+  n = _snwprintf(file_path, MAX_PATH, L"%ls\\.file", home);
+  if (n < 0 || n >= MAX_PATH) {
+    bad = 1;
+    printf("stillfail_station_win_test: FAIL: file_path truncated\n");
+    return;
+  }
+  HANDLE f = CreateFileW(file_path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+  if (f == INVALID_HANDLE_VALUE) {
+    bad = 1;
+    printf("stillfail_station_win_test: FAIL: could not create regular file data path\n");
+    return;
+  }
+  DWORD wrote = 0;
+  WriteFile(f, "x", 1, &wrote, NULL);
+  CloseHandle(f);
+  expect_ok("write regular file data path is no-op", local_stopped_write(file_path));
+  f = CreateFileW(file_path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+  char ch = 0;
+  DWORD got = 0;
+  int same = f != INVALID_HANDLE_VALUE && ReadFile(f, &ch, 1, &got, NULL) && got == 1 && ch == 'x';
+  if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+  if (!same) {
+    bad = 1;
+    printf("stillfail_station_win_test: FAIL: regular file data path changed\n");
+  }
+  expect_ok("clear regular file data path is no-op", local_stopped_clear(file_path));
+  DeleteFileW(file_path);
+
+  dir(L".monoid\\run");
+  n = _snwprintf(data, MAX_PATH, L"%ls\\.monoid", home);
+  if (n < 0 || n >= MAX_PATH) {
+    bad = 1;
+    printf("stillfail_station_win_test: FAIL: data path truncated\n");
+    return;
+  }
+  // Prove the sentinel exists on disk before the stop command runs.
+  n = _snwprintf(cmd, MAX_PATH * 3, L"cmd.exe /c if not exist \"%ls\\stopped\" exit 9", data);
+  if (n < 0 || n >= MAX_PATH * 3) {
+    bad = 1;
+    printf("stillfail_station_win_test: FAIL: cmd path truncated\n");
+    return;
+  }
+  acted("stop", data, cmd);
+  if (!sentinel_is_empty(data)) {
+    bad = 1;
+    printf("stillfail_station_win_test: FAIL: stop did not write empty stopped sentinel\n");
+  }
+  // Stale non-empty sentinel is truncated to empty on stop.
+  wrote = 0;
+  f = local_stopped_path(data, stopped_dir, MAX_PATH * 2)
+          ? CreateFileW(stopped_dir, GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL)
+          : INVALID_HANDLE_VALUE;
+  if (f == INVALID_HANDLE_VALUE || !WriteFile(f, "stale", 5, &wrote, NULL) || wrote != 5) {
+    if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+    bad = 1;
+    printf("stillfail_station_win_test: FAIL: could not write stale stopped sentinel\n");
+    return;
+  }
+  CloseHandle(f);
+  acted("stop", data, cmd);
+  if (!sentinel_is_empty(data)) {
+    bad = 1;
+    printf("stillfail_station_win_test: FAIL: stop did not truncate existing stopped sentinel\n");
+  }
+  expect_ok("clear existing stopped sentinel", local_stopped_clear(data));
+  if (local_has(data, L"stopped")) {
+    bad = 1;
+    printf("stillfail_station_win_test: FAIL: local_stopped_clear did not remove stopped sentinel\n");
+  }
+  expect_ok("clear absent stopped sentinel", local_stopped_clear(data));
+
+  // If <data>\stopped is a directory, both write and clear fail without deleting it, and stop does not run command.
+  if (!local_stopped_path(data, stopped_dir, MAX_PATH * 2) || !CreateDirectoryW(stopped_dir, NULL)) {
+    bad = 1;
+    printf("stillfail_station_win_test: FAIL: could not create stopped dir\n");
+    return;
+  }
+  n = _snwprintf(keep_path, MAX_PATH * 2, L"%ls\\keep", stopped_dir);
+  if (n < 0 || n >= MAX_PATH * 2) {
+    bad = 1;
+    printf("stillfail_station_win_test: FAIL: keep_path truncated\n");
+    return;
+  }
+  f = CreateFileW(keep_path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+  if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+  expect_err("write refuses directory sentinel", local_stopped_write(data));
+  expect_err("clear refuses directory sentinel", local_stopped_clear(data));
+  if (GetFileAttributesW(keep_path) == INVALID_FILE_ATTRIBUTES) {
+    bad = 1;
+    printf("stillfail_station_win_test: FAIL: clear deleted directory sentinel contents\n");
+  }
+  n = _snwprintf(ran_path, MAX_PATH * 2, L"%ls\\ran", data);
+  if (n < 0 || n >= MAX_PATH * 2) {
+    bad = 1;
+    printf("stillfail_station_win_test: FAIL: ran_path truncated\n");
+    return;
+  }
+  n = _snwprintf(cmd, MAX_PATH * 3, L"cmd.exe /c echo bad > \"%ls\"", ran_path);
+  if (n < 0 || n >= MAX_PATH * 3) {
+    bad = 1;
+    printf("stillfail_station_win_test: FAIL: ran cmd truncated\n");
+    return;
+  }
+  local_job j;
+  memset(&j, 0, sizeof j);
+  strcpy(j.verb, "stop");
+  j.data = data;
+  j.command = cmd;
+  j.channel = L"";
+  expect_err("local_act stop fails when sentinel is directory", local_act(&j));
+  if (GetFileAttributesW(ran_path) != INVALID_FILE_ATTRIBUTES) {
+    bad = 1;
+    printf("stillfail_station_win_test: FAIL: stop ran command despite sentinel write failure\n");
+    DeleteFileW(ran_path);
+  }
+  DeleteFileW(keep_path);
+  RemoveDirectoryW(stopped_dir);
 }
 
 // one with no door any more as it is first watched (it was closing as the app opened): its end is told
@@ -261,6 +436,131 @@ static void closing(void) {
   own_watch(data);
   over(&p);
   if (WaitForSingleObject(told, 10000) != WAIT_OBJECT_0) bad = 1, printf("a station that ended with no door was not told\n");
+}
+
+static void make_junction(const WCHAR *link, const WCHAR *target) {
+  WCHAR cmd[MAX_PATH * 4];
+  _snwprintf(cmd, MAX_PATH * 4, L"cmd.exe /c mklink /J \"%ls\" \"%ls\" >nul 2>&1", link, target);
+  STARTUPINFOW si = {sizeof si};
+  PROCESS_INFORMATION pi;
+  memset(&pi, 0, sizeof pi);
+  if (CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+    WaitForSingleObject(pi.hProcess, 10000);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+  }
+}
+
+static void moved_and_progress(void) {
+  WCHAR link[MAX_PATH], target[MAX_PATH], ps1[MAX_PATH * 2], read_target[MAX_PATH * 2];
+  as_monoid = 0;
+  profile();
+  _snwprintf(link, MAX_PATH, L"%ls\\.stillfail", home);
+  _snwprintf(target, MAX_PATH, L"%ls\\moved-data", home);
+  CreateDirectoryW(target, NULL);
+  make_junction(link, target);
+
+  // Valid junction -> local_read_junction + local_probe emits "at" and not "away"
+  if (!local_read_junction(link, read_target, MAX_PATH * 2) || _wcsicmp(read_target, target) != 0) {
+    bad = 1;
+    printf("local_read_junction failed: got '%ls' want '%ls'\n", read_target, target);
+  }
+  WCHAR tiny[8];
+  if (local_read_junction(link, tiny, 8)) {
+    bad = 1;
+    printf("local_read_junction should return 0 when buffer is too small (got '%ls')\n", tiny);
+  }
+  if (local_moves(link)) {
+    bad = 1;
+    printf("local_moves should be 0 when app\\bin\\stillfail.ps1 is missing\n");
+  }
+  WCHAR app_bin[MAX_PATH * 2];
+  _snwprintf(app_bin, MAX_PATH * 2, L"%ls\\app", target);
+  CreateDirectoryW(app_bin, NULL);
+  _snwprintf(app_bin, MAX_PATH * 2, L"%ls\\app\\bin", target);
+  CreateDirectoryW(app_bin, NULL);
+  _snwprintf(ps1, MAX_PATH * 2, L"%ls\\app\\bin\\stillfail.ps1", target);
+  FILE *f = _wfopen(ps1, L"wb");
+  if (f) {
+    fprintf(f, "# old script\nfunction Uninstall([bool] $purge) {}\n");
+    fclose(f);
+  }
+  if (local_moves(link)) {
+    bad = 1;
+    printf("local_moves should be 0 without function Move\n");
+  }
+  f = _wfopen(ps1, L"wb");
+  if (f) {
+    fprintf(f, "# new script\nfunction Move-StationData([string] $pick) {}\n");
+    fclose(f);
+  }
+  if (!local_moves(link)) {
+    bad = 1;
+    printf("local_moves should be 1 with function Move-StationData\n");
+  }
+
+  station_probe p;
+  memset(&p, 0, sizeof p);
+  local_probe(&p);
+  if (!p.body || !strstr(p.body, "\"at\":\"") || strstr(p.body, "\"away\":true") || !strstr(p.body, "\"moves\":true")) {
+    bad = 1;
+    printf("local_probe valid junction unexpected: %s\n", p.body ? p.body : "(null)");
+  }
+  free(p.body);
+  free(p.extra);
+
+  // Dangling junction -> local_probe emits "at" and "away":true
+  DeleteFileW(ps1);
+  RemoveDirectoryW(app_bin);
+  _snwprintf(app_bin, MAX_PATH * 2, L"%ls\\app", target);
+  RemoveDirectoryW(app_bin);
+  RemoveDirectoryW(target);
+  memset(&p, 0, sizeof p);
+  local_probe(&p);
+  if (!p.body || !strstr(p.body, "\"at\":\"") || !strstr(p.body, "\"away\":true") || strstr(p.body, "\"moves\":true")) {
+    bad = 1;
+    printf("local_probe dangling junction unexpected: %s\n", p.body ? p.body : "(null)");
+  }
+  free(p.body);
+  free(p.extra);
+  RemoveDirectoryW(link);
+
+  // Percent parser
+  if (local_parse_percent("0%") != 0 || local_parse_percent("42%") != 42 || local_parse_percent("100%") != 100 ||
+      local_parse_percent(" 75% ") != 75 || local_parse_percent("101%") != -1 || local_parse_percent("abc%") != -1 ||
+      local_parse_percent("50") != -1 || local_parse_percent("%") != -1) {
+    bad = 1;
+    printf("local_parse_percent mismatch\n");
+  }
+
+  // local_run(..., move=1): parses NN% into local_percent without clobbering local_said, maps exit 2..8 to move.<n>
+  AcquireSRWLockExclusive(&local_lock);
+  local_set(&local_said, L"kept");
+  local_percent = -1;
+  ReleaseSRWLockExclusive(&local_lock);
+  WCHAR cmd[256];
+  _snwprintf(cmd, 256, L"cmd.exe /c \"echo 15%%& echo 88%%& exit /b 4\"");
+  WCHAR *why = local_run(cmd, NULL, NULL, 1);
+  if (!why || wcscmp(why, L"move.4") != 0) {
+    bad = 1;
+    printf("local_run move exit 4 got '%ls'\n", why ? why : L"(null)");
+  }
+  free(why);
+  AcquireSRWLockShared(&local_lock);
+  int pct = local_percent;
+  int said_ok = local_said && wcscmp(local_said, L"kept") == 0;
+  ReleaseSRWLockShared(&local_lock);
+  if (pct != 88 || !said_ok) {
+    bad = 1;
+    printf("local_run move state mismatch: pct=%d said_ok=%d\n", pct, said_ok);
+  }
+  _snwprintf(cmd, 256, L"cmd.exe /c \"echo disk error& exit /b 9\"");
+  why = local_run(cmd, NULL, NULL, 1);
+  if (!why || wcscmp(why, L"move:disk error") != 0) {
+    bad = 1;
+    printf("local_run move exit 9 got '%ls'\n", why ? why : L"(null)");
+  }
+  free(why);
 }
 
 int main(int argc, char **argv) {
@@ -317,7 +617,9 @@ int main(int argc, char **argv) {
   is("both installed", L".monoid", L"monoid station");
 
   stopped();
+  stopped_sentinel();
   closing();
+  moved_and_progress();
 
   gone(root);
   if (!bad) printf("stillfail_station_win_test: which home each app looks after, what a stopped station leaves, and that its end is told\n");

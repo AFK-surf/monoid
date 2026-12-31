@@ -1,0 +1,772 @@
+// Regression tests for unified `cloud_api.pion` fetch, persistence, and JSON parsing helpers
+// using real in-memory SQLite (`sqlite_shell`) and mocked shell `fetch` calls.
+
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+let CAF_WS1 : String = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+let CAF_ORIGIN : String = "https://cloud.example"
+
+fn caf_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("cloud_api_fetch_test: " + msg)
+  }
+}
+
+struct CafFetchReq {
+  id : Int64
+  method : String
+  url : String
+  params : base_codec::Json
+}
+
+struct CafHarness {
+  rt : effect::Runtime
+  s : sqlite_shell::SqliteShell
+  sh_box : Array[shell::Shell]
+  db : sql::Sql
+  fetches : Array[CafFetchReq]
+}
+
+fn CafHarness::new(name : String) -> CafHarness {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let sh_box : Array[shell::Shell] = []
+  let fetches : Array[CafFetchReq] = []
+  let s = sqlite_shell::SqliteShell::new(
+    rt,
+    calls=Some(fn(id : Int64, op : String, params : base_codec::Json, _bin : Option[Bytes]) -> Unit {
+      if op == "fetch" {
+        fetches.push(CafFetchReq::{
+          id: id,
+          method: j_str(params, "method"),
+          url: j_str(params, "url"),
+          params: params,
+        })
+        return
+      }
+      if sh_box.length() > 0 {
+        sh_box[0].answer(id, base_codec::json_null())
+      }
+    }),
+  )
+  sh_box.push(s.sh)
+  s.seed_empty_account(name)
+  let db = match store::open_account_db(s.sh, name) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("cloud_api_fetch_test: open: " + e.message)
+  }
+  CafHarness::{ rt, s, sh_box, db, fetches }
+}
+
+fn CafHarness::take_fetch(self : CafHarness) -> CafFetchReq {
+  caf_must(self.fetches.length() > 0, "expected pending fetch")
+  self.fetches.remove(0)
+}
+
+fn CafHarness::reply(
+  self : CafHarness,
+  req_id : Int64,
+  status : Int,
+  body : String,
+  headers : Array[(String, String)] = [],
+) -> Unit {
+  let hdr_json : Array[base_codec::Json] = []
+  for pair in headers {
+    hdr_json.push(base_codec::json_arr([base_codec::json_str(pair.0), base_codec::json_str(pair.1)]))
+  }
+  self.s.sh.answer(
+    req_id,
+    base_codec::json_obj([
+      ("status", base_codec::json_int(status)),
+      ("headers", base_codec::json_arr(hdr_json)),
+    ]),
+    bytes=Some(body.to_bytes()),
+  )
+  let _ = self.rt.run_ready()
+}
+
+fn CafHarness::fail_fetch(self : CafHarness, req_id : Int64, msg : String) -> Unit {
+  self.s.sh.refuse(req_id, msg)
+  let _ = self.rt.run_ready()
+}
+
+fn CafHarness::dispose(self : CafHarness) -> Unit {
+  if !self.db.is_closed() {
+    self.db.close()
+  }
+  self.s.dispose()
+  self.sh_box.clear()
+}
+
+fn caf_writes_since(s : sqlite_shell::SqliteShell, from : Int) -> Int {
+  let mut n = 0
+  for i in from..<s.ran.length() {
+    let q = s.ran[i]
+    if q.starts_with("INSERT") || q.starts_with("UPDATE") || q.starts_with("DELETE") || q.starts_with("BEGIN") || q.starts_with("COMMIT") {
+      n += 1
+    }
+  }
+  n
+}
+
+fn caf_me_json(name : String) -> String {
+  base_codec::json_stringify(base_codec::json_obj([
+    ("user", base_codec::json_obj([
+      ("sub", base_codec::json_str("u-lin")),
+      ("email", base_codec::json_str("lin@example.com")),
+      ("name", base_codec::json_str(name)),
+    ])),
+    ("workspaces", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str(CAF_WS1)),
+        ("name", base_codec::json_str("Alpha")),
+        ("role", base_codec::json_str("owner")),
+        ("created_at", base_codec::json_int(1700000000)),
+        ("stations", base_codec::json_int(1)),
+        ("members", base_codec::json_int(1)),
+      ]),
+    ])),
+    ("relay_urls", base_codec::json_arr([
+      base_codec::json_str(""),
+      base_codec::json_str("https://relay-a.example"),
+      base_codec::json_int(7),
+      base_codec::json_str("https://relay-b.example"),
+    ])),
+  ]))
+}
+
+fn caf_ws_json(ws_id : String, name : String) -> String {
+  base_codec::json_stringify(base_codec::json_obj([
+    ("id", base_codec::json_str(ws_id)),
+    ("name", base_codec::json_str(name)),
+    ("rev", base_codec::json_int(3)),
+    ("members", base_codec::json_arr([
+      base_codec::json_obj([
+        ("sub", base_codec::json_str("u-lin")),
+        ("email", base_codec::json_str("lin@example.com")),
+        ("role", base_codec::json_str("owner")),
+      ]),
+    ])),
+    ("stations", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("st-1")),
+        ("name", base_codec::json_str("Desk")),
+        ("endpoint_id", base_codec::json_str("ep-primary")),
+        ("endpointId", base_codec::json_str("ep-fallback")),
+        ("relay_url", base_codec::json_str("https://relay-snake.example")),
+        ("relayUrl", base_codec::json_str("https://relay-camel.example")),
+        ("ips", base_codec::json_arr([
+          base_codec::json_str(""),
+          base_codec::json_str("10.0.0.1"),
+          base_codec::json_bool(true),
+          base_codec::json_str("10.0.0.2"),
+        ])),
+      ]),
+    ])),
+  ]))
+}
+
+fn caf_expect_custom_err[T](ex : effect::Exit[T], ctx : String) -> String {
+  match ex {
+    effect::Exit::Failed(effect::EffectError::Custom(s)) => s
+    effect::Exit::Failed(_) => panic("cloud_api_fetch_test: " + ctx + ": expected EffectError::Custom")
+    effect::Exit::Interrupted => panic("cloud_api_fetch_test: " + ctx + ": unexpected Interrupted")
+    effect::Exit::Succeeded(_) => panic("cloud_api_fetch_test: " + ctx + ": unexpected Succeeded")
+  }
+}
+
+fn caf_me_confirmed(db : sql::Sql) -> Int64 {
+  match db.all("SELECT confirmed FROM account_doc WHERE name = 'me'") {
+    sql::SqlResult::Ok(rows) if rows.length() == 1 => sql::col_int64(rows[0], 0)
+    _ => panic("cloud_api_fetch_test: missing account_doc(me) confirmed")
+  }
+}
+
+test "cloud_api_fetch: fetch_me_k covers persist flags, noop skip, read-only/closed errors, non-2xx, and malformed prefix" {
+  let h = CafHarness::new("caf-me")
+  let body = caf_me_json("Lin")
+
+  // 1. persist=false returns parsed CloudMe without touching SQLite.
+  let out1 : Array[String] = []
+  let w1 = h.s.ran.length()
+  let _ = h.rt.fork(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    fetch_me_k(h.s.sh, CAF_ORIGIN, "tok-me", h.db, fn(ex : effect::Exit[CloudMe]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(me) => out1.push(me.email + "|" + me.relays.join(","))
+        _ => panic("cloud_api_fetch_test: persist=false unexpected failure")
+      }
+      fk(effect::Exit::Succeeded(()))
+    }, persist=false)
+  })
+  let _ = h.rt.run_ready()
+  let r1 = h.take_fetch()
+  caf_must(r1.method == "GET" && r1.url == CAF_ORIGIN + "/v1/me?sso=1", "fetch_me_k GET /v1/me?sso=1")
+  h.reply(r1.id, 200, body)
+  caf_must(out1 == ["lin@example.com|https://relay-a.example,https://relay-b.example"], "persist=false result: " + out1.join(";"))
+  caf_must(caf_writes_since(h.s, w1) == 0, "persist=false performs no SQLite writes")
+
+  // 2. persist=true writes account_doc("me").
+  let out2 : Array[String] = []
+  let w2 = h.s.ran.length()
+  let _ = h.rt.fork(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    fetch_me_k(h.s.sh, CAF_ORIGIN, "tok-me", h.db, fn(ex : effect::Exit[CloudMe]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(me) => out2.push(me.name)
+        _ => panic("cloud_api_fetch_test: persist=true unexpected failure")
+      }
+      fk(effect::Exit::Succeeded(()))
+    }, persist=true)
+  })
+  let _ = h.rt.run_ready()
+  h.reply(h.take_fetch().id, 200, body)
+  caf_must(out2 == ["Lin"], "persist=true result")
+  caf_must(caf_writes_since(h.s, w2) > 0, "persist=true writes account_doc")
+  match store::get_account_doc(h.db, "me") {
+    sql::SqlResult::Ok(Some(kept)) => caf_must(kept == body, "stored me JSON matches")
+    _ => panic("cloud_api_fetch_test: missing stored me")
+  }
+  let confirmed2 = caf_me_confirmed(h.db)
+  caf_must(confirmed2 == h.rt.now(), "stored me confirmed matches current clock")
+
+  // 3. Advance clock so store's (confirmed, json) exact row cache cannot mask a missing upper-layer skip.
+  h.rt.advance(1)
+  let out3 : Array[String] = []
+  let w3 = h.s.ran.length()
+  let _ = h.rt.fork(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    fetch_me_k(h.s.sh, CAF_ORIGIN, "tok-me", h.db, fn(ex : effect::Exit[CloudMe]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(me) => out3.push(me.name)
+        _ => panic("cloud_api_fetch_test: noop persist unexpected failure")
+      }
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = h.rt.run_ready()
+  h.reply(h.take_fetch().id, 200, body)
+  caf_must(out3 == ["Lin"], "noop persist result")
+  caf_must(caf_writes_since(h.s, w3) == 0, "identical me skips write: " + caf_writes_since(h.s, w3).to_string())
+  caf_must(caf_me_confirmed(h.db) == confirmed2, "identical me keeps original confirmed timestamp")
+
+  // 4. Non-2xx returns exact parse_cloud_error message in EffectError::Custom.
+  let out4 : Array[String] = []
+  let _ = h.rt.fork(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    fetch_me_k(h.s.sh, CAF_ORIGIN, "tok-me", h.db, fn(ex : effect::Exit[CloudMe]) -> Unit {
+      out4.push(caf_expect_custom_err(ex, "me 403"))
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = h.rt.run_ready()
+  h.reply(h.take_fetch().id, 403, "{\"error\":\"forbidden\"}")
+  caf_must(out4 == ["forbidden (403)"], "non-2xx me error: " + out4.join(";"))
+
+  // 5. Malformed JSON returns exact prefix in EffectError::Custom.
+  let out5 : Array[String] = []
+  let _ = h.rt.fork(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    fetch_me_k(h.s.sh, CAF_ORIGIN, "tok-me", h.db, fn(ex : effect::Exit[CloudMe]) -> Unit {
+      out5.push(caf_expect_custom_err(ex, "me malformed"))
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = h.rt.run_ready()
+  h.reply(h.take_fetch().id, 200, "{bad")
+  caf_must(out5.length() == 1 && out5[0].starts_with("malformed /v1/me json: "), "malformed me prefix: " + out5.join(";"))
+
+  // 6. Transport failure passthrough.
+  let out6 : Array[String] = []
+  let _ = h.rt.fork(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    fetch_me_k(h.s.sh, CAF_ORIGIN, "tok-me", h.db, fn(ex : effect::Exit[CloudMe]) -> Unit {
+      out6.push(caf_expect_custom_err(ex, "me net_down"))
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = h.rt.run_ready()
+  h.fail_fetch(h.take_fetch().id, "net_down")
+  caf_must(out6 == ["net_down"], "transport error passthrough: " + out6.join(";"))
+
+  // 6b. Fiber interruption passes Interrupted through unchanged, and a late reply does not fire again.
+  let got_int : Array[Bool] = []
+  let f_int = h.rt.fork(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    fetch_me_k(h.s.sh, CAF_ORIGIN, "tok-me", h.db, fn(ex : effect::Exit[CloudMe]) -> Unit {
+      got_int.push(ex is effect::Exit::Interrupted)
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = h.rt.run_ready()
+  let int_id = h.take_fetch().id
+  f_int.interrupt()
+  let _ = h.rt.run_ready()
+  caf_must(got_int == [true], "fetch_me_k interrupted passthrough")
+  h.fail_fetch(int_id, "late")
+  caf_must(got_int == [true], "fetch_me_k interrupted ignores late reply")
+
+  // 7. Read-only handle (db.set_read_only(true)): verifies silent zero-write Ok(()) matching sql::Burst contract
+  // (does not independently verify the early-return guard, since sql::Burst also no-ops on read-only handles).
+  h.db.set_read_only(true)
+  let w7 = h.s.ran.length()
+  let gen7 = h.db.table_generation("account_doc")
+  let out7 : Array[Bool] = []
+  let _ = h.rt.fork(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    fetch_me_k(h.s.sh, CAF_ORIGIN, "tok-me", h.db, fn(ex : effect::Exit[CloudMe]) -> Unit {
+      out7.push(ex is effect::Exit::Succeeded(_))
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = h.rt.run_ready()
+  h.reply(h.take_fetch().id, 200, body)
+  caf_must(out7 == [true] && caf_writes_since(h.s, w7) == 0 && h.db.table_generation("account_doc") == gen7, "read-only handle me")
+  h.db.set_read_only(false)
+
+  // 8. Write failure injected via SqliteShell::refuse surfaces exact Custom error message.
+  h.s.refuse.set("sql.run", "caf-write-failed")
+  let out8r : Array[String] = []
+  let _ = h.rt.fork(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    fetch_me_k(h.s.sh, CAF_ORIGIN, "tok-me", h.db, fn(ex : effect::Exit[CloudMe]) -> Unit {
+      out8r.push(caf_expect_custom_err(ex, "me refuse sql.run"))
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = h.rt.run_ready()
+  h.reply(h.take_fetch().id, 200, caf_me_json("Lin Refused"))
+  h.s.refuse.remove("sql.run")
+  caf_must(out8r == ["caf-write-failed"], "refuse sql.run me error: " + out8r.join(";"))
+
+  // 9. SQLite-level read-only (PRAGMA query_only = ON) with changed JSON surfaces exact SQLite error message.
+  caf_must(h.db.exec("PRAGMA query_only = ON") is sql::SqlResult::Ok(_), "me query_only ON")
+  let out8 : Array[String] = []
+  let _ = h.rt.fork(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    fetch_me_k(h.s.sh, CAF_ORIGIN, "tok-me", h.db, fn(ex : effect::Exit[CloudMe]) -> Unit {
+      out8.push(caf_expect_custom_err(ex, "me query_only"))
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = h.rt.run_ready()
+  h.reply(h.take_fetch().id, 200, caf_me_json("Lin Changed"))
+  caf_must(out8 == ["attempt to write a readonly database"], "query_only me error: " + out8.join(";"))
+  caf_must(h.db.exec("PRAGMA query_only = OFF") is sql::SqlResult::Ok(_), "me query_only OFF")
+
+  // 10. Closed DB surfaces exact sql handle closed error instead of skipping identical JSON.
+  h.db.close()
+  let out9 : Array[String] = []
+  let _ = h.rt.fork(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    fetch_me_k(h.s.sh, CAF_ORIGIN, "tok-me", h.db, fn(ex : effect::Exit[CloudMe]) -> Unit {
+      out9.push(caf_expect_custom_err(ex, "me closed"))
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = h.rt.run_ready()
+  h.reply(h.take_fetch().id, 200, body)
+  caf_must(out9 == ["sql handle closed"], "closed me error: " + out9.join(";"))
+
+  h.dispose()
+}
+
+test "cloud_api_fetch: fetch_workspace_k covers confirmed skip rule, read-only/closed errors, non-2xx, and malformed prefix" {
+  let h = CafHarness::new("caf-ws")
+  let body = caf_ws_json(CAF_WS1, "Alpha")
+
+  // 1. persist=false returns parsed workspace without touching SQLite.
+  let out1 : Array[String] = []
+  let w1 = h.s.ran.length()
+  let _ = h.rt.fork(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    fetch_workspace_k(h.s.sh, CAF_ORIGIN, "tok-ws", CAF_WS1, h.db, fn(ex : effect::Exit[CloudWorkspace]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(ws) => {
+          let st = ws.stations[0]
+          let ep = match st.endpoint_id { Some(v) => v; None => "" }
+          let rl = match st.relay { Some(v) => v; None => "" }
+          out1.push(ws.id + "|" + ep + "|" + rl + "|" + st.ips.join(","))
+        }
+        _ => panic("cloud_api_fetch_test: ws persist=false unexpected failure")
+      }
+      fk(effect::Exit::Succeeded(()))
+    }, persist=false)
+  })
+  let _ = h.rt.run_ready()
+  let r1 = h.take_fetch()
+  caf_must(r1.method == "GET" && r1.url == CAF_ORIGIN + "/v1/workspaces/" + CAF_WS1, "fetch_workspace_k URL")
+  h.reply(r1.id, 200, body)
+  caf_must(out1 == [CAF_WS1 + "|ep-primary|https://relay-snake.example|10.0.0.1,10.0.0.2"], "ws persist=false result: " + out1.join(";"))
+  caf_must(caf_writes_since(h.s, w1) == 0, "ws persist=false performs no writes")
+
+  // 2. Seed unconfirmed row with identical JSON -> MUST NOT skip write, MUST confirm it.
+  match store::upsert_workspace(h.db, CAF_WS1, body, confirmed=None) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("seed workspace: " + e.message)
+  }
+  let out2 : Array[String] = []
+  let w2 = h.s.ran.length()
+  let _ = h.rt.fork(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    fetch_workspace_k(h.s.sh, CAF_ORIGIN, "tok-ws", CAF_WS1, h.db, fn(ex : effect::Exit[CloudWorkspace]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(ws) => out2.push(ws.name)
+        _ => panic("cloud_api_fetch_test: unconfirmed ws unexpected failure")
+      }
+      fk(effect::Exit::Succeeded(()))
+    }, persist=true)
+  })
+  let _ = h.rt.run_ready()
+  h.reply(h.take_fetch().id, 200, body)
+  caf_must(out2 == ["Alpha"], "unconfirmed ws write result")
+  caf_must(caf_writes_since(h.s, w2) > 0, "unconfirmed ws row is not skipped")
+  let ws_confirmed2 = match store::get_workspace(h.db, CAF_WS1) {
+    sql::SqlResult::Ok(Some(row)) => {
+      caf_must(row.confirmed.is_some() && row.json == body, "ws confirmed after write")
+      row.confirmed
+    }
+    _ => panic("missing workspace row")
+  }
+
+  // 3. Advance clock so store's (confirmed, json) cache cannot mask a missing upper-layer skip.
+  h.rt.advance(1)
+  let out3 : Array[String] = []
+  let w3 = h.s.ran.length()
+  let _ = h.rt.fork(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    fetch_workspace_k(h.s.sh, CAF_ORIGIN, "tok-ws", CAF_WS1, h.db, fn(ex : effect::Exit[CloudWorkspace]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(ws) => out3.push(ws.name)
+        _ => panic("cloud_api_fetch_test: confirmed noop ws unexpected failure")
+      }
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = h.rt.run_ready()
+  h.reply(h.take_fetch().id, 200, body)
+  caf_must(out3 == ["Alpha"], "confirmed noop ws result")
+  caf_must(caf_writes_since(h.s, w3) == 0, "confirmed identical ws skips write: " + caf_writes_since(h.s, w3).to_string())
+  match store::get_workspace(h.db, CAF_WS1) {
+    sql::SqlResult::Ok(Some(row)) => caf_must(row.confirmed == ws_confirmed2, "confirmed identical ws keeps original timestamp")
+    _ => panic("missing workspace row after noop")
+  }
+
+  // 4. Malformed JSON returns exact prefix in EffectError::Custom.
+  let out4 : Array[String] = []
+  let _ = h.rt.fork(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    fetch_workspace_k(h.s.sh, CAF_ORIGIN, "tok-ws", CAF_WS1, h.db, fn(ex : effect::Exit[CloudWorkspace]) -> Unit {
+      out4.push(caf_expect_custom_err(ex, "ws malformed"))
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = h.rt.run_ready()
+  h.reply(h.take_fetch().id, 200, "[not-json")
+  caf_must(out4.length() == 1 && out4[0].starts_with("malformed workspace json: "), "malformed ws prefix: " + out4.join(";"))
+
+  // 5. Non-2xx returns exact parse_cloud_error message in EffectError::Custom.
+  let out5 : Array[String] = []
+  let _ = h.rt.fork(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    fetch_workspace_k(h.s.sh, CAF_ORIGIN, "tok-ws", CAF_WS1, h.db, fn(ex : effect::Exit[CloudWorkspace]) -> Unit {
+      out5.push(caf_expect_custom_err(ex, "ws 404"))
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = h.rt.run_ready()
+  h.reply(h.take_fetch().id, 404, "{\"error\":\"not_found\"}")
+  caf_must(out5 == ["not_found (404)"], "non-2xx ws error: " + out5.join(";"))
+
+  // 6. Read-only handle (db.set_read_only(true)): verifies silent zero-write Ok(()) matching sql::Burst contract
+  // (does not independently verify the early-return guard, since sql::Burst also no-ops on read-only handles).
+  h.db.set_read_only(true)
+  let w6 = h.s.ran.length()
+  let gen6 = h.db.table_generation("workspace")
+  let out6 : Array[Bool] = []
+  let _ = h.rt.fork(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    fetch_workspace_k(h.s.sh, CAF_ORIGIN, "tok-ws", CAF_WS1, h.db, fn(ex : effect::Exit[CloudWorkspace]) -> Unit {
+      out6.push(ex is effect::Exit::Succeeded(_))
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = h.rt.run_ready()
+  h.reply(h.take_fetch().id, 200, body)
+  caf_must(out6 == [true] && caf_writes_since(h.s, w6) == 0 && h.db.table_generation("workspace") == gen6, "read-only handle ws")
+  h.db.set_read_only(false)
+
+  // 7. Write failure injected via SqliteShell::refuse surfaces exact Custom error message.
+  h.s.refuse.set("sql.run", "caf-write-failed")
+  let out7r : Array[String] = []
+  let _ = h.rt.fork(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    fetch_workspace_k(h.s.sh, CAF_ORIGIN, "tok-ws", CAF_WS1, h.db, fn(ex : effect::Exit[CloudWorkspace]) -> Unit {
+      out7r.push(caf_expect_custom_err(ex, "ws refuse sql.run"))
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = h.rt.run_ready()
+  h.reply(h.take_fetch().id, 200, caf_ws_json(CAF_WS1, "Alpha Refused"))
+  h.s.refuse.remove("sql.run")
+  caf_must(out7r == ["caf-write-failed"], "refuse sql.run ws error: " + out7r.join(";"))
+
+  // 8. SQLite-level read-only (PRAGMA query_only = ON) with changed JSON surfaces exact SQLite error message.
+  caf_must(h.db.exec("PRAGMA query_only = ON") is sql::SqlResult::Ok(_), "ws query_only ON")
+  let out7 : Array[String] = []
+  let _ = h.rt.fork(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    fetch_workspace_k(h.s.sh, CAF_ORIGIN, "tok-ws", CAF_WS1, h.db, fn(ex : effect::Exit[CloudWorkspace]) -> Unit {
+      out7.push(caf_expect_custom_err(ex, "ws query_only"))
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = h.rt.run_ready()
+  h.reply(h.take_fetch().id, 200, caf_ws_json(CAF_WS1, "Alpha Changed"))
+  caf_must(out7 == ["attempt to write a readonly database"], "query_only ws error: " + out7.join(";"))
+  caf_must(h.db.exec("PRAGMA query_only = OFF") is sql::SqlResult::Ok(_), "ws query_only OFF")
+
+  // 9. Closed DB surfaces exact sql handle closed error instead of skipping confirmed identical row.
+  h.db.close()
+  let out8 : Array[String] = []
+  let _ = h.rt.fork(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    fetch_workspace_k(h.s.sh, CAF_ORIGIN, "tok-ws", CAF_WS1, h.db, fn(ex : effect::Exit[CloudWorkspace]) -> Unit {
+      out8.push(caf_expect_custom_err(ex, "ws closed"))
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = h.rt.run_ready()
+  h.reply(h.take_fetch().id, 200, body)
+  caf_must(out8 == ["sql handle closed"], "closed ws error: " + out8.join(";"))
+
+  h.dispose()
+}
+
+test "cloud_api_fetch: fetch_member_credential_k calls on_status before status check and preserves malformed prefix" {
+  let h = CafHarness::new("caf-cred")
+
+  // 1. Non-2xx invokes on_status before failing.
+  let log1 : Array[String] = []
+  let _ = h.rt.fork(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    fetch_member_credential_k(
+      h.s.sh,
+      CAF_ORIGIN,
+      "tok-cred",
+      CAF_WS1,
+      "dev-1",
+      fn(ex : effect::Exit[MemberCredential]) -> Unit {
+        log1.push("done:" + caf_expect_custom_err(ex, "credential 429"))
+        fk(effect::Exit::Succeeded(()))
+      },
+      on_status=fn(st : Int) -> Unit { log1.push("status:" + st.to_string()) },
+    )
+  })
+  let _ = h.rt.run_ready()
+  let r1 = h.take_fetch()
+  caf_must(r1.method == "POST" && r1.url == CAF_ORIGIN + "/v1/workspaces/" + CAF_WS1 + "/credential", "credential POST URL")
+  h.reply(r1.id, 429, "{\"error\":\"rate_limited\"}")
+  caf_must(log1 == ["status:429", "done:rate_limited (429)"], "on_status precedes non-2xx error: " + log1.join(","))
+
+  // 2. 2xx invokes on_status before returning credential.
+  let log2 : Array[String] = []
+  let _ = h.rt.fork(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    fetch_member_credential_k(
+      h.s.sh,
+      CAF_ORIGIN,
+      "tok-cred",
+      CAF_WS1,
+      "dev-1",
+      fn(ex : effect::Exit[MemberCredential]) -> Unit {
+        match ex {
+          effect::Exit::Succeeded(c) => log2.push("ok:" + c.credential)
+          _ => panic("cloud_api_fetch_test: credential 200 unexpected failure")
+        }
+        fk(effect::Exit::Succeeded(()))
+      },
+      on_status=fn(st : Int) -> Unit { log2.push("status:" + st.to_string()) },
+    )
+  })
+  let _ = h.rt.run_ready()
+  h.reply(h.take_fetch().id, 200, "{\"credential\":\"jwt-1\",\"issued_at\":10,\"expires_at\":20,\"relay_url\":\"https://r.example\"}")
+  caf_must(log2 == ["status:200", "ok:jwt-1"], "on_status precedes 200 result: " + log2.join(","))
+
+  // 3. Malformed JSON invokes on_status before failing with exact prefix.
+  let log3 : Array[String] = []
+  let _ = h.rt.fork(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    fetch_member_credential_k(
+      h.s.sh,
+      CAF_ORIGIN,
+      "tok-cred",
+      CAF_WS1,
+      "dev-1",
+      fn(ex : effect::Exit[MemberCredential]) -> Unit {
+        log3.push(caf_expect_custom_err(ex, "credential malformed"))
+        fk(effect::Exit::Succeeded(()))
+      },
+      on_status=fn(st : Int) -> Unit { log3.push("status:" + st.to_string()) },
+    )
+  })
+  let _ = h.rt.run_ready()
+  h.reply(h.take_fetch().id, 200, "{oops")
+  caf_must(log3.length() == 2 && log3[0] == "status:200" && log3[1].starts_with("malformed credential json: "), "malformed credential prefix: " + log3.join(","))
+
+  h.dispose()
+}
+
+test "cloud_api_fetch: structured /v1/me and workspace fetches preserve CloudHttpError, Retry-After, and malformed prefixes" {
+  let h = CafHarness::new("caf-struct")
+
+  // 1. fetch_me_structured_k 401 + Retry-After -> Succeeded(Err(CloudHttpError)).
+  let m1 : Array[String] = []
+  let _ = h.rt.fork(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    fetch_me_structured_k(h.s.sh, CAF_ORIGIN, "tok-s", fn(ex : effect::Exit[Result[CloudMe, CloudHttpError]]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(Err(e)) => {
+          let ra = match e.retry_after_ms { Some(v) => v.to_string(); None => "none" }
+          m1.push(e.status.to_string() + "|" + e.code + "|" + e.message + "|" + ra)
+        }
+        _ => m1.push("unexpected")
+      }
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = h.rt.run_ready()
+  h.reply(h.take_fetch().id, 401, "{\"error\":\"unauthorized\"}", headers=[("Retry-After", "7")])
+  caf_must(m1 == ["401|unauthorized|unauthorized (401)|7000"], "me structured 401: " + m1.join(";"))
+
+  // 2. fetch_me_structured_k malformed JSON -> Failed(Custom("malformed /v1/me json: ...")).
+  let m2 : Array[String] = []
+  let _ = h.rt.fork(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    fetch_me_structured_k(h.s.sh, CAF_ORIGIN, "tok-s", fn(ex : effect::Exit[Result[CloudMe, CloudHttpError]]) -> Unit {
+      m2.push(caf_expect_custom_err(ex, "me structured malformed"))
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = h.rt.run_ready()
+  h.reply(h.take_fetch().id, 200, "{broken")
+  caf_must(m2.length() == 1 && m2[0].starts_with("malformed /v1/me json: "), "me structured malformed: " + m2.join(";"))
+
+  // 2b. fetch_me_structured_k passes Interrupted through unchanged, and a late reply does not fire again.
+  let m_int : Array[Bool] = []
+  let f_mint = h.rt.fork(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    fetch_me_structured_k(h.s.sh, CAF_ORIGIN, "tok-s", fn(ex : effect::Exit[Result[CloudMe, CloudHttpError]]) -> Unit {
+      m_int.push(ex is effect::Exit::Interrupted)
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = h.rt.run_ready()
+  let mint_id = h.take_fetch().id
+  f_mint.interrupt()
+  let _ = h.rt.run_ready()
+  caf_must(m_int == [true], "me structured interrupted passthrough")
+  h.fail_fetch(mint_id, "late")
+  caf_must(m_int == [true], "me structured interrupted ignores late reply")
+
+  // 3. fetch_me_structured_k 200 -> Succeeded(Ok(CloudMe)).
+  let m3 : Array[String] = []
+  let _ = h.rt.fork(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    fetch_me_structured_k(h.s.sh, CAF_ORIGIN, "tok-s", fn(ex : effect::Exit[Result[CloudMe, CloudHttpError]]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(Ok(me)) => m3.push(me.sub + "|" + me.workspaces.length().to_string())
+        _ => m3.push("unexpected")
+      }
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = h.rt.run_ready()
+  h.reply(h.take_fetch().id, 200, caf_me_json("Lin"))
+  caf_must(m3 == ["u-lin|1"], "me structured 200: " + m3.join(";"))
+
+  // 4. fetch_workspace_structured_k 401 + Retry-After -> Succeeded(Err(CloudHttpError)).
+  let w1 : Array[String] = []
+  let _ = h.rt.fork(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    fetch_workspace_structured_k(h.s.sh, CAF_ORIGIN, "tok-s", CAF_WS1, fn(ex : effect::Exit[Result[CloudWorkspace, CloudHttpError]]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(Err(e)) => {
+          let ra = match e.retry_after_ms { Some(v) => v.to_string(); None => "none" }
+          w1.push(e.status.to_string() + "|" + e.code + "|" + e.message + "|" + ra)
+        }
+        _ => w1.push("unexpected")
+      }
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = h.rt.run_ready()
+  h.reply(h.take_fetch().id, 401, "{\"error\":\"unauthorized\"}", headers=[("Retry-After", "9")])
+  caf_must(w1 == ["401|unauthorized|unauthorized (401)|9000"], "ws structured 401: " + w1.join(";"))
+
+  // 5. fetch_workspace_structured_k malformed JSON -> Failed(Custom("malformed workspace json: ...")).
+  let w2 : Array[String] = []
+  let _ = h.rt.fork(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    fetch_workspace_structured_k(h.s.sh, CAF_ORIGIN, "tok-s", CAF_WS1, fn(ex : effect::Exit[Result[CloudWorkspace, CloudHttpError]]) -> Unit {
+      w2.push(caf_expect_custom_err(ex, "ws structured malformed"))
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = h.rt.run_ready()
+  h.reply(h.take_fetch().id, 200, "{broken")
+  caf_must(w2.length() == 1 && w2[0].starts_with("malformed workspace json: "), "ws structured malformed: " + w2.join(";"))
+
+  // 6. fetch_workspace_structured_k 200 -> Succeeded(Ok(CloudWorkspace)).
+  let w3 : Array[String] = []
+  let _ = h.rt.fork(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    fetch_workspace_structured_k(h.s.sh, CAF_ORIGIN, "tok-s", CAF_WS1, fn(ex : effect::Exit[Result[CloudWorkspace, CloudHttpError]]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(Ok(ws)) => w3.push(ws.id + "|" + ws.stations.length().to_string())
+        _ => w3.push("unexpected")
+      }
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = h.rt.run_ready()
+  h.reply(h.take_fetch().id, 200, caf_ws_json(CAF_WS1, "Alpha"))
+  caf_must(w3 == [CAF_WS1 + "|1"], "ws structured 200: " + w3.join(";"))
+
+  h.dispose()
+}
+
+test "cloud_api_fetch: relay fallback and station field precedence match in strict and fallback parsers" {
+  // relay_urls empty -> falls back to relays.
+  let me_relays = match base_codec::json_parse(
+    "{\"user\":{\"sub\":\"u-1\"},\"workspaces\":[],\"relay_urls\":[\"\"],\"relays\":[1,\"https://r-fallback.example\",\"\"],\"relay_url\":\"https://r-single.example\"}",
+  ) {
+    base_codec::JsonParseResult::Ok(j) =>
+    match parse_cloud_me_strict(j) {
+      Ok(me) => me.relays
+      Err(e) => panic("parse relays: " + e)
+    }
+    base_codec::JsonParseResult::Err(e) => panic(e)
+  }
+  caf_must(me_relays == ["https://r-fallback.example"], "relays fallback order")
+
+  // relay_urls and relays empty -> falls back to single relay_url.
+  let me_single_relay = match base_codec::json_parse(
+    "{\"user\":{\"sub\":\"u-1\"},\"workspaces\":[],\"relay_urls\":[],\"relays\":[\"\"],\"relay_url\":\"https://r-single.example\"}",
+  ) {
+    base_codec::JsonParseResult::Ok(j) =>
+    match parse_cloud_me_strict(j) {
+      Ok(me) => me.relays
+      Err(e) => panic("parse single relay: " + e)
+    }
+    base_codec::JsonParseResult::Err(e) => panic(e)
+  }
+  caf_must(me_single_relay == ["https://r-single.example"], "single relay_url fallback")
+
+  // Strict parser prefers `relay` over `relay_url` and `relayUrl` when all three are present.
+  let strict_ws = match base_codec::json_parse(
+    "{\"id\":\"" + CAF_WS1 + "\",\"name\":\"W\",\"stations\":[{\"id\":\"st-1\",\"name\":\"S\",\"relay\":\"https://r-top.example\",\"relay_url\":\"https://r-mid.example\",\"relayUrl\":\"https://r-low.example\"}]}",
+  ) {
+    base_codec::JsonParseResult::Ok(j) =>
+    match parse_cloud_workspace_strict(j, CAF_WS1) {
+      Ok(ws) => ws
+      Err(e) => panic("parse strict ws: " + e)
+    }
+    base_codec::JsonParseResult::Err(e) => panic(e)
+  }
+  caf_must(strict_ws.stations.length() == 1 && strict_ws.stations[0].relay == Some("https://r-top.example"), "strict relay precedence")
+
+  // Fallback parser (invalid workspace id forces fallback branch) preserves `relay` > `relay_url` > `relayUrl` and endpointId, with ips=[].
+  let fb_ws = match base_codec::json_parse(
+    "{\"id\":\"bad-id\",\"name\":\"W\",\"stations\":[{\"id\":\"st-1\",\"name\":\"S\",\"endpointId\":\"ep-2\",\"relay\":\"https://r-top.example\",\"relay_url\":\"https://r-mid.example\",\"relayUrl\":\"https://ru.example\",\"ips\":[\"1.2.3.4\"]}]}",
+  ) {
+    base_codec::JsonParseResult::Ok(j) => parse_cloud_workspace(CAF_WS1, j)
+    base_codec::JsonParseResult::Err(e) => panic(e)
+  }
+  caf_must(fb_ws.stations.length() == 1, "fallback station count")
+  let st = fb_ws.stations[0]
+  caf_must(st.endpoint_id == Some("ep-2") && st.relay == Some("https://r-top.example") && st.ips.length() == 0, "fallback station relay precedence")
+
+  let fb_ws2 = match base_codec::json_parse(
+    "{\"id\":\"bad-id\",\"name\":\"W\",\"stations\":[{\"id\":\"st-1\",\"name\":\"S\",\"endpointId\":\"ep-2\",\"relayUrl\":\"https://ru.example\",\"ips\":[\"1.2.3.4\"]}]}",
+  ) {
+    base_codec::JsonParseResult::Ok(j) => parse_cloud_workspace(CAF_WS1, j)
+    base_codec::JsonParseResult::Err(e) => panic(e)
+  }
+  caf_must(fb_ws2.stations.length() == 1 && fb_ws2.stations[0].relay == Some("https://ru.example") && fb_ws2.stations[0].ips.length() == 0, "fallback station relayUrl fallback")
+}

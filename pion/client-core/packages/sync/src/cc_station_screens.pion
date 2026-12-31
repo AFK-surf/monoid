@@ -458,7 +458,7 @@ fn ClientCore::evaluate_station_memory_topic(self : ClientCore, id : Int64, topi
       Some(m) => Some(views::TerminalsHeld::{ terminals: m.list, outdated: m.outdated })
       None => None
     }
-    return Some(protocol::CoreEvent::Value(id, present::as_shaped("TerminalsView", views::project_terminals(h, self.may_drive(st), confirmed, denied)), None))
+    return Some(protocol::CoreEvent::View(id, core_bus::TypedView::Terminals(views::project_terminals(h, self.may_drive(st), confirmed, denied))))
   }
   let h = match held {
     Some(m) => Some(views::ScreensHeld::{ screens: m.list, outdated: m.outdated, browser: m.browser, phones: m.phones })
