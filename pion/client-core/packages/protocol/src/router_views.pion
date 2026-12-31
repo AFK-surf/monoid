@@ -125,7 +125,7 @@ fn rv_chats_as_json_from(pv : core_bus::TypedChatsView, pj : base_codec::Json, n
   if !meta_same { return view_as_json(core_bus::TypedView::Chats(nv)) }
   let ck = fn(x : core_bus::TypedChatItem) { x.station + "\u{0}" + x.id }
   let ceq = fn(a : core_bus::TypedChatItem, b : core_bus::TypedChatItem) { physical_equal(a, b) }
-  let no_patch = fn(_a : core_bus::TypedChatItem, _j : base_codec::Json, _b : core_bus::TypedChatItem) { None }
+  let no_patch = fn(_a : core_bus::TypedChatItem, _j : base_codec::Json, _b : core_bus::TypedChatItem) -> Option[base_codec::Json] { None }
   let out = pfields.copy()
   if !physical_equal(pv.days.items, nv.days.items) {
     let di = obj_find_key(out, "days")
