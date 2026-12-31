@@ -143,6 +143,20 @@ fn done_of_json(j : base_codec::Json, name : String = "", size : Int64 = 0L) -> 
   present::image_att_of_json(j, fallback=Some((name, size)))
 }
 
+fn file_with_done(f : ComposerFile, raw : Option[base_codec::Json]) -> ComposerFile {
+  match raw {
+    Some(j) => match j {
+      base_codec::Json::Obj(_) => {
+        let done = done_of_json(j, f.name, f.size)
+        let done_raw = if done.is_none() { Some(j) } else { None }
+        ComposerFile::{ ..f, done, done_raw }
+      }
+      _ => f
+    }
+    None => f
+  }
+}
+
 fn opt_pasted_of_json(j : Option[base_codec::Json]) -> Option[core_bus::TypedPastedInfo] {
   match j {
     Some(v) => match v {
@@ -174,7 +188,30 @@ fn shown_composer_file(f : ComposerFile, retryable : Bool = false) -> core_bus::
   }
   let done = match f.done {
     Some(d) => Some(if d.pv.is_some() { core_bus::TypedChatAttachment::{ ..d, pv: None } } else { d })
-    None => None
+    None => match f.done_raw {
+      Some(raw) => match cm_nonempty_str(raw, "path") {
+        Some(p) => Some(core_bus::TypedChatAttachment::{
+          name: cm_nonempty_str(raw, "name").unwrap_or(f.name),
+          path: p,
+          size: if f.size > 0L { f.size } else { cm_int64(raw, "size") },
+          width: match f.width { Some(w) => Some(w.to_int64()); None => None },
+          height: match f.height { Some(h) => Some(h.to_int64()); None => None },
+          thumbhash: cm_opt_str(raw, "thumbhash"),
+          duration: None,
+          frames: None,
+          owner: cm_opt_str(raw, "owner"),
+          upload: cm_opt_str(raw, "upload"),
+          sub: cm_opt_str(raw, "sub"),
+          unsigned: None,
+          join: None,
+          old_station: None,
+          held: None,
+          pv: None,
+        })
+        None => None
+      }
+      None => None
+    }
   }
   core_bus::TypedComposerFile::{
     id: f.id,
@@ -287,48 +324,33 @@ fn state_evictable(s : ComposerState) -> Bool {
   true
 }
 
-fn ComposerManager::touch_state_lru(self : ComposerManager, key : String) -> Unit {
+fn drop_state_order(order : Array[String], key : String) -> Unit {
   let next : Array[String] = []
-  for i in 0..<self.state_order.length() {
-    if self.state_order[i] != key {
-      next.push(self.state_order[i])
-    }
+  for i in 0..<order.length() {
+    if order[i] != key { next.push(order[i]) }
   }
-  next.push(key)
-  self.state_order.clear()
-  for i in 0..<next.length() {
-    self.state_order.push(next[i])
-  }
+  order.clear()
+  for k in next { order.push(k) }
+}
+
+fn ComposerManager::touch_state_lru(self : ComposerManager, key : String) -> Unit {
+  drop_state_order(self.state_order, key)
+  self.state_order.push(key)
   while self.state_order.length() > COMPOSER_MAX_STATES {
-    let mut victim_idx = -1
-    for i in 0..<self.state_order.length() {
-      let cand = self.state_order[i]
-      if cand == key {
-        continue
-      }
+    let mut victim = ""
+    for cand in self.state_order {
+      if cand == key { continue }
       let evict_ok = match self.states.get(cand) {
         Some(st) => state_evictable(st)
         None => true
       }
       if evict_ok {
-        victim_idx = i
+        victim = cand
         break
       }
     }
-    if victim_idx < 0 {
-      break
-    }
-    let victim = self.state_order[victim_idx]
-    let trimmed : Array[String] = []
-    for i in 0..<self.state_order.length() {
-      if i != victim_idx {
-        trimmed.push(self.state_order[i])
-      }
-    }
-    self.state_order.clear()
-    for i in 0..<trimmed.length() {
-      self.state_order.push(trimmed[i])
-    }
+    if victim == "" { break }
+    drop_state_order(self.state_order, victim)
     self.flush_draft_save(victim)
     self.states.remove(victim)
   }
@@ -336,16 +358,7 @@ fn ComposerManager::touch_state_lru(self : ComposerManager, key : String) -> Uni
 
 fn ComposerManager::remove_state_key(self : ComposerManager, key : String) -> Unit {
   self.states.remove(key)
-  let next : Array[String] = []
-  for i in 0..<self.state_order.length() {
-    if self.state_order[i] != key {
-      next.push(self.state_order[i])
-    }
-  }
-  self.state_order.clear()
-  for i in 0..<next.length() {
-    self.state_order.push(next[i])
-  }
+  drop_state_order(self.state_order, key)
 }
 
 /// `composer.ts` `#keys(key)`: `[<station>:<original>, <station>:<made_session>]` when `key` names either
@@ -537,18 +550,17 @@ fn ComposerManager::try_state_for_keys(self : ComposerManager, keys : Array[Stri
   let was_rev = s.rev
   let was_ver = s.version
   let was_joined = s.joined
-  let b_rev = match before { Some(b) => b.rev; None => 0 }
-  let o_rev = match other { Some(o) => o.rev; None => 0 }
   let mut max_rev = s.rev
-  if b_rev > max_rev { max_rev = b_rev }
-  if o_rev > max_rev { max_rev = o_rev }
-  s.rev = max_rev + 1
-
-  let b_ver = match before { Some(b) => b.version; None => 0 }
-  let o_ver = match other { Some(o) => o.version; None => 0 }
   let mut max_ver = s.version
-  if b_ver > max_ver { max_ver = b_ver }
-  if o_ver > max_ver { max_ver = o_ver }
+  if before is Some(b) {
+    if b.rev > max_rev { max_rev = b.rev }
+    if b.version > max_ver { max_ver = b.version }
+  }
+  if other is Some(o) {
+    if o.rev > max_rev { max_rev = o.rev }
+    if o.version > max_ver { max_ver = o.version }
+  }
+  s.rev = max_rev + 1
   s.version = max_ver + 1
 
   let committed = match sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
@@ -621,17 +633,13 @@ pub fn ComposerManager::attach(self : ComposerManager, key : String, files : Arr
   let mut put = false
   for i in 0..<files.length() {
     let f = files[i]
-    let path = match f {
-      base_codec::Json::Obj(_) => cm_str(f, "path")
-      _ => ""
-    }
+    let path = cm_str(f, "path")
     if path == "" || path.starts_with("upload:") || held.get(path).is_some() {
       continue
     }
     held.set(path, true)
-    let fname = cm_str(f, "name")
-    let fsize = cm_int64(f, "size")
-    s.files.push(ComposerFile::{ ..empty_composer_file(self.local_id("back"), fname, fsize), width: cm_opt_int(f, "width"), height: cm_opt_int(f, "height"), done: done_of_json(f, fname, fsize) })
+    let base = ComposerFile::{ ..empty_composer_file(self.local_id("back"), cm_str(f, "name"), cm_int64(f, "size")), width: cm_opt_int(f, "width"), height: cm_opt_int(f, "height") }
+    s.files.push(file_with_done(base, Some(f)))
     put = true
   }
   if !put {

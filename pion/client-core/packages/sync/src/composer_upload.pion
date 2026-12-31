@@ -1162,7 +1162,7 @@ fn ClientCore::composer_toward(self : ClientCore, key : String, st : String) -> 
         s.files[j] = file_with(f, None, None, None, false)
         let _ = self.composer_stage(st, f, r, d)
       }
-      (None, Some((r, d))) => if f.done.is_none() && f.error.is_none() {
+      (None, Some((r, d))) => if !cf_has_done(f) && f.error.is_none() {
         let _ = self.composer_stage(st, f, r, d)
       }
       _ => ()

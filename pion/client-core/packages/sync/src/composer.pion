@@ -270,136 +270,68 @@ fn ComposerManager::state_from_draft(self : ComposerManager, kept : base_codec::
     base_codec::Json::Obj(_) => ()
     _ => return s
   }
-  match cm_opt_str(kept, "text") {
-    Some(t) => {
-      s.text = t
-      if t.length() > 0 {
-        s.rev = 1
-      }
+  if cm_opt_str(kept, "text") is Some(t) {
+    s.text = t
+    if t.length() > 0 { s.rev = 1 }
+  }
+  if cm_opt_str(kept, "id") is Some(did) { s.id = did }
+  for f in present::cj_arr(kept, "files") {
+    if f is base_codec::Json::Obj(_) {
+      let base = ComposerFile::{ ..empty_composer_file(self.local_id("kept"), cm_str(f, "name"), cm_int64(f, "size")), width: cm_opt_int(f, "width"), height: cm_opt_int(f, "height") }
+      s.files.push(file_with_done(base, Some(f)))
     }
-    None => ()
   }
-  match cm_opt_str(kept, "id") {
-    Some(did) => { s.id = did }
-    None => ()
+  for w in present::cj_arr(kept, "waiting") {
+    if cm_nonempty_str(w, "id") is Some(wid) {
+      s.files.push(ComposerFile::{ ..empty_composer_file(wid, cm_str(w, "name"), cm_int64(w, "size")), width: cm_opt_int(w, "width"), height: cm_opt_int(w, "height"), waits: true, pasted: opt_pasted_of_json(base_codec::json_get(w, "pasted")) })
+    }
   }
-  match base_codec::json_get(kept, "files") {
-    Some(base_codec::Json::Arr(xs)) => {
-      for i in 0..<xs.length() {
-        let f = xs[i]
-        match f {
-          base_codec::Json::Obj(_) => {
-            let fname = cm_str(f, "name")
-            let fsize = cm_int64(f, "size")
-            let done = done_of_json(f, fname, fsize)
-            let done_raw = if done.is_none() { Some(f) } else { None }
-            s.files.push(ComposerFile::{ ..empty_composer_file(self.local_id("kept"), fname, fsize), width: cm_opt_int(f, "width"), height: cm_opt_int(f, "height"), done, done_raw })
+  for qj in present::cj_arr(kept, "quotes") {
+    if qj is base_codec::Json::Obj(_) {
+      let q = ComposerManager::parse_quote_json(qj, self.local_id("kept"))
+      s.quotes.push(q)
+      if cm_nonempty_str(qj, "file") is Some(fname) {
+        let mut found_idx = -1
+        for fi in 0..<s.files.length() {
+          if s.files[fi].name == fname {
+            found_idx = fi
+            break
           }
-          _ => ()
+        }
+        if found_idx >= 0 {
+          let old = s.files[found_idx]
+          if old.quote.is_none() {
+            s.files[found_idx] = ComposerFile::{ ..old, quote: Some(q.id) }
+          } else {
+            s.files.push(ComposerFile::{ ..old, id: self.local_id("kept"), quote: Some(q.id) })
+          }
         }
       }
     }
-    _ => ()
   }
-  match base_codec::json_get(kept, "waiting") {
-    Some(base_codec::Json::Arr(xs)) => {
-      for i in 0..<xs.length() {
-        let w = xs[i]
-        match cm_nonempty_str(w, "id") {
-          Some(wid) => {
-            s.files.push(ComposerFile::{ ..empty_composer_file(wid, cm_str(w, "name"), cm_int64(w, "size")), width: cm_opt_int(w, "width"), height: cm_opt_int(w, "height"), waits: true, pasted: opt_pasted_of_json(base_codec::json_get(w, "pasted")) })
-          }
-          None => ()
+  for lj in present::cj_arr(kept, "links") {
+    if cm_nonempty_str(lj, "url") is Some(u) {
+      let title = cm_nonempty_str(lj, "title")
+      s.files.push(ComposerFile::{ ..empty_composer_file(self.local_id("kept"), title.unwrap_or(u), 0L), link: Some(ComposerLink::{ url: u, title, site: cm_nonempty_str(lj, "site") }) })
+    }
+  }
+  for pj in present::cj_arr(kept, "paths") {
+    if base_codec::json_get(pj, "ref") is Some(rj) {
+      if (cm_nonempty_str(rj, "station"), cm_nonempty_str(rj, "path")) is (Some(rst), Some(rpath)) {
+        let hst = cm_nonempty_str(pj, "station").unwrap_or(rst)
+        let r = ComposerRef::{
+          station: rst,
+          station_name: cm_nonempty_str(rj, "stationName").unwrap_or(rst),
+          path: rpath,
+          dir: cm_bool(rj, "dir"),
+          mode: "path",
+          drive: composer_drive_of(pj, hst),
+          held_station: hst,
         }
+        let base = ComposerFile::{ ..empty_composer_file(self.local_id("kept"), cm_str(pj, "name"), cm_int64(pj, "size")), ref_: Some(r) }
+        s.files.push(file_with_done(base, base_codec::json_get(pj, "done")))
       }
     }
-    _ => ()
-  }
-  match base_codec::json_get(kept, "quotes") {
-    Some(base_codec::Json::Arr(xs)) => {
-      for i in 0..<xs.length() {
-        let qj = xs[i]
-        match qj {
-          base_codec::Json::Obj(_) => {
-            let q = ComposerManager::parse_quote_json(qj, self.local_id("kept"))
-            s.quotes.push(q)
-            match cm_nonempty_str(qj, "file") {
-              Some(fname) => {
-                let mut found_idx = -1
-                for fi in 0..<s.files.length() {
-                  if s.files[fi].name == fname {
-                    found_idx = fi
-                    break
-                  }
-                }
-                if found_idx >= 0 {
-                  let old = s.files[found_idx]
-                  if old.quote.is_none() {
-                    s.files[found_idx] = ComposerFile::{ ..old, quote: Some(q.id) }
-                  } else {
-                    s.files.push(ComposerFile::{ ..old, id: self.local_id("kept"), quote: Some(q.id) })
-                  }
-                }
-              }
-              None => ()
-            }
-          }
-          _ => ()
-        }
-      }
-    }
-    _ => ()
-  }
-  match base_codec::json_get(kept, "links") {
-    Some(base_codec::Json::Arr(xs)) => {
-      for i in 0..<xs.length() {
-        let lj = xs[i]
-        match cm_nonempty_str(lj, "url") {
-          Some(u) => {
-            let title = cm_nonempty_str(lj, "title")
-            let name = title.unwrap_or(u)
-            s.files.push(ComposerFile::{ ..empty_composer_file(self.local_id("kept"), name, 0L), link: Some(ComposerLink::{ url: u, title: title, site: cm_nonempty_str(lj, "site") }) })
-          }
-          None => ()
-        }
-      }
-    }
-    _ => ()
-  }
-  match base_codec::json_get(kept, "paths") {
-    Some(base_codec::Json::Arr(xs)) => {
-      for i in 0..<xs.length() {
-        let pj = xs[i]
-        match base_codec::json_get(pj, "ref") {
-          Some(rj) => {
-            match (cm_nonempty_str(rj, "station"), cm_nonempty_str(rj, "path")) {
-              (Some(rst), Some(rpath)) => {
-                let sname = cm_nonempty_str(rj, "stationName").unwrap_or(rst)
-                let hst = cm_nonempty_str(pj, "station").unwrap_or(rst)
-                let r = ComposerRef::{
-                  station: rst,
-                  station_name: sname,
-                  path: rpath,
-                  dir: cm_bool(rj, "dir"),
-                  mode: "path",
-                  drive: composer_drive_of(pj, hst),
-                  held_station: hst,
-                }
-                let pname = cm_str(pj, "name")
-                let psize = cm_int64(pj, "size")
-                let raw_done = base_codec::json_get(pj, "done")
-                let done = match raw_done { Some(v) => done_of_json(v, pname, psize); None => None }
-                let done_raw = if done.is_none() { raw_done } else { None }
-                s.files.push(ComposerFile::{ ..empty_composer_file(self.local_id("kept"), pname, psize), done, done_raw, ref_: Some(r) })
-              }
-              _ => ()
-            }
-          }
-          None => ()
-        }
-      }
-    }
-    _ => ()
   }
   s.recall = recall_of(base_codec::json_get(kept, "recallEdits"))
   s.encoding = composer_encoding_of(kept)
@@ -419,31 +351,24 @@ fn ComposerManager::draft_json(self : ComposerManager, s : ComposerState, storag
   let waiting_j : Array[base_codec::Json] = []
   let links_j : Array[base_codec::Json] = []
   let paths_j : Array[base_codec::Json] = []
-  for i in 0..<s.files.length() {
-    let f = s.files[i]
-    let is_path = match f.ref_ { Some(r) => r.mode == "path"; None => false }
-    if !is_path {
-      non_path.push(f)
-    } else {
-      match f.ref_ {
-        Some(r) => {
-          let pstation = if r.held_station.length() > 0 { r.held_station } else { r.station }
-          let pf : Array[(String, base_codec::Json)] = [
-            ("name", base_codec::json_str(f.name)),
-            ("size", base_codec::json_int64(f.size)),
-            ("ref", ref_to_json(r)),
-            ("station", base_codec::json_str(pstation)),
-          ]
-          match f.done {
-            Some(d) => pf.push(("done", present::tmj_attachment(d)))
-            None => if f.done_raw is Some(raw) { pf.push(("done", raw)) }
-          }
-          // (its drive location kept too: switched to a file after a restart, it still goes up, `#sources`)
-          if r.drive is Some(d) { pf.push(("drive", composer_drive_json(d))) }
-          paths_j.push(base_codec::json_obj(pf))
-        }
-        None => ()
+  for f in s.files {
+    if f.ref_ is Some(r) && r.mode == "path" {
+      let pstation = if r.held_station.length() > 0 { r.held_station } else { r.station }
+      let pf : Array[(String, base_codec::Json)] = [
+        ("name", base_codec::json_str(f.name)),
+        ("size", base_codec::json_int64(f.size)),
+        ("ref", ref_to_json(r)),
+        ("station", base_codec::json_str(pstation)),
+      ]
+      match f.done {
+        Some(d) => pf.push(("done", present::tmj_attachment(d)))
+        None => if f.done_raw is Some(raw) { pf.push(("done", raw)) }
       }
+      // (its drive location kept too: switched to a file after a restart, it still goes up, `#sources`)
+      if r.drive is Some(d) { pf.push(("drive", composer_drive_json(d))) }
+      paths_j.push(base_codec::json_obj(pf))
+    } else {
+      non_path.push(f)
     }
     if f.waits {
       let wf : Array[(String, base_codec::Json)] = [
@@ -456,10 +381,7 @@ fn ComposerManager::draft_json(self : ComposerManager, s : ComposerState, storag
       if f.pasted is Some(p) { wf.push(("pasted", pasted_to_json(p))) }
       waiting_j.push(base_codec::json_obj(wf))
     }
-    match f.link {
-      Some(l) => links_j.push(link_to_json(l))
-      None => ()
-    }
+    if f.link is Some(l) { links_j.push(link_to_json(l)) }
   }
   let out : Array[(String, base_codec::Json)] = [
     ("text", base_codec::json_str(s.text)),
@@ -815,9 +737,8 @@ pub fn ComposerManager::quote(
   match attachment {
     Some(att) => {
       let fid = match file_id { Some(id) => id; None => self.local_id("quoted") }
-      let aname = cm_str(att, "name")
-      let asize = cm_int64(att, "size")
-      s.files.push(ComposerFile::{ ..empty_composer_file(fid, aname, asize), width: cm_opt_int(att, "width"), height: cm_opt_int(att, "height"), done: done_of_json(att, aname, asize), quote: Some(q.id) })
+      let base = ComposerFile::{ ..empty_composer_file(fid, cm_str(att, "name"), cm_int64(att, "size")), width: cm_opt_int(att, "width"), height: cm_opt_int(att, "height"), quote: Some(q.id) }
+      s.files.push(file_with_done(base, Some(att)))
     }
     None => ()
   }
@@ -1001,14 +922,11 @@ pub fn ComposerManager::add(
       }
       None => None
     }
-    let is_path_mode = match ref_opt { Some(r) => r.mode == "path"; None => false }
-    if is_path_mode {
+    if ref_opt is Some(r) && r.mode == "path" {
       // (named by its path with its content beside it: held, so switched to a file it goes up, `#held`)
-      let no_drive = match ref_opt { Some(r) => r.drive.is_none() && !r.dir; None => false }
-      if no_drive {
-        match composer_content_of(fj, fid, bytes, picked) {
-          Some(src) => kept_by_path.push((fid, src, composer_type_of(fj)))
-          None => ()
+      if r.drive.is_none() && !r.dir {
+        if composer_content_of(fj, fid, bytes, picked) is Some(src) {
+          kept_by_path.push((fid, src, composer_type_of(fj)))
         }
       }
       staged.push((ComposerFile::{ ..empty_composer_file(fid, fname, fsize), ref_: ref_opt }, None))
@@ -1027,26 +945,14 @@ pub fn ComposerManager::add(
           src.size
         }
         None => {
-          let (start, len) = match bytes {
-            Some(b) => match views::host_bytes_of(fj, b.length()) {
-              Some(at) => at
-              None => return Err(protocol::CoreError::{ code: "unsupported", message: "a file's bytes are not given beside the call" })
-            }
-            None => return Err(protocol::CoreError::{ code: "unsupported", message: "a file's bytes are not given beside the call" })
+          guard bytes is Some(b) && views::host_bytes_of(fj, b.length()) is Some((start, len)) else {
+            return Err(protocol::CoreError::{ code: "unsupported", message: "a file's bytes are not given beside the call" })
           }
-          match bytes {
-            Some(b) => {
-              let own = b.slice(start, start + len)
-              handed.push((fid, upload_source_of(own), type_))
-              // (a picture's size read of its bytes where the page did not say it: `#measure`, composer_stage.pion)
-              if shown.0.is_none() || shown.1.is_none() {
-                match composer_shown_size(fj, own) {
-                  Some((w, h)) => shown = (Some(w), Some(h))
-                  None => ()
-                }
-              }
-            }
-            None => ()
+          let own = b.slice(start, start + len)
+          handed.push((fid, upload_source_of(own), type_))
+          // (a picture's size read of its bytes where the page did not say it: `#measure`, composer_stage.pion)
+          if shown.0.is_none() || shown.1.is_none() {
+            if composer_shown_size(fj, own) is Some((w, h)) { shown = (Some(w), Some(h)) }
           }
           len
         }
@@ -1066,44 +972,34 @@ pub fn ComposerManager::add(
     }
     let too_big = fsize > COMPOSER_MAX_FILE_BYTES
     let raw_quote = cm_nonempty_str(fj, "quote")
-    staged.push((ComposerFile::{
+    staged.push((file_with_done(ComposerFile::{
       ..empty_composer_file(fid, fname, fsize),
       width: cm_opt_int(fj, "width"),
       height: cm_opt_int(fj, "height"),
-      done: match done_opt { Some(v) => done_of_json(v, fname, fsize); None => None },
       error: if too_big { Some(i18n::tr(lang, "core-misc.composer.too_big")) } else { None },
       waits: !too_big && wait,
       pasted: opt_pasted_of_json(base_codec::json_get(fj, "pasted")),
       ref_: ref_opt,
       drive: if ref_opt.is_none() { direct_drive } else { None },
-    }, raw_quote))
+    }, done_opt), raw_quote))
   }
   let s = match self.try_state_for(key) {
     Some(s) => s
     None => return Err(protocol::CoreError::{ code: "sql_error", message: "draft read failed" })
   }
-  if temp_seq > self.seq {
-    self.seq = temp_seq
-  }
-  for i in 0..<handed.length() {
-    sources.push(handed[i])
-  }
-  for i in 0..<kept_by_path.length() {
-    held.push(kept_by_path[i])
-  }
-  for i in 0..<staged.length() {
-    let (f, raw_quote) = staged[i]
-    let mut quote_bind : Option[String] = f.quote
-    match raw_quote {
-      Some(qid) => {
-        for qi in 0..<s.quotes.length() {
-          if s.quotes[qi].id == qid {
-            quote_bind = Some(qid)
-            break
-          }
+  if temp_seq > self.seq { self.seq = temp_seq }
+  for p in handed { sources.push(p) }
+  for p in kept_by_path { held.push(p) }
+  for item in staged {
+    let (f, raw_quote) = item
+    let mut quote_bind = f.quote
+    if raw_quote is Some(qid) {
+      for q in s.quotes {
+        if q.id == qid {
+          quote_bind = Some(qid)
+          break
         }
       }
-      None => ()
     }
     s.files.push(ComposerFile::{ ..f, quote: quote_bind })
   }
@@ -1119,19 +1015,12 @@ pub fn ComposerManager::mode(self : ComposerManager, key : String, id : String, 
     Some(s) => s
     None => return Err(protocol::CoreError::{ code: "sql_error", message: "draft read failed" })
   }
-  let next_mode = "path"
   let mut updated = false
   for i in 0..<s.files.length() {
     let f = s.files[i]
-    if f.id == id {
-      match f.ref_ {
-        Some(r) => if r.mode != next_mode {
-          let nr = ComposerRef::{ ..r, mode: next_mode }
-          s.files[i] = ComposerFile::{ ..f, error: None, waits: false, ref_: Some(nr) }
-          updated = true
-        }
-        None => ()
-      }
+    if f.id == id && f.ref_ is Some(r) && r.mode != "path" {
+      s.files[i] = ComposerFile::{ ..f, error: None, waits: false, ref_: Some(ComposerRef::{ ..r, mode: "path" }) }
+      updated = true
     }
   }
   if !updated {
@@ -1222,43 +1111,27 @@ pub fn ComposerManager::take(
   }
   let sent : Array[ComposerFile] = []
   let mut has_ready = false
-  for i in 0..<taken.files.length() {
-    let f = taken.files[i]
-    match f.link {
-      Some(l) => {
-        let lw = match l.title { Some(t) => t + "\n" + l.url; None => l.url }
-        words.push(lw)
-      }
-      None => ()
+  for f in taken.files {
+    if f.link is Some(l) {
+      words.push(match l.title { Some(t) => t + "\n" + l.url; None => l.url })
     }
   }
   // composer.ts appends every link before any path, regardless of insertion order.
   for f in taken.files {
-    match f.ref_ {
-      Some(r) => if r.mode == "path" {
-        let pw = if r.dir {
-          i18n::tr(lang, "common.folderOn", [("station", r.station_name), ("path", r.path)])
-        } else {
-          i18n::tr(lang, "common.pathOn", [("station", r.station_name), ("path", r.path)])
-        }
-        words.push(pw)
-      }
-      None => ()
+    if f.ref_ is Some(r) && r.mode == "path" {
+      words.push(if r.dir {
+        i18n::tr(lang, "common.folderOn", [("station", r.station_name), ("path", r.path)])
+      } else {
+        i18n::tr(lang, "common.pathOn", [("station", r.station_name), ("path", r.path)])
+      })
     }
     if !is_named_file(f) {
       sent.push(f)
       if cf_has_done(f) { has_ready = true }
     }
   }
-  let sb = StringBuilder::new()
-  for i in 0..<words.length() {
-    if i > 0 { sb.write_string("\n") }
-    sb.write_string(words[i])
-  }
   let quotes_j : Array[base_codec::Json] = []
-  for i in 0..<taken.quotes.length() {
-    quotes_j.push(sent_quote_json(taken.quotes[i], sent, true))
-  }
+  for q in taken.quotes { quotes_j.push(sent_quote_json(q, sent, true)) }
   let attachments : Array[base_codec::Json] = []
   let seen : Map[String, Bool] = Map::new()
   let uploads_j : Array[base_codec::Json] = []
@@ -1275,12 +1148,9 @@ pub fn ComposerManager::take(
         (Some(w), Some(h)) => Some((w, h))
         _ => (self.sizes_of)(f.id)
       }
-      match sz {
-        Some((w, h)) => {
-          uf.push(("width", base_codec::json_int(w)))
-          uf.push(("height", base_codec::json_int(h)))
-        }
-        None => ()
+      if sz is Some((w, h)) {
+        uf.push(("width", base_codec::json_int(w)))
+        uf.push(("height", base_codec::json_int(h)))
       }
       // A pending file before the first ready attachment in a mixed draft needs an explicit zero.
       if has_ready {
@@ -1290,7 +1160,7 @@ pub fn ComposerManager::take(
     }
   }
   Some(base_codec::json_obj([
-    ("text", base_codec::json_str(sb.to_string())),
+    ("text", base_codec::json_str(words.join("\n"))),
     ("attachments", base_codec::json_arr(attachments)),
     ("quotes", base_codec::json_arr(quotes_j)),
     ("uploads", base_codec::json_arr(uploads_j)),

@@ -276,6 +276,24 @@ fn rv_set(out : Array[(String, base_codec::Json)], k : String, v : base_codec::J
   i >= 0
 }
 
+fn rv_rows_from[T : Eq](
+  pj : base_codec::Json,
+  old : core_bus::Rows[T],
+  now : core_bus::Rows[T],
+  key : (T) -> String,
+  to_json : (T) -> String,
+) -> Option[base_codec::Json] {
+  if physical_equal(old.items, now.items) { return Some(pj) }
+  guard pj is base_codec::Json::Arr(pa) && pa.length() == old.length() else { return None }
+  let next = rv_share_by_key(
+    old.items, pa, now.items, key,
+    fn(o, n) { physical_equal(o, n) || o == n },
+    fn(_o, _oj, _n) { None },
+    fn(n) { parse_json_or_str(to_json(n)) },
+  )
+  Some(if physical_equal(next, pa) { pj } else { base_codec::Json::Arr(next) })
+}
+
 fn rv_composer_as_json_from(
   pv : core_bus::TypedComposerView,
   pj : base_codec::Json,
@@ -287,55 +305,32 @@ fn rv_composer_as_json_from(
   let qi = obj_find_key(pf, "quotes")
   let fi = obj_find_key(pf, "files")
   guard qi >= 0 && fi >= 0 else { return fresh() }
-  guard pf[qi].1 is base_codec::Json::Arr(pq) && pf[fi].1 is base_codec::Json::Arr(pfs) else { return fresh() }
-  if pq.length() != pv.quotes.length() || pfs.length() != pv.files.length() { return fresh() }
-  let qj = if physical_equal(pv.quotes.items, nv.quotes.items) {
-    pf[qi].1
-  } else {
-    let nq = rv_share_by_key(
-      pv.quotes.items, pq, nv.quotes.items, fn(q) { q.id },
-      fn(o, n) { physical_equal(o, n) || o == n }, fn(_o, _oj, _n) { None },
-      fn(n) { parse_json_or_str(core_bus::composer_quote_to_json(n)) },
-    )
-    if physical_equal(nq, pq) { pf[qi].1 } else { base_codec::Json::Arr(nq) }
-  }
-  let fj = if physical_equal(pv.files.items, nv.files.items) {
-    pf[fi].1
-  } else {
-    let nf = rv_share_by_key(
-      pv.files.items, pfs, nv.files.items, fn(f) { f.id },
-      fn(o, n) { physical_equal(o, n) || o == n }, fn(_o, _oj, _n) { None },
-      fn(n) { parse_json_or_str(core_bus::composer_file_to_json(n)) },
-    )
-    if physical_equal(nf, pfs) { pf[fi].1 } else { base_codec::Json::Arr(nf) }
-  }
-  let opt_same = pv.focus.is_some() == nv.focus.is_some() &&
-  pv.error.is_some() == nv.error.is_some() &&
-  pv.draft_id.is_some() == nv.draft_id.is_some() &&
-  pv.content_rev.is_some() == nv.content_rev.is_some() &&
-  pv.encoding.is_some() == nv.encoding.is_some()
+  guard rv_rows_from(pf[qi].1, pv.quotes, nv.quotes, fn(q) { q.id }, fn(q) { core_bus::composer_quote_to_json(q) }) is Some(qj) else { return fresh() }
+  guard rv_rows_from(pf[fi].1, pv.files, nv.files, fn(f) { f.id }, fn(f) { core_bus::composer_file_to_json(f) }) is Some(fj) else { return fresh() }
+  let opt_same = pv.focus == nv.focus && pv.error == nv.error && pv.draft_id == nv.draft_id &&
+  pv.encoding == nv.encoding && pv.content_rev.is_some() == nv.content_rev.is_some()
   if opt_same {
     let out = pf.copy()
     let mut ok = true
     if pv.text != nv.text { ok = ok && rv_set(out, "text", base_codec::json_str(nv.text)) }
     if pv.rev != nv.rev { ok = ok && rv_set(out, "rev", base_codec::json_int64(nv.rev)) }
     out[qi] = ("quotes", qj)
-    if pv.focus != nv.focus { ok = ok && rv_set(out, "focus", base_codec::json_str(nv.focus.unwrap_or(""))) }
     out[fi] = ("files", fj)
     if pv.uploading != nv.uploading { ok = ok && rv_set(out, "uploading", base_codec::json_bool(nv.uploading)) }
     if pv.ready != nv.ready { ok = ok && rv_set(out, "ready", base_codec::json_bool(nv.ready)) }
     if pv.starting != nv.starting { ok = ok && rv_set(out, "starting", base_codec::json_bool(nv.starting)) }
-    if pv.error != nv.error { ok = ok && rv_set(out, "error", base_codec::json_str(nv.error.unwrap_or(""))) }
     if pv.version != nv.version { ok = ok && rv_set(out, "version", base_codec::json_int64(nv.version)) }
-    if pv.draft_id != nv.draft_id { ok = ok && rv_set(out, "draftId", base_codec::json_str(nv.draft_id.unwrap_or(""))) }
     if pv.content_rev != nv.content_rev { ok = ok && rv_set(out, "contentRev", base_codec::json_int64(nv.content_rev.unwrap_or(0L))) }
-    if pv.encoding != nv.encoding { ok = ok && rv_set(out, "encoding", base_codec::json_int64(nv.encoding.unwrap_or(0L))) }
     if ok { return base_codec::Json::Obj(out) }
   }
-  let sm = core_bus::TypedComposerView::{ ..nv, quotes: core_bus::Rows::of([]), files: core_bus::Rows::of([]) }
+  let sm = core_bus::TypedComposerView::{ ..nv, text: "", quotes: core_bus::Rows::of([]), files: core_bus::Rows::of([]) }
   guard view_as_json(core_bus::TypedView::Composer(sm)) is base_codec::Json::Obj(sf) else { return fresh() }
   let out = sf.copy()
-  if rv_set(out, "quotes", qj) && rv_set(out, "files", fj) { base_codec::Json::Obj(out) } else { fresh() }
+  if rv_set(out, "text", base_codec::json_str(nv.text)) && rv_set(out, "quotes", qj) && rv_set(out, "files", fj) {
+    base_codec::Json::Obj(out)
+  } else {
+    fresh()
+  }
 }
 
 /// Convert `now` to JSON reusing unchanged `base_codec::Json` subtrees from `prev` (returning `pj` directly
