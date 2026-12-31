@@ -332,7 +332,7 @@ fn live_rebase_prewrite_loop(
       Ok(Some(pair)) => pair
       Ok(None) => {
         fresh.cat.release_caches()
-        return live_rebase_abort(Retry(true), cur_pw, tracked_paths, init_plan, cur_plan.sweep_seq, target, ws, origin, carry, if mark_swept { "pre_swept" } else { "pre_mod" })
+        return live_rebase_abort(Retry(true), cur_pw, tracked_paths, init_plan, cur_plan.sweep_seq, target, ws, origin, carry, "pre_mod")
       }
       Err(e) if stop() || e == S3_STOPPED => {
         live_rebase_cleanup_err(level, fresh.cat, cur_plan, cur_pw, tracked_paths, tracked_seen)
@@ -392,7 +392,7 @@ fn live_rebase_prewrite_loop(
         Ok(true) => ()
         Ok(false) => {
           fresh.cat.release_caches()
-          return live_rebase_abort(Retry(true), cur_pw, tracked_paths, init_plan, cur_plan.sweep_seq, target, ws, origin, carry, "pre_swept")
+          return live_rebase_abort(Retry(true), cur_pw, tracked_paths, init_plan, cur_plan.sweep_seq, target, ws, origin, carry, "pre_mod")
         }
         Err(e) if stop() || e == S3_STOPPED => {
           live_rebase_cleanup_err(level, fresh.cat, cur_plan, cur_pw, tracked_paths, tracked_seen)

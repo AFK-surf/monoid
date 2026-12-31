@@ -737,7 +737,7 @@ fn live_publish(
               let is_z_defer = !z_defer_once && retries == LIVE_MAX_COMMIT_RETRIES && match ok_outcome { Retry(false) => true; _ => false } && carry.verify_paths.length() > vp_before
               if is_z_defer { z_defer_once = true; carry.swept = true } else { retries += 1 }
               if retries > LIVE_MAX_COMMIT_RETRIES { return Err(live_clear_step_on_err(verified_packs, "S3 catalog changed repeatedly during upload")) }
-              on_retry(if is_z_defer { "z_defer" } else if let Some((_, rr)) = rebase_abort { rr } else if pre_allow && pre_retire_swept { "pre_swept" } else if pre_allow && plan.legacy.length() > 0 && pre_swept { "pre_swept" } else if pre_allow && pre_mod { "pre_mod" } else { "lock_retry" }, retries, now_mono_ms() - pass_t0); pass -= 1
+              on_retry(if is_z_defer { "z_defer" } else if let Some((_, rr)) = rebase_abort { rr } else if pre_allow && pre_retire_swept { "pre_swept" } else if pre_allow && (pre_mod || (plan.legacy.length() > 0 && pre_swept)) { "pre_mod" } else { "lock_retry" }, retries, now_mono_ms() - pass_t0); pass -= 1
               None
             }
           }

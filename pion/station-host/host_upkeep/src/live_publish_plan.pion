@@ -431,7 +431,11 @@ fn live_reverify_moved_bundles(
         live_evict_opened_pack(cat, new_loc)
         return Ok(false)
       }
-      Err(e) => return Err(e)
+      Err(e) => {
+        if let Some(vp) = verified_packs { vp.remove(new_loc) }
+        live_evict_opened_pack(cat, new_loc)
+        return Err(e)
+      }
     }
     let entries : Map[String, Bool] = Map::new()
     for e in pack.dir.entries { entries.set(catalog_logical(e.hash, e.stored), true) }
@@ -607,19 +611,27 @@ fn live_verify_contended_deps(
     else if cur_loc.is_none() && !required.contains(hash) { () }
     else { return Ok(None) }
   }
+  for hash in live_by_page(cat, "b:s:", check_small_existing) {
+    match cat.get("b:s:" + hash)? {
+      Some(loc) if loc != "" => {
+        let bundle_path = live_bundle_path(cat, loc)?
+        if prev_set.contains(bundle_path) || cat.retired.contains(bundle_path) {
+          if required.contains(hash) { let _ = proven.remove(hash); return Ok(None) }
+        } else if allow_unlocked_bundle_reverify {
+          match reverify_by_loc.get(loc) {
+            Some(arr) => if !arr.contains(hash) { arr.push(hash) }
+            None => reverify_by_loc.set(loc, [hash])
+          }
+        } else {
+          inv.present.set(hash, true)
+        }
+      }
+      _ => if required.contains(hash) { let _ = proven.remove(hash); return Ok(None) }
+    }
+  }
   if reverify_by_loc.length() > 0 {
     if !live_reverify_moved_bundles(cat, reverify_by_loc, verified_packs, now_mono_ms, stop, inv, reverified_small_out)? {
       return Ok(None)
-    }
-  }
-  for hash in live_by_page(cat, "b:s:", check_small_existing) {
-    match cat.get("b:s:" + hash)? {
-      Some(loc) => {
-        let bundle_path = live_bundle_path(cat, loc)?
-        if !prev_set.contains(bundle_path) { inv.present.set(hash, true) }
-        else if required.contains(hash) { let _ = proven.remove(hash); return Ok(None) }
-      }
-      None => if required.contains(hash) { let _ = proven.remove(hash); return Ok(None) }
     }
   }
   let meta : Map[String, station_replica::FileMeta] = Map::new()
