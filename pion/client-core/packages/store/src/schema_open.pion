@@ -179,6 +179,8 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
   let active = groups[6]
   let active_fill = groups[7]
   let spaced_defs = SCHEMA_SPACED_DEFS
+  let mut thread_ext_ok = false
+  let mut thread_ext_seen_any = false
   match db.all(SCHEMA_OBJECTS_SQL) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => {
@@ -187,6 +189,12 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
         let tbl_name = sql::col_text(row, 1)
         let name = sql::col_text(row, 2)
         let raw_sql = sql::col_text(row, 3)
+        if typ == "index" && ascii_lower_eq(name, THREAD_EXT_NAME) {
+          thread_ext_seen_any = true
+          if ascii_lower_eq(tbl_name, "thread") && ro_index_ddl_compatible(THREAD_EXT_NAME, raw_sql) {
+            thread_ext_ok = true
+          }
+        }
         match schema_object_state(typ, tbl_name, name, raw_sql) {
           None => ()
           Some(stmt) => {
@@ -366,9 +374,9 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
       sql::SqlResult::Err(_) => ()
     }
   }
-  if names.contains(THREAD_EXT_NAME) {
+  if thread_ext_ok {
     thread_ext_seen(db)
-  } else if is_thread_empty() {
+  } else if !thread_ext_seen_any && is_thread_empty() {
     match db.exec(THREAD_EXT) {
       sql::SqlResult::Ok(_) => thread_ext_seen(db)
       sql::SqlResult::Err(_) => ()

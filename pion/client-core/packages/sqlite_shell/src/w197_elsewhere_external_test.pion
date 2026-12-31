@@ -644,3 +644,124 @@ test "w5e thread_ext R2: non-Int32 storage-class collisions keep both rows and e
   db2.close()
   s2.dispose()
 }
+
+test "w5e thread_ext R3: 6-agent shared dedup+covering EQP, BLOB REAL explicit parity, and writable drifted DDL guard" {
+  let is_own = fn(v : String) -> Bool { v == "chat" || v == "ember" || v == "stillfail" }
+
+  // 1) 6 agents sharing 50 external threads (plus explicit [1, 2, 3] overlap): single fetch of 50 unique ids, covering m_id_sql, byte-exact parity.
+  let (s1, db1) = w197_open("w5e-r3-shared")
+  let st = "ws/sh"
+  let _ = w197_ok(db1.exec("BEGIN"))
+  for i in 1..<51 {
+    let tj = "{\"id\":" + i.to_string() + ",\"surface\":\"slack\",\"title\":\"Shared " + i.to_string() + "\"}"
+    w197_thread_row(db1, st, i.to_int64(), i.to_int64(), i.to_int64(), Some("slack"), tj, None, None, None)
+  }
+  let pairs : Array[(String, Array[Int])] = []
+  for a in 0..<6 {
+    let k = "a" + a.to_string()
+    w197_session(db1, st, k, "{\"threadIds\":[1,2,3]}")
+    for i in 1..<51 { w197_member(db1, st, k, i) }
+    pairs.push((k, [1, 2, 3]))
+  }
+  let _ = w197_ok(db1.exec("COMMIT"))
+  let eqp_m = w197_ok(db1.all("EXPLAIN QUERY PLAN SELECT m.session, t.id, (typeof(t.id) = 'integer' AND t.id BETWEEN -2147483648 AND 2147483647) FROM json_each('[\"a0\"]') AS k CROSS JOIN thread_member AS m CROSS JOIN thread AS t INDEXED BY thread_ext ON t.station = m.station AND t.id = m.thread WHERE m.station = 'ws/sh' AND m.session = k.value AND (t.surface IS NULL OR t.surface NOT IN ('chat', 'ember', 'stillfail'))"))
+  let mut saw_cov = false
+  for row in eqp_m {
+    if sql::col_text(row, 3).contains("USING COVERING INDEX thread_ext") { saw_cov = true }
+  }
+  w197_must(saw_cov, "m_id_sql must use COVERING INDEX thread_ext")
+  let f0 = s1.ran.length()
+  let fast = store::session_detail_threads_many(db1, st, pairs, external_only=true)
+  let mut mid_cnt = 0
+  let mut fetch_cnt = 0
+  for i in f0..<s1.ran.length() {
+    let q = s1.ran[i]
+    if q.contains("INDEXED BY thread_ext") && q.contains("SELECT m.session, t.id") {
+      w197_must(!q.contains("t.json"), "m_id_sql must not touch t.json")
+      mid_cnt += 1
+    }
+    if q.contains("INDEXED BY thread_ext") && q.contains("t.json, t.sort_at") {
+      fetch_cnt += 1
+    }
+  }
+  w197_must(mid_cnt == 1 && fetch_cnt == 1, "expected 1 m_id_sql + 1 fetch_sql, got " + mid_cnt.to_string() + "/" + fetch_cnt.to_string())
+  let ids_p = w197_json_each_param(s1, f0)
+  // Verify exact 50 unique ids in fetch_sql (comma count == 49).
+  let mut fetch_ids_len = 0
+  for i in f0..<s1.ran.length() {
+    if s1.ran[i].contains("INDEXED BY thread_ext") && s1.ran[i].contains("t.json, t.sort_at") {
+      let mut commas = 0
+      let p = w197_json_each_param(s1, i)
+      let pb = p.to_bytes()
+      for bi in 0..<pb.length() { if pb[bi].to_int() == 44 { commas += 1 } }
+      fetch_ids_len = commas + 1
+    }
+  }
+  w197_must(fetch_ids_len == 50, "fetch_sql must bind 50 unique ids, got " + fetch_ids_len.to_string() + " param=" + ids_p)
+  db1.verified_tables.remove(store::THREAD_EXT_SEEN)
+  db1.row_caches.clear()
+  let base = store::session_detail_threads_many(db1, st, pairs, external_only=true)
+  for a in 0..<6 {
+    let k = "a" + a.to_string()
+    let fl = fast.get(k).unwrap_or([])
+    let bl = base.get(k).unwrap_or([])
+    w197_must(fl.length() == 50 && w197_ids_sig(fl) == w197_ids_sig(bl), "parity mismatch for " + k)
+  }
+  db1.close()
+  s1.dispose()
+
+  // 2) NONE-affinity BLOB table with REAL 7.0 and explicit [7, 7]: probe and detail must both exclude it.
+  let (s2, db2) = w197_open("w5e-r3-real7")
+  let st2 = "ws/r3"
+  let _ = w197_ok(db2.exec("DROP INDEX thread_ext"))
+  let _ = w197_ok(db2.exec("DROP TABLE thread"))
+  let _ = w197_ok(db2.exec("CREATE TABLE thread (station TEXT NOT NULL, id BLOB NOT NULL, listed INTEGER NOT NULL DEFAULT 0, sort_at INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL DEFAULT 0, surface TEXT, json TEXT NOT NULL, last INTEGER, read INTEGER, unread INTEGER, PRIMARY KEY (station, id))"))
+  let _ = w197_ok(db2.exec(store::THREAD_EXT))
+  store::thread_ext_seen(db2)
+  let _ = w197_ok(db2.run("INSERT INTO thread (station, id, listed, sort_at, created_at, surface, json) VALUES ('ws/r3', 7.0, 0, 10, 1, 'slack', '{\"id\":7}')"))
+  w197_session(db2, st2, "kr", "{\"threadIds\":[7,7]}")
+  let pr = store::elsewhere_probes_many(db2, st2, ["kr"], true, is_own, own_default=true)
+  let dt = store::session_detail_threads_many(db2, st2, [("kr", [7, 7])], external_only=true)
+  w197_must(!pr.get("kr").unwrap_or(store::ElsewhereProbe::{ has_detail: false, heard: true, thread_ids: [] }).heard, "probe must ignore REAL 7.0 for explicit Int32 [7,7]")
+  w197_must(dt.get("kr").unwrap_or([]).length() == 0, "detail must ignore REAL 7.0 for explicit Int32 [7,7]")
+  db2.close()
+  s2.dispose()
+
+  // 3) Writable DB with drifted thread_ext DDL: open must not mark seen, maint rebuilds it; foreign-table index stays untouched and unseen.
+  let s3 = SqliteShell::new(effect::Runtime::new())
+  s3.seed_empty_account("w5e-r3-drift")
+  let db3_0 = w197_ok(store::open_account_db(s3.sh, "w5e-r3-drift")).db
+  w197_thread_row(db3_0, "ws/d", 1L, 10L, 1L, Some("slack"), "{\"id\":1,\"surface\":\"slack\"}", None, None, None)
+  w197_session(db3_0, "ws/d", "a0", "{\"threadIds\":[]}")
+  w197_member(db3_0, "ws/d", "a0", 1)
+  let _ = w197_ok(db3_0.exec("DROP INDEX thread_ext; CREATE INDEX thread_ext ON thread (station, surface, id) WHERE surface IS NULL OR surface NOT IN ('chat', 'ember', 'stillfail')"))
+  db3_0.close()
+  let db3 = w197_ok(store::open_account_db(s3.sh, "w5e-r3-drift")).db
+  w197_must(!db3.verified_tables.contains(store::THREAD_EXT_SEEN), "drifted writable thread_ext must not be marked seen")
+  w197_must(store::maint_log_indexes_left(db3).contains(store::THREAD_EXT_NAME), "maint_log_indexes_left must report drifted thread_ext")
+  let f3 = s3.ran.length()
+  let p3 = store::elsewhere_probes_many(db3, "ws/d", ["a0"], true, is_own, own_default=true)
+  w197_must(p3.get("a0").unwrap_or(store::ElsewhereProbe::{ has_detail: false, heard: false, thread_ids: [] }).heard, "fallback heard on drifted thread_ext")
+  let mut used_bad = false
+  for i in f3..<s3.ran.length() { if s3.ran[i].contains("INDEXED BY thread_ext") { used_bad = true } }
+  w197_must(!used_bad, "must not use drifted thread_ext")
+  let _ = store::maint_log_index(db3, None, store::THREAD_EXT_NAME)
+  w197_must(db3.verified_tables.contains(store::THREAD_EXT_SEEN), "maint_log_index rebuilds drifted thread_ext and marks seen")
+  w197_must(!store::maint_log_indexes_left(db3).contains(store::THREAD_EXT_NAME), "maint_log_indexes_left clears rebuilt thread_ext")
+  db3.close()
+  s3.dispose()
+
+  let s4 = SqliteShell::new(effect::Runtime::new())
+  s4.seed_empty_account("w5e-r3-foreign")
+  let db4_0 = w197_ok(store::open_account_db(s4.sh, "w5e-r3-foreign")).db
+  let _ = w197_ok(db4_0.exec("DROP INDEX thread_ext; CREATE TABLE foreign_t (a INT); CREATE INDEX thread_ext ON foreign_t (a)"))
+  db4_0.close()
+  let db4 = w197_ok(store::open_account_db(s4.sh, "w5e-r3-foreign")).db
+  w197_must(!db4.verified_tables.contains(store::THREAD_EXT_SEEN), "foreign writable thread_ext must not be marked seen")
+  let _ = store::maint_log_index(db4, None, store::THREAD_EXT_NAME)
+  w197_must(!db4.verified_tables.contains(store::THREAD_EXT_SEEN), "maint_log_index must not mark foreign thread_ext seen")
+  let ft = w197_ok(db4.all("SELECT tbl_name FROM main.sqlite_master WHERE type = 'index' AND name = 'thread_ext'"))
+  w197_must(ft.length() == 1 && sql::col_text(ft[0], 0) == "foreign_t", "foreign index must stay intact")
+  db4.close()
+  s4.dispose()
+}

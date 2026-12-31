@@ -182,6 +182,7 @@ fn elsewhere_params(st : String, keys : Array[String]) -> Array[sql::SqlParam] {
   [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(values))), sql::SqlParam::Text(st)]
 }
 
+let THREAD_EXT_INT32 : String = "typeof(t.id) = 'integer' AND t.id BETWEEN -2147483648 AND 2147483647"
 let THREAD_EXT_PRED : String = "(t.surface IS NULL OR t.surface NOT IN ('chat', 'ember', 'stillfail'))"
 let THREAD_EXT_MATCH : String =
 THREAD_EXT_PRED + " AND (t.surface IS NOT NULL OR (" +
@@ -224,7 +225,7 @@ fn elsewhere_probes_ext(db : sql::Sql, st : String, need : Array[String], out : 
     }
   }
   if ids.length() == 0 { return true }
-  let id_sql = "SELECT t.id FROM json_each(?1) AS k CROSS JOIN thread AS t INDEXED BY thread_ext ON t.station = ?2 AND t.id = k.value WHERE " + THREAD_EXT_MATCH
+  let id_sql = "SELECT t.id FROM json_each(?1) AS k CROSS JOIN thread AS t INDEXED BY thread_ext ON t.station = ?2 AND t.id = k.value WHERE " + THREAD_EXT_MATCH + " AND " + THREAD_EXT_INT32
   db.query_each(id_sql, [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(ids))), sql::SqlParam::Text(st)], fn(r : sql::SqlRow) -> Bool {
     for p in waiting.get(r.col_int(0)).unwrap_or([]) { p.heard = true }
     true
@@ -278,89 +279,133 @@ fn sort_by_place[T](xs : Array[T], place_of : (T) -> (Int64, Int64, Int64)) -> U
 
 fn detail_threads_ext(db : sql::Sql, st : String, key_ids : Array[(String, Array[Int])]) -> Option[Map[String, Array[base_codec::Json]]] {
   let raw_keys : Array[String] = []
-  let explicit : Map[Int, Array[String]] = Map::new()
-  let exp_ids : Array[Int] = []
+  let out : Map[String, Array[base_codec::Json]] = Map::new()
   for pair in key_ids {
     raw_keys.push(pair.0)
-    for id in pair.1 {
-      match explicit.get(id) {
-        Some(ks) => if !ks.contains(pair.0) { ks.push(pair.0) }
-        None => { explicit.set(id, [pair.0]); exp_ids.push(id) }
+    if !out.contains(pair.0) { out.set(pair.0, []) }
+  }
+  let id_to_keys : Map[Int, Array[String]] = Map::new()
+  let exact_ids : Array[base_codec::Json] = []
+  let add_id = fn(key : String, id : Int, check_dup : Bool) -> Unit {
+    match id_to_keys.get(id) {
+      Some(ks) => if !check_dup || !ks.contains(key) { ks.push(key) }
+      None => {
+        id_to_keys.set(id, [key])
+        exact_ids.push(base_codec::json_int(id))
       }
     }
   }
-  let items : Map[String, Array[((Int64, Int64, Int64), Bool, base_codec::Json)]] = Map::new()
-  let seen_id : Map[String, Map[Int, Bool]] = Map::new()
-  let take_row = fn(key : String, r : sql::SqlRow, base : Int) -> Unit {
-    let exact = r.col_int(base + 5) == 1
-    let mut exact_id = 0
-    if exact {
-      exact_id = r.col_int(base)
-      let sk = match seen_id.get(key) {
-        Some(m) => m
-        None => {
-          let m : Map[Int, Bool] = Map::new()
-          seen_id.set(key, m)
-          m
-        }
-      }
-      if sk.contains(exact_id) { return }
-    }
-    let raw = if exact { thread_json_read(db, st, exact_id, r.col_text(base + 1)) } else { r.col_text(base + 1) }
-    if base_codec::json_parse(raw) is base_codec::JsonParseResult::Ok(v) {
-      if exact {
-        match seen_id.get(key) {
-          Some(sk) => sk.set(exact_id, true)
-          None => ()
-        }
-      }
-      if r.col_opt_text(base + 4).is_none() && base_codec::json_get(v, "surface") is Some(base_codec::Json::Str(s)) && elsewhere_own_surface(s) { return }
-      let entry = ((r.col_int64(base + 2), r.col_int64(base + 3), r.col_int64(base + 6)), exact, v)
-      match items.get(key) {
-        Some(xs) => xs.push(entry)
-        None => items.set(key, [entry])
-      }
-    }
-  }
-  let cols = "t.id, t.json, t.sort_at, t.created_at, t.surface, (typeof(t.id) = 'integer' AND t.id BETWEEN -2147483648 AND 2147483647), CASE WHEN typeof(t.id) = 'integer' THEN t.id ELSE 0 END"
-  let m_sql = "SELECT m.session, " + cols +
+  let non_int_seen : Map[String, Bool] = Map::new()
+  let non_int_sessions : Array[String] = []
+  let m_id_sql = "SELECT m.session, t.id, (" + THREAD_EXT_INT32 + ")" +
   " FROM json_each(?1) AS k CROSS JOIN thread_member AS m" +
   " CROSS JOIN thread AS t INDEXED BY thread_ext ON t.station = m.station AND t.id = m.thread" +
   " WHERE m.station = ?2 AND m.session = k.value AND " + THREAD_EXT_PRED
-  if !(db.query_each(m_sql, [json_array_param(unique_keys(raw_keys)), sql::SqlParam::Text(st)], fn(r : sql::SqlRow) -> Bool {
-    take_row(r.col_text(0), r, 1)
-    true
-  }) is sql::SqlResult::Ok(_)) { return None }
-  let exp_todo : Array[base_codec::Json] = []
-  for id in exp_ids {
-    for key in explicit.get(id).unwrap_or([]) {
-      if seen_id.get(key) is Some(sk) && sk.contains(id) { continue }
-      exp_todo.push(base_codec::json_int(id))
-      break
+  let m_res = db.query_each(m_id_sql, [json_array_param(unique_keys(raw_keys)), sql::SqlParam::Text(st)], fn(r : sql::SqlRow) -> Bool {
+    let key = r.col_text(0)
+    if r.col_int(2) == 1 {
+      add_id(key, r.col_int(1), false)
+    } else if !non_int_seen.contains(key) {
+      non_int_seen.set(key, true)
+      non_int_sessions.push(key)
     }
+    true
+  })
+  if !(m_res is sql::SqlResult::Ok(_)) { return None }
+  for pair in key_ids {
+    for id in pair.1 { add_id(pair.0, id, true) }
   }
-  if exp_todo.length() > 0 {
-    let e_sql = "SELECT " + cols + " FROM json_each(?1) AS k CROSS JOIN thread AS t INDEXED BY thread_ext ON t.station = ?2 AND t.id = k.value WHERE " + THREAD_EXT_PRED
-    let e_res = db.query_each(e_sql, [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(exp_todo))), sql::SqlParam::Text(st)], fn(r : sql::SqlRow) -> Bool {
-      if r.col_int(5) == 1 {
-        for key in explicit.get(r.col_int(0)).unwrap_or([]) { take_row(key, r, 0) }
+  let fetched : Array[(Int, (Int64, Int64, Int64), base_codec::Json)] = []
+  if exact_ids.length() > 0 {
+    let fetch_sql = "SELECT t.id, t.json, t.sort_at, t.created_at, t.surface" +
+    " FROM json_each(?1) AS k CROSS JOIN thread AS t INDEXED BY thread_ext ON t.station = ?2 AND t.id = k.value" +
+    " WHERE " + THREAD_EXT_PRED + " AND " + THREAD_EXT_INT32
+    let f_params = [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(exact_ids))), sql::SqlParam::Text(st)]
+    let f_res = db.query_each(fetch_sql, f_params, fn(r : sql::SqlRow) -> Bool {
+      let id = r.col_int(0)
+      let raw = thread_json_read(db, st, id, r.col_text(1))
+      if base_codec::json_parse(raw) is base_codec::JsonParseResult::Ok(v) {
+        if r.col_opt_text(4).is_none() && base_codec::json_get(v, "surface") is Some(base_codec::Json::Str(s)) && elsewhere_own_surface(s) {
+          return true
+        }
+        fetched.push((id, (r.col_int64(2), r.col_int64(3), id.to_int64()), v))
       }
       true
     })
-    if !(e_res is sql::SqlResult::Ok(_)) { return None }
+    if !(f_res is sql::SqlResult::Ok(_)) { return None }
+    sort_by_place(fetched, fn(x : (Int, (Int64, Int64, Int64), base_codec::Json)) -> (Int64, Int64, Int64) { x.1 })
   }
-  let out : Map[String, Array[base_codec::Json]] = Map::new()
-  for pair in key_ids {
-    if out.contains(pair.0) { continue }
-    let list : Array[base_codec::Json] = []
-    if items.get(pair.0) is Some(xs) {
-      sort_by_after(xs, fn(a : ((Int64, Int64, Int64), Bool, base_codec::Json), b : ((Int64, Int64, Int64), Bool, base_codec::Json)) -> Bool {
-        if a.0 != b.0 { return thread_place_after(a.0, b.0) }
-        !a.1 && b.1
-      })
-      for x in xs { list.push(x.2) }
+  if non_int_sessions.length() == 0 {
+    for item in fetched {
+      for key in id_to_keys.get(item.0).unwrap_or([]) {
+        if out.get(key) is Some(xs) { xs.push(item.2) }
+      }
     }
-    out.set(pair.0, list)
+    return Some(out)
+  }
+  let non_int_items : Map[String, Array[((Int64, Int64, Int64), base_codec::Json)]] = Map::new()
+  let ni_sql = "SELECT m.session, t.json, t.sort_at, t.created_at, t.surface," +
+  " CASE WHEN typeof(t.id) = 'integer' THEN t.id ELSE 0 END" +
+  " FROM json_each(?1) AS k CROSS JOIN thread_member AS m" +
+  " CROSS JOIN thread AS t INDEXED BY thread_ext ON t.station = m.station AND t.id = m.thread" +
+  " WHERE m.station = ?2 AND m.session = k.value AND " + THREAD_EXT_PRED + " AND NOT (" + THREAD_EXT_INT32 + ")"
+  let ni_res = db.query_each(ni_sql, [json_array_param(non_int_sessions), sql::SqlParam::Text(st)], fn(r : sql::SqlRow) -> Bool {
+    if base_codec::json_parse(r.col_text(1)) is base_codec::JsonParseResult::Ok(v) {
+      if r.col_opt_text(4).is_none() && base_codec::json_get(v, "surface") is Some(base_codec::Json::Str(s)) && elsewhere_own_surface(s) {
+        return true
+      }
+      let key = r.col_text(0)
+      let entry = ((r.col_int64(2), r.col_int64(3), r.col_int64(5)), v)
+      match non_int_items.get(key) {
+        Some(xs) => xs.push(entry)
+        None => non_int_items.set(key, [entry])
+      }
+    }
+    true
+  })
+  if !(ni_res is sql::SqlResult::Ok(_)) { return None }
+  for k in non_int_items.keys() {
+    match non_int_items.get(k) {
+      Some(xs) => sort_by_place(xs, fn(x : ((Int64, Int64, Int64), base_codec::Json)) -> (Int64, Int64, Int64) { x.0 })
+      None => ()
+    }
+  }
+  let ni_pos : Map[String, Int] = Map::new()
+  for item in fetched {
+    for key in id_to_keys.get(item.0).unwrap_or([]) {
+      let list = match out.get(key) {
+        Some(xs) => xs
+        None => continue
+      }
+      match non_int_items.get(key) {
+        Some(nxs) => {
+          let mut ei = ni_pos.get(key).unwrap_or(0)
+          while ei < nxs.length() && thread_place_after(item.1, nxs[ei].0) {
+            list.push(nxs[ei].1)
+            ei += 1
+          }
+          ni_pos.set(key, ei)
+        }
+        None => ()
+      }
+      list.push(item.2)
+    }
+  }
+  for key in non_int_items.keys() {
+    let list = match out.get(key) {
+      Some(xs) => xs
+      None => continue
+    }
+    match non_int_items.get(key) {
+      Some(nxs) => {
+        let mut ei = ni_pos.get(key).unwrap_or(0)
+        while ei < nxs.length() {
+          list.push(nxs[ei].1)
+          ei += 1
+        }
+      }
+      None => ()
+    }
   }
   Some(out)
 }

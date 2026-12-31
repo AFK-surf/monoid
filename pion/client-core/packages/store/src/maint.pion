@@ -471,6 +471,20 @@ fn maint_log_index_in(db : sql::Sql, name : String) -> sql::SqlResult[Unit] {
     return db.exec_index(THREAD_LISTED_ID)
   }
   if name == THREAD_EXT_NAME {
+    let was = match db.all("SELECT tbl_name, sql FROM main.sqlite_master WHERE type = 'index' AND name = 'thread_ext' COLLATE NOCASE") {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rows) => if rows.length() > 0 { Some((sql::col_text(rows[0], 0), sql::col_text(rows[0], 1))) } else { None }
+    }
+    match was {
+      Some((tbl, ddl)) if ascii_lower_eq(tbl, "thread") && ro_index_ddl_compatible(THREAD_EXT_NAME, ddl) => return sql::SqlResult::Ok(())
+      Some((tbl, _)) if ascii_lower_eq(tbl, "thread") =>
+      match db.exec_index("DROP INDEX IF EXISTS thread_ext") {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+      Some(_) => return db.exec_index("CREATE INDEX thread_ext ON thread (station, id, surface)")
+      None => ()
+    }
     return db.exec_index(THREAD_EXT)
   }
   if name == SESSION_CONNECT_ACTIVE { return db.exec_index(CONNECT_INDEX) }
@@ -542,8 +556,13 @@ pub fn maint_log_indexes_left(db : sql::Sql) -> Array[String] {
   let indexes : Map[String, Bool] = Map::new()
   let mut entry_edit_sql : Option[String] = None
   let mut entry_person_sql : Option[String] = None
+  let mut thread_ext_ok = false
   let kept_sql : Map[String, String] = Map::new()
-  match db.all("SELECT type, name, CASE WHEN type = 'index' AND name IN ('entry_edit', 'entry_person', 'chat_row_key', 'profile_row_key', 'profile_item_key', 'pc_profile_share', 'pc_profile_host', 'file_kept_size') THEN sql END FROM sqlite_master WHERE type IN ('table', 'index')") {
+  let q_left = "SELECT type, name, CASE WHEN type = 'index' AND (" +
+  "name IN ('entry_edit', 'entry_person', 'chat_row_key', 'profile_row_key', 'profile_item_key', 'pc_profile_share', 'pc_profile_host', 'file_kept_size')" +
+  " OR name = 'thread_ext' COLLATE NOCASE) THEN sql END, tbl_name" +
+  " FROM sqlite_master WHERE type IN ('table', 'index')"
+  match db.all(q_left) {
     sql::SqlResult::Err(_) => return out
     sql::SqlResult::Ok(rows) => {
       for r in rows {
@@ -553,7 +572,9 @@ pub fn maint_log_indexes_left(db : sql::Sql) -> Array[String] {
           tables.set(name, true)
         } else {
           indexes.set(name, true)
-          if name == "entry_edit" {
+          if ascii_lower_eq(name, THREAD_EXT_NAME) && ascii_lower_eq(sql::col_text(r, 3), "thread") {
+            thread_ext_ok = ro_index_ddl_compatible(THREAD_EXT_NAME, sql::col_text(r, 2))
+          } else if name == "entry_edit" {
             entry_edit_sql = Some(sql::col_text(r, 2))
           } else if name == "entry_person" {
             entry_person_sql = Some(sql::col_text(r, 2))
@@ -567,7 +588,7 @@ pub fn maint_log_indexes_left(db : sql::Sql) -> Array[String] {
   if tables.contains("thread") {
     if !indexes.contains(THREAD_UNREAD_NAME) { out.push(THREAD_UNREAD_NAME) }
     if !indexes.contains(THREAD_LISTED_ID_NAME) { out.push(THREAD_LISTED_ID_NAME) }
-    if !indexes.contains(THREAD_EXT_NAME) { out.push(THREAD_EXT_NAME) }
+    if !thread_ext_ok { out.push(THREAD_EXT_NAME) }
   }
   if tables.contains("session") && !indexes.contains(SESSION_LISTED_KEY_NAME) {
     out.push(SESSION_LISTED_KEY_NAME)
