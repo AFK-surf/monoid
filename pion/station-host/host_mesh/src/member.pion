@@ -711,13 +711,29 @@ fn Plane::lock_role(self : Plane, viewer : Viewer, named : String, secs : Int64)
 
 // `hello`: the credential line that brought the member, with what it brings of their own lock.
 // `kept`: told whether a person's own lock it brought was kept anew.
-fn lock_role_in(store : station_cloud::CloudStore, viewer : Viewer, named : String, hello : Option[base_codec::Json], kept : PersonKept, secs : Int64) -> Result[String,(String,String)] {
+fn lock_role_in(store : station_cloud::CloudStore, viewer : Viewer, named : String, hello : Option[base_codec::Json], kept : PersonKept, secs : Int64, pending_cache~ : Option[Map[String, Bool]] = None) -> Result[String,(String,String)] {
   let ws = if viewer.home { None } else { Some(viewer.workspace) }
   let locked = match store.locked(secs.to_double(),ws=ws) {
     Some(l) => l
     // (a lock named to pin and not here yet: nobody is let in by the control plane's word meanwhile; a joined
     // workspace's is no membership until then, station_cloud `left_out`)
-    None => if pending_named(store,ws) { return Err((station_mesh::NOT_GIVEN_WAITING,"lock_station")) } else { return Ok(named) }
+    None => {
+      let pending = match pending_cache {
+        Some(cache) => {
+          let ws_key = match ws { None => "\u{0}home"; Some(w) => "w:" + w }
+          match cache.get(ws_key) {
+            Some(v) => v
+            None => {
+              let v = pending_named(store, ws)
+              cache.set(ws_key, v)
+              v
+            }
+          }
+        }
+        None => pending_named(store, ws)
+      }
+      if pending { return Err((station_mesh::NOT_GIVEN_WAITING,"lock_station")) } else { return Ok(named) }
+    }
   }
   if locked.waiting { return Err((station_mesh::NOT_GIVEN_WAITING,"lock_station")) }
   let state = match locked.state { Some(s) => s; None => return Err(("this station's workspace lock is broken; run `stillfail lock reset` on it","lock_unconfirmed")) }
@@ -803,10 +819,23 @@ fn Plane::member_line(self : Plane, door : Door, line : base_codec::Json, first 
 
 // Whether a door's member is gone (serve.ts `gone`): the station left the workspace, the credential revoked or run
 // out, or the lock no longer lets the device in (its role as the lock says now).
-fn Plane::member_gone(self : Plane, door : Door, secs : Int64) -> mesh_door::StreamGuardVerdict {
+fn Plane::member_gone(
+  self : Plane,
+  door : Door,
+  secs : Int64,
+  ws_memberships~ : Option[Map[String, station_cloud::Membership]] = None,
+  pending_cache~ : Option[Map[String, Bool]] = None,
+) -> mesh_door::StreamGuardVerdict {
   let viewer = match door.viewer { Some(v) => v; None => return mesh_door::StreamGuardVerdict::Close(3,"credential_refused") }
   let store = self.client.store
-  let membership = if store.removed() || store.rig_in(viewer.workspace).is_some() { None } else { store.membership(viewer.workspace,secs.to_double()) }
+  let membership = if store.removed() || store.rig_in(viewer.workspace).is_some() {
+    None
+  } else {
+    match ws_memberships {
+      Some(ms) => ms.get(viewer.workspace)
+      None => store.membership(viewer.workspace,secs.to_double())
+    }
+  }
   let m = match membership { Some(m) if !m.is_restricted() => m; _ => return mesh_door::StreamGuardVerdict::Close(2,"station_removed") }
   let viewer = match recheck_management(viewer, store) {
     Some(v) => v
@@ -820,7 +849,7 @@ fn Plane::member_gone(self : Plane, door : Door, secs : Int64) -> mesh_door::Str
   // chats any more, nor goes by the home's lock)
   let viewer = Viewer::{..viewer,home:store.home() == Some(viewer.workspace)}
   let kept = person_kept(self.members.quarantined)
-  match lock_role_in(self.client.store,viewer,door.named,None,kept,secs) {
+  match lock_role_in(self.client.store,viewer,door.named,None,kept,secs,pending_cache=pending_cache) {
     Ok(role) => { self.set_member_viewer(door, Viewer::{..viewer,role:role}); door.lock_id = kept.lock_id; mesh_door::StreamGuardVerdict::Allow }
     Err(_) => mesh_door::StreamGuardVerdict::Close(3,"lock_unconfirmed")
   }
