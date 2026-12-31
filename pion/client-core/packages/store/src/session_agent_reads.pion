@@ -185,21 +185,26 @@ let JOBS_CARD_CHECK_MANY : String = "SELECT s.key," + CARD_CHECK + "sdj.jobs FRO
 
 // A kept row answers for a split detail when its jobs are known (or it is not an object) and the codec can read the
 // summary. In that case fast_meta supplies the detail fields without reading overflow pages. When jobs still need
-// reading (meta '11'/'14'/'17', overlay NULL, shallow summary), obj=2 reuses meta for obj/split/connect/threadIds
-// and reads jobs plus duplicate detection in one json_each(d) pass (LIMIT 2), avoiding json_valid/GLOB/instr scans.
-// LIMIT -1 OFFSET 0 keeps each subquery a coroutine read once.
-let META_JOBS_CARD : String = "(SELECT CASE WHEN n>1 THEN coalesce((SELECT CASE WHEN substr(jv,1,1) IN ('[','\"') THEN jv END FROM (SELECT d -> '$.jobs' AS jv)),'')||char(30)||'!'||d " +
+// reading (meta '11'/'14'/'17', overlay NULL, shallow summary, present valid object detail, well-formed meta separator),
+// obj=2 reuses meta (BLOB-sliced to preserve embedded NUL bytes in connect) for obj/connect/threadIds and reads jobs
+// plus duplicate detection in one json_each(d) pass (LIMIT 2), falling back to the CARD_COLS jobs+dup expression when a
+// top-level key starts with "jobs\0" (SQLite path lookup matches C strings up to NUL). LIMIT -1 OFFSET 0 keeps each
+// subquery a coroutine read once.
+let META_JOBS_DUP_CHECK : String = "(((d GLOB '*\"jobs\"*\"jobs\"*' AND (length(CAST(d AS BLOB))>256 OR d GLOB '*\"jobs\"[: \t\n\r]*\"jobs\"[: \t\n\r]*')) OR instr(d,'\\u')) AND EXISTS(SELECT 1 FROM json_each(d) WHERE key='jobs' LIMIT 1 OFFSET 1))"
+let META_JOBS_FALLBACK : String = "coalesce(CASE WHEN json_type(d,'$.jobs') IN ('array','text') THEN d -> '$.jobs' END,'')||CASE WHEN " + META_JOBS_DUP_CHECK + " THEN char(30)||'!'||d ELSE '' END"
+let META_JOBS_CARD : String = "(SELECT CASE WHEN nul THEN " + META_JOBS_FALLBACK +
+" WHEN n>1 THEN coalesce((SELECT CASE WHEN substr(jv,1,1) IN ('[','\"') THEN jv END FROM (SELECT d -> '$.jobs' AS jv)),'')||char(30)||'!'||d " +
 "WHEN n=0 THEN '' WHEN t='array' THEN v WHEN t='text' THEN d -> '$.jobs' ELSE '' END " +
-"FROM (SELECT count(*) AS n,max(type) AS t,max(value) AS v FROM (SELECT type,value FROM json_each(d) WHERE key='jobs' LIMIT 2)))"
+"FROM (SELECT count(*) AS n,max(type) AS t,max(value) AS v,max(nul) AS nul FROM (SELECT type,value,substr(CAST(key AS BLOB),1,5)=X'6a6f627300' AS nul FROM json_each(d) WHERE key='jobs' OR substr(CAST(key AS BLOB),1,5)=X'6a6f627300' LIMIT 2)))"
 let META_FIELDS : String = "sm,CASE WHEN obj=2 THEN " + META_JOBS_CARD + " WHEN obj THEN " +
 CARD_COLS.slice("sm,CASE WHEN obj THEN ".length(), CARD_COLS.length()).replace(
   "CASE WHEN obj AND json_type(d,'$.session.connect')='text' THEN json_extract(d,'$.session.connect') END,",
-  "CASE WHEN obj=2 THEN substr(meta,instr(meta,char(30))+1) WHEN obj AND json_type(d,'$.session.connect')='text' THEN json_extract(d,'$.session.connect') END,",
+  "CASE WHEN obj=2 THEN CAST(substr(CAST(meta AS BLOB),instr(CAST(meta AS BLOB),X'1e')+1) AS TEXT) WHEN obj AND json_type(d,'$.session.connect')='text' THEN json_extract(d,'$.session.connect') END,",
 ).replace(
   "CASE WHEN obj AND json_type(d,'$.threadIds')='array' THEN json_extract(d,'$.threadIds') END,",
-  "CASE WHEN obj=2 THEN substr(meta,3,instr(meta,char(30))-3) WHEN obj AND json_type(d,'$.threadIds')='array' THEN json_extract(d,'$.threadIds') END,",
-) + ",fast_meta FROM (SELECT *,CASE WHEN fast_meta IS NOT NULL THEN 1 WHEN inline IS NULL AND meta IS NOT NULL AND substr(meta,1,1)='1' THEN 1 ELSE inline IS NULL AND d IS NOT NULL END AS split," +
-"CASE WHEN fast_meta IS NOT NULL THEN 0 WHEN inline IS NULL AND overlay IS NULL AND substr(meta,1,2) IN ('11','14','17') AND (" + SM_SHALLOW + ") THEN 2 WHEN json_valid(d) THEN json_type(d)='object' ELSE 0 END AS obj FROM (" +
+  "CASE WHEN obj=2 THEN CAST(substr(CAST(meta AS BLOB),3,instr(CAST(meta AS BLOB),X'1e')-3) AS TEXT) WHEN obj AND json_type(d,'$.threadIds')='array' THEN json_extract(d,'$.threadIds') END,",
+) + ",fast_meta FROM (SELECT *,CASE WHEN fast_meta IS NOT NULL THEN 1 ELSE inline IS NULL AND d IS NOT NULL END AS split," +
+"CASE WHEN fast_meta IS NOT NULL THEN 0 WHEN inline IS NULL AND overlay IS NULL AND d IS NOT NULL AND instr(CAST(meta AS BLOB),X'1e')>=3 AND substr(meta,1,2) IN ('11','14','17') AND (" + SM_SHALLOW + ") AND json_valid(d) AND json_type(d)='object' THEN 2 WHEN json_valid(d) THEN json_type(d)='object' ELSE 0 END AS obj FROM (" +
 "SELECT *,CASE WHEN fast_meta IS NOT NULL THEN NULL ELSE coalesce((SELECT sd.detail FROM session_detail AS sd WHERE sd.station=st AND sd.key=agent_key),inline) END AS d FROM (" +
 "SELECT *,CASE WHEN inline IS NULL AND meta IS NOT NULL AND (meta='0' OR ((overlay IS NOT NULL OR substr(meta,1,2) IN ('10','12','13','15','16','18')) AND (" + SM_SHALLOW + "))) THEN meta END AS fast_meta FROM (" +
 "SELECT s.station AS st,s.key AS agent_key,s.summary AS sm,s.listed,s.detail AS inline,sdm.meta,"

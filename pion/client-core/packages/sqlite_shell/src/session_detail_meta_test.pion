@@ -281,8 +281,11 @@ test "cold reads of the kept rows answer as reads of the detail, and read none o
   sdm_must(fast_after == fast_before, "fast keys read no detail")
   sdm_must(fast_after != sdm_cold(db, st, fast, false), "the details did change")
   // Keys with meta '11'/'14'/'17' and no overlay read jobs from detail while reusing obj/connect/threadIds from meta.
+  // Check the cached session_detail_meta entry directly so summary='{}' cannot mask connect/threadIds.
   let meta_jobs_after = sdm_cold(db, st, meta_jobs, true)
   sdm_must(meta_jobs_after != meta_jobs_before, "meta-jobs keys refresh jobs from detail")
+  sdm_must(meta_jobs_after.contains("3:own0:"), "meta-jobs kept connect='own' and empty threadIds from meta")
+  sdm_must(!meta_jobs_after.contains("7:changed") && !meta_jobs_after.contains("[777]"), "meta-jobs did not re-read connect/threadIds from detail")
   let mj_cards = store::session_agent_cards_many(db, st, meta_jobs)
   for k in meta_jobs {
     match mj_cards.get(k) {
@@ -293,11 +296,13 @@ test "cold reads of the kept rows answer as reads of the detail, and read none o
   let mj_probes = store::elsewhere_probes_many(db, st, meta_jobs, true, fn(c : String) -> Bool { c == "changed" })
   for k in meta_jobs {
     match mj_probes.get(k) {
-      Some(p) => sdm_must(p.thread_ids.length() == 0 && !p.heard, "meta-jobs kept threadIds/connect from meta " + k)
+      Some(p) => sdm_must(p.thread_ids.length() == 0 && !p.heard, "meta-jobs probe kept empty threadIds " + k)
       None => panic("missing meta-jobs probe " + k)
     }
   }
-  sdm_must(meta_jobs_after != sdm_cold(db, st, meta_jobs, false), "meta-jobs keys keep connect/threadIds from meta")
+  let meta_jobs_fallback = sdm_cold(db, st, meta_jobs, false)
+  sdm_must(meta_jobs_after != meta_jobs_fallback, "meta-jobs keys keep connect/threadIds from meta")
+  sdm_must(meta_jobs_fallback.contains("7:changed5:[777]"), "fallback reads connect='changed' and threadIds=[777] from detail")
   let slow_after = sdm_cold(db, st, slow, true)
   sdm_must(slow_after == sdm_cold(db, st, slow, false) && slow_after != slow_before, "slow keys read the detail")
   db.close()
