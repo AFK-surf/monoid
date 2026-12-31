@@ -1,0 +1,154 @@
+import "base_codec" as b
+import "core_bus"
+import "sql"
+import "store"
+
+fn frc_row(rowid : Int64, st : String, id : String, folder : String, thread : Option[Int64], last : Int64) -> store::ArcApartRow {
+  store::ArcApartRow::{
+    rowid, station: st, id, folder, thread, session: Some(id),
+    created_at: last, pinned_at: None, last_active: last, ord: rowid.to_double(),
+    mine: true, hidden: 0, led: false, watched: false, unread: false,
+    project: None, run: 0, whole: false,
+  }
+}
+
+fn frc_empty_over() -> FiledOver {
+  FiledOver::{ made: Map::new(), failed: Map::new(), by_id: Map::new(), by_thread: Map::new(), moved: Map::new() }
+}
+
+fn frc_over_by_id(st : String, id : String) -> FiledOver {
+  let m : Map[String, ChatChangeOverlay] = Map::new()
+  m.set(id, empty_change_overlay())
+  let by_id : Map[String, Map[String, ChatChangeOverlay]] = Map::new()
+  by_id.set(st, m)
+  FiledOver::{ made: Map::new(), failed: Map::new(), by_id, by_thread: Map::new(), moved: Map::new() }
+}
+
+fn frc_over_by_thread(st : String, th : Int64) -> FiledOver {
+  let m : Map[Int64, ChatChangeOverlay] = Map::new()
+  m.set(th, empty_change_overlay())
+  let by_thread : Map[String, Map[Int64, ChatChangeOverlay]] = Map::new()
+  by_thread.set(st, m)
+  FiledOver::{ made: Map::new(), failed: Map::new(), by_id: Map::new(), by_thread, moved: Map::new() }
+}
+
+test "filed_pick hit_sig reuses across unfiled pins/overlays and invalidates on filed or threadless hits" {
+  let rows : Array[store::ArcApartRow] = []
+  for i in 0..<20 {
+    let th = if i == 15 { None } else { Some((100 + i).to_int64()) }
+    rows.push(frc_row((i + 1).to_int64(), "s0", "c" + i.to_string(), "f1", th, (1000 - i).to_int64()))
+  }
+  let doc = parse_json_or_null("{\"folders\":{\"f1\":{\"name\":\"F1\"}}}")
+  let ask = FiledAsk::new(rows, doc, 2, false, 0, false)
+  let pg = group_paging_of("{\"d\":true,\"x\":[]}", None, Map::new())
+  let fake = ViewsFakeDb::new()
+  let db = match sql::Sql::open(fake.shell, "acct") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let memo = RowsMemo::new()
+  let stations : Array[StationBrief] = []
+  let base_marks = ViewerMarks::new("lin@example.com")
+
+  // Baseline plain pick.
+  let p0 = match memo.filed_pick(db, ask, pg, base_marks, frc_empty_over(), stations) {
+    sql::SqlResult::Ok(p) => p
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  assert(p0.slim.contains(memo_key("s0", "c10")))
+  assert(p0.slim.contains(memo_key("s0", "c15")))
+
+  // Pin on an unfiled row: hit_sig stays "" -> reuses exact same slim map.
+  let pins_unfiled : Map[String, Int64] = Map::new()
+  pins_unfiled.set("s0:other_chat", 100L)
+  let marks_unfiled = ViewerMarks::{ ..base_marks, pins: pins_unfiled }
+  let p1 = match memo.filed_pick(db, ask, pg, marks_unfiled, frc_empty_over(), stations) {
+    sql::SqlResult::Ok(p) => p
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  assert(physical_equal(p0.slim, p1.slim))
+
+  // Changing overlay on an unfiled row (by_id): hit_sig stays "" -> still reuses p0.slim.
+  let p2 = match memo.filed_pick(db, ask, pg, marks_unfiled, frc_over_by_id("s0", "other_chat"), stations) {
+    sql::SqlResult::Ok(p) => p
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  assert(physical_equal(p0.slim, p2.slim))
+
+  // Pin on a filed row (c10): misses and drops c10 from slim.
+  let pins_filed : Map[String, Int64] = Map::new()
+  pins_filed.set("s0:c10", 100L)
+  let marks_filed = ViewerMarks::{ ..base_marks, pins: pins_filed }
+  let p3 = match memo.filed_pick(db, ask, pg, marks_filed, frc_empty_over(), stations) {
+    sql::SqlResult::Ok(p) => p
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  assert(!physical_equal(p0.slim, p3.slim))
+  assert(!p3.slim.contains(memo_key("s0", "c10")))
+  assert(p3.slim.contains(memo_key("s0", "c15")))
+
+  // Repeating the same pin on c10 hits the newly cached pick.
+  let p4 = match memo.filed_pick(db, ask, pg, marks_filed, frc_over_by_id("s0", "other_chat"), stations) {
+    sql::SqlResult::Ok(p) => p
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  assert(physical_equal(p3.slim, p4.slim))
+
+  // Any by_thread overlay on station s0 must exclude threadless filed row c15.
+  let p5 = match memo.filed_pick(db, ask, pg, base_marks, frc_over_by_thread("s0", 999L), stations) {
+    sql::SqlResult::Ok(p) => p
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  assert(!p5.slim.contains(memo_key("s0", "c15")))
+  assert(p5.slim.contains(memo_key("s0", "c10")))
+
+  // Steady-state repeat with same by_thread hits cache again.
+  let p6 = match memo.filed_pick(db, ask, pg, base_marks, frc_over_by_thread("s0", 999L), stations) {
+    sql::SqlResult::Ok(p) => p
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  assert(physical_equal(p5.slim, p6.slim))
+
+  // Clearing overlays returns to plain and restores c15.
+  let p7 = match memo.filed_pick(db, ask, pg, base_marks, frc_empty_over(), stations) {
+    sql::SqlResult::Ok(p) => p
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  assert(p7.slim.contains(memo_key("s0", "c10")))
+  assert(p7.slim.contains(memo_key("s0", "c15")))
+}
+
+test "personal_arc_made live_folders matches live_pin_row for missing, gone, and duplicate folder keys" {
+  let doc = b::json_obj([
+    ("folders", b::json_obj([
+      ("live", b::json_obj([("name", b::json_str("Live"))])),
+      ("gone", b::json_obj([("name", b::json_str("Gone")), ("gone", b::json_bool(true))])),
+      ("dup", b::json_obj([("name", b::json_str("DupGone")), ("gone", b::json_bool(true))])),
+      ("dup", b::json_obj([("name", b::json_str("DupLive"))])),
+    ])),
+  ])
+  let body = tv_chats_from_json(parse_json_or_null(
+    "{\"stations\":[],\"days\":[{\"daysAgo\":0,\"label\":\"D\",\"items\":[" +
+    "{\"id\":\"a\",\"session\":\"a\",\"title\":\"a\",\"unread\":false,\"agents\":[],\"station\":\"s\",\"stationName\":\"S\",\"pinFolder\":\"live\"}," +
+    "{\"id\":\"b\",\"session\":\"b\",\"title\":\"b\",\"unread\":false,\"agents\":[],\"station\":\"s\",\"stationName\":\"S\",\"pinFolder\":\"gone\"}," +
+    "{\"id\":\"c\",\"session\":\"c\",\"title\":\"c\",\"unread\":false,\"agents\":[],\"station\":\"s\",\"stationName\":\"S\",\"pinFolder\":\"missing\"}," +
+    "{\"id\":\"d\",\"session\":\"d\",\"title\":\"d\",\"unread\":false,\"agents\":[],\"station\":\"s\",\"stationName\":\"S\",\"pinFolder\":\"dup\"}" +
+    "]}]}"
+  ))
+  let pg = group_paging_of("", None, Map::new())
+  let made = tv_chats_json(personal_arc(body, doc, pg, "en", false, 40, Map::new()))
+  let mut pin_ids : Array[String] = []
+  let mut live_ids : Array[String] = []
+  for g in j_arr(made, "groups") {
+    let k = j_str(g, "key")
+    for it in j_arr(g, "items") {
+      if k == "folder:live" { live_ids.push(j_str(it, "id")) }
+      else if k.starts_with("pin:") { pin_ids.push(j_str(it, "id")) }
+    }
+  }
+  assert_eq(live_ids.join(","), "a")
+  assert_eq(pin_ids.length(), 3)
+  assert(pin_ids.contains("b"))
+  assert(pin_ids.contains("c"))
+  assert(pin_ids.contains("d"))
+}

@@ -79,6 +79,7 @@ struct ListReads {
   told : Map[String, Option[base_codec::Json]]
   told_seen : Map[String, Bool]
   opener_keys : Map[String, Bool]
+  apart_asks : ApartAsksCache
   mut arc_grouped : Bool
   emitted_groups : Map[String, Bool]
   expanded_groups : Map[String, Bool]
@@ -139,6 +140,7 @@ fn ListReads::new() -> ListReads {
     told: Map::new(),
     told_seen: Map::new(),
     opener_keys: Map::new(),
+    apart_asks: ApartAsksCache::new(),
     arc_grouped: false,
     emitted_groups: Map::new(),
     expanded_groups: Map::new(),
@@ -488,6 +490,7 @@ fn ListReads::drop_reads(self : ListReads) -> Unit {
   self.open_injected = false
   self.open_hidden = []
   self.open_read = None
+  self.apart_asks.clear()
 }
 
 fn ListReads::drop_counts(self : ListReads) -> Unit {

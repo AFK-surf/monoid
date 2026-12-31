@@ -1,0 +1,85 @@
+import "core_bus"
+import "sql"
+import "store"
+
+struct ApartAsksCache {
+  flags : Map[String, (Bool, Option[String])]
+  mut gen : Int64
+  mut losses : Int64
+}
+
+fn ApartAsksCache::new() -> ApartAsksCache {
+  ApartAsksCache::{ flags: Map::new(), gen: -1L, losses: -1L }
+}
+
+fn ApartAsksCache::clear(self : ApartAsksCache) -> Unit {
+  self.flags.clear()
+  self.gen = -1L
+  self.losses = -1L
+}
+
+fn fetch_apart_asks(
+  db : sql::Sql,
+  cache : ApartAsksCache,
+  trusted : Bool,
+  gen : Int64,
+  known_losses : Int64,
+  rows : Array[(store::ChatWindowRow, core_bus::TypedChatItem, Int64)],
+) -> Array[(Bool, Option[String])] {
+  let can_cache = trusted && gen >= 0L && known_losses == db.soon_rollback_count()
+  if !can_cache || cache.gen != gen || cache.losses != known_losses { cache.clear() }
+  let flags : Array[(Bool, Option[String])] = []
+  let misses : Array[(store::ChatWindowRow, core_bus::TypedChatItem, Int64)] = []
+  let miss_keys : Array[String] = []
+  let miss_at : Array[Int] = []
+  for i in 0..<rows.length() {
+    let wr = rows[i].0
+    let ak = wr.archived.to_string() + ":" + memo_key(wr.station, wr.id)
+    match if can_cache { cache.flags.get(ak) } else { None } {
+      Some(v) => flags.push(v)
+      None => {
+        flags.push((false, None))
+        misses.push(rows[i])
+        miss_keys.push(ak)
+        miss_at.push(i)
+      }
+    }
+  }
+  if misses.length() > 0 {
+    let (fetched, ok) = if misses.length() == 1 {
+      let (v, ok1) = chat_asks(db, misses[0].0)
+      ([v], ok1)
+    } else { batch_chat_asks(db, misses) }
+    let keep = ok && can_cache && known_losses == db.soon_rollback_count()
+    if keep && cache.flags.length() + misses.length() > 512 { cache.flags.clear() }
+    for j in 0..<misses.length() {
+      flags[miss_at[j]] = fetched[j]
+      if keep { cache.flags.set(miss_keys[j], fetched[j]) }
+    }
+    if keep { cache.gen = gen; cache.losses = known_losses }
+  }
+  flags
+}
+
+fn apply_apart_group_asks(
+  db : sql::Sql,
+  list : ListReads,
+  trusted : Bool,
+  gen : Int64,
+  known_losses : Int64,
+  rows : Array[(store::ChatWindowRow, core_bus::TypedChatItem, Int64)],
+  group_by_project : Bool,
+  totals : Map[String, GroupCounts],
+  loose_sum : Option[PersonalLooseSummary],
+) -> Unit {
+  let flags = fetch_apart_asks(db, list.apart_asks, trusted, gen, known_losses, rows)
+  for i in 0..<rows.length() {
+    let (wr, row, last_active) = rows[i]
+    let (asks, stored) = flags[i]
+    // A row read apart already checked the viewer's exact turn when projecting its tone.
+    let toned = if stored == Some("alert") && row.state == Some("failed") &&
+    list.dismissals is Some(d) && d.ids.contains(memo_key(wr.station, wr.id)) { row.tone } else { stored }
+    if group_by_project { group_totals_add_row(totals, row, last_active, Some(asks), toned=Some(toned)) }
+    if loose_sum is Some(s) { s.extra.set(wr.station + "/" + wr.id, (Some(asks), Some(toned))) }
+  }
+}

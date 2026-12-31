@@ -63,6 +63,7 @@ struct FiledKept {
   mut stubs : Array[Option[core_bus::TypedChatItem]]
   mut asked : Option[FiledAsk]
   mut paging : String
+  mut hit_sig : String
   mut picked : Option[FiledPick]
   /// The `(rowid, client_key)` pairs a folder's manual order names by key (`FiledChoice::named`), as `chat` stands.
   named : store::DbKeyedCache[Array[(Int64, String)]]
@@ -74,7 +75,8 @@ struct FiledKept {
 
 fn FiledKept::new() -> FiledKept {
   FiledKept::{
-    rows: [], stubs: [], asked: None, paging: "", picked: None,
+    rows: [], stubs: [], asked: None, paging: "", hit_sig: "",
+    picked: None,
     named: store::DbKeyedCache::new(["chat"], max_entries=16),
     mine_by_st: store::DbKeyedCache::new(["chat"], max_entries=FILED_MINE_MAX_STATIONS),
   }
@@ -324,7 +326,8 @@ fn RowsMemo::filed_pick(self : RowsMemo, db : sql::Sql, ask : FiledAsk, pg : Gro
   if kept.picked is Some(p) && ((p.named && !kept.named.is_current(db)) || (p.mine_checked && !kept.mine_by_st.is_current(db))) {
     kept.picked = None
   }
-  if plain && kept.asked is Some(a) && kept.picked is Some(p) && a.same(ask) && kept.paging == paging {
+  let hit_sig = if plain { "" } else { filed_hit_sig(ask.rows, ask.keeps, marks, over) }
+  if kept.asked is Some(a) && kept.picked is Some(p) && a.same(ask) && kept.paging == paging && kept.hit_sig == hit_sig {
     return sql::SqlResult::Ok(p)
   }
   let by_state = store::folder_sort_parse(pg.folder_sort) is Status(_)
@@ -425,11 +428,12 @@ fn RowsMemo::filed_pick(self : RowsMemo, db : sql::Sql, ask : FiledAsk, pg : Gro
   }
   let picked = FiledPick::{ rows: ask.rows, stubs: choice.stubs, slim, aliases: choice.aliases, named: choice.looked, mine_checked: choice.looked_mine }
   // Never publish a `picked` whose `$.mine` dependencies are not all resident in `mine_by_st`.
-  if plain && !(choice.looked_mine && choice.mine_incomplete) {
+  if !(choice.looked_mine && choice.mine_incomplete) {
     kept.asked = Some(ask)
     kept.paging = paging
+    kept.hit_sig = hit_sig
     kept.picked = Some(picked)
-  } else if plain {
+  } else {
     kept.picked = None
   }
   sql::SqlResult::Ok(picked)
@@ -481,6 +485,19 @@ fn filed_opens(r : store::ArcApartRow, pg : GroupPaging) -> Bool {
 /// Whether this device lays anything over filed row `r`: a pin of the viewer's, a change on its way (one of a chat with
 /// no thread of its own can be of the thread it began in, which only its record says), a move away, a message that did
 /// not go (which puts it first where folders are ordered by state), or the key it was asked under here.
+/// Compact signature of non-whole, list-kept rows touched by `marks.pins` or `over`.
+fn filed_hit_sig(rows : Array[store::ArcApartRow], keeps : store::ChatWindowQuery, marks : ViewerMarks, over : FiledOver) -> String {
+  let sb = StringBuilder::new()
+  for i in 0..<rows.length() {
+    let r = rows[i]
+    if !r.whole && store::arc_overlaid_keeps(r, keeps) && filed_changed(r, marks, over) {
+      sb.write_string(i.to_string())
+      sb.write_byte(b',')
+    }
+  }
+  sb.to_string()
+}
+
 fn filed_changed(r : store::ArcApartRow, marks : ViewerMarks, over : FiledOver) -> Bool {
   let session = r.session.unwrap_or(r.id)
   let thread = match r.thread { Some(t) if t >= -2147483648L && t <= 2147483647L => Some(t.to_int()); _ => None }
