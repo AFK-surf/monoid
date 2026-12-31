@@ -339,13 +339,12 @@ fn project_history(held : Array[base_codec::Json], from : Int, cx : HistoryConte
       if name == "chat_post" && hs_arg_str(a, "text").is_some() && !sub {
         items.push(ItemAt::{ item: HistItem::Post(step), first: i, last: i })
         match steps[step].result {
-          Some(r) if !hist_failed(timeline, steps[step]) => match g_hi_not_posted.captures(hw_s(timeline[r], "text")) {
-            Some(c) => {
+          Some(r) if !hist_failed(timeline, steps[step]) => match hi_held_post_id(hw_s(timeline[r], "text")) {
+            Some(id) => {
               let posts = match held_posts {
                 Some(h) => h
                 None => HeldPosts::{ first: r, ids: Map::new(), sent: Map::new() }
               }
-              let id = hi_cap(c, 1).unwrap_or("")
               posts.ids.set(r, id)
               posts.sent.set(id, false)
               if r < posts.first { posts.first = r }
@@ -653,8 +652,8 @@ fn project_history(held : Array[base_codec::Json], from : Int, cx : HistoryConte
           match sent {
             Some((title0, _, body_text)) => {
               let said = mentions_of(body_text)
-              let t1 = js_trim(g_hi_spaces.replace_all(without_mentions(title0), " "))
-              let title = if t1.length() > 0 { t1 } else { g_hi_at_lead.replace(mentions_of(title0), "") }
+              let t1 = js_trim(hi_collapse_spaces(without_mentions(title0)))
+              let title = if t1.length() > 0 { t1 } else { act_strip_at(mentions_of(title0)) }
               shown_messages.push(core_bus::TypedHistoryMessage::{ from: core_bus::TypedHistoryFrom::{ name: title, slack_user: None, bound: false }, text: said, md: Some(md_only_of(said)), place: place(m.thread, if m.slack { Some(m.ts) } else { None }, messages.length()), notice: None })
               continue
             }
