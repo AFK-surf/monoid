@@ -99,6 +99,12 @@ pub struct ConnectDriver {
   // (when each external user's recent messages were posted, by author, and all of them together)
   recent : Map[String, Array[Int64]]
   all_recent : Array[Int64]
+  /// Whether `MAX_EMITS_PER_USER` / `MAX_EMITS_PER_CONNECT` apply (`true` for third-party plugins; `false` only for host-managed built-in connects).
+  enforce_emit_rate_limit : Bool
+  /// Optional KV override for host-managed built-in connects (e.g. syncing `tg:offset` directly with `telegram-state.json`).
+  kv_hook : Option[(proto::Effect) -> proto::AsyncResult]
+  /// Optional live config refresher invoked before op/continuation requests (e.g. picking up newly paired Telegram users without restart).
+  refresh_config : Option[() -> proto::Json]
   // (a signal provider, providers.pion: it holds no socket, so it lives by its timers)
   signals : Bool
   // (the member's chat it runs for, chat_driver.pion; None for a workspace's own connect or signals)
@@ -153,6 +159,9 @@ pub fn ConnectDriver::new(
   async_wake~ : Int = -1,
   ca_pem~ : String = "",
   media_dir~ : String = "",
+  enforce_emit_rate_limit~ : Bool = true,
+  kv_hook~ : Option[(proto::Effect) -> proto::AsyncResult] = None,
+  refresh_config~ : Option[() -> proto::Json] = None,
 ) -> ConnectDriver {
   let signals = chat.is_none() && signals_alone(m)
   ConnectDriver::{
@@ -201,6 +210,9 @@ pub fn ConnectDriver::new(
     emitted: 0,
     recent: Map::new(),
     all_recent: [],
+    enforce_emit_rate_limit,
+    kv_hook,
+    refresh_config,
     said: fn(_s) { () },
   }
 }
@@ -483,6 +495,9 @@ fn ConnectDriver::perform(self : ConnectDriver, e : proto::Effect) -> proto::Asy
 
 // Checks whether `author` is within the per-user/per-connect emit rate window without consuming quota.
 fn ConnectDriver::can_emit_rate(self : ConnectDriver, author : String, now : Int64) -> Bool {
+  if !self.enforce_emit_rate_limit {
+    return true
+  }
   let all : Array[Int64] = []
   for at in self.all_recent {
     if at > now - EMIT_WINDOW_MS {
@@ -515,6 +530,9 @@ fn ConnectDriver::can_emit_rate(self : ConnectDriver, author : String, now : Int
 
 // Consumes one emit rate slot for `author` after delivery succeeds.
 fn ConnectDriver::note_emit_rate(self : ConnectDriver, author : String, now : Int64) -> Unit {
+  if !self.enforce_emit_rate_limit {
+    return
+  }
   self.all_recent.push(now)
   if author == "" {
     return

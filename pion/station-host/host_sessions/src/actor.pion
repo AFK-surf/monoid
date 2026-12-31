@@ -872,9 +872,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         (Some(m), Some(p)) => spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "plugin_connects", fn(s : Scope) -> Unit {
           host_upkeep::sessions_pool_job(s, "plugin_connects", "fence", fn(s : Scope) -> Unit { m.fence(w, s, data, p, box) })
           if fenced_first && box.send(Request::ConnectsFenced) { wake() }
-          match plugins { Some(t) => serve_plugin_connects(w, data, t, p, connect_inbound, box, vault=vault, moves=Some(m)); None => () }
+          match plugins { Some(t) => serve_plugin_connects(w, data, t, p, connect_inbound, box, vault=vault, moves=Some(m), connects=connects, on_change=Some(overview_dirty)); None => () }
         }) })
-        (None, Some(p)) => match plugins { Some(t) => spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "plugin_connects", fn(s : Scope) -> Unit { serve_plugin_connects(w, data, t, p, connect_inbound, box, vault=vault) }) }); None => () }
+        (None, Some(p)) => match plugins { Some(t) => spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "plugin_connects", fn(s : Scope) -> Unit { serve_plugin_connects(w, data, t, p, connect_inbound, box, vault=vault, connects=connects, on_change=Some(overview_dirty)) }) }); None => () }
         _ => ()
       }
       if !fenced_first || moves is None || plane is None { start_connects(s) }
@@ -1721,6 +1721,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 route_intents_tidy_logged(w,db,data,plane)
                 // (a workspace left or joined: its connects stopped or started, connects/part.ts `left`/`changed`)
                 let _ = connects_reload.send(host_connects::ConnectsCtl::Reload)
+                host_plugins::connects_changed()
                 let cloud_here_rc = field(remoting.cloud_state(), "station")
                 if cloud_here_rc != "" {
                   owner.failover.handoff_here = cloud_here_rc
@@ -2222,6 +2223,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                             }
                             None => true
                           }
+                          host_plugins::connects_changed()
                           let sync_done : Channel[Bool] = Channel::new(1)
                           let sync_ok = if cr.send(host_connects::ConnectsCtl::ReloadSync(sync_done)) {
                             match sync_done.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }
