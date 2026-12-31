@@ -372,7 +372,7 @@ test "read_index_history_sidecar_pr13b: steady-state <1s wake, full asks wake, b
     }
   }
   pr13b_assert(done_init && st.scan_done, "initial scan published")
-  let gen1_db = builders_search::history_sidecar_db_path(data, 1L)
+  let gen1_db = builders_search::history_v3_seg_db_path(data, 1L)
   let f1_fid0 = pr13b_unwrap_row(pr13b_read_file_row(gen1_db, f1), "f1_fid0").fid
   let f2_fid0 = pr13b_unwrap_row(pr13b_read_file_row(gen1_db, f2), "f2_fid0").fid
   let f3_fid0 = pr13b_unwrap_row(pr13b_read_file_row(gen1_db, f3), "f3_fid0").fid
@@ -562,7 +562,7 @@ test "read_index_history_sidecar_pr13b: racy_retry cap-64 eviction schedules del
     }
   }
   pr13b_assert(init_done && st.scan_done, "r65 initial scan finished")
-  let gen1_db = builders_search::history_sidecar_db_path(data, 1L)
+  let gen1_db = builders_search::history_v3_seg_db_path(data, 1L)
   let orig_fids : Array[Int64] = []
   for i in 0..<65 {
     let row = pr13b_unwrap_row(pr13b_read_file_row(gen1_db, paths[i]), "orig_fids[" + i.to_string() + "]")
@@ -697,7 +697,7 @@ test "read_index_history_sidecar_pr13b: perpetual 65-racy bounds rescan retries,
     }
   }
   pr13b_assert(init_done && st.scan_done, "r65b initial scan finished")
-  let gen1_db = builders_search::history_sidecar_db_path(data, 1L)
+  let gen1_db = builders_search::history_v3_seg_db_path(data, 1L)
   let tail_fid0 = pr13b_unwrap_row(pr13b_read_file_row(gen1_db, tail_f), "tail_fid0").fid
   let head0_fid0 = pr13b_unwrap_row(pr13b_read_file_row(gen1_db, paths[0]), "head0_fid0").fid
 

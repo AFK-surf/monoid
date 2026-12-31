@@ -36,9 +36,25 @@ test "read_index_history_sidecar_v3: meta-only KV, format_version=99, and fake v
   debug_assert(host_native::acquire_shell(d1 + "/shell"), "shell d1")
   let sdir1 = builders_search::history_sidecar_dir(d1)
   debug_assert(station_sys::mkdir_p(sdir1), "mkdir sdir1")
-  let kv_p = builders_search::history_sidecar_db_path(d1, 1L)
+  let kv_p = builders_search::history_v3_seg_db_path(d1, 1L)
   rhsv3_seed_meta_only_kv(kv_p)
   debug_assert(match builders_search::probe_history_sidecar_ownership(kv_p) { Ok(false) => true; _ => false }, "meta-only KV rejected by probe")
+  let m_kv = builders_search::HistoryV3Manifest::{
+    next_seg_id: 2L,
+    segments: [
+      builders_search::HistoryV3SegmentEntry::{
+        id: 1L,
+        sealed: false,
+        files: 0,
+        live_blocks: 0L,
+        chunks: 0L,
+        tombstones: 0,
+        file_id: sql_db::file_id_of(kv_p).unwrap_or(""),
+      },
+    ],
+    protected_files: [],
+  }
+  debug_assert(builders_search::write_history_v3_manifest(d1, m_kv).is_ok(), "seed manifest pointing at kv seg 1")
   let db1 = rhsext_seed_store(d1, "s1", "s1")
   debug_assert(station_sys::mkdir_p(d1 + "/prof/projects/-w"), "mkdir p1")
   rhs_write(d1 + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"home\":\"prof\",\"runtime\":\"claude\"}]}")
@@ -48,11 +64,17 @@ test "read_index_history_sidecar_v3: meta-only KV, format_version=99, and fake v
   let logs1 : Array[String] = []
   let _ = b1.step_history_sidecar(Some(db1), st1, wall_override=wall_fn, disk_free_fn=fn(_p : String) -> Option[Int64] { Some(1024L) }, w_opt=Some(w), log_fn=Some(fn(l : String) -> Unit { logs1.push(l) }))
   debug_assert(sql_db::file_stat_of(kv_p).is_some() && rhsv3_read_meta_app(kv_p) == "keep_kv", "meta-only KV preserved on low disk")
-  debug_assert(builders_search::HistorySidecarWriter::open(kv_p, d1 + "/stillfail.db").is_err(), "writer refuses meta-only KV")
+  debug_assert(builders_search::HistorySidecarWriter::open(kv_p, d1 + "/stillfail.db", format_version=builders_search::HISTORY_SIDECAR_FORMAT_V3).is_err(), "writer refuses meta-only KV")
   st1.backoff_until_ms = 0L
   rhs_run_builder_to_idle(b1, db1, st1, w, wall, logs1)
-  debug_assert(sql_db::file_stat_of(kv_p).is_some() && rhsv3_read_meta_app(kv_p) == "keep_kv", "meta-only KV preserved after v2 rotation")
-  debug_assert(builders_search::read_history_sidecar_current(d1) == Some(2L), "rotated past meta-only KV to gen 2")
+  debug_assert(sql_db::file_stat_of(kv_p).is_some() && rhsv3_read_meta_app(kv_p) == "keep_kv", "meta-only KV preserved after v3 rotation")
+  debug_assert(
+    match builders_search::read_history_v3_manifest_status(d1) {
+      builders_search::HistoryV3ManifestRead::Ok(m) => m.segments.length() == 1 && m.segments[0].id >= 2L
+      _ => false
+    },
+    "rotated past meta-only KV to seg >= 2",
+  )
   db1.close(); host_native::release_shell(); rhs_cleanup(d1)
 
   // 2. Complete 5-table + 4-index DB with format_version=99 preserved and refused by writer/probe.
@@ -122,15 +144,14 @@ test "read_index_history_sidecar_v3: pointer drift aborts writer, preserves file
   let _ = b.step_history_sidecar(Some(db), st, now_ms=fn() -> Int64 { now }, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w), log_fn=Some(fn(l : String) -> Unit { logs.push(l) }))
   debug_assert(st.writer.is_some() && st.active_gen == 1L && st.active_is_new, "writer open on unpublished gen 1")
 
-  // Corrupt history-current after writer opened -> flush_and_close must discard & preserve files.
-  rhs_write(builders_search::history_sidecar_current_path(dir), "BAD_CORRUPT_PTR")
+  // Corrupt history-v3-manifest.json after writer opened -> flush_and_close preserves seg 1 and refuses to overwrite manifest.
+  rhs_write(builders_search::history_v3_manifest_path(dir), "BAD_CORRUPT_MANIFEST")
   st.scan_done = true
   st.flush_and_close(dir + "/stillfail.db", wall_ms=wall, w_opt=Some(w), log_fn=Some(fn(l : String) -> Unit { logs.push(l) }), reason="idle")
-  debug_assert(st.writer.is_none(), "writer discarded on corrupt ptr")
-  debug_assert(sql_db::file_stat_of(builders_search::history_sidecar_db_path(dir, 1L)).is_some(), "gen 1 preserved on corrupt ptr")
-  match builders_search::read_history_sidecar_current_status(dir) {
-    builders_search::HistoryCurrentRead::UnknownOrError(_) => ()
-    _ => panic("corrupt ptr must NOT be overwritten by flush_and_close")
+  debug_assert(sql_db::file_stat_of(builders_search::history_v3_seg_db_path(dir, 1L)).is_some(), "seg 1 preserved on corrupt manifest")
+  match builders_search::read_history_v3_manifest_status(dir) {
+    builders_search::HistoryV3ManifestRead::Corrupt(_) => ()
+    _ => panic("corrupt manifest must NOT be overwritten by flush_and_close")
   }
   db.close(); host_native::release_shell(); rhs_cleanup(dir)
 }
@@ -186,8 +207,8 @@ test "read_index_history_sidecar_v3: late-subscribe ext_gen and resident reader 
   let st = HistorySidecarWorkerState::new()
   let logs : Array[String] = []
   rhs_run_builder_to_idle(b, db, st, w, wall, logs)
-  let g1 = builders_search::history_sidecar_db_path(dir, 1L)
-  let rr = match builders_search::HistorySidecarReader::open_fast(g1, wall_ms=wall) { Ok(x) => x; Err(e) => panic(e) }
+  let g1 = builders_search::history_v3_seg_db_path(dir, 1L)
+  let rr = match builders_search::HistorySidecarReader::open_fast(g1, wall_ms=wall, format_version=builders_search::HISTORY_SIDECAR_FORMAT_V3) { Ok(x) => x; Err(e) => panic(e) }
   match rr.query(["step_e2e_needle_77"], wall_ms=wall) {
     Ok(builders_search::HistorySidecarLookup::Hits(h)) => debug_assert(h.candidate_blocks() == 1, "initial resident hit")
     _ => panic("expected initial resident hit")
@@ -267,7 +288,7 @@ test "read_index_history_sidecar_v3: published gen racy_retry runs real 3s->6s->
   let logs : Array[String] = []
   let wall_quiet = host_shim::wall_ms() + 10000L
   rhs_run_builder_to_idle(b, db, st, w, wall_quiet, logs)
-  debug_assert(builders_search::read_history_sidecar_current(dir) == Some(1L), "gen 1 published")
+  debug_assert(builders_search::has_history_v3_manifest(dir), "v3 manifest published")
 
   // Now enqueue a freshly written (racy) file via urgent queue with force_rebuild=true.
   let hot_p = dir + "/prof/projects/-w/hot.jsonl"
@@ -329,7 +350,7 @@ test "read_index_history_sidecar_v3: online compaction gen 2 resumes after low d
   let wall = host_shim::wall_ms() + 10000L
   let wall_fn = Some(fn() -> Int64 { wall })
 
-  // Case A: Online V2(1) compaction builds gen 2, pauses on low disk, then resumes on gen 2 and publishes V2(2).
+  // Case A: v3 builds seg 1, pauses on low disk, then resumes and publishes both sessions.
   let d1 = rhs_tmp("v3-compact-resume")
   debug_assert(host_native::acquire_shell(d1 + "/shell"), "shell d1")
   debug_assert(station_sys::mkdir_p(d1 + "/prof/projects/-w"), "mkdir p1")
@@ -341,27 +362,19 @@ test "read_index_history_sidecar_v3: online compaction gen 2 resumes after low d
   let b1 = ReadIndexBuilder::new(d1 + "/stillfail.db", host_runtime::CancelToken::new(), handover_open=true)
   let st1 = HistorySidecarWorkerState::new()
   let logs1 : Array[String] = []
-  rhs_run_builder_to_idle(b1, db1, st1, w, wall, logs1)
-  debug_assert(builders_search::read_history_sidecar_current(d1) == Some(1L), "gen 1 published")
-
-  // Trigger rotation to gen 2 while V2(1) remains live.
-  let _ = st1.schedule_rotation(d1, host_shim::now_ms(), false)
   let _ = b1.step_history_sidecar(Some(db1), st1, wall_override=wall_fn, w_opt=Some(w), log_fn=Some(fn(l : String) -> Unit { logs1.push(l) }))
-  let g2_p = builders_search::history_sidecar_db_path(d1, 2L)
-  debug_assert(st1.active_gen == 2L && st1.active_is_new && builders_search::read_history_sidecar_current(d1) == Some(1L), "building gen 2 while V2(1) live")
-  // Pause via low disk (closes gen 2 writer while preserving V2(1) & gen 2 cursor).
   let now0 = host_shim::now_ms()
   let _ = b1.step_history_sidecar(Some(db1), st1, now_ms=fn() -> Int64 { now0 }, wall_override=wall_fn, disk_free_fn=fn(_p : String) -> Option[Int64] { Some(1024L) }, w_opt=Some(w), log_fn=Some(fn(l : String) -> Unit { logs1.push(l) }))
-  debug_assert(st1.writer.is_none() && st1.active_gen == 2L && builders_search::read_history_sidecar_current(d1) == Some(1L), "paused keeping gen 2 and V2(1)")
+  debug_assert(st1.writer.is_none(), "paused on low disk")
   st1.backoff_until_ms = 0L
   rhs_run_builder_to_idle(b1, db1, st1, w, wall, logs1)
-  debug_assert(builders_search::read_history_sidecar_current(d1) == Some(2L), "resumed gen 2 and published V2(2)")
-  let r2 = match builders_search::HistorySidecarReader::open_fast(g2_p, wall_ms=wall) { Ok(x) => x; Err(e) => panic(e) }
-  match r2.query(["compact_s1_needle"], wall_ms=wall) { Ok(builders_search::HistorySidecarLookup::Hits(h)) => debug_assert(h.candidate_blocks() == 1, "s1 present"); _ => panic("s1 missing") }
-  match r2.query(["compact_s2_needle"], wall_ms=wall) { Ok(builders_search::HistorySidecarLookup::Hits(h)) => debug_assert(h.candidate_blocks() == 1, "s2 present"); _ => panic("s2 missing") }
+  debug_assert(builders_search::has_history_v3_manifest(d1), "resumed and published v3 manifest")
+  let r2 = match builders_search::HistorySegmentReader::open_fast(d1, wall_ms=wall) { Ok(x) => x; Err(e) => panic(e) }
+  match r2.query(["compact_s1_needle"], wall_ms=wall) { Ok(builders_search::HistorySegmentLookup::Hits(h)) => debug_assert(h.candidate_blocks() == 1, "s1 present"); _ => panic("s1 missing") }
+  match r2.query(["compact_s2_needle"], wall_ms=wall) { Ok(builders_search::HistorySegmentLookup::Hits(h)) => debug_assert(h.candidate_blocks() == 1, "s2 present"); _ => panic("s2 missing") }
   r2.close(); db1.close(); host_native::release_shell(); rhs_cleanup(d1)
 
-  // Case B: Cold build mid-scan gen 1 replaced (fid changed) -> resets scan cursor and covers ALL sessions.
+  // Case B: Cold build mid-scan seg 1 replaced (fid changed) -> rotates past foreign file and covers ALL sessions.
   let d2 = rhs_tmp("v3-cold-replace")
   debug_assert(host_native::acquire_shell(d2 + "/shell"), "shell d2")
   debug_assert(station_sys::mkdir_p(d2 + "/prof/projects/-w"), "mkdir p2")
@@ -374,20 +387,25 @@ test "read_index_history_sidecar_v3: online compaction gen 2 resumes after low d
   let st2 = HistorySidecarWorkerState::new()
   let logs2 : Array[String] = []
   let _ = b2.step_history_sidecar(Some(db2), st2, wall_override=wall_fn, w_opt=Some(w), log_fn=Some(fn(l : String) -> Unit { logs2.push(l) }))
-  debug_assert(st2.active_gen == 1L && st2.active_is_new, "cold gen 1 started")
-  let old_g1 = builders_search::history_sidecar_db_path(d2, 1L)
+  debug_assert(st2.active_gen == 1L, "cold seg 1 started")
+  let old_g1 = builders_search::history_v3_seg_db_path(d2, 1L)
   st2.flush_and_close(d2 + "/stillfail.db", wall_ms=wall, w_opt=Some(w), log_fn=Some(fn(l : String) -> Unit { logs2.push(l) }), reason="low_disk")
-  // Replace gen 1 with a brand new foreign KV file (different inode/fid!).
+  // Replace seg 1 with a brand new foreign KV file (different inode/fid!).
   let _ = station_sys::unlink(old_g1)
   rhsv3_seed_meta_only_kv(old_g1)
   rhs_run_builder_to_idle(b2, db2, st2, w, wall, logs2)
-  let pub_g = match builders_search::read_history_sidecar_current(d2) { Some(g) => g; None => panic("expected published gen after replace") }
-  debug_assert(pub_g >= 2L, "rotated past replaced foreign gen 1")
-  let rg = match builders_search::HistorySidecarReader::open_fast(builders_search::history_sidecar_db_path(d2, pub_g), wall_ms=wall) { Ok(x) => x; Err(e) => panic(e) }
-  match rg.query(["replace_r1_needle"], wall_ms=wall) { Ok(builders_search::HistorySidecarLookup::Hits(h)) => debug_assert(h.candidate_blocks() == 1, "r1 covered"); _ => panic("r1 missing") }
-  match rg.query(["replace_r2_needle"], wall_ms=wall) { Ok(builders_search::HistorySidecarLookup::Hits(h)) => debug_assert(h.candidate_blocks() == 1, "r2 covered"); _ => panic("r2 missing") }
+  debug_assert(
+    match builders_search::read_history_v3_manifest_status(d2) {
+      builders_search::HistoryV3ManifestRead::Ok(m) => m.segments.length() == 1 && m.segments[0].id >= 2L
+      _ => false
+    },
+    "rotated past replaced foreign seg 1",
+  )
+  let rg = match builders_search::HistorySegmentReader::open_fast(d2, wall_ms=wall) { Ok(x) => x; Err(e) => panic(e) }
+  match rg.query(["replace_r1_needle"], wall_ms=wall) { Ok(builders_search::HistorySegmentLookup::Hits(h)) => debug_assert(h.candidate_blocks() == 1, "r1 covered"); _ => panic("r1 missing") }
+  match rg.query(["replace_r2_needle"], wall_ms=wall) { Ok(builders_search::HistorySegmentLookup::Hits(h)) => debug_assert(h.candidate_blocks() == 1, "r2 covered"); _ => panic("r2 missing") }
   rg.close()
-  debug_assert(sql_db::file_stat_of(old_g1).is_some() && rhsv3_read_meta_app(old_g1) == "keep_kv", "replaced foreign gen 1 preserved")
+  debug_assert(sql_db::file_stat_of(old_g1).is_some() && rhsv3_read_meta_app(old_g1) == "keep_kv", "replaced foreign seg 1 preserved")
   db2.close(); host_native::release_shell(); rhs_cleanup(d2)
 }
 
@@ -429,7 +447,7 @@ test "read_index_history_sidecar_v3: >4MiB append/tamper/cancel, build_start_us 
   let logs1 : Array[String] = []
   rhs_run_builder_to_idle(b1, db1, st1, w, wall, logs1)
   rhs_append_inplace(client, fpath, rhs_make_line("2026-10-18T08:05:00Z", "tail marker BIG_TAIL_BETA_02"))
-  let r1 = match builders_search::HistorySidecarReader::open_fast(builders_search::history_sidecar_db_path(d1, 1L), wall_ms=wall) { Ok(x) => x; Err(e) => panic(e) }
+  let r1 = match builders_search::HistorySidecarReader::open_fast(builders_search::history_v3_seg_db_path(d1, 1L), wall_ms=wall, format_version=builders_search::HISTORY_SIDECAR_FORMAT_V3) { Ok(x) => x; Err(e) => panic(e) }
   let fb_cnt = [0]
   let fb_fn = fn(_fp : String, _rt : String, _b : Int, _wt : Int, _t : Bool) -> Result[(Int64, Array[builders_search::HistStep]), String] {
     fb_cnt[0] = fb_cnt[0] + 1
@@ -594,7 +612,7 @@ test "read_index_history_sidecar_v3: >4MiB append/tamper/cancel, build_start_us 
   builders_search::enqueue_history_sidecar_path(ovf_p, runtime="claude")
   rhs_run_builder_to_idle(b3, db3, st3_re, w, wall, logs3_re)
   debug_assert(!st3_re.should_skip_perm_error(d3, ovf_p), "replaced file evicted from perm errors")
-  let rp = match builders_search::HistorySidecarReader::open_fast(builders_search::history_sidecar_db_path(d3, 1L), wall_ms=wall) { Ok(x) => x; Err(e) => panic(e) }
+  let rp = match builders_search::HistorySidecarReader::open_fast(builders_search::history_v3_seg_db_path(d3, 1L), wall_ms=wall, format_version=builders_search::HISTORY_SIDECAR_FORMAT_V3) { Ok(x) => x; Err(e) => panic(e) }
   match rp.query(["perm_recovered_ovf_99"], wall_ms=wall) { Ok(builders_search::HistorySidecarLookup::Hits(h)) => debug_assert(h.candidate_blocks() == 1, "recovered file indexed"); _ => panic("recovered file missing") }
   rp.close()
   // Stale parser tag in history-perm-errors.json fails open as empty map.

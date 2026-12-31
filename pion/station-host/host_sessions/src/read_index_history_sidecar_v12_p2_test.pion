@@ -28,10 +28,10 @@ test "history_sidecar_v12_p2: cancel in final commit preserves staged batches an
   let b0 = ReadIndexBuilder::new(db_p_path, stop0, handover_open=true)
   let st0 = HistorySidecarWorkerState::new()
   rhs_run_builder_to_idle(b0, db_p, st0, w, wall, [])
-  let g1_p = builders_search::history_sidecar_db_path(dir_p, 1L)
+  let g1_p = builders_search::history_v3_seg_db_path(dir_p, 1L)
   let big_p = dir_p + "/p2_1_big.jsonl"
   let _ = rhsv8_write_rich(big_p, 5242880L, "P2_1_HEAD", "P2_1_MID", "P2_1_TAIL")
-  let wr_p = match builders_search::HistorySidecarWriter::open(g1_p, db_p_path) {
+  let wr_p = match builders_search::HistorySidecarWriter::open(g1_p, db_p_path, format_version=builders_search::HISTORY_SIDECAR_FORMAT_V3) {
     Ok(x) => x
     Err(e) => panic("open wr_p: " + e)
   }
@@ -67,12 +67,12 @@ test "history_sidecar_v12_p2: cancel in final commit preserves staged batches an
   let b1 = ReadIndexBuilder::new(db_path, stop1, handover_open=true)
   let st1 = HistorySidecarWorkerState::new()
   rhs_run_builder_to_idle(b1, db, st1, w, wall, [])
-  let g1 = builders_search::history_sidecar_db_path(dir, 1L)
-  let seal1 = builders_search::history_sidecar_seal_path(dir, 1L)
+  let g1 = builders_search::history_v3_seg_db_path(dir, 1L)
+  let seal1 = builders_search::history_v3_seg_seal_path(dir, 1L)
   let fid1 = sql_db::file_id_of(g1).unwrap_or("")
   let big_f = dir + "/p2_1_big.jsonl"
   let _ = rhsv8_write_rich(big_f, 5242880L, "P2_1_HEAD", "P2_1_MID", "P2_1_TAIL")
-  let wr = match builders_search::HistorySidecarWriter::open(g1, db_path) {
+  let wr = match builders_search::HistorySidecarWriter::open(g1, db_path, format_version=builders_search::HISTORY_SIDECAR_FORMAT_V3) {
     Ok(x) => x
     Err(e) => panic("open wr: " + e)
   }
@@ -127,7 +127,7 @@ test "history_sidecar_v12_p2: cancel in final commit preserves staged batches an
   }
   wr.close()
   debug_assert(builders_search::history_sidecar_seal_valid_for_file(g1, fid1, wall_ms=wall2), "valid seal after resume")
-  let rd = match builders_search::HistorySidecarReader::open_fast(g1, wall_ms=wall2) {
+  let rd = match builders_search::HistorySidecarReader::open_fast(g1, wall_ms=wall2, format_version=builders_search::HISTORY_SIDECAR_FORMAT_V3) {
     Ok(r) => r
     Err(e) => panic("open_fast after resume: " + e)
   }
@@ -155,11 +155,11 @@ test "history_sidecar_v12_p2: flush_and_close(stop) seals using committed WAL by
   let b0 = ReadIndexBuilder::new(db_path, stop0, handover_open=true)
   let st0 = HistorySidecarWorkerState::new()
   rhs_run_builder_to_idle(b0, db, st0, w, wall, [])
-  let g1 = builders_search::history_sidecar_db_path(dir, 1L)
+  let g1 = builders_search::history_v3_seg_db_path(dir, 1L)
   let fid1 = sql_db::file_id_of(g1).unwrap_or("")
 
   // Commit 1 small write so mxFrame > 0 and committed_wal_bytes() > 0L, then close without checkpoint.
-  let wr_seed = match builders_search::HistorySidecarWriter::open(g1, db_path) {
+  let wr_seed = match builders_search::HistorySidecarWriter::open(g1, db_path, format_version=builders_search::HISTORY_SIDECAR_FORMAT_V3) {
     Ok(x) => x
     Err(e) => panic("open wr_seed: " + e)
   }
@@ -209,7 +209,7 @@ test "history_sidecar_v12_p2: flush_and_close(stop) seals using committed WAL by
   debug_assert(st1.seal_count == 1, "P2-2: flush_and_close(stop) must not skip seal due to rolled-back spill")
   debug_assert(builders_search::history_sidecar_seal_valid_for_file(g1, fid1, wall_ms=wall2), "P2-2: valid seal written")
   debug_assert(builders_search::history_sidecar_wal_bytes(g1) == 0L, "P2-2: WAL truncated to 0")
-  let rd = match builders_search::HistorySidecarReader::open_fast(g1, wall_ms=wall2) {
+  let rd = match builders_search::HistorySidecarReader::open_fast(g1, wall_ms=wall2, format_version=builders_search::HISTORY_SIDECAR_FORMAT_V3) {
     Ok(r) => r
     Err(e) => panic("open_fast after spill stop seal: " + e)
   }
@@ -234,13 +234,16 @@ test "history_sidecar_v12_p2: startup_unsealed SEAL_BUSY cooldown uses fresh now
   let st0 = HistorySidecarWorkerState::new()
   rhs_run_builder_to_idle(b0, db, st0, w, wall, [])
 
-  let g1 = builders_search::history_sidecar_db_path(dir, 1L)
-  let seal1 = builders_search::history_sidecar_seal_path(dir, 1L)
+  let g1 = builders_search::history_v3_seg_db_path(dir, 1L)
+  let seal1 = builders_search::history_v3_seg_seal_path(dir, 1L)
+  let fid_old = sql_db::file_id_of(g1).unwrap_or("")
   debug_assert(sql_db::unlink_file(seal1), "unlink seal1")
   rhss_replace_with_fresh_inode(w, g1)
+  let fid_new = sql_db::file_id_of(g1).unwrap_or("")
+  rhss_update_manifest_seg_fid(w, dir, fid_old, fid_new)
 
   // Ensure gen 1 has uncheckpointed WAL frames so a held reader snapshot triggers SEAL_BUSY.
-  let wr_dirty = match builders_search::HistorySidecarWriter::open(g1, db_path) {
+  let wr_dirty = match builders_search::HistorySidecarWriter::open(g1, db_path, format_version=builders_search::HISTORY_SIDECAR_FORMAT_V3) {
     Ok(x) => x
     Err(e) => panic("open wr_dirty: " + e)
   }

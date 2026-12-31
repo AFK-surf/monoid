@@ -307,7 +307,7 @@ fn UpkeepRoutes::dispatch(
       let want_hist = asked.length() == 0 || asked.contains("history")
       let mut sidecar_db : Option[sql_db::Db] = None
       let mut jobs_sidecar_db : Option[sql_db::Db] = None
-      let mut history_sidecar_reader : Option[builders_search::HistorySidecarReader] = None
+      let mut history_sidecar_reader : Option[builders_search::HistorySegmentReader] = None
       let mut expected_main_file_id : Option[String] = None
       let mut acq_needs_build = false
       let mut acq_jobs_needs_build = false
