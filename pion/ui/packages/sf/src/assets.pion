@@ -13,10 +13,10 @@ struct AssetState {
   mut math_glyphs_provider : () -> Bytes
   mut math_glyphs_drop : () -> Unit
   mut math_outlines : Option[Bytes]
-  mut color_icons_cold_fn : Option[(String, Double, Bool) -> Array[paint::Shape]]
-  mut color_icons_cold_provider : () -> Bytes
-  mut color_icons_cold_drop : () -> Unit
-  mut color_icons_cold_table : Option[ColdColorTable]
+  mut color_icons_fn : Option[(String, Double, Bool) -> Array[paint::Shape]]
+  mut color_icons_provider : () -> Bytes
+  mut color_icons_drop : () -> Unit
+  mut color_icons_table : Option[ColorIconTable]
   mut icons : Map[String, String]
   mut light_palette : Palette
   mut dark_palette : Palette
@@ -34,8 +34,8 @@ fn noop_unit() -> Unit {
 let icon_data : collections::OrderedMap[String, String] = collections::ordered_map_new()
 // monoid-process-global: process-wide asset registry version shared across all windows
 let math_glyphs_ver : signals::Signal[Int] = signals::signal(0)
-// monoid-process-global: process-wide cold colour icon registry version shared across all windows
-let color_icons_cold_ver : signals::Signal[Int] = signals::signal(0)
+// monoid-process-global: process-wide colour icon registry version shared across all windows
+let color_icons_ver : signals::Signal[Int] = signals::signal(0)
 
 let asset_state : signals::Ref[AssetState] = signals::ref_new(
   AssetState::{
@@ -43,10 +43,10 @@ let asset_state : signals::Ref[AssetState] = signals::ref_new(
     math_glyphs_provider: empty_bytes,
     math_glyphs_drop: noop_unit,
     math_outlines: None,
-    color_icons_cold_fn: None,
-    color_icons_cold_provider: empty_bytes,
-    color_icons_cold_drop: noop_unit,
-    color_icons_cold_table: None,
+    color_icons_fn: None,
+    color_icons_provider: empty_bytes,
+    color_icons_drop: noop_unit,
+    color_icons_table: None,
     icons: Map::new(),
     light_palette: empty_palette(),
     dark_palette: empty_palette(),
@@ -80,67 +80,78 @@ pub fn register_math_glyphs(
   notify_assets_changed()
 }
 
-/// Register a direct native renderer for the 79 cold picker-only colour icons (zero gunzip).
-pub fn register_color_icons_cold(
+/// Register a direct native renderer for all 89 colour icons (zero gunzip).
+pub fn register_color_icons(
   provider : (String, Double, Bool) -> Array[paint::Shape],
 ) -> Unit {
-  asset_state.v.color_icons_cold_fn = Some(provider)
-  asset_state.v.color_icons_cold_provider = empty_bytes
-  asset_state.v.color_icons_cold_drop = noop_unit
-  asset_state.v.color_icons_cold_table = None
-  color_icons_cold_ver.update(fn(n) { n + 1 })
+  asset_state.v.color_icons_fn = Some(provider)
+  asset_state.v.color_icons_provider = empty_bytes
+  asset_state.v.color_icons_drop = noop_unit
+  asset_state.v.color_icons_table = None
+  color_icons_ver.update(fn(n) { n + 1 })
   notify_assets_changed()
 }
 
-/// Register the gzipped cold colour picker icon table provider and post-decompress release hook.
-pub fn register_color_icons_cold_gz(
+/// Register the gzipped colour icon table provider and post-decompress release hook.
+pub fn register_color_icons_gz(
   provider : () -> Bytes,
   drop : () -> Unit,
 ) -> Unit {
-  asset_state.v.color_icons_cold_fn = None
-  asset_state.v.color_icons_cold_provider = provider
-  asset_state.v.color_icons_cold_drop = drop
-  asset_state.v.color_icons_cold_table = None
-  color_icons_cold_ver.update(fn(n) { n + 1 })
+  asset_state.v.color_icons_fn = None
+  asset_state.v.color_icons_provider = provider
+  asset_state.v.color_icons_drop = drop
+  asset_state.v.color_icons_table = None
+  color_icons_ver.update(fn(n) { n + 1 })
   notify_assets_changed()
 }
 
-/// Unzip and validate the cold colour picker icon table once, releasing the compressed buffer via `drop`.
-pub fn cold_color_icon_table() -> Option[ColdColorTable] {
-  let _ = color_icons_cold_ver.get()
-  match asset_state.v.color_icons_cold_table {
+fn color_icon_table_load() -> Option[ColorIconTable] {
+  let provider = asset_state.v.color_icons_provider
+  let gz = provider()
+  if gz.length() == 0 {
+    return None
+  }
+  match flate::gzip_decompress(gz) {
+    Ok(raw) => match decode_color_icon_table(raw) {
+      Some(tbl) => {
+        asset_state.v.color_icons_table = Some(tbl)
+        let drop = asset_state.v.color_icons_drop
+        drop()
+        Some(tbl)
+      }
+      None => None
+    }
+    Err(_) => None
+  }
+}
+
+/// Unzip and validate the colour icon table once, releasing the compressed buffer via `drop`.
+/// Reads `color_icons_ver` only while the table is absent so already-decoded lookups add zero subscriptions.
+pub fn color_icon_table() -> Option[ColorIconTable] {
+  match asset_state.v.color_icons_table {
     Some(t) => Some(t)
     None => {
-      let provider = asset_state.v.color_icons_cold_provider
-      let gz = provider()
-      if gz.length() == 0 {
-        return None
-      }
-      match flate::gzip_decompress(gz) {
-        Ok(raw) => match decode_cold_color_table(raw) {
-          Some(tbl) => {
-            asset_state.v.color_icons_cold_table = Some(tbl)
-            let drop = asset_state.v.color_icons_cold_drop
-            drop()
-            Some(tbl)
-          }
-          None => None
-        }
-        Err(_) => None
-      }
+      let _ = color_icons_ver.get()
+      color_icon_table_load()
     }
   }
 }
 
-/// Render a cold picker-only colour icon. Reads `color_icons_cold_ver` only for cold icons so hot paths
-/// add zero signal subscriptions.
-fn cold_color_icon_shapes(name : String, size : Double, dark : Bool) -> Array[paint::Shape] {
-  let _ = color_icons_cold_ver.get()
-  match asset_state.v.color_icons_cold_fn {
-    Some(f) => f(name, size, dark)
-    None => match cold_color_icon_table() {
-      Some(tbl) => cold_color_shapes_from_table(tbl, name, size, dark=dark)
-      None => []
+/// Render a colour icon from the registered native renderer or lazily decoded table.
+/// Reads `color_icons_ver` only when neither is ready so Native and decoded Web hot paths
+/// add zero extra signal subscriptions.
+fn color_icon_asset_shapes(name : String, size : Double, dark : Bool) -> Option[Array[paint::Shape]] {
+  match asset_state.v.color_icons_fn {
+    Some(f) => Some(f(name, size, dark))
+    None => match asset_state.v.color_icons_table {
+      Some(tbl) => Some(color_shapes_from_table(tbl, name, size, dark=dark))
+      None => {
+        let _ = color_icons_ver.get()
+        match color_icon_table_load() {
+          Some(tbl) => Some(color_shapes_from_table(tbl, name, size, dark=dark))
+          None => None
+        }
+      }
     }
   }
 }
@@ -209,16 +220,16 @@ pub fn reset_assets() -> Unit {
   math_drawings.clear()
   math_points.v = 0
   math_glyphs_ver.set(0)
-  color_icons_cold_ver.set(0)
+  color_icons_ver.set(0)
   asset_state.v = AssetState::{
     code_face_provider: empty_bytes,
     math_glyphs_provider: empty_bytes,
     math_glyphs_drop: noop_unit,
     math_outlines: None,
-    color_icons_cold_fn: None,
-    color_icons_cold_provider: empty_bytes,
-    color_icons_cold_drop: noop_unit,
-    color_icons_cold_table: None,
+    color_icons_fn: None,
+    color_icons_provider: empty_bytes,
+    color_icons_drop: noop_unit,
+    color_icons_table: None,
     icons: Map::new(),
     light_palette: empty_palette(),
     dark_palette: empty_palette(),

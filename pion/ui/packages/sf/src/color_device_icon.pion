@@ -1,29 +1,21 @@
-import "invar_icons_color"
 import "paint"
 import "view"
 
-// Colour device and brand icons from AFK-surf/invar-ui (`invar_icons_color`, plus pure `paint::Shape` conversions
-// of `invar_logos::linux_logo()` and `invar_logos::chrome_logo()` in `color_logo_shapes.pion`).
+// Colour device, picker, and brand icons (`invar_icons_color` registered via `sf::register_color_icons`
+// on Native or lazily decoded from `color_icons.gz` via `sf::register_color_icons_gz` on Web, plus pure
+// `paint::Shape` conversions of `invar_logos::linux_logo()` and `invar_logos::chrome_logo()` in
+// `color_logo_shapes.pion`).
 // Every colour icon renders on a single `view::View` node with zero monochrome tint, zero extra wrapper nodes,
 // and zero `host_image_bytes_known` cache overhead.
 //
-// `is_color_icon`, `is_color_hot_icon`, and `is_color_picker_icon` are pure string checks so startup callers
-// never touch cold icon data. `color_icon_hot_of` holds only the 10 automatic device icons compiled into `sf`;
-// the 79 picker-only icons are registered via `register_color_icons_cold` (Native) or lazy-loaded from
-// `color_icons_cold.gz` via `register_color_icons_cold_gz` (Web).
+// `is_color_icon`, `is_color_asset_icon`, and `is_color_logo` are pure string checks so `sf` carries zero
+// static dependency on `invar_icons_color`. When `color_icons.gz` has not yet arrived on Web, the automatic
+// device icons fall back to monochrome `icon_drawn` shapes in explicit light/dark neutral ink so no icon
+// renders blank under `.tint(0L)`.
 
 ///|
-/// Whether `name` names one of the 10 automatic device colour icons kept on the hot path.
-fn is_color_hot_icon(name : String) -> Bool {
-  match name {
-    "color:server" | "color:monitor" | "color:mini-pc" | "color:mini-pc-studio" | "color:monitor-windows" | "color:laptop-pro" | "color:smartphone-island" | "color:smartphone-android" | "color:foldable-phone" | "color:foldable-phone-open" => true
-    _ => false
-  }
-}
-
-///|
-/// Whether `name` names one of the 79 picker-only colour icons kept off the hot path.
-fn is_color_picker_icon(name : String) -> Bool {
+/// Whether `name` names one of the 89 colour icons carried in `color_icons.gz` / `register_color_icons`.
+fn is_color_asset_icon(name : String) -> Bool {
   match name {
     "color:mail"
     | "color:chat"
@@ -64,13 +56,23 @@ fn is_color_picker_icon(name : String) -> Bool {
     | "color:terminal"
     | "color:cpu"
     | "color:database"
+    | "color:server"
     | "color:hard-drive"
     | "color:battery"
     | "color:laptop"
+    | "color:monitor"
     | "color:smartphone"
+    | "color:mini-pc"
+    | "color:mini-pc-studio"
+    | "color:monitor-windows"
+    | "color:laptop-pro"
+    | "color:smartphone-island"
+    | "color:smartphone-android"
     | "color:calculator"
+    | "color:foldable-phone"
     | "color:foldable-phone-back"
     | "color:foldable-phone-half"
+    | "color:foldable-phone-open"
     | "color:foldable-phone-open-back"
     | "color:foldable-phone-laptop"
     | "color:foldable-phone-tent"
@@ -115,34 +117,35 @@ fn is_color_logo(name : String) -> Bool {
 }
 
 ///|
-/// The `invar_icons_color` drawing for the 10 hot automatic device icons, if `name` matches one.
-fn color_icon_hot_of(name : String) -> Option[invar_icons_color::ColorIcon] {
+/// Whether `name` names a colour device/brand icon (`"color:<name>"`, rendered without monochrome tint).
+pub fn is_color_icon(name : String) -> Bool {
+  is_color_asset_icon(name) || is_color_logo(name)
+}
+
+///|
+/// Monochrome fallback icon key for the 10 automatic device colour icons while `color_icons.gz` is absent on Web.
+/// Every returned key maps to an entry in `invar_icon.pion` so `icon_drawn` works even without `icon_data`.
+fn color_icon_fallback_mono(name : String) -> String {
   match name {
-    "color:server" => Some(invar_icons_color::server())
-    "color:monitor" => Some(invar_icons_color::monitor())
-    "color:mini-pc" => Some(invar_icons_color::mini_pc())
-    "color:mini-pc-studio" => Some(invar_icons_color::mini_pc_studio())
-    "color:monitor-windows" => Some(invar_icons_color::monitor_windows())
-    "color:laptop-pro" => Some(invar_icons_color::laptop_pro())
-    "color:smartphone-island" => Some(invar_icons_color::smartphone_island())
-    "color:smartphone-android" => Some(invar_icons_color::smartphone_android())
-    "color:foldable-phone" => Some(invar_icons_color::foldable_phone())
-    "color:foldable-phone-open" => Some(invar_icons_color::foldable_phone_open())
-    _ => Option::None
+    "color:server" => "server"
+    "color:monitor" | "color:mini-pc" | "color:mini-pc-studio" | "color:monitor-windows" => "monitor"
+    "color:laptop-pro" => "laptop"
+    "color:smartphone-island" | "color:smartphone-android" | "color:foldable-phone" | "color:foldable-phone-open" => "phone"
+    _ => ""
   }
 }
 
 ///|
-/// The `invar_icons_color` drawing for hot automatic device icon key `name` (`"color:<name>"`), if any.
-/// Returns `None` for the 79 cold picker icons, brand logos, monochrome keys, and unknown keys.
-pub fn color_icon_of(name : String) -> Option[invar_icons_color::ColorIcon] {
-  color_icon_hot_of(name)
-}
-
-///|
-/// Whether `name` names a colour device/brand icon (`"color:<name>"`, rendered without monochrome tint).
-pub fn is_color_icon(name : String) -> Bool {
-  is_color_hot_icon(name) || is_color_logo(name) || is_color_picker_icon(name)
+/// Neutral monochrome fallback shapes drawn while `color_icons.gz` has not yet arrived on Web.
+/// Uses explicit non-transparent ink because colour icon nodes apply `.tint(0L)`.
+fn color_icon_fallback_shapes(name : String, size : Double, dark : Bool) -> Array[paint::Shape] {
+  let mono = color_icon_fallback_mono(name)
+  if mono == "" {
+    return []
+  }
+  let pal_ink = if dark { palette_dark().muted } else { palette_light().muted }
+  let ink = if pal_ink != 0L { pal_ink } else if dark { 0xA8AAAEFFL } else { 0x565B62FFL }
+  icon_drawn(mono, size, ink)
 }
 
 ///|
@@ -153,11 +156,11 @@ pub fn color_icon_shapes(name : String, size : Double, dark~ : Bool = false) -> 
     "color:chrome" => return color_chrome_shapes(size)
     _ => ()
   }
-  if color_icon_hot_of(name) is Some(c) {
-    return invar_icons_color::color_shapes(c, size, dark=dark)
-  }
-  if is_color_picker_icon(name) {
-    return cold_color_icon_shapes(name, size, dark)
+  if is_color_asset_icon(name) {
+    return match color_icon_asset_shapes(name, size, dark) {
+      Some(shapes) => shapes
+      None => color_icon_fallback_shapes(name, size, dark)
+    }
   }
   []
 }

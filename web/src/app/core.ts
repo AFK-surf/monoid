@@ -359,7 +359,7 @@ keepHistory(globalThis as { __invarBootConfig?: object });
 await load(appFile("host.js"));
 flushCorePosts();
 backendTracker.seedFromHost(host() as HostBackendLike | undefined);
-const DEFERRED_CARRIED = ["jetbrains_mono.ttf", "math_glyphs.gz", "color_icons_cold.gz", "share_400.gz", "share_600.gz"] as const;
+const DEFERRED_CARRIED = ["jetbrains_mono.ttf", "math_glyphs.gz", "color_icons.gz", "share_400.gz", "share_600.gz"] as const;
 const DEFERRED_RETRY_COOLDOWN_MS = 2000;
 let deferredScheduled = false;
 const deferredLoaded = new Set<string>();

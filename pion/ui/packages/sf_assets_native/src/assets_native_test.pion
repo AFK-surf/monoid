@@ -120,28 +120,28 @@ test "pre-build math.json and math-mac.textrec fixtures match exact SHA-256 and 
   )
 }
 
-test "color_icons_cold_gz length, SHA-256, and exact shape parity across all 79 cold icons" {
-  let gz = color_icons_cold_gz()
-  check_native_assets(gz.length() == 126576, "color_icons_cold_gz must be 126576 bytes")
-  check_native_assets((gz[0].to_int() & 0xFF) == 0x1F, "cold icon gzip magic byte 0")
-  check_native_assets((gz[1].to_int() & 0xFF) == 0x8B, "cold icon gzip magic byte 1")
-  check_native_assets((gz[4].to_int() & 0xFF) == 0, "cold icon gzip mtime byte 0")
-  check_native_assets((gz[9].to_int() & 0xFF) == 0, "cold icon gzip OS byte 0")
+test "color_icons_gz length, SHA-256, and exact shape parity across all 89 color icons" {
+  let gz = color_icons_gz()
+  check_native_assets(gz.length() == 139715, "color_icons_gz must be 139715 bytes")
+  check_native_assets((gz[0].to_int() & 0xFF) == 0x1F, "color icon gzip magic byte 0")
+  check_native_assets((gz[1].to_int() & 0xFF) == 0x8B, "color icon gzip magic byte 1")
+  check_native_assets((gz[4].to_int() & 0xFF) == 0, "color icon gzip mtime byte 0")
+  check_native_assets((gz[9].to_int() & 0xFF) == 0, "color icon gzip OS byte 0")
   check_native_assets(
-    crypto::sha256_hex(gz) == "61f02544c4c7accbca8304f725287fa1b629439eead4f62abaf5fd67ef7c7753",
-    "color_icons_cold_gz exact SHA-256",
+    crypto::sha256_hex(gz) == "7f22200fdc7422182d8e91c86ebf116a797ec2269e9e42f07037f7c9a0777c01",
+    "color_icons_gz exact SHA-256",
   )
   let raw = match flate::gzip_decompress(gz) {
     Ok(b) => b
-    Err(_) => panic("color_icons_cold_gz failed to gunzip")
+    Err(_) => panic("color_icons_gz failed to gunzip")
   }
-  let table = match sf::decode_cold_color_table(raw) {
+  let table = match sf::decode_color_icon_table(raw) {
     Some(t) => t
-    None => panic("color_icons_cold_gz failed CICO decode")
+    None => panic("color_icons_gz failed CICO decode")
   }
-  check_native_assets(sf::cold_color_table_count(table) == 79, "decoded table must contain 79 icons")
+  check_native_assets(sf::color_icon_table_count(table) == 89, "decoded table must contain 89 icons")
 
-  let cold_keys = [
+  let all_keys = [
     "color:mail",
     "color:chat",
     "color:bell",
@@ -181,13 +181,23 @@ test "color_icons_cold_gz length, SHA-256, and exact shape parity across all 79 
     "color:terminal",
     "color:cpu",
     "color:database",
+    "color:server",
     "color:hard-drive",
     "color:battery",
     "color:laptop",
+    "color:monitor",
     "color:smartphone",
+    "color:mini-pc",
+    "color:mini-pc-studio",
+    "color:monitor-windows",
+    "color:laptop-pro",
+    "color:smartphone-island",
+    "color:smartphone-android",
     "color:calculator",
+    "color:foldable-phone",
     "color:foldable-phone-back",
     "color:foldable-phone-half",
+    "color:foldable-phone-open",
     "color:foldable-phone-open-back",
     "color:foldable-phone-laptop",
     "color:foldable-phone-tent",
@@ -222,18 +232,22 @@ test "color_icons_cold_gz length, SHA-256, and exact shape parity across all 79 
     "color:comma-logo",
     "color:comma-logo-tile",
   ]
+  check_native_assets(all_keys.length() == 89, "all_keys must contain 89 icons")
   sf::reset_assets()
   install_native_assets()
-  for k in cold_keys {
+  let mut variants = 0
+  for k in all_keys {
     for size in [16.0, 32.0] {
       for dark in [false, true] {
-        let want = cold_color_icon_shapes(k, size, dark)
+        let want = color_icon_shapes(k, size, dark)
         check_native_assets(want.length() > 0, "native shapes non-empty for " + k)
         let got_native = sf::color_icon_shapes(k, size, dark=dark)
         check_native_assets(got_native == want, "sf native hook parity for " + k)
-        let got_gz = sf::cold_color_shapes_from_table(table, k, size, dark=dark)
+        let got_gz = sf::color_shapes_from_table(table, k, size, dark=dark)
         check_native_assets(got_gz == want, "gzipped table parity for " + k)
+        variants = variants + 1
       }
     }
   }
+  check_native_assets(variants == 356, "expected 89 * 4 = 356 parity variants")
 }
