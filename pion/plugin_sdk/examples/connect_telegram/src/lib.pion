@@ -767,6 +767,18 @@ fn parse_bot_info(body : String) -> Option[(String, String)] {
   }
 }
 
+fn push_card_answer(fs : Array[(String, proto::Json)], labels : Array[String]) -> Unit {
+  let mut all_short = true
+  for s in labels { if s.length() > 256 { all_short = false; break } }
+  if all_short {
+    let arr : Array[proto::Json] = []
+    for s in labels { arr.push(proto::js(s)) }
+    fs.push(("choices", proto::Json::Arr(arr)))
+  } else {
+    fs.push(("text", proto::js(labels.join("\n"))))
+  }
+}
+
 fn ev_base(ty : String, ch : String, tts : String, uid : String, mid : String) -> Array[(String, proto::Json)] {
   let fs : Array[(String, proto::Json)] = [
     ("type", proto::js(ty)),
@@ -956,15 +968,15 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
                   let _ = tg_post(fx, "answerCallbackQuery", proto::obj([("callback_query_id", proto::js(cb.id))]))
                 }
                 None => {
-                  let picked : Array[proto::Json] = []
+                  let picked : Array[String] = []
                   for i in 0..<m.options.length() {
-                    if (m.mask & (1 << i)) != 0 { picked.push(proto::js(m.options[i].label)) }
+                    if (m.mask & (1 << i)) != 0 { picked.push(m.options[i].label) }
                   }
                   if picked.length() > 0 {
                     chat_id = cb.thread_ts
                     let fs = ev_base("card.answered", cb.channel, cb.thread_ts, cb.user.id, cb.id)
                     fs.push(("cardId", proto::js(cb.message.to_string())))
-                    fs.push(("choices", proto::Json::Arr(picked)))
+                    push_card_answer(fs, picked)
                     eid = fx.connect_event(proto::obj(fs))
                   }
                   let _ = tg_post(fx, "answerCallbackQuery", proto::obj([("callback_query_id", proto::js(cb.id))]))
@@ -975,7 +987,7 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
               let choice = match cb.label { Some(l) if l.length() > 0 => l; _ => cb.data }
               let fs = ev_base("card.answered", cb.channel, cb.thread_ts, cb.user.id, cb.id)
               fs.push(("cardId", proto::js(cb.message.to_string())))
-              fs.push(("choices", proto::Json::Arr([proto::js(choice)])))
+              push_card_answer(fs, [choice])
               eid = fx.connect_event(proto::obj(fs))
               let _ = tg_post(fx, "answerCallbackQuery", proto::obj([("callback_query_id", proto::js(cb.id))]))
             }
@@ -983,7 +995,11 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
             if chat_num != 0L {
               if proto::jstr_or(ctx.config, "pairing", "") == "host" {
                 let ch = tg_channel_of(chat_num.to_string())
-                let fs = ev_base("message", ch, ch, user.id, "pair:" + user.id)
+                let pmid = match proto::jget(upd, "message") {
+                  Some(m) => proto::jint_or(m, "message_id", uid).to_string()
+                  None => uid.to_string()
+                }
+                let fs = ev_base("message", ch, ch, user.id, "pair:" + user.id + ":" + pmid)
                 fs.push(("text", proto::js(code.unwrap_or(""))))
                 fs.push(("addressed", proto::Json::Bool(false)))
                 if user.name.length() > 0 {

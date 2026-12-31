@@ -735,8 +735,10 @@ pub fn drain_plugin_connects(w : World, budget_ms~ : Int64 = host_plugins::STOP_
     }
     out
   })
+  let until = clock_monotonic_us() / 1000L + budget_ms
   drained_within(w, all, budget_ms=budget_ms)
-  let _ = drain_builtin_telegram_connects(budget_ms=budget_ms)
+  let left = until - clock_monotonic_us() / 1000L
+  let _ = drain_builtin_telegram_connects(budget_ms=if left > 0L { left } else { 0L })
   host_plugins::connects_changed()
   host_plugins::claims_changed()
 }

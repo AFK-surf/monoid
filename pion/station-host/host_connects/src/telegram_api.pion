@@ -62,8 +62,11 @@ pub fn tg_api_override(v : String) -> Option[String] {
 }
 
 /// Pinned SHA-256 of the built-in `connect_telegram.wasm` binary shipped with this release.
-pub let BUILTIN_TG_WASM_SHA256 : String = "7bc3a9eee589fdb37467e69cf51265d6f359d1f6350c914d5bd0127dccb620bd"
+pub let BUILTIN_TG_WASM_SHA256 : String = "6b4ac7bbaf7ead0f2518b905e8f16933658be0d9dcf4e2270724d91f09e8cbd0"
 let BUILTIN_TG_MAX_WASM_BYTES : Int64 = 1048576L
+// Process-wide latch keyed by explicit `STILLFAIL_TELEGRAM_PLUGIN_WASM` path so `live_connects`
+// and `builtin_telegram` always share one verified decision and one Wasm byte snapshot.
+let BUILTIN_TG_WASM_CACHE : Mutex[Map[String, Result[ImmBytes, String]]] = Mutex::new(Map::new())
 
 /// Whether built-in Telegram plugin mode is requested (`STILLFAIL_TELEGRAM_PLUGIN=1`, default off).
 pub fn telegram_plugin_enabled() -> Bool {
@@ -71,10 +74,17 @@ pub fn telegram_plugin_enabled() -> Bool {
 }
 
 /// Loads the built-in `connect_telegram.wasm` bytes and verifies non-empty content and exact SHA-256 match.
+/// Results are latched per explicit path for the life of the process to avoid native/plugin split-brain.
 pub fn load_builtin_telegram_wasm() -> Result[Bytes, String] {
   let explicit = match station_sys::env_get("STILLFAIL_TELEGRAM_PLUGIN_WASM") {
     Some(p) if p.trim() != "" => p.trim()
     _ => ""
+  }
+  let cached = BUILTIN_TG_WASM_CACHE.with_lock(fn(m) { m.get(explicit) })
+  match cached {
+    Some(Ok(ib)) => return Ok(ib.to_bytes())
+    Some(Err(e)) => return Err(e)
+    None => ()
   }
   let cands : Array[String] = if explicit != "" {
     [explicit]
@@ -85,19 +95,31 @@ pub fn load_builtin_telegram_wasm() -> Result[Bytes, String] {
       "../host_plugins/testdata/connect_telegram.wasm",
     ]
   }
+  let mut res : Result[ImmBytes, String] = Err(if explicit != "" { "STILLFAIL_TELEGRAM_PLUGIN_WASM missing or empty: " + explicit } else { "built-in connect_telegram.wasm not found (set STILLFAIL_TELEGRAM_PLUGIN_WASM)" })
   for path in cands {
     match station_sys::read_file_strict_capped(path, BUILTIN_TG_MAX_WASM_BYTES) {
       Ok(b) if b.length() > 8 => {
         let sha = crypto::sha256_hex(b)
-        if sha == BUILTIN_TG_WASM_SHA256 {
-          return Ok(b)
+        res = if sha == BUILTIN_TG_WASM_SHA256 {
+          Ok(b.to_imm())
+        } else {
+          Err("connect_telegram.wasm sha256 mismatch at " + path + ": got " + sha + ", want " + BUILTIN_TG_WASM_SHA256)
         }
-        return Err("connect_telegram.wasm sha256 mismatch at " + path + ": got " + sha + ", want " + BUILTIN_TG_WASM_SHA256)
+        break
       }
       _ => ()
     }
   }
-  Err(if explicit != "" { "STILLFAIL_TELEGRAM_PLUGIN_WASM missing or empty: " + explicit } else { "built-in connect_telegram.wasm not found (set STILLFAIL_TELEGRAM_PLUGIN_WASM)" })
+  BUILTIN_TG_WASM_CACHE.with_lock(fn(m) {
+    match m.get(explicit) {
+      Some(prev) => { res = prev }
+      None => m.set(explicit, res)
+    }
+  })
+  match res {
+    Ok(ib) => Ok(ib.to_bytes())
+    Err(e) => Err(e)
+  }
 }
 
 /// Whether built-in Telegram plugin mode is active: requires `STILLFAIL_TELEGRAM_PLUGIN=1` AND verified Wasm.

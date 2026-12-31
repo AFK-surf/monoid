@@ -749,8 +749,8 @@ test "connect_telegram: host pairing mode, strict empty allowlist, multi-select 
   for ev in hh_p.connect_events {
     if proto::jstr_or(ev, "type", "") == "message" {
       let mid = proto::jstr_or(ev, "messageId", "")
-      if mid == "pair:777" && proto::jstr_or(ev, "text", "") == "K7Q2M9XA" && proto::jstr_or(ev, "replyTo", "") == "Eve" { saw_start_pair = true }
-      if mid == "pair:779" && proto::jstr_or(ev, "text", "") == "K7Q2M9XB" {
+      if mid == "pair:777:1" && proto::jstr_or(ev, "text", "") == "K7Q2M9XA" && proto::jstr_or(ev, "replyTo", "") == "Eve" { saw_start_pair = true }
+      if mid == "pair:779:3" && proto::jstr_or(ev, "text", "") == "K7Q2M9XB" {
         let nm = proto::jstr_or(ev, "replyTo", "")
         if nm.length() == 199 && !nm.contains("你") { saw_bare_pair = true }
       }
@@ -802,5 +802,22 @@ test "connect_telegram: host pairing mode, strict empty allowlist, multi-select 
     if proto::jstr_or(ev, "type", "") == "message" && proto::jstr_or(ev, "text", "") == "after bad" { saw_after_bad = true }
   }
   ck(saw_after_bad, "message after first-start bad update delivered")
-  ck(hh_p.assert_no_secret_leak().is_ok() && hh_m.assert_no_secret_leak().is_ok() && hh_b.assert_no_secret_leak().is_ok(), "clean")
+
+  // 5) 90-CJK-char button label (270 B > 256 B choice cap) emits `text` (no `choices`) without blocking next message.
+  let long_lbl = "选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选选"
+  let hh_long_cb = new_harness()
+  hh_long_cb.config = proto::obj([("allowedUserIds", proto::Json::Arr([proto::js("42")]))])
+  hh_long_cb.route("POST", tg_url("getMe"), 200, "{\"ok\":true,\"result\":{\"id\":123456,\"username\":\"monoid_test_bot\"}}")
+  hh_long_cb.route("POST", tg_url("answerCallbackQuery"), 200, "{\"ok\":true,\"result\":true}")
+  hh_long_cb.route_asked("POST", tg_url("getUpdates"), "\"timeout\":50", 200, "{\"ok\":true,\"result\":[{\"update_id\":400,\"callback_query\":{\"id\":\"cb-long\",\"from\":{\"id\":42,\"first_name\":\"Lin\"},\"data\":\"sf:0\",\"message\":{\"message_id\":601,\"date\":1,\"chat\":{\"id\":42,\"type\":\"private\"},\"text\":\"Pick\",\"reply_markup\":{\"inline_keyboard\":[[{\"text\":\"" + long_lbl + "\",\"callback_data\":\"sf:0\"}]]}}}},{\"update_id\":401,\"message\":{\"message_id\":602,\"from\":{\"id\":42,\"is_bot\":false,\"first_name\":\"Lin\"},\"chat\":{\"id\":42,\"type\":\"private\"},\"text\":\"after long cb\"}}]}")
+  hh_long_cb.route_asked("POST", tg_url("getUpdates"), "\"offset\":402", 401, "{\"ok\":false,\"description\":\"Unauthorized\"}")
+  ck(hh_long_cb.call(proto::OP_CONNECT_START, proto::obj([])).is_done(), "long callback start")
+  let mut saw_long_text = false
+  let mut saw_after_long = false
+  for ev in hh_long_cb.connect_events {
+    if proto::jstr_or(ev, "type", "") == "card.answered" && proto::jget(ev, "choices").is_none() && proto::jstr_or(ev, "text", "") == long_lbl { saw_long_text = true }
+    if proto::jstr_or(ev, "type", "") == "message" && proto::jstr_or(ev, "text", "") == "after long cb" { saw_after_long = true }
+  }
+  ck(saw_long_text && saw_after_long, "long callback fell back to text and next message arrived")
+  ck(hh_p.assert_no_secret_leak().is_ok() && hh_m.assert_no_secret_leak().is_ok() && hh_b.assert_no_secret_leak().is_ok() && hh_long_cb.assert_no_secret_leak().is_ok(), "clean")
 }
