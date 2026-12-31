@@ -37,6 +37,16 @@ fn drain_archived(w : World, db : sql_db::Db, owner : TurnOwner, remoting : Remo
     sched_proposals_withdraw_session(db, remoting.box, key, clock_now_ms(w))
     let _ = label_share_withdraw_session(db, remoting.box, key, clock_now_ms(w))
     match devices { Some(d) => d.notify_session_archived(key); None => () }
+    match remoting.garden_chat {
+      Some(gc) => {
+        let ws = match db.first("SELECT ws FROM sessions WHERE key = ?1 LIMIT 1", [base_codec::json_str(key)]) {
+          Ok(Some(row)) => text_column(row, "ws")
+          _ => ""
+        }
+        gc.mark_session_archived(ws, key)
+      }
+      None => ()
+    }
   }
   owner.archived.clear()
 }

@@ -281,6 +281,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   jobs.fence_pending = !jobs.fence_resolved
   remoting.xshare = xshare
   remoting.plugins = plugins
+  remoting.garden_chat = garden_chat
   if let Some(h) = upkeep { remoting.clones.active = h.pass.clones }
   match sched_policy_ensure(db) { Ok(_) => (); Err(e) => io_eprintln(w,"scheduling: " + e) }
   // (a store locked as it was opened may lack it yet)
