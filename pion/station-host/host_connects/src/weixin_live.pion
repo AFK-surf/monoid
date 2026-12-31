@@ -360,7 +360,7 @@ pub fn run_weixin_worker(
       Ok((status, body, _)) if status >= 200 && status < 300 => {
         let deliver_fn = fn(ev : ConnectInboundEvent) -> Bool {
           if !is_current() { return false }
-          let ack_ch : Channel[Bool] = Channel::new(INBOUND_ACK_ROOM)
+          let ack_ch : Channel[InboundAck] = Channel::new(INBOUND_ACK_ROOM)
           let stamped = ConnectInboundEvent::{
             kind: ev.kind,
             connect_id: ev.connect_id,
@@ -385,8 +385,8 @@ pub fn run_weixin_worker(
           }
           if !inbound.send(move stamped) { return false }
           match ack_ch.recv() {
-            Some(ok) => ok
-            None => false
+            Some(InboundAck::Taken) | Some(InboundAck::Dropped) => true
+            _ => false
           }
         }
         match weixin_process_poll_batch_checked(data, cfg, st, body, is_current, deliver_fn) {

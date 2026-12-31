@@ -112,21 +112,18 @@
   station's (`station_says.pion`); `station_says_test.pion` refuses a station entry written any other way but those it
   lists with why. An entry kept for the app alone (a card's, an agent's word) is never posted by default. Why: notices
   written straight to the store never reached people's Slack or Feishu thread.
-- A connect message is told taken to its platform's reader (`ack`) only once kept: written here, or answered by the
-  station its thread is with (any answer, whatever its `delivered` says, but `THREAD_WENT`: it goes after its thread).
-  One with no settled route is left untold: it comes again, kept once by its ts. A thread's first station is pinned and
-  marked (`connect_route_intents`) by the actor before any job hands it the message; the mark goes only as that station
-  takes it, refuses it outright, or the tidy finds its pin changed, its station gone or it too old, never because a
-  station went quiet.
-- A Telegram message the actor fails to take is acked false and comes again, and its thread is told nothing, except a
-  refusal for good. It is passed (acked true, told once) only when not stopping, it failed 5 times of its own, first 10 min
-  ago, no error is the station's (`tg_failure_transient`), <5 messages of the connect passed in the hour, and a 64 KiB
-  write probe succeeds with no wait (counts in memory, `telegram_passed.pion`; button presses marked for the reader).
-- Plugin `v1alpha2` inbound events hold their cursor by `ev.ack` using the same refusal/hold/`telegram_pass_settled`
-  rules at the `connects_live.pion` entry; on permanent refusal or pass there, or when
-  `PeerConnectRouteJob::finish_plugin_undelivered` finds no reachable/accepting station, release `ev.ack(true)` first
-  (marking `plugin-card` events for `delivery_dropped`) before enqueueing the deduplicated notice to `run.inbox` so the
-  driver never deadlocks on itself.
+- A connect message is told taken (`ack`) only once kept: written here, or answered by its thread's station (except
+  `THREAD_WENT`: it follows its thread). One with no settled route stays untold (except plugin `v1alpha2`: see below)
+  and comes again, kept once by its ts. The actor pins and marks (`connect_route_intents`) a thread's first station
+  before handover; the mark clears only when taken, refused outright, or tidy sees its pin changed, station gone, or
+  too old—never on silence.
+- A Telegram message the actor fails to take is acked false and comes again, silent unless refused for good. It is
+  passed (acked true, told once) only when not stopping, 5 own failures starting 10 min ago, no station error
+  (`tg_failure_transient`), <5 passed/h, and a non-blocking 64 KiB write probe succeeds (`telegram_passed.pion`).
+- Plugin `v1alpha2` events hold their cursor via `ev.ack` (`Channel[InboundAck]`) under the same
+  refusal/hold/`telegram_pass_settled` rules. On permanent refusal, pass, or `finish_plugin_undelivered` (incl.
+  `GoneDrop`/`not_followed`), release `ev.ack` first (`Dropped` for `plugin-card`, else `Taken`, per delivery) before
+  non-blocking `plugin_away_key` notice enqueue so the driver never deadlocks.
 - A local setup failure, agent disconnect, or stopped station or runner ends the turn on its account
   (`local_failure.pion`). Only explicit `model_unsupported` (`TurnFailKind::ModelUnsupported` or
   `model_unsupported:` prefix) switches accounts and caches negative model support; generic/unknown

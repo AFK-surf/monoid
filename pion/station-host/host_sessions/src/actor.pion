@@ -49,10 +49,10 @@ fn handle_plugin_card_event(
           false
         }
       }
-      match ev.ack { Some(ch) => { let _ = ch.send(ok) }; None => () }
+      match ev.ack { Some(ch) => { let _ = ch.send(if ok { host_connects::InboundAck::Taken } else { host_connects::InboundAck::Refused }) }; None => () }
     }
     ConnectInboundRoute::ForwardFailed => {
-      match ev.ack { Some(ch) => { let _ = ch.send(false) }; None => () }
+      match ev.ack { Some(ch) => { let _ = ch.send(host_connects::InboundAck::Refused) }; None => () }
     }
     ConnectInboundRoute::Handled => ()
   }

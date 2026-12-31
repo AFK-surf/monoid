@@ -162,7 +162,7 @@ fn settle_or_refuse_stopping(w : Option[World], db : sql_db::Db, req : Request, 
 }
 
 // A closed channel leaves delivery unsettled. A false reply would count a Telegram pairing code as wrong.
-fn close_inbound_ack(ack : Option[Channel[Bool]]) -> Unit {
+fn close_inbound_ack(ack : Option[Channel[host_connects::InboundAck]]) -> Unit {
   if let Some(ch) = ack { ch.close() }
 }
 

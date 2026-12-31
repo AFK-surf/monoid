@@ -933,7 +933,7 @@ fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner,
   let eff_quoted = if quoted != "" { quoted } else { ev.quoted }
   match handle_connect_inbound_in_db(db, data, home, now, ev, auto=auto, made=made, hub_description=local_desc, workspace_pick=Some(workspace_pick), picked=picked, begun=begun, refused=refused, said=said, quoted=eff_quoted, quoted_text=quoted_text, quoted_files_json=quoted_files_json, own_bots=owner.connect_bots, cfg_json=cfg, on_rows=owner_rows_sink(owner), console_only=Some(console_only), went=if refusal.is_none() && is_routed_station_connect_kind(ev.kind, field(local_desc, "mode")) { THREAD_WENT } else { "" }) {
     Ok(v) => {
-      match ack { Some(ch) => { let _ = ch.send(true) }; None => () }
+      match ack { Some(ch) => { let _ = ch.send(host_connects::InboundAck::Taken) }; None => () }
       // Fence 4: `prepared` S_B never self-activates on inbound; real non-bot messages trigger off-actor route-truth check.
       if !ev.from_bot && !ev.kind.ends_with("-edit") {
         handoff_maybe_verify_prepared_for_thread(db, data, owner, ev.connect_id, ev.channel, ev.thread_ts)

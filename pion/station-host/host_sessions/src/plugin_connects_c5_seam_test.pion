@@ -482,7 +482,7 @@ test "C5 P1-4: real telegram wasm via plugin_v2_deliver_event holds offset and a
     c5_ck(c5_kv_get(data, ws, store_id, "tg:offset") != Some("701"), "offset must not advance before ack")
 
     // Actor refuses (simulates SQLite error) -> synchronize on degraded status (no sleep!).
-    match ev0.ack { Some(ch) => { let _ = ch.send(false) }; None => panic("missing ack 0") }
+    match ev0.ack { Some(ch) => { let _ = ch.send(host_connects::InboundAck::Refused) }; None => panic("missing ack 0") }
     c5_ck(degraded_ch.recv_timeout(5000L) is Ok(Some(true)), "degraded status emitted on delivery_failed")
     c5_ck(async_ch.try_recv() is Err(_), "must back off instead of immediately re-polling")
     c5_ck(c5_kv_get(data, ws, store_id, "tg:offset") != Some("701"), "offset must remain held after delivery_failed")
@@ -506,7 +506,7 @@ test "C5 P1-4: real telegram wasm via plugin_v2_deliver_event holds offset and a
       Ok(false) => panic("expected stored=true")
       Err(e) => panic("db store failed: " + e)
     }
-    match ev1.ack { Some(ch) => { let _ = ch.send(true) }; None => panic("missing ack 1") }
+    match ev1.ack { Some(ch) => { let _ = ch.send(host_connects::InboundAck::Taken) }; None => panic("missing ack 1") }
     let job2 = match async_ch.recv_timeout(5000L) { Ok(Some(j)) => j; _ => panic("missing poll 2") }
     let body2 = match job2.requests[0].body { Some(b) => b.to_bytes().to_string(); None => "" }
     c5_ck(body2.contains("\"offset\":701"), "offset did not advance to 701 after ack: " + body2)
@@ -672,7 +672,7 @@ test "C5 P1-6: handle_plugin_card_event settles claimed card with isolation and 
   c5_ck(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s_lin','" + inst + "',0)", []) is Ok(_), "join")
   let _ = c5_insert_card(db, 1L, "s_lin", "777", card_json, now + 1L)
 
-  let mk_card_ev = fn(ev_ws : String, ev_inst : String, uid : String, mid : String, ans : String, ack : Option[Channel[Bool]]) -> host_connects::ConnectInboundEvent {
+  let mk_card_ev = fn(ev_ws : String, ev_inst : String, uid : String, mid : String, ans : String, ack : Option[Channel[host_connects::InboundAck]]) -> host_connects::ConnectInboundEvent {
     host_connects::ConnectInboundEvent::{
       kind: "plugin-card", connect_id: ev_inst, workspace: ev_ws, surface: "plugin:" + C5_TG_ID,
       channel: "tg_-1001", thread_ts: "tg_-1001", message_ts: mid,
@@ -685,24 +685,24 @@ test "C5 P1-6: handle_plugin_card_event settles claimed card with isolation and 
 
   // Wrong user, wrong instance, wrong workspace -> 0 closed_cards (isolation intact).
   for bad in [(ws, inst, "9002"), (ws, "tg-b", "9001"), ("ws_other", inst, "9001")] {
-    let a : Channel[Bool] = Channel::new(1)
+    let a : Channel[host_connects::InboundAck] = Channel::new(1)
     c5_ck(!handle_plugin_card_event(w, db, data, owner, remoting, None, None, pool, pool, stop, mk_card_ev(bad.0, bad.1, bad.2, "777", "Approve", Some(a))), "unmatched must not press")
-    c5_ck(a.try_recv() is Ok(Some(true)), "unmatched card press handled cleanly")
+    c5_ck(a.try_recv() is Ok(Some(host_connects::InboundAck::Taken)), "unmatched card press handled cleanly")
   }
   c5_ck(c5_count(db, "SELECT COUNT(*) AS n FROM closed_cards") == 0L, "isolation kept closed_cards empty")
 
   // Right user/instance/workspace through REAL `handle_plugin_card_event` closes 1 row and returns true.
-  let ok_ack : Channel[Bool] = Channel::new(1)
+  let ok_ack : Channel[host_connects::InboundAck] = Channel::new(1)
   let pressed = handle_plugin_card_event(w, db, data, owner, remoting, None, None, pool, pool, stop, mk_card_ev(ws, inst, "9001", "777", "Approve", Some(ok_ack)))
-  c5_ck(ok_ack.try_recv() is Ok(Some(true)) && pressed, "claimed card settled through handle_plugin_card_event")
+  c5_ck(ok_ack.try_recv() is Ok(Some(host_connects::InboundAck::Taken)) && pressed, "claimed card settled through handle_plugin_card_event")
   c5_ck(c5_count(db, "SELECT COUNT(*) AS n FROM closed_cards") == 1L, "exactly 1 closed_cards row")
 
   // SQLite error on second card -> `handle_plugin_card_event` MUST ack `false` (never silently drop).
   let _ = c5_insert_card(db, 1L, "s_lin", "779", card_json, now + 15L)
   c5_ck(db.exec("CREATE TRIGGER c5_card_boom BEFORE INSERT ON closed_cards BEGIN SELECT RAISE(ABORT, 'disk full'); END") is Ok(_), "boom trigger")
-  let err_ack : Channel[Bool] = Channel::new(1)
+  let err_ack : Channel[host_connects::InboundAck] = Channel::new(1)
   c5_ck(!handle_plugin_card_event(w, db, data, owner, remoting, None, None, pool, pool, stop, mk_card_ev(ws, inst, "9001", "779", "Approve", Some(err_ack))), "DB error must not report pressed")
-  c5_ck(err_ack.try_recv() is Ok(Some(false)), "DB error on plugin-card MUST ack false")
+  c5_ck(err_ack.try_recv() is Ok(Some(host_connects::InboundAck::Refused)), "DB error on plugin-card MUST ack false")
   c5_ck(db.exec("DROP TRIGGER c5_card_boom") is Ok(_), "drop trigger")
 
   // Also exercise connects_live.pion path (`handle_connect_inbound_in_db`).

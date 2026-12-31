@@ -11,7 +11,7 @@ fn taken_by_actor(s : Scope, out : Channel[host_connects::ConnectInboundEvent], 
       match raw.recv_timeout(50L) {
         Ok(Some(ev)) => {
           if ev.kind == "slack" || ev.kind == "slack-edit" || ev.kind == "feishu" || ev.kind == "telegram" {
-            match ev.ack { Some(ch) => { let _ = ch.send(true) }; None => () }
+            match ev.ack { Some(ch) => { let _ = ch.send(host_connects::InboundAck::Taken) }; None => () }
           }
           if !out.send(move ev) { break }
         }
