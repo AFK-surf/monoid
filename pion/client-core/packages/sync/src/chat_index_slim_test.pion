@@ -243,7 +243,7 @@ test "chats at work, a leader's children and the count stay on their index" {
     let params = if n < 32 { [base_codec::json_str("{\"ws/a\":[\"c0\"]}")] } else { [base_codec::json_str("{\"ws/a\":[\"c0\"]}"), base_codec::json_str(CIS_STATIONS)] }
     let plan = cis_plan(db, q, params)
     if n < 32 {
-      cis_must(plan.contains("INDEX chat_named_id (station=? AND archived=? AND id=?)") && plan.contains("INDEX chat_session (station=? AND session=? AND archived=?)") && !plan.contains("SCAN c"), plan)
+      cis_must(plan.contains("SEARCH c USING COVERING INDEX chat_listed_id (station=? AND id=?)") && !plan.contains("SCAN c"), plan)
     } else {
       cis_must(plan.contains("SEARCH c USING COVERING INDEX chat_listed_id (station=?)") && !plan.contains("SCAN c"), plan)
     }

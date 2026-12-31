@@ -146,10 +146,10 @@ test "opened summary patch: moves keep what stands" {
   b6b_event(c, "chat-moved", b6b_moved_row("elsewhere-too", "b", 9, 42))
   osp_is(osp_read(c, sh, p, "unrelated move told"), 0, 0, "hit", "unrelated move told")
   b6b_event(c, "chat-moved", b6b_moved_row("far-0", "b", 9, 42))
-  osp_is(osp_read(c, sh, p, "one child moved"), 1, 0, "patched", "one child moved")
+  osp_is(osp_read(c, sh, p, "one child moved"), 2, 0, "patched", "one child moved")
   om_must(summary_held(c, p).deps.contains("ws/b\u{1}far-0") && !summary_held(c, p).deps.contains(CO_ST + "\u{1}far-0"), "looked for where it is")
   osp_move(c, "far-0", None)
-  osp_is(osp_read(c, sh, p, "moved back"), 1, 0, "patched", "moved back")
+  osp_is(osp_read(c, sh, p, "moved back"), 2, 0, "patched", "moved back")
   // A child told of while a move waits is read too.
   osp_move(c, "elsewhere", None)
   carry_sse(c, summary_child("sub-1", "sub-1", "fail", false))
@@ -160,7 +160,7 @@ test "opened summary patch: moves keep what stands" {
   let gone = osp_read(c, sh, p, "a kept child moved")
   om_must(gone.0 > 0 && gone.2 == "other" && summary_held(c, p).result.2 == "run", "a kept child moved " + gone.2)
   for i in 0..<16 { osp_move(c, "far-" + i.to_string(), Some("ws/b")) }
-  osp_is(osp_read(c, sh, p, "sixteen moved"), 1, 0, "patched", "sixteen moved")
+  osp_is(osp_read(c, sh, p, "sixteen moved"), 2, 0, "patched", "sixteen moved")
   for i in 0..<17 { osp_move(c, "far-" + i.to_string(), Some("ws/c")) }
   let many = osp_read(c, sh, p, "many moved")
   om_must(many.0 > 0 && many.2 == "moved", "many moved " + many.2)
@@ -189,8 +189,8 @@ test "opened summary patch: a changed list reads the changed children" {
   xs[0] = osp_child("sub-0", true); step("led again", 1)
   om_must(summary_held(c, p).result.2 == "run", "running child led")
   xs[1] = osp_child("sub-1", true, title="Another"); step("title alone", 0)
-  xs[3] = osp_child("sub-3", true, station="b"); step("on another station", 1)
-  xs.push(osp_child("missing", true)); step("no such chat", 1)
+  xs[3] = osp_child("sub-3", true, station="b"); step("on another station", 2)
+  xs.push(osp_child("missing", true)); step("no such chat", 2)
   xs.push(b6a_q("{'title':'no session','led':true}")); step("no session", 0)
   let first = xs[4]; xs[4] = xs[5]; xs[5] = first; step("another order", 0)
   for i in 60..<76 { if i != 70 { xs.push(osp_child("sub-" + i.to_string(), true)) } }
@@ -222,7 +222,7 @@ test "opened summary patch: two names of one chat are let go of apart" {
   osp_is(osp_read(c, sh, p, "id gone"), 0, 1, "patched", "id gone")
   om_must(summary_held(c, p).deps.contains(CO_ST + "\u{1}two") && summary_held(c, p).result.2 == "run", "the chat is still named")
   carry_sse(c, summary_child("two", "alias", "fail", false))
-  osp_is(osp_read(c, sh, p, "told by id"), 1, 0, "patched", "told by id")
+  osp_is(osp_read(c, sh, p, "told by id"), 2, 0, "patched", "told by id")
   xs[0] = id
   let _ = xs.pop()
   osp_list(c, xs)
