@@ -240,17 +240,29 @@ test "a station's screen tab with no title is named by its kind, and a tab of no
   if !(station_tab_name(src, android) == Some(sf::t("core-views.screen.kind.android"))) { panic("an Android screen") }
   let sim = "screen:[\"ws1/st1\",\"sim1\"]"
   if !(station_tab_name(src, sim) == Some(sf::t("core-views.screen.kind.simulator"))) { panic("a simulator") }
-  // (its mark as its name: an Android screen's a phone, a browser's the web)
+  let simulator_id = "screen:[\"ws1/st1\",\"simulator:UDID-1\"]"
+  let sim_prefix = "screen:[\"ws1/st1\",\"sim:A1\"]"
+  // (its mark as its name: an Android screen's or simulator's a phone, a browser's the web)
   let blank = sfbase::made_source(topic=fn(name, _) { if name == "screenCard" { card("") } else { Option::None } })
   match side_mark_of(blank, r, Option::None, android) {
     SideMark::Icon("phone") => ()
     _ => panic("an Android screen marked otherwise than a phone")
+  }
+  match side_mark_of(blank, r, Option::None, simulator_id) {
+    SideMark::Icon("phone") => ()
+    _ => panic("a simulator: screen marked otherwise than a phone")
+  }
+  match side_mark_of(blank, r, Option::None, sim_prefix) {
+    SideMark::Icon("phone") => ()
+    _ => panic("a sim: screen marked otherwise than a phone")
   }
   match side_mark_of(blank, r, Option::None, browser) {
     SideMark::Icon("web") => ()
     _ => panic("a browser's screen marked otherwise than the web")
   }
   if !(station_tab_name(blank, android) == Some(sf::t("core-views.screen.kind.android"))) { panic("an Android screen of no kind said") }
+  if !(station_tab_name(blank, simulator_id) == Some(sf::t("core-views.screen.kind.simulator"))) { panic("a simulator: screen of no kind said") }
+  if !(station_tab_name(blank, sim_prefix) == Some(sf::t("core-views.screen.kind.simulator"))) { panic("a sim: screen of no kind said") }
   if !(station_tab_name(blank, browser) == Some(sf::t("core-views.screen.kind.browser"))) { panic("a browser's screen of no kind said") }
   let desk = "screen:[\"ws1/st1\",\"main\"]"
   if !(station_tab_name(src, desk) == Some(sf::t("web-pages.screen.section"))) { panic("a desktop's screen") }

@@ -201,7 +201,7 @@ fn remote_station_rows(src : sfbase::Source, address : String, asks_t : Bool, me
     }
     let id = settings::text(sv, "id")
     let agent = settings::flag(sv, "agent")
-    let is_android = id.starts_with("android:")
+    let is_android = sfbase::screen_is_android_id(id)
     let sim_kind = if is_android {
       sf::t("core-views.screen.kind.android")
     } else {
@@ -722,13 +722,12 @@ fn remote_screen_info(src : sfbase::Source, station : String, screen : String) -
 }
 
 ///|
-/// A remote tab's display title: explicit `at.title`, else live `screens` title, else `"浏览器标签页"` for `browser:*`
-/// ids (never raw target IDs), else `sfbase::remote_page_title`.
+/// A remote tab's display title: explicit `at.title`, else live `screens` title, else `sfbase::remote_page_title`
+/// (which falls back to the localized kind label for `browser:`, `android:`, `simulator:`, and `sim:` ids).
 fn remote_screen_title(p : sfbase::Page, live_title : String) -> String {
   match p {
     sfbase::Page::Screen(at) if at.title != "" => at.title
     sfbase::Page::Screen(_) if live_title != "" => live_title
-    sfbase::Page::Screen(at) if at.screen.starts_with("browser:") => sf::t("core-views.screen.kind.browser")
     _ => sfbase::remote_page_title(p)
   }
 }

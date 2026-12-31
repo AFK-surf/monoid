@@ -128,7 +128,7 @@ fn side_tab_title(f : TabFull) -> String {
 /// place: sfapp's lone_tree): a screen's title, a terminal's folder, a chat's tab's name; never empty for those.
 pub fn window_title(p : Page) -> String {
   match p {
-    Page::Screen(at) => if at.title != "" { at.title } else { at.screen }
+    Page::Screen(at) => if at.title != "" { at.title } else { screen_id_fallback_title(at.screen).unwrap_or(at.screen) }
     Page::Terminal(at) => if at.cwd != "" { at.cwd } else { svc("web-pages.terminal.title") }
     .SideTab(f) => side_tab_title(f)
     .DriveRead(at) | .DrivePlay(at) => dv_name(at.path)
