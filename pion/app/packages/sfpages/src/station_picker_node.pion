@@ -442,7 +442,7 @@ fn sp_preset_constraint_bar(
       Some(codec::Json::False) => false
       _ => preset_picked_own(v)
     }
-    let (use_at, _, _) = sp_preset_action_address(src, w, v)
+    let (use_at, _, _) = signals::untracked(fn() { sp_preset_action_address(src, w, v) })
     if use_at != "" {
       sf::button_node(bar, fn() {
         if is_own { sf::t("web-main.preset.edit") } else { sf::t("web-main.preset.copyNamed", args=[("name", settings::text(v, "presetName"))]) }
@@ -603,23 +603,34 @@ pub fn open_station_picker(src : sfbase::Source, w : sfbase::Workspace, v : Opti
     if !next_on && mode_sig.untracked() == "stations" {
       let cur = ids_sig.untracked()
       if cur.length() >= 2 {
-        let kept_ids = sp_filter_listed_ids(cur, signals::untracked(list_fn))
-        if kept_ids.is_empty() {
-          if restricted {
-            on_reset_preset(fn() { })()
-          } else {
-            mode_sig.set("all")
-            labels_sig.set([])
-            ids_sig.set([])
-            sp_pick_all(src, w.id)
-          }
+        // Check against the FULL workspace roster (including offline in-roster stations), NOT `list_fn()`
+        // which may contain only online/core-filtered stations (avoiding accidental reset/widening to C).
+        let roster_opt = if w.id == "" {
+          None
         } else {
-          let prev = snap_state()
-          let first = kept_ids[0]
-          mode_sig.set("station")
-          labels_sig.set([])
-          ids_sig.set([first])
-          sp_pick_single(src, w.id, first, on_err=restore_state(prev))
+          match sfbase::stations_view_of(src.topic("stations", collections::ordered_map_from_array([("scope", codec::Json::String(w.id))])).get().value) {
+            Some(xs) => Some(collections::arr_map(xs.to_array(), sp_typed_station_to_json))
+            None => None
+          }
+        }
+        match sp_collapse_multi_ids(cur, roster_opt) {
+          Some(first) => {
+            let prev = snap_state()
+            mode_sig.set("station")
+            labels_sig.set([])
+            ids_sig.set([first])
+            sp_pick_single(src, w.id, first, on_err=restore_state(prev))
+          }
+          None => {
+            if restricted {
+              on_reset_preset(fn() { })()
+            } else {
+              mode_sig.set("all")
+              labels_sig.set([])
+              ids_sig.set([])
+              sp_pick_all(src, w.id)
+            }
+          }
         }
       }
     }

@@ -2,7 +2,9 @@ import "codec"
 import "collections"
 import "core_bus"
 import "settings"
+import "sf"
 import "sfbase"
+import "ui"
 
 ///|
 test "a draft's workspace: its station's, or a new chat's own" {
@@ -208,4 +210,70 @@ test "sp_picker_uses_core_list respects presetModel and sp_filter_listed_ids dro
   // st1 removed, st2 offline (still in roster), st3 online -> keeps [st2, st3].
   let kept = sp_filter_listed_ids(["st1", "st2", "st3"], [mk("st2", false), mk("st3", true)])
   if !(kept == ["st2", "st3"]) { panic("expected [st2, st3], got " + kept.join(",")) }
+  // Closing multi-select with selected=[A, B], offline B still in full roster, online C only in newChat.stations:
+  // must keep B (never return None / resetPresetScope / allStations to widen onto C).
+  let roster = [mk("B", false), mk("C", true)]
+  match sp_collapse_multi_ids(["A", "B"], Some(roster)) {
+    Some("B") => ()
+    other => panic("expected Some(B) against full roster, got " + other.unwrap_or("None"))
+  }
+  // While roster has not arrived yet (None), preserves cur[0] instead of resetting.
+  match sp_collapse_multi_ids(["A", "B"], None) {
+    Some("A") => ()
+    other => panic("expected Some(A) before roster arrives, got " + other.unwrap_or("None"))
+  }
+  // Only when every selected ID is confirmed absent from the full roster does collapse return None.
+  if sp_collapse_multi_ids(["A", "X"], Some(roster)).is_some() { panic("expected None when all selected left roster") }
+}
+
+test "open_station_picker closing multi-select checks full roster and keeps offline B without resetPresetScope" {
+  sfbase::reset()
+  settings::reset()
+  sf::set_words(sfbase::fill)
+  sf::presenters_reset()
+  let st_row = fn(id : String, name : String, online : Bool) {
+    core_bus::TypedStationRow::{ ..settings::station_row_sample("ws1/" + id, name, online=online), id }
+  }
+  let head : codec::Json = codec::Json::Array([])
+  let typed = core_bus::TypedView::Stations(core_bus::Rows::of([st_row("B", "Elm", false), st_row("C", "Oak", true)]))
+  let view_j = codec::Json::Object(collections::ordered_map_from_array([
+    ("preset", codec::Json::String("pr-1")),
+    ("presetStations", codec::Json::True),
+    ("stationMode", codec::Json::String("stations")),
+    ("selectedStations", codec::Json::Array([codec::Json::String("A"), codec::Json::String("B")])),
+    ("stations", codec::Json::Array([sp_typed_station_to_json(st_row("C", "Oak", true))])),
+  ]))
+  let picks : Array[codec::Json] = []
+  let was = sfbase::chats_typed_lookup.v
+  sfbase::chats_typed_lookup.v = fn(v) {
+    if physical_equal(v, head) { Some(typed) } else { Option::None }
+  }
+  let src = sfbase::made_source(
+    topic=fn(name, _params) {
+      if name == "stations" { Some(head) }
+      else if name == "newChat" { Some(view_j) }
+      else { Option::None }
+    },
+    call=fn(name, params, done) {
+      if name == "newChat.pick" { picks.push(params) }
+      done(Ok(codec::Json::Object(collections::ordered_map_from_array([]))))
+    },
+  )
+  let w = sfbase::Workspace::{ id: "ws1", name: "Core", emoji: "", icon: "", email: "" }
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    sf::presented_nodes(root, loc="src/sfpages/station_pick_wbtest_test.pion@stillfail")
+  }, w=390.0, h=700.0, platform=0, loc="src/sfpages/station_pick_wbtest_test.pion@stillfail")
+  open_station_picker(src, w, Some(view_j), from=.Unanchored)
+  t.run_for(ui::move_most_ms)
+  let label = sf::t("web-main.newChat.multiSelect")
+  let (x, y, rw, rh) = collections::opt_unwrap(t.rect_of(label))
+  t.tap(x + rw / 2.0, y + rh / 2.0)
+  t.run_for(ui::move_most_ms)
+  sfbase::chats_typed_lookup.v = was
+  if picks.length() != 1 { panic("expected 1 newChat.pick call, got " + picks.length().to_string()) }
+  let p = Some(picks[0])
+  if settings::text(p, "station") != "B" { panic("expected station=B, got " + picks[0].stringify()) }
+  if settings::flag(p, "resetPresetScope") { panic("must not send resetPresetScope: " + picks[0].stringify()) }
+  if settings::flag(p, "allStations") { panic("must not send allStations: " + picks[0].stringify()) }
 }

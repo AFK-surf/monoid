@@ -717,6 +717,16 @@ fn ClientCore::choose_new_chat_made(self : ClientCore, scope_ws : String) -> bas
   let mut st = match station {
     Some(s) => s
     None => {
+      if binds_model is Some(pm) {
+        let kept_m : Array[base_codec::Json] = []
+        self.prewarm_auto_model_overviews("", stations_shown, check_ws=false)
+        for row in stations_shown {
+          if cj_string(row, "station").is_some() && self.choose_runs_bound(row_text(row, "station"), pm) {
+            kept_m.push(row)
+          }
+        }
+        set("stations", base_codec::json_arr(kept_m))
+      }
       if auto_mode {
         let (bk, pk) = target_empty_keys(target)
         set("blocked", base_codec::json_str(bk))

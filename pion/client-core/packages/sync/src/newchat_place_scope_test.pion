@@ -264,6 +264,61 @@ test "real SQLite P1-1: transient sql_workspace_one failure inside read scope ne
   base.dispose()
 }
 
+test "real SQLite P1-2: transient sql_workspace_one recovers on bound-model All place and narrowed GPU off retry" {
+  // (a) Bound-model All preset calling newChat.place (empty station and offline stale B) recovers onto compatible A.
+  let ov_codex = "{\"accountSubsets\":true,\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"p1\",\"runtimes\":[\"codex\"],\"models\":[\"gpt-6-astra\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}],\"autoChats\":{\"enabled\":false}}"
+  let ov_claude = "{\"accountSubsets\":true,\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"p2\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}],\"autoChats\":{\"enabled\":false}}"
+  for shown_arg in ["", OPS_WS + "/st2"] {
+    let (rt, core, meter, sts, base) = ncp_real_open("ncp-p1-2a", [("st1", ov_codex), ("st2", ov_claude)], shown_idx=0)
+    let pid = ch_s(ch_ok(core, 1, "preset.add", "{\"station\":\"" + OPS_WS + "/st1\",\"name\":\"CodexAll\",\"instructions\":\"\",\"dirs\":[],\"model\":{\"runtime\":\"codex\",\"model\":\"gpt-6-astra\"}}"), "id")
+    let _ = ch_ok(core, 2, "newChat.pick", "{\"scope\":\"" + OPS_WS + "\",\"preset\":\"" + pid + "\",\"presetStation\":\"" + OPS_WS + "/st1\"}")
+    if shown_arg != "" {
+      core.set_choose_host(fn(a : String) -> Bool { a != OPS_WS + "/st2" }, fn() -> Int64 { 1000000L })
+    }
+    core.station_searches.workspace_docs.clear()
+    ncp_reset_cold(core)
+    core.db.invalidate_caches()
+    meter.fail_once = store::sql_workspace_one()
+    meter.fail_addr = ""
+    let mut got : Option[Result[Option[(String, Option[String])], protocol::CoreError]] = None
+    core.choose_place_new(OPS_WS, shown_arg, "new:p1-2a", "new", fn(r) { got = Some(r) })
+    let _ = rt.run_ready()
+    if sts[0].count("POST", "/scheduling/place") > 0 { sts[0].answer("POST", "/scheduling/place", 200, CP_OFF) }
+    let _ = rt.run_ready()
+    ncp_must(meter.fails == 1, "p1-2a transient failure fired once, got " + meter.fails.to_string())
+    match got {
+      Some(Ok(Some((st, _)))) => ncp_must(st == OPS_WS + "/st1", "p1-2a lands on compatible st1, got " + st)
+      _ => panic("p1-2a expected Ok(st1) for shown=" + shown_arg)
+    }
+    base.dispose()
+  }
+
+  // (b) GPU label preset narrowed to [st1, st2] recovers from single sql_workspace_one failure inside before().
+  let ov_gpu = "{\"accountSubsets\":true,\"viewer\":{\"via\":\"mesh\"},\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"autoChats\":{\"enabled\":false,\"canEdit\":false},\"scheduling\":{\"station\":{\"labels\":{\"gpu\":\"true\"}}},\"profiles\":[{\"id\":\"p1\",\"name\":\"Work\",\"enabled\":true,\"runtimes\":[\"claude\"],\"access\":{\"kind\":\"subscription\",\"key\":\"\"},\"home\":\"/h\",\"homeExists\":true,\"models\":[\"claude-opus-5-5\"],\"env\":[],\"usedBy\":[],\"loginCommand\":\"\",\"check\":{\"state\":\"ok\",\"detail\":\"\",\"checkedAt\":990000}}],\"connects\":[],\"logins\":[],\"slackTeams\":[],\"slackUsers\":[],\"processes\":[]}"
+  let (rt, core, meter, sts, base) = ncp_real_open("ncp-p1-2b", [("st1", ov_gpu), ("st2", ov_gpu)], shown_idx=1)
+  let pid = ch_s(ch_ok(core, 1, "preset.add", "{\"station\":\"" + OPS_WS + "/st1\",\"name\":\"GpuAB\",\"instructions\":\"\",\"dirs\":[],\"stationLabels\":{\"gpu\":\"true\"}}"), "id")
+  let _ = ch_ok(core, 2, "newChat.pick", "{\"scope\":\"" + OPS_WS + "\",\"preset\":\"" + pid + "\",\"presetStation\":\"" + OPS_WS + "/st1\"}")
+  let _ = ch_ok(core, 3, "newChat.pick", "{\"scope\":\"" + OPS_WS + "\",\"stations\":[\"st1\",\"st2\"]}")
+  let mut got_b : Option[Result[Option[(String, Option[String])], protocol::CoreError]] = None
+  core.choose_place_new(OPS_WS, OPS_WS + "/st2", "new:p1-2b", "new", fn(r) { got_b = Some(r) })
+  let _ = rt.run_ready()
+  ncp_must(sts[1].count("POST", "/scheduling/place") == 1, "p1-2b sent /scheduling/place")
+  core.station_searches.workspace_docs.clear()
+  ncp_reset_cold(core)
+  core.db.invalidate_caches()
+  meter.fail_once = store::sql_workspace_one()
+  meter.fail_addr = ""
+  sts[1].answer("POST", "/scheduling/place", 200, CP_OFF)
+  let _ = rt.run_ready()
+  ncp_must(meter.fails == 1, "p1-2b transient failure fired once, got " + meter.fails.to_string())
+  match got_b {
+    Some(Ok(Some((st, _)))) => ncp_must(st == OPS_WS + "/st1" || st == OPS_WS + "/st2", "p1-2b recovers onto allowed station, got " + st)
+    Some(Err(e)) => panic("p1-2b unexpected error (must recover, not stations_empty): " + e.message)
+    _ => panic("p1-2b did not settle")
+  }
+  base.dispose()
+}
+
 test "real SQLite P1-2: transient model head failure falls back to whole overview and local path reads whole once" {
   let ov_a = ncp_ov("pa", "claude-sonnet-5-5")
   let ov_b = ncp_ov("pb", "claude-opus-5-5")

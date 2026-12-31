@@ -283,6 +283,20 @@ fn sp_filter_listed_ids(ids : Array[String], listed : Array[codec::Json]) -> Arr
   out
 }
 
+/// Collapse multi-select `cur` down to a single station ID against the full workspace `roster` (including offline
+/// in-roster stations). Returns `Some(cur[0])` when the roster has not arrived yet (`None`), `Some(kept[0])` when
+/// at least one selected ID remains in the roster, or `None` only when every selected ID has left the roster.
+fn sp_collapse_multi_ids(cur : Array[String], roster : Option[Array[codec::Json]]) -> Option[String] {
+  if cur.is_empty() { return None }
+  match roster {
+    None => Some(cur[0])
+    Some(rows) => {
+      let kept = sp_filter_listed_ids(cur, rows)
+      if kept.is_empty() { None } else { Some(kept[0]) }
+    }
+  }
+}
+
 /// Convert a strongly typed `TypedStationRow` to its full canonical JSON object,
 /// preserving `overview.counts.running`, `host.meters`, `labels`, `mode`, and all optional fields.
 fn sp_typed_station_to_json(r : core_bus::TypedStationRow) -> codec::Json {

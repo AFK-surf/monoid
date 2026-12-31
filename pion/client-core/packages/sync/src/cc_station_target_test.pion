@@ -789,6 +789,38 @@ test "station target: before() refuses stale B when station list turns persisten
   let _ = rt.run_ready()
   ch_must(st1.count("POST", "/sessions") == 0 && st2.count("POST", "/sessions") == 0, "persistent Waiting before off reply creates no session")
   ch_must(!core.choose.placements.contains("new:mid-wait"), "persistent Waiting before off reply never caches stale placement")
+
+  // Two-step newChat.place mid-flight persistent Waiting: refuses and never caches stale placement.
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str("{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"},{\"id\":\"st2\",\"name\":\"Elm\"}]}"), base_codec::json_int64(3000L)])
+  core.station_searches.workspace_docs.clear()
+  core.overview_cache.stations_answers.clear()
+  let mut two_step_res : Option[Result[Option[(String, Option[String])], protocol::CoreError]] = None
+  core.choose_place_new(CH_WS, ch_st("st2"), "new:place-mid-wait", "new", fn(r) { two_step_res = Some(r) })
+  let _ = rt.run_ready()
+  ch_must(st2.count("POST", "/scheduling/place") == 2, "two-step newChat.place sent /scheduling/place")
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str("{not-json"), base_codec::json_int64(3500L)])
+  core.station_searches.workspace_docs.clear()
+  core.overview_cache.stations_answers.clear()
+  st2.answer("POST", "/scheduling/place", 200, "{\"ok\":true,\"mode\":\"off\",\"epoch\":0,\"policyHash\":\"\"}")
+  let _ = rt.run_ready()
+  ch_must(match two_step_res { Some(Err(_)) => true; _ => false }, "two-step newChat.place returns Err on mid-flight persistent Waiting")
+  ch_must(core.choose.placements.get("new:place-mid-wait").is_none(), "two-step newChat.place never caches stale B on mid-flight Waiting")
+}
+
+test "station target: empty-state bound-model All preset omits incompatible stations" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let st2 = ChStation::new()
+  let core = ch_core(rt, st1)
+  core.attach_station_transport(ch_st("st2"), st2.transport(), workspace=CH_WS)
+  ch_overview(core, "st1", "{\"accountSubsets\":true,\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"p1\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"]}],\"autoChats\":{\"enabled\":false}}")
+  ch_overview(core, "st2", "{\"accountSubsets\":true,\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"p2\",\"runtimes\":[\"codex\"],\"models\":[\"gpt-6-astra\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}],\"autoChats\":{\"enabled\":false}}")
+  let pid = ch_s(ch_ok(core, 1, "preset.add", "{\"station\":\"" + ch_st("st2") + "\",\"name\":\"CodexOnly\",\"instructions\":\"\",\"dirs\":[],\"model\":{\"runtime\":\"codex\",\"model\":\"gpt-6-astra\"}}"), "id")
+  let _ = ch_ok(core, 2, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"" + pid + "\",\"presetStation\":\"" + ch_st("st2") + "\"}")
+  // Disconnect compatible st2 so only incompatible st1 remains online -> empty-state must omit st1.
+  core.set_choose_host(fn(a : String) -> Bool { a != ch_st("st2") }, fn() -> Int64 { 1000000L })
+  let v = core.choose_new_chat(CH_WS)
+  ch_must(present::cj_get(v, "station").is_none() && present::cj_arr(v, "stations").length() == 0, "empty-state bound-model omits incompatible st1: " + base_codec::json_stringify(v))
 }
 
 test "station target: confirmed workspace with unreadable doc refuses restricted/Labels/Many at target guard" {
