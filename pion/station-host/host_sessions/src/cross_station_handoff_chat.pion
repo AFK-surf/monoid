@@ -48,6 +48,8 @@ let HANDOFF_CHAT_NAMED_FLAG : String = "sessionChatHandoffNamed"
 /// durable forwarded job notices (`session.job.notice`), schedule wake completion write-back (`session.job.wakeDone`),
 /// and remote left-job listing/control.
 let HANDOFF_CHAT_ACTIVE_JOBS_FLAG : String = "sessionHandoffActiveJobs"
+/// Advertised in `connect.describe` by a target that persists and enforces dynamic `stationLabels` across subsequent handoffs.
+let HANDOFF_SESSION_LABELS_FLAG : String = "sessionStationLabels"
 /// The tables whose rows of a native chat go as pages (`handoff_chat_export_pages_ro`), each put in by its target
 /// (`handoff_chat_insert_row_in_tx`). station/test/handoff-chat-tables.test.ts names the tables whose rows its target
 /// makes of the prepare and activate requests, and those that stay where they are, each for a reason: it fails on a
@@ -370,14 +372,16 @@ fn try_submit_native_chat_handoff(
   }
   let wire_scope = if reason == "manual" && unlock_auto {
     if !session_stations_allow_auto(kept_to) {
-      SessionStations::{ auto: true, stations: [] }
+      SessionStations::{ auto: true, stations: [], labels: [] }
+    } else if kept_to.labels.length() > 0 {
+      SessionStations::{ auto: true, stations: [], labels: [] }
     } else if !kept_to.auto && explicit_to != "" {
       let bare_to = session_station_bare(explicit_to)
       if bare_to != "" && bare_to.to_bytes().length() <= SESSION_STATION_ID_MOST && !kept_to.stations.contains(bare_to) && kept_to.stations.length() < SESSION_STATIONS_MOST {
         let next : Array[String] = []
         for s in kept_to.stations { next.push(s) }
         next.push(bare_to)
-        SessionStations::{ auto: false, stations: next }
+        SessionStations::{ auto: false, stations: next, labels: [] }
       } else {
         kept_to
       }
@@ -862,6 +866,8 @@ fn execute_native_chat_handoff_with(
         // buckets are none of it, its subscriptions' circuits kept for a policy's spillover; manual handoffs also
         // require HANDOFF_MOVE_POST_GUARDS_FLAG so target `handoff_kept_waits` honours `only_paid=subscription_only`)
         if job.subscription_only && !handoff_target_supports_subscription(desc, job.reason == "manual") { continue }
+        if scope_limits && kept_to.labels.length() > 0 && !(prop(desc, HANDOFF_SESSION_LABELS_FLAG) is Bool(true)) { continue }
+        if scope_limits && !session_stations_desc_matches(kept_to, desc) { continue }
         if !refused_heeded(desc, job.refused) { continue }
         let desc = if job.subscription_only { handoff_desc_without_metered(desc) } else { desc }
         probed.push((c.0, desc))
@@ -893,7 +899,8 @@ fn execute_native_chat_handoff_with(
     let needs = if job.agent_led { " for a chat an agent leads (" + HANDOFF_CHAT_OPENED_FLAG + ")" } else { "" }
     let exact = if job.exact_model { " with a model picked (" + HANDOFF_CHAT_MODEL_FLAG + ")" } else { "" }
     let aj = if job.allow_active_jobs_leave || job.left_job_sources_json != "" { " with active background jobs (" + HANDOFF_CHAT_ACTIVE_JOBS_FLAG + ")" } else { "" }
-    return fail_why("target station " + job.explicit_to + " does not support sessionChatHandoff" + needs + exact + aj, if probe_failed > 0 { "target_unreachable" } else { "no_target" })
+    let lbl = if scope_limits && kept_to.labels.length() > 0 { " with stationLabels (" + HANDOFF_SESSION_LABELS_FLAG + ")" } else { "" }
+    return fail_why("target station " + job.explicit_to + " does not support sessionChatHandoff" + needs + exact + aj + lbl, if probe_failed > 0 { "target_unreachable" } else { "no_target" })
   }
   let sess_j_raw = match base_codec::json_parse(job.session_json) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
   let eff_reason = if job.exact_model { "model_change" } else { job.reason }

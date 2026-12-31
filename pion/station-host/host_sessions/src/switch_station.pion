@@ -75,11 +75,14 @@ fn switch_load_session_auto_map(db : sql_db::Db) -> Map[String, Bool] {
         let allow = if int_column(r, "auto") != 0L {
           true
         } else {
-          let listed = match base_codec::json_parse(text_column(r, "stations")) {
-            Ok(j) => session_stations_list(j)
-            Err(_) => []
+          match base_codec::json_parse(text_column(r, "stations")) {
+            Ok(v) => match v {
+              Arr(_) => session_stations_list(v).length() >= 2
+              Obj(_) => session_stations_labels_stored(v).length() > 0
+              _ => false
+            }
+            Err(_) => false
           }
-          listed.length() >= 2
         }
         out.set(key, allow)
       }
@@ -395,7 +398,7 @@ fn handle_member_unlock_auto(
         skipped = skipped + 1
         continue
       }
-      match session_stations_write_in_tx(t, k, SessionStations::{ auto: true, stations: [] }) {
+      match session_stations_write_in_tx(t, k, SessionStations::{ auto: true, stations: [], labels: [] }) {
         Ok(_) => unlocked_keys.push(k)
         Err(e) => return Err(e.message)
       }

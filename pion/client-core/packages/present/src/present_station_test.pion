@@ -708,7 +708,7 @@ test "station_page and station_row project profileMode console_only and omit it 
   let unread_row = row_j(station_row_view(StationRowIn::{ page: page_in, row: Some(pst_parse(sched_part)), overview_unreadable: true, updatable: false }, pst_clock()))
   pst_must(cj_get(unread_row, "labels").is_none(), "an unreadable overview's row says no labels")
   let empty_row = row_j(station_row_view(StationRowIn::{ page: page_in, row: Some(pst_parse("{\"viewer\":{\"via\":\"m\"},\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"scheduling\":{\"station\":{\"labels\":{},\"egressGroup\":\"\"}}}")), overview_unreadable: false, updatable: false }, pst_clock()))
-  pst_must(cj_get(empty_row, "labels").is_none() && cj_get(empty_row, "egressGroup").is_none(), "empty labels and egress group stay absent")
+  pst_must(cj_is_obj(cj_at(empty_row, "labels")) && cj_fields(cj_at(empty_row, "labels")).length() == 0 && cj_get(empty_row, "egressGroup").is_none(), "modern station preserves empty labels object while empty egressGroup stays absent")
   // NewChatStation shape preserves both consoleManaged and profileMode while omitting them on standard stations
   let shaped_co = as_shaped("NewChatStation", co_row)
   pst_must(cj_string(shaped_co, "profileMode") == Some("console_only") && cj_true(shaped_co, "consoleManaged"), "NewChatStation preserves profileMode and consoleManaged")

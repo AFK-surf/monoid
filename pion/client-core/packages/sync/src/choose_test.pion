@@ -71,6 +71,19 @@ fn ChStation::answer(self : ChStation, method : String, path : String, status : 
   ch_must(false, "nothing asked as " + method + " " + path)
 }
 
+fn ClientCore::choose_keep_station(self : ClientCore, scope_ws : String, id : String) -> Unit {
+  if id == present::AUTO_STATION {
+    self.choose_keep_target(scope_ws, present::StationTarget::Labels(present::whitelist_labels()))
+  } else {
+    self.choose_keep_target(scope_ws, present::StationTarget::Stations([id]))
+  }
+}
+
+fn ClientCore::choose_create(self : ClientCore, station : String, of_name : String, carry : Option[base_codec::Json]) -> Result[base_codec::Json, protocol::CoreError] {
+  let (ask, auto_mode) = self.choose_create_plan(station, of_name, carry)?
+  Ok(self.choose_create_finish(station, of_name, ask, auto_mode))
+}
+
 fn ch_must(cond : Bool, msg : String) -> Unit {
   if !cond {
     panic("check failed: " + msg)
@@ -291,7 +304,7 @@ test "newChat: automatic assignment takes the least busy allowlisted station, ne
   ch_must(ch_text(v, ["stations"]).contains("\"st1\""), "every station up still listed")
   // starting on Maple while automatic assignment holds: refused, nothing made
   let (code, words) = ch_refused(core, 2, "newChat.create", "{\"station\":\"" + ch_st("st1") + "\"}")
-  ch_must(code == "invalid_params" && words == i18n::tr("zh", "core-logic.choose.error.auto_empty"), "refused: " + words)
+  ch_must(code == "invalid_params" && words == i18n::tr("zh", "core-logic.choose.error.labels_empty"), "refused: " + words)
   ch_must(st1.count("POST", "/sessions") == 0, "nothing asked of Maple")
   // Elm idle too, Oak just used: they alternate rather than pile onto one
   ch_overview(core, "st2", idle)
@@ -303,11 +316,11 @@ test "newChat: automatic assignment takes the least busy allowlisted station, ne
   ch_must(ch_text(ch_new_chat(core, 4), ["station", "id"]) == "st2", "Elm next, Oak just used")
   // asked for, then the allowlist empty: no station, said so; never Maple in its place
   let _ = ch_ok(core, 6, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"autoStation\":true}")
-  ch_must(ch_pref(core, "choice:last") == "\"__auto__\"", "kept as asked: " + ch_pref(core, "choice:last"))
+  ch_must(ch_pref(core, "choice:last") == "{\"mode\":\"labels\",\"labels\":{\"" + views::WHITELIST_LABEL + "\":\"true\"}}", "kept as asked: " + ch_pref(core, "choice:last"))
   ch_overview(core, "st2", "{\"profiles\":[]}")
   ch_overview(core, "st3", "{\"profiles\":[]}")
   let empty = ch_new_chat(core, 5)
-  ch_must(ch_s(empty, "blocked") == "auto_empty" && ch_s(empty, "station") == "absent", "none: " + base_codec::json_stringify(empty))
+  ch_must(ch_s(empty, "blocked") == "labels_empty" && ch_s(empty, "station") == "absent", "none: " + base_codec::json_stringify(empty))
 }
 
 test "newChat.pick and newChat.create: what is picked kept, made by the key the page holds, counted among those used most" {

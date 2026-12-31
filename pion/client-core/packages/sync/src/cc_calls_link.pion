@@ -46,6 +46,14 @@ fn link_not_asked(why : String, ai : String) -> base_codec::Json {
   link_answer(0, base_codec::json_obj([("errorCode", base_codec::json_obj([("key", base_codec::json_str(why))]))]), ai)
 }
 
+/// Whether `newChat` reports an empty target pool (`auto_empty`, `labels_empty`, `all_empty`, or `stations_empty`).
+fn link_pool_empty(page : base_codec::Json) -> Bool {
+  match present::cj_text(page, "blocked") {
+    Some("auto_empty") | Some("labels_empty") | Some("all_empty") | Some("stations_empty") => true
+    _ => false
+  }
+}
+
 /// `linkRoom.ask {workspace, action, request, role, task, inviterName, again, box_suite, token}`.
 fn ClientCore::call_link_room(self : ClientCore, id : Int64, raw : base_codec::Json) -> Option[protocol::CoreEvent] {
   let refused = fn(e : protocol::CoreError) -> Option[protocol::CoreEvent] { Some(protocol::CoreEvent::Err(id, e)) }
@@ -122,7 +130,7 @@ fn ClientCore::link_prepare(self : ClientCore, ws : String, request : String, pa
     let page = self.choose_new_chat(ws)
     if present::cj_true(page, "down") { "" } else { row_text(present::cj_at(page, "station"), "station") }
   }
-  self.link_wait(request, fn() -> Bool { self.choose_overview(shown_now()).is_some() }, fn(ready : Bool) -> Unit {
+  self.link_wait(request, fn() -> Bool { self.choose_overview(shown_now()).is_some() || link_pool_empty(self.choose_new_chat(ws)) }, fn(ready : Bool) -> Unit {
     if !stands() {
       done(Ok(link_answer(0, base_codec::Json::Null, "")))
       return
@@ -136,7 +144,7 @@ fn ClientCore::link_prepare(self : ClientCore, ws : String, request : String, pa
       return
     }
     // (stations up, and none that new chats may go to by themselves: the placing says so)
-    if !ready && present::cj_text(self.choose_new_chat(ws), "blocked") != Some("auto_empty") {
+    if !ready && !link_pool_empty(self.choose_new_chat(ws)) {
       store.asks.remove(request)
       done(Ok(link_not_asked("link.away", "")))
       return
@@ -179,29 +187,38 @@ fn ClientCore::link_place(
         return
       }
     }
-    let placed = self.choose_placed_taken(key, at, self.auth.workspace_auth_gen(ws))
-    // (cancelled, or the account gone, while the scheduler was asked)
-    if !stands() {
-      done(Ok(link_answer(0, base_codec::Json::Null, "")))
-      return
-    }
-    match self.write_refused(at) {
-      Some(e) => {
+    let checked : Option[Result[Option[ChoosePlacement], protocol::CoreError]] = self.new_chat_read_once(fn() {
+      let placed = match self.choose_placed_taken(key, at, self.auth.workspace_auth_gen(ws)) {
+        Some(p) => Some(self.refresh_placement_target(ws, p))
+        None => None
+      }
+      // (cancelled, or the account gone, while the scheduler was asked)
+      if !stands() { return None }
+      match self.write_refused(at) {
+        Some(e) => return Some(Err(e))
+        None => ()
+      }
+      match self.choose_assert_create_station(at, "new", placed, target_override=match placed { Some(p) => p.target; None => None }) {
+        Ok(_) => Some(Ok(placed))
+        Err(e) => Some(Err(e))
+      }
+    })
+    let placed = match checked {
+      None => {
+        done(Ok(link_answer(0, base_codec::Json::Null, "")))
+        return
+      }
+      Some(Err(e)) => {
         fail(e)
         return
       }
-      None => ()
+      Some(Ok(p)) => p
     }
-    match self.choose_assert_create_station(at, "new", placed) {
-      Ok(_) => ()
-      Err(e) => {
-        fail(e)
-        return
+    match self.choose_create_plan_for(at, "new", placed) {
+      Ok((ask, auto_mode)) => {
+        let picked = self.choose_create_finish_for(at, "new", ask, auto_mode, placed)
+        placed_at(at, picked)
       }
-    }
-    let carry = match placed { Some(p) => p.carry; None => None }
-    match self.choose_create(at, "new", carry) {
-      Ok(picked) => placed_at(at, picked)
       Err(e) if choose_is_no_model(e, self.lang) => {
         store.asks.remove(request)
         done(Ok(link_not_asked("link.no_model", "")))

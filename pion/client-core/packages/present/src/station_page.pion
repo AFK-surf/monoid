@@ -441,7 +441,14 @@ pub fn station_row_view(input : StationRowIn, c : PresentClock) -> core_bus::Typ
     None => None
   }
   let (labels, egress_group, accept_auto_chats, profile_mode, console_managed) = if !input.overview_unreadable && input.row is Some(o) {
-    let lb = if pp_opt_str_entries(station_labels_of(o)) is Some(fs) && fs.items.length() > 0 { Some(fs) } else { None }
+    let has_modern_labels = match cj_get(cj_at(o, "scheduling"), "station") {
+      Some(base_codec::Json::Obj(_)) => true
+      _ => cj_get(o, "shareSelector").is_some()
+    }
+    let lb = match pp_opt_str_entries(station_labels_of(o)) {
+      Some(fs) if fs.items.length() > 0 || has_modern_labels => Some(fs)
+      _ => if has_modern_labels { Some(core_bus::Fields::of([])) } else { None }
+    }
     let e = station_egress_of(o)
     let pm = if cj_string(o, "profileMode") == Some("console_only") { Some("console_only") } else { None }
     let cm = if cj_true(o, "consoleManaged") { Some(true) } else { None }
