@@ -136,16 +136,16 @@ fn typed_chats_bus_on(sub : RuntimeSub) -> Bool {
 /// so wire clients (Web Wasm / TUI / `core_gate`) reuse `diff_keyed` + `CoreEvent::Delta`.
 fn runtime_wire_view(sub : RuntimeSub, ev : protocol::CoreEvent) -> protocol::CoreEvent {
   match ev {
-    protocol::CoreEvent::View(vid, now) if sub.topic.name != "chat" && !typed_chats_bus_on(sub) && protocol::wire_delta_view(sub.topic.name, sub.keyed) =>
-    match (sub.wire_from, sub.last_val) {
-      (Some(prev), Some(v)) if physical_equal(prev, now) => protocol::CoreEvent::Value(vid, v, None)
-      (prev, last) => {
-        let prev_pair = match (prev, last) { (Some(p), Some(v)) => Some((p, v)); _ => None }
-        sub.wire_from = Some(now)
-        protocol::CoreEvent::Value(vid, protocol::view_as_json_from(prev_pair, now), None)
-      }
+    protocol::CoreEvent::View(vid, now) if sub.topic.name != "chat" && !typed_chats_bus_on(sub) && protocol::wire_delta_view(sub.topic.name, sub.keyed) => {
+      let prev_pair = match (sub.wire_from, sub.last_val) { (Some(p), Some(v)) => Some((p, v)); _ => None }
+      sub.wire_from = Some(now)
+      protocol::CoreEvent::Value(vid, protocol::view_as_json_from(prev_pair, now), None)
     }
-    other => other
+    protocol::CoreEvent::Waiting(_) => ev
+    other => {
+      sub.wire_from = None
+      other
+    }
   }
 }
 
