@@ -3,9 +3,11 @@ import "base_codec"
 import "sql_db"
 import "station_common"
 
-/// What switches the routes of the threads that a hand-over's chats take part in: `own` those that this station keeps itself, in the step that
-/// says the chats gone from here (`mark_sessions_handed`), and `others` the rest, once the other station has everything.
+/// What goes with the chats of a hand-over beside their rows. `went`: what their agents were told here and have not read, in the step that first
+/// says that they went, for nobody reads it here from then on. The routes of the threads that they take part in: `own` those that this station
+/// keeps itself, in the step that says the chats gone from here (`mark_sessions_handed`), and `others` the rest, once the other station has everything.
 pub struct HandRoutes {
+  pub went : (HandOut, sql_db::Db) -> Result[Unit, String]
   pub own : (HandOut, sql_db::Db) -> Result[Unit, String]
   pub others : (HandOut, sql_db::Db) -> Result[Unit, String]
 }

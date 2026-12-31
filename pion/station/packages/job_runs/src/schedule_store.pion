@@ -377,11 +377,6 @@ pub fn schedule_failed_text(name : String, job_id : String, exit_code : Int64, t
   "Job \"" + name + "\" (" + job_id + ") " + how + (if tail.trim() == "" { "." } else { ":\n" + tail.trim() })
 }
 
-/// Whether column `text` is what `schedule_failed_text` says of the schedule that column `id` names.
-pub fn schedule_failed_sql(text : String, id : String) -> String {
-  "(" + text + " LIKE 'Job \"%\" (' || " + id + " || ') reported that it failed%' OR " + text + " LIKE 'Job \"%\" (' || " + id + " || ') failed (exit %')"
-}
-
 // A once's last fire: a wake's job over at once (exited 0); a command's left running till its command ends
 // (`ONCE_SETTLE`), stopped or cut off, with no next run so never fired again. `?4` the time.
 let ONCE_OVER : String = "state = CASE WHEN COALESCE(command, '') = '' THEN 'exited' ELSE state END, ended_at = CASE WHEN COALESCE(command, '') = '' THEN ?4 ELSE ended_at END, exit_code = CASE WHEN COALESCE(command, '') = '' THEN 0 ELSE exit_code END"

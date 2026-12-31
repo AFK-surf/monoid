@@ -10,7 +10,8 @@ struct InboxNotice {
   mut id : Int64
   mut at : Int64
   mut text : String
-  // (the job run it woke, "" none: bound to the turn it is handed to, job_runs `job_runs_bind_turn`)
+  // (the job run it woke, "" none: bound to the turn it is handed to, job_runs `job_runs_bind_turn`; a failure's name is no
+  // run, `FAILED_RUN`)
   run : String
   // (what it is owed by, until the turn it is handed to is over)
   owes : Option[OwedToOpener]
