@@ -4,7 +4,7 @@
 
 import "base_codec"
 
-/// An agent's last turn, `about` the notice at that seq (0: it names none, as one of a station from before does not).
+/// An agent's last turn, `about` the notice at that seq (0: it names none).
 fn nw_turn(outcome : String, detail : String, about : Int, started : Int) -> String {
   let at = about.to_string()
   let named = if about == 0 { "" } else { ",\"about\":{\"thread\":42,\"seq\":" + at + ",\"ts\":\"t" + at + "\"}" }
@@ -40,18 +40,12 @@ test "a notice of a place in a queue is there while an agent may wait for it, an
     let (key, args, waits) = q
     let queued = nc_msg(2, "queued", 2000, extra=",\"noticeCode\":" + nc_code("station.notice." + key, args~, failed=false))
     let at_it = nw_turn("failed", waits, 2, 1900)
-    // (it began to wait again since, and its station does not say at which notice)
-    let unnamed = nw_turn("failed", waits, 0, 2500)
     // (how the chat stands, whether more of it comes after the page, what the page has after the notice, its agents, what is shown)
     for c in [
       ("its agent waits at it", false, [], [(at_it, "")], "1 2"),
       ("somebody spoke while it waits", false, [nc_said(3)], [(at_it, ",\"pending\":1")], "1 2 3"),
       ("another is at work while it waits", false, [], [(at_it, ""), (did_it.0, NW_RUNNING)], "1 2"),
-      ("it does not say at which notice it waits", false, [nc_said(3)], [(unnamed, ",\"pending\":1")], "1 2 3"),
-      ("nor does it with another at work", false, [], [(did_it.0, NW_RUNNING), (unnamed, "")], "1 2"),
       ("its agent was stopped", false, [], [nw_stopped()], "1"),
-      // (whichever that one waits at, it is not this)
-      ("its agent was stopped, and another does not say at which it waits", false, [], [nw_stopped(), (unnamed, "")], "1"),
       ("no agent is known yet", false, [nc_said(3)], [], "1 2 3"),
       ("none is known of an earlier page", true, [], [], "1 2"),
       ("its agent waits at it, on an earlier page", true, [], [(at_it, "")], "1 2"),
@@ -84,5 +78,40 @@ test "a notice of a place in a queue is there while an agent may wait for it, an
   for kept in [stopped, nc_msg(2, "queued", 2000)] {
     let got = nc_seqs(nc_chat([afresh(1), kept], nw_agents([did_it]), "{}"))
     nc_must(got == "1 2", "kept: " + got)
+  }
+}
+
+test "what a press on a queue's notice was answered is there as long as the wait it is of" {
+  let choice = fn(n : Int) -> (Int, String) { nc_msg(n, "queued", n * 1000, extra=",\"noticeCode\":" + nc_code("station.notice.accountCapChoice", args="{\"profile\":\"Work\",\"active\":8,\"cap\":8}", failed=false)) }
+  let answer = fn(n : Int) -> (Int, String) { nc_msg(n, "none free", n * 1000, extra=",\"noticeCode\":" + nc_code("station.notice.accountCapChoiceUnavailable", failed=false)) }
+  let at = fn(n : Int) -> String { nw_turn("failed", "other: session_cap", n, n * 1000 - 100) }
+  let done = (nw_turn("completed", "", 9, 6000), "")
+  let long_ago = (nw_turn("completed", "", 9, 500), "")
+  let busy = (long_ago.0, NW_RUNNING)
+  // (one wait, at 2, its answer at 3; two, at 2 and 3, one of them answered at 4; the first over, and another begun at 4;
+  // the answer alone, what it is of on an earlier page)
+  let one = [nc_said(1), choice(2), answer(3)]
+  let two = [nc_said(1), choice(2), choice(3), answer(4)]
+  let next = [nc_said(1), choice(2), answer(3), choice(4)]
+  let apart = [answer(3), nc_said(4)]
+  for c in [
+    ("its agent waits", one, [(at(2), "")], "1 2 3"),
+    ("somebody spoke while it waits", one, [(at(2), ",\"pending\":1")], "1 2 3"),
+    ("another is at work while it waits", one, [(at(2), ""), busy], "1 2 3"),
+    ("another did something while it waits", one, [(at(2), ""), done], "1 2 3"),
+    ("no agent is known yet", one, [], "1 2 3"),
+    ("its agent was stopped", one, [nw_stopped()], "1"),
+    ("its agent is at work", one, [(at(2), NW_RUNNING)], "1"),
+    ("its agent did it", one, [done], "1"),
+    ("the first is at work, the second waits", two, [(at(2), NW_RUNNING), (at(3), "")], "1 3 4"),
+    ("the second is at work, the first waits", two, [(at(2), ""), (at(3), NW_RUNNING)], "1 2 4"),
+    ("both are at work", two, [(at(2), NW_RUNNING), (at(3), NW_RUNNING)], "1"),
+    ("its wait is over, and another begun", next, [nw_stopped(), (at(4), "")], "1 4"),
+    ("its agent waits at one of an earlier page, another is at work", apart, [(at(2), ""), busy], "3 4"),
+    ("its agent did it, at one of an earlier page", apart, [done], "4"),
+  ] {
+    let (what, entries, agents, want) = c
+    let got = nc_seqs(nc_chat(entries, nw_agents(agents), "{}"))
+    nc_must(got == want, what + ": " + got)
   }
 }

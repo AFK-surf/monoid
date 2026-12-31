@@ -2,5 +2,21 @@
 // test/notice-codes.test.ts holds this list to. A store keeps the ones written before; what people read of a chat
 // leaves them out.
 
-/// Whether a row of `entries` is one. CASE protects malformed JSON.
-pub let NOTICE_GONE_SQL : String = "CASE WHEN author_kind IN ('station','ember','stillfail') AND json_valid(notice) THEN COALESCE(json_extract(notice, '$.key') IN ('station.notice.jobCheckFailed', 'station.notice.jobCheckMissed', 'station.notice.jobCheckRecovered', 'station.notice.resumedRestart', 'station.notice.runAccountChanged', 'station.notice.afreshCold', 'station.notice.afreshCompactions', 'station.notice.afreshRefused'), 0) ELSE 0 END"
+let GONE_KEYS : String = "'station.notice.jobCheckFailed', 'station.notice.jobCheckMissed', 'station.notice.jobCheckRecovered', 'station.notice.resumedRestart', 'station.notice.runAccountChanged', 'station.notice.afreshCold', 'station.notice.afreshCompactions', 'station.notice.afreshRefused'"
+
+// How far after a message what it was made to say instead stands, in entries: one restated as gone is so before anything
+// more is said in its chat (host_sessions' `stop_turn_back`). It bounds the look on a store with no index of its edits.
+let RESTATED_WITHIN : String = "64"
+
+// Whether the code in column `notice` is one of theirs. CASE protects malformed JSON.
+fn gone_code_sql(notice : String) -> String {
+  "CASE WHEN json_valid(" + notice + ") THEN COALESCE(json_extract(" + notice + ", '$.key') IN (" + GONE_KEYS + "), 0) ELSE 0 END"
+}
+
+/// Whether the row `e` (as a statement names its row of `entries`) is one, by what it says now, as a chat does: by its
+/// last edit's code where it was edited, else by its own.
+pub fn notice_gone_sql(e : String) -> String {
+  "CASE WHEN " + e + ".author_kind IN ('station','ember','stillfail') THEN COALESCE((SELECT " + gone_code_sql("said.notice") +
+  " FROM entries said WHERE said.thread=" + e + ".thread AND said.target=" + e + ".n AND said.n>" + e + ".n AND said.n<=" + e + ".n+" + RESTATED_WITHIN +
+  " AND said.kind='edit' ORDER BY said.n DESC LIMIT 1), " + gone_code_sql(e + ".notice") + ") ELSE 0 END"
+}

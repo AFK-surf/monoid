@@ -1,0 +1,120 @@
+import "base_codec"
+import "builders_core"
+import "host_native"
+import "host_shim"
+import "readops_chats"
+import "readops_core"
+import "readops_views"
+import "sql_db"
+import "station_sys"
+
+// What a notice was made to say (`edit_opening_in_tx`, as `stop_turn_back` does it on a restart): the code it was said
+// with, the one it says now ("" where it was left alone), and whether its chat shows it still.
+let GNT_RESTATED : Array[(String, String, Bool)] = [
+  ("cutOffRestart", "", true),
+  ("cutOffRestart", "resumedRestart", false),
+  ("resumedRestart", "cutOffRestart", true),
+  ("resumedRestart", "", false),
+]
+
+fn gnt_edit(db : sql_db::Db, thread : Int64, ts : String, key : String) -> Unit {
+  let notice = "{\"key\":\"station.notice." + key + "\"}"
+  let done = db.tx(fn(t : sql_db::Db) -> Result[Option[Int64], sql_db::SqlError] { edit_opening_in_tx(t, thread, ts, "nightly now", Some(notice), 600L) })
+  js_must(done is Ok(Some(_)), "it is made to say " + key)
+}
+
+/// A chat's last words: the number of the message that has them, 0 where it has none, -1 where they are looked for.
+fn gnt_last(db : sql_db::Db, thread : Int64) -> Int {
+  match readops_chats::said_of(db, false, sql_db::int64_to_json(thread)) {
+    Ok(Null) => 0
+    Ok(said) => readops_core::num(readops_core::json_val_or_null(said, "n")).to_int()
+    Err(_) => -1
+  }
+}
+
+test "a restated notice is its chat's last words, and found by a search, by what it says now" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  for c in GNT_RESTATED {
+    let (was, now, shown) = c
+    let why = was + " -> " + now + ": "
+    let db = notices_store()
+    js_must(db.run("UPDATE sessions SET ws='ws-alpha' WHERE key='live'", []).is_ok(), why + "of a workspace")
+    js_must(db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] { post_session_notice_in_tx(t, "nightly was", "live", "station.notice." + was, true, 501L) }).unwrap_or(false), why + "in the chat")
+    let (thread, ts) = match db.first("SELECT thread, ts FROM entries", []) {
+      Ok(Some(r)) => (sql_db::row_int(r, "thread").to_int64(), text_column(r, "ts"))
+      _ => panic(why + "it is in no chat")
+    }
+    if now != "" { gnt_edit(db, thread, ts, now) }
+    let last = gnt_last(db, thread)
+    js_must(last == (if shown { 1 } else { 0 }), why + "last words " + last.to_string())
+    js_must((fb216_run_search(db, "ws-alpha", true, "nightly").length() > 0) == shown, why + "a search")
+    db.close()
+  }
+}
+
+test "a restated notice is counted unread by what it says now, in a chat asked alone or among many" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = lrm_tmp_dir("gone-notices-unread")
+  js_must(station_sys::write_file_mode(dir + "/config.json", "{\"connects\":[]}".to_bytes(), 420, false), "a config")
+  js_must(host_native::acquire_shell(dir), "a shell")
+  let db = su_open_db(":memory:")
+  // (more than 32 chats are counted in one statement)
+  let threads : Array[Int64] = []
+  for i in 0..<36 {
+    let (was, now, _) = GNT_RESTATED[i % 4]
+    let of = "s" + i.to_string()
+    let thread = su_open_chat(db, of, "chat", "CHAT", of)
+    threads.push(thread)
+    su_run(db, "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at,notice) VALUES(?1,1,'1.1','message','station','station','nightly was',501,json_object('key',?2))", [sql_db::int64_to_json(thread), base_codec::json_str("station.notice." + was)])
+    if now != "" { gnt_edit(db, thread, "1.1", now) }
+    su_run(db, "INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(?1,3,'message','agent',?2,'done',602)", [sql_db::int64_to_json(thread), base_codec::json_str(of)])
+    su_cc_ready(db, of)
+  }
+  let unread = fn(session : base_codec::Json, thread : Int64) -> Double {
+    match readops_views::thread_list_of(db, builders_core::ShellClient::new(), dir, "/", su_ask([("viewer", su_viewer("lin@example.com")), ("session", session)])) {
+      Ok(base_codec::Json::Arr(rows)) => {
+        for r in rows {
+          if readops_core::num(readops_core::json_val_or_null(r, "id")).to_int64() == thread { return readops_core::num(readops_core::json_val_or_null(r, "unread")) }
+        }
+        panic("no such chat")
+      }
+      Ok(_) => panic("no list of chats")
+      Err(e) => panic("the chats are refused: " + readops_core::read_error_message(e))
+    }
+  }
+  for i in 0..<4 {
+    let (was, now, shown) = GNT_RESTATED[i]
+    for asked in [("alone", base_codec::json_str("s" + i.to_string())), ("among many", base_codec::json_null())] {
+      let got = unread(asked.1, threads[i])
+      js_must(got == (if shown { 2.0 } else { 1.0 }), was + " -> " + now + " " + asked.0 + ": " + got.to_string())
+    }
+  }
+  host_native::release_shell()
+  db.close()
+}
+
+test "a long chat's last words are looked for again as a notice in it is restated, not as an agent edits its own" {
+  let db = si_open_store()
+  sbc_exec(db, "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','long',1)")
+  sbc_exec(db, "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(1,1,'1.1','message','agent','live','done',100)")
+  sbc_exec(
+    db,
+    "WITH RECURSIVE tail(n) AS (VALUES(2) UNION ALL SELECT n+1 FROM tail WHERE n<80) " +
+    "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,notice,at) SELECT 1,n,'tail-'||n,'message','station','station','compacted','{\"key\":\"station.notice.compacted\"}',100+n FROM tail",
+  )
+  js_must(gnt_last(db, 1L) == -1, "more than a page to look through")
+  sbc_run_said_to_done(db, 1L, 6)
+  js_must(gnt_last(db, 1L) == 1, "the agent's words are its last")
+  let kept = fn() -> Int64 { su_count(db, "SELECT count(*) AS n FROM sidebar_said WHERE thread=1 AND token IS NULL", []) }
+  sbc_exec(db, "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,notice,at) VALUES(1,81,'81.1','message','station','station','nightly was','{\"key\":\"station.notice.cutOffRestart\"}',200)")
+  js_must(gnt_last(db, 1L) == 81 && kept() == 1L, "a turn the restart cut off")
+  sbc_exec(db, "INSERT INTO entries(thread,n,kind,author_kind,author,text,at,target) VALUES(1,82,'edit','agent','live','all done',201,1)")
+  js_must(gnt_last(db, 1L) == 81 && kept() == 1L, "the agent's own edit changes no last words")
+  gnt_edit(db, 1L, "81.1", "resumedRestart")
+  js_must(gnt_last(db, 1L) != 81 && kept() == 0L, "it goes on by itself: its notice is no last words")
+  sbc_run_said_to_done(db, 1L, 6)
+  js_must(gnt_last(db, 1L) == 1 && kept() == 1L, "the agent's words are its last again")
+  db.close()
+}

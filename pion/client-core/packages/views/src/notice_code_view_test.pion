@@ -442,6 +442,15 @@ test "what came right by itself is not in the chat: a restart gone through, a co
   ncc_same(shown.join(","), "1,7,8", "what is shown")
 }
 
+test "an account that somebody chose is said, by the one it is on now" {
+  let chosen = ncc_msg(1, "Account: lin@example.com → kai@example.com", code="{\"key\":\"station.notice.accountChosen\",\"args\":{\"was\":\"lin@example.com\",\"now\":\"kai@example.com\"}}")
+  for c in [("zh", "换到账号 kai@example.com"), ("en", "Switched to account kai@example.com")] { // non-ui: expected words
+    let ms = ncc_chat([chosen], c.0)
+    ncc_must(ms.length() == 1, "shown in " + c.0)
+    ncc_same(ncc_words(ms[0]) + "|" + ncc_note(ms[0]), c.1 + "|", "its words in " + c.0)
+  }
+}
+
 test "only a region refusal routes the profile action to the station environment" {
   let profile = ",\"profile\":\"subscription\""
   let refused = ncc_msg(1, "provider failure", code="{\"key\":\"station.notice.refused\",\"failed\":true}", extra=profile)

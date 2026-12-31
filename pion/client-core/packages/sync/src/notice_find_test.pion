@@ -131,23 +131,55 @@ test "find in a chat: a notice edited since is found by what it says now" {
 
 test "find in a chat: what a notice says to do is found until somebody speaks after it, as its row says it" {
   let advice = "再发一条消息"
-  // (what came after it, and whether it still says what to do)
+  let letter = "From [Other](https://example.com/o):\\n\\nok"
+  // (what came after it, what that was edited to since, and whether it still says what to do)
   for c in [
-    ("", true), ("'authorKind':'person','author':'lin@example.com','text':'ok'", false), ("'authorKind':'agent','author':'k','text':'ok'", false),
-    ("'authorKind':'ember','author':'station','text':'station 重启过，正在接着做','noticeCode':{'key':'station.notice.resumedRestart'}", true),
+    ("", "", true), ("'authorKind':'person','author':'lin@example.com','text':'ok'", "", false), ("'authorKind':'agent','author':'k','text':'ok'", "", false),
+    ("'authorKind':'ember','author':'station','text':'station 重启过，正在接着做','noticeCode':{'key':'station.notice.resumedRestart'}", "", true),
     // (a letter is not on the page, whether its station marks it as one or only its heading says so)
-    ("'authorKind':'agent','author':'k9','text':'ok','letter':{'way':'in','title':'Other'}", true),
-    ("'authorKind':'agent','author':'k9','text':'From [Other](https://example.com/o):\\n\\nok'", true),
+    ("'authorKind':'agent','author':'k9','text':'ok','letter':{'way':'in','title':'Other'}", "", true),
+    ("'authorKind':'agent','author':'k9','text':'" + letter + "'", "", true),
+    // (by its heading as it is now: a letter no more, and one since)
+    ("'authorKind':'agent','author':'k9','text':'" + letter + "'", "ok", false),
+    ("'authorKind':'agent','author':'k9','text':'ok'", letter, true),
   ] {
-    let core = nfd_core(if c.0 == "" { 2 } else { 3 }, "")
+    let (after, now, says) = c
+    let core = nfd_core(if after == "" { 2 } else if now == "" { 3 } else { 4 }, "")
     nfd_said(core, 1, "person", "lin@example.com", "开始吧")
     nfd_notice(core, 2, "⚠️ Login failed.", "{'key':'station.notice.auth','failed':true}")
-    if c.0 != "" { nfd_put(core, 3, "'kind':'message','ts':'t3'," + c.0) }
+    if after != "" { nfd_put(core, 3, "'kind':'message','ts':'t3'," + after) }
+    if now != "" { nfd_put(core, 4, "'kind':'edit','target':3,'text':'" + now + "'") }
+    let what = after + (if now == "" { "" } else { ", now " + now }) + ": "
     let row = b6a_json(present::cj_at(present::cj_arr(cfn_open(core, 11), "messages")[1], "notice"))
-    nfd_must(row.contains(advice) == c.1, "its row, then " + c.0 + ": " + row)
+    nfd_must(row.contains(advice) == says, "its row, then " + what + row)
     let listed = nfd_listed(core, advice)
-    nfd_must(listed.contains("2 ") == c.1, "the outline, then " + c.0 + ": " + listed)
-    nfd_finds(core, [(advice, if c.1 { "2x1" } else { "" }), ("登录失效", "2x1"), ("login failed", "2x2")])
+    nfd_must(listed.contains("2 ") == says, "the outline, then " + what + listed)
+    nfd_finds(core, [(advice, if says { "2x1" } else { "" }), ("登录失效", "2x1"), ("login failed", "2x2")])
+  }
+}
+
+test "find in a chat: what a press on a queue's notice was answered is found while the wait it is of lasts" {
+  let stays = "留在原来的账号排队"
+  for c in [
+    (cfn_agent("k", 2, 5000, detail="other: session_cap"), true),
+    (cfn_agent("k", 2, 5000, outcome="aborted", detail="other: stopped while waiting"), false),
+  ] {
+    let core = nfd_core(3, c.0)
+    nfd_said(core, 1, "person", "lin@example.com", "开始吧")
+    nfd_notice(core, 2, "⏳ 排队中：账号「Work」已达并发上限（8/8）", NFD_QUEUED.replace("accountCapPaused", "accountCapChoice"))
+    nfd_notice(core, 3, "没有空闲的账号", "{'key':'station.notice.accountCapChoiceUnavailable'}")
+    nfd_finds(core, [(stays, if c.1 { "3x1" } else { "" })])
+    let listed = nfd_listed(core, stays)
+    nfd_must(listed.contains("3 ") == c.1, "the outline: " + listed)
+  }
+}
+
+test "find in a chat: an account that somebody chose is found, one changed for the agent is not" {
+  for c in [("accountChosen", "2x1"), ("runAccountChanged", "")] {
+    let core = nfd_core(2, "")
+    nfd_said(core, 1, "person", "lin@example.com", "换一个账号")
+    nfd_notice(core, 2, "账号：willow20@example.com → kai@example.com", "{'key':'station.notice." + c.0 + "','args':{'was':'willow20@example.com','now':'kai@example.com'}}")
+    nfd_finds(core, [("kai@example.com", c.1), ("换到账号", c.1), ("willow20", c.1)])
   }
 }
 

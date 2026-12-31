@@ -361,13 +361,11 @@ pub fn notice_fields_of(
 
 // ── the page's notices together ──
 
-/// Whether an agent waits (for a slot, its account's calls or quota, another try) and its turn names no notice of it.
-fn waits_unnamed(agents : Array[session_state::RawSession]) -> Bool {
+/// Whether an agent waits for a slot on its account.
+fn waits_slot(agents : Array[session_state::RawSession]) -> Bool {
   for raw in agents {
     let turn = base_codec::json_get(raw.as_json(), "lastTurn").unwrap_or(base_codec::Json::Null)
-    if ca_turn_about(base_codec::json_get(turn, "about")).is_some() { continue }
-    let state = standing_state(raw, j_str(turn, "outcome"), j_str(turn, "detail"), session_state::session_status(raw))
-    if state != "" && state != "stopped" { return true }
+    if standing_state(raw, j_str(turn, "outcome"), j_str(turn, "detail"), session_state::session_status(raw)) == "slot" { return true }
   }
   false
 }
@@ -375,21 +373,29 @@ fn waits_unnamed(agents : Array[session_state::RawSession]) -> Bool {
 /// The page without the notices of a place in a queue (`passing`, each by its seq) once it is had: what they said was so
 /// while they waited, and there is nothing in it to know or do after. That it is had, the chat's agents say themselves:
 /// its own stands at it no more (`left`), or one began or completed a turn since (`went_on_at`). None goes where no agent
-/// is known yet, nor for what is said after it, which waits as well; and while an agent waits that does not say at which
-/// notice, as its station from before `about` does not, only those another says it left: it may be any other.
+/// is known yet, nor for what is said after it, which waits as well. No turn names what a person's press on one was
+/// answered (`answers`, of them): it says how that wait goes on, and is there as long as one said before it on the page
+/// is, or, where that is on an earlier page, while an agent waits so.
 pub fn without_passed(
   messages : Array[core_bus::TypedChatMessage],
   passing : Array[Int64],
   agents : Array[session_state::RawSession],
   left : Array[Int64],
+  answers~ : Array[Int64] = [],
 ) -> Array[core_bus::TypedChatMessage] {
   if passing.length() == 0 { return messages }
-  let gone_on = if waits_unnamed(agents) { 0L } else { went_on_at(agents) }
+  let gone_on = went_on_at(agents)
+  let mut waits : Option[Bool] = None
   let out : Array[core_bus::TypedChatMessage] = []
   for m in messages {
-    let stands = m.notice is Some(n) && n.standing.is_some()
-    let over = left.contains(m.seq) || (m.created_at > 0L && gone_on > m.created_at)
-    if stands || !over || !passing.contains(m.seq) { out.push(m) }
+    if !passing.contains(m.seq) { out.push(m); continue }
+    let mut holds = m.notice is Some(n) && n.standing.is_some() || !left.contains(m.seq) && (m.created_at == 0L || gone_on <= m.created_at)
+    if answers.contains(m.seq) {
+      holds = waits.unwrap_or(holds || waits_slot(agents))
+    } else {
+      waits = Some(holds || waits == Some(true))
+    }
+    if holds { out.push(m) }
   }
   out
 }

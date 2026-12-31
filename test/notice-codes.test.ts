@@ -110,7 +110,7 @@ test("what the table says of a key is only what a client knows", () => {
 test("the station leaves out the very notices no chat shows", () => {
   const hidden = Object.keys(TABLE).filter((key) => TABLE[key]!.hidden !== undefined).sort();
   for (const file of ["pion/station/packages/builders_core/src/gone_notices.pion", "station/test/support/store/said-state.ts"]) {
-    const list = /json_extract\(notice, '\$\.key'\) IN \(([^)]*)\)/.exec(readFileSync(new URL(`../${file}`, import.meta.url), "utf8"));
+    const list = /GONE_KEYS(?: : String)? = "([^"]*)"/.exec(readFileSync(new URL(`../${file}`, import.meta.url), "utf8"));
     assert.deepEqual([...(list?.[1] ?? "").matchAll(/'([^']+)'/g)].map((m) => m[1]!).sort(), hidden, file);
   }
 });

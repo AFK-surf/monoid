@@ -115,9 +115,11 @@ fn ClientCore::others_said_to(self : ClientCore, st : String, th : Int) -> Int {
   let keys = present::thread_members(match self.page_summary(st, th) { Some((summary, _)) => summary; None => base_codec::json_null() })
   let mut before : Option[Int] = None
   while true {
-    let (n, json) = match store::others_last_in_thread(self.db, st, th, before~) { sql::SqlResult::Ok(Some(m)) => m; _ => return 0 }
-    match base_codec::json_parse(json) {
-      base_codec::JsonParseResult::Ok(m) if present::is_letter(m, keys) => before = Some(n)
+    let (n, json, now) = match store::others_last_in_thread(self.db, st, th, before~) { sql::SqlResult::Ok(Some(m)) => m; _ => return 0 }
+    // (a letter by its words as they are now, as its page has them)
+    match (base_codec::json_parse(json), now) {
+      (base_codec::JsonParseResult::Ok(m), Some(text)) if present::is_letter(j_set_field(m, "text", base_codec::json_str(text)), keys) => before = Some(n)
+      (base_codec::JsonParseResult::Ok(m), None) if present::is_letter(m, keys) => before = Some(n)
       _ => return n
     }
   }
