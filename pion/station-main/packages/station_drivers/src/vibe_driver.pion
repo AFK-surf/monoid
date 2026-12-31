@@ -48,7 +48,7 @@ pub fn vibe_is_scrubbed_var(name : String) -> Bool {
 
 /// A profile's Vibe environment (vibe.ts `vibeEnv`).
 pub fn vibe_env(opts : OpenOptions) -> Array[(String, String)] {
-  let mut env = keep_local(env_merge(vibe_scrubbed(clean_env(opts.station_env, opts.agent_env, [])), expand_route(profile_env(opts.profile, RuntimeKind::Vibe, opts.sep), opts.route)))
+  let mut env = keep_local(env_merge(vibe_scrubbed(clean_env(opts.station_env, opts.agent_env, [])), expand_route(profile_env(opts.profile, RuntimeKind::Vibe, opts.sep), opts.route)), case_insensitive=env_is_case_insensitive(opts.os_name))
   if opts.profile.access_kind is AccessKind::Subscription {
     for name in vibe_scrubbed_keys() { env = env_delete(env, name) }
     env = env_delete(env, "VIBE_AUTH_MECHANISM")
