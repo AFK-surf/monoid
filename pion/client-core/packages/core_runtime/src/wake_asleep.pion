@@ -596,7 +596,7 @@ fn ask_asleep_cloud(
             asleep_answered(dev, key, call, Some(("station_wake_failed", "station.core.wakeFailed")))
           }
         }
-        Err(_) => asleep_answered(dev, key, call, Some(("station_wake_failed", "station.core.wakeFailed")))
+        Err(_) => asleep_answered(dev, key, call, Some(("station_wake_failed", "station.core.wakeFailed")), settle_first_sends=false)
       }
     },
     may_send=fn() -> Bool {
@@ -679,7 +679,13 @@ fn answer_asleep_waiter(dev : RuntimeSession, w : AsleepWaiter, failed : Option[
 /// The asks to wake `asleep` answered: done (`None`: up, or nothing to wake), else refused or failed, said in the
 /// core's words for it (`station.core.*`, as a write to the station says them). Only settles when `call` is still the
 /// active entry for `asleep`.
-fn asleep_answered(dev : RuntimeSession, asleep : String, call : AsleepCall, failed : Option[(String, String)]) -> Unit {
+fn asleep_answered(
+  dev : RuntimeSession,
+  asleep : String,
+  call : AsleepCall,
+  failed : Option[(String, String)],
+  settle_first_sends~ : Bool = true,
+) -> Unit {
   if !asleep_is_active(dev, asleep, call) {
     return
   }
@@ -692,7 +698,7 @@ fn asleep_answered(dev : RuntimeSession, asleep : String, call : AsleepCall, fai
     return
   }
   match failed {
-    Some((_, key)) if call.station_addr.length() > 0 && !call.owner.stopped && call.owner_epoch == call.owner.core.account_epoch => {
+    Some((_, key)) if settle_first_sends && call.station_addr.length() > 0 && !call.owner.stopped && call.owner_epoch == call.owner.core.account_epoch => {
       call.owner.core.fail_waiting_first_sends(call.station_addr, i18n::tr(sess_lang(call.owner), key))
       if !physical_equal(call.owner, dev) {
         let _ = drain_and_emit(call.owner)

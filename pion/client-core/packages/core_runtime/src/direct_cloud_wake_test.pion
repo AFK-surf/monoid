@@ -845,6 +845,7 @@ test "direct cloud wake: failed wake settles sleeping-blocked first send into re
   let ev = match sess.core.station_events(st1) { Some(e) => e; None => panic("missing station events") }
   ev.start(h.rt)
   let _ = h.rt.run_ready()
+  sess.core.set_online(true)
   ev.note_station_sleeping(11)
 
   let saved_first = [""]
@@ -872,4 +873,54 @@ test "direct cloud wake: failed wake settles sleeping-blocked first send into re
   let _ = drain_and_emit(sess)
   let after = saved_first[0]
   runtime_integration_must(after.contains("\"making\":false") && !after.contains("\"failed\":null"), "failed wake must settle first send to retryable failed state: " + after)
+}
+
+test "direct cloud wake: transport error from wake does not settle parked first send" {
+  let (h, sess) = dcw_session(dcw_platform_auto)
+  let st1 = IT_WS1 + "/st1"
+  let reqs : Array[String] = []
+  let tr = sync::StationTransport::{
+    request_k: fn(_ : String, p : String, _ : Array[(String, String)], _ : Bytes, k : (effect::Exit[sync::HttpReply]) -> Unit) -> Unit {
+      reqs.push(p)
+      k(effect::Exit::Succeeded(sync::HttpReply::{ status: 200, headers: [], body: "{\"thread\":77}".to_bytes() }))
+    },
+    stream_k: fn(_ : String, _ : Array[(String, String)], _ : (Bytes) -> Unit, _ : (effect::Exit[Unit]) -> Unit) -> Unit {},
+  }
+  sess.core.attach_station_transport(st1, tr, workspace=IT_WS1)
+  let ev = match sess.core.station_events(st1) { Some(e) => e; None => panic("missing station events") }
+  ev.start(h.rt)
+  let _ = h.rt.run_ready()
+  sess.core.set_online(true)
+  ev.note_station_sleeping(11)
+
+  let saved_first = [""]
+  h.extra_sql.push(fn(sql_text : String, params : Array[base_codec::Json]) -> Option[Array[base_codec::Json]] {
+    if sql_text.starts_with("INSERT INTO first") && params.length() >= 3 {
+      saved_first[0] = match params[2] { base_codec::Json::Str(s) => s; _ => "" }
+      return None
+    }
+    if sql_text.starts_with("SELECT json FROM first") && saved_first[0] != "" {
+      return Some([base_codec::json_arr([base_codec::json_str(saved_first[0])])])
+    }
+    None
+  })
+  send(h, sess, "{\"id\":502,\"call\":\"chat.send\",\"params\":{\"station\":\"" + st1 + "\",\"session\":\"sess-wake-offline\",\"text\":\"hello offline\"}}")
+  let _ = h.rt.run_ready()
+  runtime_integration_must(reqs.length() == 0, "sleeping first send deferred while wake is in flight")
+  let before = saved_first[0]
+  runtime_integration_must(before.contains("\"making\":true") && before.contains("\"failed\":null"), "first send stays making=true before transport error: " + before)
+
+  // Transport-level fetch failure (Err(_)) must NOT settle parked first send.
+  let req = dcw_take(h, "st1")
+  h.sh.refuse(req.id, "network offline")
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  let after = saved_first[0]
+  runtime_integration_must(after.contains("\"making\":true") && after.contains("\"failed\":null"), "transport error must keep first send making=true and failed=null: " + after)
+
+  // Once the station is awake again, the parked first send dispatches automatically.
+  sess.core.clear_station_sleeping(st1)
+  sess.core.local_outbox.flush_station_offline(h.rt, st1)
+  let _ = h.rt.run_ready()
+  runtime_integration_must(reqs.length() > 0, "parked first send auto-dispatches once awake")
 }

@@ -290,6 +290,7 @@ pub fn LocalOutbox::fail_waiting_first_sends(
   reason : String,
   code~ : Option[base_codec::Json] = None,
 ) -> Unit {
+  if !self.online { return }
   self.load_first_station(station)
   for key in self.first_sends.keys_at(station) {
     if self.in_flight_pending.get(key).is_some() { continue }
