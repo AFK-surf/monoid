@@ -414,12 +414,13 @@ pub fn cache_cold(agents : Array[ColdAgent], now : Double, station : Bool, thres
       (Some(x), Some(y)) => (x, y)
       _ => continue
     }
-    if !agy_cache_over(br_str(session, "runtime"), ms, agy_hour) {
+    let runtime = br_str(session, "runtime")
+    if !agy_cache_over(runtime, ms, agy_hour) {
       continue
     }
-    let above = threshold_for(br_str(session, "runtime"), ms, threshold)
+    let above = threshold_for(runtime, ms, threshold)
     // (`cache-policy.ts` `stationAfresh`: an Antigravity CLI chat's hour by its own switch)
-    let on = if br_str(session, "runtime") == Some("agy") && ms == AGY_CACHE_MS { agy_hour } else { station }
+    let on = if runtime == Some("agy") && ms == AGY_CACHE_MS { agy_hour } else { station }
     if !cold_worth(match count { Some(c) => c; None => 0.0 }, cost, above, chosen, on) {
       continue
     }
@@ -530,23 +531,26 @@ fn br_card(agent : CardAgent, live : base_codec::Json, latest : Array[core_bus::
     }
   }
   let d = done.to_string()
+  let has_tasks = tasks.length() > 0
+  let has_plan = plan.length() > 0
+  let tasks_lbl = if has_tasks { i18n::tr(lang, "core-views.agent.going.tasks", args=[("n", n_tasks)]) } else { "" }
+  let plan_lbl = if has_plan { i18n::tr(lang, "core-views.agent.going.plan", args=[("done", d), ("n", n_plan)]) } else { "" }
   let parts : Array[String] = []
-  if tasks.length() > 0 { parts.push(i18n::tr(lang, "core-views.agent.going.tasks", args=[("n", n_tasks)])) }
-  let plan_text = if plan.length() > 0 {
-    let counted = i18n::tr(lang, "core-views.agent.going.plan", args=[("done", d), ("n", n_plan)])
+  if has_tasks { parts.push(tasks_lbl) }
+  let plan_text = if has_plan {
     let cur = match plan_now { Some(t) => Some(t); None => plan_next }
-    parts.push(match cur { Some(t) => i18n::tr(lang, "core-views.agent.going.planNow", args=[("plan", counted), ("item", js_first_line(t))]); None => counted })
+    parts.push(match cur { Some(t) => i18n::tr(lang, "core-views.agent.going.planNow", args=[("plan", plan_lbl), ("item", js_first_line(t))]); None => plan_lbl })
     Some(i18n::tr(lang, "core-views.agent.plan.done", args=[("done", d), ("n", n_plan)]))
   } else { None }
   let work_line = if parts.length() > 0 { Some(br_join(parts, " · ")) } else { None }
-  let (work_mark, work_mark_short, work_mark_count) = if plan.length() > 0 || tasks.length() > 0 {
-    let mark = if tasks.length() == 0 { i18n::tr(lang, "core-views.agent.going.plan", args=[("done", d), ("n", n_plan)]) }
-    else if plan.length() == 0 { i18n::tr(lang, "core-views.agent.going.tasks", args=[("n", n_tasks)]) }
-    else { i18n::tr(lang, "core-views.agent.going.tasks", args=[("n", n_tasks)]) + " · " + d + "/" + n_plan }
+  let (work_mark, work_mark_short, work_mark_count) = if has_plan || has_tasks {
+    let mark = if !has_tasks { plan_lbl }
+    else if !has_plan { tasks_lbl }
+    else { tasks_lbl + " · " + d + "/" + n_plan }
     let short : Array[String] = []
-    if tasks.length() > 0 { short.push(n_tasks) }
-    if plan.length() > 0 { short.push(d + "/" + n_plan) }
-    (Some(mark), Some(br_join(short, " · ")), Some(if tasks.length() > 0 { n_tasks } else { d + "/" + n_plan }))
+    if has_tasks { short.push(n_tasks) }
+    if has_plan { short.push(d + "/" + n_plan) }
+    (Some(mark), Some(br_join(short, " · ")), Some(if has_tasks { n_tasks } else { d + "/" + n_plan }))
   } else { (None, None, None) }
   let u = usage_now(agent.session, live)
   let n = fn(k : String) -> Double { match br_num(u, k) { Some(x) => x; None => 0.0 } }
