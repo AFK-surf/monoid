@@ -1,0 +1,82 @@
+// Single-scan `profile_item` query helpers for `items_made` (`kept_profiles.pion`).
+//
+// `ITEMS_MADE_HELD_SQL` / `ITEMS_MADE_COLD_SQL` perform one range scan over `profile_item_key (key, address, ord, digest)`
+// bounded by `pi.ord >= 0 AND pi.ord < t.cnt` with zero correlated `pi2`/`pi3`/`station_profile` subqueries.
+// Note: we deliberately omit SQL `typeof(pi.ord) = 'integer'` from the join predicate because SQLite 3.54.1 bytecode
+// evaluates it as +4 VM ops per row (+2,400 steps on 20x30, turning -27.1% VM steps into +3.0% regression).
+// Instead, SQLite B-tree type ordering (`NULL < INTEGER/REAL < TEXT < BLOB`) excludes `NULL`, `TEXT`, `BLOB`, `< 0`,
+// and `>= t.cnt`; `profile_item.ord INTEGER NOT NULL` affinity plus `PRIMARY KEY (address, ord)` guarantees distinct
+// integer keys for exact-integer inserts; v3 triggers clear all slots on non-integer/out-of-range writes; and
+// `items_made_slot_ord` rejects any non-integer REAL (such as `1.5`) directly in Pion at zero SQLite VM cost.
+//
+// Stations whose `pi_maps` entry holds fewer than `cnt` distinct integer slots `0..<cnt` are verified in one batched
+// `ITEMS_MADE_VALIDATE_SQL` query against `station_profile` before any slot is reused or fetched.
+
+import "base_codec"
+import "sql"
+
+/// Fail-closed cap on `profiled.profiles` slots allocated by `items_made`: prevents corrupted `profiled` counts or
+/// adversarial sparse high `ord` values from triggering huge `Array::make` allocations (larger stations fall back to
+/// the full-read path).
+let ITEMS_MADE_MAX_SLOTS : Int64 = 4096L
+
+let ITEMS_MADE_CTE : String =
+"WITH t(address,cnt) AS MATERIALIZED (" +
+"SELECT p.address,CASE WHEN json_valid(p.profiled) AND json_type(p.profiled,'$.profiles')='integer' THEN json_extract(p.profiled,'$.profiles') ELSE -1 END " +
+"FROM station_part_profiles p JOIN station s ON s.address=p.address AND s.kind='overview' AND s.made IN (2,-2) " +
+"WHERE p.address IN (SELECT value FROM json_each(?2))) "
+
+let ITEMS_MADE_TAIL : String =
+"FROM t LEFT JOIN profile_item pi ON pi.key=?1 AND pi.address=t.address AND pi.ord>=0 AND pi.ord<t.cnt " +
+"WHERE t.cnt > 0 AND t.cnt <= " + ITEMS_MADE_MAX_SLOTS.to_string()
+
+let ITEMS_MADE_HELD_SQL : String = ITEMS_MADE_CTE + "SELECT t.address,t.cnt,pi.ord,pi.digest " + ITEMS_MADE_TAIL
+
+let ITEMS_MADE_COLD_SQL : String = ITEMS_MADE_CTE + "SELECT t.address,t.cnt,pi.ord,pi.digest,pi.row " + ITEMS_MADE_TAIL
+
+/// Batched `station_profile` validity check for stations missing at least one `0..<cnt` slot in `profile_item`.
+/// `?1` is a JSON array of `[address, cnt, has_pi]` entries where `has_pi` is `1` when at least one valid integer
+/// `profile_item` slot in `[0, cnt)` was observed and `0` otherwise.
+let ITEMS_MADE_VALIDATE_SQL : String =
+"SELECT j.value->>0 FROM json_each(?1) j WHERE " +
+"CASE WHEN j.value->>2 " +
+"THEN (NOT EXISTS (SELECT 1 FROM station_profile sp WHERE sp.address=j.value->>0 AND sp.ord < 0) " +
+"AND NOT EXISTS (SELECT 1 FROM station_profile sp WHERE sp.address=j.value->>0 AND sp.ord >= j.value->>1) " +
+"AND EXISTS (SELECT 1 FROM station_profile sp WHERE sp.address=j.value->>0 AND sp.ord = (j.value->>1) - 1)) " +
+"ELSE (SELECT count(*) = j.value->>1 AND min(sp.ord) = 0 AND max(sp.ord) = (j.value->>1) - 1 AND sum(typeof(sp.ord) = 'integer') = j.value->>1 " +
+"FROM station_profile sp WHERE sp.address=j.value->>0) END"
+
+/// Returns column 2 (`pi.ord`) when it is an exact integer in `[0, cnt)`, rejecting non-integer REAL values (e.g. `1.5`)
+/// without paying SQLite `typeof()` bytecode cost per row.
+fn items_made_slot_ord(r : sql::SqlRow, cnt : Int64) -> Option[Int] {
+  match r.col_opt_int64(2) {
+    Some(ord) if ord >= 0L && ord < cnt && r.col_double(2) == ord.to_double() => Some(ord.to_int())
+    _ => None
+  }
+}
+
+/// Validates stations missing at least one `0..<cnt` slot in `profile_item` via one batched `ITEMS_MADE_VALIDATE_SQL`
+/// query, returning the set of valid station addresses.
+fn items_made_validate_missing(db : sql::Sql, missing : Array[(String, Int, Bool)]) -> sql::SqlResult[Map[String, Bool]] {
+  let valid : Map[String, Bool] = Map::new()
+  if missing.length() == 0 { return sql::SqlResult::Ok(valid) }
+  let arr : Array[base_codec::Json] = Array::with_capacity(missing.length())
+  for entry in missing {
+    arr.push(base_codec::json_arr([
+      base_codec::json_str(entry.0),
+      base_codec::json_int(entry.1),
+      base_codec::json_int(if entry.2 { 1 } else { 0 }),
+    ]))
+  }
+  match db.query_each(
+    ITEMS_MADE_VALIDATE_SQL,
+    [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(arr)))],
+    fn(r : sql::SqlRow) -> Bool {
+      valid.set(r.col_text(0), true)
+      true
+    },
+  ) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    _ => sql::SqlResult::Ok(valid)
+  }
+}

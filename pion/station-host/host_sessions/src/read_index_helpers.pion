@@ -452,7 +452,7 @@ fn step_latest_thread(db : sql_db::Db, session : String) -> Result[Bool, builder
 
 fn is_step_busy(e : builders_core::StepError) -> Bool {
   match e {
-    builders_core::StepError::Sql(sq) => sql_db::is_busy(sq)
+    builders_core::StepError::Sql(sq) => sql_db::is_busy(sq) || sq.message.contains("sql_retryable:") || sq.message.contains("database is busy")
     _ => false
   }
 }

@@ -171,8 +171,6 @@ fn tmj_notice(
   if n.count is Some(v) { fs.push(("count", tmj_i64(v))) }
   if n.last_seq is Some(v) { fs.push(("lastSeq", tmj_i64(v))) }
   if n.opened_chat is Some(v) { fs.push(("openedChat", base_codec::json_bool(v))) }
-  if n.job_action is Some(v) { fs.push(("jobAction", base_codec::json_str(v))) }
-  if n.job_id is Some(v) { fs.push(("jobId", base_codec::json_str(v))) }
   Ok(base_codec::json_obj(fs))
 }
 

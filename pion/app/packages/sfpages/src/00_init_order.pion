@@ -17205,7 +17205,7 @@ let sa_drafts : collections::OrderedMap[String, SaDraft] = collections::ordered_
 let sa_open : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
 
 // origin: slack_app.mbt:139:1:40:59
-let sa_started : collections::OrderedMap[String, String] = collections::ordered_map_new()
+let sa_started : collections::OrderedMap[String, Option[core_bus::TypedSlackAppSettings]] = collections::ordered_map_new()
 
 // origin: slack_app.mbt:144:1:48:48
 let sa_approve : sf::LiveMap[String, String] = sf::LiveMap::new()

@@ -948,18 +948,30 @@ fn Db::errmsg(self : Db) -> String {
 
 // `kept`: an open connection to use and the key of the file it is on. It serves only where that is the file at `path`
 // both before and after: replaced since it was taken, it is closed and the one there now opened.
-fn open_db(path : String, extra_flags : Int, wait_ms : Int, kept~ : Option[(sqlite_ffi::Db, String)] = None) -> Result[Db, SqlError] {
-  let key_before = file_stamp_key_for_path(path)
+fn open_db(
+  path : String,
+  extra_flags : Int,
+  wait_ms : Int,
+  kept~ : Option[(sqlite_ffi::Db, String)] = None,
+  stat_path~ : String = "",
+) -> Result[Db, SqlError] {
+  let id_path = if stat_path != "" { stat_path } else { path }
+  let key_before = file_stamp_key_for_path(id_path)
   match kept {
     Some((raw, key)) => if key_before != Some(key) {
       let lost_dms = file_open_conns_begin_close(key, no_ckpt_on_close=NO_CKPT_ON_CLOSE_ALL.load() != 0)
       let _ = raw.close()
       file_open_conns_end_close(key, lost_dms)
-      return open_db(path, extra_flags, wait_ms)
+      return open_db(path, extra_flags, wait_ms, stat_path=stat_path)
     }
     None => ()
   }
-  let base_flags = sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_URI | sqlite_ffi::OPEN_NO_MUTEX
+  let is_ro = (extra_flags & sqlite_ffi::OPEN_READONLY) != 0
+  let base_flags = if is_ro {
+    sqlite_ffi::OPEN_URI | sqlite_ffi::OPEN_NO_MUTEX
+  } else {
+    sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_URI | sqlite_ffi::OPEN_NO_MUTEX
+  }
   let flags = extra_flags | base_flags
   let no_ckpt_before = NO_CKPT_ON_CLOSE_ALL.load() != 0
   let opened = match kept { Some((d, _)) => Ok(d); None => sqlite_ffi::Db::open(path, flags, busy_timeout_ms=wait_ms) }
@@ -987,8 +999,14 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int, kept~ : Option[(sqli
     }
     let k = if key_before == key_after { key_after } else { None }
     (initial_raw, k)
-  } else if !file_stamp_eligible_path(path) {
-    (initial_raw, None)
+  } else if is_ro || !file_stamp_eligible_path(id_path) {
+    let k = if is_ro && file_stamp_eligible_path(id_path) {
+      let key_after = file_stamp_key_for_path(id_path)
+      if key_before == key_after { key_after } else { None }
+    } else {
+      None
+    }
+    (initial_raw, k)
   } else {
     match key_before {
       Some(_) => {
@@ -1024,7 +1042,7 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int, kept~ : Option[(sqli
   // Without the planner's stability guarantee, clearing a kept statement's bindings (`reset_stmt`) has SQLite compile it
   // again at its next use: one with `LIMIT ?`, and from 3.54 on one that joins or sorts and says a column equals a parameter.
   let _ = raw.set_qpsg(true)
-  let norm_path = if file_stamp_eligible_path(path) { normalize_db_path(path) } else { "" }
+  let norm_path = if file_stamp_eligible_path(id_path) { normalize_db_path(id_path) } else { "" }
   let path_needle = file_stamp_path_needle(norm_path)
   if kept is None {
     match opened_key {
@@ -1034,7 +1052,7 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int, kept~ : Option[(sqli
   }
   let db = Db::{
     raw: raw,
-    path: path,
+    path: id_path,
     kept: Kept::new(),
     prepares: 0,
     changed: 0,
@@ -1371,6 +1389,56 @@ pub fn Db::attach_isolated(path : String, wait_ms : Int = 250) -> Result[Db, Sql
   Ok(db)
 }
 
+/// Opens an existing separate file strictly read-only (`SQLITE_OPEN_READONLY`), isolated from main-DB caches.
+pub fn Db::attach_readonly_isolated(path : String, wait_ms : Int = 250) -> Result[Db, SqlError] {
+  let db = open_db(path, sqlite_ffi::OPEN_READONLY, wait_ms)?
+  db.isolated_shared_writes = true
+  db.query_only = true
+  Ok(db)
+}
+
+fn sqlite_uri_encode_path(path : String) -> String {
+  let hex = "0123456789ABCDEF"
+  let sb = StringBuilder::new()
+  let bs = path.to_bytes()
+  for i in 0..<bs.length() {
+    let b = bs[i].to_int() & 0xFF
+    let keep = (b >= 65 && b <= 90) ||
+    (b >= 97 && b <= 122) ||
+    (b >= 48 && b <= 57) ||
+    b == 47 || b == 45 || b == 95 || b == 46 || b == 58 || b == 126
+    if keep {
+      sb.write_byte(b as Byte)
+    } else {
+      sb.write_string("%")
+      sb.write_string(hex.slice((b >> 4) & 15, ((b >> 4) & 15) + 1))
+      sb.write_string(hex.slice(b & 15, (b & 15) + 1))
+    }
+  }
+  sb.to_string()
+}
+
+/// Opens a sealed, zero-WAL separate file strictly read-only with `?immutable=1` URI semantics
+/// (zero writes, zero `-shm` creation or locking, isolated from main-DB caches).
+pub fn Db::attach_readonly_immutable_isolated(path : String, wait_ms : Int = 250) -> Result[Db, SqlError] {
+  let bs = path.to_bytes()
+  let nsb = StringBuilder::new()
+  for i in 0..<bs.length() {
+    let b = bs[i].to_int() & 0xFF
+    if b == 92 { nsb.write_string("/") } else { nsb.write_byte(b as Byte) }
+  }
+  let norm = nsb.to_string()
+  let uri = if norm.starts_with("/") {
+    "file://" + sqlite_uri_encode_path(norm) + "?immutable=1"
+  } else {
+    "file:" + sqlite_uri_encode_path(norm) + "?immutable=1"
+  }
+  let db = open_db(uri, sqlite_ffi::OPEN_READONLY, wait_ms, stat_path=path)?
+  db.isolated_shared_writes = true
+  db.query_only = true
+  Ok(db)
+}
+
 /// Create or reopen a separate file, invalidating only its own schema and file stamp.
 pub fn Db::create_isolated(path : String, wait_ms : Int = 250) -> Result[Db, SqlError] {
   let pre_id = file_stamp_key_for_path(path)
@@ -1387,6 +1455,47 @@ pub fn Db::is_isolated_shared_writes(self : Db) -> Bool { self.isolated_shared_w
 /// File identity (`"file:<dev>:<ino>"`) from `stat`, or `None` when missing/inaccessible.
 pub fn file_id_of(path : String) -> Option[String] {
   sqlite_ffi::file_id(path)
+}
+
+pub enum FileStatStatus {
+  Ok(String, Int64, Int64)
+  Missing
+  NonRegular
+  Error
+}
+
+pub enum CreateExclusiveStatus {
+  Created(String)
+  AlreadyExists
+  Error
+}
+
+/// File metadata `(file_id, file_size, mtime_ns)` distinguishing true `Missing` (`ENOENT`/`ENOTDIR`)
+/// from `NonRegular` and transient/other errors (`EIO`, `EMFILE`, `EBUSY`, `EACCES`, ...).
+pub fn file_stat_status(path : String) -> FileStatStatus {
+  let (rc, fid, sz, mt) = sqlite_ffi::file_stat_kind_raw(path)
+  if rc == 1 {
+    FileStatStatus::Ok(fid, sz, mt)
+  } else if rc == 0 {
+    FileStatStatus::Missing
+  } else if rc == -2 {
+    FileStatStatus::NonRegular
+  } else {
+    FileStatStatus::Error
+  }
+}
+
+/// Atomically creates an empty regular file (`O_CREAT|O_EXCL` / `CREATE_NEW`), returning its
+/// `file_id`, `AlreadyExists`, or `Error`.
+pub fn create_exclusive_file(path : String) -> CreateExclusiveStatus {
+  let (rc, fid) = sqlite_ffi::create_exclusive_file_raw(path)
+  if rc == 1 {
+    CreateExclusiveStatus::Created(fid)
+  } else if rc == 0 {
+    CreateExclusiveStatus::AlreadyExists
+  } else {
+    CreateExclusiveStatus::Error
+  }
 }
 
 /// File metadata `(file_id, file_size, mtime_ns)` for a regular file, or `None` if missing/inaccessible.
@@ -2576,6 +2685,32 @@ pub fn Db::set_journal_wal(self : Db) -> Result[Unit, SqlError] {
     file_stamp_keep_wal_noop_or_forget(self.path, pre, post)
   }
   out
+}
+
+/// Switches the file's journal back to rollback DELETE mode (`PRAGMA journal_mode = DELETE`),
+/// producing a single self-contained file with no `-wal`/`-shm` side files.
+/// Returns `Ok(true)` only when SQLite reports `"delete"`, or `Ok(false)` when busy/locked or still `"wal"`.
+pub fn Db::set_journal_delete(self : Db) -> Result[Bool, SqlError] {
+  let pre = self.file_stamp_read_bound_at(self.path)
+  let mut mode = ""
+  match self.each_row_args("PRAGMA journal_mode = DELETE", [], fn(cur : RowCursor) -> Unit {
+    if mode == "" {
+      mode = cur.str(0)
+    }
+  }) {
+    Ok(()) => {
+      let post = self.file_stamp_read_bound_at(self.path)
+      file_stamp_keep_wal_noop_or_forget(self.path, pre, post)
+      Ok(tg_ascii_lower(mode.trim()) == "delete")
+    }
+    Err(e) => {
+      if is_busy(e) {
+        Ok(false)
+      } else {
+        Err(e)
+      }
+    }
+  }
 }
 
 /// Refuses (`on`) or lets again this connection's writes (`PRAGMA query_only`), moving no write generation.

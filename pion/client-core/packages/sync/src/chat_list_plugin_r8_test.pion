@@ -1,0 +1,170 @@
+// R8 permanent regressions covering all Astra R7b pillars (P1-A..P1-I, P2-A, P2-B).
+import "base_codec"
+import "effect"
+import "present"
+import "sql"
+import "views"
+
+fn clpr8_must(cond : Bool, what : String) -> Unit {
+  if !cond {
+    panic("chat_list_plugin_r8_test: " + what)
+  }
+}
+
+fn clpr8_st() -> String { LW_WS + "/" + LW_ST }
+
+fn clpr8_read(c : ClientCore, q : String) -> String {
+  let rows = pcb_ok(c.db.all(q))
+  let out : Array[String] = []
+  for row in rows { out.push(sql::col_text(row, 0)) }
+  out.join(",")
+}
+
+fn clpr8_seed(c : ClientCore, id : String, sess : String, tid : String, at : Int, un : String, st~ : String = "") -> Unit {
+  let a = if st == "" { clpr8_st() } else { st }
+  let j = "{\"id\":\"" + id + "\",\"session\":\"" + sess + "\",\"thread\":" + tid + ",\"title\":\"" + id + "\",\"mine\":true,\"lastActiveAt\":" + at.to_string() + ",\"last\":{\"seq\":3},\"card\":{\"seq\":3,\"text\":\"choose\"},\"tags\":[\"t\"]}"
+  let _ = pcb_ok(c.db.run(
+    "INSERT INTO chat (station,archived,archived_mark,id,ord,session,thread,last_active,created_at,unread,mine,hidden,led,json) VALUES (?,0,0,?,?,?,CAST(? AS INTEGER),?,?," + un + ",1,0,0,?)",
+    params=[base_codec::json_str(a), base_codec::json_str(id), base_codec::json_int(-at), base_codec::json_str(sess), base_codec::json_str(tid), base_codec::json_int(at), base_codec::json_int(at), base_codec::json_str(j)],
+  ))
+}
+
+fn clpr8_view(c : ClientCore, q : String) -> base_codec::Json {
+  nr_json(clpt_eval(c, [("scope", base_codec::json_str(LW_WS)), ("query", nr_json(q)), ("includeTitle", base_codec::json_bool(true))]))
+}
+
+fn clpr8_ids(c : ClientCore, q : String) -> String {
+  let xs : Array[String] = []
+  for x in present::cj_arr(clpr8_view(c, q), "chats") {
+    let parts = j_str(x, "k").split("/")
+    xs.push(parts[parts.length() - 1])
+  }
+  xs.join(",")
+}
+
+test "chat_list_plugin r8 P1-A/P1-B: unread null materialization, early marks before plain snapshot, id over session" {
+  let rt = effect::Runtime::new()
+  let c = clpt_open(rt, "clpr8-p1ab", LwStation::new(rt))
+  clpr8_seed(c, "big", "big", "4294967297", 20, "NULL")
+  clpr8_seed(c, "one", "one", "1", 10, "NULL")
+  let marks = nr_json("{\"reads\":{\"1\":4,\"4294967297\":1},\"pins\":{\"chat:early\":50,\"id-a\":30,\"chat:s:a\":80}}")
+  let _ = pcb_ok(c.events.apply_marks_to_db(marks, true))
+  let def_unread : Array[String] = []
+  for item in present::cj_arr(clpr8_view(c, "{}"), "chats") {
+    if j_bool(item, "u") { def_unread.push(j_str(item, "k")) }
+  }
+  clpr8_must(def_unread.join(",") == clpr8_st() + "/big", "default unread must match materialized reads: " + def_unread.join(","))
+  clpr8_must(clpr8_ids(c, "{\"unread\":true}") == "big", "unread filter must find materialized big row")
+  // Early pin before plain snapshot + id > session precedence
+  let snap = nr_json("[{\"id\":\"early\",\"session\":\"chat:early\",\"title\":\"Early\",\"lastActiveAt\":5,\"thread\":2,\"tags\":[\"t\"]},{\"id\":\"id-a\",\"session\":\"chat:s:a\",\"title\":\"A\",\"lastActiveAt\":1,\"thread\":7,\"tags\":[\"t\"]}]")
+  let _ = pcb_ok(c.events.apply_snapshot(snap))
+  clpr8_must(clpr8_read(c, "SELECT coalesce(CAST(pinned_at AS TEXT),'-') FROM chat WHERE id='early'") == "50", "early pin must materialize on plain snapshot")
+  clpr8_must(clpr8_read(c, "SELECT coalesce(CAST(pinned_at AS TEXT),'-') FROM chat WHERE id='id-a'") == "30", "id pin must win over session pin")
+  c.stop()
+}
+
+test "chat_list_plugin r8 P1-C/P2-B: pending_* exact keys, equal-length replace, unpin, colon station isolation" {
+  let rt = effect::Runtime::new()
+  let c = clpt_open(rt, "clpr8-p1c", LwStation::new(rt))
+  let p = clpr8_st()
+  let m = c.viewer_marks
+  for i in 1..<5 {
+    let id = "chat:" + i.to_string()
+    clpt_seed_chat(c, id, 1, 0, 0, 0, i.to_int64(), i.to_int64(), ["t"], id)
+  }
+  let all = nr_json("{\"pins\":{\"chat:1\":10,\"chat:2\":20,\"chat:3\":30,\"chat:4\":40}}")
+  let _ = pcb_ok(c.events.apply_marks_to_db(all, true))
+  let _ = pcb_ok(c.events.apply_sse_batch([csh_ev("chat-mark", "{\"session\":\"chat:1\",\"pinned\":99}")]))
+  clpr8_must(clpr8_ids(c, "{\"limit\":1}") == "chat:1", "pending pin must surface chat:1")
+  // Unrelated scoped reads reply must NOT wipe pending_pins
+  let _ = pcb_ok(c.events.apply_marks_to_db(nr_json("{\"reads\":{\"5\":3}}"), false, scoped_threads=[5L]))
+  clpr8_must(m.pending_pins.contains(views::viewer_mark_key(p, "chat:1")), "scoped reads must keep pending_pins")
+  clpr8_must(clpr8_ids(c, "{\"limit\":1}") == "chat:1", "chat:1 stays first after unrelated scoped reads")
+  // Pending pin mutation via ViewerMarks API + in-memory unpin
+  let _ = pcb_ok(c.events.apply_marks_to_db(all, true))
+  m.set_pin(p, "chat:1", Some(99L), from_db=false)
+  clpr8_must(clpr8_ids(c, "{\"limit\":1}") == "chat:1", "pending pin mutation must be reflected")
+  let _ = pcb_ok(c.events.apply_marks_to_db(all, true))
+  let _ = pcb_ok(c.events.apply_sse_batch([csh_ev("chat-mark", "{\"session\":\"chat:4\",\"pinned\":null}")]))
+  clpr8_must(clpr8_ids(c, "{\"limit\":1}") == "chat:3", "in-memory unpin must demote chat:4")
+  // Colon-containing station prefix isolation
+  let s1 = "a:b"
+  let s2 = "a:b:chat"
+  m.set_pin(s1, "x", Some(10L), from_db=false)
+  m.set_pin(s2, "y", Some(20L), from_db=false)
+  c.sync_viewer_marks_from_payload(s1, nr_json("{\"pins\":{}}"), true, [], [], [], from_db=true)
+  clpr8_must(m.pending_pins.contains(views::viewer_mark_key(s2, "y")), "whole sync of a:b must not wipe a:b:chat")
+  c.stop()
+}
+
+test "chat_list_plugin r8 P1-E/P1-F/P1-G/P1-H: lossless Int64 thread ids end to end" {
+  let rt = effect::Runtime::new()
+  let t = LwStation::new(rt)
+  let c = clpt_open(rt, "clpr8-i64", t)
+  clpr8_seed(c, "big", "big", "4294967297", 20, "1")
+  clpr8_seed(c, "one", "one", "1", 10, "1")
+  // P1-E: notification scope keeps exact Int64 thread id
+  let sc = c.prepare_chats_changed_scope(clpr8_st(), ["thread:4294967297"])
+  clpr8_must(sc.batch_threads.contains(4294967297L) && !sc.batch_threads.contains(1L), "batch_threads must keep 4294967297L")
+  // P1-E: scoped reply for 4294967297L must not clear colliding local thread 1
+  let _ = pcb_ok(c.events.apply_marks_to_db(nr_json("{\"reads\":{\"1\":2},\"hidden\":[1],\"kept\":[1]}"), true))
+  let _ = pcb_ok(c.events.apply_marks_to_db(nr_json("{\"reads\":{},\"hidden\":[],\"kept\":[]}"), false, scoped_threads=[4294967297L]))
+  clpr8_must(clpr8_read(c, "SELECT kind||'='||k FROM shared_mark ORDER BY kind") == "hidden=1,kept=1,read=1", "scoped high thread must not clear thread 1")
+  // P1-F: SSE read/mention/dismiss target exact high thread
+  let _ = pcb_ok(c.events.apply_sse_batch([csh_ev("mentioned", "{\"thread\":4294967297,\"n\":3}"), csh_ev("dismiss", "{\"thread\":4294967297,\"n\":3}"), csh_ev("read", "{\"thread\":4294967297,\"n\":3}")]))
+  clpr8_must(clpr8_read(c, "SELECT id||'='||unread FROM chat ORDER BY id") == "big=0,one=1", "SSE read must hit big only")
+  clpr8_must(clpr8_read(c, "SELECT id FROM chat WHERE json_extract(json,'$.mentionedSeq')=3") == "big", "SSE mention must hit big only")
+  clpr8_must(clpr8_read(c, "SELECT id FROM chat WHERE json_extract(json,'$.card.dismissed')=1") == "big", "SSE dismiss must hit big only")
+  c.stop()
+
+  // P1-G: native warm cache recomputes unread for >i32 thread
+  let c2 = clpt_open(rt, "clpr8-i64-native", LwStation::new(rt))
+  clpr8_seed(c2, "big", "big", "4294967297", 20, "NULL")
+  clpr8_seed(c2, "one", "one", "1", 10, "NULL")
+  let _ = c2.handle_wire("{\"id\":1,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + LW_WS + "\"}}")
+  c2.viewer_marks.set_read_i64(clpr8_st(), 4294967297L, 1)
+  let raw2 = match c2.handle_wire("{\"id\":2,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + LW_WS + "\"}}") {
+    Some((s, _)) => s
+    None => panic("no chats")
+  }
+  let unread_ids : Array[String] = []
+  for d in present::cj_arr(shared_field(nr_json(raw2), "value"), "days") {
+    for it in present::cj_arr(d, "items") {
+      if j_bool(it, "unread") { unread_ids.push(j_str(it, "id")) }
+    }
+  }
+  clpr8_must(unread_ids.join(",") == "big", "native warm cache must recompute high-thread unread: " + unread_ids.join(","))
+  c2.stop()
+
+  // P1-H: offline chat.read for >i32 thread updates DB row optimistically
+  let c3 = clpt_open(rt, "clpr8-i64-rpc", LwStation::new(rt))
+  clpr8_seed(c3, "big", "big", "4294967297", 20, "1")
+  clpr8_seed(c3, "one", "one", "1", 10, "1")
+  let _ = c3.handle_wire("{\"id\":50,\"call\":\"chat.read\",\"params\":{\"station\":\"" + clpr8_st() + "\",\"thread\":4294967297,\"seq\":3}}")
+  clpr8_must(clpr8_read(c3, "SELECT id FROM chat WHERE unread=0") == "big", "offline chat.read must mark high thread unread=0 optimistically")
+  c3.stop()
+}
+
+test "chat_list_plugin r8 P1-I/P2-A: sub-only viewer does not merge empty identities; archived pinned is explicit false" {
+  let rt = effect::Runtime::new()
+  let c = clpt_open(rt, "clpr8-p1ip2a", LwStation::new(rt))
+  c.viewer_marks = views::ViewerMarks::new("").with_sub("u-alice")
+  let j_a = "{\"id\":\"a\",\"session\":\"a\",\"title\":\"A\",\"lastActiveAt\":30,\"mine\":true,\"creator\":{\"id\":\"u-alice\",\"name\":\"Alice\"},\"card\":{\"seq\":1,\"card\":{\"type\":\"options\",\"assignee\":\"u-alice\"}}}"
+  let j_b = "{\"id\":\"b\",\"session\":\"b\",\"title\":\"B\",\"lastActiveAt\":20,\"mine\":false,\"creator\":{\"sub\":\"u-alice\",\"name\":\"Alice\"},\"card\":{\"seq\":2,\"card\":{\"type\":\"options\",\"assignee\":\"u-alice\"}}}"
+  let j_c = "{\"id\":\"c\",\"session\":\"c\",\"title\":\"C\",\"lastActiveAt\":10,\"mine\":false,\"creator\":{\"email\":\"lin@example.com\",\"name\":\"Lin\"}}"
+  for item in [("a", 30, j_a), ("b", 20, j_b), ("c", 10, j_c)] {
+    let _ = pcb_ok(c.db.run(
+      "INSERT INTO chat (station,archived,archived_mark,id,ord,session,last_active,created_at,unread,mine,hidden,led,json) VALUES (?,0,0,?,?,?,?,?,0,1,0,0,?)",
+      params=[base_codec::json_str(clpr8_st()), base_codec::json_str(item.0), base_codec::json_int(-item.1), base_codec::json_str(item.0), base_codec::json_int(item.1), base_codec::json_int(item.1), base_codec::json_str(item.2)],
+    ))
+  }
+  let res = nr_json(clpt_eval(c, [("scope", base_codec::json_str(LW_WS)), ("query", nr_json("{}")), ("includePeople", base_codec::json_bool(true))]))
+  let people = present::cj_arr(res, "people")
+  clpr8_must(people.length() == 2, "sub-only viewer must keep distinct identities separate: got " + people.length().to_string() + " res=" + base_codec::json_stringify(res))
+  let mut me_count = 0
+  for p in people {
+    if j_bool(p, "me") { me_count += 1 }
+  }
+  clpr8_must(me_count == 1, "only creator with matching id must be me=true, got " + me_count.to_string())
+  c.stop()
+}

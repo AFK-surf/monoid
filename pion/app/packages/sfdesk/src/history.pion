@@ -180,11 +180,11 @@ fn wh_details_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, ke
   let (card_topic, card_params) = sfpages::agent_card_ask(station, key)
   // (what 详情 pressed asked, handed to them till they have read it: sfbase's shown_read)
   let at = sfpages::history_details_at(station, key)
-  let card_held = sfbase::topic_value_held(src, card_topic, card_params)
+  let card_held = sfbase::topic_typed_held(src, card_topic, card_params, sfbase::agent_card_view_of)
   let card = fn() {
     let c = card_held.get()
     sfbase::shown_read(at)
-    c
+    match c { Some(x) => x; _ => core_bus::TypedAgentCardView::empty() }
   }
   let (host_topic, host_params) = sfpages::history_host_ask(station)
   let host_held = sfbase::topic_typed_held(src, host_topic, host_params, sfbase::host_view_of)
@@ -198,7 +198,10 @@ fn wh_details_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, ke
   let manage = fn(from : sf::Beside) { sfpages::open_context_actions(src, r, key, signals::untracked(a), from) }
   v.box(fn(d) {
     sf::style_node(d, fn() { wh_details_box() }, loc="src/sfdesk/history.mbt:218:5-218:47@stillfail")
-    let tiles = fn() { settings::text(card(), "cost") != "" || settings::field(card(), "cache") is Some(_) || settings::field(card(), "context") is Some(_) }
+    let tiles = fn() {
+      let c = card()
+      c.cost.unwrap_or("") != "" || c.cache is Some(_) || c.context is Some(_)
+    }
     d.pick(at_once=true, fn() { !sfbase::chat_moving(src, r) && (compacts() || clears()) }, fn(t, opens) {
       if opens {
         sfpages::usage_tiles_node(t, card, tips, context=manage, busy=busy, compacts=compacts)
@@ -208,7 +211,8 @@ fn wh_details_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, ke
     }, loc="src/sfdesk/history.mbt:220:5-226:7@stillfail")
     let quiet = fn() {
       if tiles() {
-        collections::arr_filter([settings::text(card(), "work"), settings::text(card(), "tokens")], fn(x) { x != "" }).join(" · ")
+        let c = card()
+        collections::arr_filter([c.work.unwrap_or(""), c.tokens.unwrap_or("")], fn(x) { x != "" }).join(" · ")
       } else {
         sfpages::history_usage_line(src, station, key)
       }
@@ -305,7 +309,7 @@ fn wh_details_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, ke
     d.show(at_once=true, fn() { !sfbase::chat_moving(src, r) && (compacts() || clears()) }, fn(c) {
       wh_line_node(c, fn(m) { sf::icon_node(m, "clips", wh_mark_side, .By(fn() { sf::theme().p.muted }), loc="src/sfdesk/history.mbt:350:17-350:91@stillfail") |> ignore }, fn(w) {
         sf::words_node(w, fn() {
-          let used = settings::text(settings::field(card(), "context"), "text")
+          let used = match card().context { Some(x) => x.text; _ => "" }
           sf::t("web-pages.chat.context") + (if used != "" { " · " + used } else { "" })
         }, fn() { wh_words }, loc="src/sfdesk/history.mbt:352:11-355:32@stillfail")
         .shrink(.Is(1.0), loc="src/sfdesk/history.mbt:352:11-356:27@stillfail")

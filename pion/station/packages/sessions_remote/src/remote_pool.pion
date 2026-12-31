@@ -626,54 +626,6 @@ pub fn dirsync_mirror_handoff_clean_k(
   })
 }
 
-pub fn dirsync_dir_all_removed_k(
-  host : RemoteHost,
-  root : String,
-  dir_rel : String,
-  remove_set : Map[String, Bool],
-  async k : (effect::Exit[Bool]) -> Unit,
-) -> Unit {
-  let queue : Array[String] = [dir_rel]
-  let mut head = 0
-  let mut visited = 0
-  let mut removed_count = 0
-  let mut ok = true
-  sessions_core::iter_sync_k(fn(ik) {
-    if !ok || head >= queue.length() { ik(effect::Exit::Succeeded(sessions_core::IterStep::Stop)); return }
-    let cur = queue[head]
-    head = head + 1
-    let abs = dirsync_rjoin(host, [root, cur])
-    dirsync_fs_k(host, "fs.readdir", [("path", sessions_core::jstr(abs)), ("types", sessions_core::jbool(true))], None, fn(rex) {
-      match rex {
-        effect::Exit::Interrupted => ik(effect::Exit::Interrupted)
-        effect::Exit::Failed(_) => { ok = false; ik(effect::Exit::Succeeded(sessions_core::IterStep::Stop)) }
-        effect::Exit::Succeeded(base_codec::Json::Arr(rows)) => {
-          for i in 0..<rows.length() {
-            match rows[i] {
-              base_codec::Json::Arr(r) => {
-                if r.length() < 2 { ok = false; break }
-                let (name, kind) = match (r[0], r[1]) {
-                  (base_codec::Json::Str(n), base_codec::Json::Str(kd)) => (n, kd)
-                  _ => { ok = false; break }
-                }
-                visited = visited + 1
-                if visited > HANDOFF_SCAN_BUDGET { ok = false; break }
-                let rel = cur + "/" + name
-                if kind == "dir" { queue.push(rel) }
-                else if !remove_set.contains(rel) { ok = false; break }
-                else { removed_count = removed_count + 1 }
-              }
-              _ => { ok = false; break }
-            }
-          }
-          ik(effect::Exit::Succeeded(if ok { sessions_core::IterStep::Continue } else { sessions_core::IterStep::Stop }))
-        }
-        _ => { ok = false; ik(effect::Exit::Succeeded(sessions_core::IterStep::Stop)) }
-      }
-    })
-  }, fn(iex) { bind_k(iex, k, fn(_) { k(effect::Exit::Succeeded(ok && removed_count > 0)) }) })
-}
-
 pub fn RemoteCtx::select_pool_mirror_k(
   self : RemoteCtx,
   workspace : String,

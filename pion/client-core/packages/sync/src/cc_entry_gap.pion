@@ -8,6 +8,10 @@ import "store"
 
 /// `channel-kinds.ts` `ENTRIES.path`.
 pub fn entries_path(id : Int, read : TRead) -> String {
+  entries_path_i64(id.to_int64(), read)
+}
+
+pub fn entries_path_i64(id : Int64, read : TRead) -> String {
   let entries = "/threads/" + id.to_string() + "/entries"
   match read {
     TRead::Latest => entries + "?limit=" + ENTRIES_PAGE.to_string()

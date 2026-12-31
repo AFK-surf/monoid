@@ -314,13 +314,27 @@ fn ConnectDriver::quarantine(self : ConnectDriver) -> Unit {
   self.release_instance()
 }
 
+fn ConnectDriver::stopped_reason(self : ConnectDriver) -> (String, String) {
+  if self.last_status == "stopped_conflict" {
+    ("stopped_conflict", "connect stopped due to conflict")
+  } else {
+    ("auth_stopped", "connect stopped after authentication failure")
+  }
+}
+
+fn ConnectDriver::stopped_err(self : ConnectDriver) -> String {
+  let (code, msg) = self.stopped_reason()
+  code + ": " + msg
+}
+
 // A connect's own effect, checked already against its effective manifest (`check_effect`).
 fn ConnectDriver::perform(self : ConnectDriver, e : proto::Effect) -> proto::AsyncResult {
   let failed = fn(id : Int64, code : String, msg : String) { proto::AsyncResult::Failed(id, code, msg) }
   if self.auth_stopped {
+    let (code, msg) = self.stopped_reason()
     match e {
       proto::Effect::WsConnect(id, _, _) | proto::Effect::WsSend(id, _, _, _, _) | proto::Effect::SetTimer(id, _) | proto::Effect::EmitConnectMessage(id, _, _, _) | proto::Effect::EmitConnectEvent(id, _) =>
-      return failed(id, "auth_stopped", "connect stopped after authentication failure")
+      return failed(id, code, msg)
       _ => ()
     }
   }
@@ -471,12 +485,6 @@ fn ConnectDriver::perform(self : ConnectDriver, e : proto::Effect) -> proto::Asy
 // as taken where so.
 fn ConnectDriver::within_rate(self : ConnectDriver, author : String) -> Bool {
   let now = self.now()
-  let kept : Array[Int64] = []
-  for at in self.recent.get(author).unwrap_or([]) {
-    if at > now - EMIT_WINDOW_MS {
-      kept.push(at)
-    }
-  }
   let all : Array[Int64] = []
   for at in self.all_recent {
     if at > now - EMIT_WINDOW_MS {
@@ -486,6 +494,19 @@ fn ConnectDriver::within_rate(self : ConnectDriver, author : String) -> Bool {
   self.all_recent.clear()
   for at in all {
     self.all_recent.push(at)
+  }
+  if author == "" {
+    if all.length() >= MAX_EMITS_PER_CONNECT {
+      return false
+    }
+    self.all_recent.push(now)
+    return true
+  }
+  let kept : Array[Int64] = []
+  for at in self.recent.get(author).unwrap_or([]) {
+    if at > now - EMIT_WINDOW_MS {
+      kept.push(at)
+    }
   }
   if kept.length() >= MAX_EMITS_PER_USER || all.length() >= MAX_EMITS_PER_CONNECT {
     self.recent.set(author, kept)
@@ -533,7 +554,7 @@ fn ConnectDriver::start_with_bg(self : ConnectDriver, bg : Option[Scope]) -> Res
     return Err("the plugin is quarantined here")
   }
   if self.auth_stopped {
-    return Err("auth_stopped: connect stopped after authentication failure")
+    return Err(self.stopped_err())
   }
   if host_runtime::cancelled(self.async_stop) {
     self.async_stop = host_runtime::CancelToken::new()
@@ -588,7 +609,7 @@ pub fn ConnectDriver::frame(self : ConnectDriver, conn : Int64, text : String, b
 
 fn ConnectDriver::frame_with_bg(self : ConnectDriver, conn : Int64, text : String, binary : Bool, bg : Option[Scope]) -> Result[Unit, String] {
   if self.auth_stopped {
-    return Err("auth_stopped: connect stopped after authentication failure")
+    return Err(self.stopped_err())
   }
   if !self.started || !self.conns.contains(conn) {
     return Err("the connect is stopped")
@@ -688,7 +709,7 @@ pub fn ConnectDriver::post(self : ConnectDriver, channel : String, text : String
 
 fn ConnectDriver::post_with_bg(self : ConnectDriver, channel : String, text : String, card : String, bg : Option[Scope]) -> Result[String, String] {
   if self.auth_stopped {
-    return Err("auth_stopped: connect stopped after authentication failure")
+    return Err(self.stopped_err())
   }
   if !self.started {
     return Err("the plugin's connect is not running here")
@@ -713,7 +734,7 @@ pub fn ConnectDriver::card(self : ConnectDriver, channel : String, card : String
 
 fn ConnectDriver::card_with_bg(self : ConnectDriver, channel : String, card : String, choice : String, bg : Option[Scope]) -> Result[Unit, String] {
   if self.auth_stopped {
-    return Err("auth_stopped: connect stopped after authentication failure")
+    return Err(self.stopped_err())
   }
   if !self.started {
     return Err("the plugin's connect is not running here")

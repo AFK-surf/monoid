@@ -664,7 +664,7 @@ fn replica_level_attrs(fields : base_codec::Json) -> Array[(String, TraceAttr)] 
     if seen.contains(key) { continue }
     let attr : Option[TraceAttr] = match (key, kv.1) {
       ("stillfail.target_kind", Str(v)) if v == "station" || v == "s3" => Some(StrAttr(v))
-      ("stillfail.reason", Str(v)) if ["offline", "old", "error", "stale_export"].contains(v) => Some(StrAttr(v))
+      ("stillfail.reason", Str(v)) if ["offline", "old", "error", "stale_export", "live_retry"].contains(v) => Some(StrAttr(v))
       ("error.type", Str(v)) if ["enoent", "network", "old", "other"].contains(v) => Some(StrAttr(v))
       ("stillfail.not_lan", Bool(b)) => Some(BoolAttr(b))
       ("stillfail.answers", Bool(b)) => Some(BoolAttr(b))

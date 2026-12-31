@@ -499,24 +499,15 @@ pub fn plugin_route_id(ws : String, id : String) -> String { "plugin:" + id + "@
 pub fn plugin_connect_threads(data : String, here : String, home : String, ws : String, id : String, to : String) -> Result[Array[base_codec::Json],String] {
   let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
   let route_id = plugin_route_id(ws, id)
-  let msg_route_id = route_id + "\u{1}msg"
   let links_col = match db.has_column("threads", "links") { Ok(true) => "MAX(COALESCE(t.links,''))"; _ => "''" }
   let rows = db.all("SELECT t.channel AS channel, t.thread_ts AS thread_ts, COALESCE(MAX(h.station),?2) AS station, " + links_col + " AS links FROM thread_sessions s JOIN threads t ON t.id=s.thread JOIN sessions x ON x.key=s.session LEFT JOIN handed_over h ON h.session=s.session WHERE s.connect=?1 AND COALESCE(x.ws,?4)=?3 GROUP BY t.channel, t.thread_ts UNION ALL SELECT channel, thread_ts, station, '' AS links FROM connect_threads WHERE connect=?5",[base_codec::json_str("plugin:" + id),base_codec::json_str(here),base_codec::json_str(ws),base_codec::json_str(home),base_codec::json_str(route_id)])
-  let msg_rows = db.all("SELECT channel, thread_ts, station FROM connect_threads WHERE connect=?1",[base_codec::json_str(msg_route_id)])
-  let local_msg_rows = db.all("SELECT t.channel AS channel, e.ts AS message_ts, t.thread_ts AS thread_ts FROM entries e JOIN threads t ON t.id=e.thread WHERE e.kind='message' AND e.ts != '' AND EXISTS (SELECT 1 FROM thread_sessions s JOIN sessions x ON x.key=s.session LEFT JOIN handed_over h ON h.session=s.session WHERE h.session IS NULL AND s.thread=t.id AND s.connect=?1 AND COALESCE(x.ws,?3)=?2) GROUP BY t.channel, e.ts ORDER BY MAX(e.at) DESC",[base_codec::json_str("plugin:" + id),base_codec::json_str(ws),base_codec::json_str(home)])
   db.close()
   let out : Array[base_codec::Json] = []
   let seen : Map[String,Bool] = Map::new()
-  let seen_msg : Map[String,Bool] = Map::new()
   let push_thread = fn(ch : String, ts : String, st : String) -> Unit {
     if ch == "" || ts == "" || seen.contains(ch + "\n" + ts) { return }
     seen.set(ch + "\n" + ts, true)
     if st != to { out.push(base_codec::json_obj([("channel",base_codec::json_str(ch)),("threadTs",base_codec::json_str(ts)),("station",base_codec::json_str(st))])) }
-  }
-  let push_msg = fn(ch : String, mts : String, routed : String) -> Unit {
-    if ch == "" || mts == "" || routed == "" || seen_msg.contains(ch + "\n" + mts) { return }
-    seen_msg.set(ch + "\n" + mts, true)
-    out.push(base_codec::json_obj([("kind",base_codec::json_str("msg")),("channel",base_codec::json_str(ch)),("messageTs",base_codec::json_str(mts)),("routedTs",base_codec::json_str(routed))]))
   }
   match rows {
     Ok(rs) => {
@@ -532,22 +523,6 @@ pub fn plugin_connect_threads(data : String, here : String, home : String, ws : 
             push_thread(ch, ptid, st)
           }
         }
-      }
-      match msg_rows {
-        Ok(mrs) => {
-          for mr in mrs {
-            push_msg(text_of(mr,"channel"), text_of(mr,"thread_ts"), text_of(mr,"station"))
-          }
-        }
-        Err(_) => ()
-      }
-      match local_msg_rows {
-        Ok(lrs) => {
-          for lr in lrs {
-            push_msg(text_of(lr,"channel"), text_of(lr,"message_ts"), text_of(lr,"thread_ts"))
-          }
-        }
-        Err(_) => ()
       }
       Ok(out)
     }
@@ -894,51 +869,24 @@ pub fn threads_owned_answer(w : World, data : String, here : String, home : Stri
   let id = if jstr(known,"origin") == "plugin" { "plugin:" + jstr(known,"id") } else { local_of(known,here) }
   if id == "" { return Err("no such connect") }
   let none = base_codec::json_obj([("threads",base_codec::json_arr([])),("nextCursor",base_codec::json_null())])
-  let (of_ws, is_plugin) = match entry_of(w,data,id)? {
-    Some(e) => (connect_ws(e,home) == ws, id.starts_with("plugin:") || jstr(e,"kind") == "plugin")
+  let of_ws = match entry_of(w,data,id)? {
+    Some(e) => connect_ws(e,home) == ws
     None => {
       let rec = jget(read_json(w,data + "/remote-connects.json")?,id)
       match rec {
         Obj(_) => {
           let desc = jget(rec,"described")
-          (jstr(desc,"workspace") == ws, id.starts_with("plugin:") || jstr(desc,"kind") == "plugin")
+          jstr(desc,"workspace") == ws
         }
-        _ => match directory_get(w,data,ws,jstr(known,"id"),jstr(known,"origin")) {
-          Some(c) => (true, id.starts_with("plugin:") || jstr(c,"kind") == "plugin")
-          None => (false, false)
-        }
+        _ => directory_get(w,data,ws,jstr(known,"id"),jstr(known,"origin")).is_some()
       }
     }
   }
   if !of_ws { return Ok(none) }
   let after = jstr(request,"after")
-  let msg_prefix = "\u{1}m\u{0}"
   let n = if size < 1 { 1 } else { size }
   let ws_home = if ws == home { 1 } else { 0 }
   let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
-  if after.starts_with(msg_prefix) {
-    let rest = after.slice(3,after.length())
-    let mut at = -1
-    for i in 0..<rest.length() { if at < 0 && rest.code_unit_at(i) == 0 { at = i } }
-    let (m_ch,m_ts) = if at >= 0 { (rest.slice(0,at),rest.slice(at + 1,rest.length())) } else { (rest,"") }
-    let rows = db.all("SELECT t.channel AS channel, e.ts AS message_ts, MIN(t.thread_ts) AS thread_ts FROM entries e JOIN threads t ON t.id=e.thread WHERE e.kind='message' AND e.ts != '' AND (t.channel>?4 OR (t.channel=?4 AND e.ts>?5)) AND EXISTS (SELECT 1 FROM thread_sessions s JOIN sessions x ON x.key=s.session LEFT JOIN handed_over h ON h.session=s.session WHERE h.session IS NULL AND s.thread=t.id AND s.connect=?1 AND (x.ws=?2 OR (?3 AND x.ws IS NULL))) GROUP BY t.channel, e.ts ORDER BY t.channel, e.ts LIMIT " + (n + 1).to_string(),[base_codec::json_str(id),base_codec::json_str(ws),base_codec::json_int(ws_home),base_codec::json_str(m_ch),base_codec::json_str(m_ts)])
-    db.close()
-    let msgs : Array[base_codec::Json] = []
-    let mut next = base_codec::json_null()
-    match rows {
-      Ok(rs) => {
-        for r in rs {
-          if msgs.length() >= n {
-            next = base_codec::json_str(msg_prefix + jstr(msgs[n - 1],"channel") + "\u{0}" + jstr(msgs[n - 1],"messageTs"))
-            break
-          }
-          msgs.push(base_codec::json_obj([("channel",base_codec::json_str(text_of(r,"channel"))),("messageTs",base_codec::json_str(text_of(r,"message_ts"))),("routedTs",base_codec::json_str(text_of(r,"thread_ts")))]))
-        }
-      }
-      Err(e) => return Err(e.message)
-    }
-    return Ok(base_codec::json_obj([("threads",base_codec::json_arr([])),("msgRoutes",base_codec::json_arr(msgs)),("nextCursor",next)]))
-  }
   let mut at = -1
   for i in 0..<after.length() { if at < 0 && after.code_unit_at(i) == 0 { at = i } }
   let (ch,ts) = if at >= 0 { (after.slice(0,at),after.slice(at + 1,after.length())) } else { (after,"") }
@@ -962,12 +910,6 @@ pub fn threads_owned_answer(w : World, data : String, here : String, home : Stri
       }
     }
     Err(e) => { db.close(); return Err(e.message) }
-  }
-  if next is Null && is_plugin {
-    match db.all("SELECT 1 AS x FROM entries e JOIN threads t ON t.id=e.thread WHERE e.kind='message' AND e.ts != '' AND EXISTS (SELECT 1 FROM thread_sessions s JOIN sessions x ON x.key=s.session LEFT JOIN handed_over h ON h.session=s.session WHERE h.session IS NULL AND s.thread=t.id AND s.connect=?1 AND (x.ws=?2 OR (?3 AND x.ws IS NULL))) LIMIT 1",[base_codec::json_str(id),base_codec::json_str(ws),base_codec::json_int(ws_home)]) {
-      Ok(rs) if rs.length() > 0 => next = base_codec::json_str(msg_prefix)
-      _ => ()
-    }
   }
   db.close()
   Ok(base_codec::json_obj([("threads",base_codec::json_arr(out)),("nextCursor",next)]))
@@ -994,24 +936,6 @@ pub fn route_threads_owned(data : String, local : String, peer : String, answer 
             Ok(_) => ()
             Err(e) => { db.close(); return Err(e.message) }
           }
-        }
-      }
-    }
-    _ => ()
-  }
-  let msg_route = local + "\u{1}msg"
-  let mut m_n = 0
-  match jget(answer,"msgRoutes") {
-    Arr(ms) => {
-      for m in ms {
-        if m_n >= CLAIMS_MOST { break }
-        let ch = jstr(m,"channel")
-        let mts = jstr(m,"messageTs")
-        let rts = jstr(m,"routedTs")
-        if ch == "" || mts == "" || rts == "" { continue }
-        match db.run("INSERT INTO connect_threads (connect, channel, thread_ts, station) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (connect, channel, thread_ts) DO UPDATE SET station = ?4",[base_codec::json_str(msg_route),base_codec::json_str(ch),base_codec::json_str(mts),base_codec::json_str(rts)]) {
-          Ok(_) => m_n = m_n + 1
-          Err(e) => { db.close(); return Err(e.message) }
         }
       }
     }

@@ -225,28 +225,30 @@ fn profile_row_write(address : String, key : String, digest : String, revision :
 /// machine's logins, of what is kept beside its rows): what `kept_stations_for_profiles`' statement makes of an overview
 /// with `->` reads, made here of the two kept texts whole, each parsed once. Its JSON is as `base_codec` writes it, so
 /// what is read of it is what the statement's says; a field either does not say is null, as a `->` read of none puts it.
-pub fn profile_part_of_kept(brief : String, meta : String) -> String {
+pub fn profile_part_of_kept(brief : String, meta : String, empty_profiles~ : Bool = false) -> String {
   let b = parse_json_or_null(brief)
   let m = parse_json_or_null(meta)
   let fields : Array[(String, base_codec::Json)] = []
   for k in ["id", "name", "online"] { fields.push((k, base_codec::json_get(b, k).unwrap_or(base_codec::Json::Null))) }
   for k in PROFILED_META { fields.push((k, base_codec::json_get(m, k).unwrap_or(base_codec::Json::Null))) }
+  if empty_profiles { fields.push(("profiles", base_codec::json_arr([]))) }
   base_codec::json_stringify(base_codec::json_obj(fields))
 }
 
 /// The part of a station read of its brief and kept meta (`profile_part_of_kept`), as the memo holds it where both
 /// texts are the same.
-fn ppm_part_of_kept(memo : Option[ProfilePartsMemo], address : String, brief : String, meta : String) -> String {
+fn ppm_part_of_kept(memo : Option[ProfilePartsMemo], address : String, brief : String, meta : String, empty_profiles~ : Bool = false) -> String {
+  let bk = if empty_profiles { "\u{5}" + brief } else { brief }
   match memo {
     Some(m) => match m.briefs.get(address) {
-      Some((b, k, text)) if b == brief && k == meta => text
+      Some((b, k, text)) if b == bk && k == meta => text
       _ => {
-        let text = profile_part_of_kept(brief, meta)
-        m.briefs.set(address, (brief, meta, text))
+        let text = profile_part_of_kept(brief, meta, empty_profiles~)
+        m.briefs.set(address, (bk, meta, text))
         text
       }
     }
-    None => profile_part_of_kept(brief, meta)
+    None => profile_part_of_kept(brief, meta, empty_profiles~)
   }
 }
 
@@ -293,13 +295,13 @@ fn kept_profiles_stmt(db : sql::Sql, briefed : Bool, ranged : Bool, rows : Bool,
   (if briefed { "WHEN b.brief_rev IS NOT NULL THEN NULL " } else { "" }) + "ELSE " + of_overview(part_of("sj.json")) + " END," +
   (if rows { "r.rows" } else { "r.address" }) + ",CASE WHEN r.meta IS NULL THEN " + profiled + " END," +
   "coalesce(r.profiled_rev," + of_part("profiled_rev") + "),r.profiled," +
-  (if briefed { "b.brief,coalesce(r.meta," + of_part(profiled_meta_of("profiled")) + ")" } else { "NULL,NULL" }) +
+  (if briefed { "b.brief,coalesce(r.meta," + of_part(profiled_meta_of("profiled")) + ")" } else { "NULL,r.meta" }) +
   ",CASE WHEN " + whole + " THEN " + store::overview_fields_json_sql(db) + " END" +
   // (a workspace's rows by the key's range, `station_kind_addr_confirmed`, `?2` and `?3`: none of another's read;
   // skip slot placeholders when `profile_item` is unverified so a failed upgrade or legacy handle falls back to source)
   " FROM station AS s LEFT JOIN profile_row r ON r.address=s.address AND r.key=?1 " +
   (if db.verified_tables.contains("profile_item") { "" } else { "AND r.rows <> '' " }) +
-  (if briefed { "LEFT JOIN station_part b ON b.address=s.address " } else { "" }) + "WHERE " +
+  (if briefed { "LEFT JOIN station_part b ON b.address=s.address AND b.brief IS NOT NULL AND b.brief_rev IS NOT NULL " } else { "" }) + "WHERE " +
   (if ranged { "s.address >= ?2 AND s.address < ?3 AND " } else { "" }) + "s.kind='overview' ORDER BY s.address"
 }
 
@@ -394,32 +396,6 @@ fn profile_items_put(run : (String, Array[sql::SqlParam]) -> sql::SqlResult[Int]
   sql::SqlResult::Ok(())
 }
 
-/// Fail-closed cap on `profiled.profiles` slots allocated by `items_made`: prevents corrupted `profiled` counts or
-/// adversarial sparse high `ord` values from triggering huge `Array::make` allocations (larger stations fall back to
-/// the full-read path).
-let ITEMS_MADE_MAX_SLOTS : Int64 = 4096L
-
-let ITEMS_MADE_CTE : String =
-"WITH t(address,cnt) AS MATERIALIZED (" +
-"SELECT p.address,CASE WHEN json_valid(p.profiled) AND json_type(p.profiled,'$.profiles')='integer' THEN json_extract(p.profiled,'$.profiles') ELSE -1 END " +
-"FROM station_part_profiles p JOIN station s ON s.address=p.address AND s.kind='overview' AND s.made IN (2,-2) " +
-"WHERE p.address IN (SELECT value FROM json_each(?2))) "
-
-let ITEMS_MADE_TAIL : String =
-"FROM t LEFT JOIN profile_item pi ON pi.key=?1 AND pi.address=t.address " +
-"WHERE t.cnt > 0 AND t.cnt <= " + ITEMS_MADE_MAX_SLOTS.to_string() + " AND (" +
-"(SELECT count(*) FROM profile_item pi2 WHERE pi2.key=?1 AND pi2.address=t.address AND pi2.ord>=0 AND pi2.ord<t.cnt) = t.cnt " +
-"OR (CASE WHEN EXISTS (SELECT 1 FROM profile_item pi3 WHERE pi3.key=?1 AND pi3.address=t.address AND pi3.ord>=0 AND pi3.ord<t.cnt) " +
-"THEN (NOT EXISTS (SELECT 1 FROM station_profile sp WHERE sp.address=t.address AND sp.ord < 0) " +
-"AND NOT EXISTS (SELECT 1 FROM station_profile sp WHERE sp.address=t.address AND sp.ord >= t.cnt) " +
-"AND EXISTS (SELECT 1 FROM station_profile sp WHERE sp.address=t.address AND sp.ord = t.cnt - 1)) " +
-"ELSE (SELECT count(*) = t.cnt AND min(sp.ord) = 0 AND max(sp.ord) = t.cnt - 1 AND sum(typeof(sp.ord) = 'integer') = t.cnt " +
-"FROM station_profile sp WHERE sp.address=t.address) END))"
-
-let ITEMS_MADE_HELD_SQL : String = ITEMS_MADE_CTE + "SELECT t.address,t.cnt,pi.ord,pi.digest " + ITEMS_MADE_TAIL
-
-let ITEMS_MADE_COLD_SQL : String = ITEMS_MADE_CTE + "SELECT t.address,t.cnt,pi.ord,pi.digest,pi.row " + ITEMS_MADE_TAIL
-
 fn profile_writes(db : sql::Sql, in_soon : Option[((sql::Burst) -> sql::SqlResult[Unit]) -> sql::SqlResult[Unit]], run_writes : ((String, Array[sql::SqlParam]) -> sql::SqlResult[Int]) -> sql::SqlResult[Unit]) -> sql::SqlResult[Unit] {
   // A plain run_typed would commit a pending deferred batch after its first write.
   match db.in_transaction() {
@@ -513,14 +489,15 @@ fn keep_pi_row(st : StationSlots, ord : Int, digest : String, text : String) -> 
 }
 
 /// Of each of `addresses` kept slim by the split writer (`made` 2 or -2), its rows made of its slots into `out`:
-/// held stations read `profile_item_key` covering alone (no `pi.row`, no `station_profile` interior scan) and reuse
-/// matching memo slots; cold stations read `profile_item` directly; only mismatched or missing slots are point-queried
-/// by primary key. Stations with out-of-range `station_profile` slots, counts above `ITEMS_MADE_MAX_SLOTS`, or holes
-/// fail closed and are omitted from `out`.
-/// Trust boundary: the covering `count(*) = t.cnt` shortcut and interior-hole fail-closed check rely on
-/// `profile_item` v3's `station_profile` triggers (`profile_item_item_put`/`set`/`drop` plus `item_put_oob`/`item_set_oob`)
-/// deleting modified slots and clearing a station on out-of-range or non-integer `ord` writes. Unverified or read-only
-/// legacy handles return early below without running `ITEMS_MADE_*_SQL`.
+/// held stations read `profile_item_key` covering alone in a single bounded range scan (no `pi.row`, no correlated
+/// `pi2`/`pi3`/`station_profile` subqueries) and reuse matching memo slots; cold stations read `profile_item` directly;
+/// only stations missing at least one integer `0..<cnt` slot run one batched `ITEMS_MADE_VALIDATE_SQL` check against
+/// `station_profile`, and only mismatched or missing slots are point-queried by primary key. Stations with out-of-range
+/// `station_profile` slots, counts above `ITEMS_MADE_MAX_SLOTS`, or holes fail closed and are omitted from `out`.
+/// Trust boundary: skipping `station_profile` checks when all `cnt` integer slots exist relies on `profile_item` v3's
+/// `station_profile` triggers (`profile_item_item_put`/`set`/`drop` plus `item_put_oob`/`item_set_oob`) deleting
+/// modified slots and clearing a station on out-of-range or non-integer `ord` writes. Unverified or read-only legacy
+/// handles return early below without running `ITEMS_MADE_*_SQL`.
 fn items_made(
   db : sql::Sql, key : String, addresses : Array[String], memo : Option[ProfilePartsMemo], lang : String, served : (String) -> Bool,
   decorate : (base_codec::Json) -> base_codec::Json, out : Map[String, ItemRows],
@@ -571,12 +548,12 @@ fn items_made(
             if c <= 0L || c > ITEMS_MADE_MAX_SLOTS { return true }
             let a = r.col_text(0)
             if !cnts.contains(a) { cnts.set(a, c.to_int()) }
-            match r.col_opt_text(3) {
-              Some(digest) => {
+            match (items_made_slot_ord(r, c), r.col_opt_text(3)) {
+              (Some(ord), Some(digest)) => {
                 let m = match pi_maps.get(a) { Some(m) => m; None => { let m = Map::new(); pi_maps.set(a, m); m } }
-                m.set(r.col_int(2), (digest, if held { None } else { r.col_opt_text(4) }))
+                m.set(ord, (digest, if held { None } else { r.col_opt_text(4) }))
               }
-              None => ()
+              _ => ()
             }
             true
           },
@@ -584,9 +561,25 @@ fn items_made(
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           _ => ()
         }
+        let missing : Array[(String, Int, Bool)] = []
+        let missing_seen : Map[String, Bool] = Map::new()
+        for a in addrs {
+          if fresh.stations.contains(a) || missing_seen.contains(a) { continue }
+          let cnt = match cnts.get(a) { Some(c) if c > 0 => c; _ => continue }
+          let have = match pi_maps.get(a) { Some(m) => m.length(); None => 0 }
+          if have < cnt {
+            missing_seen.set(a, true)
+            missing.push((a, cnt, have > 0))
+          }
+        }
+        let valid_missing = match items_made_validate_missing(db, missing) {
+          sql::SqlResult::Ok(m) => m
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        }
         for a in addrs {
           if fresh.stations.contains(a) { continue }
           let cnt = match cnts.get(a) { Some(c) if c > 0 => c; _ => continue }
+          if missing_seen.contains(a) && !valid_missing.contains(a) { continue }
           let items : Array[Option[base_codec::Json]] = Array::make(cnt, None)
           let digests : Array[Option[Bytes]] = Array::make(cnt, None)
           let st = StationSlots::{ cnt, items, digests, puts: Map::new(), ok: true, parsed: false, row_dirty: false }
@@ -834,6 +827,7 @@ fn kept_stations_for_profiles(
     }
     cur.phase = 1
   }
+  let empty_digest = rows_digest_of([])
   if cur.phase == 1 {
     if cur.allowed_snap.is_none() {
       cur.allowed_snap = Some(snapshot_allowed(rows, allowed))
@@ -847,7 +841,7 @@ fn kept_stations_for_profiles(
           for i in 0..<rows.length() {
             let r = rows[i]
             let address = sql::col_text(r, 0)
-            if sql::col_opt_text(r, 3).is_none() || !snap[i] { continue }
+            if sql::col_opt_text(r, 3).is_none() || !snap[i] || sql::col_opt_text(r, 6) == Some(empty_digest) { continue }
             let held = match ppm_rows_key(r[5], sql::col_opt_text(r, 6)) {
               Some(k) => match m.rows.get(address) { Some((was, _, _)) => was == k; None => false }
               None => false
@@ -882,14 +876,23 @@ fn kept_stations_for_profiles(
     }
   }
   let allowed_snap = cur.allowed_snap.unwrap_or([])
+  let empty_state = match prepare_empty_rows(db, key, rows, allowed_snap, memo, rows_texts, cold_profiles, whole, itemized, empty_digest, briefed) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(st) => st
+  }
   let overviews : Array[store::StationDocRow] = []
   let seen : Map[String, Bool] = Map::new()
   let pending_digests : Array[(String, String, base_codec::Json, Array[base_codec::Json])] = []
   let pending_inserts : Array[(String, String, String, base_codec::Json, Array[base_codec::Json], Option[String], Array[Bytes])] = []
+  let pending_empty_addrs : Array[String] = []
   for i in 0..<rows.length() {
     let r = rows[i]
     let address = sql::col_text(r,0)
-    let rows_key = if memo.is_some() { ppm_rows_key(r[5], sql::col_opt_text(r,6)) } else { None }
+    if empty_state.invalid_missing.contains(address) { continue }
+    let inv_ov = empty_state.invalid_ov.get(address)
+    let is_verified_empty = empty_state.verified_now.contains(address)
+    let cold_empty = empty_state.cold_ok_empty.get(address)
+    let rows_key = if memo.is_some() && inv_ov.is_none() { ppm_rows_key(r[5], sql::col_opt_text(r,6)) } else { None }
     // (its profiles' part kept slim made whole once, for its part, what is said of it and its rows)
     let slimmed = slim_profiled(r, cold_profiles.get(address))
     let by_slots = itemized.get(address)
@@ -897,24 +900,43 @@ fn kept_stations_for_profiles(
     let ok = if i < allowed_snap.length() { allowed_snap[i] } else { allowed_for_row(address, allowed) }
     // (its part: of its brief and what is kept beside its rows, else as the statement made it, or its overview read
     // whole after)
-    let read_part = match whole.get(address) {
+    let read_part = match inv_ov {
       Some(t) => Some(t)
-      None => match sql::col_opt_text(r, 2) {
-        Some(raw) => Some(store::merge_overview_fields_json(raw, sql::col_opt_text(r, 9)))
-        None => None
+      None => match whole.get(address) {
+        Some(t) => Some(t)
+        None => match sql::col_opt_text(r, 2) {
+          Some(raw) => Some(store::merge_overview_fields_json(raw, sql::col_opt_text(r, 9)))
+          None => None
+        }
       }
     }
-    let (part, part_said) = match (read_part, sql::col_opt_text(r, 7), sql::col_opt_text(r, 8)) {
-      // (a part of no profiles' part kept: none of its fields, as `->` reads none)
-      (None, brief_opt, meta_opt) => {
-        let brief = brief_opt.unwrap_or("")
-        let meta = meta_opt.unwrap_or("")
-        (ppm_part_of_kept(memo, address, brief, meta), "\u{4}" + brief + "\u{4}" + meta)
-      }
-      (Some(ov), _, _) => {
-        // (its part as the statement makes it of a part kept whole: its brief of the overview, the rest of the part)
-        let text = if slimmed.is_some() || slotted { profile_part_of_kept(ov, sql::col_text(r, 4)) } else { store::merge_overview_profiles_json(ov, cold_profiles.get(address)) }
-        (text, text)
+    let (part, part_said) = if is_verified_empty {
+      let part_src = sql::col_opt_text(r, 7).unwrap_or(sql::col_text(r, 2))
+      let meta_src = sql::col_opt_text(r, 8).unwrap_or(sql::col_text(r, 2))
+      let text = ppm_part_of_kept(memo, address, part_src, meta_src, empty_profiles=true)
+      (text, text)
+    } else if inv_ov is Some(t) {
+      (t, t)
+    } else {
+      match (read_part, sql::col_opt_text(r, 7), sql::col_opt_text(r, 8)) {
+        // (a part of no profiles' part kept: none of its fields, as `->` reads none)
+        (None, brief_opt, meta_opt) => {
+          let brief = brief_opt.unwrap_or("")
+          let meta = meta_opt.unwrap_or("")
+          (ppm_part_of_kept(memo, address, brief, meta), "\u{4}" + brief + "\u{4}" + meta)
+        }
+        (Some(ov), _, _) => {
+          // (its part as the statement makes it of a part kept whole: its brief of the overview, the rest of the part)
+          let text = if slimmed.is_some() || slotted {
+            profile_part_of_kept(ov, sql::col_text(r, 4))
+          } else {
+            match cold_empty {
+              Some((merged, raw_prof)) => profile_part_of_kept(merged, raw_prof, empty_profiles=true)
+              None => store::merge_overview_profiles_json(ov, cold_profiles.get(address))
+            }
+          }
+          (text, text)
+        }
       }
     }
     let rows_text = match memo {
@@ -949,6 +971,16 @@ fn kept_stations_for_profiles(
     overviews.push(store::StationDocRow::{address, kind: "overview", json: part, confirmed: sql::col_opt_int64(r,1)})
     read.set(address, true)
     seen.set(address, true)
+    // Verified empty rows keep `prepared` unset so cloud roster `overview.profiles` still merges,
+    // while `part` carries explicit `"profiles":[]` to override stale cloud top-level `profiles`.
+    if is_verified_empty {
+      if rows_key.is_none() && rows_text == Some("[]") && memo.is_some() && !db.is_read_only() && r[5] is base_codec::Json::Num(_, _) {
+        pending_digests.push((address, empty_digest, r[5], []))
+        pending_empty_addrs.push(address)
+      }
+      continue
+    }
+    if inv_ov.is_some() { continue }
     // (its rows as the memo holds them: not asked for, as kept at the same revision)
     match (memo, rows_text, rows_key) {
       (Some(m), None, Some(k)) =>
@@ -999,7 +1031,16 @@ fn kept_stations_for_profiles(
     let raw = slimmed.unwrap_or(sql::col_text(r,4))
     let doc = parse_json_or_null(raw)
     let profs = j_arr(doc, "profiles")
-    if profs.length() == 0 { continue }
+    if profs.length() == 0 {
+      match cold_empty {
+        Some((_, raw_prof)) => {
+          pending_inserts.push((address, "[]", empty_digest, r[5], [], profiled_meta(doc, raw=Some(raw_prof)), []))
+          pending_empty_addrs.push(address)
+        }
+        None => ()
+      }
+      continue
+    }
     let items : Array[base_codec::Json] = Array::with_capacity(profs.length())
     let (texts, digests) = prepare_profile_items(address, profs, lang, served, decorate, items)
     if !db.is_read_only() {
@@ -1009,9 +1050,15 @@ fn kept_stations_for_profiles(
     }
     prepared.set(address, items)
   }
-  if !db.is_read_only() && (pending_digests.length() > 0 || pending_inserts.length() > 0) {
+  if !db.is_read_only() && (pending_digests.length() > 0 || pending_inserts.length() > 0 || empty_state.pending_deletes.length() > 0) {
     let committed_digests : Array[(String, String, Array[base_codec::Json], Array[Bytes])] = []
     let run_writes = fn(run : (String, Array[sql::SqlParam]) -> sql::SqlResult[Int]) -> sql::SqlResult[Unit] {
+      for a in empty_state.pending_deletes {
+        match run("DELETE FROM profile_row WHERE address = ? AND key = ?", [sql::SqlParam::Text(a), sql::SqlParam::Text(key)]) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          _ => ()
+        }
+      }
       for i in 0..<pending_digests.length() {
         let (address, digest, rev, items) = pending_digests[i]
         match run(
@@ -1057,12 +1104,15 @@ fn kept_stations_for_profiles(
       profile_items_put(run, key, puts)
     }
     let flushed = profile_writes(db, in_soon, run_writes)
-    match (flushed, memo) {
-      (sql::SqlResult::Ok(_), Some(m)) => {
-        for i in 0..<committed_digests.length() {
-          let (address, k, items, digests) = committed_digests[i]
-          m.rows.set(address, (k, items, digests))
+    match flushed {
+      sql::SqlResult::Ok(_) => {
+        if memo is Some(m) {
+          for i in 0..<committed_digests.length() {
+            let (address, k, items, digests) = committed_digests[i]
+            m.rows.set(address, (k, items, digests))
+          }
         }
+        empty_rows_forget_all(db, pending_empty_addrs)
       }
       _ => ()
     }

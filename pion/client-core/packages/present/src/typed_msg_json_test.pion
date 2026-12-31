@@ -162,8 +162,6 @@ test "typed_msg_json: minimal and all 36 fields match typed_to_json byte-for-byt
     count: Some(3L),
     last_seq: Some(42L),
     opened_chat: Some(true),
-    job_action: Some("View job log"),
-    job_id: Some("job-1"),
   }
   let opt = core_bus::TypedDecisionOption::{
     label: "Approve",
@@ -400,8 +398,6 @@ test "typed_msg_json: md and words edge cases including null handling and invali
     count: None,
     last_seq: None,
     opened_chat: None,
-    job_action: None,
-    job_id: None,
   }
   for r in ["", "null", "{\"a\":null,\"b\":2}", "{bad"] {
     tmj_check_eq("notice.md=" + r, core_bus::TypedChatMessage::{ ..base, notice: Some(core_bus::TypedNoticeShown::{ ..n_base, md: Some(core_bus::TypedMd::{ raw: r }) }) })

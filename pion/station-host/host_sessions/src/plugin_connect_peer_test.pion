@@ -128,7 +128,7 @@ test "plugin connect between stations: drained, one holder at every step, no mes
   pcx_ck(b.d.start() is Ok(_), "B runs it")
   let route_a = host_upkeep::plugin_route_id("ws_a", PCP_ECHO)
   pcx_ck(pcx_count(b.db, "SELECT COUNT(*) AS n FROM connect_threads WHERE connect='" + route_a + "'") == 1L && pcx_text(b.db, "SELECT channel || ' ' || station AS v FROM connect_threads WHERE connect='" + route_a + "'") == "room-1 st_a", "B knows whose chat room-1 is, and nothing of another workspace's")
-  pcx_ck(pcx_count(b.db, "SELECT COUNT(*) AS n FROM connect_threads WHERE connect != '" + route_a + "' AND connect != '" + route_a + "\u{1}msg'") == 0L, "B has no routes for another workspace")
+  pcx_ck(pcx_count(b.db, "SELECT COUNT(*) AS n FROM connect_threads WHERE connect != '" + route_a + "'") == 0L, "B has no routes for another workspace")
   // (a message of that channel comes to B: handed to A, where its chat takes it once)
   let ev = pcp_event("eve", "room-1", "still there?", "p-2")
   pcx_ck(plugin_thread_station(b.db, "ws_a", PCP_ECHO, ev) == ("st_a", "room-1"), "for A's chat")

@@ -1,0 +1,754 @@
+// Always-on (release-safe) tests for `mdutil -as` streaming parsing, APFS firmlink namespace projection,
+// bounded TTL/error-backoff caching, sequence ordering, clock rollback, and in-lock commit safety.
+
+import "host_runtime"
+import "host_shim"
+import "station_sys"
+
+fn spt_assert(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("spt_assert failed: " + msg) }
+}
+
+fn spt_eq_state(a : SpotlightVolState, b : SpotlightVolState) -> Bool {
+  match (a, b) {
+    (SpotlightVolState::Enabled, SpotlightVolState::Enabled) => true
+    (SpotlightVolState::Disabled, SpotlightVolState::Disabled) => true
+    (SpotlightVolState::Unknown, SpotlightVolState::Unknown) => true
+    _ => false
+  }
+}
+
+fn spt_state_name(s : SpotlightVolState) -> String {
+  match s {
+    SpotlightVolState::Enabled => "Enabled"
+    SpotlightVolState::Disabled => "Disabled"
+    SpotlightVolState::Unknown => "Unknown"
+  }
+}
+
+fn spt_assert_vols(label : String, got : Array[SpotlightVolume], want : Array[(String, SpotlightVolState)]) -> Unit {
+  spt_assert(got.length() == want.length(), label + ": len got=" + got.length().to_string() + " want=" + want.length().to_string())
+  for i in 0..<want.length() {
+    spt_assert(
+      got[i].mount == want[i].0 && spt_eq_state(got[i].state, want[i].1),
+      label + ": idx=" + i.to_string() + " got=(" + got[i].mount + "," + spt_state_name(got[i].state) + ") want=(" + want[i].0 + "," + spt_state_name(want[i].1) + ")",
+    )
+  }
+}
+
+fn spt_cache_empty(state : FileSearchState) -> Bool {
+  state.spot_probe.with_lock(fn(c) { c.checked_at == -1L && c.err_at == -1L && c.volumes.length() == 0 })
+}
+
+test "spotlight parse_mdutil_as handles real output, duplicates, unknown subvolumes, exact phrases, spaces, CRLF, and caps" (_w : World) {
+  let real_out = [
+    "/:",
+    "\tIndexing disabled.",
+    "/System/Volumes/Data:",
+    "\tIndexing disabled.",
+    "/System/Volumes/Data:",
+    "\tIndexing disabled.",
+    "/System/Volumes/Preboot:",
+    "\tIndexing disabled.",
+    "DeviceFS: Indexing and searching disabled.",
+  ].join("\n")
+  spt_assert_vols("real macos disabled", parse_mdutil_as(real_out), [
+    ("/", SpotlightVolState::Disabled),
+    ("/System/Volumes/Data", SpotlightVolState::Disabled),
+    ("/System/Volumes/Preboot", SpotlightVolState::Disabled),
+  ])
+
+  let enabled_out = [
+    "/:",
+    "\tIndexing enabled.",
+    "\tScan base time: 2026-12-01 00:00:00 +0000",
+    "/System/Volumes/Data/:",
+    "    Indexing enabled.",
+    "    No index.",
+  ].join("\n")
+  spt_assert_vols("enabled precedence", parse_mdutil_as(enabled_out), [
+    ("/", SpotlightVolState::Enabled),
+    ("/System/Volumes/Data", SpotlightVolState::Enabled),
+  ])
+
+  let unknown_out = [
+    "/:",
+    "\tIndexing disabled.",
+    "/System/Volumes/Data:",
+    "\tError: unknown indexing state.",
+    "/Volumes/InfoErr:",
+    "\tError: no indexing information.",
+    "/Volumes/EmptyHdr:",
+    "/Volumes/MixedErr:",
+    "\tIndexing disabled.",
+    "\tError: spotlight daemon failed.",
+    "random banner without slash",
+    "\tIndexing disabled.",
+  ].join("\n")
+  spt_assert_vols("unknown subvolumes preserved", parse_mdutil_as(unknown_out), [
+    ("/", SpotlightVolState::Disabled),
+    ("/System/Volumes/Data", SpotlightVolState::Unknown),
+    ("/Volumes/InfoErr", SpotlightVolState::Unknown),
+    ("/Volumes/EmptyHdr", SpotlightVolState::Unknown),
+    ("/Volumes/MixedErr", SpotlightVolState::Unknown),
+  ])
+  spt_assert(parse_mdutil_as("").length() == 0, "empty output yields empty")
+  spt_assert(parse_mdutil_as("not valid mdutil output\n").length() == 0, "garbage output yields empty")
+  spt_assert(!has_known_spotlight_volume(parse_mdutil_as("/:\n\tError: unknown indexing state.\n")), "all-unknown is not known")
+
+  let dup_d_u = "/System/Volumes/Data:\n\tIndexing disabled.\n/System/Volumes/Data:\n\tError: unknown.\n"
+  spt_assert_vols("dup disabled->unknown", parse_mdutil_as(dup_d_u), [("/System/Volumes/Data", SpotlightVolState::Unknown)])
+  let dup_u_d = "/System/Volumes/Data:\n\tError: unknown.\n/System/Volumes/Data:\n\tIndexing disabled.\n"
+  spt_assert_vols("dup unknown->disabled", parse_mdutil_as(dup_u_d), [("/System/Volumes/Data", SpotlightVolState::Unknown)])
+  let dup_u_e = "/System/Volumes/Data:\n\tError: unknown.\n/System/Volumes/Data:\n\tIndexing enabled.\n"
+  spt_assert_vols("dup unknown->enabled", parse_mdutil_as(dup_u_e), [("/System/Volumes/Data", SpotlightVolState::Enabled)])
+  let dup_e_d = "/System/Volumes/Data:\n\tIndexing enabled.\n/System/Volumes/Data:\n\tIndexing disabled.\n"
+  spt_assert_vols("dup enabled->disabled", parse_mdutil_as(dup_e_d), [("/System/Volumes/Data", SpotlightVolState::Enabled)])
+
+  let mixed_crlf = [
+    "/:",
+    "\tIndexing disabled.",
+    "/System/Volumes/Data:",
+    "\tIndexing enabled.",
+    "/Volumes/Ext Space :",
+    "\tServer is disabled.",
+    "/Volumes/ExtB:",
+    "\tSpotlight server is disabled.",
+    "/Volumes/ExtC:",
+    "\tNo index.",
+    "/Volumes/ExtD:",
+    "\tIndexing and searching disabled.",
+  ].join("\r\n")
+  spt_assert_vols("mixed crlf and trailing space", parse_mdutil_as(mixed_crlf), [
+    ("/", SpotlightVolState::Disabled),
+    ("/System/Volumes/Data", SpotlightVolState::Enabled),
+    ("/Volumes/Ext Space ", SpotlightVolState::Disabled),
+    ("/Volumes/ExtB", SpotlightVolState::Disabled),
+    ("/Volumes/ExtC", SpotlightVolState::Disabled),
+    ("/Volumes/ExtD", SpotlightVolState::Disabled),
+  ])
+
+  // Streaming cap: 32 unique + duplicate of mount 1 passes; 33rd unique returns None.
+  let cap_lines : Array[String] = []
+  for i in 0..<SPOTLIGHT_PROBE_MAX_VOLUMES {
+    cap_lines.push("/Volumes/V" + i.to_string() + ":\n\tIndexing disabled.")
+  }
+  cap_lines.push("/Volumes/V0:\n\tIndexing enabled.")
+  match parse_mdutil_as_bounded(cap_lines.join("\n"), SPOTLIGHT_PROBE_MAX_VOLUMES, SPOTLIGHT_PROBE_MAX_BYTES) {
+    Some(xs) => spt_assert(xs.length() == SPOTLIGHT_PROBE_MAX_VOLUMES && spt_eq_state(xs[0].state, SpotlightVolState::Enabled), "duplicate at cap merges")
+    None => panic("exact cap with duplicate should succeed")
+  }
+  cap_lines.push("/Volumes/V_overflow:\n\tIndexing disabled.")
+  for j in 0..<100 {
+    cap_lines.push("\tScan metadata line " + j.to_string())
+  }
+  spt_assert(
+    parse_mdutil_as_bounded(cap_lines.join("\n"), SPOTLIGHT_PROBE_MAX_VOLUMES, SPOTLIGHT_PROBE_MAX_BYTES).is_none(),
+    "33rd unique volume header immediately returns None",
+  )
+}
+
+test "spotlight_indexed_for_roots projects APFS firmlink namespace symmetrically and protects prefixes" (_w : World) {
+  let v = fn(m : String, s : SpotlightVolState) -> SpotlightVolume { SpotlightVolume::{ mount: m, state: s } }
+
+  spt_assert(spotlight_indexed_for_roots([], ["/Users/alice"]), "empty volumes fails open")
+  spt_assert(spotlight_indexed_for_roots([v("/", SpotlightVolState::Disabled)], []), "empty roots fails open")
+  spt_assert(spotlight_indexed_for_roots([v("/", SpotlightVolState::Disabled)], [""]), "blank root fails open")
+  spt_assert(spotlight_indexed_for_roots([v("/", SpotlightVolState::Disabled)], ["", "/Users/alice"]), "mixed blank root fails open")
+  spt_assert(spotlight_indexed_for_roots([v("/", SpotlightVolState::Disabled)], ["rel/path", "/Users/alice"]), "relative root fails open")
+
+  // `/` Disabled + Data Enabled: `/Users/alice` true, `/` stays false, `/System/Applications` false.
+  let data_on = [v("/", SpotlightVolState::Disabled), v("/System/Volumes/Data", SpotlightVolState::Enabled)]
+  spt_assert(spotlight_indexed_for_roots(data_on, ["/Users/alice"]), "/Users/alice maps to enabled Data")
+  spt_assert(spotlight_indexed_for_roots(data_on, ["/Applications"]), "/Applications maps to enabled Data")
+  spt_assert(!spotlight_indexed_for_roots(data_on, ["/"]), "/ stays on disabled /")
+  spt_assert(!spotlight_indexed_for_roots(data_on, ["/System/Applications"]), "/System stays on disabled /")
+
+  // `/` Enabled + Data Disabled: `/` and `/bin` stay true; `/Users/alice` and `/private/tmp/x` false.
+  let data_off = [v("/", SpotlightVolState::Enabled), v("/System/Volumes/Data", SpotlightVolState::Disabled)]
+  spt_assert(spotlight_indexed_for_roots(data_off, ["/"]), "/ stays on enabled /")
+  spt_assert(spotlight_indexed_for_roots(data_off, ["/bin"]), "/bin stays on enabled /")
+  spt_assert(!spotlight_indexed_for_roots(data_off, ["/Users/alice"]), "/Users/alice maps to disabled Data")
+  spt_assert(!spotlight_indexed_for_roots(data_off, ["/private/tmp/x"]), "/private/tmp/x maps to disabled Data")
+  spt_assert(spotlight_indexed_for_roots(data_off, ["/System/Applications"]), "/System stays on enabled /")
+  spt_assert(!spotlight_indexed_for_roots(data_off, ["/System/Volumes/Data/Users/alice"]), "explicit Data path uses Data")
+
+  // Submount under Data without a separate `/System/Volumes/Data` root header still triggers projection.
+  let sub_only_unk = [v("/", SpotlightVolState::Disabled), v("/System/Volumes/Data/Users/u/work", SpotlightVolState::Unknown)]
+  spt_assert(spotlight_indexed_for_roots(sub_only_unk, ["/Users/u/work/x"]), "Data submount without Data root header fails open")
+
+  // `/` + Data + `/Users/u` Disabled, `/System/Volumes/Data/Users/u/work` Enabled -> both aliases return true.
+  let nested_data_en = [
+    v("/", SpotlightVolState::Disabled),
+    v("/System/Volumes/Data", SpotlightVolState::Disabled),
+    v("/Users/u", SpotlightVolState::Disabled),
+    v("/System/Volumes/Data/Users/u/work", SpotlightVolState::Enabled),
+  ]
+  spt_assert(spotlight_indexed_for_roots(nested_data_en, ["/Users/u/work/x"]), "firmlink path hits enabled Data submount")
+  spt_assert(spotlight_indexed_for_roots(nested_data_en, ["/System/Volumes/Data/Users/u/work/x"]), "Data path hits enabled Data submount")
+
+  // Reverse alias: `/Users/u/work` Enabled -> `/System/Volumes/Data/Users/u/work/x` returns true.
+  let reverse_en = [
+    v("/", SpotlightVolState::Disabled),
+    v("/System/Volumes/Data", SpotlightVolState::Disabled),
+    v("/Users/u/work", SpotlightVolState::Enabled),
+  ]
+  spt_assert(spotlight_indexed_for_roots(reverse_en, ["/System/Volumes/Data/Users/u/work/x"]), "Data path sees enabled firmlink submount")
+
+  // Dual-alias conflict: `/Users/u/work` Disabled + `/System/Volumes/Data/Users/u/work` Unknown -> Unknown (true).
+  let conflict_vols = [
+    v("/Users/u/work", SpotlightVolState::Disabled),
+    v("/System/Volumes/Data/Users/u/work", SpotlightVolState::Unknown),
+  ]
+  spt_assert(spotlight_indexed_for_roots(conflict_vols, ["/Users/u/work/x"]), "dual-alias conflict merges to Unknown")
+
+  // Explicit Data query root triggers projection even when no volume header is under `/System/Volumes/Data`.
+  let no_data_hdr_en = [v("/", SpotlightVolState::Disabled), v("/Users/u/work", SpotlightVolState::Enabled)]
+  spt_assert(spotlight_indexed_for_roots(no_data_hdr_en, ["/System/Volumes/Data/Users/u/work/x"]), "explicit Data root sees enabled firmlink")
+  let no_data_hdr_unk = [v("/", SpotlightVolState::Disabled), v("/Users/u/work", SpotlightVolState::Unknown)]
+  spt_assert(spotlight_indexed_for_roots(no_data_hdr_unk, ["/System/Volumes/Data/Users/u/work/x"]), "explicit Data root sees unknown firmlink")
+  spt_assert(
+    spotlight_indexed_for_roots(no_data_hdr_en, ["/System/Volumes/Data/Users/u/work/x", "/bin"]),
+    "multi-root with explicit Data path keeps Spotlight on",
+  )
+
+  // External volume prefix boundary including `/Volumes` parent mount disabled.
+  let ext_vols = [
+    v("/", SpotlightVolState::Disabled),
+    v("/Volumes", SpotlightVolState::Disabled),
+    v("/System/Volumes/Data", SpotlightVolState::Disabled),
+    v("/Volumes/Foo", SpotlightVolState::Disabled),
+    v("/Volumes/FastSSD", SpotlightVolState::Enabled),
+  ]
+  spt_assert(!spotlight_indexed_for_roots(ext_vols, ["/Volumes/Foo/work"]), "exact /Volumes/Foo disabled")
+  spt_assert(spotlight_indexed_for_roots(ext_vols, ["/Volumes/Foobar/a.txt"]), "unknown /Volumes/Foobar fails open")
+  spt_assert(spotlight_indexed_for_roots(ext_vols, ["/Volumes/Unlisted/a.txt"]), "unknown mount under disabled /Volumes fails open")
+  spt_assert(spotlight_indexed_for_roots(ext_vols, ["/Volumes/Unknown"]), "unknown external mount fails open")
+  spt_assert(spotlight_indexed_for_roots(ext_vols, ["/Volumes/FastSSD/proj"]), "enabled external mount returns true")
+  spt_assert(spotlight_indexed_for_roots(ext_vols, ["/Users/alice", "/Volumes/FastSSD/proj"]), "any enabled root keeps Spotlight on")
+  spt_assert(!spotlight_indexed_for_roots(ext_vols, ["/Users/alice", "/Volumes/Foo/work"]), "all disabled roots fall back")
+
+  // Case-only mismatches on firmlinks, `/System/Volumes/Data`, `/Volumes`, and non-root mounts fail open.
+  let data_on_root_off = [v("/", SpotlightVolState::Disabled), v("/System/Volumes/Data", SpotlightVolState::Enabled)]
+  spt_assert(spotlight_indexed_for_roots(data_on_root_off, ["/users/u/work"]), "lowercase /users fails open")
+  spt_assert(spotlight_indexed_for_roots(data_on_root_off, ["/applications/Safari.app"]), "lowercase /applications fails open")
+  spt_assert(spotlight_indexed_for_roots(data_on_root_off, ["/usr/Local/bin"]), "mixed /usr/Local fails open")
+  spt_assert(spotlight_indexed_for_roots(data_on_root_off, ["/system/Volumes/Data/Users/u"]), "case-only Data alias fails open")
+  let submount_case = [v("/", SpotlightVolState::Disabled), v("/Users/u/Work", SpotlightVolState::Enabled)]
+  spt_assert(spotlight_indexed_for_roots(submount_case, ["/Users/u/work"]), "case-only submount mismatch fails open")
+  spt_assert(spotlight_indexed_for_roots(submount_case, ["/Users/u/work/sub"]), "case-only submount child fails open")
+  let root_only_off = [v("/", SpotlightVolState::Disabled)]
+  spt_assert(spotlight_indexed_for_roots(root_only_off, ["/volumes/Ext/sub"]), "lowercase /volumes fails open")
+
+  // Symmetric reverse mount header, non-ASCII alias, and non-overkill counterexamples.
+  let rev_mount = [
+    v("/", SpotlightVolState::Disabled),
+    v("/System/Volumes/Data", SpotlightVolState::Disabled),
+    v("/users/u/Work", SpotlightVolState::Enabled),
+  ]
+  spt_assert(spotlight_indexed_for_roots(rev_mount, ["/Users/u/Work/p"]), "reverse lowercase mount header fails open")
+  let non_ascii_en = [v("/", SpotlightVolState::Disabled), v("/Users/u/Équipe", SpotlightVolState::Enabled)]
+  spt_assert(spotlight_indexed_for_roots(non_ascii_en, ["/Users/u/équipe/p"]), "non-ASCII mount alias fails open")
+  let all_off_data = [v("/", SpotlightVolState::Disabled), v("/System/Volumes/Data", SpotlightVolState::Disabled)]
+  spt_assert(!spotlight_indexed_for_roots(all_off_data, ["/Users/Équipe/u"]), "non-ASCII root on disabled Data still falls back")
+  let ext_non_ascii = [
+    v("/", SpotlightVolState::Disabled),
+    v("/System/Volumes/Data", SpotlightVolState::Disabled),
+    v("/Volumes/Éxt", SpotlightVolState::Enabled),
+  ]
+  spt_assert(!spotlight_indexed_for_roots(ext_non_ascii, ["/Users/alice"]), "unrelated non-ASCII /Volumes mount does not block /Users fallback")
+
+  // Reverse case-only `/system/Volumes/Data` header fails open for firmlinks, keeps `/bin` exact.
+  let rev_data_en = [v("/", SpotlightVolState::Disabled), v("/system/Volumes/Data", SpotlightVolState::Enabled)]
+  spt_assert(spotlight_indexed_for_roots(rev_data_en, ["/Users/u"]), "reverse-case Data Enabled fails open for /Users/u")
+  spt_assert(!spotlight_indexed_for_roots(rev_data_en, ["/bin"]), "reverse-case Data Enabled does not affect /bin")
+  let rev_data_unk = [v("/", SpotlightVolState::Disabled), v("/system/Volumes/Data", SpotlightVolState::Unknown)]
+  spt_assert(spotlight_indexed_for_roots(rev_data_unk, ["/Users/u"]), "reverse-case Data Unknown fails open for /Users/u")
+  let rev_data_sub = [v("/", SpotlightVolState::Disabled), v("/system/Volumes/Data/Users/u/Work", SpotlightVolState::Enabled)]
+  spt_assert(spotlight_indexed_for_roots(rev_data_sub, ["/Users/u/work/p"]), "reverse-case Data submount fails open for /Users/u/work/p")
+}
+
+test "spotlight_indexed enforces TTL, err_at backoff, sequence ordering, caps, and in-lock commit checks" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let root = "/Users/alice"
+  let tok = host_runtime::CancelToken::new()
+  let state = FileSearchState::new()
+
+  // 1) Bad roots fail open without probing.
+  let bad_calls = [0]
+  let bad_probe = fn(_ms : Int) -> Result[String, String] {
+    bad_calls[0] = bad_calls[0] + 1
+    Ok("/:\n\tIndexing disabled.\n")
+  }
+  let now0 = fn() -> Int64 { 1000L }
+  let left0 = fn() -> Int64 { 2000L }
+  spt_assert(state.spotlight_indexed(w, tok, ["", root], now0, left0, run_probe=Some(bad_probe), resolve_roots=false), "empty root fails open")
+  spt_assert(state.spotlight_indexed(w, tok, ["rel/dir"], now0, left0, run_probe=Some(bad_probe), resolve_roots=false), "relative root fails open")
+  if station_sys::os_name() != "win32" {
+    let real_tmp = rf_tmp("spot-cache")
+    spt_assert(state.spotlight_indexed(w, tok, [real_tmp + "/does-not-exist"], now0, left0, run_probe=Some(bad_probe)), "missing real() fails open")
+    let _ = remove_tree_under_root(station_sys::tmpdir(), real_tmp)
+  }
+  spt_assert(bad_calls[0] == 0, "bad roots must not invoke probe")
+
+  // 2) 5 min TTL on known result, forward expiry clears snapshot, clock rollback refreshes.
+  let t = [100_000L]
+  let calls = [0]
+  let probe_out = ["/:\n\tIndexing disabled.\n/System/Volumes/Data:\n\tIndexing disabled.\n"]
+  let run_ok = fn(_ms : Int) -> Result[String, String] {
+    calls[0] = calls[0] + 1
+    Ok(probe_out[0])
+  }
+  let now = fn() -> Int64 { t[0] }
+  spt_assert(!state.spotlight_indexed(w, tok, [root], now, left0, run_probe=Some(run_ok), resolve_roots=false), "first probe returns disabled")
+  spt_assert(calls[0] == 1, "first probe called once")
+  t[0] = 100_000L + SPOTLIGHT_PROBE_TTL_MS
+  spt_assert(!state.spotlight_indexed(w, tok, [root], now, left0, run_probe=Some(run_ok), resolve_roots=false), "boundary TTL still cached")
+  spt_assert(calls[0] == 1, "cache hit within 5 min")
+  t[0] = 100_000L + SPOTLIGHT_PROBE_TTL_MS + 1L
+  probe_out[0] = "/:\n\tIndexing enabled.\n"
+  spt_assert(state.spotlight_indexed(w, tok, [root], now, left0, run_probe=Some(run_ok), resolve_roots=false), "expired TTL refreshes")
+  spt_assert(calls[0] == 2, "second probe after TTL expiry")
+  t[0] = 50_000L
+  probe_out[0] = "/:\n\tIndexing disabled.\n"
+  spt_assert(!state.spotlight_indexed(w, tok, [root], now, left0, run_probe=Some(run_ok), resolve_roots=false), "clock rollback refreshes")
+  spt_assert(calls[0] == 3, "probe re-invoked on rollback")
+  t[0] = 50_001L
+  spt_assert(!state.spotlight_indexed(w, tok, [root], now, left0, run_probe=Some(run_ok), resolve_roots=false), "post-rollback query stays cached")
+  spt_assert(calls[0] == 3, "post-rollback cache hit")
+
+  // 3) Healthy snapshot at 100_000, clock rollback to 1000, Err records err_at=1000 without wiping healthy snapshot.
+  let rb_state = FileSearchState::new()
+  let rb_t = [100_000L]
+  let rb_calls = [0]
+  let rb_mode = [0]
+  let rb_probe = fn(_ms : Int) -> Result[String, String] {
+    rb_calls[0] = rb_calls[0] + 1
+    if rb_mode[0] == 0 { Ok("/:\n\tIndexing disabled.\n") } else { Err("transient") }
+  }
+  spt_assert(!rb_state.spotlight_indexed(w, tok, [root], fn() -> Int64 { rb_t[0] }, left0, run_probe=Some(rb_probe), resolve_roots=false), "seed healthy disabled")
+  rb_t[0] = 1000L
+  rb_mode[0] = 1
+  rb_calls[0] = 0
+  spt_assert(rb_state.spotlight_indexed(w, tok, [root], fn() -> Int64 { rb_t[0] }, left0, run_probe=Some(rb_probe), resolve_roots=false), "rollback Err fails open")
+  spt_assert(rb_calls[0] == 1, "rollback Err ran probe once")
+  spt_assert(
+    rb_state.spot_probe.with_lock(fn(c) { c.ok && c.checked_at == 100_000L && c.err_at == 1000L && c.volumes.length() == 1 }),
+    "rollback Err keeps healthy snapshot and sets err_at",
+  )
+  rb_t[0] = 1001L
+  spt_assert(rb_state.spotlight_indexed(w, tok, [root], fn() -> Int64 { rb_t[0] }, left0, run_probe=Some(rb_probe), resolve_roots=false), "err_at backoff returns true")
+  spt_assert(rb_calls[0] == 1, "err_at backoff skips re-probe within 1 min")
+
+  // 4) Over-budget volume count & UTF-8 bytes store empty 1 min err_at backoff.
+  let big_state = FileSearchState::new()
+  let many_lines : Array[String] = []
+  for i in 0..<(SPOTLIGHT_PROBE_MAX_VOLUMES + 1) {
+    many_lines.push("/Volumes/V" + i.to_string() + ":\n\tIndexing disabled.")
+  }
+  let many_out = many_lines.join("\n")
+  let big_calls = [0]
+  let big_probe = fn(_ms : Int) -> Result[String, String] {
+    big_calls[0] = big_calls[0] + 1
+    Ok(many_out)
+  }
+  spt_assert(big_state.spotlight_indexed(w, tok, [root], now0, left0, run_probe=Some(big_probe), resolve_roots=false), "over-count fails open")
+  spt_assert(
+    big_state.spot_probe.with_lock(fn(c) { c.volumes.length() == 0 && !c.ok && c.err_at >= 0L }),
+    "over-count sets empty err_at backoff",
+  )
+  spt_assert(
+    big_state.spotlight_indexed(w, tok, [root], fn() -> Int64 { 1000L + SPOTLIGHT_PROBE_ERR_TTL_MS }, left0, run_probe=Some(big_probe), resolve_roots=false) &&
+    big_calls[0] == 1,
+    "over-count skips re-probe within 1 min",
+  )
+
+  let byte_state = FileSearchState::new()
+  let mut long_seg = ""
+  for _ in 0..<45 { long_seg = long_seg + "aaaaaaaaaa" }
+  let byte_lines : Array[String] = []
+  for i in 0..<10 {
+    byte_lines.push("/Volumes/" + i.to_string() + "-" + long_seg + ":\n\tIndexing disabled.")
+  }
+  let byte_out = byte_lines.join("\n")
+  let byte_calls = [0]
+  let byte_probe = fn(_ms : Int) -> Result[String, String] {
+    byte_calls[0] = byte_calls[0] + 1
+    Ok(byte_out)
+  }
+  spt_assert(byte_state.spotlight_indexed(w, tok, [root], now0, left0, run_probe=Some(byte_probe), resolve_roots=false), "over-bytes fails open")
+  spt_assert(
+    byte_state.spot_probe.with_lock(fn(c) { c.volumes.length() == 0 && !c.ok && c.err_at >= 0L }),
+    "over-bytes sets empty err_at backoff",
+  )
+  spt_assert(
+    byte_state.spotlight_indexed(w, tok, [root], fn() -> Int64 { 1000L + SPOTLIGHT_PROBE_ERR_TTL_MS }, left0, run_probe=Some(byte_probe), resolve_roots=false) &&
+    byte_calls[0] == 1,
+    "over-bytes skips re-probe within 1 min",
+  )
+
+  // 5) Cancel / zero budget / mid-cancel / deadline exhaustion leave cache empty.
+  let c_state = FileSearchState::new()
+  let cancelled = host_runtime::CancelToken::new()
+  host_runtime::cancel(cancelled)
+  let ccalls = [0]
+  let cprobe = fn(_ms : Int) -> Result[String, String] {
+    ccalls[0] = ccalls[0] + 1
+    Ok("/:\n\tIndexing disabled.\n")
+  }
+  spt_assert(c_state.spotlight_indexed(w, cancelled, [root], now0, left0, run_probe=Some(cprobe), resolve_roots=false), "cancelled fails open")
+  spt_assert(ccalls[0] == 0 && spt_cache_empty(c_state), "cancelled leaves cache empty")
+  spt_assert(c_state.spotlight_indexed(w, tok, [root], now0, fn() -> Int64 { 0L }, run_probe=Some(cprobe), resolve_roots=false), "zero budget fails open")
+  spt_assert(ccalls[0] == 0 && spt_cache_empty(c_state), "zero budget leaves cache empty")
+
+  let dl_rem = [500L]
+  spt_assert(
+    c_state.spotlight_indexed(w, tok, [root], now0, fn() -> Int64 { dl_rem[0] }, run_probe=Some(fn(_ms) { dl_rem[0] = 0L; Ok("/:\n\tIndexing disabled.\n") }), resolve_roots=false),
+    "deadline Ok fails open",
+  )
+  spt_assert(spt_cache_empty(c_state), "deadline Ok leaves cache empty")
+
+  // 6) Concurrent sequence ordering (inlined left closure): A late Disabled vs B Enabled; A late Disabled vs B Err.
+  let seq_state = FileSearchState::new()
+  let a_started : Channel[Bool] = Channel::new(1)
+  let release_a : Channel[Bool] = Channel::new(1)
+  let a_ans_ch : Channel[Bool] = Channel::new(1)
+  let mut b_ans = false
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let ans = seq_state.spotlight_indexed(
+        w, tok, [root], fn() -> Int64 { 120L }, fn() -> Int64 { 2000L },
+        run_probe=Some(fn(_ms : Int) -> Result[String, String] {
+          let _ = a_started.send(true)
+          let _ = release_a.recv()
+          Ok("/:\n\tIndexing disabled.\n")
+        }),
+        resolve_roots=false,
+      )
+      let _ = a_ans_ch.send(ans)
+    })
+    let _ = a_started.recv()
+    b_ans = seq_state.spotlight_indexed(
+      w, tok, [root], fn() -> Int64 { 110L }, left0,
+      run_probe=Some(fn(_ms : Int) -> Result[String, String] { Ok("/:\n\tIndexing enabled.\n") }),
+      resolve_roots=false,
+    )
+    let _ = release_a.send(true)
+  })
+  spt_assert(b_ans && a_ans_ch.recv().unwrap_or(false), "newer B Enabled prevails over stale A Disabled")
+  spt_assert(seq_state.spot_probe.with_lock(fn(c) { c.ok && c.checked_at == 110L && c.published_seq == 2L }), "cache keeps B")
+
+  let seq_err_state = FileSearchState::new()
+  let ae_started : Channel[Bool] = Channel::new(1)
+  let release_ae : Channel[Bool] = Channel::new(1)
+  let ae_ans_ch : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let ans = seq_err_state.spotlight_indexed(
+        w, tok, [root], fn() -> Int64 { 120L }, fn() -> Int64 { 2000L },
+        run_probe=Some(fn(_ms : Int) -> Result[String, String] {
+          let _ = ae_started.send(true)
+          let _ = release_ae.recv()
+          Ok("/:\n\tIndexing disabled.\n")
+        }),
+        resolve_roots=false,
+      )
+      let _ = ae_ans_ch.send(ans)
+    })
+    let _ = ae_started.recv()
+    let _ = seq_err_state.spotlight_indexed(
+      w, tok, [root], fn() -> Int64 { 110L }, left0,
+      run_probe=Some(fn(_ms : Int) -> Result[String, String] { Err("new err") }),
+      resolve_roots=false,
+    )
+    let _ = release_ae.send(true)
+  })
+  spt_assert(ae_ans_ch.recv().unwrap_or(false), "stale A Disabled returns fail-open when newer B published Err")
+  spt_assert(
+    seq_err_state.spot_probe.with_lock(fn(c) { !c.ok && c.err_at == 110L && c.published_seq == 2L }),
+    "stale A Disabled must not overwrite newer B Err backoff",
+  )
+
+  // 7) Rollback + out-of-order Err precedence: healthy Disabled at 10000 -> rollback to 9900 ->
+  //    A starts first, B publishes Err at 9950 (keeping snapshot + err_at=9950) ->
+  //    A returns late Disabled at 10001 -> A must return true (fail-open) and not overwrite cache.
+  let ro_state = FileSearchState::new()
+  spt_assert(
+    !ro_state.spotlight_indexed(w, tok, [root], fn() -> Int64 { 10_000L }, left0, run_probe=Some(fn(_ms) { Ok("/:\n\tIndexing disabled.\n") }), resolve_roots=false),
+    "seed healthy disabled at 10000",
+  )
+  let ra_started : Channel[Bool] = Channel::new(1)
+  let release_ra : Channel[Bool] = Channel::new(1)
+  let ra_ans_ch : Channel[Bool] = Channel::new(1)
+  let ra_now_calls = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let ans = ro_state.spotlight_indexed(
+        w, tok, [root],
+        fn() -> Int64 {
+          if ra_now_calls.fetch_add(1) == 0 { 9900L } else { 10_001L }
+        },
+        fn() -> Int64 { 2000L },
+        run_probe=Some(fn(_ms : Int) -> Result[String, String] {
+          let _ = ra_started.send(true)
+          let _ = release_ra.recv()
+          Ok("/:\n\tIndexing disabled.\n")
+        }),
+        resolve_roots=false,
+      )
+      let _ = ra_ans_ch.send(ans)
+    })
+    let _ = ra_started.recv()
+    let _ = ro_state.spotlight_indexed(
+      w, tok, [root], fn() -> Int64 { 9950L }, left0,
+      run_probe=Some(fn(_ms : Int) -> Result[String, String] { Err("rollback err") }),
+      resolve_roots=false,
+    )
+    let _ = release_ra.send(true)
+  })
+  spt_assert(ra_ans_ch.recv().unwrap_or(false), "stale A Disabled yields fail-open when newer err_at is active")
+  spt_assert(
+    ro_state.spot_probe.with_lock(fn(c) { c.ok && c.checked_at == 10_000L && c.err_at == 9950L }),
+    "rollback + out-of-order Err preserves healthy snapshot and err_at",
+  )
+
+  // 7b) Seed healthy Disabled at 10000; A (9900) and B (9950) both trigger rollback probes.
+  //     A captures t_store=10001 and pauses; newer B publishes Err at 10002 (keeping healthy snapshot
+  //     with err_at=10002); A resumes with t_store < err_at and must still yield true (fail-open).
+  let se2_state = FileSearchState::new()
+  spt_assert(
+    !se2_state.spotlight_indexed(w, tok, [root], fn() -> Int64 { 10_000L }, left0, run_probe=Some(fn(_ms) { Ok("/:\n\tIndexing disabled.\n") }), resolve_roots=false),
+    "7b seed healthy disabled at 10000",
+  )
+  let se2_t_captured : Channel[Bool] = Channel::new(1)
+  let se2_b_done : Channel[Bool] = Channel::new(1)
+  let se2_ans_ch : Channel[Bool] = Channel::new(1)
+  let se2_a_now_calls = AtomicInt::new(0)
+  let se2_b_now_calls = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let ans = se2_state.spotlight_indexed(
+        w, tok, [root],
+        fn() -> Int64 {
+          let n = se2_a_now_calls.fetch_add(1)
+          if n == 0 {
+            9_900L
+          } else {
+            let _ = se2_t_captured.send(true)
+            let _ = se2_b_done.recv()
+            10_001L
+          }
+        },
+        fn() -> Int64 { 2000L },
+        run_probe=Some(fn(_ms : Int) -> Result[String, String] { Ok("/:\n\tIndexing disabled.\n") }),
+        resolve_roots=false,
+      )
+      let _ = se2_ans_ch.send(ans)
+    })
+    let _ = se2_t_captured.recv()
+    let _ = se2_state.spotlight_indexed(
+      w, tok, [root],
+      fn() -> Int64 {
+        if se2_b_now_calls.fetch_add(1) == 0 { 9_950L } else { 10_002L }
+      },
+      left0,
+      run_probe=Some(fn(_ms : Int) -> Result[String, String] { Err("newer err after A") }),
+      resolve_roots=false,
+    )
+    let _ = se2_b_done.send(true)
+  })
+  spt_assert(se2_ans_ch.recv().unwrap_or(false), "stale Ok yields fail-open when newer err_at > t_store")
+  spt_assert(
+    se2_state.spot_probe.with_lock(fn(c) { c.ok && c.checked_at == 10_000L && c.err_at == 10_002L && c.published_seq == 3L }),
+    "stale Ok preserves healthy snapshot at 10000 and newer err_at=10002",
+  )
+
+  // 7c) Follow-up queries across active err_at boundary and recovery to healthy Disabled snapshot (0 probes).
+  let no_probe = fn(_ms : Int) -> Result[String, String] { panic("must not re-probe during active err_at or healthy snapshot recovery") }
+  spt_assert(
+    se2_state.spotlight_indexed(w, tok, [root], fn() -> Int64 { 10_003L }, left0, run_probe=Some(no_probe), resolve_roots=false),
+    "active err_at at 10003 yields fail-open without probing",
+  )
+  spt_assert(
+    se2_state.spotlight_indexed(w, tok, [root], fn() -> Int64 { 10_002L + SPOTLIGHT_PROBE_ERR_TTL_MS }, left0, run_probe=Some(no_probe), resolve_roots=false),
+    "active err_at boundary yields fail-open without probing",
+  )
+  spt_assert(
+    !se2_state.spotlight_indexed(w, tok, [root], fn() -> Int64 { 10_002L + SPOTLIGHT_PROBE_ERR_TTL_MS + 1L }, left0, run_probe=Some(no_probe), resolve_roots=false),
+    "expired err_at clears backoff and resumes healthy Disabled snapshot",
+  )
+
+  // 7d) Cached multi-root query with Enabled `/` and 4 non-Data roots aborts in Data pre-scan tail.
+  let mr_roots = ["/opt/a", "/opt/b", "/opt/c", "/opt/d"]
+  let mr_state = FileSearchState::new()
+  mr_state.spot_probe.with_lock(fn(c) {
+    c.checked_at = 1000L
+    c.ok = true
+    c.volumes.push(SpotlightVolume::{ mount: "/", state: SpotlightVolState::Enabled })
+  })
+  let mr_left_calls = AtomicInt::new(0)
+  let mr_ans = mr_state.spotlight_indexed(
+    w, tok, mr_roots,
+    fn() -> Int64 { 1001L },
+    fn() -> Int64 { if mr_left_calls.fetch_add(1) >= 11 { 0L } else { 500L } },
+    run_probe=Some(no_probe),
+    resolve_roots=false,
+  )
+  spt_assert(mr_ans && mr_left_calls.load() == 12, "cached multi-root aborts in Data pre-scan tail")
+  let mr_direct_calls = AtomicInt::new(0)
+  let mr_direct_ans = spotlight_indexed_for_roots_checked(
+    [SpotlightVolume::{ mount: "/", state: SpotlightVolState::Enabled }],
+    mr_roots,
+    fn() -> Bool { mr_direct_calls.fetch_add(1) >= 5 },
+  )
+  spt_assert(mr_direct_ans && mr_direct_calls.load() == 6, "direct multi-root aborts in Data pre-scan tail")
+
+  // 8) First lock entry re-checks cancel/deadline without clearing expired snapshot or bumping next_seq.
+  let fl_state = FileSearchState::new()
+  fl_state.spot_probe.with_lock(fn(c) {
+    c.checked_at = 1000L
+    c.ok = true
+    c.volumes.push(SpotlightVolume::{ mount: "/", state: SpotlightVolState::Disabled })
+    c.next_seq = 5L
+    c.published_seq = 4L
+  })
+  let fl_tok = host_runtime::CancelToken::new()
+  let fl_clk = FileSearchClock::new(1000L)
+  let fl_lock_held : Channel[Bool] = Channel::new(1)
+  let fl_past_outer : Channel[Bool] = Channel::new(1)
+  let fl_after_now = AtomicInt::new(0)
+  let fl_ans_ch : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let _ = fl_lock_held.recv()
+      let ans = fl_state.spotlight_indexed(
+        w, fl_tok, [root],
+        fn() -> Int64 {
+          let _ = fl_after_now.fetch_add(1)
+          1000L + SPOTLIGHT_PROBE_TTL_MS + 10L
+        },
+        fn() -> Int64 {
+          if fl_after_now.load() >= 1 {
+            let _ = fl_past_outer.send(true)
+          }
+          500L
+        },
+        run_probe=Some(fn(_ms) { panic("must not probe when first lock aborted") }),
+        resolve_roots=false,
+        deadline_ms=Some(1500L),
+        clock=Some(fl_clk),
+      )
+      let _ = fl_ans_ch.send(ans)
+    })
+    fl_state.spot_probe.with_lock(fn(_c) {
+      let _ = fl_lock_held.send(true)
+      let _ = fl_past_outer.recv()
+      fl_clk.set(1600L)
+    })
+  })
+  spt_assert(fl_ans_ch.recv().unwrap_or(false), "first-lock deadline returns fail-open")
+  spt_assert(
+    fl_state.spot_probe.with_lock(fn(c) { c.checked_at == 1000L && c.volumes.length() == 1 && c.next_seq == 5L }),
+    "first-lock deadline must not clear expired snapshot or bump next_seq",
+  )
+
+  // 9) Deterministic post-outer-check cancel while waiting on commit lock (both Ok and Err paths).
+  let run_in_lock_cancel = fn(label : String, is_ok : Bool) -> Unit {
+    let state_lc = FileSearchState::new()
+    let tok_lc = host_runtime::CancelToken::new()
+    let seq_ready : Channel[Bool] = Channel::new(1)
+    let lock_held : Channel[Bool] = Channel::new(1)
+    let past_outer : Channel[Bool] = Channel::new(1)
+    let after_now = AtomicInt::new(0)
+    let ans_ch : Channel[Bool] = Channel::new(1)
+    scope(w, fn(s : Scope) -> Unit {
+      spawn(s, fn() -> Unit {
+        let ans = state_lc.spotlight_indexed(
+          w, tok_lc, [root],
+          fn() -> Int64 {
+            let _ = after_now.fetch_add(1)
+            1000L
+          },
+          fn() -> Int64 {
+            if after_now.load() >= 2 {
+              let _ = past_outer.send(true)
+            }
+            500L
+          },
+          run_probe=Some(fn(_ms : Int) -> Result[String, String] {
+            let _ = seq_ready.send(true)
+            let _ = lock_held.recv()
+            if is_ok { Ok("/:\n\tIndexing disabled.\n") } else { Err("fail") }
+          }),
+          resolve_roots=false,
+        )
+        let _ = ans_ch.send(ans)
+      })
+      let _ = seq_ready.recv()
+      state_lc.spot_probe.with_lock(fn(_c) {
+        let _ = lock_held.send(true)
+        let _ = past_outer.recv()
+        host_runtime::cancel(tok_lc)
+      })
+    })
+    spt_assert(ans_ch.recv().unwrap_or(false), label + ": cancel during lock wait returns fail-open")
+    spt_assert(
+      state_lc.spot_probe.with_lock(fn(c) { c.checked_at == -1L && c.err_at == -1L && c.published_seq == 0L }),
+      label + ": cancel during lock wait must not commit cache",
+    )
+  }
+  run_in_lock_cancel("ok-path", true)
+  run_in_lock_cancel("err-path", false)
+
+  // 10) Pure deadline (no token cancel) while waiting on commit lock (both Ok and Err paths).
+  let run_in_lock_deadline = fn(label : String, is_ok : Bool) -> Unit {
+    let state_ld = FileSearchState::new()
+    let tok_ld = host_runtime::CancelToken::new()
+    let clk_ld = FileSearchClock::new(1000L)
+    let seq_ready : Channel[Bool] = Channel::new(1)
+    let lock_held : Channel[Bool] = Channel::new(1)
+    let past_outer : Channel[Bool] = Channel::new(1)
+    let after_now = AtomicInt::new(0)
+    let ans_ch : Channel[Bool] = Channel::new(1)
+    scope(w, fn(s : Scope) -> Unit {
+      spawn(s, fn() -> Unit {
+        let ans = state_ld.spotlight_indexed(
+          w, tok_ld, [root],
+          fn() -> Int64 {
+            let _ = after_now.fetch_add(1)
+            1000L
+          },
+          fn() -> Int64 {
+            if after_now.load() >= 2 {
+              let _ = past_outer.send(true)
+            }
+            500L
+          },
+          run_probe=Some(fn(_ms : Int) -> Result[String, String] {
+            let _ = seq_ready.send(true)
+            let _ = lock_held.recv()
+            if is_ok { Ok("/:\n\tIndexing disabled.\n") } else { Err("fail") }
+          }),
+          resolve_roots=false,
+          deadline_ms=Some(1500L),
+          clock=Some(clk_ld),
+        )
+        let _ = ans_ch.send(ans)
+      })
+      let _ = seq_ready.recv()
+      state_ld.spot_probe.with_lock(fn(_c) {
+        let _ = lock_held.send(true)
+        let _ = past_outer.recv()
+        clk_ld.set(1600L)
+      })
+    })
+    spt_assert(ans_ch.recv().unwrap_or(false), label + ": pure deadline during lock wait returns fail-open")
+    spt_assert(
+      state_ld.spot_probe.with_lock(fn(c) { c.checked_at == -1L && c.err_at == -1L && c.published_seq == 0L }),
+      label + ": pure deadline during lock wait must not commit cache",
+    )
+  }
+  run_in_lock_deadline("ok-deadline", true)
+  run_in_lock_deadline("err-deadline", false)
+}

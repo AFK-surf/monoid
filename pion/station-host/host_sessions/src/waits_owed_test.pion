@@ -130,7 +130,7 @@ test "waits owed: an end handed on, and not taken as the next process starts eit
   }
 }
 
-test "waits owed: a wait let go of before the store took the end of its turn is over with that end, and nobody is told or woken" (w : World) {
+test "waits owed: a wait let go of before the store took the end of its turn is over with that end: its leader is told once, nobody is woken" (w : World) {
   // ("agent": as its agent said; "network", "limit": for the station's own try, or its account's allowance, with s1's message
   // held. "thread": stopped in its thread, as a Monoid Hub gives it)
   for what in ["agent", "network", "limit"] { for how in ["stopped", "thread", "cleared"] {
@@ -172,7 +172,7 @@ test "waits owed: a wait let go of before the store took the end of its turn is 
         ow_round(w, s, engine, db, owner, clock, 3600000L)
         debug_assert(bpr_launched(told).length() == 0 && !has_pending_delivery(db, "s1"), at + ": woken")
       }
-      debug_assert(heard.length() == 0, at + ": its leader is told " + heard.join("|"))
+      debug_assert(heard.length() == 1 && heard[0].starts_with("stop:s1:") && heard[0].ends_with(":stopped"), at + ": its leader is told " + heard.join("|"))
       debug_assert(ot_said(db, "SELECT id AS said FROM opener_owed") == "", at + ": or is to be")
     })
   } }

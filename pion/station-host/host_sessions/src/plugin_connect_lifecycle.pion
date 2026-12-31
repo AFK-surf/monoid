@@ -333,7 +333,7 @@ fn overlay_plugin_connect_status(fs : Array[(String, base_codec::Json)], entry :
       base_codec::json_obj_set(fs, "status", base_codec::json_str(s.state))
       base_codec::json_obj_set(fs, "connected", base_codec::json_bool(connected))
       let conn_fs : Array[(String, base_codec::Json)] = [("state", base_codec::json_str(s.state))]
-      if s.detail != "" && (s.state == "error" || s.state == "stopped_auth" || s.state == "degraded") {
+      if s.detail != "" && (s.state == "error" || s.state == "stopped_auth" || s.state == "stopped_conflict" || s.state == "degraded") {
         base_codec::json_obj_set(fs, "error", base_codec::json_str(s.detail))
         conn_fs.push(("error", base_codec::json_str(s.detail)))
       }
@@ -732,23 +732,4 @@ fn is_plugin_fallback_msg_ts(ts : String) -> Bool {
     if !((b >= 48 && b <= 57) || (b >= 97 && b <= 102)) { return false }
   }
   true
-}
-
-/// True if this station holds a non-handed-over local message for singleton plugin `id` not routed to a remote station.
-fn plugin_local_edit_message_exists(db : sql_db::Db, ws : String, eff_home : String, id : String, route_id : String, channel : String, message_ts : String) -> Bool {
-  if message_ts == "" { return false }
-  let p = "plugin:" + id
-  db.first(
-    "SELECT 1 FROM entries e JOIN threads t ON t.id=e.thread JOIN thread_sessions m ON m.thread=t.id JOIN sessions s ON s.key=m.session LEFT JOIN handed_over h ON h.session=m.session WHERE h.session IS NULL AND (t.surface=?1 OR t.surface LIKE ?2) AND t.channel=?3 AND e.ts=?4 AND e.kind='message' AND m.connect=?5 AND COALESCE(s.ws,?6)=?7 AND NOT EXISTS (SELECT 1 FROM connect_threads ct WHERE ct.connect=?8 AND ct.channel=t.channel AND ct.thread_ts=t.thread_ts AND ct.station != '') LIMIT 1",
-    [base_codec::json_str(p), base_codec::json_str(p + "@%"), base_codec::json_str(channel), base_codec::json_str(message_ts), base_codec::json_str(p), base_codec::json_str(eff_home), base_codec::json_str(ws), base_codec::json_str(route_id)],
-  ) is Ok(Some(_))
-}
-
-/// True if this station holds any non-handed-over local thread in `channel` for singleton plugin `id` not routed remotely.
-fn plugin_local_channel_thread_exists(db : sql_db::Db, ws : String, eff_home : String, id : String, route_id : String, channel : String) -> Bool {
-  let p = "plugin:" + id
-  db.first(
-    "SELECT 1 FROM thread_sessions m JOIN threads t ON t.id=m.thread JOIN sessions s ON s.key=m.session LEFT JOIN handed_over h ON h.session=m.session WHERE h.session IS NULL AND m.connect=?1 AND t.channel=?2 AND COALESCE(s.ws,?3)=?4 AND NOT EXISTS (SELECT 1 FROM connect_threads ct WHERE ct.connect=?5 AND ct.channel=t.channel AND ct.thread_ts=t.thread_ts AND ct.station != '') LIMIT 1",
-    [base_codec::json_str(p), base_codec::json_str(channel), base_codec::json_str(eff_home), base_codec::json_str(ws), base_codec::json_str(route_id)],
-  ) is Ok(Some(_))
 }

@@ -1,0 +1,274 @@
+import "base_codec"
+import "host_shim"
+import "station_cloud"
+import "station_mesh"
+import "station_sys"
+
+fn prh_enable_hub(p : Plane) -> Unit {
+  p.hub.settings = Some(station_mesh::HubSettings::{
+    url: "ws://127.0.0.1:1/v1/hub/ws",
+    mode: "resident",
+    token: None,
+    fallback: false,
+  })
+  p.hub.workspaces = ["w1"]
+  p.hub.key = Some(HubIdentity::{ seed: "00", public_key: "pk", fingerprint: "fp" })
+  p.hub.retry = 0L
+}
+
+fn prh_expect_single_err(rq : ReplyQueue, want : String, want_unreached : Bool) -> Unit {
+  match rq.try_recv() {
+    Ok(Some(r)) => {
+      debug_assert(r.unreached == want_unreached, "expected unreached=" + want_unreached.to_string() + " for '" + want + "', got " + r.unreached.to_string())
+      match r.result {
+        Err(e) => debug_assert(e == want, "expected error '" + want + "', got '" + e + "'")
+        Ok(_) => panic("expected error '" + want + "', got ok")
+      }
+    }
+    _ => panic("expected reply '" + want + "'")
+  }
+  match rq.try_recv() {
+    Ok(Some(_)) => panic("expected exactly one reply for '" + want + "'")
+    _ => ()
+  }
+}
+
+fn prh_make_ask(rq : ReplyQueue, token : Int64) -> HubAsk {
+  HubAsk::{
+    ws: "w1",
+    peer: PP_PEER,
+    request: base_codec::json_obj([("method", base_codec::json_str("ping"))]),
+    listed: None,
+    answer: Reply::{ queue: rq, token, wake: 0L },
+    fallback: true,
+    telling: false,
+    background: false,
+    deadline: 9000L,
+  }
+}
+
+fn prh_wait_accept(acc : Int64, open_id : Int64) -> Int64 {
+  let deadline = clock_monotonic_us() + 5000000L
+  while clock_monotonic_us() < deadline {
+    match host_shim::wait(50L) {
+      Some(ShellDone(d)) if d.id == acc && d.error == "" => return ctp_parse_id(d.json)
+      Some(ShellDone(d)) if d.id == open_id => return -1L
+      _ => ()
+    }
+  }
+  -1L
+}
+
+fn prh_wait_ws_cancelled(open_id : Int64) -> Bool {
+  let deadline = clock_monotonic_us() + 5000000L
+  while clock_monotonic_us() < deadline {
+    match host_shim::wait(50L) {
+      Some(ShellDone(d)) if d.id == open_id => {
+        debug_assert(d.error != "", "pre-marked stale_open hub.opening cancelled with error")
+        return true
+      }
+      _ => ()
+    }
+  }
+  false
+}
+
+test "retire_presence disconnects Hub WS, cancels in-flight Hub open and token fetch, blocks reconnect, and distinguishes handover vs stop" {
+  ct_ensure_shell()
+  let fs = FaultFs::new()
+
+  // 1) retire_presence(true) closes active Hub WS, reports handover reason, stays silent on WARN log, and never reconnects past backoff.
+  let (p, _) = ctp_make_plane(fs, "http://127.0.0.1:1", "", -971000L)
+  prh_enable_hub(p)
+  let rq1 = ReplyQueue::new(2)
+  let rq_ask = ReplyQueue::new(2)
+  p.hub.fanouts.set("f1", HubFanout::{ reply: Reply::{ queue: rq1, token: 9L, wake: 0L }, deadline: 9000L, ws: "w1", describe: true })
+  p.hub.asks.set("a1", prh_make_ask(rq_ask, 11L))
+  p.client.on_open(1234567, 100L)
+  p.hub.handle = Some(1234568)
+  let serial = p.serial
+  p.inbox.retire_presence(true)
+  p.tick(1000L, 101L)
+  debug_assert(p.client.ws_handle.is_none() && p.hub.handle.is_none(), "both presence and Hub WS closed synchronously on handover")
+  debug_assert(p.serial == serial - 2L, "both active WS handles issued ws.close")
+  debug_assert(p.next > 1000L && p.hub.retry > 1000L, "both presence and Hub retry pushed past now")
+  debug_assert(p.client.last_presence_json.contains("station handing over"), "presence reason is station handing over")
+  prh_expect_single_err(rq1, "the hub connection closed (station handing over)", false)
+  prh_expect_single_err(rq_ask, "station handing over", true)
+  debug_assert(p.net.active.length() == 0, "handover Hub disconnect must not start hub_fallback dial")
+  debug_assert(is_local_unsent_peer_error("station handing over"), "station handing over classified as local unsent")
+  debug_assert(p.said.length() == 0, "handover does not emit hub disconnected WARN log")
+  p.hub_tick(p.hub.retry + 1L, 190L)
+  p.hub_tick(90000L, 190L)
+  p.hub_tick(1000L + station_cloud::BACKOFF_MAX_MS + 1000L, 1200L)
+  debug_assert(p.hub.opening == 0L, "retired Hub never reconnects after backoff")
+
+  // 2) In-flight hub.opening is marked stale_open by retire_tick, hub.obtaining is cancelled, and late hub_completed closes immediately.
+  let (q, _) = ctp_make_plane(fs, "http://127.0.0.1:1", "", -972000L)
+  prh_enable_hub(q)
+  q.hub.opening = -971999L
+  q.hub.obtaining = -971998L
+  q.inbox.retire_presence(true)
+  q.tick(1000L, 101L)
+  debug_assert(q.hub.stale_open && q.hub.opening == -971999L, "in-flight hub.opening marked stale_open")
+  debug_assert(q.hub.obtaining == 0L, "in-flight hub.obtaining cancelled and cleared by retire_tick")
+  let before_q = q.serial
+  let late_q = host_shim::ShellDone::{ id: q.hub.opening, error: "", json: "{\"id\":1234569}", bytes: None }
+  debug_assert(q.hub_completed(late_q, 1000L, 101L), "late hub open handled")
+  debug_assert(q.hub.handle.is_none() && q.hub.opening == 0L && !q.hub.stale_open && q.serial == before_q - 1L, "late hub open closed immediately")
+  q.hub_tick(90000L, 190L)
+  debug_assert(q.hub.opening == 0L, "late hub completion cannot reconnect")
+
+  // 3) Already-stale_open hub.opening is still cancelled by retire_tick against a live loopback blackhole.
+  let seq = CtSeq::{ n: 891001L }
+  let (lid, port) = ct_listen(seq)
+  let acc = ctp_accept(seq, lid)
+  let (q2, _) = ctp_make_plane(fs, "http://127.0.0.1:1", "", -972500L)
+  q2.hub.settings = Some(station_mesh::HubSettings::{
+    url: "ws://127.0.0.1:" + port.to_string() + "/v1/hub/ws",
+    mode: "resident",
+    token: None,
+    fallback: false,
+  })
+  q2.hub.workspaces = ["w1"]
+  q2.hub.key = Some(HubIdentity::{ seed: "00", public_key: "pk", fingerprint: "fp" })
+  q2.hub.retry = 0L
+  q2.hub_tick(1000L, 101L)
+  let real_open_id = q2.hub.opening
+  debug_assert(real_open_id != 0L, "live ws.open started")
+  let conn = prh_wait_accept(acc, real_open_id)
+  debug_assert(conn >= 0L, "loopback listener accepted live ws.open before retire")
+  q2.hub.stale_open = true
+  q2.inbox.retire_presence(true)
+  q2.tick(1050L, 101L)
+  debug_assert(q2.hub.stale_open && q2.hub.opening == real_open_id, "pre-stale opening stays tracked for late completion")
+  let cancelled = prh_wait_ws_cancelled(real_open_id)
+  debug_assert(cancelled, "pre-marked stale_open hub.opening was cancelled promptly by retire_tick")
+  ct_close_handle(seq, "tcp.close", conn)
+  ct_close_handle(seq, "listen.close", lid)
+
+  // 4) Late hub_completed for opening/obtaining arriving before retire_tick still retires safely.
+  let (r, _) = ctp_make_plane(fs, "http://127.0.0.1:1", "", -973000L)
+  prh_enable_hub(r)
+  r.hub.opening = -972999L
+  r.hub.obtaining = -972998L
+  r.inbox.retire_presence(false)
+  let before_r = r.serial
+  let late_r = host_shim::ShellDone::{ id: r.hub.opening, error: "", json: "{\"id\":1234570}", bytes: None }
+  debug_assert(r.hub_completed(late_r, 1000L, 101L), "racing late hub open handled")
+  debug_assert(r.hub.handle.is_none() && r.hub.opening == 0L && r.serial == before_r - 1L, "racing late hub open closed immediately")
+  let tok_body = "{\"token\":\"tok\",\"expires_at\":9999,\"hub_url\":\"ws://127.0.0.1:1/v1/hub/ws\",\"workspaces\":[\"w1\"]}"
+  let late_tok = host_shim::ShellDone::{ id: r.hub.obtaining, error: "", json: "{\"status\":200}", bytes: Some(tok_body.to_bytes()) }
+  debug_assert(r.hub_completed(late_tok, 1000L, 101L), "racing late hub token handled")
+  debug_assert(r.hub.obtaining == 0L && r.hub.token.is_none() && r.hub.announced.length() == 0, "racing late hub token does not call hub_sign")
+  r.hub_tick(90000L, 190L)
+  debug_assert(r.hub.opening == 0L, "racing late hub completion cannot reconnect")
+
+  // 5) Transient dark_wake does not silently drop an in-flight h.obtaining token reply.
+  let (dw, _) = ctp_make_plane(fs, "http://127.0.0.1:1", "", -973500L)
+  prh_enable_hub(dw)
+  dw.hub.obtaining = -973499L
+  dw.inbox.set_dark_wake(true)
+  let dw_tok = host_shim::ShellDone::{ id: dw.hub.obtaining, error: "", json: "{\"status\":200}", bytes: Some(tok_body.to_bytes()) }
+  debug_assert(dw.hub_completed(dw_tok, 1000L, 101L), "dark_wake hub token handled")
+  debug_assert(dw.hub.obtaining == 0L && dw.hub.token.is_some(), "transient dark_wake must not discard hub token")
+
+  // 6) retire_presence(false) closes Hub WS with "station stopping" rather than "station handing over".
+  let (s, _) = ctp_make_plane(fs, "http://127.0.0.1:1", "", -974000L)
+  prh_enable_hub(s)
+  let rq2 = ReplyQueue::new(2)
+  s.hub.fanouts.set("f2", HubFanout::{ reply: Reply::{ queue: rq2, token: 10L, wake: 0L }, deadline: 9000L, ws: "w1", describe: true })
+  s.client.on_open(1234571, 100L)
+  s.hub.handle = Some(1234572)
+  s.inbox.retire_presence(false)
+  s.tick(1000L, 101L)
+  debug_assert(s.client.ws_handle.is_none() && s.hub.handle.is_none(), "both WS closed synchronously on stop")
+  debug_assert(s.client.last_presence_json.contains("station stopping"), "presence reason is station stopping")
+  prh_expect_single_err(rq2, "the hub connection closed (station stopping)", false)
+  debug_assert(s.said.length() == 0, "stop does not emit hub disconnected WARN log")
+  s.hub_tick(s.hub.retry + 1L, 190L)
+  debug_assert(s.hub.opening == 0L, "stopped Hub never reconnects after backoff")
+}
+
+test "retire_presence blocks hub_fallback on racing reading/sending completions and suppresses challenge hello" (w : World) {
+  station_sys::set_world(w)
+  // Control: normal network disconnect on a dialable peer triggers hub_fallback dial.
+  let (ctrl, _) = hpp_plane("retire-ctrl")
+  prh_enable_hub(ctrl)
+  ctrl.hub.handle = Some(1234580)
+  ctrl.hub.reading = -976001L
+  let rq_ctrl = ReplyQueue::new(2)
+  ctrl.hub.asks.set("a-ctrl", prh_make_ask(rq_ctrl, 20L))
+  let ctrl_done = host_shim::ShellDone::{ id: ctrl.hub.reading, error: "", json: "{\"end\":true,\"code\":1006,\"reason\":\"network reset\"}", bytes: None }
+  debug_assert(ctrl.hub_completed(ctrl_done, 1000L, PP_SECS), "control reading drop handled")
+  debug_assert(ctrl.net.active.length() > 0, "control network disconnect triggers hub_fallback dial")
+
+  // Racing reading disconnect after retire_presence(true) before retire_tick.
+  let (rd, _) = hpp_plane("retire-read-drop")
+  prh_enable_hub(rd)
+  rd.hub.handle = Some(1234581)
+  rd.hub.reading = -976002L
+  let rq_rd = ReplyQueue::new(2)
+  rd.hub.asks.set("a-rd", prh_make_ask(rq_rd, 21L))
+  rd.inbox.retire_presence(true)
+  let rd_done = host_shim::ShellDone::{ id: rd.hub.reading, error: "", json: "{\"end\":true,\"code\":1006,\"reason\":\"network reset\"}", bytes: None }
+  debug_assert(rd.hub_completed(rd_done, 1000L, PP_SECS), "racing reading drop handled")
+  debug_assert(rd.hub.handle.is_none() && rd.hub.reading == 0L, "racing reading drop disconnects Hub immediately")
+  debug_assert(rd.net.active.length() == 0, "racing reading drop never starts hub_fallback dial")
+  prh_expect_single_err(rq_rd, "station handing over", true)
+  debug_assert(rd.said.length() == 0, "racing reading drop logs no WARN")
+
+  // Racing sending error after retire_presence(true) before retire_tick.
+  let (se, _) = hpp_plane("retire-send-err")
+  prh_enable_hub(se)
+  se.hub.handle = Some(1234582)
+  se.hub.sending = -976003L
+  let rq_se = ReplyQueue::new(2)
+  se.hub.asks.set("a-se", prh_make_ask(rq_se, 22L))
+  se.inbox.retire_presence(true)
+  let se_done = host_shim::ShellDone::{ id: se.hub.sending, error: "broken pipe", json: "", bytes: None }
+  debug_assert(se.hub_completed(se_done, 1000L, PP_SECS), "racing sending error handled")
+  debug_assert(se.hub.handle.is_none() && se.hub.sending == 0L, "racing sending error disconnects Hub immediately")
+  debug_assert(se.net.active.length() == 0, "racing sending error never starts hub_fallback dial")
+  prh_expect_single_err(rq_se, "station handing over", true)
+  debug_assert(se.said.length() == 0, "racing sending error logs no WARN")
+
+  // Racing challenge frame on reading after retire_presence(true) before retire_tick must not send hello.
+  let (ch, _) = hpp_plane("retire-challenge")
+  prh_enable_hub(ch)
+  ch.hub.cloud_managed = true
+  ch.hub.token = Some(HubToken::{ token: "cached", expires: PP_SECS + 9999L, workspaces: ["w1"] })
+  ch.hub.handle = Some(1234583)
+  ch.hub.reading = -976004L
+  ch.hub.announced = []
+  let rq_ch = ReplyQueue::new(2)
+  ch.hub.asks.set("a-ch", prh_make_ask(rq_ch, 23L))
+  ch.inbox.retire_presence(true)
+  let ch_done = host_shim::ShellDone::{ id: ch.hub.reading, error: "", json: "{\"text\":\"{\\\"type\\\":\\\"challenge\\\",\\\"nonce\\\":\\\"n1\\\"}\"}", bytes: None }
+  debug_assert(ch.hub_completed(ch_done, 1000L, PP_SECS), "racing challenge frame handled")
+  debug_assert(ch.hub.handle.is_none() && ch.hub.reading == 0L, "racing challenge disconnects Hub immediately")
+  debug_assert(ch.hub.asked_nonce == "" && ch.hub.announced.length() == 0 && ch.hub.outbox.length() == 0 && ch.hub.sending == 0L, "racing challenge does not send hello")
+  debug_assert(ch.net.active.length() == 0, "racing challenge never starts hub_fallback dial")
+  prh_expect_single_err(rq_ch, "station handing over", true)
+  debug_assert(ch.said.length() == 0, "racing challenge logs no WARN")
+
+  // Direct hub_fallback guard returns retire_reason without dialing.
+  let (fb, _) = hpp_plane("retire-fb")
+  prh_enable_hub(fb)
+  fb.inbox.retire_presence(true)
+  let rq_fb = ReplyQueue::new(2)
+  fb.hub_fallback(prh_make_ask(rq_fb, 24L), 1000L, PP_SECS, "network flap", false, sent=true)
+  debug_assert(fb.net.active.length() == 0, "direct hub_fallback does not dial when retired")
+  prh_expect_single_err(rq_fb, "station handing over", true)
+
+  // Calling hub_signed after retire_presence(true) must not emit ws.send even with an active handle.
+  let (hs, _) = hpp_plane("retire-hub-signed")
+  prh_enable_hub(hs)
+  hs.hub.handle = Some(1234584)
+  hs.hub.announced = ["w1"]
+  let serial_hs = hs.serial
+  hs.inbox.retire_presence(true)
+  let fake_sig = base_codec::json_obj([("signature", base_codec::json_str(base_codec::hex_encode(Bytes::new(4627))))])
+  debug_assert(hs.hub_signed(fake_sig), "hub_signed completes without spurious signing failure")
+  debug_assert(hs.hub.sending == 0L && hs.serial == serial_hs, "retired hub_signed must not issue ws.send")
+}

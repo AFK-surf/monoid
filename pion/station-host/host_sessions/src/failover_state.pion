@@ -198,8 +198,9 @@ struct FailoverState {
   handoff_refused : Map[String, Array[RefusedAccount]]
   // session_key -> the Team accounts that refused it here, for its next handoff to say
   team_refused : Map[String, Array[RefusedAccount]]
-  // session_key -> the rate-limited turn held while another station is asked for a subscription
-  // (handoff_subscription.pion): taken again on a billed-per-use key here only if no station has one.
+  // session_key -> the turn held while another station is asked for an account, its own at its limit or signed out: who takes
+  // it out ends it (handoff_subscription.pion). One that asks for a subscription goes on on a billed-per-use key here only if no
+  // station has one.
   handoff_rate_limit_runs : Map[String, HandoffParkedRun]
   // session_key -> (handoff_token, unread) for async rate-limit handoffs so final failure settlement preserves WORDS_UNREAD.
   handoff_unread : Map[String, (Int64, Bool)]

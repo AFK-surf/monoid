@@ -2,68 +2,22 @@
 // (`connectSessions`, `connectCandidates`) and `client/core-ts/src/present.ts` `modeChanges` / `slackSections` say them.
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "views"
 
-/// `SLACK_SECTIONS` and `slackSections`' words: each section's title and its groups (as the station's `SLACK_GROUPS`
-/// has them), each its id, name, what it lets the app do, and what only Slack's admins allow of it ("" none).
-let SLACK_SECTIONS : Array[(String, Array[(String, String, String, String)])] = [
-  ("web-pages.slackApp.section.messages", [
-    ("base", "web-pages.slackApp.group.base", "web-pages.slackApp.group.base.description", ""),
-    ("public", "web-pages.slackApp.group.public", "web-pages.slackApp.group.public.description", ""),
-    ("dm", "web-pages.slackApp.group.dm", "web-pages.slackApp.group.dm.description", ""),
-    ("customize", "web-pages.slackApp.group.customize", "web-pages.slackApp.group.customize.description", ""),
-    ("reactions", "web-pages.slackApp.group.reactions", "web-pages.slackApp.group.reactions.description", ""),
-  ]),
-  ("web-pages.slackApp.section.channels", [
-    ("channels", "web-pages.slackApp.group.channels", "web-pages.slackApp.group.channels.description", ""),
-    ("topics", "web-pages.slackApp.group.topics", "web-pages.slackApp.group.topics.description", ""),
-    ("connect", "web-pages.slackApp.group.connect", "web-pages.slackApp.group.connect.description", "web-pages.slackApp.group.connect.admin"),
-  ]),
-  ("web-pages.slackApp.section.files", [
-    ("files", "web-pages.slackApp.group.files", "web-pages.slackApp.group.files.description", ""),
-    ("canvases", "web-pages.slackApp.group.canvases", "web-pages.slackApp.group.canvases.description", ""),
-    ("lists", "web-pages.slackApp.group.lists", "web-pages.slackApp.group.lists.description", ""),
-  ]),
-  ("web-pages.slackApp.section.people", [
-    ("people", "web-pages.slackApp.group.people", "web-pages.slackApp.group.people.description", ""),
-    ("usergroups", "web-pages.slackApp.group.usergroups", "web-pages.slackApp.group.usergroups.description", "web-pages.slackApp.group.usergroups.admin"),
-    ("search", "web-pages.slackApp.group.search", "web-pages.slackApp.group.search.description", ""),
-  ]),
-  ("web-pages.slackApp.section.other", [
-    ("extras", "web-pages.slackApp.group.extras", "web-pages.slackApp.group.extras.description", ""),
-    ("more", "web-pages.slackApp.group.more", "web-pages.slackApp.group.more.description", ""),
-  ]),
-]
-
-/// `slackSections`: each section's title and its groups, each named, what it lets the app do, what Slack's admins must
-/// allow of it (its tip says both) and whether it is always on.
-pub fn slack_sections(lang : String) -> base_codec::Json {
-  let out : Array[base_codec::Json] = []
-  for sec in SLACK_SECTIONS {
-    let groups : Array[base_codec::Json] = []
-    for g in sec.1 {
-      let (id, label, about, only) = g
-      let description = i18n::tr(lang, about)
-      let admin = if only == "" { None } else { Some(i18n::tr(lang, only)) }
-      groups.push(base_codec::json_obj([
-        ("id", base_codec::json_str(id)),
-        ("label", base_codec::json_str(i18n::tr(lang, label))),
-        ("description", base_codec::json_str(description)),
-        ("admin", match admin { Some(a) => base_codec::json_str(a); None => base_codec::Json::Null }),
-        ("tip", base_codec::json_str(match admin { Some(a) => description + " " + a; None => description })),
-        ("fixed", base_codec::json_bool(id == "base")),
-      ]))
-    }
-    out.push(base_codec::json_obj([("title", base_codec::json_str(i18n::tr(lang, sec.0))), ("groups", base_codec::json_arr(groups))]))
-  }
-  base_codec::json_arr(out)
-}
-
 /// The `slackApp` topic's value (`present.ts` `slackApp`): what the station said of a connect's app with its
-/// permissions' sections.
-pub fn slack_app_shown(v : base_codec::Json, lang : String) -> base_codec::Json {
-  if cj_is_obj(v) { cj_with(v, "sections", slack_sections(lang)) } else { v }
+/// permissions' sections (`fm_slack_sections`).
+pub fn slack_app_shown(v : base_codec::Json, lang : String) -> Option[core_bus::TypedSlackAppView] {
+  if !cj_is_obj(v) { return None }
+  let l = cj_at(v, "links")
+  Some(core_bus::TypedSlackAppView::{
+    state: fm_str(v, "state"), app_id: cj_string(v, "appId"),
+    links: if cj_is_obj(l) { Some(core_bus::TypedSlackAppLinks::{ settings: fm_str(l, "settings"), install: fm_str(l, "install"), app_token: fm_str(l, "appToken"), oauth: fm_str(l, "oauth") }) } else { None },
+    settings: match fm_settings_read(cj_at(v, "settings")) { Ok(x) => Some(x); _ => None },
+    groups: if cj_in(v, "groups") { Some(preset_strings(v, "groups")) } else { None },
+    error: cj_string(v, "error"), sections: fm_slack_sections(lang),
+  })
 }
 
 /// A Feishu or Telegram connect's key said as its own where it has one (`modeChanges`' `say`).

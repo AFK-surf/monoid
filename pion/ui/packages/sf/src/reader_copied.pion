@@ -41,7 +41,7 @@ fn md_runs_text(runs : Array[text::Run]) -> String {
 /// named; no find's marks), `bold` where drawn in a heading's weight.
 fn md_copied_runs(xs : Array[MdInline], bold : Bool) -> Array[text::Run] {
   let out : Array[text::Run] = []
-  runs_of(xs, out, bold, false, false, "", 0L, 0L, collections::ordered_map_new(), collections::ordered_map_new(), false)
+  runs_of(xs, out, bold, false, false, "", 0L, 0L, Option::None, Option::None, false)
   out
 }
 

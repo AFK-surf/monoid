@@ -31,11 +31,11 @@ fn ConnectDriver::take_with_bg(self : ConnectDriver, it : InboxItem, bg : Option
       release_staged_media(media_dir, handles)
       let _ = reply.send(res)
     }
-    InboxItem::Edit(channel, message_id, text, reply) => {
-      let _ = reply.send(self.edit(channel, message_id, text, bg=bg))
+    InboxItem::Edit(channel, message_id, text, thread_id, reply) => {
+      let _ = reply.send(self.edit(channel, message_id, text, thread_id=thread_id, bg=bg))
     }
-    InboxItem::Delete(channel, message_id, reply) => {
-      let _ = reply.send(self.delete(channel, message_id, bg=bg))
+    InboxItem::Delete(channel, message_id, thread_id, reply) => {
+      let _ = reply.send(self.delete(channel, message_id, thread_id=thread_id, bg=bg))
     }
     InboxItem::Typing(req, reply) => {
       let _ = reply.send(self.typing(req.channel, thread_id=req.thread_id, message_id=req.message_id, status=req.status, bg=bg))

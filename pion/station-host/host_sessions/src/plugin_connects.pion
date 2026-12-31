@@ -466,7 +466,7 @@ fn PluginTypingJob::run(self : PluginTypingJob) -> Unit {
 fn plugin_working_submit(pool : WaitPool, waits : WaitPool, ws : String, connect_id : String, plugin_id : String, instance_id : String, channel : String, thread_ts : String, message_id : String, status_text : String) -> Unit {
   if plugin_id == "" { return }
   let status = if status_text == "" { "idle" } else { "typing" }
-  let thread_id = if thread_ts == channel || thread_ts == station_store::WORKSPACE_THREAD { "" } else { thread_ts }
+  let thread_id = plugin_outbound_thread_id(channel, thread_ts, false)
   let cid = if connect_id != "" { connect_id } else { plugin_connect_id(plugin_id, instance_id) }
   let job = PluginTypingJob::{ ws, connect_id: cid, channel, thread_id, message_id, status }
   let _ = submit_routed_forward(pool, waits, Job::PluginTyping(job))

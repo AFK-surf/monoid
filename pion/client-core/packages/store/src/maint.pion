@@ -633,6 +633,21 @@ pub fn maint_chat_derive_needed(db : sql::Sql) -> Bool {
   }
 }
 
+/// Whether `chat.derive` only updates post-v5 metadata (`hidden`/`led` already populated) and may yield to foreground.
+pub fn maint_chat_derive_can_defer(db : sql::Sql) -> Bool {
+  if db.indexes_later.contains("chat_unmade") { return false }
+  let made = match db.all("SELECT value FROM meta WHERE key = ? LIMIT 1", params=[base_codec::json_str(CHAT_MADE_KEY)]) {
+    sql::SqlResult::Ok(rows) => if rows.length() > 0 { sql::col_text(rows[0], 0) } else { "" }
+    _ => ""
+  }
+  let known = made == CHAT_MADE || made == "5" || made == "6" || made == "7"
+  if !known { return false }
+  match db.all("SELECT 1 FROM chat WHERE " + sql_chat_unmade() + " LIMIT 1") {
+    sql::SqlResult::Ok(rows) => rows.length() == 0
+    sql::SqlResult::Err(_) => false
+  }
+}
+
 /// One paginated step of `chat.derive` (`schema.ts` `deriveChatStep`).
 pub fn maint_chat_derive(db : sql::Sql, b : Option[sql::Budget], n : Int) -> MaintStepped {
   let step = maint_stepped_of(

@@ -644,7 +644,7 @@ fn handle_open_failure_failover_outcome(
         match try_submit_cross_station_handoff(w_opt, db, owner, key, "pre_turn_exhausted", "", now_ms, turn, err, fail_kind, None, subscription_only=true) {
           Ok(_) => {
             owner.release_slot(key)
-            settle_waiting_turn(db, owner, key, turn, "aborted", "handoff: profile unavailable locally", now_ms)
+            settle_waiting_turn(db, owner, key, turn, "aborted", GOES_ELSEWHERE, now_ms)
             return OpenFailoverOutcome::DeferredWithoutPrompt
           }
           Err(e) => {

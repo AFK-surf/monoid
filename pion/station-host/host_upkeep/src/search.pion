@@ -146,7 +146,7 @@ fn search_query_with_meta(
   now_ms : () -> Int64 = fn() -> Int64 { host_shim::now_ms() },
   sidecar_db~ : Option[sql_db::Db] = None,
   jobs_sidecar_db~ : Option[sql_db::Db] = None,
-  history_sidecar_reader~ : Option[builders_search::HistorySidecarReader] = None,
+  history_sidecar_reader~ : Option[builders_search::HistorySegmentReader] = None,
   expected_main_file_id~ : Option[String] = None,
   world~ : Option[World] = None,
   files_task~ : Option[SearchFilesTask] = None,
@@ -527,7 +527,7 @@ fn scan_index_val(
   now_ms : () -> Int64 = fn() -> Int64 { host_shim::now_ms() },
   sidecar_db~ : Option[sql_db::Db] = None,
   jobs_sidecar_db~ : Option[sql_db::Db] = None,
-  history_sidecar_reader~ : Option[builders_search::HistorySidecarReader] = None,
+  history_sidecar_reader~ : Option[builders_search::HistorySegmentReader] = None,
   world~ : Option[World] = None,
   expected_main_file_id~ : Option[String] = None,
   wall_override~ : Option[() -> Int64] = None,
@@ -558,7 +558,10 @@ fn scan_index_val(
     if flags != 0 { (source.index_pending)((flags & 1) != 0,(flags & 2) != 0) }
     match next {
       Yielded => ()
-      Failed(e) => { result = Err(e); break }
+      Failed(e) => {
+        if e != "the search took too long" || !host_runtime::cancelled(t) { result = Err(e) }
+        break
+      }
       Done(raw) => {
         result = match base_codec::json_parse(raw) { Ok(Arr(xs)) => Ok(xs); _ => Err("invalid search group") }
         break

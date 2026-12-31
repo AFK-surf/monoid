@@ -1,23 +1,23 @@
-// Background builder for the persistent transcript `history_sidecar` 3-byte inverted index
-// (`<data>/search-index/history-v2-<gen>.db` with atomic `<data>/search-index/history-current`).
+// Background builder for the persistent transcript `history_sidecar` v3 segmented 3-byte inverted index
+// (`<data>/search-index/history-v3-manifest.json` + bounded `history-v3-seg-<id>.db/.seal` segments).
 // Scheduled strictly after `KEY_JOBS_SEARCH_SIDECAR`.
 //
 // Invariants:
 // - ZERO writes to `stillfail.db` (uses only short read-only snapshots to enumerate hot sessions
 //   ordered by `last_active_at DESC, rowid DESC` and their runtime source IDs).
-// - Keeps a resident `HistorySidecarWriter` open while actively draining urgent paths or scanning
-//   hot sessions so in-process trusted commits stay warm; closes and seals (Layer A: skips
-//   checkpoint/fsync when clean and `.seal` is present and valid) on idle, backoff, low disk
-//   (`<256 MiB`), `RecoverableDrop` (unless an unpublished build or in-session staged rows are
+// - Cold segments are permanently immutable and verified via fast `.seal` only (never opened for
+//   writing and never full-table verified on restart).
+// - Keeps a resident `HistorySegmentWriter` open while actively draining urgent paths or scanning
+//   hot sessions so in-process trusted commits stay warm on the hot segment; seals the hot segment
+//   on idle, backoff, low disk (`<256 MiB`), `RecoverableDrop` (unless in-session staged rows are
 //   active), or stop/shutdown.
-// - Interrupted cold builds (`active_is_new && !scan_done`) and unpublished compaction rotations
-//   (`cur_g > 0L` with a verified unsealed `g > cur_g` candidate) preserve `active_gen`,
-//   `active_is_new`, and resume the same unpublished generation across restarts without losing hot
-//   sessions or leaving orphan generations.
+// - Hot segment automatically seals and rolls to a new immutable cold segment at `max_chunks`.
+// - Bounded local compaction merges only 2–4 contiguous cold segments when segment count or
+//   tombstone ratio crosses threshold, never rewriting the whole index.
+// - Legacy `history-v2-*` / `history-v1-*` / `history-current` / Bloom / HBF artifacts are cleaned
+//   up strictly after `history-v3-manifest.json` is published.
 // - Urgent queue (`pop_history_sidecar_urgent_item`) always runs before background scanning;
-//   processes AT MOST 1 file per step and yields (`Ok(false)`). Busy seal errors retry cleanly
-//   without rotating generations; oversized chunked deltas continue directly via urgent queue
-//   without backoff, while truly growing/racy files retry in the bounded `racy_retry` queue.
+//   processes AT MOST 1 file per step and yields (`Ok(false)`).
 // - Strictly zero-PII numeric logs (`history sidecar build`).
 
 import "builders_core"
@@ -26,99 +26,22 @@ import "host_runtime"
 import "host_shim"
 import "sql_db"
 import "station_ops"
-
-fn HistorySidecarWorkerState::seal_and_close_writer(
-  self : HistorySidecarWorkerState,
-  data : String,
-  publish_if_new : Bool,
-  wall_ms : Int64,
-  now_us : () -> Int64,
-  w_opt : Option[World],
-  log_fn : Option[(String) -> Unit],
-  reason : String,
-  fast_only~ : Bool = false,
-) -> Result[Unit, String] {
-  let wr = match self.writer { Some(x) => x; None => { if publish_if_new || !self.active_is_new || self.active_gen <= 0L { self.clear_active() }; return Ok(()) } }
-  match self.verify_active_pointer(data) {
-    Ok(_) => ()
-    Err(e) => { self.close_writer_discard(); return Err(e) }
-  }
-  let gen = self.active_gen
-  let path = self.active_gen_path
-  let was_new = self.active_is_new
-  let had_seal = self.opened_had_seal
-  let dirty = self.dirty
-  let dir = builders_search::history_sidecar_dir(data)
-  let seal_path = builders_search::history_sidecar_seal_path(data, gen)
-  // Empty newly created generation (no files indexed, meta.ready == false): delete cleanly without sealing.
-  let was_fid = self.active_gen_fid
-  let base_ptr = self.active_base_current
-  if was_new && self.scan_done && !dirty && !self.opened_resumed && self.cnt_indexed == 0 && self.cnt_delta == 0 && self.cnt_rebuilt == 0 {
-    let ptr_ok = self.verify_active_pointer(data).is_ok()
-    wr.close(); self.writer = None
-    if ptr_ok && was_fid != "" && gen > 0L {
-      let _ = safe_remove_history_gen_fresh(data, dir, gen, false, base_ptr, Some(was_fid))
-    }
-    self.logged_empty_fid = Some(self.rebuild_fid); self.clear_active()
-    return Ok(())
-  }
-  let keep_unpublished = was_new && !publish_if_new && !self.scan_done
-  let need_sync_fsync = !keep_unpublished && (wr.is_sync_off() || wr.used_sync_off() || self.active_used_sync_off || was_new)
-  let need_seal = !keep_unpublished && (need_sync_fsync || dirty || !had_seal || !sidecar_wal_clean(path) || sql_db::file_stat_of(seal_path).is_none())
-  if need_seal {
-    self.seal_count = self.seal_count + 1
-    match wr.write_seal(wall_ms=wall_ms, force_sync_fsync=need_sync_fsync, fast_only=fast_only) {
-      Ok(()) => {
-        if need_sync_fsync {
-          self.fsync_count = self.fsync_count + 1
-          self.active_used_sync_off = false
-        }
-      }
-      Err(e) if is_history_seal_busy_msg(e) => return Err(HISTORY_SIDECAR_SEAL_BUSY_ERR)
-      Err(e) if is_history_interrupt_msg(e) => return Err("cancelled")
-      Err("seal_verify_required") => return Err("seal_verify_required")
-      Err(e) => {
-        if reason == "stop" || reason == "cancelled" { wr.close_no_ckpt() } else { wr.close() }
-        self.writer = None
-        return Err(e)
-      }
-    }
-  } else if !keep_unpublished {
-    self.skip_seal_count = self.skip_seal_count + 1
-  }
-  if keep_unpublished && (reason == "stop" || reason == "cancelled") {
-    wr.close_no_ckpt()
-  } else {
-    wr.close()
-  }
-  self.writer = None
-  if publish_if_new && was_new && gen > 0L {
-    match self.verify_active_pointer(data) {
-      Ok(_) => ()
-      Err(e) => { self.clear_active(); return Err(e) }
-    }
-    if was_fid == "" || sql_db::file_id_of(path) != Some(was_fid) || !builders_search::history_sidecar_seal_valid_for_file(path, was_fid, wall_ms=wall_ms) {
-      return Err("seal_file_changed")
-    }
-    match builders_search::write_history_sidecar_current(data, gen) {
-      Ok(()) => cleanup_old_history_sidecar_gens(data, dir, gen)
-      Err(e) => { self.clear_active(); return Err(e) }
-    }
-  }
-  let dt_ms = if self.build_start_us > 0L { let d = (now_us() - self.build_start_us) / 1000L; if d > 0L { d } else { 0L } } else { 0L }
-  if !keep_unpublished && (dirty || was_new || self.cnt_indexed > 0 || self.cnt_delta > 0 || self.cnt_rebuilt > 0 || self.cnt_skipped_racy > 0 || self.cnt_pruned > 0) {
-    let outcome = if publish_if_new && was_new { "published" } else if dirty { "updated" } else { "idle" }
-    self.last_log_outcome = outcome
-    emit_history_sidecar_build_log(w_opt, log_fn, outcome, reason, gen, self.cnt_indexed, self.cnt_delta, self.cnt_rebuilt, self.cnt_skipped_racy, self.cnt_pruned, self.cnt_blocks, dt_ms)
-    self.reset_counters()
-  }
-  if keep_unpublished { self.opened_had_seal = false } else { self.clear_active() }
-  Ok(())
-}
+import "station_sys"
 
 fn ReadIndexBuilder::history_sidecar_keep_open_on_idle(self : ReadIndexBuilder) -> Bool {
-  if self.handover_open.load() == 0 || host_runtime::cancelled(self.stop) || host_runtime::cancelled(self.parent_stop) { return false }
+  if self.handover_open.load() == 0 || host_runtime::cancelled(self.stop) || host_runtime::cancelled(self.parent_stop) {
+    return false
+  }
   self.pending.with_lock(fn(p) { p.contains(KEY_HISTORY_SIDECAR) })
+}
+
+fn HistorySidecarWorkerState::sync_active_from_writer(
+  self : HistorySidecarWorkerState,
+  wr : builders_search::HistorySegmentWriter,
+) -> Unit {
+  self.active_gen = wr.hot_seg_id()
+  self.active_gen_path = wr.hot_db_path()
+  self.active_gen_fid = wr.hot_file_id()
 }
 
 fn HistorySidecarWorkerState::ensure_writer_open(
@@ -129,62 +52,33 @@ fn HistorySidecarWorkerState::ensure_writer_open(
   wall_ms : Int64,
   now_ms~ : Int64 = 0L,
   stop_word~ : Option[Int64] = None,
-) -> Result[builders_search::HistorySidecarWriter, String] {
+) -> Result[builders_search::HistorySegmentWriter, String] {
   match self.writer {
-    Some(wr) => {
-      let _ = self.verify_active_pointer(data)?
-      return Ok(wr)
-    }
+    Some(wr) if !wr.is_closed() => return Ok(wr)
+    Some(_) => self.writer = None
     None => ()
   }
   let dir = builders_search::history_sidecar_dir(data)
   if !station_sys::mkdir_p(dir) {
     return Err("mkdir_failed")
   }
-  if self.active_gen > 0L && self.active_is_new {
-    match self.verify_active_pointer(data) {
-      Err(e) if e.starts_with("current_read_error:") => return Err(e)
-      Ok(_) if self.active_gen_fid != "" && sql_db::file_id_of(self.active_gen_path) == Some(self.active_gen_fid) => ()
-      _ => {
-        self.abandon_active_gen(); self.force_new_gen = true
-      }
-    }
-  }
-  if self.active_gen == 0L {
-    let cur_st = builders_search::read_history_sidecar_current_status(data)
-    let cur_g = match cur_st {
-      builders_search::HistoryCurrentRead::UnknownOrError(r) => return Err("current_read_error:" + r)
-      builders_search::HistoryCurrentRead::V2(g) => g
-      builders_search::HistoryCurrentRead::Missing | builders_search::HistoryCurrentRead::LegacyV1(_) => 0L
-    }
-    self.select_open_gen(data, dir, cur_g)?
-    self.active_base_current = cur_st
-    self.active_gen_path = builders_search::history_sidecar_db_path(data, self.active_gen)
-    self.active_gen_fid = ""
-  }
+  let is_cold_start = !builders_search::has_history_v3_manifest(data)
   self.open_writer_count = self.open_writer_count + 1
-  let wr = match builders_search::HistorySidecarWriter::open(self.active_gen_path, db_path, stop_word=stop_word) {
-    Ok(x) => x
-    Err(e) => {
-      if self.active_gen_fid == "" && is_busy_msg(e) {
-        self.clear_active()
-      }
-      return Err(e)
+  let wr = builders_search::HistorySegmentWriter::open(data, db_path, wall_ms=wall_ms, stop_word=stop_word, compact_state=Some(self.compact_state))?
+  if is_cold_start {
+    if wr.set_synchronous_off().is_ok() {
+      self.active_used_sync_off = true
     }
   }
-  self.force_new_gen = false; self.next_gen_hint = 0L
-  self.active_gen_fid = wr.file_id()
-  if self.active_is_new {
-    match self.verify_active_pointer(data) {
-      Ok(_) => ()
-      Err(e) => { wr.close(); return Err(e) }
-    }
-    if wr.set_synchronous_off().is_ok() { self.active_used_sync_off = true }
-  }
-  self.opened_had_seal = if self.active_is_new { false } else { wr.has_valid_seal(wall_ms=wall_ms) }
+  self.force_new_gen = false
+  self.next_gen_hint = 0L
+  self.opened_resumed = wr.has_hot()
+  self.active_is_new = is_cold_start
+  self.sync_active_from_writer(wr)
+  self.opened_had_seal = if wr.has_hot() { wr.hot_has_valid_seal(wall_ms=wall_ms) } else { true }
   self.writer = Some(wr)
   self.dirty = false
-  self.need_prune_on_open = true
+  self.need_prune_on_open = wr.has_hot()
   if self.build_start_us <= 0L {
     self.build_start_us = read_now_us()
   }
@@ -236,7 +130,15 @@ fn ReadIndexBuilder::step_history_sidecar(
     state.logged_backoff_until = 0L
     state.consecutive_rebuilds = 0
     state.reset_multi_unidx_heal()
-    state.backoff_until_ms = 0L; state.racy_evict_rescan_due_ms = 0L; state.racy_evict_rescan_attempts = 0; state.racy_evict_saw_in_scan = false; state.legacy_v1_cleaned_fid = ""; state.logged_cfg_err_sig = ""
+    state.backoff_until_ms = 0L
+    state.racy_evict_rescan_due_ms = 0L
+    state.racy_evict_rescan_attempts = 0
+    state.racy_evict_saw_in_scan = false
+    state.legacy_v1_cleaned_fid = ""
+    state.logged_cfg_err_sig = ""
+    state.pending_reseal = false
+    state.pending_cold_verify_id = 0L
+    state.pending_cold_verify_after_ms = 0L
   }
   let now = now_ms()
   if state.backoff_until_ms > now {
@@ -247,30 +149,33 @@ fn ReadIndexBuilder::step_history_sidecar(
     }
     return Ok(true)
   }
-  if state.backoff_until_ms > 0L { state.logged_backoff_until = 0L; state.backoff_retry_scan = false }
-  match builders_search::read_history_sidecar_current_status(data) {
-    builders_search::HistoryCurrentRead::UnknownOrError(_) => {
-      let _ = state.enter_backoff(now, w_opt, log_fn, "current_read_error", abandon=true)
+  if state.backoff_until_ms > 0L {
+    state.logged_backoff_until = 0L
+    state.backoff_retry_scan = false
+  }
+  let manifest_st = builders_search::read_history_v3_manifest_status(data)
+  match manifest_st {
+    builders_search::HistoryV3ManifestRead::Corrupt(r) => {
+      state.handle_manifest_corrupt(now, w_opt, log_fn, r)
       return Ok(true)
     }
     _ => ()
   }
   // Precheck due racy retries BEFORE touching reader/writer or legacy cleanup (peek only when stable).
-  if state.scan_done && state.writer.is_none() && builders_search::history_sidecar_urgent_pending() == 0 && !builders_search::has_history_sidecar_urgent_overflow() && !(state.racy_evict_rescan_due_ms > 0L && now >= state.racy_evict_rescan_due_ms) {
+  if state.scan_done && state.writer.is_none() && !state.pending_reseal && (state.pending_cold_verify_id == 0L || now < state.pending_cold_verify_after_ms) && builders_search::history_sidecar_urgent_pending() == 0 && !builders_search::has_history_sidecar_urgent_overflow() && !(state.racy_evict_rescan_due_ms > 0L && now >= state.racy_evict_rescan_due_ms) {
     match state.precheck_due_racy_retry(now, read_wall()) {
       Some(idle) => return Ok(idle)
       None => ()
     }
   }
-  if state.legacy_v1_cleaned_fid != cur_fid {
-    let (_, had_retryable) = cleanup_legacy_history_v1_detailed(data)
-    if !had_retryable { state.legacy_v1_cleaned_fid = cur_fid }
-  }
   match disk_free_fn(db_path) {
     Some(free) if free < HISTORY_SIDECAR_MIN_FREE_BYTES => {
-      match history_current_v2_or_zero(data) {
-        Ok(cur_g) => cleanup_orphan_history_sidecar_gens(data, builders_search::history_sidecar_dir(data), cur_g, state.active_gen)
-        Err(_) => ()
+      // Allow legacy v2/v1 cleanup to reclaim space before backing off when v3 is already published.
+      if builders_search::has_published_history_v3_manifest(data) {
+        if !cleanup_legacy_history_step(data, state, read_now_us, w_opt, log_fn, main_db_path=db_path, stop_word=Some(self.stop_word)) {
+          return Ok(false)
+        }
+        let _ = cleanup_orphan_v3_segments(data, main_db_path=db_path)
       }
       state.flush_and_close(db_path, wall_ms=read_wall(), w_opt=w_opt, log_fn=log_fn, reason="low_disk")
       let _ = state.enter_backoff(now, w_opt, log_fn, "low_disk")
@@ -279,13 +184,16 @@ fn ReadIndexBuilder::step_history_sidecar(
     _ => ()
   }
   state.consume_due_rescan_triggers(now)
-  // Detect missing/suspect/unverified published generation at startup (once) and when scan completes.
+  // Startup seal check: cold segments are verified by `.seal` only (never opened for full-table verify).
+  // Only an unsealed hot segment at the tail triggers a bounded writer open & seal.
   let is_startup_seal_check = !state.scan_initialized && !state.startup_seal_checked
-  if (state.scan_done || is_startup_seal_check) && state.writer.is_none() && !(state.active_is_new && state.active_gen > 0L) {
-    match history_current_v2_or_zero(data) {
-      Err(_) => return Ok(true)
-      Ok(0L) => {
-        if is_startup_seal_check { state.startup_seal_checked = true } else {
+  if (state.scan_done || is_startup_seal_check) && state.writer.is_none() {
+    match manifest_st {
+      builders_search::HistoryV3ManifestRead::Corrupt(_) => return Ok(true)
+      builders_search::HistoryV3ManifestRead::Missing => {
+        if is_startup_seal_check {
+          state.startup_seal_checked = true
+        } else {
           let db_changed = match main_db_opt {
             Some(d) => match d.data_version() {
               Ok(dv) => state.empty_main_dv < 0L || dv != state.empty_main_dv || d.total_changes() != state.empty_main_tc
@@ -293,75 +201,133 @@ fn ReadIndexBuilder::step_history_sidecar(
             }
             None => false
           }
-          if db_changed || builders_search::history_sidecar_urgent_pending() > 0 || builders_search::has_history_sidecar_urgent_overflow() { state.reset_scan() }
+          if db_changed || builders_search::history_sidecar_urgent_pending() > 0 || builders_search::has_history_sidecar_urgent_overflow() {
+            state.reset_scan()
+          }
         }
       }
-      Ok(g) => {
-        let gpath = builders_search::history_sidecar_db_path(data, g)
-        let gfid = sql_db::file_id_of(gpath).unwrap_or("")
-        if is_startup_seal_check && (state.force_new_gen || !(choose_resumable_history_compaction_gen(builders_search::history_sidecar_dir(data), g) is Ok(None))) {
-          state.startup_seal_checked = true
-        } else if state.force_new_gen || gfid == "" || builders_search::is_history_sidecar_suspect(gpath, gfid) {
-          emit_history_sidecar_build_log(w_opt, log_fn, "rotated", "sidecar_corrupt", g, 0, 0, 0, 0, 0, 0L, 0L)
-          let _ = state.schedule_rotation(data, now, false)
-          if is_startup_seal_check && state.backoff_until_ms <= now { state.startup_seal_checked = true }
-          return Ok(false)
-        } else if !builders_search::history_sidecar_seal_valid_for_file(gpath, gfid, wall_ms=read_wall()) {
-          if builders_search::inspect_history_seal_owner(gpath, gfid) is builders_search::HistorySealOwner::Foreign {
-            emit_history_sidecar_build_log(w_opt, log_fn, "rotated", "foreign_seal", g, 0, 0, 0, 0, 0, 0L, 0L)
-            let _ = state.schedule_rotation(data, now, false)
-            if is_startup_seal_check && state.backoff_until_ms <= now { state.startup_seal_checked = true }
-            return Ok(false)
+      builders_search::HistoryV3ManifestRead::Ok(m) => {
+        match builders_search::find_unhealthy_v3_cold_segment_status(data, wall_ms=read_wall(), stop_word=Some(self.stop_word)) {
+          builders_search::V3ColdHealth::RetryLater(id, reason) => {
+            // Preserve manifest & all healthy segments intact across transient 2s mtime window / busy errors.
+            state.backoff_until_ms = now + HISTORY_SIDECAR_RACY_RETRY_MS
+            state.logged_backoff_until = state.backoff_until_ms
+            state.backoff_retry_scan = true
+            emit_history_sidecar_build_log(w_opt, log_fn, "skipped", reason, id, 0, 0, 0, 0, 0, 0L, 0L)
+            return Ok(true)
           }
-          if is_startup_seal_check {
-            let t0 = read_now_us()
-            match self.prepare_history_writer(state, data, db_path, now, read_now_us, read_wall(), w_opt, log_fn)? {
-              Some(_) => {
-                if !state.opened_had_seal && !state.need_prune_on_open {
-                  let d = read_now_us() - t0
-                  emit_history_sidecar_build_log(w_opt, log_fn, "verified", "startup_unsealed", g, 0, 0, 0, 0, 0, 0L, if d > 0L { d / 1000L } else { 0L })
-                }
+          builders_search::V3ColdHealth::Corrupt(bad_id, bad_reason) => {
+            emit_history_sidecar_build_log(w_opt, log_fn, "rotated", bad_reason, bad_id, 0, 0, 0, 0, 0, 0L, 0L)
+            let stop_cb = fn() -> Bool { self.is_history_cancelled() }
+            let r_cancel = Some(fn() -> Bool { stop_cb() || self.fg_writes.load() > 0 })
+            return Ok(state.handle_corrupt_cold_seg(data, bad_id, bad_reason, now, w_opt, log_fn, false, read_wall(), Some(self.stop_word), is_startup_seal_check, now_ms=Some(now_ms), deadline_ms=now + 15000L, is_cancelled=r_cancel, is_stop_cancelled=Some(stop_cb)))
+          }
+          builders_search::V3ColdHealth::AllHealthy => ()
+        }
+        let hot_opt = if m.segments.length() > 0 && !m.segments[m.segments.length() - 1].sealed {
+          let tail = m.segments[m.segments.length() - 1]
+          if tail.files == 0 && tail.tombstones == 0 && !state.force_new_gen { None } else { Some(tail) }
+        } else {
+          None
+        }
+        match hot_opt {
+          None => {
+            if state.force_new_gen {
+              state.force_new_gen = false
+              let rot_id = if m.segments.length() > 0 { m.segments[m.segments.length() - 1].id } else { 0L }
+              emit_history_sidecar_build_log(w_opt, log_fn, "rotated", "sidecar_corrupt", rot_id, 0, 0, 0, 0, 0, 0L, 0L)
+              let _ = state.handle_v3_hot_error(data, now, w_opt, log_fn, "sidecar_corrupt", wall_ms=read_wall(), stop_word=Some(self.stop_word))
+              if is_startup_seal_check && state.backoff_until_ms <= now {
                 state.startup_seal_checked = true
-                if !self.is_history_cancelled() && !state.active_is_new {
-                  let _ = state.seal_and_handle_nonfatal(data, now_ms(), read_now_us, read_wall(), w_opt, log_fn, "startup_unsealed", periodic_seal_interval_ms)
-                }
-                return Ok(false)
               }
-              None => {
-                if self.is_history_cancelled() {
+              return Ok(false)
+            }
+            // All segments are sealed immutable cold segments: zero full-table verify!
+            if is_startup_seal_check {
+              state.startup_seal_checked = true
+            }
+          }
+          Some(hot) => {
+            let hpath = builders_search::history_v3_seg_db_path(data, hot.id)
+            let hfid = match sql_db::file_stat_status(hpath) {
+              sql_db::FileStatStatus::Ok(f, _, _) => f
+              sql_db::FileStatStatus::Error => {
+                if !state.force_new_gen {
+                  state.backoff_until_ms = now + HISTORY_SIDECAR_RACY_RETRY_MS
+                  state.logged_backoff_until = state.backoff_until_ms
+                  state.backoff_retry_scan = true
+                  emit_history_sidecar_build_log(w_opt, log_fn, "skipped", "sidecar_stat_error", hot.id, 0, 0, 0, 0, 0, 0L, 0L)
+                  return Ok(true)
+                }
+                ""
+              }
+              sql_db::FileStatStatus::Missing | sql_db::FileStatStatus::NonRegular => ""
+            }
+            if !state.force_new_gen && hot.file_id != "" && hfid != hot.file_id {
+              emit_history_sidecar_build_log(w_opt, log_fn, "rotated", "sidecar_file_replaced", hot.id, 0, 0, 0, 0, 0, 0L, 0L)
+              match state.apply_replaced_hot_tail(data, Some(hot.id), now, w_opt, log_fn, "sidecar_file_replaced") {
+                Some(backed) => return Ok(backed)
+                None => { let _ = state.enter_backoff(now, w_opt, log_fn, "sql_retryable", abandon=false); return Ok(true) }
+              }
+            }
+            if state.force_new_gen || hfid == "" || builders_search::is_history_sidecar_suspect(hpath, hfid) {
+              state.force_new_gen = false
+              emit_history_sidecar_build_log(w_opt, log_fn, "rotated", "sidecar_corrupt", hot.id, 0, 0, 0, 0, 0, 0L, 0L)
+              let _ = state.handle_v3_hot_error(data, now, w_opt, log_fn, "sidecar_corrupt", wall_ms=read_wall(), stop_word=Some(self.stop_word))
+              if is_startup_seal_check && state.backoff_until_ms <= now {
+                state.startup_seal_checked = true
+              }
+              return Ok(false)
+            } else if !builders_search::history_sidecar_seal_valid_for_file(hpath, hfid, wall_ms=read_wall()) {
+              match builders_search::inspect_history_seal_owner(hpath, hfid) {
+                builders_search::HistorySealOwner::ReadError => {
+                  state.backoff_until_ms = now + HISTORY_SIDECAR_RACY_RETRY_MS
+                  state.logged_backoff_until = state.backoff_until_ms
+                  state.backoff_retry_scan = true
+                  emit_history_sidecar_build_log(w_opt, log_fn, "skipped", "seal_read_error", hot.id, 0, 0, 0, 0, 0, 0L, 0L)
+                  return Ok(true)
+                }
+                builders_search::HistorySealOwner::Foreign => {
+                  emit_history_sidecar_build_log(w_opt, log_fn, "rotated", "foreign_seal", hot.id, 0, 0, 0, 0, 0, 0L, 0L)
+                  let _ = state.handle_v3_hot_error(data, now, w_opt, log_fn, "foreign_seal", wall_ms=read_wall(), stop_word=Some(self.stop_word))
+                  if is_startup_seal_check && state.backoff_until_ms <= now {
+                    state.startup_seal_checked = true
+                  }
                   return Ok(false)
                 }
-                if state.backoff_until_ms <= now { state.startup_seal_checked = true }
-                return Ok(state.backoff_until_ms > now)
+                _ => ()
               }
-            }
-          }
-          state.open_reader_count = state.open_reader_count + 1
-          match builders_search::HistorySidecarReader::open_fast(gpath, wall_ms=read_wall()) {
-            Ok(r) => {
-              r.close()
-              if !builders_search::history_sidecar_seal_valid_for_file(gpath, gfid, wall_ms=read_wall()) {
+              let urgent_waiting = builders_search::history_sidecar_urgent_pending() > 0 || builders_search::has_history_sidecar_urgent_overflow()
+              if (is_startup_seal_check || (state.scan_done && !urgent_waiting)) && now >= state.periodic_seal_cooldown_until_ms && now >= state.backoff_until_ms {
+                let t0 = read_now_us()
                 match self.prepare_history_writer(state, data, db_path, now, read_now_us, read_wall(), w_opt, log_fn)? {
-                  Some(_) => { state.opened_had_seal = false; return Ok(false) }
-                  None => return Ok(state.backoff_until_ms > now)
+                  Some(_) => {
+                    if is_startup_seal_check && !state.opened_had_seal {
+                      let d = read_now_us() - t0
+                      emit_history_sidecar_build_log(w_opt, log_fn, "verified", "startup_unsealed", hot.id, 0, 0, 0, 0, 0, 0L, if d > 0L { d / 1000L } else { 0L })
+                    }
+                    state.startup_seal_checked = true
+                    if !self.is_history_cancelled() {
+                      let _ = state.seal_and_handle_nonfatal(data, now_ms(), read_now_us, read_wall(), w_opt, log_fn, if is_startup_seal_check { "startup_unsealed" } else { "scan" }, periodic_seal_interval_ms)
+                    }
+                    return Ok(state.backoff_until_ms > now)
+                  }
+                  None => {
+                    if self.is_history_cancelled() {
+                      return Ok(false)
+                    }
+                    if state.backoff_until_ms <= now {
+                      state.startup_seal_checked = true
+                    }
+                    return Ok(state.backoff_until_ms > now)
+                  }
                 }
               }
-            }
-            Err(e) => {
-              if history_sidecar_needs_rotate(e) {
-                emit_history_sidecar_build_log(w_opt, log_fn, "rotated", e, g, 0, 0, 0, 0, 0, 0L, 0L)
-                let _ = state.schedule_rotation(data, now, false)
-                return Ok(false)
-              }
-              if e == "not_verified" || builders_search::history_sidecar_reason_code(e) == "sidecar_error" {
-                match self.prepare_history_writer(state, data, db_path, now, read_now_us, read_wall(), w_opt, log_fn)? {
-                  Some(_) => { state.opened_had_seal = false; return Ok(false) }
-                  None => return Ok(state.backoff_until_ms > now)
-                }
-              }
+            } else if is_startup_seal_check {
+              state.startup_seal_checked = true
             }
           }
-        } else if is_startup_seal_check { state.startup_seal_checked = true }
+        }
       }
     }
   }
@@ -393,7 +359,9 @@ fn ReadIndexBuilder::step_history_sidecar(
           Ok(None) => { requeue(); return Ok(state.backoff_until_ms > now) }
           Err(e) => { if is_step_busy(e) { requeue() }; return Err(e) }
         }
-        if from_urgent || state.last_work_reason == "" { state.last_work_reason = if from_urgent { "urgent" } else { "retry" } }
+        if from_urgent || state.last_work_reason == "" {
+          state.last_work_reason = if from_urgent { "urgent" } else { "retry" }
+        }
         match self.index_one_history_sidecar_file(wr, state, data, fpath, rt, now, read_wall(), w_opt, log_fn, force_rebuild=eff_force, retry_attempts=retry_att, from_retry=!from_urgent, now_ms_fn=now_ms) {
           Ok(true) => {
             if !self.is_history_cancelled() {
@@ -548,111 +516,108 @@ fn ReadIndexBuilder::step_history_sidecar(
       }
     }
   }
-  // Step 2.5 & Step 3: verify file identity, heal legacy multi-entry `unindexed=1` files (max 1/step), then compact/seal/close.
+  // Step 3: prune if needed, seal hot + run cleanup BEFORE compaction so compaction timeouts
+  // never block hot sealing or orphan/legacy reclaim, then run bounded cold compaction (keeping
+  // `wr` open across steps so timeout window-shrink/rotation state is preserved).
   match state.writer {
     Some(wr) => {
-      if !state.active_is_new {
-        if state.active_gen_fid == "" || sql_db::file_id_of(state.active_gen_path) != Some(state.active_gen_fid) { return Ok(state.enter_backoff(now, w_opt, log_fn, "seal_file_changed", abandon=true)) }
-      }
       if state.need_prune_on_open {
         match self.prepare_history_writer(state, data, db_path, now, read_now_us, read_wall(), w_opt, log_fn)? {
           Some(_) => return Ok(false)
           None => return Ok(state.backoff_until_ms > now)
         }
       }
-      match self.step_history_sidecar_heal_multi_unindexed(wr, state, data, now, read_now_us, read_wall, w_opt, log_fn, now_ms, periodic_seal_interval_ms, periodic_seal_wal_cap_bytes) {
-        Some(res) => return res
-        None => ()
+      if wr.is_poisoned() {
+        let _ = state.handle_v3_hot_error(data, now, w_opt, log_fn, "writer_poisoned", wall_ms=read_wall(), stop_word=Some(self.stop_word))
+        return Ok(false)
       }
-      if !state.active_is_new {
-        match wr.meta_snapshot() {
-          Ok(snap) => {
-            if builders_search::history_sidecar_needs_compaction(snap) {
-              // Capture gen & counters before seal_and_close_writer clears active state.
-              let old_gen = state.active_gen
-              let old_idx = state.cnt_indexed
-              let old_delta = state.cnt_delta
-              let old_rebuilt = state.cnt_rebuilt
-              let old_racy = state.cnt_skipped_racy
-              let old_pruned = state.cnt_pruned
-              let old_blocks = state.cnt_blocks
-              // Seal and close the old generation first so its `.seal` stays intact during rotation.
-              match state.seal_and_close_writer(data, false, read_wall(), read_now_us, w_opt, log_fn, "compacted") {
-                Ok(()) => ()
-                Err(e) if is_history_interrupt_msg(e) => return Ok(false)
-                Err(e) if is_history_seal_busy_msg(e) => {
-                  return Err(builders_core::StepError::Sql(sql_db::SqlError::{ code: 5, message: "database is locked" }))
-                }
-                Err("seal_file_changed") => {
-                  let _ = state.enter_backoff(now, w_opt, log_fn, "seal_file_changed", abandon=true)
-                  return Ok(true)
-                }
-                Err(e) => emit_history_sidecar_build_log(w_opt, log_fn, "error", e, old_gen, old_idx, old_delta, old_rebuilt, old_racy, old_pruned, old_blocks, 0L)
+      let close_reason = if state.last_work_reason != "" { state.last_work_reason } else { "scan" }
+      let seal_wall = read_wall()
+      if self.is_history_cancelled() {
+        return Ok(false)
+      }
+      let _ = wr.flush_pending_cleanup()
+      // Seal hot segment first (when needed) so hot durability and cleanup never wait on compaction.
+      if wr.has_hot() {
+        let hot_path = wr.hot_db_path()
+        let hot_seal = wr.hot_seal_path()
+        let need_sync_fsync = wr.is_sync_off() || wr.used_sync_off() || state.active_used_sync_off
+        let hot_valid_seal = !need_sync_fsync && sidecar_wal_clean(hot_path) && wr.hot_has_valid_seal(wall_ms=seal_wall)
+        let need_seal = !hot_valid_seal && (
+          need_sync_fsync ||
+          state.dirty ||
+          !state.opened_had_seal ||
+          !sidecar_wal_clean(hot_path) ||
+          sql_db::file_stat_of(hot_seal).is_none()
+        )
+        if need_seal {
+          state.seal_count = state.seal_count + 1
+          match wr.seal_hot(wall_ms=seal_wall, force_sync_fsync=need_sync_fsync) {
+            Ok(()) => {
+              state.pending_reseal = false
+              if need_sync_fsync {
+                state.fsync_count = state.fsync_count + 1
+                state.active_used_sync_off = false
               }
-              emit_history_sidecar_build_log(w_opt, log_fn, "rotated", "compacted", old_gen, old_idx, old_delta, old_rebuilt, old_racy, old_pruned, old_blocks, 0L)
-              return Ok(state.schedule_rotation(data, now, false))
+              state.opened_had_seal = true
             }
+            Err(e) => return state.handle_step_seal_error(data, e, now, read_wall(), w_opt, log_fn, Some(self.stop_word))
           }
-          Err(e) => {
-            if is_history_interrupt_msg(e) {
-              return Ok(false)
-            }
-            if history_sidecar_needs_rotate(e) {
-              emit_history_sidecar_build_log(w_opt, log_fn, "rotated", e, state.active_gen, state.cnt_indexed, state.cnt_delta, state.cnt_rebuilt, state.cnt_skipped_racy, state.cnt_pruned, state.cnt_blocks, 0L)
-              return Ok(state.schedule_rotation(data, now, false))
-            } else {
-              emit_history_sidecar_build_log(w_opt, log_fn, "error", e, state.active_gen, state.cnt_indexed, state.cnt_delta, state.cnt_rebuilt, state.cnt_skipped_racy, state.cnt_pruned, state.cnt_blocks, 0L)
-            }
-          }
+        } else {
+          state.pending_reseal = false
         }
+      } else {
+        state.pending_reseal = false
       }
-      let (was_new, was_resumed, pub_gen, pub_fid) = (state.active_is_new, state.opened_resumed, state.active_gen, state.active_gen_fid)
-      let close_reason = if was_new { "cold" } else if state.last_work_reason != "" { state.last_work_reason } else { "scan" }
-      match state.seal_and_close_writer(data, was_new, read_wall(), read_now_us, w_opt, log_fn, close_reason) {
-        Ok(()) => {
-          state.consecutive_rebuilds = 0; state.backoff_until_ms = 0L
-          if !was_new { state.logged_empty_fid = None }
-          else if was_resumed {
-            if state.multi_unidx_heal_gen != pub_gen || state.multi_unidx_heal_fid != pub_fid { state.reset_multi_unidx_heal(); return Ok(false) }
-            if !state.multi_unidx_heal_done { return Ok(false) }
-          } else if pub_gen > 0L && pub_fid != "" {
-            state.multi_unidx_heal_gen = pub_gen; state.multi_unidx_heal_fid = pub_fid; state.multi_unidx_heal_done = true
-          }
-          if !cleanup_legacy_history_step(data, state, read_now_us, w_opt, log_fn) { return Ok(false) }
-          return Ok(true)
-        }
-        Err(e) => {
-          if is_history_interrupt_msg(e) {
+      if !cleanup_legacy_history_step(data, state, read_now_us, w_opt, log_fn, main_db_path=db_path, stop_word=Some(self.stop_word)) {
+        return Ok(false)
+      }
+      let _ = cleanup_orphan_v3_segments(data, main_db_path=db_path)
+      if !(state.pending_cold_verify_id > 0L && now < state.pending_cold_verify_after_ms) && !self.is_history_cancelled() && self.fg_writes.load() == 0 {
+        let stop_cb = fn() -> Bool { self.is_history_cancelled() }
+        let cancel_cb = Some(fn() -> Bool { stop_cb() || self.fg_writes.load() > 0 })
+        match wr.compact_if_needed(wall_ms=read_wall(), now_ms=Some(now_ms), deadline_ms=now + 15000L, is_cancelled=cancel_cb) {
+          Ok(true) => {
+            let _ = wr.flush_pending_cleanup()
             return Ok(false)
           }
-          if is_history_seal_busy_msg(e) {
-            return Err(builders_core::StepError::Sql(sql_db::SqlError::{ code: 5, message: "database is locked" }))
+          Ok(false) => ()
+          Err(e) if is_history_interrupt_msg(e) || e == "deadline_exceeded" => return Ok(false)
+          Err(e) => {
+            emit_history_sidecar_build_log(w_opt, log_fn, "error", e, state.active_gen, state.cnt_indexed, state.cnt_delta, state.cnt_rebuilt, state.cnt_skipped_racy, state.cnt_pruned, state.cnt_blocks, 0L)
+            if wr.is_poisoned() || e.starts_with("cold_seg_corrupt:") {
+              let _ = state.handle_v3_hot_error(data, now, w_opt, log_fn, e, wall_ms=read_wall(), stop_word=Some(self.stop_word), now_ms=Some(now_ms), deadline_ms=now + 15000L, is_cancelled=cancel_cb, is_stop_cancelled=Some(stop_cb))
+              return Ok(false)
+            }
           }
-          if e == "seal_file_changed" {
-            let _ = state.enter_backoff(now, w_opt, log_fn, "seal_file_changed", abandon=true)
-            return Ok(true)
-          }
-          emit_history_sidecar_build_log(w_opt, log_fn, "rotated", e, state.active_gen, state.cnt_indexed, state.cnt_delta, state.cnt_rebuilt, state.cnt_skipped_racy, state.cnt_pruned, state.cnt_blocks, 0L)
-          return Ok(state.schedule_rotation(data, now, was_new))
         }
+      }
+      if wr.is_poisoned() {
+        let _ = state.handle_v3_hot_error(data, now, w_opt, log_fn, "writer_poisoned", wall_ms=read_wall(), stop_word=Some(self.stop_word))
+        return Ok(false)
+      }
+      let _ = wr.flush_pending_cleanup()
+      match state.seal_and_close_writer(data, false, seal_wall, read_now_us, w_opt, log_fn, close_reason, skip_seal_if_valid=true) {
+        Ok(()) => {
+          state.consecutive_rebuilds = 0
+          state.backoff_until_ms = 0L
+          state.logged_empty_fid = None
+          return Ok(state.pending_cold_verify_id == 0L || now < state.pending_cold_verify_after_ms)
+        }
+        Err(e) => return state.handle_step_seal_error(data, e, now, read_wall(), w_opt, log_fn, Some(self.stop_word))
       }
     }
     None => {
-      if state.active_gen > 0L && state.active_is_new {
-        if state.verify_active_pointer(data).is_ok() && state.active_gen_fid != "" && sql_db::file_id_of(state.active_gen_path) == Some(state.active_gen_fid) {
-          match self.prepare_history_writer(state, data, db_path, now, read_now_us, read_wall(), w_opt, log_fn)? {
-            Some(_) => return Ok(false)
-            None => return Ok(state.backoff_until_ms > now)
-          }
-        }
-        let _ = state.enter_backoff(now, w_opt, log_fn, "pointer_changed", abandon=true)
-        return Ok(false)
+      if state.pending_reseal {
+        return Ok(match self.prepare_history_writer(state, data, db_path, now, read_now_us, read_wall(), w_opt, log_fn)? { Some(_) => false; None => state.backoff_until_ms > now })
       }
-      match self.step_history_sidecar_reopen_for_heal(state, data, db_path, now, read_now_us, read_wall(), w_opt, log_fn) {
-        Some(res) => return res
-        None => ()
+      if state.pending_cold_verify_id > 0L && now >= state.pending_cold_verify_after_ms {
+        let vid = state.pending_cold_verify_id
+        let stop_cb = fn() -> Bool { self.is_history_cancelled() }
+        let r_cancel = Some(fn() -> Bool { stop_cb() || self.fg_writes.load() > 0 })
+        return Ok(state.handle_corrupt_cold_seg(data, vid, "cold_seg_corrupt:" + vid.to_string(), now, w_opt, log_fn, true, read_wall(), Some(self.stop_word), false, now_ms=Some(now_ms), deadline_ms=now + 15000L, is_cancelled=r_cancel, is_stop_cancelled=Some(stop_cb)))
       }
-      if history_current_v2_or_zero(data) == Ok(0L) {
+      if !builders_search::has_history_v3_manifest(data) {
         match main_db_opt {
           Some(d) => {
             state.empty_main_dv = d.data_version().unwrap_or(-1L)
@@ -668,9 +633,10 @@ fn ReadIndexBuilder::step_history_sidecar(
           emit_history_sidecar_build_log(w_opt, log_fn, "skipped", "empty", 0L, 0, 0, 0, 0, 0, 0L, 0L)
         }
       }
-      if !cleanup_legacy_history_step(data, state, read_now_us, w_opt, log_fn) {
+      if !cleanup_legacy_history_step(data, state, read_now_us, w_opt, log_fn, main_db_path=db_path, stop_word=Some(self.stop_word)) {
         return Ok(false)
       }
+      let _ = cleanup_orphan_v3_segments(data, main_db_path=db_path)
       Ok(true)
     }
   }
@@ -678,7 +644,7 @@ fn ReadIndexBuilder::step_history_sidecar(
 
 fn ReadIndexBuilder::index_one_history_sidecar_file(
   self : ReadIndexBuilder,
-  wr : builders_search::HistorySidecarWriter,
+  wr : builders_search::HistorySegmentWriter,
   state : HistorySidecarWorkerState,
   data : String,
   fpath : String,
@@ -709,7 +675,7 @@ fn ReadIndexBuilder::index_one_history_sidecar_file(
     self.fg_writes.load() > 0
   })
   let pre_stamp = history_live_stamp_of(fpath)
-  match wr.index_file(
+  let res = wr.index_file(
     fpath,
     rt,
     zstd_unpack=unpack,
@@ -719,7 +685,9 @@ fn ReadIndexBuilder::index_one_history_sidecar_file(
     wall_ms=wall,
     force_rebuild=eff_force,
     is_cancelled=cancel_cb,
-  ) {
+  )
+  state.sync_active_from_writer(wr)
+  match res {
     Ok(builders_search::HistoryIndexFileOutcome::UpToDate) => {
       state.clear_perm_error(data, fpath)
       if !eff_force { state.remove_racy_retry(fpath) }
@@ -773,12 +741,24 @@ fn ReadIndexBuilder::index_one_history_sidecar_file(
         }
         return Err(builders_core::StepError::Sql(sql_db::SqlError::{ code: 5, message: "database is locked" }))
       }
-      if is_busy_msg(e) {
-        return Err(builders_core::StepError::Sql(sql_db::SqlError::{ code: 5, message: e }))
+      if is_history_seal_busy_msg(e) {
+        let msg = if e.contains("is locked") { e } else { "database is locked: " + e }
+        return Err(builders_core::StepError::Sql(sql_db::SqlError::{ code: 5, message: msg }))
       }
-      if history_sidecar_needs_rotate(e) {
+      if e == "sidecar_closed" || (wr.is_poisoned() && !history_sidecar_needs_rotate(e) && !e.starts_with("cold_seg_corrupt:")) {
+        wr.close_no_ckpt()
+        state.writer = None
+        return Err(builders_core::StepError::Sql(sql_db::SqlError::{ code: 5, message: if e.contains("is locked") { e } else { "database is locked: " + e } }))
+      }
+      if e.starts_with("cold_seg_corrupt:") || wr.is_poisoned() || history_sidecar_needs_rotate(e) {
+        let prev_rebuilds = state.consecutive_rebuilds
+        let err_now = now_ms_fn()
         emit_history_sidecar_build_log(w_opt, log_fn, "rotated", e, state.active_gen, state.cnt_indexed, state.cnt_delta, state.cnt_rebuilt, state.cnt_skipped_racy, state.cnt_pruned, state.cnt_blocks, 0L)
-        let _ = state.schedule_rotation(data, now_ms_fn(), state.active_is_new)
+        let stop_cb = fn() -> Bool { self.is_history_cancelled() }
+        let _ = state.handle_v3_hot_error(data, err_now, w_opt, log_fn, e, wall_ms=wall, stop_word=Some(self.stop_word), now_ms=Some(now_ms_fn), deadline_ms=err_now + 15000L, is_cancelled=cancel_cb, is_stop_cancelled=Some(stop_cb))
+        if eff_force || (e.starts_with("cold_seg_corrupt:") && state.consecutive_rebuilds == prev_rebuilds) {
+          return Err(builders_core::StepError::Sql(sql_db::SqlError::{ code: 5, message: if e.contains("is locked") { e } else { "database is locked: " + e } }))
+        }
         return Ok(false)
       }
       if e == "file_changed" || e == "tail_file_changed" || e == "source_path_replaced" || e == "file_changed_during_index" {

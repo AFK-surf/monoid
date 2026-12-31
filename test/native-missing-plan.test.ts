@@ -1284,6 +1284,8 @@ test("native.ts REST fallback ignores 0-byte starter assets and concurrent uploa
     let graphqlCalls = 0;
     const deleted: number[] = [];
     const srv = createServer((req, res) => {
+      // Avoid 127.0.0.1 keep-alive half-close races when spawnSync blocks native.ts past Node's 5s default.
+      res.setHeader("connection", "close");
       if (req.url === "/graphql") {
         graphqlCalls++;
         if (mode === "starter") {
@@ -1311,6 +1313,7 @@ test("native.ts REST fallback ignores 0-byte starter assets and concurrent uploa
       }
       res.writeHead(404); res.end("not found");
     });
+    srv.keepAliveTimeout = 0;
     await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
     const addr = srv.address();
     const port = typeof addr === "object" && addr ? addr.port : 0;

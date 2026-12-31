@@ -1,0 +1,151 @@
+// Verifies `find_workspace_thread_in_tx` keeps built-in platforms on the `threads_at` index
+// without scanning `threads.links`, while plugin surfaces fall back to `links.pluginThreadId`.
+
+import "base_codec"
+import "sql_db"
+import "station_store"
+
+fn clt_db() -> sql_db::Db {
+  let db = match sql_db::Db::create("") {
+    Ok(d) => d
+    Err(e) => panic(e.message)
+  }
+  match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    t.exec(station_store::core_schema_ddl())
+  }) {
+    Ok(_) => ()
+    Err(e) => panic("schema: " + e.message)
+  }
+  db
+}
+
+fn clt_explain(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) -> String {
+  let rows = match db.all("EXPLAIN QUERY PLAN " + sql, args) {
+    Ok(r) => r
+    Err(e) => panic("EXPLAIN QUERY PLAN failed: " + e.message)
+  }
+  let parts : Array[String] = []
+  for r in rows {
+    parts.push(text_column(r, "detail"))
+  }
+  parts.join(" | ")
+}
+
+test "find_workspace_thread_in_tx uses threads_at index and skips pluginThreadId scan on built-in platforms" {
+  let db = clt_db()
+  let seed =
+  "INSERT INTO sessions(key,connect,scope,created_by,runtime,profile,workspace,ws,token,created_at,last_active_at) VALUES " +
+  "('s-slack','bot-slack','s-slack','u1@example.com','claude','cc','/w','ws_1','t1',0,0)," +
+  "('s-tg','bot-tg','s-tg','u1@example.com','claude','cc','/w','ws_1','t2',0,0)," +
+  "('s-plug','bot-plug','s-plug','plugin:acme.chat:u1','claude','cc','/w','ws_1','t3',0,0);" +
+  "INSERT INTO threads(id,surface,channel,thread_ts,links,created_at) VALUES " +
+  "(1,'slack:T1','C1','ts-1','{\"pluginThreadId\":\"alias-slack\"}',1)," +
+  "(2,'telegram:bot','C2','ts-2','',2)," +
+  "(3,'plugin:acme.chat','room','local-1','{\"pluginThreadId\":\"srv-99\"}',3);" +
+  "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES " +
+  "(1,'s-slack','bot-slack',1)," +
+  "(2,'s-tg','bot-tg',2)," +
+  "(3,'s-plug','bot-plug',3);"
+  match db.exec(seed) {
+    Ok(_) => ()
+    Err(e) => panic("seed: " + e.message)
+  }
+
+  // 1) Slack hit: primary query uses USING INDEX threads_at and never scans pluginThreadId/links.
+  let slack_queries : Array[(String, Array[base_codec::Json])] = []
+  db.set_query_observer(Some(fn(sql : String, params : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql.contains("FROM threads") {
+      slack_queries.push((sql, params))
+    }
+  }))
+  let slack_hit = find_workspace_thread_in_tx(db, "slack:T1", "C1", "ts-1", "ws_1", "ws_1", "bot-slack")
+  db.set_query_observer(None)
+  match slack_hit {
+    Ok((Some((tid, _)), _)) => debug_assert(tid == 1L, "slack hit thread 1")
+    _ => panic("expected slack hit")
+  }
+  debug_assert(slack_queries.length() == 1, "slack hit issues exactly 1 threads query")
+  let (slack_sql, slack_params) = slack_queries[0]
+  debug_assert(!slack_sql.contains("pluginThreadId") && !slack_sql.contains("t.links"), "slack query must not touch links: " + slack_sql)
+  let slack_plan = clt_explain(db, slack_sql, slack_params)
+  debug_assert(slack_plan.contains("USING INDEX threads_at (channel=? AND thread_ts=?)"), "expected composite threads_at seek, got: " + slack_plan)
+  debug_assert(!slack_plan.contains("USE TEMP B-TREE FOR ORDER BY"), "primary query must not use temp B-tree for ORDER BY: " + slack_plan)
+  debug_assert(!slack_plan.contains("SCAN t"), "primary query must not scan threads: " + slack_plan)
+
+  // 2) Slack alias miss: built-in surface must never fall back to pluginThreadId even on miss.
+  let slack_alias_queries : Array[String] = []
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql.contains("FROM threads") {
+      slack_alias_queries.push(sql)
+    }
+  }))
+  let slack_alias = find_workspace_thread_in_tx(db, "slack:T1", "C1", "alias-slack", "ws_1", "ws_1", "bot-slack")
+  db.set_query_observer(None)
+  match slack_alias {
+    Ok((None, _)) => ()
+    _ => panic("slack surface must not match pluginThreadId alias")
+  }
+  for q in slack_alias_queries {
+    debug_assert(!q.contains("pluginThreadId") && !q.contains("t.links"), "slack miss must not query links: " + q)
+  }
+
+  // 3) Telegram hit: never touches pluginThreadId/links and uses threads_at.
+  let tg_queries : Array[(String, Array[base_codec::Json])] = []
+  db.set_query_observer(Some(fn(sql : String, params : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql.contains("FROM threads") {
+      tg_queries.push((sql, params))
+    }
+  }))
+  let tg_hit = find_workspace_thread_in_tx(db, "telegram:bot", "C2", "ts-2", "ws_1", "ws_1", "bot-tg")
+  db.set_query_observer(None)
+  match tg_hit {
+    Ok((Some((tid, _)), _)) => debug_assert(tid == 2L, "telegram hit thread 2")
+    _ => panic("expected telegram hit")
+  }
+  debug_assert(tg_queries.length() == 1, "telegram hit issues exactly 1 threads query")
+  let (tg_sql, tg_params) = tg_queries[0]
+  debug_assert(!tg_sql.contains("pluginThreadId") && !tg_sql.contains("t.links"), "telegram query must not touch links")
+  let tg_plan = clt_explain(db, tg_sql, tg_params)
+  debug_assert(tg_plan.contains("USING INDEX threads_at (channel=? AND thread_ts=?)"), "expected composite threads_at seek for telegram, got: " + tg_plan)
+  debug_assert(!tg_plan.contains("USE TEMP B-TREE FOR ORDER BY"), "telegram query must not use temp B-tree for ORDER BY: " + tg_plan)
+
+  // 4) Plugin direct hit: uses primary threads_at query alone with zero fallback query.
+  let plug_direct_queries : Array[String] = []
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql.contains("FROM threads") {
+      plug_direct_queries.push(sql)
+    }
+  }))
+  let plug_direct = find_workspace_thread_in_tx(db, "plugin:acme.chat", "room", "local-1", "ws_1", "ws_1", "bot-plug")
+  db.set_query_observer(None)
+  match plug_direct {
+    Ok((Some((tid, _)), _)) => debug_assert(tid == 3L, "plugin direct hit thread 3")
+    _ => panic("expected plugin direct hit")
+  }
+  debug_assert(plug_direct_queries.length() == 1, "plugin direct hit issues exactly 1 threads query")
+  debug_assert(!plug_direct_queries[0].contains("pluginThreadId"), "plugin direct hit must not run alias fallback")
+
+  // 5) Plugin alias miss -> secondary pluginThreadId fallback matches original thread 3.
+  let plug_alias_queries : Array[(String, Array[base_codec::Json])] = []
+  db.set_query_observer(Some(fn(sql : String, params : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql.contains("FROM threads") {
+      plug_alias_queries.push((sql, params))
+    }
+  }))
+  let plug_alias = find_workspace_thread_in_tx(db, "plugin:acme.chat", "room", "srv-99", "ws_1", "ws_1", "bot-plug")
+  db.set_query_observer(None)
+  match plug_alias {
+    Ok((Some((tid, _)), _)) => debug_assert(tid == 3L, "plugin alias fallback matched thread 3")
+    _ => panic("expected plugin alias fallback hit")
+  }
+  debug_assert(plug_alias_queries.length() == 2, "plugin alias fallback issues primary then fallback query")
+  let (plug_primary_sql, plug_primary_params) = plug_alias_queries[0]
+  let (plug_fallback_sql, _) = plug_alias_queries[1]
+  debug_assert(!plug_primary_sql.contains("pluginThreadId"), "plugin primary query must not touch links")
+  let plug_primary_plan = clt_explain(db, plug_primary_sql, plug_primary_params)
+  debug_assert(plug_primary_plan.contains("USING INDEX threads_at (channel=? AND thread_ts=?)"), "expected composite threads_at seek for plugin primary query, got: " + plug_primary_plan)
+  debug_assert(!plug_primary_plan.contains("USE TEMP B-TREE FOR ORDER BY"), "plugin primary query must not use temp B-tree for ORDER BY: " + plug_primary_plan)
+  debug_assert(plug_fallback_sql.contains("pluginThreadId"), "plugin secondary query uses pluginThreadId")
+
+  db.close()
+}

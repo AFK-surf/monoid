@@ -754,9 +754,14 @@ fn match_message(c : sql_db::RowCursor, words : Array[String], matched : Array[M
   )
 }
 
+let NOTICE_GONE_AT : String = "SELECT 1 FROM entries WHERE thread=?1 AND n=?2 AND " + builders_core::NOTICE_GONE_SQL
+
 fn ReadingStepper::add_messages(self : ReadingStepper, db : sql_db::Db, st : ThreadMsgState, matched : Array[MatchedMessage]) -> Result[Unit, String] {
   for i in 0..<matched.length() {
     let m = matched[i]
+    // (a notice no chat shows any more is not found: only the station's own words are looked at again for that)
+    let own = !json_val_eq(m.author_kind, base_codec::json_str("person")) && !json_val_eq(m.author_kind, base_codec::json_str("agent"))
+    if own && db.first(NOTICE_GONE_AT, [st.id, m.n]) is Ok(Some(_)) { continue }
     let at = json_num_of(m.created)
     // Bounded (newest first), ties fall by thread and seq as an unbounded read adds them.
     let tie = match (self.bounded, st.id, m.n) {
@@ -2143,9 +2148,17 @@ pub fn ReadingStepper::step(
   self : ReadingStepper,
   db : sql_db::Db,
   client : builders_core::ShellClient,
+  stop_fn~ : Option[() -> Bool] = None,
 ) -> ReadStepResult {
   self.step_dv = None
+  let is_stopped = fn() -> Bool {
+    if (client.stopped)() { return true }
+    match stop_fn { Some(f) => f(); None => false }
+  }
   while true {
+    if is_stopped() {
+      return ReadStepResult::Failed("the search took too long")
+    }
     let bucket = match self.phase {
       ReadingPhase::ThreadsInThread(_, _, _, _, _, _) => 1
       ReadingPhase::ThreadsBegin
@@ -2165,7 +2178,7 @@ pub fn ReadingStepper::step(
       _ => 4
     }
     let iter_t0 = clock_monotonic_us()
-    let res = self.step_one(db, client)
+    let res = self.step_one(db, client, is_stopped)
     let dt = clock_monotonic_us() - iter_t0
     if dt > 0L {
       if bucket == 1 {
@@ -2190,6 +2203,7 @@ fn ReadingStepper::step_one(
   self : ReadingStepper,
   db : sql_db::Db,
   client : builders_core::ShellClient,
+  is_stopped : () -> Bool,
 ) -> Option[ReadStepResult] {
   match self.phase {
     ReadingPhase::Init => {
@@ -2932,8 +2946,14 @@ fn ReadingStepper::step_one(
     ReadingPhase::MemoryStart => {
       if self.wants("skill") || self.wants("memory") {
         let raw = read_config_jval(client, self.data, self.sep)
+        if is_stopped() {
+          return Some(ReadStepResult::Failed("the search took too long"))
+        }
         let places : Array[Option[String]] = [None]
         let wss = memory_workspaces(client, self.data, self.sep, raw)
+        if is_stopped() {
+          return Some(ReadStepResult::Failed("the search took too long"))
+        }
         for i in 0..<wss.length() {
           places.push(Some(wss[i]))
         }
@@ -2954,8 +2974,14 @@ fn ReadingStepper::step_one(
       }
       let ws = places[idx]
       if sees(ws, None, self.asker) {
-        let docs = memory_docs(client, self.data, self.sep, raw, ws)
+        let docs = memory_docs(client, self.data, self.sep, raw, ws, is_stopped=Some(is_stopped))
+        if is_stopped() {
+          return Some(ReadStepResult::Failed("the search took too long"))
+        }
         for i in 0..<docs.length() {
+          if is_stopped() {
+            return Some(ReadStepResult::Failed("the search took too long"))
+          }
           if self.wants(docs[i].kind) {
             self.pages.add(docs[i])
           }
@@ -2972,9 +2998,18 @@ fn ReadingStepper::step_one(
       }
       if self.wants("profile") {
         let raw = read_config_jval(client, self.data, self.sep)
+        if is_stopped() {
+          return Some(ReadStepResult::Failed("the search took too long"))
+        }
         let docs = profile_docs(raw)
         for i in 0..<docs.length() {
-          add_quota(db, raw, docs[i], docs[i].key.slice(2, docs[i].key.length()), self.words, self.asker)
+          if is_stopped() {
+            return Some(ReadStepResult::Failed("the search took too long"))
+          }
+          add_quota(db, raw, docs[i], docs[i].key.slice(2, docs[i].key.length()), self.words, self.asker, is_stopped=Some(is_stopped))
+          if is_stopped() {
+            return Some(ReadStepResult::Failed("the search took too long"))
+          }
           self.pages.add(docs[i])
         }
       }

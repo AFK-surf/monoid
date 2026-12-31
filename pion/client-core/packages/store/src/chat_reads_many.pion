@@ -137,8 +137,8 @@ pub fn get_chats_by_sessions(db : sql::Sql, pairs : Array[(String, String)]) -> 
 /// Each of `ids`' row on `station` as a hooks scope reads it (`search_chat_target`, else the archived row by key): its
 /// `thread` column where listed (none where archived) and its record, the listed row over the archived; by id. One
 /// statement, none for no id.
-pub fn get_chat_scope_rows_many(db : sql::Sql, station : String, ids : Array[String]) -> sql::SqlResult[Map[String, (Option[Int], String)]] {
-  let out : Map[String, (Option[Int], String)] = Map::new()
+pub fn get_chat_scope_rows_many(db : sql::Sql, station : String, ids : Array[String]) -> sql::SqlResult[Map[String, (Option[Int64], String)]] {
+  let out : Map[String, (Option[Int64], String)] = Map::new()
   let asked : Map[String, Bool] = Map::new()
   let arr : Array[base_codec::Json] = []
   for id in ids {
@@ -151,8 +151,7 @@ pub fn get_chat_scope_rows_many(db : sql::Sql, station : String, ids : Array[Str
   match db.query_each(sql_chat_scope_rows_many(), [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(arr))), sql::SqlParam::Text(station)], fn(r : sql::SqlRow) -> Bool {
     let id = r.col_text(1)
     if r.col_int(0) == 0 {
-      let th = match r.col_opt_int64(2) { Some(v) => Some(v.to_int()); None => None }
-      out.set(id, (th, r.col_text(3)))
+      out.set(id, (r.col_opt_int64(2), r.col_text(3)))
       listed.set(id, true)
     } else if !listed.contains(id) {
       out.set(id, (None, r.col_text(3)))

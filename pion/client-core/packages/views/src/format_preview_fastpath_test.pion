@@ -406,7 +406,7 @@ fn old_fv_strip_inline_marks(part : String, w_link : String, w_image : String, w
 }
 
 /// Convert raw message Markdown text into single-line plain preview text
-/// (1:1 port of `format.cleanText(format.plainText(text))` using cached `regex-v0.1.0`).
+/// (1:1 port of `format.cleanText(format.plainText(text))` using cached `regex-v0.2.5`).
 fn old_plain_text_preview(text : String, lang : String = "zh") -> String {
   let w_link = i18n::tr(lang, "core-views.plain.link")
   let w_image = i18n::tr(lang, "core-views.plain.image")
