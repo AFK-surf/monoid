@@ -793,6 +793,7 @@ class PlanPionUiTest(unittest.TestCase):
         script_cases = (
             ("pion/station/scripts/ensure-pionc.sh", {"host"}, {"host"}),
             ("pion/app/scripts/web-preview.mjs", {"web_build"}, {"web_build"}),
+            ("pion/app/scripts/test-pdf-web.mjs", {"web_build"}, {"web_build"}),
             ("pion/app/scripts/test-stillfail-web.mjs", {"web_build"}, {"web_build"}),
             ("pion/app/scripts/cold-start-web.mjs", {"web_build"}, {"web_build"}),
             ("pion/app/scripts/memory-idb.mjs", {"web_build"}, {"web_build"}),
@@ -1393,7 +1394,8 @@ class WebBuildGroupTest(unittest.TestCase):
         for p in ("pion/client-core/packages/sqlite_shell/src/x.pion", "pion/station/packages/sqlite_ffi/src/x.pion"):
             self.assertNotIn(p, inputs)
         inputs |= {"pion/app/web/" + f for f in os.listdir(os.path.join(REPO_ROOT, "pion/app/web"))}
-        inputs |= {"pion/app/scripts/build-stillfail.sh", "pion/app/scripts/test-stillfail-web.mjs",
+        inputs |= {"pion/app/scripts/build-stillfail.sh", "pion/app/scripts/test-pdf-web.mjs",
+                   "pion/app/scripts/test-stillfail-web.mjs",
                    "pion/app/scripts/cold-start-web.mjs", "pion/app/scripts/memory-idb.mjs",
                    "pion/app/scripts/fetch-web-worker-deps.mjs", "pion/app/scripts/ci_core_wasm_hash.py",
                    "pion/app/scripts/ci_mq_artifact.py", "scripts/native.ts", ".node-version",
@@ -1740,6 +1742,7 @@ class WebBuildGroupTest(unittest.TestCase):
         for p in (
             "pion/app/packages/stillfail_web/src/main.pion",
             "pion/app/web/app.js",
+            "pion/app/scripts/test-pdf-web.mjs",
             "pion/app/scripts/test-stillfail-web.mjs",
             "pion/app/scripts/cold-start-web.mjs",
             "pion/app/scripts/fetch-web-worker-deps.mjs",
