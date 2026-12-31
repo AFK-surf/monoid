@@ -953,7 +953,7 @@ pub fn Sub::typed_messages(self : Sub) -> signals::KeyedList[String, core_bus::T
   match self.typed_msgs {
     Some(t) => t.list
     Option::None => {
-      let t = TypedMessages::{ list: signals::keyed_list(same=fn(a, b) { physical_equal(a, b) }), keyed: [] }
+      let t = TypedMessages::{ list: signals::keyed_list(same=fn(a, b) { physical_equal(a, b) || a == b }), keyed: [] }
       t.take(self.value)
       self.typed_msgs = Some(t)
       t.list
