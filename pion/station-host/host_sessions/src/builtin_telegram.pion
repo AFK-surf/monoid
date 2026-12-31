@@ -705,6 +705,14 @@ fn settle_builtin_telegram_connects(w : World, s : Scope, data : String, tools :
     PLUGIN_CONNECTS_STOP,
     fn() -> Result[Array[BuiltinConnectTarget], String] {
       let cs = match host_connects::read_connects_config_path_strict(data) { Ok(v) => v; Err(e) => return Err(e) }
+      // Clear halted marks for queued reconnects right before reading them so a 401/409 exit
+      // arriving between `request_builtin_telegram_reconnect` and `settle` cannot swallow the retry.
+      let pending_reconn = BUILTIN_TG_REGISTRY.reconnects.with_lock(fn(xs) { xs.copy() })
+      if pending_reconn.length() > 0 {
+        BUILTIN_TG_HALTED.with_lock(fn(hm) {
+          for rid in pending_reconn { let _ = hm.remove(rid) }
+        })
+      }
       let out : Array[BuiltinConnectTarget] = []
       let active_fps : Map[String, String] = Map::new()
       for c in cs {

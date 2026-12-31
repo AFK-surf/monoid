@@ -690,12 +690,12 @@ test "builtin telegram parity: 429 retry loop continues on progress, enforces ca
   // 5. Real stop.wait_ms wakes immediately on cancel without waiting 30s or retrying.
   let stop5 = host_runtime::CancelToken::new()
   let mut calls5 = 0
+  let entering_wait : Channel[Bool] = Channel::new(1)
   let t0 = clock_monotonic_us() / 1000L
   let mut res5 : Result[String, host_connects::TgPostError] = Ok("")
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit {
-      let sl : Channel[Bool] = Channel::new(1)
-      let _ = sl.recv_timeout(30L)
+      let _ = entering_wait.recv_timeout(5000L)
       host_runtime::cancel(stop5)
     })
     res5 = builtin_tg_post_retry_loop(
@@ -704,7 +704,10 @@ test "builtin telegram parity: 429 retry loop continues on progress, enforces ca
         calls5 = calls5 + 1
         Err("rate_limited:30:1:0:100")
       },
-      fn(ms) { let _ = stop5.wait_ms(ms) },
+      fn(ms) {
+        let _ = entering_wait.send(true)
+        let _ = stop5.wait_ms(ms)
+      },
       map_err,
     )
   })
@@ -718,4 +721,58 @@ test "builtin telegram parity: 429 retry loop continues on progress, enforces ca
   let d = tgdiff_mkdata("rl-status", ["9001"], cid="tg-rl")
   let st_txt = builtin_tg_status_text(w, d, "degraded", "rate limited: Too Many Requests: retry after 12")
   tgp_ck(st_txt.contains("12"), "status text includes parsed retry_after seconds: " + st_txt)
+}
+
+test "builtin telegram parity: queued reconnect clears halted mark set after request" (w : World) {
+  station_sys::set_world(w)
+  let _ = unsafe { setenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr(), "1".as_cstr(), 1) }
+  let d = tgdiff_mkdata("reconn-halt-race", ["9001"], cid="tg-hrace")
+  tgp_ck(station_sys::mkdir_p(d + "/mesh"), "mkdir hrace mesh")
+  tgp_ck(station_sys::write_file_atomic(d + "/mesh/cloud.json", ("{\"origin\":\"https://cloud.test\",\"station\":\"st\",\"workspace\":\"" + TGDIFF_WS + "\",\"workspace_name\":\"Team\",\"name\":\"s0\"}").to_bytes(), mode=384), "write hrace cloud.json")
+  let cfg = tgdiff_load_cfg(d, cid="tg-hrace")
+  let fp = host_connects::connect_worker_fingerprint(d, cfg)
+  let wasm = match load_builtin_telegram_wasm() { Ok(b) => b.to_imm(); Err(e) => panic(e) }
+  let tools = host_plugins::PluginTools::new(d, host_plugins::SyncBox::new())
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  tgp_ck(lfd >= 0, "hrace mock listen")
+  let port = tcp_local_port(w, lfd)
+  let _ = unsafe {
+    setenv(
+      "STILLFAIL_TELEGRAM_API_URL".as_cstr(),
+      ("http://127.0.0.1:" + port.to_string()).as_cstr(),
+      1,
+    )
+  }
+  let srv_stop = host_runtime::CancelToken::new()
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while !host_runtime::cancelled(srv_stop) {
+        let cfd = tcp_accept(w, lfd)
+        if cfd < 0 { break }
+        if host_runtime::cancelled(srv_stop) { tcp_close(w, cfd); break }
+        let (_, path, _) = tgdiff_read_http(w, cfd)
+        if path.ends_with("/getMe") {
+          tgdiff_reply(w, cfd, 200, "{\"ok\":true,\"result\":{\"id\":" + TGDIFF_BOT_ID + ",\"is_bot\":true,\"username\":\"" + TGDIFF_BOT_UN + "\"}}")
+        } else {
+          tgdiff_reply(w, cfd, 200, "{\"ok\":true,\"result\":[]}")
+        }
+        tcp_close(w, cfd)
+      }
+    })
+    let inb : Channel[host_connects::ConnectInboundEvent] = Channel::new(4)
+    let _ = wasm
+    request_builtin_telegram_reconnect("tg-hrace")
+    // Simulate a racing 401/409 driver exit re-inserting BUILTIN_TG_HALTED before settle runs.
+    BUILTIN_TG_HALTED.with_lock(fn(hm) { hm.set("tg-hrace", fp) })
+    settle_builtin_telegram_connects(w, s, d, tools, None, None, inb)
+    tgp_ck(BUILTIN_TG_REGISTRY.get("tg-hrace").is_some(), "queued reconnect cleared racing halted mark and started driver")
+    tgp_ck(BUILTIN_TG_HALTED.with_lock(fn(hm) { !hm.contains("tg-hrace") }), "halted mark removed by settle")
+    let _ = drain_builtin_telegram_connects(budget_ms=5000L)
+    host_runtime::cancel(srv_stop)
+    let wfd = tcp_connect(w, "127.0.0.1", port)
+    if wfd >= 0 { tcp_close(w, wfd) }
+  })
+  tcp_close(w, lfd)
+  let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_API_URL".as_cstr()) }
+  let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr()) }
 }

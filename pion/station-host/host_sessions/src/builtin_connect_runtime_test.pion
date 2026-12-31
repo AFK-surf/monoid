@@ -10,9 +10,12 @@
 // | 5 | `builtin_connect_runtime_move_pause_blocks_and_resumes` | Shared `plugin_move_pause_*` cancels target, ignores stale `op_gen`, blocks restart while refcounted ops hold it, resumes after release |
 // | 6 | `builtin_connect_runtime_backoff_cancel_fast`           | Single cancellable `CancelToken::any` wait exits promptly on `stop` or `global_stop` (no wall-clock latency assertion) |
 // | 7 | `builtin_connect_runtime_hub_hosted_blocks_and_stops`   | `remote-connects.json` `station: "hub"` blocks `settle`, cancels running local driver without respawn, and stops supervisor before attempt/retry (FB-217/FB-219) |
+// | 8 | `builtin_connect_runtime_directory_removed_peer_and_readd` | `connects-directory.json` `removed: true` and other-station holder block local activation; winning a new local claim allows restart |
 
+import "base_codec"
 import "host_plugins"
 import "host_runtime"
+import "host_upkeep"
 import "station_sys"
 
 fn bcrt_ck(cond : Bool, msg : String) -> Unit {
@@ -257,10 +260,11 @@ test "builtin_connect_runtime_hub_hosted_blocks_and_stops" (w : World) {
   let base = station_sys::tmpdir() + "/sf-bcrt-hub-" + clock_monotonic_us().to_string()
   bcrt_ck(station_sys::mkdir_p(base), "mkdir hub guard test dir")
   let cfg_json = "{\"language\":\"en\",\"connects\":[{\"id\":\"tg-hub\",\"kind\":\"telegram\",\"enabled\":true,\"workspace\":\"ws-demo\",\"telegram\":{\"botId\":\"123\",\"botToken\":\"123:tok\"}}]}"
-  let cloud_json = "{\"station\":\"station-local\",\"workspace\":\"ws-demo\"}"
+  let cloud_json = "{\"origin\":\"https://cloud.test\",\"station\":\"station-local\",\"workspace\":\"ws-demo\",\"workspace_name\":\"Demo\",\"name\":\"local\"}"
   let remote_hub_json = "{\"tg-hub\":{\"station\":\"hub\",\"connectId\":\"tg-hub\",\"described\":{\"workspace\":\"ws-demo\"}}}"
+  bcrt_ck(station_sys::mkdir_p(base + "/mesh"), "mkdir hub mesh dir")
   bcrt_ck(station_sys::write_file_atomic(base + "/config.json", cfg_json.to_bytes(), mode=384), "write config.json")
-  bcrt_ck(station_sys::write_file_atomic(base + "/cloud.json", cloud_json.to_bytes(), mode=384), "write cloud.json")
+  bcrt_ck(station_sys::write_file_atomic(base + "/mesh/cloud.json", cloud_json.to_bytes(), mode=384), "write cloud.json")
 
   let reg = BuiltinConnectRegistry::new("test-hub")
   let gstop = host_runtime::CancelToken::new()
@@ -307,9 +311,9 @@ test "builtin_connect_runtime_hub_hosted_blocks_and_stops" (w : World) {
 
   // 4. Supervisor stops before backoff/retry if remote-connects.json switches to station="hub" during an attempt.
   let base2 = base + "-flip"
-  bcrt_ck(station_sys::mkdir_p(base2), "mkdir hub flip dir")
+  bcrt_ck(station_sys::mkdir_p(base2 + "/mesh"), "mkdir hub flip mesh dir")
   bcrt_ck(station_sys::write_file_atomic(base2 + "/config.json", cfg_json.to_bytes(), mode=384), "write flip config.json")
-  bcrt_ck(station_sys::write_file_atomic(base2 + "/cloud.json", cloud_json.to_bytes(), mode=384), "write flip cloud.json")
+  bcrt_ck(station_sys::write_file_atomic(base2 + "/mesh/cloud.json", cloud_json.to_bytes(), mode=384), "write flip cloud.json")
   let flip_run = BuiltinConnectRun::{
     connect_id: "tg-hub",
     gen: 91L,
@@ -337,8 +341,63 @@ test "builtin_connect_runtime_hub_hosted_blocks_and_stops" (w : World) {
   bcrt_ck(calls_flip.load() == 1, "supervisor stops after first attempt once Hub-hosted")
   for d_rm in [base, base2] {
     let _ = station_sys::unlink(d_rm + "/config.json")
-    let _ = station_sys::unlink(d_rm + "/cloud.json")
+    let _ = station_sys::unlink(d_rm + "/mesh/cloud.json")
+    let _ = station_sys::rmdir(d_rm + "/mesh")
     let _ = station_sys::unlink(d_rm + "/remote-connects.json")
     let _ = station_sys::rmdir(d_rm)
   }
+}
+
+test "builtin_connect_runtime_directory_removed_peer_and_readd" (w : World) {
+  station_sys::set_world(w)
+  let base = station_sys::tmpdir() + "/sf-bcrt-dir-" + clock_monotonic_us().to_string()
+  bcrt_ck(station_sys::mkdir_p(base + "/mesh"), "mkdir dir guard mesh")
+  let entry_json = "{\"id\":\"tg-dir\",\"kind\":\"telegram\",\"enabled\":true,\"workspace\":\"ws-demo\",\"telegram\":{\"botId\":\"123\",\"botToken\":\"123:tok\"}}"
+  let entry = match base_codec::json_parse(entry_json) { Ok(j) => j; Err(e) => panic(e) }
+  let cfg_json = "{\"language\":\"en\",\"connects\":[" + entry_json + "]}"
+  let cloud_json = "{\"origin\":\"https://cloud.test\",\"station\":\"station-local\",\"workspace\":\"ws-demo\",\"workspace_name\":\"Demo\",\"name\":\"local\"}"
+  bcrt_ck(station_sys::write_file_atomic(base + "/config.json", cfg_json.to_bytes(), mode=384), "write config.json")
+  bcrt_ck(station_sys::write_file_atomic(base + "/mesh/cloud.json", cloud_json.to_bytes(), mode=384), "write cloud.json")
+  let fp = field(host_upkeep::claim_of_entry(entry, "tg-dir", "station-local", "ws-demo", "station-local", 1L), "fingerprint")
+  let mk_claim = fn(holder : String, epoch : Int64, removed : Bool) -> base_codec::Json {
+    base_codec::json_obj([
+      ("known", base_codec::json_obj([("id", base_codec::json_str("tg-dir")), ("origin", base_codec::json_str("station-local"))])),
+      ("workspace", base_codec::json_str("ws-demo")),
+      ("kind", base_codec::json_str("telegram")),
+      ("fingerprint", base_codec::json_str(fp)),
+      ("name", base_codec::json_str("tg-dir")),
+      ("botImage", base_codec::json_null()),
+      ("team", base_codec::json_null()),
+      ("mode", base_codec::json_str("multi-session")),
+      ("allowlist", base_codec::json_arr([])),
+      ("holder", base_codec::json_str(holder)),
+      ("epoch", base_codec::json_int64(epoch)),
+      ("removed", base_codec::json_bool(removed)),
+      ("claimHash", base_codec::json_str(host_upkeep::claim_hash("ws-demo", "tg-dir", "station-local", holder, epoch, fp, removed))),
+    ])
+  }
+
+  let reg = BuiltinConnectRegistry::new("test-dir")
+  let gstop = host_runtime::CancelToken::new()
+  let tgt = BuiltinConnectTarget::{ connect_id: "tg-dir", config_hash: "h1", media_dir: base + "/m" }
+
+  // 1. Directory marks connect removed (epoch 2) -> settle refuses to start.
+  bcrt_ck(host_upkeep::directory_merge(w, base, [mk_claim("station-local", 2L, true)]).is_ok(), "seed removed claim")
+  bcrt_ck(reg.settle(gstop, fn() { Ok([tgt]) }, fn(_id) { false }, base).length() == 0, "removed claim blocks local start")
+
+  // 2. Directory marks connect held by another station (epoch 3) -> settle still refuses to start.
+  bcrt_ck(host_upkeep::directory_merge(w, base, [mk_claim("station-other", 3L, false)]).is_ok(), "seed peer claim")
+  bcrt_ck(reg.settle(gstop, fn() { Ok([tgt]) }, fn(_id) { false }, base).length() == 0, "peer holder blocks local start")
+
+  // 3. Local station re-adds and wins claim at epoch 4 -> settle starts immediately once woken by ConnectsChanged.
+  bcrt_ck(host_upkeep::directory_merge(w, base, [mk_claim("station-local", 4L, false)]).is_ok(), "seed winning local claim")
+  let started = reg.settle(gstop, fn() { Ok([tgt]) }, fn(_id) { false }, base)
+  bcrt_ck(started.length() == 1, "winning local claim allows start")
+  let (r1, _) = started[0]
+
+  // 4. Subsequent removal claim cancels the active local run and prevents respawn.
+  bcrt_ck(host_upkeep::directory_merge(w, base, [mk_claim("station-local", 5L, true)]).is_ok(), "seed new removal claim")
+  let s_after = reg.settle(gstop, fn() { Ok([tgt]) }, fn(_id) { false }, base)
+  bcrt_ck(s_after.length() == 0 && host_runtime::cancelled(r1.stop), "new removal claim stops active run")
+  reg.finish_run(r1, gstop, fn() { () })
 }

@@ -1488,15 +1488,16 @@ test "connect v2: PostSlot abandon-before-start and wait-after-begin concurrency
   ck(s3.begin(), "begin succeeds before abandon")
   let stop3 = host_runtime::CancelToken::new()
   let wait_done : Channel[Result[ConnectPostResult, String]] = Channel::new(1)
+  let entered : Channel[Bool] = Channel::new(1)
   scope(w, fn(sc : Scope) -> Unit {
     spawn(sc, fn() -> Unit {
-      let _ = wait_done.send(s3.recv_timeout(30L, stop=Some(stop3)))
+      let _ = entered.send(true)
+      let _ = wait_done.send(s3.recv_timeout(15L, stop=Some(stop3)))
     })
-    let sl : Channel[Bool] = Channel::new(1)
-    let _ = sl.recv_timeout(10L)
+    let _ = entered.recv_timeout(5000L)
     host_runtime::cancel(stop3)
     // Even after deadline + cancel, started slot must stay blocked until deliver().
-    ck(wait_done.recv_timeout(40L) is Err(_), "started slot waits past deadline and cancel")
+    ck(wait_done.recv_timeout(60L) is Err(_), "started slot waits past deadline and cancel")
     s3.deliver(Ok(ConnectPostResult::{ message_id: "real-42", thread_id: "t1" }))
     match wait_done.recv_timeout(5000L) {
       Ok(Some(Ok(res))) => ck(res.message_id == "real-42" && res.thread_id == "t1", "started slot returned delivered result")

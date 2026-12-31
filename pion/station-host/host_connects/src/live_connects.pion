@@ -246,7 +246,7 @@ pub fn start_live_connects(
       let blocked_reasons : Map[String, String] = Map::new()
       for cfg in parsed_cfgs {
         fps.set(cfg.id, connect_worker_fingerprint(data, cfg))
-        if cfg.enabled && (cfg.kind == "slack" || cfg.kind == "feishu") {
+        if cfg.enabled && (cfg.kind == "slack" || cfg.kind == "feishu" || cfg.kind == "telegram" || cfg.kind == "weixin") {
           match host_upkeep::connect_local_activation_blocked(data, here_id, home_ws, cfg.id) {
             Some(why) => blocked_reasons.set(cfg.id, why)
             None => ()
@@ -610,7 +610,7 @@ fn run_connects(
     if running.contains(cfg.id) || paused.contains(cfg.id) || away.contains(cfg.id) { continue }
     if cfg.kind == "group" || cfg.kind == "plugin" { continue }
     if cfg.kind == "comma" && comma is None { continue }
-    if cfg.enabled && (cfg.kind == "slack" || cfg.kind == "feishu") {
+    if cfg.enabled && (cfg.kind == "slack" || cfg.kind == "feishu" || cfg.kind == "telegram" || cfg.kind == "weixin") {
       match host_upkeep::connect_local_activation_blocked(data, here_id, home_ws, cfg.id) {
         Some(why) => {
           io_eprintln(w, "connects: WARN skipping local activation of " + cfg.id + ": " + why)
