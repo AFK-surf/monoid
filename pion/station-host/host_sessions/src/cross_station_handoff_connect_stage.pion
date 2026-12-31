@@ -30,7 +30,7 @@ fn handoff_connect_is_visibility_mark_table(table : String) -> Bool {
 }
 
 fn handoff_connect_is_aux_entry_table(table : String) -> Bool {
-  table == "closed_cards" || table == "entry_proposals" || table == "proposal_outcomes" || table == "dismissed"
+  table == "closed_cards" || table == "card_choices" || table == "entry_proposals" || table == "proposal_outcomes" || table == "dismissed"
 }
 
 /// Persists a `session.handoff.rows` page into `handed_in` (`state='connect_stage'`) without touching
@@ -293,9 +293,19 @@ fn handoff_merge_attachments_json(cur_att : base_codec::Json, row_att : base_cod
 /// lacking optional columns (`thumb_url`, `width`, `height`, `upload_name`).
 fn handoff_connect_upsert_deferred_file_in_tx(t : sql_db::Db, tid : Int64, row : base_codec::Json) -> Result[Unit, String] {
   if !ix(t.has_schema("table", "deferred_files"))? { return Ok(()) }
-  let fid = deferred_file_effective_id(field(row, "file_id"), field(row, "url"))
+  let raw_fid = field(row, "file_id")
+  let raw_url = field(row, "url")
   let n = handoff_json_i64(row, "n", -1L)
-  if fid == "" || n < 0L { return Ok(()) }
+  if n < 0L { return Ok(()) }
+  let mut fid = deferred_file_effective_id(raw_fid, raw_url)
+  let mut matched_existing = false
+  if (raw_fid == "" || raw_fid.starts_with("url:")) && raw_url != "" {
+    match ix(t.first("SELECT file_id FROM deferred_files WHERE thread=?1 AND n=?2 AND url=?3 ORDER BY CASE WHEN resolved_at IS NOT NULL THEN 0 ELSE 1 END, rowid ASC LIMIT 1", [sql_db::int64_to_json(tid), sql_db::int64_to_json(n), base_codec::json_str(raw_url)]))? {
+      Some(ex) => { fid = text_column(ex, "file_id"); matched_existing = true }
+      None => ()
+    }
+  }
+  if !matched_existing && fid == "" { return Ok(()) }
   let cols : Map[String, Bool] = Map::new()
   for cr in ix(t.all("PRAGMA table_info(deferred_files)", []))? { cols.set(text_column(cr, "name"), true) }
   let names : Array[String] = ["thread", "n", "file_id", "name", "size", "url", "ord", "resolved_at"]

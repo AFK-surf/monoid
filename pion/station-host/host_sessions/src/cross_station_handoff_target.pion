@@ -716,6 +716,7 @@ fn handoff_handle_activate(
         hop_opt~, dst_e_map~, dst_l_map~, fref_id=arrived_hid, delta_deferred=values(prop(request, "deltaDeferredFiles")),
       )?
       handoff_connect_verify_watermarks_in_tx(t, session_key, req_wms, tmap, hop_opt, fe, fl)?
+      handoff_connect_apply_tail_in_tx(t, session_key, tmap, hop_opt, use_chain_lookup, req_wms, request, fe, dst_e_map, touched)?
       handoff_connect_merge_edit_versions_in_tx(t, session_key, tmap, hop_opt, values(prop(request, "deltaEditVersions")), touched~, now_ms~)?
       if !use_chain_lookup { handoff_connect_flush_staged_inbound_in_tx(t, field(rec, "handoffId"), touched, data~)? }
       let has_dlive = base_codec::json_get(request, "deltaLiveEdits") is Some(Arr(_))

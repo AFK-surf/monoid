@@ -178,21 +178,21 @@ fn apply_quoted_context_in_tx(
   if quoted_ts != "" && (quoted_text != "" || quoted_files_json != "") {
     let has_quoted = station_store::message_number_at(t, tid, quoted_ts)?
     let already_quoted = t.first("SELECT 1 FROM entries WHERE thread=?1 AND quotes=?2 AND (?3<=0 OR (n<>?3 AND COALESCE(target,0)<>?3)) LIMIT 1", [sql_db::int64_to_json(tid), base_codec::json_str(quoted_ts), sql_db::int64_to_json(exclude_n)])?
-    if has_quoted.is_none() && already_quoted.is_none() {
-      if quoted_text != "" {
+    if has_quoted.is_none() {
+      if already_quoted.is_none() && quoted_text != "" {
         let block = "> " + quoted_text.replace("\n", "\n> ")
         final_text = if final_text != "" { block + "\n\n" + final_text } else { block }
       }
       if quoted_files_json != "" {
-        // P2 (R7): deduplicate ONLY parent-quoted attachments by (thread, file_id);
-        // explicit attachments on new messages are always recorded per entry (store.ts:3745).
         let combined : Array[base_codec::Json] = []
         match base_codec::json_parse(quoted_files_json) {
           Ok(Arr(xs)) => {
             for x in xs {
-              let qfid = deferred_file_effective_id(field(x, "id").trim(), field(x, "url").trim())
+              let raw_id = field(x, "id").trim()
+              let raw_url = field(x, "url").trim()
+              let qfid = deferred_file_effective_id(raw_id, raw_url)
               if qfid == "" { continue }
-              let dup = t.first("SELECT 1 FROM deferred_files WHERE thread=?1 AND file_id=?2 LIMIT 1", [sql_db::int64_to_json(tid), base_codec::json_str(qfid)])?
+              let dup = if raw_id == "" && raw_url != "" { t.first("SELECT 1 FROM deferred_files WHERE thread=?1 AND (file_id=?2 OR url=?3) LIMIT 1", [sql_db::int64_to_json(tid), base_codec::json_str(qfid), base_codec::json_str(raw_url)])? } else { t.first("SELECT 1 FROM deferred_files WHERE thread=?1 AND file_id=?2 LIMIT 1", [sql_db::int64_to_json(tid), base_codec::json_str(qfid)])? }
               if dup.is_none() { combined.push(x) }
             }
           }

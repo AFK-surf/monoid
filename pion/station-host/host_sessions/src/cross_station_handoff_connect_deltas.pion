@@ -419,6 +419,7 @@ fn handoff_connect_send_delta_pages(
       let l_start = if base_codec::json_get(wm, "exportedMaxLetterN").is_some() { handoff_json_i64(wm, "exportedMaxLetterN", 0L) } else { handoff_json_i64(wm, "deltaCursorLetterN", 0L) }
       send_range(wm, dst_tid, "entries", src_tid, e_start, handoff_json_i64(wm, "deltaEndN", 0L), base_codec::json_get(wm, "snapEntryRowid").is_some(), handoff_json_i64(wm, "snapEntryRowid", 0L), handoff_json_i64(wm, "deltaEndEntryRowid", 0L))?
       send_deferred(wm, dst_tid, src_tid)?
+      page_idx = handoff_connect_send_tail_pages(ws, to_id, handoff_id, target_session, wm, dst_tid, src_tid, rec, page_idx, ask)?
       send_range(wm, dst_tid, "letters", src_tid, l_start, handoff_json_i64(wm, "deltaEndLetterN", 0L), base_codec::json_get(wm, "snapLetterRowid").is_some(), handoff_json_i64(wm, "snapLetterRowid", 0L), handoff_json_i64(wm, "deltaEndLetterRowid", 0L))?
     }
     Ok(())
@@ -610,7 +611,7 @@ fn handoff_connect_export_thread_ro(
     Err(e) if e.message.contains("no such table") => 0L
     Err(e) => return Err(e.message)
   }
-  for table in ["entries", "letters", "closed_cards", "entry_proposals", "proposal_outcomes"] {
+  for table in ["entries", "letters", "closed_cards", "card_choices", "entry_proposals", "proposal_outcomes"] {
     let optional_tbl = table != "entries"
     let mut after_n = -1L
     while true {

@@ -77,9 +77,11 @@ fn as_edited(row : Map[String, base_codec::Json], last : Option[Map[String, base
 
 /// Has message `row` of thread `tid` (its `n`, `author_kind`, `author`, `text`, `attachments` and `quotes`) read `text` from here on, by an edit
 /// after its last one: with the files and quotes that it has, or with `files` where it has none. False: it reads so already.
-fn edit_message_in_tx(t : sql_db::Db, tid : Int64, row : Map[String, base_codec::Json], text : String, now : Int64, author~ : String = "", files~ : base_codec::Json = base_codec::json_null(), event_at~ : Int64 = 0L, allow_equal_ver~ : Bool = true, ver_hop~ : String = "", ver_stream~ : String = "", ver_seq~ : Int64 = 0L, rejected~ : Array[Bool] = [], bump_local_rev~ : Bool = true) -> Result[Bool, sql_db::SqlError] {
+fn edit_message_in_tx(t : sql_db::Db, tid : Int64, row : Map[String, base_codec::Json], text : String, now : Int64, author~ : String = "", files~ : base_codec::Json = base_codec::json_null(), event_at~ : Int64 = 0L, allow_equal_ver~ : Bool = true, ver_hop~ : String = "", ver_stream~ : String = "", ver_seq~ : Int64 = 0L, rejected~ : Array[Bool] = [], bump_local_rev~ : Bool = true, cached_real_at~ : Option[Int64] = None, check_stale~ : Bool = false) -> Result[Bool, sql_db::SqlError] {
   let n = row_id(row, "n")?
-  let last = last_edit(t, sql_db::int64_to_json(tid), sql_db::int64_to_json(n))?
+  let tid_j = sql_db::int64_to_json(tid)
+  let n_j = sql_db::int64_to_json(n)
+  let last = last_edit(t, tid_j, n_j)?
   let has = as_edited(row, last, "attachments")
   let brings = !matches_null(files) && matches_null(has)
   let eff_att = if brings { files } else { has }
@@ -87,22 +89,58 @@ fn edit_message_in_tx(t : sql_db::Db, tid : Int64, row : Map[String, base_codec:
   let msg_ts = text_column(row, "ts")
   let (kind, by) = (text_column(row, "author_kind"), text_column(row, "author"))
   let eff_by = if by != "" { by } else { author }
-  let mut next_text = text
   let cur_text = text_column(last.unwrap_or(row), "text")
   let cur_q = match as_edited(row, last, "quotes") { Str(s) => s; _ => "" }
-  next_text = handoff_connect_preserve_missing_quote_in_tx(t, tid, cur_q, cur_text, text)?
+  let mut next_text = handoff_connect_preserve_missing_quote_in_tx(t, tid, cur_q, cur_text, text)?
+  let (prev_ver, prev_rev, prev_local_rev, prev_hop, prev_stream, prev_seq, _, prev_la) = if msg_ts != "" {
+    load_connect_edit_ver_meta_in_tx(t, tid, msg_ts)?
+  } else { (0L, 0L, 0L, "", "", 0L, false, 0L) }
+  let prev_real_at = match cached_real_at {
+    Some(v) => v
+    None => if last.is_none() {
+      0L
+    } else {
+      let last_ed_at = match t.first("SELECT COALESCE(MAX(at), 0) AS max_at FROM entries WHERE thread=?1 AND target=?2 AND target IS NOT NULL AND kind='edit'", [tid_j, n_j])? {
+        Some(r) => int_column(r, "max_at")
+        None => 0L
+      }
+      let ver_max = if prev_ver > prev_la { prev_ver } else { prev_la }
+      if ver_max >= last_ed_at { 0L } else {
+        match handoff_connect_edit_chain_summary_in_tx(t, tid_j, n) {
+          Ok((_, _, _, hr, _, lra, _)) => if hr { lra } else { 0L }
+          Err(_) => 0L
+        }
+      }
+    }
+  }
+  let cur_ver_max = if prev_ver > prev_la { prev_ver } else { prev_la }
+  let cur_eff = if prev_real_at > cur_ver_max { prev_real_at } else { cur_ver_max }
   if event_at > 0L && msg_ts != "" {
-    let (prev_ver, prev_rev, prev_local_rev, prev_hop, prev_stream, prev_seq, _, _) = load_connect_edit_ver_meta_in_tx(t, tid, msg_ts)?
-    if prev_ver > event_at {
+    if cur_eff > event_at {
       rejected.push(true)
+      if prev_real_at > cur_ver_max {
+        let next_v = if event_at > prev_ver { event_at } else { prev_ver }
+        advance_connect_edit_ver_in_tx(t, tid, msg_ts, next_v, text=cur_text, has_text=true, author=eff_by, local_rev=if prev_local_rev > 0L { prev_local_rev } else { 1L }, local_at=prev_real_at)?
+      } else if event_at > prev_ver {
+        advance_connect_edit_ver_in_tx(t, tid, msg_ts, event_at, has_text=false, hop=ver_hop, stream=ver_stream, seq=ver_seq)?
+      }
       if !brings { return Ok(false) }
       next_text = cur_text
-    } else if event_at > prev_ver {
+    } else if event_at > cur_eff {
       // Advance even when `!brings && current_text == next_text` (e.g. A -> B -> A where E2="A" lands first).
-      advance_connect_edit_ver_in_tx(t, tid, msg_ts, event_at, text=next_text, has_text=true, author=eff_by, rev=1L, local_rev=0L, hop=ver_hop, stream=ver_stream, seq=ver_seq)?
+      advance_connect_edit_ver_in_tx(t, tid, msg_ts, event_at, text=next_text, has_text=true, author=eff_by, rev=1L, local_rev=0L, local_at=0L, hop=ver_hop, stream=ver_stream, seq=ver_seq)?
+    } else if event_at > prev_ver {
+      // Equal-ms tie where `cur_eff` came from `localAt`/`last_real_at`: only `allow_equal_ver` may advance.
+      if allow_equal_ver {
+        advance_connect_edit_ver_in_tx(t, tid, msg_ts, event_at, text=next_text, has_text=true, author=eff_by, rev=1L, local_rev=0L, local_at=0L, hop=ver_hop, stream=ver_stream, seq=ver_seq)?
+      } else {
+        rejected.push(true)
+        if !brings { return Ok(false) }
+        next_text = cur_text
+      }
     } else if ver_stream != "" && ver_stream == prev_stream && ver_seq > 0L && prev_seq > 0L {
       if ver_seq > prev_seq {
-        advance_connect_edit_ver_in_tx(t, tid, msg_ts, event_at, text=next_text, has_text=true, author=eff_by, rev=prev_rev + 1L, local_rev=0L, hop=ver_hop, stream=ver_stream, seq=ver_seq)?
+        advance_connect_edit_ver_in_tx(t, tid, msg_ts, event_at, text=next_text, has_text=true, author=eff_by, rev=prev_rev + 1L, local_rev=0L, local_at=0L, hop=ver_hop, stream=ver_stream, seq=ver_seq)?
       } else {
         rejected.push(true)
         if !brings { return Ok(false) }
@@ -113,7 +151,7 @@ fn edit_message_in_tx(t : sql_db::Db, tid : Int64, row : Map[String, base_codec:
       let same_unseq = (ver_stream != "" && prev_stream == ver_stream && (ver_seq == 0L || prev_seq == 0L)) || (ver_hop != "" && prev_hop == ver_hop && prev_seq == 0L)
       if allow_equal_ver || (same_unseq && prev_local_rev == 0L) {
         if cur_text != next_text || (allow_equal_ver && (prev_hop != "" || prev_stream != ver_stream)) {
-          advance_connect_edit_ver_in_tx(t, tid, msg_ts, event_at, text=next_text, has_text=true, author=eff_by, rev=prev_rev + 1L, local_rev=0L, hop=ver_hop, stream=ver_stream, seq=ver_seq)?
+          advance_connect_edit_ver_in_tx(t, tid, msg_ts, event_at, text=next_text, has_text=true, author=eff_by, rev=prev_rev + 1L, local_rev=0L, local_at=0L, hop=ver_hop, stream=ver_stream, seq=ver_seq)?
         }
       } else {
         rejected.push(true)
@@ -121,8 +159,19 @@ fn edit_message_in_tx(t : sql_db::Db, tid : Int64, row : Map[String, base_codec:
         next_text = cur_text
       }
     }
-  } else if bump_local_rev && event_at == 0L && msg_ts != "" && cur_text != next_text {
-    sync_connect_edit_ver_text_if_present_in_tx(t, tid, msg_ts, next_text, eff_by, at=eff_at)?
+  } else if event_at == 0L {
+    let stale_unver = if check_stale || ver_hop != "" {
+      eff_at > 0L && cur_eff > 0L && eff_at < cur_eff
+    } else {
+      prev_ver > 0L && eff_at > 0L && eff_at < prev_ver && !allow_equal_ver
+    }
+    if stale_unver {
+      rejected.push(true)
+      if !brings { return Ok(false) }
+      next_text = cur_text
+    } else if bump_local_rev && msg_ts != "" && cur_text != next_text {
+      sync_connect_edit_ver_text_if_present_in_tx(t, tid, msg_ts, next_text, eff_by, at=eff_at, create_if_missing=true, text_changed=true)?
+    }
   }
   if !brings && cur_text == next_text { return Ok(false) }
   let _ = insert_edit_entry_in_tx(t, tid, n, if kind != "" { kind } else { "person" }, eff_by, next_text, eff_att, as_edited(row, last, "quotes"), eff_at)?

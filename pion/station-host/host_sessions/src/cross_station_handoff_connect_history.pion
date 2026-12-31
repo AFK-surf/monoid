@@ -120,6 +120,8 @@ fn handoff_connect_export_ro(
       ("channel", base_codec::json_str(if text_column(meta_row, "channel") != "" { text_column(meta_row, "channel") } else { spec.channel })),
       ("threadTs", base_codec::json_str(if text_column(meta_row, "thread_ts") != "" { text_column(meta_row, "thread_ts") } else { spec.thread_ts })),
       ("isNative", base_codec::json_bool(is_native)),
+      ("snapTitle", sql_db::row_val(meta_row, "title")),
+      ("snapAutoTitle", base_codec::json_str(text_column(meta_row, "auto_title"))),
     ]))
     Ok(())
   }
@@ -362,9 +364,14 @@ fn handoff_connect_insert_row_in_tx(
     let ts = field(row, "ts")
     if ts == "" { row = with_key(row, "ts", base_codec::json_null()) }
     if ts != "" {
-      match t.first("SELECT n FROM entries WHERE thread=?1 AND ts=?2 LIMIT 1", [tid_j, base_codec::json_str(ts)]) {
+      match t.first("SELECT n, kind, text FROM entries WHERE thread=?1 AND ts=?2 LIMIT 1", [tid_j, base_codec::json_str(ts)]) {
         Ok(Some(ex)) => {
           let ex_n = int_column(ex, "n")
+          let row_t = field(row, "text")
+          let dst_t = text_column(ex, "text")
+          if text_column(ex, "kind") == "message" && field(row, "kind") == "message" && !row_t.starts_with("> ") && dst_t.starts_with("> ") && handoff_connect_strip_quote_prefix(dst_t) == row_t {
+            entry_n_map.set(tid_s + ":_src_bare:" + ex_n.to_string(), 1L)
+          }
           let _ = handoff_connect_merge_reused_message_in_tx(t, tid, ex_n, row, handoff_json_i64(row, "at", 0L))?
           note_dedup(entry_n_map, src_n, ex_n, is_bf, is_edit); note_ed(ex_n, true)
           if allow_fref && src_n > 0L { handoff_connect_flush_frefs_in_tx(t, session_key, tid, src_n, entry_n_map, letter_n_map, ins_entries, fref_id~)? }
@@ -583,7 +590,7 @@ fn handoff_connect_insert_row_in_tx(
   if table == "deliveries" || table == "letter_deliveries" {
     return Err("unsupported connect handoff table " + table)
   }
-  let row = if table == "closed_cards" || table == "entry_proposals" || table == "proposal_outcomes" || table == "reads" || table == "thread_mentions" || table == "dismissed" {
+  let row = if table == "closed_cards" || table == "card_choices" || table == "entry_proposals" || table == "proposal_outcomes" || table == "reads" || table == "thread_mentions" || table == "dismissed" {
     match opt(r, "n") {
       Num(rn, _) => match entry_n_map.get(tid_s + ":" + rn.to_int64().to_string()) {
         Some(mn) => with_key(r, "n", sql_db::int64_to_json(mn))

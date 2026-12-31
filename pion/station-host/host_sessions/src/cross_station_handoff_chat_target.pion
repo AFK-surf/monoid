@@ -97,6 +97,10 @@ fn handoff_chat_insert_row_in_tx(
       "INSERT OR IGNORE INTO closed_cards(thread,n,viewer,at) VALUES(?1,?2,?3,?4)",
       [tid_j, g("n"), g("viewer"), g("at")],
     )
+    "card_choices" => t.run(
+      "INSERT INTO card_choices(thread,n,session,ts,viewer,option,at,told_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(thread,n) DO UPDATE SET told_at=COALESCE(card_choices.told_at, excluded.told_at)",
+      [tid_j, g("n"), if field(r, "session") != "" { g("session") } else { sk_j }, g("ts"), g("viewer"), g("option"), g("at"), g("told_at")],
+    )
     "entry_proposals" => t.run(
       "INSERT OR IGNORE INTO entry_proposals(thread,n,proposal) VALUES(?1,?2,?3)",
       [tid_j, g("n"), g("proposal")],
