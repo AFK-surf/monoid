@@ -100,7 +100,7 @@ fn cloud_expect_create(calls : Array[(String, codec::Json)], pool : String, syst
   }
 }
 
-test "cloud station: account-scoped slots render as explicit switches on the empty screen with no create card" {
+test "cloud station: empty screen shows single 去开启 action card with zero switches" {
   for screen in [(1280.0, 800.0, 0), (390.0, 844.0, 2)] {
     let (w, h, platform) = screen
     let calls : Array[(String, codec::Json)] = []
@@ -112,41 +112,146 @@ test "cloud station: account-scoped slots render as explicit switches on the emp
       })
     })
     t.run_for(ui::move_most_ms)
-    for label in ["云端 Station 1", "云端 Station 2", "2 核 4 GB Linux，未开启"] {
-      if t.find(label) is None { panic("missing " + label) }
+    if !collections::arr_filter(t.semantics(), fn(s) { s.role == view::Role::Switch && !s.hidden }).is_empty() {
+      panic("empty screen must not render any switch")
     }
-    for label in ["创建云端 Station", "管理 L4ES", "连接 L4ES", "macOS", "自有 L4ES", "规格", "系统", "已用 0/2 台"] {
+    for label in ["云端 Station 1", "云端 Station 2", "创建云端 Station", "管理 L4ES", "连接 L4ES", "macOS", "自有 L4ES", "规格", "系统", "已用 0/2 台"] {
       if t.find(label) is Some(_) { panic("unexpected " + label) }
+    }
+    for label in ["云端 Station", "2 核 4 GB Linux，套餐包含 2 台", "去开启"] {
+      if t.find(label) is None { panic("missing onboarding item: " + label) }
     }
     cloud_audit(t, "account empty " + w.to_string())
     if platform == 2 {
-      let cloud = t.rect_of("云端 Station 1").unwrap_or((0.0, h, 0.0, 0.0))
+      let cloud = t.rect_of("云端 Station").unwrap_or((0.0, h, 0.0, 0.0))
       let alternatives = t.rect_of(sf::t("android-settings.station.byCommand")).unwrap_or((0.0, 0.0, 0.0, 0.0))
-      if cloud.1 + cloud.3 > alternatives.1 { panic("the phone must offer the cloud slot before the command") }
+      if cloud.1 + cloud.3 > alternatives.1 { panic("the phone must offer the cloud card before the command") }
+      t.click(.Button, label="去开启")
+      t.run_for(ui::move_most_ms)
+      if sfbase::app.nav.top() != sfbase::Page::Setting(.CloudSlot(1)) { panic("tapping 去开启 on phone must push CloudSlot(1)") }
+    } else {
+      let cloud = t.rect_of("云端 Station").unwrap_or((0.0, 0.0, 0.0, 0.0))
+      let local_mac = t.rect_of("添加这台 Mac").unwrap_or((0.0, h, 0.0, 0.0))
+      if cloud.1 <= local_mac.1 { panic("desktop must place cloud card below local Mac card") }
     }
-    t.click(.Switch, label="云端 Station 1")
-    t.run_for(ui::move_most_ms)
-    cloud_expect_create(calls, "platform", "linux", "standard")
   }
 }
 
-test "cloud station: existing station list shows built-in opt-in cloud switch and transitions to starting" {
+test "cloud station: existing station list collapses Team slots to 1 pure nav row with zero switches" {
   for screen in [(1280.0, 800.0, 0), (390.0, 844.0, 2)] {
     let (w, h, platform) = screen
-    let calls : Array[(String, codec::Json)] = []
-    let t = setting_tester(.Stations, w, h=h, platform=platform, mode="settings-stations-cloud-slot", over=fn(base) { ws_changing(base, calls) })
+    let t = setting_tester(.Stations, w, h=h, platform=platform, mode="settings-stations-cloud-slot")
     t.run_for(ui::move_most_ms)
     if t.find("Willow") is None { panic("missing existing station") }
-    if t.find("云端 Station") is None || t.find("2 核 4 GB Linux，未开启") is None { panic("missing cloud slot row") }
-    for label in ["创建云端 Station", "0/1", "已用 0/1 台"] {
+    if t.find("云端 Station") is None || t.find("2 核 4 GB Linux，未开启") is None { panic("missing cloud slot nav row") }
+    if !collections::arr_filter(t.semantics(), fn(s) { s.role == view::Role::Switch && !s.hidden }).is_empty() {
+      panic("station list must not render any switch")
+    }
+    for label in ["创建云端 Station", "云端 Station 1", "云端 Station 2", "0/1", "已用 0/1 台"] {
       if t.find(label) is Some(_) { panic("unexpected " + label) }
     }
     cloud_audit(t, "slot list " + w.to_string())
-    t.click(.Switch, label="云端 Station")
+    t.tap_text("云端 Station")
     t.run_for(ui::move_most_ms)
-    cloud_expect_create(calls, "platform", "linux", "standard")
-    if t.find("正在启动 2 核 4 GB Linux 云端环境…") is None { panic("missing starting state after toggle") }
+    if sfbase::app.nav.top() != sfbase::Page::Setting(.CloudSlot(1)) { panic("tapping cloud row must open CloudSlot(1)") }
   }
+  // Team limit=3, used=0 -> still only 1 collapsed row
+  let tt = setting_tester(.Stations, 390.0, h=844.0, platform=2, mode="settings-stations-cloud-slot", over=fn(base) {
+    ws_changing(base, [], workspace=fn(w) {
+      let q = settings::obj([("limit", codec::Json::Number(3.0, None)), ("used", codec::Json::Number(0.0, None)), ("size", settings::str("large")), ("scope", settings::str("account"))])
+      ws_said(w, "cloud_station", q)
+    })
+  })
+  tt.run_for(ui::move_most_ms)
+  if tt.find("4 核 8 GB Linux，可用 3 台") is None { panic("missing Team total available note") }
+  for bad in ["云端 Station 1", "云端 Station 2", "云端 Station 3"] {
+    if tt.find(bad) is Some(_) { panic("must collapse Team slots to 1 row, found: " + bad) }
+  }
+  // Team limit=3, used=1 -> "还可开启 2 台"
+  let tm = setting_tester(.Stations, 390.0, h=844.0, platform=2, mode="settings-stations-cloud-slot", over=fn(base) {
+    ws_changing(base, [], workspace=fn(w) {
+      let q = settings::obj([("limit", codec::Json::Number(3.0, None)), ("used", codec::Json::Number(1.0, None)), ("size", settings::str("large")), ("scope", settings::str("account"))])
+      ws_said(w, "cloud_station", q)
+    })
+  })
+  tm.run_for(ui::move_most_ms)
+  if tm.find("4 核 8 GB Linux，还可开启 2 台") is None { panic("missing Team remaining note") }
+}
+
+test "cloud station: CloudSlot detail page hosts OFF switch, config/privacy card, safe mode note, retry/delete, and member read-only" {
+  // Pro (limit=1): OFF (no quota row), ON starting -> cancel confirmation -> deleteServerless
+  let calls : Array[(String, codec::Json)] = []
+  let t = setting_tester(.CloudSlot(1), 1280.0, h=800.0, mode="settings-cloud-slot", over=fn(base) { ws_changing(base, calls) })
+  t.run_for(ui::move_most_ms)
+  for label in ["启用云端 Station", "未开启", "配置", "2 核 4 GB Linux", "数据与隐私", "运行在托管云端而非本地设备，关闭后会销毁云端实例与数据。"] {
+    if t.find(label) is None { panic("missing Pro detail label: " + label) }
+  }
+  if t.find("套餐名额") is Some(_) { panic("Pro limit=1 must hide quota row") }
+  cloud_audit(t, "cloud slot detail off")
+  t.click(.Switch, label="启用云端 Station")
+  t.run_for(ui::move_most_ms)
+  cloud_expect_create(calls, "platform", "linux", "standard")
+  if t.find("正在启动…") is None { panic("detail page did not transition to starting") }
+  cloud_audit(t, "cloud slot detail starting")
+  t.click(.Switch, label="云端 Station")
+  t.run_for(ui::move_most_ms)
+  if t.find("删除云端 Station") is None { panic("starting detail switch did not open cancel confirmation") }
+  ws_press(t, .Button, "删除云端 Station")
+  t.run_for(ui::move_most_ms)
+  let deleted = collections::arr_filter(calls, fn(c) { c.0 == "workspace.deleteServerless" })
+  if deleted.length() != 1 || settings::text(Some(deleted[0].1), "id") != "cloud-1" { panic("detail cancel did not call deleteServerless") }
+  sf::presenters_reset()
+
+  // Team (limit=3, used=0) shows quota row; safe mode locked shows safe mode approval notice
+  let ts = setting_tester(.CloudSlot(1), 1280.0, h=800.0, mode="settings-cloud-slot", over=fn(base) {
+    ws_changing(base, [], workspace=fn(w) {
+      let q = settings::obj([("limit", codec::Json::Number(3.0, None)), ("used", codec::Json::Number(0.0, None)), ("size", settings::str("large")), ("scope", settings::str("account"))])
+      ws_said(w, "cloud_station", q)
+    }, lock=fn(_) {
+      Some(settings::obj([("locked", codec::Json::True)]))
+    })
+  })
+  ts.run_for(ui::move_most_ms)
+  if ts.find("套餐名额") is None || ts.find("已开启 0 / 3 台") is None { panic("missing Team quota row") }
+  if ts.find("当前工作区已开启安全模式，启动后需在受信任设备上批准加入。") is None { panic("missing safe mode note") }
+  cloud_audit(ts, "cloud slot detail team locked")
+  sf::presenters_reset()
+
+  // Member read-only: no switch rendered
+  let tm = setting_tester(.CloudSlot(1), 1280.0, h=800.0, mode="settings-cloud-slot", over=fn(base) {
+    ws_changing(base, [], workspace=fn(w) { ws_said(w, "role", settings::str("member")) })
+  })
+  tm.run_for(ui::move_most_ms)
+  if !collections::arr_filter(tm.semantics(), fn(s) { s.role == view::Role::Switch && !s.hidden }).is_empty() {
+    panic("member must not see toggle switch on CloudSlot detail page")
+  }
+  if tm.find("尚未开启。工作区的所有者或管理员开启后，这台云端 Station 会接入当前工作区。") is None {
+    panic("missing member read-only note")
+  }
+  sf::presenters_reset()
+
+  // Failed pending detail page: full reason + Retry & Delete text buttons (Retry deletes then re-creates)
+  let r_calls : Array[(String, codec::Json)] = []
+  let tf = setting_tester(.CloudPending("cloud-f"), 1280.0, h=800.0, mode="settings-cloud-slot", over=fn(base) {
+    let wrapped = ws_changing(base, r_calls, workspace=fn(w) {
+      let item = settings::obj([("id", settings::str("cloud-f")), ("name", settings::str("云端 Station")), ("station", settings::str("")), ("provider", settings::str("l4es")), ("pool", settings::str("platform")), ("size", settings::str("standard")), ("failed", codec::Json::True), ("failed_code", settings::str("ended"))])
+      ws_said(w, "managed", codec::Json::Array([item]))
+    })
+    sfbase::Source::{ ..wrapped, call: fn(name, params, done) {
+      r_calls.push((name, params))
+      done(Ok(settings::obj([("id", settings::str("cloud-2"))])))
+    } }
+  })
+  tf.run_for(ui::move_most_ms)
+  if tf.find("沙箱在加入工作区前停止了") is None || tf.find("重试") is None || tf.find("删除") is None {
+    panic("failed CloudPending detail page missing reason, Retry or Delete")
+  }
+  tf.click(.Button, label="重试")
+  tf.run_for(ui::move_most_ms)
+  let del_r = collections::arr_filter(r_calls, fn(c) { c.0 == "workspace.deleteServerless" })
+  let add_r = collections::arr_filter(r_calls, fn(c) { c.0 == "workspace.addServerless" })
+  if del_r.length() != 1 || add_r.length() != 1 { panic("retry must delete failed item then addServerless: del=" + del_r.length().to_string() + " add=" + add_r.length().to_string()) }
+  sf::presenters_reset()
 }
 
 test "cloud station: the last slot taken disables only the workspace platform pool, switching back cannot send macOS" {
@@ -321,24 +426,19 @@ test "cloud station: after a downgrade managers can still delete a platform stat
   sf::presenters_reset()
 }
 
-test "cloud station: starting account-scoped row switch can cancel and send workspace.deleteServerless" {
-  let calls : Array[(String, codec::Json)] = []
+test "cloud station: starting account-scoped row in station list is a pure nav item with zero switches" {
   let t = setting_tester(.Stations, 1280.0, h=800.0, mode="settings-stations-cloud-slot", over=fn(base) {
-    ws_changing(base, calls, workspace=fn(w) {
+    ws_changing(base, [], workspace=fn(w) {
       let q = settings::obj([("limit", codec::Json::Number(1.0, None)), ("used", codec::Json::Number(1.0, None)), ("size", settings::str("standard")), ("scope", settings::str("account"))])
       let item = settings::obj([("id", settings::str("cloud-1")), ("name", settings::str("云端 Station")), ("station", settings::str("")), ("provider", settings::str("l4es")), ("pool", settings::str("platform")), ("size", settings::str("standard"))])
       ws_said(ws_said(w, "cloud_station", q), "managed", codec::Json::Array([item]))
     })
   })
   t.run_for(ui::move_most_ms)
-  if t.find("正在启动 2 核 4 GB Linux 云端环境…") is None { panic("missing starting note") }
-  t.click(.Switch, label="云端 Station")
-  t.run_for(ui::move_most_ms)
-  if !calls.is_empty() || t.find("删除云端 Station") is None { panic("starting switch did not open cancel confirmation") }
-  ws_press(t, .Button, "删除云端 Station")
-  t.run_for(ui::move_most_ms)
-  let deleted = collections::arr_filter(calls, fn(c) { c.0 == "workspace.deleteServerless" })
-  if deleted.length() != 1 || settings::text(Some(deleted[0].1), "id") != "cloud-1" { panic("starting switch cancel did not call deleteServerless") }
+  if t.find("正在启动…") is None { panic("missing short starting label") }
+  if !collections::arr_filter(t.semantics(), fn(s) { s.role == view::Role::Switch && !s.hidden }).is_empty() {
+    panic("station list must not render any switch")
+  }
   sf::presenters_reset()
 }
 
@@ -386,7 +486,7 @@ test "cloud station: org-managed platform station detail page hides cloud toggle
   sf::presenters_reset()
 }
 
-test "cloud station: failed account-scoped platform row shows delete button matching confirmation" {
+test "cloud station: failed account-scoped platform row in station list is a pure nav item with no switch or delete button" {
   let t = setting_tester(.Stations, 1280.0, h=800.0, mode="settings-stations-cloud-slot", over=fn(base) {
     ws_changing(base, [], workspace=fn(w) {
       let q = settings::obj([("limit", codec::Json::Number(1.0, None)), ("used", codec::Json::Number(1.0, None)), ("size", settings::str("standard")), ("scope", settings::str("account"))])
@@ -395,7 +495,10 @@ test "cloud station: failed account-scoped platform row shows delete button matc
     })
   })
   t.run_for(ui::move_most_ms)
-  if t.find("删除") is None { panic("failed platform row must show delete button") }
-  if t.find("沙箱在加入工作区前停止了") is None { panic("failed platform row missing failure reason") }
+  if t.find("启动失败") is None { panic("failed platform row missing status label") }
+  if t.find("删除") is Some(_) { panic("failed platform list row must not render delete button") }
+  if !collections::arr_filter(t.semantics(), fn(s) { s.role == view::Role::Switch && !s.hidden }).is_empty() {
+    panic("failed platform list row must not render any switch")
+  }
   sf::presenters_reset()
 }

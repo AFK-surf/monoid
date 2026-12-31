@@ -663,7 +663,7 @@ test "profiles_side_node shows Monoid pool origin (with state tag when troubled)
 }
 
 ///|
-test "stations_side_node shows account-scoped cloud station switch, starting cancel switch, and failed delete button" {
+test "stations_side_node shows pure nav cloud rows with zero switches and updates pending status in place" {
   sfbase::reset()
   sf::set_words(sfbase::fill)
   sf::set_comma_look(true)
@@ -746,10 +746,14 @@ test "stations_side_node shows account-scoped cloud station switch, starting can
     }) |> ignore
   })
   t.draw()
-  // Stage 0: unopened slot visible alongside Willow, audit clean at 280pt, 180pt, and 1.3x
+  // Stage 0: unopened slot visible alongside Willow as a pure nav item (ZERO switches, ZERO buttons)
   if t.find("云端 Station") is None || t.find("2 核 4 GB Linux，未开启") is None {
     sf::set_comma_look(false)
-    panic("sidebar missing unopened cloud station switch row")
+    panic("sidebar missing unopened cloud station nav row")
+  }
+  if !collections::arr_filter(t.semantics(), fn(s) { s.role == view::Role::Switch && !s.hidden }).is_empty() {
+    sf::set_comma_look(false)
+    panic("sidebar must not render any switch")
   }
   for check in [(280.0, 1.0), (180.0, 1.0), (280.0, 1.3)] {
     laid_w.set(check.0)
@@ -759,50 +763,50 @@ test "stations_side_node shows account-scoped cloud station switch, starting can
     issues.extend(t.squeeze_faults())
     if !issues.is_empty() {
       sf::set_comma_look(false)
-      panic("sidebar cloud slot audit failed at \{check.0} \{check.1}: " + issues.join("; "))
+      panic("sidebar cloud slot nav audit failed at \{check.0} \{check.1}: " + issues.join("; "))
     }
   }
   laid_w.set(280.0)
   t.set_font_scale(1.0)
   t.draw()
-  // Toggle ON -> addServerless -> transitions to starting row (Stage 1)
-  t.click(.Switch, label="云端 Station")
+  // Clicking the unopened nav row selects Route::CloudSlot(1)
+  t.tap_text("云端 Station")
   t.run_for(ui::move_most_ms)
-  let added = collections::arr_filter(calls, fn(c) { c.0 == "workspace.addServerless" })
-  if added.length() != 1 || settings::text(Some(added[0].1), "pool") != "platform" {
+  if sfbase::place_pick.get(sfbase::place_key("ws1", "stations")) != Some(settings::Route::CloudSlot(1)) {
     sf::set_comma_look(false)
-    panic("sidebar switch toggle ON did not call addServerless platform")
+    panic("clicking cloud nav row did not pick CloudSlot(1)")
   }
-  if t.find("正在启动 2 核 4 GB Linux 云端环境…") is None {
-    sf::set_comma_look(false)
-    panic("sidebar missing starting state after toggle ON")
-  }
-  // Stage 1: toggle OFF on starting row -> opens confirmation -> sends deleteServerless
-  t.click(.Switch, label="云端 Station")
-  t.run_for(ui::move_most_ms)
-  t.click(.Button, label="删除云端 Station")
-  t.run_for(ui::move_most_ms)
-  let deleted = collections::arr_filter(calls, fn(c) { c.0 == "workspace.deleteServerless" })
-  if deleted.length() != 1 || settings::text(Some(deleted[0].1), "id") != "cloud-1" {
-    sf::set_comma_look(false)
-    panic("sidebar starting switch cancel did not call deleteServerless")
-  }
-  // Stage 1 -> Stage 2 IN-PLACE transition (same id "cloud-1" flipping from starting to failed without removal)
+  // Stage 1: starting row shows pure nav status ("正在启动…"), ZERO switches
   stage.set(1)
   t.draw()
-  if t.find("正在启动 2 核 4 GB Linux 云端环境…") is None {
+  if t.find("正在启动…") is None {
     sf::set_comma_look(false)
-    panic("sidebar did not re-enter starting state")
+    panic("sidebar missing short starting label")
   }
+  if !collections::arr_filter(t.semantics(), fn(s) { s.role == view::Role::Switch && !s.hidden }).is_empty() {
+    sf::set_comma_look(false)
+    panic("sidebar starting row must not render any switch")
+  }
+  // Stage 1 -> Stage 2 IN-PLACE transition (same id "cloud-1" flipping from starting to failed)
   stage.set(2)
   t.draw()
-  if t.find("正在启动 2 核 4 GB Linux 云端环境…") is Some(_) {
+  if t.find("正在启动…") is Some(_) {
     sf::set_comma_look(false)
     panic("sidebar stuck on starting after in-place transition to failed")
   }
-  if t.find("沙箱在加入工作区前停止了") is None || t.find("删除") is None {
+  if t.find("启动失败") is None || t.find("删除") is Some(_) {
     sf::set_comma_look(false)
-    panic("sidebar failed cloud row missing reason or delete button after in-place transition")
+    panic("sidebar failed row must show 启动失败 with no delete button")
+  }
+  if !collections::arr_filter(t.semantics(), fn(s) { s.role == view::Role::Switch && !s.hidden }).is_empty() {
+    sf::set_comma_look(false)
+    panic("sidebar failed row must not render any switch")
+  }
+  t.tap_text("启动失败")
+  t.run_for(ui::move_most_ms)
+  if sfbase::place_pick.get(sfbase::place_key("ws1", "stations")) != Some(settings::Route::CloudPending("cloud-1")) {
+    sf::set_comma_look(false)
+    panic("clicking failed cloud pending row did not pick CloudPending(\"cloud-1\")")
   }
   let issues_failed = t.audit()
   issues_failed.extend(t.squeeze_faults())
@@ -814,7 +818,7 @@ test "stations_side_node shows account-scoped cloud station switch, starting can
 }
 
 ///|
-test "stations_side_node places cloud slot before task rigs and hides it on desktop 0-station onboarding" {
+test "stations_side_node places cloud slot before task rigs and keeps it visible on desktop 0-station onboarding" {
   sfbase::reset()
   sf::set_words(sfbase::fill)
   sf::set_comma_look(true)
@@ -877,13 +881,17 @@ test "stations_side_node places cloud slot before task rigs and hides it on desk
     sf::set_comma_look(false)
     panic("cloud slot must sit before task rigs heading: \{cloud_y} vs \{rig_head_y}")
   }
-  // 0 stations, 0 rigs -> desktop onboarding right pane already renders the cloud switch, sidebar must hide duplicate.
+  // 0 stations, 0 rigs -> desktop left sidebar keeps the pure nav cloud item so users can open its detail page.
   stations.set([])
   rigs.set([])
   t.draw()
-  if t.find("云端 Station") is Some(_) {
+  if t.find("云端 Station") is None {
     sf::set_comma_look(false)
-    panic("sidebar must not duplicate cloud slot on 0-station onboarding")
+    panic("sidebar must list cloud slot nav row on desktop 0-station onboarding")
+  }
+  if !collections::arr_filter(t.semantics(), fn(s) { s.role == view::Role::Switch && !s.hidden }).is_empty() {
+    sf::set_comma_look(false)
+    panic("sidebar must not render switches on 0-station onboarding")
   }
   sf::presenters_reset()
   sf::set_comma_look(false)

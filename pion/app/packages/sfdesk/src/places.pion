@@ -47,6 +47,31 @@ fn place_route(src : sfbase::Source, w : sfbase::Workspace, place : String) -> O
       let hub = settings::hub_of(sfbase::settings_core(src, w), w.id).value
       if hub is Option::None || sfbase::hub_view_of(hub) is Some(_) { Some(settings::Route::Hub) } else { Option::None }
     }
+    Option::Some(.CloudSlot(slot)) => {
+      let core = sfbase::settings_core(src, w)
+      let here = settings::here_of(core, w.id, w.name)
+      let pending = sfpages::cloud_account_pending(core, here)
+      if sfpages::cloud_account_slots(core, here).contains(slot) || !pending.is_empty() {
+        Some(settings::Route::CloudSlot(slot))
+      } else {
+        Option::None
+      }
+    }
+    Option::Some(.CloudPending(id)) => {
+      let core = sfbase::settings_core(src, w)
+      let here = settings::here_of(core, w.id, w.name)
+      match sfpages::cloud_pending_by_id(core, here, id) {
+        Some(m) => {
+          let st = settings::text(Some(m), "station")
+          if st != "" {
+            Some(settings::Route::Station(w.id + "/" + st))
+          } else {
+            Some(settings::Route::CloudPending(id))
+          }
+        }
+        None => Option::None
+      }
+    }
     Option::Some(.Station(a)) => {
       let mut has_station = false
       for s in stations_listed(src, w) {
@@ -152,7 +177,7 @@ fn place_reads(src : sfbase::Source, ws : String, place : String) -> sfbase::Ope
           _ => return Option::None
         }
         let address = match sfbase::place_pick.get(sfbase::place_key(ws, place)) {
-          Option::Some(.StationsOverview) | Option::Some(.Hub) | Option::Some(.Scheduling) => return Option::None
+          Option::Some(.StationsOverview) | Option::Some(.Hub) | Option::Some(.Scheduling) | Option::Some(.CloudSlot(_)) | Option::Some(.CloudPending(_)) => return Option::None
           Option::Some(.Station(a)) => if listed.contains(a) { Option::Some(a) } else { Option::None }
           _ => collections::arr_get(listed, 0)
         }
@@ -244,6 +269,8 @@ enum StationsShown {
   Overview
   Hub
   Scheduling
+  CloudSlot(Int)
+  CloudPending(String)
   Picked(String)
   Reading
   First
@@ -261,6 +288,8 @@ fn stations_place_node(v : view::View, src : sfbase::Source, core : settings::Co
         Some(.StationsOverview) => StationsShown::Overview
         Some(.Hub) => StationsShown::Hub
         Some(.Scheduling) => StationsShown::Scheduling
+        Some(.CloudSlot(s)) => StationsShown::CloudSlot(s)
+        Some(.CloudPending(id)) => StationsShown::CloudPending(id)
         Some(.Station(a)) => Picked(a)
         _ => if sfbase::station_rows(src, w.id).value is Some(_) { StationsShown::First } else { StationsShown::Reading }
       }
@@ -330,7 +359,7 @@ fn stations_place_node(v : view::View, src : sfbase::Source, core : settings::Co
             Option::None => ()
           }
         }, loc="src/sfdesk/places.pion@stillfail")
-      }, at_once=true, keeps_max=4, keep_if=fn(at) { at is StationsShown::Overview || at is StationsShown::Hub || at is StationsShown::Scheduling || at is .Picked(_) }, pin=fn(at) { at == StationsShown::Overview }, loc="src/sfdesk/places.pion@stillfail")
+      }, at_once=true, keeps_max=4, keep_if=fn(at) { at is StationsShown::Overview || at is StationsShown::Hub || at is StationsShown::Scheduling || at is StationsShown::CloudSlot(_) || at is StationsShown::CloudPending(_) || at is .Picked(_) }, pin=fn(at) { at == StationsShown::Overview }, loc="src/sfdesk/places.pion@stillfail")
     }, fn(look) {
       let bk = action_key(shown())
       if bk == "" {
@@ -362,6 +391,20 @@ fn stations_place_node(v : view::View, src : sfbase::Source, core : settings::Co
         sfbase::show_chosen()
       })
       StationsShown::Scheduling => sfpages::scheduling_page_node(p, core, here, on_back=core.pop, frame=frame, said?=said, width=width)
+      StationsShown::CloudSlot(slot) => sfpages::cloud_slot_page_node(p, core, here, slot=slot, pending_id="", open_station=fn(addr) {
+        sfbase::place_pick.put(sfbase::place_key(here().workspace, "stations"), settings::Route::Station(addr))
+        sfbase::show_chosen()
+      }, open_pending=fn(id) {
+        sfbase::place_pick.put(sfbase::place_key(here().workspace, "stations"), settings::Route::CloudPending(id))
+        sfbase::show_chosen()
+      }, on_back=core.pop, frame=frame, said?=said, width=width, tips?=tips)
+      StationsShown::CloudPending(id) => sfpages::cloud_slot_page_node(p, core, here, slot=0, pending_id=id, open_station=fn(addr) {
+        sfbase::place_pick.put(sfbase::place_key(here().workspace, "stations"), settings::Route::Station(addr))
+        sfbase::show_chosen()
+      }, open_pending=fn(next_id) {
+        sfbase::place_pick.put(sfbase::place_key(here().workspace, "stations"), settings::Route::CloudPending(next_id))
+        sfbase::show_chosen()
+      }, on_back=core.pop, frame=frame, said?=said, width=width, tips?=tips)
       StationsShown::Picked(a) => {
         // Release any ahead-read handed over by show_answered after the frame draws
         // (idempotent with station_part_read's own shown_read).
@@ -372,7 +415,7 @@ fn stations_place_node(v : view::View, src : sfbase::Source, core : settings::Co
       .Reading => sfpages::stations_reading_node(p, core, src, here, on_back=core.pop, frame=frame, said?=said, width=width, tips?=tips)
       StationsShown::First => stations_first_node(p, core, here, frame, width, said?=said, tips?=tips)
     }
-  }, at_once=true, keeps_max=4, keep_if=fn(at) { at is StationsShown::Overview || at is StationsShown::Hub || at is StationsShown::Scheduling || at is .Picked(_) }, pin=fn(at) { at == StationsShown::Overview }, on_take=fn(_, at) {
+  }, at_once=true, keeps_max=4, keep_if=fn(at) { at is StationsShown::Overview || at is StationsShown::Hub || at is StationsShown::Scheduling || at is StationsShown::CloudSlot(_) || at is StationsShown::CloudPending(_) || at is .Picked(_) }, pin=fn(at) { at == StationsShown::Overview }, on_take=fn(_, at) {
     { let m = at; match m {
       StationsShown::Picked(a) => ui::after_drawn_frame(fn() { sfbase::shown_read(sfpages::station_shown_at(a)) })
       // (the policy's page kept, taken up again: what stands now read again)

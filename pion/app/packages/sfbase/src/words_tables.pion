@@ -4845,23 +4845,41 @@ let words_keys : String =
 "web-pages.settings.account.git.unset\u{1e}" +
 "web-pages.settings.account.sso\u{1e}" +
 "web-pages.settings.cloud.added\u{1e}" +
+"web-pages.settings.cloud.configLabel\u{1e}" +
 "web-pages.settings.cloud.count\u{1e}" +
 "web-pages.settings.cloud.create\u{1e}" +
 "web-pages.settings.cloud.delete\u{1e}" +
 "web-pages.settings.cloud.deleteConfirm\u{1e}" +
 "web-pages.settings.cloud.deleted\u{1e}" +
 "web-pages.settings.cloud.detailNote\u{1e}" +
+"web-pages.settings.cloud.enableNote\u{1e}" +
+"web-pages.settings.cloud.enableTitle\u{1e}" +
+"web-pages.settings.cloud.firstAccountNote\u{1e}" +
+"web-pages.settings.cloud.firstTeamNote\u{1e}" +
 "web-pages.settings.cloud.full\u{1e}" +
+"web-pages.settings.cloud.goEnable\u{1e}" +
 "web-pages.settings.cloud.included\u{1e}" +
 "web-pages.settings.cloud.large\u{1e}" +
 "web-pages.settings.cloud.mark\u{1e}" +
+"web-pages.settings.cloud.memberOffNote\u{1e}" +
+"web-pages.settings.cloud.noSlotsLeft\u{1e}" +
+"web-pages.settings.cloud.offLabel\u{1e}" +
 "web-pages.settings.cloud.own\u{1e}" +
 "web-pages.settings.cloud.platform\u{1e}" +
+"web-pages.settings.cloud.privacyLabel\u{1e}" +
+"web-pages.settings.cloud.privacyNote\u{1e}" +
+"web-pages.settings.cloud.quotaLabel\u{1e}" +
+"web-pages.settings.cloud.quotaUsed\u{1e}" +
 "web-pages.settings.cloud.ready\u{1e}" +
+"web-pages.settings.cloud.retry\u{1e}" +
+"web-pages.settings.cloud.safeModeNote\u{1e}" +
+"web-pages.settings.cloud.shortStarting\u{1e}" +
+"web-pages.settings.cloud.slotAvailMore\u{1e}" +
+"web-pages.settings.cloud.slotAvailTotal\u{1e}" +
 "web-pages.settings.cloud.slotOff\u{1e}" +
-"web-pages.settings.cloud.slotTitle\u{1e}" +
 "web-pages.settings.cloud.source\u{1e}" +
 "web-pages.settings.cloud.standard\u{1e}" +
+"web-pages.settings.cloud.startingDetail\u{1e}" +
 "web-pages.settings.cloud.startingNote\u{1e}" +
 "web-pages.settings.cloud.title\u{1e}" +
 "web-pages.settings.cloud.withUsage\u{1e}" +
@@ -10792,23 +10810,41 @@ let zh_packed : String =
 "未设置 · 使用各 station 的默认 git 配置\u{1e}" +
 "单点登录账号\u{1e}" +
 "云端 Station 正在启动，就绪后会自动加入。\u{1e}" +
+"配置\u{1e}" +
 "已用 {used}/{limit} 台\u{1e}" +
 "创建云端 Station\u{1e}" +
 "删除云端 Station\u{1e}" +
 "将移除并清空该云端环境中的所有数据，无法恢复。若套餐包含名额，之后可随时重新开启。\u{1e}" +
 "已删除云端 Station\u{1e}" +
 "已接入当前工作区，空闲时自动休眠\u{1e}" +
+"开启后在托管云端启动并接入当前工作区，空闲时自动休眠。\u{1e}" +
+"启用云端 Station\u{1e}" +
+"{spec}，空闲时自动休眠\u{1e}" +
+"{spec}，套餐包含 {limit} 台\u{1e}" +
 "已达上限\u{1e}" +
+"去开启\u{1e}" +
 "可创建 {limit} 台\u{1e}" +
 "4 核 8 GB Linux\u{1e}" +
 "云端\u{1e}" +
+"尚未开启。工作区的所有者或管理员开启后，这台云端 Station 会接入当前工作区。\u{1e}" +
+"当前没有可用的云端 Station 名额。\u{1e}" +
+"未开启\u{1e}" +
 "自有 L4ES\u{1e}" +
 "Monoid 云端\u{1e}" +
+"数据与隐私\u{1e}" +
+"运行在托管云端而非本地设备，关闭后会销毁云端实例与数据。\u{1e}" +
+"套餐名额\u{1e}" +
+"已开启 {used} / {limit} 台\u{1e}" +
 "即开即用，{spec} 云端环境\u{1e}" +
+"重试\u{1e}" +
+"当前工作区已开启安全模式，启动后需在受信任设备上批准加入。\u{1e}" +
+"正在启动…\u{1e}" +
+"{spec}，还可开启 {remaining} 台\u{1e}" +
+"{spec}，可用 {limit} 台\u{1e}" +
 "{spec}，未开启\u{1e}" +
-"云端 Station {n}\u{1e}" +
 "来源\u{1e}" +
 "2 核 4 GB Linux\u{1e}" +
+"正在启动 {spec} 云端环境，就绪后会自动加入当前工作区。\u{1e}" +
 "正在启动 {spec} 云端环境…\u{1e}" +
 "云端 Station\u{1e}" +
 "{ready}。{usage}\u{1e}" +
@@ -16739,23 +16775,41 @@ let zh_tw_packed : String =
 "未設定 · 使用各 station 的預設 git 設定\u{1e}" +
 "單一登入帳號\u{1e}" +
 "雲端 Station 正在啟動，就緒後會自動加入。\u{1e}" +
+"配置\u{1e}" +
 "已用 {used}/{limit} 台\u{1e}" +
 "建立雲端 Station\u{1e}" +
 "刪除雲端 Station\u{1e}" +
 "將移除並清空此雲端環境中的所有資料，無法復原。若方案包含名額，之後可隨時重新開啟。\u{1e}" +
 "已刪除雲端 Station\u{1e}" +
 "已接入目前工作區，閒置時自動休眠\u{1e}" +
+"開啟後在託管雲端啟動並接入目前工作區，閒置時自動休眠。\u{1e}" +
+"啟用雲端 Station\u{1e}" +
+"{spec}，閒置時自動休眠\u{1e}" +
+"{spec}，方案包含 {limit} 台\u{1e}" +
 "已達上限\u{1e}" +
+"去開啟\u{1e}" +
 "可建立 {limit} 台\u{1e}" +
 "4 核心 8 GB Linux\u{1e}" +
 "雲端\u{1e}" +
+"尚未開啟。工作區的擁有者或管理員開啟後，這台雲端 Station 會接入目前工作區。\u{1e}" +
+"目前沒有可用的雲端 Station 名額。\u{1e}" +
+"未開啟\u{1e}" +
 "自有 L4ES\u{1e}" +
 "Monoid 雲端\u{1e}" +
+"資料與隱私\u{1e}" +
+"執行於託管雲端而非本機裝置，關閉後會銷毀雲端執行個體與資料。\u{1e}" +
+"方案名額\u{1e}" +
+"已開啟 {used} / {limit} 台\u{1e}" +
 "即開即用，{spec} 雲端環境\u{1e}" +
+"重試\u{1e}" +
+"目前工作區已開啟安全模式，啟動後需在受信任裝置上核准加入。\u{1e}" +
+"正在啟動…\u{1e}" +
+"{spec}，還可開啟 {remaining} 台\u{1e}" +
+"{spec}，可用 {limit} 台\u{1e}" +
 "{spec}，未開啟\u{1e}" +
-"雲端 Station {n}\u{1e}" +
 "來源\u{1e}" +
 "2 核心 4 GB Linux\u{1e}" +
+"正在啟動 {spec} 雲端環境，就緒後會自動加入目前工作區。\u{1e}" +
 "正在啟動 {spec} 雲端環境…\u{1e}" +
 "雲端 Station\u{1e}" +
 "{ready}。{usage}\u{1e}" +
@@ -22686,23 +22740,41 @@ let en_packed : String =
 "Not set · uses each station's default git config\u{1e}" +
 "Single sign-on account\u{1e}" +
 "The cloud station will join when it finishes starting up.\u{1e}" +
+"Configuration\u{1e}" +
 "{used} of {limit} in use\u{1e}" +
 "Create cloud station\u{1e}" +
 "Delete cloud station\u{1e}" +
 "This removes the cloud station and permanently erases all data in its environment. If your plan includes a slot, you can turn it back on anytime.\u{1e}" +
 "Cloud station deleted\u{1e}" +
 "Connected to this workspace; sleeps automatically when idle\u{1e}" +
+"Starts on managed cloud and connects to this workspace, sleeping automatically when idle.\u{1e}" +
+"Enable cloud station\u{1e}" +
+"{spec}, sleeps automatically when idle\u{1e}" +
+"{spec}, {limit} included in your plan\u{1e}" +
 "Limit reached\u{1e}" +
+"Set up\u{1e}" +
 "Up to {limit} stations\u{1e}" +
 "Linux with 4 cores and 8 GB\u{1e}" +
 "Cloud\u{1e}" +
+"Not turned on yet. A workspace owner or admin can turn it on to connect it to this workspace.\u{1e}" +
+"No cloud station slots are currently available.\u{1e}" +
+"Off\u{1e}" +
 "Your L4ES\u{1e}" +
 "Monoid Cloud\u{1e}" +
+"Data & privacy\u{1e}" +
+"Runs on managed cloud instead of your device. Turning it off destroys the cloud instance and its data.\u{1e}" +
+"Plan slots\u{1e}" +
+"{used} of {limit} enabled\u{1e}" +
 "Ready to use in the cloud. {spec}\u{1e}" +
+"Retry\u{1e}" +
+"Safe mode is on for this workspace. Approve the cloud station from a trusted device after it starts.\u{1e}" +
+"Starting…\u{1e}" +
+"{spec}, {remaining} more available\u{1e}" +
+"{spec}, {limit} available\u{1e}" +
 "{spec}, off\u{1e}" +
-"Cloud station {n}\u{1e}" +
 "Source\u{1e}" +
 "Linux with 2 cores and 4 GB\u{1e}" +
+"Starting cloud environment ({spec}). It will join this workspace automatically once ready.\u{1e}" +
 "Starting cloud environment ({spec})…\u{1e}" +
 "Cloud station\u{1e}" +
 "{ready}. {usage}\u{1e}" +
@@ -28633,23 +28705,41 @@ let ja_packed : String =
 "未設定 · 各 station のデフォルトの git 設定を使用\u{1e}" +
 "シングルサインオンのアカウント\u{1e}" +
 "クラウド Station は起動後に自動で参加します。\u{1e}" +
+"構成\u{1e}" +
 "{limit} 台中 {used} 台を使用中\u{1e}" +
 "クラウド Station を作成\u{1e}" +
 "クラウド Station を削除\u{1e}" +
 "このクラウド環境を削除し、すべてのデータを消去します。元に戻せません。プランに枠が含まれている場合は、いつでも再びオンにできます。\u{1e}" +
 "クラウド Station を削除しました\u{1e}" +
 "このワークスペースに接続済みで、アイドル時に自動でスリープします\u{1e}" +
+"オンにするとマネージドクラウドで起動してこのワークスペースに接続し、アイドル時に自動でスリープします。\u{1e}" +
+"クラウド Station を有効化\u{1e}" +
+"{spec}、アイドル時に自動でスリープします\u{1e}" +
+"{spec}、プランに {limit} 台含まれています\u{1e}" +
 "上限に達しました\u{1e}" +
+"設定する\u{1e}" +
 "最大 {limit} 台\u{1e}" +
 "4 コア、8 GB の Linux\u{1e}" +
 "クラウド\u{1e}" +
+"まだオフです。ワークスペースのオーナーまたは管理者がオンにすると、このクラウド Station が接続されます。\u{1e}" +
+"現在利用できるクラウド Station 枠はありません。\u{1e}" +
+"オフ\u{1e}" +
 "自分の L4ES\u{1e}" +
 "Monoid クラウド\u{1e}" +
+"データとプライバシー\u{1e}" +
+"ローカル端末ではなくマネージドクラウド上で動作します。オフにするとインスタンスとデータは破棄されます。\u{1e}" +
+"プラン枠\u{1e}" +
+"{used} / {limit} 台を有効化済み\u{1e}" +
 "すぐに使える {spec} クラウド環境\u{1e}" +
+"再試行\u{1e}" +
+"このワークスペースではセーフモードが有効です。起動後、信頼済みデバイスから参加を承認してください。\u{1e}" +
+"起動中…\u{1e}" +
+"{spec}、あと {remaining} 台有効化可能\u{1e}" +
+"{spec}、{limit} 台利用可能\u{1e}" +
 "{spec}、オフ\u{1e}" +
-"クラウド Station {n}\u{1e}" +
 "提供元\u{1e}" +
 "2 コア、4 GB の Linux\u{1e}" +
+"{spec} のクラウド環境を起動しています。準備ができると自動でこのワークスペースに参加します。\u{1e}" +
 "{spec} のクラウド環境を起動中…\u{1e}" +
 "クラウド Station\u{1e}" +
 "{ready}。{usage}\u{1e}" +
@@ -34580,23 +34670,41 @@ let ko_packed : String =
 "설정 안 됨 · 각 station의 기본 git 설정 사용\u{1e}" +
 "SSO 계정\u{1e}" +
 "클라우드 Station이 시작되면 자동으로 참여합니다.\u{1e}" +
+"구성\u{1e}" +
 "{limit}대 중 {used}대 사용 중\u{1e}" +
 "클라우드 Station 만들기\u{1e}" +
 "클라우드 Station 삭제\u{1e}" +
 "이 클라우드 환경을 제거하고 모든 데이터를 영구적으로 삭제합니다. 요금제에 슬롯이 포함되어 있다면 언제든 다시 켤 수 있습니다.\u{1e}" +
 "클라우드 Station을 삭제했습니다\u{1e}" +
 "현재 워크스페이스에 연결되어 있으며 유휴 시 자동으로 절전됩니다\u{1e}" +
+"켜면 관리형 클라우드에서 시작해 현재 워크스페이스에 연결되며 유휴 시 자동으로 절전됩니다.\u{1e}" +
+"클라우드 Station 활성화\u{1e}" +
+"{spec}, 유휴 시 자동으로 절전됩니다\u{1e}" +
+"{spec}, 요금제에 {limit}대 포함됨\u{1e}" +
 "한도에 도달했습니다\u{1e}" +
+"켜러 가기\u{1e}" +
 "최대 {limit}대\u{1e}" +
 "4코어 8 GB Linux\u{1e}" +
 "클라우드\u{1e}" +
+"아직 꺼져 있습니다. 워크스페이스 소유자나 관리자가 켜면 이 클라우드 Station이 연결됩니다.\u{1e}" +
+"현재 사용할 수 있는 클라우드 Station 슬롯이 없습니다.\u{1e}" +
+"꺼짐\u{1e}" +
 "내 L4ES\u{1e}" +
 "Monoid 클라우드\u{1e}" +
+"데이터 및 개인정보\u{1e}" +
+"로컬 기기가 아닌 관리형 클라우드에서 실행됩니다. 끄면 클라우드 인스턴스와 데이터가 삭제됩니다.\u{1e}" +
+"요금제 슬롯\u{1e}" +
+"{used} / {limit}대 활성화됨\u{1e}" +
 "바로 쓸 수 있는 {spec} 클라우드 환경\u{1e}" +
+"다시 시도\u{1e}" +
+"현재 워크스페이스에 안전 모드가 켜져 있습니다. 시작 후 신뢰할 수 있는 기기에서 참여를 승인하세요.\u{1e}" +
+"시작 중…\u{1e}" +
+"{spec}, {remaining}대 더 사용 가능\u{1e}" +
+"{spec}, {limit}대 사용 가능\u{1e}" +
 "{spec}, 꺼짐\u{1e}" +
-"클라우드 Station {n}\u{1e}" +
 "공급자\u{1e}" +
 "2코어 4 GB Linux\u{1e}" +
+"{spec} 클라우드 환경을 시작하는 중입니다. 준비되면 현재 워크스페이스에 자동으로 참여합니다.\u{1e}" +
 "{spec} 클라우드 환경 시작 중…\u{1e}" +
 "클라우드 Station\u{1e}" +
 "{ready}. {usage}\u{1e}" +

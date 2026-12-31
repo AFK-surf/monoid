@@ -572,6 +572,16 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
       context_node(p)
       sfpages::scheduling_page_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width)
     })
+    .Setting(.CloudSlot(slot)) =>
+    made("cloud-slot/" + slot.to_string(), fn(p, core, here, _stint, told, _acts) {
+      context_node(p)
+      sfpages::cloud_slot_page_node(p, core, here, slot=slot, pending_id="", open_station=fn(addr) { (core.push)(.Station(addr)) }, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width, tips=tips)
+    })
+    .Setting(.CloudPending(id)) =>
+    made("cloud-pending/" + id, fn(p, core, here, _stint, told, _acts) {
+      context_node(p)
+      sfpages::cloud_slot_page_node(p, core, here, slot=0, pending_id=id, open_station=fn(addr) { (core.push)(.Station(addr)) }, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width, tips=tips)
+    })
     .Setting(.Profiles("")) =>
     made("profiles/", fn(p, core, here, _stint, told, acts) {
       context_node(p)

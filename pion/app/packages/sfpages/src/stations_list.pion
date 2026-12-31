@@ -491,7 +491,14 @@ pub fn stations_first_scene_node(b : view::View, core : settings::Core, here : (
             slot.gap(.Is(ui::Space::px(.S3)), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
             slot.show(fn() { cloud_account_offered(core, here()) }, fn(acct) {
               acct.width_share(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
-              cloud_account_group_node(acct, core, here)
+              cloud_account_first_card_node(acct, core, here, connect_ink, open_slot=fn() {
+                if sf::look_node(acct) is .Narrow {
+                  (core.push)(.CloudSlot(1))
+                } else {
+                  sfbase::place_pick.put(sfbase::place_key(here().workspace, "stations"), settings::Route::CloudSlot(1))
+                  sfbase::show_chosen()
+                }
+              })
             }, loc="src/sfpages/stations_list.pion@stillfail") |> ignore
             slot.show(fn() { ws_l4es_offered(ws().value) || !serverless_legacy_pending(core, here()).is_empty() }, fn(l4es) {
               l4es.width_share(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
@@ -499,7 +506,7 @@ pub fn stations_first_scene_node(b : view::View, core : settings::Core, here : (
             }, loc="src/sfpages/stations_list.pion@stillfail") |> ignore
           },
           cloud_bound=fn() { if quota() is Some(_) { cloud_available(quota()) } else { l4es_bound(core, here()) } },
-          cloud_first=fn() { cloud_account_offered(core, here()) || cloud_available(quota()) },
+          cloud_first=fn() { (sf::look_node(e) is .Narrow && cloud_account_offered(core, here())) || cloud_available(quota()) },
           cloud_pending=fn() { !serverless_pending(core, here()).is_empty() },
           cloud_shown=fn() { cloud_account_offered(core, here()) || ws_l4es_offered(ws().value) },
         )

@@ -58,13 +58,6 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
     q.on_menu(fn(m) {
       sf::menu([Some(sf::menu_item_of(sf::t("web-pages.remote.folders.newTitle") + "…", icon="folder-plus", fn() { sfpages::station_folder_sheet(src, w.id) }))], from=sf::at_point(m.wx, m.wy))
     }) |> ignore
-    let cloud_active_slot : signals::Signal[Option[Int]] = signals::signal(Option::None)
-    let cloud_creating = fn() { settings::is_doing(core, ["workspace.addServerless"], [("workspace", here().workspace)]) }
-    q.reacts(cloud_creating, fn(busy) {
-      if !busy && cloud_active_slot.untracked() is Some(_) {
-        cloud_active_slot.set(Option::None)
-      }
-    })
     let lines_for = fn(folded_of : (String, String) -> Bool) -> Array[PlaceLine[PlaceRowData]] {
       let out = []
       let raw = stations_listed(src, w)
@@ -105,13 +98,11 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
         let prefix = if settings::is_this_machine_of(Some(st), here_id) { "m/" } else if settings::station_console_only(Some(st)) { "c/" } else if settings::station_console_managed(Some(st)) { "k/" } else { "s/" }
         out.push(PlaceLine::{ key: (if groups.is_some() { "fu/" } else { "" }) + prefix + settings::text(Some(st), "station"), data: Some(PlaceRowData::St(st)) })
       }
-      if !settings::stations_first_here(core, here()) {
-        for m in sfpages::cloud_account_pending(core, here()) {
-          out.push(PlaceLine::{ key: "cp/" + settings::text(Some(m), "id"), data: Some(PlaceRowData::St(m)) })
-        }
-        for slot in sfpages::cloud_account_slots(core, here()) {
-          out.push(PlaceLine::{ key: "cs/" + slot.to_string(), data: Option::None })
-        }
+      for m in sfpages::cloud_account_pending(core, here()) {
+        out.push(PlaceLine::{ key: "cp/" + settings::text(Some(m), "id"), data: Some(PlaceRowData::St(m)) })
+      }
+      for slot in sfpages::cloud_account_slots(core, here()) {
+        out.push(PlaceLine::{ key: "cs/" + slot.to_string(), data: Option::None })
       }
       if loose_rigs.length() > 0 && (groups.is_none() || !loose_stations.is_empty()) {
         out.push(PlaceLine::{ key: "rh", data: Option::None })
@@ -138,6 +129,15 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
         Some(.StationsOverview) => Some("ov")
         Some(.Hub) => Some("hb")
         Some(.Scheduling) => Some("sc")
+        Some(.CloudSlot(n)) => {
+          let pending = sfpages::cloud_account_pending(core, here())
+          if !sfpages::cloud_account_slots(core, here()).contains(n) && pending.length() == 1 {
+            Some("cp/" + settings::text(Some(pending[0]), "id"))
+          } else {
+            Some("cs/" + n.to_string())
+          }
+        }
+        Some(.CloudPending(id)) => Some("cp/" + id)
         Some(.Station(a)) => Some(a)
         _ => Option::None
       }
@@ -179,13 +179,18 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
           match data() {
             Some(m) => {
               let item = Some(m)
-              key() + "|" + (if settings::flag(item, "failed") { "1" } else { "0" }) + "|" + settings::text(item, "failed_code") + "|" + settings::text(item, "failed_why") + "|" + settings::text(item, "name") + "|" + settings::text(item, "size")
+              key() + "|" + (if settings::flag(item, "failed") { "1" } else { "0" }) + "|" + settings::text(item, "name") + "|" + settings::text(item, "size")
             }
             None => key()
           }
         }, fn(row_slot, _k) {
           if signals::untracked(data) is Some(m) {
-            sfpages::cloud_pending_side_item_node(row_slot, core, here, list_at, m)
+            let row_key = signals::untracked(key)
+            let pid = utf16::exact_view(row_key, start=3)
+            sfpages::cloud_pending_side_item_node(row_slot, core, here, list_at, m, on=fn() { lit(row_key) }, more=more, press=fn() {
+              sfbase::place_pick.put(sfbase::place_key(w.id, "stations"), settings::Route::CloudPending(pid))
+              sfbase::show_chosen()
+            })
           }
         })
         return
@@ -196,7 +201,10 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
             Ok(n) => n
             Err(_) => 1
           }
-          sfpages::cloud_slot_side_item_node(row_slot, core, here, list_at, slot, cloud_active_slot, cloud_creating)
+          sfpages::cloud_slot_side_item_node(row_slot, core, here, list_at, slot, on=fn() { lit(k) }, more=more, press=fn() {
+            sfbase::place_pick.put(sfbase::place_key(w.id, "stations"), settings::Route::CloudSlot(slot))
+            sfbase::show_chosen()
+          })
         })
         return
       }

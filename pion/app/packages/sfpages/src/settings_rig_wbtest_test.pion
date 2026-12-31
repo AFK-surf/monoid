@@ -165,6 +165,8 @@ fn setting_made(p : view::View, src : sfbase::Source, route : settings::Route, w
       stations_overview_node(p, core, shown, open_updates?=so_test_open_updates.v, on_back=core.pop, frame=frame, width=width)
     }
     .Scheduling => scheduling_page_node(p, core, here, on_back=core.pop, frame=frame, width=width)
+    .CloudSlot(slot) => cloud_slot_page_node(p, core, here, slot=slot, pending_id="", open_station=fn(addr) { (core.push)(.Station(addr)) }, on_back=core.pop, frame=frame, width=width)
+    .CloudPending(id) => cloud_slot_page_node(p, core, here, slot=0, pending_id=id, open_station=fn(addr) { (core.push)(.Station(addr)) }, on_back=core.pop, frame=frame, width=width)
     .Profiles(only) => profiles_list_node(p, core, here, only, on_back=core.pop, frame=frame, width=width)
     .ProfilesOverview => profiles_overview_node(p, core, here, on_back=core.pop, frame=frame, width=width)
     .ProfilesManage(only) => profiles_manage_node(p, src, core, here, only, on_back=core.pop, frame=frame, width=width)
