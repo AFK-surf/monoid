@@ -49,8 +49,9 @@ test "plane disk writer: async failure sets flags and retries trust.json and rel
     debug_assert(station_sys::lstat_raw(dir + "/rescue/trust.json") is None, "no trust.json after failure")
 
     p.take_relay_token("h.p.s", WR_SECS + 3600L, WR_SECS)
-    pdw_wait_bit(gate, SLOT_RELAY)
+    pdw_wait_mask(gate, SLOT_RELAY | SLOT_MESH_RELAY)
     debug_assert(gate.relay_writes.load() == 0, "first relay write failed")
+    debug_assert(gate.mesh_relay_writes.load() == 1, "mesh relay token still persisted")
     debug_assert(station_sys::lstat_raw(dir + "/rescue/relay-token") is None, "no relay-token after failure")
 
     gate.fail_mask.store(0)
@@ -354,4 +355,86 @@ test "plane disk writer: P2-1 peers failure warns and retries snapshot; P2-2 rem
   debug_assert(rescue_file_capped(dir + "/rescue/peers.json").unwrap_or("").contains(peer_key.id), "peers.json persisted after retry")
   debug_assert(rescue_file_capped(dir + "/rescue/trust.json").unwrap_or("").contains("\"workspaces\":[]"), "removed trust.json persisted after retry")
   pdw_cleanup(dir)
+}
+
+test "plane disk writer: mesh_relay_token failure warns via relay_look, promotes on stop, and retries atomically" (w : World) {
+  station_sys::set_world(w)
+  let self_key = rescue_parity_key(0x71)
+  let peer_key = rescue_parity_key(0x72)
+
+  // 1. Runtime write failure is consumed by relay_look and logged to p.said without clearing r.token.
+  let dir_a = pdw_tmp("mesh-relay-fail-warn")
+  let gate_a = PlaneDiskGate::new()
+  gate_a.fail_mask.store(SLOT_MESH_RELAY)
+  scope(w, fn(s : Scope) -> Unit {
+    let dw = PlaneDiskWriter::start(s, AtomicInt::new(0), gate=Some(gate_a))
+    let p = pdw_plane_with_writer(dir_a, self_key, peer_key.id, dw)
+    p.ways_sync.relay.load(dir_a, WR_SECS * 1000L)
+    p.take_relay_token("tok.mesh.1", WR_SECS + 3600L, WR_SECS)
+    pdw_wait_bit(gate_a, SLOT_MESH_RELAY)
+    debug_assert(gate_a.mesh_relay_writes.load() == 0, "first mesh relay write failed")
+    debug_assert(p.ways_sync.relay.token == "tok.mesh.1", "in-memory token preserved on disk failure")
+    p.relay_look(1000L)
+    debug_assert(p.said.contains("the relay token was not kept"), "relay_look logged mesh relay token failure")
+    // Consumed once; second relay_look must not duplicate the warning.
+    let said_after = p.said.length()
+    p.relay_look(1001L)
+    debug_assert(p.said.length() == said_after, "mesh relay failure consumed once")
+    // 2. Pre-stop failure with no next tick is promoted and retried on begin_stop.
+    gate_a.fail_mask.store(0)
+    let fails = dw.flush_and_stop(drop_presence=true)
+    debug_assert(fails.length() == 0, "promoted mesh_relay_token recovered on stop")
+  })
+  let want_a = station_cloud::relay_token_file_text("tok.mesh.1", WR_SECS + 3600L)
+  debug_assert(rescue_file_capped(dir_a + "/mesh/relay-token.json").unwrap_or("") == want_a, "promoted mesh relay token persisted")
+  pdw_assert_mode_if_posix(dir_a + "/mesh/relay-token.json", 384, "promoted mesh/relay-token.json mode 0600")
+  pdw_cleanup(dir_a)
+
+  // 3. Persistent failure reports "mesh_relay_token" in final_failures.
+  let dir_b = pdw_tmp("mesh-relay-persist-fail")
+  let gate_b = PlaneDiskGate::new()
+  gate_b.fail_mask.store(SLOT_MESH_RELAY)
+  scope(w, fn(s : Scope) -> Unit {
+    let dw = PlaneDiskWriter::start(s, AtomicInt::new(0), gate=Some(gate_b))
+    dw.submit_mesh_relay_token(dir_b, station_cloud::relay_token_file_text("tok.bad", WR_SECS + 3600L))
+    pdw_wait_bit(gate_b, SLOT_MESH_RELAY)
+    let fails = dw.flush_and_stop(drop_presence=true)
+    debug_assert(fails.contains("mesh_relay_token"), "persistent failure reported mesh_relay_token")
+  })
+  pdw_cleanup(dir_b)
+
+  // 4. Atomic stop retry when begin_stop lands at SLOT_AFTER_FAIL.
+  let dir_c = pdw_tmp("mesh-relay-atomic-ok")
+  let gate_c = PlaneDiskGate::new()
+  gate_c.block_mask.store(SLOT_AFTER_FAIL)
+  gate_c.fail_once_mask.store(SLOT_MESH_RELAY)
+  scope(w, fn(s : Scope) -> Unit {
+    let dw = PlaneDiskWriter::start(s, AtomicInt::new(0), gate=Some(gate_c))
+    dw.submit_mesh_relay_token(dir_c, station_cloud::relay_token_file_text("tok.atomic", WR_SECS + 3600L))
+    match gate_c.entered.recv_timeout(5000L) { Ok(Some(b)) if b == SLOT_AFTER_FAIL => (); _ => panic("after-fail gate") }
+    dw.begin_stop(drop_presence=true)
+    gate_c.block_mask.store(0)
+    let _ = gate_c.release.send(())
+    let fails = dw.wait_stopped()
+    debug_assert(fails.length() == 0, "atomic lock decision ran 2nd retry for mesh_relay_token and recovered")
+  })
+  let want_c = station_cloud::relay_token_file_text("tok.atomic", WR_SECS + 3600L)
+  debug_assert(rescue_file_capped(dir_c + "/mesh/relay-token.json").unwrap_or("") == want_c, "atomic retry persisted mesh relay token")
+  pdw_cleanup(dir_c)
+
+  let dir_d = pdw_tmp("mesh-relay-atomic-fail")
+  let gate_d = PlaneDiskGate::new()
+  gate_d.block_mask.store(SLOT_AFTER_FAIL)
+  gate_d.fail_mask.store(SLOT_MESH_RELAY)
+  scope(w, fn(s : Scope) -> Unit {
+    let dw = PlaneDiskWriter::start(s, AtomicInt::new(0), gate=Some(gate_d))
+    dw.submit_mesh_relay_token(dir_d, station_cloud::relay_token_file_text("tok.fail", WR_SECS + 3600L))
+    match gate_d.entered.recv_timeout(5000L) { Ok(Some(b)) if b == SLOT_AFTER_FAIL => (); _ => panic("after-fail gate") }
+    dw.begin_stop(drop_presence=true)
+    gate_d.block_mask.store(0)
+    let _ = gate_d.release.send(())
+    let fails = dw.wait_stopped()
+    debug_assert(fails.contains("mesh_relay_token"), "persistent atomic retry recorded mesh_relay_token")
+  })
+  pdw_cleanup(dir_d)
 }

@@ -508,14 +508,18 @@ fn Plane::hub_peer_frame(self : Plane, frame : base_codec::Json, now : Int64, se
         None => ()
       }
       let mut mem_changed = false
+      let record_items : Array[base_codec::Json] = []
+      let pending_marks : Map[String, base_codec::Json] = Map::new()
       match base_codec::json_get(frame, "items") {
         Some(Arr(items)) => {
           for item in items {
-            if self.hub_take_state(ws, item, now, secs, notify_memory=false) { mem_changed = true }
+            if self.hub_take_state(ws, item, now, secs, notify_memory=false, record_batch=Some(record_items), pending_marks=Some(pending_marks)) { mem_changed = true }
           }
         }
         _ => ()
       }
+      self.hub_take_records_batch(ws, record_items)
+      let _ = self.hub_commit_marks(pending_marks, ws)
       let seq = hub_number(frame, "headSeq")
       if seq > self.hub.heads.get(ws).unwrap_or(0L) { self.hub.heads.set(ws, seq) }
       // Publish readiness only after the whole snapshot, including an empty one.
@@ -538,7 +542,7 @@ fn Plane::hub_peer_frame(self : Plane, frame : base_codec::Json, now : Int64, se
   }
 }
 
-fn Plane::hub_take_state(self : Plane, ws : String, item : base_codec::Json, now : Int64, secs : Int64, notify_memory~ : Bool = true) -> Bool {
+fn Plane::hub_take_state(self : Plane, ws : String, item : base_codec::Json, now : Int64, secs : Int64, notify_memory~ : Bool = true, record_batch~ : Option[Array[base_codec::Json]] = None, pending_marks~ : Option[Map[String, base_codec::Json]] = None) -> Bool {
   let h = self.hub
   if !h.announced.contains(ws) || self.hub_locked(ws, secs) { return false }
   let kind = hub_text(item, "kind")
@@ -579,7 +583,10 @@ fn Plane::hub_take_state(self : Plane, ws : String, item : base_codec::Json, now
     return remote
   }
   if kind == "records" {
-    self.hub_take_record(ws, key, value, deleted)
+    match record_batch {
+      Some(batch) => self.hub_stage_record(ws, key, value, deleted, batch)
+      None => self.hub_take_record(ws, key, value, deleted)
+    }
     return false
   }
   if from == self.client.key.id || deleted { return false }
@@ -587,7 +594,10 @@ fn Plane::hub_take_state(self : Plane, ws : String, item : base_codec::Json, now
     let req = base_codec::json_obj([("method", base_codec::json_str("ways.put")), ("record", value)])
     let _ = self.handle_peer_ways_rpc(ws, req, now, secs)
   } else if kind == "marks" && key == from {
-    self.hub_take_mark(key, value, ws)
+    match pending_marks {
+      Some(pm) => { let _ = hub_stage_mark(h.marks, pm, key, value) }
+      None => { let _ = self.hub_take_mark(key, value, ws) }
+    }
   } else if kind == HUB_SCHED_KIND && key == from {
     // (a station speaks of the policy it keeps only under its own key: the hub lets no other write it)
     self.hub_take_sched(ws, from, value, now)

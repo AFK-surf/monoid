@@ -134,10 +134,20 @@ fn WsRecordsStore::merge(self : WsRecordsStore, ws : String, rows : Array[base_c
   }
   if taken.length() == 0 { return Ok((0, self.rev(ws))) }
   let db = match self.open() { Ok(d) => d; Err(e) => return Err(e) }
+  // Read-only precheck before entering BEGIN IMMEDIATE so already-level sync batches do zero write transactions or fsync.
+  let winners : Array[ws_records::WireRow] = []
+  for w in taken {
+    let cur = match wsr_get(db, ws, w.kind, w.realm, w.owner, w.id) { Ok(c) => c; Err(e) => return Err(e) }
+    let kept = match cur { Some(c) => Some((c.updated_at, c.updated_by)); None => None }
+    if ws_records::record_wins(w.updated_at, w.updated_by, kept) { winners.push(w) }
+  }
+  if winners.length() == 0 {
+    return match wsr_rev(db, ws) { Ok(r) => Ok((0, r)); Err(e) => Err(e) }
+  }
   db.tx_err(fn(tx : sql_db::Db) -> Result[(Int, Int64), String] {
     let mut rev = match wsr_rev(tx, ws) { Ok(r) => r; Err(e) => return Err(e) }
     let mut changed = 0
-    for w in taken {
+    for w in winners {
       let cur = match wsr_get(tx, ws, w.kind, w.realm, w.owner, w.id) { Ok(c) => c; Err(e) => return Err(e) }
       let kept = match cur { Some(c) => Some((c.updated_at, c.updated_by)); None => None }
       if !ws_records::record_wins(w.updated_at, w.updated_by, kept) { continue }
