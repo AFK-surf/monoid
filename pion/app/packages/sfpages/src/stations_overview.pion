@@ -168,11 +168,9 @@ fn so_meter_names(kind : Int) -> Array[String] {
 }
 
 fn so_meter_find(ms : Array[core_bus::TypedMeter], kind : Int) -> Option[core_bus::TypedMeter] {
-  if ms.length() >= 3 {
-    return collections::arr_get(ms, kind)
-  }
   let names = so_meter_names(kind)
-  collections::arr_iter(ms).find_first(fn(m) { names.contains(m.short) })
+  let found = collections::arr_iter(ms).find_first(fn(m) { names.contains(m.short) })
+  if found is Some(_) || ms.length() < 3 { found } else { collections::arr_get(ms, kind) }
 }
 
 fn so_meter(st : core_bus::TypedStationRow, kind : Int, busy : Bool) -> Option[core_bus::TypedMeter] {
