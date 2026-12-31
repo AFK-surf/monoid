@@ -293,6 +293,7 @@ test "Missing local transcript chunk emits non-PII branch diagnostics, stepped/r
     ("name", base_codec::json_str("Custom")),
     ("endpoint", base_codec::json_str(target.endpoint)),
     ("bucket", base_codec::json_str(target.bucket)),
+    ("prefix", base_codec::json_str(target.prefix)),
     ("accessKeyId", base_codec::json_str(target.access_key_id)),
     ("secretAccessKey", base_codec::json_str(target.secret_access_key)),
     ("encryptionKey", base_codec::json_str(target.encryption_key)),
