@@ -18,7 +18,7 @@ test "history_sidecar_pr8a_b: P1-2 exhausted unstable racy_retry still wakes and
   rhs_assert(host_native::acquire_shell(dir + "/shell"), "acquire shell")
   let (db_path, db) = rhs_open_db(dir)
   let paths = pr8a_seed_sessions(dir, db, 3)
-  let wall = host_shim::wall_ms() + 10000L
+  let wall = rhs_stable_wall(w, paths)
 
   rhs_run_builder_to_idle(ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true), db, HistorySidecarWorkerState::new(), w, wall, [])
   let b = ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true)
@@ -30,8 +30,7 @@ test "history_sidecar_pr8a_b: P1-2 exhausted unstable racy_retry still wakes and
   let now0 = 1000L
   st.enqueue_racy_retry(paths[0], "claude", now0, force_rebuild=true, attempts=4)
   let due1 = st.racy_retry[0].2
-  let live_wall = host_shim::wall_ms()
-  let unstable_wall = live_wall - 5000L
+  let unstable_wall = rhs_stable_wall(w, [paths[0]]) - 1L
   match b.step_history_sidecar(Some(db), st, now_ms=fn() -> Int64 { due1 }, wall_override=Some(fn() -> Int64 { unstable_wall }), w_opt=Some(w)) {
     Ok(true) => ()
     Ok(false) => panic("expected idle Ok(true) after exhausting racy_retry in v3")
@@ -52,7 +51,7 @@ test "history_sidecar_pr8a_b: P1-3 staged fid promoted after freeze is not rebui
   rhs_assert(host_native::acquire_shell(dir + "/shell"), "acquire shell")
   let (db_path, db) = rhs_open_db(dir)
   let paths = pr8a_seed_sessions(dir, db, 1)
-  let wall = host_shim::wall_ms() + 10000L
+  let mut wall = rhs_stable_wall(w, paths)
 
   rhs_run_builder_to_idle(ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true), db, HistorySidecarWorkerState::new(), w, wall, [])
   let g1 = builders_search::history_v3_seg_db_path(dir, 1L)
@@ -77,6 +76,7 @@ test "history_sidecar_pr8a_b: P1-3 staged fid promoted after freeze is not rebui
     Err(e) => panic("open v3 HistorySidecarWriter: " + e)
   }
   let body_sz = rhsv8_write_rich(paths[0], 5242880L, "P13_HEAD_01", "P13_MID_02", "P13_TAIL_03")
+  wall = rhs_stable_wall(w, [paths[0]], prior=wall)
   rhs_assert(body_sz >= 5242880L, "rich file >= 5 MiB for staged commit")
   let mut p13_calls = 0
   let p13_cancel = Some(fn() -> Bool {
@@ -108,7 +108,7 @@ test "history_sidecar_pr8a_b: P1-4 resumed unpublished compaction gen heals afte
   rhs_assert(host_native::acquire_shell(dir + "/shell"), "acquire shell")
   let (db_path, db) = rhs_open_db(dir)
   let paths = pr8a_seed_sessions(dir, db, 2)
-  let wall = host_shim::wall_ms() + 10000L
+  let mut wall = rhs_stable_wall(w, paths)
 
   let b0 = ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true)
   let st0 = HistorySidecarWorkerState::new()
@@ -132,6 +132,7 @@ test "history_sidecar_pr8a_b: P1-4 resumed unpublished compaction gen heals afte
   let wr_bp0 = match builders_search::HistorySidecarWriter::open(bpg1, bp_main_p, format_version=builders_search::HISTORY_SIDECAR_FORMAT_V3) { Ok(x) => x; Err(e) => panic(e) }
   let bp_fp = bp_paths[0]
   rhs_write(bp_fp, pr8a_single_line_multi_entry_overflow("bp_ov"))
+  wall = rhs_stable_wall(w, [bp_fp], prior=wall)
   let _ = wr_bp0.index_file(bp_fp, "claude", world=Some(w), wall_ms=wall)
   let bp_fid = wr_bp0.file_id()
   wr_bp0.close()
@@ -175,7 +176,7 @@ test "history_sidecar_pr8a_b: Round 4 P1-2 retained writer with need_prune_on_op
   rhs_assert(host_native::acquire_shell(dir + "/shell"), "acquire shell")
   let (db_path, db) = rhs_open_db(dir)
   let paths = pr8a_seed_sessions(dir, db, 1)
-  let wall = host_shim::wall_ms() + 10000L
+  let mut wall = rhs_stable_wall(w, paths)
 
   // Step 1: seed unsealed hot seg 1 with file A (fid=1) and orphan status=1 staged row for file B (fid=2).
   let g1 = builders_search::history_v3_seg_db_path(dir, 1L)
@@ -184,6 +185,7 @@ test "history_sidecar_pr8a_b: Round 4 P1-2 retained writer with need_prune_on_op
   let _ = wr_tmp.index_file(paths[0], "claude", world=Some(w), wall_ms=wall)
   let b_fp = dir + "/orphan_b.jsonl"
   let b_sz = rhsv8_write_rich(b_fp, 5242880L, "R4B_H", "R4B_M", "R4B_T")
+  wall = rhs_stable_wall(w, [b_fp], prior=wall)
   rhs_assert(b_sz >= 5242880L, "orphan B >= 5 MiB")
   let tmp_cancel = Some(fn() -> Bool { wr_tmp.has_in_session_staged() })
   match wr_tmp.index_file(b_fp, "claude", world=Some(w), trust_append_only=true, wall_ms=wall, is_cancelled=tmp_cancel) {

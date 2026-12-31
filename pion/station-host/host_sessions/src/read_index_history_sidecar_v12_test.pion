@@ -84,7 +84,7 @@ test "history_sidecar_v12: writer stop_word interrupts open/prune/verify without
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
   let (db_path, db) = rhs_open_db(dir)
   let paths = rhsv12_seed_sessions(w, dir, db, 1)
-  let wall = host_shim::wall_ms() + 10000L
+  let mut wall = rhs_stable_wall(w, paths)
 
   let stop = host_runtime::CancelToken::new()
   let b = ReadIndexBuilder::new(db_path, stop, handover_open=true)
@@ -131,6 +131,7 @@ test "history_sidecar_v12: writer stop_word interrupts open/prune/verify without
   // inside the active row-stepping callback while returning false.
   let rich_mid = dir + "/rich_mid.jsonl"
   let _ = rhsv8_write_rich(rich_mid, 5242880L, "R3_MID_A", "R3_MID_B", "R3_MID_C")
+  wall = rhs_stable_wall(w, [rich_mid], prior=wall)
   let wr_seed = match builders_search::HistorySidecarWriter::open(g1, db_path, format_version=builders_search::HISTORY_SIDECAR_FORMAT_V3) {
     Ok(x) => x
     Err(e) => panic("open wr_seed: " + e)
@@ -199,8 +200,8 @@ test "history_sidecar_v12: interrupted startup_unsealed keeps gen 1, no backoff,
   let dir = rhs_tmp("rhsv12-startup-int")
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
   let (db_path, db) = rhs_open_db(dir)
-  let _ = rhsv12_seed_sessions(w, dir, db, 2)
-  let wall = host_shim::wall_ms() + 10000L
+  let paths0 = rhsv12_seed_sessions(w, dir, db, 2)
+  let mut wall = rhs_stable_wall(w, paths0)
 
   let stop0 = host_runtime::CancelToken::new()
   let b0 = ReadIndexBuilder::new(db_path, stop0, handover_open=true)
@@ -214,6 +215,7 @@ test "history_sidecar_v12: interrupted startup_unsealed keeps gen 1, no backoff,
   let fid_old = sql_db::file_id_of(g1).unwrap_or("")
   debug_assert(sql_db::unlink_file(seal1), "unlink seal1")
   rhss_replace_with_fresh_inode(w, g1)
+  wall = rhs_stable_wall(w, [g1], prior=wall)
   let fid_fresh = sql_db::file_id_of(g1).unwrap_or("")
   debug_assert(fid_fresh != "" && fid_fresh != fid_old, "fresh inode fid")
   rhss_update_manifest_seg_fid(w, dir, fid_old, fid_fresh)
@@ -283,7 +285,7 @@ test "history_sidecar_v12: periodic checkpoint+seal mid-scan resumes seamlessly 
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
   let (db_path, db) = rhs_open_db(dir)
   let paths = rhsv12_seed_sessions(w, dir, db, 4)
-  let wall = host_shim::wall_ms() + 10000L
+  let wall = rhs_stable_wall(w, paths)
 
   // Initial cold build seals gen 1.
   let stop = host_runtime::CancelToken::new()
@@ -295,11 +297,11 @@ test "history_sidecar_v12: periodic checkpoint+seal mid-scan resumes seamlessly 
   let fid1 = sql_db::file_id_of(g1).unwrap_or("")
 
   // Append fresh lines to all 4 files so each scan step commits a dirty delta.
-  let wall2 = wall + 10000L
   for i in 0..<4 {
     rhs_write(paths[i], rhs_make_line("2026-10-18T08:00:00Z", "v12 base token V12_BASE_" + (i + 1).to_string()) +
       rhs_make_line("2026-10-18T09:00:00Z", "v12 delta token V12_DELTA_" + (i + 1).to_string()))
   }
+  let mut wall2 = rhs_stable_wall(w, paths, prior=wall)
 
   let fake_now : Array[Int64] = [10000L]
   let now_fn = fn() -> Int64 { fake_now[0] }
@@ -364,6 +366,7 @@ test "history_sidecar_v12: periodic checkpoint+seal mid-scan resumes seamlessly 
   // Guard B: has_in_session_staged() == true MUST NOT periodic-seal.
   let big_f = dir + "/big_staged.jsonl"
   let _ = rhsv8_write_rich(big_f, 5242880L, "V12_BIG_1", "V12_BIG_2", "V12_BIG_3")
+  wall2 = rhs_stable_wall(w, [big_f], prior=wall2)
   let st_stg = HistorySidecarWorkerState::new()
   let wr_stg = match st_stg.ensure_writer_open(dir, db_path, fn() -> Int64 { clock_monotonic_us() }, wall2, now_ms=1000L) {
     Ok(x) => x
@@ -391,6 +394,7 @@ test "history_sidecar_v12: periodic checkpoint+seal mid-scan resumes seamlessly 
   }
   let _ = wr_busy.set_busy_timeout_ms(50)
   rhs_write(paths[0], rhs_make_line("2026-10-18T10:00:00Z", "v12 busy seal token V12_BUSY_TOK"))
+  wall2 = rhs_stable_wall(w, [paths[0]], prior=wall2)
   debug_assert(wr_busy.index_file(paths[0], "claude", world=Some(w), wall_ms=wall2, force_rebuild=true).is_ok(), "dirty writer before busy seal")
   st_busy.dirty = true
   st_busy.last_seal_ms = 1000L
@@ -423,7 +427,7 @@ test "history_sidecar_v12: flush_and_close(stop) seals small WAL after stop_word
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
   let (db_path, db) = rhs_open_db(dir)
   let paths = rhsv12_seed_sessions(w, dir, db, 1)
-  let wall = host_shim::wall_ms() + 10000L
+  let wall = rhs_stable_wall(w, paths)
 
   // Seed published gen 1.
   let stop0 = host_runtime::CancelToken::new()
@@ -433,7 +437,7 @@ test "history_sidecar_v12: flush_and_close(stop) seals small WAL after stop_word
   rhs_run_builder_to_idle(b0, db, st0, w, wall, logs0)
   let g1 = builders_search::history_v3_seg_db_path(dir, 1L)
   let fid1 = sql_db::file_id_of(g1).unwrap_or("")
-  let wall2 = wall + 10000L
+  let mut wall2 = rhs_stable_wall(w, [g1], prior=wall)
 
   // 3a. Small WAL (<= 16 MiB) + ReadIndexBuilder::stop() called -> stop_off + 50ms timeout -> writes valid .seal.
   let stop_a = host_runtime::CancelToken::new()
@@ -445,6 +449,7 @@ test "history_sidecar_v12: flush_and_close(stop) seals small WAL after stop_word
     Err(e) => panic("open wr_a: " + e)
   }
   rhs_write(paths[0], rhs_make_line("2026-10-18T11:00:00Z", "v12 stop small wal V12_STOP_SMALL"))
+  wall2 = rhs_stable_wall(w, [paths[0]], prior=wall2)
   debug_assert(wr_a.index_file(paths[0], "claude", world=Some(w), wall_ms=wall2, force_rebuild=true).is_ok(), "index wr_a")
   st_a.dirty = true
   let wal_a = builders_search::history_sidecar_wal_bytes(g1)
@@ -472,6 +477,7 @@ test "history_sidecar_v12: flush_and_close(stop) seals small WAL after stop_word
     Err(e) => panic("open wr_b: " + e)
   }
   rhs_write(paths[0], rhs_make_line("2026-10-18T12:00:00Z", "v12 stop large wal V12_STOP_LARGE"))
+  wall2 = rhs_stable_wall(w, [paths[0]], prior=wall2)
   debug_assert(wr_b.index_file(paths[0], "claude", world=Some(w), wall_ms=wall2, force_rebuild=true).is_ok(), "index wr_b")
   st_b.dirty = true
   debug_assert(builders_search::history_sidecar_wal_bytes(g1) > 1L, "wal_b > 1L")
@@ -519,8 +525,8 @@ test "history_sidecar_v12: R2 stop during Step 3 publish, periodic interrupt, pr
   let dir_p0 = rhs_tmp("rhsv12-r2-p0")
   debug_assert(host_native::acquire_shell(dir_p0 + "/shell"), "acquire shell p0")
   let (db_p0_path, db_p0) = rhs_open_db(dir_p0)
-  let _ = rhsv12_seed_sessions(w, dir_p0, db_p0, 1)
-  let wall = host_shim::wall_ms() + 10000L
+  let paths0 = rhsv12_seed_sessions(w, dir_p0, db_p0, 1)
+  let wall = rhs_stable_wall(w, paths0)
   let stop_p0 = host_runtime::CancelToken::new()
   let b_p0 = ReadIndexBuilder::new(db_p0_path, stop_p0, handover_open=true)
   let st_p0 = HistorySidecarWorkerState::new()
@@ -566,17 +572,18 @@ test "history_sidecar_v12: R2 stop during Step 3 publish, periodic interrupt, pr
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire shell r2")
   let (db_path, db) = rhs_open_db(dir)
   let paths = rhsv12_seed_sessions(w, dir, db, 2)
-  let wall2 = wall + 10000L
+  let mut wall2 = rhs_stable_wall(w, paths)
 
   // Seed published seg 1 with non-zero WAL via close_no_ckpt.
   let stop0 = host_runtime::CancelToken::new()
   let b0 = ReadIndexBuilder::new(db_path, stop0, handover_open=true)
   let st0 = HistorySidecarWorkerState::new()
-  rhs_run_builder_to_idle(b0, db, st0, w, wall, [])
+  rhs_run_builder_to_idle(b0, db, st0, w, wall2, [])
   let g1 = builders_search::history_v3_seg_db_path(dir, 1L)
   let fid1 = sql_db::file_id_of(g1).unwrap_or("")
   let wr_wal = match builders_search::HistorySidecarWriter::open(g1, db_path, format_version=builders_search::HISTORY_SIDECAR_FORMAT_V3) { Ok(x) => x; Err(e) => panic(e) }
   rhs_write(paths[0], rhs_make_line("2026-10-18T13:00:00Z", "r2 wal frame R2_WAL_FRAME"))
+  wall2 = rhs_stable_wall(w, [paths[0]], prior=wall2)
   debug_assert(wr_wal.index_file(paths[0], "claude", world=Some(w), wall_ms=wall2, force_rebuild=true).is_ok(), "write WAL frame")
   wr_wal.close_no_ckpt()
   debug_assert(builders_search::history_sidecar_wal_bytes(g1) > 0L, "WAL > 0 before prune interrupt")
@@ -630,6 +637,7 @@ test "history_sidecar_v12: R2 stop during Step 3 publish, periodic interrupt, pr
     Err(e) => panic("P1-1 open: " + e)
   }
   rhs_write(paths[1], rhs_make_line("2026-10-18T14:00:00Z", "r2 periodic int R2_PERIODIC_INT"))
+  wall2 = rhs_stable_wall(w, [paths[1]], prior=wall2)
   debug_assert(wr_ps.index_file(paths[1], "claude", world=Some(w), wall_ms=wall2, force_rebuild=true).is_ok(), "P1-1 index")
   st_ps.dirty = true
   st_ps.last_seal_ms = 1000L
@@ -657,6 +665,7 @@ test "history_sidecar_v12: R2 stop during Step 3 publish, periodic interrupt, pr
   debug_assert(st_rb.active_gen == 1L, "R3-P1: opened seg 1")
   debug_assert(match wr_rb.verify_integrity() { Ok(true) => true; _ => false }, "R3-P1 verify")
   rhs_write(paths[0], rhs_make_line("2026-10-18T15:00:00Z", "r3 rollback seal R3_RB_TOK"))
+  wall2 = rhs_stable_wall(w, [paths[0]], prior=wall2)
   let rb_fired : Array[Bool] = [false]
   let rb_cancel = Some(fn() -> Bool {
     if !rb_fired[0] && sql_db::file_stat_of(seal1_path).is_none() {
