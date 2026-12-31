@@ -16,7 +16,7 @@ import "base_codec"
 import "sql"
 
 /// Fail-closed cap on `profiled.profiles` slots allocated by `items_made`: prevents corrupted `profiled` counts or
-/// adversarial sparse high `ord` values from triggering huge `Array::make` allocations (larger stations fall back to
+/// unexpected sparse high `ord` values from triggering huge `Array::make` allocations (larger stations fall back to
 /// the full-read path).
 let ITEMS_MADE_MAX_SLOTS : Int64 = 4096L
 
@@ -45,6 +45,25 @@ let ITEMS_MADE_VALIDATE_SQL : String =
 "AND EXISTS (SELECT 1 FROM station_profile sp WHERE sp.address=j.value->>0 AND sp.ord = (j.value->>1) - 1)) " +
 "ELSE (SELECT count(*) = j.value->>1 AND min(sp.ord) = 0 AND max(sp.ord) = (j.value->>1) - 1 AND sum(typeof(sp.ord) = 'integer') = j.value->>1 " +
 "FROM station_profile sp WHERE sp.address=j.value->>0) END"
+
+/// Compares the lowercase hexadecimal encoding of `bytes` against `hex` without allocating a temporary `String`.
+/// Equivalent to `base_codec::hex_encode(bytes) == hex` for all inputs (rejects mismatched/odd lengths, uppercase
+/// `A-F`, and non-ASCII/multibyte code units).
+fn digest_hex_eq(bytes : Bytes, hex : String) -> Bool {
+  let n = bytes.length()
+  let hlen = hex.length()
+  if (hlen & 1) != 0 || (hlen >> 1) != n { return false }
+  for i in 0..<n {
+    let b = bytes[i].to_int() & 0xFF
+    let hi = b >> 4
+    let lo = b & 0xF
+    let exp_hi = if hi < 10 { 48 + hi } else { 87 + hi }
+    let exp_lo = if lo < 10 { 48 + lo } else { 87 + lo }
+    let j = i << 1
+    if hex.code_unit_at(j) != exp_hi || hex.code_unit_at(j + 1) != exp_lo { return false }
+  }
+  true
+}
 
 /// Returns column 2 (`pi.ord`) when it is an exact integer in `[0, cnt)`, rejecting non-integer REAL values (e.g. `1.5`)
 /// without paying SQLite `typeof()` bytecode cost per row.
