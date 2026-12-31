@@ -1010,7 +1010,7 @@ fn smd_parse_inline(s : String) -> Array[base_codec::Json] {
   smd_parse_inline_styled(s, SlackInlineStyle::none())
 }
 
-fn smd_find_slack_angle_end(s : String, raw : Bytes, at : Int) -> Int {
+fn smd_find_slack_angle_end(raw : Bytes, at : Int) -> Int {
   let n = raw.length()
   let mut end = at + 1
   while end < n {
@@ -1036,7 +1036,6 @@ fn smd_find_slack_angle_end(s : String, raw : Bytes, at : Int) -> Int {
   station_common::str_has_prefix(lower, "http://") ||
   station_common::str_has_prefix(lower, "mailto:") ||
   station_common::str_has_prefix(lower, "slack://")
-  let _ = s
   if is_slack { end + 1 } else { -1 }
 }
 
@@ -1098,7 +1097,7 @@ fn smd_parse_table_row(line : String) -> Option[Array[String]] {
       continue
     }
     if c == 60 {
-      let angle_end = smd_find_slack_angle_end(trimmed, raw, i)
+      let angle_end = smd_find_slack_angle_end(raw, i)
       if angle_end > i && angle_end <= end {
         sb.write_string(station_common::slice_bytes_str(raw, i, angle_end))
         i = angle_end

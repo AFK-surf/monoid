@@ -90,19 +90,233 @@ fn slack_collapse_line(s : String) -> String {
   s.replace("\r\n", " ").replace("\n", " ").replace("\r", " ").trim()
 }
 
+fn slack_mrkdwn_bold(s : String) -> String {
+  "*" + slack_escape(s.replace("*", "∗")) + "*"
+}
+
+fn slack_is_ws_byte(b : Int) -> Bool {
+  b == 32 || b == 9 || b == 13 || b == 10
+}
+
+fn slack_is_allowed_mrkdwn_url(url : String) -> Bool {
+  let lower = station_common::ascii_lower(url)
+  let ok_scheme =
+  station_common::str_has_prefix(lower, "https://") ||
+  station_common::str_has_prefix(lower, "http://") ||
+  station_common::str_has_prefix(lower, "mailto:") ||
+  station_common::str_has_prefix(lower, "slack://")
+  if !ok_scheme { return false }
+  let raw = url.to_bytes()
+  for i in 0..<raw.length() {
+    let b = raw[i].to_int() & 0xFF
+    if b == 60 || b == 62 || slack_is_ws_byte(b) { return false }
+  }
+  true
+}
+
+fn slack_try_mrkdwn_angle(raw : Bytes, at : Int) -> Option[(String, Int)] {
+  let n = raw.length()
+  let mut end = at + 1
+  while end < n {
+    let b = raw[end].to_int() & 0xFF
+    if b == 62 { break }
+    if b == 60 || b == 10 || b == 13 { return None }
+    end = end + 1
+  }
+  if end >= n || end <= at + 1 { return None }
+  let inner = station_common::slice_bytes_str(raw, at + 1, end)
+  let mut bar = -1
+  let iraw = inner.to_bytes()
+  for k in 0..<iraw.length() {
+    if (iraw[k].to_int() & 0xFF) == 124 { bar = k; break }
+  }
+  let target = if bar >= 0 { station_common::slice_bytes_str(iraw, 0, bar) } else { inner }
+  let valid = if station_common::str_has_prefix(target, "@") {
+    target.length() > 1
+  } else if station_common::str_has_prefix(target, "#") {
+    target.length() > 1
+  } else if station_common::str_has_prefix(target, "!subteam^") {
+    target.length() > 9
+  } else if target == "!here" || target == "!everyone" || target == "!channel" {
+    true
+  } else {
+    slack_is_allowed_mrkdwn_url(target)
+  }
+  if valid { Some(("<" + inner + ">", end + 1)) } else { None }
+}
+
+fn slack_try_mrkdwn_md_link(raw : Bytes, at : Int) -> Option[(String, Int)] {
+  let n = raw.length()
+  let mut i = at + 1
+  let mut depth = 0
+  let mut close_bracket = -1
+  while i < n {
+    let c = raw[i].to_int() & 0xFF
+    if c == 10 || c == 13 { return None }
+    if c == 92 && i + 1 < n { i = i + 2; continue }
+    if c == 91 { depth = depth + 1 }
+    else if c == 93 {
+      if depth == 0 { close_bracket = i; break }
+      depth = depth - 1
+    }
+    i = i + 1
+  }
+  if close_bracket < 0 || close_bracket + 1 >= n || (raw[close_bracket + 1].to_int() & 0xFF) != 40 {
+    return None
+  }
+  let mut u = close_bracket + 2
+  while u < n && slack_is_ws_byte(raw[u].to_int() & 0xFF) { u = u + 1 }
+  if u >= n { return None }
+  let url_sb = StringBuilder::new()
+  if (raw[u].to_int() & 0xFF) == 60 {
+    u = u + 1
+    let mut closed = false
+    while u < n {
+      let c = raw[u].to_int() & 0xFF
+      if c == 92 && u + 1 < n { url_sb.write_byte(raw[u + 1]); u = u + 2; continue }
+      if c == 62 { u = u + 1; closed = true; break }
+      if c == 60 || c == 10 || c == 13 { return None }
+      url_sb.write_byte(raw[u])
+      u = u + 1
+    }
+    if !closed { return None }
+  } else {
+    let mut parens = 0
+    while u < n {
+      let c = raw[u].to_int() & 0xFF
+      if c == 92 && u + 1 < n { url_sb.write_byte(raw[u + 1]); u = u + 2; continue }
+      if c == 40 { parens = parens + 1; url_sb.write_byte(raw[u]); u = u + 1; continue }
+      if c == 41 {
+        if parens == 0 { break }
+        parens = parens - 1
+        url_sb.write_byte(raw[u])
+        u = u + 1
+        continue
+      }
+      if slack_is_ws_byte(c) {
+        if parens == 0 { break }
+        return None
+      }
+      url_sb.write_byte(raw[u])
+      u = u + 1
+    }
+    if parens != 0 { return None }
+  }
+  let url = url_sb.to_string()
+  if url == "" || !slack_is_allowed_mrkdwn_url(url) { return None }
+  let after_url = u
+  while u < n && slack_is_ws_byte(raw[u].to_int() & 0xFF) { u = u + 1 }
+  if u < n && u > after_url {
+    let q = raw[u].to_int() & 0xFF
+    if q == 34 || q == 39 || q == 40 {
+      let close_q = if q == 40 { 41 } else { q }
+      u = u + 1
+      let mut closed = false
+      while u < n {
+        let c = raw[u].to_int() & 0xFF
+        if c == 92 && u + 1 < n { u = u + 2; continue }
+        if c == close_q { u = u + 1; closed = true; break }
+        if q == 40 && c == 40 { return None }
+        u = u + 1
+      }
+      if !closed { return None }
+      while u < n && slack_is_ws_byte(raw[u].to_int() & 0xFF) { u = u + 1 }
+    }
+  }
+  if u >= n || (raw[u].to_int() & 0xFF) != 41 { return None }
+  let raw_label = station_common::slice_bytes_str(raw, at + 1, close_bracket)
+  let clean_label = slack_escape(slack_collapse_line(raw_label).replace("|", "│"))
+  let rendered = if clean_label == "" {
+    "<" + slack_escape(url) + ">"
+  } else {
+    "<" + slack_escape(url) + "|" + clean_label + ">"
+  }
+  Some((rendered, u + 1))
+}
+
+fn slack_find_bold_end(raw : Bytes, from : Int) -> Int {
+  let n = raw.length()
+  let mut i = from
+  while i + 1 < n {
+    let c = raw[i].to_int() & 0xFF
+    if c == 10 || c == 13 { return -1 }
+    if c == 42 && (raw[i + 1].to_int() & 0xFF) == 42 {
+      if i > from && !slack_is_ws_byte(raw[i - 1].to_int() & 0xFF) {
+        return i
+      }
+      return -1
+    }
+    i = i + 1
+  }
+  -1
+}
+
+fn slack_context_to_mrkdwn(s : String) -> String {
+  let raw = s.to_bytes()
+  let n = raw.length()
+  let out = StringBuilder::new()
+  let mut i = 0
+  while i < n {
+    let c = raw[i].to_int() & 0xFF
+    if c == 60 {
+      match slack_try_mrkdwn_angle(raw, i) {
+        Some((tok, next)) => { out.write_string(tok); i = next; continue }
+        None => { out.write_string("&lt;"); i = i + 1; continue }
+      }
+    }
+    if c == 91 {
+      match slack_try_mrkdwn_md_link(raw, i) {
+        Some((tok, next)) => { out.write_string(tok); i = next; continue }
+        None => { out.write_byte(raw[i]); i = i + 1; continue }
+      }
+    }
+    if c == 42 && i + 2 < n && (raw[i + 1].to_int() & 0xFF) == 42 {
+      let after = raw[i + 2].to_int() & 0xFF
+      if !slack_is_ws_byte(after) && after != 42 {
+        let close = slack_find_bold_end(raw, i + 2)
+        if close >= 0 {
+          let inner = slack_context_to_mrkdwn(station_common::slice_bytes_str(raw, i + 2, close))
+          out.write_string("*" + inner + "*")
+          i = close + 2
+          continue
+        }
+      }
+      out.write_string("**")
+      i = i + 2
+      continue
+    }
+    if c == 38 { out.write_string("&amp;"); i = i + 1; continue }
+    if c == 62 { out.write_string("&gt;"); i = i + 1; continue }
+    out.write_byte(raw[i])
+    i = i + 1
+  }
+  out.to_string()
+}
+
 fn slack_card_header_block(card : base_codec::Json) -> (Array[base_codec::Json], Int) {
   let title = slack_collapse_line(sfield(card, "title"))
   let ctx = sfield(card, "context").trim()
   let raw = if title != "" && ctx != "" {
-    "**" + title + "**\n" + ctx
+    slack_mrkdwn_bold(title) + "\n" + slack_context_to_mrkdwn(ctx)
   } else if title != "" {
-    "**" + title + "**"
+    slack_mrkdwn_bold(title)
+  } else if ctx != "" {
+    slack_context_to_mrkdwn(ctx)
   } else {
-    ctx
+    ""
   }
   if raw == "" { return ([], 0) }
-  let body = station_connects::slack_fix_markdown_emphasis(slack_cut(raw, 2000))
-  ([base_codec::json_obj([("type", sj("markdown")), ("block_id", sj(SLACK_CARD_HEADER)), ("text", sj(body))])], slack_points(body))
+  let body = slack_cut(raw, 2800)
+  (
+    [
+      base_codec::json_obj([
+        ("type", sj("section")),
+        ("block_id", sj(SLACK_CARD_HEADER)),
+        ("text", base_codec::json_obj([("type", sj("mrkdwn")), ("text", sj(body))])),
+      ]),
+    ],
+    slack_points(body),
+  )
 }
 
 fn slack_pick_action_id(i : Int) -> String {
@@ -133,12 +347,21 @@ fn slack_card_details_block(labels : Array[String], details : Array[String]) -> 
   for i in 0..<labels.length() {
     let d = slack_collapse_line(details[i])
     if d != "" {
-      lines.push("- **" + slack_escape(slack_collapse_line(labels[i])) + "**: " + slack_escape(d))
+      lines.push("• " + slack_mrkdwn_bold(slack_collapse_line(labels[i])) + ": " + slack_escape(d))
     }
   }
   if lines.length() == 0 { return ([], 0) }
-  let body = station_connects::slack_fix_markdown_emphasis(slack_cut(lines.join("\n"), 2000))
-  ([base_codec::json_obj([("type", sj("markdown")), ("block_id", sj(SLACK_CARD_DETAILS)), ("text", sj(body))])], slack_points(body))
+  let body = slack_cut(lines.join("\n"), 2800)
+  (
+    [
+      base_codec::json_obj([
+        ("type", sj("section")),
+        ("block_id", sj(SLACK_CARD_DETAILS)),
+        ("text", base_codec::json_obj([("type", sj("mrkdwn")), ("text", sj(body))])),
+      ]),
+    ],
+    slack_points(body),
+  )
 }
 
 fn slack_cap_card_blocks(
@@ -536,7 +759,8 @@ fn slack_answered_blocks(payload : base_codec::Json, who : String, said : String
     Some(Arr(bs)) if bs.length() > 0 => {
       for b in bs {
         let t = sfield(b, "type")
-        if t != "actions" && t != "input" && sfield(b, "block_id") != SLACK_CARD_DETAILS { out.push(b) }
+        let bid = sfield(b, "block_id")
+        if t != "actions" && t != "input" && bid != SLACK_CARD_HEADER && bid != SLACK_CARD_DETAILS { out.push(b) }
       }
     }
     _ => { for b in slack_markdown_of(if sfield(message, "text").trim() == "" { [] } else { [sfield(message, "text")] }) { out.push(b) } }

@@ -56,21 +56,49 @@ test "slack-markdown & slack.test.ts: questionBlocks and answeredBlocks preserve
   debug_assert(slack_cut("abcdef", 5) == "abcd…", "slack_cut truncates with ellipsis")
 }
 
+fn sc_simulate_slack_roundtrip(blocks : Array[base_codec::Json]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for b in blocks {
+    if sfield(b, "type") == "markdown" {
+      match b {
+        Obj(fs) => {
+          let kept : Array[(String, base_codec::Json)] = []
+          for kv in fs { if kv.0 != "block_id" { kept.push(kv) } }
+          out.push(base_codec::json_obj(kept))
+        }
+        _ => out.push(b)
+      }
+    } else {
+      out.push(b)
+    }
+  }
+  out
+}
+
 test "slack-cards: 1-3 short single-select options render one-click buttons with header, details, answer parsing, and cleanup" {
   let words = host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
   let card = sc_want(
-    "{\"type\":\"options\",\"title\":\"Deploy target\",\"context\":\"Pick where to roll out.\",\"options\":[{\"label\":\"Prod\",\"detail\":\"Live traffic\\n<caution> & verify\",\"recommended\":true},{\"label\":\"Staging\",\"detail\":\"Safe preview\"}]}",
+    "{\"type\":\"options\",\"title\":\"Deploy *target* <1>\",\"context\":\"Pick **where** to roll out: [docs]( https://example.com/doc \\\"Guide\\\" ) & <https://example.com/ref|ref> <tag>.\",\"options\":[{\"label\":\"Prod\",\"detail\":\"Live traffic\\n<caution> & verify\",\"recommended\":true},{\"label\":\"Staging\",\"detail\":\"Safe preview\"}]}",
   )
   let blocks = slack_question_blocks("Ready to ship.", card, words)
   debug_assert(blocks.length() == 4, "4 blocks: body, header, details, actions")
   debug_assert(sfield(blocks[0], "type") == "markdown", "body markdown")
   debug_assert(sfield(blocks[0], "text") == "Ready to ship.", "body text")
+  debug_assert(sfield(blocks[1], "type") == "section", "header section")
   debug_assert(sfield(blocks[1], "block_id") == "sf_card_header", "header block_id")
-  debug_assert(sfield(blocks[1], "text") == "**Deploy target**\nPick where to roll out.", "header text")
-  debug_assert(sfield(blocks[2], "block_id") == "sf_card_details", "details block_id")
+  let hdr_text = base_codec::json_get(blocks[1], "text").unwrap_or(base_codec::json_null())
+  debug_assert(sfield(hdr_text, "type") == "mrkdwn", "header mrkdwn")
   debug_assert(
-    sfield(blocks[2], "text") == "- **Staging**: Safe preview\n- **Prod**: Live traffic &lt;caution&gt; &amp; verify",
-    "details text ordered and escaped",
+    sfield(hdr_text, "text") == "*Deploy ∗target∗ &lt;1&gt;*\nPick *where* to roll out: <https://example.com/doc|docs> &amp; <https://example.com/ref|ref> &lt;tag&gt;.",
+    "header text: got=" + sfield(hdr_text, "text"),
+  )
+  debug_assert(sfield(blocks[2], "type") == "section", "details section")
+  debug_assert(sfield(blocks[2], "block_id") == "sf_card_details", "details block_id")
+  let det_text = base_codec::json_get(blocks[2], "text").unwrap_or(base_codec::json_null())
+  debug_assert(sfield(det_text, "type") == "mrkdwn", "details mrkdwn")
+  debug_assert(
+    sfield(det_text, "text") == "• *Staging*: Safe preview\n• *Prod*: Live traffic &lt;caution&gt; &amp; verify",
+    "details text ordered and escaped: got=" + sfield(det_text, "text"),
   )
   debug_assert(sfield(blocks[3], "type") == "actions", "actions type")
   debug_assert(sfield(blocks[3], "block_id") == "sf_card_actions", "actions block_id")
@@ -89,17 +117,18 @@ test "slack-cards: 1-3 short single-select options render one-click buttons with
   let press_fb = sc_want("{\"actions\":[{\"action_id\":\"sf_pick_0\",\"value\":\"bad-json\",\"text\":{\"text\":\"Staging\"}}]}")
   debug_assert(slack_answer_of(press_fb) == Some(("Staging", false)), "one-click text.text fallback")
 
-  // answered_blocks drops actions + sf_card_details while keeping body + sf_card_header.
+  // Real Slack strips block_id from markdown blocks while keeping it on section/actions;
+  // answered_blocks drops actions + sf_card_header + sf_card_details, keeping body + context.
+  let echoed = sc_simulate_slack_roundtrip(blocks)
   let answered = slack_answered_blocks(
-    base_codec::json_obj([("message", base_codec::json_obj([("blocks", base_codec::json_arr(blocks))]))]),
+    base_codec::json_obj([("message", base_codec::json_obj([("blocks", base_codec::json_arr(echoed))]))]),
     "Lin",
     "Prod",
     words,
   )
-  debug_assert(answered.length() == 3, "answered keeps body, header, context")
+  debug_assert(answered.length() == 2, "answered keeps body and context only")
   debug_assert(sfield(answered[0], "text") == "Ready to ship.", "answered body")
-  debug_assert(sfield(answered[1], "block_id") == "sf_card_header", "answered header kept")
-  debug_assert(sfield(answered[2], "type") == "context", "answered context")
+  debug_assert(sfield(answered[1], "type") == "context", "answered context")
 
   // Fallback to radio_buttons for 4 options or >24 chars, while keeping sf_card_header.
   let four_opts = sc_want(
@@ -107,6 +136,7 @@ test "slack-cards: 1-3 short single-select options render one-click buttons with
   )
   let q4 = slack_question_blocks("Pick", four_opts, words)
   debug_assert(q4.length() == 3, "4 options: body, header, actions")
+  debug_assert(sfield(q4[1], "type") == "section", "4 options header section")
   debug_assert(sfield(q4[1], "block_id") == "sf_card_header", "4 options header")
   let q4_els = match base_codec::json_get(q4[2], "elements") { Some(Arr(xs)) => xs; _ => [] }
   debug_assert(q4_els.length() == 2 && sfield(q4_els[0], "type") == "radio_buttons", "4 options use radio_buttons")
@@ -125,7 +155,9 @@ test "slack-cards: 1-3 short single-select options render one-click buttons with
   debug_assert(qt.length() == 4, "text card with header has 4 blocks")
   debug_assert(sfield(qt[0], "type") == "header", "text card header")
   debug_assert(sfield(qt[1], "text") == "Need token", "text card body")
+  debug_assert(sfield(qt[2], "type") == "section", "text card sf_card_header section")
   debug_assert(sfield(qt[2], "block_id") == "sf_card_header", "text card sf_card_header")
-  debug_assert(sfield(qt[2], "text") == "**API token**\nPaste a read-only token.", "text card header text")
+  let qt_hdr_text = base_codec::json_get(qt[2], "text").unwrap_or(base_codec::json_null())
+  debug_assert(sfield(qt_hdr_text, "text") == "*API token*\nPaste a read-only token.", "text card header text")
   debug_assert(sfield(qt[3], "type") == "context", "text card reply hint")
 }
