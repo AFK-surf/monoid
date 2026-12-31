@@ -253,6 +253,7 @@ fn handoff_connect_apply_deltas_in_tx(
   dst_l_map~ : Map[String, Int64] = Map::new(),
   fref_id~ : String = "",
   delta_deferred~ : Array[base_codec::Json] = [],
+  pending_deferred_in~ : Option[Map[Int64, Array[(Int64, base_codec::Json)]]] = None,
 ) -> Result[(Map[String, Int64], Map[String, Int64]), String] {
   let mut cur_e = entry_n_map
   let mut cur_l = letter_n_map
@@ -287,7 +288,7 @@ fn handoff_connect_apply_deltas_in_tx(
     }
   }
   let qset_cache : Map[Int64, Map[Int64, Bool]] = Map::new()
-  let pending_df : Map[Int64, Array[(Int64, base_codec::Json)]] = Map::new()
+  let pending_df : Map[Int64, Array[(Int64, base_codec::Json)]] = match pending_deferred_in { Some(ext) => ext; None => Map::new() }
   let apply_one = fn(table : String, item : base_codec::Json) -> Result[Unit, String] {
     let (dst, mid) = resolve_pair(item)?
     let mut e_map = cur_e

@@ -7,6 +7,7 @@ import "base_codec"
 import "host_connects"
 import "sql_db"
 import "station_store"
+import "station_sys"
 
 let HANDOFF_CONNECT_QPREFIX_STATE : String = "connect_qprefix"
 let HANDOFF_CONNECT_NATIVE_ORIGIN_STATE : String = "connect_native_origin"
@@ -313,9 +314,133 @@ fn handoff_connect_native_origin_matches(
   false
 }
 
+fn handoff_connect_meta_anchor_before(
+  entry_n_map : Map[String, Int64], tid_s : String, tgt_n : Int64, max_ed_n : Int64, win_n : Int64,
+  defer_restore : Option[Map[Int64, (Int64, Int64, Int64)]],
+) -> (Bool, Int64, Int64, Bool) {
+  let k_s = tgt_n.to_string()
+  let had_defer = match defer_restore { Some(pr) => pr.contains(tgt_n); None => false }
+  let ed_dst = entry_n_map.get(tid_s + ":_ed_dst:" + k_s).unwrap_or(-1L)
+  let ed_cdst = entry_n_map.get(tid_s + ":_ed_cdst:" + k_s).unwrap_or(0L)
+  let prev_hr = entry_n_map.get(tid_s + ":_sum_has_real:" + k_s).unwrap_or(0L) == 1L
+  let prev_rn = entry_n_map.get(tid_s + ":_sum_real_n:" + k_s).unwrap_or(0L)
+  let anchored = !had_defer && ed_dst > 0L && (max_ed_n == ed_dst || win_n == ed_dst || prev_rn == ed_dst || (prev_hr && prev_rn > 0L && prev_rn < ed_dst))
+  (had_defer, ed_dst, ed_cdst, anchored)
+}
+
+fn handoff_connect_meta_anchor_after(
+  entry_n_map : Map[String, Int64], tid_s : String, tgt_n : Int64, src_n : Int64, next_n : Int64, ed_dst : Int64, ed_cdst : Int64,
+) -> Unit {
+  let k_s = tgt_n.to_string()
+  let es_k = tid_s + ":_ed_src:" + k_s
+  if src_n > entry_n_map.get(es_k).unwrap_or(0L) { entry_n_map.set(es_k, src_n) }
+  if next_n > 0L {
+    entry_n_map.set(tid_s + ":_ed_dst:" + k_s, next_n)
+    if ed_cdst == ed_dst { entry_n_map.set(tid_s + ":_ed_cdst:" + k_s, next_n) }
+  }
+}
+
+fn handoff_connect_stamp_new_native_origin_in_tx(
+  t : sql_db::Db, tid : Int64, ch : String, tts : String, now_ms~ : Int64 = 0L,
+) -> Result[Unit, sql_db::SqlError] {
+  let ok = match station_sys::random_hex(12) {
+    Ok(h) if h != "" => "nat:" + h
+    _ => "nat:t:" + tid.to_string() + ":" + now_ms.to_string()
+  }
+  handoff_connect_save_native_origin_in_tx(t, tid, ok, [handoff_connect_native_addr(ch, tts)])
+}
+
+fn handoff_connect_native_origins_conflict(local_ok : String, in_ok : String) -> Bool {
+  local_ok.starts_with("nat:") && in_ok.starts_with("nat:") && local_ok != in_ok
+}
+
+fn handoff_connect_local_native_origin_in_tx(
+  t : sql_db::Db, id : Int64, created_at : Int64, here : String,
+) -> Result[(String, Array[String]), sql_db::SqlError] {
+  let (lok, lal) = handoff_connect_load_native_origin_in_tx(t, id)?
+  if lok != "" { return Ok((lok, lal)) }
+  if here != "" { return Ok(("nat:" + here + ":" + id.to_string() + ":" + created_at.to_string(), lal)) }
+  Ok(("", lal))
+}
+
+fn handoff_connect_resolve_native_tid_in_tx(
+  t : sql_db::Db, sk_j : base_codec::Json, session_key : String, ch : String, tts : String,
+  th : base_codec::Json, th_title : String, th_by : String, created_at : Int64, now_ms : Int64,
+  was_handed : Bool, here : String, native_threads : Array[base_codec::Json], cur_nat_idx : Int,
+  used_native : Map[Int64, Bool],
+) -> Result[(Int64, Bool), String] {
+  let (in_ok, in_al) = handoff_connect_collect_in_origin(th, ch, tts)
+  let mut existing_tid = 0L
+  if was_handed {
+    let candidates : Array[(Int64, String, String, String, Array[String])] = []
+    for r in ix(t.all("SELECT id, channel, thread_ts, created_at FROM threads WHERE home=?1 AND surface IN ('chat','stillfail','ember') ORDER BY id ASC", [sk_j]))? {
+      let id = int_column(r, "id")
+      if used_native.contains(id) { continue }
+      let (lok, lal) = ix(handoff_connect_local_native_origin_in_tx(t, id, int_column(r, "created_at"), here))?
+      candidates.push((id, text_column(r, "channel"), text_column(r, "thread_ts"), lok, lal))
+    }
+    if in_ok.starts_with("nat:") {
+      for c in candidates { if c.3 == in_ok { existing_tid = c.0; break } }
+    }
+    if existing_tid == 0L {
+      for c in candidates {
+        if c.1 == ch && c.2 == tts && !handoff_connect_native_origins_conflict(c.3, in_ok) { existing_tid = c.0; break }
+      }
+    }
+    if existing_tid == 0L {
+      let reserved_later : Map[String, Int] = Map::new()
+      let mut j = cur_nat_idx + 1
+      while j < native_threads.length() {
+        let lch = { let c = field(native_threads[j], "channel"); if c != "" { c } else { "CHAT" } }
+        let lts = { let a = field(native_threads[j], "threadTs"); if a != "" { a } else { field(native_threads[j], "thread_ts") } }
+        if lts != "" { let lk = lch + "\u{0}" + lts; reserved_later.set(lk, reserved_later.get(lk).unwrap_or(0) + 1) }
+        j = j + 1
+      }
+      for c in candidates {
+        if handoff_connect_native_origins_conflict(c.3, in_ok) { continue }
+        if !handoff_connect_native_origin_matches(c.1, c.2, c.3, c.4, in_ok, in_al) { continue }
+        let rk = c.1 + "\u{0}" + c.2
+        let rem = reserved_later.get(rk).unwrap_or(0)
+        if rem > 0 { reserved_later.set(rk, rem - 1); continue }
+        existing_tid = c.0; break
+      }
+    }
+  }
+  if existing_tid > 0L { return Ok((existing_tid, false)) }
+  match t.first("SELECT id, home, created_at FROM threads WHERE surface='chat' AND channel=?1 AND thread_ts=?2 LIMIT 1", [base_codec::json_str(ch), base_codec::json_str(tts)]) {
+    Ok(Some(r)) => {
+      let id = int_column(r, "id")
+      let (lok, _) = ix(handoff_connect_local_native_origin_in_tx(t, id, int_column(r, "created_at"), here))?
+      if text_column(r, "home") == session_key && !used_native.contains(id) && !handoff_connect_native_origins_conflict(lok, in_ok) {
+        return Ok((id, false))
+      }
+      let mut use_tts = tts + "-" + now_ms.to_string()
+      let mut suffix = 0
+      while match t.first("SELECT 1 FROM threads WHERE surface='chat' AND channel=?1 AND thread_ts=?2 LIMIT 1", [base_codec::json_str(ch), base_codec::json_str(use_tts)]) {
+        Ok(Some(_)) => true
+        Ok(None) => false
+        Err(e) => return Err(e.message)
+      } {
+        suffix = suffix + 1
+        use_tts = tts + "-" + now_ms.to_string() + "-" + suffix.to_string()
+      }
+      match station_store::open_thread_of(t, ch, use_tts, optional(th_title), optional(th_by), created_at, session_key) {
+        Ok(nid) => Ok((nid, true))
+        Err(e) => Err(e.message)
+      }
+    }
+    Ok(None) => match station_store::open_thread_of(t, ch, tts, optional(th_title), optional(th_by), created_at, session_key) {
+      Ok(nid) => Ok((nid, true))
+      Err(e) => Err(e.message)
+    }
+    Err(e) => Err(e.message)
+  }
+}
+
 fn handoff_connect_prepare_export_meta_ro(
   db : sql_db::Db, tid : Int64, meta_row : Map[String, base_codec::Json],
   spec : HandoffThreadSpec, is_native : Bool, max_n : Int64,
+  origin_station~ : String = "",
 ) -> Result[base_codec::Json, String] {
   if is_native {
     match db.has_column("threads", "agent_numbers") {
@@ -330,7 +455,13 @@ fn handoff_connect_prepare_export_meta_ro(
     let tts = { let s = text_column(meta_row, "thread_ts"); if s != "" { s } else { spec.thread_ts } }
     let (cur_ok, cur_al) = ix(handoff_connect_load_native_origin_in_tx(db, tid))?
     let self_addr = handoff_connect_native_addr(ch, tts)
-    let eff_ok = if cur_ok != "" { cur_ok } else { self_addr }
+    let eff_ok = if cur_ok != "" {
+      cur_ok
+    } else if origin_station != "" {
+      "nat:" + origin_station + ":" + tid.to_string() + ":" + int_column(meta_row, "created_at").to_string()
+    } else {
+      self_addr
+    }
     let all : Array[String] = [eff_ok, self_addr]
     for a in cur_al { all.push(a) }
     let arr : Array[base_codec::Json] = []
@@ -454,9 +585,13 @@ fn handoff_connect_flush_deferred_batch_in_tx(
     let grp = by_n.get(df_n).unwrap_or([])
     let owners : Map[String, String] = Map::new()
     let amb : Map[String, Bool] = Map::new()
+    let force_amb_fids : Map[String, Bool] = Map::new()
     for row in grp {
       let fid = deferred_file_effective_id(field(row, "file_id"), field(row, "url"))
+      let row_amb = prop(row, "_ambiguousUploadName") is Bool(true)
+      if row_amb && fid != "" { force_amb_fids.set(fid, true) }
       for un in handoff_connect_df_effective_uploads(surface, fid, field(row, "url"), field(row, "name"), field(row, "upload_name")) {
+        if row_amb { amb.set(un, true) }
         match owners.get(un) {
           Some(prev) if prev != fid => amb.set(un, true)
           Some(_) => ()
@@ -465,7 +600,9 @@ fn handoff_connect_flush_deferred_batch_in_tx(
       }
     }
     for row in grp {
-      handoff_connect_upsert_deferred_file_in_tx(t, tid, row, batch_uploads=Some((owners, amb)), force_ambiguous=(prop(row, "_ambiguousUploadName") is Bool(true)))?
+      let fid = deferred_file_effective_id(field(row, "file_id"), field(row, "url"))
+      let is_row_amb = (prop(row, "_ambiguousUploadName") is Bool(true)) || (fid != "" && force_amb_fids.contains(fid))
+      handoff_connect_upsert_deferred_file_in_tx(t, tid, row, batch_uploads=Some((owners, amb)), force_ambiguous=is_row_amb)?
     }
   }
   Ok(())

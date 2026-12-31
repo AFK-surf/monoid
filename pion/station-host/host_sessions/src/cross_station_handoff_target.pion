@@ -539,7 +539,7 @@ fn handoff_handle_prepare(
     if preserve_session {
       let prep = handoff_connect_prepare_threads_in_tx(
         t, session_key, local_connect, base_surface, ws, home_ws_str, created_by, now_ms, was_handed, owner,
-        threads, values(prop(request, "nativeThreads")),
+        threads, values(prop(request, "nativeThreads")), here~,
       )?
       bound_tids = prep.0
       thread_map = prep.1
@@ -706,14 +706,16 @@ fn handoff_handle_activate(
   handoff_step(db, fn(t : sql_db::Db) -> Result[Unit, String] {
     if preserve_session {
       let e_map = handoff_n_map_clone(base_entry_map); let l_map = handoff_n_map_clone(base_letter_map)
+      let shared_pending_df : Map[Int64, Array[(Int64, base_codec::Json)]] = Map::new()
       if !use_chain_lookup {
-        let (wc, cm) = handoff_connect_activate_ws_in_tx(t, session_key, ws, handoff_id=field(rec, "handoffId"), was_handed=prop(rec, "wasHanded") is Bool(true), rebound=values(prop(rec, "reboundThreads")), from=peer, here=field(rec, "here"), link=field(rec, "link"), entry_n_map=e_map, letter_n_map=l_map, touched~, flush_inbound=false, defer_live_restore=true, now_ms~, tmap~, data~)?
+        let (wc, cm) = handoff_connect_activate_ws_in_tx(t, session_key, ws, handoff_id=field(rec, "handoffId"), was_handed=prop(rec, "wasHanded") is Bool(true), rebound=values(prop(rec, "reboundThreads")), from=peer, here=field(rec, "here"), link=field(rec, "link"), entry_n_map=e_map, letter_n_map=l_map, touched~, flush_inbound=false, defer_live_restore=true, now_ms~, tmap~, data~, pending_deferred_out=Some(shared_pending_df))?
         was_coming = wc; cleared_moved = cm
       }
       let (fe, fl) = handoff_connect_apply_deltas_in_tx(
         t, session_key, tmap, values(prop(request, "deltaEntries")), values(prop(request, "deltaLetters")),
         touched, e_map, l_map, use_chain_lookup~, delta_wms=req_wms,
         hop_opt~, dst_e_map~, dst_l_map~, fref_id=arrived_hid, delta_deferred=values(prop(request, "deltaDeferredFiles")),
+        pending_deferred_in=Some(shared_pending_df),
       )?
       handoff_connect_verify_watermarks_in_tx(t, session_key, req_wms, tmap, hop_opt, fe, fl)?
       handoff_connect_apply_tail_in_tx(t, session_key, tmap, hop_opt, use_chain_lookup, req_wms, request, fe, dst_e_map, touched, target_hid=field(rec, "handoffId"))?

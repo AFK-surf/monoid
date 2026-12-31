@@ -590,7 +590,7 @@ fn execute_cross_station_handoff_with(
           if let Ok(live_nt) = handoff_connect_query_native_threads_ro(job.data, job.key) {
             eff_native_threads = live_nt
           }
-          match handoff_connect_export_ro(job.data, job.key, job.threads, ImmArray::from_array(eff_native_threads)) {
+          match handoff_connect_export_ro(job.data, job.key, job.threads, ImmArray::from_array(eff_native_threads), origin_station=job.here) {
             Ok(ex) => { cached_export = Some(ex); Some(ex) }
             Err(e) => return fail_why("connect handoff export failed: " + e, false, "")
           }

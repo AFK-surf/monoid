@@ -590,7 +590,7 @@ fn handoff_connect_imported_edit_wins_in_tx(
   let (has_real_edit, last_real_n, last_real_at, last_ed_at, win_n) = handoff_connect_cached_edit_summary_in_tx(t, tid_j, tgt_n, max_ed_n, entry_n_map, tid_s, qset_cache~)?
   let restore_at = if has_real_edit { last_real_at } else { last_ed_at }
   if in_meta { return Ok((false, true, restore_at, win_n, false)) }
-  if ed_dst > 0L && (max_ed_n == ed_dst || last_real_n == ed_dst) {
+  if ed_dst > 0L && (max_ed_n == ed_dst || last_real_n == ed_dst || (has_real_edit && last_real_n > 0L && last_real_n < ed_dst)) {
     let succ = src_n > ed_src
     return Ok((succ, false, restore_at, win_n, succ))
   }

@@ -383,6 +383,7 @@ fn handoff_connect_meta_only_merge_in_tx(
 ) -> Result[Int64, String] {
   let tid_j = sql_db::int64_to_json(tid)
   let k_s = tgt_n.to_string()
+  let (_, ed_dst, ed_cdst, anchored_before) = handoff_connect_meta_anchor_before(entry_n_map, tid_s, tgt_n, max_ed_n, win_n, defer_restore)
   let flushed_max = handoff_connect_pop_restore_for_meta_in_tx(t, tid_j, tid, tgt_n, max_ed_n, session_key, entry_n_map, tid_s, ins_entries, defer_restore)?
   let max_ed_n = flushed_max
   let eff_win_n = if flushed_max > 0L && flushed_max > win_n && entry_n_map.get(tid_s + ":_sum_real_n:" + k_s) == Some(flushed_max) { flushed_max } else if win_n > 0L { win_n } else { max_ed_n }
@@ -418,6 +419,7 @@ fn handoff_connect_meta_only_merge_in_tx(
   let text_changed = merged_text != max_text
   if !att_changed && !q_changed && !text_changed {
     if src_n > 0L { entry_n_map.set(tid_s + ":" + src_n.to_string(), max_ed_n) }
+    if anchored_before { handoff_connect_meta_anchor_after(entry_n_map, tid_s, tgt_n, src_n, 0L, ed_dst, ed_cdst) }
     return Ok(0L)
   }
   let floor = entry_n_map.get(floor_key).unwrap_or(0L)
@@ -453,6 +455,7 @@ fn handoff_connect_meta_only_merge_in_tx(
   } else {
     ix(handoff_connect_mark_qedit_in_tx(t, tid, tgt_n, next_n))?
     if let Some(qc) = qset_cache { handoff_connect_note_cached_qset(qc, tid, next_n) }
+    if anchored_before { handoff_connect_meta_anchor_after(entry_n_map, tid_s, tgt_n, src_n, next_n, ed_dst, ed_cdst) }
   }
   ins_entries.push(next_n)
   if src_n > 0L { entry_n_map.set(tid_s + ":" + src_n.to_string(), next_n) }

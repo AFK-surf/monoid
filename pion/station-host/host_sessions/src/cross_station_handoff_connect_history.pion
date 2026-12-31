@@ -50,6 +50,7 @@ fn handoff_connect_export_ro(
   key : String,
   threads : ImmArray[HandoffThreadSpec],
   native_threads : ImmArray[HandoffThreadSpec],
+  origin_station~ : String = "",
 ) -> Result[HandoffConnectExport, String] {
   let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
     Ok(d) => d
@@ -109,7 +110,7 @@ fn handoff_connect_export_ro(
       Err(e) => return Err(e.message)
     }
     let (pages, max_n, max_letter_n, snap_er, snap_lr) = handoff_connect_export_thread_ro(db, tid, push_table_rows)?
-    metas_out.push(handoff_connect_prepare_export_meta_ro(db, tid, meta_row, spec, is_native, max_n)?)
+    metas_out.push(handoff_connect_prepare_export_meta_ro(db, tid, meta_row, spec, is_native, max_n, origin_station~)?)
     thread_pages.push((tid, pages))
     watermarks.push(base_codec::json_obj([
       ("sourceThreadId", sql_db::int64_to_json(tid)),

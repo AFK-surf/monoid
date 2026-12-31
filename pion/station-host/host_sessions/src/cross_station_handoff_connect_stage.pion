@@ -157,6 +157,7 @@ fn handoff_connect_commit_staged_in_tx(
   e_map : Map[String, Int64],
   l_map : Map[String, Int64],
   touched : Array[Int64],
+  pending_deferred_out~ : Option[Map[Int64, Array[(Int64, base_codec::Json)]]] = None,
 ) -> Result[Unit, String] {
   if handoff_id == "" || !ix(t.has_schema("table", "handed_in"))? { return Ok(()) }
   let meta_exists = ix(t.first("SELECT 1 FROM handed_in WHERE handoff=?1 AND state='connect_stage_meta' LIMIT 1", [base_codec::json_str(handoff_connect_stage_meta_key(handoff_id))]))?.is_some()
@@ -172,7 +173,7 @@ fn handoff_connect_commit_staged_in_tx(
   let aux_rows : Array[(Int64, String, base_codec::Json, String, String, String)] = []
   let restores_by_tid : Map[Int64, Map[Int64, (Int64, Int64, Int64)]] = Map::new()
   let qset_cache : Map[Int64, Map[Int64, Bool]] = Map::new()
-  let pending_df : Map[Int64, Array[(Int64, base_codec::Json)]] = Map::new()
+  let pending_df : Map[Int64, Array[(Int64, base_codec::Json)]] = match pending_deferred_out { Some(ext) => ext; None => Map::new() }
   for r in rows {
     let rec = match base_codec::json_parse(text_column(r, "record")) { Ok(j) => j; Err(_) => continue }
     let tid = handoff_json_i64(rec, "tid", 0L)
@@ -209,7 +210,7 @@ fn handoff_connect_commit_staged_in_tx(
   for rtid in restores_by_tid.keys() {
     if let Some(pr) = restores_by_tid.get(rtid) { handoff_connect_flush_deferred_restores_in_tx(t, rtid, pr, e_map, rtid.to_string(), session_key~)? }
   }
-  handoff_connect_flush_deferred_batches_map_in_tx(t, pending_df)?
+  if pending_deferred_out.is_none() { handoff_connect_flush_deferred_batches_map_in_tx(t, pending_df)? }
   for m in marks {
     handoff_cleared(t.run("INSERT OR IGNORE INTO " + m.1 + "(viewer, thread) VALUES(?1,?2)", [m.2, sql_db::int64_to_json(m.0)]))?
   }
