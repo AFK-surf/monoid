@@ -952,19 +952,55 @@ test "a row that stands still till a person has it go on, or while that is under
 }
 
 ///|
-test "a stopped row's card takes its mark in as the list is made narrow, and lets it out as it is wide again" {
-  let room = signals::signal(1280.0)
-  let m = nt_msg(words="额度用完了", failed=true, state="stopped", again=true)
+/// Stopped notice `m` in the row of a list whose width is `room`, drawn.
+fn st_in_room(room : signals::Signal[Double], m : sfbase::Message, calls : Array[(String, codec::Json)], comma : Bool) -> ui::Tester {
   let t = nt_frame(1280.0, fn(f, here) {
-    notice_said_node(f, nt_src(), MessageNodeHere::{ ..here, width: fn() { room.get() } }, fn() { "m:" + m.ts }, fn() { 200.0 }, fn() { 0.0 }, fn() { m }, sf::LiveMap::new(), sf::LiveMap::new()) |> ignore
-  })
-  for w in [1280.0, 640.0, 1280.0] {
-    room.set(w)
-    t.run_for(ui::move_most_ms)
-    let (x, wide) = st_card().unwrap_or((0.0, 0.0))
-    let from = t.rect_of("额度用完了").unwrap_or((0.0, 0.0, 0.0, 0.0)).0
-    let begins = 212.0 + (if w <= chat_narrow_w { ring_side - 2.0 * ring_room + 8.0 } else { 0.0 })
-    if x != 200.0 || wide != opened_card_max_w || (from - begins).abs() > 1.0 || st_button(t, "重试") != "on" { panic("at \{w}: a card from \{x}, \{wide} wide, its words from \{from}, not \{begins}") }
+    notice_said_node(f, nt_src(calls=calls), MessageNodeHere::{ ..here, width: fn() { room.get() } }, fn() { "m:" + m.ts }, fn() { row_side(room.get()) }, fn() { 0.0 }, fn() { m }, sf::LiveMap::new(), sf::LiveMap::new()) |> ignore
+  }, comma=comma)
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+test "a stopped row's card takes its mark in as the list is made narrow, and lets it out as it is wide again" {
+  for comma in [false, true] {
+    let room = signals::signal(1280.0)
+    let t = st_in_room(room, nt_msg(words="额度用完了", failed=true, state="stopped", again=true), [], comma)
+    for w in [1280.0, 640.0, chat_narrow_w + 1.0, chat_narrow_w, 1280.0] {
+      room.set(w)
+      t.run_for(ui::move_most_ms)
+      let (x, wide) = st_card().unwrap_or((0.0, 0.0))
+      let from = t.rect_of("额度用完了").unwrap_or((0.0, 0.0, 0.0, 0.0)).0
+      let begins = row_side(w) + 12.0 + (if w <= chat_narrow_w { ring_side - 2.0 * ring_room + 8.0 } else { 0.0 })
+      if x != row_side(w) || wide != opened_card_max_w || (from - begins).abs() > 1.0 || st_button(t, "重试") != "on" { panic("at \{w}, comma \{comma}: a card from \{x}, \{wide} wide, its words from \{from}, not \{begins}") }
+    }
+  }
+}
+
+///|
+test "a way on of a stopped row's card is still reached by the keys, or pressed, as the list grows too narrow for its mark in the margin, or wide enough for it" {
+  let m = nt_msg(words="额度用完了", failed=true, state="stopped", again=true, detail=nt_failed_said)
+  for comma in [false, true] {
+    for wide in [false, true] {
+      // (by the keys on 重试 or 详情, or a finger on 重试, before the width changes: what it then does)
+      for by in ["重试", "详情", "a finger"] {
+        let room = signals::signal(if wide { chat_narrow_w + 1.0 } else { chat_narrow_w })
+        let calls : Array[(String, codec::Json)] = []
+        let t = st_in_room(room, m, calls, comma)
+        let (x, y, w, h) = t.get(.Button, label="重试").rect
+        if by == "a finger" { t.press_at(x + w / 2.0, y + h / 2.0) } else { t.tab() }
+        if by == "详情" { t.tab() }
+        room.set(if wide { chat_narrow_w } else { chat_narrow_w + 1.0 })
+        t.run_for(ui::move_most_ms)
+        if by == "a finger" { t.release(x + w / 2.0, y + h / 2.0) } else { t.key(ui::key_code_enter) }
+        t.run_for(ui::move_most_ms)
+        if by == "详情" {
+          if st_button(t, "复制") != "on" || !calls.is_empty() { panic("not opened by the keys, wide \{wide}, comma \{comma}: " + nt_drawn(t)) }
+        } else {
+          nt_one_call(calls, "session.retry")
+        }
+      }
+    }
   }
 }
 
