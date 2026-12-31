@@ -560,9 +560,9 @@ pub fn remote_has_screen(src : sfbase::Source, station : String, screen : String
 /// 2026-11-16, 「为啥左边 list 了，上头那个 tab 干啥的」). `start_pad` and `end_pad`: how far in from the pane's ends
 /// that bar's first and last keys stand (clear of the folded sidebar's keys, concentric with the window's or the
 /// panel's corner); `foot_pad`: the room a screen keeps under what it has at its foot (a finger's 键盘, 右键…), clear of
-/// the pane's foot corners where they are round. The tabs opened stay open behind as another is shown (a screen covered, a terminal kept) till their
+/// the pane's foot corners where they are round; `height`: the pane's bounded height (defaults to the window). The tabs opened stay open behind as another is shown (a screen covered, a terminal kept) till their
 /// row's × closes them; none online, the stations to add one from.
-pub fn remote_workbench_node(v : view::View, src : sfbase::Source, ws : () -> String, tips : sf::TipLayer, bar_ends? : sf::BarEnds, foot_pad? : () -> Double, width? : () -> Double, shown? : () -> Bool, keep_screen? : (String, String) -> Bool) -> Unit {
+pub fn remote_workbench_node(v : view::View, src : sfbase::Source, ws : () -> String, tips : sf::TipLayer, bar_ends? : sf::BarEnds, foot_pad? : () -> Double, width? : () -> Double, height? : () -> Double, shown? : () -> Bool, keep_screen? : (String, String) -> Bool) -> Unit {
   let bar_ends = match bar_ends { Some(v2) => v2, None => sf::BarEnds::{
     start: fn() { 12.0 },
     end: fn() { 12.0 },
@@ -718,7 +718,7 @@ pub fn remote_workbench_node(v : view::View, src : sfbase::Source, ws : () -> St
       sfbase::RemoteTab::Screen(at) =>
       screen_pane_node(body, src, at, fn() { sf::PageFrame::{ back: Option::None, top: 0.0, foot: foot_pad(), named: false } }, on_close=close_tab, in_tab=true, tab_pads=pads, pane_width?=width, on_window=to_window, shown=shown, loc="src/sfpages/remote_node.pion@stillfail")
       sfbase::RemoteTab::Terminal(at) =>
-      terminal_pane_node(body, src, at, back=fn() { sf::t("web-main.rail.remote") }, on_back=close_tab, top=fn() { 0.0 }, width?=width, in_tab=true, bar_pads=pads, on_window=to_window, tips=tips, keep_open=fn() {
+      terminal_pane_node(body, src, at, back=fn() { sf::t("web-main.rail.remote") }, on_back=close_tab, top=fn() { 0.0 }, width?=width, height?=height, in_tab=true, bar_pads=pads, on_window=to_window, tips=tips, keep_open=fn() {
         let (tabs, _) = signals::untracked(fn() { sfbase::remote_tabs_of(src, signals::untracked(ws)) })
         collections::arr_any(tabs, fn(p) {
           p.0 == tab_key.v ||

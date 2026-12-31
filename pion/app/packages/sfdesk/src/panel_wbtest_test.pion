@@ -323,3 +323,167 @@ test "the panel's switch draws how far the panel has come: none closed, all of i
   }
   side_slide_reset()
 }
+
+///|
+test "side_bar_h matches laid-out side_bar_node height within 1pt across tape, off-tape, default, and comma looks" {
+  let prev_comma = sf::comma_look_now()
+  let mut fail = ""
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s1", title: "", station_name: "" }
+  for comma in [false, true] {
+    for on_tape in [false, true] {
+      for tabs in [["files"], ["files", "jobs"]] {
+        if fail != "" { break }
+        let env : Array[(String, String)] = if comma { [("STILLFAIL_LOOK", "comma")] } else { [] }
+        let bar_h_measured = signals::ref_new(-1.0)
+        let t = ui::Tester::tree(fn(root) {
+          ui::set_tree_theme(sf::ui_theme_now)
+          sf::set_words(sfbase::fill)
+          sf::set_comma_look(comma)
+          let src = sfbase::made_source()
+          let tips = sf::TipLayer::new(fn() { Option::None })
+          root.width(.Is(Some(420.0)), loc="src/sfdesk/panel_wbtest_test.pion@stillfail").height(.Is(Some(600.0)), loc="src/sfdesk/panel_wbtest_test.pion@stillfail") |> ignore
+          root.box(fn(holder) {
+            side_bar_node(holder, src, r, fn() { (tabs, tabs[0]) }, on_tape, tips)
+          }, loc="src/sfdesk/panel_wbtest_test.pion@stillfail") |> ignore
+          root.box(fn(below) {
+            below.grow(.Is(1.0), loc="src/sfdesk/panel_wbtest_test.pion@stillfail").ground(.Is(0x112233FFL), loc="src/sfdesk/panel_wbtest_test.pion@stillfail") |> ignore
+          }, loc="src/sfdesk/panel_wbtest_test.pion@stillfail") |> ignore
+        }, w=420.0, h=600.0, platform=if comma { 0 } else { 1 }, presses_held=false, corners_held=false, env=env, loc="src/sfdesk/panel_wbtest_test.pion@stillfail")
+        t.draw()
+        // The `below` box sits directly under the bar; its `y` equals the bar's laid-out height
+        let near = fn(a : Double, b : Int) { (a - b.to_double() / 255.0).abs() < 0.005 }
+        for d in t.drawn_instances() {
+          if near(d[8], 0x11) && near(d[9], 0x22) && near(d[10], 0x33) && near(d[11], 0xFF) {
+            bar_h_measured.v = d[1]
+          }
+        }
+        let want = side_bar_h(on_tape)
+        if bar_h_measured.v < 0.0 || (bar_h_measured.v - want).abs() > 1.0 {
+          fail = "comma=\{comma} on_tape=\{on_tape} tabs=\{tabs.length()}: measured=\{bar_h_measured.v} side_bar_h=\{want}"
+        }
+        t.dispose()
+        sf::set_comma_look(prev_comma)
+      }
+    }
+  }
+  sf::set_comma_look(prev_comma)
+  if fail != "" {
+    panic(fail)
+  }
+}
+
+///|
+test "window_side terminal switches cleanly across side-by-side 721x769 and drawer 720x769" {
+  let prev_comma = sf::comma_look_now()
+  sfbase::reset()
+  reset()
+  let recorded : Array[(String, Int, Int)] = []
+  let rec = fn(kind : String, params : codec::Json) {
+    let c = match settings::field(Some(params), "cols") {
+      Some(codec::Json::Number(v, _)) => v.to_int()
+      _ => 0
+    }
+    let r = match settings::field(Some(params), "rows") {
+      Some(codec::Json::Number(v, _)) => v.to_int()
+      _ => 0
+    }
+    if c > 0 && r > 0 {
+      recorded.push((kind, c, r))
+    }
+  }
+  let tab = station_tab_key("terminal", "ws1/st1", screen="term-wside")
+  let base = sfbase::made_source(topic=fn(name, _params) {
+    if name == "chat" {
+      Some(codec::Json::Object(collections::ordered_map_from_array([
+        ("tabs", codec::Json::Object(collections::ordered_map_from_array([
+          ("open", codec::Json::Array([codec::Json::String(tab)])),
+          ("shown", codec::Json::String(tab)),
+        ]))),
+      ])))
+    } else {
+      Option::None
+    }
+  })
+  let src = sfbase::Source::{
+    ..base,
+    call: fn(name, params, done) {
+      if name == "terminal.resize" {
+        rec("resize", params)
+      }
+      done(Ok(codec::Json::Object(collections::ordered_map_new())))
+    },
+    stream: fn(name, params, _bytes, on_val, _done) {
+      if name == "terminal.view" {
+        rec("view", params)
+        let c = match settings::field(Some(params), "cols") {
+          Some(codec::Json::Number(v, _)) => v
+          _ => 80.0
+        }
+        let r = match settings::field(Some(params), "rows") {
+          Some(codec::Json::Number(v, _)) => v
+          _ => 24.0
+        }
+        on_val(codec::Json::Object(collections::ordered_map_from_array([
+          ("terminal", codec::Json::String("term-wside")),
+          ("state", codec::Json::Object(collections::ordered_map_from_array([
+            ("phase", codec::Json::String("live")),
+            ("cols", codec::Json::Number(c, Option::None)),
+            ("rows", codec::Json::Number(r, Option::None)),
+            ("may", codec::Json::True),
+            ("types", codec::Json::True),
+          ]))),
+        ])), Option::None)
+      }
+      1
+    },
+  }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-w1", title: "Window", station_name: "Willow" }
+  let side = signals::signal(([tab], tab))
+  let tips = sf::TipLayer::new(fn() { Option::None })
+  let t = ui::Tester::tree(fn(root) {
+    sf::set_comma_look(true)
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.row(.Is(true), loc="src/sfdesk/panel_wbtest_test.pion@stillfail") |> ignore
+    root.box(fn(page) { page.grow(.Is(1.0), loc="src/sfdesk/panel_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfdesk/panel_wbtest_test.pion@stillfail") |> ignore
+    window_side_node(root, src, r, side, tips)
+  }, w=721.0, h=769.0, dark=false, platform=0, corners_held=false, loc="src/sfdesk/panel_wbtest_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  let mut fail = ""
+  if recorded.is_empty() {
+    fail = "window_side 721x769: missing initial terminal.view"
+  } else {
+    let init = recorded[recorded.length() - 1]
+    let before_drawer = recorded.length()
+    t.resize(720.0, 769.0)
+    t.run_for(ui::move_most_ms)
+    let drawer = recorded[recorded.length() - 1]
+    let drawer_spec = sf::DrawerSpec::default()
+    let drawer_corner_room = if ui::window_keys_own_now() { 0.0 } else { drawer_key_room() }
+    let drawer_bar_down = if drawer_corner_room > 0.0 {
+      drawer_corner_room - (ui::Space::px(.S11) - sf::bar_key_side()) / 2.0
+    } else {
+      0.0
+    }
+    let drawer_term_h = sf::dmax(0.0, 769.0 - 2.0 * drawer_spec.inset - drawer_bar_down - side_bar_h(false))
+    let raw_drawer_rows = ((drawer_term_h - 42.0 - 20.0) / 19.0).to_int()
+    let want_drawer_rows = if raw_drawer_rows < 6 { 6 } else { raw_drawer_rows }
+    if recorded.length() <= before_drawer || drawer.0 != "resize" || (drawer.1 == init.1 && drawer.2 == init.2) || drawer.2 != want_drawer_rows {
+      fail = "window_side 721->720 drawer did not send expected terminal.resize: count \{before_drawer}->\{recorded.length()} init=\{init.1}x\{init.2} last=\{drawer.0}:\{drawer.1}x\{drawer.2} want_rows=\{want_drawer_rows} term_h=\{drawer_term_h}"
+    } else {
+      let before_back = recorded.length()
+      t.resize(721.0, 769.0)
+      t.run_for(ui::move_most_ms)
+      let back = recorded[recorded.length() - 1]
+      if recorded.length() <= before_back || back.0 != "resize" || back.1 != init.1 || back.2 != init.2 {
+        fail = "window_side 720->721 side did not restore \{init.1}x\{init.2}: count \{before_back}->\{recorded.length()} last=\{back.0}:\{back.1}x\{back.2}"
+      }
+    }
+  }
+  t.dispose()
+  sf::set_comma_look(prev_comma)
+  reset()
+  sfbase::reset()
+  if fail != "" {
+    panic(fail)
+  }
+}
