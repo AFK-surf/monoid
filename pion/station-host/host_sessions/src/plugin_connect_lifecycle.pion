@@ -736,12 +736,12 @@ pub fn drain_plugin_connects(w : World, budget_ms~ : Int64 = host_plugins::STOP_
     out
   })
   let until = clock_monotonic_us() / 1000L + budget_ms
-  let tg_runs = collect_all_builtin_tg_runs()
   for r in all {
     plugin_connect_state_stopping(r.serial)
     host_runtime::cancel(r.stop)
     r.inbox.nudge()
   }
+  let tg_runs = collect_all_builtin_tg_runs()
   let left_p = { let l = until - clock_monotonic_us() / 1000L; if l > 0L { l } else { 0L } }
   drained_within(w, all, budget_ms=left_p)
   let left_tg = { let l = until - clock_monotonic_us() / 1000L; if l > 0L { l } else { 0L } }

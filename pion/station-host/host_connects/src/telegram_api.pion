@@ -62,7 +62,7 @@ pub fn tg_api_override(v : String) -> Option[String] {
 }
 
 /// Pinned SHA-256 of the built-in `connect_telegram.wasm` binary (source/explicit path in this PR; release packaging tracked separately).
-pub let BUILTIN_TG_WASM_SHA256 : String = "7ba260d3e03b75d11da417e16c34bff8fc00c524f052400a2ee4496511d9c2f1"
+pub let BUILTIN_TG_WASM_SHA256 : String = "8fe41dcc96c4b02defb965d2d5964ca55b40521d49059d7a08f491ca7360913f"
 let BUILTIN_TG_MAX_WASM_BYTES : Int64 = 1048576L
 // Process-wide latch keyed by explicit `STILLFAIL_TELEGRAM_PLUGIN_WASM` path so `live_connects`
 // and `builtin_telegram` always share one verified decision and one Wasm byte snapshot.
