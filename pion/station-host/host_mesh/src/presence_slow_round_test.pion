@@ -344,7 +344,7 @@ test "slow_round front_drain_timed and hub_tick_timed report exact count, top an
     fd_idx[0] = i + 1
     if i < fd_ticks.length() { fd_ticks[i] } else { 245L }
   })
-  debug_assert(stat_fd1.count == 2 && stat_fd1.top == "presence" && stat_fd1.reported_max_ms() == 45L, "front_drain_timed picks slowest item: " + stat_fd1.top + " " + stat_fd1.reported_max_ms().to_string())
+  debug_assert(stat_fd1.count == 2 && stat_fd1.top == "presence:other" && stat_fd1.reported_max_ms() == 45L, "front_drain_timed picks slowest item: " + stat_fd1.top + " " + stat_fd1.reported_max_ms().to_string())
 
   // 3) hub_tick_timed: all 0ms keeps top == "none" and max_ms == 0.
   let p_hub0 = stream_test_plane(spool_scratch("slow-round-hub0"), "", false)
@@ -417,7 +417,7 @@ test "take_message_kind classifies Completion into closed sub-labels" (w : World
   p.hub.opening = -101L
   p.hub.stale_open = true
   let (l_hub, k_hub) = p.take_message_kind(w, p.client.store, PlaneMessage::Completion(-101L, "closed", "{}", None), 1000L, 100L)
-  debug_assert(!l_hub && k_hub == "Completion:hub", "hub completion label: " + k_hub)
+  debug_assert(!l_hub && k_hub == "Completion:hub:open", "hub completion label: " + k_hub)
 
   // 2) front_completed
   fl.calls.set(-102L, LinkListen)
@@ -442,11 +442,11 @@ test "take_message_kind classifies Completion into closed sub-labels" (w : World
   // 5) member_completed
   p.members.calls.set(-105L, MemberCall::{ conn: 999L, step: MemberStep::Closing })
   let (l_member, k_member) = p.take_message_kind(w, p.client.store, PlaneMessage::Completion(-105L, "", "{}", None), 1000L, 100L)
-  debug_assert(!l_member && k_member == "Completion:member", "member completion label: " + k_member)
+  debug_assert(!l_member && k_member == "Completion:member:other", "member completion label: " + k_member)
 
   // 6) presence fallback
   let (l_pres, k_pres) = p.take_message_kind(w, p.client.store, PlaneMessage::Completion(-106L, "", "{}", None), 1000L, 100L)
-  debug_assert(!l_pres && k_pres == "Completion:presence", "presence completion label: " + k_pres)
+  debug_assert(!l_pres && k_pres == "Completion:presence:other", "presence completion label: " + k_pres)
 
   // 7) non-Completion message keeps plane_message_name
   let (l_wake, k_wake) = p.take_message_kind(w, p.client.store, PlaneMessage::ProbeWake, 1000L, 100L)
@@ -500,6 +500,249 @@ test "slow_round allowlist accepts Completion sub-labels and rejects unregistere
     debug_assert(sr_attr_str(s, "stillfail.burst_top") == "", "rejected burst_top stripped: " + rejected[i])
     let text = base_codec::json_stringify(s)
     debug_assert(!text.contains(rejected[i]), "rejected string absent: " + rejected[i])
+  }
+  tr.close()
+}
+
+test "hub_completed_kind splits Hub completions into static closed subclasses" (w : World) {
+  station_sys::set_world(w)
+  let p = stream_test_plane(spool_scratch("slow-round-hub-kind"), "", false)
+  let ws_text = fn(s : String) -> String { base_codec::json_stringify(base_codec::json_obj([("text", base_codec::json_str(s))])) }
+
+  debug_assert(p.hub_completed_kind(host_shim::ShellDone::{ id: -999L, error: "", json: "{}", bytes: None }, 1000L, 100L) == "", "unmatched returns empty")
+
+  p.hub.opening = -201L
+  p.hub.stale_open = true
+  debug_assert(p.hub_completed_kind(host_shim::ShellDone::{ id: -201L, error: "err", json: "{}", bytes: None }, 1000L, 100L) == "hub:open", "hub:open")
+
+  p.hub.obtaining = -202L
+  debug_assert(p.hub_completed_kind(host_shim::ShellDone::{ id: -202L, error: "err", json: "{}", bytes: None }, 1000L, 100L) == "hub:token", "hub:token")
+
+  p.hub.sending = -203L
+  debug_assert(p.hub_completed_kind(host_shim::ShellDone::{ id: -203L, error: "", json: "{}", bytes: None }, 1000L, 100L) == "hub:send", "hub:send")
+
+  // challenge -> welcome -> control frames -> stream/conn_stream -> read fallback
+  p.hub.reading = -204L
+  let k_chal = p.hub_completed_kind(host_shim::ShellDone::{ id: -204L, error: "", json: ws_text("{\"type\":\"challenge\",\"nonce\":\"n1\"}"), bytes: None }, 1000L, 100L)
+  debug_assert(k_chal == "hub:challenge", "hub:challenge: " + k_chal)
+
+  p.hub.reading = -205L
+  let k_wel = p.hub_completed_kind(host_shim::ShellDone::{ id: -205L, error: "", json: ws_text("{\"type\":\"welcome\",\"protocol\":1,\"hubId\":\"h1\",\"station\":\"s1\",\"epoch\":2,\"caps\":[\"streams-v1\"]}"), bytes: None }, 1000L, 100L)
+  debug_assert(k_wel == "hub:welcome", "hub:welcome: " + k_wel)
+
+  let ctrl_cases = [
+    ("{\"type\":\"state.sync.ok\",\"id\":\"sy1\",\"workspace\":\"w1\",\"headSeq\":0,\"items\":[]}", "hub:sync"),
+    ("{\"type\":\"state.event\",\"workspace\":\"w1\",\"kind\":\"ways\",\"key\":\"record\",\"seq\":3,\"from\":\"b\"}", "hub:event"),
+    ("{\"type\":\"ask.in\",\"id\":\"a1\",\"workspace\":\"w1\",\"from\":\"b\",\"request\":{}}", "hub:in"),
+    ("{\"type\":\"inbox.msg\",\"seq\":1,\"msgId\":\"m1\",\"workspace\":\"w1\",\"from\":\"b\",\"request\":{}}", "hub:in"),
+    ("{\"type\":\"state.put.ok\",\"id\":\"p1\",\"seq\":1}", "hub:put"),
+    ("{\"type\":\"state.put.err\",\"id\":\"p2\",\"code\":\"cas_mismatch\"}", "hub:put"),
+    ("{\"type\":\"ask.ok\",\"id\":\"a1\"}", "hub:ctrl"),
+  ]
+  for i in 0..<ctrl_cases.length() {
+    let (raw, want) = ctrl_cases[i]
+    let cid = -210L - i.to_int64()
+    p.hub.reading = cid
+    let got = p.hub_completed_kind(host_shim::ShellDone::{ id: cid, error: "", json: ws_text(raw), bytes: None }, 1000L, 100L)
+    debug_assert(got == want, raw + " -> " + got + " != " + want)
+  }
+
+  let s_bytes = match station_mesh::hub_frame_encode(station_mesh::HubFrame::{ flags: 0, id: 1L, payload: station_mesh::HubPayload::Win(16L) }) {
+    Ok(b) => b
+    Err(e) => panic("encode stream frame: " + e)
+  }
+  p.hub.reading = -220L
+  let k_stream = p.hub_completed_kind(host_shim::ShellDone::{ id: -220L, error: "", json: "{\"binary\":true}", bytes: Some(s_bytes) }, 1000L, 100L)
+  debug_assert(k_stream == "hub:stream", "hub:stream: " + k_stream)
+
+  let c_bytes = match station_mesh::hub_frame_encode(station_mesh::HubFrame::{ flags: 0, id: station_mesh::HUB_CONNECTOR_STREAM_START, payload: station_mesh::HubPayload::Win(16L) }) {
+    Ok(b) => b
+    Err(e) => panic("encode conn stream frame: " + e)
+  }
+  p.hub.reading = -221L
+  let k_cstream = p.hub_completed_kind(host_shim::ShellDone::{ id: -221L, error: "", json: "{\"binary\":true}", bytes: Some(c_bytes) }, 1000L, 100L)
+  debug_assert(k_cstream == "hub:conn_stream", "hub:conn_stream: " + k_cstream)
+
+  p.hub.reading = -222L
+  let k_ignored = p.hub_completed_kind(host_shim::ShellDone::{ id: -222L, error: "", json: ws_text("{\"type\":\"pong\",\"id\":\"p1\"}"), bytes: None }, 1000L, 100L)
+  debug_assert(k_ignored == "hub:read", "ignored -> hub:read: " + k_ignored)
+
+  p.hub.reading = -223L
+  let k_closed = p.hub_completed_kind(host_shim::ShellDone::{ id: -223L, error: "", json: "{\"end\":true,\"code\":1000,\"reason\":\"bye\"}", bytes: None }, 1000L, 100L)
+  debug_assert(k_closed == "hub:read", "closed -> hub:read: " + k_closed)
+
+  p.hub.reading = -224L
+  let k_err = p.hub_completed_kind(host_shim::ShellDone::{ id: -224L, error: "boom", json: "{}", bytes: None }, 1000L, 100L)
+  debug_assert(k_err == "hub:read", "err -> hub:read: " + k_err)
+
+  p.hub.packing = -225L
+  p.hub.packed = None
+  debug_assert(p.hub_completed_kind(host_shim::ShellDone::{ id: -225L, error: "", json: "{}", bytes: None }, 1000L, 100L) == "hub:codec", "hub:codec")
+}
+
+test "completed_kind splits presence completions into open, send, pong, state, frame, and other" (w : World) {
+  station_sys::set_world(w)
+  let p = stream_test_plane(spool_scratch("slow-round-pres-kind"), "", false)
+  let ws_text = fn(s : String) -> String { base_codec::json_stringify(base_codec::json_obj([("text", base_codec::json_str(s))])) }
+
+  debug_assert(p.completed_kind(Some(w), host_shim::ShellDone::{ id: -300L, error: "", json: "{}", bytes: None }, 1000L, 100L) == "presence:other", "ws_handle None -> presence:other")
+
+  p.opening = -301L
+  debug_assert(p.completed_kind(Some(w), host_shim::ShellDone::{ id: -301L, error: "err", json: "{}", bytes: None }, 1000L, 100L) == "presence:open", "presence:open")
+
+  p.client.ws_handle = Some(77)
+  p.sending = -302L
+  debug_assert(p.completed_kind(Some(w), host_shim::ShellDone::{ id: -302L, error: "", json: "{}", bytes: None }, 1000L, 100L) == "presence:send", "presence:send")
+
+  p.reading = -303L
+  let k_pong = p.completed_kind(Some(w), host_shim::ShellDone::{ id: -303L, error: "", json: ws_text("pong"), bytes: None }, 1000L, 100L)
+  debug_assert(k_pong == "presence:pong", "presence:pong: " + k_pong)
+
+  p.reading = -304L
+  let k_state = p.completed_kind(Some(w), host_shim::ShellDone::{ id: -304L, error: "", json: ws_text("{\"type\":\"state\"}"), bytes: None }, 1000L, 100L)
+  debug_assert(k_state == "presence:state", "presence:state: " + k_state)
+
+  p.reading = -305L
+  let k_frame = p.completed_kind(Some(w), host_shim::ShellDone::{ id: -305L, error: "", json: ws_text("{\"type\":\"ping\"}"), bytes: None }, 1000L, 100L)
+  debug_assert(k_frame == "presence:frame", "presence:frame: " + k_frame)
+
+  p.reading = -306L
+  let k_err = p.completed_kind(Some(w), host_shim::ShellDone::{ id: -306L, error: "boom", json: "{}", bytes: None }, 1000L, 100L)
+  debug_assert(k_err == "presence:other", "err -> presence:other: " + k_err)
+
+  p.client.ws_handle = Some(78)
+  p.reading = -307L
+  let k_closed = p.completed_kind(Some(w), host_shim::ShellDone::{ id: -307L, error: "", json: "{\"end\":true,\"code\":1000,\"reason\":\"bye\"}", bytes: None }, 1000L, 100L)
+  debug_assert(k_closed == "presence:other", "closed -> presence:other: " + k_closed)
+}
+
+test "member_completed_kind splits member completions into cred, accept, read, zstd, duplex, and other" (w : World) {
+  station_sys::set_world(w)
+  let p = stream_test_plane(spool_scratch("slow-round-mem-kind"), "", false)
+  debug_assert(p.member_completed_kind(Some(w), host_shim::ShellDone::{ id: -499L, error: "", json: "{}", bytes: None }, 1000L, 100L) == "", "unmatched returns empty")
+
+  let paths_ch : Channel[String] = Channel::new(1)
+  let media_ch : Channel[Bool] = Channel::new(1)
+  let cases = [
+    (MemberStep::Credentials, "member:cred"),
+    (MemberStep::CredentialRead, "member:cred"),
+    (MemberStep::CredentialWrite, "member:cred"),
+    (MemberStep::CredentialStopped, "member:cred"),
+    (MemberStep::NextAsk, "member:accept"),
+    (MemberStep::AskRead(1L), "member:read"),
+    (MemberStep::StreamZstdOpen(1L), "member:zstd"),
+    (MemberStep::StreamZstdPush(1L, false), "member:zstd"),
+    (MemberStep::DuplexRead(1L), "member:duplex"),
+    (MemberStep::DuplexWrite(1L), "member:duplex"),
+    (MemberStep::DuplexEnd(1L), "member:duplex"),
+    (MemberStep::DuplexMedia(1L, media_ch), "member:duplex"),
+    (MemberStep::DuplexPathsReply(paths_ch), "member:duplex"),
+    (MemberStep::Closing, "member:other"),
+    (MemberStep::OlderAnswers, "member:other"),
+    (MemberStep::ClosedWhy, "member:other"),
+    (MemberStep::ReverseOpen(1L), "member:other"),
+    (MemberStep::PhoneAnswers(1L), "member:other"),
+    (MemberStep::ZstdWhole(1L, 200, "{}", ""), "member:other"),
+  ]
+  for i in 0..<cases.length() {
+    let (step, want) = cases[i]
+    let cid = -401L - i.to_int64()
+    p.members.calls.set(cid, MemberCall::{ conn: 999L, step })
+    let got = p.member_completed_kind(Some(w), host_shim::ShellDone::{ id: cid, error: "", json: "{}", bytes: None }, 1000L, 100L)
+    debug_assert(got == want, "case " + i.to_string() + ": " + got + " != " + want)
+  }
+}
+
+test "slow_round allowlist accepts all new hub/member/presence labels and rejects unknown values" (w : World) {
+  station_sys::set_world(w)
+  let tr = Traces::new(true, tail_only=true, slow_ms=1000)
+
+  let hub_kinds = [
+    "hub", "hub:open", "hub:token", "hub:send", "hub:challenge", "hub:welcome",
+    "hub:sync", "hub:event", "hub:in", "hub:put", "hub:ctrl", "hub:conn_stream",
+    "hub:stream", "hub:read", "hub:codec",
+  ]
+  let member_kinds = ["member", "member:cred", "member:accept", "member:read", "member:zstd", "member:duplex", "member:other"]
+  let presence_kinds = ["presence", "presence:open", "presence:send", "presence:state", "presence:frame", "presence:pong", "presence:other"]
+
+  let burst_allowed : Array[String] = []
+  for k in hub_kinds { burst_allowed.push(completion_burst_label(k)) }
+  for k in member_kinds { burst_allowed.push(completion_burst_label(k)) }
+  for k in presence_kinds { burst_allowed.push(completion_burst_label(k)) }
+
+  let front_allowed : Array[String] = []
+  for k in member_kinds { front_allowed.push(k) }
+  for k in presence_kinds { front_allowed.push(k) }
+
+  for i in 0..<burst_allowed.length() {
+    let label = burst_allowed[i]
+    let st = SlowItemStat::new()
+    st.record(label, 520L)
+    let payload = match slow_plane_round_payload(
+      1700000050000L + i.to_int64() * 1000L, 520L, 0L, 0L, 0L, 0L, 0L, 0L, SlowItemStat::new(), 0L, SlowItemStat::new(), 0L, 0L, 520L, st, 1000L, false, 0,
+    ) {
+      Some(p) => p
+      None => panic("expected payload for burst " + label)
+    }
+    record_trace_payload(Some(tr), payload)
+  }
+  for i in 0..<front_allowed.length() {
+    let label = front_allowed[i]
+    let st = SlowItemStat::new()
+    st.record(label, 520L)
+    let payload = match slow_plane_round_payload(
+      1700000090000L + i.to_int64() * 1000L, 520L, 0L, 0L, 0L, 0L, 0L, 520L, st, 0L, SlowItemStat::new(), 0L, 0L, 0L, SlowItemStat::new(), 1000L, false, 0,
+    ) {
+      Some(p) => p
+      None => panic("expected payload for front " + label)
+    }
+    record_trace_payload(Some(tr), payload)
+  }
+  debug_assert(tr.spans.length() == burst_allowed.length() + front_allowed.length(), "all new labels recorded")
+  for i in 0..<burst_allowed.length() {
+    debug_assert(sr_attr_str(tr.spans[i], "stillfail.burst_top") == burst_allowed[i], "burst kept " + burst_allowed[i])
+  }
+  let base_front = burst_allowed.length()
+  for i in 0..<front_allowed.length() {
+    debug_assert(sr_attr_str(tr.spans[base_front + i], "stillfail.front_drain_top") == front_allowed[i], "front kept " + front_allowed[i])
+  }
+
+  let bad_burst = ["Completion:hub:unknown", "Completion:presence:evil", "Completion:member:foo"]
+  let bad_front = ["hub:open", "member:unknown", "presence:/etc/passwd"]
+  for i in 0..<bad_burst.length() {
+    let bad = bad_burst[i]
+    let st = SlowItemStat::new()
+    st.record(bad, 520L)
+    let payload = match slow_plane_round_payload(
+      1700000120000L + i.to_int64() * 1000L, 520L, 0L, 0L, 0L, 0L, 0L, 0L, SlowItemStat::new(), 0L, SlowItemStat::new(), 0L, 0L, 520L, st, 1000L, false, 0,
+    ) {
+      Some(p) => p
+      None => panic("expected payload for bad burst")
+    }
+    record_trace_payload(Some(tr), payload)
+  }
+  for i in 0..<bad_front.length() {
+    let bad = bad_front[i]
+    let st = SlowItemStat::new()
+    st.record(bad, 520L)
+    let payload = match slow_plane_round_payload(
+      1700000130000L + i.to_int64() * 1000L, 520L, 0L, 0L, 0L, 0L, 0L, 520L, st, 0L, SlowItemStat::new(), 0L, 0L, 0L, SlowItemStat::new(), 1000L, false, 0,
+    ) {
+      Some(p) => p
+      None => panic("expected payload for bad front")
+    }
+    record_trace_payload(Some(tr), payload)
+  }
+  let base_bad = base_front + front_allowed.length()
+  for i in 0..<bad_burst.length() {
+    let s = tr.spans[base_bad + i]
+    debug_assert(sr_attr_str(s, "stillfail.burst_top") == "", "rejected burst: " + bad_burst[i])
+    debug_assert(!base_codec::json_stringify(s).contains(bad_burst[i]), "bad burst absent: " + bad_burst[i])
+  }
+  for i in 0..<bad_front.length() {
+    let s = tr.spans[base_bad + bad_burst.length() + i]
+    debug_assert(sr_attr_str(s, "stillfail.front_drain_top") == "", "rejected front: " + bad_front[i])
+    debug_assert(!base_codec::json_stringify(s).contains(bad_front[i]), "bad front absent: " + bad_front[i])
   }
   tr.close()
 }
