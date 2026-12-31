@@ -104,6 +104,7 @@ pub enum TypedView {
   Notify(TypedNotifyView)
   LockPrompts(TypedLockPromptsView)
   StationRates(TypedStationRatesView)
+  SlackApp(TypedSlackAppView)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -656,6 +657,7 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::Notify(x), TypedView::Notify(y)) => x == y
     (TypedView::LockPrompts(x), TypedView::LockPrompts(y)) => x == y
     (TypedView::StationRates(x), TypedView::StationRates(y)) => x == y
+    (TypedView::SlackApp(x), TypedView::SlackApp(y)) => x == y
     _ => false
   }
 }

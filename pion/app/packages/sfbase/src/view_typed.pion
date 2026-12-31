@@ -519,6 +519,11 @@ pub fn notify_view(v : Option[codec::Json]) -> Option[core_bus::TypedNotifyView]
   match view_said("notify", v) { Some(core_bus::TypedView::Notify(x)) => Some(x); _ => Option::None }
 }
 
+/// A connect's Slack app (`slackApp`).
+pub fn slack_app_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedSlackAppView] {
+  match view_said("slackApp", v) { Some(core_bus::TypedView::SlackApp(x)) => Some(x); _ => None }
+}
+
 /// What waits on this device from new devices (`lockPrompts`, sensitive, non-lasting) as its struct, from the native bus or JSON wire/fixture.
 pub fn lock_prompts_view(v : Option[codec::Json]) -> Option[core_bus::TypedLockPromptsView] {
   match view_said("lockPrompts", v) { Some(core_bus::TypedView::LockPrompts(x)) => Some(x); _ => Option::None }

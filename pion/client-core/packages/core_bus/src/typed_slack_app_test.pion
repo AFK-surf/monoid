@@ -1,0 +1,29 @@
+// Contract tests for `TypedView::SlackApp` (`typed_connect_flow.pion`, `view_pipe.pion`).
+
+import "json"
+
+test "TypedView::SlackApp registers as a non-sensitive view topic and round-trips wire JSON" {
+  let empty_raw = "{\"state\":\"no_app\",\"groups\":[\"base\"]}"
+  guard view_read("slackApp", empty_raw) is Some(TypedView::SlackApp(ev)) else { panic("empty slackApp") }
+  if !is_view_topic("slackApp") { panic("slackApp must be a view topic") }
+  if view_is_sensitive(TypedView::SlackApp(ev)) { panic("slackApp must not be sensitive") }
+  if ev.state != "no_app" || ev.app_id is Some(_) || ev.links is Some(_) || ev.settings is Some(_) || ev.groups != Some(Rows::of(["base"])) {
+    panic("empty fields")
+  }
+  let (empty_name, empty_wire) = view_text(TypedView::SlackApp(ev))
+  if empty_name != "slackApp" || empty_wire.contains(":null") { panic("nulls not stripped: " + empty_wire) }
+  if !same_view(view_read("slackApp", empty_wire), Some(TypedView::SlackApp(ev))) { panic("empty round-trip: " + empty_wire) }
+  // Partial `links` object defaults missing keys to "".
+  let partial_raw = "{\"state\":\"ok\",\"links\":{\"install\":\"https://b\"}}"
+  guard view_read("slackApp", partial_raw) is Some(TypedView::SlackApp(pv)) else { panic("partial links") }
+  if pv.links != Some(TypedSlackAppLinks::{ settings: "", install: "https://b", app_token: "", oauth: "" }) {
+    panic("partial links defaults")
+  }
+  let full_raw = "{\"state\":\"ok\",\"appId\":\"A1\",\"links\":{\"settings\":\"https://a\",\"install\":\"https://b\",\"appToken\":\"https://c\",\"oauth\":\"https://d\"},\"settings\":{\"name\":\"Bot\",\"displayName\":\"Bot\",\"description\":\"d\",\"longDescription\":\"\",\"backgroundColor\":\"#fff\",\"groups\":{\"base\":true,\"dm\":false}},\"groups\":[\"base\",\"dm\"],\"sections\":[{\"title\":\"Msg\",\"groups\":[{\"id\":\"base\",\"label\":\"Base\",\"tip\":\"Tip\",\"fixed\":true,\"admin\":null}]}]}"
+  guard view_read("slackApp", full_raw) is Some(TypedView::SlackApp(fv)) else { panic("full slackApp") }
+  let (name, wire) = view_text(TypedView::SlackApp(fv))
+  if name != "slackApp" || wire.contains(":null") { panic("full topic name or null: " + wire) }
+  if !same_view(view_read("slackApp", wire), Some(TypedView::SlackApp(fv))) { panic("round-trip mismatch: " + wire) }
+  if same_view(Some(TypedView::SlackApp(fv)), Some(TypedView::SlackApp(ev))) { panic("distinct views matched") }
+  if same_view(Some(TypedView::SlackApp(fv)), None) { panic("some matched none") }
+}
