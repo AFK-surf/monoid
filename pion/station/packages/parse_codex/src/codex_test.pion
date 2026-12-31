@@ -235,3 +235,14 @@ test "parse_codex: numeric item id 0.00001 formats in JS decimal and matches del
     "numeric id 0.00001 delta match",
   )
 }
+
+test "parse_codex: structured HTTP 413 classifies as context" {
+  let out = outcome(
+    cparse("{\"turn\":{\"status\":\"failed\",\"error\":{\"message\":\"request failed\",\"codexErrorInfo\":{\"httpConnectionFailed\":{\"httpStatusCode\":413}}}}}"),
+  )
+  assert_eq_codex(
+    cstr(out),
+    "{\"kind\":\"failed\",\"reason\":\"context\",\"message\":\"request failed\"}",
+    "httpStatusCode 413 maps to context",
+  )
+}

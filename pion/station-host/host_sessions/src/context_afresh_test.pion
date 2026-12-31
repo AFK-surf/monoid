@@ -12,7 +12,7 @@ import "station_sys"
 fn ca_setup(name : String) -> (String, sql_db::Db, TurnOwner, SessionEngine) {
   let dir = station_sys::tmpdir() + "/context-afresh-" + name + "-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
   debug_assert(station_sys::mkdir_p(dir), "mkdir")
-  let cfg = "{\"profiles\":[{\"id\":\"cp1\",\"name\":\"CP 1\",\"runtime\":\"copilot\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/cp1\",\"models\":[\"gemini-4-neon\"]},{\"id\":\"cc1\",\"name\":\"CC 1\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/cc1\",\"models\":[\"opus\"]}]}"
+  let cfg = "{\"profiles\":[{\"id\":\"cp1\",\"name\":\"CP 1\",\"runtime\":\"copilot\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/cp1\",\"models\":[\"gemini-4-neon\"]},{\"id\":\"cc1\",\"name\":\"CC 1\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/cc1\",\"models\":[\"opus\"]},{\"id\":\"mr1\",\"name\":\"MR 1\",\"runtime\":\"mar\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/mr1\",\"models\":[\"sonnet\"]},{\"id\":\"gr1\",\"name\":\"GR 1\",\"runtime\":\"grok\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/gr1\",\"models\":[\"grok-4\"]}]}"
   debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), 384), "write config.json")
   let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   let ev_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(256)
@@ -20,6 +20,27 @@ fn ca_setup(name : String) -> (String, sql_db::Db, TurnOwner, SessionEngine) {
   let owner = TurnOwner::{ ..wt_test_owner(dir), events: ev }
   let engine = r2_test_engine(dir, owner.events)
   (dir, store.db, owner, engine)
+}
+
+fn ca_rs_id(db : sql_db::Db, key : String) -> String {
+  match db.first("SELECT runtime_session_id FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => text_column(r, "runtime_session_id")
+    _ => ""
+  }
+}
+
+fn ca_compactions(db : sql_db::Db, key : String) -> String {
+  match db.first("SELECT compactions FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => text_column(r, "compactions")
+    _ => ""
+  }
+}
+
+fn ca_read_back_row(db : sql_db::Db, key : String) -> Bool {
+  match db.first("SELECT 1 AS ok FROM session_read_back WHERE session=?1", [base_codec::json_str(key)]) {
+    Ok(Some(_)) => true
+    _ => false
+  }
 }
 
 fn ca_seed_with_history(db : sql_db::Db, key : String, rt : String, prof : String, model : String, rs_id : String, now : Int64) -> Unit {
@@ -112,6 +133,172 @@ test "context afresh: non-compacting runtime and request-body-too-large rotate o
   debug_assert(clear_body_flags("{\"readBack\":true}") == (true, false), "readBack only")
   debug_assert(clear_body_flags("{\"readBack\":true,\"continue\":true,\"thread\":1,\"seq\":2}") == (true, true), "readBack + continue")
   let _ = station_drivers::GO_ON_AFTER_CONTEXT_AFRESH
+
+  engine.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "context afresh: rollback on launch error, compactable runtimes, prior completed turns, transient errors, handover, and dedup" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner, engine) = ca_setup("rollback")
+  let now : Int64 = 1_800_000_000_000L
+  let mono : Int64 = 50_000L
+
+  // 1. P1-2: launch error in handle_context_afresh_ended rolls back runtime_session_id, read_back, compactions,
+  // ContextAfresh count, and posts zero afreshContinuing notices.
+  ca_seed_with_history(db, "s-rb", "grok", "gr1", "grok-4", "rs-keep", now)
+  debug_assert(db.exec("UPDATE sessions SET compactions='[1000]' WHERE key='s-rb'").is_ok(), "seed compactions")
+  r2_seed_turn(db, "s-rb", "t-rb-1", "gr1", "message", now)
+  owner.active.set("s-rb", Running::{ ..r2_make_run("gr1", "t-rb-1", ["gr1"]), prompt: "finish" })
+  let fail_start = Some(fn(_row : Map[String, base_codec::Json], _turn : String, _prompt : String, _tried : Array[String]) -> Result[Unit, String] {
+    Err("simulated launch error")
+  })
+  debug_assert(
+    !actor_handle_ended_with(None, None, engine, db, owner, "s-rb", "t-rb-1", Some("400 request body too large"), dir, now, mono, on_start=fail_start),
+    "launch error returns false",
+  )
+  debug_assert(ca_rs_id(db, "s-rb") == "rs-keep", "runtime_session_id rolled back")
+  debug_assert(ca_compactions(db, "s-rb") == "[1000]", "compactions untouched on rollback")
+  debug_assert(!ca_read_back_row(db, "s-rb") && !owner.read_back.contains("s-rb"), "read_back rolled back")
+  debug_assert(ca_afresh_notices(db, "s-rb") == 0, "no afreshContinuing notice on rollback")
+  debug_assert(owner.retries.count_of(RetryCountKind::ContextAfresh, "s-rb") == 0, "ContextAfresh guard not armed on rollback")
+
+  // 2. P1-4: mar and copilot are compactable on normal token-limit errors, while grok auto-rotates;
+  // mar still auto-rotates on request body too large.
+  let ok_launched : Array[String] = []
+  let ok_start = Some(fn(_row : Map[String, base_codec::Json], turn : String, _prompt : String, _tried : Array[String]) -> Result[Unit, String] {
+    ok_launched.push(turn)
+    Ok(())
+  })
+  ca_seed_with_history(db, "s-mar-tok", "mar", "mr1", "sonnet", "rs-mar-1", now)
+  r2_seed_turn(db, "s-mar-tok", "t-mar-tok", "mr1", "message", now)
+  owner.active.set("s-mar-tok", r2_make_run("mr1", "t-mar-tok", ["mr1"]))
+  debug_assert(
+    !actor_handle_ended_with(None, None, engine, db, owner, "s-mar-tok", "t-mar-tok", Some("prompt is too long for the context window"), dir, now, mono, on_start=ok_start),
+    "mar token overflow stays for compact",
+  )
+  ca_seed_with_history(db, "s-cp-tok", "copilot", "cp1", "gemini-4-neon", "rs-cp-tok", now)
+  r2_seed_turn(db, "s-cp-tok", "t-cp-tok", "cp1", "message", now)
+  owner.active.set("s-cp-tok", r2_make_run("cp1", "t-cp-tok", ["cp1"]))
+  debug_assert(
+    !actor_handle_ended_with(None, None, engine, db, owner, "s-cp-tok", "t-cp-tok", Some("prompt is too long for the context window"), dir, now, mono, on_start=ok_start),
+    "copilot token overflow stays for compact",
+  )
+  ca_seed_with_history(db, "s-mar-body", "mar", "mr1", "sonnet", "rs-mar-2", now)
+  r2_seed_turn(db, "s-mar-body", "t-mar-body", "mr1", "message", now)
+  owner.active.set("s-mar-body", r2_make_run("mr1", "t-mar-body", ["mr1"]))
+  debug_assert(
+    actor_handle_ended_with(None, None, engine, db, owner, "s-mar-body", "t-mar-body", Some("HTTP 413 Payload Too Large"), dir, now, mono, on_start=ok_start),
+    "mar 413 auto-rotates",
+  )
+  ca_seed_with_history(db, "s-gr-tok", "grok", "gr1", "grok-4", "rs-gr-1", now)
+  r2_seed_turn(db, "s-gr-tok", "t-gr-tok", "gr1", "message", now)
+  owner.active.set("s-gr-tok", r2_make_run("gr1", "t-gr-tok", ["gr1"]))
+  debug_assert(
+    actor_handle_ended_with(None, None, engine, db, owner, "s-gr-tok", "t-gr-tok", Some("prompt is too long for the context window"), dir, now, mono, on_start=ok_start),
+    "grok non-compacting token overflow auto-rotates",
+  )
+  debug_assert(ok_launched.length() == 2, "only mar 413 and grok token overflow relaunched")
+
+  // 3. P2-6a: failed-only prior turns do not satisfy session_has_prior_work_turns.
+  fo_seed_session(db, "s-failed-prior", "grok", "gr1", 0, "NULL", "grok-4")
+  debug_assert(db.exec("UPDATE sessions SET runtime_session_id='rs-fp' WHERE key='s-failed-prior'").is_ok(), "seed rs-fp")
+  r2_seed_turn(db, "s-failed-prior", "t-fp-0", "gr1", "message", now - 10_000L)
+  debug_assert(db.exec("UPDATE turns SET ended_at=" + (now - 5_000L).to_string() + ",outcome='failed' WHERE id='t-fp-0'").is_ok(), "failed prior turn")
+  r2_seed_turn(db, "s-failed-prior", "t-fp-1", "gr1", "message", now)
+  owner.active.set("s-failed-prior", r2_make_run("gr1", "t-fp-1", ["gr1"]))
+  debug_assert(
+    !actor_handle_ended_with(None, None, engine, db, owner, "s-failed-prior", "t-fp-1", Some("400 request body too large"), dir, now, mono, on_start=ok_start),
+    "failed-only prior turns do not auto-rotate",
+  )
+
+  // 4. P2-6b: transient non-context error and forget_net do NOT reset ContextAfresh; handover preserves it.
+  ca_seed_with_history(db, "s-trans", "grok", "gr1", "grok-4", "rs-tr-1", now)
+  r2_seed_turn(db, "s-trans", "t-tr-1", "gr1", "message", now)
+  owner.active.set("s-trans", r2_make_run("gr1", "t-tr-1", ["gr1"]))
+  debug_assert(
+    actor_handle_ended_with(None, None, engine, db, owner, "s-trans", "t-tr-1", Some("400 request body too large"), dir, now, mono, on_start=ok_start),
+    "first 400 body-too-large rotates",
+  )
+  debug_assert(owner.retries.count_of(RetryCountKind::ContextAfresh, "s-trans") == 1, "ContextAfresh=1 after first rotate")
+  // Simulate a transient network error and forget_net; ContextAfresh must survive both.
+  r2_seed_turn(db, "s-trans", "t-tr-net", "gr1", "message", now + 1_000L)
+  owner.active.set("s-trans", r2_make_run("gr1", "t-tr-net", ["gr1"]))
+  let _ = actor_handle_ended_with(None, None, engine, db, owner, "s-trans", "t-tr-net", Some("503 Service Unavailable"), dir, now + 1_000L, mono + 1_000L, on_start=ok_start)
+  owner.retries.forget_net("s-trans")
+  debug_assert(owner.retries.count_of(RetryCountKind::ContextAfresh, "s-trans") == 1, "transient failure and forget_net preserve ContextAfresh=1")
+  // Handover round-trip preserves ContextAfresh=1 on the successor TurnOwner.
+  let snap = retry_handover_snapshot(owner)
+  debug_assert(snap.context_afresh.get("s-trans") == Some(1), "handover_snapshot includes context_afresh=1")
+  let snaps = left_running(db, dir, now + 2_000L, [], Map::new(), now_mono=mono + 2_000L, waiting=Some(owner.waiting), context_afresh=snap.context_afresh)
+  let cf = handed_counts(snaps, "contextAfresh")
+  debug_assert(cf.get("s-trans") == Some(1), "left_running emits contextAfresh=1")
+  let ho_owner = wt_test_owner(dir)
+  let handed = ClaimedHandover::{ ..ClaimedHandover::none(dir), has_snapshot: true, context_afresh: cf }
+  restore_silent_retry_state(ho_owner, handed)
+  debug_assert(ho_owner.retries.count_of(RetryCountKind::ContextAfresh, "s-trans") == 1, "restore_silent_retry_state restores ContextAfresh=1")
+  debug_assert(db.exec("UPDATE sessions SET runtime_session_id='rs-tr-2' WHERE key='s-trans'").is_ok(), "seed rs-tr-2")
+  r2_seed_turn(db, "s-trans", "t-tr-2", "gr1", "message", now + 3_000L)
+  ho_owner.active.set("s-trans", r2_make_run("gr1", "t-tr-2", ["gr1"]))
+  debug_assert(
+    !actor_handle_ended_with(None, None, engine, db, ho_owner, "s-trans", "t-tr-2", Some("400 request body too large"), dir, now + 3_000L, mono + 3_000L, on_start=ok_start),
+    "restored ContextAfresh=1 stops second auto-rotate after handover",
+  )
+
+  // 5. P1-1: afresh_continue_session refuses stale notice / non-retryable / empty context with zero side effects.
+  ca_seed_with_history(db, "s-btn", "grok", "gr1", "grok-4", "rs-btn-1", now)
+  debug_assert(db.exec("UPDATE sessions SET compactions='[2000]' WHERE key='s-btn'").is_ok(), "seed btn compactions")
+  r2_seed_turn(db, "s-btn", "t-btn-fail", "gr1", "message", now)
+  debug_assert(db.exec("UPDATE turns SET ended_at=" + (now + 500L).to_string() + ",outcome='failed',detail='context: 400 request body too large',about_thread=1,about_n=2 WHERE id='t-btn-fail'").is_ok(), "seed failed turn")
+  scope(w, fn(s : Scope) -> Unit {
+    debug_assert(
+      afresh_continue_session(w, s, engine, db, owner, "s-btn", "{\"readBack\":true,\"continue\":true,\"thread\":1,\"seq\":999}", "en").is_err(),
+      "stale notice seq refused",
+    )
+    debug_assert(ca_rs_id(db, "s-btn") == "rs-btn-1", "stale notice refusal preserves runtime_session_id")
+    debug_assert(ca_compactions(db, "s-btn") == "[2000]", "stale notice refusal preserves compactions")
+    debug_assert(!ca_read_back_row(db, "s-btn") && !owner.read_back.contains("s-btn"), "stale notice refusal preserves read_back")
+    debug_assert(ca_afresh_notices(db, "s-btn") == 0, "stale notice refusal posts no notice")
+    // Non-retryable completed turn (with declared='all_done') is also refused without clearing context.
+    debug_assert(db.exec("UPDATE turns SET outcome='completed',declared='all_done',detail='' WHERE id='t-btn-fail'").is_ok(), "mark completed")
+    debug_assert(
+      afresh_continue_session(w, s, engine, db, owner, "s-btn", "{\"readBack\":true,\"continue\":true,\"thread\":1,\"seq\":2}", "en").is_err(),
+      "completed turn refused",
+    )
+    debug_assert(ca_rs_id(db, "s-btn") == "rs-btn-1" && ca_afresh_notices(db, "s-btn") == 0, "completed refusal has zero side effects")
+  })
+
+  // 6. P2-6c: rebind_failure_notice does not rebind across an intervening station.notice.afreshContinuing notice.
+  ca_seed_with_history(db, "s-dedup", "grok", "gr1", "grok-4", "rs-dd-1", now)
+  let tid_dd = match db.first("SELECT id FROM threads WHERE home='s-dedup'", []) {
+    Ok(Some(r)) => match sql_db::row_val(r, "id") { Num(n, _) => n.to_int(); _ => 0 }
+    _ => 0
+  }
+  debug_assert(tid_dd > 0, "home thread exists")
+  let f_json = base_codec::json_stringify(base_codec::json_obj([("key", base_codec::json_str("station.notice.context")), ("failed", base_codec::json_bool(true))]))
+  let a_json = base_codec::json_stringify(base_codec::json_obj([("key", base_codec::json_str("station.notice.afreshContinuing")), ("failed", base_codec::json_bool(false))]))
+  let f_notice = station_store::EntryNotice::{ profile: None, runtime: None, change: None, notice: Some(f_json) }
+  debug_assert(
+    db.run(
+      "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,notice,at) VALUES(?1,1,'1','message','person','u@x','hi',NULL,?2),(?1,2,'2','notice','stillfail','stillfail','ctx',?3,?4),(?1,3,'3','notice','stillfail','stillfail','afresh',?5,?6)",
+      [
+        base_codec::json_num(tid_dd.to_double()),
+        base_codec::json_num((now - 3_000L).to_double()),
+        base_codec::json_str(f_json),
+        base_codec::json_num((now - 2_000L).to_double()),
+        base_codec::json_str(a_json),
+        base_codec::json_num((now - 1_000L).to_double()),
+      ],
+    ).is_ok(),
+    "seed entries with intervening afreshContinuing",
+  )
+  r2_seed_turn(db, "s-dedup", "t-dd-1", "gr1", "message", now - 2_500L)
+  debug_assert(db.exec("UPDATE turns SET ended_at=" + (now - 2_000L).to_string() + ",outcome='failed',detail='context: 400 request body too large',about_thread=" + tid_dd.to_string() + ",about_n=2 WHERE id='t-dd-1'").is_ok(), "seed t-dd-1")
+  r2_seed_turn(db, "s-dedup", "t-dd-2", "gr1", "message", now)
+  debug_assert(db.exec("UPDATE turns SET about_thread=" + tid_dd.to_string() + ",about_n=1 WHERE id='t-dd-2'").is_ok(), "seed t-dd-2")
+  let dd_row = match db.first("SELECT * FROM sessions WHERE key='s-dedup'", []) { Ok(Some(r)) => r; _ => panic("dd_row") }
+  let rebound = match rebind_failure_notice(db, "s-dedup", "t-dd-2", dd_row, "ctx again", f_notice) { Ok(b) => b; Err(e) => panic(e.message) }
+  debug_assert(!rebound, "rebind_failure_notice must not rebind across intervening station.notice.afreshContinuing")
 
   engine.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)

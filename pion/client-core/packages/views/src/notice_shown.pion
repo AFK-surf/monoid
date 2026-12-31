@@ -650,6 +650,86 @@ fn notice_failure(station : String, row : base_codec::Json, agents : Array[sessi
 /// by itself. As its notice says, so its page shows it (`agents_out`). `slots`: the seq of each notice an agent waits for a
 /// slot at is put there, on the page or not. The seqs of the notices a turn names that its agent stands at no more, for
 /// `settle_notices` (`left`).
+fn is_word_ascii_notice(c : Int) -> Bool {
+  (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+}
+
+fn ends_with_bytes_bounded_notice(bs : Bytes, end : Int, tok : Bytes) -> Bool {
+  let tl = tok.length()
+  let start = end - tl
+  if start < 0 { return false }
+  if start > 0 && is_word_ascii_notice(bs[start - 1].to_int() & 0xFF) { return false }
+  for j in 0..<tl {
+    if bs[start + j] != tok[j] { return false }
+  }
+  true
+}
+
+fn starts_with_bytes_bounded_notice(bs : Bytes, start : Int, tok : Bytes) -> Bool {
+  let tl = tok.length()
+  if start + tl > bs.length() { return false }
+  if start + tl < bs.length() && is_word_ascii_notice(bs[start + tl].to_int() & 0xFF) { return false }
+  for j in 0..<tl {
+    if bs[start + j] != tok[j] { return false }
+  }
+  true
+}
+
+fn has_http_413_detail(lower : String) -> Bool {
+  let bs = lower.to_bytes()
+  let n = bs.length()
+  let prefixes : Array[String] = [
+    "http", // non-ui: provider error detail matcher
+    "http/1.0", // non-ui: provider error detail matcher
+    "http/1.1", // non-ui: provider error detail matcher
+    "http/2", // non-ui: provider error detail matcher
+    "http/2.0", // non-ui: provider error detail matcher
+    "http/3", // non-ui: provider error detail matcher
+    "status", // non-ui: provider error detail matcher
+    "status_code", // non-ui: provider error detail matcher
+    "statuscode", // non-ui: provider error detail matcher
+    "code", // non-ui: provider error detail matcher
+    "api error", // non-ui: provider error detail matcher
+    "error", // non-ui: provider error detail matcher
+    "err", // non-ui: provider error detail matcher
+  ]
+  let suffixes : Array[String] = [
+    "payload", // non-ui: provider error detail matcher
+    "request", // non-ui: provider error detail matcher
+    "content too large", // non-ui: provider error detail matcher
+    "entity too large", // non-ui: provider error detail matcher
+    "body too large", // non-ui: provider error detail matcher
+    "too large", // non-ui: provider error detail matcher
+  ]
+  let mut i = 0
+  while i + 3 <= n {
+    if (bs[i].to_int() & 0xFF) == 52 && (bs[i + 1].to_int() & 0xFF) == 49 && (bs[i + 2].to_int() & 0xFF) == 51 {
+      let before_ok = i == 0 || !is_word_ascii_notice(bs[i - 1].to_int() & 0xFF)
+      let after_ok = i + 3 == n || !is_word_ascii_notice(bs[i + 3].to_int() & 0xFF)
+      if before_ok && after_ok {
+        let mut p = i
+        while p > 0 {
+          let c = bs[p - 1].to_int() & 0xFF
+          if c == 32 || c == 9 || c == 58 || c == 61 || c == 40 || c == 91 { p = p - 1 } else { break }
+        }
+        for pre in prefixes {
+          if ends_with_bytes_bounded_notice(bs, p, pre.to_bytes()) { return true }
+        }
+        let mut q = i + 3
+        while q < n {
+          let c = bs[q].to_int() & 0xFF
+          if c == 32 || c == 9 || c == 58 || c == 45 || c == 41 || c == 93 { q = q + 1 } else { break }
+        }
+        for suf in suffixes {
+          if starts_with_bytes_bounded_notice(bs, q, suf.to_bytes()) { return true }
+        }
+      }
+    }
+    i = i + 1
+  }
+  false
+}
+
 fn is_request_body_too_large_detail(detail : String) -> Bool {
   let lower = af_lower(detail)
   let words : Array[String] = [
@@ -658,20 +738,12 @@ fn is_request_body_too_large_detail(detail : String) -> Bool {
     "request entity too large", // non-ui: provider error detail matcher
     "request too large", // non-ui: provider error detail matcher
     "body too large", // non-ui: provider error detail matcher
-    "content too large", // non-ui: provider error detail matcher
-    "http 413", // non-ui: provider error detail matcher
-    "status 413", // non-ui: provider error detail matcher
-    "status: 413", // non-ui: provider error detail matcher
-    "api error: 413", // non-ui: provider error detail matcher
-    "error: 413", // non-ui: provider error detail matcher
-    "413 payload", // non-ui: provider error detail matcher
-    "413 request", // non-ui: provider error detail matcher
-    "413 content", // non-ui: provider error detail matcher
+    "too large for the model", // non-ui: provider error detail matcher
   ]
   for w in words {
     if lower.contains(w) { return true }
   }
-  false
+  has_http_413_detail(lower)
 }
 
 pub fn mark_turn_notices(
@@ -687,6 +759,7 @@ pub fn mark_turn_notices(
   retries_waiting~ : Bool = false,
   compacted_at : Int64 = 0L,
   afreshed_at : Int64 = 0L,
+  afreshed_at_ms~ : Int64 = 0L,
   agents_out : Array[ShownChatAgent] = [],
   slots : Array[Int64] = [],
   held : Array[Int] = [],
@@ -745,7 +818,10 @@ pub fn mark_turn_notices(
     } else {
       let body_too_large = failed && any_of(["context"]) && is_request_body_too_large_detail(detail)
       let compacted = failed && any_of(["context"]) && context_compacted_since(session, nv_int(turn, "endedAt"), agents.length() == 1 && compacted_at > about_seq)
-      let afreshed = failed && any_of(["context"]) && agents.length() == 1 && afreshed_at > about_seq
+      let afreshed = failed && any_of(["context"]) && agents.length() == 1 && afreshed_at > about_seq && (match nv_int(turn, "endedAt") {
+        Some(ended) if afreshed_at_ms > 0L => afreshed_at_ms >= ended
+        _ => true
+      })
       let marks : Array[String] = match state {
         "retry" => if !any_of(["overloaded", "network", "exited_retry"]) {
           []
@@ -769,7 +845,7 @@ pub fn mark_turn_notices(
         } else if any_of(["context"]) && !body_too_large && !compacted && context_compacts(session) {
           // (it fits no better tried again: made shorter first, then gone on from)
           ["compactSession"]
-        } else if any_of(["context"]) && (body_too_large || !context_compacts(session)) && !afreshed && context_afreshes(session) {
+        } else if any_of(["context"]) && (body_too_large || !context_compacts(session)) && !afreshed && context_afresh_continues(session) {
           // (in-place compaction is unavailable or the request body itself is too large: rotate to a fresh context)
           ["afreshSession"]
         } else {
@@ -789,10 +865,10 @@ pub fn mark_turn_notices(
       }
       notice = core_bus::TypedNoticeShown::{
         ..notice,
-        // (what it said to do first is done, or replaced by rotating to a fresh context)
+        // (what it said to do first is done, replaced by rotating to a fresh context, or unavailable here)
         note: if marks.contains("afreshSession") {
           Some(i18n::tr(lang, "core-views.notice.contextAfreshNote"))
-        } else if compacted || afreshed {
+        } else if compacted || afreshed || (any_of(["context"]) && !marks.contains("compactSession") && (body_too_large || j_arr(session, "contextActions").length() > 0)) {
           None
         } else {
           notice.note

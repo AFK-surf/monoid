@@ -275,19 +275,12 @@ fn clear_session(
   body : String,
   lang : String,
   stop : () -> Result[Unit,(Int,String)],
-  notice_override~ : String = "",
 ) -> Result[Unit,(Int,String)] {
   let words = host_upkeep::config_lang(w,owner.data).in_lang(lang)
   let (read_back, _) = clear_body_flags(body)
-  let notice = if notice_override != "" {
-    notice_override
-  } else if read_back {
-    afresh_notice(waits_between_turns(db, owner, key))
-  } else {
-    cleared_notice(false)
-  }
+  let notice = if read_back { afresh_notice(waits_between_turns(db, owner, key)) } else { cleared_notice(false) }
   let said = host_upkeep::config_lang(w,owner.data).tr(notice,[])
-  clear_session_at(db,owner,key,read_back,clock_now_ms(w),words.tr("station.context.busy",[]),words.tr("station.context.empty",[]),said,stop,notice_override~)
+  clear_session_at(db,owner,key,read_back,clock_now_ms(w),words.tr("station.context.busy",[]),words.tr("station.context.empty",[]),said,stop)
 }
 
 fn cleared_notice(read_back : Bool) -> String {
@@ -314,7 +307,6 @@ fn clear_session_at(
   empty : String,
   said : String,
   stop : () -> Result[Unit,(Int,String)],
-  notice_override~ : String = "",
 ) -> Result[Unit,(Int,String)] {
   let row = match db.first("SELECT runtime_session_id FROM sessions WHERE key=?1",[base_codec::json_str(key)]) {
     Ok(Some(r)) => r
@@ -348,16 +340,80 @@ fn clear_session_at(
     None => ()
   }
   // (afresh between turns: what it waits on kept for the new conversation)
-  let notice = if notice_override != "" {
-    notice_override
-  } else if read_back {
-    afresh_notice(waits_between_turns(db, owner, key))
-  } else {
-    cleared_notice(false)
-  }
+  let notice = if read_back { afresh_notice(waits_between_turns(db, owner, key)) } else { cleared_notice(false) }
   clear_now_at(db,owner,key,left,read_back,said,empty,now_ms,notice=notice)?
   owner.retries.set_count(RetryCountKind::ContextAfresh, key, 0)
   Ok(())
+}
+
+// Staged context rotation for flows that must launch a continuation turn (`afreshContinue` or automatic
+// context-overflow afresh) before committing the rotation: clears `runtime_session_id` and marks `read_back`
+// so the launch starts fresh, without touching `compactions`, `written_ids`, `ran_in`, or posting a notice
+// until launch succeeds. On launch failure `rollback_afresh_context` restores the prior state cleanly.
+struct StagedAfresh {
+  left : String
+  had_read_back_db : Bool
+  had_read_back_mem : Bool
+  prev_warm_stamp : Option[String]
+}
+
+fn stage_afresh_context(db : sql_db::Db, owner : TurnOwner, key : String, left : String, empty : String) -> Result[StagedAfresh, (Int, String)] {
+  let k = base_codec::json_str(key)
+  let id = base_codec::json_str(left)
+  let mut had_read_back_db = false
+  match db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    had_read_back_db = match t.first("SELECT 1 FROM session_read_back WHERE session=?1", [k])? {
+      Some(_) => true
+      None => false
+    }
+    let changed = t.run("UPDATE sessions SET runtime_session_id=NULL WHERE key=?1 AND runtime_session_id=?2", [k, id])?
+    if changed == 0 { return Ok(false) }
+    let _ = t.run("INSERT OR IGNORE INTO session_read_back (session) VALUES (?1)", [k])?
+    Ok(true)
+  }) {
+    Ok(true) => {
+      let had_read_back_mem = owner.read_back.contains(key)
+      let prev_warm_stamp = match owner.warm.get(key) { Some(r) => Some(r.stamp); None => None }
+      owner.read_back.set(key, true)
+      Ok(StagedAfresh::{ left, had_read_back_db, had_read_back_mem, prev_warm_stamp })
+    }
+    Ok(false) => Err((409, empty))
+    Err(e) => Err((500, e.message))
+  }
+}
+
+fn commit_afresh_context(db : sql_db::Db, owner : TurnOwner, key : String, staged : StagedAfresh, notice : String, said : String, now_ms : Int64) -> Unit {
+  let keep_turn = match owner.active.get(key) { Some(r) => Some(r.turn); None => None }
+  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let k = base_codec::json_str(key)
+    let _ = t.run("UPDATE sessions SET compactions=NULL WHERE key=?1", [k])?
+    let _ = t.run("DELETE FROM session_compactions WHERE session=?1", [k])?
+    written_ids_forget_except(t, key, keep_turn)?
+    let _ = station_store::ran_in(t, key, staged.left, None, now_ms)?
+    let _ = post_session_notice_in_tx(t, said, key, notice, false, now_ms)?
+    Ok(())
+  })
+  cancel_model_switch(owner, key)
+  let _ = owner.nudging.remove(key)
+  match (staged.prev_warm_stamp, owner.warm.get(key)) {
+    (Some(prev), Some(r)) if r.stamp == prev => host_runtime::cancel(r.stop)
+    _ => ()
+  }
+  let _ = owner.afresh_pending.remove(key)
+}
+
+fn rollback_afresh_context(db : sql_db::Db, owner : TurnOwner, key : String, staged : StagedAfresh) -> Unit {
+  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let k = base_codec::json_str(key)
+    let _ = t.run("UPDATE sessions SET runtime_session_id=?2 WHERE key=?1 AND runtime_session_id IS NULL", [k, base_codec::json_str(staged.left)])?
+    if !staged.had_read_back_db {
+      let _ = t.run("DELETE FROM session_read_back WHERE session=?1", [k])?
+    }
+    Ok(())
+  })
+  if !staged.had_read_back_mem {
+    let _ = owner.read_back.remove(key)
+  }
 }
 
 // Whether the session's turn under way last said it waits (`turns.declared`).

@@ -120,6 +120,7 @@ struct RetryHandoverSnapshot {
   net_retries : Map[String, Int]
   net_starts : Map[String, Int]
   exited_retries : Map[String, Int]
+  context_afresh : Map[String, Int]
   mid_waiting : Map[String, (Int64, Int64, Int64)]
 }
 
@@ -386,7 +387,6 @@ fn SessionRetries::forget_net(self : SessionRetries, key : String) -> Unit {
       s.net_starts = 0
       s.exited_retries = 0
       s.exited_exhausted = false
-      s.context_afresh = 0
       s.exit_words = None
       s.net_wait = None
       s.net_off = false
@@ -412,6 +412,7 @@ fn SessionRetries::handover_snapshot(self : SessionRetries, now_mono_ms : Int64)
   let net_retries : Map[String, Int] = Map::new()
   let net_starts : Map[String, Int] = Map::new()
   let exited_retries : Map[String, Int] = Map::new()
+  let context_afresh : Map[String, Int] = Map::new()
   for key in self.sessions.keys() {
     let s = self.sessions[key]
     if s.silent_retries > 0 { silent_retries.set(key, s.silent_retries) }
@@ -419,9 +420,10 @@ fn SessionRetries::handover_snapshot(self : SessionRetries, now_mono_ms : Int64)
     if s.net_retries > 0 { net_retries.set(key, s.net_retries) }
     if s.net_starts > 0 { net_starts.set(key, s.net_starts) }
     if s.exited_retries > 0 { exited_retries.set(key, s.exited_retries) }
+    if s.context_afresh > 0 { context_afresh.set(key, s.context_afresh) }
   }
   let mid_waiting = self.mid_waits.snapshot(now_mono_ms)
-  RetryHandoverSnapshot::{ silent_retries, silent_waiting, net_retries, net_starts, exited_retries, mid_waiting }
+  RetryHandoverSnapshot::{ silent_retries, silent_waiting, net_retries, net_starts, exited_retries, context_afresh, mid_waiting }
 }
 
 // Terminal session cleanup on `TurnOwner.retries` (including `mid_waits`).

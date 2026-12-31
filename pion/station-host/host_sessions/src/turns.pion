@@ -828,6 +828,32 @@ fn CompactRefusal::notice(self : CompactRefusal) -> Option[(String, Array[(Strin
   }
 }
 
+fn session_can_compact(w_opt : Option[World], owner : TurnOwner, row : Map[String, base_codec::Json]) -> Bool {
+  let rt = text_column(row, "runtime")
+  if rt == "claude" || rt == "codex" || rt == "mar" || rt == "copilot" { return true }
+  if rt != "acp" { return false }
+  let pid_cfg = text_column(row, "profile")
+  match profile_from_config(w_opt, owner.data, pid_cfg) {
+    Some(prof) => match field(prop(prof, "acp"), "plugin") {
+      "" => false
+      plugin_id => match owner.failover.handoff_plugins {
+        Some(pt) => {
+          let eff_ws = plugin_runtime_workspace(w_opt, owner.data, text_column(row, "ws"))
+          match w_opt {
+            Some(ww) => match pt.policy(ww, eff_ws) {
+              Some(pol) => host_plugins::RuntimeDriver::new(pt).has_capability(eff_ws, plugin_id, "compact", policy=Some(pol))
+              None => false
+            }
+            None => host_plugins::RuntimeDriver::new(pt).has_capability(eff_ws, plugin_id, "compact")
+          }
+        }
+        None => false
+      }
+    }
+    None => false
+  }
+}
+
 fn compact_chat_preflight(db : sql_db::Db, owner : TurnOwner, key : String, w_opt~ : Option[World] = None) -> Result[(Map[String,base_codec::Json], Option[CmftPrepared]),CompactRefusal] {
   if owner.rooms.held(key) { return Err(Held) }
   if owner.active.get(key).is_some() || has_suspended_turn(owner, key) || owner.cmft.has_settling(key) || owner.afresh_pending.contains(key) || owner.failover.held_runners.contains(key) { return Err(Busy) }
@@ -837,31 +863,7 @@ fn compact_chat_preflight(db : sql_db::Db, owner : TurnOwner, key : String, w_op
     _ => return Err(NoConversation)
   }
   let rt = text_column(row,"runtime")
-  let can_compact_acp = if rt == "acp" {
-    let pid_cfg = text_column(row, "profile")
-    match profile_from_config(w_opt, owner.data, pid_cfg) {
-      Some(prof) => match field(prop(prof, "acp"), "plugin") {
-        "" => false
-        plugin_id => match owner.failover.handoff_plugins {
-          Some(pt) => {
-            let eff_ws = plugin_runtime_workspace(w_opt, owner.data, text_column(row, "ws"))
-            match w_opt {
-              Some(ww) => match pt.policy(ww, eff_ws) {
-                Some(pol) => host_plugins::RuntimeDriver::new(pt).has_capability(eff_ws, plugin_id, "compact", policy=Some(pol))
-                None => false
-              }
-              None => host_plugins::RuntimeDriver::new(pt).has_capability(eff_ws, plugin_id, "compact")
-            }
-          }
-          None => false
-        }
-      }
-      None => false
-    }
-  } else {
-    false
-  }
-  if rt != "claude" && rt != "codex" && rt != "mar" && rt != "copilot" && !can_compact_acp { return Err(CannotCompact(runtime_title_of(rt))) }
+  if !session_can_compact(w_opt, owner, row) { return Err(CannotCompact(runtime_title_of(rt))) }
   let cmft_prep = match cmft_prepare_turn(db, owner.cmft, key) { Ok(p) => p; Err(e) => return Err(Other(e)) }
   Ok((row, cmft_prep))
 }
@@ -1096,6 +1098,79 @@ fn turn_gone(owner : TurnOwner, key : String, turn : String) -> Bool {
   if !owner.failover.held_late.contains(key) { return false }
   if !owner.failover.held_said.contains(key) { clear_failed_input(owner, key) }
   true
+}
+
+// Atomic `POST /sessions/:key/clear` with `{readBack: true, continue: true}`: validates every clear and
+// retry admission condition before touching session context, stages the fresh context, launches continuation
+// via `retry_failed_checked`, and commits (posting `station.notice.afreshContinuing`) or rolls back cleanly.
+fn afresh_continue_session(
+  w : World,
+  s : Scope,
+  e : SessionEngine,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  key : String,
+  raw_body : String,
+  lang : String,
+) -> Result[Unit, (Int, String)] {
+  if owner.leaving() { return Err((503, STATION_STOPPING)) }
+  let words = host_upkeep::config_lang(w, owner.data).in_lang(lang)
+  let busy = words.tr("station.context.busy", [])
+  let empty = words.tr("station.context.empty", [])
+  let row = match db.first("SELECT runtime_session_id FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => r
+    Ok(None) => return Err((404, "unknown session " + key))
+    Err(err) => return Err((500, err.message))
+  }
+  if owner.rooms.held(key) || owner.active.contains(key) || has_suspended_turn(owner, key) || owner.suspending.contains(key) || owner.clearing.contains(key) || owner.failover.held_runners.contains(key) {
+    return Err((409, busy))
+  }
+  let left = text_column(row, "runtime_session_id")
+  if left == "" { return Err((409, empty)) }
+  let about = match retry_failed_preflight_checked(db, owner, key, raw_body) {
+    Ok(a) => a
+    Err(err) => return Err(err.to_pair())
+  }
+  let last = about.2
+  if was_left(last) && (begins_held(owner, key) || moving_here(owner, key)) {
+    return Err((409, "session is busy"))
+  }
+  let outcome = optional(text_column(last, "outcome"))
+  let detail = optional(text_column(last, "detail"))
+  let declared = optional(text_column(last, "declared"))
+  let cap_paused = station_sessions::is_cap_paused(outcome, detail)
+  let auth_failed = outcome == Some("failed") && declared is None && match detail { Some(d) => d.starts_with("auth:"); None => false }
+  let will_give_held = !cap_paused && (owner.failed_input.contains(key) || was_left(last) || was_asked(last) || (is_rate_limit_refill(last) && owner.waiting.contains(key))) && !held_unanswered(owner, key)
+  if !is_retrying_wait(last) && !will_give_held {
+    if !station_sessions::is_retryable_turn(outcome, declared, detail) && !auth_failed {
+      return Err((409, "turn is not retryable"))
+    }
+    let has_pending = match has_pending_delivery_checked(db, key) {
+      Ok(b) => b
+      Err(err) => return Err((500, err))
+    }
+    if !cap_paused && has_pending && !held_unanswered(owner, key) && !owner.failover.held_said.contains(key) {
+      return Err((409, "session has pending messages"))
+    }
+  }
+  let staged = stage_afresh_context(db, owner, key, left, empty)?
+  match retry_failed_checked(w, s, e, db, owner, key, raw_body) {
+    Ok(RetryFailedOutcome::Started) | Ok(RetryFailedOutcome::ViaDeliverPending) | Ok(RetryFailedOutcome::Waiting) => {
+      let notice = "station.notice.afreshContinuing"
+      let said = host_upkeep::config_lang(w, owner.data).tr(notice, [])
+      commit_afresh_context(db, owner, key, staged, notice, said, clock_now_ms(w))
+      owner.retries.set_count(RetryCountKind::ContextAfresh, key, 0)
+      Ok(())
+    }
+    Ok(RetryFailedOutcome::TerminalNotice) => {
+      rollback_afresh_context(db, owner, key, staged)
+      Ok(())
+    }
+    Err(err) => {
+      rollback_afresh_context(db, owner, key, staged)
+      Err(err.to_pair())
+    }
+  }
 }
 
 // A person's 重试 (retry_now.pion: what it gives, and the station's own try). `replayed`: one kept for its login, asked

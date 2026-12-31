@@ -164,9 +164,24 @@ test "parity(failure): failure_of classifies auth, denied, blocked, refused, rat
     "413 Request Entity Too Large classifies as context",
   )
   expect(
+    failure_reason_to_str(failure_of("API Error: 413", fw)) == "context" &&
+    is_request_body_too_large("API Error: 413") &&
+    is_request_body_too_large("HTTP/1.1 413") &&
+    is_request_body_too_large("status_code: 413") &&
+    is_request_body_too_large("413 Content Too Large") &&
+    is_request_body_too_large("request is too large for the model"),
+    "bounded HTTP 413 and prose body-too-large strings classify as context",
+  )
+  expect(
     !is_request_body_too_large("prompt is too long: 210000 tokens > 200000 maximum") &&
-    !is_request_body_too_large("failed while checking PR #413"),
-    "token overflow and unrelated 413 numbers are not request body too large",
+    !is_request_body_too_large("failed while checking PR #413") &&
+    !is_request_body_too_large("error at line 413 of app.ts") &&
+    !is_request_body_too_large("took 413ms on port 413") &&
+    !is_request_body_too_large("error 4130") &&
+    !is_request_body_too_large("output content too large to display") &&
+    failure_reason_to_str(failure_of("error at line 413", fw)) != "context" &&
+    failure_reason_to_str(failure_of("took 413ms", fw)) != "context",
+    "token overflow and unrelated 413 numbers or prose do not classify as request body too large",
   )
   expect(failure_reason_to_str(failure_of("the model failed", fw)) == "model", "generic model failure")
 }
