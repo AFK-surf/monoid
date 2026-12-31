@@ -382,9 +382,13 @@ fn run(w : World, log : Scope, args : Array[String], data : String, dir : String
     for fd in [mcp,api,signals,take_watch_fd(watch)] { if fd >= 0 { tcp_close(w,fd) } }
   }
   let result = if !let_be { Err("cannot let the launcher's signals be") } else if mcp < 0 || api < 0 || (!managed && signals < 0) { Err("cannot open station listeners") } else {
+    let start_mono_ms = clock_monotonic_us() / 1000L
+    let start_wall_ms = clock_now_ms(w)
     let lock = acquire(w,dir,ver,channel,signals,watch)
     match lock {
       Ok(fd) if fd >= 0 => {
+        let t_lock_ms = clock_monotonic_us() / 1000L
+        let wait_owner_ms = if t_lock_ms > start_mono_ms { t_lock_ms - start_mono_ms } else { 0L }
         channel.starting(w, "lock")
         // Start LogExportHandle AFTER host_signal_fd() so its worker thread inherits the blocked SIGTERM/SIGINT mask.
         let mut served : Result[Unit, String] = Ok(())
@@ -438,7 +442,7 @@ fn run(w : World, log : Scope, args : Array[String], data : String, dir : String
                       hold.account_lease_unix = unsafe { host_status_listener(al_path.as_cstr()) }
                       if hold.account_lease_unix >= 0 { hold.account_lease_unix_id = file_id(al_path) }
                     }
-                    serve_station(w,loose,loose_told,data,dir,ver,mcp,api,status,channel,signals,watch,reader,app_dir+"/station",app_dir,wal_ckpt_start,wal_ckpt_stop,mcp_unix=hold.mcp_unix,account_lease_unix=hold.account_lease_unix)
+                    serve_station(w,loose,loose_told,data,dir,ver,mcp,api,status,channel,signals,watch,reader,app_dir+"/station",app_dir,wal_ckpt_start,wal_ckpt_stop,mcp_unix=hold.mcp_unix,account_lease_unix=hold.account_lease_unix,start_wall_ms=start_wall_ms,start_mono_ms=start_mono_ms,wait_owner_ms=wait_owner_ms,t_lock_ms=t_lock_ms)
                   }
                   // Also release a worker that never received session_ready.
                   host_runtime::cancel(wal_ckpt_stop)
@@ -514,21 +518,25 @@ fn decimal_fd(s : String) -> Int {
   if n < 3 { -1 } else { n }
 }
 
-fn serve_station(w : World, loose : Scope, loose_told : LooseTold, data : String, dir : String, ver : String, mcp : Int, api : Int, status : Int, control : Launcher, signals : Int, watch : AtomicInt, reader : String, assets : String, app : String, wal_ckpt_start : Channel[Bool], wal_ckpt_stop : host_runtime::CancelToken, mcp_unix : Int = -1, account_lease_unix : Int = -1) -> Result[Unit, String] {
+fn serve_station(w : World, loose : Scope, loose_told : LooseTold, data : String, dir : String, ver : String, mcp : Int, api : Int, status : Int, control : Launcher, signals : Int, watch : AtomicInt, reader : String, assets : String, app : String, wal_ckpt_start : Channel[Bool], wal_ckpt_stop : host_runtime::CancelToken, mcp_unix : Int = -1, account_lease_unix : Int = -1, start_wall_ms : Int64 = 0L, start_mono_ms : Int64 = 0L, wait_owner_ms : Int64 = 0L, t_lock_ms : Int64 = 0L) -> Result[Unit, String] {
   let history = dir + "/admin-events.json"
   if (unsafe { host_move_admin_history((dir + "/events.json").as_cstr(),history.as_cstr()) }) < 0 { return Err("cannot move admin event history") }
   let fresh_schema = open_schema_for_launcher(w, data + "/stillfail.db", control)?
+  let t_schema_ms = clock_monotonic_us() / 1000L
+  let schema_ms = if t_lock_ms > 0L && t_schema_ms > t_lock_ms { t_schema_ms - t_lock_ms } else { 0L }
   let result : Channel[Result[Unit,String]] = Channel::new(1)
   let id = public_id(seed(w,data + "/mesh")?)?
   let token = host_runtime::CancelToken::new()
   let run = fn(loose : Scope, actors : Actors) -> Unit {
-    let _ = result.send(serve_doors(w,loose,loose_told,data,dir,ver,mcp,api,status,control,signals,watch,reader,assets,app,actors,token,wal_ckpt_start,wal_ckpt_stop,mcp_unix=mcp_unix,account_lease_unix=account_lease_unix,fresh_schema=fresh_schema))
+    let _ = result.send(serve_doors(w,loose,loose_told,data,dir,ver,mcp,api,status,control,signals,watch,reader,assets,app,actors,token,wal_ckpt_start,wal_ckpt_stop,mcp_unix=mcp_unix,account_lease_unix=account_lease_unix,fresh_schema=fresh_schema,start_wall_ms=start_wall_ms,start_mono_ms=start_mono_ms,wait_owner_ms=wait_owner_ms,schema_ms=schema_ms,t_schema_ms=t_schema_ms))
   }
   with_actors_in(w,loose,data,app,assets,id,token,control.handover,run,previous_gone=!control.expecting_carried(),vault_settled=!(control.carries && control.took_over.load() == 1))?
   result.recv().unwrap_or(Err("station actors stopped"))
 }
 
-fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, dir : String, ver : String, mcp : Int, api : Int, status : Int, control : Launcher, signals : Int, watch : AtomicInt, reader : String, assets : String, app : String, actors : Actors, token : host_runtime::CancelToken, wal_ckpt_start : Channel[Bool], wal_ckpt_stop : host_runtime::CancelToken, mcp_unix : Int = -1, account_lease_unix : Int = -1, fresh_schema : Bool = false) -> Result[Unit, String] {
+fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, dir : String, ver : String, mcp : Int, api : Int, status : Int, control : Launcher, signals : Int, watch : AtomicInt, reader : String, assets : String, app : String, actors : Actors, token : host_runtime::CancelToken, wal_ckpt_start : Channel[Bool], wal_ckpt_stop : host_runtime::CancelToken, mcp_unix : Int = -1, account_lease_unix : Int = -1, fresh_schema : Bool = false, start_wall_ms : Int64 = 0L, start_mono_ms : Int64 = 0L, wait_owner_ms : Int64 = 0L, schema_ms : Int64 = 0L, t_schema_ms : Int64 = 0L) -> Result[Unit, String] {
+  let t_actors_ms = clock_monotonic_us() / 1000L
+  let actors_ms = if t_schema_ms > 0L && t_actors_ms > t_schema_ms { t_actors_ms - t_schema_ms } else { 0L }
   sql_db::set_brief_refused(false)
   control.starting(w, "actors")
   let key = station_cloud::StationKey::from_seed(seed(w,data+"/mesh")?)?
@@ -946,6 +954,8 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
     let launcher_handover = control.handover
     let frame_tokens = control.cmft
     let status_procs = host_sessions::StatusProcesses::new()
+    let t_sessions_spawn_ms = clock_monotonic_us() / 1000L
+    let setup_ms = if t_sessions_spawn_ms > t_actors_ms { t_sessions_spawn_ms - t_actors_ms } else { 0L }
     spawn(owners, fn() -> Unit {
       tracker.enter("sessions")
       // (each message and answer goes through this thread: station_sys nice.pion)
@@ -964,6 +974,8 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
     })
     let mut read_indexes_bg : Option[host_sessions::ReadIndexBuilder] = None
     let ready_res = wait_session_ready(w, signals, session_ready, session_ready_tok)
+    let t_sessions_ready_ms = clock_monotonic_us() / 1000L
+    let sessions_ready_ms = if t_sessions_ready_ms > t_sessions_spawn_ms { t_sessions_ready_ms - t_sessions_spawn_ms } else { 0L }
     if ready_res == Some(true) {
       let _ = wal_ckpt_start.send(true)
       control.starting(w, "sessions")
@@ -980,6 +992,8 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
           _ => false
         }
       }
+      let t_prewarm_ms = clock_monotonic_us() / 1000L
+      let prewarm_ms = if t_prewarm_ms > t_sessions_ready_ms { t_prewarm_ms - t_sessions_ready_ms } else { 0L }
       spawn(loose, fn() -> Unit {
         leavable.enter("usage_maintenance")
         if !counts_ready {
@@ -1024,6 +1038,19 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
       let plane_sessions = sessions
       let plane_handover = control.handover
       let plane_took_over = control.took_over
+      let startup_timings = host_mesh::StartupTimings::{
+        start_wall_ms: start_wall_ms,
+        start_mono_ms: start_mono_ms,
+        wait_owner_ms: wait_owner_ms,
+        schema_ms: schema_ms,
+        actors_ms: actors_ms,
+        setup_ms: setup_ms,
+        sessions_ready_ms: sessions_ready_ms,
+        prewarm_ms: prewarm_ms,
+        handover: plane_took_over.load() != 0,
+        fresh_schema: fresh_schema,
+        counts_ready: counts_ready,
+      }
       spawn(owners,fn() -> Unit {
         tracker.enter("presence")
         host_mesh::run_presence(
@@ -1037,6 +1064,7 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
             plane_handover.load() != 0 || (plane_took_over.load() != 0 && uptime_ms < 60000L)
           }),
           async_disk=true,
+          startup=Some(startup_timings),
         )
         tracker.leave("presence")
       })

@@ -635,8 +635,8 @@ fn record_message_span(tr : Traces, payload : base_codec::Json, start_ms : Int64
   )
 }
 
-/// #remote's terminal tasks and directory syncs, the copies' `replica.level`, and the plane's
-/// `station.plane.slow_round` have separate attribute and sampling policies.
+/// #remote's terminal tasks and directory syncs, the copies' `replica.level`, the plane's
+/// `station.plane.slow_round`, and startup's `station.handover` have separate attribute and sampling policies.
 pub fn record_trace_payload(traces : Option[Traces], payload : base_codec::Json) -> Unit {
   let tr = match traces {
     Some(t) if t.enabled && !t.closed => t
@@ -645,11 +645,13 @@ pub fn record_trace_payload(traces : Option[Traces], payload : base_codec::Json)
   let mut session = ""
   let mut message = false
   let mut slow_round = false
+  let mut handover = false
   let (sync, level) = match base_codec::json_get(payload, "name") {
     Some(Str("station.task")) => (false, false)
     Some(Str(n)) if n == "turn.run" || n == "agent.open" => { session = n; (false, false) }
     Some(Str("station.message")) => { message = true; (false, false) }
     Some(Str("station.plane.slow_round")) => { slow_round = true; (false, false) }
+    Some(Str("station.handover")) => { handover = true; (false, false) }
     Some(Str("station.task.sync")) => (true, false)
     Some(Str("replica.level")) => (false, true)
     _ => return
@@ -680,6 +682,12 @@ pub fn record_trace_payload(traces : Option[Traces], payload : base_codec::Json)
     if end_ms - start_ms < eff_slow.to_int64() { return }
     let fields = base_codec::json_get(payload, "attributes").unwrap_or(base_codec::json_null())
     tr.record_internal(start_ms * 1000000L, end_ms * 1000000L, "station.plane.slow_round", plane_slow_round_attrs(fields), false, always_keep=false, slow_ms=eff_slow)
+    return
+  }
+  if handover {
+    let eff_slow = if slow_ms >= 1000 { slow_ms } else { 1000 }
+    let fields = base_codec::json_get(payload, "attributes").unwrap_or(base_codec::json_null())
+    tr.record_internal(start_ms * 1000000L, end_ms * 1000000L, "station.handover", handover_trace_attrs(fields), false, always_keep=false, slow_ms=eff_slow)
     return
   }
   if level {
