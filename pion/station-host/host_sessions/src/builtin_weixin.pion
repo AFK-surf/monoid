@@ -325,7 +325,7 @@ fn builtin_wx_fingerprint(data : String, cfg : host_connects::LiveConnectConfig)
 }
 
 fn builtin_wx_run_supervisor(w : World, data : String, cid : String, run : BuiltinConnectRun, tools : host_plugins::PluginTools, wasm_imm : ImmBytes, h_opt : Option[host_connects::ConnectsHandle], on_change : Option[host_runtime::BoundedChan[Bool]], inbound : Channel[host_connects::ConnectInboundEvent]) -> Unit {
-  let paused = fn() { BUILTIN_WX_REGISTRY.is_move_paused(cid) || is_plugin_move_paused(cid) || host_upkeep::connect_move_pending(data, cid) }
+  let paused = fn() { is_plugin_move_paused(cid) || host_upkeep::connect_move_pending(data, cid) }
   run_builtin_connect_supervisor(
     run, PLUGIN_CONNECTS_STOP, paused, host_plugins::ConnectInbox::new,
     fn(cur_inbox) {
@@ -344,7 +344,7 @@ fn builtin_wx_run_supervisor(w : World, data : String, cid : String, run : Built
         Err(e) => { io_eprintln(w, "builtin weixin " + cid + ": config unreadable: " + e); BuiltinDriverExit::Retryable }
       }
     },
-    fn(ms) { builtin_connect_sleep_cancellable(w, run.stop, PLUGIN_CONNECTS_STOP, ms) },
+    fn(ms) { builtin_connect_sleep_cancellable(run.stop, PLUGIN_CONNECTS_STOP, ms) },
   )
 }
 

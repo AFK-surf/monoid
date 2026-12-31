@@ -150,7 +150,6 @@ fn is_plugin_move_paused(instance_id : String) -> Bool {
 
 fn resume_connects_op(op_id : String, reload : host_connects::ConnectsCtlQueue) -> Unit {
   let (released, still_held) = plugin_move_pause_release_op(op_id)
-  let _ = BUILTIN_WX_REGISTRY.resume_move_pause(op_id, fn() { () })
   if released.length() > 0 {
     for id in released { let _ = reload.send(host_connects::ConnectsCtl::ResumeOne(id)) }
   } else if still_held.length() == 0 {
@@ -285,13 +284,12 @@ fn pause_connects_with_plugins(w : World, s : Scope, data : String, home : Strin
     return
   }
   let op_gen = plugin_move_pause_register_sync(tok, ids)
-  let wx_op_gen = BUILTIN_WX_REGISTRY.register_move_pause(tok, ids)
   pausing.set(tok, reply)
   PAUSING_JOIN.with_lock(fn(m) { m.set(tok, (2, true)) })
   spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "plugin_move_drain", fn(_s : Scope) -> Unit {
     let gone = collect_plugin_runs_for_move_pause(data, ids, tok, op_gen)
-    let wx_gone = collect_builtin_wx_runs_for_move_pause(ids, tok, wx_op_gen)
     let tg_gone = collect_builtin_tg_runs_for_move_pause(ids, tok, op_gen)
+    let wx_gone = collect_builtin_wx_runs_for_move_pause(ids, tok, op_gen)
     let until = clock_monotonic_us() / 1000L + host_plugins::STOP_BUDGET_MS
     let left_p = { let l = until - clock_monotonic_us() / 1000L; if l > 0L { l } else { 0L } }
     let ok_p = if gone.length() == 0 { true } else { drained_in(gone, left_p) }
@@ -313,7 +311,6 @@ fn pause_connects_with_plugins(w : World, s : Scope, data : String, home : Strin
     PAUSING_JOIN.with_lock(fn(m) { let _ = m.remove(tok) })
     let _ = pausing.remove(tok)
     let _ = plugin_move_pause_release_op(tok)
-    let _ = BUILTIN_WX_REGISTRY.resume_move_pause(tok, fn() { () })
     let _ = reply.send(false)
   }
 }

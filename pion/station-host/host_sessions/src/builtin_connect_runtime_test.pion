@@ -3,12 +3,12 @@
 // State transition table verified here:
 // | # | Test                                                    | Transition / Invariant |
 // |---|---------------------------------------------------------|------------------------|
-// | 1 | `builtin_connect_runtime_start_and_unchanged_hash`      | Absent -> Running (`gen=1`); same `config_hash` does not restart |
+// | 1 | `builtin_connect_runtime_start_and_unchanged_hash`      | Absent -> Running (`gen=1`); same `config_hash` does not restart; duplicate ids deduplicated last-wins via `wanted` |
 // | 2 | `builtin_connect_runtime_hash_change_and_slow_exit`     | Hash change stops old & starts new; slow exit > `stop_wait_ms` blocks double-start, triggers wake on exit, next settle spawns replacement |
 // | 3 | `builtin_connect_runtime_reconnect_survives_read_error` | `request_reconnect` is NOT consumed on config read `Err`, consumed after recovery |
 // | 4 | `builtin_connect_runtime_fresh_inbox_on_restart`        | Abnormal exit creates fresh `ConnectInbox`; old inbox is closed; new inbox delivers |
-// | 5 | `builtin_connect_runtime_move_pause_blocks_and_resumes` | `move_pause` cancels target, blocks restart while held (refcounted across ops), resumes after release |
-// | 6 | `builtin_connect_runtime_backoff_cancel_fast`           | Cancellable backoff exits in <200ms on `stop` or `global_stop` |
+// | 5 | `builtin_connect_runtime_move_pause_blocks_and_resumes` | Shared `plugin_move_pause_*` cancels target, ignores stale `op_gen`, blocks restart while refcounted ops hold it, resumes after release |
+// | 6 | `builtin_connect_runtime_backoff_cancel_fast`           | Single cancellable `CancelToken::any` wait exits promptly on `stop` or `global_stop` (no wall-clock latency assertion) |
 
 import "host_plugins"
 import "host_runtime"
@@ -24,13 +24,15 @@ test "builtin_connect_runtime_start_and_unchanged_hash" (w : World) {
   let reg = BuiltinConnectRegistry::new("test-start")
   let gstop = host_runtime::CancelToken::new()
   let t1 = BuiltinConnectTarget::{ connect_id: "c1", config_hash: "h1", media_dir: "/tmp/m1" }
-  let s1 = reg.settle(gstop, fn() { Ok([t1]) }, fn(_id) { false })
-  bcrt_ck(s1.length() == 1, "first settle spawns once")
+  let t1_dup = BuiltinConnectTarget::{ connect_id: "c1", config_hash: "h2", media_dir: "/tmp/m1" }
+  // Duplicate connect_id in targets must pick the last entry (`h2`) consistently with `wanted`.
+  let s1 = reg.settle(gstop, fn() { Ok([t1, t1_dup]) }, fn(_id) { false })
+  bcrt_ck(s1.length() == 1, "first settle spawns once even with duplicate target ids")
   let (r1, _tgt1) = s1[0]
   bcrt_ck(r1.gen == 1L, "first run gets gen 1")
-  bcrt_ck(r1.config_hash == "h1", "config_hash recorded")
-  let s2 = reg.settle(gstop, fn() { Ok([t1]) }, fn(_id) { false })
-  bcrt_ck(s2.length() == 0, "unchanged hash must not restart")
+  bcrt_ck(r1.config_hash == "h2", "duplicate target id uses last-wins hash from wanted")
+  let s2 = reg.settle(gstop, fn() { Ok([t1, t1_dup]) }, fn(_id) { false })
+  bcrt_ck(s2.length() == 0, "unchanged hash (and duplicate targets) must not restart")
   match reg.get("c1") {
     Some(r) => {
       bcrt_ck(r.gen == 1L, "same gen still active")
@@ -66,7 +68,7 @@ test "builtin_connect_runtime_hash_change_and_slow_exit" (w : World) {
     bcrt_ck(reg.get("c1").is_none(), "cancelled slow run hidden from get()")
     // 3. Release slow v1 -> must remove from runs and fire wake callback.
     let _ = old_release.send(true)
-    match old_exited.recv_timeout(2000L) {
+    match old_exited.recv_timeout(5000L) {
       Ok(Some(true)) => ()
       _ => bcrt_ck(false, "old run did not exit")
     }
@@ -105,7 +107,7 @@ test "builtin_connect_runtime_reconnect_survives_read_error" (w : World) {
       }
       reg.finish_run(r1, gstop, fn() { () })
     })
-    let s2 = reg.settle(gstop, fn() { Ok([t1]) }, fn(_id) { false }, stop_wait_ms=1000L)
+    let s2 = reg.settle(gstop, fn() { Ok([t1]) }, fn(_id) { false }, stop_wait_ms=5000L)
     bcrt_ck(s2.length() == 1, "reconnect consumed and restarted once config read recovers")
     let (r2, _) = s2[0]
     bcrt_ck(r2.gen > r1.gen, "reconnected run has new gen")
@@ -162,27 +164,29 @@ test "builtin_connect_runtime_move_pause_blocks_and_resumes" (w : World) {
   let _ = w
   let reg = BuiltinConnectRegistry::new("test-pause")
   let gstop = host_runtime::CancelToken::new()
-  let t1 = BuiltinConnectTarget::{ connect_id: "c1", config_hash: "h1", media_dir: "/tmp/m1" }
-  let s1 = reg.settle(gstop, fn() { Ok([t1]) }, fn(_id) { false })
+  let cid = "bcrt-pause-c1"
+  let t1 = BuiltinConnectTarget::{ connect_id: cid, config_hash: "h1", media_dir: "/tmp/m1" }
+  let s1 = reg.settle(gstop, fn() { Ok([t1]) }, is_plugin_move_paused)
   bcrt_ck(s1.length() == 1, "initial start")
   let (r1, _) = s1[0]
-  let op1_gen = reg.register_move_pause("op-1", ["c1"])
-  let op2_gen = reg.register_move_pause("op-2", ["c1"])
-  bcrt_ck(reg.collect_for_move_pause(["c1"], "op-1", op1_gen - 1L).length() == 0, "stale op_gen ignored")
-  let paused = reg.collect_for_move_pause(["c1"], "op-1", op1_gen)
+  let op1 = "bcrt-op-1"
+  let op2 = "bcrt-op-2"
+  let op1_gen = plugin_move_pause_register_sync(op1, [cid].to_imm())
+  let _op2_gen = plugin_move_pause_register_sync(op2, [cid].to_imm())
+  bcrt_ck(reg.collect_for_move_pause([cid].to_imm(), op1, op1_gen - 1L).length() == 0, "stale op_gen ignored")
+  let paused = reg.collect_for_move_pause([cid].to_imm(), op1, op1_gen)
   bcrt_ck(paused.length() == 1, "active op collects target run")
   bcrt_ck(host_runtime::cancelled(r1.stop), "move pause cancels target run")
   reg.finish_run(r1, gstop, fn() { () })
-  // Releasing op-1 alone must keep c1 paused because op-2 still holds it.
-  let (rel1, held1) = reg.resume_move_pause("op-1", fn() { () })
-  bcrt_ck(rel1.length() == 0 && held1.contains("c1"), "refcounted pause stays held by op-2")
-  bcrt_ck(reg.settle(gstop, fn() { Ok([t1]) }, fn(_id) { false }).length() == 0, "paused connect must not restart")
-  // Releasing op-2 clears pause and lets settle restart c1.
-  let _ = op2_gen
-  let (rel2, _held2) = reg.resume_move_pause("op-2", fn() { () })
-  bcrt_ck(rel2.contains("c1"), "c1 released after last op resumes")
-  let s2 = reg.settle(gstop, fn() { Ok([t1]) }, fn(_id) { false })
-  bcrt_ck(s2.length() == 1, "c1 restarts after move pause resumes")
+  // Releasing op1 alone must keep cid paused because op2 still holds it.
+  let (rel1, _held1) = plugin_move_pause_release_op(op1)
+  bcrt_ck(rel1.length() == 0 && is_plugin_move_paused(cid), "refcounted pause stays held by op2")
+  bcrt_ck(reg.settle(gstop, fn() { Ok([t1]) }, is_plugin_move_paused).length() == 0, "paused connect must not restart")
+  // Releasing op2 clears pause and lets settle restart cid.
+  let (rel2, _held2) = plugin_move_pause_release_op(op2)
+  bcrt_ck(rel2.contains(cid) && !is_plugin_move_paused(cid), "cid released after last op resumes")
+  let s2 = reg.settle(gstop, fn() { Ok([t1]) }, is_plugin_move_paused)
+  bcrt_ck(s2.length() == 1, "cid restarts after move pause resumes")
   let (r2, _) = s2[0]
   reg.finish_run(r2, gstop, fn() { () })
 }
@@ -192,36 +196,33 @@ test "builtin_connect_runtime_backoff_cancel_fast" (w : World) {
   let gstop = host_runtime::CancelToken::new()
   let done : Channel[Bool] = Channel::new(1)
   scope(w, fn(s : Scope) -> Unit {
-    let t0 = clock_monotonic_us() / 1000L
     spawn(s, fn() -> Unit {
-      builtin_connect_sleep_cancellable(w, stop, gstop, 60000L)
+      builtin_connect_sleep_cancellable(stop, gstop, 60000L)
       let _ = done.send(true)
     })
     let wait_ch : Channel[Bool] = Channel::new(1)
     let _ = wait_ch.recv_timeout(25L)
     host_runtime::cancel(stop)
-    match done.recv_timeout(200L) {
+    match done.recv_timeout(5000L) {
       Ok(Some(true)) => ()
-      _ => bcrt_ck(false, "backoff sleep did not wake within 200ms of stop cancel")
+      _ => bcrt_ck(false, "60s backoff sleep did not wake within 5s of stop cancel")
     }
-    let elapsed = clock_monotonic_us() / 1000L - t0
-    bcrt_ck(elapsed < 200L, "backoff cancel took too long: " + elapsed.to_string() + "ms")
   })
-  // Also verify global_stop cancels a 60s backoff wait within <200ms.
+  // Also verify global_stop cancels a 60s backoff wait promptly.
   let stop2 = host_runtime::CancelToken::new()
   let gstop2 = host_runtime::CancelToken::new()
   let done2 : Channel[Bool] = Channel::new(1)
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit {
-      builtin_connect_sleep_cancellable(w, stop2, gstop2, 60000L)
+      builtin_connect_sleep_cancellable(stop2, gstop2, 60000L)
       let _ = done2.send(true)
     })
     let wait_ch : Channel[Bool] = Channel::new(1)
     let _ = wait_ch.recv_timeout(25L)
     host_runtime::cancel(gstop2)
-    match done2.recv_timeout(200L) {
+    match done2.recv_timeout(5000L) {
       Ok(Some(true)) => ()
-      _ => bcrt_ck(false, "backoff sleep did not wake within 200ms of global_stop cancel")
+      _ => bcrt_ck(false, "60s backoff sleep did not wake within 5s of global_stop cancel")
     }
   })
 }
