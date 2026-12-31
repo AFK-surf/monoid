@@ -446,7 +446,6 @@ fn register_admin_parts(
       // (the person's language when the call gives one, else the station's: lifecycle.ts `newSession`)
       let lang = if arr.length() >= 2 { match arr[1] { Str(s) => s; _ => "" } } else { "" }
       let pid = station_common::json_str_field(opts, "profile").unwrap_or("")
-      let runtime = station_common::json_str_field(opts, "runtime").unwrap_or("claude")
       let model = station_common::json_str_field(opts, "model").unwrap_or("")
       let created_by = station_common::json_str_field(opts, "createdBy").unwrap_or("u1")
       let mut found_prof : Option[base_codec::Json] = None
@@ -462,6 +461,10 @@ fn register_admin_parts(
         None => ()
       }
       let prof = match found_prof { Some(p) => p; None => return parts_err(400, "unknown profile: " + pid) }
+      let runtime = match parts_new_session_runtime(opts, prof) {
+        Some(r) => r
+        None => return parts_err(400, "missing runtime for profile: " + pid)
+      }
       let pname = station_common::json_str_field(prof, "name").unwrap_or(pid)
       if model != "" {
         let allowed : Array[String] = []
@@ -740,4 +743,28 @@ fn register_admin_parts(
       parts_json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
     })
   }))
+}
+
+
+fn parts_new_session_runtime(opts : base_codec::Json, prof : base_codec::Json) -> Option[String] {
+  match station_common::json_str_field(opts, "runtime") {
+    Some(r) if r.length() > 0 => return Some(r)
+    _ => ()
+  }
+  match station_common::json_str_field(prof, "runtime") {
+    Some(r) if r.length() > 0 => return Some(r)
+    _ => ()
+  }
+  match base_codec::json_get(prof, "runtimes") {
+    Some(Arr(rs)) => {
+      for r in rs {
+        match r {
+          Str(v) if v.length() > 0 => return Some(v)
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  None
 }

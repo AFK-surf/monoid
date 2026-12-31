@@ -18,9 +18,27 @@ fn pt_pick_default_runtime(data_dir : String, env_override : Option[Map[String, 
   match base_codec::json_get(cfg_raw, "profiles") {
     Some(base_codec::Json::Arr(items)) => {
       for item in items {
-        let rt = station_common::json_str_field(item, "runtime").unwrap_or("claude")
-        if rt.length() > 0 && !configured.contains(rt) {
-          configured.push(rt)
+        match station_common::json_str_field(item, "runtime") {
+          Some(rt) if rt.length() > 0 => {
+            if !configured.contains(rt) {
+              configured.push(rt)
+            }
+          }
+          _ => match base_codec::json_get(item, "runtimes") {
+            Some(base_codec::Json::Arr(rts)) => {
+              for r in rts {
+                match r {
+                  base_codec::Json::Str(rt) if rt.length() > 0 => {
+                    if !configured.contains(rt) {
+                      configured.push(rt)
+                    }
+                  }
+                  _ => ()
+                }
+              }
+            }
+            _ => ()
+          }
         }
       }
     }
@@ -31,7 +49,10 @@ fn pt_pick_default_runtime(data_dir : String, env_override : Option[Map[String, 
       return kind
     }
   }
-  "codex"
+  if configured.length() > 0 {
+    return configured[0]
+  }
+  ""
 }
 
 fn pt_requester_email(args : base_codec::Json, context : base_codec::Json) -> Result[String, base_codec::Json] {
@@ -173,6 +194,9 @@ fn pt_session_start(
   let runtime = match station_common::json_str_field(args, "runtime") {
     Some(r) if r.length() > 0 => r
     _ => pt_pick_default_runtime(data_dir, env_override)
+  }
+  if runtime.length() == 0 {
+    return station_devices::dt_err("unavailable", "no profile runtime configured on this station")
   }
   let open_fields : Array[(String, base_codec::Json)] = [("runtime", base_codec::json_str(runtime))]
   match station_common::json_str_field(args, "title") {

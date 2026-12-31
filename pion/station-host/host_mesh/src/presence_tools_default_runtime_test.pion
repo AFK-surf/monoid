@@ -1,0 +1,47 @@
+import "base_codec"
+import "station_sys"
+
+test "presence tools: pt_pick_default_runtime and session.start never silently fall back to claude or codex" (w : World) {
+  station_sys::set_world(w)
+  let root = dt_mktemp("default-runtime")
+  let home = root + "/home"
+  let data = home + "/.stillfail"
+  let _ = station_sys::mkdir_p(data)
+  let cloud = dt_cloud_store(data, "ws-1")
+
+  // 1) Profile omitting runtime must NOT default to "claude".
+  let no_rt_profiles = base_codec::json_arr([
+    base_codec::json_obj([("id", base_codec::json_str("p-missing")), ("home", base_codec::json_str(data + "/homes/p-missing"))]),
+  ])
+  dt_set_access(data, "full", profiles_j=Some(no_rt_profiles))
+  debug_assert(pt_pick_default_runtime(data, None) == "", "profile without runtime returns empty string")
+
+  // session.start without explicit runtime fails closed with unavailable.
+  let tools = PresenceTools::new(data, home=home)
+  let inbox = PlaneInbox::new()
+  dt_assert_err(
+    tools.handle(cloud, dt_req("session.start", base_codec::json_obj([("prompt", base_codec::json_str("hi"))]), user_email="lin@example.com"), inbox=Some(inbox), has_sessions=true, station_id="st-test"),
+    "unavailable",
+    "session.start fails closed when no profile runtime is configured",
+  )
+
+  // 2) Empty profiles array must NOT fall back to "codex".
+  dt_set_access(data, "full", profiles_j=Some(base_codec::json_arr([])))
+  debug_assert(pt_pick_default_runtime(data, None) == "", "empty profiles returns empty string")
+
+  // 3) Explicit non-Claude runtime is picked.
+  let codex_profiles = base_codec::json_arr([
+    base_codec::json_obj([("id", base_codec::json_str("p-cx")), ("runtime", base_codec::json_str("codex")), ("home", base_codec::json_str(data + "/homes/p-cx"))]),
+  ])
+  dt_set_access(data, "full", profiles_j=Some(codex_profiles))
+  debug_assert(pt_pick_default_runtime(data, None) == "codex", "explicit codex profile picked")
+
+  // 4) Multi-runtime profile (`runtimes` array) is picked when `runtime` is absent.
+  let multi_profiles = base_codec::json_arr([
+    base_codec::json_obj([("id", base_codec::json_str("p-agy")), ("runtimes", base_codec::json_arr([base_codec::json_str("agy")])), ("home", base_codec::json_str(data + "/homes/p-agy"))]),
+  ])
+  dt_set_access(data, "full", profiles_j=Some(multi_profiles))
+  debug_assert(pt_pick_default_runtime(data, None) == "agy", "runtimes array agy picked")
+
+  dt_rm_tree(root)
+}

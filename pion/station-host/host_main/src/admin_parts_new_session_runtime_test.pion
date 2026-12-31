@@ -1,0 +1,23 @@
+import "base_codec"
+
+test "admin parts: newSession runtime resolution reads profile runtime and never falls back to claude" {
+  let prof_codex = base_codec::json_obj([
+    ("id", base_codec::json_str("p-cx")),
+    ("runtime", base_codec::json_str("codex")),
+  ])
+  let prof_multi = base_codec::json_obj([
+    ("id", base_codec::json_str("p-multi")),
+    ("runtimes", base_codec::json_arr([base_codec::json_str("agy"), base_codec::json_str("codex")])),
+  ])
+  let prof_empty = base_codec::json_obj([
+    ("id", base_codec::json_str("p-empty")),
+  ])
+
+  let opts_explicit = base_codec::json_obj([("profile", base_codec::json_str("p-cx")), ("runtime", base_codec::json_str("agy"))])
+  let opts_omitted = base_codec::json_obj([("profile", base_codec::json_str("p-cx"))])
+
+  debug_assert(parts_new_session_runtime(opts_explicit, prof_codex) == Some("agy"), "explicit opts.runtime wins")
+  debug_assert(parts_new_session_runtime(opts_omitted, prof_codex) == Some("codex"), "falls back to prof.runtime")
+  debug_assert(parts_new_session_runtime(opts_omitted, prof_multi) == Some("agy"), "falls back to first prof.runtimes")
+  debug_assert(parts_new_session_runtime(opts_omitted, prof_empty) is None, "missing runtime everywhere returns None (never claude)")
+}

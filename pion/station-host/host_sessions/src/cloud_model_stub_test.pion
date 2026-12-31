@@ -1,0 +1,52 @@
+import "base_codec"
+
+test "cloud model stub: non-cloud passthrough, non-Claude match, and fail-closed on missing/Claude/unmatched" {
+  let cands : Array[ModelCandidate] = [
+    ModelCandidate::{ runtime: "claude", model: Some("claude-sonnet-5") },
+    ModelCandidate::{ runtime: "codex", model: Some("gpt-6.3-astra") },
+    ModelCandidate::{ runtime: "agy", model: None },
+  ]
+
+  // 1) Non-cloud station returns None (normal chosen_here behavior preserved).
+  debug_assert(cloud_model_stub_choice(cands, None, false, None, None) is None, "non-cloud passthrough")
+
+  // 2) Cloud station with valid non-Claude stub picks exact matching candidate.
+  match cloud_model_stub_choice(cands, None, true, Some("Codex"), Some("gpt-6.3-astra")) {
+    Some(Ok(c)) => debug_assert(c.runtime == "codex" && c.model == Some("gpt-6.3-astra"), "picks configured codex candidate")
+    _ => panic("expected codex/gpt-6.3-astra match")
+  }
+
+  // 3) Cloud station with valid non-Claude stub matches runtime-default profile (model=None).
+  match cloud_model_stub_choice(cands, None, true, Some("agy"), Some("gemini-4-neon")) {
+    Some(Ok(c)) => debug_assert(c.runtime == "agy" && c.model == Some("gemini-4-neon"), "picks runtime-default agy with stub model")
+    _ => panic("expected agy/gemini-4-neon match")
+  }
+
+  // 4) Cloud station with unset/empty stub fails closed (never falls back to claude).
+  match cloud_model_stub_choice(cands, None, true, None, None) {
+    Some(Err(e)) => debug_assert(e.message.contains("not configured"), "unset stub error: " + e.message)
+    _ => panic("expected fail-closed error when stub unconfigured")
+  }
+
+  // 5) Cloud station explicitly rejects any claude runtime or model.
+  match cloud_model_stub_choice(cands, None, true, Some("claude"), Some("claude-sonnet-5")) {
+    Some(Err(e)) => debug_assert(e.message.contains("forbids claude"), "claude runtime rejected: " + e.message)
+    _ => panic("expected claude runtime rejection")
+  }
+  match cloud_model_stub_choice(cands, None, true, Some("codex"), Some("Claude-Sonnet-5")) {
+    Some(Err(e)) => debug_assert(e.message.contains("forbids claude"), "claude model rejected: " + e.message)
+    _ => panic("expected claude model rejection")
+  }
+
+  // 6) Cloud station with valid non-Claude stub but no matching profile fails closed.
+  match cloud_model_stub_choice(cands, None, true, Some("grok"), Some("grok-4")) {
+    Some(Err(e)) => debug_assert(e.message.contains("no matching profile"), "unmatched profile error: " + e.message)
+    _ => panic("expected fail-closed error when no matching profile")
+  }
+
+  // 7) Cloud station with conflicting explicit runtime filter fails closed.
+  match cloud_model_stub_choice(cands, Some("agy"), true, Some("codex"), Some("gpt-6.3-astra")) {
+    Some(Err(e)) => debug_assert(e.message.contains("does not match requested runtime"), "runtime mismatch error: " + e.message)
+    _ => panic("expected fail-closed error on runtime filter mismatch")
+  }
+}

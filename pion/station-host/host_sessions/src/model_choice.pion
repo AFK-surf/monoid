@@ -2,6 +2,7 @@ import "base_codec"
 import "sql_db"
 import "station_common"
 import "station_sessions"
+import "station_sys"
 
 // Model selection when an agent opens a chat without naming a model (station/src/sessions/model-choice.ts),
 // and the shortlist of models offered before typing on a connect (hub.ts `modelsFor` / `modelsFirst`).
@@ -331,6 +332,59 @@ fn usual_effort(
   if rows.length() > 0 { Ok(Some(rows[0].effort)) } else { Ok(None) }
 }
 
+/// Resolves the platform cloud station model stub (`STILLFAIL_CLOUD_STATION=1`) from
+/// `STILLFAIL_CLOUD_MODEL_RUNTIME` and `STILLFAIL_CLOUD_MODEL_ID`.
+/// Returns `None` on non-cloud stations; on cloud stations, explicitly rejects any Claude
+/// runtime/model and fails closed when unconfigured or when no matching profile exists.
+fn cloud_model_stub_choice(
+  cands : Array[ModelCandidate],
+  runtime_filter : Option[String],
+  is_cloud_station : Bool,
+  stub_runtime : Option[String],
+  stub_model : Option[String],
+) -> Option[Result[ModelCandidate, sql_db::SqlError]] {
+  if !is_cloud_station {
+    return None
+  }
+  let rt = station_common::ascii_lower(stub_runtime.unwrap_or("").trim())
+  let mid = stub_model.unwrap_or("").trim()
+  if rt == "" || mid == "" {
+    return Some(Err(reject("cloud station model stub is not configured; refusing silent fallback to claude")))
+  }
+  if rt.contains("claude") || station_common::ascii_lower(mid).contains("claude") {
+    return Some(Err(reject("cloud station model stub forbids claude runtime/model")))
+  }
+  match runtime_filter {
+    Some(want) if want.trim() != "" && station_common::ascii_lower(want.trim()) != rt => {
+      return Some(Err(reject("cloud station model stub runtime " + rt + " does not match requested runtime " + want.trim())))
+    }
+    _ => ()
+  }
+  let want_key = station_sessions::model_key(mid)
+  let mut default_match : Option[ModelCandidate] = None
+  for c in cands {
+    if station_common::ascii_lower(c.runtime) != rt {
+      continue
+    }
+    match c.model {
+      Some(m) => {
+        if station_sessions::model_key(m) == want_key {
+          return Some(Ok(c))
+        }
+      }
+      None => {
+        if default_match is None {
+          default_match = Some(ModelCandidate::{ runtime: c.runtime, model: Some(mid) })
+        }
+      }
+    }
+  }
+  match default_match {
+    Some(c) => Some(Ok(c))
+    None => Some(Err(reject("cloud station model stub " + rt + "/" + mid + " has no matching profile on this station")))
+  }
+}
+
 /// Chooses the runtime and model for a chat opened here when the caller named no model (`opened.ts` `chosenHere`).
 fn chosen_here(
   db : sql_db::Db,
@@ -345,6 +399,17 @@ fn chosen_here(
   let cands : Array[ModelCandidate] = []
   for candidate in model_candidates(cfg, ws, home, statuses, runtime, leads=false) {
     if candidate.runtime != "acp" || runtime == Some("acp") { cands.push(candidate) }
+  }
+  let is_cloud = station_sys::env_get("STILLFAIL_CLOUD_STATION").unwrap_or("") == "1"
+  match cloud_model_stub_choice(
+    cands,
+    runtime,
+    is_cloud,
+    station_sys::env_get("STILLFAIL_CLOUD_MODEL_RUNTIME"),
+    station_sys::env_get("STILLFAIL_CLOUD_MODEL_ID"),
+  ) {
+    Some(res) => return res
+    None => ()
   }
   if cands.length() == 0 {
     let msg = match runtime {
