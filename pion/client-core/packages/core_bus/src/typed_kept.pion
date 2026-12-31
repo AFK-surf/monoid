@@ -1,9 +1,0 @@
-// Small equality helper shared by typed station views.
-
-fn opt_kept_same[T : Eq](a : Option[T], b : Option[T]) -> Bool {
-  match (a, b) {
-    (Some(x), Some(y)) => physical_equal(x, y) || x == y
-    (None, None) => true
-    _ => false
-  }
-}

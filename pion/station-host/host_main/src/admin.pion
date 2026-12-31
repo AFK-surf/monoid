@@ -1,8 +1,0 @@
-import "json"
-
-fn field_value(j : json::JsonValue, key : String) -> json::JsonValue {
-  json::obj_get(j,key).unwrap_or(json::JsonValue::JNull)
-}
-fn string_field(j : json::JsonValue, key : String) -> String { json::as_str(field_value(j,key)).unwrap_or("") }
-fn rows(j : json::JsonValue, key : String) -> Array[json::JsonValue] { json::as_arr(field_value(j,key)).unwrap_or([]) }
-fn obj(fields : Array[json::JsonField]) -> json::JsonValue { json::JsonValue::JObj(fields) }

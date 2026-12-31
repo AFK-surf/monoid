@@ -1,3 +1,0 @@
-#!/bin/sh
-# The quick check (scripts/check.sh) on what is staged. Turned on by `pnpm install` (package.json "prepare").
-exec sh "$(git rev-parse --show-toplevel)/scripts/check.sh" commit

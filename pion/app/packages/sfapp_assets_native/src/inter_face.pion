@@ -1,5 +1,0 @@
-let inter_gz_data : ImmBytes = include_bytes("inter.gz")
-
-pub fn inter_gz() -> Bytes {
-  inter_gz_data.to_bytes()
-}

@@ -1,6 +1,0 @@
-import "host_connects"
-import "host_http"
-
-fn register_browser_door(routes : host_http::Routes, data : String, connects : host_connects::ConnectsHandle) -> Unit {
-  host_connects::register_browser_door(routes, data, connects)
-}

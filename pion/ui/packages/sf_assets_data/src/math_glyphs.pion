@@ -1,5 +1,0 @@
-let math_glyphs_gz_data : ImmBytes = include_bytes("math_glyphs.gz")
-
-pub fn math_glyphs_gz() -> Bytes {
-  math_glyphs_gz_data.to_bytes()
-}

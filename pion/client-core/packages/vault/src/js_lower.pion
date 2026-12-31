@@ -1,9 +1,0 @@
-// `String.prototype.toLowerCase()` as V8 makes it (U+0130 -> i + U+0307, U+03A3 by Unicode's Final_Sigma), for
-// what a device's name is compared by (`tofu.ts`' `nameKey`): `ecma_string`'s.
-
-import "ecma_string"
-
-/// `s.toLowerCase()` as V8 makes it (a string kept here is UTF-8 whole).
-pub fn js_lower(s : String) -> String {
-  ecma_string::to_lower_case(s)
-}

@@ -1,7 +1,0 @@
-import "base_codec"
-
-fn assert_true(cond : Bool, msg : String) -> Unit {
-  if !cond {
-    panic("assertion failed: " + msg)
-  }
-}

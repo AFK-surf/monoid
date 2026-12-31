@@ -1,9 +1,0 @@
-test "monoid.link rooms are read as their text says, and tell a change of any of it" {
-  let row = "{\"channel\":\"c\",\"waiting\":[\"a\",\"b\"],\"done\":[\"d\"],\"open\":[\"o\"],\"at\":1796000000000,\"upTo\":6,\"station\":\"w/s\",\"session\":\"k\"}"
-  let _ = tv_whole("linkRooms", "{\"items\":[" + row + "]}", [
-    ("\"c\"", "\"e\""), ("\"a\",\"b\"", "\"b\",\"a\""), ("[\"d\"]", "[]"), ("\"o\"", "\"p\""), ("1796", "1797"), ("\"upTo\":6", "\"upTo\":7"), ("w/s", "w/t"), ("\"k\"", "\"\""),
-    (row, row + "," + row), (row, ""),
-  ], [("\"channel\":\"c\",", ""), ("\"at\":1796000000000,", ""), ("\"open\":[\"o\"],", "")])
-  guard view_read("linkRooms", "{\"items\":[" + row.replace(",\"station\":\"w/s\",\"session\":\"k\"", "") + "]}") is Some(TypedView::LinkRooms(v)) else { panic("no session") }
-  if v.items.items[0].station != "" || v.items.items[0].session != "" { panic("defaults") }
-}

@@ -1,9 +1,0 @@
-// Standalone `stillfail-pion` entrypoint delegating to `reader_cli::run_reader_cli`
-// (also embedded into the multi-call `stillfail-station-pion` release binary).
-
-import "host_shim"
-import "reader_cli"
-
-fn main(world : World) -> Unit {
-  host_shim::with_fs_workers(world, fn() -> Unit { reader_cli::run_reader_cli(world, host_shim::args()) })
-}

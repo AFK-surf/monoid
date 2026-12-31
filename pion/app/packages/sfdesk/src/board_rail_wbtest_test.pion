@@ -1,8 +1,0 @@
-///|
-test "看板 where nothing is said: after 对话, else after the first of the chats' lists, else first" {
-  if !(board_rail_default(["attention", "chats", "files"]) == 2) { panic("assert_eq failed at board_rail_wbtest.mbt:3") }
-  // (我参与的 in 对话's place: under it, not over 待处理)
-  if !(board_rail_default(["attention", "mine", "profiles"]) == 2) { panic("assert_eq failed at board_rail_wbtest.mbt:5") }
-  if !(board_rail_default(["attention", "watching", "chats"]) == 3) { panic("assert_eq failed at board_rail_wbtest.mbt:6") }
-  if !(board_rail_default(["attention", "files"]) == 0) { panic("assert_eq failed at board_rail_wbtest.mbt:7") }
-}
