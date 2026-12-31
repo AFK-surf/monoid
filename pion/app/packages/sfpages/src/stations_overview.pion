@@ -321,8 +321,8 @@ struct SoJobs {
 
 ///|
 /// The jobs of `view` (the core's `longJobs`).
-fn so_jobs(view : Option[codec::Json]) -> SoJobs {
-  guard view is Some(codec::Json::Object(_)) else {
+fn so_jobs(view : Option[core_bus::TypedLongJobsView]) -> SoJobs {
+  guard view is Some(lv) else {
     return SoJobs::{ said: false, running: 0, queued: 0, services: 0, watches: 0, by: [] }
   }
   let mut running = 0
@@ -330,48 +330,29 @@ fn so_jobs(view : Option[codec::Json]) -> SoJobs {
   let mut services = 0
   let mut watches = 0
   let by : Array[(String, Int, Int, Int)] = []
-  // (`kind`: 0 at work, 1 queued, 2 a service or a watch)
-  let note = fn(job : codec::Json, kind : Int) {
-    let st = settings::text(Some(job), "station")
+  let note = fn(job : core_bus::TypedJob, kind : Int) {
+    let st = job.station.unwrap_or("")
     let add = (if kind == 0 { 1 } else { 0 }, if kind == 1 { 1 } else { 0 }, if kind == 2 { 1 } else { 0 })
     match collections::arr_search_by(by, fn(x) { x.0 == st }) {
       Some(i) => by[i] = (st, by[i].1 + add.0, by[i].2 + add.1, by[i].3 + add.2)
       Option::None => by.push((st, add.0, add.1, add.2))
     }
   }
-  for list in ["groups", "otherGroups"] {
-    for g in settings::items(view, list) {
-      let jobs = settings::items(Some(g), "jobs")
-      match settings::text(Some(g), "key") {
-        "jobs" => {
-          running += jobs.length()
-          for j in jobs {
-            note(j, 0)
-          }
-        }
-        "queued" => {
-          queued += jobs.length()
-          for j in jobs {
-            note(j, 1)
-          }
-        }
-        "services" => {
-          services += jobs.length()
-          for j in jobs {
-            note(j, 2)
-          }
-        }
-        "watches" => {
-          watches += jobs.length()
-          for j in jobs {
-            note(j, 2)
-          }
-        }
+  let take = fn(gs : ImmArray[core_bus::TypedLongJobsGroup]) {
+    for g in gs {
+      let jobs = g.jobs.items
+      match g.key {
+        "jobs" => { running += jobs.length(); for j in jobs { note(j, 0) } }
+        "queued" => { queued += jobs.length(); for j in jobs { note(j, 1) } }
+        "services" => { services += jobs.length(); for j in jobs { note(j, 2) } }
+        "watches" => { watches += jobs.length(); for j in jobs { note(j, 2) } }
         _ => ()
       }
     }
   }
-  SoJobs::{ said: true, running: running, queued: queued, services: services, watches: watches, by: by }
+  take(lv.groups.items)
+  if lv.other_groups is Some(og) { take(og.items) }
+  SoJobs::{ said: true, running, queued, services, watches, by }
 }
 
 ///|
@@ -1104,7 +1085,11 @@ pub fn stations_overview_node(v : view::View, core : settings::Core, here : () -
   }
   let glance = signals::computed(fn(_) { so_glance(listed(), rigs_now.get()) }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_overview.pion@stillfail")
   // (what runs long on the machines, every one's: what 后台任务 reads, read as the page is drawn whatever comes of it)
-  let jobs_view = signals::computed(fn(_) { (core.topic)("longJobs", jobs_page_asked(here().workspace)).get().value }, same=opt_same, loc="src/sfpages/stations_overview.pion@stillfail")
+  let jobs_view = signals::computed(
+    fn(_) { sfbase::long_jobs_view_of((core.topic)("longJobs", jobs_page_asked(here().workspace)).get().value) },
+    same=fn(a, b) { a == b },
+    loc="src/sfpages/stations_overview.pion@stillfail",
+  )
   let jobs = signals::computed(fn(_) { so_jobs(jobs_view.get()) }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_overview.pion@stillfail")
   let attention = signals::computed(fn(_) { so_attention(listed(), rigs_now.get(), updates_now.get(), here().workspace, busy.get(), jobs.get()) }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_overview.pion@stillfail")
   let attn_by = v.keyed_by(fn() { attention.get() }, fn(a) { a.key }, same=fn(a, b) { a == b })

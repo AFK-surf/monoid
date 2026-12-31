@@ -1,6 +1,7 @@
 // `jobs_text`: one service or watch named, more counted, so an agent's card says its jobs in one short line.
 
 import "base_codec"
+import "core_bus"
 
 fn jt_job(name : String, state : String, watch : Bool, port : Bool) -> base_codec::Json {
   let fields : Array[(String, base_codec::Json)] = [("name", base_codec::json_str(name)), ("state", base_codec::json_str(state))]
@@ -96,24 +97,28 @@ test "job_shown: what a job is, from the station or worked out for one from befo
   ])
   let watch = base_codec::json_obj([("id", base_codec::json_str("j")), ("name", base_codec::json_str("reflect")), ("state", base_codec::json_str("running")), ("watch", base_codec::json_bool(true)), ("startedAt", base_codec::json_int64(day)), ("summary", base_codec::json_str("每两小时反思一次")), ("runs", runs)])
   let shown = job_shown(watch, clock)
-  if jb_str(shown, "kind") != "watch" { panic("a watch worked out: " + jb_str(shown, "kind")) }
-  if jb_str(shown, "summary") != "每两小时反思一次" { panic("its summary kept") }
-  if jb_str(shown, "pulse") != "fncr" { panic("pulse: " + jb_str(shown, "pulse")) }
-  let rs = cj_arr(shown, "runs")
+  if shown.kind != Some("watch") { panic("a watch worked out: " + shown.kind.unwrap_or("")) }
+  if shown.summary != Some("每两小时反思一次") { panic("its summary kept") }
+  if shown.pulse != Some("fncr") { panic("pulse: " + shown.pulse.unwrap_or("")) }
+  let rs = match shown.runs { Some(r) => r.items; None => [] }
   if rs.length() != 4 { panic("its runs") }
-  if jb_str(rs[0], "clock") != "1/2 23:59" || cj_get(rs[0], "durationText") is Some(_) { panic("a run under way, timed by its start alone: " + jb_str(rs[0], "clock")) }
-  if jb_str(rs[1], "durationText") != "42\u{a0}秒" { panic("how long, one word: " + jb_str(rs[1], "durationText")) }
-  if jb_str(rs[2], "durationText") != "3\u{a0}分\u{a0}12\u{a0}秒" { panic("minutes and seconds, one word: " + jb_str(rs[2], "durationText")) }
-  if cj_num(shown, "runCount") != Some(4.0) { panic("runs counted: those sent where the station says none") }
-  if jb_str(rs[2], "clock") != "1/2 01:00" { panic("another day's: " + jb_str(rs[2], "clock")) }
+  if rs[0].clock != Some("1/2 23:59") || rs[0].duration_text is Some(_) { panic("a run under way, timed by its start alone: " + rs[0].clock.unwrap_or("")) }
+  if rs[1].duration_text != Some("42\u{a0}秒") { panic("how long, one word: " + rs[1].duration_text.unwrap_or("")) }
+  if rs[2].duration_text != Some("3\u{a0}分\u{a0}12\u{a0}秒") { panic("minutes and seconds, one word: " + rs[2].duration_text.unwrap_or("")) }
+  if shown.run_count != Some(4L) { panic("runs counted: those sent where the station says none") }
+  if rs[2].clock != Some("1/2 01:00") { panic("another day's: " + rs[2].clock.unwrap_or("")) }
   let told = base_codec::json_obj([("id", base_codec::json_str("s")), ("name", base_codec::json_str("web")), ("state", base_codec::json_str("running")), ("port", base_codec::json_int(5173)), ("kind", base_codec::json_str("schedule"))])
-  if jb_str(job_shown(told, clock), "kind") != "schedule" { panic("the station's word stands") }
+  if job_shown(told, clock).kind != Some("schedule") { panic("the station's word stands") }
   let svc = base_codec::json_obj([("id", base_codec::json_str("s")), ("name", base_codec::json_str("web")), ("state", base_codec::json_str("running")), ("port", base_codec::json_int(5173))])
   let shown_svc = job_shown(svc, clock)
-  if jb_str(shown_svc, "kind") != "service" || cj_get(shown_svc, "pulse") is Some(_) || cj_get(shown_svc, "runs") is Some(_) { panic("a service from before: no runs, no pulse") }
+  if shown_svc.kind != Some("service") || shown_svc.pulse is Some(_) || shown_svc.runs is Some(_) { panic("a service from before: no runs, no pulse") }
   let task = base_codec::json_obj([("id", base_codec::json_str("t")), ("name", base_codec::json_str("build")), ("state", base_codec::json_str("running"))])
-  if jb_str(job_shown(task, clock), "kind") != "task" { panic("a task") }
-  if !conforms_shape("Job", shown) { panic("conforms to Job") }
+  if job_shown(task, clock).kind != Some("task") { panic("a task") }
+  let wire = match base_codec::json_parse(core_bus::view_text(core_bus::TypedView::Job(shown)).1) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad job wire")
+  }
+  if !conforms_shape("Job", wire) { panic("conforms to Job") }
 }
 
 test "job_shown: how many runs it had in all, past the 20 it was sent" {
@@ -124,8 +129,9 @@ test "job_shown: how many runs it had in all, past the 20 it was sent" {
   }
   let job = base_codec::json_obj([("id", base_codec::json_str("j")), ("name", base_codec::json_str("w")), ("state", base_codec::json_str("running")), ("watch", base_codec::json_bool(true)), ("runs", base_codec::json_arr(runs)), ("runCount", base_codec::json_int(25))])
   let shown = job_shown(job, clock)
-  if cj_num(shown, "runCount") != Some(25.0) || cj_arr(shown, "runs").length() != 20 { panic("25 in all, 20 sent") }
-  if jb_str(cj_arr(shown, "runs")[0], "durationText") != "1m\u{a0}30s" { panic("in its reader's words, one word: " + jb_str(cj_arr(shown, "runs")[0], "durationText")) }
+  let rs = match shown.runs { Some(r) => r.items; None => [] }
+  if shown.run_count != Some(25L) || rs.length() != 20 { panic("25 in all, 20 sent") }
+  if rs[0].duration_text != Some("1m\u{a0}30s") { panic("in its reader's words, one word: " + rs[0].duration_text.unwrap_or("")) }
 }
 
 test "job_pulse keeps the last 20 runs, oldest first" {
@@ -141,9 +147,17 @@ test "job_shown: a live job with runs says its newest run's short line, never a 
   let clock = PresentClock::{ now: 1000000L, offset_min: 0, lang: "en", origin: "" }
   let long = base_codec::json_obj([("at", base_codec::json_int64(900000L)), ("text", base_codec::json_str("定时反思: 读 ledger.md 与 first-principles-reflect 第 2–3 节，用实测审方向"))])
   let said = base_codec::json_obj([("id", base_codec::json_str("j")), ("name", base_codec::json_str("w")), ("state", base_codec::json_str("running")), ("watch", base_codec::json_bool(true)), ("notices", base_codec::json_arr([long])), ("runs", base_codec::json_arr([jr_run("r1", 950000L, Some(960000L), "changed", "合入 PR #13428")]))])
-  let meta = base_codec::json_stringify(cj_get(job_shown(said, clock), "meta").unwrap_or(base_codec::json_null()))
+  let said_wire = match base_codec::json_parse(core_bus::view_text(core_bus::TypedView::Job(job_shown(said, clock))).1) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad job wire")
+  }
+  let meta = base_codec::json_stringify(cj_get(said_wire, "meta").unwrap_or(base_codec::json_null()))
   if !meta.contains("合入 PR #13428") || meta.contains("ledger.md") { panic("its run's line: " + meta) }
   let quiet = base_codec::json_obj([("id", base_codec::json_str("j")), ("name", base_codec::json_str("w")), ("state", base_codec::json_str("running")), ("watch", base_codec::json_bool(true)), ("notices", base_codec::json_arr([long])), ("runs", base_codec::json_arr([jr_run("r1", 950000L, Some(960000L), "noop", "")]))])
-  let quiet_meta = base_codec::json_stringify(cj_get(job_shown(quiet, clock), "meta").unwrap_or(base_codec::json_null()))
+  let quiet_wire = match base_codec::json_parse(core_bus::view_text(core_bus::TypedView::Job(job_shown(quiet, clock))).1) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad job wire")
+  }
+  let quiet_meta = base_codec::json_stringify(cj_get(quiet_wire, "meta").unwrap_or(base_codec::json_null()))
   if quiet_meta.contains("ledger.md") || !quiet_meta.contains("\"word\"") { panic("its word where its run said nothing: " + quiet_meta) }
 }

@@ -1,4 +1,5 @@
 import "base_codec"
+import "core_bus"
 import "effect"
 import "present"
 import "protocol"
@@ -37,7 +38,7 @@ test "split reads skip large snapshots and resolve a thread once" {
   let answer = fn() -> String {
     let t = protocol::Topic::{ name: "chatJobs", params: [("station", base_codec::json_str(st)), ("thread", base_codec::json_int(7)), ("summary", base_codec::json_bool(true))] }
     match core.evaluate_chat_jobs_topic(1L, t) {
-      Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
+      Some(protocol::CoreEvent::View(_, core_bus::TypedView::ChatJobs(v))) => core_bus::view_text(core_bus::TypedView::ChatJobs(v)).1
       _ => panic("jobs topic unavailable")
     }
   }
@@ -186,7 +187,7 @@ test "a schedule's prompt and what woke its runs a station's job event carried n
   // (what the topic makes of the chat's agents' jobs: `answer_collected_chat_jobs`, before its shape)
   let answer = fn() -> String {
     match views::collect_chat_jobs(db, st, 7, [], summary=false) {
-      sql::SqlResult::Ok(jobs) => base_codec::json_stringify(present::chat_jobs_of(jobs, core.station_clock()).0)
+      sql::SqlResult::Ok(jobs) => core_bus::view_text(core_bus::TypedView::ChatJobs(present::chat_jobs_of(jobs, core.station_clock()).0)).1
       sql::SqlResult::Err(e) => panic(e.message)
     }
   }
@@ -216,7 +217,10 @@ test "remote jobs follow their owning agent through SSE, including a sandbox on 
   let answer = fn(summary : Bool) -> base_codec::Json {
     let t = protocol::Topic::{ name: "chatJobs", params: [("station", base_codec::json_str(here)), ("thread", base_codec::json_int(7)), ("summary", base_codec::json_bool(summary))] }
     match core.evaluate_chat_jobs_topic(1L, t) {
-      Some(protocol::CoreEvent::Value(_, v, _)) => v
+      Some(protocol::CoreEvent::View(_, core_bus::TypedView::ChatJobs(v))) => match base_codec::json_parse(core_bus::view_text(core_bus::TypedView::ChatJobs(v)).1) {
+        base_codec::JsonParseResult::Ok(j) => j
+        _ => panic("bad chatJobs wire")
+      }
       _ => panic("missing chatJobs")
     }
   }
@@ -284,10 +288,11 @@ test "chat_jobs skips brief SQL without a candidate and preserves each remote jo
   let job = fn(id : String, sess : String) -> base_codec::Json {
     base_codec::json_obj([("id", base_codec::json_str(id)), ("name", base_codec::json_str("build")), ("session", base_codec::json_str(sess)), ("state", base_codec::json_str("running")), ("startedAt", base_codec::json_int(1))])
   }
-  let answer = fn(summary : Bool) -> base_codec::Json {
+  let answer = fn(summary : Bool) -> core_bus::TypedChatJobsView {
     let t = protocol::Topic::{ name: "chatJobs", params: [("station", base_codec::json_str(here)), ("thread", base_codec::json_int(7)), ("summary", base_codec::json_bool(summary))] }
-    match core.evaluate_chat_jobs_topic(1L, t) { Some(protocol::CoreEvent::Value(_, v, _)) => v; _ => panic("missing chatJobs") }
+    match core.evaluate_chat_jobs_topic(1L, t) { Some(protocol::CoreEvent::View(_, core_bus::TypedView::ChatJobs(v))) => v; _ => panic("missing chatJobs") }
   }
+  let cj_wire = fn(v : core_bus::TypedChatJobsView) -> String { core_bus::view_text(core_bus::TypedView::ChatJobs(v)).1 }
   for unrelated in [false, true] {
     if unrelated {
       other.track_job(status("foreign", session))
@@ -305,8 +310,8 @@ test "chat_jobs skips brief SQL without a candidate and preserves each remote jo
       ts_must(briefs.length() == 18 && sh.ran.length() > start && jobs.is_empty(), "reference scan traverses the workspace")
       io_println(w, "chatJobs SQL across 18 stations, summary=" + summary.to_string() + ", unrelated=" + unrelated.to_string() + ": " + (sh.ran.length() - from).to_string() + " -> " + (start - from).to_string())
       let clock = core.station_clock()
-      let expected = present::as_shaped("ChatJobsView", present::present_times(present::chat_jobs_of(jobs, clock, summary=summary).0, clock))
-      ts_must(base_codec::json_stringify(value) == base_codec::json_stringify(expected), "empty response parity")
+      let expected = present::chat_jobs_of(jobs, clock, summary=summary).0
+      ts_must(cj_wire(value) == cj_wire(expected), "empty response parity")
     }
   }
   for primary in [false, true] {
@@ -317,9 +322,9 @@ test "chat_jobs skips brief SQL without a candidate and preserves each remote jo
     ev.track_job(status("build", session))
     let shown = fn() -> Unit {
       ts_must(core.has_remote_jobs_for_chat(here, ["chat:a"]), "candidate missing")
-      let jobs = present::cj_arr(answer(false), "jobs")
-      ts_must(jobs.length() == 1 && j_str(jobs[0], "stationName") == name, "remote station name " + name + ": " + base_codec::json_stringify(base_codec::json_arr(jobs)))
-      ts_must(present::cj_num(answer(true), "backgroundCount") == Some(1.0), "remote summary")
+      let jobs = answer(false).jobs.items
+      ts_must(jobs.length() == 1 && jobs[0].station_name == Some(name), "remote station name " + name + ": " + cj_wire(answer(false)))
+      ts_must(answer(true).background_count == Some(1L), "remote summary")
     }
     // A status alone has no job name. The legacy append still attributes it to the station,
     // but the full Job shape requires a name. Preserve the exact existing projection.
@@ -328,8 +333,8 @@ test "chat_jobs skips brief SQL without a candidate and preserves each remote jo
     core.append_remote_jobs(here, ["chat:a"], raw, briefs)
     ts_must(raw.length() == 1 && j_str(raw[0], "stationName") == name, "status-only attribution")
     let clock = core.station_clock()
-    let reference = present::as_shaped("ChatJobsView", present::present_times(present::chat_jobs_of(raw, clock).0, clock))
-    ts_must(base_codec::json_stringify(answer(false)) == base_codec::json_stringify(reference) && present::cj_num(answer(true), "backgroundCount") == Some(1.0), "status-only parity")
+    let reference = present::chat_jobs_of(raw, clock).0
+    ts_must(cj_wire(answer(false)) == cj_wire(reference) && answer(true).background_count == Some(1L), "status-only parity")
     ev.jobs.set("build", status("build", "different"))
     ev.authoritative_jobs_by_id.set("build", job("build", session))
     shown()

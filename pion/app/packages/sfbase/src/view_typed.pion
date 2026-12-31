@@ -118,6 +118,18 @@ pub fn other_presets_of(v : Option[codec::Json]) -> Option[core_bus::TypedOtherP
   match view_said("otherPresets", v) { Some(core_bus::TypedView::OtherPresets(x)) => Some(x); _ => Option::None }
 }
 
+pub fn job_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedJob] {
+  match view_said("job", v) { Some(core_bus::TypedView::Job(x)) => Some(x); _ => Option::None }
+}
+
+pub fn chat_jobs_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedChatJobsView] {
+  match view_said("chatJobs", v) { Some(core_bus::TypedView::ChatJobs(x)) => Some(x); _ => Option::None }
+}
+
+pub fn long_jobs_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedLongJobsView] {
+  match view_said("longJobs", v) { Some(core_bus::TypedView::LongJobs(x)) => Some(x); _ => Option::None }
+}
+
 /// How this device reaches a station (`stationNet`), none while not answered or before a connection of its own is open.
 pub fn station_net_of(v : Option[codec::Json]) -> Option[core_bus::TypedStationNet] {
   match view_said("stationNet", v) { Some(core_bus::TypedView::StationNet(x)) => Some(x); _ => Option::None }

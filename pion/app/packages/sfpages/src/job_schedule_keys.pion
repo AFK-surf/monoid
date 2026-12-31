@@ -1,6 +1,6 @@
 import "codec"
 import "collections"
-import "settings"
+import "core_bus"
 import "sf"
 import "sfbase"
 import "signals"
@@ -9,23 +9,24 @@ import "view"
 
 /// A schedule's call from the page (`job.trigger`, `job.pause`, `job.resume`): under way while asked wherever it was (the
 /// core's `doing`), a red mark a few seconds where it failed; as `job_stop`, refused while its chat moves.
-fn job_scheduling(src : sfbase::Source, station : String, job : Option[codec::Json], calls : Array[String]) -> (Bool, Option[String]) {
-  let on = [("station", station), ("id", settings::text(job, "id"))]
+fn job_scheduling(src : sfbase::Source, station : String, job : Option[core_bus::TypedJob], calls : Array[String]) -> (Bool, Option[String]) {
+  let on = [("station", station), ("id", match job { Some(j) => j.id; None => "" })]
   (sfbase::core_doing(src, calls, on), sfbase::core_failed(src, calls, on))
 }
 
-fn job_schedule_call(src : sfbase::Source, station : String, job : Option[codec::Json], chat : Option[sfbase::ChatRef], call : String) -> Unit {
+fn job_schedule_call(src : sfbase::Source, station : String, job : Option[core_bus::TypedJob], chat : Option[sfbase::ChatRef], call : String) -> Unit {
   if signals::untracked(fn() { job_chat_moving(src, chat) }) {
     sfbase::moving_refused_said()
     return
   }
-  let name = [("name", settings::text(job, "name"))]
+  let (id, name_s) = match job { Some(j) => (j.id, j.name); None => ("", "") }
+  let name = [("name", name_s)]
   let what = match call {
     "job.trigger" => sf::t("web-main.jobs.runNowWhat", args=name)
     "job.pause" => sf::t("web-main.jobs.pauseWhat", args=name)
     _ => sf::t("web-main.jobs.resumeWhat", args=name)
   }
-  sfbase::act(src, what, "", call, codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("id", codec::Json::String(settings::text(job, "id")))])))
+  sfbase::act(src, what, "", call, codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("id", codec::Json::String(id))])))
 }
 
 ///|
@@ -38,8 +39,8 @@ pub fn job_chat_moving(src : sfbase::Source, chat : Option[sfbase::ChatRef]) -> 
 }
 
 ///|
-pub fn job_schedule_keys_node(keys : view::View, src : sfbase::Source, job : () -> Option[codec::Json], owner : () -> Option[sfbase::ChatRef], tips : sf::TipLayer, key_style : () -> ui::Style, fallback~ : String = "", size~ : Double = 14.0) -> Unit {
-  let paused = fn() { settings::text(job(), "state") == "paused" }
+pub fn job_schedule_keys_node(keys : view::View, src : sfbase::Source, job : () -> Option[core_bus::TypedJob], owner : () -> Option[sfbase::ChatRef], tips : sf::TipLayer, key_style : () -> ui::Style, fallback~ : String = "", size~ : Double = 14.0) -> Unit {
+  let paused = fn() { match job() { Some(j) => j.state == "paused"; None => false } }
   let station = fn() { job_exec_station(job(), fallback) }
 
   let key = fn(call : () -> String, icon : () -> String, words : () -> String) {
@@ -58,13 +59,14 @@ pub fn job_schedule_keys_node(keys : view::View, src : sfbase::Source, job : () 
   key(fn() { if paused() { "job.resume" } else { "job.pause" } }, fn() { if paused() { "play" } else { "pause" } }, fn() { if paused() { sf::t("web-main.jobs.resume") } else { sf::t("web-main.jobs.pause") } })
 }
 
-pub fn job_schedule_busy(src : sfbase::Source, job : Option[codec::Json]) -> Bool {
+pub fn job_schedule_busy(src : sfbase::Source, job : Option[core_bus::TypedJob]) -> Bool {
+  guard job is Some(j) else { return false }
   if job_kind_of(job) != "schedule" { return false }
-  let (doing, failed) = job_scheduling(src, settings::text(job, "station"), job, ["job.trigger", "job.pause", "job.resume"])
+  let (doing, failed) = job_scheduling(src, j.station.unwrap_or(""), job, ["job.trigger", "job.pause", "job.resume"])
   doing || failed is Some(_)
 }
 
-pub fn job_schedule_actions_node(parent : view::View, src : sfbase::Source, job : () -> Option[codec::Json]) -> Unit {
+pub fn job_schedule_actions_node(parent : view::View, src : sfbase::Source, job : () -> Option[core_bus::TypedJob]) -> Unit {
   parent.show(fn() { job_kind_of(job()) == "schedule" }, fn(row) {
     let tips = sf::panel_tips_of(row).unwrap_or(sf::TipLayer::new(fn() { Option::None }))
     sf::style_node(row, fn() { ui::css("row gap=S1 align=ACenter") }, in_row=true, loc="src/sfpages/job_schedule_keys.pion@stillfail")

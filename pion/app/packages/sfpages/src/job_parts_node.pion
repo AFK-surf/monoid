@@ -1,6 +1,5 @@
-import "codec"
 import "collections"
-import "settings"
+import "core_bus"
 import "sf"
 import "signals"
 import "text"
@@ -30,11 +29,11 @@ pub fn job_dot_tone(tone : String) -> String {
 ///|
 /// What a job said, newest first, each with how long ago (job_notices', the popover's), `most` at most, in `body`: none
 /// said, how a job says something.
-pub fn job_notices_node(body : view::View, job : () -> Option[codec::Json], most? : Int) -> Unit {
+pub fn job_notices_node(body : view::View, job : () -> Option[core_bus::TypedJob], most? : Int) -> Unit {
   let most = match most { Some(v) => v, None => 3 }
 
-  let notices = fn() {
-    let all = settings::items(job(), "notices")
+  let notices = fn() -> Array[core_bus::TypedJobNotice] {
+    let all = match job() { Some(j) => j.notices.items.to_array(); None => [] }
     if all.length() > most {
       collections::array_slice_clamp(all, 0, most)
     } else {
@@ -53,7 +52,7 @@ pub fn job_notices_node(body : view::View, job : () -> Option[codec::Json], most
         let nv = fn() { collections::arr_get(notices(), i) }
         n.box(fn(line) {
           sf::style_node(line, fn() { job_notice_row() }, loc="src/sfpages/job_parts_node.pion@stillfail")
-          job_notice_node(line, fn() { settings::text(nv(), "ago") }, fn() { settings::text(nv(), "text") })
+          job_notice_node(line, fn() { match nv() { Some(x) => x.ago.unwrap_or(""); None => "" } }, fn() { match nv() { Some(x) => x.text; None => "" } })
         }, loc="src/sfpages/job_parts_node.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/job_parts_node.pion@stillfail")
@@ -66,8 +65,8 @@ pub fn job_notices_node(body : view::View, job : () -> Option[codec::Json], most
 /// What a job said, newest first, as a timeline (job_notice_line_node's: its days apart, the newest whole, an older long
 /// one folded till pressed, `open` those opened whole; its newest dot green while `live`), in `v`: a list of its own, a
 /// notice a block; none said, how a job says something.
-pub fn job_notices_list_node(v : view::View, job : () -> Option[codec::Json], live : () -> Bool, open : signals::Signal[Array[String]]) -> Unit {
-  let notices = fn() { settings::items(job(), "notices") }
+pub fn job_notices_list_node(v : view::View, job : () -> Option[core_bus::TypedJob], live : () -> Bool, open : signals::Signal[Array[String]]) -> Unit {
+  let notices = fn() -> Array[core_bus::TypedJobNotice] { match job() { Some(j) => j.notices.items.to_array(); None => [] } }
   // (a notice's block taken by the next to show as it no more does, its number that one's: words for none made once)
   v.scrolls_reused(view::Scroll::list(), fn() {
     let n = notices().length()
@@ -146,12 +145,13 @@ fn job_notice_node(line : view::View, time : () -> String, words : () -> String)
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: job_quiet_words
 
-pub fn job_exec_station(job : Option[codec::Json], fallback : String) -> String {
-  match settings::text(job, "station") { "" => fallback; station => station }
+pub fn job_exec_station(job : Option[core_bus::TypedJob], fallback : String) -> String {
+  let st = match job { Some(j) => j.station.unwrap_or(""); None => "" }
+  if st == "" { fallback } else { st }
 }
 
-pub fn job_group(job : Option[codec::Json]) -> String {
-  if settings::flag(job, "service") { return "services" }
+pub fn job_group(job : Option[core_bus::TypedJob]) -> String {
+  if job is Some(j) && j.service == Some(true) { return "services" }
   match job_kind_of(job) {
     "service" => "services"
     "schedule" | "watch" => "watches"

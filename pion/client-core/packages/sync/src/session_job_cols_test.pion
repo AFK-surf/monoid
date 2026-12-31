@@ -4,6 +4,7 @@
 // recovery (`["c"]` -> `["b"]`), and zero-JSON `chatJobs(summary=true)` parity.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "present"
 import "protocol"
@@ -46,7 +47,7 @@ fn sjc_chat(db : sql::Sql, st : String, keys : Array[String]) -> Unit {
 fn sjc_summary_legacy(db : sql::Sql, st : String, clock : present::PresentClock) -> (String, Option[Double]) {
   let jobs = sjc_ok(views::collect_chat_jobs(db, st, 7, [], summary=true))
   let (v, next) = present::chat_jobs_of(jobs, clock, summary=true)
-  (base_codec::json_stringify(v), next)
+  (core_bus::view_text(core_bus::TypedView::ChatJobs(v)).1, next)
 }
 
 fn sjc_summary_fast(db : sql::Sql, st : String, clock : present::PresentClock) -> (String, Option[Double]) {
@@ -59,7 +60,7 @@ fn sjc_summary_fast(db : sql::Sql, st : String, clock : present::PresentClock) -
     }
   }
   let (v, next) = present::chat_jobs_summary_of(mapped, clock)
-  (base_codec::json_stringify(v), next)
+  (core_bus::view_text(core_bus::TypedView::ChatJobs(v)).1, next)
 }
 
 fn sjc_plan(db : sql::Sql, q : String, params : Array[base_codec::Json]) -> String {
@@ -179,20 +180,20 @@ test "session_job_meta_current matches legacy chatJobs summary byte-for-byte wit
   let roster = base_codec::json_obj([("id", base_codec::json_str(CF_WS)), ("stations", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("maple")), ("name", base_codec::json_str("Maple"))])]))])
   let _ = store::upsert_workspace(db, CF_WS, base_codec::json_stringify(roster), confirmed=Some(1000L))
   let topic_sum = protocol::Topic::{ name: "chatJobs", params: [("station", base_codec::json_str(st)), ("thread", base_codec::json_int(7)), ("summary", base_codec::json_bool(true))] }
-  let base_sum = match core.evaluate_chat_jobs_topic(1L, topic_sum) { Some(protocol::CoreEvent::Value(_, v, _)) => v; _ => panic("missing base summary") }
-  let base_bg = j_int(base_sum, "backgroundCount")
+  let base_sum = match core.evaluate_chat_jobs_topic(1L, topic_sum) { Some(protocol::CoreEvent::View(_, core_bus::TypedView::ChatJobs(v))) => v; _ => panic("missing base summary") }
+  let base_bg = base_sum.background_count.unwrap_or(0L).to_int()
   ev.authoritative_jobs_by_id.set("live-bg", base_codec::json_obj([("id", base_codec::json_str("live-bg")), ("session", base_codec::json_str("remote:" + CF_WS + ":maple:a1")), ("state", base_codec::json_str("running"))]))
   ev.authoritative_jobs_order.push("live-bg")
   ev.authoritative_jobs_by_id.set("remote-extra", base_codec::json_obj([("id", base_codec::json_str("remote-extra")), ("session", base_codec::json_str("remote:" + CF_WS + ":maple:a1")), ("state", base_codec::json_str("running"))]))
   ev.authoritative_jobs_order.push("remote-extra")
   ev.authoritative_jobs_loaded = true
-  let sum_val = match core.evaluate_chat_jobs_topic(2L, topic_sum) { Some(protocol::CoreEvent::Value(_, v, _)) => v; _ => panic("missing summary") }
+  let sum_val = match core.evaluate_chat_jobs_topic(2L, topic_sum) { Some(protocol::CoreEvent::View(_, core_bus::TypedView::ChatJobs(v))) => v; _ => panic("missing summary") }
   let legacy_remote = sjc_ok(views::collect_chat_jobs(db, st, 7, [], summary=true))
   let briefs = core.confirmed_station_briefs(CF_WS, key_prefix="jobs:", is_online=core.choose.online)
   core.append_remote_jobs(st, ["a1", "a2"], legacy_remote, briefs)
   let (legacy_sum, _) = present::chat_jobs_of(legacy_remote, core.station_clock(), summary=true)
-  sjc_must(j_int(sum_val, "backgroundCount") == base_bg + 1, "remote dedup+append count mismatch")
-  sjc_must(j_int(sum_val, "backgroundCount") == j_int(legacy_sum, "backgroundCount"), "remote summary vs legacy mismatch")
+  sjc_must(sum_val.background_count == Some((base_bg + 1).to_int64()), "remote dedup+append count mismatch")
+  sjc_must(sum_val.background_count == legacy_sum.background_count, "remote summary vs legacy mismatch")
   core.stop()
   sh.dispose()
 }
@@ -593,7 +594,7 @@ fn sjc_summary_fast_with(
     }
   }
   let (v, next) = present::chat_jobs_summary_of(mapped, clock)
-  (base_codec::json_stringify(v), next)
+  (core_bus::view_text(core_bus::TypedView::ChatJobs(v)).1, next)
 }
 
 fn sjc_summary_legacy_with(
@@ -605,7 +606,7 @@ fn sjc_summary_legacy_with(
 ) -> (String, Option[Double]) {
   let jobs = sjc_ok(views::collect_chat_jobs(db, st, 7, open_jobs, summary=true, preloaded_target~))
   let (v, next) = present::chat_jobs_of(jobs, clock, summary=true)
-  (base_codec::json_stringify(v), next)
+  (core_bus::view_text(core_bus::TypedView::ChatJobs(v)).1, next)
 }
 
 fn sjc_put_legacy_jobs(db : sql::Sql, st : String, key : String, jobs : Array[base_codec::Json]) -> Unit {
@@ -701,7 +702,7 @@ test "summary dedup counterexample 2: same-station remote job is suppressed by l
   let topic_sum = protocol::Topic::{ name: "chatJobs", params: [("station", base_codec::json_str(st)), ("thread", base_codec::json_int(7)), ("summary", base_codec::json_bool(true))] }
   db.invalidate_caches()
   let got = match core.evaluate_chat_jobs_topic(1L, topic_sum) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::ChatJobs(v))) => core_bus::view_text(core_bus::TypedView::ChatJobs(v)).1
     _ => panic("missing summary topic value")
   }
   db.invalidate_caches()
@@ -710,7 +711,7 @@ test "summary dedup counterexample 2: same-station remote job is suppressed by l
   core.append_remote_jobs(st, ["a1"], legacy_jobs, briefs)
   let clock = core.station_clock()
   let (legacy_v, _) = present::chat_jobs_of(legacy_jobs, clock, summary=true)
-  let want = base_codec::json_stringify(present::as_shaped("ChatJobsView", present::present_times(legacy_v, clock)))
+  let want = core_bus::view_text(core_bus::TypedView::ChatJobs(legacy_v)).1
   sjc_must(want.contains("\"backgroundCount\":1"), "legacy remote dedup must be 1: " + want)
   sjc_must(got == want, "remote dedup mismatch:\nfast=" + got + "\nlegacy=" + want)
   core.stop()
@@ -897,7 +898,7 @@ test "summary single-agent without open_jobs or same-station remote jobs keeps S
   let topic_sum = protocol::Topic::{ name: "chatJobs", params: [("station", base_codec::json_str(st)), ("thread", base_codec::json_int(7)), ("summary", base_codec::json_bool(true))] }
   let rem_at = sh.ran.length()
   let rem_val = match core.evaluate_chat_jobs_topic(1L, topic_sum) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::ChatJobs(v))) => core_bus::view_text(core_bus::TypedView::ChatJobs(v)).1
     _ => panic("missing remote oak summary")
   }
   sjc_must(co_ran(sh, rem_at, "session_job sj INDEXED BY session_job_jid") == 0 && co_ran(sh, rem_at, "CROSS JOIN json_each(?2) AS j") == 0, "no owner query when remote job is on another station")
@@ -957,7 +958,7 @@ test "summary dedup matches legacy across ready, not-ready, read-only, and missi
     let briefs = core.confirmed_station_briefs(CF_WS, key_prefix="jobs:", is_online=core.choose.online)
     core.append_remote_jobs(st, ["a1", "a2"], leg, briefs)
     let c = core.station_clock()
-    base_codec::json_stringify(present::as_shaped("ChatJobsView", present::present_times(present::chat_jobs_of(leg, c, summary=true).0, c)))
+    core_bus::view_text(core_bus::TypedView::ChatJobs(present::chat_jobs_of(leg, c, summary=true).0)).1
   }
   sjc_must(want_topic.contains("\"backgroundCount\":1"), "legacy topic count=1: " + want_topic)
 
@@ -967,7 +968,7 @@ test "summary dedup matches legacy across ready, not-ready, read-only, and missi
     sjc_must(got.0 == want_leg.0 && got.1 == want_leg.1, label + " summary mismatch:\nfast=" + got.0 + "\nlegacy=" + want_leg.0)
     db.invalidate_caches()
     let got_topic = match core.evaluate_chat_jobs_topic(1L, topic_sum) {
-      Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
+      Some(protocol::CoreEvent::View(_, core_bus::TypedView::ChatJobs(v))) => core_bus::view_text(core_bus::TypedView::ChatJobs(v)).1
       _ => panic(label + " missing topic value")
     }
     sjc_must(got_topic == want_topic, label + " topic mismatch:\nfast=" + got_topic + "\nlegacy=" + want_topic)
@@ -1187,7 +1188,7 @@ test "downgrade -1 rows discovered on read are repaired lazily without flipping 
   db1.invalidate_caches()
   let read_writes = sql::statements(sh.sh).write_calls
   let k1_val = match core1.evaluate_chat_jobs_topic(2L, topic_sum) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::ChatJobs(v))) => core_bus::view_text(core_bus::TypedView::ChatJobs(v)).1
     _ => panic("missing k1 summary")
   }
   sjc_must(sql::statements(sh.sh).write_calls == read_writes, "read path performed zero DB writes")
