@@ -890,7 +890,6 @@ fn arc_tab_row_node(line : view::View, src : sfbase::Source, ws : () -> String, 
 /// A window of its own's row in `line` (window `wid`'s page): its mark, its name, ↗ beside it; pressed, its window to
 /// the front; right clicked or held, 收入远程标签栏 or 关闭窗口.
 fn arc_window_row_node(line : view::View, src : sfbase::Source, ws : () -> String, at : sf::ListAt, tips : sf::TipLayer, wid : Int) -> Unit {
-  ignore(src)
   ignore(ws)
   let page = fn() { sfbase::window_here_page(wid) }
   guard signals::untracked(page) is Some(first) else { return }
@@ -900,9 +899,9 @@ fn arc_window_row_node(line : view::View, src : sfbase::Source, ws : () -> Strin
   line.box(fn(slot) {
     sf::style_node(slot, fn() { arc_row_slot(at) }, loc="src/sfpages/remote_arc_node.pion@stillfail")
     let keys_show = fn() { finger || sf::lit_in_node(slot) || slot.focus_within() }
-    let row = arc_line_row_node(slot, at, sfbase::remote_page_icon(first), fn() { sfbase::remote_page_title(now()) }, fn() {
+    let row = arc_line_row_node(slot, at, sfbase::remote_page_icon(first), fn() { remote_tab_title(src, now()) }, fn() {
       if keys_show() { "" } else if signing() { sf::t("web-pages.remote.live.signIn") } else { "↗" }
-    }, fn() { false }, signing, fn() { sfbase::focus_standalone_window(wid) |> ignore }, end_room=fn() { if keys_show() { rrow_keys_end_room(slot, at) } else { 0.0 } }, compact=true)
+    }, fn() { false }, signing, fn() { sfbase::focus_standalone_window(wid) |> ignore }, icon_now=fn() { sfbase::remote_page_icon(now()) }, end_room=fn() { if keys_show() { rrow_keys_end_room(slot, at) } else { 0.0 } }, compact=true)
     row.on_menu(fn(m) {
       let p = signals::untracked(now)
       sf::menu([
@@ -914,7 +913,7 @@ fn arc_window_row_node(line : view::View, src : sfbase::Source, ws : () -> Strin
     |> ignore
     slot.show(keys_show, fn(o) {
       rrow_keys_box(o, at)
-      remote_close_key_node(o, fn() { sf::t("web-pages.remote.live.closeWindow") + " " + sfbase::remote_page_title(now()) }, fn() { sfbase::close_standalone_window(wid) }, tips, end_room=rkeys_end_at(o, at), radius?=rkeys_radius(at))
+      remote_close_key_node(o, fn() { sf::t("web-pages.remote.live.closeWindow") + " " + remote_tab_title(src, now()) }, fn() { sfbase::close_standalone_window(wid) }, tips, end_room=rkeys_end_at(o, at), radius?=rkeys_radius(at))
     }, loc="src/sfpages/remote_arc_node.pion@stillfail")
   }, loc="src/sfpages/remote_arc_node.pion@stillfail")
   |> ignore
