@@ -105,6 +105,7 @@ test "czld case 1: drain 503 aborts live_publish, delete_batch, and compact befo
       cat: c, view: v,
       mod_seq: catalog_mod_seq(lrig.target, "w1", ORIGIN),
       sweep_seq: catalog_sweep_seq(lrig.target, "w1", ORIGIN),
+      sweep_retire_seq: catalog_sweep_retire_seq(lrig.target, "w1", ORIGIN),
     })
   }
   let r1 = live_publish(lvl, lrig.root, w8b_make_head(2L, f2, [S3_BATCH]), fn() {
@@ -347,13 +348,18 @@ test "czld case 3: large unconfirmed previous (>256) defers out of lock without 
   let side_260 : Array[String] = []
   let w_locked_dels = AtomicInt::new(0)
   let w_unlocked_dels = AtomicInt::new(0)
+  let w_locked_idx_puts = AtomicInt::new(0)
   let opens = AtomicInt::new(0)
+  let retries : Array[String] = []
   let mut last_cat : Option[Catalog] = None
   let wsend = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
     let key = dcu_url_key(wrig.target.bucket, url)
     if clm_is_delete(method, url) {
       if catalog_write_locks_held() > 0 { let _ = w_locked_dels.fetch_add(1) }
       else { let _ = w_unlocked_dels.fetch_add(1) }
+    }
+    if catalog_write_locks_held() > 0 && method == "PUT" && w8b_is_idx_enc(key) {
+      let _ = w_locked_idx_puts.fetch_add(1)
     }
     let resp = wbase(method, url, h, body)
     if !injected[0] && catalog_write_locks_held() == 0 && method == "PUT" && key.contains("/objects/log/") {
@@ -369,11 +375,12 @@ test "czld case 3: large unconfirmed previous (>256) defers out of lock without 
     let c = czld_w8h_open(wrig, wlvl)
     last_cat = Some(c)
     Ok(c)
-  }, fn(_) { Ok(Map::new()) }, fn(_) {}, false, fn(_) {}, None, "", fn(_) {})
-  debug_assert(r_live == Ok(0) && injected[0], "live_publish must retry, drain 260 unlocked, and commit")
+  }, fn(_) { Ok(Map::new()) }, fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+  on_retry=fn(r, _, _) { retries.push(r) })
+  debug_assert(r_live == Ok(0) && injected[0], "live_publish must rebase, drain 260 unlocked, and commit")
   let lcat = match last_cat { Some(c) => c; None => panic("missing last_cat") }
-  debug_assert(opens.load() == 2 && w_locked_dels.load() == 0 && lcat.last_stats.delete_ms == 0L && w_unlocked_dels.load() >= 1,
-    "live_publish 260 retry expected opens==2 locked=0 delete_ms=0: opens=" + opens.load().to_string() + " " + lcat.commit_detail())
+  debug_assert(opens.load() == 2 && retries.length() == 0 && lcat.last_stats.pw_root == "hit" && w_locked_idx_puts.load() == 0 && w_locked_dels.load() == 0 && lcat.last_stats.delete_ms == 0L && w_unlocked_dels.load() >= 1,
+    "live_publish 260 rebase expected opens==2 retries==0 pw_root=hit locked_idx=0 locked=0 delete_ms=0: opens=" + opens.load().to_string() + " retries=" + retries.join(",") + " locked_idx=" + w_locked_idx_puts.load().to_string() + " " + lcat.commit_detail())
   for p in side_260 { debug_assert(!wrig.bucket.objects_in(wrig.target.bucket).contains(p), "all 260 deleted unlocked") }
   wrig.close()
   brd_rm_rf(lrig.root)

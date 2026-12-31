@@ -42,11 +42,13 @@ struct Catalog {
   retired : Map[String,Bool]
   released : Map[String,Bool]
   mut archive_mutated : Bool
+  mut sweep_effect : Int
   allocated : Map[String,Bool]
   mut unpublished : Option[Array[String]]
   seed : String
   mut seq : Int
   mut committed_hash : String
+  mut committed_state : Option[station_replica::FenceState]
   mut closed : Bool
   snapshot : Bool
   snap_base : Map[String,Map[String,String]]
@@ -246,7 +248,7 @@ fn Catalog::open(client : station_replica::S3Client, ws : String, origin : Strin
   let cat = Catalog::{
     client:client, sink:eff_sink, ws:ws, origin:origin, key:key_bytes, base:fence.base, fence:fence, state:state, access:access, read:read, round_leaves:round_leaves, stage_pending:stage_pending, sync_pending:batch_sync, clear_deferred:clear_deferred,
     owner:match state { Some(s) => s.pin.owner; None => "" }, present:state.is_some(), replayed:replayed,
-    committed_hash:"",root_rows:Map::new(), root_dirty:false, pages:Map::new(), page_parents:Map::new(), loaded:Map::new(), shared_leaves:Map::new(), loaded_limit:8, opened_limit:4, dirty:Map::new(), previous:[], retired:Map::new(), released:Map::new(), archive_mutated:false,
+    committed_hash:"",committed_state:None,root_rows:Map::new(), root_dirty:false, pages:Map::new(), page_parents:Map::new(), loaded:Map::new(), shared_leaves:Map::new(), loaded_limit:8, opened_limit:4, dirty:Map::new(), previous:[], retired:Map::new(), released:Map::new(), archive_mutated:false, sweep_effect:0,
     allocated:Map::new(), unpublished:None, seed:crypto::bytes_to_hex(ca_nonce()?), seq:0, closed:false, snapshot:false, snap_base:Map::new(), snap_base_shared:Map::new(), attachment_budget:8388608,
     pending:Map::new(), opened:Map::new(), opened_used:Map::new(), opened_tick:0L, opened_seeded:false, opened_replay_slot:"",
     frame:"", plain:Bytes::new(0), deferred_delete:None, deferred_superseded:false, drained_previous_pin:"", forbid_remote_leaf_reads:false, leaf_cache_root:leaf_cache_root,
@@ -562,7 +564,6 @@ fn Catalog::sweep(self : Catalog, now : Int64,
   sweep_start_after : String = "",
   sweep_next_cursor_out : Option[Array[String]] = None,
   ignore_unheld : Option[Array[String]] = None) -> Result[Map[String,Bool],String] {
-  if !self.snapshot { catalog_note_sweep(self.client.target, self.ws, self.origin) }
   let held : Map[String,Bool] = Map::new()
   for p in self.pages.keys() { held.set(self.path(self.pages.get(p).unwrap_or("")),true) }
   match self.state { Some(s) => match s.root { Some(id) => held.set(self.path(id),true); None => () }; None => () }
@@ -726,6 +727,9 @@ fn Catalog::commit(self : Catalog, events : Array[station_replica::S3Tombstone],
     // A failed fence request can have published these keys.
     self.unpublished = None
     catalog_note_mod(self.client.target, self.ws, self.origin)
+    if self.sweep_effect >= 2 { catalog_note_sweep(self.client.target, self.ws, self.origin) }
+    else if self.sweep_effect == 1 { catalog_note_sweep_mark(self.client.target, self.ws, self.origin) }
+    self.sweep_effect = 0
     let t_fence0 = clock_monotonic_us() / 1000L
     let next = catalog_s3(self.fence.commit(state,a.owner,root,events))?
     self.last_stats.fence_ms = clock_monotonic_us() / 1000L - t_fence0
@@ -753,6 +757,7 @@ fn Catalog::commit(self : Catalog, events : Array[station_replica::S3Tombstone],
   }
   self.last_stats.commit_ms = clock_monotonic_us() / 1000L - t_commit0
   self.committed_hash = published[0].pin.hash
+  self.committed_state = Some(published[0])
   self.release_caches()
   Ok(())
 }

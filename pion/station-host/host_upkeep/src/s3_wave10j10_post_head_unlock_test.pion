@@ -348,7 +348,12 @@ test "s3_wave10j10: Retry and Err defer vp.step.clear until lock release" (w : W
   debug_assert(err_res is Err(_), "head PUT failure must return Err")
   debug_assert(vp.step.pin == "" && catalog_write_locks_held() == 0, "Err cleared vp.step and released lock")
 
-  // 2) Production live_publish concurrent sweep retry clears vp.step cleanly and succeeds.
+  // 2) Production live_publish concurrent sweep retry clears vp.step cleanly, retains specific pack locator, and succeeds.
+  let keep_loc = vpt_make_locator(vpt_hex64("w10j10-keep-pack"), vpt_hex64("w10j10-keep-dir"), 10, 20)
+  let keep_entries : Map[String, Bool] = Map::new()
+  keep_entries.set("b:s:" + vpt_hex64("w10j10-keep-entry"), true)
+  vp.prepare(catalog_sweep_seq(rig.target, "w1", ORIGIN))
+  debug_assert(vp.record(keep_loc, keep_entries, 1000L), "seed keep_loc")
   w10j10_arm_step(vp, "armed-sweep")
   sweep_once.store(1)
   let ss = S3StepStats::new()
@@ -358,8 +363,8 @@ test "s3_wave10j10: Retry and Err defer vp.step.clear until lock release" (w : W
     verified_packs=Some(vp), now_mono_ms=fn() { 1000L }, step_stats=Some(ss), allow_inv_yield=false,
   )
   sweep_once.store(0)
-  debug_assert(sw_res == Ok(0) && ss.vp_clear_reason == "commit_retry" && vp.step.pin == "",
-    "sweep retry succeeded and cleared vp.step")
+  debug_assert(sw_res == Ok(0) && ss.vp_clear_reason == "" && vp.step.pin == "" && vp.packs.contains(keep_loc),
+    "sweep retry succeeded, kept keep_loc in vp.packs, and cleared vp.step")
 
   // 3) Direct deferral proof for Err, Retry(true), and RetryKeepPacks.
   let h_d = lps_head(5L, rig.parts("w10j10-re-d", 1), Map::new())

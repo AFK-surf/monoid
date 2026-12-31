@@ -465,7 +465,6 @@ fn s3_verified_packs_hydrate(
   }
   let key = base_codec::hex_decode(target.encryption_key).unwrap_or(Bytes::new(0))
   if key.length() != 32 { vp.hydrated = true; return }
-  let seq_before = catalog_sweep_seq(target, ws, origin)
   let raw = match station_sys::read_file_under_nofollow_capped(real, rel, S3_VERIFIED_PACKS_FILE_MAX.to_int64()) {
     Ok(b) => { vp.disk_state = VerifiedPacksDiskState::Present; b }
     Err(-2) => { vp.disk_state = VerifiedPacksDiskState::Absent; vp.hydrated = true; return }
@@ -496,12 +495,8 @@ fn s3_verified_packs_hydrate(
     min_wall_ms=min_wall, min_mono_ms=min_mono,
   ) {
     Ok(n) => {
-      if catalog_sweep_seq(target, ws, origin) != seq_before {
-        vp.clear()
-        vp_mark_cleared(real, ws, target.id, origin, vp)
-        return
-      }
-      vp.sweep_seq = seq_before
+      // Decoupled from Catalog::sweep: keep immutable verified packs across sweeps; step cache already cleared above.
+      vp.sweep_seq = catalog_sweep_seq(target, ws, origin)
       if n == 0 {
         vp_mark_cleared(real, ws, target.id, origin, vp)
       } else if vp.disk_dirty {

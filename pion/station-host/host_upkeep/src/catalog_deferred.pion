@@ -378,28 +378,74 @@ fn Catalog::note_confirmed_sync(
   catalog_note_confirmed_deleted(self.client.target, self.ws, self.origin, pin_hash, obj_keys, seq=seq)
 }
 
-/// Unlocked drain of `self.previous` entries not yet confirmed deleted in this process
-/// (e.g. after a restart). Fails closed before entering the write lock, allocates `seq` before
-/// deleting so a slow response cannot overwrite a newer commit's confirmation entry, and records
-/// `drained_previous_pin` so batches above `CATALOG_CONFIRMED_MAX_BATCH_KEYS` avoid locked re-delete.
-fn Catalog::drain_unconfirmed_previous_unlocked(self : Catalog) -> Result[Unit, String] {
-  if self.closed || self.snapshot || self.previous.length() == 0 { return Ok(()) }
-  let st = match self.state { Some(s) => s; None => return Ok(()) }
+enum CatalogDrainOutcome {
+  Drained
+  StalePin
+  GcBusy(String)
+}
+
+fn catalog_fence_state_changed(a : station_replica::FenceState, b : station_replica::FenceState) -> Bool {
+  !same_catalog_pin(Some(a.pin), Some(b.pin)) || a.etag != b.etag || a.root != b.root
+}
+
+/// Classified unlocked drain of `self.previous` entries not yet confirmed deleted in this process.
+/// For CloudBroker, HTTP 412/503 are rechecked with an incremental `fence.read(Some(st.pin), ...)`
+/// (no full tombstone chain scan) so concurrent fence advances return `StalePin` and same-pin GC
+/// contention returns `GcBusy` without falsely confirming deletion; unchanged-pin 412 and all other
+/// errors fail closed.
+fn Catalog::drain_unconfirmed_previous_classified(self : Catalog) -> Result[CatalogDrainOutcome, String] {
+  if self.closed || self.snapshot || self.previous.length() == 0 { return Ok(Drained) }
+  let st = match self.state { Some(s) => s; None => return Ok(Drained) }
   let unconf = catalog_unconfirmed_previous(self.client.target, self.ws, self.origin, st.pin.hash, self.previous)
   if unconf.length() == 0 {
     self.drained_previous_pin = st.pin.hash
-    return Ok(())
+    return Ok(Drained)
   }
   let seq = catalog_alloc_confirm_seq()
   catalog_s3(self.fence.ensure_conditions_probed())?
-  self.delete_retired(st, unconf)?
+  match self.sink.kind {
+    station_replica::ReplicaSinkKind::CloudBroker => {
+      match self.fence.delete_retired(st, unconf) {
+        Ok(res) => catalog_broker_delete_ok(unconf, res)?
+        Err(station_replica::S3ErrorKind::HttpError(412, msg)) => {
+          return match self.fence.read(Some(st.pin), fn(_) { Ok(()) }) {
+            Ok(Some(f)) if catalog_fence_state_changed(f, st) => Ok(StalePin)
+            Ok(_) => Err(s3_error_text(station_replica::S3ErrorKind::HttpError(412, msg)))
+            Err(re) => Err(s3_error_text(re))
+          }
+        }
+        Err(station_replica::S3ErrorKind::HttpError(503, msg)) => {
+          return match self.fence.read(Some(st.pin), fn(_) { Ok(()) }) {
+            Ok(Some(f)) if catalog_fence_state_changed(f, st) => Ok(StalePin)
+            Ok(Some(_)) => Ok(GcBusy(s3_error_text(station_replica::S3ErrorKind::HttpError(503, msg))))
+            Ok(None) => Err(s3_error_text(station_replica::S3ErrorKind::HttpError(503, msg)))
+            Err(re) => Err(s3_error_text(re))
+          }
+        }
+        Err(e) => return Err(s3_error_text(e))
+      }
+    }
+    station_replica::ReplicaSinkKind::ByoS3 => ca_delete_objects_strict(self.client, unconf)?
+  }
   self.drained_previous_pin = st.pin.hash
   let confirmed : Array[String] = []
   for k in self.previous {
     if self.confirmable_retired(k) { confirmed.push(k) }
   }
   catalog_note_confirmed_deleted(self.client.target, self.ws, self.origin, st.pin.hash, confirmed, seq=seq)
-  Ok(())
+  Ok(Drained)
+}
+
+/// Unlocked drain of `self.previous` entries not yet confirmed deleted in this process
+/// (e.g. after a restart). Fails closed before entering the write lock, allocates `seq` before
+/// deleting so a slow response cannot overwrite a newer commit's confirmation entry, and records
+/// `drained_previous_pin` so batches above `CATALOG_CONFIRMED_MAX_BATCH_KEYS` avoid locked re-delete.
+fn Catalog::drain_unconfirmed_previous_unlocked(self : Catalog) -> Result[Unit, String] {
+  match self.drain_unconfirmed_previous_classified()? {
+    Drained => Ok(())
+    StalePin => Err(s3_error_text(station_replica::S3ErrorKind::HttpError(412, "stale fence")))
+    GcBusy(msg) => Err(msg)
+  }
 }
 
 fn Catalog::base_pending_work(self : Catalog) -> CatalogPending {
