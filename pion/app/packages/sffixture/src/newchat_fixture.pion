@@ -486,7 +486,7 @@ fn newchat_station_rows(rows : Array[codec::Json]) -> Array[codec::Json] {
       Some(codec::Json::Object(o)) => o.copy()
       _ => collections::ordered_map_from_array([("stateText", codec::Json::String(""))])
     }
-    for k in ["station", "id", "name", "icon", "summary", "online", "acceptAutoChats", "labels", "consoleManaged"] {
+    for k in ["station", "id", "name", "icon", "summary", "online", "acceptAutoChats", "labels", "consoleManaged", "profileMode"] {
       match settings::field(Some(one), k) {
         Some(v) => m.set(k, v)
         Option::None => ()
