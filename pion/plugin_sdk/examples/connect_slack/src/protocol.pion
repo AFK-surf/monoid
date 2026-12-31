@@ -267,12 +267,27 @@ pub fn sl_sanitize_filename(name : String, fallback : String) -> String {
   }
   let base = if sep >= 0 { name.slice(sep + 1, n) } else { name }
   let sb = StringBuilder::new()
-  let lim = if base.length() > 200 { 200 } else { base.length() }
-  for i in 0..<lim {
+  let blen = base.length()
+  for i in 0..<blen {
     let c = base.code_unit_at(i) & 0xFF
     if c >= 32 && c != 127 && c != 47 && c != 92 { sb.write_byte(c as Byte) }
   }
-  let out = sb.to_string()
+  let cleaned = sb.to_string()
+  let out = if cleaned.length() <= 200 {
+    cleaned
+  } else {
+    let mut dot = -1
+    for i in 0..<cleaned.length() {
+      if (cleaned.code_unit_at(i) & 0xFF) == 46 { dot = i }
+    }
+    if dot > 0 && cleaned.length() - dot <= 32 {
+      let ext = cleaned.slice(dot, cleaned.length())
+      let stem = cleaned.slice(0, dot)
+      sl_cut_utf8_bytes(stem, 200 - ext.length()) + ext
+    } else {
+      sl_cut_utf8_bytes(cleaned, 200)
+    }
+  }
   if out == "" || out == "." || out == ".." { fallback } else { out }
 }
 

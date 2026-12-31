@@ -1234,10 +1234,7 @@ fn slack_call_stands_at(
   }
   if was.length() == 4 && was[1] != "" {
     // (the bot's message as it was, the line taken from under it)
-    let plugin_edit = if host_connects::slack_plugin_enabled() { builtin_slack_edit(local, ch, was[1], was[3]) } else { None }
-    if plugin_edit.is_none() {
-      let _ = host_connects::slack_edit_message(w, data, local, workspace, home_str, ch, was[1], was[3], blocks=Some(base_codec::json_arr(station_connects::slack_markdown_blocks(was[3]))))
-    }
+    let _ = host_connects::slack_edit_message(w, data, local, workspace, home_str, ch, was[1], was[3], blocks=Some(base_codec::json_arr(station_connects::slack_markdown_blocks(was[3]))))
   } else if was.length() >= 2 && was[1] != "" {
     // (a stands message of its own a host from before posted)
     let _ = host_connects::slack_api_call(w, data, local, workspace, home_str, "chat.delete", base_codec::json_obj([("channel", base_codec::json_str(ch)), ("ts", base_codec::json_str(was[1]))]))

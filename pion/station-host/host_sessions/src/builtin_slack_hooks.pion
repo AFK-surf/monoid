@@ -240,20 +240,6 @@ pub fn builtin_slack_post(
   })
 }
 
-/// Outbound edit bridge (`chat.update`) for built-in Slack.
-pub fn builtin_slack_edit(connect_id : String, channel : String, message_ts : String, text : String) -> Option[Result[Unit, String]] {
-  let (run, cur_inbox) = match BUILTIN_SLACK_REGISTRY.get_for_outbound(connect_id) {
-    Some(pair) => pair
-    None => match builtin_slack_run(connect_id) {
-      Some(_) => return Some(Err("slack connect is restarting"))
-      None => return None
-    }
-  }
-  let reply : Channel[Result[Unit, String]] = Channel::new(1)
-  cur_inbox.edit(channel, message_ts, text, reply)
-  Some(builtin_connect_wait_result(reply, run.stop, 30000L, "Slack edit timed out", "Slack connect stopped"))
-}
-
 /// Outbound typing/status indicator bridge for built-in Slack.
 pub fn builtin_slack_working(connect_id : String, channel : String, thread_ts : String, message_ts : String, status : String) -> Bool {
   let (_run, cur_inbox) = match BUILTIN_SLACK_REGISTRY.get_for_outbound(connect_id) {

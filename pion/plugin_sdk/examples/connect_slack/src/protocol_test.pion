@@ -58,7 +58,7 @@ test "connect_slack table rendering and UTF-8/Slack-byte truncation" {
   slt_ck(cut == "你好", "utf8 cut respects multibyte boundary")
 }
 
-test "connect_slack ws_frame emits ACK first and filters own bot except U+2063 notice" {
+test "connect_slack ws_frame delivers events_api before ACK and filters own bot except U+2063 notice" {
   reset_state()
   ST.bot_uid = "U_BOT"
   ST.bot_id = "B_BOT"
@@ -73,8 +73,8 @@ test "connect_slack ws_frame emits ACK first and filters own bot except U+2063 n
   }
   let own_talk = ws_frame(ctx, 7L, "{\"type\":\"events_api\",\"envelope_id\":\"env-own-1\",\"payload\":{\"team_id\":\"T1\",\"event\":{\"type\":\"message\",\"channel\":\"C1\",\"ts\":\"1.1\",\"user\":\"U_BOT\",\"text\":\"echo\"}}}", false)
   match own_talk {
-    proto::InvokeResult::Pending(es, _) => {
-      slt_ck(es.length() == 1, "own non-notice emits only ACK")
+    proto::InvokeResult::Pending(es, st) => {
+      slt_ck(st == "" && es.length() == 1, "own non-notice emits immediate ACK only")
       match es[0] {
         proto::Effect::WsSend(_, 7L, body, false, "") => slt_ck(body == "{\"envelope_id\":\"env-own-1\"}", "own ACK exact")
         _ => slt_ck(false, "expected WsSend ACK")
@@ -82,30 +82,104 @@ test "connect_slack ws_frame emits ACK first and filters own bot except U+2063 n
     }
     _ => slt_ck(false, "own talk expected Pending")
   }
-  let user_msg = ws_frame(ctx, 7L, "{\"type\":\"events_api\",\"envelope_id\":\"env-u-1\",\"payload\":{\"team_id\":\"T1\",\"event\":{\"type\":\"app_mention\",\"channel\":\"C1\",\"ts\":\"1.2\",\"user\":\"U_ALICE\",\"text\":\"<@U_BOT> hi\"}}}", false)
-  match user_msg {
+  // Deliver-before-ACK: new events_api emits EmitConnectEvent FIRST with state="after_event".
+  let user_frame = "{\"type\":\"events_api\",\"envelope_id\":\"env-u-1\",\"payload\":{\"team_id\":\"T1\",\"event\":{\"type\":\"app_mention\",\"channel\":\"C1\",\"ts\":\"1.2\",\"user\":\"U_ALICE\",\"text\":\"<@U_BOT> hi\"}}}"
+  let mut ev_id = 0L
+  match ws_frame(ctx, 7L, user_frame, false) {
     proto::InvokeResult::Pending(es, st) => {
-      slt_ck(st == "", "event finishes in 0 continuations")
-      slt_ck(es.length() == 2, "ACK + connect_event emitted")
+      slt_ck(st == "after_event", "events_api waits for after_event before ACK")
+      slt_ck(es.length() == 1, "only EmitConnectEvent emitted before host ack")
       match es[0] {
-        proto::Effect::WsSend(_, 7L, body, false, "") => slt_ck(body == "{\"envelope_id\":\"env-u-1\"}", "ACK emitted FIRST")
-        _ => slt_ck(false, "first effect must be WsSend ACK")
-      }
-      match es[1] {
-        proto::Effect::EmitConnectEvent(_, ev) => {
+        proto::Effect::EmitConnectEvent(id, ev) => {
+          ev_id = id
           slt_ck(proto::jstr_or(ev, "type", "") == "message", "message type")
           slt_ck(proto::jbool(ev, "addressed").unwrap_or(false), "app_mention addressed=true")
         }
-        _ => slt_ck(false, "second effect must be EmitConnectEvent")
+        _ => slt_ck(false, "first effect must be EmitConnectEvent")
       }
     }
     _ => slt_ck(false, "user msg expected Pending")
   }
-  let dup = ws_frame(ctx, 7L, "{\"type\":\"events_api\",\"envelope_id\":\"env-u-1\",\"payload\":{\"team_id\":\"T1\",\"event\":{\"type\":\"app_mention\",\"channel\":\"C1\",\"ts\":\"1.2\",\"user\":\"U_ALICE\",\"text\":\"<@U_BOT> hi\"}}}", false)
+  // delivery_failed -> NO ACK and NOT recorded in seen_envelopes so Slack retries.
+  match resume(ctx, "after_event", [proto::AsyncResult::Failed(ev_id, "delivery_failed", "down")]) {
+    proto::InvokeResult::Done(_) => ()
+    _ => slt_ck(false, "delivery_failed must omit ACK and return Done")
+  }
+  slt_ck(!sl_has_seen_envelope(ST.seen_envelopes, "env-u-1"), "delivery_failed must not record dedup")
+  // Retry succeeds -> after_event emits ACK and records dedup.
+  match ws_frame(ctx, 7L, user_frame, false) {
+    proto::InvokeResult::Pending(es, st) => {
+      slt_ck(st == "after_event" && es.length() == 1, "redelivery re-emits event")
+    }
+    _ => slt_ck(false, "redelivery expected Pending")
+  }
+  match resume(ctx, "after_event", [proto::AsyncResult::Ack(ev_id)]) {
+    proto::InvokeResult::Pending(es, st) => {
+      slt_ck(st == "" && es.length() == 1, "after_event ACK emitted on success")
+      match es[0] {
+        proto::Effect::WsSend(_, 7L, body, false, "") => slt_ck(body == "{\"envelope_id\":\"env-u-1\"}", "after_event ACK exact")
+        _ => slt_ck(false, "expected WsSend ACK")
+      }
+    }
+    _ => slt_ck(false, "after_event Ack expected Pending")
+  }
+  slt_ck(sl_has_seen_envelope(ST.seen_envelopes, "env-u-1"), "successful event recorded in dedup")
+  let dup = ws_frame(ctx, 7L, user_frame, false)
   match dup {
-    proto::InvokeResult::Pending(es, _) => slt_ck(es.length() == 1, "duplicate envelope emits ACK only")
+    proto::InvokeResult::Pending(es, st) => {
+      slt_ck(st == "" && es.length() == 1, "duplicate envelope emits immediate ACK only")
+    }
     _ => slt_ck(false, "dup expected Pending")
   }
+  // Validation-rejected event (not delivery_failed) still ACKs to stop infinite Slack retries.
+  let bad_frame = "{\"type\":\"events_api\",\"envelope_id\":\"env-bad-1\",\"payload\":{\"team_id\":\"T1\",\"event\":{\"type\":\"app_mention\",\"channel\":\"C1\",\"ts\":\"1.3\",\"user\":\"U_ALICE\",\"text\":\"<@U_BOT> x\"}}}"
+  let mut bad_id = 0L
+  match ws_frame(ctx, 7L, bad_frame, false) {
+    proto::InvokeResult::Pending(es, "after_event") => match es[0] { proto::Effect::EmitConnectEvent(id, _) => bad_id = id; _ => slt_ck(false, "expected event") }
+    _ => slt_ck(false, "bad frame expected Pending after_event")
+  }
+  match resume(ctx, "after_event", [proto::AsyncResult::Failed(bad_id, "bad_event", "invalid")]) {
+    proto::InvokeResult::Pending(es, "") => {
+      slt_ck(es.length() == 1, "non-delivery failure still ACKs")
+      slt_ck(sl_has_seen_envelope(ST.seen_envelopes, "env-bad-1"), "non-delivery failure recorded in dedup")
+    }
+    _ => slt_ck(false, "non-delivery failure expected ACK")
+  }
+}
+
+test "connect_slack unwired slash and view_submission ACK without emitting events" {
+  reset_state()
+  ST.team_id = "T1"
+  let ctx = sdk::Ctx::{ request: proto::obj([]), config: proto::obj([]), now_ms: 1000L }
+  let slash = "{\"type\":\"slash_commands\",\"envelope_id\":\"env-sl-1\",\"payload\":{\"command\":\"/sf\",\"channel_id\":\"C1\",\"user_id\":\"U1\",\"trigger_id\":\"t1\",\"text\":\"hi\"}}"
+  match ws_frame(ctx, 7L, slash, false) {
+    proto::InvokeResult::Pending(es, st) => {
+      slt_ck(st == "" && es.length() == 1, "slash command ACKs only with zero connect_event")
+      match es[0] { proto::Effect::WsSend(_, 7L, body, false, "") => slt_ck(body == "{\"envelope_id\":\"env-sl-1\"}", "slash ACK exact"); _ => slt_ck(false, "expected ACK") }
+    }
+    _ => slt_ck(false, "slash expected Pending")
+  }
+  let view = "{\"type\":\"interactive\",\"envelope_id\":\"env-vw-1\",\"payload\":{\"type\":\"view_submission\",\"team\":{\"id\":\"T1\"},\"user\":{\"id\":\"U1\"},\"view\":{\"private_metadata\":\"{\\\"channel\\\":\\\"C1\\\"}\"}}}"
+  match ws_frame(ctx, 7L, view, false) {
+    proto::InvokeResult::Pending(es, st) => {
+      slt_ck(st == "" && es.length() == 1, "view_submission ACKs only with zero connect_event")
+      match es[0] { proto::Effect::WsSend(_, 7L, body, false, "") => slt_ck(body == "{\"envelope_id\":\"env-vw-1\"}", "view ACK exact"); _ => slt_ck(false, "expected ACK") }
+    }
+    _ => slt_ck(false, "view expected Pending")
+  }
+}
+
+test "connect_slack sl_sanitize_filename truncates UTF-8 stem and preserves extension" {
+  let sb67 = StringBuilder::new()
+  let sb65 = StringBuilder::new()
+  for i in 0..<67 {
+    sb67.write_string("中")
+    if i < 65 { sb65.write_string("中") }
+  }
+  let got = sl_sanitize_filename(sb67.to_string() + ".pdf", "fallback.bin")
+  let want = sb65.to_string() + ".pdf"
+  slt_ck(got == want, "67 CJK chars + .pdf must truncate cleanly to 65 CJK chars + .pdf (got len=" + got.length().to_string() + ")")
+  slt_ck(got.length() == 199 && got.ends_with(".pdf"), "length <= 200 and extension preserved")
 }
 
 test "connect_slack block_actions extracts choices and disconnect closes ws" {

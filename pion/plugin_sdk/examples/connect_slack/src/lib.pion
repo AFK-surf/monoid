@@ -4,10 +4,13 @@
 // - Dual-secret isolation: `bot_token` (`auth.test`, Web API, private media download) and `app_token`
 //   (`apps.connections.open`) are injected strictly by the host via `secretRef` and never enter Wasm memory.
 // - Startup: `auth.test` -> `apps.connections.open` -> `ws_connect(wss_url, "")` (3 continuations).
-// - Inbound WS frame: emits `{"envelope_id":"..."}` ACK FIRST in the same batch (0 continuations, <<3s)
-//   with bounded `seen_envelopes` deduplication (cap 256).
+// - Inbound `events_api` WS frame: delivers `connect_event` FIRST and waits for `after_event` before
+//   emitting `{"envelope_id":"..."}` ACK and recording dedup (omits ACK only on `delivery_failed`;
+//   ignored or policy-rejected events still ACK to prevent Slack redelivery loops). Interactive frames
+//   ACK immediately. Bounded `seen_envelopes` deduplication (cap 256).
 // - Fatal auth (`invalid_auth`, `token_revoked`, `account_inactive`, `not_authed`, `invalid_app_token`,
-//   `token_expired`, HTTP 401) emits `stopped_auth` with zero retry loop.
+//   `token_expired`, HTTP 401) during `auth.test`/`apps.connections.open` emits `stopped_auth` with zero
+//   retry loop; outbound HTTP errors do not silently flip `auth_stopped`.
 // - Zero-copy media: outbound files use `files.getUploadURLExternal` -> `connect_http_upload_file` ->
 //   `files.completeUploadExternal`; inbound files use `connect_http_download_media` (`stage_media`).
 
@@ -27,6 +30,9 @@ struct SlackState {
   mut reconnect_attempt : Int
   mut redial_scheduled : Bool
   mut redial_due_ms : Int64
+  mut pending_ack_conn : Int64
+  mut pending_ack_eid : String
+  mut pending_ack_id : Int64
   seen_envelopes : Array[String]
 }
 
@@ -43,6 +49,9 @@ let ST : SlackState = SlackState::{
   reconnect_attempt: 0,
   redial_scheduled: false,
   redial_due_ms: 0L,
+  pending_ack_conn: 0L,
+  pending_ack_eid: "",
+  pending_ack_id: 0L,
   seen_envelopes: [],
 }
 
@@ -95,6 +104,9 @@ pub fn reset_state() -> Unit {
   ST.reconnect_attempt = 0
   ST.redial_scheduled = false
   ST.redial_due_ms = 0L
+  ST.pending_ack_conn = 0L
+  ST.pending_ack_eid = ""
+  ST.pending_ack_id = 0L
   ST.seen_envelopes.clear()
 }
 
@@ -156,6 +168,9 @@ fn stop(_ctx : sdk::Ctx) -> proto::InvokeResult {
   ST.stopped = true
   ST.redial_scheduled = false
   ST.redial_due_ms = 0L
+  ST.pending_ack_conn = 0L
+  ST.pending_ack_eid = ""
+  ST.pending_ack_id = 0L
   let fx = sdk::effects()
   if ST.ws_conn > 0L {
     let _ = fx.ws_close(ST.ws_conn)
@@ -222,17 +237,35 @@ fn ws_frame(ctx : sdk::Ctx, conn : Int64, frame : String, binary : Bool) -> prot
     schedule_redial(ctx, fx, SLACK_DISCONNECT_REDIAL_MS)
     return fx.finish()
   }
-  // Immediately ACK any frame carrying an envelope_id (well within Slack's 3s deadline).
-  if eid != "" {
+  // Already-seen envelopes ACK immediately without re-delivering.
+  if eid != "" && sl_has_seen_envelope(ST.seen_envelopes, eid) {
     let _ = fx.ws_send(conn, sl_ack_json(eid))
-    if sl_has_seen_envelope(ST.seen_envelopes, eid) {
-      return fx.finish()
-    }
-    sl_record_envelope(ST.seen_envelopes, eid)
+    return fx.finish()
   }
   if mtype == "events_api" {
-    handle_events_api(fx, msg, eid)
-  } else if mtype == "interactive" {
+    // Deliver-before-ACK: only ACK and record dedup after the host confirms acceptance in `after_event`.
+    let ev_id = handle_events_api(fx, msg, eid)
+    if ev_id == 0L {
+      if eid != "" {
+        let _ = fx.ws_send(conn, sl_ack_json(eid))
+        sl_record_envelope(ST.seen_envelopes, eid)
+      }
+      return fx.finish()
+    }
+    if eid != "" {
+      ST.pending_ack_conn = conn
+      ST.pending_ack_eid = eid
+      ST.pending_ack_id = ev_id
+      return fx.then("after_event")
+    }
+    return fx.finish()
+  }
+  // Interactive and slash frames ACK immediately (well within Slack's 3s deadline).
+  if eid != "" {
+    let _ = fx.ws_send(conn, sl_ack_json(eid))
+    sl_record_envelope(ST.seen_envelopes, eid)
+  }
+  if mtype == "interactive" {
     handle_interactive(fx, msg, eid)
   } else if mtype == "slash_commands" {
     handle_slash(fx, msg, eid)
@@ -240,7 +273,7 @@ fn ws_frame(ctx : sdk::Ctx, conn : Int64, frame : String, binary : Bool) -> prot
   fx.finish()
 }
 
-fn handle_events_api(fx : sdk::Effects, msg : proto::Json, eid : String) -> Unit {
+fn handle_events_api(fx : sdk::Effects, msg : proto::Json, eid : String) -> Int64 {
   let payload = proto::jget(msg, "payload").unwrap_or(proto::Json::Null)
   let ev = proto::jget(payload, "event").unwrap_or(proto::Json::Null)
   let etype = proto::jstr_or(ev, "type", "")
@@ -249,12 +282,12 @@ fn handle_events_api(fx : sdk::Effects, msg : proto::Json, eid : String) -> Unit
     let ch = proto::jstr_or(ev, "channel", "")
     let tts = proto::jstr_or(ev, "thread_ts", "")
     let ets = proto::jstr_or(ev, "event_ts", "")
-    if ch == "" || tts == "" || !sl_is_valid_ts(ets) { return }
+    if ch == "" || tts == "" || !sl_is_valid_ts(ets) { return 0L }
     let uid = {
       let u = proto::jstr_or(ev, "user", "")
       if u != "" { u } else { "system" }
     }
-    let _ = fx.connect_event(proto::obj([
+    return fx.connect_event(proto::obj([
       ("type", proto::js("message")),
       ("channel", proto::js(sl_sanitize_channel(ch))),
       ("threadId", proto::js(sl_sanitize_id(tts, 128))),
@@ -264,24 +297,23 @@ fn handle_events_api(fx : sdk::Effects, msg : proto::Json, eid : String) -> Unit
       ("teamId", proto::js(ev_team)),
       ("slackKind", proto::js("slack-stop")),
     ]))
-    return
   }
   let subtype = proto::jstr_or(ev, "subtype", "")
   if etype == "message" && subtype == "message_changed" {
     let changed = proto::jget(ev, "message").unwrap_or(proto::Json::Null)
     let cts = proto::jstr_or(changed, "ts", "")
-    if cts == "" { return }
+    if cts == "" { return 0L }
     let c_user = proto::jstr_or(changed, "user", "")
     let c_bot = proto::jstr_or(changed, "bot_id", "")
     if (ST.bot_uid != "" && c_user == ST.bot_uid) || (ST.bot_id != "" && c_bot == ST.bot_id) {
-      return
+      return 0L
     }
     let uid = if c_user != "" { c_user } else { c_bot }
-    if uid == "" { return }
+    if uid == "" { return 0L }
     let ch = proto::jstr_or(ev, "channel", "")
     let tts = proto::jstr_or(changed, "thread_ts", cts)
     let text = sl_cut_utf8_bytes(sl_message_text(changed), SLACK_MAX_TEXT_BYTES)
-    let _ = fx.connect_event(proto::obj([
+    return fx.connect_event(proto::obj([
       ("type", proto::js("message.edited")),
       ("channel", proto::js(sl_sanitize_channel(ch))),
       ("threadId", proto::js(sl_sanitize_id(tts, 128))),
@@ -291,12 +323,11 @@ fn handle_events_api(fx : sdk::Effects, msg : proto::Json, eid : String) -> Unit
       ("teamId", proto::js(ev_team)),
       ("slackKind", proto::js("slack-edit")),
     ]))
-    return
   }
   let is_talk = subtype == "" || subtype == "file_share" || subtype == "thread_broadcast" || subtype == "bot_message"
-  if (etype != "app_mention" && etype != "message") || !is_talk { return }
+  if (etype != "app_mention" && etype != "message") || !is_talk { return 0L }
   let ts = proto::jstr_or(ev, "ts", "")
-  if ts == "" { return }
+  if ts == "" { return 0L }
   let ch = proto::jstr_or(ev, "channel", "")
   let tts = proto::jstr_or(ev, "thread_ts", ts)
   let ev_bot = proto::jstr_or(ev, "bot_id", "")
@@ -304,9 +335,9 @@ fn handle_events_api(fx : sdk::Effects, msg : proto::Json, eid : String) -> Unit
   let text = sl_cut_utf8_bytes(sl_message_text(ev), SLACK_MAX_TEXT_BYTES)
   let is_own = (ST.bot_id != "" && ev_bot == ST.bot_id) || (ST.bot_uid != "" && ev_user == ST.bot_uid)
   if is_own {
-    if !sl_is_notice(text) { return }
+    if !sl_is_notice(text) { return 0L }
     let uid = if ev_user != "" { ev_user } else { ev_bot }
-    let _ = fx.connect_event(proto::obj([
+    return fx.connect_event(proto::obj([
       ("type", proto::js("message")),
       ("channel", proto::js(sl_sanitize_channel(ch))),
       ("threadId", proto::js(sl_sanitize_id(tts, 128))),
@@ -317,11 +348,10 @@ fn handle_events_api(fx : sdk::Effects, msg : proto::Json, eid : String) -> Unit
       ("fromBot", proto::Json::Bool(true)),
       ("slackKind", proto::js("slack-own-notice")),
     ]))
-    return
   }
   if ev_bot != "" && sl_is_notice(text) {
     let uid = if ev_user != "" { ev_user } else { ev_bot }
-    let _ = fx.connect_event(proto::obj([
+    return fx.connect_event(proto::obj([
       ("type", proto::js("message")),
       ("channel", proto::js(sl_sanitize_channel(ch))),
       ("threadId", proto::js(sl_sanitize_id(tts, 128))),
@@ -332,10 +362,9 @@ fn handle_events_api(fx : sdk::Effects, msg : proto::Json, eid : String) -> Unit
       ("fromBot", proto::Json::Bool(true)),
       ("slackKind", proto::js("slack-bot-notice")),
     ]))
-    return
   }
   let author = if ev_user != "" { ev_user } else { ev_bot }
-  if author == "" { return }
+  if author == "" { return 0L }
   let is_dm = proto::jstr_or(ev, "channel_type", "") == "im"
   let is_at = etype == "app_mention" || is_dm || (ST.bot_uid != "" && text.contains("<@" + ST.bot_uid + ">"))
   let has_bot_profile = match proto::jget(ev, "bot_profile") { Some(proto::Json::Obj(_)) => true; _ => false }
@@ -361,7 +390,7 @@ fn handle_events_api(fx : sdk::Effects, msg : proto::Json, eid : String) -> Unit
   if ert != "" { fs.push(("explicitRuntime", proto::js(sl_sanitize_id(ert, 64)))) }
   if emd != "" { fs.push(("explicitModel", proto::js(sl_sanitize_id(emd, 128)))) }
   let _ = eid
-  let _ = fx.connect_event(proto::obj(fs))
+  fx.connect_event(proto::obj(fs))
 }
 
 fn handle_interactive(fx : sdk::Effects, msg : proto::Json, eid : String) -> Unit {
@@ -395,41 +424,15 @@ fn handle_interactive(fx : sdk::Effects, msg : proto::Json, eid : String) -> Uni
     }
     let _ = fx.connect_event(proto::obj(fs))
   } else if ptype == "view_submission" {
-    let view = proto::jget(payload, "view").unwrap_or(proto::Json::Null)
-    let meta = match proto::parse_json(proto::jstr_or(view, "private_metadata", "")) { Ok(j) => j; Err(_) => proto::obj([]) }
-    let ch = proto::jstr_or(meta, "channel", "")
-    if ch == "" || uid == "" { return }
-    let raw_payload = proto::json_text(payload)
-    let _ = fx.connect_event(proto::obj([
-      ("type", proto::js("message")),
-      ("channel", proto::js(sl_sanitize_channel(ch))),
-      ("messageId", proto::js(sl_sanitize_id(if eid != "" { "view:" + eid } else { "view" }, 128))),
-      ("externalUid", proto::js(sl_sanitize_id(uid, 128))),
-      ("text", proto::js(sl_cut_utf8_bytes(raw_payload, SLACK_MAX_TEXT_BYTES))),
-      ("teamId", proto::js(ev_team)),
-      ("slackKind", proto::js("slack-view-submission")),
-    ]))
+    // Known gap before default-on: `/sf` modal submission is not yet wired to `views.open`/model lookup;
+    // do not emit into `inbound` so the sessions actor never starts a fake chat.
+    let _ = uid
   }
 }
 
-fn handle_slash(fx : sdk::Effects, msg : proto::Json, eid : String) -> Unit {
-  let payload = proto::jget(msg, "payload").unwrap_or(proto::Json::Null)
-  let cmd = proto::jstr_or(payload, "command", "")
-  let ch = proto::jstr_or(payload, "channel_id", "")
-  let uid = proto::jstr_or(payload, "user_id", "")
-  let trig = proto::jstr_or(payload, "trigger_id", "")
-  if cmd != "/sf" || ch == "" || uid == "" || trig == "" { return }
-  let ev_team = proto::jstr_or(payload, "team_id", ST.team_id)
-  let _ = fx.connect_event(proto::obj([
-    ("type", proto::js("message")),
-    ("channel", proto::js(sl_sanitize_channel(ch))),
-    ("messageId", proto::js(sl_sanitize_id(if eid != "" { "slash:" + eid } else { "slash" }, 128))),
-    ("externalUid", proto::js(sl_sanitize_id(uid, 128))),
-    ("text", proto::js(sl_cut_utf8_bytes(proto::jstr_or(payload, "text", ""), 3000))),
-    ("triggerId", proto::js(sl_sanitize_id(trig, 256))),
-    ("teamId", proto::js(ev_team)),
-    ("slackKind", proto::js("slack-slash")),
-  ]))
+fn handle_slash(_fx : sdk::Effects, _msg : proto::Json, _eid : String) -> Unit {
+  // Known gap before default-on: `/sf` slash command is ACKed immediately and dropped until wired
+  // to host model lookup + `views.open`.
 }
 
 fn start_next_upload() -> proto::InvokeResult {
@@ -599,6 +602,30 @@ fn verify(_ctx : sdk::Ctx, _locale : String) -> proto::InvokeResult {
 }
 
 fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -> proto::InvokeResult {
+  if state == "after_event" {
+    let conn = ST.pending_ack_conn
+    let eid = ST.pending_ack_eid
+    let ev_id = ST.pending_ack_id
+    ST.pending_ack_conn = 0L
+    ST.pending_ack_eid = ""
+    ST.pending_ack_id = 0L
+    if ev_id > 0L {
+      match sdk::failure(results, ev_id) {
+        // Leave envelope un-ACKed and un-deduplicated on host delivery failure so Slack retries.
+        Some(("delivery_failed", _)) => return sdk::done(proto::Json::Null)
+        _ => ()
+      }
+    }
+    if eid != "" {
+      sl_record_envelope(ST.seen_envelopes, eid)
+      if conn > 0L && !ST.stopped && !ST.auth_stopped {
+        let fx = sdk::effects()
+        let _ = fx.ws_send(conn, sl_ack_json(eid))
+        return fx.finish()
+      }
+    }
+    return sdk::done(proto::Json::Null)
+  }
   if state == "after_auth" {
     let (status, body) = match sdk::http_result(results, 2L) {
       Some(pair) => pair
@@ -720,10 +747,7 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
         let ts = proto::jstr_or(j, "ts", "")
         if ts == "" { sdk::fail("bad_response", "Slack post returned no ts") } else { sdk::connect_post_done(ts) }
       }
-      Err((code, fatal)) => {
-        if fatal { ST.auth_stopped = true }
-        sdk::fail(code, "slack chat.postMessage: " + code)
-      }
+      Err((code, _)) => sdk::fail(code, "slack chat.postMessage: " + code)
     }
   }
   if state == "after_get_upload_url" {
@@ -744,10 +768,7 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
         let _ = fx.connect_http_upload_file("POST", upload_url, [], "", UP.cur_file_id, "application/octet-stream", timeout_ms=SLACK_UPLOAD_TIMEOUT_MS)
         fx.then("after_upload_file")
       }
-      Err((code, fatal)) => {
-        if fatal { ST.auth_stopped = true }
-        sdk::fail(code, "slack files.getUploadURLExternal: " + code)
-      }
+      Err((code, _)) => sdk::fail(code, "slack files.getUploadURLExternal: " + code)
     }
   }
   if state == "after_upload_file" {
@@ -772,10 +793,7 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
         if ts == "" && UP.uploaded.length() > 0 { ts = UP.uploaded[0].0 }
         sdk::connect_post_done(ts)
       }
-      Err((code, fatal)) => {
-        if fatal { ST.auth_stopped = true }
-        sdk::fail(code, "slack files.completeUploadExternal: " + code)
-      }
+      Err((code, _)) => sdk::fail(code, "slack files.completeUploadExternal: " + code)
     }
   }
   if state == "after_typing_agent" {
@@ -847,10 +865,7 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
     }
     return match sl_check_api_ok(status, body) {
       Ok(_) => sdk::done(proto::Json::Null)
-      Err((code, fatal)) => {
-        if fatal { ST.auth_stopped = true }
-        sdk::fail(code, "slack api: " + code)
-      }
+      Err((code, _)) => sdk::fail(code, "slack api: " + code)
     }
   }
   sdk::fail("bad_state", "unknown state: " + state)

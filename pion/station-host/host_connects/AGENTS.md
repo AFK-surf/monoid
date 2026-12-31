@@ -35,9 +35,7 @@ and directory watching, Screens enumeration, and member PTY Terminals.
 - A Feishu chat's reconnect position (`seen` in `feishu-threads.json`) moves only past what the sessions actor kept: a
   message holds it below itself until kept, a catch-up run where it began (`FeishuSeenTracker`). One not kept holds it
   for the worker's life, so a newer one kept first never moves it past; the next process reads it again.
-- Slack download requests only attach the bot Bearer token to verified HTTPS
-  Slack hosts (`slack.com`, `*.slack.com`, `*.slack-edge.com`) or the exact
-  configured base origin.
+- Slack download requests only attach the bot Bearer token to verified HTTPS Slack hosts (`slack.com`, `*.slack.com`, `*.slack-edge.com`) or the exact configured base origin. Built-in Slack plugin mode (`STILLFAIL_SLACK_PLUGIN=1`, default off) delivers `events_api` before ACK (waiting `INBOUND_TAKEN_MS`, omitting ACK only on `delivery_failed`), passes `ack: None` for `slack-press`, and skips/stops Hub-hosted connects via `connect_local_activation_blocked`.
 - The drive's routes and the transfers into it (`drive_http*.pion`, `drive_transfer_*.pion`, `drive_peer.pion`) check
   every path as the member asking reads it (`resolve_drive_target`: a pinned root, links not leading out, the station's
   data never) at each step, a transfer's too, and keep Node's formats on disk (`drive-grant.key`, `drive-transfers/`),
@@ -51,20 +49,7 @@ and directory watching, Screens enumeration, and member PTY Terminals.
   logins (no home) open a separate context of the station's Chrome, saving cookies and passkeys before it is disposed.
   Only the opening workspace can list or view a sign-in's page. Pool sign-ins stay off member screens and use a
   request guard from the first navigation until they close.
-- Zero-CDP X11 pool browsers (`pool_x11_browser.pion`, `pool_egress_proxy.pion`; Node `pool-x11-browser.ts`, `pool-egress-proxy.ts`)
-  launch Chromium inside an isolated netns via `sudo -n /usr/lib/monoid/pool-netns` with `--watch-stdin` (stdin EOF triggers
-  graceful shutdown), `--env KEY=VAL`, `--proxy-sock <egress.sock>`, `--proxy-server=@POOL_PROXY_URL@`, and `--no-policy` for
-  `openTab` via `SingletonSocket`. `PoolEgressProxy` supports both direct pinned-IP mode (resolves DNS once and pins `CONNECT`
-  to verified public IPs) and upstream `proxy_url` mode (zero local DNS, rejects non-public IP literals with `403`, forwards
-  `CONNECT` with Basic auth to the configured upstream proxy, and fails closed with `502` on upstream errors), while admitting
-  plaintext loopback callbacks only for the login's `callbackPort` with `Sec-Fetch-Dest: document` (blocking `/favicon.ico` and
-  subresources). In `auto` mode, X11 is enabled only for Chrome or Chromium binaries whose managed policy directory exists
-  (`/etc/opt/chrome/policies/managed` or `/etc/chromium/policies/managed`, where `pool-netns` mounts policies); unsupported
-  browsers or a missing directory fall back to CDP so no X11 browser runs without managed policies. Before launching Chromium,
-  X11 pool sign-in pre-writes `<profile>/Default/Preferences` (`cookie_controls_mode = 0`, WebRTC non-proxied UDP disabled,
-  `intl` languages when `egress_lang` is set), passes `--force-webrtc-ip-handling-policy=disable_non_proxied_udp` plus optional
-  `--lang`/`TZ`/`LANG`/`LC_ALL`/`LANGUAGE` (with `en_US.UTF-8` → `C.UTF-8` locale fallback), cleans up the ephemeral profile
-  tree on exit, and when `egress_proxy_url` is set runs a fail-closed preflight (loopback blocked + Cloudflare trace IP check).
+- Zero-CDP X11 pool browsers (`pool_x11_browser.pion`, `pool_egress_proxy.pion`) launch Chromium in an isolated netns via `sudo -n /usr/lib/monoid/pool-netns` (`--watch-stdin`, `--env`, `--proxy-sock`, `--proxy-server=@POOL_PROXY_URL@`, `--no-policy` on `openTab` via `SingletonSocket`). `PoolEgressProxy` supports direct pinned-IP mode (resolves DNS once, pins public IPs) and upstream `proxy_url` mode (zero local DNS, rejects non-public literals `403`, forwards `CONNECT` with Basic auth, fails closed `502`), admitting plaintext loopback callbacks only on `callbackPort` with `Sec-Fetch-Dest: document`. In `auto` mode, X11 requires Chrome/Chromium with `/etc/opt/chrome/policies/managed` or `/etc/chromium/policies/managed`; otherwise fall back to CDP. Pre-write `<profile>/Default/Preferences` (`cookie_controls_mode = 0`, WebRTC non-proxied UDP off, optional `intl`), pass `--force-webrtc-ip-handling-policy=disable_non_proxied_udp` and optional `--lang`/`TZ`/`LANG`/`LC_ALL`/`LANGUAGE` (`en_US.UTF-8` → `C.UTF-8`), remove the ephemeral profile on exit, and run fail-closed preflight (loopback blocked + Cloudflare trace IP) when `egress_proxy_url` is set.
 - Chrome opens at most one station-owned process beside the accounts' own (`ACCOUNT_BROWSERS_MOST`). On launcher handover it leaves the live browser running. The next host checks the process, its private profile and DevTools identity, then reconciles inherited contexts and vault grants before exposing them. The agents’ browser door admits an unarchived session and gates DevTools target, context and cookie commands to it. Never hand an agent the station browser’s upstream address.
 - Farview honors the station's `browser.farview`, `engine` and `sessions`, and stores the chat's choice in Node's
   `browser/farview/<chat>/engine`. The pinned release is checked before extraction and published by rename. The host
