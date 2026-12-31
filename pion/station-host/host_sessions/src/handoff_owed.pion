@@ -448,7 +448,8 @@ fn handoff_take_in_tx(
   let touches = fn(tid : Int64) -> Unit { if !touched.contains(tid) { touched.push(tid) } }
   let base_ts = handoff_connect_base_ts(ts)
   let base_ts_j = base_codec::json_str(base_ts)
-  let ts_like = base_codec::json_str(base_ts + "#h%")
+  let (ts_lo, ts_hi) = handoff_connect_ts_disambig_bounds(base_ts)
+  let (ts_lo_j, ts_hi_j) = (base_codec::json_str(ts_lo), base_codec::json_str(ts_hi))
   let deliver_let = fn(ltid : Int64, ln : Int64, joined : base_codec::Json) -> Result[Unit, sql_db::SqlError] {
     let added = station_store::deliver_letter_in_tx(t, ltid, ln, key, now_ms)?
     if !added && reset_stale {
@@ -465,12 +466,12 @@ fn handoff_take_in_tx(
       }
       let dtid_j = sql_db::int64_to_json(dtid)
       let found = match dst_n_opt {
-        Some(dn) if dn > 0L => t.first("SELECT l.thread,l.n FROM letters l WHERE l.thread=?1 AND l.n=?2 AND (l.ts=?3 OR l.ts=?4 OR l.ts LIKE ?5) LIMIT 1", [dtid_j, sql_db::int64_to_json(dn), base_codec::json_str(ts), base_ts_j, ts_like])?
+        Some(dn) if dn > 0L => t.first("SELECT l.thread,l.n FROM letters l WHERE l.thread=?1 AND l.n=?2 AND (l.ts=?3 OR l.ts=?4 OR (l.ts>=?5 AND l.ts<?6)) LIMIT 1", [dtid_j, sql_db::int64_to_json(dn), base_codec::json_str(ts), base_ts_j, ts_lo_j, ts_hi_j])?
         _ => None
       }
       let hit = match found {
         Some(r) => Some(r)
-        None => t.first("SELECT l.thread,l.n FROM letters l WHERE l.thread=?1 AND (l.ts=?2 OR l.ts=?3 OR l.ts LIKE ?4) AND l.author=?5 ORDER BY l.n ASC LIMIT 1", [dtid_j, base_codec::json_str(ts), base_ts_j, ts_like, base_codec::json_str(author)])?
+        None => t.first("SELECT l.thread,l.n FROM letters l WHERE l.thread=?1 AND (l.ts=?2 OR l.ts=?3 OR (l.ts>=?4 AND l.ts<?5)) AND l.author=?6 ORDER BY l.n ASC LIMIT 1", [dtid_j, base_codec::json_str(ts), base_ts_j, ts_lo_j, ts_hi_j, base_codec::json_str(author)])?
       }
       if let Some(r) = hit { return deliver_let(row_id(r, "thread")?, row_id(r, "n")?, joined) }
       if only_existing { return Ok(()) }
@@ -516,13 +517,13 @@ fn handoff_take_in_tx(
   }
   let tid_j = sql_db::int64_to_json(tid)
   let hit_entry = match (dst_tid_opt, dst_n_opt) {
-    (Some(_), Some(dn)) if dn > 0L => t.first("SELECT n, author_kind, author, text, attachments, quotes FROM entries WHERE thread=?1 AND n=?2 AND kind='message' AND (ts=?3 OR ts=?4 OR ts LIKE ?5) LIMIT 1", [tid_j, sql_db::int64_to_json(dn), base_codec::json_str(ts), base_ts_j, ts_like])?
+    (Some(_), Some(dn)) if dn > 0L => t.first("SELECT n, author_kind, author, text, attachments, quotes FROM entries WHERE thread=?1 AND n=?2 AND kind='message' AND (ts=?3 OR ts=?4 OR (ts>=?5 AND ts<?6)) LIMIT 1", [tid_j, sql_db::int64_to_json(dn), base_codec::json_str(ts), base_ts_j, ts_lo_j, ts_hi_j])?
     _ => None
   }
   let found_entry = match hit_entry {
     Some(r) => Some(r)
     None => if dst_tid_opt.is_some() {
-      t.first("SELECT n, author_kind, author, text, attachments, quotes FROM entries WHERE thread=?1 AND (ts=?2 OR ts=?3 OR ts LIKE ?4) AND kind='message' ORDER BY n ASC LIMIT 1", [tid_j, base_codec::json_str(ts), base_ts_j, ts_like])?
+      t.first("SELECT n, author_kind, author, text, attachments, quotes FROM entries WHERE thread=?1 AND (ts=?2 OR ts=?3 OR (ts>=?4 AND ts<?5)) AND kind='message' ORDER BY n ASC LIMIT 1", [tid_j, base_codec::json_str(ts), base_ts_j, ts_lo_j, ts_hi_j])?
     } else {
       t.first("SELECT n, author_kind, author, text, attachments, quotes FROM entries WHERE thread=?1 AND ts=?2 LIMIT 1", [tid_j, base_codec::json_str(ts)])?
     }

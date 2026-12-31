@@ -52,7 +52,7 @@ fn handoff_connect_stage_page_in_tx(
   let mkey = handoff_connect_stage_meta_key(handoff_id)
   let meta = match ix(station_store::handed_in(t, mkey))? {
     Some(h) if h.state == HANDOFF_CONNECT_STAGE_META_STATE => h.record
-    _ => base_codec::json_obj([("seq", base_codec::json_int(0)), ("pages", base_codec::json_arr([])), ("stagedMaxN", base_codec::json_obj([]))])
+    _ => base_codec::json_obj([("seq", base_codec::json_int(0)), ("pages", base_codec::json_arr([])), ("stagedMaxN", base_codec::json_obj([])), ("stagedMaxLetterN", base_codec::json_obj([]))])
   }
   let pages = values(prop(meta, "pages"))
   if page != "" {
@@ -60,20 +60,17 @@ fn handoff_connect_stage_page_in_tx(
     pages.push(base_codec::json_str(page))
   }
   let next_seq = handoff_json_i64(meta, "seq", 0L).to_int() + 1
-  let mut max_n = 0L
+  let mut max_n = 0L; let mut max_ln = 0L
   for tb in tables {
-    if field(tb, "table") == "entries" {
-      for r in values(prop(tb, "rows")) {
-        let rn = handoff_json_i64(r, "n", 0L)
-        if rn > max_n { max_n = rn }
-      }
-    }
+    let tn = field(tb, "table")
+    if tn == "entries" { for r in values(prop(tb, "rows")) { let rn = handoff_json_i64(r, "n", 0L); if rn > max_n { max_n = rn } } }
+    else if tn == "letters" { for r in values(prop(tb, "rows")) { let rn = handoff_json_i64(r, "n", 0L); if rn > max_ln { max_ln = rn } } }
   }
   let mut smn = match prop(meta, "stagedMaxN") { Obj(_) => prop(meta, "stagedMaxN"); _ => base_codec::json_obj([]) }
+  let mut smln = match prop(meta, "stagedMaxLetterN") { Obj(_) => prop(meta, "stagedMaxLetterN"); _ => base_codec::json_obj([]) }
   let tid_s = tid.to_string()
-  if tid > 0L && max_n > handoff_json_i64(smn, tid_s, 0L) {
-    smn = with_key(smn, tid_s, sql_db::int64_to_json(max_n))
-  }
+  if tid > 0L && max_n > handoff_json_i64(smn, tid_s, 0L) { smn = with_key(smn, tid_s, sql_db::int64_to_json(max_n)) }
+  if tid > 0L && max_ln > handoff_json_i64(smln, tid_s, 0L) { smln = with_key(smln, tid_s, sql_db::int64_to_json(max_ln)) }
   let rec = base_codec::json_obj([
     ("tid", sql_db::int64_to_json(tid)),
     ("page", base_codec::json_str(page)),
@@ -84,11 +81,7 @@ fn handoff_connect_stage_page_in_tx(
     ("isDelta", base_codec::json_bool(is_delta)),
   ])
   ix(station_store::handed_in_keep(t, handoff_connect_stage_key(handoff_id, next_seq), session_key, HANDOFF_CONNECT_STAGE_STATE, record=rec))?
-  let next_meta = base_codec::json_obj([
-    ("seq", base_codec::json_int(next_seq)),
-    ("pages", base_codec::json_arr(pages)),
-    ("stagedMaxN", smn),
-  ])
+  let next_meta = base_codec::json_obj([("seq", base_codec::json_int(next_seq)), ("pages", base_codec::json_arr(pages)), ("stagedMaxN", smn), ("stagedMaxLetterN", smln)])
   ix(station_store::handed_in_keep(t, mkey, session_key, HANDOFF_CONNECT_STAGE_META_STATE, record=next_meta))
 }
 
@@ -114,8 +107,9 @@ fn handoff_connect_save_nmap_in_tx(t : sql_db::Db, handoff_id : String, session_
   let nkey = handoff_connect_nmap_key(handoff_id)
   let mut rec = base_codec::json_obj([("entryNMap", handoff_n_map_to_json(e_map)), ("letterNMap", handoff_n_map_to_json(l_map))])
   match ix(station_store::handed_in(t, nkey))? {
-    Some(h) if h.state == HANDOFF_CONNECT_NMAP_STATE && prop(h.record, "reserveStart") is Obj(_) => {
-      rec = with_key(rec, "reserveStart", prop(h.record, "reserveStart"))
+    Some(h) if h.state == HANDOFF_CONNECT_NMAP_STATE => {
+      if prop(h.record, "reserveStart") is Obj(_) { rec = with_key(rec, "reserveStart", prop(h.record, "reserveStart")) }
+      if prop(h.record, "letterReserveStart") is Obj(_) { rec = with_key(rec, "letterReserveStart", prop(h.record, "letterReserveStart")) }
     }
     _ => ()
   }
@@ -174,7 +168,7 @@ fn handoff_connect_commit_staged_in_tx(
   let restores_by_tid : Map[Int64, Map[Int64, (Int64, Int64, Int64)]] = Map::new()
   let qset_cache : Map[Int64, Map[Int64, Bool]] = Map::new()
   let pending_df : Map[Int64, Array[(Int64, base_codec::Json)]] = match pending_deferred_out { Some(ext) => ext; None => Map::new() }
-  let ts_remap_by_tid : Map[Int64, Map[String, String]] = Map::new()
+  let ts_cache_by_tid : Map[Int64, NativeTsCache] = Map::new()
   for r in rows {
     let rec = match base_codec::json_parse(text_column(r, "record")) { Ok(j) => j; Err(_) => continue }
     let tid = handoff_json_i64(rec, "tid", 0L)
@@ -202,8 +196,8 @@ fn handoff_connect_commit_staged_in_tx(
         }
         continue
       }
-      let tr = match ts_remap_by_tid.get(tid) { Some(m) => m; None => { let m : Map[String, String] = Map::new(); ts_remap_by_tid.set(tid, m); m } }
-      for item in values(prop(tb, "rows")) { handoff_connect_insert_row_in_tx(t, tname, tid, session_key, item, e_map, l_map, from~, here~, link~, fref_id=handoff_id, flush_pending=false, is_delta=(is_delta_page && (tname == "entries" || tname == "letters")), defer_restore=Some(pr), qset_cache=Some(qset_cache), pending_deferred=Some(pending_df), ts_remap=Some(tr))? }
+      let tc = handoff_connect_get_native_ts_cache(ts_cache_by_tid, tid)
+      for item in values(prop(tb, "rows")) { handoff_connect_insert_row_in_tx(t, tname, tid, session_key, item, e_map, l_map, from~, here~, link~, fref_id=handoff_id, flush_pending=false, is_delta=(is_delta_page && (tname == "entries" || tname == "letters")), defer_restore=Some(pr), qset_cache=Some(qset_cache), pending_deferred=Some(pending_df), ts_cache=Some(tc))? }
     }
     if !touched.contains(tid) { touched.push(tid) }
   }

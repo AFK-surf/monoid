@@ -455,7 +455,7 @@ fn handoff_connect_resolve_native_tid_in_tx(
 fn handoff_connect_prepare_export_meta_ro(
   db : sql_db::Db, tid : Int64, meta_row : Map[String, base_codec::Json],
   spec : HandoffThreadSpec, is_native : Bool, max_n : Int64,
-  origin_station~ : String = "",
+  origin_station~ : String = "", max_letter_n~ : Int64 = 0L,
 ) -> Result[base_codec::Json, String] {
   if is_native {
     match db.has_column("threads", "agent_numbers") {
@@ -464,7 +464,7 @@ fn handoff_connect_prepare_export_meta_ro(
       Err(e) => return Err(e.message)
     }
   }
-  let mut j = with_key(handoff_connect_thread_meta_json(meta_row, spec, is_native), "maxN", sql_db::int64_to_json(max_n))
+  let mut j = with_key(with_key(handoff_connect_thread_meta_json(meta_row, spec, is_native), "maxN", sql_db::int64_to_json(max_n)), "maxLetterN", sql_db::int64_to_json(max_letter_n))
   if is_native {
     let ch = { let c = text_column(meta_row, "channel"); if c != "" { c } else { spec.channel } }
     let tts = { let s = text_column(meta_row, "thread_ts"); if s != "" { s } else { spec.thread_ts } }

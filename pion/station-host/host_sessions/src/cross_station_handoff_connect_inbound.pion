@@ -221,6 +221,7 @@ fn handoff_connect_save_reserve_start_in_tx(
   session_key : String,
   tids : Array[Int64],
   src_max_map~ : Map[Int64, Int64] = Map::new(),
+  src_lmax_map~ : Map[Int64, Int64] = Map::new(),
 ) -> Result[Unit, String] {
   if handoff_id == "" || !ix(t.has_schema("table", "handed_in"))? { return Ok(()) }
   let eff_tids : Array[Int64] = if tids.length() > 0 {
@@ -235,32 +236,48 @@ fn handoff_connect_save_reserve_start_in_tx(
   }
   if eff_tids.length() == 0 { return Ok(()) }
   let nkey = handoff_connect_nmap_key(handoff_id)
-  let prev = match ix(station_store::handed_in(t, nkey))? {
+  let mut prev = match ix(station_store::handed_in(t, nkey))? {
     Some(h) if h.state == HANDOFF_CONNECT_NMAP_STATE => h.record
     _ => base_codec::json_obj([("entryNMap", base_codec::json_obj([])), ("letterNMap", base_codec::json_obj([]))])
   }
   let mut rm = match prop(prev, "reserveStart") { Obj(_) => prop(prev, "reserveStart"); _ => base_codec::json_obj([]) }
+  let mut lrm = match prop(prev, "letterReserveStart") { Obj(_) => prop(prev, "letterReserveStart"); _ => base_codec::json_obj([]) }
+  let has_letters = ix(t.has_schema("table", "letters"))?
   let mut changed = false
   for tid in eff_tids {
     if tid <= 0L { continue }
     let tid_s = tid.to_string()
-    if base_codec::json_get(rm, tid_s).is_some() { continue }
-    let cur_max = match ix(t.first("SELECT COALESCE(MAX(n),0) AS n FROM entries WHERE thread=?1", [sql_db::int64_to_json(tid)]))? {
-      Some(r) => int_column(r, "n")
-      None => 0L
+    if base_codec::json_get(rm, tid_s).is_none() {
+      let cur_max = match ix(t.first("SELECT COALESCE(MAX(n),0) AS n FROM entries WHERE thread=?1", [sql_db::int64_to_json(tid)]))? {
+        Some(r) => int_column(r, "n"); None => 0L
+      }
+      let staged_max = ix(handoff_connect_staged_max_n_in_tx(t, tid))?
+      let src_max = src_max_map.get(tid).unwrap_or(0L)
+      let base0 = if staged_max > cur_max { staged_max } else { cur_max }
+      let base = if src_max > base0 { src_max } else { base0 }
+      rm = with_key(rm, tid_s, sql_db::int64_to_json(base + HANDOFF_CONNECT_UNCONFIRMED_RESERVE))
+      changed = true
     }
-    let staged_max = ix(handoff_connect_staged_max_n_in_tx(t, tid))?
-    let src_max = src_max_map.get(tid).unwrap_or(0L)
-    let base0 = if staged_max > cur_max { staged_max } else { cur_max }
-    let base = if src_max > base0 { src_max } else { base0 }
-    rm = with_key(rm, tid_s, sql_db::int64_to_json(base + HANDOFF_CONNECT_UNCONFIRMED_RESERVE))
-    changed = true
+    if base_codec::json_get(lrm, tid_s).is_none() {
+      let cur_lmax = if has_letters {
+        match ix(t.first("SELECT COALESCE(MAX(n),0) AS n FROM letters WHERE thread=?1", [sql_db::int64_to_json(tid)]))? {
+          Some(r) => int_column(r, "n"); None => 0L
+        }
+      } else { 0L }
+      let staged_lmax = ix(handoff_connect_staged_max_letter_n_in_tx(t, tid))?
+      let src_lmax = src_lmax_map.get(tid).unwrap_or(0L)
+      let lbase0 = if staged_lmax > cur_lmax { staged_lmax } else { cur_lmax }
+      let lbase = if src_lmax > lbase0 { src_lmax } else { lbase0 }
+      lrm = with_key(lrm, tid_s, sql_db::int64_to_json(lbase + HANDOFF_CONNECT_UNCONFIRMED_RESERVE))
+      changed = true
+    }
   }
   if !changed { return Ok(()) }
-  ix(station_store::handed_in_keep(t, nkey, session_key, HANDOFF_CONNECT_NMAP_STATE, record=with_key(prev, "reserveStart", rm)))
+  prev = with_key(with_key(prev, "reserveStart", rm), "letterReserveStart", lrm)
+  ix(station_store::handed_in_keep(t, nkey, session_key, HANDOFF_CONNECT_NMAP_STATE, record=prev))
 }
 
-/// Initializes `reserveStart` during `prepare` using `maxN` from `threads`/`nativeThreads` mapped via `tmap`.
+/// Initializes `reserveStart` and `letterReserveStart` during `prepare` using `maxN`/`maxLetterN` mapped via `tmap`.
 fn handoff_connect_save_prepare_reserve_in_tx(
   t : sql_db::Db,
   handoff_id : String,
@@ -271,17 +288,20 @@ fn handoff_connect_save_prepare_reserve_in_tx(
   native_threads : Array[base_codec::Json],
 ) -> Result[Unit, String] {
   let src_max_map : Map[Int64, Int64] = Map::new()
+  let src_lmax_map : Map[Int64, Int64] = Map::new()
   let add_meta = fn(list : Array[base_codec::Json]) -> Unit {
     for tm in list {
       let src_tid = handoff_json_i64(tm, "sourceThreadId", 0L)
       let mn = handoff_json_i64(tm, "maxN", 0L)
+      let mln = handoff_json_i64(tm, "maxLetterN", 0L)
       let dst_tid = handoff_connect_thread_map_lookup(tmap, src_tid)
       if dst_tid > 0L && mn > src_max_map.get(dst_tid).unwrap_or(0L) { src_max_map.set(dst_tid, mn) }
+      if dst_tid > 0L && mln > src_lmax_map.get(dst_tid).unwrap_or(0L) { src_lmax_map.set(dst_tid, mln) }
     }
   }
   add_meta(threads)
   add_meta(native_threads)
-  handoff_connect_save_reserve_start_in_tx(t, handoff_id, session_key, handoff_connect_collect_tids(rebound, tmap), src_max_map~)
+  handoff_connect_save_reserve_start_in_tx(t, handoff_id, session_key, handoff_connect_collect_tids(rebound, tmap), src_max_map~, src_lmax_map~)
 }
 
 /// Returns the highest active `reserveStart` for `tid` across live unconfirmed `connect_nmap` rows (`0L` if none).

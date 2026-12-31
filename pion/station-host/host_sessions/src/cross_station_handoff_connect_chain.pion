@@ -137,6 +137,9 @@ fn handoff_connect_compose_hop_n_map(
             let cv = dst_map.get(dst_prefix + b_n.to_string()).unwrap_or(b_n)
             out.set(dst_prefix + suffix.slice(0, 8) + ct.to_string(), cv)
           }
+        } else if suffix.starts_with("_ts:") {
+          let cv = dst_map.get(dst_prefix + b_n.to_string()).unwrap_or(b_n)
+          if cv > 0L { out.set(dst_prefix + suffix, cv) }
         } else if !suffix.starts_with("_") {
           let c_n = dst_map.get(dst_prefix + b_n.to_string()).unwrap_or(b_n)
           out.set(dst_prefix + suffix, c_n)
@@ -154,6 +157,14 @@ fn handoff_connect_compose_hop_n_map(
           }
           _ => ()
         }
+      }
+    }
+  }
+  let dst_ts_prefix = dst_prefix + "_ts:"
+  for k in dst_map.keys() {
+    if k.starts_with(dst_ts_prefix) && !out.contains(k) {
+      if let Some(v) = dst_map.get(k) {
+        if v > 0L { out.set(k, v) }
       }
     }
   }
@@ -289,7 +300,7 @@ fn handoff_connect_apply_deltas_in_tx(
     }
   }
   let qset_cache : Map[Int64, Map[Int64, Bool]] = Map::new()
-  let ts_remap_by_dst : Map[Int64, Map[String, String]] = Map::new()
+  let ts_cache_by_dst : Map[Int64, NativeTsCache] = Map::new()
   let pending_df : Map[Int64, Array[(Int64, base_codec::Json)]] = match pending_deferred_in { Some(ext) => ext; None => Map::new() }
   let apply_one = fn(table : String, item : base_codec::Json) -> Result[Unit, String] {
     let (dst, mid) = resolve_pair(item)?
@@ -316,8 +327,8 @@ fn handoff_connect_apply_deltas_in_tx(
     let ins_e = match ins_e_by_dst.get(dst) { Some(xs) => xs; None => { let xs : Array[Int64] = []; ins_e_by_dst.set(dst, xs); xs } }
     let ins_l = match ins_l_by_dst.get(dst) { Some(xs) => xs; None => { let xs : Array[Int64] = []; ins_l_by_dst.set(dst, xs); xs } }
     let pr = match restores_by_dst.get(dst) { Some(m) => m; None => { let m : Map[Int64, (Int64, Int64, Int64)] = Map::new(); restores_by_dst.set(dst, m); m } }
-    let tr = match ts_remap_by_dst.get(dst) { Some(m) => m; None => { let m : Map[String, String] = Map::new(); ts_remap_by_dst.set(dst, m); m } }
-    handoff_connect_insert_row_in_tx(t, table, dst, session_key, prop(item, "row"), e_map, l_map, ins_entries=ins_e, ins_letters=ins_l, fref_id~, is_delta=(table == "entries" || table == "letters"), defer_restore=Some(pr), qset_cache=Some(qset_cache), pending_deferred=Some(pending_df), ts_remap=Some(tr))?
+    let tc = handoff_connect_get_native_ts_cache(ts_cache_by_dst, dst)
+    handoff_connect_insert_row_in_tx(t, table, dst, session_key, prop(item, "row"), e_map, l_map, ins_entries=ins_e, ins_letters=ins_l, fref_id~, is_delta=(table == "entries" || table == "letters"), defer_restore=Some(pr), qset_cache=Some(qset_cache), pending_deferred=Some(pending_df), ts_cache=Some(tc))?
     cur_e = e_map
     cur_l = l_map
     if !touched.contains(dst) { touched.push(dst) }
@@ -491,11 +502,12 @@ fn handoff_connect_restore_returned_owed(
         let dn_opt = if src_n > 0L { Some(src_n) } else { None }
         let base_ts = handoff_connect_base_ts(ts)
         let base_ts_j = base_codec::json_str(base_ts)
-        let ts_like = base_codec::json_str(base_ts + "#h%")
+        let (ts_lo, ts_hi) = handoff_connect_ts_disambig_bounds(base_ts)
+        let (ts_lo_j, ts_hi_j) = (base_codec::json_str(ts_lo), base_codec::json_str(ts_hi))
         let replied = if handoff_is_letter(m) {
           let author = optional(field(m, "author")).unwrap_or(by)
           let lr = if src_tid > 0L {
-            ix(t.first("SELECT l.thread, l.at FROM letters l WHERE l.thread=?1 AND (CASE WHEN ?2>0 THEN l.n=?2 ELSE ((l.ts=?3 OR l.ts=?4 OR l.ts LIKE ?5) AND l.author=?6) END) LIMIT 1", [sql_db::int64_to_json(src_tid), sql_db::int64_to_json(src_n), base_codec::json_str(ts), base_ts_j, ts_like, base_codec::json_str(author)]))?
+            ix(t.first("SELECT l.thread, l.at FROM letters l WHERE l.thread=?1 AND (CASE WHEN ?2>0 THEN l.n=?2 ELSE ((l.ts=?3 OR l.ts=?4 OR (l.ts>=?5 AND l.ts<?6)) AND l.author=?7) END) LIMIT 1", [sql_db::int64_to_json(src_tid), sql_db::int64_to_json(src_n), base_codec::json_str(ts), base_ts_j, ts_lo_j, ts_hi_j, base_codec::json_str(author)]))?
           } else {
             ix(t.first("SELECT l.thread, l.at FROM thread_sessions m JOIN letters l ON l.thread=m.thread AND l.ts=?2 AND l.author=?3 WHERE m.session=?1 AND m.left_at IS NULL LIMIT 1", [k, base_codec::json_str(ts), base_codec::json_str(author)]))?
           }
@@ -506,7 +518,7 @@ fn handoff_connect_restore_returned_owed(
         } else {
           let own = prop(m, "own") is Bool(true)
           let er = if src_tid > 0L {
-            ix(t.first("SELECT e.thread, e.n FROM entries e JOIN threads t ON t.id=e.thread JOIN thread_sessions m ON m.thread=t.id AND m.session=?1 AND m.left_at IS NULL WHERE e.thread=?2 AND (CASE WHEN ?3>0 THEN e.n=?3 ELSE (e.ts=?4 OR e.ts=?5 OR e.ts LIKE ?6) END) LIMIT 1", [k, sql_db::int64_to_json(src_tid), sql_db::int64_to_json(src_n), base_codec::json_str(ts), base_ts_j, ts_like]))?
+            ix(t.first("SELECT e.thread, e.n FROM entries e JOIN threads t ON t.id=e.thread JOIN thread_sessions m ON m.thread=t.id AND m.session=?1 AND m.left_at IS NULL WHERE e.thread=?2 AND (CASE WHEN ?3>0 THEN e.n=?3 ELSE (e.ts=?4 OR e.ts=?5 OR (e.ts>=?6 AND e.ts<?7)) END) LIMIT 1", [k, sql_db::int64_to_json(src_tid), sql_db::int64_to_json(src_n), base_codec::json_str(ts), base_ts_j, ts_lo_j, ts_hi_j]))?
           } else {
             let q = if own {
               "SELECT t.id AS thread, e.n FROM threads t JOIN entries e ON e.thread=t.id AND e.ts=?2 WHERE t.home=?1 AND t.surface IN ('chat','stillfail','ember') LIMIT 1"
