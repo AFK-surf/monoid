@@ -63,7 +63,7 @@ fn budget_first_views(g : Budgets,world : World) -> Result[Unit,String] {
   let d = g.list(84,50,places=places)?
   let stations : Array[String] = []
   for place in places { stations.push("ws/"+place) }
-  let keys = d.gs.all("SELECT c.station,c.archived,c.id,c.pinned_at,c.last_active,c.ord FROM json_each(?) s JOIN chat c ON c.station=s.value WHERE c.archived=0 ORDER BY c.pinned_at DESC,c.last_active DESC,s.key,c.ord,c.id LIMIT 51",[js(encoded(ba_ids(stations)))])?
+  let keys = d.gs.all("SELECT c.station,c.archived,c.id,c.pinned_at,c.last_active,c.ord FROM json_each(?) s CROSS JOIN chat c ON c.station=s.value WHERE c.archived=0 ORDER BY c.pinned_at DESC,c.last_active DESC,s.key,c.ord,c.id LIMIT 51",[js(encoded(ba_ids(stations)))])?
   ensure(keys.length() == 51 && ba_long(ba_at(keys[49],4)) > ba_long(ba_at(keys[50],4)),"page ends outside a tie")?
   let page : Array[base_codec::Json] = []
   let triples : Array[base_codec::Json] = []

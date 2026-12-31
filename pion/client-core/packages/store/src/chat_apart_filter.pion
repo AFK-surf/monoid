@@ -120,7 +120,7 @@ fn chat_overlaid_rowid_branch(is_session : Bool, slot : Int) -> String {
   } else {
     "k.thread = CAST(substr(t.value, instr(t.value, char(1)) + 1) AS INTEGER)"
   }
-  "SELECT k.rowid FROM json_each(?" + slot.to_string() + ") AS t JOIN chat AS k ON k.station = substr(t.value, 1, instr(t.value, char(1)) - 1)\n" +
+  "SELECT k.rowid FROM json_each(?" + slot.to_string() + ") AS t CROSS JOIN chat AS k ON k.station = substr(t.value, 1, instr(t.value, char(1)) - 1)\n" +
   "            AND " + key + " AND +k.archived = 0"
 }
 

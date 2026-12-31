@@ -1014,7 +1014,7 @@ fn is_exact_chat_opened_install(stmt : String) -> Bool {
     let p_def = consume_exact_sep(stmt, pos, pair.1 + ";", joined_any)
     if p_def >= 0 { pos = p_def; joined_any = true }
   }
-  let migrate_sql = "INSERT INTO station_profile(address,ord,pid,json) SELECT op.address,CAST(j.key AS INTEGER),CASE WHEN j.type='object' THEN CASE WHEN json_type(j.value,'$.id')='text' THEN json_extract(j.value,'$.id') END END,CASE WHEN j.type IN ('object','array') THEN j.value ELSE op.json -> j.fullkey END FROM station s JOIN station_overview_profiles op ON op.address=s.address CROSS JOIN json_each(CASE WHEN json_valid(op.json) THEN CASE WHEN json_type(op.json)='array' THEN op.json END END) j WHERE s.kind='overview' AND s.made IN (2,-2); DROP TABLE station_overview_profiles;"
+  let migrate_sql = "INSERT INTO station_profile(address,ord,pid,json) SELECT op.address,CAST(j.key AS INTEGER),CASE WHEN j.type='object' THEN CASE WHEN json_type(j.value,'$.id')='text' THEN json_extract(j.value,'$.id') END END,CASE WHEN j.type IN ('object','array') THEN j.value ELSE op.json -> j.fullkey END FROM station s CROSS JOIN station_overview_profiles op ON op.address=s.address CROSS JOIN json_each(CASE WHEN json_valid(op.json) THEN CASE WHEN json_type(op.json)='array' THEN op.json END END) j WHERE s.kind='overview' AND s.made IN (2,-2); DROP TABLE station_overview_profiles;"
   let p_mig = consume_exact_sep(stmt, pos, migrate_sql, joined_any)
   if p_mig >= 0 { pos = p_mig; joined_any = true }
   let mut fields_any = false

@@ -166,7 +166,7 @@ test "pc settle fast: accounts counted again whose representative this making di
   let from = s.ran.length()
   let turns = psf_settle(core)
   let one = psf_asked(s, from, "SELECT station FROM pc_share_allow", "")
-  let batch = psf_asked(s, from, "SELECT a.address, a.pid, a.station FROM pc_share_allow", "")
+  let batch = psf_asked(s, from, "SELECT a.address, a.pid, a.station FROM (SELECT json_extract(value, '$[0]') AS address, json_extract(value, '$[1]') AS pid FROM json_each(?)) k CROSS JOIN pc_share_allow a", "")
   cw_say("pc-settle-fast regroup moved=st" + moved.to_string() + " allowed-one=" + one.to_string() + " allowed-batch=" + batch.to_string())
   pcs_must(one == 0, "no list read one an account: " + one.to_string())
   pcs_must(batch >= 1 && batch <= turns, "one batch for the accounts a turn: " + batch.to_string() + " in " + turns.to_string() + " turns")
