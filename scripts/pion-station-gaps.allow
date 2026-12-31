@@ -19,18 +19,25 @@ uncalled builders_replica::Exporter::tr_runs_sealed | 2026-12-24 | reads the sta
 uncalled builders_replica::is_mutable_chunk_path | 2026-12-27 | extension classifier retained for chunk_cache_pin_test; hot_chunk_hashes uses is_hot_chunk_source
 uncalled builders_search::HistoriesStepper::runtime_sources_rows_read | 2026-12-24 | reads the state tests check
 uncalled builders_search::HistoriesStepper::snapshot_rows_read | 2026-12-24 | reads the state tests check
+uncalled builders_search::HistorySegmentWriter::cold_count | 2026-12-30 | reads segment count that v3 lifecycle tests check
+uncalled builders_search::HistorySegmentWriter::delete_file | 2026-12-30 | explicit tombstone API tested by v3 segment and compaction tests
+uncalled builders_search::HistorySegmentWriter::meta_snapshot | 2026-12-30 | reads metadata snapshot that history_sidecar tests check
+uncalled builders_search::HistorySidecarCore::meta_snapshot | 2026-12-30 | reads metadata snapshot that history_sidecar tests check
 uncalled builders_search::HistorySidecarHits::fids | 2026-12-27 | reads the state history_sidecar tests check
 uncalled builders_search::HistorySidecarHits::spans_for | 2026-12-27 | reads the state history_sidecar tests check
-uncalled builders_search::HistorySidecarHits::unindexed_blocks | 2026-12-27 | reads the state history_sidecar tests check
 uncalled builders_search::HistorySidecarReader::collect_file | 2026-12-27 | single-file wrapper for history_sidecar tests; production uses collect_session_with_fallback
-uncalled builders_search::HistorySidecarReader::verify_integrity | 2026-12-27 | reads the state history_sidecar tests check
+uncalled builders_search::HistorySidecarReader::meta_snapshot | 2026-12-30 | reads metadata snapshot that history_sidecar tests check
 uncalled builders_search::HistorySidecarWriter::collect_file | 2026-12-27 | single-file wrapper for history_sidecar tests; production queries via HistorySidecarReader
+uncalled builders_search::HistorySidecarWriter::find_multi_entry_unindexed_files | 2026-12-30 | legacy multi-entry unindexed query-plan helper retained for pr8a tests
 uncalled builders_search::HistorySidecarWriter::index_file_with_parser | 2026-12-27 | custom-parser entrypoint for history_sidecar tests
-uncalled builders_search::HistorySidecarWriter::verify_integrity | 2026-12-27 | reads the state history_sidecar tests check
+uncalled builders_search::HistorySidecarWriter::meta_snapshot | 2026-12-30 | reads metadata snapshot that history_sidecar tests check
 uncalled builders_search::SidecarIndexBuilder::reset_metrics | 2026-12-24 | empties a cache between tests
 uncalled builders_search::clear_history_sidecar_urgent_queue | 2026-12-27 | empties a cache between tests
 uncalled builders_search::clear_verified_sidecars_for_test | 2026-12-24 | empties a cache between tests
+uncalled builders_search::history_sidecar_direct_seal_count | 2026-12-30 | reads the direct-seal count that tests check
 uncalled builders_search::history_sidecar_full_verify_count | 2026-12-27 | reads the state tests check
+uncalled builders_search::history_sidecar_needs_compaction | 2026-12-30 | compaction threshold helper tested by history_sidecar unit tests
+uncalled builders_search::history_sidecar_seal_path | 2026-12-30 | legacy v2 seal path helper used by history_sidecar tests
 uncalled builders_search::query_sidecar_candidates | 2026-12-24 | calls the live with_sidecar_candidates with the arguments its tests give
 uncalled builders_search::search_bounded_job_scan_sql | 2026-12-24 | the statement of the live search, which the tests read the query plan of
 uncalled builders_search::search_bounded_message_times_sql | 2026-12-24 | the statement of the live search, which the tests read the query plan of
@@ -46,7 +53,13 @@ uncalled builders_search::search_job_session_next_sql | 2026-12-24 | the stateme
 uncalled builders_search::search_next_message_times_sql | 2026-12-24 | the statement of the live search, which the tests read the query plan of
 uncalled builders_search::search_next_messages_sql | 2026-12-24 | the statement of the live search, which the tests read the query plan of
 uncalled builders_search::search_thread_candidates_sql | 2026-12-24 | the statement of the live search, which the tests read the query plan of
+uncalled builders_search::set_history_v3_cold_lookup_err_once_for_test | 2026-12-30 | a test triggers a transient cold lookup error to verify non-force urgent requeue and scan cursor rewind
+uncalled builders_search::set_history_v3_cold_open_err_once_for_test | 2026-12-30 | a test injects a cold-segment open malformed error to verify segment-ID preservation and healthy cold+hot retention
+uncalled builders_search::set_history_v3_compact_dst_fail_once_for_test | 2026-12-30 | a test triggers a compaction destination write error to verify healthy source segments are never marked suspect
+uncalled builders_search::set_history_v3_manifest_write_fail_once_for_test | 2026-12-30 | a test triggers transient manifest write failures to verify poisoned requeue preserves force_rebuild
 uncalled builders_search::try_verify_history_sidecar_seal | 2026-12-27 | standalone seal fast-verify helper awaiting ReadIndexBuilder integration
+uncalled builders_search::write_bad_posting_sealed_for_test | 2026-12-30 | a test writes a sealed cold segment with a corrupt posting blob to verify compaction reports cold_seg_corrupt with the segment id
+uncalled builders_search::write_history_sidecar_current | 2026-12-30 | legacy v2 pointer helper used by history_sidecar tests
 uncalled builders_usage::Counter::last_finder_asked | 2026-12-24 | reads the state tests check
 uncalled builders_usage::USAGE_CACHE_HOURS_READ | 2026-12-24 | the Node station's statement, which profiles_stream_test holds the streamed read to
 uncalled builders_usage::USAGE_CACHE_QUARTERS_READ | 2026-12-24 | the Node station's statement, which profiles_stream_test holds the streamed read to
@@ -186,11 +199,9 @@ uncalled host_mesh::set_rig_adds_cache_off | 2026-12-24 | turns a cache off or l
 uncalled host_passwords::PasswordKeeper::verify_deny | 2026-12-24 | the live check_deny and the box dropped after it, at one step for the tests
 uncalled host_passwords::classified_password_texts | 2026-12-24 | host_static_guards reads its text: every refusal of this package has a code
 uncalled host_plugins::ConnectDriver::pending_timers | 2026-12-24 | reads the state tests check
-uncalled host_plugins::PluginTools::connect_verify | 2026-12-30 | C2 host entrypoint wired by the follow-up station integration PR
 uncalled host_plugins::keep_traps | 2026-12-24 | a test sets the state or waits for the step it checks by it
 uncalled host_plugins::load_plugin | 2026-12-24 | calls the live load_entry with the arguments its tests give
 uncalled host_plugins::plugin_states | 2026-12-24 | calls the live reckon with the arguments its tests give
-uncalled host_plugins::set_connect_v2_for_test | 2026-12-30 | turns connect v1alpha2 on or off for tests until C3 enables surface_api
 uncalled host_plugins::set_station_alpha_for_test | 2026-12-24 | turns the alpha on or off for a test
 uncalled host_runtime::WorkerPool::spawned_count | 2026-12-24 | reads the state tests check
 uncalled host_runtime::host_macos_pgrp_list_is_empty | 2026-12-24 | the C function the live one is made of, asked by its test with given numbers
@@ -231,8 +242,11 @@ uncalled host_sessions::autoarchive_pass_with_days | 2026-12-24 | runs the live 
 uncalled host_sessions::away_told_count | 2026-12-24 | reads the state tests check
 uncalled host_sessions::bridge_outcome_to_result | 2026-12-24 | calls the live bridge_finish_outcome with the arguments its tests give
 uncalled host_sessions::cap_action_apply_core | 2026-12-24 | checks and applies a button at one step for the tests; the live path does the two apart, off the actor
+uncalled host_sessions::choose_resumable_history_compaction_gen | 2026-12-30 | legacy v2 compaction gen selector retained for v6 tests
 uncalled host_sessions::claim_title_for_test | 2026-12-24 | a test sets the state or waits for the step it checks by it
 uncalled host_sessions::claude_profile_plan_with | 2026-12-24 | the plan alone of the live claude_profile_live_with, for its tests
+uncalled host_sessions::cleanup_legacy_history_v1_detailed | 2026-12-30 | legacy v1 cleanup helper retained for v3/v5 tests
+uncalled host_sessions::cleanup_old_history_sidecar_gens | 2026-12-30 | legacy v2 gen cleanup helper retained for v5/v6 tests
 uncalled host_sessions::clear_active_read_index_builder | 2026-12-24 | empties a cache between tests
 uncalled host_sessions::clear_client_keys_for | 2026-12-24 | empties a cache between tests
 uncalled host_sessions::clear_cut_off_detail_cache | 2026-12-24 | empties a cache between tests
@@ -256,6 +270,7 @@ uncalled host_sessions::has_undelivered_workspace_activity_ready | 2026-12-24 | 
 uncalled host_sessions::keep_check | 2026-12-24 | calls the live keep_profile_check_at with the arguments its tests give
 uncalled host_sessions::keep_usage_actor_at | 2026-12-24 | calls the live keep_usage_actor_classified with the arguments its tests give
 uncalled host_sessions::kimi_headers_with | 2026-12-24 | runs the live kimi_config_with with what a test gives in place of the machine
+uncalled host_sessions::list_history_sidecar_max_gen | 2026-12-30 | legacy v2 gen lister retained for v3 tests
 uncalled host_sessions::machine_home_dir_of | 2026-12-24 | calls the live env_homedir_of with the arguments its tests give
 uncalled host_sessions::member_read_at | 2026-12-24 | calls the live member_read_view_at with the arguments its tests give
 uncalled host_sessions::merge_overview_patch_json | 2026-12-24 | calls the live merge_overview_patches with the arguments its tests give
@@ -341,7 +356,6 @@ uncalled job_runs::schedule_fire_in_tx | 2026-12-24 | calls the live schedule_fi
 uncalled job_runs::zone_known | 2026-12-24 | calls the live zone_of with the arguments its tests give
 uncalled job_runs::zone_offset_ms | 2026-12-24 | calls the live zone_of with the arguments its tests give
 uncalled packed::LoopState::pending_storage_len | 2026-12-24 | reads the state tests check
-uncalled parse_acp::Session::flush_staged_events | 2026-12-30 | writes what is held back of a loaded Antigravity conversation before a handover; the station does not do it yet, its fix calls it
 uncalled reader_serve::ServeRunner::active_streams | 2026-12-24 | reads the state tests check
 uncalled reader_sessions::SessionsApp::jobs_ctx | 2026-12-24 | reads the state tests check
 uncalled reader_sessions::SessionsApp::live_ctx | 2026-12-24 | reads the state tests check

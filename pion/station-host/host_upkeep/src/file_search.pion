@@ -121,12 +121,26 @@ struct WalkFilesResult {
   read_bytes : Int64
   roots_entered : Int
   hit_visit_cap : Bool
+  content_skipped : Bool
 }
 
 struct WalkQueueItem {
   dir : String
   dev : Int64
   depth : Int
+}
+
+let WALK_CAND_MAX_BYTES : Int = 4 * 1024 * 1024
+
+struct WalkCandDir {
+  raw : String
+  // Empty when equal to `raw` to avoid duplicating path strings.
+  resolved : String
+}
+
+struct WalkCandFile {
+  dir_idx : Int
+  entry : String
 }
 
 // Whether all `words` are in a file's name (`lower_name`), a newline and its content, ASCII letters in lower case, without
@@ -166,7 +180,27 @@ fn file_search_matches_entry_and_bytes(lower_name : String, bytes : Bytes, words
 }
 
 /// Bounded breadth-first walk (station/src/search/files.ts `walk`): nearest the top first, same filesystem,
-/// no symlinks followed, with lossless `enough_named` early stop finishing the current depth level.
+/// no symlinks followed, named-first with bounded deferred content batches that skip remaining content once enough verified named hits are found.
+/// Contract:
+/// - On a static filesystem, when non-truncated (`paths.length() + content_hits.length() < most`,
+///   `visited < 200000`, no deadline/cancel), ranked `(hits, more)` and `(left, hit_visit_cap)` match the
+///   1-pass baseline (not raw unsorted `paths` order).
+/// - When truncated (including cases where the baseline already hit `most`, visit cap, deadline, or cancel),
+///   Pass 1 named / multi-word `first_word` hits (`rank <= 2`) take `most` slots ahead of Pass 2 pure content hits
+///   (`rank = 6`) filling any remaining room (`most - paths.length()`).
+/// - Deferred content candidates are batched up to `WALK_CAND_MAX_BYTES` (4 MiB), allowing mid-walk flushes
+///   during Pass 1. Each content read is bounded by `content_room()` at that point, `content_hits` never exceeds
+///   `most`, and the final merge takes at most the final `content_room()`. Once `limit + 1` live named hits are
+///   counted, remaining content reads are skipped and buffered or flushed content hits are discarded. An
+///   individual entry exceeding the buffer budget is read in place without buffering (`named_seen <= limit + 1`,
+///   zero added resident memory).
+/// - `skip_content_if_named` is enabled only when `kept` is provided and `stat_of` is `None`; each counted hit
+///   is deduplicated and verified rankable (`stat_raw_err` succeeds with >= 4 fields), keeping `left` aligned
+///   with the baseline. `note_named` sets `stop_depth` before device checks, and device checks precede
+///   `stopped_early`, matching the baseline.
+/// - If concurrent deletion causes `content_skipped=true` with surviving hits unable to prove `more`, ranking
+///   fails closed without a second walk: returning surviving high-rank hits, `more=true`, and
+///   `content_skip_unverified=true` so callers skip cache writes.
 fn walk_files(
   tops : Array[String],
   words : Array[String],
@@ -180,12 +214,17 @@ fn walk_files(
   stat_of : Option[(String) -> Stat] = None,
   resolve : (String) -> Option[String] = real,
   read_dir_of : Option[(String) -> Option[Array[(String, Int)]]] = None,
+  skip_content_if_named : Option[Int] = None,
 ) -> WalkFilesResult {
   let deadline = now() + ms
   let paths : Array[String] = []
-  if ms < 0L || now() >= deadline || host_runtime::cancelled(stop) {
+  let is_cut = fn() -> Bool {
+    let expired = now() >= deadline
+    expired || host_runtime::cancelled(stop)
+  }
+  if ms < 0L || is_cut() {
     return WalkFilesResult::{
-      paths: paths,
+      paths,
       left: true,
       cut: true,
       visited: 0,
@@ -193,6 +232,7 @@ fn walk_files(
       read_bytes: 0L,
       roots_entered: 0,
       hit_visit_cap: false,
+      content_skipped: false,
     }
   }
   let queue : Array[WalkQueueItem] = []
@@ -209,28 +249,155 @@ fn walk_files(
   }
   let roots_entered = queue.length()
   let first_word = if words.length() > 0 { station_common::ascii_lower(words[0]) } else { "" }
+  let content_skip_at : Int = match (skip_content_if_named, kept, stat_of) {
+    (Some(lim), Some(_), None) if lim > 0 => lim
+    _ => 0
+  }
   let mut head = 0
   let mut visited = 0
   let mut max_depth = 0
   let mut read_bytes = 0L
-  let mut named_count = 0
+  let mut named_depth_count = 0
+  let mut content_skip_count = 0
   let mut stop_depth = -1
+  let mut content_skipped = false
+  let mut content_truncated = false
   let mut stopped_early = false
   let mut truncated = false
   let mut cut = false
   let mut hit_visit_cap = false
+  let named_seen : Map[String, Bool] = Map::new()
+  let content_hits : Array[String] = []
+  let cand_dirs : Array[WalkCandDir] = []
+  let cand_files : Array[WalkCandFile] = []
+  let mut cand_bytes = 0
 
-  let note_named = fn(path : String, name : String, depth : Int) -> Unit {
+  let content_room = fn() -> Int {
+    let r = most - paths.length()
+    if r > 0 { r } else { 0 }
+  }
+
+  let note_named = fn(path : String, name : String, depth : Int, is_full_name : Bool) -> Unit {
     if FILE_SEARCH_NOISE.contains(name) || name.ends_with(".app") { return }
     match kept {
       Some(pred) => if !pred(path) { return }
       None => ()
     }
-    named_count += 1
-    match enough_named {
-      Some(lim) if stop_depth < 0 && named_count >= lim => stop_depth = depth
-      _ => ()
+    if is_full_name {
+      named_depth_count += 1
+      match enough_named {
+        Some(lim) if stop_depth < 0 && named_depth_count >= lim => stop_depth = depth
+        _ => ()
+      }
     }
+    if content_skip_at <= 0 || content_skip_count >= content_skip_at { return }
+    if named_seen.contains(path) { return }
+    match station_sys::stat_raw_err(path) {
+      Ok(s) => if s.split("|").length() < 4 { return }
+      Err(_) => return
+    }
+    named_seen.set(path, true)
+    content_skip_count += 1
+    if content_skip_count >= content_skip_at {
+      content_skipped = true
+      cand_files.clear()
+      cand_dirs.clear()
+      content_hits.clear()
+      cand_bytes = 0
+      content_truncated = false
+    }
+  }
+
+  let flush_candidates = fn() -> Unit {
+    let mut cur_dir_idx = -1
+    let mut cur_raw_dir = ""
+    let mut cur_resolved_dir = ""
+    let mut cur_dh : Option[station_sys::NofollowDir] = None
+    for item_f in cand_files {
+      if content_hits.length() >= content_room() {
+        content_truncated = true
+        break
+      }
+      if is_cut() {
+        truncated = true
+        cut = true
+        break
+      }
+      let f_dir_idx = item_f.dir_idx
+      let entry = item_f.entry
+      if f_dir_idx != cur_dir_idx {
+        match cur_dh {
+          Some(d) => { d.close(); cur_dh = None }
+          None => ()
+        }
+        cur_dir_idx = -1
+        cur_raw_dir = ""
+        cur_resolved_dir = ""
+        let cd = cand_dirs[f_dir_idx]
+        let expected = if cd.resolved == "" { cd.raw } else { cd.resolved }
+        let resolved_opt = resolve(cd.raw)
+        if is_cut() {
+          truncated = true
+          cut = true
+          break
+        }
+        match resolved_opt {
+          Some(dir) if dir == expected && !under_protected_root(cd.raw, skip) && !under_protected_root(dir, skip) => {
+            let dh_opt = station_sys::open_dir_nofollow(dir)
+            if is_cut() {
+              match dh_opt { Some(d) => d.close(); None => () }
+              truncated = true
+              cut = true
+              break
+            }
+            match dh_opt {
+              Some(d) => {
+                cur_dir_idx = f_dir_idx
+                cur_raw_dir = cd.raw
+                cur_resolved_dir = dir
+                cur_dh = Some(d)
+              }
+              None => ()
+            }
+          }
+          _ => ()
+        }
+      }
+      let dh = match cur_dh {
+        Some(d) => d
+        None => continue
+      }
+      let path = cur_raw_dir + "/" + entry
+      let canonical = cur_resolved_dir + "/" + entry
+      if under_protected_root(path, skip) || (canonical != path && under_protected_root(canonical, skip)) { continue }
+      let bytes_opt = dh.read_file_if_le(entry, 262144L)
+      match bytes_opt {
+        Some(bytes) => {
+          read_bytes += bytes.length().to_int64()
+          let lower_name = station_common::ascii_lower(entry)
+          if file_search_matches_entry_and_bytes(lower_name, bytes, words) {
+            content_hits.push(path)
+          }
+        }
+        None => ()
+      }
+      if is_cut() {
+        truncated = true
+        cut = true
+        break
+      }
+      if content_hits.length() >= content_room() {
+        content_truncated = true
+        break
+      }
+    }
+    match cur_dh {
+      Some(d) => d.close()
+      None => ()
+    }
+    cand_files.clear()
+    cand_dirs.clear()
+    cand_bytes = 0
   }
 
   while head < queue.length() {
@@ -239,7 +406,7 @@ fn walk_files(
       if visited >= 200000 { hit_visit_cap = true }
       break
     }
-    if now() >= deadline || host_runtime::cancelled(stop) {
+    if is_cut() {
       truncated = true
       cut = true
       break
@@ -271,6 +438,7 @@ fn walk_files(
       }
     }
     let mut dir_handle : Option[station_sys::NofollowDir] = None
+    let mut cand_dir_idx = -1
     for pair in entries {
       let entry = pair.0
       let dkind = pair.1
@@ -279,7 +447,7 @@ fn walk_files(
         if visited >= 200000 { hit_visit_cap = true }
         break
       }
-      if now() >= deadline || host_runtime::cancelled(stop) {
+      if is_cut() {
         truncated = true
         cut = true
         break
@@ -290,20 +458,33 @@ fn walk_files(
       let path = item.dir + "/" + entry
       let canonical = dir + "/" + entry
       if under_protected_root(path, skip) || (canonical != path && under_protected_root(canonical, skip)) { continue }
+      let lower_name = station_common::ascii_lower(entry)
+      let name_matches = contains_all_words(lower_name, words)
+      // `read_dir_kinds` maps only DT_DIR (or AT_SYMLINK_NOFOLLOW S_ISDIR) to dkind == 1; skip `stat(canonical)`
+      // only for non-matching skipped/app directories, then handle the real `st.kind` in one unified branch.
       let st = match stat_of {
         Some(f) => f(path)
         None => match dkind {
+          1 => if !name_matches && (SEARCH_SKIPPED_DIRS.contains(entry) || entry.ends_with(".app")) {
+            continue
+          } else {
+            stat(canonical)
+          }
           2 => Stat::{ kind: 2, dev: 0L, mtime: 0L }
-          1 => stat(canonical)
           0 => stat(canonical)
           _ => Stat::{ kind: 3, dev: -1L, mtime: 0L }
         }
       }
-      let lower_name = station_common::ascii_lower(entry)
       if st.kind == 1 {
-        if contains_all_words(lower_name, words) {
+        if name_matches {
           paths.push(path)
-          note_named(path, entry, child_depth)
+          note_named(path, entry, child_depth, true)
+          if content_skipped { cand_dir_idx = -1 }
+          if kept.is_some() && is_cut() {
+            truncated = true
+            cut = true
+            break
+          }
         }
         if SEARCH_SKIPPED_DIRS.contains(entry) || entry.ends_with(".app") { continue }
         // (another filesystem is not walked into, but what is in this directory is told whatever its device: on
@@ -315,38 +496,173 @@ fn walk_files(
         }
         queue.push(WalkQueueItem::{ dir: path, dev: item.dev, depth: child_depth })
       } else if st.kind == 2 {
-        if contains_all_words(lower_name, words) {
+        if name_matches {
           paths.push(path)
-          note_named(path, entry, child_depth)
+          note_named(path, entry, child_depth, true)
+          if content_skipped { cand_dir_idx = -1 }
+          if kept.is_some() && is_cut() {
+            truncated = true
+            cut = true
+            break
+          }
           continue
         }
-        if stop_depth >= 0 && !lower_name.contains(first_word) { continue }
-        if !is_text_ext(entry) { continue }
-        let dh = match dir_handle {
-          Some(d) => d
-          None => match station_sys::open_dir_nofollow(dir) {
-            Some(d) => { dir_handle = Some(d); d }
-            None => continue
-          }
-        }
-        match dh.read_file_if_le(entry, 262144L) {
-          Some(bytes) => {
-            read_bytes += bytes.length().to_int64()
-            if file_search_matches_entry_and_bytes(lower_name, bytes, words) {
-              paths.push(path)
+        if words.length() > 1 && lower_name.contains(first_word) {
+          if !is_text_ext_lower(lower_name) { continue }
+          let dh = match dir_handle {
+            Some(d) => d
+            None => match station_sys::open_dir_nofollow(dir) {
+              Some(d) => { dir_handle = Some(d); d }
+              None => {
+                if is_cut() {
+                  truncated = true
+                  cut = true
+                  break
+                }
+                continue
+              }
             }
           }
-          None => ()
+          match dh.read_file_if_le(entry, 262144L) {
+            Some(bytes) => {
+              read_bytes += bytes.length().to_int64()
+              if file_search_matches_entry_and_bytes(lower_name, bytes, words) {
+                paths.push(path)
+                note_named(path, entry, child_depth, false)
+                if content_skipped { cand_dir_idx = -1 }
+                if kept.is_some() && is_cut() {
+                  truncated = true
+                  cut = true
+                  break
+                }
+              }
+            }
+            None => ()
+          }
+          if is_cut() {
+            truncated = true
+            cut = true
+            break
+          }
+          continue
         }
+        if stop_depth >= 0 || content_skipped { continue }
+        if !is_text_ext_lower(lower_name) { continue }
+        if content_hits.length() >= content_room() {
+          content_truncated = true
+          continue
+        }
+        let resolved_stored = if dir == item.dir { "" } else { dir }
+        let dir_bytes = item.dir.length() + resolved_stored.length() + 32
+        let add_dir_bytes = if cand_dir_idx < 0 { dir_bytes } else { 0 }
+        let entry_bytes = entry.length() + 32
+        if dir_bytes + entry_bytes > WALK_CAND_MAX_BYTES {
+          match dir_handle {
+            Some(d) => { d.close(); dir_handle = None }
+            None => ()
+          }
+          if cand_files.length() > 0 {
+            flush_candidates()
+            cand_dir_idx = -1
+            if cut || host_runtime::cancelled(stop) { break }
+          }
+          if content_hits.length() >= content_room() {
+            content_truncated = true
+            continue
+          }
+          match station_sys::open_dir_nofollow(dir) {
+            Some(d) => {
+              if !is_cut() {
+                match d.read_file_if_le(entry, 262144L) {
+                  Some(bytes) => {
+                    read_bytes += bytes.length().to_int64()
+                    if file_search_matches_entry_and_bytes(lower_name, bytes, words) {
+                      content_hits.push(path)
+                    }
+                  }
+                  None => ()
+                }
+                if is_cut() {
+                  truncated = true
+                  cut = true
+                } else if content_hits.length() >= content_room() {
+                  content_truncated = true
+                }
+              } else {
+                truncated = true
+                cut = true
+              }
+              d.close()
+            }
+            None => {
+              if is_cut() {
+                truncated = true
+                cut = true
+              }
+            }
+          }
+          if cut { break }
+          continue
+        }
+        if cand_files.length() > 0 && cand_bytes + add_dir_bytes + entry_bytes > WALK_CAND_MAX_BYTES {
+          match dir_handle {
+            Some(d) => { d.close(); dir_handle = None }
+            None => ()
+          }
+          flush_candidates()
+          cand_dir_idx = -1
+          if cut || host_runtime::cancelled(stop) { break }
+          if content_hits.length() >= content_room() {
+            content_truncated = true
+            continue
+          }
+        }
+        if cand_dir_idx < 0 {
+          cand_dir_idx = cand_dirs.length()
+          cand_dirs.push(WalkCandDir::{ raw: item.dir, resolved: resolved_stored })
+          cand_bytes += dir_bytes
+        }
+        cand_files.push(WalkCandFile::{ dir_idx: cand_dir_idx, entry: entry })
+        cand_bytes += entry_bytes
       }
     }
     match dir_handle {
       Some(d) => d.close()
       None => ()
     }
+    if cut { break }
+  }
+  if host_runtime::cancelled(stop) {
+    truncated = true
+    cut = true
+  }
+  if content_skipped {
+    cand_files.clear()
+    cand_dirs.clear()
+    content_hits.clear()
+    cand_bytes = 0
+    content_truncated = false
+  } else if !cut && paths.length() < most && cand_files.length() > 0 && content_hits.length() < content_room() {
+    flush_candidates()
+  } else {
+    cand_files.clear()
+    cand_dirs.clear()
+    cand_bytes = 0
+  }
+  if !content_skipped && paths.length() < most && content_hits.length() > 0 {
+    let room = content_room()
+    let take = if content_hits.length() < room { content_hits.length() } else { room }
+    for i in 0..<take { paths.push(content_hits[i]) }
+    if content_hits.length() > room || content_truncated {
+      truncated = true
+    }
+  }
+  if !cut && is_cut() {
+    truncated = true
+    cut = true
   }
   WalkFilesResult::{
-    paths: paths,
+    paths,
     left: truncated || stopped_early || paths.length() >= most,
     cut: cut,
     visited: visited,
@@ -354,6 +670,7 @@ fn walk_files(
     read_bytes: read_bytes,
     roots_entered: roots_entered,
     hit_visit_cap: hit_visit_cap,
+    content_skipped: content_skipped,
   }
 }
 
@@ -406,6 +723,8 @@ struct FileSearchCached {
   at : Int64
   result : Option[String]
   incomplete : Bool
+  verified_canons : Option[ImmArray[String]]
+  seq : Int64
 }
 
 fn FileSearchCached::is_full_hit(self : FileSearchCached) -> Bool {
@@ -424,28 +743,36 @@ fn file_search_age_ok(t_now : Int64, at : Int64, ttl_ms : Int64) -> Bool {
   age >= 0L && age <= ttl_ms
 }
 
-fn file_search_evict_found(f_map : Map[String, FileSearchCached], key : String, t_now : Int64) -> Unit {
+fn file_search_evict_found(f_map : Map[String, FileSearchCached], key : String, t_now : Int64, eff_seq : Int64) -> Bool {
   let stale : Array[String] = []
   for k in f_map.keys() {
-    if !file_search_age_ok(t_now, f_map[k].at, FILE_SEARCH_ASKED_AGAIN_MS) { stale.push(k) }
+    let e = f_map[k]
+    let expired = if e.seq > eff_seq {
+      t_now - e.at > FILE_SEARCH_ASKED_AGAIN_MS
+    } else {
+      !file_search_age_ok(t_now, e.at, FILE_SEARCH_ASKED_AGAIN_MS)
+    }
+    if expired { stale.push(k) }
   }
   for k in stale { let _ = f_map.remove(k) }
-  if f_map.contains(key) { return }
+  if f_map.contains(key) { return true }
   while f_map.length() >= FILE_SEARCH_FOUND_CAP {
     let mut oldest_k = ""
     let mut oldest_at = 0L
     let mut first = true
     for k in f_map.keys() {
-      let at = f_map[k].at
-      if first || at < oldest_at {
+      let e = f_map[k]
+      if e.seq > eff_seq { continue }
+      if first || e.at < oldest_at {
         first = false
         oldest_k = k
-        oldest_at = at
+        oldest_at = e.at
       }
     }
-    if first { break }
+    if first { return false }
     let _ = f_map.remove(oldest_k)
   }
+  true
 }
 
 fn file_search_evict_asked(a_map : Map[String, Int64], key : String) -> Unit {
@@ -473,16 +800,18 @@ fn file_search_store_cache(
   t_now : Int64,
   result : Option[String],
   incomplete : Bool,
+  verified_canons~ : Option[ImmArray[String]] = None,
+  req_seq~ : Int64 = 0L,
 ) -> Unit {
-  let next = FileSearchCached::{ at: t_now, result, incomplete }
+  let eff_seq = if req_seq > 0L { req_seq } else { state.next_found_seq() }
+  let next = FileSearchCached::{ at: t_now, result, incomplete, verified_canons, seq: eff_seq }
   state.found.with_lock(fn(f_map) {
-    if incomplete {
-      match f_map.get(key) {
-        Some(prev) if !prev.incomplete && file_search_age_ok(t_now, prev.at, FILE_SEARCH_ASKED_AGAIN_MS) => return
-        _ => ()
-      }
+    match f_map.get(key) {
+      Some(prev) if prev.seq > eff_seq => return
+      Some(prev) if incomplete && !prev.incomplete && file_search_age_ok(t_now, prev.at, FILE_SEARCH_ASKED_AGAIN_MS) => return
+      _ => ()
     }
-    file_search_evict_found(f_map, key, t_now)
+    if !file_search_evict_found(f_map, key, t_now, eff_seq) { return }
     f_map.set(key, next)
   })
 }
@@ -509,11 +838,17 @@ struct FileSearchSlots {
   queue : Array[FileSearchWaiter]
 }
 
+struct FileSearchSeqCell {
+  mut seq : Int64
+}
+
 struct FileSearchState {
   found : Mutex[Map[String, FileSearchCached]]
   asked : Mutex[Map[String, Int64]]
   going : Mutex[Array[FileSearchInFlight]]
   slots : Mutex[FileSearchSlots]
+  spot_probe : Mutex[SpotlightProbeCache]
+  found_seq : Mutex[FileSearchSeqCell]
   next_id : AtomicInt
 }
 
@@ -523,8 +858,19 @@ fn FileSearchState::new() -> FileSearchState {
     asked: Mutex::new(Map::new()),
     going: Mutex::new([]),
     slots: Mutex::new(FileSearchSlots::{ running: 0, queue: [] }),
+    spot_probe: Mutex::new(SpotlightProbeCache::new()),
+    found_seq: Mutex::new(FileSearchSeqCell::{ seq: 0L }),
     next_id: AtomicInt::new(1),
   }
+}
+
+fn FileSearchState::next_found_seq(self : FileSearchState) -> Int64 {
+  let mut out = 0L
+  self.found_seq.with_lock(fn(c) {
+    c.seq += 1L
+    out = c.seq
+  })
+  out
 }
 
 fn FileSearchState::release_slot_locked(s : FileSearchSlots) -> (Array[Channel[Bool]], Option[Channel[Bool]]) {
@@ -764,22 +1110,49 @@ fn file_search_normalize_protect(protect : Array[String]) -> Array[String] {
   norm
 }
 
-fn file_search_cached_has_protected(res : Option[base_codec::Json], protect : Array[String], norm_protect : Array[String]) -> Bool {
+fn file_search_cached_has_protected(
+  res : Option[base_codec::Json],
+  protect : Array[String],
+  norm_protect : Array[String],
+  verified_canons~ : Option[ImmArray[String]] = None,
+) -> Bool {
   if protect.length() == 0 && norm_protect.length() == 0 { return false }
-  match res {
-    Some(g) => match base_codec::json_get(g, "hits") {
-      Some(Arr(hs)) => {
-        for h in hs {
-          match base_codec::json_get(h, "path") {
-            Some(Str(p)) => if is_protected_path(p, protect) || is_protected_path(p, norm_protect) { return true }
-            _ => ()
-          }
-        }
-        false
+  match verified_canons {
+    Some(canons) => {
+      for c in canons.to_array() {
+        if under_protected_root(c, protect) || under_protected_root(c, norm_protect) { return true }
       }
-      _ => false
+      match res {
+        Some(g) => match base_codec::json_get(g, "hits") {
+          Some(Arr(hs)) => {
+            for h in hs {
+              match base_codec::json_get(h, "path") {
+                Some(Str(p)) => if under_protected_root(p, protect) || under_protected_root(p, norm_protect) { return true }
+                _ => ()
+              }
+            }
+            false
+          }
+          _ => false
+        }
+        None => false
+      }
     }
-    None => false
+    None => match res {
+      Some(g) => match base_codec::json_get(g, "hits") {
+        Some(Arr(hs)) => {
+          for h in hs {
+            match base_codec::json_get(h, "path") {
+              Some(Str(p)) => if is_protected_path(p, protect) || is_protected_path(p, norm_protect) { return true }
+              _ => ()
+            }
+          }
+          false
+        }
+        _ => false
+      }
+      None => false
+    }
   }
 }
 
@@ -809,6 +1182,57 @@ fn file_search_make_listable(
   }
 }
 
+struct FileRankCand {
+  path : String
+  rank : Int
+  depth : Int
+}
+
+fn file_rank_cand_le(a : FileRankCand, b : FileRankCand) -> Bool {
+  if a.rank != b.rank { a.rank < b.rank } else { a.depth <= b.depth }
+}
+
+// Stable bottom-up merge sort by `(rank, depth)` ascending, preserving input order within each bucket.
+fn sort_file_rank_cands(items : Array[FileRankCand]) -> Unit {
+  let n = items.length()
+  if n <= 1 { return }
+  let buf : Array[FileRankCand] = []
+  for it in items { buf.push(it) }
+  let mut width = 1
+  while width < n {
+    let mut lo = 0
+    while lo < n {
+      let mid = if lo + width < n { lo + width } else { n }
+      let hi = if lo + width + width < n { lo + width + width } else { n }
+      let mut i = lo
+      let mut j = mid
+      let mut k = lo
+      while i < mid && j < hi {
+        if file_rank_cand_le(items[i], items[j]) {
+          buf[k] = items[i]
+          i += 1
+        } else {
+          buf[k] = items[j]
+          j += 1
+        }
+        k += 1
+      }
+      while i < mid { buf[k] = items[i]; i += 1; k += 1 }
+      while j < hi { buf[k] = items[j]; j += 1; k += 1 }
+      lo = hi
+    }
+    for t in 0..<n { items[t] = buf[t] }
+    width += width
+  }
+}
+
+/// Ranks file candidates by pure-string `(rank, depth)` buckets, stopping once winning buckets fill
+/// `limit` and at most one `more` witness is confirmed. On a static filesystem without truncation or timeout,
+/// output matches full-stat ranking byte-for-byte; under a deadline, higher-priority buckets run first and an
+/// already-expired deadline short-circuits with zero sorting or `listable`/`stat` calls.
+/// Returns `(group, deadline_hit, content_skip_unverified)`. When concurrent deletion leaves
+/// `content_skipped=true` with neither a deadline nor `more` provable from surviving hits, it fails closed
+/// with `more=true` and `content_skip_unverified=true` so callers skip cache writes.
 fn file_search_rank_group(
   home : String,
   pinned : Array[String],
@@ -820,45 +1244,106 @@ fn file_search_rank_group(
   listable : (String) -> Bool,
   has_deadline : Bool,
   walk_left : () -> Int64,
-) -> (Option[base_codec::Json], Bool) {
+  content_skipped : Bool = false,
+) -> (Option[base_codec::Json], Bool, Bool) {
   let mut left = init_left
   let mut deadline_hit = false
-  let seen : Map[String, Bool] = Map::new()
+  let mut checked_first = false
+  if has_deadline {
+    if walk_left() <= 0L {
+      return (None, true, false)
+    }
+    checked_first = true
+  }
+  if limit <= 0 || words.length() == 0 || raw_paths.length() == 0 {
+    return (None, false, content_skipped && limit > 0 && words.length() > 0)
+  }
   let first_word = station_common::ascii_lower(words[0])
-  let ranked : Array[FileRanked] = []
+  let cands : Array[FileRankCand] = []
   for p in raw_paths {
-    // Past the deadline: the paths not yet looked at are more.
-    if has_deadline && walk_left() <= 0L {
-      left = true
-      deadline_hit = true
-      break
-    }
-    if seen.contains(p) || !listable(p) { continue }
-    seen.set(p, true)
-    let raw_stat = match station_sys::stat_raw_err(p) {
-      Ok(s) => s.split("|")
-      Err(_) => continue
-    }
-    if raw_stat.length() < 4 { continue }
-    let is_dir = raw_stat[0] == "dir"
-    let file_size = if is_dir { 0L } else { base_codec::parse_int64_str(raw_stat[1]).unwrap_or(0L) }
-    let file_at = base_codec::parse_int64_str(raw_stat[3]).unwrap_or(0L)
     let named = station_common::ascii_lower(file_search_basename(p)).contains(first_word)
     let mut is_app = false
     if p.ends_with(".app") {
       for a in FILE_SEARCH_APPS { if file_search_under(p, a) { is_app = true; break } }
     }
     let rank = (if named { 0 } else { 4 }) + (if is_app { 0 } else { 2 })
-    ranked.push(FileRanked::{
+    cands.push(FileRankCand::{
       path: p,
-      dir: is_dir,
-      size: file_size,
-      at: file_at,
       rank: rank,
       depth: p.split("/").length(),
     })
   }
+  sort_file_rank_cands(cands)
+  let seen : Map[String, Bool] = Map::new()
+  let ranked : Array[FileRanked] = []
+  let mut idx = 0
+  let mut finding_more = false
+  let mut witness_found = false
+  while idx < cands.length() {
+    let cur_rank = cands[idx].rank
+    let cur_depth = cands[idx].depth
+    while idx < cands.length() && cands[idx].rank == cur_rank && cands[idx].depth == cur_depth {
+      // Past the deadline: the paths not yet looked at are more.
+      if has_deadline {
+        if checked_first {
+          checked_first = false
+        } else if walk_left() <= 0L {
+          left = true
+          deadline_hit = true
+          idx = cands.length()
+          break
+        }
+      }
+      let cand = cands[idx]
+      idx += 1
+      let p = cand.path
+      if seen.contains(p) || !listable(p) { continue }
+      seen.set(p, true)
+      let raw_stat = match station_sys::stat_raw_err(p) {
+        Ok(s) => s.split("|")
+        Err(_) => continue
+      }
+      if raw_stat.length() < 4 { continue }
+      if finding_more {
+        witness_found = true
+        left = true
+        idx = cands.length()
+        break
+      }
+      let is_dir = raw_stat[0] == "dir"
+      let file_size = if is_dir { 0L } else { base_codec::parse_int64_str(raw_stat[1]).unwrap_or(0L) }
+      let file_at = base_codec::parse_int64_str(raw_stat[3]).unwrap_or(0L)
+      ranked.push(FileRanked::{
+        path: p,
+        dir: is_dir,
+        size: file_size,
+        at: file_at,
+        rank: cur_rank,
+        depth: cur_depth,
+      })
+    }
+    if deadline_hit || (finding_more && left) { break }
+    if ranked.length() > limit || (ranked.length() >= limit && left) { break }
+    if ranked.length() == limit && !left {
+      finding_more = true
+    }
+  }
   sort_ranked_files(ranked)
+  let proved_more = ranked.length() > limit || witness_found || (ranked.length() >= limit && init_left)
+  let content_skip_unverified = content_skipped && !deadline_hit && !proved_more
+  let group = file_search_build_group_json(home, pinned, writer, ranked, limit, left, content_skip_unverified)
+  (group, deadline_hit, content_skip_unverified)
+}
+
+fn file_search_build_group_json(
+  home : String,
+  pinned : Array[String],
+  writer : Bool,
+  ranked : Array[FileRanked],
+  limit : Int,
+  left : Bool,
+  content_skip_unverified : Bool,
+) -> Option[base_codec::Json] {
   let hits : Array[base_codec::Json] = []
   let take = if ranked.length() < limit { ranked.length() } else { limit }
   for i in 0..<take {
@@ -894,16 +1379,15 @@ fn file_search_rank_group(
     }
     hits.push(base_codec::json_obj(fields))
   }
-  let group = if hits.length() == 0 {
+  if hits.length() == 0 {
     None
   } else {
     Some(base_codec::json_obj([
       ("kind", base_codec::json_str("file")),
       ("hits", base_codec::json_arr(hits)),
-      ("more", base_codec::json_bool(ranked.length() > limit || left)),
+      ("more", base_codec::json_bool(ranked.length() > limit || left || content_skip_unverified)),
     ]))
   }
-  (group, deadline_hit)
 }
 
 fn file_search_cache_key(
@@ -940,12 +1424,20 @@ fn file_search_lookup_cache(
   asker : FileSearchAsker,
   protect : Array[String],
   norm_protect : Array[String],
+  req_seq~ : Int64 = 0L,
 ) -> (Option[FileSearchCached], Bool, Bool) {
+  let eff_seq = if req_seq > 0L { req_seq } else { state.next_found_seq() }
   let mut kept_opt : Option[FileSearchCached] = None
   state.found.with_lock(fn(f_map) {
     let stale_f : Array[String] = []
     for k in f_map.keys() {
-      if !file_search_age_ok(t_now, f_map[k].at, FILE_SEARCH_ASKED_AGAIN_MS) { stale_f.push(k) }
+      let e = f_map[k]
+      let expired = if e.seq > eff_seq {
+        t_now - e.at > FILE_SEARCH_ASKED_AGAIN_MS
+      } else {
+        !file_search_age_ok(t_now, e.at, FILE_SEARCH_ASKED_AGAIN_MS)
+      }
+      if expired { stale_f.push(k) }
     }
     for k in stale_f { let _ = f_map.remove(k) }
     kept_opt = match f_map.get(key) { Some(kept) => Some(kept); None => None }
@@ -953,7 +1445,7 @@ fn file_search_lookup_cache(
   // Empty or incomplete cached entries are only visible to `again=true` re-queries;
   // human searches (`again=false`) treat them as absent for both cache hits and `guessed`.
   let visible_kept = match kept_opt {
-    Some(kept) if asker.again || kept.is_full_hit() => Some(kept)
+    Some(kept) if file_search_age_ok(t_now, kept.at, FILE_SEARCH_ASKED_AGAIN_MS) && (asker.again || kept.is_full_hit()) => Some(kept)
     _ => None
   }
   let guessed = state.asked.with_lock(fn(a_map) {
@@ -986,7 +1478,7 @@ fn file_search_lookup_cache(
       } else {
         file_search_age_ok(t_now, kept.at, FILE_SEARCH_KEPT_MS) ||
         (guessed && file_search_age_ok(t_now, kept.at, FILE_SEARCH_ASKED_AGAIN_GUESS_MS))
-      }) && !file_search_cached_has_protected(kept.answer(), protect, norm_protect)
+      }) && !file_search_cached_has_protected(kept.answer(), protect, norm_protect, verified_canons=kept.verified_canons)
     }
     None => false
   }
@@ -1010,13 +1502,17 @@ fn file_search_query(
   until_ms : Option[Int64] = None,
   world~ : Option[World] = None,
   spot_runner~ : Option[SpotRunner] = None,
+  auto_spotlight~ : Bool = false,
+  spot_deps~ : Option[SpotProbeDeps] = None,
+  probe_clock~ : Option[FileSearchClock] = None,
 ) -> (Option[base_codec::Json], FileSearchStats) {
   if words.length() == 0 { return (None, FileSearchStats::empty()) }
   let writer = asker.scopes.contains("write")
   let norm_protect = file_search_normalize_protect(protect)
   let key = file_search_cache_key(words, asker, writer, limit, personal_on, pinned, norm_protect)
+  let req_seq = state.next_found_seq()
   let t_now = now()
-  let (kept_opt, guessed, cache_hit) = file_search_lookup_cache(state, key, t_now, asker, protect, norm_protect)
+  let (kept_opt, guessed, cache_hit) = file_search_lookup_cache(state, key, t_now, asker, protect, norm_protect, req_seq=req_seq)
   if cache_hit {
     let (ans, cached_inc) = match kept_opt {
       Some(kept) => (kept.answer(), kept.incomplete)
@@ -1055,17 +1551,19 @@ fn file_search_query(
       None => walk_ms
     }
   }
-  let (res, should_cache, incomplete, stats) = if (!writer && pinned.length() == 0) || (writer && home == "") {
-    (None, false, false, FileSearchStats::empty())
+  let (res, should_cache, incomplete, stats, verified_canons) = if (!writer && pinned.length() == 0) || (writer && home == "") {
+    (None, false, false, FileSearchStats::empty(), None)
   } else if !state.acquire_slot(turn_id, stop, turn_tok, slot_deadline, now) {
-    (None, false, true, FileSearchStats::{ visited: 0, max_depth: 0, read_bytes: 0L, complete: false, from_cache: false, cached_incomplete: false, spot_ms: 0L, spot_deadline_hit: false, hit_visit_cap: false, cut: true })
+    (None, false, true, FileSearchStats::{ visited: 0, max_depth: 0, read_bytes: 0L, complete: false, from_cache: false, cached_incomplete: false, spot_ms: 0L, spot_deadline_hit: false, hit_visit_cap: false, cut: true }, None)
   } else if until_ms.is_some() && walk_left() <= 0L {
     state.release_slot()
-    (None, false, true, FileSearchStats::{ visited: 0, max_depth: 0, read_bytes: 0L, complete: false, from_cache: false, cached_incomplete: false, spot_ms: 0L, spot_deadline_hit: false, hit_visit_cap: false, cut: true })
+    (None, false, true, FileSearchStats::{ visited: 0, max_depth: 0, read_bytes: 0L, complete: false, from_cache: false, cached_incomplete: false, spot_ms: 0L, spot_deadline_hit: false, hit_visit_cap: false, cut: true }, None)
   } else {
-    let inner = fn() -> (Option[base_codec::Json], Bool, Bool, FileSearchStats) {
+    let inner = fn() -> (Option[base_codec::Json], Bool, Bool, FileSearchStats, Option[ImmArray[String]]) {
       let listable = file_search_make_listable(home, protect, norm_protect, pinned, personal_on, writer)
       let raw_paths : Array[String] = []
+      let raw_hits : Array[VerifiedFileHit] = []
+      let mut used_verified_hits = false
       let mut left = false
       let mut cut = false
       let mut visited = 0
@@ -1077,13 +1575,68 @@ fn file_search_query(
       let mut spot_ms = 0L
       let mut spot_timed_out = false
       let mut spot_end_timed_out = false
+      let mut content_skipped = false
+      let mut walk_read_err = false
       let eff_tok = host_runtime::CancelToken::any(stop, turn_tok)
       let time_ok = fn() -> Bool { until_ms.is_none() || walk_left() > 0L }
       let in_time = fn() -> Bool {
         if time_ok() { true } else { left = true; cut = true; false }
       }
       let ask_ms = fn() -> Int { if until_ms.is_some() { walk_left().to_int() } else { 5000 } }
-      match spot_runner {
+      let mode = file_search_resolve_spot_mode(
+        state,
+        world,
+        pinned,
+        writer,
+        eff_tok,
+        now,
+        walk_left,
+        until_ms.is_some(),
+        auto_spotlight,
+        if spotlight.is_some() { Some(true) } else { None },
+        spot_runner.is_some(),
+        spot_deps,
+        deadline_ms=until_ms,
+        clock=probe_clock,
+      )
+      if mode.aborted {
+        return (
+          None,
+          false,
+          true,
+          FileSearchStats::{
+            visited: 0,
+            max_depth: 0,
+            read_bytes: 0L,
+            complete: false,
+            from_cache: false,
+            cached_incomplete: false,
+            spot_ms: 0L,
+            spot_deadline_hit: false,
+            hit_visit_cap: false,
+            cut: true,
+          },
+          None,
+        )
+      }
+      let effective_spot_runner : Option[SpotRunner] = match spot_runner {
+        Some(r) => Some(r)
+        None => if mode.use_spot && spotlight.is_none() {
+          match world {
+            Some(w) => {
+              let spot_dl = match until_ms {
+                Some(d) => d
+                None => own_end
+              }
+              Some(SpotRunner::Native(w, spot_dl))
+            }
+            None => None
+          }
+        } else {
+          None
+        }
+      }
+      match effective_spot_runner {
         Some(runner) => {
           used_spot = true
           searched = true
@@ -1141,26 +1694,35 @@ fn file_search_query(
             spot_end_timed_out = until_ms.is_some() && walk_left() <= 0L
           }
           None => {
-            let tops = if writer { [home] } else { pinned }
-            let walked = walk_files(
-              tops,
-              words,
+            let listable_verified = file_search_make_listable_verified(home, protect, norm_protect, pinned, personal_on, writer)
+            used_verified_hits = mode.darwin_spot_fallback
+            let walked = file_search_walk_fallback(
+              home,
               protect,
-              1000,
-              walk_left(),
+              pinned,
+              words,
+              limit,
+              writer,
+              listable,
+              walk_left,
               now,
               eff_tok,
-              enough_named=if tops.length() == 1 { Some(limit + 1) } else { None },
-              kept=Some(listable),
+              mode,
+              spot_deps,
+              world=world,
+              listable_verified=Some(listable_verified),
             )
             left = walked.left
             cut = walked.cut
+            walk_read_err = walked.read_err
             visited = walked.visited
             max_depth = walked.max_depth
             read_bytes = walked.read_bytes
-            searched = walked.roots_entered > 0
+            searched = walked.searched
             hit_visit_cap = walked.hit_visit_cap
+            content_skipped = walked.content_skipped
             for p in walked.paths { raw_paths.push(p) }
+            for h in walked.hits { raw_hits.push(h) }
           }
         }
       }
@@ -1182,14 +1744,22 @@ fn file_search_query(
             hit_visit_cap,
             cut,
           },
+          None,
         )
       } else {
-        let (ranked_group, rank_deadline_hit) = file_search_rank_group(home, pinned, words, limit, writer, raw_paths, left, listable, until_ms.is_some(), walk_left)
+        let (ranked_group, rank_deadline_hit, content_skip_unverified, saved_canons) = if used_verified_hits {
+          let listable_verified = file_search_make_listable_verified(home, protect, norm_protect, pinned, personal_on, writer)
+          let (g, dhit, csu, cs) = file_search_rank_verified_group(home, pinned, words, limit, writer, raw_hits, left, listable_verified, until_ms.is_some(), walk_left, content_skipped=content_skipped)
+          (g, dhit, csu, Some(cs))
+        } else {
+          let (g, dhit, csu) = file_search_rank_group(home, pinned, words, limit, writer, raw_paths, left, listable, until_ms.is_some(), walk_left, content_skipped=content_skipped)
+          (g, dhit, csu, None)
+        }
         let spot_deadline_hit = !rank_deadline_hit && !cut && until_ms.is_some() && walk_left() <= 0L
-        let inc = rank_deadline_hit || cut || spot_deadline_hit || hit_visit_cap
+        let inc = rank_deadline_hit || cut || walk_read_err || spot_deadline_hit || hit_visit_cap || content_skip_unverified
         (
           ranked_group,
-          searched && !combined_cancelled(),
+          searched && !content_skip_unverified,
           inc,
           FileSearchStats::{
             visited,
@@ -1203,6 +1773,7 @@ fn file_search_query(
             hit_visit_cap,
             cut,
           },
+          saved_canons,
         )
       }
     }()
@@ -1211,11 +1782,29 @@ fn file_search_query(
   }
 
   state.end_typing(turn_id)
-  if should_cache {
-    let result_json = match res { Some(j) => Some(base_codec::json_stringify(j)); None => None }
-    file_search_store_cache(state, key, t_now, result_json, incomplete)
+  let final_cancelled = combined_cancelled()
+  let final_res = if final_cancelled { None } else { res }
+  let final_stats = if final_cancelled {
+    FileSearchStats::{
+      visited: stats.visited,
+      max_depth: stats.max_depth,
+      read_bytes: stats.read_bytes,
+      complete: false,
+      from_cache: stats.from_cache,
+      cached_incomplete: stats.cached_incomplete,
+      spot_ms: stats.spot_ms,
+      spot_deadline_hit: stats.spot_deadline_hit,
+      hit_visit_cap: stats.hit_visit_cap,
+      cut: stats.cut,
+    }
+  } else {
+    stats
   }
-  (res, stats)
+  if should_cache && !final_cancelled {
+    let result_json = match final_res { Some(j) => Some(base_codec::json_stringify(j)); None => None }
+    file_search_store_cache(state, key, t_now, result_json, incomplete, verified_canons=verified_canons, req_seq=req_seq)
+  }
+  (final_res, final_stats)
 }
 
 let GLOBAL_FILE_SEARCH : FileSearchState = FileSearchState::new()

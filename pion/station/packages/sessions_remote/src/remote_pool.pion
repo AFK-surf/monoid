@@ -187,7 +187,7 @@ pub fn make_slot_json(
 pub fn RemoteCtx::compute_pool_hint_k(
   self : RemoteCtx,
   dir : String,
-  k : (effect::Exit[Option[(String, String)]]) -> Unit,
+  async k : (effect::Exit[Option[(String, String)]]) -> Unit,
 ) -> Unit {
   let host = self.remote_host()
   dirsync_git_out_k(host, dir, ["rev-parse", "--is-inside-work-tree", "--show-prefix", "--path-format=absolute", "--git-common-dir"], fn(gex) {
@@ -546,7 +546,7 @@ pub fn dirsync_mirror_handoff_clean_k(
   mirror_root : String,
   manifest : Option[base_codec::Json],
   allowed_uploads : Map[String, Bool],
-  k : (effect::Exit[Bool]) -> Unit,
+  async k : (effect::Exit[Bool]) -> Unit,
 ) -> Unit {
   dirsync_there_k(host, mirror_root, fn(tex) {
     bind_k(tex, k, fn(exists) {
@@ -631,7 +631,7 @@ pub fn dirsync_dir_all_removed_k(
   root : String,
   dir_rel : String,
   remove_set : Map[String, Bool],
-  k : (effect::Exit[Bool]) -> Unit,
+  async k : (effect::Exit[Bool]) -> Unit,
 ) -> Unit {
   let queue : Array[String] = [dir_rel]
   let mut head = 0

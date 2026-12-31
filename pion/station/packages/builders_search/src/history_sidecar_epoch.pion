@@ -449,7 +449,7 @@ pub fn history_sidecar_reason_code(reason : String) -> String {
     }
     return "sidecar_corrupt"
   }
-  if reason.starts_with("corrupt") || reason.starts_with("SQLITE_CORRUPT") || reason.starts_with("SQLITE_NOTADB") || reason.contains("not a database") {
+  if reason.starts_with("corrupt") || reason.starts_with("SQLITE_CORRUPT") || reason.starts_with("SQLITE_NOTADB") || history_is_sqlite_corrupt_msg(reason) {
     return "sidecar_corrupt"
   }
   if reason.starts_with("sidecar_error:") {
@@ -515,6 +515,7 @@ pub fn history_sidecar_reason_code(reason : String) -> String {
     | "startup_unsealed"
     | "config_read_error"
     | "config_parse_error"
+    | "manifest_corrupt"
     | "mkdir_failed"
     | "backoff"
     | "empty"

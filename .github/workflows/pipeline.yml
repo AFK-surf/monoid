@@ -1969,6 +1969,15 @@ jobs:
             /pion/tools/codecgen/pion.toml
             /pion/**/pion.toml
             /pion/**/tests/**
+            /pion/**/test/**/*.ts
+            /pion/**/test/**/*.mts
+            /pion/**/test/**/*.cts
+            /pion/**/test/**/*.js
+            /pion/**/test/**/*.mjs
+            /pion/**/test/**/*.cjs
+            /pion/**/test/**/*.rs
+            /pion/**/test/**/*.pion
+            /pion/**/test/**/*.c
             /pion/app/TOOLCHAIN*
             /pion/app/native
             /pion/client-core/packages/core_abi/native
@@ -4484,7 +4493,7 @@ jobs:
           export TMPDIR="$job_tmp"
           t_run0=$(date +%s)
           last_hb=$t_run0
-          ( set -o pipefail; PION_NO_PROVENANCE=1 pionc test --json --timings --package host_sessions pion/station-host --jobs 8 ${reach_args[@]+"${reach_args[@]}"} | tee "$hs_out" ) & test_pid=$!
+          ( set -o pipefail; PION_NO_PROVENANCE=1 pionc test --json --timings --package host_sessions pion/station-host --jobs 2 --run-jobs 8 ${reach_args[@]+"${reach_args[@]}"} | tee "$hs_out" ) & test_pid=$!
           while kill -0 "$test_pid" 2>/dev/null; do
             sleep 1
             now_s=$(date +%s)

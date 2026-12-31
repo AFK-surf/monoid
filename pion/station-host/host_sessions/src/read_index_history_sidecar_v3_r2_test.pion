@@ -1,0 +1,375 @@
+// Round-2 regression tests for v3 segmented `history_sidecar`:
+// 1. Orphan `history-v2-9.db-wal` (without `.db`) is preserved by legacy cleanup.
+// 2. Fast restart (< 2s mtime window) after clearing ALL in-proc caches returns RetryLater,
+//    preserves all cold segments & manifest intact, and incurs 0 full-table verifies.
+// 3. Tombstoned path recreated on disk (unindexed) returns 0 hits for old content, hits for new
+//    content, and exact cumulative entry indices for subsequent files.
+// 4. Concurrent `HistorySegmentReader` holding an old cold segment during compaction prevents
+//    premature unlink until reader `close()`, then cleanup reclaims it.
+// 5. Single-batch >512 blocks pure memory direct-seal passes integrity check & exact query parity.
+// 6. 33+ cold segments trigger single-pass streaming compaction respecting max_chunks/max_bytes.
+// 7. Compaction dest ID skips pre-existing `.db`/`.seal`/`-wal`/`-shm` files without touching them.
+// 8. Low-disk station with published v3 manifest still cleans up legacy v2 files.
+
+import "builders_core"
+import "builders_search"
+import "fs"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "host_upkeep"
+import "sql_db"
+import "station_sys"
+
+fn hsr2_write_blocks(w : World, path : String, total_blocks : Int, tag_fn : (Int) -> String) -> Unit {
+  let opts = fs::OpenOptions::{ ..fs::open_options(), read: false, write: true, create: true, truncate: true }
+  let f = match fs::open(w, path, opts) { Ok(x) => x; Err(e) => panic("open " + path + ": " + e.message) }
+  let sb = StringBuilder::new()
+  for b in 0..<total_blocks {
+    let tag = tag_fn(b)
+    for e in 0..<32 {
+      sb.write_string("{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:00:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"r2pad")
+      if e == 0 && tag != "" {
+        sb.write_string(" ")
+        sb.write_string(tag)
+      }
+      sb.write_string("\"}]}}\n")
+    }
+    if (b & 31) == 31 || b + 1 == total_blocks {
+      match fs::write_all(w, f, sb.to_string().to_bytes()) {
+        Ok(()) => ()
+        Err(e) => { let _ = fs::close(w, f); panic("write " + path + ": " + e.message) }
+      }
+      sb.reset()
+    }
+  }
+  let _ = fs::close(w, f)
+}
+
+fn hsr2_fb_exact(w : World, path : String, rt : String, base_idx : Int, want : Int, _is_tail : Bool, needle : String) -> Result[(Int64, Array[builders_search::HistStep]), String] {
+  let _ = rt
+  let raw = match station_sys::read_file_strict(path) {
+    Ok(b) => b.to_string()
+    Err(_) => return Ok((0L, []))
+  }
+  let lines = raw.split("\n")
+  let hits : Array[builders_search::HistStep] = []
+  let mut idx = 0
+  for ln in lines {
+    if ln.trim() == "" { continue }
+    let s = ln.to_string()
+    if s.contains(needle) {
+      hits.push(builders_search::HistStep::{
+        index: base_idx + idx,
+        entry: s,
+        tool: None,
+        at: None,
+        text_units: [],
+      })
+    }
+    idx = idx + 1
+  }
+  let _ = w
+  let _ = want
+  Ok((idx.to_int64(), hits))
+}
+
+test "history_sidecar_v3_r2: orphan history-v2-9.db-wal without .db is preserved and low-disk cleans legacy" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("r2-orphan-wal")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let (db_path, db) = rhs_open_db(dir)
+  let sdir = builders_search::history_sidecar_dir(dir)
+  debug_assert(station_sys::mkdir_p(sdir), "mkdir sdir")
+
+  // Seed a real published v3 manifest with one sealed segment.
+  let fp = dir + "/seed.jsonl"
+  rhs_write(fp, rhs_make_line("2026-10-18T08:00:00Z", "r2_orphan_seed_tok"))
+  let wall = host_shim::wall_ms() + 10000L
+  let wr = match builders_search::HistorySegmentWriter::open(dir, db_path, wall_ms=wall) { Ok(x) => x; Err(e) => panic(e) }
+  debug_assert(wr.index_file(fp, "claude", world=Some(w), wall_ms=wall).is_ok(), "index seed")
+  debug_assert(wr.roll_hot_to_cold(wall_ms=wall).is_ok(), "roll cold")
+  wr.close()
+
+  // Place an orphan `history-v2-9.db-wal` (NO matching `.db`) and a retired bloom file.
+  let orphan_wal = sdir + "/history-v2-9.db-wal"
+  let bloom_file = sdir + "/history-bloom-v1.db"
+  rhs_write(orphan_wal, "orphan-wal-keep-me")
+  rhs_write(bloom_file, "retired-bloom-clean-me")
+
+  // Trigger step_history_sidecar under low disk: legacy bloom is cleaned, orphan WAL MUST survive!
+  let b = ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true)
+  let st = HistorySidecarWorkerState::new()
+  let _ = b.step_history_sidecar(
+    Some(db), st,
+    wall_override=Some(fn() -> Int64 { wall }),
+    disk_free_fn=fn(_p : String) -> Option[Int64] { Some(1024L) },
+    w_opt=Some(w),
+  )
+  debug_assert(sql_db::file_stat_of(orphan_wal).is_some(), "orphan history-v2-9.db-wal MUST be preserved")
+  debug_assert(sql_db::file_stat_of(bloom_file).is_none(), "low-disk with published v3 manifest MUST clean legacy bloom")
+
+  db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history_sidecar_v3_r2: fast restart (<2s) clears all caches -> RetryLater keeps cold segments with 0 full verifies" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("r2-racy-seal")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let (db_path, db) = rhs_open_db(dir)
+  debug_assert(station_sys::mkdir_p(builders_search::history_sidecar_dir(dir)), "mkdir sdir")
+  let fp = dir + "/s.jsonl"
+  rhs_write(fp, rhs_make_line("2026-10-18T08:00:00Z", "r2_racy_seal_needle"))
+  let real_wall = host_shim::wall_ms()
+  let wr = match builders_search::HistorySegmentWriter::open(dir, db_path, wall_ms=real_wall) { Ok(x) => x; Err(e) => panic(e) }
+  debug_assert(wr.index_file(fp, "claude", world=Some(w), trust_append_only=true, wall_ms=real_wall + 10000L).is_ok(), "index")
+  debug_assert(wr.roll_hot_to_cold(wall_ms=real_wall) == Ok(true), "roll cold")
+  let seg1_id = match builders_search::read_history_v3_manifest_status(dir) {
+    builders_search::HistoryV3ManifestRead::Ok(m) => {
+      debug_assert(m.segments.length() == 1 && m.segments[0].sealed, "1 sealed seg")
+      m.segments[0].id
+    }
+    _ => panic("manifest missing")
+  }
+  wr.close()
+
+  // Clear ALL in-process caches (including HISTORY_INPROC_SEALS & HISTORY_TRUSTED_COMMITS).
+  builders_search::clear_verified_sidecars_for_test()
+  let fv0 = builders_search::history_sidecar_full_verify_count()
+
+  // Simulate immediate restart inside 2s mtime guard window.
+  let b = ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true)
+  let st = HistorySidecarWorkerState::new()
+  let _ = b.step_history_sidecar(Some(db), st, wall_override=Some(fn() -> Int64 { real_wall }), w_opt=Some(w))
+  let fv1 = builders_search::history_sidecar_full_verify_count()
+  debug_assert(fv1 == fv0, "fast restart inside 2s window MUST run 0 full verifies")
+  match builders_search::read_history_v3_manifest_status(dir) {
+    builders_search::HistoryV3ManifestRead::Ok(m) => {
+      debug_assert(m.segments.length() == 1 && m.segments[0].id == seg1_id && m.segments[0].sealed, "cold seg MUST stay intact on RetryLater")
+    }
+    _ => panic("manifest wiped on RetryLater!")
+  }
+  debug_assert(
+    builders_search::find_unhealthy_v3_cold_segment_status(dir, wall_ms=real_wall) is builders_search::V3ColdHealth::RetryLater(_, _),
+    "expected RetryLater inside 2s window",
+  )
+
+  // Past 2s window, cold segment validates cleanly with 0 full verifies.
+  let after_wall = real_wall + 10000L
+  debug_assert(
+    builders_search::find_unhealthy_v3_cold_segment_status(dir, wall_ms=after_wall) is builders_search::V3ColdHealth::AllHealthy,
+    "expected AllHealthy after 2s window",
+  )
+  debug_assert(builders_search::history_sidecar_full_verify_count() == fv0, "still 0 full verifies after 2s window")
+
+  db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history_sidecar_v3_r2: tombstoned path recreated unindexed returns 0 old hits, new hits, and exact next indices" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("r2-tomb-recreate")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let (db_path, db) = rhs_open_db(dir)
+  debug_assert(station_sys::mkdir_p(builders_search::history_sidecar_dir(dir)), "mkdir sdir")
+  let wall = host_shim::wall_ms() + 10000L
+  let f1 = dir + "/f1.jsonl"
+  let f2 = dir + "/f2.jsonl"
+  rhs_write(f1, rhs_make_line("2026-10-18T08:00:00Z", "tomb_old_alpha_111"))
+  rhs_write(f2, rhs_make_line("2026-10-18T08:00:01Z", "tomb_tail_gamma_333"))
+
+  let wr = match builders_search::HistorySegmentWriter::open(dir, db_path, wall_ms=wall) { Ok(x) => x; Err(e) => panic(e) }
+  debug_assert(wr.index_file(f1, "claude", world=Some(w), wall_ms=wall).is_ok(), "index f1")
+  debug_assert(wr.index_file(f2, "claude", world=Some(w), wall_ms=wall).is_ok(), "index f2")
+  debug_assert(wr.roll_hot_to_cold(wall_ms=wall).is_ok(), "roll cold 1")
+  // Delete f1 (writes tombstone in hot seg 2 shadowing cold seg 1).
+  debug_assert(wr.delete_file(f1, wall_ms=wall).is_ok(), "tombstone f1")
+  debug_assert(wr.seal_hot(wall_ms=wall).is_ok(), "seal hot")
+  wr.close()
+
+  // Recreate f1 on disk with brand-new content (2 lines) WITHOUT re-indexing it!
+  rhs_write(
+    f1,
+    rhs_make_line("2026-10-18T08:01:00Z", "tomb_new_beta_222") +
+    rhs_make_line("2026-10-18T08:01:01Z", "tomb_new_extra_223"),
+  )
+  let rd = match builders_search::HistorySegmentReader::open_fast(dir, wall_ms=wall) { Ok(x) => x; Err(e) => panic(e) }
+  let fb_old = fn(p : String, rt : String, base : Int, want : Int, tail : Bool) -> Result[(Int64, Array[builders_search::HistStep]), String] {
+    hsr2_fb_exact(w, p, rt, base, want, tail, "tomb_old_alpha_111")
+  }
+  let fb_new = fn(p : String, rt : String, base : Int, want : Int, tail : Bool) -> Result[(Int64, Array[builders_search::HistStep]), String] {
+    hsr2_fb_exact(w, p, rt, base, want, tail, "tomb_new_beta_222")
+  }
+  let fb_tail = fn(p : String, rt : String, base : Int, want : Int, tail : Bool) -> Result[(Int64, Array[builders_search::HistStep]), String] {
+    hsr2_fb_exact(w, p, rt, base, want, tail, "tomb_tail_gamma_333")
+  }
+  let paths = [(f1, "claude"), (f2, "claude")]
+  match rd.collect_session_with_fallback(w, paths, ["tomb_old_alpha_111"], 10, fb_old, wall_ms=wall) {
+    builders_search::HistorySidecarCollectResult::Collected(hs, _) => {
+      debug_assert(hs.length() == 0, "old tombstoned token MUST have 0 hits, got " + hs.length().to_string())
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(e) => panic("old query fallback: " + e)
+  }
+  match rd.collect_session_with_fallback(w, paths, ["tomb_new_beta_222"], 10, fb_new, wall_ms=wall) {
+    builders_search::HistorySidecarCollectResult::Collected(hs, _) => {
+      debug_assert(hs.length() == 1 && hs[0].entry.contains("tomb_new_beta_222"), "recreated unindexed file MUST return new token hit")
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(e) => panic("new query fallback: " + e)
+  }
+  match rd.collect_session_with_fallback(w, paths, ["tomb_tail_gamma_333"], 10, fb_tail, wall_ms=wall) {
+    builders_search::HistorySidecarCollectResult::Collected(hs, _) => {
+      debug_assert(hs.length() == 1 && hs[0].index == 2, "subsequent file index must be 2 (after 2 lines of recreated f1), got len=" + hs.length().to_string() + " idx=" + (if hs.length() > 0 { hs[0].index.to_string() } else { "none" }))
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(e) => panic("tail query fallback: " + e)
+  }
+  rd.close()
+  db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history_sidecar_v3_r2: refcount defers compaction unlink until reader closes, and dest ID skips existing files" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("r2-refcnt-destid")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let (db_path, db) = rhs_open_db(dir)
+  debug_assert(station_sys::mkdir_p(builders_search::history_sidecar_dir(dir)), "mkdir sdir")
+  let wall = host_shim::wall_ms() + 10000L
+  let f1 = dir + "/c1.jsonl"
+  let f2 = dir + "/c2.jsonl"
+  rhs_write(f1, rhs_make_line("2026-10-18T08:00:00Z", "refcnt_seg1_tok"))
+  rhs_write(f2, rhs_make_line("2026-10-18T08:00:01Z", "refcnt_seg2_tok"))
+
+  let wr = match builders_search::HistorySegmentWriter::open(dir, db_path, wall_ms=wall) { Ok(x) => x; Err(e) => panic(e) }
+  debug_assert(wr.index_file(f1, "claude", world=Some(w), wall_ms=wall).is_ok(), "index f1")
+  debug_assert(wr.roll_hot_to_cold(wall_ms=wall).is_ok(), "roll 1")
+  debug_assert(wr.index_file(f2, "claude", world=Some(w), wall_ms=wall).is_ok(), "index f2")
+  debug_assert(wr.roll_hot_to_cold(wall_ms=wall).is_ok(), "roll 2")
+
+  let seg1_p = builders_search::history_v3_seg_db_path(dir, 1L)
+  let seg2_p = builders_search::history_v3_seg_db_path(dir, 2L)
+  // Place a pre-existing file at next_seg_id (id = 3) as a `.db-wal` sentinel!
+  let clash_wal = builders_search::history_v3_seg_db_path(dir, 3L) + "-wal"
+  rhs_write(clash_wal, "pre-existing-wal-do-not-touch")
+
+  // Concurrent reader holds cold seg 1 & 2 open while compaction runs.
+  let rd = match builders_search::HistorySegmentReader::open_fast(dir, wall_ms=wall) { Ok(x) => x; Err(e) => panic(e) }
+  debug_assert(builders_search::history_v3_seg_refcount(seg1_p) >= 2, "writer + reader hold seg1")
+
+  debug_assert(wr.compact_cold_range(0, 1, wall_ms=wall) == Ok(true), "compact 0..1")
+  // Compaction MUST have skipped id=3 because of clash_wal and left clash_wal untouched!
+  debug_assert(sql_db::file_stat_of(clash_wal).is_some(), "pre-existing clash -wal preserved")
+  match builders_search::read_history_v3_manifest_status(dir) {
+    builders_search::HistoryV3ManifestRead::Ok(m) => {
+      debug_assert(m.segments.length() == 1 && m.segments[0].id >= 4L, "compaction dest id skipped 3, got " + m.segments[0].id.to_string())
+    }
+    _ => panic("manifest missing after compact")
+  }
+
+  // While reader still holds old seg 1 & 2, flush_pending_cleanup & cleanup_orphan_v3_segments MUST defer unlink!
+  let _ = wr.flush_pending_cleanup()
+  let _ = cleanup_orphan_v3_segments(dir, main_db_path=db_path)
+  debug_assert(sql_db::file_stat_of(seg1_p).is_some(), "seg1 preserved while reader holds ref")
+  debug_assert(sql_db::file_stat_of(seg2_p).is_some(), "seg2 preserved while reader holds ref")
+
+  // Close concurrent reader -> next flush reclaims seg 1 & 2 cleanly.
+  rd.close()
+  let removed = wr.flush_pending_cleanup()
+  debug_assert(removed == 2, "expected 2 old segs removed after reader close, got " + removed.to_string())
+  debug_assert(sql_db::file_stat_of(seg1_p).is_none() && sql_db::file_stat_of(seg2_p).is_none(), "old segs removed after close")
+
+  wr.close()
+  db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history_sidecar_v3_r2: >512 blocks pure memory direct-seal & 33+ cold segs single-pass compaction" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("r2-512-33")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let (db_path, db) = rhs_open_db(dir)
+  debug_assert(station_sys::mkdir_p(builders_search::history_sidecar_dir(dir)), "mkdir sdir")
+  let wall = host_shim::wall_ms() + 10000L
+
+  // Part A: single file > 512 blocks (560 blocks = 1 full sealed chunk + 48 tail blocks) -> direct-seal integrity & hits.
+  let big_fp = dir + "/big560.jsonl"
+  hsr2_write_blocks(w, big_fp, 560, fn(b : Int) -> String {
+    if b == 5 { "ds_head_555" } else if b == 511 { "ds_boundary_511" } else if b == 550 { "ds_tail_550" } else { "" }
+  })
+  let wr_a = match builders_search::HistorySegmentWriter::open(dir, db_path, max_chunks=4L, wall_ms=wall) { Ok(x) => x; Err(e) => panic(e) }
+  match wr_a.index_file(big_fp, "claude", world=Some(w), wall_ms=wall) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, blks, _)) => debug_assert(blks == 560, "560 blocks")
+    Ok(other) => panic("unexpected outcome for big560")
+    Err(e) => panic("big560 index: " + e)
+  }
+  wr_a.close()
+  let big_seg_id = match builders_search::read_history_v3_manifest_status(dir) {
+    builders_search::HistoryV3ManifestRead::Ok(m) => m.segments[0].id
+    _ => panic("manifest missing")
+  }
+  let big_wr = match builders_search::HistorySidecarWriter::open(builders_search::history_v3_seg_db_path(dir, big_seg_id), db_path, format_version=builders_search::HISTORY_SIDECAR_FORMAT_V3) { Ok(x) => x; Err(e) => panic(e) }
+  debug_assert(big_wr.verify_integrity() == Ok(true), "direct-seal 560-block DB passes full verify_integrity")
+  big_wr.close()
+  let rd_a = match builders_search::HistorySegmentReader::open_fast(dir, wall_ms=wall) { Ok(x) => x; Err(e) => panic(e) }
+  for tok in ["ds_head_555", "ds_boundary_511", "ds_tail_550"] {
+    match rd_a.query([tok], wall_ms=wall) {
+      Ok(builders_search::HistorySegmentLookup::Hits(h)) => debug_assert(h.candidate_blocks() == 1, tok + " hits 1 block")
+      _ => panic(tok + " missing")
+    }
+  }
+  rd_a.close()
+
+  // Part B: 34 cold segments (1 chunk each) -> single-pass streaming compaction reduces count respecting max_chunks=8.
+  let dir33 = rhs_tmp("r2-33cold")
+  let (db33_p, db33) = rhs_open_db(dir33)
+  debug_assert(station_sys::mkdir_p(builders_search::history_sidecar_dir(dir33)), "mkdir sdir33")
+  let wall33 = host_shim::wall_ms() + 60000L
+  let wr33 = match builders_search::HistorySegmentWriter::open(dir33, db33_p, max_chunks=8L, wall_ms=wall33) { Ok(x) => x; Err(e) => panic(e) }
+  for i in 0..<34 {
+    let fp = dir33 + "/seg_" + i.to_string() + ".jsonl"
+    rhs_write(fp, rhs_make_line("2026-10-18T08:00:00Z", "c33_tok_" + i.to_string()))
+    debug_assert(wr33.index_file(fp, "claude", world=Some(w), trust_append_only=true, wall_ms=wall33).is_ok(), "index seg " + i.to_string())
+    debug_assert(wr33.roll_hot_to_cold(wall_ms=wall33) == Ok(true), "roll seg " + i.to_string())
+  }
+  debug_assert(wr33.cold_count() == 34, "34 cold segments before compaction")
+  let mut comp_runs = 0
+  while wr33.cold_count() > 32 && comp_runs < 10 {
+    comp_runs = comp_runs + 1
+    debug_assert(wr33.compact_if_needed(wall_ms=wall33) == Ok(true), "compact step " + comp_runs.to_string())
+    let _ = wr33.flush_pending_cleanup()
+  }
+  debug_assert(wr33.cold_count() <= 32, "cold count reduced <= 32, got " + wr33.cold_count().to_string())
+  match builders_search::read_history_v3_manifest_status(dir33) {
+    builders_search::HistoryV3ManifestRead::Ok(m) => {
+      for s in m.segments {
+        debug_assert(s.chunks <= 8L, "compacted cold segment respects max_chunks=8, got " + s.chunks.to_string())
+      }
+    }
+    builders_search::HistoryV3ManifestRead::Missing => panic("manifest missing after 33-cold compaction")
+    builders_search::HistoryV3ManifestRead::Corrupt(e) => panic("manifest corrupt after 33-cold compaction: " + e)
+  }
+  wr33.close()
+  let rd33 = match builders_search::HistorySegmentReader::open_fast(dir33, wall_ms=wall33) { Ok(x) => x; Err(e) => panic(e) }
+  for tok in ["c33_tok_0", "c33_tok_17", "c33_tok_33"] {
+    match rd33.query([tok], wall_ms=wall33) {
+      Ok(builders_search::HistorySegmentLookup::Hits(h)) => debug_assert(h.candidate_blocks() == 1, tok + " survives compaction")
+      _ => panic(tok + " lost in compaction")
+    }
+  }
+  rd33.close()
+  db33.close()
+  rhs_cleanup(dir33)
+
+  db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}

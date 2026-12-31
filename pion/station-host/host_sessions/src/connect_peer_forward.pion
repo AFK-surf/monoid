@@ -249,7 +249,8 @@ fn build_connect_described(
 ) -> base_codec::Json {
   // (a connect not live here yet says the bot's id its entry keeps)
   let bot_user_id = if bot_user_id == "" { connect_kept_bot_id(entry) } else { bot_user_id }
-  let parts = described_parts_of(entry, bot_user_id, surface_team)
+  let plugin_caps = if entry.kind == "plugin" { plugin_caps_of_entry(ws, entry) } else { [] }
+  let parts = described_parts_of(entry, bot_user_id, surface_team, plugin_caps~)
   let described_fields : Array[(String, base_codec::Json)] = [
     ("kind", base_codec::json_str(entry.kind)),
     ("workspace", base_codec::json_str(ws)),
@@ -258,6 +259,9 @@ fn build_connect_described(
     ("bind", described_bind_without_profiles(entry.bind_json)),
     ("botUserId", base_codec::json_str(bot_user_id)),
   ]
+  if entry.kind == "plugin" && entry.plugin_id != "" {
+    described_fields.push(("pluginId", base_codec::json_str(entry.plugin_id)))
+  }
   // A peer placing the next handoff needs the same station boundary as the host.
   let allowed = connect_allowlist_of(entry)
   if entry.starts_on_auto {
@@ -272,7 +276,12 @@ fn build_connect_described(
   let platform = if entry.kind == "feishu" && entry.feishu_domain == "lark" { "lark" } else { entry.kind }
   described_fields.push(("platform", base_codec::json_str(platform)))
   described_fields.push(("team", base_codec::json_str(parts.team)))
-  described_fields.push(("cards", base_codec::json_bool(true)))
+  let supports_cards = if entry.kind == "plugin" {
+    plugin_caps.contains("cards.options") || plugin_caps.contains("cards.text")
+  } else {
+    true
+  }
+  described_fields.push(("cards", base_codec::json_bool(supports_cards)))
   described_fields.push(("loginCards", base_codec::json_bool(entry.kind == "slack")))
   described_fields.push(("mention", parts.mention))
   described_fields.push(("link", parts.link))
@@ -312,6 +321,26 @@ fn build_forward_connect_event(
           base_codec::json_obj_set(mfs, "unionId", base_codec::json_str(uid))
           base_codec::json_obj_set(mfs, "unionDomain", base_codec::json_str(dom))
           base_codec::json_obj_set(mfs, "unionTenant", base_codec::json_str(tk))
+          match raw_event {
+            Obj(efs) => {
+              base_codec::json_obj_set(efs, "message", base_codec::json_obj(mfs))
+              base_codec::json_obj(efs)
+            }
+            _ => raw_event
+          }
+        }
+        _ => raw_event
+      }
+    } else {
+      raw_event
+    }
+  } else if entry.kind == "plugin" && ev.kind == "plugin" {
+    let pid = match plugin_target_of(ev.surface, ev.connect_id) { Some((p, _)) => p; None => entry.plugin_id }
+    let ext_id = plugin_lookup_ext_msg_id(pid, ev.channel, ev.message_ts)
+    if ext_id != "" {
+      match prop(raw_event, "message") {
+        Obj(mfs) => {
+          base_codec::json_obj_set(mfs, "externalMessageId", base_codec::json_str(ext_id))
           match raw_event {
             Obj(efs) => {
               base_codec::json_obj_set(efs, "message", base_codec::json_obj(mfs))
@@ -375,22 +404,28 @@ fn maybe_forward_connect_inbound(
   groups : Option[host_connects::GroupBridge] = None,
   local_override : Option[PendingInboundItem] = None,
 ) -> ConnectInboundRoute {
-  if ev.kind != "slack" && ev.kind != "feishu" && ev.kind != "group" && ev.kind != "slack-edit" && ev.kind != "slack-own-notice" && ev.kind != "slack-bot-notice" && ev.kind != "slack-login-code" && ev.kind != "group-stop" && ev.kind != "slack-stop" && ev.kind != "plugin" { return ConnectInboundRoute::Local }
+  if ev.kind != "slack" && ev.kind != "feishu" && ev.kind != "group" && ev.kind != "slack-edit" && ev.kind != "slack-own-notice" && ev.kind != "slack-bot-notice" && ev.kind != "slack-login-code" && ev.kind != "group-stop" && ev.kind != "slack-stop" && ev.kind != "plugin" && ev.kind != "plugin-edit" && ev.kind != "plugin-card" { return ConnectInboundRoute::Local }
   let home_ws = home_workspace(w, data)
   let home_str = home_ws.unwrap_or("")
   let here = field(remoting.cloud_state(), "station")
   let ws = if ev.workspace != "" { ev.workspace } else { home_str }
   maybe_broadcast_connect_bots(data, here, home_ws, remoting, connects, plane, connect_pool, stop, ws)
   // (a connect plugin's thread on another station: plugin_connect_peer.pion)
-  let plugin = if ev.kind == "plugin" { plugin_of_connect(ev.connect_id) } else { None }
-  let route_id = match plugin { Some(id) => host_upkeep::plugin_route_id(ws, id); None => ev.connect_id }
+  let plugin_inst = if ev.kind == "plugin" || ev.kind == "plugin-edit" || ev.kind == "plugin-card" { plugin_target_of(ev.surface, ev.connect_id) } else { None }
+  // Only singleton plugin connects (`iid == ""`) use `plugin_route_id` / `plugin_route_entry`.
+  // Explicit multi-instance `kind: "plugin"` entries (`iid != ""`) route as config.json connects by `iid`.
+  let (plugin, route_id, entry_opt) = match plugin_inst {
+    Some((pid, "")) => (Some(pid), host_upkeep::plugin_route_id(ws, pid), Some(plugin_route_entry(ws, pid)))
+    Some((_, iid)) => (None, iid, local_connect_entry(data, iid))
+    None => (None, ev.connect_id, local_connect_entry(data, ev.connect_id))
+  }
   let is_message = ev.kind == "slack" || ev.kind == "feishu" || ev.kind == "group" || ev.kind == "plugin"
   if is_message && is_told_bot_notice(remoting.told_bots, ev.author, ev.text) {
     // (another station's bot's notice: settled, nothing kept)
     match ev.ack { Some(ch) => { let _ = ch.send(true) }; None => () }
     return ConnectInboundRoute::Handled
   }
-  let entry = match (match plugin { Some(id) => Some(plugin_route_entry(ws, id)); None => local_connect_entry(data, ev.connect_id) }) {
+  let entry = match entry_opt {
     Some(c) if connect_is_routed(c) => c
     _ => return ConnectInboundRoute::Local
   }
@@ -417,13 +452,22 @@ fn maybe_forward_connect_inbound(
   let (target, routed_ts) = match (plugin, db.first(
     "SELECT station FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3 LIMIT 1",
     [
-      base_codec::json_str(ev.connect_id),
+      base_codec::json_str(route_id),
       base_codec::json_str(ev.channel),
       base_codec::json_str(ev.thread_ts),
     ],
   )) {
     (Some(id), _) => plugin_thread_station(db, ws, id, ev)
     (None, Ok(Some(r))) => (text_column(r, "station"), ev.thread_ts)
+    (None, _) if ev.kind == "plugin" || ev.kind == "plugin-edit" || ev.kind == "plugin-card" => {
+      match db.first(
+        "SELECT t.thread_ts AS tts, ct.station AS station FROM threads t JOIN connect_threads ct ON ct.connect=?1 AND ct.channel=t.channel AND ct.thread_ts=t.thread_ts WHERE t.channel=?2 AND t.links LIKE '%\"pluginThreadId\"%' AND json_extract(t.links, '$.pluginThreadId')=?3 LIMIT 1",
+        [base_codec::json_str(route_id), base_codec::json_str(ev.channel), base_codec::json_str(ev.thread_ts)],
+      ) {
+        Ok(Some(r)) => (text_column(r, "station"), text_column(r, "tts"))
+        _ => ("", ev.thread_ts)
+      }
+    }
     _ => ("", ev.thread_ts)
   }
   let raw_allow = connect_allowlist_of(entry)
@@ -729,7 +773,7 @@ fn dispatch_connect_inbound(
     return false
   }
   // (a Telegram message changed is an edit as a Slack one is)
-  let ev = if ev.kind == "telegram-edit" { host_connects::ConnectInboundEvent::{ ..ev, kind: "slack-edit" } } else { ev }
+  let ev = if ev.kind == "telegram-edit" { host_connects::ConnectInboundEvent::{ ..ev, kind: "slack-edit", card_choices: [] } } else { ev }
   // (a message of someone else's is the thread's newest now: where it stands goes under none of the bot's before it)
   if ev.kind == "slack" { slack_heard_other(Some(remoting.connect_stands), ev.connect_id, ev.channel, ev.thread_ts) }
   let is_feishu_card = ev.kind == "feishu" && ev.message_ts.starts_with("card-")
@@ -800,11 +844,12 @@ fn settle_connect_route_core(
   // (true: the item is being routed again, so the thread's turn is not over and what waits behind it keeps waiting)
   on_local : (Scope, PendingInboundItem) -> Bool,
   on_replay : (Scope, PendingInboundItem) -> Unit,
+  expected_station~ : String = "",
 ) -> Unit {
   if taken_by != "" {
     match route_intent_taken(db, cid, ch, tts, taken_by) { Ok(_) => (); Err(e) => on_err(e) }
   } else if drop_old && cid != "" {
-    match route_pin_and_intent_drop(db, cid, ch, tts) { Ok(_) => (); Err(e) => on_err(e) }
+    match route_pin_and_intent_drop(db, cid, ch, tts, expected_station=expected_station) { Ok(_) => (); Err(e) => on_err(e) }
   }
   match take_settled_local_item(route_key) {
     Some(item) => if on_local(s, item) { return }
@@ -840,6 +885,7 @@ fn settle_connect_route_in_actor(
   let notify_delivered = fn(s : Scope) -> Unit {
     match on_delivered { Some(f) => f(w, s); None => () }
   }
+  let expected_station = take_settled_drop_station(route_key)
   // (the job that placed the chat here by the scheduling policy, where one did: connect_peer_sched.pion)
   let placed = take_settled_local_job(route_key)
   settle_connect_route_core(
@@ -933,6 +979,7 @@ fn settle_connect_route_in_actor(
         }
       }
     },
+    expected_station=expected_station,
   )
 }
 

@@ -394,8 +394,8 @@ test "history_sidecar_v9: racy_retry preemption with staged rows continues on sa
   let st = HistorySidecarWorkerState::new()
   let logs : Array[String] = []
   rhs_run_builder_to_idle(b, db, st, w, wall, logs)
-  debug_assert(builders_search::read_history_sidecar_current(dir) == Some(1L), "gen 1 published")
-  let hp = builders_search::history_sidecar_db_path(dir, 1L)
+  debug_assert(builders_search::has_history_v3_manifest(dir), "v3 manifest published")
+  let hp = builders_search::history_v3_seg_db_path(dir, 1L)
 
   // racy_retry item popped with from_urgent==false while wr.has_in_session_staged() gets preempted by fg_writes.
   let f_preempt = dir + "/prof/projects/-w-s/preempt_staged.jsonl"
@@ -406,7 +406,7 @@ test "history_sidecar_v9: racy_retry preemption with staged rows continues on sa
   }
   st.need_prune_on_open = false
   let mut c1 = 0
-  match wr.index_file(f_preempt, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall, is_cancelled=Some(fn() -> Bool { c1 = c1 + 1; c1 > 12 })) {
+  match wr.index_file(f_preempt, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall, is_cancelled=Some(fn() -> Bool { c1 = c1 + 1; wr.has_in_session_staged() })) {
     Err("cancelled") => ()
     _ => panic("expected staged cancel for preempt_staged")
   }
@@ -478,7 +478,7 @@ test "history_sidecar_v9: racy_retry preemption with staged rows continues on sa
   debug_assert(mseg_rows.length() == 1 && mseg_rows[0].1 == mseg_full_sz && mseg_rows[0].2 == mseg_full_sz, "multi-segment file caught up to full size")
   let snap_mseg_1 = match wr.meta_snapshot() { Ok(s) => s; Err(e) => panic(e) }
   debug_assert((snap_mseg_1.next_bid - snap_mseg_0.next_bid) == (snap_mseg_1.blocks_count - snap_mseg_0.blocks_count), "multi-segment delta zero dead bids")
-  let rd_mseg = match builders_search::HistorySidecarReader::open_fast(hp, wall_ms=wall) { Ok(x) => x; Err(e) => panic(e) }
+  let rd_mseg = match builders_search::HistorySidecarReader::open_fast(hp, wall_ms=wall, format_version=builders_search::HISTORY_SIDECAR_FORMAT_V3) { Ok(x) => x; Err(e) => panic(e) }
   match rd_mseg.collect_file(w, f_mseg, "codex", ["v9_mseg_end_99"], 10, trust_append_only=true, wall_ms=wall) {
     builders_search::HistorySidecarCollectResult::Collected(hs, cst) => {
       debug_assert(hs.length() == 1 && cst.files_exact == 1 && cst.files_appended == 0, "multi-segment final needle Exact hit")

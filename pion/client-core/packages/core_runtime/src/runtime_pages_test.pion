@@ -532,7 +532,7 @@ test "runtime: apply_marks_to_db thread:<N> tag refreshes visible open chat thre
   unsafe { pion_rt_test_emitted_clear() }
   let ev = match sess.core.station_events(station) { Some(e) => e; None => panic("no station") }
   let marks = base_codec::json_obj([("reads", base_codec::json_obj([("42", base_codec::json_int(1))]))])
-  match ev.apply_marks_to_db(marks, false, scoped_threads=[42]) {
+  match ev.apply_marks_to_db(marks, false, scoped_threads=[42L]) {
     sql::SqlResult::Ok(ids) => rp_must(ids.contains("thread:42"), "expected real thread tag")
     sql::SqlResult::Err(e) => panic(e.to_string())
   }

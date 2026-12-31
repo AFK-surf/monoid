@@ -90,7 +90,7 @@ pub fn RemoteCtx::there_k(
 pub fn RemoteCtx::read_text_k(
   self : RemoteCtx,
   path : String,
-  k : (effect::Exit[Option[String]]) -> Unit,
+  async k : (effect::Exit[Option[String]]) -> Unit,
 ) -> Unit {
   self.fs_k(
     "fs.read",
@@ -579,7 +579,7 @@ pub fn RemoteCtx::told_then_written_k(
   session : String,
   message : String,
   value : base_codec::Json,
-  k : (effect::Exit[Unit]) -> Unit,
+  async k : (effect::Exit[Unit]) -> Unit,
 ) -> Unit {
   let json = self.js_text(value)
   self.in_turn_k(

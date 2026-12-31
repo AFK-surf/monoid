@@ -30,6 +30,118 @@ fn with_folder_mark(row : base_codec::Json,value : Option[String]) -> base_codec
   row
 }
 
+fn pin_mark_of(marks : Map[String, String], kind : String, cid : String, sess : String) -> Option[String] {
+  match marks.get(kind + ":" + cid) {
+    Some(v) => Some(v)
+    None => if sess.length() > 0 && sess != cid { marks.get(kind + ":" + sess) } else { None }
+  }
+}
+
+fn pin_pair_keys(rows : Array[(Int, String, String, Option[Int64], String)]) -> Array[base_codec::Json] {
+  let keys : Array[base_codec::Json] = []
+  let seen : Map[String, Bool] = Map::new()
+  let add = fn(kind : String, key : String) -> Unit {
+    if key.length() == 0 { return }
+    let uk = kind + ":" + key
+    if !seen.contains(uk) {
+      seen.set(uk, true)
+      keys.push(base_codec::json_arr([base_codec::json_str(kind), base_codec::json_str(key)]))
+    }
+  }
+  for r in rows {
+    add("pin", r.1)
+    add("pinFolder", r.1)
+    if r.2.length() > 0 && r.2 != r.1 {
+      add("pin", r.2)
+      add("pinFolder", r.2)
+    }
+  }
+  keys
+}
+
+/// Materialize `chat.pinned_at` (and `json.pinned`/`pinFolder`) from `shared_mark` with `id > session` priority
+/// for all matching rows of `targets` (unshared only when `only_unshared` is true).
+fn StationEvents::patch_chats_for_pin_in_burst(
+  self : StationEvents,
+  b : sql::Burst,
+  targets : Array[String],
+  only_unshared : Bool = true,
+) -> sql::SqlResult[Array[String]] {
+  let uniq : Array[base_codec::Json] = []
+  let seen_t : Map[String, Bool] = Map::new()
+  for t in targets {
+    if t.length() > 0 && !seen_t.contains(t) {
+      seen_t.set(t, true)
+      uniq.push(base_codec::json_str(t))
+    }
+  }
+  if uniq.length() == 0 {
+    return sql::SqlResult::Ok([])
+  }
+  let id_idx = if b.db.indexes_later.contains("chat_named_id") { "" } else { " INDEXED BY chat_named_id" }
+  let sess_idx = if b.db.indexes_later.contains("chat_session") { "" } else { " INDEXED BY chat_session" }
+  let legacy = if only_unshared {
+    " AND NOT EXISTS (SELECT 1 FROM shared_sidecar WHERE station = chat.station AND id = chat.id)"
+  } else { "" }
+  let stmt =
+  "SELECT archived, id, coalesce(session, ''), pinned_at, json FROM chat WHERE rowid IN (" +
+  "SELECT rowid FROM chat" + id_idx + " WHERE station = ?1 AND archived IN (0, 1) AND id IN (SELECT value FROM json_each(?2))" +
+  " UNION ALL " +
+  "SELECT rowid FROM chat" + sess_idx + " WHERE station = ?1 AND archived IN (0, 1) AND session IN (SELECT value FROM json_each(?2))" +
+  ")" + legacy + " ORDER BY archived, id"
+  let rows = match store::rows_typed(b.db, stmt, [
+    sql::SqlParam::Text(self.station),
+    sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(uniq))),
+  ], fn(r : sql::SqlRow) -> (Int, String, String, Option[Int64], String) {
+    (r.col_int(0), r.col_text(1), r.col_text(2), r.col_opt_int64(3), r.col_text(4))
+  }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rs) => rs
+  }
+  if rows.length() == 0 {
+    return sql::SqlResult::Ok([])
+  }
+  let marks = match shared_marks_in_burst(b, self.station, keys=Some(pin_pair_keys(rows))) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(m) => m
+  }
+  let changed : Array[String] = []
+  for ri in 0..<rows.length() {
+    let (arch, cid, sess, cur_pinned_at, json) = rows[ri]
+    let pin_val : Option[Int64] = match pin_mark_of(marks, "pin", cid, sess) {
+      Some(s) => base_codec::parse_int64_str(s)
+      None => None
+    }
+    let folder_mark : Option[String] = if pin_val.is_none() {
+      pin_mark_of(marks, "pinFolder", cid, sess)
+    } else {
+      None
+    }
+    match base_codec::json_parse(json) {
+      base_codec::JsonParseResult::Ok(cj) => {
+        let updated = with_folder_mark(j_set_field(cj, "pinned", opt_i64_json(pin_val)), folder_mark)
+        let same_pin = cur_pinned_at == pin_val && j_opt_int64(cj, "pinned") == pin_val
+        let same_folder = j_opt_str(updated, "pinFolder") == j_opt_str(cj, "pinFolder") && j_opt_int64(updated, "pinFolderAt") == j_opt_int64(cj, "pinFolderAt")
+        if same_pin && same_folder { continue }
+        match put_chat_edit_named(b, self.station, cid, arch, updated, store::sql_chat_json_put(", pinned_at = ?2", "station = ?3 AND archived = ?4 AND id = ?5"), [
+          match pin_val { Some(v) => sql::SqlParam::Int64(v); None => sql::SqlParam::Null },
+          sql::SqlParam::Text(self.station),
+          sql::SqlParam::Int(arch),
+          sql::SqlParam::Text(cid),
+        ], drop_named=false) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok((_, dropped)) => {
+            self.note_untracked_chat_row(1L, cid, arch~, session=if sess.length() > 0 { sess } else { j_str(cj, "session") }, thread=match j_opt_int64(cj, "thread") { Some(tv) if tv >= -2147483648L && tv <= 2147483647L => Some(tv.to_int()); _ => None }, named_dropped=dropped)
+            changed.push(cid)
+          }
+        }
+      }
+      base_codec::JsonParseResult::Err(_) => ()
+    }
+  }
+  sql::SqlResult::Ok(changed)
+}
+
 fn StationEvents::apply_sse_pin(
   self : StationEvents,
   b : sql::Burst,
@@ -38,27 +150,68 @@ fn StationEvents::apply_sse_pin(
 ) -> sql::SqlResult[Int] {
   let sess = match j_opt_str(payload, "session") { Some(s) => s; None => return sql::SqlResult::Ok(0) }
   let at_val = j_opt_u64(payload, "at")
+  let folder_val = pin_event_folder(payload)
+  // Maintain `shared_mark` `"pin"` / `"pinFolder"` so `id > session` precedence holds across unpin and reproject.
+  match upsert_shared_mark_in_burst(b, self.station, "pin", sess, match at_val { Some(v) => Some(v.to_string()); None => None }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
+  match upsert_shared_mark_in_burst(b, self.station, "pinFolder", sess, folder_val) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
   // (read whole before any is written: what is read is the rows as they were)
   match store::rows_typed(b.db, CHAT_OF_ID_OR_SESSION, [sql::SqlParam::Text(self.station), sql::SqlParam::Text(sess)], fn(r : sql::SqlRow) -> (Int, String, String) {
     (r.col_int(0), r.col_text(1), r.col_text(2))
   }) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => {
+      if rows.length() == 0 { return sql::SqlResult::Ok(1) }
+      let pairs : Array[(Int, String, String, Option[Int64], String)] = []
+      let mut need_read = false
+      for r in rows {
+        let r_sess = match base_codec::json_parse(r.2) {
+          base_codec::JsonParseResult::Ok(cj) => j_str(cj, "session")
+          _ => ""
+        }
+        if r_sess.length() > 0 && r_sess != r.1 { need_read = true }
+        pairs.push((r.0, r.1, r_sess, None, r.2))
+      }
+      // Only query `shared_mark` when a matched row has `id != session` (so `id > session` precedence is checked without adding an extra SELECT for `id == session`).
+      let marks : Map[String, String] = if need_read {
+        match shared_marks_in_burst(b, self.station, keys=Some(pin_pair_keys(pairs))) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(m) => m
+        }
+      } else {
+        Map::new()
+      }
       for ri in 0..<rows.length() {
         let (arch, cid, json) = rows[ri]
+        let r_sess = pairs[ri].2
+        let (eff_pin, eff_folder) : (Option[Int64], Option[String]) = if need_read {
+          let p_v : Option[Int64] = match pin_mark_of(marks, "pin", cid, r_sess) {
+            Some(s) => base_codec::parse_int64_str(s)
+            None => None
+          }
+          let f_v : Option[String] = if p_v.is_none() { pin_mark_of(marks, "pinFolder", cid, r_sess) } else { None }
+          (p_v, f_v)
+        } else {
+          (at_val, if at_val.is_none() { folder_val } else { None })
+        }
         match base_codec::json_parse(json) {
           base_codec::JsonParseResult::Ok(cj) => {
-            let updated = with_folder_mark(j_set_field(cj,"pinned",opt_i64_json(at_val)),pin_event_folder(payload))
+            let updated = with_folder_mark(j_set_field(cj, "pinned", opt_i64_json(eff_pin)), eff_folder)
             let stmt = "UPDATE chat SET json = ?1, pinned_at = ?2, pin_folder = " + store::chat_column_of("pin_folder", "?1") + ", made = CASE made WHEN 8 THEN -8 WHEN -8 THEN 8 ELSE made END WHERE station = ?3 AND archived = ?4 AND id = ?5"
             match put_chat_edit_named(b, self.station, cid, arch, updated, stmt, [
-              match at_val { Some(v) => sql::SqlParam::Int64(v); None => sql::SqlParam::Null },
+              match eff_pin { Some(v) => sql::SqlParam::Int64(v); None => sql::SqlParam::Null },
               sql::SqlParam::Text(self.station),
               sql::SqlParam::Int(arch),
               sql::SqlParam::Text(cid),
             ], drop_named=false) {
               sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
               sql::SqlResult::Ok((_, dropped)) => {
-                self.note_untracked_chat_row(1L, cid, arch~, session=j_str(cj, "session"), thread=cm_opt_int(cj, "thread"), named_dropped=dropped)
+                self.note_untracked_chat_row(1L, cid, arch~, session=j_str(cj, "session"), thread=match j_opt_int64(cj, "thread") { Some(tv) if tv >= -2147483648L && tv <= 2147483647L => Some(tv.to_int()); _ => None }, named_dropped=dropped)
                 changed_chats.push(cid)
               }
             }

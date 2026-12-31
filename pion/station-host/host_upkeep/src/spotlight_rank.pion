@@ -1,0 +1,333 @@
+// Pure handle-metadata ranking and filtering for macOS Spotlight fallback hits.
+// Never calls `real()` or `stat_raw_err`; consumes only `VerifiedFileHit` metadata collected
+// from opened directory/file handles during traversal.
+
+import "base_codec"
+import "station_common"
+
+struct VerifiedFileHit {
+  pub path : String
+  pub canon : String
+  pub dir : Bool
+  pub size : Int64
+  pub at : Int64
+  pub parent_id : (Int64, Int64)
+  pub entry : String
+}
+
+struct VerifiedRankCand {
+  hit : VerifiedFileHit
+  rank : Int
+  depth : Int
+}
+
+fn verified_rank_cand_le(a : VerifiedRankCand, b : VerifiedRankCand) -> Bool {
+  if a.rank != b.rank { return a.rank < b.rank }
+  a.depth <= b.depth
+}
+
+/// Bottom-up O(n log n) stable merge sort ordering by `(rank, depth)` only, matching
+/// `sort_file_rank_cands` so equal buckets preserve BFS / first-visited input order.
+fn sort_verified_rank_cands(items : Array[VerifiedRankCand]) -> Unit {
+  let n = items.length()
+  if n <= 1 { return }
+  let buf : Array[VerifiedRankCand] = []
+  for it in items { buf.push(it) }
+  let mut width = 1
+  while width < n {
+    let mut lo = 0
+    while lo < n {
+      let mid = if lo + width < n { lo + width } else { n }
+      let hi = if lo + width + width < n { lo + width + width } else { n }
+      let mut i = lo
+      let mut j = mid
+      let mut k = lo
+      while i < mid && j < hi {
+        if verified_rank_cand_le(items[i], items[j]) {
+          buf[k] = items[i]
+          i += 1
+        } else {
+          buf[k] = items[j]
+          j += 1
+        }
+        k += 1
+      }
+      while i < mid { buf[k] = items[i]; i += 1; k += 1 }
+      while j < hi { buf[k] = items[j]; j += 1; k += 1 }
+      lo = hi
+    }
+    for t in 0..<n { items[t] = buf[t] }
+    width = width + width
+  }
+}
+
+fn verified_entry_key(parent_id : (Int64, Int64), entry : String) -> String {
+  parent_id.0.to_uint64().to_string() + ":" + parent_id.1.to_uint64().to_string() + ":" + entry
+}
+
+/// Pure string-only equivalent of `file_search_make_listable` for verified fallback hits.
+/// Checks both display `path` and canonical `canon` against `protect`/`norm_protect` without `real()`.
+fn file_search_make_listable_verified(
+  home : String,
+  protect : Array[String],
+  norm_protect : Array[String],
+  pinned : Array[String],
+  personal_on : Bool,
+  writer : Bool,
+) -> (String, String) -> Bool {
+  let own : Array[String] = []
+  for d in FILE_SEARCH_PERSONAL { own.push(home + "/" + d) }
+  fn(p : String, c : String) -> Bool {
+    let in_own = {
+      let mut hit = false
+      for d in own {
+        if file_search_under(p, d) || file_search_under(c, d) {
+          hit = true
+          break
+        }
+      }
+      hit
+    }
+    if !((personal_on && in_own) || (!file_search_is_noisy(p, home) && !file_search_is_noisy(c, home))) {
+      return false
+    }
+    if under_protected_root(p, protect) ||
+    under_protected_root(c, protect) ||
+    under_protected_root(p, norm_protect) ||
+    under_protected_root(c, norm_protect) {
+      return false
+    }
+    if !personal_on && in_own { return false }
+    if writer { return true }
+    for r in pinned {
+      if file_search_under(p, r) { return true }
+    }
+    false
+  }
+}
+
+/// Ranks pre-verified fallback hits by `(rank, depth)` using the same early-stop, `proved_more`,
+/// and `content_skip_unverified` rules as `file_search_rank_group`, with zero `real()` or `stat_raw_err`.
+/// Deduplicates by both `(parent_id, entry)` and `path`.
+fn file_search_rank_verified_group(
+  home : String,
+  pinned : Array[String],
+  words : Array[String],
+  limit : Int,
+  writer : Bool,
+  raw_hits : Array[VerifiedFileHit],
+  init_left : Bool,
+  listable_verified : (String, String) -> Bool,
+  has_deadline : Bool,
+  walk_left : () -> Int64,
+  content_skipped : Bool = false,
+) -> (Option[base_codec::Json], Bool, Bool, ImmArray[String]) {
+  let mut left = init_left
+  let mut deadline_hit = false
+  let mut checked_first = false
+  if has_deadline {
+    if walk_left() <= 0L {
+      return (None, true, false, ImmArray::from_array([]))
+    }
+    checked_first = true
+  }
+  if limit <= 0 || words.length() == 0 || raw_hits.length() == 0 {
+    return (None, false, content_skipped && limit > 0 && words.length() > 0, ImmArray::from_array([]))
+  }
+  let first_word = station_common::ascii_lower(words[0])
+  let cands : Array[VerifiedRankCand] = []
+  for h in raw_hits {
+    let p = h.path
+    let named = station_common::ascii_lower(file_search_basename(p)).contains(first_word)
+    let mut is_app = false
+    if p.ends_with(".app") {
+      for a in FILE_SEARCH_APPS { if file_search_under(p, a) || file_search_under(h.canon, a) { is_app = true; break } }
+    }
+    let rank = (if named { 0 } else { 4 }) + (if is_app { 0 } else { 2 })
+    cands.push(VerifiedRankCand::{ hit: h, rank, depth: p.split("/").length() })
+  }
+  if has_deadline && walk_left() <= 0L {
+    left = true
+    deadline_hit = true
+  }
+  if !deadline_hit {
+    sort_verified_rank_cands(cands)
+    if has_deadline && walk_left() <= 0L {
+      left = true
+      deadline_hit = true
+    }
+  }
+  let seen_paths : Map[String, Bool] = Map::new()
+  let seen_entries : Map[String, Bool] = Map::new()
+  let ranked : Array[FileRanked] = []
+  let ranked_canons : Map[String, String] = Map::new()
+  let mut idx = if deadline_hit { cands.length() } else { 0 }
+  let mut finding_more = false
+  let mut witness_found = false
+  while idx < cands.length() {
+    let cur_rank = cands[idx].rank
+    let cur_depth = cands[idx].depth
+    while idx < cands.length() && cands[idx].rank == cur_rank && cands[idx].depth == cur_depth {
+      if has_deadline {
+        if checked_first {
+          checked_first = false
+        } else if walk_left() <= 0L {
+          left = true
+          deadline_hit = true
+          idx = cands.length()
+          break
+        }
+      }
+      let h = cands[idx].hit
+      idx += 1
+      let ekey = verified_entry_key(h.parent_id, h.entry)
+      if seen_paths.contains(h.path) || seen_entries.contains(ekey) || !listable_verified(h.path, h.canon) {
+        continue
+      }
+      seen_paths.set(h.path, true)
+      seen_entries.set(ekey, true)
+      if finding_more {
+        witness_found = true
+        left = true
+        idx = cands.length()
+        break
+      }
+      ranked_canons.set(h.path, h.canon)
+      ranked.push(FileRanked::{
+        path: h.path,
+        dir: h.dir,
+        size: if h.dir { 0L } else { h.size },
+        at: h.at,
+        rank: cur_rank,
+        depth: cur_depth,
+      })
+    }
+    if deadline_hit || (finding_more && left) { break }
+    if ranked.length() > limit || (ranked.length() >= limit && left) { break }
+    if ranked.length() == limit && !left {
+      finding_more = true
+    }
+  }
+  sort_ranked_files(ranked)
+  let take = if ranked.length() < limit { ranked.length() } else { limit }
+  let canons : Array[String] = []
+  for i in 0..<take {
+    match ranked_canons.get(ranked[i].path) {
+      Some(c) => canons.push(c)
+      None => ()
+    }
+  }
+  if has_deadline && walk_left() <= 0L {
+    left = true
+    deadline_hit = true
+  }
+  let proved_more = ranked.length() > limit || witness_found || (ranked.length() >= limit && init_left)
+  let content_skip_unverified = content_skipped && !deadline_hit && !proved_more
+  let group = file_search_build_group_json(home, pinned, writer, ranked, limit, left, content_skip_unverified)
+  (group, deadline_hit, content_skip_unverified, ImmArray::from_array(canons))
+}
+
+fn file_search_effective_spot_deps(
+  spot_deps : Option[SpotProbeDeps],
+  raw_home_env : Option[String],
+) -> SpotProbeDeps {
+  match spot_deps {
+    Some(d) if d.no_privacy_home || d.privacy_home.is_some() => d
+    Some(d) => SpotProbeDeps::{
+      run_probe: d.run_probe,
+      os_name: d.os_name,
+      apps_dirs: d.apps_dirs,
+      privacy_home: raw_home_env,
+      no_privacy_home: raw_home_env.is_none(),
+    }
+    None => SpotProbeDeps::{
+      run_probe: None,
+      os_name: None,
+      apps_dirs: None,
+      privacy_home: raw_home_env,
+      no_privacy_home: raw_home_env.is_none(),
+    }
+  }
+}
+
+fn file_search_rank_preflight_fallback(
+  pre : FileSearchPreflight,
+  helper_left : Bool,
+  deadline : Int64,
+  now_ms : () -> Int64,
+) -> (Option[base_codec::Json], Bool, Bool, Option[ImmArray[String]]) {
+  let protect = pre.protect.to_array()
+  let norm_protect = pre.norm_protect.to_array()
+  let pinned = pre.pinned.to_array()
+  let listable_verified = file_search_make_listable_verified(pre.home, protect, norm_protect, pinned, pre.personal_on, pre.writer)
+  let walk_left = fn() -> Int64 {
+    let rest = deadline - now_ms()
+    if rest <= 0L { 0L } else { rest }
+  }
+  let (g, dhit, csu, canons) = file_search_rank_verified_group(
+    pre.home, pinned, pre.words.to_array(), pre.limit, pre.writer,
+    pre.verified_hits.to_array(), pre.left || helper_left, listable_verified,
+    true, walk_left, content_skipped=pre.content_skipped,
+  )
+  (g, dhit, csu, Some(canons))
+}
+
+fn file_search_preflight_early_stats(pre : FileSearchPreflight) -> FileSearchStats {
+  if pre.cached_hit {
+    FileSearchStats::{
+      visited: 0,
+      max_depth: 0,
+      read_bytes: 0L,
+      complete: !pre.cached_incomplete,
+      from_cache: true,
+      cached_incomplete: pre.cached_incomplete,
+      spot_ms: 0L,
+      spot_deadline_hit: false,
+      hit_visit_cap: false,
+      cut: false,
+    }
+  } else {
+    FileSearchStats::{
+      visited: 0,
+      max_depth: 0,
+      read_bytes: 0L,
+      complete: !pre.spot_deadline_hit && !pre.cut,
+      from_cache: false,
+      cached_incomplete: false,
+      spot_ms: if pre.used_spot { pre.spot_only_ms } else { 0L },
+      spot_deadline_hit: pre.used_spot && pre.spot_timed_out,
+      hit_visit_cap: pre.hit_visit_cap,
+      cut: pre.cut,
+    }
+  }
+}
+
+fn file_search_preflight_aborted(
+  key : String,
+  t_now : Int64,
+  home : String,
+  writer : Bool,
+  pinned : Array[String],
+  protect : Array[String],
+  norm_protect : Array[String],
+  personal_on : Bool,
+  words_imm : ImmArray[String],
+  limit : Int,
+  ft0 : Int64,
+  end_us : Int64,
+  hit_deadline : Bool,
+) -> FileSearchPreflight {
+  let ms = (end_us - ft0) / 1000L
+  FileSearchPreflight::{
+    cached: None, cached_hit: false, cached_incomplete: false, searched: false,
+    typing_held: false, turn_id: 0, turn_tok: host_runtime::CancelToken::new(),
+    key, t_now, req_seq: 0L, home, writer,
+    pinned: ImmArray::from_array(pinned), protect: ImmArray::from_array(protect),
+    norm_protect: ImmArray::from_array(norm_protect), personal_on, words: words_imm, limit,
+    raw_paths: ImmArray::from_array([]), left: true, cut: true, read_err: false,
+    darwin_spot_fallback: false, verified_hits: ImmArray::from_array([]),
+    visited: 0, max_depth: 0, read_bytes: 0L, hit_visit_cap: false, content_skipped: false,
+    spot_ms: if ms < 0L { 0L } else { ms }, spot_only_ms: 0L, spot_end_us: end_us,
+    spot_deadline_hit: hit_deadline, spot_timed_out: false, used_spot: false,
+  }
+}

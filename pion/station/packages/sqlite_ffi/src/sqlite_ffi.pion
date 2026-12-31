@@ -3,6 +3,8 @@
 
 extern "C" fn stq_file_id(path : Ptr, dev : Ptr, ino : Ptr) -> Int
 extern "C" fn stq_file_stat(path : Ptr, dev : Ptr, ino : Ptr, size : Ptr, mtime_ns : Ptr) -> Int
+extern "C" fn stq_file_stat_kind(path : Ptr, dev : Ptr, ino : Ptr, size : Ptr, mtime_ns : Ptr) -> Int
+extern "C" fn stq_create_exclusive_file(path : Ptr, dev : Ptr, ino : Ptr) -> Int
 extern "C" fn stq_unlink_file(path : Ptr) -> Int
 extern "C" fn stq_fsync_file(path : Ptr) -> Int
 extern "C" fn stq_read_small_file(path : Ptr, buf : Ptr, cap : Int) -> Int
@@ -50,6 +52,52 @@ pub fn file_stat(path : String) -> Option[(String, Int64, Int64)] {
   let mtime_ns = unsafe { ptr_read_i64(out, 24L) }
   unsafe { ptr_free(out) }
   Some(("file:" + dev.to_string() + ":" + ino.to_string(), size, mtime_ns))
+}
+
+/// Raw `stq_file_stat_kind` result: `(code, file_id, size, mtime_ns)` where code is
+/// `1` = regular file, `0` = missing (`ENOENT`/`ENOTDIR`), `-2` = non-regular, `-1` = error.
+pub fn file_stat_kind_raw(path : String) -> (Int, String, Int64, Int64) {
+  if path == "" || path.contains("\u{0}") { return (-1, "", 0L, 0L) }
+  let out = unsafe { ptr_alloc(32L) }
+  let rc = unsafe { stq_file_stat_kind(
+    path.as_cstr(),
+    out,
+    ptr_offset(out, 8L),
+    ptr_offset(out, 16L),
+    ptr_offset(out, 24L),
+  ) }
+  let _ = path.length()
+  if rc != 1 {
+    unsafe { ptr_free(out) }
+    return (rc, "", 0L, 0L)
+  }
+  let dev = unsafe { ptr_read_i64(out, 0L) }
+  let ino = unsafe { ptr_read_i64(out, 8L) }
+  let size = unsafe { ptr_read_i64(out, 16L) }
+  let mtime_ns = unsafe { ptr_read_i64(out, 24L) }
+  unsafe { ptr_free(out) }
+  (1, "file:" + dev.to_string() + ":" + ino.to_string(), size, mtime_ns)
+}
+
+/// Raw `stq_create_exclusive_file` result: `(code, file_id)` where code is
+/// `1` = created exclusively, `0` = already exists (`EEXIST`), `-1` = error.
+pub fn create_exclusive_file_raw(path : String) -> (Int, String) {
+  if path == "" || path.contains("\u{0}") { return (-1, "") }
+  let out = unsafe { ptr_alloc(16L) }
+  let rc = unsafe { stq_create_exclusive_file(
+    path.as_cstr(),
+    out,
+    ptr_offset(out, 8L),
+  ) }
+  let _ = path.length()
+  if rc != 1 {
+    unsafe { ptr_free(out) }
+    return (rc, "")
+  }
+  let dev = unsafe { ptr_read_i64(out, 0L) }
+  let ino = unsafe { ptr_read_i64(out, 8L) }
+  unsafe { ptr_free(out) }
+  (1, "file:" + dev.to_string() + ":" + ino.to_string())
 }
 
 /// Removes a file if present; returns `true` when deleted or already absent.

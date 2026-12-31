@@ -928,7 +928,7 @@ test "2B-2.5: Strict GET /threads/<id>/entries validator across foreground fetch
     "{\"last\":1,\"entries\":[{\"thread\":7,\"n\":1.0}]}",
     "{\"last\":1,\"entries\":[{\"thread\":7,\"n\":\"1\"}]}",
   ]
-  core.events.dirty_threads.set(7, true)
+  core.events.dirty_threads.set(7L, true)
   let entries_before = sim.entry_count(DA_ST1, 7)
   for i in 0..<bad_payloads.length() {
     let raw = bad_payloads[i]
@@ -951,7 +951,7 @@ test "2B-2.5: Strict GET /threads/<id>/entries validator across foreground fetch
     let _ = rt.run_ready()
     downgrade_admission_must(got_err == "malformed_thread_entries", "fetch_thread_k rejects " + raw + ", got " + got_err)
     downgrade_admission_must(!core.can_read_station_key(DA_ST1, "chat:" + DA_ST1 + "/7"), "malformed payload NEVER confirms chat:<st>/7")
-    downgrade_admission_must(core.events.dirty_threads.get(7).is_some(), "malformed payload NEVER clears dirty_threads")
+    downgrade_admission_must(core.events.dirty_threads.get(7L).is_some(), "malformed payload NEVER clears dirty_threads")
   }
 
   // [Opus P1-4] Idle `prefetch_idle_k` MUST ALSO reject cross-thread & overflow payloads with 0 DB writes!
@@ -989,7 +989,7 @@ test "2B-2.5: Strict GET /threads/<id>/entries validator across foreground fetch
     })
   })
   let _ = rt.run_ready()
-  downgrade_admission_must(empty_ok && core.can_read_station_key(DA_ST1, "chat:" + DA_ST1 + "/7") && core.events.dirty_threads.get(7).is_none(), "valid empty payload accepted & confirmed")
+  downgrade_admission_must(empty_ok && core.can_read_station_key(DA_ST1, "chat:" + DA_ST1 + "/7") && core.events.dirty_threads.get(7L).is_none(), "valid empty payload accepted & confirmed")
 
   // Valid non-empty list via `prefetch_idle_k` commits cleanly!
   next_body = "{\"last\":2,\"entries\":[{\"thread\":7,\"n\":2,\"ts\":1700000010000,\"body\":\"verified-idle\"}]}"

@@ -774,6 +774,8 @@ test "seal_batch allows more than 8 total snapshot refreshes across distinct CAS
     if method == "PUT" && named.contains("/objects/cas/") { cas_puts += 1 }
     base_send(method, url, headers, body)
   })
+  // Setup split populated idx-cache; clear it so each distinct bucket performs a cold remote leaf GET for rotation injection.
+  w10j7_clear_idx_cache(rig.root)
   let (receipts, took) = match cloud.seal_batch_taking(rig.db, t, "ws", ["s1"]) {
     Ok(v) => v
     Err(e) => panic("seal across 10 per-entry leaf rotations failed: " + e)

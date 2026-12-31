@@ -122,8 +122,10 @@ test "chat list reuse: a list read again with nothing told reuses its body until
   // (one below the window pinned here alone: no row of it was read, nothing to read again)
   marks.pins.set(LR_ST + ":c-3", 8000L)
   lr_must(!lr_again(s, db, memo, marks, 40, "pin below"), "a pin below the window reads nothing")
+  // R9 P1-3: marks_fingerprint always includes effective read watermark even when db_unread is explicit,
+  // so mentionedSeq clears/restores properly on read-mark updates.
   marks.reads.set(LR_ST + ":145", 1)
-  lr_must(!lr_again(s, db, memo, marks, 40, "read mark"), "an explicit unread keeps the body")
+  lr_must(lr_again(s, db, memo, marks, 40, "read mark"), "a read mark invalidates the row fingerprint for mentionedSeq")
   mt_run(db, "UPDATE chat SET unread = NULL WHERE id = 'c-45'")
   lr_must(lr_again(s, db, memo, marks, 40, "unread removed"), "the list now uses the read mark")
   marks.reads.set(LR_ST + ":145", 4)

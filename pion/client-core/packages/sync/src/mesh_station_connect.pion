@@ -229,7 +229,7 @@ fn is_non_refused_mesh_loss(e : effect::EffectError) -> Bool {
 }
 
 fn retired_mesh_error() -> effect::EffectError {
-  mesh::MeshError::new("mesh", mesh::say("closed"), cause="retired").to_effect_error()
+  mesh::MeshError::new("mesh", mesh::say("closed"), cause="retired", kind="closed").to_effect_error()
 }
 
 /// Race `link.admitted_k` against `link.retiring_k` (never `link.gone`, so explicit admission

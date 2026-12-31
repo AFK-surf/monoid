@@ -324,9 +324,11 @@ fn ClientCore::chat_reads_now(self : ClientCore, ident : String, pairs : Array[(
   let bring_pairs : Array[(String, String)] = []
   let fences : Map[String, (Int64, Int64)] = Map::new()
   let stations : Array[String] = []
+  let room_ops : Array[(String, String, Bool)] = []
+  let closed : Array[(String, String)] = []
   for p in pairs {
     if !was.contains(p) {
-      self.transcript_room_opened(p.0, p.1, true)
+      room_ops.push((p.0, p.1, true))
       if !bring_pairs.contains(p) {
         bring_pairs.push(p)
         fences.set(p.0, self.tr_fence(p.0))
@@ -338,13 +340,15 @@ fn ClientCore::chat_reads_now(self : ClientCore, ident : String, pairs : Array[(
   }
   for p in was {
     if !pairs.contains(p) {
-      self.transcript_room_opened(p.0, p.1, false)
-      self.transcript_unwatched_cleanup(p.0, p.1)
+      room_ops.push((p.0, p.1, false))
+      closed.push(p)
       if !stations.contains(p.0) {
         stations.push(p.0)
       }
     }
   }
+  self.transcript_room_opened_many(room_ops)
+  for p in closed { self.transcript_unwatched_cleanup(p.0, p.1) }
   for st in stations {
     self.transcript_wants_again(st)
   }

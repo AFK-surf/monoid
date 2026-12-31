@@ -1,0 +1,299 @@
+// Synchronize `ClientCore::viewer_marks` from whole or scoped `GET /chats?marks=1` payloads
+// with exact per-key `(station, target, kind)` pending tracking and collision-free station isolation.
+import "base_codec"
+import "views"
+
+enum ViewerMarkTarget {
+  Thread(Int64)
+  Pin(String)
+}
+
+fn ClientCore::sync_viewer_marks_from_payload(
+  self : ClientCore,
+  station : String,
+  payload : base_codec::Json,
+  is_whole : Bool,
+  affected : Array[String],
+  scoped_sessions : Array[String],
+  scoped_threads : Array[Int64],
+  from_db~ : Bool = false,
+) -> Unit {
+  let prefix = station + ":"
+  let marks = self.viewer_marks
+  let before : Map[Int64, (Option[Int], Bool, Bool, Bool, Option[Int])] = Map::new()
+  let pins : Map[String, Option[Int64]] = Map::new()
+  let order : Array[ViewerMarkTarget] = []
+  let value = fn(tid : Int64) -> (Option[Int], Bool, Bool, Bool, Option[Int]) {
+    let tid_s = tid.to_string()
+    let key = prefix + tid_s
+    (
+      views::viewer_read_of(marks, station, tid_s),
+      marks.kept.contains(key),
+      views::viewer_hidden_of(marks, station, tid_s) == Some(true),
+      marks.muted.contains(key),
+      marks.mentioned.get(key),
+    )
+  }
+  let remember = fn(tid : Int64) -> Unit {
+    if !before.contains(tid) { before.set(tid, value(tid)) }
+  }
+  let touch = fn(tid : Int64) -> Unit {
+    remember(tid)
+    order.push(ViewerMarkTarget::Thread(tid))
+  }
+  let pin = fn(id : String) -> Unit {
+    if !pins.contains(id) { pins.set(id, views::viewer_pin_of(marks, station, id, "")) }
+    order.push(ViewerMarkTarget::Pin(id))
+  }
+  // A read in flight or parked stays over what the station said before it came.
+  let held_pref = station + "\u{01}"
+  let asked_now : Map[String, Int64] = Map::new()
+  for hk in self.read_recovery.held_reads_i64.keys() {
+    match self.read_recovery.held_reads_i64.get(hk) { Some(h) => asked_now.set(hk, h); None => () }
+  }
+  for hk in self.read_recovery.held_reads.keys() {
+    if !asked_now.contains(hk) {
+      match self.read_recovery.held_reads.get(hk) { Some(h) => asked_now.set(hk, h.to_int64()); None => () }
+    }
+  }
+  for hk in self.read_recovery.parked.keys() {
+    match self.read_recovery.get_queued_i64(hk) {
+      Some(q) if q > asked_now.get(hk).unwrap_or(-1L) => asked_now.set(hk, q)
+      _ => ()
+    }
+  }
+  let overlays : Array[(Int64, Int64)] = []
+  for hk in asked_now.keys() {
+    if hk.starts_with(held_pref) {
+      match (base_codec::parse_int64_str(hk.slice(held_pref.length(), hk.length())), asked_now.get(hk)) {
+        (Some(tid), Some(held)) => {
+          remember(tid)
+          overlays.push((tid, held))
+        }
+        _ => ()
+      }
+    }
+  }
+  let flags = [("kept", marks.kept), ("hidden", marks.hidden), ("muted", marks.muted)]
+  if is_whole {
+    if let Some(rks) = marks.st_read_keys.get(station) {
+      for th_s in rks.keys() {
+        if let Some(tid) = base_codec::parse_int64_str(th_s) { remember(tid) }
+      }
+    }
+    if let Some(hks) = marks.st_hidden_keys.get(station) {
+      for th_s in hks.keys() {
+        if let Some(tid) = base_codec::parse_int64_str(th_s) { remember(tid) }
+      }
+    }
+    if let Some(pks) = marks.st_pin_keys.get(station) {
+      for pid in pks.keys() { pins.set(pid, views::viewer_pin_of(marks, station, pid, "")) }
+    }
+    for keys in [marks.reads.keys(), marks.kept.keys(), marks.hidden.keys(), marks.muted.keys(), marks.mentioned.keys()] {
+      for k in keys {
+        if k.starts_with(prefix) && base_codec::parse_int64_str(k.slice(prefix.length(), k.length())) is Some(tid) {
+          let tid_s = tid.to_string()
+          let has_st_r = match marks.st_read_keys.get(station) { Some(ks) => ks.contains(tid_s); None => false }
+          let has_st_h = match marks.st_hidden_keys.get(station) { Some(ks) => ks.contains(tid_s); None => false }
+          if !marks.raw_reads_mirror.contains(k) || !marks.raw_hidden_mirror.contains(k) ||
+          has_st_r || has_st_h ||
+          marks.kept.contains(k) || marks.muted.contains(k) || marks.mentioned.contains(k) {
+            remember(tid)
+          }
+        }
+      }
+    }
+  }
+  self.note_confirmed_marks_payload(station, payload, is_whole, scoped_threads)
+  let mentioned_known = base_codec::json_get(payload, "mentioned") is Some(base_codec::Json::Obj(_))
+  if is_whole {
+    for tid in before.keys() {
+      let tid_s = tid.to_string()
+      let key = prefix + tid_s
+      marks.clear_read_key(station, tid_s, clear_pending=true)
+      marks.clear_hidden_key(station, tid_s, clear_pending=true)
+      if mentioned_known { marks.mentioned.remove(key) }
+      marks.kept.remove(key)
+      marks.muted.remove(key)
+    }
+    // Clear pins using the per-station target set so `"a:b"` NEVER wipes `"a:b:chat"`.
+    if let Some(pks) = marks.st_pin_keys.get(station) {
+      let all_ids = pks.keys()
+      for id in all_ids {
+        pins.set(id, pins.get(id).unwrap_or(views::viewer_pin_of(marks, station, id, "")))
+        marks.clear_pin_key(station, id, clear_pending=true)
+      }
+    }
+    // Also clear any raw external pin keys belonging to this station (not mirrored by another station).
+    if from_db {
+      for pair in marks.take_unmirrored_pins(station) {
+        pins.set(pair.0, pair.1)
+      }
+      marks.clear_pending_for_station(station)
+    }
+    for k in marks.dismissed.keys() {
+      if k.starts_with(prefix) { marks.dismissed.remove(k) }
+    }
+  } else {
+    // Scoped sync: ONLY clear the exact `(station, target, kind)` keys present in scope.
+    for ti in 0..<scoped_threads.length() {
+      let tid = scoped_threads[ti]
+      let tid_s = tid.to_string()
+      touch(tid)
+      let tk = prefix + tid_s
+      marks.clear_read_key(station, tid_s, clear_pending=true)
+      marks.clear_hidden_key(station, tid_s, clear_pending=true)
+      self.viewer_marks.kept.remove(tk)
+      self.viewer_marks.muted.remove(tk)
+      let dpref = tk + ":"
+      let dks = self.viewer_marks.dismissed.keys()
+      for di in 0..<dks.length() {
+        if dks[di].starts_with(dpref) {
+          self.viewer_marks.dismissed.remove(dks[di])
+        }
+      }
+    }
+    for si in 0..<scoped_sessions.length() {
+      let sess = scoped_sessions[si]
+      if sess.length() > 0 {
+        pin(sess)
+        marks.clear_pin_key(station, sess, clear_pending=true)
+      }
+    }
+  }
+  match base_codec::json_get(payload, "reads") {
+    Some(base_codec::Json::Obj(fs)) => {
+      for i in 0..<fs.length() {
+        let (th_s, val_j) = fs[i]
+        match (base_codec::parse_int64_str(th_s), parse_read_mark_json_i64(val_j)) {
+          (Some(th_i64), Some(seq_i64)) => {
+            touch(th_i64)
+            marks.set_read_i64_seq(station, th_i64, seq_i64, from_db=from_db)
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  match base_codec::json_get(payload, "mentioned") {
+    Some(base_codec::Json::Obj(fs)) => {
+      for i in 0..<fs.length() {
+        let (th_s, val_j) = fs[i]
+        match (base_codec::parse_int64_str(th_s), val_j) {
+          (Some(th_i64), base_codec::Json::Num(n, _)) => {
+            touch(th_i64)
+            marks.set_mentioned_i64(station, th_i64, n.to_int())
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  match base_codec::json_get(payload, "pins") {
+    Some(base_codec::Json::Obj(fs)) => {
+      for i in 0..<fs.length() {
+        let (sess, val_j) = fs[i]
+        match val_j {
+          base_codec::Json::Num(n, repr) => {
+            let at_v = if repr.length() > 0 && !repr.contains(".") {
+              match base_codec::parse_int64_str(repr) {
+                Some(v) => v
+                None => n.to_int64()
+              }
+            } else {
+              n.to_int64()
+            }
+            pin(sess)
+            marks.set_pin(station, sess, Some(at_v), from_db=from_db)
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  for field in flags {
+    match base_codec::json_get(payload, field.0) {
+      Some(base_codec::Json::Arr(xs)) => {
+        for x in xs {
+          if x is base_codec::Json::Num(n, repr) {
+            let th_i64 = if repr.length() > 0 && !repr.contains(".") {
+              base_codec::parse_int64_str(repr).unwrap_or(n.to_int64())
+            } else {
+              n.to_int64()
+            }
+            touch(th_i64)
+            if field.0 == "hidden" {
+              marks.set_hidden_i64(station, th_i64, true, from_db=from_db)
+            } else {
+              field.1.set(prefix + th_i64.to_string(), true)
+            }
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  // Re-apply in-flight held reads so those exact keys stay in `pending_reads`.
+  for row in overlays {
+    touch(row.0)
+    marks.set_read_i64_seq(station, row.0, row.1, from_db=false)
+  }
+  match base_codec::json_get(payload, "dismissed") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for i in 0..<xs.length() {
+        match xs[i] {
+          base_codec::Json::Str(dk) => {
+            if dk.length() > 0 {
+              self.viewer_marks.dismissed.set(prefix + dk, true)
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  match base_codec::json_get(payload, "selves") {
+    Some(base_codec::Json::Arr(xs)) => {
+      let next_selves : Array[String] = []
+      for i in 0..<xs.length() {
+        match xs[i] {
+          base_codec::Json::Str(s) => if s.length() > 0 { next_selves.push(s) }
+          _ => ()
+        }
+      }
+      if next_selves.length() > 0 && !str_arrays_equal_cc(self.viewer_marks.selves, next_selves) {
+        let prev = self.viewer_marks
+        self.viewer_marks = views::ViewerMarks::{ ..prev, selves: next_selves }
+        self.rows_memo = views::RowsMemo::new()
+        self.clear_dirty_rows()
+        self.events.set_viewer_selves(next_selves)
+        let eks = self.extra_events.keys()
+        for i in 0..<eks.length() {
+          match self.extra_events.get(eks[i]) {
+            Some(ev) => ev.set_viewer_selves(next_selves)
+            None => ()
+          }
+        }
+      }
+    }
+    _ => ()
+  }
+  if pins.length() == 0 && before.length() <= 1 {
+    if before.length() == 1 {
+      let tid = before.keys()[0]
+      if before.get(tid) is Some(old) && old != value(tid) { self.mark_thread_rows_dirty_i64(station, tid) }
+    }
+  } else {
+    self.flush_viewer_mark_changes(station, order, before, value, pins, marks.pins, prefix)
+  }
+  for i in 0..<affected.length() {
+    let tag = affected[i]
+    if !tag.starts_with("thread:") && !tag.starts_with("dismissed:") {
+      self.mark_row_dirty(station, tag)
+    }
+  }
+}

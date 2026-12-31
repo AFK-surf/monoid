@@ -76,6 +76,7 @@ test "refusals: a login's code sent from Slack that the login does not take is t
   let ev = host_connects::ConnectInboundEvent::{
     kind: "slack-login-code", connect_id: "sl-1", workspace: "ws1", surface: "slack:T1", channel: "C1", thread_ts: "1.1", message_ts: "1.5", author: "U1", text: "998877",
     attachments: None, is_mention: false, bind_runtime: "", bind_profile: "", explicit_runtime: "", explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false, open_thread_id: "", message_position: "",
+    card_choices: [],
   }
   let slc = SlackLoginCodeLocal::{ ev, home: "ws1", channel: "C1", thread: "1.1", asked: "1.5", user: "U1", code: "998877", ok_job: job, err_job: SlackPressJob::{ ..job, tell: "Unconfirmed" }, answered: None }
   handle_slack_login_code_with_answer(db, pool, slc, fn(_card : base_codec::Json, _c : String, _w : String, done : (Result[Unit, String]) -> Unit) -> Unit { done(Err("The login did not take it: this login has ended")) })

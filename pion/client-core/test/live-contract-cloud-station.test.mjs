@@ -988,7 +988,7 @@ class Loopback {
       if (!Array.isArray(body?.resourceSpans)) {
         return this.#refuse(res, "/v1/telemetry/traces: no OTLP resources", 400, "invalid_request");
       }
-      return this.#json(res, 200, { accepted: true });
+      return this.#json(res, 202, { ok: true });
     }
     // a desktop or web app in front or not (`api.ts` `/v1/presence`, `account.ts` `presence`): answered 204 alone
     if (method === "POST" && p === "/v1/presence") {

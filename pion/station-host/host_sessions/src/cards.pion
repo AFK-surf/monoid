@@ -434,7 +434,7 @@ fn close_card_in_tx_db(db : sql_db::Db, tid_i64 : Int64, n_i64 : Int64, option :
 // `within`: what the choice does to the store itself, in the same transaction (a failure leaves the card open): a
 // `schedulingPolicy` card closes no other way (scheduling_proposals.pion).
 // `chosen`: the words a turn's need says of the choice (store.ts `closeCard`: `station.card.chosen`, in who chose's language).
-fn close_card_in_tx_db_matched(db : sql_db::Db, tid_i64 : Int64, n_i64 : Int64, option : String, viewer : String, now_ms : Int64, option_id : Option[String], hooks : Option[HookFeed] = None, chosen_words~ : (String) -> String = fn(label : String) -> String { label }, told~ : Option[MemberEvents] = None, within~ : Option[(sql_db::Db, Option[String]) -> Result[Unit, sql_db::SqlError]] = None) -> Result[(String, String, Option[String]), sql_db::SqlError] {
+fn close_card_in_tx_db_matched(db : sql_db::Db, tid_i64 : Int64, n_i64 : Int64, option : String, viewer : String, now_ms : Int64, option_id : Option[String], hooks : Option[HookFeed] = None, chosen_words~ : (String) -> String = fn(label : String) -> String { label }, told~ : Option[MemberEvents] = None, within~ : Option[(sql_db::Db, Option[String]) -> Result[Unit, sql_db::SqlError]] = None, check_closed_after~ : Bool = false) -> Result[(String, String, Option[String]), sql_db::SqlError] {
   let id = sql_db::int64_to_json(tid_i64)
   let n = sql_db::int64_to_json(n_i64)
   // (what this closing says changed: `[]` where it closed nothing)
@@ -452,7 +452,7 @@ fn close_card_in_tx_db_matched(db : sql_db::Db, tid_i64 : Int64, n_i64 : Int64, 
     if within is None && sched_card_ask(card) is Some(_) { return Err(reject("a scheduling policy is confirmed in the app alone")) }
     if within is None && label_share_card_ask(card) is Some(_) { return Err(reject("a labels and shares change is confirmed in the app alone")) }
     if t.first("SELECT 1 FROM closed_cards WHERE thread=?1 AND n=?2", [id, n])?.is_some() { return Ok(("", matched_label, matched_id)) }
-    if card_ended_after_in_tx(t, id, n)? { return Err(reject("the card has changed")) }
+    if card_ended_after_in_tx(t, id, n)? || (check_closed_after && plugin_card_closed_after_in_tx(t, id, n)?) { return Err(reject("the card has changed")) }
     let now = sql_db::int64_to_json(now_ms)
     let author = sql_db::row_val(row, "author")
     let card_ts = text_column(row, "ts")
@@ -623,6 +623,7 @@ fn close_card(w : World, db : sql_db::Db, thread : String, body : String, viewer
     }
     Err(err) => if err.message == "card does not offer that choice" || err.message == "the card has changed" {
       if err.message == "the card has changed" {
+        match owner { Some(o) => plugin_card_ended(db, home_workspace(w, o.data).unwrap_or(""), tid_i64, n_i64, "superseded"); None => () }
         match (mcp_card, owner) {
           (Some((m, _, _)), Some(o)) => m.prune_ended_in_thread(w, db, o.data, Some(tid_i64.to_int()))
           _ => ()

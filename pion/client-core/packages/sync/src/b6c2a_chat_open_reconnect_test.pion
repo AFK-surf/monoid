@@ -136,6 +136,9 @@ fn B6c2aSql::new(rt : effect::Runtime) -> B6c2aSql {
       trows.remove(p_str(p, 0) + ":" + p_int(p, 1).to_string())
       return inner.answer(op, args)
     }
+    if stmt == store::sql_chat_materialize_unread_null() {
+      return shell::AskResult::Ok(base_codec::json_int(0))
+    }
     if stmt == store::sql_chat_set_unread() || stmt == store::sql_chat_set_unread_legacy_json() {
       let is_legacy = stmt == store::sql_chat_set_unread_legacy_json()
       let read_up_to = p_int(p, 0)

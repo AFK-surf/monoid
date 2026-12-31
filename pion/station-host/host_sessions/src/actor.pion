@@ -469,7 +469,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       if view is Ready(_) { remoting.events.overviews.emails = batch.emails.after_view(viewer.is_none()) }
       view
     }
-    let connects_door = ConnectsDoor::new(data,stop,box,connect_pool,plane,group_bridge.clone())
+    let connects_door = ConnectsDoor::new(data,stop,box,connect_pool,plane,group_bridge.clone(),plugins~,vault~)
     // (what a stall within an overview, the accounts' round or the share actor's words was on: actor_watch.pion)
     let phase = fn(p : Int) -> Unit { watch.at_phase(p) }
     let publish = profiles.publisher(db,owner,fn() -> Unit { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation, phase~) }, phase~)
@@ -1699,7 +1699,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(AgentOpening(key, step)) => owner.failover.spans.sends.opening_step(key, step)
               Some(LetterWent(raw)) => letter_went(db, owner, data, raw, clock_now_ms(w))
               Some(SharesChanged(raw)) => { actor_handle_shares_changed(w, db, data, owner, remoting, admin, raw); hear(s, hearers_of_raw(db, raw)) }
-              Some(ConnectsChanged) => { let _ = connects_reload.send(host_connects::ConnectsCtl::Reload) }
+              Some(ConnectsChanged) => { let _ = connects_reload.send(host_connects::ConnectsCtl::Reload); host_plugins::connects_changed() }
               Some(ConnectsDone(done)) => { directory_soon(moves); if connects_door.done(w,s,engine,db,owner,done,overview_for,connects_reload,publish,profiles.pending_overviews) { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } } }
               Some(RelayClaim(req)) => { let _ = req.reply.send(claim_relay_slot(db,owner,connects_door.relay_claims,req.key,req.token,req.cancelled,req.surface,req.ws_scope,req.home,req.channel,req.thread_ts,req.connect,req.session)) }
               Some(RelayRelease(session,key,token)) => release_relay_slot(owner,connects_door.relay_claims,session,key,token)
@@ -1710,8 +1710,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(PostSaid(said)) => { said.answer(db,owner); hear(s, station_store::sessions_waiting_for(db, said.tid, said.n)) }
               Some(KeptWrite(receipt,step)) => kept_write_step(Some(w),db,receipt,step)
               Some(RelayOriginPosted(req)) => { let _ = req.reply.send(keep_relay_origin(w,db,req)) }
-              Some(ConnectsPause(ids,reply)) => pause_connects(w,pausing,connects_reload,ids,reply)
-              Some(ConnectsResume) => { let _ = connects_reload.send(host_connects::ConnectsCtl::Resume) }
+              Some(ConnectsPause(op_id,ids,reply)) => pause_connects(w,s,data,home_workspace(w,data).unwrap_or(""),pausing,connects_reload,connect_inbound,op_id,ids,reply)
+              Some(ConnectsResume(op_id)) => resume_connects_op(op_id, connects_reload)
               Some(ConnectsFenced) => start_connects(s)
               Some(PluginClaimsChanged) => end_reverted_claims(w,db,owner,jobs)
               Some(JobFenceReady) => match fence_probe.ready_result() {
@@ -1722,7 +1722,6 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 }
                 Cancelled | Pending => ()
               }
-              Some(ConnectsResumeOne(id)) => { let _ = connects_reload.send(host_connects::ConnectsCtl::ResumeOne(id)) }
               Some(LocalEventsOpen(query, last_id, out, ch)) => {
                 remoting.events.open_local_async(query, last_id, out, ch)
               }
@@ -1820,11 +1819,19 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 catch_up.begin(owner.mono_ms())
               }
               // (a pause's end: what the paused connects took before it is in the store now)
-              Some(ConnectInbound(ev)) if ev.kind == "drained" || ev.kind == "undrained" => match pausing.get(ev.connect_id) { Some(reply) => { let _ = pausing.remove(ev.connect_id); let _ = reply.send(ev.kind == "drained") }; None => () }
+              Some(ConnectInbound(ev)) if ev.kind == "drained" || ev.kind == "undrained" => finish_pause_marker(pausing, ev.connect_id, ev.kind == "drained")
               // (a connect moved here whose chats are still on their way: kept for them, in order: connects_awaiting_live.pion)
               Some(ConnectInbound(ev)) if keep_for_awaited(data, ev) => ()
               Some(ConnectInbound(ev)) if ev.kind == "slack-stop" => take_slack_stop(w, db, data, owner, remoting, connects, plane, connect_pool, waits, stop, ev)
               Some(ConnectInbound(ev)) if ev.kind == "cap-action" => handle_feishu_cap_action_inbound(w, s, engine, db, owner, remoting, connects, plane, connect_pool, waits, stop, ev)
+              Some(ConnectInbound(ev)) if ev.kind == "plugin-card" => {
+                // Route cross-station first so remote plugin-card answers reach the owning station (P1-06).
+                if maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, connect_pool, waits, stop, ev, owner_box=Some(owner.box), groups=Some(owner.group_bridge)) is ConnectInboundRoute::Local {
+                  if plugin_card_pressed(db, clock_now_ms(w), ev, home_ws=home_workspace(w, data).unwrap_or(""), told=Some(remoting.events)) {
+                    match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
+                  }
+                }
+              }
               Some(ConnectInbound(ev)) if ev.kind == "slack-press" => {
                 if slack_pressed(w, s, engine, db, data, owner, remoting, connects, plane, connect_pool, waits, stop, slack_answered, ev, owner_box=Some(owner.box), groups=Some(owner.group_bridge)) {
                   match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
@@ -2379,6 +2386,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(GoingOn(ticket,going)) => machine.going_on(w,s,db,owner,waits,remoting.events,ticket,going)
               Some(Answer(key,turn,text)) => heard_answer(owner,key,turn,text)
               Some(ToolsLost(key,turn,why)) => heard_tools_lost(owner,key,turn,why)
+              Some(ExitWords(key,turn,words)) => heard_exit_words(owner,key,turn,words)
               Some(CodedNotice(key,turn,word)) => coded_turn_notice(w,db,owner,key,turn,word)
               Some(Worked(key,turn)) => { owner.failover.worked.set(key,turn); ledger_note_worked(owner,key,turn) }
               Some(OverloadNotice(key,turn)) => overloaded_mid_turn(w,db,owner,key,turn)
@@ -2699,6 +2707,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       prep_ready.close()
       host_runtime::cancel(owner.runners_stop)
       host_runtime::cancel(stop)
+      // Wake `catalog_watcher` from `PlaneSaidLatch::wait_timeout` immediately on stop (matches `cards_roster.close()`).
+      match plane_said { Some(l) => l.close(); None => () }
       if !suppress_host_daemons { host_upkeep::agent_scope_prober_stop() }
       connect_inbound.close()
       owner.notices.bell.bell.close()

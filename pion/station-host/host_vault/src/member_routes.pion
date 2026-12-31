@@ -73,7 +73,7 @@ pub fn VaultDoor::member(self : VaultDoor, w : World, m : Member, method : Strin
   let home = match station_cloud_home(w, self.data) { Some(h) => h; None => "" }
   let files = host_native::cloud_files(w)
   let now_ms = clock_now_ms(w)
-  let db = match sql_db::Db::attach(self.actor.path, wait_ms=2000) { Ok(d) => d; Err(_) => return said(503, "vault_unavailable", "vault storage unavailable") }
+  let db = match self.foreground_db() { Ok(d) => d; Err(_) => return said(503, "vault_unavailable", "vault storage unavailable") }
   let pairs = query_pairs(query)
   let personal = [false]
   let answer = self.route_with(
@@ -127,7 +127,7 @@ fn VaultDoor::member_with(
   now_ms_fn : Option[() -> Int64] = None,
   files : Option[station_cloud::CloudFs] = None,
 ) -> (Int, String) {
-  let db = match sql_db::Db::attach(self.actor.path, wait_ms=2000) { Ok(d) => d; Err(_) => return said(503, "vault_unavailable", "vault storage unavailable") }
+  let db = match self.foreground_db() { Ok(d) => d; Err(_) => return said(503, "vault_unavailable", "vault storage unavailable") }
   let answer = self.route_with(db, m, method, rest, query_pairs(query), raw, now_ms, home, plain_fn, lock_fn, told=told, chains_fn=chains_fn, own_chains_fn=own_chains_fn, chain_paths_fn=chain_paths_fn, cancel=cancel, prepare_pending_fn=prepare_pending_fn, now_ms_fn=now_ms_fn, files=files)
   db.close()
   answer

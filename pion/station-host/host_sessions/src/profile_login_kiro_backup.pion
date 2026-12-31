@@ -166,6 +166,28 @@ fn kiro_apply_mac_home(home : String, os_name : String) -> Result[Option[(String
   Ok(Some((auth_home, !existed)))
 }
 
+// On macOS, whoami and chat --list-models read the sign-in under HOME even with KIRO_DATA_DIR set.
+fn kiro_check_env(home : String, explicit_home : String, machine : Bool, os : String, real_home : String) -> Result[Map[String, String], String] {
+  let env : Map[String, String] = Map::new()
+  env.set("KIRO_HOME", home + "/kiro")
+  env.set("XDG_DATA_HOME", home + "/kiro/data")
+  env.set("KIRO_DATA_DIR", kiro_data_dir(home))
+  env.set("KIRO_NO_AUTO_UPDATE", "1")
+  env.set("KIRO_DISABLE_TELEMETRY", "1")
+  if explicit_home != "" {
+    env.set("HOME", explicit_home)
+  } else if !machine && station_drivers::is_macos_os(os) {
+    let exists = fn(path : String) -> Bool { station_sys::lstat_raw(path).is_some() }
+    if !station_drivers::is_legacy_mac_kiro(home, real_home, "/", exists) {
+      match kiro_apply_mac_home(home, os)? {
+        Some((dir, _)) => env.set("HOME", dir)
+        None => ()
+      }
+    }
+  }
+  Ok(env)
+}
+
 fn kiro_data_dir(home : String) -> String { home + "/kiro/data/kiro-cli" }
 fn kiro_aside_name(name : String) -> String { name + ".before-sign-in" }
 

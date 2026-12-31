@@ -127,6 +127,118 @@ int32_t stq_file_stat(const char *path, int64_t *out_dev, int64_t *out_ino, int6
     return 1;
 }
 
+/*
+ * Returns:
+ *   1  = regular file with non-zero inode (fills out_*)
+ *   0  = truly missing (ENOENT / ENOTDIR)
+ *  -2  = non-regular file or zero inode
+ *  -1  = transient or other stat error (EIO, EMFILE, ENFILE, EBUSY, EACCES, ...)
+ */
+int32_t stq_file_stat_kind(const char *path, int64_t *out_dev, int64_t *out_ino, int64_t *out_size, int64_t *out_mtime_ns) {
+    if (!path || !path[0] || !out_dev || !out_ino || !out_size || !out_mtime_ns) return -1;
+#ifdef _WIN32
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
+    if (!n) return -1;
+    WCHAR *wide = malloc((size_t)n * sizeof(*wide));
+    if (!wide) return -1;
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, n)) {
+        free(wide);
+        return -1;
+    }
+    HANDLE h = CreateFileW(wide, FILE_READ_ATTRIBUTES,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    DWORD open_err = (h == INVALID_HANDLE_VALUE) ? GetLastError() : 0;
+    free(wide);
+    if (h == INVALID_HANDLE_VALUE) {
+        if (open_err == ERROR_FILE_NOT_FOUND || open_err == ERROR_PATH_NOT_FOUND) return 0;
+        return -1;
+    }
+    BY_HANDLE_FILE_INFORMATION info;
+    BOOL ok = GetFileInformationByHandle(h, &info);
+    CloseHandle(h);
+    if (!ok) return -1;
+    if (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) return -2;
+    uint64_t ino = ((uint64_t)info.nFileIndexHigh << 32) | info.nFileIndexLow;
+    if (!ino) return -2;
+    uint64_t sz = ((uint64_t)info.nFileSizeHigh << 32) | info.nFileSizeLow;
+    uint64_t ft = ((uint64_t)info.ftLastWriteTime.dwHighDateTime << 32) | info.ftLastWriteTime.dwLowDateTime;
+    const uint64_t k_epoch_diff = 116444736000000000ULL;
+    int64_t mtime_ns = (ft >= k_epoch_diff) ? (int64_t)((ft - k_epoch_diff) * 100ULL) : 0;
+    *out_dev = (int64_t)info.dwVolumeSerialNumber;
+    *out_ino = (int64_t)ino;
+    *out_size = (int64_t)sz;
+    *out_mtime_ns = mtime_ns;
+    return 1;
+#else
+    struct stat st;
+    if (stat(path, &st) != 0) {
+        if (errno == ENOENT || errno == ENOTDIR) return 0;
+        return -1;
+    }
+    if (!S_ISREG(st.st_mode) || !st.st_ino) return -2;
+    *out_dev = (int64_t)st.st_dev;
+    *out_ino = (int64_t)st.st_ino;
+    *out_size = (int64_t)st.st_size;
+#if defined(__APPLE__)
+    *out_mtime_ns = (int64_t)st.st_mtimespec.tv_sec * 1000000000LL + (int64_t)st.st_mtimespec.tv_nsec;
+#else
+    *out_mtime_ns = (int64_t)st.st_mtim.tv_sec * 1000000000LL + (int64_t)st.st_mtim.tv_nsec;
+#endif
+    return 1;
+#endif
+}
+
+/*
+ * Atomically creates an empty regular file with O_CREAT|O_EXCL (CREATE_NEW on Windows).
+ * Returns:
+ *   1  = created exclusively (fills out_dev, out_ino from open handle)
+ *   0  = already exists (EEXIST / ERROR_FILE_EXISTS / ERROR_ALREADY_EXISTS)
+ *  -1  = error
+ */
+int32_t stq_create_exclusive_file(const char *path, int64_t *out_dev, int64_t *out_ino) {
+    if (!path || !path[0] || !out_dev || !out_ino) return -1;
+#ifdef _WIN32
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
+    if (!n) return -1;
+    WCHAR *wide = malloc((size_t)n * sizeof(*wide));
+    if (!wide) return -1;
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, n)) {
+        free(wide);
+        return -1;
+    }
+    HANDLE h = CreateFileW(wide, GENERIC_READ | GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+    DWORD open_err = (h == INVALID_HANDLE_VALUE) ? GetLastError() : 0;
+    free(wide);
+    if (h == INVALID_HANDLE_VALUE) {
+        if (open_err == ERROR_FILE_EXISTS || open_err == ERROR_ALREADY_EXISTS) return 0;
+        return -1;
+    }
+    BY_HANDLE_FILE_INFORMATION info;
+    BOOL ok = GetFileInformationByHandle(h, &info);
+    CloseHandle(h);
+    if (!ok) return -1;
+    uint64_t ino = ((uint64_t)info.nFileIndexHigh << 32) | info.nFileIndexLow;
+    if (!ino) return -1;
+    *out_dev = (int64_t)info.dwVolumeSerialNumber;
+    *out_ino = (int64_t)ino;
+    return 1;
+#else
+    int fd = open(path, O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        if (errno == EEXIST) return 0;
+        return -1;
+    }
+    struct stat st;
+    int ok = (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_ino != 0);
+    close(fd);
+    if (!ok) return -1;
+    *out_dev = (int64_t)st.st_dev;
+    *out_ino = (int64_t)st.st_ino;
+    return 1;
+#endif
+}
+
 int32_t stq_unlink_file(const char *path) {
     if (!path || !path[0]) return 0;
 #ifdef _WIN32
@@ -277,7 +389,32 @@ int32_t stq_write_file_atomic(const char *path, const uint8_t *buf, int32_t len)
     if (ok && fsync(fd) != 0) ok = 0;
     if (close(fd) != 0) ok = 0;
     if (ok && rename(tmp, path) != 0) ok = 0;
-    if (!ok) unlink(tmp);
+    if (!ok) {
+        unlink(tmp);
+    } else {
+        const char *slash = strrchr(path, '/');
+        int dir_fd = -1;
+        if (slash == NULL) {
+            dir_fd = open(".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        } else if (slash == path) {
+            dir_fd = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        } else {
+            size_t dlen = (size_t)(slash - path);
+            char *dpath = (char *)malloc(dlen + 1);
+            if (dpath != NULL) {
+                memcpy(dpath, path, dlen);
+                dpath[dlen] = '\0';
+                dir_fd = open(dpath, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+                free(dpath);
+            }
+        }
+        if (dir_fd < 0) {
+            if (errno != EINVAL && errno != EROFS) ok = 0;
+        } else {
+            if (fsync(dir_fd) != 0 && errno != EINVAL && errno != EROFS) ok = 0;
+            if (close(dir_fd) != 0) ok = 0;
+        }
+    }
     free(tmp);
     return ok;
 #endif

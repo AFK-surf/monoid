@@ -40,25 +40,6 @@ fn codex_uuid_id(name : String) -> Option[String] {
   None
 }
 
-fn transcript_referenced(db : sql_db::Db, runtime : String, id : String) -> Result[Bool, String] {
-  let r1 = match db.first(
-    "SELECT 1 FROM sessions WHERE runtime_session_id=?1 AND (runtime=?2 OR original_runtime=?2) LIMIT 1",
-    [base_codec::json_str(id), base_codec::json_str(runtime)],
-  ) {
-    Ok(v) => v
-    Err(e) => return Err(e.message)
-  }
-  if r1.is_some() { return Ok(true) }
-  let r2 = match db.first(
-    "SELECT 1 FROM runtime_sessions WHERE id=?1 AND (runtime=?2 OR runtime IS NULL) LIMIT 1",
-    [base_codec::json_str(id), base_codec::json_str(runtime)],
-  ) {
-    Ok(v) => v
-    Err(e) => return Err(e.message)
-  }
-  Ok(r2.is_some())
-}
-
 // (None too where `t` was cancelled part way: not known, so what it is of stays)
 fn dir_newest_mtime(list : (String) -> Array[String], t : host_runtime::CancelToken, dir : String, depth : Int) -> Option[Int64] {
   if depth > 16 { return None }

@@ -176,7 +176,7 @@ fn migrate_plain_file_to_zst_tx(
           Ok(m) => m
           Err(e) => return Err(TxAbort::Err(e))
         }
-        let cur_meta = match parse_history_meta(raw_cur) {
+        let cur_meta = match parse_history_meta(raw_cur, expected_format_version=core.format_version) {
           Ok(m) => m
           Err("format_version_changed") => return Err(TxAbort::Err("format_version_changed"))
           Err("parser_tag_changed") => return Err(TxAbort::Err("parser_tag_changed"))

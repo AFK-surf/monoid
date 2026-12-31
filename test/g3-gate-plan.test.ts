@@ -1752,7 +1752,8 @@ echo ${shellKey}
   // leaves the reach each queue job would make again.
   const compileTests = /^ {10}compile_tests\(\) \{\n([\s\S]*?)^ {10}\}$/m.exec(warmer)?.[1];
   assert.ok(compileTests, "compile_tests present in warm script");
-  assert.match(compileTests, /^ +PION_NO_PROVENANCE=1 pionc test --json --no-run "\$@" pion\/station-host --jobs 8 \\\n +--write-reach "\$RUNNER_TEMP\/tests-built\.json" /m);
+  assert.match(compileTests, /^ +PION_NO_PROVENANCE=1 pionc test --json --no-run "\$@" pion\/station-host --jobs 2 \\\n +--write-reach "\$RUNNER_TEMP\/tests-built\.json" /m);
+  assert.match(warmCombinedBlock, /^ +PION_NO_PROVENANCE=1 pionc test --json --no-run --package host_sessions pion\/station-host --jobs 2 \\\n +--write-reach "\$RUNNER_TEMP\/tests-built-sessions\.json" /m);
   assert.equal([...compileTests.matchAll(/pionc test /g)].length, 1, "one compile, no test run");
   assert.equal(warmerSessionsBlock, "            macos-sessions)\n              compile_tests --package host_sessions\n              ;;\n", "every ref warms it alike");
   assert.match(warmerMacosBlock, /^ {14}if \[ -n "\$BRANCH_SHA" \]; then\n {16}compile_tests --exclude host_sessions\n {14}elif /m);
@@ -2039,9 +2040,6 @@ test("plan.sh tiers bundle, skips noop check-base/check-linux with inline guards
     "pion/sched/packages/sched_core/src/decide_test.pion",
     "pion/plugin_sdk/packages/plugin_proto/src/wire_test.pion",
     "pion/plugin_registry/packages/plugin_registry/src/approval_test.pion",
-    "pion/client-core/test/core-alloc-budget.txt",
-    "pion/client-core/test/scale-rpc-support.mjs",
-    "pion/client-core/test/pion-scale-known.mjs",
     ".github/workflows/pion-ui.yml",
     ".github/workflows/pion-station.yml",
     ".github/workflows/pion-station-main.yml",
@@ -2204,12 +2202,16 @@ test("plan.sh tiers bundle, skips noop check-base/check-linux with inline guards
       });
     }
   }
-  // Pion tests/ paths keep check_base false but must run check_linux because check.sh test-sleeps needs root deps.
+  // Pion test/ and tests/ paths keep check_base false but must run check_linux because check.sh test-sleeps needs root deps.
   for (const p of [
     "pion/app/tests/replay/sample.trace",
     "pion/station-host/tests/steady/README.md",
     "pion/station-host/tests/e2e/all-runtimes-handover.test.ts",
     "pion/station-host/tests/steady/handover.test.ts",
+    "pion/client-core/test/fb241-core-pion-e2e.test.mjs",
+    "pion/client-core/test/core-alloc-budget.txt",
+    "pion/client-core/test/scale-rpc-support.mjs",
+    "pion/client-core/test/pion-scale-known.mjs",
   ]) {
     for (const ev of ["pull_request", "merge_group"]) {
       checkPlan([p], { GITHUB_EVENT_NAME: ev }, (out) => {
@@ -2217,6 +2219,13 @@ test("plan.sh tiers bundle, skips noop check-base/check-linux with inline guards
         assert.equal(out.check_linux, "true", `${ev} check_linux must stay true (test-sleeps needs root deps) for ${p}`);
       });
     }
+  }
+  const fullRange = "a".repeat(40) + ".." + "b".repeat(40);
+  for (const ev of ["pull_request", "merge_group"]) {
+    checkPlan(["pion/client-core/test/fb241-core-pion-e2e.test.mjs"], { GITHUB_EVENT_NAME: ev, range: fullRange }, (out) => {
+      assert.equal(out.check_base, "false", `${ev} (full SHA range) check_base false for fb241`);
+      assert.equal(out.check_linux, "true", `${ev} (full SHA range) check_linux true for fb241`);
+    });
   }
   // Nested pion/*/tests/ (such as read_lane_routes_gen.pion) alone or mixed with host src must run check_linux,
   // while pure host src/ stays check_linux=false.

@@ -14,6 +14,7 @@ fn crr_event(thread : String, rt : String, mention : Bool = true) -> host_connec
     ack: None, files_json: "", quoted: "", from_bot: false,
     open_thread_id: "",
     message_position: "",
+    card_choices: [],
   }
 }
 
@@ -72,7 +73,7 @@ test "a connect's messages for other stations hold no worker, handed to one or p
   }
   let handed = fn(thread : String) -> Channel[Bool] {
     let ack : Channel[Bool] = Channel::new(2)
-    let ev = host_connects::ConnectInboundEvent::{ ..crr_event(thread, "claude"), ack: Some(ack) }
+    let ev = host_connects::ConnectInboundEvent::{ ..crr_event(thread, "claude"), ack: Some(ack), card_choices: [] }
     debug_assert(pool.submit(Job::PeerConnectRoute(crr_job(plane, box, dir, ev, "", ["station-a"], "claude", hand_to="station-a", attempt=1))), "taken " + thread)
     ack
   }
@@ -167,7 +168,7 @@ test "peer_connect_missing_runtime_refusal defaults empty runtime to claude, ski
   // Empty runtime defaults to "claude" (present -> allowed); codex is missing -> refused; slack-edit -> allowed.
   debug_assert(peer_connect_missing_runtime_refusal(db, owner, cfg, Some("ws1"), "ws1", crr_event("1.1", ""), now) == "", "empty runtime defaults to claude")
   debug_assert(peer_connect_missing_runtime_refusal(db, owner, cfg, Some("ws1"), "ws1", crr_event("1.2", "codex"), now) == "no profile to run on", "missing codex refused")
-  let edit_ev = host_connects::ConnectInboundEvent::{ ..crr_event("1.3", "codex"), kind: "slack-edit" }
+  let edit_ev = host_connects::ConnectInboundEvent::{ ..crr_event("1.3", "codex"), kind: "slack-edit", card_choices: [] }
   debug_assert(peer_connect_missing_runtime_refusal(db, owner, cfg, Some("ws1"), "ws1", edit_ev, now) == "", "slack-edit bypasses check")
 
   let req = match base_codec::json_parse("{\"connect\":{\"id\":\"gpt\",\"origin\":\"station-h\"},\"described\":{\"kind\":\"feishu\",\"workspace\":\"ws1\",\"team\":\"\",\"requireMention\":true,\"bind\":{\"runtime\":\"codex\"}},\"event\":{\"type\":\"message\",\"message\":{\"channel\":\"oc_1\",\"threadTs\":\"100.1\",\"ts\":\"100.1\",\"user\":\"u1\",\"text\":\"hi\",\"addressed\":true}}}") {
@@ -293,7 +294,7 @@ test "PeerConnectRouteJob filters by runtime, fails over on CONNECT_REFUSED, blo
     // (c1) Confirmed pin (unconfirmed: false) on station-a receiving CONNECT_REFUSED: keeps pin, does not ack, does not reroute.
     let box3 = mk_box()
     let ack3 : Channel[Bool] = Channel::new(2)
-    let ev3 = host_connects::ConnectInboundEvent::{ ..crr_event("600.3", "codex", mention=true), ack: Some(ack3) }
+    let ev3 = host_connects::ConnectInboundEvent::{ ..crr_event("600.3", "codex", mention=true), ack: Some(ack3), card_choices: [] }
     crr_run(w, crr_job(plane, box3, dir, ev3, "station-a", ["station-a", "station-b"], "codex", unconfirmed=false), cache)
     let rkey3 = thread_route_key("gpt", "oc_1", "600.3")
     match box3.try_recv() {

@@ -1,0 +1,250 @@
+// Permanent R14 regression tests for PR #18573 (covering R13 review P1-1, P2-1, P2-4, P2-5, P2-6, P2-7).
+// Out-of-scope R13 items (P2-2 EntryAdded Int64, P2-3 DbGuard column triggers) are intentionally untouched.
+
+import "base_codec"
+import "effect"
+import "present"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+
+test "r14: COLD offline reopen preserves unread partition, pagination, and three-way badge parity" {
+  for item in [("true", "9", "0"), ("false", "1", "1")] {
+    for tagged in [false, true] {
+      let rt = effect::Runtime::new()
+      let s = sqlite_shell::SqliteShell::new(rt)
+      let name = "r14-cold-" + item.0 + "-" + tagged.to_string()
+      seed_empty_account(s, name)
+      for ix in 0..<2 {
+        let db = pcb_ok(store::open_account_db(s.sh, name)).db
+        let c = ClientCore::new(LW_WS, r12_st(), rt, db, core_offline_transport(), fn() -> Unit {})
+        let _ = c.set_db_account_sub("u-alice")
+        c.set_viewer("alice@example.com", sub="u-alice", role="member")
+        c.membership.set_role(LW_WS, "member")
+        if ix == 0 {
+          let _ = pcb_ok(db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str("{\"id\":\"" + LW_WS + "\",\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"Willow\"}]}"), base_codec::json_int64(1L)]))
+          let tag_tail = if tagged { ",\"tags\":[\"t\"]" } else { "" }
+          r11_seed_null_chat(c, "x", "7", "{\"id\":\"x\",\"session\":\"x\",\"thread\":7,\"lastActiveAt\":10,\"last\":{\"seq\":3},\"unread\":" + item.0 + tag_tail + "}")
+          r9t_seed_thread_row(c, r12_st(), "y", "8", 200L, "0")
+          if tagged {
+            let _ = pcb_ok(db.run("INSERT OR REPLACE INTO chat_tag (station,archived,id,tag,pinned_at,last_active,ord,mine,hidden,led,watched,thread,session,unread,archived_at,archived_mark) SELECT station,archived,id,'t',pinned_at,last_active,ord,1,0,0,0,thread,session,unread,archived_at,coalesce(archived_mark,0) FROM chat"))
+          }
+          let _ = pcb_ok(c.events.apply_marks_to_db(nr_json("{\"reads\":{\"7\":" + item.1 + "}}"), true))
+          r12_flush(db)
+        } else {
+          c.set_online(false)
+          c.start()
+          rhr_pump(rt, 200)
+          r9t_must(views::viewer_read_of(c.viewer_marks, r12_st(), "7").is_none(), "COLD reopen starts with empty memory read cache")
+        }
+        let qbase = if tagged { "{\"tags\":[\"t\"]" } else { "{" }
+        let qsep = if tagged { "," } else { "" }
+        let qsort = qbase + qsep + "\"sort\":\"unread_first\"}"
+        let qfilt = qbase + qsep + "\"unread\":true}"
+        let qplain = qbase + "}"
+        let view1 = r7b_view_r9(c, qbase + qsep + "\"sort\":\"unread_first\",\"limit\":1}")
+        let pg1 = shared_field(view1, "page")
+        let cur1 = j_str(pg1, "cursor")
+        let pages = r9t_pages(c, qbase + qsep + "\"sort\":\"unread_first\",\"limit\":1}", 5)
+        let whole = r9t_ids(c, qsort)
+        let filt = r9t_ids(c, qfilt)
+        let plain = r7b_view_r9(c, qplain)
+        let mut badge = ""
+        let mut host_badge = ""
+        for row in present::cj_arr(plain, "chats") { if j_str(row, "k").ends_with("/x") { badge = r9t_pin_str(row, "u") } }
+        for row in present::cj_arr(plain, "hostRows") { if j_str(row, "id") == "x" { host_badge = r9t_pin_str(row, "unread") } }
+        let mut native_badge = ""
+        for row in r9t_native_rows(c, 7400 + ix) { if j_str(row, "id") == "x" { native_badge = r9t_pin_str(row, "unread") } }
+        let expect_x_unr = item.2 == "1"
+        let expect_whole = if expect_x_unr { "x,y" } else { "y,x" }
+        let expect_filt = if expect_x_unr { "x" } else { "" }
+        r9t_must(badge == item.2 && host_badge == item.2 && native_badge == item.2, "COLD open=" + ix.to_string() + " raw=" + item.0 + " tagged=" + tagged.to_string() + " badges p/h/n=" + badge + "/" + host_badge + "/" + native_badge)
+        r9t_must(filt == expect_filt, "COLD open=" + ix.to_string() + " raw=" + item.0 + " filt=" + filt)
+        r9t_must(whole == expect_whole && pages == expect_whole && cur1.length() > 0, "COLD open=" + ix.to_string() + " raw=" + item.0 + " tagged=" + tagged.to_string() + " whole=" + whole + " pages=" + pages)
+        r9t_must(views::viewer_read_of(c.viewer_marks, r12_st(), "7").is_none() || ix == 0, "COLD read-only query must not mutate viewer_marks")
+        c.stop()
+        if !db.is_closed() { db.close() }
+      }
+      s.dispose()
+    }
+  }
+  // Verify wide Int64 persisted read mark (>= 2^31) is not truncated to Int32.
+  let rt = effect::Runtime::new()
+  let c = clpt_open(rt, "r14-cold-wide-read", LwStation::new(rt))
+  r11_seed_null_chat(c, "x", "7", "{\"id\":\"x\",\"session\":\"x\",\"thread\":7,\"lastActiveAt\":10,\"last\":{\"seq\":2147483649},\"unread\":false}")
+  let _ = pcb_ok(c.db.run("INSERT INTO shared_mark(station,kind,k,v) VALUES (?1,'read','7','2147483648')", params=[base_codec::json_str(r12_st())]))
+  r12_flush(c.db)
+  let mut wide_u = ""
+  for row in present::cj_arr(r7b_view_r9(c, "{}"), "chats") { if j_str(row, "k").ends_with("/x") { wide_u = r9t_pin_str(row, "u") } }
+  r9t_must(wide_u == "1" && r9t_ids(c, "{\"unread\":true}") == "x", "COLD wide read 2147483648 < 2147483649 mismatch: u=" + wide_u)
+  let _ = pcb_ok(c.db.run("UPDATE shared_mark SET v='2147483650' WHERE station=?1 AND kind='read' AND k='7'", params=[base_codec::json_str(r12_st())]))
+  r12_flush(c.db)
+  wide_u = ""
+  for row in present::cj_arr(r7b_view_r9(c, "{}"), "chats") { if j_str(row, "k").ends_with("/x") { wide_u = r9t_pin_str(row, "u") } }
+  r9t_must(wide_u == "0" && r9t_ids(c, "{\"unread\":true}") == "", "COLD wide read 2147483650 >= 2147483649 mismatch: u=" + wide_u)
+  c.stop()
+}
+
+test "r14: STATE whole and scoped pin preserves named cache for non-shared rows" {
+  for tid in ["31", "9007199254740993"] {
+    for how in ["whole", "scoped"] {
+      let rt = effect::Runtime::new()
+      let s = sqlite_shell::SqliteShell::new(rt)
+      let c = csb_core(rt, s, "r14-state-" + tid + how)
+      let raw = "{\"id\":\"c-31\",\"mineOf\":[],\"digest\":\"d-31\",\"thread\":" + tid + ",\"session\":\"s-31\",\"title\":\"Warm Target\",\"lastActiveAt\":1797200000000,\"agents\":[{\"key\":\"a\",\"runtime\":\"claude\"}]}"
+      let _ = ctu_upsert(c, TS_ST, nr_json(raw))
+      let targets = [(TS_ST, "c-31"), (TS_ST, "s-31")]
+      for edit in ["pin", "override", "clear-id", "folder", "clear"] {
+        let old = onc_read(c.db, targets, c.opened_meta)
+        c.flush_all_md_stores()
+        r12_flush(c.db)
+        let warm = om_meta_rows(c.db)
+        let start = s.ran.length()
+        let marks = match edit {
+          "pin" => "{\"pins\":{\"s-31\":4321}}"
+          "override" => "{\"pins\":{\"c-31\":5432,\"s-31\":4321}}"
+          "clear-id" => "{\"pins\":{\"s-31\":4321}}"
+          "folder" => "{\"pins\":{},\"pinFolders\":{\"s-31\":{\"folder\":\"blue\",\"at\":6000}}}"
+          _ => "{\"pins\":{}}"
+        }
+        let _ = pcb_ok(c.events.apply_marks_to_db(nr_json(marks), how == "whole", scoped_sessions=["c-31", "s-31"]))
+        r12_flush(c.db)
+        let after = om_meta_rows(c.db)
+        let deletes = co_ran(s, start, "DELETE FROM chat_opened_named")
+        let at = s.ran.length()
+        let now = onc_read(c.db, targets, store::OpenedMetaPending::new())
+        let active = co_ran(s, at, store::sql_chat_opened_active_many())
+        r9t_must(warm == 2 && after == 2 && deletes == 0 && active == 0 && old == now, "STATE t=" + tid + " how=" + how + " edit=" + edit + " named=" + warm.to_string() + "/" + after.to_string() + " del=" + deletes.to_string() + " req=" + active.to_string())
+      }
+      c.stop()
+      s.dispose()
+    }
+  }
+}
+
+test "r14: ARC wide thread choice:arcTopOrder never hits 2147483647 neighbor" {
+  for tid in [12L, 2147483648L, 4294967297L, 9007199254740993L] {
+    let now = 1790000000000L
+    let rt = effect::Runtime::new()
+    let st = FileStation::new()
+    let target = j_set_field(gp_chat("target", 12, "", now - 600L), "thread", base_codec::json_int64(tid))
+    let rows = [target, gp_chat("p0", 14, "", now - 800L, pinned=Some(now - 100L)), gp_chat("a", 15, "alpha", now - 200L), gp_chat("neighbor", 2147483647, "", now - 2000L)]
+    let c = gp_core_with(rt, st, rows)
+    c.set_online(true)
+    arc_set_top(c, ["project:alpha", arc_k("p0")])
+    let _ = c.handle_wire("{\"id\":10,\"call\":\"chat.pin\",\"params\":{\"station\":\"" + DL_ST + "\",\"session\":\"target\",\"thread\":" + tid.to_string() + ",\"pinned\":true}}")
+    let _ = rt.run_ready()
+    let top = arc_top_now(c).replace(DL_ST + "/", "")
+    let changed = r12_read(c, "SELECT json_extract(json,'$.thread') FROM changing")
+    r9t_must(top.starts_with("[\"pin:target\",") && changed == tid.to_string(), "ARC t=" + tid.to_string() + " top=" + top + " changing=" + changed)
+    c.stop()
+  }
+}
+
+test "r14: FLAG rejects negative/fractional reads and agrees on fractional last.seq" {
+  let rt = effect::Runtime::new()
+  let c = clpt_open(rt, "r14-flag-reject", LwStation::new(rt))
+  r11_seed_null_chat(c, "x", "7", "{\"id\":\"x\",\"session\":\"x\",\"thread\":7,\"lastActiveAt\":10,\"last\":{\"seq\":3},\"unread\":false}")
+  r9t_must(c.events.apply_marks_to_db(nr_json("{\"reads\":{\"7\":-1}}"), true) is sql::SqlResult::Err(_), "FLAG must reject reads=-1")
+  r9t_must(c.events.apply_marks_to_db(nr_json("{\"reads\":{\"7\":1.5}}"), true) is sql::SqlResult::Err(_), "FLAG must reject reads=1.5")
+  c.stop()
+
+  // Raw persisted negative read mark must be ignored consistently across SQL, plugin, host, and native.
+  for tagged in [false, true] {
+    for tail in ["", ",\"last\":{}", ",\"title\":\"\\u0078\""] {
+      let rt2 = effect::Runtime::new()
+      let c2 = clpt_open(rt2, "r14-flag-neg-raw", LwStation::new(rt2))
+      let tag_tail = if tagged { ",\"tags\":[\"t\"]" } else { "" }
+      r11_seed_null_chat(c2, "x", "7", "{\"id\":\"x\",\"session\":\"x\",\"thread\":7,\"lastActiveAt\":10" + tag_tail + tail + "}")
+      r9t_seed_thread_row(c2, r12_st(), "y", "8", 200L, "0")
+      if tagged {
+        let _ = pcb_ok(c2.db.run("INSERT OR REPLACE INTO chat_tag (station,archived,id,tag,pinned_at,last_active,ord,mine,hidden,led,watched,thread,session,unread,archived_at,archived_mark) SELECT station,archived,id,'t',pinned_at,last_active,ord,1,0,0,0,thread,session,unread,archived_at,coalesce(archived_mark,0) FROM chat"))
+      }
+      let _ = pcb_ok(c2.db.run("INSERT INTO shared_mark(station,kind,k,v) VALUES (?1,'read','7','-1')", params=[base_codec::json_str(r12_st())]))
+      r12_flush(c2.db)
+      let qb = if tagged { "{\"tags\":[\"t\"]" } else { "{" }
+      let qs = if tagged { "," } else { "" }
+      let mut u = ""
+      let mut hu = ""
+      let mut nu = ""
+      for row in present::cj_arr(r7b_view_r9(c2, qb + "}"), "chats") { if j_str(row, "k").ends_with("/x") { u = r9t_pin_str(row, "u") } }
+      for row in present::cj_arr(r7b_view_r9(c2, qb + "}"), "hostRows") { if j_str(row, "id") == "x" { hu = r9t_pin_str(row, "unread") } }
+      for row in r9t_native_rows(c2, 7410) { if j_str(row, "id") == "x" { nu = r9t_pin_str(row, "unread") } }
+      let filt = r9t_ids(c2, qb + qs + "\"unread\":true}")
+      let sort = r9t_ids(c2, qb + qs + "\"sort\":\"unread_first\"}")
+      let pages = r9t_pages(c2, qb + qs + "\"sort\":\"unread_first\",\"limit\":1}", 5)
+      r9t_must(u == "0" && hu == "0" && nu == "0" && filt == "" && sort == "y,x" && pages == "y,x", "FLAG raw neg mismatch tagged=" + tagged.to_string() + " tail=" + tail + " u/h/n=" + u + "/" + hu + "/" + nu + " filt=" + filt + " sort=" + sort + " pages=" + pages)
+      c2.stop()
+    }
+  }
+
+  // Fractional last.seq=3.5 treated identically as 0 across SQL, plugin, host, and native.
+  for tagged in [false, true] {
+    let rt3 = effect::Runtime::new()
+    let c3 = clpt_open(rt3, "r14-flag-frac-seq", LwStation::new(rt3))
+    let tag_tail = if tagged { ",\"tags\":[\"t\"]" } else { "" }
+    r11_seed_null_chat(c3, "x", "7", "{\"id\":\"x\",\"session\":\"x\",\"thread\":7,\"lastActiveAt\":10,\"last\":{\"seq\":3.5},\"unread\":false" + tag_tail + "}")
+    r9t_seed_thread_row(c3, r12_st(), "y", "8", 200L, "0")
+    if tagged {
+      let _ = pcb_ok(c3.db.run("INSERT OR REPLACE INTO chat_tag (station,archived,id,tag,pinned_at,last_active,ord,mine,hidden,led,watched,thread,session,unread,archived_at,archived_mark) SELECT station,archived,id,'t',pinned_at,last_active,ord,1,0,0,0,thread,session,unread,archived_at,coalesce(archived_mark,0) FROM chat"))
+    }
+    let _ = pcb_ok(c3.events.apply_marks_to_db(nr_json("{\"reads\":{\"7\":1}}"), true))
+    r12_flush(c3.db)
+    let qb = if tagged { "{\"tags\":[\"t\"]" } else { "{" }
+    let qs = if tagged { "," } else { "" }
+    let mut fu = ""
+    let mut fhu = ""
+    let mut fnu = ""
+    for row in present::cj_arr(r7b_view_r9(c3, qb + "}"), "chats") { if j_str(row, "k").ends_with("/x") { fu = r9t_pin_str(row, "u") } }
+    for row in present::cj_arr(r7b_view_r9(c3, qb + "}"), "hostRows") { if j_str(row, "id") == "x" { fhu = r9t_pin_str(row, "unread") } }
+    for row in r9t_native_rows(c3, 7411) { if j_str(row, "id") == "x" { fnu = r9t_pin_str(row, "unread") } }
+    let ffilt = r9t_ids(c3, qb + qs + "\"unread\":true}")
+    let fsort = r9t_ids(c3, qb + qs + "\"sort\":\"unread_first\"}")
+    let fpages = r9t_pages(c3, qb + qs + "\"sort\":\"unread_first\",\"limit\":1}", 5)
+    r9t_must(fu == "0" && fhu == "0" && fnu == "0" && ffilt == "" && fsort == "y,x" && fpages == "y,x", "FLAG frac seq mismatch tagged=" + tagged.to_string() + " u/h/n=" + fu + "/" + fhu + "/" + fnu + " filt=" + ffilt + " sort=" + fsort + " pages=" + fpages)
+    c3.stop()
+  }
+}
+
+test "r14: GAP production dirty hook fetches exact /threads/<tid>/entries for wide Int64 threads" {
+  for tid in ["7", "2147483648", "9007199254740993"] {
+    for mode in ["gap", "empty"] {
+      let rt = effect::Runtime::new()
+      let paths : Array[String] = []
+      let tr = StationTransport::{
+        request_k: fn(m, p, _h, _b, k) -> Unit {
+          if m == "GET" && p.contains("/threads/") {
+            paths.push(p)
+            let body = "{\"last\":4,\"entries\":[{\"n\":4,\"thread\":" + tid + ",\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"a\",\"text\":\"ok\",\"at\":4}]}"
+            k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
+          } else {
+            k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{}".to_bytes() }))
+          }
+        },
+        stream_k: fn(_p, _h, chunk, _k) -> Unit { chunk(": ok\n\n".to_bytes()) },
+      }
+      let st = "ws/s1"
+      let (c, db, _sink) = r9t_core_with_tr(rt, "r14-gap-" + tid + mode, st, tr)
+      let _ = b6c2a_r3_mount_ws_stations(db, "ws", ["s1"])
+      c.local_outbox.set_online(true)
+      c.start()
+      rhr_pump(rt, 200)
+      c.station_stream_opened(st, resumed=true)
+      rhr_pump(rt, 50)
+      if mode == "gap" {
+        let _ = pcb_ok(db.run("INSERT INTO thread(station,id,last,read,unread,sort_at,created_at,json) VALUES (?1," + tid + ",1,0,1,100,100,'{\"id\":" + tid + ",\"lastMessage\":{\"seq\":1}}')", params=[base_codec::json_str(st)]))
+      }
+      paths.clear()
+      let payload = "{\"id\":" + tid + ",\"entries\":[{\"n\":3,\"thread\":" + tid + ",\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"a\",\"text\":\"u\",\"at\":3}]}"
+      let _ = pcb_ok(c.events.apply_sse_batch([csh_ev("thread", payload)]))
+      r12_flush(db)
+      rhr_pump(rt, 500)
+      let th = base_codec::parse_int64_str(tid).unwrap_or(-1L)
+      let want_path = "/threads/" + tid + "/entries?after=3&limit=50"
+      r9t_must(paths.contains(want_path), "GAP t=" + tid + " mode=" + mode + " missing GET " + want_path + " got=[" + paths.join(",") + "]")
+      r9t_must(!c.events.is_thread_dirty_i64(th) && r12_read(c, "SELECT n FROM entry WHERE thread=" + tid + " ORDER BY n") == "3,4", "GAP t=" + tid + " mode=" + mode + " did not clear dirty / fetch n=4")
+      c.stop()
+    }
+  }
+}

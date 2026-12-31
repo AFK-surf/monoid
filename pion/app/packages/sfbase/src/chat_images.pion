@@ -281,6 +281,15 @@ pub fn ChatImages::track(self : ChatImages, id : String) -> Unit {
 }
 
 ///|
+/// Subscribes the current reader to `id` only when it is already cached in `self.keys`, keeping an immutable original
+/// poster protected from `trim_idle()` / `trim()` without allocating unused signals or issuing any network fetch.
+pub fn ChatImages::keep_watched(self : ChatImages, id : String) -> Unit {
+  if collections::ordered_map_contains_mapkey(self.keys, id) {
+    self.track(id)
+  }
+}
+
+///|
 /// How far picture `id` has come read by a node (coming_told): told as that changes, not as the rest of it does.
 fn ChatImages::track_coming(self : ChatImages, id : String) -> Unit {
   track_in(self.coming_sigs, id)
@@ -375,7 +384,7 @@ pub fn ChatImages::get(self : ChatImages, station : String, id : String, name : 
         self.tell_coming(id)
         signals::end_batch()
       })
-      ""
+      collections::ordered_map_get_mapkey(self.keys, id).unwrap_or("")
     }
   }
 }

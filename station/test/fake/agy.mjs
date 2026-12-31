@@ -353,7 +353,6 @@ let deaf = false;
 // has taken its marker (one ended before would leave it for the next process).
 const wentDeaf = () => { deaf = true; if (dump) appendFileSync(dump + '.went-deaf', '1\n'); };
 let loaded = false;
-let loadReplayCount = 0;
 let pendingSuperseded = [];
 const update = (u) => say({ method: 'session/update', params: { sessionId, update: u } });
 const dir = args[args.indexOf('--gemini-dir') + 1];
@@ -542,16 +541,6 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (text === 'verification-required') { update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '⚠ Verification Required' } }); say({ id: m.id, result: { stopReason: 'end_turn' } }); held = null; continue; }
     if (text === 'vertex-iam-denied') { update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: "⚠ Permission 'aiplatform.endpoints.predict' denied on resource '//aiplatform.googleapis.com/projects/demo-project/locations/global/publishers/google/models/gemini-4-carbon' (or it may not exist)." } }); say({ id: m.id, result: { stopReason: 'end_turn' } }); held = null; continue; }
     if (text === 'verification-required-mid-turn') { update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'partial ' } }); update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '\n⚠ Verification Required\n' } }); say({ id: m.id, result: { stopReason: 'end_turn' } }); held = null; continue; }
-    if (loaded && Number(process.env.FAKE_AGY_LOAD_REPLAY ?? 0) > loadReplayCount) {
-      loadReplayCount++;
-      update({ sessionUpdate: 'tool_call', toolCallId: `ghost_t${loadReplayCount}`, title: 'view_file', kind: 'read', status: 'in_progress', rawInput: { AbsolutePath: '/ghost.txt' } });
-      update({ sessionUpdate: 'tool_call_update', toolCallId: `ghost_t${loadReplayCount}`, status: 'completed', content: [{ type: 'content', content: { type: 'text', text: 'ghost history output' } }] });
-      update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ghost history replay text' } });
-      reply(m.id, { stopReason: 'end_turn' });
-      held = null;
-      continue;
-    }
-    if (text === 'no-usage-end') { update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'short reply without usage' } }); reply(m.id, { stopReason: 'end_turn' }); held = null; continue; }
     if (text.includes('expire-mid-turn')) { update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'partial ' } }); update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '\n⚠ Agent execution terminated due to error.\n' } }); say({ id: m.id, result: { stopReason: 'end_turn' } }); held = null; continue; }
     if (text.includes('unauth-mid-turn')) { update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'partial ' } }); update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '\n⚠ UNAUTHENTICATED (code 401): Request had invalid authentication credentials.\n' } }); say({ id: m.id, result: { stopReason: 'end_turn' } }); held = null; continue; }
     if (text.includes('oauth2-expired-mid-turn')) { update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '\n⚠ agent executor error: generating and executing: request failed: Post "https://api.example.invalid/v1": oauth2: token expired and refresh token is not set\n' } }); say({ id: m.id, result: { stopReason: 'end_turn' } }); held = null; continue; }
