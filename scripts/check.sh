@@ -570,9 +570,7 @@ record_root_tests() {
 # it once it read main's markers (shared/release-keys.ts, which cloud/src/tui-feed-verify.ts imports, was selected and
 # not keyed; shared/release-signed.ts, shared/pq-sig.ts and client/limits.ts neither). shared/rules-runtime.ts loads
 # pion/rules/js (its Wasm build, the default rules in Node) by a path in a list, not an import: listed by hand.
-# client/i18n/catalog/zh/core-views.json is loaded dynamically via cloud/test/admin-scale.test.ts -> test/admin-words.ts
-# -> web/src/admin/views/admin.ts & web/src/admin/pages.ts.
-cloud_inputs="cloud client/i18n/brand.ts client/i18n/catalog/zh/common.json client/i18n/catalog/zh-TW/common.json client/i18n/catalog/en/common.json client/i18n/catalog/ja/common.json client/i18n/catalog/ko/common.json client/i18n/catalog/zh/cloud.json client/i18n/catalog/zh-TW/cloud.json client/i18n/catalog/en/cloud.json client/i18n/catalog/ja/cloud.json client/i18n/catalog/ko/cloud.json client/i18n/catalog/zh/core-views.json client/limits.ts client/calendar.ts client/format.ts client/json.ts client/whitespace.ts test/admin-words.ts web/admin-build.ts web/build-assets.ts web/src/core/wasm-split-beta web/ui/src/words.ts web/src/channel.ts web/src/admin/error.ts web/src/admin/pages.ts web/src/admin/views shared/brotli-cache.ts shared/lock-form.ts shared/picture-relay.ts shared/plain.ts shared/whitespace.ts shared/lock.ts shared/log-keep.ts shared/pq-sig.ts shared/release-keys.ts shared/release-signed.ts shared/revocations.ts shared/rig-form.ts shared/rules-runtime.ts pion/rules/js bin/stillfail bin/stillfail.ps1 station/test/notice-for-push-golden.json shared/legal.ts web/public/privacy.html web/public/en/privacy.html"
+cloud_inputs="cloud client/i18n/brand.ts client/i18n/catalog/zh/common.json client/i18n/catalog/zh-TW/common.json client/i18n/catalog/en/common.json client/i18n/catalog/ja/common.json client/i18n/catalog/ko/common.json client/i18n/catalog/zh/cloud.json client/i18n/catalog/zh-TW/cloud.json client/i18n/catalog/en/cloud.json client/i18n/catalog/ja/cloud.json client/i18n/catalog/ko/cloud.json client/i18n/catalog/zh/core-views.json client/limits.ts client/calendar.ts client/format.ts client/json.ts client/whitespace.ts web/admin-build.ts web/build-assets.ts web/src/core/wasm-split-beta web/ui/src/words.ts web/src/channel.ts shared/brotli-cache.ts shared/lock-form.ts shared/picture-relay.ts shared/plain.ts shared/whitespace.ts shared/lock.ts shared/log-keep.ts shared/pq-sig.ts shared/release-keys.ts shared/release-signed.ts shared/revocations.ts shared/rig-form.ts shared/rules-runtime.ts pion/rules/js bin/stillfail bin/stillfail.ps1 station/test/notice-for-push-golden.json shared/legal.ts web/public/privacy.html web/public/en/privacy.html"
 # paths_re <paths>: the ERE `touches` takes for them: each path itself and what is under it, whatever the tree holds now
 # (a directory the change deleted whole is no directory any more, and its files are what git names).
 paths_re() {
@@ -669,15 +667,6 @@ if part ts; then
       tests_ran=1
       step "tests" after root after station pnpm test
     fi
-  fi
-
-  # A web-only change need not run every root test. The console's bundle and views use root packages.
-  # A deferred root suite has not run them.
-  admin_web='^web/((admin|src|ui)/|public/_headers$|(vite\.config|admin-build|build-assets)\.ts$|tsconfig\.json$)'
-  admin_shared='^client/((base64|calendar|format|json|limits|whitespace)\.ts$|i18n/)|^shared/whitespace\.ts$|^test/admin-.*\.ts$'
-  if [ $full = 1 ] && [ $tests_ran = 0 ] && touches_but "$admin_web|$admin_shared|^(package\.json|pnpm-lock\.yaml|tsconfig\.json)$" '\.mdx?$'; then
-    prep root deps .
-    step "tests: admin" after root node --test --test-concurrency=1 test/admin-*.test.ts
   fi
 
   # The root's tests of the web's host read its sources (test/web-boot.test.ts slices core.ts): a change there alone

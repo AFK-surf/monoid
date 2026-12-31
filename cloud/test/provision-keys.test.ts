@@ -249,8 +249,7 @@ test("a provisioning key makes one-hour, one-use enrollments of whole stations, 
     for (const [method, route] of [["GET", "/v1/me"], ["GET", `/v1/workspaces/${ws}`], ["POST", `/v1/workspaces/${ws}/enrollments`], ["GET", `/v1/workspaces/${ws}/provision-keys`], ["POST", `/v1/workspaces/${ws}/provision-keys`]] as const) {
       assert.equal((await withKey(h, made.key, method, route, method === "POST" ? { name: "x" } : undefined)).status, 401, `${method} ${route}`);
     }
-    const consoleAs = async (bearer: string) => (await h.fetchAdmin("/v1/admin/workspaces", { headers: { authorization: `Bearer ${bearer}` } })).status;
-    assert.equal(await consoleAs(made.key), await consoleAs("not-a-token"), "the console answers it as no one's");
+    assert.equal((await withKey(h, made.key, "POST", "/v1/provision/enrollments", { name: "m" })).status, 429);
 
     // Revoked or expired: no enrollment.
     const other = (await (await alice("POST", path, { name: "Other", days: 1 })).json()) as any;
@@ -289,10 +288,6 @@ test("provisioned stations enroll under pk:<id>, never activate referrals or fir
   const h = await harness();
   try {
     const { alice, bob, ws, subOf } = await setUp(h);
-    // Bob claims Alice's referral code before enrolling any station.
-    const aliceRef = (await (await alice("GET", "/v1/me/referral")).json()) as { code: string; activated: number };
-    assert.equal((await bob("POST", "/v1/me/referral/claim", { code: aliceRef.code })).status, 200);
-
     const path = `/v1/workspaces/${ws}/provision-keys`;
     const bobsKey = (await (await bob("POST", path, { name: "AutoFleet" })).json()) as { id: string; key: string };
     // Enroll two stations via Bob's key (so last_station won't mask setStationMode).
@@ -302,13 +297,6 @@ test("provisioned stations enroll under pk:<id>, never activate referrals or fir
     const e2 = (await (await withKey(h, bobsKey.key, "POST", "/v1/provision/enrollments", { name: "node-2" })).json()) as { token: string };
     assert.equal((await enroll(h, m1, e1.token)).status, 200);
     assert.equal((await enroll(h, m2, e2.token)).status, 200);
-
-    // Neither station activated Alice's referral or marked Bob as having enrolled a station.
-    const refAfter = (await (await alice("GET", "/v1/me/referral")).json()) as { activated: number };
-    assert.equal(refAfter.activated, 0, "provisioned enrollment must not activate referral");
-    const bobRef = (await (await bob("GET", "/v1/me/referral")).json()) as { claimed_by_me: boolean; claimed_activated: boolean };
-    assert.equal(bobRef.claimed_by_me, true);
-    assert.equal(bobRef.claimed_activated, false, "bob's referral claim remains unactivated");
 
     // Demote Bob to plain member: Bob cannot convert the provisioned station into his personal rig.
     assert.equal((await alice("PATCH", `/v1/workspaces/${ws}/members/${subOf("bob@example.test")}`, { role: "member" })).status, 200);
@@ -408,7 +396,7 @@ test("one-shot workspace-level migration revokes legacy keys of demoted, removed
         // Simulate legacy state: bob demoted, carol removed, dave blocked, before migration ran.
         assert.equal((await alice("PATCH", `/v1/workspaces/${ws}/members/${bobSub}`, { role: "member" })).status, 200);
         assert.equal((await alice("DELETE", `/v1/workspaces/${ws}/members/${carolSub}`)).status, 200);
-        assert.equal((await aliceAdmin("POST", `/v1/admin/users/${daveSub}/block`, { on: true })).status, 200);
+        assert.equal((await h.fetch(`/v1/admin/accounts/${daveSub}`, { method: "POST", headers: { authorization: `Bearer ${h.adminToken}`, "content-type": "application/json" }, body: JSON.stringify({ blocked: true }) })).status, 200);
         await (await h.object("DIRECTORY", "primary")).resetProvisionKeysMigration();
       } finally {
         await h.close();
@@ -436,7 +424,7 @@ test("one-shot workspace-level migration revokes legacy keys of demoted, removed
 
         // Re-promoting bob or unblocking dave never resurrects those revoked legacy keys.
         assert.equal((await alice("PATCH", `/v1/workspaces/${ws}/members/${bobSub}`, { role: "admin" })).status, 200);
-        assert.equal((await aliceAdmin("POST", `/v1/admin/users/${daveSub}/block`, { on: false })).status, 200);
+        assert.equal((await h.fetch(`/v1/admin/accounts/${daveSub}`, { method: "POST", headers: { authorization: `Bearer ${h.adminToken}`, "content-type": "application/json" }, body: JSON.stringify({ blocked: false }) })).status, 200);
         assert.equal((await withKey(h, bobKey.key, "GET", "/v1/provision/verify")).status, 401);
         assert.equal((await withKey(h, daveKey.key, "GET", "/v1/provision/verify")).status, 401);
 

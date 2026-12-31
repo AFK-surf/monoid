@@ -121,15 +121,7 @@ test("moveImport resets cached relay, lock and presence state and arms Directory
       wsId,
     );
 
-    // Warm destination caches before enabling MOVING: relay quarantine set, lockSeen set, and Account presence.
-    assert.equal(
-      (await into.fetch("/v1/relays/load", {
-        method: "POST",
-        headers: { "x-stillfail-relay": destRelay, "cf-connecting-ip": "203.0.113.20" },
-        body: "iroh_relay_accepts_total 1\n",
-      })).status,
-      200,
-    );
+    // Warm destination caches before enabling MOVING: lockSeen set and Account presence.
     const intoDir = await into.object("DIRECTORY", "primary");
     const destAliceTokens = await into.login("alice");
     await intoDir.sqlRun("INSERT INTO workspaces (id, name, created_by, created_at) VALUES (?, 'Pre', ?, ?)", wsId, destAliceTokens.subject, into.now());
@@ -155,19 +147,9 @@ test("moveImport resets cached relay, lock and presence state and arms Directory
     assert.equal(imported.status, 200);
     await into.setMoving(false);
 
-    // 1. Imported quarantined relay clears quarantined_at on its first load report despite pre-warmed cache.
+    // 1. Imported quarantined relay keeps its quarantined_at after moveImport.
     const beforeLoad = (await intoDir.relayList()) as { relays: { url: string; quarantined_at: number | null }[] };
     assert.notEqual(beforeLoad.relays.find((r) => r.url === fromRelay)?.quarantined_at, null);
-    assert.equal(
-      (await into.fetch("/v1/relays/load", {
-        method: "POST",
-        headers: { "x-stillfail-relay": fromRelay, "cf-connecting-ip": "203.0.113.10" },
-        body: "iroh_relay_accepts_total 2\n",
-      })).status,
-      200,
-    );
-    const afterLoad = (await intoDir.relayList()) as { relays: { url: string; quarantined_at: number | null }[] };
-    assert.equal(afterLoad.relays.find((r) => r.url === fromRelay)?.quarantined_at, null, "recovered relay must clear quarantined_at after moveImport");
 
     // 2. Imported lock_entries are re-validated instead of skipped by pre-import lockSeen cache.
     assert.equal((await intoDir.lock(aliceTokens.subject, wsId, -1)).head, null, "lockSeen must reset on moveImport so corrupt imported entries are cut");

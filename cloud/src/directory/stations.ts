@@ -8,9 +8,7 @@ import { showsOf, type Shows } from "../noticeText";
 import { appProduct, type MovedApp } from "../pushProduct.ts";
 import type { ProvisionKeyView, Role, WorkspaceView } from "../types";
 import { sendIfOpen } from "../ws-send";
-import { isCloudStationsExpired } from "./caps";
 import type { DirectoryDb, DirectoryHost } from "./db";
-import { PLATFORM_CLEANUP_GRACE_SEC, needsPlatformCleanup } from "./l4es";
 import { ENROLLMENT_TTL_SEC, LIMITS, LIST, MANAGERS, REVOCATION_DAYS, cleanEmoji, cleanIcon, cleanName, fail, type PushOrder, type PushAppTarget, type PushDevice, type PushRegistration, type Row } from "./types";
 
 /** Uppercase Crockford Base32 ULID, used to advance past persisted future push IDs after clock rollbacks or restarts. */
@@ -64,15 +62,14 @@ export class DirectoryStations {
    */
   rigRevokeAuthorize(sender: string, workspace: string, rig: string, sub: string): boolean {
     if (!sender || !workspace || !rig || !sub) return false;
-    const onewayGuard = this.#db.enterprise.hasOrgSchema ? " AND access IS NOT 'oneway'" : "";
     const senderRow = this.#db.one(
-      `SELECT 1 AS x FROM station_members WHERE station = ? AND workspace = ? AND rig IS NULL${onewayGuard}`,
+      "SELECT 1 AS x FROM station_members WHERE station = ? AND workspace = ? AND rig IS NULL",
       sender,
       workspace,
     );
     if (!senderRow) return false;
     const rigRow = this.#db.one(
-      `SELECT 1 AS x FROM station_members WHERE station = ? AND workspace = ? AND rig = 1 AND enrolled_by = ?${onewayGuard}`,
+      "SELECT 1 AS x FROM station_members WHERE station = ? AND workspace = ? AND rig = 1 AND enrolled_by = ?",
       rig,
       workspace,
       sub,
@@ -99,7 +96,6 @@ export class DirectoryStations {
   mayEnroll(sub: string, workspace: string, rig: boolean): void {
     if (rig) this.#db.role(sub, workspace);
     else this.#db.role(sub, workspace, MANAGERS);
-    this.#db.enterprise.checkByod(workspace);
     if (rig ? this.#rigsFull(workspace) : this.#stationsFull(workspace)) fail(429, rig ? "too_many_rigs" : "too_many_stations");
   }
 
@@ -112,7 +108,6 @@ export class DirectoryStations {
   async createEnrollment(sub: string, workspace: string, name: string, alone = false, station: string | null = null): Promise<{ token: string; expires_at: number }> {
     const allowed = () => {
       this.#db.role(sub, workspace, MANAGERS);
-      this.#db.enterprise.checkByod(workspace);
       if (alone && !this.#alone(workspace, sub, station)) fail(409, "not_alone");
       return true;
     };
@@ -139,7 +134,6 @@ export class DirectoryStations {
    */
   async createRigEnrollment(sub: string, workspace: string, name: string): Promise<{ token: string; expires_at: number }> {
     this.#db.role(sub, workspace);
-    this.#db.enterprise.checkByod(workspace);
     return this.enrollment(sub, workspace, name, true);
   }
 
@@ -166,7 +160,6 @@ export class DirectoryStations {
     if (recheck && !recheck()) return null;
     if (rig) this.#db.role(sub, workspace);
     if (!this.#db.one("SELECT 1 AS x FROM workspaces WHERE id = ?", workspace)) fail(404, "workspace_not_found");
-    if (!skipStationCap) this.#db.enterprise.checkByod(workspace);
     if (!skipStationCap && (rig ? this.#rigsFull(workspace) : this.#stationsFull(workspace))) fail(429, rig ? "too_many_rigs" : "too_many_stations");
     const now = nowSeconds();
     const expires = now + ENROLLMENT_TTL_SEC;
@@ -209,92 +202,66 @@ export class DirectoryStations {
    * `workspaces:admin` or `*`, api.ts) also when the workspace was made letting them (`operator_provision`) and its
    * owners have not turned that off. The operator is never added to it.
    */
-  #requireProvisionAccess(sub: string, workspace: string, revealWorkspace: boolean, allowOperatorProvision: boolean): void {
+  #requireProvisionAccess(sub: string, workspace: string, revealWorkspace: boolean): void {
     const member = this.#db.one("SELECT role FROM members WHERE workspace = ? AND sub = ?", workspace, sub);
     if (member && MANAGERS.includes(member.role as Role)) return;
-    const ws = this.#db.one("SELECT operator_provision FROM workspaces WHERE id = ?", workspace);
-    if (!ws) fail(404, "workspace_not_found");
-    if (allowOperatorProvision && ws!.operator_provision === 1) {
-      this.#requireUnblockedUser(sub);
-      return;
-    }
+    if (!this.#db.one("SELECT 1 AS x FROM workspaces WHERE id = ?", workspace)) fail(404, "workspace_not_found");
     if (revealWorkspace || member) fail(403, "forbidden");
     fail(404, "workspace_not_found");
   }
 
-  provisionKeys(sub: string, workspace: string, revealWorkspace = false, allowOperatorProvision = false): ProvisionKeyView[] {
-    this.#requireProvisionAccess(sub, workspace, revealWorkspace, allowOperatorProvision);
+  provisionKeys(sub: string, workspace: string, revealWorkspace = false): ProvisionKeyView[] {
+    this.#requireProvisionAccess(sub, workspace, revealWorkspace);
     return this.#db.rows(
       `SELECT ${PROVISION_COLUMNS}, u.email AS created_by_email FROM provision_keys k LEFT JOIN users u ON u.sub = k.created_by WHERE k.workspace = ? ORDER BY k.created_at DESC, k.id DESC`,
       workspace,
     ).map(provisionView);
   }
 
-  /** Makes a key. With `auditBy`, writes its `workspace.provision_key_create` row in the same SQLite transaction: no key without its row. */
-  async createProvisionKey(sub: string, workspace: string, name: unknown, days?: unknown, revealWorkspace = false, auditBy?: string, allowOperatorProvision = false): Promise<ProvisionKeyView & { key: string }> {
+  async createProvisionKey(sub: string, workspace: string, name: unknown, days?: unknown, revealWorkspace = false): Promise<ProvisionKeyView & { key: string }> {
     this.#requireUnblockedUser(sub);
-    this.#requireProvisionAccess(sub, workspace, revealWorkspace, allowOperatorProvision);
-    this.#db.enterprise.checkByod(workspace);
+    this.#requireProvisionAccess(sub, workspace, revealWorkspace);
     const now = nowSeconds();
     const terms = provisionKeyTerms(name, days, now);
     if (this.#db.activeProvisionKeyCount(workspace, now) >= PROVISION_KEYS_MAX) fail(409, "too_many_keys");
     const minted = await mintProvisionKey();
     let email = "";
-    // (its maker may have been blocked, deleted, or demoted, or other keys been made, while the hash was made)
-    const written = this.#db.ctx.storage.transactionSync(() => {
+    this.#db.ctx.storage.transactionSync(() => {
       email = this.#requireUnblockedUser(sub);
-      this.#requireProvisionAccess(sub, workspace, revealWorkspace, allowOperatorProvision);
-      this.#db.enterprise.checkByod(workspace);
+      this.#requireProvisionAccess(sub, workspace, revealWorkspace);
       if (this.#db.activeProvisionKeyCount(workspace, nowSeconds()) >= PROVISION_KEYS_MAX) fail(409, "too_many_keys");
       insertProvisionKey(this.#db, workspace, terms, minted, sub, now);
-      if (!auditBy) return null;
-      const workspaceName = (this.#db.one("SELECT name FROM workspaces WHERE id = ?", workspace)?.name as string | undefined) ?? workspace;
-      return this.#host.recordAuditRow(auditBy, "workspace.provision_key_create", workspaceName, provisionKeyNote({ id: minted.id, prefix: minted.prefix, name: terms.name, created_at: now, expires_at: terms.expiresAt }));
     });
     this.#host.changed(workspace, false, [], null, "none");
-    if (auditBy && written) this.#host.emitAudit(auditBy, "workspace.provision_key_create", written.target, written.detail, written.at);
     return provisionKeyMade(workspace, terms, minted, sub, email, now);
   }
 
-  /** Revokes a key; `revoked` says whether this call did (false: it was already), which api.ts keeps out of its answer. With `auditBy`, writes the single audit row in the same SQLite transaction. */
-  revokeProvisionKey(sub: string, workspace: string, keyId: unknown, revealWorkspace = false, auditBy?: string, allowOperatorProvision = false): { id: string; name: string; prefix: string; revoked: boolean } {
+  revokeProvisionKey(sub: string, workspace: string, keyId: unknown, revealWorkspace = false): { id: string; name: string; prefix: string; revoked: boolean } {
     const done = this.#db.ctx.storage.transactionSync(() => {
       this.#requireUnblockedUser(sub);
-      this.#requireProvisionAccess(sub, workspace, revealWorkspace, allowOperatorProvision);
-      this.#db.enterprise.checkWorkspaceWritable(workspace);
+      this.#requireProvisionAccess(sub, workspace, revealWorkspace);
       const row = typeof keyId === "string" && keyId ? this.#db.one("SELECT id, name, prefix, revoked_at FROM provision_keys WHERE id = ? AND workspace = ?", keyId, workspace) : undefined;
       if (!row) fail(404, "key_not_found");
       let revoked = false;
-      let written: { at: number; target: string; detail: string } | null = null;
       if (row!.revoked_at === null) {
         const updated = this.#db.rows("UPDATE provision_keys SET revoked_at = ? WHERE id = ? AND workspace = ? AND revoked_at IS NULL RETURNING id", nowSeconds(), row!.id, workspace);
         revoked = updated.length > 0;
-        if (revoked && auditBy) {
-          const workspaceName = (this.#db.one("SELECT name FROM workspaces WHERE id = ?", workspace)?.name as string | undefined) ?? workspace;
-          written = this.#host.recordAuditRow(auditBy, "workspace.provision_key_revoke", workspaceName, [row!.prefix as string, row!.id as string, row!.name as string].join(" · "));
-        }
       }
-      return { id: row!.id as string, name: row!.name as string, prefix: row!.prefix as string, revoked, written };
+      return { id: row!.id as string, name: row!.name as string, prefix: row!.prefix as string, revoked };
     });
     if (done.revoked) {
       this.#host.changed(workspace, false, [], null, "none");
-      if (auditBy && done.written) {
-        this.#host.emitAudit(auditBy, "workspace.provision_key_revoke", done.written.target, done.written.detail, done.written.at);
-      }
     }
-    return { id: done.id, name: done.name, prefix: done.prefix, revoked: done.revoked };
+    return done;
   }
 
-  /** The working key of this hash: neither revoked nor expired, and its workspace still exists. */
   #activeProvisionKey(keyHash: string, now: number): Row | null {
     const row = this.#db.one(
       `SELECT ${PROVISION_COLUMNS}, w.name AS workspace_name FROM provision_keys k JOIN workspaces w ON w.id = k.workspace
        WHERE k.key_hash = ? AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > ?)`,
       keyHash, now,
     );
-    if (!row) return null;
-    this.#db.enterprise.checkByod(row.workspace as string);
-    return row;
+    return row ?? null;
   }
 
   #touchProvisionKey(row: Row, now: number): void {
@@ -333,126 +300,56 @@ export class DirectoryStations {
     return made ? { workspace, ...made } : null;
   }
 
-  /** Whether a workspace has no room for one more whole station (`station`, counted already in its org's pool, aside).
-   * Platform-managed cloud stations do not consume the BYO `stationCap`. */
-  #stationsFull(workspace: string, station: string | null = null): boolean {
+  #stationsFull(workspace: string, _station?: string): boolean {
     const stations = this.#db.one(
-      `SELECT COUNT(*) AS n FROM station_members WHERE workspace = ? AND rig IS NULL
-       AND station NOT IN (SELECT station FROM managed_stations WHERE workspace = ? AND pool = 'platform' AND station IS NOT NULL)`,
-      workspace,
+      "SELECT COUNT(*) AS n FROM station_members WHERE workspace = ? AND rig IS NULL",
       workspace,
     )!.n as number;
-    return stations >= this.#host.stationCap(workspace) || this.#db.enterprise.poolFull(workspace, "stations", station);
+    return stations >= this.#host.stationCap(workspace);
   }
 
   #rigsFull(workspace: string): boolean {
-    const rigs = this.#db.one(`SELECT COUNT(*) AS n FROM station_members WHERE workspace = ? AND rig = 1${this.#db.enterprise.hasOrgSchema ? " AND access IS NOT 'oneway'" : ""}`, workspace)!.n as number;
-    return rigs >= this.#host.rigCap(workspace) || this.#db.enterprise.poolFull(workspace, "rigs");
+    const rigs = this.#db.one("SELECT COUNT(*) AS n FROM station_members WHERE workspace = ? AND rig = 1", workspace)!.n as number;
+    return rigs >= this.#host.rigCap(workspace);
   }
 
-  /**
-   * A station redeems an enrollment token. The caller has checked that the station holds the key for `station`.
-   * Re-enrolling moves the station: it leaves every other workspace it is in. Joining (`join`, POST /v1/stations/join)
-   * it stays in them and joins this one too; a station whose home is locked joins locked
-   * workspaces only (an unlocked one's members are this cloud's word, which the home's lock took away). It pins each
-   * locked workspace's lock there. `home` is the workspace it joined first, whose say goes for the machine.
-   * `rig`: the machine enrolls as a rig, which a rig's token alone makes (a station's program from before rigs would
-   * serve the workspace as a station under a rig's name) and no other does; a rig is in one workspace, so it never
-   * joins. Its answer names its person (`rig`).
-   */
-  async enroll(token: string, station: string, version: string | null, join = false, locks = false, rig = false, caps = ""): Promise<{ workspace: string; workspace_name: string; name: string; home: string; alone?: true; rig?: { owner: string; owner_email: string; owner_name: string }; org?: { id: string } }> {
+  async enroll(token: string, station: string, version: string | null, join = false, locks = false, rig = false, caps = ""): Promise<{ workspace: string; workspace_name: string; name: string; home: string; alone?: true; rig?: { owner: string; owner_email: string; owner_name: string } }> {
     const hash = await digest(token);
-    if (join) this.#db.enterprise.checkStationJoin(station);
-    let row = this.#db.one("SELECT workspace, name, created_by, rig, alone FROM enrollments WHERE token_hash = ? AND expires_at > ?", hash, nowSeconds());
-    // An org workspace token stays in org_enrollments until the binding commits.
-    // (an org's station never joins a second workspace: directory/orgs.ts `redeemOrgEnrollment`)
-    const redeemed = !row && !rig ? this.#db.enterprise.redeemOrgEnrollment(hash, station, version, join) : null;
-    if (redeemed?.into === "inventory") {
-      const capsChanged = this.#db.recordStationCaps(station, caps, this.#host);
-      this.#host.sendState(station, true, capsChanged);
-      return { workspace: "", workspace_name: "", name: redeemed.name, home: this.#db.memberships(station)[0] ?? "", org: { id: redeemed.org } };
-    }
-    if (redeemed) row = { workspace: redeemed.workspace, name: redeemed.name, created_by: redeemed.actor, rig: null, alone: null };
+    const row = this.#db.one("SELECT workspace, name, created_by, rig, alone FROM enrollments WHERE token_hash = ? AND expires_at > ?", hash, nowSeconds());
     if (!row) fail(404, "enrollment_not_found");
     if ((row!.rig === 1) !== rig) fail(409, row!.rig === 1 ? "rig_enrollment" : "station_enrollment");
     const workspace = row!.workspace as string;
     const w = this.#db.one("SELECT name FROM workspaces WHERE id = ?", workspace);
     if (!w) {
-      if (!redeemed) this.#db.run("DELETE FROM enrollments WHERE token_hash = ?", hash);
+      this.#db.run("DELETE FROM enrollments WHERE token_hash = ?", hash);
       return fail(404, "enrollment_not_found");
     }
-    const byOrg = redeemed?.org ?? null;
-    const platformRow = !rig && !redeemed
-      ? this.#db.one("SELECT id, pool, station, external_id, failed, failed_code FROM managed_stations WHERE enrollment = ? AND pool = 'platform'", hash)
-      : undefined;
-    const isPlatformManaged = Boolean(platformRow);
-    if (isPlatformManaged) {
-      const now = nowSeconds();
-      const wsExp = this.#db.one("SELECT cloud_stations_expires_at FROM workspaces WHERE id = ?", workspace);
-      const queued = this.#db.one("SELECT 1 AS x FROM platform_l4es_cleanup WHERE id = ? LIMIT 1", platformRow!.id as string);
-      if ((wsExp && isCloudStationsExpired(wsExp, now)) || queued) {
-        this.#db.ctx.storage.transactionSync(() => {
-          this.#db.run("DELETE FROM enrollments WHERE token_hash = ?", hash);
-          this.#db.run("UPDATE managed_stations SET enrollment = NULL WHERE id = ?", platformRow!.id);
-          if (!queued) {
-            const cleanupAt = needsPlatformCleanup(platformRow!) ? now + PLATFORM_CLEANUP_GRACE_SEC : now;
-            this.#db.run("INSERT OR IGNORE INTO platform_l4es_cleanup (id, at, reason) VALUES (?, ?, 'expired')", platformRow!.id, cleanupAt);
-          }
-        });
-        return fail(404, "enrollment_not_found");
-      }
-    }
-    this.#db.enterprise.checkStationEnrollBoundary(station, workspace, byOrg);
-    if (!redeemed && !isPlatformManaged) this.#db.enterprise.checkByod(workspace);
-    // A token kept by a Directory from before #rigsGone took unused tokens must not bring a departed person's rig back.
     if (rig && !this.#db.one("SELECT 1 AS x FROM members WHERE workspace = ? AND sub = ?", workspace, row!.created_by)) fail(404, "enrollment_not_found");
     const was = this.#db.memberships(station);
     const member = was.includes(workspace);
     const existing = member ? this.#db.one("SELECT rig FROM station_members WHERE workspace = ? AND station = ?", workspace, station) : undefined;
     if (join && member && (existing?.rig === 1) !== rig) fail(409, row!.rig === 1 ? "rig_enrollment" : "station_enrollment");
-    // Across a lock: any locked workspace into an unlocked workspace; or into a locked one, by a station that would not pin it.
-    // A chain moved is on or off by its root's log, which this cloud never reads: into one as into a locked one; out
-    // of one as the home, no refusal on a guess (the asker's own check comes first, the station's own after: it takes
-    // no members of a workspace that is off while any workspace is on, station/src/cloud/state.ts `leftOut`).
     const anyLockedOn = was.some((w) => this.#host.locked(w) && !this.#host.moved(w));
     if (join && !member && was.length > 0 && (anyLockedOn ? !this.#host.locked(workspace) : this.#host.locked(workspace) && !locks)) fail(409, "locked_workspace");
-    // Several tokens may be out at once: the last free place goes to the first redeemed.
-    // Re-enrolling in the same workspace under the other mode counts toward that mode's cap.
     const sameKind = member && (existing?.rig === 1) === rig;
-    if (!sameKind && !isPlatformManaged && (rig ? this.#rigsFull(workspace) : this.#stationsFull(workspace, station))) fail(429, rig ? "too_many_rigs" : "too_many_stations");
+    if (!sameKind && (rig ? this.#rigsFull(workspace) : this.#stationsFull(workspace, station))) fail(429, rig ? "too_many_rigs" : "too_many_stations");
     if (row!.alone === 1 && !this.#alone(workspace, row!.created_by as string, station)) fail(409, "not_alone");
     const left = join ? [] : was.filter((w) => w !== workspace);
-    // A whole station whose identity this cloud never enrolled before, enrolled by one who claimed a referral: the
-    // claim counts (referrals.ts). Each identity is noted as enrolled for good, and the account as having begun.
-    let raised: string[] = [];
-    const provisioned = String(row!.created_by).startsWith("pk:") || byOrg !== null;
     this.#db.ctx.storage.transactionSync(() => {
-      const known = Boolean(this.#db.one("SELECT 1 AS x FROM enrolled_stations WHERE station = ?", station));
-      if (!known) this.#db.run("INSERT INTO enrolled_stations (station, at) VALUES (?, ?)", station, nowSeconds());
-      if (!rig && !provisioned) this.#db.run("UPDATE users SET first_station_at = COALESCE(first_station_at, ?) WHERE sub = ?", nowSeconds(), row!.created_by);
-      if (!redeemed) this.#db.run("DELETE FROM enrollments WHERE token_hash = ?", hash);
-      if (!rig) this.#host.managedEnrolled(hash, station);
+      this.#db.run("DELETE FROM enrollments WHERE token_hash = ?", hash);
       this.#db.run("INSERT INTO stations (id, last_seen, version) VALUES (?, ?, ?) ON CONFLICT (id) DO UPDATE SET last_seen = excluded.last_seen, version = excluded.version", station, nowSeconds(), version);
       for (const other of left) this.#db.run("DELETE FROM station_members WHERE workspace = ? AND station = ?", other, station);
       if (join && member) this.#db.run("UPDATE station_members SET name = ? WHERE workspace = ? AND station = ?", row!.name, workspace, station);
       else {
-        // Enrolled again where it is (moving), it keeps its emoji and icon there.
         this.#db.run(`INSERT INTO station_members (workspace, station, name, enrolled_at, enrolled_by, rig, alone) VALUES (?, ?, ?, ?, ?, ?, ?)
-          ON CONFLICT (workspace, station) DO UPDATE SET name = excluded.name, enrolled_at = excluded.enrolled_at, enrolled_by = excluded.enrolled_by, rig = excluded.rig, alone = excluded.alone${this.#db.enterprise.hasOrgSchema ? ", access = NULL" : ""}`,
+          ON CONFLICT (workspace, station) DO UPDATE SET name = excluded.name, enrolled_at = excluded.enrolled_at, enrolled_by = excluded.enrolled_by, rig = excluded.rig, alone = excluded.alone`,
           workspace, station, row!.name, nowSeconds(), row!.created_by, rig ? 1 : null, row!.alone === 1 ? 1 : null);
       }
-      if (redeemed) this.#db.enterprise.onStationEnrolledTx(hash, redeemed, station, workspace);
-      if (!rig && !provisioned && was.length === 0 && !known) raised = this.#host.activateReferral(row!.created_by as string, station);
     });
-    if (raised.length > 0) {
-      this.#host.tell(raised, LIST);
-      this.#host.adminChanged("users", "workspaces");
-    }
-    if (redeemed) this.#db.enterprise.notifyOrgs([redeemed.org]);
     const now = this.#db.memberships(station);
     const home = now[0]!;
     const shared = was.length > 1 || now.length > 1;
-    const capsChanged = this.#db.recordStationCaps(station, caps, this.#host);
+    const capsChanged = this.#db.recordStationCaps(station, caps);
     // Already connected (re-enrolled while running): deliver its new state before notifying peer workspaces so a
     // peer refresh reads the updated station state.
     this.#host.sendState(station, left.length > 0 || was.length > 0 || capsChanged, capsChanged);
@@ -478,7 +375,6 @@ export class DirectoryStations {
       workspace, workspace_name: w.name as string, name: row!.name as string, home,
       // (the station gives its person's own chats to the workspace on this word alone)
       ...(row!.alone === 1 ? { alone: true as const } : {}),
-      ...(byOrg && hasCap(caps, CAP_ORG_ONEWAY) ? { org: { id: byOrg } } : {}),
       ...(rig ? { rig: { owner: row!.created_by as string, owner_email: (owner?.email as string | undefined) ?? "", owner_name: (owner?.name as string | undefined) ?? "" } } : {}),
     };
   }
@@ -486,13 +382,11 @@ export class DirectoryStations {
   /** A new name, a new emoji, a new icon (null or "" takes either away), or several; what is not given stays. */
   updateStation(sub: string, workspace: string, station: string, input: { name?: unknown; emoji?: unknown; icon?: unknown }): WorkspaceView {
     if (!MANAGERS.includes(this.#db.role(sub, workspace)) && !this.#db.one("SELECT 1 AS x FROM station_members WHERE station = ? AND workspace = ? AND rig = 1 AND enrolled_by = ?", station, workspace, sub)) fail(403, "forbidden");
-    this.#db.enterprise.checkWorkspaceWritable(workspace);
     const name = input.name === undefined ? undefined : cleanName(input.name) ?? fail(400, "invalid_name");
     const emoji = input.emoji === undefined ? undefined : input.emoji === null || input.emoji === "" ? null : cleanEmoji(input.emoji) ?? fail(400, "invalid_emoji");
     const icon = input.icon === undefined ? undefined : input.icon === null || input.icon === "" ? null : cleanIcon(input.icon, publicOrigins(this.#db.env)) ?? fail(400, "invalid_icon");
     if (name === undefined && emoji === undefined && icon === undefined) fail(400, "invalid_name");
     const existing = this.#db.one("SELECT rig FROM station_members WHERE station = ? AND workspace = ?", station, workspace) ?? fail(404, "station_not_found");
-    this.#db.enterprise.checkStationUpdate(workspace, station);
     if (name !== undefined) this.#db.run("UPDATE station_members SET name = ? WHERE station = ? AND workspace = ?", name, station, workspace);
     if (emoji !== undefined) this.#db.run("UPDATE station_members SET emoji = ? WHERE station = ? AND workspace = ?", emoji, station, workspace);
     if (icon !== undefined) this.#db.run("UPDATE station_members SET icon = ? WHERE station = ? AND workspace = ?", icon, station, workspace);
@@ -514,7 +408,6 @@ export class DirectoryStations {
     const role = this.#db.role(sub, workspace);
     if (mode !== "full" && mode !== "tasks") fail(400, "invalid_name");
     const row = this.#db.one("SELECT rig, enrolled_by FROM station_members WHERE station = ? AND workspace = ?", station, workspace) ?? fail(404, "station_not_found");
-    this.#db.enterprise.checkStationNotManaged(workspace, station);
     if ((row.rig === 1) !== (mode === "tasks")) {
       const oldMemberships = this.#db.memberships(station);
       const oldHome = oldMemberships[0];
@@ -542,12 +435,7 @@ export class DirectoryStations {
         // Theirs already, or (an owner's or admin's doing) theirs now: the rig's owner is who made it one.
         this.#db.run("UPDATE station_members SET rig = 1, enrolled_by = ? WHERE station = ? AND workspace = ?", sub, station, workspace);
       } else {
-        const isPlatform = Boolean(this.#db.one(
-          "SELECT 1 AS x FROM managed_stations WHERE workspace = ? AND station = ? AND pool = 'platform' LIMIT 1",
-          workspace,
-          station,
-        ));
-        if (!isPlatform && this.#stationsFull(workspace)) fail(429, "too_many_stations");
+        if (this.#stationsFull(workspace)) fail(429, "too_many_stations");
         this.#db.run("UPDATE station_members SET rig = NULL WHERE station = ? AND workspace = ?", station, workspace);
       }
       // Deliver urgent state to the station BEFORE queueing workspace / peer notifications so a peer client's
@@ -585,11 +473,7 @@ export class DirectoryStations {
     const mine = this.#db.role(sub, workspace);
     const row = this.#db.one("SELECT rig, enrolled_by FROM station_members WHERE station = ? AND workspace = ?", station, workspace);
     if (!MANAGERS.includes(mine) && !(row?.rig === 1 && row.enrolled_by === sub)) fail(403, "forbidden");
-    if (!row) {
-      this.#db.enterprise.checkWorkspaceWritable(workspace);
-      return this.#host.view(sub, workspace);
-    }
-    this.#db.enterprise.checkStationNotManaged(workspace, station);
+    if (!row) return this.#host.view(sub, workspace);
     const was = this.#db.memberships(station);
     const home = was[0];
     // (a whole station a linear lock on holds is taken out of it first, by a manager's device there: else the cloud's
@@ -640,28 +524,17 @@ export class DirectoryStations {
   }
 
   #detachUnattached(station: string): void {
-    if (this.#db.enterprise.deleteUnattachedStation(station, this.#db)) {
-      this.#host.deliver("station", station, { clearScheduleDueThrough: this.#db.invalidateStationSchedules(station) }, { urgent: true, always: true });
-    } else {
-      this.#host.disconnect(station);
-    }
+    this.#host.disconnect(station);
   }
 
-  /** Whether a station is enrolled (in some workspace). */
   isStation(station: string): boolean {
     return this.#db.one("SELECT 1 AS found FROM station_members WHERE station = ?", station) !== undefined;
   }
 
-  // ── what a station's own object asks (station.ts) ──────────────────────
-
-  /**
-   * A station's presence socket opens on its object: when it was here noted, it is live, and what to tell it (`frame`,
-   * null unless it has a workspace or supports managed inventory).
-   */
   stationConnected(station: string, version: string | null, caps = ""): { frame: string | null; gen: number } {
-    if (!this.isStation(station) && !this.#db.managedStation(station)) return { frame: null, gen: 0 };
+    if (!this.isStation(station)) return { frame: null, gen: 0 };
     this.#db.run("UPDATE stations SET last_seen = ?, version = COALESCE(?, version) WHERE id = ?", nowSeconds(), version, station);
-    this.#db.recordStationCaps(station, caps, this.#host);
+    this.#db.recordStationCaps(station, caps);
     const frame = this.#host.frame(station);
     if (frame === null) {
       this.#db.run("DELETE FROM live WHERE kind = 'station' AND key = ?", station);
@@ -716,9 +589,6 @@ export class DirectoryStations {
     );
     const effectiveAt = typeof stored?.at === "number" ? stored.at : at;
     this.#db.run("DELETE FROM revocations WHERE at < ?", effectiveAt - REVOCATION_DAYS * 86400);
-    if (opts?.kick !== false && kind === "sub") {
-      this.#host.enqueueHubKickTx(workspace, id, effectiveAt);
-    }
     // Which workspace's: a station in several takes it back there alone (one from before them reads no such field).
     const frame = JSON.stringify({ type: "revoke", kind, id, at: effectiveAt, workspace });
     for (const station of this.#db.stationsIn(workspace)) {
@@ -746,7 +616,6 @@ export class DirectoryStations {
       if (ws.readyState === WebSocket.OPEN && (sids === null || sid === undefined || sids.includes(sid))) ws.close(1008, "session ended");
     }
     this.#db.ctx.storage.transactionSync(() => {
-      this.#db.enterprise.onSessionsRevokedTx?.(sub, sids);
       if (sids === null) {
         this.#db.run("DELETE FROM push WHERE sub = ?", sub);
         this.#db.run("DELETE FROM activity_push WHERE sub = ?", sub);
@@ -999,23 +868,6 @@ export class DirectoryStations {
       ...Object.values(normalDevices),
       ...(normalManagers ? [normalManagers] : []),
     ]);
-    const verifiedBySub = new Map<string, string[] | null>();
-    const markSso = (list: PushRegistration[] | undefined) => {
-      if (!list) return;
-      for (const d of list) {
-        if (!d.sub) continue;
-        let verified = verifiedBySub.get(d.sub);
-        if (verified === undefined) {
-          verified = this.#db.enterprise.verifiedSidsForWorkspace?.(d.sub, workspace) ?? null;
-          verifiedBySub.set(d.sub, verified);
-        }
-        if (verified !== null && (!d.sid || !verified.includes(d.sid))) d.sso_required = true;
-      }
-    };
-    for (const list of Object.values(devices)) markSso(list);
-    markSso(managers);
-    for (const list of Object.values(normalDevices)) markSso(list);
-    markSso(normalManagers);
     const stationName = includeManagers
       ? this.#db.one("SELECT name FROM station_members WHERE workspace = ? AND station = ?", workspace, station)?.name
       : undefined;

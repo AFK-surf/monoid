@@ -5,8 +5,7 @@
   //   stillfail-cloud this one: the API, on the paths below
   //   stillfail-relay the relay (wrangler.relay.jsonc)
   //   stillfail-web      the web app, static, on PUBLIC_ORIGIN's Custom Domain (wrangler.web.jsonc)
-//   stillfail-web-beta the same files, on BETA_ORIGIN's: the test channel (wrangler.web-beta.jsonc)
-  //   stillfail-admin    the admin's console, static, on ADMIN_ORIGIN's (wrangler.admin.jsonc)
+  //   stillfail-web-beta the same files, on BETA_ORIGIN's: the test channel (wrangler.web-beta.jsonc)
   //   stillfail-preview  the preview host, static, on PREVIEW_ORIGIN's (wrangler.preview.jsonc)
   // A route takes precedence over a Custom Domain on the same host, so the API's and the relay's paths reach their
   // Workers and every other path the static ones.
@@ -108,16 +107,13 @@
       { "name": "STATIONS", "class_name": "Station" },
       { "name": "LOGINS", "class_name": "LoginAttempt" },
       { "name": "LOGIN_LIMITS", "class_name": "LoginLimiter" },
-      { "name": "TELEMETRY_LIMITS", "class_name": "TelemetryLimiter" },
       // The codes stations are being added by, one object a slot (src/pairing.ts).
       { "name": "PAIRINGS", "class_name": "Pairing" },
-      // How loaded the relays are, for the console (src/relay-load.ts).
-      { "name": "RELAY_LOAD", "class_name": "RelayLoad" },
       // What still.fail/status shows (src/status.ts).
       { "name": "SERVICE_STATUS", "class_name": "ServiceStatus" },
-      // still.fail's relay process, in the relay's Worker: the cron reads its counters (src/relay-load.ts).
+      // still.fail's relay process, in the relay's Worker.
       { "name": "RELAY", "class_name": "Relay", "script_name": "stillfail-relay" },
-      // Its budget: what it counted today and whether it ran out (src/relay-load.ts sampleOwnRelay).
+      // Its budget: what it counted today and whether it ran out.
       { "name": "RELAY_BUDGET", "class_name": "RelayBudget", "script_name": "stillfail-relay" },
     ],
   },

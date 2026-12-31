@@ -4,9 +4,8 @@ import type { MemberGiven, MemberWant } from "../membership";
 import type { Lang } from "../i18n.ts";
 import { isIconUrl } from "../icons";
 import type { Shows } from "../noticeText";
-import type { ManagedSize } from "./l4es";
 import { parseRelays } from "../relays";
-import { CLIENT_FEATURE_KEYS, ORG_MANAGED_FEATURES, type AccountEvent, type ClientFeatureKey, type ClientFeatureRule, type FeedbackReply, type OrgAuditEvent, type RigView, type Role, type ViewTold, type WorkspaceUiConfig, type WorkspaceUiPolicy, type WorkspaceView } from "../types";
+import { CLIENT_FEATURE_KEYS, ORG_MANAGED_FEATURES, type AccountEvent, type ClientFeatureKey, type ClientFeatureRule, type OrgAuditEvent, type RigView, type Role, type ViewTold, type WorkspaceUiConfig, type WorkspaceUiPolicy, type WorkspaceView } from "../types";
 
 export type { Role };
 
@@ -31,35 +30,16 @@ export const LIMITS = { openInvitations: 50, pushPerUser: 32 };
  * clients show what the cloud says.
  */
 export const PLANS = {
-  free: { workspaces: 2, members: 2, stations: 3, rigs: 3, cloud_stations: 0, cloud_station_size: null as ManagedSize | null, storage_gib: 0, replica_monthly_puts: 0 },
-  standard: { workspaces: 5, members: 5, stations: 10, rigs: 10, cloud_stations: 0, cloud_station_size: null as ManagedSize | null, storage_gib: 0, replica_monthly_puts: 0 },
-  pro: { workspaces: 5, members: 5, stations: 10, rigs: 10, cloud_stations: 1, cloud_station_size: "standard" as ManagedSize | null, storage_gib: 50, replica_monthly_puts: 30_000 },
-  team: { workspaces: 10, members: 20, stations: 30, rigs: 30, cloud_stations: 3, cloud_station_size: "large" as ManagedSize | null, storage_gib: 500, replica_monthly_puts: 150_000 },
-  beta: { workspaces: 10, members: 20, stations: 60, rigs: 60, cloud_stations: 3, cloud_station_size: "large" as ManagedSize | null, storage_gib: 500, replica_monthly_puts: 150_000 },
-  admin: { workspaces: 32, members: 200, stations: STATIONS_PER_WORKSPACE, rigs: RIGS_PER_WORKSPACE, cloud_stations: 10, cloud_station_size: "large" as ManagedSize | null, storage_gib: 500, replica_monthly_puts: 150_000 },
+  free: { workspaces: 2, members: 2, stations: 3, rigs: 3 },
+  standard: { workspaces: 5, members: 5, stations: 10, rigs: 10 },
+  beta: { workspaces: 10, members: 20, stations: 60, rigs: 60 },
+  admin: { workspaces: 32, members: 200, stations: STATIONS_PER_WORKSPACE, rigs: RIGS_PER_WORKSPACE },
 } as const;
 export type Plan = keyof typeof PLANS;
-export type PaidPlan = "pro" | "team";
-export interface BillingCloudStationOffer {
-  included: number;
-  vcpus: number;
-  ram_gib: number;
-  active_hours_per_month?: number;
-  storage_gib: number;
-}
-export interface BillingOffer {
-  plan: PaidPlan;
-  interval: "month" | "year";
-  amount_cents: number;
-  currency: "usd";
-  limits: { workspaces: number; members: number; stations: number; rigs: number; cloud_stations: number; cloud_station_size: ManagedSize | null; storage_gib: number; replica_monthly_puts: number };
-  cloud_station: BillingCloudStationOffer;
-}
-/** What an account may create and each workspace it created may hold: its plan's, the free one raised by referrals
- * (directory/referrals.ts `freeCaps`). */
-export type AccountCaps = { plan: Plan; workspaces: number; members: number; stations: number; rigs: number; cloud_stations: number; cloud_station_size: ManagedSize | null; storage_gib: number; replica_monthly_puts: number };
-/** What a workspace may hold: its own limits (`enterprise`, one the admin made for a company), or its creator's. */
-export type WorkspaceCaps = { plan: Plan | "enterprise"; members: number; stations: number; rigs: number; cloud_stations: number; cloud_station_size: ManagedSize | null; storage_gib: number; replica_monthly_puts: number };
+/** What an account may create and each workspace it created may hold. */
+export type AccountCaps = { plan: Plan; workspaces: number; members: number; stations: number; rigs: number };
+/** What a workspace may hold: its own limits (`enterprise`), or its creator's. */
+export type WorkspaceCaps = { plan: Plan | "enterprise"; members: number; stations: number; rigs: number };
 /** An org's pool, as a workspace of it is held to it (caps.ts workspaceCapsOf). */
 export type OrgCaps = { max_seats: number; max_stations: number; max_rigs: number };
 
@@ -199,7 +179,7 @@ FAMILIES.hubTokenContextForStation = "stations";
  * objects (made again as things change), its counts, the views as last told (`#told`: begun again by the next change,
  * at a version above any before), who opened its console (noteOperator: noted again as they open the other's), and
  * what its operators changed there (recordAudit: the console's own record, begun again in the other). */
-export const MOVE_SKIPPED = new Set(["org_support_codes", "org_sso_proofs", "outbox", "hub_kick_outbox", "hub_kick_cutoffs", "live", "hits", "told", "operators", "admin_audit", "hub_config", "workspace_l4es", "l4es_grants", "managed_stations", "platform_l4es_cleanup", "l4es_retired", "workspace_garden", "garden_grants", "replica_tokens", "push_id_seq"]);
+export const MOVE_SKIPPED = new Set(["outbox", "live", "hits", "told", "push_id_seq"]);
 for (const name of ["moveExport", "moveImport", "moveAccounts"]) FAMILIES[name] = "admin";
 // The relays' list: the operator's (a relay's counters and its enrolling are "other"); the cron's reading of it.
 for (const name of ["relayList", "relayPut", "relayRemove", "relayToken", "relayTokenRevoke"]) FAMILIES[name] = "admin";
@@ -215,24 +195,6 @@ export function cleanName(value: unknown): string | null {
   const clean = value.trim().replace(/\s+/g, " ");
   return clean && clean.length <= 80 ? clean : null;
 }
-
-/** A reply on a report as the console has it. */
-export function replyOf(r: Row): FeedbackReply {
-  const team = r.author === "team";
-  return {
-    id: r.id as string,
-    from: team ? "team" : "reporter",
-    by: r.by as string,
-    text: r.text as string,
-    created_at: r.created_at as number,
-    delivery: !team ? null : r.delivered_at !== null ? "delivered" : "pending",
-    delivered_at: (r.delivered_at as number | null) ?? null,
-  };
-}
-
-/** A report's columns but its logs, and whether it has any (adminFeedback's `slim`). */
-export const FEEDBACK_SLIM = `f.id, f.number, f.channel, f.station, f.workspace, f.account, f.title, f.body, f.area, f.reporter, f.context, f.status, f.fixed_in, f.told_at, f.created_at, f.updated_at,
-  CASE WHEN f.logs IS NOT NULL AND trim(f.logs) != '' THEN 1 ELSE 0 END AS has_logs, NULL AS logs`;
 
 /** Emails as addMembers takes them: lowercased, each once, at least one; fails when one is no email. */
 export function emailsOf(value: unknown): string[] {
@@ -581,31 +543,3 @@ export function cleanEmoji(value: unknown): string | null {
   const first = [...new Intl.Segmenter().segment(value.trim())][0]?.segment;
   return first && first.length <= 32 && /\p{Extended_Pictographic}|\p{Regional_Indicator}/u.test(first) ? first : null;
 }
-
-/** A report's context as the station sent it; empty when it was cut at its limit. */
-export function contextOf(text: string | null): Record<string, unknown> {
-  try {
-    const value = JSON.parse(text ?? "{}") as unknown;
-    return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
-  } catch {
-    return {};
-  }
-}
-
-/** The session a report came from, which a reply goes to. */
-export const sessionOf = (text: string | null): string | null => {
-  const session = contextOf(text).session;
-  return typeof session === "string" && session ? session : null;
-};
-
-/** Workspace id named by a report's `context` (`context.workspace` or `/o/<ws>/` in `context.link`), if any. */
-export function chatWorkspaceNamed(context: string | null): string | null {
-  const said = contextOf(context);
-  const ws = typeof said.workspace === "string" ? said.workspace.trim() : "";
-  const named = ws || (typeof said.link === "string" ? (/\/o\/([0-9A-HJKMNP-TV-Z]{26})\//.exec(said.link)?.[1] ?? null) : null);
-  return named || null;
-}
-
-/** Indexed `feedback.chat_workspace` value for a report row: only station reports index a chat workspace. */
-export const feedbackChatWorkspace = (station: string | null, context: string | null): string | null =>
-  station ? chatWorkspaceNamed(context) : null;

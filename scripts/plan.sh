@@ -187,7 +187,7 @@ decide() {
   # client's words (every catalog: web/admin-build.ts) and helpers, web/public but the app's build in public/mbui; and its Worker,
   # cloud/src/admin-web.ts with what it imports. Not the app's host (src/app, src/core: only types of the core reach
   # it), the web's own pages, the native shell or the browser's iroh)
-  if has_but '^(web/|client/)' '^(web/(src/(core|app|pages|annotate|viz)/|src/main\.tsx$|(app|index)\.html$|public/mbui/)|client/(shell|iroh-wasm|math|fixtures)/|client/Cargo\.(toml|lock)$)' || has '^(shared/whitespace\.ts$|package\.json$|pnpm-lock\.yaml$|cloud/(deploy\.py|build-static\.ts|wrangler\.admin\.jsonc|src/(web|web-assets|compat|guests|hsts|admin-web)\.ts)$)'; then static+=(admin); fi
+  if has_but '^(web/|client/)' '^(web/(src/(core|app|pages|annotate|viz)/|src/main\.tsx$|(app|index)\.html$|public/mbui/)|client/(shell|iroh-wasm|math|fixtures)/|client/Cargo\.(toml|lock)$)' || has '^(shared/whitespace\.ts$|package\.json$|pnpm-lock\.yaml$|cloud/(deploy\.py|build-static\.ts|src/(web|web-assets|compat|guests|hsts)\.ts)$)'; then static+=(admin); fi
   # (the preview host, cloud/src/preview.ts's files written by cloud/build-static.ts: its words (cloud/src/i18n.ts, the
   # client's common and cloud catalogs, the brand), its socket's script, and web/src/annotate bundled into it by vite
   # with what the lockfiles pin)
@@ -200,7 +200,7 @@ decide() {
   web_beta=false
   case " ${static[*]-} " in *" web-beta "*) web_beta=true ;; esac
   api=false
-  if has_but '^cloud/(src/|wrangler\.jsonc$|package\.json$|deploy\.py$)' '^cloud/src/(relay|relay-worker|preview|admin-web)\.ts$'; then api=true; fi
+  if has_but '^cloud/(src/|relay/limits\.ts$|wrangler\.jsonc$|package\.json$|deploy\.py$)' '^cloud/src/preview\.ts$'; then api=true; fi
   # (and what cloud/src takes from outside cloud/: the lock's rules through shared/lock.ts, how the station keeps
   # a lock's forks, the client's words and limits; none of them deployed it, so a change to the rules alone reached no
   # cloud, 2026-11-05)
@@ -212,7 +212,7 @@ decide() {
   bundle=false
   if [ "$api" = true ] || has '^(docs/releases/|web/|client/|libs/mesh-transport/|vendor/(iroh-mainline-address-lookup|iroh-mdns-address-lookup|n0-mainline|netwatch|noq-udp|swarm-discovery)/|scripts/native\.ts$|shared/(brotli-cache|whitespace)\.ts$|package\.json$|pnpm-lock\.yaml$|cloud/|website/|\.github/deploy\.sh$)'; then bundle=true; fi
   relay=false
-  if has '^(cloud/(src/(relay|relay-worker|limits|auth)\.ts|Dockerfile|relay-entrypoint\.sh|wrangler\.relay\.jsonc)|shared/(release-keys|pq-sig)\.ts)$'; then relay=true; fi
+  if has '^(cloud/(relay/(relay|relay-worker|limits|relay-metrics)\.ts|src/(limits|auth|guests|compat)\.ts|Dockerfile|relay-entrypoint\.sh|wrangler\.relay\.jsonc)|shared/(release-keys|pq-sig)\.ts)$'; then relay=true; fi
   station=false
   local updater_paths='^pion/(updater/|base/(packages/base_codec/|pion\.toml$))'
   local updater_excl='(_test\.(pion|c)$|/(AGENTS|CLAUDE|README)\.md$|^pion/updater/scripts/test\.sh$)'

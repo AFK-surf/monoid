@@ -111,8 +111,7 @@ export class DirectoryRelays {
   /** The operator takes back a token made for a relay not used yet (made by mistake), by its `id` (relayList). */
   relayTokenRevoke(id: unknown): { revoked: true } {
     if (typeof id !== "string" || !/^[A-Za-z0-9_-]{16}$/.test(id)) fail(400, "invalid_request");
-    const gone = this.#db.ctx.storage.sql.exec("DELETE FROM relay_tokens WHERE substr(token_hash, 1, 16) = ?", id).rowsWritten;
-    if (gone > 0) this.#host.tell(this.#host.adminSubs(), { type: "relays" });
+    this.#db.ctx.storage.sql.exec("DELETE FROM relay_tokens WHERE substr(token_hash, 1, 16) = ?", id);
     return { revoked: true };
   }
 
@@ -354,7 +353,5 @@ export class DirectoryRelays {
     }
     for (const station of stations) this.#host.sendState(station);
     this.#host.tellAll({ type: "workspaces" }, null);
-    // (the operator's console shows the list: its 中继 page read again, as the minute's sample has it)
-    this.#host.tell(this.#host.adminSubs(), { type: "relays" });
   }
 }

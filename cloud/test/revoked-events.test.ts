@@ -119,7 +119,7 @@ test("prune skips the Directory when no session ended, and a session removed aga
     const asCurrent = h.as(current);
     const account = await h.object("ACCOUNTS", old.subject);
     const directory = await h.object("DIRECTORY", "primary");
-    const meCalls = async () => ((await directory.adminLoad()).calls.families.me ?? []).reduce((a: number, b: number) => a + b, 0);
+    const meCalls = async () => Number(await directory.revokeSessionsCalls());
 
     const base = await meCalls();
     await account.sweepSessions();

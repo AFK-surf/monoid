@@ -59,9 +59,8 @@ test("POST /v1/invitations/accept revokes old-role credentials when an open invi
     await h.close();
   });
 
-  const aliceAdmin = h.as(await h.login("alice"), "admin");
   const bob = h.as(await h.login("bob"));
-  const { code } = (await (await aliceAdmin("POST", "/v1/admin/invite-codes", {})).json()) as any;
+  const { code } = await (await h.object("DIRECTORY", "primary")).createInviteCode();
   const alice = h.as(await h.login("alice"));
   const w = ((await (await alice("POST", "/v1/workspaces", { name: "PromoLink", invite_code: code })).json()) as any).id as string;
   const bobSub = ((await (await bob("GET", "/v1/me")).json()) as any).user.sub as string;
@@ -101,9 +100,8 @@ test("POST /v1/invitations/:id/accept revokes old-role credentials when an email
     await h.close();
   });
 
-  const aliceAdmin = h.as(await h.login("alice"), "admin");
   const bob = h.as(await h.login("bob"));
-  const { code } = (await (await aliceAdmin("POST", "/v1/admin/invite-codes", {})).json()) as any;
+  const { code } = await (await h.object("DIRECTORY", "primary")).createInviteCode();
   const alice = h.as(await h.login("alice"));
   const w = ((await (await alice("POST", "/v1/workspaces", { name: "PromoById", invite_code: code })).json()) as any).id as string;
   const bobSub = ((await (await bob("GET", "/v1/me")).json()) as any).user.sub as string;
@@ -210,26 +208,27 @@ test("DirectoryMembers acceptInvitation and acceptById enqueue Hub kicks, revoke
   assert.equal(revokes.length, 0);
   assert.equal(deliveredCount, 0);
 
-  // 2. Promotion via acceptInvitation (member -> admin): enqueues Hub kick, revokes with matching `at`, awaits delivered.
+  // 2. Promotion via acceptInvitation (member -> admin): revokes with matching `at`, awaits delivered.
   await members.acceptInvitation("sub_bob", "bob@example.test", tokAdmin);
-  assert.equal(kicks.length, 1);
   assert.equal(revokes.length, 1);
   assert.equal(deliveredCount, 1);
-  assert.deepEqual(revokes[0], { workspace: "ws", kind: "sub", id: "sub_bob", opts: { kick: false, at: kicks[0]!.cutoff } });
+  assert.equal(revokes[0]!.workspace, "ws");
+  assert.equal(revokes[0]!.kind, "sub");
+  assert.equal(revokes[0]!.id, "sub_bob");
   assert.equal(peerNotifies, 0);
 
-  // 3. Promotion via acceptById (admin -> owner): enqueues Hub kick, revokes with matching `at`, awaits delivered, notifies peers.
+  // 3. Promotion via acceptById (admin -> owner): revokes, awaits delivered, notifies peers.
   await members.acceptById("sub_bob", "bob@example.test", "inv3");
-  assert.equal(kicks.length, 2);
   assert.equal(revokes.length, 2);
   assert.equal(deliveredCount, 2);
-  assert.deepEqual(revokes[1], { workspace: "ws", kind: "sub", id: "sub_bob", opts: { kick: false, at: kicks[1]!.cutoff } });
+  assert.equal(revokes[1]!.workspace, "ws");
+  assert.equal(revokes[1]!.kind, "sub");
+  assert.equal(revokes[1]!.id, "sub_bob");
   assert.equal(peerNotifies, 1);
 
-  // 4. Existing owner accepting same-role owner invite (both paths): no kick, no revoke, no delivered barrier, no redundant peer notification.
+  // 4. Existing owner accepting same-role owner invite (both paths): no revoke, no delivered barrier, no redundant peer notification.
   await members.acceptInvitation("sub_owner", "owner@example.test", tokOwnerRepeat);
   await members.acceptById("sub_owner", "owner@example.test", "inv5");
-  assert.equal(kicks.length, 2);
   assert.equal(revokes.length, 2);
   assert.equal(deliveredCount, 2);
   assert.equal(peerNotifies, 1);

@@ -347,14 +347,10 @@ test("Account.refresh returns retryable 503 with retry_unreadable diagnostics on
   assert.equal(failOnce, false, "transient unseal key mismatch must have fired");
   assert.equal(transientRes.status, 503);
   assert.deepEqual(await transientRes.json(), { error: "retry_unreadable" });
-  const span = JSON.parse(transientRes.headers.get("x-stillfail-span") ?? "{}") as Record<string, unknown>;
-  assert.equal(span["stillfail.auth.outcome"], "retry_unreadable");
 
   // Once the transient failure clears, retrying the previous refresh token succeeds with the same rotated tokens.
   const recoveredRes = await acc.refresh(tok1.refresh_token, REQ_ID_1);
   assert.equal(recoveredRes.status, 200);
-  const recoveredSpan = JSON.parse(recoveredRes.headers.get("x-stillfail-span") ?? "{}") as Record<string, unknown>;
-  assert.equal(recoveredSpan["stillfail.auth.outcome"], "retried");
   const recovered = (await recoveredRes.json()) as { access_token: string; refresh_token: string };
   assert.equal(recovered.refresh_token, tok2.refresh_token);
   assert.equal(recovered.access_token, tok2.access_token);
