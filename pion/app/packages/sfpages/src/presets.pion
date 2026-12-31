@@ -2839,37 +2839,6 @@ fn preset_station_id(s : core_bus::TypedStationRow) -> String {
 }
 
 ///|
-fn sp_typed_station_to_json(r : core_bus::TypedStationRow) -> codec::Json {
-  let fs : Array[(String, codec::Json)] = [
-    ("station", codec::Json::String(r.station)),
-    ("id", codec::Json::String(r.id)),
-    ("name", codec::Json::String(r.name)),
-    ("summary", codec::Json::String(r.summary)),
-    ("online", if r.online { codec::Json::True } else { codec::Json::False }),
-    ("reconnecting", if r.reconnecting { codec::Json::True } else { codec::Json::False }),
-    ("stateText", codec::Json::String(r.state_text)),
-    ("stateBusy", if r.state_busy { codec::Json::True } else { codec::Json::False }),
-    ("joined", if r.joined { codec::Json::True } else { codec::Json::False }),
-    ("mine", if r.mine { codec::Json::True } else { codec::Json::False }),
-    ("acceptAutoChats", if r.accept_auto_chats { codec::Json::True } else { codec::Json::False }),
-  ]
-  if r.emoji is Some(s) { fs.push(("emoji", codec::Json::String(s))) }
-  if r.icon is Some(s) { fs.push(("icon", codec::Json::String(s))) }
-  if r.mode is Some(s) { fs.push(("mode", codec::Json::String(s))) }
-  if r.profile_mode is Some(s) { fs.push(("profileMode", codec::Json::String(s))) }
-  if r.console_managed is Some(true) { fs.push(("consoleManaged", codec::Json::True)) }
-  if r.egress_group is Some(s) { fs.push(("egressGroup", codec::Json::String(s))) }
-  if r.labels is Some(lbs) {
-    let lm : Array[(String, codec::Json)] = []
-    for item in lbs.items {
-      lm.push((item.key, codec::Json::String(item.value)))
-    }
-    fs.push(("labels", codec::Json::Object(collections::ordered_map_from_array(lm))))
-  }
-  codec::Json::Object(collections::ordered_map_from_array(fs))
-}
-
-///|
 fn preset_station_open(src : sfbase::Source, address : String, stations : PresetStations, e : PresetEditing, from : sf::Anchor) -> Unit {
   stations.keep_places()
   let init_labels = signals::untracked(fn() { e.station_labels.get() })

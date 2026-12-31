@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "headless"
 import "motion"
 import "settings"
@@ -257,6 +258,15 @@ fn sp_view_mode(v : Option[codec::Json]) -> String {
   if explicit == "auto" { return "labels" }
   if explicit != "" { return explicit }
   if settings::flag(v, "autoStation") { "all" } else { "station" }
+}
+
+/// Convert a strongly typed `TypedStationRow` to its full canonical JSON object,
+/// preserving `overview.counts.running`, `host.meters`, `labels`, `mode`, and all optional fields.
+fn sp_typed_station_to_json(r : core_bus::TypedStationRow) -> codec::Json {
+  match codec::parse_json(core_bus::station_row_to_json(r)) {
+    Ok(j) => j
+    Err(_) => codec::Json::Null
+  }
 }
 
 /// Initial selected station IDs for the station picker (`station_few_picker_node` and `station_many_picker_node`).

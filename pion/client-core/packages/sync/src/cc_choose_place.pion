@@ -269,7 +269,25 @@ fn ClientCore::choose_place_new(self : ClientCore, scope_ws : String, station : 
                   deliver(Err(invalid_params(i18n::tr(self.lang, target_empty_error_key(eff)))))
                 }
               }
-              Err(_) => deliver(Ok(Some((station, None))))
+              Err(msg) => deliver(Err(invalid_params(msg.unwrap_or(i18n::tr(self.lang, target_empty_error_key(eff))))))
+            }
+          }
+          present::StationTarget::Stations(ids) if ids.length() == 1 && ids[0].length() > 0 => {
+            let only_id = ids[0]
+            let has_preset = picked.is_some()
+            let mut matched_addr : Option[String] = None
+            for row in self.choose_listed(scope_ws) {
+              if cj_string(row, "id") == Some(only_id) {
+                matched_addr = Some(cj_string(row, "station").unwrap_or(choose_address(scope_ws, only_id)))
+                break
+              }
+            }
+            if has_preset || matched_addr.is_some() {
+              deliver(Ok(Some((matched_addr.unwrap_or(choose_address(scope_ws, only_id)), None))))
+            } else if station.length() == 0 {
+              deliver(Err(invalid_params(i18n::tr(self.lang, "core-logic.choose.error.auto_empty"))))
+            } else {
+              deliver(Ok(Some((station, None))))
             }
           }
           _ if station.length() == 0 => {

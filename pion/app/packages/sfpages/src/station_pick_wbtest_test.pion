@@ -129,3 +129,34 @@ test "typed stations consumers read TypedView::Stations and preserve mode filter
   if rem_on.length() != 3 || rem_off.length() != 1 || rem_off[0].address != "ws1/off" { panic("remote stations must exclude tasks") }
   if sc_up != 3 || sc_all != 4 || sc_addrs.length() != 3 { panic("sched_counts/sched_up must exclude tasks") }
 }
+
+test "sp_typed_station_to_json preserves running count, host meters, and labels" {
+  let ov = Some(core_bus::TypedOverviewRow::{
+    viewer: None,
+    counts: Some(core_bus::TypedCounts::{ sessions: 4L, running: 3L, warm: 1L }),
+    disk: None,
+    drive: None,
+    features: None,
+  })
+  let host = Some(core_bus::TypedHostRow::{
+    identity: "box-1",
+    os: "linux",
+    meters: core_bus::Rows::of([
+      core_bus::TypedMeter::{ label: "CPU", short: "C", percent: 42L, left: 58L, level: "normal", value: "42%", remaining: "58%", big: "42", unit: "%", title: "CPU", title_short: None, total: "", total_short: None, note: None },
+      core_bus::TypedMeter::{ label: "RAM", short: "M", percent: 75L, left: 25L, level: "amber", value: "75%", remaining: "25%", big: "75", unit: "%", title: "RAM", title_short: None, total: "", total_short: None, note: None },
+    ]),
+    egress_text: "",
+  })
+  let row = core_bus::TypedStationRow::{
+    ..settings::station_row_sample("ws1/st1", "Maple", online=true, overview=ov),
+    id: "st1",
+    host,
+    labels: Some(core_bus::Fields::of([core_bus::TypedStrEntry::{ key: "gpu", value: "true" }])),
+  }
+  let j = sp_typed_station_to_json(row)
+  let running = settings::number(settings::field(settings::field(Some(j), "overview"), "counts"), "running")
+  if running != 3.0 { panic("expected running=3, got " + running.to_string()) }
+  let meters = settings::items(settings::field(Some(j), "host"), "meters")
+  if meters.length() != 2 { panic("expected 2 host meters, got " + meters.length().to_string()) }
+  if settings::text(settings::field(Some(j), "labels"), "gpu") != "true" { panic("expected gpu=true label") }
+}

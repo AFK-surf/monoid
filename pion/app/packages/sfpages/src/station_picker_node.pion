@@ -379,9 +379,9 @@ fn StationPickList::searching(self : StationPickList) -> Bool {
 fn sp_picker_stations_of(src : sfbase::Source, w : sfbase::Workspace, v : Option[codec::Json]) -> Array[codec::Json] {
   let base = settings::items(v, "stations")
   if w.id == "" { return base }
-  let live = match src.topic("stations", collections::ordered_map_from_array([("scope", codec::Json::String(w.id))])).get().value {
-    Some(codec::Json::Array(xs)) => xs
-    _ => return base
+  let live = match sfbase::stations_view_of(src.topic("stations", collections::ordered_map_from_array([("scope", codec::Json::String(w.id))])).get().value) {
+    Some(xs) => collections::arr_map(xs.to_array(), sp_typed_station_to_json)
+    None => return base
   }
   if base.is_empty() { return live }
   let by_id : Map[String, codec::Json] = Map::new()

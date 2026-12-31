@@ -1423,9 +1423,9 @@ fn new_auto_empty_node(v : view::View, src : sfbase::Source, w : sfbase::Workspa
     }, fn(acts) {
       let pick_btn : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
       acts.show(fn() {
-        let ws_rows = match src.topic("stations", collections::ordered_map_from_array([("scope", codec::Json::String(w.id))])).get().value {
-          Some(codec::Json::Array(xs)) => xs.length()
-          _ => 0
+        let ws_rows = match sfbase::stations_view_of(src.topic("stations", collections::ordered_map_from_array([("scope", codec::Json::String(w.id))])).get().value) {
+          Some(xs) => xs.length()
+          None => 0
         }
         ws_rows > 0 || settings::items(view(), "stations").length() > 0
       }, fn(s) {

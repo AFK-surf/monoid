@@ -645,30 +645,39 @@ fn ClientCore::choose_assert_create_station(
     _ => ()
   }
   let scope_ws = choose_scope_of(station)
-  let online = match self.choose_online(scope_ws) {
-    Ok((up, _)) => up
-    Err(_) => return Ok(())
-  }
-  let target = match target_override {
-    Some(Some(t)) => t
-    _ => self.choose_effective_target(scope_ws, self.choose_picked_one(scope_ws), online_override=Some(online))
-  }
   let active_picked = match placed {
     Some(p) if p.has_snapshot => match p.picked { Some(pj) => choose_picked_of(pj); None => None }
     _ => self.choose_picked_one(scope_ws)
   }
   let sid = present::choose_station_id(station)
+  let online_res = self.choose_online(scope_ws)
+  let online_opt : Option[Array[base_codec::Json]] = match online_res {
+    Ok((up, _)) => Some(up)
+    Err(_) => None
+  }
+  let target = match target_override {
+    Some(Some(t)) => t
+    _ => self.choose_effective_target(scope_ws, active_picked, online_override=online_opt)
+  }
   // Fixed non-empty single station target:
-  // - Under a restricted preset, `sid` must match `rid` AND `rid` must currently be online/dispatchable.
+  // - Under a restricted preset, `sid` must match `rid` AND the station list must be ready with `rid` online.
   // - Without a restricted preset, reject other stations unless there is no preset and the remembered
   //   station has left the workspace roster (preserving offline semantics and fallback to the shown station).
   match target {
     present::StationTarget::Stations(ids) if ids.length() == 1 && ids[0].length() > 0 => {
       if restricted_single_id(active_picked, target) is Some(rid) {
-        if sid != rid || self.resolve_dispatchable(scope_ws, target, online).length() == 0 {
+        if sid != rid {
           return Err(invalid_params(i18n::tr(self.lang, target_empty_error_key(target))))
         }
-        return Ok(())
+        match online_res {
+          Ok((up, _)) => {
+            if self.resolve_dispatchable(scope_ws, target, up).length() == 0 {
+              return Err(invalid_params(i18n::tr(self.lang, target_empty_error_key(target))))
+            }
+            return Ok(())
+          }
+          Err(msg) => return Err(invalid_params(msg.unwrap_or(i18n::tr(self.lang, target_empty_error_key(target)))))
+        }
       }
       if sid != ids[0] {
         let has_preset = active_picked.is_some()
@@ -688,6 +697,16 @@ fn ClientCore::choose_assert_create_station(
       return Ok(())
     }
     _ => ()
+  }
+  let online = match online_res {
+    Ok((up, _)) => up
+    Err(msg) => {
+      let has_restricted = match active_picked { Some((p, _)) => preset_binds_restricted_target(p).is_some(); None => false }
+      if has_restricted {
+        return Err(invalid_params(msg.unwrap_or(i18n::tr(self.lang, target_empty_error_key(target)))))
+      }
+      return Ok(())
+    }
   }
   let (pool, is_pool) = self.choose_target_pool(scope_ws, target, online)
   let must_match_pool = match placed {
