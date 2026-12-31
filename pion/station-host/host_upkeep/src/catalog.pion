@@ -39,6 +39,7 @@ struct Catalog {
   mut loaded_limit : Int
   mut opened_limit : Int
   dirty : Map[String,Bool]
+  in_place_dirty : Map[String,Bool]
   previous : Array[String]
   retired : Map[String,Bool]
   released : Map[String,Bool]
@@ -248,7 +249,7 @@ fn Catalog::open(client : station_replica::S3Client, ws : String, origin : Strin
   let cat = Catalog::{
     client:client, sink:eff_sink, ws:ws, origin:origin, key:key_bytes, base:fence.base, fence:fence, state:state, access:access, read:read, round_leaves:round_leaves, stage_pending:stage_pending, sync_pending:batch_sync, clear_deferred:clear_deferred,
     owner:match state { Some(s) => s.pin.owner; None => "" }, present:state.is_some(), replayed:replayed,
-    committed_hash:"",committed_state:None,root_rows:Map::new(), root_dirty:false, pages:Map::new(), page_parents:Map::new(), loaded:Map::new(), shared_leaves:Map::new(), loaded_limit:8, opened_limit:4, dirty:Map::new(), previous:[], retired:Map::new(), released:Map::new(), archive_mutated:false, sweep_effect:0,
+    committed_hash:"",committed_state:None,root_rows:Map::new(), root_dirty:false, pages:Map::new(), page_parents:Map::new(), loaded:Map::new(), shared_leaves:Map::new(), loaded_limit:8, opened_limit:4, dirty:Map::new(), in_place_dirty:Map::new(), previous:[], retired:Map::new(), released:Map::new(), archive_mutated:false, sweep_effect:0,
     allocated:Map::new(), unpublished:None, seed:crypto::bytes_to_hex(ca_nonce()?), seq:0, closed:false, snapshot:false, snap_edits:Map::new(), attachment_budget:8388608,
     pending:Map::new(), opened:Map::new(), opened_used:Map::new(), opened_tick:0L, opened_seeded:false, opened_replay_slot:"",
     frame:"", plain:Bytes::new(0), deferred_delete:None, deferred_superseded:false, drained_previous_pin:"", forbid_remote_leaf_reads:false, leaf_cache_root:leaf_cache_root,
@@ -376,7 +377,9 @@ fn Catalog::page(self : Catalog, prefix : String) -> Result[Map[String,String],S
   }
   if self.loaded.length() >= self.loaded_limit {
     for p in self.loaded.keys() {
-      if self.snapshot || !self.dirty.contains(p) { let _ = self.loaded.remove(p); let _ = self.shared_leaves.remove(p); break }
+      if (self.snapshot && !self.in_place_dirty.contains(p)) || !self.dirty.contains(p) {
+        let _ = self.loaded.remove(p); let _ = self.shared_leaves.remove(p); break
+      }
     }
   }
   let _ = self.shared_leaves.remove(prefix)

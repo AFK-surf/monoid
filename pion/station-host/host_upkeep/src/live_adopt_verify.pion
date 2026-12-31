@@ -592,6 +592,7 @@ fn live_try_commit_prepared(
   let on_adopt = fn(path : String) -> Unit { pw.adopted_paths.push(path) }
   let t_head0 = clock_monotonic_us() / 1000L
   if let Some(cs) = commit_stats { cs.pre_head_ms = t_head0 - t_enter }
+  if heads.length() == 0 { plan.view.ensure_origin_hint()? }
   cat.last_stats.pw_head = "hit"
   cat.last_stats.precheck = pc.precheck_stat
   cat.apply_dirty_edits_sparse(pc.dirty_edits)
@@ -622,6 +623,10 @@ fn live_try_commit_prepared(
   heads.clear()
   for g in pp.kept.keys() { heads.set(g, pp.kept[g]) }
   for h in pc.inv_present_added { inv.present.set(h, true) }
+  for hash in stager.meta.keys() {
+    let m = stager.meta[hash]
+    if inv.present.contains(m.stored_sha256) { plan.meta.set(hash, m) }
+  }
   let sweep_skip = obj_swept || cat.replayed
   let keep_step = is_stepped || stager.files_left || plan.partial || stager.stepped
   let notify_landed = is_stepped || keep_step || wire_partial

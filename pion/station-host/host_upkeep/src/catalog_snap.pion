@@ -167,18 +167,66 @@ fn Catalog::snap_scan_leaf(
   Ok(false)
 }
 
+/// Copies loaded leaves from `src` into a snapshot, preserving every `in_place_dirty` page
+/// (dirty non-snapshot writer mutations kept only in RAM) even when `bound_loaded_limit` is set.
+fn catalog_copy_snapshot_loaded(
+  src : Catalog,
+  bound_loaded_limit : Option[Int],
+) -> (Map[String, Map[String, String]], Map[String, Bool], Map[String, Bool]) {
+  let in_place_dirty : Map[String, Bool] = src.in_place_dirty.copy()
+  if !src.snapshot {
+    for p in src.dirty.keys() {
+      if !src.snap_edits.contains(p) { in_place_dirty.set(p, true) }
+    }
+  }
+  let loaded : Map[String, Map[String, String]] = Map::new()
+  let shared_leaves : Map[String, Bool] = Map::new()
+  for p in in_place_dirty.keys() {
+    if let Some(m) = src.loaded.get(p) {
+      loaded.set(p, m)
+      src.shared_leaves.set(p, true)
+      shared_leaves.set(p, true)
+    }
+  }
+  let mut copied = 0
+  for p in src.loaded.keys() {
+    if loaded.contains(p) { continue }
+    match bound_loaded_limit { Some(lim) => if copied >= lim { break }; None => () }
+    loaded.set(p, src.loaded[p])
+    src.shared_leaves.set(p, true)
+    shared_leaves.set(p, true)
+    copied += 1
+  }
+  (loaded, shared_leaves, in_place_dirty)
+}
+
 /// Returns `(base_rows, from_loaded)` for leaf `p`. On a snapshot cache miss, transiently
 /// reloads from `self.load("P1", self.pages[p])` (hitting disk `idx-cache` with 0 S3 GETs)
-/// without inserting back into `self.loaded`.
-fn Catalog::snapshot_base_page(self : Catalog, p : String) -> Result[Option[(Map[String, String], Bool)], String] {
+/// without inserting back into `self.loaded`. When `allow_remote` is false, returns `Ok(None)`
+/// if `p` misses both `self.loaded` and local `round_leaves`/`idx-cache` (0 remote S3 GETs).
+fn Catalog::snapshot_base_page(
+  self : Catalog,
+  p : String,
+  allow_remote : Bool = true,
+) -> Result[Option[(Map[String, String], Bool)], String] {
   match self.loaded.get(p) {
     Some(m) => return Ok(Some((m, true)))
     None => ()
   }
-  if !self.snapshot { return Ok(None) }
+  if !self.snapshot || self.in_place_dirty.contains(p) { return Ok(None) }
   let page_id = match self.pages.get(p) {
     Some(id) => id
     None => return Ok(Some((Map::new(), false)))
+  }
+  if !allow_remote {
+    let leaf_path = self.path(page_id)
+    let in_round = match self.round_leaves {
+      Some(r) => r.blobs.contains(station_replica::cloud_target_scope(self.client.target) + "\n" + leaf_path)
+      None => false
+    }
+    let in_disk = !in_round && self.leaf_cache_root != "" && catalog_write_locks_held() == 0 &&
+    catalog_leaf_cache_get(self.leaf_cache_root, catalog_leaf_cache_key(self.client.target, leaf_path), page_id).is_some()
+    if !in_round && !in_disk { return Ok(None) }
   }
   let page = self.load("P1", page_id)?
   for k in page.keys() {
@@ -218,12 +266,16 @@ fn Catalog::snapshot_leaf_is_empty(self : Catalog, p : String) -> Result[Option[
 
 /// Materializes leaf `p` for single-page upload. Returns a fresh map when `from_loaded` is true
 /// with non-empty `snap_edits[p]`; applies edits in place when transiently reloaded (`!from_loaded`).
-fn Catalog::materialize_snapshot_leaf(self : Catalog, p : String) -> Result[Option[(Map[String, String], Bool)], String] {
-  let (base, from_loaded) = match self.snapshot_base_page(p)? {
+fn Catalog::materialize_snapshot_leaf(
+  self : Catalog,
+  p : String,
+  allow_remote : Bool = true,
+) -> Result[Option[(Map[String, String], Bool)], String] {
+  let (base, from_loaded) = match self.snapshot_base_page(p, allow_remote=allow_remote)? {
     Some(pair) => pair
     None => return Ok(None)
   }
-  if !self.snapshot { return Ok(Some((base, false))) }
+  if !self.snapshot || self.in_place_dirty.contains(p) { return Ok(Some((base, false))) }
   match self.snap_edits.get(p) {
     Some(edits) if edits.length() > 0 => {
       let out = if from_loaded { base.copy() } else { base }

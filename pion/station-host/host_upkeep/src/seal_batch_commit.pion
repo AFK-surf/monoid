@@ -173,14 +173,20 @@ fn seal_adopt_cas(
 
 fn seal_try_carry_cas(
   stager : SealStagedPass,
+  arch : CloudArchive,
   carry : SealCarry,
   stored : String,
   id : String,
 ) -> Result[Bool, String] {
   match carry.cas.get(stored) {
     Some(c) => if seal_exists_sink(stager.sink, stager.client, c.path)? {
-      stager.remember_carry_cas(id, c)
-      Ok(true)
+      if stager.known(arch, id)? {
+        carry.drop_cas(stored)
+        Ok(true)
+      } else {
+        stager.remember_carry_cas(id, c)
+        Ok(true)
+      }
     } else {
       carry.drop_cas(stored)
       Ok(false)
@@ -227,6 +233,7 @@ fn seal_try_carry_chat(
 
 fn seal_reuse_carried_bundles(
   stager : SealStagedPass,
+  arch : CloudArchive,
   carry : SealCarry,
 ) -> Result[Array[station_replica::BundleItem], String] {
   let reused_logicals : Map[String, Bool] = Map::new()
@@ -242,11 +249,25 @@ fn seal_reuse_carried_bundles(
       }
     }
     if all_wanted && seal_exists_sink(stager.sink, stager.client, b.path)? {
-      if !stager.bundles_seen.contains(b.path) {
-        stager.bundles_seen.set(b.path, true)
-        stager.bundles.push(b)
+      let mut need_bundle = false
+      for e in b.entries {
+        let id = if e.stored { "c:" + e.hash } else { "b:r:" + e.hash }
+        let _ = stager.present.remove(id)
+        if !stager.known(arch, id)? { need_bundle = true }
       }
-      for e in b.entries { reused_logicals.set(catalog_logical(e.hash, e.stored), true) }
+      if need_bundle {
+        if !stager.bundles_seen.contains(b.path) {
+          stager.bundles_seen.set(b.path, true)
+          stager.bundles.push(b)
+        }
+      } else {
+        drop_paths.push(path)
+      }
+      for e in b.entries {
+        let logical = catalog_logical(e.hash, e.stored)
+        reused_logicals.set(logical, true)
+        stager.present.set(if e.stored { "c:" + e.hash } else { "b:r:" + e.hash }, true)
+      }
     } else {
       drop_paths.push(path)
     }

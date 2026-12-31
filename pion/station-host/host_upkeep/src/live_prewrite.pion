@@ -497,6 +497,7 @@ fn live_prewrite_pass(
         should_abort=check_abort,
         reuse_leaves=reuse_leaves,
         on_leaf_put=fn() { actual_leaf_puts += 1 },
+        forbid_remote_reload=fn() { catalog_mod_seq(level.client.target, head.workspace, head.origin) != plan.mod_seq },
       )?
       pw.leaves = leaves
       if early_stopped { pw.aborted = true }
@@ -535,7 +536,7 @@ fn live_prewrite_pass(
           on_abort=fn() { pw.aborted = true },
           on_abort_err=fn(e : String) { if pw.put_err.is_none() { pw.put_err = Some(e) } },
         )?
-        if !pw.aborted && plan.legacy.length() == 0 && plan.heads.length() > 0 && pw.root.is_some() &&
+        if !pw.aborted && plan.legacy.length() == 0 && pw.root.is_some() &&
         catalog_mod_seq(level.client.target, head.workspace, head.origin) == plan.mod_seq {
           if let Some(bs) = snap.state {
             if let Some(dirty_state) = snap.capture_prepared_dirty(leaves=Some(leaves))? {
@@ -545,6 +546,10 @@ fn live_prewrite_pass(
               }
               let retired_list : Array[String] = []
               for r in snap.retired.keys() { retired_list.push(r) }
+              let prepared_released : Array[String] = []
+              for k in snap.released.keys() {
+                if k.starts_with("c:") { prepared_released.push(k.slice(2, k.length())) }
+              }
               pw.prepared = Some(LivePreparedCommit::{
                 base_pin_hash: bs.pin.hash,
                 base_root_id: bs.root,
@@ -557,7 +562,7 @@ fn live_prewrite_pass(
                 archive_mutated: snap.archive_mutated,
                 adopted_bundles: snap_adopted_bundles,
                 inv_present_added: inv_added,
-                released_hashes: released_hashes,
+                released_hashes: prepared_released,
                 precheck_stat: snap.last_stats.precheck,
               })
             }

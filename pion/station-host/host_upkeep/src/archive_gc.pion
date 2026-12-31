@@ -172,6 +172,10 @@ fn CloudArchive::delete_batch(self : CloudArchive,db : sql_db::Db,jobs : Array[s
         }
         if let Some(wc) = warm.cat { if wc.drained_previous_pin != "" { cat.drained_previous_pin = wc.drained_previous_pin } }
         let run = fn() -> Result[Unit,String] {
+          if warm.prepared.is_none() {
+            if let Some(wc) = warm.cat { cat.seed_unchanged_leaves(wc); cat.seed_packs(wc) }
+            if let Some(sp) = warm.snap { cat.seed_unchanged_leaves(sp, consume_snapshot=true); cat.seed_packs(sp, prioritize=true) }
+          }
           self.display=None
           let texts : Map[String,String] = Map::new()
           let mut ready = cat.ready_deletes(jobs,failed,texts)?

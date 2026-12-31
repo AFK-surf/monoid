@@ -351,7 +351,7 @@ fn SealStagedPass::put_file(
           }
           let id = "c:" + stored
           if self.present.contains(id) { return Ok(id) }
-          if seal_try_carry_cas(self, carry, stored, id)? { return Ok(id) }
+          if seal_try_carry_cas(self, arch, carry, stored, id)? { return Ok(id) }
           if !self.known(arch, id)? {
             let path = self.allocate("cas")
             carry.track_path(path)
@@ -415,7 +415,7 @@ fn SealStagedPass::put_blob(
       self.present.set(id, true)
     }
   } else if !self.present.contains(id) {
-    if !seal_try_carry_cas(self, carry, meta.stored_sha256, id)? && !self.known(arch, id)? {
+    if !seal_try_carry_cas(self, arch, carry, meta.stored_sha256, id)? && !self.known(arch, id)? {
       let obj_key = self.allocate("cas")
       carry.track_path(obj_key)
       let ctx = self.ctx("cas/" + meta.stored_sha256)
@@ -539,7 +539,7 @@ fn SealStagedPass::chat(
 
 fn SealStagedPass::pack_bundles(self : SealStagedPass, arch : CloudArchive, carry : SealCarry) -> Result[Unit, String] {
   if self.bundle_items.length() == 0 { return Ok(()) }
-  let remaining = seal_reuse_carried_bundles(self, carry)?
+  let remaining = seal_reuse_carried_bundles(self, arch, carry)?
   if remaining.length() == 0 { return Ok(()) }
   station_replica::pack_bundles(self.key, self.ctx("bundles/v1"), remaining, fn(b) {
     if arch.is_stopping() { return Err("Archive cancelled") }

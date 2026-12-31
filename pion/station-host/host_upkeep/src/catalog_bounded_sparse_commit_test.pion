@@ -326,6 +326,8 @@ test "BSC-5: security negatives fail closed for aged upload, previous collision,
     dirty_edits: Map::new(),
     non_empty_dirty: Map::new(),
     empty_dirty: Map::new(),
+    root_rows: Map::new(),
+    root_dirty: false,
     retired: [],
     adopted_paths: [],
     archive_mutated: false,
@@ -349,6 +351,8 @@ test "BSC-5: security negatives fail closed for aged upload, previous collision,
     dirty_edits: Map::new(),
     non_empty_dirty: Map::new(),
     empty_dirty: Map::new(),
+    root_rows: Map::new(),
+    root_dirty: false,
     retired: [],
     adopted_paths: [],
     archive_mutated: false,
@@ -358,4 +362,191 @@ test "BSC-5: security negatives fail closed for aged upload, previous collision,
   cat.release_caches()
   rig.db.close()
   ca_cleanup(rig.root)
+}
+
+test "BSC-6: seal retry with broken prior CAS keeps carry, avoids re-upload, sets archive_mutated, and restores" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let (tr, small, ws_dir) = rig.add_archived("s1", 1L, 1000L, "rt-1")
+  let tr_bytes = match station_sys::read_file_strict(tr) { Ok(b) => b; Err(_) => panic("read tr") }
+  let small_bytes = match station_sys::read_file_strict(small) { Ok(b) => b; Err(_) => panic("read small") }
+  let sb = StringBuilder::new()
+  let unit = "%PDF-compressible-bsc6-carry-"
+  for _ in 0..<(614400 / unit.length() + 1) { sb.write_string(unit) }
+  let pdf_bytes = sb.to_string().to_bytes()
+  let pdf_path = ws_dir + "/uploads/doc.pdf"
+  debug_assert(station_sys::write_file_mode(pdf_path, pdf_bytes), "write pdf")
+  let (packed_meta, _) = cas_pack(pdf_bytes)
+  let stored = packed_meta.stored_sha256
+  rig.now_ref[0] = 1000L + 2L * CLOUD_DAY_MS
+
+  let t = rig.cloud().targets(true)[0]
+  let seed_cat = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  let _ = sdb_expand_46_b_pages(seed_cat, rig.now_ref[0])
+  let seed_cat2 = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  let missing_key = seed_cat2.base + "/objects/cas/" + crypto::sha256_hex("bsc6-missing-prior".to_bytes()) + ".enc"
+  live_ok(seed_cat2.set("c:" + stored, Some(missing_key)))
+  live_ok(seed_cat2.commit([], rig.now_ref[0]))
+  let before_pin = match live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN)).state {
+    Some(s) => s.pin.hash
+    None => ""
+  }
+
+  let base_send = rig.bucket.send("kept")
+  let mut cas_puts_r1 = 0
+  let mut cas_puts_r2 = 0
+  let mut injected = false
+  let mut in_side = false
+  let mut in_round2 = false
+  let mut marker_k = ""
+  let mut marker_v = ""
+  let cloud = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
+    let key = dcu_url_key("kept", url)
+    if !in_side && method == "PUT" && key.contains("/objects/cas/") {
+      if !in_round2 { cas_puts_r1 += 1 } else { cas_puts_r2 += 1 }
+    }
+    if !in_side && method == "PUT" && w8b_is_idx_enc(key) && catalog_write_locks_held() == 0 && !injected {
+      injected = true
+      let resp = base_send(method, url, headers, body)
+      in_side = true
+      let r = with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+        let side = rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN)?
+        let ms = w8d_mutate_buckets(side, ["B0", "B1", "B2", "B3"], "bsc6-race", rig.now_ref[0])
+        if ms.length() > 0 { marker_k = ms[0].0; marker_v = ms[0].1 }
+        Ok(())
+      }, try_only=true, op="bsc6_side")
+      in_side = false
+      debug_assert(r.is_ok(), "bsc6 concurrent mutation ok")
+      in_round2 = true
+      return resp
+    }
+    base_send(method, url, headers, body)
+  }, fn() {})
+  let (rs, took) = match cloud.seal_batch_taking(rig.db, t, "ws", ["s1"]) {
+    Ok(v) => v
+    Err(e) => panic("BSC-6 seal failed: " + e)
+  }
+  debug_assert(injected && in_round2 && rs.length() == 1 && took == 1, "BSC-6 retried and sealed")
+  debug_assert(cas_puts_r1 == 1 && cas_puts_r2 == 0,
+    "expected 1 CAS upload in round 1 and 0 re-uploads in round 2, got r1=" + cas_puts_r1.to_string() + " r2=" + cas_puts_r2.to_string())
+
+  let after_cat = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  let after_pin = match after_cat.state { Some(s) => s.pin.hash; None => "" }
+  let kept_key = live_ok(after_cat.get("c:" + stored)).unwrap_or("")
+  debug_assert(kept_key != "" && kept_key != missing_key, "BSC-6 broken prior replaced with new CAS object")
+  debug_assert(rig.bucket.objects.contains(kept_key), "BSC-6 replacement CAS object NOT deleted by cleanup")
+  if marker_k != "" {
+    debug_assert(live_ok(after_cat.get(marker_k)) == Some(marker_v), "BSC-6 concurrent marker preserved")
+  }
+  // P0 #2: replacing broken prior mutated archive mapping so no archive-preserving pin edge may exist.
+  let chain_key = catalog_fence_key(t, "ws", CA_ORIGIN)
+  let has_edge = CATALOG_ARCHIVE_PIN_CHAIN.with_lock(fn(m) {
+    match m.get(chain_key) {
+      Some(chain) => chain.edges.get(before_pin) == Some(after_pin)
+      None => false
+    }
+  })
+  debug_assert(!has_edge, "BSC-6 archive_mutated must be true (no archive-preserving pin edge)")
+  sbu_verify_restore(rig, "s1", [(tr, tr_bytes), (small, small_bytes), (pdf_path, pdf_bytes)], 2)
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "BSC-7: dirty non-snapshot writer clone preserves in_place_dirty edits and disables edits_digest reuse" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("bsc-inplace-dirty")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let cache_root = station_sys::realpath(rig.root).unwrap_or(rig.root)
+  let lvl = lpu_level(rig.target, base_send)
+  let pin_ref : Array[Option[station_replica::FencePin]] = [None]
+  let seed = bsc_open_cached(lvl.client, pin_ref, cache_root)
+  let prefixes = sdb_expand_46_b_pages(seed, 1700000000000L)
+  let keys : Array[String] = []
+  let seed2 = bsc_open_cached(lvl.client, pin_ref, cache_root)
+  seed2.loaded_limit = 64
+  for i in 0..<6 {
+    let (k, _) = bsc_find_key_in_prefix(prefixes[i], "bsc-ip-" + i.to_string(), 0)
+    keys.push(k)
+    live_ok(seed2.set(k, Some("v0-" + i.to_string())))
+  }
+  live_ok(seed2.commit([], 1700000000001L))
+
+  // Mutate 6 buckets in place on a non-snapshot writer (snap_edits is empty, dirty has 6 entries).
+  let wcat = bsc_open_cached(lvl.client, pin_ref, cache_root)
+  wcat.loaded_limit = 64
+  for i in 0..<6 { live_ok(wcat.set(keys[i], Some("v1-" + i.to_string()))) }
+  debug_assert(!wcat.snapshot && wcat.snap_edits.length() == 0 && wcat.dirty.length() == 6, "non-snapshot writer dirty in place")
+
+  // Clone with bound_loaded_limit=2: all 6 in_place_dirty pages MUST stay loaded and unevicted.
+  let snap1 = wcat.clone_readonly_snapshot(bound_loaded_limit=Some(2))
+  debug_assert(snap1.in_place_dirty.length() == 6, "snap1 captured 6 in_place_dirty pages")
+  debug_assert(snap1.loaded.length() >= 6, "snap1 retained all 6 in_place_dirty pages despite bound_loaded_limit=2")
+  for i in 0..<6 {
+    debug_assert(live_ok(snap1.get(keys[i])) == Some("v1-" + i.to_string()), "in-place edit visible on snap1 for " + i.to_string())
+  }
+  let pw1 = live_ok(snap1.prewrite_dirty_leaves(fn(_) {}, fn() { false }))
+  for i in 0..<6 {
+    debug_assert(pw1[prefixes[i]].edits_count == -1, "in_place_dirty leaf must emit edits_count=-1, got " + pw1[prefixes[i]].edits_count.to_string())
+  }
+  // Mutate bucket 0 again in place (v2) and ensure reuse_leaves does NOT reuse v1's PrewrittenLeaf.
+  live_ok(wcat.set(keys[0], Some("v2-0")))
+  let snap2 = wcat.clone_readonly_snapshot(bound_loaded_limit=Some(2))
+  let pw2 = live_ok(snap2.prewrite_dirty_leaves(fn(_) {}, fn() { false }, reuse_leaves=Some(pw1)))
+  debug_assert(pw2[prefixes[0]].rows_digest != pw1[prefixes[0]].rows_digest, "stale v1 PrewrittenLeaf must not be reused for v2 in_place_dirty page")
+  snap1.release_caches()
+  snap2.release_caches()
+  wcat.release_caches()
+  brd_rm_rf(rig.root)
+}
+
+test "BSC-8: tampered PrewrittenEmptyLeaf rejected and first live_publish (heads==0) commits via sparse prepared" (w : World) {
+  station_sys::set_world(w)
+  // Part A: tampered PrewrittenEmptyLeaf base_page_id rejected fail-closed.
+  let rig_a = LpuRig::new("bsc-empty-neg")
+  let base_a = rig_a.bucket.send(rig_a.target.bucket)
+  let cache_a = station_sys::realpath(rig_a.root).unwrap_or(rig_a.root)
+  let lvl_a = lpu_level(rig_a.target, base_a)
+  let pin_a : Array[Option[station_replica::FencePin]] = [None]
+  let seed_a = bsc_open_cached(lvl_a.client, pin_a, cache_a)
+  let prefixes_a = sdb_expand_46_b_pages(seed_a, 1700000000000L)
+  let (k0, _) = bsc_find_key_in_prefix(prefixes_a[0], "bsc-emp", 0)
+  let s2 = bsc_open_cached(lvl_a.client, pin_a, cache_a)
+  live_ok(s2.set(k0, Some("only")))
+  live_ok(s2.commit([], 1700000000001L))
+  let bad_empty : Map[String, PrewrittenEmptyLeaf] = Map::new()
+  bad_empty.set(prefixes_a[0], PrewrittenEmptyLeaf::{
+    base_page_id: Some("wrong-id"),
+    edits_count: 1,
+    edits_digest: "deadbeef",
+  })
+  let chk = bsc_open_cached(lvl_a.client, pin_a, cache_a)
+  debug_assert(catalog_stale_prewritten_empty_count(chk, bad_empty) == 1, "tampered PrewrittenEmptyLeaf base_page_id must be flagged stale")
+  chk.release_caches()
+  brd_rm_rf(rig_a.root)
+
+  // Part B: first live_publish (heads.length() == 0) creates origin.enc and commits with 0 locked idx PUTs/leaf GETs.
+  let rig_b = LpuRig::new("bsc-first-live")
+  let base_b = rig_b.bucket.send(rig_b.target.bucket)
+  let fence_b = catalog_fence_key(rig_b.target, "w1", ORIGIN)
+  let mut locked_gets = 0
+  let mut locked_puts = 0
+  let lvl_b = lpu_level(rig_b.target, fn(method, url, h, body) {
+    let key = dcu_url_key(rig_b.target.bucket, url)
+    if w10j6b_in_commit_lock(fence_b) && !url.contains("list-type=2") {
+      if method == "GET" && key.contains("/idx/") { locked_gets += 1 }
+      if method == "PUT" && key.contains("/idx/") { locked_puts += 1 }
+    }
+    base_b(method, url, h, body)
+  })
+  let (files1, _) = w8b_bucket_chunks(rig_b, "bsc-first", 2)
+  let head1 = w8b_make_head(1L, files1, [S3_BATCH])
+  debug_assert(live_ok(lpu_publish(lvl_b, rig_b, head1)) == 0, "first live_publish committed")
+  debug_assert(locked_gets == 0 && locked_puts == 0,
+    "first live_publish (heads==0) must commit prepared with 0 locked idx I/O, got gets=" + locked_gets.to_string() + " puts=" + locked_puts.to_string())
+  let open_b = lpu_open(lvl_b.client)
+  let view_b = live_ok(LiveView::new(lvl_b.client, "w1", ORIGIN, open_b))
+  debug_assert(rig_b.bucket.objects_in(rig_b.target.bucket).contains(view_b.base + "origin.enc"), "origin.enc written on first live_publish")
+  lpu_verify_all(lvl_b.client, head1)
+  open_b.release_caches()
+  brd_rm_rf(rig_b.root)
 }
