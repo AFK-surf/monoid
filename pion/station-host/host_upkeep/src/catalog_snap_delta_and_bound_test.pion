@@ -321,17 +321,46 @@ test "T-CompactBoundedLeaves: 46+ B pages bound warm caches, reuse PreparedSweep
   debug_assert(left == 0, "all 20 aged orphans retired and deleted, left=" + left.to_string())
   debug_assert(locked_cold_gets == 0, "compact sweep locked cold leaf GETs must be 0, got " + locked_cold_gets.to_string())
 
-  // Concurrent mod_seq change retries cleanly on bounded !sweep compact.
-  let mut injected = false
+  // Concurrent mod_seq change on a real due dirty bundle retries via contended_bounded with 0 locked leaf GETs.
+  let c_seed = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  let dead_a = "sdb-cb-dead-a".to_bytes()
+  let live_a = "sdb-cb-live-a".to_bytes()
+  let dead_a_sha = crypto::sha256_hex(dead_a)
+  let live_a_sha = crypto::sha256_hex(live_a)
+  live_ok(c_seed.stage_small(live_a_sha, live_a.length(), "live-s", fn() { Ok(live_a) }))
+  live_ok(c_seed.stage_small(dead_a_sha, dead_a.length(), "live-s", fn() { Ok(dead_a) }))
+  live_ok(c_seed.set("f:" + live_a_sha, Some("1")))
+  live_ok(c_seed.set("f:" + dead_a_sha, Some("1")))
+  live_ok(c_seed.commit([], rig.now_ref[0]))
+  let c_rel = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  live_ok(c_rel.set("f:" + dead_a_sha, None))
+  live_ok(c_rel.release_cas(dead_a_sha))
+  live_ok(c_rel.commit([], rig.now_ref[0]))
+  let c_age = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  for row in live_ok(c_age.entries("d:")) {
+    let dp = row.1.split(" ")
+    live_ok(c_age.set(row.0, Some((rig.now_ref[0] - 72000001L).to_string() + " " + dp[1] + " " + dp[2] + " " + dp[3] + " " + dp[4] + " " + dp[5])))
+  }
+  live_ok(c_age.commit([], rig.now_ref[0]))
+  cb_run(rig.db, "UPDATE cloud_catalog_upkeep SET swept_at=" + rig.now_ref[0].to_string())
+  let injected : Array[Bool] = [false]
+  let mut contend_leaf_gets = 0
+  let contend_root = refresh_root()
   let base_send2 = rig.bucket.send("kept")
   let contend_cloud = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
-    if !injected && method == "PUT" && url.contains("/idx/") {
-      injected = true
+    let key = dcu_url_key("kept", url)
+    if !injected[0] && catalog_write_locks_held() > 0 && method == "GET" && key.ends_with("/fence.enc") {
+      injected[0] = true
       catalog_note_mod(t, "ws", CA_ORIGIN)
+    }
+    if catalog_write_locks_held() > 0 && method == "GET" && key.contains("/idx/") && !url.contains("list-type=2") && dcu_idx_id(key) != contend_root {
+      contend_leaf_gets += 1
     }
     base_send2(method, url, headers, body)
   }, fn() {})
   live_ok(contend_cloud.compact(rig.db, rig.now_ref[0], false, workspace="ws"))
+  debug_assert(injected[0], "contended_bounded test must inject mod_seq change before locked fence GET")
+  debug_assert(contend_leaf_gets == 0, "contended_bounded retry must keep locked leaf_gets=0, got " + contend_leaf_gets.to_string())
   debug_assert(catalog_write_locks_held() == 0, "no write lock leaked")
   rig.db.close()
   ca_cleanup(rig.root)

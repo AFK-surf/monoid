@@ -180,6 +180,11 @@ fn dcu_pre_compact_one(
   let dir = pack.dir
   if d_key != "d:" + dir.descriptor.id { return Ok(None) }
   let live = cat.bundle_matches(dir, locator)?
+  let live_leaf_ids : Map[String, String] = Map::new()
+  for e in dir.entries {
+    let lp = cat.bucket(catalog_logical(e.hash, e.stored))
+    if !live_leaf_ids.contains(lp) { live_leaf_ids.set(lp, cat.pages.get(lp).unwrap_or("")) }
+  }
   let items : Array[station_replica::BundleItem] = []
   for i in 0..<dir.entries.length() {
     if live[i].to_int() == 0 { continue }
@@ -217,7 +222,7 @@ fn dcu_pre_compact_one(
   let _ = cat.get("p:" + pack.path)?
   Ok(Some(StagedCompact::{
     d_key: d_key, d_row: d_row, old_locator: locator, old_pack_path: pack.path,
-    old_dir: dir, live_mask: live, new_bundles: new_bundles,
+    old_dir: dir, live_mask: live, live_leaf_ids: live_leaf_ids, new_bundles: new_bundles,
   }))
 }
 

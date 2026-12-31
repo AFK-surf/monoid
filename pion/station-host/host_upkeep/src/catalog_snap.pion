@@ -78,12 +78,12 @@ fn Catalog::snap_scan_leaf(
     }
     for k in edits.keys() {
       if !k.starts_with(prefix) { continue }
-      match edits[k] {
-        Some(v) => {
+      match edits.get(k) {
+        Some(Some(v)) => {
           if stop() { return Ok(true) }
           take(k, v)?
         }
-        None => ()
+        _ => ()
       }
     }
     return Ok(false)
@@ -95,7 +95,10 @@ fn Catalog::snap_scan_leaf(
   }
   for k in edits.keys() {
     if !k.starts_with(prefix) || (p == start && k <= last) { continue }
-    if edits[k].is_some() { keys.push(k) }
+    match edits.get(k) {
+      Some(Some(_)) => keys.push(k)
+      _ => ()
+    }
   }
   keys.sort()
   for k in keys {

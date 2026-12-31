@@ -453,3 +453,119 @@ fn dcu_apply_prepared_sweep(
   sweep_complete_out[0] = plan.sweep_complete
   sweep_next_cursor_out[0] = plan.sweep_next_cursor
 }
+
+/// Checks whether a staged compaction's live entry mask still matches `cat`, skipping
+/// untouched buckets whose page id equals the id captured during `dcu_pre_compact_one`.
+fn dcu_staged_live_unchanged(cat : Catalog, s : StagedCompact) -> Result[Bool, String] {
+  let has_ids = s.live_leaf_ids.length() > 0
+  for i in 0..<s.old_dir.entries.length() {
+    let e = s.old_dir.entries[i]
+    let logical = catalog_logical(e.hash, e.stored)
+    let p = cat.bucket(logical)
+    let unchanged_bucket = has_ids &&
+    !cat.dirty.contains(p) &&
+    !cat.snap_edits.contains(p) &&
+    match s.live_leaf_ids.get(p) {
+      Some(exp_id) => cat.pages.get(p).unwrap_or("") == exp_id
+      None => false
+    }
+    if unchanged_bucket { continue }
+    let is_live = cat.get(logical)? == Some(s.old_locator)
+    if is_live != (s.live_mask[i].to_int() != 0) { return Ok(false) }
+  }
+  Ok(true)
+}
+
+fn dcu_ensure_pages_loaded(cat : Catalog, keep : Map[String, Bool]) -> Result[Unit, String] {
+  if keep.length() == 0 { return Ok(()) }
+  let saved = cat.loaded_limit
+  let need = cat.loaded.length() + keep.length()
+  if need > cat.loaded_limit { cat.loaded_limit = need }
+  for p in keep.keys() {
+    if !cat.loaded.contains(p) {
+      if let Err(e) = cat.page(p) {
+        cat.loaded_limit = saved
+        return Err(e)
+      }
+    }
+  }
+  cat.loaded_limit = saved
+  Ok(())
+}
+
+/// Restores `DCU_LOADED_LIMIT` and runs a full unlocked warm-up when a bounded plan
+/// cannot be reused, keeping locked execution free of cold leaf reads.
+fn dcu_fallback_full_warm(
+  arch : CloudArchive,
+  cat : Catalog,
+  warm_sweep_leaves : Bool,
+  allow_yield : Bool,
+) -> Result[(Option[Map[String, LiveHead]], Bool, String, String), String] {
+  cat.loaded_limit = DCU_LOADED_LIMIT
+  cat.ensure_warm_loaded_capacity()
+  let (ch, _, wa, wr, we) = dcu_warm_roots_and_leaves(
+    arch, cat, warm_sweep_leaves, allow_yield=allow_yield,
+    bound_loaded=false, skip_sweep_scans=false,
+  )?
+  Ok((ch, wa, wr, we))
+}
+
+fn dcu_staged_has_changed_due(
+  cat : Catalog,
+  staged : Array[StagedCompact],
+  now : Int64,
+  force : Bool,
+) -> Result[Bool, String] {
+  for s in staged {
+    let cur = match cat.get(s.d_key)? { Some(v) => v; None => continue }
+    if !catalog_dirty_row_due(cur, now, force)? { continue }
+    if cur != s.d_row { return Ok(true) }
+    for b in s.new_bundles {
+      if cat.retired.contains(b.path) || cat.previous.contains(b.path) { return Ok(true) }
+    }
+    if !dcu_staged_live_unchanged(cat, s)? { return Ok(true) }
+  }
+  Ok(false)
+}
+
+fn dcu_apply_staged_compacts(
+  cat : Catalog,
+  staged : Array[StagedCompact],
+  adopted_uploads : Array[String],
+  skipped_changed : Option[Array[String]] = None,
+) -> Result[Unit, String] {
+  for s in staged {
+    match cat.get(s.d_key)? {
+      Some(cur) if cur == s.d_row => ()
+      Some(_) => {
+        if let Some(arr) = skipped_changed { arr.push(s.d_key) }
+        continue
+      }
+      None => continue
+    }
+    let mut blocked = false
+    for b in s.new_bundles {
+      if cat.retired.contains(b.path) || cat.previous.contains(b.path) { blocked = true; break }
+    }
+    if blocked {
+      if let Some(arr) = skipped_changed { arr.push(s.d_key) }
+      continue
+    }
+    if !dcu_staged_live_unchanged(cat, s)? {
+      if let Some(arr) = skipped_changed { arr.push(s.d_key) }
+      continue
+    }
+    for b in s.new_bundles {
+      cat.allocated.set(b.path, true)
+      cat.uploaded(b.path, b.proof)?
+      // Clear any `z:` mark written if a contended fallback sweep saw this upload before adoption.
+      cat.set("z:" + b.path, None)?
+      adopted_uploads.push(b.path)
+      // `c:<hash>` already stores `"b:s:<hash>"`; update the `b:s:` / `b:r:` locator rows to match `Catalog::pack`.
+      for logical in b.logicals { cat.set(logical, Some(b.locator))? }
+    }
+    cat.retire(s.old_pack_path)?
+    cat.set(s.d_key, None)?
+  }
+  Ok(())
+}

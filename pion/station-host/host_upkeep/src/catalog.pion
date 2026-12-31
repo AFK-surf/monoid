@@ -381,6 +381,7 @@ fn Catalog::page(self : Catalog, prefix : String) -> Result[Map[String,String],S
   }
   let _ = self.shared_leaves.remove(prefix)
   self.loaded.set(prefix,page)
+  if self.loaded.length() > self.last_stats.peak_loaded { self.last_stats.peak_loaded = self.loaded.length() }
   Ok(page)
 }
 

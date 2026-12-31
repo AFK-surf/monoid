@@ -124,12 +124,13 @@ fn CloudArchive::delete_batch(self : CloudArchive,db : sql_db::Db,jobs : Array[s
     let defer_shared = self.has_unverified_recovery(db,t)?
     if defer_shared && self.has_unverified_recovery(db,t,allow_partial=true)? { return Err("Archive recovery is incomplete") }
     let origin = if first.origin=="" { self.cfg.origin } else { first.origin }
+    let mut force_full_warm = false
     for attempt in 0..<3 {
       if self.is_stopping() { return Err("Archive cancelled") }
       if try_only && catalog_is_write_locked(t,first.ws,origin) { return Err(catalog_busy) }
       let mod_seq0 = catalog_mod_seq(t,first.ws,origin)
       let sweep_seq0 = catalog_sweep_seq(t,first.ws,origin)
-      let warm = dcu_warm_delete_batch(self,db,t,first.ws,origin,jobs,mod_seq0,defer_shared=defer_shared)?
+      let warm = dcu_warm_delete_batch(self,db,t,first.ws,origin,jobs,mod_seq0,defer_shared=defer_shared,allow_bound=!force_full_warm && attempt < 2)?
       if warm.warm_roots_aborted {
         if let Some(wc) = warm.cat { wc.release_caches() }
         if let Some(sp) = warm.snap { sp.release_caches() }
@@ -197,6 +198,7 @@ fn CloudArchive::delete_batch(self : CloudArchive,db : sql_db::Db,jobs : Array[s
               return Err(e)
             }
           }
+          if plan_opt.is_none() && warm.bounded_leaves && attempt < 2 { del_skip_reason = "plan_miss_bounded"; cat.release_caches(); return Err(DCU_RETRY_PREWRITE) }
           cat.unpublished = Some([])
           let res = match plan_opt {
             Some(plan) => {
@@ -271,7 +273,7 @@ fn CloudArchive::delete_batch(self : CloudArchive,db : sql_db::Db,jobs : Array[s
       }
       let cleanup_cat = match del_cat { Some(c) => Some(c); None => warm.cat }
       dcu_delete_paths_best_effort(self, db, t, first.ws, origin, cleanup_cat, cleanup_paths)
-      if lock_res == Err(DCU_RETRY_PREWRITE) { continue }
+      if lock_res == Err(DCU_RETRY_PREWRITE) { if del_skip_reason == "plan_miss_bounded" { force_full_warm = true }; continue }
       lock_res?
       flush_res?
       // The deletion holds once its tombstones are committed. What it leaves dead in bundles shared with archives that
@@ -306,12 +308,10 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
       // avoid calling `yield_asks` after evictions in that round have started.
       let allow_yield = force || self.last_evict_at != Some(now)
       let mut prelist_mod_aborts = 0
+      let mut force_full_warm = false
       for attempt in 0..<4 {
         if self.is_stopping() { return if force { Err("Backup cleanup stopped") } else { Ok(()) } }
-        if !force && catalog_is_write_locked(t, pair.0, pair.1) {
-          failure = Some(catalog_busy)
-          break
-        }
+        if !force && catalog_is_write_locked(t, pair.0, pair.1) { failure = Some(catalog_busy); break }
         let mod_seq0 = catalog_mod_seq(t, pair.0, pair.1)
         let sweep_seq0 = catalog_sweep_seq(t, pair.0, pair.1)
         let skip_sweep = !force && prelist_mod_aborts >= 2
@@ -319,7 +319,7 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
           if !cursor_col_checked { match ensure_sweep_cursor_column(db) { Ok(()) => cursor_col_checked = true; Err(e) => return Err(e) } }
           match read_sweep_cursor(db, t, pair.0, pair.1) { Ok(v) => v; Err(e) => { failure = Some(e); break } }
         }
-        let warm = match dcu_warm_compact(self, db, t, pair.0, pair.1, now, force, attempted, mod_seq0, allow_yield=allow_yield, sweep_start_after=cursor0, skip_sweep=skip_sweep) {
+        let warm = match dcu_warm_compact(self, db, t, pair.0, pair.1, now, force, attempted, mod_seq0, allow_yield=allow_yield, sweep_start_after=cursor0, skip_sweep=skip_sweep, allow_bound=!force_full_warm && attempt < 3) {
           Ok(w) => w
           Err(e) => {
             if dcu_is_cancel(self, e) { return if force { Err("Backup cleanup stopped") } else { Ok(()) } }
@@ -345,12 +345,8 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
         let mut swept_ok = false
         let mut sweep_partial = false
         let sweep_next_cursor : Array[String] = [""]
-        let mut cmp_open_ms = 0L
-        let mut cmp_mark_ms = 0L
-        let mut cmp_compact_ms = 0L
-        let mut cmp_contended = false
-        let mut cmp_pending = false
-        let mut cmp_skip_reason = "none"
+        let mut cmp_open_ms = 0L; let mut cmp_mark_ms = 0L; let mut cmp_compact_ms = 0L
+        let mut cmp_contended = false; let mut cmp_pending = false; let mut cmp_skip_reason = "none"
         let cmp_mark_stats = ArchiveMarkStats::new()
         cmp_mark_stats.pw_abort = warm.abort_reason
         let result = with_catalog_write_lock(t,pair.0,pair.1,fn() { self.is_stopping() },fn() -> Result[Unit,String] {
@@ -409,18 +405,15 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
             }
             let prelist_miss = sweep && cat.match_prelist(warm.prelisted).is_none()
             let unwarmed_work = (!pending && warm.snap.is_none()) || (skip_sweep && pending) || prelist_miss || has_unwarmed_dirty
-            if cmp_contended && (unwarmed_work || (!pending && !sweep && warm.bounded_leaves)) {
-              cmp_skip_reason = if has_unwarmed_dirty { "unwarmed_dirty" } else if prelist_miss { "prelist_miss" } else if unwarmed_work { "unwarmed_work" } else { "contended_bounded" }
-              cat.release_caches()
-              if attempt < 3 { return Err(DCU_RETRY_PREWRITE) }
-              if unwarmed_work || !force { cmp_skip_reason = cmp_skip_reason + "_exhausted"; return Err(DCU_YIELD_BUSY) }
+            if cmp_contended && unwarmed_work {
+              cmp_skip_reason = if has_unwarmed_dirty { "unwarmed_dirty" } else if prelist_miss { "prelist_miss" } else { "unwarmed_work" }
+              if attempt < 3 { cat.release_caches(); return Err(DCU_RETRY_PREWRITE) }
+              cmp_skip_reason = cmp_skip_reason + "_exhausted"; cat.release_caches(); return Err(DCU_YIELD_BUSY)
             }
             if dcu_staged_has_changed_due(cat, warm.staged, now, force)? {
               cmp_skip_reason = "staged_changed"
-              cat.release_caches()
-              if attempt < 3 { return Err(DCU_RETRY_PREWRITE) }
-              cmp_skip_reason = "staged_changed_exhausted"
-              return Err(DCU_YIELD_BUSY)
+              if attempt < 3 { cat.release_caches(); return Err(DCU_RETRY_PREWRITE) }
+              cmp_skip_reason = "staged_changed_exhausted"; cat.release_caches(); return Err(DCU_YIELD_BUSY)
             }
             let mut skip_mark = !cmp_contended && !pending && !sweep && warm.mark_verified &&
             warm.receipts_watermark != "" && dcu_receipts_watermark(db, t, pair.0, pair.1)? == warm.receipts_watermark
@@ -429,6 +422,10 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
               if let Some(ps) = dcu_select_prepared_sweep(db, cat, cmp_contended, swept, sweep, pending, warm.prelisted, warm.mark_verified, warm.receipts_watermark, warm.prepared_sweep, cursor0, cmp_mark_stats)? {
                 dcu_apply_prepared_sweep(cat, ps, sweep_complete, sweep_next_cursor); skip_mark = true
               }
+            }
+            if !skip_mark && warm.bounded_leaves {
+              cmp_skip_reason = if cmp_contended { "contended_bounded" } else { "mark_miss_bounded" }
+              if attempt < 3 { cat.release_caches(); return Err(DCU_RETRY_PREWRITE) }
             }
             if !skip_mark {
               let t_mark0 = clock_monotonic_us() / 1000L
@@ -528,7 +525,7 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
         }
         let cleanup_cat = match locked_cat { Some(c) => Some(c); None => warm.cat }
         dcu_delete_paths_best_effort(self, db, t, pair.0, pair.1, cleanup_cat, cleanup_paths)
-        if result == Err(DCU_RETRY_PREWRITE) { prelist_mod_aborts = 0; continue }
+        if result == Err(DCU_RETRY_PREWRITE) { prelist_mod_aborts = 0; if cmp_skip_reason == "mark_miss_bounded" { force_full_warm = true }; continue }
         if result == Err(DCU_YIELD_BUSY) {
           if force { failure = Some(catalog_busy) }
           break
