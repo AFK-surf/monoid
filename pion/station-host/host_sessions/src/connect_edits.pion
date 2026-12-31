@@ -92,7 +92,7 @@ fn edit_message_in_tx(t : sql_db::Db, tid : Int64, row : Map[String, base_codec:
   let cur_q = match as_edited(row, last, "quotes") { Str(s) => s; _ => "" }
   next_text = handoff_connect_preserve_missing_quote_in_tx(t, tid, cur_q, cur_text, text)?
   if event_at > 0L && msg_ts != "" {
-    let (prev_ver, prev_rev, prev_local_rev, prev_hop, prev_stream, prev_seq, _) = load_connect_edit_ver_meta_in_tx(t, tid, msg_ts)?
+    let (prev_ver, prev_rev, prev_local_rev, prev_hop, prev_stream, prev_seq, _, _) = load_connect_edit_ver_meta_in_tx(t, tid, msg_ts)?
     if prev_ver > event_at {
       rejected.push(true)
       if !brings { return Ok(false) }
@@ -122,7 +122,7 @@ fn edit_message_in_tx(t : sql_db::Db, tid : Int64, row : Map[String, base_codec:
       }
     }
   } else if bump_local_rev && event_at == 0L && msg_ts != "" && cur_text != next_text {
-    sync_connect_edit_ver_text_if_present_in_tx(t, tid, msg_ts, next_text, eff_by)?
+    sync_connect_edit_ver_text_if_present_in_tx(t, tid, msg_ts, next_text, eff_by, at=eff_at)?
   }
   if !brings && cur_text == next_text { return Ok(false) }
   let _ = insert_edit_entry_in_tx(t, tid, n, if kind != "" { kind } else { "person" }, eff_by, next_text, eff_att, as_edited(row, last, "quotes"), eff_at)?
@@ -272,7 +272,7 @@ fn edit_inbound_in_db(
       let rej : Array[Bool] = []
       let did = edit_message_in_tx(t, tid, orig, ev.text, now, author=ev.author, event_at~, allow_equal_ver=(stream_hop == ""), ver_hop=stream_hop, ver_stream=eff_stream, ver_seq=eff_seq, rejected=rej)?
       if rej.length() == 0 {
-        handoff_connect_record_live_edit_in_tx(t, data, tid, ev.message_ts, ev.author, ev.text, now, event_at, eff_stream, eff_seq)?
+        handoff_connect_record_live_edit_in_tx(t, data, tid, eff_msg_ts, ev.author, ev.text, now, event_at, eff_stream, eff_seq)?
       }
       if !did { return Ok(false) }
       edited = tid
@@ -331,15 +331,16 @@ fn complete_existing_entry_in_tx(
     Some(lr) => text_column(lr, "text")
     None => text_column(orig, "text")
   }
-  if cur_quotes != "" && (cur_quotes != quoted || cur_text.starts_with("> ") || station_store::message_number_at(t, tid, quoted)?.is_some()) {
+  if cur_quotes != "" && (cur_quotes != quoted || station_store::message_number_at(t, tid, quoted)?.is_some()) {
     return Ok("")
   }
   let cur_att = match latest {
     Some(lr) if !matches_null(sql_db::row_val(lr, "attachments")) => sql_db::row_val(lr, "attachments")
     _ => sql_db::row_val(orig, "attachments")
   }
+  let eff_qtext = if cur_text.starts_with("> ") { "" } else { quoted_text }
   let (completed_text, completed_files_json) = apply_quoted_context_in_tx(
-    t, tid, cur_text, "", quoted, quoted_text, quoted_files_json, exclude_n=existing_n,
+    t, tid, cur_text, "", quoted, eff_qtext, quoted_files_json, exclude_n=existing_n,
   )?
   if completed_text != cur_text || (cur_quotes == "" && completed_files_json != "") {
     let orig_kind = text_column(orig, "author_kind")
@@ -356,10 +357,15 @@ fn complete_existing_entry_in_tx(
       now,
     )?
     if completed_text != cur_text {
-      sync_connect_edit_ver_text_if_present_in_tx(t, tid, text_column(orig, "ts"), completed_text, orig_author)?
+      sync_connect_edit_ver_text_if_present_in_tx(t, tid, text_column(orig, "ts"), completed_text, orig_author, at=0L)?
     }
   }
   Ok(completed_files_json)
+}
+
+/// Computes the canonical `deferred_files.file_id`: non-empty `fid`, else `"url:" + url`, else `""`.
+fn deferred_file_effective_id(fid : String, url : String) -> String {
+  if fid != "" { fid } else if url != "" { "url:" + url } else { "" }
 }
 
 /// Inserts deferred file metadata for `(tid, entry_n)` without clobbering existing rows or `resolved_at`.
@@ -383,7 +389,7 @@ fn record_deferred_files_in_tx(
         let raw_url = field(f, "url")
         let raw_ref = field(f, "ref")
         let raw_handle = field(f, "mediaHandle")
-        let fid = if raw_id != "" { raw_id } else if raw_ref != "" { raw_ref } else { raw_handle }
+        let raw_fid = if raw_id != "" { raw_id } else if raw_ref != "" { raw_ref } else { raw_handle }
         let url = if raw_url != "" {
           raw_url
         } else if raw_handle != "" && raw_ref != "" {
@@ -395,13 +401,13 @@ fn record_deferred_files_in_tx(
         } else {
           ""
         }
-        if fid == "" && url == "" { continue }
-        if fid != "" {
-          match t.first("SELECT 1 FROM deferred_files WHERE thread=?1 AND n=?2 AND file_id=?3 LIMIT 1", [tid_j, n_j, base_codec::json_str(fid)])? {
-            Some(_) => continue
-            None => ()
-          }
-        } else if url != "" {
+        let eff_fid = deferred_file_effective_id(raw_fid, url)
+        if eff_fid == "" { continue }
+        match t.first("SELECT 1 FROM deferred_files WHERE thread=?1 AND n=?2 AND file_id=?3 LIMIT 1", [tid_j, n_j, base_codec::json_str(eff_fid)])? {
+          Some(_) => continue
+          None => ()
+        }
+        if raw_fid == "" && url != "" {
           match t.first("SELECT 1 FROM deferred_files WHERE thread=?1 AND n=?2 AND url=?3 LIMIT 1", [tid_j, n_j, base_codec::json_str(url)])? {
             Some(_) => continue
             None => ()
@@ -411,8 +417,8 @@ fn record_deferred_files_in_tx(
         let size : Int64 = match prop(f, "size") { Num(n, _) => n.to_int64(); _ => 0L }
         let thumb_url = optional(field(f, "thumbUrl")).unwrap_or(field(f, "thumb_url"))
         let _ = t.run(
-          "INSERT OR REPLACE INTO deferred_files(thread,n,file_id,name,size,url,ord,thumb_url) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
-          [tid_j, n_j, base_codec::json_str(fid), base_codec::json_str(name), sql_db::int64_to_json(size), base_codec::json_str(url), base_codec::json_int(next_ord), nullable_text(thumb_url)],
+          "INSERT OR IGNORE INTO deferred_files(thread,n,file_id,name,size,url,ord,thumb_url) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+          [tid_j, n_j, base_codec::json_str(eff_fid), base_codec::json_str(name), sql_db::int64_to_json(size), base_codec::json_str(url), base_codec::json_int(next_ord), nullable_text(thumb_url)],
         )?
         next_ord = next_ord + 1
       }

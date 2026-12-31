@@ -260,7 +260,7 @@ fn run_light_move_outcome(
   let sent = send()
   let out = match sent {
     Replied(rep) => match light_move_pending_recovery(rep) {
-      Some(e) => settled(e, LightMoveOutcome::Unknown(unmoved_words(lang, e)))
+      Some(e) => { release(); return LightMoveOutcome::Unknown(unmoved_words(lang, e)) }
       None => match light_move_error(rep) {
         Some(e) => {
           if stopping() {
@@ -352,7 +352,16 @@ fn MoveHandle::light_hand(
     fn() -> Result[Unit, String] { self.hold_all_for_move(box, lang, wait_busy)([item]) },
     fn() -> Unit { self.shown.held(id); self.shown.stage(id, "rows", 0L, 0L) },
     fn() -> LightMoveSendResult { send_zero_file_handoff_checked(box, item, to, stopping=is_stopping) },
-    fn() -> Option[Bool] { session_still_here(data, item) },
+    fn() -> Option[Bool] {
+      match session_still_here(data, item) {
+        Some(false) => match handoff_record(handoff_out_path(data, item)) {
+          Ok(Some(m)) if prop(m, "preserveSession") is Bool(true) => None
+          Err(_) => None
+          _ => Some(false)
+        }
+        other => other
+      }
+    },
     fn() -> Unit { if box.send(Request::Release(item)) { wake() } },
     stopping=is_stopping,
     back=back_from != "",

@@ -28,6 +28,7 @@ fn refuse_handoff_pool_job(job : HandoffPoolJob) -> Unit {
   match job {
     Start(j) => match j.pending_reply { Some(done) => { let _ = done.send(host_http::Reply::{ status: 503, body: "{\"error\":\"station stopping\"}" }) }; None => () }
     StartChat(j) => match j.pending_reply { Some(done) => { let _ = done.send(host_http::Reply::{ status: 503, body: "{\"error\":\"station stopping\"}" }) }; None => () }
+    Activate(j) => match j.pending_reply { Some(pr) => { let _ = pr.done.send(host_http::Reply::{ status: 503, body: "{\"error\":\"station stopping\"}" }) }; None => () }
     ActivateChat(j) => match j.pending_reply { Some(done) => { let _ = done.send(host_http::Reply::{ status: 503, body: "{\"error\":\"station stopping\"}" }) }; None => () }
     _ => ()
   }
@@ -790,7 +791,7 @@ fn run_handoff_activate_job(job : HandoffActivateJob) -> Unit {
   let ok = handoff_threads_tell(rec, fn(req : base_codec::Json) -> Result[base_codec::Json, String] {
     match job.plane.ask_cancel_reply(job.stop, Some(field(rec, "workspace")), field(rec, "to"), req, None).result { Ok(ans) => Ok(ans.json()); Err(e) => Err(e) }
   }, data=job.data, to_station=field(rec, "to")).is_ok()
-  if job.box.send(Request::HandoffActivateDone(key, hid, ok)) { wake() }
+  if job.box.send(Request::HandoffActivateDone(key, hid, ok, job.pending_reply)) { wake() }
 }
 
 /// Non-blocking submission of a Cross-Station Handoff job from the sessions actor onto `connect_pool`.
@@ -991,11 +992,23 @@ fn handle_cross_station_handoff_done(
     if outcome.turn != "" {
       engine.end_or_owe(outcome.key, outcome.turn, "aborted", base_codec::json_str(if stopped { "other: stopped" } else { TURN_HANDED_OFF }), now_ms)
     }
+    let is_preserve = match gone { Ok(rec) => prop(rec, "preserveSession") is Bool(true); Err(_) => false }
+    let act_reply = if is_preserve {
+      match outcome.pending_reply {
+        Some(done) => Some(HandoffActivateReply::{
+          reason: outcome.reason, to: outcome.to, to_name: outcome.to_name,
+          target_session: outcome.target_session, target_link: outcome.target_link, done,
+        })
+        None => None
+      }
+    } else {
+      None
+    }
     let asked = match (gone, owner.failover.handoff_pool, owner.failover.handoff_plane) {
       (Ok(rec), Some(pool), Some(plane)) => {
         owner.failover.handoff_activate_gen.set(outcome.key, field(rec, "handoffId"))
         let ok = pool.submit(Job::HandoffWork(HandoffPoolJob::Activate(HandoffActivateJob::{
-          data, record: base_codec::json_stringify(rec), stop: owner.stop, plane, box: owner.box,
+          data, record: base_codec::json_stringify(rec), stop: owner.stop, plane, box: owner.box, pending_reply: act_reply,
         })))
         if !ok { let _ = owner.failover.handoff_activate_gen.remove(outcome.key) }
         ok
@@ -1007,7 +1020,12 @@ fn handle_cross_station_handoff_done(
       handoff_schedule_recover_backoff(owner, owner.mono_ms())
     }
     match (outcome.pending_reply, gone) {
-      (Some(done), Err(err)) => { let _ = done.send(handoff_pending_recovery_reply(outcome.to, outcome.target_session, outcome.target_link, outcome.handoff_id, err)) }
+      (Some(done), Err(err)) => { let _ = done.send(handoff_pending_recovery_reply(outcome.to, outcome.target_session, outcome.target_link, outcome.handoff_id, err, target_activated=false)) }
+      (Some(done), Ok(_)) if is_preserve => {
+        if !asked {
+          let _ = done.send(handoff_pending_recovery_reply(outcome.to, outcome.target_session, outcome.target_link, outcome.handoff_id, "target activation pending recovery", target_activated=false))
+        }
+      }
       (Some(done), Ok(_)) if outcome.reason == "model_change" => { let _ = done.send(model_change_success(outcome.to,outcome.to_name,outcome.target_session,outcome.target_link,outcome.handoff_id)) }
       (Some(done), Ok(_)) => {
         let body = base_codec::json_stringify(base_codec::json_obj([

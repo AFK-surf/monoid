@@ -1868,7 +1868,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               }
               Some(CrossStationHandoffRecovered(completed, aborted, went, back, remaining)) => handle_cross_station_handoff_recovered(w, s, engine, db, owner, completed, aborted, remaining, went~, back~, remoting=Some(remoting), passwords=passwords, devices=devices)
               Some(HandoffPreparedVerified(session_key, handoff_id, is_here, not_here, answer)) => handle_handoff_prepared_verified(w, s, engine, db, owner, data, session_key, handoff_id, is_here, not_here, answer=answer, remoting=Some(remoting))
-              Some(HandoffActivateDone(sk, hid, ok)) => handle_handoff_activate_done(owner, data, sk, hid, ok)
+              Some(HandoffActivateDone(sk, hid, ok, pr)) => handle_handoff_activate_done(owner, data, sk, hid, ok, pending_reply=pr)
               Some(SlackWriteDone(sk)) => {
                 let n = owner.failover.slack_writes_in_flight.get(sk).unwrap_or(0) - 1
                 if n > 0 { owner.failover.slack_writes_in_flight.set(sk, n) } else { let _ = owner.failover.slack_writes_in_flight.remove(sk) }

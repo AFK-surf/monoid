@@ -186,14 +186,14 @@ test "cross_station_handoff_connect_history: (r22-p0-4,5) fromPending backlog, f
     Ok(())
   }).is_ok(), "p0-5 xside")
 
-  // 8-case version x time matrix via handoff_connect_backlog_edit_allowed_in_tx.
+  // 8-case version x time matrix via handoff_connect_edit_is_stale_in_tx.
   let matrix : Array[(Int64, Int64, Int64, Bool, String)] = [
     (0L, 1000L, 2000L, false, "unver older than real"),
     (0L, 2000L, 2000L, true, "unver equal to real"),
     (0L, 3000L, 2000L, true, "unver newer than real"),
     (2500L, 1000L, 2000L, false, "unver older than cv"),
     (2500L, 2600L, 2000L, true, "unver newer than cv"),
-    (2500L, 1000L, 1000L, true, "both versioned (defer to edit_message_in_tx)"),
+    (2500L, 1000L, 1000L, false, "both versioned (strictly older cv)"),
     (0L, 0L, 2000L, true, "zero eff_ts allowed"),
     (0L, 1000L, 0L, true, "no base_ts allowed"),
   ]
@@ -212,7 +212,7 @@ test "cross_station_handoff_connect_history: (r22-p0-4,5) fromPending backlog, f
       if cv > 0L {
         let _ = ix(advance_connect_edit_ver_in_tx(t, t_m, "m-mx", cv, session_key=tk, text="cv-text", has_text=true, author="lin@example.com", rev=1L))?
       }
-      let ok = handoff_connect_backlog_edit_allowed_in_tx(t, t_m, 1L, "m-mx", ed_at, ed_ea)?
+      let ok = !handoff_connect_edit_is_stale_in_tx(t, t_m, 1L, "m-mx", ed_at, ed_ea)?
       if ok == expect_ok { Ok(()) } else { Err("matrix mismatch: " + label) }
     }) { Ok(_) => true; Err(e) => panic(e) }
     chh_must(got, "matrix ok: " + label)
@@ -300,7 +300,7 @@ test "cross_station_handoff_connect_history: (r22-p1-1,2,3) 202 pendingRecovery,
     fn() { LightMoveSendResult::Replied(rep202) },
     fn() { Some(false) }, fn() { () },
   )
-  chh_must(out_mv is LightMoveOutcome::Moved, "P1-1: 202 settles to Moved once here()==Some(false)")
+  chh_must(out_mv is LightMoveOutcome::Unknown(_), "P1-1: 202 stays Unknown even when here()==Some(false)")
   let rep_ok_false = reply(200, "{\"ok\":false,\"error\":\"still retiring\"}")
   chh_must(light_move_pending_recovery(rep_ok_false).is_some(), "P1-1: ok=false detected")
 

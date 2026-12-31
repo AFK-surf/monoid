@@ -258,6 +258,7 @@ fn handoff_connect_apply_deltas_in_tx(
   let mut cur_l = letter_n_map
   let ins_e_by_dst : Map[Int64, Array[Int64]] = Map::new()
   let ins_l_by_dst : Map[Int64, Array[Int64]] = Map::new()
+  let restores_by_dst : Map[Int64, Map[Int64, (Int64, Int64, Int64)]] = Map::new()
   let resolve_pair = fn(item : base_codec::Json) -> Result[(Int64, Int64), String] {
     let src_tid = handoff_json_i64(item, "sourceThreadId", 0L)
     if !use_chain_lookup {
@@ -309,17 +310,95 @@ fn handoff_connect_apply_deltas_in_tx(
     }
     let ins_e = match ins_e_by_dst.get(dst) { Some(xs) => xs; None => { let xs : Array[Int64] = []; ins_e_by_dst.set(dst, xs); xs } }
     let ins_l = match ins_l_by_dst.get(dst) { Some(xs) => xs; None => { let xs : Array[Int64] = []; ins_l_by_dst.set(dst, xs); xs } }
-    handoff_connect_insert_row_in_tx(t, table, dst, session_key, prop(item, "row"), e_map, l_map, ins_entries=ins_e, ins_letters=ins_l, fref_id~, is_delta=(table == "entries" || table == "letters"))?
+    let pr = match restores_by_dst.get(dst) { Some(m) => m; None => { let m : Map[Int64, (Int64, Int64, Int64)] = Map::new(); restores_by_dst.set(dst, m); m } }
+    handoff_connect_insert_row_in_tx(t, table, dst, session_key, prop(item, "row"), e_map, l_map, ins_entries=ins_e, ins_letters=ins_l, fref_id~, is_delta=(table == "entries" || table == "letters"), defer_restore=Some(pr))?
     cur_e = e_map
     cur_l = l_map
     if !touched.contains(dst) { touched.push(dst) }
     Ok(())
   }
   for item in delta_entries { apply_one("entries", item)? }
+  for rdst in restores_by_dst.keys() {
+    if let Some(pr) = restores_by_dst.get(rdst) {
+      handoff_connect_flush_deferred_restores_in_tx(t, rdst, pr, cur_e, rdst.to_string())?
+    }
+  }
   handoff_connect_flush_frefs_in_tx(t, session_key, 0L, 0L, cur_e, cur_l, [], force=true, fref_id~, touched~)?
   for item in delta_deferred { apply_one("deferred_files", item)? }
   for item in delta_letters { apply_one("letters", item)? }
   Ok((cur_e, cur_l))
+}
+
+/// Loads persisted `{ "<dst_tid>": { "<src_n>": <dst_n> } }` into a flat `"<dst_tid>:<src_n>" -> <dst_n>` map.
+fn handoff_n_map_load(j : base_codec::Json) -> Map[String, Int64] {
+  let out : Map[String, Int64] = Map::new()
+  match j {
+    Obj(tids) => {
+      for pair in tids {
+        match pair.1 {
+          Obj(ns) => {
+            for np in ns {
+              match np.1 { Num(v, _) => out.set(pair.0 + ":" + np.0, v.to_int64()); _ => () }
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+/// Serializes flat `"<dst_tid>:<src_n>" -> <dst_n>` back to nested JSON `{ "<dst_tid>": { "<src_n>": <dst_n> } }`.
+fn handoff_n_map_to_json(m : Map[String, Int64]) -> base_codec::Json {
+  let by_tid : Map[String, Array[(String, base_codec::Json)]] = Map::new()
+  for k in m.keys() {
+    let idx = k.index_of(":")
+    match (idx >= 0, m.get(k)) {
+      (true, Some(v)) => {
+        let tid_s = k.slice(0, idx)
+        let n_s = k.slice(idx + 1, k.length())
+        let arr = by_tid.get(tid_s).unwrap_or([])
+        arr.push((n_s, sql_db::int64_to_json(v)))
+        by_tid.set(tid_s, arr)
+      }
+      _ => ()
+    }
+  }
+  let top : Array[(String, base_codec::Json)] = []
+  for tid_s in by_tid.keys() {
+    if let Some(arr) = by_tid.get(tid_s) {
+      top.push((tid_s, base_codec::json_obj(arr)))
+    }
+  }
+  base_codec::json_obj(top)
+}
+
+fn handoff_n_map_clone(src : Map[String, Int64]) -> Map[String, Int64] {
+  let out : Map[String, Int64] = Map::new()
+  for k in src.keys() {
+    if let Some(v) = src.get(k) { out.set(k, v) }
+  }
+  out
+}
+
+/// Merges a single thread's (`tid`) updated `n`-map into an existing nested map JSON without dropping
+/// other threads' mappings, taking `max` for `:_floor` and `:_src_max`.
+fn handoff_n_map_merge_thread(existing_json : base_codec::Json, tid : Int64, updated : Map[String, Int64]) -> base_codec::Json {
+  let merged = handoff_n_map_load(existing_json)
+  let prefix = tid.to_string() + ":"
+  for k in updated.keys() {
+    if !k.starts_with(prefix) { continue }
+    if let Some(v) = updated.get(k) {
+      if k.ends_with(":_floor") || k.ends_with(":_src_max") {
+        if v > merged.get(k).unwrap_or(0L) { merged.set(k, v) }
+      } else {
+        merged.set(k, v)
+      }
+    }
+  }
+  handoff_n_map_to_json(merged)
 }
 
 fn handoff_connect_strip_hop_maps(h : base_codec::Json) -> base_codec::Json {

@@ -170,6 +170,7 @@ fn handoff_connect_commit_staged_in_tx(
   if !meta_exists && rows.length() == 0 { return Ok(()) }
   let marks : Array[(Int64, String, base_codec::Json)] = []
   let aux_rows : Array[(Int64, String, base_codec::Json, String, String, String)] = []
+  let restores_by_tid : Map[Int64, Map[Int64, (Int64, Int64, Int64)]] = Map::new()
   for r in rows {
     let rec = match base_codec::json_parse(text_column(r, "record")) { Ok(j) => j; Err(_) => continue }
     let tid = handoff_json_i64(rec, "tid", 0L)
@@ -179,6 +180,7 @@ fn handoff_connect_commit_staged_in_tx(
     let here = field(rec, "here")
     let link = field(rec, "link")
     let is_delta_page = prop(rec, "isDelta") is Bool(true) || field(rec, "page").starts_with("delta:")
+    let pr = match restores_by_tid.get(tid) { Some(m) => m; None => { let m : Map[Int64, (Int64, Int64, Int64)] = Map::new(); restores_by_tid.set(tid, m); m } }
     for tb in values(prop(rec, "tables")) {
       let tname = field(tb, "table")
       if handoff_connect_is_visibility_mark_table(tname) {
@@ -199,10 +201,15 @@ fn handoff_connect_commit_staged_in_tx(
         continue
       }
       for item in values(prop(tb, "rows")) {
-        handoff_connect_insert_row_in_tx(t, tname, tid, session_key, item, e_map, l_map, from~, here~, link~, fref_id=handoff_id, flush_pending=false, is_delta=(is_delta_page && (tname == "entries" || tname == "letters")))?
+        handoff_connect_insert_row_in_tx(t, tname, tid, session_key, item, e_map, l_map, from~, here~, link~, fref_id=handoff_id, flush_pending=false, is_delta=(is_delta_page && (tname == "entries" || tname == "letters")), defer_restore=Some(pr))?
       }
     }
     if !touched.contains(tid) { touched.push(tid) }
+  }
+  for rtid in restores_by_tid.keys() {
+    if let Some(pr) = restores_by_tid.get(rtid) {
+      handoff_connect_flush_deferred_restores_in_tx(t, rtid, pr, e_map, rtid.to_string())?
+    }
   }
   for m in marks {
     handoff_cleared(t.run("INSERT OR IGNORE INTO " + m.1 + "(viewer, thread) VALUES(?1,?2)", [m.2, sql_db::int64_to_json(m.0)]))?
@@ -286,7 +293,7 @@ fn handoff_merge_attachments_json(cur_att : base_codec::Json, row_att : base_cod
 /// lacking optional columns (`thumb_url`, `width`, `height`, `upload_name`).
 fn handoff_connect_upsert_deferred_file_in_tx(t : sql_db::Db, tid : Int64, row : base_codec::Json) -> Result[Unit, String] {
   if !ix(t.has_schema("table", "deferred_files"))? { return Ok(()) }
-  let fid = field(row, "file_id")
+  let fid = deferred_file_effective_id(field(row, "file_id"), field(row, "url"))
   let n = handoff_json_i64(row, "n", -1L)
   if fid == "" || n < 0L { return Ok(()) }
   let cols : Map[String, Bool] = Map::new()
@@ -700,16 +707,44 @@ fn handoff_connect_verify_watermarks_in_tx(
   Ok(())
 }
 
-/// Generation-guarded actor handler for `Request::HandoffActivateDone(sk, hid, ok)`.
+/// Generation-guarded actor handler for `Request::HandoffActivateDone(sk, hid, ok, pending_reply)`.
 /// Checks generation BEFORE touching disk so a stale completion never races a newer handoff's `out-*.json`.
-fn handle_handoff_activate_done(owner : TurnOwner, data : String, sk : String, hid : String, ok : Bool) -> Unit {
-  if hid == "" || owner.failover.handoff_activate_gen.get(sk) != Some(hid) { return }
+fn handle_handoff_activate_done(
+  owner : TurnOwner,
+  data : String,
+  sk : String,
+  hid : String,
+  ok : Bool,
+  pending_reply~ : Option[HandoffActivateReply] = None,
+) -> Unit {
+  if hid == "" || owner.failover.handoff_activate_gen.get(sk) != Some(hid) {
+    if let Some(pr) = pending_reply {
+      let _ = pr.done.send(reply(409, "{\"error\":\"handoff superseded\"}"))
+    }
+    return
+  }
   let out_path = handoff_out_path(data, sk)
   let matches_out = match handoff_record(out_path) { Ok(Some(cur)) => field(cur, "handoffId") == hid; _ => false }
   if ok && matches_out { let _ = station_sys::unlink(out_path) }
   let _ = owner.failover.handoff_activate_gen.remove(sk)
   let _ = owner.failover.handoff_active_jobs.remove(sk)
   if !ok && matches_out { handoff_schedule_recover_backoff(owner, owner.mono_ms()) }
+  if let Some(pr) = pending_reply {
+    if ok {
+      if pr.reason == "model_change" {
+        let _ = pr.done.send(model_change_success(pr.to, pr.to_name, pr.target_session, pr.target_link, hid))
+      } else {
+        let body = base_codec::json_stringify(base_codec::json_obj([
+          ("ok", base_codec::json_bool(true)), ("targetActivated", base_codec::json_bool(true)),
+          ("station", base_codec::json_str(pr.to)), ("session", base_codec::json_str(pr.target_session)),
+          ("link", base_codec::json_str(pr.target_link)), ("handoffId", base_codec::json_str(hid)),
+        ]))
+        let _ = pr.done.send(reply(200, body))
+      }
+    } else {
+      let _ = pr.done.send(handoff_pending_recovery_reply(pr.to, pr.target_session, pr.target_link, hid, "target activation pending recovery", target_activated=false))
+    }
+  }
 }
 
 fn handoff_merge_remote_described(existing : base_codec::Json, incoming : base_codec::Json) -> base_codec::Json {

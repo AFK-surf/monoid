@@ -122,7 +122,7 @@ test "cross_station_handoff_connect_history: (r19-p0-1..4) explicit connect_live
   chh_must(chh_text(db, "SELECT text AS v FROM merged WHERE thread=?1 AND n=1", [sql_db::int64_to_json(t2)]) == "T-new", "P0-2: T-new beats S-old (1100)")
   chh_must(chh_text(db, "SELECT text AS v FROM merged WHERE thread=?1 AND n=2", [sql_db::int64_to_json(t2)]) == "T-new-3", "P0-3: T-new-3 beats pending_edit P-old")
   chh_must(chh_text(db, "SELECT text AS v FROM merged WHERE thread=?1 AND n=3", [sql_db::int64_to_json(t2)]) == "S-newer", "P0-2 ctrl: S-newer (3000) beats T-old-N")
-  chh_must(handoff_step(db, fn(t) { let (_, _, lr, _, _, _, _) = ix(load_connect_edit_ver_meta_in_tx(t, t2, "m-p2"))?; chh_must(lr == 1L, "P0-2: connect_edit_ver localRev == 1"); Ok(()) }).is_ok(), "verify localRev==1")
+  chh_must(handoff_step(db, fn(t) { let (_, _, lr, _, _, _, _, _) = ix(load_connect_edit_ver_meta_in_tx(t, t2, "m-p2"))?; chh_must(lr == 1L, "P0-2: connect_edit_ver localRev == 1"); Ok(()) }).is_ok(), "verify localRev==1")
 
   // P0-4a: shared room T writes `new` before self-activate -> self-activate -> delayed inline activate brings `old-delta` -> keeps `new`.
   let k4a = "hub-bot@hub:C_R194A:19.41"

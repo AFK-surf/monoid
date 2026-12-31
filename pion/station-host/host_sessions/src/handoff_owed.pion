@@ -375,8 +375,8 @@ fn handoff_threads_go(
       }
       let db_retired = match handoff_ws_of(t, key)? { Some(at) => handoff_ws_is_inactive(at); None => true }
       let carry_prev = again && db_retired
-      if carry_prev { for m in values(prop(rec, "triggeringMessages")) { keep(m) } }
-      for m in handoff_owed(t, key, waiting_only=carry_prev || stopped || field(rec, "reason") == "model_change")? { keep(m) }
+      if (if preserve_session { carry_prev } else { again }) { for m in values(prop(rec, "triggeringMessages")) { keep(m) } }
+      for m in handoff_owed(t, key, waiting_only=again || stopped || field(rec, "reason") == "model_change")? { keep(m) }
       let mut next = with_key(with_key(rec, "state", base_codec::json_str("activating")), "triggeringMessages", base_codec::json_arr(msgs))
       if preserve_session {
         let prev_de = if carry_prev { values(prop(rec, "deltaEntries")) } else { [] }

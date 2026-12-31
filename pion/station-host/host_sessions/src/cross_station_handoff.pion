@@ -123,12 +123,22 @@ pub struct CrossStationHandoffOutcome {
   pub subscription_only : Bool
 }
 
+pub struct HandoffActivateReply {
+  pub reason : String
+  pub to : String
+  pub to_name : String
+  pub target_session : String
+  pub target_link : String
+  pub done : HandoffReply
+}
+
 pub struct HandoffActivateJob {
   pub data : String
   pub record : String
   pub stop : host_runtime::CancelToken
   pub plane : host_mesh::PlaneInbox
   pub box : host_runtime::Mailbox[Request]
+  pub pending_reply : Option[HandoffActivateReply]
 }
 
 pub struct HandoffVerifyPreparedJob {
