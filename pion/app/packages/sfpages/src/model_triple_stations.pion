@@ -149,7 +149,7 @@ fn triple_station_session_key(of : String) -> String {
 }
 
 /// Exact member station IDs represented by `sc` over `rows` — single source of truth shared between
-/// checkbox display (`triple_station_row_checked`) and toggle edits (`on_toggle_station`).
+/// checkbox display (`members_c`) and toggle edits (`on_toggle_station`).
 fn triple_station_scope_members(sc : TripleStationScope, cur_id : String, rows : Array[codec::Json]) -> Array[String] {
   let out : Array[String] = []
   let push_id = fn(id : String) {
@@ -158,9 +158,7 @@ fn triple_station_scope_members(sc : TripleStationScope, cur_id : String, rows :
   }
   if sc.auto {
     for row in rows {
-      if settings::flag(Some(row), "online") {
-        push_id(settings::text(Some(row), "id"))
-      }
+      push_id(settings::text(Some(row), "id"))
     }
     push_id(cur_id)
   } else if !sc.labels.is_empty() {
@@ -179,11 +177,11 @@ fn triple_station_scope_members(sc : TripleStationScope, cur_id : String, rows :
   out
 }
 
-/// True only when `selected` contains every online chat station and NO offline station.
-fn triple_station_matches_all_online(selected : Array[String], online_ids : Array[String]) -> Bool {
-  if online_ids.length() < 2 || selected.length() != online_ids.length() { return false }
-  for oid in online_ids {
-    if !selected.contains(oid) { return false }
+/// True only when `selected` contains every workspace chat station (including offline ones).
+fn triple_station_matches_all(selected : Array[String], all_ids : Array[String]) -> Bool {
+  if all_ids.length() < 2 || selected.length() != all_ids.length() { return false }
+  for aid in all_ids {
+    if !selected.contains(aid) { return false }
   }
   true
 }
@@ -358,12 +356,10 @@ fn triple_stations_node(
       return
     }
     let all_rows = stations_c.untracked()
-    let online_ids : Array[String] = []
+    let all_ids : Array[String] = []
     for row in all_rows {
-      if settings::flag(Some(row), "online") {
-        let rid = settings::text(Some(row), "id")
-        if rid != "" && !online_ids.contains(rid) { online_ids.push(rid) }
-      }
+      let rid = settings::text(Some(row), "id")
+      if rid != "" && !all_ids.contains(rid) { all_ids.push(rid) }
     }
     let cur_ids = triple_station_scope_members(scope_now_untracked(), cur_id, all_rows)
     let next_ids = if cur_ids.contains(sid) {
@@ -374,7 +370,7 @@ fn triple_stations_node(
     } else {
       collections::arr_concat(cur_ids, [sid])
     }
-    if triple_station_matches_all_online(next_ids, online_ids) {
+    if triple_station_matches_all(next_ids, all_ids) {
       apply_scope(TripleStationScope::{ auto: true, stations: [], labels: [] })
     } else if next_ids.length() >= 2 {
       apply_scope(TripleStationScope::{ auto: false, stations: next_ids, labels: [] })
@@ -521,8 +517,8 @@ fn triple_stations_node(
           let hit_sig : signals::Signal[Option[view::View]] = signals::signal(Option::None)
           line.ground(.By(fn() {
             let t = sf::theme()
-            let focus_hit = match hit_sig.get() { Some(h) => h.focus_shown(); Option::None => false }
-            if sf::lit_in_node(line) || focus_hit { t.p.hover } else { 0L }
+            let hit_lit = match hit_sig.get() { Some(h) => sf::lit_node(h); Option::None => false }
+            if sf::lit_in_node(line) || hit_lit { t.p.hover } else { 0L }
           }), loc=loc) |> ignore
           // Left hit target toggles checkbox membership when writable, or shows read-only hint without a misleading checkbox role.
           let fill_hit = fn(hit : view::View, is_w : Bool) {
