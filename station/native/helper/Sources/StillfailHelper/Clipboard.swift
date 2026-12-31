@@ -19,6 +19,7 @@ final class Clipboard {
 
   let channel: Channel
   let input: ScreenInput
+  var pasteboard: () -> NSPasteboard = { .general }
   private var timer: DispatchSourceTimer?
   /// The changeCount last seen (or set here): a change after it is a copy made on the Mac.
   private var seen = 0
@@ -72,13 +73,15 @@ final class Clipboard {
     let (paste, mark) = Clipboard.flags(bytes[0])
     let type = bytes[1]
     let body = payload.subdata(in: payload.startIndex + 2..<payload.endIndex)
-    input.queue.async {
+    input.enqueue {
+      guard !self.input.isFenced else { return }
       if let text = Clipboard.lockedPasteText(paste: paste, type: type, body: body, locked: Status.screenLocked()) {
         self.input.typeLocked(text)
         return
       }
       let done = DispatchQueue.main.sync { () -> Bool in
-        let board = NSPasteboard.general
+        guard !self.input.isFenced else { return false }
+        let board = self.pasteboard()
         switch type {
         case 1:
           guard body.count <= Clipboard.textMax, let text = String(data: body, encoding: .utf8) else { return false }
@@ -97,6 +100,7 @@ final class Clipboard {
         if let marked = Clipboard.type(of: mark) { board.setData(Data(), forType: NSPasteboard.PasteboardType(marked)) }
         self.seen = board.changeCount
         self.last = Data([type]) + body
+        self.input.recordActivity()
         return true
       }
       if done && paste { self.input.paste() }
