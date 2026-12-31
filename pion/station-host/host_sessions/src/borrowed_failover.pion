@@ -106,6 +106,9 @@ fn resume_failover(
         }
         None => ()
       }
+      if !has_pending_launch_hold(owner, key) && owner.failover.staged_afresh.contains(key) {
+        let _ = commit_staged_afresh_if_any(db, owner, key, now, w_opt=w)
+      }
       match launch.unsupported_from {
         Some(from_label) => {
           // (posted only once the new runner started, so a rolled-back launch never emits a switch notice)
@@ -119,9 +122,15 @@ fn resume_failover(
       Ok(())
     }
     Err(err) => {
-      if handle_open_failure_failover(w, s, engine, db, owner, row, key, launch.turn, launch.prompt, err, launch.pending, launch.thread_id, launch.trigger_ts, now, on_start=launch.on_start, prior_tried=launch.tried, fail_kind=if failure.length() > 0 { failure[0] } else { TurnFailKind::Other }, unsupported_from=launch.unsupported_from) {
-        return Ok(())
+      match handle_open_failure_failover_outcome(w, s, engine, db, owner, row, key, launch.turn, launch.prompt, err, launch.pending, launch.thread_id, launch.trigger_ts, now, on_start=launch.on_start, prior_tried=launch.tried, fail_kind=if failure.length() > 0 { failure[0] } else { TurnFailKind::Other }, unsupported_from=launch.unsupported_from) {
+        OpenFailoverOutcome::Launched => return Ok(())
+        OpenFailoverOutcome::DeferredWithoutPrompt => {
+          let _ = rollback_staged_afresh_if_any(db, owner, key, w_opt=w)
+          return Ok(())
+        }
+        OpenFailoverOutcome::NotHandled => ()
       }
+      let _ = rollback_staged_afresh_if_any(db, owner, key, w_opt=w)
       owner.release_slot(key)
       Err(err)
     }
@@ -172,6 +181,7 @@ fn resume_deferred_failover(
   let open = db.first("SELECT 1 FROM sessions s JOIN turns t ON s.key=t.session_key WHERE s.key=?1 AND s.profile=?2 AND s.archived_at IS NULL AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%')) AND t.id=?3 AND t.ended_at IS NULL AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=s.key)",
     [base_codec::json_str(key), base_codec::json_str(profile), base_codec::json_str(launch.turn)]) is Ok(Some(_))
   if !open || !valid {
+    let _ = rollback_staged_afresh_if_any(db, owner, key, w_opt=w)
     ledger_clear(owner, key, turn=launch.turn)
     settle_waiting_turn(db, owner, key, launch.turn, "aborted", "other: account or session changed", now)
     return

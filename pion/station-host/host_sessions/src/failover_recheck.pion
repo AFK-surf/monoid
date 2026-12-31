@@ -534,6 +534,7 @@ fn take_suspended_turn(owner : TurnOwner, key : String) -> Option[String] {
 
 // `tells`: what the leader of its chat, told nothing while it was held, hears of its end.
 fn settle_waiting_turn(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, outcome : String, detail : String, now_ms : Int64, tells~ : Option[(String, String)] = None) -> Unit {
+  let _ = rollback_staged_afresh_if_any(db, owner, key)
   owner.release_slot(key)
   let _ = owner.nudging.remove(key)
   if db.run_outflow_session(

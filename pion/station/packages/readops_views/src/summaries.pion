@@ -169,6 +169,38 @@ fn summary_session_json(r : Map[String, base_codec::Json]) -> Array[(String, bas
   v
 }
 
+pub fn context_actions_for(
+  rt : base_codec::Json,
+  profile : base_codec::Json,
+  ws : base_codec::Json,
+  compact_acp : Map[String, String],
+) -> base_codec::Json {
+  let acp_compact = if readops_chats::mb_json_eq(rt, base_codec::json_str("acp")) {
+    let prof = match profile { base_codec::Json::Str(s) => s; _ => "" }
+    let ws_s = match ws { base_codec::Json::Str(s) => s; _ => "" }
+    prof != "" && compact_acp.contains(prof + "\u{0}" + ws_s)
+  } else {
+    false
+  }
+  if readops_chats::mb_json_eq(rt, base_codec::json_str("claude")) ||
+  readops_chats::mb_json_eq(rt, base_codec::json_str("codex")) ||
+  readops_chats::mb_json_eq(rt, base_codec::json_str("mar")) ||
+  readops_chats::mb_json_eq(rt, base_codec::json_str("copilot")) ||
+  acp_compact {
+    base_codec::json_arr([
+      base_codec::json_str("compact"),
+      base_codec::json_str("clear"),
+      base_codec::json_str("afresh"),
+      base_codec::json_str("afreshContinue"),
+    ])
+  } else {
+    base_codec::json_arr([
+      base_codec::json_str("clear"),
+      base_codec::json_str("afresh"),
+      base_codec::json_str("afreshContinue"),
+    ])
+  }
+}
 /// What `summary` and `sessions` read for some sessions at once (sessions.ts `Lists`).
 pub struct Lists {
   pub stats : Map[String, Map[String, base_codec::Json]]
@@ -634,24 +666,12 @@ fn summary_with_row(
     Err(e) => return Err(e)
   }
   readops_chats::obj_set(v, "participants", base_codec::json_arr(people))
-  let rt = readops_core::field(row, "runtime")
-  let ctx_actions = if readops_chats::mb_json_eq(rt, base_codec::json_str("claude")) ||
-  readops_chats::mb_json_eq(rt, base_codec::json_str("codex")) ||
-  readops_chats::mb_json_eq(rt, base_codec::json_str("mar")) ||
-  readops_chats::mb_json_eq(rt, base_codec::json_str("copilot")) {
-    base_codec::json_arr([
-      base_codec::json_str("compact"),
-      base_codec::json_str("clear"),
-      base_codec::json_str("afresh"),
-      base_codec::json_str("afreshContinue"),
-    ])
-  } else {
-    base_codec::json_arr([
-      base_codec::json_str("clear"),
-      base_codec::json_str("afresh"),
-      base_codec::json_str("afreshContinue"),
-    ])
-  }
+  let ctx_actions = context_actions_for(
+    readops_core::field(row, "runtime"),
+    readops_core::field(row, "profile"),
+    readops_core::field(row, "ws"),
+    known.compact_acp,
+  )
   readops_chats::obj_set(v, "contextActions", ctx_actions)
   match l.watches.get(key) {
     Some(w) => readops_chats::obj_set(v, "watch", w)

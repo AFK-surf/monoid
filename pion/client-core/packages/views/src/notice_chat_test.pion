@@ -299,8 +299,41 @@ test "a notice tells the person what to do wherever its agent stopped, and histo
   let both_actions = ",\"runtimeSessionId\":\"r\",\"contextActions\":[\"compact\",\"afresh\",\"afreshContinue\",\"clear\"]"
   let (body_large, _) = nc_standing_of(long, nc_turn("failed", "context: 400 request body too large"), more=both_actions, overview="{\"continueFailed\":true}")
   nc_must(j_str(body_large, "afreshSession") == "k" && j_opt_str(body_large, "compactSession").is_none() && j_str(body_large, "note") == "换新上下文后继续", "request body too large offers afreshSession even when compact exists: " + base_codec::json_stringify(body_large))
-  let (unrelated_413, _) = nc_standing_of(long, nc_turn("failed", "context: prompt too long near line 413"), more=both_actions, overview="{\"continueFailed\":true}")
-  nc_must(j_str(unrelated_413, "compactSession") == "k" && j_opt_str(unrelated_413, "afreshSession").is_none(), "unrelated 413 number keeps compactSession: " + base_codec::json_stringify(unrelated_413))
+  // Non-ASCII mixed-case details and em-dash / maximum-request-size phrases must still detect body-too-large.
+  for raw_detail in [
+    "context: 服务器返回 HTTP 413 Payload Too Large",
+    "context: 请求失败：413 — Content Too Large",
+    "context: 错误：EXCEEDS MAXIMUM REQUEST SIZE",
+    "context: Exceeded the Maximum Request Size",
+  ] {
+    let (utf8_large, _) = nc_standing_of(long, nc_turn("failed", raw_detail), more=both_actions, overview="{\"continueFailed\":true}")
+    nc_must(j_str(utf8_large, "afreshSession") == "k" && j_opt_str(utf8_large, "compactSession").is_none(), raw_detail + " offers afreshSession: " + base_codec::json_stringify(utf8_large))
+  }
+  for benign_413 in [
+    "context: prompt too long near line 413",
+    "context: code 413",
+    "context: error 413",
+    "context: 413 request items",
+    "context: status 413.5",
+  ] {
+    let (unrelated_413, _) = nc_standing_of(long, nc_turn("failed", benign_413), more=both_actions, overview="{\"continueFailed\":true}")
+    nc_must(j_str(unrelated_413, "compactSession") == "k" && j_opt_str(unrelated_413, "afreshSession").is_none(), benign_413 + " keeps compactSession: " + base_codec::json_stringify(unrelated_413))
+  }
+  // All afresh / cleared notice variants clear afreshSession when newer than the failed turn.
+  for af_key in [
+    "station.notice.afreshCold",
+    "station.notice.afreshCompactions",
+    "station.notice.afreshRefused",
+    "station.notice.afreshWaiting",
+    "station.notice.cleared",
+  ] {
+    let after_af = nc_notice(nc_messages(nc_chat([
+      nc_msg(1, "hi", 1000),
+      nc_msg(2, "⚠️ text", 2000, extra=",\"noticeCode\":" + long),
+      nc_msg(3, "已换新上下文", 3000, extra=",\"noticeCode\":" + nc_code(af_key, failed=false)),
+    ], nc_agent(nc_turn("failed", "context: too long"), more=afreshes_only), "{\"continueFailed\":true}"))[1])
+    nc_must(j_str(after_af, "continueSession") == "k" && j_opt_str(after_af, "afreshSession").is_none(), af_key + " clears afreshSession: " + base_codec::json_stringify(after_af))
+  }
   // (another account asked for and none taken: the notice it was asked at stands as it did, the answer says what else)
   let coded = fn(n : Int, key : String) -> (Int, String) { nc_msg(n, "⚠️ text", n * 1000, extra=",\"noticeCode\":" + nc_code(key)) }
   for answer in [("station.notice.reassignNone", "没有别的账号能接手", "可以换个模型，或者加个账号"), ("station.notice.reassignPinned", "这个对话固定用这个账号，没有换", "想换的话，把账号改成「自动分配」")] {

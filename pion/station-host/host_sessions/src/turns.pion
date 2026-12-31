@@ -611,6 +611,9 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
       None => ()
     }
   }
+  if res.is_ok() && !has_pending_launch_hold(owner, st.key) && owner.failover.staged_afresh.contains(st.key) {
+    let _ = commit_staged_afresh_if_any(db, owner, st.key, owner.wall_ms(w), w_opt=Some(w))
+  }
   res
 }
 
@@ -828,17 +831,19 @@ fn CompactRefusal::notice(self : CompactRefusal) -> Option[(String, Array[(Strin
   }
 }
 
-fn session_can_compact(w_opt : Option[World], owner : TurnOwner, row : Map[String, base_codec::Json]) -> Bool {
-  let rt = text_column(row, "runtime")
-  if rt == "claude" || rt == "codex" || rt == "mar" || rt == "copilot" { return true }
-  if rt != "acp" { return false }
-  let pid_cfg = text_column(row, "profile")
-  match profile_from_config(w_opt, owner.data, pid_cfg) {
+fn acp_profile_can_compact(
+  w_opt : Option[World],
+  data : String,
+  plugins : Option[host_plugins::PluginTools],
+  profile_id : String,
+  raw_ws : String,
+) -> Bool {
+  match profile_from_config(w_opt, data, profile_id) {
     Some(prof) => match field(prop(prof, "acp"), "plugin") {
       "" => false
-      plugin_id => match owner.failover.handoff_plugins {
+      plugin_id => match plugins {
         Some(pt) => {
-          let eff_ws = plugin_runtime_workspace(w_opt, owner.data, text_column(row, "ws"))
+          let eff_ws = plugin_runtime_workspace(w_opt, data, raw_ws)
           match w_opt {
             Some(ww) => match pt.policy(ww, eff_ws) {
               Some(pol) => host_plugins::RuntimeDriver::new(pt).has_capability(eff_ws, plugin_id, "compact", policy=Some(pol))
@@ -852,6 +857,13 @@ fn session_can_compact(w_opt : Option[World], owner : TurnOwner, row : Map[Strin
     }
     None => false
   }
+}
+
+fn session_can_compact(w_opt : Option[World], owner : TurnOwner, row : Map[String, base_codec::Json]) -> Bool {
+  let rt = text_column(row, "runtime")
+  if rt == "claude" || rt == "codex" || rt == "mar" || rt == "copilot" { return true }
+  if rt != "acp" { return false }
+  acp_profile_can_compact(w_opt, owner.data, owner.failover.handoff_plugins, text_column(row, "profile"), text_column(row, "ws"))
 }
 
 fn compact_chat_preflight(db : sql_db::Db, owner : TurnOwner, key : String, w_opt~ : Option[World] = None) -> Result[(Map[String,base_codec::Json], Option[CmftPrepared]),CompactRefusal] {
@@ -1122,7 +1134,7 @@ fn afresh_continue_session(
     Ok(None) => return Err((404, "unknown session " + key))
     Err(err) => return Err((500, err.message))
   }
-  if owner.rooms.held(key) || owner.active.contains(key) || has_suspended_turn(owner, key) || owner.suspending.contains(key) || owner.clearing.contains(key) || owner.failover.held_runners.contains(key) {
+  if owner.rooms.held(key) || owner.active.contains(key) || has_suspended_turn(owner, key) || owner.suspending.contains(key) || owner.clearing.contains(key) || owner.failover.held_runners.contains(key) || owner.failover.staged_afresh.contains(key) {
     return Err((409, busy))
   }
   let left = text_column(row, "runtime_session_id")
@@ -1153,21 +1165,46 @@ fn afresh_continue_session(
       return Err((409, "session has pending messages"))
     }
   }
-  let staged = stage_afresh_context(db, owner, key, left, empty)?
+  let notice = "station.notice.afreshContinuing"
+  let said = host_upkeep::config_lang(w, owner.data).tr(notice, [])
+  let staged = stage_afresh_context(db, owner, key, left, empty, notice=notice, said=said, is_auto=false)?
   match retry_failed_checked(w, s, e, db, owner, key, raw_body) {
-    Ok(RetryFailedOutcome::Started) | Ok(RetryFailedOutcome::ViaDeliverPending) | Ok(RetryFailedOutcome::Waiting) => {
-      let notice = "station.notice.afreshContinuing"
-      let said = host_upkeep::config_lang(w, owner.data).tr(notice, [])
-      commit_afresh_context(db, owner, key, staged, notice, said, clock_now_ms(w))
-      owner.retries.set_count(RetryCountKind::ContextAfresh, key, 0)
+    Ok(RetryFailedOutcome::Started) => {
+      if has_pending_launch_hold(owner, key) {
+        owner.failover.staged_afresh.set(key, staged)
+        Ok(())
+      } else {
+        match commit_afresh_context(db, owner, key, staged, notice, said, clock_now_ms(w)) {
+          Ok(_) => Ok(())
+          Err(err_msg) => Err((500, err_msg))
+        }
+      }
+    }
+    Ok(RetryFailedOutcome::ViaDeliverPending) => {
+      if owner.active.contains(key) && !has_pending_launch_hold(owner, key) {
+        match commit_afresh_context(db, owner, key, staged, notice, said, clock_now_ms(w)) {
+          Ok(_) => Ok(())
+          Err(err_msg) => Err((500, err_msg))
+        }
+      } else {
+        owner.failover.staged_afresh.set(key, staged)
+        Ok(())
+      }
+    }
+    Ok(RetryFailedOutcome::Waiting) => {
+      owner.failover.staged_afresh.set(key, staged)
       Ok(())
     }
     Ok(RetryFailedOutcome::TerminalNotice) => {
-      rollback_afresh_context(db, owner, key, staged)
-      Ok(())
+      match rollback_afresh_context(db, owner, key, staged) {
+        Ok(_) => Err((409, "could not start a new turn after clearing context"))
+        Err(err_msg) => Err((500, err_msg))
+      }
     }
     Err(err) => {
-      rollback_afresh_context(db, owner, key, staged)
+      if let Err(re) = rollback_afresh_context(db, owner, key, staged) {
+        return Err((500, re))
+      }
       Err(err.to_pair())
     }
   }

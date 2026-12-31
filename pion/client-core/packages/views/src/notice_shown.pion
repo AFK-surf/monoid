@@ -675,6 +675,20 @@ fn starts_with_bytes_bounded_notice(bs : Bytes, start : Int, tok : Bytes) -> Boo
   true
 }
 
+fn is_digit_ascii_notice(c : Int) -> Bool {
+  c >= 48 && c <= 57
+}
+
+fn ascii_lower_notice(s : String) -> String {
+  let bs = s.to_bytes()
+  let out = StringBuilder::new()
+  for i in 0..<bs.length() {
+    let b = bs[i].to_int() & 0xFF
+    out.write_byte((if b >= 65 && b <= 90 { b + 32 } else { b }) as Byte)
+  }
+  out.to_string()
+}
+
 fn has_http_413_detail(lower : String) -> Bool {
   let bs = lower.to_bytes()
   let n = bs.length()
@@ -685,17 +699,34 @@ fn has_http_413_detail(lower : String) -> Bool {
     "http/2", // non-ui: provider error detail matcher
     "http/2.0", // non-ui: provider error detail matcher
     "http/3", // non-ui: provider error detail matcher
+    "http status", // non-ui: provider error detail matcher
+    "http error", // non-ui: provider error detail matcher
+    "http_status", // non-ui: provider error detail matcher
+    "httpstatus", // non-ui: provider error detail matcher
     "status", // non-ui: provider error detail matcher
+    "status code", // non-ui: provider error detail matcher
     "status_code", // non-ui: provider error detail matcher
     "statuscode", // non-ui: provider error detail matcher
-    "code", // non-ui: provider error detail matcher
     "api error", // non-ui: provider error detail matcher
-    "error", // non-ui: provider error detail matcher
-    "err", // non-ui: provider error detail matcher
+  ]
+  let non_http_prefixes : Array[String] = [
+    "line", // non-ui: provider error detail matcher
+    "port", // non-ui: provider error detail matcher
+    "pid", // non-ui: provider error detail matcher
+    "errno", // non-ui: provider error detail matcher
+    "row", // non-ui: provider error detail matcher
+    "col", // non-ui: provider error detail matcher
+    "column", // non-ui: provider error detail matcher
+    "exit", // non-ui: provider error detail matcher
+    "exit code", // non-ui: provider error detail matcher
+    "exit_code", // non-ui: provider error detail matcher
+    "exitcode", // non-ui: provider error detail matcher
   ]
   let suffixes : Array[String] = [
-    "payload", // non-ui: provider error detail matcher
-    "request", // non-ui: provider error detail matcher
+    "payload too large", // non-ui: provider error detail matcher
+    "request entity too large", // non-ui: provider error detail matcher
+    "request body too large", // non-ui: provider error detail matcher
+    "request too large", // non-ui: provider error detail matcher
     "content too large", // non-ui: provider error detail matcher
     "entity too large", // non-ui: provider error detail matcher
     "body too large", // non-ui: provider error detail matcher
@@ -704,8 +735,10 @@ fn has_http_413_detail(lower : String) -> Bool {
   let mut i = 0
   while i + 3 <= n {
     if (bs[i].to_int() & 0xFF) == 52 && (bs[i + 1].to_int() & 0xFF) == 49 && (bs[i + 2].to_int() & 0xFF) == 51 {
-      let before_ok = i == 0 || !is_word_ascii_notice(bs[i - 1].to_int() & 0xFF)
-      let after_ok = i + 3 == n || !is_word_ascii_notice(bs[i + 3].to_int() & 0xFF)
+      let prev = if i > 0 { bs[i - 1].to_int() & 0xFF } else { -1 }
+      let next = if i + 3 < n { bs[i + 3].to_int() & 0xFF } else { -1 }
+      let before_ok = i == 0 || (!is_word_ascii_notice(prev) && prev != 46)
+      let after_ok = i + 3 == n || (!is_word_ascii_notice(next) && !(next == 46 && i + 4 < n && is_digit_ascii_notice(bs[i + 4].to_int() & 0xFF)))
       if before_ok && after_ok {
         let mut p = i
         while p > 0 {
@@ -715,13 +748,28 @@ fn has_http_413_detail(lower : String) -> Bool {
         for pre in prefixes {
           if ends_with_bytes_bounded_notice(bs, p, pre.to_bytes()) { return true }
         }
-        let mut q = i + 3
-        while q < n {
-          let c = bs[q].to_int() & 0xFF
-          if c == 32 || c == 9 || c == 58 || c == 45 || c == 41 || c == 93 { q = q + 1 } else { break }
+        let mut non_http = false
+        for bad in non_http_prefixes {
+          if ends_with_bytes_bounded_notice(bs, p, bad.to_bytes()) {
+            non_http = true
+            break
+          }
         }
-        for suf in suffixes {
-          if starts_with_bytes_bounded_notice(bs, q, suf.to_bytes()) { return true }
+        if !non_http {
+          let mut q = i + 3
+          while q < n {
+            let c = bs[q].to_int() & 0xFF
+            if c == 32 || c == 9 || c == 58 || c == 45 || c == 41 || c == 93 {
+              q = q + 1
+            } else if q + 2 < n && c == 0xE2 && (bs[q + 1].to_int() & 0xFF) == 0x80 && ((bs[q + 2].to_int() & 0xFF) == 0x93 || (bs[q + 2].to_int() & 0xFF) == 0x94) {
+              q = q + 3
+            } else {
+              break
+            }
+          }
+          for suf in suffixes {
+            if starts_with_bytes_bounded_notice(bs, q, suf.to_bytes()) { return true }
+          }
         }
       }
     }
@@ -731,7 +779,7 @@ fn has_http_413_detail(lower : String) -> Bool {
 }
 
 fn is_request_body_too_large_detail(detail : String) -> Bool {
-  let lower = af_lower(detail)
+  let lower = ascii_lower_notice(detail)
   let words : Array[String] = [
     "request body too large", // non-ui: provider error detail matcher
     "payload too large", // non-ui: provider error detail matcher
@@ -739,6 +787,10 @@ fn is_request_body_too_large_detail(detail : String) -> Bool {
     "request too large", // non-ui: provider error detail matcher
     "body too large", // non-ui: provider error detail matcher
     "too large for the model", // non-ui: provider error detail matcher
+    "exceeds maximum request size", // non-ui: provider error detail matcher
+    "exceeded maximum request size", // non-ui: provider error detail matcher
+    "exceeds the maximum request size", // non-ui: provider error detail matcher
+    "exceeded the maximum request size", // non-ui: provider error detail matcher
   ]
   for w in words {
     if lower.contains(w) { return true }

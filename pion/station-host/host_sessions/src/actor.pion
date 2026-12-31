@@ -295,7 +295,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   remoting.sched_stands_all()
   remoting.events.status_sink = status_events
   let sp = status_procs.unwrap_or(StatusProcesses::new())
-  let status_gen = register_read_status_procs(data, sp, updates=ops.updates)
+  let status_gen = register_read_status_procs(data, sp, updates=ops.updates, plugins=plugins)
   let status_procs = Some(sp)
   remoting.events.status_procs = status_procs
   // (what the store says moved, by key, for the Comma Task index's chats-only builds and Garden chat sync)
@@ -2065,7 +2065,17 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(RemoteJobsEndsDone(req_id, res)) => remoting.finish_jobs_ends(req_id, res)
               Some(PlaceDrain) => remoting.drain_place_checks()
               Some(PostFiled(pf)) => finish_post_filed(w, db, owner, pf)
-              Some(RunnerReady(key, turn, bin)) => if let Some(err_opt) = handle_runner_ready(w, s, owner, key, turn, bin) { settle_ended(s, key, turn, err_opt, TurnFailKind::Other) }
+              Some(RunnerReady(key, turn, bin)) => match handle_runner_ready(w, s, owner, key, turn, bin) {
+                Some(err_opt) => {
+                  let _ = rollback_staged_afresh_if_any(db, owner, key, w_opt=Some(w))
+                  settle_ended(s, key, turn, err_opt, TurnFailKind::Other)
+                }
+                None => {
+                  if owner.active.contains(key) && owner.failover.staged_afresh.contains(key) {
+                    let _ = commit_staged_afresh_if_any(db, owner, key, owner.wall_ms(w), w_opt=Some(w))
+                  }
+                }
+              }
               Some(RigDowngrade(due_csv, home_ws, rig_only, persons_json, reply_ch)) => {
                 let due_ws : Array[String] = []
                 for part in due_csv.split(",") { if part != "" { due_ws.push(part) } }

@@ -1314,10 +1314,17 @@ fn handle_context_afresh_ended(
     Some(w) => host_upkeep::config_lang(w, owner.data)
     None => host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
   }
-  let staged = match stage_afresh_context(db, owner, key, left, "") {
+  let notice = "station.notice.afreshContinuing"
+  let said = words.tr(notice, [])
+  let staged = match stage_afresh_context(
+    db, owner, key, left, "",
+    notice=notice, said=said,
+    is_auto=true, auto_turn=run.turn, auto_error_msg=error_msg, auto_has_prompt=run.prompt.trim() != "",
+  ) {
     Ok(st) => st
     Err(_) => return false
   }
+  owner.failover.staged_afresh.set(key, staged)
   row.set("runtime_session_id", base_codec::json_null())
   row.set("compactions", base_codec::json_null())
   let base_launch = failover_launch(row, run, run.tried, on_start, fallback=station_drivers::GO_ON_AFTER_CONTEXT_AFRESH)
@@ -1328,14 +1335,13 @@ fn handle_context_afresh_ended(
   }
   match begin_failover_result(w_opt, group_opt, engine, db, owner, key, launch, now_ms) {
     Ok(_) => {
-      let notice = "station.notice.afreshContinuing"
-      commit_afresh_context(db, owner, key, staged, notice, words.tr(notice, []), now_ms)
-      owner.retries.set_count(RetryCountKind::ContextAfresh, key, 1)
-      requeue_steered_on_switch(db, owner, key, run.turn, error_msg, run.prompt.trim() != "")
+      if !has_pending_launch_hold(owner, key) && owner.failover.staged_afresh.contains(key) {
+        let _ = commit_staged_afresh_if_any(db, owner, key, now_ms, w_opt=w_opt)
+      }
       true
     }
     Err(_) => {
-      rollback_afresh_context(db, owner, key, staged)
+      let _ = rollback_staged_afresh_if_any(db, owner, key, w_opt=w_opt)
       false
     }
   }

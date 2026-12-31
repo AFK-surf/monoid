@@ -304,6 +304,9 @@ fn stop_session_at(
       if again || run.opening { match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () } }
     }
     None => {
+      if !clears && owner.failover.staged_afresh.contains(key) {
+        let _ = rollback_staged_afresh_if_any(db, owner, key)
+      }
       // (one on its way to another station is stopped whatever the store takes of the rest, and the turn held for that is over,
       // both told so: handoff_subscription.pion)
       let moving = stop_moving_turn(owner, key)

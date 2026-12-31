@@ -271,6 +271,7 @@ struct ReadStore {
   gen : Int
   procs : StatusProcesses
   updates : Option[host_upkeep::UpdatesDoor]
+  plugins : Option[host_plugins::PluginTools]
 }
 
 struct ClientKeysBucket {
@@ -452,10 +453,10 @@ fn clear_client_keys_for_gen(data : String, gen : Int) -> Unit {
   })
 }
 
-fn register_read_status_procs(data : String, sp : StatusProcesses, updates~ : Option[host_upkeep::UpdatesDoor] = None) -> Int {
+fn register_read_status_procs(data : String, sp : StatusProcesses, updates~ : Option[host_upkeep::UpdatesDoor] = None, plugins~ : Option[host_plugins::PluginTools] = None) -> Int {
   let path = canonical_db_path(data + "/stillfail.db")
   let gen = READ_STATUS_GEN.fetch_add(1)
-  READ_STATUS_PROCS.with_lock(fn(stores) { stores.set(path, ReadStore::{ gen, procs: sp, updates }) })
+  READ_STATUS_PROCS.with_lock(fn(stores) { stores.set(path, ReadStore::{ gen, procs: sp, updates, plugins }) })
   stamp_client_keys_gen(data, gen)
   stamp_handoff_stages_gen(data, gen)
   gen
@@ -488,6 +489,26 @@ fn read_store_for(data : String) -> Option[ReadStore] {
 
 fn read_processes_for(data : String) -> Array[(String, String)] {
   match read_store_for(data) { Some(store) => store.procs.read_snapshot(); None => [] }
+}
+
+fn read_compact_acp_for(db : sql_db::Db, data : String) -> Array[(String, String)] {
+  let plugins = match read_store_for(data) {
+    Some(store) => match store.plugins { Some(p) => Some(p); None => return [] }
+    None => return []
+  }
+  let out : Array[(String, String)] = []
+  let rows = match db.all("SELECT DISTINCT profile, COALESCE(ws, '') AS ws FROM sessions WHERE runtime='acp'", []) {
+    Ok(rs) => rs
+    Err(_) => return []
+  }
+  for r in rows {
+    let p = text_column(r, "profile")
+    let ws = text_column(r, "ws")
+    if p != "" && acp_profile_can_compact(None, data, plugins, p, ws) {
+      out.push((p + "\u{0}" + ws, "1"))
+    }
+  }
+  out
 }
 
 pub fn StatusProcesses::read_snapshot(self : StatusProcesses) -> Array[(String, String)] {

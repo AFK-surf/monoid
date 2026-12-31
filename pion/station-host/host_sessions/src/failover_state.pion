@@ -168,6 +168,9 @@ struct FailoverState {
   pending_afresh_carry : Map[String, (String, PendingFailover)]
   // Turns whose input may already have been delivered. Only their own continuation may restart them.
   pending_borrowed_failover : Map[String, PendingFailover]
+  // Staged context rotations whose continuation turn has not launched yet (queued/borrowed/login-held);
+  // committed once the runner starts or rolled back if the launch is refused, cancelled, or dropped.
+  staged_afresh : Map[String, StagedAfresh]
   // Point-lookup toggle for `should_carry_subagents` (true in production; tests may exercise fallback scan).
   mut afresh_use_point_lookup : Bool
   // Optional deterministic override for the target runtime session ID during subagent carry tests.
@@ -336,6 +339,7 @@ fn FailoverState::new(held_runners~ : Map[String, HeldRunner] = Map::new()) -> F
     tell_work: None,
     pending_afresh_carry: Map::new(),
     pending_borrowed_failover: Map::new(),
+    staged_afresh: Map::new(),
     afresh_use_point_lookup: true,
     afresh_next_id: None,
     rate_limit_ctx: Map::new(),
