@@ -1014,8 +1014,8 @@ rl.on("line", async (line) => {
     const s2JobsParsed = JSON.parse(JSON.parse(s2JobList.body).result.content[0].text) as Array<{ name: string; state: string }>;
     const survivorView = s2JobsParsed.find((j) => j.name === "e2e-survivor");
     assert.ok(survivorView && survivorView.state === "running", `S2 job_list missing survivor: ${s2JobList.body}`);
-    // Regression guard (#9427 + W3-A2): S2 MUST adopt the surviving job PGID via `node.recordedGroups`
-    // + `node.follow` with restarts === 0, NEVER re-spawning the user command a second time!
+    // Regression guard (#9427 + W3-A2): S2 MUST take up the surviving job's process group before it opens the queue,
+    // with restarts === 0, NEVER re-spawning the user command a second time!
     const dbAfterTakeover = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
     const adoptedSurvivor = dbAfterTakeover.prepare("SELECT pgid, restarts FROM jobs WHERE id = ?").get(survivorRow!.id) as { pgid: number; restarts: number } | undefined;
     dbAfterTakeover.close();
@@ -1024,8 +1024,8 @@ rl.on("line", async (line) => {
     const runLines = readFileSync(survivorRunLog, "utf8").trim().split("\n").filter(Boolean);
     assert.equal(runLines.length, 1, `survivor job command MUST have run exactly once across handover, got ${runLines.length}`);
 
-    // The survivor's end after the takeover: S2 follows it (`node.follow`), reads the code its shell wrote to the
-    // exit file and ends it in `#jobs`; the output it wrote after S1 left is in its log (no pipe to S1 broke).
+    // The survivor's end after the takeover: S2 follows it, reads the code its shell wrote to the
+    // exit file and ends it; the output it wrote after S1 left is in its log (no pipe to S1 broke).
     step = "followedSurvivorEnds";
     writeFileSync(survivorStop, "");
     const survivorEnded = await until("S2 ends the followed survivor job", () => {
