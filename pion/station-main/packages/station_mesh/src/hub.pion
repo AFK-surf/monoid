@@ -88,11 +88,12 @@ pub fn hub_ask_body(request : base_codec::Json) -> base_codec::Json {
   }
 }
 
-/// Streams and large requests (including the commit list on a drop) stay on iroh. A byte reply can also say `whole`.
+/// Streams and large requests (including the commit list on a drop and `mcp.call`, whose replies can exceed the
+/// Hub's 256 KiB frame cap and cannot safely replay on `too_large`) stay on iroh. A byte reply can also say `whole`.
 pub let HUB_STREAM_ONLY_METHODS : ImmArray[String] = [
   "file.get", "file.put", "task.file", "task.files", "session.file", "session.handoff.file", "drive.walk", "drive.part",
   "drive.release", "replica.put", "replica.get", "replica.chat", "move.repo.bundle", "move.open", "move.repo.drop", "handover.put", "handover.rows",
-  "plugin.registry.get", "plugin.blob.get",
+  "plugin.registry.get", "plugin.blob.get", "mcp.call",
 ]
 
 pub fn hub_is_tell(method : String) -> Bool {
@@ -127,7 +128,7 @@ pub fn hub_iroh_only(station : String, request : base_codec::Json, has_bytes : B
 /// preserves rolling-upgrade compatibility with older stations that still send JSON-only `replica.hello` and
 /// `replica.drop` via the Hub, while continuing to reject `peers`, `whole: true`, stream-only methods, and
 /// byte-bearing `replica.*` RPCs (`replica.put`, `replica.get`, `replica.held`, `replica.list`, `replica.chat`).
-/// Older peers also send `session.handoff.file` and `move.repo.drop` by hub.
+/// Older peers also send `session.handoff.file`, `move.repo.drop`, and `mcp.call` by hub.
 pub fn hub_inbound_iroh_only(station : String, request : base_codec::Json) -> Bool {
   if station == "" {
     return true
@@ -138,7 +139,8 @@ pub fn hub_inbound_iroh_only(station : String, request : base_codec::Json) -> Bo
   }
   let method = station_common::json_str_field(request, "method").unwrap_or("")
   // File bytes retry over iroh on too_large. A drop without has keeps the clone.
-  if method == "session.handoff.file" || method == "move.repo.drop" {
+  // Older peers still send `mcp.call` over the hub during rolling upgrades.
+  if method == "session.handoff.file" || method == "move.repo.drop" || method == "mcp.call" {
     return false
   }
   if method == "peers" || station_common::json_bool_field(request, "whole").unwrap_or(false) ||

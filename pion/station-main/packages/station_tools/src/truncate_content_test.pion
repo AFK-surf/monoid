@@ -1,0 +1,70 @@
+import "base_codec"
+
+fn tc_repeat(s : String, n : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<n {
+    sb.write_string(s)
+  }
+  sb.to_string()
+}
+
+fn tc_items_json_bytes(items : Array[ContentItem]) -> Int {
+  let mut total = 0
+  for i in 0..<items.length() {
+    total += json_byte_len(content_item_to_json(items[i]))
+  }
+  total
+}
+
+test "truncate_content bounds JSON-escaped serialized bytes and stays idempotent across hops" {
+  // Escape-dense JSON payload (quotes + newlines) whose JSON-escaped size exceeds its raw UTF-8 size.
+  let dense = tc_repeat("{\"id\":\"m-01\",\"ok\":true}\n", 40)
+  let cap = 240
+  let once = truncate_content([ContentItem::Text(dense)], cap)
+  debug_assert(once.length() == 1, "single truncated text item")
+  let once_bytes = tc_items_json_bytes(once)
+  debug_assert(once_bytes <= cap, "serialized JSON bytes bounded <= cap, got " + once_bytes.to_string())
+  let twice = truncate_content(once, cap)
+  debug_assert(twice.length() == 1, "second pass keeps single item")
+  debug_assert(
+    base_codec::json_stringify(content_item_to_json(twice[0])) == base_codec::json_stringify(content_item_to_json(once[0])),
+    "truncate_content must be idempotent without appending a second truncation notice",
+  )
+
+  // Raw text item with annotations and escape-dense text stays strictly within cap.
+  let raw_text = content_item_from_json(
+    base_codec::json_obj([
+      ("type", base_codec::json_str("text")),
+      ("text", base_codec::json_str(dense)),
+      ("annotations", base_codec::json_obj([("audience", base_codec::json_str("user"))])),
+    ]),
+  )
+  let once_raw = truncate_content([raw_text], cap)
+  debug_assert(once_raw.length() == 1, "single truncated raw text item")
+  debug_assert(tc_items_json_bytes(once_raw) <= cap, "raw text serialized bytes bounded <= cap")
+  debug_assert(base_codec::json_get(content_item_to_json(once_raw[0]), "annotations").is_some(), "annotations preserved")
+
+  // Raw resource item with escape-dense text stays strictly within cap.
+  let raw_res = content_item_from_json(
+    base_codec::json_obj([
+      ("type", base_codec::json_str("resource")),
+      (
+        "resource",
+        base_codec::json_obj([
+          ("uri", base_codec::json_str("file:///a.json")),
+          ("mimeType", base_codec::json_str("application/json")),
+          ("text", base_codec::json_str(dense)),
+        ]),
+      ),
+    ]),
+  )
+  let once_res = truncate_content([raw_res], cap)
+  debug_assert(once_res.length() == 1, "single truncated raw resource item")
+  debug_assert(tc_items_json_bytes(once_res) <= cap, "raw resource serialized bytes bounded <= cap")
+
+  // Mixed multi-byte UTF-8 and control escapes never split a UTF-8 codepoint.
+  let utf8_esc = tc_repeat("中\"文\u{1}\n", 40)
+  let once_utf8 = truncate_content([ContentItem::Text(utf8_esc)], 180)
+  debug_assert(once_utf8.length() == 1, "utf8 truncated")
+  debug_assert(tc_items_json_bytes(once_utf8) <= 180, "utf8 serialized bytes bounded <= 180")
+}
