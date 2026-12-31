@@ -16,6 +16,9 @@ import "station_common"
 let SLACK_MD_MAX_SPLIT_BLOCKS : Int = 40
 let SLACK_MD_MAX_INDENT : Int = 8
 let SLACK_MD_ZWSP : String = "\u{200B}"
+let SLACK_TABLE_ROW_LIMIT : Int = 100
+let SLACK_TABLE_COL_LIMIT : Int = 20
+let SLACK_TABLE_CHAR_LIMIT : Int = 10000
 
 struct SlackInlineStyle {
   bold : Bool
@@ -985,9 +988,9 @@ fn smd_parse_inline_into(s : String, style : SlackInlineStyle, elems : Array[Sla
   }
 }
 
-fn smd_parse_inline(s : String) -> Array[base_codec::Json] {
+fn smd_parse_inline_styled(s : String, initial : SlackInlineStyle) -> Array[base_codec::Json] {
   let elems : Array[SlackRichElem] = []
-  smd_parse_inline_into(s, SlackInlineStyle::none(), elems)
+  smd_parse_inline_into(s, initial, elems)
   let out : Array[base_codec::Json] = []
   for i in 0..<elems.length() {
     let e = elems[i]
@@ -998,9 +1001,196 @@ fn smd_parse_inline(s : String) -> Array[base_codec::Json] {
     }
   }
   if out.length() == 0 {
-    out.push(base_codec::json_obj([("type", base_codec::json_str("text")), ("text", base_codec::json_str(" "))]))
+    out.push(smd_with_style_fields([("type", base_codec::json_str("text")), ("text", base_codec::json_str(" "))], initial))
   }
   out
+}
+
+fn smd_parse_inline(s : String) -> Array[base_codec::Json] {
+  smd_parse_inline_styled(s, SlackInlineStyle::none())
+}
+
+fn smd_find_slack_angle_end(s : String, raw : Bytes, at : Int) -> Int {
+  let n = raw.length()
+  let mut end = at + 1
+  while end < n {
+    let b = raw[end].to_int() & 0xFF
+    if b == 62 {
+      break
+    }
+    if b == 60 || b == 10 || b == 13 {
+      return -1
+    }
+    end = end + 1
+  }
+  if end >= n || end <= at + 1 {
+    return -1
+  }
+  let body = station_common::slice_bytes_str(raw, at + 1, end)
+  let lower = station_common::ascii_lower(body)
+  let is_slack =
+  station_common::str_has_prefix(body, "@") ||
+  station_common::str_has_prefix(body, "#") ||
+  station_common::str_has_prefix(body, "!") ||
+  station_common::str_has_prefix(lower, "https://") ||
+  station_common::str_has_prefix(lower, "http://") ||
+  station_common::str_has_prefix(lower, "mailto:") ||
+  station_common::str_has_prefix(lower, "slack://")
+  let _ = s
+  if is_slack { end + 1 } else { -1 }
+}
+
+fn smd_parse_table_row(line : String) -> Option[Array[String]] {
+  let trimmed = station_common::trim_ascii(line)
+  if !station_common::str_contains(trimmed, "|") {
+    return None
+  }
+  let raw = trimmed.to_bytes()
+  let mut start = 0
+  let mut end = raw.length()
+  if end > 0 && (raw[0].to_int() & 0xFF) == 124 {
+    start = 1
+  }
+  if end > start && (raw[end - 1].to_int() & 0xFF) == 124 {
+    let mut slashes = 0
+    let mut k = end - 2
+    while k >= start && (raw[k].to_int() & 0xFF) == 92 {
+      slashes = slashes + 1
+      k = k - 1
+    }
+    if slashes % 2 == 0 {
+      end = end - 1
+    }
+  }
+  let cells : Array[String] = []
+  let sb = StringBuilder::new()
+  let mut i = start
+  while i < end {
+    let c = raw[i].to_int() & 0xFF
+    if c == 92 && i + 1 < end {
+      let next = raw[i + 1].to_int() & 0xFF
+      if next == 124 {
+        sb.write_byte(124 as Byte)
+        i = i + 2
+        continue
+      }
+      sb.write_byte(92 as Byte)
+      sb.write_byte(raw[i + 1])
+      i = i + 2
+      continue
+    }
+    if c == 96 {
+      let mut ticks = 0
+      while i + ticks < end && (raw[i + ticks].to_int() & 0xFF) == 96 {
+        ticks = ticks + 1
+      }
+      let close = smd_find_closing_ticks(raw, i + ticks, ticks)
+      if close >= 0 && close + ticks <= end {
+        let code = str_replace_all(station_common::slice_bytes_str(raw, i + ticks, close), "\\|", "|")
+        sb.write_string(station_common::slice_bytes_str(raw, i, i + ticks))
+        sb.write_string(code)
+        sb.write_string(station_common::slice_bytes_str(raw, close, close + ticks))
+        i = close + ticks
+        continue
+      }
+      sb.write_string(station_common::slice_bytes_str(raw, i, i + ticks))
+      i = i + ticks
+      continue
+    }
+    if c == 60 {
+      let angle_end = smd_find_slack_angle_end(trimmed, raw, i)
+      if angle_end > i && angle_end <= end {
+        sb.write_string(station_common::slice_bytes_str(raw, i, angle_end))
+        i = angle_end
+        continue
+      }
+    }
+    if c == 124 {
+      cells.push(station_common::trim_ascii(sb.to_string()))
+      sb.reset()
+      i = i + 1
+      continue
+    }
+    sb.write_byte(raw[i])
+    i = i + 1
+  }
+  cells.push(station_common::trim_ascii(sb.to_string()))
+  Some(cells)
+}
+
+fn smd_parse_table_column_settings(seps : Array[String]) -> Option[Array[base_codec::Json]] {
+  let settings : Array[base_codec::Json] = []
+  for i in 0..<seps.length() {
+    let s = station_common::trim_ascii(seps[i])
+    let raw = s.to_bytes()
+    let n = raw.length()
+    if n < 3 {
+      return None
+    }
+    let left = (raw[0].to_int() & 0xFF) == 58
+    let right = (raw[n - 1].to_int() & 0xFF) == 58
+    let dstart = if left { 1 } else { 0 }
+    let dend = if right { n - 1 } else { n }
+    if dend - dstart < 3 {
+      return None
+    }
+    for k in dstart..<dend {
+      if (raw[k].to_int() & 0xFF) != 45 {
+        return None
+      }
+    }
+    let align = if left && right { "center" } else if right { "right" } else { "left" }
+    settings.push(base_codec::json_obj([
+      ("align", base_codec::json_str(align)),
+      ("is_wrapped", base_codec::json_bool(true)),
+    ]))
+  }
+  Some(settings)
+}
+
+fn smd_table_char_count(rows : Array[Array[String]]) -> Int {
+  let mut total = 0
+  for r in 0..<rows.length() {
+    let row = rows[r]
+    for c in 0..<row.length() {
+      let b = row[c].to_bytes()
+      for k in 0..<b.length() {
+        if (b[k].to_int() & 0xC0) != 0x80 {
+          total = total + 1
+        }
+      }
+    }
+  }
+  total
+}
+
+fn smd_build_table_block(settings : Array[base_codec::Json], rows : Array[Array[String]]) -> base_codec::Json {
+  let header_style = SlackInlineStyle::{ bold: true, italic: false, strike: false, code: false }
+  let body_style = SlackInlineStyle::none()
+  let rendered_rows : Array[base_codec::Json] = []
+  for r in 0..<rows.length() {
+    let row = rows[r]
+    let st = if r == 0 { header_style } else { body_style }
+    let rendered_cells : Array[base_codec::Json] = []
+    for c in 0..<row.length() {
+      let cell = base_codec::json_obj([
+        ("type", base_codec::json_str("rich_text")),
+        ("elements", base_codec::json_arr([
+          base_codec::json_obj([
+            ("type", base_codec::json_str("rich_text_section")),
+            ("elements", base_codec::json_arr(smd_parse_inline_styled(row[c], st))),
+          ]),
+        ])),
+      ])
+      rendered_cells.push(cell)
+    }
+    rendered_rows.push(base_codec::json_arr(rendered_cells))
+  }
+  base_codec::json_obj([
+    ("type", base_codec::json_str("table")),
+    ("column_settings", base_codec::json_arr(settings)),
+    ("rows", base_codec::json_arr(rendered_rows)),
+  ])
 }
 
 struct SlackListLevel {
@@ -1235,6 +1425,7 @@ pub fn slack_markdown_blocks(text : String) -> Array[base_codec::Json] {
   let blocks : Array[base_codec::Json] = []
   let md_lines : Array[String] = []
   let mut has_rich = false
+  let mut has_table = false
   let mut fence_ch = 0
   let mut fence_len = 0
 
@@ -1267,6 +1458,55 @@ pub fn slack_markdown_blocks(text : String) -> Array[base_codec::Json] {
           i = i + 1
           continue
         }
+      }
+    }
+
+    if i + 2 < lines.length() {
+      match smd_parse_table_row(line) {
+        Some(header) if header.length() >= 1 => {
+          let cols = header.length()
+          match smd_parse_table_row(lines[i + 1]) {
+            Some(seps) if seps.length() == cols => {
+              match smd_parse_table_column_settings(seps) {
+                Some(settings) => {
+                  let rows : Array[Array[String]] = [header]
+                  let mut j = i + 2
+                  while j < lines.length() {
+                    let cur = lines[j]
+                    if station_common::trim_ascii(cur) == "" || smd_parse_fence(cur).is_some() {
+                      break
+                    }
+                    match smd_parse_table_row(cur) {
+                      Some(row) if row.length() == cols => {
+                        rows.push(row)
+                        j = j + 1
+                      }
+                      _ => break
+                    }
+                  }
+                  if rows.length() >= 2 {
+                    let valid = !has_table && cols <= SLACK_TABLE_COL_LIMIT && rows.length() <= SLACK_TABLE_ROW_LIMIT && smd_table_char_count(rows) <= SLACK_TABLE_CHAR_LIMIT
+                    if valid {
+                      smd_flush_md(md_lines, blocks)
+                      blocks.push(smd_build_table_block(settings, rows))
+                      has_rich = true
+                      has_table = true
+                    } else {
+                      for k in i..<j {
+                        md_lines.push(lines[k])
+                      }
+                    }
+                    i = j
+                    continue
+                  }
+                }
+                None => ()
+              }
+            }
+            _ => ()
+          }
+        }
+        _ => ()
       }
     }
 
