@@ -420,6 +420,7 @@ fn after_session_configured_with(
   // login neither)
   if profile_changed && (!owner.active.contains(key) || owner.failover.login_holds.contains(key)) && !has_suspended_turn(owner, key) { owner.release_slot(key) }
   let acp_switch = now.runtime == "acp" && was.runtime == "acp" && profile_changed
+  if now.runtime == "acp" || was.runtime == "acp" { sync_owner_compact_acp(w_opt, db, owner) }
   let context_changed = was.context != now.context
   let runtime_changed = was.runtime != now.runtime
   let mode_changed = was.tui != now.tui

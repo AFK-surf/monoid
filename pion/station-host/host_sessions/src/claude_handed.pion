@@ -460,6 +460,13 @@ fn parked_is_auto_compact(p : Parked) -> Bool {
   }
 }
 
+fn Borrowing::has_parked(self : Borrowing, key : String) -> Bool {
+  for p in self.parked {
+    if parked_key(p.1) == key { return true }
+  }
+  false
+}
+
 fn Borrowing::has_parked_auto_compact(self : Borrowing, key : String) -> Bool {
   for p in self.parked {
     if parked_key(p.1) == key && parked_is_auto_compact(p.1) { return true }
@@ -800,6 +807,7 @@ fn replay_parked_with(s : Scope, owner : TurnOwner, profile : String, release : 
       None => ()
     }
     ask(s, p)
+    match db { Some(d) => { let _ = rollback_staged_afresh_if_idle(d, owner, key) }; None => () }
     // (one that started nothing leaves its session free: those waiting for it told, as a stop's drain tells them, and
     // what was said meanwhile looked at)
     if !owner.active.contains(key) { wake_turn_waiters(owner, key); owner.inbox_changed = true }

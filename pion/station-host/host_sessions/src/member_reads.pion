@@ -242,7 +242,7 @@ pub fn answer_read_at_with_cancel(
   let live_keys = match client_keys { Some(k) => k; None => read_client_keys_for(data, now_ms) }
   for pair in live_keys { cks.push(base_codec::json_arr([base_codec::json_str(pair.0), base_codec::json_str(pair.1)])) }
   let compact_acp : Array[base_codec::Json] = []
-  for pair in read_compact_acp_for(db, data) {
+  for pair in read_compact_acp_for(data) {
     compact_acp.push(base_codec::json_arr([base_codec::json_str(pair.0), base_codec::json_str(pair.1)]))
   }
   let asked = base_codec::json_obj([

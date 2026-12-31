@@ -6,6 +6,7 @@ let WAITING_CHANGE_CAP : Int = 64
 
 pub struct StatusProcesses {
   read_inner : Mutex[Array[(String, String)]]
+  compact_acp : Mutex[Array[(String, String)]]
   inner : Mutex[Array[(String, String)]]
   waiting : Mutex[Array[(Int, String)]]
   taken_up : AtomicInt
@@ -25,6 +26,7 @@ pub struct StatusProcesses {
 pub fn StatusProcesses::new() -> StatusProcesses {
   StatusProcesses::{
     read_inner: Mutex::new([]),
+    compact_acp: Mutex::new([]),
     inner: Mutex::new([]),
     waiting: Mutex::new([]),
     taken_up: AtomicInt::new(0),
@@ -271,7 +273,6 @@ struct ReadStore {
   gen : Int
   procs : StatusProcesses
   updates : Option[host_upkeep::UpdatesDoor]
-  plugins : Option[host_plugins::PluginTools]
 }
 
 struct ClientKeysBucket {
@@ -453,10 +454,10 @@ fn clear_client_keys_for_gen(data : String, gen : Int) -> Unit {
   })
 }
 
-fn register_read_status_procs(data : String, sp : StatusProcesses, updates~ : Option[host_upkeep::UpdatesDoor] = None, plugins~ : Option[host_plugins::PluginTools] = None) -> Int {
+fn register_read_status_procs(data : String, sp : StatusProcesses, updates~ : Option[host_upkeep::UpdatesDoor] = None) -> Int {
   let path = canonical_db_path(data + "/stillfail.db")
   let gen = READ_STATUS_GEN.fetch_add(1)
-  READ_STATUS_PROCS.with_lock(fn(stores) { stores.set(path, ReadStore::{ gen, procs: sp, updates, plugins }) })
+  READ_STATUS_PROCS.with_lock(fn(stores) { stores.set(path, ReadStore::{ gen, procs: sp, updates }) })
   stamp_client_keys_gen(data, gen)
   stamp_handoff_stages_gen(data, gen)
   gen
@@ -491,24 +492,99 @@ fn read_processes_for(data : String) -> Array[(String, String)] {
   match read_store_for(data) { Some(store) => store.procs.read_snapshot(); None => [] }
 }
 
-fn read_compact_acp_for(db : sql_db::Db, data : String) -> Array[(String, String)] {
-  let plugins = match read_store_for(data) {
-    Some(store) => match store.plugins { Some(p) => Some(p); None => return [] }
-    None => return []
-  }
+fn read_compact_acp_for(data : String) -> Array[(String, String)] {
+  match read_store_for(data) { Some(store) => store.procs.read_compact_acp(); None => [] }
+}
+
+pub fn StatusProcesses::read_compact_acp(self : StatusProcesses) -> Array[(String, String)] {
   let out : Array[(String, String)] = []
-  let rows = match db.all("SELECT DISTINCT profile, COALESCE(ws, '') AS ws FROM sessions WHERE runtime='acp'", []) {
-    Ok(rs) => rs
-    Err(_) => return []
+  self.compact_acp.with_lock(fn(cur) { for item in cur { out.push(item) } })
+  out
+}
+
+fn StatusProcesses::set_compact_acp(self : StatusProcesses, next : Array[(String, String)]) -> Unit {
+  self.compact_acp.with_lock(fn(cur) {
+    let mut same = cur.length() == next.length()
+    if same {
+      for i in 0..<next.length() {
+        if cur[i].0 != next[i].0 || cur[i].1 != next[i].1 { same = false; break }
+      }
+    }
+    if !same {
+      cur.clear()
+      for item in next { cur.push((own_str(item.0), own_str(item.1))) }
+    }
+  })
+}
+
+/// Refreshes the lock-protected `(profile\0ws, "1")` ACP compact-capability snapshot
+/// from the sessions actor using the actor's live `World` (enforcing safe-mode policy)
+/// so off-actor `member_reads` never touch SQLite, `config.json`, or plugins on the hot path.
+fn sync_owner_compact_acp(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner) -> Unit {
+  let sp = match owner.status_procs { Some(sp) => sp; None => return }
+  let plugins = match owner.failover.handoff_plugins {
+    Some(p) => Some(p)
+    None => { sp.set_compact_acp([]); return }
   }
-  for r in rows {
-    let p = text_column(r, "profile")
-    let ws = text_column(r, "ws")
-    if p != "" && acp_profile_can_compact(None, data, plugins, p, ws) {
-      out.push((p + "\u{0}" + ws, "1"))
+  let acp_profiles : Map[String, Bool] = Map::new()
+  match failover_disk_json(w_opt, owner.data + "/config.json") {
+    Ok(cfg) => match prop(cfg, "profiles") {
+      Arr(ps) => {
+        for p in ps {
+          let id = field(p, "id")
+          if id != "" && field(prop(p, "acp"), "plugin") != "" {
+            acp_profiles.set(id, true)
+          }
+        }
+      }
+      _ => ()
+    }
+    Err(_) => ()
+  }
+  if acp_profiles.length() == 0 {
+    sp.set_compact_acp([])
+    return
+  }
+  let seen : Map[String, Bool] = Map::new()
+  let out : Array[(String, String)] = []
+  let check_pair = fn(p : String, ws : String) -> Unit {
+    if p == "" || !acp_profiles.contains(p) { return }
+    let key = p + "\u{0}" + ws
+    if seen.contains(key) { return }
+    seen.set(key, true)
+    if acp_profile_can_compact(w_opt, owner.data, plugins, p, ws) {
+      out.push((key, "1"))
     }
   }
-  out
+  for p in acp_profiles.keys() {
+    check_pair(p, "")
+  }
+  match failover_disk_json(w_opt, owner.data + "/mesh/cloud.json") {
+    Ok(cloud) => {
+      let home_ws = field(cloud, "workspace")
+      if home_ws != "" {
+        for p in acp_profiles.keys() { check_pair(p, home_ws) }
+      }
+      match prop(cloud, "joined") {
+        Arr(js) => {
+          for j in js {
+            let jws = field(j, "workspace")
+            if jws != "" {
+              for p in acp_profiles.keys() { check_pair(p, jws) }
+            }
+          }
+        }
+        _ => ()
+      }
+    }
+    Err(_) => ()
+  }
+  if let Ok(rows) = db.all("SELECT DISTINCT profile, COALESCE(ws, '') AS ws FROM sessions WHERE runtime='acp'", []) {
+    for r in rows {
+      check_pair(text_column(r, "profile"), text_column(r, "ws"))
+    }
+  }
+  sp.set_compact_acp(out)
 }
 
 pub fn StatusProcesses::read_snapshot(self : StatusProcesses) -> Array[(String, String)] {

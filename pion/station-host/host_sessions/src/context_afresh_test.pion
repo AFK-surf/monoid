@@ -547,3 +547,194 @@ test "context afresh: deferred borrow/hold commit and rollback, full state resto
   engine.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
+
+test "context afresh round 3: canonical launch commit across Waiting/deferred failover, full rollback cleanup, and cached compact_acp" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/context-afresh-r3-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  debug_assert(station_sys::mkdir_p(dir), "mkdir r3")
+  let home_cc = dir + "/homes/cc-ok"
+  debug_assert(station_sys::mkdir_p(home_cc), "mkdir home_cc")
+  debug_assert(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"station\":\"station-r3\",\"workspace\":\"W1\"}".to_bytes(), 384), "write r3 cloud.json")
+  let cfg = "{\"language\":\"en\",\"profiles\":[{\"id\":\"gr1\",\"name\":\"GR 1\",\"runtime\":\"grok\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/gr1\",\"enabled\":true,\"models\":[\"grok-4\"]},{\"id\":\"gr2\",\"name\":\"GR 2\",\"runtime\":\"grok\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/gr2\",\"enabled\":true,\"models\":[\"grok-4\"]},{\"id\":\"cc-ok\",\"name\":\"Claude OK\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + home_cc + "\",\"enabled\":true,\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":1}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), 384), "write r3 config.json")
+  let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  let ev_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(256)
+  let ev = match ev_res { Ok(m) => m; Err(e) => panic(e) }
+  let launches : Channel[ActorRunnerRequest] = Channel::new(16)
+  let launched : Channel[String] = Channel::new(16)
+  let now : Int64 = 1_800_000_100_000L
+  let base_owner = wt_test_owner(dir)
+  let sp = StatusProcesses::new()
+  let status_gen = register_read_status_procs(dir, sp)
+  let owner = TurnOwner::{
+    ..base_owner,
+    port: 39999,
+    events: ev,
+    status_procs: Some(sp),
+    hooks: Some(ActorHooks::{ clock: Some(ActorClock::new(now, 1000L)), runner_launches: Some(launches), suppress_host_daemons: false }),
+  }
+  let engine = r2_test_engine(dir, owner.events)
+
+  // 1a. P1: real resume_deferred_failover -> primary auth fails -> OpenFailoverOutcome::Launched on fallback profile commits staged_afresh.
+  ca_seed_with_history(db, "s-r3-fb", "grok", "gr1", "grok-4", "rs-r3-fb", now)
+  debug_assert(db.exec("UPDATE sessions SET compactions='[7000]' WHERE key='s-r3-fb'").is_ok(), "seed fb compactions")
+  r2_seed_turn(db, "s-r3-fb", "t-r3-fb", "gr1", "message", now)
+  let staged_fb = match stage_afresh_context(db, owner, "s-r3-fb", "rs-r3-fb", "", is_auto=true, auto_turn="t-r3-fb", auto_error_msg="400 request body too large", auto_has_prompt=true) {
+    Ok(st) => st
+    Err((_, e)) => panic(e)
+  }
+  owner.failover.staged_afresh.set("s-r3-fb", staged_fb)
+  let fb_row = match db.first("SELECT * FROM sessions WHERE key='s-r3-fb'", []) { Ok(Some(r)) => r; _ => panic("fb row") }
+  let fb_tried : Array[String] = []
+  let fb_launch = PendingFailover::{
+    row: fb_row,
+    turn: "t-r3-fb",
+    prompt: "continue",
+    tried: ["gr1"],
+    pending: None,
+    thread_id: 1L,
+    trigger_ts: "1",
+    unsupported_from: None,
+    on_start: Some(fn(row : Map[String, base_codec::Json], _turn : String, _prompt : String, _tried : Array[String]) -> Result[Unit, String] {
+      let prof = text_column(row, "profile")
+      fb_tried.push(prof)
+      if prof == "gr1" { Err("401 unauthorized") } else { Ok(()) }
+    }),
+  }
+  resume_deferred_failover(Some(w), None, engine, db, owner, "s-r3-fb", fb_launch, now + 100L)
+  debug_assert(fb_tried.length() == 2 && fb_tried[0] == "gr1" && fb_tried[1] == "gr2", "fallback launched on gr2 after gr1 auth failure")
+  debug_assert(!owner.failover.staged_afresh.contains("s-r3-fb"), "staged_afresh committed via fallback launch")
+  debug_assert(ca_compactions(db, "s-r3-fb") == "", "compactions cleared on fallback launch commit")
+  debug_assert(ca_afresh_notices(db, "s-r3-fb") == 1, "afreshContinuing notice posted once on fallback commit")
+  debug_assert(owner.retries.count_of(RetryCountKind::ContextAfresh, "s-r3-fb") == 1, "ContextAfresh armed on fallback commit")
+
+  // 1b. P1: real resume_deferred_failover -> unrecoverable failure rolls back staged_afresh cleanly.
+  ca_seed_with_history(db, "s-r3-fb-err", "grok", "gr1", "grok-4", "rs-r3-fb-err", now)
+  debug_assert(db.exec("UPDATE sessions SET compactions='[7500]' WHERE key='s-r3-fb-err'").is_ok(), "seed fb-err compactions")
+  r2_seed_turn(db, "s-r3-fb-err", "t-r3-fb-err", "gr1", "message", now)
+  let staged_fb_err = match stage_afresh_context(db, owner, "s-r3-fb-err", "rs-r3-fb-err", "", is_auto=true, auto_turn="t-r3-fb-err", auto_error_msg="400 request body too large", auto_has_prompt=true) {
+    Ok(st) => st
+    Err((_, e)) => panic(e)
+  }
+  owner.failover.staged_afresh.set("s-r3-fb-err", staged_fb_err)
+  let fb_err_row = match db.first("SELECT * FROM sessions WHERE key='s-r3-fb-err'", []) { Ok(Some(r)) => r; _ => panic("fb-err row") }
+  let fb_err_launch = PendingFailover::{
+    row: fb_err_row,
+    turn: "t-r3-fb-err",
+    prompt: "continue",
+    tried: ["gr1"],
+    pending: None,
+    thread_id: 1L,
+    trigger_ts: "1",
+    unsupported_from: None,
+    on_start: Some(fn(_row : Map[String, base_codec::Json], _turn : String, _prompt : String, _tried : Array[String]) -> Result[Unit, String] {
+      Err("provider 503 overloaded")
+    }),
+  }
+  resume_deferred_failover(Some(w), None, engine, db, owner, "s-r3-fb-err", fb_err_launch, now + 100L)
+  debug_assert(!owner.failover.staged_afresh.contains("s-r3-fb-err"), "staged_afresh rolled back on unrecoverable deferred open error")
+  debug_assert(ca_rs_id(db, "s-r3-fb-err") == "rs-r3-fb-err", "runtime_session_id restored on deferred open error")
+  debug_assert(ca_compactions(db, "s-r3-fb-err") == "[7500]", "compactions preserved on deferred open error")
+  debug_assert(ca_afresh_notices(db, "s-r3-fb-err") == 0, "no afreshContinuing notice posted on deferred open error")
+
+  // 2a. P1: real ParkedRetry -> replay_parked -> canonical runner_launches commit.
+  rpf_insert_session(db, dir, "s-r3-park", 99L, "cc-ok", 1)
+  debug_assert(db.exec("UPDATE sessions SET runtime_session_id='rs-r3-park', compactions='[8000]' WHERE key='s-r3-park'").is_ok(), "seed park session")
+  debug_assert(db.exec("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,detail,thread,profile,about_thread,about_n) VALUES('t-r3-park','s-r3-park','message'," + now.to_string() + "," + (now + 100L).to_string() + ",'failed','context: 400 request body too large',99,'cc-ok',99,2)").is_ok(), "seed failed turn for park")
+  let staged_park = match stage_afresh_context(db, owner, "s-r3-park", "rs-r3-park", "") { Ok(st) => st; Err((_, e)) => panic(e) }
+  owner.failover.staged_afresh.set("s-r3-park", staged_park)
+  debug_assert(park_for_login(owner, "cc-ok", "s-r3-park", "", ParkedRetry("s-r3-park", "{\"readBack\":true,\"continue\":true,\"thread\":99,\"seq\":2}")), "park ParkedRetry")
+  debug_assert(has_pending_afresh_launch(owner, "s-r3-park"), "has_pending_afresh_launch sees ParkedRetry")
+  debug_assert(ca_compactions(db, "s-r3-park") == "[8000]" && ca_afresh_notices(db, "s-r3-park") == 0, "parked afresh uncommitted before replay")
+
+  // 2b. P1: real ParkedRetry abandon -> replay_parked rolls back staged_afresh cleanly.
+  rpf_insert_session(db, dir, "s-r3-park-ab", 100L, "cc-ok", 1)
+  debug_assert(db.exec("UPDATE sessions SET runtime_session_id='rs-r3-park-ab', compactions='[8100]' WHERE key='s-r3-park-ab'").is_ok(), "seed park-ab session")
+  let staged_park_ab = match stage_afresh_context(db, owner, "s-r3-park-ab", "rs-r3-park-ab", "") { Ok(st) => st; Err((_, e)) => panic(e) }
+  owner.failover.staged_afresh.set("s-r3-park-ab", staged_park_ab)
+  debug_assert(db.exec("UPDATE sessions SET archived_at=" + now.to_string() + " WHERE key='s-r3-park-ab'").is_ok(), "archive park-ab")
+  debug_assert(park_for_login(owner, "cc-ok", "s-r3-park-ab", "", ParkedRetry("s-r3-park-ab", "{\"readBack\":true,\"continue\":true,\"thread\":100,\"seq\":2}")), "park abandoned ParkedRetry")
+
+  // 2c. P1: real Waiting (cap_queue ResumeWake) -> deliver_pending -> wake_auto -> canonical runner_launches commit.
+  rpf_insert_session(db, dir, "s-r3-wait", 101L, "cc-ok", 1)
+  debug_assert(db.exec("UPDATE sessions SET runtime_session_id='rs-r3-wait', compactions='[8500]' WHERE key='s-r3-wait'").is_ok(), "seed wait session")
+  debug_assert(db.exec("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,detail,thread,profile,about_thread,about_n) VALUES('t-r3-wait','s-r3-wait','message'," + now.to_string() + "," + (now + 100L).to_string() + ",'failed','context: 400 request body too large',101,'cc-ok',101,2)").is_ok(), "seed failed turn for wait")
+  let wait_row = match db.first("SELECT * FROM sessions WHERE key='s-r3-wait'", []) { Ok(Some(r)) => r; _ => panic("wait row") }
+  let staged_wait = match stage_afresh_context(db, owner, "s-r3-wait", "rs-r3-wait", "") { Ok(st) => st; Err((_, e)) => panic(e) }
+  owner.failover.staged_afresh.set("s-r3-wait", staged_wait)
+  scope(w, fn(s : Scope) -> Unit {
+    bpr_launcher(s, launches, launched)
+    // First replay ParkedRetry items (s-r3-park launches & commits; s-r3-park-ab fails & rolls back).
+    replay_parked(w, s, engine, db, owner, "cc-ok")
+    debug_assert(!owner.failover.staged_afresh.contains("s-r3-park"), "ParkedRetry replay commits staged_afresh")
+    debug_assert(ca_rs_id(db, "s-r3-park") == "" && ca_compactions(db, "s-r3-park") == "" && ca_afresh_notices(db, "s-r3-park") == 1, "ParkedRetry commit cleared compactions and posted notice")
+    debug_assert(!owner.failover.staged_afresh.contains("s-r3-park-ab"), "abandoned ParkedRetry rolled back")
+    debug_assert(ca_rs_id(db, "s-r3-park-ab") == "rs-r3-park-ab" && ca_compactions(db, "s-r3-park-ab") == "[8100]" && ca_afresh_notices(db, "s-r3-park-ab") == 0, "abandoned ParkedRetry restored runtime_session_id & compactions")
+    // Now cc-ok's 1 slot is occupied by s-r3-park; resume_turn_checked queues s-r3-wait in cap_queue (Waiting).
+    let wres = resume_turn_checked(w, s, engine, db, owner, wait_row, "s-r3-wait", 101L, "continue", park_item=None)
+    debug_assert(match wres { Ok(ResumeTurnOutcome::Waiting) => true; _ => false }, "resume_turn_checked queues into cap_queue Waiting")
+    debug_assert(owner.failover.staged_afresh.contains("s-r3-wait"), "staged_afresh stays pending while Waiting in cap_queue")
+    debug_assert(owner.failover.cap_queue.is_queued("s-r3-wait") && has_pending_afresh_launch(owner, "s-r3-wait"), "s-r3-wait queued in cap_queue")
+    debug_assert(ca_compactions(db, "s-r3-wait") == "[8500]" && ca_afresh_notices(db, "s-r3-wait") == 0, "compactions NOT cleared while Waiting")
+    // Release cc-ok's slot and drain cap_queue through real deliver_pending -> wake_auto -> runner_launches.
+    let _ = owner.active.remove("s-r3-park")
+    owner.unclaim("s-r3-park")
+    debug_assert(db.exec("UPDATE sessions SET running=0 WHERE key='s-r3-park'").is_ok(), "mark s-r3-park idle in db")
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "deliver_pending drains cap_queue")
+    launches.close()
+  })
+  let went = bpr_launched(launched)
+  debug_assert(went.length() == 2, "both ParkedRetry and cap_queue ResumeWake launched: " + went.join(","))
+  debug_assert(!owner.failover.staged_afresh.contains("s-r3-wait"), "staged_afresh committed automatically on wake_auto launch")
+  debug_assert(ca_rs_id(db, "s-r3-wait") == "", "runtime_session_id cleared after wake_auto commit")
+  debug_assert(ca_compactions(db, "s-r3-wait") == "", "compactions cleared after wake_auto commit")
+  debug_assert(ca_afresh_notices(db, "s-r3-wait") == 1, "afreshContinuing notice posted once after wake_auto commit")
+
+  // 3. P1: real drain_due_waits rolls back staged_afresh when a waiting session is archived/abandoned.
+  ca_seed_with_history(db, "s-r3-ab", "grok", "gr1", "grok-4", "rs-r3-ab", now)
+  let staged_ab = match stage_afresh_context(db, owner, "s-r3-ab", "rs-r3-ab", "") { Ok(st) => st; Err((_, e)) => panic(e) }
+  owner.failover.staged_afresh.set("s-r3-ab", staged_ab)
+  debug_assert(db.exec("UPDATE sessions SET archived_at=" + now.to_string() + " WHERE key='s-r3-ab'").is_ok(), "archive waiting session")
+  owner.waiting.set("s-r3-ab", WaitingTimer::{ due_mono_ms: 500L, seconds: 5L })
+  scope(w, fn(s : Scope) -> Unit {
+    fire_due_waiting(w, s, engine, db, owner, 1000L)
+  })
+  debug_assert(!owner.failover.staged_afresh.contains("s-r3-ab"), "drain_due_waits rolls back staged_afresh on abandoned session")
+  debug_assert(ca_rs_id(db, "s-r3-ab") == "rs-r3-ab", "runtime_session_id restored on abandoned wait")
+  debug_assert(!ca_read_back_row(db, "s-r3-ab") && !owner.read_back.contains("s-r3-ab"), "read_back restored on abandoned wait")
+  debug_assert(ca_afresh_notices(db, "s-r3-ab") == 0, "no notice posted on abandoned wait")
+
+  // 4. P2 #3: rollback_afresh_context deletes newly created handed_unread, written_ids, nudging, and held_said when prior state was empty.
+  ca_seed_with_history(db, "s-r3-rb", "grok", "gr1", "grok-4", "rs-r3-rb", now)
+  let staged_rb = match stage_afresh_context(db, owner, "s-r3-rb", "rs-r3-rb", "") { Ok(st) => st; Err((_, e)) => panic(e) }
+  // Simulate failed launch writing new handed_unread, written_ids, nudging, and held_said.
+  debug_assert(db.exec(HANDED_UNREAD_DDL).is_ok(), "ensure handed_unread table")
+  debug_assert(db.run("INSERT OR REPLACE INTO handed_unread (session, marks) VALUES (?1, ?2)", [base_codec::json_str("s-r3-rb"), base_codec::json_str("{\"m\":1}")]).is_ok(), "insert dirty handed_unread")
+  debug_assert(db.exec(WRITTEN_IDS_DDL).is_ok(), "ensure written_ids table")
+  debug_assert(db.run("INSERT INTO written_ids (session, turn, uuid, sid, at, kind, thread, n) VALUES (?1, 't-dirty', 'u1', 'sid1', 1, 0, 1, 1)", [base_codec::json_str("s-r3-rb")]).is_ok(), "insert dirty written_ids")
+  owner.nudging.set("s-r3-rb", Nudging::new())
+  owner.failover.held_said.set("s-r3-rb", "dirty-held")
+  debug_assert(rollback_afresh_context(db, owner, "s-r3-rb", staged_rb).is_ok(), "rollback succeeds")
+  debug_assert(ca_rs_id(db, "s-r3-rb") == "rs-r3-rb", "runtime_session_id restored")
+  let dirty_hu = match handed_unread(db, "s-r3-rb") { Ok(v) => v; Err(e) => panic(e.message) }
+  debug_assert(dirty_hu == "", "dirty handed_unread deleted on rollback: " + dirty_hu)
+  let dirty_wids = match db.first("SELECT COUNT(*) AS n FROM written_ids WHERE session='s-r3-rb'", []) {
+    Ok(Some(r)) => match sql_db::row_val(r, "n") { Num(n, _) => n.to_int(); _ => -1 }
+    _ => -1
+  }
+  debug_assert(dirty_wids == 0, "dirty written_ids deleted on rollback")
+  debug_assert(owner.nudging.get("s-r3-rb") is None, "dirty nudging cleared on rollback")
+  debug_assert(owner.failover.held_said.get("s-r3-rb") is None, "dirty held_said cleared on rollback")
+
+  // 5. P2 #2: StatusProcesses caches compact_acp snapshot via actor sync (zero SQL/disk I/O on read_compact_acp_for).
+  sp.set_compact_acp([("acp-prof\u{0}ws1", "1")])
+  let cached = read_compact_acp_for(dir)
+  debug_assert(cached.length() == 1 && cached[0].0 == "acp-prof\u{0}ws1" && cached[0].1 == "1", "read_compact_acp_for serves lock-protected snapshot without db")
+  sync_owner_compact_acp(Some(w), db, owner)
+  debug_assert(read_compact_acp_for(dir).length() == 0, "sync_owner_compact_acp clears stale snapshot when no ACP plugin profiles exist")
+
+  unregister_read_status_procs(dir, status_gen)
+  engine.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

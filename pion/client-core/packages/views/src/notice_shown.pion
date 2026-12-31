@@ -10,6 +10,7 @@
 // read. What comes of it (`standing`, `note` and every offer) holds only while its agent still stands there, or, of one
 // no turn names, until the chat goes on: a notice that is only history never says what will happen or what to do.
 
+import "account_rules"
 import "base_codec"
 import "core_bus"
 import "i18n"
@@ -650,154 +651,6 @@ fn notice_failure(station : String, row : base_codec::Json, agents : Array[sessi
 /// by itself. As its notice says, so its page shows it (`agents_out`). `slots`: the seq of each notice an agent waits for a
 /// slot at is put there, on the page or not. The seqs of the notices a turn names that its agent stands at no more, for
 /// `settle_notices` (`left`).
-fn is_word_ascii_notice(c : Int) -> Bool {
-  (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
-}
-
-fn ends_with_bytes_bounded_notice(bs : Bytes, end : Int, tok : Bytes) -> Bool {
-  let tl = tok.length()
-  let start = end - tl
-  if start < 0 { return false }
-  if start > 0 && is_word_ascii_notice(bs[start - 1].to_int() & 0xFF) { return false }
-  for j in 0..<tl {
-    if bs[start + j] != tok[j] { return false }
-  }
-  true
-}
-
-fn starts_with_bytes_bounded_notice(bs : Bytes, start : Int, tok : Bytes) -> Bool {
-  let tl = tok.length()
-  if start + tl > bs.length() { return false }
-  if start + tl < bs.length() && is_word_ascii_notice(bs[start + tl].to_int() & 0xFF) { return false }
-  for j in 0..<tl {
-    if bs[start + j] != tok[j] { return false }
-  }
-  true
-}
-
-fn is_digit_ascii_notice(c : Int) -> Bool {
-  c >= 48 && c <= 57
-}
-
-fn ascii_lower_notice(s : String) -> String {
-  let bs = s.to_bytes()
-  let out = StringBuilder::new()
-  for i in 0..<bs.length() {
-    let b = bs[i].to_int() & 0xFF
-    out.write_byte((if b >= 65 && b <= 90 { b + 32 } else { b }) as Byte)
-  }
-  out.to_string()
-}
-
-fn has_http_413_detail(lower : String) -> Bool {
-  let bs = lower.to_bytes()
-  let n = bs.length()
-  let prefixes : Array[String] = [
-    "http", // non-ui: provider error detail matcher
-    "http/1.0", // non-ui: provider error detail matcher
-    "http/1.1", // non-ui: provider error detail matcher
-    "http/2", // non-ui: provider error detail matcher
-    "http/2.0", // non-ui: provider error detail matcher
-    "http/3", // non-ui: provider error detail matcher
-    "http status", // non-ui: provider error detail matcher
-    "http error", // non-ui: provider error detail matcher
-    "http_status", // non-ui: provider error detail matcher
-    "httpstatus", // non-ui: provider error detail matcher
-    "status", // non-ui: provider error detail matcher
-    "status code", // non-ui: provider error detail matcher
-    "status_code", // non-ui: provider error detail matcher
-    "statuscode", // non-ui: provider error detail matcher
-    "api error", // non-ui: provider error detail matcher
-  ]
-  let non_http_prefixes : Array[String] = [
-    "line", // non-ui: provider error detail matcher
-    "port", // non-ui: provider error detail matcher
-    "pid", // non-ui: provider error detail matcher
-    "errno", // non-ui: provider error detail matcher
-    "row", // non-ui: provider error detail matcher
-    "col", // non-ui: provider error detail matcher
-    "column", // non-ui: provider error detail matcher
-    "exit", // non-ui: provider error detail matcher
-    "exit code", // non-ui: provider error detail matcher
-    "exit_code", // non-ui: provider error detail matcher
-    "exitcode", // non-ui: provider error detail matcher
-  ]
-  let suffixes : Array[String] = [
-    "payload too large", // non-ui: provider error detail matcher
-    "request entity too large", // non-ui: provider error detail matcher
-    "request body too large", // non-ui: provider error detail matcher
-    "request too large", // non-ui: provider error detail matcher
-    "content too large", // non-ui: provider error detail matcher
-    "entity too large", // non-ui: provider error detail matcher
-    "body too large", // non-ui: provider error detail matcher
-    "too large", // non-ui: provider error detail matcher
-  ]
-  let mut i = 0
-  while i + 3 <= n {
-    if (bs[i].to_int() & 0xFF) == 52 && (bs[i + 1].to_int() & 0xFF) == 49 && (bs[i + 2].to_int() & 0xFF) == 51 {
-      let prev = if i > 0 { bs[i - 1].to_int() & 0xFF } else { -1 }
-      let next = if i + 3 < n { bs[i + 3].to_int() & 0xFF } else { -1 }
-      let before_ok = i == 0 || (!is_word_ascii_notice(prev) && prev != 46)
-      let after_ok = i + 3 == n || (!is_word_ascii_notice(next) && !(next == 46 && i + 4 < n && is_digit_ascii_notice(bs[i + 4].to_int() & 0xFF)))
-      if before_ok && after_ok {
-        let mut p = i
-        while p > 0 {
-          let c = bs[p - 1].to_int() & 0xFF
-          if c == 32 || c == 9 || c == 58 || c == 61 || c == 40 || c == 91 { p = p - 1 } else { break }
-        }
-        for pre in prefixes {
-          if ends_with_bytes_bounded_notice(bs, p, pre.to_bytes()) { return true }
-        }
-        let mut non_http = false
-        for bad in non_http_prefixes {
-          if ends_with_bytes_bounded_notice(bs, p, bad.to_bytes()) {
-            non_http = true
-            break
-          }
-        }
-        if !non_http {
-          let mut q = i + 3
-          while q < n {
-            let c = bs[q].to_int() & 0xFF
-            if c == 32 || c == 9 || c == 58 || c == 45 || c == 41 || c == 93 {
-              q = q + 1
-            } else if q + 2 < n && c == 0xE2 && (bs[q + 1].to_int() & 0xFF) == 0x80 && ((bs[q + 2].to_int() & 0xFF) == 0x93 || (bs[q + 2].to_int() & 0xFF) == 0x94) {
-              q = q + 3
-            } else {
-              break
-            }
-          }
-          for suf in suffixes {
-            if starts_with_bytes_bounded_notice(bs, q, suf.to_bytes()) { return true }
-          }
-        }
-      }
-    }
-    i = i + 1
-  }
-  false
-}
-
-fn is_request_body_too_large_detail(detail : String) -> Bool {
-  let lower = ascii_lower_notice(detail)
-  let words : Array[String] = [
-    "request body too large", // non-ui: provider error detail matcher
-    "payload too large", // non-ui: provider error detail matcher
-    "request entity too large", // non-ui: provider error detail matcher
-    "request too large", // non-ui: provider error detail matcher
-    "body too large", // non-ui: provider error detail matcher
-    "too large for the model", // non-ui: provider error detail matcher
-    "exceeds maximum request size", // non-ui: provider error detail matcher
-    "exceeded maximum request size", // non-ui: provider error detail matcher
-    "exceeds the maximum request size", // non-ui: provider error detail matcher
-    "exceeded the maximum request size", // non-ui: provider error detail matcher
-  ]
-  for w in words {
-    if lower.contains(w) { return true }
-  }
-  has_http_413_detail(lower)
-}
-
 pub fn mark_turn_notices(
   messages : Array[core_bus::TypedChatMessage],
   agents : Array[session_state::RawSession],
@@ -868,7 +721,7 @@ pub fn mark_turn_notices(
     if state == "" {
       left.push(about_seq)
     } else {
-      let body_too_large = failed && any_of(["context"]) && is_request_body_too_large_detail(detail)
+      let body_too_large = failed && any_of(["context"]) && account_rules::is_request_body_too_large(detail)
       let compacted = failed && any_of(["context"]) && context_compacted_since(session, nv_int(turn, "endedAt"), agents.length() == 1 && compacted_at > about_seq)
       let afreshed = failed && any_of(["context"]) && agents.length() == 1 && afreshed_at > about_seq && (match nv_int(turn, "endedAt") {
         Some(ended) if afreshed_at_ms > 0L => afreshed_at_ms >= ended

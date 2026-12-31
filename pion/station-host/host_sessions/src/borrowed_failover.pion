@@ -106,8 +106,8 @@ fn resume_failover(
         }
         None => ()
       }
-      if !has_pending_launch_hold(owner, key) && owner.failover.staged_afresh.contains(key) {
-        let _ = commit_staged_afresh_if_any(db, owner, key, now, w_opt=w)
+      if (launch.on_start.is_some() || w.is_none() || s.is_none()) && !has_pending_launch_hold(owner, key) && owner.failover.staged_afresh.contains(key) {
+        let _ = commit_staged_afresh_if_any(db, owner, key, now, w_opt=w, keep_turn=Some(launch.turn))
       }
       match launch.unsupported_from {
         Some(from_label) => {

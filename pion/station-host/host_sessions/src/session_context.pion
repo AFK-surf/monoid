@@ -385,6 +385,15 @@ fn has_pending_launch_hold(owner : TurnOwner, key : String) -> Bool {
   owner.failover.pending_borrowed_failover.contains(key)
 }
 
+fn has_pending_afresh_launch(owner : TurnOwner, key : String) -> Bool {
+  has_pending_launch_hold(owner, key) ||
+  has_suspended_turn(owner, key) ||
+  begins_by_itself(owner, key) ||
+  owner.borrow.has_parked(key) ||
+  owner.retries.borrow_queue_contains(BorrowQueueKind::AutoResume, key) ||
+  owner.failover.handoff_in_flight.contains(key)
+}
+
 fn stage_afresh_context(
   db : sql_db::Db,
   owner : TurnOwner,
@@ -455,8 +464,11 @@ fn stage_afresh_context(
   }
 }
 
-fn commit_afresh_context(db : sql_db::Db, owner : TurnOwner, key : String, staged : StagedAfresh, notice : String, said : String, now_ms : Int64) -> Result[Unit, String] {
-  let keep_turn = match owner.active.get(key) { Some(r) => Some(r.turn); None => None }
+fn commit_afresh_context(db : sql_db::Db, owner : TurnOwner, key : String, staged : StagedAfresh, notice : String, said : String, now_ms : Int64, keep_turn~ : Option[String] = None) -> Result[Unit, String] {
+  let keep_turn = match keep_turn {
+    Some(t) => Some(t)
+    None => match owner.active.get(key) { Some(r) => Some(r.turn); None => None }
+  }
   match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     let k = base_codec::json_str(key)
     let _ = t.run("UPDATE sessions SET compactions=NULL WHERE key=?1", [k])?
@@ -496,9 +508,15 @@ fn rollback_afresh_context(db : sql_db::Db, owner : TurnOwner, key : String, sta
     if staged.prev_handed_unread != "" {
       if !t.has_schema("table", "handed_unread")? { t.exec(HANDED_UNREAD_DDL)? }
       let _ = t.run("INSERT OR REPLACE INTO handed_unread (session, marks) VALUES (?1, ?2)", [k, base_codec::json_str(staged.prev_handed_unread)])?
+    } else if t.has_schema("table", "handed_unread")? {
+      let _ = t.run("DELETE FROM handed_unread WHERE session=?1", [k])?
+    }
+    if written_ids_kept(t)? {
+      let _ = t.run("DELETE FROM written_ids WHERE session=?1", [k])?
+    } else if staged.prev_written_ids.length() > 0 {
+      t.exec(WRITTEN_IDS_DDL)?
     }
     if staged.prev_written_ids.length() > 0 {
-      if !written_ids_kept(t)? { t.exec(WRITTEN_IDS_DDL)? }
       for r in staged.prev_written_ids {
         let _ = t.run(
           "INSERT OR IGNORE INTO written_ids (session, turn, uuid, sid, at, kind, thread, n) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
@@ -517,18 +535,18 @@ fn rollback_afresh_context(db : sql_db::Db, owner : TurnOwner, key : String, sta
   }
   match staged.prev_nudging {
     Some(n) => owner.nudging.set(key, n)
-    None => ()
+    None => { let _ = owner.nudging.remove(key) }
   }
   match staged.prev_held_said {
     Some(h) => owner.failover.held_said.set(key, h)
-    None => ()
+    None => { let _ = owner.failover.held_said.remove(key) }
   }
   Ok(())
 }
 
-fn commit_staged_afresh_if_any(db : sql_db::Db, owner : TurnOwner, key : String, now_ms : Int64, w_opt~ : Option[World] = None) -> Result[Bool, String] {
+fn commit_staged_afresh_if_any(db : sql_db::Db, owner : TurnOwner, key : String, now_ms : Int64, w_opt~ : Option[World] = None, keep_turn~ : Option[String] = None) -> Result[Bool, String] {
   match owner.failover.staged_afresh.get(key) {
-    Some(staged) => match commit_afresh_context(db, owner, key, staged, staged.notice, staged.said, now_ms) {
+    Some(staged) => match commit_afresh_context(db, owner, key, staged, staged.notice, staged.said, now_ms, keep_turn~) {
       Ok(()) => Ok(true)
       Err(e) => {
         match w_opt { Some(w) => io_eprintln(w, "commit_afresh_context " + key + ": " + e); None => () }
@@ -550,6 +568,13 @@ fn rollback_staged_afresh_if_any(db : sql_db::Db, owner : TurnOwner, key : Strin
     }
     None => Ok(false)
   }
+}
+
+fn rollback_staged_afresh_if_idle(db : sql_db::Db, owner : TurnOwner, key : String, w_opt~ : Option[World] = None) -> Result[Bool, String] {
+  if !owner.failover.staged_afresh.contains(key) || owner.active.contains(key) || has_pending_afresh_launch(owner, key) {
+    return Ok(false)
+  }
+  rollback_staged_afresh_if_any(db, owner, key, w_opt~)
 }
 
 // Whether the session's turn under way last said it waits (`turns.declared`).

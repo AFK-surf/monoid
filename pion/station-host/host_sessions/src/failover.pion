@@ -1334,12 +1334,7 @@ fn handle_context_afresh_ended(
     base_launch
   }
   match begin_failover_result(w_opt, group_opt, engine, db, owner, key, launch, now_ms) {
-    Ok(_) => {
-      if !has_pending_launch_hold(owner, key) && owner.failover.staged_afresh.contains(key) {
-        let _ = commit_staged_afresh_if_any(db, owner, key, now_ms, w_opt=w_opt)
-      }
-      true
-    }
+    Ok(_) => true
     Err(_) => {
       let _ = rollback_staged_afresh_if_any(db, owner, key, w_opt=w_opt)
       false
