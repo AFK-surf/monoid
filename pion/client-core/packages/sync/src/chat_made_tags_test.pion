@@ -411,3 +411,37 @@ test "chat.derive does not defer legacy made IS NULL rows under continuous foreg
   cmt_must(cmt_pr18874_ids(core, 1, false) == ["z-hidden"] && cmt_pr18874_counts(core, 1, false) == 1, "hidden list/count accurate: 1")
   s.dispose()
 }
+
+test "chat.derive does not defer 8: cursor reopen with remaining v1 made=1 rows under continuous foreground activity" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = ctu_core(rt, s, "cmt-v1-cursor")
+  let db = core.db
+  let _ = ctu_upsert(core, TS_ST, j_set_field(ctu_base_payload(thread=101, hidden=true, unread=Some(true), tags=[], session="z-hidden", client_key="z-hidden"), "id", base_codec::json_str("z-hidden")))
+  let _ = ctu_upsert(core, TS_ST, j_set_field(ctu_base_payload(thread=102, led=true, unread=Some(true), tags=[], session="z-led", client_key="z-led"), "id", base_codec::json_str("z-led")))
+  // Simulate a v1 checkpoint reopen: meta['chat_made'] is '8:[cursor]', zero made IS NULL rows,
+  // and remaining rows still hold made=1 with led=NULL (hidden=1 preserved from v1).
+  cmt_exec(db, "UPDATE chat SET made = 1, led = NULL WHERE id IN ('z-hidden', 'z-led')")
+  cmt_exec(db, "INSERT OR REPLACE INTO meta (key, value) VALUES ('chat_made', '8:[\"ws/0\",0,\"a256\"]')")
+  cmt_must(!store::maint_chat_derive_can_defer(db), "8: cursor reopen must fail closed")
+  cmt_must(cmt_count(db, "SELECT count(*) FROM chat WHERE made IS NULL") == 0, "zero made IS NULL rows")
+  core.maint.pending = []
+  core.maint.begun = true
+  core.maint_add(maint_task("chat.derive", MaintJob::ChatDerive))
+  core.maint_add(maint_task("chat.counts", MaintJob::ChatCounts))
+  let mut stepped = 0
+  for _ in 0..<61 {
+    core.maint_asked_now()
+    for _ in 0..<40 {
+      let delay = core.maint_turn(rt.now(), Some(maint_quiet_of(core.maint_asked(), false, false)), true)
+      if core.maint_last_step_name() == "chat.derive" { stepped += 1 }
+      if delay != Some(0L) { break }
+    }
+    let _ = rt.advance(1000)
+  }
+  cmt_must(stepped >= 1 && cmt_count(db, "SELECT count(*) FROM chat WHERE made = 1") == 0, "v1 rows derived under continuous foreground sends")
+  cmt_must(cmt_pr18874_ids(core, 0, false).length() == 0 && cmt_pr18874_counts(core, 0, false) == 0, "normal list/count clean: 0")
+  cmt_must(cmt_pr18874_ids(core, 0, true).length() == 0 && cmt_pr18874_counts(core, 0, true) == 0, "unread list/count clean: 0")
+  cmt_must(cmt_pr18874_ids(core, 1, false) == ["z-hidden"] && cmt_pr18874_counts(core, 1, false) == 1, "hidden list/count accurate: 1")
+  s.dispose()
+}

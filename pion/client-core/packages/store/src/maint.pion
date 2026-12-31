@@ -640,7 +640,7 @@ pub fn maint_chat_derive_can_defer(db : sql::Sql) -> Bool {
     sql::SqlResult::Ok(rows) => if rows.length() > 0 { sql::col_text(rows[0], 0) } else { "" }
     _ => ""
   }
-  let known = made == CHAT_MADE || made == "5" || made == "6" || made == "7" || made.starts_with("8:")
+  let known = made == CHAT_MADE || made == "5" || made == "6" || made == "7"
   if !known { return false }
   match db.all("SELECT 1 FROM chat WHERE " + sql_chat_unmade() + " LIMIT 1") {
     sql::SqlResult::Ok(rows) => rows.length() == 0
