@@ -708,7 +708,12 @@ test "kept_profiles empty station: brief half-NULL, unverified station_part slim
   kpe_seed_workspace(db, "ws", "[{\"id\":\"nosp\",\"name\":\"NoSP\"}]")
   let _ = kpe_parts(db, "ws", true, Some(ProfilePartsMemo::new()))
   kpe_must(pic_int(db, "SELECT count(*) FROM profile_row WHERE address='ws/nosp'") == 1, "nosp cached while station_profile verified")
-  let nosp_rows = pic_ok(db.all(kept_profiles_stmt(db, true, true, true, slim=true), params=[base_codec::json_str(profile_rows_key("en")), base_codec::json_str("ws/"), base_codec::json_str("ws0")]))
+  let all_nosp_rows = pic_ok(db.all(kept_profiles_stmt(db, true, true, true, slim=true), params=[base_codec::json_str(profile_rows_key("en")), base_codec::json_str("ws/"), base_codec::json_str("ws0")]))
+  let nosp_rows : Array[Array[base_codec::Json]] = []
+  for r in all_nosp_rows {
+    if sql::col_text(r, 0) == "ws/nosp" { nosp_rows.push(r) }
+  }
+  kpe_must(nosp_rows.length() == 1 && sql::col_text(nosp_rows[0], 0) == "ws/nosp", "selected single ws/nosp row")
   kpe_must(!can_cache_empty_profile_row(Some("{\"profiles\":[]}"), base_codec::json_int(1), "{\"id\":\"nosp\",\"name\":\"NoSP\",\"online\":true,\"sharing\":true,\"profiles\":[]}", None, false, false), "can_cache_empty_profile_row refuses unverified station_profile")
   db.verified_tables.remove("station_profile")
   db.verified_tables.set("station_overview_profiles", true)
@@ -804,49 +809,74 @@ test "kept_profiles empty station: existing_stamp != rev_stamp projects fresh me
   let db = pic_open(sh, "kpe-rstamp")
   let ov_old = "{\"id\":\"rs\",\"name\":\"OldName\",\"online\":true,\"sharing\":true,\"profiles\":[]}"
   let br_old = "{\"id\":\"rs\",\"name\":\"OldName\",\"online\":true}"
+  let br_mid = "{\"id\":\"rs\",\"name\":\"MidName\",\"online\":true}"
   let ov_new = "{\"id\":\"rs\",\"name\":\"NewName\",\"online\":false,\"sharing\":true,\"profiles\":[]}"
   let br_new = "{\"id\":\"rs\",\"name\":\"NewName\",\"online\":false}"
   kpe_seed_nonslim(db, "ws/rs", "rs", ov_old, br_old)
   kpe_seed_workspace(db, "ws", "[{\"id\":\"rs\"}]")
 
-  // Call 1 cold-inserts profile_row without stamping verification
+  // Call 1 cold-inserts profile_row; call 2 warms and plants a live verified stamp + memo.rows entry
   let memo = ProfilePartsMemo::new()
   let p1 = kpe_parts(db, "ws", true, Some(memo))
   kpe_must(kpe_opt_json(kpe_find_doc(p1, "ws/rs"), "name") == Some("\"OldName\""), "call 1 sees OldName")
   kpe_must(pic_int(db, "SELECT count(*) FROM profile_row WHERE address='ws/rs'") == 1, "call 1 cached rs empty row")
+  let _ = kpe_parts(db, "ws", true, Some(memo))
+  let dv_rs = empty_data_version(db)
+  let meta_rs = pic_texts(db, "SELECT meta FROM profile_row WHERE address='ws/rs'")[0]
+  let old_stamp = empty_row_stamp_of(Some(br_old), Some(meta_rs))
+  let mid_stamp = empty_row_stamp_of(Some(br_mid), Some(meta_rs))
+  let new_stamp = empty_row_stamp_of(Some(br_new), Some(meta_rs))
+  let rs_cached = fn() -> Bool {
+    match db.row_caches.get(EMPTY_PROFILE_VERIFIED_CACHE) {
+      Some((_, m)) => m.get("ws/rs").is_some()
+      None => false
+    }
+  }
+  kpe_must(empty_row_is_verified(db, "ws/rs", dv_rs, old_stamp) && rs_cached(), "precondition: rs holds live verified stamp before race")
+  kpe_must(memo.rows.get("ws/rs").is_some(), "precondition: rs holds live memo.rows entry before race")
 
-  // Call 2 mutates station.json and brief after main query captured OldName but before re-verify runs
+  // Move only brief to MidName (overview gen untouched) so call 3 misses old_stamp while old_stamp and memo.rows stay live
+  pic_run(db, "UPDATE station_part SET brief=?, brief_rev=2 WHERE address='ws/rs'", params=[base_codec::json_str(br_mid)])
+  kpe_must(empty_row_is_verified(db, "ws/rs", dv_rs, old_stamp) && rs_cached(), "precondition: old_stamp remains live after raw brief update")
+  kpe_must(memo.rows.get("ws/rs").is_some(), "precondition: memo.rows remains live after raw brief update")
+
+  // Call 3 mutates station.json and brief after main query captured MidName but before re-verify runs
   let fired = [false]
   let race_allow = fn(addr : String) -> Bool {
     if addr == "ws/rs" && !fired[0] {
       fired[0] = true
       pic_run(db, "UPDATE station SET json=? WHERE address='ws/rs'", params=[base_codec::json_str(ov_new)])
-      pic_run(db, "UPDATE station_part SET brief=?, brief_rev=2 WHERE address='ws/rs'", params=[base_codec::json_str(br_new)])
+      pic_run(db, "UPDATE station_part SET brief=?, brief_rev=3 WHERE address='ws/rs'", params=[base_codec::json_str(br_new)])
     }
     true
   }
-  let f2 = sh.ran.length()
-  let p2 = kpe_parts(db, "ws", true, Some(memo), allow_station=Some(race_allow))
-  kpe_must(fired[0], "race injected between main query and re-verify")
-  kpe_must(kpe_count_reverify(sh, f2) == 1, "call 2 ran re-verify")
-  kpe_must(kpe_opt_json(kpe_find_doc(p2, "ws/rs"), "name") == Some("\"NewName\""), "call 2 projects fresh NewName rather than stale OldName")
-  kpe_must(kpe_opt_json(kpe_find_doc(p2, "ws/rs"), "online") == Some("false"), "call 2 projects fresh online=false")
-  kpe_must(kpe_opt_json(kpe_find_doc(p2, "ws/rs"), "profiles") == Some("[]"), "call 2 preserves explicit empty profiles")
-  kpe_must(pic_int(db, "SELECT count(*) FROM profile_row WHERE address='ws/rs'") == 1, "valid profile_row retained across stamp race")
-
-  // Call 3 re-verifies because call 2 forgot the stamp, then stamps the new rev_stamp
   let f3 = sh.ran.length()
-  let p3 = kpe_parts(db, "ws", true, Some(memo))
-  kpe_must(kpe_count_reverify(sh, f3) == 1 && kpe_count_dv(sh, f3) == 2, "call 3 re-verifies and stamps new state")
-  kpe_must(kpe_opt_json(kpe_find_doc(p3, "ws/rs"), "name") == Some("\"NewName\""), "call 3 sees NewName")
-  kpe_must(kpe_opt_json(kpe_find_doc(p3, "ws/rs"), "online") == Some("false"), "call 3 sees online=false")
+  let p3 = kpe_parts(db, "ws", true, Some(memo), allow_station=Some(race_allow))
+  kpe_must(fired[0], "race injected between main query and re-verify")
+  kpe_must(kpe_count_reverify(sh, f3) == 1, "call 3 ran re-verify")
+  kpe_must(kpe_opt_json(kpe_find_doc(p3, "ws/rs"), "name") == Some("\"NewName\""), "call 3 projects fresh NewName rather than stale MidName")
+  kpe_must(kpe_opt_json(kpe_find_doc(p3, "ws/rs"), "online") == Some("false"), "call 3 projects fresh online=false")
+  kpe_must(kpe_opt_json(kpe_find_doc(p3, "ws/rs"), "profiles") == Some("[]"), "call 3 preserves explicit empty profiles")
+  kpe_must(pic_int(db, "SELECT count(*) FROM profile_row WHERE address='ws/rs'") == 1, "valid profile_row retained across stamp race")
+  kpe_must(memo.rows.get("ws/rs").is_none(), "stamp race cleared pre-existing memo.rows entry")
+  kpe_must(!rs_cached(), "stamp race removed pre-existing verified map entry")
+  kpe_must(!empty_row_is_verified(db, "ws/rs", dv_rs, old_stamp), "stamp race cleared pre-existing verified mark")
+  kpe_must(!empty_row_is_verified(db, "ws/rs", dv_rs, mid_stamp), "stamp race did not stamp mid_stamp")
+  kpe_must(!empty_row_is_verified(db, "ws/rs", dv_rs, new_stamp), "stamp race did not stamp new_stamp")
 
-  // Call 4 hits steady state with 0 re-verify and 1 data_version
+  // Call 4 re-verifies because call 3 forgot the stamp, then stamps the new rev_stamp
   let f4 = sh.ran.length()
   let p4 = kpe_parts(db, "ws", true, Some(memo))
-  kpe_must(kpe_count_reverify(sh, f4) == 0 && kpe_count_dv(sh, f4) == 1, "call 4 hits steady state with new stamp")
-  kpe_must(kpe_opt_json(kpe_find_doc(p4, "ws/rs"), "name") == Some("\"NewName\""), "call 4 steady state sees NewName")
-  kpe_must(kpe_opt_json(kpe_find_doc(p4, "ws/rs"), "online") == Some("false"), "call 4 steady state sees online=false")
+  kpe_must(kpe_count_reverify(sh, f4) == 1 && kpe_count_dv(sh, f4) == 2, "call 4 re-verifies and stamps new state")
+  kpe_must(kpe_opt_json(kpe_find_doc(p4, "ws/rs"), "name") == Some("\"NewName\""), "call 4 sees NewName")
+  kpe_must(kpe_opt_json(kpe_find_doc(p4, "ws/rs"), "online") == Some("false"), "call 4 sees online=false")
+
+  // Call 5 hits steady state with 0 re-verify and 1 data_version
+  let f5 = sh.ran.length()
+  let p5 = kpe_parts(db, "ws", true, Some(memo))
+  kpe_must(kpe_count_reverify(sh, f5) == 0 && kpe_count_dv(sh, f5) == 1, "call 5 hits steady state with new stamp")
+  kpe_must(kpe_opt_json(kpe_find_doc(p5, "ws/rs"), "name") == Some("\"NewName\""), "call 5 steady state sees NewName")
+  kpe_must(kpe_opt_json(kpe_find_doc(p5, "ws/rs"), "online") == Some("false"), "call 5 steady state sees online=false")
   sh.dispose()
 }
 
