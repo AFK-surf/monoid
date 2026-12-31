@@ -660,7 +660,7 @@ fn live_commit_pass(
           cat.unpublished = None; did_pub = true
         }
         let sweep_skip = obj_swept || cat.replayed
-        live_run_or_defer(post_commit_out, fn() { if did_pub { if let Some(ch) = cached_heads { live_replace_cached_heads(ch, heads) } }; live_post_head_finish(did_pub, verified_packs, adopted_bundles, target, ws, head.origin, plan.sweep_seq, sweep_skip, plan, inv, cat, contended, obj_swept, true, tf, stager, proven, on_landed, on_released, true, carry, 1, now_mono_ms) })
+        live_run_or_defer(post_commit_out, fn() { if did_pub { if let Some(ch) = cached_heads { live_replace_cached_heads(ch, heads) } }; live_post_head_finish(did_pub, verified_packs, adopted_bundles, sweep_skip, plan, inv, cat, contended, obj_swept, true, tf, stager, proven, on_landed, on_released, true, carry, 1, now_mono_ms) })
         return Ok(Stepped(did_pub))
       }
       _ => ()
@@ -778,7 +778,7 @@ fn live_commit_pass(
     if let Err(e) = pub_res { return live_settle_pub_err(cat, prewrite, e) }
     cat.unpublished = None
     let sweep_skip = obj_swept || cat.replayed; let keep_step = stager.files_left || plan.partial || stager.stepped
-    live_run_or_defer(post_commit_out, fn() { if let Some(ch) = cached_heads { live_replace_cached_heads(ch, heads) }; live_post_head_finish(true, verified_packs, adopted_bundles, target, ws, head.origin, plan.sweep_seq, sweep_skip, plan, inv, cat, contended, obj_swept, keep_step, tf, stager, proven, on_landed, on_released, keep_step || wire_partial, carry, if stager.files_left { 2 } else { 0 }, now_mono_ms) })
+    live_run_or_defer(post_commit_out, fn() { if let Some(ch) = cached_heads { live_replace_cached_heads(ch, heads) }; live_post_head_finish(true, verified_packs, adopted_bundles, sweep_skip, plan, inv, cat, contended, obj_swept, keep_step, tf, stager, proven, on_landed, on_released, keep_step || wire_partial, carry, if stager.files_left { 2 } else { 0 }, now_mono_ms) })
     if stager.files_left { return Ok(Stepped(true)) }
     Ok(Committed(LivePass::{ cat: cat, heads: heads, missing: stager.missing, partial: plan.partial || stager.stepped, single: single, wire_partial: wire_partial }))
   }()

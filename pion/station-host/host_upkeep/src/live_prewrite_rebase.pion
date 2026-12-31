@@ -58,9 +58,17 @@ fn live_rebase_prune_reuse(
       drop.push(p)
       continue
     }
-    let page_ok = match pw.base_page_id {
+    let mut page_ok = match pw.base_page_id {
       Some(id) => fresh_pages.get(p) == Some(id)
-      None => !fresh_pages.contains(p)
+      None => true
+    }
+    if pw.base_page_id.is_none() {
+      for fp in fresh_pages.keys() {
+        if fp.starts_with(p) {
+          page_ok = false
+          break
+        }
+      }
     }
     if !page_ok {
       drop.push(p)
@@ -85,7 +93,7 @@ fn live_rebase_prune_reuse(
 
 fn live_rebase_cleanup_err(
   level : S3Level,
-  open_cat_opt : Option[Catalog],
+  cleanup_cat : Catalog,
   cur_plan : LivePlan,
   cur_pw : LivePrewrite,
   tracked_paths : Array[String],
@@ -94,10 +102,9 @@ fn live_rebase_cleanup_err(
   if !cur_pw.commit_uncertain {
     live_rebase_track_all(tracked_paths, tracked_seen, cur_pw.all_paths)
     live_rebase_track_all(tracked_paths, tracked_seen, cur_pw.unpublished_paths)
-    let cleanup_cat = match open_cat_opt { Some(c) => Some(c); None => Some(cur_plan.cat) }
-    live_delete_prewritten_best_effort(level, open_cat_opt=cleanup_cat, paths=tracked_paths)
+    live_delete_prewritten_best_effort(level, open_cat_opt=Some(cleanup_cat), paths=tracked_paths)
   }
-  if let Some(c) = open_cat_opt { c.release_caches() }
+  cleanup_cat.release_caches()
   if let Some(sp) = cur_pw.snap { sp.release_caches() }
   cur_plan.cat.release_caches()
 }
@@ -181,7 +188,7 @@ fn live_rebase_prewrite_loop(
     // Memory freeze: drop old snapshot and catalog caches before opening the next snapshot.
     release_current(cur_plan, cur_pw)
     if stop() {
-      live_rebase_cleanup_err(level, Some(cur_plan.cat), cur_plan, cur_pw, tracked_paths, tracked_seen)
+      live_rebase_cleanup_err(level, cur_plan.cat, cur_plan, cur_pw, tracked_paths, tracked_seen)
       return Err(S3_STOPPED)
     }
     if catalog_sweep_retire_seq(target, ws, origin) != cur_plan.sweep_retire_seq {
@@ -190,18 +197,18 @@ fn live_rebase_prewrite_loop(
     let fresh = match live_open_init(level, ws, origin, open_catalog, open_plan) {
       Ok(v) => v
       Err(e) if stop() || e == S3_STOPPED => {
-        live_rebase_cleanup_err(level, Some(cur_plan.cat), cur_plan, cur_pw, tracked_paths, tracked_seen)
+        live_rebase_cleanup_err(level, cur_plan.cat, cur_plan, cur_pw, tracked_paths, tracked_seen)
         return Err(S3_STOPPED)
       }
       Err(e) if e == live_stale => {
-        live_rebase_cleanup_err(level, Some(cur_plan.cat), cur_plan, cur_pw, tracked_paths, tracked_seen)
+        live_rebase_cleanup_err(level, cur_plan.cat, cur_plan, cur_pw, tracked_paths, tracked_seen)
         return Err(e)
       }
       Err(e) if live_is_stale_read_error(e) => {
         return live_rebase_abort(RetryKeepPacks, cur_pw, tracked_paths, init_plan, target, ws, origin, carry, "pre_mod")
       }
       Err(e) => {
-        live_rebase_cleanup_err(level, Some(cur_plan.cat), cur_plan, cur_pw, tracked_paths, tracked_seen)
+        live_rebase_cleanup_err(level, cur_plan.cat, cur_plan, cur_pw, tracked_paths, tracked_seen)
         return Err(e)
       }
     }
@@ -216,7 +223,7 @@ fn live_rebase_prewrite_loop(
     let fresh_heads = match fresh.view.all_heads() {
       Ok(hs) => hs
       Err(e) if stop() || e == S3_STOPPED => {
-        live_rebase_cleanup_err(level, Some(fresh.cat), cur_plan, cur_pw, tracked_paths, tracked_seen)
+        live_rebase_cleanup_err(level, fresh.cat, cur_plan, cur_pw, tracked_paths, tracked_seen)
         return Err(S3_STOPPED)
       }
       Err(e) if live_is_stale_read_error(e) => {
@@ -224,7 +231,7 @@ fn live_rebase_prewrite_loop(
         continue
       }
       Err(e) => {
-        live_rebase_cleanup_err(level, Some(fresh.cat), cur_plan, cur_pw, tracked_paths, tracked_seen)
+        live_rebase_cleanup_err(level, fresh.cat, cur_plan, cur_pw, tracked_paths, tracked_seen)
         return Err(e)
       }
     }
@@ -236,7 +243,7 @@ fn live_rebase_prewrite_loop(
       Ok(Some("-")) => true
       Ok(_) => false
       Err(e) if stop() || e == S3_STOPPED => {
-        live_rebase_cleanup_err(level, Some(fresh.cat), cur_plan, cur_pw, tracked_paths, tracked_seen)
+        live_rebase_cleanup_err(level, fresh.cat, cur_plan, cur_pw, tracked_paths, tracked_seen)
         return Err(S3_STOPPED)
       }
       Err(e) if live_is_stale_read_error(e) => {
@@ -244,22 +251,30 @@ fn live_rebase_prewrite_loop(
         continue
       }
       Err(e) => {
-        live_rebase_cleanup_err(level, Some(fresh.cat), cur_plan, cur_pw, tracked_paths, tracked_seen)
+        live_rebase_cleanup_err(level, fresh.cat, cur_plan, cur_pw, tracked_paths, tracked_seen)
         return Err(e)
       }
     }
     if target_tombstone {
-      live_rebase_cleanup_err(level, Some(fresh.cat), cur_plan, cur_pw, tracked_paths, tracked_seen)
+      live_rebase_cleanup_err(level, fresh.cat, cur_plan, cur_pw, tracked_paths, tracked_seen)
       return Err("S3 already holds a newer generation")
     }
     if stop() {
-      live_rebase_cleanup_err(level, Some(fresh.cat), cur_plan, cur_pw, tracked_paths, tracked_seen)
+      live_rebase_cleanup_err(level, fresh.cat, cur_plan, cur_pw, tracked_paths, tracked_seen)
       return Err(S3_STOPPED)
     }
-    match fresh.cat.drain_unconfirmed_previous_unlocked() {
-      Ok(()) => ()
+    match fresh.cat.drain_unconfirmed_previous_classified() {
+      Ok(CatalogDrainOutcome::Drained) => ()
+      Ok(CatalogDrainOutcome::StalePin) | Ok(CatalogDrainOutcome::GcBusy) => {
+        fresh.cat.release_caches()
+        if stop() {
+          live_rebase_cleanup_err(level, fresh.cat, cur_plan, cur_pw, tracked_paths, tracked_seen)
+          return Err(S3_STOPPED)
+        }
+        continue
+      }
       Err(e) if stop() || e == S3_STOPPED => {
-        live_rebase_cleanup_err(level, Some(fresh.cat), cur_plan, cur_pw, tracked_paths, tracked_seen)
+        live_rebase_cleanup_err(level, fresh.cat, cur_plan, cur_pw, tracked_paths, tracked_seen)
         return Err(S3_STOPPED)
       }
       Err(e) if live_is_stale_read_error(e) => {
@@ -267,7 +282,7 @@ fn live_rebase_prewrite_loop(
         continue
       }
       Err(e) => {
-        live_rebase_cleanup_err(level, Some(fresh.cat), cur_plan, cur_pw, tracked_paths, tracked_seen)
+        live_rebase_cleanup_err(level, fresh.cat, cur_plan, cur_pw, tracked_paths, tracked_seen)
         return Err(e)
       }
     }
@@ -286,7 +301,7 @@ fn live_rebase_prewrite_loop(
         return live_rebase_abort(Retry(true), cur_pw, tracked_paths, init_plan, target, ws, origin, carry, if mark_swept { "pre_swept" } else { "pre_mod" })
       }
       Err(e) if stop() || e == S3_STOPPED => {
-        live_rebase_cleanup_err(level, Some(fresh.cat), cur_plan, cur_pw, tracked_paths, tracked_seen)
+        live_rebase_cleanup_err(level, fresh.cat, cur_plan, cur_pw, tracked_paths, tracked_seen)
         return Err(S3_STOPPED)
       }
       Err(e) if live_is_stale_read_error(e) => {
@@ -294,14 +309,14 @@ fn live_rebase_prewrite_loop(
         continue
       }
       Err(e) => {
-        live_rebase_cleanup_err(level, Some(fresh.cat), cur_plan, cur_pw, tracked_paths, tracked_seen)
+        live_rebase_cleanup_err(level, fresh.cat, cur_plan, cur_pw, tracked_paths, tracked_seen)
         return Err(e)
       }
     }
     let fresh_prior_objects = match live_head_objects(fresh_heads) {
       Ok(po) => po
       Err(e) => {
-        live_rebase_cleanup_err(level, Some(fresh.cat), cur_plan, cur_pw, tracked_paths, tracked_seen)
+        live_rebase_cleanup_err(level, fresh.cat, cur_plan, cur_pw, tracked_paths, tracked_seen)
         return Err(e)
       }
     }
@@ -328,11 +343,11 @@ fn live_rebase_prewrite_loop(
           return live_rebase_abort(Retry(true), cur_pw, tracked_paths, init_plan, target, ws, origin, carry, "pre_swept")
         }
         Err(e) if stop() || e == S3_STOPPED => {
-          live_rebase_cleanup_err(level, Some(fresh.cat), cur_plan, cur_pw, tracked_paths, tracked_seen)
+          live_rebase_cleanup_err(level, fresh.cat, cur_plan, cur_pw, tracked_paths, tracked_seen)
           return Err(S3_STOPPED)
         }
         Err(e) => {
-          live_rebase_cleanup_err(level, Some(fresh.cat), cur_plan, cur_pw, tracked_paths, tracked_seen)
+          live_rebase_cleanup_err(level, fresh.cat, cur_plan, cur_pw, tracked_paths, tracked_seen)
           return Err(e)
         }
       }
@@ -345,11 +360,11 @@ fn live_rebase_prewrite_loop(
       match live_precheck_releases(level, head, tf, open_catalog, next_plan, stager, open_plan=open_plan) {
         Ok(v) => v
         Err(e) if stop() || e == S3_STOPPED => {
-          live_rebase_cleanup_err(level, Some(fresh.cat), cur_plan, cur_pw, tracked_paths, tracked_seen)
+          live_rebase_cleanup_err(level, fresh.cat, cur_plan, cur_pw, tracked_paths, tracked_seen)
           return Err(S3_STOPPED)
         }
         Err(e) if e == live_stale => {
-          live_rebase_cleanup_err(level, Some(fresh.cat), cur_plan, cur_pw, tracked_paths, tracked_seen)
+          live_rebase_cleanup_err(level, fresh.cat, cur_plan, cur_pw, tracked_paths, tracked_seen)
           return Err(e)
         }
         Err(e) if e == LIVE_PRECHECK_RETRY => {
@@ -357,7 +372,7 @@ fn live_rebase_prewrite_loop(
           continue
         }
         Err(e) => {
-          live_rebase_cleanup_err(level, Some(fresh.cat), cur_plan, cur_pw, tracked_paths, tracked_seen)
+          live_rebase_cleanup_err(level, fresh.cat, cur_plan, cur_pw, tracked_paths, tracked_seen)
           return Err(e)
         }
       }
@@ -376,7 +391,7 @@ fn live_rebase_prewrite_loop(
     ) {
       Ok(v) => v
       Err(e) => {
-        live_rebase_cleanup_err(level, Some(fresh.cat), cur_plan, cur_pw, tracked_paths, tracked_seen)
+        live_rebase_cleanup_err(level, fresh.cat, cur_plan, cur_pw, tracked_paths, tracked_seen)
         return Err(e)
       }
     }

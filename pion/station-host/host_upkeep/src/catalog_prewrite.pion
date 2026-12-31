@@ -403,6 +403,7 @@ fn Catalog::clone_readonly_snapshot(self : Catalog) -> Catalog {
     seed: self.seed,
     seq: self.seq,
     committed_hash: "",
+    committed_state: None,
     closed: false,
     snapshot: true,
     snap_base: snap_base,

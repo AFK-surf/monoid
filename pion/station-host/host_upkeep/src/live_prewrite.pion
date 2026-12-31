@@ -607,20 +607,13 @@ fn live_finish_prewrite(
   live_delete_prewritten_best_effort(level, open_cat_opt=cleanup_cat, paths=cleanup_paths)
 }
 
-fn live_delete_prewritten_best_effort(
+fn live_delete_prewritten_once(
   level : S3Level,
-  open_cat_opt : Option[Catalog] = None,
-  paths : Array[String] = [],
-) -> Unit {
-  if paths.length() == 0 { return }
-  let unique : Array[String] = []
-  let seen : Map[String, Bool] = Map::new()
-  for p in paths {
-    if p != "" && !seen.contains(p) { seen.set(p, true); unique.push(p) }
-  }
-  if unique.length() == 0 { return }
-  let stopped = host_runtime::cancelled(level.stop)
-  let abort_opt = if stopped { level.client.abort_send } else { None }
+  open_cat_opt : Option[Catalog],
+  unique : Array[String],
+  use_abort : Bool,
+) -> Bool {
+  let abort_opt = if use_abort { level.client.abort_send } else { None }
   match open_cat_opt {
     Some(cat) if cat.sink.kind == station_replica::ReplicaSinkKind::CloudBroker => {
       let fence = match abort_opt {
@@ -636,33 +629,55 @@ fn live_delete_prewritten_best_effort(
         }
         None => cat.fence
       }
+      let initial_state = match cat.committed_state { Some(cs) => Some(cs); None => cat.state }
       let mut cleaned = false
-      if let Some(s) = cat.state {
+      if let Some(s) = initial_state {
         if let Ok(res) = fence.delete_retired(s, unique) {
           if catalog_broker_delete_ok(unique, res).is_ok() { cleaned = true }
         }
       }
       if !cleaned {
-        if let Ok(Some(fresh)) = fence.read(None, fn(_) { Ok(()) }) {
+        let known_pin = match initial_state { Some(s) => Some(s.pin); None => None }
+        if let Ok(Some(fresh)) = fence.read(known_pin, fn(_) { Ok(()) }) {
           if let Ok(res) = fence.delete_retired(fresh, unique) {
-            let _ = catalog_broker_delete_ok(unique, res)
+            if catalog_broker_delete_ok(unique, res).is_ok() { cleaned = true }
           }
         }
       }
+      cleaned
     }
     Some(cat) => {
       let del_client = match abort_opt {
         Some(ab) => station_replica::S3Client::new(level.client.target, level.client.now_ms, ab, abort_send=Some(ab))
         None => cat.client
       }
-      let _ = ca_delete_objects_strict(del_client, unique)
+      ca_delete_objects_strict(del_client, unique).is_ok()
     }
     None => {
       let del_client = match abort_opt {
         Some(ab) => station_replica::S3Client::new(level.client.target, level.client.now_ms, ab, abort_send=Some(ab))
         None => level.client
       }
-      let _ = ca_delete_objects_strict(del_client, unique)
+      ca_delete_objects_strict(del_client, unique).is_ok()
     }
+  }
+}
+
+fn live_delete_prewritten_best_effort(
+  level : S3Level,
+  open_cat_opt : Option[Catalog] = None,
+  paths : Array[String] = [],
+) -> Unit {
+  if paths.length() == 0 { return }
+  let unique : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  for p in paths {
+    if p != "" && !seen.contains(p) { seen.set(p, true); unique.push(p) }
+  }
+  if unique.length() == 0 { return }
+  let stopped0 = host_runtime::cancelled(level.stop)
+  let ok = live_delete_prewritten_once(level, open_cat_opt, unique, stopped0)
+  if !ok && !stopped0 && host_runtime::cancelled(level.stop) && level.client.abort_send.is_some() {
+    let _ = live_delete_prewritten_once(level, open_cat_opt, unique, true)
   }
 }

@@ -525,6 +525,44 @@ fn live_open_init(
     }) },op="live_publish_plan") })
 }
 
+fn live_open_and_drain_init(
+  level : S3Level,
+  ws : String,
+  origin : String,
+  open_catalog : () -> Result[Catalog, String],
+  open_plan : Option[() -> Result[LiveInit, String]],
+  verified_packs : Option[LiveVerifiedPacks],
+  step_stats : Option[S3StepStats],
+) -> Result[Option[LiveInit], String] {
+  let mut attempt = 0
+  while attempt <= LIVE_MAX_PREWRITE_REBASES {
+    let init = live_open_init(level, ws, origin, open_catalog, open_plan)?
+    if let Some(vp) = verified_packs {
+      if init.cat.replayed {
+        vp.clear()
+        vp.clear_disk_unlocked()
+        if let Some(ss) = step_stats { ss.vp_clear_reason = "replayed" }
+      } else {
+        vp.prepare(init.sweep_seq)
+      }
+    }
+    if host_runtime::cancelled(level.stop) { return Ok(Some(init)) }
+    match init.cat.drain_unconfirmed_previous_classified() {
+      Ok(CatalogDrainOutcome::Drained) => return Ok(Some(init))
+      Ok(CatalogDrainOutcome::StalePin) | Ok(CatalogDrainOutcome::GcBusy) => {
+        init.cat.release_caches()
+        if host_runtime::cancelled(level.stop) { return Err(S3_STOPPED) }
+        attempt += 1
+      }
+      Err(e) => {
+        init.cat.release_caches()
+        return Err(e)
+      }
+    }
+  }
+  Ok(None)
+}
+
 fn live_sync_with(
   db : sql_db::Db, real : String, level : S3Level, head : station_replica::Head, stamp : String,
   backup : () -> station_replica::NormalizedBackupConfig, sources : (Array[String]) -> Result[Map[String,String],String],

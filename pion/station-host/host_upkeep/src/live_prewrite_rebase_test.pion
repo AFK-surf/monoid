@@ -25,6 +25,13 @@ test "T1: concurrent non-overlapping mutation during prewrite converges via unlo
   let base_send = rig.bucket.send(rig.target.bucket)
   let plain_client = lpu_level(rig.target, base_send).client
   let pin_ref : Array[Option[station_replica::FencePin]] = [None]
+  let c0_t1 = w10j4_open(plain_client, pin_ref)
+  let v0_t1 = live_ok(LiveView::new(plain_client, "w1", ORIGIN, c0_t1))
+  let before_t1 = v0_t1.refs(live_ok(v0_t1.all_heads()))
+  let t1_old_keys = before_t1.stored.keys()
+  t1_old_keys.sort()
+  debug_assert(t1_old_keys.length() > 0, "T1 old head must have stored chunk")
+  let t1_old_ch = t1_old_keys[0]
   let mut injected = false
   let mut idx_puts_before = 0
   let mut head_puts_total = 0
@@ -34,7 +41,7 @@ test "T1: concurrent non-overlapping mutation during prewrite converges via unlo
   let mut markers : Array[(String, String)] = []
   let archive_id = crypto::sha256_hex("lpr-t1-seal-ref".to_bytes()).slice(0, 32)
   let archive_key = "a:" + archive_id
-  let archive_val = w6c_manifest_json(archive_id, 99, crypto::sha256_hex("lpr-t1-seal-chunk".to_bytes()), 16L)
+  let archive_val = w6c_manifest_json(archive_id, 99, t1_old_ch, 16L)
   let mut last_cat : Option[Catalog] = None
   let fence_key = catalog_fence_key(rig.target, "w1", ORIGIN)
   let send = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
@@ -89,6 +96,8 @@ test "T1: concurrent non-overlapping mutation during prewrite converges via unlo
     "T1 expected pw_root=hit pw_miss=0, got " + cat.commit_detail())
   let verify_cat = lpu_open(plain_client)
   debug_assert(live_ok(verify_cat.get(archive_key)) == Some(archive_val), "T1 real a: ref preserved")
+  let t1_kept_key = ca_archived_object(verify_cat, "c:" + t1_old_ch)
+  debug_assert(rig.bucket.objects_in(rig.target.bucket).contains(t1_kept_key), "T1 referenced old chunk object readable: " + t1_kept_key)
   let cur_head_key = live_ok(verify_cat.get("h:" + GEN)).unwrap_or("")
   debug_assert(cur_head_key != "" && rig.bucket.objects_in(rig.target.bucket).contains(cur_head_key), "T1 head reachable")
   for pair in markers {
@@ -144,18 +153,67 @@ test "T2: prewrite_dirty_leaves early-stops on mod_seq change and rebase accumul
   debug_assert(r2.length() == prefixes.length(), "T2 round 2 completed all dirty leaves")
   debug_assert(puts_r2 == prefixes.length() - r1.length(),
     "T2 round 2 must upload only remaining leaves: r1=" + r1.length().to_string() + " puts_r2=" + puts_r2.to_string())
-  // Verify reused leaf paths match byte-for-byte with zero re-PUTs (and total tracked_r2 == all leaves).
   debug_assert(tracked_r2.length() == prefixes.length(), "T2 round 2 tracked all leaves")
   for p in r1.keys() {
     debug_assert(r2[p].paths.length() == r1[p].paths.length() && r2[p].paths[0] == r1[p].paths[0],
       "T2 reused leaf path preserved for " + p)
   }
   snap2.release_caches()
-  // Cleanup leaves zero orphans.
-  live_delete_prewritten_best_effort(lpu_level(rig.target, base_send), paths=tracked_all)
+  live_delete_prewritten_best_effort(lpu_level(rig.target, base_send), open_cat_opt=Some(cat), paths=tracked_all)
   for p in tracked_all {
     debug_assert(!rig.bucket.objects_in(rig.target.bucket).contains(p), "T2 cleaned path " + p)
   }
+
+  // R2 P2-5: real live_publish mid-prewrite unrelated writer; reconcile transport /idx/ PUTs vs ss.pw_leaf_puts & zero orphans.
+  let pin_ref : Array[Option[station_replica::FencePin]] = [None]
+  let (more_files, _) = w8b_bucket_chunks(rig, "lpr-t2-pub", 4)
+  let next_head = w8b_make_head(2L, more_files, [S3_BATCH])
+  let idx_puts : Array[String] = []
+  let idx_put_seen : Map[String, Int] = Map::new()
+  let mut injected = false
+  let send = fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(rig.target.bucket, u)
+    if catalog_write_locks_held() == 0 && m == "PUT" && w8b_is_idx_enc(key) {
+      idx_puts.push(key)
+      idx_put_seen.set(key, idx_put_seen.get(key).unwrap_or(0) + 1)
+      let resp = base_send(m, u, hs, b)
+      if !injected && idx_puts.length() == 1 {
+        injected = true
+        let other = w10j4_open(plain_client, pin_ref)
+        let _ = w8d_mutate_buckets(other, ["B0"], "lpr-t2-side", 1700000004000L)
+      }
+      return resp
+    }
+    base_send(m, u, hs, b)
+  }
+  let ss = S3StepStats::new()
+  let lvl = lpu_level(rig.target, send)
+  let retries : Array[String] = []
+  let got = live_publish(
+    lvl, rig.root, next_head, fn() { Ok(w10j4_open(lvl.client, pin_ref)) },
+    lpr_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    step_stats=Some(ss), on_retry=fn(r, _, _) { retries.push(r) },
+  )
+  debug_assert(got == Ok(0) && injected, "T2 real live_publish converged after mid-prewrite injection")
+  debug_assert(retries.length() == 0, "T2 real live_publish expected 0 full retries, got " + retries.join(","))
+  let vcat = lpu_open(plain_client)
+  let live_objs = rig.bucket.objects_in(rig.target.bucket)
+  let mut live_root_puts = 0
+  let mut live_leaf_puts = 0
+  let final_root_id = match vcat.state { Some(s) => s.root.unwrap_or(""); None => "" }
+  let final_leaf_ids : Map[String, Bool] = Map::new()
+  for p in vcat.pages.keys() { final_leaf_ids.set(vcat.pages[p], true) }
+  for k in idx_puts {
+    let id = dcu_idx_id(k)
+    if id == final_root_id { live_root_puts += 1 }
+    else if final_leaf_ids.contains(id) { live_leaf_puts += 1 }
+    debug_assert(idx_put_seen[k] == 1, "T2 no duplicate PUT for same idx object: " + k)
+  }
+  debug_assert(live_root_puts == 1 && live_leaf_puts >= 1,
+    "T2 classified root/leaf puts: roots=" + live_root_puts.to_string() + " leaves=" + live_leaf_puts.to_string())
+  debug_assert(ss.pw_leaf_puts >= live_leaf_puts && ss.pw_leaf_puts <= idx_puts.length(),
+    "T2 ss.pw_leaf_puts reconciled with transport PUTs: reported=" + ss.pw_leaf_puts.to_string() + " live_leaves=" + live_leaf_puts.to_string() + " total=" + idx_puts.length().to_string())
+  w8d_assert_no_orphan_idx(vcat, live_objs, idx_puts, "T2-pub")
   brd_rm_rf(rig.root)
 }
 

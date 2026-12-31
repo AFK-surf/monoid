@@ -118,13 +118,13 @@ test "R2 P1-2: rebase error/stop cleanup uses CloudBroker delete_retired, abort_
   let pw_unc = live_empty_prewrite()
   pw_unc.all_paths.push(obj_uncertain)
   pw_unc.commit_uncertain = true
-  live_rebase_cleanup_err(level, Some(cat), dummy_plan, pw_unc, [], Map::new())
+  live_rebase_cleanup_err(level, cat, dummy_plan, pw_unc, [], Map::new())
   debug_assert(rig.bucket.objects_in(rig.target.bucket).contains(obj_uncertain), "R2 P1-2 commit_uncertain path preserved")
   debug_assert(abort_deletes[0] == 0, "R2 P1-2 commit_uncertain performed 0 deletes")
   // Normal stop MUST use abort_send to delete unpublished path even when stop_tok is cancelled.
   let pw_stop = live_empty_prewrite()
   pw_stop.all_paths.push(obj_key)
-  live_rebase_cleanup_err(level, Some(cat), dummy_plan, pw_stop, [], Map::new())
+  live_rebase_cleanup_err(level, cat, dummy_plan, pw_stop, [], Map::new())
   debug_assert(!rig.bucket.objects_in(rig.target.bucket).contains(obj_key), "R2 P1-2 stopped cleanup deleted unpublished object via abort_send")
   debug_assert(abort_deletes[0] >= 1 && normal_deletes[0] == 0, "R2 P1-2 used abort_send, not cancelled send")
   brd_rm_rf(rig.root)
@@ -254,7 +254,7 @@ test "R2 P1-2: rebase error/stop cleanup uses CloudBroker delete_retired, abort_
   let bpw = live_empty_prewrite()
   bpw.all_paths.push(bobj)
   let blvl = S3Level::{ client: bclient, key: bcat2.key, base: bcat2.base, stop: host_runtime::CancelToken::new(), sink: Some(bsink) }
-  live_rebase_cleanup_err(blvl, Some(bcat2), bplan, bpw, [], Map::new())
+  live_rebase_cleanup_err(blvl, bcat2, bplan, bpw, [], Map::new())
   debug_assert(gc_calls[0] == 2 && !objects.contains(bobj),
     "R2 P1-2 broker cleanup refreshed fence and deleted via gc/delete: gc_calls=" + gc_calls[0].to_string())
 }
@@ -267,52 +267,100 @@ test "R2 P1-3: next_plan sets inv_refreshed=true so stale deferred absent chunk 
   let plain_client = lpu_level(rig.target, base_send).client
   let pin_ref : Array[Option[station_replica::FencePin]] = [None]
   let c0 = w10j4_open(plain_client, pin_ref)
-  let chunk_bytes = "r2-p13-transcript-chunk-data".to_bytes()
-  let chunk_h = crypto::sha256_hex(chunk_bytes)
-  let chunk_rel = c0.allocate("cas")
-  let chunk_key = live_ok(live_key(c0, "cas", chunk_rel))
-  let chunk_map : Map[String, Int64] = Map::new()
-  chunk_map.set(chunk_h, chunk_bytes.length().to_int64())
-  let head = station_replica::Head::{ ..w8b_make_head(2L, Map::new(), [S3_BATCH]), transcript_files: Some(chunk_map) }
+  // Pick 3 large local files so H and H_ctrl land in distinct c: buckets.
+  let files = rig.parts("lpr-r2-p13-f-", 3, small=false)
+  let fkeys = files.keys()
+  fkeys.sort()
+  let h_target = fkeys[0]
+  let mut h_ctrl = fkeys[1]
+  let b_target = c0.bucket("c:" + h_target)
+  let mut extra_n = 0
+  while c0.bucket("c:" + h_ctrl) == b_target {
+    extra_n += 1
+    let more = rig.parts("lpr-r2-p13-x-" + extra_n.to_string() + "-", 1, small=false)
+    let mk = more.keys()[0]
+    let _ = files.remove(h_ctrl)
+    files.set(mk, more[mk])
+    h_ctrl = mk
+  }
+  debug_assert(c0.bucket("c:" + h_ctrl) != b_target, "H and H_ctrl in distinct buckets")
+  let h_bytes = rw3_read_bytes(rig.paths[h_target])
+  debug_assert(h_bytes.length() > 0, "target local file readable")
+  let h_rel = c0.allocate("cas")
+  let h_key = live_ok(live_key(c0, "cas", h_rel))
+  let h_len = files[h_target]
+  let ctrl_len = files[h_ctrl]
+  let _ = files.remove(h_target)
+  let _ = files.remove(h_ctrl)
+  let tf_map : Map[String, Int64] = Map::new()
+  tf_map.set(h_target, h_len)
+  tf_map.set(h_ctrl, ctrl_len)
+  let head = station_replica::Head::{ ..w8b_make_head(2L, files, [S3_BATCH]), transcript_files: Some(tf_map) }
   let vp = LiveVerifiedPacks::new()
-  vp.prepare(catalog_sweep_seq(rig.target, "w1", ORIGIN))
-  // Seed a concurrent archive commit adding c:H while step 1 believes H is absent.
-  let mut step1_absent = false
+  let fence_key = catalog_fence_key(rig.target, "w1", ORIGIN)
   let mut injected = false
-  let asked_local : Array[String] = []
+  let mut step1_done = false
+  let mut vp_pin_after_s1 = ""
+  let mut h_in_absent_after_s1 = false
+  let mut ctrl_in_absent_after_s1 = false
+  let asked_h_after_s1 = [false]
   let level = lpu_level(rig.target, fn(m, u, hs, b) {
     let key = dcu_url_key(rig.target.bucket, u)
-    if !injected && step1_absent && catalog_write_locks_held() == 0 && m == "PUT" && w8b_is_idx_enc(key) {
+    if !injected && !step1_done && catalog_write_locks_held() == 0 && m == "PUT" && w8b_is_idx_enc(key) {
       injected = true
       let sc = w10j4_open(plain_client, pin_ref)
-      live_ok(ca_s3_put(plain_client, chunk_key, chunk_bytes))
-      live_ok(sc.set("c:" + chunk_h, Some(chunk_rel)))
-      live_ok(sc.set("f:" + chunk_h, Some("1")))
+      let enc = live_ok(station_replica::sfb1_seal(
+        c0.key,
+        station_replica::Sfb1Context::{ ws: "w1", origin: ORIGIN, logical_path: "cas/" + h_target },
+        h_bytes,
+        live_ok(ca_nonce()),
+      ))
+      live_ok(ca_s3_put(plain_client, h_key, enc))
+      live_ok(sc.set("c:" + h_target, Some(h_key)))
+      live_ok(sc.set("f:" + h_target, Some("1")))
       live_ok(sc.commit([], 1700000002000L))
     }
     let resp = base_send(m, u, hs, b)
-    if !step1_absent && m == "HEAD" && key.contains("/objects/cas/") { step1_absent = true }
+    if !step1_done && w10j6b_in_commit_lock(fence_key) && m == "PUT" && key.ends_with("/fence.enc") {
+      step1_done = true
+    }
     resp
   })
-  // Verify direct inv_refreshed=true semantics via live_update_step_reuse:
-  // an old inv_absent entry whose c: page ID changed MUST NOT survive into vp.step.absent.
-  let cat_pre = w10j4_open(plain_client, pin_ref)
-  let old_pages = catalog_copy_row_map(cat_pre.pages)
-  let old_cb = cat_pre.bucket("c:" + chunk_h)
-  let old_pid = old_pages.get(old_cb).unwrap_or("")
-  let sc_add = w10j4_open(plain_client, pin_ref)
-  live_ok(ca_s3_put(plain_client, chunk_key, chunk_bytes))
-  live_ok(sc_add.set("c:" + chunk_h, Some(chunk_rel)))
-  live_ok(sc_add.set("f:" + chunk_h, Some("1")))
-  live_ok(sc_add.commit([], 1700000002000L))
-  let cat_post = w10j4_open(plain_client, pin_ref)
-  let view_post = live_ok(LiveView::new(plain_client, "w1", ORIGIN, cat_post))
-  let vp_pages : Map[String, String] = Map::new()
-  vp_pages.set("p:" + old_cb, old_pid)
-  let rebased_plan = lpr_r2_plan(cat_post, view_post, verified_c_pages=vp_pages, inv_absent=[chunk_h], init_pages=old_pages, inv_refreshed=true)
-  live_update_step_reuse(Some(vp), rebased_plan, Map::new(), cat_post, false, false, true, fn() { 1000L })
-  debug_assert(!vp.step.absent.contains(chunk_h), "R2 P1-3 inv_refreshed=true evicted stale absent chunk H")
-  let _ = level; let _ = head; let _ = asked_local
+  let sources = fn(hs : Array[String]) -> Result[Map[String, String], String] {
+    if step1_done {
+      for h in hs {
+        if h == h_target { asked_h_after_s1[0] = true }
+      }
+    }
+    lpr_sources(rig)(hs)
+  }
+  let mut on_step_calls = 0
+  let got = live_publish(
+    level, rig.root, head, fn() { Ok(w10j4_open(level.client, pin_ref)) },
+    sources, fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    step_ms=0L, step_staged=1L,
+    verified_packs=Some(vp),
+    on_step_progress=fn() {
+      on_step_calls += 1
+      if on_step_calls == 1 {
+        vp_pin_after_s1 = vp.step.pin
+        h_in_absent_after_s1 = vp.step.absent.contains(h_target)
+        ctrl_in_absent_after_s1 = vp.step.absent.contains(h_ctrl)
+        // Drop local source for H before Step 2 runs.
+        let _ = rig.paths.remove(h_target)
+      }
+    },
+  )
+  debug_assert(got == Ok(0) && injected && step1_done,
+    "R2 P1-3 real 2-step live_publish converged: got=" + match got { Ok(n) => "Ok(" + n.to_string() + ")"; Err(e) => "Err(" + e + ")" } +
+    " injected=" + injected.to_string() + " step1_done=" + step1_done.to_string() +
+    " pin=" + vp_pin_after_s1 + " h_abs=" + h_in_absent_after_s1.to_string() +
+    " ctrl_abs=" + ctrl_in_absent_after_s1.to_string() + " asked_h=" + asked_h_after_s1[0].to_string() +
+    " h_in_cat=" + live_ok(lpu_open(plain_client).get("c:" + h_target)).unwrap_or("NONE"))
+  debug_assert(vp_pin_after_s1 != "", "R2 P1-3 vp.step.pin bound after step 1")
+  debug_assert(!h_in_absent_after_s1, "R2 P1-3 inv_refreshed=true evicted H from vp.step.absent")
+  debug_assert(ctrl_in_absent_after_s1, "R2 P1-3 unchanged control H_ctrl stayed in vp.step.absent")
+  debug_assert(!asked_h_after_s1[0], "R2 P1-3 step 2 must not ask local source for H")
   brd_rm_rf(rig.root)
 }
 
@@ -392,6 +440,13 @@ test "R2 P2-3/P2-5/P2-6/tombstone: sweep carry, split leaf pruning, exact pw_lea
   let _ = live_rebase_prune_reuse(accum, None, fresh_pages, Map::new(), Map::new(), 1000L)
   debug_assert(accum.length() == 0, "R2 P2-5 all 6 split leaves pruned from accum_leaves, got " + accum.length().to_string())
 
+  // R2 P2-2: base_page_id == None prefix split pruning ("S0" -> "S00"/"S01" and "" -> "B00").
+  let accum_none : Map[String, PrewrittenLeaf] = Map::new()
+  accum_none.set("S0", PrewrittenLeaf::{ base_page_id: None, rows: Map::new(), children: [("S0", "h")], paths: ["/p/n0"], uploaded_at_ms: 1000L })
+  accum_none.set("", PrewrittenLeaf::{ base_page_id: None, rows: Map::new(), children: [("", "h")], paths: ["/p/n1"], uploaded_at_ms: 1000L })
+  let _ = live_rebase_prune_reuse(accum_none, None, fresh_pages, Map::new(), Map::new(), 1000L)
+  debug_assert(accum_none.length() == 0, "R2 P2-2 base_page_id=None split prefixes pruned, got " + accum_none.length().to_string())
+
   // P2-6: pw_leaf_puts counts only actual leaf uploads (0 when leaves are reused, excludes root PUT).
   let tracked_r1 : Array[String] = []
   let mut puts_r1 = 0
@@ -435,13 +490,20 @@ test "R2 P2-4: LIVE_PRECHECK_RETRY keeps old archive hash so next rebase round r
   let plain_client = lpu_level(rig.target, base_send).client
   let pin_ref : Array[Option[station_replica::FencePin]] = [None]
   let c0 = w10j4_open(plain_client, pin_ref)
+  let v0 = live_ok(LiveView::new(plain_client, "w1", ORIGIN, c0))
+  let before_refs = v0.refs(live_ok(v0.all_heads()))
+  let old_stored_keys = before_refs.stored.keys()
+  old_stored_keys.sort()
+  debug_assert(old_stored_keys.length() > 0, "old head must have stored chunk")
+  let old_ch = old_stored_keys[0]
   let ref_id = crypto::sha256_hex("r2-p24-keep".to_bytes()).slice(0, 32)
   let ref_k = "a:" + ref_id
-  let ref_v = w6c_manifest_json(ref_id, 99, crypto::sha256_hex("r2-p24-chunk".to_bytes()), 16L)
+  let ref_v = w6c_manifest_json(ref_id, 99, old_ch, 16L)
   let extra = rig.parts("lpr-r2-p24-f-", 1, small=false)
   let next_head = w8b_make_head(2L, extra, [S3_BATCH])
   let mut injected = false
-  let mut precheck_mod_bump = false
+  let mut a_page_id = ""
+  let mut precheck_stale_404 = 0
   let mut last_cat : Option[Catalog] = None
   let send = fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
     let key = dcu_url_key(rig.target.bucket, u)
@@ -450,16 +512,15 @@ test "R2 P2-4: LIVE_PRECHECK_RETRY keeps old archive hash so next rebase round r
       let sc = w10j4_open(plain_client, pin_ref)
       live_ok(sc.set(ref_k, Some(ref_v)))
       live_ok(sc.commit([], 1700000006000L))
+      let sc_after = w10j4_open(plain_client, pin_ref)
+      a_page_id = sc_after.pages.get("A").unwrap_or("")
     }
-    let resp = base_send(m, u, hs, b)
-    if injected && !precheck_mod_bump && catalog_write_locks_held() == 0 && m == "GET" && key.contains("/idx/") {
-      // Trigger one LIVE_PRECHECK_RETRY (mod_seq changes during precheck) without changing a: hash again.
-      precheck_mod_bump = true
-      let sc2 = w10j4_open(plain_client, pin_ref)
-      live_ok(sc2.set("x:" + w7a_marker_in_bucket("B0", "r2-p24-retry"), Some(crypto::sha256_hex("r2-p24-v".to_bytes()))))
-      live_ok(sc2.commit([], 1700000007000L))
+    if injected && a_page_id != "" && precheck_stale_404 == 0 && catalog_write_locks_held() == 0 && m == "GET" && key.ends_with("/idx/" + a_page_id + ".enc") {
+      // Deterministically return 404 once on the A page GET to trigger LIVE_PRECHECK_RETRY.
+      precheck_stale_404 += 1
+      return Ok(cb_res(404, Bytes::new(0)))
     }
-    resp
+    base_send(m, u, hs, b)
   }
   let level = lpu_level(rig.target, send)
   let retries : Array[String] = []
@@ -469,11 +530,13 @@ test "R2 P2-4: LIVE_PRECHECK_RETRY keeps old archive hash so next rebase round r
     lpr_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
     on_retry=fn(r, _, _) { retries.push(r) },
   )
-  let _ = c0
-  debug_assert(got == Ok(0) && injected && precheck_mod_bump, "R2 P2-4 converged after precheck retry")
+  debug_assert(got == Ok(0) && injected && precheck_stale_404 >= 1,
+    "R2 P2-4 converged after deterministic LIVE_PRECHECK_RETRY: 404s=" + precheck_stale_404.to_string())
   debug_assert(retries.length() == 0, "R2 P2-4 converged via rebase with 0 full retries, got " + retries.join(","))
   let vcat = lpu_open(plain_client)
   debug_assert(live_ok(vcat.get(ref_k)) == Some(ref_v), "R2 P2-4 concurrent a: ref preserved")
+  let kept_key = ca_archived_object(vcat, "c:" + old_ch)
+  debug_assert(rig.bucket.objects_in(rig.target.bucket).contains(kept_key), "R2 P2-4 referenced old chunk object readable: " + kept_key)
   let lcat = match last_cat { Some(c) => c; None => panic("no last_cat") }
   debug_assert(lcat.last_stats.pw_root == "hit", "R2 P2-4 pw_root=hit, got " + lcat.commit_detail())
   brd_rm_rf(rig.root)
