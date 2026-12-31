@@ -309,6 +309,75 @@ test "whole, outflow_of, outflow_state, outflow_card, valid_history_range, big_g
     None => assert(false)
   }
 
+  // R2: outflow_card keeps up to 8 questions, whitelists top-level and per-item quotes,
+  // and preserves context/optional/allowText/placeholder (dropping placeholder without allowText).
+  let eight_qs : Array[base_codec::Json] = []
+  for i in 0..<9 {
+    let q_fields : Array[(String, base_codec::Json)] = [
+      ("question", base_codec::json_str("Q" + (i + 1).to_string() + "?")),
+      ("context", base_codec::json_str("Ctx " + (i + 1).to_string())),
+      ("quote", base_codec::json_obj([
+        ("ts", base_codec::json_str("1." + (i + 1).to_string())),
+        ("author", base_codec::json_str("Lin")),
+        ("text", base_codec::json_str("Quote " + (i + 1).to_string())),
+        ("role", base_codec::json_str("agent")),
+        ("secret", base_codec::json_str("must-strip")),
+      ])),
+      ("optional", base_codec::json_bool(i % 2 == 0)),
+      ("allowText", base_codec::json_bool(i == 7)),
+      ("placeholder", base_codec::json_str("Note hint")),
+      ("options", base_codec::json_arr([
+        base_codec::json_obj([("label", base_codec::json_str("Yes"))]),
+        base_codec::json_obj([("label", base_codec::json_str("No"))]),
+      ])),
+    ]
+    eight_qs.push(base_codec::json_obj(q_fields))
+  }
+  let rich_qcard = outflow_card(Some(base_codec::json_obj([
+    ("type", base_codec::json_str("questions")),
+    ("title", base_codec::json_str("Eight items")),
+    ("quote", base_codec::json_obj([
+      ("ts", base_codec::json_str("0.9")),
+      ("author", base_codec::json_str("Agent")),
+      ("text", base_codec::json_str("Top quote")),
+      ("internalId", base_codec::json_str("drop-me")),
+    ])),
+    ("questions", base_codec::json_arr(eight_qs)),
+  ])))
+  match rich_qcard {
+    Some(c) => {
+      match readops_core::json_val(c, "quote") {
+        Some(tq) => {
+          assert(readops_chats::mb_json_eq(readops_core::json_val_or_null(tq, "text"), base_codec::json_str("Top quote")))
+          assert(readops_core::json_val(tq, "internalId") is None)
+        }
+        None => assert(false)
+      }
+      match readops_core::json_val(c, "questions") {
+        Some(base_codec::Json::Arr(qs)) => {
+          assert(qs.length() == 8)
+          let q0 = qs[0]
+          assert(readops_chats::mb_json_eq(readops_core::json_val_or_null(q0, "context"), base_codec::json_str("Ctx 1")))
+          assert(readops_chats::mb_json_eq(readops_core::json_val_or_null(q0, "optional"), base_codec::json_bool(true)))
+          assert(readops_core::json_val(q0, "allowText") is None)
+          assert(readops_core::json_val(q0, "placeholder") is None)
+          match readops_core::json_val(q0, "quote") {
+            Some(qq) => {
+              assert(readops_chats::mb_json_eq(readops_core::json_val_or_null(qq, "role"), base_codec::json_str("agent")))
+              assert(readops_core::json_val(qq, "secret") is None)
+            }
+            None => assert(false)
+          }
+          let q7 = qs[7]
+          assert(readops_chats::mb_json_eq(readops_core::json_val_or_null(q7, "allowText"), base_codec::json_bool(true)))
+          assert(readops_chats::mb_json_eq(readops_core::json_val_or_null(q7, "placeholder"), base_codec::json_str("Note hint")))
+        }
+        _ => assert(false)
+      }
+    }
+    None => assert(false)
+  }
+
   let day = 86400000.to_int64()
   assert(valid_history_range(Some((0.to_int64(), day)), 0.to_int64()))
   assert(!valid_history_range(Some((day, 0.to_int64())), 0.to_int64()))

@@ -1,0 +1,1259 @@
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "sfpages"
+import "signals"
+import "ui"
+import "view"
+
+// Shared view shell for the built-in board (`board.pion`) and `views.chat_list` plugin views (`plugin_side_node.pion`):
+// wide/medium/narrow pane bars, right Side Peek chat (`chat_view_beside`), full `Esc` precedence order
+// (IME composition -> selected text -> chat's own Esc -> close Side Peek), `⌘W`, notification landing,
+// keep-alive scroll & Side Peek bound to `PluginView` identity, and conditional attribution bar for third-party plugins.
+
+struct ChatViewHitEval {
+  hit : sfbase::LaneHit
+  measured : Bool
+  inner_clipped_away : Bool
+  inner_card_full : Bool
+  title_full : Bool
+  title_readable : Bool
+  title_partial_ink : Bool
+  card_body_only : Bool
+  c_left : Double
+  c_right : Double
+}
+
+///|
+/// Shared status card for a plugin place in `Loading`, `Offline`, `NoStation`, `Error`, or `Disabled` state
+/// (gives explicit feedback and Retry / Return-to-native exits instead of trapping on a spinner or flashing Settings).
+fn plugin_place_status_node(slot : view::View, src : sfbase::Source, ws : String, status : sfbase::PluginPlaceStatus) -> Unit {
+  let go_native = fn() { sfbase::go_place("chats") |> ignore }
+  slot.box(fn(box) {
+    sf::style_node(box, fn() { ui::style(px=.S5, py=.S4, gap=.S2) }, loc="src/sfdesk/chat_view_shell.pion@stillfail")
+    match status {
+      sfbase::PluginPlaceStatus::Loading =>
+      sf::read_words_node(box, fn() { sf::t("web-pages.plugins.view.loading") }, fn() { sf::caption }, loc="src/sfdesk/chat_view_shell.pion@stillfail") |> ignore
+      sfbase::PluginPlaceStatus::Disabled => {
+        sf::read_words_node(box, fn() { sf::t("web-pages.plugins.view.removed") }, fn() { sf::caption }, loc="src/sfdesk/chat_view_shell.pion@stillfail") |> ignore
+        sf::button_node(box, fn() { sf::t("web-pages.plugins.view.nativeList") }, go_native, tone=.Ghost, loc="src/sfdesk/chat_view_shell.pion@stillfail") |> ignore
+      }
+      sfbase::PluginPlaceStatus::NoStation => {
+        sf::read_words_node(box, fn() { sf::t("web-pages.plugins.view.away") }, fn() { sf::caption }, loc="src/sfdesk/chat_view_shell.pion@stillfail") |> ignore
+        sf::button_node(box, fn() { sf::t("web-pages.plugins.view.nativeList") }, go_native, tone=.Ghost, loc="src/sfdesk/chat_view_shell.pion@stillfail") |> ignore
+      }
+      sfbase::PluginPlaceStatus::Offline(st) => {
+        sf::read_words_node(box, fn() { sf::t("web-pages.plugins.ws.offline", args=[("station", sfbase::plugin_station_display_name(src, ws, st))]) }, fn() { sf::caption }, loc="src/sfdesk/chat_view_shell.pion@stillfail") |> ignore
+        box.box(fn(acts) {
+          sf::style_node(acts, fn() { ui::style(row=true, gap=.S2, pt=.S1) }, loc="src/sfdesk/chat_view_shell.pion@stillfail")
+          sf::button_node(acts, fn() { sf::t("common.retry") }, fn() { sfbase::plugin_place_retry(src, ws, st) }, loc="src/sfdesk/chat_view_shell.pion@stillfail") |> ignore
+          sf::button_node(acts, fn() { sf::t("web-pages.plugins.view.nativeList") }, go_native, tone=.Ghost, loc="src/sfdesk/chat_view_shell.pion@stillfail") |> ignore
+        }, loc="src/sfdesk/chat_view_shell.pion@stillfail")
+        |> ignore
+      }
+      sfbase::PluginPlaceStatus::Error(err_st, msg) => {
+        sf::read_words_node(box, fn() { sf::t("web-pages.plugins.view.failed", args=[("error", msg)]) }, fn() { sf::body.then(sf::bad) }, loc="src/sfdesk/chat_view_shell.pion@stillfail") |> ignore
+        box.box(fn(acts) {
+          sf::style_node(acts, fn() { ui::style(row=true, gap=.S2, pt=.S1) }, loc="src/sfdesk/chat_view_shell.pion@stillfail")
+          sf::button_node(acts, fn() { sf::t("common.retry") }, fn() { sfbase::plugin_place_retry(src, ws, err_st) }, loc="src/sfdesk/chat_view_shell.pion@stillfail") |> ignore
+          sf::button_node(acts, fn() { sf::t("web-pages.plugins.view.nativeList") }, go_native, tone=.Ghost, loc="src/sfdesk/chat_view_shell.pion@stillfail") |> ignore
+        }, loc="src/sfdesk/chat_view_shell.pion@stillfail")
+        |> ignore
+      }
+      sfbase::PluginPlaceStatus::Ready(_) => ()
+    }
+  }, loc="src/sfdesk/chat_view_shell.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// Main content width available to a full-width chat-list view (board or `views.chat_list`) in window width `ww`.
+fn chat_view_width(src : sfbase::Source, w : sfbase::Workspace, ww : Double) -> Double {
+  ww - fold_target(src, w, ww).1.col
+}
+
+///|
+/// The workspace whose active full-width view currently has room for a right Side Peek chat.
+fn chat_view_beside_room(src : sfbase::Source, ww : Double, active : () -> Bool) -> Option[sfbase::Workspace] {
+  guard !wide.tape.get() && active() && sfbase::workspace_in_view(src).0 is Some(w) &&
+  chat_view_width(src, w, ww) >= sfpages::board_beside_from else {
+    return Option::None
+  }
+  Some(w)
+}
+
+///|
+/// Open chat `r` beside an active full-width view from a notification (never toggles closed if already open).
+pub fn chat_view_notice_open(
+  src : sfbase::Source,
+  r : sfbase::ChatRef,
+  ww : Double,
+  active : () -> Bool,
+  set_pick : (Option[sfbase::ChatRef]) -> Unit,
+) -> Bool {
+  guard chat_view_beside_room(src, ww, active) is Some(w) && settings::workspace_of(r.station) == w.id else { return false }
+  set_pick(Some(r))
+  true
+}
+
+///|
+/// Full `Esc` order for Side Peek: IME composition -> selected text -> chat's own `Esc` -> close right Side Peek.
+/// Returns `true` when `Esc` was consumed.
+fn chat_view_escape(
+  src : sfbase::Source,
+  ww : Double,
+  pick : Option[sfbase::ChatRef],
+  active : () -> Bool,
+  on_close : () -> Unit,
+) -> Bool {
+  guard pick is Option::Some(r) && chat_view_beside_room(src, ww, active) is Some(_) else { return false }
+  if sfpages::any_composer_composing() {
+    return false
+  }
+  if sfbase::pk.ts != "" {
+    sfbase::pick_clear()
+  } else if sfpages::chat_esc_stop(src, r) {
+    ()
+  } else {
+    on_close()
+  }
+  true
+}
+
+///|
+/// Shared top bar frame for a full-width view in the Large pane off the tape.
+fn chat_view_pane_bar(
+  parent : view::View,
+  src : sfbase::Source,
+  split_open : () -> Bool,
+  make : (view::View) -> Unit,
+  loc? : String,
+) -> Unit {
+  let loc = match loc { Some(l) => l, None => "src/sfdesk/chat_view_shell.pion@stillfail" }
+  let ends = pane_chat_bar_ends(src, parent)
+  let high = fn() { sf::wide_bar_h() + (ends.over)() }
+  parent.box(fn(held) {
+    held
+    .row(.Is(true), loc=loc)
+    .shrink(.Is(0.0), loc=loc)
+    .height(.By(fn() { Some(high()) }), loc=loc)
+    .offset(.By(fn() { (sf::dmin(0.0, (ends.margins)().0), 0.0) }), loc=loc)
+    |> ignore
+    bar_room_node(held, fn() { sf::dmax(0.0, (ends.margins)().0) })
+    held.box(fn(bar) {
+      bar
+      .row(.Is(true), loc=loc)
+      .grow(.Is(1.0), loc=loc)
+      .min_width(.Is(Some(0.0)), loc=loc)
+      .lines_up(.Is(Some(.Middle)), loc=loc)
+      .padding(.By(fn() { (0.0, (ends.over)(), 0.0, 1.0) }), loc=loc)
+      .presses(.Is(true))
+      .moves_window(.By(ui::window_inset_now))
+      |> ignore
+      bar_room_node(bar, fn() { (ends.start)(true) })
+      bar.box(fn(inner) {
+        inner.row(.Is(true), loc=loc).grow(.Is(1.0), loc=loc).shrink(.Is(1.0), loc=loc).basis(.Is(Some(0.0)), loc=loc).min_width(.Is(Some(0.0)), loc=loc).lines_up(.Is(Some(.Middle)), loc=loc) |> ignore
+        make(inner)
+      }, loc=loc)
+      |> ignore
+      bar_room_node(bar, fn() { (ends.end)(split_open(), true) })
+    }, loc=loc)
+    |> ignore
+    bar_room_node(held, fn() {
+      let (ml, mr) = (ends.margins)()
+      mr + sf::dmin(0.0, ml)
+    })
+  }, loc=loc)
+  |> ignore
+}
+
+///|
+/// Shared top bar frame for a full-width view in the Medium tape page panel.
+fn chat_view_tape_bar(parent : view::View, make : (view::View) -> Unit, loc? : String) -> Unit {
+  let loc = match loc { Some(l) => l, None => "src/sfdesk/chat_view_shell.pion@stillfail" }
+  let corners = fn() {
+    let side = tape_shown_side()
+    let under = if side is Option::None { tape_room_now().under } else { 0.0 }
+    beside_column(tape_pane_corners(TapePane::Page, side is Some(_)), under)
+  }
+  parent.box(fn(bar) {
+    bar
+    .row(.Is(true), loc=loc)
+    .shrink(.Is(0.0), loc=loc)
+    .height(.By(fn() { Some(pane_bar_h()) }), loc=loc)
+    .padding(.By(fn() { (0.0, ui::Space::px(sf::tape_bar_over_room()), 0.0, 1.0) }), loc=loc)
+    .lines_up(.Is(Some(.Middle)), loc=loc)
+    .hides(.By(fn() { wide.tape_at.get() != Page }), loc=loc)
+    |> ignore
+    bar_room_node(bar, fn() { tape_bar_start_room(corners(), true) })
+    bar.box(fn(inner) {
+      inner.row(.Is(true), loc=loc).grow(.Is(1.0), loc=loc).shrink(.Is(1.0), loc=loc).basis(.Is(Some(0.0)), loc=loc).min_width(.Is(Some(0.0)), loc=loc).lines_up(.Is(Some(.Middle)), loc=loc) |> ignore
+      make(inner)
+    }, loc=loc)
+    |> ignore
+    bar_room_node(bar, fn() { tape_bar_end_room(corners(), side=sf::button_height()) })
+  }, loc=loc)
+  |> ignore
+}
+
+///|
+/// Shared right Side Peek chat pane (no static divider line; edge line appears only on hover/focus/drag).
+fn chat_view_beside(
+  s : view::View,
+  src : sfbase::Source,
+  r : sfbase::ChatRef,
+  tips : sf::TipLayer,
+  serial : Int,
+  on_expand? : () -> Unit,
+  on_close? : () -> Unit,
+  allow_focus? : () -> Bool,
+) -> Unit {
+  s.row(.Is(true), loc="src/sfdesk/chat_view_shell.pion@stillfail").grow(.Is(1.0), loc="src/sfdesk/chat_view_shell.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/chat_view_shell.pion@stillfail").ground(.By(fn() { sf::theme().p.bg }), loc="src/sfdesk/chat_view_shell.pion@stillfail") |> ignore
+  let ends = pane_chat_bar_ends(src, s)
+  s.box(fn(col) {
+    col.grow(.Is(1.0), loc="src/sfdesk/chat_view_shell.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/chat_view_shell.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/chat_view_shell.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/chat_view_shell.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/chat_view_shell.pion@stillfail") |> ignore
+    col.box(fn(page) {
+      page.grow(.Is(1.0), loc="src/sfdesk/chat_view_shell.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/chat_view_shell.pion@stillfail") |> ignore
+      board_beside_page(page, src, r, tips, serial, allow_focus?=allow_focus)
+    }, loc="src/sfdesk/chat_view_shell.pion@stillfail")
+    |> ignore
+    let high = fn() { chat_bar_room(in_pane=false) }
+    col.box(fn(bar) {
+      bar
+      .over(.Is(true), loc="src/sfdesk/chat_view_shell.pion@stillfail")
+      .height(.By(fn() { Some(high()) }), loc="src/sfdesk/chat_view_shell.pion@stillfail")
+      .row(.Is(true), loc="src/sfdesk/chat_view_shell.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_view_shell.pion@stillfail")
+      .padding(.By(fn() { (0.0, (ends.over)(), 0.0, 1.0) }), loc="src/sfdesk/chat_view_shell.pion@stillfail")
+      .presses(.Is(true))
+      .moves_window(.By(ui::window_inset_now))
+      |> ignore
+      sf::top_scroll_edge_by_node(bar, fn(_) { high() + 16.0 }, fn(_) { if ui::glass_edge_solid() { 16.0 } else { high() + 16.0 } }, fn(_) { sf::theme().p.bg }, from_top=true, shield=true, loc="src/sfdesk/chat_view_shell.pion@stillfail")
+      |> ignore
+      bar.box(fn(inner) {
+        inner
+        .row(.Is(true), loc="src/sfdesk/chat_view_shell.pion@stillfail")
+        .grow(.Is(1.0), loc="src/sfdesk/chat_view_shell.pion@stillfail")
+        .basis(.Is(Some(0.0)), loc="src/sfdesk/chat_view_shell.pion@stillfail")
+        .min_width(.Is(Some(0.0)), loc="src/sfdesk/chat_view_shell.pion@stillfail")
+        .gap(.Is(8.0), loc="src/sfdesk/chat_view_shell.pion@stillfail")
+        .lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_view_shell.pion@stillfail")
+        .padding(.By(fn() {
+          let end = (ends.end)(false, false)
+          let start_in = (if ui::window_keys_own_now() { bar_in } else { end }) + (sf::icon_button_side - 16.0) / 2.0
+          (start_in, 0.0, end, 0.0)
+        }), loc="src/sfdesk/chat_view_shell.pion@stillfail")
+        |> ignore
+        inner.box(fn(t) {
+          t.grow(.Is(1.0), loc="src/sfdesk/chat_view_shell.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/chat_view_shell.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/chat_view_shell.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/chat_view_shell.pion@stillfail") |> ignore
+          sf::words_node(t, fn() {
+            match sfbase::chat_view_now(src, r) {
+              Some(v) => v.title
+              Option::None => r.title
+            }
+          }, fn() { beside_title_look }, loc="src/sfdesk/chat_view_shell.pion@stillfail") |> ignore
+        }, loc="src/sfdesk/chat_view_shell.pion@stillfail")
+        |> ignore
+        sf::bar_pill_group_node(inner, height=sf::bar_group_h(), pad=sf::bar_group_pad, keys=sf::bar_key_side(), gap=2.0, adaptive=true, fn(pill) {
+          sf::icon_button_node(pill, "expand", fn() { sf::t("web-main.board.full") }, fn() {
+            match on_expand {
+              Some(f) => f()
+              Option::None => {
+                sfbase::board_set(src, false)
+                sfbase::open_page(.Chat(r))
+              }
+            }
+          }, tips=tips, loc="src/sfdesk/chat_view_shell.pion@stillfail")
+          |> ignore
+          sf::icon_button_node(pill, "close", fn() { sf::t("web-main.board.close") }, fn() {
+            match on_close {
+              Some(f) => f()
+              Option::None => sfbase::board_pick.set(Option::None)
+            }
+          }, tips=tips, loc="src/sfdesk/chat_view_shell.pion@stillfail")
+          |> ignore
+        }, loc="src/sfdesk/chat_view_shell.pion@stillfail")
+        |> ignore
+      }, loc="src/sfdesk/chat_view_shell.pion@stillfail")
+      |> ignore
+    }, loc="src/sfdesk/chat_view_shell.pion@stillfail")
+    |> ignore
+  }, loc="src/sfdesk/chat_view_shell.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// Shared shell hosting a `views.chat_list` plugin view on the exact same Side Peek split, resize/reset,
+/// width persistence, keep-alive scroll/selection, `⌘W`, and `Esc` precedence order as the built-in board.
+/// Shows a compact host attribution bar only when `is_builtin` is false.
+fn chat_view_host_shell(
+  s : view::View,
+  src : sfbase::Source,
+  tips : sf::TipLayer,
+  ws : String,
+  id : String,
+  view_id : String,
+  stint : () -> Int,
+  is_builtin~ : Bool = false,
+) -> Unit {
+  let place = "plugin:" + id + "/" + view_id
+  let bound_view_ref : signals::Ref[Option[sfbase::PluginView]] = signals::ref_new(Option::None)
+  let bound_view_ver : signals::Signal[Int] = signals::signal(0)
+  let bound_install_gen : signals::Ref[Int] = signals::ref_new(-1)
+  let bound_entry : signals::Ref[String] = signals::ref_new("")
+  let set_bound_view = fn(ov : Option[sfbase::PluginView]) {
+    bound_view_ref.v = ov
+    match ov {
+      Some(v) => {
+        bound_install_gen.v = v.install_gen.untracked()
+        bound_entry.v = sfbase::plugin_view_entry(v)
+      }
+      Option::None => {
+        bound_install_gen.v = -1
+        bound_entry.v = ""
+      }
+    }
+    bound_view_ver.set(bound_view_ver.untracked() + 1)
+  }
+  let split_handle : signals::Ref[Option[sfpages::ChatViewSplitHandle]] = signals::ref_new(Option::None)
+  let content_w : signals::Signal[Double] = signals::signal(0.0)
+  let prev_cw : signals::Ref[Double] = signals::ref_new(0.0)
+  // Per-`lanes` block live pull closure: `lane_id -> () -> (total_w, live_mounted_selected_hits)`.
+  let lanes_state : collections::OrderedMap[Int, () -> (Double, Array[sfbase::LaneHit])] = collections::ordered_map_new()
+  let reconcile_armed : signals::Ref[Bool] = signals::ref_new(false)
+  let reconcile_cancel : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  let pending_restore : signals::Ref[Option[(String, Int, Double)]] = signals::ref_new(Option::None)
+  let last_reconciled_follow_seq : signals::Ref[Int] = signals::ref_new(-1)
+  let retry_seq : signals::Ref[Int] = signals::ref_new(-1)
+  let unmeasured_retries : signals::Ref[Int] = signals::ref_new(0)
+  let prev_win_h : signals::Ref[Double] = signals::ref_new(signals::untracked(fn() { s.window_h() }))
+  let across = view::Scroll::across()
+  let prog_put_x = fn(x : Double) {
+    match split_handle.v {
+      Some(h) => (h.prog_put)(x)
+      Option::None => across.put(x)
+    }
+  }
+  let install_matches = fn(v : sfbase::PluginView) -> Bool {
+    let cur_gen = v.install_gen.untracked()
+    let cur_entry = sfbase::plugin_view_entry(v)
+    bound_install_gen.v == cur_gen && (bound_entry.v == "" || cur_entry == "" || bound_entry.v == cur_entry)
+  }
+  let clear_kept_scroll = fn(v : sfbase::PluginView) {
+    v.kept_scroll_opt.v = Option::None
+    v.kept_scroll_x.v = 0.0
+    v.kept_scroll_entry.v = ""
+    v.kept_scroll_gen.v = 0
+  }
+  let enter_auto_follow = fn(v : sfbase::PluginView, key : String) {
+    if split_handle.v is Some(h) {
+      (h.cancel_glide_revert)()
+    }
+    v.follow_chat.set(Some(key))
+    v.follow_seq.set(v.follow_seq.untracked() + 1)
+  }
+  let enter_manual = fn(v : sfbase::PluginView) {
+    if v.follow_chat.untracked() is Some(_) {
+      v.follow_chat.set(Option::None)
+    }
+  }
+  let reset_for_new_install = fn(v : sfbase::PluginView) {
+    pending_restore.v = Option::None
+    v.clicked_card.v = Option::None
+    enter_manual(v)
+    if split_handle.v is Some(h) {
+      (h.cancel_glide)()
+    }
+    prog_put_x(0.0)
+    bound_install_gen.v = v.install_gen.untracked()
+    bound_entry.v = sfbase::plugin_view_entry(v)
+  }
+  let width = fn() {
+    let ww = s.window_w()
+    match sfbase::workspace_in_view(src).0 {
+      Some(w) => chat_view_width(src, w, ww)
+      Option::None => ww
+    }
+  }
+  let wide_room = fn() { !wide.tape.get() && width() >= sfpages::board_beside_from }
+  let active = fn() { sfbase::app.nav.top() == sfbase::Page::Place(place) }
+  let max_scroll = fn(vis_w : Double) -> Double {
+    let cw = signals::untracked(fn() { content_w.get() })
+    let total = if cw > 0.0 { cw + 32.0 } else { 0.0 }
+    sf::dmax(0.0, total - vis_w)
+  }
+  let split_ref_untracked_ok = fn(ov : Option[sfbase::PluginView]) -> Bool {
+    match ov {
+      Some(v) if v.detail_confirmed.untracked() && v.state.untracked() is sfbase::PluginViewState::Live => v.kept_split.untracked() is Some(_)
+      _ => false
+    }
+  }
+  let current_vis_w = fn() -> Double {
+    let w = width()
+    if signals::untracked(wide_room) && split_ref_untracked_ok(bound_view_ref.v) {
+      let bw = match split_handle.v {
+        Some(h) => signals::untracked(h.beside_w)
+        Option::None => sfbase::board_chat_w_of(src)
+      }
+      w - bw - sf::handle_out
+    } else {
+      w
+    }
+  }
+  let write_kept_scroll = fn(v : sfbase::PluginView, x : Double) {
+    let entry = sfbase::plugin_view_entry(v)
+    if v.detail_confirmed.untracked() && v.state.untracked() is sfbase::PluginViewState::Live && entry != "" && install_matches(v) {
+      let cx = sf::dmax(0.0, x)
+      v.kept_scroll_opt.v = Some(cx)
+      v.kept_scroll_x.v = cx
+      v.kept_scroll_entry.v = entry
+      v.kept_scroll_gen.v = v.install_gen.untracked()
+    }
+  }
+  let kept_scroll_for_install = fn(v : sfbase::PluginView, cur_entry : String, cur_gen : Int) -> Option[Double] {
+    match v.kept_scroll_opt.v {
+      Some(kx) if cur_entry != "" && v.kept_scroll_entry.v == cur_entry && v.kept_scroll_gen.v == cur_gen => Some(kx)
+      _ => Option::None
+    }
+  }
+  let aggregate_lanes = fn() -> (Double, Array[sfbase::LaneHit]) {
+    let mut most = 0.0
+    let all_hits : Array[sfbase::LaneHit] = []
+    let it = collections::ordered_map_iter_lazy(lanes_state)
+    while true {
+      match (it.next)() {
+        Some((_, pull)) => {
+          let (w, hits) = pull()
+          if w > most { most = w }
+          for h in hits {
+            all_hits.push(h)
+          }
+        }
+        Option::None => break
+      }
+    }
+    (most, all_hits)
+  }
+  // Evaluates a mounted `LaneHit` once per layout pass, calling `(h.geom)()` exactly once.
+  let eval_hit = fn(
+    h : sfbase::LaneHit,
+    cur_phys_x : Double,
+    vp : (Double, Double, Double, Double),
+    body_line_h : Double,
+  ) -> ChatViewHitEval {
+    let (vx, vy, vw, vh) = vp
+    let (c_box, t_box, clip_opt) = (h.geom)()
+    let (cx, cy, cw, ch) = c_box
+    let (tx, ty, tw, th) = t_box
+    if vw <= 0.0 || vh <= 0.0 || cw <= 0.0 || ch <= 0.0 {
+      return ChatViewHitEval::{
+        hit: h,
+        measured: false,
+        inner_clipped_away: false,
+        inner_card_full: false,
+        title_full: false,
+        title_readable: false,
+        title_partial_ink: false,
+        card_body_only: false,
+        c_left: h.start,
+        c_right: h.end - 32.0,
+      }
+    }
+    let (inner_clipped_away, inner_card_full, icx0, icy0, icx1, icy1, has_clip, kx0, ky0, kx1, ky1) = match clip_opt {
+      Option::None => (false, true, cx, cy, cx + cw, cy + ch, false, 0.0, 0.0, 0.0, 0.0)
+      Some((ckx0, cky0, ckx1, cky1)) => {
+        if ckx1 <= ckx0 || cky1 <= cky0 {
+          (true, false, 0.0, 0.0, 0.0, 0.0, true, ckx0, cky0, ckx1, cky1)
+        } else {
+          let x0 = sf::dmax(cx, ckx0)
+          let y0 = sf::dmax(cy, cky0)
+          let x1 = sf::dmin(cx + cw, ckx1)
+          let y1 = sf::dmin(cy + ch, cky1)
+          if x1 <= x0 || y1 <= y0 {
+            (true, false, 0.0, 0.0, 0.0, 0.0, true, ckx0, cky0, ckx1, cky1)
+          } else {
+            let card_inner_ok = x0 <= cx + 1.0 && y0 <= cy + 1.0 && x1 >= cx + cw - 1.0 && y1 >= cy + ch - 1.0
+            (false, card_inner_ok, x0, y0, x1, y1, true, ckx0, cky0, ckx1, cky1)
+          }
+        }
+      }
+    }
+    if inner_clipped_away {
+      return ChatViewHitEval::{
+        hit: h,
+        measured: true,
+        inner_clipped_away: true,
+        inner_card_full: false,
+        title_full: false,
+        title_readable: false,
+        title_partial_ink: false,
+        card_body_only: false,
+        c_left: h.start,
+        c_right: h.end - 32.0,
+      }
+    }
+    let (title_full, title_readable, title_partial_ink) = {
+      let raw_lines = (h.title_lines)()
+      let lines : Array[(Double, Double, Double, Double)] = if !raw_lines.is_empty() {
+        raw_lines
+      } else if tw > 0.0 && th > 0.0 {
+        [(tx, ty, tw, th)]
+      } else {
+        []
+      }
+      if lines.is_empty() {
+        (false, false, false)
+      } else {
+        let mut all_full = true
+        let mut any_readable = false
+        let mut any_partial_ink = false
+        for ln in lines {
+          let (lx, ly, lw, lh) = ln
+          if lw <= 0.0 || lh <= 0.0 {
+            all_full = false
+            continue
+          }
+          let ilx0 = if has_clip { sf::dmax(lx, kx0) } else { lx }
+          let ily0 = if has_clip { sf::dmax(ly, ky0) } else { ly }
+          let ilx1 = if has_clip { sf::dmin(lx + lw, kx1) } else { lx + lw }
+          let ily1 = if has_clip { sf::dmin(ly + lh, ky1) } else { ly + lh }
+          let l_inner_full = ilx0 <= lx + 1.0 && ily0 <= ly + 1.0 && ilx1 >= lx + lw - 1.0 && ily1 >= ly + lh - 1.0
+          let l_outer_full = ly >= vy - 1.0 && ly + lh <= vy + vh + 1.0
+          if !l_inner_full || !l_outer_full {
+            all_full = false
+          }
+          let vis_lw = sf::dmax(0.0, ilx1 - ilx0)
+          let line_h = if body_line_h > 0.0 { sf::dmin(lh, body_line_h) } else { lh }
+          let vpad = sf::dmin(lh * 0.22, line_h * 0.22)
+          let ink_y0 = sf::dmax(ly + vpad, if has_clip { ky0 } else { ly + vpad })
+          let ink_y1 = sf::dmin(ly + lh - vpad, if has_clip { ky1 } else { ly + lh - vpad })
+          let vis_ink_h = sf::dmax(0.0, sf::dmin(ink_y1, vy + vh) - sf::dmax(ink_y0, vy))
+          let w_ok = vis_lw >= sf::dmin(lw, line_h * 0.45)
+          if w_ok && vis_ink_h >= line_h * 0.25 {
+            any_readable = true
+          }
+          if w_ok && vis_ink_h > 1.5 {
+            any_partial_ink = true
+          }
+        }
+        let readable = !all_full && any_readable
+        let partial_ink = !all_full && !readable && any_partial_ink
+        (all_full, readable, partial_ink)
+      }
+    }
+    let card_vok = sf::dmin(icy1, vy + vh) - sf::dmax(icy0, vy) > sf::dmin(18.0, (icy1 - icy0) * 0.5)
+    let card_body_only = !title_full && !title_readable && !title_partial_ink && card_vok
+    let c_left = cur_phys_x + (icx0 - vx)
+    let c_right = cur_phys_x + (icx1 - vx)
+    ChatViewHitEval::{
+      hit: h,
+      measured: true,
+      inner_clipped_away: false,
+      inner_card_full: inner_card_full,
+      title_full: title_full,
+      title_readable: title_readable,
+      title_partial_ink: title_partial_ink,
+      card_body_only: card_body_only,
+      c_left: c_left,
+      c_right: c_right,
+    }
+  }
+  let eval_target_x = fn(ev : ChatViewHitEval, now : Double, vis_w : Double, exp_most : Double) -> Double {
+    let to_raw = if ev.measured && !ev.inner_clipped_away {
+      if ev.c_left >= now - 0.5 && ev.c_right <= now + vis_w + 0.5 {
+        now
+      } else if ev.c_left < now {
+        ev.c_left - 16.0
+      } else {
+        sf::dmin(ev.c_left - 16.0, ev.c_right + 16.0 - vis_w)
+      }
+    } else {
+      let h = ev.hit
+      if h.start < now { h.start } else if h.end > now + vis_w { sf::dmin(h.start, h.end - vis_w) } else { now }
+    }
+    sf::dclamp(to_raw, 0.0, exp_most)
+  }
+  // Strict tiered ranking across cached `ChatViewHitEval` entries:
+  // Tier 4 (full title) > Tier 3 (readable partial title) > Tier 2 (partial ink) > Tier 1 (card body only) > Tier 0 (fallback).
+  // Within each tier: clicked > horizontally in view > smallest scroll distance.
+  let pick_best_eval = fn(
+    evals : Array[ChatViewHitEval],
+    clicked : Option[(String, String)],
+    now : Double,
+    vis_w : Double,
+    exp_most : Double,
+  ) -> Option[(ChatViewHitEval, Double)] {
+    if evals.length() == 0 { return Option::None }
+    let mut best_rank = -99
+    let mut best_dist = 0.0
+    let mut best : Option[(ChatViewHitEval, Double)] = Option::None
+    for ev in evals {
+      let h = ev.hit
+      let is_clicked = match clicked {
+        Some((cid, ck)) => h.instance_id == cid && h.key == ck
+        Option::None => false
+      }
+      let hok = ev.measured && !ev.inner_clipped_away && ev.c_left >= now - 0.5 && ev.c_right <= now + vis_w + 0.5
+      let rank = if ev.title_full {
+        if is_clicked { 12 } else if hok { 11 } else { 10 }
+      } else if ev.title_readable {
+        if is_clicked { 9 } else if hok { 8 } else { 7 }
+      } else if ev.title_partial_ink {
+        if is_clicked { 6 } else if hok { 5 } else { 4 }
+      } else if ev.card_body_only {
+        if is_clicked { 3 } else if hok { 2 } else { 1 }
+      } else if ev.measured && !ev.inner_clipped_away && ev.inner_card_full {
+        0
+      } else if ev.measured && !ev.inner_clipped_away {
+        -1
+      } else if ev.measured {
+        -2
+      } else {
+        -3
+      }
+      let to = eval_target_x(ev, now, vis_w, exp_most)
+      let d = (to - now).abs()
+      if rank > best_rank || (rank == best_rank && d < best_dist) {
+        best_rank = rank
+        best_dist = d
+        best = Some((ev, to))
+      }
+    }
+    best
+  }
+  let split_ref_get = fn() -> Option[sfbase::ChatRef] {
+    let _ = bound_view_ver.get()
+    match bound_view_ref.v {
+      Some(v) if v.detail_confirmed.get() && v.state.get() is sfbase::PluginViewState::Live => v.kept_split.get()
+      _ => Option::None
+    }
+  }
+  let split_ref_untracked = fn() -> Option[sfbase::ChatRef] {
+    match bound_view_ref.v {
+      Some(v) if v.detail_confirmed.untracked() && v.state.untracked() is sfbase::PluginViewState::Live => v.kept_split.untracked()
+      _ => Option::None
+    }
+  }
+  let set_split = fn(r : Option[sfbase::ChatRef]) {
+    match bound_view_ref.v {
+      Some(v) => {
+        v.kept_split.set(r)
+        v.selected_chat.set(match r {
+          Some(c) => c.station + "/" + c.session
+          Option::None => ""
+        })
+      }
+      Option::None => ()
+    }
+  }
+  let clear_split = fn() {
+    match bound_view_ref.v {
+      Some(v) => {
+        v.clicked_card.v = Option::None
+        if !install_matches(v) {
+          reset_for_new_install(v)
+        } else {
+          enter_manual(v)
+        }
+      }
+      Option::None => ()
+    }
+    set_split(Option::None)
+  }
+  let go_native = fn() {
+    clear_split()
+    sfbase::go_place("chats") |> ignore
+  }
+  let try_restore_scroll = fn() {
+    guard pending_restore.v is Some((exp_entry, exp_gen, target_x)) else { return }
+    guard bound_view_ref.v is Some(v) else { return }
+    guard v.detail_confirmed.untracked() && v.state.untracked() is sfbase::PluginViewState::Live else { return }
+    let cur_entry = sfbase::plugin_view_entry(v)
+    let cur_gen = v.install_gen.untracked()
+    if !install_matches(v) || (cur_entry != "" && (cur_entry != exp_entry || cur_gen != exp_gen)) {
+      reset_for_new_install(v)
+      clear_kept_scroll(v)
+      return
+    }
+    guard cur_entry == exp_entry && cur_gen == exp_gen else { return }
+    let cw = signals::untracked(fn() { content_w.get() })
+    guard cw > 0.0 && across.is_mounted() else { return }
+    let exp_most = max_scroll(current_vis_w())
+    let actual_most = signals::untracked(fn() { across.most() })
+    let layout_ready = if exp_most <= 0.5 { actual_most <= 2.0 } else { (actual_most - exp_most).abs() <= 2.0 }
+    guard layout_ready else { return }
+    pending_restore.v = Option::None
+    let clamped = sf::dclamp(target_x, 0.0, actual_most)
+    prog_put_x(clamped)
+    write_kept_scroll(v, clamped)
+  }
+  // Single reconciliation pass after layout settles: aggregates all live `lanes` blocks and drives
+  // either `AutoFollow(chat_key)` (stateless, re-evaluated on every layout/DATA update until Manual)
+  // or `Manual` (clamps saved `Option[Double]` without snapping away from reading position).
+  let schedule_reconcile_ref : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  let reconcile_scroll = fn() {
+    let (most, all_hits) = aggregate_lanes()
+    let was = prev_cw.v
+    prev_cw.v = most
+    let ov = bound_view_ref.v
+    let live_ok = match ov {
+      Some(v) => v.detail_confirmed.untracked() && v.state.untracked() is sfbase::PluginViewState::Live && install_matches(v)
+      Option::None => false
+    }
+    if most <= 0.0 {
+      if content_w.untracked() != 0.0 {
+        content_w.set(0.0)
+      }
+      if split_handle.v is Some(h) {
+        (h.cancel_glide)()
+      }
+      prog_put_x(0.0)
+      return
+    }
+    // Check whether we are entering wide layout from compact/empty or resizing wide columns on same install.
+    let w_now = signals::untracked(width)
+    let is_compact = w_now < 720.0
+    if live_ok && ov is Some(v) && !is_compact {
+      let cur_entry = sfbase::plugin_view_entry(v)
+      let cur_gen = v.install_gen.untracked()
+      let is_follow = v.follow_chat.untracked() is Some(_) && signals::untracked(wide_room) && split_ref_untracked() is Some(_)
+      if was <= 0.0 {
+        if !is_follow && pending_restore.v is Option::None {
+          match kept_scroll_for_install(v, cur_entry, cur_gen) {
+            Some(kx) => pending_restore.v = Some((cur_entry, cur_gen, kx))
+            Option::None => ()
+          }
+        }
+      } else if most != was && !is_follow {
+        if split_handle.v is Some(h) {
+          (h.cancel_glide)()
+        }
+        let cur_target = match pending_restore.v {
+          Some((ee, eg, tx)) if ee == cur_entry && eg == cur_gen => Some(tx)
+          _ =>
+          match kept_scroll_for_install(v, cur_entry, cur_gen) {
+            Some(kx) => Some(kx)
+            Option::None => Some(across.at(s.tree))
+          }
+        }
+        match cur_target {
+          Some(tx) if cur_entry != "" => pending_restore.v = Some((cur_entry, cur_gen, tx))
+          _ => ()
+        }
+        if most < was {
+          let cur = sf::dclamp(across.at(s.tree), 0.0, sf::dmax(0.0, most + 32.0 - current_vis_w()))
+          prog_put_x(cur)
+        }
+      }
+    }
+    if content_w.untracked() != most {
+      content_w.set(most)
+    }
+    if is_compact {
+      if split_handle.v is Some(h) {
+        (h.cancel_glide)()
+      }
+      prog_put_x(0.0)
+      return
+    }
+    guard live_ok && ov is Some(v) && split_handle.v is Some(h) else { return }
+    let vis_w = current_vis_w()
+    let exp_most = max_scroll(vis_w)
+    let is_follow = v.follow_chat.untracked() is Some(_) && signals::untracked(wide_room) && split_ref_untracked() is Some(_)
+    if is_follow {
+      let cur_seq = v.follow_seq.untracked()
+      // Initialize `unmeasured_retries` at most once per `follow_seq`, BEFORE any early return,
+      // so repeated `after_layout` passes never reset the counter and spin.
+      if cur_seq != retry_seq.v {
+        retry_seq.v = cur_seq
+        unmeasured_retries.v = 0
+      }
+      let new_follow_req = cur_seq != last_reconciled_follow_seq.v
+      let vp = (h.viewport_rect)()
+      if vp.2 <= 0.0 || vp.3 <= 0.0 {
+        // Zero-sized viewport: wait for actual size change instead of looping `after_layout`.
+        return
+      }
+      let cur_phys_x = sf::dclamp((h.across_now)(), 0.0, exp_most)
+      let cur_gliding = (h.is_gliding)()
+      let body_line_h = signals::untracked(fn() {
+        let scale = s.tree.words_scale_of(s.id())
+        ui::host_words_measure("Ag", ui::style_words(ui::text_style(size=.Body, wrap=false)), -1.0, scale).1
+      })
+      let mut any_measured = false
+      let mut any_unmeasured = false
+      let evals : Array[ChatViewHitEval] = []
+      for hit in all_hits {
+        let ev = eval_hit(hit, cur_phys_x, vp, body_line_h)
+        if ev.measured {
+          any_measured = true
+        } else {
+          any_unmeasured = true
+        }
+        evals.push(ev)
+      }
+      if any_unmeasured && !any_measured {
+        if unmeasured_retries.v < 2 {
+          unmeasured_retries.v += 1
+          (schedule_reconcile_ref.v)()
+          return
+        }
+      } else if !any_unmeasured {
+        unmeasured_retries.v = 0
+      }
+      last_reconciled_follow_seq.v = cur_seq
+      let now = if new_follow_req {
+        cur_phys_x
+      } else if cur_gliding {
+        match (h.glide_target)() {
+          Some(gt) => sf::dclamp(gt, 0.0, exp_most)
+          Option::None => cur_phys_x
+        }
+      } else {
+        match pending_restore.v {
+          Some((ee, eg, tx)) if sfbase::plugin_view_entry(v) == ee && v.install_gen.untracked() == eg =>
+          sf::dclamp(tx, 0.0, exp_most)
+          _ => cur_phys_x
+        }
+      }
+      match pick_best_eval(evals, v.clicked_card.v, now, vis_w, exp_most) {
+        Some((_, to)) => {
+          pending_restore.v = Option::None
+          if new_follow_req && (to - cur_phys_x).abs() < 0.5 && cur_gliding {
+            (h.cancel_glide)()
+            prog_put_x(to)
+            write_kept_scroll(v, to)
+          } else {
+            let same_active_target = !new_follow_req && match (h.glide_target)() {
+              Some(gt) => (gt - to).abs() < 0.5
+              Option::None => false
+            }
+            if !same_active_target {
+              if cur_gliding || (to - cur_phys_x).abs() >= 0.5 {
+                (h.glide_to)(to)
+              } else {
+                let actual_most = signals::untracked(fn() { across.most() })
+                if (actual_most - exp_most).abs() <= 2.0 || exp_most <= 0.5 {
+                  prog_put_x(sf::dclamp(to, 0.0, actual_most))
+                  write_kept_scroll(v, to)
+                } else {
+                  (h.glide_to)(to)
+                }
+              }
+            }
+          }
+        }
+        Option::None => {
+          // Target chat is absent or not yet arrived in DATA: cancel any stale glide immediately,
+          // clamp and persist current offset, and KEEP `AutoFollow` armed for subsequent DATA.
+          if cur_gliding {
+            (h.cancel_glide)()
+            let cur = sf::dclamp((h.across_now)(), 0.0, exp_most)
+            prog_put_x(cur)
+            write_kept_scroll(v, cur)
+          } else {
+            let cur = (h.across_now)()
+            if cur > exp_most + 0.5 {
+              prog_put_x(exp_most)
+              write_kept_scroll(v, exp_most)
+            }
+          }
+        }
+      }
+    } else if (h.is_gliding)() {
+      match (h.glide_target)() {
+        Some(gt) if gt > exp_most + 0.5 => (h.glide_to)(exp_most)
+        _ => ()
+      }
+    } else {
+      try_restore_scroll()
+    }
+  }
+  let schedule_reconcile = fn() {
+    if reconcile_armed.v {
+      return
+    }
+    reconcile_armed.v = true
+    reconcile_cancel.v = s.after_layout(fn() {
+      reconcile_armed.v = false
+      reconcile_scroll()
+    })
+  }
+  schedule_reconcile_ref.v = schedule_reconcile
+  // Keep host_layout_w equal to the FULL container width (never subtracting split width),
+  // so opening/closing/resizing Side Peek never reflows the plugin body or re-runs Wasm.
+  let sync_layout_w = fn() {
+    match bound_view_ref.v {
+      Some(v) => {
+        let cw = sf::dmax(0.0, width()).to_int()
+        let ch = sf::dmax(0.0, s.window_h()).to_int()
+        if v.host_layout_w.untracked() != cw { v.host_layout_w.set(cw) }
+        if v.host_layout_h.untracked() != ch { v.host_layout_h.set(ch) }
+      }
+      Option::None => ()
+    }
+  }
+  // Register active Side Peek notification landing hook (idempotent: opens beside without toggling closed,
+  // and always enters `AutoFollow` even if the same chat is already open in Side Peek).
+  let my_notice_hook = fn(r : sfbase::ChatRef, ww : Double) -> Bool {
+    guard active() && !wide.tape.get() && settings::workspace_of(r.station) == ws else { return false }
+    guard bound_view_ref.v is Some(v) && v.detail_confirmed.untracked() && v.state.untracked() is sfbase::PluginViewState::Live else { return false }
+    let room_ok = match sfbase::workspace_in_view(src).0 {
+      Some(w) => chat_view_width(src, w, ww) >= sfpages::board_beside_from
+      Option::None => false
+    }
+    guard room_ok else { return false }
+    v.clicked_card.v = Option::None
+    set_split(Some(r))
+    enter_auto_follow(v, r.station + "/" + r.session)
+    schedule_reconcile()
+    sync_layout_w()
+    true
+  }
+  let hook_id = chat_view_notice_hook.v.0 + 1
+  chat_view_notice_hook.v = (hook_id, Some(my_notice_hook))
+  s.owns(fn() {
+    if chat_view_notice_hook.v.0 == hook_id {
+      chat_view_notice_hook.v = (hook_id, Option::None)
+    }
+    (reconcile_cancel.v)()
+    reconcile_armed.v = false
+    lanes_state.clear()
+    prev_cw.v = 0.0
+    pending_restore.v = Option::None
+    split_handle.v = Option::None
+    set_bound_view(Option::None)
+  })
+  |> ignore
+  // Clear transient lane reports/glides whenever the bound view stops, loses confirmation, or changes install;
+  // re-arm `pending_restore` (or re-run `AutoFollow`) when returning to Live with matching install identity.
+  s.reacts(fn() {
+    let _ = bound_view_ver.get()
+    match bound_view_ref.v {
+      Some(v) => (true, v.detail_confirmed.get(), v.state.get() is sfbase::PluginViewState::Live, v.install_gen.get())
+      Option::None => (false, false, false, 0)
+    }
+  }, fn(st) {
+    let (has_v, confirmed, live, cur_gen) = st
+    guard has_v && bound_view_ref.v is Some(v) else { return }
+    let cur_entry = sfbase::plugin_view_entry(v)
+    if !confirmed || !live {
+      (reconcile_cancel.v)()
+      reconcile_armed.v = false
+      lanes_state.clear()
+      prev_cw.v = 0.0
+      content_w.set(0.0)
+      if split_handle.v is Some(h) {
+        (h.cancel_glide)()
+      }
+      prog_put_x(0.0)
+      if !install_matches(v) || v.kept_scroll_opt.v is Option::None || v.kept_scroll_entry.v == "" {
+        pending_restore.v = Option::None
+        bound_install_gen.v = cur_gen
+        bound_entry.v = cur_entry
+      }
+      return
+    }
+    if !install_matches(v) {
+      reset_for_new_install(v)
+      clear_kept_scroll(v)
+      return
+    }
+    if cur_entry != "" && v.kept_scroll_entry.v != "" && (cur_entry != v.kept_scroll_entry.v || cur_gen != v.kept_scroll_gen.v) {
+      reset_for_new_install(v)
+      clear_kept_scroll(v)
+      return
+    }
+    if bound_entry.v == "" && cur_entry != "" {
+      bound_entry.v = cur_entry
+    }
+    if pending_restore.v is Option::None && v.follow_chat.untracked() is Option::None {
+      match kept_scroll_for_install(v, cur_entry, cur_gen) {
+        Some(kx) => pending_restore.v = Some((cur_entry, cur_gen, kx))
+        Option::None => ()
+      }
+    }
+    schedule_reconcile()
+  }, at_start=false)
+  s.reacts(fn() {
+    let _ = bound_view_ver.get()
+    match bound_view_ref.v {
+      Some(v) => (v.follow_seq.get(), v.follow_chat.get())
+      Option::None => (0, Option::None)
+    }
+  }, fn(_) {
+    schedule_reconcile()
+  }, at_start=false)
+  s.reacts(fn() {
+    let _ = bound_view_ver.get()
+    let cw = content_w.get()
+    let most = across.reach()
+    let _ = across.drawn(s.tree)
+    match bound_view_ref.v {
+      Some(v) => (cw, most, v.detail_confirmed.get(), v.state.get() is sfbase::PluginViewState::Live, v.install_gen.get())
+      Option::None => (cw, most, false, false, 0)
+    }
+  }, fn(snap) {
+    if snap.2 && snap.3 {
+      try_restore_scroll()
+    }
+  }, at_start=false)
+  s.reacts(fn() {
+    let cw = content_w.get()
+    let x = across.drawn(s.tree)
+    let most = across.reach()
+    (cw, x, most)
+  }, fn(cx) {
+    let (cw, x, _) = cx
+    guard cw > 0.0 && across.is_mounted() && pending_restore.v is Option::None else { return }
+    guard signals::untracked(active) && signals::untracked(width) >= 720.0 else { return }
+    let exp_most = max_scroll(current_vis_w())
+    let actual_most = signals::untracked(fn() { across.most() })
+    guard (actual_most - exp_most).abs() <= 2.0 else { return }
+    let is_gliding = match split_handle.v {
+      Some(h) => (h.is_gliding)()
+      Option::None => false
+    }
+    guard !is_gliding else { return }
+    guard bound_view_ref.v is Some(v) && v.detail_confirmed.untracked() && v.state.untracked() is sfbase::PluginViewState::Live && install_matches(v) else { return }
+    if x >= 0.0 {
+      write_kept_scroll(v, sf::dclamp(x, 0.0, actual_most))
+    }
+  }, at_start=false)
+  s.grow(.Is(1.0), loc="src/sfdesk/chat_view_shell.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/chat_view_shell.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/chat_view_shell.pion@stillfail") |> ignore
+  let has_split = fn() { split_ref_get() is Some(_) && wide_room() }
+  s.on_action("window.close_panel", fn(_) {
+    clear_split()
+    true
+  }, can=has_split)
+  |> ignore
+  s.on_action("frame.escape", fn(_) {
+    if side_escape_blocked() {
+      return false
+    }
+    chat_view_escape(src, s.window_w(), split_ref_untracked(), active, clear_split)
+  }, can=fn() { has_split() && !side_escape_blocked() })
+  |> ignore
+  let prev_geom = signals::ref_new((signals::untracked(width), signals::untracked(wide_room), signals::untracked(fn() { split_ref_get() is Some(_) })))
+  s.reacts(fn() { (s.window_w(), s.window_h()) }, fn(wh) {
+    sync_layout_w()
+    if wh.1 != prev_win_h.v {
+      prev_win_h.v = wh.1
+      match bound_view_ref.v {
+        Some(v) if v.detail_confirmed.untracked() && v.state.untracked() is sfbase::PluginViewState::Live && v.follow_chat.untracked() is Some(_) && signals::untracked(wide_room) && split_ref_untracked() is Some(_) =>
+        schedule_reconcile()
+        _ => ()
+      }
+    }
+  }, at_start=false)
+  s.reacts(fn() { (width(), wide_room(), split_ref_get() is Some(_)) }, fn(g) {
+    let (pw, proom, psplit) = prev_geom.v
+    prev_geom.v = g
+    let (w, room, has_sp) = g
+    // Only react to horizontal width/room/split changes (height-only resizes never touch scroll or AutoFollow).
+    if w == pw && room == proom && (!psplit || has_sp) {
+      return
+    }
+    let cw = signals::untracked(fn() { content_w.get() })
+    if cw > 0.0 {
+      if (proom && !room) || w < 720.0 {
+        if split_handle.v is Some(h) {
+          (h.cancel_glide)()
+        }
+      }
+      if w < 720.0 {
+        prog_put_x(0.0)
+      } else if !room && proom {
+        let clamped = sf::dclamp(across.at(s.tree), 0.0, max_scroll(current_vis_w()))
+        prog_put_x(clamped)
+      }
+    }
+    schedule_reconcile()
+  }, at_start=false)
+  let render_bar = fn(parent : view::View) {
+    if is_builtin {
+      return
+    }
+    let bar_items = fn(inner : view::View) {
+      inner.box(fn(hdr) {
+        hdr.row(.Is(true), loc="src/sfdesk/chat_view_shell.pion@stillfail").grow(.Is(1.0), loc="src/sfdesk/chat_view_shell.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/chat_view_shell.pion@stillfail").gap(.Is(8.0), loc="src/sfdesk/chat_view_shell.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_view_shell.pion@stillfail") |> ignore
+        sf::icon_node(hdr, "plug", 14.0, .By(fn() { sf::theme().p.muted }), loc="src/sfdesk/chat_view_shell.pion@stillfail") |> ignore
+        sf::words_node(hdr, fn() { rail_label(src, place) }, fn() { ui::text_style(size=.Meta, weight=.Medium, color=.Fg, leading=.L4_75, wrap=false) }, loc="src/sfdesk/chat_view_shell.pion@stillfail") |> ignore
+        sf::words_node(hdr, fn() { id }, fn() { ui::text_style(size=.Meta, color=.Subtle, leading=.L4_75, wrap=false) }, loc="src/sfdesk/chat_view_shell.pion@stillfail") |> ignore
+        hdr.box(fn(sp) { sp.grow(.Is(1.0), loc="src/sfdesk/chat_view_shell.pion@stillfail") |> ignore }, loc="src/sfdesk/chat_view_shell.pion@stillfail") |> ignore
+        sf::button_node(hdr, fn() { sf::t("web-pages.plugins.view.nativeList") }, go_native, tone=.Ghost, loc="src/sfdesk/chat_view_shell.pion@stillfail") |> ignore
+      }, loc="src/sfdesk/chat_view_shell.pion@stillfail")
+      |> ignore
+    }
+    parent.pick(at_once=true, fn() { wide.tape.get() }, fn(bar_slot, is_tape) {
+      if is_tape {
+        chat_view_tape_bar(bar_slot, bar_items)
+      } else {
+        chat_view_pane_bar(bar_slot, src, has_split, bar_items)
+      }
+    }, loc="src/sfdesk/chat_view_shell.pion@stillfail")
+  }
+  sfpages::chat_view_split_node(
+    s,
+    src,
+    tips,
+    width,
+    split_ref_get,
+    fn() { sfpages::chat_view_beside_most(width()) },
+    render_bar,
+    fn(held, handle) {
+      split_handle.v = Some(handle)
+      held.box(fn(body) {
+        // Keep full container width when Side Peek opens while expanding to carry wide multi-column `lanes`
+        // inside the single outer horizontal scroll container (no nested `Scroll::across()`).
+        body
+        .width(.By(fn() {
+          let w = width()
+          let cw = content_w.get()
+          Some(if cw > 0.0 { sf::dmax(w, cw + 32.0) } else { w })
+        }), loc="src/sfdesk/chat_view_shell.pion@stillfail")
+        .shrink(.Is(0.0), loc="src/sfdesk/chat_view_shell.pion@stillfail")
+        .min_height(.Is(Some(0.0)), loc="src/sfdesk/chat_view_shell.pion@stillfail")
+        .grow(.Is(1.0), loc="src/sfdesk/chat_view_shell.pion@stillfail")
+        |> ignore
+        body.scrolls(view::Scroll::list(), slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(vbody) {
+          vbody.padding(.Is((16.0, 8.0, 16.0, 12.0)), loc="src/sfdesk/chat_view_shell.pion@stillfail") |> ignore
+          sfbase::plugin_view_node(
+            vbody,
+            src,
+            fn() { ws },
+            id,
+            view_id,
+            external_scroll_x=true,
+            on_fallback=go_native,
+            on_new_chat=new_chat,
+            on_split_clear=clear_split,
+            on_lane_notify=fn() {
+              schedule_reconcile()
+            },
+            on_lane_report=fn(lane_id, pull) {
+              lanes_state.set(lane_id, pull)
+              schedule_reconcile()
+              fn() {
+                if collections::ordered_map_contains_mapkey(lanes_state, lane_id) {
+                  lanes_state.remove(lane_id)
+                  schedule_reconcile()
+                }
+              }
+            },
+            on_view=fn(v) {
+              (reconcile_cancel.v)()
+              reconcile_armed.v = false
+              lanes_state.clear()
+              prev_cw.v = 0.0
+              last_reconciled_follow_seq.v = v.follow_seq.untracked()
+              retry_seq.v = v.follow_seq.untracked()
+              unmeasured_retries.v = 0
+              content_w.set(0.0)
+              if split_handle.v is Some(h) {
+                (h.cancel_glide)()
+              }
+              set_bound_view(Some(v))
+              match v.kept_scroll_opt.v {
+                Some(kx) if v.kept_scroll_entry.v != "" =>
+                pending_restore.v = Some((v.kept_scroll_entry.v, v.kept_scroll_gen.v, kx))
+                _ => {
+                  pending_restore.v = Option::None
+                  prog_put_x(0.0)
+                }
+              }
+              if v.detail_confirmed.untracked() && v.state.untracked() is sfbase::PluginViewState::Live {
+                match v.kept_split.untracked() {
+                  Some(r) => v.selected_chat.set(r.station + "/" + r.session)
+                  Option::None => v.selected_chat.set("")
+                }
+              }
+              sync_layout_w()
+            },
+            on_chat_open=fn(r, beside) {
+              if beside && wide_room() {
+                let same_open = match split_ref_untracked() {
+                  Some(cur) => cur.station == r.station && cur.session == r.session
+                  Option::None => false
+                }
+                if same_open {
+                  clear_split()
+                } else {
+                  set_split(Some(r))
+                  match bound_view_ref.v {
+                    Some(v) => enter_auto_follow(v, r.station + "/" + r.session)
+                    Option::None => ()
+                  }
+                  schedule_reconcile()
+                }
+                sync_layout_w()
+              } else {
+                clear_split()
+                sfbase::open_page(.Chat(r))
+              }
+            },
+          )
+        })
+        |> ignore
+      }, loc="src/sfdesk/chat_view_shell.pion@stillfail")
+      |> ignore
+    },
+    Some(fn(pane, r) {
+      chat_view_beside(pane, src, r, tips, stint(), on_expand=fn() {
+        if !signals::untracked(has_split) {
+          return
+        }
+        clear_split()
+        sfbase::open_page(.Chat(r))
+      }, on_close=fn() {
+        if !signals::untracked(has_split) {
+          return
+        }
+        clear_split()
+      }, allow_focus=has_split)
+    }),
+    across=across,
+    split_allowed=wide_room,
+    clamp_scroll=fn(to) { sf::dclamp(to, 0.0, max_scroll(current_vis_w())) },
+    settle_ready=fn(clamped_to, actual_most) {
+      let exp_most = max_scroll(current_vis_w())
+      if clamped_to <= actual_most + 0.5 {
+        true
+      } else {
+        (actual_most - exp_most).abs() <= 2.0
+      }
+    },
+    on_close_clamp=fn(now) {
+      match bound_view_ref.v {
+        Some(v) if !install_matches(v) => {
+          reset_for_new_install(v)
+          0.0
+        }
+        _ => sf::dclamp(now, 0.0, max_scroll(width()))
+      }
+    },
+    on_resize_reveal=fn(_) {
+      schedule_reconcile()
+    },
+    on_user_takeover=fn() {
+      match bound_view_ref.v {
+        Some(v) => enter_manual(v)
+        Option::None => ()
+      }
+    },
+    on_scroll_save=fn(x) {
+      match bound_view_ref.v {
+        Some(v) if !install_matches(v) => {
+          reset_for_new_install(v)
+          return
+        }
+        Some(v) => {
+          pending_restore.v = Option::None
+          write_kept_scroll(v, x)
+        }
+        Option::None => pending_restore.v = Option::None
+      }
+    },
+  )
+}

@@ -104,8 +104,7 @@ fn noop_move_module(
   }
 }
 
-// Records a turn-level refusal (e.g. `move.open` off/unreachable) in `last` with `asked`
-// and in `chat-failures.json` when the asked item is a single chat (matching Node `scheduler.ts`).
+// A refusal before admission owns no turn. Keep a chat's failure visible even while another turn runs.
 fn MoveHandle::record_turn_refusal(self : MoveHandle, w : World, data : String, ws : String, how : String, station : String, by : String, module : String, item : String, error : String, station_name : String = "") -> Unit {
   if item == "" || error == "" { return }
   let mod_name = if module == "" { "chats" } else { module }
@@ -124,8 +123,7 @@ fn MoveHandle::record_turn_refusal(self : MoveHandle, w : World, data : String, 
     ("failures", base_codec::json_arr([])),
     ("failed", base_codec::json_obj([("item", base_codec::json_null()), ("error", base_codec::json_str(error))])),
   ])
-  let _ = turn_kept(data, ws, last)
-  self.set("last:" + ws, last)
+  self.keep_refusal(data, ws, last)
   if how == "move" && mod_name == "chats" {
     chat_failures_record(data, ws, item, station, error, now, to_name=station_name)
     self.shown.tell()

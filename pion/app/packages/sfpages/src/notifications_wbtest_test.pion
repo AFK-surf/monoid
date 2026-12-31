@@ -48,3 +48,36 @@ test "通知, the system having refused them: the banner's way to allow them ope
     if !(t.notice_settings_opened() == 1) { panic("assert_eq failed at notifications_wbtest.mbt:43: " + at) }
   }
 }
+
+///|
+test "badge_kind treats omitted or empty badgeKinds as all false and preserves partial or full masks" {
+  let base_src = sffixture::fixture("home")
+  let cases = [
+    ("{\"workspaces\":{}}", "000000"),
+    ("{\"workspaces\":{},\"badgeKinds\":{}}", "000000"),
+    ("{\"workspaces\":{},\"badgeKinds\":{\"on\":false,\"failed\":true}}", "001000"),
+    ("{\"workspaces\":{},\"badgeKinds\":{\"on\":true,\"wait\":true,\"failed\":false,\"done\":true,\"message\":false,\"services\":false}}", "110100"),
+  ]
+  for case in cases {
+    badge_chosen.clear()
+    let (raw, want) = case
+    let marks = match codec::parse_json(raw) { Ok(j) => j; Err(e) => panic(e) }
+    let src = sfbase::Source::{
+      ..base_src,
+      topic_read: fn(name, params) {
+        if name == "workspaceMarks" {
+          return sfbase::Topic::{ value: Some(marks), error: Option::None, version: 1 }
+        }
+        (base_src.topic_read)(name, params)
+      },
+    }
+    let core = sfbase::settings_core(src, rig_workspace)
+    let mut got = ""
+    for k in notify_badge_kinds {
+      got += if badge_kind(core, k) { "1" } else { "0" }
+    }
+    if got != want {
+      panic("badge_kind(" + raw + ") = " + got + ", want " + want)
+    }
+  }
+}

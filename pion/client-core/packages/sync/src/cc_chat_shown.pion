@@ -296,7 +296,7 @@ fn chat_placed(view : core_bus::TypedChatView, page : Option[(ChatPage, String, 
     }
     let placed = match prior {
       Some(prev) => prev.names
-      None => present::placed_names_typed(m.text, files.to_array())
+      None => present::placed_names_with_card_typed(m.text, m.card, files.to_array())
     }
     let versions : Array[(Int, String)] = []
     if placed.length() == 0 {

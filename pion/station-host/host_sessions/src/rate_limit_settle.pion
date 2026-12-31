@@ -339,8 +339,12 @@ fn plan_rate_limit_wait(
     Ok(Some(r)) => r
     _ => return None
   }
-  match db.first("SELECT kind FROM turns WHERE id=?1 AND session_key=?2", [base_codec::json_str(turn), k]) {
-    Ok(Some(tr)) => if text_column(tr, "kind") == "compact" { return None }
+  // (since it ended, where it has: 重新分配账号 is pressed later, and its account may be read since)
+  let since_ms = match db.first("SELECT kind,ended_at FROM turns WHERE id=?1 AND session_key=?2", [base_codec::json_str(turn), k]) {
+    Ok(Some(tr)) => {
+      if text_column(tr, "kind") == "compact" { return None }
+      match sql_db::row_val(tr, "ended_at") { Num(e, _) if e > 0.0 => e.to_int64(); _ => now_ms }
+    }
     _ => return None
   }
   let cfg = match failover_disk_json(w_opt, owner.data + "/config.json") { Ok(c) => c; Err(_) => base_codec::json_obj([]) }
@@ -350,7 +354,7 @@ fn plan_rate_limit_wait(
   let listed = parse_session_profiles(srow)
   let refill_at = session_refills_at_with_config(
     db, cfg, active, text_column(srow, "profile"), text_column(srow, "runtime"), optional(text_column(srow, "model")),
-    now_ms, now_ms, fn(id : String, runtime : String) -> Bool { owner.failover.tools.is_tools_out(id, runtime, now_ms) },
+    now_ms, since_ms, fn(id : String, runtime : String) -> Bool { owner.failover.tools.is_tools_out(id, runtime, now_ms) },
     owner=Some(owner), listed=listed, pinned=pinned, ws=optional(text_column(srow, "ws")), home=home, w_opt=w_opt, speed=kept_speed(srow),
   )
   let prev_failures = owner.failover.refill_failures.get(key).unwrap_or(0)

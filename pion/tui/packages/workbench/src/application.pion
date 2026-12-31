@@ -95,6 +95,7 @@ pub fn Workbench::render_inline(self : Workbench, screen : cellbuf::ScreenBuf) -
     return
   }
   self.cols = screen.cols
+  self.rows = screen.rows
   self.hits.clear()
   screen.clear()
   screen.fill(bounds, widgets::style(self.theme.text, self.theme.background, 0))

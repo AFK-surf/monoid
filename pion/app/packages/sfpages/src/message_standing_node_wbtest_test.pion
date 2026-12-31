@@ -104,8 +104,8 @@ fn st_table() -> Array[(sfbase::Message, Option[core_bus::TypedChatSwitchStation
     (nt_msg(words="Codex 太旧了", failed=true, state="stopped", software=st_software("settings", "软件设置"), again=true), Option::None, "stopped: Codex 太旧了 [重试] 软件设置"),
     (nt_msg(words="Codex 太旧了", failed=true, state="stopped", software=st_software("settings", "软件设置")), Option::None, "stopped: Codex 太旧了 [软件设置]"),
     // (another station is the way on wherever there is one; 忽略 where nothing else puts it away)
-    (quota("refill", 7200000.0, ""), Some(st_switch()), "waits: 额度用完了 (refills 7200000) / Maple 还有 84% 额度，可以现在过去接着做 [去 Maple 接着做] 立即重试 停止等待"),
-    (quota("stopped", 0.0, ""), Some(st_switch(two=true)), "stopped: 额度用完了 / Maple 还有 84% 额度，可以现在过去接着做 [在其他 station 继续] 继续 忽略"),
+    (quota("refill", 7200000.0, ""), Some(st_switch()), "waits: 额度用完了 (refills 7200000) / Maple 还有 84% 额度 [去 Maple 接着做] 立即重试 停止等待"),
+    (quota("stopped", 0.0, ""), Some(st_switch(two=true)), "stopped: 额度用完了 / Maple 还有 84% 额度 [在其他 station 继续] 继续 忽略"),
     // (nobody stands there any more, something still to do about it)
     (nt_msg(words="Codex 太旧了", failed=true, software=st_software("update", "更新")), Option::None, "stopped: Codex 太旧了 [更新]"),
     (nt_msg(words="没有回复到对话里，只在后台写了这段：", said="四项都查完了。"), Option::None, "none: 没有回复到对话里，只在后台写了这段："),
@@ -124,7 +124,7 @@ test "each notice's row says how its agent stands and offers one way on where a 
   }
   // (and a chat whose agent may go on elsewhere where no notice says why)
   let alone = st_line(standing_of(Option::None, Some(st_switch()), nt_view()))
-  if alone != "stopped: 额度用完了 / Maple 还有 84% 额度，可以现在过去接着做 [去 Maple 接着做] 忽略" { wrong.push("alone: " + alone) }
+  if alone != "stopped: 额度用完了 / Maple 还有 84% 额度 [去 Maple 接着做] 忽略" { wrong.push("alone: " + alone) }
   // FB-293 PR 3: single-layer station button, active_jobs skip note, 0-target no empty button, and strict resetAt vs retryAt clock
   let sw_unified = core_bus::TypedChatSwitchStation::{
     ..st_switch(two=true),
@@ -172,7 +172,7 @@ test "quota notice: one reason for staying here, both clocks and any offer elsew
     retry_at: Some(8040000L),
   }
   let row = standing_of(Some(m), Some(sw), nt_view())
-  if row.title != m.notice_words || row.goes != when || row.note != why + "\nMaple 还有 84% 额度，可以现在过去接着做" || row.clock != .RetriesAndRefills(8040000.0, 134040000.0) {
+  if row.title != m.notice_words || row.goes != when || row.note != why + "\nMaple 还有 84% 额度" || row.clock != .RetriesAndRefills(8040000.0, 134040000.0) {
     panic(st_line(row))
   }
   let here = core_bus::TypedChatSwitchStation::{ ..sw, reason: "limit", targets: core_bus::Rows::of([]) }
@@ -187,7 +187,7 @@ test "quota notice: one reason for staying here, both clocks and any offer elsew
       nt_drawn(t)
     }
     let shown = draw(view)
-    let reason = if pair.2 == "" { "" } else { " | " + pair.2 }
+    let reason = if pair.2 == "" { "" } else { "。" + pair.2 }
     if shown != m.notice_words + " | 134 分钟后重试 · 1 天 13 小时后恢复" + reason + " | 停止等待" { panic(shown) }
     let without = draw(nt_view())
     if !without.contains("01-03") || !without.contains("01-01") || !without.contains(pair.2) { panic(without) }
@@ -215,12 +215,12 @@ test "quota notice: a stopped row shows the reset clock or the manual fallback" 
 }
 
 ///|
-test "quota notice: the fact still opens to its time and provider error" {
+test "quota notice: the fact says when it was, and opens to its provider's error" {
   let m = nt_msg(words="额度用完了", failed=true, detail="429 Too Many Requests")
   let t = nt_new(390.0, nt_src(), fn() { m }, platform=2, comma=true)
-  if !nt_says(t, m.notice_words) || nt_says(t, m.notice_detail) { panic(nt_drawn(t)) }
+  if nt_drawn(t) != m.notice_words + " | 00:00" { panic(nt_drawn(t)) }
   nt_press(t, m.notice_words)
-  if !nt_says(t, "1 分钟前") || !nt_says(t, m.notice_detail) { panic(nt_drawn(t)) }
+  if !nt_says(t, "00:00") || !nt_says(t, m.notice_detail) { panic(nt_drawn(t)) }
 }
 
 ///|
@@ -724,7 +724,7 @@ test "停止等待 lets the station offer go with it; without a failure key 忽�
   // (not offered of a chat put away, or whose station is not reached)
   for held in [sfbase::ChatView::{ ..view, archived: true }, sfbase::ChatView::{ ..view, offline: true }] {
     let t = nt_new(760.0, nt_src(), fn() { nt_msg(words="额度用完了", failed=true, state="stopped", cont=true) }, view=fn() { held })
-    if st_button(t, "去 Maple 接着做") != "none" || nt_says(t, "Maple 还有 84% 额度，可以现在过去接着做") { panic("offered all the same: " + nt_drawn(t)) }
+    if st_button(t, "去 Maple 接着做") != "none" || nt_says(t, "Maple 还有 84% 额度") { panic("offered all the same: " + nt_drawn(t)) }
   }
 }
 
@@ -737,6 +737,9 @@ test "what failed folds under 详情 as it was said, copied there and reported; 
   nt_click(t, "详情")
   if opened.get("ts9") != Some(true) { panic("not kept open by its message") }
   if !nt_says(t, first) || st_buttons(t, ["重试", "详情", "上报", "复制"]) != "on on on on" { panic("open: " + nt_drawn(t)) }
+  // (复制, its icon before it, begins where what failed does)
+  let from = fn(words : String) { t.rect_of(words).unwrap_or((0.0, 0.0, 0.0, 0.0)).0 }
+  if (from("复制") - 14.0 - from(first)).abs() > 1.0 { panic("复制 from \{from("复制") - 14.0}, what failed from \{from(first)}") }
   t.click(.Button, label="复制")
   t.frame()
   if t.clipboard() != nt_failed_said { panic("copied: " + t.clipboard()) }
@@ -774,17 +777,16 @@ test "a row stopped says when it was, and how many times in a row it came to tha
 
 ///|
 test "when it was stands beside what happened on its line, and under all of its lines where it takes two, in words that break anywhere" {
-  let words = "Codex 更新后仍然不支持这个模型，换一个模型，或者换个运行时再试一次"
-  let at = fn(w : Double, scale : Double) {
+  let at = fn(words : String, w : Double, scale : Double) {
     let t = nt_new(w, nt_src(), fn() { nt_msg(words=words, failed=true, state="stopped", again=true) }, platform=if w < 700.0 { 2 } else { 0 })
     t.set_font_scale(scale)
     t.run_for(ui::move_most_ms)
     (t.rect_of(words).unwrap_or((0.0, 0.0, 0.0, 0.0)), t.rect_of("1 分钟前").unwrap_or((0.0, 0.0, 0.0, 0.0)))
   }
-  let (title, ago) = at(760.0, 1.0)
+  let (title, ago) = at("Codex 更新后仍然不支持这个模型", 760.0, 1.0)
   if ago.0 < title.0 + title.2 || (ago.1 + ago.3 / 2.0 - title.1 - title.3 / 2.0).abs() > 1.0 { panic("wide, not beside it: \{title.0} \{title.1} \{title.2} \{title.3}, \{ago.0} \{ago.1}") }
   for narrow in [(390.0, 1.0), (390.0, 1.3), (320.0, 1.0), (320.0, 1.3)] {
-    let (title, ago) = at(narrow.0, narrow.1)
+    let (title, ago) = at("Codex 更新后仍然不支持这个模型，换一个模型，或者换个运行时再试一次", narrow.0, narrow.1)
     if title.3 < 1.5 * ago.3 { panic("at \{narrow.0}, \{narrow.1} on one line: \{title.3} high") }
     // (drawn as far up as in the middle of what happened beside it: less than a point)
     if ago.1 < title.1 + title.3 - 0.8 * narrow.1 || (ago.0 - title.0).abs() > 0.5 { panic("at \{narrow.0}, \{narrow.1} not under it: \{title.0} \{title.1} \{title.2} \{title.3}, \{ago.0} \{ago.1}") }
@@ -904,6 +906,105 @@ test "in a wide list an agent's words begin where the messages' do, as it stands
 }
 
 ///|
+/// Where the card of the row drawn now stands and how wide it is, if it is one.
+fn st_card() -> Option[(Double, Double)] {
+  let cards = collections::arr_filter(collections::opt_unwrap(ui::view_tree()).drawn(), fn(d) { d.clips && d.radius == opened_card_radius })
+  if cards.length() == 1 { Some((cards[0].x, cards[0].w)) } else { Option::None }
+}
+
+///|
+test "a row that stands still till a person has it go on, or while that is under way, is a card where the agent's messages are, as wide at most as a chat opened from it; one that goes on by itself is none" {
+  let going = signals::signal(false)
+  let lacks = fn() { nt_msg(words="没有 Codex", failed=true, state="stopped", install=if going.get() { st_install("installing", "正在安装 Codex", "", percent=42) } else { st_install("missing", "Willow 上没有 Codex", "安装") }, again=true) }
+  for w in [320.0, 390.0, 640.0, 768.0, 1280.0] {
+    for comma in [false, true] {
+      going.set(false)
+      let narrow = w <= chat_narrow_w
+      let platform = if narrow { 2 } else { 0 }
+      let from = row_side(w)
+      let wide = sf::dmin(opened_card_max_w, w - 2.0 * from)
+      // (its mark in line with the pictures of the agent's messages, out in the margin, the card its words' alone; where
+      // the list has no margin, the mark in the card, its ring clear of the card's edge)
+      let mark = if narrow { from + 12.0 - ring_room } else { from - sf::message_avatar_reach - ring_room }
+      let begins = from + 12.0 + (if narrow { ring_side - 2.0 * ring_room + 8.0 } else { 0.0 })
+      let card = fn(t : ui::Tester, words : String) {
+        let at = words + " at \{w}, comma \{comma}: "
+        if st_card() != Some((from, wide)) {
+          let (x, had) = st_card().unwrap_or((0.0, 0.0))
+          panic(at + "a card from \{x}, \{had} wide, not from \{from}, \{wide} wide")
+        }
+        let x = t.rect_of(words).unwrap_or((0.0, 0.0, 0.0, 0.0)).0
+        if (x - begins).abs() > 1.0 { panic(at + "its words from \{x}, not \{begins}") }
+      }
+      let stopped = nt_new(w, nt_src(), fn() { nt_msg(words="额度用完了", failed=true, state="stopped", again=true, note="16:40 恢复") }, platform~, comma~)
+      card(stopped, "额度用完了")
+      let rings = collections::arr_filter(stopped.drawn_rects(), fn(r) { (r.2 - ring_side).abs() < 0.1 && (r.3 - ring_side).abs() < 0.1 })
+      if rings.is_empty() || (rings[0].0 - mark).abs() > 0.5 { panic("at \{w}, comma \{comma}: its ring not from \{mark}: \{rings.length()}, the first from \{if rings.is_empty() { 0.0 } else { rings[0].0 }}") }
+      let t = nt_new(w, nt_src(), lacks, platform~, comma~)
+      card(t, "没有 Codex")
+      going.set(true)
+      t.run_for(ui::move_most_ms)
+      card(t, "正在安装 Codex")
+      nt_new(w, nt_src(), fn() { nt_msg(words="连不上模型服务", failed=true, state="retry", then="连上后自动重试", retry=true) }, platform~, comma~) |> ignore
+      if st_card() is Some(_) { panic("a card for one that goes on by itself, at \{w}, comma \{comma}") }
+    }
+  }
+}
+
+///|
+/// Stopped notice `m` in the row of a list whose width is `room`, drawn.
+fn st_in_room(room : signals::Signal[Double], m : sfbase::Message, calls : Array[(String, codec::Json)], comma : Bool) -> ui::Tester {
+  let t = nt_frame(1280.0, fn(f, here) {
+    notice_said_node(f, nt_src(calls=calls), MessageNodeHere::{ ..here, width: fn() { room.get() } }, fn() { "m:" + m.ts }, fn() { row_side(room.get()) }, fn() { 0.0 }, fn() { m }, sf::LiveMap::new(), sf::LiveMap::new()) |> ignore
+  }, comma=comma)
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+test "a stopped row's card takes its mark in as the list is made narrow, and lets it out as it is wide again" {
+  for comma in [false, true] {
+    let room = signals::signal(1280.0)
+    let t = st_in_room(room, nt_msg(words="额度用完了", failed=true, state="stopped", again=true), [], comma)
+    for w in [1280.0, 640.0, chat_narrow_w + 1.0, chat_narrow_w, 1280.0] {
+      room.set(w)
+      t.run_for(ui::move_most_ms)
+      let (x, wide) = st_card().unwrap_or((0.0, 0.0))
+      let from = t.rect_of("额度用完了").unwrap_or((0.0, 0.0, 0.0, 0.0)).0
+      let begins = row_side(w) + 12.0 + (if w <= chat_narrow_w { ring_side - 2.0 * ring_room + 8.0 } else { 0.0 })
+      if x != row_side(w) || wide != opened_card_max_w || (from - begins).abs() > 1.0 || st_button(t, "重试") != "on" { panic("at \{w}, comma \{comma}: a card from \{x}, \{wide} wide, its words from \{from}, not \{begins}") }
+    }
+  }
+}
+
+///|
+test "a way on of a stopped row's card is still reached by the keys, or pressed, as the list grows too narrow for its mark in the margin, or wide enough for it" {
+  let m = nt_msg(words="额度用完了", failed=true, state="stopped", again=true, detail=nt_failed_said)
+  for comma in [false, true] {
+    for wide in [false, true] {
+      // (by the keys on 重试 or 详情, or a finger on 重试, before the width changes: what it then does)
+      for by in ["重试", "详情", "a finger"] {
+        let room = signals::signal(if wide { chat_narrow_w + 1.0 } else { chat_narrow_w })
+        let calls : Array[(String, codec::Json)] = []
+        let t = st_in_room(room, m, calls, comma)
+        let (x, y, w, h) = t.get(.Button, label="重试").rect
+        if by == "a finger" { t.press_at(x + w / 2.0, y + h / 2.0) } else { t.tab() }
+        if by == "详情" { t.tab() }
+        room.set(if wide { chat_narrow_w } else { chat_narrow_w + 1.0 })
+        t.run_for(ui::move_most_ms)
+        if by == "a finger" { t.release(x + w / 2.0, y + h / 2.0) } else { t.key(ui::key_code_enter) }
+        t.run_for(ui::move_most_ms)
+        if by == "详情" {
+          if st_button(t, "复制") != "on" || !calls.is_empty() { panic("not opened by the keys, wide \{wide}, comma \{comma}: " + nt_drawn(t)) }
+        } else {
+          nt_one_call(calls, "session.retry")
+        }
+      }
+    }
+  }
+}
+
+///|
 test "a row gives way to a quiet line as its agent goes on, and its ways on with it" {
   let stands = signals::signal(true)
   let calls : Array[(String, codec::Json)] = []
@@ -913,9 +1014,10 @@ test "a row gives way to a quiet line as its agent goes on, and its ways on with
   let left = t.rect_of(words).unwrap_or((0.0, 0.0, 0.0, 0.0)).0
   stands.set(false)
   t.run_for(ui::move_most_ms)
-  if nt_drawn(t) != words || st_button(t, "重试") != "none" { panic("gone on: " + nt_drawn(t)) }
-  let (x, _, w, _) = t.rect_of(words).unwrap_or((0.0, 0.0, 0.0, 0.0))
-  if (x + w / 2.0 - 195.0).abs() > 1.0 || x == left { panic("not in the chat's middle: from \{x}, \{w} wide") }
+  if nt_drawn(t) != words + " | 00:00" || st_button(t, "重试") != "none" { panic("gone on: " + nt_drawn(t)) }
+  let (at, _, w, _) = t.rect_of("00:00").unwrap_or((0.0, 0.0, 0.0, 0.0))
+  let x = t.rect_of(words).unwrap_or((0.0, 0.0, 0.0, 0.0)).0
+  if ((x + at + w) / 2.0 - 195.0).abs() > 1.0 || x == left { panic("not in the chat's middle: from \{x} to \{at + w}") }
 }
 
 ///|
@@ -1009,11 +1111,10 @@ test "standing percent accepts 0..100 as Int64 and falls back to then outside ra
 }
 
 ///|
-test "queued rows use the full line and keep what happens next together" {
+test "a wait with nothing more to know stands whole at the end of what happened, which uses the full line" {
   let words = "账号「lin@example.com」同时跑的任务满了，先排队"
-  let note = "新号保护期内最多同时跑 8 个，可以在账号设置里关掉保护"
   let next = "有空位就开始"
-  let m = nt_msg(words=words, note=note, state="slot", then=next, again=true)
+  let m = nt_msg(words=words, state="slot", then=next, again=true)
   for w in [390.0, 320.0, 760.0] {
     for comma in [true, false] {
       for scale in [1.0, 1.3] {
@@ -1023,20 +1124,14 @@ test "queued rows use the full line and keep what happens next together" {
         let at = "width \{w}, comma \{comma}, scale \{scale}"
         let right = w - row_side(w)
         let lines = t.text_runs()
+        let first = collections::arr_filter(lines, fn(r) { r.text.starts_with("账号") })
+        guard first.length() == 1 else { panic(at + ": the title's first line missing") }
         // (allow up to three letters for punctuation and a short last word)
-        for part in [(words, "账号", standing_title), (note, "新号", standing_note)] {
-          let first = collections::arr_filter(lines, fn(r) { r.text.starts_with(part.1) })
-          guard first.length() == 1 else { panic(at + ": missing " + part.1) }
-          let em = ui::sp_at(scale, ui::style_words(part.2).size)
-          if !first[0].text.starts_with(part.0) && right - first[0].x1 >= 3.0 * em {
-            panic(at + ": short first line " + first[0].text)
-          }
+        if !first[0].text.starts_with(words) && right - first[0].x1 >= 3.0 * ui::sp_at(scale, ui::style_words(standing_title).size) {
+          panic(at + ": short first line " + first[0].text)
         }
         let end = collections::arr_filter(lines, fn(r) { r.text.contains("排队") })
         let after = collections::arr_filter(lines, fn(r) { r.text.ends_with(next) })
-        if !collections::arr_any(lines, fn(r) { r.text.ends_with("保护") && utf16::len(r.text) >= 3 }) {
-          panic(at + ": short last line of the note")
-        }
         guard end.length() == 1 && after.length() == 1 && nt_says(t, "插队") else { panic(at + ": split or missing words: " + nt_drawn(t)) }
         let last = end[0]
         let wait = after[0]
@@ -1060,16 +1155,82 @@ test "queued rows use the full line and keep what happens next together" {
             panic(at + ": ink of the title and the wait out of line")
           }
         }
-        let faults = nt_faults(t, w)
-        if !faults.is_empty() { panic(at + ": " + faults.join("\n")) }
-        t.tree_frames_from_now()
-        t.run_for(100.0)
-        for f in t.tree_frames() {
-          if f.laid != 0 { panic(at + ": laid out again at rest") }
+        st_at_rest(t, w, at)
+      }
+    }
+  }
+}
+
+///|
+/// Row `t` of a window `w` wide drawn without a fault, and nothing in it laid out again at rest.
+fn st_at_rest(t : ui::Tester, w : Double, at : String) -> Unit {
+  let faults = nt_faults(t, w)
+  if !faults.is_empty() { panic(at + ": " + faults.join("\n")) }
+  t.tree_frames_from_now()
+  t.run_for(100.0)
+  for f in t.tree_frames() {
+    if f.laid != 0 { panic(at + ": laid out again at rest") }
+  }
+}
+
+///|
+test "how it goes on begins what else there is to know, one paragraph under what happened: none of it beside, nor when it began to wait" {
+  let account = "账号「lin@example.com」"
+  let queued = account + "在新号保护期，最多同时跑 8 个任务，可以在账号设置里关掉保护"
+  let older = account + "同时跑的任务满了，先排队"
+  let cap = "最多同时跑 8 个，可以在账号设置里改"
+  let now = signals::signal(0.0)
+  let elsewhere = sfbase::ChatView::{ ..nt_view(), switch_station: Some(st_switch()) }
+  let slot = fn(words : String, note : String, then : String) { nt_msg(words~, note~, state="slot", then~, again=true) }
+  for row in [
+    // (a queue says how it goes on in its own words; a station from before gives it apart; a quota's is a clock)
+    ("排队中，有空位就开始", queued, slot("排队中，有空位就开始", queued, ""), nt_view()),
+    (older, "有空位就开始。" + cap, slot(older, cap, "有空位就开始"), nt_view()),
+    ("额度用完了", "2 小时 14 分钟后恢复。Maple 还有 84% 额度", nt_msg(words="额度用完了", failed=true, state="refill", at=8040000.0, retry=true, cont=true), elsewhere),
+  ] {
+    let (title, note, m, view) = row
+    for w in [390.0, 320.0, 760.0] {
+      for comma in [true, false] {
+        for scale in [1.0, 1.3] {
+          now.set(0.0)
+          let t = nt_new(w, nt_src(now=fn() { now.get() }), fn() { m }, view=fn() { view }, platform=if w < 700.0 { 2 } else { 0 }, comma=comma)
+          t.set_font_scale(scale)
+          t.run_for(ui::move_most_ms)
+          let at = title + ", width \{w}, comma \{comma}, scale \{scale}"
+          let right = w - row_side(w)
+          // (the lines of each, in order: all of its words, each line but the last full, the last more than a letter or two:
+          // the one before it gives it its last word only for that)
+          let paragraph = fn(whole : String, style : ui::TextStyle) {
+            let lines = collections::arr_filter(t.text_runs(), fn(r) { r.text != "" && whole.contains(r.text) })
+            let said = collections::arr_map(lines, fn(r) { r.text }).join("")
+            if said.split(" ").join("") != whole.split(" ").join("") { panic(at + ": not whole: " + said + " of " + whole + "\n" + nt_drawn(t)) }
+            for i, r in lines {
+              if i + 1 < lines.length() && right - r.x1 >= 3.0 * ui::sp_at(scale, ui::style_words(style).size) {
+                let next = lines[i + 1].text
+                if i + 2 < lines.length() || utf16::len(next) - utf16::len(next.split(" ")[0]) > 3 { panic(at + ": short line " + r.text) }
+              }
+              if i > 0 && r.base <= lines[i - 1].base { panic(at + ": a line beside another: " + r.text) }
+            }
+            if lines.length() > 1 && utf16::len(lines[lines.length() - 1].text) < 3 { panic(at + ": short last line of " + whole) }
+            lines
+          }
+          let above = paragraph(title, standing_title)
+          let under = paragraph(note, standing_note)
+          if under[0].base <= above[above.length() - 1].bottom || !nt_drawn(t).starts_with(title + " | " + note) { panic(at + ": something beside what happened: " + nt_drawn(t)) }
+          st_at_rest(t, w, at)
+          if note.contains("分钟") {
+            now.set(60000.0)
+            t.run_for(1100.0)
+            paragraph("2 小时 13 分钟后恢复。Maple 还有 84% 额度", standing_note) |> ignore
+          }
         }
       }
     }
   }
+  // (how much of it is done is a figure: it stays beside)
+  let updating = nt_msg(words="Codex 太旧了", failed=true, state="stopped", software=st_software("updating", "", title="正在更新 Codex", percent=42), again=true)
+  let t = nt_new(390.0, nt_src(), fn() { updating }, view=fn() { elsewhere }, platform=2, comma=true)
+  if !nt_drawn(t).starts_with("正在更新 Codex  42% | Maple 还有 84% 额度") { panic("under way: " + nt_drawn(t)) }
 }
 
 ///|

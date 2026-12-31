@@ -229,7 +229,7 @@ test "project_workspace_marks: counts unread and waiting decision cards per work
   })
 
   let marks = match project_workspace_marks(db, "alice@still.fail", viewer_id="u-alice", lang="zh") {
-    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Ok(v) => wmt_json(v)
     sql::SqlResult::Err(e) => panic(e.message)
   }
   assert_opt_eq(j_opt_int(marks, "badge"), Some(2))
@@ -303,7 +303,7 @@ test "project_workspace_marks: a muted chat counts only what asks its person by 
   // one heard, unread: counted as ever
   add_fake_chat(fake, "ws-demo/st-1", "c-3", 3, "Heard", now - 1000L, None, true)
   let marks = match project_workspace_marks(db, "alice@still.fail", viewer_id="u-alice", lang="zh") {
-    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Ok(v) => wmt_json(v)
     sql::SqlResult::Err(e) => panic(e.message)
   }
   assert_opt_eq(j_opt_int(marks, "badge"), Some(2))
@@ -497,7 +497,7 @@ test "Red-Team Gate #9: dual-workspace isolation in RowsMemo and project_workspa
   assert_eq(memo.rows_made, 0)
 
   let wm = match project_workspace_marks(db, "alice@still.fail", lang="zh") {
-    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Ok(v) => wmt_json(v)
     sql::SqlResult::Err(e) => panic(e.message)
   }
   assert_opt_eq(j_opt_int(wm, "badge"), Some(2))
@@ -576,7 +576,7 @@ test "Hermes SQL unread=1 column wins when chat.json omits unread (chats + works
   assert_eq(j_bool(item1, "unread"), true)
 
   let wm1 = match project_workspace_marks(db, "alice@still.fail", lang="zh") {
-    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Ok(v) => wmt_json(v)
     sql::SqlResult::Err(e) => panic(e.message)
   }
   assert_opt_eq(j_opt_int(wm1, "badge"), Some(1))
@@ -696,7 +696,7 @@ test "merge_workspace_marks: every account's marks put together, what the others
     base_codec::json_obj(fs)
   }
   let kinds = base_codec::json_obj([("on", base_codec::json_bool(true))])
-  let v = merge_workspace_marks([("w1", mark(0, 0, 0, 0, true)), ("w2", mark(1, 2, 3, 6, false))], kinds, lang="en")
+  let v = wmt_json(merge_workspace_marks([("w1", wmt_mark(mark(0, 0, 0, 0, true))), ("w2", wmt_mark(mark(1, 2, 3, 6, false)))], wmt_bk(kinds), lang="en"))
   let text = fn(j : Option[base_codec::Json]) -> String {
     match j {
       Some(x) => base_codec::json_stringify(x)
@@ -704,7 +704,11 @@ test "merge_workspace_marks: every account's marks put together, what the others
     }
   }
   assert_eq(text(base_codec::json_get(v, "badge")), "6")
-  assert_eq(text(base_codec::json_get(v, "badgeKinds")), base_codec::json_stringify(kinds))
+  assert_eq(text(base_codec::json_get(v, "badgeKinds")), base_codec::json_stringify(base_codec::json_obj([
+    ("on", base_codec::json_bool(true)), ("wait", base_codec::json_bool(false)),
+    ("failed", base_codec::json_bool(false)), ("done", base_codec::json_bool(false)),
+    ("message", base_codec::json_bool(false)), ("services", base_codec::json_bool(false)),
+  ])))
   let ws = base_codec::json_get(v, "workspaces").unwrap_or(base_codec::Json::Null)
   let w1 = base_codec::json_get(ws, "w1").unwrap_or(base_codec::Json::Null)
   let w2 = base_codec::json_get(ws, "w2").unwrap_or(base_codec::Json::Null)
@@ -789,22 +793,22 @@ test "project_workspace_marks: per-station slice memo, outbox cache, led=1 exclu
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(e) => panic(e.message)
   }
-  let wsa1 = base_codec::json_get(base_codec::json_get(m1, "workspaces").unwrap_or(base_codec::Json::Null), "ws-a").unwrap_or(base_codec::Json::Null)
-  let items1 = j_arr(wsa1, "items")
+  let wsa1 = match m1.workspaces.get("ws-a") { Some(x) => x, None => panic("missing ws-a") }
+  let items1 = wsa1.items
   // f0 (alert), q1's message that did not go (alert), u1 (done), u3 (done); led-0 excluded!
   assert_eq(items1.length(), 4)
-  assert_eq(j_str(items1[0], "session"), "q1")
-  assert_eq(j_str(items1[0], "title"), "Setup question")
-  assert_eq(j_str(items1[1], "session"), "f0")
-  assert_eq(j_str(items1[2], "session"), "u1")
-  assert_eq(j_str(items1[3], "session"), "u3")
+  assert_eq(items1[0].session.unwrap_or(""), "q1")
+  assert_eq(items1[0].title, "Setup question")
+  assert_eq(items1[1].session.unwrap_or(""), "f0")
+  assert_eq(items1[2].session.unwrap_or(""), "u1")
+  assert_eq(items1[3].session.unwrap_or(""), "u3")
   let st1_item_before = items1[2]
   let st1_unsent_before = items1[0]
   let st3_no_outbox_item_before = items1[3]
-  let f0_key = j_str(items1[1], "failure")
+  let f0_key = items1[1].failure.unwrap_or("")
   assert_eq(f0_key, "ws-a/st-0/f0@100")
 
-  // Dismiss f0 via failsGone: both st-1 (has outbox) AND st-3 (no outbox) must reuse exact Json pointers (physical_equal)!
+  // Dismiss f0 via failsGone: both st-1 (has outbox) AND st-3 (no outbox) must reuse exact TypedMarkItem pointers (physical_equal)!
   let prefs_dismiss = base_codec::json_obj([
     ("failsGone", base_codec::json_obj([("ws-a", base_codec::json_arr([base_codec::json_str(f0_key)]))])),
   ])
@@ -812,19 +816,25 @@ test "project_workspace_marks: per-station slice memo, outbox cache, led=1 exclu
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(e) => panic(e.message)
   }
-  let wsa2 = base_codec::json_get(base_codec::json_get(m2, "workspaces").unwrap_or(base_codec::Json::Null), "ws-a").unwrap_or(base_codec::Json::Null)
-  let items2 = j_arr(wsa2, "items")
+  let wsa2 = match m2.workspaces.get("ws-a") { Some(x) => x, None => panic("missing ws-a") }
+  let items2 = wsa2.items
   assert_eq(items2.length(), 3)
   assert(physical_equal(items2[0], st1_unsent_before))
   assert(physical_equal(items2[1], st1_item_before))
   assert(physical_equal(items2[2], st3_no_outbox_item_before))
 
   // Verify stable O(N log N) merge sort preserves relative order on identical (urgency, at) ties
-  let tie_items : Array[(Int, Int64, base_codec::Json)] = []
+  let tie_items : Array[(Int, Int64, core_bus::TypedMarkItem)] = []
   for i in 0..<40 {
     let urg = (i % 4) - 1
     let at = 1000L + ((i / 8) * 10).to_int64()
-    tie_items.push((urg, at, base_codec::json_int(i)))
+    tie_items.push((urg, at, core_bus::TypedMarkItem::{
+      kind: "done", workspace: "w", station: "s", station_name: "",
+      session: None, thread: None, title: i.to_string(), what: "",
+      seq: None, failure: None, login: None, login_ends: None,
+      options: None, option_details: None, source: None, dismiss_key: None,
+      snoozed_until: None, target: None, at: i.to_int64(), read: None, last_seq: None,
+    }))
   }
   sort_marks_items(tie_items)
   for i in 1..<tie_items.length() {
@@ -832,8 +842,8 @@ test "project_workspace_marks: per-station slice memo, outbox cache, led=1 exclu
     let cur = tie_items[i]
     assert(prev.0 < cur.0 || (prev.0 == cur.0 && prev.1 >= cur.1))
     if prev.0 == cur.0 && prev.1 == cur.1 {
-      let pi = match prev.2 { base_codec::Json::Num(n, _) => n.to_int(); _ => -1 }
-      let ci = match cur.2 { base_codec::Json::Num(n, _) => n.to_int(); _ => -1 }
+      let pi = prev.2.at.to_int()
+      let ci = cur.2.at.to_int()
       assert(pi < ci)
     }
   }

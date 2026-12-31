@@ -117,9 +117,9 @@ fn rhr_ws_unread(core : ClientCore, sub_id : Array[Int64]) -> Int {
     Ok(j) => j
     Err(e) => panic("workspace marks failed: " + e)
   }
-  match rhr_find_mark_unread(v) {
+  match rhr_find_mark_unread(wmt_json(v)) {
     Some(n) => n
-    None => panic("no workspace mark: " + base_codec::json_stringify(v))
+    None => panic("no workspace mark: " + base_codec::json_stringify(wmt_json(v)))
   }
 }
 

@@ -50,7 +50,10 @@ fn badge_kind(core : settings::Core, kind : String) -> Bool {
   match badge_chosen.get(kind) {
     Option::Some(v) => v
     Option::None =>
-    settings::flag(settings::field((core.topic)("workspaceMarks", sfbase::marks_asked()).get().value, "badgeKinds"), kind)
+    match sfbase::marks_view_of((core.topic)("workspaceMarks", sfbase::marks_asked()).get().value) {
+      Some(mv) => sfbase::marks_badge_kind(mv.badge_kinds, kind)
+      Option::None => false
+    }
   }
 }
 
@@ -154,7 +157,10 @@ pub fn notify_node(v : view::View, core : settings::Core, here : () -> settings:
   let notify_raw = fn() { (core.topic)("notify", collections::ordered_map_new()).get().value }
   let notify = fn() { sfbase::notify_view(notify_raw()) }
   let kept_badge = fn() {
-    settings::field((core.topic)("workspaceMarks", sfbase::marks_asked()).get().value, "badgeKinds")
+    match sfbase::marks_view_of((core.topic)("workspaceMarks", sfbase::marks_asked()).get().value) {
+      Some(mv) => Some(mv.badge_kinds)
+      Option::None => Option::None
+    }
   }
   // what was chosen, once the core says it: the core's word from then on
   for k in notify_kinds {
@@ -165,9 +171,9 @@ pub fn notify_node(v : view::View, core : settings::Core, here : () -> settings:
     })
   }
   for k in notify_badge_kinds {
-    v.reacts(fn() { (badge_chosen.get(k), settings::field(kept_badge(), k)) }, fn(now) {
+    v.reacts(fn() { (badge_chosen.get(k), collections::opt_map(kept_badge(), fn(bk) { sfbase::marks_badge_kind(bk, k) })) }, fn(now) {
       match now {
-        (Some(true), Some(.True)) | (Some(false), Some(.False)) => badge_chosen.remove(k, loc="src/sfpages/notifications.pion@stillfail")
+        (Some(true), Some(true)) | (Some(false), Some(false)) => badge_chosen.remove(k, loc="src/sfpages/notifications.pion@stillfail")
         _ => ()
       }
     })
@@ -509,7 +515,7 @@ fn notify_preview_node(b : view::View, core : settings::Core, here : () -> setti
   let look = notice_look()
   let mark = fn() -> sf::IconMark {
     if ui::badge_shown() {
-      let n = sfbase::count((core.topic)("workspaceMarks", sfbase::marks_asked()).get().value, "badge")
+      let n = match sfbase::marks_view_of((core.topic)("workspaceMarks", sfbase::marks_asked()).get().value) { Some(mv) => sfbase::mark_count_i32(mv.badge.unwrap_or(0L)); Option::None => 0 }
       if badge_kind(core, "on") && n > 0 {
         .Count(n)
       } else {

@@ -402,7 +402,6 @@ test "W2-B2 JobsHost: real reader_sessions #jobs E2E, immediate running delete o
 
   let job_records : Map[String, base_codec::Json] = Map::new()
   let notices : Array[String] = []
-  let ended_groups : Array[Int] = []
   let mut pending_spawn_reply : Option[(Result[base_codec::Json, RpcError]) -> Unit] = None
   let mut job_ended_saw_running_deleted = false
   let mut jobs_ref : Option[JobsHost] = None
@@ -494,7 +493,7 @@ test "W2-B2 JobsHost: real reader_sessions #jobs E2E, immediate running delete o
         reply(Ok(base_codec::json_null()))
         return
       }
-      if op == "jobsUp" || op == "remoteQueueJobs" {
+      if op == "remoteQueueJobs" {
         reply(Ok(base_codec::json_arr([])))
         return
       }
@@ -540,7 +539,6 @@ test "W2-B2 JobsHost: real reader_sessions #jobs E2E, immediate running delete o
     tail: fn(_path : String, _lines : Int, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
       reply(Ok(base_codec::json_str("all ok\n")))
     },
-    on_end_group: fn(pgid : Int) -> Unit { ended_groups.push(pgid) },
   }
 
   let jobs = JobsHost::new(actors, ports)
@@ -604,16 +602,6 @@ test "W2-B2 JobsHost: real reader_sessions #jobs E2E, immediate running delete o
   expect(started_id == "job_1", "startId returned job_1 after async spawn")
   expect(jobs.is_running("job_1") && jobs.running_count() == 1, "job_1 tracked in JobsHost.running")
 
-  // `notified` delivers notice to session
-  let mut notified_ok = false
-  let _ = jobs.notified("tok-j1", "50% done", fn(r) -> Unit {
-    match r {
-      Ok(_) => notified_ok = true
-      Err(e) => panic("notified failed: " + e)
-    }
-  })
-  expect(notified_ok && notices.length() == 1, "notified delivered notice via node.notify")
-
   // `exited` triggers `store.jobEnded` -> MUST delete `job_1` from `JobsHost.running` immediately!
   now_ms = 51000L
   let mut exited_ok = false
@@ -626,10 +614,7 @@ test "W2-B2 JobsHost: real reader_sessions #jobs E2E, immediate running delete o
   expect(exited_ok, "exited call succeeded")
   expect(job_ended_saw_running_deleted, "store.jobEnded removed job_1 from running BEFORE replying")
   expect(!jobs.is_running("job_1") && jobs.running_count() == 0, "running map empty after jobEnded")
-
-  // `tell("node.endGroup")`
-  jobs.handle_tell("node.endGroup", [base_codec::json_int(4242)])
-  expect(ended_groups.length() == 1 && ended_groups[0] == 4242, "node.endGroup worked")
+  expect(notices.length() == 1 && notices[0].starts_with("s-jobs:"), "the job's end told to its session via node.notify")
 
   // Worker unexpected exit MUST reject in-flight `#jobs` calls and clear `running`
   jobs.track_running("job_inflight", 9999)

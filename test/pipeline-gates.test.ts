@@ -6388,7 +6388,7 @@ test("station-host-macos-sessions mounts its HFS+ RAM disk in background, falls 
   const testStep = steps[testIdx]!;
   const stopStep = steps[stopIdx]!;
   assert.equal(mountStep.if, "runner.os == 'macOS'");
-  assert.equal(stopStep.if, "always() && runner.os == 'macOS'");
+  assert.equal(stopStep.if, "always() && runner.os == 'macOS' && runner.environment == 'self-hosted'");
   const mountRun = String(mountStep.run ?? "");
   const testRun = String(testStep.run ?? "");
   const stopRun = String(stopStep.run ?? "");
@@ -6459,6 +6459,7 @@ exit 1
 
     const runStep = (script: string, extraEnv: Record<string, string> = {}) => {
       const r = spawnSync("bash", ["-c", script], {
+        cwd: join(import.meta.dirname, ".."),
         encoding: "utf8",
         env: {
           ...process.env,
@@ -6469,19 +6470,23 @@ exit 1
           CALL_LOG: logFile,
           MOUNTS_FILE: mountsFile,
           DEV_ALIVE: join(tmp, "dev-alive"),
+          RUNNER_ENVIRONMENT: "self-hosted",
           ...extraEnv,
         },
       });
       assert.equal(r.status, 0, `stderr=${r.stderr}\nstdout=${r.stdout}`);
     };
+    const mountDisk = (extraEnv: Record<string, string> = {}) => {
+      runStep(mountRun, extraEnv);
+      const deadline = Date.now() + 5000;
+      while (!existsSync(join(runnerTemp, "hfs-ram.rc")) && Date.now() < deadline) {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+      }
+    };
 
     // Happy path: background mount writes rc=0 and dev, then stop step unmounts, detaches, and clears temp state.
-    runStep(mountRun);
+    mountDisk();
     const pid = readFileSync(join(runnerTemp, "hfs-ram.pid"), "utf8").trim();
-    const deadline = Date.now() + 5000;
-    while (!existsSync(join(runnerTemp, "hfs-ram.rc")) && Date.now() < deadline) {
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
-    }
     assert.match(pid, /^[1-9][0-9]*$/);
     assert.equal(readFileSync(join(runnerTemp, "hfs-ram.rc"), "utf8").trim(), "0");
     assert.equal(readFileSync(join(runnerTemp, "hfs-ram.dev"), "utf8").trim(), "/dev/disk99");
@@ -6494,16 +6499,33 @@ exit 1
 
     // Failure path: erasevolume fails, background cleanup detaches, rc=1, stop step removes empty dir and state.
     writeFileSync(logFile, "");
-    runStep(mountRun, { FAKE_ERASE_OK: "0" });
-    const deadline2 = Date.now() + 5000;
-    while (!existsSync(join(runnerTemp, "hfs-ram.rc")) && Date.now() < deadline2) {
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
-    }
+    mountDisk({ FAKE_ERASE_OK: "0" });
     assert.equal(readFileSync(join(runnerTemp, "hfs-ram.rc"), "utf8").trim(), "1");
     assert.match(readFileSync(logFile, "utf8"), /hdiutil detach -force \/dev\/disk99/);
     const failDir = readFileSync(join(runnerTemp, "hfs-ram.dir"), "utf8").trim();
     runStep(stopRun);
     assert.equal(existsSync(failDir), false);
+
+    // Each job's own step, from the disk it takes to its end: a hosted Mac keeps its disk, ready or half made, and no
+    // tool is asked to take it down (one that did not answer held a job until its limit, all its tests passed); a Mac of
+    // ours gets the disk's memory back.
+    const buildRun = String(docs[".github/workflows/pipeline.yml"]!.jobs!["station-host-macos-build"]!.steps!
+      .find((s) => s.name === "Build and run macOS host contracts/integration")!.run ?? "");
+    for (const run of [testRun, buildRun]) for (const hosted of [true, false]) for (const ready of [true, false]) {
+      const env = { RUNNER_ENVIRONMENT: hosted ? "github-hosted" : "self-hosted", FAKE_ERASE_OK: ready ? "1" : "0" };
+      writeFileSync(logFile, "");
+      mountDisk(env);
+      const made = readFileSync(join(runnerTemp, "hfs-ram.dir"), "utf8").trim();
+      const script = /^source scripts\/station-host-macos-cleanup\.sh\n[\s\S]*?^export TMPDIR="\$job_tmp"\n/m.exec(run)![0];
+      runStep(`${script}echo "$TMPDIR" > "$RUNNER_TEMP/used"\n`, env);
+      const used = readFileSync(join(runnerTemp, "used"), "utf8").trim();
+      const calls = readFileSync(logFile, "utf8");
+      if (hosted) assert.doesNotMatch(calls, /force|info/);
+      else assert.match(calls, /hdiutil detach -force \/dev\/disk99/);
+      assert.equal(used === made, ready || !hosted, "a half-made disk's directory may be its mount point");
+      assert.equal(existsSync(used), hosted);
+      runStep(stopRun);
+    }
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
@@ -6530,7 +6552,7 @@ test("station-host-macos-build reuses the HFS+ RAM disk mount and cleanup anchor
   assert.equal(mountStep.if, "runner.os == 'macOS'");
   assert.equal(mountStep.env?.HFS_RAM_LABEL, "station-host-macos-build");
   assert.equal(String(mountStep.run ?? ""), String(sessionsMount.run ?? ""), "reuses sessions mount anchor");
-  assert.equal(stopStep.if, "always() && runner.os == 'macOS'");
+  assert.equal(stopStep.if, "always() && runner.os == 'macOS' && runner.environment == 'self-hosted'");
   assert.equal(stopStep.env?.HFS_RAM_LABEL, "station-host-macos-build");
   assert.equal(String(stopStep.run ?? ""), String(sessionsStop.run ?? ""), "reuses sessions stop anchor");
 

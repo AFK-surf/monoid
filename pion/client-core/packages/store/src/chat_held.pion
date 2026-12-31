@@ -445,8 +445,8 @@ pub fn entry_media_rows(db : sql::Sql, station : String, thread : Int, to : Int,
 }
 
 /// Pass 2 of a chat's things read cold (`logAt`): the entries numbered `ns` held (the messages edits of pass 1 change
-/// that pass 1 did not bring), in order, by the table's key. `coded`: only those in a notice's code.
-pub fn entry_rows_at(db : sql::Sql, station : String, thread : Int, ns : Array[Int], coded : Bool = false) -> sql::SqlResult[Array[(Int, String)]] {
+/// that pass 1 did not bring), in order, by the table's key.
+pub fn entry_rows_at(db : sql::Sql, station : String, thread : Int, ns : Array[Int]) -> sql::SqlResult[Array[(Int, String)]] {
   if ns.length() == 0 {
     return sql::SqlResult::Ok([])
   }
@@ -455,8 +455,7 @@ pub fn entry_rows_at(db : sql::Sql, station : String, thread : Int, ns : Array[I
     ids.push(base_codec::json_int(n))
   }
   let params = [sql::SqlParam::Text(station), sql::SqlParam::Int(thread), sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(ids)))]
-  let only = if coded { " AND instr(json, '\"noticeCode\"') > 0" } else { "" }
-  held_pairs(db, "SELECT n, json FROM entry WHERE station = ? AND thread = ? AND n IN (SELECT CAST(value AS INTEGER) FROM json_each(?))" + only + " ORDER BY n", params)
+  held_pairs(db, "SELECT n, json FROM entry WHERE station = ? AND thread = ? AND n IN (SELECT CAST(value AS INTEGER) FROM json_each(?)) ORDER BY n", params)
 }
 
 /// Count the held entries once. Both endpoints are primary-key lookups in

@@ -824,3 +824,95 @@ test "imageNear fills 300 pictures together and reads no originals on the next c
   core.stop()
   s.dispose()
 }
+
+test "entry_media refreshes legacy projection lacking v=2 so card image order applies" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = ms_core(rt, s, "em-card-v2")
+  let _ = store::upsert_workspace(core.db, CO_WS, co_workspace(), confirmed=Some(1000L))
+  em_must(core.events.apply_snapshot(base_codec::json_arr([co_parent("parent-0", 7, [])])) is sql::SqlResult::Ok(_), "chat")
+  co_thread(core, 7, "parent-0", 1)
+  let raw = "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"parent-0\",\"ts\":\"10.0\",\"text\":\"\",\"attachments\":[{\"name\":\"b.png\",\"path\":\"/w/b.png\"},{\"name\":\"a.png\",\"path\":\"/w/a.png\"}],\"card\":{\"type\":\"options\",\"context\":\"![before](a.png) ![after](b.png)\"}}"
+  em_run(core.db, "INSERT INTO entry (station, thread, n, json) VALUES ('" + CO_ST + "', 7, 1, '" + raw + "')")
+  let legacy_media = "{\"kind\":\"message\",\"text\":\"\",\"attachments\":[{\"name\":\"b.png\",\"path\":\"/w/b.png\"},{\"name\":\"a.png\",\"path\":\"/w/a.png\"}],\"quotes\":[],\"placed\":[],\"ts\":\"10.0\",\"author\":\"parent-0\",\"authorKind\":\"agent\"}"
+  em_run(core.db, "UPDATE entry_media SET media = '" + legacy_media + "' WHERE station = '" + CO_ST + "' AND thread = 7 AND n = 1")
+  let (summary, latest) = em_summary(core)
+  let got = em_read(core, summary, latest)
+  em_must(got.some.length() == 1, "expected 1 media entry")
+  let placed = present::cj_arr(got.some[0], "placed")
+  em_must(placed.length() == 2 && sp_s(placed[0]) == "\"a.png\"" && sp_s(placed[1]) == "\"b.png\"", "legacy row must refresh to card order [a.png, b.png]")
+  core.flush_entry_media()
+  em_must(em_count(core.db, "SELECT count(*) FROM entry_media WHERE n = 1 AND json_extract(media, '$.v') = 2") == 1, "persisted refreshed media with v=2")
+  core.stop()
+  s.dispose()
+}
+
+test "entry_media preserves card image order across text-only edit without card (cold, warm v2, warm v2 no hasCard, legacy v1)" {
+  for mode in ["cold", "warm_v2", "warm_v2_no_hascard", "legacy_v1"] {
+    let rt = effect::Runtime::new()
+    let s = sqlite_shell::SqliteShell::new(rt)
+    let core = ms_core(rt, s, "em-edit-" + mode)
+    let _ = store::upsert_workspace(core.db, CO_WS, co_workspace(), confirmed=Some(1000L))
+    em_must(core.events.apply_snapshot(base_codec::json_arr([co_parent("parent-0", 7, [])])) is sql::SqlResult::Ok(_), "chat")
+    co_thread(core, 7, "parent-0", 2)
+    let m1 = "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"parent-0\",\"ts\":\"10.0\",\"text\":\"old\",\"attachments\":[{\"name\":\"b.png\",\"path\":\"/w/b.png\",\"size\":10},{\"name\":\"a.png\",\"path\":\"/w/a.png\",\"size\":10}],\"card\":{\"type\":\"options\",\"context\":\"![before](a.png) ![after](b.png)\"}}"
+    let e2 = "{\"kind\":\"edit\",\"target\":1,\"text\":\"new text\",\"attachments\":[{\"name\":\"b.png\",\"path\":\"/w/b.png\",\"size\":10},{\"name\":\"a.png\",\"path\":\"/w/a.png\",\"size\":10}],\"at\":2}"
+    em_run(core.db, "INSERT INTO entry (station, thread, n, json) VALUES ('" + CO_ST + "', 7, 1, '" + m1 + "'), ('" + CO_ST + "', 7, 2, '" + e2 + "')")
+    if mode == "warm_v2" {
+      let cached1 = "{\"v\":2,\"kind\":\"message\",\"hasCard\":true,\"text\":\"\",\"attachments\":[{\"name\":\"b.png\",\"path\":\"/w/b.png\",\"size\":10},{\"name\":\"a.png\",\"path\":\"/w/a.png\",\"size\":10}],\"quotes\":[],\"placed\":[\"a.png\",\"b.png\"],\"ts\":\"10.0\",\"author\":\"parent-0\",\"authorKind\":\"agent\"}"
+      let cached2 = "{\"v\":2,\"kind\":\"edit\",\"text\":\"\",\"attachments\":[{\"name\":\"b.png\",\"path\":\"/w/b.png\",\"size\":10},{\"name\":\"a.png\",\"path\":\"/w/a.png\",\"size\":10}],\"quotes\":[],\"placed\":[],\"target\":1}"
+      em_run(core.db, "UPDATE entry_media SET media = '" + cached1 + "' WHERE station = '" + CO_ST + "' AND thread = 7 AND n = 1")
+      em_run(core.db, "UPDATE entry_media SET media = '" + cached2 + "' WHERE station = '" + CO_ST + "' AND thread = 7 AND n = 2")
+    } else if mode == "warm_v2_no_hascard" {
+      let cached1 = "{\"v\":2,\"kind\":\"message\",\"text\":\"\",\"attachments\":[{\"name\":\"b.png\",\"path\":\"/w/b.png\",\"size\":10},{\"name\":\"a.png\",\"path\":\"/w/a.png\",\"size\":10}],\"quotes\":[],\"placed\":[\"a.png\",\"b.png\"],\"ts\":\"10.0\",\"author\":\"parent-0\",\"authorKind\":\"agent\"}"
+      let cached2 = "{\"v\":2,\"kind\":\"edit\",\"text\":\"\",\"attachments\":[{\"name\":\"b.png\",\"path\":\"/w/b.png\",\"size\":10},{\"name\":\"a.png\",\"path\":\"/w/a.png\",\"size\":10}],\"quotes\":[],\"placed\":[],\"target\":1}"
+      em_run(core.db, "UPDATE entry_media SET media = '" + cached1 + "' WHERE station = '" + CO_ST + "' AND thread = 7 AND n = 1")
+      em_run(core.db, "UPDATE entry_media SET media = '" + cached2 + "' WHERE station = '" + CO_ST + "' AND thread = 7 AND n = 2")
+    } else if mode == "legacy_v1" {
+      let cached1 = "{\"kind\":\"message\",\"text\":\"\",\"attachments\":[{\"name\":\"b.png\",\"path\":\"/w/b.png\",\"size\":10},{\"name\":\"a.png\",\"path\":\"/w/a.png\",\"size\":10}],\"quotes\":[],\"placed\":[],\"ts\":\"10.0\",\"author\":\"parent-0\",\"authorKind\":\"agent\"}"
+      let cached2 = "{\"kind\":\"edit\",\"text\":\"\",\"attachments\":[{\"name\":\"b.png\",\"path\":\"/w/b.png\",\"size\":10},{\"name\":\"a.png\",\"path\":\"/w/a.png\",\"size\":10}],\"quotes\":[],\"placed\":[],\"target\":1}"
+      em_run(core.db, "UPDATE entry_media SET media = '" + cached1 + "' WHERE station = '" + CO_ST + "' AND thread = 7 AND n = 1")
+      em_run(core.db, "UPDATE entry_media SET media = '" + cached2 + "' WHERE station = '" + CO_ST + "' AND thread = 7 AND n = 2")
+    }
+    let (summary, latest) = em_summary(core)
+    let got = em_read(core, summary, latest)
+    let order = present::ImageOrder::new()
+    order.append_messages(got.some, [base_codec::json_obj([("session", base_codec::json_str("parent-0")), ("key", base_codec::json_str("parent-0"))])], views::Members::none())
+    let res = order.near("/w/a.png", Some("m:10.0/f"), Map::new(), [], fn(_) { None })
+    match res {
+      Some(near) => {
+        em_must(near.index == Some(0L) && near.count == 2L, mode + ": a.png must be index 0 of 2")
+        match near.after {
+          Some(f) if f.name == "b.png" => ()
+          _ => panic(mode + ": expected b.png after a.png")
+        }
+      }
+      None => panic(mode + ": expected near result")
+    }
+    core.stop()
+    s.dispose()
+  }
+}
+
+test "entry_media persists hasCard backfill for unedited v2 row and avoids re-reading entry" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = ms_core(rt, s, "em-backfill-hascard")
+  let _ = store::upsert_workspace(core.db, CO_WS, co_workspace(), confirmed=Some(1000L))
+  em_must(core.events.apply_snapshot(base_codec::json_arr([co_parent("parent-0", 7, [])])) is sql::SqlResult::Ok(_), "chat")
+  co_thread(core, 7, "parent-0", 1)
+  let raw = "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"parent-0\",\"ts\":\"10.0\",\"text\":\"![](shot.png)\",\"attachments\":" + EM_PIC + "}"
+  em_run(core.db, "INSERT INTO entry (station, thread, n, json) VALUES ('" + CO_ST + "', 7, 1, '" + raw + "')")
+  let cached_no_hascard = "{\"v\":2,\"kind\":\"message\",\"text\":\"![](shot.png)\",\"attachments\":" + EM_PIC + ",\"quotes\":[],\"placed\":[\"shot.png\"],\"ts\":\"10.0\",\"author\":\"parent-0\",\"authorKind\":\"agent\"}"
+  em_run(core.db, "UPDATE entry_media SET media = '" + cached_no_hascard + "' WHERE station = '" + CO_ST + "' AND thread = 7 AND n = 1")
+  let (summary, latest) = em_summary(core)
+  let _ = em_read(core, summary, latest)
+  core.flush_entry_media()
+  em_must(em_count(core.db, "SELECT count(*) FROM entry_media WHERE n = 1 AND json_extract(media, '$.hasCard') IS NOT NULL") == 1, "flush must persist hasCard onto stale v2 row")
+  core.chat_page_reads.clear()
+  let again = s.ran.length()
+  let _ = em_read(core, summary, latest)
+  em_must(em_reads(s, again) == (1, 0, 0, 0), "second cold read must not re-read entry table")
+  core.stop()
+  s.dispose()
+}

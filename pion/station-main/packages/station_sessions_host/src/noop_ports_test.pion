@@ -22,9 +22,6 @@ pub fn JobsHostPorts::noop() -> JobsHostPorts {
     ) -> Unit {
       reply(Ok(base_codec::json_null()))
     },
-    follow: fn(_job_id : String, _pgid : Int, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
-      reply(Ok(base_codec::json_null()))
-    },
     grace: fn(
       _job_id : String,
       _pgid : Option[Int],
@@ -57,12 +54,6 @@ pub fn JobsHostPorts::noop() -> JobsHostPorts {
     pressure: fn(reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
       reply(Ok(base_codec::json_null()))
     },
-    read_exit: fn(_job_id : String, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
-      reply(Ok(base_codec::json_null()))
-    },
-    recorded_groups: fn(reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
-      reply(Ok(base_codec::json_arr([])))
-    },
     signal: fn(_pgid : Int, _sig : String, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
       reply(Ok(base_codec::json_null()))
     },
@@ -78,7 +69,6 @@ pub fn JobsHostPorts::noop() -> JobsHostPorts {
       reply(Ok(base_codec::json_str("")))
     },
     on_log: fn(_level : String, _msg : String, _fields : base_codec::Json) -> Unit { () },
-    on_end_group: fn(_pgid : Int) -> Unit { () },
   }
 }
 

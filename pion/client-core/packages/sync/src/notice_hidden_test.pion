@@ -49,6 +49,44 @@ test "a notice no chat shows is not among the messages a search finds" {
   sh.dispose()
 }
 
+/// A notice of `key` saying `text` at entry 1 of cedar's thread `t`, or, at any after it, what that is edited to.
+fn nhd_says(core : ClientCore, t : Int, n : Int, key : String, text : String) -> Unit {
+  let kind = if n == 1 { "'kind','message'" } else { "'kind','edit','target',1" }
+  mt_run(core.db, "INSERT INTO entry(station,thread,n,json) VALUES ('" + CF_WS + "/cedar'," + t.to_string() + "," + n.to_string() +
+    ",json_object('author','station','authorKind','ember','at',1735689600000," + kind + ",'text','" + text + "','noticeCode',json_object('key','station.notice." + key + "')))")
+}
+
+test "a search finds a notice by what it says now, one that is edited while it is shown too" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = cfp_core_disjoint(rt, sh, "nhd-edited", 7)
+  // (one edited to what no chat shows, one from it, one not yet)
+  nhd_says(core, 1, 1, "cutOffRestart", "zebra one")
+  nhd_says(core, 1, 2, "resumedRestart", "zebra one gone")
+  nhd_says(core, 3, 1, "resumedRestart", "zebra three")
+  nhd_says(core, 3, 2, "failed", "zebra three now")
+  nhd_says(core, 5, 1, "cutOffRestart", "zebra five")
+  let _ = cf_made(core)
+  let ask = fn(id : Int) -> String { cfp_wire(core, "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"search\",\"scope\":\"" + CF_WS + "\",\"query\":\"zebra\",\"kind\":\"message\",\"limit\":20}}") }
+  let first = ask(920)
+  ss_walk(core, rt)
+  let out = first + cfp_told(core, 920).join("")
+  nhd_must(!out.contains("zebra one") && out.contains("zebra three now") && out.contains("zebra five"), "found: " + out)
+  nhd_says(core, 5, 2, "resumedRestart", "zebra five gone")
+  core.search_entries_changed([CF_WS + "/cedar"])
+  let then = cfp_told(core, 920).join("")
+  nhd_must(then.contains("zebra three now") && !then.contains("zebra five"), "edited since: " + then)
+  ss_walk(core, rt)
+  nhd_must(!cfp_told(core, 920).join("").contains("zebra five"), "looked for again")
+  // (and one whose chat was written since: what is shown is read again as it is asked)
+  nhd_says(core, 3, 3, "resumedRestart", "zebra three gone")
+  mt_run(core.db, "UPDATE chat SET ord = ord + 100 WHERE thread = 0")
+  let again = ask(921)
+  nhd_must(again.contains("\"messages\"") && !again.contains("zebra three"), "asked again: " + again)
+  core.stop()
+  sh.dispose()
+}
+
 /// A chat of `hidden` notices no chat shows said after `said` messages that every chat shows, all with the word sought:
 /// what a search for `limit` messages answers, and in how many turns.
 fn nhd_searched(name : String, said : Int, hidden : Int, limit : Int) -> (String, Int) {
@@ -100,4 +138,13 @@ test "a notice no chat shows, as an older station says it, is neither unread nor
   nhd_must(gone == "4, unread 0, last message 3", gone)
   let shown = said("station.notice.failedWhy")
   nhd_must(shown == "4, unread 1, last message 4", shown)
+}
+
+test "the last words and the unread of a chat whose notice is edited to one no chat shows are its station's to say" {
+  let after = fn(key : String) -> Option[base_codec::Json] {
+    let e = j_set_field(b6c2a_rst_said_entry(4, "station", "station", "went on"), "noticeCode", base_codec::json_obj([("key", base_codec::json_str(key))]))
+    thread_after(b6c2a_rst_held_summary(), [j_set_field(j_set_field(e, "kind", base_codec::json_str("edit")), "target", base_codec::json_int(3))], "lin@example.com")
+  }
+  nhd_must(after("station.notice.resumedRestart") is None, "read of its station again")
+  nhd_must(after("station.notice.failedWhy") is Some(next) && j_int(next, "last") == 4, "one that is shown")
 }

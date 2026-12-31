@@ -48,6 +48,7 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::Chat(_)) => "chat;" + head.stringify()
     Some(core_bus::TypedView::JobLog(_)) => "jobLog;" + head.stringify()
     Some(core_bus::TypedView::VaultUses(_)) => "vaultUses;" + head.stringify()
+    Some(core_bus::TypedView::Passwords(_)) => "passwords;" + head.stringify()
     Some(core_bus::TypedView::Terminals(_)) => "terminals;" + head.stringify()
     Some(core_bus::TypedView::Settings(_)) => "settings;" + head.stringify()
     Some(core_bus::TypedView::LinkRooms(_)) => "linkRooms;" + head.stringify()
@@ -142,6 +143,7 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::StationRates(_)) => "stationRates;" + head.stringify()
     Some(core_bus::TypedView::SlackApp(_)) => "slackApp;" + head.stringify()
     Some(core_bus::TypedView::AgentCard(_)) => "agentCard;" + head.stringify()
+    Some(core_bus::TypedView::WorkspaceMarks(_)) => "workspaceMarks;" + head.stringify()
     Some(core_bus::TypedView::Accounts(_)) => "accounts;" + head.stringify()
     None => "untyped;" + head.stringify()
   }

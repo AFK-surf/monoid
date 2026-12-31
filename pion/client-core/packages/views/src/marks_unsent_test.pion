@@ -4,6 +4,7 @@
 // watch. And a chat asked for here whose first message did not go, as the list and its own `chatRow` have it.
 
 import "base_codec"
+import "core_bus"
 import "sql"
 import "store"
 
@@ -67,11 +68,15 @@ fn mu_ws(m : base_codec::Json, ws : String) -> base_codec::Json {
   base_codec::json_get(base_codec::json_get(m, "workspaces").unwrap_or(base_codec::Json::Null), ws).unwrap_or(base_codec::Json::Null)
 }
 
-fn mu_marks(db : sql::Sql, memo : MarksMemo) -> base_codec::Json {
+fn mu_marks_typed(db : sql::Sql, memo : MarksMemo) -> core_bus::TypedWorkspaceMarksView {
   match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="en", memo=Some(memo)) {
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(e) => panic(e.message)
   }
+}
+
+fn mu_marks(db : sql::Sql, memo : MarksMemo) -> base_codec::Json {
+  wmt_json(mu_marks_typed(db, memo))
 }
 
 fn mu_count(fake : ViewsFakeDb, stmt : String) -> Int {
@@ -173,14 +178,14 @@ test "workspaceMarks: the memo follows a chat with a message unsent as it is ren
   mu_quiet_chat(fake, st, "c-live", 5, "Setup question", 1795460000000L)
   mu_failed(fake, st, 5, "hello")
   let memo = MarksMemo::new()
-  let first = mu_ws(mu_marks(db, memo), "ws")
-  assert_eq(j_str(j_arr(first, "items")[0], "title"), "Setup question")
+  let first_t = match mu_marks_typed(db, memo).workspaces.get("ws") { Some(m) => m; None => panic("missing ws") }
+  assert_eq(first_t.items[0].title, "Setup question")
 
   // Nothing changed: the same value, no statement for what is being archived, and 0 `get_chat_by_thread`
   // thanks to the per-station `MarksMemo` failed-outbox cache.
   fake.ran.clear()
-  let again = mu_ws(mu_marks(db, memo), "ws")
-  assert(physical_equal(again, first))
+  let again_t = match mu_marks_typed(db, memo).workspaces.get("ws") { Some(m) => m; None => panic("missing ws") }
+  assert(physical_equal(again_t, first_t))
   assert_eq(mu_count(fake, store::sql_changing_all()), 0)
   assert_eq(mu_count(fake, store::sql_chat_by_thread()), 0)
 

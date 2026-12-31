@@ -504,13 +504,30 @@ test "remote_proc_exit_code and on_sys persist POSIX signal exit code instead of
     ).is_ok(),
     "seed session",
   )
+  let ended = fn(
+    ev_id : Int64,
+    job_id : String,
+    frame : Bytes,
+    expected_state : String,
+    expected : Option[Int64],
+    label : String,
+  ) -> Unit {
+    ds_must(remote.on_sys(ev_id, frame), "on_sys handled " + job_id)
+    match station_store::get_job(st.db, job_id) {
+      Ok(Some(row)) => {
+        ds_must(row.state == expected_state, label + " got state=" + row.state)
+        ds_must(row.ended_at.is_some(), label + " ended_at must be set")
+        ds_must(row.exit_code == expected, label + " got exit_code=" + (match row.exit_code { Some(v) => v.to_string(); None => "None" }))
+      }
+      Ok(None) => panic(label + ": job row missing")
+      Err(e) => panic(label + ": get_job failed: " + e.message)
+    }
+  }
   let run_case = fn(
     ev_id : Int64,
     job_id : String,
     exit_file_text : Option[String],
-    stop_first : Bool,
     frame : Bytes,
-    expected_state : String,
     expected : Option[Int64],
     label : String,
   ) -> Unit {
@@ -520,12 +537,12 @@ test "remote_proc_exit_code and on_sys persist POSIX signal exit code instead of
     }
     let child = match station_sys::proc_spawn(ev_id, station_sys::SpawnOptions::{
       program: "/bin/sh",
-      args: if stop_first { ["-c", "trap '' TERM; read _x"] } else { ["-c", "exit 0"] },
+      args: ["-c", "exit 0"],
       env: None,
       cwd: root,
-      new_pgid: stop_first,
+      new_pgid: false,
       strip_malloc_space_efficient: false,
-      pipe_stdin: stop_first,
+      pipe_stdin: false,
       pipe_stdout: false,
       pipe_stderr: false,
     }) {
@@ -560,34 +577,24 @@ test "remote_proc_exit_code and on_sys persist POSIX signal exit code instead of
     ds_must(station_store::insert_job(st.db, saved_job(rec)).is_ok(), "insert " + job_id)
     ds_must(remote.jobs.load_from_store(rec), "load " + job_id)
     remote.procs.set(ev_id, TaskProc::{ id: job_id, pgid: child.pid, child, ran_at: 1700000000000L })
-    if stop_first {
-      match remote.hosts {
-        Some(h) => {
-          let _ = h.actors.call_raw("#jobs", "relaunch", [base_codec::json_obj([])], fn(_ : Result[base_codec::Json, String]) -> Unit {})
-          let _ = h.jobs.stop(job_id, fn(_ : Result[base_codec::Json, String]) -> Unit {})
-        }
-        None => panic("missing remoting.hosts")
-      }
-      let _ = child.close_stdin()
-      let _ = child.kill(station_sys::SIG_KILL, true)
-    }
-    ds_must(remote.on_sys(ev_id, frame), "on_sys handled " + job_id)
-    match station_store::get_job(st.db, job_id) {
-      Ok(Some(row)) => {
-        ds_must(row.state == expected_state, label + " got state=" + row.state)
-        ds_must(row.ended_at.is_some(), label + " ended_at must be set")
-        ds_must(row.exit_code == expected, label + " got exit_code=" + (match row.exit_code { Some(v) => v.to_string(); None => "None" }))
-      }
-      Ok(None) => panic(label + ": job row missing")
-      Err(e) => panic(label + ": get_job failed: " + e.message)
-    }
+    ended(ev_id, job_id, frame, "exited", expected, label)
   }
-  run_case(PROC_BASE + 11L, "remote_exit_sigterm", None, false, rrc_proc_exit_frame(-1, 15, "SIGTERM"), "exited", Some(143L), "SIGTERM without exit file")
-  run_case(PROC_BASE + 12L, "remote_exit_stopped_sigterm", None, true, rrc_proc_exit_frame(-1, 15, "SIGTERM"), "stopped", Some(143L), "active stop SIGTERM without exit file")
-  run_case(PROC_BASE + 13L, "remote_exit_code7", None, false, rrc_proc_exit_frame(7, 0, ""), "exited", Some(7L), "exit 7 without exit file")
-  run_case(PROC_BASE + 14L, "remote_exit_win_ntstatus", None, false, rrc_proc_exit_frame(-1073741510, 0, ""), "exited", Some(-1073741510L), "Windows NTSTATUS 0xC000013A without signal")
-  run_case(PROC_BASE + 15L, "remote_exit_win_neg1", None, false, rrc_proc_exit_frame(-1, 0, ""), "exited", Some(-1L), "Windows 0xFFFFFFFF (-1) without signal")
-  run_case(PROC_BASE + 16L, "remote_exit_file42", Some("42"), false, rrc_proc_exit_frame(-1, 15, "SIGTERM"), "exited", Some(42L), "exit file overrides SIGTERM")
+  run_case(PROC_BASE + 11L, "remote_exit_sigterm", None, rrc_proc_exit_frame(-1, 15, "SIGTERM"), Some(143L), "SIGTERM without exit file")
+  run_case(PROC_BASE + 13L, "remote_exit_code7", None, rrc_proc_exit_frame(7, 0, ""), Some(7L), "exit 7 without exit file")
+  run_case(PROC_BASE + 14L, "remote_exit_win_ntstatus", None, rrc_proc_exit_frame(-1073741510, 0, ""), Some(-1073741510L), "Windows NTSTATUS 0xC000013A without signal")
+  run_case(PROC_BASE + 15L, "remote_exit_win_neg1", None, rrc_proc_exit_frame(-1, 0, ""), Some(-1L), "Windows 0xFFFFFFFF (-1) without signal")
+  run_case(PROC_BASE + 16L, "remote_exit_file42", Some("42"), rrc_proc_exit_frame(-1, 15, "SIGTERM"), Some(42L), "exit file overrides SIGTERM")
+
+  // One stopped while it runs, started as an ask starts it.
+  let (stop_event, stop_proc) = st.started_job("remote_exit_stopped_sigterm", "trap '' TERM; sleep 30", root)
+  match remote.hosts {
+    Some(h) => {
+      let _ = h.jobs.stop("remote_exit_stopped_sigterm", fn(_ : Result[base_codec::Json, String]) -> Unit {})
+    }
+    None => panic("missing remoting.hosts")
+  }
+  let _ = stop_proc.child.kill(station_sys::SIG_KILL, true)
+  ended(stop_event, "remote_exit_stopped_sigterm", rrc_proc_exit_frame(-1, 15, "SIGTERM"), "stopped", Some(143L), "active stop SIGTERM without exit file")
 
   st.close()
   ds_rm_rf(root)

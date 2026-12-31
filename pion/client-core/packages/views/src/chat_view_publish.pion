@@ -71,6 +71,8 @@ pub struct PublishProjectStepper {
   cap_choices : Array[Int64]
   borrow_choices : Array[Int64]
   cut_short : Array[Int64]
+  passing : Array[Int64]
+  cap_answers : Array[Int64]
   manual_quota : Array[Int64]
   stops : Array[Int64]
   eff_archived_bool : Bool
@@ -78,6 +80,9 @@ pub struct PublishProjectStepper {
   md_cache : Map[String, (String, Bool)]
   provisional_texts : Map[String, Bool]
   md_batch : Int
+  // where it is of still.fail's notices alone, each said by itself, none folded into the same one before it nor its words
+  // read as Markdown: up to which seq anyone else said something
+  apart : Option[Int64]
   mut md_preloaded_to : Int
   mut has_any_card : Bool
   mut has_any_install : Bool
@@ -122,6 +127,7 @@ pub fn PublishProjectStepper::new(
   answered : Option[(String, Int, Int) -> Bool] = None,
   out_handoff : Option[Array[base_codec::Json]] = None,
   md_batch~ : Int = 0,
+  apart~ : Option[Int64] = None,
 ) -> sql::SqlResult[PublishProjectStepper] {
   let notice_ctx = match notices {
     Some(c) => c
@@ -434,6 +440,8 @@ pub fn PublishProjectStepper::new(
     cap_choices: [],
     borrow_choices: [],
     cut_short: [],
+    passing: [],
+    cap_answers: [],
     manual_quota: [],
     stops: [],
     eff_archived_bool,
@@ -441,6 +449,7 @@ pub fn PublishProjectStepper::new(
     md_cache: Map::new(),
     provisional_texts: Map::new(),
     md_batch,
+    apart,
     md_preloaded_to: 0,
     has_any_card: false,
     has_any_install: false,
@@ -662,6 +671,7 @@ fn PublishProjectStepper::project_one_message(self : PublishProjectStepper, i : 
     match code {
       Some(c) if author_kind != "system" && fields.ts.is_some() &&
       (base_codec::json_get(raw, "thread").is_none() || nv_int(raw, "thread") == Some(self.thread.to_int64())) => {
+        if notice_code_passes(c) { self.passing.push(n.to_int64()) }
         if is_cap_choice(c) {
           self.cap_choices.push(n.to_int64())
         } else if is_borrow_retry_code(c) {
@@ -669,6 +679,7 @@ fn PublishProjectStepper::project_one_message(self : PublishProjectStepper, i : 
         } else {
           match j_str(c, "key") {
             "station.notice.compacted" => self.compacted_at = n.to_int64()
+            "station.notice.accountCapChoiceUnavailable" => self.cap_answers.push(n.to_int64())
             "station.notice.accountRateCapStopped" => self.cut_short.push(n.to_int64())
             "station.notice.rateLimitWhen" | "station.notice.rateLimitWithWhy" => if nn.then.is_some() && quota_needs_manual_retry(c) { self.manual_quota.push(n.to_int64()) }
             "station.move.stoppedChat" | "station.move.stoppedChatHere" => self.stops.push(n.to_int64())
@@ -799,7 +810,9 @@ fn PublishProjectStepper::finish(self : PublishProjectStepper) -> sql::SqlResult
   let failure = if self.has_any_notice && !self.eff_archived_bool && self.reads.failure_dismissed.is_some() {
     notice_failure(self.station, self.chat_doc, self.chat_agents_raw, self.viewer_email, self.reads.viewer_id)
   } else { None }
-  let left = mark_turn_notices(under, self.chat_agents_raw, self.thread, j_bool(self.notice_ctx.overview, "continueFailed"), cancel_refill=j_bool(self.notice_ctx.overview, "cancelRefill"), cap_choices=self.cap_choices, borrow_choices=self.borrow_choices, cut_short=self.cut_short, manual_quota=self.manual_quota, retries_waiting=store::station_retries_waiting(self.notice_ctx.overview), compacted_at=self.compacted_at, agents_out=self.chat_agents_out, held~, failure~, failure_dismissed=self.reads.failure_dismissed, lang=self.lang)
+  let slots : Array[Int64] = []
+  let left = mark_turn_notices(under, self.chat_agents_raw, self.thread, j_bool(self.notice_ctx.overview, "continueFailed"), cancel_refill=j_bool(self.notice_ctx.overview, "cancelRefill"), cap_choices=self.cap_choices, borrow_choices=self.borrow_choices, cut_short=self.cut_short, manual_quota=self.manual_quota, retries_waiting=store::station_retries_waiting(self.notice_ctx.overview), compacted_at=self.compacted_at, agents_out=self.chat_agents_out, slots~, held~, failure~, failure_dismissed=self.reads.failure_dismissed, lang=self.lang)
+  let under = without_passed(under, self.passing, self.chat_agents_raw, left, answers=self.cap_answers, slots~)
   let own_thread = match self.thread_rec {
     Some(_) => Some(j_str(self.thread_json, "channel") + "/" + j_str(self.thread_json, "threadTs"))
     None => Some("/")
@@ -807,9 +820,9 @@ fn PublishProjectStepper::finish(self : PublishProjectStepper) -> sql::SqlResult
   let elsewhere = elsewhere_timed((self.reads.elsewhere)(self.chat_agents_out, self.chat_agents_raw, own_thread, under, self.has_more, self.newer), self.now_ms, self.utc_offset_min, self.lang, memo=self.message_memo)
   chat_agents_answered(self.chat_agents_out, self.chat_agents_raw, under, outbox_out, outbox_raw~)
   let shown_messages = if self.has_any_notice {
-    let folded = fold_notices(under, after=elsewhere_after_seqs(elsewhere))
-    settle_notices(folded, self.lang, self.notice_ctx.origin, has_newer=self.newer, went_on_at=went_on_at(self.chat_agents_raw), left~)
-    notice_md(folded, self.md_store, self.thread, self.now_ms, origin=self.notice_ctx.origin)
+    let folded = if self.apart is Some(_) { under } else { fold_notices(under, after=elsewhere_after_seqs(elsewhere)) }
+    settle_notices(folded, self.lang, self.notice_ctx.origin, has_newer=self.newer, said_to=self.apart.unwrap_or(0L), went_on_at=went_on_at(self.chat_agents_raw), left~)
+    if self.apart is Some(_) { folded } else { notice_md(folded, self.md_store, self.thread, self.now_ms, origin=self.notice_ctx.origin) }
   } else {
     under
   }

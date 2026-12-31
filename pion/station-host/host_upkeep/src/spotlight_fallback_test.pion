@@ -115,9 +115,9 @@ test "spotlight fallback enforces TCC aliases, nofollow reader root checks, and 
     verify_safe_reader_root(w, home + "/work/link/private", home, resolved_home, home_base_segs, home_id, home_alias_links, never_cut) is ReaderRootCheck::Unsafe,
     "symlink parent returns Unsafe",
   )
-  // Mid-I/O abort right after `dir_try_symlink_metadata_at` inside `rel_segs` traversal,
+  // Mid-I/O abort right after `open_subdir` inside `rel_segs` traversal,
   // using `resolved_home` with empty `alias_links` so call count is independent of OS `/var -> private/var`.
-  let vr_target_call = 8 + 6 * home_base_segs.length()
+  let vr_target_call = 9 + 3 * home_base_segs.length()
   let vr_cut_calls = [0]
   let vr_mid_cut = fn() -> Bool {
     vr_cut_calls[0] = vr_cut_calls[0] + 1
@@ -126,7 +126,7 @@ test "spotlight fallback enforces TCC aliases, nofollow reader root checks, and 
   spt_assert(
     verify_safe_reader_root(w, resolved_home + "/work", resolved_home, resolved_home, home_base_segs, home_id, [], vr_mid_cut) is ReaderRootCheck::Aborted &&
     vr_cut_calls[0] == vr_target_call,
-    "mid-I/O cut right after dir_try_symlink_metadata_at returns Aborted",
+    "mid-I/O cut right after open_subdir returns Aborted",
   )
 
   // Case-sensitive trusted home match: symlink test only on case-sensitive volumes.
