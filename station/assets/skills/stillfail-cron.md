@@ -38,7 +38,8 @@ a timer either.
   output in the job's log. Exit 0 is said ok and wakes nobody (unless you also gave a `prompt`); any other code is said
   failed and wakes you with its output's end. A run is never started while the one before still runs. Inside it,
   `stillfail-job notify` and `stillfail-job report` work as in any job, and one that reports it failed (`--outcome failed`)
-  wakes you as it ends, whatever its code. Nobody else is told of a failure: say in the chat what people need to know of it.
+  wakes you as it ends, whatever its code, or after a minute if it goes on. Nobody else is told of a failure: say in the
+  chat what people need to know of it.
 - `summary`: one line for people, what it is for. `name`: short (e.g. `每天 9:00 日报`).
 
 A run missed while the station or machine was off runs once when it is back (the newest one missed, never several),

@@ -167,9 +167,6 @@ pub fn install_job_runs(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   add_column_if_missing(db, "jobs", "move_lease", "TEXT")?
   db.exec("CREATE TABLE IF NOT EXISTS job_checks (job_id TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE, failures INTEGER NOT NULL DEFAULT 0, reported_at INTEGER, deadline INTEGER)")?
   db.exec("CREATE INDEX IF NOT EXISTS job_checks_due ON job_checks(deadline) WHERE deadline IS NOT NULL")?
-  // (what a schedule's command said of its failure, till its agent is told: schedule_store.pion `job_failed_said`)
-  add_column_if_missing(db, "job_checks", "failed_said", "TEXT")?
-  db.exec("CREATE INDEX IF NOT EXISTS job_checks_failed ON job_checks(job_id) WHERE failed_said <> ''")?
   if !job_checks_stop_current(db)? {
     db.savepoint_err("job_checks_stop", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
       t.exec("DROP TRIGGER IF EXISTS job_checks_stop")?

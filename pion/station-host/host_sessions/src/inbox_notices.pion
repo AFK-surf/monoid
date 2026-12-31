@@ -48,6 +48,8 @@ struct InboxNotices {
   given : Map[String,Array[InboxNotice]]
   mut ahead : Option[(String, String, KeptNotice)]
   mut kepts : Int64
+  // What schedules' commands under way said of their failures, by their jobs, till it is told (job_checks.pion).
+  failures : Map[String, FailureSaid]
   // The last of those a station before this one kept (`keep_in`).
   mut taken_up : Int64
   // What the store has yet to take of them, and when it is tried again (`save_kept`).
@@ -68,7 +70,7 @@ struct InboxNotices {
 }
 
 fn InboxNotices::new(looked_in~ : Map[String, HeldRunner] = Map::new()) -> InboxNotices {
-  InboxNotices::{pending:Map::new(),serial:0L,waking:"",moved:[],moves:0,bell:host_runtime::WakeBell::new(),look:true,unread:Map::new(),failed:Map::new(),failed_owed:Map::new(),looked_in,store:None,given:Map::new(),ahead:None,kepts:0L,taken_up:0L,unsaved:[],dropped:[],save_again:TryAgain::new(),meta_index_ready:false,defer_optional_ddl:false,stops:Map::new(),ending:Map::new(),unsaved_stops:Map::new(),stops_void:false,stops_again:TryAgain::new(),sleep_plane:None}
+  InboxNotices::{pending:Map::new(),serial:0L,waking:"",moved:[],moves:0,bell:host_runtime::WakeBell::new(),look:true,unread:Map::new(),failed:Map::new(),failed_owed:Map::new(),looked_in,store:None,given:Map::new(),ahead:None,kepts:0L,failures:Map::new(),taken_up:0L,unsaved:[],dropped:[],save_again:TryAgain::new(),meta_index_ready:false,defer_optional_ddl:false,stops:Map::new(),ending:Map::new(),unsaved_stops:Map::new(),stops_void:false,stops_again:TryAgain::new(),sleep_plane:None}
 }
 
 // Whether session `key` takes notices here: live, and not handed to another station.

@@ -78,7 +78,12 @@ fn schedules_wait(db : sql_db::Db, jobs : station_jobs::JobManager, notices : In
       once_retry = true
     }
   }
-  let cap = fn(wait : Int64) -> Int64 { if once_retry && (wait < 0L || wait > SCHEDULE_RETRY_MS) { SCHEDULE_RETRY_MS } else { wait } }
+  // timer: what a command under way said of a failure waits for its end no longer than a deadline
+  let said_ms = failures_said_due(db, jobs, notices, now)
+  let cap = fn(wait : Int64) -> Int64 {
+    let wait = if said_ms >= 0L && (wait < 0L || wait > said_ms) { said_ms } else { wait }
+    if once_retry && (wait < 0L || wait > SCHEDULE_RETRY_MS) { SCHEDULE_RETRY_MS } else { wait }
+  }
   let due = match next() { Ok(Some(at)) => at; _ => return cap(-1L) }
   if due > now {
     // timer: next scheduled job wall-clock trigger
@@ -245,23 +250,22 @@ fn schedule_finish_command(db : sql_db::Db, jobs : station_jobs::JobManager, not
     Ok(None) => return false
     Err(e) => { log_err("jobs: schedule finish job read failed: " + e.message); return true }
   }
-  let said = match job_runs::job_failed_said(db, job_id) {
-    Ok(s) => s.unwrap_or("")
-    Err(e) => { log_err("jobs: schedule finish report read failed: " + e.message); return true }
-  }
+  let said = notices.failures.get(job_id)
   let now = host_shim::wall_ms()
   // (a run stopped wakes nobody, whatever its command said as it ended)
   let stopped = row.state == "stopped"
   let was_running = row.state == "running"
-  let failed = code != 0 || said != ""
+  let failed = code != 0 || said is Some(_)
   let tail = if failed { read_job_log_tail_ro(row.log, 8).unwrap_or("") } else { "" }
-  let words = if failed && !stopped { job_runs::schedule_failed_text(row.name, job_id, code.to_int64(), said + "\n" + tail) } else { "" }
+  let words = if failed && !stopped { job_runs::schedule_failed_text(row.name, job_id, code.to_int64(), (match said { Some(f) => f.words; None => "" }) + "\n" + tail) } else { "" }
   let told = fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    if !failed { return Ok(()) }
-    job_runs::job_failed_keep_in_tx(t, job_id, "")?
+    if said is Some(f) && f.kept is Some(k) && k.row > 0L { kept_given_in_tx(t, [k.row], "", "", 0L)? }
     notices.ahead_in_tx(t, row.session_key, words, "", now)
   }
-  let tell = fn() -> Unit { if words != "" { schedule_tell(jobs, notices, row.session_key, words, "") } }
+  let tell = fn() -> Unit {
+    notices.failure_over(job_id)
+    if words != "" { schedule_tell(jobs, notices, row.session_key, words, "") }
+  }
   if code == 0 && prompt.trim() != "" && !stopped {
     let woke = match db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] { told(t)?; job_runs::schedule_run_waking_in_tx(t, run, now) }) {
       Ok(b) => b
@@ -279,7 +283,7 @@ fn schedule_finish_command(db : sql_db::Db, jobs : station_jobs::JobManager, not
     return false
   }
   match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    let implicit = job_runs::schedule_run_exited_in_tx(t, run, code.to_int64(), tail, now)?
+    let implicit = job_runs::schedule_run_exited_in_tx(t, run, code.to_int64(), if code == 0 { "" } else { tail }, now)?
     if implicit && !stopped { job_runs::clear_job_check_deadline(t, job_id)? }
     told(t)
   }) {
