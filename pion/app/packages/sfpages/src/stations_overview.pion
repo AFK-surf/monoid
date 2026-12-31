@@ -158,6 +158,14 @@ fn so_kind_word(kind : Int) -> String {
 /// The meter of `kind` (0 CPU, 1 memory, 2 disk) a machine's `host` says (a full station's, or a rig's that says its
 /// own), as this device says it (meters_said), only while it is `up`: what an away or reconnecting one said last is no
 /// figure to go by.
+fn so_meter_names(kind : Int) -> Array[String] {
+  match kind {
+    0 => ["CPU"]
+    1 => ["内存", "Mem", "Memory"]
+    _ => ["磁盘", "Disk"]
+  }
+}
+
 fn so_meter_in(holder : Option[codec::Json], up : Bool, kind : Int, busy : Bool) -> Option[codec::Json] {
   if !up {
     return Option::None
@@ -167,12 +175,7 @@ fn so_meter_in(holder : Option[codec::Json], up : Bool, kind : Int, busy : Bool)
   if ms.length() >= 3 {
     return sp_meter_of(ms, kind)
   }
-  let names = match kind {
-    0 => ["CPU"]
-    1 => ["内存", "Mem", "Memory"]
-    _ => ["磁盘", "Disk"]
-  }
-  collections::arr_iter(ms).find_first(fn(m) { collections::arr_any(names, fn(n) { n == settings::text(Some(m), "short") }) })
+  collections::arr_iter(ms).find_first(fn(m) { so_meter_names(kind).contains(settings::text(Some(m), "short")) })
 }
 
 ///|
@@ -206,12 +209,8 @@ fn so_rig_meter(r : Option[core_bus::TypedRigRow], kind : Int, busy : Bool) -> O
   guard r is Some(rv) && so_rig_reach(r) == "up" && rv.host is Some(h) else { return None }
   let ms = settings::typed_meters_said(h.meters.items, busy)
   if ms.length() >= 3 { return collections::arr_get(ms, kind) }
-  for m in ms {
-    if match kind { 0 => m.short == "CPU"; 1 => m.short == "内存" || m.short == "Mem" || m.short == "Memory"; _ => m.short == "磁盘" || m.short == "Disk" } {
-      return Some(m)
-    }
-  }
-  None
+  let names = so_meter_names(kind)
+  collections::arr_iter(ms).find_first(fn(m) { names.contains(m.short) })
 }
 
 ///|

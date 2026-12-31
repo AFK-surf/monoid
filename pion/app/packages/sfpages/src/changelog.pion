@@ -41,7 +41,7 @@ pub fn monoid_hint_shown(src : sfbase::Source, ws : String) -> Bool {
   if sf::product() == "monoid" || ws == "" || monoid_hint_gone.get() {
     return false
   }
-  let lock = src.topic("lock", settings::ws_params(ws)).get().value
+  let lock = src.topic("lock", collections::ordered_map_from_array([("workspace", codec::Json::String(ws))])).get().value
   settings::text(lock, "monoidHint") != "" &&
   !settings::flag(src.topic("prefs", collections::ordered_map_new()).get().value, "monoidHintDismissed")
 }

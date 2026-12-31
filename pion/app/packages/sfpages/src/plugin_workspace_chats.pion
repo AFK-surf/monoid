@@ -17,7 +17,7 @@ fn plugin_chats_here(core : settings::Core, ws : String, station : String, id : 
   if ws == "" {
     return []
   }
-  let v = (core.topic)("pluginChats", settings::ws_params(ws)).get().value
+  let v = (core.topic)("pluginChats", collections::ordered_map_from_array([("workspace", settings::str(ws))])).get().value
   let out : Array[core_bus::TypedPluginChat] = []
   for c in sfbase::plugin_chats_of(v) {
     if c.station == station && c.plugin == id {
