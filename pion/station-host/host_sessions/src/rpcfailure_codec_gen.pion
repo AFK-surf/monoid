@@ -31,7 +31,7 @@ fn RpcFailure::_from_json_at(v : base_codec::Json, path : String) -> Result[RpcF
   let f_id = match base_codec::json_obj_get(_fs, "id") {
     None => return Err(path + "." + "id" + ": missing required field")
     Some(_raw) =>
-    match Ok(_raw) {
+    match codecgen_rt::as_json(_raw, path + "." + "id") {
       Ok(_x) => _x
       Err(e) => return Err(e)
     }

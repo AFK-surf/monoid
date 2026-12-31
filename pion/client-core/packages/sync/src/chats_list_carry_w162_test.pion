@@ -172,7 +172,7 @@ test "chats_list_carry_w162 undo, legacy and viewer marks" {
   let before = carry_list_read(c, c.rows_memo, "flat")
   carry_focus(c)
   let read = carry_compare(c, s, "flat", reads=1)
-  gp_must(c.undo_read_asked_if(fn(_ : String, _ : Int) -> Bool { true }).length() == 1, "rollback")
+  gp_must(c.undo_read_asked_if_i64(fn(_ : String, _ : Int64) -> Bool { true }).length() == 1, "rollback")
   gp_must(before == carry_compare(c, s, "flat") && read != before, "unread restored")
   mt_run(c.db, "UPDATE chat SET json=json_set(json,'$.unread',json('true')) WHERE id='s0c0'")
   let _ = carry_list_read(c, c.rows_memo, "flat")

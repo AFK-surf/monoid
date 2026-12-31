@@ -1057,6 +1057,14 @@ pub fn ClientCore::commit_cloud_workspace(
   }
   self.membership.leave_commit_guard()
   let search_parents = if gone_stations.length() == 0 { [] } else { self.forget_station_memory(gone_stations) }
+  let first_station = self.default_is_placeholder && ws.id == self.workspace && ws.stations.length() > 0
+  if gone_stations.contains(self.station) || first_station {
+    // A workspace switch can leave the default bound to the previous workspace. Keep the current view.
+    // Use the first station as on startup. Rebinding reuses its stream and scheduler if already attached.
+    let roster = if ws.id == self.workspace { ws.stations } else { list_workspace_stations(self.db, self.workspace) }
+    let next = if roster.length() > 0 { canonical_station(self.workspace, roster[0].id) } else { "st-local" }
+    self.rebind_default_station(next, self.workspace)
+  }
   if pause_streams_after {
     self.pause_workspace_streams_if_unadmitted(ws.id)
   }

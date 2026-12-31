@@ -100,8 +100,22 @@ fn StationFiles::take_id(self : StationFiles) -> Int64 {
   self.next_id
 }
 
-fn file_fail(e : protocol::CoreError, status : Int) -> FileFail {
-  FileFail::{ error: e, status: status }
+fn file_fail(e : protocol::CoreError, status : Int, transient : Bool = false) -> FileFail {
+  FileFail::{ error: e, status: status, transient: transient }
+}
+
+fn is_transient_transport_err(e : effect::EffectError) -> Bool {
+  if mesh::is_transient(e) {
+    return true
+  }
+  let code = effect_error_text(e)
+  if code == IDLE_TIMEOUT {
+    return true
+  }
+  match hub_classify_failure_code(code) {
+    HubFailureKind::Transport(c) => c == HUB_FALLBACK_DOWN || c == HUB_FALLBACK_OFFLINE || c == HUB_TIMEOUT
+    _ => false
+  }
 }
 
 fn reply_header(reply : HttpReply, name : String) -> Option[String] {
@@ -170,7 +184,7 @@ fn ClientCore::station_file_request(
       k(Err(file_fail(protocol::CoreError::{
         code: "mesh",
         message: i18n::tr(self.lang, "core-views.station.offline", [("name", self.station_display_name(st))]),
-      }, 0)))
+      }, 0, transient=true)))
       return none
     }
   }
@@ -207,7 +221,7 @@ fn ClientCore::station_file_request(
       }
       match ex {
         effect::Exit::Succeeded(reply) => k(Ok(reply))
-        effect::Exit::Failed(e) => k(Err(file_fail(station_transport_failure(e, self.lang, self.cloud_origin), 0)))
+        effect::Exit::Failed(e) => k(Err(file_fail(station_transport_failure(e, self.lang, self.cloud_origin), 0, transient=is_transient_transport_err(e))))
         effect::Exit::Interrupted => k(Err(file_fail(host_failure(self.lang, "interrupted"), 0)))
       }
     })
@@ -503,7 +517,8 @@ fn ClientCore::station_file_stream(
                 }
               }
             }
-            end(Err(file_fail(error, 0)))
+            let transient = is_transient_transport_err(e)
+            end(Err(file_fail(error, 0, transient=transient)))
           }
           effect::Exit::Interrupted => {
             match span {
@@ -708,7 +723,7 @@ fn ClientCore::kept_first_k(
     }))
   }
   let changed = fn() -> Unit {
-    k(Err(FileFail::{ error: protocol::CoreError::{ code: "changed", message: i18n_file_unreadable(self.lang) }, status: 0 }))
+    k(Err(FileFail::{ error: protocol::CoreError::{ code: "changed", message: i18n_file_unreadable(self.lang) }, status: 0, transient: false }))
   }
   self.kept_first_step(KeptFirst::{ offset, length, quiet, end, look, next, read, keep, same, k, heard, sink, out, type_, got, from_here, retries, answered, changed, held }, offset)
 }

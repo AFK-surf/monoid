@@ -392,11 +392,11 @@ fn LiveVerifiedPacks::remove(self : LiveVerifiedPacks, locator : String) -> Unit
 }
 
 fn LiveVerifiedPacks::prepare(self : LiveVerifiedPacks, sweep_seq : Int) -> Unit {
-  if self.sweep_seq < 0 && self.step.pin == "" { self.sweep_seq = sweep_seq; return }
-  let has_state = self.packs.length() > 0 || self.step.pin != "" ||
-  (self.disk_state is VerifiedPacksDiskState::Present) || self.pending_clear
-  if has_state && self.sweep_seq != sweep_seq { self.clear() }
-  if self.packs.length() == 0 && self.step.pin == "" { self.sweep_seq = sweep_seq }
+  if self.sweep_seq != sweep_seq {
+    // Immutable content-addressed pack dirs stay valid across Catalog::sweep; only step cache clears.
+    self.step.clear()
+    self.sweep_seq = sweep_seq
+  }
 }
 
 fn live_verified_pack_expired(vp : LiveVerifiedPack, now_mono_ms : Int64, now_wall_ms : Int64 = 0L) -> Bool {

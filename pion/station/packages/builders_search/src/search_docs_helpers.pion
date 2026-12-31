@@ -484,7 +484,12 @@ fn memory_docs(
   sep : String,
   raw : js_json::JValue,
   ws : Option[String],
+  is_stopped~ : Option[() -> Bool] = None,
 ) -> Array[Doc] {
+  let stopped_now = fn() -> Bool {
+    match is_stopped { Some(f) => f(); None => false }
+  }
+  if stopped_now() { return [] }
   let home = match ws {
     None => agent_home_of(data, sep, raw)
     Some(w) => rust_join(sep, rust_join(sep, agent_home_of(data, sep, raw), "workspaces"), w)
@@ -515,11 +520,13 @@ fn memory_docs(
   }
   let dir = rust_join(sep, home, "skills")
   let skills : Array[SkillRec] = []
+  if stopped_now() { return [] }
   let entries = match shell_readdir(client, dir) {
     Some(es) => es
     None => []
   }
   for i in 0..<entries.length() {
+    if stopped_now() { return [] }
     let name = entries[i]
     let skill_text = match shell_read_text(client, rust_join(sep, rust_join(sep, dir, name), "SKILL.md"), true) {
       Some(t) => t
@@ -530,6 +537,7 @@ fn memory_docs(
       None => ""
     }
     let builtin = base_codec::string_in(BUILTIN_SKILLS, name)
+    if stopped_now() { return [] }
     let sub_entries = match shell_readdir(client, rust_join(sep, dir, name)) {
       Some(es) => es
       None => []
@@ -544,6 +552,7 @@ fn memory_docs(
     sort_by(names, compare_bytes_str)
     let files : Array[(String, String)] = []
     for j in 0..<names.length() {
+      if stopped_now() { return [] }
       let f = names[j]
       match shell_read_text(client, rust_join(sep, rust_join(sep, dir, name), f), true) {
         Some(t) => files.push((f, t))
@@ -576,6 +585,7 @@ fn memory_docs(
     },
   )
   for i in 0..<skills.length() {
+    if stopped_now() { return [] }
     let k = skills[i]
     let parts : Array[String] = [k.description, k.text]
     for j in 0..<k.files.length() {

@@ -3413,6 +3413,47 @@ class WorkflowConditionsTest(unittest.TestCase):
         self.assertTrue(tc_res["ui_check"])
         self.assertTrue(tc_res["ui_suites"])
 
+    def test_pion_ui_check_isolates_wasm32_cas_and_drops_native_ssa_bin(self) -> None:
+        block = self.blocks["pion-ui-check"]
+        restore = block.split("id: cas-wasm-cache", 1)[1].split("      - name: ", 1)[0]
+        self.assertIn("uses: actions/cache/restore@v6", restore)
+        self.assertIn("path: ~/.cache/pion/cas-wasm", restore)
+        key = "pion-ui-cas-wasm-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}"
+        self.assertIn(f"key: {key}", restore)
+        self.assertIn("pion-ui-cas-wasm-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-", restore)
+        self.assertNotIn("pion-ui-cas-linux-x64-v10-", restore)
+
+        git_prune = block.split("id: git-prune", 1)[1].split("      - name: ", 1)[0]
+        for target in ('pion/ui -o "$RUNNER_TEMP/pion_ui.wasm"', 'pion/app/packages/core -o "$RUNNER_TEMP/pion_core.wasm"'):
+            self.assertIn(
+                f'env PION_CACHE_DIR="$HOME/.cache/pion/cas-wasm" PION_GIT_CACHE_DIR="$HOME/.cache/pion/git" \\\n'
+                f'                  "$PIONC" build --target wasm32 {target}',
+                git_prune,
+            )
+
+        native_budget = block.split("id: save-budget", 1)[1].split("      - name: ", 1)[0]
+        self.assertNotIn("--keep-ssa-bin", native_budget)
+        self.assertNotIn('/cas/ssa"', native_budget)
+        self.assertNotIn('/cas/bin"', native_budget)
+        for d in ("obj", "sig", "ccver"):
+            self.assertIn(f'"$HOME/.cache/pion/cas/{d}"', native_budget)
+        self.assertIn("bash pion/app/scripts/ci-pack-cas.sh;", native_budget)
+
+        wasm_budget = block.split("id: save-wasm-budget", 1)[1].split("      - name: ", 1)[0]
+        self.assertIn("github.ref == 'refs/heads/main'", wasm_budget)
+        self.assertIn("steps.cas-wasm-cache.outcome == 'success'", wasm_budget)
+        self.assertIn("steps.cas-wasm-cache.outputs.cache-hit != 'true'", wasm_budget)
+        self.assertIn('PION_CACHE_DIR="$HOME/.cache/pion/cas-wasm" PION_GIT_CACHE_DIR="$HOME/.cache/pion/git"', wasm_budget)
+        self.assertIn("ci-pack-cas.sh --keep-ssa-bin --check-fresh", wasm_budget)
+
+        wasm_save = block.split("- name: Save Pion wasm32 CAS", 1)[1].split("      - name: ", 1)[0]
+        self.assertIn("github.ref == 'refs/heads/main'", wasm_save)
+        self.assertIn("(github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')", wasm_save)
+        self.assertIn("steps.cas-wasm-cache.outputs.cache-hit != 'true'", wasm_save)
+        self.assertIn("steps.save-wasm-budget.outputs.ok == 'true'", wasm_save)
+        self.assertIn("path: ~/.cache/pion/cas-wasm", wasm_save)
+        self.assertIn(f"key: {key}", wasm_save)
+
     def test_smoke_only_keeps_its_own_cas_and_can_save_a_prewarmed_one(self) -> None:
         smoke = plan_paths(["pion/app/packages/stillfail/src/boot_test.pion"], event="pull_request")
         self.assertTrue(smoke["ui_smoke"])

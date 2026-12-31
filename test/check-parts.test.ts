@@ -546,6 +546,8 @@ test("the Linux probe rejects unmarked steps and each independent parser gate", 
   assert.equal(probe(path, false), "linux");
   assert.equal(probe("pion/client-core/packages/sync/src/baz_test.pion", false), "inline");
   assert.equal(probe("pion/station-host/host_sessions/src/foo_test.pion", true), "inline");
+  assert.equal(probe("pion/client-core/test/fb241-core-pion-e2e.test.mjs", false), "linux");
+  assert.equal(probe("pion/client-core/test/fb241-core-pion-e2e.test.mjs", true), "inline");
   assert.equal(probe("pion/client-core/scripts/gen-pc-scale-fixture.mjs", true), "linux");
   assert.equal(probe("scripts/station-slice.sh", true), "linux");
   const marker = 'step --inline "AGENTS.md paths and sizes"';
@@ -637,6 +639,11 @@ test("plan and base together run each shared guard once", () => {
     assert.deepEqual(
       runMixed("ts", "false", "1", "", "pion/app/packages/sfpages/src/bar_test.pion"),
       ["the tests' real waits only fall (pion unit tests)"],
+    );
+    // Singular pion/client-core/test/ file with no check-base owner runs the full parser gate directly in check-linux.
+    assert.deepEqual(
+      runMixed("ts", "false", "", "", "pion/client-core/test/fb241-core-pion-e2e.test.mjs"),
+      ["the tests' real waits only fall (scripts/test-sleeps.allow.json)"],
     );
   } finally {
     rmSync(dir, { recursive: true, force: true });

@@ -40,7 +40,8 @@ fn aa_stands_by(db : sql_db::Db) -> Map[String, base_codec::Json] {
 
 // The kind and the words of the turn that its wait brings, where they are its own.
 fn aa_woken(db : sql_db::Db, owner : TurnOwner) -> String {
-  match woken_with(owner, CO_KEY, cac_row(db, CO_KEY), aa_stands_by(db)) { Some((kind, words)) => kind + ": " + words; None => "" }
+  let last = aa_stands_by(db)
+  match woken_with(owner, CO_KEY, cac_row(db, CO_KEY), last, wait_seconds_of(last)) { Some((kind, words)) => kind + ": " + words; None => "" }
 }
 
 test "what begins next begins a new conversation where its chat's turn asked for one, and ended as it said or was cut off" (w : World) {

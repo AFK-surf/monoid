@@ -768,6 +768,7 @@ fn feishu_run_card_action(data : String, cfg : LiveConnectConfig, hdr : base_cod
       from_bot: false,
       open_thread_id: "",
       message_position: "",
+      card_choices: [],
     }
     let sent = match on_cap_send {
       Some(f) => { f(ev_item); true }
@@ -879,6 +880,7 @@ fn feishu_run_card_action(data : String, cfg : LiveConnectConfig, hdr : base_cod
     from_bot: false,
     open_thread_id: "",
     message_position: "",
+    card_choices: [],
   }
   let delivered = if inbound.send(move ev_item) {
     match reply.recv_timeout(15000L) {

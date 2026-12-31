@@ -1,0 +1,571 @@
+import "codec"
+import "plugin_proto" as proto
+
+// Strict `chatListPluginData` wire validator & nested sanitizer for `OP_UI_DATA` (`P2-3`, `P2-4`).
+
+fn pv_is_hex_lower(c : Int) -> Bool {
+  (c >= 48 && c <= 57) || (c >= 97 && c <= 102)
+}
+
+fn pv_is_valid_qfp(s : String) -> Bool {
+  if s.length() != 8 {
+    return false
+  }
+  for i in 0..<8 {
+    if !pv_is_hex_lower(s.code_unit_at(i)) {
+      return false
+    }
+  }
+  true
+}
+
+fn pv_hex_val(c : Int) -> Int {
+  if c >= 48 && c <= 57 {
+    c - 48
+  } else if c >= 97 && c <= 102 {
+    c - 87
+  } else if c >= 65 && c <= 70 {
+    c - 55
+  } else {
+    -1
+  }
+}
+
+fn pv_is_valid_cur_num(s : String) -> Bool {
+  if s.length() == 0 {
+    return false
+  }
+  // Match backend `clp_parse_num`: reject non-finite IEEE-754 Doubles (e.g. `9e308`, `1e999`), accept valid subnormals (e.g. `5e-310`).
+  match codec::parse_json(s) {
+    Ok(codec::Json::Number(d, _)) => d.is_finite()
+    _ => false
+  }
+}
+
+fn pv_decode_cur_seg(s : String) -> Option[String] {
+  let n = s.length()
+  if n == 0 {
+    return Option::None
+  }
+  let sb = StringBuilder()
+  let mut i = 0
+  while i < n {
+    let b = s.code_unit_at(i)
+    if b == 37 {
+      if i + 2 >= n {
+        return Option::None
+      }
+      let hi = pv_hex_val(s.code_unit_at(i + 1))
+      let lo = pv_hex_val(s.code_unit_at(i + 2))
+      if hi < 0 || lo < 0 {
+        return Option::None
+      }
+      sb.write_byte(((hi << 4) | lo) as Byte)
+      i += 3
+    } else if (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 47 || b == 95 || b == 45 || b == 46 {
+      sb.write_byte(b as Byte)
+      i += 1
+    } else {
+      return Option::None
+    }
+  }
+  Some(sb.to_string())
+}
+
+fn pv_parse_k2_cursor(s : String, expect_qfp : String, expect_sort : String) -> Option[(String, String, String, String)] {
+  let parts : Array[String] = []
+  let mut start = 0
+  for i in 0..<s.length() {
+    if s.code_unit_at(i) == 58 {
+      parts.push(s.slice(start, i))
+      start = i + 1
+    }
+  }
+  parts.push(s.slice(start, s.length()))
+  if parts.length() != 9 || parts[0] != "k2" {
+    return Option::None
+  }
+  let qfp = parts[1]
+  if !pv_is_valid_qfp(qfp) || (expect_qfp != "" && qfp != expect_qfp) {
+    return Option::None
+  }
+  let sc = parts[2]
+  if sc != "a" && sc != "u" && sc != "cd" && sc != "ca" && sc != "aa" && sc != "ua" {
+    return Option::None
+  }
+  if expect_sort != "" && sc != expect_sort {
+    return Option::None
+  }
+  if parts[3] != "0" && parts[3] != "1" {
+    return Option::None
+  }
+  if parts[4] != "-" && !pv_is_valid_cur_num(parts[4]) {
+    return Option::None
+  }
+  if !pv_is_valid_cur_num(parts[5]) || !pv_is_valid_cur_num(parts[6]) {
+    return Option::None
+  }
+  guard pv_decode_cur_seg(parts[7]) is Some(st) else { return Option::None }
+  guard pv_decode_cur_seg(parts[8]) is Some(id) else { return Option::None }
+  Some((qfp, sc, st, id))
+}
+
+fn pv_valid_k2_cursor(s : String, expect_qfp : String, expect_sort : String) -> Bool {
+  pv_parse_k2_cursor(s, expect_qfp, expect_sort) is Some(_)
+}
+
+fn pv_is_valid_clp_status(s : String) -> Bool {
+  s == "need_human" || s == "watching" || s == "waiting" || s == "working" || s == "done"
+}
+
+fn pv_is_int_json(v : proto::Json) -> Option[Int64] {
+  match v {
+    proto::Json::Int(n) => Some(n)
+    _ => Option::None
+  }
+}
+
+fn pv_sanitize_clp_stations(v : proto::Json) -> Result[(proto::Json, Int), String] {
+  match v {
+    proto::Json::Arr(xs) => {
+      let out : Array[proto::Json] = []
+      for x in xs {
+        match x {
+          proto::Json::Obj(fs) => {
+            let clean : Array[(String, proto::Json)] = []
+            let mut has_id = false
+            let mut has_name = false
+            for f in fs {
+              if f.0 == "id" {
+                guard f.1 is proto::Json::Str(_) else { return Err("stations[].id must be string") }
+                has_id = true
+                clean.push(f)
+              } else if f.0 == "name" {
+                guard f.1 is proto::Json::Str(_) else { return Err("stations[].name must be string") }
+                has_name = true
+                clean.push(f)
+              } else if f.0 == "emoji" || f.0 == "icon" {
+                guard f.1 is proto::Json::Str(_) else { return Err("stations[]." + f.0 + " must be string") }
+                clean.push(f)
+              }
+            }
+            if !has_id || !has_name { return Err("stations[] missing id/name") }
+            out.push(proto::Json::Obj(clean))
+          }
+          _ => return Err("invalid station object")
+        }
+      }
+      Ok((proto::Json::Arr(out), out.length()))
+    }
+    _ => Err("invalid stations array")
+  }
+}
+
+fn pv_sanitize_clp_people(v : proto::Json) -> Result[(proto::Json, Int), String] {
+  match v {
+    proto::Json::Arr(xs) => {
+      let out : Array[proto::Json] = []
+      for x in xs {
+        match x {
+          proto::Json::Obj(fs) => {
+            let clean : Array[(String, proto::Json)] = []
+            let mut has_id = false
+            let mut has_name = false
+            for f in fs {
+              if f.0 == "id" {
+                guard f.1 is proto::Json::Str(_) else { return Err("people[].id must be string") }
+                has_id = true
+                clean.push(f)
+              } else if f.0 == "name" {
+                guard f.1 is proto::Json::Str(_) else { return Err("people[].name must be string") }
+                has_name = true
+                clean.push(f)
+              } else if f.0 == "me" {
+                guard f.1 is proto::Json::Bool(_) else { return Err("people[].me must be bool") }
+                clean.push(f)
+              }
+            }
+            if !has_id || !has_name { return Err("people[] missing id/name") }
+            out.push(proto::Json::Obj(clean))
+          }
+          _ => return Err("invalid people object")
+        }
+      }
+      Ok((proto::Json::Arr(out), out.length()))
+    }
+    _ => Err("invalid people array")
+  }
+}
+
+fn pv_sanitize_clp_tags(v : proto::Json) -> Result[(proto::Json, Int), String] {
+  match v {
+    proto::Json::Arr(xs) => {
+      let out : Array[proto::Json] = []
+      for x in xs {
+        guard x is proto::Json::Str(_) else { return Err("invalid tags item") }
+        out.push(x)
+      }
+      Ok((proto::Json::Arr(out), out.length()))
+    }
+    _ => Err("invalid tags array")
+  }
+}
+
+fn pv_sanitize_clp_folders(v : proto::Json) -> Result[proto::Json, String] {
+  match v {
+    proto::Json::Arr(xs) => {
+      let out : Array[proto::Json] = []
+      for x in xs {
+        match x {
+          proto::Json::Obj(fs) => {
+            let clean : Array[(String, proto::Json)] = []
+            let mut has_id = false
+            let mut has_name = false
+            for f in fs {
+              if f.0 == "id" || f.0 == "name" {
+                guard f.1 is proto::Json::Str(_) else { return Err("folders[]." + f.0 + " must be string") }
+                if f.0 == "id" { has_id = true } else { has_name = true }
+                clean.push(f)
+              }
+            }
+            if !has_id || !has_name { return Err("folders[] missing id/name") }
+            out.push(proto::Json::Obj(clean))
+          }
+          _ => return Err("invalid folders object")
+        }
+      }
+      Ok(proto::Json::Arr(out))
+    }
+    _ => Err("invalid folders array")
+  }
+}
+
+fn pv_sanitize_clp_index_arr(v : proto::Json, bound : Int, what : String) -> Result[proto::Json, String] {
+  match v {
+    proto::Json::Arr(xs) => {
+      let out : Array[proto::Json] = []
+      for x in xs {
+        match pv_is_int_json(x) {
+          Some(n) if n >= 0L && (bound < 0 || n < bound.to_int64()) => out.push(x)
+          _ => return Err(what + " index out of bounds or non-integer")
+        }
+      }
+      Ok(proto::Json::Arr(out))
+    }
+    _ => Err(what + " must be array")
+  }
+}
+
+fn pv_sanitize_clp_chats(v : proto::Json, stations_len : Int, people_len : Int, tags_len : Int) -> Result[proto::Json, String] {
+  match v {
+    proto::Json::Arr(xs) => {
+      let out : Array[proto::Json] = []
+      for x in xs {
+        match x {
+          proto::Json::Obj(fs) => {
+            let clean : Array[(String, proto::Json)] = []
+            let mut saw_k = false
+            let mut saw_s = false
+            let mut saw_st = false
+            let mut saw_p = false
+            let mut saw_t = false
+            let mut saw_ca = false
+            let mut saw_at = false
+            let mut saw_u = false
+            let mut saw_m = false
+            let mut saw_pin = false
+            for f in fs {
+              match f.0 {
+                "k" => { guard f.1 is proto::Json::Str(_) else { return Err("chats[].k must be string") }; saw_k = true; clean.push(f) }
+                "s" => {
+                  match pv_is_int_json(f.1) {
+                    Some(n) if (stations_len == 0 && n == -1L) || (n >= 0L && n < stations_len.to_int64()) => ()
+                    _ => return Err("chats[].s must be -1 when stations is empty or in 0..<stations.length()")
+                  }
+                  saw_s = true; clean.push(f)
+                }
+                "st" => {
+                  match f.1 { proto::Json::Str(s) if pv_is_valid_clp_status(s) => (); _ => return Err("chats[].st invalid") }
+                  saw_st = true; clean.push(f)
+                }
+                "p" => { clean.push(("p", pv_sanitize_clp_index_arr(f.1, people_len, "chats[].p")?)); saw_p = true }
+                "t" => { clean.push(("t", pv_sanitize_clp_index_arr(f.1, tags_len, "chats[].t")?)); saw_t = true }
+                "ca" => { guard pv_is_int_json(f.1) is Some(_) else { return Err("chats[].ca must be int") }; saw_ca = true; clean.push(f) }
+                "at" => { guard pv_is_int_json(f.1) is Some(_) else { return Err("chats[].at must be int") }; saw_at = true; clean.push(f) }
+                "parent" | "f" | "title" => {
+                  match f.1 {
+                    proto::Json::Str(_) => clean.push(f)
+                    proto::Json::Null => ()
+                    _ => return Err("chats[]." + f.0 + " must be string")
+                  }
+                }
+                "u" => { guard f.1 is proto::Json::Bool(_) else { return Err("chats[].u must be bool") }; saw_u = true; clean.push(f) }
+                "m" => { guard f.1 is proto::Json::Bool(_) else { return Err("chats[].m must be bool") }; saw_m = true; clean.push(f) }
+                "pin" => { guard f.1 is proto::Json::Bool(_) else { return Err("chats[].pin must be bool") }; saw_pin = true; clean.push(f) }
+                _ => ()
+              }
+            }
+            if !saw_k || !saw_s || !saw_st || !saw_p || !saw_t || !saw_ca || !saw_at || !saw_u || !saw_m || !saw_pin {
+              return Err("chats[] missing required field")
+            }
+            out.push(proto::Json::Obj(clean))
+          }
+          _ => return Err("invalid chats[] object")
+        }
+      }
+      Ok(proto::Json::Arr(out))
+    }
+    _ => Err("invalid chats array")
+  }
+}
+
+fn pv_sanitize_clp_page(v : proto::Json) -> Result[proto::Json, String] {
+  match v {
+    proto::Json::Obj(fs) => {
+      let clean : Array[(String, proto::Json)] = []
+      let mut has_total = false
+      let mut has_trunc = false
+      for f in fs {
+        match f.0 {
+          "total" => {
+            match pv_is_int_json(f.1) { Some(n) if n >= 0L => (); _ => return Err("page.total must be non-negative int") }
+            has_total = true; clean.push(f)
+          }
+          "truncated" => {
+            guard f.1 is proto::Json::Bool(_) else { return Err("page.truncated must be bool") }
+            has_trunc = true; clean.push(f)
+          }
+          "cursor" => {
+            match f.1 {
+              proto::Json::Str(_) => clean.push(f)
+              proto::Json::Null => ()
+              _ => return Err("page.cursor must be string")
+            }
+          }
+          "reset" => {
+            match f.1 {
+              proto::Json::Bool(_) => clean.push(f)
+              proto::Json::Null => ()
+              _ => return Err("page.reset must be bool")
+            }
+          }
+          _ => ()
+        }
+      }
+      if !has_total || !has_trunc { return Err("page missing total/truncated") }
+      Ok(proto::Json::Obj(clean))
+    }
+    _ => Err("invalid page object")
+  }
+}
+
+fn pv_sanitize_clp_policy(v : proto::Json) -> Result[proto::Json, String] {
+  match v {
+    proto::Json::Obj(fs) => {
+      let clean : Array[(String, proto::Json)] = []
+      let mut has_mine = false
+      let mut has_write = false
+      for f in fs {
+        if f.0 == "mineOnly" || f.0 == "canWrite" {
+          guard f.1 is proto::Json::Bool(_) else { return Err("policy." + f.0 + " must be bool") }
+          if f.0 == "mineOnly" { has_mine = true } else { has_write = true }
+          clean.push(f)
+        }
+      }
+      if !has_mine || !has_write { return Err("policy missing mineOnly/canWrite") }
+      Ok(proto::Json::Obj(clean))
+    }
+    _ => Err("invalid policy object")
+  }
+}
+
+fn pv_sanitize_clp_fields(fs : Array[(String, proto::Json)], require_all~ : Bool = false) -> Result[Array[(String, proto::Json)], String] {
+  let mut raw_stations : Option[proto::Json] = Option::None
+  let mut raw_people : Option[proto::Json] = Option::None
+  let mut raw_tags : Option[proto::Json] = Option::None
+  let mut raw_folders : Option[proto::Json] = Option::None
+  let mut raw_chats : Option[proto::Json] = Option::None
+  let mut raw_page : Option[proto::Json] = Option::None
+  let mut raw_policy : Option[proto::Json] = Option::None
+  for f in fs {
+    match f.0 {
+      "stations" => raw_stations = Some(f.1)
+      "people" => raw_people = Some(f.1)
+      "tags" => raw_tags = Some(f.1)
+      "folders" => raw_folders = Some(f.1)
+      "chats" => raw_chats = Some(f.1)
+      "page" => raw_page = Some(f.1)
+      "policy" => raw_policy = Some(f.1)
+      _ => ()
+    }
+  }
+  if require_all {
+    if raw_stations.is_none() || raw_people.is_none() || raw_tags.is_none() || raw_folders.is_none() || raw_chats.is_none() || raw_page.is_none() || raw_policy.is_none() {
+      return Err("chatListPluginData missing required top-level field")
+    }
+  }
+  let wire_fs : Array[(String, proto::Json)] = []
+  let mut stations_len = 0
+  if raw_stations is Some(v) {
+    let (sv, sn) = pv_sanitize_clp_stations(v)?
+    stations_len = sn
+    wire_fs.push(("stations", sv))
+  }
+  let mut people_len = 0
+  if raw_people is Some(v) {
+    let (pv, pn) = pv_sanitize_clp_people(v)?
+    people_len = pn
+    wire_fs.push(("people", pv))
+  }
+  let mut tags_len = 0
+  if raw_tags is Some(v) {
+    let (tv, tn) = pv_sanitize_clp_tags(v)?
+    tags_len = tn
+    wire_fs.push(("tags", tv))
+  }
+  if raw_folders is Some(v) { wire_fs.push(("folders", pv_sanitize_clp_folders(v)?)) }
+  if raw_chats is Some(v) { wire_fs.push(("chats", pv_sanitize_clp_chats(v, stations_len, people_len, tags_len)?)) }
+  if raw_page is Some(v) { wire_fs.push(("page", pv_sanitize_clp_page(v)?)) }
+  if raw_policy is Some(v) { wire_fs.push(("policy", pv_sanitize_clp_policy(v)?)) }
+  Ok(wire_fs)
+}
+
+fn pv_chat_k_of_json(v : proto::Json) -> Option[String] {
+  match v {
+    proto::Json::Obj(fs) => {
+      for f in fs {
+        if f.0 == "k" && f.1 is proto::Json::Str(s) { return Some(s) }
+      }
+      Option::None
+    }
+    _ => Option::None
+  }
+}
+
+fn pv_validate_trim_alignment(
+  chats : Array[proto::Json],
+  row_cursors : Array[String],
+  host_rows : Array[ChatItem],
+  qfp : String,
+  require_host_rows : Bool,
+) -> Result[Unit, String] {
+  let n = chats.length()
+  if row_cursors.length() != n {
+    return Err("OP_UI_DATA trim rowCursors length mismatch")
+  }
+  if require_host_rows || host_rows.length() > 0 {
+    if host_rows.length() != n {
+      return Err("OP_UI_DATA trim hostRows length mismatch")
+    }
+    for i in 0..<n {
+      let hr = host_rows[i]
+      let expected_k = hr.station + "/" + (if hr.session != "" { hr.session } else { hr.id })
+      guard pv_chat_k_of_json(chats[i]) is Some(ck) && ck == expected_k else {
+        return Err("OP_UI_DATA trim chats[].k does not match hostRows identity")
+      }
+      guard pv_parse_k2_cursor(row_cursors[i], qfp, "") is Some((_, _, r_st, r_id)) &&
+      hr.station == r_st && hr.id == r_id else {
+        return Err("OP_UI_DATA trim rowCursors does not match hostRows identity")
+      }
+    }
+  }
+  Ok(())
+}
+
+fn pv_validate_clp_envelope(
+  wire_fs : Array[(String, proto::Json)],
+  qfp : String,
+  has_row_cursors : Bool,
+  row_cursors : Array[String],
+  host_rows : Array[ChatItem],
+) -> Result[String, String] {
+  if qfp != "" && !pv_is_valid_qfp(qfp) {
+    return Err("invalid qfp in chatListPluginData")
+  }
+  let mut chats_arr : Array[proto::Json] = []
+  let mut has_page = false
+  let mut page_total = 0L
+  let mut truncated = false
+  let mut page_cur = ""
+  for f in wire_fs {
+    if f.0 == "chats" {
+      if f.1 is proto::Json::Arr(xs) { chats_arr = xs }
+    } else if f.0 == "page" {
+      has_page = true
+      match f.1 {
+        proto::Json::Obj(pfs) => {
+          let mut has_total = false
+          let mut has_trunc = false
+          for pf in pfs {
+            if pf.0 == "total" {
+              match pv_is_int_json(pf.1) {
+                Some(n) if n >= 0L => { page_total = n; has_total = true }
+                _ => return Err("page.total must be non-negative int")
+              }
+            } else if pf.0 == "truncated" {
+              has_trunc = true
+              match pf.1 { proto::Json::Bool(b) => truncated = b; _ => return Err("page.truncated must be bool") }
+            } else if pf.0 == "cursor" {
+              match pf.1 {
+                proto::Json::Str(s) => page_cur = s
+                proto::Json::Null => ()
+                _ => return Err("invalid page.cursor")
+              }
+            }
+          }
+          if !has_total || !has_trunc { return Err("page missing total/truncated") }
+        }
+        _ => return Err("invalid page object")
+      }
+    }
+  }
+  if !has_page { return Err("missing page in chatListPluginData") }
+  let chats_len = chats_arr.length()
+  if page_total < chats_len.to_int64() {
+    return Err("page.total < chats.length()")
+  }
+  if chats_len > 0 && host_rows.length() > 0 && host_rows.length() != chats_len {
+    return Err("hostRows length mismatch")
+  }
+  let mut locked_qfp = qfp
+  let mut locked_sort = ""
+  if page_cur != "" {
+    guard pv_parse_k2_cursor(page_cur, locked_qfp, locked_sort) is Some((pq, ps, _, _)) else {
+      return Err("invalid page.cursor")
+    }
+    locked_qfp = pq
+    locked_sort = ps
+  } else if truncated && chats_len > 0 {
+    return Err("truncated page missing cursor")
+  }
+  if has_row_cursors {
+    if row_cursors.length() != chats_len {
+      return Err("rowCursors length mismatch")
+    }
+    let seen_rc : Map[String, Bool] = Map::new()
+    for i in 0..<row_cursors.length() {
+      let rc = row_cursors[i]
+      if seen_rc.contains(rc) { return Err("duplicate rowCursors item") }
+      seen_rc.set(rc, true)
+      guard pv_parse_k2_cursor(rc, locked_qfp, locked_sort) is Some((rq, rs, r_st, r_id)) else {
+        return Err("invalid rowCursors item")
+      }
+      if locked_qfp == "" { locked_qfp = rq }
+      if locked_sort == "" { locked_sort = rs }
+      if host_rows.length() == chats_len {
+        let hr = host_rows[i]
+        if hr.station != r_st || hr.id != r_id {
+          return Err("rowCursors does not match hostRows identity")
+        }
+        let expected_k = hr.station + "/" + (if hr.session != "" { hr.session } else { hr.id })
+        guard pv_chat_k_of_json(chats_arr[i]) is Some(ck) && ck == expected_k else {
+          return Err("chats[].k does not match hostRows identity")
+        }
+      }
+    }
+    if truncated && chats_len > 0 && page_cur != row_cursors[chats_len - 1] {
+      return Err("page.cursor does not match trailing rowCursors item")
+    }
+  }
+  Ok(locked_qfp)
+}

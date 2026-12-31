@@ -190,6 +190,28 @@ test "an acknowledgement says stdout where its whole lines stand and all of stde
   debug_assert(runner_ack(100L, 50L, 7L) == "{\"op\":\"ack\",\"out\":150,\"err\":7}\n", runner_ack(100L, 50L, 7L))
 }
 
+test "a runner taken up goes on keeping what it kept, whatever its agent says first" (w : World) {
+  for case in [("4096", ",\"keep\":4096"), ("null", "")] {
+    let (kept, again) = case
+    let lfd = tcp_listen(w, "127.0.0.1", 0)
+    let link = RunnerSocket::{ ..unheard_link(w), fd: tcp_connect(w, "127.0.0.1", tcp_local_port(w, lfd)) }
+    let runner = tcp_accept(w, lfd)
+    debug_assert(link.frame(w, ("{\"op\":\"attached\",\"out\":8192,\"err\":3,\"keep\":" + kept + "}").to_bytes()).is_ok(), "attached")
+    // Its stderr is acknowledged at once, before its turns are looked at (codex.pion `keep`).
+    let words = "warning\n".to_bytes()
+    debug_assert(link.frame(w, ("{\"op\":\"out\",\"stream\":\"err\",\"at\":3,\"data\":\"" + base_codec::base64_encode(words) + "\"}").to_bytes()).is_ok(), "said")
+    let ack = tcp_read(w, runner, 4096)
+    debug_assert(ack == "{\"op\":\"ack\",\"out\":8192,\"err\":11" + again + "}\n", ack)
+    // Then it is told where the earliest turn on it began.
+    link.keep = 6000L
+    link.consumed(10L)
+    let later = tcp_read(w, runner, 4096)
+    debug_assert(later == "{\"op\":\"ack\",\"out\":8202,\"err\":11,\"keep\":6000}\n", later)
+    link.reactor.close(w)
+    for fd in [link.fd, runner, lfd] { let _ = tcp_close(w, fd) }
+  }
+}
+
 test "runners of no runtime here are ended as it starts; every runtime's (Codex's app-server too) and terminals' are not" (w : World) {
   station_sys::set_world(w)
   let data = scratch("handover-foreign")

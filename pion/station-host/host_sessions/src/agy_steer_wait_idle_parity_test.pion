@@ -78,7 +78,7 @@ test "parity(agy-steer): concurrent steers coalesce while Request::Read waits fo
   p2.session = "22222222-2222-4222-8222-222222222222"
   p2.owner = "steer:s2"
   p2.kept.session.session = js_json::utf16_units(p2.session)
-  p2.kept.session.opened(resumed=false)
+  p2.kept.session.opened()
   p2.kept.session.turn.busy = true
   p2.kept.session.turn.owner = Some(js_json::utf16_units("steer:s2"))
   p2.kept.session.turn.steering.push(js_json::utf16_units("steer:s1"))

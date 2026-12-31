@@ -717,7 +717,7 @@ test "shared slice watermark: scoped marks while a slice holds a frame never owe
     let _ = pcb_ok(r.ev.apply_sse_batch([ssw_shared("abcd.99", ses_shared_row(39, rev=5))]))
     let scoped = base_codec::json_parse("{\"reads\":{},\"pins\":{},\"kept\":[],\"hidden\":[],\"muted\":[],\"dismissed\":[],\"selves\":[\"alice@example.com\"]}")
     match scoped {
-      base_codec::JsonParseResult::Ok(j) => { let _ = r.ev.apply_marks_to_db(j, false, scoped_threads=[310]) }
+      base_codec::JsonParseResult::Ok(j) => { let _ = r.ev.apply_marks_to_db(j, false, scoped_threads=[310L]) }
       base_codec::JsonParseResult::Err(_) => panic("scoped marks")
     }
     mid.push(r.ev.shared_refetch)

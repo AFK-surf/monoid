@@ -550,8 +550,8 @@ test "w208 R16-8: listed_key 16 combinations byte-parity and warm MemoEntry ov_t
   w208_must(warm.json_reads == 0 && warm.rows_reused == 2, "warm loaded both from chat_row")
   let mk1 = scoped_memo_key("w", "w/s0", "c1")
   let mk2 = scoped_memo_key("w", "w/s0", "c2")
-  w208_must(match warm.rows.get(mk1) { Some(e) => e.raw_json == "" && e.ov_thread == Some(42); None => false }, "warm c1 empty raw_json and retained ov_thread=42")
-  w208_must(match warm.rows.get(mk2) { Some(e) => e.raw_json == "" && e.ov_thread == Some(77); None => false }, "warm c2 empty raw_json and retained ov_thread=77")
+  w208_must(match warm.rows.get(mk1) { Some(e) => e.raw_json == "" && e.ov_thread == Some(42L); None => false }, "warm c1 empty raw_json and retained ov_thread=42")
+  w208_must(match warm.rows.get(mk2) { Some(e) => e.raw_json == "" && e.ov_thread == Some(77L); None => false }, "warm c2 empty raw_json and retained ov_thread=77")
 
   // Add same-thread and same-originThread changing overlays; warm rows must invalidate immediately.
   overlay_change(db, "{\"kind\":\"chat.rename\",\"thread\":42,\"title\":\"RenamedTh\"}")

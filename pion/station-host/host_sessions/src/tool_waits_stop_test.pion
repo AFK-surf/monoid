@@ -29,8 +29,24 @@ fn tws_dir() -> String {
   debug_assert(station_sys::mkdir_p(dir + "/mesh") && station_sys::mkdir_p(dir + "/room"), "mkdir")
   debug_assert(station_sys::write_file_atomic(dir + "/room/a.txt", "abc".to_bytes()), "a file")
   debug_assert(station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"workspace\":\"ws1\",\"station\":\"st-a\",\"name\":\"a\",\"origin\":\"https://app.example.com\"}".to_bytes()), "cloud.json")
-  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  let db_path = dir + "/stillfail.db"
+  CR_STORES.with_lock(fn(made : Map[String, String]) -> Unit {
+    let key = "tpl:tool-waits"
+    let tpl = match made.get(key) {
+      Some(p) => p
+      None => {
+        let p = uc_tmp_dir("tool-waits-tpl") + "/stillfail.db"
+        let d0 = match sql_db::Db::create(p) { Ok(d) => d; Err(e) => panic(e.message) }
+        debug_assert(station_store::init_schema(d0, 1).is_ok(), "init_schema")
+        d0.close()
+        debug_assert(station_sys::lstat_raw(p + "-wal").is_none(), "tws template in one file")
+        made.set(key, p)
+        p
+      }
+    }
+    debug_assert(station_sys::clone_file(tpl, db_path, true).is_ok(), "clone tws db")
+  })
+  let db = match sql_db::Db::attach(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
   bc_exec(
     db,
     "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,created_by) VALUES('s1','ember','s','claude','p','" + dir + "/room','t1',1,1,'ws1','lin@example.com');",
@@ -313,7 +329,7 @@ test "tool-waits-stop: once the pool is told, its tools' and other stations' rea
   let tools = [("chat_list", "{\"compact\":true}"), ("session_history", "{\"chat\":\"s1\"}"), ("skill_read", "{\"name\":\"none\"}")]
   let asks = ["{\"method\":\"session.list\",\"args\":{}}", "{\"method\":\"session.read\",\"tool\":\"chat_read\",\"args\":{\"chat\":\"s1\"}}",
     "{\"method\":\"session.read\",\"tool\":\"session_history\",\"args\":{\"chat\":\"s1\"}}", "{\"method\":\"session.file\",\"chat\":\"s1\",\"path\":\"/x\",\"offset\":0}",
-    "{\"method\":\"projects.names\"}", "{\"method\":\"search.query\",\"query\":\"needle\"}"]
+    "{\"method\":\"projects.names\"}", "{\"method\":\"search.query\",\"query\":\"needle\",\"kinds\":[\"chat\",\"message\",\"history\",\"job\",\"skill\",\"memory\",\"profile\"]}"]
   scope(w, fn(s : Scope) -> Unit {
     pool.start(w, s, None)
     for t in tools { debug_assert(!tool(t.0, t.1).contains(READ_STOPPED), t.0 + " before the stop") }

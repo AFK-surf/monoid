@@ -519,7 +519,22 @@ pub fn notify_view(v : Option[codec::Json]) -> Option[core_bus::TypedNotifyView]
   match view_said("notify", v) { Some(core_bus::TypedView::Notify(x)) => Some(x); _ => Option::None }
 }
 
+/// A connect's Slack app (`slackApp`).
+pub fn slack_app_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedSlackAppView] {
+  match view_said("slackApp", v) { Some(core_bus::TypedView::SlackApp(x)) => Some(x); _ => None }
+}
+
 /// What waits on this device from new devices (`lockPrompts`, sensitive, non-lasting) as its struct, from the native bus or JSON wire/fixture.
 pub fn lock_prompts_view(v : Option[codec::Json]) -> Option[core_bus::TypedLockPromptsView] {
   match view_said("lockPrompts", v) { Some(core_bus::TypedView::LockPrompts(x)) => Some(x); _ => Option::None }
+}
+
+/// An agent's brief card (`agentCard`) from the native bus, `last_said`, or JSON wire/fixture.
+pub fn agent_card_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedAgentCardView] {
+  match view_said("agentCard", v) { Some(core_bus::TypedView::AgentCard(x)) => Some(x); _ => Option::None }
+}
+
+/// An agent's brief card (`agentCard`), empty while not answered.
+pub fn agent_card_of(v : Option[codec::Json]) -> core_bus::TypedAgentCardView {
+  match agent_card_view_of(v) { Some(x) => x; _ => core_bus::TypedAgentCardView::empty() }
 }

@@ -509,5 +509,11 @@ test "parity(traces): replica.level payloads keep only allowed enums, flags and 
   let d = match base_codec::json_get(tr.spans[4], "attributes") { Some(Arr(xs)) => xs; _ => panic("attributes d") }
   debug_assert(attr_str(d[1]) == ("stillfail.reason", "stale_export"), "stale_export kept")
   debug_assert(base_codec::json_get(tr.spans[4], "name") is Some(Str("replica.level")), "name")
+  // A live_retry event is always kept, quick or not, with status error.
+  level([("stillfail.target_kind", base_codec::json_str("s3")), ("stillfail.reason", base_codec::json_str("live_retry"))], 100, 102, true, true)
+  debug_assert(tr.spans.length() == 6, "live_retry kept")
+  let e = match base_codec::json_get(tr.spans[5], "attributes") { Some(Arr(xs)) => xs; _ => panic("attributes e") }
+  debug_assert(attr_str(e[0]) == ("stillfail.target_kind", "s3") && attr_str(e[1]) == ("stillfail.reason", "live_retry"), "live_retry attrs kept")
+  debug_assert(base_codec::json_get(base_codec::json_get(tr.spans[5], "status").unwrap_or(base_codec::json_null()), "code") is Some(Num(n, _)) && n == 2.0, "live_retry status error")
   tr.close()
 }

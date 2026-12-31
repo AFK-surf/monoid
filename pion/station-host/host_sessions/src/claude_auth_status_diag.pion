@@ -105,7 +105,7 @@ fn cas_is_sensitive_key(k : String) -> Bool {
   if k.ends_with("_password") || k.ends_with("-password") { return true }
   if k.ends_with("_api_key") || k.ends_with("-api-key") || k.ends_with("apikey") { return true }
   if k.ends_with("_auth_key") || k.ends_with("-auth-key") || k.ends_with("_private_key") || k.ends_with("-private-key") { return true }
-  false
+  k.ends_with("access_key") || k.ends_with("access-key") || k.ends_with("accesskey") || k.ends_with("_signature") || k.ends_with("-signature")
 }
 
 fn cas_collapse_control_and_ws(raw : String) -> String {
@@ -201,7 +201,9 @@ fn cas_redact_kv_and_bearer(s : String) -> String {
       }
       if key_end > key_start {
         let key_lower = cas_lower_slice(s, key_start, key_end)
-        if cas_is_sensitive_key(key_lower) {
+        // (`key` and `sig` say a secret in an address's query alone)
+        let queried = b == 61 && key_start > 0 && (s.code_unit_at(key_start - 1) == 63 || s.code_unit_at(key_start - 1) == 38)
+        if cas_is_sensitive_key(key_lower) || (queried && (key_lower == "key" || key_lower == "sig" || key_lower == "signature" || key_lower == "code")) {
           sb.write_byte(b as Byte)
           let mut j = i + 1
           while j < n && cas_is_ws(s.code_unit_at(j)) {
@@ -256,10 +258,12 @@ fn cas_token_prefix_len(s : String, pos : Int) -> Int {
   for p in prefixes {
     if cas_match_exact_at(s, pos, p) { return p.length() }
   }
-  if cas_match_exact_at(s, pos, "sk-") {
-    let mut j = pos + 3
+  // (`eyJ`: how a JSON object begins in base64, as a JWT does)
+  for p in ["sk-", "eyJ"] {
+    if !cas_match_exact_at(s, pos, p) { continue }
+    let mut j = pos + p.length()
     while j < s.length() && cas_is_token_char(s.code_unit_at(j)) { j += 1 }
-    if j - (pos + 3) >= 8 { return 3 }
+    if j - (pos + p.length()) >= 8 { return p.length() }
   }
   0
 }
@@ -374,13 +378,17 @@ fn claude_auth_status_cut_bytes(s : String, max_bytes : Int) -> String {
   s.slice(0, end)
 }
 
-fn claude_auth_status_sanitize(raw : String, max_chars : Int) -> String {
+// `raw` on one line, what looks like a secret or an address in it taken out.
+fn cas_clean(raw : String) -> String {
   let step1 = station_tools::redact_error_urls(raw)
   let step2 = cas_collapse_control_and_ws(step1)
   let step3 = cas_redact_kv_and_bearer(step2)
   let step4 = cas_redact_token_prefixes(step3)
-  let step5 = cas_redact_emails(step4)
-  cas_truncate_utf8(step5, max_chars)
+  cas_redact_emails(step4)
+}
+
+fn claude_auth_status_sanitize(raw : String, max_chars : Int) -> String {
+  cas_truncate_utf8(cas_clean(raw), max_chars)
 }
 
 fn claude_auth_status_log_line(profile_id : String, detail : String) -> String {

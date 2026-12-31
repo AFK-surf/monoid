@@ -6,9 +6,16 @@ import "station_store"
 // (name_untitled.pion), over well and waiting for nothing.
 let STANDS_SQL : String = "(kind!='title' OR COALESCE(outcome,'')!='completed' OR declared='waiting')"
 
+// How a turn ended that is to go on at another station, its account being gone here and no other left (fb44_revoked.pion).
+let GOES_ELSEWHERE : String = "handoff: profile unavailable locally"
+
 // The turn chat ?1 stands by, where it waits: as its agent said, for room on its account, or to be tried again. What a start
-// takes up (`waits_in_store`) is what a stop ends, whatever is armed for it here.
-let WAITS_SQL : String = "id=(SELECT id FROM turns WHERE session_key=?1 AND " + STANDS_SQL + " ORDER BY started_at DESC,rowid DESC LIMIT 1) AND ended_at IS NOT NULL AND (declared='waiting' OR (outcome='failed' AND (detail IN " + CAP_PAUSE_DETAILS + " OR detail LIKE 'rate_limit:%')))"
+// takes up (`waits_in_store`) is what a stop ends, whatever is armed for it here. `way`: the chat is on its way to another
+// station (`on_its_way`), so it waits too where that turn is to go on there.
+fn waits_sql(way : Bool) -> String {
+  let elsewhere = if way { " OR (outcome='aborted' AND detail='" + GOES_ELSEWHERE + "')" } else { "" }
+  "id=(SELECT id FROM turns WHERE session_key=?1 AND " + STANDS_SQL + " ORDER BY started_at DESC,rowid DESC LIMIT 1) AND ended_at IS NOT NULL AND (declared='waiting' OR (outcome='failed' AND (detail IN " + CAP_PAUSE_DETAILS + " OR detail LIKE 'rate_limit:%'))" + elsewhere + ")"
+}
 
 // The number of the state: that of the call that asked for it, or the next one for what has none (turn_order.pion).
 let SAID_SEQ_SQL : String = "CASE WHEN ?10>0 THEN ?10 ELSE MAX(COALESCE(read_seq,0),COALESCE(state_seq,0))+1 END"

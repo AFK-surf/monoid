@@ -1,0 +1,115 @@
+import "station_common"
+import "station_drivers"
+
+// Why an agent's program ended by itself, as it wrote it on stderr: often the only word of why one cannot start. Its chat
+// is told it under the notice of the turn that ended with it. It is for people alone, and goes beside the turn's end
+// (`Request::ExitWords`), never in its error: how the program ended, whether to try again and on which account are judged
+// without it. (Cursor, Pi and DeepSeek Harness have theirs in the error: `StderrTail::format`.)
+struct StderrWords {
+  tail : StderrTail
+  // The secrets its program was started with. None: not known here, so nothing it writes is told.
+  secrets : Option[Array[String]]
+}
+
+fn StderrWords::new(secrets : Option[Array[String]]) -> StderrWords {
+  StderrWords::{ tail: StderrTail::new(), secrets }
+}
+
+// `io`, what comes from stderr kept as it is read.
+fn StderrWords::heard_on(self : StderrWords, io : AgentIo) -> AgentIo {
+  AgentIo::{ ..io, read: fn() -> Result[AgentOutput,String] {
+    let said = (io.read)()
+    match said { Ok(ErrorStream(bytes)) => self.tail.push(bytes); _ => () }
+    said
+  } }
+}
+
+// `agent`, whose program has one chat's turns alone: a turn that ends as the program does is told what the program wrote
+// since the turn before.
+fn StderrWords::told_by(self : StderrWords, agent : WarmAgent) -> WarmAgent {
+  WarmAgent::{ ..agent, turn: fn(t : WarmTurn, fk : Array[TurnFailKind]) -> Result[Unit,String] {
+    let result = (agent.turn)(t, fk)
+    match result {
+      Err(why) if fk.length() > 0 && fk[0] is TurnFailKind::Exited => self.tell(t.input, why)
+      _ => ()
+    }
+    self.tail.reset()
+    result
+  } }
+}
+
+// Told before the turn's end itself, `why` its error. "" where there is nothing to tell: none told of a try before stands.
+fn StderrWords::tell(self : StderrWords, input : RunnerInput, why : String) -> Unit {
+  let _ = input.report(Request::ExitWords(input.key, input.turn, self.words(input.credential, why)))
+}
+
+// The last of what it wrote, as its chat is told it. What a launch socket said is in `why` (`append_launch_socket_err`).
+fn StderrWords::words(self : StderrWords, credential : String, why : String) -> String {
+  let secrets = match self.secrets { Some(known) => known.copy(); None => return "" }
+  if why.contains("launch-socket: ") { return "" }
+  if credential != "" { secrets.push(credential) }
+  let mut text = self.tail.buf
+  if self.tail.truncated {
+    // (it begins within a line: a secret cut there would not be known for one)
+    let end = text.index_of("\n")
+    text = if end < 0 { "" } else { text.slice(end + 1, text.length()) }
+  }
+  let lines : Array[String] = []
+  let mut in_key = false
+  // (its colours first: a secret one of them stands in would not be known)
+  for line in bridge_redact_str(strip_ansi_full(text), longest_first(secrets)).split("\n") {
+    // (a private key: between the lines that begin and end it, or up to the latter where it began before what is kept,
+    // nothing tells what it is)
+    let begins = line.contains("-----BEGIN ")
+    let ends = line.contains("-----END ")
+    if ends && !begins && !in_key { lines.clear() }
+    if begins || (ends && !in_key) { lines.push("[REDACTED]") }
+    if begins || ends || in_key {
+      in_key = !ends
+      continue
+    }
+    let clean = cas_clean(line)
+    if clean != "" { lines.push(clean) }
+  }
+  let whole = lines.join("\n")
+  if whole == "" { return "" }
+  let shown = tail_chars(whole, BRIDGE_STDERR_FORMAT_MAX)
+  " (stderr: " + (if self.tail.truncated || shown.length() < whole.length() { "…" } else { "" }) + shown + ")"
+}
+
+// (one secret may hold another: taken out first, the shorter would leave the rest of the longer)
+fn longest_first(values : Array[String]) -> Array[String] {
+  let out : Array[String] = []
+  for v in values {
+    out.push(v)
+    let mut i = out.length() - 1
+    while i > 0 && out[i - 1].length() < v.length() {
+      out[i] = out[i - 1]
+      i -= 1
+    }
+    out[i] = v
+  }
+  out
+}
+
+let SECRET_NAME_ENDS : ImmArray[String] = ["_key", "_token", "_secret", "_password"]
+let SECRET_LENGTH_LEAST : Int = 8
+
+// The secrets a program is started with, by the names its environment gives them, and those `known` beside. A shorter
+// value ("none", "true") would be taken out of ordinary words too.
+fn spec_secrets(spec : station_drivers::DriverLaunchSpec, known~ : Array[String] = []) -> Array[String] {
+  let out = known.copy()
+  for pair in spec.env {
+    let (name, value) = pair
+    if value.length() < SECRET_LENGTH_LEAST { continue }
+    let lower = station_common::ascii_lower(name)
+    for end in SECRET_NAME_ENDS {
+      if lower.ends_with(end) { out.push(value); break }
+    }
+  }
+  out
+}
+
+fn heard_exit_words(owner : TurnOwner, key : String, turn : String, words : String) -> Unit {
+  match owner.active.get(key) { Some(r) if r.turn == turn => owner.retries.set_exit_words(key, turn, words); _ => () }
+}

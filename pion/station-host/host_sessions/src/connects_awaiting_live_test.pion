@@ -28,6 +28,7 @@ fn caw_event(text : String, ts : String, ack : Channel[Bool]) -> host_connects::
     from_bot: false,
     open_thread_id: "",
     message_position: "",
+    card_choices: [],
   }
 }
 
@@ -56,7 +57,7 @@ test "a connect whose chat is on its way keeps what it hears, begins no chat for
   sched_must(caw_told(ack1) == "true" && caw_told(ack2) == "true", "both told taken to the platform")
   sched_must(cas_sessions(db).length() == 0 && caw_said(db).length() == 0, "no chat begun for one on its way, nothing written")
   // (a press is no message of a chat: taken as it comes)
-  sched_must(!keep_for_awaited(dir, host_connects::ConnectInboundEvent::{ ..caw_event("press", "100.3", Channel::new(1)), kind: "slack-press" }), "a press not kept")
+  sched_must(!keep_for_awaited(dir, host_connects::ConnectInboundEvent::{ ..caw_event("press", "100.3", Channel::new(1)), kind: "slack-press", card_choices: [] }), "a press not kept")
   let take = fn(ev : host_connects::ConnectInboundEvent) -> Bool { handle_connect_inbound(None, db, owner, ev) }
   // (another chat here: still waiting, nothing taken)
   sched_must(!arrived_awaited(db, dir, ["chat:other"], take) && caw_said(db).length() == 0, "another chat: nothing taken")
@@ -74,7 +75,7 @@ test "a Slack stop kept for a chat on its way is taken as a stop once the chat i
   let (db, dir, owner) = caw_station("stop")
   sched_must(host_upkeep::awaiting_add_exact(dir, "connect-team", ["chat:k1"]).unwrap_or([]) == ["chat:k1"], "waits for chat:k1")
   let one = caw_event("one", "100.1", Channel::new(1))
-  let halt = host_connects::ConnectInboundEvent::{ ..caw_event("", "100.5", Channel::new(1)), kind: "slack-stop", is_mention: false }
+  let halt = host_connects::ConnectInboundEvent::{ ..caw_event("", "100.5", Channel::new(1)), kind: "slack-stop", is_mention: false, card_choices: [] }
   let (ack1, ack2) = (one.ack, halt.ack)
   sched_must(keep_for_awaited(dir, one) && keep_for_awaited(dir, halt), "both kept, the stop too")
   sched_must(caw_told(ack1) == "true" && caw_told(ack2) == "true", "both told taken")
@@ -117,18 +118,18 @@ test "what Node's station kept for a chat on its way is taken here once it comes
 test "a kept message is written as Node's ChatEvent and read back the same, both ways" (w : World) {
   station_sys::set_world(w)
   let (db, dir, _owner) = caw_station("codec")
-  let ev = host_connects::ConnectInboundEvent::{ ..caw_event("hi", "300.2", Channel::new(1)), thread_ts: "300.1", files_json: "[{\"id\":\"F1\",\"name\":\"a.png\",\"size\":3,\"url\":null}]", explicit_runtime: "codex", explicit_model: "gpt", from_bot: true, is_mention: false }
+  let ev = host_connects::ConnectInboundEvent::{ ..caw_event("hi", "300.2", Channel::new(1)), thread_ts: "300.1", files_json: "[{\"id\":\"F1\",\"name\":\"a.png\",\"size\":3,\"url\":null}]", explicit_runtime: "codex", explicit_model: "gpt", from_bot: true, is_mention: false, card_choices: [] }
   let line = base_codec::json_stringify(chat_event_of(ev))
   sched_must(line == "{\"type\":\"message\",\"message\":{\"channel\":\"chan-1\",\"ts\":\"300.2\",\"threadTs\":\"300.1\",\"user\":\"U1\",\"text\":\"hi\",\"addressed\":false,\"model\":{\"runtime\":\"codex\",\"model\":\"gpt\"},\"files\":[{\"id\":\"F1\",\"name\":\"a.png\",\"size\":3,\"url\":null}],\"fromBot\":true}}", "Node's fields: " + line)
   let c = match local_connect_entry(dir, "connect-team") { Some(c) => c; None => panic("the connect") }
   let back = match chat_event_inbound(db, c, sched_j(line)) { Ok(e) => e; Err(e) => panic(e) }
   sched_must(back.kind == "slack" && back.channel == "chan-1" && back.thread_ts == "300.1" && back.message_ts == "300.2" && back.author == "U1" && back.text == "hi" && !back.is_mention && back.from_bot, "the message back")
   sched_must(back.explicit_runtime == "codex" && back.explicit_model == "gpt" && back.files_json == "[{\"id\":\"F1\",\"name\":\"a.png\",\"size\":3,\"url\":null}]" && back.bind_runtime == "claude", "its model, files and the connect's bind")
-  let edit = match chat_event_inbound(db, c, chat_event_of(host_connects::ConnectInboundEvent::{ ..ev, kind: "slack-edit", text: "hi!" })) { Ok(e) => e; Err(e) => panic(e) }
+  let edit = match chat_event_inbound(db, c, chat_event_of(host_connects::ConnectInboundEvent::{ ..ev, kind: "slack-edit", text: "hi!", card_choices: [] })) { Ok(e) => e; Err(e) => panic(e) }
   sched_must(edit.kind == "slack-edit" && edit.text == "hi!" && edit.message_ts == "300.2", "an edit back")
-  let stop = match chat_event_inbound(db, c, chat_event_of(host_connects::ConnectInboundEvent::{ ..ev, kind: "slack-stop", text: "1800000000000" })) { Ok(e) => e; Err(e) => panic(e) }
+  let stop = match chat_event_inbound(db, c, chat_event_of(host_connects::ConnectInboundEvent::{ ..ev, kind: "slack-stop", text: "1800000000000", card_choices: [] })) { Ok(e) => e; Err(e) => panic(e) }
   sched_must(stop.kind == "slack-stop" && stop.text == "1800000000000", "a stop back, when it was: " + stop.text)
-  let code = match chat_event_inbound(db, c, chat_event_of(host_connects::ConnectInboundEvent::{ ..ev, kind: "slack-login-code", text: "123456" })) { Ok(e) => e; Err(e) => panic(e) }
+  let code = match chat_event_inbound(db, c, chat_event_of(host_connects::ConnectInboundEvent::{ ..ev, kind: "slack-login-code", text: "123456", card_choices: [] })) { Ok(e) => e; Err(e) => panic(e) }
   sched_must(code.kind == "slack-login-code" && code.text == "123456" && code.author == "U1", "a login code back")
   sched_must(chat_event_inbound(db, c, sched_j("{\"type\":\"reaction\",\"channel\":\"chan-1\",\"ts\":\"1\"}")) is Err(_), "a kind no connect gives: none")
   db.close()

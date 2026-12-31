@@ -14,14 +14,17 @@ struct PosterWork {
   flight : PosterFlight
   stop : host_runtime::CancelToken
   deadline : Int64
+  wait : Bool
+  now_us : () -> Int64
   run : (Array[String], Int) -> Result[String, String]
   hash : (String, Int) -> Option[String]
   thumb : (String, String, Int) -> Option[String]
 }
 
-fn poster_work(w : World, stop : host_runtime::CancelToken, flight : PosterFlight, deadline : Int64) -> PosterWork {
+fn poster_work(w : World, stop : host_runtime::CancelToken, flight : PosterFlight, deadline : Int64, wait : Bool = false) -> PosterWork {
   PosterWork::{
-    flight, stop, deadline,
+    flight, stop, deadline, wait,
+    now_us: fn() -> Int64 { clock_monotonic_us() },
     run: fn(args : Array[String], ms : Int) -> Result[String, String] { host_upkeep::run_output(w, stop, args, ms) },
     hash: fn(path : String, ms : Int) -> Option[String] {
       let fd = host_runtime::subscribe(stop)
@@ -64,7 +67,7 @@ fn image_thumb_meta(path : String, thumbs : String, fd : Int, ms : Int) -> Optio
 fn PosterWork::left(self : PosterWork, limit : Int) -> Int {
   if host_runtime::cancelled(self.stop) { return 0 }
   if self.deadline == 0L { return limit }
-  let ms = (self.deadline - clock_monotonic_us()) / 1000L
+  let ms = (self.deadline - (self.now_us)()) / 1000L
   if ms <= 0L { 0 } else if ms >= limit.to_int64() { limit } else { ms.to_int() }
 }
 

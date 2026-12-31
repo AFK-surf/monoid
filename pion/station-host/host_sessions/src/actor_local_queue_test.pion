@@ -53,6 +53,7 @@ test "actor_local_queues: publish_overview coalesces, thread_commands stay FIFO,
     ack: Some(ack), files_json: "", quoted: "Lin", from_bot: false,
     open_thread_id: "",
     message_position: "",
+    card_choices: [],
   }
   debug_assert(handle_telegram_pair(w, tg_owner, ev), "telegram-pair redeemed without blocking full box")
   debug_assert(ack.try_recv() == Ok(Some(true)), "telegram-pair acked true")

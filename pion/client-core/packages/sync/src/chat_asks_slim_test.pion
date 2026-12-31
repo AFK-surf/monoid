@@ -119,7 +119,7 @@ test "chat_asks_slim dismiss SSE clears the options card" {
   ac_put(core, base_codec::json_stringify(row))
   ch_must(!j_has(slim_saved(db), "decision") && mt_rows(db, "SELECT 1 FROM chat WHERE asks=1").length() == 1, "pending card alone")
   match sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
-    core.events.apply_one_sse_event_untimed(b, "dismiss", cue_json("{\"thread\":7,\"n\":10}"), [], [], [false], [], [0], [], [])
+    core.events.apply_one_sse_event_untimed(b, "dismiss", cue_json("{\"thread\":7,\"n\":10}"), [], [], [false], [], [0L], [], [])
   }) {
     sql::SqlResult::Err(e) => panic(e.message)
     _ => ()

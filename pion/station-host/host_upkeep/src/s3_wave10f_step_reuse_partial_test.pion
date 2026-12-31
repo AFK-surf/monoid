@@ -52,7 +52,7 @@ fn w10f_pick_disjoint_b_hashes(cat : Catalog, cas_files : Map[String, Int64], co
 
 fn w10f_init(level : S3Level, cat : Catalog) -> LiveInit {
   let view = live_ok(LiveView::new(level.client, "w1", ORIGIN, cat))
-  LiveInit::{ cat: cat, view: view, mod_seq: catalog_mod_seq(level.client.target, "w1", ORIGIN), sweep_seq: catalog_sweep_seq(level.client.target, "w1", ORIGIN) }
+  LiveInit::{ cat: cat, view: view, mod_seq: catalog_mod_seq(level.client.target, "w1", ORIGIN), sweep_seq: catalog_sweep_seq(level.client.target, "w1", ORIGIN), sweep_retire_seq: catalog_sweep_retire_seq(level.client.target, "w1", ORIGIN) }
 }
 
 fn w10f_commit_marker_in_bucket(
@@ -146,7 +146,7 @@ test "s3_wave10f: logs_left yield seeds vp.step at commit_ms=0 and next step hit
     base_send(method, url, headers, body)
   })
   let pin_box = W10dPinBox::from_client(plain_level.client)
-  let open_l = fn() { Ok(w10d_open_pinned(level.client, pin_box)) }
+  let open_l = fn() -> Result[Catalog, String] { Ok(w10d_open_pinned(level.client, pin_box)) }
 
   let ss1 = S3StepStats::new()
   match live_publish(level, rig.root, head, open_l, w10d_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
@@ -242,7 +242,7 @@ test "s3_wave10f: single-bucket edit yields hit:partial, rereads only changed bu
     base_send(method, url, headers, body)
   })
   let pin_box = W10dPinBox::from_client(plain_level.client)
-  let open_l = fn() { Ok(w10d_open_pinned(level.client, pin_box)) }
+  let open_l = fn() -> Result[Catalog, String] { Ok(w10d_open_pinned(level.client, pin_box)) }
 
   match live_publish(level, rig.root, head, open_l, w10d_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
     step_ms=3600000L, step_staged=1000L, retained_logs=Some(retained), has_newer_head=fn() { true },
@@ -318,7 +318,7 @@ test "s3_wave10f: contended=true live_commit_pass preserves untouched present/ab
   let head = lps_head(10L, next_cas, Map::new())
 
   let pin_box = W10dPinBox::from_client(plain_level.client)
-  let open_l = fn() { Ok(w10d_open_pinned(plain_level.client, pin_box)) }
+  let open_l = fn() -> Result[Catalog, String] { Ok(w10d_open_pinned(plain_level.client, pin_box)) }
   let cat0 = w10d_open_pinned(plain_level.client, pin_box)
   cat0.loaded_limit = LIVE_LOADED_LIMIT
   cat0.ensure_warm_loaded_capacity()
@@ -438,7 +438,7 @@ test "s3_wave10f: all-bucket rotation returns miss:pin and bucket split forces r
     base_a(method, url, headers, body)
   })
   let pin_a = W10dPinBox::from_client(plain_a.client)
-  let open_la = fn() { Ok(w10d_open_pinned(level_a.client, pin_a)) }
+  let open_la = fn() -> Result[Catalog, String] { Ok(w10d_open_pinned(level_a.client, pin_a)) }
   match live_publish(level_a, rig_a.root, head_a, open_la, w10d_sources(rig_a), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
     step_ms=3600000L, step_staged=1000L, retained_logs=Some(retained_a), has_newer_head=fn() { true },
     verified_packs=Some(vp_a), now_mono_ms=fn() { 1000L }, allow_inv_yield=false) {
@@ -521,7 +521,7 @@ test "s3_wave10f: all-bucket rotation returns miss:pin and bucket split forces r
     base_b(method, url, headers, body)
   })
   let pin_b = W10dPinBox::from_client(plain_b.client)
-  let open_lb = fn() { Ok(w10d_open_pinned(level_b.client, pin_b)) }
+  let open_lb = fn() -> Result[Catalog, String] { Ok(w10d_open_pinned(level_b.client, pin_b)) }
   match live_publish(level_b, rig_b.root, head_b, open_lb, w10d_sources(rig_b), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
     step_ms=3600000L, step_staged=1000L, retained_logs=Some(retained_b), has_newer_head=fn() { true },
     verified_packs=Some(vp_b), now_mono_ms=fn() { 1000L }, allow_inv_yield=false) {
@@ -618,7 +618,7 @@ test "s3_wave10f: adopt cold leaf defers Retry(false) with 0 locked leaf_gets, k
     base_send(method, url, headers, body)
   })
   let pin_box = W10dPinBox::from_client(plain_level.client)
-  let open_l = fn() { Ok(w10d_open_pinned(obs_level.client, pin_box)) }
+  let open_l = fn() -> Result[Catalog, String] { Ok(w10d_open_pinned(obs_level.client, pin_box)) }
   let cat0 = w10d_open_pinned(obs_level.client, pin_box); cat0.loaded_limit = LIVE_LOADED_LIMIT; cat0.ensure_warm_loaded_capacity()
   let init0 = w10f_init(obs_level, cat0); let view0 = init0.view
   let vp = LiveVerifiedPacks::new(); vp.prepare(init0.sweep_seq)
@@ -727,7 +727,7 @@ test "s3_wave10f: hit:partial does not slide TTL, sweep_seq clears vp.step, comp
     base_send(method, url, headers, body)
   })
   let pin_box = W10dPinBox::from_client(plain_level.client)
-  let open_l = fn() { Ok(w10d_open_pinned(level.client, pin_box)) }
+  let open_l = fn() -> Result[Catalog, String] { Ok(w10d_open_pinned(level.client, pin_box)) }
   let t0 = 1000L
 
   // Step 1 anchors verified_at_mono_ms at t0.

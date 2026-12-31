@@ -101,31 +101,7 @@ fn tads_det_restart(r : TanRig) -> Unit {
 }
 
 fn tads_strip_budget_ms(args : base_codec::Json) -> base_codec::Json {
-  match args {
-    base_codec::Json::Obj(fields) => {
-      let out : Array[(String, base_codec::Json)] = []
-      for f in fields {
-        if f.0 == "budget" {
-          match f.1 {
-            base_codec::Json::Obj(b_fields) => {
-              let b_out : Array[(String, base_codec::Json)] = []
-              for bf in b_fields {
-                if bf.0 != "ms" {
-                  b_out.push(bf)
-                }
-              }
-              out.push(("budget", base_codec::json_obj(b_out)))
-            }
-            _ => out.push(f)
-          }
-        } else {
-          out.push(f)
-        }
-      }
-      base_codec::json_obj(out)
-    }
-    _ => args
-  }
+  det_strip_budget_ms(args)
 }
 
 test "transcript anew drain sync: 1,200 rows yields across turns, bounds per-turn steps, preserves slack/grown/anew_held parity" {

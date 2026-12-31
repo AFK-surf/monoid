@@ -195,12 +195,59 @@ def lines(*args):
 
 # QBE's amd64/elf.c emitjtbl embeds 32-bit offsets in the instruction stream.
 # objdump decodes them as AVX and can lose sync past the last entry. Recognize
-# the bounds check (or a byte index), RIP-relative lea, scaled load and jump.
+# the bounds check (including REX.B %r8d..%r15d) or a byte index (including
+# REX.R/REX.B, disp8/disp32 and SIB addressing) into the same index register,
+# followed by RIP-relative lea, optional mov to %r10d, scaled load and jump.
 dispatch = re.compile(
-    rb"(?:(?:\x83[\xf8-\xff](.)|(?:\x81[\xf8-\xff]|\x3d)(....))(?:\x73.|\x0f\x83....)"
-    rb"|\x44\x0f\xb6(?:[\x10-\x17\xd0-\xd7]|[\x50-\x57].))"
-    rb"\x4c\x8d\x1d([\x0a-\x10]\0\0\0)(?:[\x41\x45]\x89.)?"
-    rb"[\x4d\x4f]\x63\x14.\x4d\x01\xd3\x41\xff\xe3", re.S)
+    rb"\x4c\x8d\x1d([\x0a-\x10]\0\0\0)((?:[\x41\x45]\x89[\xc2\xca\xd2\xda\xe2\xea\xf2\xfa])?)"
+    rb"([\x4d\x4f])\x63\x14([\x83\x8b\x93\x9b\xa3\xab\xb3\xbb])\x4d\x01\xd3\x41\xff\xe3", re.S)
+
+def movzbl_len(data, pos, limit):
+    rex = data[pos] if data[pos] in (0x40, 0x41, 0x44, 0x45) else 0
+    off = pos + (1 if rex else 0)
+    if off + 3 > limit or data[off] != 0x0f or data[off + 1] != 0xb6:
+        return None
+    modrm = data[off + 2]
+    mod, reg, rm = modrm >> 6, ((modrm >> 3) & 7) | (8 if rex & 4 else 0), modrm & 7
+    if mod == 3:
+        n = 3
+    elif mod == 1:
+        n = 5 if rm == 4 else 4
+    elif mod == 2:
+        n = 8 if rm == 4 else 7
+    elif rm == 4:
+        if off + 4 > limit:
+            return None
+        n = 8 if (data[off + 3] & 7) == 5 else 4
+    elif rm == 5:
+        n = 7
+    else:
+        n = 3
+    end = off + n
+    return (end - pos, reg) if end <= limit else None
+
+def dispatch_count(data, start, pos, idx_hw):
+    for jae_len in (2, 6):
+        c = pos - jae_len
+        if c < start:
+            continue
+        if (jae_len == 2 and data[c] != 0x73) or (jae_len == 6 and data[c:c + 2] != b"\x0f\x83"):
+            continue
+        if idx_hw < 8 and c - 3 >= start and data[c - 3] == 0x83 and data[c - 2] == (0xf8 | idx_hw):
+            return data[c - 1] if 0 < data[c - 1] < 128 else 0
+        if idx_hw >= 8 and c - 4 >= start and data[c - 4:c - 2] == bytes((0x41, 0x83)) and data[c - 2] == (0xf8 | (idx_hw & 7)):
+            return data[c - 1] if 0 < data[c - 1] < 128 else 0
+        if idx_hw == 0 and c - 5 >= start and data[c - 5] == 0x3d:
+            return struct.unpack_from("<I", data, c - 4)[0]
+        if idx_hw < 8 and c - 6 >= start and data[c - 6] == 0x81 and data[c - 5] == (0xf8 | idx_hw):
+            return struct.unpack_from("<I", data, c - 4)[0]
+        if idx_hw >= 8 and c - 7 >= start and data[c - 7:c - 5] == bytes((0x41, 0x81)) and data[c - 5] == (0xf8 | (idx_hw & 7)):
+            return struct.unpack_from("<I", data, c - 4)[0]
+    for mov_start in range(max(start, pos - 9), pos - 2):
+        hit = movzbl_len(data, mov_start, pos)
+        if hit and mov_start + hit[0] == pos and hit[1] == idx_hw:
+            return 256
+    return None
 
 def executable_sections(data, start, size):
     # ELF64 little-endian. All offsets in a member are relative to its start.
@@ -222,12 +269,14 @@ def executable_sections(data, start, size):
 
 def mask_tables(data, start, limit):
     for m in dispatch.finditer(data, start, limit):
-        # CMP r/m32, imm8 sign-extends the immediate. A byte index without
-        # a comparison needs the full 256 entries.
-        if m[1] and not 0 < m[1][0] < 128:
-            return m.start()
-        count = int.from_bytes(m[1] or m[2], "little") if m[1] or m[2] else 256
-        base = m.end(3) + m[3][0]
+        if m[2]:
+            idx_hw = ((m[2][2] >> 3) & 7) | (8 if m[2][0] & 4 else 0)
+        else:
+            idx_hw = ((m[4][0] >> 3) & 7) | (8 if m[3][0] & 2 else 0)
+        count = dispatch_count(data, start, m.start(), idx_hw)
+        if count is None:
+            continue
+        base = m.end(1) + m[1][0]
         end = base + 4 * count
         padding = base - m.end()
         if not count or end > limit or not 0 <= padding <= 3 or data[m.end():base] != bytes(padding):

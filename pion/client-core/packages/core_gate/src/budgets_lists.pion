@@ -307,3 +307,288 @@ fn budget_live_promotions(g : Budgets, world : World) -> Result[Unit, String] {
   }
   Ok(())
 }
+
+/// `chatListPluginData` reads a bounded window with constant SQLite work at 300 and 900 rows and emits keyed deltas
+fn budget_chat_list_plugin(g : Budgets, world : World) -> Result[Unit, String] {
+  let mut small_stmts = 0
+  for size in [300, 900] {
+    let d = g.list(size, 50)?
+    let topic = jobj([
+      ("topic", js("chatListPluginData")),
+      ("scope", js("ws")),
+      ("includeMeta", jb(true)),
+      ("includeStations", jb(true)),
+      ("includePeople", jb(true)),
+      ("query", jobj([("limit", ji(10))])),
+    ])
+    let v1 = d.value(70, topic, keyed=true)?
+    let stmts = d.count.statements
+    let wire_v = patch(v1, [])
+    let bytes = wire_size(wire_v)
+    ensure(ba_arr(v1, "chats").length() == 10, "chatListPluginData limit=10")?
+    ba_eq(ba_get(ba_get(v1, "page"), "total"), ji(size), "chatListPluginData total")?
+    if size == 300 {
+      small_stmts = stmts
+      // Mutate one row and verify keyed delta spec emits a targeted patch rather than full window resend.
+      let v2 = d.value(71, patch(topic, [("query", jobj([("limit", ji(10))]))]), keyed=true)?
+      let spec = protocol::spec_for_topic("chatListPluginData")
+      ensure(spec.is_some(), "chatListPluginData has keyed delta spec")?
+      let first_chat = ba_arr(v2, "chats")[0]
+      let next_st = if j_s(first_chat, "st") == "done" { "working" } else { "done" }
+      let chats_next : Array[base_codec::Json] = [patch(first_chat, [("st", js(next_st))])]
+      chats_next.extend(ba_slice(ba_arr(v2, "chats"), 1, 10))
+      let r0_changed = patch(v2, [("chats", jarr(chats_next))])
+      let ops = protocol::diff_keyed(v1, r0_changed, spec)
+      ensure(ops.length() == 1 && has(ops[0], "patch"), "single-row status change emits 1 patch op: " + encoded(jarr(ops)))?
+    } else {
+      ensure(stmts <= small_stmts + 2, "chatListPluginData statements grew at 3x: " + small_stmts.to_string() + " -> " + stmts.to_string())?
+      ensure(bytes <= 65536, "chatListPluginData envelope bounded: " + bytes.to_string())?
+    }
+    if g.print {
+      io_println(world, "clp size=" + size.to_string() + " stmts=" + stmts.to_string() + " bytes=" + bytes.to_string())
+    }
+    // P1-5 (R5): populated marks.reads on real `BA_ST` (`ws/maple`, where `unread` is NULL) must stay O(1)
+    // in SQL statements, rows, AND bytes across 300 vs 900 rows for default sort, `unread_first`, and `unread: true`.
+    let marks = d.core.viewer_marks
+    for i in 1..<(size + 1) {
+      marks.set_read(BA_ST, i, 1)
+    }
+    let v_mr = d.value(72, topic, keyed=true)?
+    let stmts_mr = d.count.statements
+    let rows_mr = d.count.rows
+    let bytes_mr = d.count.bytes
+    ensure(ba_arr(v_mr, "chats").length() == 10, "chatListPluginData with marks.reads returns 10 rows")?
+    ensure(stmts_mr <= small_stmts + 2, "chatListPluginData with " + size.to_string() + " marks.reads stayed O(1) stmts: " + small_stmts.to_string() + " -> " + stmts_mr.to_string())?
+    ensure(rows_mr <= 20, "chatListPluginData with " + size.to_string() + " marks.reads stayed O(1) rows: " + rows_mr.to_string())?
+    ensure(bytes_mr <= 16384, "chatListPluginData with " + size.to_string() + " marks.reads stayed O(1) bytes: " + bytes_mr.to_string())?
+    let uf_topic = patch(topic, [("query", jobj([("sort", js("unread_first")), ("limit", ji(10))]))])
+    let v_uf = d.value(73, uf_topic, keyed=true)?
+    let stmts_uf = d.count.statements
+    let rows_uf = d.count.rows
+    let bytes_uf = d.count.bytes
+    ensure(ba_arr(v_uf, "chats").length() == 10, "chatListPluginData unread_first with marks.reads returns 10 rows")?
+    ensure(stmts_uf <= 8, "chatListPluginData unread_first with " + size.to_string() + " marks.reads stayed O(1) stmts: " + stmts_uf.to_string())?
+    ensure(rows_uf <= 20, "chatListPluginData unread_first with " + size.to_string() + " marks.reads stayed O(1) rows: " + rows_uf.to_string())?
+    ensure(bytes_uf <= 16384, "chatListPluginData unread_first with " + size.to_string() + " marks.reads stayed O(1) bytes: " + bytes_uf.to_string())?
+    let un_topic = patch(topic, [("query", jobj([("unread", jb(true)), ("limit", ji(10))]))])
+    let v_un = d.value(74, un_topic, keyed=true)?
+    let stmts_un = d.count.statements
+    let rows_un = d.count.rows
+    let bytes_un = d.count.bytes
+    ensure(ba_arr(v_un, "chats").length() == 0, "chatListPluginData unread:true with unread=NULL/false returns 0 rows")?
+    ensure(stmts_un <= 8, "chatListPluginData unread:true with " + size.to_string() + " marks.reads stayed O(1) stmts: " + stmts_un.to_string())?
+    ensure(rows_un <= 20, "chatListPluginData unread:true with " + size.to_string() + " marks.reads stayed O(1) rows: " + rows_un.to_string())?
+    ensure(bytes_un <= 16384, "chatListPluginData unread:true with " + size.to_string() + " marks.reads stayed O(1) bytes: " + bytes_un.to_string())?
+    if g.print {
+      io_println(world, "clp_reads size=" + size.to_string() + " def=" + stmts_mr.to_string() + "/" + rows_mr.to_string() + "/" + bytes_mr.to_string() + " uf=" + stmts_uf.to_string() + "/" + rows_uf.to_string() + "/" + bytes_uf.to_string() + " un=" + stmts_un.to_string() + "/" + rows_un.to_string() + "/" + bytes_un.to_string())
+    }
+    // P1-3 (R6): real `apply_marks_to_db` scenarios (all-pin, all-hidden, 10% pin+hidden, half-pin/half-hidden + all-reads)
+    // must stay O(1) in SQL statements, rows, AND bytes across 300 vs 900 rows.
+    for scen in ["all_pin", "all_hidden", "ten_pct", "mixed"] {
+      let dm = g.list(size, 50)?
+      let pins_arr : Array[(String, base_codec::Json)] = []
+      let hid_arr : Array[base_codec::Json] = []
+      let reads_arr : Array[(String, base_codec::Json)] = []
+      let mut want_rows = 10
+      for i in 0..<size {
+        let rid = "maple-" + i.to_string()
+        let th = i + 1
+        if scen == "all_pin" {
+          pins_arr.push((rid, ji64(BA_NOW + i.to_int64())))
+        } else if scen == "all_hidden" {
+          hid_arr.push(ji(th))
+          want_rows = 0
+        } else if scen == "ten_pct" {
+          if i % 10 == 0 { pins_arr.push((rid, ji64(BA_NOW + i.to_int64()))) }
+          if i % 10 == 1 { hid_arr.push(ji(th)) }
+        } else {
+          if i % 2 == 0 { pins_arr.push((rid, ji64(BA_NOW + i.to_int64()))) } else { hid_arr.push(ji(th)) }
+          reads_arr.push((th.to_string(), ji(1)))
+        }
+      }
+      let payload = jobj([("pins", jobj(pins_arr)), ("hidden", jarr(hid_arr)), ("reads", jobj(reads_arr))])
+      match dm.core.events.apply_marks_to_db(payload, true) {
+        sql::SqlResult::Ok(_) => ()
+        sql::SqlResult::Err(e) => return Err("apply_marks_to_db " + scen + ": " + e.message)
+      }
+      if !dm.db.is_closed() && dm.db.has_soon_open() { let _ = dm.db.flush_soon() }
+      while dm.core.chat_find_turn() {}
+      dm.log.clear()
+      let q_topic = if scen == "mixed" {
+        patch(topic, [("query", jobj([("sort", js("unread_first")), ("limit", ji(10))]))])
+      } else {
+        topic
+      }
+      let vm = dm.value(75, q_topic, keyed=true)?
+      let ms = dm.count.statements
+      let mr = dm.count.rows
+      let mb = dm.count.bytes
+      let mvm = dm.count.vm
+      ensure(ba_arr(vm, "chats").length() == want_rows, "clp " + scen + " size=" + size.to_string() + " returned " + ba_arr(vm, "chats").length().to_string())?
+      ensure(ms <= 12, "clp " + scen + " size=" + size.to_string() + " stmts=" + ms.to_string())?
+      ensure(mr <= 20, "clp " + scen + " size=" + size.to_string() + " rows=" + mr.to_string())?
+      ensure(mb <= 16384, "clp " + scen + " size=" + size.to_string() + " bytes=" + mb.to_string())?
+      if scen == "all_pin" || scen == "ten_pct" {
+        ensure(mvm <= 2000, "clp " + scen + " size=" + size.to_string() + " vm=" + mvm.to_string())?
+      } else if scen == "all_hidden" {
+        ensure(mvm <= 500, "clp " + scen + " size=" + size.to_string() + " vm=" + mvm.to_string())?
+      } else if scen == "mixed" {
+        ensure(mvm <= 25000, "clp " + scen + " size=" + size.to_string() + " vm=" + mvm.to_string())?
+      }
+      if g.print {
+        io_println(world, "clp_marks scen=" + scen + " size=" + size.to_string() + " stmts=" + ms.to_string() + " rows=" + mr.to_string() + " bytes=" + mb.to_string() + " vm=" + mvm.to_string())
+      }
+    }
+    // P1-3 (R7): real `snapshot` single-tag scene (3/4 rows tagged "t", id != session) with `all_pin` via `apply_marks_to_db`,
+    // plus EXPLAIN QUERY PLAN check asserting no `USE TEMP B-TREE FOR ORDER BY` and no `SCAN pin_id`.
+    let ds = g.fresh()?
+    let _ = ds.put("INSERT INTO workspace(id,json) VALUES ('ws',?)", [js(encoded(jobj([("id", js("ws")), ("role", js("owner")), ("stations", jarr([jobj([("id", js("maple")), ("name", js("maple"))])]))])))])?
+    let snap_rows : Array[base_codec::Json] = []
+    let snap_pins : Array[(String, base_codec::Json)] = []
+    for i in 0..<size {
+      let cid = "id-" + i.to_string()
+      let sess = "chat:s-" + i.to_string()
+      let at = BA_NOW - i.to_int64() * 60000L
+      let row_tags : Array[base_codec::Json] = if i % 4 != 0 { [js("t")] } else { [] }
+      snap_rows.push(jobj([
+        ("id", js(cid)),
+        ("thread", ji(i + 1)),
+        ("session", js(sess)),
+        ("title", js("Snap " + i.to_string())),
+        ("mine", jb(false)),
+        ("unread", jb(false)),
+        ("tags", jarr(row_tags)),
+        ("agents", jarr([jobj([("key", js(sess)), ("runtime", js("claude")), ("process", js("cold")), ("pending", ji(0))])])),
+        ("lastActiveAt", ji64(at)),
+      ]))
+      snap_pins.push((sess, ji64(BA_NOW + i.to_int64())))
+    }
+    let _ = ds.snapshot(snap_rows)?
+    match ds.core.events.apply_marks_to_db(jobj([("pins", jobj(snap_pins))]), true) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => return Err("snapshot all_pin apply_marks_to_db: " + e.message)
+    }
+    if !ds.db.is_closed() && ds.db.has_soon_open() { let _ = ds.db.flush_soon() }
+    while ds.core.chat_find_turn() {}
+    ds.log.clear()
+    let tag_topic = patch(topic, [("query", jobj([("tags", jarr([js("t")])), ("limit", ji(10))]))])
+    let v_tag = ds.value(76, tag_topic, keyed=true)?
+    let ts = ds.count.statements
+    let tr = ds.count.rows
+    let tb = ds.count.bytes
+    let tvm = ds.count.vm
+    ensure(ba_arr(v_tag, "chats").length() == 10, "clp snap_tag returned 10")?
+    let mut tag_order_vm = 0
+    for qi in ds.log {
+      if qi.op == "sql.all" && qi.sql.contains("ORDER BY") {
+        tag_order_vm += qi.vm
+      }
+    }
+    ensure(tag_order_vm <= 2000, "clp snap_tag order query size=" + size.to_string() + " vm=" + tag_order_vm.to_string())?
+    ensure(tvm <= 20000, "clp snap_tag total size=" + size.to_string() + " vm=" + tvm.to_string())?
+    if g.print {
+      io_println(world, "clp_marks scen=snap_tag_all_pin size=" + size.to_string() + " stmts=" + ts.to_string() + " rows=" + tr.to_string() + " bytes=" + tb.to_string() + " vm=" + tvm.to_string() + " order_vm=" + tag_order_vm.to_string())
+    }
+    // Check EXPLAIN QUERY PLAN for both main queries captured in ds.log (and default active_desc).
+    let ds_def_v = ds.value(77, topic, keyed=true)?
+    ensure(ba_arr(ds_def_v, "chats").length() == 10, "clp snap_def returned 10")?
+    if g.print {
+      io_println(world, "clp_marks scen=snap_def_all_pin size=" + size.to_string() + " stmts=" + ds.count.statements.to_string() + " rows=" + ds.count.rows.to_string() + " bytes=" + ds.count.bytes.to_string() + " vm=" + ds.count.vm.to_string())
+    }
+    ensure(ds.count.vm <= 2000, "clp snap_def size=" + size.to_string() + " vm=" + ds.count.vm.to_string())?
+    for q_item in ds.log {
+      if q_item.op == "sql.all" && (q_item.sql.contains("FROM chat ") || q_item.sql.contains("FROM chat_tag ")) && q_item.sql.contains("ORDER BY") {
+        let eqp = ds.db.all("EXPLAIN QUERY PLAN " + q_item.sql, params=q_item.params)
+        match eqp {
+          sql::SqlResult::Ok(plan_rows) => {
+            for pr in plan_rows {
+              let detail = sql::col_text(pr, 3)
+              ensure(!detail.contains("USE TEMP B-TREE FOR ORDER BY"), "unexpected temp btree sort: " + detail + " | " + q_item.sql)?
+              ensure(!detail.contains("SCAN pin_id"), "unexpected SCAN pin_id: " + detail + " | " + q_item.sql)?
+            }
+          }
+          sql::SqlResult::Err(e) => return Err("EQP failed: " + e.message)
+        }
+      }
+    }
+    // Upgrade `chat_recent` to the full maintained covering index and enforce strict zero `USE TEMP B-TREE`
+    // (including `FOR LAST 3 TERMS`), plus same-value confirm, 1-of-N pending pin, and deep-page seek O(1) budgets.
+    match ds.db.exec(store::sql_ensure_chat_window_indexes()) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => return Err("ensure_chat_window_indexes: " + e.message)
+    }
+    ds.log.clear()
+    let v_full = ds.value(770, topic, keyed=true)?
+    ensure(ba_arr(v_full, "chats").length() == 10, "clp snap_def_full returned 10")?
+    if g.print {
+      io_println(world, "clp_marks scen=snap_def_full_idx size=" + size.to_string() + " stmts=" + ds.count.statements.to_string() + " rows=" + ds.count.rows.to_string() + " bytes=" + ds.count.bytes.to_string() + " vm=" + ds.count.vm.to_string())
+    }
+    ensure(ds.count.vm <= 2000, "clp snap_def_full_idx size=" + size.to_string() + " vm=" + ds.count.vm.to_string())?
+    for q_item in ds.log {
+      if q_item.op == "sql.all" && (q_item.sql.contains("FROM chat ") || q_item.sql.contains("FROM chat_tag ")) && q_item.sql.contains("ORDER BY") {
+        let eqp = ds.db.all("EXPLAIN QUERY PLAN " + q_item.sql, params=q_item.params)
+        match eqp {
+          sql::SqlResult::Ok(plan_rows) => {
+            for pr in plan_rows {
+              let detail = sql::col_text(pr, 3)
+              ensure(!detail.contains("USE TEMP B-TREE"), "full index temp btree: " + detail + " | " + q_item.sql)?
+              ensure(!detail.contains("SCAN pin_id"), "full index SCAN pin_id: " + detail + " | " + q_item.sql)?
+            }
+          }
+          sql::SqlResult::Err(e) => return Err("EQP full_idx failed: " + e.message)
+        }
+      }
+    }
+    // R8 Pillar 2: (1) same-value confirm + reread stays pure-index O(1) with 0 probe/CTE.
+    ds.core.events.apply_marks_to_db(jobj([("pins", jobj(snap_pins))]), true) |> ignore
+    ds.log.clear()
+    let v_same = ds.value(78, topic, keyed=true)?
+    ensure(ba_arr(v_same, "chats").length() == 10, "clp same_confirm returned 10")?
+    if g.print {
+      io_println(world, "clp_marks scen=same_confirm_reread size=" + size.to_string() + " stmts=" + ds.count.statements.to_string() + " rows=" + ds.count.rows.to_string() + " bytes=" + ds.count.bytes.to_string() + " vm=" + ds.count.vm.to_string())
+    }
+    ensure(ds.count.vm <= 2000, "clp same_confirm_reread size=" + size.to_string() + " vm=" + ds.count.vm.to_string())?
+    // R8 Pillar 2: (2) mutate 1 in-memory pin among 300/900 pinned rows -> O(1) two-way merge, 0 SCAN pin_id, 0 temp B-tree.
+    ds.core.viewer_marks.set_pin(BA_ST, "chat:s-0", Some(BA_NOW + 1000000L))
+    ds.log.clear()
+    let v_one = ds.value(79, topic, keyed=true)?
+    let one_chats = ba_arr(v_one, "chats")
+    ensure(one_chats.length() == 10 && j_s(one_chats[0], "k") == BA_ST + "/chat:s-0", "clp pending_pin_one promoted s-0")?
+    if g.print {
+      io_println(world, "clp_marks scen=pending_pin_one size=" + size.to_string() + " stmts=" + ds.count.statements.to_string() + " rows=" + ds.count.rows.to_string() + " bytes=" + ds.count.bytes.to_string() + " vm=" + ds.count.vm.to_string())
+    }
+    ensure(ds.count.vm <= 4000, "clp pending_pin_one size=" + size.to_string() + " vm=" + ds.count.vm.to_string())?
+    for q_item in ds.log {
+      if q_item.op == "sql.all" && (q_item.sql.contains("FROM chat ") || q_item.sql.contains("FROM chat_tag ")) && q_item.sql.contains("ORDER BY") {
+        let eqp = ds.db.all("EXPLAIN QUERY PLAN " + q_item.sql, params=q_item.params)
+        match eqp {
+          sql::SqlResult::Ok(plan_rows) => {
+            for pr in plan_rows {
+              let detail = sql::col_text(pr, 3)
+              ensure(!detail.contains("USE TEMP B-TREE"), "pending_pin_one temp btree: " + detail + " | " + q_item.sql)?
+              ensure(!detail.contains("SCAN pin_id"), "pending_pin_one SCAN pin_id: " + detail + " | " + q_item.sql)?
+            }
+          }
+          sql::SqlResult::Err(e) => return Err("EQP pending_pin_one failed: " + e.message)
+        }
+      }
+    }
+    ds.core.viewer_marks.set_pin(BA_ST, "chat:s-0", Some(BA_NOW), from_db=true)
+    // R8 Pillar 2: (3) full-index deep page seek (walk to last page cursor and fetch again) stays O(1).
+    let mut cur_s = ""
+    let pages = size / 10
+    for pi in 0..<(pages - 1) {
+      let pq = if cur_s.length() > 0 { jobj([("limit", ji(10)), ("cursor", js(cur_s))]) } else { jobj([("limit", ji(10))]) }
+      let pv = ds.value(80 + pi, patch(topic, [("query", pq)]), keyed=true)?
+      cur_s = j_s(base_codec::json_get(pv, "page").unwrap_or(base_codec::Json::Null), "cursor")
+    }
+    ds.log.clear()
+    let v_last = ds.value(200, patch(topic, [("query", jobj([("limit", ji(10)), ("cursor", js(cur_s))]))]), keyed=true)?
+    ensure(ba_arr(v_last, "chats").length() == 10, "clp deep_page returned 10")?
+    if g.print {
+      io_println(world, "clp_marks scen=deep_page_full_idx size=" + size.to_string() + " stmts=" + ds.count.statements.to_string() + " rows=" + ds.count.rows.to_string() + " bytes=" + ds.count.bytes.to_string() + " vm=" + ds.count.vm.to_string())
+    }
+    ensure(ds.count.vm <= 2000, "clp deep_page_full_idx size=" + size.to_string() + " vm=" + ds.count.vm.to_string())?
+  }
+  Ok(())
+}

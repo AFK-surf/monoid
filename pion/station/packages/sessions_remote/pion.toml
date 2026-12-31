@@ -13,6 +13,7 @@ transcript_io = { workspace = true }
 
 [dev-dependencies]
 fs = { workspace = true }
+station_fs_ops = { workspace = true }
 
 [link.test.linux]
 c_sources = ["../host_shim/native/station_host.c", "native/no_shell_test.c"]

@@ -154,7 +154,7 @@ fn table_of(text : String, tree : Option[codec::Json]) -> Option[MdTable] {
 fn table_cell_runs(cell : Array[MdInline], head : Bool) -> Array[text::Run] {
   let runs = []
   let ink = if head { web().muted } else { theme().p.text }
-  runs_of(cell, runs, false, false, false, "", theme().p.accent_text, emph_ink_for(ink), collections::ordered_map_new(), collections::ordered_map_new(), false)
+  runs_of(cell, runs, false, false, false, "", theme().p.accent_text, emph_ink_for(ink), Option::None, Option::None, false)
   runs
 }
 

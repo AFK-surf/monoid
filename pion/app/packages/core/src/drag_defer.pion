@@ -56,6 +56,7 @@ pub struct DragFxWorst {
   pub subs : Int
   pub items : Int
   pub topic : String
+  pub page : String
   pub wd_ms : Double
   pub wb_ms : Double
   pub ed_ms : Double
@@ -99,9 +100,19 @@ fn drag_fx_nonneg_int(n : Int) -> Int {
 }
 
 ///|
+/// Sets the reader returning the active page kind when `drag_fx_record` records a slow drag flush.
+pub fn set_drag_fx_page_reader(f : Option[() -> String]) -> Unit {
+  drag_fx_page_reader.v = f
+}
+
+///|
 fn drag_fx_record(ms : Double, before : Double, after : Double, ru_ok : Bool, prof : signals::FlushProfile, ts_ms : Double, ts_n : Int) -> Unit {
   guard ms >= 4.0 else { return }
   if drag_fx_worst.v is Some(prev) && ms <= prev.wall_ms { return }
+  let page = match drag_fx_page_reader.v {
+    Some(f) => signals::untracked(f)
+    Option::None => ""
+  }
   drag_fx_worst.v = Some(DragFxWorst::{
     wall_ms: ms,
     cpu_ms: if before >= 0.0 && after >= before { after - before } else { -1.0 },
@@ -113,6 +124,7 @@ fn drag_fx_record(ms : Double, before : Double, after : Double, ru_ok : Bool, pr
     subs: drag_flush_subs.v,
     items: drag_flush_items.v,
     topic: if drag_flush_top_topic.v == "" { "?" } else { drag_flush_top_topic.v },
+    page: page,
     wd_ms: drag_fx_nonneg_ms(prof.watch_dirty_ms),
     wb_ms: drag_fx_nonneg_ms(prof.watch_body_ms),
     ed_ms: drag_fx_nonneg_ms(prof.effect_dirty_ms),

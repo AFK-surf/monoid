@@ -540,6 +540,19 @@ fn drain_dirsync_vfs(
   on_rpc : (String, Array[base_codec::Json]) -> base_codec::Json,
   tells_out : Array[(String, Array[base_codec::Json])],
 ) -> Unit {
+  drain_dirsync_shell(host, gen, mem, fn(call) { vfs.handle_shell(call) }, cur, on_rpc, tells_out)
+}
+
+/// As far as it goes without waiting, each call of the shell answered by `answer`.
+fn drain_dirsync_shell(
+  host : sessions_core::SessionHost,
+  gen : sessions_core::HubGen,
+  mem : sessions_core::MemHostTransport,
+  answer : (sessions_core::MemShellCall) -> (String, String, Option[Bytes]),
+  cur : PumpCursor,
+  on_rpc : (String, Array[base_codec::Json]) -> base_codec::Json,
+  tells_out : Array[(String, Array[base_codec::Json])],
+) -> Unit {
   let mut guard_steps = 0
   while guard_steps < 2500 {
     guard_steps = guard_steps + 1
@@ -548,7 +561,7 @@ fn drain_dirsync_vfs(
     while cur.shell_cursor < mem.shell_calls.length() {
       let sc = mem.shell_calls[cur.shell_cursor]
       cur.shell_cursor = cur.shell_cursor + 1
-      let (res, err, bytes_opt) = vfs.handle_shell(sc)
+      let (res, err, bytes_opt) = answer(sc)
       host.dispatch_event(
         host_shim::HostEvent::ShellDone(host_shim::ShellDone::{
           id: sc.id,

@@ -129,6 +129,15 @@ pub fn spec_for_topic(topic_name : String) -> Option[KeyedSpec] {
   if topic_name == "profiles" {
     return Some(spec_fields([("items", spec_items("key"))]))
   }
+  if topic_name == "chatListPluginData" {
+    return Some(spec_fields([
+      ("stations", spec_items("id")),
+      ("people", spec_items("id")),
+      ("folders", spec_items("id")),
+      ("chats", spec_items("k")),
+      ("hostRows", spec_rows()),
+    ]))
+  }
   if topic_name == "workspaceMarks" {
     return MARKS_SPEC
   }

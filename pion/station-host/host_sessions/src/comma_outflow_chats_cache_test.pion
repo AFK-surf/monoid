@@ -461,7 +461,7 @@ test "comma-outflow-chats-cache: the busiest writes to sessions, threads and job
   let unrelated = [
     "UPDATE sessions SET last_active_at=9, running=1 WHERE key='s3'",
     "UPDATE sessions SET context=1, context_before=2, runtime_session_id='r', shown_at=3, told_notes='[]', compactions=1 WHERE key='s2'",
-    "UPDATE sessions SET profile='p', effort='high', fast=1, speed='x', tui=1, title='t', archived_at=NULL WHERE key='s1'",
+    "UPDATE sessions SET profile='p', effort='high', fast=1, speed='x', tui=1, title='t' WHERE key='s1'",
     "UPDATE threads SET project='p', tags='[\"a\"]', archived_at=NULL, default_hidden=0 WHERE id=2",
     "UPDATE jobs SET state='exited', exit_code=0, ended_at=10, pgid=NULL WHERE id='j'",
   ]
@@ -475,7 +475,8 @@ test "comma-outflow-chats-cache: the busiest writes to sessions, threads and job
   }
   let related = [
     "UPDATE threads SET title='Renamed 2' WHERE id=2", "UPDATE threads SET hidden_at=5 WHERE id=1",
-    "UPDATE threads SET hidden_at=NULL WHERE id=1", "UPDATE sessions SET created_by='u@example.com' WHERE key='s3'",
+    "UPDATE threads SET hidden_at=NULL WHERE id=1", "UPDATE sessions SET archived_at=5 WHERE key='s1'",
+    "UPDATE sessions SET archived_at=NULL WHERE key='s1'", "UPDATE sessions SET created_by='u@example.com' WHERE key='s3'",
     "UPDATE sessions SET model='m2', last_active_at=11 WHERE key='s2'", "UPDATE sessions SET runtime='codex' WHERE key='s1'",
     "UPDATE sessions SET ws='w2' WHERE key='s3'",
   ]

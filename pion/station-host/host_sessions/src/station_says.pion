@@ -473,7 +473,8 @@ fn station_post_job(owner : ConnectPoster, sayer : StationSayer, home_ws : Strin
   let want_ws = if ws != "" { ws } else { home_ws }
   // Workspace trust lets a channel use tools, not read the station's account or error details.
   let text = if is_plugin && tts == station_store::WORKSPACE_THREAD {
-    if !station_store::plugin_workspace_open(want_ws, plugin_of_connect(connect_id).unwrap_or("")) { return None }
+    let pid = match plugin_target_of(surface, connect_id) { Some((p, _)) => p; None => "" }
+    if !station_store::plugin_workspace_open(want_ws, pid) { return None }
     let lang = match words { Some(v) => v; None => return None }
     if cap_action_code(notice_key) || notice_key == Some("station.notice.accountRateCapPaused") {
       lang.tr("station.connect.pluginQueued", [])
@@ -858,7 +859,8 @@ fn say_session_failed(w : World, db : sql_db::Db, owner : TurnOwner, ev : host_c
   }
   let words = host_upkeep::config_lang(w, owner.data)
   let text = if workspace_channel(ev) {
-    if !station_store::plugin_workspace_open(ev.workspace, plugin_of_connect(ev.connect_id).unwrap_or("")) { return }
+    let pid = match plugin_target_of(ev.surface, ev.connect_id) { Some((p, _)) => p; None => "" }
+    if !station_store::plugin_workspace_open(ev.workspace, pid) { return }
     words.tr("station.connect.pluginFailed", [])
   } else { "⚠️ " + words.tr("station.slack.sessionFailed", [("error", error)]) }
   // (sent to its own mailbox, woken as every sender wakes it: a request with no wake waits behind the next one)

@@ -1218,13 +1218,21 @@ fn JobUpkeepJob::run_with(
   self : JobUpkeepJob,
   fs : station_jobs::FsPort,
   lookup : (Array[String]) -> Result[Map[String, (String, Option[Int64])], String],
+  stop : () -> Bool = fn() -> Bool { false },
 ) -> station_jobs::JobUpkeepResult {
+  if stop() {
+    self.refuse()
+    return station_jobs::JobUpkeepResult::{ capped: 0, collected: [] }
+  }
   let rids : Array[String] = []
   for id in self.running_ids { rids.push(id) }
   let rlogs : Array[String] = []
   for p in self.running_logs { rlogs.push(p) }
   let result = station_jobs::with_job_logs_upkeep_lock(fn() -> station_jobs::JobUpkeepResult {
     self.known_terminal.with_lock(fn(kt : Map[String, Int64]) -> station_jobs::JobUpkeepResult {
+      if stop() {
+        return station_jobs::JobUpkeepResult::{ capped: 0, collected: [] }
+      }
       // (the pass is given a map of its own and what it leaves is kept: `kt` itself never leaves the lock)
       let ends : Map[String, Int64] = Map::new()
       for id in kt.keys() { ends.set(id, kt[id]) }
@@ -1242,12 +1250,17 @@ fn JobUpkeepJob::run_with(
         known_terminal=Some(ends),
         max_total_bytes=Some(station_jobs::job_logs_total_cap(vol_total)),
         is_file_busy=station_sys::file_has_open_handles,
+        stop=stop,
       )
       kt.clear()
       for id in ends.keys() { kt.set(id, ends[id]) }
       result
     })
   })
+  if stop() {
+    self.refuse()
+    return result
+  }
   let body = base_codec::json_stringify(base_codec::json_obj([("capped", base_codec::json_int(result.capped))]))
   for w in self.waiters {
     let _ = w.send(reply(200, body))
@@ -1256,9 +1269,9 @@ fn JobUpkeepJob::run_with(
   result
 }
 
-fn JobUpkeepJob::run(self : JobUpkeepJob) -> Unit {
+fn JobUpkeepJob::run(self : JobUpkeepJob, stop : () -> Bool = fn() -> Bool { false }) -> Unit {
   let db_path = self.db_path
-  self.run_opening(fn() -> Result[sql_db::Db, String] { job_upkeep_reader(db_path) })
+  self.run_opening(fn() -> Result[sql_db::Db, String] { job_upkeep_reader(db_path) }, stop=stop)
 }
 
 // The pass's own read-only connection to the store, its writes refused by its own setting (`Db::set_query_only`),
@@ -1274,9 +1287,20 @@ fn job_upkeep_reader(db_path : String) -> Result[sql_db::Db, String] {
 }
 
 // The reader is opened on the pass's first lookup only (`open` at most once), then reused by its later batches.
-fn JobUpkeepJob::run_opening(self : JobUpkeepJob, open : () -> Result[sql_db::Db, String]) -> Unit {
+fn JobUpkeepJob::run_opening(
+  self : JobUpkeepJob,
+  open : () -> Result[sql_db::Db, String],
+  stop : () -> Bool = fn() -> Bool { false },
+) -> Unit {
+  if stop() {
+    self.refuse()
+    return
+  }
   let mut ro_db_res : Option[Result[sql_db::Db, String]] = None
   let _ = self.run_with(jobs_sys_fs(), fn(ids : Array[String]) -> Result[Map[String, (String, Option[Int64])], String] {
+    if stop() {
+      return Err("station is stopping")
+    }
     let opened = match ro_db_res {
       Some(r) => r
       None => {
@@ -1289,7 +1313,7 @@ fn JobUpkeepJob::run_opening(self : JobUpkeepJob, open : () -> Result[sql_db::Db
       Ok(ro) => query_jobs_ends_from_db(ro, ids)
       Err(e) => Err(e)
     }
-  })
+  }, stop=stop)
   match ro_db_res {
     Some(Ok(ro)) => ro.close()
     _ => ()

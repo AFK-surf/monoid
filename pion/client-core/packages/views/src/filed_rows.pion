@@ -212,7 +212,7 @@ struct FiledOver {
   made : Map[String, Array[(Int, String, String)]]
   failed : Map[String, Map[Int, String]]
   by_id : Map[String, Map[String, ChatChangeOverlay]]
-  by_thread : Map[String, Map[Int, ChatChangeOverlay]]
+  by_thread : Map[String, Map[Int64, ChatChangeOverlay]]
   moved : Map[String, Bool]
 }
 
@@ -483,9 +483,9 @@ fn filed_opens(r : store::ArcApartRow, pg : GroupPaging) -> Bool {
 /// not go (which puts it first where folders are ordered by state), or the key it was asked under here.
 fn filed_changed(r : store::ArcApartRow, marks : ViewerMarks, over : FiledOver) -> Bool {
   let session = r.session.unwrap_or(r.id)
-  let thread = match r.thread { Some(t) => Some(t.to_int()); None => None }
+  let thread = match r.thread { Some(t) if t >= -2147483648L && t <= 2147483647L => Some(t.to_int()); _ => None }
   if marks.pins.length() > 0 && marks.pins.contains(r.station + ":" + r.id) { return true }
-  if row_has_changing_overlay(r.station, r.id, session, thread, over.by_id, over.by_thread) { return true }
+  if row_has_changing_overlay(r.station, r.id, session, r.thread, over.by_id, over.by_thread) { return true }
   if thread.is_none() && over.by_thread.get(r.station) is Some(m) && m.length() > 0 { return true }
   if over.moved.length() > 0 && over.moved.contains(memo_key(r.station, session)) { return true }
   if thread is Some(t) && over.failed.get(r.station) is Some(f) && f.contains(t) { return true }

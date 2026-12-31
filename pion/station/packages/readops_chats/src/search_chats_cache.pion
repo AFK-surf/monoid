@@ -84,8 +84,10 @@ struct SearchCorpusFile {
   ext_token : Option[(String, Int)]
   checked_at_ms : Int64
   seq : Int
+  rev : Int
   words_mode : Int
   has_agy : Bool
+  archived_loaded : Bool
   overflow : Option[CorpusOverflow]
   by_thread : imm_map::ImmMap[Int64, CachedSearchThread]
   members_by_thread : imm_map::ImmMap[Int64, ImmArray[CachedSearchMember]]
@@ -138,6 +140,8 @@ enum CachedSearchOutcome {
 }
 
 let SEARCH_CORPUS_SEQ : AtomicInt = AtomicInt::new(0)
+
+let SEARCH_CORPUS_REV : AtomicInt = AtomicInt::new(0)
 
 let SEARCH_CORPUS_OFF : AtomicInt = AtomicInt::new(0)
 
@@ -456,6 +460,23 @@ let SEARCH_CORPUS_THREADS_DIRECT_SQL : String = "SELECT " + SEARCH_CORPUS_THREAD
 let SEARCH_CORPUS_THREADS_DIRECT_AGY_SQL : String = "SELECT " + SEARCH_CORPUS_THREADS_HEAD + SEARCH_SCAN_TEXTS_DIRECT_AGY + SEARCH_CORPUS_THREADS_STAMPS +
 "\n  FROM threads t\n  " + CHAT_SAID
 
+let CORPUS_TIER_ALL : Int = 0
+let CORPUS_TIER_LIVE : Int = 1
+let CORPUS_TIER_HIDDEN : Int = 2
+
+let SEARCH_CORPUS_THREADS_LIVE_MERGED_SQL : String = SEARCH_CORPUS_THREADS_MERGED_SQL + "\n  WHERE t.hidden_at IS NULL"
+let SEARCH_CORPUS_THREADS_LIVE_MERGED_AGY_SQL : String = SEARCH_CORPUS_THREADS_MERGED_AGY_SQL + "\n  WHERE t.hidden_at IS NULL"
+let SEARCH_CORPUS_THREADS_LIVE_DIRECT_SQL : String = SEARCH_CORPUS_THREADS_DIRECT_SQL + "\n  WHERE t.hidden_at IS NULL"
+let SEARCH_CORPUS_THREADS_LIVE_DIRECT_AGY_SQL : String = SEARCH_CORPUS_THREADS_DIRECT_AGY_SQL + "\n  WHERE t.hidden_at IS NULL"
+
+let SEARCH_CORPUS_THREADS_HIDDEN_MERGED_SQL : String = SEARCH_CORPUS_THREADS_MERGED_SQL + "\n  WHERE t.hidden_at IS NOT NULL"
+let SEARCH_CORPUS_THREADS_HIDDEN_MERGED_AGY_SQL : String = SEARCH_CORPUS_THREADS_MERGED_AGY_SQL + "\n  WHERE t.hidden_at IS NOT NULL"
+let SEARCH_CORPUS_THREADS_HIDDEN_DIRECT_SQL : String = SEARCH_CORPUS_THREADS_DIRECT_SQL + "\n  WHERE t.hidden_at IS NOT NULL"
+let SEARCH_CORPUS_THREADS_HIDDEN_DIRECT_AGY_SQL : String = SEARCH_CORPUS_THREADS_DIRECT_AGY_SQL + "\n  WHERE t.hidden_at IS NOT NULL"
+
+let SEARCH_CORPUS_MEMBERS_LIVE_SQL : String = "SELECT m.thread, m.session, m.joined_at, m.rowid FROM threads t CROSS JOIN thread_sessions m ON m.thread = t.id WHERE t.hidden_at IS NULL"
+let SEARCH_CORPUS_MEMBERS_HIDDEN_SQL : String = "SELECT m.thread, m.session, m.joined_at, m.rowid FROM threads t CROSS JOIN thread_sessions m ON m.thread = t.id WHERE t.hidden_at IS NOT NULL"
+
 let SEARCH_CORPUS_REFRESH_MERGED_SQL : String = "SELECT " + SEARCH_CORPUS_THREADS_HEAD + SEARCH_SCAN_TEXTS + SEARCH_CORPUS_THREADS_STAMPS +
 "\n  FROM json_each(?1) j\n  JOIN threads t ON t.id = CAST(j.value AS INTEGER)\n  " + CHAT_SAID
 
@@ -560,6 +581,8 @@ fn scan_corpus_threads(
   params : Array[base_codec::Json],
   threads : Map[Int64, CachedSearchThread],
   initial : Int,
+  tier~ : Int = CORPUS_TIER_ALL,
+  skip_hidden~ : Bool = false,
 ) -> Result[CorpusScan, readops_core::ReadError] {
   // A dirty thread can have its first edit since a direct fill. Always look
   // up its edits on refresh. A full direct fill already proved there are none.
@@ -593,6 +616,22 @@ fn scan_corpus_threads(
     } else {
       SEARCH_CORPUS_REFRESH_DIRECT_SQL
     }
+  } else if tier == CORPUS_TIER_LIVE {
+    if words == WORDS_MERGED {
+      if has_agy { SEARCH_CORPUS_THREADS_LIVE_MERGED_AGY_SQL } else { SEARCH_CORPUS_THREADS_LIVE_MERGED_SQL }
+    } else if has_agy {
+      SEARCH_CORPUS_THREADS_LIVE_DIRECT_AGY_SQL
+    } else {
+      SEARCH_CORPUS_THREADS_LIVE_DIRECT_SQL
+    }
+  } else if tier == CORPUS_TIER_HIDDEN {
+    if words == WORDS_MERGED {
+      if has_agy { SEARCH_CORPUS_THREADS_HIDDEN_MERGED_AGY_SQL } else { SEARCH_CORPUS_THREADS_HIDDEN_MERGED_SQL }
+    } else if has_agy {
+      SEARCH_CORPUS_THREADS_HIDDEN_DIRECT_AGY_SQL
+    } else {
+      SEARCH_CORPUS_THREADS_HIDDEN_DIRECT_SQL
+    }
   } else if words == WORDS_MERGED {
     if has_agy { SEARCH_CORPUS_THREADS_MERGED_AGY_SQL } else { SEARCH_CORPUS_THREADS_MERGED_SQL }
   } else if has_agy {
@@ -606,6 +645,9 @@ fn scan_corpus_threads(
     let tid = match cur.opt_i64(0) {
       Some(v) => v
       None => { outcome = CorpusScan::Invalid; return false }
+    }
+    if skip_hidden && !cur.is_null(6) {
+      return true
     }
     if threads.length() >= SEARCH_CORPUS_MAX_THREADS {
       outcome = CorpusScan::Overflow(CorpusOverflow::Threads)
@@ -641,6 +683,24 @@ fn scan_corpus_threads(
   }
 }
 
+fn detect_words_mode(sp_db : sql_db::Db) -> Result[Int, readops_core::ReadError] {
+  let words = match words_of(sp_db) {
+    Ok(w) => w
+    Err(e) => return Err(readops_core::map_sql_err(e))
+  }
+  // Apply sparse edits before charging the lowercased text. For dense edits
+  // use the view to bound the number of edits held in memory.
+  if words == WORDS_OVER {
+    match sp_db.first(MANY_EDITS_AT_SQL, [base_codec::json_int(EDITS_OVER_MOST)]) {
+      Ok(Some(_)) => Ok(WORDS_MERGED)
+      Ok(None) => Ok(WORDS_OVER)
+      Err(e) => Err(readops_core::map_sql_err(e))
+    }
+  } else {
+    Ok(words)
+  }
+}
+
 fn search_corpus_fill(
   sp_db : sql_db::Db,
   conn_id : Int64,
@@ -653,29 +713,20 @@ fn search_corpus_fill(
   dv : Int64,
   ext_token : Option[(String, Int)],
   now_ms : Int64,
+  need_archived : Bool,
 ) -> Result[Option[SearchCorpusFile], readops_core::ReadError] {
-  let words = match words_of(sp_db) {
-    Ok(w) => w
-    Err(e) => return Err(readops_core::map_sql_err(e))
-  }
-  // Apply sparse edits before charging the lowercased text. For dense edits
-  // use the view to bound the number of edits held in memory.
-  let mode = if words == WORDS_OVER {
-    match sp_db.first(MANY_EDITS_AT_SQL, [base_codec::json_int(EDITS_OVER_MOST)]) {
-      Ok(Some(_)) => WORDS_MERGED
-      Ok(None) => WORDS_OVER
-      Err(e) => return Err(readops_core::map_sql_err(e))
-    }
-  } else { words }
+  let mode = detect_words_mode(sp_db)?
   let has_agy = readops_core::merged_has_agy_text(sp_db)
   let empty = SearchCorpusFile::{
     outflow_gen: og, outflow_ring: oring, opened_gen: vg, opened_ring: vring,
     proj_gen: pg, proj_ring: pring, conn: conn_id, dv, ext_token: own_ext_token(ext_token),
-    checked_at_ms: now_ms, seq: SEARCH_CORPUS_SEQ.fetch_add(1), words_mode: mode, has_agy, overflow: None,
+    checked_at_ms: now_ms, seq: SEARCH_CORPUS_SEQ.fetch_add(1), rev: SEARCH_CORPUS_REV.fetch_add(1),
+    words_mode: mode, has_agy, archived_loaded: need_archived, overflow: None,
     by_thread: imm_map::empty(), members_by_thread: imm_map::empty(), sessions_by_key: imm_map::empty(), total_bytes: 0,
   }
+  let tier = if need_archived { CORPUS_TIER_ALL } else { CORPUS_TIER_LIVE }
   let by_thread : Map[Int64, CachedSearchThread] = Map::new()
-  let total_bytes = match scan_corpus_threads(sp_db, mode, has_agy, [], by_thread, 0)? {
+  let total_bytes = match scan_corpus_threads(sp_db, mode, has_agy, [], by_thread, 0, tier=tier)? {
     CorpusScan::Complete(bytes) => bytes
     CorpusScan::Overflow(reason) => return Ok(Some(SearchCorpusFile::{ ..empty, overflow: Some(reason) }))
     CorpusScan::Invalid => return Ok(None)
@@ -688,7 +739,8 @@ fn search_corpus_fill(
     Ok(_) => ()
     Err(e) => return Err(readops_core::map_sql_err(e))
   }
-  let members_by_thread = match search_corpus_members(sp_db, SEARCH_MEMBERS_ALL_SQL, [])? {
+  let members_sql = if need_archived { SEARCH_MEMBERS_ALL_SQL } else { SEARCH_CORPUS_MEMBERS_LIVE_SQL }
+  let members_by_thread = match search_corpus_members(sp_db, members_sql, [])? {
     Some(ms) => ms
     None => return Ok(None)
   }
@@ -696,6 +748,64 @@ fn search_corpus_fill(
   Ok(Some(SearchCorpusFile::{
     ..empty, by_thread: imm_map::take_imm(by_thread), members_by_thread: imm_map::take_imm(members_by_thread),
     sessions_by_key: imm_map::take_imm(sessions_by_key), total_bytes,
+  }))
+}
+
+enum UpgradeOutcome {
+  Upgraded(SearchCorpusFile)
+  Rebuild
+  Fallback
+}
+
+/// Lazily loads hidden threads (`hidden_at IS NOT NULL`) into a live-tier `SearchCorpusFile`.
+/// Returns `UpgradeOutcome::Rebuild` if `words_mode` or `has_agy` drifted since the live fill,
+/// and `UpgradeOutcome::Fallback` on overflow or invalid schema so callers never poison the
+/// standing live-tier cache.
+fn search_corpus_upgrade(
+  sp_db : sql_db::Db,
+  f : SearchCorpusFile,
+  og : Int,
+  oring : Int,
+  vg : Int,
+  vring : Int,
+  pg : Int,
+  pring : Int,
+  checked_ms : Int64,
+) -> Result[UpgradeOutcome, readops_core::ReadError] {
+  let cur_mode = detect_words_mode(sp_db)?
+  let cur_agy = readops_core::merged_has_agy_text(sp_db)
+  if cur_mode != f.words_mode || cur_agy != f.has_agy {
+    return Ok(UpgradeOutcome::Rebuild)
+  }
+  let copied = f.by_thread.to_map()
+  let next_bytes = match scan_corpus_threads(sp_db, cur_mode, cur_agy, [], copied, f.total_bytes, tier=CORPUS_TIER_HIDDEN)? {
+    CorpusScan::Complete(bytes) => bytes
+    CorpusScan::Overflow(_) | CorpusScan::Invalid => return Ok(UpgradeOutcome::Fallback)
+  }
+  let hidden_members = match search_corpus_members(sp_db, SEARCH_CORPUS_MEMBERS_HIDDEN_SQL, [])? {
+    Some(ms) => ms
+    None => return Ok(UpgradeOutcome::Fallback)
+  }
+  let copied_members = f.members_by_thread.to_map()
+  for tid in hidden_members.keys() {
+    if let Some(ms) = hidden_members.get(tid) {
+      copied_members.set(tid, ms)
+    }
+  }
+  Ok(UpgradeOutcome::Upgraded(SearchCorpusFile::{
+    ..f,
+    outflow_gen: og,
+    outflow_ring: oring,
+    opened_gen: vg,
+    opened_ring: vring,
+    proj_gen: pg,
+    proj_ring: pring,
+    checked_at_ms: checked_ms,
+    rev: SEARCH_CORPUS_REV.fetch_add(1),
+    archived_loaded: true,
+    by_thread: imm_map::take_imm(copied),
+    members_by_thread: imm_map::take_imm(copied_members),
+    total_bytes: next_bytes,
   }))
 }
 
@@ -730,7 +840,7 @@ fn search_corpus_refresh(
         copied.remove(tid)
       }
     }
-    match scan_corpus_threads(sp_db, f.words_mode, f.has_agy, [ids_param], copied, next_bytes)? {
+    match scan_corpus_threads(sp_db, f.words_mode, f.has_agy, [ids_param], copied, next_bytes, skip_hidden=!f.archived_loaded)? {
       CorpusScan::Invalid => return Ok(None)
       CorpusScan::Complete(bytes) => next_bytes = bytes
       CorpusScan::Overflow(reason) => return Ok(Some(SearchCorpusFile::{
@@ -747,7 +857,11 @@ fn search_corpus_refresh(
     let nobody = no_members()
     let mut changed : Option[Map[Int64, ImmArray[CachedSearchMember]]] = None
     for tid in dirty_threads {
-      let ms = fresh.get(tid).unwrap_or(nobody)
+      let ms = if !f.archived_loaded && !next_threads.contains(tid) {
+        nobody
+      } else {
+        fresh.get(tid).unwrap_or(nobody)
+      }
       if same_members(f.members_by_thread.get(tid).unwrap_or(nobody), ms) { continue }
       let d = match changed { Some(d) => d; None => f.members_by_thread.to_map() }
       changed = Some(d)
@@ -783,11 +897,32 @@ fn search_corpus_refresh(
     proj_gen: pg,
     proj_ring: pring,
     checked_at_ms: checked_ms,
+    rev: SEARCH_CORPUS_REV.fetch_add(1),
     by_thread: next_threads,
     members_by_thread: next_members,
     sessions_by_key: next_sessions,
     total_bytes: next_bytes,
   }))
+}
+
+fn same_ext_token(a : Option[(String, Int)], b : Option[(String, Int)]) -> Bool {
+  match (a, b) {
+    (Some((fk1, eg1)), Some((fk2, eg2))) => fk1 == fk2 && eg1 == eg2
+    (None, None) => true
+    _ => false
+  }
+}
+
+fn cmp_ext_token(a : Option[(String, Int)], b : Option[(String, Int)]) -> Option[Int] {
+  match (a, b) {
+    (Some((fk1, eg1)), Some((fk2, eg2))) if fk1 == fk2 =>
+    if eg1 < eg2 { Some(-1) } else if eg1 > eg2 { Some(1) } else { Some(0) }
+    _ => None
+  }
+}
+
+fn snap_retry_or_fallback(can_retry_snap : Bool) -> SearchCorpusLookup {
+  if can_retry_snap { SearchCorpusLookup::RetrySnap } else { SearchCorpusLookup::Fallback }
 }
 
 fn corpus_gens_ge(a : SearchCorpusFile, b : SearchCorpusFile) -> Bool {
@@ -816,51 +951,76 @@ fn search_corpus_keep(
   let mut kept = false
   SEARCH_CORPUS_KEPT.with_lock(fn(m : Map[String, SearchCorpusFile]) -> Unit {
     match (from, m.get(path)) {
-      (Some((seq, og, oring, vg, vring, pg, pring)), Some(now)) =>
-      if !(now.seq == seq && now.outflow_gen == og && now.outflow_ring == oring && now.opened_gen == vg && now.opened_ring == vring && now.proj_gen == pg && now.proj_ring == pring) {
+      (Some((rev, og, oring, vg, vring, pg, pring)), Some(now)) =>
+      if !(now.rev == rev && now.outflow_gen == og && now.outflow_ring == oring && now.opened_gen == vg && now.opened_ring == vring && now.proj_gen == pg && now.proj_ring == pring) {
         return
       }
       (Some(_), None) => return
-      (None, Some(now)) =>
-      match (now.ext_token, f.ext_token) {
-        (Some((fk1, eg1)), Some((fk2, eg2))) if fk1 == fk2 => {
-          if eg1 > eg2 {
-            return
-          }
-          if eg1 == eg2 {
-            let ge = corpus_gens_ge(now, f)
-            let eq = corpus_gens_eq(now, f)
-            if ge && !eq {
-              return
-            }
-            if eq && (now.checked_at_ms > f.checked_at_ms || (now.checked_at_ms == f.checked_at_ms && now.seq > f.seq)) {
-              kept = true
-              return
-            }
-          }
-        }
-        (Some(_), None) =>
-        if corpus_gens_ge(now, f) {
+      (None, Some(now)) => {
+        // Never let a full-tier overflow tombstone clobber a healthy live-tier cache.
+        if f.overflow is Some(_) && now.overflow is None && !now.archived_loaded && f.archived_loaded {
           return
         }
-        (None, None) =>
-        if now.conn == f.conn {
-          if now.dv > f.dv {
+        match (now.ext_token, f.ext_token) {
+          (Some((fk1, eg1)), Some((fk2, eg2))) if fk1 == fk2 => {
+            if eg1 > eg2 {
+              return
+            }
+            if eg1 == eg2 {
+              let ge = corpus_gens_ge(now, f)
+              let eq = corpus_gens_eq(now, f)
+              if ge && !eq {
+                return
+              }
+              if eq && !now.archived_loaded && f.archived_loaded && f.overflow is None {
+                // Always prefer a healthy full corpus over a live-only cache at equal generations,
+                // even if concurrent LRU touches bumped now.checked_at_ms or now.seq.
+              } else if eq && now.overflow is Some(_) && f.overflow is None {
+                // Always prefer a healthy live corpus over an overflow tombstone at equal generations.
+              } else if eq && now.overflow is Some(_) && now.archived_loaded && !f.archived_loaded {
+                // Allow a live-tier overflow tombstone to replace a full-tier overflow tombstone
+                // so repeated active searches stop rescanning all live rows.
+              } else if eq && now.archived_loaded && now.overflow is None && !f.archived_loaded {
+                kept = true
+                return
+              } else if eq && (now.checked_at_ms > f.checked_at_ms || (now.checked_at_ms == f.checked_at_ms && now.seq > f.seq)) {
+                kept = true
+                return
+              }
+            }
+          }
+          (Some(_), None) =>
+          if corpus_gens_ge(now, f) {
             return
           }
-          if now.dv == f.dv {
-            let ge = corpus_gens_ge(now, f)
-            let eq = corpus_gens_eq(now, f)
-            if ge && !eq {
+          (None, None) =>
+          if now.conn == f.conn {
+            if now.dv > f.dv {
               return
             }
-            if eq && (now.checked_at_ms > f.checked_at_ms || (now.checked_at_ms == f.checked_at_ms && now.seq > f.seq)) {
-              kept = true
-              return
+            if now.dv == f.dv {
+              let ge = corpus_gens_ge(now, f)
+              let eq = corpus_gens_eq(now, f)
+              if ge && !eq {
+                return
+              }
+              if eq && !now.archived_loaded && f.archived_loaded && f.overflow is None {
+                // Always prefer a healthy full corpus over a live-only cache at equal generations.
+              } else if eq && now.overflow is Some(_) && f.overflow is None {
+                // Always prefer a healthy live corpus over an overflow tombstone at equal generations.
+              } else if eq && now.overflow is Some(_) && now.archived_loaded && !f.archived_loaded {
+                // Allow a live-tier overflow tombstone to replace a full-tier overflow tombstone.
+              } else if eq && now.archived_loaded && now.overflow is None && !f.archived_loaded {
+                kept = true
+                return
+              } else if eq && (now.checked_at_ms > f.checked_at_ms || (now.checked_at_ms == f.checked_at_ms && now.seq > f.seq)) {
+                kept = true
+                return
+              }
             }
           }
+          _ => ()
         }
-        _ => ()
       }
       (None, None) => ()
     }
@@ -895,10 +1055,10 @@ fn search_corpus_touch(path : String, seq : Int) -> Unit {
   })
 }
 
-fn search_corpus_drop(path : String, seq : Int) -> Unit {
+fn search_corpus_drop(path : String, rev : Int) -> Unit {
   SEARCH_CORPUS_KEPT.with_lock(fn(m : Map[String, SearchCorpusFile]) -> Unit {
     match m.get(path) {
-      Some(now) if now.seq == seq => {
+      Some(now) if now.rev == rev => {
         let _ = m.remove(path)
       }
       _ => ()
@@ -922,9 +1082,11 @@ fn search_corpus_standing(
   pring : Int,
   now_ms : Int64,
   can_retry_snap : Bool,
+  need_archived : Bool,
 ) -> Result[SearchCorpusLookup, readops_core::ReadError] {
   let wait_start = host_shim::now_ms()
   let wait_budget_ms = 1000L
+  let snap_tok = sp_db.external_write_token()
   let mut tries_left = 3
   while tries_left > 0 {
     let mut hit : Option[SearchCorpusFile] = None
@@ -934,6 +1096,7 @@ fn search_corpus_standing(
     let mut dv_read : Option[Int64] = None
     let mut rebuild_reason = RebuildReason::Cold
     let mut refresh : Option[CorpusRefresh] = None
+    let mut upgrade : Option[CorpusUpgrade] = None
     match hit {
       Some(f) => {
         let in_window = now_ms >= f.checked_at_ms && now_ms - f.checked_at_ms < SEARCH_CORPUS_RECHECK_MS
@@ -941,12 +1104,82 @@ fn search_corpus_standing(
         let mut ext_tok_out = f.ext_token
         let mut ext_upgraded = false
         let mut dv_ok = true
-        if !in_window {
+        let need_upgrade = need_archived && !f.archived_loaded && f.overflow is None
+        let same_gen = f.outflow_gen == og && f.outflow_ring == oring && f.opened_gen == vg && f.opened_ring == vring && f.proj_gen == pg && f.proj_ring == pring
+        let mut must_check_snap = !in_window || need_upgrade || !same_gen
+        // Complete 4-arm snapshot verdict table: Some(0) / Some(1) / Some(-1) / None.
+        match (snap_tok, f.ext_token) {
+          (Some(_), Some(_)) =>
+          match cmp_ext_token(snap_tok, f.ext_token) {
+            Some(0) => ()
+            Some(1) => {
+              // Caller snapshot is strictly newer than cached entry f:
+              // unconditionally invalidate with zero exceptions so we never trust
+              // in-process dirty sets across an external write.
+              if !in_window {
+                let _ = SEARCH_CORPUS_DV_CHECKS.fetch_add(1)
+              }
+              dv_ok = false
+              must_check_snap = false
+            }
+            Some(-1) => {
+              // Caller snapshot is strictly behind cached entry f:
+              // never hit, upgrade, drop, or rebuild over f.
+              // Only count INFLIGHT_BYPASS when a real write barrier is in flight.
+              if let Some((fk, eg)) = f.ext_token {
+                if sp_db.check_external_stamp(fk, eg) is sql_db::ExternalStampCheck::InFlight {
+                  let _ = SEARCH_CORPUS_INFLIGHT_BYPASS.fetch_add(1)
+                  return Ok(SearchCorpusLookup::Fallback)
+                }
+              }
+              return Ok(snap_retry_or_fallback(can_retry_snap))
+            }
+            _ => {
+              // Different file keys (incomparable): never hit, upgrade, drop, or publish over f.
+              return Ok(SearchCorpusLookup::Fallback)
+            }
+          }
+          (None, Some((fk, eg))) => {
+            // Incomparable (e.g. reader started inside a write barrier).
+            // Same-conn in-window non-upgrade same-gen hit preserves warm cache while InFlight;
+            // cross-conn, out-of-window, upgrade, or gen advance strictly falls back without dropping or publishing.
+            if f.conn != conn_id || !in_window || need_upgrade || !same_gen {
+              if sp_db.check_external_stamp(fk, eg) is sql_db::ExternalStampCheck::InFlight {
+                let _ = SEARCH_CORPUS_INFLIGHT_BYPASS.fetch_add(1)
+              }
+              return Ok(SearchCorpusLookup::Fallback)
+            }
+          }
+          (Some(_), None) => {
+            if f.conn != conn_id {
+              // Unverified entry from another connection: never hit even inside 15s window.
+              dv_ok = false
+              must_check_snap = false
+            }
+          }
+          (None, None) => {
+            // Unverified entry without tokens: align with waiter reuse rule —
+            // cross-conn callers cannot prove snapshot order, so query their own snapshot directly.
+            if f.conn != conn_id {
+              return Ok(SearchCorpusLookup::Fallback)
+            }
+          }
+        }
+        if must_check_snap {
           let _ = SEARCH_CORPUS_DV_CHECKS.fetch_add(1)
           match f.ext_token {
             Some((fk, eg)) =>
             match sp_db.check_external_stamp(fk, eg) {
-              sql_db::ExternalStampCheck::Unchanged => checked_ms = now_ms
+              sql_db::ExternalStampCheck::Unchanged => {
+                // For lazy upgrade, also prove THIS reader's snapshot matches f.ext_token
+                // so a WAL reader pinned on an older snapshot never merges against a newer live tier.
+                if need_archived && !f.archived_loaded && f.overflow is None {
+                  if !same_ext_token(snap_tok, f.ext_token) {
+                    return Ok(snap_retry_or_fallback(can_retry_snap))
+                  }
+                }
+                checked_ms = now_ms
+              }
               sql_db::ExternalStampCheck::InFlight => {
                 let _ = SEARCH_CORPUS_INFLIGHT_BYPASS.fetch_add(1)
                 return Ok(SearchCorpusLookup::Fallback)
@@ -961,7 +1194,7 @@ fn search_corpus_standing(
               dv_read = Some(dv0)
               if f.conn == conn_id && f.dv == dv0 {
                 checked_ms = now_ms
-                match sp_db.external_write_token() {
+                match snap_tok {
                   Some(tok) => {
                     ext_tok_out = own_ext_token(Some(tok))
                     ext_upgraded = true
@@ -974,112 +1207,150 @@ fn search_corpus_standing(
             }
           }
         }
+        let mut stale_to_drop : Option[Int] = None
         if dv_ok {
-          let from_key = Some((f.seq, f.outflow_gen, f.outflow_ring, f.opened_gen, f.opened_ring, f.proj_gen, f.proj_ring))
-          if f.outflow_gen == og && f.outflow_ring == oring && f.opened_gen == vg && f.opened_ring == vring && f.proj_gen == pg && f.proj_ring == pring {
-            if f.overflow is None { let _ = SEARCH_CORPUS_HITS.fetch_add(1) }
-            if !in_window && (checked_ms != f.checked_at_ms || ext_upgraded) {
-              let updated = SearchCorpusFile::{ ..f, ext_token: ext_tok_out, checked_at_ms: checked_ms }
-              let _ = search_corpus_keep(path, updated, from_key)
-              return Ok(SearchCorpusLookup::Ready(updated))
-            }
-            search_corpus_touch(path, f.seq)
-            return Ok(SearchCorpusLookup::Ready(f))
-          }
-          let mut can_inc = true
-          let mut dirty_threads : Array[Int64] = []
-          if f.outflow_gen != og || f.outflow_ring != oring {
-            match sql_db::outflow_threads_touched_since(f.outflow_ring) {
-              Some((cur, ts)) if cur >= oring => {
-                if ts.length() > SEARCH_CORPUS_MAX_DIRTY {
-                  can_inc = false
-                  rebuild_reason = RebuildReason::DirtyCap
-                } else {
-                  dirty_threads = ts
-                }
+          let from_key = Some((f.rev, f.outflow_gen, f.outflow_ring, f.opened_gen, f.opened_ring, f.proj_gen, f.proj_ring))
+          // A full-tier overflow tombstone does not mean the live tier overflows.
+          if f.overflow is Some(_) && f.archived_loaded && !need_archived {
+            rebuild_reason = RebuildReason::Overflow
+          } else if f.outflow_gen == og && f.outflow_ring == oring && f.opened_gen == vg && f.opened_ring == vring && f.proj_gen == pg && f.proj_ring == pring {
+            if !need_archived || f.archived_loaded || f.overflow is Some(_) {
+              if f.overflow is None { let _ = SEARCH_CORPUS_HITS.fetch_add(1) }
+              if !in_window && (checked_ms != f.checked_at_ms || ext_upgraded) {
+                let updated = SearchCorpusFile::{ ..f, ext_token: ext_tok_out, checked_at_ms: checked_ms }
+                let _ = search_corpus_keep(path, updated, from_key)
+                return Ok(SearchCorpusLookup::Ready(updated))
               }
-              _ => {
-                can_inc = false
-                rebuild_reason = RebuildReason::OutflowAll
-              }
+              search_corpus_touch(path, f.seq)
+              return Ok(SearchCorpusLookup::Ready(f))
             }
-          }
-          if can_inc && (f.proj_gen != pg || f.proj_ring != pring) {
-            match sql_db::thread_project_touched_since(f.proj_ring) {
-              Some((cur, ids)) if cur >= pring => {
-                for tid in ids {
-                  if !dirty_threads.contains(tid) { dirty_threads.push(tid) }
-                  if dirty_threads.length() > SEARCH_CORPUS_MAX_DIRTY {
+            let base = if ext_upgraded { SearchCorpusFile::{ ..f, ext_token: ext_tok_out } } else { f }
+            upgrade = Some(CorpusUpgrade::{ base, checked_ms })
+          } else {
+            let mut can_inc = true
+            let mut dirty_threads : Array[Int64] = []
+            if upgrade is None && (f.outflow_gen != og || f.outflow_ring != oring) {
+              match sql_db::outflow_threads_touched_since(f.outflow_ring) {
+                Some((cur, ts)) if cur >= oring => {
+                  if ts.length() > SEARCH_CORPUS_MAX_DIRTY {
                     can_inc = false
                     rebuild_reason = RebuildReason::DirtyCap
-                    break
+                  } else {
+                    dirty_threads = ts
+                  }
+                }
+                _ => {
+                  can_inc = false
+                  rebuild_reason = RebuildReason::OutflowAll
+                }
+              }
+            }
+            if upgrade is None && can_inc && (f.proj_gen != pg || f.proj_ring != pring) {
+              match sql_db::thread_project_touched_since(f.proj_ring) {
+                Some((cur, ids)) if cur >= pring => {
+                  for tid in ids {
+                    if !dirty_threads.contains(tid) { dirty_threads.push(tid) }
+                    if dirty_threads.length() > SEARCH_CORPUS_MAX_DIRTY {
+                      can_inc = false
+                      rebuild_reason = RebuildReason::DirtyCap
+                      break
+                    }
+                  }
+                }
+                _ => {
+                  can_inc = false
+                  rebuild_reason = RebuildReason::ProjAll
+                }
+              }
+            }
+            let mut dirty_sessions : Array[String] = []
+            if upgrade is None && can_inc && (f.opened_gen != vg || f.opened_ring != vring) {
+              match sql_db::opened_view_sessions_touched_since(f.opened_ring) {
+                Some((keys, _)) if keys.length() <= SEARCH_CORPUS_MAX_DIRTY => dirty_sessions = keys
+                Some(_) => {
+                  can_inc = false
+                  rebuild_reason = RebuildReason::DirtyCap
+                }
+                None => {
+                  can_inc = false
+                  rebuild_reason = RebuildReason::OpenedAll
+                }
+              }
+            }
+            if upgrade is None && f.overflow is Some(_) {
+              // Session writes cannot change the number or text of threads.
+              if !can_inc || dirty_threads.length() > 0 {
+                if can_inc {
+                  rebuild_reason = RebuildReason::Overflow
+                }
+                can_inc = false
+                if f.overflow is Some(CorpusOverflow::Threads) {
+                  let count_sql = if f.archived_loaded { "SELECT COUNT(*) AS n FROM threads" } else { "SELECT COUNT(*) AS n FROM threads WHERE hidden_at IS NULL" }
+                  match sp_db.first(count_sql, []) {
+                    Ok(Some(row)) => can_inc = readops_core::num(sql_db::row_val(row, "n")) > SEARCH_CORPUS_MAX_THREADS.to_double()
+                    Ok(None) => ()
+                    Err(e) => return Err(readops_core::map_sql_err(e))
                   }
                 }
               }
-              _ => {
-                can_inc = false
-                rebuild_reason = RebuildReason::ProjAll
-              }
             }
-          }
-          let mut dirty_sessions : Array[String] = []
-          if can_inc && (f.opened_gen != vg || f.opened_ring != vring) {
-            match sql_db::opened_view_sessions_touched_since(f.opened_ring) {
-              Some((keys, _)) if keys.length() <= SEARCH_CORPUS_MAX_DIRTY => dirty_sessions = keys
-              Some(_) => {
-                can_inc = false
-                rebuild_reason = RebuildReason::DirtyCap
-              }
-              None => {
-                can_inc = false
-                rebuild_reason = RebuildReason::OpenedAll
-              }
-            }
-          }
-          if f.overflow is Some(_) {
-            // Session writes cannot change the number or text of threads.
-            if !can_inc || dirty_threads.length() > 0 {
-              if can_inc {
-                rebuild_reason = RebuildReason::Overflow
-              }
-              can_inc = false
-              if f.overflow is Some(CorpusOverflow::Threads) {
-                match sp_db.first("SELECT COUNT(*) AS n FROM threads", []) {
-                  Ok(Some(row)) => can_inc = readops_core::num(sql_db::row_val(row, "n")) > SEARCH_CORPUS_MAX_THREADS.to_double()
-                  Ok(None) => ()
-                  Err(e) => return Err(readops_core::map_sql_err(e))
+            if upgrade is None && can_inc {
+              if f.overflow is Some(_) || (dirty_threads.length() == 0 && dirty_sessions.length() == 0) {
+                if !need_archived || f.archived_loaded || f.overflow is Some(_) {
+                  if f.overflow is None { let _ = SEARCH_CORPUS_HITS.fetch_add(1) }
+                  let updated = SearchCorpusFile::{
+                    ..f,
+                    outflow_gen: og,
+                    outflow_ring: oring,
+                    opened_gen: vg,
+                    opened_ring: vring,
+                    proj_gen: pg,
+                    proj_ring: pring,
+                    ext_token: ext_tok_out,
+                    checked_at_ms: checked_ms,
+                  }
+                  let _ = search_corpus_keep(path, updated, from_key)
+                  return Ok(SearchCorpusLookup::Ready(updated))
                 }
+                let base = if ext_upgraded { SearchCorpusFile::{ ..f, ext_token: ext_tok_out } } else { f }
+                upgrade = Some(CorpusUpgrade::{ base, checked_ms })
+              } else if need_archived && !f.archived_loaded {
+                refresh = None
+              } else {
+                let base = if ext_upgraded { SearchCorpusFile::{ ..f, ext_token: ext_tok_out } } else { f }
+                refresh = Some(CorpusRefresh::{ base, threads: dirty_threads, sessions: dirty_sessions, checked_ms })
               }
             }
-          }
-          if can_inc {
-            if f.overflow is Some(_) || (dirty_threads.length() == 0 && dirty_sessions.length() == 0) {
-              if f.overflow is None { let _ = SEARCH_CORPUS_HITS.fetch_add(1) }
-              let updated = SearchCorpusFile::{
-                ..f,
-                outflow_gen: og,
-                outflow_ring: oring,
-                opened_gen: vg,
-                opened_ring: vring,
-                proj_gen: pg,
-                proj_ring: pring,
-                ext_token: ext_tok_out,
-                checked_at_ms: checked_ms,
-              }
-              let _ = search_corpus_keep(path, updated, from_key)
-              return Ok(SearchCorpusLookup::Ready(updated))
-            }
-            let base = if ext_upgraded { SearchCorpusFile::{ ..f, ext_token: ext_tok_out } } else { f }
-            refresh = Some(CorpusRefresh::{ base, threads: dirty_threads, sessions: dirty_sessions, checked_ms })
           }
         } else {
           rebuild_reason = RebuildReason::ExtChanged
+          // Only drop or rebuild when THIS reader's own snapshot matches disk (never lag behind disk).
+          match snap_tok {
+            Some((sfk, seg)) =>
+            match sp_db.check_external_stamp(sfk, seg) {
+              sql_db::ExternalStampCheck::Unchanged => ()
+              sql_db::ExternalStampCheck::InFlight => {
+                let _ = SEARCH_CORPUS_INFLIGHT_BYPASS.fetch_add(1)
+                return Ok(SearchCorpusLookup::Fallback)
+              }
+              sql_db::ExternalStampCheck::Changed => return Ok(snap_retry_or_fallback(can_retry_snap))
+            }
+            None => ()
+          }
+          // Only drop when the entry is proven stale (external stamp Changed or same-conn data_version moved).
+          // When ext_token is None and another connection checks, keep f so its owning connection can refresh it.
+          if f.ext_token is Some(_) || f.conn == conn_id {
+            stale_to_drop = Some(f.rev)
+          }
+        }
+        if let Some(srev) = stale_to_drop {
+          search_corpus_drop(path, srev)
         }
       }
       _ => ()
     }
     // A refresh waits for another refresh only, never for a slower rebuild of an older snapshot.
-    let slot_key = if refresh is Some(_) { path + "#refresh" } else { path }
+    let slot_key = if refresh is Some(_) || upgrade is Some(_) { path + "#refresh" } else { path }
     let own_slot = FillSlot::{ done: Channel::new(1), status: AtomicInt::new(FILL_RUNNING) }
     let mut pending : Option[FillSlot] = None
     SEARCH_CORPUS_FILLING.with_lock(fn(active : Map[String, FillSlot]) -> Unit {
@@ -1104,10 +1375,22 @@ fn search_corpus_standing(
       }
     }
     let mut published : Option[SearchCorpusFile] = None
+    let mut waiter_snap_ok = true
     SEARCH_CORPUS_KEPT.with_lock(fn(m : Map[String, SearchCorpusFile]) -> Unit {
       if let Some(fresh) = m.get(path) {
-        let changed = match hit { Some(old) => old.seq != fresh.seq; None => true }
-        if changed && fresh.outflow_gen == og && fresh.outflow_ring == oring &&
+        let changed = match hit { Some(old) => old.rev != fresh.rev; None => true }
+        let snap_ok = match (snap_tok, fresh.ext_token) {
+          (Some(_), Some(_)) => cmp_ext_token(snap_tok, fresh.ext_token) == Some(0)
+          (None, None) => fresh.conn == conn_id
+          _ => false
+        }
+        if !snap_ok {
+          waiter_snap_ok = false
+        }
+        let tier_ok = !need_archived || fresh.archived_loaded || fresh.overflow is Some(_)
+        let overflow_ok = need_archived || !(fresh.overflow is Some(_) && fresh.archived_loaded)
+        if changed && tier_ok && overflow_ok && snap_ok &&
+        fresh.outflow_gen == og && fresh.outflow_ring == oring &&
         fresh.opened_gen == vg && fresh.opened_ring == vring &&
         fresh.proj_gen == pg && fresh.proj_ring == pring &&
         fresh.checked_at_ms > now_ms - SEARCH_CORPUS_RECHECK_MS &&
@@ -1121,21 +1404,27 @@ fn search_corpus_standing(
       if let Some(fresh) = published {
         return Ok(SearchCorpusLookup::Ready(fresh))
       }
+      if !waiter_snap_ok {
+        return Ok(SearchCorpusLookup::Fallback)
+      }
       let st = slot.status.load()
       if st == FILL_UNCACHEABLE {
         return Ok(SearchCorpusLookup::Fallback)
       }
       if !search_corpus_gens_stand(og, vg, pg) {
-        return Ok(if can_retry_snap { SearchCorpusLookup::RetrySnap } else { SearchCorpusLookup::Fallback })
+        return Ok(snap_retry_or_fallback(can_retry_snap))
       }
       tries_left -= 1
       continue
     }
     let (result, status) = match published {
       Some(fresh) => (Ok(SearchCorpusLookup::Ready(fresh)), FILL_PUBLISHED)
-      None => match refresh {
-        Some(r) => search_corpus_refreshed(sp_db, path, r, og, oring, vg, vring, pg, pring)
-        None => search_corpus_rebuild(sp_db, path, conn_id, og, oring, vg, vring, pg, pring, now_ms, dv_read, rebuild_reason)
+      None => match upgrade {
+        Some(u) => search_corpus_upgraded(sp_db, path, conn_id, u, og, oring, vg, vring, pg, pring, now_ms, dv_read)
+        None => match refresh {
+          Some(r) => search_corpus_refreshed(sp_db, path, r, og, oring, vg, vring, pg, pring)
+          None => search_corpus_rebuild(sp_db, path, conn_id, og, oring, vg, vring, pg, pring, now_ms, dv_read, rebuild_reason, need_archived)
+        }
       }
     }
     own_slot.status.store(status)
@@ -1156,6 +1445,13 @@ struct CorpusRefresh {
   checked_ms : Int64
 }
 
+fn can_publish_ext_token(sp_db : sql_db::Db, tok : Option[(String, Int)]) -> Bool {
+  match tok {
+    Some((fk, eg)) => sp_db.check_external_stamp(fk, eg) is sql_db::ExternalStampCheck::Unchanged
+    None => true
+  }
+}
+
 fn search_corpus_refreshed(
   sp_db : sql_db::Db, path : String, r : CorpusRefresh,
   og : Int, oring : Int, vg : Int, vring : Int, pg : Int, pring : Int,
@@ -1164,14 +1460,46 @@ fn search_corpus_refreshed(
   match search_corpus_refresh(sp_db, f, r.threads, r.sessions, og, oring, vg, vring, pg, pring, r.checked_ms) {
     Ok(Some(refreshed)) => {
       if refreshed.overflow is None { let _ = SEARCH_CORPUS_HITS.fetch_add(1) }
-      let from_key = Some((f.seq, f.outflow_gen, f.outflow_ring, f.opened_gen, f.opened_ring, f.proj_gen, f.proj_ring))
+      if !can_publish_ext_token(sp_db, refreshed.ext_token) {
+        return (Ok(SearchCorpusLookup::Ready(refreshed)), FILL_UNCACHEABLE)
+      }
+      let from_key = Some((f.rev, f.outflow_gen, f.outflow_ring, f.opened_gen, f.opened_ring, f.proj_gen, f.proj_ring))
       let kept = search_corpus_keep(path, refreshed, from_key)
       (Ok(SearchCorpusLookup::Ready(refreshed)), if kept { FILL_PUBLISHED } else { FILL_GEN_MOVED })
     }
     Ok(None) => {
-      search_corpus_drop(path, f.seq)
+      search_corpus_drop(path, f.rev)
       (Ok(SearchCorpusLookup::Fallback), FILL_GEN_MOVED)
     }
+    Err(e) => (Err(e), FILL_UNCACHEABLE)
+  }
+}
+
+/// Base live-tier corpus to upgrade with hidden threads.
+struct CorpusUpgrade {
+  base : SearchCorpusFile
+  checked_ms : Int64
+}
+
+fn search_corpus_upgraded(
+  sp_db : sql_db::Db, path : String, conn_id : Int64, u : CorpusUpgrade,
+  og : Int, oring : Int, vg : Int, vring : Int, pg : Int, pring : Int,
+  now_ms : Int64, dv_read : Option[Int64],
+) -> (Result[SearchCorpusLookup, readops_core::ReadError], Int) {
+  let f = u.base
+  match search_corpus_upgrade(sp_db, f, og, oring, vg, vring, pg, pring, u.checked_ms) {
+    Ok(UpgradeOutcome::Upgraded(upgraded)) => {
+      if upgraded.overflow is None { let _ = SEARCH_CORPUS_HITS.fetch_add(1) }
+      if !can_publish_ext_token(sp_db, upgraded.ext_token) {
+        return (Ok(SearchCorpusLookup::Ready(upgraded)), FILL_UNCACHEABLE)
+      }
+      let from_key = Some((f.rev, f.outflow_gen, f.outflow_ring, f.opened_gen, f.opened_ring, f.proj_gen, f.proj_ring))
+      let kept = search_corpus_keep(path, upgraded, from_key)
+      (Ok(SearchCorpusLookup::Ready(upgraded)), if kept { FILL_PUBLISHED } else { FILL_GEN_MOVED })
+    }
+    Ok(UpgradeOutcome::Rebuild) =>
+    search_corpus_rebuild(sp_db, path, conn_id, og, oring, vg, vring, pg, pring, now_ms, dv_read, RebuildReason::Cold, true)
+    Ok(UpgradeOutcome::Fallback) => (Ok(SearchCorpusLookup::Fallback), FILL_UNCACHEABLE)
     Err(e) => (Err(e), FILL_UNCACHEABLE)
   }
 }
@@ -1180,6 +1508,7 @@ fn search_corpus_rebuild(
   sp_db : sql_db::Db, path : String, conn_id : Int64,
   og : Int, oring : Int, vg : Int, vring : Int, pg : Int, pring : Int,
   now_ms : Int64, dv_read : Option[Int64], reason : RebuildReason,
+  need_archived : Bool,
 ) -> (Result[SearchCorpusLookup, readops_core::ReadError], Int) {
   note_rebuild_reason(reason)
   let ext_tok = sp_db.external_write_token()
@@ -1197,8 +1526,11 @@ fn search_corpus_rebuild(
       }
     }
   }
-  match search_corpus_fill(sp_db, conn_id, og, oring, vg, vring, pg, pring, dv, ext_tok, now_ms) {
+  match search_corpus_fill(sp_db, conn_id, og, oring, vg, vring, pg, pring, dv, ext_tok, now_ms, need_archived) {
     Ok(Some(built)) => {
+      if !can_publish_ext_token(sp_db, built.ext_token) {
+        return (Ok(SearchCorpusLookup::Ready(built)), FILL_UNCACHEABLE)
+      }
       let kept = search_corpus_keep(path, built, None)
       let status = if kept { FILL_PUBLISHED } else { FILL_GEN_MOVED }
       (Ok(SearchCorpusLookup::Ready(built)), status)
@@ -1440,7 +1772,7 @@ fn search_chat_list_cached(
   offset : Int,
   can_retry_snap : Bool,
 ) -> Result[CachedSearchOutcome, readops_core::ReadError] {
-  let corpus = match search_corpus_standing(sp_db, path, conn_id, og, oring, vg, vring, pg, pring, now_ms, can_retry_snap) {
+  let corpus = match search_corpus_standing(sp_db, path, conn_id, og, oring, vg, vring, pg, pring, now_ms, can_retry_snap, archived_mode != 1) {
     Ok(SearchCorpusLookup::Ready(c)) if c.overflow is Some(_) => return Ok(CachedSearchOutcome::Fallback)
     Ok(SearchCorpusLookup::Ready(c)) => c
     Ok(SearchCorpusLookup::RetrySnap) => return Ok(CachedSearchOutcome::RetrySnap)
@@ -1586,8 +1918,8 @@ fn test_corpus_entry(
 ) -> SearchCorpusFile {
   SearchCorpusFile::{
     outflow_gen: og, outflow_ring: oring, opened_gen: vg, opened_ring: vring,
-    proj_gen: pg, proj_ring: pring, conn, dv, ext_token, checked_at_ms, seq,
-    words_mode: tag, has_agy: false, overflow: None, by_thread: imm_map::empty(), members_by_thread: imm_map::empty(),
+    proj_gen: pg, proj_ring: pring, conn, dv, ext_token, checked_at_ms, seq, rev: seq,
+    words_mode: tag, has_agy: false, archived_loaded: true, overflow: None, by_thread: imm_map::empty(), members_by_thread: imm_map::empty(),
     sessions_by_key: imm_map::empty(), total_bytes: 0,
   }
 }
@@ -1652,5 +1984,36 @@ test "search_corpus_keep enforces monotonic ext_token, generation tuple, and che
   // 9) (None, Some(_)) replaces poisoned None entry.
   debug_assert(search_corpus_keep(path, test_corpus_entry(1, 1, 1, 1, 1, 1, 8L, 0L, Some((fk, 1)), 1000L, 1, 206), None), "Some heals None")
   debug_assert(cur_tag() == 206, "updated to 206")
+  // 10) P2-2: LRU touch advances seq without changing rev, so concurrent live hits never reject an upgrade.
+  clear_search_chats_cache()
+  let live_entry = SearchCorpusFile::{ ..test_corpus_entry(1, 1, 1, 1, 1, 1, 9L, 1L, None, 1000L, 50, 300), archived_loaded: false }
+  debug_assert(search_corpus_keep(path, live_entry, None), "seed live entry")
+  let mut live_seq = 0
+  let mut live_rev = 0
+  SEARCH_CORPUS_KEPT.with_lock(fn(m : Map[String, SearchCorpusFile]) -> Unit {
+    match m.get(path) { Some(v) => { live_seq = v.seq; live_rev = v.rev }; None => () }
+  })
+  search_corpus_touch(path, live_seq)
+  let mut touched_seq = 0
+  let mut touched_rev = 0
+  SEARCH_CORPUS_KEPT.with_lock(fn(m : Map[String, SearchCorpusFile]) -> Unit {
+    match m.get(path) { Some(v) => { touched_seq = v.seq; touched_rev = v.rev }; None => () }
+  })
+  debug_assert(touched_seq != live_seq && touched_rev == live_rev, "touch moves seq only, not rev")
+  let upgraded_entry = SearchCorpusFile::{ ..live_entry, rev: SEARCH_CORPUS_REV.fetch_add(1), archived_loaded: true, words_mode: 301 }
+  debug_assert(search_corpus_keep(path, upgraded_entry, Some((live_rev, 1, 1, 1, 1, 1, 1))), "upgrade succeeds after LRU touch")
+  debug_assert(cur_tag() == 301, "upgraded entry kept")
+  // 11) P2-1: Full-tier overflow tombstone must not clobber a healthy live-tier cache.
+  clear_search_chats_cache()
+  debug_assert(search_corpus_keep(path, live_entry, None), "reseed live entry")
+  let full_overflow = SearchCorpusFile::{ ..test_corpus_entry(1, 1, 1, 1, 1, 1, 9L, 1L, None, 2000L, 999, 302), archived_loaded: true, overflow: Some(CorpusOverflow::Bytes) }
+  debug_assert(!search_corpus_keep(path, full_overflow, None), "full overflow must not overwrite healthy live cache")
+  debug_assert(cur_tag() == 300, "live cache preserved")
+  // 12) P2-3: At equal generations, healthy full rebuild replaces live cache even when live has newer checked_at_ms/seq.
+  let newer_live = SearchCorpusFile::{ ..live_entry, checked_at_ms: 99999L, seq: 999999, words_mode: 303 }
+  debug_assert(search_corpus_keep(path, newer_live, None), "seed newer live")
+  let full_rebuild = SearchCorpusFile::{ ..test_corpus_entry(1, 1, 1, 1, 1, 1, 9L, 1L, None, 500L, 1, 304), archived_loaded: true }
+  debug_assert(search_corpus_keep(path, full_rebuild, None), "healthy full replaces newer live at equal gens")
+  debug_assert(cur_tag() == 304, "full rebuild won")
   clear_search_chats_cache()
 }

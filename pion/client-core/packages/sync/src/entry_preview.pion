@@ -48,17 +48,40 @@ fn split_entry(e : base_codec::Json, n : Int) -> (base_codec::Json, Option[Strin
   (present::cj_with(e, "attachments", base_codec::json_arr(marked)), raw)
 }
 
-fn put_entry(b : sql::Burst, station : String, thread : Int, n : Int, raw : String, sources : Option[String]) -> sql::SqlResult[Unit] {
-  match b.run_typed(sql_entry_put(), params=[sql::SqlParam::Text(station), sql::SqlParam::Int(thread), sql::SqlParam::Int(n), sql::SqlParam::Text(raw)]) {
+fn put_entry(b : sql::Burst, station : String, thread : Int64, n : Int, raw : String, sources : Option[String]) -> sql::SqlResult[Unit] {
+  match b.run_typed(sql_entry_put(), params=[sql::SqlParam::Text(station), sql::SqlParam::Int64(thread), sql::SqlParam::Int(n), sql::SqlParam::Text(raw)]) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(changed) => if changed > 0 && b.db.write_stats { store::note_entry_write(b.db, raw.to_bytes().length(), 1) }
   }
   put_preview(b, station, thread, n, sources)
 }
 
-fn put_preview(b : sql::Burst, station : String, thread : Int, n : Int, sources : Option[String]) -> sql::SqlResult[Unit] {
+pub fn sql_entry_insert_if_absent() -> String {
+  "INSERT INTO entry (station, thread, n, json) SELECT ?1, ?2, ?3, ?4 WHERE NOT EXISTS (SELECT 1 FROM entry WHERE station = ?1 AND thread = ?2 AND n = ?3)"
+}
+
+/// Insert an entry only if `(station, thread, n)` is absent, avoiding a speculative `SELECT` on live appends
+/// while still distinguishing lagging-summary replacements (`Ok(false)`).
+fn try_insert_entry(b : sql::Burst, station : String, thread : Int64, n : Int, raw : String, sources : Option[String]) -> sql::SqlResult[Bool] {
+  match b.run_typed(
+    sql_entry_insert_if_absent(),
+    params=[sql::SqlParam::Text(station), sql::SqlParam::Int64(thread), sql::SqlParam::Int(n), sql::SqlParam::Text(raw)],
+  ) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(0) => sql::SqlResult::Ok(false)
+    sql::SqlResult::Ok(_) => {
+      if b.db.write_stats { store::note_entry_write(b.db, raw.to_bytes().length(), 1) }
+      match put_preview(b, station, thread, n, sources) {
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => sql::SqlResult::Ok(true)
+      }
+    }
+  }
+}
+
+fn put_preview(b : sql::Burst, station : String, thread : Int64, n : Int, sources : Option[String]) -> sql::SqlResult[Unit] {
   if sources is Some(text) {
-    if b.run_typed("INSERT OR REPLACE INTO entry_preview (station, thread, n, json) VALUES (?, ?, ?, ?)", params=[sql::SqlParam::Text(station), sql::SqlParam::Int(thread), sql::SqlParam::Int(n), sql::SqlParam::Text(text)]) is sql::SqlResult::Err(e) {
+    if b.run_typed("INSERT OR REPLACE INTO entry_preview (station, thread, n, json) VALUES (?, ?, ?, ?)", params=[sql::SqlParam::Text(station), sql::SqlParam::Int64(thread), sql::SqlParam::Int(n), sql::SqlParam::Text(text)]) is sql::SqlResult::Err(e) {
       return sql::SqlResult::Err(e)
     }
   }
@@ -66,11 +89,11 @@ fn put_preview(b : sql::Burst, station : String, thread : Int, n : Int, sources 
 }
 
 /// Each entry insert drops the previous original. Restore originals only after all entries have been written.
-fn put_entries_in_burst(b : sql::Burst, rows : Array[(String, Int, Int, String, Option[String])]) -> sql::SqlResult[Int] {
+fn put_entries_in_burst(b : sql::Burst, rows : Array[(String, Int64, Int, String, Option[String])]) -> sql::SqlResult[Int] {
   if rows.length() == 0 { return sql::SqlResult::Ok(0) }
-  let entries : Array[(String, Int, Int, String)] = []
+  let entries : Array[(String, Int64, Int, String)] = []
   for r in rows { entries.push((r.0, r.1, r.2, r.3)) }
-  let writes = match store::log_put_rows_in_burst(b, "entry", entries) {
+  let writes = match store::log_put_rows_in_burst_i64(b, "entry", entries) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(n) => n
   }
@@ -81,9 +104,9 @@ fn put_entries_in_burst(b : sql::Burst, rows : Array[(String, Int, Int, String, 
 }
 
 /// A page or snapshot can repeat a key. Compare only its final value and keep the order of those final occurrences.
-fn put_page_rows(b : sql::Burst, rows : Array[(String, Int, Int, String, Option[String])]) -> sql::SqlResult[Int] {
+fn put_page_rows(b : sql::Burst, rows : Array[(String, Int64, Int, String, Option[String])]) -> sql::SqlResult[Int] {
   if rows.length() == 0 { return sql::SqlResult::Ok(0) }
-  let by_thread : Map[Int, Map[Int, Int]] = Map::new()
+  let by_thread : Map[Int64, Map[Int, Int]] = Map::new()
   for i in 0..<rows.length() {
     let r = rows[i]
     match by_thread.get(r.1) {
@@ -99,7 +122,7 @@ fn put_page_rows(b : sql::Burst, rows : Array[(String, Int, Int, String, Option[
   for th in by_thread.keys() {
     if by_thread.get(th) is Some(last) {
       let ns = last.keys()
-      match store::log_held(b, "entry", rows[0].0, th, ns) {
+      match store::log_held_i64(b, "entry", rows[0].0, th, ns) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(held) => {
           for n in ns {
@@ -109,7 +132,7 @@ fn put_page_rows(b : sql::Burst, rows : Array[(String, Int, Int, String, Option[
       }
     }
   }
-  let pending : Array[(String, Int, Int, String, Option[String])] = []
+  let pending : Array[(String, Int64, Int, String, Option[String])] = []
   for i in 0..<rows.length() { if changed.contains(i) { pending.push(rows[i]) } }
   put_entries_in_burst(b, pending)
 }

@@ -62,13 +62,13 @@ fn ClientCore::organize_chats(self : ClientCore, ws : String, include_classified
   for w in found {
     let (station, _, raw_json) = w
     let row = match base_codec::json_parse(raw_json) { base_codec::JsonParseResult::Ok(j) => j; _ => continue }
-    let thread = match base_codec::json_get(row, "thread") { Some(base_codec::Json::Num(n, _)) => n; _ => continue }
+    let thread = match j_opt_int64(row, "thread") { Some(t) => t; None => continue }
     let title = organize_title(row)
     let snippet = self.organize_snippet(station, row)
     let at = station.index_of("/")
     let fs : Array[(String, base_codec::Json)] = [
       ("station", base_codec::json_str(if at >= 0 { station.slice(at + 1, station.length()) } else { station })),
-      ("thread", base_codec::json_num(thread)),
+      ("thread", base_codec::json_int64(thread)),
       ("title", base_codec::json_str(title)),
     ]
     if snippet != "" { fs.push(("snippet", base_codec::json_str(snippet))) }
@@ -129,12 +129,12 @@ fn ClientCore::organize_snippet(self : ClientCore, station : String, row : base_
 fn organize_plan_of(ws : String, res : base_codec::Json, asked : Array[base_codec::Json]) -> base_codec::Json {
   let titles : Map[String, String] = Map::new()
   for c in asked {
-    match base_codec::json_get(c, "thread") {
-      Some(base_codec::Json::Num(t, _)) => {
+    match j_opt_int64(c, "thread") {
+      Some(t) => {
         let k = organize_str(c, "station") + "\u{0}" + t.to_string()
         if !titles.contains(k) { titles.set(k, organize_str(c, "title")) }
       }
-      _ => ()
+      None => ()
     }
   }
   let folders : Array[base_codec::Json] = []
@@ -146,9 +146,9 @@ fn organize_plan_of(ws : String, res : base_codec::Json, asked : Array[base_code
   match base_codec::json_get(res, "moves") {
     Some(base_codec::Json::Arr(xs)) => {
       for m in xs {
-        match (base_codec::json_get(m, "station"), base_codec::json_get(m, "thread"), base_codec::json_get(m, "project")) {
-          (Some(base_codec::Json::Str(st)), Some(base_codec::Json::Num(n, r)), Some(base_codec::Json::Str(p))) =>
-          moves.push(base_codec::json_obj([("station", base_codec::json_str(ws + "/" + st)), ("thread", base_codec::Json::Num(n, r)), ("project", base_codec::json_str(p)), ("title", base_codec::json_str(titles.get(st + "\u{0}" + n.to_string()).unwrap_or("")))]))
+        match (base_codec::json_get(m, "station"), j_opt_int64(m, "thread"), base_codec::json_get(m, "project")) {
+          (Some(base_codec::Json::Str(st)), Some(th), Some(base_codec::Json::Str(p))) =>
+          moves.push(base_codec::json_obj([("station", base_codec::json_str(ws + "/" + st)), ("thread", base_codec::json_int64(th)), ("project", base_codec::json_str(p)), ("title", base_codec::json_str(titles.get(st + "\u{0}" + th.to_string()).unwrap_or("")))]))
           _ => ()
         }
       }
@@ -252,7 +252,7 @@ fn ClientCore::organize_apply(self : ClientCore, ws : String, params : base_code
       for m in xs {
         let st = organize_str(m, "station")
         let project = match base_codec::json_get(m, "project") { Some(base_codec::Json::Str(p)) => p; _ => continue }
-        let thread = match base_codec::json_get(m, "thread") { Some(base_codec::Json::Num(n, _)) => n.to_int64(); _ => continue }
+        let thread = match j_opt_int64(m, "thread") { Some(t) => t; None => continue }
         if st == "" { continue }
         let locked = match base_codec::json_get(m, "locked") { Some(base_codec::Json::Bool(b)) => b; _ => project != "" }
         let expect = match base_codec::json_get(m, "expectProject") { Some(base_codec::Json::Str(e)) => Some(e); _ => None }
@@ -360,7 +360,7 @@ fn ClientCore::organize_station_step(self : ClientCore, run : OrganizeRun, i : I
     let moved : Array[FolderMoved] = []
     for k in 0..<run.applied_moves.length() {
       let m = run.applied_moves[k]
-      let th = match base_codec::json_get(m, "thread") { Some(base_codec::Json::Num(n, _)) => n.to_int(); _ => -1 }
+      let th = j_opt_int64(m, "thread").unwrap_or(-1L)
       let st = organize_str(m, "station")
       let asked = organize_str(m, "project")
       // (its rows say it elsewhere already: there it goes, put back by hand only where it was asked)

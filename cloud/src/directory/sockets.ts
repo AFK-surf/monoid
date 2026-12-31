@@ -12,6 +12,7 @@ import type { AccountEvent, Role, StationEvent } from "../types";
 import { isSocketOpen, sendIfOpen } from "../ws-send";
 import { stationDueFrom } from "../station-due";
 import { DirectoryOutbox, type Target } from "./outbox";
+import { canPlatformStationUseHub } from "./l4es";
 import type { DirectoryDb, DirectoryHost } from "./db";
 import { CLOSE, EVENTS_PROTOCOLS, LIST, MANAGERS, OUTBOX_MAX_DELAY, REVOCATION_DAYS, SILENT_MS, sockets, type Attachment, type Delivery, type OutboxKind, type PersonLockAsk, type ScopedFrame } from "./types";
 
@@ -817,9 +818,18 @@ export class DirectorySockets {
       }
       if (!managed && candidate) managed = candidate;
     }
-    // Platform cloud stations never receive plaintext Hub routing, regardless of workspace type, ordering, or mixed memberships.
+    // Platform cloud stations receive Hub routing ONLY when bound to a single workspace with an explicit
+    // workspace-level cloud_stations grant, `platform_hub_opt_in = 1`, Hub enabled, and unexpired grant.
     const hub = managed?.pool === "platform"
-      ? null
+      ? (found.length === 1 && canPlatformStationUseHub(
+            this.#db,
+            found[0]!.workspace as string,
+            station,
+            nowSeconds(),
+            (ws, hubEn) => Boolean(this.#host.hubUrlForWorkspace(ws, hubEn)),
+          )
+          ? this.#host.stationHubFor(found as Array<{ workspace: unknown; rig: unknown; access?: unknown; hub_enabled: unknown }>)
+          : null)
       : this.#host.stationHubFor(found as Array<{ workspace: unknown; rig: unknown; access?: unknown; hub_enabled: unknown }>);
     const [home, ...joined] = found.map(({ access, vault, relays: wsRelays, ways_off, hub_enabled: _hubEnabled, rig, enrolled_by, workspace_emoji, workspace_icon, ...row }) => {
       const garden = rig !== 1 && access !== "oneway" && this.#host.lockAllowsStation(row.workspace as string, station) ? this.#host.stationGardenFor(row.workspace as string) : null;

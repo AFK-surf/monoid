@@ -1,6 +1,7 @@
 // The viewer's marks a station told after it was asked to read them (TS sync.ts #retell).
 
 import "base_codec"
+import "core_bus"
 import "sql"
 
 struct SharedMarkChange {
@@ -84,7 +85,22 @@ fn valid_station_marks(payload : base_codec::Json) -> Bool {
     match base_codec::json_get(payload, key) {
       Some(base_codec::Json::Obj(fields)) => {
         for field in fields {
-          if !(field.1 is base_codec::Json::Num(_, _)) { return false }
+          if key == "reads" {
+            match field.1 {
+              base_codec::Json::Num(n, repr) => {
+                let ok = if repr.length() > 0 {
+                  match core_bus::parse_exact_json_i64(repr) {
+                    Some(v) => v >= 0L
+                    None => false
+                  }
+                } else {
+                  n.is_finite() && n == n.floor() && n >= 0.0 && n <= 9007199254740992.0
+                }
+                if !ok { return false }
+              }
+              _ => return false
+            }
+          } else if !(field.1 is base_codec::Json::Num(_, _)) { return false }
         }
       }
       Some(_) => return false
@@ -181,31 +197,47 @@ fn retell_station_marks(payload : base_codec::Json, journal : Map[String, Shared
 /// A marks answer's `reads` taken no lower than `floor` for the threads it answers for (all of the station's where
 /// `whole`, else `threads`): a read the station took, or one on its way to it, is never shown unread again by an
 /// answer read before it landed (the station only ever raises a read: `station/src/store/store.ts` `setRead`).
-fn floor_station_reads(payload : base_codec::Json, floor : Map[Int, Int], whole : Bool, threads : Array[Int]) -> base_codec::Json {
-  if floor.length() == 0 { return payload }
-  let wanted : Map[Int, Int] = Map::new()
+fn merged_read_floor_i64(floor : Map[Int64, Int], floor64 : Map[Int64, Int64]) -> Map[Int64, Int64] {
+  let out : Map[Int64, Int64] = Map::new()
   for th in floor.keys() {
+    if let Some(n) = floor.get(th) { out.set(th, n.to_int64()) }
+  }
+  for th in floor64.keys() {
+    if let Some(n) = floor64.get(th) {
+      match out.get(th) {
+        Some(prev) if prev >= n => ()
+        _ => out.set(th, n)
+      }
+    }
+  }
+  out
+}
+
+fn floor_station_reads(payload : base_codec::Json, floor : Map[Int64, Int], whole : Bool, threads : Array[Int64], floor64 : Map[Int64, Int64] = Map::new()) -> base_codec::Json {
+  let merged = merged_read_floor_i64(floor, floor64)
+  if merged.length() == 0 { return payload }
+  let wanted : Map[Int64, Int64] = Map::new()
+  for th in merged.keys() {
     let mut ok = whole
     for t in threads { if t == th { ok = true } }
     if ok {
-      match floor.get(th) { Some(n) => wanted.set(th, n); None => () }
+      match merged.get(th) { Some(n) => wanted.set(th, n); None => () }
     }
   }
   if wanted.length() == 0 { return payload }
   let items : Array[(String, base_codec::Json)] = []
   let mut changed = false
-  let told : Map[Int, Bool] = Map::new()
+  let told : Map[Int64, Bool] = Map::new()
   match shared_field(payload, "reads") {
     base_codec::Json::Obj(fields) => {
       for item in fields {
         match (base_codec::parse_int64_str(item.0), item.1) {
-          (Some(th64), base_codec::Json::Num(n, repr)) => {
-            let th = th64.to_int()
+          (Some(th), base_codec::Json::Num(n, repr)) => {
             told.set(th, true)
             let said = base_codec::parse_int64_str(repr).unwrap_or(n.to_int64())
             match wanted.get(th) {
-              Some(f) if f.to_int64() > said => {
-                items.push((item.0, base_codec::json_int(f)))
+              Some(f) if f > said => {
+                items.push((item.0, base_codec::json_int64(f)))
                 changed = true
               }
               _ => items.push(item)
@@ -221,7 +253,7 @@ fn floor_station_reads(payload : base_codec::Json, floor : Map[Int, Int], whole 
     if told.get(th).is_none() {
       match wanted.get(th) {
         Some(f) => {
-          items.push((th.to_string(), base_codec::json_int(f)))
+          items.push((th.to_string(), base_codec::json_int64(f)))
           changed = true
         }
         None => ()
@@ -249,24 +281,25 @@ fn floor_station_reads(payload : base_codec::Json, floor : Map[Int, Int], whole 
 }
 
 /// Whether `floor_station_reads` of a whole answer takes any of its reads higher (so it is not what was kept of it).
-fn floor_raises_reads(payload : base_codec::Json, floor : Map[Int, Int]) -> Bool {
-  if floor.length() == 0 { return false }
-  let said : Map[Int, Int64] = Map::new()
+fn floor_raises_reads(payload : base_codec::Json, floor : Map[Int64, Int], floor64 : Map[Int64, Int64] = Map::new()) -> Bool {
+  let merged = merged_read_floor_i64(floor, floor64)
+  if merged.length() == 0 { return false }
+  let said : Map[Int64, Int64] = Map::new()
   match shared_field(payload, "reads") {
     base_codec::Json::Obj(fields) => {
       for item in fields {
         match (base_codec::parse_int64_str(item.0), item.1) {
-          (Some(th), base_codec::Json::Num(n, repr)) => said.set(th.to_int(), base_codec::parse_int64_str(repr).unwrap_or(n.to_int64()))
+          (Some(th), base_codec::Json::Num(n, repr)) => said.set(th, base_codec::parse_int64_str(repr).unwrap_or(n.to_int64()))
           _ => ()
         }
       }
     }
     _ => ()
   }
-  for th in floor.keys() {
-    match (floor.get(th), said.get(th)) {
+  for th in merged.keys() {
+    match (merged.get(th), said.get(th)) {
       (Some(f), Some(n)) => {
-        if f.to_int64() > n { return true }
+        if f > n { return true }
       }
       (Some(_), None) => return true
       _ => ()
@@ -278,18 +311,17 @@ fn floor_raises_reads(payload : base_codec::Json, floor : Map[Int, Int]) -> Bool
 /// The viewer's mark `kind` of `key` as a shared row is made with it: a read asked here the station has not taken yet
 /// shows its rows read over what the station says meanwhile (`cc_read_asked.pion`), never written as its mark.
 fn StationEvents::shown_read_mark(self : StationEvents, kind : String, key : String, said : Option[String]) -> Option[String] {
-  if kind != "read" || self.woke.reads_asked.length() == 0 {
+  if kind != "read" || (self.woke.reads_asked.length() == 0 && self.woke.reads_asked_i64.length() == 0) {
     return said
   }
-  match (base_codec::parse_int64_str(key), said) {
-    (Some(th), Some(v)) => match self.woke.reads_asked.get(th.to_int()) {
-      Some(n) if n.to_int64() > base_codec::parse_int64_str(v).unwrap_or(0L) => Some(n.to_string())
-      _ => said
-    }
-    (Some(th), None) => match self.woke.reads_asked.get(th.to_int()) {
-      Some(n) => Some(n.to_string())
-      None => None
-    }
+  let th = match base_codec::parse_int64_str(key) { Some(t) => t; None => return said }
+  let asked : Option[Int64] = match self.woke.reads_asked_i64.get(th) {
+    Some(v) => Some(v)
+    None => match self.woke.reads_asked.get(th) { Some(v) => Some(v.to_int64()); None => None }
+  }
+  match (said, asked) {
+    (Some(v), Some(n)) => if n > base_codec::parse_int64_str(v).unwrap_or(0L) { Some(n.to_string()) } else { said }
+    (None, Some(n)) => Some(n.to_string())
     _ => said
   }
 }

@@ -124,7 +124,7 @@ fn RemoteCtx::sync_have_k(
   sync_id : String,
   blobs_req : base_codec::Json,
   check_active_k : ((effect::Exit[Unit]) -> Unit) -> Unit,
-  k : (effect::Exit[base_codec::Json]) -> Unit,
+  async k : (effect::Exit[base_codec::Json]) -> Unit,
 ) -> Unit {
   let req_items = match blobs_req {
     base_codec::Json::Arr(a) => a
@@ -316,7 +316,7 @@ fn dirsync_reuse_blobs_k(
   id : String,
   blob_reuse : Bool,
   need_list : Array[DirsyncLocal],
-  k : (effect::Exit[(Array[DirsyncLocal], base_codec::Json)]) -> Unit,
+  async k : (effect::Exit[(Array[DirsyncLocal], base_codec::Json)]) -> Unit,
 ) -> Unit {
   if !blob_reuse || need_list.length() == 0 {
     k(effect::Exit::Succeeded((need_list, base_codec::json_obj([("files", sessions_core::jnum(0.0)), ("bytes", sessions_core::jnum(0.0)), ("cow", sessions_core::jnum(0.0)), ("copy", sessions_core::jnum(0.0))]))))

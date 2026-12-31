@@ -2478,7 +2478,7 @@ fn cmd_station_apply(args : Array[String]) -> Int {
       }
     }
   } else if !updater_sys::exists(join_path(staged, "node")) {
-    // 7-day in-place upgrade compatibility (until 2027-01-04): when NODE_VERSION is absent, fresh installs stay
+    // 7-day in-place upgrade compatibility (until 7 days after the first zero-bundled-Node stable deploy (actual_zero_node_stable_deploy_utc + 604,800s)): when NODE_VERSION is absent, fresh installs stay
     // zero-Node and upgrades best-effort preserve an existing opts.app/node with zero downloads (never exit 75).
     let node_root = join_path(opts.data, "node")
     let staged_node = join_path(staged, "node")

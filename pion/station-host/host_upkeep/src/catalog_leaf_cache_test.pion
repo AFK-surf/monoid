@@ -637,8 +637,8 @@ test "catalog_leaf_cache: end-to-end eviction hits 0 pw_leaf_gets and live_sync_
   let f0 = rig.parts("clc-e2e-base", 96, small=true)
   let c0 = rig.parts("clc-e2e-c0", 4, small=true)
   let h1 = lps_head(2L, f0, c0)
-  let open_warm = fn() { Ok(clc_open(level.client, pin_ref, root)) }
-  let open_cold = fn() { Ok(clc_open(level.client, pin_ref, "")) }
+  let open_warm = fn() -> Result[Catalog, String] { Ok(clc_open(level.client, pin_ref, root)) }
+  let open_cold = fn() -> Result[Catalog, String] { Ok(clc_open(level.client, pin_ref, "")) }
   debug_assert(live_ok(live_publish(
     level, rig.root, h1, open_cold, rhp_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
     allow_inv_yield=false,
