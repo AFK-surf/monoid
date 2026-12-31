@@ -73,9 +73,11 @@ fn live_frames(t : ui::Tester, n : Int) -> Unit {
 
 ///|
 /// The rows of a scrolled panel's body seen whole: each of their glyphs drawn (alpha) within the straight edges it is
-/// cut to (its clip and its outer one), as panel_reach_said reads them: the first and the last.
+/// cut to (its clip and its outer one), as panel_reach_said reads them: the first and the last. Only what is cut to the
+/// panel's sides is of it: a word of the chat behind or of its title, where a row scrolled out would be, is no row seen.
 fn rows_seen(t : ui::Tester) -> (Option[String], Option[String]) {
-  let drawn = t.drawn_instances()
+  let (px, _, pw, _) = t.get(.Dialog).rect
+  let drawn = collections::arr_filter(t.drawn_instances(), fn(d) { d[16] >= px - 0.01 && d[18] <= px + pw + 0.01 })
   let seen = collections::arr_filter(t.words(), fn(x) {
     x.0.starts_with("第") && {
       let glyphs = collections::arr_filter(drawn, fn(d) {
@@ -158,7 +160,7 @@ test "panel live in the middle, 大屏 keyboard and mouse, in a short window: it
   live_frames(t, 30)
   let again = said()
   // (the same dialog and field, 甲 kept; untitled, what it holds starts under its close button, where a titled one's
-  // starts under its head (#3806): row 2 the first seen, as titled; its body the shorter while its head is there, back
+  // starts under its head (#3806): row 4 the first seen, as titled; its body the shorter while its head is there, back
   // as it goes)
   if !((before.3, titled.3, again.3) == ("甲", "甲", "甲")) { panic("assert_eq failed at panel_live_wbtest.mbt:143") }
   if !(before.0 && before.1 && titled.0 && titled.1 && again.0 && again.1) { panic("assertion failed at panel_live_wbtest.mbt:144: the same dialog and field") }
@@ -191,7 +193,7 @@ test "panel live in the middle, 大屏 keyboard and mouse, in a short window: it
   check_words_suffix("again", again.6)
   // invar#2480 no longer concatenates child labels into untitled Dialog.label.
   inspect_eq(repr_array(collections::arr_map([before, titled, again], fn(x) { repr_tuple([(x.0).to_string(), (x.1).to_string(), match (x.2) { Some(o) => repr_some(utf16::debug_quote(o)), None => "None" }, utf16::debug_quote(x.3), { let tup = x.4; repr_tuple([match (tup.0) { Some(o) => repr_some(utf16::debug_quote(o)), None => "None" }, match (tup.1) { Some(o) => repr_some(utf16::debug_quote(o)), None => "None" }]) }]) })), (
-    #|[(true, true, Some(""), "甲", (Some("第2行"), Some("第13行"))), (true, true, Some("任务"), "甲", (Some("第4行"), Some("第13行"))), (true, true, Some(""), "甲", (Some("第2行"), Some("第13行")))]
+    #|[(true, true, Some(""), "甲", (Some("第4行"), Some("第13行"))), (true, true, Some("任务"), "甲", (Some("第4行"), Some("第13行"))), (true, true, Some(""), "甲", (Some("第4行"), Some("第13行")))]
   ), "panel_live_wbtest.mbt:145")
 }
 

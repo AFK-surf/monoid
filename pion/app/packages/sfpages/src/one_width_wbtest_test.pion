@@ -1275,7 +1275,7 @@ test "what a tool said, read whole, and what failed of a notice: 复制, then �
     sf::set_language(Some(lang))
     t.run_for(ui::move_most_ms)
     t
-  }, ow_t("common.copy"), ow_t("common.copied"), ow_press("common.copy"), at=.Start)
+  }, ow_t("common.copy"), ow_t("common.copied"), ow_press("common.copy"))
   sf::set_language(Option::None)
   sf::presenters_reset()
   steps_reset()

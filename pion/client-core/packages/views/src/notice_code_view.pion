@@ -50,7 +50,7 @@ fn nc_why(code : base_codec::Json) -> Option[base_codec::Json] {
 }
 
 fn nc_none() -> i18n::NoticeCodeClass {
-  i18n::NoticeCodeClass::{ external: "", profile_action: "", software: "", prefer_repair: false, words: "", then: "", note: "", quotes: false, mark: "", opened_chat: false, hidden: false }
+  i18n::NoticeCodeClass::{ external: "", profile_action: "", software: "", prefer_repair: false, words: "", then: "", note: "", quotes: false, mark: "", opened_chat: false, passing: false, hidden: false }
 }
 
 /// Whether no chat shows the entry `raw`: a notice of a key `notice-codes.json` hides, which stations wrote once and an
@@ -123,6 +123,12 @@ pub fn notice_code_says(code : base_codec::Json, profiled : Bool) -> Option[Noti
     None
   }
   Some(NoticeCodeSays::{ external: external, software: software })
+}
+
+/// Whether a coded notice is of a wait in a queue (`NoticeCodeClass.passing`), said while the wait lasts and no longer
+/// (`without_passed`).
+pub fn notice_code_passes(code : base_codec::Json) -> Bool {
+  i18n::code_valid(code) && nc_entry_of(code).0.passing
 }
 
 /// A notice's secondary lines drop a translated sentence's final stop. Preserve a provider's own trailing period.

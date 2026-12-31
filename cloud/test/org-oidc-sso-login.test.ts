@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { exportJWK, generateKeyPair, SignJWT, type JWK } from "jose";
-import { clock, digest, randomSecret, type Tokens } from "../src/auth.ts";
-import { harness } from "./harness.ts";
+import { digest, randomSecret, type Tokens } from "../src/auth.ts";
+import { harness, NOW_MS } from "./harness.ts";
 
 type H = Awaited<ReturnType<typeof harness>>;
 
@@ -12,8 +12,11 @@ const CLIENT_ID = "monoid-acme-login";
 const CLIENT_SECRET = "acme-login-secret";
 const DOMAIN = "acme.example";
 
+// (one key for all of these: a Worker that a later test takes over holds the provider's keys still)
+let idpKeys: ReturnType<typeof generateKeyPair> | undefined;
+
 async function makeIdp() {
-  const pair = await generateKeyPair("RS256", { extractable: true });
+  const pair = await (idpKeys ??= generateKeyPair("RS256", { extractable: true }));
   const jwk: JWK = { ...(await exportJWK(pair.publicKey)), kid: "acme-k1", alg: "RS256", use: "sig" };
   const issued = new Map<string, { nonce: string; challenge: string; sub: string; email?: string; redirectUri: string }>();
 
@@ -43,7 +46,7 @@ async function makeIdp() {
       if (!entry || redirectUri !== entry.redirectUri || (await digest(codeVerifier)) !== entry.challenge) {
         return { status: 401, body: JSON.stringify({ error: "invalid_grant" }) };
       }
-      const now = Math.floor(clock.now() / 1000);
+      const now = Math.floor(NOW_MS / 1000);
       const idToken = await new SignJWT({
         iss: ISSUER,
         aud: CLIENT_ID,
@@ -164,7 +167,7 @@ test("openCore / NO_ENTERPRISE keeps org SSO routes 404, button hidden, and glob
 
 test("email discovery uses GET confirmation page (no POST 302 to IdP), supports back-button retry, and omits EmailProof on bound login", async () => {
   const idp = await makeIdp();
-  const h = await harness({ ssoEnabled: true, mail: true, push: idp.push, clock: "real" });
+  const h = await harness({ ssoEnabled: true, mail: true, push: idp.push });
   try {
     const dir = await h.object("DIRECTORY", "primary");
     await dir.setOrgSsoLoginPolicy({
@@ -243,7 +246,7 @@ test("email discovery uses GET confirmation page (no POST 302 to IdP), supports 
 
 test("direct org link redirects to IdP, /v1/auth/sso/:org/login preserves safe return_to, and corporate NAT bucket isolates real orgs from fake orgs", async () => {
   const idp = await makeIdp();
-  const h = await harness({ ssoEnabled: true, mail: true, push: idp.push, clock: "real" });
+  const h = await harness({ ssoEnabled: true, mail: true, push: idp.push });
   try {
     const dir = await h.object("DIRECTORY", "primary");
     await dir.setOrgSsoLoginPolicy({ enabled: true, configs: [ssoConfig()] });
@@ -275,7 +278,7 @@ test("direct org link redirects to IdP, /v1/auth/sso/:org/login preserves safe r
 
 test("first-time OTP linking works for invited Day-1 user and refuses non-company domain", async () => {
   const idp = await makeIdp();
-  const h = await harness({ ssoEnabled: true, mail: true, push: idp.push, clock: "real" });
+  const h = await harness({ ssoEnabled: true, mail: true, push: idp.push });
   try {
     const dir = await h.object("DIRECTORY", "primary");
     await dir.setOrgSsoLoginPolicy({
@@ -356,7 +359,7 @@ test("first-time OTP linking works for invited Day-1 user and refuses non-compan
 
 test("finalizeOrgSsoLogin failure discards created session and returns 401 on both exchange and pollDevice", async () => {
   const idp = await makeIdp();
-  const h = await harness({ ssoEnabled: true, mail: true, push: idp.push, clock: "real" });
+  const h = await harness({ ssoEnabled: true, mail: true, push: idp.push });
   try {
     const dir = await h.object("DIRECTORY", "primary");
     await dir.setOrgSsoLoginPolicy({
@@ -442,7 +445,6 @@ test("guest origin callback forwards cleanly to /v1/auth/sso/login/callback and 
     push: idp.push,
     guests: [{ origin: guestOrigin }],
     forwardSecret,
-    clock: "real",
   });
   try {
     const dir = await h.object("DIRECTORY", "primary");
@@ -543,7 +545,7 @@ test("guest origin callback forwards cleanly to /v1/auth/sso/login/callback and 
 
 test("not_linked without mail falls back cleanly to choosePage, and refused IdP keeps cookie intact", async () => {
   const idp = await makeIdp();
-  const h = await harness({ ssoEnabled: true, push: idp.push, clock: "real" });
+  const h = await harness({ ssoEnabled: true, push: idp.push });
   try {
     const dir = await h.object("DIRECTORY", "primary");
     await dir.setOrgSsoLoginPolicy({
@@ -592,7 +594,7 @@ test("not_linked without mail falls back cleanly to choosePage, and refused IdP 
 
 test("R2: hasOrgSsoLogin fail-open, finalizeThrow discards session, custom scopes forwarded, 61st real org login 429, CSP form-action, and orgSsoStarted switching", async () => {
   const idp = await makeIdp();
-  const h = await harness({ ssoEnabled: true, mail: true, push: idp.push, clock: "real" });
+  const h = await harness({ ssoEnabled: true, mail: true, push: idp.push });
   try {
     const dir = await h.object("DIRECTORY", "primary");
     const customCfg = { ...ssoConfig(), scopes: "openid profile email offline_access" };
@@ -702,7 +704,7 @@ test("R2: hasOrgSsoLogin fail-open, finalizeThrow discards session, custom scope
 
 test("R2 P2-3: repeated fake ?org= probes from shared corporate IP do not starve real org one-step SSO login", async () => {
   const idp = await makeIdp();
-  const h = await harness({ ssoEnabled: true, mail: true, push: idp.push, clock: "real" });
+  const h = await harness({ ssoEnabled: true, mail: true, push: idp.push });
   try {
     const dir = await h.object("DIRECTORY", "primary");
     await dir.setOrgSsoLoginPolicy({
@@ -760,7 +762,7 @@ test("R2 P2-3: repeated fake ?org= probes from shared corporate IP do not starve
 
 test("one-step org SSO scopes onUserSignIn to target org (first-time link, relogin, and device poll) while normal login passes undefined", async () => {
   const idp = await makeIdp();
-  const h = await harness({ ssoEnabled: true, mail: true, push: idp.push, clock: "real" });
+  const h = await harness({ ssoEnabled: true, mail: true, push: idp.push });
   try {
     const dir = await h.object("DIRECTORY", "primary");
     await dir.setOrgSsoLoginPolicy({

@@ -33,7 +33,7 @@ test "is_non_unread_notice classifies queued, overage, foldable, failure, and ac
   )
   // Credits begun on is never a new message.
   nul_must(
-    is_non_unread_notice(ct_msg_of(nul_parse("{\"seq\":2,\"system\":true,\"notice\":{\"failed\":false,\"words\":\"「cc」开始用积分了，还剩 $5\"}}"))),
+    is_non_unread_notice(ct_msg_of(nul_parse("{\"seq\":2,\"system\":true,\"notice\":{\"failed\":false,\"words\":\"cc 开始用积分了，还剩 $5\"}}"))),
     "credits begun on",
   )
   // Plain foldable informational system notice is never a new message.

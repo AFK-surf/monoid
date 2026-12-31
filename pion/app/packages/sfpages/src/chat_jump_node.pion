@@ -767,7 +767,7 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
               }
             }
             match picked {
-              Some((idx, m)) => Some((k, m, row, Some((g.first_ts, g.count, idx, g.opened_chats))))
+              Some((idx, m)) => Some((k, m, row, Some((g, idx))))
               Option::None => None
             }
           }
@@ -809,12 +809,13 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
     match at {
       Some((k, m, row, group_hit)) => {
         // Jumping to a notice inside a collapsed NoticeGroup marks target sought; only groups with a collapse toggle
-        // (> notice_run_whole) persist open/window state so 2-3 item jumps never lock open when a 4th item arrives.
+        // (notice_run_folds) persist open/window state so a jump in one that has none never locks it open as more come.
         match group_hit {
-          Some((first_ts, count, idx, opened_chats)) => {
-            let gk = notice_group_state_key(chat, first_ts, opened_chats)
+          Some((g, idx)) => {
+            let count = g.count
+            let gk = notice_group_state_key(chat, g.first_ts, g.opened_chats)
             notice_group_sought.put(gk, m.ts)
-            if count > notice_run_whole {
+            if notice_run_folds(g) {
               let win_start = if idx + notice_group_page <= count {
                 idx - idx % notice_group_page
               } else if count > notice_group_page {
@@ -825,7 +826,7 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
               let win_end = if win_start + notice_group_page < count { win_start + notice_group_page } else { -1 }
               view::answering(fn() {
                 notice_group_windows.put(gk, (win_start, win_end))
-                notices_open.put(gk, true)
+                notice_run_put(chat, g, true)
               })
             }
           }
@@ -940,7 +941,7 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
             // message, nothing to tell apart; lit, a long one would have the whole window grey with each press)
             if !(came && jump.sight.untracked() is None && v.lent(sfbase::standalone_chat_lent) is Some(_)) {
               match group_hit {
-                Some((_, _, _, true)) => {
+                Some((g, _)) if g.opened_chats => {
                   jump.flashed.set(("", -1.0, ""))
                   jump.flashed_notice.set((k, m.ts, at))
                 }
