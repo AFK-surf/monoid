@@ -144,11 +144,24 @@ fn sb_left_keyed(core : ClientCore) -> Int {
   cb_count(core.db, "SELECT count(*) FROM chat_find WHERE key <> '" + core.chat_find_key() + "'")
 }
 
+fn sb_det_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String) -> ClientCore {
+  let wrapped = det_sql_shell(rt, s)
+  seed_empty_account(s, name)
+  let h = match store::open_account_db(wrapped, name) {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("chat_find_step_budget_test: open: " + e.message)
+  }
+  let core = det_pin_core(ClientCore::new(CB_WS, CB_STATION, rt, h.db, SimStation::new(rt).transport(), fn() -> Unit {}))
+  core.membership.set_unauthenticated(false)
+  core.set_maint_web(true)
+  core
+}
+
 test "chat.find: a step whose reading and planning spent over half its time writes them in the next step, read once" {
   let clock = sb_clock()
   let (rt, s) = sb_shell(clock)
   let whole = ck_whole(rt, s, "acct-sb-half-whole", fn(c : ClientCore) { ck_fill(c, 0, 40) })
-  let core = cb_core(rt, s, "acct-sb-half")
+  let core = sb_det_core(rt, s, "acct-sb-half")
   ck_fill(core, 0, 40)
   clock.read_ms = 30L
   let size = sb_size()
@@ -174,7 +187,7 @@ test "chat.find: a step whose read spent all its time is out of its budget, its 
   let clock = sb_clock()
   let (rt, s) = sb_shell(clock)
   let whole = ck_whole(rt, s, "acct-sb-out-whole", fn(c : ClientCore) { ck_fill(c, 1, 24) })
-  let core = cb_core(rt, s, "acct-sb-out")
+  let core = sb_det_core(rt, s, "acct-sb-out")
   ck_fill(core, 1, 24)
   clock.read_ms = 60L
   let size = sb_size()
@@ -206,7 +219,7 @@ test "chat.find: a quick read and plan are written in the same step under what i
   let clock = sb_clock()
   let (rt, s) = sb_shell(clock)
   let whole = ck_whole(rt, s, "acct-sb-quick-whole", fn(c : ClientCore) { ck_fill(c, 0, 40) })
-  let core = cb_core(rt, s, "acct-sb-quick")
+  let core = sb_det_core(rt, s, "acct-sb-quick")
   ck_fill(core, 0, 40)
   clock.read_ms = 5L
   let size = sb_size()
@@ -221,7 +234,7 @@ test "chat.find: a quick read and plan are written in the same step under what i
 
 /// A core on `name` with 40 rows read and planned by a step and kept for the next (`read_ms` 30 of 50).
 fn sb_kept(rt : effect::Runtime, s : sqlite_shell::SqliteShell, clock : SbClock, name : String) -> ClientCore {
-  let core = cb_core(rt, s, name)
+  let core = sb_det_core(rt, s, name)
   ck_fill(core, 0, 40)
   clock.read_ms = 30L
   let size = sb_size()
@@ -307,7 +320,7 @@ test "chat.find: rows kept for the next step are let go of by a search's own mak
 test "chat.find: the read gives way to the app's messages under a budget that does, and its step is out of it with nothing written" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let core = cb_core(rt, s, "acct-sb-give")
+  let core = sb_det_core(rt, s, "acct-sb-give")
   cb_fill(core, 400)
   let key = core.chat_find_key()
   s.set_waiting(true)
@@ -384,7 +397,7 @@ test "chat.find: the read is read whole where a shell runs no budget, or the bud
 test "chat.find: the budgeted read answers what the unbudgeted read answers, field for field" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let core = cb_core(rt, s, "acct-sb-same")
+  let core = sb_det_core(rt, s, "acct-sb-same")
   ck_fill(core, 1, 20)
   ck_finish(core)
   ck_put(core, 2, ck_letters(0x5100, 30), "p2")
