@@ -29,8 +29,30 @@ fn turn_store_write(
     // (nothing is kept: what the session is in memory changed, and is told as a write is)
     "notify" => Ok(Some([store_change("session", "key", key)]))
     "setRunning" => {
-      let on = base_codec::json_int(if sessions_core::truthy(arg(args, 1)) { 1 } else { 0 })
-      let _ = db.run("UPDATE sessions SET running = ?1, last_active_at = ?2 WHERE key = ?3", [on, at, base_codec::json_str(key)])?
+      let is_on = sessions_core::truthy(arg(args, 1))
+      let on = base_codec::json_int(if is_on { 1 } else { 0 })
+      let k = base_codec::json_str(key)
+      db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        let was_running = if is_on {
+          false
+        } else {
+          match t.first("SELECT running FROM sessions WHERE key = ?1", [k])? {
+            Some(r) => match sql_db::row_val(r, "running") {
+              base_codec::Json::Num(n, _) => n != 0.0
+              base_codec::Json::Bool(b) => b
+              _ => false
+            }
+            None => false
+          }
+        }
+        let _ = t.run("UPDATE sessions SET running = ?1, last_active_at = ?2 WHERE key = ?3", [on, at, k])?
+        if is_on {
+          mark_turn_active_in_tx(t, key, base_codec::json_null())?
+        } else if was_running {
+          mark_turn_active_in_tx(t, key, base_codec::json_null(), only_if_null=true)?
+        }
+        Ok(())
+      })?
       Ok(Some([store_change("session", "key", key)]))
     }
     "setRuntimeSessionId" => {
@@ -81,10 +103,57 @@ fn keep_turn_start(
     if arg(args, 6) is Bool(true) {
       let _ = t.run("UPDATE sessions SET running = 1, last_active_at = ?1 WHERE key = ?2", [at, k])?
     }
+    mark_turn_active_in_tx(t, key, thread)?
     Ok(settled)
   })?
   let told = !(arg(args, 4) is Bool(true)) || owed is Obj(_)
   Ok(turn_changes(if told { key } else { "" }, settled))
+}
+
+// Records that this session (and any owning chat thread or grouped external conversation) entered an active turn so
+// finishing within the very same read batch still writes `done_at` without touching legacy pre-upgrade already-done rows.
+// When `only_if_null` is true (called inside a closing transaction for a turn/run that was active immediately before),
+// only initializes `base_done = 0` where `base_done IS NULL` without clearing any existing tracked state.
+fn mark_turn_active_in_tx(
+  t : sql_db::Db,
+  key : String,
+  thread : base_codec::Json,
+  only_if_null~ : Bool = false,
+) -> Result[Unit, sql_db::SqlError] {
+  if key == "" { return Ok(()) }
+  let k = base_codec::json_str(key)
+  if t.has_column("sessions", "base_done")? && t.has_column("sessions", "done_at")? {
+    let mut conv = ""
+    if t.has_column("sessions", "conv")? {
+      if let Some(r) = t.first("SELECT conv FROM sessions WHERE key = ?1", [k])? {
+        conv = text_column(r, "conv")
+      }
+    }
+    let arch_guard = if t.has_column("sessions", "archived_at")? { " AND archived_at IS NULL" } else { "" }
+    let set_clause = if only_if_null { "base_done = 0" } else { "base_done = 0, done_at = NULL" }
+    let state_cond = if only_if_null { "base_done IS NULL" } else { "(base_done IS NOT 0 OR done_at IS NOT NULL)" }
+    if conv != "" {
+      let c = base_codec::json_str(conv)
+      let _ = t.run(
+        "UPDATE sessions SET " + set_clause + " WHERE (key = ?1 OR key = ?2 OR conv = ?2) AND " + state_cond + arch_guard,
+        [k, c],
+      )?
+    } else {
+      let _ = t.run(
+        "UPDATE sessions SET " + set_clause + " WHERE key = ?1 AND " + state_cond + arch_guard,
+        [k],
+      )?
+    }
+  }
+  if t.has_column("threads", "base_done")? && t.has_column("threads", "done_at")? && t.has_schema("table", "thread_sessions")? {
+    let set_clause = if only_if_null { "base_done = 0" } else { "base_done = 0, done_at = NULL" }
+    let state_cond = if only_if_null { "base_done IS NULL" } else { "(base_done IS NOT 0 OR done_at IS NOT NULL)" }
+    let _ = t.run(
+      "UPDATE threads SET " + set_clause + " WHERE (id IN (SELECT thread FROM thread_sessions WHERE session = ?1 AND left_at IS NULL) OR home = ?1 OR (?2 IS NOT NULL AND id = ?2)) AND " + state_cond,
+      [k, thread],
+    )?
+  }
+  Ok(())
 }
 
 // Whether something other than a person starts a turn afresh: no person and no thread given, of a kind that does not go
@@ -110,7 +179,18 @@ fn keep_turn_end(
     let settled = turn_ended_in_tx(t, turn, key, end)?
     let _ = job_runs::opener_owe(job_runs::RunsDb::of(t), key, arg(args, 7))?
     if idle != "" {
+      let was_idle_running = match t.first("SELECT running FROM sessions WHERE key = ?1", [base_codec::json_str(idle)])? {
+        Some(r) => match sql_db::row_val(r, "running") {
+          base_codec::Json::Num(n, _) => n != 0.0
+          base_codec::Json::Bool(b) => b
+          _ => false
+        }
+        None => false
+      }
       let _ = t.run("UPDATE sessions SET running = 0, last_active_at = ?1 WHERE key = ?2", [at, base_codec::json_str(idle)])?
+      if was_idle_running {
+        mark_turn_active_in_tx(t, idle, base_codec::json_null(), only_if_null=true)?
+      }
     }
     Ok((key, settled))
   })?
@@ -142,6 +222,13 @@ fn turn_ended_in_tx(t : sql_db::Db, turn : String, key : String, end : TurnEnd) 
     match end.at { Num(n, _) => n.to_int64(); _ => 0L },
   )?
   let id = base_codec::json_str(turn)
+  let open_thread = match t.first("SELECT thread FROM turns WHERE id = ?1 AND ended_at IS NULL", [id])? {
+    Some(r) => Some(sql_db::row_val(r, "thread"))
+    None => None
+  }
+  if let Some(th) = open_thread {
+    mark_turn_active_in_tx(t, key, th, only_if_null=true)?
+  }
   let _ = t.run_outflow_session(
     "UPDATE turns SET ended_at = ?, outcome = ?, detail = ?, declared = ?, wait_seconds = ? WHERE id = ?",
     [end.at, end.outcome, end.detail, end.declared, end.wait_seconds, id],

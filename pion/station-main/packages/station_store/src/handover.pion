@@ -706,6 +706,7 @@ pub struct HandoverImportState {
   pub added_rows : Array[(String, Array[(String, base_codec::Json)])]
   pub before_rows : Array[(String, Map[String, base_codec::Json])]
   pub thread_written_class : Array[(Int64, Option[String], Int64, Option[String])]
+  pub thread_done_befores : Array[(Int64, Option[Int64], Option[Int64], Option[Int64], Option[Int64])]
   // Whether this hand-over is shown here, only what was said where the chat was meanwhile to come yet (its step says it, so it
   // is not kept).
   pub mut shown : Bool
@@ -739,6 +740,7 @@ pub fn HandoverImportState::new(
     added_rows: [],
     before_rows: [],
     thread_written_class: [],
+    thread_done_befores: [],
     shown: false,
   }
 }
@@ -780,6 +782,10 @@ pub fn HandoverImportState::clone(self : HandoverImportState) -> HandoverImportS
   for i in 0..<self.thread_written_class.length() {
     thread_written_class.push(self.thread_written_class[i])
   }
+  let thread_done_befores : Array[(Int64, Option[Int64], Option[Int64], Option[Int64], Option[Int64])] = []
+  for i in 0..<self.thread_done_befores.length() {
+    thread_done_befores.push(self.thread_done_befores[i])
+  }
   let console_rebound : Array[String] = []
   for i in 0..<self.console_rebound.length() {
     console_rebound.push(self.console_rebound[i])
@@ -804,6 +810,7 @@ pub fn HandoverImportState::clone(self : HandoverImportState) -> HandoverImportS
     added_rows: added_rows,
     before_rows: before_rows,
     thread_written_class: thread_written_class,
+    thread_done_befores: thread_done_befores,
     shown: self.shown,
   }
 }
@@ -998,6 +1005,52 @@ fn merge_existing_thread_classification(
       [opt_str_to_json(next_proj), sql_db::int64_to_json(next_locked_i64), opt_str_to_json(next_tags), sql_db::int64_to_json(local_id)],
       local_id,
     )?
+  }
+  // Reconcile done_at/base_done when reusing an existing thread:
+  // - destination unknown (both NULL): inherit source state
+  // - source explicitly active (base_done=0): clear destination to (NULL, 0)
+  // - destination active (base_done=0) and source done (base_done=1): promote to (in_done, 1)
+  // - both done (base_done=1): keep the newer done_at (preferring Some over NULL)
+  if station_common::str_array_contains(have, "done_at") && station_common::str_array_contains(have, "base_done") {
+    let cur_done = row_i64_opt(cur, "done_at")
+    let cur_base = row_i64_opt(cur, "base_done")
+    let in_done = row_i64_opt(r, "done_at")
+    let in_base = row_i64_opt(r, "base_done")
+    let should_update = if cur_done.is_none() && cur_base.is_none() && (in_done.is_some() || in_base.is_some()) {
+      true
+    } else if in_base == Some(0L) && (cur_base != Some(0L) || cur_done.is_some()) {
+      true
+    } else if in_base == Some(1L) && cur_base == Some(0L) {
+      true
+    } else if cur_base == Some(1L) && in_base == Some(1L) {
+      match (cur_done, in_done) {
+        (None, Some(_)) => true
+        (Some(c), Some(n)) => n > c
+        _ => false
+      }
+    } else {
+      false
+    }
+    if should_update {
+      let next_done = if in_base == Some(0L) { None } else { in_done }
+      // Track done_at/base_done rollback separately from classification so drop_import_in_tx
+      // restores them without bumping project_rev or clobbering later destination changes.
+      let mut found_idx = -1
+      for bi in 0..<next.thread_done_befores.length() {
+        let (bid, _, _, _, _) = next.thread_done_befores[bi]
+        if bid == local_id { found_idx = bi; break }
+      }
+      if found_idx < 0 {
+        next.thread_done_befores.push((local_id, cur_done, cur_base, next_done, in_base))
+      } else {
+        let (_, orig_done, orig_base, _, _) = next.thread_done_befores[found_idx]
+        next.thread_done_befores[found_idx] = (local_id, orig_done, orig_base, next_done, in_base)
+      }
+      let _ = db.run(
+        "UPDATE threads SET done_at = ?1, base_done = ?2 WHERE id = ?3",
+        [opt_i64_to_json(next_done), opt_i64_to_json(in_base), sql_db::int64_to_json(local_id)],
+      )?
+    }
   }
   next.thread_written_class.push((local_id, next_proj, next_locked_i64, next_tags))
   Ok(())
@@ -2000,6 +2053,18 @@ fn import_other_row(
   Err(sql_db::sql_error(1, "unsupported handover table: " + table))
 }
 
+fn row_has_nonnull_done_fields(r : Map[String, base_codec::Json]) -> Bool {
+  match r.get("done_at") {
+    Some(base_codec::Json::Null) | None => ()
+    Some(_) => return true
+  }
+  match r.get("base_done") {
+    Some(base_codec::Json::Null) | None => ()
+    Some(_) => return true
+  }
+  false
+}
+
 /// Import a page of handover rows inside an ALREADY-OPEN transaction.
 /// Asserts `!db.autocommit()` and NEVER mutates `state` in place; returns `(imported, next_state)`
 /// so a rolled-back transaction cannot pollute caller state.
@@ -2011,6 +2076,18 @@ pub fn import_rows_in_tx(
 ) -> Result[(Int, HandoverImportState), sql_db::SqlError] {
   if db.autocommit() {
     return Err(sql_db::sql_error(1, "import_rows_in_tx requires an active transaction"))
+  }
+  if (table == "threads" || table == "sessions") && rows.length() > 0 {
+    let mut carries_done = false
+    for r in rows {
+      if row_has_nonnull_done_fields(r) { carries_done = true; break }
+    }
+    if carries_done {
+      let have = table_columns(db, table)?
+      if !station_common::str_array_contains(have, "done_at") || !station_common::str_array_contains(have, "base_done") {
+        return Err(sql_db::sql_error(5, "missing done_at/base_done columns on " + table + "; retry after migration"))
+      }
+    }
   }
   let next = state.clone()
   let mut imported = 0
@@ -2231,6 +2308,21 @@ pub fn drop_import_in_tx(
       let _ = restore_thread_if_untouched(db, state, old_row)?
     } else {
       let _ = replace_row_tolerant(db, tbl, old_row)?
+    }
+  }
+  if state.thread_done_befores.length() > 0 && db.has_column("threads", "done_at")? && db.has_column("threads", "base_done")? {
+    for i in 0..<state.thread_done_befores.length() {
+      let (tid, old_done, old_base, wrote_done, wrote_base) = state.thread_done_befores[i]
+      let _ = db.run(
+        "UPDATE threads SET done_at = ?1, base_done = ?2 WHERE id = ?3 AND done_at IS ?4 AND base_done IS ?5",
+        [
+          opt_i64_to_json(old_done),
+          opt_i64_to_json(old_base),
+          sql_db::int64_to_json(tid),
+          opt_i64_to_json(wrote_done),
+          opt_i64_to_json(wrote_base),
+        ],
+      )?
     }
   }
   if state.session_befores.length() > 0 {

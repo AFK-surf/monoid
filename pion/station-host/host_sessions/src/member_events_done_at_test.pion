@@ -1,0 +1,1608 @@
+import "base_codec"
+import "builders_core"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "host_shim"
+import "readops_chats"
+import "readops_core"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn da_db_done_thread(db : sql_db::Db, tid : Int64) -> Option[Int64] {
+  match db.first("SELECT done_at FROM threads WHERE id = ?1", [sql_db::int64_to_json(tid)]) {
+    Ok(Some(r)) => match sql_db::row_val(r, "done_at") {
+      base_codec::Json::Num(n, repr) => Some(sql_db::parse_int64_strict(repr).unwrap_or(n.to_int64()))
+      _ => None
+    }
+    _ => None
+  }
+}
+
+fn da_db_base_thread(db : sql_db::Db, tid : Int64) -> Option[Int64] {
+  match db.first("SELECT base_done FROM threads WHERE id = ?1", [sql_db::int64_to_json(tid)]) {
+    Ok(Some(r)) => match sql_db::row_val(r, "base_done") {
+      base_codec::Json::Num(n, repr) => Some(sql_db::parse_int64_strict(repr).unwrap_or(n.to_int64()))
+      _ => None
+    }
+    _ => None
+  }
+}
+
+fn da_db_done_session(db : sql_db::Db, key : String) -> Option[Int64] {
+  match db.first("SELECT done_at FROM sessions WHERE key = ?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => match sql_db::row_val(r, "done_at") {
+      base_codec::Json::Num(n, repr) => Some(sql_db::parse_int64_strict(repr).unwrap_or(n.to_int64()))
+      _ => None
+    }
+    _ => None
+  }
+}
+
+fn da_db_base_session(db : sql_db::Db, key : String) -> Option[Int64] {
+  match db.first("SELECT base_done FROM sessions WHERE key = ?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => match sql_db::row_val(r, "base_done") {
+      base_codec::Json::Num(n, repr) => Some(sql_db::parse_int64_strict(repr).unwrap_or(n.to_int64()))
+      _ => None
+    }
+    _ => None
+  }
+}
+
+fn da_sse_shared_events(ev : MemberEvents, heard : String) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for e in ev.log.after(heard) {
+    if !e.text.contains("event: chat-shared\n") { continue }
+    let idx = e.text.index_of("data: ")
+    if idx < 0 { continue }
+    let rest = e.text.slice(idx + 6, e.text.length())
+    let end = rest.index_of("\n")
+    let payload = if end >= 0 { rest.slice(0, end) } else { rest }
+    match base_codec::json_parse(payload) {
+      Ok(j) => out.push(j)
+      Err(_) => panic("bad chat-shared json: " + payload)
+    }
+  }
+  out
+}
+
+fn da_run_shared(ev : MemberEvents, db : sql_db::Db, is_baseline : Bool, now_ms : Int64) -> Array[base_codec::Json] {
+  let heard = ev.log.at()
+  if is_baseline {
+    if !ev.submit_shared_job([], [], true, true) { panic("submit baseline") }
+  } else {
+    ev.queue_shared_dirty([], [], true)
+    ev.flush_shared(now_ms=now_ms)
+  }
+  let job = pop_shared_job(ev)
+  job.execute(ReadConn::of(db), now_ms)
+  let done = match job.reply.try_recv() {
+    Ok(Some(d)) => d
+    _ => panic("missing SharedOfDone")
+  }
+  if !done.ok { panic("shared read failed: " + done.body) }
+  ev.shared_read_done(done, fn(_) { None }, fn(_) { () }, now_ms=now_ms)
+  da_sse_shared_events(ev, heard)
+}
+
+fn da_run_scoped(ev : MemberEvents, db : sql_db::Db, sessions : Array[String], threads : Array[Int64], now_ms : Int64) -> Array[base_codec::Json] {
+  let heard = ev.log.at()
+  ev.queue_shared_dirty(sessions, threads, false)
+  ev.flush_shared(now_ms=now_ms)
+  let job = pop_shared_job(ev)
+  job.execute(ReadConn::of(db), now_ms)
+  let done = match job.reply.try_recv() {
+    Ok(Some(d)) => d
+    _ => panic("missing SharedOfDone")
+  }
+  if !done.ok { panic("shared scoped read failed: " + done.body) }
+  ev.shared_read_done(done, fn(_) { None }, fn(_) { () }, now_ms=now_ms)
+  da_sse_shared_events(ev, heard)
+}
+
+fn da_find_row(ev : MemberEvents, id : String) -> Option[base_codec::Json] {
+  match ev.shared.told {
+    Some(m) => match m.get(id) {
+      Some(s) => match base_codec::json_parse(s) { Ok(j) => Some(j); Err(_) => None }
+      None => None
+    }
+    None => None
+  }
+}
+
+fn da_find_ev(evs : Array[base_codec::Json], id : String) -> Option[base_codec::Json] {
+  for e in evs {
+    if field(e, "id") == id { return Some(e) }
+  }
+  None
+}
+
+fn da_seed_ext_active(db : sql_db::Db, key : String, turn : String) -> Unit {
+  debug_assert(db.exec(
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,profile_pinned,model,workspace,token,created_at,last_active_at,ws) " +
+    "VALUES('" + key + "','slack:c1','" + key + "','claude','cc1',0,'opus','/w','tok-" + key + "',1,1,'ws1');" +
+    "INSERT INTO turns(id,session_key,profile,kind,outcome,declared,started_at,ended_at) VALUES('" + turn + "','" + key + "','cc1','user',NULL,NULL,2000,NULL);"
+  ).is_ok(), "seed external active " + key)
+}
+
+fn zr_run_job(ev : MemberEvents, db : sql_db::Db, now_ms : Int64) -> SharedOfDone {
+  let job = pop_shared_job(ev)
+  job.execute(ReadConn::of(db), now_ms)
+  let done = match job.reply.try_recv() {
+    Ok(Some(d)) => d
+    _ => panic("missing SharedOfDone")
+  }
+  ev.shared_read_done(done, fn(_) { None }, fn(_) { () }, now_ms=now_ms)
+  done
+}
+
+fn zr_shared_events_for(ev : MemberEvents, heard : String, id : String) -> Int {
+  let mut n = 0
+  for e in ev.log.after(heard) {
+    if e.text.contains("event: chat-shared\n") && e.text.contains("\"id\":\"" + id + "\"") { n += 1 }
+  }
+  n
+}
+
+fn zr_removed_events_for(ev : MemberEvents, heard : String, id : String) -> Int {
+  let mut n = 0
+  for e in ev.log.after(heard) {
+    if e.text.contains("event: chat-shared-removed\n") && e.text.contains("\"id\":\"" + id + "\"") { n += 1 }
+  }
+  n
+}
+
+fn zr_sess(k : String) -> base_codec::Json {
+  base_codec::json_obj([("type", base_codec::json_str("session")), ("key", base_codec::json_str(k))])
+}
+
+fn zr_setup(name : String) -> (String, sql_db::Db) {
+  let dir = scratch(name)
+  let db = events_db(dir)
+  debug_assert(read_indexes(db).is_ok(), "read indexes")
+  debug_assert(station_sys::mkdir_p(dir + "/run"), "mkdir run")
+  (dir, db)
+}
+
+fn da_find_shared_row_json(rows : Array[base_codec::Json], id : String) -> Option[base_codec::Json] {
+  for r in rows {
+    if field(r, "id") == id { return Some(r) }
+  }
+  None
+}
+
+test "doneAt lifecycle: baseline unknown, transition write, repeat/retitle/replay/archive/restore preserve, reactivate clears null" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db) = zr_setup("done-at-lifecycle")
+
+  // Thread-backed chat s1 starts already done with NULL done_at (unprovable legacy history).
+  fo_seed_session(db, "s1", "claude", "cc1", 0, "NULL", "opus")
+  let t1_id = match db.first("SELECT id FROM threads WHERE thread_ts='s1' LIMIT 1", []) {
+    Ok(Some(r)) => station_store::json_i64(sql_db::row_val(r, "id")).unwrap_or(0L)
+    _ => panic("missing seeded thread s1")
+  }
+  let t1_s = t1_id.to_string()
+  debug_assert(db.exec(
+    "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(" + t1_s + ",'s1','ember',1);" +
+    "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(" + t1_s + ",1,'message','1.1','person','lin@example.com','hi',1000);" +
+    "INSERT INTO turns(id,session_key,profile,kind,outcome,declared,started_at,ended_at) VALUES('t1','s1','cc1','user','ok','all_done',1000,1500);"
+  ).is_ok(), "seed thread chat s1")
+
+  // Session-only external chat s2 (no chat-surface thread) starts active (open turn).
+  da_seed_ext_active(db, "s2", "t2")
+
+  let ev = open_member_events(dir, db, None)
+  let (pool, box) = test_events_pool_box()
+  attach_test_lane(ev, pool, box)
+  ev.listened = events_now()
+
+  // 1. Baseline read: already-done s1 stays unknown (no fabricated timestamp).
+  let _ = da_run_shared(ev, db, true, 10000L)
+  debug_assert(da_db_done_thread(db, t1_id).is_none(), "baseline already-done thread stays NULL")
+  debug_assert(da_db_base_thread(db, t1_id) == Some(1L), "baseline already-done thread records base_done=1")
+  debug_assert(da_db_done_session(db, "s2").is_none(), "baseline working session stays NULL")
+  debug_assert(da_db_base_session(db, "s2") == Some(0L), "baseline working session records base_done=0")
+  match da_find_row(ev, "s1") {
+    Some(r) => debug_assert(base_codec::json_get(r, "doneAt").is_none(), "baseline s1 omits unknown doneAt")
+    None => panic("missing baseline s1")
+  }
+
+  // 2. Real non-done -> done on external session s2 writes UTC ms and emits doneAt.
+  debug_assert(db.exec("UPDATE turns SET outcome='ok', declared='all_done', ended_at=11000 WHERE id='t2'").is_ok(), "finish t2")
+  ev.changed([zr_sess("s2")], now_ms=12000L)
+  debug_assert(da_db_done_session(db, "s2") == Some(12000L), "external done_at persisted")
+  ev.flush_shared(now_ms=12000L)
+  let heard2 = ev.log.at()
+  let _ = zr_run_job(ev, db, 12000L)
+  let e2 = da_sse_shared_events(ev, heard2)
+  match da_find_ev(e2, "s2") {
+    Some(r) => debug_assert(readops_chats::row_done_at(r) == Some(12000L), "emitted s2 doneAt=12000")
+    None => panic("expected chat-shared for s2")
+  }
+
+  // 3. Repeat done / replay / title change preserve s2 doneAt=12000 unchanged.
+  let e3_replay = da_run_shared(ev, db, false, 15000L)
+  debug_assert(da_find_ev(e3_replay, "s2").is_none(), "identical replay emits nothing for s2")
+  debug_assert(da_db_done_session(db, "s2") == Some(12000L), "replay preserves s2 done_at")
+
+  debug_assert(db.exec("UPDATE sessions SET title='Renamed s2' WHERE key='s2'").is_ok(), "retitle s2")
+  let e3_title = da_run_shared(ev, db, false, 16000L)
+  debug_assert(da_db_done_session(db, "s2") == Some(12000L), "retitle preserves s2 done_at")
+  match da_find_ev(e3_title, "s2") {
+    Some(r) => debug_assert(readops_chats::row_done_at(r) == Some(12000L), "retitle emits preserved doneAt=12000")
+    None => panic("expected chat-shared on retitle")
+  }
+
+  // 4. Declared 'all_done' while turn still open (ended_at IS NULL) must NOT enter done.
+  debug_assert(db.exec("INSERT INTO turns(id,session_key,profile,kind,outcome,declared,started_at,ended_at) VALUES('t1b','s1','cc1','user',NULL,'all_done',17000,NULL)").is_ok(), "open turn with declared all_done")
+  ev.changed([zr_sess("s1")], now_ms=17500L)
+  debug_assert(da_db_done_thread(db, t1_id).is_none(), "open turn declaring all_done must not set done_at")
+  debug_assert(da_db_base_thread(db, t1_id) == Some(0L), "open turn flips thread base_done=0")
+
+  // 5. Real transition non-done -> done on thread s1 persists threads.done_at.
+  debug_assert(db.exec("UPDATE turns SET outcome='ok', ended_at=18000 WHERE id='t1b'").is_ok(), "close t1b")
+  ev.changed([zr_sess("s1")], now_ms=19000L)
+  debug_assert(da_db_done_thread(db, t1_id) == Some(19000L), "thread done_at persisted")
+  let heard5 = ev.log.at()
+  ev.flush_shared(now_ms=19000L)
+  let _ = zr_run_job(ev, db, 19000L)
+  match da_find_ev(da_sse_shared_events(ev, heard5), "s1") {
+    Some(r) => debug_assert(readops_chats::row_done_at(r) == Some(19000L), "emitted s1 doneAt=19000")
+    None => panic("expected chat-shared for s1")
+  }
+
+  // 6. Archive & restore preserve done_at verbatim (never overwritten with restore timestamp).
+  debug_assert(db.exec("UPDATE threads SET hidden_at=20000, hidden_by='manual' WHERE id=" + t1_s).is_ok(), "archive thread s1")
+  ev.changed([zr_sess("s1")], now_ms=20000L)
+  let _ = da_run_shared(ev, db, false, 20000L)
+  debug_assert(da_db_done_thread(db, t1_id) == Some(19000L), "archive keeps threads.done_at")
+  debug_assert(da_find_row(ev, "s1").is_none(), "archived s1 removed from told")
+
+  debug_assert(db.exec("UPDATE threads SET hidden_at=NULL, hidden_by=NULL WHERE id=" + t1_s).is_ok(), "restore thread s1")
+  ev.changed([zr_sess("s1")], now_ms=25000L)
+  let e6 = da_run_shared(ev, db, false, 25000L)
+  debug_assert(da_db_done_thread(db, t1_id) == Some(19000L), "restore keeps threads.done_at=19000")
+  match da_find_ev(e6, "s1") {
+    Some(r) => debug_assert(readops_chats::row_done_at(r) == Some(19000L), "restored s1 emits doneAt=19000")
+    None => panic("expected chat-shared on restore")
+  }
+
+  // 7. Reactivate (done -> working) clears DB done_at and emits explicit doneAt: null; next read has zero spurious replay.
+  debug_assert(db.exec("INSERT INTO turns(id,session_key,profile,kind,outcome,declared,started_at,ended_at) VALUES('t1c','s1','cc1','user',NULL,NULL,26000,NULL)").is_ok(), "reactivate s1")
+  ev.changed([zr_sess("s1")], now_ms=26500L)
+  debug_assert(da_db_done_thread(db, t1_id).is_none(), "reactivate clears threads.done_at")
+  let e7 = da_run_shared(ev, db, false, 26500L)
+  match da_find_ev(e7, "s1") {
+    Some(r) => match base_codec::json_get(r, "doneAt") {
+      Some(base_codec::Json::Null) => ()
+      other => panic("reactivate must emit explicit doneAt:null, got " + base_codec::json_stringify(other.unwrap_or(base_codec::json_null())))
+    }
+    None => panic("expected chat-shared on reactivate")
+  }
+  let e7_again = da_run_shared(ev, db, false, 27000L)
+  debug_assert(da_find_ev(e7_again, "s1").is_none(), "next unchanged read after explicit null must not replay")
+
+  // 8. Re-entering done sets the NEW completion timestamp.
+  debug_assert(db.exec("UPDATE turns SET outcome='ok', declared='all_done', ended_at=28000 WHERE id='t1c'").is_ok(), "finish t1c")
+  ev.changed([zr_sess("s1")], now_ms=29000L)
+  debug_assert(da_db_done_thread(db, t1_id) == Some(29000L), "re-done writes latest timestamp 29000")
+  let e8 = da_run_shared(ev, db, false, 29000L)
+  match da_find_ev(e8, "s1") {
+    Some(r) => debug_assert(readops_chats::row_done_at(r) == Some(29000L), "re-done emits 29000")
+    None => panic("expected chat-shared on re-done")
+  }
+
+  // 9. Process restart handover preserves doneAt without overwriting.
+  // Clear queued session-summary read from the unthreaded test lane so hand_over() snapshots shared told.
+  ev.reset_sessions()
+  ev.hand_over()
+  let ev2 = open_member_events(dir, db, Some(host_shim::pid().to_int64()))
+  attach_test_lane(ev2, pool, box)
+  ev2.listened = events_now()
+  let e9 = da_run_shared(ev2, db, false, 40000L)
+  debug_assert(da_find_ev(e9, "s1").is_none(), "handover preserves s1 without spurious replay")
+  debug_assert(da_db_done_thread(db, t1_id) == Some(29000L), "handover keeps threads.done_at=29000")
+  debug_assert(da_db_done_session(db, "s2") == Some(12000L), "handover keeps sessions.done_at=12000")
+  db.close()
+}
+
+test "doneAt multi-agent, watch, open card, and led sub-chat guards" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db) = zr_setup("done-at-guards")
+
+  fo_seed_session(db, "s1", "claude", "cc1", 0, "NULL", "opus")
+  let tg_id = match db.first("SELECT id FROM threads WHERE thread_ts='s1' LIMIT 1", []) {
+    Ok(Some(r)) => station_store::json_i64(sql_db::row_val(r, "id")).unwrap_or(0L)
+    _ => panic("missing seeded thread s1")
+  }
+  let tg_s = tg_id.to_string()
+  debug_assert(db.exec(
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,profile_pinned,model,workspace,token,created_at,last_active_at,ws) " +
+    "VALUES('s2','ember','s2','claude','cc1',0,'opus','/w','tok-s2',1,1,'ws1');" +
+    "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(" + tg_s + ",'s1','ember',1),(" + tg_s + ",'s2','ember',2);" +
+    "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(" + tg_s + ",1,'message','1.1','person','lin@example.com','hi',1000);" +
+    "INSERT INTO turns(id,session_key,profile,kind,outcome,declared,started_at,ended_at) VALUES('t1','s1','cc1','user',NULL,NULL,1000,NULL),('t2','s2','cc1','user','ok','all_done',1000,1200);"
+  ).is_ok(), "seed multi-agent chat")
+
+  let ev = open_member_events(dir, db, None)
+  let (pool, box) = test_events_pool_box()
+  attach_test_lane(ev, pool, box)
+  ev.listened = events_now()
+  let _ = da_run_shared(ev, db, true, 1000L)
+
+  // Active non-watch job blocks done_at.
+  debug_assert(db.exec(
+    "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,watch,started_at,log) VALUES('j-done-at','s1','job1','sleep 1','/w','tok-j-done-at','running',0,1500,'/tmp/j-done-at.log');" +
+    "UPDATE turns SET outcome='ok', declared='all_done', ended_at=2000 WHERE id='t1';"
+  ).is_ok(), "finish t1 with running job")
+  ev.changed([zr_sess("s1")], now_ms=2500L)
+  debug_assert(da_db_done_thread(db, tg_id).is_none(), "waiting job blocks done_at")
+
+  // Watch job still blocks done_at.
+  debug_assert(db.exec("UPDATE jobs SET watch=1 WHERE id='j-done-at'").is_ok(), "watch job")
+  ev.changed([zr_sess("s1")], now_ms=3000L)
+  debug_assert(da_db_done_thread(db, tg_id).is_none(), "active watch blocks done_at")
+
+  // Open options card still blocks done_at.
+  debug_assert(db.exec(
+    "UPDATE jobs SET state='exited', ended_at=3200 WHERE id='j-done-at';" +
+    "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(" + tg_s + ",2,'message','1.2','agent','s1','pick','{\"type\":\"options\",\"options\":[{\"label\":\"A\"}]}',3300);"
+  ).is_ok(), "open card")
+  ev.changed([zr_sess("s1")], now_ms=3500L)
+  debug_assert(da_db_done_thread(db, tg_id).is_none(), "open card blocks done_at")
+
+  // Active led child still blocks done_at.
+  debug_assert(db.exec(
+    "INSERT INTO closed_cards(thread,n,viewer,at) VALUES(" + tg_s + ",2,'lin@example.com',3600);" +
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,profile_pinned,model,workspace,token,created_at,last_active_at,ws) " +
+    "VALUES('child1','ember','child1','claude','cc1',0,'opus','/w','tok-c1',1,1,'ws1');" +
+    "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,led,state,created_at) VALUES('','child1','','s1','k1',1,'working',3700);"
+  ).is_ok(), "active led child")
+  ev.changed([zr_sess("s1")], now_ms=4000L)
+  debug_assert(da_db_done_thread(db, tg_id).is_none(), "active led child blocks done_at")
+
+  // Completing led child finally transitions to done!
+  debug_assert(db.exec("UPDATE opened_chats SET state='all_done' WHERE child='child1'").is_ok(), "finish led child")
+  ev.changed([zr_sess("s1")], now_ms=5000L)
+  debug_assert(da_db_done_thread(db, tg_id) == Some(5000L), "completing last blocker writes done_at=5000")
+  let ef = da_run_shared(ev, db, false, 5000L)
+  match da_find_ev(ef, "s1") {
+    Some(r) => debug_assert(readops_chats::row_done_at(r) == Some(5000L), "emits doneAt=5000")
+    None => panic("expected chat-shared for s1")
+  }
+  db.close()
+}
+
+test "doneAt legacy upgrade: ensure_done_at_columns adds nullable columns idempotently" {
+  let db = match sql_db::Db::create(":memory:", wait_ms=0) {
+    Ok(d) => d
+    Err(e) => panic("create :memory:: " + e.message)
+  }
+  debug_assert(db.exec(
+    "CREATE TABLE threads (id INTEGER PRIMARY KEY AUTOINCREMENT, surface TEXT NOT NULL, channel TEXT NOT NULL, thread_ts TEXT NOT NULL);" +
+    "CREATE TABLE sessions (key TEXT PRIMARY KEY);" +
+    "INSERT INTO threads(id, surface, channel, thread_ts) VALUES(1, 'chat', 'CHAT', 's1');" +
+    "INSERT INTO sessions(key) VALUES('s1');"
+  ).is_ok(), "seed legacy tables")
+  debug_assert(db.has_column("threads", "done_at") is Ok(false), "threads lacks done_at before")
+  debug_assert(db.has_column("sessions", "done_at") is Ok(false), "sessions lacks done_at before")
+  debug_assert(station_store::ensure_done_at_columns(db).is_ok(), "first ensure_done_at_columns")
+  debug_assert(db.has_column("threads", "done_at") is Ok(true), "threads has done_at after")
+  debug_assert(db.has_column("threads", "base_done") is Ok(true), "threads has base_done after")
+  debug_assert(db.has_column("sessions", "done_at") is Ok(true), "sessions has done_at after")
+  debug_assert(db.has_column("sessions", "base_done") is Ok(true), "sessions has base_done after")
+  debug_assert(da_db_done_thread(db, 1L).is_none(), "legacy thread row stays NULL")
+  debug_assert(da_db_done_session(db, "s1").is_none(), "legacy session row stays NULL")
+  let sv_before = match db.first("PRAGMA schema_version", []) {
+    Ok(Some(r)) => station_store::json_i64(sql_db::row_val(r, "schema_version")).unwrap_or(-1L)
+    _ => -1L
+  }
+  debug_assert(station_store::ensure_done_at_columns(db).is_ok(), "second ensure_done_at_columns")
+  let sv_after = match db.first("PRAGMA schema_version", []) {
+    Ok(Some(r)) => station_store::json_i64(sql_db::row_val(r, "schema_version")).unwrap_or(-1L)
+    _ => -1L
+  }
+  debug_assert(sv_before == sv_after, "second call is zero-DDL")
+  db.close()
+}
+
+test "doneAt handover: older rowVersion 7 baseline does not fabricate timestamp for already-done row" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db) = zr_setup("done-at-row-v7")
+  fo_seed_session(db, "s1", "claude", "cc1", 0, "NULL", "opus")
+  debug_assert(db.exec(
+    "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','ember',1);" +
+    "INSERT INTO turns(id,session_key,profile,kind,outcome,declared,started_at,ended_at) VALUES('t1','s1','cc1','user','ok','all_done',1000,1500);"
+  ).is_ok(), "seed done thread")
+  let before = open_member_events(dir, db, None)
+  let now = events_now()
+  let old_row = "{\"id\":\"s1\",\"session\":\"s1\",\"thread\":1,\"ws\":\"ws1\",\"agents\":[{\"key\":\"s1\",\"process\":\"cold\",\"pending\":0,\"lastTurn\":{\"declared\":\"final\",\"ending\":\"all_done\",\"outcome\":\"ok\",\"endedAt\":1500}}]}"
+  let handed = to([
+    ("pid", base_codec::json_int(8888)),
+    ("at", base_codec::json_int64(now)),
+    ("log", before.log.kept_json()),
+    ("shared", to([
+      ("rowVersion", base_codec::json_int(7)),
+      ("rows", base_codec::json_arr([base_codec::json_arr([base_codec::json_str("s1"), base_codec::json_str(old_row)])])),
+      ("until", base_codec::json_int64(now + 60000L)),
+    ])),
+  ])
+  debug_assert(station_sys::write_file_atomic(dir + "/run/events.json", base_codec::json_stringify(handed).to_bytes()), "write v7 events.json")
+  let ev = open_member_events(dir, db, Some(8888L))
+  let (pool, box) = test_events_pool_box()
+  attach_test_lane(ev, pool, box)
+  ev.listened = now
+  let _ = da_run_shared(ev, db, false, 99999L)
+  debug_assert(da_db_done_thread(db, 1L).is_none(), "v7->v8 upgrade on already-done row must not fabricate done_at")
+  db.close()
+}
+
+test "doneAt cross-station handover export and import preserves done_at and base_done" (w : World) {
+  station_sys::set_world(w)
+  let src_dir = scratch("done-at-move-src")
+  let dst_dir = scratch("done-at-move-dst")
+  let dst2_dir = scratch("done-at-move-dst2")
+  let src = events_db(src_dir)
+  let dst = events_db(dst_dir)
+  let dst2 = events_db(dst2_dir)
+  fo_seed_session(src, "s1", "claude", "cc1", 0, "NULL", "opus")
+  let src_tid = match src.first("SELECT id FROM threads WHERE thread_ts='s1' LIMIT 1", []) {
+    Ok(Some(r)) => station_store::json_i64(sql_db::row_val(r, "id")).unwrap_or(0L)
+    _ => panic("missing seeded src thread s1")
+  }
+  debug_assert(src.exec(
+    "UPDATE threads SET done_at=424242, base_done=1 WHERE id=" + src_tid.to_string() + ";" +
+    "UPDATE sessions SET done_at=515151, base_done=1 WHERE key='s1';"
+  ).is_ok(), "seed src done_at/base_done")
+
+  let t_rows = match station_store::chat_page(src, "threads", sql_db::int64_to_json(src_tid)) { Ok(rs) => rs; Err(e) => panic("export threads: " + e.message) }
+  let s_rows = match station_store::chat_page(src, "sessions", base_codec::json_str("s1")) { Ok(rs) => rs; Err(e) => panic("export sessions: " + e.message) }
+  debug_assert(t_rows.length() == 1 && s_rows.length() == 1, "exported rows")
+  debug_assert(station_store::json_i64(sql_db::row_val(t_rows[0], "done_at")) == Some(424242L), "chat_page threads done_at")
+  debug_assert(station_store::json_i64(sql_db::row_val(s_rows[0], "done_at")) == Some(515151L), "chat_page sessions done_at")
+
+  let st1 = station_store::HandoverImportState::new("src", src_dir, dst_dir, "ws1", here_station=Some("dst"))
+  let (_, st1b) = match station_store::import_rows_tx(dst, st1, "threads", t_rows) { Ok(v) => v; Err(e) => panic("import fresh thread: " + e.message) }
+  let (_, _) = match station_store::import_rows_tx(dst, st1b, "sessions", s_rows) { Ok(v) => v; Err(e) => panic("import fresh session: " + e.message) }
+  let dst_t1 = match dst.first("SELECT done_at, base_done FROM threads WHERE thread_ts='s1'", []) { Ok(Some(r)) => r; _ => panic("missing dst thread") }
+  let dst_s1 = match dst.first("SELECT done_at, base_done FROM sessions WHERE key='s1'", []) { Ok(Some(r)) => r; _ => panic("missing dst session") }
+  debug_assert(station_store::json_i64(sql_db::row_val(dst_t1, "done_at")) == Some(424242L) && station_store::json_i64(sql_db::row_val(dst_t1, "base_done")) == Some(1L), "fresh thread preserved")
+  debug_assert(station_store::json_i64(sql_db::row_val(dst_s1, "done_at")) == Some(515151L) && station_store::json_i64(sql_db::row_val(dst_s1, "base_done")) == Some(1L), "fresh session preserved")
+
+  let _ = dst2.exec("DELETE FROM threads WHERE thread_ts='s1'")
+  let _ = dst2.exec("INSERT INTO threads(id,surface,channel,thread_ts,home,created_at,done_at,base_done) VALUES(77,'chat','CHAT','s1','s1',1,NULL,NULL);")
+  let (_, _) = match station_store::import_rows_tx(dst2, station_store::HandoverImportState::new("src", src_dir, dst2_dir, "ws1", here_station=Some("dst2")), "threads", t_rows) { Ok(v) => v; Err(e) => panic("merge unknown: " + e.message) }
+  debug_assert(da_db_done_thread(dst2, 77L) == Some(424242L), "reused unknown thread inherits done_at")
+
+  let _ = dst2.exec("UPDATE threads SET done_at=999999, base_done=1 WHERE id=77")
+  let (_, _) = match station_store::import_rows_tx(dst2, station_store::HandoverImportState::new("src", src_dir, dst2_dir, "ws1", here_station=Some("dst2")), "threads", t_rows) { Ok(v) => v; Err(e) => panic("merge newer: " + e.message) }
+  debug_assert(da_db_done_thread(dst2, 77L) == Some(999999L), "reused tracked thread keeps newer dst")
+
+  let _ = dst2.exec("UPDATE threads SET done_at=100, base_done=1 WHERE id=77")
+  let (_, _) = match station_store::import_rows_tx(dst2, station_store::HandoverImportState::new("src", src_dir, dst2_dir, "ws1", here_station=Some("dst2")), "threads", t_rows) { Ok(v) => v; Err(e) => panic("merge older: " + e.message) }
+  debug_assert(da_db_done_thread(dst2, 77L) == Some(424242L), "A->B->A takes newer incoming")
+
+  let _ = dst2.exec("UPDATE threads SET done_at=NULL, base_done=1 WHERE id=77")
+  let (_, _) = match station_store::import_rows_tx(dst2, station_store::HandoverImportState::new("src", src_dir, dst2_dir, "ws1", here_station=Some("dst2")), "threads", t_rows) { Ok(v) => v; Err(e) => panic("merge legacy null: " + e.message) }
+  debug_assert(da_db_done_thread(dst2, 77L) == Some(424242L), "legacy done NULL adopts incoming")
+
+  let _ = src.exec("UPDATE threads SET done_at=NULL, base_done=0 WHERE id=" + src_tid.to_string())
+  let t_active = match station_store::chat_page(src, "threads", sql_db::int64_to_json(src_tid)) { Ok(rs) => rs; Err(e) => panic("export active: " + e.message) }
+  let (_, _) = match station_store::import_rows_tx(dst2, station_store::HandoverImportState::new("src", src_dir, dst2_dir, "ws1", here_station=Some("dst2")), "threads", t_active) { Ok(v) => v; Err(e) => panic("merge active: " + e.message) }
+  debug_assert(da_db_done_thread(dst2, 77L).is_none() && da_db_base_thread(dst2, 77L) == Some(0L), "active incoming clears dst")
+
+  let (_, _) = match station_store::import_rows_tx(dst2, station_store::HandoverImportState::new("src", src_dir, dst2_dir, "ws1", here_station=Some("dst2")), "threads", t_rows) { Ok(v) => v; Err(e) => panic("merge active->done: " + e.message) }
+  debug_assert(da_db_done_thread(dst2, 77L) == Some(424242L) && da_db_base_thread(dst2, 77L) == Some(1L), "active dst adopts completed incoming")
+
+  src.close()
+  dst.close()
+  dst2.close()
+}
+
+test "doneAt R6: unlistened completion persists synchronously in BEGIN IMMEDIATE without creating told or SSE" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db) = zr_setup("da-r6-no-listener")
+  da_seed_ext_active(db, "s2", "t2")
+  let ev = open_member_events(dir, db, None)
+  let (pool, box) = test_events_pool_box()
+  attach_test_lane(ev, pool, box)
+  let _ = ev.reconcile_done_targets(["s2"], [], now_ms=10000L)
+  debug_assert(da_db_base_session(db, "s2") == Some(0L), "active base_done=0")
+  debug_assert(ev.shared.told.is_none(), "no told when nobody listens")
+  let log_before = ev.log.at()
+
+  // Turn finishes while nobody listens -> persisted synchronously in changed() with zero SSE work.
+  debug_assert(db.exec("UPDATE turns SET outcome='ok', declared='all_done', ended_at=11000 WHERE id='t2'").is_ok(), "finish t2")
+  ev.changed([zr_sess("s2")], now_ms=11500L)
+  debug_assert(!ev.shared_has_work(), "no SSE pending queued when unlistened")
+  debug_assert(ev.shared.told.is_none(), "told remains None")
+  debug_assert(ev.log.at() == log_before, "zero SSE events emitted")
+  debug_assert(da_db_done_session(db, "s2") == Some(11500L), "done_at persisted immediately while unlistened")
+  debug_assert(da_db_base_session(db, "s2") == Some(1L), "base_done=1 persisted immediately")
+
+  // Later baseline already carries persisted doneAt=11500.
+  ev.listened = events_now()
+  let _ = da_run_shared(ev, db, true, 30000L)
+  let got = match da_find_row(ev, "s2") { Some(r) => readops_chats::row_done_at(r); None => None }
+  debug_assert(got == Some(11500L), "baseline sees persisted doneAt=11500")
+  db.close()
+}
+
+test "doneAt R6 #1: external conv=s1 (s1 running job, s1 newer, only s2 retitled) and anchorless conv never stamp done_at" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db) = zr_setup("da-r6-1-conv")
+  // s1 has higher last_active_at (5000) than s2 (1000), a running non-watch job, and a watch.
+  debug_assert(db.exec(
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,profile_pinned,model,workspace,token,created_at,last_active_at,ws,conv) VALUES" +
+    "('s1','slack:c1','s1','claude','cc1',0,'opus','/w','tok-s1',1,5000,'ws1','s1')," +
+    "('s2','slack:c1','s2','claude','cc1',0,'opus','/w','tok-s2',2,1000,'ws1','s1');" +
+    "INSERT INTO turns(id,session_key,profile,kind,outcome,declared,started_at,ended_at) VALUES" +
+    "('t1','s1','cc1','user','ok','all_done',1000,1500)," +
+    "('t2','s2','cc1','user','ok','all_done',1000,1500);" +
+    "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,watch,started_at,log) VALUES" +
+    "('j-s1-run','s1','job-s1','sleep 9','/w','tok-js1','running',0,2000,'/tmp/j-s1.log')," +
+    "('j-s1-watch','s1','watch-s1','watch','/w','tok-jw1','running',1,2100,'/tmp/jw-s1.log');"
+  ).is_ok(), "seed conv=s1")
+
+  // Anchorless conv ('gone-anchor'): ax is s4 (created_at=1, last_active_at=5000), s5 (created_at=2, last_active_at=1000) retitled.
+  debug_assert(db.exec(
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,profile_pinned,model,workspace,token,created_at,last_active_at,ws,conv) VALUES" +
+    "('s4','slack:c1','s4','claude','cc1',0,'opus','/w','tok-s4',1,5000,'ws1','gone-anchor')," +
+    "('s5','slack:c1','s5','claude','cc1',0,'opus','/w','tok-s5',2,1000,'ws1','gone-anchor');" +
+    "INSERT INTO turns(id,session_key,profile,kind,outcome,declared,started_at,ended_at) VALUES" +
+    "('t4','s4','cc1','user','ok','all_done',1000,1500)," +
+    "('t5','s5','cc1','user','ok','all_done',1000,1500);" +
+    "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,watch,started_at,log) VALUES" +
+    "('j-s4-run','s4','job-s4','sleep 9','/w','tok-js4','running',0,2000,'/tmp/j-s4.log');"
+  ).is_ok(), "seed anchorless conv")
+
+  // Direct readops_chats::shared_rows scoped vs full parity check (s1.last_active_at > s2.last_active_at).
+  let known = readops_core::Known::of(db, builders_core::ShellClient::new(), dir, "/", base_codec::json_obj([]))
+  let full_rows = match readops_chats::shared_rows(db, known, None, false, skip_said=true) {
+    Ok(rs) => rs
+    Err(e) => panic("full shared_rows: " + readops_core::read_error_message(e))
+  }
+  let sc = readops_chats::ChatScope::{ rows: ["s2", "s5"], sessions: ["s2", "s5"], threads: [] }
+  let scoped_rows = match readops_chats::shared_rows(db, known, Some(sc), false, skip_said=true) {
+    Ok(rs) => rs
+    Err(e) => panic("scoped shared_rows: " + readops_core::read_error_message(e))
+  }
+  match (da_find_shared_row_json(full_rows, "s1"), da_find_shared_row_json(scoped_rows, "s1")) {
+    (Some(fr), Some(sr)) => {
+      debug_assert(!readops_chats::shared_row_is_done(fr) && !readops_chats::shared_row_is_done(sr), "both full and scoped s1 report not done")
+      debug_assert(base_codec::json_stringify(base_codec::json_get(sr, "agents").unwrap_or(base_codec::json_null())) == base_codec::json_stringify(base_codec::json_get(fr, "agents").unwrap_or(base_codec::json_null())), "scoped s1 agents (incl. watch & waitingAsync) match full read")
+    }
+    _ => panic("missing s1 in full or scoped shared_rows")
+  }
+  match (da_find_shared_row_json(full_rows, "gone-anchor"), da_find_shared_row_json(scoped_rows, "gone-anchor")) {
+    (Some(fr), Some(sr)) => {
+      debug_assert(!readops_chats::shared_row_is_done(fr) && !readops_chats::shared_row_is_done(sr), "both full and scoped anchorless conv report not done")
+      debug_assert(base_codec::json_stringify(base_codec::json_get(sr, "agents").unwrap_or(base_codec::json_null())) == base_codec::json_stringify(base_codec::json_get(fr, "agents").unwrap_or(base_codec::json_null())), "scoped anchorless conv agents match full read")
+    }
+    _ => panic("missing gone-anchor in full or scoped shared_rows")
+  }
+
+  // Idle retitle of s2 and s5 never stamps done_at on s1 or ax s4.
+  let ev = open_member_events(dir, db, None)
+  let (pool, box) = test_events_pool_box()
+  attach_test_lane(ev, pool, box)
+  debug_assert(db.exec("UPDATE sessions SET title='s2-new' WHERE key='s2'; UPDATE sessions SET title='s5-new' WHERE key='s5';").is_ok(), "retitle members")
+  ev.changed([zr_sess("s2"), zr_sess("s5")], now_ms=12000L)
+  debug_assert(da_db_done_session(db, "s1").is_none() && da_db_base_session(db, "s1") == Some(0L), "idle conv s1 stays 0/NULL")
+  debug_assert(da_db_done_session(db, "s4").is_none() && da_db_base_session(db, "s4") == Some(0L), "idle anchorless s4 stays 0/NULL")
+
+  // SSE baseline + scoped retitle of members s2/s5 never stamps done_at on s1 or ax s4.
+  ev.listened = events_now()
+  let _ = da_run_shared(ev, db, true, 13000L)
+  debug_assert(db.exec("UPDATE sessions SET title='s2-new2' WHERE key='s2'; UPDATE sessions SET title='s5-new2' WHERE key='s5';").is_ok(), "retitle members again")
+  ev.changed([zr_sess("s2"), zr_sess("s5")], now_ms=14000L)
+  let _ = da_run_scoped(ev, db, ["s2", "s5"], [], 14000L)
+  debug_assert(da_db_done_session(db, "s1").is_none() && da_db_done_session(db, "s4").is_none(), "SSE never stamps done_at")
+  match da_find_row(ev, "s1") {
+    Some(r) => debug_assert(base_codec::json_get(r, "doneAt").is_none(), "SSE told s1 omits doneAt")
+    None => panic("expected told row for s1")
+  }
+  match da_find_row(ev, "gone-anchor") {
+    Some(r) => debug_assert(base_codec::json_get(r, "doneAt").is_none(), "SSE told gone-anchor omits doneAt")
+    None => panic("expected told row for gone-anchor")
+  }
+  // Retitling anchor s1 and ax s4 emits chat-shared rows that still omit doneAt.
+  debug_assert(db.exec("UPDATE sessions SET title='s1-title' WHERE key='s1'; UPDATE sessions SET title='s4-title' WHERE key='s4';").is_ok(), "retitle anchors")
+  ev.changed([zr_sess("s1"), zr_sess("s4")], now_ms=14500L)
+  let es = da_run_scoped(ev, db, ["s1", "s4"], [], 14500L)
+  match da_find_ev(es, "s1") {
+    Some(r) => debug_assert(base_codec::json_get(r, "doneAt").is_none(), "SSE s1 omits doneAt")
+    None => panic("expected SSE row for s1")
+  }
+  match da_find_ev(es, "gone-anchor") {
+    Some(r) => debug_assert(base_codec::json_get(r, "doneAt").is_none(), "SSE gone-anchor omits doneAt")
+    None => panic("expected SSE row for gone-anchor")
+  }
+  db.close()
+}
+
+test "doneAt R6 #2: post-snapshot s2 running job + job_committed never writes stale done_at across thread, conv, and anchorless conv" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db) = zr_setup("da-r6-2-job-race")
+  // Thread chat (t1: s_th1 + s_th2)
+  fo_seed_session(db, "s_th1", "claude", "cc1", 0, "NULL", "opus")
+  let tid = match db.first("SELECT id FROM threads WHERE thread_ts='s_th1' LIMIT 1", []) {
+    Ok(Some(r)) => station_store::json_i64(sql_db::row_val(r, "id")).unwrap_or(0L)
+    _ => panic("missing thread s_th1")
+  }
+  debug_assert(db.exec(
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,profile_pinned,model,workspace,token,created_at,last_active_at,ws) VALUES('s_th2','ember','s_th2','claude','cc1',0,'opus','/w','tok-th2',2,2,'ws1');" +
+    "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(" + tid.to_string() + ",'s_th1','ember',1),(" + tid.to_string() + ",'s_th2','ember',2);" +
+    "INSERT INTO turns(id,session_key,profile,kind,outcome,declared,started_at,ended_at) VALUES('tt1','s_th1','cc1','user',NULL,NULL,1000,NULL),('tt2','s_th2','cc1','user','ok','all_done',1000,1500);"
+  ).is_ok(), "seed thread group")
+  // Conv group (s_c1 + s_c2)
+  debug_assert(db.exec(
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,profile_pinned,model,workspace,token,created_at,last_active_at,ws,conv) VALUES" +
+    "('s_c1','slack:c1','s_c1','claude','cc1',0,'opus','/w','tok-c1',1,1,'ws1','s_c1')," +
+    "('s_c2','slack:c1','s_c2','claude','cc1',0,'opus','/w','tok-c2',2,2,'ws1','s_c1');" +
+    "INSERT INTO turns(id,session_key,profile,kind,outcome,declared,started_at,ended_at) VALUES('tc1','s_c1','cc1','user',NULL,NULL,1000,NULL),('tc2','s_c2','cc1','user','ok','all_done',1000,1500);"
+  ).is_ok(), "seed conv group")
+  // Anchorless conv (s_a1 + s_a2 under 'gone-a')
+  debug_assert(db.exec(
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,profile_pinned,model,workspace,token,created_at,last_active_at,ws,conv) VALUES" +
+    "('s_a1','slack:c1','s_a1','claude','cc1',0,'opus','/w','tok-a1',1,1,'ws1','gone-a')," +
+    "('s_a2','slack:c1','s_a2','claude','cc1',0,'opus','/w','tok-a2',2,2,'ws1','gone-a');" +
+    "INSERT INTO turns(id,session_key,profile,kind,outcome,declared,started_at,ended_at) VALUES('ta1','s_a1','cc1','user',NULL,NULL,1000,NULL),('ta2','s_a2','cc1','user','ok','all_done',1000,1500);"
+  ).is_ok(), "seed anchorless conv group")
+
+  let ev = open_member_events(dir, db, None)
+  let (pool, box) = test_events_pool_box()
+  attach_test_lane(ev, pool, box)
+  ev.listened = events_now()
+  let _ = da_run_shared(ev, db, true, 10000L)
+
+  // Finish primary turns and submit snapshot read BEFORE the new running jobs start.
+  debug_assert(db.exec(
+    "UPDATE turns SET outcome='ok', declared='all_done', ended_at=10500 WHERE id IN ('tt1','tc1','ta1');"
+  ).is_ok(), "finish primary turns")
+  ev.queue_shared_dirty(["s_th1", "s_c1", "s_a1"], [tid], false)
+  ev.flush_shared(now_ms=11000L)
+  let snap_job = pop_shared_job(ev)
+  snap_job.execute(ReadConn::of(db), 11000L)
+  let snap_done = match snap_job.reply.try_recv() { Ok(Some(d)) => d; _ => panic("missing snap_done") }
+
+  // After snapshot completed (before actor applies it), sibling s2 starts running jobs + job_committed.
+  debug_assert(db.exec(
+    "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,watch,started_at,log) VALUES" +
+    "('j-r2-th','s_th2','j','sleep 9','/w','tok-r2-th','running',0,11100,'/tmp/j1.log')," +
+    "('j-r2-c','s_c2','j','sleep 9','/w','tok-r2-c','running',0,11100,'/tmp/j2.log')," +
+    "('j-r2-a','s_a2','j','sleep 9','/w','tok-r2-a','running',0,11100,'/tmp/j3.log');"
+  ).is_ok(), "insert post-snapshot running jobs")
+  ev.job_committed("j-r2-th", prev_running=Some(false))
+  ev.job_committed("j-r2-c", prev_running=Some(false))
+  ev.job_committed("j-r2-a", prev_running=Some(false))
+
+  // Now deliver the stale snapshot (which saw all 3 groups as done!).
+  ev.shared_read_done(snap_done, fn(_) { None }, fn(_) { () }, now_ms=11200L)
+  debug_assert(da_db_done_thread(db, tid).is_none() && da_db_base_thread(db, tid) == Some(0L), "stale snapshot never stamps thread done_at")
+  debug_assert(da_db_done_session(db, "s_c1").is_none() && da_db_base_session(db, "s_c1") == Some(0L), "stale snapshot never stamps conv done_at")
+  debug_assert(da_db_done_session(db, "s_a1").is_none() && da_db_base_session(db, "s_a1") == Some(0L), "stale snapshot never stamps anchorless conv done_at")
+  db.close()
+}
+
+test "doneAt R6 #3: title A->B->A, consecutive status flips, and add-then-archive keep exact SSE told parity" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db) = zr_setup("da-r6-3-sse-parity")
+  da_seed_ext_active(db, "s2", "t2")
+  debug_assert(db.exec("UPDATE sessions SET title='TitleA' WHERE key='s2'").is_ok(), "set TitleA")
+  let ev = open_member_events(dir, db, None)
+  let (pool, box) = test_events_pool_box()
+  attach_test_lane(ev, pool, box)
+  ev.listened = events_now()
+  let _ = da_run_shared(ev, db, true, 10000L)
+
+  // Title A -> B -> A: every transition is emitted cleanly, final told matches TitleA.
+  debug_assert(db.exec("UPDATE sessions SET title='TitleB' WHERE key='s2'").is_ok(), "TitleB")
+  let ev_b = da_run_shared(ev, db, false, 11000L)
+  debug_assert(da_find_ev(ev_b, "s2").is_some(), "A->B emitted")
+  debug_assert(field(da_find_row(ev, "s2").unwrap_or(base_codec::json_null()), "named").contains("TitleB") || base_codec::json_stringify(da_find_row(ev, "s2").unwrap_or(base_codec::json_null())).contains("TitleB"), "told has TitleB")
+
+  debug_assert(db.exec("UPDATE sessions SET title='TitleA' WHERE key='s2'").is_ok(), "back to TitleA")
+  let ev_a = da_run_shared(ev, db, false, 12000L)
+  debug_assert(da_find_ev(ev_a, "s2").is_some(), "B->A emitted (no lost revert)")
+  debug_assert(base_codec::json_stringify(da_find_row(ev, "s2").unwrap_or(base_codec::json_null())).contains("TitleA"), "told reverted to TitleA")
+
+  // Consecutive status flips: active -> done -> active -> done.
+  debug_assert(db.exec("UPDATE turns SET outcome='ok', declared='all_done', ended_at=12500 WHERE id='t2'").is_ok(), "done 1")
+  ev.changed([zr_sess("s2")], now_ms=13000L)
+  let _ = da_run_shared(ev, db, false, 13000L)
+  debug_assert(da_db_done_session(db, "s2") == Some(13000L), "done 1 stamped")
+
+  debug_assert(db.exec("INSERT INTO turns(id,session_key,profile,kind,outcome,declared,started_at,ended_at) VALUES('t2b','s2','cc1','user',NULL,NULL,13500,NULL)").is_ok(), "active 2")
+  ev.changed([zr_sess("s2")], now_ms=14000L)
+  let _ = da_run_shared(ev, db, false, 14000L)
+  debug_assert(da_db_done_session(db, "s2").is_none(), "active 2 cleared done_at")
+
+  debug_assert(db.exec("UPDATE turns SET outcome='ok', declared='all_done', ended_at=14500 WHERE id='t2b'").is_ok(), "done 2")
+  ev.changed([zr_sess("s2")], now_ms=15000L)
+  let _ = da_run_shared(ev, db, false, 15000L)
+  debug_assert(da_db_done_session(db, "s2") == Some(15000L), "done 2 stamped 15000")
+
+  // Add new session s3 then archive it: exact add and remove, zero dup or ghost row.
+  da_seed_ext_active(db, "s3", "t3")
+  let heard_add = ev.log.at()
+  ev.changed([zr_sess("s3")], now_ms=16000L)
+  let _ = da_run_scoped(ev, db, ["s3"], [], 16000L)
+  debug_assert(zr_shared_events_for(ev, heard_add, "s3") == 1, "exactly one add event for s3")
+  debug_assert(da_find_row(ev, "s3").is_some(), "s3 in told")
+
+  debug_assert(db.exec("UPDATE sessions SET archived_at=17000 WHERE key='s3'").is_ok(), "archive s3")
+  let heard_rm = ev.log.at()
+  ev.changed([zr_sess("s3")], now_ms=17000L)
+  let _ = da_run_scoped(ev, db, ["s3"], [], 17000L)
+  debug_assert(zr_removed_events_for(ev, heard_rm, "s3") == 1, "exactly one remove event for s3")
+  debug_assert(da_find_row(ev, "s3").is_none(), "no ghost s3 in told")
+  db.close()
+}
+
+test "doneAt R6 #4: cold-start unfinished and just-finished notify/setRunning toggles never stick at 0/NULL" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db) = zr_setup("da-r6-4-toggles")
+  let ev = open_member_events(dir, db, None)
+  let (pool, box) = test_events_pool_box()
+  attach_test_lane(ev, pool, box)
+
+  // s_unfin starts unfinished (open turn, base_done IS NULL).
+  da_seed_ext_active(db, "s_unfin", "tu1")
+  // s_fin starts just-finished (closed turn, base_done IS NULL), then toggled running true/false via turn_store_write.
+  debug_assert(db.exec(
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,profile_pinned,model,workspace,token,created_at,last_active_at,ws) " +
+    "VALUES('s_fin','slack:c1','s_fin','claude','cc1',0,'opus','/w','tok-fin',1,1,'ws1');" +
+    "INSERT INTO turns(id,session_key,profile,kind,outcome,declared,started_at,ended_at) VALUES('tf1','s_fin','cc1','user','ok','all_done',1000,1500);"
+  ).is_ok(), "seed s_fin")
+
+  // Repeated notify + setRunning(true/false) on s_unfin while open turn runs, then close turn and notify.
+  let c1 = match turn_store_write(db, "notify", [base_codec::json_str("s_unfin")], 10100.0) { Ok(Some(c)) => c; _ => panic("notify") }
+  ev.changed(c1, now_ms=10100L)
+  let c2 = match turn_store_write(db, "setRunning", [base_codec::json_str("s_unfin"), base_codec::json_bool(true)], 10200.0) { Ok(Some(c)) => c; _ => panic("setRunning true") }
+  ev.changed(c2, now_ms=10200L)
+  let c3 = match turn_store_write(db, "setRunning", [base_codec::json_str("s_unfin"), base_codec::json_bool(false)], 10300.0) { Ok(Some(c)) => c; _ => panic("setRunning false") }
+  ev.changed(c3, now_ms=10300L)
+  debug_assert(da_db_base_session(db, "s_unfin") == Some(0L) && da_db_done_session(db, "s_unfin").is_none(), "unfinished stays 0/NULL")
+  debug_assert(db.exec("UPDATE turns SET outcome='ok', declared='all_done', ended_at=10400 WHERE id='tu1'").is_ok(), "finish tu1")
+  let c4 = match turn_store_write(db, "notify", [base_codec::json_str("s_unfin")], 10500.0) { Ok(Some(c)) => c; _ => panic("notify after finish") }
+  ev.changed(c4, now_ms=10500L)
+  debug_assert(da_db_base_session(db, "s_unfin") == Some(1L) && da_db_done_session(db, "s_unfin") == Some(10500L), "s_unfin lands 1/10500 instead of sticking at 0/NULL")
+
+  // Repeated setRunning(true) -> setRunning(false) on just-finished s_fin records active then stamps done_at.
+  let f1 = match turn_store_write(db, "setRunning", [base_codec::json_str("s_fin"), base_codec::json_bool(true)], 11000.0) { Ok(Some(c)) => c; _ => panic("s_fin running true") }
+  ev.changed(f1, now_ms=11000L)
+  debug_assert(da_db_base_session(db, "s_fin") == Some(0L) && da_db_done_session(db, "s_fin").is_none(), "s_fin running marks 0/NULL")
+  let f2 = match turn_store_write(db, "setRunning", [base_codec::json_str("s_fin"), base_codec::json_bool(false)], 11500.0) { Ok(Some(c)) => c; _ => panic("s_fin running false") }
+  ev.changed(f2, now_ms=11500L)
+  debug_assert(da_db_base_session(db, "s_fin") == Some(1L) && da_db_done_session(db, "s_fin") == Some(11500L), "s_fin lands 1/11500 instead of sticking at 0/NULL")
+  db.close()
+}
+
+fn da_run_v13_missing_col_scenario(name : String, drop_threads : Bool) -> Unit {
+  let (dir, db) = zr_setup(name)
+  da_seed_ext_active(db, "s2", "t2")
+  if drop_threads {
+    debug_assert(db.exec("ALTER TABLE sessions DROP COLUMN base_done; ALTER TABLE sessions DROP COLUMN done_at; ALTER TABLE threads DROP COLUMN base_done; ALTER TABLE threads DROP COLUMN done_at;").is_ok(), "drop both tables cols")
+  } else {
+    debug_assert(db.exec("ALTER TABLE sessions DROP COLUMN base_done; ALTER TABLE sessions DROP COLUMN done_at;").is_ok(), "drop sessions cols only")
+  }
+  let db_ev = match sql_db::Db::attach_brief(dir + "/s.db", wait_ms=50) { Ok(d) => d; Err(e) => panic(e.message) }
+  let ev = open_member_events(dir, db_ev, None)
+  let (pool, box) = test_events_pool_box()
+  attach_test_lane(ev, pool, box)
+  ev.listened = events_now()
+
+  // 1. Lock BEFORE first baseline -> baseline records seen_active_v13 without fabricating or crashing.
+  debug_assert(db.exec("BEGIN IMMEDIATE").is_ok(), "lock before baseline")
+  let _ = da_run_shared(ev, db_ev, true, 10000L)
+  debug_assert(!ev.shared.done_cols_ready, "cols not ready while locked")
+  debug_assert(ev.shared.seen_active_v13.contains("s:s2"), "seen_active_v13 recorded s:s2 before first baseline")
+  debug_assert(ev.done_retry_has_work(), "s2 queued in done_retry")
+
+  // 2. Unlock, run real endTurn + retitle while columns are still missing.
+  debug_assert(db.exec("COMMIT").is_ok(), "unlock for endTurn")
+  let end_args = [
+    base_codec::json_str("t2"),
+    base_codec::json_str("ok"),
+    base_codec::json_null(),
+    base_codec::json_str("all_done"),
+    base_codec::json_null(),
+    base_codec::json_str("s2"),
+  ]
+  debug_assert(turn_store_write(db, "endTurn", end_args, 11000.0).is_ok(), "endTurn on v13 missing cols")
+  debug_assert(db.exec("UPDATE sessions SET title='Renamed-V13' WHERE key='s2'").is_ok(), "retitle s2")
+
+  // 3. Relock and read done state -> ordinary retitle passes through, seen_active_v13 stays true, zero unpersisted doneAt.
+  debug_assert(db.exec("BEGIN IMMEDIATE").is_ok(), "relock read done")
+  ev.changed([zr_sess("s2")], now_ms=11500L)
+  let e_locked = da_run_scoped(ev, db_ev, ["s2"], [], 11500L)
+  match da_find_ev(e_locked, "s2") {
+    Some(r) => {
+      debug_assert(base_codec::json_stringify(r).contains("Renamed-V13"), "ordinary retitle delivered while locked")
+      debug_assert(base_codec::json_get(r, "doneAt").is_none(), "no unpersisted doneAt while locked")
+    }
+    None => panic("expected retitle SSE while locked")
+  }
+  debug_assert(ev.shared.seen_active_v13.contains("s:s2"), "seen_active_v13 preserved across done read")
+
+  // 4. Unlock and let retry tick migrate -> lands 1/now and pushes doneAt!
+  debug_assert(db.exec("COMMIT").is_ok(), "unlock for migration")
+  let heard = ev.log.at()
+  ev.tick(20000L)
+  debug_assert(ev.shared.done_cols_ready, "cols ready after unlock")
+  debug_assert(db_ev.has_column("sessions", "done_at") is Ok(true) && db_ev.has_column("threads", "done_at") is Ok(true), "both tables migrated")
+  debug_assert(da_db_base_session(db_ev, "s2") == Some(1L), "base_done=1 persisted")
+  debug_assert(da_db_done_session(db_ev, "s2").is_some(), "done_at=now persisted")
+  // tick() calls tick_done_retry() and immediately dispatches the follow-up SharedOfJob.
+  debug_assert(ev.shared.reading, "retry submitted follow-up SSE read for newly persisted doneAt")
+  let _ = zr_run_job(ev, db_ev, 20000L)
+  let mut saw_done = false
+  for e in da_sse_shared_events(ev, heard) {
+    if field(e, "id") == "s2" && readops_chats::row_done_at(e).is_some() {
+      saw_done = true
+    }
+  }
+  debug_assert(saw_done, "retry pushed real doneAt after v13 migration")
+  db_ev.close()
+  db.close()
+}
+
+test "doneAt R6 #5: real v13 missing columns (sessions-only and both tables) tracks seen_active_v13 across lock/unlock" (w : World) {
+  station_sys::set_world(w)
+  da_run_v13_missing_col_scenario("da-r6-5-sessions-only", false)
+  da_run_v13_missing_col_scenario("da-r6-5-both-tables", true)
+}
+
+test "doneAt R6 #7: write failure then archive immediately clears retry key and resets backoff without affecting others" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db) = zr_setup("da-r6-7-fail-archive")
+  da_seed_ext_active(db, "s1", "t1")
+  da_seed_ext_active(db, "s2", "t2")
+  debug_assert(db.exec("UPDATE sessions SET base_done=0 WHERE key IN ('s1','s2')").is_ok(), "base 0")
+  debug_assert(db.exec("UPDATE turns SET outcome='ok', declared='all_done', ended_at=10500 WHERE id IN ('t1','t2')").is_ok(), "finish both")
+  debug_assert(db.exec("CREATE TRIGGER r6_fail_s1 BEFORE UPDATE OF done_at ON sessions WHEN NEW.key = 's1' BEGIN SELECT RAISE(ABORT,'s1 fail'); END").is_ok(), "fail trigger s1")
+  let ev = open_member_events(dir, db, None)
+  let (pool, box) = test_events_pool_box()
+  attach_test_lane(ev, pool, box)
+
+  // s1 fails and enters done_retry with backoff.
+  ev.changed([zr_sess("s1")], now_ms=11000L)
+  debug_assert(ev.shared.done_retry_session_set.contains("s1"), "s1 in done_retry")
+  debug_assert(ev.shared.done_retry_ms == 250L && ev.shared.done_retry_at == 11250L, "backoff armed")
+
+  // Unrelated s2 succeeds without being blocked by s1's failure.
+  ev.changed([zr_sess("s2")], now_ms=11100L)
+  debug_assert(da_db_done_session(db, "s2") == Some(11100L), "s2 persisted unaffected")
+  debug_assert(ev.shared.done_retry_session_set.contains("s1"), "s1 still tracked")
+
+  // Archiving s1 clears s1 from done_retry and resets backoff to 0 immediately.
+  debug_assert(db.exec("UPDATE sessions SET archived_at=11150 WHERE key='s1'").is_ok(), "archive s1")
+  ev.changed([zr_sess("s1")], now_ms=11150L)
+  debug_assert(!ev.shared.done_retry_session_set.contains("s1") && !ev.done_retry_has_work(), "s1 cleared from done_retry")
+  debug_assert(ev.shared.done_retry_ms == 0L && ev.shared.done_retry_at == 0L, "backoff reset when retry queue empty")
+  db.close()
+}
+
+test "doneAt R6 #8: single-row s1 backed off to 5000ms never delays unrelated x SSE wake" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db) = zr_setup("da-r6-8-isolation")
+  da_seed_ext_active(db, "s1", "t1")
+  da_seed_ext_active(db, "x", "tx")
+  debug_assert(db.exec("UPDATE sessions SET base_done=0 WHERE key IN ('s1','x')").is_ok(), "base 0")
+  debug_assert(db.exec("UPDATE turns SET outcome='ok', declared='all_done', ended_at=10500 WHERE id='t1'").is_ok(), "finish t1")
+  debug_assert(db.exec("CREATE TRIGGER r6_fail_s1_iso BEFORE UPDATE OF done_at ON sessions WHEN NEW.key = 's1' BEGIN SELECT RAISE(ABORT,'s1 fail'); END").is_ok(), "fail trigger s1")
+
+  let ev = open_member_events(dir, db, None)
+  let (pool, box) = test_events_pool_box()
+  attach_test_lane(ev, pool, box)
+  ev.listened = events_now()
+  let _ = da_run_shared(ev, db, true, 10000L)
+
+  // Seed s1 into done_retry via a real event and drain its ordinary SSE read first,
+  // then escalate s1 backoff all the way to 5000ms: 250 -> 500 -> 1000 -> 2000 -> 4000 -> 5000.
+  let mut t = 11000L
+  ev.changed([zr_sess("s1")], now_ms=t)
+  r7_drain(ev, db, t)
+  for _ in 0..<6 {
+    t += 10L
+    ev.tick_done_retry(t, force=true)
+  }
+  debug_assert(ev.shared.done_retry_ms == 5000L, "s1 backed off to 5000ms, got " + ev.shared.done_retry_ms.to_string())
+  let now = t
+  ev.shared.done_retry_at = now + 5000L
+  debug_assert(ev.streams_delay(now) == 5000L, "idle delay is s1 backoff 5000ms")
+
+  // Retitle unrelated x while s1 is backed off to 5000ms -> SSE wakes immediately (delay == 0L)!
+  debug_assert(db.exec("UPDATE sessions SET title='X-Updated' WHERE key='x'").is_ok(), "retitle x")
+  ev.changed([zr_sess("x")], now_ms=now)
+  debug_assert(ev.shared_has_work(), "x queued in SSE pending")
+  debug_assert(ev.streams_delay(now) == 0L, "x SSE must wake immediately despite s1 5000ms backoff")
+  let ex = da_run_scoped(ev, db, ["x"], [], now)
+  match da_find_ev(ex, "x") {
+    Some(r) => debug_assert(base_codec::json_stringify(r).contains("X-Updated"), "x delivered immediately")
+    None => panic("expected immediate chat-shared for x")
+  }
+  debug_assert(ev.shared.done_retry_ms == 5000L && ev.shared.done_retry_session_set.contains("s1"), "s1 backoff preserved independently")
+  db.close()
+}
+
+test "doneAt keep_turn_start on legacy store without done_at/base_done still starts the turn" (w : World) {
+  station_sys::set_world(w)
+  let (_, db) = zr_setup("da-r6-legacy-start")
+  debug_assert(db.exec("ALTER TABLE sessions DROP COLUMN base_done; ALTER TABLE sessions DROP COLUMN done_at; ALTER TABLE threads DROP COLUMN base_done; ALTER TABLE threads DROP COLUMN done_at;").is_ok(), "drop cols")
+  debug_assert(db.exec(
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,profile_pinned,model,workspace,token,created_at,last_active_at,ws) " +
+    "VALUES('s3','slack:c1','s3','claude','cc1',0,'opus','/w','tok-s3',1,1,'ws1');"
+  ).is_ok(), "insert s3")
+  let by = base_codec::json_obj([("profile", base_codec::json_str("cc1"))])
+  let r = turn_store_write(db, "startTurnFor", [base_codec::json_str("t3"), base_codec::json_str("s3"), base_codec::json_str("message"), by], 10500.0)
+  debug_assert(r.is_ok(), "start turn succeeds on legacy store")
+  let n = match db.first("SELECT COUNT(*) AS n FROM turns WHERE id='t3'", []) { Ok(Some(row)) => sql_db::row_val(row, "n"); _ => base_codec::json_null() }
+  debug_assert(base_codec::json_stringify(n) == "1", "turn row written")
+  db.close()
+}
+
+test "doneAt streams_delay min(retry, ping) and drain_shared_for_handover backoff bypass" (w : World) {
+  station_sys::set_world(w)
+  // 1. streams_delay returns min(retry_delay, ping_delay) when no ordinary SSE work pending.
+  {
+    let (dir, db) = zr_setup("da-r6-ping-min")
+    let ev = open_member_events(dir, db, None)
+    ev.queue_done_retry(["s1"], [])
+    ev.shared.done_retry_at = 15000L
+    ev.samples.followers.ping.tokens.push(1L)
+    ev.next_ping = 10500L
+    debug_assert(ev.streams_delay(10000L) == 500L, "ping at +500ms must not be masked by retry at +5000ms")
+    db.close()
+  }
+  // 2. drain_shared_for_handover bypasses backoff once synchronously and exits immediately if still failing.
+  {
+    let (dir, db) = zr_setup("da-r6-drain-bypass")
+    da_seed_ext_active(db, "s2", "t2")
+    debug_assert(db.exec("UPDATE sessions SET base_done=0 WHERE key='s2'").is_ok(), "base 0")
+    debug_assert(db.exec("UPDATE turns SET outcome='ok', declared='all_done', ended_at=11000 WHERE id='t2'").is_ok(), "finish t2")
+    let ev = open_member_events(dir, db, None)
+    let (pool, box) = test_events_pool_box()
+    attach_test_lane(ev, pool, box)
+    ev.queue_done_retry(["s2"], [])
+    ev.shared.done_retry_ms = 5000L
+    ev.shared.done_retry_at = events_now() + 5000L
+    ev.drain_shared_for_handover(limit_ms=2000L)
+    debug_assert(da_db_done_session(db, "s2").is_some(), "drain_shared_for_handover bypassed backoff and persisted done_at")
+    debug_assert(!ev.done_retry_has_work() && ev.shared.done_retry_at == 0L, "retry cleared on handover bypass")
+    db.close()
+  }
+}
+
+fn r7_sql(db : sql_db::Db, sql : String) -> Unit {
+  if let Err(e) = db.exec(sql) { panic(sql + " => " + e.message) }
+}
+
+fn r7_ev(dir : String, db : sql_db::Db) -> MemberEvents {
+  let ev = open_member_events(dir, db, None)
+  let (pool, box) = test_events_pool_box()
+  attach_test_lane(ev, pool, box)
+  ev
+}
+
+fn r7_write(db : sql_db::Db, _dir : String, name : String, args : Array[base_codec::Json], at : Int64) -> Array[base_codec::Json] {
+  match turn_store_write(db, name, args, at.to_double()) {
+    Ok(Some(c)) => c
+    Err(e) => panic(e.message)
+    _ => panic(name)
+  }
+}
+
+fn r7_end(db : sql_db::Db, dir : String, key : String, at : Int64) -> Array[base_codec::Json] {
+  let z = base_codec::json_null()
+  r7_write(db, dir, "endTurn", [base_codec::json_str("old-" + key), base_codec::json_str("ok"), z, base_codec::json_str("all_done"), z, base_codec::json_str(key)], at)
+}
+
+fn r7_start(db : sql_db::Db, dir : String, key : String, at : Int64) -> Array[base_codec::Json] {
+  r7_write(db, dir, "startTurnFor", [base_codec::json_str("new-" + key), base_codec::json_str(key), base_codec::json_str("message"), to([("profile", base_codec::json_str("cc1"))])], at)
+}
+
+fn r7_run(db : sql_db::Db, dir : String, key : String, on : Bool, at : Int64) -> Array[base_codec::Json] {
+  r7_write(db, dir, "setRunning", [base_codec::json_str(key), base_codec::json_bool(on)], at)
+}
+
+fn r7_group(db : sql_db::Db, kind : String) -> (String, String, String) {
+  let k = if kind == "thread" { "home" } else { "s1" }
+  let anchor = if kind == "missing" { "remote-c" } else { k }
+  if kind == "thread" {
+    r7_sql(db, "INSERT INTO turns(id,session_key,profile,kind,started_at) VALUES('old-home','home','cc','user',2000)")
+  } else {
+    da_seed_ext_active(db, k, "old-" + k)
+  }
+  da_seed_ext_active(db, "s2", "old-s2")
+  r7_sql(db, "UPDATE turns SET outcome='ok', declared='all_done', ended_at=2500 WHERE session_key='s2';UPDATE sessions SET created_at=2, last_active_at=2 WHERE key='s2';UPDATE sessions SET last_active_at=99 WHERE key='" + k + "'")
+  if kind == "thread" {
+    r7_sql(db, "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s2','chat',2)")
+  } else {
+    r7_sql(db, "UPDATE sessions SET conv='" + anchor + "' WHERE key IN ('s1','s2')")
+  }
+  (k, anchor, "s2")
+}
+
+fn r7_reply(ev : MemberEvents, db : sql_db::Db, at : Int64) -> SharedOfDone {
+  let j = pop_shared_job(ev)
+  j.execute(ReadConn::of(db), at)
+  let d = match j.reply.try_recv() { Ok(Some(r)) => r; _ => panic("no reply") }
+  if !d.ok { panic("read failed: " + d.body) }
+  d
+}
+
+fn r7_deliver(ev : MemberEvents, d : SharedOfDone, at : Int64) -> Unit {
+  ev.shared_read_done(d, fn(_) { None }, fn(_) { () }, now_ms=at)
+}
+
+fn r7_begin(ev : MemberEvents, db : sql_db::Db, at : Int64) -> SharedOfDone {
+  ev.listened = events_now()
+  if !ev.submit_shared_job([], [], true, true) { panic("baseline submit") }
+  r7_reply(ev, db, at)
+}
+
+fn r7_listen(ev : MemberEvents, db : sql_db::Db, at : Int64) -> Unit {
+  r7_deliver(ev, r7_begin(ev, db, at), at)
+  debug_assert(ev.shared.told.is_some(), "missing baseline")
+}
+
+fn r7_drain(ev : MemberEvents, db : sql_db::Db, at : Int64) -> Unit {
+  for i in 0..<4 {
+    if !ev.shared.reading && !ev.shared_has_work() { return }
+    if !ev.shared.reading { ev.flush_shared(now_ms=at + i.to_int64()) }
+    if !ev.shared.reading { return }
+    r7_deliver(ev, r7_reply(ev, db, at + i.to_int64()), at + i.to_int64())
+  }
+  debug_assert(!ev.shared.reading && !ev.shared_has_work(), "not drained")
+}
+
+fn r7_hold(second : sql_db::Db, act : () -> Unit) -> Unit {
+  match second.tx(fn(_ : sql_db::Db) -> Result[Unit, sql_db::SqlError] { act(); Ok(()) }) {
+    Ok(_) => ()
+    Err(e) => panic("lock: " + e.message)
+  }
+}
+
+fn r7_clean(ev : MemberEvents) -> Bool {
+  !ev.done_retry_has_work() &&
+  ev.shared.done_retry_session_set.length() == 0 &&
+  ev.shared.done_retry_thread_set.length() == 0 &&
+  ev.shared.done_retry_event_ms.length() == 0 &&
+  ev.shared.done_retry_at == 0L &&
+  ev.shared.done_retry_ms == 0L
+}
+
+fn r7_full(db : sql_db::Db, dir : String, key : String, scoped : String = "") -> base_codec::Json {
+  let known = readops_core::Known::of(db, builders_core::ShellClient::new(), dir, "/", to([]))
+  let sc = if scoped == "" { None } else { Some(readops_chats::ChatScope::{ rows: [scoped], sessions: [scoped], threads: [] }) }
+  let rs = match readops_chats::shared_rows(db, known, sc, false, skip_said=true) {
+    Ok(rows) => rows
+    Err(e) => panic(readops_core::read_error_message(e))
+  }
+  match da_find_shared_row_json(rs, key) { Some(r) => r; None => panic("missing row " + key) }
+}
+
+fn r7_db_pair(db : sql_db::Db, key : String) -> (Option[Int64], Option[Int64]) {
+  if key == "home" { (da_db_base_thread(db, 1L), da_db_done_thread(db, 1L)) }
+  else { (da_db_base_session(db, key), da_db_done_session(db, key)) }
+}
+
+fn r7_job_sql(id : String, key : String, watch : Int) -> String {
+  "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,watch,started_at,log) VALUES('" + id + "','" + key + "','r7job','true','/w','tok-" + id + "','running'," + watch.to_string() + ",3200,'r7.log')"
+}
+
+test "doneAt R7 P1-1a: v13 direct endTurn without listener persists 1/9000 across one, thread, conv, missing" (w : World) {
+  station_sys::set_world(w)
+  for kind in ["one", "thread", "conv", "missing"] {
+    let (dir, db) = zr_setup("r7-p11a-" + kind)
+    let (k, id, _) = if kind == "one" { da_seed_ext_active(db, "x", "old-x"); ("x", "x", "") } else { r7_group(db, kind) }
+    r7_sql(db, "ALTER TABLE sessions DROP COLUMN done_at;ALTER TABLE sessions DROP COLUMN base_done;ALTER TABLE threads DROP COLUMN done_at;ALTER TABLE threads DROP COLUMN base_done")
+    debug_assert(station_store::ensure_done_at_columns(db).is_ok(), "migrate")
+    let ev = r7_ev(dir, db)
+    debug_assert(ev.shared.told.is_none() && ev.shared.seen_active_v13.length() == 0, "pre")
+    let c = r7_end(db, dir, k, 9000L)
+    ev.changed(c, now_ms=9000L)
+    debug_assert(r7_db_pair(db, k) == (Some(1L), Some(9000L)), kind + " persisted before listen")
+    r7_listen(ev, db, 12000L)
+    debug_assert(r7_db_pair(db, k) == (Some(1L), Some(9000L)), kind + " preserved after listen")
+    debug_assert(readops_chats::row_done_at(da_find_row(ev, id).unwrap_or(base_codec::json_null())) == Some(9000L), kind + " told=done/9000")
+    db.close()
+  }
+}
+
+test "doneAt R7 P1-1b: cold baseline never stamps read time or overlays stale rows" (w : World) {
+  station_sys::set_world(w)
+  for order in ["notify-first", "reply-first", "no-change"] {
+    let (dir, db) = zr_setup("r7-p11b-" + order)
+    da_seed_ext_active(db, "x", "old-x")
+    let ev = r7_ev(dir, db)
+    let snap = r7_begin(ev, db, 5000L)
+    let changes = if order != "no-change" { r7_end(db, dir, "x", 7000L) } else { [] }
+    if order == "notify-first" { ev.changed(changes, now_ms=7000L) }
+    r7_deliver(ev, snap, 8000L)
+    let cold = da_find_row(ev, "x").unwrap_or(base_codec::json_null())
+    debug_assert(!readops_chats::shared_row_is_done(cold) && base_codec::json_get(cold, "doneAt").is_none(), order + " cold must be active/-")
+    if order == "reply-first" {
+      debug_assert(r7_db_pair(db, "x") == (Some(0L), None), "reply-first cold must not stamp 8000")
+      ev.changed(changes, now_ms=7000L)
+    }
+    r7_drain(ev, db, 9100L)
+    if order == "no-change" {
+      debug_assert(r7_db_pair(db, "x") == (Some(0L), None), "no-change stays 0/NULL")
+    } else {
+      debug_assert(r7_db_pair(db, "x") == (Some(1L), Some(7000L)), order + " settles to 1/7000")
+      debug_assert(readops_chats::row_done_at(da_find_row(ev, "x").unwrap_or(base_codec::json_null())) == Some(7000L), order + " told=done/7000")
+    }
+    db.close()
+  }
+}
+
+test "doneAt R7 P1-2: cross-day lock retry keeps original event_ms and locked short job/watch/running stamp 7100" (w : World) {
+  station_sys::set_world(w)
+  // 1. Cross-day lock retry (sessions-only and both tables missing).
+  for scenario in ["sessions", "both"] {
+    let (dir, db) = zr_setup("r7-p12-day-" + scenario)
+    da_seed_ext_active(db, "x", "old-x")
+    r7_sql(db, "INSERT INTO turns(id,session_key,profile,kind,started_at) VALUES('old-home','home','cc','user',2000)")
+    r7_sql(db, "ALTER TABLE sessions DROP COLUMN base_done; ALTER TABLE sessions DROP COLUMN done_at")
+    if scenario == "both" {
+      r7_sql(db, "ALTER TABLE threads DROP COLUMN done_at; ALTER TABLE threads DROP COLUMN base_done")
+    }
+    let second = match sql_db::Db::attach(dir + "/s.db", wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+    let ev = r7_ev(dir, db)
+    r7_hold(second, fn() {
+      r7_listen(ev, db, 86398500L)
+      debug_assert(ev.shared.seen_active_v13.contains("s:x") && ev.shared.seen_active_v13.contains("t:1"), "saw active")
+    })
+    let c1 = r7_end(db, dir, "x", 86399800L)
+    let c2 = r7_end(db, dir, "home", 86399900L)
+    r7_hold(second, fn() {
+      ev.changed(c1, now_ms=86399800L)
+      ev.changed(c2, now_ms=86399900L)
+      r7_drain(ev, db, 86399950L)
+    })
+    ev.tick_done_retry(86404000L)
+    r7_drain(ev, db, 86404001L)
+    debug_assert(r7_db_pair(db, "x") == (Some(1L), Some(86399800L)), scenario + " x kept 86399800")
+    debug_assert(r7_db_pair(db, "home") == (Some(1L), Some(86399900L)), scenario + " home kept 86399900")
+    debug_assert(r7_clean(ev), scenario + " retry clean")
+    second.close()
+    db.close()
+  }
+  // 2. 1/6000 -> locked short job / watch / setRunning(true) at 7000 -> exit at 7100 -> 1/7100.
+  for kind in ["ordinary", "watch", "running"] {
+    let (dir, db) = zr_setup("r7-p12-busy-" + kind)
+    da_seed_ext_active(db, "x", "old-x")
+    let ev = r7_ev(dir, db)
+    let sp = StatusProcesses::new()
+    ev.status_procs = Some(sp)
+    let gen = register_read_status_procs(dir, sp)
+    r7_listen(ev, db, 5000L)
+    ev.changed(r7_end(db, dir, "x", 6000L), now_ms=6000L)
+    r7_drain(ev, db, 6100L)
+    debug_assert(r7_db_pair(db, "x") == (Some(1L), Some(6000L)), "initial 1/6000")
+    let second = match sql_db::Db::attach(dir + "/s.db", wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+    let c = if kind == "running" {
+      r7_run(db, dir, "x", true, 7000L)
+    } else {
+      r7_sql(second, r7_job_sql("later", "x", if kind == "watch" { 1 } else { 0 }))
+      [zr_sess("x")]
+    }
+    r7_hold(second, fn() {
+      ev.changed(c, now_ms=7000L)
+      debug_assert(ev.shared.seen_active_v13.contains("s:x") && ev.done_retry_has_work(), kind + " observed active")
+      r7_drain(ev, db, 7020L)
+    })
+    let mid = da_find_row(ev, "x").unwrap_or(base_codec::json_null())
+    debug_assert(!readops_chats::shared_row_is_done(mid), kind + " mid SSE is active")
+    let c2 = if kind == "running" {
+      r7_run(db, dir, "x", false, 7100L)
+    } else {
+      r7_sql(second, "UPDATE jobs SET state='exited', ended_at=7100 WHERE id='later'")
+      [zr_sess("x")]
+    }
+    ev.changed(c2, now_ms=7100L)
+    r7_drain(ev, db, 7130L)
+    ev.tick_done_retry(10000L)
+    r7_drain(ev, db, 10000L)
+    debug_assert(r7_db_pair(db, "x") == (Some(1L), Some(7100L)), kind + " settled to 1/7100")
+    debug_assert(readops_chats::row_done_at(da_find_row(ev, "x").unwrap_or(base_codec::json_null())) == Some(7100L), kind + " told=done/7100")
+    debug_assert(r7_clean(ev), kind + " clean")
+    unregister_read_status_procs(dir, gen)
+    second.close()
+    db.close()
+  }
+}
+
+test "doneAt R7 P1-3: compacted EventLog replay keeps explicit doneAt null after retitle" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db) = zr_setup("r7-p13-replay")
+  da_seed_ext_active(db, "x", "old-x")
+  r7_sql(db, "UPDATE sessions SET ws=NULL WHERE key='x'")
+  let ev = r7_ev(dir, db)
+  r7_listen(ev, db, 5000L)
+  ev.changed(r7_end(db, dir, "x", 6000L), now_ms=6000L)
+  r7_drain(ev, db, 6100L)
+  let last_number = ev.log.at()
+  ev.changed(r7_start(db, dir, "x", 7500L), now_ms=7500L)
+  r7_drain(ev, db, 7600L)
+  r7_sql(db, "UPDATE sessions SET title='later' WHERE key='x'")
+  ev.changed([zr_sess("x")], now_ms=7800L)
+  r7_drain(ev, db, 7900L)
+  let mb : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(16)
+  let out = match mb { Ok(b) => b; Err(e) => panic(e) }
+  let _ = ev.open_local("", Some(last_number), out)
+  let mut bytes = ""
+  while true {
+    match out.try_recv() {
+      Ok(Some(part)) => bytes += part
+      _ => break
+    }
+  }
+  debug_assert(bytes.contains("event: replay-end") && bytes.contains("event: chat-shared") && bytes.contains("later"), "replayed retitle")
+  debug_assert(bytes.contains("\"doneAt\":null"), "compacted replay must keep explicit doneAt:null")
+  debug_assert(base_codec::json_get(da_find_row(ev, "x").unwrap_or(base_codec::json_null()), "doneAt").is_none(), "canonical told omits doneAt")
+  // Re-entering done clears cleared_done_at and emits numeric timestamp.
+  ev.changed(r7_write(db, dir, "endTurn", [base_codec::json_str("new-x"), base_codec::json_str("ok"), base_codec::json_null(), base_codec::json_str("all_done"), base_codec::json_null(), base_codec::json_str("x")], 9000L), now_ms=9000L)
+  r7_drain(ev, db, 9100L)
+  debug_assert(readops_chats::row_done_at(da_find_row(ev, "x").unwrap_or(base_codec::json_null())) == Some(9000L), "re-done emits 9000")
+  debug_assert(!ev.shared.cleared_done_at.contains("x"), "cleared_done_at removed on numeric doneAt")
+  db.close()
+}
+
+test "doneAt R7 P1-4: anchorless external conv archive/delete removes ghost row and preserves unarchived members' doneAt" (w : World) {
+  station_sys::set_world(w)
+  // 1. Real archive_session + archive_change_rows removes missing-anchor row immediately.
+  {
+    let (dir, db) = zr_setup("r7-p14-archive")
+    let (k, id, s) = r7_group(db, "missing")
+    let ev = r7_ev(dir, db)
+    r7_listen(ev, db, 4000L)
+    ev.changed(r7_end(db, dir, k, 4500L), now_ms=4500L)
+    r7_drain(ev, db, 4600L)
+    let h = ev.log.at()
+    let outcome = match station_store::archive_session(db, s, 5200L) { Ok(o) => o; Err(e) => panic(e.message) }
+    let ch = archive_change_rows(outcome.threads, outcome.sessions, outcome.leaders, opened_parents=outcome.opened_parents)
+    ev.changed(ch, now_ms=5200L)
+    for mk in outcome.sessions { ev.changed([zr_sess(mk)], now_ms=5250L) }
+    r7_drain(ev, db, 5300L)
+    debug_assert(zr_removed_events_for(ev, h, id) == 1, "archive removes anchorless remote-c")
+    debug_assert(da_find_row(ev, id).is_none(), "no ghost remote-c in told")
+    db.close()
+  }
+  // 2. Delete last member of anchorless conv removes row immediately.
+  {
+    let (dir, db) = zr_setup("r7-p14-delete")
+    da_seed_ext_active(db, "only1", "old-only1")
+    r7_sql(db, "UPDATE sessions SET conv='remote-del' WHERE key='only1'")
+    let ev = r7_ev(dir, db)
+    r7_listen(ev, db, 4000L)
+    debug_assert(da_find_row(ev, "remote-del").is_some(), "added remote-del")
+    let h = ev.log.at()
+    r7_sql(db, "DELETE FROM turns WHERE session_key='only1'; DELETE FROM sessions WHERE key='only1'")
+    ev.changed([to([("type", base_codec::json_str("sessionRemoved")), ("key", base_codec::json_str("only1"))])], now_ms=5000L)
+    r7_drain(ev, db, 5100L)
+    debug_assert(zr_removed_events_for(ev, h, "remote-del") == 1, "delete removes anchorless remote-del")
+    debug_assert(da_find_row(ev, "remote-del").is_none(), "no ghost remote-del")
+    db.close()
+  }
+  // 3. Partial archive, primary delete, member reorder, and prearchived all preserve 1/5000 identically.
+  for kind in ["archived", "deleted", "missing", "prearchived"] {
+    let (dir, db) = zr_setup("r7-p14-canon-" + kind)
+    let (k, id, s) = r7_group(db, if kind == "missing" { "missing" } else { "conv" })
+    let ev = r7_ev(dir, db)
+    if kind == "prearchived" {
+      r7_sql(db, "UPDATE sessions SET archived_at=3800 WHERE key='s1'; UPDATE turns SET outcome=NULL, declared=NULL, ended_at=NULL WHERE session_key='s2'")
+    }
+    r7_listen(ev, db, 4000L)
+    let who = if kind == "prearchived" { s } else { k }
+    ev.changed(r7_end(db, dir, who, 5000L), now_ms=5000L)
+    r7_drain(ev, db, 5050L)
+    if kind == "archived" {
+      r7_sql(db, "UPDATE sessions SET archived_at=5400 WHERE key='s1'")
+    } else if kind == "deleted" {
+      r7_sql(db, "DELETE FROM turns WHERE session_key='s1'; DELETE FROM sessions WHERE key='s1'")
+    } else if kind == "missing" {
+      r7_sql(db, "UPDATE sessions SET created_at=0 WHERE key='s2'")
+    }
+    ev.changed([zr_sess(s)], now_ms=5500L)
+    r7_drain(ev, db, 5600L)
+    debug_assert(r7_db_pair(db, s) == (Some(1L), Some(5000L)), kind + " s2 keeps 1/5000")
+    debug_assert(readops_chats::row_done_at(r7_full(db, dir, id)) == Some(5000L), kind + " full=done/5000")
+    debug_assert(readops_chats::row_done_at(r7_full(db, dir, id, s)) == Some(5000L), kind + " scoped=done/5000")
+    debug_assert(readops_chats::row_done_at(da_find_row(ev, id).unwrap_or(base_codec::json_null())) == Some(5000L), kind + " told=done/5000")
+    db.close()
+  }
+}
+
+test "doneAt R7 P2-1 P2-2 P2-3: shared process/opener parity, boolean pending clears queued, jobs query stays O(1)" (w : World) {
+  station_sys::set_world(w)
+  // P2-1a: status_procs registered + sessions.running=1 agrees between shared_rows and done_targets_state.
+  {
+    let (dir, db) = zr_setup("r7-p21-run")
+    da_seed_ext_active(db, "x", "old-x")
+    let _ = r7_end(db, dir, "x", 3500L)
+    r7_sql(db, "UPDATE sessions SET base_done=1, done_at=3500 WHERE key='x'")
+    let ev = r7_ev(dir, db)
+    let sp = StatusProcesses::new()
+    ev.status_procs = Some(sp)
+    let gen = register_read_status_procs(dir, sp)
+    r7_listen(ev, db, 5000L)
+    ev.changed(r7_run(db, dir, "x", true, 6000L), now_ms=6000L)
+    r7_drain(ev, db, 6100L)
+    debug_assert(r7_db_pair(db, "x") == (Some(0L), None), "db=0/NULL while running=1")
+    debug_assert(!readops_chats::shared_row_is_done(da_find_row(ev, "x").unwrap_or(base_codec::json_null())), "shared row active while running=1")
+    ev.changed(r7_run(db, dir, "x", false, 7000L), now_ms=7000L)
+    r7_drain(ev, db, 7100L)
+    debug_assert(r7_db_pair(db, "x") == (Some(1L), Some(7000L)), "db=1/7000 after running=0")
+    unregister_read_status_procs(dir, gen)
+    db.close()
+  }
+  // P2-1b: mixed opener.led matches first-opener rule in both persistence and shared_rows.
+  {
+    let (dir, db) = zr_setup("r7-p21-opener")
+    let _ = r7_group(db, "thread")
+    let _ = r7_end(db, dir, "home", 5000L)
+    r7_sql(db, "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(1,1,'message','1.1','agent','home','pick','{\"type\":\"options\",\"options\":[{\"label\":\"A\"}]}',5200)")
+    if let Err(readops_core::ReadError::Refused(503, msg)) = readops_core::pending_card_number(db, base_codec::json_int64(1L)) {
+      debug_assert(bring_on(ReadConn::of(db), msg, host_runtime::CancelToken::new(), None) is Ok(true), "index card")
+    }
+    r7_sql(db, "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,led,state,created_at) VALUES('','home','','there','k1',0,'all_done',1),('','s2','','there','k2',1,'all_done',2); UPDATE threads SET base_done=0 WHERE id=1")
+    let ev = r7_ev(dir, db)
+    ev.changed([zr_sess("s2")], now_ms=5300L)
+    debug_assert(r7_db_pair(db, "home") == (Some(0L), None), "mixed opener led=0 keeps card blocking persistence")
+    debug_assert(!readops_chats::shared_row_is_done(r7_full(db, dir, "home")), "mixed opener shared row active")
+    db.close()
+  }
+  // P2-2: boolean pending:true clears real queued delivery; ack without delivery keeps done_at.
+  for mode in ["boolean", "ack-no-delivery"] {
+    let (dir, db) = zr_setup("r7-p22-" + mode)
+    r7_sql(db, "UPDATE threads SET base_done=1, done_at=4567 WHERE id=1")
+    let ev = r7_ev(dir, db)
+    r7_listen(ev, db, 5000L)
+    if mode != "ack-no-delivery" {
+      r7_sql(db, "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,1,'message','1.0','person','lin@example.com','queued',5500); INSERT INTO deliveries(thread,n,session) VALUES(1,1,'home')")
+    }
+    ev.changed([to([("type", base_codec::json_str("session")), ("key", base_codec::json_str("home")), ("pending", base_codec::json_bool(true))])], now_ms=6000L)
+    r7_drain(ev, db, 6100L)
+    if mode == "ack-no-delivery" {
+      debug_assert(r7_db_pair(db, "home") == (Some(1L), Some(4567L)), "ack without delivery preserves 1/4567")
+    } else {
+      debug_assert(r7_db_pair(db, "home") == (Some(0L), None), "boolean pending:true clears real queued delivery")
+    }
+    db.close()
+  }
+  // P2-3: single-group reconcile_done_targets stays O(1) with 2,000 unrelated running jobs.
+  {
+    let (dir, db) = zr_setup("r7-p23-jobs")
+    da_seed_ext_active(db, "x", "old-x")
+    let ev = r7_ev(dir, db)
+    ev.changed([zr_sess("x")], now_ms=8000L)
+    r7_sql(db, "WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<2000) INSERT INTO jobs(id,session_key,name,command,cwd,token,state,watch,started_at,log) SELECT 'g'||n,'there','other'||n,'true','/w','tokg'||n,'running',0,n,'log' FROM ids")
+    let mut jobs_steps = 0
+    db.set_query_observer(Some(fn(q : String, _params : Array[base_codec::Json], _n : Int, vm : Int) -> Unit {
+      if q.contains("FROM jobs") { jobs_steps += vm }
+    }))
+    let (bad, _) = ev.reconcile_done_targets(["x"], [], now_ms=9000L)
+    db.set_query_observer(None)
+    debug_assert(!bad, "reconcile ok")
+    debug_assert(jobs_steps < 200, "jobs query must stay O(1) with 2000 unrelated jobs, got " + jobs_steps.to_string())
+    db.close()
+  }
+}
+
+fn r8_local_bytes(ev : MemberEvents, since : String) -> String {
+  let mb : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(256)
+  let out = match mb { Ok(b) => b; Err(e) => panic(e) }
+  let _ = ev.open_local("", Some(since), out)
+  let mut bytes = ""
+  while true {
+    match out.try_recv() {
+      Ok(Some(part)) => bytes += part
+      _ => break
+    }
+  }
+  bytes
+}
+
+fn r8_log_text(ev : MemberEvents, since : String) -> String {
+  let mut s = ""
+  for e in ev.log.after(since) { s += e.text }
+  s
+}
+
+fn r8_settle_sessions(ev : MemberEvents) -> Unit {
+  ev.shared.sessions.reading = false
+  ev.shared.sessions.inflight_done = None
+  ev.shared.sessions.inflight_cancel = None
+}
+
+test "doneAt R8 P1-1: SHARED_ROW_VERSION is 9 and rowVersion 8 handover triggers full rebuild" (w : World) {
+  station_sys::set_world(w)
+  debug_assert(SHARED_ROW_VERSION == 9, "SHARED_ROW_VERSION must be 9 after #18725 occupied 8")
+  let (dir, db) = zr_setup("r8-p11-ver9")
+  let before = open_member_events(dir, db, None)
+  let now = events_now()
+  let shared = to([
+    ("rowVersion", base_codec::json_int(8)),
+    ("rows", base_codec::json_arr([base_codec::json_arr([base_codec::json_str("s1"), base_codec::json_str("{\"id\":\"s1\"}")])])),
+    ("until", base_codec::json_int64(now + 60000L)),
+  ])
+  let handed = to([
+    ("pid", base_codec::json_int(999)),
+    ("at", base_codec::json_int64(now)),
+    ("log", before.log.kept_json()),
+    ("shared", shared),
+  ])
+  debug_assert(station_sys::mkdir_p(dir + "/run"), "mkdir run")
+  debug_assert(station_sys::write_file_atomic(dir + "/run/events.json", base_codec::json_stringify(handed).to_bytes()), "write handed")
+  let ev = open_member_events(dir, db, Some(999L))
+  debug_assert(ev.shared.told.is_some(), "rowVersion 8 handover loads prior told snapshot")
+  debug_assert(ev.shared.pending_whole, "rowVersion 8 handover must mark pending_whole for rebuild")
+  db.close()
+}
+
+test "doneAt R8 P1-2: cold baseline race never leaves seen_active_v13 to overwrite settled done_at" (w : World) {
+  station_sys::set_world(w)
+  for kind in ["one", "thread"] {
+    let (dir, db) = zr_setup("r8-stale-" + kind)
+    let k = if kind == "one" { da_seed_ext_active(db, "x", "old-x"); "x" } else { r7_sql(db, "INSERT INTO turns(id,session_key,profile,kind,started_at) VALUES('old-home','home','cc','user',2000)"); "home" }
+    let seen_key = if kind == "one" { "s:x" } else { "t:1" }
+    let ev = r7_ev(dir, db)
+    let snap = r7_begin(ev, db, 5000L)
+    ev.changed(r7_end(db, dir, k, 7000L), now_ms=7000L)
+    debug_assert(r7_db_pair(db, k) == (Some(1L), Some(7000L)), kind + " endTurn lands 1/7000")
+    r7_deliver(ev, snap, 8000L)
+    debug_assert(!ev.shared.seen_active_v13.contains(seen_key), kind + " no stale seen_active_v13 after baseline")
+    r7_drain(ev, db, 8100L)
+    debug_assert(r7_db_pair(db, k) == (Some(1L), Some(7000L)), kind + " settled stays 1/7000")
+    if kind == "one" {
+      r7_sql(db, "UPDATE sessions SET title='renamed' WHERE key='x'")
+      ev.changed([zr_sess("x")], now_ms=10000L)
+    } else {
+      r7_sql(db, "UPDATE threads SET title='renamed' WHERE id=1")
+      ev.changed([to([("type", base_codec::json_str("thread")), ("id", base_codec::json_int64(1L))])], now_ms=10000L)
+    }
+    r7_drain(ev, db, 10100L)
+    debug_assert(r7_db_pair(db, k) == (Some(1L), Some(7000L)), kind + " retitle preserves 1/7000")
+    debug_assert(readops_chats::row_done_at(da_find_row(ev, k).unwrap_or(base_codec::json_null())) == Some(7000L), kind + " told keeps 7000")
+    debug_assert(!ev.shared.seen_active_v13.contains(seen_key), kind + " seen_active_v13 stays empty")
+    db.close()
+  }
+}
+
+test "doneAt R8 P1-3: lock retry preserves earliest event_ms across unrelated unlocked and locked retitles" (w : World) {
+  station_sys::set_world(w)
+  for mode in ["next-unlocked", "next-locked", "control-retry-only"] {
+    let (dir, db) = zr_setup("r8-retry-" + mode)
+    da_seed_ext_active(db, "x", "old-x")
+    let second = match sql_db::Db::attach(dir + "/s.db", wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+    let ev = r7_ev(dir, db)
+    r7_listen(ev, db, 5000L)
+    let c = r7_end(db, dir, "x", 86399800L)
+    r7_hold(second, fn() { ev.changed(c, now_ms=86399800L) })
+    debug_assert(ev.shared.done_retry_event_ms.get("s:x") == Some(86399800L), mode + " saved initial event_ms")
+    if mode == "next-unlocked" {
+      r7_sql(db, "UPDATE sessions SET title='renamed' WHERE key='x'")
+      ev.changed([zr_sess("x")], now_ms=86404000L)
+    } else if mode == "next-locked" {
+      r7_sql(db, "UPDATE sessions SET title='renamed' WHERE key='x'")
+      r7_hold(second, fn() { ev.changed([zr_sess("x")], now_ms=86404000L) })
+      debug_assert(ev.shared.done_retry_event_ms.get("s:x") == Some(86399800L), mode + " keeps earliest event_ms")
+    }
+    ev.tick_done_retry(86409000L, force=true)
+    r7_drain(ev, db, 86409001L)
+    debug_assert(r7_db_pair(db, "x") == (Some(1L), Some(86399800L)), mode + " final keeps 86399800")
+    debug_assert(r7_clean(ev), mode + " retry state clean")
+    second.close()
+    db.close()
+  }
+}
+
+test "doneAt R8 P1-4: explicit doneAt null survives hot restart handover and compacted EventLog replay" (w : World) {
+  station_sys::set_world(w)
+  for mode in ["same-process", "hot-restart"] {
+    let (dir, db) = zr_setup("r8-ho-" + mode)
+    da_seed_ext_active(db, "x", "old-x")
+    r7_sql(db, "UPDATE sessions SET ws=NULL WHERE key='x'")
+    let ev = r7_ev(dir, db)
+    r7_listen(ev, db, 5000L)
+    ev.changed(r7_end(db, dir, "x", 6000L), now_ms=6000L)
+    r7_drain(ev, db, 6100L)
+    let c0 = ev.log.at()
+    ev.changed(r7_start(db, dir, "x", 7500L), now_ms=7500L)
+    r7_drain(ev, db, 7600L)
+    let ev2 = if mode == "hot-restart" {
+      r8_settle_sessions(ev)
+      ev.listened = events_now()
+      ev.drain_shared_for_handover(limit_ms=200L)
+      r8_settle_sessions(ev)
+      ev.hand_over()
+      let e2 = open_member_events(dir, db, None)
+      let (pool, box) = test_events_pool_box()
+      attach_test_lane(e2, pool, box)
+      e2
+    } else {
+      ev
+    }
+    debug_assert(ev2.shared.told.is_some(), mode + " told restored")
+    debug_assert(ev2.shared.cleared_done_at.contains("x"), mode + " cleared_done_at preserved")
+    r7_sql(db, "UPDATE sessions SET title='later' WHERE key='x'")
+    ev2.changed([zr_sess("x")], now_ms=8000L)
+    r7_drain(ev2, db, 8100L)
+    let bytes = r8_local_bytes(ev2, c0)
+    debug_assert(bytes.contains("later"), mode + " replay contains retitle")
+    debug_assert(bytes.contains("\"doneAt\":null"), mode + " replay preserves explicit doneAt:null")
+    debug_assert(r7_db_pair(db, "x") == (Some(0L), None), mode + " db remains 0/NULL")
+    db.close()
+  }
+}
+
+test "doneAt R8 P2-5: unarchiving conv member archived while active preserves existing group done_at" (w : World) {
+  station_sys::set_world(w)
+  for kind in ["conv", "missing"] {
+    let (dir, db) = zr_setup("r8-unarch-" + kind)
+    let (k, id, s) = r7_group(db, kind)
+    let ev = r7_ev(dir, db)
+    r7_listen(ev, db, 4000L)
+    ev.changed(r7_start(db, dir, s, 4200L), now_ms=4200L)
+    r7_drain(ev, db, 4210L)
+    r7_sql(db, "UPDATE sessions SET archived_at=4300 WHERE key='" + s + "'; UPDATE turns SET ended_at=4300, outcome='aborted' WHERE session_key='" + s + "' AND ended_at IS NULL")
+    ev.changed([zr_sess(s)], now_ms=4300L)
+    r7_drain(ev, db, 4310L)
+    ev.changed(r7_end(db, dir, k, 5000L), now_ms=5000L)
+    r7_drain(ev, db, 5010L)
+    debug_assert(r7_db_pair(db, k) == (Some(1L), Some(5000L)), kind + " s1 stamped 1/5000")
+    r7_sql(db, "UPDATE sessions SET archived_at=NULL WHERE key='" + s + "'")
+    ev.changed([zr_sess(s)], now_ms=6000L)
+    r7_drain(ev, db, 6010L)
+    debug_assert(r7_db_pair(db, k) == (Some(1L), Some(5000L)), kind + " s1 preserved 1/5000 after unarchive")
+    debug_assert(r7_db_pair(db, s) == (Some(1L), Some(5000L)), kind + " restored s2 synced to 1/5000")
+    debug_assert(readops_chats::row_done_at(da_find_row(ev, id).unwrap_or(base_codec::json_null())) == Some(5000L), kind + " told preserves 5000")
+    db.close()
+  }
+}
+
+test "doneAt R8 P2-6: deleting thread guest membership never emits chat-shared-removed for the thread row" (w : World) {
+  station_sys::set_world(w)
+  for step in ["del-all", "del-session-only", "del-membership-only", "noop-change"] {
+    let (dir, db) = zr_setup("r8-scope2-" + step)
+    let (_, _, s) = r7_group(db, "thread")
+    let ev = r7_ev(dir, db)
+    r7_listen(ev, db, 4000L)
+    let h = ev.log.at()
+    if step == "del-all" {
+      r7_sql(db, "DELETE FROM thread_sessions WHERE session='s2'; DELETE FROM turns WHERE session_key='s2'; DELETE FROM sessions WHERE key='s2'")
+    } else if step == "del-session-only" {
+      r7_sql(db, "DELETE FROM turns WHERE session_key='s2'; DELETE FROM sessions WHERE key='s2'")
+    } else if step == "del-membership-only" {
+      r7_sql(db, "DELETE FROM thread_sessions WHERE session='s2'")
+    }
+    ev.changed([zr_sess(s)], now_ms=5000L)
+    r7_drain(ev, db, 5050L)
+    debug_assert(!r8_log_text(ev, h).contains("chat-shared-removed"), step + " must not remove thread row")
+    debug_assert(da_find_row(ev, "home").is_some(), step + " home thread remains in told")
+    db.close()
+  }
+}
+
+test "doneAt R8 P2-7: job_committed on thread member leaves zero stale seen_active_v13 entries" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db) = zr_setup("r8-p27-job-thread")
+  let (_, _, s) = r7_group(db, "thread")
+  r7_sql(db, r7_job_sql("jt1", s, 0))
+  let ev = r7_ev(dir, db)
+  r7_listen(ev, db, 4000L)
+  r7_sql(db, "UPDATE jobs SET state='exited', ended_at=4500 WHERE id='jt1'")
+  ev.job_committed("jt1", prev_running=Some(true))
+  debug_assert(!ev.shared.seen_active_v13.contains("s:" + s), "thread member job_committed does not leak s:<guest>")
+  r7_drain(ev, db, 4600L)
+  ev.changed(r7_end(db, dir, "home", 5000L), now_ms=5000L)
+  r7_drain(ev, db, 5100L)
+  debug_assert(r7_db_pair(db, "home") == (Some(1L), Some(5000L)), "thread settles to 1/5000")
+  debug_assert(!ev.shared.seen_active_v13.contains("t:1") && !ev.shared.seen_active_v13.contains("s:" + s), "seen_active_v13 fully cleared")
+  db.close()
+}

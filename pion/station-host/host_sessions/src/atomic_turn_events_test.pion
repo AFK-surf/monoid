@@ -43,7 +43,7 @@ fn atomic_turn_snapshots(w : World, combined : Bool, split : Bool) -> Array[(Str
       let msg = match admin.try_recv() { Ok(Some(m)) => m; _ => break }
       if msg.name != "changes" { continue }
       match base_codec::json_parse(msg.data) {
-        Ok(Arr(rows)) => ev.changed(rows)
+        Ok(Arr(rows)) => ev.changed(rows, now_ms=now)
         _ => panic("bad changes")
       }
       count += 1
@@ -68,8 +68,11 @@ fn atomic_turn_snapshots(w : World, combined : Bool, split : Bool) -> Array[(Str
           job.execute(ReadConn::of(db), now)
           match box.try_recv() {
             Ok(Some(Request::SharedOfRead(done))) if done.ok => {
-              latest_shared = done.body
-              ev.shared_read_done(done, fn(_) { None }, fn(_) { () })
+              ev.shared_read_done(done, fn(_) { None }, fn(_) { () }, now_ms=now)
+              latest_shared = match ev.shared.told {
+                Some(m) => m.get("s1").unwrap_or("")
+                None => ""
+              }
             }
             _ => panic("shared read failed")
           }

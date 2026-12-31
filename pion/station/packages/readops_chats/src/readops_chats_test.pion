@@ -668,3 +668,230 @@ test "readops_core::message_view and readops_views entry emit agyText when non-e
   assert(base_codec::json_eq(readops_core::json_val_or_null(msg, "agyText"), base_codec::json_str("hello-agy")))
   assert(base_codec::json_eq(readops_core::json_val_or_null(msg, "text"), base_codec::json_str("")))
 }
+
+test "doneAt helpers: shared_row_is_done matches 1A global base state and guards all_done on open turn" {
+  let done_agent = fn(key : String) -> base_codec::Json {
+    base_codec::json_obj([
+      ("key", base_codec::json_str(key)),
+      ("process", base_codec::json_str("cold")),
+      ("pending", base_codec::json_int(0)),
+      ("lastTurn", base_codec::json_obj([
+        ("declared", base_codec::json_str("final")),
+        ("ending", base_codec::json_str("all_done")),
+        ("outcome", base_codec::json_str("ok")),
+        ("endedAt", base_codec::json_int(2000)),
+      ])),
+    ])
+  }
+  let row_with = fn(agents : Array[base_codec::Json], extra : Array[(String, base_codec::Json)]) -> base_codec::Json {
+    let fs : Array[(String, base_codec::Json)] = [("id", base_codec::json_str("s1")), ("agents", base_codec::json_arr(agents))]
+    for kv in extra { fs.push(kv) }
+    base_codec::json_obj(fs)
+  }
+
+  // Completed single agent -> done.
+  assert(shared_row_is_done(row_with([done_agent("s1")], [])))
+  // Empty / missing agents -> working (not done).
+  assert(!shared_row_is_done(row_with([], [])))
+  assert(!shared_row_is_done(base_codec::json_obj([("id", base_codec::json_str("s1"))])))
+
+  // Critical guard (connects_live / link_rooms): declared='all_done' while turn still open (endedAt: null, outcome: null).
+  let open_all_done = base_codec::json_obj([
+    ("key", base_codec::json_str("s1")),
+    ("process", base_codec::json_str("cold")),
+    ("pending", base_codec::json_int(0)),
+    ("lastTurn", base_codec::json_obj([
+      ("declared", base_codec::json_str("final")),
+      ("ending", base_codec::json_str("all_done")),
+      ("outcome", base_codec::json_null()),
+      ("endedAt", base_codec::json_null()),
+    ])),
+  ])
+  assert(!shared_row_is_done(row_with([open_all_done], [])))
+
+  // Running process (even with quiet_running_agents stripped lastTurn) -> not done.
+  let running_quiet = base_codec::json_obj([
+    ("key", base_codec::json_str("s1")),
+    ("process", base_codec::json_str("running")),
+    ("pending", base_codec::json_int(0)),
+    ("lastTurn", base_codec::json_obj([
+      ("declared", base_codec::json_null()),
+      ("outcome", base_codec::json_null()),
+      ("endedAt", base_codec::json_null()),
+    ])),
+  ])
+  assert(!shared_row_is_done(row_with([running_quiet], [])))
+
+  // Multi-agent: one done, one running / queued / waiting / waitingAsync -> not done.
+  let queued = base_codec::json_obj([
+    ("key", base_codec::json_str("s2")),
+    ("process", base_codec::json_str("cold")),
+    ("pending", base_codec::json_int(1)),
+    ("lastTurn", base_codec::json_obj([
+      ("outcome", base_codec::json_str("ok")),
+      ("endedAt", base_codec::json_int(2000)),
+    ])),
+  ])
+  assert(!shared_row_is_done(row_with([done_agent("s1"), queued], [])))
+
+  let waiting_turn = base_codec::json_obj([
+    ("key", base_codec::json_str("s2")),
+    ("process", base_codec::json_str("cold")),
+    ("pending", base_codec::json_int(0)),
+    ("lastTurn", base_codec::json_obj([
+      ("declared", base_codec::json_str("waiting")),
+      ("ending", base_codec::json_str("waiting")),
+      ("outcome", base_codec::json_str("ok")),
+      ("endedAt", base_codec::json_int(2000)),
+    ])),
+  ])
+  assert(!shared_row_is_done(row_with([done_agent("s1"), waiting_turn], [])))
+
+  let waiting_async = base_codec::json_obj([
+    ("key", base_codec::json_str("s2")),
+    ("process", base_codec::json_str("cold")),
+    ("pending", base_codec::json_int(0)),
+    ("waitingAsync", base_codec::json_bool(true)),
+    ("lastTurn", base_codec::json_obj([
+      ("declared", base_codec::json_str("final")),
+      ("outcome", base_codec::json_str("ok")),
+      ("endedAt", base_codec::json_int(2000)),
+    ])),
+  ])
+  assert(!shared_row_is_done(row_with([done_agent("s1"), waiting_async], [])))
+
+  // session_cap pause stays queued -> not done.
+  let cap_queued = base_codec::json_obj([
+    ("key", base_codec::json_str("s1")),
+    ("process", base_codec::json_str("cold")),
+    ("pending", base_codec::json_int(0)),
+    ("lastTurn", base_codec::json_obj([
+      ("outcome", base_codec::json_str("failed")),
+      ("detail", base_codec::json_str("other: session_cap")),
+      ("endedAt", base_codec::json_int(2000)),
+    ])),
+  ])
+  assert(!shared_row_is_done(row_with([cap_queued], [])))
+
+  // Active watch -> not done.
+  let watching = base_codec::json_obj([
+    ("key", base_codec::json_str("s1")),
+    ("process", base_codec::json_str("cold")),
+    ("pending", base_codec::json_int(0)),
+    ("watch", base_codec::json_obj([("names", base_codec::json_arr([base_codec::json_str("ci")]))])),
+    ("lastTurn", base_codec::json_obj([
+      ("declared", base_codec::json_str("final")),
+      ("outcome", base_codec::json_str("ok")),
+      ("endedAt", base_codec::json_int(2000)),
+    ])),
+  ])
+  assert(!shared_row_is_done(row_with([watching], [])))
+
+  // Retried-by-itself start failure stays waiting -> not done.
+  let retrying_fail = base_codec::json_obj([
+    ("key", base_codec::json_str("s1")),
+    ("process", base_codec::json_str("cold")),
+    ("startFailed", base_codec::json_bool(true)),
+    ("pending", base_codec::json_int(1)),
+    ("lastTurn", base_codec::json_obj([
+      ("declared", base_codec::json_str("waiting")),
+      ("outcome", base_codec::json_str("failed")),
+      ("detail", base_codec::json_str("network: reset")),
+      ("endedAt", base_codec::json_int(2000)),
+    ])),
+  ])
+  assert(!shared_row_is_done(row_with([retrying_fail], [])))
+
+  // Non-retrying start failure is global `done` (viewer-specific need_human never writes global doneAt).
+  let hard_fail_start = base_codec::json_obj([
+    ("key", base_codec::json_str("s1")),
+    ("process", base_codec::json_str("cold")),
+    ("startFailed", base_codec::json_bool(true)),
+    ("pending", base_codec::json_int(1)),
+    ("lastTurn", base_codec::json_obj([
+      ("outcome", base_codec::json_str("failed")),
+      ("detail", base_codec::json_str("auth: denied")),
+      ("endedAt", base_codec::json_int(2000)),
+    ])),
+  ])
+  assert(shared_row_is_done(row_with([hard_fail_start], [])))
+
+  // Open card / decision / need -> not done; dismissed card -> done; led sub-chat ignores open ask.
+  let open_card = base_codec::json_obj([
+    ("seq", base_codec::json_int(3)),
+    ("card", base_codec::json_obj([("type", base_codec::json_str("options"))])),
+  ])
+  let dismissed_card = base_codec::json_obj([
+    ("seq", base_codec::json_int(3)),
+    ("dismissed", base_codec::json_bool(true)),
+    ("card", base_codec::json_obj([("type", base_codec::json_str("options"))])),
+  ])
+  let open_need = base_codec::json_obj([
+    ("seq", base_codec::json_int(4)),
+    ("message", base_codec::json_obj([("text", base_codec::json_str("help"))])),
+  ])
+  assert(!shared_row_is_done(row_with([done_agent("s1")], [("card", open_card)])))
+  assert(shared_row_is_done(row_with([done_agent("s1")], [("card", dismissed_card)])))
+  assert(!shared_row_is_done(row_with([done_agent("s1")], [("need", open_need)])))
+  assert(shared_row_is_done(row_with([done_agent("s1")], [
+    ("opener", base_codec::json_obj([("led", base_codec::json_bool(true))])),
+    ("card", open_card),
+  ])))
+
+  // Active led child -> not done; inactive or non-led child -> done.
+  assert(!shared_row_is_done(row_with([done_agent("s1")], [
+    ("opened", base_codec::json_arr([base_codec::json_obj([("led", base_codec::json_bool(true)), ("active", base_codec::json_bool(true))])])),
+  ])))
+  assert(shared_row_is_done(row_with([done_agent("s1")], [
+    ("opened", base_codec::json_arr([
+      base_codec::json_obj([("led", base_codec::json_bool(true)), ("active", base_codec::json_bool(false))]),
+      base_codec::json_obj([("led", base_codec::json_bool(false)), ("active", base_codec::json_bool(true))]),
+    ])),
+  ])))
+
+  // push_done_at and row_done_at accept only non-negative safe integers.
+  let out : Array[(String, base_codec::Json)] = []
+  push_done_at(out, base_codec::json_null())
+  push_done_at(out, base_codec::json_num(-1.0))
+  push_done_at(out, base_codec::json_num(12.5))
+  push_done_at(out, base_codec::json_str("1000"))
+  assert(out.length() == 0)
+  push_done_at(out, base_codec::json_int64(1700000000123L))
+  assert(out.length() == 1 && out[0].0 == "doneAt")
+  assert(row_done_at(base_codec::json_obj(out)) == Some(1700000000123L))
+  assert(row_done_at(base_codec::json_obj([("doneAt", base_codec::json_null())])) is None)
+}
+
+test "doneAt R6: conv_of_row, sort_conv_members, and pick_external_anchor_row" {
+  let row_of = fn(key : String, conv : String, created_at : Int) -> Map[String, base_codec::Json] {
+    let r : Map[String, base_codec::Json] = Map::new()
+    r.set("key", base_codec::json_str(key))
+    r.set("conv", if conv == "" { base_codec::json_null() } else { base_codec::json_str(conv) })
+    r.set("created_at", base_codec::json_int(created_at))
+    r
+  }
+  let s1 = row_of("s1", "s1", 200)
+  let s2 = row_of("s2", "s1", 100)
+  let s3 = row_of("s3", "", 300)
+  assert(conv_of_row(s1) == "s1")
+  assert(conv_of_row(s2) == "s1")
+  assert(conv_of_row(s3) == "s3")
+  let all : Map[String, Map[String, base_codec::Json]] = Map::new()
+  all.set("s1", s1)
+  all.set("s2", s2)
+  let shown : Map[String, Map[String, base_codec::Json]] = Map::new()
+  shown.set("s2", s2)
+  let sorted = sort_conv_members(["s1", "s2"], all)
+  assert(sorted.length() == 2 && sorted[0] == "s2" && sorted[1] == "s1")
+  let key_of = fn(m : Map[String, base_codec::Json]) -> String {
+    match readops_core::field(m, "key") { base_codec::Json::Str(s) => s; _ => "" }
+  }
+  // Canonical anchor row in `all` wins over `ms[0]` in `shown` when anchor is archived.
+  let picked_all = pick_external_anchor_row("s1", sorted, shown, all)
+  assert(key_of(picked_all) == "s1")
+  // Anchorless conv falls back to `ms[0]` in `shown`.
+  let all_gone : Map[String, Map[String, base_codec::Json]] = Map::new()
+  all_gone.set("s2", s2)
+  let picked_ax = pick_external_anchor_row("gone", ["s2"], shown, all_gone)
+  assert(key_of(picked_ax) == "s2")
+}

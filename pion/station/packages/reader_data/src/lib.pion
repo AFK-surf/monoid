@@ -237,6 +237,7 @@ pub fn Reader::answer_in_result(
   op : String,
   ask : base_codec::Json,
   signals : readops_core::ReadSignals,
+  shared_meta_out : Option[Array[readops_chats::SharedRowMeta]] = None,
 ) -> Result[ReadResult, readops_core::ReadError] {
   let args = readops_core::json_val_or_null(ask, "args")
   match op {
@@ -265,7 +266,7 @@ pub fn Reader::answer_in_result(
       }
     }
     _ => {
-      match self.answer_in(db, op, ask, signals) {
+      match self.answer_in(db, op, ask, signals, shared_meta_out=shared_meta_out) {
         Ok(j) => Ok(ReadResult::JsonVal(j))
         Err(e) => Err(e)
       }
@@ -282,6 +283,7 @@ fn Reader::answer_in(
   op : String,
   ask : base_codec::Json,
   signals : readops_core::ReadSignals,
+  shared_meta_out : Option[Array[readops_chats::SharedRowMeta]] = None,
 ) -> Result[base_codec::Json, readops_core::ReadError] {
   let args = readops_core::json_val_or_null(ask, "args")
   match op {
@@ -311,7 +313,7 @@ fn Reader::answer_in(
     "recentChatList" => readops_core::recent_chat_list(db, args)
     "searchChatList" => readops_chats::search_chat_list(db, args)
     "threadList" => readops_chats::thread_list(db)
-    "sharedOf" => readops_chats::shared_of(db, self.client, self.data, self.sep, ask)
+    "sharedOf" => readops_chats::shared_of(db, self.client, self.data, self.sep, ask, meta_out=shared_meta_out)
     "sharedChats" => {
       let result = readops_chats::shared_chats(db, self.client, self.data, self.sep, ask)
       match result {

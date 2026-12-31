@@ -21,6 +21,254 @@ fn push_agent_agy_file(v : Array[(String, base_codec::Json)], row : Map[String, 
   }
 }
 
+pub struct SharedRowMeta {
+  pub id : String
+  pub is_thread : Bool
+  pub thread_id : Int64
+  pub session_key : String
+  pub done_at : Option[Int64]
+  pub base_done : Option[Int64]
+}
+
+fn json_int64_nonneg(v : Option[base_codec::Json]) -> Option[Int64] {
+  match v {
+    Some(base_codec::Json::Num(n, repr)) => {
+      if n != n.floor() || n < 0.0 || n > 9007199254740991.0 {
+        return None
+      }
+      if repr.length() > 0 {
+        match sql_db::parse_int64_strict(repr) {
+          Some(iv) => if iv >= 0L { Some(iv) } else { None }
+          None => Some(n.to_int64())
+        }
+      } else {
+        Some(n.to_int64())
+      }
+    }
+    _ => None
+  }
+}
+
+pub fn row_done_at(row : base_codec::Json) -> Option[Int64] {
+  json_int64_nonneg(readops_core::json_val(row, "doneAt"))
+}
+
+fn push_done_at(row : Array[(String, base_codec::Json)], v : base_codec::Json) -> Unit {
+  match json_int64_nonneg(Some(v)) {
+    Some(_) => row.push(("doneAt", v))
+    None => ()
+  }
+}
+
+fn sr_bool(j : base_codec::Json, k : String) -> Bool {
+  match readops_core::json_val(j, k) {
+    Some(base_codec::Json::Bool(b)) => b
+    _ => false
+  }
+}
+
+fn sr_str(j : base_codec::Json, k : String) -> String {
+  match readops_core::json_val(j, k) {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+}
+
+fn sr_is_obj(v : Option[base_codec::Json]) -> Bool {
+  match v {
+    Some(base_codec::Json::Obj(_)) => true
+    _ => false
+  }
+}
+
+fn sr_is_led_subchat(row : base_codec::Json) -> Bool {
+  match readops_core::json_val(row, "opener") {
+    Some(op) => sr_bool(op, "led")
+    None => false
+  }
+}
+
+fn sr_has_active_watch(agents : Array[base_codec::Json]) -> Bool {
+  for a in agents {
+    match readops_core::json_val(a, "watch") {
+      Some(w) => match readops_core::json_val(w, "names") {
+        Some(base_codec::Json::Arr(ns)) => {
+          for n in ns {
+            if n is base_codec::Json::Str(_) { return true }
+          }
+        }
+        _ => ()
+      }
+      None => ()
+    }
+  }
+  false
+}
+
+fn sr_has_open_ask(row : base_codec::Json) -> Bool {
+  if sr_is_led_subchat(row) {
+    return false
+  }
+  match readops_core::json_val(row, "card") {
+    Some(c) => {
+      if json_int64_nonneg(readops_core::json_val(c, "seq")).is_some() && sr_is_obj(readops_core::json_val(c, "card")) {
+        return !sr_bool(c, "dismissed")
+      }
+    }
+    None => ()
+  }
+  match readops_core::json_val(row, "decision") {
+    Some(d) => {
+      if json_int64_nonneg(readops_core::json_val(d, "seq")).is_some() {
+        return !sr_bool(d, "dismissed")
+      }
+    }
+    None => ()
+  }
+  match readops_core::json_val(row, "need") {
+    Some(n) => {
+      if json_int64_nonneg(readops_core::json_val(n, "seq")).is_some() && sr_is_obj(readops_core::json_val(n, "message")) {
+        return true
+      }
+    }
+    None => ()
+  }
+  false
+}
+
+fn sr_leads_active(row : base_codec::Json) -> Bool {
+  match readops_core::json_val(row, "opened") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for x in xs {
+        if sr_bool(x, "led") && sr_bool(x, "active") { return true }
+      }
+      false
+    }
+    _ => false
+  }
+}
+
+fn sr_session_ending(a : base_codec::Json) -> Option[String] {
+  let turn = match readops_core::json_val(a, "lastTurn") {
+    Some(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs)
+    _ => return None
+  }
+  let said = match readops_core::json_val(turn, "ending") {
+    Some(base_codec::Json::Str(x)) => x
+    _ => match readops_core::json_val(turn, "declared") {
+      Some(base_codec::Json::Str(x)) => x
+      _ => return None
+    }
+  }
+  if said == "final" {
+    Some("all_done")
+  } else if said == "block" || said == "need_decision" {
+    Some("need_help")
+  } else {
+    Some(said)
+  }
+}
+
+fn sr_tried_again_by_itself(a : base_codec::Json) -> Bool {
+  let turn = match readops_core::json_val(a, "lastTurn") {
+    Some(t) => t
+    None => return false
+  }
+  let why = sr_str(turn, "detail")
+  sr_str(turn, "outcome") == "failed" &&
+  sr_session_ending(a) == Some("waiting") &&
+  (why.starts_with("network:") || why.starts_with("overloaded") || why.starts_with("borrow_not_lent:") || why.starts_with("exited_retry:"))
+}
+
+fn sr_failed_start(a : base_codec::Json) -> Bool {
+  if !sr_bool(a, "startFailed") || sr_tried_again_by_itself(a) {
+    return false
+  }
+  match json_int64_nonneg(readops_core::json_val(a, "pending")) {
+    Some(n) => n > 0L
+    None => false
+  }
+}
+
+fn sr_session_status(a : base_codec::Json) -> String {
+  if sr_str(a, "process") == "running" {
+    return "running"
+  }
+  if sr_failed_start(a) {
+    return "failed"
+  }
+  let turn_opt = match readops_core::json_val(a, "lastTurn") {
+    Some(base_codec::Json::Obj(fs)) => Some(base_codec::Json::Obj(fs))
+    _ => None
+  }
+  let e = match turn_opt {
+    Some(_) => sr_session_ending(a)
+    None => None
+  }
+  match turn_opt {
+    Some(turn) => {
+      let ended_null = match readops_core::json_val(turn, "endedAt") {
+        Some(base_codec::Json::Null) => true
+        _ => false
+      }
+      let outcome_none = match readops_core::json_val(turn, "outcome") {
+        None | Some(base_codec::Json::Null) => true
+        _ => false
+      }
+      if (ended_null && outcome_none) || e == Some("waiting") {
+        return "running"
+      }
+    }
+    None => ()
+  }
+  match json_int64_nonneg(readops_core::json_val(a, "pending")) {
+    Some(n) => if n > 0L { return "queued" }
+    None => ()
+  }
+  let turn = match turn_opt {
+    Some(t) => t
+    None => return "idle"
+  }
+  if e == Some("all_done") {
+    return "final"
+  }
+  if e == Some("need_help") {
+    return "block"
+  }
+  match (readops_core::json_val(turn, "outcome"), readops_core::json_val(turn, "detail")) {
+    (Some(base_codec::Json::Str("failed")), Some(base_codec::Json::Str("other: session_cap"))) => return "queued"
+    _ => ()
+  }
+  match readops_core::json_val(turn, "outcome") {
+    Some(base_codec::Json::Str("failed")) => "failed"
+    Some(base_codec::Json::Str("aborted")) => "aborted"
+    _ => "unexpected"
+  }
+}
+
+/// Global base state completion check matching `client-core` `views::chat_status_of` without viewer-local inputs
+/// (unsent drafts, failure dismissals, viewer-specific `need_human`). Returns `true` iff the base lane is `done`.
+/// Notably, `declared: "all_done"` on an open turn (`endedAt: null, outcome: null`) stays running, not `done`.
+pub fn shared_row_is_done(row : base_codec::Json) -> Bool {
+  let agents = match readops_core::json_val(row, "agents") {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => return false
+  }
+  if agents.length() == 0 {
+    return false
+  }
+  if sr_has_active_watch(agents) || sr_has_open_ask(row) {
+    return false
+  }
+  for a in agents {
+    let s = sr_session_status(a)
+    if s == "running" || s == "queued" || sr_bool(a, "waitingAsync") {
+      return false
+    }
+  }
+  !sr_leads_active(row)
+}
+
 fn agy_file_of_last(last_view : base_codec::Json, text0 : String) -> Option[(String, String)] {
   if text0 != "" { return None }
   if !base_codec::json_eq(readops_core::json_val_or_null(last_view, "authorKind"), base_codec::json_str("person")) { return None }
@@ -425,6 +673,7 @@ struct ExternalRow {
   id : String
   row : base_codec::Json
   members : Array[String]
+  meta : SharedRowMeta
 }
 
 struct Listed {
@@ -1148,6 +1397,7 @@ pub fn shared_rows(
   chat_scope : Option[ChatScope],
   archived : Bool = false,
   skip_said : Bool = false,
+  meta_out : Option[Array[SharedRowMeta]] = None,
 ) -> Result[Array[base_codec::Json], readops_core::ReadError] {
   match known.config() {
     Ok(_) => ()
@@ -1322,17 +1572,13 @@ pub fn shared_rows(
     }
     None => false
   }
-  let conv_of = fn(x : Map[String, base_codec::Json]) -> String {
-    match readops_core::field(x, "conv") {
-      base_codec::Json::Str(c) => if c != "" { c } else { readops_core::js_text(readops_core::field(x, "key")) }
-      _ => readops_core::js_text(readops_core::field(x, "key"))
-    }
-  }
   let grouped_anchors : Map[String, Bool] = Map::new()
+  // Pre-pass: register every loaded session and promote its conv anchor into `in_rows` BEFORE
+  // building `order`, otherwise a sibling with a higher `last_active_at` than the dirty member is skipped.
   for i in 0..<sessions.length() {
     let x = sessions[i]
     let key = readops_core::js_text(readops_core::field(x, "key"))
-    let anchor = conv_of(x)
+    let anchor = conv_of_row(x)
     if anchor != key {
       grouped_anchors.set(anchor, true)
     }
@@ -1340,6 +1586,11 @@ pub fn shared_rows(
     if has_scope && in_rows.contains(key) {
       in_rows.set(anchor, true)
     }
+  }
+  for i in 0..<sessions.length() {
+    let x = sessions[i]
+    let key = readops_core::js_text(readops_core::field(x, "key"))
+    let anchor = conv_of_row(x)
     let is_arch = match readops_core::field(x, "archived_at") {
       base_codec::Json::Null => false
       _ => true
@@ -1354,7 +1605,7 @@ pub fn shared_rows(
   // A member that left the birth thread or appears on another row still takes over when its anchor is deleted.
   let sole_session = fn(key : String) -> Bool {
     match all.get(key) {
-      Some(x) => !archived && !grouped_anchors.contains(key) && conv_of(x) == key
+      Some(x) => !archived && !grouped_anchors.contains(key) && conv_of_row(x) == key
       None => false
     }
   }
@@ -1411,8 +1662,9 @@ pub fn shared_rows(
   let listed_pred = fn(t : Listed) -> Bool {
     put_away(t) == archived
   }
+  let all_loaded_keys = all.keys()
   let watch_scope : Option[Array[String]] = match chat_scope {
-    Some(sc) => Some(sc.sessions)
+    Some(_) => Some(all_loaded_keys)
     None => None
   }
   let watches = match watching(db, watch_scope) {
@@ -1420,7 +1672,26 @@ pub fn shared_rows(
     Err(e) => return Err(e)
   }
   let of : Option[Array[base_codec::Json]] = match chat_scope {
-    Some(sc) => Some(sc.threads)
+    Some(sc) => {
+      let sc_set : Map[String, Bool] = Map::new()
+      for k in sc.sessions { sc_set.set(k, true) }
+      let mut has_extra_loaded = false
+      for k in all_loaded_keys {
+        if !sc_set.contains(k) {
+          has_extra_loaded = true
+          break
+        }
+      }
+      if has_extra_loaded {
+        let extra_threads = match threads_of_sessions(db, all_loaded_keys) {
+          Ok(v) => v
+          Err(e) => return Err(e)
+        }
+        Some(unique_ids([sc.threads, extra_threads]))
+      } else {
+        Some(sc.threads)
+      }
+    }
     None => {
       if archived {
         None
@@ -1484,7 +1755,7 @@ pub fn shared_rows(
         }
       }
       let base_keys = match chat_scope {
-        Some(sc) => sc.sessions
+        Some(_) => all_loaded_keys
         None => shown.keys()
       }
       let stat_keys = unique_keys([base_keys, thread_sessions_keys])
@@ -1542,7 +1813,12 @@ pub fn shared_rows(
   // (which messages wait, of those not running that have some to take: `pending_v` below)
   let left_waiting : Array[String] = []
   for key in stats.keys() {
-    if known.processes.get(key) != Some("running") && stats[key].0 is base_codec::Json::Num(n, _) && n > 0.0 { left_waiting.push(key) }
+    let proc_in = known.processes.get(key).unwrap_or("cold")
+    let eff = match all.get(key) {
+      Some(row) => effective_agent_process(row, proc_in)
+      None => proc_in
+    }
+    if eff != "running" && stats[key].0 is base_codec::Json::Num(n, _) && n > 0.0 { left_waiting.push(key) }
   }
   let waits = match readops_core::waits_of(db, left_waiting) {
     Ok(w) => w
@@ -1553,10 +1829,11 @@ pub fn shared_rows(
       Some(row) => row
       None => Map::new()
     }
-    let process = match known.processes.get(key) {
+    let proc_in = match known.processes.get(key) {
       Some(p) => p
       None => "cold"
     }
+    let process = effective_agent_process(x, proc_in)
     let proc_shown = if process == "warmFailed" {
       "warm"
     } else if process == "coldFailed" {
@@ -1810,6 +2087,7 @@ pub fn shared_rows(
   let rows : Array[base_codec::Json] = []
   let ids : Array[String] = []
   let row_members : Array[Array[String]] = []
+  let row_metas : Array[SharedRowMeta] = []
   for i in 0..<item_threads.length() {
     let t = item_threads[i]
     let id = readops_core::field(t.thread, "id")
@@ -2210,8 +2488,18 @@ pub fn shared_rows(
       }
       row.push(("archived", arch_obj))
     }
+    push_done_at(row, readops_core::field(t.thread, "done_at"))
     rows.push(base_codec::json_obj(row))
     ids.push(key)
+    let tid_meta = json_int64_nonneg(Some(id)).unwrap_or(0L)
+    row_metas.push(SharedRowMeta::{
+      id: key,
+      is_thread: true,
+      thread_id: tid_meta,
+      session_key: "",
+      done_at: json_int64_nonneg(Some(readops_core::field(t.thread, "done_at"))),
+      base_done: json_int64_nonneg(Some(readops_core::field(t.thread, "base_done"))),
+    })
     let mkeys : Array[String] = [key]
     for j in 0..<chat_keys.length() {
       if !host_shim::str_arr_contains(mkeys, chat_keys[j]) {
@@ -2228,7 +2516,7 @@ pub fn shared_rows(
       Some(row) => row
       None => continue
     }
-    let anchor = conv_of(x)
+    let anchor = conv_of_row(x)
     if chatted.contains(key) || chatted_convs.contains(anchor) {
       continue
     }
@@ -2251,39 +2539,8 @@ pub fn shared_rows(
       Some(v) => v
       None => []
     }
-    let ms = readops_core::stable_sort(raw_ms, fn(a : String, b : String) -> Int {
-      let ca = match all.get(a) {
-        Some(x) => readops_core::num(readops_core::field(x, "created_at"))
-        None => 0.0
-      }
-      let cb = match all.get(b) {
-        Some(x) => readops_core::num(readops_core::field(x, "created_at"))
-        None => 0.0
-      }
-      if ca != cb {
-        if ca < cb { -1 } else { 1 }
-      } else {
-        let la = js_json::utf16_len(a)
-        let lb = js_json::utf16_len(b)
-        if la != lb {
-          la - lb
-        } else {
-          js_json::js_compare(a, b)
-        }
-      }
-    })
-    let ax = match shown.get(anchor) {
-      Some(x) => x
-      None => {
-        match all.get(anchor) {
-          Some(x) => x
-          None => match shown.get(ms[0]) {
-            Some(x) => x
-            None => Map::new()
-          }
-        }
-      }
-    }
+    let ms = sort_conv_members(raw_ms, all)
+    let ax = pick_external_anchor_row(anchor, ms, shown, all)
     let from_opt : Option[Listed] = match origins.get(anchor) {
       Some(f) => Some(f)
       None => {
@@ -2485,13 +2742,39 @@ pub fn shared_rows(
     } else if ms.length() == 1 && ms[0] == anchor && sole_session(anchor) {
       row.push(("ownsSession", base_codec::json_bool(true)))
     }
+    let (ext_base_opt, ext_done_opt) = if archived {
+      (
+        json_int64_nonneg(Some(readops_core::field(ax, "base_done"))),
+        json_int64_nonneg(Some(readops_core::field(ax, "done_at"))),
+      )
+    } else {
+      conv_done_state(ms, shown)
+    }
+    match ext_done_opt {
+      Some(dv) => push_done_at(row, sql_db::int64_to_json(dv))
+      None => ()
+    }
+    let ext_key = if !archived && !shown.contains(anchor) && ms.length() > 0 {
+      ms[0]
+    } else {
+      let ax_key = readops_core::js_text(readops_core::field(ax, "key"))
+      if ax_key.length() > 0 { ax_key } else { anchor }
+    }
+    let ext_meta = SharedRowMeta::{
+      id: anchor,
+      is_thread: false,
+      thread_id: 0L,
+      session_key: ext_key,
+      done_at: ext_done_opt,
+      base_done: ext_base_opt,
+    }
     let mkeys : Array[String] = [anchor]
     for j in 0..<ms.length() {
       if !host_shim::str_arr_contains(mkeys, ms[j]) {
         mkeys.push(ms[j])
       }
     }
-    external.push(ExternalRow::{ at: at, id: anchor, row: base_codec::json_obj(row), members: mkeys })
+    external.push(ExternalRow::{ at: at, id: anchor, row: base_codec::json_obj(row), members: mkeys, meta: ext_meta })
   }
   // A delivery can change the session order without changing the source activity.
   let sorted = readops_core::stable_sort(external, fn(a : ExternalRow, b : ExternalRow) -> Int {
@@ -2504,6 +2787,7 @@ pub fn shared_rows(
     rows.push(sorted[i].row)
     ids.push(sorted[i].id)
     row_members.push(sorted[i].members)
+    row_metas.push(sorted[i].meta)
   }
   let wanted : Option[Array[String]] = if has_scope || !archived {
     let ws : Array[String] = []
@@ -2539,7 +2823,16 @@ pub fn shared_rows(
       base_codec::Json::Obj(_) => ()
       _ => continue
     }
-    let row = obj_entries(r)
+    let raw_entries = obj_entries(r)
+    let row : Array[(String, base_codec::Json)] = []
+    let mut done_at_v : Option[base_codec::Json] = None
+    for kv in raw_entries {
+      if kv.0 == "doneAt" {
+        done_at_v = Some(kv.1)
+      } else {
+        row.push(kv)
+      }
+    }
     obj_set(row, "pinned", base_codec::json_null())
     let mkeys = row_members[i]
     for j in 0..<mkeys.length() {
@@ -2563,7 +2856,14 @@ pub fn shared_rows(
         None => ()
       }
     }
+    // Keep doneAt as the final key so row_with_done_at produces byte-identical JSON with zero spurious replay.
+    if let Some(dv) = done_at_v {
+      push_done_at(row, dv)
+    }
     out.push(base_codec::json_obj(row))
+    if let Some(mo) = meta_out {
+      mo.push(row_metas[i])
+    }
   }
   Ok(out)
 }
@@ -2626,6 +2926,7 @@ pub fn shared_of(
   data : String,
   sep : String,
   ask : base_codec::Json,
+  meta_out : Option[Array[SharedRowMeta]] = None,
 ) -> Result[base_codec::Json, readops_core::ReadError] {
   let args = readops_core::json_val_or_null(ask, "args")
   let known = readops_core::Known::of(db, client, data, sep, ask)
@@ -2635,7 +2936,7 @@ pub fn shared_of(
         Ok(sc) => sc
         Err(e) => return Err(e)
       }
-      let rows = match shared_rows(db, known, Some(chat_scope)) {
+      let rows = match shared_rows(db, known, Some(chat_scope), meta_out=meta_out) {
         Ok(rs) => rs
         Err(e) => return Err(e)
       }
@@ -2646,7 +2947,7 @@ pub fn shared_of(
       Ok(base_codec::json_obj([("rows", base_codec::json_arr(rows)), ("scope", base_codec::json_arr(scope_js))]))
     }
     _ => {
-      let rows = match shared_rows(db, known, None) {
+      let rows = match shared_rows(db, known, None, meta_out=meta_out) {
         Ok(rs) => rs
         Err(e) => return Err(e)
       }

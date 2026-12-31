@@ -458,6 +458,10 @@ fn add_remaining_columns_and_indexes(db : sql_db::Db) -> Result[Unit, sql_db::Sq
     ("project_rev", "INTEGER NOT NULL DEFAULT 0"),
     // (the numbers its agents go by, those deleted for good too: agent_numbers.pion)
     ("agent_numbers", "TEXT"),
+    // (when global base state most recently entered done, UTC ms; NULL if active or unknown)
+    ("done_at", "INTEGER"),
+    // (last observed global base state: NULL=unknown legacy, 0=non-done, 1=done)
+    ("base_done", "INTEGER"),
   ]
   for i in 0..<thread_cols.length() {
     let (col, kind) = thread_cols[i]
@@ -492,6 +496,8 @@ fn add_remaining_columns_and_indexes(db : sql_db::Db) -> Result[Unit, sql_db::Sq
     ("sessions", "came_from", "TEXT"),
     ("sessions", "began_on", "TEXT"),
     ("sessions", "conv", "TEXT"),
+    ("sessions", "done_at", "INTEGER"),
+    ("sessions", "base_done", "INTEGER"),
     ("opened_chats", "opener_title", "TEXT"),
     ("opened_chats", "led", "INTEGER"),
     ("thread_sessions", "left_at", "INTEGER"),

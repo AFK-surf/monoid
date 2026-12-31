@@ -1,6 +1,8 @@
 import "base_codec"
+import "host_runtime"
 import "sql_db"
 import "station_store"
+import "station_sys"
 
 // A thread handed over onto one already here (`station/test/projects-classification.test.ts`): the project a person
 // chose stands over the one an agent guessed, whichever side it is on, and brings its tags and its lock.
@@ -39,4 +41,177 @@ test "parity(projects-classification): a handover keeps the project a person cho
   debug_assert(threads == 2L, "each is the same thread, not a second one")
   here.close()
   from.close()
+}
+
+test "doneAt R5 P1-4: drop_import_in_tx restores done_at/base_done across JSON roundtrip without bumping project_rev" {
+  let here = open_handover_test_db()
+  let from = open_handover_test_db()
+  let tid = hc_thread(here, "200.000100", "keep-proj", true, "[\"a\"]")
+  debug_assert(here.exec("UPDATE threads SET done_at=424242, base_done=1, project_rev=0 WHERE id=" + tid.to_string()).is_ok(), "seed dst done")
+  let src_tid = hc_thread(from, "200.000100", "keep-proj", true, "[\"a\"]")
+  debug_assert(from.exec("UPDATE threads SET done_at=NULL, base_done=0 WHERE id=" + src_tid.to_string()).is_ok(), "seed src active")
+  let dir = "/tmp/sf-handover-done-drop"
+  let st0 = station_store::HandoverImportState::new("st2", dir, dir, "ws-1", here_station=Some("st1"))
+  let rows = match from.all("SELECT * FROM threads WHERE id = ?1", [sql_db::int64_to_json(src_tid)]) { Ok(rs) => rs; Err(e) => panic(e.message) }
+  let st1 = match station_store::import_rows_tx(here, st0, "threads", rows) { Ok((_, st)) => st; Err(e) => panic(e.message) }
+  // Roundtrip HandoverImportState through real handover_ctx JSON serialization.
+  let roundtripped = import_state_of(import_state_json(st1))
+  let after_import = match here.first("SELECT done_at, base_done, project_rev FROM threads WHERE id = ?1", [sql_db::int64_to_json(tid)]) { Ok(Some(r)) => r; _ => panic("missing") }
+  debug_assert(sql_db::row_val(after_import, "done_at") is base_codec::Json::Null && h_i64(after_import, "base_done") == 0L, "imported active overwrote dst")
+  debug_assert(h_i64(after_import, "project_rev") == 0L, "import did not bump project_rev")
+  // Case 1: untouched destination restores (424242, 1) with project_rev still 0.
+  debug_assert(here.tx(fn(t : sql_db::Db) { station_store::drop_import_in_tx(t, roundtripped) }).is_ok(), "drop untouched")
+  let restored = match here.first("SELECT done_at, base_done, project_rev FROM threads WHERE id = ?1", [sql_db::int64_to_json(tid)]) { Ok(Some(r)) => r; _ => panic("missing") }
+  debug_assert(h_i64(restored, "done_at") == 424242L && h_i64(restored, "base_done") == 1L, "restored exact done_at and base_done")
+  debug_assert(h_i64(restored, "project_rev") == 0L, "drop did not bump project_rev")
+  // Case 2: destination modified after import keeps its newer state on drop.
+  let st2 = match station_store::import_rows_tx(here, station_store::HandoverImportState::new("st2", dir, dir, "ws-1", here_station=Some("st1")), "threads", rows) { Ok((_, st)) => st; Err(e) => panic(e.message) }
+  let rt2 = import_state_of(import_state_json(st2))
+  debug_assert(here.exec("UPDATE threads SET done_at=999999, base_done=1 WHERE id=" + tid.to_string()).is_ok(), "dst modified later")
+  debug_assert(here.tx(fn(t : sql_db::Db) { station_store::drop_import_in_tx(t, rt2) }).is_ok(), "drop modified")
+  let kept = match here.first("SELECT done_at, base_done, project_rev FROM threads WHERE id = ?1", [sql_db::int64_to_json(tid)]) { Ok(Some(r)) => r; _ => panic("missing") }
+  debug_assert(h_i64(kept, "done_at") == 999999L && h_i64(kept, "base_done") == 1L, "drop preserved newer destination done_at")
+  debug_assert(h_i64(kept, "project_rev") == 0L, "project_rev still 0")
+  here.close()
+  from.close()
+}
+
+test "doneAt R6 #6: handover receiver v13 missing columns fails retryably while locked and preserves sessions/threads/external done_at after unlock" (w : World) {
+  station_sys::set_world(w)
+  let dst_dir = hcm_tmpdir("done-at-r6-v13-recv")
+  debug_assert(station_sys::write_file_atomic(dst_dir + "/config.json", "{\"profiles\":[{\"id\":\"p1\",\"name\":\"P1\",\"runtime\":\"claude\",\"share\":{\"id\":\"S-P1\"}}]}".to_bytes()), "dst config")
+  let dst_db = match sql_db::Db::create(dst_dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(dst_db, wait_ms=1).is_ok(), "dst schema")
+  debug_assert(dst_db.exec(
+    "ALTER TABLE sessions DROP COLUMN base_done; ALTER TABLE sessions DROP COLUMN done_at; " +
+    "ALTER TABLE threads DROP COLUMN base_done; ALTER TABLE threads DROP COLUMN done_at;"
+  ).is_ok(), "drop done_at/base_done to simulate v13")
+
+  // Direct import_rows_tx fails closed if rows carry non-null done_at/base_done while columns are missing.
+  let st_guard = station_store::HandoverImportState::new("st-src", "/tmp/src", dst_dir, "ws1", here_station=Some("st-dst"))
+  let guard_row : Map[String, base_codec::Json] = Map::new()
+  guard_row.set("key", base_codec::json_str("ext-guard"))
+  guard_row.set("connect", base_codec::json_str("slack:c1"))
+  guard_row.set("scope", base_codec::json_str("ext-guard"))
+  guard_row.set("runtime", base_codec::json_str("claude"))
+  guard_row.set("profile", base_codec::json_str("p1"))
+  guard_row.set("workspace", base_codec::json_str("/w"))
+  guard_row.set("token", base_codec::json_str("tok-guard"))
+  guard_row.set("created_at", base_codec::json_int(1))
+  guard_row.set("last_active_at", base_codec::json_int(1))
+  guard_row.set("ws", base_codec::json_str("ws1"))
+  guard_row.set("done_at", base_codec::json_int64(777777L))
+  guard_row.set("base_done", base_codec::json_int(1))
+  debug_assert(station_store::import_rows_tx(dst_db, st_guard, "sessions", [guard_row]).is_err(), "import_rows_tx rejects non-null done_at when v13 columns missing")
+
+  let ins = HandIns::{
+    data: dst_dir,
+    here: "st-dst",
+    home: "ws1",
+    lang: config_lang(w, dst_dir),
+    shown: fn(_keys, _back) { () },
+    hold: fn(_k) { true },
+    release: fn(_k) { () },
+    machines: fn() { Map::new() },
+    update_holds: Mutex::new(Map::new()),
+    in_index: Mutex::new(HandInIndex::new()),
+    stop: host_runtime::CancelToken::new(),
+  }
+  let hid = "h-r6-done-v13-1"
+  let begin_req = base_codec::json_obj([
+    ("method", base_codec::json_str("handover.begin")),
+    ("id", base_codec::json_str(hid)),
+    ("workspace", base_codec::json_str("ws1")),
+    ("origin", base_codec::json_str("st-src")),
+    ("fromData", base_codec::json_str("/tmp/src")),
+    ("keys", base_codec::json_arr([base_codec::json_str("s1"), base_codec::json_str("ext1")])),
+    ("accounts", base_codec::json_obj([("p1", base_codec::json_obj([("share", base_codec::json_str("S-P1")), ("name", base_codec::json_str("P1"))]))])),
+    ("connects", base_codec::json_obj([])),
+    ("threads", base_codec::json_arr([])),
+    ("runtimeSessions", base_codec::json_arr([])),
+  ])
+  debug_assert(ins.answer_from(w, "st-src", "ws1", base_codec::json_stringify(begin_req), None).is_ok(), "handover.begin ok")
+
+  let rows_req = base_codec::json_obj([
+    ("method", base_codec::json_str("handover.rows")),
+    ("id", base_codec::json_str(hid)),
+    ("workspace", base_codec::json_str("ws1")),
+    ("origin", base_codec::json_str("st-src")),
+    ("page", base_codec::json_str("p1")),
+    ("tables", base_codec::json_arr([
+      base_codec::json_obj([
+        ("table", base_codec::json_str("threads")),
+        ("rows", base_codec::json_arr([
+          base_codec::json_obj([
+            ("id", base_codec::json_int(10)),
+            ("surface", base_codec::json_str("chat")),
+            ("channel", base_codec::json_str("CHAT")),
+            ("thread_ts", base_codec::json_str("s1")),
+            ("home", base_codec::json_str("s1")),
+            ("created_at", base_codec::json_int(1)),
+            ("done_at", base_codec::json_int64(424242L)),
+            ("base_done", base_codec::json_int(1)),
+          ]),
+        ])),
+      ]),
+      base_codec::json_obj([
+        ("table", base_codec::json_str("sessions")),
+        ("rows", base_codec::json_arr([
+          base_codec::json_obj([
+            ("key", base_codec::json_str("s1")),
+            ("connect", base_codec::json_str("ember")),
+            ("scope", base_codec::json_str("s1")),
+            ("runtime", base_codec::json_str("claude")),
+            ("profile", base_codec::json_str("p1")),
+            ("workspace", base_codec::json_str("/w")),
+            ("token", base_codec::json_str("t1")),
+            ("created_at", base_codec::json_int(1)),
+            ("last_active_at", base_codec::json_int(1)),
+            ("ws", base_codec::json_str("ws1")),
+            ("done_at", base_codec::json_int64(515151L)),
+            ("base_done", base_codec::json_int(1)),
+          ]),
+          base_codec::json_obj([
+            ("key", base_codec::json_str("ext1")),
+            ("connect", base_codec::json_str("slack:c1")),
+            ("scope", base_codec::json_str("ext1")),
+            ("runtime", base_codec::json_str("claude")),
+            ("profile", base_codec::json_str("p1")),
+            ("workspace", base_codec::json_str("/w")),
+            ("token", base_codec::json_str("t-ext")),
+            ("created_at", base_codec::json_int(1)),
+            ("last_active_at", base_codec::json_int(2)),
+            ("ws", base_codec::json_str("ws1")),
+            ("done_at", base_codec::json_int64(626262L)),
+            ("base_done", base_codec::json_int(1)),
+          ]),
+        ])),
+      ]),
+    ])),
+  ])
+
+  // While locked, handover.rows must return a retryable error instead of silently dropping done_at/base_done.
+  debug_assert(dst_db.exec("BEGIN IMMEDIATE").is_ok(), "lock receiver db")
+  let locked_res = ins.answer_from(w, "st-src", "ws1", base_codec::json_stringify(rows_req), None)
+  debug_assert(locked_res.is_err(), "handover.rows fails retryably while v13 migration locked")
+  match locked_res {
+    Err(msg) => debug_assert(msg.contains("locked") || msg.contains("busy"), "retryable lock error: " + msg)
+    Ok(_) => ()
+  }
+  debug_assert(dst_db.exec("COMMIT").is_ok(), "unlock receiver db")
+  debug_assert(dst_db.has_column("threads", "done_at") is Ok(false), "threads still lacks done_at after failed locked attempt")
+  debug_assert(dst_db.has_column("sessions", "done_at") is Ok(false), "sessions still lacks done_at after failed locked attempt")
+
+  // Once unlocked, retrying handover.rows ensures columns and preserves all done_at/base_done values verbatim.
+  match ins.answer_from(w, "st-src", "ws1", base_codec::json_stringify(rows_req), None) {
+    Ok(_) => ()
+    Err(e) => panic("handover.rows retry after unlock failed: " + e)
+  }
+  let t_got = match dst_db.first("SELECT done_at, base_done FROM threads WHERE thread_ts='s1'", []) { Ok(Some(r)) => r; _ => panic("missing thread s1") }
+  let s_got = match dst_db.first("SELECT done_at, base_done FROM sessions WHERE key='s1'", []) { Ok(Some(r)) => r; _ => panic("missing session s1") }
+  let ext_got = match dst_db.first("SELECT done_at, base_done FROM sessions WHERE key='ext1'", []) { Ok(Some(r)) => r; _ => panic("missing standalone ext1") }
+  debug_assert(h_i64(t_got, "done_at") == 424242L && h_i64(t_got, "base_done") == 1L, "thread done_at/base_done preserved")
+  debug_assert(h_i64(s_got, "done_at") == 515151L && h_i64(s_got, "base_done") == 1L, "session done_at/base_done preserved")
+  debug_assert(h_i64(ext_got, "done_at") == 626262L && h_i64(ext_got, "base_done") == 1L, "standalone external done_at/base_done preserved")
+  dst_db.close()
 }

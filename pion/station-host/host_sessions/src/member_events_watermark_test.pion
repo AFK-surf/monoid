@@ -56,7 +56,7 @@ test "member watermark: shared acknowledgements follow their own diff and cancel
   change()
   mwc_must(seen.length() == 0, "both wait while reading")
   let finish = fn(job : SharedOfJob, body : String) -> Unit {
-    ev.shared_read_done(SharedOfDone::{ dirty_gen: job.dirty_gen, seq: job.seq, is_baseline: false, ok: true, body }, fn(_) { None }, fn(_) { () })
+    ev.shared_read_done(SharedOfDone::{ dirty_gen: job.dirty_gen, seq: job.seq, is_baseline: false, ok: true, body, meta: [].to_imm() }, fn(_) { None }, fn(_) { () })
   }
   finish(first, "{\"rows\":[{\"id\":\"home\"}],\"scope\":null}")
   let added = ev.log.at()

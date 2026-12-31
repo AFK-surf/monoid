@@ -172,6 +172,23 @@ pub fn ensure_thread_auto_project_column(db : sql_db::Db) -> Result[Unit, sql_db
   Ok(())
 }
 
+/// Existing v13 stores opened on the fast path gain nullable `done_at` and `base_done` on `threads` and `sessions`.
+/// Read-only once all columns exist.
+pub fn ensure_done_at_columns(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  for tbl in ["threads", "sessions"] {
+    if !db.has_schema("table", tbl)? { continue }
+    for col in ["done_at", "base_done"] {
+      if db.has_column(tbl, col)? { continue }
+      match db.exec("ALTER TABLE " + tbl + " ADD COLUMN " + col + " INTEGER") {
+        Ok(_) => ()
+        Err(e) if e.message.contains("duplicate column name") => ()
+        Err(e) => return Err(e)
+      }
+    }
+  }
+  Ok(())
+}
+
 fn ensure_entries_optional_columns(db : sql_db::Db, tx_name : String) -> Result[Unit, sql_db::SqlError] {
   if !db.has_schema("table", "entries")? {
     return Ok(())

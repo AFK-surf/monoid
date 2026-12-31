@@ -21,6 +21,8 @@ fn row_json(row : Map[String,base_codec::Json]) -> base_codec::Json {
 
 fn opt_str_json(v : Option[String]) -> base_codec::Json { match v { Some(s) => base_codec::json_str(s); None => base_codec::json_null() } }
 
+fn opt_i64_json(v : Option[Int64]) -> base_codec::Json { match v { Some(n) => base_codec::json_int64(n); None => base_codec::json_null() } }
+
 fn map_json(m : Map[String,String]) -> base_codec::Json {
   let fields : Array[(String,base_codec::Json)] = []
   for k in m.keys() { fields.push((k,base_codec::json_str(m[k]))) }
@@ -50,6 +52,11 @@ pub fn import_state_json(s : station_store::HandoverImportState) -> base_codec::
   for b in s.before_rows { let (table,row) = b; before.push(base_codec::json_arr([base_codec::json_str(table),row_json(row)])) }
   let written : Array[base_codec::Json] = []
   for x in s.thread_written_class { let (id,p,l,t) = x; written.push(base_codec::json_arr([base_codec::json_int64(id),opt_str_json(p),base_codec::json_int64(l),opt_str_json(t)])) }
+  let done_befores : Array[base_codec::Json] = []
+  for x in s.thread_done_befores {
+    let (id,od,ob,wd,wb) = x
+    done_befores.push(base_codec::json_arr([base_codec::json_int64(id),opt_i64_json(od),opt_i64_json(ob),opt_i64_json(wd),opt_i64_json(wb)]))
+  }
   let sessions : Array[base_codec::Json] = []
   for k in s.added_sessions { sessions.push(base_codec::json_str(k)) }
   let rebound : Array[base_codec::Json] = []
@@ -61,6 +68,7 @@ pub fn import_state_json(s : station_store::HandoverImportState) -> base_codec::
     ("threads",base_codec::json_arr(threads)),("sessions",base_codec::json_arr(sessions)),("befores",base_codec::json_arr(befores)),
     ("members",base_codec::json_arr(members)),("entries",pairs_json(s.added_entries)),("letters",pairs_json(s.added_letters)),
     ("rows",base_codec::json_arr(added)),("before",base_codec::json_arr(before)),("written",base_codec::json_arr(written)),
+    ("threadDoneBefores",base_codec::json_arr(done_befores)),
   ])
 }
 
@@ -73,6 +81,13 @@ fn num64(j : base_codec::Json) -> Int64 { match j { Num(d,_) => d.to_int64(); _ 
 fn text(j : base_codec::Json) -> String { match j { Str(s) => s; _ => "" } }
 
 fn opt_text(j : base_codec::Json) -> Option[String] { match j { Str(s) => Some(s); _ => None } }
+
+fn opt_num64(j : base_codec::Json) -> Option[Int64] {
+  match j {
+    Num(d, repr) => if repr.length() > 0 { sql_db::parse_int64_strict(repr) } else { Some(d.to_int64()) }
+    _ => None
+  }
+}
 
 fn pairs_of(j : base_codec::Json) -> Array[(Int64,Int64)] {
   let out : Array[(Int64,Int64)] = []
@@ -127,6 +142,7 @@ pub fn import_state_of(j : base_codec::Json) -> station_store::HandoverImportSta
   }
   for b in items(j,"before") { match b { Arr(p) => s.before_rows.push((text(at(p,0)),row_of(at(p,1)))); _ => () } }
   for x in items(j,"written") { match x { Arr(p) => s.thread_written_class.push((num64(at(p,0)),opt_text(at(p,1)),num64(at(p,2)),opt_text(at(p,3)))); _ => () } }
+  for x in items(j,"threadDoneBefores") { match x { Arr(p) => s.thread_done_befores.push((num64(at(p,0)),opt_num64(at(p,1)),opt_num64(at(p,2)),opt_num64(at(p,3)),opt_num64(at(p,4)))); _ => () } }
   s
 }
 

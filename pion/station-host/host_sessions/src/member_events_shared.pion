@@ -4,8 +4,10 @@ import "host_http"
 import "host_mesh"
 import "host_runtime"
 import "host_upkeep"
+import "readops_chats"
 import "readops_local"
 import "sql_db"
+import "station_store"
 
 // Shared chat list baseline, incremental diffing (`chat-shared` / `chat-shared-removed`),
 // workspace-move replay scoping, async WaitPool reads with baseline-race buffering, and
@@ -17,6 +19,7 @@ pub struct SharedOfDone {
   pub is_baseline : Bool
   pub ok : Bool
   pub body : String
+  pub meta : ImmArray[readops_chats::SharedRowMeta]
 }
 
 struct SharedOfJob {
@@ -42,6 +45,7 @@ fn SharedOfJob::deliver(self : SharedOfJob, done : SharedOfDone) -> Unit {
       is_baseline: done.is_baseline,
       ok: done.ok,
       body: own_str(done.body),
+      meta: done.meta,
     },
   )
   let _ = self.box.send(Request::SharedOfRead(done))
@@ -67,13 +71,14 @@ fn SharedOfJob::execute(self : SharedOfJob, conn : ReadConn, now_ms : Int64, bri
     }
     [("sessions", base_codec::json_arr(sj)), ("threads", base_codec::json_arr(tj))]
   }
-  let rep = answer_read_at_with_cancel(conn, self.data, names_map, "zh", "sharedOf", fields, now_ms, self.cancel, bring=bring)
+  let meta : Array[readops_chats::SharedRowMeta] = []
+  let rep = answer_read_at_with_cancel(conn, self.data, names_map, "zh", "sharedOf", fields, now_ms, self.cancel, bring=bring, shared_meta_out=Some(meta))
   let ok = rep.status == 200
-  self.deliver(SharedOfDone::{ dirty_gen: self.dirty_gen, seq: self.seq, is_baseline: self.is_baseline, ok, body: rep.body })
+  self.deliver(SharedOfDone::{ dirty_gen: self.dirty_gen, seq: self.seq, is_baseline: self.is_baseline, ok, body: rep.body, meta: meta.to_imm() })
 }
 
 fn SharedOfJob::refuse(self : SharedOfJob) -> Unit {
-  self.deliver(SharedOfDone::{ dirty_gen: self.dirty_gen, seq: self.seq, is_baseline: self.is_baseline, ok: false, body: "station stopping" })
+  self.deliver(SharedOfDone::{ dirty_gen: self.dirty_gen, seq: self.seq, is_baseline: self.is_baseline, ok: false, body: "station stopping", meta: [].to_imm() })
 }
 
 struct PendingLocalOpen {
@@ -99,12 +104,27 @@ struct SharedEventsState {
   pending_session_set : Map[String, Bool]
   pending_threads : Array[Int64]
   pending_thread_set : Map[Int64, Bool]
+  // Independent retry queue for `reconcile_done_targets` when `ensure_done_at_columns` or `BEGIN IMMEDIATE`
+  // hits a transient lock/error. Completely decoupled from ordinary SSE diffs and `told`.
+  done_retry_sessions : Array[String]
+  done_retry_session_set : Map[String, Bool]
+  done_retry_threads : Array[Int64]
+  done_retry_thread_set : Map[Int64, Bool]
+  // Saved original event timestamps (UTC ms) for locked/deferred target keys ("s:<key>" / "t:<tid>").
+  done_retry_event_ms : Map[String, Int64]
+  // Canonical keys ("t:<tid>" / "s:<key>") observed active before v13 columns existed or while locked.
+  seen_active_v13 : Map[String, Bool]
+  // Shared row IDs whose latest transition cleared a numeric `doneAt`, so compacted EventLog replays keep `"doneAt": null`.
+  cleared_done_at : Map[String, Bool]
+  mut done_cols_ready : Bool
   pending_opens : Array[host_mesh::MemberAsk]
   pending_local_opens : Array[PendingLocalOpen]
   mut pool : Option[WaitPool]
   mut box : Option[host_runtime::Mailbox[Request]]
   mut inflight_done : Option[Channel[SharedOfDone]]
   mut inflight_cancel : Option[host_runtime::CancelToken]
+  mut done_retry_at : Int64
+  mut done_retry_ms : Int64
   names : Map[String, String]
   // The changed sessions whose summaries are told as `session` (member_events_sessions.pion): one read at a time.
   sessions : SessionEventsState
@@ -134,12 +154,22 @@ fn SharedEventsState::new() -> SharedEventsState {
     pending_session_set: Map::new(),
     pending_threads: [],
     pending_thread_set: Map::new(),
+    done_retry_sessions: [],
+    done_retry_session_set: Map::new(),
+    done_retry_threads: [],
+    done_retry_thread_set: Map::new(),
+    done_retry_event_ms: Map::new(),
+    seen_active_v13: Map::new(),
+    cleared_done_at: Map::new(),
+    done_cols_ready: false,
     pending_opens: [],
     pending_local_opens: [],
     pool: None,
     box: None,
     inflight_done: None,
     inflight_cancel: None,
+    done_retry_at: 0L,
+    done_retry_ms: 0L,
     names: Map::new(),
     sessions: SessionEventsState::new(),
     job_running: Map::new(),
@@ -260,6 +290,23 @@ fn MemberEvents::job_committed(self : MemberEvents, id : String, prev_running~ :
     base_codec::json_obj([("type", base_codec::json_str("job")), ("id", base_codec::json_str(id))]),
   ]
   if session_key != "" {
+    if was_running {
+      let mut hit_thread = false
+      if let Ok(trows) = self.db.all("SELECT id FROM threads WHERE home = ?1 OR id IN (SELECT thread FROM thread_sessions WHERE session = ?1 AND left_at IS NULL)", [base_codec::json_str(session_key)]) {
+        for tr in trows {
+          match sql_db::row_val(tr, "id") {
+            base_codec::Json::Num(n, _) if n > 0.0 => {
+              self.shared.seen_active_v13.set("t:" + n.to_int64().to_string(), true)
+              hit_thread = true
+            }
+            _ => ()
+          }
+        }
+      }
+      if !hit_thread {
+        self.shared.seen_active_v13.set("s:" + session_key, true)
+      }
+    }
     rows.push(base_codec::json_obj([("type", base_codec::json_str("session")), ("key", base_codec::json_str(session_key))]))
   }
   if was_running != now_running {
@@ -288,9 +335,9 @@ fn shared_event_key(id : String, ws : base_codec::Json) -> String {
 }
 
 // Match station/src/api/events.ts. A different reader can change rows without a store write.
-let SHARED_ROW_VERSION : Int = 8
+let SHARED_ROW_VERSION : Int = 9
 
-fn load_handed_shared(handed : base_codec::Json, now : Int64) -> Option[(Map[String, String], Bool)] {
+fn load_handed_shared(handed : base_codec::Json, now : Int64) -> Option[(Map[String, String], Array[String], Bool)] {
   let sh = match base_codec::json_get(handed, "shared") {
     Some(base_codec::Json::Obj(f)) => base_codec::json_obj(f)
     _ => return None
@@ -320,11 +367,23 @@ fn load_handed_shared(handed : base_codec::Json, now : Int64) -> Option[(Map[Str
       _ => ()
     }
   }
+  let cleared : Array[String] = []
+  match base_codec::json_get(sh, "clearedDoneAt") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for item in xs {
+        match item {
+          base_codec::Json::Str(id) if id != "" => cleared.push(id)
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
   let current = match base_codec::json_get(sh, "rowVersion") {
     Some(base_codec::Json::Num(v, _)) => v == SHARED_ROW_VERSION.to_double()
     _ => false
   }
-  Some((map, current))
+  Some((map, cleared, current))
 }
 
 fn load_handed_names(handed : base_codec::Json, names : Map[String, String]) -> Unit {
@@ -363,7 +422,7 @@ fn encode_handed_names(names : Map[String, String]) -> Option[base_codec::Json] 
   Some(base_codec::json_arr(out))
 }
 
-fn encode_handed_shared(shared_told : Map[String, String], until : Int64) -> base_codec::Json {
+fn encode_handed_shared(shared_told : Map[String, String], until : Int64, cleared_done_at : Map[String, Bool]) -> base_codec::Json {
   let keys = shared_told.keys()
   keys.sort()
   let rows : Array[base_codec::Json] = []
@@ -373,11 +432,23 @@ fn encode_handed_shared(shared_told : Map[String, String], until : Int64) -> bas
       None => ()
     }
   }
-  base_codec::json_obj([
+  let out : Array[(String, base_codec::Json)] = [
     ("rowVersion", base_codec::json_int(SHARED_ROW_VERSION)),
     ("rows", base_codec::json_arr(rows)),
     ("until", base_codec::json_int64(until)),
-  ])
+  ]
+  if cleared_done_at.length() > 0 {
+    let ckeys = cleared_done_at.keys()
+    ckeys.sort()
+    let cvals : Array[base_codec::Json] = []
+    for ck in ckeys {
+      if ck != "" { cvals.push(base_codec::json_str(ck)) }
+    }
+    if cvals.length() > 0 {
+      out.push(("clearedDoneAt", base_codec::json_arr(cvals)))
+    }
+  }
+  base_codec::json_obj(out)
 }
 
 fn MemberEvents::clear_shared_pending(self : MemberEvents) -> Unit {
@@ -407,11 +478,82 @@ fn MemberEvents::queue_shared_dirty(self : MemberEvents, sessions : Array[String
   }
 }
 
+fn MemberEvents::done_retry_has_work(self : MemberEvents) -> Bool {
+  self.shared.done_retry_sessions.length() > 0 || self.shared.done_retry_threads.length() > 0
+}
+
+fn MemberEvents::queue_done_retry(self : MemberEvents, sessions : Array[String], threads : Array[Int64]) -> Unit {
+  for s in sessions {
+    if s != "" && !self.shared.done_retry_session_set.contains(s) {
+      self.shared.done_retry_session_set.set(s, true)
+      self.shared.done_retry_sessions.push(s)
+    }
+  }
+  for t in threads {
+    if t > 0L && !self.shared.done_retry_thread_set.contains(t) {
+      self.shared.done_retry_thread_set.set(t, true)
+      self.shared.done_retry_threads.push(t)
+    }
+  }
+}
+
+fn MemberEvents::remove_done_retry_key(self : MemberEvents, key : String) -> Unit {
+  let _ = self.shared.done_retry_event_ms.remove(key)
+  if key.starts_with("t:") {
+    let raw = key.slice(2, key.length()) // cap: strips literal "t:" prefix, preserves full thread id
+    match sql_db::parse_int64_strict(raw) {
+      Some(tid) => {
+        if self.shared.done_retry_thread_set.contains(tid) {
+          let _ = self.shared.done_retry_thread_set.remove(tid)
+          let kept : Array[Int64] = []
+          for t in self.shared.done_retry_threads {
+            if t != tid { kept.push(t) }
+          }
+          self.shared.done_retry_threads.clear()
+          for t in kept { self.shared.done_retry_threads.push(t) }
+        }
+      }
+      None => ()
+    }
+  } else if key.starts_with("s:") {
+    let sk = key.slice(2, key.length()) // cap: strips literal "s:" prefix, preserves full session key
+    if self.shared.done_retry_session_set.contains(sk) {
+      let _ = self.shared.done_retry_session_set.remove(sk)
+      let kept : Array[String] = []
+      for s in self.shared.done_retry_sessions {
+        if s != sk { kept.push(s) }
+      }
+      self.shared.done_retry_sessions.clear()
+      for s in kept { self.shared.done_retry_sessions.push(s) }
+    }
+  }
+}
+
+fn MemberEvents::schedule_done_retry(self : MemberEvents, now_ms : Int64) -> Unit {
+  let next = if self.shared.done_retry_ms <= 0L {
+    250L
+  } else {
+    let doubled = self.shared.done_retry_ms * 2L
+    if doubled > 5000L { 5000L } else { doubled }
+  }
+  self.shared.done_retry_ms = next
+  self.shared.done_retry_at = now_ms + next
+}
+
+fn MemberEvents::clear_done_retry_backoff(self : MemberEvents) -> Unit {
+  self.shared.done_retry_ms = 0L
+  self.shared.done_retry_at = 0L
+}
+
 /// The chat rows of the sessions whose process began or stopped running, read again: a row says how many messages wait
 /// only while it does not run, and nothing in the store need change as it stops.
 fn MemberEvents::tell_run_moved(self : MemberEvents) -> Unit {
   let keys = match self.status_procs { Some(sp) => sp.take_run_moved(); None => return }
-  if keys.length() > 0 && (self.shared.told.is_some() || self.shared.reading) { self.queue_shared_dirty(keys, [], false) }
+  if keys.length() == 0 { return }
+  let _ = self.reconcile_done_targets(keys, [])
+  if self.shared.told.is_some() || self.shared.reading {
+    self.queue_shared_dirty(keys, [], false)
+  }
 }
 
 /// Once the sessions of the process before are taken up: the rows it told as running, read again, as a session not
@@ -445,11 +587,13 @@ fn MemberEvents::drain_shared_for_handover(
   limit_ms : Int64 = 2000L,
 ) -> Unit {
   self.drain_pending_opens_503()
+  // Attempt any deferred doneAt retries once, bypassing backoff; leave backoff armed if still locked.
+  self.tick_done_retry(events_now(), force=true)
   let deadline = events_now() + limit_ms
   while true {
     if !self.shared.reading {
       if self.shared_has_work() {
-        self.flush_shared()
+        self.flush_shared(now_ms=events_now())
       }
       if !self.shared.reading {
         break
@@ -527,7 +671,9 @@ fn MemberEvents::drain_pending_opens_503(self : MemberEvents) -> Unit {
 }
 
 fn MemberEvents::reset_shared(self : MemberEvents) -> Unit {
+  // Note: `done_retry_*`, `seen_active_v13`, and `done_cols_ready` survive SSE resets intentionally.
   self.shared.told = None
+  self.shared.cleared_done_at.clear()
   self.shared.reading = false
   match self.shared.inflight_cancel { Some(c) => host_runtime::cancel(c); None => () }
   self.shared.inflight_cancel = None
@@ -659,10 +805,11 @@ fn MemberEvents::submit_shared_job(
   }
 }
 
-// Dispatches at most one coalesced async `SharedOfJob` per actor round onto `WaitPool`. What began or stopped running is
-// taken in first, whoever flushes: the store's change of the same session is one read with it, never a second alike.
-fn MemberEvents::flush_shared(self : MemberEvents) -> Unit {
+// Dispatches at most one coalesced async `SharedOfJob` per actor round onto `WaitPool`.
+// `done_retry` runs on its own independent timer and never delays ordinary SSE updates.
+fn MemberEvents::flush_shared(self : MemberEvents, now_ms~ : Int64 = events_now()) -> Unit {
   self.tell_run_moved()
+  self.tick_done_retry(now_ms)
   if !self.shared_has_work() {
     return
   }
@@ -675,17 +822,537 @@ fn MemberEvents::flush_shared(self : MemberEvents) -> Unit {
   for t in self.shared.pending_threads {
     p_threads.push(t)
   }
-  self.clear_shared_pending()
-  if !self.submit_shared_job(p_sessions, p_threads, p_whole, false) {
-    // Pool full or stopping: fail closed so no client misses a shared update.
+  if self.submit_shared_job(p_sessions, p_threads, p_whole, false) {
+    self.clear_shared_pending()
+  } else {
     self.fail_shared(reason="shared_submit")
   }
 }
 
-fn MemberEvents::apply_shared_baseline(self : MemberEvents, read_json : base_codec::Json) -> Map[String, String] {
+fn db_has_done_at_cols(db : sql_db::Db) -> Bool {
+  (match db.has_column("threads", "done_at") { Ok(b) => b; Err(_) => false }) &&
+  (match db.has_column("threads", "base_done") { Ok(b) => b; Err(_) => false }) &&
+  (match db.has_column("sessions", "done_at") { Ok(b) => b; Err(_) => false }) &&
+  (match db.has_column("sessions", "base_done") { Ok(b) => b; Err(_) => false })
+}
+
+fn done_with_zero_busy(db : sql_db::Db, f : () -> Bool) -> Bool {
+  let prev = match db.first("PRAGMA busy_timeout", []) {
+    Ok(Some(r)) => match sql_db::row_val(r, "timeout") {
+      base_codec::Json::Num(n, _) => n.to_int()
+      _ => 5000
+    }
+    _ => 5000
+  }
+  let _ = db.set_busy_timeout_ms(0)
+  let out = f()
+  let _ = db.set_busy_timeout_ms(if prev < 0 { 0 } else { prev })
+  out
+}
+
+fn row_with_done_at(row : base_codec::Json, next : Option[base_codec::Json]) -> base_codec::Json {
+  let out : Array[(String, base_codec::Json)] = []
+  let mut replaced = false
+  match row {
+    base_codec::Json::Obj(fs) => {
+      for kv in fs {
+        if kv.0 == "doneAt" {
+          match next {
+            Some(v) => if !replaced { out.push(("doneAt", v)); replaced = true }
+            None => ()
+          }
+        } else {
+          out.push(kv)
+        }
+      }
+    }
+    _ => return row
+  }
+  if !replaced {
+    if let Some(v) = next { out.push(("doneAt", v)) }
+  }
+  base_codec::json_obj(out)
+}
+
+fn MemberEvents::proc_snapshot_map(self : MemberEvents) -> Map[String, String] {
+  let out : Map[String, String] = Map::new()
+  match self.status_procs {
+    Some(sp) => {
+      for pair in sp.read_snapshot() {
+        out.set(pair.0, pair.1)
+      }
+    }
+    None => ()
+  }
+  out
+}
+
+fn MemberEvents::note_seen_active_target(self : MemberEvents, lt : readops_chats::DoneTargetState) -> Unit {
+  if lt.is_thread {
+    self.shared.seen_active_v13.set("t:" + lt.thread_id.to_string(), true)
+  } else {
+    if lt.session_key != "" { self.shared.seen_active_v13.set("s:" + lt.session_key, true) }
+    if lt.anchor != "" { self.shared.seen_active_v13.set("s:" + lt.anchor, true) }
+    for mk in lt.member_keys {
+      if mk != "" { self.shared.seen_active_v13.set("s:" + mk, true) }
+    }
+  }
+}
+
+fn MemberEvents::seen_active_target(self : MemberEvents, lt : readops_chats::DoneTargetState) -> Bool {
+  if lt.is_thread {
+    return self.shared.seen_active_v13.contains("t:" + lt.thread_id.to_string())
+  }
+  if lt.session_key != "" && self.shared.seen_active_v13.contains("s:" + lt.session_key) { return true }
+  if lt.anchor != "" && self.shared.seen_active_v13.contains("s:" + lt.anchor) { return true }
+  for mk in lt.member_keys {
+    if mk != "" && self.shared.seen_active_v13.contains("s:" + mk) { return true }
+  }
+  false
+}
+
+fn MemberEvents::clear_seen_active_target(self : MemberEvents, lt : readops_chats::DoneTargetState) -> Unit {
+  if lt.is_thread {
+    let _ = self.shared.seen_active_v13.remove("t:" + lt.thread_id.to_string())
+  }
+  if lt.session_key != "" { let _ = self.shared.seen_active_v13.remove("s:" + lt.session_key) }
+  if lt.anchor != "" { let _ = self.shared.seen_active_v13.remove("s:" + lt.anchor) }
+  for mk in lt.member_keys {
+    if mk != "" { let _ = self.shared.seen_active_v13.remove("s:" + mk) }
+  }
+}
+
+fn MemberEvents::done_retry_covers_target(self : MemberEvents, lt : readops_chats::DoneTargetState) -> Bool {
+  if lt.is_thread {
+    return lt.thread_id > 0L && self.shared.done_retry_thread_set.contains(lt.thread_id)
+  }
+  if lt.session_key != "" && self.shared.done_retry_session_set.contains(lt.session_key) { return true }
+  if lt.anchor != "" && self.shared.done_retry_session_set.contains(lt.anchor) { return true }
+  for mk in lt.member_keys {
+    if mk != "" && self.shared.done_retry_session_set.contains(mk) { return true }
+  }
+  false
+}
+
+fn MemberEvents::clear_done_retry_event_ms_target(self : MemberEvents, lt : readops_chats::DoneTargetState) -> Unit {
+  let _ = self.shared.done_retry_event_ms.remove(lt.key)
+  if !lt.is_thread {
+    if lt.session_key != "" { let _ = self.shared.done_retry_event_ms.remove("s:" + lt.session_key) }
+    if lt.anchor != "" { let _ = self.shared.done_retry_event_ms.remove("s:" + lt.anchor) }
+  }
+  for mk in lt.member_keys {
+    if mk != "" { let _ = self.shared.done_retry_event_ms.remove("s:" + mk) }
+  }
+}
+
+fn MemberEvents::note_seen_active_from_meta(self : MemberEvents, m : readops_chats::SharedRowMeta, row : base_codec::Json) -> Unit {
+  if m.base_done.is_some() || readops_chats::shared_row_is_done(row) { return }
+  if m.is_thread {
+    if m.thread_id > 0L { self.shared.seen_active_v13.set("t:" + m.thread_id.to_string(), true) }
+  } else {
+    if m.session_key != "" { self.shared.seen_active_v13.set("s:" + m.session_key, true) }
+    if m.id != "" { self.shared.seen_active_v13.set("s:" + m.id, true) }
+  }
+}
+
+fn MemberEvents::note_done_retry_event_ms(
+  self : MemberEvents,
+  sessions : Array[String],
+  threads : Array[Int64],
+  now_ms : Int64,
+) -> Unit {
+  for s in sessions {
+    if s != "" {
+      let k = "s:" + s
+      if !self.shared.done_retry_event_ms.contains(k) {
+        self.shared.done_retry_event_ms.set(k, now_ms)
+      }
+    }
+  }
+  for t in threads {
+    if t > 0L {
+      let k = "t:" + t.to_string()
+      if !self.shared.done_retry_event_ms.contains(k) {
+        self.shared.done_retry_event_ms.set(k, now_ms)
+      }
+    }
+  }
+}
+
+fn MemberEvents::saved_done_event_ms(
+  self : MemberEvents,
+  lt : readops_chats::DoneTargetState,
+) -> Option[Int64] {
+  let mut best : Option[Int64] = None
+  let consider = fn(k : String) -> Unit {
+    match self.shared.done_retry_event_ms.get(k) {
+      Some(ms) => match best {
+        None => best = Some(ms)
+        Some(prev) if ms < prev => best = Some(ms)
+        _ => ()
+      }
+      None => ()
+    }
+  }
+  consider(lt.key)
+  if !lt.is_thread {
+    if lt.session_key != "" { consider("s:" + lt.session_key) }
+    if lt.anchor != "" { consider("s:" + lt.anchor) }
+  }
+  for mk in lt.member_keys {
+    if mk != "" { consider("s:" + mk) }
+  }
+  best
+}
+
+fn row_has_agent_in_scope(prev_json : String, scope_set : Map[String, Bool]) -> Bool {
+  if !prev_json.contains("\"agents\":[") { return false }
+  match base_codec::json_parse(prev_json) {
+    Ok(pj) => {
+      // Never remove a thread row solely because a scoped guest session left or disappeared.
+      match base_codec::json_get(pj, "thread") {
+        Some(base_codec::Json::Num(_, _)) => return false
+        _ => ()
+      }
+      match base_codec::json_get(pj, "agents") {
+        Some(base_codec::Json::Arr(agents)) => {
+          for a in agents {
+            let ak = field(a, "key")
+            if ak != "" && scope_set.contains(ak) {
+              return true
+            }
+          }
+          false
+        }
+        _ => false
+      }
+    }
+    Err(_) => false
+  }
+}
+
+fn MemberEvents::probe_active_and_gone_v13(
+  self : MemberEvents,
+  sessions : Array[String],
+  threads : Array[Int64],
+  proc_map : Map[String, String],
+  now_ms : Int64,
+  save_event_ms~ : Bool = false,
+) -> Unit {
+  match readops_chats::done_targets_state(self.db, sessions, threads, processes=proc_map) {
+    Ok(snap) => {
+      let gone_set : Map[String, Bool] = Map::new()
+      for g in snap.gone_keys {
+        gone_set.set(g, true)
+        let _ = self.shared.seen_active_v13.remove(g)
+        self.remove_done_retry_key(g)
+      }
+      for lt in snap.live {
+        if !lt.is_done {
+          self.note_seen_active_target(lt)
+          // Active observation must never pin an old timestamp onto a subsequent completion.
+          self.clear_done_retry_event_ms_target(lt)
+        } else if save_event_ms {
+          if !self.shared.done_retry_event_ms.contains(lt.key) {
+            self.shared.done_retry_event_ms.set(lt.key, now_ms)
+          }
+          if !lt.is_thread {
+            if lt.session_key != "" && !self.shared.done_retry_event_ms.contains("s:" + lt.session_key) {
+              self.shared.done_retry_event_ms.set("s:" + lt.session_key, now_ms)
+            }
+            if lt.anchor != "" && !self.shared.done_retry_event_ms.contains("s:" + lt.anchor) {
+              self.shared.done_retry_event_ms.set("s:" + lt.anchor, now_ms)
+            }
+          }
+          for mk in lt.member_keys {
+            if mk != "" && !self.shared.done_retry_event_ms.contains("s:" + mk) {
+              self.shared.done_retry_event_ms.set("s:" + mk, now_ms)
+            }
+          }
+        }
+      }
+      let keep_s : Array[String] = []
+      for s in sessions {
+        if s != "" && !gone_set.contains("s:" + s) { keep_s.push(s) }
+      }
+      let keep_t : Array[Int64] = []
+      for t in threads {
+        if t > 0L && !gone_set.contains("t:" + t.to_string()) { keep_t.push(t) }
+      }
+      if keep_s.length() > 0 || keep_t.length() > 0 {
+        self.queue_done_retry(keep_s, keep_t)
+        self.schedule_done_retry(now_ms)
+      } else if !self.done_retry_has_work() {
+        self.clear_done_retry_backoff()
+      }
+    }
+    Err(_) => {
+      if save_event_ms {
+        self.note_done_retry_event_ms(sessions, threads, now_ms)
+      }
+      self.queue_done_retry(sessions, threads)
+      self.schedule_done_retry(now_ms)
+    }
+  }
+}
+
+/// Single transactional entry point for persisting `base_done` / `done_at`.
+/// Expands full groups (`thread` / canonical `conv` anchor / standalone `session`), evaluates
+/// `is_done` via `readops_chats::done_targets_state`, and applies the state machine inside
+/// ONE `BEGIN IMMEDIATE` transaction. Completely decoupled from SSE `told` and diffing.
+/// When `allow_write_done_at` is false (cold baseline seed), initializes only unseeded `base_done IS NULL`
+/// rows without ever fabricating a timestamp or flipping tracked rows.
+fn MemberEvents::reconcile_done_targets(
+  self : MemberEvents,
+  sessions : Array[String],
+  threads : Array[Int64],
+  now_ms~ : Int64 = events_now(),
+  from_retry~ : Bool = false,
+  allow_write_done_at~ : Bool = true,
+) -> (Bool, Map[String, Option[Int64]]) {
+  let written_done : Map[String, Option[Int64]] = Map::new()
+  if sessions.length() == 0 && threads.length() == 0 {
+    return (false, written_done)
+  }
+  let save_event_ms = !from_retry && allow_write_done_at
+  let proc_map = self.proc_snapshot_map()
+  let mut cols_ok = self.shared.done_cols_ready
+  if !cols_ok {
+    cols_ok = db_has_done_at_cols(self.db)
+    if cols_ok { self.shared.done_cols_ready = true }
+  }
+  if !cols_ok {
+    let ensured = done_with_zero_busy(self.db, fn() -> Bool {
+      match station_store::ensure_done_at_columns(self.db) {
+        Ok(_) => db_has_done_at_cols(self.db)
+        Err(_) => false
+      }
+    })
+    if !ensured {
+      self.probe_active_and_gone_v13(sessions, threads, proc_map, now_ms, save_event_ms=save_event_ms)
+      return (true, written_done)
+    }
+    self.shared.done_cols_ready = true
+  }
+
+  let mut tx_err_msg = ""
+  let gone_out : Array[String] = []
+  let cleared_keys : Array[String] = []
+  let seen_clear : Array[readops_chats::DoneTargetState] = []
+  let changed_sessions : Array[String] = []
+  let changed_threads : Array[Int64] = []
+  let mut tx_ok = false
+  let _ = done_with_zero_busy(self.db, fn() -> Bool {
+    let r = self.db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
+      let snap = match readops_chats::done_targets_state(t, sessions, threads, processes=proc_map) {
+        Ok(s) => s
+        Err(e) => return Err(readops_core::read_error_message(e))
+      }
+      for g in snap.gone_keys {
+        gone_out.push(g)
+      }
+      for lt in snap.live {
+        let saw_active = self.seen_active_target(lt)
+        let effective_ms = self.saved_done_event_ms(lt).unwrap_or(now_ms)
+        let update_target = fn(set_sql : String, params_head : Array[base_codec::Json], extra_where : String) -> Result[Unit, String] {
+          if lt.is_thread {
+            let ps : Array[base_codec::Json] = []
+            for p in params_head { ps.push(p) }
+            ps.push(sql_db::int64_to_json(lt.thread_id))
+            match t.run("UPDATE threads SET " + set_sql + " WHERE id = ?" + ps.length().to_string() + extra_where, ps) {
+              Ok(_) => Ok(())
+              Err(e) => Err(e.message)
+            }
+          } else {
+            for wk in lt.write_keys {
+              let ps : Array[base_codec::Json] = []
+              for p in params_head { ps.push(p) }
+              ps.push(base_codec::json_str(wk))
+              if let Err(e) = t.run("UPDATE sessions SET " + set_sql + " WHERE key = ?" + ps.length().to_string() + " AND archived_at IS NULL" + extra_where, ps) {
+                return Err(e.message)
+              }
+            }
+            Ok(())
+          }
+        }
+        let push_changed = fn() -> Unit {
+          if lt.is_thread {
+            changed_threads.push(lt.thread_id)
+          } else {
+            for wk in lt.write_keys { changed_sessions.push(wk) }
+          }
+        }
+        let mark_settled = fn() -> Unit {
+          seen_clear.push(lt)
+          cleared_keys.push(lt.key)
+          if !lt.is_thread {
+            if lt.anchor != "" { cleared_keys.push("s:" + lt.anchor) }
+            for mk in lt.member_keys { cleared_keys.push("s:" + mk) }
+          }
+        }
+        if !allow_write_done_at {
+          match lt.base_done {
+            None => {
+              if !lt.is_done {
+                update_target("base_done = 0, done_at = NULL", [], "")?
+                mark_settled()
+              } else if !saw_active {
+                update_target("base_done = 1", [], " AND base_done IS NULL")?
+                mark_settled()
+              }
+            }
+            Some(_) => {
+              if !self.done_retry_covers_target(lt) {
+                seen_clear.push(lt)
+              }
+            }
+          }
+          continue
+        }
+        match lt.base_done {
+          None => {
+            if !lt.is_done {
+              update_target("base_done = 0, done_at = NULL", [], "")?
+              mark_settled()
+            } else if saw_active {
+              update_target("base_done = 1, done_at = ?1", [sql_db::int64_to_json(effective_ms)], "")?
+              written_done.set(lt.key, Some(effective_ms))
+              push_changed()
+              mark_settled()
+            } else {
+              update_target("base_done = 1", [], " AND base_done IS NULL")?
+              mark_settled()
+            }
+          }
+          Some(0L) => {
+            if lt.is_done {
+              update_target("base_done = 1, done_at = ?1", [sql_db::int64_to_json(effective_ms)], "")?
+              written_done.set(lt.key, Some(effective_ms))
+              push_changed()
+            }
+            mark_settled()
+          }
+          Some(1L) => {
+            if !lt.is_done {
+              update_target("base_done = 0, done_at = NULL", [], "")?
+              written_done.set(lt.key, None)
+              push_changed()
+            } else if saw_active {
+              update_target("base_done = 1, done_at = ?1", [sql_db::int64_to_json(effective_ms)], "")?
+              written_done.set(lt.key, Some(effective_ms))
+              push_changed()
+            } else if !lt.is_thread && lt.write_keys.length() > 1 {
+              if let Some(ts) = lt.done_at {
+                update_target("base_done = 1, done_at = ?1", [sql_db::int64_to_json(ts)], " AND (base_done IS NOT 1 OR done_at IS NOT ?1)")?
+              }
+            }
+            mark_settled()
+          }
+          Some(_) => {
+            mark_settled()
+          }
+        }
+      }
+      Ok(())
+    }, fn(e : sql_db::SqlError) -> String { e.message })
+    match r {
+      Ok(_) => { tx_ok = true; true }
+      Err(m) => { tx_err_msg = m; false }
+    }
+  })
+
+  if !tx_ok {
+    if tx_err_msg.contains("no such column") {
+      self.shared.done_cols_ready = false
+    }
+    self.probe_active_and_gone_v13(sessions, threads, proc_map, now_ms, save_event_ms=save_event_ms)
+    return (true, Map::new())
+  }
+
+  for g in gone_out {
+    let _ = self.shared.seen_active_v13.remove(g)
+    self.remove_done_retry_key(g)
+  }
+  for k in cleared_keys {
+    self.remove_done_retry_key(k)
+  }
+  if allow_write_done_at {
+    for s in sessions {
+      if s != "" { self.remove_done_retry_key("s:" + s) }
+    }
+    for tid in threads {
+      if tid > 0L { self.remove_done_retry_key("t:" + tid.to_string()) }
+    }
+  }
+  for lt in seen_clear {
+    self.clear_seen_active_target(lt)
+    self.clear_done_retry_event_ms_target(lt)
+  }
+  if !self.done_retry_has_work() {
+    self.clear_done_retry_backoff()
+  }
+  if from_retry && (changed_sessions.length() > 0 || changed_threads.length() > 0) && (self.shared.told.is_some() || self.shared.reading) {
+    self.queue_shared_dirty(changed_sessions, changed_threads, false)
+  }
+  (false, written_done)
+}
+
+fn MemberEvents::tick_done_retry(self : MemberEvents, now_ms : Int64, force~ : Bool = false) -> Unit {
+  if !self.done_retry_has_work() { return }
+  if !force && self.shared.done_retry_at > now_ms { return }
+  let rs : Array[String] = []
+  for s in self.shared.done_retry_sessions { rs.push(s) }
+  let rt : Array[Int64] = []
+  for t in self.shared.done_retry_threads { rt.push(t) }
+  self.shared.done_retry_sessions.clear()
+  self.shared.done_retry_session_set.clear()
+  self.shared.done_retry_threads.clear()
+  self.shared.done_retry_thread_set.clear()
+  let _ = self.reconcile_done_targets(rs, rt, now_ms=now_ms, from_retry=true)
+}
+
+fn MemberEvents::apply_shared_baseline(
+  self : MemberEvents,
+  read_json : base_codec::Json,
+  meta : ImmArray[readops_chats::SharedRowMeta] = [].to_imm(),
+  now_ms~ : Int64 = events_now(),
+) -> Map[String, String] {
+  self.shared.cleared_done_at.clear()
   let map : Map[String, String] = Map::new()
   match base_codec::json_get(read_json, "rows") {
     Some(base_codec::Json::Arr(rows)) => {
+      let meta_by_id : Map[String, readops_chats::SharedRowMeta] = Map::new()
+      for m in meta { meta_by_id.set(m.id, m) }
+      let base_sessions : Array[String] = []
+      let base_s_set : Map[String, Bool] = Map::new()
+      let base_threads : Array[Int64] = []
+      let base_t_set : Map[Int64, Bool] = Map::new()
+      for row in rows {
+        let id = field(row, "id")
+        if let Some(m) = meta_by_id.get(id) {
+          if m.base_done.is_none() {
+            if m.is_thread && m.thread_id > 0L {
+              if !base_t_set.contains(m.thread_id) {
+                base_t_set.set(m.thread_id, true)
+                base_threads.push(m.thread_id)
+              }
+            } else if m.session_key != "" && !base_s_set.contains(m.session_key) {
+              base_s_set.set(m.session_key, true)
+              base_sessions.push(m.session_key)
+            }
+          }
+        }
+      }
+      // Pure historical seed initialization: never stamp reading-time `done_at` and never overlay
+      // newer persisted values onto the older baseline snapshot rows.
+      let (retry_needed, _) = self.reconcile_done_targets(base_sessions, base_threads, now_ms=now_ms, allow_write_done_at=false)
+      if retry_needed && !self.shared.done_cols_ready {
+        for row in rows {
+          if let Some(m) = meta_by_id.get(field(row, "id")) {
+            self.note_seen_active_from_meta(m, row)
+          }
+        }
+      }
       for row in rows {
         let id = field(row, "id")
         map.set(id, base_codec::json_stringify(row))
@@ -697,7 +1364,13 @@ fn MemberEvents::apply_shared_baseline(self : MemberEvents, read_json : base_cod
   map
 }
 
-fn MemberEvents::apply_shared_diff(self : MemberEvents, read_json : base_codec::Json) -> Unit {
+// Pure SSE diffing: `doneAt` is persisted solely by `reconcile_done_targets` inside `BEGIN IMMEDIATE`.
+// Never skips `told`, never strips fields, and never blocks ordinary title/status updates.
+fn MemberEvents::apply_shared_diff(
+  self : MemberEvents,
+  read_json : base_codec::Json,
+  meta : ImmArray[readops_chats::SharedRowMeta] = [].to_imm(),
+) -> Unit {
   let told = match self.shared.told {
     Some(m) => m
     None => return
@@ -706,17 +1379,20 @@ fn MemberEvents::apply_shared_diff(self : MemberEvents, read_json : base_codec::
     Some(base_codec::Json::Arr(rs)) => rs
     _ => []
   }
+  if !self.shared.done_cols_ready {
+    let meta_by_id : Map[String, readops_chats::SharedRowMeta] = Map::new()
+    for m in meta { meta_by_id.set(m.id, m) }
+    for row in rows {
+      if let Some(m) = meta_by_id.get(field(row, "id")) {
+        self.note_seen_active_from_meta(m, row)
+      }
+    }
+  }
   let now_map : Map[String, String] = Map::new()
   for row in rows {
     let id = field(row, "id")
-    now_map.set(id, base_codec::json_stringify(row))
-  }
-  for row in rows {
-    let id = field(row, "id")
-    let serialized = match now_map.get(id) {
-      Some(s) => s
-      None => continue
-    }
+    let serialized = base_codec::json_stringify(row)
+    now_map.set(id, serialized)
     match told.get(id) {
       Some(prev) if prev == serialized => continue
       Some(prev) => {
@@ -733,15 +1409,37 @@ fn MemberEvents::apply_shared_diff(self : MemberEvents, read_json : base_codec::
             Some(shared_event_key(id, old_ws)),
           )
         }
+        // Track rows whose latest transition cleared a numeric `doneAt` so subsequent compacted
+        // EventLog updates (e.g. retitles) keep emitting explicit `"doneAt": null`, while storing
+        // the canonical row (without `"doneAt": null`) in `told`.
+        let emitted = if readops_chats::row_done_at(row).is_some() {
+          let _ = self.shared.cleared_done_at.remove(id)
+          row
+        } else {
+          if !self.shared.cleared_done_at.contains(id) && prev.contains("\"doneAt\":") {
+            match base_codec::json_parse(prev) {
+              Ok(pj) if readops_chats::row_done_at(pj).is_some() => self.shared.cleared_done_at.set(id, true)
+              _ => ()
+            }
+          }
+          if self.shared.cleared_done_at.contains(id) {
+            row_with_done_at(row, Some(base_codec::json_null()))
+          } else {
+            row
+          }
+        }
         told.set(id, serialized)
         self.tell(
           "chat-shared",
-          row,
+          emitted,
           base_codec::json_obj([("sees", base_codec::json_obj([("ws", ws)]))]),
           Some(shared_event_key(id, ws)),
         )
       }
       None => {
+        if readops_chats::row_done_at(row).is_some() {
+          let _ = self.shared.cleared_done_at.remove(id)
+        }
         let ws = match base_codec::json_get(row, "ws") {
           Some(base_codec::Json::Str(w)) => base_codec::json_str(w)
           _ => base_codec::json_null()
@@ -760,10 +1458,23 @@ fn MemberEvents::apply_shared_diff(self : MemberEvents, read_json : base_codec::
   let gone_set : Map[String, Bool] = Map::new()
   match base_codec::json_get(read_json, "scope") {
     Some(base_codec::Json::Arr(ids)) => {
+      let scope_set : Map[String, Bool] = Map::new()
       for item in ids {
         match item {
-          base_codec::Json::Str(id) if !now_map.contains(id) && told.contains(id) && !gone_set.contains(id) => { gone_set.set(id, true); gone.push(id) }
+          base_codec::Json::Str(id) => scope_set.set(id, true)
           _ => ()
+        }
+      }
+      for tid in told.keys() {
+        if now_map.contains(tid) || gone_set.contains(tid) { continue }
+        if scope_set.contains(tid) {
+          gone_set.set(tid, true)
+          gone.push(tid)
+        } else if let Some(prev) = told.get(tid) {
+          if row_has_agent_in_scope(prev, scope_set) {
+            gone_set.set(tid, true)
+            gone.push(tid)
+          }
         }
       }
     }
@@ -776,6 +1487,7 @@ fn MemberEvents::apply_shared_diff(self : MemberEvents, read_json : base_codec::
     }
   }
   for id in gone {
+    let _ = self.shared.cleared_done_at.remove(id)
     let old_ws = match told.get(id) {
       Some(prev) => shared_row_ws(prev)
       None => base_codec::json_null()
@@ -790,13 +1502,13 @@ fn MemberEvents::apply_shared_diff(self : MemberEvents, read_json : base_codec::
   }
 }
 
-// Handles an off-actor `SharedOfJob` completion back on the sessions actor.
 fn MemberEvents::shared_read_done(
   self : MemberEvents,
   done : SharedOfDone,
   overview_of : (host_mesh::Viewer) -> Option[String],
   on_opened : (Int64) -> Unit,
   live_host : Option[station_sessions_host::LiveHost] = None,
+  now_ms~ : Int64 = events_now(),
 ) -> Unit {
   if done.seq != self.shared.seq {
     return
@@ -816,7 +1528,7 @@ fn MemberEvents::shared_read_done(
     }
   }
   if done.is_baseline {
-    let _ = self.apply_shared_baseline(read_json)
+    let _ = self.apply_shared_baseline(read_json, done.meta, now_ms=now_ms)
     let waiting : Array[host_mesh::MemberAsk] = []
     for ask in self.shared.pending_opens {
       waiting.push(ask)
@@ -835,25 +1547,26 @@ fn MemberEvents::shared_read_done(
     for loc in waiting_local {
       let _ = loc.ch.send(self.open_local(loc.query, loc.last_id, loc.out, had_shared=false))
     }
-    // Changes that arrived while the initial baseline read was in flight flush immediately.
     if !self.shared_listening() {
-      self.cancel_shared_waiters()
-    } else if self.shared_has_pending() {
-      self.flush_shared()
+      self.reset_shared()
+      return
+    }
+    if self.shared_has_pending() {
+      self.flush_shared(now_ms=now_ms)
     } else {
       self.resolve_shared_waiters_up_to(self.shared.flushed_gen)
     }
   } else {
-    self.apply_shared_diff(read_json)
+    self.apply_shared_diff(read_json, done.meta)
     if done.dirty_gen > self.shared.flushed_gen { self.shared.flushed_gen = done.dirty_gen }
     self.resolve_shared_waiters_up_to(self.shared.flushed_gen)
-    self.flush_shared()
+    self.flush_shared(now_ms=now_ms)
   }
 }
 
 // What the sessions program says changed in the store (store/rows.ts `StoreChange`), told as Node's streams tell it
 // where it needs nothing read; `sharedOf` diffs are coalesced per actor round and run off-actor on `WaitPool`.
-fn MemberEvents::changed(self : MemberEvents, rows : Array[base_codec::Json]) -> Unit {
+fn MemberEvents::changed(self : MemberEvents, rows : Array[base_codec::Json], now_ms~ : Int64 = events_now()) -> Unit {
   if rows.length() > 0 {
     self.notify_status()
     match self.on_rows { Some(f) => f(rows); None => () }
@@ -946,6 +1659,13 @@ fn MemberEvents::changed(self : MemberEvents, rows : Array[base_codec::Json]) ->
         }
       }
       Some(base_codec::Json::Str("threadRemoved")) => {
+        match base_codec::json_get(c, "id") {
+          Some(base_codec::Json::Num(n, _)) => {
+            let tid = n.to_int64()
+            if !thread_set.contains(tid) { thread_set.set(tid, true); threads.push(tid) }
+          }
+          _ => ()
+        }
         self.samples.clear_joined_ws()
         whole = true
         self.tell("thread-removed", base_codec::json_obj([("id", str(c, "id"))]), sees("ws", str(c, "ws")), None)
@@ -1043,7 +1763,12 @@ fn MemberEvents::changed(self : MemberEvents, rows : Array[base_codec::Json]) ->
     }
   }
   self.tell_sessions(keys_at_places(told, told_at))
-  if (whole || sessions.length() > 0 || threads.length() > 0) && (self.shared.told.is_some() || self.shared.reading) {
-    self.queue_shared_dirty(sessions, threads, whole)
+  if sessions.length() > 0 || threads.length() > 0 {
+    let _ = self.reconcile_done_targets(sessions, threads, now_ms=now_ms)
+  }
+  if self.shared.told.is_some() || self.shared.reading {
+    if whole || sessions.length() > 0 || threads.length() > 0 {
+      self.queue_shared_dirty(sessions, threads, whole)
+    }
   }
 }

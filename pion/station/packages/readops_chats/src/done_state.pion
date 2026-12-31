@@ -1,0 +1,775 @@
+// Single-transaction canonical group expansion & global base `is_done` evaluation
+// for `reconcile_done_targets`. Reads SQLite only (zero disk/network I/O) and shares
+// canonical `conv` anchor/row selection and `sr_session_status` / `sr_has_active_watch`
+// directly with `shared.pion`.
+
+import "base_codec"
+import "js_json"
+import "jscase"
+import "readops_core"
+import "sql_db"
+
+pub struct DoneTargetState {
+  pub key : String
+  pub is_thread : Bool
+  pub thread_id : Int64
+  pub session_key : String
+  pub anchor : String
+  pub member_keys : ImmArray[String]
+  pub write_keys : ImmArray[String]
+  pub is_done : Bool
+  pub base_done : Option[Int64]
+  pub done_at : Option[Int64]
+}
+
+pub struct DoneTargetsSnapshot {
+  pub live : Array[DoneTargetState]
+  pub gone_keys : Array[String]
+}
+
+fn row_key_str(x : Map[String, base_codec::Json]) -> String {
+  match readops_core::field(x, "key") {
+    base_codec::Json::Str(k) => k
+    base_codec::Json::Num(_, repr) => repr
+    _ => ""
+  }
+}
+
+fn conv_of_row(x : Map[String, base_codec::Json]) -> String {
+  match readops_core::field(x, "conv") {
+    base_codec::Json::Str(c) => if c != "" { c } else { row_key_str(x) }
+    _ => row_key_str(x)
+  }
+}
+
+fn sort_conv_members(
+  raw_ms : Array[String],
+  all : Map[String, Map[String, base_codec::Json]],
+) -> Array[String] {
+  readops_core::stable_sort(raw_ms, fn(a : String, b : String) -> Int {
+    let ca = match all.get(a) {
+      Some(x) => readops_core::num(readops_core::field(x, "created_at"))
+      None => 0.0
+    }
+    let cb = match all.get(b) {
+      Some(x) => readops_core::num(readops_core::field(x, "created_at"))
+      None => 0.0
+    }
+    if ca != cb {
+      if ca < cb { -1 } else { 1 }
+    } else {
+      let la = js_json::utf16_len(a)
+      let lb = js_json::utf16_len(b)
+      if la != lb {
+        la - lb
+      } else {
+        js_json::js_compare(a, b)
+      }
+    }
+  })
+}
+
+fn pick_external_anchor_row(
+  anchor : String,
+  ms : Array[String],
+  shown : Map[String, Map[String, base_codec::Json]],
+  all : Map[String, Map[String, base_codec::Json]],
+) -> Map[String, base_codec::Json] {
+  match shown.get(anchor) {
+    Some(x) => x
+    None =>
+    match all.get(anchor) {
+      Some(x) => x
+      None =>
+      if ms.length() > 0 {
+        match shown.get(ms[0]) {
+          Some(x) => x
+          None => Map::new()
+        }
+      } else {
+        Map::new()
+      }
+    }
+  }
+}
+
+fn is_owned_ws_row(row : Map[String, base_codec::Json]) -> Bool {
+  match readops_core::field(row, "ws") {
+    base_codec::Json::Null => true
+    base_codec::Json::Str(w) => {
+      let wl = jscase::lower(w)
+      !wl.starts_with("handed:") && !wl.starts_with("coming:")
+    }
+    _ => true
+  }
+}
+
+fn row_is_archived(row : Map[String, base_codec::Json]) -> Bool {
+  match readops_core::field(row, "archived_at") {
+    base_codec::Json::Null => false
+    _ => true
+  }
+}
+
+/// Shared canonical `(base_done, done_at)` across unarchived members of an external `conv` group.
+/// Uses the maximum non-null `done_at` among unarchived `base_done = 1` members. When a group
+/// already has a stamped `1/t` member, preserves that `1/t` over a newly restored member's old
+/// `0/NULL` (so unarchiving does not overwrite group `done_at` with `now_ms`); if the group is
+/// actually active, `reconcile_done_targets` clears every unarchived member back to `0/NULL`.
+fn conv_done_state(
+  ms : Array[String],
+  shown : Map[String, Map[String, base_codec::Json]],
+) -> (Option[Int64], Option[Int64]) {
+  let mut has_zero = false
+  let mut has_one = false
+  let mut best_done : Option[Int64] = None
+  for mk in ms {
+    let row = match shown.get(mk) { Some(r) => r; None => continue }
+    match json_i64_of_row(row, "base_done") {
+      Some(0L) => has_zero = true
+      Some(1L) => {
+        has_one = true
+        match json_i64_of_row(row, "done_at") {
+          Some(ms_val) => match best_done {
+            None => best_done = Some(ms_val)
+            Some(prev) if ms_val > prev => best_done = Some(ms_val)
+            _ => ()
+          }
+          None => ()
+        }
+      }
+      _ => ()
+    }
+  }
+  let base = if has_one && best_done.is_some() {
+    Some(1L)
+  } else if has_zero {
+    Some(0L)
+  } else if has_one {
+    Some(1L)
+  } else {
+    None
+  }
+  let done = if base is Some(1L) { best_done } else { None }
+  (base, done)
+}
+
+/// Shared effective agent process status across `shared.pion` and `done_state.pion`.
+/// If SQLite already records `sessions.running = 1`, treat the agent as `"running"` even when
+/// `status_procs` is registered but has not yet populated a snapshot entry for the session.
+fn effective_agent_process(row : Map[String, base_codec::Json], proc_in : String) -> String {
+  if row_running_flag(row) { "running" } else { proc_in }
+}
+
+/// Shared multi-member `opener.led` resolution matching `shared.pion`'s first-opener rule.
+fn first_opener_led_of_members(
+  mkeys : Array[String],
+  is_led_of : (String) -> Option[Bool],
+) -> Bool {
+  for mk in mkeys {
+    if let Some(led) = is_led_of(mk) {
+      return led
+    }
+  }
+  false
+}
+
+fn row_running_flag(row : Map[String, base_codec::Json]) -> Bool {
+  match readops_core::field(row, "running") {
+    base_codec::Json::Num(n, _) => n != 0.0
+    base_codec::Json::Bool(b) => b
+    _ => false
+  }
+}
+
+fn done_target_push_unique(out : Array[String], seen : Map[String, Bool], k : String) -> Unit {
+  if k == "" || seen.contains(k) { return }
+  seen.set(k, true)
+  out.push(k)
+}
+
+fn done_target_push_unique_i64(out : Array[Int64], seen : Map[Int64, Bool], id : Int64) -> Unit {
+  if id <= 0L || seen.contains(id) { return }
+  seen.set(id, true)
+  out.push(id)
+}
+
+fn done_thread_put_away(
+  t_row : Map[String, base_codec::Json],
+  all : Map[String, Map[String, base_codec::Json]],
+) -> Bool {
+  match readops_core::field(t_row, "hidden_at") {
+    base_codec::Json::Null => ()
+    _ => return true
+  }
+  match readops_core::field(t_row, "home") {
+    base_codec::Json::Str(h) =>
+    match all.get(h) {
+      Some(x) => row_is_archived(x)
+      None => false
+    }
+    _ => false
+  }
+}
+
+fn done_has_open_card(db : sql_db::Db, tid_json : base_codec::Json) -> Result[Bool, readops_core::ReadError] {
+  match readops_core::review_pending_card(db, base_codec::json_obj([("thread", tid_json)])) {
+    Ok(base_codec::Json::Arr(xs)) => Ok(xs.length() == 2)
+    Ok(_) => Ok(false)
+    Err(e) => Err(e)
+  }
+}
+
+fn done_has_open_need(
+  db : sql_db::Db,
+  tid_json : base_codec::Json,
+  agents : Array[base_codec::Json],
+) -> Result[Bool, readops_core::ReadError] {
+  let (seq, from, to) = match need_ask(tid_json, agents) {
+    Some(a) => a
+    None => return Ok(false)
+  }
+  match asking_message(db, tid_json, seq, from, to) {
+    Ok(Some(_)) => Ok(true)
+    Ok(None) =>
+    match stranded_ask(db, tid_json, to) {
+      Ok(Some(_)) => Ok(true)
+      Ok(None) => Ok(false)
+      Err(e) => Err(e)
+    }
+    Err(e) => Err(e)
+  }
+}
+
+fn json_i64_of_row(row : Map[String, base_codec::Json], col : String) -> Option[Int64] {
+  match row.get(col) {
+    Some(v) => json_int64_nonneg(Some(v))
+    None => None
+  }
+}
+
+fn row_id_i64(row : Map[String, base_codec::Json], col : String) -> Int64 {
+  match row.get(col) {
+    Some(base_codec::Json::Num(n, repr)) =>
+    if repr.length() > 0 {
+      sql_db::parse_int64_strict(repr).unwrap_or(n.to_int64())
+    } else {
+      n.to_int64()
+    }
+    _ => 0L
+  }
+}
+
+/// Evaluates canonical live groups and gone/archived target keys for `sessions` / `threads`
+/// strictly from SQLite on `db` (intended to execute inside a `BEGIN IMMEDIATE` transaction).
+pub fn done_targets_state(
+  db : sql_db::Db,
+  sessions : Array[String],
+  threads : Array[Int64],
+  processes~ : Map[String, String] = Map::new(),
+) -> Result[DoneTargetsSnapshot, readops_core::ReadError] {
+  let req_sessions : Array[String] = []
+  let req_session_set : Map[String, Bool] = Map::new()
+  for s in sessions {
+    done_target_push_unique(req_sessions, req_session_set, s)
+  }
+  let req_threads : Array[Int64] = []
+  let req_thread_set : Map[Int64, Bool] = Map::new()
+  for t in threads {
+    done_target_push_unique_i64(req_threads, req_thread_set, t)
+  }
+  if req_sessions.length() == 0 && req_threads.length() == 0 {
+    return Ok(DoneTargetsSnapshot::{ live: [], gone_keys: [] })
+  }
+  let has_threads = match db.has_schema("table", "threads") { Ok(b) => b; Err(e) => return Err(readops_core::map_sql_err(e)) }
+  let has_ts = match db.has_schema("table", "thread_sessions") { Ok(b) => b; Err(e) => return Err(readops_core::map_sql_err(e)) }
+  let has_sessions = match db.has_schema("table", "sessions") { Ok(b) => b; Err(e) => return Err(readops_core::map_sql_err(e)) }
+  if !has_sessions {
+    return Ok(DoneTargetsSnapshot::{ live: [], gone_keys: [] })
+  }
+
+  let tids : Array[Int64] = []
+  let tid_set : Map[Int64, Bool] = Map::new()
+  for tid in req_threads {
+    done_target_push_unique_i64(tids, tid_set, tid)
+  }
+
+  let collect_threads_for_keys = fn(keys : Array[String]) -> Result[Unit, readops_core::ReadError] {
+    if keys.length() == 0 || !has_threads { return Ok(()) }
+    let param = readops_core::key_set_json(keys)
+    if has_ts {
+      let rows = match db.all(
+        "SELECT DISTINCT thread FROM thread_sessions WHERE session IN (SELECT value FROM json_each(?1))",
+        [param],
+      ) {
+        Ok(rs) => rs
+        Err(e) => return Err(readops_core::map_sql_err(e))
+      }
+      for r in rows {
+        done_target_push_unique_i64(tids, tid_set, row_id_i64(r, "thread"))
+      }
+    }
+    let home_rows = match db.all(
+      "SELECT id FROM threads WHERE home IN (SELECT value FROM json_each(?1))",
+      [param],
+    ) {
+      Ok(rs) => rs
+      Err(e) => return Err(readops_core::map_sql_err(e))
+    }
+    for r in home_rows {
+      done_target_push_unique_i64(tids, tid_set, row_id_i64(r, "id"))
+    }
+    Ok(())
+  }
+
+  collect_threads_for_keys(req_sessions)?
+
+  // Seed session keys from requested sessions + threads' memberships + homes.
+  let seed_keys : Array[String] = []
+  let seed_set : Map[String, Bool] = Map::new()
+  for s in req_sessions {
+    done_target_push_unique(seed_keys, seed_set, s)
+  }
+  let thread_by_id : Map[Int64, Map[String, base_codec::Json]] = Map::new()
+  let ts_by_thread : Map[Int64, Array[String]] = Map::new()
+  let load_threads_and_members = fn() -> Result[Unit, readops_core::ReadError] {
+    if !has_threads || tids.length() == 0 { return Ok(()) }
+    let missing_js : Array[base_codec::Json] = []
+    for tid in tids {
+      if !thread_by_id.contains(tid) {
+        missing_js.push(sql_db::int64_to_json(tid))
+      }
+    }
+    if missing_js.length() == 0 { return Ok(()) }
+    let param = readops_core::ids_json(missing_js)
+    let t_rows = match db.all("SELECT * FROM threads WHERE id IN (SELECT value FROM json_each(?1))", [param]) {
+      Ok(rs) => rs
+      Err(e) => return Err(readops_core::map_sql_err(e))
+    }
+    for r in t_rows {
+      let tid = row_id_i64(r, "id")
+      if tid > 0L {
+        thread_by_id.set(tid, r)
+        match readops_core::field(r, "home") {
+          base_codec::Json::Str(h) => done_target_push_unique(seed_keys, seed_set, h)
+          _ => ()
+        }
+      }
+    }
+    if has_ts {
+      let ts_rows = match db.all(
+        "SELECT thread, session FROM thread_sessions WHERE thread IN (SELECT value FROM json_each(?1)) ORDER BY thread, joined_at, rowid",
+        [param],
+      ) {
+        Ok(rs) => rs
+        Err(e) => return Err(readops_core::map_sql_err(e))
+      }
+      for r in ts_rows {
+        let tid = row_id_i64(r, "thread")
+        let sk = readops_core::js_text(readops_core::field(r, "session"))
+        if tid > 0L && sk != "" {
+          match ts_by_thread.get(tid) {
+            Some(arr) => if !arr.contains(sk) { arr.push(sk) }
+            None => ts_by_thread.set(tid, [sk])
+          }
+          done_target_push_unique(seed_keys, seed_set, sk)
+        }
+      }
+    }
+    Ok(())
+  }
+  load_threads_and_members()?
+
+  // Batch 1: load seed sessions and resolve canonical conv anchors.
+  let all : Map[String, Map[String, base_codec::Json]] = Map::new()
+  let anchors : Array[String] = []
+  let anchor_set : Map[String, Bool] = Map::new()
+  let req_anchors : Map[String, Bool] = Map::new()
+  if seed_keys.length() > 0 {
+    let batch1 = match db.all(
+      "SELECT * FROM sessions WHERE key IN (SELECT value FROM json_each(?1))",
+      [readops_core::key_set_json(seed_keys)],
+    ) {
+      Ok(rs) => rs
+      Err(e) => return Err(readops_core::map_sql_err(e))
+    }
+    for r in batch1 {
+      let k = readops_core::js_text(readops_core::field(r, "key"))
+      if k != "" {
+        all.set(k, r)
+        let a = conv_of_row(r)
+        done_target_push_unique(anchors, anchor_set, a)
+        if req_session_set.contains(k) { req_anchors.set(a, true) }
+      }
+    }
+    for s in seed_keys {
+      if !all.contains(s) {
+        done_target_push_unique(anchors, anchor_set, s)
+      }
+    }
+  }
+  for s in req_sessions {
+    req_anchors.set(s, true)
+  }
+
+  // Batch 2: expand every external conv anchor to its full member set (including rows without a key==anchor row).
+  if anchors.length() > 0 {
+    let aparam = readops_core::key_set_json(anchors)
+    let batch2 = match db.all(
+      "SELECT * FROM sessions WHERE key IN (SELECT value FROM json_each(?1)) UNION ALL SELECT * FROM sessions WHERE conv IN (SELECT value FROM json_each(?1))",
+      [aparam],
+    ) {
+      Ok(rs) => rs
+      Err(e) => return Err(readops_core::map_sql_err(e))
+    }
+    let newly_found : Array[String] = []
+    let nf_set : Map[String, Bool] = Map::new()
+    for r in batch2 {
+      let k = readops_core::js_text(readops_core::field(r, "key"))
+      if k != "" {
+        if !all.contains(k) {
+          done_target_push_unique(newly_found, nf_set, k)
+        }
+        all.set(k, r)
+      }
+    }
+    if newly_found.length() > 0 {
+      collect_threads_for_keys(newly_found)?
+      let before_seed = seed_keys.length()
+      load_threads_and_members()?
+      if seed_keys.length() > before_seed {
+        let extra : Array[String] = []
+        for i in before_seed..<seed_keys.length() {
+          if !all.contains(seed_keys[i]) {
+            extra.push(seed_keys[i])
+          }
+        }
+        if extra.length() > 0 {
+          let batch3 = match db.all(
+            "SELECT * FROM sessions WHERE key IN (SELECT value FROM json_each(?1))",
+            [readops_core::key_set_json(extra)],
+          ) {
+            Ok(rs) => rs
+            Err(e) => return Err(readops_core::map_sql_err(e))
+          }
+          for r in batch3 {
+            let k = readops_core::js_text(readops_core::field(r, "key"))
+            if k != "" { all.set(k, r) }
+          }
+        }
+      }
+    }
+  }
+
+  let shown : Map[String, Map[String, base_codec::Json]] = Map::new()
+  let all_keys = all.keys()
+  for k in all_keys {
+    let x = all[k]
+    if !row_is_archived(x) {
+      shown.set(k, x)
+    }
+  }
+
+  // Classify chat threads matching `shared_rows`.
+  let chatted : Map[String, Bool] = Map::new()
+  let chatted_convs : Map[String, Bool] = Map::new()
+  let live_threads : Array[(Int64, Map[String, base_codec::Json], Array[String], Array[String])] = []
+  let live_thread_id_set : Map[Int64, Bool] = Map::new()
+  let live_thread_ids_js : Array[base_codec::Json] = []
+  for tid in tids {
+    let t_row = match thread_by_id.get(tid) { Some(r) => r; None => continue }
+    let own = base_codec::json_eq(readops_core::field(t_row, "surface"), base_codec::json_str("chat"))
+    if !own { continue }
+    let members = ts_by_thread.get(tid).unwrap_or([])
+    let mut has_any = false
+    for mk in members {
+      if all.contains(mk) { has_any = true; break }
+    }
+    if !has_any { continue }
+    let is_listed = !done_thread_put_away(t_row, all)
+    let h_opt = match readops_core::field(t_row, "home") {
+      base_codec::Json::Str(h) => Some(h)
+      _ => None
+    }
+    if is_listed {
+      if let Some(h) = h_opt { chatted_convs.set(h, true) }
+    }
+    let agents_keys : Array[String] = []
+    for mk in members {
+      let is_home = match h_opt { Some(h) => h == mk; None => false }
+      if is_listed || is_home { chatted.set(mk, true) }
+      if is_listed && shown.contains(mk) {
+        agents_keys.push(mk)
+      }
+    }
+    if is_listed && agents_keys.length() > 0 {
+      let t_key = match h_opt { Some(h) => h; None => members[0] }
+      let mkeys : Array[String] = [t_key]
+      for mk in agents_keys {
+        if !mkeys.contains(mk) { mkeys.push(mk) }
+      }
+      live_threads.push((tid, t_row, agents_keys, mkeys))
+      live_thread_id_set.set(tid, true)
+      live_thread_ids_js.push(sql_db::int64_to_json(tid))
+    }
+  }
+
+  // Group non-chatted live sessions by canonical external conv anchor, matching `shared_rows`.
+  let conv_order : Array[String] = []
+  let conv_members : Map[String, Array[String]] = Map::new()
+  let shown_keys = shown.keys()
+  for k in shown_keys {
+    let x = shown[k]
+    if !is_owned_ws_row(x) { continue }
+    let anchor = conv_of_row(x)
+    if chatted.contains(k) || chatted_convs.contains(anchor) { continue }
+    match conv_members.get(anchor) {
+      Some(ms) => if !ms.contains(k) { ms.push(k) }
+      None => {
+        conv_order.push(anchor)
+        conv_members.set(anchor, [k])
+      }
+    }
+  }
+
+  let live_ext : Array[(String, String, Array[String], Array[String], Option[Int64], Option[Int64])] = []
+  for anchor in conv_order {
+    let raw_ms = conv_members.get(anchor).unwrap_or([])
+    let ms = sort_conv_members(raw_ms, all)
+    if ms.length() == 0 { continue }
+    let canonical_key = if shown.contains(anchor) { anchor } else { ms[0] }
+    let (conv_base, conv_done) = conv_done_state(ms, shown)
+    let mkeys : Array[String] = [anchor]
+    for mk in ms {
+      if !mkeys.contains(mk) { mkeys.push(mk) }
+    }
+    if !mkeys.contains(canonical_key) { mkeys.push(canonical_key) }
+    live_ext.push((anchor, canonical_key, mkeys, ms, conv_base, conv_done))
+  }
+
+  // Gather all keys needed for activity/watch/jobs/led/opener reads.
+  let eval_keys : Array[String] = []
+  let eval_set : Map[String, Bool] = Map::new()
+  for lt in live_threads {
+    for mk in lt.3 { done_target_push_unique(eval_keys, eval_set, mk) }
+  }
+  for le in live_ext {
+    for mk in le.2 { done_target_push_unique(eval_keys, eval_set, mk) }
+  }
+
+  let stats = if eval_keys.length() > 0 {
+    session_activity(db, eval_keys)?
+  } else {
+    Map::new()
+  }
+  let watches = if eval_keys.length() > 0 {
+    watching(db, Some(eval_keys))?
+  } else {
+    Map::new()
+  }
+  let waiting_jobs : Map[String, Bool] = Map::new()
+  let waiting_led : Map[String, Bool] = Map::new()
+  let opener_led : Map[String, Bool] = Map::new()
+  if eval_keys.length() > 0 {
+    let js : Array[base_codec::Json] = []
+    for k in eval_keys { js.push(base_codec::json_str(k)) }
+    let param = [readops_core::ids_json(js)]
+    if (match db.has_schema("table", "jobs") { Ok(b) => b; Err(e) => return Err(readops_core::map_sql_err(e)) }) {
+      let has_jobs_idx = match db.has_schema("index", "jobs_by_session") { Ok(b) => b; Err(_) => false }
+      let jobs_sql = if has_jobs_idx {
+        "SELECT j.value AS session_key FROM json_each(?1) j WHERE EXISTS (SELECT 1 FROM jobs INDEXED BY jobs_by_session WHERE session_key = j.value AND state = 'running' AND watch = 0)"
+      } else {
+        "SELECT j.value AS session_key FROM json_each(?1) j WHERE EXISTS (SELECT 1 FROM jobs WHERE session_key = j.value AND state = 'running' AND watch = 0)"
+      }
+      let wj = match db.all(jobs_sql, param) {
+        Ok(rs) => rs
+        Err(e) => return Err(readops_core::map_sql_err(e))
+      }
+      for r in wj {
+        waiting_jobs.set(readops_core::js_text(readops_core::field(r, "session_key")), true)
+      }
+    }
+    if (match db.has_schema("table", "opened_chats") { Ok(b) => b; Err(e) => return Err(readops_core::map_sql_err(e)) }) {
+      let wl = match db.all(readops_core::WAITING_LED_OF_SQL, param) {
+        Ok(rs) => rs
+        Err(e) => return Err(readops_core::map_sql_err(e))
+      }
+      for r in wl {
+        waiting_led.set(readops_core::js_text(readops_core::field(r, "parent")), true)
+      }
+      let ops = match db.all(readops_core::OPENERS_VIEW_OF_SQL, param) {
+        Ok(rs) => rs
+        Err(e) => return Err(readops_core::map_sql_err(e))
+      }
+      for r in ops {
+        let is_led = match readops_core::field(r, "led") {
+          base_codec::Json::Num(n, _) => n != 0.0
+          base_codec::Json::Bool(b) => b
+          _ => false
+        }
+        let child = readops_core::js_text(readops_core::field(r, "child"))
+        if child != "" && !opener_led.contains(child) {
+          opener_led.set(child, is_led)
+        }
+      }
+    }
+  }
+
+  let carded_set : Map[String, Bool] = Map::new()
+  if live_thread_ids_js.length() > 0 && (match db.has_schema("table", "entries") { Ok(b) => b; Err(e) => return Err(readops_core::map_sql_err(e)) }) {
+    let carded = threads_with_cards(db, live_thread_ids_js)?
+    for cid in carded {
+      carded_set.set(sql_db::stringify_json(cid), true)
+    }
+  }
+
+  let make_agent = fn(mk : String) -> base_codec::Json {
+    let x = all.get(mk).unwrap_or(Map::new())
+    let proc_in = processes.get(mk).unwrap_or("cold")
+    let process = effective_agent_process(x, proc_in)
+    let proc_shown = if process == "warmFailed" {
+      "warm"
+    } else if process == "coldFailed" {
+      "cold"
+    } else {
+      process
+    }
+    let (pending_v, last_turn_v) = match stats.get(mk) {
+      Some((p, t)) => (p, t)
+      None => (base_codec::json_num(0.0), base_codec::json_null())
+    }
+    let pending_shown = if process == "running" { base_codec::json_num(0.0) } else { pending_v }
+    let v : Array[(String, base_codec::Json)] = [
+      ("key", base_codec::json_str(mk)),
+      ("process", base_codec::json_str(proc_shown)),
+      ("pending", pending_shown),
+      ("lastTurn", last_turn_v),
+    ]
+    if start_left_failed(process, last_turn_v) {
+      v.push(("startFailed", base_codec::json_bool(true)))
+    }
+    if let Some(w) = watches.get(mk) {
+      v.push(("watch", w))
+    }
+    if waiting_jobs.contains(mk) || waiting_led.contains(mk) {
+      v.push(("waitingAsync", base_codec::json_bool(true)))
+    }
+    base_codec::json_obj(v)
+  }
+
+  let agents_are_done = fn(agents : Array[base_codec::Json], mkeys : Array[String]) -> Bool {
+    if agents.length() == 0 { return false }
+    if sr_has_active_watch(agents) { return false }
+    for a in agents {
+      let s = sr_session_status(a)
+      if s == "running" || s == "queued" || sr_bool(a, "waitingAsync") {
+        return false
+      }
+    }
+    for mk in mkeys {
+      if waiting_led.contains(mk) { return false }
+    }
+    true
+  }
+
+  let live : Array[DoneTargetState] = []
+  let covered_sessions : Map[String, Bool] = Map::new()
+
+  for lt in live_threads {
+    let (tid, t_row, agents_keys, mkeys) = lt
+    let agents : Array[base_codec::Json] = []
+    for mk in agents_keys {
+      agents.push(make_agent(mk))
+      covered_sessions.set(mk, true)
+    }
+    for mk in mkeys {
+      covered_sessions.set(mk, true)
+    }
+    let mut is_done = agents_are_done(agents, mkeys)
+    if is_done {
+      let is_led = first_opener_led_of_members(mkeys, fn(mk : String) -> Option[Bool] { opener_led.get(mk) })
+      if !is_led {
+        let tid_json = sql_db::int64_to_json(tid)
+        let tid_str = sql_db::stringify_json(tid_json)
+        let open_card = if carded_set.contains(tid_str) {
+          done_has_open_card(db, tid_json)?
+        } else {
+          false
+        }
+        if open_card {
+          is_done = false
+        } else if done_has_open_need(db, tid_json, agents)? {
+          is_done = false
+        }
+      }
+    }
+    live.push(DoneTargetState::{
+      key: "t:" + tid.to_string(),
+      is_thread: true,
+      thread_id: tid,
+      session_key: "",
+      anchor: "",
+      member_keys: mkeys.to_imm(),
+      write_keys: [].to_imm(),
+      is_done,
+      base_done: json_i64_of_row(t_row, "base_done"),
+      done_at: json_i64_of_row(t_row, "done_at"),
+    })
+  }
+
+  for le in live_ext {
+    let (anchor, canonical_key, mkeys, write_ms, conv_base, conv_done) = le
+    let agents : Array[base_codec::Json] = []
+    for mk in mkeys {
+      if shown.contains(mk) {
+        agents.push(make_agent(mk))
+      }
+      covered_sessions.set(mk, true)
+    }
+    // O(1) relevance check via precomputed `req_session_set` and `req_anchors`.
+    let mut relevant = req_anchors.contains(anchor)
+    if !relevant {
+      for mk in mkeys {
+        if req_session_set.contains(mk) { relevant = true; break }
+      }
+    }
+    if !relevant { continue }
+    let is_done = agents_are_done(agents, mkeys)
+    live.push(DoneTargetState::{
+      key: "s:" + canonical_key,
+      is_thread: false,
+      thread_id: 0L,
+      session_key: canonical_key,
+      anchor,
+      member_keys: mkeys.to_imm(),
+      write_keys: write_ms.to_imm(),
+      is_done,
+      base_done: conv_base,
+      done_at: conv_done,
+    })
+  }
+
+  // Any requested thread or session with no live target is archived/deleted/gone and must be cleaned from retry/seen maps.
+  let gone_keys : Array[String] = []
+  let gone_set : Map[String, Bool] = Map::new()
+  for tid in req_threads {
+    if !live_thread_id_set.contains(tid) {
+      done_target_push_unique(gone_keys, gone_set, "t:" + tid.to_string())
+    }
+  }
+  for s in req_sessions {
+    if !covered_sessions.contains(s) {
+      done_target_push_unique(gone_keys, gone_set, "s:" + s)
+      match all.get(s) {
+        Some(x) => {
+          let anchor = conv_of_row(x)
+          if anchor != "" && !covered_sessions.contains(anchor) {
+            done_target_push_unique(gone_keys, gone_set, "s:" + anchor)
+          }
+        }
+        None => ()
+      }
+    }
+  }
+  Ok(DoneTargetsSnapshot::{ live, gone_keys })
+}

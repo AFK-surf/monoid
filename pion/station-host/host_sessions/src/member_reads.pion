@@ -228,6 +228,7 @@ pub fn answer_read_at_with_cancel(
   etag_out : Option[Array[String]] = None,
   processes~ : Option[Array[(String, String)]] = None,
   client_keys~ : Option[Array[(String, String)]] = None,
+  shared_meta_out : Option[Array[readops_chats::SharedRowMeta]] = None,
 ) -> host_http::Reply {
   let db = conn.db
   // (every read but a timeline's is asked as of now: read/pool.ts)
@@ -280,7 +281,8 @@ pub fn answer_read_at_with_cancel(
     }
     signals = readops_core::ReadSignals::new()
     got = db.read_snapshot_err(readops_core::map_sql_err, fn() -> Result[reader_data::ReadResult, readops_core::ReadError] {
-      reader.answer_in_result(db, op, asked, signals)
+      if let Some(mo) = shared_meta_out { mo.clear() }
+      reader.answer_in_result(db, op, asked, signals, shared_meta_out=shared_meta_out)
     })
     match got {
       Err(readops_core::ReadError::Refused(503, m)) => match bring_on(conn, m, cancel, bring) { Ok(true) => continue; Ok(false) => break; Err(e) => { got = Err(readops_core::ReadError::Refused(503, e)); break } }

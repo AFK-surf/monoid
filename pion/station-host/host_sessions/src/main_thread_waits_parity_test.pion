@@ -504,6 +504,7 @@ test "parity(main-thread-waits): 50 viewer mark changes run 0 SQL and told_resum
     ("type", base_codec::json_str("session")),
     ("key", base_codec::json_str("s1")),
     ("pending", base_codec::json_bool(true)),
+    ("running", base_codec::json_bool(true)),
   ])
   // Warm up session workspace cache (s1 -> ws1).
   mtw_assert(events.sees(v_ws1, sess_target) && !events.sees(v_ws2, sess_target), "before migration: ws1 sees s1, ws2 does not")

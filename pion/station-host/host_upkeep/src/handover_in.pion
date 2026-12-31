@@ -624,8 +624,20 @@ fn HandIns::rows(self : HandIns, id : String, meta : base_codec::Json, request :
   let keys = strs(jget(meta,"keys"))
   let db = store_of_pages(self.data)?
   let mut needs_held = false
-  for p in pages { if p.0 == "turns" || p.0 == "deliveries" || p.0 == "letter_deliveries" { needs_held = true; break } }
+  let mut needs_done = false
+  for p in pages {
+    if p.0 == "turns" || p.0 == "deliveries" || p.0 == "letter_deliveries" { needs_held = true }
+    if p.0 == "sessions" || p.0 == "threads" { needs_done = true }
+  }
   if needs_held { let _ = station_store::ensure_held_columns(db) }
+  // Ensure done_at/base_done exist BEFORE column intersection writes rows; fail retryably on lock
+  // rather than silently dropping source done_at/base_done values.
+  if needs_done {
+    if let Err(e) = station_store::ensure_done_at_columns(db) {
+      db.close()
+      return Err(e.message)
+    }
+  }
   let ws = jstr(meta,"ws")
   let r = db.tx_err(fn(t : sql_db::Db) -> Result[Unit,String] {
     let note = match import_note(t,id) { Ok(j) => j; Err(e) => return Err(e.message) }

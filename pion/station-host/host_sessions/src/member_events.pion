@@ -144,9 +144,13 @@ fn open_member_events(data : String, db : sql_db::Db, from : Option[Int64]) -> M
       match handed { Obj(fields) => { for kv in fields { let (k,v) = kv; if k != "pid" && k != "at" && k != "log" && k != "local_listened" && k != "shared" && k != "names" { ev.handed.set(k,v) } } }; _ => () }
       load_handed_names(handed, ev.shared.names)
       match load_handed_shared(handed, now) {
-        Some((rows, current)) => {
+        Some((rows, cleared, current)) => {
           ev.shared.told = Some(rows)
-          if !current { ev.queue_shared_dirty([], [], true) }
+          if current {
+            for id in cleared { ev.shared.cleared_done_at.set(id, true) }
+          } else {
+            ev.queue_shared_dirty([], [], true)
+          }
         }
         None => ()
       }
@@ -831,9 +835,15 @@ fn MemberEvents::delay(self : MemberEvents, now : Int64) -> Int64 {
 
 fn MemberEvents::streams_delay(self : MemberEvents, now : Int64) -> Int64 {
   if self.shared_has_work() { return 0L }
-  if self.wants_ping() {
-    return if self.next_ping <= now { 0L } else { self.next_ping - now }
+  let mut best = -1L
+  if self.done_retry_has_work() {
+    best = if self.shared.done_retry_at > now { self.shared.done_retry_at - now } else { 0L }
   }
+  if self.wants_ping() {
+    let ping = if self.next_ping <= now { 0L } else { self.next_ping - now }
+    if best < 0L || ping < best { best = ping }
+  }
+  if best >= 0L { return best }
   if self.clients.length() == 0 && self.local_clients.length() == 0 && self.shared.pending_opens.is_empty() && self.shared.pending_local_opens.is_empty() && self.listened > 0L {
     let expire = self.listened + host_http::EVENTS_KEPT_MS
     return if expire <= now { 0L } else { expire - now }
@@ -855,7 +865,7 @@ fn MemberEvents::tick(self : MemberEvents, now : Int64) -> Unit {
     return
   }
   self.prune_stale_overviews(now)
-  self.flush_shared()
+  self.flush_shared(now_ms=now)
   if !self.wants_ping() || now < self.next_ping { return }
   self.next_ping = now + PING_MS
   let members = self.samples.followers.ping.tokens.copy()
@@ -1087,7 +1097,7 @@ fn MemberEvents::hand_over(self : MemberEvents) -> Unit {
   fields.push(("overviews",base_codec::json_arr([])))
   if !self.handed.contains("last") { fields.push(("last",base_codec::json_null())) }
   match self.shared.told {
-    Some(told) => fields.push(("shared", encode_handed_shared(told, now + host_http::EVENTS_KEPT_MS)))
+    Some(told) => fields.push(("shared", encode_handed_shared(told, now + host_http::EVENTS_KEPT_MS, self.shared.cleared_done_at)))
     None => ()
   }
   match encode_handed_names(self.shared.names) {
