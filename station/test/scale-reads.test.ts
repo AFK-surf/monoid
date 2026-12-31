@@ -421,12 +421,20 @@ async function withStore(name: string, f: (db: DatabaseSync, data: string) => Pr
 const planOf = (db: DatabaseSync, sql: string, ...params: (string | number)[]) =>
   (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params) as { detail: string }[]).map((r) => r.detail);
 
+/// The parts of statements that other packages have, by the name they are called by.
+const ELSEWHERE: Record<string, string> = { "builders_core::NOTICE_GONE_SQL": "station/packages/builders_core/src/gone_notices.pion" };
+
 /// The statement `name` of a Pion source, its named parts put in.
 function sqlOf(path: string, name: string, source = pion(path)): string {
   const at = source.match(new RegExp(`^(?:pub )?let ${name} : String =\\s*(.+)$`, "m"));
   assert.ok(at, `${path} has ${name}`);
-  return [...at[1]!.matchAll(/"((?:[^"\\]|\\.)*)"|([A-Z][A-Z0-9_]+)/g)]
-    .map((m) => m[1] !== undefined ? JSON.parse(`"${m[1]}"`) as string : sqlOf(path, m[2]!, source)).join("");
+  return [...at[1]!.matchAll(/"((?:[^"\\]|\\.)*)"|(\w+::)?([A-Z][A-Z0-9_]+)/g)].map(([, words, from, part]) => {
+    if (words !== undefined) return JSON.parse(`"${words}"`) as string;
+    if (from === undefined) return sqlOf(path, part!, source);
+    const other = ELSEWHERE[from + part];
+    assert.ok(other, `${path}: where ${from}${part} is`);
+    return sqlOf(other, part!);
+  }).join("");
 }
 
 test("entries around a timestamp take one lookup and at most one window, however long the chat", { skip }, () => withStore("around", async (db, data) => {
