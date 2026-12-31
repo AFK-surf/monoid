@@ -956,8 +956,12 @@ fn md_block_node(slot : view::View, p : view::View, md : MdNode, kind : Int, blo
       Some(_) => signals::untracked(fn() { (md.tracks_of)(md.block_at) })
       Option::None => Option::None
     }, cell_images?=if md.places { Some(fn(cell) { md_cell_images(md, cell) }) } else { Option::None }, cell_runs=fn(cell, head) {
-      md_inlines_runs(md, cell, 0, block_ink=Some(if head { web().muted } else { theme().p.text }))
-    }, cell_marks=fn(row_idx, col_idx, runs) {
+      if cell.length() == 1 && cell[0] is MdInline::Text(_) {
+        md_inlines_runs(md, cell, 0)
+      } else {
+        md_inlines_runs(md, cell, 0, block_ink=Some(if head { web().muted } else { theme().p.text }))
+      }
+    }, cell_env=fn() { (md.paths, (md.found)(), (md.text_face)(), (md.code_face)(), (md.serif)()) }, cell_with_screens=md.screens is Some(_), cell_marks=fn(row_idx, col_idx, runs) {
       match (md.found_at)() {
         Some(at) => {
           let words = (md.found)()
@@ -2570,6 +2574,20 @@ fn md_inlines_image(xs : Array[MdInline]) -> Bool {
       MdInline::Image(_, _) => return true
       MdInline::Emph(ys) | MdInline::Strong(ys) | MdInline::Strike(ys) => if md_inlines_image(ys) { return true }
       MdInline::Link(_, ys, _) => if md_inlines_image(ys) { return true }
+      _ => ()
+    }
+  }
+  false
+}
+
+///|
+/// Whether `xs` holds a formula anywhere (in a link, in emphasis).
+fn md_inlines_formula(xs : Array[MdInline]) -> Bool {
+  for x in xs {
+    match x {
+      MdInline::Formula(_, _) => return true
+      MdInline::Emph(ys) | MdInline::Strong(ys) | MdInline::Strike(ys) => if md_inlines_formula(ys) { return true }
+      MdInline::Link(_, ys, _) => if md_inlines_formula(ys) { return true }
       _ => ()
     }
   }

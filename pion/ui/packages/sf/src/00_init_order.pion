@@ -6034,11 +6034,16 @@ let init_table_node : Unit = {
     md_answered.clear()
     md_readers.clear()
     md_held.clear()
+    table_cells_kept.clear()
   })
 }
 
 // origin: table_node.mbt:525:1:38:50
 let table_widths_worked : signals::Ref[Int] = signals::ref_new(0)
+// monoid-process-global: test counter across slices, cleared/read like table_widths_worked
+let table_cells_rows_built : signals::Ref[Int] = signals::ref_new(0)
+// monoid-process-global: bounded LRU cache (cap 16) keyed by TracksKept identity; env holds per-window theme and signal inputs, cleared on reset
+let table_cells_kept : Array[(view::TracksKept, TableCellsCache)] = []
 
 // origin: tabs_node.mbt:601:1:28:28
 let tabs_line_h : Double = 36.0
