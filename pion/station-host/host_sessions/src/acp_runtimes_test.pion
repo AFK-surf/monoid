@@ -1021,7 +1021,6 @@ test "fx below 0.0.20 is refused naming the version, its usage kept with its inp
   debug_assert(station_drivers::fx_turn_usage(json_of("{\"result\":{\"stopReason\":\"refusal\",\"usage\":{}}}")) is None, "a refusal says none")
 }
 
-
 test "Kiro resolves hyphenated Claude model IDs to its offered dotted spelling" (w : World) {
   station_sys::set_world(w)
   // Models shape (`availableModels` with dotted Claude versions, as kiro-cli 3.8 returns).
@@ -1031,14 +1030,28 @@ test "Kiro resolves hyphenated Claude model IDs to its offered dotted spelling" 
   debug_assert(asks_v2.length() == 1 && asks_v2[0].method == "session/set_model" && field(asks_v2[0].params, "modelId") == "claude-opus-5.5", "v2 resolves claude-opus-5-5 -> claude-opus-5.5: " + base_codec::json_stringify(asks_v2[0].params))
   debug_assert(run_v2.model == "claude-opus-5.5", "run.model updated to offered spelling")
 
-  // Context suffix stripped when Kiro offers only the base dotted model.
+  // Context suffix resolves only to a bare base candidate, never across different context specs.
   let run_ctx = acp_run_for("kiro", "/h", "claude-opus-5-5[1m]", "", "")
   let asks_ctx = kiro_tune(run_ctx, "k-dot", v2)
-  debug_assert(asks_ctx.length() == 1 && field(asks_ctx[0].params, "modelId") == "claude-opus-5.5", "context suffix resolves to claude-opus-5.5")
+  debug_assert(asks_ctx.length() == 1 && field(asks_ctx[0].params, "modelId") == "claude-opus-5.5", "context suffix resolves to bare claude-opus-5.5")
+  let only_64k = json_of("{\"sessionId\":\"k-64k\",\"models\":{\"currentModelId\":\"auto\",\"availableModels\":[{\"modelId\":\"claude-opus-5.5[64k]\"}]}}")
+  let run_64k = acp_run_for("kiro", "/h", "claude-opus-5-5[1m]", "", "")
+  let asks_64k = kiro_tune(run_64k, "k-64k", only_64k)
+  debug_assert(asks_64k.length() == 1 && field(asks_64k[0].params, "modelId") == "claude-opus-5-5[1m]", "must not cross-fallback [1m] to [64k]")
+  let bare_and_64k = json_of("{\"sessionId\":\"k-mix\",\"models\":{\"currentModelId\":\"auto\",\"availableModels\":[{\"modelId\":\"claude-opus-5.5\"},{\"modelId\":\"claude-opus-5.5[64k]\"}]}}")
+  let run_mix = acp_run_for("kiro", "/h", "claude-opus-5-5[1m]", "", "")
+  let asks_mix = kiro_tune(run_mix, "k-mix", bare_and_64k)
+  debug_assert(asks_mix.length() == 1 && field(asks_mix[0].params, "modelId") == "claude-opus-5.5", "bare candidate wins unambiguously over [64k]")
 
-  // Config options shape (`configOptions` model picker with dotted spelling).
+  // Config options shape (`configOptions` model picker with dotted spelling and exact currentValue match).
   let v3 = json_of("{\"sessionId\":\"k-opt\",\"configOptions\":[{\"id\":\"model\",\"category\":\"model\",\"currentValue\":\"auto\",\"options\":[{\"value\":\"auto\"},{\"value\":\"claude-opus-5.5\"}]}]}")
   let run_v3 = acp_run_for("kiro", "/h", "claude-opus-5-5", "", "")
   let asks_v3 = kiro_tune(run_v3, "k-opt", v3)
   debug_assert(asks_v3.length() == 1 && asks_v3[0].method == "session/set_config_option" && field(asks_v3[0].params, "value") == "claude-opus-5.5", "v3 resolves claude-opus-5-5 -> claude-opus-5.5")
+
+  // Exact currentValue not repeated in options must not emit an unwanted set_config_option.
+  let v3_cur = json_of("{\"sessionId\":\"k-cur\",\"configOptions\":[{\"id\":\"model\",\"category\":\"model\",\"currentValue\":\"claude-opus-5.5-20260101\",\"options\":[{\"value\":\"claude-opus-5.5-20261212\"}]}]}")
+  let run_cur = acp_run_for("kiro", "/h", "claude-opus-5.5-20260101", "", "")
+  let asks_cur = kiro_tune(run_cur, "k-cur", v3_cur)
+  debug_assert(asks_cur.length() == 0 && run_cur.model == "claude-opus-5.5-20260101", "exact currentValue kept without set_config_option")
 }

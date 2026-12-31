@@ -226,6 +226,48 @@ pub fn quota_windows_within_limit(state : String, windows : Array[(Int, Option[I
   quota_windows_used_max(state, windows, now_ms) < 100
 }
 
+/// Whether a supplemental credit pool expiry (`pool_expires_at`) has elapsed at `now_ms`
+/// without any recurring quota window (`minutes > 0`) having reset at or before `now_ms`.
+pub fn quota_pool_expired_ms(
+  pool_expires_at : Option[Int64],
+  windows : Array[(Int, Option[Int64], Option[Int])],
+  now_ms : Int64,
+) -> Bool {
+  match pool_expires_at {
+    Some(exp) if exp <= now_ms => {
+      for i in 0..<windows.length() {
+        let (_, resets_at, minutes) = windows[i]
+        match (minutes, resets_at) {
+          (Some(m), Some(ra)) if m > 0 && ra <= now_ms => return false
+          _ => ()
+        }
+      }
+      true
+    }
+    _ => false
+  }
+}
+
+fn ar_quota_pool_expired(quota : base_codec::Json, now_ms : Double) -> Bool {
+  match ar_num(quota, "poolExpiresAt") {
+    Some(exp) if exp > 0.0 && exp <= now_ms => {
+      match ar_at(quota, "windows") {
+        base_codec::Json::Arr(ws) => {
+          for i in 0..<ws.length() {
+            match (ar_num(ws[i], "minutes"), ar_num(ws[i], "resetsAt")) {
+              (Some(m), Some(ra)) if m > 0.0 && ra <= now_ms => return false
+              _ => ()
+            }
+          }
+        }
+        _ => ()
+      }
+      true
+    }
+    _ => false
+  }
+}
+
 fn ar_model_words(m : String) -> Array[String] {
   let lower = base_codec::mn_lower(m)
   let out : Array[String] = []
@@ -354,6 +396,9 @@ pub fn quota_exhausted(quota : base_codec::Json, model : String, now_ms : Double
   if overage_credits_json(quota) {
     return false
   }
+  if ar_str(quota, "state") == Some("ok") && ar_quota_pool_expired(quota, now_ms) {
+    return true
+  }
   for w in quota_windows_for_model(quota, model) {
     match ar_num(w, "usedPercent") {
       Some(u) if u >= 100.0 && !ar_window_reset(ar_num(w, "resetsAt"), now_ms) => return true
@@ -368,6 +413,16 @@ pub fn quota_exhausted(quota : base_codec::Json, model : String, now_ms : Double
 pub fn quota_refill_at(quota : base_codec::Json, model : String, now_ms : Double) -> Option[Double] {
   if !ar_is_obj(quota) || overage_credits_json(quota) {
     return None
+  }
+  if ar_str(quota, "state") == Some("ok") && ar_quota_pool_expired(quota, now_ms) {
+    let mut refill = 0.0
+    for w in quota_windows_for_model(quota, model) {
+      match (ar_num(w, "minutes"), ar_num(w, "resetsAt")) {
+        (Some(m), Some(ra)) if m > 0.0 && ra > now_ms => if ra > refill { refill = ra }
+        _ => ()
+      }
+    }
+    return if refill > 0.0 { Some(refill) } else { None }
   }
   let mut at = 0.0
   for w in quota_windows_for_model(quota, model) {
@@ -387,6 +442,9 @@ pub fn quota_refill_at(quota : base_codec::Json, model : String, now_ms : Double
 /// Returns the least across matching windows (reset windows count as 100%); `None` when unknown or zero.
 pub fn quota_left_percent(quota : base_codec::Json, model : String, now_ms : Double) -> Option[Double] {
   if !ar_is_obj(quota) || ar_str(quota, "state") != Some("ok") {
+    return None
+  }
+  if ar_quota_pool_expired(quota, now_ms) {
     return None
   }
   let mut left : Option[Double] = None

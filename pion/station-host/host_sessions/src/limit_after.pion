@@ -122,7 +122,9 @@ fn limit_window_full(ws : Array[station_drivers::QuotaWindow], now_ms : Int64) -
 // The limit profile `id`'s allowance shows for what session `key` runs: "" the account's, else the model's by its name.
 fn limit_shown_on(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, id : String, now_ms : Int64) -> Option[String] {
   let q = match ProfileStatusSnapshot::load_one(db, id).health_at(id, None, now_ms).quota { Some(v) if v.state == "ok" => v; _ => return None }
+  // Usable overage credits cover both base and scoped limits across runtimes.
   if station_drivers::quota_overage_credits(Some(q)) { return None }
+  if station_drivers::quota_pool_expired(Some(q), now_ms) { return Some("") }
   let model = match db.first("SELECT model FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => optional(text_column(r, "model")); _ => None }
   match station_drivers::quota_for_model(Some(station_drivers::ProfileQuota::{ ..q, scoped: [] }), model) {
     Some(own) if limit_window_full(own.windows, now_ms).is_some() => return Some("")

@@ -45,6 +45,10 @@ fn stored_is_restricted_blocked(stored : Option[base_codec::Json]) -> Bool {
 fn quota_keep_standing(stored : Option[base_codec::Json], signed_out : Bool, unanswered : Bool, now : Int64, stands_ms~ : Int64 = QUOTA_STANDS_MS) -> Bool {
   match stored {
     Some(prev) if field(prev, "state") == "ok" && !signed_out && unanswered => {
+      match prop(prev, "poolExpiresAt") {
+        Num(exp, _) if exp.to_int64() > 0L && exp.to_int64() <= now => return false
+        _ => ()
+      }
       let checked_at = match prop(prev, "checkedAt") { Num(n, _) => n.to_int64(); _ => 0L }
       checked_at > 0L && now - checked_at < stands_ms
     }

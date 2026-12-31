@@ -175,3 +175,45 @@ test "vibe AcpProcess::snapshot and take round-trip preserves models, configOpti
   debug_assert(match q.warm.config_options { Arr(xs) => xs.length() == 2; _ => false }, "take restores warm.config_options")
   debug_assert(q.warm.fx_context[0] == 12345 && q.warm.fx_context[1] == 400000, "take restores warm.fx_context")
 }
+
+test "Kiro warm process preserves resolved dotted model ID across answered, snapshot, and take" {
+  let empty_io = AgentIo::{
+    write: fn(_ : String) -> Result[Unit, String] { Ok(()) },
+    read: fn() -> Result[AgentOutput, String] { Ok(AgentOutput::Idle) },
+    consumed: fn(_ : Int64) -> Unit { () },
+    pid: 0,
+    has_pending: fn() -> Bool { false },
+  }
+  let p = AcpProcess::{
+    io: empty_io,
+    scanner: BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES),
+    kept: KeptTranscript::new("/tmp", "kiro"),
+    state: AgyState::unwatched(),
+    session: "k-warm-1",
+    generic_id: "",
+    generic_caps: base_codec::json_null(),
+    models: acp_test_json("{\"currentModelId\":\"auto\",\"availableModels\":[{\"modelId\":\"claude-opus-5.5\"}]}"),
+    default_model: "auto",
+    tools: "http://127.0.0.1:1/mcp",
+    owner: "",
+    opening: false,
+    runtime: "kiro",
+    profile_id: "kiro-sub",
+    sign_in_until: None,
+    sign_in_opened_at: None,
+    last_said: "",
+    said_msg: "",
+    said_in_msg: "",
+    warm: AcpWarmMeta::empty(),
+    pending_lines: [],
+  }
+  p.answered(acp_set_model("k-warm-1", "claude-opus-5.5"))
+  debug_assert(p.warm.current_model == "claude-opus-5.5", "set_model updates Kiro warm.current_model")
+  let snap = acp_test_json(p.snapshot("kiro-r1"))
+  debug_assert(field(snap, "currentModelId") == "claude-opus-5.5", "Kiro snapshot carries resolved model")
+  let q = AcpProcess::{ ..p, warm: AcpWarmMeta::empty(), models: base_codec::json_null() }
+  q.take(snap, "k-warm-1", "http://127.0.0.1:1/mcp", true)
+  debug_assert(q.warm.current_model == "claude-opus-5.5", "take restores Kiro warm.current_model")
+  q.answered(acp_set_option("k-warm-1", "model_picker", "claude-sonnet-5.6", sets_model=true))
+  debug_assert(q.warm.current_model == "claude-sonnet-5.6", "sets_model config option updates Kiro warm.current_model")
+}

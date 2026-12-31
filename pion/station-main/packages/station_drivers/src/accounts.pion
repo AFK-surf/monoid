@@ -53,6 +53,7 @@ pub struct ProfileQuota {
   pub extra_usage : Option[Bool]
   pub detail : Option[String]
   pub checked_at : Int64
+  pub pool_expires_at : Option[Int64]
 }
 
 pub struct ProfileCheck {
@@ -80,6 +81,7 @@ pub fn ProfileHealth::ok(windows : Array[QuotaWindow]) -> ProfileHealth {
       extra_usage: None,
       detail: None,
       checked_at: 0L,
+      pool_expires_at: None,
     }),
     spent: false,
     host_unreachable: false,
@@ -151,8 +153,25 @@ pub fn is_session_capped(profile : Profile, cap : Option[Int], total_active : In
   }
 }
 
+/// Whether `quota`'s supplemental credit pool (`pool_expires_at`) has expired at `now_ms`
+/// before any recurring allowance window has reset.
+pub fn quota_pool_expired(quota : Option[ProfileQuota], now_ms : Int64) -> Bool {
+  match quota {
+    Some(q) if q.state == "ok" => {
+      let ws : Array[(Int, Option[Int64], Option[Int])] = []
+      for i in 0..<q.windows.length() {
+        let w = q.windows[i]
+        ws.push((w.used_percent, w.resets_at, w.minutes))
+      }
+      account_rules::quota_pool_expired_ms(q.pool_expires_at, ws, now_ms)
+    }
+    _ => false
+  }
+}
+
 fn fresh_windows(quota : Option[ProfileQuota], now_ms : Int64) -> Array[QuotaWindow] {
   let out : Array[QuotaWindow] = []
+  let expired = quota_pool_expired(quota, now_ms)
   match quota {
     Some(q) => {
       if q.state != "ok" {
@@ -160,9 +179,10 @@ fn fresh_windows(quota : Option[ProfileQuota], now_ms : Int64) -> Array[QuotaWin
       }
       for i in 0..<q.windows.length() {
         let w = q.windows[i]
+        let eff = if expired { 100 } else { account_rules::window_effective_used_pct(w.used_percent, w.resets_at, now_ms) }
         out.push(QuotaWindow::{
           label: w.label,
-          used_percent: account_rules::window_effective_used_pct(w.used_percent, w.resets_at, now_ms),
+          used_percent: eff,
           resets_at: w.resets_at,
           minutes: w.minutes,
           model_scope: w.model_scope,
@@ -184,6 +204,7 @@ fn quota_window_pairs(q : ProfileQuota) -> Array[(Int, Option[Int64])] {
 }
 
 pub fn quota_used_max(quota : Option[ProfileQuota], now_ms : Int64) -> Int {
+  if quota_pool_expired(quota, now_ms) { return 100 }
   match quota {
     Some(q) => account_rules::quota_windows_used_max(q.state, quota_window_pairs(q), now_ms)
     None => account_rules::quota_windows_used_max("", [], now_ms)
@@ -293,6 +314,7 @@ pub fn quota_unavailable(h : ProfileHealth) -> Bool {
 }
 
 pub fn quota_within_windows(quota : Option[ProfileQuota], now_ms : Int64) -> Bool {
+  if quota_pool_expired(quota, now_ms) { return false }
   match quota {
     Some(q) => account_rules::quota_windows_within_limit(q.state, quota_window_pairs(q), now_ms)
     None => account_rules::quota_windows_within_limit("", [], now_ms)
@@ -347,6 +369,7 @@ pub fn parse_profile_quota_json(obj : base_codec::Json) -> Option[ProfileQuota] 
     Some(ms) => ms
     None => 0L
   }
+  let pool_expires_at = parse_epoch_ms(base_codec::json_get(obj, "poolExpiresAt"))
   Some(ProfileQuota::{
     state: state,
     windows: windows,
@@ -355,6 +378,7 @@ pub fn parse_profile_quota_json(obj : base_codec::Json) -> Option[ProfileQuota] 
     extra_usage: None,
     detail: station_common::json_str_field(obj, "detail"),
     checked_at: checked_at,
+    pool_expires_at: pool_expires_at,
   })
 }
 
