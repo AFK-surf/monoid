@@ -1941,6 +1941,12 @@ pub let terminals_typed_only : signals::Ref[(Option[codec::Json]) -> Option[core
 /// What waits on this device from new devices (`lockPrompts`, sensitive), read typed (`sfbase::lock_prompts_view` fills this once linked).
 pub let lock_prompts_view_read : signals::Ref[(Option[codec::Json]) -> Option[core_bus::TypedLockPromptsView]] = signals::ref_new(fn(_) { Option::None })
 
+pub let passwords_view_read : signals::Ref[(Option[codec::Json]) -> Option[core_bus::TypedPasswordsView]] = signals::ref_new(fn(_) { Option::None })
+
+pub fn passwords_of(core : Core, ws : String) -> Option[core_bus::TypedPasswordsView] {
+  (passwords_view_read.v)((core.topic)("passwords", collections::ordered_map_from_array([("workspace", str(ws))])).get().value)
+}
+
 fn joinable_now(core : Core, here : Here) -> Option[core_bus::TypedJoinableView] {
   (joinable_view_read.v)((core.topic)("joinable", collections::ordered_map_from_array([("workspace", str(here.workspace))])).get().value)
 }
