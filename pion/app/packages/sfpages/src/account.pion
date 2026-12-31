@@ -42,14 +42,14 @@ pub fn me_node(v : view::View, core : settings::Core, here : () -> settings::Her
     }
   }
   let accounts = fn() {
-    match (core.topic)("accounts", collections::ordered_map_new()).get().value {
-      Some(Array(a)) => a
-      _ => []
+    match sfbase::accounts_view_of((core.topic)("accounts", collections::ordered_map_new()).get().value) {
+      Some(a) => a.to_array()
+      None => []
     }
   }
   let others = fn() {
     let sub = here().sub
-    collections::arr_filter(accounts(), fn(a) { settings::text(Some(a), "sub") != sub })
+    collections::arr_filter(accounts(), fn(a) { a.sub != sub })
   }
   // a picture picked as theirs, once read: made their face and put up (own_picture's reading, as it is picked)
   v.pick(fn() { own_picture.reading.get() }, fn(r, src) {
@@ -367,17 +367,21 @@ pub fn me_node(v : view::View, core : settings::Core, here : () -> settings::Her
           |> ignore
         })
         // (the others kept by who they are: a row reads its own, told only as that one changes: View::keyed_by)
-        let others_by = g.keyed_by(others, fn(a) { settings::text(Some(a), "sub") })
+        let others_by = g.keyed_by(others, fn(a) { a.sub })
         g.each(fn() { others_by.keys() }, fn(k) { k }, fn(row, sub) {
           let sub = sub.untracked()
           let a = fn() { others_by.get(sub) }
-          let email = fn() { settings::text(a(), "email") }
-          let shown = fn() { if settings::text(a(), "name") != "" { settings::text(a(), "name") } else { email() } }
+          let email = fn() { match a() { Some(x) => x.email; None => "" } }
+          let shown = fn() { match a() { Some(x) => if x.name != "" { x.name } else { x.email }; None => "" } }
           // each with their face, changed by pressing it as the one in view's
-          sf::link_row_node(row, email, fn() { }, goes=false, face=true, lead=.LeadMade(fn(l) { own_face_node(l, core, fn() { sub }, email, shown, fn() { settings::text(a(), "picture") }, stint) }), control=fn(e) {
-            sf::row_end_button_node(e, fn() { sf::t("android-settings.me.signOut") }, fn() { sign_out(sub, signals::untracked(email)) }, loc="src/sfpages/account.pion@stillfail")
-            |> ignore
-          }, loc="src/sfpages/account.pion@stillfail")
+          let pic = fn() { match a() { Some(x) => x.picture; None => "" } }
+          sf::link_row_node(
+            row, email, fn() { }, goes=false, face=true,
+            lead=.LeadMade(fn(l) { own_face_node(l, core, fn() { sub }, email, shown, pic, stint) }),
+            control=fn(e) {
+              sf::row_end_button_node(e, fn() { sf::t("android-settings.me.signOut") }, fn() { sign_out(sub, signals::untracked(email)) }, loc="src/sfpages/account.pion@stillfail")
+              |> ignore
+            }, loc="src/sfpages/account.pion@stillfail")
         }, loc="src/sfpages/account.pion@stillfail")
         // (its ＋ as large as a chevron at either width, in the title's ink: row_lead_mark's)
         sf::link_row_node(g, fn() { sf::t("android-settings.me.addAccount") }, fn() { (core.sign_in)() }, chevron=false, lead=.LeadLine(fn(l) {
@@ -1075,19 +1079,7 @@ fn billing_money(cents : Int, currency : String) -> String {
 /// Formats a Unix timestamp (seconds) as a local calendar date (`YYYY/M/D`).
 fn billing_date(sec : Double) -> String {
   if sec <= 0.0 { return "" }
-  let ms = sec * 1000.0
-  let day_ms = 86400000.0
-  let local_ms = ms + ui::utc_offset_min(ms).to_double() * 60000.0
-  let days = (local_ms / day_ms).floor()
-  let z = days.to_int() + 719468
-  let era = (if z >= 0 { z } else { z - 146096 }) / 146097
-  let doe = z - era * 146097
-  let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
-  let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
-  let mp = (5 * doy + 2) / 153
-  let d = doy - (153 * mp + 2) / 5 + 1
-  let m = if mp < 10 { mp + 3 } else { mp - 9 }
-  let y = yoe + era * 400 + (if m <= 2 { 1 } else { 0 })
+  let (y, m, d, _, _) = settings::local_clock(sec * 1000.0)
   "\{y}/\{m}/\{d}"
 }
 

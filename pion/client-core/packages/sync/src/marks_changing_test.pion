@@ -60,7 +60,7 @@ fn marks_flow(rt : effect::Runtime) -> (ClientCore, ChStation, MarksTraffic) {
 
 fn marks_wait(core : ClientCore, summary : Bool) -> String {
   match core.own_workspace_marks(summary=summary) {
-    Ok(j) => ch_s(ch_at(j, ["workspaces", CH_WS]), "wait")
+    Ok(j) => ch_s(ch_at(wmt_json(j), ["workspaces", CH_WS]), "wait")
     Err(e) => panic(e)
   }
 }

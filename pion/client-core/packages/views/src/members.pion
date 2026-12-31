@@ -11,13 +11,14 @@ pub struct Members {
   pub list : Array[base_codec::Json]
   mut by_mn : Option[Map[String, base_codec::Json]]
   mut by_ascii : Option[Map[String, base_codec::Json]]
+  mut by_id : Option[Map[String, base_codec::Json]]
   mut key : Option[String]
   /// How many times its key was made (once at most): what the gates count.
   pub mut keyed : Int
 }
 
 pub fn Members::of(list : Array[base_codec::Json]) -> Members {
-  Members::{ list, by_mn: None, by_ascii: None, key: None, keyed: 0 }
+  Members::{ list, by_mn: None, by_ascii: None, by_id: None, key: None, keyed: 0 }
 }
 
 pub fn Members::none() -> Members {
@@ -67,6 +68,31 @@ pub fn Members::of_email_ascii(self : Members, email : String) -> Option[base_co
     }
   }
   by.get(ascii_lower(email))
+}
+
+/// The first member whose `id` or `sub` matches `id` (ASCII case-insensitive).
+pub fn Members::of_id_ascii(self : Members, id : String) -> Option[base_codec::Json] {
+  if self.list.length() == 0 || id.length() == 0 { return None }
+  let by = match self.by_id {
+    Some(m) => m
+    None => {
+      let m : Map[String, base_codec::Json] = Map::new()
+      for entry in self.list {
+        for field in ["id", "sub"] {
+          match base_codec::json_get(entry, field) {
+            Some(base_codec::Json::Str(v)) if v.length() > 0 => {
+              let k = ascii_lower(v)
+              if !m.contains(k) { m.set(k, entry) }
+            }
+            _ => ()
+          }
+        }
+      }
+      self.by_id = Some(m)
+      m
+    }
+  }
+  by.get(ascii_lower(id))
 }
 
 /// The key rows named by them are kept under: none for none, else of their list as written.

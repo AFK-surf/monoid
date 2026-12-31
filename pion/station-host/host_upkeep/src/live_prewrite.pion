@@ -133,7 +133,9 @@ fn live_adopt_prior_pack_missing_or_corrupt(e : String) -> Bool {
   e == s3_error_text(station_replica::S3ErrorKind::NotFound) ||
   e == catalog_bad ||
   e == "Invalid backup bundle" ||
-  e == "SFB1 frame truncated"
+  e == "SFB1 frame truncated" ||
+  e == "Invalid S3 range" ||
+  e.starts_with("S3 416:")
 }
 
 /// Groups `b:s:` priors across `bundles` by bundle locator before `live_adopt_bundle` so
@@ -230,6 +232,9 @@ fn live_prewrite_pass(
   stager : LiveStagedPass,
   archive_releases : Option[ArchiveReleaseCheck],
   step_stats : Option[S3StepStats] = None,
+  reuse_leaves : Option[Map[String, PrewrittenLeaf]] = None,
+  reuse_head : Option[PrewrittenHead] = None,
+  should_abort : () -> Bool = fn() { false },
 ) -> Result[LivePrewrite, String] {
   if stager.logs_left || (plan.hot && stager.missing > 0) { return Ok(live_empty_prewrite()) }
   match plan.current {
@@ -252,7 +257,7 @@ fn live_prewrite_pass(
   let leaf_gets0 = snap.last_stats.leaf_gets
   let mut t_phase0 = clock_monotonic_us() / 1000L
   let mut pw_phase = 0
-  let mut paths_before_leaves = 0
+  let mut actual_leaf_puts = 0
   let mut leaves_started = false
   let flush_phase = fn() -> Unit {
     if pw_phase == 0 { return }
@@ -352,12 +357,23 @@ fn live_prewrite_pass(
     let chunks : Map[String, Bool] = Map::new()
     match pub_head.transcript_files { Some(tmap) => { for hash in tmap.keys() { chunks.set(hash, true) } }; None => () }
     if let Some(logs) = pub_logs {
+      let head_bytes = live_head_bytes(snap, pub_head, pub_meta, logs)?
+      let computed_sha = host_shim::sha256_hex(head_bytes)
+      let reused_head_opt : Option[PrewrittenHead] = match reuse_head {
+        Some(rh) if rh.gen == gen && rh.bytes_sha256 == computed_sha &&
+        snap.valid_object(rh.key) && rh.key.starts_with(snap.base + "/objects/head/") &&
+        !prior_objects.contains(rh.key) && !prev_set.contains(rh.key) && !snap.retired.contains(rh.key) => Some(rh)
+        _ => None
+      }
       // Independent random nonce key so a rejected prewritten head never collides with
       // lock-time `plan.cat.allocate("head")` (which shares `plan.cat`'s `(seed, seq)`).
-      let cand_key = snap.base + "/objects/head/" + host_shim::sha256_hex(ca_nonce()?) + ".enc"
+      let cand_key = match reused_head_opt {
+        Some(rh) => rh.key
+        None => snap.base + "/objects/head/" + host_shim::sha256_hex(ca_nonce()?) + ".enc"
+      }
       kept.set(gen, LiveHead::{
         has_file_meta: true, head: pub_head, meta: pub_meta, key: cand_key,
-        legacy: false, digest: "", logs: logs, chunks: chunks, manifests: Map::new(),
+        legacy: false, digest: computed_sha, logs: logs, chunks: chunks, manifests: Map::new(),
       })
       let kept_objects = live_head_objects(kept)?
       let mut bad_obj = prior_objects.contains(cand_key) || prev_set.contains(cand_key) || snap.retired.contains(cand_key)
@@ -370,16 +386,21 @@ fn live_prewrite_pass(
       if !bad_obj {
         pw_phase = 2
         t_phase0 = clock_monotonic_us() / 1000L
-        let head_bytes = live_head_bytes(snap, pub_head, pub_meta, logs)?
         if stop() { return Err(S3_STOPPED) }
         // Track before PUT so a lost response still gets cleaned up if unadopted.
         pw.all_paths.push(cand_key)
-        let head_put_ms = snap.client.catalog_time()
-        match snap_view.put(cand_key, "head/" + gen, head_bytes, tagged=true, control=true) {
+        let (put_res, head_put_ms) = match reused_head_opt {
+          Some(rh) => (Ok(()), rh.uploaded_at_ms)
+          None => {
+            let t_put = snap.client.catalog_time()
+            (snap_view.put(cand_key, "head/" + gen, head_bytes, tagged=true, control=true), t_put)
+          }
+        }
+        match put_res {
           Ok(()) => {
             head_ok = true
             head_key = cand_key
-            head_bytes_sha = host_shim::sha256_hex(head_bytes)
+            head_bytes_sha = computed_sha
             plan_logs = Some(logs)
             plan_kept_objects = Some(kept_objects)
             pw.head = Some(PrewrittenHead::{
@@ -443,16 +464,23 @@ fn live_prewrite_pass(
     flush_phase()
     if pw.put_err.is_none() {
       pw_phase = 3
-      paths_before_leaves = pw.all_paths.length()
       leaves_started = true
+      let mut early_stopped = false
+      let check_abort = fn() -> Bool {
+        if should_abort() { early_stopped = true; true } else { false }
+      }
       let leaves = snap.prewrite_dirty_leaves(
         fn(path : String) { pw.all_paths.push(path) },
         stop,
         stopped_err=S3_STOPPED,
         on_abort=fn() { pw.aborted = true },
         on_abort_err=fn(e : String) { if pw.put_err.is_none() { pw.put_err = Some(e) } },
+        should_abort=check_abort,
+        reuse_leaves=reuse_leaves,
+        on_leaf_put=fn() { actual_leaf_puts += 1 },
       )?
       pw.leaves = leaves
+      if early_stopped { pw.aborted = true }
       if !pw.aborted && head_ok && catalog_mod_seq(level.client.target, head.workspace, head.origin) == plan.mod_seq {
         if let (Some(plogs), Some(pkobjs)) = (plan_logs, plan_kept_objects) {
           pw.plan = Some(PrewrittenPublishPlan::{
@@ -501,8 +529,7 @@ fn live_prewrite_pass(
     if dg > 0 { ss.pw_leaf_gets += dg }
     if leaves_started {
       ss.pw_dirty_pages += pw.leaves.length()
-      let dp = pw.all_paths.length() - paths_before_leaves
-      if dp > 0 { ss.pw_leaf_puts += dp }
+      if actual_leaf_puts > 0 { ss.pw_leaf_puts += actual_leaf_puts }
     }
   }
   match step_res {
@@ -543,6 +570,10 @@ fn live_prewrite_pass(
           if dg > 0 { ss.pw_leaf_gets += dg }
         }
       }
+      for p in snap.dirty.keys() {
+        let _ = snap.loaded.remove(p)
+        let _ = snap.shared_leaves.remove(p)
+      }
       Ok(pw)
     }
     Err(e) if stop() || e == S3_STOPPED || e == s3_error_text(station_replica::S3ErrorKind::Cancelled) => {
@@ -556,6 +587,10 @@ fn live_prewrite_pass(
       Err(e)
     }
     Err(e) => {
+      for p in snap.dirty.keys() {
+        let _ = snap.loaded.remove(p)
+        let _ = snap.shared_leaves.remove(p)
+      }
       if live_is_stale_read_error(e) { pw.stale_read_err = Some(e) }
       pw.aborted = true
       Ok(pw)
@@ -582,6 +617,65 @@ fn live_finish_prewrite(
   live_delete_prewritten_best_effort(level, open_cat_opt=cleanup_cat, paths=cleanup_paths)
 }
 
+fn live_delete_prewritten_once(
+  level : S3Level,
+  open_cat_opt : Option[Catalog],
+  unique : Array[String],
+  use_abort : Bool,
+) -> Bool {
+  let abort_opt = if use_abort { level.client.abort_send } else { None }
+  match open_cat_opt {
+    Some(cat) if cat.sink.kind == station_replica::ReplicaSinkKind::CloudBroker => {
+      let fence = match abort_opt {
+        Some(ab) => {
+          let cc = station_replica::S3Client::new(level.client.target, level.client.now_ms, ab, abort_send=Some(ab))
+          match station_replica::sink_for_target(level.client.target, cc, cc.now_ms, ab, abort_send=None, pace=None) {
+            Ok(cs) => match station_replica::S3Fence::from_sink(cs, cat.ws, cat.origin, ca_nonce) {
+              Ok(f) => f
+              Err(_) => cat.fence
+            }
+            Err(_) => cat.fence
+          }
+        }
+        None => cat.fence
+      }
+      let initial_state = match cat.committed_state { Some(cs) => Some(cs); None => cat.state }
+      let mut cleaned = false
+      if let Some(s) = initial_state {
+        if let Ok(res) = fence.delete_retired(s, unique) {
+          if catalog_broker_delete_ok(unique, res).is_ok() { cleaned = true }
+        }
+      }
+      if !cleaned {
+        let known_pin = match initial_state { Some(s) => Some(s.pin); None => None }
+        if let Ok(Some(fresh)) = fence.read(known_pin, fn(_) { Ok(()) }) {
+          if let Ok(res) = fence.delete_retired(fresh, unique) {
+            if catalog_broker_delete_ok(unique, res).is_ok() { cleaned = true }
+          }
+        }
+      }
+      cleaned
+    }
+    Some(cat) => {
+      let del_client = match abort_opt {
+        Some(ab) => station_replica::S3Client::new(level.client.target, level.client.now_ms, ab, abort_send=Some(ab))
+        None => cat.client
+      }
+      ca_delete_objects_strict(del_client, unique).is_ok()
+    }
+    None => {
+      let del_client = match abort_opt {
+        Some(ab) => station_replica::S3Client::new(level.client.target, level.client.now_ms, ab, abort_send=Some(ab))
+        None => level.client
+      }
+      ca_delete_objects_strict(del_client, unique).is_ok()
+    }
+  }
+}
+
+// Best-effort immediate cleanup (with abort_send fallback on stop); any object whose delete fails
+// under transient 503/network/handoff is reclaimed authoritatively by Catalog::sweep, matching
+// seal_batch_commit and archive_gc.
 fn live_delete_prewritten_best_effort(
   level : S3Level,
   open_cat_opt : Option[Catalog] = None,
@@ -594,23 +688,9 @@ fn live_delete_prewritten_best_effort(
     if p != "" && !seen.contains(p) { seen.set(p, true); unique.push(p) }
   }
   if unique.length() == 0 { return }
-  match open_cat_opt {
-    Some(cat) if cat.sink.kind == station_replica::ReplicaSinkKind::CloudBroker => {
-      let mut cleaned = false
-      if let Some(s) = cat.state {
-        if let Ok(res) = cat.fence.delete_retired(s, unique) {
-          if catalog_broker_delete_ok(unique, res).is_ok() { cleaned = true }
-        }
-      }
-      if !cleaned {
-        if let Ok(Some(fresh)) = cat.fence.read(None, fn(_) { Ok(()) }) {
-          if let Ok(res) = cat.fence.delete_retired(fresh, unique) {
-            let _ = catalog_broker_delete_ok(unique, res)
-          }
-        }
-      }
-    }
-    Some(cat) => { let _ = ca_delete_objects_strict(cat.client, unique) }
-    None => { let _ = ca_delete_objects_strict(level.client, unique) }
+  let stopped0 = host_runtime::cancelled(level.stop)
+  let ok = live_delete_prewritten_once(level, open_cat_opt, unique, stopped0)
+  if !ok && !stopped0 && host_runtime::cancelled(level.stop) && level.client.abort_send.is_some() {
+    let _ = live_delete_prewritten_once(level, open_cat_opt, unique, true)
   }
 }

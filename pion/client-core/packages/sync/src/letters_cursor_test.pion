@@ -233,15 +233,15 @@ test "letters cursor: publish stream changes to chatLetters only after a success
   batch_ok(db.flush_soon())
   deps.dirty.remove(77L)
   let before = ev.revisions.cut
-  cws_must(!ev.dirty_threads.contains(11), "no gap yet")
+  cws_must(!ev.dirty_threads.contains(11L), "no gap yet")
   let gap = wire::Event::{ id: Some("af.4"), name: "letters", data: "{\"id\":11,\"letters\":[{\"n\":1,\"text\":\"again\"},{\"n\":3}]}" }
   let batch = [gap, wire::Event::{ id: Some("af.5"), name: "letters", data: base_codec::json_stringify(cws_letters_payload(12, 1, 1)) }]
   remaining[0] = 2
   guard ev.apply_sse_batch(batch) is sql::SqlResult::Err(e) else { panic("expected read failure") }
   cws_must(e.message.contains("publish read failed"), e.message)
-  cws_must(!deps.dirty.contains(77L) && ev.revisions.cut == before && !ev.dirty_threads.contains(11), "failed burst published nothing")
+  cws_must(!deps.dirty.contains(77L) && ev.revisions.cut == before && !ev.dirty_threads.contains(11L), "failed burst published nothing")
   let _ = batch_ok(ev.apply_sse_batch(batch))
-  cws_must(deps.dirty.contains(77L) && ev.revisions.since(11, before) && ev.dirty_threads.contains(11), "replay publishes page, edit and gap")
+  cws_must(deps.dirty.contains(77L) && ev.revisions.since(11, before) && ev.dirty_threads.contains(11L), "replay publishes page, edit and gap")
   core.stop()
   sh.dispose()
 }

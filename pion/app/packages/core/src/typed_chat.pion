@@ -54,67 +54,100 @@ fn TypedMessages::take(self : TypedMessages, value : Option[codec::Json]) -> Uni
   let prev = self.keyed
   // (older ones come before: what was there before stands that many further on)
   let shift = msgs.length() - prev.length()
-  // The old messages must form one unchanged run with distinct keys.
+  // The old messages must form one contiguous run with matching `(seq, outgoing)` keys.
   if shift > 0 && prev.length() > 0 && self.list.peek_keys().length() == prev.length() {
-    let offset = if physical_equal(prev[0].0, msgs[0]) { 0 } else { shift }
-    let mut unchanged = true
-    for i in 0..<prev.length() {
-      if !physical_equal(prev[i].0, msgs[i + offset]) {
-        unchanged = false
-        break
-      }
+    let same_key = fn(a : core_bus::TypedChatMessage, b : core_bus::TypedChatMessage) -> Bool {
+      a.seq == b.seq && a.outgoing == b.outgoing
     }
-    // Keep the short tail path free of a second map and an extra batch array.
-    if unchanged && offset == 0 && shift <= 4 {
-      let mut append = true
-      let tail : Array[(core_bus::TypedChatMessage, String)] = []
-      for i in (prev.length())..<msgs.length() {
-        let key = typed_msg_key(msgs[i])
-        if self.list.peek(key) is Some(_) {
-          append = false
+    let offset = if physical_equal(prev[0].0, msgs[0]) || same_key(prev[0].0, msgs[0]) {
+      0
+    } else if physical_equal(prev[0].0, msgs[shift]) || same_key(prev[0].0, msgs[shift]) {
+      shift
+    } else {
+      -1
+    }
+    if offset >= 0 {
+      let mut same_run = true
+      let edited : Array[(Int, String, core_bus::TypedChatMessage)] = []
+      for i in 0..<prev.length() {
+        let m = msgs[i + offset]
+        if physical_equal(prev[i].0, m) {
+          continue
+        }
+        if same_key(prev[i].0, m) {
+          edited.push((i, prev[i].1, m))
+        } else {
+          same_run = false
           break
         }
-        for item in tail {
-          if item.1 == key {
+      }
+      // Keep the short tail path free of a second map and an extra batch array.
+      if same_run && offset == 0 && shift <= 4 {
+        let mut append = true
+        let tail : Array[(core_bus::TypedChatMessage, String)] = []
+        for i in (prev.length())..<msgs.length() {
+          let key = typed_msg_key(msgs[i])
+          if self.list.peek(key) is Some(_) {
             append = false
+            break
           }
+          for item in tail {
+            if item.1 == key {
+              append = false
+            }
+          }
+          tail.push((msgs[i], key))
         }
-        tail.push((msgs[i], key))
-      }
-      if append {
-        typed_keys_made.v += shift
-        prev.extend(tail)
-        signals::start_batch()
-        for item in tail {
-          self.list.put(item.1, item.0)
+        if append {
+          typed_keys_made.v += shift
+          for e in edited {
+            prev[e.0] = (e.2, e.1)
+          }
+          prev.extend(tail)
+          signals::start_batch()
+          for e in edited {
+            self.list.put(e.1, e.2)
+          }
+          for item in tail {
+            self.list.put(item.1, item.0)
+          }
+          signals::end_batch()
+          return
         }
-        signals::end_batch()
-        return
-      }
-    } else if unchanged {
-      let start = if offset == 0 { prev.length() } else { 0 }
-      let added : Array[(String, core_bus::TypedChatMessage)] = Array::with_capacity(shift)
-      let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_with_capacity_str(shift)
-      for i in start..<(start + shift) {
-        let key = typed_msg_key(msgs[i])
-        if self.list.peek(key) is Some(_) || collections::ordered_map_contains_mapkey(seen, key) {
-          break
+      } else if same_run {
+        let start = if offset == 0 { prev.length() } else { 0 }
+        let added : Array[(String, core_bus::TypedChatMessage)] = Array::with_capacity(shift)
+        let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_with_capacity_str(shift)
+        for i in start..<(start + shift) {
+          let key = typed_msg_key(msgs[i])
+          if self.list.peek(key) is Some(_) || collections::ordered_map_contains_mapkey(seen, key) {
+            break
+          }
+          seen.set(key, true)
+          added.push((key, msgs[i]))
         }
-        seen.set(key, true)
-        added.push((key, msgs[i]))
-      }
-      if added.length() == shift {
-        typed_keys_made.v += shift
-        let next = if offset == 0 { prev } else { Array::with_capacity(msgs.length()) }
-        for item in added {
-          next.push((item.1, item.0))
+        if added.length() == shift {
+          typed_keys_made.v += shift
+          let anchor = if offset == 0 { None } else { Some(prev[0].1) }
+          for e in edited {
+            prev[e.0] = (e.2, e.1)
+          }
+          let next = if offset == 0 { prev } else { Array::with_capacity(msgs.length()) }
+          for item in added {
+            next.push((item.1, item.0))
+          }
+          if offset != 0 {
+            next.extend(prev)
+          }
+          self.keyed = next
+          signals::start_batch()
+          self.list.put_many(added, before=anchor)
+          for e in edited {
+            self.list.put(e.1, e.2)
+          }
+          signals::end_batch()
+          return
         }
-        if offset != 0 {
-          next.extend(prev)
-        }
-        self.keyed = next
-        self.list.put_many(added, before=(if offset == 0 { None } else { Some(prev[0].1) }))
-        return
       }
     }
   }

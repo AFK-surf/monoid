@@ -30,7 +30,7 @@ fn r23_handled_keys(core : ClientCore) -> String {
 
 fn r23_kept_titles(core : ClientCore, state : InboxState) -> String {
   let out : Array[String] = []
-  for e in core.inbox_kept_items(OPS_WS, state) { out.push(im_str(e, "title")) }
+  for e in core.inbox_kept_items(OPS_WS, state) { out.push(e.title) }
   out.join(",")
 }
 

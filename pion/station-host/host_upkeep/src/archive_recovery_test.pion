@@ -146,10 +146,11 @@ test "receipt pass migrates an older store and retains work after forced removal
   let db = rig.db
   let binding = delete_target_scope(t)
   cb_run(db,"ALTER TABLE cloud_catalog_upkeep DROP COLUMN pending_compaction")
+  cb_run(db,"ALTER TABLE cloud_catalog_upkeep DROP COLUMN sweep_cursor")
   cb_run(db,"INSERT INTO cloud_catalog_upkeep VALUES('"+binding+"','ws','source','r2',1,123)")
   let _ = live_ok(catalog_sql(station_store::init_schema(db,1)))
   let _ = live_ok(catalog_sql(station_store::init_schema(db,1)))
-  debug_assert(cb_count(db,"SELECT count(*) AS c FROM cloud_catalog_upkeep WHERE pending_legacy=1 AND pending_compaction=0 AND swept_at=123")==1,"forward migration")
+  debug_assert(cb_count(db,"SELECT count(*) AS c FROM cloud_catalog_upkeep WHERE pending_legacy=1 AND pending_compaction=0 AND swept_at=123 AND sweep_cursor=''")==1,"forward migration")
   let cat = old_catalog(rig)
   for name in ["one","two"] { old_enqueue(rig,old_fixture(rig,cat,name,[])) }
   let put = removal_settings(rig,[t,alias])

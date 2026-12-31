@@ -145,9 +145,21 @@ fn profile_serves(raw : js_json::JValue, id : String, workspace : String) -> Boo
 }
 
 /// `doc`, profile `id`'s, says what it has left where the search finds it and it serves `asker`'s workspace.
-fn add_quota(db : sql_db::Db, raw : js_json::JValue, doc : Doc, id : String, words : Array[String], asker : Asker) -> Unit {
+fn add_quota(
+  db : sql_db::Db,
+  raw : js_json::JValue,
+  doc : Doc,
+  id : String,
+  words : Array[String],
+  asker : Asker,
+  is_stopped~ : Option[() -> Bool] = None,
+) -> Unit {
   if !has(doc.title + "\n" + doc.body, words) || !profile_serves(raw, id, asker.workspace) {
     return
+  }
+  match is_stopped {
+    Some(f) => if f() { return }
+    None => ()
   }
   match db_one(db, "SELECT quota_json FROM profile_status WHERE profile = ?", [base_codec::json_str(id)]) {
     Ok(Some(row)) => match row_field(row, "quota_json") {

@@ -53,48 +53,36 @@ fn write_persisted_rig_add(
   rig_owner : String,
   body : form::Json,
   pin_opt : Option[form::Json],
-) -> Result[Unit, String] {
-  let db_path = store.data + store.sep + "stillfail.db"
-  let db = match sql_db::Db::attach(db_path, 250) {
-    Ok(d) => d
-    Err(e) => return Err(e.message)
-  }
-  let ddl = "CREATE TABLE IF NOT EXISTS rig_adds (ws TEXT NOT NULL, rig TEXT NOT NULL, body TEXT NOT NULL, pin TEXT, PRIMARY KEY (ws, rig))"
-  let ready = if db.has_schema("table", "rig_adds").unwrap_or(false) { Ok(()) } else { db.exec(ddl) }
-  let res = match ready {
-    Err(e) => Err(e.message)
-    Ok(_) => {
-      // Forward-only migration for DBs created before `pin` was stored alongside `body` (1:1 with Node `adds.ts:58`).
-      if !db.has_column("rig_adds", "pin").unwrap_or(false) {
-        let _ = db.exec("ALTER TABLE rig_adds ADD COLUMN pin TEXT")
-      }
-      let pin_val = match pin_opt {
-        Some(p) => match station_rig::parse_signed_add(p) {
-          Some(sa) if sa.body.ws == ws && sa.body.rig == rig && sa.body.sub == rig_owner =>
-          base_codec::json_str(form::json_stringify(p))
-          _ => base_codec::json_null()
-        }
-        None => base_codec::json_null()
-      }
-      match db.run(
-        "INSERT INTO rig_adds (ws, rig, body, pin) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (ws, rig) DO UPDATE SET body = excluded.body, pin = COALESCE(excluded.pin, rig_adds.pin)",
-        [base_codec::json_str(ws), base_codec::json_str(rig), base_codec::json_str(form::json_stringify(body)), pin_val],
-      ) {
-        Ok(_) => Ok(())
-        Err(e) => Err(e.message)
-      }
+) -> Result[Unit, sql_db::SqlError] {
+  let pin_val = match pin_opt {
+    Some(p) => match station_rig::parse_signed_add(p) {
+      Some(sa) if sa.body.ws == ws && sa.body.rig == rig && sa.body.sub == rig_owner => base_codec::json_str(form::json_stringify(p))
+      _ => base_codec::json_null()
     }
+    None => base_codec::json_null()
   }
+  let db = sql_db::Db::attach(store.data + store.sep + "stillfail.db", 250)?
+  let res = put_rig_add(db, [base_codec::json_str(ws), base_codec::json_str(rig), base_codec::json_str(form::json_stringify(body)), pin_val])
   let _ = db.close()
   res
+}
+
+fn put_rig_add(db : sql_db::Db, row : Array[base_codec::Json]) -> Result[Unit, sql_db::SqlError] {
+  if !db.has_schema("table", "rig_adds")? {
+    db.exec("CREATE TABLE IF NOT EXISTS rig_adds (ws TEXT NOT NULL, rig TEXT NOT NULL, body TEXT NOT NULL, pin TEXT, PRIMARY KEY (ws, rig))")?
+  }
+  // Forward-only migration for DBs created before `pin` was stored alongside `body` (1:1 with Node `adds.ts:58`).
+  if !db.has_column("rig_adds", "pin")? {
+    db.exec("ALTER TABLE rig_adds ADD COLUMN pin TEXT")?
+  }
+  let _ = db.run("INSERT INTO rig_adds (ws, rig, body, pin) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (ws, rig) DO UPDATE SET body = excluded.body, pin = COALESCE(excluded.pin, rig_adds.pin)", row)?
+  Ok(())
 }
 
 fn make_mesh_rig_adds(
   store : station_cloud::CloudStore,
   now_secs : Int64,
-  writable : Bool = false,
-  rig_owner : String = "",
-  pin_opt : Option[form::Json] = None,
+  put : Option[(String, String, form::Json) -> Result[Unit, String]] = None,
 ) -> station_rig::RigAdds {
   station_rig::RigAdds::new(station_rig::RigAddsDeps::{
     lock_for: fn(ws : String) -> Option[(lock::LockState, Option[String])] {
@@ -116,13 +104,7 @@ fn make_mesh_rig_adds(
     get_persisted: Some(fn(ws : String, rig : String) -> Result[Option[form::Json], String] {
       read_persisted_rig_add(store, ws, rig)
     }),
-    put_persisted: if writable {
-      Some(fn(ws : String, rig : String, body : form::Json) -> Result[Unit, String] {
-        write_persisted_rig_add(store, ws, rig, rig_owner, body, pin_opt)
-      })
-    } else {
-      None
-    },
+    put_persisted: put,
   })
 }
 
@@ -153,11 +135,18 @@ pub fn take_rig_add_in_store(
     }
     None => false
   }
-  let adds = make_mesh_rig_adds(store, now_secs, writable=true, rig_owner=rig_owner, pin_opt=pin_parsed)
+  // (another writer had the store all the while: said apart, for `PlaneInbox::take_rig_add` to ask again)
+  let mut busy = false
+  let adds = make_mesh_rig_adds(store, now_secs, put=Some(fn(ws : String, rig : String, body : form::Json) -> Result[Unit, String] {
+    match write_persisted_rig_add(store, ws, rig, rig_owner, body, pin_parsed) {
+      Ok(_) => Ok(())
+      Err(e) => { busy = sql_db::is_busy(e); Err(e.message) }
+    }
+  }))
   match adds.take_result(ws, rig_id, rig_owner, signed_json, has_pin=has_valid_pin) {
     Ok(()) => Ok(read_persisted_rig_add_pin(store, ws, rig_id))
     Err(station_rig::RigAddTakeError::Validation(w)) => Err((422, w))
-    Err(station_rig::RigAddTakeError::Persist(e)) => Err((500, e))
+    Err(station_rig::RigAddTakeError::Persist(e)) => Err((if busy { RIG_ADD_STORE_BUSY } else { 500 }, e))
   }
 }
 
@@ -473,24 +462,6 @@ pub fn PlaneInbox::verify_rig_add(self : PlaneInbox, ws : String, signed_json : 
   }
 }
 
-pub fn PlaneInbox::take_rig_add(
-  self : PlaneInbox,
-  ws : String,
-  rig_id : String,
-  rig_owner : String,
-  signed_json : String,
-  pin_json : Option[String] = None,
-) -> Result[Option[String], (Int, String)] {
-  let reply : Channel[Result[Option[String], (Int, String)]] = Channel::new(1)
-  let msg = PlaneMessage::TakeRigAdd(ws, rig_id, rig_owner, signed_json, pin_json, reply)
-  if !self.input.send(move msg) { return Err((503, "plane actor stopped")) }
-  match reply.recv_timeout(10000L) {
-    Ok(Some(r)) => r
-    Ok(None) => Err((503, "plane actor stopped"))
-    Err(_) => Err((504, "take_rig_add timed out"))
-  }
-}
-
 fn delete_persisted_rig_add_if_no_pin(store : station_cloud::CloudStore, ws : String, rig : String) -> Result[Bool, String] {
   let db_path = store.data + store.sep + "stillfail.db"
   if !(store.fs.exists)(db_path) { return Ok(false) }
@@ -665,7 +636,12 @@ fn Plane::handle_persist_rig_full_pending(self : Plane, store : station_cloud::C
 }
 
 fn Plane::handle_take_rig_add(self : Plane, store : station_cloud::CloudStore, ws : String, rig_id : String, rig_owner : String, signed_json : String, pin_json : Option[String], secs : Int64, reply : Channel[Result[Option[String], (Int, String)]]) -> Unit {
-  let res = take_rig_add_in_store(store, ws, rig_id, rig_owner, signed_json, pin_json, secs)
+  // (whoever asks saw it in the roster: asked again while the store was busy, it may have left or be another's since)
+  let res = match find_roster_rig_in_store(store, ws, rig_id, secs) {
+    None => Err((404, "no such rig in this workspace"))
+    Some(r) if r.owner != rig_owner => Err((403, "only the rig's owner takes it into the workspace"))
+    Some(_) => take_rig_add_in_store(store, ws, rig_id, rig_owner, signed_json, pin_json, secs)
+  }
   // (a rig signed for here is brought what pins it at once, the lock and, where its chain moved, the logs and bodies:
   // no frame of the control plane tells of it)
   if res.is_ok() { self.members_changed(secs); self.rosters_changed(); self.mark_lock_sync_dirty() }

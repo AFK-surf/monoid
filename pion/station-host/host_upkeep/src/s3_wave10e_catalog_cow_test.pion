@@ -291,8 +291,8 @@ test "s3_wave10e: dcu_warm_compact and archive_gc compact share clean leaves wit
         if ws.dirty.contains(p) {
           match warm.prewritten.get(p) {
             Some(pw) => {
-              ca_round_must(ws.shared_leaves.contains(p), "prewritten dirty leaf stays CoW-shared in warm.snap: " + p)
-              ca_round_must(physical_equal(ws.loaded[p], pw.rows), "prewritten dirty leaf shares rows zero-copy: " + p)
+              ca_round_must(!ws.shared_leaves.contains(p), "prewritten dirty leaf stays detached without rows retention in warm.snap: " + p)
+              ca_round_must(catalog_rows_match_digest(ws.loaded[p], pw.rows_count, pw.rows_digest), "prewritten dirty leaf digest matches warm.snap: " + p)
             }
             None => ca_round_must(!ws.shared_leaves.contains(p), "dirty leaf must be detached in warm.snap: " + p)
           }

@@ -1799,13 +1799,17 @@ try {
       // (its files changed meanwhile: what the second pass, held, sends again, so that it is held for seconds)
       fill(room, "bulk", 400, Math.floor((150 * 1024 * 1024) / 400));
       const o = await heldOf(key, t0);
+      let upAt = 0;
       try {
         stationDo("crash", "station");
+        upAt = Date.now();
         log(`  killed at ${o.step}, held`);
       } finally {
         await up("A");
         log("  waiting for A online on alice's device's link");
         await a.stationState(ws, (s) => s.state === "online", 120_000, aId);
+        // (online is the cloud's word; wait for a post-crash request answered by the new process, as seed/seedA do)
+        if (upAt > 0) await a.answered(aId, "/", upAt, 120_000, true);
       }
     });
     if (key !== "") await endsWell("3b", key);
@@ -2633,9 +2637,12 @@ try {
         }
         await a.call("move.start", { station: A, to: bId, module: "connects", item: itemOf(dk), withNeeds: false });
         stationDo("crash", "station");
+        const upAt = Date.now();
         const heldThen = holds(dk);
         await up("A");
         await a.stationState(ws, (s) => s.state === "online", 120_000, aId);
+        // (online is the cloud's word and stationState can still reflect the dead pre-crash link; wait for the new process)
+        await a.answered(aId, "/", upAt, 120_000, true);
         log(`  held as A died: ${heldThen.join(",") || "none"}; now ${holds(dk).join(",") || "none"}; sockets ${sockets()}`);
         await sl.until("one socket", () => sl.live(APP).length === 1, 120_000).catch(() => {
           throw new Error(`sockets ${sockets()}`);
@@ -2656,13 +2663,17 @@ try {
       }
       if (holds(dk).join() === "B") await backConnect(dk, "B").then((l) => log(`  the connect back: ${outcome(l)}`), (e) => log(`  the connect not back: ${String(e).slice(0, 300)}`));
       if (holds(dk).join() === "A" && standing("B", k1) === "live") {
+        let handedAt = 0;
+        let handed = false;
         await check("4s fault: A handed over to a fresh process (SIGUSR2) while a routed thread is answered on B: answered once, one socket at a time", async () => {
           const gate = `${FAKE}.gate-s${tag}`;
           sayIn(t1, `drill-gate:s${tag}`, `drill-gated s${tag} `);
           await whenChanged([dirname(FAKE)], () => existsSync(`${FAKE}.turns`) && readFileSync(`${FAKE}.turns`, "utf8").includes(`drill-gate:s${tag}`), 120_000, () => "the gated turn not begun");
           const opens = sl.sockets.length;
           const from = Date.now();
+          handedAt = from;
           const h = await handOver("A");
+          handed = true;
           log(`  ${await handoverEnd(h)}`);
           writeFileSync(gate, "");
           const c = await answerTo(t1, `drill-gated s${tag} `);
@@ -2672,6 +2683,9 @@ try {
           if (long.length > 0) throw new Error(`over a second: ${long.join("; ")}`);
           if (answersTo(t1, `drill-gated s${tag} `).length !== 1) throw new Error(`answered ${answersTo(t1, `drill-gated s${tag} `).length}×`);
         });
+        // (after windowOf: resumed handovers skip GET /overview once whole_heard_of is true, but k1 is already moved from A
+        // to B so station_stream_opened always sends GET /moved on reconnect, resumed or not)
+        if (handed) await a.answered(aId, "/moved", handedAt, 120_000, true);
       } else fail("4s fault: A handed over while a routed thread is answered on B", new Error(`not run: it needs the connect on A and its chat on B, and the connect is on ${holds(dk).join(",") || "none"}, the chat ${standings(k1)}`));
     } else if (shared4s) fail("4s faults", new Error(`not run: they begin with the connect on A, and it is on ${holds(dk).join(",") || "none"}${k1 === "" ? ", no chat of it made" : ""}`));
 

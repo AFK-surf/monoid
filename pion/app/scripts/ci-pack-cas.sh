@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Check for freshly compiled CAS rows (optional) and pack `~/.cache/pion/cas`
-# via `pionc cache pack-ci`. Shared by Linux save-budget steps in
-# `.github/workflows/pion-ui.yml`.
+# Check for freshly compiled CAS rows (optional) and pack
+# `${PION_CACHE_DIR:-~/.cache/pion/cas}` via `pionc cache pack-ci`. Shared by
+# Linux save-budget steps in `.github/workflows/pion-ui.yml`.
 #
 # Usage:
 #   bash pion/app/scripts/ci-pack-cas.sh [--keep-ssa-bin] [--check-fresh] [--allow-prewarmed]
@@ -49,13 +49,15 @@ emit_result() {
   exit 1
 }
 
+cas_dir="${PION_CACHE_DIR:-$HOME/.cache/pion/cas}"
+
 if [ "$check_fresh" -eq 1 ]; then
   if [ "$allow_prewarmed" -eq 0 ] || [ "${COLD_CAS_PREWARMED:-}" != "true" ]; then
     if [ "$keep_ssa_bin" -eq 1 ]; then
-      fresh="$(find "$HOME/.cache/pion/cas/ssa" "$HOME/.cache/pion/cas/bin" "$HOME/.cache/pion/cas/obj" "$HOME/.cache/pion/cas/sig" "$HOME/.cache/pion/cas/ccver" -type f \
+      fresh="$(find "$cas_dir/ssa" "$cas_dir/bin" "$cas_dir/obj" "$cas_dir/sig" "$cas_dir/ccver" -type f \
         -newer "$RUNNER_TEMP/pion-ui-cas-start" ! -name '*.osha' -print -quit 2>/dev/null || true)"
     else
-      fresh="$(find "$HOME/.cache/pion/cas/obj" "$HOME/.cache/pion/cas/sig" "$HOME/.cache/pion/cas/ccver" -type f \
+      fresh="$(find "$cas_dir/obj" "$cas_dir/sig" "$cas_dir/ccver" -type f \
         -newer "$RUNNER_TEMP/pion-ui-cas-start" ! -name '*.osha' -print -quit 2>/dev/null || true)"
     fi
     if [ -z "$fresh" ]; then
@@ -66,13 +68,13 @@ if [ "$check_fresh" -eq 1 ]; then
 fi
 
 # (staging dirs first: pack-ci keeps a cut run's fresh ones; no build runs now)
-rm -rf "$HOME/.cache/pion/cas/ssa_tmp" "$HOME/.cache/pion/cas/ws_stage" 2>/dev/null || true
+rm -rf "$cas_dir/ssa_tmp" "$cas_dir/ws_stage" 2>/dev/null || true
 if [ "$keep_ssa_bin" -eq 1 ]; then
   pack_args=(--drop-testbin)
 else
   pack_args=(--drop-ssa --drop-testbin --drop-bin)
 fi
-if "$PIONC" cache pack-ci "${pack_args[@]}" --used-since "$JOB_START_EPOCH" \
+if "$PIONC" cache pack-ci "${pack_args[@]}" --cache-dir "$cas_dir" --used-since "$JOB_START_EPOCH" \
   --max-mb "$PION_CACHE_MAX_MB" --git-dir "$RUNNER_TEMP/pion-pack-ci-no-git"; then
   emit_result true
 fi

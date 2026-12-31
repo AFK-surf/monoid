@@ -450,9 +450,20 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
             plugin_chat_list_node(slot, src, tips, w.id, id, view, _stint)
           } else if state.0 {
             plugin_main_node(slot, src, w.id, id, view)
-          } else if state.2 != "" {
-            context_node(slot)
-            sfpages::plugin_detail_node(slot, core, here, sfbase::plugin_route(state.2, id), on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width, tips=tips)
+          } else {
+            slot.pick(at_once=true, fn() {
+              sfbase::plugin_place_status(src, w.id)
+            }, fn(inner, st) {
+              inner.grow(.Is(1.0), loc="src/sfdesk/tape_page.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/tape_page.pion@stillfail") |> ignore
+              if !(st is sfbase::PluginPlaceStatus::Ready(_)) {
+                inner.show(fn() { !wide.tape.get() || wide.tape_at.get() == TapePane::Page }, fn(st_slot) {
+                  plugin_place_status_node(st_slot, src, w.id, st)
+                }, loc="src/sfdesk/tape_page.pion@stillfail")
+              } else if state.2 != "" {
+                context_node(inner)
+                sfpages::plugin_detail_node(inner, core, here, sfbase::plugin_route(state.2, id), on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width, tips=tips)
+              }
+            }, loc="src/sfdesk/tape_page.pion@stillfail")
           }
         }, loc="src/sfdesk/tape_page.pion@stillfail")
       })

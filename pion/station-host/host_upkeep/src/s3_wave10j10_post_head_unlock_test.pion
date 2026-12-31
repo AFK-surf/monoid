@@ -65,7 +65,7 @@ test "s3_wave10j10: Stepped non-partial head runs post-head bookkeeping unlocked
   let base_send = rig.bucket.send(rig.target.bucket)
   let level = lpu_level(rig.target, base_send)
   let pin_ref : Array[Option[station_replica::FencePin]] = [None]
-  let open_cat = fn() { Ok(w10j4_open(level.client, pin_ref)) }
+  let open_cat = fn() -> Result[Catalog, String] { Ok(w10j4_open(level.client, pin_ref)) }
 
   let f0 = rig.parts("w10j10-a0", 1)
   let c0 = rig.parts("w10j10-c0", 1)
@@ -155,7 +155,7 @@ test "s3_wave10j10: Stepped files_left runs unlocked and performs full carry.cle
   let base_send = rig.bucket.send(rig.target.bucket)
   let level = lpu_level(rig.target, base_send)
   let pin_ref : Array[Option[station_replica::FencePin]] = [None]
-  let open_cat = fn() { Ok(w10j4_open(level.client, pin_ref)) }
+  let open_cat = fn() -> Result[Catalog, String] { Ok(w10j4_open(level.client, pin_ref)) }
   let files = rig.parts("w10j10-fl", 3)
   let chunks = rig.parts("w10j10-fl-c", 1)
   let head = lps_head(2L, files, chunks)
@@ -183,7 +183,7 @@ test "s3_wave10j10: Stepped files_left runs unlocked and performs full carry.cle
   let rig2 = LpuRig::new("w10j10-files-left-2")
   let level2 = lpu_level(rig2.target, rig2.bucket.send(rig2.target.bucket))
   let pin_ref2 : Array[Option[station_replica::FencePin]] = [None]
-  let open_cat2 = fn() { Ok(w10j4_open(level2.client, pin_ref2)) }
+  let open_cat2 = fn() -> Result[Catalog, String] { Ok(w10j4_open(level2.client, pin_ref2)) }
   let files2 = rig2.parts("w10j10-fl2", 3)
   let head2 = lps_head(2L, files2, Map::new())
   let vp2 = LiveVerifiedPacks::new()
@@ -227,7 +227,7 @@ test "s3_wave10j10: Committed on_released unlocked and post_head_ms/lock_commit_
   let rig = LpuRig::new("w10j10-commit")
   let level = lpu_level(rig.target, rig.bucket.send(rig.target.bucket))
   let pin_ref : Array[Option[station_replica::FencePin]] = [None]
-  let open_cat = fn() { Ok(w10j4_open(level.client, pin_ref)) }
+  let open_cat = fn() -> Result[Catalog, String] { Ok(w10j4_open(level.client, pin_ref)) }
 
   let c_keep = rig.parts("w10j10-keep", 1)
   let c_drop = rig.parts("w10j10-drop", 1)
@@ -326,8 +326,8 @@ test "s3_wave10j10: Retry and Err defer vp.step.clear until lock release" (w : W
   }
   let level = lpu_level(rig.target, send)
   let plain_level = lpu_level(rig.target, base_send)
-  let open_cat = fn() { Ok(w10j4_open(level.client, pin_ref)) }
-  let open_plain = fn() { Ok(w10j4_open(plain_level.client, pin_ref)) }
+  let open_cat = fn() -> Result[Catalog, String] { Ok(w10j4_open(level.client, pin_ref)) }
+  let open_plain = fn() -> Result[Catalog, String] { Ok(w10j4_open(plain_level.client, pin_ref)) }
 
   let f0 = rig.parts("w10j10-re-seed", 1)
   debug_assert(live_ok(live_publish(
@@ -348,7 +348,12 @@ test "s3_wave10j10: Retry and Err defer vp.step.clear until lock release" (w : W
   debug_assert(err_res is Err(_), "head PUT failure must return Err")
   debug_assert(vp.step.pin == "" && catalog_write_locks_held() == 0, "Err cleared vp.step and released lock")
 
-  // 2) Production live_publish concurrent sweep retry clears vp.step cleanly and succeeds.
+  // 2) Production live_publish concurrent sweep retry clears vp.step cleanly, retains specific pack locator, and succeeds.
+  let keep_loc = vpt_make_locator(vpt_hex64("w10j10-keep-pack"), vpt_hex64("w10j10-keep-dir"), 10, 20)
+  let keep_entries : Map[String, Bool] = Map::new()
+  keep_entries.set("b:s:" + vpt_hex64("w10j10-keep-entry"), true)
+  vp.prepare(catalog_sweep_seq(rig.target, "w1", ORIGIN))
+  debug_assert(vp.record(keep_loc, keep_entries, 1000L), "seed keep_loc")
   w10j10_arm_step(vp, "armed-sweep")
   sweep_once.store(1)
   let ss = S3StepStats::new()
@@ -358,8 +363,8 @@ test "s3_wave10j10: Retry and Err defer vp.step.clear until lock release" (w : W
     verified_packs=Some(vp), now_mono_ms=fn() { 1000L }, step_stats=Some(ss), allow_inv_yield=false,
   )
   sweep_once.store(0)
-  debug_assert(sw_res == Ok(0) && ss.vp_clear_reason == "commit_retry" && vp.step.pin == "",
-    "sweep retry succeeded and cleared vp.step")
+  debug_assert(sw_res == Ok(0) && ss.vp_clear_reason == "" && vp.step.pin == "" && vp.packs.contains(keep_loc),
+    "sweep retry succeeded, kept keep_loc in vp.packs, and cleared vp.step")
 
   // 3) Direct deferral proof for Err, Retry(true), and RetryKeepPacks.
   let h_d = lps_head(5L, rig.parts("w10j10-re-d", 1), Map::new())

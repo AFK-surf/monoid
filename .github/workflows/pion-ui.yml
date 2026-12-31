@@ -1386,6 +1386,16 @@ jobs:
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-host-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
 
+      - name: Restore Pion wasm32 CAS
+        id: cas-wasm-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/pion/cas-wasm
+          key: pion-ui-cas-wasm-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
+          restore-keys: |
+            pion-ui-cas-wasm-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
+            pion-ui-cas-wasm-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
+
       - name: Download prewarmed cold Pion CAS
         if: needs.pion-ui-cold-cas.result == 'success'
         uses: actions/download-artifact@v8
@@ -1642,7 +1652,8 @@ jobs:
               (
                 set -euo pipefail
                 t="$(date +%s)"
-                nice -n 5 "$PIONC" build --target wasm32 pion/ui -o "$RUNNER_TEMP/pion_ui.wasm" > "$RUNNER_TEMP/wasm_ui.log" 2>&1
+                nice -n 5 env PION_CACHE_DIR="$HOME/.cache/pion/cas-wasm" PION_GIT_CACHE_DIR="$HOME/.cache/pion/git" \
+                  "$PIONC" build --target wasm32 pion/ui -o "$RUNNER_TEMP/pion_ui.wasm" > "$RUNNER_TEMP/wasm_ui.log" 2>&1
                 echo "wasm_ui: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_wasm_ui.txt"
               ) &
               PID_AUX=$!
@@ -1652,7 +1663,8 @@ jobs:
               (
                 set -euo pipefail
                 t="$(date +%s)"
-                nice -n 5 "$PIONC" build --target wasm32 pion/app/packages/core -o "$RUNNER_TEMP/pion_core.wasm" > "$RUNNER_TEMP/wasm_core.log" 2>&1
+                nice -n 5 env PION_CACHE_DIR="$HOME/.cache/pion/cas-wasm" PION_GIT_CACHE_DIR="$HOME/.cache/pion/git" \
+                  "$PIONC" build --target wasm32 pion/app/packages/core -o "$RUNNER_TEMP/pion_core.wasm" > "$RUNNER_TEMP/wasm_core.log" 2>&1
                 echo "wasm_core: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_wasm_core.txt"
               ) &
               PID_AUX=$!
@@ -2091,7 +2103,7 @@ jobs:
         env:
           COLD_CAS_PREWARMED: ${{ needs.pion-ui-cold-cas.result == 'success' }}
         run: |
-          if [ "${COLD_CAS_PREWARMED:-}" != "true" ] && [ -z "$(find "$HOME/.cache/pion/cas/ssa" "$HOME/.cache/pion/cas/bin" "$HOME/.cache/pion/cas/obj" "$HOME/.cache/pion/cas/sig" "$HOME/.cache/pion/cas/ccver" -type f \
+          if [ "${COLD_CAS_PREWARMED:-}" != "true" ] && [ -z "$(find "$HOME/.cache/pion/cas/obj" "$HOME/.cache/pion/cas/sig" "$HOME/.cache/pion/cas/ccver" -type f \
             -newer "$RUNNER_TEMP/pion-ui-cas-start" ! -name '*.osha' -print -quit 2>/dev/null)" ]; then
             echo "Skipping the CAS save: no row compiled since the restore"
             echo "ok=false" >> "$GITHUB_OUTPUT"
@@ -2100,8 +2112,8 @@ jobs:
           left=$(( JOB_END - $(date +%s) ))
           # (packing takes up to 2 s and the save up to 6 s on these runners; a first cold run on main ends with ~24 s)
           if [ "$left" -ge 15 ]; then
-            # Keep ssa/ + bin/ for wasm32 outputs (`pion_core.wasm`, `pion_ui.wasm`) alongside native rows.
-            if bash pion/app/scripts/ci-pack-cas.sh --keep-ssa-bin; then
+            # wasm32 outputs live in ~/.cache/pion/cas-wasm, so native CAS drops ssa/ and bin/ like sibling jobs.
+            if bash pion/app/scripts/ci-pack-cas.sh; then
               echo "Saving packed CAS ($(du -sh ~/.cache/pion/cas 2>/dev/null | cut -f1)) with ${left}s before JOB_END"
               echo "ok=true" >> "$GITHUB_OUTPUT"
             else
@@ -2168,6 +2180,33 @@ jobs:
         with:
           path: ~/.cache/pion/cas
           key: pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
+
+      - name: Check wasm32 cache save budget (main / workflow_dispatch / schedule)
+        id: save-wasm-budget
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.cas-wasm-cache.outcome == 'success' && steps.cas-wasm-cache.outputs.cache-hit != 'true'
+        run: |
+          left=$(( JOB_END - $(date +%s) ))
+          if [ "$left" -ge 15 ]; then
+            if PION_CACHE_DIR="$HOME/.cache/pion/cas-wasm" PION_GIT_CACHE_DIR="$HOME/.cache/pion/git" \
+              bash pion/app/scripts/ci-pack-cas.sh --keep-ssa-bin --check-fresh; then
+              echo "Saving packed wasm32 CAS ($(du -sh ~/.cache/pion/cas-wasm 2>/dev/null | cut -f1)) with ${left}s before JOB_END"
+              echo "ok=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "ok=false" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "Skipping wasm32 CAS cache save (${left}s before JOB_END, 15s reserve required)"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save Pion wasm32 CAS (main / workflow_dispatch / schedule)
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.cas-wasm-cache.outputs.cache-hit != 'true' && steps.save-wasm-budget.outputs.ok == 'true'
+        uses: actions/cache/save@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: ~/.cache/pion/cas-wasm
+          key: pion-ui-cas-wasm-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -3496,6 +3535,7 @@ jobs:
               --include-file publish_wbtest_test.pion \
               --include-file toast_said_wbtest_test.pion \
               --include-file chat_window_folded_wbtest_test.pion \
+              --include-file drag_fx_home_repro_wbtest_test.pion \
               --include-file-substr monoid_link \
               ${sfapp_reach_args[@]+"${sfapp_reach_args[@]}"} \
               --chunk-size 16 --jobs 4

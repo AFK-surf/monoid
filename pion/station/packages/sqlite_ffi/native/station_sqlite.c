@@ -127,6 +127,118 @@ int32_t stq_file_stat(const char *path, int64_t *out_dev, int64_t *out_ino, int6
     return 1;
 }
 
+/*
+ * Returns:
+ *   1  = regular file with non-zero inode (fills out_*)
+ *   0  = truly missing (ENOENT / ENOTDIR)
+ *  -2  = non-regular file or zero inode
+ *  -1  = transient or other stat error (EIO, EMFILE, ENFILE, EBUSY, EACCES, ...)
+ */
+int32_t stq_file_stat_kind(const char *path, int64_t *out_dev, int64_t *out_ino, int64_t *out_size, int64_t *out_mtime_ns) {
+    if (!path || !path[0] || !out_dev || !out_ino || !out_size || !out_mtime_ns) return -1;
+#ifdef _WIN32
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
+    if (!n) return -1;
+    WCHAR *wide = malloc((size_t)n * sizeof(*wide));
+    if (!wide) return -1;
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, n)) {
+        free(wide);
+        return -1;
+    }
+    HANDLE h = CreateFileW(wide, FILE_READ_ATTRIBUTES,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    DWORD open_err = (h == INVALID_HANDLE_VALUE) ? GetLastError() : 0;
+    free(wide);
+    if (h == INVALID_HANDLE_VALUE) {
+        if (open_err == ERROR_FILE_NOT_FOUND || open_err == ERROR_PATH_NOT_FOUND) return 0;
+        return -1;
+    }
+    BY_HANDLE_FILE_INFORMATION info;
+    BOOL ok = GetFileInformationByHandle(h, &info);
+    CloseHandle(h);
+    if (!ok) return -1;
+    if (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) return -2;
+    uint64_t ino = ((uint64_t)info.nFileIndexHigh << 32) | info.nFileIndexLow;
+    if (!ino) return -2;
+    uint64_t sz = ((uint64_t)info.nFileSizeHigh << 32) | info.nFileSizeLow;
+    uint64_t ft = ((uint64_t)info.ftLastWriteTime.dwHighDateTime << 32) | info.ftLastWriteTime.dwLowDateTime;
+    const uint64_t k_epoch_diff = 116444736000000000ULL;
+    int64_t mtime_ns = (ft >= k_epoch_diff) ? (int64_t)((ft - k_epoch_diff) * 100ULL) : 0;
+    *out_dev = (int64_t)info.dwVolumeSerialNumber;
+    *out_ino = (int64_t)ino;
+    *out_size = (int64_t)sz;
+    *out_mtime_ns = mtime_ns;
+    return 1;
+#else
+    struct stat st;
+    if (stat(path, &st) != 0) {
+        if (errno == ENOENT || errno == ENOTDIR) return 0;
+        return -1;
+    }
+    if (!S_ISREG(st.st_mode) || !st.st_ino) return -2;
+    *out_dev = (int64_t)st.st_dev;
+    *out_ino = (int64_t)st.st_ino;
+    *out_size = (int64_t)st.st_size;
+#if defined(__APPLE__)
+    *out_mtime_ns = (int64_t)st.st_mtimespec.tv_sec * 1000000000LL + (int64_t)st.st_mtimespec.tv_nsec;
+#else
+    *out_mtime_ns = (int64_t)st.st_mtim.tv_sec * 1000000000LL + (int64_t)st.st_mtim.tv_nsec;
+#endif
+    return 1;
+#endif
+}
+
+/*
+ * Atomically creates an empty regular file with O_CREAT|O_EXCL (CREATE_NEW on Windows).
+ * Returns:
+ *   1  = created exclusively (fills out_dev, out_ino from open handle)
+ *   0  = already exists (EEXIST / ERROR_FILE_EXISTS / ERROR_ALREADY_EXISTS)
+ *  -1  = error
+ */
+int32_t stq_create_exclusive_file(const char *path, int64_t *out_dev, int64_t *out_ino) {
+    if (!path || !path[0] || !out_dev || !out_ino) return -1;
+#ifdef _WIN32
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
+    if (!n) return -1;
+    WCHAR *wide = malloc((size_t)n * sizeof(*wide));
+    if (!wide) return -1;
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, n)) {
+        free(wide);
+        return -1;
+    }
+    HANDLE h = CreateFileW(wide, GENERIC_READ | GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+    DWORD open_err = (h == INVALID_HANDLE_VALUE) ? GetLastError() : 0;
+    free(wide);
+    if (h == INVALID_HANDLE_VALUE) {
+        if (open_err == ERROR_FILE_EXISTS || open_err == ERROR_ALREADY_EXISTS) return 0;
+        return -1;
+    }
+    BY_HANDLE_FILE_INFORMATION info;
+    BOOL ok = GetFileInformationByHandle(h, &info);
+    CloseHandle(h);
+    if (!ok) return -1;
+    uint64_t ino = ((uint64_t)info.nFileIndexHigh << 32) | info.nFileIndexLow;
+    if (!ino) return -1;
+    *out_dev = (int64_t)info.dwVolumeSerialNumber;
+    *out_ino = (int64_t)ino;
+    return 1;
+#else
+    int fd = open(path, O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        if (errno == EEXIST) return 0;
+        return -1;
+    }
+    struct stat st;
+    int ok = (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_ino != 0);
+    close(fd);
+    if (!ok) return -1;
+    *out_dev = (int64_t)st.st_dev;
+    *out_ino = (int64_t)st.st_ino;
+    return 1;
+#endif
+}
+
 int32_t stq_unlink_file(const char *path) {
     if (!path || !path[0]) return 0;
 #ifdef _WIN32
@@ -277,7 +389,32 @@ int32_t stq_write_file_atomic(const char *path, const uint8_t *buf, int32_t len)
     if (ok && fsync(fd) != 0) ok = 0;
     if (close(fd) != 0) ok = 0;
     if (ok && rename(tmp, path) != 0) ok = 0;
-    if (!ok) unlink(tmp);
+    if (!ok) {
+        unlink(tmp);
+    } else {
+        const char *slash = strrchr(path, '/');
+        int dir_fd = -1;
+        if (slash == NULL) {
+            dir_fd = open(".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        } else if (slash == path) {
+            dir_fd = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        } else {
+            size_t dlen = (size_t)(slash - path);
+            char *dpath = (char *)malloc(dlen + 1);
+            if (dpath != NULL) {
+                memcpy(dpath, path, dlen);
+                dpath[dlen] = '\0';
+                dir_fd = open(dpath, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+                free(dpath);
+            }
+        }
+        if (dir_fd < 0) {
+            if (errno != EINVAL && errno != EROFS) ok = 0;
+        } else {
+            if (fsync(dir_fd) != 0 && errno != EINVAL && errno != EROFS) ok = 0;
+            if (close(dir_fd) != 0) ok = 0;
+        }
+    }
     free(tmp);
     return ok;
 #endif
@@ -1081,6 +1218,11 @@ typedef struct sqlite3_stmt sqlite3_stmt;
 extern int sqlite3_open_v2(const char *filename, sqlite3 **db, int flags, const char *vfs);
 extern int sqlite3_close_v2(sqlite3 *db);
 #ifndef STQ_USE_SF_SQLITE3
+#ifdef _MSC_VER
+typedef __int64 stq_sqlite3_int64;
+#else
+typedef long long stq_sqlite3_int64;
+#endif
 typedef struct sqlite3_io_methods sqlite3_io_methods;
 typedef struct sqlite3_file sqlite3_file;
 struct sqlite3_file {
@@ -1089,14 +1231,16 @@ struct sqlite3_file {
 struct sqlite3_io_methods {
     int iVersion;
     int (*xClose)(sqlite3_file *);
-    int (*xRead)(sqlite3_file *, void *, int iAmt, int64_t iOfst);
-    int (*xWrite)(sqlite3_file *, const void *, int iAmt, int64_t iOfst);
-    int (*xTruncate)(sqlite3_file *, int64_t size);
+    int (*xRead)(sqlite3_file *, void *, int iAmt, stq_sqlite3_int64 iOfst);
+    int (*xWrite)(sqlite3_file *, const void *, int iAmt, stq_sqlite3_int64 iOfst);
+    int (*xTruncate)(sqlite3_file *, stq_sqlite3_int64 size);
     int (*xSync)(sqlite3_file *, int flags);
+    int (*xFileSize)(sqlite3_file *, stq_sqlite3_int64 *pSize);
 };
 extern int sqlite3_db_config(sqlite3 *db, int op, ...);
 extern int sqlite3_file_control(sqlite3 *db, const char *zDbName, int op, void *pArg);
 #define STQ_SQLITE_OK 0
+#define STQ_SQLITE_IOERR_SHORT_READ 522
 #define STQ_SQLITE_SYNC_NORMAL 0x00002
 #define STQ_SQLITE_FCNTL_FILE_POINTER 7
 #define STQ_SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE 1006
@@ -2739,6 +2883,9 @@ int32_t stq_close(int64_t db_h) {
     }
     meter_close((int32_t)slot, 1);
     sqlite3 *db = NULL;
+#ifndef STQ_USE_SF_SQLITE3
+    const int64_t *bound_stop = NULL;
+#endif
 #ifndef _WIN32
     int stamp_tracked = 0;
     dev_t stamp_dev = 0;
@@ -2747,6 +2894,9 @@ int32_t stq_close(int64_t db_h) {
     stq_lock(&g_table_lock);
     if (STQ_LOAD(g_dbs[slot].ptr) != NULL && STQ_LOAD(g_dbs[slot].gen) == gen) {
         db = STQ_LOAD(g_dbs[slot].ptr);
+#ifndef STQ_USE_SF_SQLITE3
+        bound_stop = g_budgets[slot].stop;
+#endif
 #ifndef _WIN32
         stamp_tracked = STQ_LOAD(g_dbs[slot].stamp_tracked);
         stamp_dev = STQ_LOAD(g_dbs[slot].stamp_dev);
@@ -2773,7 +2923,8 @@ int32_t stq_close(int64_t db_h) {
         return STQ_SQLITE_MISUSE;
     }
 #ifndef STQ_USE_SF_SQLITE3
-    if (STQ_LOAD(g_no_ckpt_on_close_all) != 0) {
+    if (STQ_LOAD(g_no_ckpt_on_close_all) != 0 ||
+        (bound_stop != NULL && __atomic_load_n(bound_stop, __ATOMIC_ACQUIRE) > 0)) {
         int out = 0;
         (void)sqlite3_db_config(db, STQ_SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, 1, &out);
     }
@@ -2805,6 +2956,61 @@ int32_t stq_sync_main(int64_t db_h) {
         return 0;
     }
     return pFile->pMethods->xSync(pFile, STQ_SQLITE_SYNC_NORMAL) == STQ_SQLITE_OK ? 1 : 0;
+#endif
+}
+
+int64_t stq_main_file_size(int64_t db_h) {
+#ifdef STQ_USE_SF_SQLITE3
+    (void)db_h;
+    return -1;
+#else
+    sqlite3 *db = lookup_db(db_h, NULL);
+    if (db == NULL) {
+        return -1;
+    }
+    sqlite3_file *pFile = NULL;
+    int rc = sqlite3_file_control(db, "main", STQ_SQLITE_FCNTL_FILE_POINTER, &pFile);
+    if (rc != STQ_SQLITE_OK || pFile == NULL || pFile->pMethods == NULL ||
+        pFile->pMethods->iVersion < 1 || pFile->pMethods->xFileSize == NULL) {
+        return -1;
+    }
+    stq_sqlite3_int64 sz = -1;
+    if (pFile->pMethods->xFileSize(pFile, &sz) != STQ_SQLITE_OK || sz < 0) {
+        return -1;
+    }
+    return (int64_t)sz;
+#endif
+}
+
+int32_t stq_preheat_main_chunk(int64_t db_h, int64_t offset, int32_t len, void *buf) {
+#ifdef STQ_USE_SF_SQLITE3
+    (void)db_h;
+    (void)offset;
+    (void)len;
+    (void)buf;
+    return -1;
+#else
+    if (offset < 0 || len <= 0 || len > 1048576 || buf == NULL) {
+        return -1;
+    }
+    sqlite3 *db = lookup_db(db_h, NULL);
+    if (db == NULL) {
+        return -1;
+    }
+    sqlite3_file *pFile = NULL;
+    int rc = sqlite3_file_control(db, "main", STQ_SQLITE_FCNTL_FILE_POINTER, &pFile);
+    if (rc != STQ_SQLITE_OK || pFile == NULL || pFile->pMethods == NULL ||
+        pFile->pMethods->iVersion < 1 || pFile->pMethods->xRead == NULL) {
+        return -1;
+    }
+    int rrc = pFile->pMethods->xRead(pFile, buf, (int)len, (stq_sqlite3_int64)offset);
+    if (rrc == STQ_SQLITE_OK) {
+        return len;
+    }
+    if (rrc == STQ_SQLITE_IOERR_SHORT_READ) {
+        return 0;
+    }
+    return -1;
 #endif
 }
 

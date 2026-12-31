@@ -283,7 +283,7 @@ test "peer_connect_missing_runtime_refusal and handoff_local respect installed r
   sched_must(station_sys::write_file_mode(dir + "/config.json", cfg_str.to_bytes(), 384), "config.json")
   let owner = wt_test_owner(dir)
   let now = 1800000000000L
-  let ev = host_connects::ConnectInboundEvent::{ ..crr_event("1.1", "dsh"), workspace: "w1" }
+  let ev = host_connects::ConnectInboundEvent::{ ..crr_event("1.1", "dsh"), workspace: "w1", card_choices: [] }
 
   // Before installing dsh: peer_connect_missing_runtime_refusal refuses dsh, and handoff_local omits dsh.
   let why_before = peer_connect_missing_runtime_refusal(db, owner, cfg, Some("w1"), "w1", ev, now, runtime_installed=Some(runtime_installed_checker(w, dir, cfg)))

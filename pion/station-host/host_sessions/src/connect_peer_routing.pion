@@ -556,12 +556,12 @@ fn post_connect_route_notice_told(
   if channel == "" || thread_ts == "" || text == "" { return Ok(()) }
   let marked = "\u{200b}" + text
   if kind == "plugin" && thread_ts == station_store::WORKSPACE_THREAD {
-    let id = plugin_of_connect(connect_id).unwrap_or("")
+    let (id, iid) = match plugin_target_by_connect(data, ws, connect_id) { Some(x) => x; None => ("", "") }
     let away = away_key_of(ws, connect_id, channel, thread_ts)
     let words = host_upkeep::config_lang(w, data)
     let notice = if refused { words.tr("station.connect.pluginRefused", []) } else { words.tr("station.connect.pluginAway", []) }
-    if !station_store::plugin_workspace_open(ws, id) { away_told_clear(away); return Ok(()) }
-    match plugin_connect_post(ws, "plugin:" + id, channel, notice, None) {
+    if id == "" || !station_store::plugin_workspace_open(ws, id) { away_told_clear(away); return Ok(()) }
+    match plugin_connect_post_v2(ws, plugin_connect_id(id, iid), channel, "", "", notice, None, [], surface="plugin:" + id) {
       Ok(_) => ()
       Err(e) => {
         away_told_clear(away)

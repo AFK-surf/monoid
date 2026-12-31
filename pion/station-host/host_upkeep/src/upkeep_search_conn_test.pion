@@ -394,19 +394,17 @@ test "SearchReadConn tracks all four handle slots, refreshes on reuse and after_
     "write hist jsonl",
   )
   let wall = host_shim::wall_ms() + 10000L
-  let hist_path = builders_search::history_sidecar_db_path(dir, 1L)
-  let hw = match builders_search::HistorySidecarWriter::open(hist_path, db_path) { Ok(x) => x; Err(e) => panic(e) }
+  let hw = match builders_search::HistorySegmentWriter::open(dir, db_path, wall_ms=wall) { Ok(x) => x; Err(e) => panic(e) }
   match hw.index_file(hist_src, "claude", now_ms=wall, world=Some(w), wall_ms=wall) {
     Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
     Ok(_) => panic("expected IndexedFull for history fixture")
     Err(e) => panic("history index_file: " + e)
   }
-  match hw.write_seal(wall_ms=wall) {
+  match hw.seal_hot(wall_ms=wall) {
     Ok(_) => ()
     Err(e) => panic("history seal: " + e)
   }
   hw.close()
-  debug_assert(builders_search::write_history_sidecar_current(dir, 1L).is_ok(), "history current")
   db.close()
 
   let now = Mutex::new(1000L)

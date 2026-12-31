@@ -1,0 +1,19 @@
+// What a chat's notice of a change of its run says (run_change.pion): what it was and is, but of its account alone the one that it has now.
+import "base_codec"
+
+fn rct_run(account : String, effort : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("runtime", base_codec::json_str("claude")), ("model", base_codec::json_str("claude-opus-5-6")), ("effort", base_codec::json_str(effort)),
+    ("profile", base_codec::json_str(account)), ("account", base_codec::json_str(account)), ("pinned", base_codec::json_bool(true)),
+  ])
+}
+
+test "a change of a chat's account alone says the one that it has now, and beside another change it is not said" {
+  let was = rct_run("lin", "high")
+  for row in [(rct_run("kai", "high"), "换到账号 kai"), (rct_run("lin", "low"), "思考深度：High → Low"), (rct_run("kai", "low"), "思考深度：High → Low")] {
+    let fields = run_change_fields(base_codec::json_obj([("was", was), ("now", row.0)]), "zh")
+    let mut words = ""
+    for f in fields { if f.0 == "words" && f.1 is Str(s) { words = s } }
+    if words != row.1 { panic("it says \"" + words + "\", not \"" + row.1 + "\"") }
+  }
+}

@@ -1,13 +1,13 @@
 // `JobsHost` (`#jobs` `ProgramShell`, `station/src/jobs/jobs.ts` equivalent):
-// - All 12 `#jobs` `call` methods (`claims`, `exited`, `memorySeen`, `noticeChanged`, `notified`, `queueOf`,
-//   `relaunch`, `screenAsked`, `screenHolder`, `shutdown`, `startId`, `stop`).
-// - All 17 `node.*` RPCs with async once-only `reply` callbacks (`append`, `endLeftBehind`,
-//   `follow`, `grace`, `inputIdle`, `isDir`, `keepClaims`, `lost`, `newJob`, `notify`,
-//   `pidAlive`, `pressure`, `readExit`, `recordedGroups`, `signal`, `spawn`, `tail`).
-// - All 10 `store.*` RPCs (`addJobNotice`, `forgetProcess`, `getJob`, `jobAtPort`, `jobByToken`,
-//   `jobEnded`, `jobsHeldFull`, `jobsUp`, `now`, `remoteQueueJobs`), enforcing the critical
+// - The `#jobs` `call` methods the station makes through it (`claims`, `exited`, `memorySeen`, `noticeChanged`,
+//   `screenAsked`, `startId`, `stop`).
+// - The `node.*` RPCs with async once-only `reply` callbacks (`append`, `endLeftBehind`, `grace`,
+//   `inputIdle`, `isDir`, `keepClaims`, `lost`, `newJob`, `notify`, `pidAlive`, `pressure`,
+//   `signal`, `spawn`, `tail`).
+// - The `store.*` RPCs (`addJobNotice`, `forgetProcess`, `getJob`, `jobAtPort`, `jobByToken`,
+//   `jobEnded`, `jobsHeldFull`, `now`, `remoteQueueJobs`), enforcing the critical
 //   invariant that `store.jobEnded` immediately removes `args[0]` from `running` before replying.
-// - All 2 `#jobs` `tell` ops (`log`, `node.endGroup`).
+// - The `#jobs` `tell` op `log`.
 // - Generation-guarded `running` tracking (late async replies after worker exit or close never
 //   write stale entries back into `running`).
 // - `node.grace` preserves `(id, pgid)` and exposes a `running` snapshot to `grace` & `endLeftBehind`
@@ -23,49 +23,41 @@ pub struct RunningJob {
   pub pgid : Int
 }
 
-/// Async host ports answering `#jobs`'s 17 `node.*` RPCs, 10 `store.*` RPCs, and 2 `tell` ops.
+/// Async host ports answering `#jobs`'s `node.*` RPCs, `store.*` RPCs, and its `tell` op.
 /// Every RPC handler receives an asynchronous once-only `reply` callback (never blocking the loop).
 pub struct JobsHostPorts {
-  /// Async handler for all 10 `#jobs` `store.*` RPCs (`name` without `"store."` prefix).
+  /// Async handler for the `#jobs` `store.*` RPCs (`name` without `"store."` prefix).
   pub store_call : (String, Array[base_codec::Json], (Result[base_codec::Json, RpcError]) -> Unit) -> Unit
-  /// 1. `node.append(path, text)`
+  /// `node.append(path, text)`
   pub append : (String, String, (Result[base_codec::Json, RpcError]) -> Unit) -> Unit
-  /// 2. `node.endLeftBehind(pgid, job_id, running_snapshot)`
+  /// `node.endLeftBehind(pgid, job_id, running_snapshot)`
   pub end_left_behind : (Int, String, Array[RunningJob], (Result[base_codec::Json, RpcError]) -> Unit) -> Unit
-  /// 3. `node.follow(job_id, pgid)`
-  pub follow : (String, Int, (Result[base_codec::Json, RpcError]) -> Unit) -> Unit
-  /// 4. `node.grace(job_id, pgid_opt, running_snapshot)`
+  /// `node.grace(job_id, pgid_opt, running_snapshot)`
   pub grace : (String, Option[Int], Array[RunningJob], (Result[base_codec::Json, RpcError]) -> Unit) -> Unit
-  /// 5. `node.inputIdle()`
+  /// `node.inputIdle()`
   pub input_idle : ((Result[base_codec::Json, RpcError]) -> Unit) -> Unit
-  /// 6. `node.isDir(path)`
+  /// `node.isDir(path)`
   pub is_dir : (String, (Result[base_codec::Json, RpcError]) -> Unit) -> Unit
-  /// 7. `node.keepClaims(claims_json)`
+  /// `node.keepClaims(claims_json)`
   pub keep_claims : (base_codec::Json, (Result[base_codec::Json, RpcError]) -> Unit) -> Unit
-  /// 8. `node.lost(job_id)`
+  /// `node.lost(job_id)`
   pub lost : (String, (Result[base_codec::Json, RpcError]) -> Unit) -> Unit
-  /// 9. `node.newJob(args...)` (9 args: session, name, command, cwd, port, watch, id, queue, sandbox)
+  /// `node.newJob(args...)` (9 args: session, name, command, cwd, port, watch, id, queue, sandbox)
   pub new_job : (Array[base_codec::Json], (Result[base_codec::Json, RpcError]) -> Unit) -> Unit
-  /// 10. `node.notify(session, text)`
+  /// `node.notify(session, text)`
   pub notify : (String, String, (Result[base_codec::Json, RpcError]) -> Unit) -> Unit
-  /// 11. `node.pidAlive(pid)`
+  /// `node.pidAlive(pid)`
   pub pid_alive : (Int, (Result[base_codec::Json, RpcError]) -> Unit) -> Unit
-  /// 12. `node.pressure()`
+  /// `node.pressure()`
   pub pressure : ((Result[base_codec::Json, RpcError]) -> Unit) -> Unit
-  /// 13. `node.readExit(job_id)`
-  pub read_exit : (String, (Result[base_codec::Json, RpcError]) -> Unit) -> Unit
-  /// 14. `node.recordedGroups()`
-  pub recorded_groups : ((Result[base_codec::Json, RpcError]) -> Unit) -> Unit
-  /// 15. `node.signal(pgid, signal_name)`
+  /// `node.signal(pgid, signal_name)`
   pub signal : (Int, String, (Result[base_codec::Json, RpcError]) -> Unit) -> Unit
-  /// 16. `node.spawn(job_id, restarted, extra_env)` -> returns `Json::Num(pgid)`
+  /// `node.spawn(job_id, restarted, extra_env)` -> returns `Json::Num(pgid)`
   pub spawn_job : (String, Bool, base_codec::Json, (Result[base_codec::Json, RpcError]) -> Unit) -> Unit
-  /// 17. `node.tail(path, lines)`
+  /// `node.tail(path, lines)`
   pub tail : (String, Int, (Result[base_codec::Json, RpcError]) -> Unit) -> Unit
   /// `tell("log", [level, message, fields])`
   pub on_log : (String, String, base_codec::Json) -> Unit
-  /// `tell("node.endGroup", [pgid])`
-  pub on_end_group : (Int) -> Unit
 }
 
 pub struct JobsHost {
@@ -76,7 +68,6 @@ pub struct JobsHost {
   pub running : Map[String, RunningJob]
   /// Monotonic generation bumped on worker exit or close to guard late async replies.
   pub mut generation : Int
-  pub mut end_group_count : Int
   pub mut closed : Bool
 }
 
@@ -91,7 +82,6 @@ pub fn JobsHost::new(
     clock_now: clock_now,
     running: Map::new(),
     generation: 0,
-    end_group_count: 0,
     closed: false,
   }
 }
@@ -151,7 +141,7 @@ pub fn JobsHost::close(self : JobsHost) -> Unit {
 }
 
 // ---------------------------------------------------------------------------
-// All 12 `#jobs` `call` Methods
+// `#jobs` `call` Methods
 // ---------------------------------------------------------------------------
 
 fn JobsHost::call_jobs(
@@ -167,7 +157,7 @@ fn JobsHost::call_jobs(
   self.actors.call_raw(JOBS_KEY, method, args, on_done)
 }
 
-/// 1. `claims(held_claims)`
+/// `claims(held_claims)`
 pub fn JobsHost::claims(
   self : JobsHost,
   held : base_codec::Json,
@@ -188,7 +178,7 @@ pub fn JobsHost::screen_asked(
   self.call_jobs("screenAsked", [base_codec::json_str(token), base_codec::json_str(ask), base_codec::json_int(pid)], on_done)
 }
 
-/// 2. `exited(id, pgid, code, ran_ms)`
+/// `exited(id, pgid, code, ran_ms)`
 pub fn JobsHost::exited(
   self : JobsHost,
   id : String,
@@ -212,7 +202,7 @@ pub fn JobsHost::exited(
   )
 }
 
-/// 3. `memorySeen(pressure)`
+/// `memorySeen(pressure)`
 pub fn JobsHost::memory_seen(
   self : JobsHost,
   pressure : Option[String],
@@ -225,27 +215,7 @@ pub fn JobsHost::memory_seen(
   self.call_jobs("memorySeen", [p_j], on_done)
 }
 
-/// 4. `notified(token, text)`
-pub fn JobsHost::notified(
-  self : JobsHost,
-  token : String,
-  text : String,
-  on_done : (Result[base_codec::Json, String]) -> Unit,
-) -> Int {
-  self.call_jobs("notified", [base_codec::json_str(token), base_codec::json_str(text)], on_done)
-}
-
-/// 6. `relaunch()`
-pub fn JobsHost::relaunch(self : JobsHost, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
-  self.call_jobs("relaunch", [], on_done)
-}
-
-/// 9. `shutdown()`
-pub fn JobsHost::shutdown(self : JobsHost, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
-  self.call_jobs("shutdown", [], on_done)
-}
-
-/// 10. `startId(session, name, command, cwd, port, watch, id, checked, queue, sandbox)`
+/// `startId(session, name, command, cwd, port, watch, id, checked, queue, sandbox)`
 pub fn JobsHost::start_id(
   self : JobsHost,
   session : String,
@@ -293,7 +263,7 @@ pub fn JobsHost::notice_changed(self : JobsHost, id : String, on_done : (Result[
   self.call_jobs("noticeChanged", [base_codec::json_str(id)], on_done)
 }
 
-/// 11. `stop(id)`
+/// `stop(id)`
 pub fn JobsHost::stop(
   self : JobsHost,
   id : String,
@@ -303,7 +273,7 @@ pub fn JobsHost::stop(
 }
 
 // ---------------------------------------------------------------------------
-// All 17 `node.*` + 10 `store.*` `#jobs` RPCs
+// `node.*` + `store.*` `#jobs` RPCs
 // ---------------------------------------------------------------------------
 
 fn jarg_str(args : Array[base_codec::Json], idx : Int) -> String {
@@ -421,15 +391,6 @@ pub fn JobsHost::handle_rpc(
     (self.ports.end_left_behind)(jarg_int(args, 0), jarg_str(args, 1), self.running_snapshot(), reply)
     return
   }
-  if name == "follow" {
-    let jid = jarg_str(args, 0)
-    let pgid = jarg_int(args, 1)
-    if !self.closed && self.generation == req_gen {
-      self.track_running(jid, pgid)
-    }
-    (self.ports.follow)(jid, pgid, reply)
-    return
-  }
   if name == "grace" {
     (self.ports.grace)(jarg_str(args, 0), jarg_opt_int(args, 1), self.running_snapshot(), reply)
     return
@@ -467,14 +428,6 @@ pub fn JobsHost::handle_rpc(
     (self.ports.pressure)(reply)
     return
   }
-  if name == "readExit" {
-    (self.ports.read_exit)(jarg_str(args, 0), reply)
-    return
-  }
-  if name == "recordedGroups" {
-    (self.ports.recorded_groups)(reply)
-    return
-  }
   if name == "signal" {
     (self.ports.signal)(jarg_int(args, 0), jarg_str(args, 1), reply)
     return
@@ -508,7 +461,7 @@ pub fn JobsHost::handle_rpc(
 }
 
 // ---------------------------------------------------------------------------
-// All 2 `#jobs` `tell` Ops (`log`, `node.endGroup`)
+// `#jobs` `tell` Op (`log`)
 // ---------------------------------------------------------------------------
 
 pub fn JobsHost::handle_tell(self : JobsHost, f : String, args : Array[base_codec::Json]) -> Unit {
@@ -517,12 +470,5 @@ pub fn JobsHost::handle_tell(self : JobsHost, f : String, args : Array[base_code
     let msg = jarg_str(args, 1)
     let fields = if args.length() >= 3 { args[2] } else { base_codec::json_obj([]) }
     (self.ports.on_log)(level, msg, fields)
-    return
-  }
-  if f == "node.endGroup" {
-    let pgid = jarg_int(args, 0)
-    self.end_group_count = self.end_group_count + 1
-    (self.ports.on_end_group)(pgid)
-    return
   }
 }

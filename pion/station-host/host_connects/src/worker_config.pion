@@ -52,6 +52,11 @@ struct WorkerConfig {
   telegram_bot_name : String
   /// The Telegram user ids bound to the connect (`telegram.users[].id`).
   telegram_users : ImmArray[String]
+  plugin_id : String
+  plugin_config_json : String
+  plugin_bot_name : String
+  plugin_bot_id : String
+  plugin_secret_ref : String
   owner_email : String
   starts_on : Option[String]
   starts_on_stations : Option[ImmArray[String]]
@@ -108,6 +113,11 @@ fn LiveConnectConfig::snapshot(self : LiveConnectConfig) -> WorkerConfig {
     telegram_username: self.telegram_username,
     telegram_bot_name: self.telegram_bot_name,
     telegram_users: self.telegram_users.to_imm(),
+    plugin_id: self.plugin_id,
+    plugin_config_json: self.plugin_config_json,
+    plugin_bot_name: self.plugin_bot_name,
+    plugin_bot_id: self.plugin_bot_id,
+    plugin_secret_ref: self.plugin_secret_ref,
     owner_email: self.owner_email,
     starts_on: self.starts_on,
     starts_on_stations: match self.starts_on_stations { Some(xs) => Some(xs.to_imm()); None => None },
@@ -165,6 +175,11 @@ fn WorkerConfig::local(self : WorkerConfig) -> LiveConnectConfig {
     telegram_username: self.telegram_username,
     telegram_bot_name: self.telegram_bot_name,
     telegram_users: self.telegram_users.to_array(),
+    plugin_id: self.plugin_id,
+    plugin_config_json: self.plugin_config_json,
+    plugin_bot_name: self.plugin_bot_name,
+    plugin_bot_id: self.plugin_bot_id,
+    plugin_secret_ref: self.plugin_secret_ref,
     owner_email: self.owner_email,
     starts_on: self.starts_on,
     starts_on_stations: match self.starts_on_stations { Some(xs) => Some(xs.to_array()); None => None },

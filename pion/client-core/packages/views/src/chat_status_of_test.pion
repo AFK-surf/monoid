@@ -1,0 +1,250 @@
+// Parity tests for unified five-state `chat_status_of`, `board_stage_of`, and `row_people_identities`.
+import "base_codec"
+
+fn csot_must(cond : Bool, what : String) -> Unit {
+  if !cond {
+    panic("chat_status_of_test: " + what)
+  }
+}
+
+fn csot_fold(status : String) -> String {
+  match status {
+    "need_human" => "wait"
+    "watching" => "watch"
+    "working" | "waiting" => "run"
+    _ => "done"
+  }
+}
+
+fn csot_check(name : String, row : base_codec::Json, me : base_codec::Json, want_status : String, failure_gone~ : Bool = false, unsent_opt~ : Option[Bool] = None) -> Unit {
+  let got = chat_status_of(row, me, failure_gone~, unsent_opt~)
+  let stage = board_stage_of(row, me, failure_gone~, unsent_opt~)
+  csot_must(got == want_status, name + ": expected status " + want_status + ", got " + got)
+  csot_must(stage == csot_fold(got), name + ": board_stage_of=" + stage + " != fold(" + got + ")")
+}
+
+test "chat_status_of: 8 divergence scenarios match board_stage_of fold" {
+  let me = base_codec::json_obj([("id", base_codec::json_str("u-lin")), ("email", base_codec::json_str("lin@example.com"))])
+  let done_agent = base_codec::json_obj([
+    ("key", base_codec::json_str("a1")),
+    ("process", base_codec::json_str("idle")),
+    ("lastTurn", base_codec::json_obj([("ending", base_codec::json_str("all_done")), ("endedAt", base_codec::json_int64(1000L)), ("outcome", base_codec::json_str("completed"))])),
+  ])
+  let fail_agent = base_codec::json_obj([
+    ("key", base_codec::json_str("a1")),
+    ("process", base_codec::json_str("idle")),
+    ("lastTurn", base_codec::json_obj([("ending", base_codec::json_str("unexpected")), ("endedAt", base_codec::json_int64(1000L)), ("outcome", base_codec::json_str("failed"))])),
+  ])
+  let wait_agent = base_codec::json_obj([
+    ("key", base_codec::json_str("a1")),
+    ("process", base_codec::json_str("idle")),
+    ("lastTurn", base_codec::json_obj([("ending", base_codec::json_str("waiting")), ("endedAt", base_codec::json_int64(1000L))])),
+  ])
+  let run_agent = base_codec::json_obj([
+    ("key", base_codec::json_str("a1")),
+    ("process", base_codec::json_str("running")),
+  ])
+  let watch_run_agent = base_codec::json_obj([
+    ("key", base_codec::json_str("a1")),
+    ("process", base_codec::json_str("running")),
+    ("watch", base_codec::json_obj([("names", base_codec::json_arr([base_codec::json_str("ci")]))])),
+  ])
+  let wait_async_agent = base_codec::json_obj([
+    ("key", base_codec::json_str("a1")),
+    ("process", base_codec::json_str("idle")),
+    ("waitingAsync", base_codec::json_bool(true)),
+    ("lastTurn", base_codec::json_obj([("ending", base_codec::json_str("all_done")), ("endedAt", base_codec::json_int64(1000L)), ("outcome", base_codec::json_str("completed"))])),
+  ])
+  let queued_agent = base_codec::json_obj([
+    ("key", base_codec::json_str("a1")),
+    ("process", base_codec::json_str("idle")),
+    ("pending", base_codec::json_int(1)),
+  ])
+  let mine_creator = base_codec::json_obj([("id", base_codec::json_str("u-lin")), ("email", base_codec::json_str("lin@example.com"))])
+  let other_creator = base_codec::json_obj([("id", base_codec::json_str("u-kai")), ("email", base_codec::json_str("kai@example.com"))])
+
+  // 1) Unsent message (both row.unsent and unsent_opt) -> need_human
+  csot_check("unsent flag", base_codec::json_obj([("unsent", base_codec::json_bool(true)), ("agents", base_codec::json_arr([done_agent]))]), me, "need_human")
+  csot_check("unsent opt", base_codec::json_obj([("agents", base_codec::json_arr([done_agent]))]), me, "need_human", unsent_opt=Some(true))
+
+  // 2) Open ask for another person -> waiting (NOT need_human)
+  csot_check(
+    "ask for others",
+    base_codec::json_obj([
+      ("creator", other_creator),
+      ("card", base_codec::json_obj([
+        ("seq", base_codec::json_int(5)),
+        ("card", base_codec::json_obj([("type", base_codec::json_str("options")), ("assignee", base_codec::json_str("kai@example.com"))])),
+      ])),
+      ("agents", base_codec::json_arr([done_agent])),
+    ]),
+    me,
+    "waiting",
+  )
+
+  // 3) Another person's failed chat -> done (NOT need_human)
+  csot_check(
+    "other failed",
+    base_codec::json_obj([("mine", base_codec::json_bool(false)), ("creator", other_creator), ("agents", base_codec::json_arr([fail_agent]))]),
+    me,
+    "done",
+  )
+
+  // 4) Own failed chat with failure_gone=true -> done (NOT need_human)
+  csot_check(
+    "dismissed failure",
+    base_codec::json_obj([("mine", base_codec::json_bool(true)), ("creator", mine_creator), ("agents", base_codec::json_arr([fail_agent]))]),
+    me,
+    "done",
+    failure_gone=true,
+  )
+  csot_check(
+    "active own failure",
+    base_codec::json_obj([("mine", base_codec::json_bool(true)), ("creator", mine_creator), ("agents", base_codec::json_arr([fail_agent]))]),
+    me,
+    "need_human",
+  )
+
+  // 5) Watching AND running -> watching (takes precedence over working)
+  csot_check(
+    "watching while running",
+    base_codec::json_obj([("agents", base_codec::json_arr([watch_run_agent]))]),
+    me,
+    "watching",
+  )
+
+  // 6) Active subchat running (~opened=[1,1,0]) with idle parent agent -> waiting
+  csot_check(
+    "subchat active",
+    base_codec::json_obj([
+      ("~opened", base_codec::json_arr([base_codec::json_int(1), base_codec::json_int(1), base_codec::json_int(0)])),
+      ("agents", base_codec::json_arr([done_agent])),
+    ]),
+    me,
+    "waiting",
+  )
+
+  // 7) Waiting on background task / waiting ending -> waiting (and mixed with running -> working)
+  csot_check("waiting ending", base_codec::json_obj([("agents", base_codec::json_arr([wait_agent]))]), me, "waiting")
+  csot_check("waitingAsync", base_codec::json_obj([("agents", base_codec::json_arr([wait_async_agent]))]), me, "waiting")
+  csot_check("waiting + running", base_codec::json_obj([("agents", base_codec::json_arr([wait_agent, run_agent]))]), me, "working")
+
+  // 8) No agent / local pending unsent to station / queued -> working
+  csot_check("no agents", base_codec::json_obj([("agents", base_codec::json_arr([]))]), me, "working")
+  csot_check("pending local", base_codec::json_obj([("pending", base_codec::json_bool(true)), ("agents", base_codec::json_arr([done_agent]))]), me, "working")
+  csot_check("queued agent", base_codec::json_obj([("agents", base_codec::json_arr([queued_agent]))]), me, "working")
+}
+
+test "row_people_identities: deduplicates email and id-only entries and marks only viewer as me" {
+  let me = base_codec::json_obj([("id", base_codec::json_str("u-lin")), ("email", base_codec::json_str("lin@example.com"))])
+  let members = Members::of([
+    base_codec::json_obj([("id", base_codec::json_str("u-lin")), ("sub", base_codec::json_str("u-lin")), ("email", base_codec::json_str("Lin@Example.com")), ("name", base_codec::json_str("Lin"))]),
+    base_codec::json_obj([("id", base_codec::json_str("u-kai")), ("sub", base_codec::json_str("u-kai")), ("email", base_codec::json_str("kai@example.com")), ("name", base_codec::json_str("Kai"))]),
+  ])
+  let raw = base_codec::json_obj([
+    ("creator", base_codec::json_obj([("id", base_codec::json_str("u-lin"))])),
+    ("people", base_codec::json_arr([
+      base_codec::json_obj([("email", base_codec::json_str("LIN@example.com"))]),
+      base_codec::json_obj([("sub", base_codec::json_str("u-kai"))]),
+      base_codec::json_obj([("email", base_codec::json_str("kai@example.com"))]),
+      base_codec::json_str("u-noah"),
+    ])),
+  ])
+  let ids = row_people_identities(raw, me, [], members, "en")
+  csot_must(ids.length() == 3, "expected 3 deduped people, got " + ids.length().to_string())
+  csot_must(ids[0].ident_key == "lin@example.com" && ids[0].name == "Lin" && ids[0].is_me, "viewer marked me:true")
+  csot_must(ids[1].ident_key == "kai@example.com" && ids[1].name == "Kai" && !ids[1].is_me, "colleague not me")
+  csot_must(ids[2].ident_key == "u-noah" && !ids[2].is_me, "id-only person preserved and not me")
+
+  // Also check baseline native row_people still works cleanly without error.
+  match row_people(raw, me, [], members, "en") {
+    Some((ps, _, _)) => csot_must(ps.length() == 5, "baseline native row_people preserves 8dd676b9 count 5, got " + ps.length().to_string())
+    None => panic("expected row_people Some")
+  }
+}
+
+test "row_people: P2-1 baseline parity and explicit name precedence in row_people_identities" {
+  let me = base_codec::json_obj([("id", base_codec::json_str("u-alice")), ("email", base_codec::json_str("alice@example.com"))])
+  // Group 1: creator id-only + people with explicit name/picture/email (no member table)
+  let g1 = base_codec::json_obj([
+    ("creator", base_codec::json_obj([("id", base_codec::json_str("alias"))])),
+    ("people", base_codec::json_arr([
+      base_codec::json_obj([("id", base_codec::json_str("alias")), ("email", base_codec::json_str("lin@example.com")), ("name", base_codec::json_str("Lin")), ("picture", base_codec::json_str("https://img.example/lin.png"))]),
+      base_codec::json_obj([("id", base_codec::json_str("other")), ("name", base_codec::json_str("Other"))]),
+    ])),
+  ])
+  let ids1 = row_people_identities(g1, me, [], Members::none(), "en")
+  csot_must(ids1.length() == 2, "plugin dedups g1 to 2, got " + ids1.length().to_string())
+  csot_must(ids1[0].name == "Lin" && ids1[0].has_explicit_name, "explicit name Lin must beat email lin@example.com, got: " + ids1[0].name)
+  // Native row_people matches baseline 8dd676b9 exactly (3 entries, starter=alias, Lin with picture kept).
+  match row_people(g1, me, [], Members::none(), "en") {
+    Some((ps, text, _)) => {
+      csot_must(ps.length() == 3, "baseline native g1 has 3 entries, got " + ps.length().to_string())
+      csot_must(ps.items[1].shown.name == "Lin" && ps.items[1].shown.picture == Some("https://img.example/lin.png"), "native keeps explicit Lin + picture")
+      csot_must(text.contains("alias") && text.contains("Lin") && text.contains("Other"), "baseline native g1 text: " + text)
+    }
+    None => panic("expected row_people Some")
+  }
+  // Group 2: creator alias + sibling viewer email -> plugin marks me:true, native keeps baseline 8dd676b9 shape.
+  let g2 = base_codec::json_obj([
+    ("creator", base_codec::json_obj([("id", base_codec::json_str("alias"))])),
+    ("people", base_codec::json_arr([
+      base_codec::json_obj([("id", base_codec::json_str("alias")), ("email", base_codec::json_str("alice@example.com"))]),
+      base_codec::json_obj([("id", base_codec::json_str("other")), ("name", base_codec::json_str("Other"))]),
+    ])),
+  ])
+  let ids2 = row_people_identities(g2, me, [], Members::none(), "en")
+  csot_must(ids2.length() == 2 && ids2[0].is_me && ids2[0].id == "alias", "plugin merges alias with viewer email as me:true")
+  match row_people(g2, me, [], Members::none(), "zh") {
+    Some((ps, text, _)) => {
+      csot_must(ps.length() == 3 && !ps.items[0].shown.mine && ps.items[1].shown.mine, "baseline native g2 keeps 3 entries")
+      csot_must(text.contains("alias") && text.contains("你") && text.contains("Other"), "baseline native g2 text: " + text)
+    }
+    None => panic("expected row_people Some")
+  }
+  // Group 3: string entries in people + participants
+  let g3 = base_codec::json_obj([
+    ("creator", base_codec::json_obj([("id", base_codec::json_str("u1"))])),
+    ("people", base_codec::json_arr([base_codec::json_str("u2")])),
+    ("participants", base_codec::json_arr([base_codec::json_str("u3")])),
+  ])
+  csot_must(row_people_identities(g3, me, [], Members::none(), "en").length() == 3, "plugin reads creator+people+participants")
+  match row_people(g3, me, [], Members::none(), "en") {
+    Some((ps, _, _)) => csot_must(ps.length() == 2 && ps.items[1].id == "", "baseline native g3 matches 8dd676b9")
+    None => panic("expected row_people Some")
+  }
+  // Group 4: sub-only entry (R9 P2-1: native, host, and plugin all recognize sub-only viewer)
+  let g4 = base_codec::json_obj([
+    ("creator", base_codec::json_obj([("sub", base_codec::json_str("u-alice"))])),
+  ])
+  csot_must(row_people_identities(g4, me, [], Members::none(), "en")[0].is_me, "plugin recognizes sub viewer")
+  match row_people(g4, me, [], Members::none(), "en") {
+    Some((ps, _, _)) => csot_must(ps.length() == 1 && ps.items[0].id == "" && ps.items[0].shown.mine, "native g4 recognizes sub-only viewer")
+    None => panic("expected row_people Some")
+  }
+}
+
+test "listed_row_stood: viewer_sub assigned card matches chat_status_of need_human -> wait" {
+  let marks = ViewerMarks::new("alice@example.com").with_sub("u-alice")
+  let me_json = marks.me_json()
+  let raw = base_codec::json_obj([
+    ("creator", base_codec::json_obj([("id", base_codec::json_str("u-alice"))])),
+    ("card", base_codec::json_obj([
+      ("seq", base_codec::json_int(4)),
+      ("card", base_codec::json_obj([("type", base_codec::json_str("options")), ("assignee", base_codec::json_str("u-alice"))])),
+      ("message", base_codec::json_obj([("text", base_codec::json_str("Pick one?"))])),
+    ])),
+    ("agents", base_codec::json_arr([
+      base_codec::json_obj([
+        ("key", base_codec::json_str("a1")),
+        ("process", base_codec::json_str("idle")),
+        ("lastTurn", base_codec::json_obj([("ending", base_codec::json_str("all_done")), ("endedAt", base_codec::json_int64(1000L)), ("outcome", base_codec::json_str("completed"))])),
+      ]),
+    ])),
+  ])
+  let st = chat_status_of(raw, me_json)
+  csot_must(st == "need_human", "expected need_human, got " + st)
+  let stood = listed_row_stood(raw, Some(7), false, false, me_json, Members::none(), "done", "zh")
+  csot_must(stood.stage == Some("wait"), "expected stage=wait, got " + stood.stage.unwrap_or("none"))
+  csot_must(stood.tone == Some("wait"), "expected tone=wait, got " + stood.tone.unwrap_or("none"))
+}

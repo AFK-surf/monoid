@@ -1,0 +1,9 @@
+test "x11 pool startup budget covers cold start and cleanup" (_w : World) {
+  debug_assert(X11_POOL_STARTUP_WINDOW_US >= 20000000L, "window startup budget must cover busy-VM cold start")
+  debug_assert(X11_POOL_WINDOW_PROBE_TIMEOUT_MS >= 1500, "xdotool probe timeout must tolerate busy-VM scheduling")
+  debug_assert(X11_POOL_WINDOW_POLL_MS >= 100, "window poll interval avoids fork thrashing during cold start")
+  debug_assert(
+    X11_POOL_READY_TIMEOUT_MS * 1000L >= X11_POOL_STARTUP_WINDOW_US + 10000000L,
+    "account_pool_x11 ready timeout must leave room for probe, Xvfb, and shutdown cleanup",
+  )
+}

@@ -84,8 +84,8 @@ test "connect v2 manifest: defaults preserve v1alpha1 and new fields validate st
     ),
   )
   ck(connect_v2(v2), "v1alpha2 is v2")
-  // C1 keeps host advertisement at v1alpha1 so old drivers never claim v2 plugins before C2 lands.
-  ck(check_point_api(v2, "connect", true) is ApiCompat::HostTooOld(_, _, _), "current host refuses v1alpha2 connect")
+  ck(check_point_api(v2, "connect", true) is ApiCompat::Compatible(_), "host accepts v1alpha2 connect when alpha is enabled")
+  ck(check_point_api(v2, "connect", false) is ApiCompat::AlphaDisabled(_, _), "host rejects v1alpha2 connect when alpha is disabled")
   ck(
     check_surface_api(
       v2,
@@ -93,7 +93,7 @@ test "connect v2 manifest: defaults preserve v1alpha1 and new fields validate st
       [SurfaceApiSupport::{ major: 1L, max_minor: 0L, stage: ApiStage::Alpha, pre: 1L }, SurfaceApiSupport::{ major: 1L, max_minor: 0L, stage: ApiStage::Alpha, pre: 2L }],
       true,
     ) is ApiCompat::Compatible(_),
-    "C2 host speaking v1alpha1+v1alpha2 accepts v1alpha2 connect",
+    "host speaking v1alpha1+v1alpha2 accepts v1alpha2 connect",
   )
   ck(connect_has_transport(v2, "ws") && connect_has_transport(v2, "http_poll"), "both transports")
   ck(connect_has_capability(v2, "attachments_in") && !connect_has_capability(v2, "typing"), "capabilities")
@@ -380,7 +380,8 @@ test "connect v2 security: EmitConnectEvent validation and MediaStaged secret ec
   ])
   ck(check_connect_event(m, msg_ok).is_ok(), "valid message event")
   ck(check_connect_event(m, obj([("type", js("status")), ("state", js("connected")), ("detail", js("ok"))])).is_ok(), "valid status event")
-  ck(check_connect_event(m, obj([("type", js("message.edited")), ("channel", js("room-1")), ("messageId", js("m-1")), ("text", js("edited"))])).is_ok(), "edited without externalUid ok")
+  ck(check_connect_event(m, obj([("type", js("message.edited")), ("channel", js("room-1")), ("externalUid", js("u-1")), ("messageId", js("m-1")), ("text", js("edited"))])).is_ok(), "edited with externalUid ok")
+  ck(check_connect_event(m, obj([("type", js("message.edited")), ("channel", js("room-1")), ("messageId", js("m-1")), ("text", js("edited"))])).is_err(), "message.edited requires externalUid")
   let card_ok = obj([
     ("type", js("card.answered")),
     ("channel", js("room-1")),

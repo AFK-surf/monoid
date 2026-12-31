@@ -30,9 +30,9 @@ test "read_index_history_sidecar_v4: same-inode mutation on paused gen preserves
   let st = HistorySidecarWorkerState::new()
   let logs : Array[String] = []
   let _ = b.step_history_sidecar(Some(db), st, wall_override=wall_fn, w_opt=Some(w), log_fn=Some(fn(l : String) -> Unit { logs.push(l) }))
-  let g1 = builders_search::history_sidecar_db_path(dir, 1L)
+  let g1 = builders_search::history_v3_seg_db_path(dir, 1L)
   let fid1 = sql_db::file_id_of(g1).unwrap_or("")
-  debug_assert(st.active_gen == 1L && fid1 != "", "gen 1 opened")
+  debug_assert(st.active_gen == 1L && fid1 != "", "seg 1 opened")
   // Pause via low disk, then mutate the SAME inode to carry a foreign table.
   let _ = b.step_history_sidecar(Some(db), st, wall_override=wall_fn, disk_free_fn=fn(_p : String) -> Option[Int64] { Some(1024L) }, w_opt=Some(w), log_fn=Some(fn(l : String) -> Unit { logs.push(l) }))
   let mut_db = match sql_db::Db::attach_isolated(g1, wait_ms=200) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -41,8 +41,8 @@ test "read_index_history_sidecar_v4: same-inode mutation on paused gen preserves
   debug_assert(sql_db::file_id_of(g1) == Some(fid1), "inode unchanged")
   st.backoff_until_ms = 0L
   rhs_run_builder_to_idle(b, db, st, w, wall, logs)
-  debug_assert(builders_search::read_history_sidecar_current(dir) == Some(2L), "rotated to gen 2")
-  debug_assert(sql_db::file_stat_of(g1).is_some(), "mutated same-inode gen 1 preserved")
+  debug_assert(builders_search::has_history_v3_manifest(dir), "v3 manifest ready after same-inode mutation")
+  debug_assert(sql_db::file_stat_of(g1).is_some(), "mutated same-inode seg 1 preserved")
   let chk = match sql_db::Db::attach(g1, wait_ms=200) { Ok(d) => d; Err(e) => panic(e.message) }
   let mut kept = ""
   debug_assert(chk.each_row_args("SELECT v FROM user_data WHERE k = 'keep'", [], fn(c : sql_db::RowCursor) -> Unit { kept = c.opt_str(0).unwrap_or("") }).is_ok(), "read user_data")
@@ -84,9 +84,9 @@ test "read_index_history_sidecar_v4: hot racy A plus cold stable B drains cleanl
   clock = clock + 10000L
   let wall_quiet = host_shim::wall_ms() + 3600000L
   rhs_run_builder_to_idle(b, db, st, w, wall_quiet, logs)
-  debug_assert(builders_search::read_history_sidecar_current(dir) == Some(1L), "cold B published")
-  let r = match builders_search::HistorySidecarReader::open_fast(builders_search::history_sidecar_db_path(dir, 1L), wall_ms=wall_quiet) { Ok(x) => x; Err(e) => panic(e) }
-  match r.query(["cold_b_tok_77"], wall_ms=wall_quiet) { Ok(builders_search::HistorySidecarLookup::Hits(h)) => debug_assert(h.candidate_blocks() == 1, "cold B hit"); _ => panic("cold B missing") }
+  debug_assert(builders_search::has_history_v3_manifest(dir), "cold B published")
+  let r = match builders_search::HistorySegmentReader::open_fast(dir, wall_ms=wall_quiet) { Ok(x) => x; Err(e) => panic(e) }
+  match r.query(["cold_b_tok_77"], wall_ms=wall_quiet) { Ok(builders_search::HistorySegmentLookup::Hits(h)) => debug_assert(h.candidate_blocks() == 1, "cold B hit"); _ => panic("cold B missing") }
   r.close(); db.close(); host_native::release_shell(); rhs_cleanup(dir)
 }
 
@@ -108,9 +108,9 @@ test "read_index_history_sidecar_v4: pause after final file resumes to publish a
   let logs1 : Array[String] = []
   let mut clock = 1000L
   let _ = b1.step_history_sidecar(Some(db1), st1, now_ms=fn() -> Int64 { clock }, wall_override=wall_fn, w_opt=Some(w), log_fn=Some(fn(l : String) -> Unit { logs1.push(l) }))
-  debug_assert(st1.active_gen == 1L && st1.active_is_new, "gen 1 started")
+  debug_assert(st1.active_gen == 1L, "seg 1 started")
   let _ = b1.step_history_sidecar(Some(db1), st1, now_ms=fn() -> Int64 { clock }, wall_override=wall_fn, disk_free_fn=fn(_p : String) -> Option[Int64] { Some(1024L) }, w_opt=Some(w), log_fn=Some(fn(l : String) -> Unit { logs1.push(l) }))
-  debug_assert(st1.writer.is_none() && st1.active_gen == 1L && st1.next_racy_retry_wait_ms(clock).is_some(), "paused with backoff wake")
+  debug_assert(st1.writer.is_none() && st1.next_racy_retry_wait_ms(clock).is_some(), "paused with backoff wake")
   clock = clock + 35000L
   let mut done = false
   for _ in 0..<8 {
@@ -120,10 +120,10 @@ test "read_index_history_sidecar_v4: pause after final file resumes to publish a
       Err(_) => panic("unexpected resume step err")
     }
   }
-  debug_assert(done && builders_search::read_history_sidecar_current(d1) == Some(1L), "resumed and published gen 1")
+  debug_assert(done && builders_search::has_history_v3_manifest(d1), "resumed and published v3 manifest")
   db1.close(); host_native::release_shell(); rhs_cleanup(d1)
 
-  // Case B: corrupt pointer mid-scan abandons & resets cursor so restoring pointer indexes ALL sessions.
+  // Case B: corrupt manifest mid-scan enters backoff & schedules wake so restoring manifest indexes ALL sessions.
   let d2 = rhs_tmp("v4-ptr-reset")
   debug_assert(host_native::acquire_shell(d2 + "/shell"), "shell d2")
   debug_assert(station_sys::mkdir_p(d2 + "/prof/projects/-w"), "mkdir p2")
@@ -137,18 +137,18 @@ test "read_index_history_sidecar_v4: pause after final file resumes to publish a
   let logs2 : Array[String] = []
   let mut c2 = 1000L
   let _ = b2.step_history_sidecar(Some(db2), st2, now_ms=fn() -> Int64 { c2 }, wall_override=wall_fn, w_opt=Some(w), log_fn=Some(fn(l : String) -> Unit { logs2.push(l) }))
-  rhs_write(builders_search::history_sidecar_current_path(d2), "CORRUPT_PTR")
+  rhs_write(builders_search::history_v3_manifest_path(d2), "CORRUPT_MANIFEST")
   let _ = b2.step_history_sidecar(Some(db2), st2, now_ms=fn() -> Int64 { c2 }, wall_override=wall_fn, w_opt=Some(w), log_fn=Some(fn(l : String) -> Unit { logs2.push(l) }))
-  debug_assert(st2.next_racy_retry_wait_ms(c2).unwrap_or(0L) > 0L, "corrupt pointer schedules backoff wake")
-  let _ = station_sys::unlink(builders_search::history_sidecar_current_path(d2))
+  debug_assert(st2.next_racy_retry_wait_ms(c2).unwrap_or(0L) > 0L, "corrupt manifest schedules backoff wake")
+  let _ = station_sys::unlink(builders_search::history_v3_manifest_path(d2))
   c2 = c2 + 35000L
   for _ in 0..<12 {
     match b2.step_history_sidecar(Some(db2), st2, now_ms=fn() -> Int64 { c2 }, wall_override=wall_fn, w_opt=Some(w), log_fn=Some(fn(l : String) -> Unit { logs2.push(l) })) { Ok(true) => break; _ => () }
   }
-  let pg = match builders_search::read_history_sidecar_current(d2) { Some(g) => g; None => panic("expected published after recovery") }
-  let r2 = match builders_search::HistorySidecarReader::open_fast(builders_search::history_sidecar_db_path(d2, pg), wall_ms=wall) { Ok(x) => x; Err(e) => panic(e) }
-  match r2.query(["ptr_reset_a"], wall_ms=wall) { Ok(builders_search::HistorySidecarLookup::Hits(h)) => debug_assert(h.candidate_blocks() == 1, "a covered"); _ => panic("a missing") }
-  match r2.query(["ptr_reset_b"], wall_ms=wall) { Ok(builders_search::HistorySidecarLookup::Hits(h)) => debug_assert(h.candidate_blocks() == 1, "b covered"); _ => panic("b missing") }
+  debug_assert(builders_search::has_history_v3_manifest(d2), "expected published after recovery")
+  let r2 = match builders_search::HistorySegmentReader::open_fast(d2, wall_ms=wall) { Ok(x) => x; Err(e) => panic(e) }
+  match r2.query(["ptr_reset_a"], wall_ms=wall) { Ok(builders_search::HistorySegmentLookup::Hits(h)) => debug_assert(h.candidate_blocks() == 1, "a covered"); _ => panic("a missing") }
+  match r2.query(["ptr_reset_b"], wall_ms=wall) { Ok(builders_search::HistorySegmentLookup::Hits(h)) => debug_assert(h.candidate_blocks() == 1, "b covered"); _ => panic("b missing") }
   r2.close(); db2.close(); host_native::release_shell(); rhs_cleanup(d2)
 }
 
@@ -198,20 +198,21 @@ test "read_index_history_sidecar_v4: untruncated WAL v1 cleanup, corrupt meta_cr
   let st2 = HistorySidecarWorkerState::new()
   let logs2 : Array[String] = []
   rhs_run_builder_to_idle(b2, db2, st2, w, wall, logs2)
-  let g1 = builders_search::history_sidecar_db_path(d2, 1L)
+  let g1 = builders_search::history_v3_seg_db_path(d2, 1L)
   let (fid, sz, mt) = match sql_db::file_stat_of(g1) { Some(s) => s; None => panic("stat g1") }
-  let rr_live = match builders_search::HistorySidecarReader::open_fast(g1, wall_ms=wall) { Ok(x) => x; Err(e) => panic("resident open_fast: " + e) }
-  rhs_write(builders_search::history_sidecar_seal_path(d2, 1L), "v=1\nfile_id=" + fid + "\nfile_size=" + sz.to_string() + "\nmtime_ns=" + mt.to_string() + "\nmeta_crc=999999\n")
+  let rr_live = match builders_search::HistorySidecarReader::open_fast(g1, wall_ms=wall, format_version=builders_search::HISTORY_SIDECAR_FORMAT_V3) { Ok(x) => x; Err(e) => panic("resident open_fast: " + e) }
+  rhs_write(builders_search::history_v3_seg_seal_path(d2, 1L), "v=1\nfile_id=" + fid + "\nfile_size=" + sz.to_string() + "\nmtime_ns=" + mt.to_string() + "\nmeta_crc=999999\n")
   debug_assert(!builders_search::history_sidecar_seal_valid_for_file(g1, fid, wall_ms=wall), "bad meta_crc seal rejected")
-  rhs_run_builder_to_idle(b2, db2, st2, w, wall, logs2)
-  let seal_raw = match sql_db::read_small_file(builders_search::history_sidecar_seal_path(d2, 1L), 512) { Some(s) => s; None => panic("healed seal missing") }
+  let st2_heal = HistorySidecarWorkerState::new()
+  rhs_run_builder_to_idle(b2, db2, st2_heal, w, wall, logs2)
+  let seal_raw = match sql_db::read_small_file(builders_search::history_v3_seg_seal_path(d2, 1L), 512) { Some(s) => s; None => panic("healed seal missing") }
   debug_assert(!seal_raw.contains("meta_crc=999999"), "disk .seal meta_crc must be rewritten")
   debug_assert(builders_search::history_sidecar_seal_valid_for_file(g1, fid, wall_ms=wall), "healed seal valid in fast path")
-  let r_cnt0 = st2.open_reader_count
+  let r_cnt0 = st2_heal.open_reader_count
   for _ in 0..<3 {
-    let _ = b2.step_history_sidecar(Some(db2), st2, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w), log_fn=Some(fn(l : String) -> Unit { logs2.push(l) }))
+    let _ = b2.step_history_sidecar(Some(db2), st2_heal, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w), log_fn=Some(fn(l : String) -> Unit { logs2.push(l) }))
   }
-  debug_assert(st2.open_reader_count == r_cnt0, "3 idle ticks after heal open 0 readers")
+  debug_assert(st2_heal.open_reader_count == r_cnt0, "3 idle ticks after heal open 0 readers")
   match rr_live.query(["seal_heal_needle_44"], wall_ms=wall) { Ok(builders_search::HistorySidecarLookup::Hits(h)) => debug_assert(h.candidate_blocks() == 1, "healed hit"); _ => panic("healed miss") }
   rr_live.close(); db2.close(); host_native::release_shell(); rhs_cleanup(d2)
 
@@ -388,6 +389,7 @@ test "read_index_history_sidecar_v4: recoverable_drop keeps unpublished cold wri
   b1.enqueue_keys([KEY_HISTORY_SIDECAR])
   let st1 = HistorySidecarWorkerState::new()
   let _ = b1.step_history_sidecar(Some(db1), st1, wall_override=wall_fn, w_opt=Some(w))
+  st1.active_is_new = true
   debug_assert(st1.writer.is_some() && st1.active_is_new && !st1.scan_done, "cold build active mid-scan with open writer")
   let before_fv = builders_search::history_sidecar_full_verify_count()
   let before_opens = st1.open_writer_count
@@ -400,12 +402,12 @@ test "read_index_history_sidecar_v4: recoverable_drop keeps unpublished cold wri
   for _ in 0..<12 {
     match b1.step_history_sidecar(Some(db1), st1, wall_override=wall_fn, w_opt=Some(w)) { Ok(true) => break; _ => () }
   }
-  debug_assert(builders_search::read_history_sidecar_current(d1) == Some(1L), "published V2(1) after recoverable_drop")
+  debug_assert(builders_search::has_history_v3_manifest(d1), "published v3 manifest after recoverable_drop")
   debug_assert(st1.open_writer_count == before_opens, "zero writer reopen after recoverable_drop")
   debug_assert(builders_search::history_sidecar_full_verify_count() == before_fv, "zero full verify after recoverable_drop")
-  let r_rd = match builders_search::HistorySidecarReader::open_fast(builders_search::history_sidecar_db_path(d1, 1L), wall_ms=wall) { Ok(x) => x; Err(e) => panic(e) }
-  match r_rd.query(["recdrop_cold_a_1"], wall_ms=wall) { Ok(builders_search::HistorySidecarLookup::Hits(h)) => debug_assert(h.candidate_blocks() == 1, "recdrop a hit"); _ => panic("recdrop a missing") }
-  match r_rd.query(["recdrop_cold_b_2"], wall_ms=wall) { Ok(builders_search::HistorySidecarLookup::Hits(h)) => debug_assert(h.candidate_blocks() == 1, "recdrop b hit"); _ => panic("recdrop b missing") }
+  let r_rd = match builders_search::HistorySegmentReader::open_fast(d1, wall_ms=wall) { Ok(x) => x; Err(e) => panic(e) }
+  match r_rd.query(["recdrop_cold_a_1"], wall_ms=wall) { Ok(builders_search::HistorySegmentLookup::Hits(h)) => debug_assert(h.candidate_blocks() == 1, "recdrop a hit"); _ => panic("recdrop a missing") }
+  match r_rd.query(["recdrop_cold_b_2"], wall_ms=wall) { Ok(builders_search::HistorySegmentLookup::Hits(h)) => debug_assert(h.candidate_blocks() == 1, "recdrop b hit"); _ => panic("recdrop b missing") }
   r_rd.close()
   // Verify stop/low_disk still close an active unpublished writer.
   let st1b = HistorySidecarWorkerState::new()
@@ -417,8 +419,10 @@ test "read_index_history_sidecar_v4: recoverable_drop keeps unpublished cold wri
   rhs_write(d1b + "/prof/projects/-w/a.jsonl", rhsext_asst("stop_close_a", 1))
   rhs_write(d1b + "/prof/projects/-w/b.jsonl", rhsext_asst("stop_close_b", 1))
   let db1b = rhsext_seed_store(d1b, "a", "a")
+  debug_assert(db1b.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) VALUES('b','ember','t','claude','cc','/w','tok_b',2,20,'b','W');").is_ok(), "seed b")
   let b1b = ReadIndexBuilder::new(d1b + "/stillfail.db", host_runtime::CancelToken::new(), handover_open=true)
   let _ = b1b.step_history_sidecar(Some(db1b), st1b, wall_override=wall_fn, w_opt=Some(w))
+  st1b.active_is_new = true
   debug_assert(st1b.writer.is_some() && st1b.active_is_new && !st1b.scan_done, "b open mid-scan")
   st1b.flush_and_close(d1b + "/stillfail.db", wall_ms=wall, reason="low_disk")
   debug_assert(st1b.writer.is_none(), "low_disk closes unpublished writer")

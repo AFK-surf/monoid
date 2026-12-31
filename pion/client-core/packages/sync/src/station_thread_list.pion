@@ -45,7 +45,7 @@ fn thread_list_water(
   }
   if read > j_opt_u64(row, "read").unwrap_or(-1L) {
     if read < j_opt_u64(view, "last").unwrap_or(MAX_SAFE_JSON_INT) { change.recheck.set(id, true) }
-    return summary_with_confirmed_read(b, st, id, view, read.to_int())
+    return summary_with_confirmed_read(b, st, id.to_int64(), view, read)
   }
   sql::SqlResult::Ok(view)
 }

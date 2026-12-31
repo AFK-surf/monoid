@@ -523,9 +523,9 @@ fn high_lift_faults(film : Bool) -> Array[String] {
   if !ground {
     faults.push("open: no ground whole over the page")
   }
-  // (its bars: a film's time, a picture's name at the top)
+  // (its bars: a film's time, over the page, where a notice may say 00:00; a picture's name at the top)
   if film {
-    if !words_show(t, "0:00") {
+    if !words_show(t, "0:00", over=true) {
       faults.push("open: the player's bars not shown")
     }
   } else if !v.bars_shown() || !collections::arr_iter(t.reachable(sf::t("common.back"))).any(fn(p) { p.1 < 60.0 }) {

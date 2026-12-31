@@ -183,6 +183,13 @@ fn prune_workspace_from_workspaces_json(v : Option[codec::Json], ws : String) ->
 }
 
 ///|
+/// Account `sub` values for a native `TypedView::Accounts` bus mark, else `None`.
+pub fn typed_account_subs(v : codec::Json) -> Option[Array[String]] {
+  guard typed_of(v) is Some(core_bus::TypedView::Accounts(rows)) else { return Option::None }
+  Some(collections::arr_map(rows.items.to_array(), fn(a) { a.sub }))
+}
+
+///|
 /// Parameter-map variant of `topic_matches_scope`, used by `@sfbase.invalidate_auth_scope`.
 pub fn topic_matches_scope_params(name : String, params : collections::OrderedMap[String, codec::Json], scope_ : AuthScope) -> Bool {
   topic_matches_scope_with(topic_json(name, params), scope_, client.device_global_policy)
@@ -946,7 +953,7 @@ pub fn Sub::typed_messages(self : Sub) -> signals::KeyedList[String, core_bus::T
   match self.typed_msgs {
     Some(t) => t.list
     Option::None => {
-      let t = TypedMessages::{ list: signals::keyed_list(same=fn(a, b) { physical_equal(a, b) }), keyed: [] }
+      let t = TypedMessages::{ list: signals::keyed_list(same=fn(a, b) { physical_equal(a, b) || a == b }), keyed: [] }
       t.take(self.value)
       self.typed_msgs = Some(t)
       t.list

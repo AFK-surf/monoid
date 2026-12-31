@@ -608,7 +608,7 @@ test "outbox write guards: normal paths advance marks and rollback, read-only, c
     "project marks summary after +2 jump",
   )
   omr_must(omr_ran_count(sh_a, r_jump, store::sql_outbox_all()) == 1, "+2 jump forced fail-closed outbox reload")
-  let ws_jump = base_codec::json_get(base_codec::json_get(marks_jump, "workspaces").unwrap_or(base_codec::Json::Null), OMR_WS).unwrap_or(base_codec::Json::Null)
+  let ws_jump = base_codec::json_get(base_codec::json_get(wmt_json(marks_jump), "workspaces").unwrap_or(base_codec::Json::Null), OMR_WS).unwrap_or(base_codec::Json::Null)
   let alert_jump = match base_codec::json_get(ws_jump, "alert") {
     Some(base_codec::Json::Num(n, _)) => n.to_int()
     _ => -1
@@ -625,7 +625,7 @@ test "outbox write guards: normal paths advance marks and rollback, read-only, c
     ),
     "project marks detail after +2 jump",
   )
-  let marks_jump_text = base_codec::json_stringify(marks_jump_full)
+  let marks_jump_text = base_codec::json_stringify(wmt_json(marks_jump_full))
   omr_must(marks_jump_text.contains("ch-21"), "+2 jump marks keeps thread A (ch-21)")
   omr_must(marks_jump_text.contains("ch-22"), "+2 jump marks keeps thread B (ch-22)")
   let _ = omr_ok(
@@ -1481,7 +1481,7 @@ test "read-asked guards: normal clear and undo advance caches; rollback, read-on
   //    (ROLLBACK observer window runs in isolated test below so `ensure_search_chat_observer` is never cleared on `db_a`.)
   let _ = omr_opened_raw_seed(core, OMR_ST, "p2")
   let raw_sw = core.opened_kept.raw_chat_gen
-  core.events.woke.reads_asked.remove(7)
+  core.events.woke.reads_asked.remove(7L)
   let _ = core.outbox.take()
   let armed_a = [true]
   hook_a[0] = Some(fn(_sh : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
@@ -1495,7 +1495,7 @@ test "read-asked guards: normal clear and undo advance caches; rollback, read-on
   omr_must(!armed_a[0], "show_read_asked_ids swap hook fired")
   omr_must(swap_show_res is sql::SqlResult::Err(_), "swap invalidated and rolled back show_read_asked_ids")
   omr_must(core.opened_kept.raw_chat_gen == raw_sw, "swap skipped opened_over_unread advance")
-  omr_must(core.events.woke.reads_asked.get(7).is_none(), "swap skipped note_read_asked")
+  omr_must(core.events.woke.reads_asked.get(7L).is_none(), "swap skipped note_read_asked")
   omr_must(omr_count_thread_read(core) == 0, "swap skipped ThreadReadChanged")
   core.db = db_a
   omr_must(omr_read_unread(db_a, OMR_ST, "p2") == 1, "swap rolled back p2 unread=0")
@@ -1507,7 +1507,7 @@ test "read-asked guards: normal clear and undo advance caches; rollback, read-on
   // 4b. Existing read-asked entry with cleared.length() == 0: same handle still calls note_read_asked; swap skips it.
   let (shown_same, ids_same) = omr_ok(core.show_read_asked_ids(OMR_ST, 7, 5), "show_read_asked_ids existing same handle")
   omr_must(shown_same && ids_same.length() == 0, "existing read-asked returned found=true and empty ids")
-  omr_must(core.events.woke.reads_asked.get(7) == Some(5), "same-handle existing entry keeps note_read_asked")
+  omr_must(core.events.woke.reads_asked.get(7L) == Some(5), "same-handle existing entry keeps note_read_asked")
   let _ = core.outbox.take()
   armed_a[0] = true
   hook_a[0] = Some(fn(_sh : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
@@ -1519,14 +1519,14 @@ test "read-asked guards: normal clear and undo advance caches; rollback, read-on
   let _ = omr_ok(core.show_read_asked_ids(OMR_ST, 7, 9), "show_read_asked_ids existing swap")
   hook_a[0] = None
   omr_must(!armed_a[0], "existing read-asked swap hook fired")
-  omr_must(core.events.woke.reads_asked.get(7) == Some(5), "swap skipped note_read_asked on existing entry")
+  omr_must(core.events.woke.reads_asked.get(7L) == Some(5), "swap skipped note_read_asked on existing entry")
   omr_must(omr_count_thread_read(core) == 0, "swap skipped ThreadReadChanged on existing entry")
   core.db = db_a
 
   // 5. Mid-write swap (db.id collision) during undo_read_asked_if skips ALL downstream side effects
   let raw_u_sw = core.opened_kept.raw_chat_gen
   core.read_recovery.asked.set(rr_thread_key(OMR_ST, 7), true)
-  core.events.woke.reads_asked.set(7, 5)
+  core.events.woke.reads_asked.set(7L, 5)
   let _ = core.outbox.take()
   omr_seed_marks_baseline(core, sh_a)
   omr_seed_ws_stations(db_b)
@@ -1565,7 +1565,7 @@ test "read-asked guards: normal clear and undo advance caches; rollback, read-on
   omr_must(undone_sw.length() == 0, "swap returned empty undone list")
   omr_must(core.opened_kept.raw_chat_gen == raw_u_sw, "swap skipped opened_over_undo_unread advance")
   omr_must(core.read_recovery.asked.get(rr_thread_key(OMR_ST, 7)).is_some(), "swap preserved read_recovery.asked")
-  omr_must(core.events.woke.reads_asked.get(7) == Some(5), "swap preserved woke.reads_asked")
+  omr_must(core.events.woke.reads_asked.get(7L) == Some(5), "swap preserved woke.reads_asked")
   omr_must(omr_count_thread_read(core) == 0, "swap emitted no ThreadReadChanged")
   // Verify workspace_marks stayed clean against db_b (no cross-handle `workspace_marks.changed` call).
   let r_marks0 = sh_b.ran.length()
@@ -1609,7 +1609,7 @@ test "read-asked guards: normal clear and undo advance caches; rollback, read-on
   )
   let _ = core.chat_opened_raw(OMR_ST, omr_parse("{\"id\":\"p3\",\"~opened\":[1,0,0]}"))
   let raw_ro = core.opened_kept.raw_chat_gen
-  core.events.woke.reads_asked.remove(8)
+  core.events.woke.reads_asked.remove(8L)
   let _ = core.outbox.take()
   armed_a[0] = true
   hook_a[0] = Some(fn(_sh : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
@@ -1622,7 +1622,7 @@ test "read-asked guards: normal clear and undo advance caches; rollback, read-on
   hook_a[0] = None
   omr_must(!armed_a[0], "show_read_asked_ids mid-write ro hook fired")
   omr_must(core.opened_kept.raw_chat_gen == raw_ro, "mid-write read-only skipped opened_over_unread")
-  omr_must(core.events.woke.reads_asked.get(8).is_none(), "mid-write read-only skipped note_read_asked")
+  omr_must(core.events.woke.reads_asked.get(8L).is_none(), "mid-write read-only skipped note_read_asked")
   omr_must(omr_count_thread_read(core) == 0, "mid-write read-only skipped ThreadReadChanged")
   db_a.set_read_only(false)
   omr_seed_chat(db_a, OMR_ST, "p4", "p4", 9, 1, Some("done"), 3)
@@ -1635,14 +1635,14 @@ test "read-asked guards: normal clear and undo advance caches; rollback, read-on
   )
   let _ = core.chat_opened_raw(OMR_ST, omr_parse("{\"id\":\"p4\",\"~opened\":[1,0,0]}"))
   let raw_rb = core.opened_kept.raw_chat_gen
-  core.events.woke.reads_asked.remove(9)
+  core.events.woke.reads_asked.remove(9L)
   let _ = core.outbox.take()
   db_a.set_read_only(true)
   // On a read-only handle `Sql::run` is a no-op `Ok(0)`; `DbGuard` must block all downstream side effects and leave `p4` unread.
   let _ = core.show_read_asked_ids(OMR_ST, 9, 3)
   omr_must(omr_read_unread(db_a, OMR_ST, "p4") == 1, "pre-existing read-only left p4 unread")
   omr_must(core.opened_kept.raw_chat_gen == raw_rb, "pre-existing read-only show did not advance raw_chat_gen")
-  omr_must(core.events.woke.reads_asked.get(9).is_none(), "pre-existing read-only skipped note_read_asked")
+  omr_must(core.events.woke.reads_asked.get(9L).is_none(), "pre-existing read-only skipped note_read_asked")
   omr_must(omr_count_thread_read(core) == 0, "pre-existing read-only skipped ThreadReadChanged")
   db_a.set_read_only(false)
   // Pre-existing read-only undo_read_asked() with a real persisted read-asked row (p6 on thread 11) must return [] and keep state.
@@ -1650,13 +1650,13 @@ test "read-asked guards: normal clear and undo advance caches; rollback, read-on
   let _ = omr_ok(core.show_read_asked_ids(OMR_ST, 11, 3), "clear p6 for pre-existing ro undo")
   let _ = omr_ok(db_a.flush_soon(), "flush p6 read-asked")
   core.read_recovery.asked.set(rr_thread_key(OMR_ST, 11), true)
-  core.events.woke.reads_asked.set(11, 3)
+  core.events.woke.reads_asked.set(11L, 3)
   let _ = core.outbox.take()
   let raw_uro_pre = core.opened_kept.raw_chat_gen
   db_a.set_read_only(true)
   omr_must(core.undo_read_asked().length() == 0, "pre-existing read-only leaves undo empty")
   omr_must(core.read_recovery.asked.get(rr_thread_key(OMR_ST, 11)).is_some(), "pre-existing read-only preserved read_recovery.asked")
-  omr_must(core.events.woke.reads_asked.get(11) == Some(3), "pre-existing read-only preserved woke.reads_asked")
+  omr_must(core.events.woke.reads_asked.get(11L) == Some(3), "pre-existing read-only preserved woke.reads_asked")
   omr_must(omr_count_thread_read(core) == 0, "pre-existing read-only undo emitted no ThreadReadChanged")
   omr_must(core.opened_kept.raw_chat_gen == raw_uro_pre, "pre-existing read-only undo did not advance raw_chat_gen")
   db_a.set_read_only(false)
@@ -1681,7 +1681,7 @@ test "read-asked guards: normal clear and undo advance caches; rollback, read-on
   omr_must(!armed_a[0], "mid-write read-asked rollback hook fired")
   omr_must(db_a.soon_rollback_count() == rb_before_rd + 1L, "mid-write read-asked rollback incremented soon_rollback_count")
   omr_must(core.opened_kept.raw_chat_gen == raw_rb2, "mid-write rollback skipped opened_over_unread")
-  omr_must(core.events.woke.reads_asked.get(9).is_none(), "mid-write rollback skipped note_read_asked")
+  omr_must(core.events.woke.reads_asked.get(9L).is_none(), "mid-write rollback skipped note_read_asked")
   omr_must(omr_count_thread_read(core) == 0, "mid-write rollback skipped ThreadReadChanged")
 
   // 8. Mid-write read-only toggle during undo_read_asked_if skips opened_over_undo_unread advance
@@ -1733,7 +1733,7 @@ test "read-asked guards: normal clear and undo advance caches; rollback, read-on
   let _ = core.chat_opened_raw(OMR_ST, omr_parse("{\"id\":\"p-u\",\"~opened\":[1,0,0]}"))
   let raw_u0 = core.opened_kept.raw_chat_gen
   omr_must(raw_u0 >= 0L, "precondition: raw_u0 primed before unrelated chat bump")
-  core.events.woke.reads_asked.remove(20)
+  core.events.woke.reads_asked.remove(20L)
   let _ = core.outbox.take()
   armed_a[0] = true
   hook_a[0] = Some(fn(_sh : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
@@ -1747,7 +1747,7 @@ test "read-asked guards: normal clear and undo advance caches; rollback, read-on
   omr_must(!armed_a[0], "unrelated chat bump hook fired")
   omr_must(shown_u && ids_u == ["p-u"], "unrelated chat bump still reports Ok((true, [p-u]))")
   omr_must(core.opened_kept.raw_chat_gen == raw_u0, "unrelated chat bump skipped opened_over_unread advance: got " + core.opened_kept.raw_chat_gen.to_string() + " want " + raw_u0.to_string())
-  omr_must(core.events.woke.reads_asked.get(20) == Some(3), "unrelated chat bump still updated woke.reads_asked")
+  omr_must(core.events.woke.reads_asked.get(20L) == Some(3), "unrelated chat bump still updated woke.reads_asked")
   omr_must(omr_count_thread_read(core) == 1, "unrelated chat bump still emitted ThreadReadChanged")
   let _ = omr_ok(db_a.flush_soon(), "flush p-u")
   let _ = core.undo_read_asked()
@@ -1827,7 +1827,7 @@ test "read-asked guards: normal clear and undo advance caches; rollback, read-on
   omr_seed_chat(db_c, OMR_ST, "p-ex", "p-ex", 23, 1, Some("done"), 3)
   let _ = omr_ok(core_c.show_read_asked_ids(OMR_ST, 23, 3), "seed existing read-asked p-ex")
   let _ = omr_ok(db_c.flush_soon(), "flush p-ex")
-  core_c.events.woke.reads_asked.remove(23)
+  core_c.events.woke.reads_asked.remove(23L)
   let _ = core_c.outbox.take()
   armed_c[0] = true
   hook_c[0] = Some(fn(_sh : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
@@ -1840,7 +1840,7 @@ test "read-asked guards: normal clear and undo advance caches; rollback, read-on
   hook_c[0] = None
   omr_must(!armed_c[0], "existing entry close hook fired")
   omr_must(res_ex is sql::SqlResult::Err(_), "existing entry close returned Err")
-  omr_must(core_c.events.woke.reads_asked.get(23).is_none(), "existing entry close skipped note_read_asked")
+  omr_must(core_c.events.woke.reads_asked.get(23L).is_none(), "existing entry close skipped note_read_asked")
   omr_must(omr_count_thread_read(core_c) == 0, "existing entry close emitted no ThreadReadChanged")
 
   // 14. P1-3: 2-row `undo_read_asked_if` turning read-only after row 1 rolls back BOTH rows, keeps meta & recovery,
@@ -1852,7 +1852,7 @@ test "read-asked guards: normal clear and undo advance caches; rollback, read-on
   let _ = omr_ok(db_a.flush_soon(), "flush u1+u2 read-asked")
   omr_must(omr_read_unread(db_a, OMR_ST, "u1") == 0 && omr_read_unread(db_a, OMR_ST, "u2") == 0, "u1 and u2 initially read")
   core.read_recovery.asked.set(rr_thread_key(OMR_ST, 16), true)
-  core.events.woke.reads_asked.set(16, 3)
+  core.events.woke.reads_asked.set(16L, 3)
   let _ = core.outbox.take()
   armed_a[0] = true
   hook_a[0] = Some(fn(_sh : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
@@ -1870,7 +1870,7 @@ test "read-asked guards: normal clear and undo advance caches; rollback, read-on
   let meta_after_rb = omr_read_meta(db_a, "read-asked").unwrap_or("")
   omr_must(meta_after_rb.contains("u1") && meta_after_rb.contains("u2"), "2-row undo rollback kept read-asked meta")
   omr_must(core.read_recovery.asked.get(rr_thread_key(OMR_ST, 16)).is_some(), "2-row undo rollback kept read_recovery.asked")
-  omr_must(core.events.woke.reads_asked.get(16) == Some(3), "2-row undo rollback kept woke.reads_asked")
+  omr_must(core.events.woke.reads_asked.get(16L) == Some(3), "2-row undo rollback kept woke.reads_asked")
   omr_must(omr_count_thread_read(core) == 0, "2-row undo rollback emitted no ThreadReadChanged")
 
   let u_retry = core.undo_read_asked()
@@ -1879,7 +1879,7 @@ test "read-asked guards: normal clear and undo advance caches; rollback, read-on
   let meta_after_ok = omr_read_meta(db_a, "read-asked").unwrap_or("")
   omr_must(!meta_after_ok.contains("u1") && !meta_after_ok.contains("u2"), "2-row undo retry cleared read-asked meta")
   omr_must(core.read_recovery.asked.get(rr_thread_key(OMR_ST, 16)).is_none(), "2-row undo retry cleared read_recovery.asked")
-  omr_must(core.events.woke.reads_asked.get(16).is_none(), "2-row undo retry cleared woke.reads_asked")
+  omr_must(core.events.woke.reads_asked.get(16L).is_none(), "2-row undo retry cleared woke.reads_asked")
   omr_must(omr_count_thread_read(core) == 1, "2-row undo retry emitted ThreadReadChanged")
 
   // 15. Positive control after all negative cases: normal clear + undo still advance `raw_chat_gen`.
@@ -1922,7 +1922,7 @@ test "read-asked guards: normal clear and undo advance caches; rollback, read-on
   omr_must(!omr_read_meta(db_a, "read-asked").unwrap_or("").contains("p-race"), "SELECT-to-UPDATE race left meta unchanged")
 
   let _ = omr_ok(db_a.flush_soon(), "flush before mid-write rollback_soon")
-  core.events.woke.reads_asked.remove(26)
+  core.events.woke.reads_asked.remove(26L)
   let _ = core.outbox.take()
   armed_a[0] = true
   hook_a[0] = Some(fn(_sh : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
@@ -1937,7 +1937,7 @@ test "read-asked guards: normal clear and undo advance caches; rollback, read-on
   omr_must(rb_race_res is sql::SqlResult::Err(_), "show_read_asked_ids mid-write rollback_soon returns Err")
   omr_must(omr_read_unread(db_a, OMR_ST, "p-race") == 1, "mid-write rollback_soon rolled back chat")
   omr_must(!omr_read_meta(db_a, "read-asked").unwrap_or("").contains("p-race"), "mid-write rollback_soon rolled back meta")
-  omr_must(core.events.woke.reads_asked.get(26).is_none(), "mid-write rollback_soon skipped note_read_asked")
+  omr_must(core.events.woke.reads_asked.get(26L).is_none(), "mid-write rollback_soon skipped note_read_asked")
   omr_must(omr_count_thread_read(core) == 0, "mid-write rollback_soon skipped ThreadReadChanged")
 
   // Nested `show_read_asked_ids` inside an open outer plain transaction returns `Err` (cannot start nested BEGIN)
@@ -1956,7 +1956,7 @@ test "read-asked guards: normal clear and undo advance caches; rollback, read-on
   // Mid-write `set_read_only(true)` inside `show_read_asked_ids` returns `Err` and skips `note_read_asked`/`ThreadReadChanged`.
   omr_seed_chat(db_a, OMR_ST, "p-mid-ro", "p-mid-ro", 28, 1, Some("done"), 3)
   let _ = omr_ok(db_a.flush_soon(), "flush before mid-write read-only")
-  core.events.woke.reads_asked.remove(28)
+  core.events.woke.reads_asked.remove(28L)
   let _ = core.outbox.take()
   armed_a[0] = true
   hook_a[0] = Some(fn(_sh : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
@@ -1969,7 +1969,7 @@ test "read-asked guards: normal clear and undo advance caches; rollback, read-on
   hook_a[0] = None
   omr_must(!armed_a[0], "show_read_asked_ids mid-write read-only hook fired")
   omr_must(mid_ro_res is sql::SqlResult::Err(_), "show_read_asked_ids mid-write read-only returns Err")
-  omr_must(core.events.woke.reads_asked.get(28).is_none(), "mid-write read-only skipped note_read_asked")
+  omr_must(core.events.woke.reads_asked.get(28L).is_none(), "mid-write read-only skipped note_read_asked")
   omr_must(omr_count_thread_read(core) == 0, "mid-write read-only skipped ThreadReadChanged")
   db_a.set_read_only(false)
 

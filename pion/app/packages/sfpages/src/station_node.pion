@@ -523,8 +523,7 @@ fn station_overview_keys(core : settings::Core, here : () -> settings::Here, add
   let has_devices = if online {
     true
   } else {
-    collections::arr_iter(settings::devices_listed(core, here()))
-    .any(fn(d) { settings::text(Some(d), "station") == id && settings::text(Some(d), "via") != "phone" })
+    collections::arr_iter(settings::devices_listed(core, here())).any(fn(d) { d.station == id && d.via != "phone" })
   }
   // (what of it the workspace's org hid from the person: no part of it shown, nor its screens read where 远程 is hidden)
   let ws = here().workspace

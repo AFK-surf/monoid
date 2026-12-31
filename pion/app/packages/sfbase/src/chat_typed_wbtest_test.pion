@@ -942,3 +942,190 @@ test "msg_without_trees strips card.contextMd while keeping other card fields" {
     _ => panic("expected original root object")
   }
 }
+
+///|
+test "ChatMessages::slices bypasses cache for non-array dynamic md in json and typed paths" {
+  let text = "dynamic md para one\n\ndynamic md para two"
+  let text_json = "dynamic md para one\\n\\ndynamic md para two"
+  let two_md = "[[\"p\",[\"dynamic md para one\"]],[\"p\",[\"dynamic md para two\"]]]"
+  // JSON path: md: {} and md: null bypass SaidEntry.slices cache; absent / [] / [...] cache.
+  let j_list : signals::KeyedList[String, codec::Json] = signals::keyed_list()
+  let j_ms = chat_messages_of(j_list)
+  let j_obj = ctw_parse_codec("{\"seq\":1,\"ts\":\"t1\",\"authorKind\":\"agent\",\"text\":\"" + text_json + "\",\"md\":{}}")
+  let j_null = ctw_parse_codec("{\"seq\":2,\"ts\":\"t2\",\"authorKind\":\"agent\",\"text\":\"" + text_json + "\",\"md\":null}")
+  let j_empty = ctw_parse_codec("{\"seq\":3,\"ts\":\"t3\",\"authorKind\":\"agent\",\"text\":\"" + text_json + "\",\"md\":[]}")
+  let j_none = ctw_parse_codec("{\"seq\":4,\"ts\":\"t4\",\"authorKind\":\"agent\",\"text\":\"" + text_json + "\"}")
+  j_list.put("[1,null]", j_obj)
+  j_list.put("[2,null]", j_null)
+  j_list.put("[3,null]", j_empty)
+  j_list.put("[4,null]", j_none)
+  for k in ["[1,null]", "[2,null]", "[3,null]", "[4,null]"] {
+    j_ms.said(k) |> ignore
+  }
+  ct_must(j_ms.slices("[1,null]") == 1, "json md:{} before parsed cache")
+  ct_must(j_ms.slices("[2,null]") == 1, "json md:null before parsed cache")
+  ct_must(j_ms.slices("[3,null]") == 1, "json md:[]")
+  ct_must(j_ms.slices("[4,null]") == 1, "json absent md")
+  match collections::ordered_map_get_mapkey(j_ms.said_read, "[1,null]") {
+    Some(e) => ct_must(e.slices == -1, "json md:{} must not cache slices")
+    None => panic("missing json md:{} said_read entry")
+  }
+  match collections::ordered_map_get_mapkey(j_ms.said_read, "[2,null]") {
+    Some(e) => ct_must(e.slices == -1, "json md:null must not cache slices")
+    None => panic("missing json md:null said_read entry")
+  }
+  match collections::ordered_map_get_mapkey(j_ms.said_read, "[3,null]") {
+    Some(e) => ct_must(e.slices == -1, "legacy json path skips SaidEntry.slices cache")
+    None => panic("missing json md:[] said_read entry")
+  }
+  match collections::ordered_map_get_mapkey(j_ms.said_read, "[4,null]") {
+    Some(e) => ct_must(e.slices == -1, "legacy json path skips SaidEntry.slices cache")
+    None => panic("missing json absent md said_read entry")
+  }
+  // Typed path: md: {} bypasses cache; absent / null / [] cache.
+  let t_list : signals::KeyedList[String, core_bus::TypedChatMessage] = signals::keyed_list()
+  let t_ms = chat_messages_typed_of(signals::keyed_list(), t_list)
+  let t_obj = ct_msg("{\"seq\":1,\"ts\":\"t1\",\"authorKind\":\"agent\",\"text\":\"" + text_json + "\",\"md\":{}}")
+  let t_null = ct_msg("{\"seq\":2,\"ts\":\"t2\",\"authorKind\":\"agent\",\"text\":\"" + text_json + "\",\"md\":null}")
+  let t_empty = ct_msg("{\"seq\":3,\"ts\":\"t3\",\"authorKind\":\"agent\",\"text\":\"" + text_json + "\",\"md\":[]}")
+  let t_none = ct_msg("{\"seq\":4,\"ts\":\"t4\",\"authorKind\":\"agent\",\"text\":\"" + text_json + "\"}")
+  t_list.put("[1,null]", t_obj)
+  t_list.put("[2,null]", t_null)
+  t_list.put("[3,null]", t_empty)
+  t_list.put("[4,null]", t_none)
+  for k in ["[1,null]", "[2,null]", "[3,null]", "[4,null]"] {
+    t_ms.said(k) |> ignore
+  }
+  ct_must(t_ms.slices("[1,null]") == 1, "typed md:{} before parsed cache")
+  ct_must(t_ms.slices("[2,null]") == 1, "typed md:null")
+  ct_must(t_ms.slices("[3,null]") == 1, "typed md:[]")
+  ct_must(t_ms.slices("[4,null]") == 1, "typed absent md")
+  match collections::ordered_map_get_mapkey(t_ms.said_read, "[1,null]") {
+    Some(e) => ct_must(e.slices == -1, "typed md:{} must not cache slices")
+    None => panic("missing typed md:{} said_read entry")
+  }
+  match collections::ordered_map_get_mapkey(t_ms.said_read, "[2,null]") {
+    Some(e) => ct_must(e.slices == 1, "typed md:null should cache slices")
+    None => panic("missing typed md:null said_read entry")
+  }
+  match collections::ordered_map_get_mapkey(t_ms.said_read, "[3,null]") {
+    Some(e) => ct_must(e.slices == 1, "typed md:[] should cache slices")
+    None => panic("missing typed md:[] said_read entry")
+  }
+  match collections::ordered_map_get_mapkey(t_ms.said_read, "[4,null]") {
+    Some(e) => ct_must(e.slices == 1, "typed absent md should cache slices")
+    None => panic("missing typed absent md said_read entry")
+  }
+  // Populate sf's shared parsed cache via a 2-paragraph array tree for the same text.
+  sf::markdown_found_count(text, Some(ctw_parse_codec(two_md)), ["para"]) |> ignore
+  ct_must(j_ms.slices("[1,null]") == 2, "json md:{} must recompute to 2 slices after parsed cache update")
+  ct_must(j_ms.slices("[2,null]") == 2, "json md:null must recompute to 2 slices after parsed cache update")
+  ct_must(t_ms.slices("[1,null]") == 2, "typed md:{} must recompute to 2 slices after parsed cache update")
+  ct_must(j_ms.slices("[3,null]") == 1 && t_ms.slices("[3,null]") == 1, "static md:[] stays 1 slice")
+}
+
+///|
+test "ChatMessages::drop_said and clear_said evict absent entries on json and typed paths" {
+  let j_list : signals::KeyedList[String, codec::Json] = signals::keyed_list()
+  let j_ms = chat_messages_of(j_list)
+  for i in 1..<66 {
+    let k = "[" + i.to_string() + ",null]"
+    j_list.put(k, ctw_parse_codec("{\"seq\":" + i.to_string() + ",\"ts\":\"t" + i.to_string() + "\",\"authorKind\":\"agent\",\"text\":\"m\"}"))
+    j_ms.said(k) |> ignore
+  }
+  ct_must(j_ms.said_read.length() == 65, "json said_read filled")
+  ct_must(!j_ms.drop_said("[1,null]"), "drop_said returns false for present json key")
+  ct_must(j_ms.said_read.length() == 65, "drop_said keeps present json key")
+  for i in 2..<66 {
+    let k = "[" + i.to_string() + ",null]"
+    j_list.drop(k)
+    ct_must(j_ms.drop_said(k), "drop_said returns true for absent json key")
+  }
+  ct_must(j_ms.said_read.length() == 1, "json said_read shrunk to 1")
+  j_list.drop("[1,null]")
+  ct_must(j_ms.drop_said("[1,null]"), "drop_said returns true for last absent json key")
+  ct_must(j_ms.said_read.length() == 0, "json said_read shrunk to 0")
+  j_list.put("[1,null]", ctw_parse_codec("{\"seq\":1,\"ts\":\"t1\",\"authorKind\":\"agent\",\"text\":\"m\"}"))
+  j_ms.said("[1,null]") |> ignore
+  j_ms.clear_said()
+  ct_must(j_ms.said_read.length() == 0, "json clear_said empties said_read")
+
+  let t_list : signals::KeyedList[String, core_bus::TypedChatMessage] = signals::keyed_list()
+  let t_ms = chat_messages_typed_of(signals::keyed_list(), t_list)
+  for i in 1..<66 {
+    let k = "[" + i.to_string() + ",null]"
+    t_list.put(k, ct_msg("{\"seq\":" + i.to_string() + ",\"ts\":\"t" + i.to_string() + "\",\"authorKind\":\"agent\",\"text\":\"m\"}"))
+    t_ms.said(k) |> ignore
+  }
+  ct_must(t_ms.said_read.length() == 65, "typed said_read filled")
+  ct_must(!t_ms.drop_said("[1,null]"), "drop_said returns false for present typed key")
+  ct_must(t_ms.said_read.length() == 65, "drop_said keeps present typed key")
+  for i in 2..<66 {
+    let k = "[" + i.to_string() + ",null]"
+    t_list.drop(k)
+    ct_must(t_ms.drop_said(k), "drop_said returns true for absent typed key")
+  }
+  ct_must(t_ms.said_read.length() == 1, "typed said_read shrunk to 1")
+  t_list.drop("[1,null]")
+  ct_must(t_ms.drop_said("[1,null]"), "drop_said returns true for last absent typed key")
+  ct_must(t_ms.said_read.length() == 0, "typed said_read shrunk to 0")
+  t_list.put("[1,null]", ct_msg("{\"seq\":1,\"ts\":\"t1\",\"authorKind\":\"agent\",\"text\":\"m\"}"))
+  t_ms.said("[1,null]") |> ignore
+  t_ms.clear_said()
+  ct_must(t_ms.said_read.length() == 0, "typed clear_said empties said_read")
+}
+
+///|
+test "msg_without_trees strips card.questions[*].contextMd and message_of restores question_context_mds" {
+  let raw = ctw_parse_codec("{\"seq\":2,\"ts\":\"t2\",\"card\":{\"type\":\"questions\",\"questions\":[{\"question\":\"Q1\",\"context\":\"See doc\",\"contextMd\":[[\"p\",[\"See doc\"]]],\"optional\":true,\"allowText\":true,\"placeholder\":\"Why?\",\"options\":[{\"label\":\"Yes\"}]},{\"question\":\"Q2\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]}]}}")
+  let stripped = msg_without_trees(raw)
+  match stripped {
+    codec::Json::Object(o) => match collections::ordered_map_get_mapkey(o, "card") {
+      Some(codec::Json::Object(cd)) => match collections::ordered_map_get_mapkey(cd, "questions") {
+        Some(codec::Json::Array(qs)) => match qs[0] {
+          codec::Json::Object(q0) => ct_must(!collections::ordered_map_contains_mapkey(q0, "contextMd"), "question contextMd must be stripped")
+          _ => panic("expected q0 object")
+        }
+        _ => panic("expected questions array")
+      }
+      _ => panic("expected card object")
+    }
+    _ => panic("expected root object")
+  }
+  // Original JSON not mutated.
+  match raw {
+    codec::Json::Object(ro) => match collections::ordered_map_get_mapkey(ro, "card") {
+      Some(codec::Json::Object(rcd)) => match collections::ordered_map_get_mapkey(rcd, "questions") {
+        Some(codec::Json::Array(rqs)) => match rqs[0] {
+          codec::Json::Object(rq0) => ct_must(collections::ordered_map_contains_mapkey(rq0, "contextMd"), "original question contextMd intact")
+          _ => panic("expected original q0 object")
+        }
+        _ => panic("expected original questions array")
+      }
+      _ => panic("expected original card object")
+    }
+    _ => panic("expected original root object")
+  }
+  let msg = message_of(raw)
+  match msg.card {
+    Some(c) => {
+      ct_must(card_has_context(c), "card_has_context detects per-question context")
+      ct_must(c.question_context_mds.length() == 2, "2 question_context_mds entries")
+      ct_must(c.question_context_mds[0] is Some(_), "q0 contextMd restored")
+      ct_must(c.question_context_mds[1] is None, "q1 contextMd is None")
+    }
+    None => panic("expected decoded card")
+  }
+  // Quotes on card / questions without `comment` decode cleanly via ct_fill_msg.
+  let no_comment = ctw_parse_codec("{\"seq\":3,\"ts\":\"t3\",\"card\":{\"type\":\"questions\",\"quote\":{\"ts\":\"t0\",\"author\":\"Lin\",\"text\":\"Top\"},\"questions\":[{\"question\":\"Q1\",\"quote\":{\"ts\":\"t1\",\"author\":\"Claude\",\"text\":\"Sub\"},\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]}]}}")
+  match message_of(no_comment).card {
+    Some(c) => {
+      ct_must(c.quote is Some(_), "top card.quote without comment decoded")
+      match c.questions {
+        Some(qs) => ct_must(qs.items.length() == 1 && qs.items[0].quote is Some(_), "question quote without comment decoded")
+        None => panic("expected questions")
+      }
+    }
+    None => panic("expected card")
+  }
+}

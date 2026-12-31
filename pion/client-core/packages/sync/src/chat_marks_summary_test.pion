@@ -7,7 +7,7 @@ import "views"
 fn cms_project(db : sql::Sql, memo : views::MarksMemo, keys : Array[String] = [], email : String = "lin@example.com", viewer : String = "u-lin") -> String {
   match views::project_workspace_marks(db, email, viewer_id=viewer, memo=Some(memo), summary=true,
     summary_keys=Some(fn(_ : String) -> Array[String] { keys })) {
-    sql::SqlResult::Ok(v) => base_codec::json_stringify(v)
+    sql::SqlResult::Ok(v) => base_codec::json_stringify(wmt_json(v))
     sql::SqlResult::Err(e) => panic(e.message)
   }
 }

@@ -15,7 +15,7 @@ runs:
       shell: bash
       run: echo "key=$(sh pion/app/scripts/platform/chk key)" >> "$GITHUB_OUTPUT"
     - id: chk
-      uses: actions/cache@v6
+      uses: actions/cache/restore@v6
       with:
         path: ~/.cache/stillfail-apptools
         key: apptools-chk-${{ runner.os }}-${{ runner.arch }}-${{ steps.key.outputs.key }}
@@ -29,3 +29,8 @@ runs:
       env:
         PION_TOKEN: ${{ inputs.token }}
       run: sh pion/app/scripts/platform/chk path
+    - if: github.ref == 'refs/heads/main' && steps.chk.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: ~/.cache/stillfail-apptools
+        key: apptools-chk-${{ runner.os }}-${{ runner.arch }}-${{ steps.key.outputs.key }}

@@ -602,7 +602,7 @@ fn MemberProjectRename::run(self : MemberProjectRename, w : World) -> Unit {
     let who = if self.ask.viewer.sub != "" { self.ask.viewer.sub } else { self.ask.viewer.email }
     Some(who + "\u{0}" + self.action + "\u{0}" + raw_key)
   } else { None }
-  let db = match sql_db::Db::attach(self.data + "/stillfail.db",wait_ms=2000) {
+  let db = match attach_host_db(self.data + "/stillfail.db") {
     Ok(d) => d
     Err(e) => { self.ask.answer(500,"application/json",js_stringify(base_codec::json_obj([("error",base_codec::json_str(e.message))]))); return }
   }
@@ -632,7 +632,7 @@ struct PeerProjectRename {
 
 fn PeerProjectRename::run(self : PeerProjectRename, w : World) -> Unit {
   if self.ask.is_cancelled() { return }
-  let db = match sql_db::Db::attach(self.data + "/stillfail.db",wait_ms=2000) {
+  let db = match attach_host_db(self.data + "/stillfail.db") {
     Ok(d) => d
     Err(e) => { self.ask.answer(Err(e.message)); return }
   }

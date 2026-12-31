@@ -15,15 +15,15 @@ fn ns_waiting(n : InboxNotices) -> String {
 
 fn ns_keeps(owner : TurnOwner, db : sql_db::Db) -> Unit { debug_assert(owner.notices.keep_in(db).is_ok(), "kept") }
 
-// Written into turn "t" of `runtime`, whose first message it has not read: the notice, with a letter unless `alone`.
-fn ns_written(w : World, tag : String, runtime : String, alone : Bool) -> (String, sql_db::Db, TurnOwner) {
-  let (dir, db, owner, _) = hu_written(w, "notice-" + tag, runtime)
+fn ns_pool_written(pool : HuPool, w : World, runtime : String, alone : Bool) -> TurnOwner {
+  let db = pool.db
+  let (owner, _) = hu_pool_written(pool, w, runtime)
   ns_keeps(owner, db)
   if !alone { dreg_insert_incoming(db, WS_KEY, true, 101, "a letter", 2110L) }
   debug_assert(owner.notices.push(db, WS_KEY, NS_TOLD, 2110L) is Ok(true), "told")
   debug_assert(pt_deliver(w, db, owner, WS_KEY, [], [], 2120L).is_ok(), "written")
   debug_assert(wm_taken(owner.active[WS_KEY]).contains(NS_TOLD), "written")
-  (dir, db, owner)
+  owner
 }
 
 fn ns_took(runtime : String) -> BatchReceipt { if runtime == "claude" { BatchReceipt::Wrote } else { BatchReceipt::Took("42") } }
@@ -36,16 +36,18 @@ fn ns_over(db : sql_db::Db, owner : TurnOwner, how : UnreadTurn) -> Unit {
 
 test "notices steered: one read after any number of clean updates is not told again as its turn ends, one unread is" (w : World) {
   station_sys::set_world(w)
+  let pool = hu_pool_new("notice-over")
+  let (dir, db, reuse) = (pool.dir, pool.db, Some(pool.engine))
   for runtime in HU_RUNTIMES {
     for alone in [true, false] {
       for updates in [0, 1, 2] {
         for read in [true, false] {
           let what = runtime + (if alone { ", alone" } else { ", with a letter" }) + ", " + updates.to_string() + " updates, read " + read.to_string() + ": "
-          let (dir, db, first) = ns_written(w, "over", runtime, alone)
+          let first = ns_pool_written(pool, w, runtime, alone)
           debug_assert(batch_receipt(db, first, WS_KEY, "t", 2, ns_took(runtime), 2130L).is_ok(), what + "taken")
           let mut owner = first
           for _ in 0..<updates {
-            reconcile_claimed_handover(db, hu_over(w, dir, db, owner, runtime))
+            reconcile_claimed_handover(db, hu_over(w, dir, db, owner, runtime, reuse~))
             let (next, run) = if runtime == "claude" { wm_next(w, dir, db) } else { wo_next(w, dir, db, runtime) }
             ns_keeps(next, db)
             let _ = unread_taken_up(db, next.notices, WS_KEY, run, wm_log)
@@ -62,11 +64,11 @@ test "notices steered: one read after any number of clean updates is not told ag
           ns_over(db, owner, UnreadEnded)
           let left = ns_waiting(owner.notices)
           debug_assert(if read { left == "" && nk_rows(db) == 0 } else { left.ends_with(NS_TOLD) && nk_rows(db) == 1 }, what + left)
-          ws_close(dir, db)
         }
       }
     }
   }
+  hu_pool_close(pool)
 }
 
 // The runner's marks of turn "t" as the station went: what the agent was written under "42" named `read`.
@@ -74,6 +76,8 @@ fn ns_marks(mark : String, read : Bool) -> String { wm_marks([if read { mark_rea
 
 test "notices steered: one read while no station followed its turn is not told again, one unread is waited for, and told again if it never is" (w : World) {
   station_sys::set_world(w)
+  let pool = hu_pool_new("notice-away")
+  let (dir, db, reuse) = (pool.dir, pool.db, Some(pool.engine))
   for runtime in WO_RUNTIMES {
     for alone in [true, false] {
       for killed in [true, false] {
@@ -82,7 +86,7 @@ test "notices steered: one read while no station followed its turn is not told a
         for when in ["before", "after", "never"] {
           let read = when == "before"
           let what = runtime + (if alone { ", alone" } else { ", with a letter" }) + (if killed { ", killed" } else { ", updated" }) + ", read " + when + ": "
-          let (dir, db, owner, _) = hu_written(w, "notice-away", runtime)
+          let (owner, _) = hu_pool_written(pool, w, runtime)
           ns_keeps(owner, db)
           if !alone { dreg_insert_incoming(db, WS_KEY, true, 101, "a letter", 2110L); dreg_insert_incoming(db, WS_KEY, false, 102, "a message", 2110L) }
           debug_assert(owner.notices.push(db, WS_KEY, NS_TOLD, 2110L) is Ok(true) && pt_deliver(w, db, owner, WS_KEY, [], [], 2120L).is_ok(), what + "written")
@@ -90,7 +94,7 @@ test "notices steered: one read while no station followed its turn is not told a
           debug_assert(steer_mark(raw) != "", what + "its runner names it")
           let mark = mark_known(steer_mark(raw), "42", text=if runtime == "codex" { codex_text_name(wo_text(raw)) } else { "" })
           debug_assert(batch_receipt(db, owner, WS_KEY, "t", 2, BatchReceipt::Took("42"), 2130L).is_ok(), what + "taken")
-          if !killed { reconcile_claimed_handover(db, hu_over(w, dir, db, owner, runtime)) }
+          if !killed { reconcile_claimed_handover(db, hu_over(w, dir, db, owner, runtime, reuse~)) }
           let (next, run) = wo_next(w, dir, db, runtime)
           run.queue.asked = 4L
           ns_keeps(next, db)
@@ -114,29 +118,31 @@ test "notices steered: one read while no station followed its turn is not told a
             let its = chr_text(db, "SELECT CAST(COALESCE(turn_seq,'none') AS TEXT) AS v FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE e.text='a message'", [])
             debug_assert(its == (if when == "never" { "none" } else { "5" }), what + "the message has the number " + its)
           }
-          ws_close(dir, db)
         }
       }
     }
   }
+  hu_pool_close(pool)
 }
 
 test "notices steered: of two after an update, the one read alone is not told again" (w : World) {
   station_sys::set_world(w)
+  let pool = hu_pool_new("notice-two")
+  let (dir, db, reuse) = (pool.dir, pool.db, Some(pool.engine))
   for runtime in ["codex", "mar"] {
-    let (dir, db, owner) = ns_written(w, "two", runtime, true)
+    let owner = ns_pool_written(pool, w, runtime, true)
     debug_assert(batch_receipt(db, owner, WS_KEY, "t", 2, BatchReceipt::Took("42"), 2130L).is_ok())
     debug_assert(owner.notices.push(db, WS_KEY, "another job is over", 2140L) is Ok(true) && pt_deliver(w, db, owner, WS_KEY, [], [], 2150L).is_ok())
     debug_assert(batch_receipt(db, owner, WS_KEY, "t", 3, BatchReceipt::Took("43"), 2160L).is_ok())
-    reconcile_claimed_handover(db, hu_over(w, dir, db, owner, runtime))
+    reconcile_claimed_handover(db, hu_over(w, dir, db, owner, runtime, reuse~))
     let (next, run) = wo_next(w, dir, db, runtime)
     ns_keeps(next, db)
     let _ = unread_taken_up(db, next.notices, WS_KEY, run, wm_log)
     debug_assert(batch_receipt(db, next, WS_KEY, "t", run.queue.in_flight_as("42"), hu_read(runtime), 2400L).is_ok())
     ns_over(db, next, UnreadEnded)
     debug_assert(ns_waiting(next.notices) == NK_AGAIN + "another job is over" && nk_rows(db) == 1, runtime + ": " + ns_waiting(next.notices))
-    ws_close(dir, db)
   }
+  hu_pool_close(pool)
 }
 
 test "notices steered: a number of its process before says nothing of another turn's" {
@@ -150,14 +156,62 @@ test "notices steered: a number of its process before says nothing of another tu
   db.close()
 }
 
+test "notices steered: one read while the store takes nothing was read all the same, and its run is that turn's once the store takes it, over by then or not" {
+  for refused in ["UPDATE ON station_notices", "UPDATE ON job_runs", "INSERT ON remote_schedule_runs"] { for over in ["", "refused still", "taken again"] {
+    let what = refused + ", its turn over: " + over + ": "
+    let db = notices_store()
+    debug_assert(ensure_left_job_tables(db).is_ok(), "tables")
+    insert_turn(db, "t1", 950L)
+    let remote = encode_remote_run("st-2", "ws-1", "r-2")
+    for run in ["r-1", remote] {
+      let id = nkl_seed_given(db, "live", "t1", "7", "of " + run, 1000L, written=true)
+      debug_assert(db.run("UPDATE station_notices SET run=?1 WHERE id=?2", [base_codec::json_str(run), sql_db::int64_to_json(id)]) is Ok(1), "its run")
+    }
+    debug_assert(db.exec("INSERT INTO job_runs(id,job_id,trigger_kind,started_at,outcome) VALUES('r-1','j','schedule',900,'running')").is_ok(), "a run")
+    let bound = fn() -> String { chr_text(db, "SELECT (SELECT COUNT(*) FROM job_runs WHERE turn_id='t1')||' '||(SELECT COUNT(*) FROM remote_schedule_runs WHERE turn_id='t1' AND run_id='r-2')||' '||(SELECT COUNT(*) FROM station_notices WHERE written=0)||' of '||(SELECT COUNT(*) FROM station_notices) AS v", []) }
+    let n = nk_open(db)
+    debug_assert(db.exec("CREATE TRIGGER no_way BEFORE " + refused + " BEGIN SELECT RAISE(ABORT, 'full'); END").is_ok(), refused)
+    // (what comes with it goes on: all that is refused here is written later)
+    debug_assert(owed_read_named(db, n, "live", "t1", "7", 1300L, numbered=true).is_ok(), refused)
+    for g in n.given.get("live").unwrap_or([]) { debug_assert(g.kept is Some(k) && !k.written, what + g.text) }
+    debug_assert(bound() == "0 0 0 of 2", what + "part of it is written: " + bound())
+    if over == "refused still" { n.kept_turn_over(db, "live", "t1") }
+    debug_assert(db.exec("DROP TRIGGER no_way").is_ok(), refused)
+    if over == "taken again" { n.kept_turn_over(db, "live", "t1") } else { n.save_kept() }
+    debug_assert(bound() == if over == "" { "1 1 2 of 2" } else { "1 1 0 of 0" }, what + bound())
+    debug_assert(n.save_delay(0L) == -1L && !n.kept_look(db) && nk_waiting(n) == "", what + "nothing more is owed or told")
+    db.close()
+  } }
+}
+
+test "notices steered: one that the store never took, read and let go of, leaves it owed whose turn the run is that it told of" {
+  let db = notices_store()
+  let n = nk_open(db)
+  debug_assert(db.exec("INSERT INTO job_runs(id,job_id,trigger_kind,started_at,outcome) VALUES('r1','j','schedule',900,'running')").is_ok(), "run")
+  let bound = fn() -> Bool { db.first("SELECT 1 FROM job_runs WHERE id='r1' AND turn_id='t1'", []) is Ok(Some(_)) }
+  let refused = [("no_note", "INSERT ON station_notices"), ("no_run", "UPDATE ON job_runs")]
+  for r in refused { debug_assert(db.exec("CREATE TEMP TRIGGER " + r.0 + " BEFORE " + r.1 + " BEGIN SELECT RAISE(ABORT,'full'); END").is_ok(), r.1) }
+  n.waking = "r1"
+  nk_written(db, n)
+  n.waking = ""
+  // (its agent went, and what that kept says that it read it)
+  nk_over(db, n, "t1", UnreadGone(nk_found("u1", true)))
+  debug_assert(nk_waiting(n) == "" && n.given.length() == 0 && nk_rows(db) == 0 && !bound(), "let go of, and nothing of it is kept: " + nk_waiting(n))
+  debug_assert(n.save_delay(0L) >= 0L, "tried again")
+  for r in refused { debug_assert(db.exec("DROP TRIGGER " + r.0).is_ok(), r.1) }
+  n.save_kept(due=true)
+  debug_assert(bound() && nk_rows(db) == 0 && n.save_delay(0L) == -1L, "that turn's, and nothing more is owed")
+  db.close()
+}
+
 test "notices steered: one refused, or that never went out, was not written into the turn" (w : World) {
   station_sys::set_world(w)
+  let pool = hu_pool_new("notice-refused")
+  let db = pool.db
   for runtime in ["claude", "codex", "mar", "vibe", "hermes"] {
     for how in ["refused", "never went out"] {
       let what = runtime + ", " + how + ": "
-      let dir = fo_temp("notice-refused")
-      let db = hr_open_db(dir)
-      let owner = wt_test_owner(dir)
+      let owner = hu_pool_reset_owner(pool)
       dreg_seed_base(db, WS_KEY, "t")
       let run = Running::{ ..r2_make_run("cc1", "t", ["cc1"]), steerable: true, opening: false, queue: steer_queue(runtime) }
       owner.active.set(WS_KEY, run)
@@ -172,9 +226,9 @@ test "notices steered: one refused, or that never went out, was not written into
       debug_assert(nk_row(db, "turn IS NULL AND written=0 AND name IS NULL"), what + "that turn has none of it")
       ns_over(db, owner, UnreadStopped)
       debug_assert(ns_waiting(owner.notices) == NS_TOLD && nk_rows(db) == 1, what + ns_waiting(owner.notices))
-      ws_close(dir, db)
     }
   }
+  hu_pool_close(pool)
 }
 
 test "notices steered: one whose job's run could not be bound to the turn is handed to it once it can" {

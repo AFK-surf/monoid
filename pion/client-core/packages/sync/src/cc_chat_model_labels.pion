@@ -79,7 +79,13 @@ let CHAT_PROFILES_KEPT : Int = 128
 /// Profile `id` of `station`'s `profiles` part as kept (`store::station_view_part`), read each time and parsed once while
 /// its text stays the same, across chats opened (`chat_profiles`): what is shown over it is put on by the caller.
 fn ClientCore::chat_profile_parsed(self : ClientCore, station : String, id : String) -> base_codec::Json {
-  let text = match store::station_view_part_text_result(self.db, station, "profiles", profile=Some(id)) {
+  let text = match store::station_view_part_text_result(
+    self.db,
+    station,
+    "profiles",
+    profile=Some(id),
+    profile_item_key=views::profile_rows_key(self.lang),
+  ) {
     sql::SqlResult::Ok(Some(t)) => t
     _ => return base_codec::Json::Null
   }

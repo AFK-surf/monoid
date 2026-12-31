@@ -1330,6 +1330,52 @@ class ShardedRunnerSignalTests(unittest.TestCase):
             self.assertIn("--write-reach", calls_miss[0])
             self.assertTrue(os.path.basename(calls_miss[0][calls_miss[0].index("--write-reach") + 1]).startswith("reach-warm-"))
 
+    def test_reach_snap_v1_v2_accept_preserve_fields_and_reject_v3(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pure_fp = "a" * 64
+            for fmt in ("reach-snap-v1", "reach-snap-v2"):
+                raw = Path(tmp, f"{fmt}.raw.json")
+                dst = Path(tmp, f"{fmt}.verified.json")
+                pkg_entry = {
+                    "package": "host_sessions",
+                    "stable_id": "host_sessions",
+                    "env_fp": "0" * 64,
+                    "tests": [
+                        {"name": "keep_me", "fp": "1" * 64},
+                        {"name": "drop_me", "fp": "2" * 64},
+                    ],
+                }
+                if fmt == "reach-snap-v2":
+                    pkg_entry["pure_inits_fp"] = pure_fp
+                raw.write_text(json.dumps({
+                    "format": fmt,
+                    "hash_mode": "noline-v1",
+                    "verified": False,
+                    "packages": [pkg_entry],
+                }))
+                runner_mod._write_verified_reach_snap(str(raw), str(dst), {"keep_me"}, set())
+                loaded = runner_mod._load_verified_reach_snap(str(dst))
+                self.assertIsNotNone(loaded, fmt)
+                assert loaded is not None
+                self.assertEqual(loaded["format"], fmt)
+                self.assertTrue(loaded["verified"])
+                self.assertEqual([t["name"] for t in loaded["packages"][0]["tests"]], ["keep_me"])
+                if fmt == "reach-snap-v2":
+                    self.assertEqual(loaded["packages"][0].get("pure_inits_fp"), pure_fp)
+                else:
+                    self.assertNotIn("pure_inits_fp", loaded["packages"][0])
+
+            bad_v3 = Path(tmp, "v3.raw.json")
+            bad_v3.write_text(json.dumps({
+                "format": "reach-snap-v3",
+                "hash_mode": "noline-v1",
+                "verified": True,
+                "packages": [{"package": "p", "stable_id": "p", "env_fp": "0" * 64, "tests": []}],
+            }))
+            self.assertIsNone(runner_mod._load_verified_reach_snap(str(bad_v3)))
+            with self.assertRaises(ValueError):
+                runner_mod._write_verified_reach_snap(str(bad_v3), str(Path(tmp, "v3.out.json")), set(), set())
+
     def test_parallel_build_sigterm_cleans_pionc_process_group(self) -> None:
         self._run_cancel_scenario(stage="build_parallel", sig=signal.SIGTERM, expected_rc=143)
 

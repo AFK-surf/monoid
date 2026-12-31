@@ -1,4 +1,5 @@
 import "base_codec"
+import "core_bus"
 import "effect"
 import "present"
 import "protocol"
@@ -138,7 +139,7 @@ test "open topics: chat jobs share agent cards and preserve first agent on a col
   }
   let before = present::chat_jobs_of(expected, clock, summary=true)
   let after = present::chat_jobs_of(fast, clock, summary=true)
-  ts_must(base_codec::json_stringify(before.0) == base_codec::json_stringify(after.0) && before.1 == after.1, "same summary and timer")
+  ts_must(before.0 == after.0 && before.1 == after.1, "same summary and timer")
   mt_run(db, "UPDATE session SET listed=0")
   let full = sh.ran.length()
   ts_must(base_codec::json_stringify(base_codec::json_arr(read(false))) == base_codec::json_stringify(base_codec::json_arr(expected)), "document order")
@@ -155,7 +156,7 @@ test "open topics: chat jobs share agent cards and preserve first agent on a col
   let conflict = sh.ran.length()
   let chosen = read(true)
   let value = present::chat_jobs_of(chosen, clock, summary=true).0
-  ts_must(chosen.length() == 1 && j_int(value, "backgroundCount") == 1 && !j_bool(value, "hasServices"), "z wins over a")
+  ts_must(chosen.length() == 1 && value.background_count == Some(1L) && value.has_services != Some(true), "z wins over a")
   ts_must(co_ran(sh, conflict, store::sql_chat_by_thread()) == 1 && co_ran(sh, conflict, "JOIN session_detail") == 1, "collision reuses cards")
   // Compare the preloaded selector with a fresh document read, including
   // a duplicate job whose winning agent differs from the index order.
@@ -166,7 +167,7 @@ test "open topics: chat jobs share agent cards and preserve first agent on a col
       ] }
       let answer = fn() -> String {
         match core.evaluate_chat_jobs_topic(33L, topic) {
-          Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
+          Some(protocol::CoreEvent::View(_, core_bus::TypedView::ChatJobs(v))) => core_bus::view_text(core_bus::TypedView::ChatJobs(v)).1
           _ => panic("missing jobs")
         }
       }

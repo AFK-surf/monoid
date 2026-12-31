@@ -198,9 +198,9 @@ fn FakeNode::drive_rpcs(
   }
 }
 
-// ── Test 1: #jobs startId, validation, queue_of_locked_k, jstore_get_job_k, notified, remote_changed_k ──
+// ── Test 1: #jobs startId, validation, queue_of_locked_k, jstore_get_job_k, noticeChanged ──
 
-test "sessions_jobs_live: #jobs startId validation, spawn, queue_of_locked_k, notified + remote_changed_k" {
+test "sessions_jobs_live: #jobs startId validation, spawn, queue_of_locked_k, noticeChanged" {
   let n = FakeNode::new()
   let jstate = JobsState::new()
   let jctx = JobsCtx::new(n.host, n.gen, jstate, n.dispatch())
@@ -297,16 +297,10 @@ test "sessions_jobs_live: #jobs startId validation, spawn, queue_of_locked_k, no
   )
   assert(jstate.running.contains("remote_task42"))
 
-  // notified on remote job synchronously dispatches remote_changed_k inside lock without blocking
-  jctx.handle_call(4.0, "notified", [
-    sessions_core::jstr("tok1"),
-    sessions_core::jstr("  build 50%  "),
-  ])
-  n.drive_rpcs(fn(_actor : String, f : String, _args : Array[base_codec::Json]) -> Result[base_codec::Json, String] {
-    if f == "store.jobByToken" { return Ok(job1) }
-    if f == "store.addJobNotice" { return Ok(base_codec::json_null()) }
-    Err("unexpected rpc: " + f)
-  })
+  // a remote job's notice is pushed to the station the job is of, with nothing asked and no wait for the jobs
+  jctx.handle_call(4.0, "noticeChanged", [sessions_core::jstr("remote_task42")])
+  n.pump()
+  assert(n.rpcs.length() == 0)
   assert(n.returned.length() == 4)
   assert(n.remote_pushed.length() == 1)
   assert(n.remote_pushed[0].0 == "task42")
@@ -419,46 +413,34 @@ test "sessions_jobs_live: #jobs stop, exited service restart timer, and relaunch
   })
   assert(must(jstate.running.get("svc1")).stopping)
 
-  let running_job = base_codec::json_obj([
+  // relaunch opens the queue: what waits in it starts, and nothing is asked of the jobs that run
+  let waiting_job = base_codec::json_obj([
     ("id", sessions_core::jstr("j500")),
     ("sessionKey", sessions_core::jstr("c1")),
     ("name", sessions_core::jstr("bg")),
     ("state", sessions_core::jstr("running")),
-    ("queued", sessions_core::jbool(false)),
-    ("pgid", sessions_core::jint(500)),
+    ("queued", sessions_core::jbool(true)),
+    ("startedAt", sessions_core::jnum(100.0)),
+    ("screen", sessions_core::jbool(false)),
+    ("small", sessions_core::jbool(false)),
   ])
+  let mut started = false
+  let asked : Array[String] = []
+  let ret_before = n.returned.length()
   jctx.handle_call(12.0, "relaunch", [])
   n.drive_rpcs(fn(_actor : String, f : String, _args : Array[base_codec::Json]) -> Result[base_codec::Json, String] {
-    if f == "node.recordedGroups" {
-      return Ok(
-        base_codec::json_arr([
-          base_codec::json_obj([
-            ("pgid", sessions_core::jint(500)),
-            ("ours", sessions_core::jbool(true)),
-            ("label", sessions_core::jstr("a")),
-          ]),
-          base_codec::json_obj([
-            ("pgid", sessions_core::jint(600)),
-            ("ours", sessions_core::jbool(true)),
-            ("label", sessions_core::jstr("orphan")),
-          ]),
-        ]),
-      )
-    }
-    if f == "store.jobsUp" { return Ok(base_codec::json_arr([running_job])) }
-    if f == "node.follow" || f == "store.forgetProcess" { return Ok(base_codec::json_null()) }
-    if f == "store.remoteQueueJobs" { return Ok(base_codec::json_arr([])) }
+    asked.push(f)
+    if f == "store.remoteQueueJobs" { return Ok(base_codec::json_arr(if started { [] } else { [waiting_job] })) }
+    if f == "store.getJob" { return Ok(waiting_job) }
+    if f == "node.spawn" { started = true; return Ok(sessions_core::jint(500)) }
     if f == "store.now" { return Ok(sessions_core::jnum(12000.0)) }
     Err("unexpected: " + f)
   })
-  assert(jstate.running.contains("j500"))
-  let mut saw_end_group = false
-  for i in 0..<n.tells.length() {
-    if n.tells[i].0 == jobs_key && n.tells[i].1 == "node.endGroup" {
-      saw_end_group = true
-    }
-  }
-  assert(saw_end_group)
+  assert(started)
+  assert(must(jstate.running.get("j500")).pgid == 500)
+  assert(!asked.contains("store.jobsUp") && !asked.contains("node.recordedGroups"))
+  assert(n.returned.length() == ret_before + 1)
+  assert(sessions_core::text_of(n.returned[ret_before], "error") == "")
   assert(n.gen.counters.active == 0)
 }
 
@@ -1263,27 +1245,10 @@ test "sessions_jobs_live: prune interleaved claims, startId jobEnded fail B, NBS
   assert(sessions_core::text_of(last_ret, "error") == "store_error_B")
   assert(sessions_core::text_of(sessions_core::field_of(last_ret, "cause"), "message") == "store_error_B")
 
-  // 3. Astra P2-2: NBSP (U+00A0) preserved by trim_space_mb in notified & startId, ASCII whitespace trimmed
+  // 3. Astra P2-2: `trim_space_mb` (what startId judges a command empty by) trims ASCII whitespace and keeps NBSP (U+00A0)
   let nbsp = js_json::sanitize_str([0x00A0])
   assert(trim_space_mb(" \t\r\n ") == "")
   assert(trim_space_mb(" " + nbsp + "\n") == nbsp)
-  let ret_nbsp = n.returned.length()
-  jctx.handle_call(101.0, "notified", [sessions_core::jstr("tok"), sessions_core::jstr(nbsp)])
-  let mut added_notice = ""
-  n.drive_rpcs(fn(_actor : String, f : String, args : Array[base_codec::Json]) -> Result[base_codec::Json, String] {
-    if f == "store.jobByToken" { return Ok(job_x) }
-    if f == "store.addJobNotice" {
-      added_notice = match sessions_core::str_of(Some(args[1])) {
-        Some(s) => s
-        None => ""
-      }
-      return Ok(base_codec::json_null())
-    }
-    if f == "node.notify" { return Ok(base_codec::json_null()) }
-    Err("unexpected: " + f)
-  })
-  assert(added_notice == nbsp)
-  assert(sessions_core::text_of(n.returned[ret_nbsp], "error") == "")
 
   // 4. Astra P2-3: brief_input & read_plan reject lone surrogates, accept escaped \\uD800 and valid pair
   let lone_hi = "{\"command\":\"a\\uD800b\"}"

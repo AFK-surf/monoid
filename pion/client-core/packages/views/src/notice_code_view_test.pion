@@ -5,6 +5,7 @@
 // the chat does of a coded failure (another's, or a runtime's software).
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "sql"
 import "store"
@@ -29,6 +30,11 @@ fn ncc_msg(n : Int, text : String, code : String = "", extra : String = "", at :
 
 /// The messages of a chat of thread 42 with `entries`, shown to a reader of `lang`.
 fn ncc_chat(entries : Array[(Int, String)], lang : String, overview : String = "{}", now : Int64 = 1700000000000L, offset : Int = 0, quota_seq : Int = 0) -> Array[base_codec::Json] {
+  j_arr(ncc_view(entries, lang, overview~, now~, offset~, quota_seq~), "messages")
+}
+
+/// That chat as its page shows it, read up to `read`.
+fn ncc_view(entries : Array[(Int, String)], lang : String, overview : String = "{}", now : Int64 = 1700000000000L, offset : Int = 0, quota_seq : Int = 0, read : Int = 0) -> base_codec::Json {
   let fake = ViewsFakeDb::new()
   let db = match sql::Sql::open(fake.shell, "acct") {
     sql::SqlResult::Ok(d) => d
@@ -42,7 +48,7 @@ fn ncc_chat(entries : Array[(Int, String)], lang : String, overview : String = "
   fake.threads.set(station + ":42", FakeThreadRow::{
     id: 42,
     last: Some(entries.length()),
-    read: Some(0),
+    read: Some(read),
     unread: Some(0),
     sort_at: now,
     created_at: now,
@@ -55,7 +61,7 @@ fn ncc_chat(entries : Array[(Int, String)], lang : String, overview : String = "
     base_codec::JsonParseResult::Ok(j) => j
     base_codec::JsonParseResult::Err(e) => panic(e)
   }
-  let view = match ct_view_res(project_chat(
+  match ct_view_res(project_chat(
     db,
     store::MdStore::new(db, station),
     station,
@@ -71,7 +77,6 @@ fn ncc_chat(entries : Array[(Int, String)], lang : String, overview : String = "
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(e) => panic(e.message)
   }
-  j_arr(view, "messages")
 }
 
 fn ncc_notice(m : base_codec::Json) -> base_codec::Json {
@@ -83,6 +88,17 @@ fn ncc_notice(m : base_codec::Json) -> base_codec::Json {
 
 fn ncc_words(m : base_codec::Json) -> String {
   j_str(ncc_notice(m), "words")
+}
+
+/// What a notice says beside what happened.
+fn ncc_note(m : base_codec::Json) -> String {
+  j_str(ncc_notice(m), "note")
+}
+
+test "all a notice says, a line each: its row's words, how its agent goes on, what else there is to know, what it quotes, what changed and what failed, none twice" {
+  let n = notice_typed_of(ncc_parse("{\"words\":\"words\",\"note\":\"note\",\"said\":\"said\",\"lines\":[\"was\",\"is\",\"note\"],\"detail\":\"detail\"}"))
+  let standing = Some(core_bus::TypedNoticeStanding::{ session: "k", state: "slot", at: None, then: Some("then"), failure: None, dismissed: None })
+  ncc_same(notice_says(core_bus::TypedNoticeShown::{ ..n, standing }), "words\nthen\nnote\nsaid\nwas\nis\ndetail", "all of it")
 }
 
 test "quota notice: the date follows local midnight and the entry supplies the UTC date" {
@@ -258,15 +274,18 @@ test "a failure's notice: what happened, why beside it, what failed said under i
   }
 }
 
-test "what happened to an agent's context, or to its Codex, says no more than that: nothing of what comes next" {
+test "what happened to an agent's context, its account or its Codex says no more than that: nothing of what comes next" {
   for c in [
-    ("station.notice.afresh", "已换新上下文"), ("station.notice.afreshCold", "缓存过期了，已自动换新上下文"), // non-ui: the catalog's zh words, expected
-    ("station.notice.afreshCompactions", "上下文压缩了多次，已自动换新"), ("station.notice.afreshContinuing", "已换新上下文，任务接着做"), // non-ui: the catalog's zh words, expected
-    ("station.notice.afreshRefused", "Codex 拒绝了原来的上下文，已自动换新"), ("station.notice.afreshWaiting", "已换新上下文，等待和后台任务都保留了"), // non-ui: the catalog's zh words, expected
-    ("station.notice.cleared", "已清空上下文"), ("station.notice.codexUpdating", "Codex 版本太旧，已开始更新"), // non-ui: the catalog's zh words, expected
+    ("station.notice.afresh", "", "已换新上下文"), ("station.notice.afreshContinuing", "", "已换新上下文"), // non-ui: the catalog's zh words, expected
+    ("station.notice.afreshWaiting", "", "已换新上下文"), ("station.notice.cleared", "", "已清空上下文"), // non-ui: the catalog's zh words, expected
+    ("station.notice.codexUpdating", "", "Codex 版本太旧，已开始更新"), // non-ui: the catalog's zh words, expected
+    // (an account by its whole name: another may be the same before its @)
+    ("station.notice.overageCreditsUnlimited", "{\"profile\":\"lin.team@example.com\"}", "lin.team@example.com 开始用积分了（不限额）"), // non-ui: the catalog's zh words, expected
+    ("station.notice.overageCreditsUnlimited", "{\"profile\":\"Work @ home\"}", "Work @ home 开始用积分了（不限额）"), // non-ui: the catalog's zh words, expected
   ] {
-    let n = ncc_notice(ncc_chat([ncc_msg(1, i18n::tr("en", c.0), code="{\"key\":\"" + c.0 + "\"}")], "zh")[0])
-    ncc_same(j_str(n, "words"), c.1, c.0)
+    let code = "{\"key\":\"" + c.0 + "\"" + (if c.1 == "" { "" } else { ",\"args\":" + c.1 }) + "}"
+    let n = ncc_notice(ncc_chat([ncc_msg(1, "what an older app reads", code~)], "zh")[0])
+    ncc_same(j_str(n, "words"), c.2, c.0)
     for more in ["note", "then", "detail"] { ncc_must(base_codec::json_get(n, more).is_none(), c.0 + " says " + more) }
   }
 }
@@ -391,23 +410,45 @@ test "opened-chat notices are marked openedChat in both coded and legacy paths" 
   ncc_must(j_bool(ncc_notice(ms[4]), "openedChat"), "legacy en opened chat sets openedChat")
 }
 
-test "scheduled job check alerts carry jobAction and jobId while recovered stays a plain fact" {
-  let failed_with_id = ncc_msg(1, "⚠️ nightly-health-check：检查失败或没有回执。请查看任务日志。", code="{\"key\":\"station.notice.jobCheckFailed\",\"args\":{\"name\":\"nightly-health-check\"},\"failed\":true}", extra=",\"change\":{\"jobId\":\"sched-1\"}") // non-ui: fixture text
-  let missed_legacy = ncc_msg(2, "⚠️ nightly-health-check：检查逾期或结束时没有回执。请查看任务日志。", code="{\"key\":\"station.notice.jobCheckMissed\",\"args\":{\"name\":\"nightly-health-check\"},\"failed\":true}") // non-ui: fixture text
-  let recovered = ncc_msg(3, "nightly-health-check：检查已恢复并报告成功。", code="{\"key\":\"station.notice.jobCheckRecovered\",\"args\":{\"name\":\"nightly-health-check\"}}") // non-ui: fixture text
-  let ms = ncc_chat([failed_with_id, missed_legacy, recovered], "zh")
-  let n0 = ncc_notice(ms[0])
-  let n1 = ncc_notice(ms[1])
-  let n2 = ncc_notice(ms[2])
-  ncc_must(j_bool(n0, "failed"), "jobCheckFailed failed=true")
-  ncc_must(j_opt_str(n0, "jobAction") == Some("查看任务日志"), "with change.jobId label: " + base_codec::json_stringify(n0)) // non-ui: zh assertion
-  ncc_must(j_opt_str(n0, "jobId") == Some("sched-1"), "with change.jobId id: " + base_codec::json_stringify(n0))
-  ncc_must(j_bool(n1, "failed"), "jobCheckMissed failed=true")
-  ncc_must(j_opt_str(n1, "jobAction") == Some("打开后台任务"), "legacy without jobId label: " + base_codec::json_stringify(n1)) // non-ui: zh assertion
-  ncc_must(base_codec::json_get(n1, "jobId").is_none(), "legacy without jobId omits jobId")
-  ncc_must(!j_bool(n2, "failed"), "jobCheckRecovered is not failed")
-  ncc_must(base_codec::json_get(n2, "jobAction").is_none(), "jobCheckRecovered has no action button")
-  ncc_must(base_codec::json_get(n2, "jobId").is_none(), "jobCheckRecovered omits jobId")
+test "a notice about a job's check is not in the chat, which is read to its end all the same" {
+  let agent = fn(n : Int) -> (Int, String) { (n, "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"k\",\"text\":\"done\",\"at\":" + n.to_string() + "}") }
+  let check = fn(n : Int, what : String, more : String) -> (Int, String) {
+    ncc_msg(n, "⚠️ nightly", code="{\"key\":\"station.notice.jobCheck" + what + "\"" + more)
+  }
+  let named = ",\"args\":{\"name\":\"nightly\"},\"failed\":true}"
+  let view = ncc_view([
+    agent(1), check(2, "Failed", named + ",\"change\":{\"jobId\":\"j1\"}"), agent(3), check(4, "Missed", named),
+    check(5, "Recovered", ",\"args\":{\"name\":\"nightly\"}}"),
+    // (what a chat leaves out is known by its key alone)
+    check(6, "Failed", "}"),
+  ], "zh", read=1)
+  let shown : Array[String] = []
+  for m in j_arr(view, "messages") { shown.push(j_opt_int(m, "seq").unwrap_or(0).to_string()) }
+  ncc_same(shown.join(","), "1,3", "what is shown")
+  ncc_must(j_opt_int(view, "unreadLine") == Some(3), "new from the first message shown: " + base_codec::json_stringify(view))
+  ncc_must(j_opt_int(view, "lastEntry") == Some(6), "its end is the last of them")
+}
+
+test "what came right by itself is not in the chat: a restart gone through, a context or an account changed for the agent" {
+  let agent = fn(n : Int) -> (Int, String) { (n, "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"k\",\"text\":\"done\",\"at\":" + n.to_string() + "}") }
+  let rows = [agent(1)]
+  for key in ["resumedRestart", "runAccountChanged", "afreshCompactions", "afreshCold", "afreshRefused"] {
+    rows.push(ncc_msg(rows.length() + 1, "went on by itself", code="{\"key\":\"station.notice." + key + "\"}"))
+  }
+  rows.push(ncc_msg(7, "stopped", code="{\"key\":\"station.notice.stopped\"}"))
+  rows.push(agent(8))
+  let shown : Array[String] = []
+  for m in ncc_chat(rows, "zh") { shown.push(j_opt_int(m, "seq").unwrap_or(0).to_string()) }
+  ncc_same(shown.join(","), "1,7,8", "what is shown")
+}
+
+test "an account that somebody chose is said, by the one it is on now" {
+  let chosen = ncc_msg(1, "Account: lin@example.com → kai@example.com", code="{\"key\":\"station.notice.accountChosen\",\"args\":{\"was\":\"lin@example.com\",\"now\":\"kai@example.com\"}}")
+  for c in [("zh", "换到账号 kai@example.com"), ("en", "Switched to account kai@example.com")] { // non-ui: expected words
+    let ms = ncc_chat([chosen], c.0)
+    ncc_must(ms.length() == 1, "shown in " + c.0)
+    ncc_same(ncc_words(ms[0]) + "|" + ncc_note(ms[0]), c.1 + "|", "its words in " + c.0)
+  }
 }
 
 test "only a region refusal routes the profile action to the station environment" {

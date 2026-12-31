@@ -62,7 +62,7 @@ fn asr_has_kept_assistant(events : Array[js_json::JValue], text : String) -> Boo
 
 test "parse_acp: agy out-of-order steer end_turn promotes remaining in-flight prompt and keeps turn open" {
   let s = Session::new("agy", true)
-  s.opened(resumed=false)
+  s.opened()
   let _ = s.prompted(js_json::utf16_units("prompt:p0"), js_json::utf16_units("initial"))
   let _ = s.injected(js_json::utf16_units("steer:s1"), true, js_json::utf16_units("first steer"))
   let _ = s.injected(js_json::utf16_units("steer:s2"), true, js_json::utf16_units("second steer"))
@@ -100,7 +100,7 @@ test "parse_acp: agy out-of-order steer end_turn promotes remaining in-flight pr
 test "parse_acp: agy error reply and aborting turn still end immediately with steering present" {
   // Error reply ends turn immediately.
   let s_err = Session::new("agy", true)
-  s_err.opened(resumed=false)
+  s_err.opened()
   let _ = s_err.prompted(js_json::utf16_units("prompt:e0"), js_json::utf16_units("init"))
   let _ = s_err.injected(js_json::utf16_units("steer:e1"), true, js_json::utf16_units("steer"))
   let said_err = s_err.line_with(
@@ -113,7 +113,7 @@ test "parse_acp: agy error reply and aborting turn still end immediately with st
 
   // Aborting turn ends immediately even when steering is non-empty.
   let s_abort = Session::new("agy", true)
-  s_abort.opened(resumed=false)
+  s_abort.opened()
   let _ = s_abort.prompted(js_json::utf16_units("prompt:a0"), js_json::utf16_units("init"))
   let _ = s_abort.injected(js_json::utf16_units("steer:a1"), true, js_json::utf16_units("steer"))
   s_abort.turn.aborting = true
@@ -129,7 +129,7 @@ test "parse_acp: agy error reply and aborting turn still end immediately with st
 test "parse_acp: agy next turn after aborted or errored steer finishes cleanly without zombie promotion" {
   // 1. After JSON-RPC error on a steered turn.
   let s_err = Session::new("agy", true)
-  s_err.opened(resumed=false)
+  s_err.opened()
   let _ = s_err.prompted(js_json::utf16_units("prompt:e0"), js_json::utf16_units("init"))
   let _ = s_err.injected(js_json::utf16_units("steer:e1"), true, js_json::utf16_units("steer"))
   let _ = s_err.line_with(
@@ -154,7 +154,7 @@ test "parse_acp: agy next turn after aborted or errored steer finishes cleanly w
 
   // 2. After aborted steered turn.
   let s_abort = Session::new("agy", true)
-  s_abort.opened(resumed=false)
+  s_abort.opened()
   let _ = s_abort.prompted(js_json::utf16_units("prompt:a0"), js_json::utf16_units("init"))
   let _ = s_abort.injected(js_json::utf16_units("steer:a1"), true, js_json::utf16_units("steer"))
   s_abort.turn.aborting = true
@@ -181,7 +181,7 @@ test "parse_acp: agy next turn after aborted or errored steer finishes cleanly w
 
 test "parse_acp: agy late superseded prompt answer while idle emits answered without turnStarted or turnEnded" {
   let s = Session::new("agy", true)
-  s.opened(resumed=false)
+  s.opened()
   let _ = s.prompted(js_json::utf16_units("prompt:a0"), js_json::utf16_units("init"))
   let _ = s.injected(js_json::utf16_units("steer:a1"), true, js_json::utf16_units("steer"))
   s.turn.aborting = true

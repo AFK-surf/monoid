@@ -206,6 +206,7 @@ export class CoreDirectory extends DurableObject<Env> {
       hubChanged: (workspace) => this.#hub.hubChanged(workspace),
       stationGardenFor: (workspace) => this.#garden.stationGarden(workspace),
       gardenRemoved: (workspace) => this.#garden.removed(workspace),
+      earliestCloudExpiry: () => this.#compute.earliestCloudExpiry(),
       replicaRemoveWorkspaceTx: (workspace) => this.#replica.removeWorkspaceTx(workspace),
       scheduleExpiry: (at) => this.#sockets.activityExpiry(at * 1000),
     };
@@ -238,9 +239,11 @@ export class CoreDirectory extends DurableObject<Env> {
     this.#indexes = new DirectoryIndexes(this.#db, host, left);
     if (left.length > 0) void ctx.blockConcurrencyWhile(() => this.#indexes.arm());
     if (sockets.where(env) === "objects") this.handOff();
-    // (an org binding's end is the alarm's to keep: set again as the object starts, as storage may have lost it)
+    // (an org binding's or timed cloud station's end is the alarm's to keep: set again as the object starts, as storage may have lost it)
     const ends = this.enterprise.earliestExpiry(db);
     if (typeof ends === "number") void ctx.blockConcurrencyWhile(() => this.#sockets.activityExpiry(ends * 1000));
+    const cloudEnds = this.#compute.earliestCloudExpiry();
+    if (typeof cloudEnds === "number") void ctx.blockConcurrencyWhile(() => this.#sockets.activityExpiry(cloudEnds * 1000));
     // What deliveries a restart cut short still owe.
     if (this.#db.one("SELECT 1 AS x FROM outbox LIMIT 1") || this.#db.one("SELECT 1 AS x FROM hub_kick_outbox WHERE state = 'pending' LIMIT 1")) {
       void ctx.blockConcurrencyWhile(() => this.#sockets.arm());
@@ -296,6 +299,8 @@ export class CoreDirectory extends DurableObject<Env> {
   protected sweep(now: number): boolean {
     const next = this.enterprise.sweepExpiredBindings(nowSeconds());
     if (next !== null) void this.#sockets.activityExpiry(next * 1000);
+    const nextCloud = this.#compute.sweepExpiredCloudStations(nowSeconds());
+    if (nextCloud !== null) void this.#sockets.activityExpiry(nextCloud * 1000);
     return this.#sockets.sweep(now);
   }
 
@@ -455,6 +460,10 @@ export class CoreDirectory extends DurableObject<Env> {
 
   revokeOperatorProvision(sub: string, workspace: string): { ok: true } {
     return this.#workspaces.revokeOperatorProvision(sub, workspace);
+  }
+
+  revokePlatformHubOptIn(sub: string, workspace: string): Promise<{ ok: true }> {
+    return this.#workspaces.revokePlatformHubOptIn(sub, workspace);
   }
 
   setRelays(sub: string, id: string, input: unknown): WorkspaceView {
@@ -1125,8 +1134,14 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#admin.inviteCodes(usedBy, codes);
   }
 
-  createInviteCode(sub: string, note: unknown, days: unknown, beta = false): InviteCodeView {
-    return this.#admin.createInviteCode(sub, note, days, beta);
+  createInviteCode(
+    sub: string,
+    note: unknown,
+    days: unknown,
+    beta = false,
+    options?: { cloud_stations?: unknown; cloud_station_size?: unknown; cloud_station_ttl_seconds?: unknown; platform_hub_opt_in?: unknown },
+  ): InviteCodeView {
+    return this.#admin.createInviteCode(sub, note, days, beta, options);
   }
 
   revokeInviteCode(value: string): void {
@@ -1312,8 +1327,8 @@ export class CoreDirectory extends DurableObject<Env> {
     );
   }
 
-  adminSetWorkspaceHub(workspace: string, enabled: boolean, transportMode?: unknown) {
-    return this.#hub.setWorkspaceHub(workspace, enabled, transportMode);
+  adminSetWorkspaceHub(workspace: string, enabled: boolean | undefined, transportMode?: unknown, platformHubOptIn?: boolean) {
+    return this.#hub.setWorkspaceHub(workspace, enabled, transportMode, platformHubOptIn);
   }
 
   adminSetWorkspaceL4es(workspace: string, enabled: boolean) {

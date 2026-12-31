@@ -107,6 +107,7 @@ fn enroll_ask_test_core(
 
 ///|
 test "enroll_viewer enforces full manager RBAC and tasks personal-lock gating" {
+  bind_rigs_read()
   let role = signals::signal("owner")
   let rigs = signals::signal(obj([("app", codec::Json::True), ("personal", str("ok"))]))
   let calls : Array[(String, codec::Json)] = []

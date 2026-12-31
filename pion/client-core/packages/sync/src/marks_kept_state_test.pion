@@ -125,13 +125,13 @@ fn mkst_same(core : ClientCore, entries : Array[(String, Int64, Option[Int64])],
 fn mkst_pair(core : ClientCore, entries : Array[(String, Int64, Option[Int64])], lang : String) -> (String, String) {
   let many : Array[String] = []
   match views::marks_kept_read_items(core.db, core.workspace_marks, OPS_WS, entries, lang) {
-    sql::SqlResult::Ok(items) => { for it in items { many.push(it.0 + "=" + base_codec::json_stringify(it.1)) } }
+    sql::SqlResult::Ok(items) => { for it in items { many.push(it.0 + "=" + wmt_item_str(it.1)) } }
     sql::SqlResult::Err(e) => panic(e.message)
   }
   let each : Array[String] = []
   for e in entries {
     match views::marks_kept_read_item(core.db, core.workspace_marks, OPS_WS, e.0, e.1, e.2, lang) {
-      sql::SqlResult::Ok(Some(item)) => each.push(e.0 + "=" + base_codec::json_stringify(item))
+      sql::SqlResult::Ok(Some(item)) => each.push(e.0 + "=" + wmt_item_str(item))
       sql::SqlResult::Ok(None) => ()
       sql::SqlResult::Err(err) => panic(err.message)
     }

@@ -5,6 +5,7 @@
 // over stand-in stations that hold their replies until the test answers them, on a virtual clock.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "i18n"
 import "protocol"
@@ -470,6 +471,8 @@ fn tr_value(core : ClientCore, topic : String, key : String) -> base_codec::Json
   let t = protocol::Topic::{ name: topic, params: [("station", base_codec::json_str(tr_st())), ("key", base_codec::json_str(key))] }
   match core.evaluate_view_topic(0L, t) {
     Some(protocol::CoreEvent::Value(_, v, _)) => v
+    Some(protocol::CoreEvent::View(_, v)) =>
+    match base_codec::json_parse(core_bus::view_text(v).1) { Ok(j) => j; Err(_) => base_codec::Json::Null }
     _ => base_codec::Json::Null
   }
 }

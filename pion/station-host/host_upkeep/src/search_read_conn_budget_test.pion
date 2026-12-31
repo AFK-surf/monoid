@@ -75,17 +75,16 @@ fn srb_build_history_fixture(w : World, dir : String, db_path : String, lines : 
   }
   debug_assert(station_sys::write_file_atomic(hist_src, content.to_bytes()), "write hist jsonl")
   let wall = host_shim::wall_ms() + 10000L
-  let hist_path = builders_search::history_sidecar_db_path(dir, 1L)
-  let hw = match builders_search::HistorySidecarWriter::open(hist_path, db_path) { Ok(x) => x; Err(e) => panic(e) }
+  let hw = match builders_search::HistorySegmentWriter::open(dir, db_path, wall_ms=wall) { Ok(x) => x; Err(e) => panic(e) }
   match hw.index_file(hist_src, "claude", now_ms=wall, world=Some(w), wall_ms=wall) {
     Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
     Ok(_) => panic("expected IndexedFull for history fixture")
     Err(e) => panic("history index_file: " + e)
   }
-  debug_assert(hw.write_seal(wall_ms=wall).is_ok(), "history seal")
+  debug_assert(hw.seal_hot(wall_ms=wall).is_ok(), "history seal")
+  let seal_path = hw.hot_seal_path()
   hw.close()
-  debug_assert(builders_search::write_history_sidecar_current(dir, 1L).is_ok(), "history current")
-  (builders_search::history_sidecar_seal_path(dir, 1L), wall)
+  (seal_path, wall)
 }
 
 fn srb_seed_all_sidecars(w : World, dir : String, db_path : String, hist_lines~ : Int = 1) -> (String, Int64) {
@@ -127,7 +126,7 @@ fn srb_read_bytes(path : String) -> Bytes {
   }
 }
 
-fn srb_open_all_four(rc : SearchReadConn, dir : String, db_path : String) -> (sql_db::Db, sql_db::Db, sql_db::Db, builders_search::HistorySidecarReader) {
+fn srb_open_all_four(rc : SearchReadConn, dir : String, db_path : String) -> (sql_db::Db, sql_db::Db, sql_db::Db, builders_search::HistorySegmentReader) {
   let d = match rc.acquire(db_path) { Ok(x) => x; Err(e) => panic(e.message) }
   let sc = match rc.acquire_sidecar(dir) { Some(x) => x; None => panic("open entries sidecar") }
   let jb = match rc.acquire_jobs_sidecar(dir) { Some(x) => x; None => panic("open jobs sidecar") }

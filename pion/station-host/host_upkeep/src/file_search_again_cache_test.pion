@@ -148,13 +148,14 @@ test "file search cache: empty and incomplete results cached for again=true only
   let (tid5, ttok5) = state5.begin_typing(Some("dev1"), "nevermatch")
   let pre5_cut = FileSearchPreflight::{
     cached: None, cached_hit: false, cached_incomplete: false, searched: true,
-    typing_held: true, turn_id: tid5, turn_tok: ttok5, key: key5, t_now: 1000L,
+    typing_held: true, turn_id: tid5, turn_tok: ttok5, key: key5, t_now: 1000L, req_seq: 0L,
     home: home5, writer: true, pinned: ImmArray::from_array([]),
     protect: ImmArray::from_array(protected_search_dirs_from(dir5, None)),
     norm_protect: ImmArray::from_array(norm_p5), personal_on: false,
     words: ImmArray::from_array(["nevermatch"]), limit: 10,
-    raw_paths: ImmArray::from_array([]), left: true, cut: true,
-    visited: 12, max_depth: 2, read_bytes: 48L, hit_visit_cap: false,
+    raw_paths: ImmArray::from_array([]), left: true, cut: true, read_err: false,
+    darwin_spot_fallback: false, verified_hits: ImmArray::from_array([]),
+    visited: 12, max_depth: 2, read_bytes: 48L, hit_visit_cap: false, content_skipped: false,
     spot_ms: 1200L, spot_only_ms: 0L, spot_end_us: 0L, spot_deadline_hit: true, spot_timed_out: false, used_spot: false,
   }
   let (g5_cut, _, _) = file_search_finish_preflight(pre5_cut, [], false, stop, 2200L, fn() -> Int64 { 2200L }, state=state5)
@@ -241,13 +242,14 @@ test "file search cache: preflight human bypass, no-overwrite, non-search, prote
   let (tid_inc1, ttok_inc1) = state1.begin_typing(None, "plan")
   let pre_inc1 = FileSearchPreflight::{
     cached: None, cached_hit: false, cached_incomplete: false, searched: true,
-    typing_held: true, turn_id: tid_inc1, turn_tok: ttok_inc1, key: key1, t_now: 25000L,
+    typing_held: true, turn_id: tid_inc1, turn_tok: ttok_inc1, key: key1, t_now: 25000L, req_seq: 0L,
     home: home1, writer: true, pinned: ImmArray::from_array([]),
     protect: ImmArray::from_array(protected_search_dirs_from(dir1, None)),
     norm_protect: ImmArray::from_array(norm_p1), personal_on: false,
     words: ImmArray::from_array(["plan"]), limit: 10,
-    raw_paths: ImmArray::from_array([]), left: true, cut: true,
-    visited: 3, max_depth: 1, read_bytes: 0L, hit_visit_cap: false,
+    raw_paths: ImmArray::from_array([]), left: true, cut: true, read_err: false,
+    darwin_spot_fallback: false, verified_hits: ImmArray::from_array([]),
+    visited: 3, max_depth: 1, read_bytes: 0L, hit_visit_cap: false, content_skipped: false,
     spot_ms: 1200L, spot_only_ms: 0L, spot_end_us: 0L, spot_deadline_hit: true, spot_timed_out: false, used_spot: false,
   }
   let _ = file_search_finish_preflight(pre_inc1, [], false, stop, 26200L, fn() -> Int64 { 26200L }, state=state1)
@@ -265,13 +267,14 @@ test "file search cache: preflight human bypass, no-overwrite, non-search, prote
   let (tid_inc2, ttok_inc2) = state1.begin_typing(None, "plan")
   let pre_inc2 = FileSearchPreflight::{
     cached: None, cached_hit: false, cached_incomplete: false, searched: true,
-    typing_held: true, turn_id: tid_inc2, turn_tok: ttok_inc2, key: key1, t_now: 70000L,
+    typing_held: true, turn_id: tid_inc2, turn_tok: ttok_inc2, key: key1, t_now: 70000L, req_seq: 0L,
     home: home1, writer: true, pinned: ImmArray::from_array([]),
     protect: ImmArray::from_array(protected_search_dirs_from(dir1, None)),
     norm_protect: ImmArray::from_array(norm_p1), personal_on: false,
     words: ImmArray::from_array(["plan"]), limit: 10,
-    raw_paths: ImmArray::from_array([]), left: true, cut: true,
-    visited: 3, max_depth: 1, read_bytes: 0L, hit_visit_cap: false,
+    raw_paths: ImmArray::from_array([]), left: true, cut: true, read_err: false,
+    darwin_spot_fallback: false, verified_hits: ImmArray::from_array([]),
+    visited: 3, max_depth: 1, read_bytes: 0L, hit_visit_cap: false, content_skipped: false,
     spot_ms: 1200L, spot_only_ms: 0L, spot_end_us: 0L, spot_deadline_hit: true, spot_timed_out: false, used_spot: false,
   }
   let _ = file_search_finish_preflight(pre_inc2, [], false, stop, 71200L, fn() -> Int64 { 71200L }, state=state1)
@@ -637,13 +640,14 @@ test "file search parallel: expired deadline, slot exhaustion with remaining dea
   let (tid_hl, tok_hl) = state_hl.begin_typing(None, "plan")
   let pre_hl = FileSearchPreflight::{
     cached: None, cached_hit: false, cached_incomplete: false, searched: true,
-    typing_held: true, turn_id: tid_hl, turn_tok: tok_hl, key, t_now: 1000L,
+    typing_held: true, turn_id: tid_hl, turn_tok: tok_hl, key, t_now: 1000L, req_seq: 0L,
     home, writer: true, pinned: ImmArray::from_array([]),
     protect: ImmArray::from_array(protected_search_dirs_from(dir, None)),
     norm_protect: ImmArray::from_array(norm_p), personal_on: false,
     words: ImmArray::from_array(["plan"]), limit: 10,
-    raw_paths: ImmArray::from_array([]), left: false, cut: false,
-    visited: 10, max_depth: 1, read_bytes: 5L, hit_visit_cap: true,
+    raw_paths: ImmArray::from_array([]), left: false, cut: false, read_err: false,
+    darwin_spot_fallback: false, verified_hits: ImmArray::from_array([]),
+    visited: 10, max_depth: 1, read_bytes: 5L, hit_visit_cap: true, content_skipped: false,
     spot_ms: 0L, spot_only_ms: 0L, spot_end_us: 0L, spot_deadline_hit: false, spot_timed_out: false, used_spot: false,
   }
   let (_, _, st_hl) = file_search_finish_preflight(pre_hl, [], true, stop, 5000L, fn() -> Int64 { 1000L }, state=state_hl)

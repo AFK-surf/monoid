@@ -287,12 +287,47 @@ test "listed bound: differential parity across small scan, led-dense point looku
   small_db.verified_tables.set("chat_counts", true)
   dense_db.verified_tables.set("chat_counts", true)
 
-  // Without chat_summary_plain
+  // Without chat_summary_plain: matched keys are identical and dense matches small. Check every (station, actual_id)
+  // row strictly against the frozen old predicate: without the index every row matches frozen; with the index ready
+  // led=1 matches frozen byte-for-byte while led=0/NULL returns Some(raw_json).
   small_db.verified_tables.remove("chat_summary_plain")
   dense_db.verified_tables.remove("chat_summary_plain")
   let (spm, sps) = clb_assert_mode(sh_small, small_db, edge, 2, true, true, "small no plain")
   let (dpm, dps) = clb_assert_split(sh_dense, dense_db, edge, 3, 1, true, true, "dense mixed no plain")
-  cor_must(spm == base_m && sps == base_s && dpm == base_m && dps == base_s, "no chat_summary_plain parity")
+  cor_must(spm == base_m && dpm == base_m && sps == dps, "no chat_summary_plain match & dense parity")
+  let no_plain_rows = cor_ok(store::chat_opened_summary_active(small_db, edge))
+  let frozen : Map[String, (Bool, String, Option[String])] = Map::new()
+  let frozen_sql = "SELECT station, id, coalesce(led, 0) = 1, json, CASE WHEN state IS NULL AND made IN (8,-8) AND substr(ltrim(json, ' \t\r\n'),1,1)='{' AND NOT instr(json,'\\u') AND (NOT (instr(json,'\"card\"') OR instr(json,'\"decision\"') OR instr(json,'\"need\"')) OR (NOT instr(json,'\"statusLead\"') AND json_valid(json) AND json_extract(json,'$.card','$.decision','$.need') = '[null,null,null]')) THEN NULL ELSE json END FROM chat WHERE archived = 0"
+  for r in cor_ok(small_db.all(frozen_sql)) {
+    frozen.set(sql::col_text(r, 0) + "\u{1}" + sql::col_text(r, 1), (sql::col_int(r, 2) == 1, sql::col_text(r, 3), sql::col_opt_text(r, 4)))
+  }
+  let mut saw_unled_raw = false
+  let mut saw_unled_card = false
+  let mut saw_led_plain = false
+  let mut saw_led_card = false
+  for t in edge {
+    let lk = store::listed_target_key(t.0, t.1)
+    match (edge_got.get(lk), no_plain_rows.get(lk), edge_exp.get(t.0 + "\u{1}" + t.1)) {
+      (Some(g_with), Some(g_no), Some(exp)) => {
+        cor_must(g_with.id == g_no.id && g_with.id == exp.id, "no chat_summary_plain winner " + lk)
+        let (is_led, raw_json, frozen_rec) = match frozen.get(t.0 + "\u{1}" + g_with.id) {
+          Some(v) => v
+          None => panic("missing frozen row " + t.0 + "/" + g_with.id)
+        }
+        cor_must(g_no.record == frozen_rec, "no chat_summary_plain frozen mismatch " + lk)
+        if is_led {
+          cor_must(g_with.record == frozen_rec && g_with.record == g_no.record, "no chat_summary_plain led=1 parity " + lk)
+          if frozen_rec.is_none() { saw_led_plain = true } else { saw_led_card = true }
+        } else {
+          cor_must(g_with.record == Some(raw_json), "chat_summary_plain led=0/NULL raw json " + lk)
+          if frozen_rec.is_none() { saw_unled_raw = true } else { saw_unled_card = true }
+        }
+      }
+      (None, None, _) => ()
+      _ => panic("no chat_summary_plain presence mismatch " + lk)
+    }
+  }
+  cor_must(saw_unled_raw && saw_unled_card && saw_led_plain && saw_led_card, "expected led/unled plain and card coverage")
   small_db.verified_tables.set("chat_summary_plain", true)
   dense_db.verified_tables.set("chat_summary_plain", true)
 

@@ -109,6 +109,46 @@ test "publish: turn matches slicing the whole preview across duplicate numbers a
   for _ in 0..<PUBLISH_MOST { same.push(rows[4]) }
   let kept = held_preview_of(same, "", "!", turn=Some(4.0))
   if pp_str(pp_arr(kept, "entries")[0], "text") != Some("duplicate") { panic("wrong first retained text") }
+
+  // R10 Item #3: prior-turn edits adding or clearing attachments must keep turn=4 file_idx identical to full preview slice.
+  let rows_add = pp_arr(rp_parse("{\"xs\":[{\"n\":1,\"kind\":\"message\",\"authorKind\":\"person\",\"text\":\"t1\"},{\"n\":2,\"kind\":\"message\",\"authorKind\":\"agent\",\"text\":\"t1a\"},{\"n\":3,\"kind\":\"edit\",\"target\":2,\"text\":\"t1a+f\",\"attachments\":[{\"name\":\"a.png\",\"path\":\"/w/a.png\"}]},{\"n\":4,\"kind\":\"message\",\"authorKind\":\"person\",\"text\":\"t2\"},{\"n\":5,\"kind\":\"message\",\"authorKind\":\"agent\",\"text\":\"t2a\",\"attachments\":[{\"name\":\"b.png\",\"path\":\"/w/b.png\"}]}]}"), "xs")
+  let all_add = held_preview_of(rows_add, "", "!")
+  let turn_add = held_preview_of(rows_add, "", "!", turn=Some(4.0))
+  if base_codec::json_stringify(turn_add) != base_codec::json_stringify(turn_shown(all_add, 4.0)) {
+    panic("R10 Item #3 add: turn=4 diverged from full slice: " + base_codec::json_stringify(turn_add) + " vs " + base_codec::json_stringify(turn_shown(all_add, 4.0)))
+  }
+  let rows_clr = pp_arr(rp_parse("{\"xs\":[{\"n\":1,\"kind\":\"message\",\"authorKind\":\"person\",\"text\":\"t1\"},{\"n\":2,\"kind\":\"message\",\"authorKind\":\"agent\",\"text\":\"t1a\",\"attachments\":[{\"name\":\"a.png\",\"path\":\"/w/a.png\"}]},{\"n\":3,\"kind\":\"edit\",\"target\":2,\"text\":\"t1a-f\",\"attachments\":[]},{\"n\":4,\"kind\":\"message\",\"authorKind\":\"person\",\"text\":\"t2\"},{\"n\":5,\"kind\":\"message\",\"authorKind\":\"agent\",\"text\":\"t2a\",\"attachments\":[{\"name\":\"b.png\",\"path\":\"/w/b.png\"}]}]}"), "xs")
+  let all_clr = held_preview_of(rows_clr, "", "!")
+  let turn_clr = held_preview_of(rows_clr, "", "!", turn=Some(4.0))
+  if base_codec::json_stringify(turn_clr) != base_codec::json_stringify(turn_shown(all_clr, 4.0)) {
+    panic("R10 Item #3 clear: turn=4 diverged from full slice: " + base_codec::json_stringify(turn_clr) + " vs " + base_codec::json_stringify(turn_shown(all_clr, 4.0)))
+  }
+  // R11/R12: card edit whose raw text changes but redacts identically (even after an intervening text:null edit)
+  // must emit textChanged=true and keep files v2 aligned; explicit text:"" (no card) must still clear body.
+  let rows_red = pp_arr(rp_parse("{\"xs\":[{\"n\":1,\"kind\":\"message\",\"authorKind\":\"person\",\"text\":\"go\"},{\"n\":2,\"kind\":\"message\",\"authorKind\":\"agent\",\"text\":\"token=sample01\",\"card\":{\"type\":\"options\",\"context\":\"Check ![shot](shot.png)\",\"options\":[{\"label\":\"OK\"},{\"label\":\"Hold\"}]},\"attachments\":[{\"name\":\"shot.png\",\"path\":\"/w/v1.png\"}]},{\"n\":3,\"kind\":\"edit\",\"target\":2,\"authorKind\":\"agent\",\"text\":null,\"attachments\":[]},{\"n\":4,\"kind\":\"edit\",\"target\":2,\"authorKind\":\"agent\",\"text\":\"token=sample02\",\"card\":{\"type\":\"options\",\"context\":\"Check ![shot](shot.png)\",\"options\":[{\"label\":\"OK\"},{\"label\":\"Hold\"}]},\"attachments\":[{\"name\":\"shot.png\",\"path\":\"/w/v2.png\"}]}]}"), "xs")
+  let all_red = held_preview_of(rows_red, "", "!")
+  let turn_red = held_preview_of(rows_red, "", "!", turn=Some(1.0))
+  let all_red_s = base_codec::json_stringify(all_red)
+  if all_red_s.contains("sample01") || all_red_s.contains("sample02") {
+    panic("R12: secret leaked in redacted preview: " + all_red_s)
+  }
+  if pp_str(pp_arr(all_red, "files")[0], "path") != Some("/w/v2.png") {
+    panic("R12: expected v2 path in files: " + all_red_s)
+  }
+  let views_red = base_codec::json_get(all_red, "views").unwrap_or(base_codec::json_null())
+  if !(base_codec::json_get(pp_arr(views_red, "entries")[3], "textChanged") is Some(base_codec::Json::Bool(true))) {
+    panic("R12: expected textChanged=true on identically-redacted card edit after text:null edit: " + all_red_s)
+  }
+  if base_codec::json_stringify(turn_red) != base_codec::json_stringify(turn_shown(all_red, 1.0)) {
+    panic("R12: turn=1 diverged from full slice: " + base_codec::json_stringify(turn_red) + " vs " + base_codec::json_stringify(turn_shown(all_red, 1.0)))
+  }
+  // Explicit empty string text:"" (without card) still updates text/words and clears previous text.
+  let rows_empty = pp_arr(rp_parse("{\"xs\":[{\"n\":1,\"kind\":\"message\",\"authorKind\":\"person\",\"text\":\"go\"},{\"n\":2,\"kind\":\"message\",\"authorKind\":\"agent\",\"text\":\"token=sample03\"},{\"n\":3,\"kind\":\"edit\",\"target\":2,\"authorKind\":\"agent\",\"text\":\"\"}]}"), "xs")
+  let all_empty = held_preview_of(rows_empty, "", "!")
+  let red_empty = pp_arr(all_empty, "redacted")
+  if red_empty.length() != 0 {
+    panic("R12: explicit empty-string edit must clear redacted count: " + base_codec::json_stringify(all_empty))
+  }
 }
 
 test "publish: timestamps match full traversal" {

@@ -161,6 +161,7 @@ fn wide_reset() -> Unit {
   wide.side_key = ""
   board_frame_src.v = Option::None
   board_kept_chat.clear()
+  chat_view_notice_hook.v = (0, Option::None)
   room_held.v = Option::None
   wide.kept_w.set(0.0)
   wide.kept_folded.set(false)
@@ -1042,14 +1043,17 @@ fn land_chat(src : sfbase::Source, w : sfbase::Workspace) -> Unit {
 /// the core's marks say was open last there, else a new chat; None till the marks, asked of `ask`, are read.
 fn land_page(ws : String, ask : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::TopicState) -> Option[sfbase::Page] {
   let marks = ask("workspaceMarks", sfbase::marks_asked())
-  guard marks.value is Some(_) else { return Option::None }
-  let chat = settings::field(settings::field(settings::field(marks.value, "workspaces"), ws), "chat")
-  let station = settings::text(chat, "station")
-  let key = settings::text(chat, "key")
-  if station != "" && key != "" {
-    Some(.Chat(sfbase::ChatRef::{ station: station, session: key, title: "", station_name: "" }))
-  } else {
-    Some(.NewChat)
+  guard sfbase::marks_view_of(marks.value) is Some(mv) else { return Option::None }
+  match mv.workspaces.get(ws) {
+    Some(m) => match m.chat {
+      Some(c) => if c.station != "" && c.key != "" {
+        Some(.Chat(sfbase::ChatRef::{ station: c.station, session: c.key, title: "", station_name: "" }))
+      } else {
+        Some(.NewChat)
+      }
+      Option::None => Some(.NewChat)
+    }
+    Option::None => Some(.NewChat)
   }
 }
 

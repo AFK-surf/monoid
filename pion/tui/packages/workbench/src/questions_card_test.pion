@@ -1,0 +1,537 @@
+import "cellbuf"
+import "codec"
+import "input"
+import "tui_words"
+import "tuitest"
+
+fn qct_json(raw : String) -> codec::Json {
+  match codec::parse_json(raw) {
+    Ok(v) => v
+    Err(e) => panic("bad json: " + e)
+  }
+}
+
+fn qct_need(ok : Bool, msg : String) -> Unit {
+  if !ok { panic(msg) }
+}
+
+test "questions card: 1-8 questions, optional skip, allowText note editing, deselect, and all-skipped refusal" {
+  let _ = tui_words::set_lang(tui_words::Lang::Zh)
+  let ui = Workbench::new("cli")
+  ui.target = Some(ChatTarget::{ station: "team/maple", thread: 42L, session: "s-1" })
+  ui.viewer = "lin@example.com"
+  let msg = qct_json(
+    "{\"seq\":10,\"thread\":42,\"card\":{\"type\":\"questions\",\"assignee\":\"lin@example.com\",\"questions\":[" +
+    "{\"question\":\"Canary?\",\"context\":\"See plan\",\"quote\":{\"ts\":\"9.1\",\"author\":\"Lin\",\"text\":\"Checks green\"},\"allowText\":true,\"placeholder\":\"Note\",\"options\":[{\"label\":\"Go\"},{\"label\":\"Hold\"}]}," +
+    "{\"question\":\"Backfill?\",\"optional\":true,\"options\":[{\"label\":\"Now\"},{\"label\":\"Later\"}]}" +
+    "]},\"decision\":{\"resolved\":false}}",
+  )
+  ui.mode = Mode::Ready
+  ui.chat = qct_json(
+    "{\"thread\":{\"id\":42},\"messages\":[" +
+    "{\"seq\":10,\"thread\":42,\"card\":{\"type\":\"questions\",\"assignee\":\"lin@example.com\",\"questions\":[" +
+    "{\"question\":\"Canary?\",\"context\":\"See plan\",\"quote\":{\"ts\":\"9.1\",\"author\":\"Lin\",\"text\":\"Checks green\"},\"allowText\":true,\"placeholder\":\"Note\",\"options\":[{\"label\":\"Go\"},{\"label\":\"Hold\"}]}," +
+    "{\"question\":\"Backfill?\",\"optional\":true,\"options\":[{\"label\":\"Now\"},{\"label\":\"Later\"}]}" +
+    "]},\"decision\":{\"resolved\":false}}" +
+    "]}",
+  )
+  let _ = ui.open_card(msg)
+  // Render includes per-question context and quote.
+  let screen = cellbuf::ScreenBuf::new(100, 32)
+  let terminal = tuitest::Terminal::new(100, 32)
+  ui.draw_card(screen, cellbuf::Rect::new(0, 0, 100, 32), msg)
+  let _ = terminal.apply(screen.diff(true, 3))
+  let snap = terminal.snapshot()
+  qct_need(snap.contains("See plan"), "renders question context")
+  qct_need(snap.contains("Checks green"), "renders question quote")
+
+  // All-skipped submit is refused (q0 is required).
+  let empty_acts = ui.card_key(msg, 13, 0, input::Event::Key(13, 0, 1))
+  qct_need(empty_acts.length() == 0, "required missing blocks submit")
+
+  // Optional q1 deselects on second press.
+  let _ = ui.card_key(msg, 9, 0, input::Event::Key(9, 0, 1))
+  let _ = ui.card_key(msg, 49, 0, input::Event::Key(49, 0, 1))
+  qct_need(ui.card_answers[1].length() == 1, "q1 selected")
+  let _ = ui.card_key(msg, 49, 0, input::Event::Key(49, 0, 1))
+  qct_need(ui.card_answers[1].length() == 0, "q1 deselected")
+
+  // Go back to q0, test real ui.handle path: N edit -> Paste multiline -> Shift+Enter newline -> Esc keeps card & picks.
+  let _ = ui.handle(input::Event::Key(9, 1, 1))
+  let _ = ui.handle(input::Event::Key(49, 0, 1)) // pick Go on q0
+  qct_need(ui.card_answers[0].length() == 1, "q0 picked via ui.handle")
+  let _ = ui.handle(input::Event::Key(110, 0, 1)) // enter note editing
+  qct_need(ui.card_note_editing, "entered note editing")
+  let _ = ui.handle(input::Event::Paste("同意\r\n仅限预发".to_bytes()))
+  qct_need(ui.card_notes[0] == "同意\n仅限预发", "multiline paste preserved: " + ui.card_notes[0])
+  let shift_acts = ui.handle(input::Event::Key(13, 1, 1)) // Shift+Enter newline, must NOT submit
+  qct_need(shift_acts.length() == 0 && ui.card_note_editing, "Shift+Enter stays in note edit without submitting")
+  qct_need(ui.card_notes[0] == "同意\n仅限预发\n", "Shift+Enter inserted newline")
+  let esc_acts = ui.handle(input::Event::Key(27, 0, 1)) // Esc exits note edit, keeps card open!
+  qct_need(esc_acts.length() == 0 && !ui.card_note_editing, "Esc exited note editing")
+  qct_need(ui.overlay is Overlay::Card(_), "Esc in note edit must NOT close the whole card")
+  qct_need(ui.card_answers[0].length() == 1, "Esc preserved selected option")
+  qct_need(ui.card_notes[0].trim() == "同意\n仅限预发", "Esc preserved multiline note")
+
+  // Submit with 1001-char note is refused, keeps card open & draft intact, and names question number.
+  let sb1001 = StringBuilder::new()
+  for _ in 0..<1001 { sb1001.write_string("a") }
+  ui.card_notes[0] = sb1001.to_string()
+  let bad_acts = ui.handle(input::Event::Key(13, 0, 1))
+  qct_need(bad_acts.length() == 0, "1001-char note refused")
+  qct_need(ui.overlay is Overlay::Card(_), "card remains open on noteTooLong")
+  qct_need(ui.card_notes[0].length() == 1001, "draft preserved on noteTooLong")
+  qct_need(ui.card_notice.contains("1") && ui.card_notice.contains("1000"), "notice names question number and 1000 limit: " + ui.card_notice)
+
+  // Submit with exact 1000-char note succeeds.
+  let sb1000 = StringBuilder::new()
+  for _ in 0..<1000 { sb1000.write_string("b") }
+  ui.card_notes[0] = sb1000.to_string()
+  let ok_1000 = ui.handle(input::Event::Key(13, 0, 1))
+  qct_need(ok_1000.length() == 1, "1000-char note submits cleanly")
+  match ok_1000[0] {
+    Action::CallOp(op, raw) => {
+      qct_need(op == "decision.answer", "calls decision.answer")
+      let ns = list(raw, "notes")
+      qct_need(ns.length() == 2, "notes array sent")
+      match ns[0] {
+        codec::Json::String(s) => qct_need(s.length() == 1000, "q0 1000-char note preserved")
+        _ => panic("expected string note")
+      }
+    }
+    _ => panic("expected Action::CallOp")
+  }
+
+  // 8-question card at narrow short 44x16 keeps Q8 tab and active option visible.
+  let qs8 : Array[String] = []
+  for i in 0..<8 {
+    qs8.push(
+      "{\"question\":\"Item \{i + 1}?\",\"context\":\"Line1\\nLine2\",\"quote\":{\"ts\":\"9.1\",\"author\":\"Lin\",\"text\":\"Q\\nline\"},\"options\":[{\"label\":\"Opt A\"},{\"label\":\"Opt B\"},{\"label\":\"Opt C\"}]}",
+    )
+  }
+  let msg8 = qct_json("{\"seq\":11,\"thread\":42,\"card\":{\"type\":\"questions\",\"questions\":[" + qs8.join(",") + "]},\"decision\":{\"resolved\":false}}")
+  let _ = ui.open_card(msg8)
+  ui.card_question = 7
+  ui.selection = 2
+  let s_small = cellbuf::ScreenBuf::new(44, 16)
+  let t_small = tuitest::Terminal::new(44, 16)
+  ui.draw_card(s_small, cellbuf::Rect::new(0, 0, 44, 16), msg8)
+  let _ = t_small.apply(s_small.diff(true, 3))
+  let snap_small = t_small.snapshot()
+  qct_need(snap_small.contains("[8"), "narrow 44x16 scrolls tab bar to show Q8: " + snap_small)
+  qct_need(snap_small.contains("Opt C"), "narrow 44x16 keeps active option visible: " + snap_small)
+
+  // R5-E2/E3: Submit keeps overlay open while in-flight; Err preserves picks/notes and shows notice;
+  // unrelated Ok is ignored; matching Ok closes & clears; logout clears all card state.
+  let ui_mig = Workbench::new("cli")
+  ui_mig.mode = Mode::Ready
+  ui_mig.viewer = "lin@example.com"
+  ui_mig.target = Some(ChatTarget::{ station: "ws/st-a", thread: 21L, session: "s-mig" })
+  let mig_raw =
+  "{\"seq\":4,\"thread\":21,\"card\":{\"type\":\"questions\",\"assignee\":\"lin@example.com\",\"questions\":[" +
+  "{\"question\":\"Deploy?\",\"allowText\":true,\"options\":[{\"label\":\"Go\"},{\"label\":\"Hold\"}]}," +
+  "{\"question\":\"Cleanup?\",\"optional\":true,\"options\":[{\"label\":\"Now\"},{\"label\":\"Later\"}]}" +
+  "]},\"decision\":{\"resolved\":false}}"
+  let mig_msg = qct_json(mig_raw)
+  ui_mig.chat = qct_json("{\"thread\":{\"id\":21},\"threadMoved\":true,\"threadStation\":\"ws/st-b\",\"messages\":[" + mig_raw + "]}")
+  let _ = ui_mig.open_card(mig_msg)
+  let _ = ui_mig.handle(input::Event::Key(49, 0, 1))
+  let _ = ui_mig.handle(input::Event::Key(110, 0, 1))
+  let _ = ui_mig.handle(input::Event::Paste("only canary".to_bytes()))
+  let _ = ui_mig.handle(input::Event::Key(27, 0, 1))
+  let mig_sent = ui_mig.handle(input::Event::Key(13, 0, 1))
+  qct_need(mig_sent.length() == 1, "migrated session submits")
+  qct_need(ui_mig.overlay is Overlay::Card(_), "overlay stays open while decision.answer is in flight")
+  qct_need(ui_mig.card_submitting is Some(_), "card_submitting tracks in-flight request")
+  // Duplicate Enter, edits (N/Paste/1), Esc, and leader Ctrl+X N are all frozen while submitting.
+  qct_need(ui_mig.handle(input::Event::Key(13, 0, 1)).length() == 0, "duplicate submit ignored while in flight")
+  qct_need(ui_mig.handle(input::Event::Key(110, 0, 1)).length() == 0 && !ui_mig.card_note_editing, "N ignored while in flight")
+  qct_need(ui_mig.handle(input::Event::Paste("x".to_bytes())).length() == 0 && ui_mig.card_notes[0] == "only canary", "paste ignored while in flight")
+  qct_need(ui_mig.handle(input::Event::Key(50, 0, 1)).length() == 0 && ui_mig.card_answers[0][0] == 0, "option key ignored while in flight")
+  qct_need(ui_mig.handle(input::Event::Key(27, 0, 1)).length() == 0 && ui_mig.overlay is Overlay::Card(_), "Esc ignored while in flight")
+  let _ = ui_mig.handle(input::Event::Key(120, 4, 1)) // Ctrl+X leader
+  qct_need(ui_mig.leader, "Ctrl+X enters leader mode while card is submitting")
+  qct_need(ui_mig.handle(input::Event::Key(110, 0, 1)).length() == 0 && !ui_mig.leader && ui_mig.overlay is Overlay::Card(_), "leader Ctrl+X N ignored while in flight")
+  let mut mig_params = codec::Json::Null
+  match mig_sent[0] {
+    Action::CallOp(op, raw) => {
+      qct_need(op == "decision.answer", "migrated op is decision.answer")
+      qct_need(words(raw, "station") == "ws/st-b", "migrated station must be ws/st-b, got: " + words(raw, "station"))
+      qct_need(list(raw, "notes").length() == 2, "migrated notes preserved")
+      mig_params = raw
+    }
+    _ => panic("expected Action::CallOp")
+  }
+
+  // RPC error keeps overlay open, displays error in card_notice, and preserves picks & notes in place.
+  let _ = ui_mig.answer("decision.answer", mig_params, Err(qct_json("{\"message\":\"sql_error\"}")))
+  qct_need(ui_mig.overlay is Overlay::Card(_), "overlay stays open after RPC error")
+  qct_need(ui_mig.card_submitting is None, "card_submitting cleared on error")
+  qct_need(ui_mig.card_notice.contains("sql_error"), "error shown in card_notice: " + ui_mig.card_notice)
+  qct_need(ui_mig.card_answers[0].length() == 1 && ui_mig.card_answers[0][0] == 0, "picks retained after RPC error")
+  qct_need(ui_mig.card_notes[0] == "only canary", "note retained after RPC error: " + ui_mig.card_notes[0])
+
+  // Resubmit gives p2 (same content, new object): late p1 Ok is ignored; p2 Ok closes & clears.
+  let mig_sent2 = ui_mig.handle(input::Event::Key(13, 0, 1))
+  qct_need(mig_sent2.length() == 1, "resubmit after RPC error")
+  let mut mig_params2 = codec::Json::Null
+  match mig_sent2[0] {
+    Action::CallOp(_, raw) => mig_params2 = raw
+    _ => panic("expected Action::CallOp")
+  }
+  qct_need(!physical_equal(mig_params, mig_params2), "resubmit builds a fresh payload object")
+  let _ = ui_mig.answer("decision.answer", mig_params, Ok(qct_json("{\"queued\":true}")))
+  qct_need(ui_mig.overlay is Overlay::Card(_), "late p1 Ok must NOT close active p2 card")
+  qct_need(ui_mig.card_submitting is Some(_), "late p1 Ok must NOT clear p2 card_submitting")
+  let _ = ui_mig.answer("decision.answer", mig_params2, Ok(qct_json("{\"queued\":true}")))
+  qct_need(ui_mig.overlay is Overlay::None, "matching p2 Ok closes overlay")
+  qct_need(ui_mig.card_answers.length() == 0 && ui_mig.card_notes.length() == 0, "matching p2 Ok clears card state")
+
+  // If overlay was replaced externally while in flight, matching Ok must NOT overwrite the new overlay.
+  let _ = ui_mig.open_card(mig_msg)
+  let _ = ui_mig.handle(input::Event::Key(49, 0, 1))
+  let mig_sent3 = ui_mig.handle(input::Event::Key(13, 0, 1))
+  let mut mig_params3 = codec::Json::Null
+  match mig_sent3[0] {
+    Action::CallOp(_, raw) => mig_params3 = raw
+    _ => panic("expected Action::CallOp")
+  }
+  ui_mig.overlay = Overlay::NewChat
+  let _ = ui_mig.answer("decision.answer", mig_params3, Ok(qct_json("{\"queued\":true}")))
+  qct_need(ui_mig.overlay is Overlay::NewChat, "matching Ok must NOT clobber a replaced overlay")
+  qct_need(ui_mig.card_submitting is None, "matching Ok still clears card_submitting")
+
+  // R6-P1: Single/multi options decision.answer Err must still set result and result_error.
+  ui_mig.result = ""
+  ui_mig.result_error = false
+  let _ = ui_mig.answer("decision.answer", qct_json("{\"station\":\"ws/st-b\",\"thread\":21,\"seq\":9,\"option\":\"Go\"}"), Err(qct_json("{\"message\":\"sql_error\"}")))
+  qct_need(ui_mig.result.contains("sql_error") && ui_mig.result_error, "single option Err sets result + result_error: " + ui_mig.result)
+  ui_mig.result = ""
+  ui_mig.result_error = false
+  let _ = ui_mig.answer("decision.answer", qct_json("{\"station\":\"ws/st-b\",\"thread\":21,\"seq\":9,\"options\":[\"Go\"]}"), Err(qct_json("{\"message\":\"sql_error\"}")))
+  qct_need(ui_mig.result.contains("sql_error") && ui_mig.result_error, "multi options Err sets result + result_error: " + ui_mig.result)
+
+  // threadMoved: true without threadStation refuses submit and shows notice.
+  ui_mig.chat = qct_json("{\"thread\":{\"id\":21},\"threadMoved\":true,\"messages\":[" + mig_raw + "]}")
+  let _ = ui_mig.open_card(mig_msg)
+  let _ = ui_mig.handle(input::Event::Key(49, 0, 1))
+  let refused = ui_mig.handle(input::Event::Key(13, 0, 1))
+  qct_need(refused.length() == 0 && ui_mig.card_notice != "", "threadMoved missing threadStation refused with notice")
+
+  // R3-F: 44x12 numeric key 3 moves selection & keeps Opt C visible; 44x8 single '1' picks Opt A visibly;
+  // 44x6 blocks blind note editing; 44x5 shows tooSmall on footer and blocks blind pick.
+  let ui_tiny = Workbench::new("cli")
+  ui_tiny.mode = Mode::Ready
+  ui_tiny.viewer = "lin@example.com"
+  ui_tiny.target = Some(ChatTarget::{ station: "team/maple", thread: 42L, session: "s-tiny" })
+  let tiny_raw =
+  "{\"seq\":12,\"thread\":42,\"card\":{\"type\":\"questions\",\"questions\":[" +
+  "{\"question\":\"Pick one?\",\"context\":\"Background\",\"allowText\":true,\"options\":[{\"label\":\"Opt A\"},{\"label\":\"Opt B\"},{\"label\":\"Opt C\"}]}" +
+  "]},\"decision\":{\"resolved\":false}}"
+  let tiny_msg = qct_json(tiny_raw)
+  ui_tiny.chat = qct_json("{\"thread\":{\"id\":42},\"messages\":[" + tiny_raw + "]}")
+  let _ = ui_tiny.open_card(tiny_msg)
+  let s_44x12 = cellbuf::ScreenBuf::new(44, 12)
+  ui_tiny.draw_card(s_44x12, cellbuf::Rect::new(0, 0, 44, 12), tiny_msg)
+  let _ = ui_tiny.handle(input::Event::Key(51, 0, 1)) // key '3'
+  qct_need(ui_tiny.selection == 2, "numeric key 3 moves selection to index 2")
+  let s_44x12_b = cellbuf::ScreenBuf::new(44, 12)
+  let t_44x12 = tuitest::Terminal::new(44, 12)
+  ui_tiny.draw_card(s_44x12_b, cellbuf::Rect::new(0, 0, 44, 12), tiny_msg)
+  let _ = t_44x12.apply(s_44x12_b.diff(true, 3))
+  qct_need(t_44x12.snapshot().contains("Opt C"), "44x12 keeps picked Opt C visible: " + t_44x12.snapshot())
+
+  // R4-F1: 44x8 single press '1' (no Space toggle) picks [0] and shows Opt A.
+  let _ = ui_tiny.open_card(tiny_msg)
+  let s_44x8 = cellbuf::ScreenBuf::new(44, 8)
+  let t_44x8 = tuitest::Terminal::new(44, 8)
+  ui_tiny.draw_card(s_44x8, cellbuf::Rect::new(0, 0, 44, 8), tiny_msg)
+  let _ = t_44x8.apply(s_44x8.diff(true, 3))
+  let _ = ui_tiny.handle(input::Event::Key(49, 0, 1))
+  qct_need(ui_tiny.card_answers[0].length() == 1 && ui_tiny.card_answers[0][0] == 0, "44x8 single press '1' selects Opt A")
+  qct_need(t_44x8.snapshot().contains("Opt A"), "44x8 renders Opt A visibly: " + t_44x8.snapshot())
+
+  // R4-F2: 44x6 (note_rows == 0) blocks 'n' from entering blind note edit.
+  let _ = ui_tiny.open_card(tiny_msg)
+  let s_44x6 = cellbuf::ScreenBuf::new(44, 6)
+  ui_tiny.draw_card(s_44x6, cellbuf::Rect::new(0, 0, 44, 6), tiny_msg)
+  qct_need(!ui_tiny.card_note_visible, "44x6 hides note row")
+  let _ = ui_tiny.handle(input::Event::Key(110, 0, 1))
+  qct_need(!ui_tiny.card_note_editing, "44x6 blocks blind note editing")
+
+  // R4-F3: 44x5 (avail == 0) renders tooSmall on footer and blocks blind pick.
+  let _ = ui_tiny.open_card(tiny_msg)
+  let s_44x5 = cellbuf::ScreenBuf::new(44, 5)
+  let t_44x5 = tuitest::Terminal::new(44, 5)
+  ui_tiny.draw_card(s_44x5, cellbuf::Rect::new(0, 0, 44, 5), tiny_msg)
+  let _ = t_44x5.apply(s_44x5.diff(true, 3))
+  let snap_44x5 = t_44x5.snapshot()
+  qct_need(snap_44x5.contains(tui_words::tr("tui.ui.cards.tooSmall")), "44x5 footer shows tooSmall: " + snap_44x5)
+  let _ = ui_tiny.handle(input::Event::Key(49, 0, 1))
+  qct_need(ui_tiny.card_answers[0].length() == 0, "44x5 blocks blind pick")
+  let _ = ui_tiny.handle(input::Event::Key(13, 0, 1))
+  qct_need(ui_tiny.overlay is Overlay::Card(_), "44x5 blocks blind enter submit")
+
+  // R4-F4: 200-char context ending with "仅预发" scrolls via PgDn so tail becomes visible.
+  let long_sb = StringBuilder::new()
+  for _ in 0..<20 { long_sb.write_string("背景说明内容与发布边界核验") }
+  long_sb.write_string("仅预发")
+  let long_raw =
+  "{\"seq\":13,\"thread\":42,\"card\":{\"type\":\"questions\",\"questions\":[" +
+  "{\"question\":\"Rollout?\",\"context\":\"" + long_sb.to_string() + "\",\"allowText\":true,\"options\":[{\"label\":\"Go\"},{\"label\":\"Hold\"}]}" +
+  "]},\"decision\":{\"resolved\":false}}"
+  let long_msg = qct_json(long_raw)
+  ui_tiny.chat = qct_json("{\"thread\":{\"id\":42},\"messages\":[" + long_raw + "]}")
+  let _ = ui_tiny.open_card(long_msg)
+  let s_l0 = cellbuf::ScreenBuf::new(76, 20)
+  let t_l0 = tuitest::Terminal::new(76, 20)
+  ui_tiny.draw_card(s_l0, cellbuf::Rect::new(0, 0, 76, 20), long_msg)
+  let _ = t_l0.apply(s_l0.diff(true, 3))
+  qct_need(t_l0.snapshot().contains("↓"), "long context shows scroll indicator before PgDn: " + t_l0.snapshot())
+  let _ = ui_tiny.handle(input::Event::Key(57355, 0, 1)) // PgDn
+  let _ = ui_tiny.handle(input::Event::Key(57355, 0, 1)) // PgDn again in case > 7 lines
+  let s_l1 = cellbuf::ScreenBuf::new(76, 20)
+  let t_l1 = tuitest::Terminal::new(76, 20)
+  ui_tiny.draw_card(s_l1, cellbuf::Rect::new(0, 0, 76, 20), long_msg)
+  let _ = t_l1.apply(s_l1.diff(true, 3))
+  qct_need(t_l1.snapshot().contains("仅预发"), "PgDn reveals tail 仅预发: " + t_l1.snapshot())
+
+  // R5-F1: 44x8 1-row context viewport steps 1 line per PgDn (never skips "仅限预发"),
+  // and full-width context line ending marker is not covered by " ↓".
+  let step_raw =
+  "{\"seq\":14,\"thread\":42,\"card\":{\"type\":\"questions\",\"questions\":[" +
+  "{\"question\":\"Rollout?\",\"context\":\"第一行\\n仅限预发\\n第三行\\n第四行\",\"allowText\":true,\"options\":[{\"label\":\"Go\"},{\"label\":\"Hold\"}]}" +
+  "]},\"decision\":{\"resolved\":false}}"
+  let step_msg = qct_json(step_raw)
+  ui_tiny.chat = qct_json("{\"thread\":{\"id\":42},\"messages\":[" + step_raw + "]}")
+  let _ = ui_tiny.open_card(step_msg)
+  let s_st0 = cellbuf::ScreenBuf::new(44, 8)
+  let t_st0 = tuitest::Terminal::new(44, 8)
+  ui_tiny.draw_card(s_st0, cellbuf::Rect::new(0, 0, 44, 8), step_msg)
+  let _ = t_st0.apply(s_st0.diff(true, 3))
+  qct_need(ui_tiny.card_meta_cap == 1, "44x8 meta_cap should be 1, got " + ui_tiny.card_meta_cap.to_string())
+  qct_need(t_st0.snapshot().contains("第一行") && t_st0.snapshot().contains("↓"), "44x8 shows line 0 + scroll arrow: " + t_st0.snapshot())
+  let _ = ui_tiny.handle(input::Event::Key(57355, 0, 1)) // single PgDn
+  let s_st1 = cellbuf::ScreenBuf::new(44, 8)
+  let t_st1 = tuitest::Terminal::new(44, 8)
+  ui_tiny.draw_card(s_st1, cellbuf::Rect::new(0, 0, 44, 8), step_msg)
+  let _ = t_st1.apply(s_st1.diff(true, 3))
+  qct_need(t_st1.snapshot().contains("仅限预发"), "single PgDn from 1-row viewport reaches line 1 仅限预发: " + t_st1.snapshot())
+
+  // Full-width line (pane_w=40 -> text width 35) ending with "尾Z" must stay visible alongside " ↓".
+  let full_line = "1234567890123456789012345678901234Z"
+  let full_raw =
+  "{\"seq\":15,\"thread\":42,\"card\":{\"type\":\"questions\",\"questions\":[" +
+  "{\"question\":\"Width?\",\"context\":\"" + full_line + "\\nsecond line\",\"allowText\":true,\"options\":[{\"label\":\"Go\"},{\"label\":\"Hold\"}]}" +
+  "]},\"decision\":{\"resolved\":false}}"
+  let full_msg = qct_json(full_raw)
+  ui_tiny.chat = qct_json("{\"thread\":{\"id\":42},\"messages\":[" + full_raw + "]}")
+  let _ = ui_tiny.open_card(full_msg)
+  let s_fw = cellbuf::ScreenBuf::new(44, 8)
+  let t_fw = tuitest::Terminal::new(44, 8)
+  ui_tiny.draw_card(s_fw, cellbuf::Rect::new(0, 0, 44, 8), full_msg)
+  let _ = t_fw.apply(s_fw.diff(true, 3))
+  let snap_fw = t_fw.snapshot()
+  qct_need(snap_fw.contains("↓") && snap_fw.contains("34Z"), "scroll arrow must not cover full-width tail 34Z: " + snap_fw)
+
+  // R5-F2: Shrinking from 44x8 to 44x6 while editing pauses paste/typing/Ctrl+Enter, keeps draft, shows tooSmall, allows Esc.
+  ui_tiny.chat = qct_json("{\"thread\":{\"id\":42},\"messages\":[" + tiny_raw + "]}")
+  let _ = ui_tiny.open_card(tiny_msg)
+  let s_ed0 = cellbuf::ScreenBuf::new(44, 8)
+  ui_tiny.draw_card(s_ed0, cellbuf::Rect::new(0, 0, 44, 8), tiny_msg)
+  let _ = ui_tiny.handle(input::Event::Key(110, 0, 1))
+  qct_need(ui_tiny.card_note_editing, "entered note editing at 44x8")
+  let _ = ui_tiny.handle(input::Event::Paste("keep".to_bytes()))
+  let s_ed1 = cellbuf::ScreenBuf::new(44, 6)
+  ui_tiny.draw_card(s_ed1, cellbuf::Rect::new(0, 0, 44, 6), tiny_msg)
+  qct_need(!ui_tiny.card_note_visible, "44x6 hides note row during editing")
+  let _ = ui_tiny.handle(input::Event::Paste("secret".to_bytes()))
+  let ctrl_acts = ui_tiny.handle(input::Event::Key(13, 4, 1))
+  qct_need(ctrl_acts.length() == 0, "Ctrl+Enter blocked while note row hidden")
+  qct_need(ui_tiny.card_notes[0] == "keep", "paste blocked while note row hidden: " + ui_tiny.card_notes[0])
+  qct_need(ui_tiny.card_notice == tui_words::tr("tui.ui.cards.tooSmall"), "shows tooSmall notice when editing hidden note")
+  let _ = ui_tiny.handle(input::Event::Key(27, 0, 1))
+  qct_need(!ui_tiny.card_note_editing && ui_tiny.overlay is Overlay::Card(_), "Esc still exits editing back to card")
+
+  // R5-F2: Pre-first-frame caps computed from self.cols/self.rows block blind '1' right after open_card.
+  let ui_pre = Workbench::new("cli")
+  ui_pre.mode = Mode::Ready
+  ui_pre.viewer = "lin@example.com"
+  ui_pre.cols = 44
+  ui_pre.rows = 5
+  ui_pre.target = Some(ChatTarget::{ station: "team/maple", thread: 42L, session: "s-pre" })
+  ui_pre.chat = qct_json("{\"thread\":{\"id\":42},\"messages\":[" + tiny_raw + "]}")
+  let _ = ui_pre.open_card(tiny_msg)
+  let _ = ui_pre.handle(input::Event::Key(49, 0, 1))
+  qct_need(ui_pre.card_answers[0].length() == 0, "pre-first-frame 44x5 blocks blind pick")
+
+  // R6-E1: Multi-account profile refresh (same account sub, different chat viewer email)
+  // must NOT call leave_workspace, overwrite chat.me.email viewer, or drop composer/card drafts.
+  let ui_ma = Workbench::new("cli")
+  let accs = qct_json("[{\"sub\":\"acc-a\",\"email\":\"alice@example.com\"},{\"sub\":\"acc-b\",\"email\":\"bob@example.com\"}]")
+  let _ = ui_ma.topic("accounts", qct_json("{}"), accs)
+  let _ = ui_ma.topic("workspaces", qct_json("{}"), qct_json("[{\"workspaces\":[{\"id\":\"ws-b\",\"name\":\"WS B\"}]}]"))
+  let _ = ui_ma.open_workspace("ws-b")
+  let _ = ui_ma.open_chat(ChatTarget::{ station: "ws/st-b", session: "s-b", thread: 30L })
+  let ma_raw =
+  "{\"seq\":5,\"thread\":30,\"card\":{\"type\":\"questions\",\"assignee\":\"bob@example.com\",\"questions\":[" +
+  "{\"question\":\"Ship?\",\"allowText\":true,\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]}" +
+  "]},\"decision\":{\"resolved\":false}}"
+  let ma_msg = qct_json(ma_raw)
+  let _ = ui_ma.update_chat(qct_json("{\"thread\":{\"id\":30},\"me\":{\"email\":\"bob@example.com\"},\"messages\":[" + ma_raw + "]}"))
+  ui_ma.composer.replace("my chat draft")
+  let _ = ui_ma.open_card(ma_msg)
+  let _ = ui_ma.handle(input::Event::Key(49, 0, 1))
+  let _ = ui_ma.handle(input::Event::Key(110, 0, 1))
+  let _ = ui_ma.handle(input::Event::Paste("card note draft".to_bytes()))
+  let _ = ui_ma.handle(input::Event::Key(27, 0, 1))
+  // Re-emit identical accounts list (e.g., avatar/profile refresh) -> must NOT drop workspace, viewer, or drafts.
+  let refresh_acts = ui_ma.topic("accounts", qct_json("{}"), accs)
+  qct_need(refresh_acts.length() == 0, "profile refresh with same account sub must not leave workspace")
+  qct_need(ui_ma.workspace == "ws-b", "workspace retained after profile refresh")
+  qct_need(ui_ma.viewer == "bob@example.com", "chat me.email viewer retained after accounts refresh, got: " + ui_ma.viewer)
+  qct_need(ui_ma.composer.text() == "my chat draft", "composer draft retained after profile refresh")
+  qct_need(ui_ma.card_notes[0] == "card note draft", "card note retained after profile refresh")
+  // Pressing Enter immediately after refresh must submit with the note intact.
+  let ma_sent = ui_ma.handle(input::Event::Key(13, 0, 1))
+  qct_need(ma_sent.length() == 1, "assignee=bob card still submits after accounts refresh")
+  match ma_sent[0] {
+    Action::CallOp(op, raw) => {
+      qct_need(op == "decision.answer", "submitted op is decision.answer")
+      match list(raw, "notes")[0] {
+        codec::Json::String(s) => qct_need(s == "card note draft", "submitted note preserved: " + s)
+        _ => panic("expected string note")
+      }
+    }
+    _ => panic("expected Action::CallOp")
+  }
+
+  // No-assignee card closes and clears state when update_chat switches me.email to another viewer.
+  let no_asgn_raw =
+  "{\"seq\":6,\"thread\":30,\"card\":{\"type\":\"questions\",\"questions\":[" +
+  "{\"question\":\"Open?\",\"allowText\":true,\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]}" +
+  "]},\"decision\":{\"resolved\":false}}"
+  let no_asgn_msg = qct_json(no_asgn_raw)
+  let _ = ui_ma.update_chat(qct_json("{\"thread\":{\"id\":30},\"me\":{\"email\":\"bob@example.com\"},\"messages\":[" + no_asgn_raw + "]}"))
+  let _ = ui_ma.open_card(no_asgn_msg)
+  let _ = ui_ma.handle(input::Event::Key(49, 0, 1))
+  let _ = ui_ma.handle(input::Event::Key(110, 0, 1))
+  let _ = ui_ma.handle(input::Event::Paste("bob draft".to_bytes()))
+  let _ = ui_ma.update_chat(qct_json("{\"thread\":{\"id\":30},\"me\":{\"email\":\"alice@example.com\"},\"messages\":[" + no_asgn_raw + "]}"))
+  qct_need(ui_ma.overlay is Overlay::None, "changing chat viewer closes open no-assignee card")
+  qct_need(ui_ma.card_answers.length() == 0 && ui_ma.card_notes.length() == 0, "changing chat viewer clears card state")
+
+  // Sign-out clears all card state.
+  let _ = ui_ma.open_card(no_asgn_msg)
+  let _ = ui_ma.topic("accounts", qct_json("{}"), qct_json("[]"))
+  qct_need(ui_ma.overlay is Overlay::None && ui_ma.card_answers.length() == 0 && ui_ma.card_notes.length() == 0, "logout clears all card state")
+
+  // R7: Markdown images inside context degrade cleanly to localized [图: alt] tags.
+  let cleaned_img = clean_card_images("对比 ![改前](before.png) 与 ![改后](after.png)")
+  qct_need(cleaned_img == "对比 [图: 改前] 与 [图: 改后]", "clean_card_images zh: " + cleaned_img)
+  let cleaned_no_alt = clean_card_images("附图 ![](dir/shot.png)")
+  qct_need(cleaned_no_alt == "附图 [图: shot.png]", "clean_card_images basename fallback: " + cleaned_no_alt)
+  // R8: CommonMark indented fence block stays verbatim without replacing image syntax.
+  let fenced_tui = "示例\n  ~~~\n![例](a.png)"
+  qct_need(clean_card_images(fenced_tui) == fenced_tui, "indented fence untouched in TUI: " + clean_card_images(fenced_tui))
+  // R9 Item #5: angle brackets, balanced parens with title, and protocol-relative URLs.
+  let cleaned_paren = clean_card_images("![改后](<shot (2).png>) ![图](shot_(2).png \"标题)\") ![远端](//cdn.example.org/a.png)")
+  qct_need(cleaned_paren == "[图: 改后] [图: 图] [图: 远端]", "R9 paren/title/proto-rel in TUI: " + cleaned_paren)
+  let cleaned_no_alt_proto = clean_card_images("![](//cdn.example.org/a.png)")
+  qct_need(cleaned_no_alt_proto == "[图: //cdn.example.org/a.png]", "R9 proto-rel no-alt preserved in TUI: " + cleaned_no_alt_proto)
+  // R10 Item #2: backslash-escaped ASCII punctuation in destinations.
+  let cleaned_esc = clean_card_images("![改后](shot_\\(2\\).png) ![](shot_\\(2\\).png) ![远端](\\/\\/cdn.example.org/a.png)")
+  qct_need(cleaned_esc == "[图: 改后] [图: shot_(2).png] [图: 远端]", "R10 escaped dest in TUI: " + cleaned_esc)
+}
+
+test "Step 3 P1: top-level card.quote and wrapped long card.context in chat_view and options/questions/text modals" {
+  let _ = tui_words::set_lang(tui_words::Lang::Zh)
+  let make_ui = fn(cols : Int, rows : Int) -> Workbench {
+    let ui = Workbench::new("cli")
+    ui.mode = Mode::Ready
+    ui.viewer = "lin@example.com"
+    ui.cols = cols
+    ui.rows = rows
+    ui.target = Some(ChatTarget::{ station: "team/maple", thread: 42L, session: "s-s3" })
+    ui
+  }
+  let quote_only_cases = [
+    ("options", "{\"seq\":31,\"thread\":42,\"text\":\"请确认发布范围\",\"card\":{\"type\":\"options\",\"title\":\"发布确认\",\"quote\":{\"ts\":\"10.1\",\"author\":\"Lin\",\"text\":\"只在预发启用\"},\"options\":[{\"label\":\"继续\"},{\"label\":\"暂缓\"}]},\"decision\":{\"resolved\":false}}"),
+    ("questions", "{\"seq\":32,\"thread\":42,\"text\":\"请确认发布范围\",\"card\":{\"type\":\"questions\",\"title\":\"发布确认\",\"quote\":{\"ts\":\"10.1\",\"author\":\"Lin\",\"text\":\"只在预发启用\"},\"questions\":[{\"question\":\"是否上线？\",\"options\":[{\"label\":\"继续\"},{\"label\":\"暂缓\"}]}]},\"decision\":{\"resolved\":false}}"),
+    ("text", "{\"seq\":33,\"thread\":42,\"text\":\"请确认发布范围\",\"card\":{\"type\":\"text\",\"title\":\"发布确认\",\"quote\":{\"ts\":\"10.1\",\"author\":\"Lin\",\"text\":\"只在预发启用\"},\"placeholder\":\"说明\"},\"decision\":{\"resolved\":false}}"),
+  ]
+  for pair in quote_only_cases {
+    let (kind, raw) = pair
+    let msg = qct_json(raw)
+    let ui = make_ui(76, 20)
+    ui.chat = qct_json("{\"thread\":{\"id\":42},\"messages\":[" + raw + "]}")
+    ui.history_dirty = true
+    let s_chat = cellbuf::ScreenBuf::new(76, 20)
+    let t_chat = tuitest::Terminal::new(76, 20)
+    ui.draw_chat(s_chat, cellbuf::Rect::new(0, 0, 76, 20))
+    let _ = t_chat.apply(s_chat.diff(true, 3))
+    let snap_chat = t_chat.snapshot()
+    qct_need(snap_chat.contains("发布确认") && snap_chat.contains("只在预发启用"), kind + " chat_view renders top-level title and quote: " + snap_chat)
+
+    let _ = ui.open_card(msg)
+    let s_mod = cellbuf::ScreenBuf::new(76, 20)
+    let t_mod = tuitest::Terminal::new(76, 20)
+    ui.draw_card(s_mod, cellbuf::Rect::new(0, 0, 76, 20), msg)
+    let _ = t_mod.apply(s_mod.diff(true, 3))
+    let snap_mod = t_mod.snapshot()
+    qct_need(snap_mod.contains("只在预发启用"), kind + " modal renders top-level card.quote: " + snap_mod)
+    if kind == "text" {
+      qct_need(snap_mod.contains("请确认发布范围"), "text modal keeps body text alongside top-level quote: " + snap_mod)
+    }
+  }
+
+  // Long 100+ char top-level card.context ending with "仅限金丝雀" readable via PgDn in both 44 and 76 columns.
+  let ctx_sb = StringBuilder::new()
+  for _ in 0..<12 { ctx_sb.write_string("发布影响面与回滚检查说明") }
+  ctx_sb.write_string("仅限金丝雀")
+  let long_ctx = ctx_sb.to_string()
+  let long_cases = [
+    ("options", "{\"seq\":41,\"thread\":42,\"text\":\"选一个\",\"card\":{\"type\":\"options\",\"title\":\"灰度\",\"context\":\"" + long_ctx + "\",\"options\":[{\"label\":\"执行\"},{\"label\":\"暂停\"}]},\"decision\":{\"resolved\":false}}"),
+    ("questions", "{\"seq\":42,\"thread\":42,\"text\":\"选一个\",\"card\":{\"type\":\"questions\",\"title\":\"灰度\",\"context\":\"" + long_ctx + "\",\"questions\":[{\"question\":\"是否灰度？\",\"options\":[{\"label\":\"执行\"},{\"label\":\"暂停\"}]}]},\"decision\":{\"resolved\":false}}"),
+    ("text", "{\"seq\":43,\"thread\":42,\"text\":\"选一个\",\"card\":{\"type\":\"text\",\"title\":\"灰度\",\"context\":\"" + long_ctx + "\",\"placeholder\":\"备注\"},\"decision\":{\"resolved\":false}}"),
+  ]
+  for pair in long_cases {
+    let (kind, raw) = pair
+    let msg = qct_json(raw)
+    for w in [44, 76] {
+      let h = 16
+      let ui = make_ui(w, h)
+      ui.chat = qct_json("{\"thread\":{\"id\":42},\"messages\":[" + raw + "]}")
+      let _ = ui.open_card(msg)
+      let mut found_tail = false
+      for page in 0..<12 {
+        let s = cellbuf::ScreenBuf::new(w, h)
+        let t = tuitest::Terminal::new(w, h)
+        ui.draw_card(s, cellbuf::Rect::new(0, 0, w, h), msg)
+        let _ = t.apply(s.diff(true, 3))
+        if t.snapshot().contains("仅限金丝雀") {
+          found_tail = true
+          break
+        }
+        if page == 0 {
+          qct_need(t.snapshot().contains("↓"), kind + " @" + w.to_string() + " shows scroll indicator: " + t.snapshot())
+        }
+        let _ = ui.handle(input::Event::Key(57355, 0, 1)) // PgDn
+      }
+      qct_need(found_tail, kind + " @" + w.to_string() + " PgDn reveals tail 仅限金丝雀")
+      // Card remains interactive and submittable after scrolling.
+      if kind == "options" {
+        let acts = ui.handle(input::Event::Key(49, 0, 1))
+        qct_need(acts.length() == 1, "options @" + w.to_string() + " submits after scrolling")
+      } else if kind == "questions" {
+        let _ = ui.handle(input::Event::Key(49, 0, 1))
+        let acts = ui.handle(input::Event::Key(13, 0, 1))
+        qct_need(acts.length() == 1, "questions @" + w.to_string() + " submits after scrolling")
+      } else {
+        let _ = ui.handle(input::Event::Paste("ok".to_bytes()))
+        let acts = ui.handle(input::Event::Key(13, 0, 1))
+        qct_need(acts.length() == 1, "text @" + w.to_string() + " submits after scrolling")
+      }
+    }
+  }
+}

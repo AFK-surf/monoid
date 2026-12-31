@@ -48,7 +48,7 @@ fn csb_kept(core : ClientCore, id : String, thread : Int, listed : Bool) -> Unit
   let marks = views::ViewerMarks::new("").with_member_index(core.workspace_members(CO_WS))
   let ctx = base_codec::json_stringify(base_codec::json_obj([
     ("name", base_codec::json_str("Station A")), ("swipe", base_codec::json_bool(true)), ("multi", base_codec::json_bool(false)),
-    ("me", base_codec::json_str("")), ("selves", base_codec::json_arr([])), ("archiveHint", base_codec::json_str("done")),
+    ("me", base_codec::json_str("")), ("sub", base_codec::json_str("")), ("selves", base_codec::json_arr([])), ("archiveHint", base_codec::json_str("done")),
     ("members", base_codec::json_str(marks.members_key)), ("thread", base_codec::json_int(thread)),
   ]))
   let key = if listed { store::LISTED_CHAT_KEY_PREFIX + core.lang + "/" + ctx } else { "k-" + id }

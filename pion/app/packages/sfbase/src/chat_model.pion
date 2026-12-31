@@ -162,12 +162,20 @@ pub struct Card {
   pub context : String
   pub context_md : Option[codec::Json]
   pub quote : Option[core_bus::TypedQuote]
+  pub question_context_mds : Array[Option[codec::Json]]
 }
 
 ///|
-/// Whether a conversational decision card carries its own heading, context, or quote.
+/// Whether a conversational decision card carries its own heading, context, quote,
+/// or per-question context/quote.
 pub fn card_has_context(c : Card) -> Bool {
-  c.title != "" || c.context != "" || c.quote is Some(_)
+  if c.title != "" || c.context != "" || c.quote is Some(_) { return true }
+  if c.questions is Some(qs) {
+    for q in qs.items {
+      if q.context.unwrap_or("") != "" || q.quote is Some(_) { return true }
+    }
+  }
+  false
 }
 
 ///|
@@ -297,8 +305,6 @@ pub struct Message {
   pub notice_link : Int
   pub notice_profile_action : String
   pub notice_proxy_action : String
-  pub notice_job_action : String
-  pub notice_job_id : String
   pub notice_software : Option[core_bus::TypedNoticeSoftware]
   pub notice_md : Option[codec::Json]
   pub notice_retry_session : String
@@ -361,9 +367,25 @@ pub fn message_of(m : codec::Json) -> Message {
   let made = message_of_typed(msg_typed_from_json(msg_without_trees(m)), Option::None)
   let notice = settings::field(Some(m), "notice")
   let card_raw = settings::field(Some(m), "card")
-  let card_out = match (made.card, settings::field(card_raw, "contextMd")) {
-    (Some(c), Some(md)) => Some(Card::{ ..c, context_md: Some(md) })
-    _ => made.card
+  let card_out = match made.card {
+    Some(c) => {
+      let next_ctx_md = match settings::field(card_raw, "contextMd") {
+        Some(md) => Some(md)
+        Option::None => c.context_md
+      }
+      let next_q_mds = match settings::field(card_raw, "questions") {
+        Some(codec::Json::Array(qs)) => {
+          let out : Array[Option[codec::Json]] = Array::with_capacity(qs.length())
+          for q in qs {
+            out.push(settings::field(Some(q), "contextMd"))
+          }
+          out
+        }
+        _ => c.question_context_mds
+      }
+      Some(Card::{ ..c, context_md: next_ctx_md, question_context_mds: next_q_mds })
+    }
+    Option::None => Option::None
   }
   Message::{ ..made, text: settings::text(Some(m), "text"), md: settings::field(Some(m), "md"), words: settings::field(Some(m), "words"), notice_md: settings::field(notice, "md"), notice_said: settings::text(notice, "said"), notice_said_md: settings::field(notice, "saidMd"), card: card_out }
 }
@@ -386,6 +408,20 @@ fn msg_without_trees(m : codec::Json) -> codec::Json {
   if collections::ordered_map_get_mapkey(o, "card") is Some(.Object(cd)) {
     let cdc = cd.copy()
     cdc.remove("contextMd")
+    if collections::ordered_map_get_mapkey(cd, "questions") is Some(.Array(qs)) {
+      let next_qs : Array[codec::Json] = Array::with_capacity(qs.length())
+      for q in qs {
+        match q {
+          codec::Json::Object(qo) => {
+            let qoc = qo.copy()
+            qoc.remove("contextMd")
+            next_qs.push(codec::Json::Object(qoc))
+          }
+          other => next_qs.push(other)
+        }
+      }
+      cdc.set("questions", codec::Json::Array(next_qs))
+    }
     c.set("card", codec::Json::Object(cdc))
   }
   codec::Json::Object(c)
@@ -847,15 +883,12 @@ pub fn chat_params(r : ChatRef) -> collections::OrderedMap[String, codec::Json] 
 /// `station` where it is on another station than the job's, a task run there for it): none where it is in none. A job
 /// row opens this, never a chat of the job's own station by the chat's id (2026-11-12: a task Studio ran for a chat on
 /// another station opened a chat Studio has not, waiting for good).
-pub fn job_chat(job : Option[codec::Json]) -> Option[ChatRef] {
-  let chat = settings::field(job, "chat")
-  let station = match settings::opt_text(chat, "station") {
-    Some(s) if s != "" => s
-    _ => settings::text(job, "station")
-  }
-  let session = settings::text(chat, "id")
-  if chat is Some(codec::Json::Object(_)) && station != "" && session != "" {
-    Some(ChatRef::{ station: station, session: session, title: settings::text(chat, "title"), station_name: "" })
+pub fn job_chat(job : Option[core_bus::TypedJob]) -> Option[ChatRef] {
+  guard job is Some(j) && j.chat is Some(c) else { return Option::None }
+  let cs = c.station.unwrap_or("")
+  let station = if cs != "" { cs } else { j.station.unwrap_or("") }
+  if station != "" && c.id != "" {
+    Some(ChatRef::{ station, session: c.id, title: c.title.unwrap_or(""), station_name: "" })
   } else {
     Option::None
   }
@@ -1327,53 +1360,33 @@ pub fn chat_jobs_summary_params(r : ChatRef) -> collections::OrderedMap[String, 
 /// Whether a chat has current web services, reading `hasServices` from a summary `chatJobs` payload, falling back to
 /// checking `service: true` items in a full payload, or `hasJobs` for legacy summary payloads before `hasServices`
 /// existed.
-pub fn chat_jobs_has_services(j : Option[codec::Json]) -> Bool {
-  match settings::field(j, "hasServices") {
-    Some(codec::Json::True) => true
-    Some(codec::Json::False) => false
-    _ => {
-      let list = settings::items(j, "jobs")
-      if list.length() > 0 {
-        for x in list {
-          if settings::flag(Some(x), "service") {
-            return true
-          }
-        }
-        false
-      } else {
-        // Legacy summary payload from an older core / replay trace before `hasServices` existed
-        settings::flag(j, "hasJobs")
-      }
+pub fn chat_jobs_has_services(j : Option[core_bus::TypedChatJobsView]) -> Bool {
+  guard j is Some(v) else { return false }
+  match v.has_services {
+    Some(b) => b
+    None => if v.jobs.items.length() > 0 {
+      for x in v.jobs.items { if x.service == Some(true) { return true } }
+      false
+    } else {
+      v.has_jobs == Some(true)
     }
   }
 }
 
 ///|
 /// Service-only alarm ("fail", "restart", or "") from a summary or full `chatJobs` payload.
-pub fn chat_jobs_service_alarm(j : Option[codec::Json]) -> String {
-  match settings::field(j, "serviceAlarm") {
-    Some(codec::Json::String(s)) => s
-    _ => {
-      let list = settings::items(j, "jobs")
-      if list.length() == 0 {
-        // Legacy summary payload (no `hasServices` and no `jobs` list): fall back to `alarm`
-        if settings::field(j, "hasServices") is Option::None {
-          return settings::text(j, "alarm")
-        }
-        return ""
+pub fn chat_jobs_service_alarm(j : Option[core_bus::TypedChatJobsView]) -> String {
+  guard j is Some(v) else { return "" }
+  match v.service_alarm {
+    Some(s) => s
+    None => {
+      if v.jobs.items.length() == 0 {
+        return if v.has_services is None { v.alarm.unwrap_or("") } else { "" }
       }
       let mut restart = false
-      for x in list {
-        if !settings::flag(Some(x), "service") {
-          continue
-        }
-        let tn = settings::text(Some(x), "tone")
-        if tn == "fail" {
-          return "fail"
-        }
-        if tn == "restart" {
-          restart = true
-        }
+      for x in v.jobs.items {
+        if x.service != Some(true) { continue }
+        match x.tone { Some("fail") => return "fail"; Some("restart") => restart = true; _ => () }
       }
       if restart { "restart" } else { "" }
     }
@@ -1383,16 +1396,13 @@ pub fn chat_jobs_service_alarm(j : Option[codec::Json]) -> String {
 ///|
 /// Count of current non-service background jobs (including watches and scheduled tasks) from a summary or full
 /// `chatJobs` payload.
-pub fn chat_jobs_background_count(j : Option[codec::Json]) -> Int {
-  match settings::field(j, "backgroundCount") {
-    Some(codec::Json::Number(n, _)) => n.to_int()
-    _ => {
+pub fn chat_jobs_background_count(j : Option[core_bus::TypedChatJobsView]) -> Int {
+  guard j is Some(v) else { return 0 }
+  match v.background_count {
+    Some(n) => n.to_int()
+    None => {
       let mut n = 0
-      for x in settings::items(j, "jobs") {
-        if !settings::flag(Some(x), "service") {
-          n += 1
-        }
-      }
+      for x in v.jobs.items { if x.service != Some(true) { n += 1 } }
       n
     }
   }

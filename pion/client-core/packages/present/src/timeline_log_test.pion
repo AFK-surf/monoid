@@ -172,7 +172,7 @@ fn tl_replay(steps : Array[(Int, Int)]) -> Option[prop::PropFailure] {
       return Some(prop::failure("activity", "differs from full pairing", step_index=i))
     }
     let card = match first { Some(c) => c; None => log.card(no_agent, empty, stations, lang) }
-    if !base_codec::json_eq(base_codec::json_arr(hw_arr(card, "latest")), base_codec::json_arr(recent_of(live, stations, lang))) {
+    if card.latest.items.to_array() != recent_of(live, stations, lang) {
       return Some(prop::failure("recent", "differs from a full card read", step_index=i))
     }
   }

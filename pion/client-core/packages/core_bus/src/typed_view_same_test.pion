@@ -588,3 +588,16 @@ test "drivePlace round-trips exact fields, omits None of, accepts null of, valid
     if same_view(Some(TypedView::DrivePlace(view)), Some(TypedView::DrivePlace(diff))) { panic("changed drivePlace equated") }
   }
 }
+
+test "rigs and devices typed views are sensitive, default omitted fields, and compare by equality" {
+  let min_rigs = "{\"locked\":false,\"app\":true,\"rigs\":[{\"id\":\"r1\",\"name\":\"Rig\",\"owner\":\"u1\",\"ownerEmail\":\"u@example.com\",\"mine\":true,\"vouched\":true}]}"
+  guard view_read("rigs", min_rigs) is Some(TypedView::Rigs(rv)) else { panic("minimal rigs rejected") }
+  if rv.personal != "none" || rv.rigs.items[0].owner_name != "" || rv.rigs.items[0].open { panic("rigs defaults wrong") }
+  if !view_is_sensitive(TypedView::Rigs(rv)) { panic("rigs must be sensitive") }
+  let (_, rt) = view_text(TypedView::Rigs(rv))
+  guard view_read("rigs", rt) is Some(rv2) && typed_view_same(TypedView::Rigs(rv), rv2) else { panic("rigs roundtrip") }
+  let dev = TypedView::Devices(TypedDevicesView::{ app: true, devices: Rows::of([]) })
+  if !view_is_sensitive(dev) { panic("devices must be sensitive") }
+  let (_, dt) = view_text(dev)
+  guard view_read("devices", dt) is Some(dev2) && typed_view_same(dev, dev2) else { panic("devices roundtrip") }
+}

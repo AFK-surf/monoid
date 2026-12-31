@@ -191,10 +191,10 @@ test "move archived: chats_here and chats_in_pages propagate DB errors and whole
   let paused : Map[String, String] = Map::new()
   paused.set("sl-1", "tok-1")
   let wait_ch : host_runtime::WaitChan[String] = host_runtime::WaitChan::new(1)
-  let resolved = h.resolve_scheduled_chat_keys(w, dir, box, "w1", "w1", "st-b", "lin@example.com", true, "", "", paused, [], Some(wait_ch))
+  let resolved = h.resolve_scheduled_chat_keys(w, dir, box, "w1", "w1", "st-b", "lin@example.com", true, "", "", paused, "op-arch-1", [], Some(wait_ch))
   ma_check(resolved.is_none(), "whole-move must abort before scheduler/move_rest when chats_here fails")
   match box.try_recv() {
-    Ok(Some(Request::ConnectsResume)) => ()
+    Ok(Some(Request::ConnectsResume(_))) => ()
     _ => panic("paused connects must receive Request::ConnectsResume on chats_here failure")
   }
   let ended_raw = match wait_ch.recv() { Some(s) => s; None => panic("expected wait_done payload") }

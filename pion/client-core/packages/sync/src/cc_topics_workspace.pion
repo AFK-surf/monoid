@@ -449,13 +449,13 @@ fn ClientCore::station_rows_of(self : ClientCore, ws : String, host : TopicHost)
 }
 
 /// The `accounts` topic.
-fn ClientCore::evaluate_accounts_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+fn ClientCore::evaluate_accounts_topic(self : ClientCore, id : Int64, _topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   if self.auth_store.accounts.length() > 0 {
-    return Some(protocol::CoreEvent::Value(id, views::project_accounts_topic(self.auth_store), None))
+    return Some(protocol::CoreEvent::View(id, core_bus::TypedView::Accounts(views::project_accounts_topic(self.auth_store))))
   }
   match views::project_accounts(self.db) {
-    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
-    sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+    sql::SqlResult::Ok(rows) => Some(protocol::CoreEvent::View(id, core_bus::TypedView::Accounts(rows)))
+    sql::SqlResult::Err(e) => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
 }
 

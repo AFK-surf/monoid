@@ -346,8 +346,8 @@ fn mf_told_by(db : sql_db::Db, owner : TurnOwner, run : Running, receipt : Batch
   }
 }
 
-let MF_TELLS_READ : ImmArray[String] = ["claude", "codex", "vibe", "mar"]
-let MF_TELLS_NOT : ImmArray[String] = ["agy", "devin", "grok", "dsh", "cursor", "copilot", "pi"]
+let MF_TELLS_READ : ImmArray[String] = ["claude", "codex", "copilot", "vibe", "mar"]
+let MF_TELLS_NOT : ImmArray[String] = ["agy", "devin", "grok", "dsh", "cursor", "pi"]
 
 test "message first: every runtime that takes a message into its turn has its calls moved once it has one" (w : World) {
   let dir = mf_dir(w, "{\"profiles\":[]}")
@@ -366,7 +366,7 @@ test "message first: every runtime that takes a message into its turn has its ca
       let _ = move_held_calls(w, owner, HOLDS_MESSAGE_MS)
       n = n + 1
       debug_assert(mf_said(said).contains("background as #" + n.to_string()) && owner.notices.moved.length() == n, runtime + ": moved")
-      if base_codec::string_in(MF_TELLS_READ, runtime) { mf_told_by(db, owner, run, if runtime == "codex" { BatchReceipt::Echo } else { BatchReceipt::Through }) }
+      if base_codec::string_in(MF_TELLS_READ, runtime) { mf_told_by(db, owner, run, if runtime == "codex" || runtime == "copilot" { BatchReceipt::Echo } else { BatchReceipt::Through }) }
       let (_, later) = mf_hold(owner, "station_task", mf_args("log", "k"))
       debug_assert(move_held_calls(w, owner, HOLDS_MESSAGE_MS) == -1L && mf_said(later) == "", runtime + ": a call after it was read")
     }
@@ -385,7 +385,7 @@ test "message first: a message read within the second moves nothing where the ag
     mf_give(run)
     mf_told_by(db, owner, run, BatchReceipt::Wrote)
     debug_assert(move_held_calls(w, owner, 100L) == HOLDS_MESSAGE_MS - 100L, runtime + ": due")
-    mf_told_by(db, owner, run, if runtime == "codex" { BatchReceipt::Echo } else { BatchReceipt::Through })
+    mf_told_by(db, owner, run, if runtime == "codex" || runtime == "copilot" { BatchReceipt::Echo } else { BatchReceipt::Through })
     debug_assert(move_held_calls(w, owner, HOLDS_MESSAGE_MS) == -1L && mf_said(said) == "", runtime + ": read")
   }
   engine.close()
@@ -406,7 +406,7 @@ test "message first: one refused moves nothing and takes nothing from one taken 
     let (_, held) = mf_hold(owner, "station_task", mf_args("log", "k"))
     mf_give(two)
     mf_told_by(db, owner, two, BatchReceipt::Wrote)
-    if runtime != "codex" { mf_told_by(db, owner, two, BatchReceipt::Through) }
+    if runtime != "codex" && runtime != "copilot" { mf_told_by(db, owner, two, BatchReceipt::Through) }
     mf_give(two)
     mf_told_by(db, owner, two, BatchReceipt::Rejected)
     let _ = move_held_calls(w, owner, HOLDS_MESSAGE_MS)

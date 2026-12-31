@@ -758,7 +758,7 @@ fn persist_accounts_doc(db : sql::Sql, core : sync::ClientCore) -> Unit {
   let _ = store::put_account_doc(
     db,
     "accounts",
-    base_codec::json_stringify(views::project_accounts_topic(core.auth_store)),
+    views::accounts_topic_json(core.auth_store),
   )
 }
 

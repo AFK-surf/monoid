@@ -1,0 +1,130 @@
+// 重新分配账号 where no other account can take the chat (limit_after.pion, `limit_waited_for`): one that met its limit goes
+// on by itself as its allowance is back, as the answer to the press says.
+
+import "base_codec"
+import "sql_db"
+import "station_drivers"
+import "station_jobs"
+import "station_sys"
+
+let LWF_NOW : Int64 = 1_800_000_000_000L
+let LWF_MONO : Int64 = 100L
+let LWF_HOUR : Int64 = 3_600_000L
+
+struct LwfRun {
+  dir : String
+  engine : SessionEngine
+  db : sql_db::Db
+  owner : TurnOwner
+  clock : ActorClock
+  told : Channel[String]
+}
+
+// A station with two accounts of one kind, `p1` and `p2` (`more`: what `p2`'s entry has besides), all launches recorded.
+fn lwf_run(w : World, name : String, more~ : String = "", body : (Scope, LwfRun) -> Unit) -> Unit {
+  station_sys::set_world(w)
+  let homes = scratch("limit-waited-for-homes-" + name)
+  let account = fn(id : String, more : String) -> String {
+    debug_assert(station_sys::mkdir_p(homes + "/" + id), "home of " + id)
+    "{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + homes + "/" + id + "\",\"enabled\":true,\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"}" + more + "}"
+  }
+  let (dir, engine, db) = rpf_station("limit-waited-for-" + name, "{\"language\":\"en\",\"profiles\":[" + account("p1", "") + "," + account("p2", more) + "]}")
+  let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+  let told : Channel[String] = Channel::new(8)
+  let clock = ActorClock::new(LWF_NOW, LWF_MONO)
+  let owner = TurnOwner::{ ..wt_test_owner(dir), port: 39998, hooks: Some(ActorHooks::{ clock: Some(clock), runner_launches: Some(launches), suppress_host_daemons: false }) }
+  scope(w, fn(s : Scope) -> Unit {
+    bpr_launcher(s, launches, told)
+    body(s, LwfRun::{ dir, engine, db, owner, clock, told })
+    launches.close()
+  })
+  engine.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(homes)
+}
+
+// Chat `key` on `p1`, whose last turn ended with `detail`, and 重新分配账号 pressed at that turn's notice.
+fn lwf_pressed(w : World, s : Scope, r : LwfRun, key : String, detail : String, pinned~ : Int = 0) -> Unit {
+  rpf_insert_session(r.db, r.dir, key, 1L, "p1", pinned)
+  jno_must_run(r.db, "INSERT INTO turns(id,session_key,thread,kind,profile,started_at,ended_at,outcome,detail,about_thread,about_n) VALUES('t1',?1,1,'message','p1',?2,?3,'failed',?4,1,2)", [base_codec::json_str(key), base_codec::json_int64(LWF_NOW - 1000L), base_codec::json_int64(LWF_NOW - 1L), base_codec::json_str(detail)])
+  match reassign_session(w, s, r.engine, r.db, r.owner, key, "{\"thread\":1,\"seq\":2}") {
+    Ok(_) => ()
+    Err((_, why)) => panic("the press refused: " + why)
+  }
+}
+
+// When `key` goes on by itself (-1: it does not).
+fn lwf_due_at(owner : TurnOwner, key : String) -> Int64 {
+  match owner.waiting.get(key) { Some(t) => t.due_mono_ms; None => -1L }
+}
+
+// What the waits that are due now begin.
+fn lwf_begun(w : World, s : Scope, r : LwfRun) -> Array[String] {
+  fire_due_waiting(w, s, r.engine, r.db, r.owner, r.clock.now_mono())
+  bpr_launched(r.told)
+}
+
+test "switch account, nobody else free: a chat that met its limit waits for it, over a restart too, and goes on" (w : World) {
+  lwf_run(w, "goes-on", fn(s, r) {
+    mad_seed_quota(r.db, "p1", 100, LWF_NOW + 2L * LWF_HOUR, LWF_NOW)
+    mad_seed_quota(r.db, "p2", 100, LWF_NOW + 3L * LWF_HOUR, LWF_NOW)
+    lwf_pressed(w, s, r, "s1", "limit:claude-opus-5-5: You've hit your limit" + WORDS_UNREAD)
+    debug_assert(cp_notices(r.db, "s1", "station.notice.reassignNone") == 1, "told that it goes on by itself")
+    let turn = ma_row(r.db, "SELECT * FROM turns WHERE id='t1'")
+    let detail = text_column(turn, "detail")
+    debug_assert(is_rate_limit_refill(turn) && detail.starts_with("rate_limit: You've hit your limit\n"), "a turn that met its limit: " + detail)
+    debug_assert(detail_retry_at_meta(detail) == Some(LWF_NOW + 2L * LWF_HOUR) && detail.ends_with(WORDS_UNREAD), "when it goes on and that its words were not read kept with it: " + detail)
+    debug_assert(lwf_due_at(r.owner, "s1") == LWF_MONO + 2L * LWF_HOUR && bpr_launched(r.told).length() == 0, "as its account's allowance is back")
+
+    let next = wt_test_owner(r.dir)
+    restore_waiting_timers(r.db, next, Map::new(), LWF_NOW + LWF_HOUR, 7L)
+    debug_assert(lwf_due_at(next, "s1") == 7L + LWF_HOUR, "the next process waits what is left: " + lwf_due_at(next, "s1").to_string())
+
+    r.clock.advance(2L * LWF_HOUR - 1L)
+    debug_assert(lwf_begun(w, s, r).length() == 0, "not before")
+    mad_seed_quota(r.db, "p1", 3, LWF_NOW + 7L * LWF_HOUR, r.clock.now_wall())
+    r.clock.advance(1L)
+    let begun = lwf_begun(w, s, r)
+    debug_assert(begun.length() == 1 && begun[0].contains(station_drivers::GO_ON_AFTER_REFILL) && begun[0].contains(READ_CHAT_FIRST), "goes on: " + begun.join("|"))
+    debug_assert(fo_session_profile(r.db, "s1") == "p1", "on its own account")
+  })
+}
+
+test "switch account, nobody else free: a chat whose own allowance came back since goes on in a minute" (w : World) {
+  lwf_run(w, "back", fn(s, r) {
+    mad_seed_quota(r.db, "p1", 3, LWF_NOW + 5L * LWF_HOUR, LWF_NOW)
+    mad_seed_quota(r.db, "p2", 100, LWF_NOW + 3L * LWF_HOUR, LWF_NOW)
+    lwf_pressed(w, s, r, "s1", "limit:claude-opus-5-5: You've hit your limit")
+    debug_assert(lwf_due_at(r.owner, "s1") == LWF_MONO + 60_000L, "in a minute: " + lwf_due_at(r.owner, "s1").to_string())
+    debug_assert(detail_retry_at_meta(text_column(ma_row(r.db, "SELECT detail FROM turns WHERE id='t1'"), "detail")) == Some(LWF_NOW + 60_000L), "and said so")
+    r.clock.advance(60_000L)
+    let begun = lwf_begun(w, s, r)
+    debug_assert(begun.length() == 1 && begun[0].contains(station_drivers::GO_ON_AFTER_REFILL), "goes on: " + begun.join("|"))
+  })
+}
+
+test "switch account, a chat pinned to its account: it waits for that one alone" (w : World) {
+  lwf_run(w, "pinned", fn(s, r) {
+    mad_seed_quota(r.db, "p1", 100, LWF_NOW + 2L * LWF_HOUR, LWF_NOW)
+    mad_seed_quota(r.db, "p2", 100, LWF_NOW + LWF_HOUR, LWF_NOW)
+    lwf_pressed(w, s, r, "s1", "limit:: You've hit your limit", pinned=1)
+    debug_assert(cp_notices(r.db, "s1", "station.notice.reassignPinned") == 1, "told that it stays, and goes on by itself")
+    debug_assert(lwf_due_at(r.owner, "s1") == LWF_MONO + 2L * LWF_HOUR, "not as the other's is back: " + lwf_due_at(r.owner, "s1").to_string())
+  })
+}
+
+test "switch account, the only other one full: the chat is queued for it, its own allowance if that comes first" (w : World) {
+  lwf_run(w, "full", more=",\"maxConcurrentSessions\":1", fn(s, r) {
+    mad_seed_quota(r.db, "p1", 100, LWF_NOW + 2L * LWF_HOUR, LWF_NOW)
+    mad_seed_quota(r.db, "p2", 10, LWF_NOW + 3L * LWF_HOUR, LWF_NOW)
+    r.owner.active.set("s-busy", nac_fake_running("p2", "s-busy", 9L))
+    lwf_pressed(w, s, r, "s1", "limit:claude-opus-5-5: You've hit your limit")
+    debug_assert(r.owner.failover.cap_queue.is_queued("s1"), "queued")
+    debug_assert(cp_notices(r.db, "s1", "station.notice.reassignNone") == 0 && fo_notices(r.db, "s1").length() == 2, "told of that one's place, not that nobody can take it")
+    debug_assert(lwf_due_at(r.owner, "s1") == LWF_MONO + 2L * LWF_HOUR, "its own allowance is waited for besides: " + lwf_due_at(r.owner, "s1").to_string())
+    let _ = r.owner.active.remove("s-busy")
+    debug_assert(deliver_pending(w, s, r.engine, r.db, r.owner).is_ok(), "looked at")
+    let begun = bpr_launched(r.told)
+    debug_assert(begun.length() == 1 && begun[0].contains(station_drivers::GO_ON_AFTER_SPENT) && fo_session_profile(r.db, "s1") == "p2", "goes on there as its place is free: " + begun.join("|"))
+  })
+}

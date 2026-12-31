@@ -3,7 +3,7 @@
 import { ulid } from "ulid";
 import { isAdmin } from "../admin";
 import { clock, nowSeconds } from "../auth";
-import { generateHubSigningSeed, hubKickUrl, hubPublicKeyFromSeed, normalizeHubUrl, signHubKickJwtWithSeed, validKeyHex } from "../grants";
+import { HUB_JWT_TTL_SEC, generateHubSigningSeed, hubKickUrl, hubPublicKeyFromSeed, normalizeHubUrl, signHubKickJwtWithSeed, validKeyHex } from "../grants";
 import {
   fetchHubIdentityKeys,
   hubIdentityOrigin,
@@ -13,6 +13,8 @@ import {
 } from "../hub-identity";
 import type { AdminHubConfig, AdminHubMode, HubPublicKeyEntry, WorkspaceTransportMode } from "../types";
 import type { DirectoryDb, DirectoryHost } from "./db";
+import { isCloudStationsExpired } from "./caps";
+import { canPlatformStationUseHub } from "./l4es";
 import { LIST, OUTBOX_MAX_DELAY, fail, parseTransportMode, type Row } from "./types";
 
 /** Previous ML-DSA-87 public key stays published for 24 h after rotation (2× the 12 h Hub JWT TTL). */
@@ -172,8 +174,9 @@ export class DirectoryHub {
     }
     if (needLookup.length === 0) return out;
     const hasOrg = this.#db.enterprise.hasOrgSchema;
+    const now = nowSeconds();
     const found = this.#db.rows(
-      `SELECT w.id, ${hasOrg ? "w.org" : "NULL AS org"}, w.max_members, w.max_stations, u.sub, u.email,
+      `SELECT w.id, ${hasOrg ? "w.org" : "NULL AS org"}, w.max_members, w.max_stations, w.cloud_stations, w.cloud_stations_expires_at, w.platform_hub_opt_in, u.sub, u.email,
          EXISTS (SELECT 1 FROM managed_stations WHERE workspace = w.id AND COALESCE(pool, 'workspace') != 'platform') AS has_managed
        FROM workspaces w
        LEFT JOIN users u ON u.sub = w.created_by
@@ -185,7 +188,8 @@ export class DirectoryHub {
         (hasOrg && w.org !== null) ||
         (w.max_members !== null && w.max_stations !== null) ||
         (w.sub !== null && isAdmin(this.#db.env, w.email as string, w.sub as string)) ||
-        Boolean(w.has_managed);
+        Boolean(w.has_managed) ||
+        (w.platform_hub_opt_in === 1 && typeof w.cloud_stations === "number" && w.cloud_stations > 0 && !isCloudStationsExpired(w, now));
       if (allowed) out.set(w.id as string, r.url);
     }
     return out;
@@ -459,21 +463,28 @@ export class DirectoryHub {
     return this.#host.managedWakeTarget(workspace, station);
   }
 
-  /** Toggles a workspace on or off the Hub allowlist (and optionally its org `transport_mode`) from the Admin Console, immediately pushing to stations & members. */
-  setWorkspaceHub(workspace: string, enabled: boolean, rawTransportMode?: unknown): { id: string; hub_enabled: boolean; transport_mode?: WorkspaceTransportMode } {
-    const ws = this.#db.one(`SELECT ${this.#db.enterprise.hasOrgSchema ? "org" : "NULL AS org"}, hub_enabled, transport_mode FROM workspaces WHERE id = ?`, workspace) ?? fail(404, "workspace_not_found");
+  /** Toggles a workspace on or off the Hub allowlist (and optionally its org `transport_mode` or `platform_hub_opt_in`) from the Admin Console, immediately pushing to stations & members. */
+  setWorkspaceHub(
+    workspace: string,
+    enabled: boolean | undefined,
+    rawTransportMode?: unknown,
+    platformHubOptIn?: boolean,
+  ): { id: string; hub_enabled: boolean; transport_mode?: WorkspaceTransportMode; platform_hub_opt_in?: boolean } {
+    const ws = this.#db.one(`SELECT ${this.#db.enterprise.hasOrgSchema ? "org" : "NULL AS org"}, hub_enabled, transport_mode, platform_hub_opt_in FROM workspaces WHERE id = ?`, workspace) ?? fail(404, "workspace_not_found");
     const parsedMode = rawTransportMode === undefined ? undefined : parseTransportMode(rawTransportMode);
     if (parsedMode === "hub_only" && !ws.org) fail(400, "transport_mode_requires_org");
     const prevHub = ws.hub_enabled === 1 ? 1 : null;
     const prevMode: "hub_only" | null = ws.transport_mode === "hub_only" ? "hub_only" : null;
-    const effectiveHub = enabled ? 1 : null;
+    const prevOptIn = ws.platform_hub_opt_in === 1 ? 1 : null;
+    const effectiveHub = enabled === undefined ? prevHub : (enabled ? 1 : null);
     const effectiveMode: "hub_only" | null = parsedMode !== undefined ? parsedMode : prevMode;
+    const effectiveOptIn = platformHubOptIn === undefined ? prevOptIn : (platformHubOptIn ? 1 : null);
     if (effectiveMode === "hub_only" && !this.urlForWorkspace(workspace, effectiveHub)) fail(409, "transport_mode_requires_hub");
-    const changed = prevHub !== effectiveHub || prevMode !== effectiveMode;
+    const changed = prevHub !== effectiveHub || prevMode !== effectiveMode || prevOptIn !== effectiveOptIn;
     if (parsedMode !== undefined) {
-      this.#db.run("UPDATE workspaces SET hub_enabled = ?, transport_mode = ? WHERE id = ?", effectiveHub, parsedMode, workspace);
+      this.#db.run("UPDATE workspaces SET hub_enabled = ?, transport_mode = ?, platform_hub_opt_in = ? WHERE id = ?", effectiveHub, parsedMode, effectiveOptIn, workspace);
     } else {
-      this.#db.run("UPDATE workspaces SET hub_enabled = ? WHERE id = ?", effectiveHub, workspace);
+      this.#db.run("UPDATE workspaces SET hub_enabled = ?, platform_hub_opt_in = ? WHERE id = ?", effectiveHub, effectiveOptIn, workspace);
     }
     if (changed) {
       this.hubChanged(workspace);
@@ -481,8 +492,9 @@ export class DirectoryHub {
     }
     return {
       id: workspace,
-      hub_enabled: enabled,
+      hub_enabled: effectiveHub === 1,
       ...(ws.org ? { transport_mode: effectiveMode === "hub_only" ? "hub_only" : "hybrid" } : {}),
+      ...(platformHubOptIn !== undefined || effectiveOptIn === 1 ? { platform_hub_opt_in: effectiveOptIn === 1 } : {}),
     };
   }
 
@@ -871,13 +883,29 @@ export class DirectoryHub {
     const row = this.#row();
     if (!row.url || row.mode === "off") fail(404, "hub_not_configured");
     const rows = this.#db.rows(
-      `SELECT m.workspace, w.hub_enabled
+      `SELECT m.workspace, w.hub_enabled, w.cloud_stations_expires_at
        FROM station_members m
        JOIN workspaces w ON w.id = m.workspace
        WHERE m.station = ? AND m.rig IS NULL${this.#db.enterprise.hasOrgSchema ? " AND m.access IS NOT 'oneway'" : ""}
        ORDER BY m.enrolled_at, m.rowid`,
       station,
     );
+    const isPlatform = Boolean(this.#db.one("SELECT 1 AS x FROM managed_stations WHERE station = ? AND pool = 'platform' LIMIT 1", station));
+    let expiresAt: number | undefined;
+    if (isPlatform) {
+      if (
+        rows.length !== 1
+        || !canPlatformStationUseHub(this.#db, rows[0]!.workspace as string, station, iat, (ws, hubEn) => Boolean(this.urlForWorkspace(ws, hubEn)))
+      ) {
+        fail(403, "hub_not_enabled");
+      }
+      const wsExpires = rows[0]!.cloud_stations_expires_at;
+      if (typeof wsExpires === "number") {
+        const capped = Math.min(iat + HUB_JWT_TTL_SEC, wsExpires);
+        if (capped <= iat) fail(403, "hub_not_enabled");
+        expiresAt = capped;
+      }
+    }
     const allowedUrls = this.urlsForWorkspaces(rows.map((r) => ({ id: r.workspace as string, hub_enabled: r.hub_enabled })));
     const enabled = this.#db.enterprise.hubStationWorkspaceFilter(rows.filter((r) => allowedUrls.has(r.workspace as string)));
     if (enabled.length === 0) fail(403, "hub_not_enabled");
@@ -887,6 +915,7 @@ export class DirectoryHub {
       keyId: row.key_id,
       iat,
       workspaces: enabled.map((r) => r.workspace as string),
+      ...(expiresAt !== undefined ? { expiresAt } : {}),
     };
   }
 }

@@ -202,6 +202,10 @@ pub fn ClientCore::set_viewer(
   if !str_arrays_equal_cc(self.viewer_marks.selves, next_selves) {
     viewer_changed = true
   }
+  let next_sub = if sub.length() > 0 { sub } else { self.viewer_marks.sub }
+  if self.viewer_marks.sub != next_sub {
+    viewer_changed = true
+  }
   if viewer_changed {
     self.events.set_viewer_email(next_me)
     self.events.set_viewer_selves(next_selves)
@@ -216,7 +220,7 @@ pub fn ClientCore::set_viewer(
       }
     }
     let prev = self.viewer_marks
-    self.viewer_marks = views::ViewerMarks::{ ..prev, me: next_me, selves: next_selves }
+    self.viewer_marks = views::ViewerMarks::{ ..prev, me: next_me, sub: next_sub, selves: next_selves }
     // Full row cache invalidation whenever viewer identity or Slack selves change.
     self.rows_memo = views::RowsMemo::new()
     self.clear_dirty_rows()
@@ -357,10 +361,10 @@ pub fn ClientCore::station_briefs_for_scope(
   }
 
   let seen_addrs : Map[String, Bool] = Map::new()
-  let mut has_self = false
 
   // 2. Bootstrap from Cloud `workspace.json` station roster and overlay any live `overview` fields.
-  let cloud_stations = match try_list_workspace_stations(self.db, ws_scope) {
+  let roster = try_list_workspace_stations(self.db, ws_scope)
+  let cloud_stations = match roster {
     Some(rows) => rows
     None => { incomplete(); [] }
   }
@@ -371,9 +375,6 @@ pub fn ClientCore::station_briefs_for_scope(
       continue
     }
     seen_addrs.set(addr, true)
-    if addr == self.station {
-      has_self = true
-    }
     match overview_by_addr.get(addr) {
       Some(doc) => {
         let sid = match j_opt_str(doc, "id") {
@@ -433,9 +434,6 @@ pub fn ClientCore::station_briefs_for_scope(
     if seen_addrs.get(addr).is_some() {
       continue
     }
-    if addr == self.station {
-      has_self = true
-    }
     let doc = match overview_by_addr.get(addr) {
       Some(j) => j
       None => base_codec::json_null()
@@ -465,8 +463,9 @@ pub fn ClientCore::station_briefs_for_scope(
     })
   }
 
-  // 4. Fallback to `self.station` ONLY for this workspace's own scope (never inject into another workspace!).
-  if is_own_scope && !has_self && !self.default_is_placeholder && self.can_read_station(self.station) {
+  // A local default can fill a missing roster. An empty roster already accounts for every station.
+  if roster.is_none() && is_own_scope && !self.default_is_placeholder &&
+  !overview_by_addr.contains(self.station) && self.can_read_station(self.station) {
     let self_in_scope = !self.station.contains("/") || prefix.length() == 0 || self.station.starts_with(prefix)
     if self_in_scope {
       let (is_online, offline_text, reconnecting_text) = link_state(self.station, self.station)

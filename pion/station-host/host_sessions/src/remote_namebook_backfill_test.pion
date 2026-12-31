@@ -1,0 +1,355 @@
+// Regression tests for remote/Hub Slack & Feishu NameBook persistence and backfill:
+// 1. Remote/Hub `userEmail` + `userName` (in both orders) persist `(name, email)` into team-keyed
+//    `slack-names.json` / connect-keyed `feishu-names.json` and survive cache invalidation so
+//    `outflowChats` exports resolved `creator.email` and `participants`.
+// 2. Already-bound historical users (`identities` row exists) whose NameBook lacks `(name, email)`
+//    are NOT skipped by `historical_user_actionable_skip`, covering both creators and `thread_people`
+//    participants, and once populated ARE skipped with 0 extra lookups.
+// 3. Missing or UID-identical `userName` NEVER writes raw UID as `name` into NameBook, records a
+//    bounded negative miss on `Ok(null)`/`Ok(UID)` (never on `PeerGone`), and recovers cleanly.
+// 4. Workspace/generation fences reject cross-workspace or stale-generation writes; merging
+//    preserves existing `picture`, `bot`, and `email` fields.
+// 5. NameBook updates emit `NameBookUpdated` / nudge `comma_bridge` (`{"all":true}`) so indexed
+//    threads re-export immediately without waiting for the hourly rebuild.
+
+import "base_codec"
+import "host_connects"
+import "host_mesh"
+import "host_runtime"
+import "host_shim"
+import "station_jobs"
+import "station_ops"
+import "station_store"
+import "station_sys"
+
+// Each redelivery case needs a fresh RPC. Invalidating the route keeps the previous name on disk.
+fn reset_feishu_name_for_next_lookup(dir : String, connect : String, expected : String) -> Unit {
+  let book = read_name_book_json(dir, "feishu")
+  let person = prop(prop(book, meta_person_key(connect, "ou_lin")), "person")
+  debug_assert(field(person, "name") == expected, "Feishu saved the previous name under its connection")
+  debug_assert(station_sys::unlink(dir + "/feishu-names.json"), "clear the test address book before the next lookup")
+}
+
+fn rnb_drain_has_namebook_updated(box : host_runtime::Mailbox[Request]) -> Bool {
+  let mut saw = false
+  while true {
+    match box.try_recv() {
+      Ok(Some(Request::NameBookUpdated)) => saw = true
+      Ok(Some(_)) => ()
+      _ => break
+    }
+  }
+  saw
+}
+
+test "remote_namebook: hub Slack userEmail + userName persist to team-keyed slack-names.json and survive restart in outflowChats" (w : World) {
+  station_sys::set_world(w)
+  let dir = ai_make_dir("rnb-hub-slack")
+  let db = ai_open_db(dir)
+  let ws = "ws-rnb-1"
+  let connect_id = "sl_hub@hub.ws-rnb-1"
+  let team_id = "T_RNB_1"
+  let described = base_codec::json_obj([
+    ("kind", base_codec::json_str("slack")),
+    ("workspace", base_codec::json_str(ws)),
+    ("team", base_codec::json_str(team_id)),
+  ])
+  debug_assert(remote_connect_learn(dir, connect_id, "@hub", described).is_ok(), "learn hub slack connect")
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", "{\"connects\":[]}".to_bytes(), mode=384), "write config.json")
+  remote_meta_invalidate(connect_id)
+
+  // Seed a Slack thread created by U_LIN with participant U_SAM.
+  debug_assert(db.exec(
+    "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, ws, token, created_by, created_at, last_active_at) VALUES " +
+    "('" + connect_id + ":C1:100.1', '" + connect_id + "', 'thread', 'claude', 'p1', '/w', '" + ws + "', 'tok1', 'slack:" + connect_id + ":U_LIN', 1000, 2000);" +
+    "INSERT INTO threads(id, surface, channel, thread_ts, title, created_by, created_at) VALUES " +
+    "(1, 'slack:" + team_id + "', 'C1', '100.1', 'Remote Slack Thread', 'slack:" + connect_id + ":U_LIN', 1000);" +
+    "INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES " +
+    "(1, '" + connect_id + ":C1:100.1', '" + connect_id + "', 1000);" +
+    "INSERT INTO thread_people(thread, author, first_n) VALUES " +
+    "(1, 'U_LIN', 1), (1, 'U_SAM', 2);" +
+    "INSERT INTO entries(thread, n, kind, author_kind, author, text, at) VALUES " +
+    "(1, 1, 'message', 'person', 'U_LIN', 'hello', 1000), " +
+    "(1, 2, 'message', 'person', 'U_SAM', 'reply', 1500);",
+  ).is_ok(), "seed thread")
+
+  let plane = host_mesh::PlaneInbox::new()
+  let pool = WaitPool::new(1, 8)
+  let owner = wt_test_owner(dir)
+  remote_meta_bind_runtime(dir, pool, Some(plane))
+  let gen = remote_meta_generation_of(connect_id)
+
+  // Order 1 (U_LIN): userEmail arrives BEFORE userName.
+  let job_email_lin = RemoteMetaLookupJob::{
+    stop: owner.stop,
+    plane: Some(plane),
+    data: dir,
+    ws: ws,
+    connect: connect_id,
+    op: "userEmail",
+    arg: "U_LIN",
+    gen: gen,
+    box: owner.box,
+  }
+  run_remote_meta_lookup_job_with(job_email_lin, fn(_st : String, _req : base_codec::Json) -> Result[base_codec::Json, String] {
+    Ok(base_codec::json_obj([("result", base_codec::json_str("Lin@Example.com"))]))
+  }, 3000L)
+  // Without a display name yet, slack-names.json MUST NOT write raw UID as name.
+  debug_assert(host_connects::namebook_known_person_info(dir, "slack", team_id, "U_LIN") is None, "must not write nameless or UID-named entry")
+  let resolved = match ai_drain_resolved(owner.box) {
+    Some(ev) => ev
+    None => panic("expected PlatformIdentityResolved for U_LIN")
+  }
+  // Actor handling PlatformIdentityResolved enqueues userName off-actor.
+  debug_assert(!remote_meta_ensure_namebook_for_email(owner.stop, dir, resolved.ws, resolved.connect, resolved.user, resolved.email, owner.box, 3000L), "not yet synchronous without userName")
+  let job_name_lin = match pool.queue.try_recv() {
+    Ok(Some(Job::RemoteMetaLookup(j))) => j
+    _ => panic("expected queued userName lookup for U_LIN")
+  }
+  debug_assert(job_name_lin.op == "userName" && job_name_lin.arg == "U_LIN", "queued job is userName for U_LIN")
+  run_remote_meta_lookup_job_with(job_name_lin, fn(_st : String, _req : base_codec::Json) -> Result[base_codec::Json, String] {
+    Ok(base_codec::json_obj([("result", base_codec::json_str("Lin"))]))
+  }, 3100L)
+  debug_assert(rnb_drain_has_namebook_updated(owner.box), "userName persisting email emits NameBookUpdated")
+  debug_assert(remote_meta_take_namebook_dirty(dir), "namebook dirty flag set for actor")
+  debug_assert(host_connects::namebook_known_person_info(dir, "slack", team_id, "U_LIN") == Some(("Lin", "lin@example.com")), "U_LIN persisted with name and lowercase email")
+
+  // Order 2 (U_SAM): userName arrives BEFORE userEmail.
+  let job_name_sam = RemoteMetaLookupJob::{
+    stop: owner.stop,
+    plane: Some(plane),
+    data: dir,
+    ws: ws,
+    connect: connect_id,
+    op: "userName",
+    arg: "U_SAM",
+    gen: gen,
+    box: owner.box,
+  }
+  run_remote_meta_lookup_job_with(job_name_sam, fn(_st : String, _req : base_codec::Json) -> Result[base_codec::Json, String] {
+    Ok(base_codec::json_obj([("result", base_codec::json_str("Sam"))]))
+  }, 3200L)
+  let _ = rnb_drain_has_namebook_updated(owner.box)
+  let _ = remote_meta_take_namebook_dirty(dir)
+  debug_assert(host_connects::namebook_known_person_info(dir, "slack", team_id, "U_SAM") == Some(("Sam", "")), "U_SAM name persisted before email")
+
+  let job_email_sam = RemoteMetaLookupJob::{
+    stop: owner.stop,
+    plane: Some(plane),
+    data: dir,
+    ws: ws,
+    connect: connect_id,
+    op: "userEmail",
+    arg: "U_SAM",
+    gen: gen,
+    box: owner.box,
+  }
+  run_remote_meta_lookup_job_with(job_email_sam, fn(_st : String, _req : base_codec::Json) -> Result[base_codec::Json, String] {
+    Ok(base_codec::json_obj([("result", base_codec::json_str("sam@example.com"))]))
+  }, 3300L)
+  debug_assert(rnb_drain_has_namebook_updated(owner.box), "userEmail merging into existing name emits NameBookUpdated")
+  debug_assert(host_connects::namebook_known_person_info(dir, "slack", team_id, "U_SAM") == Some(("Sam", "sam@example.com")), "U_SAM merged name and email")
+
+  // Simulate restart: wipe all in-memory remote_meta caches and read outflowChats straight from disk.
+  remote_meta_invalidate(connect_id)
+  let out = occ_direct(db, dir, ws, "{\"since\":0,\"limit\":10}", occ_words(station_ops::Lang::En), 4000L)
+  debug_assert(out.contains("\"lin@example.com\""), "outflowChats resolves creator email from slack-names.json after restart: " + out)
+  debug_assert(out.contains("\"sam@example.com\""), "outflowChats resolves participant email from slack-names.json after restart: " + out)
+
+  remote_meta_unbind_runtime(dir)
+  pool.stop()
+  plane.input.close()
+  remote_meta_invalidate(connect_id)
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "remote_namebook: already-bound historical creator and participant are backfilled and nudge comma_bridge" (w : World) {
+  station_sys::set_world(w)
+  let dir = ai_make_dir("rnb-bound-backfill")
+  let db = ai_open_db(dir)
+  let ws = "ws-rnb-2"
+  let connect_id = "sl_hub2@hub.ws-rnb-2"
+  let team_id = "T_RNB_2"
+  ai_write_cloud_and_seen(
+    dir,
+    ws,
+    "[{\"workspace\":\"" + ws + "\",\"sub\":\"sub-lin\",\"email\":\"lin@example.com\",\"role\":\"member\",\"last_seen\":1000},{\"workspace\":\"" + ws + "\",\"sub\":\"sub-sam\",\"email\":\"sam@example.com\",\"role\":\"member\",\"last_seen\":1000}]",
+  )
+  let described = base_codec::json_obj([
+    ("kind", base_codec::json_str("slack")),
+    ("workspace", base_codec::json_str(ws)),
+    ("team", base_codec::json_str(team_id)),
+  ])
+  debug_assert(remote_connect_learn(dir, connect_id, "@hub", described).is_ok(), "learn hub slack connect")
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", "{\"connects\":[]}".to_bytes(), mode=384), "write config.json")
+  remote_meta_invalidate(connect_id)
+
+  // Both users are ALREADY bound in `identities`, but `slack-names.json` is completely absent.
+  debug_assert(db.exec(
+    "INSERT INTO identities(viewer, slack_user, at) VALUES ('lin@example.com', 'U_BOUND_LIN', 500), ('sam@example.com', 'U_BOUND_SAM', 500);" +
+    "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, ws, token, created_by, created_at, last_active_at) VALUES " +
+    "('" + connect_id + ":C2:200.1', '" + connect_id + "', 'thread', 'claude', 'p1', '/w', '" + ws + "', 'tok2', 'slack:" + connect_id + ":U_BOUND_LIN', 1000, 2000);" +
+    "INSERT INTO threads(id, surface, channel, thread_ts, title, created_by, created_at) VALUES " +
+    "(1, 'slack:" + team_id + "', 'C2', '200.1', 'Already Bound Thread', 'slack:" + connect_id + ":U_BOUND_LIN', 1000);" +
+    "INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES " +
+    "(1, '" + connect_id + ":C2:200.1', '" + connect_id + "', 1000);" +
+    "INSERT INTO thread_people(thread, author, first_n) VALUES " +
+    "(1, 'U_BOUND_LIN', 1), (1, 'U_BOUND_SAM', 2);",
+  ).is_ok(), "seed bound thread")
+
+  let plane = host_mesh::PlaneInbox::new()
+  let pool = WaitPool::new(1, 16)
+  let owner = wt_test_owner(dir)
+  remote_meta_bind_runtime(dir, pool, Some(plane))
+  let events = open_member_events(dir, db, None)
+  let pub_fn = fn() -> Unit { () }
+
+  // 1) Neither bound user is skipped because slack-names.json is missing both.
+  debug_assert(!historical_user_actionable_skip(w, db, dir, 5000L, connect_id, "U_BOUND_LIN"), "already-bound creator not skipped when missing NameBook")
+  debug_assert(!historical_user_actionable_skip(w, db, dir, 5000L, connect_id, "U_BOUND_SAM"), "already-bound participant not skipped when missing NameBook")
+
+  // 2) Backfill queues userEmail lookups for BOTH creator and participant.
+  let queued = backfill_platform_identities(w, db, dir, owner, events, 5000L, pub_fn, filter_ws=Some(ws))
+  debug_assert(queued == 2, "expected 2 queued email lookups for already-bound creator + participant, got " + queued.to_string())
+
+  let jobs : Array[RemoteMetaLookupJob] = []
+  while true {
+    match pool.queue.try_recv() {
+      Ok(Some(Job::RemoteMetaLookup(j))) => jobs.push(j)
+      _ => break
+    }
+  }
+  debug_assert(jobs.length() == 2, "expected 2 userEmail jobs in WaitPool")
+  // Pre-seed userName for U_BOUND_LIN so bind_platform_users / ensure persists synchronously and nudges comma_bridge.
+  remote_meta_cache_put(connect_id, "userName", "U_BOUND_LIN", "Lin")
+  remote_meta_cache_put(connect_id, "userName", "U_BOUND_SAM", "Sam")
+  for j in jobs {
+    let em = if j.arg == "U_BOUND_LIN" { "lin@example.com" } else { "sam@example.com" }
+    run_remote_meta_lookup_job_with(j, fn(_st : String, _req : base_codec::Json) -> Result[base_codec::Json, String] {
+      Ok(base_codec::json_obj([("result", base_codec::json_str(em))]))
+    }, 5100L)
+  }
+  debug_assert(host_connects::namebook_known_person_info(dir, "slack", team_id, "U_BOUND_LIN") == Some(("Lin", "lin@example.com")), "bound creator backfilled to NameBook")
+  debug_assert(host_connects::namebook_known_person_info(dir, "slack", team_id, "U_BOUND_SAM") == Some(("Sam", "sam@example.com")), "bound participant backfilled to NameBook")
+
+  // 3) Once NameBook has (name, email), subsequent backfill skips both (0 extra lookups).
+  debug_assert(historical_user_actionable_skip(w, db, dir, 5200L, connect_id, "U_BOUND_LIN"), "populated creator is now skipped")
+  debug_assert(historical_user_actionable_skip(w, db, dir, 5200L, connect_id, "U_BOUND_SAM"), "populated participant is now skipped")
+  let queued2 = backfill_platform_identities(w, db, dir, owner, events, 5200L, pub_fn, filter_ws=Some(ws))
+  debug_assert(queued2 == 0, "second backfill queues 0 lookups")
+
+  // 4) Direct cached-email + cached-name backfill path inside bind_platform_users nudges comma_bridge.
+  let _ = station_sys::unlink(dir + "/slack-names.json")
+  remote_meta_invalidate(connect_id)
+  remote_meta_cache_put(connect_id, "userEmail", "U_BOUND_LIN", "lin@example.com")
+  remote_meta_cache_put(connect_id, "userName", "U_BOUND_LIN", "Lin")
+  let _ = owner.comma_bridge.take_moved()
+  let _ = bind_platform_users(
+    w,
+    db,
+    dir,
+    owner,
+    events,
+    5300L,
+    pub_fn,
+    [HistoricalPlatformUser::{ ws: ws, connect: connect_id, kind: "slack", user: "U_BOUND_LIN" }].to_imm(),
+  )
+  debug_assert(owner.comma_bridge.take_moved() == ["{\"all\":true}"], "synchronous NameBook backfill nudges comma_bridge")
+
+  remote_meta_unbind_runtime(dir)
+  pool.stop()
+  plane.input.close()
+  remote_meta_invalidate(connect_id)
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "remote_namebook: never writes UID as name, preserves picture/bot, and enforces ws/gen fences" (w : World) {
+  station_sys::set_world(w)
+  let dir = ai_make_dir("rnb-guards")
+  let ws = "ws-rnb-3"
+  let connect_id = "sl_hub3@hub.ws-rnb-3"
+  let team_id = "T_RNB_3"
+  let described = base_codec::json_obj([
+    ("kind", base_codec::json_str("slack")),
+    ("workspace", base_codec::json_str(ws)),
+    ("team", base_codec::json_str(team_id)),
+  ])
+  debug_assert(remote_connect_learn(dir, connect_id, "@hub", described).is_ok(), "learn hub slack connect")
+  remote_meta_invalidate(connect_id)
+
+  let plane = host_mesh::PlaneInbox::new()
+  let pool = WaitPool::new(1, 8)
+  let owner = wt_test_owner(dir)
+  remote_meta_bind_runtime(dir, pool, Some(plane))
+  let gen = remote_meta_generation_of(connect_id)
+
+  // 1) UID-identical userName is rejected, never persisted, and activates miss TTL (whereas PeerGone does not).
+  remote_meta_cache_put(connect_id, "userEmail", "U_NONAME", "alex@example.com")
+  let job_pg = RemoteMetaLookupJob::{
+    stop: owner.stop,
+    plane: Some(plane),
+    data: dir,
+    ws: ws,
+    connect: connect_id,
+    op: "userName",
+    arg: "U_NONAME",
+    gen: gen,
+    box: owner.box,
+  }
+  run_remote_meta_lookup_job_with(job_pg, fn(_st : String, _req : base_codec::Json) -> Result[base_codec::Json, String] { Err("PeerGone") }, 6000L)
+  debug_assert(!remote_name_miss_active(connect_id, "U_NONAME", 6001L), "PeerGone does not set userName miss TTL")
+
+  let job_uid = RemoteMetaLookupJob::{
+    stop: owner.stop,
+    plane: Some(plane),
+    data: dir,
+    ws: ws,
+    connect: connect_id,
+    op: "userName",
+    arg: "U_NONAME",
+    gen: gen,
+    box: owner.box,
+  }
+  run_remote_meta_lookup_job_with(job_uid, fn(_st : String, _req : base_codec::Json) -> Result[base_codec::Json, String] {
+    Ok(base_codec::json_obj([("result", base_codec::json_str("U_NONAME"))]))
+  }, 6100L)
+  debug_assert(host_connects::namebook_known_person_info(dir, "slack", team_id, "U_NONAME") is None, "UID-identical name never written to NameBook")
+  debug_assert(remote_name_miss_active(connect_id, "U_NONAME", 6101L), "UID-identical name sets bounded miss TTL")
+
+  let retry_at = 6100L + STARTER_EMAIL_MISS_TTL_MS
+  let _ = remote_meta_ensure_namebook_for_email(owner.stop, dir, ws, connect_id, "U_NONAME", "alex@example.com", owner.box, retry_at)
+  let retry = match pool.queue.try_recv() {
+    Ok(Some(Job::RemoteMetaLookup(j))) => j
+    _ => panic("a raw ID must not prevent a new name lookup after the miss expires")
+  }
+  run_remote_meta_lookup_job_with(retry, fn(_st : String, _req : base_codec::Json) -> Result[base_codec::Json, String] {
+    Ok(base_codec::json_obj([("result", base_codec::json_str("Alex"))]))
+  }, retry_at + 1L)
+  debug_assert(host_connects::namebook_known_person_info(dir, "slack", team_id, "U_NONAME") == Some(("Alex", "alex@example.com")), "the next lookup completes the address book")
+
+  // 2) Workspace mismatch and stale generation are rejected.
+  debug_assert(!remote_meta_persist_namebook(dir, "ws-other", connect_id, Some(gen), "U_ALEX", "userName", "Alex", 6200L), "wrong workspace refused")
+  debug_assert(!remote_meta_persist_namebook(dir, ws, connect_id, Some(gen + 99L), "U_ALEX", "userName", "Alex", 6200L), "stale generation refused")
+  debug_assert(host_connects::namebook_known_person_info(dir, "slack", team_id, "U_ALEX") is None, "rejected writes leave NameBook empty")
+
+  // 3) Merging email into an existing NameBook entry preserves picture and bot flag.
+  host_connects::namebook_note_person(dir, "slack", team_id, "U_PIC", "Alex", "", "https://example.com/a.png", 6200L, bot=true)
+  debug_assert(host_connects::namebook_note_remote_person(dir, "slack", team_id, "U_PIC", "", "alex@example.com", 6300L), "merge email into existing entry")
+  let raw = match station_sys::read_file_strict(dir + "/slack-names.json") {
+    Ok(b) => b.to_string()
+    Err(_) => panic("read slack-names.json")
+  }
+  debug_assert(raw.contains("\"https://example.com/a.png\""), "picture preserved: " + raw)
+  debug_assert(raw.contains("\"bot\":true"), "bot flag preserved: " + raw)
+  debug_assert(raw.contains("\"alex@example.com\""), "email merged: " + raw)
+  // Idempotent second write returns false.
+  debug_assert(!host_connects::namebook_note_remote_person(dir, "slack", team_id, "U_PIC", "Alex", "alex@example.com", 6400L), "identical write is a no-op")
+
+  remote_meta_unbind_runtime(dir)
+  pool.stop()
+  plane.input.close()
+  remote_meta_invalidate(connect_id)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

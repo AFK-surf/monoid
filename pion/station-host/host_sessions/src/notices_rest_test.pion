@@ -4,6 +4,7 @@
 
 import "base_codec"
 import "host_mesh"
+import "host_runtime"
 import "sql_db"
 import "station_store"
 import "station_sys"
@@ -130,9 +131,11 @@ fn nr_run(w : World, name : String, f : (Scope, NrChat) -> Unit, hourly~ : Bool 
 }
 
 fn NrChat::goes_by(self : NrChat, owner : TurnOwner) -> Unit {
+  let remote = rk_remote(self.w, self.engine, self.db, owner)
   self.owner = owner
   self.engine.owed.notices = Some(owner.notices)
-  self.remote = rk_remote(self.w, self.engine, self.db, owner)
+  self.remote = remote
+  owner.opener = Some(fn(turn : String, child : String, state : String, words : String) -> Unit { remote.tell_opener(turn, child, state, words) })
 }
 
 // The station's next process: killed, or (`handed`) with what the one before handed over.
@@ -220,7 +223,7 @@ fn NrChat::turn_over(self : NrChat, s : Scope, how : String) -> Unit {
   }
   let given = fn(s : Option[Scope]) -> Unit { if let Some(s) = s { sched_must(deliver_pending(self.w, s, self.engine, self.db, owner).is_ok(), "given") } }
   let _ = actor_handle_ended_with(Some(self.w), Some(s), self.engine, self.db, owner, "chat", turn, why, self.dir, now, self.clock.now_mono(), fail_kind=kind, on_stopping=fn(s : Option[Scope], run : Running) -> Unit {
-    sched_must(finish_stopped(self.w, self.engine, self.db, self.dir, "chat", turn).is_ok(), "stopped")
+    sched_must(finish_stopped(self.w, self.engine, self.db, self.dir, "chat", turn, say=!owner.failover.turn_ends.take_stop_told("chat", turn)).is_ok(), "stopped")
     given(s)
   }, on_finished=given)
 }
@@ -408,7 +411,9 @@ test "notices rest: one stopped with no turn to end rests from then on, once: wh
         sched_must(compact_chat(w, s, engine, db, owner, "chat").is_ok() && bpr_launched(chat.launched).length() == 1, at)
       } else {
         r2_seed_turn(db, "chat", "t1", "p1", "message", chat.clock.now_wall() - 1000L)
+        owner.failover.owed = engine.owed
         owner.failover.handoff_in_flight.set("chat", 1L)
+        owner.failover.handoff_cancels.set("chat", (1L, host_runtime::CancelToken::new()))
         owner.failover.handoff_rate_limit_runs.set("chat", HandoffParkedRun::{ token: 1L, run: r2_make_run("p1", "t1", ["p1"]), leaving_id: "", tried: [], on_start: None })
       }
       chat.told("the build", "c1")
@@ -674,8 +679,10 @@ test "notices rest: written to an agent that went, its chat stopped before what 
 
 test "notices rest: with the words of what a failed turn had not read as its chat is stopped, that begins nothing once they are" (w : World) {
   nr_run(w, "no words", fn(s : Scope, chat : NrChat) -> Unit {
-    // (written into the turn by the process before, so its words are read only as it is told again; a message by this one)
+    // (written into the turn by the process before, its words not to be read as this one started: they are only as it is told
+    // again; a message by this one)
     chat.has(s, "adopted", false, "the build", fn() -> Unit { chat.told("the build", "") })
+    for n in chat.owner.notices.given.get("chat").unwrap_or([]) { if n.kept is Some(k) { n.text = ""; k.text_loaded = false } }
     chat.says(20L, "from lin")
     sched_must(pt_deliver(w, chat.db, chat.owner, "chat", [], [], chat.clock.now_wall()).is_ok(), "steered")
     jno_must_run(chat.db, "CREATE TEMP VIEW station_notices AS SELECT id,json('') AS text FROM main.station_notices", [])

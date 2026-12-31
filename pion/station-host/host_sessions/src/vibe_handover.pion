@@ -94,9 +94,10 @@ fn with_vibe_handover_refs(db : sql_db::Db, owner : TurnOwner, handed : Map[Stri
             }
             // Keep the legacy unread marks below. New hosts also need the uncommitted
             // input for each delivery so that a read after takeover commits it once.
-            if vpr_count > 0 && vpr_count == run.queue.written.length() {
+            let unread = run.queue.unread()
+            if vpr_count > 0 && vpr_count == unread.length() {
               let refs : Array[base_codec::Json] = []
-              for b in run.queue.written {
+              for b in unread {
                 let fields : Array[(String, base_codec::Json)] = []
                 vibe_pending_fields(fields, b.pending)
                 refs.push(base_codec::json_obj(fields))
@@ -157,8 +158,7 @@ fn restore_vibe_handover_refs(said_json : base_codec::Json, turn : String) -> (O
     return (None, 0, has_vpr, unread_marks)
   }
   let direct_ack = match prop(vif, "directAck") { Num(d, _) => d.to_int(); _ => 0 }
-  let has_pending = prop(vif, "deliveries") is Arr(_) || prop(vif, "noticesUpto") is Num(_, _) || prop(vif, "choices") is Arr(_) || prop(vif, "widgets") is Arr(_) || prop(vif, "moved") is Bool(_)
-  if !has_pending {
+  if !vibe_flight_holds(vif) {
     return (None, direct_ack, has_vpr, unread_marks)
   }
   let pi = vibe_pending_from_fields(vif, turn)
@@ -181,6 +181,115 @@ fn is_bridged_vibe_runner(runners : String, id : String) -> Bool {
   }
 }
 
+// Whether what was in flight as the station went is of its chat: the station's own reminder says none of these.
+fn vibe_flight_holds(vif : base_codec::Json) -> Bool {
+  prop(vif, "deliveries") is Arr(_) || prop(vif, "choices") is Arr(_) || prop(vif, "widgets") is Arr(_) || prop(vif, "moved") is Bool(_)
+}
+
+// What Vibe was written and has yet to read, under the name each went by. None: the station before did not say it of each.
+fn vibe_handed_inputs(agent : base_codec::Json) -> Option[Array[(String, base_codec::Json)]] {
+  let ids = match prop(agent, "vibePendingReads") { Arr(xs) => xs; _ => [] }
+  let said = match prop(agent, "vibeWrittenInputs") { Arr(xs) => xs; _ => [] }
+  let refs = if said.length() == 0 && ids.length() == 1 { vibe_only_input(agent) } else { said }
+  if refs.length() != ids.length() { return None }
+  let out : Array[(String, base_codec::Json)] = []
+  for i, ref in refs { out.push((field(ids[i], "id"), ref)) }
+  Some(out)
+}
+
+// Of the only one Vibe has, a station from before that had it from another says no more than which messages are unread.
+// Empty: not even that (the station's own reminder).
+fn vibe_only_input(agent : base_codec::Json) -> Array[base_codec::Json] {
+  let ds : Array[base_codec::Json] = []
+  for b in (match prop(agent, "vibeSteerBatches") { Arr(xs) => xs; _ => [] }) {
+    if b is Arr(entries) { for e in entries { ds.push(base_codec::json_obj([("thread", prop(e, "thread")), ("n", prop(e, "n")), ("letter", prop(e, "apart"))])) } }
+  }
+  if ds.length() == 0 { [] } else { [base_codec::json_obj([("deliveries", base_codec::json_arr(ds))])] }
+}
+
+// Before the name of a write that Vibe said it read, where the store took no note of that (`HandedNotice::write`).
+let WRITE_READ : String = "read "
+
+// The write by which Vibe has the station's notice numbered `id`, "" none.
+fn Running::vibe_write_of(self : Running, id : Int64) -> String {
+  let q = self.queue
+  if !q.enabled || q.apart { return "" }
+  for b in q.written { if id > b.notices_after && id <= b.pending.notices_upto { return if q.was_read(b.seq) { WRITE_READ + b.id } else { b.id } } }
+  match self.pending { Some(p) if id > q.notices_after && id <= p.notices_upto => q.id; _ => "" }
+}
+
+// Whether Vibe was written `name` and has yet to read it.
+fn Running::vibe_has(self : Running, name : String) -> Bool {
+  if name == "" { return false }
+  for b in self.queue.written { if b.id == name { return true } }
+  self.pending.is_some() && self.queue.id == name
+}
+
+// What a leader is owed that the process before said its Vibe has, which it has yet to read, said so to the next in `told`:
+// none of it waits here (`pending_notices`).
+fn vibe_owed_on(owner : TurnOwner, told : Map[String, Array[HandedNotice]]) -> Unit {
+  for h in owner.notices.had {
+    if !(owner.active.get(h.key) is Some(r) && r.vibe_has(h.note.write)) { continue }
+    let all = [h.note]
+    for x in told.get(h.key).unwrap_or([]) { all.push(x) }
+    told.set(h.key, all)
+  }
+}
+
+// Of what the process before had told session `key` (`handed`), those that Vibe has by a write it has yet to read
+// (`restore_vibe_queue`) wait for that here as they did there: what comes of the write, read, refused or cut off, comes of
+// them, and one let go of meanwhile is told no more (what `key` is owed as a leader: owed_written.pion). Answers the
+// others. A process numbers its notices for itself, a write having those in a row: these are numbered as they went out,
+// and whatever else waits after them, yet to be given.
+fn vibe_notices_again(db : sql_db::Db, owner : TurnOwner, key : String, handed : Array[HandedNotice], at : Int64) -> Array[HandedNotice] {
+  let run = match owner.active.get(key) { Some(r) => r; None => return handed }
+  let (q, notices, had) = (run.queue, owner.notices, owner.notices.had.length())
+  let theirs : Array[HandedNotice] = []
+  let rest : Array[HandedNotice] = []
+  for x in handed {
+    if run.vibe_has(x.write) {
+      if notices.owed_unread(x) { notices.had.push(OwedHad::{ key, turn: run.turn, note: x, at }) } else { theirs.push(x) }
+    } else if x.write.starts_with(WRITE_READ) {
+      let name = x.write.slice(WRITE_READ.length(), x.write.length())
+      if x.owed_id() == "" { notices.left_with(key, [notices.unread_again(key, HandedNotice::{ ..x, write: name }, run.turn, at)]) } else { rest.push(x) }
+      let _ = owed_read_named(db, notices, key, run.turn, name, at, numbered=true)
+    } else { rest.push(x) }
+  }
+  if notices.had.length() > had && notices.lacks_had(db, key) { notices.unsaved_had = Some(db) }
+  if theirs.length() == 0 { return rest }
+  let by_write : Map[String, Array[InboxNotice]] = Map::new()
+  for x in theirs { notes_of(by_write, x.write).push(notices.unread_again(key, x, run.turn, at)) }
+  let all : Array[InboxNotice] = []
+  let numbered = fn(notes : Array[InboxNotice]) -> Unit { for n in notes { notices.serial += 1L; n.id = notices.serial; all.push(n) } }
+  let with_its = fn(p : PendingInput, name : String) -> PendingInput {
+    let mine = by_write.get(name).unwrap_or([])
+    numbered(mine)
+    let upto = if mine.length() > 0 { notices.serial } else { 0L }
+    PendingInput::{ ..p, notices_upto: upto, newest: newest_through(p.newest, upto) }
+  }
+  for i in 0..<q.written.length() {
+    let (b, after) = (q.written[i], notices.serial)
+    q.written[i] = WrittenInput::{ ..b, notices_after: after, pending: with_its(b.pending, b.id) }
+  }
+  if run.pending is Some(p) {
+    q.notices_after = notices.serial
+    run.pending = Some(with_its(p, q.id))
+  }
+  numbered(notices.pending.get(key).unwrap_or([]))
+  notices.pending.set(key, all)
+  notices.save_kept()
+  rest
+}
+
+// `newest` of an input (`InputBatch::newest`) with its notices as they are numbered here. One that a station from before
+// did not say is its turn's name: it stays.
+fn newest_through(newest : String, upto : Int64) -> String {
+  let mut comma = -1
+  for i in 0..<newest.length() { if newest[i] == 44 { comma = i } }
+  if comma < 0 { newest } else { newest.slice(0, comma + 1) + upto.to_string() + "]" }
+}
+
+// (Of the station's own notices with it nothing: each says itself by which write it went, `noticeWrites`.)
 fn vibe_pending_fields(vfields : Array[(String, base_codec::Json)], pi : PendingInput) -> Unit {
   let ds : Array[base_codec::Json] = []
   for m in pi.deliveries {
@@ -195,7 +304,6 @@ fn vibe_pending_fields(vfields : Array[(String, base_codec::Json)], pi : Pending
     ws.push(base_codec::json_arr([base_codec::json_str(w.0), base_codec::json_str(w.1)]))
   }
   vfields.push(("deliveries", base_codec::json_arr(ds)))
-  vfields.push(("noticesUpto", sql_db::int64_to_json(pi.notices_upto)))
   vfields.push(("choices", base_codec::json_arr(cs)))
   vfields.push(("widgets", base_codec::json_arr(ws)))
   vfields.push(("moved", base_codec::json_bool(pi.moved)))
@@ -233,26 +341,23 @@ fn vibe_pending_from_fields(vif : base_codec::Json, turn : String) -> PendingInp
     }
     _ => ()
   }
-  let notices_upto = match prop(vif, "noticesUpto") { Num(d, repr) => sql_db::parse_int64_strict(repr).unwrap_or(d.to_int64()); _ => 0L }
   let moved = prop(vif, "moved") is Bool(true)
   let newest_raw = field(vif, "newest")
   let newest = if newest_raw != "" { newest_raw } else { turn }
-  let pi = PendingInput::{ deliveries: deliveries, notices_upto: notices_upto, choices: choices, widgets: widgets, moved: moved, newest: newest, deferred_marks: [] }
-  pi
+  PendingInput::{ deliveries: deliveries, notices_upto: 0L, choices: choices, widgets: widgets, moved: moved, newest: newest, deferred_marks: [] }
 }
 
 // Rebase both sides of the mailbox on the same FIFO. Without matching refs,
 // retain the old aggregate unread guard until the old runner drains it.
 fn restore_vibe_queue(run : Running, agent : base_codec::Json) -> Unit {
-  match (prop(agent, "vibePendingReads"), prop(agent, "vibeWrittenInputs")) {
-    (Arr(ids), Arr(refs)) if refs.length() > 0 && ids.length() == refs.length() => {
-      for ref in refs {
-        run.queue.seq += 1
-        run.queue.written.push(WrittenInput::{ seq: run.queue.seq, notices_after: run.queue.notices_given(), pending: vibe_pending_from_fields(ref, run.turn), text: "", id: "" })
-      }
-      if run.pending.is_some() { run.queue.seq += 1 }
-      run.refresh_unread()
-    }
-    _ => ()
+  let inputs = match vibe_handed_inputs(agent) { Some(xs) => xs; None => return }
+  for x in inputs {
+    run.queue.seq += 1
+    run.queue.written.push(WrittenInput::{ seq: run.queue.seq, notices_after: 0L, pending: vibe_pending_from_fields(x.1, run.turn), text: "", id: x.0 })
   }
+  if run.pending.is_some() {
+    run.queue.seq += 1
+    run.queue.id = field(prop(agent, "vibeInFlight"), "id")
+  }
+  run.refresh_unread()
 }

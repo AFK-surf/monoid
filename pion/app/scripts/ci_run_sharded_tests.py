@@ -370,14 +370,17 @@ def variant_reach_name(vkey: tuple[tuple[str, str], ...]) -> str:
     return "__".join(parts) + ".json"
 
 
+REACH_SNAP_FORMATS = ("reach-snap-v1", "reach-snap-v2")
+
+
 def _load_verified_reach_snap(path: str) -> dict | None:
-    """Return a parsed reach-snap-v1 snapshot if valid and verified, else None (fail closed)."""
+    """Return a parsed reach-snap-v1/v2 snapshot if valid and verified, else None (fail closed)."""
     try:
         with open(path, "rb") as f:
             snap = json.loads(f.read())
     except (OSError, ValueError):
         return None
-    if not isinstance(snap, dict) or snap.get("format") != "reach-snap-v1":
+    if not isinstance(snap, dict) or snap.get("format") not in REACH_SNAP_FORMATS:
         return None
     if snap.get("verified") is not True:
         return None
@@ -426,8 +429,8 @@ def _write_verified_reach_snap(
     verified baseline, strictly omitting tests outside the pass selection and isolated reruns)."""
     with open(raw_snap_path, "rb") as f:
         snap = json.loads(f.read())
-    if not isinstance(snap, dict) or snap.get("format") != "reach-snap-v1":
-        raise ValueError("raw snapshot is not reach-snap-v1")
+    if not isinstance(snap, dict) or snap.get("format") not in REACH_SNAP_FORMATS:
+        raise ValueError("raw snapshot is not reach-snap-v1 or reach-snap-v2")
     pkgs = snap.get("packages")
     if not isinstance(pkgs, list) or len(pkgs) != 1 or not isinstance(pkgs[0], dict):
         raise ValueError("raw snapshot must contain exactly 1 package")
@@ -445,14 +448,12 @@ def _write_verified_reach_snap(
     if missing:
         raise ValueError(f"raw snapshot missing {len(missing)} passed/skipped test(s): {missing[:5]}")
     promoted = {
-        "format": "reach-snap-v1",
+        "format": snap["format"],
         "hash_mode": snap.get("hash_mode"),
         "verified": True,
         "packages": [
             {
-                "package": pkg["package"],
-                "stable_id": pkg["stable_id"],
-                "env_fp": pkg["env_fp"],
+                **pkg,
                 "tests": filtered_tests,
             }
         ],
@@ -985,12 +986,12 @@ def _main_impl() -> int:
     ap.add_argument(
         "--affected-from-dir",
         default=None,
-        help="Optional directory of per-define-variant verified reach-snap-v1 snapshots to skip unchanged tests",
+        help="Optional directory of per-define-variant verified reach-snap-v1/v2 snapshots to skip unchanged tests",
     )
     ap.add_argument(
         "--write-reach-dir",
         default=None,
-        help="Optional directory to write per-define-variant verified reach-snap-v1 snapshots after all selected passes succeed",
+        help="Optional directory to write per-define-variant verified reach-snap-v1/v2 snapshots after all selected passes succeed",
     )
     args = ap.parse_args()
 

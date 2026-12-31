@@ -250,6 +250,7 @@ pub fn weixin_process_poll_batch_checked(
       from_bot: false,
       open_thread_id: "",
       message_position: "",
+      card_choices: [],
     }
     if !is_current() {
       return Err("weixin binding was replaced")
@@ -380,6 +381,7 @@ pub fn run_weixin_worker(
             from_bot: false,
             open_thread_id: "",
             message_position: "",
+            card_choices: [],
           }
           if !inbound.send(move stamped) { return false }
           match ack_ch.recv() {

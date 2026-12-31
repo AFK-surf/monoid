@@ -3471,10 +3471,10 @@ fn tool_body_node(v : view::View, src : sfbase::Source, station : String, key : 
 /// 600, the rest ·. A plan call's in the history, and an agent's checklist in the panel of its work (agent_work_node):
 /// a row each by its place in the list, its mark and words as its item says them now, one more or less coming and
 /// going as the list changes (View::each).
-fn plan_node(v : view::View, list : () -> Array[codec::Json]) -> Unit {
+fn plan_node(v : view::View, list : () -> Array[core_bus::TypedCardStep]) -> Unit {
   steps_box_node(v, tool_plan(), fn(p) {
     p.each(fn() { collections::arr_mapi(list(), fn(i, it) { (i, it) }) }, fn(x) { x.0 }, fn(row, item) {
-      let status = fn() { settings::text(Some(item.get().1), "status") }
+      let status = fn() { item.get().1.status }
       let words = fn() {
         match status() {
           "completed" => tool_plan_done
@@ -3511,7 +3511,7 @@ fn plan_node(v : view::View, list : () -> Array[codec::Json]) -> Unit {
           w.grow(.Is(1.0), loc="src/sfpages/history_steps_node.mbt:3697:11-3697:26@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/history_steps_node.mbt:3697:11-3697:47@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/history_steps_node.mbt:3697:11-3697:72@stillfail") |> ignore
           w.box(fn(x) {
             x
-            .words_runs(.By(fn() { [text::span(settings::text(Some(item.get().1), "text"), strike=status() == "completed")] }), loc="src/sfpages/history_steps_node.mbt:3699:13-3700:117@stillfail")
+            .words_runs(.By(fn() { [text::span(item.get().1.text, strike=status() == "completed")] }), loc="src/sfpages/history_steps_node.mbt:3699:13-3700:117@stillfail")
             .words_look(.By(fn() { ui::style_words(words()) }), loc="src/sfpages/history_steps_node.mbt:3699:13-3701:63@stillfail")
             .ink(.By(fn() { ui::style_ink(words()) }), loc="src/sfpages/history_steps_node.mbt:3699:13-3702:54@stillfail")
             .shrink(.Is(1.0), loc="src/sfpages/history_steps_node.mbt:3699:13-3703:29@stillfail")
@@ -4407,17 +4407,16 @@ fn tool_part_node(v : view::View, part : Option[codec::Json], rk? : String, src?
       }
     }
     "plan" => {
-      let plan_items = settings::items(part, "items")
+      let plan_items = collections::arr_map(settings::items(part, "items"), fn(it) { core_bus::TypedCardStep::{ text: settings::text(Some(it), "text"), status: settings::text(Some(it), "status") } })
       if plan_items.length() > 10 {
         let copy_buf = StringBuilder()
         for it in plan_items {
-          let iv = Some(it)
-          let mark = match settings::text(iv, "status") {
+          let mark = match it.status {
             "completed" => "[x] "
             "in_progress" => "[>] "
             _ => "[ ] "
           }
-          copy_buf.write_string(mark + settings::text(iv, "text") + "\n")
+          copy_buf.write_string(mark + it.text + "\n")
         }
         let copy_text = copy_buf.to_string()
         let open_full = fn() {

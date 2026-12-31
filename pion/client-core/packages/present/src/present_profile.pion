@@ -458,6 +458,18 @@ pub fn present_profile(p : base_codec::Json, lang : String, may_set~ : Bool = fa
   present_profile_overlay(p, lang, true, false, may_set~).0
 }
 
+/// Profile decoration without model catalog formatting (member rows, representative group/title).
+pub fn present_profile_summary(p : base_codec::Json, lang : String, may_set~ : Bool = false) -> base_codec::Json {
+  present_profile_overlay(p, lang, false, false, may_set~).0
+}
+
+/// Profile decoration for `profileDetail`: skips the full model catalog (`makers`, `names`, `series`, `available`,
+/// `added`, `disabledModels`) while keeping `modelsText`, `modelsReading`, `checkLine`, `canAddModel`, decision fields,
+/// `availableCount`, `modelsSavingNow`, and `modelName` for the single selected model.
+pub fn present_profile_detail(p : base_codec::Json, lang : String, may_set~ : Bool = false) -> base_codec::Json {
+  present_profile_overlay(p, lang, false, false, detail_only=true, may_set~).0
+}
+
 /// Shape-fit profile decoration: preserves every field that can affect `SH_Profile` conformance
 /// (including `decisionModels` for decision-only providers) while skipping expensive model-catalog
 /// formatting (`makers`, `names`, `series`, `checkLine`) and `i18n::tr` prose whose outputs are always well-typed.
@@ -604,6 +616,10 @@ struct ProfileEval {
   provider_mark : Option[String]
   provider_mark_set : Bool
   models : Option[ProfileModelsOut]
+  detail_models_text : Option[String]
+  detail_available_count : Int
+  detail_models_saving : Bool
+  detail_model_name : Option[String]
   added : core_bus::Rows[String]
   models_reading : Bool
   kind_text : String
@@ -860,7 +876,20 @@ fn pp_share(v : base_codec::Json) -> Option[core_bus::TypedProfileShare] {
   })
 }
 
-fn pp_eval(o : base_codec::Json, runtime : Option[String], name : String, access : base_codec::Json, quota : base_codec::Json, lang : String, include_models : Bool, fit_only : Bool, catalogs : Option[ProfileCatalogs], listed_only : Bool, may_set~ : Bool = false) -> ProfileEval {
+fn pp_eval(
+  o : base_codec::Json,
+  runtime : Option[String],
+  name : String,
+  access : base_codec::Json,
+  quota : base_codec::Json,
+  lang : String,
+  include_models : Bool,
+  fit_only : Bool,
+  catalogs : Option[ProfileCatalogs],
+  listed_only : Bool,
+  detail_only : Bool = false,
+  may_set~ : Bool = false,
+) -> ProfileEval {
   let check = cj_at(o, "check")
   let disabled_profile = cj_false(o, "enabled")
   let blocked = cj_string(quota, "state") == Some("blocked")
@@ -887,7 +916,7 @@ fn pp_eval(o : base_codec::Json, runtime : Option[String], name : String, access
   let mut decision_models_raw = base_codec::json_arr([])
   let mut decision_models : core_bus::Rows[String] = core_bus::Rows::of([])
   let mut decision_text : Option[String] = None
-  if include_models || fit_only {
+  if include_models || fit_only || detail_only {
     let src = match cj_string(access, "provider") { Some(pid) => fm_find(pid); None => None }
     decision_only = match src {
       Some(s) => s.decision.is_some() && s.chat.is_none() && s.responses.is_none() && s.anthropic.is_none()
@@ -947,6 +976,10 @@ fn pp_eval(o : base_codec::Json, runtime : Option[String], name : String, access
     }
   }
   let mut models : Option[ProfileModelsOut] = None
+  let mut detail_models_text : Option[String] = None
+  let mut detail_available_count = 0
+  let mut detail_models_saving = false
+  let mut detail_model_name : Option[String] = None
   let mut added : core_bus::Rows[String] = core_bus::Rows::of([])
   let mut models_reading = false
   if include_models {
@@ -962,6 +995,39 @@ fn pp_eval(o : base_codec::Json, runtime : Option[String], name : String, access
     models = Some(pp_models_typed(o, lang, allowlist, key_of, catalogs))
     added = core_bus::Rows::of(added_arr)
     models_reading = !cj_is_obj(check) && !decision_only && kind != Some("service")
+  } else if detail_only {
+    let allowlist = cj_string(o, "modelPolicy") == Some("allowlist")
+    let key_of = if allowlist { exact_model_key } else { model_key }
+    let enabled = pp_strs(cj_at(o, "models"))
+    let disabled = pp_strs(cj_at(o, "disabledModels"))
+    let seen : Map[String, Bool] = Map::new()
+    let mut total = enabled.length()
+    for m in enabled { seen.set(key_of(m), true) }
+    for m in disabled {
+      let k = key_of(m)
+      if m != "" && !seen.contains(k) {
+        seen.set(k, true)
+        total += 1
+      }
+    }
+    detail_models_text = Some(pp_models_text(allowlist, enabled.length(), total, lang))
+    detail_available_count = total
+    detail_models_saving = cj_at(o, "modelsSaving") is base_codec::Json::Arr(_)
+    detail_model_name = match cj_text(o, "model") {
+      Some(m) => {
+        let titled = if qoder_profile_edition(o).is_some() {
+          qoder_model_title(o, m)
+        } else {
+          None
+        }
+        Some(match titled {
+          Some(t) => t
+          None => model_name(m, lang)
+        })
+      }
+      None => None
+    }
+    models_reading = !cj_is_obj(check) && !decision_only && kind != Some("service")
   }
   let kind_text = pp_kind_text_str(o, runtime, kind, lang, provider_name)
   let (sign_in_provider, sign_in_kind) = if !listed_only {
@@ -974,7 +1040,7 @@ fn pp_eval(o : base_codec::Json, runtime : Option[String], name : String, access
     } else { "" }
     fm_sign_in_of(runtime.unwrap_or(""), sign_in_access, service_id.unwrap_or(""), plan=cj_string(access, "plan").unwrap_or(""))
   } else { ("", "") }
-  let check_line = if include_models {
+  let check_line = if include_models || detail_only {
     let detail_of = cj_string(check, "detail").unwrap_or("")
     let check_plan = if cj_string(check, "state") == Some("ok") { known_plan(cj_get(check, "plan")) } else { None }
     let plan_part = if kind == Some("subscription") { check_plan.unwrap_or("") } else { "" }
@@ -994,7 +1060,7 @@ fn pp_eval(o : base_codec::Json, runtime : Option[String], name : String, access
     check_text, check_tone, trouble, group, group_title, can_add_model, decision_only,
     decision_models_raw, decision_models, decision_text, uses: core_bus::Rows::of(uses_list),
     plan_text, uses_text, provider_name, provider_name_set, provider_mark, provider_mark_set,
-    models, added, models_reading, kind_text, sign_in_provider, sign_in_kind, check_line, reauth_at,
+    models, detail_models_text, detail_available_count, detail_models_saving, detail_model_name, added, models_reading, kind_text, sign_in_provider, sign_in_kind, check_line, reauth_at,
   }
 }
 
@@ -1090,6 +1156,7 @@ fn pp_put_eval_json(
   include_models : Bool,
   fit_only : Bool,
   listed_only : Bool,
+  detail_only : Bool = false,
 ) -> Unit {
   put("checkText", base_codec::json_str(ev.check_text))
   put("checkTone", base_codec::json_str(ev.check_tone))
@@ -1098,7 +1165,7 @@ fn pp_put_eval_json(
     put("group", base_codec::json_str(ev.group))
     put("groupTitle", base_codec::json_str(ev.group_title))
   }
-  if include_models || fit_only {
+  if include_models || fit_only || detail_only {
     put("canAddModel", base_codec::json_bool(ev.can_add_model))
     if ev.decision_only {
       put("decisionOnly", base_codec::json_bool(true))
@@ -1125,13 +1192,21 @@ fn pp_put_eval_json(
     pp_put_models_json(m, put)
     put("added", ch_str_arr(ev.added.items.to_array()))
     put("modelsReading", base_codec::json_bool(ev.models_reading))
+  } else if ev.detail_models_text is Some(mt) {
+    put("modelsText", base_codec::json_str(mt))
+    put("modelsReading", base_codec::json_bool(ev.models_reading))
+    put("availableCount", base_codec::json_int(ev.detail_available_count))
+    put("modelsSavingNow", base_codec::json_bool(ev.detail_models_saving))
+    if ev.detail_model_name is Some(mn) {
+      put("modelName", base_codec::json_str(mn))
+    }
   }
   put("kindText", base_codec::json_str(ev.kind_text))
   if !listed_only {
     put("signInProvider", base_codec::json_str(ev.sign_in_provider))
     put("signInKind", base_codec::json_str(ev.sign_in_kind))
   }
-  if include_models { put("checkLine", base_codec::json_str(ev.check_line)) }
+  if include_models || detail_only { put("checkLine", base_codec::json_str(ev.check_line)) }
   match ev.reauth_at {
     Some(at) => put("reauthAt", base_codec::json_int64(at))
     None if listed_only => { let _ = index.remove("reauthAt") }
@@ -1150,7 +1225,17 @@ fn pp_put_eval_json(
 
 /// The list only needs the account fields. The detail page also needs the model catalog.
 /// When `clock` is provided, also time `check`/`quota`/`teamLimit`/`reauthAt` and build `TypedProfile` in the same pass.
-fn present_profile_overlay(p : base_codec::Json, lang : String, include_models : Bool, fit_only : Bool = false, catalogs : Option[ProfileCatalogs] = None, listed_only : Bool = false, clock : Option[PresentClock] = None, may_set~ : Bool = false) -> (base_codec::Json, Option[core_bus::TypedProfile]) {
+fn present_profile_overlay(
+  p : base_codec::Json,
+  lang : String,
+  include_models : Bool,
+  fit_only : Bool = false,
+  catalogs : Option[ProfileCatalogs] = None,
+  listed_only : Bool = false,
+  clock : Option[PresentClock] = None,
+  detail_only : Bool = false,
+  may_set~ : Bool = false,
+) -> (base_codec::Json, Option[core_bus::TypedProfile]) {
   let fields = match p {
     base_codec::Json::Obj(fs) => fs.copy()
     _ => return (p, match clock { Some(c) => Some(present_profile_typed(p, c, catalogs~, may_set~)); None => None })
@@ -1183,8 +1268,8 @@ fn present_profile_overlay(p : base_codec::Json, lang : String, include_models :
     put("access", a)
     a
   } else { access0 }
-  let ev = pp_eval(o, runtime, name, access, quota_norm, lang, include_models, fit_only, catalogs, listed_only, may_set~)
-  pp_put_eval_json(fields, index, put, ev, include_models, fit_only, listed_only)
+  let ev = pp_eval(o, runtime, name, access, quota_norm, lang, include_models, fit_only, catalogs, listed_only, detail_only, may_set~)
+  pp_put_eval_json(fields, index, put, ev, include_models, fit_only, listed_only, detail_only)
   match clock {
     Some(c) => {
       let check_raw = at("check")

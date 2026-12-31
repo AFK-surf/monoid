@@ -114,7 +114,7 @@ fn refuse_stopping(req : Request, data : String = "") -> Unit {
     PoolBrowserAccess(_, _, _, ch) => { let _ = ch.send(Err(reply(503, "station stopping"))) }
     RigDowngrade(_, _, _, _, ch) => { let _ = ch.send(Err("station stopping")) }
     ReconcileHomeWorkspace(_, _, _, ch) => { let _ = ch.send(ReconcileHomeOutcome::Failed("station stopping")) }
-    ConnectsPause(_, ch) => { let _ = ch.send(false) }
+    ConnectsPause(_, _, ch) => { let _ = ch.send(false) }
     CommitShared(req) => if req.claimed.fetch_add(1) == 0 { let _ = req.answer.send(Err(reply(503, "station stopping"))) }
     Titled(done) => { done.expire(); let _ = done.reply.send(reply(503, "station stopping")) }
     TaskPlaced(tp) => answer(tp.rid, Err("station stopping"), tp.done)
@@ -142,7 +142,7 @@ fn drain_stopping_request(w : Option[World], db : sql_db::Db, owner : TurnOwner,
     }
     Release(k) => owner.rooms.end(k)
     // (said once in the room's life: handed on with the notices, never lost to a stop)
-    LinkSaid(k, Wake(text)) => if owner.link.inside(k) { owner.notices.keep(k, text, host_shim::wall_ms()) }
+    LinkSaid(k, Wake(text)) => if owner.link.inside(k) { wake_stopping(owner, k, text, host_shim::wall_ms()) }
     PluginChatSaid(word) => plugin_chat_said_stopping(db, owner, word, host_shim::wall_ms())
     ReleaseStopped(k) => owner.rooms.end_stopped(k)
     CascadeDeleteDone(op_id, rep) => finish_cascade_delete_done(owner, op_id, rep)

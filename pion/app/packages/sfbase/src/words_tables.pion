@@ -1011,6 +1011,7 @@ let words_keys : String =
 "web-main.chat.standing.backHours\u{1e}" +
 "web-main.chat.standing.backMinutes\u{1e}" +
 "web-main.chat.standing.goTo\u{1e}" +
+"web-main.chat.standing.goesNote\u{1e}" +
 "web-main.chat.standing.jump\u{1e}" +
 "web-main.chat.standing.resumeDays\u{1e}" +
 "web-main.chat.standing.resumeHours\u{1e}" +
@@ -1151,11 +1152,15 @@ let words_keys : String =
 "web-main.composer.speech.settings\u{1e}" +
 "web-main.composer.speech.unavailable\u{1e}" +
 "web-main.composer.speech.unconfigured\u{1e}" +
+"web-main.decisions.answerQuestionOne\u{1e}" +
 "web-main.decisions.answerQuestions\u{1e}" +
 "web-main.decisions.answerSome\u{1e}" +
 "web-main.decisions.answerWhat\u{1e}" +
 "web-main.decisions.dismissWhat\u{1e}" +
 "web-main.decisions.multiHint\u{1e}" +
+"web-main.decisions.multiOptionalHint\u{1e}" +
+"web-main.decisions.notePlaceholder\u{1e}" +
+"web-main.decisions.optionalHint\u{1e}" +
 "web-main.decisions.otherGo\u{1e}" +
 "web-main.decisions.otherText\u{1e}" +
 "web-main.decisions.otherTitle\u{1e}" +
@@ -1168,6 +1173,7 @@ let words_keys : String =
 "web-main.decisions.shutNetwork\u{1e}" +
 "web-main.decisions.shutOffline\u{1e}" +
 "web-main.decisions.shutUpdating\u{1e}" +
+"web-main.decisions.skipped\u{1e}" +
 "web-main.doing.failed\u{1e}" +
 "web-main.draft.notSent\u{1e}" +
 "web-main.feedback.detailTitle\u{1e}" +
@@ -6560,7 +6566,7 @@ let zh_packed : String =
 "注意：环境不合适或不确定时，请取消，切换到合适的环境后再登录。\u{1e}" +
 "更多\u{1e}" +
 "没有匹配的结果\u{1e}" +
-"另有 {n} 条\u{1e}" +
+"还有 {n} 条\u{1e}" +
 "显示较新的 {n} 条\u{1e}" +
 "显示更早的 {n} 条\u{1e}" +
 "已为你创建\u{1e}" +
@@ -6952,6 +6958,7 @@ let zh_packed : String =
 "{h} 小时 {m} 分钟后恢复\u{1e}" +
 "{m} 分钟后恢复\u{1e}" +
 "去 {station} 接着做\u{1e}" +
+"{goes}。{note}\u{1e}" +
 "插队\u{1e}" +
 "{d} 天 {h} 小时后接着做\u{1e}" +
 "{h} 小时 {m} 分钟后接着做\u{1e}" +
@@ -6959,7 +6966,7 @@ let zh_packed : String =
 "正在重试\u{1e}" +
 "{n} 分钟后重试\u{1e}" +
 "{n} 秒后重试\u{1e}" +
-"{station} 还有 {left}% 额度，可以现在过去接着做\u{1e}" +
+"{station} 还有 {left}% 额度\u{1e}" +
 "停止重试\u{1e}" +
 "停止等待\u{1e}" +
 "连续 {n} 次，{ago}\u{1e}" +
@@ -7092,11 +7099,15 @@ let zh_packed : String =
 "前往插件设置\u{1e}" +
 "这里用不了语音输入\u{1e}" +
 "请先在「设置 › 插件」里开启语音输入\u{1e}" +
+"回复 1 个问题\u{1e}" +
 "回复 {n} 个问题\u{1e}" +
 "回复所选的 {n} 项\u{1e}" +
 "回复「{option}」\u{1e}" +
 "不再提醒\u{1e}" +
 "可多选\u{1e}" +
+"可多选 · 可跳过\u{1e}" +
+"补充说明（可选）\u{1e}" +
+"可跳过\u{1e}" +
 "代为回答\u{1e}" +
 "{who}。你的回答会直接交给 agent。\u{1e}" +
 "代为回答？\u{1e}" +
@@ -7109,6 +7120,7 @@ let zh_packed : String =
 "本机网络不可用，联网后可回复\u{1e}" +
 "Station 离线，恢复连接后可回复\u{1e}" +
 "Station 更新中，恢复后可回复\u{1e}" +
+"已跳过\u{1e}" +
 "失败\u{1e}" +
 "发送失败：{error}\u{1e}" +
 "反馈详情\u{1e}" +
@@ -12501,7 +12513,7 @@ let zh_tw_packed : String =
 "注意：環境不合適或不確定時，請取消，切換到合適的環境後再登入。\u{1e}" +
 "更多\u{1e}" +
 "沒有符合的結果\u{1e}" +
-"另有 {n} 則\u{1e}" +
+"還有 {n} 則\u{1e}" +
 "顯示較新的 {n} 則\u{1e}" +
 "顯示更早的 {n} 則\u{1e}" +
 "已為你建立\u{1e}" +
@@ -12893,6 +12905,7 @@ let zh_tw_packed : String =
 "{h} 小時 {m} 分鐘後恢復\u{1e}" +
 "{m} 分鐘後恢復\u{1e}" +
 "去 {station} 接著做\u{1e}" +
+"{goes}。{note}\u{1e}" +
 "插隊\u{1e}" +
 "{d} 天 {h} 小時後接著做\u{1e}" +
 "{h} 小時 {m} 分鐘後接著做\u{1e}" +
@@ -12900,7 +12913,7 @@ let zh_tw_packed : String =
 "正在重試\u{1e}" +
 "{n} 分鐘後重試\u{1e}" +
 "{n} 秒後重試\u{1e}" +
-"{station} 還有 {left}% 額度，可以現在過去接著做\u{1e}" +
+"{station} 還有 {left}% 額度\u{1e}" +
 "停止重試\u{1e}" +
 "停止等待\u{1e}" +
 "連續 {n} 次，{ago}\u{1e}" +
@@ -13033,11 +13046,15 @@ let zh_tw_packed : String =
 "前往外掛設定\u{1e}" +
 "這裡無法使用語音輸入\u{1e}" +
 "請先在「設定 › 外掛」裡開啟語音輸入\u{1e}" +
+"回覆 1 個問題\u{1e}" +
 "回覆 {n} 個問題\u{1e}" +
 "回覆所選的 {n} 項\u{1e}" +
 "回覆「{option}」\u{1e}" +
 "不再提醒\u{1e}" +
 "可多選\u{1e}" +
+"可多選 · 可略過\u{1e}" +
+"補充說明（可選）\u{1e}" +
+"可略過\u{1e}" +
 "代為回答\u{1e}" +
 "{who}。你的回答會直接交給 agent。\u{1e}" +
 "代為回答？\u{1e}" +
@@ -13050,6 +13067,7 @@ let zh_tw_packed : String =
 "本機網路無法使用，連上網路後可回覆\u{1e}" +
 "Station 離線，恢復連線後可回覆\u{1e}" +
 "Station 更新中，恢復後可回覆\u{1e}" +
+"已略過\u{1e}" +
 "失敗\u{1e}" +
 "傳送失敗：{error}\u{1e}" +
 "意見回饋詳情\u{1e}" +
@@ -18834,6 +18852,7 @@ let en_packed : String =
 "Refills in {h}h {m}m\u{1e}" +
 "Refills in {m}m\u{1e}" +
 "Continue on {station}\u{1e}" +
+"{goes}. {note}\u{1e}" +
 "Skip the queue\u{1e}" +
 "Continues in {d}d {h}h\u{1e}" +
 "Continues in {h}h {m}m\u{1e}" +
@@ -18841,7 +18860,7 @@ let en_packed : String =
 "Retrying now\u{1e}" +
 "Retrying in {n}m\u{1e}" +
 "Retrying in {n}s\u{1e}" +
-"{station} has {left}% left and can take over now\u{1e}" +
+"{station} has {left}% left\u{1e}" +
 "Stop retrying\u{1e}" +
 "Stop waiting\u{1e}" +
 "{n} times in a row, {ago}\u{1e}" +
@@ -18974,11 +18993,15 @@ let en_packed : String =
 "Plugin settings\u{1e}" +
 "Voice input isn't available here\u{1e}" +
 "Turn on voice input in Settings › Plugins first\u{1e}" +
+"Reply to 1 question\u{1e}" +
 "Reply to {n} questions\u{1e}" +
 "Reply with {n} selected\u{1e}" +
 "reply \"{option}\"\u{1e}" +
 "dismiss it\u{1e}" +
 "Multiple\u{1e}" +
+"Multiple · Optional\u{1e}" +
+"Add a note (optional)\u{1e}" +
+"Optional\u{1e}" +
 "Answer anyway\u{1e}" +
 "{who}. Your answer goes straight to the agent.\u{1e}" +
 "Answer for someone else?\u{1e}" +
@@ -18991,6 +19014,7 @@ let en_packed : String =
 "No network connection on this device. You can answer once it is back online\u{1e}" +
 "Station offline. You can answer once it reconnects\u{1e}" +
 "Station updating. You can answer once it is back\u{1e}" +
+"Skipped\u{1e}" +
 "Failed\u{1e}" +
 "Couldn't send: {error}\u{1e}" +
 "Feedback\u{1e}" +
@@ -24775,6 +24799,7 @@ let ja_packed : String =
 "{h} 時間 {m} 分後に回復\u{1e}" +
 "{m} 分後に回復\u{1e}" +
 "{station} で続ける\u{1e}" +
+"{goes}。{note}\u{1e}" +
 "順番を飛ばす\u{1e}" +
 "{d} 日 {h} 時間後に続行\u{1e}" +
 "{h} 時間 {m} 分後に続行\u{1e}" +
@@ -24782,7 +24807,7 @@ let ja_packed : String =
 "再試行中\u{1e}" +
 "{n} 分後に再試行\u{1e}" +
 "{n} 秒後に再試行\u{1e}" +
-"{station} は残り {left}%。今すぐそちらで続けられます\u{1e}" +
+"{station} は残り {left}%\u{1e}" +
 "再試行をやめる\u{1e}" +
 "待つのをやめる\u{1e}" +
 "{n} 回連続、{ago}\u{1e}" +
@@ -24915,11 +24940,15 @@ let ja_packed : String =
 "プラグイン設定\u{1e}" +
 "ここでは音声入力を使えません\u{1e}" +
 "先に「設定 › プラグイン」で音声入力をオンにしてください\u{1e}" +
+"1 件の質問に返信\u{1e}" +
 "{n} 件の質問に返信\u{1e}" +
 "選んだ {n} 件で返信\u{1e}" +
 "「{option}」と返信\u{1e}" +
 "非表示にする\u{1e}" +
 "複数選択可\u{1e}" +
+"複数選択可 · 任意\u{1e}" +
+"補足メモ（任意）\u{1e}" +
+"任意\u{1e}" +
 "代わりに回答\u{1e}" +
 "{who}。あなたの回答はそのまま agent に渡されます。\u{1e}" +
 "代わりに回答しますか？\u{1e}" +
@@ -24932,6 +24961,7 @@ let ja_packed : String =
 "このデバイスはネットワークに接続されていません。接続が戻ると回答できます\u{1e}" +
 "Station がオフラインです。再接続後に回答できます\u{1e}" +
 "Station を更新中です。復帰後に回答できます\u{1e}" +
+"スキップ\u{1e}" +
 "失敗\u{1e}" +
 "送信できませんでした：{error}\u{1e}" +
 "フィードバックの詳細\u{1e}" +
@@ -30716,6 +30746,7 @@ let ko_packed : String =
 "{h}시간 {m}분 후 회복\u{1e}" +
 "{m}분 후 회복\u{1e}" +
 "{station}에서 계속\u{1e}" +
+"{goes}. {note}\u{1e}" +
 "먼저 실행\u{1e}" +
 "{d}일 {h}시간 후 계속\u{1e}" +
 "{h}시간 {m}분 후 계속\u{1e}" +
@@ -30723,7 +30754,7 @@ let ko_packed : String =
 "재시도 중\u{1e}" +
 "{n}분 후 재시도\u{1e}" +
 "{n}초 후 재시도\u{1e}" +
-"{station}에 {left}% 남아 있어 지금 거기서 계속할 수 있습니다\u{1e}" +
+"{station}에 {left}% 남아 있습니다\u{1e}" +
 "재시도 중지\u{1e}" +
 "그만 기다리기\u{1e}" +
 "{n}번 연속, {ago}\u{1e}" +
@@ -30856,11 +30887,15 @@ let ko_packed : String =
 "플러그인 설정\u{1e}" +
 "여기서는 음성 입력을 쓸 수 없습니다\u{1e}" +
 "먼저 「설정 › 플러그인」에서 음성 입력을 켜세요\u{1e}" +
+"질문 1개에 답장\u{1e}" +
 "질문 {n}개에 답장\u{1e}" +
 "선택한 {n}개로 답장\u{1e}" +
 "\"{option}\" 답장\u{1e}" +
 "알림 해제\u{1e}" +
 "복수 선택\u{1e}" +
+"복수 선택 · 선택\u{1e}" +
+"추가 메모 (선택)\u{1e}" +
+"선택\u{1e}" +
 "대신 답하기\u{1e}" +
 "{who}. 내 답변이 agent에게 바로 전달됩니다.\u{1e}" +
 "대신 답할까요?\u{1e}" +
@@ -30873,6 +30908,7 @@ let ko_packed : String =
 "이 기기가 네트워크에 연결되어 있지 않습니다. 연결되면 답할 수 있습니다\u{1e}" +
 "Station이 오프라인입니다. 다시 연결되면 답할 수 있습니다\u{1e}" +
 "Station 업데이트 중입니다. 돌아오면 답할 수 있습니다\u{1e}" +
+"건너뜀\u{1e}" +
 "실패\u{1e}" +
 "전송할 수 없습니다: {error}\u{1e}" +
 "피드백 상세\u{1e}" +

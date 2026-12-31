@@ -1,6 +1,7 @@
 // The `longJobs` topic, 1:1 with `client/core-ts/src/views/views.ts` `#longJobs` and `jobs.ts` `longJobs`.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "present"
 import "protocol"
@@ -148,7 +149,7 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
     self.note_long_jobs_next(deadline_key, now_ms, present::long_next(raw_list, screens, now_d, terminals=raw_terminals, summary=true))
     self.station_usage.long_jobs_reads_chat.set(topic_key, job_chats.has_asked())
     let value = present::long_jobs_summary(own_jobs, clock, bell_on, seen_ids, screens, terminals)
-    return Some(protocol::CoreEvent::Value(id, present::as_shaped("LongJobsView", value), None))
+    return Some(protocol::CoreEvent::View(id, core_bus::TypedView::LongJobs(value)))
   }
   // (which of the chats the shown jobs and terminals are in are at work now, those alone, read together once: kept as
   // the chat table stands, carried over the writes told, so a build again reads none)
@@ -305,16 +306,10 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
     }
     let row = job_chats.of(owner_st, owner_sess)
     let chat_j = match row {
-      Some((cid, ctitle, arch, _, _)) => {
-        let cf : Array[(String, base_codec::Json)] = [
-          ("id", base_codec::json_str(cid)),
-          ("title", match ctitle { Some(t) => base_codec::json_str(t); None => base_codec::Json::Null }),
-          ("archived", base_codec::json_bool(arch)),
-          ("station", base_codec::json_str(owner_st)),
-        ]
-        match working_of(owner_st, cid, arch) { Some(w) => cf.push(w); None => () }
-        Some(base_codec::json_obj(cf))
-      }
+      Some((cid, ctitle, arch, _, _)) => Some(core_bus::TypedJobChat::{
+        id: cid, title: ctitle, archived: arch, station: Some(owner_st),
+        working: if !arch && cid != "" && running.get(job_chat_key(owner_st, cid)) == Some(true) { Some(true) } else { None },
+      })
       None => None
     }
     let mine = !multi || self.long_job_found_mine(owner_st, row, slack_at)
@@ -337,7 +332,7 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
     jobs: open_list, screens: screens_list, terminals: terminals_list, bell_on, seen_ids, every,
     origin: clock.origin, owners: ran_from_read, members,
   }
-  let res = self.made_long_jobs(topic_key, clock, input, ran_from_of, fn(c : present::PresentClock) -> base_codec::Json {
+  let res = self.made_long_jobs(topic_key, clock, input, ran_from_of, fn(c : present::PresentClock) -> core_bus::TypedLongJobsView {
     present::long_jobs(
       open_list,
       c,
@@ -351,7 +346,7 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
   })
   // (whether it read any chat: one that read none is not made again as chats commit, `chat_tally_refresh`)
   self.station_usage.long_jobs_reads_chat.set(topic_key, job_chats.has_asked())
-  Some(protocol::CoreEvent::Value(id, res, None))
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::LongJobs(res)))
 }
 
 /// Whose a long job is, as the view whole says it (`named_job`, `ran_from_of`), with no row made of it.
@@ -464,11 +459,7 @@ fn json_items_text_same(xs : Array[base_codec::Json], ys : Array[base_codec::Jso
 fn same_job_owner(a : Option[present::JobFrom], b : Option[present::JobFrom]) -> Bool {
   match (a, b) {
     (None, None) => true
-    (Some(x), Some(y)) => x.name == y.name && x.mine == y.mine && match (x.chat, y.chat) {
-      (None, None) => true
-      (Some(m), Some(n)) => json_text_same(m, n)
-      _ => false
-    }
+    (Some(x), Some(y)) => x.name == y.name && x.mine == y.mine && x.chat == y.chat
     _ => false
   }
 }
@@ -580,24 +571,23 @@ fn LongJobsInput::may_match(self : LongJobsInput, next : LongJobsInput, at : Int
 
 fn ClientCore::made_long_jobs(
   self : ClientCore, key : String, clock : present::PresentClock, input : LongJobsInput,
-  owner : (String) -> Option[present::JobFrom], make : (present::PresentClock) -> base_codec::Json,
-) -> base_codec::Json {
+  owner : (String) -> Option[present::JobFrom], make : (present::PresentClock) -> core_bus::TypedLongJobsView,
+) -> core_bus::TypedLongJobsView {
   let at = "out\u{1}" + key
   // (what it reads of chats is in its input whole: the jobs and terminals as their chats decorate them, and each
   // remote owner's chat asked again (`owner`), so a commit of chats that moves none of them makes nothing again)
   let holds = made_holds(clock.now, false, clock.offset_min, clock.lang)
-  let save = fn(value : base_codec::Json, time : Int64) -> base_codec::Json {
-    let shaped = present::as_shaped("LongJobsView", value)
-    self.made.keep(at, MadeEntry::{ of: MadeOf::LongJobs(input, value, shaped), holds, ticks: false, at: time })
-    shaped
+  let save = fn(value : core_bus::TypedLongJobsView, time : Int64) -> core_bus::TypedLongJobsView {
+    self.made.keep(at, MadeEntry::{ of: MadeOf::LongJobs(input, value), holds, ticks: false, at: time })
+    value
   }
   match self.made.entries.get(at) {
     Some(e) if !self.station_usage.long_jobs_again && e.holds == holds => match e.of {
-      MadeOf::LongJobs(old, raw, shaped) if json_items_text_same(old.members, input.members) => {
-        if old.same(input, owner) { return shaped }
+      MadeOf::LongJobs(old, kept) if json_items_text_same(old.members, input.members) => {
+        if old.same(input, owner) { return kept }
         if e.at != clock.now && old.may_match(input, e.at) {
           let prior = make(present::PresentClock::{ ..clock, now: e.at })
-          if protocol::json_equal(raw, prior) { return save(prior, e.at) }
+          if core_bus::typed_view_same(core_bus::TypedView::LongJobs(kept), core_bus::TypedView::LongJobs(prior)) { return save(prior, e.at) }
         }
       }
       _ => ()

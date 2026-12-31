@@ -909,11 +909,19 @@ pub fn ops_request(op : String, params : base_codec::Json) -> OpResult {
 
 /// Real station HTTP request for `markRead` (`PUT /threads/<thread>/read`, `{ n }`, `station/sync.ts` `read`).
 pub fn chat_read_request(station : String, thread : Int, n : Int) -> OpRequest {
+  chat_read_request_i64(station, thread.to_int64(), n)
+}
+
+pub fn chat_read_request_i64(station : String, thread : Int64, n : Int) -> OpRequest {
+  chat_read_request_i64_seq(station, thread, n.to_int64())
+}
+
+pub fn chat_read_request_i64_seq(station : String, thread : Int64, n : Int64) -> OpRequest {
   OpRequest::{
     target: OpTarget::Station(station),
     method: "PUT",
     path: "/threads/" + thread.to_string() + "/read",
-    body: Some(base_codec::json_obj([("n", base_codec::json_int(n))])),
+    body: Some(base_codec::json_obj([("n", base_codec::json_int64(n))])),
     fallback: None,
     effect: OpEffect::Thread(false),
   }

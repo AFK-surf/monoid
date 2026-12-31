@@ -448,6 +448,17 @@ fn rate_cap_pause_and_notice(
   }
 }
 
+// What chat `key` is told as its turn ends that is stopped for its account's hour ("" for one that is not).
+fn rate_cap_stop_words(w_opt : Option[World], owner : TurnOwner, key : String) -> String {
+  match owner.failover.rate_cap_stops.get(key) {
+    Some((_, profile, used, most)) => {
+      let cfg = failover_disk_json(w_opt, owner.data + "/config.json").unwrap_or(base_codec::json_null())
+      rate_cap_notice_payload(cap_words_from_cfg(cfg), "stopped", profile_label_in_cfg(cfg, profile), used, most, "").0
+    }
+    None => ""
+  }
+}
+
 fn rate_cap_pause_after_stop(
   w : World,
   db : sql_db::Db,

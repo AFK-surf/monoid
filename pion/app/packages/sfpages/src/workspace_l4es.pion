@@ -588,44 +588,45 @@ pub fn cloud_pending_side_item_node(line : view::View, core : settings::Core, he
       sf::t("web-pages.settings.cloud.startingNote", args=[("spec", cloud_spec(Some(m)))])
     }
   }
-  sf::style_node(line, fn() { sf::list_row_in(list_at) }, loc="src/sfpages/workspace_l4es.pion@stillfail")
-  line.padding(.By(fn() {
-    let base = sf::band_pad_in(list_at)
-    (base, 8.0, base, 8.0)
-  }), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-  line.gap(.Is(2.0), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-  line.box(fn(head) {
-    head.row(.Is(true), loc="src/sfpages/workspace_l4es.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/workspace_l4es.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-    head.box(fn(ic) {
-      ic.width(.Is(Some(sf::nav_mark_side)), loc="src/sfpages/workspace_l4es.pion@stillfail").height(.Is(Some(20.0)), loc="src/sfpages/workspace_l4es.pion@stillfail").row(.Is(true), loc="src/sfpages/workspace_l4es.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/workspace_l4es.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/workspace_l4es.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+  line.box(fn(row) {
+    sf::style_node(row, fn() { sf::list_row_in(list_at) }, loc="src/sfpages/workspace_l4es.pion@stillfail")
+    row.width_share(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").padding(.By(fn() {
+      let base = sf::band_pad_in(list_at)
+      (base, 8.0, base, 8.0)
+    }), loc="src/sfpages/workspace_l4es.pion@stillfail").gap(.Is(2.0), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+    row.box(fn(head) {
+      head.row(.Is(true), loc="src/sfpages/workspace_l4es.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/workspace_l4es.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+      head.box(fn(ic) {
+        ic.width(.Is(Some(sf::nav_mark_side)), loc="src/sfpages/workspace_l4es.pion@stillfail").height(.Is(Some(20.0)), loc="src/sfpages/workspace_l4es.pion@stillfail").row(.Is(true), loc="src/sfpages/workspace_l4es.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/workspace_l4es.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/workspace_l4es.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+        if failed {
+          sf::icon_node(ic, "exclamation-triangle", 15.0, .By(fn() { sf::theme().p.red }), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+        } else {
+          sf::spinner_node(ic, size=13.0, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+        }
+      }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+      head.box(fn(t) {
+        t.grow(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+        sf::nav_title_node(t, title, loc="src/sfpages/workspace_l4es.pion@stillfail")
+      }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+      head.show(fn() { l4es_manager(core, here()) }, fn(end) {
+        end.shrink(.Is(0.0), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+        if failed {
+          sf::button_node(end, fn() { sf::t("common.delete") }, fn() { serverless_delete_ask(core, signals::untracked(here), m) }, tone=.GhostDanger, compact=true, pad_x=6.0, min_width=0.0, wrap=false, busy=deleting, disabled=deleting, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+        } else {
+          sf::switch_node(end, fn() { true }, fn(next) {
+            if !next { serverless_delete_ask(core, signals::untracked(here), m) }
+          }, title, busy=deleting, disabled=deleting, controlled=true, loc="src/sfpages/workspace_l4es.pion@stillfail")
+        }
+      }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+    }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+    row.box(fn(sub) {
+      sub.width_share(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
       if failed {
-        sf::icon_node(ic, "exclamation-triangle", 15.0, .By(fn() { sf::theme().p.red }), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+        sf::words_node(sub, note, fn() { ui::text_style(size=.Meta, leading=.L5, color=.Muted, w=.Full, wrap=true, max_lines=2) }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
       } else {
-        sf::spinner_node(ic, size=13.0, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+        sf::nav_meta_node(sub, note, loc="src/sfpages/workspace_l4es.pion@stillfail")
       }
     }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-    head.box(fn(t) {
-      t.grow(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-      sf::nav_title_node(t, title, loc="src/sfpages/workspace_l4es.pion@stillfail")
-    }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-    head.show(fn() { l4es_manager(core, here()) }, fn(end) {
-      end.shrink(.Is(0.0), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-      if failed {
-        sf::button_node(end, fn() { sf::t("common.delete") }, fn() { serverless_delete_ask(core, signals::untracked(here), m) }, tone=.GhostDanger, compact=true, pad_x=6.0, min_width=0.0, wrap=false, busy=deleting, disabled=deleting, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-      } else {
-        sf::switch_node(end, fn() { true }, fn(next) {
-          if !next { serverless_delete_ask(core, signals::untracked(here), m) }
-        }, title, busy=deleting, disabled=deleting, controlled=true, loc="src/sfpages/workspace_l4es.pion@stillfail")
-      }
-    }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-  }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-  line.box(fn(sub) {
-    sub.width_share(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").padding(.Is((sf::nav_mark_side + 8.0, 0.0, 0.0, 0.0)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-    if failed {
-      sf::words_node(sub, note, fn() { ui::text_style(size=.Meta, leading=.L5, color=.Muted, w=.Full, wrap=true, max_lines=2) }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-    } else {
-      sf::nav_meta_node(sub, note, loc="src/sfpages/workspace_l4es.pion@stillfail")
-    }
   }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
 }
 
@@ -635,35 +636,36 @@ pub fn cloud_slot_side_item_node(line : view::View, core : settings::Core, here 
   let q = fn() { cloud_account_quota(settings::workspace_view(core, here()).value) }
   let title = fn() { cloud_slot_title(settings::number(q(), "limit").to_int(), slot) }
   let busy_this = fn() { creating() && active_slot.get() == Some(slot) }
-  sf::style_node(line, fn() { sf::list_row_in(list_at) }, loc="src/sfpages/workspace_l4es.pion@stillfail")
-  line.padding(.By(fn() {
-    let base = sf::band_pad_in(list_at)
-    (base, 8.0, base, 8.0)
-  }), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-  line.gap(.Is(2.0), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-  line.box(fn(head) {
-    head.row(.Is(true), loc="src/sfpages/workspace_l4es.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/workspace_l4es.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-    head.box(fn(ic) {
-      ic.width(.Is(Some(sf::nav_mark_side)), loc="src/sfpages/workspace_l4es.pion@stillfail").height(.Is(Some(20.0)), loc="src/sfpages/workspace_l4es.pion@stillfail").row(.Is(true), loc="src/sfpages/workspace_l4es.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/workspace_l4es.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/workspace_l4es.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-      sf::station_mark_node(ic, fn() { "" }, fn() { "glyph:cloud" }, 16.0, fn() { sf::theme().p.muted }, fn() { 0 }, loc="src/sfpages/workspace_l4es.pion@stillfail")
+  line.box(fn(row) {
+    sf::style_node(row, fn() { sf::list_row_in(list_at) }, loc="src/sfpages/workspace_l4es.pion@stillfail")
+    row.width_share(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").padding(.By(fn() {
+      let base = sf::band_pad_in(list_at)
+      (base, 8.0, base, 8.0)
+    }), loc="src/sfpages/workspace_l4es.pion@stillfail").gap(.Is(2.0), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+    row.box(fn(head) {
+      head.row(.Is(true), loc="src/sfpages/workspace_l4es.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/workspace_l4es.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+      head.box(fn(ic) {
+        ic.width(.Is(Some(sf::nav_mark_side)), loc="src/sfpages/workspace_l4es.pion@stillfail").height(.Is(Some(20.0)), loc="src/sfpages/workspace_l4es.pion@stillfail").row(.Is(true), loc="src/sfpages/workspace_l4es.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/workspace_l4es.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/workspace_l4es.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+        sf::station_mark_node(ic, fn() { "" }, fn() { "glyph:cloud" }, 16.0, fn() { sf::theme().p.muted }, fn() { 0 }, loc="src/sfpages/workspace_l4es.pion@stillfail")
+      }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+      head.box(fn(t) {
+        t.grow(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+        sf::nav_title_node(t, title, loc="src/sfpages/workspace_l4es.pion@stillfail")
+      }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+      head.box(fn(end) {
+        end.shrink(.Is(0.0), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+        sf::switch_node(end, fn() { false }, fn(next) {
+          if next && !signals::untracked(creating) {
+            active_slot.set(Some(slot))
+            cloud_slot_enable(core, signals::untracked(here), signals::untracked(q))
+          }
+        }, title, busy=busy_this, disabled=creating, controlled=true, loc="src/sfpages/workspace_l4es.pion@stillfail")
+      }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
     }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-    head.box(fn(t) {
-      t.grow(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-      sf::nav_title_node(t, title, loc="src/sfpages/workspace_l4es.pion@stillfail")
+    row.box(fn(sub) {
+      sub.width_share(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+      sf::nav_meta_node(sub, fn() { sf::t("web-pages.settings.cloud.slotOff", args=[("spec", cloud_spec(q()))]) }, loc="src/sfpages/workspace_l4es.pion@stillfail")
     }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-    head.box(fn(end) {
-      end.shrink(.Is(0.0), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-      sf::switch_node(end, fn() { false }, fn(next) {
-        if next && !signals::untracked(creating) {
-          active_slot.set(Some(slot))
-          cloud_slot_enable(core, signals::untracked(here), signals::untracked(q))
-        }
-      }, title, busy=busy_this, disabled=creating, controlled=true, loc="src/sfpages/workspace_l4es.pion@stillfail")
-    }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-  }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-  line.box(fn(sub) {
-    sub.width_share(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").padding(.Is((sf::nav_mark_side + 8.0, 0.0, 0.0, 0.0)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-    sf::nav_meta_node(sub, fn() { sf::t("web-pages.settings.cloud.slotOff", args=[("spec", cloud_spec(q()))]) }, loc="src/sfpages/workspace_l4es.pion@stillfail")
   }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
 }
 

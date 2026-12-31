@@ -77,8 +77,13 @@ pub fn ChatTally::key(self : ChatTally, st : String, id : String) -> Unit {
 }
 
 /// `<station>\u{1}<thread>`, as the tally keys a thread.
-pub fn chat_thread_key(st : String, th : Int) -> String {
+pub fn chat_thread_key_i64(st : String, th : Int64) -> String {
   st + "\u{01}" + th.to_string()
+}
+
+/// `<station>\u{1}<thread>`, as the tally keys a thread.
+pub fn chat_thread_key(st : String, th : Int) -> String {
+  chat_thread_key_i64(st, th.to_int64())
 }
 
 /// `ev` tallied where it is of a chat's entries, its rows or how far it was read; whether it was.
@@ -166,8 +171,8 @@ pub fn ClientCore::tally_chat_event(self : ClientCore, t : ChatTally, ev : CoreE
           t.threads.set(pk, true)
         }
         for th in sc.batch_threads.keys() {
-          t.threads.set(chat_thread_key(sc.canon_st, th), true)
-          t.threads.set(chat_thread_key(st, th), true)
+          t.threads.set(chat_thread_key_i64(sc.canon_st, th), true)
+          t.threads.set(chat_thread_key_i64(st, th), true)
         }
         let first = t.keys.length() == 0
         for k in 0..<ids.length() {

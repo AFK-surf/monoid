@@ -9,11 +9,11 @@ import "utf16"
 import "view"
 
 // A row at a chat's end that says how something stands: a mark in its ring, what happened in a sentence, how it goes on
-// after it, what else there is to know, and what may be done (an agent where its turn left it: message_standing_node; the
-// chat's station not reached: chat_away_node; a move that failed: chat_move_failed_node). No ground of its own, and as
-// heavy as it asks of the person: what goes on by itself is said in plain words with how long that takes, what waits for
-// a person a step heavier, with the one button that has it go on. What else may be done stands beside in words, and what
-// failed, as it was said, folds under 详情.
+// after it (before what else there is to know, under it, where there is any), and what may be done (an agent where its
+// turn left it: message_standing_node; the chat's station not reached: chat_away_node; a move that failed:
+// chat_move_failed_node). No ground of its own, and as heavy as it asks of the person: what goes on by itself is said in
+// plain words with how long that takes, what waits for a person a step heavier, with the one button that has it go on.
+// What else may be done stands beside in words, and what failed, as it was said, folds under 详情.
 
 ///|
 /// Whose mark a row wears: an agent's picture (its maker, its runtime), or an icon where it is about the chat itself.
@@ -240,8 +240,9 @@ fn standing_ink_middle(v : view::View, words : String, look : ui::TextStyle) -> 
 
 ///|
 /// The mark of row `s` in `v`, in its ring (StandingRing) as an agent at work wears its picture (working_said_node), its
-/// middle on that of the first line's ink beside it (the row lines up by baselines: standing_row).
-fn standing_face_node(v : view::View, here : MessageNodeHere, s : () -> Standing) -> Unit {
+/// middle on that of the first line's ink beside it (the row lines up by baselines: standing_row). `within`: in the
+/// row's own room, else out in the margin.
+fn standing_face_node(v : view::View, s : () -> Standing, within : () -> Bool) -> Unit {
   let loc = "src/sfpages/standing_row_node.pion@stillfail"
   // (how far under its top that line has its baseline: as far under its middle as the line's ink has its own over it. By
   // the ink, never the middle of the line's box, which Chinese stands over, by as much as each system's font has it)
@@ -257,7 +258,7 @@ fn standing_face_node(v : view::View, here : MessageNodeHere, s : () -> Standing
     // (what the row takes for its first line: nothing drawn, no room taken)
     at.box(fn(k) { k.height(.By(fn() { Some(foot()) }), loc=loc).margin(.By(fn() { (0.0, 0.0, 0.0, -foot()) }), loc=loc) |> ignore }, loc=loc) |> ignore
     at.box(fn(face) {
-      sf::style_node(face, fn() { if message_inline(here) { activity_face() } else { activity_face_out() } }, loc=loc)
+      sf::style_node(face, fn() { if within() { activity_face() } else { activity_face_out() } }, loc=loc)
       face.pick(fn() { s().face is .Agent(_, _) }, fn(of, agent) {
         if agent {
           let who = fn() { match s().face { .Agent(maker, runtime) => (maker, runtime), .Mark(_) => ("", "") } }
@@ -313,9 +314,19 @@ fn standing_whose(v : view::View, s : () -> Standing) -> Unit {
 }
 
 ///|
-/// Row `s` across the chat in `v`, what it offers done as `does` says, with what the notice it is of holds besides
-/// (`notice`); each as it changes.
+/// Row `s` in `v`, what it offers done as `does` says, with what the notice it is of holds besides (`notice`); each as it
+/// changes. It wears a mark, so it stands where an agent's own messages do, that mark in line with their pictures. What
+/// stands still till a person has it go on, and what is under way for it then, is a card there; what goes on by itself,
+/// or only was, has none.
 fn standing_row_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, s : () -> Standing, does : StandingDoes, notice? : StandingNotice) -> Unit {
+  let loc = "src/sfpages/standing_row_node.pion@stillfail"
+  v.pick(fn() { s().ring is .Stopped || s().ring is .Turns }, fn(at, card) { standing_said_row_node(at, src, here, s, does, notice?=notice, card~) }, loc=loc)
+}
+
+///|
+/// standing_row_node's row, as a `card` or not: its words alone, its mark out in the margin; all of it where the list is
+/// too narrow to have one.
+fn standing_said_row_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, s : () -> Standing, does : StandingDoes, notice? : StandingNotice, card~ : Bool) -> Unit {
   let loc = "src/sfpages/standing_row_node.pion@stillfail"
   let n = fn() { match notice { Some(of) => (of.n)(), Option::None => chat_body_none } }
   // (what failed stands under 详情; a report of it beside, where there is nothing to unfold it from; neither while
@@ -343,10 +354,15 @@ fn standing_row_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
     tick() |> ignore
     standing_clock_words(s().clock, (src.now)())
   }, same=fn(a, b) { a == b }, loc=loc)
-  // (after what happened: how it goes on, else when it was, and how many times it came to that)
+  let goes = fn() { if clock.get() != "" { clock.get() } else { s().goes } }
+  // (how it goes on begins what else there is to know, where there is any: said beside what happened with the rest a line
+  // below, the two read as one sentence broken anywhere. How much of it is done is a figure, and stays beside)
+  let leads = fn() { goes() != "" && s().note != "" && s().ring != .Turns }
+  // (after what happened: how it goes on, else when it was, and how many times it came to that; of what goes on by itself
+  // never when it began to)
   let after = fn() -> String {
-    if clock.get() != "" { return clock.get() }
-    if s().goes != "" { return s().goes }
+    if leads() || (goes() == "" && s().ring == .Waits) { return "" }
+    if goes() != "" { return goes() }
     let ago = match n().time {
       Some(st) => if sfbase::absolute_times.get() { st.full } else { st.ago }
       Option::None => ""
@@ -358,7 +374,7 @@ fn standing_row_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
     }
   }
   // (when it was, as the time of any message; how it goes on is said as what else there is to know)
-  let goes_on = fn() { clock.get() != "" || s().goes != "" }
+  let goes_on = fn() { goes() != "" }
   let after_ink = fn() -> ui::Color { if goes_on() { .Muted } else { .Subtle } }
   // (smaller words beside what happened stand in its middle, as Chinese, Japanese and Korean letters of two sizes do:
   // on its baseline they are as much lower; Latin ones keep to that)
@@ -389,11 +405,16 @@ fn standing_row_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
   let beside = fn() { (s().others, detailed(), reported()) }
   let has_beside = fn(b : (Array[StandingAct], Bool, Bool)) { b.0.length() > 0 || b.1 || b.2 }
   v.box(fn(row) {
-    sf::style_node(row, fn() { if message_inline(here) { standing_row_narrow() } else { standing_row() } }, loc=loc)
+    let within = fn() { message_inline(here) }
+    sf::style_node(row, fn() { if !within() { standing_row() } else if card { standing_card() } else { standing_row_narrow() } }, loc=loc)
+    // (either is a card by turns, never made anew: what of it is pressed, or reached by the keys, as the list changes its
+    // width stays so)
+    if card { sf::ask_glass_surface_decorate(row, radius=opened_card_radius, active=within) |> ignore }
     sfbase::toast_keeps_off(row, chat=Some((here.station, here.session)))
-    standing_face_node(row, here, s)
+    standing_face_node(row, s, within)
     row.box(fn(col) {
-      sf::style_node(col, fn() { standing_words() }, loc=loc)
+      sf::style_node(col, fn() { if card && !within() { standing_card_words() } else { standing_words() } }, loc=loc)
+      if card { sf::ask_glass_surface_decorate(col, radius=opened_card_radius, active=fn() { !within() }) |> ignore }
       // (whose it is, over what happened: as the messages of that agent are headed, its history a press away, and whole:
       // what is done here is done to that one)
       col.show(fn() { s().who is Some(_) }, fn(k) {
@@ -464,7 +485,9 @@ fn standing_row_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
         }, loc=loc)
       }, loc=loc)
       |> ignore
-      col.show(fn() { s().note != "" }, fn(k) { standing_prose(k, fn() { s().note }, fn() { standing_note }) }, loc=loc)
+      col.show(fn() { s().note != "" }, fn(k) {
+        standing_prose(k, fn() { if leads() { sf::t("web-main.chat.standing.goesNote", args=[("goes", goes()), ("note", s().note)]) } else { s().note } }, fn() { standing_note })
+      }, loc=loc)
       col.show(fn() { n().notice_said != "" }, fn(k) { standing_said_node(k, here, n) }, loc=loc)
       col.show(fn() { !in_line() && (s().main is Some(_) || has_beside(beside())) }, fn(foot) {
         foot.pick(fn() { (s().main, beside()) }, fn(line, now) {

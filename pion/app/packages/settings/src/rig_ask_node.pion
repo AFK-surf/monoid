@@ -156,21 +156,23 @@ fn rig_lacks(core : Core, station : String) -> Option[(String, Bool)] {
     Some(i) => utf16::exact_view(station, end=i)
     None => ""
   }
-  let rigs = (core.topic)("rigs", ({ let pairs : Array[(String, codec::Json)] = [("workspace", str(ws))]; collections::ordered_map_from_array(pairs) })).get().value
-  if rigs is Some(_) && !flag(rigs, "app") {
-    Some((tr("web-pages.rigs.ask.appOnly"), false))
-  } else if rigs is Some(_) && (text(rigs, "personal") == "outside" || text(rigs, "personal") == "replaced") {
-    Some((tr("android-misc.adb.lock.join"), true))
-  } else {
-    Option::None
+  match (rigs_view_read.v)(ws_topic(core, "rigs", ws)) {
+    Some(rigs) => if !rigs.app {
+      Some((tr("web-pages.rigs.ask.appOnly"), false))
+    } else if rigs.personal == "outside" || rigs.personal == "replaced" {
+      Some((tr("android-misc.adb.lock.join"), true))
+    } else {
+      Option::None
+    }
+    None => Option::None
   }
 }
 
 ///|
 /// Its answer tray in `v` (rig_foot's, as nodes), as the card and the core say it now: 允许 (for the time chosen) and
 /// the time's choice (deny lives in the card's top-right `×`); on a device that does not sign as its person, what
-/// first, and the way there in 允许's place. Pressed, the one pressed turns and neither takes a press till the core has
-/// it (vault_pending, its doing). `comma`: Comma's look, as vault_foot_node's: the time at the start, 拒绝 and 允许
+/// first, and the way there in 允许's place. Pressed, the one pressed turns and nothing here takes a press till the core
+/// has it (vault_pending, its doing). `comma`: Comma's look, as vault_foot_node's: the time at the start, 拒绝 and 允许
 /// together at the end.
 fn rig_foot_node(v : view::View, core : Core, station : String, card : () -> RigCard, lock : () -> Unit, comma? : Bool) -> Unit {
   let comma = match comma { Some(c) => c, None => false }
@@ -219,7 +221,7 @@ fn rig_foot_node(v : view::View, core : Core, station : String, card : () -> Rig
     sf::foot_chooser_node(at, fn() {
       let t = time()
       rig_timeout_short(t.0, t.1)
-    }, fn() { collections::arr_map(times(), fn(t) { (label(t), rig_timeout_words(t.0, t.1)) }) }, fn() { label(time()) }, fn(s) { vault_picked.put(signals::untracked(key), s) }, flush=comma, loc="src/sfapp/settings/rig_ask_node.pion@stillfail")
+    }, fn() { collections::arr_map(times(), fn(t) { (label(t), rig_timeout_words(t.0, t.1)) }) }, fn() { label(time()) }, fn(s) { vault_picked.put(signals::untracked(key), s) }, disabled=under, flush=comma, loc="src/sfapp/settings/rig_ask_node.pion@stillfail")
     |> ignore
   }
   if comma {

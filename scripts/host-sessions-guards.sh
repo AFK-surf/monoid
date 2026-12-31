@@ -49,7 +49,7 @@ then
   exit 0
 fi
 rc=0
-PION_NO_PROVENANCE=1 pionc test --json --timings --package host_sessions pion/station-host --jobs 8 \
+PION_NO_PROVENANCE=1 pionc test --json --timings --package host_sessions pion/station-host --jobs 2 --run-jobs 8 \
   --filter "parity(skills-list): every built-in station skill has valid YAML frontmatter" \
   --filter "pty_descendant_pids finds grandchild process on linux and darwin and leaves no orphans" \
   --filter "parity(accounts-login): Kiro/Agy/Devin interactive PTY flows" \

@@ -83,7 +83,7 @@ fn LiveView::publish(self : LiveView, heads : Map[String,LiveHead], head : stati
   }
   let chunks : Map[String,Bool] = Map::new()
   match head.transcript_files { Some(tf) => { for hash in tf.keys() { chunks.set(hash,true) } }; None => () }
-  kept.set(gen,LiveHead::{has_file_meta:true,head:head,meta:meta,key:key,legacy:false,digest:"",logs:logs,chunks:chunks,manifests:Map::new()})
+  kept.set(gen,LiveHead::{has_file_meta:true,head:head,meta:meta,key:key,legacy:false,digest:host_shim::sha256_hex(bytes),logs:logs,chunks:chunks,manifests:Map::new()})
   let kept_objects = live_head_objects(kept)?
   for path in cat.previous { if prior_objects.contains(path) || kept_objects.contains(path) { return Err(catalog_bad) } }
   for path in cat.retired.keys() { if kept_objects.contains(path) { return Err(catalog_bad) } }
@@ -495,6 +495,7 @@ fn live_precheck_releases(
   }
   let mut check_cat = plan.cat
   let mut check_seq = plan.mod_seq
+  let mut own_check = false
   // If Phase 1B ran long enough for another writer to commit, refresh before prechecking
   // so we never return a stale `archive_pages_hash()` when old `A*` leaves stay readable.
   let map_err = fn(e : String) -> Result[Option[ArchiveReleaseCheck],String] {
@@ -504,16 +505,18 @@ fn live_precheck_releases(
     else { Err(e) }
   }
   if catalog_mod_seq(level.client.target,head.workspace,head.origin) != check_seq {
-    match refresh() { Ok((c, seq)) => { check_cat = c; check_seq = seq }; Err(re) => return map_err(re) }
+    match refresh() { Ok((c, seq)) => { check_cat = c; check_seq = seq; own_check = true }; Err(re) => return map_err(re) }
   }
   match check_cat.precheck_archive_releases(candidates,stop=stop) {
-    Ok(chk) => Ok(Some(chk))
+    Ok(chk) => { if own_check { check_cat.release_caches() }; Ok(Some(chk)) }
     Err(e) if e != S3_STOPPED && !stop() && live_is_stale_read_error(e) &&
     catalog_mod_seq(level.client.target,head.workspace,head.origin) != check_seq => {
+      if own_check { check_cat.release_caches() }
       let (cat, _) = match refresh() { Ok(pair) => pair; Err(re) => return map_err(re) }
-      match cat.precheck_archive_releases(candidates,stop=stop) { Ok(chk) => Ok(Some(chk)); Err(re) => map_err(re) }
+      let res = match cat.precheck_archive_releases(candidates,stop=stop) { Ok(chk) => Ok(Some(chk)); Err(re) => map_err(re) }
+      cat.release_caches(); res
     }
-    Err(e) => map_err(e)
+    Err(e) => { if own_check { check_cat.release_caches() }; map_err(e) }
   }
 }
 
@@ -534,7 +537,7 @@ fn live_publish(
   on_oversized : (String) -> Unit = fn(_) {}, published_partial : Option[(Int64) -> Unit] = None,
   on_cold_unreadable : (String) -> Unit = fn(_) {},
   allow_inv_yield : Bool = true,
-  open_plan : Option[() -> Result[LiveInit,String]] = None, on_step_progress : () -> Unit = fn() {}, on_retry : (String, Int, Int64) -> Unit = fn(_, _, _) {},
+  open_plan : Option[() -> Result[LiveInit,String]] = None, on_step_progress : () -> Unit = fn() {}, on_retry : (String, Int, Int64) -> Unit = fn(_, _, _) {}, on_commit_ok : () -> Unit = fn() {},
 ) -> Result[Int,String] {
   let head = station_replica::Head::{..source_head,files:source_head.attachments(true)}
   let originals = level.client.target.include_attachments
@@ -565,12 +568,15 @@ fn live_publish(
     if let Some(vp) = verified_packs { if vp.pending_clear { vp.clear_disk_unlocked() } }
     let t_plan0 = clock_monotonic_us() / 1000L
     let note_plan = fn() -> Unit { if let Some(ss) = step_stats { let dt = clock_monotonic_us() / 1000L - t_plan0; ss.plan_ms += if dt > 0L { dt } else { 0L } } }
-    let init = match live_open_init(level,ws,head.origin,open_catalog,open_plan) { Ok(v) => v; Err(e) => { note_plan(); return Err(live_clear_step_on_err(verified_packs, e)) } }
-    if !host_runtime::cancelled(level.stop) {
-      if let Err(e) = init.cat.drain_unconfirmed_previous_unlocked() { init.cat.release_caches(); note_plan(); return Err(live_clear_step_on_err(verified_packs, e)) }
-    }
-    if let Some(vp) = verified_packs {
-      if init.cat.replayed { vp.clear(); vp.clear_disk_unlocked(); if let Some(ss) = step_stats { ss.vp_clear_reason = "replayed" } } else { vp.prepare(init.sweep_seq) }
+    let init = match live_open_and_drain_init(level,ws,head.origin,open_catalog,open_plan,verified_packs,step_stats,carry) {
+      Ok(Some(v)) => v
+      Ok(None) => {
+        note_plan(); proven.clear(); if let Some(vp) = verified_packs { vp.step.clear() }
+        if let Some(ss) = step_stats { ss.commit_retries += 1 }; retries += 1
+        if retries > LIVE_MAX_COMMIT_RETRIES { return Err(live_clear_step_on_err(verified_packs, "S3 catalog changed repeatedly during upload")) }
+        on_retry("plan_retry", retries, now_mono_ms() - pass_t0); pass -= 1; continue
+      }
+      Err(e) => { note_plan(); return Err(live_clear_step_on_err(verified_packs, e)) }
     }
     // Phase 1B: unlocked head inspection, inventory (LIST/HEAD/verify_small), and in-place refresh on 404.
     let planned_res = live_build_plan(level,head,originals,light,tf,retire,seen,open_catalog,prior,stamp,proven,pass,init,carry,verified_packs,step_ms,has_newer_head,now_mono_ms,hot_chunks=hot_chunks,step_stats=step_stats,allow_inv_yield=allow_inv_yield,open_plan=open_plan,cached_heads=Some(cached_heads))
@@ -578,7 +584,7 @@ fn live_publish(
     let planned = match planned_res { Ok(v) => v; Err(e) => return Err(live_clear_step_on_err(verified_packs, e)) }
     let passed = match planned {
       PlanRetry(clear_proven) => {
-        if clear_proven { proven.clear(); if let Some(vp) = verified_packs { vp.clear(); vp.clear_disk_unlocked(); if let Some(ss) = step_stats { ss.vp_clear_reason = "plan_retry" } } }
+        if clear_proven { proven.clear(); if let Some(vp) = verified_packs { vp.step.clear() } }
         if let Some(ss) = step_stats { ss.commit_retries += 1 }
         retries += 1
         if retries > LIVE_MAX_COMMIT_RETRIES { return Err(live_clear_step_on_err(verified_packs, "S3 catalog changed repeatedly during upload")) }
@@ -599,23 +605,10 @@ fn live_publish(
           if rc && has_newer_head() { on_step_progress(); log_yielded = true; Ok(true) } else { emit_progress(); Ok(false) }
         }
         let stager = match live_run_stage(level,data,head,tf,plan,sources,carry,step_ms,step_staged,prefetched_logs=Some(prefetched_logs),on_chunk_miss=on_chunk_miss,step_stats=step_stats,on_oversized=on_oversized,on_cold_unreadable=fn(h) { if !cold_logged.contains(h) { cold_logged.set(h,true); on_cold_unreadable(h) } },on_log_step=on_log_step) {
-          Ok(s) => {
-            note_up()
-            retained_complete = match retained_logs { Some(rl) => live_retained_logs_sync(rl, gen, head.batches, carry.logs); None => carry.logs.length() == 0 }
-            s
-          }
-          Err(e) => {
-            note_up()
-            if let Some(rl) = retained_logs { let _ = live_retained_logs_sync(rl, gen, head.batches, carry.logs) }
-            return Err(live_clear_step_on_err(verified_packs, e))
-          }
+          Ok(s) => { note_up(); retained_complete = match retained_logs { Some(rl) => live_retained_logs_sync(rl, gen, head.batches, carry.logs); None => carry.logs.length() == 0 }; s }
+          Err(e) => { note_up(); if let Some(rl) = retained_logs { let _ = live_retained_logs_sync(rl, gen, head.batches, carry.logs) }; return Err(live_clear_step_on_err(verified_packs, e)) }
         }
-        if stager.logs_left {
-          if log_yielded || (retained_complete && has_newer_head()) { return Err(LIVE_STEP_YIELDED) }
-          retries = 0; z_defer_once = false
-          pass -= 1
-          None
-        } else {
+        if stager.logs_left { if log_yielded || (retained_complete && has_newer_head()) { return Err(LIVE_STEP_YIELDED) }; retries = 0; z_defer_once = false; pass -= 1; None } else {
           let t_com0 = clock_monotonic_us() / 1000L
           let note_commit = fn() -> Unit { if let Some(ss) = step_stats { let dt = clock_monotonic_us() / 1000L - t_com0; ss.commit_ms += if dt > 0L { dt } else { 0L } } }
           // Phase 1B (cont.): unlocked `p:` reuse verification before retiring any v1 legacy head.
@@ -668,33 +661,44 @@ fn live_publish(
             }
             Err(e) => { note_commit(); return Err(live_clear_step_on_err(verified_packs, e)) }
           }
-          // Phase 1B (cont.): unlocked snapshot simulation + P1 leaf prewrite + bundle pack warm-up.
-          let prewrite = match live_prewrite_pass(level,head,tf,retire,plan,stager,archive_releases,step_stats=step_stats) { Ok(v) => v; Err(e) => { note_commit(); return Err(live_clear_step_on_err(verified_packs, e)) } }
-          // Phase 2: short lock to verify contended deps against fresh catalog (zero bulk LIST/HEAD/verify_small/DELETE) and commit.
-          let rollback_paths : Array[String] = []
-          let post_commit : Array[() -> Unit] = []
-          let cstats = LiveCommitStats::new()
-          let t_lock0 = clock_monotonic_us() / 1000L
-          let vp_before = carry.verify_paths.length()
+          // Phase 1B (cont.): unlocked snapshot simulation + P1 leaf prewrite + bundle pack warm-up + unlocked rebase.
           let pre_allow = retries < LIVE_MAX_COMMIT_RETRIES
-          let pre_swept = catalog_sweep_seq(level.client.target, ws, head.origin) != plan.sweep_seq
-          let pre_mod = catalog_mod_seq(level.client.target, ws, head.origin) != plan.mod_seq
-          let outcome = if pre_allow && (pre_swept || pre_mod) {
-            cstats.cat = Some(plan.cat)
-            if pre_swept { carry.swept = true; Ok(Retry(true)) } else { if let Some(vp) = verified_packs { vp.step.clear() }; Ok(RetryKeepPacks) }
-          } else {
-            s3_step("fence",fn() { with_catalog_write_lock(level.client.target,ws,head.origin,fn() { host_runtime::cancelled(level.stop) },
+          let mut cur_plan = plan
+          let mut cur_chk = archive_releases
+          let pre_ret0 = catalog_sweep_retire_seq(level.client.target, ws, head.origin) != plan.sweep_retire_seq
+          let pre_stale0 = pre_allow && plan.legacy.length() == 0 && !pre_ret0 && (catalog_mod_seq(level.client.target, ws, head.origin) != plan.mod_seq || catalog_sweep_seq(level.client.target, ws, head.origin) != plan.sweep_seq)
+          let mut prewrite = if pre_stale0 { live_empty_prewrite() } else { match live_prewrite_pass(level,head,tf,retire,plan,stager,archive_releases,step_stats=step_stats,should_abort=fn() { pre_allow && (catalog_sweep_retire_seq(level.client.target, ws, head.origin) != plan.sweep_retire_seq || (plan.legacy.length() > 0 && catalog_mod_seq(level.client.target, ws, head.origin) != plan.mod_seq)) }) { Ok(v) => v; Err(e) => { note_commit(); return Err(live_clear_step_on_err(verified_packs, e)) } } }
+          let pre_retire_swept = catalog_sweep_retire_seq(level.client.target, ws, head.origin) != plan.sweep_retire_seq
+          let mut pre_swept = catalog_sweep_seq(level.client.target, ws, head.origin) != plan.sweep_seq
+          let mut pre_mod = catalog_mod_seq(level.client.target, ws, head.origin) != plan.mod_seq
+          let mut rebase_abort : Option[(LiveCommitOutcome, String)] = None
+          if pre_allow && !pre_retire_swept && plan.legacy.length() == 0 && prewrite.put_err.is_none() && (pre_mod || pre_swept) {
+            match live_rebase_prewrite_loop(level,head,originals,light,tf,retire,open_catalog,open_plan,plan,prewrite,stager,carry,proven,archive_releases,step_stats,verified_packs=verified_packs,now_mono_ms=now_mono_ms) {
+              Ok(LiveRebaseOutcome::Converged(rp, rpw, rchk)) => { cur_plan = rp; prewrite = rpw; cur_chk = rchk; pre_mod = false; pre_swept = false }
+              Ok(LiveRebaseOutcome::AbortToRetry(ro, rpw, rr)) => { prewrite = rpw; rebase_abort = Some((ro, rr)) }
+              Err(e) => { note_commit(); return Err(live_clear_step_on_err(verified_packs, e)) }
+            }
+          }
+          // Phase 2: short lock to verify contended deps against fresh catalog (zero bulk LIST/HEAD/verify_small/DELETE) and commit.
+          let rollback_paths : Array[String] = []; let post_commit : Array[() -> Unit] = []
+          let cstats = LiveCommitStats::new(); let t_lock0 = clock_monotonic_us() / 1000L; let vp_before = carry.verify_paths.length()
+          let outcome = match rebase_abort {
+            Some((ro, _)) => { cstats.cat = Some(cur_plan.cat); Ok(ro) }
+            None if pre_allow && (pre_retire_swept || (plan.legacy.length() > 0 && pre_swept)) => { cstats.cat = Some(cur_plan.cat); carry.swept = true; Ok(Retry(true)) }
+            None if pre_allow && plan.legacy.length() > 0 && pre_mod => { cstats.cat = Some(cur_plan.cat); Ok(Retry(true)) }
+            None => s3_step("fence",fn() { with_catalog_write_lock(level.client.target,ws,head.origin,fn() { host_runtime::cancelled(level.stop) },
               fn() -> Result[LiveCommitOutcome,String] {
                 if host_runtime::cancelled(level.stop) { return Err(S3_STOPPED) }
-                s3_step("publish",fn() { live_commit_pass(level,head,originals,light,tf,retire,seen,open_catalog,plan,stager,carry,proven,settled,archive_releases=archive_releases,commit_stats=Some(cstats),retained_logs=retained_logs,prewrite=Some(prewrite),allow_contended_retry=pre_allow,legacy_reuse_check=legacy_reuse_check,step_stats=step_stats,on_landed=on_landed,on_released=on_released,verified_packs=verified_packs,now_mono_ms=now_mono_ms,rollback_paths=Some(rollback_paths),post_commit_out=Some(post_commit),cached_heads=Some(cached_heads)) })
+                s3_step("publish",fn() { live_commit_pass(level,head,originals,light,tf,retire,seen,open_catalog,cur_plan,stager,carry,proven,settled,archive_releases=cur_chk,commit_stats=Some(cstats),retained_logs=retained_logs,prewrite=Some(prewrite),allow_contended_retry=pre_allow,legacy_reuse_check=legacy_reuse_check,step_stats=step_stats,on_landed=on_landed,on_released=on_released,verified_packs=verified_packs,now_mono_ms=now_mono_ms,rollback_paths=Some(rollback_paths),post_commit_out=Some(post_commit),cached_heads=Some(cached_heads)) })
               },op="live_publish_commit",slow_detail=fn() -> String { cstats.detail() }) })
           }
           if let Some(ss) = step_stats { let dt = clock_monotonic_us() / 1000L - t_lock0; ss.lock_commit_ms += if dt > 0L { dt } else { 0L } }
+          if outcome is Ok(Committed(_)) || outcome is Ok(Stepped(true)) { on_commit_ok() }
           for f in post_commit { f() }
           let del_res = match cstats.cat { Some(c) => c.flush_deferred_delete(); None => Ok(()) }
           let rb_res = live_delete_rollback_strict(cstats.cat, rollback_paths)
           let pw_committed = match outcome { Ok(Retry(_)) | Ok(RetryKeepPacks) | Err(_) => false; Ok(_) => true }
-          if outcome is Ok(Retry(true)) { if let Some(vp) = verified_packs { vp.clear(); vp.clear_disk_unlocked(); if let Some(ss) = step_stats { ss.vp_clear_reason = "commit_retry" } } }
+          if outcome is Ok(Retry(true)) || outcome is Ok(RetryKeepPacks) { if let Some(vp) = verified_packs { vp.step.clear() } }
           live_finish_prewrite(level, prewrite, pw_committed, cstats.cat); note_commit()
           let ok_outcome = match outcome {
             Ok(o) => o
@@ -733,7 +737,7 @@ fn live_publish(
               let is_z_defer = !z_defer_once && retries == LIVE_MAX_COMMIT_RETRIES && match ok_outcome { Retry(false) => true; _ => false } && carry.verify_paths.length() > vp_before
               if is_z_defer { z_defer_once = true; carry.swept = true } else { retries += 1 }
               if retries > LIVE_MAX_COMMIT_RETRIES { return Err(live_clear_step_on_err(verified_packs, "S3 catalog changed repeatedly during upload")) }
-              on_retry(if is_z_defer { "z_defer" } else if pre_allow && pre_swept { "pre_swept" } else if pre_allow && pre_mod { "pre_mod" } else { "lock_retry" }, retries, now_mono_ms() - pass_t0); pass -= 1
+              on_retry(if is_z_defer { "z_defer" } else if let Some((_, rr)) = rebase_abort { rr } else if pre_allow && pre_retire_swept { "pre_swept" } else if pre_allow && (pre_mod || (plan.legacy.length() > 0 && pre_swept)) { "pre_mod" } else { "lock_retry" }, retries, now_mono_ms() - pass_t0); pass -= 1
               None
             }
           }
@@ -769,31 +773,4 @@ struct LivePass {
   partial : Bool
   single : Bool
   wire_partial : Bool
-}
-
-fn live_plan_logs(head : station_replica::Head, heads : Map[String, LiveHead],
-  base : Option[LiveHead], retire : Bool) -> Result[(Map[String, String], Int, Map[String, Bool], Map[String, Bool], Map[String, Bool]), String] {
-  let prior = live_head_objects(heads)?
-  let old_logs = match heads.get(head.gen) { Some(h) => h.logs.copy(); None => Map::new() }
-  let check : Map[String, Bool] = Map::new()
-  let required : Map[String, Bool] = Map::new()
-  let mut prefix = 0
-  match base {
-    Some(h) => prefix = live_log_prefix(h.head.batches, head.batches)
-    None => {
-      for g in heads.keys() {
-        if live_replaces(g, head.gen, retire) { continue }
-        let h = heads[g]
-        for batch in h.logs.keys() {
-          let key = h.logs[batch]
-          check.set(key, true)
-          required.set(key, true)
-        }
-      }
-      for batch in head.batches {
-        match old_logs.get(batch) { Some(key) => check.set(key, true); None => () }
-      }
-    }
-  }
-  Ok((old_logs, prefix, check, required, prior))
 }

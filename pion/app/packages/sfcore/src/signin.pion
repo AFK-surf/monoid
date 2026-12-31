@@ -214,9 +214,9 @@ pub fn frame(accounts : core::Sub) -> Unit {
     if state.account != "" {
       let account = state.account
       state.account = ""
-      match list { codec::Json::Array(xs) => { let arr = xs; if arr.length() == 0 { {
+      if accounts_subs(list) is Some(xs) && xs.is_empty() {
         take_account(account)
-      } } else { () } }, _ => () }
+      }
     }
     pending_web_auth_back()
     if state.auto {
@@ -259,31 +259,32 @@ pub fn frame(accounts : core::Sub) -> Unit {
 /// The accounts said: one signed in or out since they were last, nothing kept of what the one before was shown is
 /// shown to the next (@core.Client::forget_kept), as the source keeps none of what it last said (sfbase's
 /// read_topic_state). A replay of a run from before STILLFAIL_SWR_VIEWS forgets nothing, as its run's app did not.
-fn accounts_told(list : codec::Json) -> Unit {
-  let subs : Array[String] = match list {
-    codec::Json::Array(items) =>
-    collections::arr_map(items, fn(a) {
-      match a {
-        codec::Json::Object(m) =>
-        match (collections::ordered_map_get_mapkey(m, "sub"), collections::ordered_map_get_mapkey(m, "account")) {
-          (Some(String(sub)), _) => sub
-          (_, Some(.Object(acc))) =>
-          match collections::ordered_map_get_mapkey(acc, "sub") {
-            Some(.String(sub)) => sub
-            _ => a.stringify()
-          }
-          _ => a.stringify()
-        }
+fn accounts_subs(list : codec::Json) -> Option[Array[String]] {
+  if core::typed_account_subs(list) is Some(subs) { return Some(subs) }
+  guard list is codec::Json::Array(items) else { return Option::None }
+  Some(collections::arr_map(items, fn(a) {
+    match a {
+      codec::Json::Object(m) =>
+      match (collections::ordered_map_get_mapkey(m, "sub"), collections::ordered_map_get_mapkey(m, "account")) {
+        (Some(String(sub)), _) => sub
+        (_, Some(.Object(acc))) =>
+        match collections::ordered_map_get_mapkey(acc, "sub") { Some(.String(sub)) => sub; _ => a.stringify() }
         _ => a.stringify()
       }
-    })
-    _ => []
+      _ => a.stringify()
+    }
+  }))
+}
+
+fn accounts_told(list : codec::Json) -> Unit {
+  let (subs, who) = match accounts_subs(list) {
+    Some(xs) => (xs, if xs.is_empty() { "[]" } else { xs.join("\u{1}") })
+    None => ([], list.stringify())
   }
-  let who = if subs.is_empty() { list.stringify() } else { subs.join("\u{1}") }
   let changed = signed_in.v != Some(who)
   match signed_in.v {
-    Some(was) if was != who => core::client.forget_kept()
-    _ => ()
+    Some(was) => if was != who { core::client.forget_kept() }
+    None => ()
   }
   signed_in.v = Some(who)
   if changed {
@@ -297,15 +298,13 @@ fn accounts_told(list : codec::Json) -> Unit {
 /// Try once per page, even if a stored account expires after the first answer.
 fn web_sign_in_needed(list : codec::Json) -> Bool {
   if !state.web_auto { return false }
-  match list {
-    Array(xs) if xs.is_empty() => {
-      state.web_auto = false
-      if state.busy || state.failed != "" || hostapi::app_said("stillfail.page.signOut") == "1" { return false }
-      web_auto_used.v = true
-      true
-    }
-    _ => false
+  if accounts_subs(list) is Some(xs) && xs.is_empty() {
+    state.web_auto = false
+    if state.busy || state.failed != "" || hostapi::app_said("stillfail.page.signOut") == "1" { return false }
+    web_auto_used.v = true
+    return true
   }
+  false
 }
 
 ///|

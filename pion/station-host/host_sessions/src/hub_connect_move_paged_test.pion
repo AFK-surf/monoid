@@ -446,9 +446,10 @@ test "hub_move_prepare paged rolls back config, remote alias, and resumes on pos
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit {
       match box.recv_timeout(5000L) {
-        Ok(Some(Request::ConnectsPause(_, pause_reply))) => {
+        Ok(Some(Request::ConnectsPause(op_id, _, pause_reply))) => {
           let _ = station_sys::write_file_atomic(helper_data + "/feishu-threads.json", "{corrupt".to_bytes())
           let _ = pause_reply.send(true)
+          let _ = op_id
         }
         _ => ()
       }
@@ -482,8 +483,8 @@ test "hub_move_prepare paged rolls back config, remote alias, and resumes on pos
   debug_assert(remote_connect_of(data, "f-demo").is_none(), "case 2 remote hub alias forgotten")
   debug_assert(told2 == 0, "case 2 no peer broadcast")
   match box.receive() {
-    Some(Request::ConnectsResumeOne(rid)) => debug_assert(rid == "f-demo", "case 2 resumed local connector")
-    _ => panic("case 2 expected ConnectsResumeOne")
+    Some(Request::ConnectsResume(op_id)) => debug_assert(op_id.starts_with("hub:f-demo"), "case 2 resumed local connector op_id, got " + op_id)
+    _ => panic("case 2 expected ConnectsResume")
   }
   box.release(w)
 

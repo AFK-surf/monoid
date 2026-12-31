@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "motion"
 import "paint"
 import "settings"
@@ -752,7 +753,7 @@ pub fn side_open_for(src : sfbase::Source, w : sfbase::Workspace, p : sfbase::Pa
 ///|
 /// What a tab is called and how its close is said: an agent's by its label, a web service's by its name, a
 /// visualization's by its file's name, 任务's, 文件's, agent 往来's by theirs.
-fn side_tab_names(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfbase::ChatView], tab : String, job_of? : (String) -> Option[codec::Json]) -> (String, String) {
+fn side_tab_names(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfbase::ChatView], tab : String, job_of? : (String) -> Option[core_bus::TypedJob]) -> (String, String) {
   match station_tab_name(src, tab) {
     Some(label) => return (label, sf::t("web-pages.chat.close", args=[("name", label)]))
     Option::None => ()
@@ -780,13 +781,12 @@ fn side_tab_names(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfbase::
     Option::None => ()
   }
   let agent = collections::opt_bind(v, fn(v) { collections::arr_iter(v.agents).find_first(fn(a) { a.key == tab }) })
-  let service = match tab_service(tab) {
+  let service : Option[Option[core_bus::TypedJob]] = match tab_service(tab) {
     Some(job) => {
       let st = match v { Some(cv) => sfbase::chat_thread_station(r, cv), Option::None => r.station }
       match job_of {
-        Some(f) =>
-        match f(job) {
-          Option::None | Some(codec::Json::Null) => Some(collections::ordered_map_get_mapkey(jobs_handed, sfbase::service_key(st, job)))
+        Some(f) => match f(job) {
+          Option::None => Some(match collections::ordered_map_get_mapkey(jobs_handed, sfbase::service_key(st, job)) { Some((j, _)) => j; Option::None => Option::None })
           j => Some(j)
         }
         Option::None => Some(job_now(src, st, job).0)
@@ -797,7 +797,7 @@ fn side_tab_names(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfbase::
   let file = tab_file(tab)
   let label = match (agent, service, file) {
     (Some(a), _, _) => a.who
-    (_, Some(j), _) => if settings::text(j, "name") == "" { sfbase::svc("android-chat.preview.service") } else { settings::text(j, "name") }
+    (_, Some(jo), _) => match jo { Some(j) => if j.name == "" { sfbase::svc("android-chat.preview.service") } else { j.name }; None => sfbase::svc("android-chat.preview.service") }
     (_, _, Some((_, _, name))) => name
     _ =>
     if tab == "jobs" {
