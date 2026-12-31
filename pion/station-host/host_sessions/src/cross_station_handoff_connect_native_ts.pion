@@ -15,12 +15,16 @@ struct NativeTsCache {
   mut letter_claimed_ready : Bool
   letter_index : Map[String, Array[Map[String, base_codec::Json]]]
   mut letter_index_ready : Bool
+  entry_origins : Map[Int64, String]
+  mut entry_origins_ready : Bool
+  letter_origins : Map[Int64, String]
+  mut letter_origins_ready : Bool
   mut surface_checked : Bool
   mut is_native : Bool
 }
 
 fn handoff_connect_new_native_ts_cache() -> NativeTsCache {
-  NativeTsCache::{ ts_remap: Map::new(), claimed: Map::new(), claimed_ready: false, letter_claimed: Map::new(), letter_claimed_ready: false, letter_index: Map::new(), letter_index_ready: false, surface_checked: false, is_native: false }
+  NativeTsCache::{ ts_remap: Map::new(), claimed: Map::new(), claimed_ready: false, letter_claimed: Map::new(), letter_claimed_ready: false, letter_index: Map::new(), letter_index_ready: false, entry_origins: Map::new(), entry_origins_ready: false, letter_origins: Map::new(), letter_origins_ready: false, surface_checked: false, is_native: false }
 }
 
 fn handoff_connect_get_native_ts_cache(m : Map[Int64, NativeTsCache], tid : Int64) -> NativeTsCache {
@@ -314,9 +318,30 @@ fn handoff_connect_reconcile_locals_in_db(db : sql_db::Db, rec_hid : String, in_
   match station_store::handed_in(db, handoff_connect_nmap_key(rec_hid)) {
     Ok(Some(h)) if h.state == HANDOFF_CONNECT_NMAP_STATE => {
       let mut out = in_rec
-      let non_empty = fn(v : base_codec::Json) -> Bool { match v { Obj(xs) => xs.length() > 0; _ => false } }
-      if !non_empty(prop(out, "entryNMap")) && non_empty(prop(h.record, "entryNMap")) { out = with_key(out, "entryNMap", prop(h.record, "entryNMap")) }
-      if !non_empty(prop(out, "letterNMap")) && non_empty(prop(h.record, "letterNMap")) { out = with_key(out, "letterNMap", prop(h.record, "letterNMap")) }
+      let merge_json = fn(base_j : base_codec::Json, over_j : base_codec::Json) -> base_codec::Json {
+        if !(over_j is Obj(_)) { return base_j }
+        let dst = handoff_n_map_load(base_j)
+        handoff_connect_merge_n_map_into(dst, handoff_n_map_load(over_j))
+        handoff_n_map_to_json(dst)
+      }
+      out = with_key(out, "entryNMap", merge_json(prop(out, "entryNMap"), prop(h.record, "entryNMap")))
+      out = with_key(out, "letterNMap", merge_json(prop(out, "letterNMap"), prop(h.record, "letterNMap")))
+      if prop(h.record, "hopMaps") is Obj(_) {
+        let hops = values(prop(out, "chain"))
+        let mut h_changed = false
+        for i in 0..<hops.length() {
+          let hop_hid = field(hops[i], "handoffId")
+          let hm = if hop_hid != "" { prop(prop(h.record, "hopMaps"), hop_hid) } else { base_codec::json_null() }
+          if hm is Obj(_) {
+            let mut nh = hops[i]
+            nh = with_key(nh, "resolvedEntryNMap", merge_json(prop(nh, "resolvedEntryNMap"), prop(hm, "entryNMap")))
+            nh = with_key(nh, "resolvedLetterNMap", merge_json(prop(nh, "resolvedLetterNMap"), prop(hm, "letterNMap")))
+            hops[i] = nh
+            h_changed = true
+          }
+        }
+        if h_changed { out = with_key(out, "chain", base_codec::json_arr(hops)) }
+      }
       if prop(h.record, "localEntries") is Obj(_) {
         out = with_key(out, "entryNMap", handoff_connect_merge_local_marks_into_json(prop(out, "entryNMap"), prop(h.record, "localEntries"), "_excl"))
       }
@@ -423,6 +448,7 @@ fn handoff_connect_native_ts_dedup_or_disambig_in_tx(
   cache : NativeTsCache,
   is_foreign_local~ : Bool = false,
   origin_match~ : Option[Int64] = None,
+  incoming_oid~ : String = "",
 ) -> Result[(Option[Int64], base_codec::Json, String, Bool), String] {
   let ts = field(row, "ts")
   if ts == "" { return Ok((None, row, "", false)) }
@@ -496,6 +522,7 @@ fn handoff_connect_native_ts_dedup_or_disambig_in_tx(
     if let Some(owner) = cache.claimed.get(ex_n) {
       if owner != src_n { continue }
     }
+    if handoff_connect_row_origin_conflict_in_tx(t, tid_s.to_int64().unwrap_or(0L), ex_n, incoming_oid, cache, false)? { continue }
     if handoff_connect_native_row_matches(ex, out_row0, raw_text, raw_att, raw_q, raw_card, cache.ts_remap) {
       if rts != "" && rts != ts {
         cache.ts_remap.set(ts, rts)
@@ -570,6 +597,7 @@ fn handoff_connect_letter_dedup_or_disambig_in_tx(
   cache : NativeTsCache,
   is_foreign_local~ : Bool = false,
   origin_match~ : Option[Int64] = None,
+  incoming_oid~ : String = "",
 ) -> Result[(Option[Int64], base_codec::Json), String] {
   let ts = field(lrow, "ts")
   let author = field(lrow, "author")
@@ -611,6 +639,7 @@ fn handoff_connect_letter_dedup_or_disambig_in_tx(
     if let Some(owner) = cache.letter_claimed.get(ex_n) {
       if owner != src_n { continue }
     }
+    if handoff_connect_row_origin_conflict_in_tx(t, tid_s.to_int64().unwrap_or(0L), ex_n, incoming_oid, cache, true)? { continue }
     let mut same = true
     for col in ["author_kind", "author", "text", "attachments", "letter", "at"] {
       if !handoff_connect_same_opt_val(sql_db::row_val(ex, col), handoff_json_opt_val(lrow, col)) { same = false; break }

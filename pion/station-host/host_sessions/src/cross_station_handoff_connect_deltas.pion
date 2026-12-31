@@ -209,6 +209,8 @@ fn handoff_connect_deltas_in_tx(
     } else {
       0L
     }
+    let eff_origin = if origin_station != "" { origin_station } else { field(wm, "originStation") }
+    let e_fb = if prop(wm, "isNative") is Bool(true) { eff_origin } else { "" }
     let mut e_capped = capped
     match t.all(
       "SELECT * FROM entries WHERE thread=?1 AND (n > ?2 OR (?3 = 1 AND rowid > ?4)) ORDER BY n ASC LIMIT ?5",
@@ -220,7 +222,13 @@ fn handoff_connect_deltas_in_tx(
         for i in 0..<rs.length() {
           if e_capped { break }
           let row_n = int_column(rs[i], "n")
-          if add_item(out_entries, seen_entries, src_tid, handoff_connect_tag_local_origin(annotated[i], src_tid, e_orig), "") {
+          let tagged_e = handoff_connect_tag_local_origin(annotated[i], src_tid, e_orig, fallback_station=e_fb)
+          if add_item(out_entries, seen_entries, src_tid, tagged_e, "") {
+            let ek = src_tid.to_string() + ":" + row_n.to_string()
+            if e_fb != "" && !e_orig.contains(ek) {
+              let oid = handoff_connect_make_oid(e_fb, src_tid, row_n)
+              if oid != "" { e_orig.set(ek, oid) }
+            }
             if row_n <= exp_n {
               if row_n > bf_max_n { bf_max_n = row_n }
             } else if row_n > cur_n {
@@ -243,7 +251,13 @@ fn handoff_connect_deltas_in_tx(
         for r in rs {
           if l_capped { break }
           let row_n = int_column(r, "n")
-          if add_item(out_letters, seen_letters, src_tid, handoff_connect_tag_local_origin(handoff_row_to_json(r), src_tid, l_orig), "") {
+          let tagged_l = handoff_connect_tag_local_origin(handoff_row_to_json(r), src_tid, l_orig, fallback_station=eff_origin)
+          if add_item(out_letters, seen_letters, src_tid, tagged_l, "") {
+            let lk = src_tid.to_string() + ":" + row_n.to_string()
+            if eff_origin != "" && !l_orig.contains(lk) {
+              let oid = handoff_connect_make_oid(eff_origin, src_tid, row_n)
+              if oid != "" { l_orig.set(lk, oid) }
+            }
             if row_n <= exp_ln {
               if row_n > bf_max_ln { bf_max_ln = row_n }
             } else if row_n > cur_ln {
@@ -280,6 +294,7 @@ fn handoff_connect_deltas_in_tx(
     ]
     if has_snap_er { wm_fields.push(("snapEntryRowid", sql_db::int64_to_json(snap_er))) }
     if has_snap_lr { wm_fields.push(("snapLetterRowid", sql_db::int64_to_json(snap_lr))) }
+    if eff_origin != "" { wm_fields.push(("originStation", base_codec::json_str(eff_origin))) }
     let e_orig_j = handoff_connect_origins_for_tid_json(e_orig, src_tid)
     let l_orig_j = handoff_connect_origins_for_tid_json(l_orig, src_tid)
     if match e_orig_j { Obj(xs) => xs.length() > 0; _ => false } { wm_fields.push(("localEntryOrigins", e_orig_j)) }
@@ -380,8 +395,9 @@ fn handoff_connect_send_delta_pages(
         for r in rows { tmp.push(handoff_row_to_json(r)) }
         tmp
       }
+      let fb = if table == "letters" || prop(wm, "isNative") is Bool(true) { field(wm, "originStation") } else { "" }
       for raw_obj in page_objs {
-        let obj = handoff_connect_tag_local_origin(raw_obj, src_tid, orig_map)
+        let obj = handoff_connect_tag_local_origin(raw_obj, src_tid, orig_map, fallback_station=fb)
         let sz = base_codec::json_stringify(obj).to_bytes().length()
         if sz >= HANDOFF_CHAT_ROW_MAX_BYTES { return Err("connect delta row exceeds page byte limit") }
         if cur.length() >= HANDOFF_CHAT_PAGE_LIMIT || (cur.length() > 0 && cur_bytes + sz > HANDOFF_CONNECT_PAGE_MAX_BYTES) {

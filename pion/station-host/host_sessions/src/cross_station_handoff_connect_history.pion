@@ -113,7 +113,7 @@ fn handoff_connect_export_ro(
     metas_out.push(handoff_connect_prepare_export_meta_ro(db, tid, meta_row, spec, is_native, max_n, origin_station~, max_letter_n=max_letter_n)?)
     thread_pages.push((tid, pages))
     watermarks.push(base_codec::json_obj([
-      ("sourceThreadId", sql_db::int64_to_json(tid)),
+      ("sourceThreadId", sql_db::int64_to_json(tid)), ("originStation", base_codec::json_str(origin_station)),
       ("maxN", sql_db::int64_to_json(max_n)),
       ("maxLetterN", sql_db::int64_to_json(max_letter_n)),
       ("snapEntryRowid", sql_db::int64_to_json(snap_er)),
@@ -175,7 +175,7 @@ fn handoff_connect_export_ro(
     for le in handoff_connect_read_live_edits(db, key)? { live_edits.push(le) }
     Ok(())
   }
-  let res = run_all()
+  let res = db.read_snapshot_err(fn(e : sql_db::SqlError) -> String { e.message }, run_all)
   db.close()
   res?
   Ok(HandoffConnectExport::{ thread_metas, native_thread_metas, thread_pages, session_pages, watermarks, staged_edits, live_edits })
@@ -361,14 +361,14 @@ fn handoff_connect_insert_row_in_tx(
     let orig_ts = ts
     let mut is_native_ts = false
     if ts != "" {
-      let (dup_n_opt, row2, dst_t, nat_f) = handoff_connect_native_ts_dedup_or_disambig_in_tx(t, tid_j, tid, src_n, src_max0, row, raw_text, raw_att, raw_q, raw_card, entry_n_map, tid_s, tc, is_foreign_local~, origin_match~)?
+      let (dup_n_opt, row2, dst_t, nat_f) = handoff_connect_native_ts_dedup_or_disambig_in_tx(t, tid_j, tid, src_n, src_max0, row, raw_text, raw_att, raw_q, raw_card, entry_n_map, tid_s, tc, is_foreign_local~, origin_match~, incoming_oid=oid)?
       row = row2; is_native_ts = nat_f
       if let Some(ex_n) = dup_n_opt {
         let row_t = field(row, "text")
         if field(row, "kind") == "message" && !row_t.starts_with("> ") && dst_t.starts_with("> ") && handoff_connect_strip_quote_prefix(dst_t) == row_t { entry_n_map.set(tid_s + ":_src_bare:" + ex_n.to_string(), 1L) }
         let _ = handoff_connect_merge_reused_message_in_tx(t, tid, ex_n, row, handoff_json_i64(row, "at", 0L), qset_cache~)?
         ix(handoff_connect_note_row_qprefix_in_tx(t, tid, ex_n, row, actual_text=Some(dst_t)))?
-        note_dedup(entry_n_map, src_n, ex_n, is_bf, is_edit); note_ed_dedup(ex_n)?; handoff_connect_record_origin_in_tx(t, tid, ex_n, oid, is_foreign_local, false, entry_n_map, tid_s)?
+        note_dedup(entry_n_map, src_n, ex_n, is_bf, is_edit); note_ed_dedup(ex_n)?; handoff_connect_record_origin_in_tx(t, tid, ex_n, oid, is_foreign_local, false, entry_n_map, tid_s, ts_cache=Some(tc))?
         if allow_fref && src_n > 0L { handoff_connect_flush_frefs_in_tx(t, session_key, tid, src_n, entry_n_map, letter_n_map, ins_entries, fref_id~, qset_cache~)? }
         return Ok(())
       }
@@ -376,7 +376,7 @@ fn handoff_connect_insert_row_in_tx(
       row = handoff_connect_remap_native_if_refs_in_tx(t, tid_j, tid_s, row, entry_n_map, tc)?
       if let Some(ex_n) = origin_match {
         if !ins_entries.contains(ex_n) {
-          note_dedup(entry_n_map, src_n, ex_n, is_bf, is_edit); note_ed_dedup(ex_n)?; handoff_connect_record_origin_in_tx(t, tid, ex_n, oid, is_foreign_local, false, entry_n_map, tid_s)?
+          note_dedup(entry_n_map, src_n, ex_n, is_bf, is_edit); note_ed_dedup(ex_n)?; handoff_connect_record_origin_in_tx(t, tid, ex_n, oid, is_foreign_local, false, entry_n_map, tid_s, ts_cache=Some(tc))?
           if allow_fref && src_n > 0L { handoff_connect_flush_frefs_in_tx(t, session_key, tid, src_n, entry_n_map, letter_n_map, ins_entries, fref_id~, qset_cache~)? }
           return Ok(())
         }
@@ -396,8 +396,8 @@ fn handoff_connect_insert_row_in_tx(
               let ok_v = handoff_connect_same_opt_val(ev, opt(row, col)) || (col == "attachments" && handoff_connect_same_opt_val(ev, raw_att)) || (col == "quotes" && handoff_connect_same_opt_val(ev, raw_q)) || (col == "text" && handoff_connect_same_opt_val(ev, raw_text))
               if !ok_v { same = false; break }
             }
-            if same {
-              note_last_dst(entry_n_map, src_n, is_bf, is_edit); note_src_max(entry_n_map, src_n); note_bf(entry_n_map, src_n, is_bf); note_ed_dedup(src_n)?; handoff_connect_record_origin_in_tx(t, tid, src_n, oid, is_foreign_local, false, entry_n_map, tid_s)?
+            if same && !handoff_connect_row_origin_conflict_in_tx(t, tid, src_n, oid, tc, false)? {
+              note_last_dst(entry_n_map, src_n, is_bf, is_edit); note_src_max(entry_n_map, src_n); note_bf(entry_n_map, src_n, is_bf); note_ed_dedup(src_n)?; handoff_connect_record_origin_in_tx(t, tid, src_n, oid, is_foreign_local, false, entry_n_map, tid_s, ts_cache=Some(tc))?
               if allow_fref { handoff_connect_flush_frefs_in_tx(t, session_key, tid, src_n, entry_n_map, letter_n_map, ins_entries, fref_id~, qset_cache~)? }
               return Ok(())
             }
@@ -420,9 +420,9 @@ fn handoff_connect_insert_row_in_tx(
       ) {
         Ok(Some(ex)) => {
           let ex_n = int_column(ex, "n")
-          if !ins_entries.contains(ex_n) && !is_foreign_local && !entry_n_map.contains(tid_s + ":_excl:" + ex_n.to_string()) {
+          if !ins_entries.contains(ex_n) && !is_foreign_local && !entry_n_map.contains(tid_s + ":_excl:" + ex_n.to_string()) && !handoff_connect_row_origin_conflict_in_tx(t, tid, ex_n, oid, tc, false)? {
             ix(handoff_connect_note_row_qprefix_in_tx(t, tid, ex_n, row, target=tgt_n))?
-            note_dedup(entry_n_map, src_n, ex_n, is_bf, is_edit); note_ed_dedup(ex_n)?; handoff_connect_record_origin_in_tx(t, tid, ex_n, oid, is_foreign_local, false, entry_n_map, tid_s)?
+            note_dedup(entry_n_map, src_n, ex_n, is_bf, is_edit); note_ed_dedup(ex_n)?; handoff_connect_record_origin_in_tx(t, tid, ex_n, oid, is_foreign_local, false, entry_n_map, tid_s, ts_cache=Some(tc))?
             if allow_fref && src_n > 0L { handoff_connect_flush_frefs_in_tx(t, session_key, tid, src_n, entry_n_map, letter_n_map, ins_entries, fref_id~, qset_cache~)? }
             return Ok(())
           }
@@ -460,9 +460,9 @@ fn handoff_connect_insert_row_in_tx(
           for col in ["kind", "target", "ts", "author_kind", "author", "text", "attachments", "quotes", "notice", "card", "proposal", "change", "letter", "declared", "options", "agent_identity", "from_bot", "agy_text", "at"] {
             if !handoff_connect_same_opt_val(sql_db::row_val(ex, col), opt(row, col)) { same = false; break }
           }
-          if same {
+          if same && !handoff_connect_row_origin_conflict_in_tx(t, tid, src_n, oid, tc, false)? {
             ix(handoff_connect_note_row_qprefix_in_tx(t, tid, src_n, row, target=tgt_n))?
-            note_last_dst(entry_n_map, src_n, is_bf, is_edit); note_src_max(entry_n_map, src_n); note_bf(entry_n_map, src_n, is_bf); note_ed_dedup(src_n)?; handoff_connect_record_origin_in_tx(t, tid, src_n, oid, is_foreign_local, false, entry_n_map, tid_s)?
+            note_last_dst(entry_n_map, src_n, is_bf, is_edit); note_src_max(entry_n_map, src_n); note_bf(entry_n_map, src_n, is_bf); note_ed_dedup(src_n)?; handoff_connect_record_origin_in_tx(t, tid, src_n, oid, is_foreign_local, false, entry_n_map, tid_s, ts_cache=Some(tc))?
             if allow_fref && src_n > 0L { handoff_connect_flush_frefs_in_tx(t, session_key, tid, src_n, entry_n_map, letter_n_map, ins_entries, fref_id~, qset_cache~)? }
             return Ok(())
           }
@@ -488,7 +488,7 @@ fn handoff_connect_insert_row_in_tx(
     if inserted_n > 0L {
       match t.first("SELECT 1 FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, sql_db::int64_to_json(inserted_n)]) {
         Ok(Some(_)) => {
-          ins_entries.push(inserted_n); note_last_dst(entry_n_map, inserted_n, is_bf, is_edit); if is_native_ts { handoff_connect_note_native_insert(entry_n_map, tid_s, src_n, inserted_n, orig_ts, field(row, "ts"), tc) }; handoff_connect_record_origin_in_tx(t, tid, inserted_n, oid, is_foreign_local, false, entry_n_map, tid_s)?
+          ins_entries.push(inserted_n); note_last_dst(entry_n_map, inserted_n, is_bf, is_edit); if is_native_ts { handoff_connect_note_native_insert(entry_n_map, tid_s, src_n, inserted_n, orig_ts, field(row, "ts"), tc) }; handoff_connect_record_origin_in_tx(t, tid, inserted_n, oid, is_foreign_local, false, entry_n_map, tid_s, ts_cache=Some(tc))?
           if is_edit && tgt_n > 0L {
             let sp_n = if max_ed_n > 0L { entry_n_map.get(tid_s + ":_ed_imp:" + tgt_n.to_string()).unwrap_or(0L) } else { tgt_n }
             let sp_info = if sp_n > 0L {
@@ -574,17 +574,17 @@ fn handoff_connect_insert_row_in_tx(
     let (loid, lorigin_match, is_lforeign_local) = handoff_connect_resolve_origin_in_tx(t, tid_j, tid, r, here, target_hid, true)?
     if opt(lrow, "ts") is Null { lrow = with_key(lrow, "ts", base_codec::json_str("")) }
     if ts != "" {
-      let (ldup_opt, lrow2) = handoff_connect_letter_dedup_or_disambig_in_tx(t, tid_j, src_n, lrow, letter_n_map, tid_s, tc, is_foreign_local=is_lforeign_local, origin_match=lorigin_match)?
+      let (ldup_opt, lrow2) = handoff_connect_letter_dedup_or_disambig_in_tx(t, tid_j, src_n, lrow, letter_n_map, tid_s, tc, is_foreign_local=is_lforeign_local, origin_match=lorigin_match, incoming_oid=loid)?
       lrow = lrow2
-      if let Some(ex_n) = ldup_opt { note_dedup(letter_n_map, src_n, ex_n, is_bf, false); handoff_connect_record_origin_in_tx(t, tid, ex_n, loid, is_lforeign_local, true, letter_n_map, tid_s)?; return Ok(()) }
+      if let Some(ex_n) = ldup_opt { note_dedup(letter_n_map, src_n, ex_n, is_bf, false); handoff_connect_record_origin_in_tx(t, tid, ex_n, loid, is_lforeign_local, true, letter_n_map, tid_s, ts_cache=Some(tc))?; return Ok(()) }
     } else {
       if let Some(ex_n) = lorigin_match {
-        if !ins_letters.contains(ex_n) { note_dedup(letter_n_map, src_n, ex_n, is_bf, false); handoff_connect_record_origin_in_tx(t, tid, ex_n, loid, is_lforeign_local, true, letter_n_map, tid_s)?; return Ok(()) }
+        if !ins_letters.contains(ex_n) { note_dedup(letter_n_map, src_n, ex_n, is_bf, false); handoff_connect_record_origin_in_tx(t, tid, ex_n, loid, is_lforeign_local, true, letter_n_map, tid_s, ts_cache=Some(tc))?; return Ok(()) }
       }
       match t.first("SELECT n FROM letters WHERE thread=?1 AND ts='' AND COALESCE(author_kind,'')=COALESCE(?2,'') AND COALESCE(author,'')=COALESCE(?3,'') AND COALESCE(text,'')=COALESCE(?4,'') AND COALESCE(attachments,'')=COALESCE(?5,'') AND COALESCE(letter,'')=COALESCE(?6,'') AND at=?7 LIMIT 1", [tid_j, opt(lrow, "author_kind"), opt(lrow, "author"), opt(lrow, "text"), opt(lrow, "attachments"), opt(lrow, "letter"), opt(lrow, "at")]) {
         Ok(Some(ex)) => {
           let ex_n = int_column(ex, "n")
-          if !is_lforeign_local && !letter_n_map.contains(tid_s + ":_excl:" + ex_n.to_string()) { note_dedup(letter_n_map, src_n, ex_n, is_bf, false); handoff_connect_record_origin_in_tx(t, tid, ex_n, loid, is_lforeign_local, true, letter_n_map, tid_s)?; return Ok(()) }
+          if !is_lforeign_local && !letter_n_map.contains(tid_s + ":_excl:" + ex_n.to_string()) && !handoff_connect_row_origin_conflict_in_tx(t, tid, ex_n, loid, tc, true)? { note_dedup(letter_n_map, src_n, ex_n, is_bf, false); handoff_connect_record_origin_in_tx(t, tid, ex_n, loid, is_lforeign_local, true, letter_n_map, tid_s, ts_cache=Some(tc))?; return Ok(()) }
         }
         Ok(None) => ()
         Err(e) => return Err(e.message)
@@ -599,7 +599,7 @@ fn handoff_connect_insert_row_in_tx(
         for col in ["ts", "author_kind", "author", "text", "attachments", "letter", "at"] {
           if !handoff_connect_same_opt_val(sql_db::row_val(ex, col), opt(lrow, col)) { same = false; break }
         }
-        if same { handoff_connect_note_letter_claimed(letter_n_map, tid_s, src_n, src_n, tc); note_src_max(letter_n_map, src_n); note_bf(letter_n_map, src_n, is_bf); handoff_connect_record_origin_in_tx(t, tid, src_n, loid, is_lforeign_local, true, letter_n_map, tid_s)?; return Ok(()) }
+        if same && !handoff_connect_row_origin_conflict_in_tx(t, tid, src_n, loid, tc, true)? { handoff_connect_note_letter_claimed(letter_n_map, tid_s, src_n, src_n, tc); note_src_max(letter_n_map, src_n); note_bf(letter_n_map, src_n, is_bf); handoff_connect_record_origin_in_tx(t, tid, src_n, loid, is_lforeign_local, true, letter_n_map, tid_s, ts_cache=Some(tc))?; return Ok(()) }
         true
       }
       Err(e) => return Err(e.message)
@@ -617,7 +617,7 @@ fn handoff_connect_insert_row_in_tx(
     handoff_chat_insert_row_in_tx(t, "letters", tid, session_key, row_to_insert, from~, here~, link~)?
     if inserted_n > 0L {
       match t.first("SELECT 1 FROM letters WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, sql_db::int64_to_json(inserted_n)]) {
-        Ok(Some(_)) => { ins_letters.push(inserted_n); handoff_connect_note_letter_insert(letter_n_map, tid_s, src_n, inserted_n, row_to_insert, tc); handoff_connect_record_origin_in_tx(t, tid, inserted_n, loid, is_lforeign_local, true, letter_n_map, tid_s)? }
+        Ok(Some(_)) => { ins_letters.push(inserted_n); handoff_connect_note_letter_insert(letter_n_map, tid_s, src_n, inserted_n, row_to_insert, tc); handoff_connect_record_origin_in_tx(t, tid, inserted_n, loid, is_lforeign_local, true, letter_n_map, tid_s, ts_cache=Some(tc))? }
         Ok(None) => return Err("connect handoff row was not inserted")
         Err(e) => return Err(e.message)
       }
