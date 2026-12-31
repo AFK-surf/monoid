@@ -367,9 +367,9 @@ fn log_count_cursor_reset(db : sql::Sql, had : Map[String, String]) -> Bool {
   true
 }
 
-/// Delete at most `limit` rows of `(tbl, st)` from `log_bytes` along its primary key prefix.
-fn log_bytes_drop_page(db : sql::Sql, tbl : base_codec::Json, st : base_codec::Json, limit : Int) -> sql::SqlResult[Int] {
-  db.run("DELETE FROM log_bytes WHERE tbl = ?1 AND station = ?2 AND id IN (SELECT id FROM log_bytes WHERE tbl = ?1 AND station = ?2 LIMIT ?3)", params=[tbl, st, base_codec::json_int(limit)])
+fn log_bytes_drop_page(db : sql::Sql, tbl : base_codec::Json, st : base_codec::Json, limit : Int, raw : Option[base_codec::Json] = None) -> sql::SqlResult[Int] {
+  let (k, ps) = match raw { None => ("?2", [tbl, st, base_codec::json_int(limit)]); Some(ty) => ("CASE ?4 WHEN 'text' THEN CAST(unhex(?2) AS TEXT) WHEN 'blob' THEN unhex(?2) END", [tbl, st, base_codec::json_int(limit), ty]) }
+  db.run("DELETE FROM log_bytes WHERE tbl = ?1 AND station = " + k + " AND id IN (SELECT id FROM log_bytes WHERE tbl = ?1 AND station = " + k + " LIMIT ?3)", params=ps)
 }
 
 /// `countLogsStep` (kept-cache.ts), in a step of the caller's own (`maint_log_bytes`): one step of counting the logs
@@ -432,17 +432,23 @@ pub fn count_logs_part(db : sql::Sql, rows : Int = COUNT_ROWS_STEP) -> sql::SqlR
           sql::SqlResult::Ok(ss) => ss
         }
         if stations.length() == 0 {
-          // (every station of the table counted: drop orphan counts a page at a time in SQL before marking all counted)
-          match db.run(
-            "DELETE FROM log_bytes WHERE (tbl, station, id) IN (" +
-            "WITH RECURSIVE o(station) AS (SELECT min(station) FROM log_bytes WHERE tbl = ?1 " +
-            "UNION ALL SELECT (SELECT min(t.station) FROM log_bytes t WHERE t.tbl = ?1 AND t.station > o.station) FROM o WHERE o.station IS NOT NULL) " +
-            "SELECT ?1, o.station, lb.id FROM o " +
-            "LEFT JOIN log_bytes_done d ON d.tbl = ?1 AND d.station = o.station " +
-            "CROSS JOIN log_bytes lb ON lb.tbl = ?1 AND lb.station = o.station " +
-            "WHERE o.station IS NOT NULL AND d.station IS NULL LIMIT ?2)",
-            params=[tbl, base_codec::json_int(cap)],
-          ) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(n) => if n >= cap { return done() } }
+          let mut left = cap
+          let mut after : Option[(base_codec::Json, base_codec::Json)] = None
+          while left > 0 {
+            let (w, ps) = match after { None => ("", [tbl]); Some(a) => (" AND station > CASE ?3 WHEN 'text' THEN CAST(unhex(?2) AS TEXT) WHEN 'blob' THEN unhex(?2) END", [tbl, a.0, a.1]) }
+            let os = match db.all(
+              "WITH RECURSIVE o(station) AS (SELECT min(station) FROM log_bytes WHERE tbl = ?1" + w +
+              " UNION ALL SELECT (SELECT min(t.station) FROM log_bytes t WHERE t.tbl = ?1 AND t.station > o.station) FROM o WHERE o.station IS NOT NULL) " +
+              "SELECT hex(CAST(o.station AS BLOB)), typeof(o.station) FROM o LEFT JOIN log_bytes_done d ON d.tbl = ?1 AND d.station = o.station WHERE o.station IS NOT NULL AND d.station IS NULL LIMIT 1",
+              params=ps,
+            ) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(rs) => rs }
+            if os.length() == 0 { break }
+            let n = match log_bytes_drop_page(db, tbl, os[0][0], left, raw=Some(os[0][1])) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(v) => v }
+            if n == 0 { return sql::SqlResult::Err(shell::ShellError::{ message: "log_bytes orphan delete made no progress" }) }
+            left -= n
+            if left == 0 { return done() }
+            after = Some((os[0][0], os[0][1]))
+          }
           for st in [
             ("INSERT OR IGNORE INTO log_bytes_done (tbl, station) VALUES (?, '')", [tbl]),
             ("DELETE FROM log_bytes_done WHERE tbl = ? AND station <> ''", [tbl]),

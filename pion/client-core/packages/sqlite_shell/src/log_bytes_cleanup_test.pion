@@ -310,3 +310,67 @@ test "log.bytes deletes invalid UTF-8 orphan station without touching valid U+FF
   lbc_must(lbc_int(db, "SELECT count(*) FROM log_bytes_done WHERE tbl = 'transcript' AND station = ''") == 1L, "marked done")
   sh.dispose()
 }
+
+fn lbc_run_boundary(name : String, skewed : Bool) -> Unit {
+  let rt = effect::Runtime::new()
+  let sh = SqliteShell::new(rt)
+  let db = cor_ok(store::open_account_db(sh.sh, name)).db
+  let _ = cor_ok(db.run("DELETE FROM log_bytes"))
+  let _ = cor_ok(db.run("DELETE FROM log_bytes_done"))
+  lbc_seed_done_all(db, "transcript")
+  if skewed {
+    let _ = cor_ok(db.exec(
+      "WITH RECURSIVE r(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM r WHERE i<10) " +
+      "INSERT INTO log_bytes SELECT 'transcript','zz/'||i,'a',1 FROM r; ANALYZE; " +
+      "WITH RECURSIVE r(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM r WHERE i<350000) " +
+      "INSERT INTO log_bytes SELECT 'transcript','z/00000','s'||i,100 FROM r",
+    ))
+  } else {
+    let _ = cor_ok(db.exec(
+      "WITH RECURSIVE r(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM r WHERE i<60000) " +
+      "INSERT INTO log_bytes SELECT 'transcript','z/'||printf('%05d',i-1),'s'||i,100 FROM r",
+    ))
+  }
+  let size = match store::maint_spec_of("log.bytes") {
+    Some(s) => store::MaintSize::new(s)
+    None => panic("log_bytes_cleanup_test: missing log.bytes spec")
+  }
+  let budget = Some(sql::budget(steps=Some(store::MAINT_STEP_STEPS)))
+  let mut outs = 0
+  let mut finished = false
+  let mut max_vm = 0L
+  for _i in 0..<5000 {
+    sh.ran_steps.clear()
+    sh.ran.clear()
+    sh.ran_params.clear()
+    let res = store::maint_log_bytes(db, budget, size.n)
+    let mut vm = 0L
+    for s in sh.ran_steps { vm = vm + s }
+    if vm > max_vm { max_vm = vm }
+    match res {
+      store::MaintStepped::More(false) => {
+        finished = true
+        break
+      }
+      store::MaintStepped::More(true) => size.held()
+      store::MaintStepped::Out => {
+        outs += 1
+        if size.ran_out() { panic("log_bytes_cleanup_test: " + name + " stalled at cap=1") }
+      }
+      store::MaintStepped::Failed(why) => panic("log_bytes_cleanup_test: failed: " + why)
+      store::MaintStepped::Refused(why) => panic("log_bytes_cleanup_test: refused: " + why)
+    }
+  }
+  lbc_must(finished && outs == 0, name + " finished=" + finished.to_string() + " outs=" + outs.to_string() + " max_vm=" + max_vm.to_string())
+  lbc_must(lbc_int(db, "SELECT count(*) FROM log_bytes WHERE tbl = 'transcript'") == 0L, name + " cleared all orphans")
+  lbc_must(lbc_int(db, "SELECT count(*) FROM log_bytes_done WHERE tbl = 'transcript' AND station = ''") == 1L, name + " marked done")
+  sh.dispose()
+}
+
+test "log.bytes pages 60k one-row orphan stations without stalling" {
+  lbc_run_boundary("lbc-60k-orphans", false)
+}
+
+test "log.bytes pages 350k orphan station after ANALYZE using PK seeks" {
+  lbc_run_boundary("lbc-350k-skewed", true)
+}
