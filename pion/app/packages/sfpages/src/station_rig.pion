@@ -36,9 +36,9 @@ fn rigs_reset() -> Unit {
 /// as wide as `width` gives it, in the frame it is given.
 fn rig_station_node(v : view::View, core : settings::Core, here : () -> settings::Here, address : String, rig : () -> Option[core_bus::TypedRigRow], on_back : () -> Unit, frame : () -> sf::PageFrame, said : Option[(sf::PageSaid) -> Unit], width : Option[() -> Double], tips : sf::TipLayer, bar_actions? : ((view::View) -> Unit, (sf::Look) -> Double) -> Unit) -> Unit {
   let id = match utf16::find(address, "/") { Some(i) => utf16::exact_view(address, start=i + 1); None => address }
-  let make_actions = fn(a : view::View) { rig_rename_node(a, core, here, rig, id, tips) }
-  match bar_actions { Some(f) => f(make_actions, fn(_) { if sf::comma_look_now() { sf::bar_key_side() } else { sf::icon_action_side() } }); None => () }
   let r0 = fn() { settings::rig_or(rig()) }
+  let make_actions = fn(a : view::View) { rig_rename_node(a, core, here, r0, id, tips) }
+  match bar_actions { Some(f) => f(make_actions, fn(_) { if sf::comma_look_now() { sf::bar_key_side() } else { sf::icon_action_side() } }); None => () }
   let r_name = fn() { r0().name }
   let r_mine = fn() { r0().mine }
   let r_vouched = fn() { r0().vouched }
@@ -64,21 +64,20 @@ fn rig_station_node(v : view::View, core : settings::Core, here : () -> settings
       "org" => sf::group_node(b, fn(g) {
         sf::link_row_node(g, fn() { sf::t("web-pages.rigs.mode.org") }, fn() { }, value=fn() { r0().pool_name.unwrap_or("") }, goes=false, chevron=false, loc="src/sfpages/station_rig.pion@stillfail")
       }, loc="src/sfpages/station_rig.pion@stillfail")
-      "mode" => rig_mode_node(b, core, here, rig, id)
-      "use" => rig_use_node(b, core, here, rig, id, tips)
+      "mode" => rig_mode_node(b, core, here, r0, id)
+      "use" => rig_use_node(b, core, here, r0, id, tips)
       "devices" => settings::station_devices_node(b, core, here, id, true, fn() { false })
       "workspaces" => station_workspaces_node(b, core, address, station_name=r_name)
-      "software" => rig_software_node(b, core, here, rig, id, tips)
-      "network" => rig_network_node(b, core, here, rig, id)
-      _ => rig_more_node(b, core, here, rig, id)
+      "software" => rig_software_node(b, core, here, r0, id, tips)
+      "network" => rig_network_node(b, core, here, r0, id)
+      _ => rig_more_node(b, core, here, r0, id)
     }
   })
 }
 
-fn rig_rename_node(a : view::View, core : settings::Core, here : () -> settings::Here, rig : () -> Option[core_bus::TypedRigRow], id : String, tips : sf::TipLayer) -> Unit {
+fn rig_rename_node(a : view::View, core : settings::Core, here : () -> settings::Here, r0 : () -> core_bus::TypedRigRow, id : String, tips : sf::TipLayer) -> Unit {
   let on = fn() { [("station", id)] }
   let going = fn() { settings::is_doing(core, ["workspace.renameStation"], on()) }
-  let r0 = fn() { settings::rig_or(rig()) }
   let may = fn() { r0().managed != Some("org") && (r0().mine || rig_manager(core, here())) }
   if sf::look_node(a) is .Wide {
     let failed = fn() { settings::failed_of(core, ["workspace.renameStation"], on()) }
@@ -102,9 +101,8 @@ fn rig_manager(core : settings::Core, here : settings::Here) -> Bool {
 ///|
 /// Its mode: that it only runs tasks; made a whole station again by its person where they manage the workspace (asked
 /// first), anyone else who is one of the two told who does; in security mode, its code compared by its person first.
-fn rig_mode_node(b : view::View, core : settings::Core, here : () -> settings::Here, rig : () -> Option[core_bus::TypedRigRow], id : String) -> Unit {
+fn rig_mode_node(b : view::View, core : settings::Core, here : () -> settings::Here, r0 : () -> core_bus::TypedRigRow, id : String) -> Unit {
   let ws = fn() { here().workspace }
-  let r0 = fn() { settings::rig_or(rig()) }
   let name = fn() { r0().name }
   let mine = fn() { r0().mine }
   let vouched = fn() { r0().vouched }
@@ -205,9 +203,8 @@ fn rig_use_shown(rig : Option[core_bus::TypedRigRow]) -> Bool {
   }
 }
 
-fn rig_use_node(b : view::View, core : settings::Core, here : () -> settings::Here, rig : () -> Option[core_bus::TypedRigRow], id : String, tips : sf::TipLayer) -> Unit {
+fn rig_use_node(b : view::View, core : settings::Core, here : () -> settings::Here, r0 : () -> core_bus::TypedRigRow, id : String, tips : sf::TipLayer) -> Unit {
   let ws = fn() { here().workspace }
-  let r0 = fn() { settings::rig_or(rig()) }
   let name = fn() { r0().name }
   let mine = fn() { r0().mine }
   let vouched = fn() { r0().vouched }
@@ -273,9 +270,8 @@ fn rig_use_node(b : view::View, core : settings::Core, here : () -> settings::He
   }, loc="src/sfpages/station_rig.pion@stillfail")
 }
 
-fn rig_software_node(b : view::View, core : settings::Core, here : () -> settings::Here, rig : () -> Option[core_bus::TypedRigRow], id : String, tips : sf::TipLayer) -> Unit {
+fn rig_software_node(b : view::View, core : settings::Core, here : () -> settings::Here, r0 : () -> core_bus::TypedRigRow, id : String, tips : sf::TipLayer) -> Unit {
   let ws = fn() { here().workspace }
-  let r0 = fn() { settings::rig_or(rig()) }
   let mine = fn() { r0().mine }
   let vouched = fn() { r0().vouched }
   let reached = fn() { r0().reached == Some(true) }
@@ -324,6 +320,7 @@ fn rig_software_node(b : view::View, core : settings::Core, here : () -> setting
               }, loc="src/sfpages/station_rig.pion@stillfail")
             }, loc="src/sfpages/station_rig.pion@stillfail") |> ignore
           }, fn(u) {
+            let latest = fn() { sw_s(fn(s) { s.latest.unwrap_or("") }) }
             u.pick(fn() { (software_end(sw_said()), mine() && reached() && sw_b(fn(s) { s.updatable })) }, fn(e, state) {
               let (end, can_act) = state
               sf::style_node(e, fn() { sw_end_line() }, loc="src/sfpages/station_rig.pion@stillfail")
@@ -332,7 +329,7 @@ fn rig_software_node(b : view::View, core : settings::Core, here : () -> setting
                   e.box(fn(bar) {
                     bar.width(.Is(Some(sw_progress_w)), loc="src/sfpages/station_rig.pion@stillfail") |> ignore
                     sf::progress_node(bar, fn() {
-                      collections::opt_bind(sw_said(), fn(s) { collections::opt_map(s.percent, fn(p) { p.to_double() / 100.0 }) })
+                      if sw_said() is Some(s) && s.percent is Some(p) { Some(p.to_double() / 100.0) } else { None }
                     }, fn() { ui::tree_theme().line }, fn() { sf::theme().p.accent }, loc="src/sfpages/station_rig.pion@stillfail") |> ignore
                   }, loc="src/sfpages/station_rig.pion@stillfail") |> ignore
                 }
@@ -341,12 +338,11 @@ fn rig_software_node(b : view::View, core : settings::Core, here : () -> setting
                   if can_act { software_action_node(e, fn() { sf::t("common.retry") }, do_update, busy, updating) }
                 }
                 "newer" => {
-                  let latest = fn() { sw_s(fn(s) { s.latest.unwrap_or("") }) }
                   sf::words_node(e, fn() { sf::t("web-main.versions.newerIs", args=[("version", latest())]) }, fn() { sw_newer }, loc="src/sfpages/station_rig.pion@stillfail") |> ignore
                   if can_act { software_action_node(e, fn() { sf::t("web-main.versions.update") }, do_update, busy, updating) }
                 }
                 "downgrade" => {
-                  sf::words_node(e, fn() { sw_s(fn(s) { s.latest.unwrap_or("") }) }, fn() { sw_newer }, loc="src/sfpages/station_rig.pion@stillfail") |> ignore
+                  sf::words_node(e, latest, fn() { sw_newer }, loc="src/sfpages/station_rig.pion@stillfail") |> ignore
                   if can_act { software_action_node(e, fn() { sf::t("web-main.versions.backToStable") }, do_update, busy, updating) }
                 }
                 _ => ()
@@ -375,10 +371,9 @@ fn rig_software_node(b : view::View, core : settings::Core, here : () -> setting
       g.show(fn() { sw_b(fn(s) { s.checked_at.is_some() }) }, fn(f) {
         sw_foot_row_node(f, fn(foot) {
           sf::words_node(foot, fn() {
-            match collections::opt_bind(sw_said(), fn(s) { s.checked_at }) {
-              Some(n) => sf::t("web-main.versions.lastChecked", args=[("time", settings::short_date_time(n.to_double()))])
-              None => ""
-            }
+            if sw_said() is Some(s) && s.checked_at is Some(n) {
+              sf::t("web-main.versions.lastChecked", args=[("time", settings::short_date_time(n.to_double()))])
+            } else { "" }
           }, fn() { sw_foot_words }, loc="src/sfpages/station_rig.pion@stillfail") |> ignore
           foot.show(fn() { mine() && reached() }, fn(w) {
             software_action_node(w, fn() { sf::t("web-main.versions.check") }, fn() {
@@ -392,9 +387,8 @@ fn rig_software_node(b : view::View, core : settings::Core, here : () -> setting
   }, loc="src/sfpages/station_rig.pion@stillfail")
 }
 
-fn rig_network_node(b : view::View, core : settings::Core, here : () -> settings::Here, rig : () -> Option[core_bus::TypedRigRow], id : String) -> Unit {
+fn rig_network_node(b : view::View, core : settings::Core, here : () -> settings::Here, r0 : () -> core_bus::TypedRigRow, id : String) -> Unit {
   let ws = fn() { here().workspace }
-  let r0 = fn() { settings::rig_or(rig()) }
   let mine = fn() { r0().mine }
   let vouched = fn() { r0().vouched }
   let reached = fn() { r0().reached == Some(true) }
@@ -418,9 +412,8 @@ fn rig_network_node(b : view::View, core : settings::Core, here : () -> settings
   }, loc="src/sfpages/station_rig.pion@stillfail")
 }
 
-fn rig_more_node(b : view::View, core : settings::Core, here : () -> settings::Here, rig : () -> Option[core_bus::TypedRigRow], id : String) -> Unit {
+fn rig_more_node(b : view::View, core : settings::Core, here : () -> settings::Here, r0 : () -> core_bus::TypedRigRow, id : String) -> Unit {
   let ws = fn() { here().workspace }
-  let r0 = fn() { settings::rig_or(rig()) }
   let name = fn() { r0().name }
   let mine = fn() { r0().mine }
   let vouched = fn() { r0().vouched }

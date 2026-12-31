@@ -52,3 +52,66 @@ test "rigs_value: projects software through present_software with Station name a
   let wire = core_bus::view_text(core_bus::TypedView::Rigs(out)).1
   rsw_must(wire.contains("\"shownText\":\"0.1.15800\"") && !wire.contains("\"software\":null"), "wire omits absent software")
 }
+
+test "rigs_value: rejects malformed software shapes and preserves exact Int64 fields" {
+  let viewer = RigsViewer::{
+    sub: Some("u1"),
+    email: "lin@example.com",
+    code_of: fn(_id : String) -> String { "K7Q-2MX" },
+    locked: false,
+    app: true,
+    personal: "member",
+  }
+  let view = rsw_j("{\"stations\":[{\"id\":\"st1\",\"name\":\"Willow\"}],\"rigs\":[{\"id\":\"rig1\",\"name\":\"box\",\"owner\":\"u1\",\"owner_email\":\"lin@example.com\",\"owner_name\":\"林\"}]}")
+  let base_sw = "\"id\":\"station\",\"installed\":true,\"newer\":false,\"updatable\":false,\"state\":\"idle\""
+  let bad_cases : Array[(String, String)] = [
+    ("empty", "{}"),
+    ("missing id", "{\"installed\":true,\"newer\":false,\"updatable\":false,\"state\":\"idle\"}"),
+    ("missing installed", "{\"id\":\"station\",\"newer\":false,\"updatable\":false,\"state\":\"idle\"}"),
+    ("missing newer", "{\"id\":\"station\",\"installed\":true,\"updatable\":false,\"state\":\"idle\"}"),
+    ("missing updatable", "{\"id\":\"station\",\"installed\":true,\"newer\":false,\"state\":\"idle\"}"),
+    ("missing state", "{\"id\":\"station\",\"installed\":true,\"newer\":false,\"updatable\":false}"),
+    ("null id", "{\"id\":null,\"installed\":true,\"newer\":false,\"updatable\":false,\"state\":\"idle\"}"),
+    ("null installed", "{\"id\":\"station\",\"installed\":null,\"newer\":false,\"updatable\":false,\"state\":\"idle\"}"),
+    ("null newer", "{\"id\":\"station\",\"installed\":true,\"newer\":null,\"updatable\":false,\"state\":\"idle\"}"),
+    ("null updatable", "{\"id\":\"station\",\"installed\":true,\"newer\":false,\"updatable\":null,\"state\":\"idle\"}"),
+    ("null state", "{\"id\":\"station\",\"installed\":true,\"newer\":false,\"updatable\":false,\"state\":null}"),
+    ("null earlier", "{" + base_sw + ",\"earlier\":null}"),
+    ("null autoWhen", "{" + base_sw + ",\"autoWhen\":null}"),
+    ("null downgrade", "{" + base_sw + ",\"downgrade\":null}"),
+    ("null uninstallable", "{" + base_sw + ",\"uninstallable\":null}"),
+    ("null repairable", "{" + base_sw + ",\"repairable\":null}"),
+    ("state bool", "{\"id\":\"station\",\"installed\":true,\"newer\":false,\"updatable\":false,\"state\":false}"),
+    ("installed str", "{\"id\":\"station\",\"installed\":\"false\",\"newer\":false,\"updatable\":false,\"state\":\"idle\"}"),
+    ("newer num", "{\"id\":\"station\",\"installed\":true,\"newer\":0,\"updatable\":false,\"state\":\"idle\"}"),
+    ("latest num", "{" + base_sw + ",\"latest\":12}"),
+    ("earlier mixed", "{" + base_sw + ",\"earlier\":[\"1.0\",2]}"),
+    ("autoWhen mixed", "{" + base_sw + ",\"autoWhen\":[true]}"),
+    ("percent float", "{" + base_sw + ",\"percent\":1.5}"),
+    ("checkedAt float", "{" + base_sw + ",\"checkedAt\":1.5}"),
+    ("checkedAt overflow", "{" + base_sw + ",\"checkedAt\":9223372036854775808}"),
+  ]
+  for pair in bad_cases {
+    let (label, sw) = pair
+    let said = [RigsSaid::{ address: "ws1/st1", station: "st1", rigs: [rsw_j("{\"id\":\"rig1\",\"at\":5,\"reached\":true,\"open\":false,\"grants\":[],\"requests\":[],\"devices\":[],\"software\":" + sw + "}")] }]
+    rsw_must(rigs_value(viewer, view, said) is None, "rejected invalid software: " + label)
+    rsw_must(devices_value(viewer, view, said, []) is Some(_), "devices ignores rig software: " + label)
+  }
+  // Exact Int64 precision for percent and checkedAt (above 2^53).
+  let exact_said = [RigsSaid::{ address: "ws1/st1", station: "st1", rigs: [rsw_j("{\"id\":\"rig1\",\"at\":5,\"reached\":true,\"open\":false,\"grants\":[],\"requests\":[],\"software\":{" + base_sw + ",\"percent\":9007199254740993,\"checkedAt\":9007199254740993}}")] }]
+  guard rigs_value(viewer, view, exact_said) is Some(exact_out) else { panic("exact Int64 software rejected") }
+  guard exact_out.rigs.items[0].software is Some(esw) else { panic("exact sw missing") }
+  rsw_must(esw.percent == Some(9007199254740993L) && esw.checked_at == Some(9007199254740993L), "exact Int64 fields kept")
+  let exact_wire = core_bus::view_text(core_bus::TypedView::Rigs(exact_out)).1
+  rsw_must(exact_wire.contains("\"percent\":9007199254740993") && exact_wire.contains("\"checkedAt\":9007199254740993"), "exact Int64 wire preserved")
+  // Explicit null and non-object software remain allowed as absent.
+  for raw in ["null", "123", "\"bad\""] {
+    let said = [RigsSaid::{ address: "ws1/st1", station: "st1", rigs: [rsw_j("{\"id\":\"rig1\",\"at\":5,\"reached\":true,\"open\":false,\"grants\":[],\"requests\":[],\"software\":" + raw + "}")] }]
+    guard rigs_value(viewer, view, said) is Some(out) else { panic("software " + raw + " should pass") }
+    rsw_must(out.rigs.items[0].software is None, "software " + raw + " yields None")
+  }
+  // Computed display fields in raw input are replaced just as baseline present_software did.
+  let override_said = [RigsSaid::{ address: "ws1/st1", station: "st1", rigs: [rsw_j("{\"id\":\"rig1\",\"at\":5,\"reached\":true,\"open\":false,\"grants\":[],\"requests\":[],\"software\":{" + base_sw + ",\"shownText\":123}}")] }]
+  guard rigs_value(viewer, view, override_said) is Some(ov_out) && ov_out.rigs.items[0].software is Some(ov_sw) else { panic("override shownText rejected") }
+  rsw_must(ov_sw.shown_text != "", "shownText recomputed")
+}

@@ -958,3 +958,17 @@ test "shared station warnings never list external workspace names or IDs" {
     panic(summary)
   }
 }
+
+test "so_rig_meter matches meters by name before falling back to index" {
+  let mk = fn(short : String) {
+    core_bus::TypedMeter::{ label: short, short, percent: 10L, left: 90L, level: "ok", value: "", remaining: "", big: "1", unit: "G", title: "", title_short: Option::None, total: "", total_short: Option::None, note: Option::None }
+  }
+  let rig = core_bus::TypedRigRow::{
+    ..so_rig("r-ord", Some(true), None),
+    host: Some(core_bus::TypedHostRow::{ identity: "", os: "Linux", meters: core_bus::Rows::of([mk("磁盘"), mk("CPU"), mk("Memory")]), egress_text: "" }),
+  }
+  match (so_rig_meter(Some(rig), 0, false), so_rig_meter(Some(rig), 1, false), so_rig_meter(Some(rig), 2, false)) {
+    (Some(c), Some(m), Some(d)) => if !(c.short == "CPU" && m.short == "Memory" && d.short == "磁盘") { panic("wrong order: " + c.short + "," + m.short + "," + d.short) }
+    _ => panic("missing meter")
+  }
+}

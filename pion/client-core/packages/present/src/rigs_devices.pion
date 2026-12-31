@@ -50,9 +50,13 @@ fn rd_i64(v : Option[base_codec::Json]) -> Option[Int64] {
   }
 }
 
-fn rd_opt_u32(v : Option[base_codec::Json]) -> Option[Option[Int64]] {
+fn rd_opt_i64(v : Option[base_codec::Json]) -> Option[Option[Int64]] {
   guard v is Some(base_codec::Json::Num(n, r)) else { return Some(None) }
-  if rd_u32_of(rd_i64_num(n, r)) is Some(u) { Some(Some(u)) } else { None }
+  if rd_i64_num(n, r) is Some(x) { Some(Some(x)) } else { None }
+}
+
+fn rd_opt_u32(v : Option[base_codec::Json]) -> Option[Option[Int64]] {
+  if rd_opt_i64(v)? is Some(x) { Some(Some(rd_u32_of(Some(x))?)) } else { Some(None) }
 }
 
 fn rd_req_i64(j : base_codec::Json, k : String) -> Option[Int64] {
@@ -177,7 +181,14 @@ fn rd_rig_rows_with(
         if cj_get(r, "software") is Some(sw) && cj_is_obj(sw) {
           let copy = cj_fields(sw).copy()
           base_codec::json_obj_set(copy, "name", base_codec::json_str("Station"))
-          software = Some(software_shown(base_codec::json_obj(copy), lang))
+          let obj = base_codec::json_obj(copy)
+          let shown = software_shown(obj, lang)
+          guard !cj_none(as_shaped("SoftwareVersion", software_json_of(obj, shown))) else { return None }
+          software = Some(core_bus::TypedSoftwareVersion::{
+            ..shown,
+            percent: rd_opt_i64(cj_get(sw, "percent"))?,
+            checked_at: rd_opt_i64(cj_get(sw, "checkedAt"))?,
+          })
         }
       }
       let net = cj_at(r, "network")

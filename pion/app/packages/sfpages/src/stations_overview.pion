@@ -208,9 +208,9 @@ fn so_meter_wide_typed(m : core_bus::TypedMeter) -> String {
 fn so_rig_meter(r : Option[core_bus::TypedRigRow], kind : Int, busy : Bool) -> Option[core_bus::TypedMeter] {
   guard r is Some(rv) && so_rig_reach(r) == "up" && rv.host is Some(h) else { return None }
   let ms = settings::typed_meters_said(h.meters.items, busy)
-  if ms.length() >= 3 { return collections::arr_get(ms, kind) }
   let names = so_meter_names(kind)
-  collections::arr_iter(ms).find_first(fn(m) { names.contains(m.short) })
+  let found = collections::arr_iter(ms).find_first(fn(m) { names.contains(m.short) })
+  if found is Some(_) || ms.length() < 3 { found } else { collections::arr_get(ms, kind) }
 }
 
 ///|
