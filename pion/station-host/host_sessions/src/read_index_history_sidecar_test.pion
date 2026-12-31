@@ -394,9 +394,9 @@ test "read_index_history_sidecar: priority, strict parsers, zero main-db write, 
   let dv_after = match ro.data_version() { Ok(v) => v; Err(e) => panic(e.message) }
   debug_assert(dv_after == dv_before, "stillfail.db data_version must not change")
   debug_assert(st.writer.is_none(), "writer must be closed when idle")
-  debug_assert(builders_search::read_history_sidecar_current(dir) == Some(1L), "history-current points to gen 1")
-  debug_assert(sql_db::file_stat_of(builders_search::history_sidecar_db_path(dir, 1L)).is_some(), "history-v2-1.db exists")
-  debug_assert(sql_db::file_stat_of(builders_search::history_sidecar_seal_path(dir, 1L)).is_some(), "history-v2-1.seal exists")
+  debug_assert(builders_search::has_history_v3_manifest(dir), "history-v3-manifest.json published")
+  debug_assert(sql_db::file_stat_of(builders_search::history_v3_seg_db_path(dir, 1L)).is_some(), "history-v3-seg-1.db exists")
+  debug_assert(sql_db::file_stat_of(builders_search::history_v3_seg_seal_path(dir, 1L)).is_some(), "history-v3-seg-1.seal exists")
   debug_assert(sql_db::file_stat_of(sidx_dir + "/history-v1-1.db").is_none(), "legacy history-v1-1.db removed")
   debug_assert(sql_db::file_stat_of(sidx_dir + "/history-v1-1.db-wal").is_none(), "legacy history-v1-1.db-wal removed")
   debug_assert(sql_db::file_stat_of(sidx_dir + "/history-v1-1.db-shm").is_none(), "legacy history-v1-1.db-shm removed")
@@ -471,7 +471,7 @@ test "read_index_history_sidecar: parity, mixed zst+active fallback, rare miss 0
   let logs : Array[String] = []
   let wall_stable = host_shim::wall_ms() + 10000L
   rhs_run_builder_to_idle(b, db, st, w, wall_stable, logs)
-  debug_assert(builders_search::read_history_sidecar_current(dir) == Some(1L), "gen 1 published")
+  debug_assert(builders_search::has_history_v3_manifest(dir), "v3 manifest published")
   for l in logs {
     debug_assert(!l.contains("skippedRacy=1"), "expected zero skippedRacy during build, got: " + l)
   }
@@ -554,9 +554,9 @@ test "read_index_history_sidecar: parity, mixed zst+active fallback, rare miss 0
   debug_assert(rhs_hs_num(hs_mix, "hsZstFrames") == 0L, "mixed_unindexed must NOT decompress rs1a.zst")
   debug_assert(builders_search::history_sidecar_urgent_pending() >= 1, "unindexed active file enqueued urgently")
 
-  // Corruption & generation rotation recovery: corrupt history-v2-1.db -> live search fails open
-  // (0-FN), invalidates reader, builder rotates to history-v2-2.db -> subsequent search hits gen 2.
-  let gen1_path = builders_search::history_sidecar_db_path(dir, 1L)
+  // Corruption & segment rotation recovery: corrupt history-v3-seg-1.db -> live search fails open
+  // (0-FN), invalidates reader, builder rotates to history-v3-seg-2.db -> subsequent search hits seg 2.
+  let gen1_path = builders_search::history_v3_seg_db_path(dir, 1L)
   rhs_write(gen1_path, "CORRUPTED_NOT_A_SQLITE_DATABASE_PAYLOAD")
   let (got_corrupt, status_corrupt, _) = rhs_run_search(db, dir, "zstneedle42", Some(rc), wall_stable + 10000L, w)
   let (base_zst, _, _) = rhs_run_search(db, dir, "zstneedle42", None, wall_stable + 10000L, w)
@@ -564,13 +564,19 @@ test "read_index_history_sidecar: parity, mixed zst+active fallback, rare miss 0
   debug_assert(status_corrupt != "ok", "corrupt search must not report ok, got " + status_corrupt)
 
   rhs_run_builder_to_idle(b, db, st, w, wall_stable + 20000L, logs)
-  debug_assert(builders_search::read_history_sidecar_current(dir) == Some(2L), "rotated to gen 2")
-  // Unverified non-SQLite file at gen 1 cannot be proven history-owned and is preserved on rotation.
-  debug_assert(sql_db::file_stat_of(builders_search::history_sidecar_db_path(dir, 1L)).is_some(), "unverified gen 1 preserved")
+  debug_assert(
+    match builders_search::read_history_v3_manifest_status(dir) {
+      builders_search::HistoryV3ManifestRead::Ok(m) => m.segments.length() == 1 && m.segments[0].id >= 2L
+      _ => false
+    },
+    "rotated to seg >= 2",
+  )
+  // Unverified non-SQLite file at seg 1 cannot be proven history-owned and is preserved on rotation.
+  debug_assert(sql_db::file_stat_of(builders_search::history_v3_seg_db_path(dir, 1L)).is_some(), "unverified seg 1 preserved")
   let (got_gen2, status_gen2, hs_gen2) = rhs_run_search(db, dir, "unindexed_active_only_553", Some(rc), wall_stable + 20000L, w)
   rhs_assert_parity("gen2_hit", got_gen2, base_mix)
-  debug_assert(status_gen2 == "ok", "gen2 status ok, got " + status_gen2)
-  debug_assert(rhs_hs_num(hs_gen2, "hsHandled") >= 1L && rhs_hs_num(hs_gen2, "hsFallback") == 0L, "gen2 fully indexed")
+  debug_assert(status_gen2 == "ok", "seg2 status ok, got " + status_gen2)
+  debug_assert(rhs_hs_num(hs_gen2, "hsHandled") >= 1L && rhs_hs_num(hs_gen2, "hsFallback") == 0L, "seg2 fully indexed")
 
   rc.close()
   db.close()
