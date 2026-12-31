@@ -71,6 +71,11 @@ fn cap_two_go_on(w : World, db : sql_db::Db, owner : TurnOwner) -> String {
   on("chat") + " " + on("other")
 }
 
+/// `other` waits no more: it goes on, `at` this time.
+fn cap_two_other_went_on(db : sql_db::Db, at : Int) -> Unit {
+  debug_assert(db.exec("INSERT INTO turns(id,session_key,kind,outcome,profile,thread,started_at,ended_at) VALUES('other-next','other','message','completed','cc',1,\{at},\{at}); UPDATE deliveries SET delivered_at=\{at} WHERE session='other'").is_ok(), "went on")
+}
+
 /// The pauses of `keys` as a station from before keeps them: they say nothing themselves.
 fn cap_two_from_before(db : sql_db::Db, keys : String) -> Unit {
   for key in keys.split(" ") { debug_assert(db.exec("UPDATE turns SET posted=NULL WHERE detail='other: session_cap' AND session_key='\{key}'").is_ok(), "from before") }
@@ -105,6 +110,16 @@ test "cap choice: of two agents that wait in one chat, only one whose switch was
   }
 }
 
+test "cap choice: a pause that this station told of goes by what it says itself, not by how its chat looks" (w : World) {
+  let (store, owner) = cap_two_waiting(w)
+  cap_two_refused(w, store.db, owner, "other", 120L)
+  // (by its times it went on before that: the clock was set back since)
+  cap_two_other_went_on(store.db, 115)
+  let said = cap_two_go_on(w, store.db, cap_two_restarted(w, store.db, owner))
+  debug_assert(said == "waits waits", said)
+  cap_close(store, owner)
+}
+
 test "cap choice: what a station from before refused was asked of the one agent that stood there with a switch on offer, else of none" (w : World) {
   for c in [
     ("alone", "", "cc2"), ("alone, by a pause that is over", "", "waits"), ("alone, the other at once after", "", "cc2"),
@@ -118,16 +133,13 @@ test "cap choice: what a station from before refused was asked of the one agent 
     let db = store.db
     // (it went on since, and was told anew that it waits)
     if stood.contains("over") { debug_assert(db.exec("UPDATE entries SET n=9 WHERE n=2; UPDATE turns SET about_n=9 WHERE about_n=2").is_ok(), "anew") }
-    let went_on = fn(at : Int) -> Unit {
-      debug_assert(db.exec("INSERT INTO turns(id,session_key,kind,outcome,profile,thread,started_at,ended_at) VALUES('other-next','other','message','completed','cc',1,\{at},\{at}); UPDATE deliveries SET delivered_at=\{at} WHERE session='other'").is_ok(), "went on")
-    }
     if stood.contains("at once") { debug_assert(db.exec("UPDATE entries SET at=110 WHERE n=3").is_ok(), "in one moment") }
     if stood.contains("at one moment") { debug_assert(db.exec("UPDATE entries SET at=100 WHERE n=3; UPDATE turns SET started_at=100 WHERE about_n=3").is_ok(), "in one look") }
-    if stood == "the other went on" { went_on(115) }
+    if stood == "the other went on" { cap_two_other_went_on(db, 115) }
     if stood == "the other was stopped" { debug_assert(stop_waiting_session(db, owner, "other"), "stopped") }
     if stood == "the other is offered none" { debug_assert(db.exec("UPDATE entries SET notice=replace(notice,'Choice','Paused') WHERE n=3").is_ok(), "none") }
     if asked != "" { cap_two_refused(w, db, owner, asked, 120L) }
-    if stood == "the other went on since" { went_on(125) }
+    if stood == "the other went on since" { cap_two_other_went_on(db, 125) }
     if stood.contains("deleted") { debug_assert(start_delete_local_session_at(None, 125L, db, waiting_jobs(owner.data), owner, "other", None, None, None).is_ok(), "deleted") }
     cap_two_from_before(db, "chat other")
     let upgraded = cap_two_restarted(w, db, owner)
