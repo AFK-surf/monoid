@@ -144,6 +144,22 @@ test "stop_locked: a connection stopped on a word waits for others' locks as bef
   db.close()
 }
 
+test "stop_locked: a store's own settings leave the stop word looking at the connection's waits" (w : World) {
+  station_sys::set_world(w)
+  let db = wt_setup_db(scratch("lock-word-first"))
+  let word = sql_db::stop_word()
+  debug_assert(unsafe { db.stop_on(word) } && db.set_store_open_pragmas(5000, 1024, 0, 1000000).is_ok())
+  debug_assert(sl_timeout(db) == 0L, "a wait of SQLite's own in the word's place: " + sl_timeout(db).to_string())
+  owe_locked(db, fn() -> Unit {
+    let at = clock_monotonic_us()
+    let r = station_store::try_now_db(db, fn() -> Result[Unit, sql_db::SqlError] { db.exec("UPDATE sessions SET created_at=created_at") })
+    debug_assert(r is Err(e) && sql_db::is_busy(e), "locked")
+    debug_assert((clock_monotonic_us() - at) / 1000L < 4000L, "a step that waits for nothing waited")
+  })
+  debug_assert(db.stop_off() && sl_timeout(db) == 5000L, "as the settings said: " + sl_timeout(db).to_string())
+  db.close()
+}
+
 test "stop_locked: a stop said while a step waits for less leaves the connection the wait it had" (w : World) {
   station_sys::set_world(w)
   // (said as the step runs its statement, as it is done, in a step of its own, before it)

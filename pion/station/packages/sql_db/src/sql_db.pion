@@ -2607,7 +2607,7 @@ pub fn Db::set_busy_timeout_ms(self : Db, ms : Int) -> Result[Unit, SqlError] {
   if ms < 0 {
     return Err(sql_error(1, "busy timeout must not be below 0 ms"))
   }
-  self.setting(busy_pragma(self.lock_most(ms)))?
+  self.setting("PRAGMA busy_timeout = " + self.lock_most(ms).to_string())?
   self.waits(ms)
   Ok(())
 }
@@ -2725,10 +2725,9 @@ pub fn Db::set_store_open_pragmas(
     return Err(sql_error(1, "invalid store connection settings"))
   }
   let pre = file_stamp_read(self.path)
-  let most = self.lock_most(wait_ms)
+  self.set_busy_timeout_ms(wait_ms)?
   let out = self.conn_pragmas(
-    busy_pragma(most) +
-    "; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;" +
+    "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;" +
     " PRAGMA cache_size = -" +
     cache_kib.to_string() +
     "; PRAGMA wal_autocheckpoint = " +
@@ -2738,7 +2737,6 @@ pub fn Db::set_store_open_pragmas(
     ";",
   )
   if out is Ok(_) {
-    self.busy_ms = most
     let post = file_stamp_read(self.path)
     file_stamp_keep_wal_noop_or_forget(self.path, pre, post)
   }

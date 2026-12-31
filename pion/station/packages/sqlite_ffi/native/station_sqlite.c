@@ -1764,12 +1764,12 @@ int32_t stq_stop_on(int64_t db_h, const int64_t *word) {
     return 0;
 }
 
-// `ms` is how long the connection waits from now on, by the handler that looks at its waits meanwhile (`budget_busy`: a
-// `PRAGMA busy_timeout` would take its place), else by SQLite's own.
+// `ms` is how long the connection waits from now on, by the handler that looks at its waits meanwhile (`budget_busy`, put
+// back where a `PRAGMA busy_timeout` took its place), else by SQLite's own.
 static int32_t wait_from_now(sqlite3 *db, stq_budget_t *b, int32_t ms) {
     if (b->stop != NULL || b->busy_held) {
         b->busy_ms = ms > 0 ? ms : 0;
-        return 0;
+        return (int32_t)sqlite3_busy_handler(db, budget_busy, b);
     }
     return (int32_t)sqlite3_busy_timeout(db, (int)ms);
 }

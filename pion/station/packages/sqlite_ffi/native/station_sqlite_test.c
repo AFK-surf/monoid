@@ -1278,6 +1278,9 @@ static void test_stop_word(void) {
     REQUIRE(conn->busy != NULL && conn->busy(conn->busy_arg, 0) == 0);
     stq_word_store(&word, 0);
     REQUIRE(conn->busy(conn->busy_arg, 0) == 1);
+    // (a `PRAGMA busy_timeout` took its place: the word looks at the next wait set again)
+    REQUIRE(sqlite3_busy_timeout(conn, 120) == 0 && conn->busy == NULL);
+    REQUIRE(stq_set_busy_timeout(db, 400) == 0 && conn->busy != NULL);
     // No word: the connection as it was, the busy timeout it was given last.
     REQUIRE(stq_stop_on(db, NULL) == 0);
     REQUIRE(conn->progress == NULL && conn->busy == NULL && conn->busy_timeout == 400);
