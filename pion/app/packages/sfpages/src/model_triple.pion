@@ -2513,21 +2513,10 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
   }
   // all of them: typed, those that match; else beside what opened it the makers and a maker's models side by side, a
   // way back over them to the first level where there is one; in a sheet the makers, a maker's models a step past them
-  let param_min_h = fn() {
-    guard !sheet && has_params() else { return None }
-    let mut rows = all_efforts().length()
-    if has_speed() {
-      rows += all_speeds().length() + (if rows > 0 { 1 } else { 0 })
-    }
-    if !all_contexts().is_empty() {
-      rows += all_contexts().length() + (if rows > 0 { 1 } else { 0 })
-    }
-    Some(sf::dmin(list_most(), rows.to_double() * row_h() + 24.0))
-  }
   let all_level = fn(parent : view::View) {
     parent.box(fn(room) {
       sf::style_node(room, fn() { triple_room() }, loc="src/sfpages/model_triple.pion@stillfail")
-      room.shrink(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail").min_height(.By(fn() { param_min_h().unwrap_or(0.0) |> Option::Some }), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+      room.shrink(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
       if !sheet {
         room.grow(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
       }
@@ -2678,17 +2667,11 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
             scope_node(c)
           }, loc="src/sfpages/model_triple.pion@stillfail")
           |> ignore
-          // Put the whole row at the corner. The search is a little taller than the station control.
+          // Put the whole row at the corner; match the search box height to the station control.
           sf::comma_concentric_at_node(h, sf::comma_control_corner)
           h.show(fn() { options().length() > 8 }, fn(f) {
-            if signals::untracked(sf::comma_look) {
-              f.margin(.By(fn() {
-                let pad = sf::dmin(0.0, sf::segmented_node_height_in(h) - sf::menu_row_min) / 2.0
-                (0.0, pad, 0.0, pad)
-              })) |> ignore
-            }
             f.grow(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail").basis(.Is(Some(140.0)), loc="src/sfpages/model_triple.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
-            sf::panel_search_input_node(f, contents.field, fn() { sf::t("web-main.model.search") }, edited=fn(_) { contents.search_at.set(0) }, submitted=fn(_) { search_enter() }, step=fn(d) {
+            sf::panel_search_input_node(f, contents.field, fn() { sf::t("web-main.model.search") }, h=fn() { sf::segmented_node_height_in(h) }, edited=fn(_) { contents.search_at.set(0) }, submitted=fn(_) { search_enter() }, step=fn(d) {
               search_step(d)
               true
             }, step_can=fn() { contents.field.text() != "" }, loc="src/sfpages/model_triple.pion@stillfail")
@@ -4146,20 +4129,17 @@ fn triple_sidekick_node(parent : view::View, src : sfbase::Source, station : Str
             |> ignore
           }, loc="src/sfpages/model_triple.pion@stillfail")
         }
-        if sheet {
-          sf::capped_node(room, fn() { triple_sheet_rows * (sf::theme().rows.pick + sf::lit_apart) }, bleed=false, make_rows, loc="src/sfpages/model_triple.pion@stillfail")
-          .shrink(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail")
-          .min_height(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail")
-          |> ignore
-        } else {
-          room.box(make_rows, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
-        }
+        sf::capped_node(room, fn() { if sheet { triple_sheet_rows * (sf::theme().rows.pick + sf::lit_apart) } else { triple_list_h } }, bleed=false, make_rows, loc="src/sfpages/model_triple.pion@stillfail")
+        .shrink(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail")
+        .min_height(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail")
+        |> ignore
       }, loc="src/sfpages/model_triple.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/model_triple.pion@stillfail")
     |> ignore
     side.box(fn(col) {
       sf::style_node(col, fn() { triple_effort_column() }, in_row=true, loc="src/sfpages/model_triple.pion@stillfail")
+      col.shrink(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
       col.box(fn(rule) {
         sf::style_node(rule, fn() { triple_rule_v() }, loc="src/sfpages/model_triple.pion@stillfail")
         rule
