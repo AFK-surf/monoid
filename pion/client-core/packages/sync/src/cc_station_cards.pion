@@ -101,6 +101,16 @@ pub fn ClientCore::set_on_wake_asleep(self : ClientCore, cb : Option[(String) ->
   self.station_cards.on_wake_asleep = cb
 }
 
+pub fn ClientCore::clear_station_sleeping(self : ClientCore, st : String) -> Unit {
+  if let Some(ev) = self.station_events(st) {
+    ev.clear_station_sleeping()
+  }
+}
+
+pub fn ClientCore::fail_waiting_first_sends(self : ClientCore, st : String, reason : String) -> Unit {
+  self.local_outbox.fail_waiting_first_sends(st, reason)
+}
+
 /// Trigger a deduped direct cloud wake when the user explicitly sends a message to a sleeping or offline
 /// platform/Hub-less serverless station. Never called by background queue flushes or autodial.
 fn ClientCore::maybe_wake_for_user_send(self : ClientCore, st : String) -> Unit {
@@ -130,6 +140,11 @@ fn ClientCore::maybe_wake_for_user_send(self : ClientCore, st : String) -> Unit 
     return
   }
   let sleeping = self.station_is_sleeping(st)
+  if !sleeping {
+    if let Some(ev) = self.station_events(st) {
+      ev.note_user_send_wake_pending(Some(fn() -> Unit { cb(st) }))
+    }
+  }
   if !sleeping && !self.station_down(st) {
     return
   }
@@ -138,6 +153,9 @@ fn ClientCore::maybe_wake_for_user_send(self : ClientCore, st : String) -> Unit 
       Some((until_ms, epoch, _)) if epoch == self.account_epoch && self.rt.now() < until_ms => return
       _ => ()
     }
+  }
+  if let Some(ev) = self.station_events(st) {
+    ev.clear_user_send_wake_pending()
   }
   cb(st)
 }
