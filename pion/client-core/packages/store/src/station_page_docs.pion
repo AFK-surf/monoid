@@ -2,7 +2,7 @@
 import "base_codec"
 import "sql"
 
-let PAGE_CACHES : Array[String] = ["station_brief", "station_software", "station_formerly", "station_enforcing", "station_accepts_auto"]
+let PAGE_CACHES : Array[String] = ["station_brief", "station_software", "station_formerly", "station_marks", "station_enforcing", "station_accepts_auto"]
 let PAGE_ALL_KEY : String = "\u{1}all"
 let PAGE_WS_PREFIX : String = "\u{1}ws:"
 let PAGE_ROW_PREFIX : String = "r:"
@@ -187,6 +187,9 @@ fn station_page_json_of(value : base_codec::Json, cache : String) -> String {
       }
     }
     return base_codec::json_stringify(base_codec::json_obj([("copies", base_codec::json_obj([("formerly", formerly)]))]))
+  }
+  if cache == "station_marks" {
+    return base_codec::json_stringify(base_codec::json_obj([pick("id"), pick("name")]))
   }
   let fields = [pick("id"), pick("name"), pick("online")]
   if cache == "station_software" {
@@ -540,7 +543,7 @@ pub fn station_page_documents(db : sql::Sql, workspace : String, page : String) 
   let cache = if db.is_read_only() { "" } else {
     match page {
       "profiles" => ""
-      "software" | "formerly" => "station_" + page
+      "software" | "formerly" | "marks" => "station_" + page
       _ => "station_brief"
     }
   }
@@ -557,6 +560,7 @@ pub fn station_page_documents(db : sql::Sql, workspace : String, page : String) 
   let split = page == "profiles" && has_overview_profiles(db)
   let profiles = if split { "json(coalesce(" + overview_profiles_sql(db) + ",s.json->'$.profiles'))" } else { "s.json->'$.profiles'" }
   let cols = match page {
+    "marks" => "'id',s.json->'$.id','name',s.json->'$.name'"
     "software" => common + ",'software',coalesce(s.json->'$.software',s.json->'$.overview.software',json(p.software)),'dismissedUpdate',coalesce(s.json->'$.dismissedUpdate',s.json->'$.overview.dismissedUpdate')"
     "profiles" => common + ",'profiles'," + profiles + ",'sharing',s.json->'$.sharing','shareAllowAuto',s.json->'$.shareAllowAuto','autoChats',s.json->'$.autoChats','mesh'," + overview_field_json_sql(db, "s", "mesh") + ",'profileMode',s.json->'$.profileMode','overview',CASE WHEN json_type(s.json,'$.overview')='object' THEN json_object('profiles',s.json->'$.overview.profiles','sharing',s.json->'$.overview.sharing') END"
     "formerly" => "'copies',json_object('formerly',coalesce(s.json->'$.overview.copies.formerly',json(p.formerly),s.json->'$.copies.formerly'))"
@@ -564,6 +568,7 @@ pub fn station_page_documents(db : sql::Sql, workspace : String, page : String) 
   }
   let has_parts = db.verified_tables.contains("station_part")
   let extras = cache == "station_brief" && has_parts
+  let slim_marks = cache == "station_marks" && has_parts
   let use_clean = (page == "software" || page == "formerly") && has_parts
   let read = fn(r : sql::SqlRow) -> (String, Option[Int64], String, Bool) {
     (r.col_text(0), r.col_opt_int64(1), r.col_text(2), extras && r.col_text(3) == "true")
@@ -579,10 +584,29 @@ pub fn station_page_documents(db : sql::Sql, workspace : String, page : String) 
     }
     let stmt = "SELECT s.address,s.confirmed," + when_ready + "json_remove(p.brief,'$.schedulingEnforced','$.completionReview') END," +
     when_ready + "json_type(p.brief,'$.schedulingEnforced') END," +
-    ready + join + " ORDER BY s.address,s.confirmed"
+    ready + join + " ORDER BY s.address"
     let parts : Array[(String, Option[Int64], String, Bool)] = []
     if !read_station_parts(db, stmt, station_ws_params(workspace), 4, fn() -> String {
       "SELECT s.address,s.confirmed,json_object(" + cols + "),json_type(s.json,'$.schedulingEnforced')" +
+      MISSING_STATIONS + " WHERE json_valid(s.json)"
+    }, fn(r : sql::SqlRow) -> Unit {
+      parts.push(read(r))
+    }) { return fallback_station_overviews(db, workspace) }
+    sql::SqlResult::Ok(parts)
+  } else if slim_marks {
+    // Project only `id` and `name` from `p.brief` without `json_remove`, `schedulingEnforced`, or `station_enforcing`.
+    let ready = "p.brief IS NOT NULL AND p.brief_rev IS NOT NULL"
+    let join = if workspace == "" {
+      PART_JOIN
+    } else {
+      station_ws_from_sql(workspace, 1, "s.address, s.confirmed") + " LEFT JOIN station_part p ON p.address=s.address"
+    }
+    let stmt = "SELECT s.address,s.confirmed," +
+    "CASE WHEN " + ready + " THEN json_object('id',p.brief->'$.id','name',p.brief->'$.name') END," +
+    ready + join + " ORDER BY s.address"
+    let parts : Array[(String, Option[Int64], String, Bool)] = []
+    if !read_station_parts(db, stmt, station_ws_params(workspace), 3, fn() -> String {
+      "SELECT s.address,s.confirmed,json_object(" + cols + ")" +
       MISSING_STATIONS + " WHERE json_valid(s.json)"
     }, fn(r : sql::SqlRow) -> Unit {
       parts.push(read(r))
@@ -595,9 +619,10 @@ pub fn station_page_documents(db : sql::Sql, workspace : String, page : String) 
     }
   } else {
     let ws_where = if workspace == "" { " WHERE s.kind='overview' AND json_valid(s.json)" } else { " WHERE json_valid(s.json)" }
+    let part_join = if page == "marks" { "" } else { " LEFT JOIN station_part p ON p.address=s.address" }
     let stmt = "SELECT s.address,s.confirmed,json_object(" + cols + ")" +
     station_ws_from_sql(workspace, 1, "*") +
-    " LEFT JOIN station_part p ON p.address=s.address" + ws_where + " ORDER BY s.address"
+    part_join + ws_where + " ORDER BY s.address"
     rows_typed(db, stmt, station_ws_params(workspace), read)
   }
   match rs {
