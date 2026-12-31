@@ -15,7 +15,7 @@ import "host_shim"
 // verifies non-blocking `try_now_db` SQLITE_BUSY yield + busy_timeout restoration, production
 // `TranscriptLengthsGatherer` driven by real `builders_search::tail_read` absolute transcript lengths
 // across 2 turns + restart, actor 5s deadline scheduling, non-busy error reporting, 50-update 0-SQL
-// coalescing, exact 4-statement flush, and 2-viewer workspace migration + 50 pending burst with 0 SQL.
+// coalescing, exact 3-statement flush, and 2-viewer workspace migration + 50 pending burst with 0 SQL.
 
 fn mtw_assert(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -176,10 +176,10 @@ test "parity(main-thread-waits): TranscriptLengthsGatherer real tail_read length
   let actor_wait = actor_trace_and_lengths_wait_ms(60000L, traces, gather, 10050L)
   mtw_assert(actor_wait == LENGTHS_GATHER_MS, "actor wait_ms must clamp to LENGTHS_GATHER_MS=30000ms, got " + actor_wait.to_string())
 
-  // 3) Advance past LENGTHS_GATHER_MS: exact 4 SQLite statements (`PRAGMA busy_timeout=0`, `BEGIN IMMEDIATE`, `INSERT ... json_each`, `COMMIT` + restore).
+  // 3) Advance past LENGTHS_GATHER_MS: exact 3 SQLite statements (`PRAGMA busy_timeout=0`, `INSERT ... json_each`, the wait restored).
   gather.tick(db, 10050L + LENGTHS_GATHER_MS)
   db.set_query_observer(None)
-  mtw_assert(sql_count == 4, "coalesced flush via try_now_db must execute exact 4 SQL statements, got " + sql_count.to_string())
+  mtw_assert(sql_count == 3, "coalesced flush via try_now_db must execute exact 3 SQL statements, got " + sql_count.to_string())
   mtw_assert(mtw_read_lengths(db).get("s1") == Some(51L), "s1 updated to 51 on gather tick")
   mtw_assert(notified.length() == 1 && notified[0] == "s1", "coalesced flush notifies changed key")
   notified.clear()

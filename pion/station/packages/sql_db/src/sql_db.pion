@@ -2664,6 +2664,10 @@ pub fn Db::set_no_ckpt_on_close(self : Db, enable : Bool) -> Bool {
   ok
 }
 
+/// How long (ms) this connection waits for another's lock, as `open_db` or `set_busy_timeout_ms` left it: what a step that
+/// waits for less puts back. SQLite says 0 of a connection stopped on a word, whose wait is that word's.
+pub fn Db::busy_timeout_ms(self : Db) -> Int { self.busy_ms }
+
 /// Waits for another's lock up to `ms` (`PRAGMA busy_timeout`, 0 none), moving no write generation.
 pub fn Db::set_busy_timeout_ms(self : Db, ms : Int) -> Result[Unit, SqlError] {
   if ms < 0 {
@@ -2671,7 +2675,16 @@ pub fn Db::set_busy_timeout_ms(self : Db, ms : Int) -> Result[Unit, SqlError] {
   }
   // (nor longer than is left of `lock_waits_most`: a step that waited for less puts back what it found)
   let most = self.lock_most(ms)
-  self.conn_pragmas(busy_pragma(most))?
+  // (SQLite waits in one way alone, and this setting puts its own in place of a stop word's, which would then cut no wait
+  // short any more: the word is let go of meanwhile, and takes on this wait)
+  let word = if self.armed { None } else { self.stop_word }
+  if word is Some(_) { let _ = self.raw.stop_off() }
+  let set = self.conn_pragmas(busy_pragma(most))
+  if let Some(w) = word {
+    let _ = unsafe { self.raw.stop_on(w) }
+    if set is Ok(_) { self.busy_held = most }
+  }
+  set?
   self.busy_ms = most
   Ok(())
 }

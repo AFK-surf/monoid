@@ -4,6 +4,7 @@ import "base_codec"
 import "host_runtime"
 import "sql_db"
 import "sqlite_ffi"
+import "station_store"
 import "station_sys"
 
 fn sl_turn(db : sql_db::Db, i : Int) -> String {
@@ -117,6 +118,31 @@ test "stop_locked: a stop word or a budget let go of puts back no longer wait th
     debug_assert(!sl_write(db), "locked")
   })
   debug_assert(sl_write(db), "a store that is free is written as ever")
+  db.close()
+}
+
+test "stop_locked: a connection stopped on a word waits for others' locks as before, by that word, after a step that waited for less" (w : World) {
+  station_sys::set_world(w)
+  let db = wt_setup_db(scratch("lock-word"))
+  let word = sql_db::stop_word()
+  debug_assert(db.set_busy_timeout_ms(60).is_ok() && unsafe { db.stop_on(word) })
+  let waits = fn(ms : Int) -> Bool {
+    let at = clock_monotonic_us()
+    // (SQLite says 0 of one whose wait is another's than its own)
+    let says = db.busy_timeout_ms() == ms && sl_timeout(db) == 0L
+    says && !sl_write(db) && clock_monotonic_us() - at >= ms.to_int64() * 1000L
+  }
+  owe_locked(db, fn() -> Unit {
+    let step = fn() -> Result[Unit, sql_db::SqlError] {
+      debug_assert(db.busy_timeout_ms() == 0 && sl_timeout(db) == 0L, "it waits for nothing")
+      db.exec("UPDATE sessions SET created_at=created_at")
+    }
+    debug_assert(station_store::try_now_db(db, step) is Err(e) && sql_db::is_busy(e), "locked")
+    debug_assert(waits(60), "as before that step")
+    debug_assert(db.set_busy_timeout_ms(80).is_ok() && waits(80), "as it was set since")
+  })
+  debug_assert(db.stop_off() && sl_timeout(db) == 80L, "as the word is let go of: " + sl_timeout(db).to_string())
+  debug_assert(station_store::try_now_db(db, fn() -> Result[Int64, sql_db::SqlError] { Ok(sl_timeout(db)) }) is Ok(0L) && sl_timeout(db) == 80L, "and with no word")
   db.close()
 }
 

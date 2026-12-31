@@ -20,7 +20,8 @@
   closes a transaction, till the `*_within` call ends: a read that swallows errors (readops' `Err(_) =>`) must answer
   `Out`, never what it made of a half-read snapshot. Never arm a budget by hand (`sqlite_ffi::Db::budget_arm`).
 - A connection stopped on a word (`Db::stop_on`) is looked at by the same handler as a budget, armed or not: arming and
-  letting go of a budget never drops it, nor the busy timeout it read.
+  letting go of a budget never drops it, nor the busy timeout it read. Neither does another wait set meanwhile
+  (`set_busy_timeout_ms`). Ask how long it waits of `busy_timeout_ms`: SQLite says 0 of it.
 - A long-lived connection its thread may leave idle is let rest there (`Db::rest`; `host_runtime::recv_rest_idle`,
   `recv_trim_idle`'s `on_idle`), on that thread, after `IDLE_TRIM_WAIT_MS`: each keeps a parsed schema of its own, about
   4 MiB, nearly all of it triggers. Not the sessions actor's writer, nor one read every few seconds: the next statement
