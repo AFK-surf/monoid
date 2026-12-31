@@ -31,9 +31,15 @@ pub struct ChatMessages {
   priv read : collections::OrderedMap[String, (codec::Json, Message)]
   // (each message handed typed as read into a Message, with what it was read of: apart from `read`, which JSON items fill)
   priv typed_read : collections::OrderedMap[String, (core_bus::TypedChatMessage, Message)]
-  // (what the list read of each message beside its words (said), with what it was read of: its JSON or the core's)
-  priv said_read : collections::OrderedMap[String, (SaidOf, ChatSaid)]
+  // (what the list read of each message beside its words (said), with what it was read of and its cached slice count (-1 if uncomputed or dynamic))
+  priv said_read : collections::OrderedMap[String, SaidEntry]
   priv mut ts_index : Option[ChatTsIndex]
+}
+
+struct SaidEntry {
+  of : SaidOf
+  said : ChatSaid
+  mut slices : Int
 }
 
 ///|
@@ -47,26 +53,32 @@ enum SaidOf {
 /// ChatSaid of message `k`, its JSON `j`: as read where it is the same item.
 fn ChatMessages::said_json(self : ChatMessages, k : String, j : codec::Json) -> ChatSaid {
   match collections::ordered_map_get_mapkey(self.said_read, k) {
-    Some((SaidOf::Json(was), s)) if physical_equal(was, j) => s
-    _ => {
-      let s = chat_said_of_json(j)
-      self.said_read.set(k, (SaidOf::Json(j), s))
-      s
+    Some(e) =>
+    match e.of {
+      SaidOf::Json(was) if physical_equal(was, j) => return e.said
+      _ => ()
     }
+    _ => ()
   }
+  let s = chat_said_of_json(j)
+  self.said_read.set(k, SaidEntry::{ of: SaidOf::Json(j), said: s, slices: -1 })
+  s
 }
 
 ///|
 /// ChatSaid of message `k` handed typed (`m`): as read where it is the same message.
 fn ChatMessages::said_typed(self : ChatMessages, k : String, m : core_bus::TypedChatMessage) -> ChatSaid {
   match collections::ordered_map_get_mapkey(self.said_read, k) {
-    Some((SaidOf::Typed(was), s)) if physical_equal(was, m) => s
-    _ => {
-      let s = chat_said_of_typed(m)
-      self.said_read.set(k, (SaidOf::Typed(m), s))
-      s
+    Some(e) =>
+    match e.of {
+      SaidOf::Typed(was) if physical_equal(was, m) => return e.said
+      _ => ()
     }
+    _ => ()
   }
+  let s = chat_said_of_typed(m)
+  self.said_read.set(k, SaidEntry::{ of: SaidOf::Typed(m), said: s, slices: -1 })
+  s
 }
 
 ///|
@@ -160,13 +172,29 @@ pub fn ChatMessages::slices(self : ChatMessages, k : String) -> Int {
   match self.typed {
     Some(t) =>
     match t.get(k) {
-      Some(m) => return chat_said_slices_typed(m)
+      Some(m) => {
+        if collections::ordered_map_get_mapkey(self.said_read, k) is Some(e) && e.of is SaidOf::Typed(was) && physical_equal(was, m) {
+          if e.slices >= 0 { return e.slices }
+          let n = chat_said_slices_typed(m)
+          if !e.said.has_card { e.slices = n }
+          return n
+        }
+        return chat_said_slices_typed(m)
+      }
       Option::None => ()
     }
     Option::None => ()
   }
   match self.list.get(k) {
-    Some(j) => chat_said_slices_raw(j)
+    Some(j) => {
+      if collections::ordered_map_get_mapkey(self.said_read, k) is Some(e) && e.of is SaidOf::Json(was) && physical_equal(was, j) {
+        if e.slices >= 0 { return e.slices }
+        let n = chat_said_slices_raw(j)
+        if !e.said.has_card { e.slices = n }
+        return n
+      }
+      chat_said_slices_raw(j)
+    }
     Option::None => 1
   }
 }
