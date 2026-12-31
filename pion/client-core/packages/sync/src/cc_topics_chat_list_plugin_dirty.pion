@@ -1,0 +1,1159 @@
+// Two-phase wire/host hydration, station-deduplicated single-query batch dicts, unified ordered
+// candidate merge, and threshold-free scope-aware dirty-row merge helpers for `chatListPluginData` (`chat_clp` v6).
+// Never pulls dirty keys into Pion for summary/candidates, never reads host display fields for
+// off-page rows, and performs zero writes on the read path.
+
+import "core_bus"
+import "sql"
+import "store"
+
+struct ClpKeyRow {
+  station : String
+  archived : Int
+  id : String
+  pinned_at : Option[Int64]
+  last_active : Int64
+  created_at : Int64
+  archived_at : Int64
+  unread : Int
+  ord : Double
+}
+
+let CLP_MAX_SEEN_DICT : Int = 512
+let CLP_MAX_INLINE_NAMES : Int = 64
+
+struct ClpWireRow {
+  session : Option[String]
+  folder : Option[String]
+  raw_parent : String
+  mine : Int
+  status : String
+  title : String
+  est_tags_lb : Int
+  est_people_lb : Int
+  n_tags : Int
+  n_people : Int
+}
+
+struct ClpHostFields {
+  title : String
+  summary : String
+  people_text : String
+  state : Option[String]
+  state_lead : String
+  tone : Option[String]
+  ago : String
+  last_seq : Option[Int64]
+  thread : Option[Int64]
+}
+
+fn clp_dedup_keys_cte(rows : Array[(String, Int, String)], params : Array[sql::SqlParam]) -> String {
+  let st_idx : Map[String, Int] = Map::new()
+  let st_tuples : Array[String] = []
+  let key_tuples : Array[String] = []
+  for i, row in rows {
+    let si = match st_idx.get(row.0) {
+      Some(existing) => existing
+      None => {
+        params.push(sql::SqlParam::Text(row.0))
+        let idx = st_tuples.length()
+        st_idx.set(row.0, idx)
+        st_tuples.push("(" + idx.to_string() + ",?" + params.length().to_string() + ")")
+        idx
+      }
+    }
+    params.push(sql::SqlParam::Int(row.1))
+    let a_i = params.length().to_string()
+    params.push(sql::SqlParam::Text(row.2))
+    let id_i = params.length().to_string()
+    key_tuples.push("(" + i.to_string() + "," + si.to_string() + ",?" + a_i + ",?" + id_i + ")")
+  }
+  "WITH st(si, station) AS (VALUES " + st_tuples.join(",") + "), " +
+  "keys(ord, si, archived, id) AS (VALUES " + key_tuples.join(",") + "), " +
+  "kfull(ord, station, archived, id) AS MATERIALIZED (SELECT k.ord, s.station, k.archived, k.id FROM keys AS k CROSS JOIN st AS s ON s.si = k.si)"
+}
+
+fn clp_sql_ordered_people_pairs(cte_name : String) -> String {
+  let j = "c.json"
+  let id_of = store::sql_chat_clp_person_id_of
+  "raw_pe(ord, pos, val) AS (" +
+  "SELECT k.ord, 0, " +
+  "CASE json_type(" + j + ", '$.creator') WHEN 'text' THEN json_extract(" + j + ", '$.creator') WHEN 'object' THEN " + id_of("json_extract(" + j + ", '$.creator')") + " END " +
+  "FROM " + cte_name + " AS k CROSS JOIN chat AS c ON c.station = k.station AND c.archived = k.archived AND c.id = k.id WHERE json_valid(" + j + ") " +
+  "UNION ALL " +
+  "SELECT k.ord, 100000000 + p.rowid, " +
+  "CASE p.type WHEN 'text' THEN p.value WHEN 'object' THEN " + id_of("p.value") + " END " +
+  "FROM " + cte_name + " AS k CROSS JOIN chat AS c ON c.station = k.station AND c.archived = k.archived AND c.id = k.id " +
+  "CROSS JOIN json_each(CASE WHEN json_valid(c.json) AND json_type(c.json, '$.people') = 'array' THEN c.json ELSE '{\"people\":[]}' END, '$.people') AS p " +
+  "UNION ALL " +
+  "SELECT k.ord, 200000000 + p.rowid, " +
+  "CASE p.type WHEN 'text' THEN p.value WHEN 'object' THEN " + id_of("p.value") + " END " +
+  "FROM " + cte_name + " AS k CROSS JOIN chat AS c ON c.station = k.station AND c.archived = k.archived AND c.id = k.id " +
+  "CROSS JOIN json_each(CASE WHEN json_valid(c.json) AND json_type(c.json, '$.participants') = 'array' THEN c.json ELSE '{\"participants\":[]}' END, '$.participants') AS p" +
+  "), ppairs(ord, pos, val) AS (" +
+  "SELECT ord, MIN(pos) AS pos, val FROM raw_pe WHERE val IS NOT NULL AND val <> '' GROUP BY ord, val" +
+  ")"
+}
+
+fn clp_sql_ordered_tag_pairs(cte_name : String) -> String {
+  let j = "c.json"
+  "raw_tg(ord, pos, val) AS (" +
+  "SELECT k.ord, t.rowid, t.value " +
+  "FROM " + cte_name + " AS k CROSS JOIN chat AS c ON c.station = k.station AND c.archived = k.archived AND c.id = k.id " +
+  "CROSS JOIN json_each(CASE WHEN json_valid(c.json) AND json_type(c.json, '$.tags') = 'array' THEN c.json ELSE '{\"tags\":[]}' END, '$.tags') AS t " +
+  "WHERE t.type = 'text' AND t.value <> ''" +
+  "), tpairs(ord, pos, val) AS (" +
+  "SELECT ord, MIN(pos) AS pos, val FROM raw_tg GROUP BY ord, val" +
+  ")"
+}
+
+fn clp_person_nm_cte_and_len(
+  pid_expr : String,
+  member_names : Map[String, String],
+  params : Array[sql::SqlParam],
+) -> (String, String) {
+  let keys = member_names.keys()
+  if keys.length() == 0 {
+    return ("", "length(CAST(" + pid_expr + " AS BLOB))")
+  }
+  if keys.length() > CLP_MAX_INLINE_NAMES {
+    return ("", "1")
+  }
+  let tuples : Array[String] = []
+  for k in keys {
+    match member_names.get(k) {
+      Some(nm) if nm.length() > 0 => {
+        params.push(sql::SqlParam::Text(k))
+        tuples.push("(?" + params.length().to_string() + "," + nm.to_bytes().length().to_string() + ")")
+      }
+      _ => ()
+    }
+  }
+  if tuples.length() == 0 {
+    return ("", "length(CAST(" + pid_expr + " AS BLOB))")
+  }
+  (
+    "mnames(pid, nlen) AS (VALUES " + tuples.join(",") + ")",
+    "coalesce((SELECT mn.nlen FROM mnames AS mn WHERE mn.pid = " + pid_expr + "), length(CAST(" + pid_expr + " AS BLOB)))",
+  )
+}
+
+fn clp_seen_str_cte(
+  name : String,
+  col : String,
+  vals : Array[String],
+  params : Array[sql::SqlParam],
+) -> (String, Int) {
+  let take = if vals.length() < CLP_MAX_SEEN_DICT { vals.length() } else { CLP_MAX_SEEN_DICT }
+  if take == 0 {
+    return ("", 0)
+  }
+  let tuples : Array[String] = []
+  for i in 0..<take {
+    params.push(sql::SqlParam::Text(vals[i]))
+    tuples.push("(?" + params.length().to_string() + "," + i.to_string() + ")")
+  }
+  (name + "(" + col + ", idx) AS (VALUES " + tuples.join(",") + ")", take)
+}
+
+fn clp_val_set_cte(
+  name : String,
+  col : String,
+  vals : Array[String],
+  params : Array[sql::SqlParam],
+) -> String {
+  let tuples : Array[String] = []
+  for v in vals {
+    params.push(sql::SqlParam::Text(v))
+    tuples.push("(?" + params.length().to_string() + ")")
+  }
+  name + "(" + col + ") AS (VALUES " + tuples.join(",") + ")"
+}
+
+fn clp_wire_bounds_ctes(
+  cte_name : String,
+  include_people : Bool,
+  interned_tags : Array[String],
+  interned_people : Array[core_bus::TypedClpPerson],
+  member_names : Map[String, String],
+  params : Array[sql::SqlParam],
+) -> Array[String] {
+  let j = "c.json"
+  let id_of = store::sql_chat_clp_person_id_of
+  let extra : Array[String] = []
+  let t_cnt = interned_tags.length()
+  let t_exact = t_cnt > 0 && t_cnt <= CLP_MAX_SEEN_DICT
+  let t_overflow = t_cnt > CLP_MAX_SEEN_DICT
+  if t_exact {
+    extra.push(clp_val_set_cte("itags", "val", interned_tags, params))
+  }
+  extra.push(
+    "rt(ord, val) AS (" +
+    "SELECT DISTINCT k.ord, jt.value " +
+    "FROM " + cte_name + " AS k CROSS JOIN chat AS c ON c.station = k.station AND c.archived = k.archived AND c.id = k.id " +
+    "CROSS JOIN json_each(CASE WHEN json_valid(c.json) AND json_type(c.json, '$.tags') = 'array' THEN c.json ELSE '{\"tags\":[]}' END, '$.tags') AS jt " +
+    "WHERE jt.type = 'text' AND jt.value <> '')",
+  )
+  let t_lb_sql = if t_overflow {
+    "0"
+  } else if t_exact {
+    "SUM(CASE WHEN val IN (SELECT val FROM itags) THEN 0 ELSE length(CAST(val AS BLOB)) + 3 END)"
+  } else {
+    "CASE WHEN COUNT(*) = 0 THEN 0 ELSE SUM(length(CAST(val AS BLOB)) + 2) + (COUNT(*) - 1) END"
+  }
+  extra.push("rt_agg(ord, n_tags, est_tags_lb) AS (SELECT ord, COUNT(*), " + t_lb_sql + " FROM rt GROUP BY ord)")
+  if include_people {
+    let p_cnt = interned_people.length()
+    let p_exact = p_cnt > 0 && p_cnt <= CLP_MAX_SEEN_DICT
+    let p_overflow = p_cnt > CLP_MAX_SEEN_DICT
+    if p_exact {
+      let pids : Array[String] = []
+      for p in interned_people {
+        pids.push(p.id)
+      }
+      extra.push(clp_val_set_cte("ipeople", "pid", pids, params))
+    }
+    let (mn_cte, nm_len_sql) = if p_overflow {
+      ("", "1")
+    } else {
+      clp_person_nm_cte_and_len("val", member_names, params)
+    }
+    if mn_cte.length() > 0 {
+      extra.push(mn_cte)
+    }
+    extra.push(
+      "rp(ord, val) AS (" +
+      "SELECT DISTINCT ord, pid FROM (" +
+      "SELECT k.ord, CASE json_type(" + j + ", '$.creator') WHEN 'text' THEN json_extract(" + j + ", '$.creator') WHEN 'object' THEN " + id_of("json_extract(" + j + ", '$.creator')") + " END AS pid " +
+      "FROM " + cte_name + " AS k CROSS JOIN chat AS c ON c.station = k.station AND c.archived = k.archived AND c.id = k.id WHERE json_valid(" + j + ") " +
+      "UNION ALL " +
+      "SELECT k.ord, CASE p.type WHEN 'text' THEN p.value WHEN 'object' THEN " + id_of("p.value") + " END AS pid " +
+      "FROM " + cte_name + " AS k CROSS JOIN chat AS c ON c.station = k.station AND c.archived = k.archived AND c.id = k.id " +
+      "CROSS JOIN json_each(CASE WHEN json_valid(c.json) AND json_type(c.json, '$.people') = 'array' THEN c.json ELSE '{\"people\":[]}' END, '$.people') AS p " +
+      "UNION ALL " +
+      "SELECT k.ord, CASE p.type WHEN 'text' THEN p.value WHEN 'object' THEN " + id_of("p.value") + " END AS pid " +
+      "FROM " + cte_name + " AS k CROSS JOIN chat AS c ON c.station = k.station AND c.archived = k.archived AND c.id = k.id " +
+      "CROSS JOIN json_each(CASE WHEN json_valid(c.json) AND json_type(c.json, '$.participants') = 'array' THEN c.json ELSE '{\"participants\":[]}' END, '$.participants') AS p" +
+      ") WHERE pid IS NOT NULL AND pid <> '')",
+    )
+    let p_lb_sql = if p_overflow {
+      "0"
+    } else if p_exact {
+      "SUM(CASE WHEN val IN (SELECT pid FROM ipeople) THEN 0 ELSE 20 + length(CAST(val AS BLOB)) + " + nm_len_sql + " END)"
+    } else {
+      "CASE WHEN COUNT(*) = 0 THEN 0 ELSE SUM(19 + length(CAST(val AS BLOB)) + " + nm_len_sql + ") + (COUNT(*) - 1) END"
+    }
+    extra.push("rp_agg(ord, n_people, est_people_lb) AS (SELECT ord, COUNT(*), " + p_lb_sql + " FROM rp GROUP BY ord)")
+  }
+  extra
+}
+
+/// Fetch ordered tags and (when `include_people`) creator-first people in a single deduplicated SQL query
+/// sharing one `WITH st, keys, kfull` CTE, reusing request-level `known_tags` / `known_people` via `VALUES`
+/// CTEs so each distinct string crosses SQLite -> Pion at most once across candidates and all batches.
+fn clp_fetch_batch_dicts(
+  db : sql::Sql,
+  keys : Array[(String, Int, String)],
+  include_people : Bool,
+  known_tags : Array[String],
+  known_tag_idx : Map[String, Int],
+  known_people : Array[String],
+  known_person_idx : Map[String, Int],
+) -> sql::SqlResult[(Array[Array[String]], Array[Array[String]])] {
+  let tags_out : Array[Array[String]] = []
+  let people_out : Array[Array[String]] = []
+  for _ in 0..<keys.length() {
+    tags_out.push([])
+    if include_people {
+      people_out.push([])
+    }
+  }
+  if keys.length() == 0 {
+    return sql::SqlResult::Ok((tags_out, people_out))
+  }
+  let params : Array[sql::SqlParam] = []
+  let mut stmt = clp_dedup_keys_cte(keys, params) + ", " + clp_sql_ordered_tag_pairs("kfull")
+  let (seen_t_cte, seen_t_len) = clp_seen_str_cte("seen_t", "val", known_tags, params)
+  if seen_t_len > 0 {
+    stmt += ", " + seen_t_cte +
+    ", tdict(val, idx) AS (SELECT val, " + seen_t_len.to_string() + " + ROW_NUMBER() OVER (ORDER BY val ASC) - 1 FROM (SELECT DISTINCT val FROM tpairs WHERE val NOT IN (SELECT val FROM seen_t)))" +
+    ", all_tdict(val, idx) AS (SELECT val, idx FROM seen_t UNION ALL SELECT val, idx FROM tdict)"
+  } else {
+    stmt += ", tdict(val, idx) AS (SELECT val, ROW_NUMBER() OVER (ORDER BY val ASC) - 1 FROM (SELECT DISTINCT val FROM tpairs))" +
+    ", all_tdict(val, idx) AS (SELECT val, idx FROM tdict)"
+  }
+  let mut seen_p_len = 0
+  if include_people {
+    stmt += ", " + clp_sql_ordered_people_pairs("kfull")
+    let (seen_p_cte, sp_len) = clp_seen_str_cte("seen_p", "val", known_people, params)
+    seen_p_len = sp_len
+    if seen_p_len > 0 {
+      stmt += ", " + seen_p_cte +
+      ", pdict(val, idx) AS (SELECT val, " + seen_p_len.to_string() + " + ROW_NUMBER() OVER (ORDER BY val ASC) - 1 FROM (SELECT DISTINCT val FROM ppairs WHERE val NOT IN (SELECT val FROM seen_p)))" +
+      ", all_pdict(val, idx) AS (SELECT val, idx FROM seen_p UNION ALL SELECT val, idx FROM pdict)"
+    } else {
+      stmt += ", pdict(val, idx) AS (SELECT val, ROW_NUMBER() OVER (ORDER BY val ASC) - 1 FROM (SELECT DISTINCT val FROM ppairs))" +
+      ", all_pdict(val, idx) AS (SELECT val, idx FROM pdict)"
+    }
+  }
+  stmt += " SELECT 0, d.idx, 0, 0, d.val FROM tdict AS d " +
+  "UNION ALL SELECT 1, p.ord, p.pos, d.idx, NULL FROM tpairs AS p JOIN all_tdict AS d ON d.val = p.val"
+  if include_people {
+    stmt += " UNION ALL SELECT 2, d.idx, 0, 0, d.val FROM pdict AS d " +
+    "UNION ALL SELECT 3, p.ord, p.pos, d.idx, NULL FROM ppairs AS p JOIN all_pdict AS d ON d.val = p.val"
+  }
+  stmt += " ORDER BY 1, 2, 3"
+  let rows = match store::rows_typed(db, stmt, params, fn(r : sql::SqlRow) -> (Int, Int, Int, String) {
+    (r.col_int(0), r.col_int(1), r.col_int(3), r.col_opt_text(4).unwrap_or(""))
+  }) {
+    sql::SqlResult::Ok(xs) => xs
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  let t_direct = seen_t_len == known_tags.length()
+  let batch_t : Array[String] = []
+  if !t_direct {
+    for i in 0..<seen_t_len {
+      batch_t.push(known_tags[i])
+    }
+  }
+  let p_direct = seen_p_len == known_people.length()
+  let batch_p : Array[String] = []
+  if include_people && !p_direct {
+    for i in 0..<seen_p_len {
+      batch_p.push(known_people[i])
+    }
+  }
+  for r in rows {
+    if r.0 == 0 {
+      if t_direct {
+        known_tag_idx.set(r.3, known_tags.length())
+        known_tags.push(r.3)
+      } else {
+        batch_t.push(r.3)
+        if !known_tag_idx.contains(r.3) {
+          known_tag_idx.set(r.3, known_tags.length())
+          known_tags.push(r.3)
+        }
+      }
+    } else if r.0 == 1 {
+      if r.1 >= 0 && r.1 < tags_out.length() && r.2 >= 0 {
+        if t_direct {
+          if r.2 < known_tags.length() {
+            tags_out[r.1].push(known_tags[r.2])
+          }
+        } else if r.2 < batch_t.length() {
+          tags_out[r.1].push(batch_t[r.2])
+        }
+      }
+    } else if r.0 == 2 {
+      if p_direct {
+        known_person_idx.set(r.3, known_people.length())
+        known_people.push(r.3)
+      } else {
+        batch_p.push(r.3)
+        if !known_person_idx.contains(r.3) {
+          known_person_idx.set(r.3, known_people.length())
+          known_people.push(r.3)
+        }
+      }
+    } else if r.0 == 3 {
+      if r.1 >= 0 && r.1 < people_out.length() && r.2 >= 0 {
+        if p_direct {
+          if r.2 < known_people.length() {
+            people_out[r.1].push(known_people[r.2])
+          }
+        } else if r.2 < batch_p.length() {
+          people_out[r.1].push(batch_p[r.2])
+        }
+      }
+    }
+  }
+  sql::SqlResult::Ok((tags_out, people_out))
+}
+
+/// Phase 1a read: fetch ONLY Wasm-wire-required scalar columns plus 0-text-byte strict lower bounds
+/// (`est_tags_lb`, `est_people_lb`, `n_tags`, `n_people`) against currently interned wire dictionaries.
+fn clp_fetch_wire_scalars(
+  db : sql::Sql,
+  keys : Array[(String, Int, String)],
+  include_title : Bool,
+  include_people : Bool,
+  interned_tags : Array[String],
+  interned_people : Array[core_bus::TypedClpPerson],
+  member_names : Map[String, String],
+) -> sql::SqlResult[Array[ClpWireRow]] {
+  let out : Array[ClpWireRow] = []
+  for _ in 0..<keys.length() {
+    out.push(ClpWireRow::{
+      session: None,
+      folder: None,
+      raw_parent: "",
+      mine: 0,
+      status: "done",
+      title: "",
+      est_tags_lb: 0,
+      est_people_lb: 0,
+      n_tags: 0,
+      n_people: 0,
+    })
+  }
+  if keys.length() == 0 {
+    return sql::SqlResult::Ok(out)
+  }
+  let j = "c.json"
+  let status_expr = store::sql_chat_clp_status_expr("c")
+  let folder_expr = clp_folder_expr(db)
+  let parent_expr = clp_parent_expr(j)
+  let title_expr = if include_title { clp_cap_utf8(clp_json_text(j, "$.title"), 120) } else { "''" }
+  let params : Array[sql::SqlParam] = []
+  let base_cte = clp_dedup_keys_cte(keys, params)
+  let bound_ctes = clp_wire_bounds_ctes("kfull", include_people, interned_tags, interned_people, member_names, params)
+  let stmt = base_cte + ", " + bound_ctes.join(", ") +
+  " SELECT k.ord, CASE WHEN c.session = c.id THEN NULL ELSE c.session END, " +
+  folder_expr + ", " + parent_expr + ", coalesce(c.mine, 0), " + clp_status_code_sql(status_expr) + ", " + title_expr + ", " +
+  "coalesce(ta.est_tags_lb, 0), " + (if include_people { "coalesce(pa.est_people_lb, 0)" } else { "0" }) + ", " +
+  "coalesce(ta.n_tags, 0), " + (if include_people { "coalesce(pa.n_people, 0)" } else { "0" }) +
+  " FROM kfull AS k CROSS JOIN chat AS c ON c.station = k.station AND c.archived = k.archived AND c.id = k.id" +
+  " LEFT JOIN rt_agg AS ta ON ta.ord = k.ord" +
+  (if include_people { " LEFT JOIN rp_agg AS pa ON pa.ord = k.ord" } else { "" }) +
+  " ORDER BY k.ord"
+  match store::rows_typed(db, stmt, params, fn(r : sql::SqlRow) -> (Int, ClpWireRow) {
+    (
+      r.col_int(0),
+      ClpWireRow::{
+        session: r.col_opt_text(1),
+        folder: r.col_opt_text(2),
+        raw_parent: r.col_text(3),
+        mine: r.col_int(4),
+        status: clp_status_from_code(r.col_int(5)),
+        title: r.col_text(6),
+        est_tags_lb: r.col_int(7),
+        est_people_lb: r.col_int(8),
+        n_tags: r.col_int(9),
+        n_people: r.col_int(10),
+      },
+    )
+  }) {
+    sql::SqlResult::Ok(xs) => {
+      for pair in xs {
+        if pair.0 >= 0 && pair.0 < out.length() {
+          out[pair.0] = pair.1
+        }
+      }
+      sql::SqlResult::Ok(out)
+    }
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+/// 0-text-byte single-row lower-bound recheck against the latest interned wire dictionaries.
+/// Called only when `tags` or `people` grew while `wire_buf` was buffered and the stale estimate overflows.
+fn clp_recheck_row_min_bytes(
+  db : sql::Sql,
+  key : (String, Int, String),
+  include_people : Bool,
+  interned_tags : Array[String],
+  interned_people : Array[core_bus::TypedClpPerson],
+  member_names : Map[String, String],
+) -> sql::SqlResult[(Int, Int)] {
+  let params : Array[sql::SqlParam] = []
+  let base_cte = clp_dedup_keys_cte([key], params)
+  let bound_ctes = clp_wire_bounds_ctes("kfull", include_people, interned_tags, interned_people, member_names, params)
+  let stmt = base_cte + ", " + bound_ctes.join(", ") +
+  " SELECT coalesce(ta.est_tags_lb, 0), " + (if include_people { "coalesce(pa.est_people_lb, 0)" } else { "0" }) +
+  " FROM kfull AS k LEFT JOIN rt_agg AS ta ON ta.ord = k.ord" +
+  (if include_people { " LEFT JOIN rp_agg AS pa ON pa.ord = k.ord" } else { "" })
+  match store::rows_typed(db, stmt, params, fn(r : sql::SqlRow) -> (Int, Int) { (r.col_int(0), r.col_int(1)) }) {
+    sql::SqlResult::Ok(xs) if xs.length() > 0 => sql::SqlResult::Ok(xs[0])
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok((0, 0))
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+/// Phase 2 read: hydrate host-only display fields ONCE for the exact `M` rows that landed on the page.
+/// When `M == 0` (empty page), executes zero SQL queries and reads 0 B.
+fn clp_hydrate_host_rows(
+  db : sql::Sql,
+  keys : Array[(String, Int, String)],
+  include_title : Bool,
+  include_people : Bool,
+) -> sql::SqlResult[Array[ClpHostFields]] {
+  let out : Array[ClpHostFields] = []
+  for _ in 0..<keys.length() {
+    out.push(ClpHostFields::{
+      title: "",
+      summary: "",
+      people_text: "",
+      state: None,
+      state_lead: "",
+      tone: None,
+      ago: "",
+      last_seq: None,
+      thread: None,
+    })
+  }
+  if keys.length() == 0 {
+    return sql::SqlResult::Ok(out)
+  }
+  let j = "c.json"
+  let title_expr = if include_title { "''" } else { clp_cap_utf8(clp_json_text(j, "$.title"), 120) }
+  let summary_expr = clp_summary_expr(j)
+  let people_text_expr = if include_people { clp_cap_utf8(clp_json_text(j, "$.peopleText"), 80) } else { "''" }
+  let state_expr = "coalesce(nullif(c.state, ''), nullif(" + clp_json_text(j, "$.state") + ", ''))"
+  let state_lead_expr = "substr(" + clp_json_text(j, "$.stateLead") + ", 1, 24)"
+  let tone_expr = "coalesce(nullif(c.tone, ''), nullif(" + clp_json_text(j, "$.tone") + ", ''))"
+  let ago_expr = "substr(" + clp_json_text(j, "$.time.lastActiveAt.ago") + ", 1, 32)"
+  let last_seq_expr = "(CASE WHEN json_valid(" + j + ") AND json_type(" + j + ", '$.last.seq') IN ('integer', 'real') THEN CAST(json_extract(" + j + ", '$.last.seq') AS INTEGER) ELSE NULL END)"
+  let thread_expr = "coalesce(c.thread, CASE WHEN json_valid(" + j + ") AND json_type(" + j + ", '$.thread') IN ('integer', 'real') THEN CAST(json_extract(" + j + ", '$.thread') AS INTEGER) ELSE NULL END)"
+  let params : Array[sql::SqlParam] = []
+  let stmt = clp_dedup_keys_cte(keys, params) +
+  " SELECT k.ord, " + title_expr + ", " + summary_expr + ", " + people_text_expr + ", " +
+  state_expr + ", " + state_lead_expr + ", " + tone_expr + ", " + ago_expr + ", " +
+  last_seq_expr + ", " + thread_expr +
+  " FROM kfull AS k CROSS JOIN chat AS c ON c.station = k.station AND c.archived = k.archived AND c.id = k.id ORDER BY k.ord"
+  match store::rows_typed(db, stmt, params, fn(r : sql::SqlRow) -> (Int, ClpHostFields) {
+    (
+      r.col_int(0),
+      ClpHostFields::{
+        title: r.col_text(1),
+        summary: r.col_text(2),
+        people_text: r.col_text(3),
+        state: r.col_opt_text(4),
+        state_lead: r.col_text(5),
+        tone: r.col_opt_text(6),
+        ago: r.col_text(7),
+        last_seq: r.col_opt_int64(8),
+        thread: r.col_opt_int64(9),
+      },
+    )
+  }) {
+    sql::SqlResult::Ok(xs) => {
+      for pair in xs {
+        if pair.0 >= 0 && pair.0 < out.length() {
+          out[pair.0] = pair.1
+        }
+      }
+      sql::SqlResult::Ok(out)
+    }
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+fn clp_cmp_i64_asc(a : Int64, b : Int64) -> Int {
+  if a < b { -1 } else if a > b { 1 } else { 0 }
+}
+
+fn clp_cmp_i64_desc(a : Int64, b : Int64) -> Int {
+  if a > b { -1 } else if a < b { 1 } else { 0 }
+}
+
+fn clp_cmp_opt_i64_desc(a : Option[Int64], b : Option[Int64]) -> Int {
+  match (a, b) {
+    (Some(x), Some(y)) => clp_cmp_i64_desc(x, y)
+    (Some(_), None) => -1
+    (None, Some(_)) => 1
+    (None, None) => 0
+  }
+}
+
+fn clp_cmp_str_asc(a : String, b : String) -> Int {
+  if a < b { -1 } else if a > b { 1 } else { 0 }
+}
+
+fn clp_cmp_key_tie(a : ClpKeyRow, b : ClpKeyRow) -> Int {
+  let cs = clp_cmp_str_asc(a.station, b.station)
+  if cs != 0 { return cs }
+  if a.ord < b.ord { return -1 }
+  if a.ord > b.ord { return 1 }
+  clp_cmp_str_asc(a.id, b.id)
+}
+
+/// Exact in-memory comparator matching SQLite `ORDER BY` for `clp_read_keys_meta` / `clp_dirty_keys_page`.
+fn clp_key_cmp(a : ClpKeyRow, b : ClpKeyRow, sort : String, is_archived : Bool) -> Int {
+  if sort == "created_asc" {
+    let c = clp_cmp_i64_asc(a.created_at, b.created_at)
+    if c != 0 { c } else { clp_cmp_key_tie(a, b) }
+  } else if sort == "created_desc" {
+    let c = clp_cmp_i64_desc(a.created_at, b.created_at)
+    if c != 0 { c } else { clp_cmp_key_tie(a, b) }
+  } else if sort == "unread_first" && is_archived {
+    if a.unread != b.unread { return b.unread - a.unread }
+    let c = clp_cmp_i64_desc(a.archived_at, b.archived_at)
+    if c != 0 { c } else { clp_cmp_key_tie(a, b) }
+  } else if sort == "unread_first" {
+    if a.unread != b.unread { return b.unread - a.unread }
+    let p = clp_cmp_opt_i64_desc(a.pinned_at, b.pinned_at)
+    if p != 0 { return p }
+    let c = clp_cmp_i64_desc(a.last_active, b.last_active)
+    if c != 0 { c } else { clp_cmp_key_tie(a, b) }
+  } else if is_archived {
+    let c = clp_cmp_i64_desc(a.archived_at, b.archived_at)
+    if c != 0 { c } else { clp_cmp_key_tie(a, b) }
+  } else {
+    let p = clp_cmp_opt_i64_desc(a.pinned_at, b.pinned_at)
+    if p != 0 { return p }
+    let c = clp_cmp_i64_desc(a.last_active, b.last_active)
+    if c != 0 { c } else { clp_cmp_key_tie(a, b) }
+  }
+}
+
+fn clp_dirty_count(
+  db : sql::Sql,
+  stations : Array[String],
+  q : Clp2Query,
+  mine_forced : Bool,
+  station_names : Map[String, String],
+  member_names : Map[String, String],
+  now_ms : Int64,
+) -> sql::SqlResult[Int] {
+  if stations.length() == 0 {
+    return sql::SqlResult::Ok(0)
+  }
+  let (cond_sql, params, _) = clp_canonical_cond_pos(stations, q, mine_forced, station_names, member_names, now_ms)
+  let dm_st = clp_station_in_sql("dm.station", stations, params)
+  let stmt = "SELECT COUNT(*) FROM chat_clp_meta AS dm INDEXED BY chat_clp_meta_dirty " +
+  "CROSS JOIN chat AS c ON c.station = dm.station AND c.archived = dm.archived AND c.id = dm.id " +
+  "WHERE dm.gram_dirty = 1 AND dm.archived = ?1 AND " + dm_st + " AND " + cond_sql
+  match store::rows_typed(db, stmt, params, fn(r : sql::SqlRow) -> Int { r.col_int(0) }) {
+    sql::SqlResult::Ok(xs) => sql::SqlResult::Ok(if xs.length() > 0 { xs[0] } else { 0 })
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+/// Key-only page read over scoped dirty rows (`ORDER BY ... LIMIT ? OFFSET ?`),
+/// zero `title`/`summary`/`peopleText`/dict reads.
+fn clp_dirty_keys_page(
+  db : sql::Sql,
+  stations : Array[String],
+  q : Clp2Query,
+  mine_forced : Bool,
+  station_names : Map[String, String],
+  member_names : Map[String, String],
+  now_ms : Int64,
+  lim : Int,
+  off : Int,
+) -> sql::SqlResult[Array[ClpKeyRow]] {
+  if stations.length() == 0 || lim <= 0 {
+    return sql::SqlResult::Ok([])
+  }
+  let archived = if q.q_scope == "archived" { 1 } else { 0 }
+  let ca_expr = store::sql_chat_clp_created_at_expr("c")
+  let la_expr = store::sql_chat_clp_last_active_expr("c")
+  let (cond_sql, params, st_pos) = clp_canonical_cond_pos(stations, q, mine_forced, station_names, member_names, now_ms)
+  let dm_st = clp_station_in_sql("dm.station", stations, params)
+  let order_sql = clp_chat_order_sql(q.sort, archived, ca_expr, la_expr)
+  params.push(sql::SqlParam::Int(lim))
+  let li = params.length().to_string()
+  params.push(sql::SqlParam::Int(off))
+  let oi = params.length().to_string()
+  let st_expr = clp_station_col_sql("c.station", stations, st_pos)
+  let stmt = "SELECT " + st_expr + ", dm.archived, dm.id, c.pinned_at, " + la_expr + ", " + ca_expr +
+  ", coalesce(c.archived_at, 0), c.unread, coalesce(c.ord, 0) " +
+  "FROM chat_clp_meta AS dm INDEXED BY chat_clp_meta_dirty " +
+  "CROSS JOIN chat AS c ON c.station = dm.station AND c.archived = dm.archived AND c.id = dm.id " +
+  "WHERE dm.gram_dirty = 1 AND dm.archived = ?1 AND " + dm_st + " AND " + cond_sql +
+  order_sql + " LIMIT ?" + li + " OFFSET ?" + oi
+  store::rows_typed(db, stmt, params, clp_key_row_mapper(stations))
+}
+
+fn clp_sort_parallel_tags(xs : Array[core_bus::TypedClpParallelTag]) -> Array[core_bus::TypedClpParallelTag] {
+  let out = xs.copy()
+  let n = out.length()
+  for i in 1..<n {
+    let cur = out[i]
+    let mut j = i
+    while j > 0 && (out[j - 1].chats < cur.chats || (out[j - 1].chats == cur.chats && out[j - 1].tag > cur.tag)) {
+      out[j] = out[j - 1]
+      j -= 1
+    }
+    out[j] = cur
+  }
+  out
+}
+
+/// Pure-SQL merge of scoped dirty rows (any count) into clean `summary`:
+/// zero dirty keys pulled into Pion, zero writes.
+fn clp_dirty_merge_summary(
+  db : sql::Sql,
+  clean_sum : core_bus::TypedClpSummary,
+  query_addresses : Array[String],
+  base_q : Clp2Query,
+  mine_forced : Bool,
+  hs : ClpHostSearchPlan,
+  driver : ClpDriver,
+  station_names : Map[String, String],
+  member_names : Map[String, String],
+  now_ms : Int64,
+) -> sql::SqlResult[core_bus::TypedClpSummary] {
+  if query_addresses.length() == 0 {
+    return sql::SqlResult::Ok(clean_sum)
+  }
+  let status_expr = store::sql_chat_clp_status_expr("c")
+  let (d_cond, d_params, _) = clp_canonical_cond_pos(query_addresses, base_q, mine_forced, station_names, member_names, now_ms)
+  let dm_st = clp_station_in_sql("dm.station", query_addresses, d_params)
+  let agg_sql = "SELECT coalesce(SUM(CASE WHEN " + status_expr + " = 'need_human' THEN 1 ELSE 0 END), 0), " +
+  "coalesce(SUM(CASE WHEN " + status_expr + " IN ('need_human', 'working', 'waiting') THEN 1 ELSE 0 END), 0) " +
+  "FROM chat_clp_meta AS dm INDEXED BY chat_clp_meta_dirty " +
+  "CROSS JOIN chat AS c ON c.station = dm.station AND c.archived = dm.archived AND c.id = dm.id " +
+  "WHERE dm.gram_dirty = 1 AND dm.archived = ?1 AND " + dm_st + " AND " + d_cond
+  let (dirty_nh, dirty_active_n) = match store::rows_typed(db, agg_sql, d_params, fn(r : sql::SqlRow) -> (Int, Int) { (r.col_int(0), r.col_int(1)) }) {
+    sql::SqlResult::Ok(xs) if xs.length() > 0 => xs[0]
+    sql::SqlResult::Ok(_) => (0, 0)
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  let total_nh = clean_sum.needsHuman + dirty_nh
+  if dirty_active_n == 0 {
+    return sql::SqlResult::Ok(core_bus::TypedClpSummary::{ ..clean_sum, needsHuman: total_nh })
+  }
+  let archived = if base_q.q_scope == "archived" { 1 } else { 0 }
+  let id_of = store::sql_chat_clp_person_id_of
+  let clean_impossible = driver.mode == CLP_DRIVE_IMPOSSIBLE || (hs.active && !hs.text_possible && hs.matched_stations.length() == 0 && hs.matched_people.length() == 0)
+  let (clean_from, clean_where, raw_pt_params, _) = clp_meta_query_parts_pos(db, query_addresses, base_q, mine_forced, hs, driver, now_ms, true, true)
+  let pt_params = if clean_impossible {
+    [sql::SqlParam::Int(archived), sql::SqlParam::Int64(base_q.since_ms), sql::SqlParam::Int64(base_q.until_ms)]
+  } else {
+    raw_pt_params
+  }
+  let (d_cond2, _) = clp_canonical_cond_into(query_addresses, base_q, mine_forced, station_names, member_names, now_ms, pt_params)
+  let dm_st2 = clp_station_in_sql("dm.station", query_addresses, pt_params)
+  let j = "c.json"
+  let clean_branch = if clean_impossible {
+    ""
+  } else {
+    "SELECT t.tag AS tag, cp.person_id AS pid, m.station || char(1) || m.id AS ck " +
+    clean_from +
+    " CROSS JOIN chat_clp_tag AS t ON t.station = m.station AND t.archived = m.archived AND t.id = m.id" +
+    " CROSS JOIN chat_clp_person AS cp ON cp.station = m.station AND cp.archived = m.archived AND cp.id = m.id " +
+    clean_where + " AND m.status IN ('need_human', 'working', 'waiting') AND t.tag IN (SELECT DISTINCT tag FROM drows) UNION "
+  }
+  let pt_sql = "WITH d_act(station, archived, id, json) AS (" +
+  "SELECT c.station, c.archived, c.id, c.json FROM chat_clp_meta AS dm INDEXED BY chat_clp_meta_dirty " +
+  "CROSS JOIN chat AS c ON c.station = dm.station AND c.archived = dm.archived AND c.id = dm.id " +
+  "WHERE dm.gram_dirty = 1 AND dm.archived = ?1 AND " + dm_st2 + " AND " + d_cond2 +
+  " AND " + status_expr + " IN ('need_human', 'working', 'waiting')" +
+  "), dpe(station, archived, id, pid) AS (" +
+  "SELECT c.station, c.archived, c.id, CASE json_type(" + j + ", '$.creator') WHEN 'text' THEN json_extract(" + j + ", '$.creator') WHEN 'object' THEN " + id_of("json_extract(" + j + ", '$.creator')") + " END " +
+  "FROM d_act AS c WHERE json_valid(" + j + ") " +
+  "UNION ALL SELECT c.station, c.archived, c.id, CASE p.type WHEN 'text' THEN p.value WHEN 'object' THEN " + id_of("p.value") + " END " +
+  "FROM d_act AS c CROSS JOIN json_each(CASE WHEN json_valid(c.json) AND json_type(c.json, '$.people') = 'array' THEN c.json ELSE '{\"people\":[]}' END, '$.people') AS p " +
+  "UNION ALL SELECT c.station, c.archived, c.id, CASE p.type WHEN 'text' THEN p.value WHEN 'object' THEN " + id_of("p.value") + " END " +
+  "FROM d_act AS c CROSS JOIN json_each(CASE WHEN json_valid(c.json) AND json_type(c.json, '$.participants') = 'array' THEN c.json ELSE '{\"participants\":[]}' END, '$.participants') AS p" +
+  "), drows(tag, pid, ck) AS (" +
+  "SELECT jt.value, dpe.pid, dpe.station || char(1) || dpe.id " +
+  "FROM d_act AS c CROSS JOIN dpe ON dpe.station = c.station AND dpe.archived = c.archived AND dpe.id = c.id " +
+  "CROSS JOIN json_each(CASE WHEN json_valid(c.json) AND json_type(c.json, '$.tags') = 'array' THEN c.json ELSE '{\"tags\":[]}' END, '$.tags') AS jt " +
+  "WHERE jt.type = 'text' AND jt.value <> '' AND dpe.pid IS NOT NULL AND dpe.pid <> ''" +
+  ") SELECT tag, COUNT(DISTINCT pid) AS pc, COUNT(DISTINCT ck) AS cc FROM (" +
+  clean_branch + "SELECT tag, pid, ck FROM drows" +
+  ") GROUP BY tag HAVING cc >= 2 AND pc >= 2"
+  let updates = match store::rows_typed(db, pt_sql, pt_params, fn(r : sql::SqlRow) -> core_bus::TypedClpParallelTag {
+    core_bus::TypedClpParallelTag::{ tag: r.col_text(0), people: r.col_int(1), chats: r.col_int(2) }
+  }) {
+    sql::SqlResult::Ok(xs) => xs
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  let merged_map : Map[String, core_bus::TypedClpParallelTag] = Map::new()
+  for it in clean_sum.parallelTags.items {
+    merged_map.set(it.tag, it)
+  }
+  for it in updates {
+    merged_map.set(it.tag, it)
+  }
+  let merged_arr : Array[core_bus::TypedClpParallelTag] = []
+  for k in merged_map.keys() {
+    match merged_map.get(k) {
+      Some(v) => merged_arr.push(v)
+      None => ()
+    }
+  }
+  let sorted = clp_sort_parallel_tags(merged_arr)
+  let mut is_partial = clean_sum.partial.unwrap_or(false)
+  if sorted.length() > CLP_MAX_TAGS {
+    is_partial = true
+    while sorted.length() > CLP_MAX_TAGS {
+      sorted.pop() |> ignore
+    }
+  }
+  sql::SqlResult::Ok(core_bus::TypedClpSummary::{
+    ..clean_sum,
+    needsHuman: total_nh,
+    parallelTags: core_bus::Rows::of(sorted),
+    partial: if is_partial { Some(true) } else { None },
+  })
+}
+
+fn clp_dirty_cand_vis_sql(archived : Int, mine_forced : Bool, addrs : Array[String], params : Array[sql::SqlParam]) -> String {
+  let dm_st = clp_station_in_sql("dm.station", addrs, params)
+  let c_st = clp_station_in_sql("c.station", addrs, params)
+  "dm.gram_dirty = 1 AND dm.archived = ?1 AND " + dm_st + " AND c.archived = ?1" +
+  " AND coalesce(c.hidden, 0) = 0 AND NOT (json_valid(c.json) AND coalesce(json_type(c.json, '$.hidden'), '') = 'true')" +
+  " AND coalesce(c.led, 0) = 0 AND NOT (json_valid(c.json) AND coalesce(json_type(c.json, '$.opener.led'), '') = 'true')" +
+  (if archived == 1 { " AND (coalesce(c.archived_mark, 0) = 1 OR (json_valid(c.json) AND coalesce(json_type(c.json, '$.archived'), '') = 'object'))" } else { "" }) +
+  (if mine_forced { " AND coalesce(c.mine, 0) = 1" } else { "" }) +
+  " AND " + c_st
+}
+
+fn clp_cand_gate_tags_sql(
+  db : sql::Sql,
+  scope_addresses : Array[String],
+  archived : Int,
+  mine_forced : Bool,
+  has_dirty : Bool,
+  rem_cap : Int,
+) -> (String, Array[sql::SqlParam]) {
+  let _ = db
+  let arch_lit = if archived == 0 { "0" } else { "1" }
+  let arch_sql = if archived == 1 { " AND m.archived_mark = 1" } else { "" }
+  let mine_sql = if mine_forced { " AND m.mine = 1" } else { "" }
+  let dirty_sql = if has_dirty { " AND m.gram_dirty = 0" } else { "" }
+  let tag_idx = if mine_forced { "chat_clp_tag_cand_mine" } else { "chat_clp_tag_cand" }
+  let t_vis = if mine_forced { "t.vis = 1 AND t.mine = 1" } else { "t.vis = 1" }
+  let params : Array[sql::SqlParam] = [sql::SqlParam::Int(archived)]
+  let cap_s = rem_cap.to_string()
+  let st_sql = clp_station_in_sql("t.station", scope_addresses, params)
+  let base_pred = "t.archived = " + arch_lit + " AND " + t_vis + " AND " + st_sql + " AND m.archived = ?1" + arch_sql + " AND m.hidden = 0 AND m.led = 0" + mine_sql + dirty_sql
+  let mut ctes =
+  "r(step, val) AS (" +
+  "SELECT 1, (SELECT t.tag FROM chat_clp_tag AS t INDEXED BY " + tag_idx + " " +
+  "JOIN chat_clp_meta AS m ON m.station = t.station AND m.archived = t.archived AND m.id = t.id " +
+  "WHERE " + base_pred + " ORDER BY t.tag ASC LIMIT 1) " +
+  "UNION ALL " +
+  "SELECT r.step + 1, (SELECT t.tag FROM chat_clp_tag AS t INDEXED BY " + tag_idx + " " +
+  "JOIN chat_clp_meta AS m ON m.station = t.station AND m.archived = t.archived AND m.id = t.id " +
+  "WHERE t.archived = " + arch_lit + " AND t.tag > r.val AND " + t_vis +
+  " AND " + st_sql + " AND m.archived = ?1" + arch_sql + " AND m.hidden = 0 AND m.led = 0" + mine_sql + dirty_sql +
+  " ORDER BY t.tag ASC LIMIT 1) FROM r WHERE r.val IS NOT NULL AND r.step < " + CLP_MAX_CAND_TAGS.to_string() + "), " +
+  "clean(val) AS (SELECT val FROM r WHERE val IS NOT NULL)"
+  if has_dirty {
+    let vis_t = clp_dirty_cand_vis_sql(archived, mine_forced, scope_addresses, params)
+    ctes +=
+    ", dvis(json) AS (SELECT c.json FROM chat_clp_meta AS dm INDEXED BY chat_clp_meta_dirty " +
+    "CROSS JOIN chat AS c ON c.station = dm.station AND c.archived = dm.archived AND c.id = dm.id WHERE " + vis_t + ")" +
+    ", dirty(val) AS (SELECT DISTINCT jt.value AS val FROM dvis AS d, " +
+    "json_each(CASE WHEN json_valid(d.json) AND json_type(d.json, '$.tags') = 'array' THEN d.json ELSE '{\"tags\":[]}' END, '$.tags') AS jt " +
+    "WHERE jt.type = 'text' AND jt.value <> '' ORDER BY val ASC LIMIT " + CLP_MAX_CAND_TAGS.to_string() + ")" +
+    ", merged(val) AS (SELECT val FROM clean UNION SELECT val FROM dirty)" +
+    ", top(val) AS (SELECT val FROM merged ORDER BY val ASC LIMIT " + CLP_MAX_CAND_TAGS.to_string() + ")"
+  } else {
+    ctes += ", top(val) AS (SELECT val FROM clean ORDER BY val ASC LIMIT " + CLP_MAX_CAND_TAGS.to_string() + ")"
+  }
+  let stmt = "WITH RECURSIVE " + ctes +
+  ", tot(n, b) AS (SELECT COUNT(*), CASE WHEN COUNT(*) = 0 THEN 0 ELSE 10 + SUM(length(CAST(val AS BLOB)) + 2) + (COUNT(*) - 1) END FROM top) " +
+  "SELECT 1, NULL FROM tot WHERE tot.b > " + cap_s + " " +
+  "UNION ALL SELECT 0, t.val FROM top AS t, tot WHERE tot.b <= " + cap_s + " ORDER BY 1, 2"
+  (stmt, params)
+}
+
+fn clp_cand_gate_people_sql(
+  scope_addresses : Array[String],
+  archived : Int,
+  mine_forced : Bool,
+  has_dirty : Bool,
+  member_names : Map[String, String],
+  rem_cap : Int,
+) -> (String, Array[sql::SqlParam]) {
+  let id_of = store::sql_chat_clp_person_id_of
+  let arch_sql = if archived == 1 { " AND m.archived_mark = 1" } else { "" }
+  let mine_sql = if mine_forced { " AND m.mine = 1" } else { "" }
+  let dirty_sql = if has_dirty { " AND m.gram_dirty = 0" } else { "" }
+  let p_idx = if mine_forced { "chat_clp_person_cand_mine" } else { "chat_clp_person_cand" }
+  let cp_vis = if mine_forced { "cp.vis = 1 AND cp.mine = 1" } else { "cp.vis = 1" }
+  let params : Array[sql::SqlParam] = [sql::SqlParam::Int(archived)]
+  let st_sql = clp_station_in_sql("m.station", scope_addresses, params)
+  let cap_s = rem_cap.to_string()
+  let mut ctes =
+  "r(step, val) AS (" +
+  "SELECT 1, (SELECT cp.person_id FROM chat_clp_person AS cp INDEXED BY " + p_idx + " " +
+  "JOIN chat_clp_meta AS m ON m.station = cp.station AND m.archived = cp.archived AND m.id = cp.id " +
+  "WHERE cp.archived = ?1 AND " + cp_vis + " AND m.archived = ?1" + arch_sql + " AND m.hidden = 0 AND m.led = 0" + mine_sql + dirty_sql +
+  " AND " + st_sql + " ORDER BY cp.person_id ASC LIMIT 1) " +
+  "UNION ALL " +
+  "SELECT r.step + 1, (SELECT cp.person_id FROM chat_clp_person AS cp INDEXED BY " + p_idx + " " +
+  "JOIN chat_clp_meta AS m ON m.station = cp.station AND m.archived = cp.archived AND m.id = cp.id " +
+  "WHERE cp.archived = ?1 AND " + cp_vis + " AND cp.person_id > r.val AND m.archived = ?1" + arch_sql + " AND m.hidden = 0 AND m.led = 0" + mine_sql + dirty_sql +
+  " AND " + st_sql + " ORDER BY cp.person_id ASC LIMIT 1) FROM r WHERE r.val IS NOT NULL AND r.step < " + CLP_MAX_CAND_PEOPLE.to_string() + "), " +
+  "clean(val) AS (SELECT val FROM r WHERE val IS NOT NULL)"
+  if has_dirty {
+    let vis_p = clp_dirty_cand_vis_sql(archived, mine_forced, scope_addresses, params)
+    ctes +=
+    ", dvis(json) AS (SELECT c.json FROM chat_clp_meta AS dm INDEXED BY chat_clp_meta_dirty " +
+    "CROSS JOIN chat AS c ON c.station = dm.station AND c.archived = dm.archived AND c.id = dm.id WHERE " + vis_p + ")" +
+    ", pe(pid) AS (" +
+    "SELECT CASE json_type(a.json, '$.creator') WHEN 'text' THEN json_extract(a.json, '$.creator') WHEN 'object' THEN " + id_of("json_extract(a.json, '$.creator')") + " END FROM dvis AS a WHERE json_valid(a.json) " +
+    "UNION ALL SELECT CASE p.type WHEN 'text' THEN p.value WHEN 'object' THEN " + id_of("p.value") + " END FROM dvis AS a, json_each(CASE WHEN json_valid(a.json) AND json_type(a.json, '$.people') = 'array' THEN a.json ELSE '{\"people\":[]}' END, '$.people') AS p " +
+    "UNION ALL SELECT CASE p.type WHEN 'text' THEN p.value WHEN 'object' THEN " + id_of("p.value") + " END FROM dvis AS a, json_each(CASE WHEN json_valid(a.json) AND json_type(a.json, '$.participants') = 'array' THEN a.json ELSE '{\"participants\":[]}' END, '$.participants') AS p)" +
+    ", dirty(val) AS (SELECT DISTINCT pid FROM pe WHERE pid IS NOT NULL AND pid <> '' ORDER BY pid ASC LIMIT " + CLP_MAX_CAND_PEOPLE.to_string() + ")" +
+    ", merged(val) AS (SELECT val FROM clean UNION SELECT val FROM dirty)" +
+    ", top(val) AS (SELECT val FROM merged ORDER BY val ASC LIMIT " + CLP_MAX_CAND_PEOPLE.to_string() + ")"
+  } else {
+    ctes += ", top(val) AS (SELECT val FROM clean ORDER BY val ASC LIMIT " + CLP_MAX_CAND_PEOPLE.to_string() + ")"
+  }
+  let (mn_cte, nm_len_sql) = clp_person_nm_cte_and_len("val", member_names, params)
+  if mn_cte.length() > 0 {
+    ctes += ", " + mn_cte
+  }
+  let stmt = "WITH RECURSIVE " + ctes +
+  ", tot(n, b) AS (SELECT COUNT(*), CASE WHEN COUNT(*) = 0 THEN 0 ELSE 12 + SUM(19 + length(CAST(val AS BLOB)) + " + nm_len_sql + ") + (COUNT(*) - 1) END FROM top) " +
+  "SELECT 1, NULL FROM tot WHERE tot.b > " + cap_s + " " +
+  "UNION ALL SELECT 0, t.val FROM top AS t, tot WHERE tot.b <= " + cap_s + " ORDER BY 1, 2"
+  (stmt, params)
+}
+
+/// Unified ordered candidate reader over clean projection indexes and (when `exclude_dirty`)
+/// scoped dirty rows, with SQLite-side lower-bound byte gating so oversized tag/people lists
+/// return a single `(1, NULL)` sentinel (0 text bytes crossing SQLite -> Pion).
+fn clp_read_candidates(
+  db : sql::Sql,
+  scope_addresses : Array[String],
+  archived : Int,
+  mine_forced : Bool,
+  include_people : Bool,
+  include_stations : Bool,
+  station_briefs_by_addr : Map[String, core_bus::TypedClpStation],
+  member_names : Map[String, String],
+  cand_cap : Int,
+  exclude_dirty : Bool = false,
+) -> sql::SqlResult[ClpCandidates] {
+  if scope_addresses.length() == 0 {
+    return sql::SqlResult::Ok(clp_empty_cands(cand_cap))
+  }
+  let has_dirty = exclude_dirty
+  let mut rem_cap = cand_cap
+
+  // 1) Stations (max 16, 0 text bytes): check clean OR dirty visibility in sorted address order.
+  let cand_stations : Array[core_bus::TypedClpStation] = []
+  if include_stations && rem_cap >= 16 {
+    let sorted_addrs = clp_sort_strings(scope_addresses)
+    let dirty_s = if has_dirty { " AND gram_dirty = 0" } else { "" }
+    let clean_stmt = if mine_forced {
+      let arch_s = if archived == 1 { " AND archived_mark = 1" } else { "" }
+      "SELECT 1 FROM chat_clp_meta INDEXED BY chat_clp_meta_st_mine WHERE archived = ?1 AND hidden = 0 AND led = 0 AND station = ?2 AND mine = 1" + arch_s + dirty_s + " LIMIT 1"
+    } else if archived == 1 {
+      "SELECT 1 FROM chat_clp_meta INDEXED BY chat_clp_meta_arch_st WHERE archived = 1 AND hidden = 0 AND led = 0 AND archived_mark = 1 AND station = ?1" + dirty_s + " LIMIT 1"
+    } else {
+      "SELECT 1 FROM chat_clp_meta INDEXED BY chat_clp_meta_station WHERE archived = 0 AND hidden = 0 AND led = 0 AND station = ?1" + dirty_s + " LIMIT 1"
+    }
+    let mut s_bytes = 14
+    let mut s_dropped = false
+    for addr in sorted_addrs {
+      if cand_stations.length() >= CLP_MAX_CAND_STATIONS {
+        break
+      }
+      let clean_ps = if mine_forced { [sql::SqlParam::Int(archived), sql::SqlParam::Text(addr)] } else { [sql::SqlParam::Text(addr)] }
+      let mut visible = match clp_has_row(db, clean_stmt, clean_ps) {
+        sql::SqlResult::Ok(v) => v
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+      if !visible && has_dirty {
+        let sp : Array[sql::SqlParam] = [sql::SqlParam::Int(archived)]
+        let vis_s = clp_dirty_cand_vis_sql(archived, mine_forced, [addr], sp)
+        visible = match clp_has_row(
+          db,
+          "SELECT 1 FROM chat_clp_meta AS dm INDEXED BY chat_clp_meta_dirty " +
+          "CROSS JOIN chat AS c ON c.station = dm.station AND c.archived = dm.archived AND c.id = dm.id WHERE " + vis_s + " LIMIT 1",
+          sp,
+        ) {
+          sql::SqlResult::Ok(v) => v
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        }
+      }
+      if visible {
+        match station_briefs_by_addr.get(addr) {
+          Some(b) => {
+            let st_item = core_bus::TypedClpStation::{ id: b.id, name: b.name, emoji: None, icon: None }
+            let add_b = (if cand_stations.length() > 0 { 1 } else { 0 }) + core_bus::clp_station_wire_bytes(st_item)
+            if s_bytes + add_b > rem_cap {
+              s_dropped = true
+              break
+            }
+            s_bytes += add_b
+            cand_stations.push(st_item)
+          }
+          None => ()
+        }
+      }
+    }
+    if s_dropped {
+      while cand_stations.length() > 0 { cand_stations.pop() |> ignore }
+    } else if cand_stations.length() > 0 {
+      rem_cap -= s_bytes
+    }
+  }
+
+  // 2) Tags (max 32): single SQLite `WITH RECURSIVE` skip-scan + dirty UNION + byte gate.
+  let tags_cap = rem_cap
+  let cand_tags : Array[String] = []
+  let mut tags_dropped = false
+  if rem_cap >= 12 {
+    let (t_sql, t_params) = clp_cand_gate_tags_sql(db, scope_addresses, archived, mine_forced, has_dirty, rem_cap)
+    let t_rows = match store::rows_typed(db, t_sql, t_params, fn(r : sql::SqlRow) -> (Int, Option[String]) {
+      (r.col_int(0), r.col_opt_text(1))
+    }) {
+      sql::SqlResult::Ok(xs) => xs
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+    if t_rows.length() > 0 && t_rows[0].0 == 1 {
+      tags_dropped = true
+    } else {
+      let mut t_bytes = 10
+      for tr in t_rows {
+        match tr.1 {
+          Some(tg) => {
+            let add_b = (if cand_tags.length() > 0 { 1 } else { 0 }) + core_bus::clp_tag_wire_bytes(tg)
+            if t_bytes + add_b > rem_cap {
+              tags_dropped = true
+              break
+            }
+            t_bytes += add_b
+            cand_tags.push(tg)
+          }
+          None => ()
+        }
+      }
+      if tags_dropped {
+        while cand_tags.length() > 0 { cand_tags.pop() |> ignore }
+      } else if cand_tags.length() > 0 {
+        rem_cap -= t_bytes
+      }
+    }
+  } else {
+    tags_dropped = true
+  }
+
+  // 3) People (max 32): single SQLite `WITH RECURSIVE` skip-scan + dirty UNION + byte gate.
+  let cand_people : Array[core_bus::TypedClpPerson] = []
+  let mut people_dropped = false
+  if include_people && rem_cap >= 14 {
+    let (p_sql, p_params) = clp_cand_gate_people_sql(scope_addresses, archived, mine_forced, has_dirty, member_names, rem_cap)
+    let p_rows = match store::rows_typed(db, p_sql, p_params, fn(r : sql::SqlRow) -> (Int, Option[String]) {
+      (r.col_int(0), r.col_opt_text(1))
+    }) {
+      sql::SqlResult::Ok(xs) => xs
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+    if p_rows.length() > 0 && p_rows[0].0 == 1 {
+      people_dropped = true
+    } else {
+      let mut p_bytes = 12
+      for pr in p_rows {
+        match pr.1 {
+          Some(pid) => {
+            let nm = match member_names.get(pid) {
+              Some(n) if n.length() > 0 => n
+              _ => pid
+            }
+            let p_item = core_bus::TypedClpPerson::{ id: pid, name: nm , me: None }
+            let add_b = (if cand_people.length() > 0 { 1 } else { 0 }) + core_bus::clp_person_wire_bytes(p_item)
+            if p_bytes + add_b > rem_cap {
+              people_dropped = true
+              break
+            }
+            p_bytes += add_b
+            cand_people.push(p_item)
+          }
+          None => ()
+        }
+      }
+      if people_dropped {
+        while cand_people.length() > 0 { cand_people.pop() |> ignore }
+      } else if cand_people.length() > 0 {
+        rem_cap -= p_bytes
+      }
+    }
+  } else if include_people {
+    people_dropped = true
+  }
+  sql::SqlResult::Ok(ClpCandidates::{ tags: cand_tags, people: cand_people, stations: cand_stations, tags_dropped, people_dropped, tags_cap, rem_cap })
+}
+
+fn clp_probe_clean_key(
+  db : sql::Sql,
+  stations : Array[String],
+  q : Clp2Query,
+  mine_forced : Bool,
+  hs : ClpHostSearchPlan,
+  driver : ClpDriver,
+  now_ms : Int64,
+  off : Int,
+) -> sql::SqlResult[Option[ClpKeyRow]] {
+  match clp_read_keys_meta(db, stations, q, mine_forced, hs, driver, 1, off, now_ms, exclude_dirty=true) {
+    sql::SqlResult::Ok(xs) if xs.length() > 0 => sql::SqlResult::Ok(Some(xs[0]))
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(None)
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+fn clp_probe_dirty_key(
+  db : sql::Sql,
+  stations : Array[String],
+  q : Clp2Query,
+  mine_forced : Bool,
+  station_names : Map[String, String],
+  member_names : Map[String, String],
+  now_ms : Int64,
+  off : Int,
+) -> sql::SqlResult[Option[ClpKeyRow]] {
+  match clp_dirty_keys_page(db, stations, q, mine_forced, station_names, member_names, now_ms, 1, off) {
+    sql::SqlResult::Ok(xs) if xs.length() > 0 => sql::SqlResult::Ok(Some(xs[0]))
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(None)
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+/// Binary search `m in [0, min(dirty_cnt, start)]` with key-only probes to align
+/// `(clean_offset, dirty_offset)` at exact global merged rank `start` (dirty wins ties).
+fn clp_dirty_seek_clean_offset(
+  db : sql::Sql,
+  stations : Array[String],
+  q : Clp2Query,
+  mine_forced : Bool,
+  hs : ClpHostSearchPlan,
+  driver : ClpDriver,
+  station_names : Map[String, String],
+  member_names : Map[String, String],
+  now_ms : Int64,
+  dirty_cnt : Int,
+  start : Int,
+  clean_possible : Bool,
+) -> sql::SqlResult[(Int, Int)] {
+  if dirty_cnt <= 0 || start <= 0 {
+    return sql::SqlResult::Ok((start, 0))
+  }
+  let max_m = if dirty_cnt < start { dirty_cnt } else { start }
+  if !clean_possible {
+    return sql::SqlResult::Ok((0, max_m))
+  }
+  let is_archived = q.q_scope == "archived"
+  let mut lo = 0
+  let mut hi = max_m
+  while lo < hi {
+    let mid = (lo + hi + 1) / 2
+    let clean_idx = start - mid
+    let d_probe = match clp_probe_dirty_key(db, stations, q, mine_forced, station_names, member_names, now_ms, mid - 1) {
+      sql::SqlResult::Ok(x) => x
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+    match d_probe {
+      None => {
+        hi = mid - 1
+        continue
+      }
+      Some(drow) => {
+        let c_probe = match clp_probe_clean_key(db, stations, q, mine_forced, hs, driver, now_ms, clean_idx) {
+          sql::SqlResult::Ok(x) => x
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        }
+        match c_probe {
+          None => lo = mid
+          Some(crow) =>
+          if clp_key_cmp(drow, crow, q.sort, is_archived) <= 0 {
+            lo = mid
+          } else {
+            hi = mid - 1
+          }
+        }
+      }
+    }
+  }
+  sql::SqlResult::Ok((start - lo, lo))
+}

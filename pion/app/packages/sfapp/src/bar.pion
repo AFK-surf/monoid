@@ -1085,17 +1085,7 @@ fn place_title(src : sfbase::Source, place : String) -> String {
       Some(w) => w.id
       Option::None => ""
     }
-    if ws != "" {
-      let applets = sfbase::plugin_rail_places(src, ws)
-      match collections::arr_search_by(applets, fn(p) { p.0 == place }) {
-        Some(i) => return applets[i].1
-        Option::None => ()
-      }
-    }
-    match sfbase::plugin_place_of(place) {
-      Some((_, view)) => return view
-      Option::None => return place
-    }
+    return sfbase::plugin_place_title(src, ws, place)
   }
   if place == "attention" && sfbase::inbox_on(src) {
     sfbase::tr("web-main.attention.inboxTitle")

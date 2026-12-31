@@ -439,35 +439,49 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     // dispatched reactively via `p.pick` so cold-start / late-arriving `plugins` topic never leaves a main_page stuck on Settings)
     sfbase::Page::Place(name) if name.starts_with("plugin:") && !sfbase::plugins_on_in_view(src) => Option::None
     sfbase::Page::Place(name) if name.starts_with("plugin:") =>
-    match (sfbase::plugin_place_of(name), signals::untracked(fn() { sfbase::workspace_in_view(src).0 })) {
+    match (sfbase::plugin_builtin_place_of(name), signals::untracked(fn() { sfbase::workspace_in_view(src).0 })) {
       (Some((id, view)), Some(w)) =>
-      made("place/plugin/" + w.id + "/" + id + "/" + view, fn(p, core, here, _stint, told, _acts) {
-        p.pick(at_once=true, fn() {
-          (sfbase::plugin_place_is_main_page(src, w.id, name), sfbase::plugin_place_is_chat_list(src, w.id, name), sfbase::plugin_views_station(src, w.id))
-        }, fn(slot, state) {
+      made("place/plugin/builtin/" + w.id + "/" + id + "/" + view, fn(p, _core, _here, _stint, _told, _acts) {
+        p.pick(at_once=true, fn() { sfbase::plugin_place_is_chat_list(src, w.id, name) }, fn(slot, is_cl) {
           slot.grow(.Is(1.0), loc="src/sfdesk/tape_page.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/tape_page.pion@stillfail") |> ignore
-          if state.1 {
-            plugin_chat_list_node(slot, src, tips, w.id, id, view, _stint)
-          } else if state.0 {
-            plugin_main_node(slot, src, w.id, id, view)
+          if is_cl {
+            plugin_chat_list_node(slot, src, tips, w.id, id, view, _stint, of=sfbase::speech_builtin_station)
           } else {
-            slot.pick(at_once=true, fn() {
-              sfbase::plugin_place_status(src, w.id)
-            }, fn(inner, st) {
-              inner.grow(.Is(1.0), loc="src/sfdesk/tape_page.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/tape_page.pion@stillfail") |> ignore
-              if !(st is sfbase::PluginPlaceStatus::Ready(_)) {
-                inner.show(fn() { !wide.tape.get() || wide.tape_at.get() == TapePane::Page }, fn(st_slot) {
-                  plugin_place_status_node(st_slot, src, w.id, st)
-                }, loc="src/sfdesk/tape_page.pion@stillfail")
-              } else if state.2 != "" {
-                context_node(inner)
-                sfpages::plugin_detail_node(inner, core, here, sfbase::plugin_route(state.2, id), on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width, tips=tips)
-              }
-            }, loc="src/sfdesk/tape_page.pion@stillfail")
+            sfbase::plugin_view_node(slot, src, fn() { w.id }, id, view, of=sfbase::speech_builtin_station)
           }
         }, loc="src/sfdesk/tape_page.pion@stillfail")
       })
-      _ => Option::None
+      _ =>
+      match (sfbase::plugin_place_of(name), signals::untracked(fn() { sfbase::workspace_in_view(src).0 })) {
+        (Some((id, view)), Some(w)) =>
+        made("place/plugin/" + w.id + "/" + id + "/" + view, fn(p, core, here, _stint, told, _acts) {
+          p.pick(at_once=true, fn() {
+            (sfbase::plugin_place_is_main_page(src, w.id, name), sfbase::plugin_place_is_chat_list(src, w.id, name), sfbase::plugin_views_station(src, w.id))
+          }, fn(slot, state) {
+            slot.grow(.Is(1.0), loc="src/sfdesk/tape_page.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/tape_page.pion@stillfail") |> ignore
+            if state.1 {
+              plugin_chat_list_node(slot, src, tips, w.id, id, view, _stint)
+            } else if state.0 {
+              plugin_main_node(slot, src, w.id, id, view)
+            } else {
+              slot.pick(at_once=true, fn() {
+                sfbase::plugin_place_status(src, w.id)
+              }, fn(inner, st) {
+                inner.grow(.Is(1.0), loc="src/sfdesk/tape_page.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/tape_page.pion@stillfail") |> ignore
+                if !(st is sfbase::PluginPlaceStatus::Ready(_)) {
+                  inner.show(fn() { !wide.tape.get() || wide.tape_at.get() == TapePane::Page }, fn(st_slot) {
+                    plugin_place_status_node(st_slot, src, w.id, st)
+                  }, loc="src/sfdesk/tape_page.pion@stillfail")
+                } else if state.2 != "" {
+                  context_node(inner)
+                  sfpages::plugin_detail_node(inner, core, here, sfbase::plugin_route(state.2, id), on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width, tips=tips)
+                }
+              }, loc="src/sfdesk/tape_page.pion@stillfail")
+            }
+          }, loc="src/sfdesk/tape_page.pion@stillfail")
+        })
+        _ => Option::None
+      }
     }
     // (待处理: dual-pane main prompt when `inbox` is ON; legacy page when `inbox` is OFF)
     sfbase::Page::Place("attention") =>

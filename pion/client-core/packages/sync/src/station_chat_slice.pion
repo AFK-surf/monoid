@@ -926,6 +926,9 @@ fn put_chat_edit_named(b : sql::Burst, st : String, id : String, arch : Int, doc
     }
     if store::chat_find_mark_one(b, st, id, la) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
   }
+  if n > 0 && b.db.verified_tables.contains("chat_clp_installed") {
+    if clp_mark_dirty_one(b, st, arch, id) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+  }
   sql::SqlResult::Ok((n, do_drop && n > 0))
 }
 

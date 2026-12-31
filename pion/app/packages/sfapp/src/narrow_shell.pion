@@ -422,9 +422,13 @@ fn narrow_made(src : sfbase::Source, page : sfbase::Page) -> Option[(String, (vi
     sfbase::Page::Place("attention") =>
     narrow_made_as(src, page, signals::untracked(fn() { sfbase::app.nav.is_root_place(.Place("attention")) }))
     sfbase::Page::Place(name) if name.starts_with("plugin:") && sfbase::plugins_on_in_view(src) =>
-    match sfbase::plugin_place_of(name) {
-      Some((plugin, view)) => narrow_made_as(src, .Setting(.WorkspacePluginView(plugin, view)), true)
-      Option::None => Option::None
+    match sfbase::plugin_builtin_place_of(name) {
+      Some((plugin, view)) => narrow_made_as(src, .Setting(.WorkspacePluginView(sfbase::plugin_route(sfbase::speech_builtin_station, plugin), view)), true)
+      Option::None =>
+      match sfbase::plugin_place_of(name) {
+        Some((plugin, view)) => narrow_made_as(src, .Setting(.WorkspacePluginView(plugin, view)), true)
+        Option::None => Option::None
+      }
     }
     sfbase::Page::Place(name) =>
     match settings::route_of(name) {

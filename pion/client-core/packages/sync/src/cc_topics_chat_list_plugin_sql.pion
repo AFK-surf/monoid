@@ -1,0 +1,1488 @@
+// SQLite query, host-search gram narrowing, index driver selection, summary aggregation, candidate
+// skip-scan, and read-only legacy fallback helpers for `chatListPluginData`.
+// Queries exclusively over the pure portable `chat_clp_*` projection tables (`chat_clp_meta`,
+// `chat_clp_person`, `chat_clp_tag`, `chat_clp_span`, `chat_clp_gram`); lightweight key rows carry only integer
+// station indices and sort columns so `chat.json` is read strictly in two-phase wire/hydrate steps.
+
+import "core_bus"
+import "present"
+import "sql"
+import "store"
+
+let CLP_MAX_CAND_TAGS : Int = 32
+let CLP_MAX_CAND_PEOPLE : Int = 32
+let CLP_MAX_CAND_STATIONS : Int = 16
+let CLP_MAX_QUERY_GRAMS : Int = 16
+let CLP_GRAM_PROBE_LIMIT : Int = 129
+let CLP_DRIVE_PROBE_LIMIT : Int = 257
+let CLP_MAX_IN_STATIONS : Int = 64
+
+let CLP_GRAM_MODE_NONE : Int = 0
+let CLP_GRAM_MODE_IMPOSSIBLE : Int = 1
+let CLP_GRAM_MODE_HIT : Int = 2
+
+let CLP_DRIVE_NONE : Int = 0
+let CLP_DRIVE_PERSON : Int = 1
+let CLP_DRIVE_TAG : Int = 2
+let CLP_DRIVE_IMPOSSIBLE : Int = 3
+let CLP_DRIVE_ACTIVE : Int = 4
+let CLP_DRIVE_UNREAD : Int = 5
+let CLP_DRIVE_TIME : Int = 6
+let CLP_DRIVE_STATION : Int = 7
+let CLP_DRIVE_GRAM : Int = 8
+let CLP_DRIVE_GRAM_UNION : Int = 9
+let CLP_DRIVE_TIME_CREATED : Int = 10
+let CLP_DRIVE_TIME_INTERVAL : Int = 11
+let CLP_DRIVE_ST_UNREAD : Int = 12
+let CLP_DRIVE_MINE : Int = 13
+let CLP_DRIVE_ST_MINE : Int = 14
+let CLP_DRIVE_TAG_UNREAD : Int = 15
+let CLP_DRIVE_PERSON_UNREAD : Int = 16
+let CLP_DRIVE_MINE_UNREAD : Int = 17
+
+struct ClpDriver {
+  mode : Int
+  tag : String
+  cnt : Int
+}
+
+fn clp_no_driver() -> ClpDriver {
+  ClpDriver::{ mode: CLP_DRIVE_NONE, tag: "", cnt: CLP_DRIVE_PROBE_LIMIT + 1 }
+}
+
+struct ClpCandidates {
+  tags : Array[String]
+  people : Array[core_bus::TypedClpPerson]
+  stations : Array[core_bus::TypedClpStation]
+  tags_dropped : Bool
+  people_dropped : Bool
+  tags_cap : Int
+  rem_cap : Int
+}
+
+struct ClpHostSearchPlan {
+  active : Bool
+  needle : String
+  text_possible : Bool
+  gram_mode : Int
+  overflow_exists : Bool
+  overflow_cnt : Int
+  min_gram_cnt : Int
+  gram1 : Option[String]
+  gram2 : Option[String]
+  matched_stations : Array[String]
+  matched_people : Array[String]
+}
+
+fn clp_no_hs() -> ClpHostSearchPlan {
+  ClpHostSearchPlan::{
+    active: false,
+    needle: "",
+    text_possible: true,
+    gram_mode: CLP_GRAM_MODE_NONE,
+    overflow_exists: false,
+    overflow_cnt: 0,
+    min_gram_cnt: 0,
+    gram1: None,
+    gram2: None,
+    matched_stations: [],
+    matched_people: [],
+  }
+}
+
+fn clp_json_text(j : String, path : String) -> String {
+  "(CASE WHEN json_valid(" + j + ") AND json_type(" + j + ", '" + path + "') = 'text' THEN json_extract(" + j + ", '" + path + "') ELSE '' END)"
+}
+
+fn clp_cap_utf8(expr : String, max_bytes : Int) -> String {
+  let c = "(" + expr + ")"
+  let b = max_bytes.to_string()
+  let h = (max_bytes / 2).to_string()
+  let t = (max_bytes / 3).to_string()
+  let q = (max_bytes / 4).to_string()
+  "(CASE WHEN length(CAST(" + c + " AS BLOB)) <= " + b + " THEN " + c +
+  " WHEN length(CAST(substr(" + c + ", 1, " + b + ") AS BLOB)) <= " + b + " THEN substr(" + c + ", 1, " + b + ")" +
+  " WHEN length(CAST(substr(" + c + ", 1, " + h + ") AS BLOB)) <= " + b + " THEN substr(" + c + ", 1, " + h + ")" +
+  " WHEN length(CAST(substr(" + c + ", 1, " + t + ") AS BLOB)) <= " + b + " THEN substr(" + c + ", 1, " + t + ")" +
+  " ELSE substr(" + c + ", 1, " + q + ") END)"
+}
+
+fn clp_status_code_sql(status_expr : String) -> String {
+  "(CASE " + status_expr +
+  " WHEN 'need_human' THEN 0 WHEN 'working' THEN 1 WHEN 'waiting' THEN 2 WHEN 'watching' THEN 3 ELSE 4 END)"
+}
+
+fn clp_status_from_code(code : Int) -> String {
+  match code {
+    0 => "need_human"
+    1 => "working"
+    2 => "waiting"
+    3 => "watching"
+    _ => "done"
+  }
+}
+
+fn clp_station_col_sql(col : String, stations : Array[String], station_param_start : Int) -> String {
+  let n = stations.length()
+  if n == 1 {
+    "0"
+  } else if n >= 2 && n <= CLP_MAX_IN_STATIONS && station_param_start > 0 {
+    let sb = StringBuilder::new()
+    sb.write_string("(CASE ")
+    sb.write_string(col)
+    for i in 0..<n {
+      sb.write_string(" WHEN ?")
+      sb.write_string((station_param_start + i).to_string())
+      sb.write_string(" THEN ")
+      sb.write_string(i.to_string())
+    }
+    sb.write_string(" ELSE -1 END)")
+    sb.to_string()
+  } else {
+    col
+  }
+}
+
+fn clp_folder_expr(db : sql::Sql) -> String {
+  let (folder_col, _) = store::personal_folder_columns(db)
+  if folder_col == "pin_folder" {
+    "c.pin_folder"
+  } else {
+    store::chat_column_of("pin_folder", "c.json")
+  }
+}
+
+fn clp_parent_expr(j : String) -> String {
+  let op_sess = "coalesce(CASE WHEN json_type(" + j + ", '$.opener.session') = 'text' THEN nullif(json_extract(" + j + ", '$.opener.session'), '') END, " +
+  "CASE WHEN json_type(" + j + ", '$.opener.id') = 'text' THEN nullif(json_extract(" + j + ", '$.opener.id'), '') END, '')"
+  "(CASE WHEN json_valid(" + j + ") AND json_type(" + j + ", '$.opener') = 'object' AND " + op_sess + " <> '' THEN " +
+  "coalesce(CASE WHEN json_type(" + j + ", '$.opener.station') = 'text' THEN nullif(json_extract(" + j + ", '$.opener.station'), '') END, '') || char(1) || " + op_sess +
+  " WHEN json_valid(" + j + ") AND json_type(" + j + ", '$.parent') = 'text' AND json_extract(" + j + ", '$.parent') <> '' THEN char(2) || json_extract(" + j + ", '$.parent') ELSE '' END)"
+}
+
+fn clp_summary_expr(j : String) -> String {
+  let last_txt = "(CASE WHEN json_valid(" + j + ") AND json_type(" + j + ", '$.last') = 'text' THEN nullif(json_extract(" + j + ", '$.last'), '')" +
+  " WHEN json_valid(" + j + ") AND json_type(" + j + ", '$.last') = 'object' THEN coalesce(" +
+  "CASE WHEN json_type(" + j + ", '$.last.text') = 'text' THEN nullif(json_extract(" + j + ", '$.last.text'), '') END, " +
+  "CASE WHEN json_type(" + j + ", '$.last.preview') = 'text' THEN nullif(json_extract(" + j + ", '$.last.preview'), '') END) ELSE NULL END)"
+  clp_cap_utf8("coalesce(nullif(" + clp_json_text(j, "$.decisionText") + ", ''), nullif(" + clp_json_text(j, "$.stateText") + ", ''), " + last_txt + ", '')", 120)
+}
+
+fn clp_key_row_mapper(stations : Array[String]) -> (sql::SqlRow) -> ClpKeyRow {
+  let use_idx = stations.length() >= 1 && stations.length() <= CLP_MAX_IN_STATIONS
+  fn(r : sql::SqlRow) -> ClpKeyRow {
+    let station = if use_idx {
+      let si = r.col_int(0)
+      if si >= 0 && si < stations.length() { stations[si] } else { "" }
+    } else {
+      r.col_text(0)
+    }
+    ClpKeyRow::{
+      station,
+      archived: r.col_int(1),
+      id: r.col_text(2),
+      pinned_at: r.col_opt_int64(3),
+      last_active: r.col_int64(4),
+      created_at: r.col_int64(5),
+      archived_at: r.col_int64(6),
+      unread: if r.col_opt_int(7).unwrap_or(0) > 0 { 1 } else { 0 },
+      ord: r.col_double(8),
+    }
+  }
+}
+
+fn clp_station_in_sql_pos(col : String, stations : Array[String], params : Array[sql::SqlParam]) -> (String, Int) {
+  if stations.length() == 0 {
+    return ("0 = 1", 0)
+  }
+  if stations.length() == 1 {
+    let start_pos = params.length() + 1
+    params.push(sql::SqlParam::Text(stations[0]))
+    (col + " = ?" + start_pos.to_string(), start_pos)
+  } else if stations.length() <= CLP_MAX_IN_STATIONS {
+    let start_pos = params.length() + 1
+    let marks : Array[String] = []
+    for st in stations {
+      params.push(sql::SqlParam::Text(st))
+      marks.push("?" + params.length().to_string())
+    }
+    (col + " IN (" + marks.join(",") + ")", start_pos)
+  } else {
+    params.push(sql::SqlParam::Text(clp_in_order(stations)))
+    ("instr(?" + params.length().to_string() + ", char(1) || " + col + " || char(1)) > 0", 0)
+  }
+}
+
+fn clp_station_in_sql(col : String, stations : Array[String], params : Array[sql::SqlParam]) -> String {
+  clp_station_in_sql_pos(col, stations, params).0
+}
+
+fn clp_read_keys_by_key(
+  db : sql::Sql,
+  station : String,
+  target : String,
+  mine_only_policy : Bool,
+) -> sql::SqlResult[Array[ClpKeyRow]] {
+  let one_st = [station]
+  let mine_sql = if mine_only_policy { " AND m.mine = 1" } else { "" }
+  let cols = "SELECT 0, c.archived, c.id, m.pinned_at, m.last_active, m.created_at, m.archived_at, m.unread, m.ord "
+  let join_meta = "JOIN chat_clp_meta AS m ON m.station = c.station AND m.archived = c.archived AND m.id = c.id "
+  let sess_idx = if db.indexes_later.contains("chat_session") { "" } else { " INDEXED BY chat_session" }
+  let sess_sql = cols + "FROM chat AS c" + sess_idx + " " + join_meta +
+  "WHERE c.station = ?1 AND c.session = ?2 AND c.archived IN (0, 1) AND m.hidden = 0 AND m.led = 0" +
+  mine_sql + " ORDER BY c.archived ASC LIMIT 1"
+  let args = [sql::SqlParam::Text(station), sql::SqlParam::Text(target)]
+  let mapper = clp_key_row_mapper(one_st)
+  match store::rows_typed(db, sess_sql, args, mapper) {
+    sql::SqlResult::Ok(xs) if xs.length() > 0 => return sql::SqlResult::Ok(xs)
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
+  let id_idx = if db.indexes_later.contains("chat_named_id") { "" } else { " INDEXED BY chat_named_id" }
+  let id_sql = cols + "FROM chat AS c" + id_idx + " " + join_meta +
+  "WHERE c.station = ?1 AND c.archived IN (0, 1) AND c.id = ?2 AND m.hidden = 0 AND m.led = 0" +
+  mine_sql + " ORDER BY c.archived ASC LIMIT 1"
+  store::rows_typed(db, id_sql, args, mapper)
+}
+
+/// Extract deduplicated 2-grams (`codepoint > 32`) and non-ASCII 1-grams (`codepoint > 127`) from a lowercased needle,
+/// matching the exact UTF-8 rules used by `chat_clp_gram` triggers.
+fn clp_extract_query_grams(s : String) -> Array[String] {
+  let out : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  let add = fn(g : String) -> Unit {
+    if out.length() < CLP_MAX_QUERY_GRAMS && !seen.contains(g) {
+      seen.set(g, true)
+      out.push(g)
+    }
+  }
+  let mut prev_start = -1
+  let mut i = 0
+  let n = s.length()
+  while i < n {
+    let b = s.code_unit_at(i)
+    let mut j = i + 1
+    while j < n {
+      let u = s.code_unit_at(j)
+      if u < 128 || u >= 192 {
+        break
+      }
+      j += 1
+    }
+    if b <= 32 {
+      prev_start = -1
+    } else {
+      if b >= 128 {
+        add(s.slice(i, j))
+      }
+      if prev_start >= 0 {
+        add(s.slice(prev_start, j))
+      }
+      prev_start = i
+    }
+    i = j
+  }
+  out
+}
+
+fn clp_has_row(db : sql::Sql, stmt : String, params : Array[sql::SqlParam]) -> sql::SqlResult[Bool] {
+  match store::rows_typed(db, stmt, params, fn(r : sql::SqlRow) -> Int { r.col_int(0) }) {
+    sql::SqlResult::Ok(xs) => sql::SqlResult::Ok(xs.length() > 0)
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+fn clp_build_host_search_plan(
+  db : sql::Sql,
+  archived : Int,
+  addresses : Array[String],
+  station_names : Map[String, String],
+  member_names : Map[String, String],
+  needle : String,
+) -> sql::SqlResult[ClpHostSearchPlan] {
+  if needle.length() == 0 {
+    return sql::SqlResult::Ok(clp_no_hs())
+  }
+  let matched_stations : Array[String] = []
+  for addr in addresses {
+    match station_names.get(addr) {
+      Some(sn) if sn.length() > 0 && present::mn_lower(sn).contains(needle) => matched_stations.push(addr)
+      _ => ()
+    }
+  }
+  let matched_people : Array[String] = []
+  for pid in member_names.keys() {
+    match member_names.get(pid) {
+      Some(nm) if pid.length() > 0 && nm.length() > 0 && present::mn_lower(nm).contains(needle) => matched_people.push(pid)
+      _ => ()
+    }
+  }
+  let ov_params : Array[sql::SqlParam] = [sql::SqlParam::Int(archived)]
+  let ov_st = if addresses.length() > 0 && addresses.length() <= CLP_MAX_IN_STATIONS {
+    " AND " + clp_station_in_sql("station", addresses, ov_params)
+  } else {
+    ""
+  }
+  let overflow_cnt = match clp_probe_count(
+    db,
+    "SELECT COUNT(*) FROM (SELECT 1 FROM chat_clp_meta INDEXED BY chat_clp_meta_overflow WHERE search_overflow = 1 AND archived = ?1" + ov_st + " LIMIT " + CLP_DRIVE_PROBE_LIMIT.to_string() + ")",
+    ov_params,
+  ) {
+    sql::SqlResult::Ok(c) => c
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  let overflow_exists = overflow_cnt > 0
+  let grams = clp_extract_query_grams(needle)
+  if grams.length() == 0 {
+    return sql::SqlResult::Ok(ClpHostSearchPlan::{
+      active: true,
+      needle,
+      text_possible: true,
+      gram_mode: CLP_GRAM_MODE_NONE,
+      overflow_exists,
+      overflow_cnt,
+      min_gram_cnt: 0,
+      gram1: None,
+      gram2: None,
+      matched_stations,
+      matched_people,
+    })
+  }
+  let params : Array[sql::SqlParam] = [sql::SqlParam::Int(archived)]
+  let st_filter = if addresses.length() > 0 && addresses.length() <= CLP_MAX_IN_STATIONS {
+    " AND " + clp_station_in_sql("station", addresses, params)
+  } else {
+    ""
+  }
+  let parts : Array[String] = []
+  for i, g in grams {
+    params.push(sql::SqlParam::Text(g))
+    let gi = params.length().to_string()
+    parts.push(
+      "SELECT " + i.to_string() + ", (SELECT COUNT(*) FROM (SELECT 1 FROM chat_clp_gram WHERE gram = ?" +
+      gi + " AND archived = ?1" + st_filter + " LIMIT " + CLP_GRAM_PROBE_LIMIT.to_string() + "))",
+    )
+  }
+  let rows = match store::rows_typed(db, parts.join(" UNION ALL "), params, fn(r : sql::SqlRow) -> (Int, Int) { (r.col_int(0), r.col_int(1)) }) {
+    sql::SqlResult::Ok(xs) => xs
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  let counts : Map[Int, Int] = Map::new()
+  for pair in rows {
+    counts.set(pair.0, pair.1)
+  }
+  let mut gram_hit_possible = true
+  for i in 0..<grams.length() {
+    match counts.get(i) {
+      Some(c) if c > 0 => ()
+      _ => {
+        gram_hit_possible = false
+        break
+      }
+    }
+  }
+  if !gram_hit_possible {
+    return sql::SqlResult::Ok(ClpHostSearchPlan::{
+      active: true,
+      needle,
+      text_possible: overflow_exists,
+      gram_mode: CLP_GRAM_MODE_IMPOSSIBLE,
+      overflow_exists,
+      overflow_cnt,
+      min_gram_cnt: 0,
+      gram1: None,
+      gram2: None,
+      matched_stations,
+      matched_people,
+    })
+  }
+  let mut g1 = ""
+  let mut c1 = 2147483647
+  let mut g2 = ""
+  let mut c2 = 2147483647
+  for i, g in grams {
+    let c = counts.get(i).unwrap_or(2147483647)
+    if c < c1 {
+      g2 = g1
+      c2 = c1
+      g1 = g
+      c1 = c
+    } else if c < c2 {
+      g2 = g
+      c2 = c
+    }
+  }
+  sql::SqlResult::Ok(ClpHostSearchPlan::{
+    active: true,
+    needle,
+    text_possible: true,
+    gram_mode: CLP_GRAM_MODE_HIT,
+    overflow_exists,
+    overflow_cnt,
+    min_gram_cnt: if c1 <= CLP_GRAM_PROBE_LIMIT { c1 } else { CLP_GRAM_PROBE_LIMIT },
+    gram1: if g1.length() > 0 { Some(g1) } else { None },
+    gram2: if g2.length() > 0 { Some(g2) } else { None },
+    matched_stations,
+    matched_people,
+  })
+}
+
+fn clp_probe_count(db : sql::Sql, stmt : String, params : Array[sql::SqlParam]) -> sql::SqlResult[Int] {
+  match store::rows_typed(db, stmt, params, fn(r : sql::SqlRow) -> Int { r.col_int(0) }) {
+    sql::SqlResult::Ok(xs) => sql::SqlResult::Ok(if xs.length() > 0 { xs[0] } else { 0 })
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+fn clp_states_all_active(states : Array[String]) -> Bool {
+  if states.length() == 0 {
+    return false
+  }
+  for s in states {
+    if s != "need_human" && s != "working" && s != "waiting" {
+      return false
+    }
+  }
+  true
+}
+
+fn clp_active_status_sql(q : Clp2Query, col_prefix : String = "m.") -> String {
+  let base = col_prefix + "status IN ('need_human', 'working', 'waiting')"
+  if q.needs_human {
+    // Narrow predicate first so SQLite binds `status='need_human'` to `chat_clp_meta_active` instead of looping all 3.
+    col_prefix + "status = 'need_human' AND " + base
+  } else if clp_states_all_active(q.states) {
+    let qs : Array[String] = []
+    for s in q.states {
+      qs.push("'" + s + "'")
+    }
+    col_prefix + "status IN (" + qs.join(", ") + ") AND " + base
+  } else {
+    base
+  }
+}
+
+fn clp_use_tag_station(db : sql::Sql, archived : Int, stations : Array[String]) -> Bool {
+  archived == 0 && stations.length() <= CLP_MAX_IN_STATIONS && !db.indexes_later.contains("chat_tag_station")
+}
+
+fn clp_tag_index_hint(db : sql::Sql, archived : Int, stations : Array[String]) -> String {
+  if clp_use_tag_station(db, archived, stations) {
+    " INDEXED BY chat_tag_station"
+  } else if archived == 0 && !db.indexes_later.contains("chat_tag_window") {
+    " INDEXED BY chat_tag_window"
+  } else {
+    ""
+  }
+}
+
+/// Probe selective dimensions with strict station isolation: explicit-station queries only probe
+/// station-prefixed indexes (`TAG`, `PERSON`, `ST_UNREAD`, `ST_MINE`, `ACTIVE`, `STATION`, `GRAM`),
+/// never cross-station indexes (`UNREAD`, `MINE`, `TIME_INTERVAL`, `TIME`).
+fn clp_choose_driver(
+  db : sql::Sql,
+  stations : Array[String],
+  q : Clp2Query,
+  mine_forced : Bool,
+  hs : ClpHostSearchPlan,
+  now_ms : Int64 = 0L,
+) -> sql::SqlResult[ClpDriver] {
+  if stations.length() == 0 {
+    return sql::SqlResult::Ok(ClpDriver::{ mode: CLP_DRIVE_IMPOSSIBLE, tag: "", cnt: 0 })
+  }
+  if q.needs_human && q.states.length() > 0 && !q.states.contains("need_human") {
+    return sql::SqlResult::Ok(ClpDriver::{ mode: CLP_DRIVE_IMPOSSIBLE, tag: "", cnt: 0 })
+  }
+  let archived = if q.q_scope == "archived" { 1 } else { 0 }
+  let explicit_station = q.stations.length() > 0 && stations.length() <= CLP_MAX_IN_STATIONS
+  let mut best = clp_no_driver()
+  let cur_lim_s = fn() -> String {
+    (if best.cnt < CLP_DRIVE_PROBE_LIMIT { best.cnt } else { CLP_DRIVE_PROBE_LIMIT }).to_string()
+  }
+  // 1) TAG (owned `chat_clp_tag` partial index: `chat_clp_tag_unread` / `chat_clp_tag_cand[_mine]`)
+  if q.tags.length() > 0 && q.tags.length() <= 64 {
+    let probe_tags = fn(use_tag_u : Bool) -> sql::SqlResult[Bool] {
+      let tag_idx = if use_tag_u { " INDEXED BY chat_clp_tag_unread" } else if mine_forced { " INDEXED BY chat_clp_tag_cand_mine" } else { " INDEXED BY chat_clp_tag_cand" }
+      let tag_mode = if use_tag_u { CLP_DRIVE_TAG_UNREAD } else { CLP_DRIVE_TAG }
+      let arch_lit = if archived == 0 { "0" } else { "1" }
+      let push_st = stations.length() <= CLP_MAX_IN_STATIONS
+      let t_vis = if use_tag_u { "vis = 1 AND unread = 1" } else if mine_forced { "vis = 1 AND mine = 1" } else { "vis = 1" }
+      if q.tag_all || q.tags.length() == 1 {
+        for tg in q.tags {
+          let tp : Array[sql::SqlParam] = [sql::SqlParam::Text(tg)]
+          let st_cond = if push_st { " AND " + clp_station_in_sql("station", stations, tp) } else { "" }
+          let t_stmt = "SELECT COUNT(*) FROM (SELECT 1 FROM chat_clp_tag" + tag_idx +
+          " WHERE archived = " + arch_lit + " AND " + t_vis + " AND tag = ?1" + st_cond + " LIMIT " + cur_lim_s() + ")"
+          let c = match clp_probe_count(db, t_stmt, tp) {
+            sql::SqlResult::Ok(v) => v
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          }
+          if c == 0 { return sql::SqlResult::Ok(true) }
+          if c < best.cnt { best = ClpDriver::{ mode: tag_mode, tag: tg, cnt: c } }
+        }
+      } else {
+        let tp : Array[sql::SqlParam] = []
+        let tm : Array[String] = []
+        for tg in q.tags {
+          tp.push(sql::SqlParam::Text(tg))
+          tm.push("?" + tp.length().to_string())
+        }
+        let st_cond = if push_st { " AND " + clp_station_in_sql("station", stations, tp) } else { "" }
+        let t_stmt = "SELECT COUNT(*) FROM (SELECT 1 FROM chat_clp_tag" + tag_idx +
+        " WHERE archived = " + arch_lit + " AND " + t_vis + " AND tag IN (" + tm.join(",") + ")" + st_cond + " LIMIT " + cur_lim_s() + ")"
+        let t_cnt = match clp_probe_count(db, t_stmt, tp) {
+          sql::SqlResult::Ok(v) => v
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        }
+        if t_cnt == 0 { return sql::SqlResult::Ok(true) }
+        if t_cnt < best.cnt { best = ClpDriver::{ mode: tag_mode, tag: "", cnt: t_cnt } }
+      }
+      sql::SqlResult::Ok(false)
+    }
+    if mine_forced && q.unread {
+      match probe_tags(true) {
+        sql::SqlResult::Ok(true) => return sql::SqlResult::Ok(ClpDriver::{ mode: CLP_DRIVE_IMPOSSIBLE, tag: "", cnt: 0 })
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(false) => ()
+      }
+      if best.cnt > 1 {
+        match probe_tags(false) {
+          sql::SqlResult::Ok(true) => return sql::SqlResult::Ok(ClpDriver::{ mode: CLP_DRIVE_IMPOSSIBLE, tag: "", cnt: 0 })
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(false) => ()
+        }
+      }
+    } else {
+      match probe_tags(q.unread) {
+        sql::SqlResult::Ok(true) => return sql::SqlResult::Ok(ClpDriver::{ mode: CLP_DRIVE_IMPOSSIBLE, tag: "", cnt: 0 })
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(false) => ()
+      }
+    }
+  }
+  // 2) PERSON (`chat_clp_person_unread` / `chat_clp_person_cand_mine` / `chat_clp_person_pid`)
+  if q.people.length() > 0 && q.people.length() <= 64 {
+    let probe_people = fn(use_p_u : Bool) -> sql::SqlResult[Bool] {
+      let pp : Array[sql::SqlParam] = [sql::SqlParam::Int(archived)]
+      let p_pred = if q.people.length() == 1 {
+        pp.push(sql::SqlParam::Text(q.people[0]))
+        "person_id = ?" + pp.length().to_string()
+      } else {
+        let pm : Array[String] = []
+        for pid in q.people {
+          pp.push(sql::SqlParam::Text(pid))
+          pm.push("?" + pp.length().to_string())
+        }
+        "person_id IN (" + pm.join(",") + ")"
+      }
+      let st_sql = clp_station_in_sql("station", stations, pp)
+      let p_idx = if use_p_u { "chat_clp_person_unread" } else if mine_forced { "chat_clp_person_cand_mine" } else { "chat_clp_person_pid" }
+      let p_vis = if use_p_u { "vis = 1 AND unread = 1" } else if mine_forced { "vis = 1 AND mine = 1" } else { "vis = 1" }
+      let p_mode = if use_p_u { CLP_DRIVE_PERSON_UNREAD } else { CLP_DRIVE_PERSON }
+      let p_stmt = "SELECT COUNT(*) FROM (SELECT 1 FROM chat_clp_person INDEXED BY " + p_idx + " WHERE " +
+      p_pred + " AND archived = ?1 AND " + p_vis + " AND " + st_sql + " LIMIT " + cur_lim_s() + ")"
+      let p_cnt = match clp_probe_count(db, p_stmt, pp) {
+        sql::SqlResult::Ok(c) => c
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+      if p_cnt == 0 { return sql::SqlResult::Ok(true) }
+      if p_cnt < best.cnt { best = ClpDriver::{ mode: p_mode, tag: "", cnt: p_cnt } }
+      sql::SqlResult::Ok(false)
+    }
+    if mine_forced && q.unread {
+      match probe_people(true) {
+        sql::SqlResult::Ok(true) => return sql::SqlResult::Ok(ClpDriver::{ mode: CLP_DRIVE_IMPOSSIBLE, tag: "", cnt: 0 })
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(false) => ()
+      }
+      if best.cnt > 1 {
+        match probe_people(false) {
+          sql::SqlResult::Ok(true) => return sql::SqlResult::Ok(ClpDriver::{ mode: CLP_DRIVE_IMPOSSIBLE, tag: "", cnt: 0 })
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(false) => ()
+        }
+      }
+    } else {
+      match probe_people(q.unread) {
+        sql::SqlResult::Ok(true) => return sql::SqlResult::Ok(ClpDriver::{ mode: CLP_DRIVE_IMPOSSIBLE, tag: "", cnt: 0 })
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(false) => ()
+      }
+    }
+  }
+  // 2b) MINE + UNREAD intersection (`chat_clp_meta_mine_unread`, station-prefixed)
+  if q.unread && mine_forced && stations.length() <= CLP_MAX_IN_STATIONS {
+    let mup : Array[sql::SqlParam] = [sql::SqlParam::Int(archived)]
+    let mu_st = clp_station_in_sql("station", stations, mup)
+    let mu_stmt = "SELECT COUNT(*) FROM (SELECT 1 FROM chat_clp_meta INDEXED BY chat_clp_meta_mine_unread " +
+    "WHERE archived = ?1 AND hidden = 0 AND led = 0 AND mine = 1 AND unread = 1 AND " + mu_st + " LIMIT " + cur_lim_s() + ")"
+    let mu_cnt = match clp_probe_count(db, mu_stmt, mup) {
+      sql::SqlResult::Ok(v) => v
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+    if mu_cnt == 0 { return sql::SqlResult::Ok(ClpDriver::{ mode: CLP_DRIVE_IMPOSSIBLE, tag: "", cnt: 0 }) }
+    if mu_cnt < best.cnt { best = ClpDriver::{ mode: CLP_DRIVE_MINE_UNREAD, tag: "", cnt: mu_cnt } }
+  }
+  let states_act = clp_states_all_active(q.states)
+  if explicit_station {
+    // 3a) ST_UNREAD (station-scoped partial index; never falls back to cross-station `chat_clp_meta_unread`)
+    if q.unread {
+      let up : Array[sql::SqlParam] = [sql::SqlParam::Int(archived)]
+      let u_st = clp_station_in_sql("station", stations, up)
+      let u_stmt = "SELECT COUNT(*) FROM (SELECT 1 FROM chat_clp_meta INDEXED BY chat_clp_meta_st_unread " +
+      "WHERE archived = ?1 AND hidden = 0 AND led = 0 AND unread = 1 AND " + u_st + " LIMIT " + cur_lim_s() + ")"
+      let u_cnt = match clp_probe_count(db, u_stmt, up) {
+        sql::SqlResult::Ok(v) => v
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+      if u_cnt == 0 { return sql::SqlResult::Ok(ClpDriver::{ mode: CLP_DRIVE_IMPOSSIBLE, tag: "", cnt: 0 }) }
+      if u_cnt < best.cnt { best = ClpDriver::{ mode: CLP_DRIVE_ST_UNREAD, tag: "", cnt: u_cnt } }
+    }
+    // 3b) ST_MINE (station-scoped mine partial index)
+    if mine_forced {
+      let mp : Array[sql::SqlParam] = [sql::SqlParam::Int(archived)]
+      let m_st = clp_station_in_sql("station", stations, mp)
+      let am_s = if archived == 1 { " AND archived_mark = 1" } else { "" }
+      let m_stmt = "SELECT COUNT(*) FROM (SELECT 1 FROM chat_clp_meta INDEXED BY chat_clp_meta_st_mine " +
+      "WHERE archived = ?1 AND hidden = 0 AND led = 0 AND mine = 1 AND " + m_st + am_s + " LIMIT " + cur_lim_s() + ")"
+      let m_cnt = match clp_probe_count(db, m_stmt, mp) {
+        sql::SqlResult::Ok(v) => v
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+      if m_cnt == 0 { return sql::SqlResult::Ok(ClpDriver::{ mode: CLP_DRIVE_IMPOSSIBLE, tag: "", cnt: 0 }) }
+      if m_cnt < best.cnt { best = ClpDriver::{ mode: CLP_DRIVE_ST_MINE, tag: "", cnt: m_cnt } }
+    }
+    // 3c) ACTIVE (prefix includes `status, station`)
+    if q.needs_human || q.active_only || states_act {
+      let ap : Array[sql::SqlParam] = [sql::SqlParam::Int(archived)]
+      let a_st = clp_station_in_sql("station", stations, ap)
+      let a_stmt = "SELECT COUNT(*) FROM (SELECT 1 FROM chat_clp_meta INDEXED BY chat_clp_meta_active " +
+      "WHERE archived = ?1 AND hidden = 0 AND led = 0 AND " + clp_active_status_sql(q, col_prefix="") + " AND " + a_st + " LIMIT " + cur_lim_s() + ")"
+      let a_cnt = match clp_probe_count(db, a_stmt, ap) {
+        sql::SqlResult::Ok(v) => v
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+      if a_cnt == 0 { return sql::SqlResult::Ok(ClpDriver::{ mode: CLP_DRIVE_IMPOSSIBLE, tag: "", cnt: 0 }) }
+      if a_cnt < best.cnt { best = ClpDriver::{ mode: CLP_DRIVE_ACTIVE, tag: "", cnt: a_cnt } }
+    }
+    // 3d) Station-isolated bilateral TIME_INTERVAL (uses `st_created`/`st_time`/`chat_clp_span`/`working` with `station IN (...)`)
+    if q.time_overlap && q.since_ms > 0L && q.until_ms > 0L && q.until_ms >= q.since_ms {
+      let ti_params : Array[sql::SqlParam] = [sql::SqlParam::Int(archived), sql::SqlParam::Int64(q.since_ms), sql::SqlParam::Int64(q.until_ms)]
+      let ti_sql = "SELECT COUNT(*) FROM (" + clp_time_interval_union_sql(q, stations, true, now_ms, true, ti_params) + " LIMIT " + cur_lim_s() + ")"
+      let ti_cnt = match clp_probe_count(db, ti_sql, ti_params) {
+        sql::SqlResult::Ok(v) => v
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+      if ti_cnt == 0 { return sql::SqlResult::Ok(ClpDriver::{ mode: CLP_DRIVE_IMPOSSIBLE, tag: "", cnt: 0 }) }
+      if ti_cnt < best.cnt { best = ClpDriver::{ mode: CLP_DRIVE_TIME_INTERVAL, tag: "", cnt: ti_cnt } }
+    }
+    // 3e) STATION (always allowed when explicit_station, keeping other stations 100% isolated)
+    let (s_stmt, sp) = if archived == 1 && !mine_forced {
+      let sp0 : Array[sql::SqlParam] = []
+      let s_st = clp_station_in_sql("station", stations, sp0)
+      ("SELECT COUNT(*) FROM (SELECT 1 FROM chat_clp_meta INDEXED BY chat_clp_meta_arch_st WHERE archived = 1 AND hidden = 0 AND led = 0 AND archived_mark = 1 AND " + s_st + " LIMIT " + cur_lim_s() + ")", sp0)
+    } else {
+      let sp0 : Array[sql::SqlParam] = [sql::SqlParam::Int(archived)]
+      let s_st = clp_station_in_sql("station", stations, sp0)
+      let am_s = if archived == 1 { " AND archived_mark = 1" } else { "" }
+      ("SELECT COUNT(*) FROM (SELECT 1 FROM chat_clp_meta INDEXED BY chat_clp_meta_station WHERE archived = ?1 AND hidden = 0 AND led = 0 AND " + s_st + am_s + " LIMIT " + cur_lim_s() + ")", sp0)
+    }
+    let s_cnt = match clp_probe_count(db, s_stmt, sp) {
+      sql::SqlResult::Ok(v) => v
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+    if s_cnt == 0 { return sql::SqlResult::Ok(ClpDriver::{ mode: CLP_DRIVE_IMPOSSIBLE, tag: "", cnt: 0 }) }
+    if s_cnt < best.cnt { best = ClpDriver::{ mode: CLP_DRIVE_STATION, tag: "", cnt: s_cnt } }
+  } else {
+    // 3) Global MINE before ACTIVE so `mine=0` `need_human` rows never inflate `mine=1` queries.
+    if mine_forced {
+      let m_stmt = "SELECT COUNT(*) FROM (SELECT 1 FROM chat_clp_meta INDEXED BY chat_clp_meta_mine " +
+      "WHERE archived = ?1 AND hidden = 0 AND led = 0 AND mine = 1 LIMIT " + cur_lim_s() + ")"
+      let m_cnt = match clp_probe_count(db, m_stmt, [sql::SqlParam::Int(archived)]) {
+        sql::SqlResult::Ok(v) => v
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+      if m_cnt == 0 { return sql::SqlResult::Ok(ClpDriver::{ mode: CLP_DRIVE_IMPOSSIBLE, tag: "", cnt: 0 }) }
+      if m_cnt < best.cnt { best = ClpDriver::{ mode: CLP_DRIVE_MINE, tag: "", cnt: m_cnt } }
+    }
+    // 4) Global TIME_INTERVAL before ACTIVE so large out-of-window `need_human` sets don't saturate ACTIVE probe first.
+    if q.time_overlap && q.since_ms > 0L && q.until_ms > 0L && q.until_ms >= q.since_ms {
+      let ti_params : Array[sql::SqlParam] = [sql::SqlParam::Int(archived), sql::SqlParam::Int64(q.since_ms), sql::SqlParam::Int64(q.until_ms)]
+      let ti_sql = "SELECT COUNT(*) FROM (" + clp_time_interval_union_sql(q, stations, false, now_ms, true, ti_params) + " LIMIT " + cur_lim_s() + ")"
+      let ti_cnt = match clp_probe_count(db, ti_sql, ti_params) {
+        sql::SqlResult::Ok(v) => v
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+      if ti_cnt == 0 { return sql::SqlResult::Ok(ClpDriver::{ mode: CLP_DRIVE_IMPOSSIBLE, tag: "", cnt: 0 }) }
+      if ti_cnt < best.cnt { best = ClpDriver::{ mode: CLP_DRIVE_TIME_INTERVAL, tag: "", cnt: ti_cnt } }
+    }
+    // 5) Global ACTIVE
+    if q.needs_human || q.active_only || states_act {
+      let ap : Array[sql::SqlParam] = [sql::SqlParam::Int(archived)]
+      let a_st = clp_station_in_sql("station", stations, ap)
+      let a_stmt = "SELECT COUNT(*) FROM (SELECT 1 FROM chat_clp_meta INDEXED BY chat_clp_meta_active " +
+      "WHERE archived = ?1 AND hidden = 0 AND led = 0 AND " + clp_active_status_sql(q, col_prefix="") + " AND " + a_st + " LIMIT " + cur_lim_s() + ")"
+      let a_cnt = match clp_probe_count(db, a_stmt, ap) {
+        sql::SqlResult::Ok(v) => v
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+      if a_cnt == 0 { return sql::SqlResult::Ok(ClpDriver::{ mode: CLP_DRIVE_IMPOSSIBLE, tag: "", cnt: 0 }) }
+      if a_cnt < best.cnt { best = ClpDriver::{ mode: CLP_DRIVE_ACTIVE, tag: "", cnt: a_cnt } }
+    }
+    // 6) Global UNREAD
+    if q.unread {
+      let u_stmt = "SELECT COUNT(*) FROM (SELECT 1 FROM chat_clp_meta INDEXED BY chat_clp_meta_unread " +
+      "WHERE archived = ?1 AND hidden = 0 AND led = 0 AND unread = 1 LIMIT " + cur_lim_s() + ")"
+      let u_cnt = match clp_probe_count(db, u_stmt, [sql::SqlParam::Int(archived)]) {
+        sql::SqlResult::Ok(v) => v
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+      if u_cnt == 0 { return sql::SqlResult::Ok(ClpDriver::{ mode: CLP_DRIVE_IMPOSSIBLE, tag: "", cnt: 0 }) }
+      if u_cnt < best.cnt { best = ClpDriver::{ mode: CLP_DRIVE_UNREAD, tag: "", cnt: u_cnt } }
+    }
+    // 6b) Global TIME (open-ended overlap or recent)
+    if !(q.time_overlap && q.since_ms > 0L && q.until_ms > 0L && q.until_ms >= q.since_ms) && q.since_ms > 0L {
+      let cur_lim = if best.cnt < CLP_DRIVE_PROBE_LIMIT { best.cnt } else { CLP_DRIVE_PROBE_LIMIT }
+      let tm_cnt = if q.time_overlap {
+        let t1_stmt = "SELECT COUNT(*) FROM (SELECT 1 FROM chat_clp_meta INDEXED BY chat_clp_meta_time " +
+        "WHERE archived = ?1 AND hidden = 0 AND led = 0 AND last_active >= ?2 LIMIT " + cur_lim.to_string() + ")"
+        let t1 = match clp_probe_count(db, t1_stmt, [sql::SqlParam::Int(archived), sql::SqlParam::Int64(q.since_ms)]) {
+          sql::SqlResult::Ok(v) => v
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        }
+        if now_ms >= q.since_ms && t1 < cur_lim {
+          let t2_stmt = "SELECT COUNT(*) FROM (SELECT 1 FROM chat_clp_meta INDEXED BY chat_clp_meta_active " +
+          "WHERE archived = ?1 AND hidden = 0 AND led = 0 AND status = 'working' AND status IN ('need_human', 'working', 'waiting') LIMIT " + (cur_lim - t1).to_string() + ")"
+          let t2 = match clp_probe_count(db, t2_stmt, [sql::SqlParam::Int(archived)]) {
+            sql::SqlResult::Ok(v) => v
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          }
+          t1 + t2
+        } else { t1 }
+      } else {
+        let tp : Array[sql::SqlParam] = [sql::SqlParam::Int(archived), sql::SqlParam::Int64(q.since_ms)]
+        let until_sql = if q.until_ms > 0L { tp.push(sql::SqlParam::Int64(q.until_ms)); " AND last_active <= ?3" } else { "" }
+        let t_stmt = "SELECT COUNT(*) FROM (SELECT 1 FROM chat_clp_meta INDEXED BY chat_clp_meta_time " +
+        "WHERE archived = ?1 AND hidden = 0 AND led = 0 AND last_active >= ?2" + until_sql + " LIMIT " + cur_lim.to_string() + ")"
+        match clp_probe_count(db, t_stmt, tp) {
+          sql::SqlResult::Ok(v) => v
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        }
+      }
+      if tm_cnt == 0 { return sql::SqlResult::Ok(ClpDriver::{ mode: CLP_DRIVE_IMPOSSIBLE, tag: "", cnt: 0 }) }
+      if tm_cnt < best.cnt { best = ClpDriver::{ mode: CLP_DRIVE_TIME, tag: "", cnt: tm_cnt } }
+    }
+  }
+  // 7) GRAM / GRAM_UNION (already station-scoped when `stations.length() <= CLP_MAX_IN_STATIONS`)
+  let drive_text = hs.active && hs.text_possible && hs.matched_stations.length() == 0 && hs.matched_people.length() == 0
+  if drive_text {
+    if hs.gram_mode == CLP_GRAM_MODE_HIT && hs.gram1 is Some(_) && !hs.overflow_exists {
+      if hs.min_gram_cnt == 0 { return sql::SqlResult::Ok(ClpDriver::{ mode: CLP_DRIVE_IMPOSSIBLE, tag: "", cnt: 0 }) }
+      if best.mode == CLP_DRIVE_NONE || (hs.min_gram_cnt < CLP_GRAM_PROBE_LIMIT && hs.min_gram_cnt < best.cnt) {
+        best = ClpDriver::{ mode: CLP_DRIVE_GRAM, tag: "", cnt: hs.min_gram_cnt }
+      }
+    } else if hs.overflow_exists && ((hs.gram_mode == CLP_GRAM_MODE_HIT && hs.gram1 is Some(_)) || hs.gram_mode == CLP_GRAM_MODE_IMPOSSIBLE) {
+      let raw_u = if hs.gram_mode == CLP_GRAM_MODE_IMPOSSIBLE { hs.overflow_cnt } else { hs.min_gram_cnt + hs.overflow_cnt }
+      let u_cnt = if raw_u > CLP_DRIVE_PROBE_LIMIT { CLP_DRIVE_PROBE_LIMIT } else { raw_u }
+      if u_cnt == 0 { return sql::SqlResult::Ok(ClpDriver::{ mode: CLP_DRIVE_IMPOSSIBLE, tag: "", cnt: 0 }) }
+      let gram_u_exact = hs.min_gram_cnt < CLP_GRAM_PROBE_LIMIT && hs.overflow_cnt < CLP_DRIVE_PROBE_LIMIT
+      if best.mode == CLP_DRIVE_NONE || (gram_u_exact && u_cnt < best.cnt) {
+        best = ClpDriver::{ mode: CLP_DRIVE_GRAM_UNION, tag: "", cnt: u_cnt }
+      }
+    }
+  }
+  sql::SqlResult::Ok(best)
+}
+
+fn clp2_tag_exists_sql(
+  db : sql::Sql,
+  tags : Array[String],
+  tag_all : Bool,
+  skip_tag : String,
+  params : Array[sql::SqlParam],
+) -> String {
+  if tags.length() == 0 {
+    return ""
+  }
+  if tag_all {
+    let sb = StringBuilder::new()
+    for t in tags {
+      if t == skip_tag {
+        continue
+      }
+      params.push(sql::SqlParam::Text(t))
+      let idx = params.length()
+      sb.write_string(" AND EXISTS (SELECT 1 FROM chat_clp_tag WHERE chat_clp_tag.station = m.station AND chat_clp_tag.archived = m.archived AND chat_clp_tag.id = m.id AND chat_clp_tag.tag = ?")
+      sb.write_string(idx.to_string())
+      sb.write_string(")")
+    }
+    sb.to_string()
+  } else {
+    let marks : Array[String] = []
+    for t in tags {
+      params.push(sql::SqlParam::Text(t))
+      marks.push("?" + params.length().to_string())
+    }
+    let _ = db
+    " AND EXISTS (SELECT 1 FROM chat_clp_tag WHERE chat_clp_tag.station = m.station AND chat_clp_tag.archived = m.archived AND chat_clp_tag.id = m.id AND chat_clp_tag.tag IN (" +
+    marks.join(",") + "))"
+  }
+}
+
+fn clp_people_exists_sql(
+  people : Array[String],
+  params : Array[sql::SqlParam],
+  alias_name : String,
+) -> String {
+  if people.length() == 0 {
+    return ""
+  }
+  if people.length() <= 64 {
+    let marks : Array[String] = []
+    for pid in people {
+      params.push(sql::SqlParam::Text(pid))
+      marks.push("?" + params.length().to_string())
+    }
+    "EXISTS (SELECT 1 FROM chat_clp_person AS " + alias_name +
+    " WHERE " + alias_name + ".station = m.station AND " + alias_name + ".archived = m.archived AND " + alias_name + ".id = m.id AND " +
+    alias_name + ".person_id IN (" + marks.join(",") + "))"
+  } else {
+    params.push(sql::SqlParam::Text(clp_in_order(people)))
+    let idx = params.length()
+    "EXISTS (SELECT 1 FROM chat_clp_person AS " + alias_name +
+    " WHERE " + alias_name + ".station = m.station AND " + alias_name + ".archived = m.archived AND " + alias_name + ".id = m.id AND instr(?" +
+    idx.to_string() + ", char(1) || " + alias_name + ".person_id || char(1)) > 0)"
+  }
+}
+
+fn clp_meta_query_parts_pos(
+  db : sql::Sql,
+  stations : Array[String],
+  q : Clp2Query,
+  mine_forced : Bool,
+  hs : ClpHostSearchPlan,
+  driver : ClpDriver,
+  now_ms : Int64,
+  prefer_active_idx : Bool,
+  exclude_dirty : Bool,
+  force_idx : String = "",
+) -> (String, String, Array[sql::SqlParam], Int) {
+  let archived = if q.q_scope == "archived" { 1 } else { 0 }
+  let params : Array[sql::SqlParam] = [
+    sql::SqlParam::Int(archived),
+    sql::SqlParam::Int64(q.since_ms),
+    sql::SqlParam::Int64(q.until_ms),
+  ]
+  if driver.mode == CLP_DRIVE_IMPOSSIBLE {
+    return ("FROM chat_clp_meta AS m", "WHERE 0 = 1", params, 0)
+  }
+  let drive_gram = driver.mode == CLP_DRIVE_GRAM && hs.active && hs.gram_mode == CLP_GRAM_MODE_HIT && hs.gram1 is Some(_)
+  let drive_union = driver.mode == CLP_DRIVE_GRAM_UNION && hs.active && hs.overflow_exists && (
+    (hs.gram_mode == CLP_GRAM_MODE_HIT && hs.gram1 is Some(_)) ||
+    hs.gram_mode == CLP_GRAM_MODE_IMPOSSIBLE
+  )
+  let mut from_sql = ""
+  let mut where_sql = ""
+  let mut people_covered = false
+  let mut tags_covered = false
+  let mut driven_tag = ""
+  let mut need_in_dup_st = false
+  if drive_gram {
+    let g1 = hs.gram1.unwrap_or("")
+    params.push(sql::SqlParam::Text(g1))
+    let g1i = params.length().to_string()
+    let g1_st = if stations.length() <= CLP_MAX_IN_STATIONS { " AND " + clp_station_in_sql("g1.station", stations, params) } else { "" }
+    from_sql = "FROM chat_clp_gram AS g1 CROSS JOIN chat_clp_meta AS m ON m.station = g1.station AND m.archived = g1.archived AND m.id = g1.id"
+    where_sql = "WHERE g1.gram = ?" + g1i + " AND g1.archived = ?1" + g1_st + " AND m.archived = ?1"
+  } else if drive_union {
+    let branches : Array[String] = []
+    if hs.gram_mode == CLP_GRAM_MODE_HIT && hs.gram1 is Some(g1) {
+      params.push(sql::SqlParam::Text(g1))
+      let g1i = params.length().to_string()
+      let g1_st = if stations.length() <= CLP_MAX_IN_STATIONS { " AND " + clp_station_in_sql("station", stations, params) } else { "" }
+      branches.push("SELECT station, archived, id FROM chat_clp_gram WHERE gram = ?" + g1i + " AND archived = ?1" + g1_st)
+    }
+    if hs.overflow_exists {
+      let ov_st = if stations.length() <= CLP_MAX_IN_STATIONS { " AND " + clp_station_in_sql("station", stations, params) } else { "" }
+      branches.push("SELECT station, archived, id FROM chat_clp_meta INDEXED BY chat_clp_meta_overflow WHERE search_overflow = 1 AND archived = ?1" + ov_st)
+    }
+    from_sql = "FROM (" + branches.join(" UNION ") + ") AS cand CROSS JOIN chat_clp_meta AS m ON m.station = cand.station AND m.archived = cand.archived AND m.id = cand.id"
+    where_sql = "WHERE m.archived = ?1"
+  } else if (driver.mode == CLP_DRIVE_PERSON || driver.mode == CLP_DRIVE_PERSON_UNREAD) && q.people.length() > 0 {
+    people_covered = true
+    let use_p_u = driver.mode == CLP_DRIVE_PERSON_UNREAD
+    let p_idx = if use_p_u { "chat_clp_person_unread" } else if mine_forced { "chat_clp_person_cand_mine" } else { "chat_clp_person_pid" }
+    let p_vis = if use_p_u { "vis = 1 AND unread = 1" } else if mine_forced { "vis = 1 AND mine = 1" } else { "vis = 1" }
+    let dp_vis = if use_p_u { "dp.vis = 1 AND dp.unread = 1" } else if mine_forced { "dp.vis = 1 AND dp.mine = 1" } else { "dp.vis = 1" }
+    if q.people.length() == 1 {
+      params.push(sql::SqlParam::Text(q.people[0]))
+      let pi = params.length().to_string()
+      let dp_st = clp_station_in_sql("dp.station", stations, params)
+      from_sql = "FROM chat_clp_person AS dp INDEXED BY " + p_idx + " CROSS JOIN chat_clp_meta AS m ON m.station = dp.station AND m.archived = dp.archived AND m.id = dp.id"
+      where_sql = "WHERE dp.person_id = ?" + pi + " AND dp.archived = ?1 AND " + dp_vis + " AND " + dp_st + " AND m.archived = ?1"
+    } else {
+      let pm : Array[String] = []
+      for pid in q.people {
+        params.push(sql::SqlParam::Text(pid))
+        pm.push("?" + params.length().to_string())
+      }
+      let dp_st = clp_station_in_sql("station", stations, params)
+      from_sql = "FROM (SELECT DISTINCT station, archived, id FROM chat_clp_person INDEXED BY " + p_idx + " WHERE person_id IN (" + pm.join(",") + ") AND archived = ?1 AND " + p_vis + " AND " + dp_st + ") AS dp CROSS JOIN chat_clp_meta AS m ON m.station = dp.station AND m.archived = dp.archived AND m.id = dp.id"
+      where_sql = "WHERE m.archived = ?1"
+    }
+  } else if (driver.mode == CLP_DRIVE_TAG || driver.mode == CLP_DRIVE_TAG_UNREAD) && q.tags.length() > 0 {
+    let use_tag_u = driver.mode == CLP_DRIVE_TAG_UNREAD
+    let tag_idx = if use_tag_u { " INDEXED BY chat_clp_tag_unread" } else if mine_forced { " INDEXED BY chat_clp_tag_cand_mine" } else { " INDEXED BY chat_clp_tag_cand" }
+    let arch_lit = if archived == 0 { "0" } else { "1" }
+    let push_st = stations.length() <= CLP_MAX_IN_STATIONS
+    let t_vis = if use_tag_u { "vis = 1 AND unread = 1" } else if mine_forced { "vis = 1 AND mine = 1" } else { "vis = 1" }
+    let dt_vis = if use_tag_u { "dt.vis = 1 AND dt.unread = 1" } else if mine_forced { "dt.vis = 1 AND dt.mine = 1" } else { "dt.vis = 1" }
+    if driver.tag.length() > 0 {
+      params.push(sql::SqlParam::Text(driver.tag))
+      let ti = params.length().to_string()
+      let dt_st = if push_st { " AND " + clp_station_in_sql("dt.station", stations, params) } else { "" }
+      from_sql = "FROM chat_clp_tag AS dt" + tag_idx + " CROSS JOIN chat_clp_meta AS m ON m.station = dt.station AND m.archived = dt.archived AND m.id = dt.id"
+      where_sql = "WHERE dt.archived = " + arch_lit + " AND " + dt_vis + " AND dt.tag = ?" + ti + dt_st + " AND m.archived = ?1"
+      if !q.tag_all { tags_covered = true } else { driven_tag = driver.tag }
+    } else {
+      let tm : Array[String] = []
+      for tg in q.tags {
+        params.push(sql::SqlParam::Text(tg))
+        tm.push("?" + params.length().to_string())
+      }
+      let dt_st = if push_st { " AND " + clp_station_in_sql("station", stations, params) } else { "" }
+      from_sql = "FROM (SELECT DISTINCT station, archived, id FROM chat_clp_tag" + tag_idx + " WHERE archived = " + arch_lit + " AND " + t_vis + " AND tag IN (" + tm.join(",") + ")" + dt_st + ") AS dt CROSS JOIN chat_clp_meta AS m ON m.station = dt.station AND m.archived = dt.archived AND m.id = dt.id"
+      where_sql = "WHERE m.archived = ?1"
+      tags_covered = true
+    }
+  } else if driver.mode == CLP_DRIVE_ACTIVE {
+    from_sql = "FROM chat_clp_meta AS m INDEXED BY chat_clp_meta_active"
+    where_sql = "WHERE m.archived = ?1 AND " + clp_active_status_sql(q)
+  } else if driver.mode == CLP_DRIVE_ST_UNREAD {
+    from_sql = "FROM chat_clp_meta AS m INDEXED BY chat_clp_meta_st_unread"
+    where_sql = "WHERE m.archived = ?1 AND m.unread = 1"
+  } else if driver.mode == CLP_DRIVE_MINE_UNREAD {
+    from_sql = "FROM chat_clp_meta AS m INDEXED BY chat_clp_meta_mine_unread"
+    where_sql = "WHERE m.archived = ?1 AND m.mine = 1 AND m.unread = 1"
+  } else if driver.mode == CLP_DRIVE_MINE {
+    from_sql = "FROM chat_clp_meta AS m INDEXED BY chat_clp_meta_mine"
+    where_sql = "WHERE m.archived = ?1 AND m.mine = 1"
+    need_in_dup_st = true
+  } else if driver.mode == CLP_DRIVE_ST_MINE {
+    from_sql = "FROM chat_clp_meta AS m INDEXED BY chat_clp_meta_st_mine"
+    where_sql = "WHERE m.archived = ?1 AND m.mine = 1"
+  } else if driver.mode == CLP_DRIVE_UNREAD {
+    from_sql = "FROM chat_clp_meta AS m INDEXED BY chat_clp_meta_unread"
+    where_sql = "WHERE m.archived = ?1 AND m.unread = 1"
+    need_in_dup_st = true
+  } else if driver.mode == CLP_DRIVE_TIME_INTERVAL && q.time_overlap && q.since_ms > 0L && q.until_ms > 0L {
+    let explicit_st = q.stations.length() > 0 && stations.length() <= CLP_MAX_IN_STATIONS
+    from_sql = "FROM (" + clp_time_interval_union_sql(q, stations, explicit_st, now_ms, false, params) + ") AS dt CROSS JOIN chat_clp_meta AS m ON m.station = dt.station AND m.archived = dt.archived AND m.id = dt.id"
+    where_sql = "WHERE m.archived = ?1"
+  } else if driver.mode == CLP_DRIVE_TIME && q.since_ms > 0L {
+    if q.time_overlap {
+      let until_b1 = if q.until_ms > 0L { " AND created_at <= ?3" } else { "" }
+      let b1_st = clp_station_in_sql("station", stations, params)
+      let mut u_sql = "SELECT station, archived, id FROM chat_clp_meta INDEXED BY chat_clp_meta_time " +
+      "WHERE archived = ?1 AND hidden = 0 AND led = 0 AND last_active >= ?2" + until_b1 + " AND " + b1_st
+      if now_ms >= q.since_ms {
+        let b2_st = clp_station_in_sql("station", stations, params)
+        u_sql += " UNION SELECT station, archived, id FROM chat_clp_meta INDEXED BY chat_clp_meta_active " +
+        "WHERE archived = ?1 AND hidden = 0 AND led = 0 AND status = 'working' AND status IN ('need_human', 'working', 'waiting') AND " + b2_st
+      }
+      from_sql = "FROM (" + u_sql + ") AS dt CROSS JOIN chat_clp_meta AS m ON m.station = dt.station AND m.archived = dt.archived AND m.id = dt.id"
+      where_sql = "WHERE m.archived = ?1"
+    } else {
+      from_sql = "FROM chat_clp_meta AS m INDEXED BY chat_clp_meta_time"
+      where_sql = "WHERE m.archived = ?1"
+    }
+  } else if driver.mode == CLP_DRIVE_TIME_CREATED && q.time_overlap && q.until_ms > 0L {
+    from_sql = "FROM chat_clp_meta AS m INDEXED BY chat_clp_meta_created"
+    where_sql = "WHERE m.archived = ?1 AND m.created_at <= ?3"
+    need_in_dup_st = true
+  } else if driver.mode == CLP_DRIVE_STATION {
+    if archived == 1 && !mine_forced {
+      from_sql = "FROM chat_clp_meta AS m INDEXED BY chat_clp_meta_arch_st"
+      where_sql = "WHERE m.archived = 1 AND m.archived_mark = 1"
+    } else {
+      from_sql = "FROM chat_clp_meta AS m INDEXED BY chat_clp_meta_station"
+      where_sql = "WHERE m.archived = ?1"
+    }
+  } else if force_idx.length() > 0 {
+    from_sql = "FROM chat_clp_meta AS m INDEXED BY " + force_idx
+    where_sql = "WHERE m.archived = ?1"
+    if force_idx == "chat_clp_meta_unread" || force_idx == "chat_clp_meta_st_unread" {
+      where_sql += " AND m.unread = 1"
+    }
+    if force_idx == "chat_clp_meta_list" || force_idx == "chat_clp_meta_unread" || force_idx == "chat_clp_meta_created" || force_idx == "chat_clp_meta_created_asc" {
+      need_in_dup_st = true
+    }
+  } else {
+    let use_active_idx = prefer_active_idx && !hs.active && q.sort != "created_asc" && q.sort != "created_desc" && q.sort != "unread_first"
+    let use_created_idx = !use_active_idx && !hs.active && (q.sort == "created_desc" || q.sort == "created_asc")
+    let idx_hint = if use_active_idx {
+      " INDEXED BY chat_clp_meta_active"
+    } else if use_created_idx && q.sort == "created_desc" {
+      " INDEXED BY chat_clp_meta_created"
+    } else if use_created_idx && q.sort == "created_asc" {
+      " INDEXED BY chat_clp_meta_created_asc"
+    } else {
+      ""
+    }
+    from_sql = "FROM chat_clp_meta AS m" + idx_hint
+    where_sql = if use_active_idx {
+      "WHERE m.archived = ?1 AND m.status IN ('need_human', 'working', 'waiting')"
+    } else {
+      "WHERE m.archived = ?1"
+    }
+    if use_created_idx {
+      need_in_dup_st = true
+    }
+  }
+  if exclude_dirty {
+    where_sql += " AND m.gram_dirty = 0"
+  }
+  if archived == 1 {
+    where_sql += " AND m.archived_mark = 1"
+  }
+  let (raw_st_cond, st_pos) = clp_station_in_sql_pos("m.station", stations, params)
+  // SQLite elides constant `m.station = ?` from ORDER BY matching, leaving `(ord, id)` mismatched
+  // behind `station` in `chat_clp_meta_{created,created_asc,list,unread,mine}`; repeating the slot avoids a temp B-tree.
+  let st_cond = if need_in_dup_st && stations.length() == 1 {
+    "m.station IN (?" + st_pos.to_string() + ", ?" + st_pos.to_string() + ")"
+  } else {
+    raw_st_cond
+  }
+  where_sql += " AND m.hidden = 0 AND m.led = 0 AND " + st_cond
+  if q.unread {
+    where_sql += " AND m.unread = 1"
+  }
+  if mine_forced {
+    where_sql += " AND m.mine = 1"
+  }
+  if q.q_scope == "watching" {
+    where_sql += " AND m.watched = 1"
+  }
+  if q.time_overlap {
+    if q.since_ms > 0L {
+      params.push(sql::SqlParam::Int64(now_ms))
+      let now_idx = params.length()
+      where_sql += " AND (m.last_active >= ?2 OR (m.status = 'working' AND ?" + now_idx.to_string() + " >= ?2))"
+    }
+    if q.until_ms > 0L {
+      where_sql += " AND m.created_at <= ?3"
+    }
+  } else {
+    if q.since_ms > 0L {
+      where_sql += " AND m.last_active >= ?2"
+    }
+    if q.until_ms > 0L {
+      where_sql += " AND m.last_active <= ?3"
+    }
+  }
+  if q.needs_human {
+    where_sql += " AND m.status = 'need_human'"
+  }
+  if q.active_only {
+    where_sql += " AND m.status IN ('need_human', 'working', 'waiting')"
+  }
+  if q.states.length() > 0 {
+    let smarks : Array[String] = []
+    for st in q.states {
+      params.push(sql::SqlParam::Text(st))
+      smarks.push("?" + params.length().to_string())
+    }
+    where_sql += " AND m.status IN (" + smarks.join(",") + ")"
+  }
+  if !people_covered && q.people.length() > 0 {
+    where_sql += " AND " + clp_people_exists_sql(q.people, params, "fp")
+  }
+  if !tags_covered {
+    where_sql += clp2_tag_exists_sql(db, q.tags, q.tag_all, driven_tag, params)
+  }
+  if hs.active {
+    if drive_gram {
+      match hs.gram2 {
+        Some(g2) => {
+          params.push(sql::SqlParam::Text(g2))
+          where_sql += " AND EXISTS (SELECT 1 FROM chat_clp_gram AS g2 WHERE g2.gram = ?" + params.length().to_string() + " AND g2.archived = m.archived AND g2.station = m.station AND g2.id = m.id)"
+        }
+        None => ()
+      }
+      params.push(sql::SqlParam::Text(hs.needle))
+      where_sql += " AND instr(m.search_text, ?" + params.length().to_string() + ") > 0"
+    } else if drive_union {
+      if hs.gram_mode == CLP_GRAM_MODE_HIT && hs.gram2 is Some(g2) {
+        params.push(sql::SqlParam::Text(g2))
+        where_sql += " AND (m.search_overflow = 1 OR EXISTS (SELECT 1 FROM chat_clp_gram AS g2 WHERE g2.gram = ?" + params.length().to_string() + " AND g2.archived = m.archived AND g2.station = m.station AND g2.id = m.id))"
+      }
+      params.push(sql::SqlParam::Text(hs.needle))
+      where_sql += " AND instr(m.search_text, ?" + params.length().to_string() + ") > 0"
+    } else {
+      let ors : Array[String] = []
+      if hs.text_possible {
+        let cand_ors : Array[String] = []
+        if hs.gram_mode == CLP_GRAM_MODE_NONE {
+          cand_ors.push("1 = 1")
+        } else if hs.gram_mode == CLP_GRAM_MODE_HIT {
+          let g_parts : Array[String] = []
+          match hs.gram1 {
+            Some(g1) => {
+              params.push(sql::SqlParam::Text(g1))
+              g_parts.push("EXISTS (SELECT 1 FROM chat_clp_gram AS gx1 WHERE gx1.gram = ?" + params.length().to_string() + " AND gx1.archived = m.archived AND gx1.station = m.station AND gx1.id = m.id)")
+            }
+            None => ()
+          }
+          match hs.gram2 {
+            Some(g2) => {
+              params.push(sql::SqlParam::Text(g2))
+              g_parts.push("EXISTS (SELECT 1 FROM chat_clp_gram AS gx2 WHERE gx2.gram = ?" + params.length().to_string() + " AND gx2.archived = m.archived AND gx2.station = m.station AND gx2.id = m.id)")
+            }
+            None => ()
+          }
+          if g_parts.length() > 0 {
+            cand_ors.push("(" + g_parts.join(" AND ") + ")")
+          }
+        }
+        if hs.overflow_exists && hs.gram_mode != CLP_GRAM_MODE_NONE {
+          cand_ors.push("m.search_overflow = 1")
+        }
+        if cand_ors.length() > 0 {
+          params.push(sql::SqlParam::Text(hs.needle))
+          let needle_idx = params.length().to_string()
+          if cand_ors.length() == 1 && cand_ors[0] == "1 = 1" {
+            ors.push("instr(m.search_text, ?" + needle_idx + ") > 0")
+          } else {
+            ors.push("((" + cand_ors.join(" OR ") + ") AND instr(m.search_text, ?" + needle_idx + ") > 0)")
+          }
+        }
+      }
+      if hs.matched_stations.length() > 0 {
+        ors.push(clp_station_in_sql("m.station", hs.matched_stations, params))
+      }
+      if hs.matched_people.length() > 0 {
+        ors.push(clp_people_exists_sql(hs.matched_people, params, "hp"))
+      }
+      if ors.length() == 0 {
+        where_sql += " AND 0 = 1"
+      } else {
+        where_sql += " AND (" + ors.join(" OR ") + ")"
+      }
+    }
+  }
+  (from_sql, where_sql, params, st_pos)
+}
+
+fn clp_meta_query_parts(
+  db : sql::Sql,
+  stations : Array[String],
+  q : Clp2Query,
+  mine_forced : Bool,
+  hs : ClpHostSearchPlan,
+  now_ms : Int64,
+  prefer_active_idx : Bool,
+) -> (String, String, Array[sql::SqlParam]) {
+  let (f, w, p, _) = clp_meta_query_parts_pos(db, stations, q, mine_forced, hs, clp_no_driver(), now_ms, prefer_active_idx, false)
+  (f, w, p)
+}
+
+fn clp_try_chat_counts(
+  db : sql::Sql,
+  stations : Array[String],
+  q : Clp2Query,
+  mine_forced : Bool,
+  hs : ClpHostSearchPlan,
+) -> Option[Int] {
+  if q.q_scope == "archived" || hs.active || q.tags.length() > 0 || q.people.length() > 0 ||
+  q.states.length() > 0 || q.needs_human || q.active_only || q.since_ms != 0L || q.until_ms != 0L ||
+  stations.length() == 0 || !db.verified_tables.contains("chat_counts") || db.indexes_later.contains("chat_counts") {
+    return None
+  }
+  let params : Array[sql::SqlParam] = []
+  let st_sql = clp_station_in_sql("station", stations, params)
+  let mut cond = "WHERE " + st_sql + " AND hidden = 0"
+  if mine_forced { cond += " AND mine = 1" }
+  if q.q_scope == "watching" { cond += " AND watched = 1" }
+  if q.unread { cond += " AND unread = 1" }
+  match store::rows_typed(db, "SELECT coalesce(SUM(n), 0) FROM chat_counts " + cond, params, fn(r : sql::SqlRow) -> Int { r.col_int(0) }) {
+    sql::SqlResult::Ok(xs) if xs.length() > 0 => Some(xs[0])
+    _ => None
+  }
+}
+
+fn clp_count_meta(
+  db : sql::Sql,
+  stations : Array[String],
+  q : Clp2Query,
+  mine_forced : Bool,
+  hs : ClpHostSearchPlan,
+  driver : ClpDriver,
+  now_ms : Int64,
+  exclude_dirty : Bool = false,
+) -> sql::SqlResult[(Int, Bool)] {
+  if stations.length() == 0 || driver.mode == CLP_DRIVE_IMPOSSIBLE {
+    return sql::SqlResult::Ok((0, false))
+  }
+  match clp_try_chat_counts(db, stations, q, mine_forced, hs) {
+    Some(n) => return sql::SqlResult::Ok((n, true))
+    None => ()
+  }
+  let active_ok = q.needs_human || q.active_only
+  // Unordered COUNT(*) must not inherit `sort=created_*` index hints meant for `ORDER BY ... LIMIT`.
+  let count_q = Clp2Query::{ ..q, sort: "" }
+  let (from_sql, where_sql, params, _) = clp_meta_query_parts_pos(db, stations, count_q, mine_forced, hs, driver, now_ms, active_ok, exclude_dirty)
+  let stmt = "SELECT COUNT(*) " + from_sql + " " + where_sql
+  match store::rows_typed(db, stmt, params, fn(r : sql::SqlRow) -> Int { r.col_int(0) }) {
+    sql::SqlResult::Ok(xs) => sql::SqlResult::Ok((if xs.length() > 0 { xs[0] } else { 0 }, false))
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+fn clp_meta_order_sql(sort : String, is_archived : Bool) -> String {
+  if sort == "created_asc" {
+    " ORDER BY m.created_at ASC, m.station ASC, m.ord ASC, m.id ASC"
+  } else if sort == "created_desc" {
+    " ORDER BY m.created_at DESC, m.station ASC, m.ord ASC, m.id ASC"
+  } else if sort == "unread_first" && is_archived {
+    " ORDER BY m.unread DESC, m.archived_at DESC, m.station ASC, m.ord ASC, m.id ASC"
+  } else if sort == "unread_first" {
+    " ORDER BY m.unread DESC, m.pinned_at DESC, m.last_active DESC, m.station ASC, m.ord ASC, m.id ASC"
+  } else if is_archived {
+    " ORDER BY m.archived_at DESC, m.station ASC, m.ord ASC, m.id ASC"
+  } else {
+    " ORDER BY m.pinned_at DESC, m.last_active DESC, m.station ASC, m.ord ASC, m.id ASC"
+  }
+}
+
+fn clp_read_keys_unread_first(
+  db : sql::Sql,
+  stations : Array[String],
+  q : Clp2Query,
+  mine_forced : Bool,
+  hs : ClpHostSearchPlan,
+  driver : ClpDriver,
+  lim : Int,
+  off : Int,
+  now_ms : Int64,
+  exclude_dirty : Bool,
+) -> sql::SqlResult[Array[ClpKeyRow]] {
+  let explicit_st = q.stations.length() > 0 && stations.length() <= CLP_MAX_IN_STATIONS
+  let pass_driver = if driver.mode == CLP_DRIVE_STATION && explicit_st { driver } else { clp_no_driver() }
+  let p1_idx = if pass_driver.mode == CLP_DRIVE_STATION { "chat_clp_meta_st_unread" } else { "chat_clp_meta_unread" }
+  let p2_idx = if pass_driver.mode == CLP_DRIVE_STATION { "chat_clp_meta_station" } else { "chat_clp_meta_list" }
+  let p1_drv = if pass_driver.mode == CLP_DRIVE_STATION { ClpDriver::{ mode: CLP_DRIVE_ST_UNREAD, tag: "", cnt: driver.cnt } } else { clp_no_driver() }
+  let order_sql = " ORDER BY m.pinned_at DESC, m.last_active DESC, m.station ASC, m.ord ASC, m.id ASC"
+  let mapper = clp_key_row_mapper(stations)
+  let (f1, w1, raw_p1, st_pos1) = clp_meta_query_parts_pos(db, stations, q, mine_forced, hs, p1_drv, now_ms, false, exclude_dirty, force_idx=p1_idx)
+  let w1_u = w1
+  let params1 = raw_p1.copy()
+  params1.push(sql::SqlParam::Int(lim))
+  let li1 = params1.length().to_string()
+  params1.push(sql::SqlParam::Int(off))
+  let oi1 = params1.length().to_string()
+  let st_expr1 = clp_station_col_sql("m.station", stations, st_pos1)
+  let stmt1 = "SELECT " + st_expr1 + ", m.archived, m.id, m.pinned_at, m.last_active, m.created_at, m.archived_at, m.unread, m.ord " +
+  f1 + " " + w1_u + order_sql + " LIMIT ?" + li1 + " OFFSET ?" + oi1
+  let out = match store::rows_typed(db, stmt1, params1, mapper) {
+    sql::SqlResult::Ok(xs) => xs
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  if out.length() >= lim {
+    return sql::SqlResult::Ok(out)
+  }
+  let off2 = if out.length() > 0 || off == 0 {
+    0
+  } else {
+    let u_cnt = match clp_probe_count(db, "SELECT COUNT(*) " + f1 + " " + w1_u, raw_p1) {
+      sql::SqlResult::Ok(c) => c
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+    if off > u_cnt { off - u_cnt } else { 0 }
+  }
+  let lim2 = lim - out.length()
+  let (f2, w2, params2, st_pos2) = clp_meta_query_parts_pos(db, stations, q, mine_forced, hs, pass_driver, now_ms, false, exclude_dirty, force_idx=p2_idx)
+  params2.push(sql::SqlParam::Int(lim2))
+  let li2 = params2.length().to_string()
+  params2.push(sql::SqlParam::Int(off2))
+  let oi2 = params2.length().to_string()
+  let st_expr2 = clp_station_col_sql("m.station", stations, st_pos2)
+  let stmt2 = "SELECT " + st_expr2 + ", m.archived, m.id, m.pinned_at, m.last_active, m.created_at, m.archived_at, m.unread, m.ord " +
+  f2 + " " + w2 + " AND m.unread = 0" + order_sql + " LIMIT ?" + li2 + " OFFSET ?" + oi2
+  match store::rows_typed(db, stmt2, params2, mapper) {
+    sql::SqlResult::Ok(xs) => {
+      for r in xs { out.push(r) }
+      sql::SqlResult::Ok(out)
+    }
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+fn clp_read_keys_meta(
+  db : sql::Sql,
+  stations : Array[String],
+  q : Clp2Query,
+  mine_forced : Bool,
+  hs : ClpHostSearchPlan,
+  driver : ClpDriver,
+  lim : Int,
+  off : Int,
+  now_ms : Int64,
+  exclude_dirty : Bool = false,
+) -> sql::SqlResult[Array[ClpKeyRow]] {
+  if stations.length() == 0 || lim <= 0 || driver.mode == CLP_DRIVE_IMPOSSIBLE {
+    return sql::SqlResult::Ok([])
+  }
+  let is_archived = q.q_scope == "archived"
+  // Two-pass zero-sort `unread_first` via `chat_clp_meta_unread` + `chat_clp_meta_list` (or `chat_clp_meta_station`).
+  if q.sort == "unread_first" && !q.unread && !is_archived && (driver.mode == CLP_DRIVE_NONE || driver.mode == CLP_DRIVE_STATION) {
+    return clp_read_keys_unread_first(db, stations, q, mine_forced, hs, driver, lim, off, now_ms, exclude_dirty)
+  }
+  // Saturated high-frequency tag/person fallback for default sort: walk `chat_clp_meta_list` and stop at `LIMIT`
+  // instead of re-sorting hundreds of rows per batch (COUNT(*) still uses the covering driver index).
+  let sat_list_fallback = (driver.mode == CLP_DRIVE_TAG || driver.mode == CLP_DRIVE_PERSON) &&
+  driver.cnt >= CLP_DRIVE_PROBE_LIMIT && (q.sort == "active_desc" || q.sort == "active") &&
+  !is_archived && q.stations.length() == 0 && !mine_forced
+  let key_driver = if sat_list_fallback { clp_no_driver() } else { driver }
+  let force_idx = if sat_list_fallback {
+    "chat_clp_meta_list"
+  } else if key_driver.mode == CLP_DRIVE_NONE && !hs.active && !is_archived && (q.sort == "active_desc" || q.sort == "active") {
+    "chat_clp_meta_list"
+  } else {
+    ""
+  }
+  let active_ok = q.needs_human || q.active_only
+  let (from_sql, where_sql, params, st_pos) = clp_meta_query_parts_pos(db, stations, q, mine_forced, hs, key_driver, now_ms, active_ok && !sat_list_fallback, exclude_dirty, force_idx=force_idx)
+  params.push(sql::SqlParam::Int(lim))
+  let li = params.length().to_string()
+  params.push(sql::SqlParam::Int(off))
+  let oi = params.length().to_string()
+  let st_expr = clp_station_col_sql("m.station", stations, st_pos)
+  let stmt = "SELECT " + st_expr + ", m.archived, m.id, m.pinned_at, m.last_active, m.created_at, m.archived_at, m.unread, m.ord " +
+  from_sql + " " + where_sql + clp_meta_order_sql(q.sort, is_archived) + " LIMIT ?" + li + " OFFSET ?" + oi
+  store::rows_typed(db, stmt, params, clp_key_row_mapper(stations))
+}
+
+fn clp_empty_summary() -> core_bus::TypedClpSummary {
+  core_bus::TypedClpSummary::{
+    needsHuman: 0,
+    parallelTags: core_bus::Rows::of([]),
+    partial: None,
+    tags: None,
+    people: None,
+    stations: None,
+  }
+}
+
+fn clp_empty_cands(cap : Int) -> ClpCandidates {
+  ClpCandidates::{ tags: [], people: [], stations: [], tags_dropped: false, people_dropped: false, tags_cap: cap, rem_cap: cap }
+}
+
+fn clp_attach_candidates(
+  base : core_bus::TypedClpSummary,
+  cands : ClpCandidates,
+  max_bytes : Int,
+) -> core_bus::TypedClpSummary {
+  let cap = max_bytes / 3
+  let mut used = 0
+  let mut out_tags : Option[core_bus::Rows[String]] = None
+  let mut out_people : Option[core_bus::Rows[core_bus::TypedClpPerson]] = None
+  let mut out_stations : Option[core_bus::Rows[core_bus::TypedClpStation]] = None
+  if cands.stations.length() > 0 {
+    let mut b = 14
+    for i, s in cands.stations {
+      b += (if i > 0 { 1 } else { 0 }) + core_bus::clp_station_wire_bytes(s)
+    }
+    if used + b <= cap {
+      used += b
+      out_stations = Some(core_bus::Rows::of(cands.stations))
+    }
+  }
+  if cands.tags.length() > 0 {
+    let mut b = 10
+    for i, tg in cands.tags {
+      b += (if i > 0 { 1 } else { 0 }) + core_bus::clp_tag_wire_bytes(tg)
+    }
+    if used + b <= cap {
+      used += b
+      out_tags = Some(core_bus::Rows::of(cands.tags))
+    }
+  }
+  if cands.people.length() > 0 {
+    let mut b = 12
+    for i, p in cands.people {
+      b += (if i > 0 { 1 } else { 0 }) + core_bus::clp_person_wire_bytes(p)
+    }
+    if used + b <= cap {
+      used += b
+      out_people = Some(core_bus::Rows::of(cands.people))
+    }
+  }
+  core_bus::TypedClpSummary::{
+    ..base,
+    tags: out_tags,
+    people: out_people,
+    stations: out_stations,
+  }
+}
+
+fn clp_read_summary_meta(
+  db : sql::Sql,
+  query_addresses : Array[String],
+  base_q : Clp2Query,
+  mine_forced : Bool,
+  hs : ClpHostSearchPlan,
+  driver : ClpDriver,
+  now_ms : Int64,
+  exclude_dirty : Bool = false,
+) -> sql::SqlResult[core_bus::TypedClpSummary] {
+  if query_addresses.length() == 0 || driver.mode == CLP_DRIVE_IMPOSSIBLE || (hs.active && !hs.text_possible && hs.matched_stations.length() == 0 && hs.matched_people.length() == 0) {
+    return sql::SqlResult::Ok(clp_empty_summary())
+  }
+  // Unordered summary aggregates must stay free to pick `chat_clp_meta_active` when narrower than a saturated filter driver.
+  let sum_q = Clp2Query::{ ..base_q, sort: "" }
+  let archived = if base_q.q_scope == "archived" { 1 } else { 0 }
+  let sum_drv = if driver.mode == CLP_DRIVE_NONE || driver.cnt >= CLP_DRIVE_PROBE_LIMIT {
+    let ap : Array[sql::SqlParam] = [sql::SqlParam::Int(archived)]
+    let a_st = clp_station_in_sql("station", query_addresses, ap)
+    let a_stmt = "SELECT COUNT(*) FROM (SELECT 1 FROM chat_clp_meta INDEXED BY chat_clp_meta_active " +
+    "WHERE archived = ?1 AND hidden = 0 AND led = 0 AND status IN ('need_human', 'working', 'waiting') AND " + a_st + " LIMIT " + CLP_DRIVE_PROBE_LIMIT.to_string() + ")"
+    match clp_probe_count(db, a_stmt, ap) {
+      sql::SqlResult::Ok(0) => return sql::SqlResult::Ok(clp_empty_summary())
+      sql::SqlResult::Ok(ac) if ac < driver.cnt => ClpDriver::{ mode: CLP_DRIVE_ACTIVE, tag: "", cnt: ac }
+      _ => driver
+    }
+  } else {
+    driver
+  }
+  let (nh_from, nh_where, nh_params, _) = clp_meta_query_parts_pos(db, query_addresses, sum_q, mine_forced, hs, sum_drv, now_ms, true, exclude_dirty)
+  let nh_sql = "SELECT COUNT(*) " + nh_from + " " + nh_where + " AND m.status = 'need_human'"
+  let needs_human = match store::rows_typed(db, nh_sql, nh_params, fn(r : sql::SqlRow) -> Int { r.col_int(0) }) {
+    sql::SqlResult::Ok(xs) => if xs.length() > 0 { xs[0] } else { 0 }
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  let (pt_from, pt_where, pt_params, _) = clp_meta_query_parts_pos(db, query_addresses, sum_q, mine_forced, hs, sum_drv, now_ms, true, exclude_dirty)
+  let pt_sql = "SELECT t.tag, COUNT(DISTINCT cp.person_id) AS pc, COUNT(DISTINCT m.station || char(1) || m.id) AS cc " +
+  pt_from +
+  " CROSS JOIN chat_clp_tag AS t ON t.station = m.station AND t.archived = m.archived AND t.id = m.id" +
+  " CROSS JOIN chat_clp_person AS cp ON cp.station = m.station AND cp.archived = m.archived AND cp.id = m.id " +
+  pt_where + " AND m.status IN ('need_human', 'working', 'waiting')" +
+  " GROUP BY t.tag HAVING cc >= 2 AND pc >= 2 ORDER BY cc DESC, t.tag ASC LIMIT " + (CLP_MAX_TAGS + 1).to_string()
+  let pt_rows = match store::rows_typed(db, pt_sql, pt_params, fn(r : sql::SqlRow) -> core_bus::TypedClpParallelTag {
+    core_bus::TypedClpParallelTag::{ tag: r.col_text(0), people: r.col_int(1), chats: r.col_int(2) }
+  }) {
+    sql::SqlResult::Ok(xs) => xs
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  let is_partial = pt_rows.length() > CLP_MAX_TAGS
+  if is_partial {
+    pt_rows.pop() |> ignore
+  }
+  sql::SqlResult::Ok(core_bus::TypedClpSummary::{
+    needsHuman: needs_human,
+    parallelTags: core_bus::Rows::of(pt_rows),
+    partial: if is_partial { Some(true) } else { None },
+    tags: None,
+    people: None,
+    stations: None,
+  })
+}

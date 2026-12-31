@@ -114,6 +114,116 @@ fn pv_valid_k2_cursor(s : String, expect_qfp : String, expect_sort : String) -> 
   pv_parse_k2_cursor(s, expect_qfp, expect_sort) is Some(_)
 }
 
+fn pv_is_valid_v2_cursor(s : String, expect_qfp : String) -> Bool {
+  if s.starts_with("hs:") {
+    let parts = s.split(":")
+    if parts.length() != 2 || parts[1].length() == 0 {
+      return false
+    }
+    for i in 0..<parts[1].length() {
+      let c = parts[1].code_unit_at(i)
+      if c < 48 || c > 57 { return false }
+    }
+    return true
+  }
+  if s.starts_with("c1:") {
+    let parts = s.split(":")
+    if parts.length() != 4 {
+      return false
+    }
+    if !pv_is_valid_qfp(parts[1]) || (expect_qfp != "" && parts[1] != expect_qfp) {
+      return false
+    }
+    for seg in [parts[2], parts[3]] {
+      if seg.length() == 0 { return false }
+      for i in 0..<seg.length() {
+        let c = seg.code_unit_at(i)
+        if c < 48 || c > 57 { return false }
+      }
+    }
+    return true
+  }
+  false
+}
+
+fn pv_sanitize_clp_summary(v : proto::Json) -> Result[proto::Json, String] {
+  match v {
+    proto::Json::Obj(fs) => {
+      let clean : Array[(String, proto::Json)] = []
+      let mut has_need = false
+      let mut has_pt = false
+      for f in fs {
+        match f.0 {
+          "needsHuman" => {
+            match pv_is_int_json(f.1) { Some(n) if n >= 0L => (); _ => return Err("summary.needsHuman must be non-negative int") }
+            has_need = true
+            clean.push(f)
+          }
+          "parallelTags" =>
+          match f.1 {
+            proto::Json::Arr(xs) => {
+              let pts : Array[proto::Json] = []
+              for x in xs {
+                match x {
+                  proto::Json::Obj(pfs) => {
+                    let pclean : Array[(String, proto::Json)] = []
+                    let mut saw_t = false
+                    let mut saw_p = false
+                    let mut saw_c = false
+                    for pf in pfs {
+                      match pf.0 {
+                        "tag" => { guard pf.1 is proto::Json::Str(_) else { return Err("parallelTags[].tag must be string") }; saw_t = true; pclean.push(pf) }
+                        "people" => { guard pv_is_int_json(pf.1) is Some(_) else { return Err("parallelTags[].people must be int") }; saw_p = true; pclean.push(pf) }
+                        "chats" => { guard pv_is_int_json(pf.1) is Some(_) else { return Err("parallelTags[].chats must be int") }; saw_c = true; pclean.push(pf) }
+                        _ => ()
+                      }
+                    }
+                    if !saw_t || !saw_p || !saw_c { return Err("parallelTags[] missing required field") }
+                    pts.push(proto::Json::Obj(pclean))
+                  }
+                  _ => return Err("invalid parallelTags[] object")
+                }
+              }
+              has_pt = true
+              clean.push(("parallelTags", proto::Json::Arr(pts)))
+            }
+            _ => return Err("summary.parallelTags must be array")
+          }
+          "partial" => {
+            match f.1 {
+              proto::Json::Bool(_) => clean.push(f)
+              proto::Json::Null => ()
+              _ => return Err("summary.partial must be bool")
+            }
+          }
+          "tags" => {
+            if !(f.1 is proto::Json::Null) {
+              let (tv, _) = pv_sanitize_clp_tags(f.1)?
+              clean.push(("tags", tv))
+            }
+          }
+          "people" => {
+            if !(f.1 is proto::Json::Null) {
+              let (pv, _) = pv_sanitize_clp_people(f.1)?
+              clean.push(("people", pv))
+            }
+          }
+          "stations" => {
+            if !(f.1 is proto::Json::Null) {
+              let (sv, _) = pv_sanitize_clp_stations(f.1)?
+              clean.push(("stations", sv))
+            }
+          }
+          _ => ()
+        }
+      }
+      if !has_need || !has_pt { return Err("summary missing required field") }
+      Ok(proto::Json::Obj(clean))
+    }
+    _ => Err("invalid summary object")
+  }
+}
+
 fn pv_is_valid_clp_status(s : String) -> Bool {
   s == "need_human" || s == "watching" || s == "waiting" || s == "working" || s == "done"
 }
@@ -379,7 +489,7 @@ fn pv_sanitize_clp_policy(v : proto::Json) -> Result[proto::Json, String] {
   }
 }
 
-fn pv_sanitize_clp_fields(fs : Array[(String, proto::Json)], require_all~ : Bool = false) -> Result[Array[(String, proto::Json)], String] {
+fn pv_sanitize_clp_fields(fs : Array[(String, proto::Json)], require_all~ : Bool = false, include_summary~ : Bool = false) -> Result[Array[(String, proto::Json)], String] {
   let mut raw_stations : Option[proto::Json] = Option::None
   let mut raw_people : Option[proto::Json] = Option::None
   let mut raw_tags : Option[proto::Json] = Option::None
@@ -387,6 +497,7 @@ fn pv_sanitize_clp_fields(fs : Array[(String, proto::Json)], require_all~ : Bool
   let mut raw_chats : Option[proto::Json] = Option::None
   let mut raw_page : Option[proto::Json] = Option::None
   let mut raw_policy : Option[proto::Json] = Option::None
+  let mut raw_summary : Option[proto::Json] = Option::None
   for f in fs {
     match f.0 {
       "stations" => raw_stations = Some(f.1)
@@ -396,6 +507,7 @@ fn pv_sanitize_clp_fields(fs : Array[(String, proto::Json)], require_all~ : Bool
       "chats" => raw_chats = Some(f.1)
       "page" => raw_page = Some(f.1)
       "policy" => raw_policy = Some(f.1)
+      "summary" if include_summary => raw_summary = Some(f.1)
       _ => ()
     }
   }
@@ -427,6 +539,11 @@ fn pv_sanitize_clp_fields(fs : Array[(String, proto::Json)], require_all~ : Bool
   if raw_chats is Some(v) { wire_fs.push(("chats", pv_sanitize_clp_chats(v, stations_len, people_len, tags_len)?)) }
   if raw_page is Some(v) { wire_fs.push(("page", pv_sanitize_clp_page(v)?)) }
   if raw_policy is Some(v) { wire_fs.push(("policy", pv_sanitize_clp_policy(v)?)) }
+  if include_summary {
+    if raw_summary is Some(v) && !(v is proto::Json::Null) {
+      wire_fs.push(("summary", pv_sanitize_clp_summary(v)?))
+    }
+  }
   Ok(wire_fs)
 }
 
@@ -478,6 +595,7 @@ fn pv_validate_clp_envelope(
   has_row_cursors : Bool,
   row_cursors : Array[String],
   host_rows : Array[ChatItem],
+  allow_v2_cursor~ : Bool = false,
 ) -> Result[String, String] {
   if qfp != "" && !pv_is_valid_qfp(qfp) {
     return Err("invalid qfp in chatListPluginData")
@@ -530,11 +648,14 @@ fn pv_validate_clp_envelope(
   let mut locked_qfp = qfp
   let mut locked_sort = ""
   if page_cur != "" {
-    guard pv_parse_k2_cursor(page_cur, locked_qfp, locked_sort) is Some((pq, ps, _, _)) else {
-      return Err("invalid page.cursor")
+    match pv_parse_k2_cursor(page_cur, locked_qfp, locked_sort) {
+      Some((pq, ps, _, _)) => {
+        locked_qfp = pq
+        locked_sort = ps
+      }
+      Option::None if allow_v2_cursor && pv_is_valid_v2_cursor(page_cur, locked_qfp) => ()
+      _ => return Err("invalid page.cursor")
     }
-    locked_qfp = pq
-    locked_sort = ps
   } else if truncated && chats_len > 0 {
     return Err("truncated page missing cursor")
   }

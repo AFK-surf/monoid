@@ -184,12 +184,16 @@ let fix_view_plugin : String = "monoid.example.view-counter"
 /// Whether fixture `mode` shows a plugin's view (plugin-view-…, settings-plugin-view…, or names one of the examples'): the
 /// counter among the plugins, the workspace's plugins on.
 pub fn fix_plugin_views(mode : String) -> Bool {
-  mode.starts_with("plugin-view") || mode.starts_with("settings-plugin-view") || mode.contains(fix_view_plugin) || mode.contains(fix_signin_plugin) || mode.contains(fix_list_plugin) || mode.contains(fix_github_plugin) || mode.contains(fix_chat_list_plugin)
+  mode.starts_with("plugin-view") || mode.starts_with("settings-plugin-view") || mode.contains(fix_view_plugin) || mode.contains(fix_signin_plugin) || mode.contains(fix_list_plugin) || mode.contains(fix_github_plugin) || mode.contains(fix_chat_list_plugin) || mode.contains(fix_team_views_plugin)
 }
 
 ///|
 /// The plugin whose full-width `chat_list` view renders board, calendar, and gantt (`pion/plugin_sdk/examples/view_chat_list_demo`).
 let fix_chat_list_plugin : String = "monoid.example.view-chat-list"
+
+///|
+/// The built-in team multi-view `chat_list` plugin (`pion/plugin_sdk/examples/view_team_views`).
+let fix_team_views_plugin : String = "monoid.team-views"
 
 ///|
 fn fix_chat_list_view(mode : String) -> Bool {
@@ -292,6 +296,8 @@ fn fixture_plugin_module(mode : String, params : codec::Json) -> Result[(codec::
     (pfx::view_github_manifest, pfx::view_github_wasm_b64, fix_github_granted)
   } else if settings::text(p, "id") == fix_chat_list_plugin && fix_chat_list_view(mode) {
     (pfx::view_chat_list_manifest, pfx::view_chat_list_wasm_b64, pfx::view_chat_list_granted)
+  } else if settings::text(p, "id") == fix_team_views_plugin && settings::text(p, "station") == sfbase::speech_builtin_station {
+    (pfx::view_team_views_manifest, pfx::view_team_views_wasm_b64, pfx::view_team_views_granted)
   } else if settings::text(p, "id") == fix_view_plugin && fix_plugin_views(mode) {
     (pfx::view_counter_manifest, pfx::view_counter_wasm_b64, pfx::view_counter_granted)
   } else {
@@ -422,10 +428,42 @@ fn fixture_plugin_chats_topic(mode : String, params : collections::OrderedMap[St
 /// The `plugin` topic: one of them whole, null where Willow has none of that id.
 pub fn fixture_plugin_topic(mode : String, params : collections::OrderedMap[String, codec::Json]) -> Option[codec::Json] {
   let p = Some(codec::Json::Object(params))
-  // (the app's own, of no station: GitHub PR)
-  if settings::text(p, "station") == sfbase::speech_builtin_station && mode != fix_github_plugin {
-    let asked = collections::ordered_map_from_array([("workspace", settings::str(settings::text(p, "workspace"))), ("station", settings::str("st1")), ("id", settings::str(settings::text(p, "id")))])
-    return fixture_plugin_topic(fix_github_plugin, asked)
+  // (the app's own, of no station: GitHub PR, Team Views)
+  if settings::text(p, "station") == sfbase::speech_builtin_station {
+    if settings::text(p, "id") == fix_team_views_plugin {
+      return Some(settings::obj([
+        ("id", settings::str(fix_team_views_plugin)),
+        ("name", settings::str(if sf::language() == "en" { "Team Views" } else { "团队视图" })),
+        ("version", settings::str("0.1.0")),
+        ("tier", settings::str("Tier2Networked")),
+        ("enabled", fix_bool(true)),
+        ("state", settings::str("ready")),
+        ("views", codec::Json::Array([])),
+        ("chatListViews", codec::Json::Array([settings::obj([("id", settings::str("team_board")), ("title", settings::str("Team Views")), ("icon", settings::str("chart"))])])),
+        ("station", settings::str(sfbase::speech_builtin_station)),
+        ("epoch", fix_num(0)),
+        ("locked", codec::Json::False),
+        ("canWrite", codec::Json::False),
+        ("canSign", codec::Json::False),
+        ("headOk", codec::Json::True),
+        ("summary", settings::str("Board, list, and interactive timeline views over workspace chats.")),
+        ("why", settings::str("")),
+        ("wasmSha256", settings::str(fix_view_sha(pfx::view_team_views_manifest))),
+        ("wasmSize", fix_num(102023)),
+        ("installedBy", settings::str("")),
+        ("installedEpoch", fix_num(0)),
+        ("permissions", codec::Json::Array([
+          settings::obj([("key", settings::str("ui.view")), ("params", codec::Json::Array([settings::str("chat_list"), settings::str("Team Views")])), ("tier", settings::str("Tier1PureWorkspace"))]),
+          settings::obj([("key", settings::str("workspace.read")), ("params", codec::Json::Array([settings::str("chats.meta"), settings::str("stations.meta"), settings::str("members.public")])), ("tier", settings::str("Tier1PureWorkspace"))]),
+          settings::obj([("key", settings::str("ui.actions")), ("params", codec::Json::Array([settings::str("chat.open"), settings::str("chat.pin"), settings::str("chat.archive"), settings::str("chat.new"), settings::str("chat.set_tags")])), ("tier", settings::str("Tier2Networked"))]),
+        ])),
+        ("permissionsTotal", fix_num(3)),
+      ]))
+    }
+    if mode != fix_github_plugin {
+      let asked = collections::ordered_map_from_array([("workspace", settings::str(settings::text(p, "workspace"))), ("station", settings::str("st1")), ("id", settings::str(settings::text(p, "id")))])
+      return fixture_plugin_topic(fix_github_plugin, asked)
+    }
   }
   if settings::text(p, "workspace") != "ws1" || settings::text(p, "station") != "st1" || fix_plugins_away(mode) {
     return Option::None
@@ -479,9 +517,23 @@ pub fn fixture_plugin_topic(mode : String, params : collections::OrderedMap[Stri
 /// The `chatListPluginData` topic of workspace `ws1` for `views.chat_list` fixtures and screenshots.
 /// Anchored to the week of 2026-12-28 (Monday 00:00 UTC = 1798416000000 ms), using fictional team members.
 pub fn fixture_chat_list_plugin_data_topic(mode : String, params : collections::OrderedMap[String, codec::Json]) -> Option[codec::Json] {
+  fixture_chat_list_plugin_data_impl(mode, params, Option::None, Option::None)
+}
+
+///|
+/// Same as `fixture_chat_list_plugin_data_topic`, also honoring live `f.archived`, `fx_chat_tags`, `fx_arc_pinned`, and optional host search text resolver.
+pub fn fixture_chat_list_plugin_data_with_archived(mode : String, params : collections::OrderedMap[String, codec::Json], archived_map : collections::OrderedMap[String, Bool], search_text~ : Option[(String) -> String] = Option::None) -> Option[codec::Json] {
+  fixture_chat_list_plugin_data_impl(mode, params, Some(archived_map), search_text)
+}
+
+fn fixture_chat_list_plugin_data_impl(mode : String, params : collections::OrderedMap[String, codec::Json], archived_opt : Option[collections::OrderedMap[String, Bool]], search_text_opt : Option[(String) -> String]) -> Option[codec::Json] {
   let ws = settings::text(Some(codec::Json::Object(params)), "scope")
   if ws != "ws1" {
     return Option::None
+  }
+  if mode.starts_with("plugin-view-team-views") {
+    // 2026-09-25 14:00:00 UTC (Friday): anchors the team-views screenshot week with today's chat and zero future chats.
+    sfbase::plugin_view_clock.v = fn() { 1_790_344_800_000L }
   }
   let now_ms = (sfbase::plugin_view_clock.v)().to_double()
   let hr : Double = 3600000.0
@@ -494,24 +546,234 @@ pub fn fixture_chat_list_plugin_data_topic(mode : String, params : collections::
   } else {
     1798416000000.0
   }
-  let num = fn(v : Double) { codec::Json::Number(v, Option::None) }
-  let mine_only = mode == "plugin-view-chat-list-mine"
-  let raw_chats : Array[codec::Json] = [
-    settings::obj([("k", settings::str("ws1/st1/s-c1")), ("s", fix_num(0)), ("st", settings::str("working")), ("p", codec::Json::Array([fix_num(0)])), ("t", codec::Json::Array([fix_num(0), fix_num(1)])), ("ca", num(base + 2.0 * hr)), ("at", num(base + day + 14.0 * hr)), ("u", codec::Json::True), ("m", codec::Json::True), ("pin", codec::Json::True)]),
-    settings::obj([("k", settings::str("ws1/st2/s-c3")), ("s", fix_num(1)), ("st", settings::str("need_human")), ("p", codec::Json::Array([fix_num(1)])), ("t", codec::Json::Array([fix_num(2)])), ("ca", num(base + 8.0 * hr)), ("at", num(base + day + 10.0 * hr)), ("u", codec::Json::True), ("m", codec::Json::False), ("pin", codec::Json::False)]),
-    settings::obj([("k", settings::str("ws1/st1/s-c2")), ("s", fix_num(0)), ("st", settings::str("working")), ("p", codec::Json::Array([fix_num(0), fix_num(2)])), ("t", codec::Json::Array([fix_num(3)])), ("ca", num(base + day + 1.0 * hr)), ("at", num(base + day + 16.0 * hr)), ("u", codec::Json::False), ("m", codec::Json::True), ("pin", codec::Json::False)]),
-    settings::obj([("k", settings::str("ws1/st1/s-c4")), ("s", fix_num(0)), ("st", settings::str("done")), ("p", codec::Json::Array([fix_num(2)])), ("t", codec::Json::Array([fix_num(1)])), ("ca", num(base + 2.0 * day + 3.0 * hr)), ("at", num(base + 2.0 * day + 9.0 * hr)), ("u", codec::Json::False), ("m", codec::Json::False), ("pin", codec::Json::False)]),
-    settings::obj([("k", settings::str("ws1/st2/s-c5")), ("s", fix_num(1)), ("st", settings::str("waiting")), ("p", codec::Json::Array([fix_num(1)])), ("t", codec::Json::Array([fix_num(0)])), ("ca", num(base + 3.0 * day + 2.0 * hr)), ("at", num(base + 3.0 * day + 11.0 * hr)), ("u", codec::Json::False), ("m", codec::Json::True), ("pin", codec::Json::False)]),
-    settings::obj([("k", settings::str("ws1/st1/s-c6")), ("s", fix_num(0)), ("st", settings::str("watching")), ("p", codec::Json::Array([fix_num(0)])), ("t", codec::Json::Array([fix_num(1), fix_num(3)])), ("ca", num(base + 4.0 * day + 4.0 * hr)), ("at", num(base + 4.0 * day + 12.0 * hr)), ("u", codec::Json::True), ("m", codec::Json::False), ("pin", codec::Json::False)]),
-  ]
-  let chats : Array[codec::Json] = []
-  for c in raw_chats {
-    if mine_only && !settings::flag(Some(c), "m") {
-      continue
+  let tag_dict : Array[String] = ["release", "ui", "bug", "android"]
+  let tag_index_of = fn(t : String) -> Int {
+    for i in 0..<tag_dict.length() {
+      if tag_dict[i] == t { return i }
     }
-    chats.push(c)
+    -1
   }
-  let out = settings::obj([
+  let query_obj = settings::field(Some(codec::Json::Object(params)), "query")
+  let q_scope = settings::text(query_obj, "scope")
+  let q_unread = settings::flag(query_obj, "unread")
+  let q_needs_human = settings::flag(query_obj, "needsHuman")
+  let q_active_only = settings::flag(query_obj, "activeOnly")
+  let host_search = sf::lower(settings::text(Some(codec::Json::Object(params)), "hostSearch").trim())
+  let q_sort = settings::text(query_obj, "sort")
+  let q_since = match settings::field(query_obj, "sinceMs") {
+    Some(codec::Json::Number(n, _)) => Some(n)
+    _ => Option::None
+  }
+  let q_until = match settings::field(query_obj, "untilMs") {
+    Some(codec::Json::Number(n, _)) => Some(n)
+    _ => Option::None
+  }
+  let q_time_overlap = settings::flag(query_obj, "timeOverlap")
+  let q_tags : Array[String] = []
+  for qt in settings::items(query_obj, "tags") {
+    if qt is codec::Json::String(s) && s != "" {
+      q_tags.push(s)
+    }
+  }
+  let q_people : Array[String] = []
+  for qp in settings::items(query_obj, "people") {
+    if qp is codec::Json::String(s) && s != "" {
+      q_people.push(s)
+    }
+  }
+  let q_states : Array[String] = []
+  for qs in settings::items(query_obj, "states") {
+    if qs is codec::Json::String(s) && s != "" {
+      q_states.push(s)
+    }
+  }
+  let q_stations : Array[String] = []
+  for qst in settings::items(query_obj, "stations") {
+    if qst is codec::Json::String(s) && s != "" {
+      q_stations.push(s)
+    }
+  }
+  let people_ids_dict : Array[String] = ["u1", "u2", "u3"]
+  let q_tag_all = settings::text(query_obj, "tagMode") == "all"
+  let num = fn(v : Double) { codec::Json::Number(v, Option::None) }
+  let q_mine = settings::flag(query_obj, "mine")
+  let mine_only = mode == "plugin-view-chat-list-mine" || q_scope == "mine" || q_mine
+  let archived_only = q_scope == "archived"
+  let make_chat = fn(
+    id : String,
+    st_idx : Int,
+    st_id : String,
+    state_s : String,
+    people_idxs : Array[Int],
+    def_tag_idxs : Array[Int],
+    ca : Double,
+    at : Double,
+    unread : Bool,
+    mine : Bool,
+    def_pin : Bool,
+  ) -> Option[(Double, Double, String, Array[Int], Array[Int], codec::Json)] {
+    let sess = "s-" + id
+    let k = "ws1/" + st_id + "/" + sess
+    let okey = "ws1/" + st_id + ":" + sess
+    let is_archived = match archived_opt {
+      Some(am) => am.get(id).unwrap_or(false)
+      Option::None => false
+    }
+    if archived_only {
+      if !is_archived { return Option::None }
+    } else if is_archived {
+      return Option::None
+    }
+    if mine_only && !mine { return Option::None }
+    if q_unread && !unread { return Option::None }
+    if q_stations.length() > 0 && !q_stations.contains(st_id) && !q_stations.contains("ws1/" + st_id) { return Option::None }
+    if q_states.length() > 0 && !q_states.contains(state_s) { return Option::None }
+    if q_people.length() > 0 {
+      let mut ph = false
+      for pi in people_idxs {
+        if pi >= 0 && pi < people_ids_dict.length() && q_people.contains(people_ids_dict[pi]) { ph = true; break }
+      }
+      if !ph { return Option::None }
+    }
+    let eff_at = if q_time_overlap && state_s == "working" && now_ms > at { now_ms } else { at }
+    match q_since {
+      Some(s_ms) if eff_at < s_ms => return Option::None
+      _ => ()
+    }
+    match q_until {
+      Some(u_ms) if (if q_time_overlap { ca } else { at }) > u_ms => return Option::None
+      _ => ()
+    }
+    let tag_idxs : Array[Int] = match collections::ordered_map_get_mapkey(fx_chat_tags, okey) {
+      Some(live_tags) => {
+        let out : Array[Int] = []
+        for lt in live_tags {
+          let ti = tag_index_of(lt)
+          if ti >= 0 && !out.contains(ti) { out.push(ti) }
+        }
+        out
+      }
+      Option::None => def_tag_idxs.copy()
+    }
+    if q_tags.length() > 0 {
+      let mut hits = 0
+      for qt in q_tags {
+        let ti = tag_index_of(qt)
+        if ti >= 0 && tag_idxs.contains(ti) { hits += 1 }
+      }
+      if q_tag_all {
+        if hits != q_tags.length() { return Option::None }
+      } else if hits == 0 {
+        return Option::None
+      }
+    }
+    if host_search != "" {
+      let mut hit = false
+      match search_text_opt {
+        Some(get_text) => if sf::lower(get_text(id)).contains(host_search) { hit = true }
+        Option::None => hit = true
+      }
+      if !hit {
+        for ti in tag_idxs {
+          if ti >= 0 && ti < tag_dict.length() {
+            let tg = sf::lower(tag_dict[ti])
+            if tg.contains(host_search) || ("#" + tg).contains(host_search) { hit = true }
+          }
+        }
+      }
+      if !hit { return Option::None }
+    }
+    let pinned = collections::ordered_map_get_mapkey(fx_arc_pinned, okey).unwrap_or(def_pin)
+    let j = settings::obj([
+      ("k", settings::str(k)),
+      ("s", fix_num(st_idx)),
+      ("st", settings::str(state_s)),
+      ("p", codec::Json::Array(collections::arr_map(people_idxs, fix_num))),
+      ("t", codec::Json::Array(collections::arr_map(tag_idxs, fix_num))),
+      ("ca", num(ca)),
+      ("at", num(at)),
+      ("u", fix_bool(unread)),
+      ("m", fix_bool(mine)),
+      ("pin", fix_bool(pinned)),
+    ])
+    Some((at, ca, state_s, people_idxs, tag_idxs, j))
+  }
+  let entries : Array[(Double, Double, String, Array[Int], Array[Int], codec::Json)] = []
+  let push_opt = fn(o : Option[(Double, Double, String, Array[Int], Array[Int], codec::Json)]) {
+    if o is Some(e) { entries.push(e) }
+  }
+  let min : Double = 60000.0
+  // Timestamps strictly aligned with `fix_team_views_chats` `ago` labels (anchored to Fri 14:00 UTC = base + 4d + 14h):
+  // c1 刚刚(pin) > c3 12m > c2 42m > c4 2h > c5 5h > c6 昨天.
+  push_opt(make_chat("c1", 0, "st1", "working", [0], [0, 1], base + 2.0 * hr, base + 4.0 * day + 14.0 * hr - 1.0 * min, true, true, true))
+  push_opt(make_chat("c3", 1, "st2", "need_human", [1], [2], base + day + 8.0 * hr, base + 4.0 * day + 14.0 * hr - 12.0 * min, true, false, false))
+  push_opt(make_chat("c2", 0, "st1", "need_human", [0, 2], [3], base + 2.0 * day + 1.0 * hr, base + 4.0 * day + 14.0 * hr - 42.0 * min, false, true, false))
+  push_opt(make_chat("c4", 0, "st1", "done", [2], [1], base + 3.0 * day + 3.0 * hr, base + 4.0 * day + 12.0 * hr, false, false, false))
+  push_opt(make_chat("c5", 1, "st2", "waiting", [1], [0], base + 3.0 * day + 6.0 * hr, base + 4.0 * day + 9.0 * hr, false, true, false))
+  push_opt(make_chat("c6", 0, "st1", "watching", [0], [1, 3], base + 2.0 * day + 4.0 * hr, base + 3.0 * day + 12.0 * hr, true, false, false))
+  let mut need_n = 0
+  let tag_chats : Array[Int] = collections::arr_map(tag_dict, fn(_) { 0 })
+  let tag_people_mask : Array[Int] = collections::arr_map(tag_dict, fn(_) { 0 })
+  for e in entries {
+    if e.2 == "need_human" { need_n += 1 }
+    if e.2 == "working" || e.2 == "need_human" || e.2 == "waiting" {
+      let mut pm = 0
+      for pi in e.3 { pm = pm | (1 << pi) }
+      if pm != 0 {
+        for ti in e.4 {
+          if ti >= 0 && ti < tag_dict.length() {
+            tag_chats[ti] += 1
+            tag_people_mask[ti] = tag_people_mask[ti] | pm
+          }
+        }
+      }
+    }
+  }
+  let ptags : Array[codec::Json] = []
+  for ti in 0..<tag_dict.length() {
+    let mut pc = 0
+    let mut m = tag_people_mask[ti]
+    while m != 0 { pc += m & 1; m = m >> 1 }
+    if tag_chats[ti] >= 2 && pc >= 2 {
+      ptags.push(settings::obj([("tag", settings::str(tag_dict[ti])), ("people", fix_num(pc)), ("chats", fix_num(tag_chats[ti]))]))
+    }
+  }
+  let final_entries : Array[(Double, Double, String, Array[Int], Array[Int], codec::Json)] = if q_needs_human || q_active_only {
+    let out : Array[(Double, Double, String, Array[Int], Array[Int], codec::Json)] = []
+    for e in entries {
+      if q_needs_human && e.2 != "need_human" { continue }
+      if q_active_only && !(e.2 == "working" || e.2 == "need_human" || e.2 == "waiting") { continue }
+      out.push(e)
+    }
+    out
+  } else {
+    entries
+  }
+  if q_sort == "created" {
+    let n = final_entries.length()
+    for i in 1..<n {
+      let cur = final_entries[i]
+      let mut j = i
+      while j > 0 && final_entries[j - 1].1 < cur.1 {
+        final_entries[j] = final_entries[j - 1]
+        j -= 1
+      }
+      final_entries[j] = cur
+    }
+  } else if q_sort == "active" {
+    let n = final_entries.length()
+    for i in 1..<n {
+      let cur = final_entries[i]
+      let mut j = i
+      while j > 0 && final_entries[j - 1].0 < cur.0 {
+        final_entries[j] = final_entries[j - 1]
+        j -= 1
+      }
+      final_entries[j] = cur
+    }
+  }
+  let chats : Array[codec::Json] = collections::arr_map(final_entries, fn(e) { e.5 })
+  let out_fields : Array[(String, codec::Json)] = [
     ("stations", codec::Json::Array([
       settings::obj([("id", settings::str("st1")), ("name", settings::str("Willow"))]),
       settings::obj([("id", settings::str("st2")), ("name", settings::str("Maple"))]),
@@ -521,13 +783,17 @@ pub fn fixture_chat_list_plugin_data_topic(mode : String, params : collections::
       settings::obj([("id", settings::str("u2")), ("name", settings::str("Kai"))]),
       settings::obj([("id", settings::str("u3")), ("name", settings::str("Mei"))]),
     ])),
-    ("tags", codec::Json::Array([settings::str("release"), settings::str("ui"), settings::str("bug"), settings::str("android")])),
+    ("tags", codec::Json::Array(collections::arr_map(tag_dict, settings::str))),
     ("folders", codec::Json::Array([])),
     ("chats", codec::Json::Array(chats)),
     ("page", settings::obj([("total", fix_num(chats.length())), ("truncated", codec::Json::False)])),
-    ("policy", settings::obj([("mineOnly", fix_bool(mine_only)), ("canWrite", codec::Json::True)])),
-  ])
-  Some(out)
+    ("policy", settings::obj([("mineOnly", fix_bool(mode == "plugin-view-chat-list-mine")), ("canWrite", codec::Json::True)])),
+    ("summary", settings::obj([("needsHuman", fix_num(need_n)), ("parallelTags", codec::Json::Array(ptags))])),
+  ]
+  if host_search != "" && search_text_opt is Some(_) {
+    out_fields.push(("hostSearchApplied", codec::Json::True))
+  }
+  Some(settings::obj(out_fields))
 }
 
 ///|

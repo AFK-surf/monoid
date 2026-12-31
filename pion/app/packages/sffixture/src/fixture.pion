@@ -1192,6 +1192,67 @@ pub fn listed_row(row : codec::Json) -> codec::Json {
 }
 
 ///|
+/// Restores `people` avatars, `time.lastActiveAt.ago`, distinct `thread` IDs, and live `tags`/`pinned`/`archived`
+/// overlays on the 6 fictional team-views chats strictly for `plugin-view-team-views*` modes.
+fn fix_team_views_chats(f : Fixture, chats : codec::Json) -> codec::Json {
+  guard chats is codec::Json::Object(root) && root.get("days") is Some(codec::Json::Array(days)) else {
+    return chats
+  }
+  let kai = person("kai@example.com", "凯", false)
+  let mei = person("mei@example.com", "梅", false)
+  let out = root.copy()
+  out.set("days", codec::Json::Array(collections::arr_map(days, fn(d) {
+    guard d is codec::Json::Object(day) && day.get("items") is Some(codec::Json::Array(rows)) else {
+      return d
+    }
+    let next_day = day.copy()
+    next_day.set("items", codec::Json::Array(collections::arr_map(rows, fn(r) {
+      guard r is codec::Json::Object(o) else { return r }
+      let id = settings::text(Some(r), "id")
+      let spec : Option[(Array[codec::Json], String, Double, Array[String], Bool)] = match id {
+        "c1" => Some(([me], "刚刚", 1.0, ["release", "ui"], true))
+        "c2" => Some(([me, mei], "42m", 2.0, ["android"], false))
+        "c3" => Some(([kai], "12m", 3.0, ["bug"], false))
+        "c4" => Some(([mei], "2h", 4.0, ["ui"], false))
+        "c5" => Some(([kai], "5h", 5.0, ["release"], false))
+        "c6" => Some(([me, ana], "昨天", 6.0, ["ui", "android"], false))
+        _ => Option::None
+      }
+      match spec {
+        Option::None => r
+        Some((people, ago, th, def_tags, def_pin)) => {
+          let next_r = o.copy()
+          let st = settings::text(Some(r), "station")
+          let sess = settings::text(Some(r), "session")
+          let okey = st + ":" + sess
+          let tags = collections::ordered_map_get_mapkey(fx_chat_tags, okey).unwrap_or(def_tags)
+          let pinned = collections::ordered_map_get_mapkey(fx_arc_pinned, okey).unwrap_or(def_pin)
+          next_r.set("thread", codec::Json::Number(th, Option::None))
+          next_r.set("people", codec::Json::Array(people))
+          next_r.set("tags", codec::Json::Array(collections::arr_map(tags, codec::Json::string)))
+          next_r.set("pinned", if pinned { codec::Json::True } else { codec::Json::False })
+          if f.archived.get(id).unwrap_or(false) {
+            next_r.set("archived", codec::Json::True)
+          }
+          next_r.set("time", codec::Json::Object(collections::ordered_map_from_array([
+            ("lastActiveAt", codec::Json::Object(collections::ordered_map_from_array([
+              ("at", codec::Json::Number(0.0, Option::None)),
+              ("ago", codec::Json::String(ago)),
+              ("full", codec::Json::String("")),
+              ("until", codec::Json::String("")),
+              ("past", codec::Json::True),
+            ]))),
+          ])))
+          codec::Json::Object(next_r)
+        }
+      }
+    })))
+    codec::Json::Object(next_day)
+  })))
+  codec::Json::Object(out)
+}
+
+///|
 pub fn fixture_chats(f : Fixture, params : collections::OrderedMap[String, codec::Json]) -> Option[codec::Json] {
   let scope_ = match params.get("scope") {
     Some(codec::Json::String(s)) => s
@@ -1911,7 +1972,50 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
     "plugins" => fixture_plugins_topic(f.mode, params)
     "plugin" => fixture_plugin_topic(f.mode, params)
     "pluginChats" => fixture_plugin_chats_topic(f.mode, params)
-    "chatListPluginData" => fixture_chat_list_plugin_data_topic(f.mode, params)
+    "chatListPluginData" => {
+      let hs = settings::text(Some(codec::Json::Object(params)), "hostSearch").trim()
+      let search_fn : Option[(String) -> String] = if hs != "" {
+        let texts : collections::OrderedMap[String, String] = collections::ordered_map_new()
+        let cp = collections::ordered_map_from_array([
+          ("scope", codec::Json::String(settings::text(Some(codec::Json::Object(params)), "scope"))),
+        ])
+        match fixture_chats(f, cp) {
+          Some(cv) => {
+            for day in settings::items(Some(cv), "days") {
+              for row in settings::items(Some(day), "items") {
+                let r = Some(row)
+                let rid = settings::text(r, "id")
+                if rid == "" { continue }
+                let parts : Array[String] = [
+                  settings::text(r, "title"),
+                  settings::text(r, "decisionText"),
+                  settings::text(r, "stateText"),
+                  settings::text(r, "last"),
+                  settings::text(r, "stationName"),
+                  settings::text(r, "peopleText"),
+                ]
+                for p in settings::items(r, "people") {
+                  parts.push(settings::text(Some(p), "name"))
+                  parts.push(settings::text(Some(p), "id"))
+                }
+                for tg in settings::items(r, "tags") {
+                  if tg is codec::Json::String(ts) {
+                    parts.push(ts)
+                    parts.push("#" + ts)
+                  }
+                }
+                texts.set(rid, parts.join(" "))
+              }
+            }
+          }
+          Option::None => ()
+        }
+        Some(fn(cid : String) -> String { texts.get(cid).unwrap_or("") })
+      } else {
+        Option::None
+      }
+      fixture_chat_list_plugin_data_with_archived(f.mode, params, f.archived, search_text=search_fn)
+    }
     "passwords" => {
       // (chat-signin-bitwarden…: a site's sign-in card with the plugin on and connected here)
       let signin_bitwarden = f.mode.starts_with("chat-signin-bitwarden")
@@ -2063,6 +2167,7 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
     })
     "chats" => collections::opt_map(fixture_chats(f, params), fn(v) {
       let chats = fx_decorate_chats(listed_chats(v), params, mode=f.mode)
+      let chats = if f.mode.starts_with("plugin-view-team-views") { fix_team_views_chats(f, chats) } else { chats }
       if ui::env("STILLFAIL_RECAP") != "" {
         let base_ms = 1765756800000.0
         let off_ms = ui::utc_offset_min(base_ms).to_double() * 60000.0
@@ -3527,7 +3632,11 @@ pub fn fixture(mode : String) -> sfbase::Source {
         }
         "chat.archive" => {
           let session = settings::text(Some(params), "session")
-          f.archived.set(utf16::clamped_view(session, start=2), true)
+          let archived = match settings::field(Some(params), "archived") {
+            Some(codec::Json::False) => false
+            _ => true
+          }
+          f.archived.set(utf16::clamped_view(session, start=2), archived)
           f.changed()
           done(Ok(codec::Json::Object(collections::ordered_map_new())))
         }

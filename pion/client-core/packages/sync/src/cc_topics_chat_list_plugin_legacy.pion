@@ -1,0 +1,482 @@
+// Canonical `chat` table fallback helpers for `chatListPluginData`: used when `chat_clp_*`
+// is absent/building (`!clp_ready`) and shared with threshold-free dirty-row merging.
+// Keeps full semantic parity with the projection fast path using exact SQLite predicates.
+
+import "core_bus"
+import "present"
+import "sql"
+import "store"
+
+fn clp_decode_parent(raw : String, row_station : String) -> Option[String] {
+  if raw.length() == 0 {
+    return None
+  }
+  if raw.starts_with("\u{2}") {
+    let p = raw.slice(1, raw.length())
+    return if p.length() > 0 { Some(p) } else { None }
+  }
+  let sep = raw.index_of("\u{1}")
+  if sep < 0 {
+    return None
+  }
+  let op_station = raw.slice(0, sep)
+  let op_session = raw.slice(sep + 1, raw.length())
+  if op_session.length() == 0 {
+    return None
+  }
+  if op_station.length() > 0 {
+    let norm_station = if !op_station.contains("/") && row_station.contains("/") {
+      choose_scope_of(row_station) + "/" + op_station
+    } else {
+      op_station
+    }
+    return Some(norm_station + "/" + op_session)
+  }
+  if row_station.length() > 0 {
+    return Some(row_station + "/" + op_session)
+  }
+  Some(op_session)
+}
+
+fn clp_canonical_people_exists_sql(people : Array[String], params : Array[sql::SqlParam]) -> String {
+  let id_of = store::sql_chat_clp_person_id_of
+  let cond = if people.length() <= 64 {
+    let pm : Array[String] = []
+    for pid in people {
+      params.push(sql::SqlParam::Text(pid))
+      pm.push("?" + params.length().to_string())
+    }
+    "pid IN (" + pm.join(",") + ")"
+  } else {
+    params.push(sql::SqlParam::Text(clp_in_order(people)))
+    "instr(?" + params.length().to_string() + ", char(1) || pid || char(1)) > 0"
+  }
+  "EXISTS (SELECT 1 FROM (" +
+  "SELECT CASE json_type(c.json, '$.creator') WHEN 'text' THEN json_extract(c.json, '$.creator') WHEN 'object' THEN " + id_of("json_extract(c.json, '$.creator')") + " END AS pid WHERE json_valid(c.json) " +
+  "UNION ALL SELECT CASE p.type WHEN 'text' THEN p.value WHEN 'object' THEN " + id_of("p.value") + " END AS pid FROM json_each(CASE WHEN json_valid(c.json) AND json_type(c.json, '$.people') = 'array' THEN c.json ELSE '{\"people\":[]}' END, '$.people') AS p " +
+  "UNION ALL SELECT CASE p.type WHEN 'text' THEN p.value WHEN 'object' THEN " + id_of("p.value") + " END AS pid FROM json_each(CASE WHEN json_valid(c.json) AND json_type(c.json, '$.participants') = 'array' THEN c.json ELSE '{\"participants\":[]}' END, '$.participants') AS p" +
+  ") WHERE " + cond + ")"
+}
+
+/// Append canonical predicates over `chat` onto an existing `params` array whose `?1/?2/?3`
+/// hold `(archived, since_ms, until_ms)`.
+fn clp_canonical_cond_into(
+  stations : Array[String],
+  q : Clp2Query,
+  mine_forced : Bool,
+  station_names : Map[String, String],
+  member_names : Map[String, String],
+  now_ms : Int64,
+  params : Array[sql::SqlParam],
+) -> (String, Int) {
+  let archived = if q.q_scope == "archived" { 1 } else { 0 }
+  let status_expr = store::sql_chat_clp_status_expr("c")
+  let ca_expr = store::sql_chat_clp_created_at_expr("c")
+  let la_expr = store::sql_chat_clp_last_active_expr("c")
+  let (st_cond, st_pos) = clp_station_in_sql_pos("c.station", stations, params)
+  let mut cond_sql = "c.archived = ?1" +
+  " AND coalesce(c.hidden, 0) = 0 AND NOT (json_valid(c.json) AND coalesce(json_type(c.json, '$.hidden'), '') = 'true')" +
+  " AND coalesce(c.led, 0) = 0 AND NOT (json_valid(c.json) AND coalesce(json_type(c.json, '$.opener.led'), '') = 'true')" +
+  " AND " + st_cond
+  if archived == 1 {
+    cond_sql += " AND (coalesce(c.archived_mark, 0) = 1 OR (json_valid(c.json) AND coalesce(json_type(c.json, '$.archived'), '') = 'object'))"
+  }
+  if q.unread { cond_sql += " AND coalesce(c.unread, 0) > 0" }
+  if mine_forced { cond_sql += " AND coalesce(c.mine, 0) = 1" }
+  if q.q_scope == "watching" { cond_sql += " AND coalesce(c.watched, 0) = 1" }
+  if q.time_overlap {
+    params.push(sql::SqlParam::Int64(now_ms))
+    let ni = params.length().to_string()
+    cond_sql += " AND (?2 = 0 OR " + la_expr + " >= ?2 OR (" + status_expr + " = 'working' AND ?" + ni + " >= ?2)) AND (?3 = 0 OR " + ca_expr + " <= ?3)"
+  } else {
+    cond_sql += " AND (?2 = 0 OR " + la_expr + " >= ?2) AND (?3 = 0 OR " + la_expr + " <= ?3)"
+  }
+  if q.needs_human { cond_sql += " AND " + status_expr + " = 'need_human'" }
+  if q.active_only { cond_sql += " AND " + status_expr + " IN ('need_human', 'working', 'waiting')" }
+  if q.states.length() > 0 {
+    let sm : Array[String] = []
+    for st in q.states {
+      params.push(sql::SqlParam::Text(st))
+      sm.push("?" + params.length().to_string())
+    }
+    cond_sql += " AND " + status_expr + " IN (" + sm.join(",") + ")"
+  }
+  if q.people.length() > 0 {
+    cond_sql += " AND " + clp_canonical_people_exists_sql(q.people, params)
+  }
+  if q.tags.length() > 0 {
+    if q.tag_all {
+      for tg in q.tags {
+        params.push(sql::SqlParam::Text(tg))
+        cond_sql += " AND EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(c.json) AND json_type(c.json, '$.tags') = 'array' THEN c.json ELSE '{\"tags\":[]}' END, '$.tags') AS jt WHERE jt.type = 'text' AND jt.value = ?" + params.length().to_string() + ")"
+      }
+    } else {
+      let tm : Array[String] = []
+      for tg in q.tags {
+        params.push(sql::SqlParam::Text(tg))
+        tm.push("?" + params.length().to_string())
+      }
+      cond_sql += " AND EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(c.json) AND json_type(c.json, '$.tags') = 'array' THEN c.json ELSE '{\"tags\":[]}' END, '$.tags') AS jt WHERE jt.type = 'text' AND jt.value IN (" + tm.join(",") + "))"
+    }
+  }
+  if q.host_search.length() > 0 {
+    let st_raw = store::sql_chat_clp_search_text_raw("c")
+    params.push(sql::SqlParam::Text(q.host_search))
+    let ors : Array[String] = ["instr(" + st_raw + ", ?" + params.length().to_string() + ") > 0"]
+    let ms : Array[String] = []
+    for addr in stations {
+      match station_names.get(addr) {
+        Some(sn) if sn.length() > 0 && present::mn_lower(sn).contains(q.host_search) => ms.push(addr)
+        _ => ()
+      }
+    }
+    if ms.length() > 0 { ors.push(clp_station_in_sql("c.station", ms, params)) }
+    let mp : Array[String] = []
+    for pid in member_names.keys() {
+      match member_names.get(pid) {
+        Some(nm) if pid.length() > 0 && nm.length() > 0 && present::mn_lower(nm).contains(q.host_search) => mp.push(pid)
+        _ => ()
+      }
+    }
+    if mp.length() > 0 {
+      ors.push(clp_canonical_people_exists_sql(mp, params))
+    }
+    cond_sql += " AND (" + ors.join(" OR ") + ")"
+  }
+  (cond_sql, st_pos)
+}
+
+fn clp_canonical_cond_pos(
+  stations : Array[String],
+  q : Clp2Query,
+  mine_forced : Bool,
+  station_names : Map[String, String],
+  member_names : Map[String, String],
+  now_ms : Int64,
+) -> (String, Array[sql::SqlParam], Int) {
+  let archived = if q.q_scope == "archived" { 1 } else { 0 }
+  let params : Array[sql::SqlParam] = [
+    sql::SqlParam::Int(archived),
+    sql::SqlParam::Int64(q.since_ms),
+    sql::SqlParam::Int64(q.until_ms),
+  ]
+  let (cond_sql, st_pos) = clp_canonical_cond_into(stations, q, mine_forced, station_names, member_names, now_ms, params)
+  (cond_sql, params, st_pos)
+}
+
+fn clp_canonical_where(
+  stations : Array[String],
+  q : Clp2Query,
+  mine_forced : Bool,
+  station_names : Map[String, String],
+  member_names : Map[String, String],
+  now_ms : Int64,
+) -> (String, Array[sql::SqlParam]) {
+  let (cond_sql, params, _) = clp_canonical_cond_pos(stations, q, mine_forced, station_names, member_names, now_ms)
+  ("WHERE " + cond_sql, params)
+}
+
+fn clp_legacy_count(
+  db : sql::Sql,
+  stations : Array[String],
+  q : Clp2Query,
+  mine_forced : Bool,
+  station_names : Map[String, String],
+  member_names : Map[String, String],
+  now_ms : Int64,
+) -> sql::SqlResult[Int] {
+  if stations.length() == 0 {
+    return sql::SqlResult::Ok(0)
+  }
+  let (where_sql, params) = clp_canonical_where(stations, q, mine_forced, station_names, member_names, now_ms)
+  match store::rows_typed(db, "SELECT COUNT(*) FROM chat AS c " + where_sql, params, fn(r : sql::SqlRow) -> Int { r.col_int(0) }) {
+    sql::SqlResult::Ok(xs) => sql::SqlResult::Ok(if xs.length() > 0 { xs[0] } else { 0 })
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+fn clp_legacy_summary(
+  db : sql::Sql,
+  stations : Array[String],
+  base_q : Clp2Query,
+  mine_forced : Bool,
+  station_names : Map[String, String],
+  member_names : Map[String, String],
+  now_ms : Int64,
+) -> sql::SqlResult[core_bus::TypedClpSummary] {
+  if stations.length() == 0 {
+    return sql::SqlResult::Ok(clp_empty_summary())
+  }
+  let status_expr = store::sql_chat_clp_status_expr("c")
+  let id_of = store::sql_chat_clp_person_id_of
+  let (where_sql, params) = clp_canonical_where(stations, base_q, mine_forced, station_names, member_names, now_ms)
+  let nh_sql = "SELECT COUNT(*) FROM chat AS c " + where_sql + " AND " + status_expr + " = 'need_human'"
+  let needs_human = match store::rows_typed(db, nh_sql, params, fn(r : sql::SqlRow) -> Int { r.col_int(0) }) {
+    sql::SqlResult::Ok(xs) => if xs.length() > 0 { xs[0] } else { 0 }
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  let pt_sql =
+  "WITH active_c(station, archived, id, json) AS (" +
+  "SELECT c.station, c.archived, c.id, c.json FROM chat AS c " + where_sql +
+  " AND " + status_expr + " IN ('need_human', 'working', 'waiting')" +
+  "), pe(station, archived, id, pid) AS (" +
+  "SELECT a.station, a.archived, a.id, CASE json_type(a.json, '$.creator') WHEN 'text' THEN json_extract(a.json, '$.creator') WHEN 'object' THEN " + id_of("json_extract(a.json, '$.creator')") + " END FROM active_c AS a WHERE json_valid(a.json) " +
+  "UNION ALL SELECT a.station, a.archived, a.id, CASE p.type WHEN 'text' THEN p.value WHEN 'object' THEN " + id_of("p.value") + " END FROM active_c AS a, json_each(CASE WHEN json_valid(a.json) AND json_type(a.json, '$.people') = 'array' THEN a.json ELSE '{\"people\":[]}' END, '$.people') AS p " +
+  "UNION ALL SELECT a.station, a.archived, a.id, CASE p.type WHEN 'text' THEN p.value WHEN 'object' THEN " + id_of("p.value") + " END FROM active_c AS a, json_each(CASE WHEN json_valid(a.json) AND json_type(a.json, '$.participants') = 'array' THEN a.json ELSE '{\"participants\":[]}' END, '$.participants') AS p" +
+  ") SELECT t.tag, COUNT(DISTINCT pe.pid) AS pc, COUNT(DISTINCT pe.station || char(1) || pe.id) AS cc " +
+  "FROM pe JOIN chat_tag AS t ON t.station = pe.station AND t.archived = pe.archived AND t.id = pe.id " +
+  "WHERE pe.pid IS NOT NULL AND pe.pid <> '' " +
+  "GROUP BY t.tag HAVING cc >= 2 AND pc >= 2 ORDER BY cc DESC, t.tag ASC LIMIT " + (CLP_MAX_TAGS + 1).to_string()
+  let pt_rows = match store::rows_typed(db, pt_sql, params, fn(r : sql::SqlRow) -> core_bus::TypedClpParallelTag {
+    core_bus::TypedClpParallelTag::{ tag: r.col_text(0), people: r.col_int(1), chats: r.col_int(2) }
+  }) {
+    sql::SqlResult::Ok(xs) => xs
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  let is_partial = pt_rows.length() > CLP_MAX_TAGS
+  if is_partial {
+    pt_rows.pop() |> ignore
+  }
+  sql::SqlResult::Ok(core_bus::TypedClpSummary::{
+    needsHuman: needs_human,
+    parallelTags: core_bus::Rows::of(pt_rows),
+    partial: if is_partial { Some(true) } else { None },
+    tags: None,
+    people: None,
+    stations: None,
+  })
+}
+
+fn clp_legacy_candidates(
+  db : sql::Sql,
+  scope_addresses : Array[String],
+  archived : Int,
+  mine_forced : Bool,
+  include_people : Bool,
+  include_stations : Bool,
+  station_briefs_by_addr : Map[String, core_bus::TypedClpStation],
+  member_names : Map[String, String],
+  cand_cap : Int,
+) -> sql::SqlResult[ClpCandidates] {
+  if scope_addresses.length() == 0 {
+    return sql::SqlResult::Ok(clp_empty_cands(cand_cap))
+  }
+  let vis_cond = "c.archived = ?1" +
+  " AND coalesce(c.hidden, 0) = 0 AND NOT (json_valid(c.json) AND coalesce(json_type(c.json, '$.hidden'), '') = 'true')" +
+  " AND coalesce(c.led, 0) = 0 AND NOT (json_valid(c.json) AND coalesce(json_type(c.json, '$.opener.led'), '') = 'true')" +
+  (if archived == 1 { " AND (coalesce(c.archived_mark, 0) = 1 OR (json_valid(c.json) AND coalesce(json_type(c.json, '$.archived'), '') = 'object'))" } else { "" }) +
+  (if mine_forced { " AND coalesce(c.mine, 0) = 1" } else { "" })
+  let mut rem_cap = cand_cap
+
+  let cand_stations : Array[core_bus::TypedClpStation] = []
+  if include_stations && rem_cap >= 16 {
+    let sorted_addrs = clp_sort_strings(scope_addresses)
+    let st_sql = "SELECT 1 FROM chat AS c WHERE " + vis_cond + " AND c.station = ?2 LIMIT 1"
+    let mut s_bytes = 14
+    let mut s_dropped = false
+    for addr in sorted_addrs {
+      if cand_stations.length() >= CLP_MAX_CAND_STATIONS {
+        break
+      }
+      match clp_has_row(db, st_sql, [sql::SqlParam::Int(archived), sql::SqlParam::Text(addr)]) {
+        sql::SqlResult::Ok(true) =>
+        match station_briefs_by_addr.get(addr) {
+          Some(b) => {
+            let st_item = core_bus::TypedClpStation::{ id: b.id, name: b.name, emoji: None, icon: None }
+            let add_b = (if cand_stations.length() > 0 { 1 } else { 0 }) + core_bus::clp_station_wire_bytes(st_item)
+            if s_bytes + add_b > rem_cap {
+              s_dropped = true
+              break
+            }
+            s_bytes += add_b
+            cand_stations.push(st_item)
+          }
+          None => ()
+        }
+        sql::SqlResult::Ok(false) => ()
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+    }
+    if s_dropped {
+      while cand_stations.length() > 0 { cand_stations.pop() |> ignore }
+    } else if cand_stations.length() > 0 {
+      rem_cap -= s_bytes
+    }
+  }
+
+  let tags_cap = rem_cap
+  let cand_tags : Array[String] = []
+  let mut tags_dropped = false
+  if rem_cap >= 12 {
+    let t_params : Array[sql::SqlParam] = [sql::SqlParam::Int(archived)]
+    let t_st_sql = clp_station_in_sql("c.station", scope_addresses, t_params)
+    let cap_s = rem_cap.to_string()
+    let t_sql =
+    "WITH top(val) AS (" +
+    "SELECT DISTINCT t.tag FROM chat_tag AS t JOIN chat AS c ON c.station = t.station AND c.archived = t.archived AND c.id = t.id " +
+    "WHERE " + vis_cond + " AND " + t_st_sql + " ORDER BY t.tag ASC LIMIT " + CLP_MAX_CAND_TAGS.to_string() + "), " +
+    "tot(n, b) AS (SELECT COUNT(*), CASE WHEN COUNT(*) = 0 THEN 0 ELSE 10 + SUM(length(CAST(val AS BLOB)) + 2) + (COUNT(*) - 1) END FROM top) " +
+    "SELECT 1, NULL FROM tot WHERE tot.b > " + cap_s + " " +
+    "UNION ALL SELECT 0, t.val FROM top AS t, tot WHERE tot.b <= " + cap_s + " ORDER BY 1, 2"
+    let t_rows = match store::rows_typed(db, t_sql, t_params, fn(r : sql::SqlRow) -> (Int, Option[String]) {
+      (r.col_int(0), r.col_opt_text(1))
+    }) {
+      sql::SqlResult::Ok(xs) => xs
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+    if t_rows.length() > 0 && t_rows[0].0 == 1 {
+      tags_dropped = true
+    } else {
+      let mut t_bytes = 10
+      for tr in t_rows {
+        match tr.1 {
+          Some(tg) => {
+            let add_b = (if cand_tags.length() > 0 { 1 } else { 0 }) + core_bus::clp_tag_wire_bytes(tg)
+            if t_bytes + add_b > rem_cap {
+              tags_dropped = true
+              break
+            }
+            t_bytes += add_b
+            cand_tags.push(tg)
+          }
+          None => ()
+        }
+      }
+      if tags_dropped {
+        while cand_tags.length() > 0 { cand_tags.pop() |> ignore }
+      } else if cand_tags.length() > 0 {
+        rem_cap -= t_bytes
+      }
+    }
+  } else {
+    tags_dropped = true
+  }
+
+  let cand_people : Array[core_bus::TypedClpPerson] = []
+  let mut people_dropped = false
+  if include_people && rem_cap >= 14 {
+    let id_of = store::sql_chat_clp_person_id_of
+    let p_params : Array[sql::SqlParam] = [sql::SqlParam::Int(archived)]
+    let p_st_sql = clp_station_in_sql("c.station", scope_addresses, p_params)
+    let (mn_cte, nm_len_sql) = clp_person_nm_cte_and_len("val", member_names, p_params)
+    let mn_part = if mn_cte.length() > 0 { ", " + mn_cte } else { "" }
+    let cap_s = rem_cap.to_string()
+    let p_sql =
+    "WITH base_c(json) AS (SELECT c.json FROM chat AS c WHERE " + vis_cond + " AND " + p_st_sql + "), " +
+    "pe(pid) AS (" +
+    "SELECT CASE json_type(a.json, '$.creator') WHEN 'text' THEN json_extract(a.json, '$.creator') WHEN 'object' THEN " + id_of("json_extract(a.json, '$.creator')") + " END FROM base_c AS a WHERE json_valid(a.json) " +
+    "UNION ALL SELECT CASE p.type WHEN 'text' THEN p.value WHEN 'object' THEN " + id_of("p.value") + " END FROM base_c AS a, json_each(CASE WHEN json_valid(a.json) AND json_type(a.json, '$.people') = 'array' THEN a.json ELSE '{\"people\":[]}' END, '$.people') AS p " +
+    "UNION ALL SELECT CASE p.type WHEN 'text' THEN p.value WHEN 'object' THEN " + id_of("p.value") + " END FROM base_c AS a, json_each(CASE WHEN json_valid(a.json) AND json_type(a.json, '$.participants') = 'array' THEN a.json ELSE '{\"participants\":[]}' END, '$.participants') AS p" +
+    "), top(val) AS (SELECT DISTINCT pid FROM pe WHERE pid IS NOT NULL AND pid <> '' ORDER BY pid ASC LIMIT " + CLP_MAX_CAND_PEOPLE.to_string() + ")" + mn_part +
+    ", tot(n, b) AS (SELECT COUNT(*), CASE WHEN COUNT(*) = 0 THEN 0 ELSE 12 + SUM(19 + length(CAST(val AS BLOB)) + " + nm_len_sql + ") + (COUNT(*) - 1) END FROM top) " +
+    "SELECT 1, NULL FROM tot WHERE tot.b > " + cap_s + " " +
+    "UNION ALL SELECT 0, t.val FROM top AS t, tot WHERE tot.b <= " + cap_s + " ORDER BY 1, 2"
+    let p_rows = match store::rows_typed(db, p_sql, p_params, fn(r : sql::SqlRow) -> (Int, Option[String]) {
+      (r.col_int(0), r.col_opt_text(1))
+    }) {
+      sql::SqlResult::Ok(xs) => xs
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+    if p_rows.length() > 0 && p_rows[0].0 == 1 {
+      people_dropped = true
+    } else {
+      let mut p_bytes = 12
+      for pr in p_rows {
+        match pr.1 {
+          Some(pid) => {
+            let nm = match member_names.get(pid) {
+              Some(n) if n.length() > 0 => n
+              _ => pid
+            }
+            let p_item = core_bus::TypedClpPerson::{ id: pid, name: nm , me: None }
+            let add_b = (if cand_people.length() > 0 { 1 } else { 0 }) + core_bus::clp_person_wire_bytes(p_item)
+            if p_bytes + add_b > rem_cap {
+              people_dropped = true
+              break
+            }
+            p_bytes += add_b
+            cand_people.push(p_item)
+          }
+          None => ()
+        }
+      }
+      if people_dropped {
+        while cand_people.length() > 0 { cand_people.pop() |> ignore }
+      } else if cand_people.length() > 0 {
+        rem_cap -= p_bytes
+      }
+    }
+  } else if include_people {
+    people_dropped = true
+  }
+  sql::SqlResult::Ok(ClpCandidates::{ tags: cand_tags, people: cand_people, stations: cand_stations, tags_dropped, people_dropped, tags_cap, rem_cap })
+}
+
+fn clp_chat_order_sql(sort : String, archived : Int, ca_expr : String, la_expr : String) -> String {
+  if sort == "created_asc" {
+    " ORDER BY " + ca_expr + " ASC, c.station ASC, coalesce(c.ord, 0) ASC, c.id ASC"
+  } else if sort == "created_desc" {
+    " ORDER BY " + ca_expr + " DESC, c.station ASC, coalesce(c.ord, 0) ASC, c.id ASC"
+  } else if sort == "unread_first" && archived == 1 {
+    " ORDER BY (CASE WHEN coalesce(c.unread, 0) > 0 THEN 1 ELSE 0 END) DESC, coalesce(c.archived_at, 0) DESC, c.station ASC, coalesce(c.ord, 0) ASC, c.id ASC"
+  } else if sort == "unread_first" {
+    " ORDER BY (CASE WHEN coalesce(c.unread, 0) > 0 THEN 1 ELSE 0 END) DESC, c.pinned_at DESC, " + la_expr + " DESC, c.station ASC, coalesce(c.ord, 0) ASC, c.id ASC"
+  } else if archived == 1 {
+    " ORDER BY coalesce(c.archived_at, 0) DESC, c.station ASC, coalesce(c.ord, 0) ASC, c.id ASC"
+  } else {
+    " ORDER BY c.pinned_at DESC, " + la_expr + " DESC, c.station ASC, coalesce(c.ord, 0) ASC, c.id ASC"
+  }
+}
+
+fn clp_legacy_keys(
+  db : sql::Sql,
+  stations : Array[String],
+  q : Clp2Query,
+  mine_forced : Bool,
+  station_names : Map[String, String],
+  member_names : Map[String, String],
+  now_ms : Int64,
+  lim : Int,
+  off : Int,
+) -> sql::SqlResult[Array[ClpKeyRow]] {
+  if stations.length() == 0 || lim <= 0 {
+    return sql::SqlResult::Ok([])
+  }
+  let archived = if q.q_scope == "archived" { 1 } else { 0 }
+  let ca_expr = store::sql_chat_clp_created_at_expr("c")
+  let la_expr = store::sql_chat_clp_last_active_expr("c")
+  let (cond_sql, params, st_pos) = clp_canonical_cond_pos(stations, q, mine_forced, station_names, member_names, now_ms)
+  let order_sql = clp_chat_order_sql(q.sort, archived, ca_expr, la_expr)
+  params.push(sql::SqlParam::Int(lim))
+  let li = params.length().to_string()
+  params.push(sql::SqlParam::Int(off))
+  let oi = params.length().to_string()
+  let st_expr = clp_station_col_sql("c.station", stations, st_pos)
+  let stmt = "SELECT " + st_expr + ", c.archived, c.id, c.pinned_at, " + la_expr + ", " + ca_expr +
+  ", coalesce(c.archived_at, 0), c.unread, coalesce(c.ord, 0) FROM chat AS c WHERE " + cond_sql + order_sql +
+  " LIMIT ?" + li + " OFFSET ?" + oi
+  store::rows_typed(db, stmt, params, clp_key_row_mapper(stations))
+}
+
+fn clp_legacy_keys_by_key(
+  db : sql::Sql,
+  station : String,
+  target : String,
+  mine_only_policy : Bool,
+) -> sql::SqlResult[Array[ClpKeyRow]] {
+  let one_st = [station]
+  let ca_expr = store::sql_chat_clp_created_at_expr("c")
+  let la_expr = store::sql_chat_clp_last_active_expr("c")
+  let mine_sql = if mine_only_policy { " AND coalesce(c.mine, 0) = 1" } else { "" }
+  let cond = " AND coalesce(c.hidden, 0) = 0 AND NOT (json_valid(c.json) AND coalesce(json_type(c.json, '$.hidden'), '') = 'true')" +
+  " AND coalesce(c.led, 0) = 0 AND NOT (json_valid(c.json) AND coalesce(json_type(c.json, '$.opener.led'), '') = 'true')" + mine_sql
+  let cols = "SELECT 0, c.archived, c.id, c.pinned_at, " + la_expr + ", " + ca_expr + ", coalesce(c.archived_at, 0), c.unread, coalesce(c.ord, 0) "
+  let args = [sql::SqlParam::Text(station), sql::SqlParam::Text(target)]
+  let mapper = clp_key_row_mapper(one_st)
+  match store::rows_typed(db, cols + "FROM chat AS c WHERE c.station = ?1 AND c.session = ?2 AND c.archived IN (0, 1)" + cond + " ORDER BY c.archived ASC LIMIT 1", args, mapper) {
+    sql::SqlResult::Ok(xs) if xs.length() > 0 => return sql::SqlResult::Ok(xs)
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
+  store::rows_typed(db, cols + "FROM chat AS c WHERE c.station = ?1 AND c.id = ?2 AND c.archived IN (0, 1)" + cond + " ORDER BY c.archived ASC LIMIT 1", args, mapper)
+}

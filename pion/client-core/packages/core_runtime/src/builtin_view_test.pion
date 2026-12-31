@@ -18,3 +18,25 @@ test "builtin view: GitHub PR is the example's module as its manifest names it, 
   sth_must(module.length() <= 118784, "within its budget: " + module.length().to_string())
   sth_must(builtin_view_of("monoid.gitlab-mr") is None && builtin_view_of("") is None, "none other")
 }
+
+test "builtin view: Team Views is the example's module with minimal workspace.read capability" {
+  let (manifest, module) = match builtin_view_of("monoid.team-views") {
+    Some(t) => t
+    None => panic("monoid.team-views not built in")
+  }
+  let r = match reg::build_approval_request("ws-a", manifest, module) {
+    Ok(r) => r
+    Err(e) => panic("stamp the examples and write the built-in copies again: " + e)
+  }
+  sth_must(r.plugin_id == "monoid.team-views", "plugin id: " + r.plugin_id)
+  sth_must(
+    r.granted_caps.contains("chats.meta") &&
+    r.granted_caps.contains("stations.meta") &&
+    r.granted_caps.contains("members.public") &&
+    !r.granted_caps.contains("chats.title") &&
+    !r.granted_caps.contains("folders.read") &&
+    !r.granted_caps.contains("net.http"),
+    "minimal caps: " + r.granted_caps,
+  )
+  sth_must(module.length() < 102400, "within 100 KiB budget: " + module.length().to_string())
+}

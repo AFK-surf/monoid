@@ -3963,6 +3963,8 @@ let words_keys : String =
 "web-pages.plugins.state.locked\u{1e}" +
 "web-pages.plugins.state.off\u{1e}" +
 "web-pages.plugins.state.unlocked\u{1e}" +
+"web-pages.plugins.teamViews.name\u{1e}" +
+"web-pages.plugins.teamViews.summary\u{1e}" +
 "web-pages.plugins.title\u{1e}" +
 "web-pages.plugins.view.apiAlphaDisabled\u{1e}" +
 "web-pages.plugins.view.apiHostTooOld\u{1e}" +
@@ -6039,15 +6041,28 @@ let words_keys : String =
 "web-pages.vault.workspaceVault\u{1e}" +
 "web-pages.vault.wsLead\u{1e}" +
 "web-pages.viz.buttonLabel\u{1e}" +
+"web-pages.viz.chatArchive\u{1e}" +
+"web-pages.viz.chatMoreActions\u{1e}" +
+"web-pages.viz.chatOpen\u{1e}" +
+"web-pages.viz.chatPin\u{1e}" +
+"web-pages.viz.chatSearchClear\u{1e}" +
+"web-pages.viz.chatSearchPlaceholder\u{1e}" +
+"web-pages.viz.chatTags\u{1e}" +
+"web-pages.viz.chatUnarchive\u{1e}" +
+"web-pages.viz.chatUnpin\u{1e}" +
 "web-pages.viz.detailsTitle\u{1e}" +
 "web-pages.viz.diffAdded\u{1e}" +
 "web-pages.viz.diffRemoved\u{1e}" +
 "web-pages.viz.moreParts\u{1e}" +
+"web-pages.viz.needsCount\u{1e}" +
 "web-pages.viz.notAll\u{1e}" +
+"web-pages.viz.parallelCount\u{1e}" +
 "web-pages.viz.patchMore\u{1e}" +
 "web-pages.viz.rangeOverlap\u{1e}" +
 "web-pages.viz.stepperDecrease\u{1e}" +
 "web-pages.viz.stepperIncrease\u{1e}" +
+"web-pages.viz.timelineNow\u{1e}" +
+"web-pages.viz.timelineTopic\u{1e}" +
 "web-pages.viz.wasmDetails\u{1e}" +
 "web-pages.viz.wasmDetailsHide\u{1e}" +
 "web-pages.viz.wasmReload\u{1e}" +
@@ -10090,6 +10105,8 @@ let zh_packed : String =
 "已锁定\u{1e}" +
 "未启用\u{1e}" +
 "已解锁（{n} 条）\u{1e}" +
+"团队视图\u{1e}" +
+"按话题、成员、状态或站点以看板、列表和时间线查看对话，支持并行提示与筛选\u{1e}" +
 "插件\u{1e}" +
 "这个视图还在实验阶段，管理员在 Workspace 页的「全员功能」里开启「工作区插件」后才能显示。\u{1e}" +
 "这个视图需要更新版本的应用才能显示，请更新应用。\u{1e}" +
@@ -12166,15 +12183,28 @@ let zh_packed : String =
 "Workspace 密钥库\u{1e}" +
 "本 Workspace 的团队共享密钥与生效授权\u{1e}" +
 "操作\u{1e}" +
+"归档\u{1e}" +
+"更多操作\u{1e}" +
+"打开对话\u{1e}" +
+"置顶\u{1e}" +
+"清除搜索\u{1e}" +
+"搜索标题、摘要、站点、成员\u{1e}" +
+"标签\u{1e}" +
+"取消归档\u{1e}" +
+"取消置顶\u{1e}" +
 "详情\u{1e}" +
 "新增\u{1e}" +
 "删除\u{1e}" +
 "还有 {n} 项\u{1e}" +
+"待处理 {n}\u{1e}" +
 "内容太多，后面的没有显示\u{1e}" +
+"{n} 人并行\u{1e}" +
 "再显示 {n} 行\u{1e}" +
 "重叠区间\u{1e}" +
 "减少\u{1e}" +
 "增加\u{1e}" +
+"今天\u{1e}" +
+"话题\u{1e}" +
 "查看详情\u{1e}" +
 "收起详情\u{1e}" +
 "重新加载\u{1e}" +
@@ -16217,6 +16247,8 @@ let zh_tw_packed : String =
 "已鎖定\u{1e}" +
 "未啟用\u{1e}" +
 "已解鎖（{n} 筆）\u{1e}" +
+"團隊檢視\u{1e}" +
+"依話題、成員、狀態或站點以看板、列表和時間線檢視對話，支援並行提示與篩選\u{1e}" +
 "外掛\u{1e}" +
 "這個視圖仍在實驗階段，管理員在 Workspace 頁的「全員功能」裡開啟「工作區外掛」後才能顯示。\u{1e}" +
 "這個視圖需要更新版本的應用程式才能顯示，請更新應用程式。\u{1e}" +
@@ -18293,15 +18325,28 @@ let zh_tw_packed : String =
 "Workspace 金鑰庫\u{1e}" +
 "本 Workspace 的團隊共用金鑰與生效授權\u{1e}" +
 "操作\u{1e}" +
+"封存\u{1e}" +
+"更多操作\u{1e}" +
+"開啟對話\u{1e}" +
+"置頂\u{1e}" +
+"清除搜尋\u{1e}" +
+"搜尋標題、摘要、站點、成員\u{1e}" +
+"標籤\u{1e}" +
+"取消封存\u{1e}" +
+"取消置頂\u{1e}" +
 "詳情\u{1e}" +
 "新增\u{1e}" +
 "刪除\u{1e}" +
 "還有 {n} 項\u{1e}" +
+"待處理 {n}\u{1e}" +
 "內容太多，後面的沒有顯示\u{1e}" +
+"{n} 人並行\u{1e}" +
 "再顯示 {n} 行\u{1e}" +
 "重疊區間\u{1e}" +
 "減少\u{1e}" +
 "增加\u{1e}" +
+"今天\u{1e}" +
+"話題\u{1e}" +
 "查看詳情\u{1e}" +
 "收起詳情\u{1e}" +
 "重新載入\u{1e}" +
@@ -22344,6 +22389,8 @@ let en_packed : String =
 "Locked\u{1e}" +
 "Off\u{1e}" +
 "Unlocked ({n})\u{1e}" +
+"Team Views\u{1e}" +
+"Board, list, and interactive timeline views over workspace chats\u{1e}" +
 "Plugins\u{1e}" +
 "This view is experimental. It shows once a manager turns on Workspace plugins under Features for everyone on the Workspace page.\u{1e}" +
 "This view needs a newer version of the app. Update the app to show it.\u{1e}" +
@@ -24420,15 +24467,28 @@ let en_packed : String =
 "Workspace vault\u{1e}" +
 "Shared secrets and active grants for this workspace\u{1e}" +
 "Action\u{1e}" +
+"Archive\u{1e}" +
+"More actions\u{1e}" +
+"Open chat\u{1e}" +
+"Pin\u{1e}" +
+"Clear search\u{1e}" +
+"Search title, summary, station, member\u{1e}" +
+"Tags\u{1e}" +
+"Unarchive\u{1e}" +
+"Unpin\u{1e}" +
 "Details\u{1e}" +
 "Added\u{1e}" +
 "Removed\u{1e}" +
 "{n} more\u{1e}" +
+"Needs {n}\u{1e}" +
 "Too much to show: the rest is left out\u{1e}" +
+"{n} parallel\u{1e}" +
 "Show {n} more lines\u{1e}" +
 "Overlap\u{1e}" +
 "Decrease\u{1e}" +
 "Increase\u{1e}" +
+"Now\u{1e}" +
+"Topic\u{1e}" +
 "Show details\u{1e}" +
 "Hide details\u{1e}" +
 "Reload\u{1e}" +
@@ -28471,6 +28531,8 @@ let ja_packed : String =
 "ロック中\u{1e}" +
 "オフ\u{1e}" +
 "ロック解除済み（{n} 件）\u{1e}" +
+"チームビュー\u{1e}" +
+"トピック・メンバー・状態・ステーション別のボード、リスト、タイムライン表示\u{1e}" +
 "プラグイン\u{1e}" +
 "このビューは実験的なものです。管理者が Workspace ページの「全員向けの機能」で「ワークスペースのプラグイン」をオンにすると表示されます。\u{1e}" +
 "このビューを表示するには、新しいバージョンのアプリが必要です。アプリを更新してください。\u{1e}" +
@@ -30547,15 +30609,28 @@ let ja_packed : String =
 "ワークスペースのキー保管庫\u{1e}" +
 "このワークスペースの共有シークレットと有効な許可\u{1e}" +
 "操作\u{1e}" +
+"アーカイブ\u{1e}" +
+"その他の操作\u{1e}" +
+"チャットを開く\u{1e}" +
+"ピン留め\u{1e}" +
+"検索をクリア\u{1e}" +
+"タイトル・概要・ステーション・メンバーを検索\u{1e}" +
+"タグ\u{1e}" +
+"アーカイブ解除\u{1e}" +
+"ピン留め解除\u{1e}" +
 "詳細\u{1e}" +
 "追加\u{1e}" +
 "削除\u{1e}" +
 "ほか {n} 件\u{1e}" +
+"要対応 {n}\u{1e}" +
 "内容が多いため、この先は表示していません\u{1e}" +
+"{n} 人並行\u{1e}" +
 "さらに {n} 行を表示\u{1e}" +
 "重複区間\u{1e}" +
 "減らす\u{1e}" +
 "増やす\u{1e}" +
+"今日\u{1e}" +
+"トピック\u{1e}" +
 "詳細を表示\u{1e}" +
 "詳細を隠す\u{1e}" +
 "再読み込み\u{1e}" +
@@ -34598,6 +34673,8 @@ let ko_packed : String =
 "잠김\u{1e}" +
 "꺼짐\u{1e}" +
 "잠금 해제됨 ({n}개)\u{1e}" +
+"팀 보기\u{1e}" +
+"주제, 멤버, 상태, 스테이션별 보드, 목록, 타임라인 보기\u{1e}" +
 "플러그인\u{1e}" +
 "이 보기는 실험적 기능입니다. 관리자가 Workspace 페이지의 「모두를 위한 기능」에서 「워크스페이스 플러그인」을 켜면 표시됩니다.\u{1e}" +
 "이 보기를 표시하려면 새 버전의 앱이 필요합니다. 앱을 업데이트하세요.\u{1e}" +
@@ -36674,15 +36751,28 @@ let ko_packed : String =
 "워크스페이스 키 보관함\u{1e}" +
 "이 워크스페이스의 공유 시크릿과 활성 권한\u{1e}" +
 "작업\u{1e}" +
+"보관\u{1e}" +
+"더 보기\u{1e}" +
+"대화 열기\u{1e}" +
+"고정\u{1e}" +
+"검색 지우기\u{1e}" +
+"제목, 요약, 스테이션, 멤버 검색\u{1e}" +
+"태그\u{1e}" +
+"보관 해제\u{1e}" +
+"고정 해제\u{1e}" +
 "상세 정보\u{1e}" +
 "추가\u{1e}" +
 "삭제\u{1e}" +
 "{n}개 더 있음\u{1e}" +
+"처리 필요 {n}\u{1e}" +
 "내용이 많아 나머지는 표시하지 않았어요\u{1e}" +
+"{n}명 병렬\u{1e}" +
 "{n}줄 더 보기\u{1e}" +
 "겹치는 구간\u{1e}" +
 "감소\u{1e}" +
 "증가\u{1e}" +
+"오늘\u{1e}" +
+"주제\u{1e}" +
 "자세히 보기\u{1e}" +
 "자세히 숨기기\u{1e}" +
 "다시 불러오기\u{1e}" +

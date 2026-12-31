@@ -1,9 +1,15 @@
-fn cl_manifest(views : String, caps : String) -> String {
-  "{\"schema\":1,\"id\":\"monoid.test.chat-list\",\"version\":\"0.1.0\",\"name\":\"Chat List\",\"summary\":\"Custom chat list\",\"abi\":\"monoid-plugin-v1\",\"apiVersions\":{\"views.chat_list\":\"v1alpha1\"},\"wasm\":{\"file\":\"plugin.wasm\",\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"profile\":\"core1+bulk+signext\"},\"contributes\":{\"views\":[" +
+fn cl_manifest_api(views : String, caps : String, api : String) -> String {
+  "{\"schema\":1,\"id\":\"monoid.test.chat-list\",\"version\":\"0.1.0\",\"name\":\"Chat List\",\"summary\":\"Custom chat list\",\"abi\":\"monoid-plugin-v1\",\"apiVersions\":{\"views.chat_list\":\"" +
+  api +
+  "\"},\"wasm\":{\"file\":\"plugin.wasm\",\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"profile\":\"core1+bulk+signext\"},\"contributes\":{\"views\":[" +
   views +
   "]},\"capabilities\":{" +
   caps +
   "}}"
+}
+
+fn cl_manifest(views : String, caps : String) -> String {
+  cl_manifest_api(views, caps, "v1alpha1")
 }
 
 let CL_VIEW : String = "{\"slot\":\"chat_list\",\"id\":\"status\",\"title\":\"状态分栏\",\"icon\":\"boxes\"}"
@@ -116,12 +122,16 @@ test "chat_list: effect_policy and effective_manifest enforce ui.actions grant a
   ck(check_effect(granted, OpClass::Ui, Effect::UiAction("chat.open", obj([("key", js("c1"))]))) is Ok(_), "granted ui.actions allows UiAction")
 }
 
-test "chat_list: Effect::UiQuery validation is fail-closed" {
+test "chat_list: Effect::UiQuery validation is fail-closed across v1alpha1 and v1alpha2" {
   let m = match parse_manifest(cl_manifest(CL_VIEW, "\"workspaceRead\":[\"chats.meta\"]")) {
     Ok(x) => x
     Err(xs) => panic("unexpected error: " + xs[0].message)
   }
-  let valid = obj([
+  let m2 = match parse_manifest(cl_manifest_api(CL_VIEW, "\"workspaceRead\":[\"chats.meta\"]", "v1alpha2")) {
+    Ok(x) => x
+    Err(xs) => panic("unexpected error: " + xs[0].message)
+  }
+  let valid_v1 = obj([
     ("scope", js("mine")),
     ("tags", Json::Arr([js("bug"), js("urgent")])),
     ("tagMode", js("all")),
@@ -132,30 +142,80 @@ test "chat_list: Effect::UiQuery validation is fail-closed" {
     ("limit", ji(50L)),
     ("cursor", Json::Null),
   ])
-  ck(check_effect(m, OpClass::Ui, Effect::UiQuery(valid)) is Ok(_), "valid ui_query accepted")
-  ck(check_ui_query_in_op(m, OP_UI_INIT, valid) is Ok(_), "ui_query allowed in OP_UI_INIT")
-  ck(check_ui_query_in_op(m, OP_UI_EVENT, valid) is Ok(_), "ui_query allowed in OP_UI_EVENT")
-  ck(check_ui_query_in_op(m, OP_UI_DATA, valid) is Err(_), "ui_query refused in OP_UI_DATA")
-  ck(check_effect(m, OpClass::Tool, Effect::UiQuery(obj([]))) is Err(_), "ui_query refused outside Ui")
-  ck(check_effect(m, OpClass::Ui, Effect::UiQuery(obj([("extra", ji(1L))]))) is Err(_), "unknown key refused")
-  ck(check_effect(m, OpClass::Ui, Effect::UiQuery(obj([("scope", js("other"))]))) is Err(_), "bad scope refused")
-  ck(check_effect(m, OpClass::Ui, Effect::UiQuery(obj([("tags", Json::Arr([]))]))) is Err(_), "empty tags refused")
-  ck(check_effect(m, OpClass::Ui, Effect::UiQuery(obj([("tags", Json::Arr([js("")]))]))) is Err(_), "empty tag string refused")
+  let valid = obj([
+    ("scope", js("mine")),
+    ("tags", Json::Arr([js("bug"), js("urgent")])),
+    ("tagMode", js("all")),
+    ("unread", Json::Bool(true)),
+    ("sinceMs", ji(100L)),
+    ("untilMs", ji(200L)),
+    ("timeOverlap", Json::Bool(true)),
+    ("mine", Json::Bool(true)),
+    ("needsHuman", Json::Bool(true)),
+    ("activeOnly", Json::Bool(true)),
+    ("people", Json::Arr([js("u1"), js("u2")])),
+    ("states", Json::Arr([js("need_human"), js("working")])),
+    ("stations", Json::Arr([js("st1")])),
+    ("sort", js("created")),
+    ("limit", ji(50L)),
+    ("cursor", Json::Null),
+  ])
+  // v1alpha1 remains strictly frozen: accepts v1 fields and rejects v1alpha2 fields.
+  ck(check_effect(m, OpClass::Ui, Effect::UiQuery(valid_v1)) is Ok(_), "v1alpha1 valid ui_query accepted")
+  ck(check_effect(m, OpClass::Ui, Effect::UiQuery(obj([("timeOverlap", Json::Bool(true))]))) is Err(_), "v1alpha1 refuses timeOverlap")
+  ck(check_effect(m, OpClass::Ui, Effect::UiQuery(obj([("mine", Json::Bool(true))]))) is Err(_), "v1alpha1 refuses mine")
+  ck(check_effect(m, OpClass::Ui, Effect::UiQuery(obj([("needsHuman", Json::Bool(true))]))) is Err(_), "v1alpha1 refuses needsHuman")
+  ck(check_effect(m, OpClass::Ui, Effect::UiQuery(obj([("activeOnly", Json::Bool(true))]))) is Err(_), "v1alpha1 refuses activeOnly")
+  ck(check_effect(m, OpClass::Ui, Effect::UiQuery(obj([("people", Json::Arr([js("u1")]))]))) is Err(_), "v1alpha1 refuses people")
+  ck(check_effect(m, OpClass::Ui, Effect::UiQuery(obj([("states", Json::Arr([js("working")]))]))) is Err(_), "v1alpha1 refuses states")
+  ck(check_effect(m, OpClass::Ui, Effect::UiQuery(obj([("stations", Json::Arr([js("st1")]))]))) is Err(_), "v1alpha1 refuses stations")
+  // v1alpha2 accepts both v1 and v2 fields and rejects bad types.
+  ck(check_effect(m2, OpClass::Ui, Effect::UiQuery(valid)) is Ok(_), "v1alpha2 valid ui_query accepted")
+  ck(check_ui_query_in_op(m2, OP_UI_INIT, valid) is Ok(_), "ui_query allowed in OP_UI_INIT")
+  ck(check_ui_query_in_op(m2, OP_UI_EVENT, valid) is Ok(_), "ui_query allowed in OP_UI_EVENT")
+  ck(check_ui_query_in_op(m2, OP_UI_DATA, valid) is Err(_), "ui_query refused in OP_UI_DATA")
+  ck(check_effect(m2, OpClass::Tool, Effect::UiQuery(obj([]))) is Err(_), "ui_query refused outside Ui")
+  ck(check_effect(m2, OpClass::Ui, Effect::UiQuery(obj([("extra", ji(1L))]))) is Err(_), "unknown key refused")
+  ck(check_effect(m2, OpClass::Ui, Effect::UiQuery(obj([("scope", js("other"))]))) is Err(_), "bad scope refused")
+  ck(check_effect(m2, OpClass::Ui, Effect::UiQuery(obj([("tags", Json::Arr([]))]))) is Err(_), "empty tags refused")
+  ck(check_effect(m2, OpClass::Ui, Effect::UiQuery(obj([("tags", Json::Arr([js("")]))]))) is Err(_), "empty tag string refused")
   let too_many : Array[Json] = []
   for i in 0..<17 {
     too_many.push(js("t" + i.to_string()))
   }
-  ck(check_effect(m, OpClass::Ui, Effect::UiQuery(obj([("tags", Json::Arr(too_many))]))) is Err(_), "17 tags refused")
-  ck(check_effect(m, OpClass::Ui, Effect::UiQuery(obj([("tagMode", js("xor"))]))) is Err(_), "bad tagMode refused")
-  ck(check_effect(m, OpClass::Ui, Effect::UiQuery(obj([("unread", js("yes"))]))) is Err(_), "bad unread refused")
-  ck(check_effect(m, OpClass::Ui, Effect::UiQuery(obj([("sinceMs", ji(-1L))]))) is Err(_), "negative sinceMs refused")
-  ck(check_effect(m, OpClass::Ui, Effect::UiQuery(obj([("untilMs", ji(-5L))]))) is Err(_), "negative untilMs refused")
-  ck(check_effect(m, OpClass::Ui, Effect::UiQuery(obj([("sinceMs", ji(300L)), ("untilMs", ji(200L))]))) is Err(_), "sinceMs > untilMs refused")
-  ck(check_effect(m, OpClass::Ui, Effect::UiQuery(obj([("sort", js("alpha"))]))) is Err(_), "bad sort refused")
-  ck(check_effect(m, OpClass::Ui, Effect::UiQuery(obj([("limit", ji(0L))]))) is Err(_), "limit 0 refused")
-  ck(check_effect(m, OpClass::Ui, Effect::UiQuery(obj([("limit", ji((CHAT_LIST_WINDOW_MAX_CHATS + 1).to_int64()))]))) is Err(_), "limit > max refused")
-  ck(check_effect(m, OpClass::Ui, Effect::UiQuery(obj([("cursor", ji(1L))]))) is Err(_), "non-string cursor refused")
-  ck(check_effect(m, OpClass::Ui, Effect::UiQuery(Json::Arr([]))) is Err(_), "non-object query refused")
+  ck(check_effect(m2, OpClass::Ui, Effect::UiQuery(obj([("tags", Json::Arr(too_many))]))) is Err(_), "17 tags refused")
+  ck(check_effect(m2, OpClass::Ui, Effect::UiQuery(obj([("tagMode", js("xor"))]))) is Err(_), "bad tagMode refused")
+  ck(check_effect(m2, OpClass::Ui, Effect::UiQuery(obj([("unread", js("yes"))]))) is Err(_), "bad unread refused")
+  ck(check_effect(m2, OpClass::Ui, Effect::UiQuery(obj([("sinceMs", ji(-1L))]))) is Err(_), "negative sinceMs refused")
+  ck(check_effect(m2, OpClass::Ui, Effect::UiQuery(obj([("untilMs", ji(-5L))]))) is Err(_), "negative untilMs refused")
+  ck(check_effect(m2, OpClass::Ui, Effect::UiQuery(obj([("timeOverlap", js("yes"))]))) is Err(_), "bad timeOverlap refused")
+  ck(check_effect(m2, OpClass::Ui, Effect::UiQuery(obj([("mine", js("yes"))]))) is Err(_), "bad mine refused")
+  ck(check_effect(m2, OpClass::Ui, Effect::UiQuery(obj([("scope", js("archived")), ("mine", Json::Bool(true))]))) is Ok(_), "v1alpha2 archived + mine accepted")
+  ck(check_effect(m2, OpClass::Ui, Effect::UiQuery(obj([("needsHuman", js("yes"))]))) is Err(_), "bad needsHuman refused")
+  ck(check_effect(m2, OpClass::Ui, Effect::UiQuery(obj([("activeOnly", js("yes"))]))) is Err(_), "bad activeOnly refused")
+  ck(check_effect(m2, OpClass::Ui, Effect::UiQuery(obj([("people", Json::Arr([]))]))) is Err(_), "empty people refused")
+  ck(check_effect(m2, OpClass::Ui, Effect::UiQuery(obj([("people", Json::Arr([js("")]))]))) is Err(_), "empty person refused")
+  ck(check_effect(m2, OpClass::Ui, Effect::UiQuery(obj([("people", Json::Arr(too_many))]))) is Err(_), "17 people refused")
+  ck(check_effect(m2, OpClass::Ui, Effect::UiQuery(obj([("states", Json::Arr([]))]))) is Err(_), "empty states refused")
+  ck(check_effect(m2, OpClass::Ui, Effect::UiQuery(obj([("states", Json::Arr([js("bogus")]))]))) is Err(_), "bad state refused")
+  let too_many_states : Array[Json] = []
+  for _ in 0..<9 {
+    too_many_states.push(js("working"))
+  }
+  ck(check_effect(m2, OpClass::Ui, Effect::UiQuery(obj([("states", Json::Arr(too_many_states))]))) is Err(_), "9 states refused")
+  ck(check_effect(m2, OpClass::Ui, Effect::UiQuery(obj([("stations", Json::Arr([]))]))) is Err(_), "empty stations refused")
+  ck(check_effect(m2, OpClass::Ui, Effect::UiQuery(obj([("stations", Json::Arr([js("")]))]))) is Err(_), "empty station refused")
+  ck(check_effect(m2, OpClass::Ui, Effect::UiQuery(obj([("stations", Json::Arr(too_many))]))) is Err(_), "17 stations refused")
+  ck(check_effect(m2, OpClass::Ui, Effect::UiQuery(obj([("sinceMs", ji(300L)), ("untilMs", ji(200L))]))) is Err(_), "sinceMs > untilMs refused")
+  ck(check_effect(m2, OpClass::Ui, Effect::UiQuery(obj([("sort", js("alpha"))]))) is Err(_), "bad sort refused")
+  ck(check_effect(m2, OpClass::Ui, Effect::UiQuery(obj([("limit", ji(0L))]))) is Err(_), "limit 0 refused")
+  ck(check_effect(m2, OpClass::Ui, Effect::UiQuery(obj([("limit", ji((CHAT_LIST_WINDOW_MAX_CHATS + 1).to_int64()))]))) is Err(_), "limit > max refused")
+  ck(check_effect(m2, OpClass::Ui, Effect::UiQuery(obj([("cursor", ji(1L))]))) is Err(_), "non-string cursor refused")
+  ck(check_effect(m2, OpClass::Ui, Effect::UiQuery(Json::Arr([]))) is Err(_), "non-object query refused")
+  ck(compat_text(check_point_api(m, "views.chat_list", true)) == "ok v1alpha1", "host accepts v1alpha1 chat_list")
+  ck(compat_text(check_point_api(m2, "views.chat_list", true)) == "ok v1alpha2", "host accepts v1alpha2 chat_list")
+  let old_host = [SurfaceApiSupport::{ major: 1L, max_minor: 0L, stage: ApiStage::Alpha, pre: 1L }]
+  ck(compat_text(check_surface_api(m2, "views.chat_list", old_host, true)) == "host_too_old views.chat_list v1alpha2 [v1alpha1]", "v1alpha1-only host rejects v1alpha2")
 }
 
 test "chat_list: parse_json_bounded_array aborts at max+1 and respects strings/nesting/escapes/dups" {

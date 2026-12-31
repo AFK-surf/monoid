@@ -1,0 +1,1054 @@
+import "codec"
+import "collections"
+import "settings"
+import "sfapp"
+import "sfbase"
+import "sffixture"
+import "ui"
+import "utf16"
+
+fn r2_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("plugin_team_views_r2_test: " + msg)
+  }
+}
+
+fn r2_tick(t : ui::Tester) -> Unit {
+  t.run_for(ui::move_most_ms)
+  t.run_for(ui::move_most_ms)
+}
+
+fn r2_said(t : ui::Tester) -> String {
+  collections::arr_map(t.words(), fn(w) { w.0 }).join(" | ")
+}
+
+fn r2_shot_overlay(width : Double, platform : Int, filter : Bool, after_parallel : Bool) -> Unit {
+  let base = sffixture::fixture("plugin-view-team-views")
+  sfapp::new_run()
+  sfbase::plugin_views_clear()
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, base) }, tree=sfapp::app_tree(base), w=width, h=844.0, platform=platform, scale=3.0, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_team_views_r2_test.pion:1@stillfail")
+  t.draw()
+  sfapp::open_fixture_over("plugin-view-team-views", base)
+  t.draw()
+  r2_tick(t)
+  r2_must(t.find("2 人并行") is Some(_), "screen not ready: " + r2_said(t))
+  if after_parallel {
+    t.tap_text("2 人并行")
+    r2_tick(t)
+    r2_must(t.find("并行: #release") is Some(_), "parallel chip did not activate")
+  }
+  let x = width - (if filter { 62.5 } else { 27.5 })
+  let y = 83.0
+  let target = if filter { "仅已归档" } else { "显示空组" }
+  t.tap(x, y)
+  r2_tick(t)
+  r2_must(t.find(target) is Some(_), "popover missing " + target + " on w=" + width.to_string() + " p=" + platform.to_string() + ": " + r2_said(t))
+  if filter {
+    // Verify popover supports touch/wheel scrolling without nested page list panic
+    t.wheel(width * 0.5, 320.0, 400.0)
+    r2_tick(t)
+    r2_must(t.find("仅待处理") is Some(_), "compact filter popover exposes waiting entry")
+  }
+  let v = sfbase::plugin_view_of("ws1", "builtin", "monoid.team-views", "team_board", explicit=true)
+  // Tap outside on both left margin (x=10, y=300) and below cards/panel (x=200, y=620) must close without click-through.
+  t.tap(10.0, 300.0)
+  r2_tick(t)
+  r2_must(v.store.chat_ui.open_popover.untracked() == "", "left-margin outside tap did not close popover on w=" + width.to_string() + " p=" + platform.to_string())
+  r2_must(v.selected_chat.untracked() == "", "left-margin outside tap must not click through to open a chat")
+  // Reopen and verify tapping below content/panel (y=620) also dismisses cleanly.
+  t.tap(x, y)
+  r2_tick(t)
+  r2_must(v.store.chat_ui.open_popover.untracked() != "", "popover did not reopen on w=" + width.to_string() + " p=" + platform.to_string())
+  t.tap(200.0, 620.0)
+  r2_tick(t)
+  r2_must(v.store.chat_ui.open_popover.untracked() == "", "below-panel outside tap (y=620) did not close popover on w=" + width.to_string() + " p=" + platform.to_string())
+  r2_must(v.selected_chat.untracked() == "", "below-panel outside tap must not click through to open a chat")
+  sfbase::plugin_views_clear()
+}
+
+test "plugins built in: r2shot compact filter and display overlays open, scroll, and close without panic (platform 0/1/2, 360/390)" {
+  r2_shot_overlay(390.0, 0, true, false)
+  r2_shot_overlay(390.0, 0, false, false)
+  r2_shot_overlay(390.0, 1, true, false)
+  r2_shot_overlay(390.0, 1, false, false)
+  r2_shot_overlay(390.0, 2, true, false)
+  r2_shot_overlay(390.0, 2, false, false)
+  r2_shot_overlay(360.0, 2, true, false)
+  r2_shot_overlay(360.0, 2, false, false)
+  r2_shot_overlay(390.0, 2, true, true)
+}
+
+fn r2_reflow(width : Double, resize : Bool, click : String) -> Unit {
+  let base = sffixture::fixture("plugin-view-team-views")
+  sfapp::new_run()
+  sfbase::plugin_views_clear()
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, base) }, tree=sfapp::app_tree(base), w=width, h=844.0, platform=2, scale=3.0, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_team_views_r2_test.pion:1@stillfail")
+  t.draw()
+  sfapp::open_fixture_over("plugin-view-team-views", base)
+  t.draw()
+  r2_tick(t)
+  if resize {
+    if width < 500.0 {
+      t.resize(1280.0, 844.0)
+      r2_tick(t)
+    }
+    t.resize(390.0, 844.0)
+    r2_tick(t)
+  }
+  let v = sfbase::plugin_view_of("ws1", "builtin", "monoid.team-views", "team_board", explicit=true)
+  r2_must(v.host_layout_w.untracked() == 0, "host_layout_w leaked after resize to 390: " + v.host_layout_w.untracked().to_string())
+  r2_must(t.find("显示") is Option::None && t.find("待处理 2") is Option::None, "stale desktop toolbar after shrinking to 390: " + r2_said(t))
+  if click != "" {
+    t.tap(if click == "筛选" { 327.5 } else { 362.5 }, 83.0)
+    r2_tick(t)
+    r2_must(v.store.chat_ui.open_popover.untracked() != "", "failed to open " + click + " after resize")
+  }
+  sfbase::plugin_views_clear()
+}
+
+test "plugins built in: r2rot host_layout_w resets across 1280->390 and 390->1280->390 matching cold start 390" {
+  r2_reflow(390.0, false, "")
+  r2_reflow(1280.0, true, "")
+  r2_reflow(390.0, true, "")
+  r2_reflow(1280.0, true, "筛选")
+  r2_reflow(1280.0, true, "显示")
+}
+
+test "plugins built in: R2 display groupBy persists to list, sortBy resets cursor, gantt blank week roundtrip & search counts" {
+  let prev_clock = sfbase::plugin_view_clock.v
+  let base = sffixture::fixture("plugin-view-team-views")
+  sfapp::new_run()
+  sfbase::plugin_views_clear()
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, base) }, tree=sfapp::app_tree(base), w=1280.0, h=860.0, platform=0, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_team_views_r2_test.pion:1@stillfail")
+  t.draw()
+  sfapp::open_fixture_over("plugin-view-team-views", base)
+  t.draw()
+  r2_tick(t)
+  let v = sfbase::plugin_view_of("ws1", "builtin", "monoid.team-views", "team_board", explicit=true)
+  let q_text = fn() -> String {
+    let (_, p) = sfbase::plugin_chat_list_data_asked(v, max_bytes=16384)
+    codec::Json::Object(p).stringify()
+  }
+
+  // P1 #2: Display -> 成员 updates plugin_view_value("groupBy") and persists when switching to 列表
+  t.tap_text("显示")
+  r2_tick(t)
+  t.tap_text("成员")
+  r2_tick(t)
+  r2_must(sfbase::plugin_view_value(v, "groupBy").stringify().contains("person"), "groupBy value must be person, got " + sfbase::plugin_view_value(v, "groupBy").stringify())
+  t.key(ui::key_escape)
+  r2_tick(t)
+  t.tap_text("列表")
+  r2_tick(t)
+  r2_must(t.find("Lin") is Some(_) && t.find("Kai") is Some(_), "list view kept person grouping: " + r2_said(t))
+  r2_must(t.find("#release") is Some(_), "tag pill still shown on row")
+  // Switch back to tag grouping and board
+  t.tap_text("显示")
+  r2_tick(t)
+  t.tap_text("话题")
+  r2_tick(t)
+  t.tap_text("创建时间")
+  r2_tick(t)
+  r2_must(q_text().contains("\"sort\":\"created\""), "sortBy=created sends sort=created query: " + q_text())
+  t.key(ui::key_escape)
+  r2_tick(t)
+  t.tap_text("看板")
+  r2_tick(t)
+
+  // P1 #3: Enter timeline -> emits timeOverlap query; step to blank week -> empty kb_order; exit to board -> clears date range and restores 6 chats
+  t.tap_text("时间线")
+  r2_tick(t)
+  let q_tl = q_text()
+  r2_must(q_tl.contains("\"timeOverlap\":true") && q_tl.contains("\"sinceMs\":"), "entering gantt emits timeOverlap query: " + q_tl)
+  // P1 #4: Timeline search recomputes group counts and hides non-matching groups
+  t.tap_text("搜索")
+  r2_tick(t)
+  t.type_text("发布清单")
+  r2_tick(t)
+  r2_must(t.find("整理发布清单") is Some(_) && t.find("#android") is Option::None && t.find("#bug") is Option::None && t.find("待处理 0") is Some(_), "timeline search hides unmatched groups and updates waiting: " + r2_said(t))
+  let mut close_s : Option[(Double, Double)] = Option::None
+  for w in t.words() {
+    if w.0 == "搜索" { close_s = Some((w.1, w.2)) }
+  }
+  match close_s {
+    Some((sx, sy)) => t.tap(sx, sy)
+    Option::None => panic("plugin_team_views_r2_test: 搜索 toolbar button missing")
+  }
+  r2_tick(t)
+  // Step right to next blank week (09/26 - 10/02)
+  match t.find("今天") {
+    Some((tx, ty)) => t.tap(tx + 44.0, ty)
+    Option::None => panic("今天 button missing in timeline")
+  }
+  r2_tick(t)
+  r2_must(t.find("当前时间窗暂无对话") is Some(_), "blank week empty state visible: " + r2_said(t))
+  r2_must(v.store.chat_ui.kb_order.length() == 0, "blank week clears kb_order")
+  t.key(ui::key_of_char('j'))
+  t.key(ui::key_enter)
+  r2_tick(t)
+  r2_must(v.selected_chat.untracked() == "", "Enter on blank week opens nothing")
+  t.tap_text("看板")
+  r2_tick(t)
+  let q_back = q_text()
+  r2_must(!q_back.contains("\"sinceMs\"") && !q_back.contains("\"timeOverlap\""), "leaving gantt clears date query: " + q_back)
+  r2_must(t.find("整理发布清单") is Some(_) && t.find("首页的列表改成按天分组") is Some(_), "returning to board from blank week restores chats: " + r2_said(t))
+  sfbase::plugin_view_clock.v = prev_clock
+  sfbase::plugin_views_clear()
+}
+
+test "plugins built in: R2 100-chat SQLite-shaped summary surfaces cross-page parallel alert & needsHuman pushdown" {
+  let prev_clock = sfbase::plugin_view_clock.v
+  sfbase::plugin_view_clock.v = fn() { 1_790_344_800_000L }
+  let base = sffixture::fixture("settings-plugins")
+  let hr_base = 1790000000000.0
+  let mk_entry = fn(i : Int) -> (codec::Json, codec::Json, String, Array[String], Array[String]) {
+    let k = "t" + i.to_string()
+    let is_alpha = i == 0 || i == 99
+    let st = if i == 99 { "need_human" } else { "working" }
+    let pi = if i == 99 { 1 } else { 0 }
+    let pname = if pi == 1 { "Kai" } else { "Lin" }
+    let tags = if is_alpha { ["alpha"] } else { ["beta"] }
+    let t_idxs = if is_alpha { [codec::Json::Number(0.0, Option::None)] } else { [codec::Json::Number(1.0, Option::None)] }
+    let meta = settings::obj([
+      ("k", settings::str("ws1/st1/" + k)),
+      ("s", codec::Json::Number(0.0, Option::None)),
+      ("st", settings::str(st)),
+      ("p", codec::Json::Array([codec::Json::Number(pi.to_double(), Option::None)])),
+      ("t", codec::Json::Array(t_idxs)),
+      ("ca", codec::Json::Number(hr_base + i.to_double() * 1000.0, Option::None)),
+      ("at", codec::Json::Number(hr_base + 86400000.0 + (100 - i).to_double() * 1000.0, Option::None)),
+      ("u", codec::Json::False),
+      ("m", codec::Json::True),
+      ("pin", codec::Json::False),
+    ])
+    let hrow = settings::obj([
+      ("station", settings::str("ws1/st1")),
+      ("stationName", settings::str("Willow")),
+      ("id", settings::str(k)),
+      ("session", settings::str(k)),
+      ("title", settings::str("Task " + i.to_string())),
+      ("agents", codec::Json::Array([])),
+      ("state", settings::str(if st == "need_human" { "idle" } else { "run" })),
+      ("stateLead", settings::str(if st == "need_human" { "need" } else { "" })),
+      ("tone", settings::str(if st == "need_human" { "wait" } else { "busy" })),
+      ("unread", codec::Json::False),
+      ("pinned", codec::Json::False),
+      ("archived", codec::Json::False),
+      ("tags", codec::Json::Array(collections::arr_map(tags, settings::str))),
+      ("peopleText", settings::str(pname)),
+      ("people", codec::Json::Array([settings::obj([("id", settings::str("u" + pi.to_string())), ("shown", settings::obj([("name", settings::str(pname)), ("mine", codec::Json::False)]))])])),
+      ("time", settings::obj([("lastActiveAt", settings::obj([("ago", settings::str("1m")), ("full", settings::str("1m"))]))])),
+    ])
+    (meta, hrow, st, tags, [pname])
+  }
+  let all : Array[(codec::Json, codec::Json, String, Array[String], Array[String])] = []
+  for i in 0..<100 { all.push(mk_entry(i)) }
+  let src100 : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "chatListPluginData" {
+      let q = settings::field(Some(codec::Json::Object(params)), "query")
+      let q_nh = settings::flag(q, "needsHuman")
+      let q_tags : Array[String] = []
+      for qt in settings::items(q, "tags") {
+        if qt is codec::Json::String(s) && s != "" { q_tags.push(s) }
+      }
+      let q_cur = settings::text(q, "cursor")
+      let filtered : Array[(codec::Json, codec::Json, String, Array[String], Array[String])] = []
+      for e in all {
+        if q_nh && e.2 != "need_human" { continue }
+        if q_tags.length() > 0 {
+          let mut hit = false
+          for qt in q_tags { if e.3.contains(qt) { hit = true } }
+          if !hit { continue }
+        }
+        filtered.push(e)
+      }
+      let start = if q_cur == "c1:00000000:1:71" { 71 } else { 0 }
+      let end = if start + 71 < filtered.length() { start + 71 } else { filtered.length() }
+      let cs : Array[codec::Json] = []
+      let hs : Array[codec::Json] = []
+      for idx in start..<end { cs.push(filtered[idx].0); hs.push(filtered[idx].1) }
+      let page_fs : Array[(String, codec::Json)] = [
+        ("total", codec::Json::Number(filtered.length().to_double(), Option::None)),
+        ("truncated", if end < filtered.length() { codec::Json::True } else { codec::Json::False }),
+      ]
+      if end < filtered.length() { page_fs.push(("cursor", settings::str("c1:00000000:1:71"))) }
+      let summary = settings::obj([
+        ("needsHuman", codec::Json::Number(1.0, Option::None)),
+        ("parallelTags", codec::Json::Array([
+          settings::obj([("tag", settings::str("alpha")), ("people", codec::Json::Number(2.0, Option::None)), ("chats", codec::Json::Number(2.0, Option::None))]),
+        ])),
+      ])
+      return sfbase::Topic::{
+        value: Some(settings::obj([
+          ("stations", codec::Json::Array([settings::obj([("id", settings::str("st1")), ("name", settings::str("Willow"))])])),
+          ("people", codec::Json::Array([
+            settings::obj([("id", settings::str("u0")), ("name", settings::str("Lin"))]),
+            settings::obj([("id", settings::str("u1")), ("name", settings::str("Kai"))]),
+          ])),
+          ("tags", codec::Json::Array([settings::str("alpha"), settings::str("beta")])),
+          ("folders", codec::Json::Array([])),
+          ("chats", codec::Json::Array(cs)),
+          ("hostRows", codec::Json::Array(hs)),
+          ("page", settings::obj(page_fs)),
+          ("policy", settings::obj([("mineOnly", codec::Json::False), ("canWrite", codec::Json::True)])),
+          ("summary", summary),
+        ])),
+        error: Option::None,
+        version: 1,
+      }
+    }
+    (base.topic_read)(name, params)
+  } }
+  sfapp::new_run()
+  sfbase::plugin_views_clear()
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src100) }, tree=sfapp::app_tree(src100), w=1280.0, h=860.0, platform=0, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_team_views_r2_test.pion:1@stillfail")
+  t.draw()
+  sfapp::open_fixture_over("settings-plugins", src100)
+  t.draw()
+  r2_tick(t)
+  sfbase::go_place("plugin:builtin/monoid.team-views/team_board")
+  t.draw()
+  r2_tick(t)
+  r2_must(t.find("待处理 1") is Some(_) && t.find("2 人并行") is Some(_), "100-chat page 1 shows cross-page alert and waiting: " + r2_said(t))
+  // Page 2 (talk40..talk70, neither Task 0 nor Task 99) must still show cross-page 待处理 1 and 2 人并行
+  t.tap_text("下一页")
+  r2_tick(t)
+  r2_must(t.find("Task 40") is Some(_) && t.find("Task 0") is Option::None && t.find("Task 99") is Option::None, "100-chat page 2 shows middle slice: " + r2_said(t))
+  r2_must(t.find("待处理 1") is Some(_) && t.find("2 人并行") is Some(_), "100-chat page 2 keeps cross-page alert and waiting: " + r2_said(t))
+  // Click 待处理 1 -> SQLite pushdown returns Task 99
+  t.tap_text("待处理 1")
+  r2_tick(t)
+  r2_must(t.find("Task 99") is Some(_) && t.find("Task 0") is Option::None, "waiting pushdown shows Task 99: " + r2_said(t))
+  t.tap_text("清除")
+  r2_tick(t)
+  // Click 2 人并行 -> SQLite tag pushdown returns BOTH Task 0 and Task 99
+  t.tap_text("2 人并行")
+  r2_tick(t)
+  r2_must(t.find("Task 0") is Some(_) && t.find("Task 99") is Some(_), "parallel pushdown surfaces both Task 0 and Task 99: " + r2_said(t))
+  sfbase::plugin_view_clock.v = prev_clock
+  sfbase::plugin_views_clear()
+}
+
+test "plugins built in: R2 narrow 510pt active column keyboard Enter, desktop J scroll-into-view, tag toggle, stop clears chat_slot" {
+  let prev_clock = sfbase::plugin_view_clock.v
+  let base = sffixture::fixture("plugin-view-team-views")
+  sfapp::new_run()
+  sfbase::plugin_views_clear()
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, base) }, tree=sfapp::app_tree(base), w=510.0, h=844.0, platform=0, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_team_views_r2_test.pion:1@stillfail")
+  t.draw()
+  sfapp::open_fixture_over("plugin-view-team-views", base)
+  t.draw()
+  r2_tick(t)
+  let v = sfbase::plugin_view_of("ws1", "builtin", "monoid.team-views", "team_board", explicit=true)
+  // Switch narrow column from #release to #android, then J + Enter must open c2 (in #android), not hidden c1
+  t.tap_text("#android")
+  r2_tick(t)
+  t.key(ui::key_of_char('j'))
+  t.key(ui::key_enter)
+  r2_tick(t)
+  r2_must(v.selected_chat.untracked() == "ws1/st1/s-c2", "510pt #android J+Enter opened " + v.selected_chat.untracked())
+  t.back()
+  r2_tick(t)
+
+  // Real right-click tag toggle: toggle #release on c2 (1 -> 2 -> 1)
+  let (cx, cy) = match t.find("首页的列表改成按天分组") {
+    Some(p) => p
+    Option::None => panic("c2 missing in #android")
+  }
+  t.right_click(cx, cy)
+  r2_tick(t)
+  // Pick the #release menu item (below card center), not the #release column tab above it.
+  let mut menu_rel : Option[(Double, Double)] = Option::None
+  for w in t.words() {
+    if w.0 == "#release" && w.2 > cy {
+      menu_rel = Some((w.1, w.2))
+    }
+  }
+  let (mx, my) = match menu_rel {
+    Some(p) => p
+    Option::None => panic("menu missing #release below cy=" + cy.to_string() + "; words=" + r2_said(t))
+  }
+  t.tap(mx, my)
+  r2_tick(t)
+  // Close the stays_open menu before switching to the #release column tab
+  t.key(ui::key_escape)
+  r2_tick(t)
+  // After adding #release to c2, switch to #release column tab (above card center)
+  let mut tab_rel : Option[(Double, Double)] = Option::None
+  for w in t.words() {
+    if w.0 == "#release" && w.2 < cy {
+      tab_rel = Some((w.1, w.2))
+    }
+  }
+  let (tx, ty) = match tab_rel {
+    Some(p) => p
+    Option::None => panic("column tab #release missing above cy=" + cy.to_string() + "; words=" + r2_said(t))
+  }
+  t.tap(tx, ty)
+  r2_tick(t)
+  r2_must(t.find("首页的列表改成按天分组") is Some(_), "adding #release moved c2 into #release")
+  let (rx, ry) = match t.find("首页的列表改成按天分组") {
+    Some(p) => p
+    Option::None => panic("c2 missing in #release")
+  }
+  t.right_click(rx, ry)
+  r2_tick(t)
+  let mut menu_rel2 : Option[(Double, Double)] = Option::None
+  for w in t.words() {
+    if w.0 == "#release" && w.2 > ry {
+      menu_rel2 = Some((w.1, w.2))
+    }
+  }
+  let (mx2, my2) = match menu_rel2 {
+    Some(p) => p
+    Option::None => panic("menu missing #release below ry=" + ry.to_string() + "; words=" + r2_said(t))
+  }
+  t.tap(mx2, my2)
+  r2_tick(t)
+  t.key(ui::key_escape)
+  r2_tick(t)
+  r2_must(t.find("首页的列表改成按天分组") is Option::None, "removing #release dropped c2 from #release")
+
+  // P1 #7: stop + clear drops chat_slot and on_event completely
+  sfbase::plugin_view_stop(v, "disabled")
+  sfbase::plugin_views_clear()
+  r2_must(v.store.chat_slot is Option::None && v.store.on_event is Option::None, "stop+clear must null store.chat_slot and store.on_event")
+
+  // P1 #6: desktop 844pt J scrolls talk22 into viewport on 30-chat list
+  let chats30 : Array[codec::Json] = []
+  let hrows30 : Array[codec::Json] = []
+  let hr_base = 1790000000000.0
+  for i in 0..<30 {
+    let k = "talk" + i.to_string()
+    let at = hr_base + (30 - i).to_double() * 1000.0
+    chats30.push(settings::obj([
+      ("k", settings::str("ws1/st1/" + k)), ("s", codec::Json::Number(0.0, Option::None)),
+      ("st", settings::str("working")), ("p", codec::Json::Array([codec::Json::Number(0.0, Option::None)])),
+      ("t", codec::Json::Array([codec::Json::Number(0.0, Option::None)])),
+      ("ca", codec::Json::Number(hr_base, Option::None)), ("at", codec::Json::Number(at, Option::None)),
+      ("u", codec::Json::False), ("m", codec::Json::True), ("pin", codec::Json::False),
+    ]))
+    hrows30.push(settings::obj([
+      ("station", settings::str("ws1/st1")),
+      ("stationName", settings::str("Willow")), ("id", settings::str(k)), ("session", settings::str(k)),
+      ("title", settings::str("TalkItem" + i.to_string())), ("agents", codec::Json::Array([])), ("state", settings::str("run")),
+      ("tone", settings::str("busy")),
+      ("unread", codec::Json::False), ("pinned", codec::Json::False), ("archived", codec::Json::False),
+      ("tags", codec::Json::Array([settings::str("release")])), ("peopleText", settings::str("Lin")),
+      ("people", codec::Json::Array([settings::obj([("id", settings::str("u0")), ("shown", settings::obj([("name", settings::str("Lin")), ("mine", codec::Json::False)]))])])),
+      ("time", settings::obj([("lastActiveAt", settings::obj([("ago", settings::str("1m")), ("full", settings::str("1m"))]))])),
+    ]))
+  }
+  let base30 = sffixture::fixture("settings-plugins")
+  let src30 : sfbase::Source = sfbase::Source::{ ..base30, topic_read: fn(name, params) {
+    if name == "chatListPluginData" {
+      return sfbase::Topic::{
+        value: Some(settings::obj([
+          ("stations", codec::Json::Array([settings::obj([("id", settings::str("st1")), ("name", settings::str("Willow"))])])),
+          ("people", codec::Json::Array([settings::obj([("id", settings::str("u0")), ("name", settings::str("Lin"))])])),
+          ("tags", codec::Json::Array([settings::str("release")])), ("folders", codec::Json::Array([])),
+          ("chats", codec::Json::Array(chats30)), ("hostRows", codec::Json::Array(hrows30)),
+          ("page", settings::obj([("total", codec::Json::Number(30.0, Option::None)), ("truncated", codec::Json::False)])),
+          ("policy", settings::obj([("mineOnly", codec::Json::False), ("canWrite", codec::Json::True)])),
+        ])),
+        error: Option::None, version: 1,
+      }
+    }
+    (base30.topic_read)(name, params)
+  } }
+  sfapp::new_run()
+  sfbase::plugin_views_clear()
+  let t30 = ui::Tester::new(fn(c) { sfapp::view(c, src30) }, tree=sfapp::app_tree(src30), w=1280.0, h=844.0, platform=0, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_team_views_r2_test.pion:1@stillfail")
+  t30.draw()
+  sfapp::open_fixture_over("settings-plugins", src30)
+  t30.draw()
+  r2_tick(t30)
+  sfbase::go_place("plugin:builtin/monoid.team-views/team_board")
+  t30.draw()
+  r2_tick(t30)
+  t30.tap_text("列表")
+  r2_tick(t30)
+  for _ in 0..<23 {
+    t30.key(ui::key_of_char('j'))
+  }
+  r2_tick(t30)
+  match t30.find("TalkItem22") {
+    Some((_, y)) => r2_must(y >= 0.0 && y <= 844.0, "TalkItem22 scrolled into 844pt viewport, got y=" + y.to_string())
+    Option::None => panic("TalkItem22 not visible after 23 J presses: " + r2_said(t30))
+  }
+  sfbase::plugin_view_clock.v = prev_clock
+  sfbase::plugin_views_clear()
+}
+
+test "plugins built in: R3 dense same-tag activeOnly, 401-row summary without fake 0, and cross-page mock fallback search" {
+  let prev_clock = sfbase::plugin_view_clock.v
+  sfbase::plugin_view_clock.v = fn() { 1_790_344_800_000L }
+  let base = sffixture::fixture("settings-plugins")
+  let hr_base = 1790000000000.0
+  // 1. Dense 100 #alpha chats: first 71 done, only 90 (working) and 99 (need_human) active.
+  let mk_dense = fn(i : Int) -> (codec::Json, codec::Json, String) {
+    let k = "d" + i.to_string()
+    let st = if i == 99 { "need_human" } else if i == 90 { "working" } else { "done" }
+    let pi = if i == 99 { 1 } else { 0 }
+    let pname = if pi == 1 { "Kai" } else { "Lin" }
+    let meta = settings::obj([
+      ("k", settings::str("ws1/st1/" + k)), ("s", codec::Json::Number(0.0, Option::None)),
+      ("st", settings::str(st)), ("p", codec::Json::Array([codec::Json::Number(pi.to_double(), Option::None)])),
+      ("t", codec::Json::Array([codec::Json::Number(0.0, Option::None)])),
+      ("ca", codec::Json::Number(hr_base + i.to_double() * 1000.0, Option::None)),
+      ("at", codec::Json::Number(hr_base + 86400000.0 + (100 - i).to_double() * 1000.0, Option::None)),
+      ("u", codec::Json::False), ("m", codec::Json::True), ("pin", codec::Json::False),
+    ])
+    let hrow = settings::obj([
+      ("station", settings::str("ws1/st1")),
+      ("stationName", settings::str("Willow")), ("id", settings::str(k)), ("session", settings::str(k)),
+      ("title", settings::str("Dense " + i.to_string())), ("agents", codec::Json::Array([])), ("state", settings::str(if st == "need_human" { "idle" } else if st == "working" { "run" } else { "done" })),
+      ("stateLead", settings::str(if st == "need_human" { "need" } else { "" })),
+      ("tone", settings::str(if st == "need_human" { "wait" } else if st == "working" { "busy" } else { "" })),
+      ("unread", codec::Json::False), ("pinned", codec::Json::False), ("archived", codec::Json::False),
+      ("tags", codec::Json::Array([settings::str("alpha")])), ("peopleText", settings::str(pname)),
+      ("people", codec::Json::Array([settings::obj([("id", settings::str("u" + pi.to_string())), ("shown", settings::obj([("name", settings::str(pname)), ("mine", codec::Json::False)]))])])),
+      ("time", settings::obj([("lastActiveAt", settings::obj([("ago", settings::str("1m")), ("full", settings::str("1m"))]))])),
+    ])
+    (meta, hrow, st)
+  }
+  let dense_all : Array[(codec::Json, codec::Json, String)] = []
+  for i in 0..<100 { dense_all.push(mk_dense(i)) }
+  let src_dense : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "chatListPluginData" {
+      let q = settings::field(Some(codec::Json::Object(params)), "query")
+      let q_ao = settings::flag(q, "activeOnly")
+      let q_cur = settings::text(q, "cursor")
+      let filtered : Array[(codec::Json, codec::Json, String)] = []
+      for e in dense_all {
+        if q_ao && !(e.2 == "working" || e.2 == "need_human" || e.2 == "waiting") { continue }
+        filtered.push(e)
+      }
+      let start = if q_cur == "c1:00000000:1:71" { 71 } else { 0 }
+      let end = if start + 71 < filtered.length() { start + 71 } else { filtered.length() }
+      let cs : Array[codec::Json] = []
+      let hs : Array[codec::Json] = []
+      for idx in start..<end { cs.push(filtered[idx].0); hs.push(filtered[idx].1) }
+      let pf : Array[(String, codec::Json)] = [
+        ("total", codec::Json::Number(filtered.length().to_double(), Option::None)),
+        ("truncated", if end < filtered.length() { codec::Json::True } else { codec::Json::False }),
+      ]
+      if end < filtered.length() { pf.push(("cursor", settings::str("c1:00000000:1:71"))) }
+      return sfbase::Topic::{
+        value: Some(settings::obj([
+          ("stations", codec::Json::Array([settings::obj([("id", settings::str("st1")), ("name", settings::str("Willow"))])])),
+          ("people", codec::Json::Array([
+            settings::obj([("id", settings::str("u0")), ("name", settings::str("Lin"))]),
+            settings::obj([("id", settings::str("u1")), ("name", settings::str("Kai"))]),
+          ])),
+          ("tags", codec::Json::Array([settings::str("alpha")])), ("folders", codec::Json::Array([])),
+          ("chats", codec::Json::Array(cs)), ("hostRows", codec::Json::Array(hs)),
+          ("page", settings::obj(pf)),
+          ("policy", settings::obj([("mineOnly", codec::Json::False), ("canWrite", codec::Json::True)])),
+          ("summary", settings::obj([
+            ("needsHuman", codec::Json::Number(1.0, Option::None)),
+            ("parallelTags", codec::Json::Array([settings::obj([("tag", settings::str("alpha")), ("people", codec::Json::Number(2.0, Option::None)), ("chats", codec::Json::Number(2.0, Option::None))])])),
+          ])),
+        ])),
+        error: Option::None, version: 1,
+      }
+    }
+    (base.topic_read)(name, params)
+  } }
+  sfapp::new_run()
+  sfbase::plugin_views_clear()
+  let td = ui::Tester::new(fn(c) { sfapp::view(c, src_dense) }, tree=sfapp::app_tree(src_dense), w=1280.0, h=860.0, platform=0, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_team_views_r2_test.pion:1@stillfail")
+  td.draw()
+  sfapp::open_fixture_over("settings-plugins", src_dense)
+  td.draw()
+  r2_tick(td)
+  sfbase::go_place("plugin:builtin/monoid.team-views/team_board")
+  td.draw()
+  r2_tick(td)
+  td.tap_text("2 人并行")
+  r2_tick(td)
+  r2_must(td.find("Dense 90") is Some(_) && td.find("Dense 99") is Some(_) && td.find("暂无对话") is Option::None, "dense same-tag parallel focus lands on 2/2 page 1: " + r2_said(td))
+  sfbase::plugin_views_clear()
+
+  // 2. Truncated 401-row mock without summary hides fake "待处理 0".
+  let src_nosum : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "chatListPluginData" {
+      return sfbase::Topic::{
+        value: Some(settings::obj([
+          ("stations", codec::Json::Array([settings::obj([("id", settings::str("st1")), ("name", settings::str("Willow"))])])),
+          ("people", codec::Json::Array([settings::obj([("id", settings::str("u0")), ("name", settings::str("Lin"))])])),
+          ("tags", codec::Json::Array([settings::str("beta")])), ("folders", codec::Json::Array([])),
+          ("chats", codec::Json::Array([dense_all[0].0])), ("hostRows", codec::Json::Array([dense_all[0].1])),
+          ("page", settings::obj([("total", codec::Json::Number(401.0, Option::None)), ("truncated", codec::Json::True), ("cursor", settings::str("c1:00000000:1:1"))])),
+          ("policy", settings::obj([("mineOnly", codec::Json::False), ("canWrite", codec::Json::True)])),
+        ])),
+        error: Option::None, version: 1,
+      }
+    }
+    (base.topic_read)(name, params)
+  } }
+  sfapp::new_run()
+  let tn = ui::Tester::new(fn(c) { sfapp::view(c, src_nosum) }, tree=sfapp::app_tree(src_nosum), w=1280.0, h=860.0, platform=0, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_team_views_r2_test.pion:1@stillfail")
+  tn.draw()
+  sfapp::open_fixture_over("settings-plugins", src_nosum)
+  tn.draw()
+  r2_tick(tn)
+  sfbase::go_place("plugin:builtin/monoid.team-views/team_board")
+  tn.draw()
+  r2_tick(tn)
+  r2_must(tn.find("待处理") is Some(_) && tn.find("待处理 0") is Option::None, "401 truncated without summary hides fake 0: " + r2_said(tn))
+  sfbase::plugin_views_clear()
+
+  // 3. Cross-page mock fallback search: mock IGNORES hostSearch; 100 Synthetic chats (talk0 running #alpha, talk99 asks #alpha).
+  let syn_all : Array[(codec::Json, codec::Json, String)] = []
+  for i in 0..<100 {
+    let k = "talk" + i.to_string()
+    let is_a = i == 0 || i == 99
+    let st = if i == 99 { "need_human" } else if i == 0 { "working" } else { "done" }
+    let pi = if i == 99 { 1 } else { 0 }
+    let pname = if pi == 1 { "Kai" } else { "Lin" }
+    let t_idx = if is_a { 0.0 } else { 1.0 }
+    let t_nm = if is_a { "alpha" } else { "beta" }
+    let meta = settings::obj([
+      ("k", settings::str("ws1/st1/" + k)), ("s", codec::Json::Number(0.0, Option::None)),
+      ("st", settings::str(st)), ("p", codec::Json::Array([codec::Json::Number(pi.to_double(), Option::None)])),
+      ("t", codec::Json::Array([codec::Json::Number(t_idx, Option::None)])),
+      ("ca", codec::Json::Number(hr_base + i.to_double() * 1000.0, Option::None)),
+      ("at", codec::Json::Number(hr_base + 86400000.0 + (100 - i).to_double() * 1000.0, Option::None)),
+      ("u", codec::Json::False), ("m", codec::Json::True), ("pin", codec::Json::False),
+    ])
+    let hrow = settings::obj([
+      ("station", settings::str("ws1/st1")),
+      ("stationName", settings::str("Willow")), ("id", settings::str(k)), ("session", settings::str(k)),
+      ("title", settings::str("Synthetic chat " + i.to_string())), ("agents", codec::Json::Array([])), ("state", settings::str(if st == "need_human" { "idle" } else if st == "working" { "run" } else { "done" })),
+      ("stateLead", settings::str(if st == "need_human" { "need" } else { "" })),
+      ("tone", settings::str(if st == "need_human" { "wait" } else if st == "working" { "busy" } else { "" })),
+      ("unread", codec::Json::False), ("pinned", codec::Json::False), ("archived", codec::Json::False),
+      ("tags", codec::Json::Array([settings::str(t_nm)])), ("peopleText", settings::str(pname)),
+      ("people", codec::Json::Array([settings::obj([("id", settings::str("u" + pi.to_string())), ("shown", settings::obj([("name", settings::str(pname)), ("mine", codec::Json::False)]))])])),
+      ("time", settings::obj([("lastActiveAt", settings::obj([("ago", settings::str("1m")), ("full", settings::str("1m"))]))])),
+    ])
+    syn_all.push((meta, hrow, st))
+  }
+  let src_syn : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "chatListPluginData" {
+      // Deliberately IGNORE hostSearch to exercise host cross-page fallback!
+      let q = settings::field(Some(codec::Json::Object(params)), "query")
+      let q_cur = settings::text(q, "cursor")
+      let start = if q_cur == "c1:00000000:1:71" { 71 } else { 0 }
+      let end = if start + 71 < syn_all.length() { start + 71 } else { syn_all.length() }
+      let cs : Array[codec::Json] = []
+      let hs : Array[codec::Json] = []
+      for idx in start..<end { cs.push(syn_all[idx].0); hs.push(syn_all[idx].1) }
+      let pf : Array[(String, codec::Json)] = [
+        ("total", codec::Json::Number(syn_all.length().to_double(), Option::None)),
+        ("truncated", if end < syn_all.length() { codec::Json::True } else { codec::Json::False }),
+      ]
+      if end < syn_all.length() { pf.push(("cursor", settings::str("c1:00000000:1:71"))) }
+      return sfbase::Topic::{
+        value: Some(settings::obj([
+          ("stations", codec::Json::Array([settings::obj([("id", settings::str("st1")), ("name", settings::str("Willow"))])])),
+          ("people", codec::Json::Array([
+            settings::obj([("id", settings::str("u0")), ("name", settings::str("Lin"))]),
+            settings::obj([("id", settings::str("u1")), ("name", settings::str("Kai"))]),
+          ])),
+          ("tags", codec::Json::Array([settings::str("alpha"), settings::str("beta")])), ("folders", codec::Json::Array([])),
+          ("chats", codec::Json::Array(cs)), ("hostRows", codec::Json::Array(hs)),
+          ("page", settings::obj(pf)),
+          ("policy", settings::obj([("mineOnly", codec::Json::False), ("canWrite", codec::Json::True)])),
+          ("summary", settings::obj([
+            ("needsHuman", codec::Json::Number(1.0, Option::None)),
+            ("parallelTags", codec::Json::Array([settings::obj([("tag", settings::str("alpha")), ("people", codec::Json::Number(2.0, Option::None)), ("chats", codec::Json::Number(2.0, Option::None))])])),
+          ])),
+        ])),
+        error: Option::None, version: 1,
+      }
+    }
+    (base.topic_read)(name, params)
+  } }
+  sfapp::new_run()
+  let ts = ui::Tester::new(fn(c) { sfapp::view(c, src_syn) }, tree=sfapp::app_tree(src_syn), w=1280.0, h=860.0, platform=0, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_team_views_r2_test.pion:1@stillfail")
+  ts.draw()
+  sfapp::open_fixture_over("settings-plugins", src_syn)
+  ts.draw()
+  r2_tick(ts)
+  sfbase::go_place("plugin:builtin/monoid.team-views/team_board")
+  ts.draw()
+  r2_tick(ts)
+  ts.tap_text("搜索")
+  r2_tick(ts)
+  ts.type_text("Synthetic")
+  r2_tick(ts)
+  r2_must(ts.find("待处理 1") is Some(_) && ts.find("2 人并行") is Some(_), "searching Synthetic preserves cross-page 待处理 1 and 2 人并行: " + r2_said(ts))
+  ts.type_text(" chat 99")
+  r2_tick(ts)
+  r2_must(ts.find("Synthetic chat 99") is Some(_) && ts.find("Synthetic chat 0") is Option::None && ts.find("待处理 1") is Some(_), "searching Synthetic chat 99 hits page 1 directly (0 page turns): " + r2_said(ts))
+  sfbase::plugin_view_clock.v = prev_clock
+  sfbase::plugin_views_clear()
+}
+
+fn r4_must_focused_field(t : ui::Tester, step : String) -> Unit {
+  match t.focused() {
+    Some(n) if n.role is .TextField => ()
+    Some(n) => panic("plugin_team_views_r2_test: focus left TextField at " + step + ", got role=" + (n.role).to_string() + " label=" + n.label)
+    Option::None => panic("plugin_team_views_r2_test: focus became NONE at " + step)
+  }
+}
+
+fn r4_check_semantics(t : ui::Tester, ctx : String) -> Unit {
+  let nodes = t.semantics()
+  r2_must(nodes.length() > 0, "semantics empty for " + ctx)
+}
+
+fn r4_tap_clear_search(t : ui::Tester) -> Unit {
+  for n in t.semantics() {
+    if !n.hidden && n.role == .Button && n.label == "清除搜索" {
+      t.tap(n.rect.0 + n.rect.2 * 0.5, n.rect.1 + n.rect.3 * 0.5)
+      return
+    }
+  }
+  panic("plugin_team_views_r2_test: clear search button (清除搜索) missing from semantics")
+}
+
+fn r4_tap_popover_btn(t : ui::Tester, label : String) -> Unit {
+  let mut found : Option[(Double, Double, Double, Double)] = Option::None
+  for n in t.semantics() {
+    if !n.hidden && n.role == .Button && n.label == label {
+      found = Some(n.rect)
+    }
+  }
+  match found {
+    Some(r) => t.tap(r.0 + r.2 * 0.5, r.1 + r.3 * 0.5)
+    Option::None => panic("plugin_team_views_r2_test: popover button missing: " + label)
+  }
+}
+
+test "plugins built in: R4 persistent search bar keeps TextField focus across char-by-char CJK/ASCII and 100-row SQLite/fallback" {
+  let prev_clock = sfbase::plugin_view_clock.v
+  let base = sffixture::fixture("plugin-view-team-views")
+  sfapp::new_run()
+  sfbase::plugin_views_clear()
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, base) }, tree=sfapp::app_tree(base), w=1280.0, h=860.0, platform=0, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_team_views_r2_test.pion:1@stillfail")
+  t.draw()
+  sfapp::open_fixture_over("plugin-view-team-views", base)
+  t.draw()
+  r2_tick(t)
+  t.tap_text("搜索")
+  r2_tick(t)
+  r4_must_focused_field(t, "open-cjk")
+  for ch in ["整", "理", "发", "布", "清", "单"] {
+    t.type_text(ch)
+    r2_tick(t)
+    r4_must_focused_field(t, "cjk:" + ch)
+  }
+  r2_must(t.find("整理发布清单") is Some(_) && t.find("首页的列表改成按天分组") is Option::None, "char-by-char CJK hit 整理发布清单: " + r2_said(t))
+  r4_tap_clear_search(t)
+  r2_tick(t)
+  r4_must_focused_field(t, "after-clear-cjk")
+  for ch in ["R", "e", "l", "e", "a", "s", "e"] {
+    t.type_text(ch)
+    r2_tick(t)
+    r4_must_focused_field(t, "ascii:" + ch)
+  }
+  r2_must(t.find("整理发布清单") is Some(_), "char-by-char ASCII Release hit: " + r2_said(t))
+  sfbase::plugin_views_clear()
+
+  // 100-row SQLite-shaped (with hostSearchApplied) AND non-hostSearch fallback: segmented typing + backspace + clear.
+  sfbase::plugin_view_clock.v = fn() { 1_790_344_800_000L }
+  let base_s = sffixture::fixture("settings-plugins")
+  let hr_base = 1790000000000.0
+  let syn_all : Array[(codec::Json, codec::Json, String, String)] = []
+  for i in 0..<100 {
+    let k = "talk" + i.to_string()
+    let is_a = i == 0 || i == 99
+    let st = if i == 99 { "need_human" } else if i == 0 { "working" } else { "done" }
+    let pi = if i == 99 { 1 } else { 0 }
+    let pname = if pi == 1 { "Kai" } else { "Lin" }
+    let title = "Synthetic chat " + i.to_string()
+    let meta = settings::obj([
+      ("k", settings::str("ws1/st1/" + k)), ("s", codec::Json::Number(0.0, Option::None)),
+      ("st", settings::str(st)), ("p", codec::Json::Array([codec::Json::Number(pi.to_double(), Option::None)])),
+      ("t", codec::Json::Array([codec::Json::Number(if is_a { 0.0 } else { 1.0 }, Option::None)])),
+      ("ca", codec::Json::Number(hr_base + i.to_double() * 1000.0, Option::None)),
+      ("at", codec::Json::Number(hr_base + 86400000.0 + (100 - i).to_double() * 1000.0, Option::None)),
+      ("u", codec::Json::False), ("m", codec::Json::True), ("pin", codec::Json::False),
+    ])
+    let hrow = settings::obj([
+      ("station", settings::str("ws1/st1")),
+      ("stationName", settings::str("Willow")), ("id", settings::str(k)), ("session", settings::str(k)),
+      ("title", settings::str(title)), ("agents", codec::Json::Array([])), ("state", settings::str(if st == "need_human" { "idle" } else if st == "working" { "run" } else { "done" })),
+      ("stateLead", settings::str(if st == "need_human" { "need" } else { "" })),
+      ("tone", settings::str(if st == "need_human" { "wait" } else if st == "working" { "busy" } else { "" })),
+      ("unread", codec::Json::False), ("pinned", codec::Json::False), ("archived", codec::Json::False),
+      ("tags", codec::Json::Array([settings::str(if is_a { "alpha" } else { "beta" })])), ("peopleText", settings::str(pname)),
+      ("people", codec::Json::Array([settings::obj([("id", settings::str("u" + pi.to_string())), ("shown", settings::obj([("name", settings::str(pname)), ("mine", codec::Json::False)]))])])),
+      ("time", settings::obj([("lastActiveAt", settings::obj([("ago", settings::str("1m")), ("full", settings::str("1m"))]))])),
+    ])
+    syn_all.push((meta, hrow, st, title))
+  }
+  for mode in [0, 1] {
+    let apply_hs = mode == 0
+    let src_m : sfbase::Source = sfbase::Source::{ ..base_s, topic_read: fn(name, params) {
+      if name == "chatListPluginData" {
+        let hs_q = utf16::to_lower(settings::text(Some(codec::Json::Object(params)), "hostSearch"))
+        let q = settings::field(Some(codec::Json::Object(params)), "query")
+        let q_cur = settings::text(q, "cursor")
+        let filtered : Array[(codec::Json, codec::Json, String, String)] = []
+        for e in syn_all {
+          if apply_hs && hs_q != "" && !utf16::to_lower(e.3).contains(hs_q) { continue }
+          filtered.push(e)
+        }
+        let start = if q_cur == "c1:00000000:1:80" { 80 } else if q_cur == "c1:00000000:1:40" { 40 } else { 0 }
+        let end = if start + 40 < filtered.length() { start + 40 } else { filtered.length() }
+        let cs : Array[codec::Json] = []
+        let hs : Array[codec::Json] = []
+        for idx in start..<end { cs.push(filtered[idx].0); hs.push(filtered[idx].1) }
+        let pf : Array[(String, codec::Json)] = [
+          ("total", codec::Json::Number(filtered.length().to_double(), Option::None)),
+          ("truncated", if end < filtered.length() { codec::Json::True } else { codec::Json::False }),
+        ]
+        if end < filtered.length() { pf.push(("cursor", settings::str(if start == 0 { "c1:00000000:1:40" } else { "c1:00000000:1:80" }))) }
+        let out_fs : Array[(String, codec::Json)] = [
+          ("stations", codec::Json::Array([settings::obj([("id", settings::str("st1")), ("name", settings::str("Willow"))])])),
+          ("people", codec::Json::Array([
+            settings::obj([("id", settings::str("u0")), ("name", settings::str("Lin"))]),
+            settings::obj([("id", settings::str("u1")), ("name", settings::str("Kai"))]),
+          ])),
+          ("tags", codec::Json::Array([settings::str("alpha"), settings::str("beta")])), ("folders", codec::Json::Array([])),
+          ("chats", codec::Json::Array(cs)), ("hostRows", codec::Json::Array(hs)),
+          ("page", settings::obj(pf)),
+          ("policy", settings::obj([("mineOnly", codec::Json::False), ("canWrite", codec::Json::True)])),
+          ("summary", settings::obj([
+            ("needsHuman", codec::Json::Number(1.0, Option::None)),
+            ("parallelTags", codec::Json::Array([settings::obj([("tag", settings::str("alpha")), ("people", codec::Json::Number(2.0, Option::None)), ("chats", codec::Json::Number(2.0, Option::None))])])),
+          ])),
+        ]
+        if apply_hs && hs_q != "" { out_fs.push(("hostSearchApplied", codec::Json::True)) }
+        return sfbase::Topic::{ value: Some(settings::obj(out_fs)), error: Option::None, version: 1 }
+      }
+      (base_s.topic_read)(name, params)
+    } }
+    sfapp::new_run()
+    sfbase::plugin_views_clear()
+    let tm = ui::Tester::new(fn(c) { sfapp::view(c, src_m) }, tree=sfapp::app_tree(src_m), w=1280.0, h=860.0, platform=0, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_team_views_r2_test.pion:1@stillfail")
+    tm.draw()
+    sfapp::open_fixture_over("settings-plugins", src_m)
+    tm.draw()
+    r2_tick(tm)
+    sfbase::go_place("plugin:builtin/monoid.team-views/team_board")
+    tm.draw()
+    r2_tick(tm)
+    tm.tap_text("搜索")
+    r2_tick(tm)
+    r4_must_focused_field(tm, "m" + mode.to_string() + ":open")
+    tm.type_text("Synthetic")
+    r2_tick(tm)
+    r4_must_focused_field(tm, "m" + mode.to_string() + ":Synthetic")
+    tm.type_text(" chat 9")
+    r2_tick(tm)
+    r4_must_focused_field(tm, "m" + mode.to_string() + ":chat9")
+    tm.type_text("9")
+    r2_tick(tm)
+    r4_must_focused_field(tm, "m" + mode.to_string() + ":9")
+    r2_must(tm.find("Synthetic chat 99") is Some(_) && tm.find("Synthetic chat 0") is Option::None, "mode=" + mode.to_string() + " uniquely hits Synthetic chat 99: " + r2_said(tm))
+    tm.backspace()
+    r2_tick(tm)
+    r4_must_focused_field(tm, "m" + mode.to_string() + ":backspace")
+    r4_tap_clear_search(tm)
+    r2_tick(tm)
+    r4_must_focused_field(tm, "m" + mode.to_string() + ":clear")
+    sfbase::plugin_views_clear()
+  }
+  sfbase::plugin_view_clock.v = prev_clock
+}
+
+test "plugins built in: R4 6/6 semantics (1280/390 x board/list/gantt + open search) zero sem_unnamed" {
+  let prev_clock = sfbase::plugin_view_clock.v
+  let base = sffixture::fixture("plugin-view-team-views")
+  for width in [1280.0, 390.0] {
+    sfapp::new_run()
+    sfbase::plugin_views_clear()
+    let t = ui::Tester::new(fn(c) { sfapp::view(c, base) }, tree=sfapp::app_tree(base), w=width, h=860.0, platform=if width < 500.0 { 2 } else { 0 }, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_team_views_r2_test.pion:1@stillfail")
+    t.draw()
+    sfapp::open_fixture_over("plugin-view-team-views", base)
+    t.draw()
+    r2_tick(t)
+    r4_check_semantics(t, "w=" + width.to_string() + ":board")
+    if width >= 500.0 {
+      t.tap_text("搜索")
+      r2_tick(t)
+      r4_check_semantics(t, "w=" + width.to_string() + ":board+search")
+      t.key(ui::key_escape)
+      r2_tick(t)
+      t.tap_text("列表")
+      r2_tick(t)
+      r4_check_semantics(t, "w=" + width.to_string() + ":list")
+      t.tap_text("时间线")
+      r2_tick(t)
+      r4_check_semantics(t, "w=" + width.to_string() + ":gantt")
+    } else {
+      t.tap(width - 97.5, 83.0)
+      r2_tick(t)
+      r4_check_semantics(t, "w=390:board+search")
+      t.key(ui::key_escape)
+      r2_tick(t)
+      t.tap_text("列表")
+      r2_tick(t)
+      r4_check_semantics(t, "w=390:list")
+      t.tap_text("时间线")
+      r2_tick(t)
+      r4_check_semantics(t, "w=390:gantt")
+    }
+    sfbase::plugin_views_clear()
+  }
+  sfbase::plugin_view_clock.v = prev_clock
+}
+
+test "plugins built in: R4 41-row non-hostSearch truncated=false fallback and sole-station Willow + u2/need_human pushdown" {
+  let prev_clock = sfbase::plugin_view_clock.v
+  sfbase::plugin_view_clock.v = fn() { 1_790_344_800_000L }
+  let base = sffixture::fixture("settings-plugins")
+  let hr_base = 1790000000000.0
+  let mk = fn(n : Int) -> Array[(codec::Json, codec::Json, String, String, String, String)] {
+    let out : Array[(codec::Json, codec::Json, String, String, String, String)] = []
+    for i in 0..<n {
+      let k = "r" + i.to_string()
+      let is_last = i == n - 1
+      let is_first = i == 0
+      let st = if is_last { "need_human" } else if is_first { "working" } else { "done" }
+      let pi = if is_last { 1 } else { 0 }
+      let pid = "u" + pi.to_string()
+      let pname = if pi == 1 { "Kai" } else { "Lin" }
+      let tg = if is_first || is_last { "alpha" } else { "beta" }
+      let title = if is_last { "FinalNeedleRow41" } else { "RowItem " + i.to_string() }
+      let meta = settings::obj([
+        ("k", settings::str("ws1/st1/" + k)), ("s", codec::Json::Number(0.0, Option::None)),
+        ("st", settings::str(st)), ("p", codec::Json::Array([codec::Json::Number(pi.to_double(), Option::None)])),
+        ("t", codec::Json::Array([codec::Json::Number(if tg == "alpha" { 0.0 } else { 1.0 }, Option::None)])),
+        ("ca", codec::Json::Number(hr_base + i.to_double() * 1000.0, Option::None)),
+        ("at", codec::Json::Number(hr_base + 86400000.0 + (n - i).to_double() * 1000.0, Option::None)),
+        ("u", codec::Json::False), ("m", codec::Json::True), ("pin", codec::Json::False),
+      ])
+      let hrow = settings::obj([
+        ("station", settings::str("ws1/st1")),
+        ("stationName", settings::str("Willow")), ("id", settings::str(k)), ("session", settings::str(k)),
+        ("title", settings::str(title)), ("agents", codec::Json::Array([])), ("state", settings::str(if st == "need_human" { "idle" } else if st == "working" { "run" } else { "done" })),
+        ("stateLead", settings::str(if st == "need_human" { "need" } else { "" })),
+        ("tone", settings::str(if st == "need_human" { "wait" } else if st == "working" { "busy" } else { "" })),
+        ("unread", codec::Json::False), ("pinned", codec::Json::False), ("archived", codec::Json::False),
+        ("tags", codec::Json::Array([settings::str(tg)])), ("peopleText", settings::str(pname)),
+        ("people", codec::Json::Array([settings::obj([("id", settings::str(pid)), ("shown", settings::obj([("name", settings::str(pname)), ("mine", codec::Json::False)]))])])),
+        ("time", settings::obj([("lastActiveAt", settings::obj([("ago", settings::str("1m")), ("full", settings::str("1m"))]))])),
+      ])
+      out.push((meta, hrow, st, pid, tg, title))
+    }
+    out
+  }
+  let rows41 = mk(41)
+  let src41 : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "chatListPluginData" {
+      // Single-batch 41 rows with truncated=false, ignoring hostSearch to exercise P2-2 fallback fix.
+      let q = settings::field(Some(codec::Json::Object(params)), "query")
+      let q_people : Array[String] = []
+      for x in settings::items(q, "people") { if x is codec::Json::String(s) { q_people.push(s) } }
+      let q_states : Array[String] = []
+      for x in settings::items(q, "states") { if x is codec::Json::String(s) { q_states.push(s) } }
+      let q_stations : Array[String] = []
+      for x in settings::items(q, "stations") { if x is codec::Json::String(s) { q_stations.push(s) } }
+      let cs : Array[codec::Json] = []
+      let hs : Array[codec::Json] = []
+      for e in rows41 {
+        if q_people.length() > 0 && !q_people.contains(e.3) { continue }
+        if q_states.length() > 0 && !q_states.contains(e.2) { continue }
+        if q_stations.length() > 0 && !q_stations.contains("st1") { continue }
+        cs.push(e.0)
+        hs.push(e.1)
+      }
+      let page_people = if q_people.contains("u1") {
+        codec::Json::Array([settings::obj([("id", settings::str("u1")), ("name", settings::str("Kai"))])])
+      } else {
+        codec::Json::Array([settings::obj([("id", settings::str("u0")), ("name", settings::str("Lin"))])])
+      }
+      let page_tags = if q_people.contains("u1") {
+        codec::Json::Array([settings::str("alpha")])
+      } else {
+        codec::Json::Array([settings::str("beta")])
+      }
+      for ci in 0..<cs.length() {
+        if cs[ci] is codec::Json::Object(co) {
+          let eff_p = if q_people.contains("u1") || settings::text(Some(cs[ci]), "k") != "ws1/st1/r40" {
+            codec::Json::Array([codec::Json::Number(0.0, Option::None)])
+          } else {
+            codec::Json::Array([])
+          }
+          let ck = settings::text(Some(cs[ci]), "k")
+          let eff_t = if q_people.contains("u1") {
+            codec::Json::Array([codec::Json::Number(0.0, Option::None)])
+          } else if ck == "ws1/st1/r0" || ck == "ws1/st1/r40" {
+            codec::Json::Array([])
+          } else {
+            codec::Json::Array([codec::Json::Number(0.0, Option::None)])
+          }
+          let nco = co.copy()
+          nco.set("p", eff_p)
+          nco.set("t", eff_t)
+          cs[ci] = codec::Json::Object(nco)
+        }
+      }
+      return sfbase::Topic::{
+        value: Some(settings::obj([
+          ("stations", codec::Json::Array([settings::obj([("id", settings::str("st1")), ("name", settings::str("Willow"))])])),
+          ("people", page_people),
+          ("tags", page_tags), ("folders", codec::Json::Array([])),
+          ("chats", codec::Json::Array(cs)), ("hostRows", codec::Json::Array(hs)),
+          ("page", settings::obj([("total", codec::Json::Number(cs.length().to_double(), Option::None)), ("truncated", codec::Json::False)])),
+          ("policy", settings::obj([("mineOnly", codec::Json::False), ("canWrite", codec::Json::True)])),
+          ("summary", settings::obj([
+            ("needsHuman", codec::Json::Number(1.0, Option::None)),
+            ("parallelTags", codec::Json::Array([settings::obj([("tag", settings::str("alpha")), ("people", codec::Json::Number(2.0, Option::None)), ("chats", codec::Json::Number(2.0, Option::None))])])),
+            ("tags", codec::Json::Array([settings::str("alpha"), settings::str("beta")])),
+            ("people", codec::Json::Array([
+              settings::obj([("id", settings::str("u0")), ("name", settings::str("Lin"))]),
+              settings::obj([("id", settings::str("u1")), ("name", settings::str("Kai"))]),
+            ])),
+            ("stations", codec::Json::Array([settings::obj([("id", settings::str("st1")), ("name", settings::str("Willow"))])])),
+          ])),
+        ])),
+        error: Option::None, version: 1,
+      }
+    }
+    (base.topic_read)(name, params)
+  } }
+  sfapp::new_run()
+  sfbase::plugin_views_clear()
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src41) }, tree=sfapp::app_tree(src41), w=1280.0, h=860.0, platform=0, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_team_views_r2_test.pion:1@stillfail")
+  t.draw()
+  sfapp::open_fixture_over("settings-plugins", src41)
+  t.draw()
+  r2_tick(t)
+  sfbase::go_place("plugin:builtin/monoid.team-views/team_board")
+  t.draw()
+  r2_tick(t)
+  // P2-2: single-batch truncated=false mock ignoring hostSearch still finds 41st row.
+  t.tap_text("搜索")
+  r2_tick(t)
+  t.type_text("FinalNeedleRow41")
+  r2_tick(t)
+  r2_must(t.find("FinalNeedleRow41") is Some(_) && t.find("RowItem 0") is Option::None, "41-row truncated=false fallback finds 41st row: " + r2_said(t))
+  r4_tap_clear_search(t)
+  r2_tick(t)
+  t.key(ui::key_escape)
+  r2_tick(t)
+  // Sole-station Willow filter preserves 待处理 1 and 2 人并行; Kai (u1) comes from summary.people candidate!
+  t.tap_text("筛选")
+  r2_tick(t)
+  r2_must(t.find("Willow") is Some(_) && t.find("Kai") is Some(_), "filter popover exposes summary candidates Willow and Kai: " + r2_said(t))
+  r4_tap_popover_btn(t, "Willow")
+  r2_tick(t)
+  r2_must(t.find("待处理 1") is Some(_) && t.find("2 人并行") is Some(_), "sole-station Willow preserves 待处理 1 and 2 人并行: " + r2_said(t))
+  r4_tap_popover_btn(t, "Kai")
+  r2_tick(t)
+  r2_must(t.find("FinalNeedleRow41") is Some(_) && t.find("RowItem 0") is Option::None, "Kai pushdown finds FinalNeedleRow41: " + r2_said(t))
+  sfbase::plugin_view_clock.v = prev_clock
+  sfbase::plugin_views_clear()
+}

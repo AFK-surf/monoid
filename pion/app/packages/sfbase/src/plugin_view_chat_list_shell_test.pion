@@ -1056,6 +1056,7 @@ test "p2a-r17: single-line ellipsis pre-pass rejects dots-only Latin while keepi
 }
 
 test "p2a-r18: wrapped hyphen/path breaks use UAX #14 and narrow paragraph keeps earlier line (P1-1/P2-1)" {
+  ui::run_let_go()
   plugin_views_clear()
   sf::set_comma_look(false)
   let v = p2a_live_chat_list_view("ws-p2a-r18-wrap")
@@ -1155,6 +1156,7 @@ test "p2a-r18: wrapped hyphen/path breaks use UAX #14 and narrow paragraph keeps
 }
 
 test "p2a-r18: single-line ellipsis excludes dots width and subtracts leading blanks (P1-2/P2-2)" {
+  ui::run_let_go()
   plugin_views_clear()
   sf::set_comma_look(false)
   let v = p2a_live_chat_list_view("ws-p2a-r18-ellip-ink")

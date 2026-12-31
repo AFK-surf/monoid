@@ -1,0 +1,46 @@
+{
+  "schema": 1,
+  "id": "monoid.team-views",
+  "version": "0.1.0",
+  "name": "Team views",
+  "summary": "Board, list, and interactive timeline views over workspace chats.",
+  "abi": "monoid-plugin-v1",
+  "apiVersions": {
+    "views.chat_list": "v1alpha2"
+  },
+  "wasm": {
+    "file": "plugin.wasm",
+    "sha256": "ecdee24372677629370d228028cd4348fbae7bb82d3b7295723ae9a9af66abf1",
+    "profile": "core1+bulk+signext"
+  },
+  "contributes": {
+    "views": [
+      {
+        "id": "team_board",
+        "title": "Team Views",
+        "slot": "chat_list",
+        "icon": "chart"
+      }
+    ]
+  },
+  "capabilities": {
+    "workspaceRead": [
+      "chats.meta",
+      "stations.meta",
+      "members.public"
+    ],
+    "uiActions": [
+      "chat.open",
+      "chat.pin",
+      "chat.archive",
+      "chat.new",
+      "chat.set_tags"
+    ]
+  },
+  "limits": {
+    "maxMemoryPages": 64,
+    "fuelPerCall": 10000000,
+    "maxAsyncSteps": 1,
+    "maxConcurrentOps": 1
+  }
+}
