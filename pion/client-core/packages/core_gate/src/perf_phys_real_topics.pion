@@ -193,15 +193,15 @@ fn rt_wire_must(core : sync::ClientCore, msg : String, label : String) -> Result
   }
 }
 
-fn rt_msg_seqs(view : base_codec::Json) -> Array[Int] {
+fn rt_msg_seqs(view : base_codec::Json, label : String) -> Result[Array[Int], String] {
   let out : Array[Int] = []
   for m in get_arr(view, "messages") {
     match base_codec::json_get(m, "seq") {
-      Some(base_codec::Json::Num(n, _)) => out.push(n.to_int())
-      _ => ()
+      Some(base_codec::Json::Num(n, _)) if n.to_int().to_double() == n => out.push(n.to_int())
+      _ => return Err(label + ": message missing integer seq")
     }
   }
-  out
+  Ok(out)
 }
 
 fn rt_flush_all(db : sql::Sql) -> Result[Unit, String] {
@@ -259,7 +259,10 @@ fn rt_build_chat_db(path : String, bystander_chats : Int, target_entries : Int, 
   let st_cores : Array[sync::ClientCore] = []
   for i in 0..<st_ids.length() {
     let sc = sync::ClientCore::new(ws, ws + "/" + st_ids[i], core.rt, db, noop_transport(), fn() -> Unit {})
-    let _ = sc.events.apply_sse_batch([wire::Event::{ id: None, name: "overview", data: rt_chat_overview(st_ids[i], i) }])
+    match sc.events.apply_sse_batch([wire::Event::{ id: None, name: "overview", data: rt_chat_overview(st_ids[i], i) }]) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => { core.stop(); ps.close(); return Err("apply_sse_batch chat overview: " + e.to_string()) }
+    }
     st_cores.push(sc)
   }
   let base_ts = 1_789_900_000_000L
@@ -425,12 +428,17 @@ fn rt_measure_chat(path : String, label : String, opened_summary : Bool, target_
   let sub_val = j_get(sub_json, "value")
   let sub_first = j_i(sub_val, "firstEntry")
   let sub_last = j_i(sub_val, "lastEntry")
-  let sub_seqs = rt_msg_seqs(sub_val)
+  let sub_seqs = match rt_msg_seqs(sub_val, label) {
+    Ok(s) => s
+    Err(e) => { core.stop(); ps.close(); return Err(e) }
+  }
   let sub_count = sub_seqs.length()
-  if sub_count < 5 || sub_first <= target_entries - 50 || sub_last != target_entries || !rt_is_contiguous_range(sub_seqs, sub_first, target_entries) {
+  let want_sub_count = 6
+  let want_sub_first = target_entries - (want_sub_count - 1)
+  if sub_first != want_sub_first || sub_last != target_entries || !rt_is_contiguous_range(sub_seqs, want_sub_first, target_entries) {
     core.stop()
     ps.close()
-    return Err(label + ": unexpected initial window [" + sub_first.to_string() + ".." + sub_last.to_string() + "] n=" + sub_count.to_string() + " (target=" + target_entries.to_string() + ")")
+    return Err(label + ": unexpected initial window [" + sub_first.to_string() + ".." + sub_last.to_string() + "] n=" + sub_count.to_string() + " (expected [" + want_sub_first.to_string() + ".." + target_entries.to_string() + "] n=" + want_sub_count.to_string() + ")")
   }
   if expected_opened > 0 {
     if opened_summary {
@@ -502,13 +510,17 @@ fn rt_measure_chat(path : String, label : String, opened_summary : Bool, target_
   }
   let upd_first = j_i(updated, "firstEntry")
   let upd_last = j_i(updated, "lastEntry")
-  let upd_seqs = rt_msg_seqs(updated)
+  let upd_seqs = match rt_msg_seqs(updated, label + ".older.refresh") {
+    Ok(s) => s
+    Err(e) => { core.stop(); ps.close(); return Err(e) }
+  }
   let added_count = upd_seqs.length() - sub_count
+  let want_upd_first = want_sub_first - win_rows
   let older_more = j_b(j_get(rt_parse_json(older_resp, label + ".older")?, "ok"), "more")
-  if !older_more || upd_first >= sub_first || upd_first <= target_entries - 100 || upd_last != target_entries || added_count < 1 || !rt_is_contiguous_range(upd_seqs, upd_first, target_entries) {
+  if !older_more || upd_first != want_upd_first || upd_last != target_entries || added_count != win_rows || !rt_is_contiguous_range(upd_seqs, want_upd_first, target_entries) {
     core.stop()
     ps.close()
-    return Err(label + ".older: unexpected refreshed window [" + upd_first.to_string() + ".." + upd_last.to_string() + "] added=" + added_count.to_string() + " more=" + older_more.to_string() + " (sub_first=" + sub_first.to_string() + ")")
+    return Err(label + ".older: unexpected refreshed window [" + upd_first.to_string() + ".." + upd_last.to_string() + "] added=" + added_count.to_string() + " more=" + older_more.to_string() + " (expected [" + want_upd_first.to_string() + ".." + target_entries.to_string() + "] added=" + win_rows.to_string() + ")")
   }
   let m_older_warm = RealTopicMetric::{
     label: label + ":chat.older(rpc+refresh)",
@@ -532,10 +544,10 @@ fn rt_measure_chat(path : String, label : String, opened_summary : Bool, target_
   }
   let prior_seqs : Array[Int] = []
   for item in prior { prior_seqs.push(item.0) }
-  if !enough || prior.length() != added_count || !rt_is_contiguous_range(prior_seqs, upd_first, sub_first - 1) {
+  if !enough || prior.length() != win_rows || !rt_is_contiguous_range(prior_seqs, want_upd_first, want_sub_first - 1) {
     core2.stop()
     ps2.close()
-    return Err(label + ": older_chat_entries mismatch: expected contiguous [" + upd_first.to_string() + ".." + (sub_first - 1).to_string() + "] (" + added_count.to_string() + " rows, enough=true), got n=" + prior.length().to_string() + " enough=" + enough.to_string())
+    return Err(label + ": older_chat_entries mismatch: expected contiguous [" + want_upd_first.to_string() + ".." + (want_sub_first - 1).to_string() + "] (" + win_rows.to_string() + " rows, enough=true), got n=" + prior.length().to_string() + " enough=" + enough.to_string())
   }
   let mut prior_bytes = 0L
   for item in prior { prior_bytes += base_codec::json_stringify(item.1).to_bytes().length().to_int64() }
@@ -724,7 +736,10 @@ fn rt_build_marks_db(path : String, stations_n : Int, quiet_chats : Int) -> Resu
       rt_chat_overview(sid, i)
     }
     let sc = sync::ClientCore::new(ws, "ws/" + sid, core.rt, db, noop_transport(), fn() -> Unit {})
-    let _ = sc.events.apply_sse_batch([wire::Event::{ id: None, name: "overview", data: ov }])
+    match sc.events.apply_sse_batch([wire::Event::{ id: None, name: "overview", data: ov }]) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => { core.stop(); ps.close(); return Err("apply_sse_batch marks overview: " + e.to_string()) }
+    }
     st_cores.push(sc)
   }
   let base_ts = 1_789_900_000_000L
@@ -884,8 +899,8 @@ fn rt_measure_marks(path : String, label : String, stations_n : Int) -> Result[(
       let mut saw_sum = false
       let mut saw_full_scan = false
       for q in reads {
-        if q.contains("chat_marks_sum") && q.contains("SELECT ") { saw_sum = true }
-        if q == views::MARKS_MANY || q == views::MARKS_ONE || q == views::MARKS_MISSES { saw_full_scan = true }
+        if q.contains("SELECT ") && q.contains("JOIN chat_marks_sum") && !q.contains("sqlite_master") { saw_sum = true }
+        if q == views::MARKS_MANY || q == views::MARKS_ONE || q == views::MARKS_MISSES || q.contains("CROSS JOIN chat c") { saw_full_scan = true }
       }
       if !saw_sum || saw_full_scan {
         core.stop()
