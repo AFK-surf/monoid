@@ -72,7 +72,6 @@ test("only exchanging an AFK login creates the user and applies pending access",
   assert.deepEqual(await dir.sqlRows("SELECT user_sub FROM federated_identities WHERE external_sub = ?", sub), [{ user_sub: sub }]);
   assert.deepEqual(await dir.sqlRows("SELECT sub FROM members WHERE workspace = ? AND sub = ?", ws.id, sub), []);
   assert.equal((await exchange(h, finish, verifier))?.subject, sub);
-  assert.equal(await h.signInProof(sub), undefined);
   assert.deepEqual(await dir.sqlRows("SELECT beta, admitted, picture FROM users WHERE sub = ?", sub), [{ beta: 1, admitted: "granted", picture: picture.slice(0, 1024) }]);
   assert.deepEqual(await dir.sqlRows("SELECT role FROM members WHERE workspace = ? AND sub = ?", ws.id, sub), [{ role: "member" }]);
   assert.deepEqual(await dir.sqlRows("SELECT email FROM pending WHERE email = ?", email), []);
@@ -129,7 +128,6 @@ test("AFK binds established email and Apple accounts, protects admin email and r
   await dir.upsertUser({ sub: "apple_unlinked", email: "alice@example.test", name: "", picture: "" });
   const admin = await login(h, "usr_admin", { email: "alice@example.test" });
   assert.equal(admin?.subject, "usr_admin");
-  assert.equal((await h.as(admin!, "admin")("GET", "/v1/admin/me")).status, 200);
   assert.match((await login(h, "pw-reserved"))!.subject, /^afk-/);
   const numeric = await login(h, "123456789");
   assert.equal(numeric?.subject, "afk-" + (await digest("https://afk.example.test\0" + "123456789")).slice(0, 32));
@@ -173,7 +171,6 @@ test("AFK binds the existing Google admin and refuses to bind a second AFK ident
   const google = await h.login("alice");
   const admin = await login(h, "usr_original", { email: google.email });
   assert.equal(admin?.subject, google.subject);
-  assert.equal((await h.as(admin!, "admin")("GET", "/v1/admin/me")).status, 200);
   assert.equal(await login(h, "usr_other", { email: google.email }), null);
   assert.equal((await login(h, "usr_original", { email: google.email }))?.subject, google.subject);
 });

@@ -252,7 +252,7 @@ test "opening a stripped station's page waits for what opening its JSON waits fo
 
 ///|
 test "a station's archiving: still connecting until its part comes, an older station's once it says none" {
-  let row = settings::obj([("station", settings::str("ws1/st1")), ("name", settings::str("Willow")), ("online", codec::Json::True), ("overview", settings::obj([]))])
+  let row = settings::station_row_sample("ws1/st1", "Willow", online=true, overview=Some(core_bus::TypedOverviewRow::{ viewer: None, counts: None, disk: None, drive: None, features: None }))
   let words = fn(part : (Bool, Option[core_bus::TypedArchivingView])) {
     sfbase::reset()
     reset()
@@ -261,7 +261,7 @@ test "a station's archiving: still connecting until its part comes, an older sta
     sf::set_words(sfbase::fill)
     let core = sfbase::settings_core(sffixture::fixture("settings"), rig_workspace)
     let t = station_part_tester(fn(p) {
-      archiving_row_node(p, core, fn() { 0 }, fn() { Some(row) }, fn() { part })
+      archiving_row_node(p, core, fn() { 0 }, fn() { row }, fn() { part })
     }, w=390.0, h=200.0, platform=2)
     (t.find(sf::t("common.connecting")) is Some(_), t.find(sf::t("web-pages.archiving.upgrade")) is Some(_))
   }

@@ -1,128 +1,60 @@
-# Working on still.fail cloud (for agents)
+# Public cloud (minimal open-source user system & relay)
 
-- The cloud keeps accounts, sign-in, plans, organizations, audit logs, workspaces, memberships, invitations, credentials and revocations.
-  Count referral keys only on first station enrollment (`src/directory/referrals.ts`).
-  Stations are full or tasks-only. List personal rigs with their owner. Only the owner's signature grants use. The machine checks
-  it, regardless of the cloud listing (`station/AGENTS.md`). Keep organization station ownership separate from
-  workspace bindings. Only manager GETs include workspace warnings.
-  Scope provisioning keys to a workspace (`pk:<id>`) or organization (`opk:<id>`) until revoked, expired or
-  their scope is deleted. Only the provisioning API accepts them. The cloud also keeps
-  still.fail's relays: its own (`RELAY_URL`) and a list its operator keeps as it runs, never a deploy's config, a relay putting itself on it only with a token the operator
-  made for it (`src/relay-registry.ts`), so deploying a relay puts it on no cloud's list. An enrolled IPv4 relay whose row
-  has an operator-configured `move_to` allowlist may move its own URL to an allowed target IPv4 (or IPv4:port) via
-  `x-stillfail-relay-now` on `POST /v1/relays/load` when the request comes from that IP and the previous URL has been quiet. A workspace's own relays and the ways it turned off are its stations'
-  (`pion/station-host/host_mesh/src/ways_sync.pion`): what is kept of them here is for the stations and devices from before, and for a
-  browser or a device that reaches no station yet (its relays only `/v1/me` names), told to stations once as their
-  first. The stations say theirs on their presence sockets (`ways.put`), the newest record kept (`#waysPut`). A
-  station's chats, sessions, runtime accounts and usage are the station's; the cloud never holds them nor passes a
-  request on to a station (the root AGENTS.md, No way into a station from outside), except for the narrow zero-persistence
-  `org_rpc` (`accounts.*`, `desk.*`) pass-through on org-managed `agent` stations (`src/station.ts`; no zero-trust for enterprise orgs).
-- The API Worker supplies the compiled rules module at startup. Keep Wasm instantiation and RNG calls out of module evaluation.
-- Workers, each deployed on its own (`deploy.py` lists them, `wrangler*.jsonc` route them): the API
-  (`src/index.ts`), the relay (`src/relay-worker.ts`: deploying it drops every relay connection, so it is deployed
-  only when changed), the static web, admin, preview, status and site. Keep
-  Worker, Durable Object, bucket and secret names unchanged to preserve data.
-- `src/directory.ts` (one SQLite Durable Object, `primary`) is who belongs where, every change one transaction: the
-  rows stay together, as splitting them would make most changes span objects. What grows with devices, stations or
-  requests is kept off it: a device's `/v1/events` socket is on its account's object (`src/account.ts`, also its
-  sessions and whether it is let into the test channel), a station's presence socket on the station's own
-  (`src/station.ts`, also whether it is enrolled). After each change the Directory tells those objects from an outbox
-  (in order, again until it gets there); whatever keeps someone's access is awaited before the answer. A hint to
-  read again that a reconnect or the next one makes up for (a release out, the console's minute) is sent once,
-  outside the outbox: each write delays Directory replies at the storage output gate.
-  For the same gate what is only read by the day is held in memory and written together, at most every ten
-  minutes by the cron's minute and at once by what reads it: the calls counted (`keepCounts`, `hits`) and the devices
-  that asked for credentials (`src/directory/locks.ts` `flushDevices`, `devices`), so a credential writes nothing.
-  `DIRECTORY_SOCKETS=primary` puts the sockets back on the Directory, the way back while nothing else depends on the
-  objects. Whether a station is up is not the cloud's to say: devices find out over the mesh.
-- A member's credential is a JWT the cloud signs (Ed25519, 30 days, bound to the device's key); stations check it
-  offline with the key the presence socket's `state` frame gives, so a signed-in device works with the cloud down.
-  A relay token (`src/grants.ts` `signRelayToken`, its own `typ`, bound to an endpoint id) rides with each credential
-  and on each station's presence socket (`relay_token`): still.fail's relays check it offline (`docs/operations.md`).
-  A station's membership token (`membershipFrame`, its own `typ`, `aud` the origin it is told on) names its whole
-  workspaces whose lock lets it in (`lockAllowsStation`; never a rig's, never a moved lock's), so a station of another
-  workspace checks it offline with the same keys. It lasts ten minutes, the most a station taken out and cut off can
-  show an old one: given (`src/membership.ts`) for the state as it is now, as the socket opens, as that state changes
-  and at half its life, a signing that finished after a newer one was asked never sent.
-  Monoid Hub configuration (URL, `off` / `allowlist` / `all` rollout mode, per-workspace `hub_enabled`) and its
-  dynamically generated ML-DSA-87 signing seed (with 24 h overlap key rotation) live in `Directory` SQLite
-  (`src/directory/hub.ts`), never in Workers env vars; public keys live at `GET /.well-known/monoid-hub-keys`, changes push via `state.hub` and admin/member sockets, and stations/clients mint `monoid-hub+jwt` via `POST /v1/stations/hub/token` and `POST /v1/hub/token`.
-  Hub pods send operational counters to `POST /v1/hub/load` and serverless wake requests to `POST /v1/hub/wake`.
-  Hub's final wake reads sandbox diagnostics unless it looked up the ID (3 s of 15 s). Never expose token or target.
-  Both routes authenticate Hub pods with zero static secrets: Hub signs short-lived, request-bound ML-DSA-87 JWTs
-  (`monoid-hub-service+jwt`, bound to `aud`, `htm`, `htu`, `bsh`, and `jti`), and Directory fetches and caches Hub's
-  ML-DSA-87 public keys from `<hub_config.url origin>/.well-known/monoid-hub-identity` behind a config-version fence
-  (`src/hub-identity.ts`, `src/directory/hub.ts`), recording wake `jti`s in `hub_wake_jtis` to prevent replay.
-  RelayLoad keeps two samples per pod and eight days of minute history. UTC-day totals are kept separately so a
-  long gap within one day still counts toward that day without a rate. RelayLoad notifies connected admin consoles.
-  RelayLoad also keeps eight days of client performance and network aggregates from accepted client trace batches.
-  The network dimension uses only the Worker's country and carrier. Aggregate rows carry no trace or account IDs.
-  Hub and client metrics each coalesce notifications for a minute, with independent due times on RelayLoad's shared alarm.
-  Workspace L4ES (`src/l4es.ts`, `src/directory/l4es.ts`): OAuth 2.0 confidential client (`oauth4webapi`, `client_secret_basic`, PKCE S256, RFC 8414/7009), no IdP or pasted tokens. No exchange at `/v1/l4es/callback`. Core calls `/l4es/finish` (RFC 9700 §4.7), cloud seals tokens (`src/sealed.ts`). Only API Worker calls L4ES. Directory gives clients no tokens.
-  L4ES keeps old tokens. On replacement, disconnect or workspace deletion, triggers queue them in `l4es_retired` for immediate and cron revocation.
-  Serverless (Linux `station/l4es`, macOS boot): wake by stored `(station, provider, sandbox_id)`, never claims. Recover missing IDs by name and verify workspace metadata; other uncertain creates stay `failed`. Cron fails unjoined stations (`settleStarting`). Hub's final wake stops a running sandbox without `force` if offline on Hub/cloud and no same-epoch checkpoint for 20m (`stationHangs`; unknown left running). `force` deletes unreachable workspace-pool rows locally (forbidden for platform pool). `managedGuard` blocks workspace/account deletion for all (operator `force` bypasses workspace-pool only), and `disconnectL4es` for workspace-pool only.
-  A workspace's Monoid Garden binding (`src/garden.ts`, `src/directory/garden.ts`, `workspace_garden`, `garden_grants`) uses device flow (`/garden/connect`, `/garden/finish`, `DELETE /garden`) with `requested_access` echo and required `granted_access` checks, conditionally consumes grants by sealed `device_code`, seals tokens/grants, exposes read-only metadata to members, mirrors only to full stations (never rigs, `oneway`, or lock-excluded), and best-effort revokes unstored or replaced tokens. Attachments upload only after a manager's yes (`PUT /garden/files`), per tenant.
-  Organization workspaces trust cloud membership and do not aim for zero-trust; refuse locks and adopting locked workspaces.
-  Personal locks (`src/personal-lock.ts`, `src/account.ts`, `/v1/me/personal-lock`) and workspace locks
-  (`src/lock.ts`, `src/directory/locks.ts`, `/v1/workspaces/:id/lock`) are checked by `pion/rules` Wasm (`shared/lock.ts`)
-  without trusting the cloud: devices and stations verify signatures locally and pin monotonically. Both locks always use linear CAS. For personal locks,
-  conflicting writes return 409 with `{ head, entries }`, and replacing an active genesis requires explicit
-  `replace: <currentGenesis>` (while a terminally retired active chain may be replaced by a fresh active `seq === 0`
-  genesis, archiving the retired chain under `personal-lock-root:<root>`; `extendReplacedRevoke` accepts `device.remove`
-  and `chain.retire`, `Account` keeps up to 32 non-evicting external retired tombstones in
-  `personal-lock-external-retired` without ever evicting active or `personal-lock-root:*` entries,
-  and `GET /v1/me/personal-lock` advertises `serves: ["person-retire"]`). A write with `reconcile: true` that does not extend the kept chain replaces it only with
-  the chain `personChain` chooses among both, where that holds every entry written, hangs off the kept genesis or an
-  entry kept, differs from it and brings back nothing the kept chain took off (`shared/revocations.ts`), sent in one write (`tryReconcile`): a fork from before the CAS settled by the rules, never by the cloud. `Account` DO pushes `personal_lock` on `/v1/events` and sends a stateless
-  `person_lock` wakeup hint to member workspaces' stations (which read authoritative chains from `Account` DO via
-  `person_lock.get`; when an Account DO stays unreachable past inline retries, Cloud replies with
-  `{ type: "person_lock_retry", sub, root }` instead of closing the socket so stations back off per root). Workspace writes ignore `keep` and need no flag for CAS.
-  Conflicts return 409 with `{ head, entries }`. A new root only restarts an
-  already-persisted `disable` chain (never in the same unverified batch). A device's lock write (`appendLock`) that
-  leaves the chain holding, by the rules' own state, a station it did not hold past `stationCap(workspace)` is refused
-  with 429 `too_many_stations` before anything is written (a restart counts from nothing); past a lowered cap, writes
-  that add no station still go on, so a plan going down never strands a lock. It is defense in depth: the hard cap is
-  enrollment's and joining's; a station's presence `lock.put` is never refused by it (refused, a chain the stations
-  took would part from the cloud's, put again on every state frame), and a moved lock is not held to it (stations pass each
-  other nothing of a chain that did not move). A `moved` this cloud does not keep already is refused 403
-  `handover_disabled` before anything is written, from a device or a station (no chain is handed over any more); a chain
-  that moved before keeps its entries, their idempotent re-submission and its reset by receipts. Production `Env` has
-  no moved-override var; only the test Worker (`test/worker.ts` `testMovedPolicy`) enables `allowMoved` for harness
-  tests. `DELETE /v1/workspaces/:id/lock` (conditional or unconditional) on a moved lock (`kind === "moved"`), and on a
-  linear one whenever the body carries `resets` (without it, clients from before receipts still clear a linear lock),
-  acts as defense-in-depth against stale/buggy clients (not against a compromised owner account; receipts are signed
-  once at `stillfail lock reset` time with no age expiry so staggered multi-station resets succeed): it requires 1..64
-  Ed25519-verified station reset receipts (`stillfail-lock-reset-v1:<ws>:<station>:<genesis>:<at>`)
-  from allowed workspace stations (`fullStationsIn` or pre-move lock stations — non-member or rig receipts fail 409)
-  and atomically re-verifies head and station authorization inside SQLite `transactionSync`. Moved statement bodies stay
-  out of `cloud/`, so it cannot derive the moved roster (but an owner's `replaceMoved` `succeed`
-  and log, kept in `lock_moved_returns`, said as `movedReturn`, checked by stations and cores); full moved-roster completeness (`lackingOf === 0`, verified receipts from EVERY in-force
-  `inForce.f.stations` member, post-DELETE re-check) and per-station fail-closed pinning are enforced by Client Core
-  and stations. A linear lock on keeps the roster: a role (`setRole`), another member or added email out, a whole
-  station it holds out are refused 409 (`lock_role_required`, `lock_member_required`, `lock_station_required`) until
-  a device signs it there, lest the cloud's roster part from the stations'; leaving, and a managed station its provider
-  deleted, go at once. Once a chain moved (`moved` its last entry) whether it is on is said in its root's log: its
-  `locked` stays true, only an invitation raising a member's role refused by it (as by any lock).
-- `src/pairing.ts` only passes on a station's pairing and how its install gets on, the stage alone logged. Never take or log its code's last four characters.
-- Admin API keys (`sfa_`, `src/admin.ts`) default to `["read"]` on `POST /v1/admin/keys`, require explicit `scopes` on
-  `POST /v1/admin/keys/scoped` (used by scoped consoles so older rolled-back servers fail 404 before writing), reject
-  `/v1/admin/keys*` unconditionally for API keys, and fail closed (`403 insufficient_scope`) for any route not
-  explicitly mapped in `adminRouteScope` — add every new `/v1/admin/*` route there in the same change. Single-sided Cloudflare Access config (`ACCESS_TEAM_DOMAIN` xor
-  `ACCESS_AUD`) fails closed without falling back to `ADMIN_EMAIL`, and `apple_`/`pw-` accounts are never console admins.
-  `POST /v1/admin/hub/rotate-key` refuses 409 `rotation_in_progress` while a previous key is still in its 24 h grace
-  window unless `{ force: true }`, and `POST /v1/admin/move/export` requires `MOVING` (passed through from the process
-  environment by `selfhost/config.ts` too, unset by default).
-- Guest Workers forward under `FORWARD_SECRET` to `FORWARD_TO`. The host answers for origins in `GUESTS`
-  (`src/guests.ts`). Cloud moves use `src/move.ts` and `.github/workflows/move-cloud.yml`.
-- Configure `AFK_OIDC_*` only for the trusted first-party AFK issuer. Its verified email can link an existing account,
-  including `ADMIN_EMAIL`; unlinked Apple accounts cannot shadow an admin. Bind by issuer and subject in
-  `federated_identities`. A reassigned email cannot replace that issuer's binding.
-- `selfhost/` runs the same Workers on workerd from the wrangler files (stand-ins only for R2, send_email); keep cloud
-  hosts in vars. `pnpm side` runs it end to end via SMTP and an OpenID provider.
-- The control plane's contract is shared with Comma (AFK-surf/Cue), except
-  `pion/station-main/packages/station_cloud/src/provider.pion`. Keep station-facing routes compatible with both.
-- Tests run in Miniflare with externals mocked: `pnpm run types && pnpm run check && pnpm test`, or one file
-  `pnpm exec tsx --test test/<file>.test.ts`. `test/run.ts` bundles once and uses RAM tmpdir on Linux. Wait with
-  `h.settled()`; read sockets after `h.heard(ws)`, never a ping. `test/dev.ts` runs locally (`docs/development.md`);
-  deploy only via main's pipeline.
-- Adding required members to `enterprise.ts` requires landing the impl in enterprise `main` first and running a dry-run.
+- **Boundary**: This repository (`AFK-surf/monoid/cloud/`) retains only the minimal open-source, self-hosted user system
+  and basic relay. All commercial, hosted, enterprise, admin, and production-telemetry services live exclusively in the
+  private repository `AFK-surf/monoid-enterprise`.
+  - **Kept in `cloud/`**:
+    - Accounts & auth: email OTP, Google, Apple, AFK OIDC, sessions/tokens/logout/delete (`auth.ts`, `login.ts`,
+      `google.ts`, `apple.ts`, `afk.ts`, `password.ts`, `grants.ts`, `mail.ts`, `account.ts`, `pictures.ts`,
+      `page.ts`, `hsts.ts`, `privacy.ts`).
+    - Workspaces, members & invitations: `src/directory/{workspaces,members,types,db,schema,indexes,sockets,outbox,caps}.ts`
+      (caps trimmed to open-source self-hosted bounds: `free`/`standard`/`beta`/`admin` with `{workspaces,members,stations,rigs}`).
+    - Station enrollment, online presence, member credentials & account move: `src/directory/stations.ts`, `src/station.ts`,
+      `src/station-caps.ts`, `src/station-due.ts`, `src/pairing.ts`, `src/rig-revoke.ts`, `src/move.ts`, `src/membership.ts`, `src/guests.ts`, `src/ws-send.ts`.
+    - Workspace & personal locks: `src/directory/locks.ts`, `src/lock.ts`, `src/personal-lock.ts`, `src/classic.ts`.
+    - Push notifications (basic Web Push / APNs / FCM / Live Activities, minus `push-sampling.ts` & tracing):
+      `src/push.ts`, `src/apns.ts`, `src/fcm.ts`, `src/webpush.ts`, `src/pushCode.ts`, `src/pushProduct.ts`, `src/liveActivity.ts`, `src/noticeText.ts`.
+    - Basic relay, installers, releases & self-host runtime: `cloud/relay/` (`limits.ts`, `relay-metrics.ts`, `relay.ts`,
+      `relay-worker.ts`), `src/relay-registry.ts`, `src/mesh-relay-registry.ts`, `src/mesh-relay-events.ts`, `src/directory/relays.ts`,
+      `src/relays.ts`, `src/install.ts`, `src/install-windows.ts`, `src/install-tui.ts`, `src/releases.ts`, `src/release-names.ts`, `src/web.ts`,
+      `src/web-assets.ts`, `src/api.ts`, `src/directory.ts`, `src/index.ts`, `src/env.ts`, `src/types.ts`, `src/i18n.ts`, `src/icons.ts`, `src/illus.ts`,
+      `src/limits.ts`, `src/etag.ts`, `src/compat.ts`, `src/here.ts`, `src/status.ts`, `src/experimental.ts`, `src/changelog.ts`, `src/models.ts`,
+      `src/probes.ts`, `src/preview.ts`, `src/previewSocket.ts`, `src/tui-feed-verify.ts`, `cloud/selfhost/`, `cloud/deploy.py`.
+  - **Moved exclusively to `AFK-surf/monoid-enterprise`** (removed from this repo):
+    - Billing & growth (stripe.ts, directory/billing.ts, directory/referrals.ts).
+    - Managed/cloud stations & L4ES (l4es.ts, directory/l4es.ts, sealed.ts — Apple refresh JWE helper inlined into `src/apple.ts`).
+    - Encrypted replica broker (replica.ts, directory/replica.ts).
+    - Monoid Hub scheduling & load (directory/hub.ts, hub-identity.ts, hub-load*.ts).
+    - Monoid Garden integration (garden.ts, directory/garden.ts).
+    - Enterprise orgs & org SSO (enterprise.ts, org-oidc.ts).
+    - Admin console & feedback (admin*.ts, directory/admin*.ts, web/src/admin/, feedback.ts, directory/feedback.ts).
+    - Production telemetry, client metrics, relay load & tracing (client-metrics*.ts, relay-load*.ts, tracing.ts, push-sampling.ts).
+- **Direct import contract with `AFK-surf/monoid-enterprise`**:
+  - `monoid-enterprise` imports `cloud/src/install.ts`, `cloud/src/install-windows.ts`, `cloud/src/install-tui.ts`,
+    `cloud/src/i18n.ts`, `cloud/src/release-names.ts`, `cloud/relay/limits.ts`, `cloud/relay/relay-metrics.ts`,
+    `cloud/relay/relay.ts`, and `cloud/relay/relay-worker.ts` directly.
+  - Keep `L4ES_IMAGE_MANIFEST` exported from `cloud/src/install.ts` and `relayTokenOf` exported from
+    `cloud/relay/relay-worker.ts`. Update `monoid-enterprise` callers before renaming either symbol or changing their paths.
+- **Production deploys**:
+  - Hosted `app.monoid.build` / `app.still.fail` API and Admin deploy exclusively via `.github/deploy-enterprise.sh`
+    (which bridges into `AFK-surf/monoid-enterprise` with `L4ES_PLATFORM_JSON`, `REPLICA_R2_JSON`, `AFK_OIDC_PRIMARY`, etc.).
+  - `.github/deploy.sh` refuses CI deploys of `api` and `admin` and deploys only public static sites, relay, and release tools.
+  - `cloud/deploy.py` deploys only open-source/local parts (no `admin`, `stripe`, `l4es`, `replica`, `telemetry`, or `feedback`); `cloud/selfhost/` runs the minimal open-source user system on workerd from the wrangler files.
+- **Relay safety**:
+  - Deploy the relay separately (deploys drop active connections). Preserve `Relay` and `RelayBudget` class names,
+    namespaces, migrations, routes, and bindings, and keep token validation compatible with `src/grants.ts`.
+  - Before manually deploying the relay, run `upstream-drift.yml` in `AFK-surf/monoid-enterprise`.
+- **Architecture notes**:
+  - `src/directory.ts` (one SQLite Durable Object, `primary`) holds core membership transactions. Per-account `/v1/events`
+    sockets live on `src/account.ts`; per-station presence sockets live on `src/station.ts`.
+  - Personal locks (`src/personal-lock.ts`, `/v1/me/personal-lock`) and workspace locks (`src/lock.ts`,
+    `/v1/workspaces/:id/lock`) are verified by `pion/rules` Wasm (`shared/lock.ts`) using linear CAS.
+  - Keep Wasm instantiation and RNG calls out of module evaluation.
+  - `src/pairing.ts` logs stage only; never log pairing code suffixes.
+  - `src/directory.ts` uses an explicit ordered `MOVE_COLUMNS` allowlist (and `MOVE_TABLES`) for `moveExport`/`moveImport`; historical columns (`users.first_station_at`, `users.email_lower`, `workspaces.lock_strict`, `workspaces.latest_seen`) are dropped on import, empty retired/skipped tables (including digit names) are skipped with `counts[table] = 0` without clearing target data, while non-empty retired/skipped tables, non-null unknown columns, empty row projections, or target tables holding non-null legacy columns outside `MOVE_COLUMNS`/`MOVE_DROPPED_COLUMNS` fail closed before any writes. `moveImport` clears all target tables before inserting any rows so `ON DELETE` triggers cannot wipe freshly inserted child rows, then verifies `COUNT(*)` per table inside the transaction.
+  - `src/index.ts` exports zero-binding, zero-logic compatibility shells `TelemetryLimiter` and `RelayLoad` solely to prevent Cloudflare error `10064` during in-place upgrades from older public Workers (unbound in `wrangler.jsonc`, no `deleted_classes`).
+  - Configure `AFK_OIDC_*` only for the trusted first-party AFK issuer; bind by issuer and subject in `federated_identities`.
+- **Checks** (from `cloud/`):
+  - `pnpm install --frozen-lockfile && pnpm run types && pnpm exec tsgo --noEmit -p tsconfig.json && pnpm test`
+  - Run one test file with `pnpm exec tsx --test test/<file>.test.ts`.
+  - Keep `scripts/check.sh`, `scripts/plan.sh`, and `.github/workflows/contributions-cloud.yml` aligned with kept test inputs.

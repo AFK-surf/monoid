@@ -150,9 +150,7 @@ pub fn files_tab_node(v : view::View, src : sfbase::Source, ws : String, chat : 
       match at {
         None => ftab_places_node(b, src, ws, scope_, stations)
         Some(at) => {
-          let st = fn() {
-            ftab_station_in(stations(), at.station).unwrap_or(sfbase::dv_station(codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(at.station))]))))
-          }
+          let st = fn() { ftab_station_in(stations(), at.station).unwrap_or(sfbase::dv_station_empty(at.station)) }
           ftab_folder_node(b, src, ws, chat, scope_, at, st, tips, action_src?=action_src)
         }
       }
@@ -448,7 +446,7 @@ fn ftab_folder_node(v : view::View, src : sfbase::Source, ws : String, chat : St
   }
   let open = fn(in_ : sfbase::DriveAt, e : core_bus::TypedDriveEntry) {
     // (a folder's entries as shown, for a preview to step through the pictures beside it: the one shown's)
-    let near = if in_.path == at.path { b.arranged(src, in_.path).unwrap_or([]) } else { [] }
+    let near = if in_.path == at.path { b.arranged(act, in_.path).unwrap_or([]) } else { [] }
     sfpages::open_entry(act, "tab", in_, e, near, fn(to) { go_in(to.station, to.root.unwrap_or(""), to.path) })
   }
   // a press: a folder gone into (once what it shows is read, the one shown as it is meanwhile: browse_switch), a file
@@ -608,7 +606,7 @@ fn ftab_folder_node(v : view::View, src : sfbase::Source, ws : String, chat : St
       }
     }, fn() {
       match signals::untracked(shown) {
-        .One(pat, e) => sfpages::save_entry(src, pat, e)
+        .One(pat, e) => sfpages::save_entry(act, pat, e)
         _ => ()
       }
     }, below=true)

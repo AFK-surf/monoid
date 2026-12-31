@@ -54,26 +54,14 @@ const VIRTUAL = "virtual:admin-words/";
 
 const MARK = "__STILLFAIL_ADMIN_WORDS__";
 
-/** The console's words, and its stand-ins for what would start a core. */
+/** The console's words. */
 export function adminPlugins(options?: { extraCatalogDirs?: readonly string[] }): Plugin[] {
-  const prefs = here("src/prefs.ts");
-  const adminPrefs = here("src/admin/prefs.ts");
   const codes = new Map<string, string>();
   let all: Record<Lang, Words> | null = null;
   const catalogs = () => (all ??= Object.fromEntries(LANGS.map((l) => [l, catalog(l, undefined, options?.extraCatalogDirs)])) as Record<Lang, Words>);
   const everyKey = () => [...new Set(LANGS.flatMap((l) => Object.keys(catalogs()[l])))];
   let serving = false;
   return [
-    {
-      name: "stillfail-admin-prefs",
-      enforce: "pre",
-      async resolveId(source, importer, options) {
-        if (!importer || importer === adminPrefs) return null;
-        const resolved = await this.resolve(source, importer, { ...options, skipSelf: true });
-        const id = resolved?.id.split("?")[0];
-        return id === prefs ? adminPrefs : null;
-      },
-    },
     {
       name: "stillfail-admin-words",
       configResolved(config) {

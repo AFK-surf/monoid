@@ -83,6 +83,17 @@ fn InboxNotices::told_again(self : InboxNotices, key : String, n : InboxNotice, 
   true
 }
 
+// `key` is told `n`, which a turn has, again at `at`: it waits as one told now, past every write that had it, and no more comes of it as they
+// or that turn go. (With a row of its own: were the old one written over, and that refused, the next process would take it for the turn's.)
+fn InboxNotices::waits_anew(self : InboxNotices, key : String, n : InboxNotice, at : Int64) -> Unit {
+  let _ = self.let_go(key, [n])
+  self.serial += 1L
+  n.id = self.serial
+  n.at = self.told_since(key, at)
+  notes_of(self.pending, key).push(n)
+  if n.kept is Some(k) { k.from(); k.tries = 0; k.again = false; self.owe_save(key, n); self.save_kept() }
+}
+
 // A person stops `key`, and `turn`, under way there ("": none is), with it: all that it was told and has not read rests from
 // here on, whatever has it.
 fn InboxNotices::rest(self : InboxNotices, key : String, now : Int64, turn~ : String = "") -> Unit {

@@ -19,8 +19,9 @@ import "plugin_sdk" as sdk
 
 let KEY_OFFSET : String = "tg:offset"
 let MAX_BACKOFF_MS : Int64 = 60000L
+let RL_NOTICE_COOLDOWN_MS : Int64 = 60000L
+let MAX_RL_NOTICE_CHATS : Int = 64
 let TG_RAW_SLICE_LIMIT : Int = 2600
-let TG_RATE_LIMIT_WAIT_MS : Int64 = 5000L
 /// The longest update that is read. Reading costs some 260 fuel a byte, and one the tank cannot pay for ends the
 /// instance with the offset unmoved: it would come back as it was, for good.
 let TG_MAX_UPDATE_BYTES : Int = 262144
@@ -34,6 +35,7 @@ struct TgState {
   mut auth_stopped : Bool
   mut stopped : Bool
   mut last_status : String
+  mut rl_notice_until : Map[String, Int64]
 }
 
 let ST : TgState = TgState::{
@@ -45,6 +47,7 @@ let ST : TgState = TgState::{
   auth_stopped: false,
   stopped: false,
   last_status: "",
+  rl_notice_until: Map([]),
 }
 
 pub fn reset_state() -> Unit {
@@ -56,6 +59,41 @@ pub fn reset_state() -> Unit {
   ST.auth_stopped = false
   ST.stopped = false
   ST.last_status = ""
+  ST.rl_notice_until = Map([])
+}
+
+fn note_rl_notice(chat_id : String, now_ms : Int64) -> Bool {
+  if now_ms < ST.rl_notice_until.get(chat_id).unwrap_or(0L) {
+    return false
+  }
+  if !ST.rl_notice_until.contains(chat_id) && ST.rl_notice_until.length() >= MAX_RL_NOTICE_CHATS {
+    let expired : Array[String] = []
+    for k in ST.rl_notice_until.keys() {
+      if now_ms >= ST.rl_notice_until.get(k).unwrap_or(0L) {
+        expired.push(k)
+      }
+    }
+    for k in expired {
+      let _ = ST.rl_notice_until.remove(k)
+    }
+    if ST.rl_notice_until.length() >= MAX_RL_NOTICE_CHATS {
+      let keys = ST.rl_notice_until.keys()
+      if keys.length() > 0 {
+        let _ = ST.rl_notice_until.remove(keys[0])
+      }
+    }
+  }
+  ST.rl_notice_until.set(chat_id, now_ms + RL_NOTICE_COOLDOWN_MS)
+  true
+}
+
+fn emit_rl_notices(fx : sdk::Effects, rl_chats : Array[String]) -> Unit {
+  for cid in rl_chats {
+    let _ = tg_post(fx, "sendMessage", proto::obj([
+      ("chat_id", proto::js(cid)),
+      ("text", proto::js("Rate limit reached; some messages were skipped. Please try again in a minute.")),
+    ]))
+  }
 }
 
 fn status_event(state : String, detail : String) -> proto::Json {
@@ -366,6 +404,14 @@ fn ws_closed(ctx : sdk::Ctx, conn : Int64, code : Int64, reason : String) -> pro
   sdk::done(proto::Json::Null)
 }
 
+fn att_file_id(att : proto::Json) -> String {
+  let a = proto::jstr_or(att, "fileId", "")
+  if a.length() > 0 { return a }
+  let b = proto::jstr_or(att, "mediaHandle", "")
+  if b.length() > 0 { return b }
+  proto::jstr_or(att, "id", "")
+}
+
 fn emit_tg_upload(
   fx : sdk::Effects,
   chat_id : String,
@@ -375,7 +421,7 @@ fn emit_tg_upload(
   caption : String,
   cap_md : Bool,
 ) -> Unit {
-  let file_id = proto::jstr_or(att, "fileId", proto::jstr_or(att, "id", ""))
+  let file_id = att_file_id(att)
   let filename = proto::jstr_or(att, "name", "file")
   let ct = proto::jstr_or(att, "contentType", proto::jstr_or(att, "mime", "application/octet-stream"))
   let size = proto::jint_or(att, "size", 0L)
@@ -570,7 +616,7 @@ fn post(ctx : sdk::Ctx, msg : proto::Json) -> proto::InvokeResult {
   }
   let upload_atts : Array[proto::Json] = []
   for att in proto::jarr(msg, "attachments") {
-    let file_id = proto::jstr_or(att, "fileId", proto::jstr_or(att, "id", ""))
+    let file_id = att_file_id(att)
     if file_id.length() > 0 {
       upload_atts.push(att)
     }
@@ -755,7 +801,7 @@ fn ev_base(ty : String, ch : String, tts : String, uid : String, mid : String) -
 fn verify_res(results : Array[proto::AsyncResult]) -> proto::InvokeResult {
   match sdk::failure(results, 1L) {
     Some((code, msg)) =>
-    return sdk::done(proto::obj([("ok", proto::Json::Bool(false)), ("code", proto::js(code)), ("message", proto::js(msg))]))
+    return sdk::done(proto::obj([("ok", proto::Json::Bool(false)), ("code", proto::js(code)), ("detail", proto::js(msg))]))
     None => ()
   }
   match sdk::http_result(results, 1L) {
@@ -763,20 +809,23 @@ fn verify_res(results : Array[proto::AsyncResult]) -> proto::InvokeResult {
     match parse_bot_info(body) {
       Some((id, un)) => {
         let name = if un.length() > 0 { "@" + un } else { id }
+        let fp = if id.length() > 0 { "telegram:" + id } else { "" }
         return sdk::done(proto::obj([
           ("ok", proto::Json::Bool(true)),
-          ("account", proto::obj([("id", proto::js(id)), ("name", proto::js(name))])),
-          ("message", proto::js("ok")),
+          ("botId", proto::js(id)),
+          ("botName", proto::js(name)),
+          ("fingerprint", proto::js(fp)),
+          ("detail", proto::js("")),
         ]))
       }
-      None => sdk::done(proto::obj([("ok", proto::Json::Bool(false)), ("code", proto::js("bad_response")), ("message", proto::js("invalid getMe response"))]))
+      None => sdk::done(proto::obj([("ok", proto::Json::Bool(false)), ("code", proto::js("bad_response")), ("detail", proto::js("invalid getMe response"))]))
     }
     Some((status, body)) => {
       let (desc, _) = parse_tg_error(status, body)
       let code = if tg_token_refused("getMe", status) { "auth_failed" } else { "telegram_http" }
-      sdk::done(proto::obj([("ok", proto::Json::Bool(false)), ("code", proto::js(code)), ("message", proto::js(desc))]))
+      sdk::done(proto::obj([("ok", proto::Json::Bool(false)), ("code", proto::js(code)), ("detail", proto::js(desc))]))
     }
-    None => sdk::done(proto::obj([("ok", proto::Json::Bool(false)), ("code", proto::js("verify_failed")), ("message", proto::js("no response"))]))
+    None => sdk::done(proto::obj([("ok", proto::Json::Bool(false)), ("code", proto::js("verify_failed")), ("detail", proto::js("no response"))]))
   }
 }
 
@@ -876,9 +925,11 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
             _ => -1L
           }
           let mut eid = 0L
+          let mut chat_id = ""
           let users = allowed_users_for(ctx, upd)
           match tg_parse_update(upd, ST.bot_id, ST.bot_username, users) {
             TgParsed::Event(TgEvent::Message(m), _, _) => {
+              chat_id = m.channel
               let fs = ev_base("message", m.channel, m.thread_ts, m.user, m.ts)
               fs.push(("text", proto::js(m.text)))
               fs.push(("addressed", proto::Json::Bool(m.addressed)))
@@ -898,6 +949,7 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
               eid = fx.connect_event(proto::obj(fs))
             }
             TgParsed::Event(TgEvent::Changed(ch, tts, mid, txt), user, _) => {
+              chat_id = ch
               let fs = ev_base("message.edited", ch, tts, user.id, mid)
               fs.push(("text", proto::js(txt)))
               eid = fx.connect_event(proto::obj(fs))
@@ -911,6 +963,7 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
             } else if cb.multi.is_some() {
               let _ = tg_post(fx, "answerCallbackQuery", proto::obj([("callback_query_id", proto::js(cb.id))]))
             } else {
+              chat_id = cb.channel
               let choice = match cb.label { Some(l) if l.length() > 0 => l; _ => cb.data }
               let fs = ev_base("card.answered", cb.channel, cb.thread_ts, cb.user.id, cb.id)
               fs.push(("cardId", proto::js(cb.message.to_string())))
@@ -931,7 +984,7 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
             has_event = true
           }
           if uid >= 0L {
-            pending.push(proto::Json::Arr([proto::ji(uid), proto::ji(eid)]))
+            pending.push(proto::Json::Arr([proto::ji(uid), proto::ji(eid), proto::js(chat_id)]))
           }
         }
         if has_event {
@@ -973,29 +1026,53 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
     }
     let items = parse_arr_state(state.slice(9, state.length())).unwrap_or([])
     let mut committed = ST.offset
-    let mut hit_rate_limit = false
+    let mut failed_msg = ""
+    let rl_chats : Array[String] = []
     for item in items {
       let pair = match item { proto::Json::Arr(xs) => xs; _ => continue }
       if pair.length() < 2 { continue }
       let uid = int_at(pair, 0)
       let eid = int_at(pair, 1)
+      let chat_id = str_at(pair, 2)
       if eid != 0L {
         match sdk::failure(results, eid) {
-          Some((code, _)) if code == "rate_limited" => {
-            hit_rate_limit = true
-            break
+          Some((code, msg)) => {
+            if code == "delivery_dropped" {
+              committed = Some(uid + 1L)
+              continue
+            } else if code == "rate_limited" {
+              // Skip the rate-limited update so one noisy user cannot block other users' offset.
+              committed = Some(uid + 1L)
+              if chat_id != "" && !rl_chats.contains(chat_id) && note_rl_notice(chat_id, ctx.now_ms) {
+                rl_chats.push(chat_id)
+              }
+              continue
+            } else {
+              failed_msg = if msg.length() > 0 { code + ": " + msg } else { code }
+              break
+            }
           }
-          _ => ()
+          None => ()
         }
       }
       committed = Some(uid + 1L)
     }
+    if failed_msg.length() > 0 {
+      if committed != ST.offset || rl_chats.length() > 0 {
+        let fx = sdk::effects()
+        persist_offset(fx, committed)
+        emit_rl_notices(fx, rl_chats)
+        let delay = backoff_delay_ms()
+        ST.backoff_attempts = ST.backoff_attempts + 1L
+        emit_status(fx, "degraded", failed_msg)
+        let _ = fx.timer(delay)
+        return fx.finish()
+      }
+      return retry_later(failed_msg)
+    }
     let fx = sdk::effects()
     persist_offset(fx, committed)
-    if hit_rate_limit {
-      let _ = fx.timer(TG_RATE_LIMIT_WAIT_MS)
-      return fx.finish()
-    }
+    emit_rl_notices(fx, rl_chats)
     let pid = tg_poll_updates(fx)
     return fx.then("poll:" + pid.to_string())
   }
@@ -1104,10 +1181,12 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
         if rest.length() > 0 {
           return send_next_raw_step(chat_id, topic, reply_to, rest, next_open, first_id, keyboard, options, is_multiple, thread_out, atts)
         }
+        let cur_id = extracted_message_id(body)
+        let ret_id = if keyboard.is_some() && cur_id.length() > 0 { cur_id } else { first_id }
         if atts.length() > 0 {
-          return send_attachment_step(chat_id, topic, "", atts, 0, first_id, thread_out)
+          return send_attachment_step(chat_id, topic, "", atts, 0, ret_id, thread_out)
         }
-        return sdk::connect_post_done(first_id, thread_id=thread_out)
+        return sdk::connect_post_done(ret_id, thread_id=thread_out)
       }
       Ok((400, body)) => {
         let (desc, _) = parse_tg_error(400, body)

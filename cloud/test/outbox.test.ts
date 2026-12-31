@@ -75,14 +75,11 @@ function directory(t: TestContext) {
   };
   const db = new DirectoryDb({ storage } as unknown as DurableObjectState, {} as Env);
   const calls: [string, Delivery][] = [];
-  const host: Pick<DirectoryHost, "send" | "nextHubKickAt" | "hubKicksSettled" | "flushHubKicks"> = {
+  const host: Pick<DirectoryHost, "send"> = {
     async send(kind, key, body) {
       calls.push([`${kind} ${key}`, body]);
       return { live: true };
     },
-    nextHubKickAt() { return null; },
-    async hubKicksSettled() {},
-    async flushHubKicks() {},
   };
   const restart = () => {
     initSchema(db, { freePlan() {}, stationMembers() {}, stationCapFloor() {} });

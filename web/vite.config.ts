@@ -1,10 +1,10 @@
 import preact from "@preact/preset-vite";
 import { vanillaExtractPlugin } from "@vanilla-extract/vite-plugin";
 import { execFileSync } from "node:child_process";
-import { renameSync, rmSync } from "node:fs";
+import { renameSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { adminPlugins, LANGS } from "./admin-build.ts";
+import { LANGS } from "./admin-build.ts";
 import { appPackage, betaSplit, buildJson } from "./build-assets.ts";
 import { pushWords, pushWordsLang } from "./push-words.ts";
 import { uiAlias } from "./ui/alias.ts";
@@ -21,45 +21,39 @@ function buildNumber(): string | null {
   }
 }
 
-// Two builds of one client. Default (or --mode cloud): still.fail cloud's web app at /, into dist/cloud-web, the static
-// Worker stillfail-web's assets (the desktop app carries it too); `pnpm dev:web` serves it. --mode cloud-admin: the admin's
-// console (admin/index.html), at / on its own host, into dist/cloud-admin (stillfail-admin's). A station serves no page.
+// The web app at /, built into dist/cloud-web and served locally by pnpm dev:web.
 // The pages are Preact's (its compat layer stands in for React where a library asks for it: Radix).
 
 export { pushWords };
 
 export default defineConfig(({ command, mode }) => {
-  const consoleBuild = mode === "cloud-admin";
   const builtAt = Date.now();
-  const app = command === "build" && !consoleBuild ? appPackage(here("public/mbui")) : undefined;
+  const app = command === "build" ? appPackage(here("public/mbui")) : undefined;
   const split = mode === "split-test" ? "local" : mode === "cloud" && betaSplit() ? "beta" : "off";
   const build = buildNumber();
   const revision = build ? execFileSync("git", ["rev-parse", "HEAD"], { cwd: here("."), encoding: "utf8" }).trim() : null;
   return {
-    root: here(consoleBuild ? "admin" : "."),
+    root: here("."),
     publicDir: here("public"),
     base: "/",
     plugins: [
       preact({ prefreshEnabled: false }),
       vanillaExtractPlugin(),
-      // The console runs no core: its stand-ins for what would start one, and only the words it says (admin-build.ts).
-      ...(consoleBuild ? adminPlugins() : []),
       // The web app's build.json: which build it is, for deploy.py to say what app.still.fail (or the test channel's)
-      // has out (the releases bucket's web.json, cloud/src/changelog.ts).
+      // has out (the releases bucket's web.json).
       {
         name: "stillfail-build",
         apply: "build",
         generateBundle() {
-          if (!consoleBuild && build) {
+          if (build) {
             this.emitFile({ type: "asset", fileName: "build.json", source: buildJson(build, revision, app, split) });
           }
         },
       },
       // The words a service worker says a push in (web/src/push-notice.ts): /push-words/<lang>.json, one file a language,
-      // built here and never kept in git; the dev server answers the same. The console says no push.
+      // built here and never kept in git; the dev server answers the same.
       {
         name: "stillfail-push-words",
-        apply: (_config, env) => !consoleBuild && (env.command === "build" || env.command === "serve"),
         generateBundle() {
           for (const lang of LANGS) this.emitFile({ type: "asset", fileName: `push-words/${lang}.json`, source: JSON.stringify(pushWords(lang)) });
         },
@@ -85,8 +79,6 @@ export default defineConfig(({ command, mode }) => {
         },
         writeBundle(options) {
           if (!options.dir) return;
-          // (the operator's console runs no app: the app's files public/ carries, public/mbui, stay out of its build)
-          if (consoleBuild) return rmSync(join(options.dir, "mbui"), { recursive: true, force: true });
           renameSync(join(options.dir, "index.html"), join(options.dir, "web.html"));
           renameSync(join(options.dir, "app.html"), join(options.dir, "index.html"));
         },
@@ -119,12 +111,12 @@ export default defineConfig(({ command, mode }) => {
       ],
     },
     build: {
-      outDir: here(consoleBuild ? "../dist/cloud-admin" : "../dist/cloud-web"),
+      outDir: here("../dist/cloud-web"),
       emptyOutDir: true,
       target: "es2022",
       rollupOptions: {
         // still.fail's app drawn by Invar (app.html: src/app/core.ts) beside the web's own pages, on the same core
-        ...(consoleBuild ? {} : { input: { main: here("index.html"), app: here("app.html") } }),
+        input: { main: here("index.html"), app: here("app.html") },
         output: {
           // Scripts that come in as files (pdf.js's worker) keep their .mjs, and a module
           // loaded from a file served as application/octet-stream fails (strict MIME). The dev cloud and older hosts

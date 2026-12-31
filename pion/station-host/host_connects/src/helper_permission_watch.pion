@@ -111,7 +111,7 @@ fn PermissionWatch::refresh_with(
   let (status_opt, _) = self.helper.refresh_grants_with(force, fetch_status)
   let updated = match status_opt {
     Some(status) => {
-      if let Some(hf) = self.helper_files { hf.sync_from_status(status, false) }
+      if let Some(hf) = self.helper_files { hf.sync_from_status(status, false, got_at=Some(self.helper.status_at())) }
       let folders_enabled = self.helper.grants_folders_enabled()
       base_codec::json_stringify(helper_permission_json(status, lan_of(status), app_name, folders_enabled=folders_enabled))
     }

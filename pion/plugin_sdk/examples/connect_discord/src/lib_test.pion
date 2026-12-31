@@ -214,7 +214,9 @@ test "connect_discord v2: VERIFY, POST messageId, EDIT, DELETE, and TYPING" {
   // Stateless VERIFY
   let v = hh.call(proto::OP_CONNECT_VERIFY, proto::obj([("locale", proto::js("en"))]))
   ck(v.is_done() && proto::jbool(v.data(), "ok") == Some(true), "verify ok")
-  ck(proto::jstr_or(proto::jget(v.data(), "account").unwrap_or(proto::Json::Null), "name", "") == "monoid-bot", "verify account name")
+  ck(proto::jstr_or(v.data(), "botName", "") == "monoid-bot", "verify botName")
+  ck(proto::jstr_or(v.data(), "botId", "") == "999000111", "verify botId")
+  ck(proto::jstr_or(v.data(), "fingerprint", "") == "discord:999000111", "verify fingerprint")
   // POST returns messageId
   let card = proto::obj([
     ("type", proto::js("options")),
@@ -244,7 +246,7 @@ test "connect_discord v2: VERIFY, POST messageId, EDIT, DELETE, and TYPING" {
   // VERIFY failure (401)
   hh.route("GET", "https://discord.com/api/v10/users/@me", 401, "{\"message\":\"401: Unauthorized\"}")
   let vf = hh.call(proto::OP_CONNECT_VERIFY, proto::obj([("locale", proto::js("en"))]))
-  ck(vf.is_done() && proto::jbool(vf.data(), "ok") == Some(false) && proto::jstr_or(vf.data(), "code", "") == "auth_failed", "verify 401 handled")
+  ck(vf.is_done() && proto::jbool(vf.data(), "ok") == Some(false) && proto::jstr_or(vf.data(), "code", "") == "auth_failed" && proto::jstr_or(vf.data(), "detail", "") != "", "verify 401 handled")
   // CARD close (`action: "ended"`) removes interactive components via PATCH; missing messageId is a no-op.
   hh.route("PATCH", "https://discord.com/api/v10/channels/9876543210/messages/103", 200, "{\"id\":\"103\"}")
   let ce = hh.call(proto::OP_CONNECT_CARD, proto::obj([

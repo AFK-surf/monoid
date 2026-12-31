@@ -149,33 +149,55 @@ test "writing_add sets optimistic width and height and preserves them across cor
       _ => ""
     }
   }
-  if num_of(files[0], "width") != 720.0 || num_of(files[0], "height") != 1652.0 {
+  if files[0].width != Some(720L) || files[0].height != Some(1652L) {
     panic("expected optimistic video width=720 height=1652")
   }
-  if num_of(files[1], "width") != 800.0 || num_of(files[1], "height") != 600.0 {
+  if files[1].width != Some(800L) || files[1].height != Some(600L) {
     panic("expected optimistic image width=800 height=600")
   }
   // Core snapshot without width/height (e.g. before core probes or for AVIF on Hermes) must keep local dims.
-  let vid_id = str_of(files[0], "id")
-  let core_file = codec::Json::Object(collections::ordered_map_from_array([
-    ("id", codec::Json::String(vid_id)),
-    ("name", codec::Json::String("Record.mp4")),
-    ("size", codec::Json::Number(mp4.length().to_double(), Option::None)),
-    ("done", codec::Json::Object(collections::ordered_map_from_array([
-      ("name", codec::Json::String("Record.mp4")),
-      ("path", codec::Json::String("/u/Record.mp4")),
-    ]))),
-  ]))
+  let vid_id = files[0].id
+  let core_file = core_bus::TypedComposerFile::{
+    id: vid_id,
+    name: "Record.mp4",
+    size: mp4.length().to_int64(),
+    width: Option::None,
+    height: Option::None,
+    sent: Option::None,
+    error: Option::None,
+    retryable: Option::None,
+    waits: Option::None,
+    done: Some(core_bus::TypedChatAttachment::{
+      name: "Record.mp4",
+      path: "/u/Record.mp4",
+      size: mp4.length().to_int64(),
+      width: Option::None,
+      height: Option::None,
+      thumbhash: Option::None,
+      duration: Option::None,
+      frames: Option::None,
+      owner: Option::None,
+      upload: Option::None,
+      sub: Option::None,
+      unsigned: Option::None,
+      join: Option::None,
+      old_station: Option::None,
+      held: Option::None,
+      pv: Option::None,
+    }),
+    file_ref: Option::None,
+    pasted: Option::None,
+    link: Option::None,
+  }
   let kept = with_kept_size(core_file)
-  if num_of(kept, "width") != 720.0 || num_of(kept, "height") != 1652.0 {
+  if kept.width != Some(720L) || kept.height != Some(1652L) {
     panic("expected with_kept_size to preserve top-level width=720 height=1652")
   }
-  let done_j = match kept {
-    .Object(m) => collections::ordered_map_get_mapkey(m, "done").unwrap_or(codec::Json::Null)
-    _ => codec::Json::Null
-  }
-  if num_of(done_j, "width") != 720.0 || num_of(done_j, "height") != 1652.0 {
-    panic("expected with_kept_size to preserve done width=720 height=1652")
+  match kept.done {
+    Some(d) => if d.width != Some(720L) || d.height != Some(1652L) {
+      panic("expected with_kept_size to preserve done width=720 height=1652")
+    }
+    Option::None => panic("expected with_kept_size to preserve done")
   }
   writings_reset()
 }
@@ -242,7 +264,7 @@ test "writing_add failure clears optimistic file, quote own, sent_pictures, and 
   if w.state.quotes.get().length() != 1 {
     panic("expected quote to remain after its picture add failed")
   }
-  if settings::field(Some(w.state.quotes.get()[0]), "own") is Some(_) {
+  if w.state.quotes.get()[0].own is Some(_) {
     panic("expected quote.own to be removed when its picture add failed")
   }
   // 3) Pre-reset late Err callback must NOT clear a post-reset upload reusing the same id.
@@ -251,7 +273,7 @@ test "writing_add failure clears optimistic file, quote own, sent_pictures, and 
   hold_cb.v = Option::None
   let w_pre = writing(src, "ws/st:9")
   writing_add(src, w_pre, "ws/st", "Same.png", png)
-  let old_id = settings::text(Some(w_pre.state.files.get()[0]), "id")
+  let old_id = w_pre.state.files.get()[0].id
   let late_err = match hold_cb.v {
     Some(cb) => cb
     Option::None => panic("expected held callback for Same.png")
@@ -260,7 +282,7 @@ test "writing_add failure clears optimistic file, quote own, sent_pictures, and 
   hold_cb.v = Some(fn(_) { })
   let w2 = writing(src, "ws/st:9")
   writing_add(src, w2, "ws/st", "Same.png", png)
-  let new_id = settings::text(Some(w2.state.files.get()[0]), "id")
+  let new_id = w2.state.files.get()[0].id
   if old_id != new_id {
     panic("expected reset test to reproduce identical id, got old=" + old_id + " new=" + new_id)
   }

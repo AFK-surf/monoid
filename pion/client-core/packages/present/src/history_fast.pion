@@ -6,6 +6,7 @@
 import "base_codec"
 import "core_bus"
 import "i18n"
+import "regex"
 import "views"
 
 enum HfMsgKind {
@@ -55,6 +56,16 @@ fn hf_may_contain_agent_tool(text : String) -> Bool {
   text.contains("invoke_subagent") ||
   text.contains("chat_create") ||
   text.contains("swarm")
+}
+
+// Starts with `i`/`I` (2 first bytes) so the regex DFA's `FirstBytes(1..=4)` prefilter accelerates scans
+// (unlike `g_hi_aid`, whose 6 possible first bytes disable the prefilter).
+let g_hf_aid_guard : regex::Regex = ts_re("(?i)id[\"'" + TS_S_IN + ":=]+[\"']?[A-Za-z0-9_-]{6,}")
+
+/// Necessary-condition guard before `g_hi_aid.captures(text)` in `agents_of_entry`.
+/// Every branch of `g_hi_aid` ends with ASCII `id` followed by the same delimiter and capture body.
+fn hf_may_have_agent_id(text : String) -> Bool {
+  text.length() >= 14 && g_hf_aid_guard.is_match(text)
 }
 
 fn hf_push_unique(out : Array[String], seen : Map[String, Bool], v : String) -> Unit {

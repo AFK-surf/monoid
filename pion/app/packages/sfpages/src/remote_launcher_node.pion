@@ -228,16 +228,16 @@ fn remote_station_said(src : sfbase::Source, ws : String, address : String) -> S
   if collections::arr_any(screens, fn(sc) { settings::flag(Some(sc), "agent") }) {
     return sf::t("web-pages.remote.agentDriving")
   }
-  match sfbase::station_rows(src, ws).value {
-    Some(codec::Json::Array(rows)) =>
-    match collections::arr_find_first(rows, fn(r) { settings::text(Some(r), "station") == address }) {
-      Some(r) => {
-        let s = settings::text(Some(r), "summary")
-        if s != "" { s } else { settings::text(Some(r), "line") }
+  match sfbase::stations_view_of(sfbase::station_rows(src, ws).value) {
+    Some(rows) => {
+      for r in rows {
+        if r.station == address {
+          return if r.summary != "" { r.summary } else { r.line.unwrap_or("") }
+        }
       }
-      Option::None => ""
+      ""
     }
-    _ => ""
+    None => ""
   }
 }
 

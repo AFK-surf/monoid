@@ -1,5 +1,5 @@
-// What cloud/deploy.py builds for each static part (static_build_commands), and cloud/build-static.ts's halves: an
-// admin, preview or site deploy builds no web app, so it needs neither the app's page (app-web) nor the browser's iroh.
+// What cloud/deploy.py builds for each static part (static_build_commands), and cloud/build-static.ts's halves: a
+// preview or site deploy builds no web app, so it needs neither the app's page (app-web) nor the browser's iroh.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -28,8 +28,8 @@ spec.loader.exec_module(deploy)
 
 test("each static part builds its own site alone", () => {
   const out = python(`${load}
-print(json.dumps({p: deploy.static_build_commands([p]) for p in ["admin", "preview", "site-beta", "status", "web-beta", "web"]}))
-print(json.dumps(deploy.static_build_commands(["web-beta", "admin", "preview"])))
+print(json.dumps({p: deploy.static_build_commands([p]) for p in ["preview", "site-beta", "status", "web-beta", "web"]}))
+print(json.dumps(deploy.static_build_commands(["web-beta", "preview"])))
 `).trim().split("\n");
   const each = JSON.parse(out[0]!) as Record<string, [string, string[]][]>;
   const web = [
@@ -37,32 +37,28 @@ print(json.dumps(deploy.static_build_commands(["web-beta", "admin", "preview"]))
     ["cloud-web", ["pnpm", "exec", "vp", "build", "--config", "web/vite.config.ts", "--mode", "cloud"]],
     ["cloud-web", ["node", "cloud/build-static.ts", "--pack-web"]],
   ];
-  const admin = [["cloud-admin", ["pnpm", "exec", "vp", "build", "--config", "web/vite.config.ts", "--mode", "cloud-admin"]]];
   const preview = [["cloud-preview", ["node", "cloud/build-static.ts", "--preview"]]];
-  assert.deepEqual(each.admin, admin);
   assert.deepEqual(each.preview, preview);
   assert.deepEqual(each["site-beta"], []);
   assert.deepEqual(each.status, []);
   assert.deepEqual(each["web-beta"], web);
   assert.deepEqual(each.web, web);
-  // all three: what package.json's build:cloud does, in its order
-  assert.deepEqual(JSON.parse(out[1]!), [...web, ...admin, ...preview]);
+  assert.deepEqual(JSON.parse(out[1]!), [...web, ...preview]);
 });
 
-test("an admin deploy runs neither the app's build nor the browser's iroh, and rebrands only its own site", () => {
+test("a preview or site deploy runs neither the app's build nor the browser's iroh, and rebrands only its own site", () => {
   python(`${load}
 runs, rebranded = [], []
 deploy.ROOT = deploy.REPO = Path(directory)
 deploy.account_id = lambda: "0" * 32
 deploy.beta_ready = lambda _: True
 deploy.subprocess.run = lambda command, **kwargs: runs.append(command)
-deploy.shutil.which = lambda name: "/usr/bin/pionc"  # pionc there: still no web-app.sh for the console
-deploy.read_template = lambda *args: {"name": "test", "vars": {"PUBLIC_ORIGIN": "https://example.test", "ADMIN_ORIGIN": "https://admin.example.test"}, "assets": {}}
+deploy.shutil.which = lambda name: "/usr/bin/pionc"
+deploy.read_template = lambda *args: {"name": "test", "vars": {"PUBLIC_ORIGIN": "https://example.test"}, "assets": {}}
 deploy.rebrand_static = lambda cloud=None, sites=deploy.STATIC_SITES: rebranded.append(tuple(sites))
 deploy.wrangler = lambda *args, **kwargs: None
 os.environ["STILLFAIL_BETA"] = "on"
 for parts, built, sites in (
-    (["admin"], [["pnpm", "exec", "vp", "build", "--config", "web/vite.config.ts", "--mode", "cloud-admin"]], ("cloud-admin",)),
     (["preview"], [["node", "cloud/build-static.ts", "--preview"]], ("cloud-preview",)),
     (["site-beta"], [["node", "website/build.mjs", "--site", deploy.beta_zone(), "--out", "dist/site-beta"]], None),
 ):

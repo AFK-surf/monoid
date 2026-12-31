@@ -1,0 +1,159 @@
+// Sparse copy-on-write snapshot edit overlay helpers for `Catalog`.
+// Invariant: when `self.snapshot == true`, `self.loaded[p]` is strictly read-only,
+// never mutated in place, and never whole-page copied for writes.
+
+fn Catalog::snap_row_get(self : Catalog, p : String, base : Map[String, String], k : String) -> Option[String] {
+  if self.snapshot {
+    if let Some(edits) = self.snap_edits.get(p) {
+      if let Some(ov) = edits.get(k) { return ov }
+    }
+  }
+  base.get(k)
+}
+
+fn Catalog::snap_row_contains(self : Catalog, p : String, base : Map[String, String], k : String) -> Bool {
+  if self.snapshot {
+    if let Some(edits) = self.snap_edits.get(p) {
+      if let Some(ov) = edits.get(k) { return ov.is_some() }
+    }
+  }
+  base.contains(k)
+}
+
+fn Catalog::snap_apply_edit(
+  self : Catalog,
+  p : String,
+  base : Map[String, String],
+  k : String,
+  v : Option[String],
+) -> Unit {
+  if base.get(k) == v {
+    if let Some(edits) = self.snap_edits.get(p) {
+      let _ = edits.remove(k)
+      if edits.length() == 0 { let _ = self.snap_edits.remove(p) }
+    }
+    return
+  }
+  let edits = match self.snap_edits.get(p) {
+    Some(m) => m
+    None => {
+      let m : Map[String, Option[String]] = Map::new()
+      self.snap_edits.set(p, m)
+      m
+    }
+  }
+  edits.set(k, v)
+}
+
+fn Catalog::snap_scan_leaf(
+  self : Catalog,
+  p : String,
+  rows : Map[String, String],
+  prefix : String,
+  take : (String, String) -> Result[Unit, String],
+  after : Option[String],
+  start : String,
+  last : String,
+  stop : () -> Bool,
+) -> Result[Bool, String] {
+  let edits_opt = if self.snapshot { self.snap_edits.get(p) } else { None }
+  let edits = match edits_opt {
+    Some(e) if e.length() > 0 => e
+    _ => {
+      let keys = rows.keys()
+      if after.is_some() { keys.sort() }
+      for k in keys {
+        if !k.starts_with(prefix) || (after.is_some() && p == start && k <= last) { continue }
+        if stop() { return Ok(true) }
+        take(k, rows.get(k).unwrap_or(""))?
+      }
+      return Ok(false)
+    }
+  }
+  if after.is_none() {
+    for k in rows.keys() {
+      if !k.starts_with(prefix) || edits.contains(k) { continue }
+      if stop() { return Ok(true) }
+      take(k, rows.get(k).unwrap_or(""))?
+    }
+    for k in edits.keys() {
+      if !k.starts_with(prefix) { continue }
+      match edits.get(k) {
+        Some(Some(v)) => {
+          if stop() { return Ok(true) }
+          take(k, v)?
+        }
+        _ => ()
+      }
+    }
+    return Ok(false)
+  }
+  let keys : Array[String] = []
+  for k in rows.keys() {
+    if !k.starts_with(prefix) || (p == start && k <= last) || edits.contains(k) { continue }
+    keys.push(k)
+  }
+  for k in edits.keys() {
+    if !k.starts_with(prefix) || (p == start && k <= last) { continue }
+    match edits.get(k) {
+      Some(Some(_)) => keys.push(k)
+      _ => ()
+    }
+  }
+  keys.sort()
+  for k in keys {
+    if stop() { return Ok(true) }
+    let v = match edits.get(k) {
+      Some(Some(ev)) => ev
+      _ => rows.get(k).unwrap_or("")
+    }
+    take(k, v)?
+  }
+  Ok(false)
+}
+
+/// Returns whether leaf `p` is empty under snapshot edits without copying `self.loaded[p]`.
+fn Catalog::snapshot_leaf_is_empty(self : Catalog, p : String) -> Option[Bool] {
+  let base = match self.loaded.get(p) {
+    Some(m) => m
+    None => return None
+  }
+  if !self.snapshot { return Some(base.length() == 0) }
+  match self.snap_edits.get(p) {
+    Some(edits) if edits.length() > 0 => {
+      let mut count = base.length()
+      for k in edits.keys() {
+        let in_base = base.contains(k)
+        match edits[k] {
+          Some(_) => if !in_base { count += 1 }
+          None => if in_base { count -= 1 }
+        }
+      }
+      Some(count == 0)
+    }
+    _ => Some(base.length() == 0)
+  }
+}
+
+/// Materializes leaf `p` for single-page upload. Returns a fresh map when `self.snapshot`
+/// has non-empty `snap_edits[p]`; otherwise returns `self.loaded[p]` directly.
+fn Catalog::materialize_snapshot_leaf(self : Catalog, p : String) -> Option[Map[String, String]] {
+  let base = match self.loaded.get(p) {
+    Some(m) => m
+    None => return None
+  }
+  if !self.snapshot { return Some(base) }
+  match self.snap_edits.get(p) {
+    Some(edits) if edits.length() > 0 => {
+      let out = base.copy()
+      for k in edits.keys() {
+        match edits[k] {
+          Some(v) => out.set(k, v)
+          None => { let _ = out.remove(k) }
+        }
+      }
+      Some(out)
+    }
+    _ => Some(base)
+  }
+}

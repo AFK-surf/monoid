@@ -210,7 +210,7 @@ test "chat_msg helpers match notice folding, in-place cards, and login cards" {
     ("a chat opened", TypedNoticeShown::{ ..TCH_FACT, opened_chat: Some(true) }),
   ]
   for s in stands { tch_must(!with_notice(s.1), s.0 + " keeps a notice whole") }
-  let action = TypedNoticeShown::{ ..TCH_FACT, profile_action: Some("Sign in again") }
+  let action = TypedNoticeShown::{ ..TCH_FACT, profile_action: Some("View profile") }
   tch_must(with_notice(action), "an action of no account is none")
   tch_must(!chat_msg_notice_foldable(TypedChatMessage::{ ..plain, profile: Some("p1"), notice: Some(action) }), "an account's action keeps it whole")
   let empty_card = TypedMessageCard::{

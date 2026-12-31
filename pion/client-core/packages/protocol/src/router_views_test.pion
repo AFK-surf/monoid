@@ -2627,6 +2627,43 @@ test "router views: off-bus Chats single-row rename reuses unchanged row pointer
   rv_must(r.refresh_sub(1L).is_none(), "post-rename unchanged is silent")
 }
 
+test "rv_stations_as_json_from reuses unchanged station Json nodes across update, reorder, add and remove" {
+  let mk = fn(station : String, name : String, online : Bool) -> core_bus::TypedStationRow {
+    core_bus::TypedStationRow::{
+      station, id: station, name, emoji: None, icon: None, os_icon: None, summary: "", face: None, line: None,
+      online, reconnecting: false, blocked: None, state_text: "", state_busy: false, problems: core_bus::Rows::of([]),
+      unprotected: None, managed: None, protect: None, safe_mode_block: None, last_seen: None, version: None, way: None,
+      joined: false, home: None, mine: false, accept_auto_chats: false, labels: None, egress_group: None,
+      profile_mode: None, console_managed: None, mode: None, host: None, overview: None,
+    }
+  }
+  let a = mk("ws/a", "Maple", true)
+  let b = mk("ws/b", "Willow", true)
+  let c = mk("ws/c", "Cedar", false)
+  let v0 = core_bus::TypedView::Stations(core_bus::Rows::of([a, b]))
+  let j0 = view_as_json(v0)
+  let arr0 = match j0 { base_codec::Json::Arr(xs) => xs; _ => panic("expected array") }
+  // Single-station update: untouched row keeps exact same Json object identity.
+  let b2 = mk("ws/b", "Willow 2", false)
+  let v1 = core_bus::TypedView::Stations(core_bus::Rows::of([a, b2]))
+  let j1 = view_as_json_from(Some((v0, j0)), v1)
+  let arr1 = match j1 { base_codec::Json::Arr(xs) => xs; _ => panic("expected array") }
+  rv_must(arr1.length() == 2 && physical_equal(arr1[0], arr0[0]), "untouched row 0 must reuse Json node")
+  rv_must(!physical_equal(arr1[1], arr0[1]) && json_equal(j1, view_as_json(v1)), "updated row 1 must match fresh Json")
+  // Reorder + add: existing rows reuse prior Json nodes by station key.
+  let v2 = core_bus::TypedView::Stations(core_bus::Rows::of([b2, c, a]))
+  let j2 = view_as_json_from(Some((v1, j1)), v2)
+  let arr2 = match j2 { base_codec::Json::Arr(xs) => xs; _ => panic("expected array") }
+  rv_must(arr2.length() == 3 && physical_equal(arr2[0], arr1[1]) && physical_equal(arr2[2], arr1[0]), "reordered rows must reuse Json nodes")
+  rv_must(json_equal(j2, view_as_json(v2)), "reordered+added result mismatch")
+  // Remove: remaining row reuses its prior Json node.
+  let v3 = core_bus::TypedView::Stations(core_bus::Rows::of([c]))
+  let j3 = view_as_json_from(Some((v2, j2)), v3)
+  let arr3 = match j3 { base_codec::Json::Arr(xs) => xs; _ => panic("expected array") }
+  rv_must(arr3.length() == 1 && physical_equal(arr3[0], arr2[1]), "removed result must reuse surviving row")
+  rv_must(wire_delta_view("stations", false) && wire_delta_view("stations", true), "wire_delta_view must cover stations")
+}
+
 fn rv_order_mark(ws : String, count : Int, txt : String) -> String {
   let row = "{\"kind\":\"done\",\"workspace\":\"" + ws + "\",\"station\":\"" + ws + "/test\",\"stationName\":\"Desk\",\"session\":\"" + ws + "-session\",\"title\":\"" + txt + "\",\"what\":\"ok\",\"at\":10}"
   "{\"alert\":0,\"unread\":" + count.to_string() + ",\"badge\":" + count.to_string() + ",\"workspaceName\":\"" + ws + "\",\"items\":[" + row + "]}"
@@ -2777,4 +2814,131 @@ test "rv_share_by_key skips key_of and Map on 400-row single edit, insert, and d
   let sw_j = rv_share_by_key(old, pj, sw_a.take_imm(), key_fn, eq_fn, patch_fn, fresh_fn)
   rv_must(key_calls[0] == 4, "2-swap key_of calls=" + key_calls[0].to_string())
   rv_must(physical_equal(sw_j[50], pj[51]) && physical_equal(sw_j[51], pj[50]), "2-swap reuse")
+}
+
+fn rv_composer_file(id : String, name : String, sent : Option[Int64]) -> core_bus::TypedComposerFile {
+  core_bus::TypedComposerFile::{
+    id, name, size: 100L, sent, width: None, height: None, done: None,
+    error: None, retryable: None, waits: None, pasted: None, file_ref: None, link: None,
+  }
+}
+
+fn rv_composer_quote(id : String, text : String) -> core_bus::TypedComposerQuote {
+  core_bus::TypedComposerQuote::{ id, author: "a", text, comment: "", ts: None, role: None, mark: None, own: None }
+}
+
+fn rv_field_keys(j : base_codec::Json) -> String {
+  match j {
+    base_codec::Json::Obj(fs) => {
+      let ks : Array[String] = []
+      for p in fs { ks.push(p.0) }
+      ks.join(",")
+    }
+    _ => ""
+  }
+}
+
+fn rv_arr_of(j : base_codec::Json, k : String) -> Array[base_codec::Json] {
+  match j {
+    base_codec::Json::Obj(fs) => {
+      let i = obj_find_key(fs, k)
+      if i >= 0 {
+        match fs[i].1 { base_codec::Json::Arr(xs) => xs; _ => [] }
+      } else { [] }
+    }
+    _ => []
+  }
+}
+
+test "view_as_json_from reuses unchanged Composer arrays, elements, and key order" {
+  let sb = StringBuilder::new()
+  for i in 0..<256 { sb.write_string("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef") }
+  let big = sb.to_string()
+  let q0 = rv_composer_quote("q1", "quoted")
+  let f0 = rv_composer_file("f1", "a.png", Some(10L))
+  let f1 = rv_composer_file("f2", "b.png", Some(20L))
+  let mk = fn(text : String, rev : Int64, content_rev : Option[Int64], focus : Option[String], error : Option[String], draft_id : Option[String], encoding : Option[Int64], files : Array[core_bus::TypedComposerFile]) {
+    core_bus::TypedView::Composer(core_bus::TypedComposerView::{
+      text, rev, quotes: core_bus::Rows::of([q0]), focus, files: core_bus::Rows::of(files),
+      uploading: true, ready: true, starting: false, error, version: rev, draft_id, content_rev, encoding,
+    })
+  }
+  let v0 = mk(big, 1L, Some(1L), None, None, Some("d1"), Some(1L), [f0, f1])
+  let j0 = view_as_json(v0)
+  // Exact same view returns identical Json pointer.
+  let j_same = view_as_json_from(Some((v0, j0)), v0)
+  rv_must(physical_equal(j0, j_same), "same composer view pointer")
+  // Single-char edit on 16 KiB text reuses exact quotes and files array pointers.
+  let v1 = mk(big + "!", 2L, Some(2L), None, None, Some("d1"), Some(1L), [f0, f1])
+  let j1 = view_as_json_from(Some((v0, j0)), v1)
+  rv_must(json_equal(j1, view_as_json(v1)), "scalar edit matches fresh")
+  rv_must(rv_field_keys(j1) == rv_field_keys(view_as_json(v1)), "scalar edit key order")
+  match (j0, j1) {
+    (base_codec::Json::Obj(o0), base_codec::Json::Obj(o1)) => {
+      rv_must(physical_equal(o0[obj_find_key(o0, "quotes")].1, o1[obj_find_key(o1, "quotes")].1), "quotes arr reused")
+      rv_must(physical_equal(o0[obj_find_key(o0, "files")].1, o1[obj_find_key(o1, "files")].1), "files arr reused")
+    }
+    _ => rv_must(false, "expected obj")
+  }
+  // Updating one file reuses unchanged sibling element pointer.
+  let f1_next = rv_composer_file("f2", "b.png", Some(50L))
+  let v2 = mk(big + "!", 3L, Some(2L), None, None, Some("d1"), Some(1L), [f0, f1_next])
+  let j2 = view_as_json_from(Some((v1, j1)), v2)
+  rv_must(json_equal(j2, view_as_json(v2)), "file update matches fresh")
+  let a1 = rv_arr_of(j1, "files")
+  let a2 = rv_arr_of(j2, "files")
+  rv_must(physical_equal(a1[0], a2[0]) && !physical_equal(a1[1], a2[1]), "unchanged sibling file reused")
+  // Flipping optional field presence preserves exact wire key order and value.
+  let v3 = mk(big + "!", 4L, None, Some("q1"), Some("boom"), None, None, [f0, f1_next])
+  let j3 = view_as_json_from(Some((v2, j2)), v3)
+  let want3 = view_as_json(v3)
+  rv_must(json_equal(j3, want3) && rv_field_keys(j3) == rv_field_keys(want3), "opt flip matches fresh and key order")
+  let a3 = rv_arr_of(j3, "files")
+  rv_must(physical_equal(a2[0], a3[0]) && physical_equal(a2[1], a3[1]), "opt flip reuses file elements")
+}
+
+test "view_as_json_from reuses unchanged Rigs, RigRequestRow, and Devices Json pointers" {
+  let req = fn(id : String, status : String) {
+    core_bus::TypedRigRequestRow::{
+      id, station: "w/s1", session: "ses", chat: "c1", title: "T", by: "b", reason: "r",
+      timeout_kind: "idle", timeout_seconds: Some(60L), at: Some(9007199254740993L), status, target_station: None,
+    }
+  }
+  let rig = fn(id : String, open : Bool, reqs : Array[core_bus::TypedRigRequestRow]) {
+    core_bus::TypedRigRow::{
+      id, name: id, owner: "u1", owner_email: "a@example.com", owner_name: "A",
+      managed: None, pool_id: None, pool_name: None, isolation_mode: None, vault_allow: None,
+      mine: true, code: "C", vouched: true, reached: Some(true), known: true, open, offline: None,
+      grants: core_bus::Rows::of([]), requests: core_bus::Rows::of(reqs),
+      host: None, software: None, network: None,
+    }
+  }
+  let q0 = req("q0", "pending")
+  let q1 = req("q1", "pending")
+  let r0 = rig("r0", false, [q0, q1])
+  let r1 = rig("r1", false, [])
+  let rv0 = core_bus::TypedView::Rigs(core_bus::TypedRigsView::{ own_device_count: None, locked: false, app: true, personal: "member", rigs: core_bus::Rows::of([r0, r1]) })
+  let rj0 = view_as_json(rv0)
+  let r0_ed = rig("r0", false, [q0, req("q1", "granted")])
+  let rv1 = core_bus::TypedView::Rigs(core_bus::TypedRigsView::{ own_device_count: None, locked: false, app: true, personal: "member", rigs: core_bus::Rows::of([r0_ed, r1]) })
+  let rj1 = view_as_json_from(Some((rv0, rj0)), rv1)
+  rv_must(json_equal(rj1, view_as_json(rv1)), "patched rigs equals fresh")
+  guard base_codec::json_get(rj0, "rigs") is Some(base_codec::Json::Arr(ra0)) && base_codec::json_get(rj1, "rigs") is Some(base_codec::Json::Arr(ra1)) else { panic("rigs arr") }
+  rv_must(physical_equal(ra0[1], ra1[1]) && !physical_equal(ra0[0], ra1[0]), "unchanged rig reuses Json pointer")
+  guard base_codec::json_get(ra0[0], "requests") is Some(base_codec::Json::Arr(qa0)) && base_codec::json_get(ra1[0], "requests") is Some(base_codec::Json::Arr(qa1)) else { panic("reqs arr") }
+  rv_must(physical_equal(qa0[0], qa1[0]) && !physical_equal(qa0[1], qa1[1]), "unchanged request reuses Json pointer")
+  let dev = fn(id : String, open : Bool) {
+    core_bus::TypedDeviceRow::{
+      id, name: id, kind: "serial", target: "/dev/tty", baud: Some(115200L), model: None, protocols: None, paired: None,
+      via: "rig", station: "r0", station_name: "R0", owner: "u1", owner_email: "a@example.com", owner_name: "A",
+      mine: true, online: Some(true), open, own_open: open, grants: core_bus::Rows::of([]), requests: core_bus::Rows::of([]),
+    }
+  }
+  let dv0 = core_bus::TypedView::Devices(core_bus::TypedDevicesView::{ app: true, devices: core_bus::Rows::of([dev("d0", false), dev("d1", false)]) })
+  let dj0 = view_as_json(dv0)
+  let dv1 = core_bus::TypedView::Devices(core_bus::TypedDevicesView::{ app: true, devices: core_bus::Rows::of([dev("d0", true), dev("d1", false)]) })
+  let dj1 = view_as_json_from(Some((dv0, dj0)), dv1)
+  rv_must(json_equal(dj1, view_as_json(dv1)), "patched devices equals fresh")
+  guard base_codec::json_get(dj0, "devices") is Some(base_codec::Json::Arr(da0)) && base_codec::json_get(dj1, "devices") is Some(base_codec::Json::Arr(da1)) else { panic("devs arr") }
+  rv_must(physical_equal(da0[1], da1[1]) && !physical_equal(da0[0], da1[0]), "unchanged device reuses Json pointer")
 }

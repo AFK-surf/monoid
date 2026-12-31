@@ -59,17 +59,14 @@ pub fn remote_agent_lit(src : sfbase::Source, ws : String) -> Bool {
 /// Online full stations `(address, name)` in workspace `ws`.
 fn remote_online_stations(src : sfbase::Source, ws : String) -> Array[(String, String)] {
   let out : Array[(String, String)] = []
-  match sfbase::station_rows(src, ws).value {
-    Some(codec::Json::Array(rows)) =>
+  match sfbase::stations_view_of(sfbase::station_rows(src, ws).value) {
+    Some(rows) =>
     { for r in rows {
-      let rv = Some(r)
-      let addr = settings::text(rv, "station")
-      if addr != "" && settings::flag(rv, "online") && settings::text(rv, "mode") != "tasks" {
-        let nm = settings::text(rv, "name")
-        out.push((addr, if nm != "" { nm } else { addr }))
+      if r.station != "" && r.online && settings::station_row_is_work(r) {
+        out.push((r.station, if r.name != "" { r.name } else { r.station }))
       }
     } }
-    _ => ()
+    None => ()
   }
   out
 }
@@ -90,17 +87,14 @@ struct RemoteAway {
 /// ago, still counts as online there, so none is said offline as the app starts. Followed.
 fn remote_offline_stations(src : sfbase::Source, ws : String) -> Array[RemoteAway] {
   let out : Array[RemoteAway] = []
-  match sfbase::station_rows(src, ws).value {
-    Some(codec::Json::Array(rows)) =>
+  match sfbase::stations_view_of(sfbase::station_rows(src, ws).value) {
+    Some(rows) =>
     { for r in rows {
-      let rv = Some(r)
-      let addr = settings::text(rv, "station")
-      if addr != "" && !settings::flag(rv, "online") && settings::text(rv, "mode") != "tasks" {
-        let nm = settings::text(rv, "name")
-        out.push(RemoteAway::{ address: addr, name: if nm != "" { nm } else { addr }, said: settings::text(rv, "stateText") })
+      if r.station != "" && !r.online && settings::station_row_is_work(r) {
+        out.push(RemoteAway::{ address: r.station, name: if r.name != "" { r.name } else { r.station }, said: r.state_text })
       }
     } }
-    _ => ()
+    None => ()
   }
   out
 }
@@ -109,13 +103,9 @@ fn remote_offline_stations(src : sfbase::Source, ws : String) -> Array[RemoteAwa
 /// Station `address`'s own mark in workspace `ws` (its `emoji` and `icon`, as the stations' list says them; "" where
 /// it has none, sfbase::station_mark_at_node's monitor or server then). Followed.
 fn remote_station_marks(src : sfbase::Source, ws : String, address : String) -> (String, String) {
-  match sfbase::station_rows(src, ws).value {
-    Some(codec::Json::Array(rows)) =>
-    match collections::arr_find_first(rows, fn(r) { settings::text(Some(r), "station") == address }) {
-      Some(r) => (settings::text(Some(r), "emoji"), settings::text(Some(r), "icon"))
-      Option::None => ("", "")
-    }
-    _ => ("", "")
+  match settings::station_row_find(sfbase::stations_view_of(sfbase::station_rows(src, ws).value), address) {
+    Some(r) => (r.emoji.unwrap_or(""), r.icon.unwrap_or(""))
+    None => ("", "")
   }
 }
 

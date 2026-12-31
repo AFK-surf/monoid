@@ -486,10 +486,6 @@ test("full stations and rigs count against separate caps across enrollment, join
     const fullTwoTok = await issueStation();
     assert.equal(fullTwoTok.status, 200, "full station enrollment succeeds when rigs are at cap");
     assert.equal((await enroll(h, fullTwo, fullTwoTok.body.token)).status, 200);
-
-    // Admin workspace view reports both caps.
-    const adminWs = (((await (await h.as(aliceTokens, "admin")("GET", "/v1/admin/workspaces")).json()) as any).workspaces as any[]).find((w) => w.id === home);
-    assert.deepEqual([adminWs.station_seats, adminWs.rig_seats, adminWs.stations.length, adminWs.rigs.length], [STATIONS_PER_WORKSPACE, RIGS_PER_WORKSPACE, STATIONS_PER_WORKSPACE, RIGS_PER_WORKSPACE]);
   } finally {
     await h.close();
   }

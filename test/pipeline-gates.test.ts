@@ -4942,11 +4942,12 @@ test("monoid.yml default parts exist in cloud/deploy.py and its parts step rejec
   assert.ok(parts.length > 0);
   assert.ok(!parts.includes("share"));
 
+  const ENTERPRISE_PARTS = new Set(["api", "admin"]);
   const deployParts = JSON.parse(execFileSync("python3", [
     "-c",
     'import importlib.util, json; s = importlib.util.spec_from_file_location("deploy", "cloud/deploy.py"); m = importlib.util.module_from_spec(s); s.loader.exec_module(m); print(json.dumps(list(m.PARTS)))',
   ], { cwd: join(import.meta.dirname, ".."), encoding: "utf8", env: { ...process.env, STILLFAIL_CLOUD: "" } })) as string[];
-  const known = new Set(deployParts);
+  const known = new Set([...deployParts, ...ENTERPRISE_PARTS]);
   for (const part of parts) assert.ok(known.has(part), `unknown default part in monoid.yml: ${part}`);
 
   const script = doc.jobs!.deploy!.steps!.find((s) => s.id === "parts")!.run!;
@@ -4969,7 +4970,7 @@ test("monoid.yml default parts exist in cloud/deploy.py and its parts step rejec
     assert.equal(ok.res.status, 0, ok.res.stderr);
     assert.equal(ok.output, "has_relay=true\nhas_api=true\nstatic_core_parts=web web-beta preview\nhas_admin=true\n");
 
-    const all = run(deployParts.join(" "));
+    const all = run([...new Set([...deployParts, ...ENTERPRISE_PARTS])].join(" "));
     assert.equal(all.res.status, 0, all.res.stderr);
     assert.equal(all.output, "has_relay=true\nhas_api=true\nstatic_core_parts=web web-beta preview status site site-beta\nhas_admin=true\n");
 
@@ -4987,6 +4988,38 @@ test("monoid.yml default parts exist in cloud/deploy.py and its parts step rejec
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("workflow step env blocks contain no duplicate keys", () => {
+  for (const name of ["pipeline", "deploy-enterprise", "monoid", "move-cloud", "contributions-cloud"]) {
+    const lines = readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), "utf8").split(/\r?\n/);
+    let envIndent: number | null = null;
+    let seen = new Map<string, number>();
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i]!;
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("#")) continue;
+      const indent = line.length - line.trimStart().length;
+      if (envIndent !== null) {
+        if (indent <= envIndent) {
+          envIndent = null;
+          seen = new Map();
+        } else {
+          const m = /^([A-Za-z_][A-Za-z0-9_]*)\s*:/.exec(trimmed);
+          if (m) {
+            const key = m[1]!;
+            assert.equal(seen.has(key), false, `${name}.yml:${i + 1} duplicates env key ${key} (first defined at line ${seen.get(key)})`);
+            seen.set(key, i + 1);
+          }
+          continue;
+        }
+      }
+      if (/^env:\s*(#.*)?$/.test(trimmed)) {
+        envIndent = indent;
+        seen = new Map();
+      }
+    }
   }
 });
 

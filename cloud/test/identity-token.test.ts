@@ -535,12 +535,7 @@ test("blocked accounts cannot obtain monoid-identity+jwt from standalone, device
       302,
     );
 
-    const blockRes = await h.fetch("/v1/admin/accounts/blocked-user", {
-      method: "POST",
-      headers: { "content-type": "application/json", authorization: `Bearer ${h.adminToken}` },
-      body: JSON.stringify({ blocked: true }),
-    });
-    assert.equal(blockRes.status, 200);
+    assert.deepEqual(await h.blockAccount("blocked-user", true), { blocked: true });
 
     assert.equal(
       (await h.fetch("/v1/auth/token", {
@@ -1000,14 +995,8 @@ test("admin can block and delete a monoid.link-only user (users row with zero Ac
       redirect: "manual",
     })).status, 302);
 
-    // Blocking a monoid.link-only user succeeds with 200 and does NOT fabricate an Account DO row.
-    const blockRes = await h.fetch("/v1/admin/accounts/only-link", {
-      method: "POST",
-      headers: { "content-type": "application/json", authorization: `Bearer ${h.adminToken}` },
-      body: JSON.stringify({ blocked: true }),
-    });
-    assert.equal(blockRes.status, 200);
-    assert.deepEqual(await blockRes.json(), { blocked: true });
+    // Blocking a monoid.link-only user succeeds and does NOT fabricate an Account DO row.
+    assert.deepEqual(await h.blockAccount("only-link", true), { blocked: true });
     assert.equal(await (await h.object("ACCOUNTS", "only-link")).identityStatus(), null);
 
     // Standalone, device, and normal Monoid login are all blocked with 403.

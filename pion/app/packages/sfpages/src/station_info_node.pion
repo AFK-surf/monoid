@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -54,7 +55,7 @@ pub struct StationInfoItem {
   pub role : String
   pub address : String
   pub name : String
-  pub row : () -> Option[codec::Json]
+  pub row : () -> Option[core_bus::TypedStationRow]
   pub net : Option[() -> Option[core_bus::TypedStationNet]]
   pub cpu_busy : Option[() -> Bool]
   pub show : StationInfoShow
@@ -62,12 +63,8 @@ pub struct StationInfoItem {
 }
 
 ///|
-fn find_station_row(list : Option[codec::Json], address : String) -> Option[codec::Json] {
-  match list {
-    Some(codec::Json::Array(rows)) =>
-    collections::arr_iter(rows).find_first(fn(x) { settings::text(Some(x), "station") == address })
-    _ => Option::None
-  }
+fn find_station_row(list : Option[codec::Json], address : String) -> Option[core_bus::TypedStationRow] {
+  settings::station_row_find(sfbase::stations_view_of(list), address)
 }
 
 ///|
@@ -96,26 +93,18 @@ pub fn station_info_from_source(src : sfbase::Source, address : String, name : S
 
 ///|
 /// Builds a `StationInfoItem` backed by `@settings.Core` (or an explicit `row` signal/getter when already in hand).
-pub fn station_info_from_core(core : settings::Core, address : String, name : String, row? : () -> Option[codec::Json], role? : String, show? : StationInfoShow, note? : String) -> StationInfoItem {
+pub fn station_info_from_core(core : settings::Core, address : String, name : String, role? : String, show? : StationInfoShow, note? : String) -> StationInfoItem {
   let role = match role { Some(v) => v, None => "" }
   let show = match show { Some(v) => v, None => StationInfoShow::compact() }
   let note = match note { Some(v) => v, None => "" }
 
   let ws = settings::workspace_of(address)
   let resolved_row = fn() {
-    let live = if ws == "" || address == "" {
+    if ws == "" || address == "" {
       None
     } else {
       let (_, params) = sfbase::station_rows_ask(ws)
       find_station_row((core.topic)("stations", params).get().value, address)
-    }
-    match live {
-      Some(codec::Json::Object(_)) => live
-      _ =>
-      match row {
-        Some(r) => r()
-        Option::None => Option::None
-      }
     }
   }
   let net : Option[() -> Option[core_bus::TypedStationNet]] = if show.net && address != "" {
@@ -136,22 +125,16 @@ fn station_info_net_text(net : Option[() -> Option[core_bus::TypedStationNet]]) 
 }
 
 ///|
-fn station_info_meters_text(row : Option[codec::Json], busy : Bool) -> String {
-  let raw = settings::items(settings::field(row, "host"), "meters")
-  if raw.is_empty() {
-    return ""
-  }
-  let said = settings::meters_said(raw, busy)
+fn station_info_meters_text(row : Option[core_bus::TypedStationRow], busy : Bool) -> String {
+  guard row is Some(r) else { return "" }
+  guard r.host is Some(h) else { return "" }
   let parts : Array[String] = []
-  for m in said {
-    let mv = Some(m)
-    let short = settings::text(mv, "short")
-    let rem = settings::text(mv, "remaining")
-    if rem != "" {
-      if short != "" && !rem.starts_with(short) {
-        parts.push(short + " " + rem)
+  for m in settings::typed_meters_said(h.meters.items, busy) {
+    if m.remaining != "" {
+      if m.short != "" && !m.remaining.starts_with(m.short) {
+        parts.push(m.short + " " + m.remaining)
       } else {
-        parts.push(rem)
+        parts.push(m.remaining)
       }
     }
   }
@@ -159,36 +142,23 @@ fn station_info_meters_text(row : Option[codec::Json], busy : Bool) -> String {
 }
 
 ///|
-fn station_info_spec_text(row : Option[codec::Json], show : StationInfoShow, online : Bool, head_state : String) -> String {
+fn station_info_spec_text(row : Option[core_bus::TypedStationRow], show : StationInfoShow, online : Bool, head_state : String) -> String {
   let parts : Array[String] = []
-  if show.host {
-    let host = settings::field(row, "host")
-    let id = settings::text(host, "identity")
-    let os = settings::text(host, "os")
-    if id != "" {
-      parts.push(id)
-    } else if os != "" {
-      parts.push(os)
-    }
+  if show.host && row is Some(r) && r.host is Some(h) {
+    if h.identity != "" { parts.push(h.identity) } else if h.os != "" { parts.push(h.os) }
   }
   if show.version {
-    let ver = settings::text(row, "version")
+    let ver = settings::sr_str(row, fn(r) { r.version.unwrap_or("") })
     if ver != "" {
       parts.push(sf::t("web-pages.stations.versionLabel", args=[("version", ver)]))
     }
   }
   if online && show.state {
-    let ov = settings::field(row, "overview")
-    let running = settings::number(settings::field(ov, "counts"), "running").to_int()
-    let workload = if running > 0 {
+    let running = if row is Some(r) { settings::station_row_running(r) } else { 0L }
+    let workload = if running > 0L {
       sf::t("web-pages.stations.page.runningShort", args=[("n", running.to_string())])
     } else {
-      let proc = settings::text(ov, "processesText")
-      if proc != "" {
-        proc
-      } else {
-        settings::text(row, "stateText")
-      }
+      settings::sr_str(row, fn(r) { r.state_text })
     }
     if workload != "" && workload != head_state {
       parts.push(workload)
@@ -203,13 +173,13 @@ fn station_info_spec_text(row : Option[codec::Json], show : StationInfoShow, onl
 fn station_info_item_node(parent : view::View, item : StationInfoItem, loc~ : String = "") -> Unit {
   let row_sig = signals::computed(fn(_) { (item.row)() }, loc="src/sfpages/station_info_node.pion@stillfail")
   let row = fn() { row_sig.get() }
-  let has_row = fn() { row() is Option::Some(.Object(_)) }
-  let online_sig = signals::computed(fn(_) { settings::flag(row(), "online") }, loc="src/sfpages/station_info_node.pion@stillfail")
+  let has_row = fn() { row() is Some(_) }
+  let online_sig = signals::computed(fn(_) { settings::sr_bool(row(), fn(r) { r.online }) }, loc="src/sfpages/station_info_node.pion@stillfail")
   let online = fn() { online_sig.get() }
   let display_name = fn() {
-    match settings::text(row(), "name") {
-      "" => item.name
-      n => n
+    match row() {
+      Some(r) => if r.name != "" { r.name } else { item.name }
+      None => item.name
     }
   }
   let net_sig = signals::computed(fn(_) {
@@ -221,25 +191,23 @@ fn station_info_item_node(parent : view::View, item : StationInfoItem, loc~ : St
   }, loc="src/sfpages/station_info_node.pion@stillfail")
   let net_text = fn() { net_sig.get() }
   let state_sig = signals::computed(fn(_) {
-    if !has_row() {
-      ""
-    } else if !online() {
-      match settings::text(row(), "stateText") {
-        "" => sf::t("web-pages.stations.offline")
-        s => s
-      }
-    } else {
-      let net = net_text()
-      if net != "" {
-        net
+    match row() {
+      None => ""
+      Some(r) =>
+      if !r.online {
+        if r.state_text != "" { r.state_text } else { sf::t("web-pages.stations.offline") }
       } else {
-        let running = settings::number(settings::field(settings::field(row(), "overview"), "counts"), "running").to_int()
-        if running > 0 {
-          sf::t("web-pages.stations.page.runningShort", args=[("n", running.to_string())])
+        let net = net_text()
+        if net != "" {
+          net
         } else {
-          match settings::text(row(), "stateText") {
-            "" => sf::t("web-pages.stations.online")
-            s => s
+          let running = settings::station_row_running(r)
+          if running > 0L {
+            sf::t("web-pages.stations.page.runningShort", args=[("n", running.to_string())])
+          } else if r.state_text != "" {
+            r.state_text
+          } else {
+            sf::t("web-pages.stations.online")
           }
         }
       }
@@ -264,18 +232,21 @@ fn station_info_item_node(parent : view::View, item : StationInfoItem, loc~ : St
     if !item.show.state {
       return ""
     }
-    let blocked = settings::text(row(), "blocked")
-    if blocked != "" {
-      return blocked
-    }
-    for p in settings::items(row(), "problems") {
-      let key = settings::text(Some(p), "key")
-      let msg = settings::text(Some(p), "text")
-      if msg != "" && (online() || key != "away") {
-        return msg
+    match row() {
+      None => ""
+      Some(r) => {
+        let blocked = r.blocked.unwrap_or("")
+        if blocked != "" {
+          return blocked
+        }
+        for p in r.problems.items {
+          if p.text != "" && (online() || p.key != "away") {
+            return p.text
+          }
+        }
+        ""
       }
     }
-    ""
   }
   parent.box(made_for=loc, fn(block) {
     sf::style_node(block, fn() { si_item_box() }, loc="src/sfpages/station_info_node.pion@stillfail")
@@ -288,7 +259,7 @@ fn station_info_item_node(parent : view::View, item : StationInfoItem, loc~ : St
       head.box(made_for=loc, fn(left) {
         sf::style_node(left, fn() { si_identity_row() }, loc="src/sfpages/station_info_node.pion@stillfail")
         left.shrink(.Is(1.0), loc="src/sfpages/station_info_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/station_info_node.pion@stillfail") |> ignore
-        sfbase::station_mark_at_node(loc=loc, left, fn() { item.address }, fn() { settings::text(row(), "emoji") }, fn() { settings::text(row(), "icon") }, sfbase::StationMarkAt::Row, words=fn() {
+        sfbase::station_mark_row_node(loc=loc, left, fn() { item.address }, row, .Row, words=fn() {
           if has_row() && !online() {
             ui::tree_theme().color(.Over(.Muted, .A(.Fg, .O75)))
           } else {
@@ -306,7 +277,7 @@ fn station_info_item_node(parent : view::View, item : StationInfoItem, loc~ : St
           sf::style_node(right, fn() { si_state_row() }, loc="src/sfpages/station_info_node.pion@stillfail")
           right.shrink(.Is(0.0), loc="src/sfpages/station_info_node.pion@stillfail") |> ignore
           sf::words_node(loc=loc, right, state_text, fn() { si_state_words }) |> ignore
-          station_up_mark_node(right, row)
+          station_up_mark_row_node(right, row)
         }, loc="src/sfpages/station_info_node.pion@stillfail")
       }
     }, loc="src/sfpages/station_info_node.pion@stillfail")

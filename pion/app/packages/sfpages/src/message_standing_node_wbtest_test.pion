@@ -90,7 +90,7 @@ fn st_table() -> Array[(sfbase::Message, Option[core_bus::TypedChatSwitchStation
     (nt_msg(words="Station 重启，中断了这一轮", state="stopped", cont=true), Option::None, "stopped: Station 重启，中断了这一轮 [继续]"),
     (nt_msg(words="上下文超出上限", failed=true, state="stopped", compact=true, note="先压缩，再接着做"), Option::None, "stopped: 上下文超出上限 / 先压缩，再接着做 [压缩上下文]"),
     (nt_msg(words="Fable 的额度用完了", failed=true, state="stopped", at=9000000.0, reassign=true), Option::None, "stopped: Fable 的额度用完了 (refills 9000000) [换账号]"),
-    (nt_msg(words="Gemini-Pro 的登录失效了", failed=true, state="stopped", profile_action="重新登录", again=true), Option::None, "stopped: Gemini-Pro 的登录失效了 [重新登录] 重试"),
+    (nt_msg(words="Gemini-Pro 的登录失效了", failed=true, state="stopped", profile_action="查看 Profile", again=true), Option::None, "stopped: Gemini-Pro 的登录失效了 [查看 Profile] 重试"),
     (nt_msg(words="没有能用的账号", failed=true, state="stopped", note="去设置里添加一个，再发一条消息"), Option::None, "stopped: 没有能用的账号 / 去设置里添加一个，再发一条消息"),
     // (what its runtime lacks or needs mended first, its turn tried again once that is done)
     (nt_msg(words="Willow 上没有 Codex", failed=true, state="stopped", install=st_install("missing", "Willow 上没有 Codex", "安装"), again=true), Option::None, "stopped: Willow 上没有 Codex [安装]"),
@@ -533,7 +533,7 @@ test "a row's ways on are seen and not pressed read only, its station not reache
     (nt_msg(failed=true, state="retry", at=42000.0, retry=true), ["停止重试"], "off", "off"),
     (nt_msg(failed=true, state="stopped", install=st_install("missing", "没有 Codex", "安装")), ["安装"], "off", "off"),
     (nt_msg(failed=true, state="stopped", software=st_software("repair", "用 npm 修复")), ["用 npm 修复"], "off", "off"),
-    (nt_msg(failed=true, state="stopped", profile_action="重新登录", again=true), ["重新登录", "重试"], "off off", "on off"),
+    (nt_msg(failed=true, state="stopped", profile_action="查看 Profile", again=true), ["查看 Profile", "重试"], "off off", "on off"),
     (nt_msg(failed=true, state="stopped", software=st_software("settings", "软件设置"), again=true), ["软件设置", "重试"], "off off", "on off"),
   ] {
     let (m, labels, read, away) = one
@@ -644,10 +644,10 @@ test "Set proxy asks the station page to show the editor without changing settin
 }
 
 ///|
-test "重新登录 opens its account's page and 软件设置 its station's, asking the station for nothing" {
+test "查看 Profile opens its account's page and 软件设置 its station's, asking the station for nothing" {
   let calls : Array[(String, codec::Json)] = []
-  let auth = nt_new(760.0, nt_src(calls=calls), fn() { nt_msg(words="Gemini-Pro 的登录失效了", failed=true, state="stopped", profile_action="重新登录", profile="p-row", again=true) })
-  auth.click(.Button, label="重新登录")
+  let auth = nt_new(760.0, nt_src(calls=calls), fn() { nt_msg(words="Gemini-Pro 的登录失效了", failed=true, state="stopped", profile_action="查看 Profile", profile="p-row", again=true) })
+  auth.click(.Button, label="查看 Profile")
   auth.frame()
   if sfbase::app.nav.top() != sfbase::Page::Setting(settings::Route::Profile("ws1/st1", "p-row")) { panic("its account's page not opened") }
   let old = nt_new(760.0, nt_src(calls=calls), fn() { nt_msg(words="Codex 太旧了", failed=true, state="stopped", software=st_software("settings", "软件设置"), again=true) })

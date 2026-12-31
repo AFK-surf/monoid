@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   copyFileSync, existsSync, mkdirSync, mkdtempSync,
-  readdirSync, readFileSync, realpathSync, rmSync, writeFileSync,
+  readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,6 +12,7 @@ const scriptSrc = new URL("../.github/deploy-enterprise.sh", import.meta.url);
 const GITHUB_ED25519 =
   "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl";
 const FAKE_SHA = "1234567890abcdef1234567890abcdef12345678";
+const REAL_PYTHON = execFileSync("sh", ["-c", "command -v python3"], { encoding: "utf8" }).trim();
 const REAL_BASH = execFileSync("sh", ["-c", "command -v bash"], { encoding: "utf8" }).trim();
 assert.ok(REAL_BASH, "bash must be available on PATH");
 const bashQuote = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
@@ -35,6 +36,11 @@ const STRIPPED_PNPM_SECRETS = [
   "CLOUD_FORWARD_SECRET",
   "VAPID_JSON",
   "L4ES_OAUTH_JSON",
+  "L4ES_PLATFORM_JSON",
+  "REPLICA_R2_JSON",
+  "AFK_OIDC_JSON",
+  "AFK_OIDC_PRIMARY",
+  "STILLFAIL_DEPLOY_DIR",
   "RELAY_TURN_SECRET",
   "CLOUDFLARE_TURN_TOKEN",
   "R2_ACCESS_KEY_ID",
@@ -98,19 +104,20 @@ const PRECHECK_BODY = `set -eu
 ${JLIB_SH}
 ent=$PWD
 monoid_dir="$ent/monoid"
+if [ -n "\${FAKE_CLOUD_SNAPSHOT-}" ]; then cp -R "$monoid_dir/cloud" "$FAKE_CLOUD_SNAPSHOT"; fi
 _jarr "$@"; j_args=$_JA
 _jstr "$ent"; j_cwd=$_JS
-_jenv ${[...STRIPPED_PNPM_SECRETS, "STILLFAIL_DEPLOY_DIR"].map(bashQuote).join(" ")}; j_secrets=$_JO
+_jenv ${STRIPPED_PNPM_SECRETS.map(bashQuote).join(" ")}; j_secrets=$_JO
 _jbool test -n "\${STILLFAIL_DEPLOY_DIR+x}"; j_deploy_dir_set=$_JB
 _jenv ${GH_JOB_VARS.map(bashQuote).join(" ")}; j_gh=$_JO
 if [ -n "\${STILLFAIL_CLOUD+x}" ]; then _jstr "$STILLFAIL_CLOUD"; j_cloud=$_JS; else j_cloud=null; fi
 _jbool _is_dir "$monoid_dir"; j_mdir=$_JB
 _jbool test -e "$monoid_dir/package.json"; j_pkg=$_JB
-_jbool test -e "$monoid_dir/cloud/src/index.ts"; j_csrc=$_JB
-_jbool test -e "$monoid_dir/web/src/admin/entry.ts"; j_asrc=$_JB
+_jbool test -e "$monoid_dir/cloud"; j_csrc=$_JB
+_jbool test -e "$monoid_dir/web/src/admin"; j_asrc=$_JB
 _jbool _is_link "$monoid_dir/node_modules"; j_rmod=$_JB
 _jbool _is_link "$monoid_dir/cloud/node_modules"; j_cmod=$_JB
-printf '{"tool":"pre-deploy-check","args":%s,"cwd":%s,"seenSecrets":%s,"stillfailDeployDirSet":%s,"ghVars":%s,"stillfailCloud":%s,"monoidIsDir":%s,"hasPkg":%s,"hasCloudSrc":%s,"hasAdminSrc":%s,"rootModulesIsLink":%s,"cloudModulesIsLink":%s}\\n' \\
+printf '{"tool":"pre-deploy-check","args":%s,"cwd":%s,"seenSecrets":%s,"stillfailDeployDirSet":%s,"ghVars":%s,"stillfailCloud":%s,"monoidIsDir":%s,"hasPkg":%s,"hasCloud":%s,"hasAdminSrc":%s,"rootModulesIsLink":%s,"cloudModulesIsLink":%s}\\n' \\
   "$j_args" "$j_cwd" "$j_secrets" "$j_deploy_dir_set" "$j_gh" "$j_cloud" "$j_mdir" "$j_pkg" "$j_csrc" "$j_asrc" "$j_rmod" "$j_cmod" >> "$FAKE_TRACE"
 if [ -n "\${FAKE_PRECHECK_STDOUT-}" ]; then printf '%s' "$FAKE_PRECHECK_STDOUT"; fi
 if [ -n "\${FAKE_PRECHECK_STDERR-}" ]; then printf '%s' "$FAKE_PRECHECK_STDERR" >&2; fi
@@ -129,15 +136,11 @@ function setupFixture(opts: FixtureOpts = {}) {
   const trace = join(base, "trace.jsonl");
   mkdirSync(join(repo, ".github"), { recursive: true });
   mkdirSync(join(repo, ".git"), { recursive: true });
-  mkdirSync(join(repo, "cloud", "src"), { recursive: true });
-  mkdirSync(join(repo, "web", "src", "admin"), { recursive: true });
   mkdirSync(bin, { recursive: true });
   mkdirSync(runnerTemp, { recursive: true });
   copyFileSync(scriptSrc, join(repo, ".github", "deploy-enterprise.sh"));
   writeFileSync(join(repo, "package.json"), '{"name":"core"}\n');
   writeFileSync(join(repo, ".dotfile"), "kept\n");
-  writeFileSync(join(repo, "cloud", "src", "index.ts"), "export {};\n");
-  writeFileSync(join(repo, "web", "src", "admin", "entry.ts"), "export {};\n");
   if (opts.withRootModules) {
     mkdirSync(join(repo, "node_modules"), { recursive: true });
     writeFileSync(join(repo, "node_modules", "marker"), "root\n");
@@ -284,6 +287,11 @@ exec ${bashQuote(REAL_BASH)} "$@"
 set -eu
 . ${bashQuote(jlibPath)}
 script=$1
+if [ "$script" = - ]; then exec ${bashQuote(REAL_PYTHON)} "$@"; fi
+if [ "$script" = -c ]; then
+  test "$2" = 'from cloud.deploy import ensure_dependencies; ensure_dependencies()'
+  exec pnpm --dir "$PWD/cloud" install --frozen-lockfile --prefer-offline --ignore-scripts
+fi
 case "$script" in
   /*) abs_script=$script ;;
   *) abs_script="$PWD/$script" ;;
@@ -297,6 +305,11 @@ work=\${ent%/*}
 monoid_dir="$ent/monoid"
 deploy_dir=\${STILLFAIL_DEPLOY_DIR-}
 worker_mods="$ent/org-console/worker/node_modules"
+if [ -n "\${EXPECT_AFK_JSON-}" ]; then
+  test "$(cat "$deploy_dir/afk-oidc.json")" = "$EXPECT_AFK_JSON"
+  test "$(cat "$deploy_dir/l4es-platform.json")" = "$L4ES_PLATFORM_JSON"
+  test "$(cat "$deploy_dir/replica-r2.json")" = "$REPLICA_R2_JSON"
+fi
 link_target() { if _is_link "$1"; then readlink "$1"; fi; }
 _jarr "$@"; j_args=$_JA
 _jstr "$work"; j_work=$_JS
@@ -306,8 +319,8 @@ _jbool test -L "$monoid_dir"; j_msym=$_JB
 _jbool _is_dir "$monoid_dir"; j_mdir=$_JB
 _jbool test -e "$monoid_dir/package.json"; j_pkg=$_JB
 _jbool test -e "$monoid_dir/.dotfile"; j_dot=$_JB
-_jbool test -e "$monoid_dir/cloud/src/index.ts"; j_csrc=$_JB
-_jbool test -e "$monoid_dir/web/src/admin/entry.ts"; j_asrc=$_JB
+_jbool test -e "$monoid_dir/cloud"; j_csrc=$_JB
+_jbool test -e "$monoid_dir/web/src/admin"; j_asrc=$_JB
 _jbool test -e "$monoid_dir/.git"; j_git=$_JB
 _jbool test -e "$monoid_dir/dist"; j_dist=$_JB
 _jbool _is_link "$monoid_dir/node_modules"; j_rmod=$_JB
@@ -336,7 +349,7 @@ _jbool test -n "\${MONOID_ENTERPRISE_DEPLOY_KEY-}"; j_hdke=$_JB
 _jbool test -n "\${PION_TOKEN-}"; j_hpt=$_JB
 _jbool test -n "\${CLOUDFLARE_API_TOKEN+x}"; j_cf=$_JB
 _jenv ${GH_JOB_VARS.map(bashQuote).join(" ")}; j_gh=$_JO
-printf '{"tool":"python3","args":%s,"work":%s,"sshKeyExistsDuringPy":%s,"knownHostsExistsDuringPy":%s,"monoidIsSymlink":%s,"monoidIsDir":%s,"hasPkg":%s,"hasDotfile":%s,"hasCloudSrc":%s,"hasAdminSrc":%s,"hasGit":%s,"hasDist":%s,"rootModulesIsLink":%s,"rootModulesTarget":%s,"cloudModulesIsLink":%s,"cloudModulesTarget":%s,"workerModulesIsLink":%s,"workerModulesTarget":%s,"deployFiles":%s,"keysMode":%s,"hasDeployKeyEnv":%s,"hasPionTokenEnv":%s,"cfTokenSet":%s,"ghVars":%s}\\n' \\
+printf '{"tool":"python3","args":%s,"work":%s,"sshKeyExistsDuringPy":%s,"knownHostsExistsDuringPy":%s,"monoidIsSymlink":%s,"monoidIsDir":%s,"hasPkg":%s,"hasDotfile":%s,"hasCloud":%s,"hasAdminSrc":%s,"hasGit":%s,"hasDist":%s,"rootModulesIsLink":%s,"rootModulesTarget":%s,"cloudModulesIsLink":%s,"cloudModulesTarget":%s,"workerModulesIsLink":%s,"workerModulesTarget":%s,"deployFiles":%s,"keysMode":%s,"hasDeployKeyEnv":%s,"hasPionTokenEnv":%s,"cfTokenSet":%s,"ghVars":%s}\\n' \\
   "$j_args" "$j_work" "$j_ssh_e" "$j_kh_e" "$j_msym" "$j_mdir" "$j_pkg" "$j_dot" "$j_csrc" "$j_asrc" "$j_git" "$j_dist" "$j_rmod" "$j_rmodt" "$j_cmod" "$j_cmodt" "$j_wmod" "$j_wmodt" "$j_dfiles" "$j_km" "$j_hdke" "$j_hpt" "$j_cf" "$j_gh" >> "$FAKE_TRACE"
 if [ -n "\${FAKE_PY_FAIL-}" ]; then
   if [ -n "\${FAKE_PY_STDERR-}" ]; then
@@ -551,16 +564,17 @@ test("fails closed before git clone on non-dry-run api without DEPLOY_KEYS_JSON"
   assert.match(res.stderr, /DEPLOY_KEYS_JSON is not set/);
   assert.deepEqual(f.readTrace(), [], "does not invoke git or python3 before key check");
 
-  const ok = f.run(["api"], {
+  const ok = f.run(["--dry-run", "api"], {
     PION_TOKEN: "tok",
     DEPLOY_KEYS_JSON: '{"a":1}',
+    L4ES_PLATFORM_JSON: '{"url":"https://l4es.example.test","org_id":1,"token":"tok"}',
     CLOUDFLARE_API_TOKEN: "",
   });
   assert.equal(ok.status, 0, ok.stderr);
   const py = f.readTrace().find((c) => c.tool === "python3");
   assert.equal(py.keysMode, "600");
   assert.equal(py.cfTokenSet, false);
-  assert.deepEqual(py.deployFiles, ["keys.json"]);
+  assert.deepEqual(py.deployFiles, ["keys.json", "l4es-platform.json"]);
 });
 
 test("strips production secrets from pnpm install and unsets GitHub job command files for all tools", (t) => {
@@ -569,13 +583,17 @@ test("strips production secrets from pnpm install and unsets GitHub job command 
   const secretEnv: Record<string, string> = {};
   for (const k of STRIPPED_PNPM_SECRETS) secretEnv[k] = `secret-${k}`;
   for (const k of GH_JOB_VARS) secretEnv[k] = `/tmp/gh-${k}`;
+  const admin = f.run(["--dry-run", "admin"], secretEnv);
+  assert.equal(admin.status, 0, admin.stderr);
   const res = f.run(["--dry-run", "org"], secretEnv);
   assert.equal(res.status, 0, res.stderr);
   const calls = f.readTrace();
-  const pnpmCall = calls.find((c) => c.tool === "pnpm");
-  assert.ok(pnpmCall, "pnpm ran to install missing cloud wrangler");
-  assert.deepEqual(pnpmCall.seenSecrets, {});
-  assert.deepEqual(pnpmCall.ghVars, {});
+  const installs = calls.filter((c) => c.tool === "pnpm");
+  assert.equal(installs.length, 2);
+  for (const call of installs) {
+    assert.deepEqual(call.seenSecrets, {});
+    assert.deepEqual(call.ghVars, {});
+  }
   for (const tool of ["web-tools", "build-web", "python3"]) {
     const c = calls.find((x) => x.tool === tool);
     assert.ok(c, `${tool} ran`);
@@ -595,35 +613,65 @@ test("assembles real monoid directory, links existing node_modules, and skips ex
   assert.equal(py.monoidIsDir, true);
   assert.equal(py.hasPkg, true);
   assert.equal(py.hasDotfile, true);
-  assert.equal(py.hasCloudSrc, true);
-  assert.equal(py.hasAdminSrc, true);
+  assert.equal(py.hasCloud, false);
+  assert.equal(py.hasAdminSrc, false);
   assert.equal(py.hasGit, false);
   assert.equal(py.hasDist, false);
   assert.equal(py.rootModulesIsLink, true);
   assert.equal(py.rootModulesTarget, join(f.repo, "node_modules"));
-  assert.equal(py.cloudModulesIsLink, true);
-  assert.equal(py.cloudModulesTarget, join(f.repo, "cloud", "node_modules"));
+  assert.equal(py.cloudModulesIsLink, false);
+  assert.equal(py.cloudModulesTarget, "");
+});
+
+test("the API gets only the public installer and relay sources present at checkout", (t) => {
+  for (const dirs of [["src", "relay"], ["src"], ["relay"]]) {
+    const f = setupFixture({ withCloudModules: true });
+    t.after(f.cleanup);
+    const cloud = join(f.repo, "cloud");
+    writeFileSync(join(cloud, "package.json"), "{}");
+    writeFileSync(join(cloud, "pnpm-lock.yaml"), "excluded");
+    mkdirSync(join(cloud, "static"));
+    const expected: string[] = [];
+    for (const dir of dirs) {
+      const file = dir === "src" ? "install.ts" : "relay-worker.ts";
+      mkdirSync(join(cloud, dir, "nested", "node_modules"), { recursive: true });
+      writeFileSync(join(cloud, dir, "nested", "node_modules", "marker"), "excluded");
+      symlinkSync(join(cloud, "node_modules"), join(cloud, dir, "node_modules"), "dir");
+      writeFileSync(join(cloud, dir, file), file);
+      writeFileSync(join(cloud, dir, "nested", "shared.ts"), dir);
+      expected.push(dir, join(dir, file), join(dir, "nested"), join(dir, "nested", "shared.ts"));
+    }
+    const snapshot = join(f.base, "snapshot");
+    const res = f.run(["--dry-run", "api"], { PION_TOKEN: "tok", FAKE_CLOUD_SNAPSHOT: snapshot });
+    assert.equal(res.status, 0, res.stderr);
+    assert.deepEqual(readdirSync(snapshot, { recursive: true }).sort(), expected.sort());
+    for (const dir of dirs) assert.equal(readFileSync(join(snapshot, dir, "nested", "shared.ts"), "utf8"), dir);
+    assert.equal(f.readTrace().filter((c) => c.tool === "pnpm").length, 0);
+  }
 });
 
 test("installs locked pnpm deps only when missing and org links cloud wrangler without npm", (t) => {
   const api = setupFixture();
   t.after(api.cleanup);
   assert.equal(api.run(["--dry-run", "api"], { PION_TOKEN: "tok" }).status, 0);
-  assert.equal(api.readTrace().filter((c) => c.tool === "pnpm").length, 1);
+  assert.equal(api.readTrace().filter((c) => c.tool === "pnpm").length, 0);
 
   const failDeps = setupFixture();
   t.after(failDeps.cleanup);
-  const depRes = failDeps.run(["--dry-run", "api"], { PION_TOKEN: "tok", FAKE_PNPM_FAIL: "1" });
+  const depRes = failDeps.run(["--dry-run", "admin"], { PION_TOKEN: "tok", FAKE_PNPM_FAIL: "1" });
   assert.equal(depRes.status, 17);
-  assert.match(depRes.stderr, /::error::enterprise api dependencies failed \(exit 17\)/);
+  assert.match(depRes.stderr, /::error::enterprise admin dependencies failed \(exit 17\)/);
   assert.doesNotMatch(depRes.stdout + depRes.stderr, /secret-ent|monoid-enterprise\/src|src\/private/);
 
   const admin = setupFixture();
   t.after(admin.cleanup);
   assert.equal(admin.run(["--dry-run", "admin"], { PION_TOKEN: "tok" }).status, 0);
-  assert.equal(admin.readTrace().filter((c) => c.tool === "pnpm").length, 2);
+  const installs = admin.readTrace().filter((c) => c.tool === "pnpm");
+  assert.equal(installs.length, 1);
+  assert.equal(installs[0].cwd, join(admin.readTrace().find((c) => c.tool === "python3").work, "ent", "monoid"));
+  assert.deepEqual(installs[0].args, ["install", "--frozen-lockfile", "--prefer-offline", "--ignore-scripts"]);
 
-  const org = setupFixture();
+  const org = setupFixture({ withCloudWrangler: true });
   t.after(org.cleanup);
   const orgOut = join(org.base, "org-dist");
   const r1 = org.run(["--dry-run", "org"], { PION_TOKEN: "tok", STILLFAIL_ORG_OUT: orgOut });
@@ -632,7 +680,8 @@ test("installs locked pnpm deps only when missing and org links cloud wrangler w
   const firstCalls = org.readTrace();
   assert.equal(firstCalls.filter((c) => c.tool === "npm").length, 0, "never calls unlocked npm install");
   assert.equal(firstCalls.filter((c) => c.tool === "pnpm").length, 1, "installs cloud/node_modules for wrangler");
-  assert.deepEqual(firstCalls.find((c) => c.tool === "pnpm").args, ["--dir", join(org.repo, "cloud"), "install", "--frozen-lockfile", "--prefer-offline"]);
+  const privateCloud = join(firstCalls.find((c) => c.tool === "pre-deploy-check").cwd, "cloud");
+  assert.deepEqual(firstCalls.find((c) => c.tool === "pnpm").args, ["--dir", privateCloud, "install", "--frozen-lockfile", "--prefer-offline", "--ignore-scripts"]);
   assert.equal(firstCalls.filter((c) => c.tool === "web-tools").length, 1);
   assert.equal(firstCalls.filter((c) => c.tool === "build-web").length, 1);
   assert.equal(firstCalls.find((c) => c.tool === "web-tools").pionToken, "tok");
@@ -640,14 +689,14 @@ test("installs locked pnpm deps only when missing and org links cloud wrangler w
   assert.equal(firstCalls.find((c) => c.tool === "build-web").orgOutEnv, "");
   const py1 = firstCalls.find((c) => c.tool === "python3");
   assert.equal(py1.workerModulesIsLink, true);
-  assert.equal(py1.workerModulesTarget, join(org.repo, "cloud", "node_modules"));
+  assert.equal(py1.workerModulesTarget, join(privateCloud, "node_modules"));
 
   const r2 = org.run(["--dry-run", "org"], { PION_TOKEN: "tok", STILLFAIL_ORG_OUT: orgOut });
   assert.equal(r2.status, 0, r2.stderr);
   const allCalls = org.readTrace();
   assert.equal(allCalls.filter((c) => c.tool === "web-tools").length, 1, "reuses existing org-dist");
   assert.equal(allCalls.filter((c) => c.tool === "build-web").length, 1, "reuses existing org-dist");
-  assert.equal(allCalls.filter((c) => c.tool === "pnpm").length, 1, "reuses existing cloud/node_modules wrangler");
+  assert.equal(allCalls.filter((c) => c.tool === "pnpm").length, 2, "each private checkout gets its own Wrangler");
   assert.equal(allCalls.filter((c) => c.tool === "npm").length, 0);
 
   const missingWrangler = setupFixture();
@@ -763,7 +812,9 @@ test("strips deploy secrets and STILLFAIL_DEPLOY_DIR while running pre-deploy-ch
   };
   for (const k of STRIPPED_PNPM_SECRETS) secretEnv[k] = `secret-${k}`;
   for (const k of GH_JOB_VARS) secretEnv[k] = `/tmp/gh-${k}`;
-  const res = f.run(["api"], secretEnv);
+  secretEnv.AFK_OIDC_PRIMARY = "1";
+  secretEnv.AFK_OIDC_JSON = "{}";
+  const res = f.run(["--dry-run", "api"], secretEnv);
   assert.equal(res.status, 0, res.stderr);
   const calls = f.readTrace();
   const check = calls.find((c) => c.tool === "pre-deploy-check");
@@ -774,10 +825,10 @@ test("strips deploy secrets and STILLFAIL_DEPLOY_DIR while running pre-deploy-ch
   assert.deepEqual(check.ghVars, {});
   assert.equal(check.monoidIsDir, true);
   assert.equal(check.hasPkg, true);
-  assert.equal(check.hasCloudSrc, true);
-  assert.equal(check.hasAdminSrc, true);
-  assert.equal(check.rootModulesIsLink, true);
-  assert.equal(check.cloudModulesIsLink, true);
+  assert.equal(check.hasCloud, false);
+  assert.equal(check.hasAdminSrc, false);
+  assert.equal(check.rootModulesIsLink, false);
+  assert.equal(check.cloudModulesIsLink, false);
   const py = calls.find((c) => c.tool === "python3");
   assert.ok(py, "deploy.py ran after check passed");
   assert.ok(calls.indexOf(check) < calls.indexOf(py), "pre-deploy-check runs before deploy.py");
@@ -789,7 +840,6 @@ test("runs pre-deploy-check.sh with target part on --dry-run and proceeds to dep
     { part: "api", extraEnv: {}, scriptSuffix: "cloud/deploy.py" },
     { part: "admin", extraEnv: {}, scriptSuffix: "cloud/deploy.py" },
     { part: "org", extraEnv: {}, scriptSuffix: "org-console/worker/deploy-org.py" },
-    { part: "org", extraEnv: { STILLFAIL_CLOUD: "stillfail" }, scriptSuffix: "org-console/worker/deploy-org.py" },
     { part: "org", extraEnv: { STILLFAIL_CLOUD: "monoid" }, scriptSuffix: "org-console/worker/deploy-org.py" },
   ] as const) {
     const f = setupFixture({ withRootModules: true, withCloudModules: true, withCloudWrangler: true });
@@ -815,6 +865,84 @@ test("runs pre-deploy-check.sh with target part on --dry-run and proceeds to dep
       assert.equal(check.stillfailCloud, extraEnv.STILLFAIL_CLOUD);
     } else {
       assert.equal(check.stillfailCloud, null);
+    }
+  }
+});
+
+test("API forwards optional deployment settings and preserves an embedded primary flag", (t) => {
+  const f = setupFixture();
+  t.after(f.cleanup);
+  const env = {
+    PION_TOKEN: "tok",
+    L4ES_PLATFORM_JSON: '{"org_id":1}',
+    REPLICA_R2_JSON: '{"bucket":"acme"}',
+    AFK_OIDC_JSON: '{"name":"Acme","primary":true}',
+  };
+  for (const [flag, expected] of [
+    ["", env.AFK_OIDC_JSON],
+    ["1", '{"name": "Acme", "primary": true}'],
+    ["false", '{"name": "Acme", "primary": false}'],
+  ] as const) {
+    const result = f.run(["--dry-run", "api"], { ...env, AFK_OIDC_PRIMARY: flag, EXPECT_AFK_JSON: expected });
+    assert.equal(result.status, 0, result.stderr);
+    const deploy = f.readTrace().findLast((c) => c.tool === "python3");
+    assert.deepEqual(deploy.deployFiles, ["afk-oidc.json", "l4es-platform.json", "replica-r2.json"]);
+  }
+  for (const override of [{ AFK_OIDC_PRIMARY: "typo" }, { AFK_OIDC_PRIMARY: "1", AFK_OIDC_JSON: "" }]) {
+    const result = f.run(["--dry-run", "api"], { ...env, ...override });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /AFK_OIDC_PRIMARY/);
+    assert.doesNotMatch(result.stderr, /Acme|typo/);
+  }
+});
+
+test("all API deployments forward the same settings", () => {
+  for (const name of ["pipeline", "deploy-enterprise", "monoid", "move-cloud"]) {
+    const workflow = readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), "utf8");
+    const steps = workflow.split(/^      - /m).filter((step) =>
+      name === "move-cloud" ? step.includes("sh .github/deploy-enterprise.sh api") : step.startsWith("name: Deploy api"),
+    );
+    assert.equal(steps.length, name === "monoid" ? 1 : 2);
+    for (const step of steps) {
+      assert.ok(
+        step.includes("AFK_OIDC_PRIMARY: ${{ secrets.AFK_OIDC_PRIMARY || vars.AFK_OIDC_PRIMARY }}"),
+        `${name}: AFK_OIDC_PRIMARY must include || vars.AFK_OIDC_PRIMARY`,
+      );
+      for (const key of ["L4ES_PLATFORM_JSON", "REPLICA_R2_JSON"]) {
+        assert.ok(step.includes(`${key}: \${{ secrets.${key}`), `${name}: missing ${key}`);
+      }
+    }
+  }
+});
+
+test("modified workflows have no duplicate keys inside any step env block", () => {
+  for (const name of ["pipeline", "deploy-enterprise", "monoid", "move-cloud", "contributions-cloud"]) {
+    const lines = readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), "utf8").split(/\r?\n/);
+    let envIndent: number | null = null;
+    let seen = new Map<string, number>();
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i]!;
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("#")) continue;
+      const indent = line.length - line.trimStart().length;
+      if (envIndent !== null) {
+        if (indent <= envIndent) {
+          envIndent = null;
+          seen = new Map();
+        } else {
+          const m = /^([A-Za-z_][A-Za-z0-9_]*)\s*:/.exec(trimmed);
+          if (m) {
+            const key = m[1]!;
+            assert.equal(seen.has(key), false, `${name}.yml:${i + 1} duplicates env key ${key} (first defined at line ${seen.get(key)})`);
+            seen.set(key, i + 1);
+          }
+          continue;
+        }
+      }
+      if (/^env:\s*(#.*)?$/.test(trimmed)) {
+        envIndent = indent;
+        seen = new Map();
+      }
     }
   }
 });

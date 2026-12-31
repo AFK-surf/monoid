@@ -41,19 +41,19 @@ if [ "$FAIL" = "$part" ]; then exit 27; fi
 
 test("deploy installs only cloud dependencies when no root build runs", () => {
   for (const args of [
-    ["api"], ["--skip-build", "web-beta"], ["--google", "/tmp/g.json", "api"], ["--google=web", "api"],
+    ["--skip-build", "web-beta"], ["--dry-run", "relay"],
     ["--check"], ["promote-web", "web"], ["refresh-ci-r2-signer"], ["relay", "status", "site", "site-beta"],
   ]) deploy(args, false);
-  deploy(["api"], false, "cloud");
+  deploy(["status"], false, "cloud");
 });
 
 test("deploy installs both sets of dependencies in parallel and waits for both", () => {
-  for (const args of [[], ["--dry-run", "web-beta"], ["api", "admin"], ["preview"], ["web"]]) deploy(args, true);
+  for (const args of [[], ["--dry-run", "web-beta"], ["preview"], ["web"]]) deploy(args, true);
   deploy([], true, "root");
   deploy(["--dry-run", "web-beta"], true, "cloud");
 });
 
-test("deploy refuses non-dry-run enterprise api/admin or default parts in GitHub Actions, and missing keys for relay", () => {
+test("deploy refuses enterprise parts, implicit CI releases and a relay release without keys", () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "deploy-sh-ci-")));
   try {
     mkdirSync(join(root, ".github"));
@@ -74,7 +74,7 @@ test("deploy refuses non-dry-run enterprise api/admin or default parts in GitHub
         cwd: root, timeout: 10000, encoding: "utf8", env,
       });
     };
-    for (const args of [[], ["api"], ["admin"], ["web-beta", "admin"]]) {
+    for (const args of [[], ["api"], ["admin"], ["web-beta", "admin"], ["--dry-run", "api"], ["--dry-run", "admin"]]) {
       const res = run(args);
       assert.equal(res.status, 2, `args=${JSON.stringify(args)}`);
       assert.match(res.stderr, /deploy-enterprise\.sh/);
@@ -84,7 +84,7 @@ test("deploy refuses non-dry-run enterprise api/admin or default parts in GitHub
     assert.equal(noKeys.status, 1);
     assert.match(noKeys.stderr, /DEPLOY_KEYS_JSON is not set/);
     assert.doesNotMatch(readFileSync(join(root, "log"), "utf8"), /^python3 /m);
-    for (const args of [["--check"], ["--dry-run", "api"], ["--dry-run", "admin"], ["relay", "web-beta"], ["--google", "api", "web-beta"]]) {
+    for (const args of [["--check"], ["--dry-run", "preview"], ["--dry-run", "relay"], ["relay", "web-beta"]]) {
       const res = run(args);
       assert.equal(res.status, 0, `args=${JSON.stringify(args)} stderr=${res.stderr}`);
     }

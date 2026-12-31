@@ -63,21 +63,6 @@ fn sp_link(input : StationPageIn) -> core_bus::TypedLink {
   }
 }
 
-fn sp_problems(j : base_codec::Json) -> core_bus::Rows[core_bus::TypedStationProblem] {
-  let rows = cj_arr_of(j)
-  let out : Array[core_bus::TypedStationProblem] = Array::with_capacity(rows.length())
-  for row in rows {
-    if cj_is_obj(row) {
-      out.push(core_bus::TypedStationProblem::{
-        key: cj_string(row, "key").unwrap_or(""),
-        level: cj_string(row, "level").unwrap_or(""),
-        text: cj_string(row, "text").unwrap_or(""),
-      })
-    }
-  }
-  core_bus::Rows::of(out)
-}
-
 fn sp_safe_mode_block(j : base_codec::Json) -> Option[core_bus::TypedSafeModeBlock] {
   if !cj_is_obj(j) { return None }
   Some(core_bus::TypedSafeModeBlock::{
@@ -166,7 +151,7 @@ pub fn station_page_view(
   }
   let (state_text, state_busy) = station_state(s.online, blocked.is_some() || cause == Some("updating") || cause == Some("update_late"), summary, last_seen, read.is_some(), running, c)
   let silent = (input.silent)(unreadable)
-  let problems = sp_problems(station_problems(s.online, silent, blocked, last_seen.is_some(), cause == Some("updating"), unreadable, cause, c))
+  let problems = station_problems(s.online, silent, blocked, last_seen.is_some(), cause == Some("updating"), unreadable, cause, c)
   let can_update = s.online && match overview {
     Some(o) => {
       let us = cj_arr(o, "updates")
@@ -355,28 +340,58 @@ pub fn station_version_listable(v : Option[base_codec::Json]) -> Bool {
   }
 }
 
+fn sp_drive_roots(j : base_codec::Json) -> Option[core_bus::TypedDriveRoots] {
+  if !cj_is_obj(j) { return None }
+  let rs = pq_arr(j, "roots")
+  let roots : Array[core_bus::TypedDriveRoot] = Array::with_capacity(rs.length())
+  for r in rs {
+    roots.push(core_bus::TypedDriveRoot::{ path: pq_text(r, "path"), name: pq_text(r, "name"), state: pq_text(r, "state") })
+  }
+  Some(core_bus::TypedDriveRoots::{
+    roots: core_bus::Rows::of(roots),
+    anywhere: pq_opt_bool(j, "anywhere"),
+    home: pq_str(j, "home"),
+    trash: pq_opt_bool(j, "trash"),
+    watch: pq_opt_bool(j, "watch"),
+    zip: pq_opt_bool(j, "zip"),
+    transfers: pq_opt_bool(j, "transfers"),
+  })
+}
+
+fn sp_overview_row(o : base_codec::Json) -> Option[core_bus::TypedOverviewRow] {
+  guard pq_field(o, "viewer") is Some(v) else { return None }
+  guard pq_field(o, "counts") is Some(c) else { return None }
+  guard (pq_str(v, "via"), pq_opt_i64(c, "sessions"), pq_opt_i64(c, "running"), pq_opt_i64(c, "warm")) is (Some(via), Some(sessions), Some(running), Some(warm)) else { return None }
+  let disk = match pq_field(o, "disk") {
+    Some(d) => match (pq_opt_i64(d, "freeBytes"), pq_opt_i64(d, "totalBytes")) {
+      (Some(free_bytes), Some(total_bytes)) => Some(core_bus::TypedDiskRoom::{ free_bytes, total_bytes })
+      _ => None
+    }
+    None => None
+  }
+  let drive = if pq_field(o, "drive") is Some(d) { sp_drive_roots(d) } else { None }
+  Some(core_bus::TypedOverviewRow::{
+    viewer: Some(core_bus::TypedViewer::{ via, email: pq_str(v, "email"), name: pq_str(v, "name"), sub: pq_str(v, "sub"), role: pq_str(v, "role"), workspace: pq_str(v, "workspace"), device: pq_str(v, "device") }),
+    counts: Some(core_bus::TypedCounts::{ sessions, running, warm }),
+    disk,
+    drive,
+    features: pq_opt_rows_str(o, "features"),
+  })
+}
+
 /// `#stationsOf`'s `row` item for one station (`StationRow`, the `stations` topic): of nothing a row does not send, its
 /// overview's row part and its machine's line and meters (`HostRow`).
-pub fn station_row_view(input : StationRowIn, c : PresentClock) -> base_codec::Json {
+pub fn station_row_view(input : StationRowIn, c : PresentClock) -> core_bus::TypedStationRow {
   let p = input.page
   let s = p.station
   let lang = c.lang
   let last_seen = s.last_seen
-  let row_overview = match input.row {
-    Some(o) => Some(as_shaped("OverviewRow", o))
-    None => None
-  }
-  let read = row_overview
-  let shown = if input.overview_unreadable { base_codec::Json::Null } else { row_overview.unwrap_or(base_codec::Json::Null) }
-  let unreadable = (read.is_some() && cj_none(shown)) || p.host_unreadable
-  let overview : Option[base_codec::Json] = if read.is_some() && cj_none(shown) { None } else { read }
+  let shown = if !input.overview_unreadable && input.row is Some(o) { sp_overview_row(o) } else { None }
+  let unreadable = (input.row.is_some() && shown.is_none()) || p.host_unreadable
   let cause = p.link_cause
   let late = p.link_late
   let lock_blocked = !s.online && (cause == Some("lock") || p.legacy_lock_wait)
-  let running = match overview {
-    Some(o) => match pt_u64(cj_get(cj_at(o, "counts"), "running")) { Some(n) => n; None => 0.0 }
-    None => 0.0
-  }
+  let running = if shown is Some(o) && o.counts is Some(ct) { ct.running.to_double() } else { 0.0 }
   let summary = if !s.online {
     station_down_summary(if lock_blocked { Some("lock") } else { cause }, last_seen, c, late=late)
   } else if unreadable {
@@ -402,28 +417,10 @@ pub fn station_row_view(input : StationRowIn, c : PresentClock) -> base_codec::J
   } else {
     None
   }
-  let (state_text, state_busy) = station_state(s.online, blocked.is_some() || cause == Some("updating") || cause == Some("update_late"), summary, last_seen, read.is_some(), running, c)
+  let (state_text, state_busy) = station_state(s.online, blocked.is_some() || cause == Some("updating") || cause == Some("update_late"), summary, last_seen, input.row.is_some(), running, c)
   let silent = (p.silent)(unreadable)
   let problems = station_problems(s.online, silent, blocked, last_seen.is_some(), cause == Some("updating"), unreadable, cause, c)
-  let out : Array[(String, base_codec::Json)] = [
-    ("station", base_codec::json_str(s.address)),
-    ("id", base_codec::json_str(s.id)),
-    ("name", base_codec::json_str(s.name)),
-  ]
-  match s.emoji {
-    Some(e) => out.push(("emoji", base_codec::json_str(e)))
-    None => ()
-  }
-  match s.icon {
-    Some(i) => out.push(("icon", base_codec::json_str(i)))
-    None => ()
-  }
-  if s.os_icon {
-    out.push(("osIcon", base_codec::json_bool(true)))
-  }
-  out.push(("summary", base_codec::json_str(summary)))
   let face = if !s.online { "offline" } else if running > 0.0 { "working" } else { "idle" }
-  out.push(("face", base_codec::json_str(face)))
   let line = if lock_blocked {
     i18n::tr(lang, "core-views.station.lock_short")
   } else if s.online && unreadable {
@@ -431,13 +428,6 @@ pub fn station_row_view(input : StationRowIn, c : PresentClock) -> base_codec::J
   } else {
     station_line(s.online, p.host, lang)
   }
-  out.push(("line", base_codec::json_str(line)))
-  out.push(("online", base_codec::json_bool(s.online)))
-  out.push(("reconnecting", base_codec::json_bool(s.online && p.link_state != "online" && p.link_state != "error")))
-  out.push(("stateText", base_codec::json_str(state_text)))
-  out.push(("stateBusy", base_codec::json_bool(state_busy)))
-  out.push(("problems", problems))
-  // (`canUpdate`: too old, managed, up, and its station's software offering its update as kept beside its overview)
   let can_update = s.online && input.updatable
   let block = if cj_is_obj(p.safe_mode_block) {
     let b = cj_without(p.safe_mode_block, "canUpdate")
@@ -445,62 +435,64 @@ pub fn station_row_view(input : StationRowIn, c : PresentClock) -> base_codec::J
   } else {
     p.safe_mode_block
   }
-  if !cj_none(block) {
-    out.push(("unprotected", base_codec::json_bool(true)))
-    if cj_true(block, "canProtect") {
-      out.push(("protect", base_codec::json_bool(true)))
+  let safe_mode_block = sp_safe_mode_block(block)
+  let last_seen_i64 = match last_seen {
+    Some(at) => if pt_safe_int(at) { Some(at.floor().to_int64()) } else { None }
+    None => None
+  }
+  let (labels, egress_group, accept_auto_chats, profile_mode, console_managed) = if !input.overview_unreadable && input.row is Some(o) {
+    let has_modern_labels = match cj_get(cj_at(o, "scheduling"), "station") {
+      Some(base_codec::Json::Obj(_)) => true
+      _ => cj_get(o, "shareSelector").is_some()
     }
-    out.push(("safeModeBlock", block))
-  }
-  match blocked {
-    Some(b) => out.push(("blocked", base_codec::json_str(b)))
-    None => ()
-  }
-  match last_seen {
-    Some(at) => out.push(("lastSeen", base_codec::json_num(at)))
-    None => ()
-  }
-  out.push(("version", s.version))
-  out.push(("overview", shown))
-  out.push(("host", host_row_of_typed(p.host)))
-  out.push(("way", p.way))
-  if s.joined {
-    out.push(("joined", base_codec::json_bool(true)))
-    out.push(("home", cj_opt_str(p.home)))
-  }
-  out.push(("mine", base_codec::json_bool(p.mine)))
-  if !input.overview_unreadable && match input.row { Some(o) => cj_true(cj_at(o, "autoChats"), "enabled"); None => false } {
-    out.push(("acceptAutoChats", base_codec::json_bool(true)))
-  }
-  // (the labels and egress group a share's selector is matched against; modern stations carrying
-  // `scheduling.station` or `shareSelector` emit `labels` even when empty so readers never confuse them
-  // with legacy `acceptAutoChats` whitelist stations)
-  match input.row {
-    Some(o) if !input.overview_unreadable => {
-      let has_modern_labels = match cj_get(cj_at(o, "scheduling"), "station") {
-        Some(base_codec::Json::Obj(_)) => true
-        _ => cj_get(o, "shareSelector").is_some()
-      }
-      match station_labels_of(o) {
-        base_codec::Json::Obj(fs) if fs.length() > 0 || has_modern_labels => out.push(("labels", base_codec::Json::Obj(fs)))
-        _ => if has_modern_labels { out.push(("labels", base_codec::json_obj([]))) }
-      }
-      let egress = station_egress_of(o)
-      if egress != "" {
-        out.push(("egressGroup", base_codec::json_str(egress)))
-      }
+    let lb = match pp_opt_str_entries(station_labels_of(o)) {
+      Some(fs) if fs.items.length() > 0 || has_modern_labels => Some(fs)
+      _ => if has_modern_labels { Some(core_bus::Fields::of([])) } else { None }
     }
-    _ => ()
+    let e = station_egress_of(o)
+    let pm = if cj_string(o, "profileMode") == Some("console_only") { Some("console_only") } else { None }
+    let cm = if cj_true(o, "consoleManaged") { Some(true) } else { None }
+    (lb, if e != "" { Some(e) } else { None }, cj_true(cj_at(o, "autoChats"), "enabled"), pm, cm)
+  } else {
+    (None, None, false, None, None)
   }
-  if !input.overview_unreadable && match input.row { Some(o) => cj_string(o, "profileMode") == Some("console_only"); None => false } {
-    out.push(("profileMode", base_codec::json_str("console_only")))
-  }
-  if !input.overview_unreadable && match input.row { Some(o) => cj_true(o, "consoleManaged"); None => false } {
-    out.push(("consoleManaged", base_codec::json_bool(true)))
-  }
-  match conform_ty(SchTy::Named("StationRow"), base_codec::json_obj(out)) {
-    Some(v) => v
-    None => base_codec::Json::Null
+  core_bus::TypedStationRow::{
+    station: s.address,
+    id: s.id,
+    name: s.name,
+    emoji: s.emoji,
+    icon: s.icon,
+    os_icon: if s.os_icon { Some(true) } else { None },
+    summary,
+    face: Some(face),
+    line: Some(line),
+    online: s.online,
+    reconnecting: s.online && p.link_state != "online" && p.link_state != "error",
+    blocked,
+    state_text,
+    state_busy,
+    problems,
+    unprotected: if safe_mode_block.is_some() { Some(true) } else { None },
+    managed: None,
+    protect: if safe_mode_block is Some(b) && b.can_protect == Some(true) { Some(true) } else { None },
+    safe_mode_block,
+    last_seen: last_seen_i64,
+    version: if s.version is base_codec::Json::Str(v) { Some(v) } else { None },
+    way: if cj_is_obj(p.way) { Some(core_bus::TypedStationWay::{ path: cj_string(p.way, "path").unwrap_or(""), via: cj_string(p.way, "via") }) } else { None },
+    joined: s.joined,
+    home: if s.joined { p.home } else { None },
+    mine: p.mine,
+    accept_auto_chats,
+    labels,
+    egress_group,
+    profile_mode,
+    console_managed,
+    mode: None,
+    host: match p.host {
+      Some(h) => Some(core_bus::TypedHostRow::{ identity: h.identity, os: h.os, meters: h.meters, egress_text: h.egress_text })
+      None => None
+    },
+    overview: shown,
   }
 }
 
@@ -566,12 +558,7 @@ pub fn station_overview_of(
     })
   }
   let drive = match pq_field(j, "drive") {
-    Some(o) if cj_is_obj(o) => {
-      let rs = pq_arr(o, "roots")
-      let roots : Array[core_bus::TypedDriveRoot] = Array::with_capacity(rs.length())
-      for r in rs { roots.push(core_bus::TypedDriveRoot::{ path: pq_text(r, "path"), name: pq_text(r, "name"), state: pq_text(r, "state") }) }
-      Some(core_bus::TypedDriveRoots::{ roots: core_bus::Rows::of(roots), anywhere: pq_opt_bool(o, "anywhere"), home: pq_str(o, "home"), trash: pq_opt_bool(o, "trash"), watch: pq_opt_bool(o, "watch"), zip: pq_opt_bool(o, "zip"), transfers: pq_opt_bool(o, "transfers") })
-    }
+    Some(o) => sp_drive_roots(o)
     _ => None
   }
   let runtime_plugins = match pq_field(j, "runtimePlugins") {

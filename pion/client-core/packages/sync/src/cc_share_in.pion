@@ -156,13 +156,21 @@ fn ClientCore::share_in_target(self : ClientCore, ws : String, station : String,
 }
 
 /// The `stations` topic's rows of a scope (`store.value({topic: "stations", scope})`).
-fn ClientCore::share_in_station_rows(self : ClientCore, scope_ws : String) -> Array[base_codec::Json] {
+fn ClientCore::share_in_station_rows(self : ClientCore, scope_ws : String) -> Array[core_bus::TypedShareInStation] {
   if !self.choose_ws_held(scope_ws) {
     return []
   }
   let topic = protocol::Topic::{ name: "stations", params: [("scope", base_codec::json_str(scope_ws))] }
   match self.answer_stations_topic(0L, topic, self.choose_host()) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => present::cj_arr_of(v)
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Stations(rows))) => {
+      let out : Array[core_bus::TypedShareInStation] = []
+      for s in rows.items {
+        if s.online {
+          out.push(core_bus::TypedShareInStation::{ station: s.station, name: if s.name != "" { s.name } else { s.id } })
+        }
+      }
+      out
+    }
     _ => []
   }
 }
@@ -237,7 +245,7 @@ fn ClientCore::evaluate_share_in_topic(self : ClientCore, id : Int64, topic : pr
     _ => ()
   }
   let all_shown = if words.length() > 0 && found.is_none() { None } else { all }
-  let view = present::share_in_view_typed(self.lang, scope_ws, source, all_shown, found, self.share_in_station_rows(scope_ws), self.choose_kept_station(scope_ws), kept)
+  let view = present::share_in_view_typed(self.lang, scope_ws, source, all_shown, found, [], self.choose_kept_station(scope_ws), kept, stations_typed=Some(self.share_in_station_rows(scope_ws)))
   Some(protocol::CoreEvent::View(id, core_bus::TypedView::ShareIn(view)))
 }
 

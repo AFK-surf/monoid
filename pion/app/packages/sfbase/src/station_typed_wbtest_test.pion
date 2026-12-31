@@ -182,3 +182,29 @@ test "a station's own account keeps what was last read of an allowance that cann
   guard q is Some(x) && x.last is Some(l) else { panic("its last reading") }
   if l.ago != "12 min ago" || collections::arr_map(l.windows.to_array(), fn(w) { w.mark }) != ["5H", "W"] { panic("as said: " + l.ago) }
 }
+
+test "remote page_reads reads TypedView::Stations from native lookup head" {
+  let head : codec::Json = codec::Json::Array([])
+  let st_on = settings::station_row_sample("ws1/on", "On", online=true)
+  let st_off = settings::station_row_sample("ws1/off", "Off", online=false)
+  let typed = core_bus::TypedView::Stations(core_bus::Rows::of([st_on, st_off]))
+  let was = chats_typed_lookup.v
+  chats_typed_lookup.v = fn(v) {
+    if physical_equal(v, head) {
+      Some(typed)
+    } else {
+      Option::None
+    }
+  }
+  let base = made_source()
+  let src = Source::{ ..base, asks_terminals: fn() { true } }
+  let pr = page_reads(src, "ws1", Page::Place("remote"), false)
+  let follow = match pr.then {
+    Some(f) => f(fn(ask) { if ask.0 == "stations" { Some(head) } else { Option::None } })
+    None => []
+  }
+  chats_typed_lookup.v = was
+  if follow.length() != 2 || follow[0].0 != "screens" || follow[1].0 != "terminals" {
+    panic("expected screens and terminals for online typed station only, got " + follow.length().to_string())
+  }
+}

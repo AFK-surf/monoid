@@ -1385,19 +1385,6 @@ test "workspace_view: workspaces, stations, accounts, and vaults strictly strip 
   let w0_wire = core_bus::view_text(core_bus::TypedView::Workspaces(ws_list)).1
   assert(!w0_wire.contains("cloud_keys") && !w0_wire.contains("\"members\""))
 
-  let st_list = match project_stations(db, "ws-1") {
-    sql::SqlResult::Ok(v) => v
-    sql::SqlResult::Err(e) => panic(e.message)
-  }
-  let s0 = match st_list { base_codec::Json::Arr(xs) => xs[0]; _ => panic("expected array") }
-  assert_eq(j_str(s0, "name"), "Studio")
-  assert(base_codec::json_get(s0, "runtimes").is_none())
-  assert(base_codec::json_get(s0, "apiProviders").is_none())
-  assert(base_codec::json_get(s0, "slackUsers").is_none())
-  assert(base_codec::json_get(s0, "logins").is_none())
-  let ov0 = match base_codec::json_get(s0, "overview") { Some(o) => o; None => panic("missing overview") }
-  assert(base_codec::json_get(ov0, "profiles").is_none())
-
   let accts = match project_accounts(db) {
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(e) => panic(e.message)

@@ -749,7 +749,7 @@ test "b6e1a composer 15/56: a_new_chats_file_waiting_as_the_app_ended_comes_back
     None
   })
   let (again, _, other, _) = b6e1a_cm_open(rt, sim, kept, net2, "cm-15")
-  let restored = again.composers.value(new_key)
+  let restored = cv_json(again.composers.value(new_key))
   let rfs = present::cj_arr(restored, "files")
   b6e1a_cm_must(b6e1a_cm_str(restored, "text") == "看这个" && rfs.length() == 1 && b6e1a_cm_str(rfs[0], "id") == "f1" && present::cj_true(rfs[0], "waits"), "restored waiting file")
   let taken = b6e1a_cm_ok(again, "{\"id\":201,\"call\":\"composer.take\",\"params\":{\"key\":\"" + new_key + "\",\"station\":\"" + other + "\"}}")

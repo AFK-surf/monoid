@@ -144,10 +144,10 @@ test("every change reaches exactly the accounts it affects", async () => {
     await expect(on, { alice: [ws], bob: [list, ws] }, "role");
 
     // Let into the test channel or out of it: its `/v1/me` changed (user.beta), so its devices read it again.
-    const aliceAdmin = h.as(tokens.alice, "admin");
-    await aliceAdmin("POST", `/v1/admin/users/${bobSub}/beta`, { on: true });
+    const dir = await h.object("DIRECTORY", "primary");
+    await dir.setBeta(bobSub, true);
     await expect(on, { bob: [list] }, "beta on");
-    await aliceAdmin("POST", `/v1/admin/users/${bobSub}/beta`, { on: false });
+    await dir.setBeta(bobSub, false);
     await expect(on, { bob: [list] }, "beta off");
 
     const station = await enrollStation(h, alice, w, "willow");

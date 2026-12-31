@@ -182,13 +182,10 @@ fn live_rebase_prewrite_loop(
     cur_pw.leaves.clear()
     if cur_pw.head.is_some() { accum_head = cur_pw.head }
     for path in cur_plan.cat.previous { prev_set_union.set(path, true) }
-    // Defensively drop dirty loaded maps from cur_pw.snap while keeping unchanged leaves,
-    // snap_base, and opened packs for zero-copy migration after drain.
+    // Drop sparse snapshot edits from cur_pw.snap while keeping read-only base leaves
+    // and opened packs for zero-copy migration after drain.
     if let Some(sp) = cur_pw.snap {
-      for p in sp.dirty.keys() {
-        let _ = sp.loaded.remove(p)
-        let _ = sp.shared_leaves.remove(p)
-      }
+      sp.snap_edits.clear()
     }
     if stop() {
       live_rebase_cleanup_err(level, cur_plan.cat, cur_plan, cur_pw, tracked_paths, tracked_seen)
@@ -319,6 +316,9 @@ fn live_rebase_prewrite_loop(
     accum_head = live_rebase_prune_reuse(accum_leaves, accum_head, fresh.cat.pages, fresh.cat.page_parents, prev_set_union, fresh.cat.retired, now_ms)
     let mark_swept = fresh.sweep_seq != cur_plan.sweep_seq
     let reverified_small : Map[String, String] = Map::new()
+    let saved_limit = fresh.cat.loaded_limit
+    fresh.cat.loaded_limit = LIVE_INVENTORY_LOADED_LIMIT
+    fresh.cat.trim_clean_leaves(LIVE_INVENTORY_LOADED_LIMIT)
     let dep_res = live_verify_contended_deps(
       fresh.cat, fresh.view, fresh_heads, head, originals, light, tf,
       cur_plan, stager.meta, prev_set_union, proven,
@@ -328,6 +328,8 @@ fn live_rebase_prewrite_loop(
       reverified_small_out=Some(reverified_small),
       stop=stop,
     )
+    fresh.cat.trim_clean_leaves(LIVE_INVENTORY_LOADED_LIMIT)
+    fresh.cat.loaded_limit = saved_limit
     let (checked_inv, checked_meta) = match dep_res {
       Ok(Some(pair)) => pair
       Ok(None) => {

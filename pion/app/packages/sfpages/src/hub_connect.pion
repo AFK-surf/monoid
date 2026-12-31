@@ -31,17 +31,15 @@ fn hub_revision_json(item : Option[core_bus::TypedConnectView]) -> codec::Json {
 }
 
 fn hub_choice_stations(core : settings::Core, here : settings::Here, online : Bool) -> Array[(String, String)] {
-  let all = match settings::stations_of(core, here).value {
-    Some(codec::Json::Array(rows)) => rows
-    _ => []
-  }
   let out : Array[(String, String)] = []
-  for row in all {
-    let item = Some(row)
-    let address = settings::text(item, "station")
-    if address != "" && settings::text(item, "mode") != "tasks" && (!online || settings::flag(item, "online")) {
-      out.push((if online { address } else { settings::station_name(address) }, settings::text(item, "name")))
-    }
+  match settings::stations_rows_of(core, here) {
+    Some(rows) =>
+    { for row in rows {
+      if row.station != "" && settings::station_row_is_work(row) && (!online || row.online) {
+        out.push((if online { row.station } else { settings::station_name(row.station) }, row.name))
+      }
+    } }
+    None => ()
   }
   out
 }

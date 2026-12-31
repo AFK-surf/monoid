@@ -6,28 +6,13 @@ import "station_replica"
 
 fn prewrite_ensure_bucket(
   cat : Catalog,
-  sim_pages : Map[String, Map[String, String]],
   skipped : Map[String, Bool],
   p : String,
 ) -> Bool {
   if skipped.contains(p) { return false }
-  if sim_pages.contains(p) { return true }
-  match cat.loaded.get(p) {
-    Some(src) => {
-      let copy : Map[String, String] = Map::new()
-      for k in src.keys() { copy.set(k, src[k]) }
-      sim_pages.set(p, copy)
-      true
-    }
-    None => {
-      if cat.pages.contains(p) {
-        skipped.set(p, true)
-        return false
-      }
-      sim_pages.set(p, Map::new())
-      true
-    }
-  }
+  if cat.loaded.contains(p) || !cat.pages.contains(p) { return true }
+  skipped.set(p, true)
+  false
 }
 
 fn prewrite_is_cancel(arch : CloudArchive, e : String) -> Bool {
@@ -39,38 +24,54 @@ fn SealStagedPass::prewrite_dirty_leaves(
   arch : CloudArchive,
   carry : SealCarry,
 ) -> Result[Unit, String] {
-  let sim_pages : Map[String, Map[String, String]] = Map::new()
+  let sim_edits : Map[String, Map[String, Option[String]]] = Map::new()
   let sim_dirty : Map[String, Bool] = Map::new()
   let sim_retired : Map[String, Bool] = Map::new()
   let mut saw_broken_pack = false
   let skipped : Map[String, Bool] = Map::new()
   let snap = self.cat_snapshot
 
+  let base_get = fn(p : String, k : String) -> Option[String] {
+    match snap.loaded.get(p) {
+      Some(base) => snap.snap_row_get(p, base, k)
+      None => None
+    }
+  }
   let sim_get = fn(k : String) -> (Bool, Option[String]) {
     let p = snap.bucket(k)
-    if !prewrite_ensure_bucket(snap, sim_pages, skipped, p) { return (false, None) }
-    (true, sim_pages[p].get(k))
+    if !prewrite_ensure_bucket(snap, skipped, p) { return (false, None) }
+    if let Some(ed) = sim_edits.get(p) {
+      if let Some(ov) = ed.get(k) { return (true, ov) }
+    }
+    (true, base_get(p, k))
   }
   let sim_set = fn(k : String, v : Option[String]) -> Unit {
     if catalog_root_key(k) { return }
     let p = snap.bucket(k)
-    if !prewrite_ensure_bucket(snap, sim_pages, skipped, p) { return }
-    let page = sim_pages[p]
-    match v {
-      Some(value) => {
-        match page.get(k) {
-          Some(old) if old == value => return
-          _ => ()
-        }
-        page.set(k, value)
-        sim_dirty.set(p, true)
-      }
-      None => {
-        if !page.contains(k) { return }
-        let _ = page.remove(k)
-        sim_dirty.set(p, true)
-      }
+    if !prewrite_ensure_bucket(snap, skipped, p) { return }
+    let base_v = base_get(p, k)
+    let cur = match sim_edits.get(p) {
+      Some(ed) => match ed.get(k) { Some(ov) => ov; None => base_v }
+      None => base_v
     }
+    if cur == v { return }
+    if base_v == v {
+      if let Some(ed) = sim_edits.get(p) {
+        let _ = ed.remove(k)
+        if ed.length() == 0 { let _ = sim_edits.remove(p) }
+      }
+    } else {
+      let ed = match sim_edits.get(p) {
+        Some(m) => m
+        None => {
+          let m : Map[String, Option[String]] = Map::new()
+          sim_edits.set(p, m)
+          m
+        }
+      }
+      ed.set(k, v)
+    }
+    sim_dirty.set(p, true)
   }
 
   for c in self.cas_order {
@@ -106,7 +107,7 @@ fn SealStagedPass::prewrite_dirty_leaves(
     let mut all_loaded = true
     for e in b.entries {
       let id = if e.stored { "c:" + e.hash } else { "b:r:" + e.hash }
-      if !prewrite_ensure_bucket(snap, sim_pages, skipped, snap.bucket(id)) {
+      if !prewrite_ensure_bucket(snap, skipped, snap.bucket(id)) {
         all_loaded = false
         break
       }
@@ -166,7 +167,22 @@ fn SealStagedPass::prewrite_dirty_leaves(
   for p in dirty_prefixes {
     (arch.cfg.yield_asks)()
     if arch.is_stopping() { return Err("Archive cancelled") }
-    let rows = sim_pages[p]
+    let rows = match snap.loaded.get(p) {
+      Some(base) => base.copy()
+      None => Map::new()
+    }
+    if snap.snapshot {
+      if let Some(se) = snap.snap_edits.get(p) {
+        for k in se.keys() {
+          match se[k] { Some(v) => rows.set(k, v); None => { let _ = rows.remove(k) } }
+        }
+      }
+    }
+    if let Some(ed) = sim_edits.get(p) {
+      for k in ed.keys() {
+        match ed[k] { Some(v) => rows.set(k, v); None => { let _ = rows.remove(k) } }
+      }
+    }
     let rows_count = rows.length()
     if rows_count == 0 { continue }
     let rows_digest = catalog_rows_digest(rows)
@@ -181,7 +197,7 @@ fn SealStagedPass::prewrite_dirty_leaves(
       "Archive cancelled",
       arch.cfg.yield_asks,
       children, paths,
-      clear_on_split=false,
+      clear_on_split=true,
     )
     match split_res {
       Ok(_) => {
@@ -210,9 +226,20 @@ fn SealStagedPass::prewrite_dirty_leaves(
   catalog_mod_seq(self.t, self.ws, self.origin) == self.snapshot_mod_seq {
     let root_snap = snap.clone_readonly_snapshot()
     for p in dirty_prefixes {
+      let base = match root_snap.loaded.get(p) {
+        Some(m) => m
+        None => {
+          let m : Map[String, String] = Map::new()
+          root_snap.loaded.set(p, m)
+          m
+        }
+      }
+      if let Some(ed) = sim_edits.get(p) {
+        for k in ed.keys() {
+          root_snap.snap_apply_edit(p, base, k, ed[k])
+        }
+      }
       root_snap.dirty.set(p, true)
-      root_snap.shared_leaves.set(p, true)
-      root_snap.loaded.set(p, sim_pages[p])
     }
     for k in sim_retired.keys() { root_snap.retired.set(k, true) }
     let mut root_put_err : Option[String] = None

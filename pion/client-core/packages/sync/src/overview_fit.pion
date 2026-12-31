@@ -581,7 +581,8 @@ fn ClientCore::choose_stations_answer(self : ClientCore, scope_ws : String) -> O
   let topic = protocol::Topic::{ name: "stations", params: [("scope", base_codec::json_str(scope_ws))] }
   let made = match self.answer_stations_topic(0L, topic, self.choose_host()) {
     // (each row with what a model's choice reads of its overview where it does not say it: `choose_rows`)
-    Some(protocol::CoreEvent::Value(i, v, x)) => Some(protocol::CoreEvent::Value(i, base_codec::json_arr(self.choose_rows(present::cj_arr_of(v))), x))
+    Some(protocol::CoreEvent::View(i, v)) =>
+    Some(protocol::CoreEvent::Value(i, base_codec::json_arr(self.choose_rows(present::cj_arr_of(protocol::view_as_json(v)))), None))
     other => other
   }
   // (making it may keep a station's missing fit, a write: what is held is of the database as it stands after)

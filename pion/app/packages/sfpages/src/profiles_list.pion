@@ -75,36 +75,21 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
   let profiles = fn() { (core.topic)("profiles", ({ let pairs : Array[(String, codec::Json)] = [("scope", settings::str(here().workspace))]; collections::ordered_map_from_array(pairs) })).get() }
   let stations_topic = fn() { settings::stations_of(core, here()) }
   // the station it is of, where it is one's (none while the stations are read)
-  let one_now = signals::computed(fn(_) {
-    match stations_topic().value {
-      Some(codec::Json::Array(a)) if only != "" => {
-        let mut found : Option[codec::Json] = Option::None
-        for x in a {
-          if settings::text(Some(x), "station") == only {
-            found = Some(x)
-            break
-          }
-        }
-        found
-      }
-      _ => Option::None
-    }
-  }, same=json_opt_same, loc="src/sfpages/profiles_list.pion@stillfail")
+  let one_now = signals::computed(fn(_) -> Option[core_bus::TypedStationRow] {
+    if only == "" { return Option::None }
+    settings::station_row_find(settings::stations_rows(stations_topic().value), only)
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/profiles_list.pion@stillfail")
   let one = fn() { one_now.get() }
-  let console_only = fn() { only != "" && settings::station_console_only(one()) }
+  let one_online = fn() { settings::sr_bool(one(), fn(s) { s.online }) }
+  let one_name = fn() { settings::sr_str(one(), fn(s) { s.name }) }
+  let console_only = fn() { only != "" && settings::sr_bool(one(), settings::station_row_console_only) }
   let only_ws = settings::workspace_of(only)
   let stations_online_by_id = signals::computed(fn(_) {
     let out : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
     if only != "" {
-      match stations_topic().value {
-        Some(codec::Json::Array(a)) =>
-        { for st in a {
-          let sid = settings::text(Some(st), "id")
-          if sid != "" {
-            out.set(sid, settings::flag(Some(st), "online"))
-          }
-        } }
-        _ => ()
+      match settings::stations_rows(stations_topic().value) {
+        Some(a) => { for st in a { if st.id != "" { out.set(st.id, st.online) } } }
+        None => ()
       }
     }
     out
@@ -147,9 +132,10 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
       let states = station_states_now.get()
       let online = stations_online_by_id.get()
       let up = fn(id : String) { collections::ordered_map_get_mapkey(online, id).unwrap_or(false) }
-      let st = one()
+      let st_online = one_online()
+      let st_joined = settings::sr_bool(one(), fn(s) { s.joined })
       collections::arr_map(collections::opt_map(station_profiles_now.get(), fn(xs) { xs.to_array() }).unwrap_or([]), fn(p) {
-        profile_row_of_station(only, p, states, st, only_ws, up)
+        profile_row_of_station(only, p, states, st_online, st_joined, only_ws, up)
       })
     }
     profiles_in_order(rows, key_order.get())
@@ -221,7 +207,7 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
   let offers_now = fn() -> Array[String] {
     if only == "" {
       offers.keys()
-    } else if settings::flag(one(), "online") && !console_only() {
+    } else if one_online() && !console_only() {
       [only]
     } else {
       []
@@ -259,7 +245,7 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
     if only == "" {
       settings::place_action(core, here(), "profiles") is Some(_)
     } else {
-      settings::flag(one(), "online") && !console_only()
+      one_online() && !console_only()
     }
   }
   let adding = fn(at : view::View) {
@@ -268,7 +254,7 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
         Some(run) => run(.Node(at))
         Option::None => ()
       }
-    } else if signals::untracked(fn() { settings::flag(one(), "online") && !console_only() }) {
+    } else if signals::untracked(fn() { one_online() && !console_only() }) {
       (core.push)(.NewProfile(only))
     }
   }
@@ -310,13 +296,13 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
         out.push("add")
       }
       if list.length() == 0 {
-        out.push(if stations_topic().value is Some(codec::Json::Array(xs)) && xs.is_empty() { "station" } else { "none" })
+        out.push(if settings::stations_rows(stations_topic().value) is Some(xs) && xs.is_empty() { "station" } else { "none" })
       }
     } else {
       match one() {
         Option::None => return ["waiting"]
-        Option::Some(_) => {
-          if settings::field(one(), "safeModeBlock") is Some(codec::Json::Object(_)) {
+        Option::Some(sr) => {
+          if sr.safe_mode_block is Some(_) {
             out.push("safe-mode")
           }
           if console_only() {
@@ -399,7 +385,9 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
         }, loc="src/sfpages/profiles_list.pion@stillfail")
       }
       "safe-mode" =>
-      safe_mode_banner_card_node(b, core, here, fn() { settings::text(one(), "id") }, fn() { settings::text(one(), "name") }, fn() { settings::field(one(), "safeModeBlock") })
+      safe_mode_banner_card_node_t(b, core, here, fn() { settings::sr_str(one(), fn(s) { s.id }) }, one_name, fn() {
+        if one() is Some(s) { s.safe_mode_block } else { None }
+      })
       "console-managed" =>
       sf::group_node(b, fn(g) {
         console_managed_row_node(g, pl_logo)
@@ -427,7 +415,7 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
       "empty" =>
       sf::group_node(b, fn(g) {
         // (not come yet, not come as none: a station whose overview is not read says null)
-        g.pick(fn() { (settings::field(one(), "overview") is Option::None || settings::station_part(core, here(), only, "profiles") is Option::None) && settings::flag(one(), "online") }, fn(p, reading) {
+        g.pick(fn() { (!settings::sr_bool(one(), fn(s) { s.overview.is_some() }) || settings::station_part(core, here(), only, "profiles") is Option::None) && one_online() }, fn(p, reading) {
           if reading {
             p.box(fn(w) {
               sf::style_node(w, fn() { pl_wait_room() }, loc="src/sfpages/profiles_list.pion@stillfail")
@@ -436,7 +424,7 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
             |> ignore
           } else {
             sf::link_row_node(p, fn() {
-              sf::t(if settings::field(one(), "overview") is Option::None { "android-settings.profiles.stationOffline" } else { "android-settings.profiles.empty" })
+              sf::t(if !settings::sr_bool(one(), fn(s) { s.overview.is_some() }) { "android-settings.profiles.stationOffline" } else { "android-settings.profiles.empty" })
             }, fn() { }, goes=false, loc="src/sfpages/profiles_list.pion@stillfail")
           }
         }, loc="src/sfpages/profiles_list.pion@stillfail")
@@ -504,7 +492,7 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
       k if k.starts_with("o/") => {
         let station = utf16::exact_view(k, start=2)
         let station_name = fn() {
-          if only != "" { settings::text(one(), "name") } else { collections::opt_map(offers.get(station), fn(o) { o.1 }).unwrap_or("") }
+          if only != "" { one_name() } else { collections::opt_map(offers.get(station), fn(o) { o.1 }).unwrap_or("") }
         }
         let logins_c = signals::computed(fn(_) -> Option[ImmArray[core_bus::TypedMachineLogin]] {
           if only != "" {
@@ -518,7 +506,7 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
       }
       _ => ()
     }
-  }, on_back=on_back, frame=frame, actions=actions, said?=said, width?=width, tips=tips, back_as=fn() { if only == "" { "" } else { settings::text(one(), "name") } }, reused=fn(k) {
+  }, on_back=on_back, frame=frame, actions=actions, said?=said, width?=width, tips=tips, back_as=fn() { if only == "" { "" } else { one_name() } }, reused=fn(k) {
     // (a kind a shape: rows, pooled rows, sortable keys' rows, and plain group headings, each taken again only as its
     // own; the sorting keys' heading and the manual group's head stay made once, as their controls are their own)
     if k.starts_with("p/") || k.starts_with("pm/") {

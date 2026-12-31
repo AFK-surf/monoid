@@ -20,45 +20,16 @@ export const LATE_INDEXES: readonly LateIndex[] = [
   ["revocations_by_at", "revocations", "(at)"],
   // stations.ts rigsGone, a person's unused rig tokens; workspaces.ts remove, a workspace's all: an entry a token.
   ["enrollments_by_creator", "enrollments", "(workspace, created_by, rig)"],
-  // hub.ts #pruneHubKickState, before each page of kicks sent: an entry a kick waiting (put off, it stays), and one a
-  // kick given up.
-  ["hub_kick_outbox_by_cutoff", "hub_kick_outbox", "(cutoff) WHERE state = 'pending'"],
-  ["hub_kick_outbox_failed", "hub_kick_outbox", "(updated_at) WHERE state = 'failed'"],
-  // members.ts deleteAccount: an entry an admin key until it is revoked (admin.ts #activeAdminKeys counts those).
-  ["admin_keys_by_creator", "admin_keys", "(created_by) WHERE revoked_at IS NULL"],
-  // admin.ts noteOperator, those not seen for a week, and #operators, the others: an entry an operator, moved hourly.
-  ["operators_by_seen", "operators", "(seen_at, sub)"],
-  // l4es.ts retired, the oldest first: an entry a token until L4ES took it back.
-  ["l4es_retired_by_at", "l4es_retired", "(at)"],
-  // Authorizations begun and never finished, dropped as another begins (l4es.ts, garden.ts), an L4ES one with its
-  // workspace too: an entry each, for the minutes it lasts.
-  ["l4es_grants_by_expires", "l4es_grants", "(expires_at)"],
-  ["l4es_grants_by_workspace", "l4es_grants", "(workspace)"],
-  ["garden_grants_by_expires", "garden_grants", "(expires_at)"],
-  // l4es.ts sealLegacy and the start's look for one (directory.ts): an entry a token not sealed yet, none once it is.
-  ["workspace_l4es_unsealed", "workspace_l4es", "(workspace) WHERE token NOT LIKE 'sealed1:%'"],
-  // hub.ts wakeTarget, the requests too old to come again: an entry a wake.
-  ["hub_wake_jtis_by_expires", "hub_wake_jtis", "(expires_at)"],
-  // members.ts deleteAccount: an entry a request to be let into a lock, and one a report from an account.
+  // members.ts deleteAccount: an entry a request to be let into a lock.
   ["lock_requests_by_user", "lock_requests", "(sub)"],
-  ["feedback_by_account", "feedback", "(account) WHERE account IS NOT NULL"],
   // workspaces.ts upsertUser, who an account invited: an entry an invitation.
   ["invitations_by_creator", "invitations", "(created_by, expires_at)"],
-  // workspaces.ts joinBySignIn and hub.ts, the workspaces with each turned on: an entry for those alone.
+  // workspaces.ts joinBySignIn, the workspaces with it turned on: an entry for those alone.
   ["workspaces_sign_in_joins", "workspaces", "(sign_in_joins) WHERE sign_in_joins = 1"],
-  ["workspaces_hub_enabled", "workspaces", "(hub_enabled) WHERE hub_enabled = 1"],
-  // referrals.ts claim, whether an account enrolled a whole station: an entry a station, none for a rig.
-  ["station_members_by_enroller", "station_members", "(enrolled_by) WHERE rig IS NULL"],
   // members.ts deleteAccount: an entry a new device (seen again, it stays).
   ["devices_by_user", "devices", "(sub)"],
   // stations.ts dropPush, a browser's subscription with every account: an entry each, none for an app's token.
   ["push_by_endpoint_alone", "push", "(endpoint) WHERE endpoint IS NOT NULL"],
-  // l4es.ts platform cloud station quota counts and Hub platform-station lookups.
-  ["managed_stations_platform_by_workspace", "managed_stations", "(workspace) WHERE pool = 'platform'"],
-  ["managed_stations_platform_by_station", "managed_stations", "(station) WHERE pool = 'platform' AND station IS NOT NULL"],
-  ["workspaces_by_creator_cloud", "workspaces", "(created_by) WHERE cloud_stations IS NULL"],
-  // l4es.ts timed platform cloud station expiry sweep and alarm scheduling.
-  ["workspaces_cloud_expires", "workspaces", "(cloud_stations_expires_at) WHERE cloud_stations_expires_at IS NOT NULL"],
 ];
 
 /** What calls are given between two, in seconds: from the end of one, however long it took, to the start of the next. */
@@ -164,10 +135,6 @@ export class DirectoryIndexes {
       console.error(`directory: index ${name} not begun`, error);
       return this.#putOff(name);
     }
-    // Not while the Hub has yet to answer: its answer would be read only once the index is made, past the deadline of
-    // what it was told or asked, and the revocations still to be told it would wait as long. (Nothing is awaited from
-    // here until it is made: the Hub is told nothing more.)
-    if (this.#host.hubBusy()) return this.#putOff(name);
     this.#left.shift();
     const from = clock.now();
     try {

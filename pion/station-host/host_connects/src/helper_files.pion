@@ -85,10 +85,13 @@ struct HelperFiles {
   home : String
   dirty : Option[host_runtime::BoundedChan[Bool]]
   changed_count : AtomicInt
+  state_gen : AtomicInt
   grant_of : Mutex[Map[String, String]]
   states : Mutex[Map[String, String]]
+  grant_at : Mutex[Map[String, (Int64, Int)]]
   checked_at : Mutex[Map[String, Int64]]
   failed_at : Mutex[Array[Int64]]
+  search_failed_at : Mutex[Array[Int64]]
   in_flight : Mutex[Map[String, Array[Channel[Unit]]]]
   mounts : Mutex[Array[String]]
   mounts_at : Mutex[Array[Int64]]
@@ -123,10 +126,13 @@ fn HelperFiles::new(
     home,
     dirty,
     changed_count: AtomicInt::new(0),
+    state_gen: AtomicInt::new(0),
     grant_of: Mutex::new(Map::new()),
     states: Mutex::new(Map::new()),
+    grant_at: Mutex::new(Map::new()),
     checked_at: Mutex::new(Map::new()),
     failed_at: Mutex::new([-1000000000L]),
+    search_failed_at: Mutex::new([-1000000000L]),
     in_flight: Mutex::new(Map::new()),
     mounts: Mutex::new([]),
     mounts_at: Mutex::new([-1000000000L]),
@@ -136,7 +142,7 @@ fn HelperFiles::new(
     root_states: Mutex::new(Map::new()),
   }
   if let Some(status) = helper.cached_status() {
-    hf.sync_from_status(status, false)
+    hf.sync_from_status(status, false, got_at=Some(helper.status_at()))
   }
   hf
 }
@@ -368,39 +374,59 @@ fn HelperFiles::known(self : HelperFiles, top : String) -> Option[(String, Strin
   out
 }
 
-fn HelperFiles::sync_from_status(self : HelperFiles, status : base_codec::Json, notify : Bool) -> Unit {
+fn HelperFiles::sync_from_status(self : HelperFiles, status : base_codec::Json, notify : Bool, got_at : Option[Int64] = None) -> Unit {
   let files = match base_codec::json_get(status, "files") { Some(f) => f; None => return }
   let all = station_common::json_str_field(files, "all") == Some("granted")
-  self.failed_at.with_lock(fn(fa) {
-    fa[0] = -1000000000L
-  })
+  let now = got_at.unwrap_or(self.now_ms())
   let changed = self.states.with_lock(fn(smap) {
-    let mut changed = false
-    for grant in HELPER_FOLDER_GRANTS {
-      let raw = if all { Some("granted") } else { station_common::json_str_field(files, grant) }
-      match raw {
-        Some(v) if v == "granted" || v == "denied" || v == "unknown" => {
-          if smap.get(grant) != Some(v) {
-            smap.set(grant, v)
-            changed = true
+    self.grant_at.with_lock(fn(gat) {
+      self.failed_at.with_lock(fn(fa) {
+        self.search_failed_at.with_lock(fn(sfa) {
+          fa[0] = -1000000000L
+          sfa[0] = -1000000000L
+          let gen = self.state_gen.fetch_add(1)
+          let mut changed = false
+          for grant in HELPER_FOLDER_GRANTS {
+            let raw = if all { Some("granted") } else { station_common::json_str_field(files, grant) }
+            match raw {
+              Some(v) if v == "granted" || v == "denied" || v == "unknown" => {
+                gat.set(grant, (now, gen))
+                if smap.get(grant) != Some(v) {
+                  smap.set(grant, v)
+                  changed = true
+                }
+              }
+              _ => ()
+            }
           }
-        }
-        _ => ()
-      }
-    }
-    changed
+          changed
+        })
+      })
+    })
   })
   if changed && notify { self.notify_changed() }
 }
 
 fn HelperFiles::on_grants_changed(self : HelperFiles) -> Array[String] {
-  self.failed_at.with_lock(fn(fa) {
-    fa[0] = -1000000000L
+  self.grant_of.with_lock(fn(gmap) {
+    self.states.with_lock(fn(_smap) {
+      self.grant_at.with_lock(fn(gat) {
+        self.checked_at.with_lock(fn(cmap) {
+          self.failed_at.with_lock(fn(fa) {
+            self.search_failed_at.with_lock(fn(sfa) {
+              let gen = self.state_gen.fetch_add(1)
+              for g in HELPER_FOLDER_GRANTS { gat.set(g, (-1000000000L, gen)) }
+              for k in gat.keys() { gat.set(k, (-1000000000L, gen)) }
+              for k in cmap.keys() { cmap.remove(k) }
+              fa[0] = -1000000000L
+              sfa[0] = -1000000000L
+              gmap.keys()
+            })
+          })
+        })
+      })
+    })
   })
-  self.checked_at.with_lock(fn(cmap) {
-    for k in cmap.keys() { cmap.remove(k) }
-  })
-  self.grant_of.with_lock(fn(gmap) { gmap.keys() })
 }
 
 /// Refreshes folder grants for `tops` not yet known granted: deduplicates concurrent in-flight lookups,
@@ -461,35 +487,43 @@ fn HelperFiles::refresh_with(self : HelperFiles, backend : HelperBackend, tops :
     self.in_flight.with_lock(fn(imap2) {
       self.grant_of.with_lock(fn(gmap2) {
         self.states.with_lock(fn(smap2) {
-          self.checked_at.with_lock(fn(cmap2) {
-            self.failed_at.with_lock(fn(fa2) {
-              match res {
-                Ok(doc) => {
-                  fa2[0] = -1000000000L
-                  for t in asking { cmap2.set(t, at) }
-                  for row in parse_files_access_rows(doc) {
-                    let (p, g, s) = row
-                    if g != "" {
-                      gmap2.set(p, g)
-                      cmap2.set(p, at)
-                      if smap2.get(g) != Some(s) {
-                        smap2.set(g, s)
-                        changed = true
+          self.grant_at.with_lock(fn(gat2) {
+            self.checked_at.with_lock(fn(cmap2) {
+              self.failed_at.with_lock(fn(fa2) {
+                self.search_failed_at.with_lock(fn(sfa2) {
+                  match res {
+                    Ok(doc) => {
+                      fa2[0] = -1000000000L
+                      sfa2[0] = -1000000000L
+                      let gen = self.state_gen.fetch_add(1)
+                      for t in asking { cmap2.set(t, at) }
+                      for row in parse_files_access_rows(doc) {
+                        let (p, g, s) = row
+                        if g != "" {
+                          gmap2.set(p, g)
+                          cmap2.set(p, at)
+                          gat2.set(g, (at, gen))
+                          if smap2.get(g) != Some(s) {
+                            smap2.set(g, s)
+                            changed = true
+                          }
+                        }
                       }
                     }
+                    Err(_) => {
+                      fa2[0] = at
+                      let _ = self.state_gen.fetch_add(1)
+                    }
                   }
-                }
-                Err(_) => {
-                  fa2[0] = at
-                }
-              }
-              for t in asking {
-                match imap2.get(t) {
-                  Some(chs) => { for ch in chs { wake.push(ch) } }
-                  None => ()
-                }
-                imap2.remove(t)
-              }
+                  for t in asking {
+                    match imap2.get(t) {
+                      Some(chs) => { for ch in chs { wake.push(ch) } }
+                      None => ()
+                    }
+                    imap2.remove(t)
+                  }
+                })
+              })
             })
           })
         })
@@ -508,31 +542,39 @@ fn HelperFiles::refresh(self : HelperFiles, w : World, stop : host_runtime::Canc
 
 fn HelperFiles::confirm(self : HelperFiles, path : String) -> Unit {
   if path == "" { return }
+  let now = self.now_ms()
   let changed = self.grant_of.with_lock(fn(gmap) {
     self.states.with_lock(fn(smap) {
-      let mut changed = false
-      for top in gmap.keys() {
-        if helper_path_under_ci(path, top) {
-          if let Some(g) = gmap.get(top) {
-            if smap.get(g) != Some("granted") {
-              smap.set(g, "granted")
-              changed = true
-            }
-          }
-        }
-      }
-      if self.home != "" {
-        for pair in HELPER_HOME_GRANTS {
-          let top = drive_join(self.home, pair.0)
+      self.grant_at.with_lock(fn(gat) {
+        let mut changed = false
+        let mut gen = -1
+        for top in gmap.keys() {
           if helper_path_under_ci(path, top) {
-            if smap.get(pair.1) != Some("granted") {
-              smap.set(pair.1, "granted")
-              changed = true
+            if let Some(g) = gmap.get(top) {
+              if gen < 0 { gen = self.state_gen.fetch_add(1) }
+              gat.set(g, (now, gen))
+              if smap.get(g) != Some("granted") {
+                smap.set(g, "granted")
+                changed = true
+              }
             }
           }
         }
-      }
-      changed
+        if self.home != "" {
+          for pair in HELPER_HOME_GRANTS {
+            let top = drive_join(self.home, pair.0)
+            if helper_path_under_ci(path, top) {
+              if gen < 0 { gen = self.state_gen.fetch_add(1) }
+              gat.set(pair.1, (now, gen))
+              if smap.get(pair.1) != Some("granted") {
+                smap.set(pair.1, "granted")
+                changed = true
+              }
+            }
+          }
+        }
+        changed
+      })
     })
   })
   if changed { self.notify_changed() }
@@ -551,15 +593,18 @@ fn HelperFiles::ask_with(self : HelperFiles, backend : HelperBackend, grant : St
 
 fn HelperFiles::learn_refusal(self : HelperFiles, r : HelperRefusal) -> Unit {
   if r.code != "grant" || r.grant == "" || r.state == "" { return }
-  if r.top != "" {
-    self.grant_of.with_lock(fn(gmap) {
-      gmap.set(r.top, r.grant)
+  let now = self.now_ms()
+  let changed = self.grant_of.with_lock(fn(gmap) {
+    self.states.with_lock(fn(smap) {
+      self.grant_at.with_lock(fn(gat) {
+        let gen = self.state_gen.fetch_add(1)
+        if r.top != "" { gmap.set(r.top, r.grant) }
+        gat.set(r.grant, (now, gen))
+        let changed = smap.get(r.grant) != Some(r.state)
+        if changed { smap.set(r.grant, r.state) }
+        changed
+      })
     })
-  }
-  let changed = self.states.with_lock(fn(smap) {
-    let changed = smap.get(r.grant) != Some(r.state)
-    if changed { smap.set(r.grant, r.state) }
-    changed
   })
   if changed { self.notify_changed() }
 }

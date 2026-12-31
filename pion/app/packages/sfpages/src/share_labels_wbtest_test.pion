@@ -39,19 +39,19 @@ test "a tab, line break or carriage return inside a label or condition is refuse
 }
 
 test "a selector's egressGroup null says no egress group, as pion/sched reads it" {
-  let gpu = settings::obj([("name", settings::str("gpu")), ("labels", settings::obj([("gpu", settings::str("a100"))]))])
+  let gpu = ShareStation::{ id: "gpu", station: "ws/gpu", name: "gpu", online: true, joined: true, accept_auto_chats: false, console_only: false, unprotected: false, too_old: false, can_protect: false, labels: [("gpu", "a100")], egress_group: "" }
   let sel = fn(egress : codec::Json, labels : Bool) -> codec::Json {
     let fs = [("egressGroup", egress)]
     if labels { fs.push(("matchLabels", settings::obj([("gpu", settings::str("a100"))]))) }
     settings::obj(fs)
   }
-  if !share_sel_matches(sel(codec::Json::Null, true), gpu) { panic("labels with egressGroup null must match") }
-  if share_sel_matches(sel(codec::Json::Null, false), gpu) { panic("egressGroup null alone names nothing") }
-  if share_sel_matches(sel(settings::str("hk"), true), gpu) { panic("an egress group it is not in") }
+  if !share_sel_matches_station(sel(codec::Json::Null, true), gpu) { panic("labels with egressGroup null must match") }
+  if share_sel_matches_station(sel(codec::Json::Null, false), gpu) { panic("egressGroup null alone names nothing") }
+  if share_sel_matches_station(sel(settings::str("hk"), true), gpu) { panic("an egress group it is not in") }
 }
 
 test "a batch of old and new stations' accounts set to every station or chosen ones: each new one lets its selector go" {
-  let st = fn(id : String) { settings::obj([("id", settings::str(id)), ("station", settings::str("ws/" + id)), ("name", settings::str(id))]) }
+  let st = fn(id : String) { ShareStation::{ id, station: "ws/" + id, name: id, online: true, joined: true, accept_auto_chats: false, console_only: false, unprotected: false, too_old: false, can_protect: false, labels: [], egress_group: "" } }
   let rows = [
     ProfileRow::{ ..no_profile_row, station: "ws/new", key: "a", id: "a", shared: true, sel_ok: true, share_selector: Some(share_whitelist_selector()) },
     ProfileRow::{ ..no_profile_row, station: "ws/old", key: "b", id: "b", shared: true, sel_ok: false, share_auto: true },

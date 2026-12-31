@@ -498,7 +498,7 @@ let messages_read_most : Int = 16
 let chat_remote_caps : collections::OrderedMap[String, (Bool, Bool)] = collections::ordered_map_new()
 
 // origin: chat_model.mbt:1308:1:59:93
-let stations_made : signals::Ref[Option[(Array[codec::Json], Array[Station])]] = signals::ref_new(Option::None)
+let stations_made : signals::Ref[Option[(ImmArray[core_bus::TypedStationRow], Array[Station])]] = signals::ref_new(Option::None)
 
 // origin: chat_model.mbt:1474:1:38:38
 let chat_openings : Array[Opening] = []
@@ -5988,9 +5988,12 @@ let init_station_reads : Unit = {
   settings::keeping_read.v = fn(v) { downloads_view_of(v).1 }
   settings::pending_logins_read.v = station_part_logins_of
   settings::workspaces_view_read.v = workspaces_view_of
+  settings::stations_view_read.v = stations_view_of
   settings::joinable_view_read.v = joinable_view_of
   settings::terminals_view_read.v = terminals_view
   settings::terminals_typed_only.v = terminals_typed_only
   settings::lock_prompts_view_read.v = lock_prompts_view
+  settings::rigs_view_read.v = rigs_view_of
+  settings::devices_view_read.v = devices_view_of
   settings::passwords_view_read.v = passwords_view_of
 }

@@ -55,16 +55,9 @@ fn station_supports_member_mentions(rows : sfbase::TopicState, station_addr : St
   if station_addr == "" || rows.kept() || rows.error is Some(_) {
     return false
   }
-  match rows.value {
-    Some(codec::Json::Array(xs)) => {
-      for row in xs {
-        if settings::text(Some(row), "station") == station_addr {
-          return settings::station_capability(Some(row), "memberMentions")
-        }
-      }
-      false
-    }
-    _ => false
+  match settings::station_row_find(sfbase::stations_view_of(rows.value), station_addr) {
+    Some(r) => settings::station_row_has(r, "memberMentions")
+    None => false
   }
 }
 

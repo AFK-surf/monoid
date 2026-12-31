@@ -15,6 +15,50 @@ import "sql_db"
 import "station_store"
 import "station_drivers"
 import "parse_claude"
+/// Handles a `plugin-card` inbound event: promotes claimed members before routing/matching and acks `false` on DB error.
+/// Returns `true` when a local card press mutated state so the caller can run `deliver_pending`.
+fn handle_plugin_card_event(
+  w : World,
+  db : sql_db::Db,
+  data : String,
+  owner : TurnOwner,
+  remoting : Remoting,
+  connects : Option[host_connects::ConnectsHandle],
+  plane : Option[host_mesh::PlaneInbox],
+  connect_pool : WaitPool,
+  waits : WaitPool,
+  stop : host_runtime::CancelToken,
+  ev : host_connects::ConnectInboundEvent,
+) -> Bool {
+  let claimed_ev = plugin_claimed_event(db, ev, ev.workspace)
+  let fwd_ev = match plugin_target_of(ev.surface, ev.connect_id) {
+    Some((_, "")) => ev
+    _ => claimed_ev
+  }
+  let mut pressed_local = false
+  // Route cross-station first so remote plugin-card answers reach the owning station (P1-06).
+  match maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, connect_pool, waits, stop, fwd_ev, owner_box=Some(owner.box), groups=Some(owner.group_bridge)) {
+    ConnectInboundRoute::Local => {
+      let ok = match plugin_card_pressed_checked(db, clock_now_ms(w), claimed_ev, home_ws=home_workspace(w, data).unwrap_or(""), told=Some(remoting.events)) {
+        Ok(pressed) => {
+          pressed_local = pressed
+          true
+        }
+        Err(e) => {
+          io_eprintln(w, "plugin card press error: " + e)
+          false
+        }
+      }
+      match ev.ack { Some(ch) => { let _ = ch.send(ok) }; None => () }
+    }
+    ConnectInboundRoute::ForwardFailed => {
+      match ev.ack { Some(ch) => { let _ = ch.send(false) }; None => () }
+    }
+    ConnectInboundRoute::Handled => ()
+  }
+  pressed_local
+}
+
 fn prepare_adopt_stop_intents(
   db : sql_db::Db,
   handed_stop : Map[String, String],
@@ -225,7 +269,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   match said { Some(x) => io_eprintln(w, x); None => () }
   let notices = InboxNotices::new()
   notices.defer_optional_ddl = true
-  match notices.keep_in(db, stops=handed.chat_stops) { Ok(_) => (); Err(e) => io_eprintln(w, "station notices are kept in memory alone until the next start: " + e.message) }
+  match notices.keep_in(db, stops=handed.chat_stops, let_go=handed.notices_gone) { Ok(_) => (); Err(e) => io_eprintln(w, "station notices are kept in memory alone until the next start: " + e.message) }
   engine.owed.notices = Some(notices)
   schedule.notices = Some(notices)
   let fence_probe = JobFenceProbeTask::new()
@@ -1842,11 +1886,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(ConnectInbound(ev)) if ev.kind == "slack-stop" => take_slack_stop(w, db, data, owner, remoting, connects, plane, connect_pool, waits, stop, ev)
               Some(ConnectInbound(ev)) if ev.kind == "cap-action" => handle_feishu_cap_action_inbound(w, s, engine, db, owner, remoting, connects, plane, connect_pool, waits, stop, ev)
               Some(ConnectInbound(ev)) if ev.kind == "plugin-card" => {
-                // Route cross-station first so remote plugin-card answers reach the owning station (P1-06).
-                if maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, connect_pool, waits, stop, ev, owner_box=Some(owner.box), groups=Some(owner.group_bridge)) is ConnectInboundRoute::Local {
-                  if plugin_card_pressed(db, clock_now_ms(w), ev, home_ws=home_workspace(w, data).unwrap_or(""), told=Some(remoting.events)) {
-                    match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
-                  }
+                if handle_plugin_card_event(w, db, data, owner, remoting, connects, plane, connect_pool, waits, stop, ev) {
+                  match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
                 }
               }
               Some(ConnectInbound(ev)) if ev.kind == "slack-press" => {
@@ -3036,6 +3077,8 @@ fn actor_handle_ended_with(
   // (a model reached again, or a count of tries to start anew: net_retry.pion)
   if !is_compact && !user_or_suspend { net_turn_ended(w_opt, db, owner, key, session_runtime_of(db, key), error, fail_kind, now_ms, now_mono_ms) }
   if handle_suspended_turn_ended(engine, db, owner, key, turn, is_compact, now_ms) { on_suspended(); return false }
+  // (what its agent read and the store took no note of: read, but where a turn that did nothing may give it all back)
+  let read = if ledger_adopted(owner, key, turn) || (error.is_none() && owner.stopping.get(key) != Some(turn)) { run.read_unnoted() } else { [] }
   // (a turn the person stopped ends as stopped: nothing kept to retry, nudged or waited on: session_actions.pion)
   // Check stopping BEFORE automatic failover / 402 grace / FB-66 backoff so a late error on a stopped turn never schedules retries.
   if owner.stopping.get(key) == Some(turn) {
@@ -3046,7 +3089,7 @@ fn actor_handle_ended_with(
     let _ = owner.nudging.remove(key)
     clear_said_turn(owner, key)
     ledger_clear(owner, key, turn=turn)
-    owed_read_by(w_opt, db, owner, key, turn, UnreadStopped)
+    owed_read_by(w_opt, db, owner, key, turn, UnreadStopped, read~)
     owner.failover.tools.reset_restarts(key)
     clear_no_mcp_runtime_turn(owner, key, turn)
     // (its opener told, read before its end lets its state go; not of one that goes on at once, nor of an archived
@@ -3133,7 +3176,7 @@ fn actor_handle_ended_with(
       match w_opt { Some(w) => written_gone(w, db, owner, key, turn, notices_upto=running_notices_upto(run)); None => () }
       // (none to look in: what the turn did says it)
       if !owner.failover.held_runners.contains(key) { owed_read_by(w_opt, db, owner, key, turn, UnreadGone(Map::new())) }
-    } else { owed_read_by(w_opt, db, owner, key, turn, if error.is_some() { UnreadFailed } else { UnreadEnded }) }
+    } else { owed_read_by(w_opt, db, owner, key, turn, if error.is_some() { UnreadFailed } else { UnreadEnded }, read~) }
     if error.is_some() && owner.notices.failed.contains(key) {
       owner.notices.mark_failed(key, running_notices_upto(run))
     }

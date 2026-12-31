@@ -514,15 +514,9 @@ fn adb_lent(view : Option[codec::Json], focus : String) -> Array[(String, Option
 ///|
 /// A lent station's name, as its workspace's station rows say it (its address's last part till they have).
 fn adb_station_name(core : Core, address : String) -> String {
-  match (core.topic)("stations", ({ let pairs : Array[(String, codec::Json)] = [("scope", str(workspace_of(address)))]; collections::ordered_map_from_array(pairs) })).get().value {
-    Some(Array(a)) => {
-      for s in a {
-        if text(Some(s), "station") == address {
-          return if text(Some(s), "name") != "" { text(Some(s), "name") } else { station_name(address) }
-        }
-      }
-      station_name(address)
-    }
-    _ => station_name(address)
+  let raw = (core.topic)("stations", ({ let pairs : Array[(String, codec::Json)] = [("scope", str(workspace_of(address)))]; collections::ordered_map_from_array(pairs) })).get().value
+  match station_row_find(stations_rows(raw), address) {
+    Some(s) => if s.name != "" { s.name } else { station_name(address) }
+    None => station_name(address)
   }
 }

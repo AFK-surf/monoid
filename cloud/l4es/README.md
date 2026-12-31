@@ -7,8 +7,8 @@ them as **custom images** (L4ES DESIGN §27) of the L4ES workspace the services 
 still.fail's. The station's image is built the same way (`station/l4es/`), and the shared steps are in
 `scripts/l4es-image.sh`.
 
-- `mk-relay.sh`: Debian 13 with certbot, the pinned iroh-relay that `.github/workflows/relay.yml` publishes, the load
-  reporter `cloud/relay-load.sh`, and the `stillfail-relay*` units and start script here.
+- `mk-relay.sh`: Debian 13 with certbot, the pinned iroh-relay that `.github/workflows/relay.yml` publishes, and the
+  `stillfail-relay*` units and start script here. (Load reporting lives in `AFK-surf/monoid-enterprise`.)
 - `mk-entry.sh`: Debian 13 with HAProxy (`stillfail-entry.cfg`, restarted by `stillfail-entry-restart.conf`).
 - `test_relay.py`: the start script's rendering and endpoint resolution, its rate bounds, the load wrapper's secret
   handling and the builder's units (`python3 cloud/l4es/test_relay.py`, run by `scripts/check.sh` when these change).
@@ -26,8 +26,8 @@ cloud/l4es/mk-relay.sh /tmp/relay-image      # or: cloud/l4es/mk-entry.sh /tmp/e
 
 This writes `monoid-relay-<sha256>.erofs.zst` and `monoid-relay.json`: `{file, sha256, verity: {root_hash, salt,
 data_blocks}}`. To keep the packages of an earlier relay image, pass its EROFS as the second argument (decompressed,
-its verity tree cut off at `data_blocks × 4096` bytes). Only the units, start script, reporter and relay binary are
-installed again.
+its verity tree cut off at `data_blocks × 4096` bytes). Only the units, start script and relay binary are installed
+again (any legacy load-reporter units and binaries from the earlier image are removed).
 
 Put it in the releases bucket under its content address, where L4ES's nodes fetch it from
 `https://app.still.fail/releases/l4es/…` (a `CLOUDFLARE_API_TOKEN` with R2 write access to the bucket, and the AWS CLI):
@@ -72,29 +72,21 @@ service's `endpoints` before you publish its address.
    without `SBX_ENDPOINTS`. If the cloud lists the relay by DNS name, set `RELAY_HOSTNAME` to that name.
 4. Set `RELAY_ACCESS` to `observe` during rollout and `RELAY_TOKEN_KEYS` to the target cloud's comma-separated Ed25519
    public `x` values. The default access mode is `off`; `observe` and `enforce` both need `RELAY_TOKEN_KEYS`.
-5. Load reporting and endpoint moves (monoid cloud):
-   - The image carries `stillfail-relay-load.{service,timer}` (`/usr/libexec/stillfail/relay-load`, which is
-     `cloud/relay-load.sh`, and `relay-load-run`). With no `/run/sbx/secrets/RELAY_SECRET` (a standalone relay) the
-     timer does nothing and asks the cloud nothing.
+5. Enrollment and endpoint moves (monoid cloud):
+   - `/v1/relays/load` ingestion and `stillfail-relay-load.{service,timer}` moved exclusively to
+     `AFK-surf/monoid-enterprise`; rebuilding an image with `mk-relay.sh` removes any legacy load-reporter units,
+     wants symlinks, and binaries inherited from an earlier image.
    - To enroll a relay or rotate its secret, mint a one-time enroll token in the cloud and run
      `POST /v1/relays/enroll` (`cloud/relay-enroll.sh`) from an operator machine to obtain `RELAY_SECRET`.
    - Keep `RELAY_SECRET` in the service's `secrets`, never on the guest's disk. A service spec's `secrets` replaces the
-     whole set (leaving it out keeps it), so include the others when you update it. Set `RELAY_CLOUD` in `env` only
-     for another cloud (a strict `https://<host>[:<port>]` origin; `https://app.still.fail` by default).
-   - Order for a relay already running: deploy the cloud first; stop the service and wait for the node to confirm,
-     then set the new image (`image: "monoid-relay"`) and `secrets.RELAY_SECRET`, keeping its data disk; start it and
-     check that load samples arrive.
+     whole set (leaving it out keeps it), so include the others when you update it.
    - A row listed by DNS name (`RELAY_HOSTNAME`) keeps its URL across node moves (update DNS to the new node; no
      `move_to`, which non-IP URLs refuse). A bare-IP row may get `move_to` (comma-separated allowed ingress IPv4 or
-     `IPv4:port`) through `POST /v1/admin/relays/put` once its reports are clean. Include its own address to let it
-     move back, and add a new ingress IP before migrating to it. With `move_to` set, the cloud needs
-     `x-stillfail-relay-now` and `cf-connecting-ip` equal to the declared host on every report.
-   - On a guest upgraded from manual timers, remove them once the built-in one reports:
-     `systemctl disable --now relay-load.timer; rm -f /etc/systemd/system/relay-load.{timer,service}
-     /usr/local/bin/relay-load /etc/iroh-relay/load.env; systemctl daemon-reload`.
+     `IPv4:port`) through `POST /v1/admin/relays/put`. Include its own address to let it move back, and add a new
+     ingress IP before migrating to it.
 6. Stop the service and wait for the node to confirm before you change its image or boot configuration. Keep its data
    disk, which holds the ACME account and TLS keys.
-7. Start it. Check the endpoint, certificate, relay process and load samples before you move to the next relay.
+7. Start it. Check the endpoint, certificate and relay process before you move to the next relay.
 8. From an external network, verify TLS and the `/relay` WebSocket upgrade, and connect with a client.
 9. Check the token counters before you set `RELAY_ACCESS=enforce`.
 
@@ -121,5 +113,4 @@ cloud.
 | --- | --- |
 | The image download fails (HTTP 404, digest mismatch) | Check the workspace's image record (`ssh _.WS@host image`). Put the same file again under its address, or build, put and register a new one and point the service at it. Keep the data disk. |
 | The sandbox runs but the relay is unreachable | Check the node's public port mappings, the TLS certificate and the guest's relay process, from outside the node. |
-| Clients connect but the cloud shows no load samples | Check the relay's enrollment and the reporter's target cloud. Keep enrollment and reporting credentials out of logs. |
 | A stop after an L4ES database restore stays in `stopping` | That is L4ES's to reconcile (its GKE recovery procedure); wait for the node's stop acknowledgment before changing the service. |

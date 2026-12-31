@@ -162,14 +162,6 @@ pub fn tv_attachment(att : base_codec::Json) -> core_bus::TypedChatAttachment {
   }
 }
 
-pub fn tv_attachments(xs : Array[base_codec::Json]) -> core_bus::Rows[core_bus::TypedChatAttachment] {
-  let out : Array[core_bus::TypedChatAttachment] = []
-  for x in xs {
-    out.push(tv_attachment(x))
-  }
-  core_bus::Rows::of(out)
-}
-
 pub fn tv_quote(q : base_codec::Json) -> Option[core_bus::TypedQuote] {
   match q {
     base_codec::Json::Obj(_) => Some(core_bus::TypedQuote::{
