@@ -3839,15 +3839,21 @@ fn approval_topic(f : Fixture, name : String) -> Option[codec::Json] {
   match name {
     "lock" => {
       let device = settings::obj([("id", settings::str("d1")), ("key", settings::str("k1")), ("mine", codec::Json::True),
-        ("kind", settings::str("app")), ("machine", settings::str("phone")), ("signs", codec::Json::True),
-        ("nameText", settings::str("Pixel 9")), ("noteText", settings::str("still.fail Android"))])
+        ("kind", settings::str("app")), ("label", settings::str("still.fail Android · Pixel 9")), ("machine", settings::str("phone")), ("signs", codec::Json::True),
+        ("nameText", settings::str("Pixel 9")), ("fullText", settings::str("Pixel 9")),
+        ("noteText", settings::str("still.fail Android")), ("removable", codec::Json::False)])
       let approver = settings::obj([("id", settings::str("d2")), ("key", settings::str("k2")), ("mine", codec::Json::False),
-        ("kind", settings::str("app")), ("machine", settings::str("computer")), ("signs", codec::Json::True),
+        ("kind", settings::str("app")), ("label", settings::str("still.fail macOS · MacBook Pro")), ("machine", settings::str("computer")), ("signs", codec::Json::True),
         ("nameText", settings::str("MacBook Pro")), ("fullText", settings::str("MacBook Pro")),
         ("noteText", settings::str("still.fail macOS")), ("removable", codec::Json::True)])
       let own = settings::obj([("standing", standing), ("devices", codec::Json::Array(if joined { [device, approver] } else { [] }))])
-      Some(settings::obj([("available", codec::Json::True), ("locked", codec::Json::False), ("canSign", codec::Json::True),
-        ("me", settings::obj([("ownStep", if joined { codec::Json::False } else { codec::Json::True })])), ("own", own)]))
+      let z = codec::Json::Number(0.0, Option::None)
+      Some(settings::obj([("available", codec::Json::True), ("locked", codec::Json::False), ("notice", codec::Json::False),
+        ("role", settings::str("owner")), ("manages", codec::Json::True), ("owner", codec::Json::True), ("canSign", codec::Json::True),
+        ("signs", codec::Json::False), ("signers", z), ("members", codec::Json::Array([])), ("stations", codec::Json::Array([])),
+        ("protected", z), ("renew", codec::Json::Array([])), ("attention", z),
+        ("me", settings::obj([("kind", settings::str("app")), ("confirmed", codec::Json::False), ("waiting", codec::Json::False),
+          ("ownStep", if joined { codec::Json::False } else { codec::Json::True })])), ("own", own)]))
     }
     "adbShare" => {
       let pair = if fix_phone_join.v && !joined {
@@ -3980,5 +3986,9 @@ fn fix_chat_gpus(mode : String) -> codec::Json {
 /// none and none to begin, as the cloud keeps none for an org's workspace.
 pub fn fix_org_lock(mode : String, params : collections::OrderedMap[String, codec::Json], value : Option[codec::Json]) -> Option[codec::Json] {
   guard (fix_org.v > 0 || fix_device_of_org(mode)) && params.get("workspace") is Some(codec::Json::String("ws1")) else { return value }
-  Some(codec::Json::Object(collections::ordered_map_from_array([("locked", codec::Json::False), ("available", codec::Json::False)])))
+  let z = codec::Json::Number(0.0, Option::None)
+  Some(settings::obj([("locked", codec::Json::False), ("available", codec::Json::False), ("notice", codec::Json::False),
+    ("role", settings::str("owner")), ("manages", codec::Json::True), ("owner", codec::Json::True), ("canSign", codec::Json::False),
+    ("signs", codec::Json::False), ("signers", z), ("members", codec::Json::Array([])), ("stations", codec::Json::Array([])),
+    ("protected", z), ("renew", codec::Json::Array([])), ("attention", z)]))
 }

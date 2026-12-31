@@ -8,6 +8,7 @@
 // - signing admin sees waited stations without `askText`, can clean up/remove blocking entries, and sees no 加入安全模式 button on `unprotected` rows
 // - `audit()` reports 0 faults at 1280x800, 390x844, 320x568, and 320x568 at 1.3x font scale (plus EN/JA at 320x568)
 
+import "core_bus"
 import "codec"
 import "collections"
 import "dmath"
@@ -421,6 +422,12 @@ test "security_upgrade_wait: confirm cancels lock.removeStation when row vanishe
       _ => [rem_line_off, other_line]
     }
     Some(uww_o([
+      ("available", codec::Json::True), ("locked", codec::Json::True), ("notice", codec::Json::False),
+      ("role", uww_s("owner")), ("manages", codec::Json::True), ("owner", codec::Json::True),
+      ("canSign", codec::Json::True), ("signs", codec::Json::True),
+      ("signers", codec::Json::Number(0.0, Option::None)), ("members", codec::Json::Array([])),
+      ("stations", codec::Json::Array([])), ("protected", codec::Json::Number(0.0, Option::None)),
+      ("renew", codec::Json::Array([])), ("attention", codec::Json::Number(0.0, Option::None)),
       ("upgrade", uww_o([
         ("titleText", uww_s("升级安全模式")),
         ("noteText", uww_s("")),
@@ -441,7 +448,7 @@ test "security_upgrade_wait: confirm cancels lock.removeStation when row vanishe
   for scenario in [1, 2, 3] {
     rem_mode.set(0)
     ws_sig.set("ws1")
-    upgrade_wait_dialog(core, make_lock, ws="ws1", ws_now=fn() { ws_sig.get() })
+    upgrade_wait_dialog(core, fn() { sfbase::lock_view_of(make_lock()) }, ws="ws1", ws_now=fn() { ws_sig.get() })
     t.run_for(ui::move_most_ms)
     t.click(.Button, label="清理")
     t.run_for(ui::move_most_ms)
@@ -571,6 +578,12 @@ test "security_upgrade_wait: stale clean confirm aborts when row turns offline w
   let make_lock = fn() -> Option[codec::Json] {
     let lines = if rem_mode.get() == 0 { [rem_line] } else { [offline_line] }
     Some(uww_o([
+      ("available", codec::Json::True), ("locked", codec::Json::True), ("notice", codec::Json::False),
+      ("role", uww_s("owner")), ("manages", codec::Json::True), ("owner", codec::Json::True),
+      ("canSign", codec::Json::True), ("signs", codec::Json::True),
+      ("signers", codec::Json::Number(0.0, Option::None)), ("members", codec::Json::Array([])),
+      ("stations", codec::Json::Array([])), ("protected", codec::Json::Number(0.0, Option::None)),
+      ("renew", codec::Json::Array([])), ("attention", codec::Json::Number(0.0, Option::None)),
       ("upgrade", uww_o([
         ("titleText", uww_s("升级安全模式")),
         ("noteText", uww_s("")),
@@ -589,7 +602,7 @@ test "security_upgrade_wait: stale clean confirm aborts when row turns offline w
   })
   let core = match core_opt[0] { Some(c) => c, None => panic("missing core") }
   // 1) Open non-danger 清理 confirm while reason=="removed", switch same address to reason=="offline" with canRemove=true.
-  upgrade_wait_dialog(core, make_lock, ws="ws1", ws_now=fn() { "ws1" })
+  upgrade_wait_dialog(core, fn() { sfbase::lock_view_of(make_lock()) }, ws="ws1", ws_now=fn() { "ws1" })
   t.run_for(ui::move_most_ms)
   t.click(.Button, label="清理")
   t.run_for(ui::move_most_ms)
@@ -610,6 +623,12 @@ test "security_upgrade_wait: stale clean confirm aborts when row turns offline w
   let upd_line = uww_o([("text", uww_s("等待 station node-01")), ("of", uww_s("station")), ("station", uww_s("ws1/st-upd")), ("name", uww_s("node-01")), ("online", codec::Json::True), ("canUpdate", codec::Json::True), ("versionText", uww_s("0.1.14900 → 0.1.15180"))])
   let truncated_lock = fn() -> Option[codec::Json] {
     Some(uww_o([
+      ("available", codec::Json::True), ("locked", codec::Json::True), ("notice", codec::Json::False),
+      ("role", uww_s("owner")), ("manages", codec::Json::True), ("owner", codec::Json::True),
+      ("canSign", codec::Json::True), ("signs", codec::Json::True),
+      ("signers", codec::Json::Number(0.0, Option::None)), ("members", codec::Json::Array([])),
+      ("stations", codec::Json::Array([])), ("protected", codec::Json::Number(0.0, Option::None)),
+      ("renew", codec::Json::Array([])), ("attention", codec::Json::Number(0.0, Option::None)),
       ("upgrade", uww_o([
         ("titleText", uww_s("升级安全模式")),
         ("noteText", uww_s("")),
@@ -618,7 +637,7 @@ test "security_upgrade_wait: stale clean confirm aborts when row turns offline w
       ])),
     ]))
   }
-  upgrade_wait_dialog(core, truncated_lock, ws="ws1", ws_now=fn() { "ws1" })
+  upgrade_wait_dialog(core, fn() { sfbase::lock_view_of(truncated_lock()) }, ws="ws1", ws_now=fn() { "ws1" })
   t.run_for(ui::move_most_ms)
   if !(drawn_whole(t, "以下 65 台 station 就绪后即可开始升级")) { panic("expected mixed lead when waitedCount=65 exceeds listed rows") }
   if drawn_whole(t, "以下 65 台 station 更新后即可开始升级") { panic("truncated waitedCount must not show all-updatable lead") }

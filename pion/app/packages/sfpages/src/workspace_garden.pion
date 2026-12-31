@@ -54,12 +54,7 @@ pub fn ws_garden_panel(
   initial_pending? : (String, String),
 ) -> Unit {
   let view = fn() { settings::workspace_view(core, here).value }
-  let lock = fn() {
-    (core.topic)("lock", ({
-      let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(here.workspace))]
-      collections::ordered_map_from_array(pairs)
-    })).get().value
-  }
+  let lock = fn() { settings::lock_view_of(core, here.workspace) }
   let binding = fn() { settings::field(view(), "garden") }
   // (what the person chose for themselves, and whether this Garden workspace offers suggestions)
   let person = fn() { (core.topic)("settings", collections::ordered_map_from_array([("scope", settings::str(here.workspace))])).get().value }
@@ -311,7 +306,7 @@ pub fn ws_garden_panel(
     v.show(fn() { !is_pending() && !bound() }, fn(body) {
       sf::style_node(body, fn() { sf::panel_words_in_node(body).then(ui::style(gap=.S2)) }, loc="src/sfpages/workspace_garden.pion@stillfail")
       sf::words_node(body, fn() { sf::t("web-pages.settings.garden.lead") }, fn() { pf_muted }, loc="src/sfpages/workspace_garden.pion@stillfail") |> ignore
-      body.show(fn() { settings::flag(lock(), "locked") }, fn(lk) {
+      body.show(fn() { lock() is Some(l) && l.locked }, fn(lk) {
         sf::words_node(lk, fn() { sf::t("web-pages.settings.garden.safeModeNotice") }, fn() { pf_muted }, loc="src/sfpages/workspace_garden.pion@stillfail") |> ignore
       }, loc="src/sfpages/workspace_garden.pion@stillfail") |> ignore
     }, loc="src/sfpages/workspace_garden.pion@stillfail") |> ignore

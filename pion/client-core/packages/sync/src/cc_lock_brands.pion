@@ -96,16 +96,8 @@ fn switched_to_monoid(entries : Array[form::Json], effective : Option[views::Eff
 }
 
 /// The `lock` topic's value with `notice`, `legacyOrigin` and `monoidHint` where they hold.
-fn ClientCore::brands_in_lock_view(self : ClientCore, ws : String, v : base_codec::Json) -> base_codec::Json {
-  let fs = match v {
-    base_codec::Json::Obj(fs) => fs
-    _ => return v
-  }
+fn ClientCore::brands_in_lock_view(self : ClientCore, ws : String, v : core_bus::TypedLockView) -> core_bus::TypedLockView {
   let ws_now = if ws.length() == 0 { self.workspace } else { ws }
-  let locked = match base_codec::json_get(v, "locked") {
-    Some(base_codec::Json::Bool(b)) => b
-    _ => false
-  }
   let effective = if ws_now == self.workspace {
     self.lock_effective
   } else {
@@ -114,12 +106,8 @@ fn ClientCore::brands_in_lock_view(self : ClientCore, ws : String, v : base_code
       Err(_) => None
     }
   }
-  let sub = self.viewer_sub
-  let out = fs.copy()
-  let available = base_codec::json_get(v, "available") is Some(base_codec::Json::Bool(true))
-  let owner = base_codec::json_get(v, "owner") is Some(base_codec::Json::Bool(true))
-  let signs = base_codec::json_get(v, "signs") is Some(base_codec::Json::Bool(true))
-  if available && owner && !locked {
+  let mut notice = v.notice
+  if v.available && v.owner && !v.locked {
     let dismissed = match self.current_prefs_doc() {
       sql::SqlResult::Ok(p) => match base_codec::json_get(p, "lockNotice") {
         Some(ln) => base_codec::json_get(ln, ws_now) is Some(base_codec::Json::Bool(true))
@@ -127,41 +115,28 @@ fn ClientCore::brands_in_lock_view(self : ClientCore, ws : String, v : base_code
       }
       _ => false
     }
-    if !dismissed {
-      base_codec::json_obj_set(out, "notice", base_codec::json_bool(true))
-    }
+    if !dismissed { notice = true }
   }
-  if locked && owner && signs {
+  let mut legacy_origin = v.legacy_origin
+  if v.locked && v.owner && v.signs {
     match effective {
       Some(ef) => if ef.moved && ef.on == "on" {
         let root_sub = match ef.moved_root {
           Some(r) => match self.moved_logs_of(ws_now, false) {
-            Ok(logs) => match statement_root_of(r, logs) {
-              Some(sr) => Some(sr.sub)
-              None => ef.root_sub
-            }
+            Ok(logs) => match statement_root_of(r, logs) { Some(sr) => Some(sr.sub); None => ef.root_sub }
             Err(_) => ef.root_sub
           }
           None => ef.root_sub
         }
-        if root_sub == Some(sub) {
-          match legacy_lock_origin(ef.state.origins) {
-            Some(lo) => out.push(("legacyOrigin", base_codec::json_str(lo)))
-            None => ()
-          }
-        }
+        if root_sub == Some(self.viewer_sub) { legacy_origin = legacy_lock_origin(ef.state.origins) }
       } else if !ef.moved {
-        // (moved nowhere: an owner's `settings` on the chain itself, `cc_lock_settings.pion`)
-        match legacy_lock_origin(ef.state.origins) {
-          Some(lo) => out.push(("legacyOrigin", base_codec::json_str(lo)))
-          None => ()
-        }
+        legacy_origin = legacy_lock_origin(ef.state.origins)
       }
       None => ()
     }
   }
-  if locked && i18n::product_of(self.cloud_origin).name != "monoid" && switched_to_monoid(self.lock_kept_entries_for(ws_now), effective) {
-    out.push(("monoidHint", base_codec::json_str("workspace")))
-  }
-  base_codec::json_obj(out)
+  let monoid_hint = if v.locked && i18n::product_of(self.cloud_origin).name != "monoid" && switched_to_monoid(self.lock_kept_entries_for(ws_now), effective) {
+    Some("workspace")
+  } else { v.monoid_hint }
+  core_bus::TypedLockView::{ ..v, notice, legacy_origin, monoid_hint }
 }

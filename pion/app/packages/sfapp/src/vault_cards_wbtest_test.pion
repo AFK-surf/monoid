@@ -1331,9 +1331,14 @@ test "a secret_save request on an untrusted device (noKey) opens Security, a mis
     let base = vault_src(["r1"], true, calls, save=true, set_up=false)
     let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
       if name == "lock" {
-        let own = settings::obj([("standing", settings::str(if outside { "outside" } else { "member" }))])
-        let me = settings::obj([("confirmed", if outside { codec::Json::False } else { codec::Json::True })])
-        let lock = settings::obj([("locked", codec::Json::True), ("canSign", codec::Json::True), ("me", me), ("own", own)])
+        let own = settings::obj([("standing", settings::str(if outside { "outside" } else { "member" })), ("devices", codec::Json::Array([]))])
+        let me = settings::obj([("kind", settings::str("app")), ("confirmed", if outside { codec::Json::False } else { codec::Json::True }), ("waiting", codec::Json::False)])
+        let z = codec::Json::Number(0.0, Option::None)
+        let lock = settings::obj([("available", codec::Json::True), ("locked", codec::Json::True), ("notice", codec::Json::False),
+          ("role", settings::str("owner")), ("manages", codec::Json::True), ("owner", codec::Json::True),
+          ("canSign", codec::Json::True), ("signs", codec::Json::False), ("signers", z), ("members", codec::Json::Array([])),
+          ("stations", codec::Json::Array([])), ("protected", z), ("renew", codec::Json::Array([])), ("attention", z),
+          ("me", me), ("own", own)])
         sfbase::Topic::{ value: Some(lock), error: None, version: 1 }
       } else { (base.topic_read)(name, params) }
     } }

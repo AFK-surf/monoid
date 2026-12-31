@@ -102,7 +102,15 @@ fn ClientCore::upgrade_station_standing(self : ClientCore, ws : String, id : Str
   (role == "owner" || role == "admin", online)
 }
 
-fn ClientCore::upgrade_station_line(self : ClientCore, ws : String, id : String, text : String) -> base_codec::Json {
+fn upgrade_line_base(text : String, of : String, station : Option[String]) -> core_bus::TypedLockUpgradeLine {
+  core_bus::TypedLockUpgradeLine::{
+    text, of, station, can_update: false, updating: false, percent: None, name: None,
+    online: None, version_text: None, can_auto: None, auto: None, failed: None,
+    detail: None, reason: None, can_remove: None, can_protect: None,
+  }
+}
+
+fn ClientCore::upgrade_station_line(self : ClientCore, ws : String, id : String, text : String) -> core_bus::TypedLockUpgradeLine {
   let station = ws + "/" + id
   let u_opt = self.upgrade_station_software(station)
   // (under way: nothing else read, as before)
@@ -124,64 +132,35 @@ fn upgrade_updating(u_opt : Option[base_codec::Json]) -> Bool {
 /// The line of `station` saying `text`, of its software as last held (`u_opt`), by whether this person manages its
 /// workspace and whether it is up: its update under way (how much of it is in, where said), else whether this person
 /// may update it from here (`canUpdate`).
-fn upgrade_station_line_of(station : String, text : String, u_opt : Option[base_codec::Json], manages : Bool, online : Bool) -> base_codec::Json {
-  match u_opt {
-    Some(u) => if proto_str(u, "state") == Some("updating") {
-      let fs : Array[(String, base_codec::Json)] = [
-        ("text", base_codec::json_str(text)),
-        ("of", base_codec::json_str("station")),
-        ("station", base_codec::json_str(station)),
-        ("updating", base_codec::json_bool(true)),
-      ]
-      let pct_opt : Option[Double] = match base_codec::json_get(u, "percent") {
-        Some(base_codec::Json::Num(n, _)) => Some(n)
-        _ => None
+fn upgrade_station_line_of(station : String, text : String, u_opt : Option[base_codec::Json], manages : Bool, online : Bool) -> core_bus::TypedLockUpgradeLine {
+  let base = upgrade_line_base(text, "station", Some(station))
+  if u_opt is Some(u) && proto_str(u, "state") == Some("updating") {
+    let percent = match base_codec::json_get(u, "percent") {
+      Some(base_codec::Json::Num(n, _)) => {
+        let r = (n + 0.5).floor().to_int()
+        Some((if r < 0 { 0 } else if r > 100 { 100 } else { r }).to_int64())
       }
-      match pct_opt {
-        Some(n) => {
-          let r = (n + 0.5).floor().to_int()
-          let clamped = if r < 0 { 0 } else if r > 100 { 100 } else { r }
-          fs.push(("percent", base_codec::json_int(clamped)))
-        }
-        None => ()
-      }
-      return base_codec::json_obj(fs)
+      _ => None
     }
-    None => ()
+    return core_bus::TypedLockUpgradeLine::{ ..base, updating: true, percent }
   }
-  let can = match u_opt {
+  let can_update = match u_opt {
     Some(u) => manages && online && views::can_update_station(u) &&
     ((base_codec::json_get(u, "newer") is Some(base_codec::Json::Bool(true))) || proto_str(u, "state") == Some("failed"))
     None => false
   }
-  let fs : Array[(String, base_codec::Json)] = [
-    ("text", base_codec::json_str(text)),
-    ("of", base_codec::json_str("station")),
-    ("station", base_codec::json_str(station)),
-  ]
-  if can {
-    fs.push(("canUpdate", base_codec::json_bool(true)))
-  }
-  base_codec::json_obj(fs)
+  core_bus::TypedLockUpgradeLine::{ ..base, can_update }
 }
 
-fn ClientCore::hand_over_waited_lines(self : ClientCore, ws : String, ids : Array[String]) -> Array[base_codec::Json] {
-  let lines : Array[base_codec::Json] = []
+fn ClientCore::hand_over_waited_lines(self : ClientCore, ws : String, ids : Array[String]) -> Array[core_bus::TypedLockUpgradeLine] {
+  let lines : Array[core_bus::TypedLockUpgradeLine] = []
   for id in ids {
-    let text = i18n::tr(self.lang, "core-misc.lock.upgrade.station", [("name", self.lock_station_name(ws, id))])
-    lines.push(self.upgrade_station_line(ws, id, text))
+    lines.push(self.upgrade_station_line(ws, id, i18n::tr(self.lang, "core-misc.lock.upgrade.station", [("name", self.lock_station_name(ws, id))])))
   }
-  if lines.length() <= HANDOVER_WAITED_LINES {
-    return lines
-  }
-  let shown : Array[base_codec::Json] = []
-  for i in 0..<HANDOVER_WAITED_LINES {
-    shown.push(lines[i])
-  }
-  shown.push(base_codec::json_obj([
-    ("text", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.upgrade.more", [("n", (lines.length() - HANDOVER_WAITED_LINES).to_string())]))),
-    ("of", base_codec::json_str("more")),
-  ]))
+  if lines.length() <= HANDOVER_WAITED_LINES { return lines }
+  let shown : Array[core_bus::TypedLockUpgradeLine] = []
+  for i in 0..<HANDOVER_WAITED_LINES { shown.push(lines[i]) }
+  shown.push(upgrade_line_base(i18n::tr(self.lang, "core-misc.lock.upgrade.more", [("n", (lines.length() - HANDOVER_WAITED_LINES).to_string())]), "more", None))
   shown
 }
 
@@ -299,167 +278,98 @@ fn ClientCore::return_standing(self : ClientCore, ws : String) -> ReturnStanding
 /// can protect or remove it from safe mode, its version (and the newer one out), whether its 自动更新 can be turned on
 /// from here, whether it is on, and its update failed with what it said. Missing stations are never reported online;
 /// unknown rosters never report `removed` or `offline`.
-fn ClientCore::return_station_line(self : ClientCore, ws : String, id : String, st : ReturnStanding) -> base_codec::Json {
-  let name = match st.names.get(id) {
-    Some(n) => n
-    None => present::unlisted_station_told(id, self.lang)
-  }
+fn ClientCore::return_station_line(self : ClientCore, ws : String, id : String, st : ReturnStanding) -> core_bus::TypedLockUpgradeLine {
+  let name = match st.names.get(id) { Some(n) => n; None => present::unlisted_station_told(id, self.lang) }
   let is_present = st.present.get(id) is Some(true)
+  let text = i18n::tr(self.lang, "core-misc.lock.upgrade.station", [("name", name)])
   if st.roster_known && !is_present {
-    let fs : Array[(String, base_codec::Json)] = [
-      ("text", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.upgrade.station", [("name", name)]))),
-      ("of", base_codec::json_str("station")),
-      ("station", base_codec::json_str(ws + "/" + id)),
-      ("name", base_codec::json_str(name)),
-      ("online", base_codec::json_bool(false)),
-      ("reason", base_codec::json_str("removed")),
-    ]
-    if st.can_remove {
-      fs.push(("canRemove", base_codec::json_bool(true)))
+    return core_bus::TypedLockUpgradeLine::{
+      ..upgrade_line_base(text, "station", Some(ws + "/" + id)),
+      name: Some(name), online: Some(false), reason: Some("removed"),
+      can_remove: if st.can_remove { Some(true) } else { None },
     }
-    return base_codec::json_obj(fs)
   }
   let online = st.online.get(id).unwrap_or(false)
   let reads = self.lock_writes.reads.get(ws)
-  let head_entry = match reads {
-    Some(p) => p.heads.get(id)
-    None => None
-  }
-  let has_refusal = match reads {
-    Some(p) => p.refusals.get(id).is_some()
-    None => false
-  }
-  let is_unreachable = match reads {
-    Some(p) => p.unreachable.get(id) is Some(true)
-    None => false
-  }
+  let head_entry = match reads { Some(p) => p.heads.get(id); None => None }
+  let has_refusal = match reads { Some(p) => p.refusals.get(id).is_some(); None => false }
+  let is_unreachable = match reads { Some(p) => p.unreachable.get(id) is Some(true); None => false }
   let is_offline = st.roster_known && !online
   let u = self.upgrade_station_software(ws + "/" + id)
-  let base = upgrade_station_line_of(ws + "/" + id, i18n::tr(self.lang, "core-misc.lock.upgrade.station", [("name", name)]), if is_offline || has_refusal || is_unreachable { None } else { u }, st.manages, online)
-  let fs = match base { base_codec::Json::Obj(xs) => xs.copy(); _ => [] }
-  fs.push(("name", base_codec::json_str(name)))
-  fs.push(("online", base_codec::json_bool(online)))
+  let base = upgrade_station_line_of(ws + "/" + id, text, if is_offline || has_refusal || is_unreachable { None } else { u }, st.manages, online)
   let text_of = fn(k : String) -> Option[String] {
     match u {
-      Some(x) => match proto_str(x, k) { Some(v) => if v.length() > 0 { Some(v) } else { None }; None => None }
+      Some(x) => match proto_str(x, k) {
+        Some(v) => if v.length() > 0 { Some(v) } else { None }
+        None => None
+      }
       None => None
     }
   }
   let is_true = fn(k : String) -> Bool {
     match u { Some(x) => base_codec::json_get(x, k) is Some(base_codec::Json::Bool(true)); None => false }
   }
-  match text_of("version") {
-    Some(from) => {
-      let shown = match text_of("latest") {
-        Some(to) => if is_true("newer") && to != from { i18n::tr(self.lang, "core-views.stationUpdates.version", [("from", from), ("to", to)]) } else { from }
-        None => from
-      }
-      fs.push(("versionText", base_codec::json_str(shown)))
-    }
-    None => ()
+  let version_text = match text_of("version") {
+    Some(from) => Some(match text_of("latest") {
+      Some(to) => if is_true("newer") && to != from { i18n::tr(self.lang, "core-views.stationUpdates.version", [("from", from), ("to", to)]) } else { from }
+      None => from
+    })
+    None => None
   }
   let can_auto = match u {
-    Some(x) => st.manages && online && !has_refusal && !is_unreachable && views::can_update_station(x) && (base_codec::json_get(x, "auto") is Some(base_codec::Json::Bool(false))) && !views::has_auto_when(x)
+    Some(x) => st.manages && online && !has_refusal && !is_unreachable && views::can_update_station(x) &&
+    (base_codec::json_get(x, "auto") is Some(base_codec::Json::Bool(false))) && !views::has_auto_when(x)
     None => false
   }
-  if can_auto {
-    fs.push(("canAuto", base_codec::json_bool(true)))
+  let failed = u is Some(x) && proto_str(x, "state") == Some("failed")
+  let detail = if failed { text_of("message") } else { None }
+  let mut reason : Option[String] = None
+  let mut can_remove : Option[Bool] = None
+  let mut can_protect : Option[Bool] = None
+  if !base.updating && !base.can_update {
+    let other_lock = match (head_entry, st.held_genesis) { (Some(Some(h)), Some(g)) => h.genesis != g; _ => false }
+    let same_root_without_return = match (head_entry, st.held_genesis) { (Some(Some(h)), Some(g)) => h.genesis == g && !st.moved_return.contains(id); _ => false }
+    let manual_update = (match u { Some(x) => !views::can_update_station(x) || !st.manages; None => false }) || same_root_without_return
+    let rem = if st.can_remove { Some(true) } else { None }
+    if is_offline { reason = Some("offline"); can_remove = rem }
+    else if has_refusal { reason = Some("lockRefused"); can_remove = rem }
+    else if is_unreachable { reason = Some("unreachable"); can_remove = rem }
+    else if head_entry is Some(None) {
+      reason = Some("unprotected")
+      can_protect = if st.can_protect { Some(true) } else { None }
+      can_remove = rem
+    } else if other_lock { reason = Some("otherLock"); can_remove = rem }
+    else if manual_update { reason = Some("manualUpdate"); can_remove = rem }
+    else { reason = Some("pending") }
   }
-  if is_true("auto") {
-    fs.push(("auto", base_codec::json_bool(true)))
+  core_bus::TypedLockUpgradeLine::{
+    ..base, name: Some(name), online: Some(online), version_text, can_auto: if can_auto { Some(true) } else { None },
+    auto: if is_true("auto") { Some(true) } else { None },
+    failed: if failed { Some(true) } else { None }, detail, reason, can_remove, can_protect,
   }
-  let failed = match u { Some(x) => proto_str(x, "state") == Some("failed"); None => false }
-  if failed {
-    fs.push(("failed", base_codec::json_bool(true)))
-    match text_of("message") {
-      Some(m) => fs.push(("detail", base_codec::json_str(m)))
-      None => ()
-    }
-  }
-  let is_updating = base_codec::json_get(base, "updating") is Some(base_codec::Json::Bool(true))
-  let is_can_update = base_codec::json_get(base, "canUpdate") is Some(base_codec::Json::Bool(true))
-  if !is_updating && !is_can_update {
-    let other_lock = match (head_entry, st.held_genesis) {
-      (Some(Some(h)), Some(g)) => h.genesis != g
-      _ => false
-    }
-    let same_root_without_return = match (head_entry, st.held_genesis) {
-      (Some(Some(h)), Some(g)) => h.genesis == g && !st.moved_return.contains(id)
-      _ => false
-    }
-    let manual_update = (match u {
-      Some(x) => !views::can_update_station(x) || !st.manages
-      None => false
-    }) || same_root_without_return
-    if is_offline {
-      fs.push(("reason", base_codec::json_str("offline")))
-      if st.can_remove {
-        fs.push(("canRemove", base_codec::json_bool(true)))
-      }
-    } else if has_refusal {
-      fs.push(("reason", base_codec::json_str("lockRefused")))
-      if st.can_remove {
-        fs.push(("canRemove", base_codec::json_bool(true)))
-      }
-    } else if is_unreachable {
-      fs.push(("reason", base_codec::json_str("unreachable")))
-      if st.can_remove {
-        fs.push(("canRemove", base_codec::json_bool(true)))
-      }
-    } else if head_entry is Some(None) {
-      fs.push(("reason", base_codec::json_str("unprotected")))
-      if st.can_protect {
-        fs.push(("canProtect", base_codec::json_bool(true)))
-      }
-      if st.can_remove {
-        fs.push(("canRemove", base_codec::json_bool(true)))
-      }
-    } else if other_lock {
-      fs.push(("reason", base_codec::json_str("otherLock")))
-      if st.can_remove {
-        fs.push(("canRemove", base_codec::json_bool(true)))
-      }
-    } else if manual_update {
-      fs.push(("reason", base_codec::json_str("manualUpdate")))
-      if st.can_remove {
-        fs.push(("canRemove", base_codec::json_bool(true)))
-      }
-    } else {
-      fs.push(("reason", base_codec::json_str("pending")))
-    }
-  }
-  base_codec::json_obj(fs)
 }
 
 /// The lines of the stations `ids` a return waits for (`returnUpgradeOf`): updatable/updating first, then actionable
 /// attention states (`unprotected`, `otherLock`, `lockRefused`, `unreachable`, `removed`, `manualUpdate`), then
 /// `pending`, then `offline`; each in its order, `RETURN_WAITED_MOST` at most.
-fn ClientCore::return_waited_lines(self : ClientCore, ws : String, ids : Array[String]) -> Array[base_codec::Json] {
+fn ClientCore::return_waited_lines(self : ClientCore, ws : String, ids : Array[String]) -> Array[core_bus::TypedLockUpgradeLine] {
   let st = self.return_standing(ws)
-  let acts : Array[base_codec::Json] = []
-  let attention : Array[base_codec::Json] = []
-  let pending : Array[base_codec::Json] = []
-  let away : Array[base_codec::Json] = []
-  let flag = fn(l : base_codec::Json, k : String) -> Bool { base_codec::json_get(l, k) is Some(base_codec::Json::Bool(true)) }
+  let acts : Array[core_bus::TypedLockUpgradeLine] = []
+  let attention : Array[core_bus::TypedLockUpgradeLine] = []
+  let pending : Array[core_bus::TypedLockUpgradeLine] = []
+  let away : Array[core_bus::TypedLockUpgradeLine] = []
   for id in ids {
     let l = self.return_station_line(ws, id, st)
-    let r = proto_str(l, "reason").unwrap_or("")
-    if flag(l, "updating") || flag(l, "canUpdate") || flag(l, "canAuto") {
-      acts.push(l)
-    } else if r == "unprotected" || r == "otherLock" || r == "lockRefused" || r == "unreachable" || r == "removed" || r == "manualUpdate" {
-      attention.push(l)
-    } else if flag(l, "online") || r == "pending" {
-      pending.push(l)
-    } else {
-      away.push(l)
-    }
+    let r = l.reason.unwrap_or("")
+    if l.updating || l.can_update || l.can_auto == Some(true) { acts.push(l) }
+    else if r == "unprotected" || r == "otherLock" || r == "lockRefused" || r == "unreachable" || r == "removed" || r == "manualUpdate" { attention.push(l) }
+    else if l.online == Some(true) || r == "pending" { pending.push(l) }
+    else { away.push(l) }
   }
-  let lines : Array[base_codec::Json] = []
+  let lines : Array[core_bus::TypedLockUpgradeLine] = []
   for group in [acts, attention, pending, away] {
     for l in group {
-      if lines.length() >= RETURN_WAITED_MOST {
-        return lines
-      }
+      if lines.length() >= RETURN_WAITED_MOST { return lines }
       lines.push(l)
     }
   }
@@ -468,15 +378,14 @@ fn ClientCore::return_waited_lines(self : ClientCore, ws : String, ids : Array[S
 
 /// `upgradeOf`: the `lock` topic's `upgrade` field where this owner's device waits on stations before handing over, or
 /// where it takes a moved workspace back to a chain of its own (`return_upgrade_of`).
-fn ClientCore::upgrade_in_lock_view(self : ClientCore, ws : String, v : base_codec::Json) -> base_codec::Json {
+fn ClientCore::upgrade_in_lock_view(self : ClientCore, ws : String, v : core_bus::TypedLockView) -> core_bus::TypedLockView {
   let ws_now = if ws.length() == 0 { self.workspace } else { ws }
   let out = self.upgrade_in_lock_view_of(ws_now, v)
-  // (whether what it says reads its stations' updates: one told reads it again, `upgrade_waits`)
-  let waits = match base_codec::json_get(out, "upgrade") {
+  let waits = match out.upgrade {
     Some(u) => {
       let mut any = false
-      for l in mv_arr(base_codec::json_get(u, "lines")) {
-        if proto_str(l, "of") == Some("station") {
+      for l in u.lines.items {
+        if l.of == "station" {
           any = true
           break
         }
@@ -488,10 +397,7 @@ fn ClientCore::upgrade_in_lock_view(self : ClientCore, ws : String, v : base_cod
   if waits {
     self.lock_read_part(ws_now).upgrade_waits = true
   } else {
-    match self.lock_writes.reads.get(ws_now) {
-      Some(part) => part.upgrade_waits = false
-      None => ()
-    }
+    match self.lock_writes.reads.get(ws_now) { Some(part) => part.upgrade_waits = false; None => () }
   }
   out
 }
@@ -505,49 +411,24 @@ fn ClientCore::upgrade_reads_updates(self : ClientCore, ws : String, station : S
   }
 }
 
-fn ClientCore::upgrade_in_lock_view_of(self : ClientCore, ws_now : String, v : base_codec::Json) -> base_codec::Json {
-  // (moved, on this owner's device: its return to a chain of its own, `returnUpgradeOf`)
+fn ClientCore::upgrade_in_lock_view_of(self : ClientCore, ws_now : String, v : core_bus::TypedLockView) -> core_bus::TypedLockView {
   match self.return_upgrade_of(ws_now) {
-    Some(Some(upgrade)) => return match v {
-      base_codec::Json::Obj(fs) => {
-        let out = fs.copy()
-        out.push(("upgrade", upgrade))
-        base_codec::json_obj(out)
-      }
-      _ => v
-    }
+    Some(Some(upgrade)) => return core_bus::TypedLockView::{ ..v, upgrade: Some(upgrade) }
     Some(None) => return v
     None => ()
   }
-  let state = match self.hand_over_state(ws_now) {
-    Some(s) => s
-    None => return v
-  }
-  let ids_raw = match base_codec::json_get(state, "stations") {
-    Some(base_codec::Json::Arr(xs)) => xs
-    _ => return v
-  }
+  let state = match self.hand_over_state(ws_now) { Some(s) => s; None => return v }
   let ids : Array[String] = []
-  for x in ids_raw {
-    match x {
-      base_codec::Json::Str(id) => ids.push(id)
-      _ => ()
-    }
+  for x in mv_arr(base_codec::json_get(state, "stations")) {
+    if x is base_codec::Json::Str(id) { ids.push(id) }
   }
   let shown = self.hand_over_waited_lines(ws_now, ids)
-  if shown.length() == 0 {
-    return v
-  }
-  let upgrade = base_codec::json_obj([
-    ("titleText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.upgrade.title"))),
-    ("lines", base_codec::json_arr(shown)),
-  ])
-  match v {
-    base_codec::Json::Obj(fs) => {
-      let out = fs.copy()
-      out.push(("upgrade", upgrade))
-      base_codec::json_obj(out)
-    }
-    _ => v
+  if shown.length() == 0 { return v }
+  core_bus::TypedLockView::{
+    ..v,
+    upgrade: Some(core_bus::TypedLockUpgrade::{
+      title_text: i18n::tr(self.lang, "core-misc.lock.upgrade.title"),
+      lines: core_bus::Rows::of(shown), ask_text: None, note_text: None, waited_count: None,
+    }),
   }
 }

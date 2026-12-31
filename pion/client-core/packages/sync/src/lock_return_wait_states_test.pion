@@ -1,6 +1,7 @@
 // Tests for W84: safe mode upgrade wait states, moved-return serving capture, event-driven lock.state refresh,
 // ghost/removed station classification, and owner-signed `lock.removeStation` cleanup.
 
+import "core_bus"
 import "base_codec"
 import "effect"
 import "form"
@@ -18,6 +19,17 @@ fn rws_must(cond : Bool, msg : String) -> Unit {
 
 fn rws_flag(j : base_codec::Json, k : String) -> Bool {
   base_codec::json_get(j, k) is Some(base_codec::Json::Bool(true))
+}
+
+fn rws_lines_json(core : ClientCore, ls : Array[core_bus::TypedLockUpgradeLine]) -> Array[base_codec::Json] {
+  let v = core_bus::TypedLockView::{
+    ..core.safe_mode_view_for(LW_WS),
+    upgrade: Some(core_bus::TypedLockUpgrade::{ title_text: "", lines: core_bus::Rows::of(ls), ask_text: None, note_text: None, waited_count: None }),
+  }
+  match base_codec::json_get(protocol::view_as_json(core_bus::TypedView::Lock(v)), "upgrade") {
+    Some(u) => mv_arr(base_codec::json_get(u, "lines"))
+    None => []
+  }
 }
 
 fn rws_view(stations_json : String) -> String {
@@ -123,7 +135,7 @@ test "w84: return_station_line distinguishes removed/unprotected/otherLock/lockR
   p.heads.set(st_oth, Some(LockHeadSaid::{ seq: 0, hash: lo_rep("a"), genesis: lo_rep("0") }))
   p.refusals.set(st_ref, LockStationRefusal::{ waiting: true, approvers: None, apps: None, first: false })
   let ids = [st_off, st_pen, st_man, st_ref, st_oth, st_unp, st_rem, st_upd]
-  let lines = w.core.return_waited_lines(LW_WS, ids)
+  let lines = rws_lines_json(w.core, w.core.return_waited_lines(LW_WS, ids))
   rws_must(lines.length() == 8, "all 8 lines returned")
   let find_line = fn(id : String) -> base_codec::Json {
     for l in lines {
@@ -157,7 +169,7 @@ test "w84: return_station_line distinguishes removed/unprotected/otherLock/lockR
   let saved_dev = w.core.device_id
   w.core.device_id = "untrusted-dev"
   w.core.device_kind = "web"
-  let lines_web = w.core.return_waited_lines(LW_WS, [st_rem, st_unp])
+  let lines_web = rws_lines_json(w.core, w.core.return_waited_lines(LW_WS, [st_rem, st_unp]))
   rws_must(!rws_flag(lines_web[0], "canRemove") && !rws_flag(lines_web[1], "canProtect") && !rws_flag(lines_web[1], "canRemove"), "non-signer gets no remove/protect")
   w.core.device_id = saved_dev
   w.core.device_kind = "app"
@@ -231,7 +243,7 @@ test "w84: lock.removeStation on linear lock signs station.remove, is idempotent
   rws_must(lw_ok(lw_frame(lw_frames(core), 4)), "lock.disable ok")
   let _ = lw_call(core, 5, "lock.removeStation", "{\"workspace\":\"" + LW_WS + "\",\"station\":\"" + LW_ST2 + "\"}")
   rws_must(!lw_ok(lw_frame(lw_frames(core), 5)), "disabled linear lock refuses removeStation")
-  let dis_lines = core.return_waited_lines(LW_WS, [LW_ST2])
+  let dis_lines = rws_lines_json(core, core.return_waited_lines(LW_WS, [LW_ST2]))
   rws_must(!rws_flag(dis_lines[0], "canRemove"), "disabled linear lock hides canRemove")
   LW_NOW.clear()
 }
@@ -313,31 +325,31 @@ test "w84: unknown workspace roster never reports removed or canRemove; valid em
     sql::SqlResult::Ok(_) => ()
     sql::SqlResult::Err(e) => panic("delete workspace row: " + e.message)
   }
-  let ls_missing_head = w.core.return_waited_lines(LW_WS, [mv_st2()])
+  let ls_missing_head = rws_lines_json(w.core, w.core.return_waited_lines(LW_WS, [mv_st2()]))
   rws_must(proto_str(ls_missing_head[0], "reason") != Some("removed") && !rws_flag(ls_missing_head[0], "canRemove") && !rws_flag(ls_missing_head[0], "canProtect"), "missing view with legacy head never marks removed or canRemove")
   w.core.lock_read_part(LW_WS).heads.remove(mv_st2())
-  let ls_missing = w.core.return_waited_lines(LW_WS, [mv_st2()])
+  let ls_missing = rws_lines_json(w.core, w.core.return_waited_lines(LW_WS, [mv_st2()]))
   rws_must(proto_str(ls_missing[0], "reason") == Some("pending") && !rws_flag(ls_missing[0], "canRemove") && !rws_flag(ls_missing[0], "canProtect"), "missing view falls back to pending with no canRemove")
   // 2) View with members array but missing stations key.
   let no_sts = "{\"id\":\"" + LW_WS + "\",\"name\":\"Core\",\"role\":\"owner\",\"members\":[{\"sub\":\"u-alice\",\"email\":\"alice@example.com\",\"role\":\"owner\"}]}"
   let _ = w.core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(no_sts), base_codec::json_int64(2000L)])
-  let ls_no_sts = w.core.return_waited_lines(LW_WS, [mv_st2()])
+  let ls_no_sts = rws_lines_json(w.core, w.core.return_waited_lines(LW_WS, [mv_st2()]))
   rws_must(proto_str(ls_no_sts[0], "reason") == Some("pending") && !rws_flag(ls_no_sts[0], "canRemove") && !rws_flag(ls_no_sts[0], "canProtect"), "missing stations key never marks removed")
   // 2b) View with complete members array and malformed stations element (`[{}]`) must NOT mark removed or expose canRemove/canProtect.
   let bad_sts = rws_view("{}")
   let _ = w.core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(bad_sts), base_codec::json_int64(2500L)])
-  let ls_bad_sts = w.core.return_waited_lines(LW_WS, [mv_st2()])
+  let ls_bad_sts = rws_lines_json(w.core, w.core.return_waited_lines(LW_WS, [mv_st2()]))
   rws_must(proto_str(ls_bad_sts[0], "reason") == Some("pending") && !rws_flag(ls_bad_sts[0], "canRemove") && !rws_flag(ls_bad_sts[0], "canProtect"), "malformed stations element never marks removed or canRemove")
   // 3) Valid empty stations array marks removed with canRemove: true.
   let _ = w.core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(rws_view("")), base_codec::json_int64(3000L)])
-  let ls_empty = w.core.return_waited_lines(LW_WS, [mv_st2()])
+  let ls_empty = rws_lines_json(w.core, w.core.return_waited_lines(LW_WS, [mv_st2()]))
   rws_must(proto_str(ls_empty[0], "reason") == Some("removed") && !rws_flag(ls_empty[0], "online") && rws_flag(ls_empty[0], "canRemove"), "valid empty stations marks removed with canRemove")
   // 4) Moved workspace turned off hides canRemove and rejects lock.removeStation.
   let _ = w.core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(mw_view([mv_st(), mv_st2()])), base_codec::json_int64(4000L)])
   let _ = w.call(1, "lock.disable", "")
   rl_pump(w, fn(_b : String) -> (Int, base_codec::Json) { (503, base_codec::json_obj([])) })
   rws_must(lw_ok(w.frame(1)), "moved lock.disable ok")
-  let ls_off = w.core.return_waited_lines(LW_WS, [mv_st2()])
+  let ls_off = rws_lines_json(w.core, w.core.return_waited_lines(LW_WS, [mv_st2()]))
   rws_must(!rws_flag(ls_off[0], "canRemove"), "moved off hides canRemove")
   let _ = w.call(2, "lock.removeStation", "\"station\":\"" + mv_st2() + "\"")
   rl_pump(w, fn(_b : String) -> (Int, base_codec::Json) { (503, base_codec::json_obj([])) })
@@ -370,7 +382,7 @@ test "w84: return_station_line prioritizes refusal and unreachable over stale em
   // Legacy same-root station without moved-return and updatable=true, newer=false, auto=true -> manualUpdate.
   p.heads.set(st_leg, Some(held))
   let _ = store::upsert_station_doc(w.core.db, LW_WS + "/" + st_leg, "overview", "{\"updates\":[{\"id\":\"station\",\"installed\":true,\"updatable\":true,\"newer\":false,\"version\":\"0.1.15180\",\"latest\":\"0.1.15180\",\"auto\":true}]}", confirmed=Some(2000L))
-  let lines = w.core.return_waited_lines(LW_WS, [st_off, st_pen, st_leg, st_unr, st_ref])
+  let lines = rws_lines_json(w.core, w.core.return_waited_lines(LW_WS, [st_off, st_pen, st_leg, st_unr, st_ref]))
   let find = fn(id : String) -> base_codec::Json {
     for l in lines {
       if proto_str(l, "station") == Some(LW_WS + "/" + id) { return l }
@@ -486,7 +498,7 @@ test "w84: signing admin sees waited stations with canRemove in lock topic and u
   core.keep_serves(LW_WS, mv_st(), true, true, true, true)
   let ev1 = core.evaluate_lock_topic(1L, protocol::Topic::{ name: "lock", params: [("workspace", base_codec::json_str(LW_WS))] })
   match ev1 {
-    Some(protocol::CoreEvent::Value(_, v, _)) => match base_codec::json_get(v, "upgrade") {
+    Some(protocol::CoreEvent::View(_, tv)) => { let v = protocol::view_as_json(tv); match base_codec::json_get(v, "upgrade") {
       Some(u) => {
         rws_must(match base_codec::json_get(u, "waitedCount") { Some(base_codec::Json::Num(n, _)) => n == 1.0; _ => false }, "admin sees waitedCount=1")
         rws_must(proto_str(u, "askText").is_none(), "admin never gets askText")
@@ -494,14 +506,14 @@ test "w84: signing admin sees waited stations with canRemove in lock topic and u
         rws_must(ls.length() == 1 && proto_str(ls[0], "reason") == Some("removed") && rws_flag(ls[0], "canRemove"), "admin sees removed line with canRemove")
       }
       None => panic("expected upgrade waited row for signing admin")
-    }
+    } }
     _ => panic("missing lock topic value for admin")
   }
   // Signing admin with an online unprotected (`head: null`) station sees canProtect=false and canRemove=true.
   let view_unp = "{\"id\":\"" + LW_WS + "\",\"name\":\"Core\",\"role\":\"admin\",\"members\":[{\"sub\":\"u-carol\",\"email\":\"carol@example.com\",\"role\":\"owner\"},{\"sub\":\"u-alice\",\"email\":\"alice@example.com\",\"role\":\"admin\"}],\"stations\":[{\"id\":\"" + mv_st() + "\",\"name\":\"node-00\",\"online\":true},{\"id\":\"" + mv_st2() + "\",\"name\":\"node-02\",\"online\":true}]}"
   let _ = db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(view_unp), base_codec::json_int64(1500L)])
   core.lock_read_part(LW_WS).heads.set(mv_st2(), None)
-  let admin_unp = core.return_waited_lines(LW_WS, [mv_st2()])
+  let admin_unp = rws_lines_json(core, core.return_waited_lines(LW_WS, [mv_st2()]))
   rws_must(admin_unp.length() == 1 && proto_str(admin_unp[0], "reason") == Some("unprotected") && !rws_flag(admin_unp[0], "canProtect") && rws_flag(admin_unp[0], "canRemove"), "admin unprotected station must hide canProtect and keep canRemove")
   core.lock_read_part(LW_WS).heads.remove(mv_st2())
   let _ = db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(view), base_codec::json_int64(2000L)])
@@ -518,7 +530,7 @@ test "w84: signing admin sees waited stations with canRemove in lock topic and u
   rws_must(lw_ok(lw_frame(lw_frames(core), 2)), "admin removeStation ok: " + lw_err(lw_frame(lw_frames(core), 2)))
   let ev2 = core.evaluate_lock_topic(3L, protocol::Topic::{ name: "lock", params: [("workspace", base_codec::json_str(LW_WS))] })
   match ev2 {
-    Some(protocol::CoreEvent::Value(_, v, _)) => rws_must(base_codec::json_get(v, "upgrade").is_none(), "admin upgrade vanishes once waited is empty")
+    Some(protocol::CoreEvent::View(_, tv)) => { let v = protocol::view_as_json(tv); rws_must(base_codec::json_get(v, "upgrade").is_none(), "admin upgrade vanishes once waited is empty") }
     _ => panic("missing lock topic value after admin removal")
   }
   LW_NOW.clear()
@@ -604,13 +616,13 @@ test "w84: late station timeout and recovery after read finishes emit LockUpdate
   }
   rws_must(saw_unreach_ev, "late timeout must emit LockUpdated")
   match w.core.evaluate_lock_topic(1L, protocol::Topic::{ name: "lock", params: [("workspace", base_codec::json_str(LW_WS))] }) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => match base_codec::json_get(v, "upgrade") {
+    Some(protocol::CoreEvent::View(_, tv)) => { let v = protocol::view_as_json(tv); match base_codec::json_get(v, "upgrade") {
       Some(u) => {
         let ls = mv_arr(base_codec::json_get(u, "lines"))
         rws_must(ls.length() == 1 && proto_str(ls[0], "reason") == Some("unreachable"), "topic switches to unreachable after late timeout")
       }
       None => panic("expected upgrade line after late timeout")
-    }
+    } }
     _ => panic("missing lock topic value after late timeout")
   }
   // Second read finishes early via st1; st2 recovers late, clearing unreachable and emitting CoreEvent::LockUpdated.
@@ -635,10 +647,10 @@ test "w84: late station timeout and recovery after read finishes emit LockUpdate
   rws_must(saw_recover_ev, "late recovery must emit LockUpdated")
   rws_must(!(w.core.lock_read_part(LW_WS).unreachable.get(mv_st2()) is Some(true)), "unreachable cleared on late recovery")
   match w.core.evaluate_lock_topic(2L, protocol::Topic::{ name: "lock", params: [("workspace", base_codec::json_str(LW_WS))] }) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => match base_codec::json_get(v, "upgrade") {
+    Some(protocol::CoreEvent::View(_, tv)) => { let v = protocol::view_as_json(tv); match base_codec::json_get(v, "upgrade") {
       Some(u) => rws_must(proto_str(u, "askText").is_some(), "upgrade ready after late recovery")
       None => panic("expected ready upgrade after late recovery")
-    }
+    } }
     _ => panic("missing lock topic value after late recovery")
   }
 }
@@ -655,7 +667,7 @@ test "w84: offline and lockRefused override stale updating/canUpdate/canAuto cac
   let _ = store::upsert_station_doc(w.core.db, LW_WS + "/" + st_off, "overview", "{\"updates\":[{\"id\":\"station\",\"installed\":true,\"updatable\":true,\"state\":\"updating\",\"percent\":55,\"version\":\"0.1.14900\",\"auto\":false}]}", confirmed=Some(2000L))
   let _ = store::upsert_station_doc(w.core.db, LW_WS + "/" + st_ref, "overview", "{\"updates\":[{\"id\":\"station\",\"installed\":true,\"updatable\":true,\"newer\":true,\"version\":\"0.1.14900\",\"latest\":\"0.1.15180\",\"auto\":false}]}", confirmed=Some(2000L))
   w.core.lock_read_part(LW_WS).refusals.set(st_ref, LockStationRefusal::{ waiting: true, approvers: None, apps: None, first: false })
-  let lines = w.core.return_waited_lines(LW_WS, [st_off, st_ref])
+  let lines = rws_lines_json(w.core, w.core.return_waited_lines(LW_WS, [st_off, st_ref]))
   let find = fn(id : String) -> base_codec::Json {
     for l in lines {
       if proto_str(l, "station") == Some(LW_WS + "/" + id) { return l }
@@ -684,13 +696,13 @@ test "w84: fast single-station refresh failure before done and recovery both emi
   }
   rws_must(saw_fail_ev, "fast failure before done must emit LockUpdated")
   match w.core.evaluate_lock_topic(1L, protocol::Topic::{ name: "lock", params: [("workspace", base_codec::json_str(LW_WS))] }) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => match base_codec::json_get(v, "upgrade") {
+    Some(protocol::CoreEvent::View(_, tv)) => { let v = protocol::view_as_json(tv); match base_codec::json_get(v, "upgrade") {
       Some(u) => {
         let ls = mv_arr(base_codec::json_get(u, "lines"))
         rws_must(ls.length() == 1 && proto_str(ls[0], "reason") == Some("unreachable") && rws_flag(ls[0], "canRemove"), "topic switches to unreachable with canRemove")
       }
       None => panic("expected upgrade line after fast failure")
-    }
+    } }
     _ => panic("missing lock topic value after fast failure")
   }
   // Recovery with unchanged chain head must still coalesce and emit LockUpdated.
@@ -708,10 +720,10 @@ test "w84: fast single-station refresh failure before done and recovery both emi
   rws_must(saw_recover_ev, "recovery refresh must emit LockUpdated")
   rws_must(!(w.core.lock_read_part(LW_WS).unreachable.get(mv_st()) is Some(true)), "unreachable cleared after recovery")
   match w.core.evaluate_lock_topic(2L, protocol::Topic::{ name: "lock", params: [("workspace", base_codec::json_str(LW_WS))] }) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => match base_codec::json_get(v, "upgrade") {
+    Some(protocol::CoreEvent::View(_, tv)) => { let v = protocol::view_as_json(tv); match base_codec::json_get(v, "upgrade") {
       Some(u) => rws_must(proto_str(u, "askText").is_some(), "upgrade ready after recovery")
       None => panic("expected ready upgrade after recovery")
-    }
+    } }
     _ => panic("missing lock topic value after recovery")
   }
 }
@@ -726,7 +738,7 @@ test "w84: unreachable with omitted online field overrides stale updating/canUpd
   let _ = w.core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(rws_view(stations_json)), base_codec::json_int64(2000L)])
   let _ = store::upsert_station_doc(w.core.db, LW_WS + "/" + st_unr, "overview", "{\"updates\":[{\"id\":\"station\",\"installed\":true,\"updatable\":true,\"state\":\"updating\",\"percent\":55,\"version\":\"0.1.14900\",\"auto\":false}]}", confirmed=Some(2000L))
   w.core.lock_read_part(LW_WS).unreachable.set(st_unr, true)
-  let lines = w.core.return_waited_lines(LW_WS, [st_unr])
+  let lines = rws_lines_json(w.core, w.core.return_waited_lines(LW_WS, [st_unr]))
   rws_must(lines.length() == 1, "expected 1 line")
   rws_must(proto_str(lines[0], "reason") == Some("unreachable") && !rws_flag(lines[0], "updating") && !rws_flag(lines[0], "canUpdate") && !rws_flag(lines[0], "canAuto") && rws_flag(lines[0], "canRemove"), "unreachable overrides stale updating/canUpdate/canAuto cache")
 }

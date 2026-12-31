@@ -262,12 +262,12 @@ test "b6b1b2 lock-pending: station reads never replay old removals" {
     b6b1b2_stream_hello(station.stream.streams[0], 1)
     let _ = rt.run_ready()
     b6b1b2_cloud_must(cloud.asked.length() == 0, outcome + " must not POST the removal")
-    let failures = core.safe_mode_view_for(LW_WS).pending_rows
+    let failures = core.safe_mode_view_for(LW_WS).pending.items
     for row in failures {
-      b6b1b2_cloud_must(lp_str_or(row, "state") == "failed", "no waiting rows")
+      b6b1b2_cloud_must(row.state == "failed", "no waiting rows")
     }
     if outcome == "unrelated" {
-      b6b1b2_cloud_must(failures.length() == 1 && lp_str_or(failures[0], "id") == lw_hash(waiting), "old removal visible as failed")
+      b6b1b2_cloud_must(failures.length() == 1 && failures[0].id == lw_hash(waiting), "old removal visible as failed")
       match core.dismiss_lock_pending(LW_WS, lw_hash(waiting)) { Ok(_) => (); Err(_) => panic("dismissal failed") }
       b6b1b2_cloud_must(core.lock_pending_read(LW_WS).length() == 0, "dismissal persisted")
     }
@@ -383,7 +383,7 @@ test "b6b1b2 lock-pending: a role change and removal reach a returning station i
   b6b1b2_cloud_must(station.workspace_posts.length() == 1, "the returning station should receive one catch-up")
   let entries = lw_posted_entries(base_codec::json_stringify(station.workspace_posts[0]))
   b6b1b2_cloud_must(entries.length() == 2 && lw_hash(entries[0]) == role && lw_hash(entries[1]) == removed, "the returning station did not get the original CAS order")
-  b6b1b2_cloud_must(w.core.safe_mode_view_for(LW_WS).pending_rows.length() == 0, "Cloud CAS should not have created pending rows")
+  b6b1b2_cloud_must(w.core.safe_mode_view_for(LW_WS).pending.items.length() == 0, "Cloud CAS should not have created pending rows")
   w.core.stop()
 }
 
@@ -504,7 +504,7 @@ test "b6b1b2 lock-pending: multiple waiting actions become failures without repl
   rt.advance(1000)
   b6b1b2_stream_hello(station.stream.streams[0], 1)
   let _ = rt.run_ready()
-  b6b1b2_cloud_must(cloud.asked.length() == 0 && core.safe_mode_view_for(LW_WS).pending_rows.length() == 2, "neither waiting change is replayed")
+  b6b1b2_cloud_must(cloud.asked.length() == 0 && core.safe_mode_view_for(LW_WS).pending.items.length() == 2, "neither waiting change is replayed")
   core.stop()
 }
 

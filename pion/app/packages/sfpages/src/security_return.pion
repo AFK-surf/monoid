@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -13,17 +14,15 @@ fn security_return_for(here : settings::Here) -> Option[sfbase::SecurityReturn] 
   }
 }
 
-fn security_ready(lock : Option[codec::Json]) -> Bool {
-  let standing = settings::text(settings::field(lock, "own"), "standing")
-  if standing != "member" || !settings::flag(lock, "canSign") { return false }
-  let me = settings::field(lock, "me")
-  if settings::flag(lock, "locked") {
-    settings::flag(me, "confirmed") && !settings::flag(me, "ownLock") &&
-    settings::flag(lock, "signs") && settings::lock_stand_of(lock) == settings::LockStand::Asks
+fn security_ready(lock : Option[core_bus::TypedLockView]) -> Bool {
+  guard lock is Some(l) && l.can_sign && l.own is Some(o) && o.standing == "member" else { return false }
+  if l.locked {
+    l.signs && settings::lock_stand_of(lock) == settings::LockStand::Asks &&
+    l.me is Some(me) && me.confirmed && me.own_lock != Some(true)
   } else { true }
 }
 
-fn return_keys(here : settings::Here, lock : Option[codec::Json], out : Array[String]) -> Unit {
+fn return_keys(here : settings::Here, lock : Option[core_bus::TypedLockView], out : Array[String]) -> Unit {
   if security_return_for(here) is Some(_) {
     out.push(if security_ready(lock) { "security-return" } else { "security-continue" })
   }
@@ -92,7 +91,7 @@ fn request_state(r : sfbase::SecurityReturn, value : Option[codec::Json], statio
   .ReturnGone
 }
 
-fn security_return_node(b : view::View, core : settings::Core, here : () -> settings::Here, lock : () -> Option[codec::Json]) -> Unit {
+fn security_return_node(b : view::View, core : settings::Core, here : () -> settings::Here, lock : () -> Option[core_bus::TypedLockView]) -> Unit {
   let current = fn() { security_return_for(here()) }
   let state = signals::computed(fn(_) -> RequestState {
     guard current() is Some(r) else { return .ReturnChecking }

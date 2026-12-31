@@ -63,14 +63,14 @@ test "b6b2b own step follows safe mode, device kind, and personal standing" {
             // statement the station says is no longer in force. None can change the account's devices.
             let state = match w.core.lock_effective { Some(e) => e; None => panic("no workspace lock") }
             w.core.lock_corrupt = true
-            emit("corrupt", pt_or_null(w.core.safe_mode_view_for(LW_WS).own))
+            emit("corrupt", pt_or_null(base_codec::json_get(protocol::view_as_json(core_bus::TypedView::Lock(w.core.safe_mode_view_for(LW_WS))), "own")))
             w.core.lock_corrupt = false
             let _ = w.core.lock_refused_told(LW_WS, LW_ST, b6b1_left(Some(false)))
             for phase in ["left", "reopened"] {
               let off = phase == "reopened"
               w.core.lock_effective = Some(views::EffectiveLockState::{ ..state, moved: true, on: if off { "off" } else { "on" }, safe_mode: !off })
               lw_must(w.core.lock_left_approvers(LW_WS).is_some() && w.core.lock_reopened(LW_WS) == off, phase)
-              emit(phase, pt_or_null(w.core.safe_mode_view_for(LW_WS).own))
+              emit(phase, pt_or_null(base_codec::json_get(protocol::view_as_json(core_bus::TypedView::Lock(w.core.safe_mode_view_for(LW_WS))), "own")))
             }
           }
           if standing == "none" {

@@ -3,6 +3,7 @@
 // stale `workspace_doc` + late/single-station `movedReturn` recovery, refusal revision scoping,
 // `p.heads` scrubbing on return, narrowed `lock_station_waiting`, and `waitingSettings` guidance.
 
+import "core_bus"
 import "base_codec"
 import "effect"
 import "form"
@@ -21,8 +22,8 @@ fn fb286_must(cond : Bool, msg : String) -> Unit {
 fn fb286_lock_json(core : ClientCore) -> base_codec::Json {
   let topic = protocol::Topic::{ name: "lock", params: [("workspace", base_codec::json_str(LW_WS))] }
   match core.evaluate_lock_topic(900L, topic) {
-    Some(protocol::CoreEvent::Value(_, j, _)) => j
-    _ => panic("evaluate_lock_topic did not return Value")
+    Some(protocol::CoreEvent::View(_, v)) => protocol::view_as_json(v)
+    _ => panic("evaluate_lock_topic did not return View")
   }
 }
 

@@ -620,3 +620,8 @@ pub fn passwords_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedPassw
 pub fn vaults_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedVaultsView] {
   if view_said("vaults", v) is Some(core_bus::TypedView::Vaults(x)) { Some(x) } else { None }
 }
+
+/// A workspace's safe-mode lock view (`lock`, sensitive) from the native bus or JSON wire/fixture.
+pub fn lock_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedLockView] {
+  if view_said("lock", v) is Some(core_bus::TypedView::Lock(x)) { Some(x) } else { None }
+}

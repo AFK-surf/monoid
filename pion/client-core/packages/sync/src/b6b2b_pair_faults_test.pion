@@ -1,3 +1,4 @@
+import "core_bus"
 import "base_codec"
 import "i18n"
 import "pair"
@@ -231,7 +232,7 @@ test "b6b2b pair: only a wrong code consumes a try and a pending biometric promp
     let error = base_codec::json_get(pt_or_null(frame), "error").unwrap_or(base_codec::json_null())
     lw_must(proto_str(error, "message") == Some(expected), "the correct retry reason reaches the new device")
     lw_must(pt_code(w.trusted) == code && w.t_cloud.asked.length() == 0, "no lock write and the original code stays valid")
-    let pair = w.fresh.personal_pair_state().unwrap_or(base_codec::json_null())
+    let pair = match w.fresh.personal_pair_state() { Some(tp) => w.fresh.adb_personal_pair_json(tp); None => base_codec::json_null() }
     lw_must(pt_js(pair, "left") == pair::pair_tries().to_string(), "biometric cancellation does not consume a code attempt")
   }
   trusted_host.refuse = None
@@ -242,7 +243,7 @@ test "b6b2b pair: only a wrong code consumes a try and a pending biometric promp
     w.rt.advance(PAIR_ASK_BEAT_MS)
     pt_settle(w.rt)
   }
-  let checking = w.fresh.personal_pair_state().unwrap_or(base_codec::json_null())
+  let checking = match w.fresh.personal_pair_state() { Some(tp) => w.fresh.adb_personal_pair_json(tp); None => base_codec::json_null() }
   lw_must(pt_answer(w.fresh, 964).is_none() && pair_jstr(checking, "state") == Some("checking"), "the call remains open during the 40-second prompt")
   lw_must(pair_jstr(checking, "checkingText") == Some(i18n::tr(w.fresh.lang, "core-misc.lock.pairConfirming")), "the waiting page says the person is being asked")
   lw_must(w.t_cloud.waiting() == 0 && trusted_host.unseal_held.length() == 1, "the waiting prompt sends no signed entry")

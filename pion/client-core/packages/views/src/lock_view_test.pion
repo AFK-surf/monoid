@@ -175,20 +175,24 @@ fn assert_unified_copy(j : base_codec::Json) -> Unit {
   assert(!s.contains("共享调试"))
 }
 
-fn assert_law_b(v : SafeModeView) -> Unit {
-  if v.locked && !v.me.confirmed {
-    let has_way = v.me.waiting ||
-    v.me.forget_text.is_some() ||
-    v.me.restart_text.is_some() ||
-    v.me.out_text.is_some() ||
-    v.me.needs_app_text.is_some() ||
-    v.me.rebound_text.is_some()
+fn assert_law_b(v : core_bus::TypedLockView) -> Unit {
+  let me = v.me.unwrap_or(core_bus::TypedLockMe::empty())
+  if v.locked && !me.confirmed {
+    let has_way = me.waiting ||
+    me.forget_text.is_some() ||
+    me.restart_text.is_some() ||
+    me.out_text.is_some() ||
+    me.needs_app_text.is_some() ||
+    me.rebound_text.is_some()
     assert(has_way)
   }
-  if v.locked && v.me.confirmed && v.can_sign && !v.signs {
-    assert(v.me.unsigned || v.me.confirm_text.is_some())
+  if v.locked && me.confirmed && v.can_sign && !v.signs {
+    assert(me.unsigned == Some(true) || me.confirm_text.is_some())
   }
-  assert_unified_copy(v.to_json())
+  assert_unified_copy(match base_codec::json_parse(core_bus::view_text(core_bus::TypedView::Lock(v)).1) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic(e)
+  })
 }
 
 test "active chain + fork choice (ASIDE_MOST), prev!=head refusal, and again_of AGAIN_MOST cap" {
@@ -479,31 +483,31 @@ test "R2 parity: unified safe mode routes unconfirmed devices to recovery" {
 
   // 1. Confirmed signing owner device
   let v1 = project_safe_mode(Some(eff), base_input("u-owner", "owner", owner_dev, "app", Some(lock_key_id_of_seed(owner_seed)), "member", false, false))
-  assert(v1.locked && v1.me.confirmed && v1.signs)
+  assert(v1.locked && v1.me.unwrap_or(core_bus::TypedLockMe::empty()).confirmed && v1.signs)
   assert(v1.root_text.is_none())
   assert_law_b(v1)
   // 2. Confirmed app device with unsaid signer -> Law B & Law C require matching confirmText ("验证")
   let v2 = project_safe_mode(Some(eff), base_input("u-owner", "owner", owner_dev, "app", Some(lock_key_id_of_seed(owner_seed)), "member", true, false))
-  assert(v2.me.confirmed && !v2.signs && v2.me.confirm_text.is_some())
+  assert(v2.me.unwrap_or(core_bus::TypedLockMe::empty()).confirmed && !v2.signs && v2.me.unwrap_or(core_bus::TypedLockMe::empty()).confirm_text.is_some())
   assert_law_b(v2)
   // 3. Unconfirmed device -> waiting, and vaults has no dead-end stateText (Law C)
   let v3 = project_safe_mode(Some(eff), base_input("u-member", "member", hex_id(77), "app", None, "outside", false, false))
-  assert(!v3.me.confirmed && v3.me.waiting)
+  assert(!v3.me.unwrap_or(core_bus::TypedLockMe::empty()).confirmed && v3.me.unwrap_or(core_bus::TypedLockMe::empty()).waiting)
   assert_law_b(v3)
   // 4. Replaced personal lock -> forgetText offered
   let v4 = project_safe_mode(Some(eff), base_input("u-owner", "owner", owner_dev, "app", None, "replaced", false, false))
-  assert(!v4.me.confirmed && v4.me.waiting && v4.me.forget_text.is_some())
+  assert(!v4.me.unwrap_or(core_bus::TypedLockMe::empty()).confirmed && v4.me.unwrap_or(core_bus::TypedLockMe::empty()).waiting && v4.me.unwrap_or(core_bus::TypedLockMe::empty()).forget_text.is_some())
   assert_law_b(v4)
 
   // 5. Rebound while workspace binds old lock -> reboundText naming admins
   let v5 = project_safe_mode(Some(eff), base_input("u-member", "member", hex_id(78), "app", None, "rebound", false, false))
-  assert(!v5.me.confirmed && v5.me.waiting && v5.me.rebound_text.is_some())
+  assert(!v5.me.unwrap_or(core_bus::TypedLockMe::empty()).confirmed && v5.me.unwrap_or(core_bus::TypedLockMe::empty()).waiting && v5.me.unwrap_or(core_bus::TypedLockMe::empty()).rebound_text.is_some())
   assert_law_b(v5)
 
   // 6. Removed non-member, who took them out and when not known here -> waits and asks by hand (`lock.ts` says
   // `outText` only with both)
   let v6 = project_safe_mode(Some(eff), base_input("u-removed", "member", hex_id(79), "app", None, "none", false, false))
-  assert(!v6.me.confirmed && v6.me.waiting && v6.me.out_text.is_none())
+  assert(!v6.me.unwrap_or(core_bus::TypedLockMe::empty()).confirmed && v6.me.unwrap_or(core_bus::TypedLockMe::empty()).waiting && v6.me.unwrap_or(core_bus::TypedLockMe::empty()).out_text.is_none())
   assert_law_b(v6)
 
   // 7. Web device whose person has no app -> needsAppText, waiting == false
@@ -526,12 +530,12 @@ test "R2 parity: unified safe mode routes unconfirmed devices to recovery" {
     Err(m) => panic(m)
   }
   let v7 = project_safe_mode(Some(eff_web), base_input("u-webonly", "member", hex_id(80), "web", None, "none", false, false))
-  assert(!v7.me.confirmed && !v7.me.waiting && v7.me.needs_app_text.is_some())
+  assert(!v7.me.unwrap_or(core_bus::TypedLockMe::empty()).confirmed && !v7.me.unwrap_or(core_bus::TypedLockMe::empty()).waiting && v7.me.unwrap_or(core_bus::TypedLockMe::empty()).needs_app_text.is_some())
   assert_law_b(v7)
 
   // 8. No trusted device answered -> restartText ("我的其它设备都不在了")
   let v8 = project_safe_mode(Some(eff), base_input("u-member", "member", hex_id(81), "app", None, "outside", false, true))
-  assert(!v8.me.confirmed && v8.me.restart_text.is_some())
+  assert(!v8.me.unwrap_or(core_bus::TypedLockMe::empty()).confirmed && v8.me.unwrap_or(core_bus::TypedLockMe::empty()).restart_text.is_some())
   assert_law_b(v8)
 
   // 9. Non-root owner of moved workspace -> rootText naming root & `stillfail lock reset`

@@ -7,6 +7,7 @@ import "form"
 import "protocol"
 import "sql"
 import "store"
+import "views"
 
 fn lb_must(ok : Bool, what : String) -> Unit {
   if !ok {
@@ -130,8 +131,8 @@ test "lock topic: no monoidHint of a workspace never switched, whatever its peop
 
 test "lock topic: monoidHint is each workspace's own" {
   let hint = fn(core : ClientCore, ws : String) -> Bool {
-    let v = core.brands_in_lock_view(ws, base_codec::json_obj([("locked", base_codec::json_bool(true))]))
-    base_codec::json_get(v, "monoidHint").is_some()
+    let v = core.brands_in_lock_view(ws, core_bus::TypedLockView::{ ..core.safe_mode_view_for(ws), locked: true })
+    v.monoid_hint.is_some()
   }
   let slot = fn(of : ClientCore) -> WorkspaceLockSlot {
     WorkspaceLockSlot::{ ..empty_lock_slot(), lock_kept_entries: of.lock_kept_entries, lock_effective: of.lock_effective }
@@ -149,4 +150,16 @@ test "lock topic: monoidHint is never said on monoid" {
   core.cloud_origin = "https://app.monoid.build"
   let said = lb_view(core)
   lb_must(!said.contains("monoidHint"), "on monoid: " + said)
+}
+
+test "lock topic: moved non-on effective lock omits legacyOrigin" {
+  let core = lb_core(LB_OLD, ["still.fail 桌面版 · Mac"])
+  let base = core_bus::TypedLockView::{ ..core.safe_mode_view_for(LW_WS), locked: true, owner: true, signs: true }
+  lb_must(core.brands_in_lock_view(LW_WS, base).legacy_origin == Some(LB_OLD), "unmoved legacy origin must be surfaced")
+  match core.lock_effective {
+    Some(ef) => core.lock_effective = Some(views::EffectiveLockState::{ ..ef, moved: true, on: "off" })
+    None => panic("missing effective lock")
+  }
+  let moved_off = core.brands_in_lock_view(LW_WS, base)
+  lb_must(moved_off.legacy_origin.is_none(), "moved non-on effective lock must omit legacyOrigin")
 }
