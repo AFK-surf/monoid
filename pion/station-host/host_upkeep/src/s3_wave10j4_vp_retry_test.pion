@@ -124,12 +124,10 @@ test "s3_wave10j4: non-sweep contended retry keeps verified_packs and clears vp.
   for h in new_files.keys() { next_files.set(h, new_files[h]) }
   let next_head = w8b_make_head(10L, next_files, [S3_BATCH])
   let mut injected = false
-  let mut in_retry = false
+  let mut rebase_opens = 0
   let mut reopen_calls = 0
   let mut retry_pack_gets = 0
   let mut saw_step_armed = false
-  let mut saw_vp_kept = false
-  let mut saw_step_cleared = false
   let mut markers : Array[(String, String)] = []
   let tracked_keys = fx.bundle_keys
   let tracked_locs = fx.pack_locs
@@ -145,7 +143,7 @@ test "s3_wave10j4: non-sweep contended retry keeps verified_packs and clears vp.
       let other = w10j4_open(plain_client, pin_ref)
       markers = w8d_mutate_buckets(other, ["B0", "B1", "B2"], "w10j4-stale", 1700000001000L)
     }
-    if in_retry && method == "GET" && w10j4_is_tracked_pack(key, tracked_keys) {
+    if injected && method == "GET" && w10j4_is_tracked_pack(key, tracked_keys) {
       retry_pack_gets += 1
     }
     base_send(method, url, h, body)
@@ -154,16 +152,11 @@ test "s3_wave10j4: non-sweep contended retry keeps verified_packs and clears vp.
   let ss = S3StepStats::new()
   let fence_key = catalog_fence_key(rig.target, "w1", ORIGIN)
   let open_cat = fn() -> Result[Catalog, String] {
-    if injected && !in_retry && w10j6b_in_commit_lock(fence_key) { reopen_calls += 1 }
+    if injected && w10j6b_in_commit_lock(fence_key) { reopen_calls += 1 }
     Ok(w10j4_open(level.client, pin_ref))
   }
   let open_plan = fn() -> Result[LiveInit, String] {
-    if injected && !in_retry {
-      in_retry = true
-      saw_vp_kept = true
-      for loc in tracked_locs { if !vp.packs.contains(loc) { saw_vp_kept = false } }
-      saw_step_cleared = vp.step.pin == ""
-    }
+    if injected { rebase_opens += 1 }
     live_open_init(level, "w1", ORIGIN, open_cat, None)
   }
   let got = live_publish(
@@ -178,11 +171,11 @@ test "s3_wave10j4: non-sweep contended retry keeps verified_packs and clears vp.
     open_plan=Some(open_plan),
   )
   debug_assert(got == Ok(0), "non-sweep contended retry must succeed Ok(0)")
-  debug_assert(injected, "contention injected")
-  debug_assert(reopen_calls == 0, "rounds 1..8 must bail without live_reopen_contended, got " + reopen_calls.to_string())
+  debug_assert(injected && rebase_opens >= 1, "contention injected and rebase reopened catalog, rebase_opens=" + rebase_opens.to_string())
+  debug_assert(reopen_calls == 0, "must converge via unlocked rebase without live_reopen_contended, got " + reopen_calls.to_string())
   debug_assert(ss.commit_retries == 0, "unlocked rebase must converge with 0 full retries, got " + ss.commit_retries.to_string())
   debug_assert(ss.vp_clear_reason == "", "expected empty vp_clear_reason, got " + ss.vp_clear_reason)
-  debug_assert(saw_vp_kept || vp.packs.length() >= tracked_locs.length(), "all pre-warmed verified_packs entries must survive rebase")
+  debug_assert(vp.packs.length() >= tracked_locs.length(), "all pre-warmed verified_packs entries must survive rebase")
   debug_assert(saw_step_armed, "vp.step must be armed before Phase 2")
   debug_assert(retry_pack_gets == 0, "rebase must not re-GET verified bundle packs, got " + retry_pack_gets.to_string())
   for loc in tracked_locs { debug_assert(vp.packs.contains(loc), "vp still holds " + loc) }

@@ -83,7 +83,7 @@ fn LiveView::publish(self : LiveView, heads : Map[String,LiveHead], head : stati
   }
   let chunks : Map[String,Bool] = Map::new()
   match head.transcript_files { Some(tf) => { for hash in tf.keys() { chunks.set(hash,true) } }; None => () }
-  kept.set(gen,LiveHead::{has_file_meta:true,head:head,meta:meta,key:key,legacy:false,digest:"",logs:logs,chunks:chunks,manifests:Map::new()})
+  kept.set(gen,LiveHead::{has_file_meta:true,head:head,meta:meta,key:key,legacy:false,digest:host_shim::sha256_hex(bytes),logs:logs,chunks:chunks,manifests:Map::new()})
   let kept_objects = live_head_objects(kept)?
   for path in cat.previous { if prior_objects.contains(path) || kept_objects.contains(path) { return Err(catalog_bad) } }
   for path in cat.retired.keys() { if kept_objects.contains(path) { return Err(catalog_bad) } }

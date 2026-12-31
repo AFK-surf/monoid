@@ -91,7 +91,7 @@ fn live_post_head_finish(
   now_mono_ms : () -> Int64,
 ) -> Unit {
   if record {
-    live_record_committed_packs(verified_packs, adopted_bundles, target, ws, origin, sweep_seq, sweep_skip, now_mono_ms)
+    live_record_committed_packs(verified_packs, adopted_bundles, sweep_skip, now_mono_ms)
     live_update_step_reuse(verified_packs, plan, inv.present, cat, contended, obj_swept, keep_step, now_mono_ms)
   }
   for hash in inv.present.keys() { if !cat.released.contains("c:" + hash) { proven.set(hash, true) } }

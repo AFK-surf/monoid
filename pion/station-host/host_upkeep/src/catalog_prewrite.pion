@@ -463,6 +463,7 @@ fn catalog_prewrite_split_page(
   clear_on_split : Bool = true,
   leaf_cache_root : String = "",
   should_abort : () -> Bool = fn() { false },
+  on_leaf_put : () -> Unit = fn() {},
 ) -> Result[Unit, String] {
   if rows.length() == 0 { return Ok(()) }
   if !oversized && catalog_leaf_fits(rows) {
@@ -477,6 +478,7 @@ fn catalog_prewrite_split_page(
       let path = base + "/idx/" + hash + ".enc"
       track_path(path)
       let _ = catalog_prewrite_upload_tracked(sink, client, path, body)?
+      on_leaf_put()
       if leaf_cache_root != "" { catalog_leaf_cache_put(leaf_cache_root, catalog_leaf_cache_key(client.target, path), body) }
       children.push((prefix, hash))
       paths.push(path)
@@ -502,7 +504,7 @@ fn catalog_prewrite_split_page(
       sink, client, key, ws, origin, base, p, child, unchanged,
       track_path, stop, stopped_err, before_put, children, paths,
       clear_on_split=true, leaf_cache_root=leaf_cache_root,
-      should_abort=should_abort,
+      should_abort=should_abort, on_leaf_put=on_leaf_put,
     )?
   }
   Ok(())
@@ -520,6 +522,7 @@ fn Catalog::prewrite_dirty_leaves(
   on_abort_err : (String) -> Unit = fn(_) {},
   should_abort : () -> Bool = fn() { false },
   reuse_leaves : Option[Map[String, PrewrittenLeaf]] = None,
+  on_leaf_put : () -> Unit = fn() {},
 ) -> Result[Map[String, PrewrittenLeaf], String] {
   let out : Map[String, PrewrittenLeaf] = Map::new()
   let dirty_prefixes = self.dirty.keys()
@@ -556,7 +559,7 @@ fn Catalog::prewrite_dirty_leaves(
       self.sink, self.client, self.key, self.ws, self.origin, self.base, p, src, false,
       track_path, stop, stopped_err, before_put, children, paths,
       clear_on_split=false, leaf_cache_root=self.leaf_cache_root,
-      should_abort=should_abort,
+      should_abort=should_abort, on_leaf_put=on_leaf_put,
     )
     match res {
       Ok(_) => {

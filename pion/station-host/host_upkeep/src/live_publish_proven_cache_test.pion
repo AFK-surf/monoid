@@ -556,6 +556,7 @@ test "LiveVerifiedPacks fail-closed invalidation matrix, partial-cache sweep, an
       let seed_entries : Map[String, Bool] = if case_i == 0 { p0_entries.copy() } else { let m : Map[String, Bool] = Map::new(); m.set("b:s:unused", true); m }
       sw_vp.clear()
       sw_vp.prepare(catalog_sweep_seq(rig.target, "w1", ORIGIN))
+      sw_vp.step.pin = "armed-sw-" + case_i.to_string()
       debug_assert(sw_vp.record(seed_loc, seed_entries, 1000L), "pre-seeded sweep loc")
       sw_opens = 0; pack_gets = 0; sweep_on_second = true; did_sweep = false; newer_flag = false; saw_cleared = false; sw_seen_pre = false; sw_not_replayed = false
       let sw_res = live_publish(sw_level, rig.root, test_head((13 + case_i).to_int64(), [b0], packs.files.copy()), open_sw, lpv_sources(packs.paths), fn(_) {}, false, fn(_) {}, None, "", fn(_) {}, step_ms=0L, has_newer_head=fn() { newer_flag }, verified_packs=Some(sw_vp), now_mono_ms=fn() { 1000L })
@@ -741,7 +742,7 @@ test "P2-2: LiveVerifiedPacks skips b:r: entries and enforces max_entries withou
   let snap = LiveSnapshot::{ cat: cat2, view: view, mod_seq: 0, level: rig.level, ws: "w1", origin: ORIGIN, open_catalog: fn() { Ok(rig.open()) }, open_plan: None }
   let vp = LiveVerifiedPacks::new()
   vp.prepare(catalog_sweep_seq(rig.target, "w1", ORIGIN))
-  debug_assert(live_ok(live_verify_pack_cached(snap, loc, [s_h], LiveInvState::new(), Some(vp), vp.sweep_seq, fn() { 100L })) == 1, "cached mixed pack")
+  debug_assert(live_ok(live_verify_pack_cached(snap, loc, [s_h], LiveInvState::new(), Some(vp), fn() { 100L })) == 1, "cached mixed pack")
   debug_assert(vp.packs[loc].entries.contains("b:s:" + s_h) && !vp.packs[loc].entries.contains("b:r:" + r_h) && vp.total_entries == 1, "only b:s: stored and counted")
 
   // max_entries refuses new pack while unexpired, evicts expired pack once TTL passes, and never livelocks when full.

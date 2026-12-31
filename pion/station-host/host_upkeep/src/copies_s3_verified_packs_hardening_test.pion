@@ -463,7 +463,7 @@ test "verified_packs R5: lock-busy ordering, cancel preserves disk, post-evict r
   st4.verified_packs.clear_disk_unlocked()
   debug_assert(!vp_pending_has(rig.root, rel) && station_sys::entry_info(path).kind == 0, "unlocked retry drained pending clear & deleted disk")
 
-  // (5) Live sweep bump during live_publish triggers PlanRetry/Retry(true) and deletes disk file.
+  // (5) Live sweep bump during live_publish triggers PlanRetry/Retry(true), clears vp.step, and retains vp.packs and disk file.
   let b0 = rig.write_batch(1L, 1L, "r5-b0", 256)
   let files : Map[String, Int64] = Map::new()
   let paths : Map[String, String] = Map::new()

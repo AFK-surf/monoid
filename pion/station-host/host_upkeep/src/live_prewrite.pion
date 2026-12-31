@@ -255,7 +255,7 @@ fn live_prewrite_pass(
   let leaf_gets0 = snap.last_stats.leaf_gets
   let mut t_phase0 = clock_monotonic_us() / 1000L
   let mut pw_phase = 0
-  let mut paths_before_leaves = 0
+  let mut actual_leaf_puts = 0
   let mut leaves_started = false
   let flush_phase = fn() -> Unit {
     if pw_phase == 0 { return }
@@ -371,7 +371,7 @@ fn live_prewrite_pass(
       }
       kept.set(gen, LiveHead::{
         has_file_meta: true, head: pub_head, meta: pub_meta, key: cand_key,
-        legacy: false, digest: "", logs: logs, chunks: chunks, manifests: Map::new(),
+        legacy: false, digest: computed_sha, logs: logs, chunks: chunks, manifests: Map::new(),
       })
       let kept_objects = live_head_objects(kept)?
       let mut bad_obj = prior_objects.contains(cand_key) || prev_set.contains(cand_key) || snap.retired.contains(cand_key)
@@ -462,7 +462,6 @@ fn live_prewrite_pass(
     flush_phase()
     if pw.put_err.is_none() {
       pw_phase = 3
-      paths_before_leaves = pw.all_paths.length()
       leaves_started = true
       let mut early_stopped = false
       let check_abort = fn() -> Bool {
@@ -476,6 +475,7 @@ fn live_prewrite_pass(
         on_abort_err=fn(e : String) { if pw.put_err.is_none() { pw.put_err = Some(e) } },
         should_abort=check_abort,
         reuse_leaves=reuse_leaves,
+        on_leaf_put=fn() { actual_leaf_puts += 1 },
       )?
       pw.leaves = leaves
       if early_stopped { pw.aborted = true }
@@ -527,8 +527,7 @@ fn live_prewrite_pass(
     if dg > 0 { ss.pw_leaf_gets += dg }
     if leaves_started {
       ss.pw_dirty_pages += pw.leaves.length()
-      let dp = pw.all_paths.length() - paths_before_leaves
-      if dp > 0 { ss.pw_leaf_puts += dp }
+      if actual_leaf_puts > 0 { ss.pw_leaf_puts += actual_leaf_puts }
     }
   }
   match step_res {
@@ -620,23 +619,50 @@ fn live_delete_prewritten_best_effort(
     if p != "" && !seen.contains(p) { seen.set(p, true); unique.push(p) }
   }
   if unique.length() == 0 { return }
+  let stopped = host_runtime::cancelled(level.stop)
+  let abort_opt = if stopped { level.client.abort_send } else { None }
   match open_cat_opt {
     Some(cat) if cat.sink.kind == station_replica::ReplicaSinkKind::CloudBroker => {
+      let fence = match abort_opt {
+        Some(ab) => {
+          let cc = station_replica::S3Client::new(level.client.target, level.client.now_ms, ab, abort_send=Some(ab))
+          match station_replica::sink_for_target(level.client.target, cc, cc.now_ms, ab, abort_send=None, pace=None) {
+            Ok(cs) => match station_replica::S3Fence::from_sink(cs, cat.ws, cat.origin, ca_nonce) {
+              Ok(f) => f
+              Err(_) => cat.fence
+            }
+            Err(_) => cat.fence
+          }
+        }
+        None => cat.fence
+      }
       let mut cleaned = false
       if let Some(s) = cat.state {
-        if let Ok(res) = cat.fence.delete_retired(s, unique) {
+        if let Ok(res) = fence.delete_retired(s, unique) {
           if catalog_broker_delete_ok(unique, res).is_ok() { cleaned = true }
         }
       }
       if !cleaned {
-        if let Ok(Some(fresh)) = cat.fence.read(None, fn(_) { Ok(()) }) {
-          if let Ok(res) = cat.fence.delete_retired(fresh, unique) {
+        if let Ok(Some(fresh)) = fence.read(None, fn(_) { Ok(()) }) {
+          if let Ok(res) = fence.delete_retired(fresh, unique) {
             let _ = catalog_broker_delete_ok(unique, res)
           }
         }
       }
     }
-    Some(cat) => { let _ = ca_delete_objects_strict(cat.client, unique) }
-    None => { let _ = ca_delete_objects_strict(level.client, unique) }
+    Some(cat) => {
+      let del_client = match abort_opt {
+        Some(ab) => station_replica::S3Client::new(level.client.target, level.client.now_ms, ab, abort_send=Some(ab))
+        None => cat.client
+      }
+      let _ = ca_delete_objects_strict(del_client, unique)
+    }
+    None => {
+      let del_client = match abort_opt {
+        Some(ab) => station_replica::S3Client::new(level.client.target, level.client.now_ms, ab, abort_send=Some(ab))
+        None => level.client
+      }
+      let _ = ca_delete_objects_strict(del_client, unique)
+    }
   }
 }

@@ -385,7 +385,7 @@ fn live_inventory_verified_inner(
       return Err(LIVE_STEP_YIELDED)
     }
     let hashes = groups[locator]
-    match live_verify_pack_cached(snap, locator, hashes, st, verified_packs, init_sweep_seq, now_mono_ms) {
+    match live_verify_pack_cached(snap, locator, hashes, st, verified_packs, now_mono_ms) {
       Ok(added) => {
         packs_added += added
         if added > 0 {

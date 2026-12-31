@@ -35,7 +35,8 @@ test "s3_wave10c_contended: P1-1 prewrite prefetches z: leaves for zero retry an
   let base_send = rig.bucket.send(rig.target.bucket)
   let target = rig.target
   let plain_level = lpu_level(target, base_send)
-  let open_cat = fn() { lpu_open(plain_level.client) }
+  let pin_ref : Array[Option[station_replica::FencePin]] = [None]
+  let open_cat = fn() { w10j4_open(plain_level.client, pin_ref) }
   let (cas_files, all_chunks, pages_n) = w10c_seed_split_catalog(rig, plain_level, open_cat, 6, 3, 50)
   debug_assert(pages_n >= 48, "expected >=48 split pages, got " + pages_n.to_string())
 
@@ -84,13 +85,32 @@ test "s3_wave10c_contended: P1-1 prewrite prefetches z: leaves for zero retry an
         z_avoid.push("p:" + p)
       }
       let safe_xk = w10c_pick_disjoint_x_key(cat_now, z_avoid)
-      side_root_pending = w10c_commit_x_marker(target, base_send, safe_xk, xval, 1700000010000L)
+      let side_client = station_replica::S3Client::new(target, fn() { 1700000010000L }, base_send)
+      let side = with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+        let sc = w10j4_open(side_client, pin_ref)
+        sc.set(safe_xk, Some(xval))?
+        sc.commit([], 1700000010000L)
+      }, try_only=true, op="w10c_r2_side")
+      debug_assert(side.is_ok(), "disjoint concurrent x: commit succeeded")
+      side_root_pending = w8b_current_root_id(side_client, "w1", ORIGIN)
       known_roots.set(side_root_pending, true)
     }
     resp
   })
-  debug_assert(live_ok(lpu_publish(level, rig, next_head)) == 0, "P1-1 publish succeeds")
+  let retries : Array[String] = []
+  let got = live_publish(
+    level, rig.root, next_head, fn() { Ok(w10j4_open(level.client, pin_ref)) },
+    fn(hs) {
+      let out : Map[String, String] = Map::new()
+      for h in hs { if rig.paths.contains(h) { out.set(h, rig.paths[h]) } }
+      Ok(out)
+    },
+    fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    on_retry=fn(r, _, _) { retries.push(r) },
+  )
+  debug_assert(live_ok(got) == 0, "P1-1 publish succeeds")
   debug_assert(injected && side_root_pending != "", "P1-1 side commit injected on first prewrite /idx/ PUT")
+  debug_assert(retries.length() == 0, "P1-1 expected 0 full live_retry (unlocked rebase converged), got " + retries.join(","))
   debug_assert(lock_entries == 0, "P1-1 expected 0 locked commit fence GETs (unlocked rebase converged), got " + lock_entries.to_string())
   debug_assert(locked_non_root_gets == 0, "P1-1 expected 0 locked non-root /idx/ GETs, got " + locked_non_root_gets.to_string())
   lpu_verify_all(plain_level.client, next_head)
@@ -104,7 +124,8 @@ test "s3_wave10c_contended: P1-2A step 2 existing entries perform zero locked id
   let base_send = rig.bucket.send(rig.target.bucket)
   let target = rig.target
   let plain_level = lpu_level(target, base_send)
-  let open_cat = fn() { lpu_open(plain_level.client) }
+  let pin_ref : Array[Option[station_replica::FencePin]] = [None]
+  let open_cat = fn() { w10j4_open(plain_level.client, pin_ref) }
   let (cas_files, all_chunks, pages_n) = w10c_seed_split_catalog(rig, plain_level, open_cat, 6, 3, 50)
   debug_assert(pages_n >= 48, "expected >=48 split pages, got " + pages_n.to_string())
 
@@ -153,7 +174,14 @@ test "s3_wave10c_contended: P1-2A step 2 existing entries perform zero locked id
       for h in added.keys() { avoid.push("c:" + h); avoid.push("f:" + h) }
       for p in step2_cas_paths { avoid.push("z:" + p); avoid.push("p:" + p) }
       let safe_xk = w10c_pick_disjoint_x_key(cat_now, avoid)
-      let sr = w10c_commit_x_marker(target, base_send, safe_xk, crypto::sha256_hex("w10c-p12a-x".to_bytes()), 1700000011000L)
+      let side_client = station_replica::S3Client::new(target, fn() { 1700000011000L }, base_send)
+      let side = with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+        let sc = w10j4_open(side_client, pin_ref)
+        sc.set(safe_xk, Some(crypto::sha256_hex("w10c-p12a-x".to_bytes())))?
+        sc.commit([], 1700000011000L)
+      }, try_only=true, op="w10c_r2_side")
+      debug_assert(side.is_ok(), "disjoint concurrent x: commit succeeded")
+      let sr = w8b_current_root_id(side_client, "w1", ORIGIN)
       known_roots.set(sr, true)
     }
     if step2_injected && !step2_done && locked && method == "PUT" && named.ends_with("/fence.enc") {
@@ -161,8 +189,9 @@ test "s3_wave10c_contended: P1-2A step 2 existing entries perform zero locked id
     }
     resp
   })
+  let retries_a : Array[String] = []
   let res = live_publish(
-    level, rig.root, next_head, fn() { Ok(lpu_open(level.client)) },
+    level, rig.root, next_head, fn() { Ok(w10j4_open(level.client, pin_ref)) },
     fn(hashes) {
       let found : Map[String, String] = Map::new()
       for h in hashes { if rig.paths.contains(h) { found.set(h, rig.paths[h]) } }
@@ -170,9 +199,11 @@ test "s3_wave10c_contended: P1-2A step 2 existing entries perform zero locked id
     },
     fn(_) { () }, false, fn(_) { () }, None, "", fn(_) { () },
     step_ms=0L, step_staged=1L,
+    on_retry=fn(r, _, _) { retries_a.push(r) },
   )
   debug_assert(live_ok(res) == 0, "P1-2A stepped publish succeeds")
   debug_assert(step1_committed && step2_injected && step2_done && cas_puts >= 2, "P1-2A exercised step 2 contention")
+  debug_assert(retries_a.length() == 0, "P1-2A expected 0 full live_retry (unlocked rebase converged), got " + retries_a.join(","))
   debug_assert(step2_lock_entries == 0, "P1-2A expected 0 step-2 locked commit fence GETs, got " + step2_lock_entries.to_string())
   debug_assert(step2_locked_non_root_gets == 0, "P1-2A expected 0 step-2 locked non-root /idx/ GETs, got " + step2_locked_non_root_gets.to_string())
   lpu_verify_all(plain_level.client, next_head)
@@ -187,7 +218,8 @@ test "s3_wave10c_contended: P1-2B P0-2 safety net skips unchanged broken previou
   let base_send = rig.bucket.send(rig.target.bucket)
   let target = rig.target
   let plain_level = lpu_level(target, base_send)
-  let open_cat = fn() { lpu_open(plain_level.client) }
+  let pin_ref : Array[Option[station_replica::FencePin]] = [None]
+  let open_cat = fn() { w10j4_open(plain_level.client, pin_ref) }
   let (cas_files, all_chunks, pages_n) = w10c_seed_split_catalog(rig, plain_level, open_cat, 6, 3, 50)
   debug_assert(pages_n >= 48, "expected >=48 split pages")
   let mut broken_h = ""
@@ -234,13 +266,31 @@ test "s3_wave10c_contended: P1-2B P0-2 safety net skips unchanged broken previou
       for h in all_chunks.keys() { z_avoid.push("c:" + h); z_avoid.push("f:" + h); z_avoid.push("b:s:" + h) }
       for p in cas_paths { z_avoid.push("z:" + p); z_avoid.push("p:" + p) }
       let safe_xk = w10c_pick_disjoint_x_key(open_cat(), z_avoid)
-      let sr = w10c_commit_x_marker(target, base_send, safe_xk, crypto::sha256_hex("w10c-p12b-x".to_bytes()), 1700000012000L)
+      let side_client = station_replica::S3Client::new(target, fn() { 1700000012000L }, base_send)
+      let side = with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+        let sc = w10j4_open(side_client, pin_ref)
+        sc.set(safe_xk, Some(crypto::sha256_hex("w10c-p12b-x".to_bytes())))?
+        sc.commit([], 1700000012000L)
+      }, try_only=true, op="w10c_r2_side")
+      debug_assert(side.is_ok(), "disjoint concurrent x: commit succeeded")
+      let sr = w8b_current_root_id(side_client, "w1", ORIGIN)
       known_roots.set(sr, true)
     }
     resp
   })
-  let pub_res = live_ok(lpu_publish(level, rig, next_head))
+  let retries_b : Array[String] = []
+  let pub_res = live_ok(live_publish(
+    level, rig.root, next_head, fn() { Ok(w10j4_open(level.client, pin_ref)) },
+    fn(hs) {
+      let out : Map[String, String] = Map::new()
+      for h in hs { if rig.paths.contains(h) { out.set(h, rig.paths[h]) } }
+      Ok(out)
+    },
+    fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    on_retry=fn(r, _, _) { retries_b.push(r) },
+  ))
   debug_assert(pub_res == 1, "P1-2B skip publish reports 1 broken missing attachment, got " + pub_res.to_string())
+  debug_assert(retries_b.length() == 0, "P1-2B skip expected 0 full live_retry, got " + retries_b.join(","))
   debug_assert(injected && prewrite_started && lock_entries == 0, "P1-2B skip expected 0 locked commit fence GETs, got " + lock_entries.to_string())
   debug_assert(locked_non_root_gets == 0, "P1-2B skip expected 0 locked non-root /idx/ GETs, got " + locked_non_root_gets.to_string())
   brd_rm_rf(rig.root)

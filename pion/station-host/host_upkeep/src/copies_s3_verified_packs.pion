@@ -465,7 +465,6 @@ fn s3_verified_packs_hydrate(
   }
   let key = base_codec::hex_decode(target.encryption_key).unwrap_or(Bytes::new(0))
   if key.length() != 32 { vp.hydrated = true; return }
-  let seq_before = catalog_sweep_seq(target, ws, origin)
   let raw = match station_sys::read_file_under_nofollow_capped(real, rel, S3_VERIFIED_PACKS_FILE_MAX.to_int64()) {
     Ok(b) => { vp.disk_state = VerifiedPacksDiskState::Present; b }
     Err(-2) => { vp.disk_state = VerifiedPacksDiskState::Absent; vp.hydrated = true; return }
