@@ -450,6 +450,7 @@ fn handoff_connect_alloc_synthetic_deferred_id_in_tx(
   t : sql_db::Db, tid : Int64, n : Int64, base_fid : String, raw_url : String, in_name : String, in_size : Int64,
 ) -> Result[String, sql_db::SqlError] {
   if base_fid == "" { return Ok("") }
+  let eff_base = if raw_url != "" && base_fid.starts_with("url:") { "url:" + raw_url } else { base_fid }
   let tid_j = sql_db::int64_to_json(tid)
   let cand_ok = fn(cand : String) -> Result[Bool, sql_db::SqlError] {
     for xr in t.all("SELECT n, url, name, size FROM deferred_files WHERE thread=?1 AND file_id=?2", [tid_j, base_codec::json_str(cand)])? {
@@ -461,14 +462,14 @@ fn handoff_connect_alloc_synthetic_deferred_id_in_tx(
     }
     Ok(true)
   }
-  if cand_ok(base_fid)? { return Ok(base_fid) }
+  if cand_ok(eff_base)? { return Ok(eff_base) }
   let mut k = 1L
   while true {
-    let cand = base_fid + "#" + k.to_string()
+    let cand = eff_base + "#" + k.to_string()
     if cand_ok(cand)? { return Ok(cand) }
     k = k + 1L
   }
-  Ok(base_fid)
+  Ok(eff_base)
 }
 
 fn handoff_connect_specialize_deferred_placeholder_in_tx(
@@ -501,14 +502,17 @@ fn handoff_connect_specialize_deferred_placeholder_in_tx(
 
 fn handoff_connect_find_compatible_deferred_id_in_tx(
   t : sql_db::Db, tid : Int64, n : Int64, raw_url : String, in_name : String, in_size : Int64, in_ord : Int64,
+  in_unresolved~ : Bool = false,
 ) -> Result[Option[String], sql_db::SqlError] {
   if raw_url == "" { return Ok(None) }
   let rows = t.all(
-    "SELECT file_id, name, size, ord FROM deferred_files WHERE thread=?1 AND n=?2 AND url=?3 ORDER BY rowid ASC",
+    "SELECT file_id, name, size, ord, resolved_at FROM deferred_files WHERE thread=?1 AND n=?2 AND url=?3 ORDER BY rowid ASC",
     [sql_db::int64_to_json(tid), sql_db::int64_to_json(n), base_codec::json_str(raw_url)],
   )?
+  let skip_unk_res = in_unresolved && !handoff_connect_deferred_is_generic(in_name, in_size)
   let hits : Array[Map[String, base_codec::Json]] = []
   for r in rows {
+    if skip_unk_res && !(sql_db::row_val(r, "resolved_at") is Null) && handoff_connect_deferred_is_generic(text_column(r, "name"), int_column(r, "size")) { continue }
     if handoff_connect_deferred_meta_compatible(in_name, in_size, text_column(r, "name"), int_column(r, "size")) { hits.push(r) }
   }
   if let Some(h) = handoff_connect_pick_unique_deferred(hits, in_ord) { return Ok(Some(text_column(h, "file_id"))) }
@@ -533,7 +537,7 @@ fn handoff_connect_promote_deferred_placeholder_in_tx(
   in_resolved : base_codec::Json, in_name : String, in_size : Int64,
   in_thumb : base_codec::Json, in_width : base_codec::Json, in_height : base_codec::Json, in_upload_name : base_codec::Json,
   has_thumb : Bool, has_width : Bool, has_height : Bool, has_upload_name : Bool,
-  in_ord~ : Int64 = -1L, inplace~ : Bool = false,
+  in_ord~ : Int64 = -1L, inplace~ : Bool = false, in_unresolved~ : Bool = false,
 ) -> Result[(Option[String], base_codec::Json, String, Int64, base_codec::Json, base_codec::Json, base_codec::Json, base_codec::Json), sql_db::SqlError] {
   if raw_fid == "" || raw_fid.starts_with("url:") || raw_url == "" {
     return Ok((None, in_resolved, in_name, in_size, in_thumb, in_width, in_height, in_upload_name))
@@ -547,8 +551,10 @@ fn handoff_connect_promote_deferred_placeholder_in_tx(
     "SELECT " + sel.join(",") + " FROM deferred_files WHERE thread=?1 AND n=?2 AND url=?3 AND (file_id='' OR file_id LIKE 'url:%')",
     [sql_db::int64_to_json(tid), sql_db::int64_to_json(n), base_codec::json_str(raw_url)],
   )?
+  let skip_unk_res = in_unresolved && !handoff_connect_deferred_is_generic(in_name, in_size)
   let hits : Array[Map[String, base_codec::Json]] = []
   for r in rows {
+    if skip_unk_res && !(sql_db::row_val(r, "resolved_at") is Null) && handoff_connect_deferred_is_generic(text_column(r, "name"), int_column(r, "size")) { continue }
     if handoff_connect_deferred_meta_compatible(in_name, in_size, text_column(r, "name"), int_column(r, "size")) { hits.push(r) }
   }
   let ph = match handoff_connect_pick_unique_deferred(hits, in_ord) {
@@ -615,14 +621,14 @@ fn record_deferred_files_in_tx(
         let size : Int64 = match prop(f, "size") { Num(n, _) => n.to_int64(); _ => 0L }
         let thumb_url = optional(field(f, "thumbUrl")).unwrap_or(field(f, "thumb_url"))
         if (raw_fid == "" || raw_fid.starts_with("url:")) && url != "" {
-          if let Some(ex_fid) = handoff_connect_find_compatible_deferred_id_in_tx(t, tid, entry_n, url, name, size, -1L)? {
+          if let Some(ex_fid) = handoff_connect_find_compatible_deferred_id_in_tx(t, tid, entry_n, url, name, size, -1L, in_unresolved=true)? {
             let _ = handoff_connect_specialize_deferred_placeholder_in_tx(t, tid, entry_n, ex_fid, url, name, size)?
             continue
           }
           eff_fid = handoff_connect_alloc_synthetic_deferred_id_in_tx(t, tid, entry_n, eff_fid, url, name, size)?
         }
         let (ph_fid_opt, m_res, m_name, m_size, m_thumb, _, _, _) = handoff_connect_promote_deferred_placeholder_in_tx(
-          t, tid, entry_n, raw_fid, url, base_codec::json_null(), name, size, nullable_text(thumb_url), base_codec::json_null(), base_codec::json_null(), base_codec::json_null(), true, false, false, false, in_ord=-1L, inplace=true,
+          t, tid, entry_n, raw_fid, url, base_codec::json_null(), name, size, nullable_text(thumb_url), base_codec::json_null(), base_codec::json_null(), base_codec::json_null(), true, false, false, false, in_ord=-1L, inplace=true, in_unresolved=true,
         )?
         match t.first("SELECT 1 FROM deferred_files WHERE thread=?1 AND n=?2 AND file_id=?3 LIMIT 1", [tid_j, n_j, base_codec::json_str(eff_fid)])? {
           Some(_) => {

@@ -302,23 +302,22 @@ fn handoff_connect_upsert_deferred_file_in_tx(t : sql_db::Db, tid : Int64, row :
   if n < 0L { return Ok(()) }
   let mut fid = deferred_file_effective_id(raw_fid, raw_url)
   let mut matched_existing = false
-  let in_ord = handoff_json_i64(row, "ord", -1L)
+  let (in_ord, in_size) = (handoff_json_i64(row, "ord", -1L), handoff_json_i64(row, "size", 0L))
   let in_name = { let nm = field(row, "name"); if nm != "" { nm } else { "file" } }
-  let in_size = handoff_json_i64(row, "size", 0L)
+  let in_unresolved = handoff_json_opt_val(row, "resolved_at") is Null
   if (raw_fid == "" || raw_fid.starts_with("url:")) && raw_url != "" {
-    if let Some(ex_fid) = ix(handoff_connect_find_compatible_deferred_id_in_tx(t, tid, n, raw_url, in_name, in_size, in_ord))? {
+    if let Some(ex_fid) = ix(handoff_connect_find_compatible_deferred_id_in_tx(t, tid, n, raw_url, in_name, in_size, in_ord, in_unresolved~))? {
       fid = ix(handoff_connect_specialize_deferred_placeholder_in_tx(t, tid, n, ex_fid, raw_url, in_name, in_size))?; matched_existing = true
-    } else if fid != "" {
-      fid = ix(handoff_connect_alloc_synthetic_deferred_id_in_tx(t, tid, n, fid, raw_url, in_name, in_size))?
-    }
+    } else if fid != "" { fid = ix(handoff_connect_alloc_synthetic_deferred_id_in_tx(t, tid, n, fid, raw_url, in_name, in_size))? }
   }
   if !matched_existing && fid == "" { return Ok(()) }
   let cols : Map[String, Bool] = Map::new()
   for cr in ix(t.all("PRAGMA table_info(deferred_files)", []))? { cols.set(text_column(cr, "name"), true) }
+  let in_up = if !matched_existing && (raw_fid == "" || raw_fid.starts_with("url:")) && fid != raw_fid { base_codec::json_null() } else { handoff_json_opt_val(row, "upload_name") }
   let (_, m_res, m_name, m_size, m_thumb, m_w, m_h, m_up) = ix(handoff_connect_promote_deferred_placeholder_in_tx(
     t, tid, n, raw_fid, raw_url, handoff_json_opt_val(row, "resolved_at"), in_name, in_size,
-    handoff_json_opt_val(row, "thumb_url"), handoff_json_opt_val(row, "width"), handoff_json_opt_val(row, "height"), handoff_json_opt_val(row, "upload_name"),
-    cols.contains("thumb_url"), cols.contains("width"), cols.contains("height"), cols.contains("upload_name"), in_ord~,
+    handoff_json_opt_val(row, "thumb_url"), handoff_json_opt_val(row, "width"), handoff_json_opt_val(row, "height"), in_up,
+    cols.contains("thumb_url"), cols.contains("width"), cols.contains("height"), cols.contains("upload_name"), in_ord~, in_unresolved~,
   ))?
   let names : Array[String] = ["thread", "n", "file_id", "name", "size", "url", "ord", "resolved_at"]
   let vals : Array[base_codec::Json] = [

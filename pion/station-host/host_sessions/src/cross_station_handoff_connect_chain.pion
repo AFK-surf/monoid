@@ -611,3 +611,57 @@ fn handoff_activate_check_meta(
     None => if handoff_id != "" && field(m, "handoffId") != handoff_id { Err("handoff metadata mismatch") } else { Err("origin station mismatch") }
   }
 }
+
+fn handoff_connect_note_ed_dedup_in_tx(
+  t : sql_db::Db, tid_j : base_codec::Json, tid : Int64, tgt_n : Int64, src_n : Int64, dst_n : Int64,
+  row : base_codec::Json, entry_n_map : Map[String, Int64], tid_s : String,
+  qset_cache~ : Option[Map[Int64, Map[Int64, Bool]]] = None,
+) -> Result[Unit, String] {
+  if tgt_n <= 0L || src_n <= 0L || dst_n <= 0L { return Ok(()) }
+  let k_s = tgt_n.to_string()
+  let ed_src_key = tid_s + ":_ed_src:" + k_s
+  if src_n > entry_n_map.get(ed_src_key).unwrap_or(0L) { entry_n_map.set(ed_src_key, src_n) }
+  entry_n_map.set(tid_s + ":_ed_imp:" + k_s, dst_n)
+  let mut is_meta = (prop(row, "_textUnchanged") is Bool(true)) || (prop(row, "_quoteCompletion") is Bool(true))
+  let dst_row = ix(t.first("SELECT text, attachments, quotes, at FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, sql_db::int64_to_json(dst_n)]))?
+  if !is_meta {
+    let qs = match qset_cache {
+      Some(qc) => ix(handoff_connect_get_cached_qset_in_tx(t, tid, qc))?
+      None => ix(handoff_connect_load_qedit_set_in_tx(t, tid))?
+    }
+    if qs.contains(dst_n) {
+      is_meta = true
+    } else if let Some(dr) = dst_row {
+      if let Some(pr) = ix(t.first("SELECT text, attachments, quotes FROM entries WHERE thread=?1 AND (n=?2 OR (target=?2 AND target IS NOT NULL AND kind='edit' AND n<?3)) ORDER BY n DESC LIMIT 1", [tid_j, sql_db::int64_to_json(tgt_n), sql_db::int64_to_json(dst_n)]))? {
+        if text_column(dr, "text") == text_column(pr, "text") && (handoff_connect_norm_att(text_column(dr, "attachments")) != handoff_connect_norm_att(text_column(pr, "attachments")) || text_column(dr, "quotes") != text_column(pr, "quotes")) {
+          is_meta = true
+        }
+      }
+    }
+  }
+  if !is_meta {
+    let dst_at = match dst_row { Some(dr) => int_column(dr, "at"); None => 0L }
+    entry_n_map.set(tid_s + ":_ed_dst:" + k_s, dst_n)
+    entry_n_map.set(tid_s + ":_ed_cdst:" + k_s, dst_n)
+    entry_n_map.set(tid_s + ":_ed_cat:" + k_s, dst_at)
+  }
+  Ok(())
+}
+
+fn handoff_connect_note_causal_if_matches_win_in_tx(
+  t : sql_db::Db, tid_j : base_codec::Json, tid : Int64, tgt_n : Int64, win_n : Int64, inserted_n : Int64,
+  row : base_codec::Json, ins_entries : Array[Int64], entry_n_map : Map[String, Int64], tid_s : String,
+) -> Result[Unit, String] {
+  if tgt_n <= 0L || win_n <= 0L || inserted_n <= 0L || ins_entries.contains(win_n) { return Ok(()) }
+  let k_s = tgt_n.to_string()
+  let cdst_key = tid_s + ":_ed_cdst:" + k_s
+  if entry_n_map.get(cdst_key).unwrap_or(0L) == inserted_n { return Ok(()) }
+  if let Some(wr) = ix(t.first("SELECT text, at FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, sql_db::int64_to_json(win_n)]))? {
+    let win_at = int_column(wr, "at")
+    if field(row, "text") == text_column(wr, "text") && handoff_json_i64(row, "at", 0L) == win_at {
+      entry_n_map.set(cdst_key, inserted_n)
+      entry_n_map.set(tid_s + ":_ed_cat:" + k_s, win_at)
+    }
+  }
+  Ok(())
+}
