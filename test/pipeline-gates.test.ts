@@ -4229,7 +4229,9 @@ test("pion-ui-check: save-budget saves after another slot's restore or a prewarm
   const late = { out: ["skipped_budget=true", "ok=false"], packed: false };
   // The restored rows are older than the marker; what this job built over them is what it saves for.
   assert.deepEqual(run({ left: 24, built: "sig/new" }), saves);
-  assert.deepEqual(run({ left: 15, built: "ssa/new" }), saves);
+  assert.deepEqual(run({ left: 15, built: "obj/new" }), saves);
+  // wasm32 outputs live in ~/.cache/pion/cas-wasm; ssa/ alone does not trigger a native CAS save.
+  assert.deepEqual(run({ left: 24, built: "ssa/new" }), { out: ["ok=false"], packed: false });
   assert.deepEqual(run({ left: 14, built: "sig/new" }), late);
   assert.deepEqual(run({ left: 60 }), { out: ["ok=false"], packed: false });
   // The prewarm's rows are not this slot's yet, whatever was built after them.
@@ -5279,7 +5281,7 @@ test("pion-ui: linux-linker action, py_plan/py_sharded/py_git_mq fail-closed gat
 test("a cache of pionc's git checkouts is keyed by its pionc's pin beside the lockfiles", () => {
   // Beside them ~/.cache/pion holds the CAS and the web's core, keyed by their own pin, and Invar's whole commits, which
   // every pionc takes as they are.
-  const others = new Set(["~/.cache/pion/cas", "~/.cache/pion/web-core", "~/.cache/pion/win-invar.tar"]);
+  const others = new Set(["~/.cache/pion/cas", "~/.cache/pion/cas-wasm", "~/.cache/pion/web-core", "~/.cache/pion/win-invar.tar"]);
   // Keys that a script makes, which test/g3-gate-plan.test.ts and pion/app/scripts/test_pion_git_checkouts.py hold.
   const made: Record<string, string> = {
     "${{ steps.key.outputs.git_key }}": "hash.mjs",
