@@ -1106,16 +1106,19 @@ fn agent_station_line() -> ui::Style {
 let agent_notes_under : Double = 12.0
 
 // origin: sheets.mbt:1196:1:31:31
-let agent_words_in : Double = 8.0
+// (none in Comma's look: on the line of the panel's words, its figures' blocks out to the same)
+fn agent_words_in() -> Double {
+  if sf::comma_look_now() { 0.0 } else { 8.0 }
+}
 
 // origin: sheets.mbt:67:1:40:40
 fn agent_title_name_box() -> ui::Style {
-  style_kept("agent_title_name_box", fn() { ui::css("w=Full pt=S2").then(ui::style(px=sf::room_of(agent_words_in))) })
+  style_kept("agent_title_name_box", fn() { ui::css("w=Full pt=S2").then(ui::style(px=sf::room_of(agent_words_in()))) })
 }
 
 // origin: sheets.mbt:74:1:42:42
 fn agent_title_status_box() -> ui::Style {
-  style_kept("agent_title_status_box", fn() { ui::css("w=Full pt=S1_5").then(ui::style(px=sf::room_of(agent_words_in))) })
+  style_kept("agent_title_status_box", fn() { ui::css("w=Full pt=S1_5").then(ui::style(px=sf::room_of(agent_words_in()))) })
 }
 
 // origin: sheets.mbt:1304:1:33:33
@@ -1134,11 +1137,14 @@ fn agent_stop() -> ui::Style {
 let agent_stop_h : Double = 32.0
 
 // origin: sheets.mbt:1357:1:37:37
-let agent_stop_corner_in : Double = paint::capsule_in(sf::dialog_r, agent_stop_h) - sf::panel_words
+// (none in Comma's look: its end on the line of the panel's words)
+fn agent_stop_corner_in() -> Double {
+  if sf::comma_look_now() { 0.0 } else { paint::capsule_in(sf::dialog_r, agent_stop_h) - sf::panel_words }
+}
 
 // origin: sheets.mbt:60:1:36:36
 fn agent_title_row1() -> ui::Style {
-  style_kept("agent_title_row1", fn() { ui::css("row w=Full align=ACenter").then(ui::style(min_h=.Fixed(agent_stop_h), pl=sf::room_of(agent_words_in), mr=sf::room_of(agent_stop_corner_in))) })
+  style_kept("agent_title_row1", fn() { ui::css("row w=Full align=ACenter").then(ui::style(min_h=.Fixed(agent_stop_h), pl=sf::room_of(agent_words_in()), mr=sf::room_of(agent_stop_corner_in()))) })
 }
 
 // origin: sheets.mbt:1360:1:31:31
@@ -1152,7 +1158,7 @@ let agent_stop_words : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium
 
 // origin: sheets.mbt:1404:1:31:31
 fn agent_lines() -> ui::Style {
-  css_kept("w=Full px=S2 pt=S0 pb=S3_5")
+  style_kept("agent_lines", fn() { ui::css("w=Full pt=S0 pb=S3_5").then(ui::style(px=sf::room_of(agent_words_in()))) })
 }
 
 // origin: sheets.mbt:1407:1:32:32

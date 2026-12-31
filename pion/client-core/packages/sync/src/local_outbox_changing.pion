@@ -428,8 +428,9 @@ fn decision_overlay_hit(
 }
 
 /// Whether the chat a done `decision.dismiss` / `decision.close` names still asks the card it named (`local.ts`
-/// `settle`): its row has not caught up, so letting the overlay go would show the card again. A read or a row that
-/// fails is taken as still asking: the overlay is never let go of on what could not be read.
+/// `settle`), or still has it let go of where that was taken back (`undo`): its row has not caught up, so letting the
+/// overlay go would show the card as it was. A read or a row that fails is taken as not caught up: the overlay is never
+/// let go of on what could not be read.
 fn decision_overlay_still_asked(db : sql::Sql, st : String, ov : ChangingOverlay) -> Bool {
   let seq = match ov.decision_seq {
     Some(n) => n
@@ -450,6 +451,9 @@ fn decision_overlay_still_asked(db : sql::Sql, st : String, ov : ChangingOverlay
       let row = match base_codec::json_parse(r.json) {
         base_codec::JsonParseResult::Ok(rj) => rj
         base_codec::JsonParseResult::Err(_) => return true
+      }
+      if ov.op_kind == "decision.dismiss" && ov.http_method == "DELETE" {
+        return match views::asked_of_row(row) { Some(d) => dov_int(d, "seq") == Some(seq) && views::undecided_of_row(row).length() == 0; None => false }
       }
       for d in views::undecided_of_row(row) {
         if dov_int(d, "seq") == Some(seq) { return true }

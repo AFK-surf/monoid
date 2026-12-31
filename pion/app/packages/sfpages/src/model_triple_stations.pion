@@ -473,14 +473,19 @@ fn triple_stations_node(
     triple_station_scope_members(scope_now(), cur_id, stations_c.get())
   }, loc=loc)
   let scroll = view::Scroll::new()
+  // (in Comma's look's sheet what a row says stands on the line of the panel's words at both its ends, its ground out past
+  // it; what scrolls goes out to the panel's sides, so it cuts none of that ground)
+  let even = sf::in_even_panel_node(n)
+  let sides = if even { sf::panel_sides_at_node(n) } else { 0.0 }
   n.box(fn(scroller) {
-    sf::style_node(scroller, fn() { ui::css("w=Full") }, loc=loc)
-    scroller.shrink(.Is(1.0), loc=loc)
+    scroller.margin(.Is((-sides, 0.0, -sides, 0.0)), loc=loc)
+    .shrink(.Is(1.0), loc=loc)
     .min_height(.Is(Some(0.0)), loc=loc)
     .max_height(.By(fn() { Some(if sf::in_dialog_node(scroller) { 320.0 } else { 360.0 }) }), loc=loc)
     |> ignore
     scroller.scrolls(scroll, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(list_box) {
       sf::style_node(list_box, fn() { ui::css("w=Full") }, loc=loc)
+      list_box.padding(.Is((sides, 0.0, sides, 0.0)), loc=loc) |> ignore
       let marks = fn() { sfbase::station_marks(src, ws) }
       list_box.each(fn() { filtered_c.get() }, fn(r) { settings::text(Some(r), "id") }, fn(row_wrap, item) {
         let sid = settings::text(Some(item.untracked()), "id")
@@ -513,7 +518,10 @@ fn triple_stations_node(
         }, loc=loc)
         // Outer row sits at panel's 6pt inset (concentric 18pt inside 24pt panel) and owns the full-row hover ground.
         row_wrap.box(fn(line) {
-          sf::style_node(line, fn() { ui::css("row w=Full align=ACenter").then(ui::style(radius=sf::menu_item_radius())) }, loc=loc)
+          sf::style_node(line, fn() {
+            ui::css("row w=Full align=ACenter").then(ui::style(radius=if even { .Exact(sf::panel_row_in_corner(line)) } else { sf::menu_item_radius() }))
+          }, loc=loc)
+          if even { line.margin(.Is((-ui::Space::S2.px(), 0.0, -ui::Space::S2.px(), 0.0)), loc=loc) |> ignore }
           let hit_sig : signals::Signal[Option[view::View]] = signals::signal(Option::None)
           line.ground(.By(fn() {
             let t = sf::theme()
@@ -522,7 +530,11 @@ fn triple_stations_node(
           }), loc=loc) |> ignore
           // Left hit target toggles checkbox membership when writable, or shows read-only hint without a misleading checkbox role.
           let fill_hit = fn(hit : view::View, is_w : Bool) {
-            sf::style_node(hit, fn() { ui::css("row align=ACenter gap=S2 pl=S2_5 pr=S2").then(ui::style(min_h=.Fixed(row_min_h()))) }, in_row=true, loc=loc)
+            sf::style_node(hit, fn() {
+              // (in Comma's look's small panel its title's line, 16 in from a row's ground)
+              (if even { ui::css("row align=ACenter gap=S2 px=S2") } else if sf::comma_look_now() { ui::css("row align=ACenter gap=S2 pl=S4 pr=S2") } else { ui::css("row align=ACenter gap=S2 pl=S2_5 pr=S2") })
+              .then(ui::style(min_h=.Fixed(row_min_h())))
+            }, in_row=true, loc=loc)
             hit.grow(.Is(1.0), loc=loc).shrink(.Is(1.0), loc=loc).basis(.Is(Some(0.0)), loc=loc).min_width(.Is(Some(0.0)), loc=loc) |> ignore
             if is_w { sp_neutral_check_mark_node(hit, checked) }
             hit.pick(fn() { sfbase::station_mark_in(marks(), addr) }, fn(m, mark) {
@@ -551,10 +563,14 @@ fn triple_stations_node(
             sf::style_node(end, fn() { ui::css("row align=ACenter justify=JEnd") }, in_row=true, loc=loc)
             end.shrink(.Is(0.0), loc=loc) |> ignore
             if is_cur {
-              end.padding(.Is((0.0, 0.0, 6.0 + ui::Space::S2_5.px(), 0.0)), loc=loc) |> ignore
+              end.padding(.Is((0.0, 0.0, if even { ui::Space::S2.px() } else { 6.0 + ui::Space::S2_5.px() }, 0.0)), loc=loc) |> ignore
               sf::words_node(end, fn() { sf::t("web-main.model.current") }, fn() { triple_muted }, loc=loc) |> ignore
             } else {
-              end.padding(.Is((0.0, 0.0, 6.0, 0.0)), loc=loc) |> ignore
+              if even {
+                end.margin(.Is((0.0, 0.0, ui::Space::S2.px() - ui::Space::S2_5.px(), 0.0)), loc=loc) |> ignore
+              } else {
+                end.padding(.Is((0.0, 0.0, 6.0, 0.0)), loc=loc) |> ignore
+              }
               end.pick(fn() { if !online() { 0 } else if !can_switch() { 1 } else { 2 } }, fn(slot, state) {
                 if state == 2 {
                   let busy_here = fn() { switching_id.get() == sid }

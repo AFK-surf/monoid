@@ -28,7 +28,7 @@ fn wn_open(w? : Double, h? : Double, asks? : Bool, refused? : signals::Ref[Strin
           ("willSign", codec::Json::True), ("workspaces", codec::Json::Array([])),
           ("created_at", codec::Json::Number(0.0, Option::None)),
           ("expiresAt", codec::Json::Number(86400000.0, Option::None)),
-          ("untilText", text("12月12日 14:05 前有效")),
+          ("untilText", text("12月12日 14:05 前")),
         ])
         sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("pairing", codec::Json::Array([])), ("asks", codec::Json::Array([])), ("pendingApprovals", codec::Json::Array([codec::Json::Object(m)]))]))), error: None, version: 1 }
       },

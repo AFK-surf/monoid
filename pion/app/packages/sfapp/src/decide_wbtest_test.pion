@@ -19,9 +19,9 @@ import "view"
 // moved to 00_init_order_test.pion: decide_src
 
 ///|
-/// The app over the fixture in `mode` (its pages opened as sffix opens them), its calls kept in `calls` and answered;
-/// in a desktop's window when `wide`.
-fn decide_core(calls : Array[Made], mode : String, wide? : Bool, pointing? : ui::Pointing) -> ui::Tester {
+/// The app over the fixture in `mode` (its pages opened as sffix opens them), its calls kept in `calls` and answered,
+/// but what lets an ask go, which the test answers; in a desktop's window when `wide`.
+fn decide_core(calls : Array[Made], mode : String, wide? : Bool, pointing? : ui::Pointing, comma? : Bool) -> ui::Tester {
   let wide = match wide { Some(x) => x, None => false }
 
   new_run()
@@ -31,9 +31,12 @@ fn decide_core(calls : Array[Made], mode : String, wide? : Bool, pointing? : ui:
     // a chat's answered, nothing more (and a call's parts as the core makes them, kept: history.tool)
     if name == "history.tool" {
       (base.call)(name, params, done)
-    } else {
+    } else if name != "decision.dismiss" {
       done(Ok(codec::Json::Object(collections::ordered_map_new())))
     }
+  }, topic_read: fn(name, params) {
+    let said = (base.topic_read)(name, params)
+    if comma == Some(true) { comma_prefs(name, said) } else { said }
   } }
   decide_src.v = Some(src)
   // (opened as sffix opens it: fixture.mbt)
@@ -111,7 +114,11 @@ test "忽略 lets the ask go (decision.dismiss), gone at once" {
   if !(({ let xs = t.haptics(); collections::array_slice_clamp(xs, felt, xs.length()) }) == [ui::Confirm]) { panic("assert_eq failed at decide_wbtest.mbt:98") }
   // let go at once (what it showed only drawn as it closes up)
   t.frame()
-  if !(sfpages::dismissed.count() == 1) { panic("assert_eq failed at decide_wbtest.mbt:101") }
+  if !(sfpages::let_go_said.length() == 1) { panic("assert_eq failed at decide_wbtest.mbt:101") }
+  // the core's answer, its view not here yet: let go still
+  (named(calls, "decision.dismiss")[0].done)(Ok(codec::Json::Object(collections::ordered_map_new())))
+  t.frame()
+  if !(sfpages::let_go_said.length() == 1) { panic("asked again at the core's answer, before its view") }
   // (not idle yet: its room closes on the rows' spring, close_gap, till Invar declares a spring's end)
 }
 

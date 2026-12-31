@@ -6,7 +6,7 @@ import "view"
 // The workspaces' list and an account's vendor where it is chosen (the app's workspace.mbt, new_profile.mbt,
 // profiles_list.mbt, places_side_node.mbt): a part's label in a panel, a workspace's row (its mark or its letter, its
 // name, the account it is of, what it has waiting, the one in use checked where it stands), an invitation waiting with
-// 加入 and 忽略; a vendor's mark following what is said of it, and the same on a card's neutral ground in its top start
+// 加入 and 拒绝; a vendor's mark following what is said of it, and the same on a card's neutral ground in its top start
 // corner.
 
 ///|
@@ -48,16 +48,7 @@ pub fn workspace_row_node(parent : view::View, label : () -> String, sub : () ->
       // under the panel's title at a finger's least height; elsewhere on the panel's words' line)
       let small = sf::in_small_panel_node(r)
       let pill_row = small && !sf::theme().touch
-      sf::style_node(r, fn() {
-        if pill_row {
-          let mouse = if sf::comma_look_now() { ws_row_mouse_comma } else { ws_row_mouse }
-          ws_row().then(mouse).then(ui::style(px=sf::room_of(sf::corner_inset)))
-        } else if small {
-          ws_row().then(ui::style(min_h=.Fixed(sf::dmax(ws_row_small, ui::room_least())), px=sf::room_of(sf::panel_title_at_node(r))))
-        } else {
-          ws_row().then(ui::style(min_h=.Fixed(sf::theme().items.least)))
-        }
-      }, loc="src/sfbase/workspace_row_node.pion@stillfail")
+      sf::style_node(r, fn() { ws_row_look(r, small, pill_row) }, loc="src/sfbase/workspace_row_node.pion@stillfail")
       // (what stands beside its words on their first line, under a line under it as well: from its top, each on that
       // line (first_line_node); a row of one line in its middle, its least height's)
       r.lines_up(.By(fn() { Some(if sub() != "" { .Start } else { .Middle }) }), loc="src/sfbase/workspace_row_node.pion@stillfail") |> ignore
@@ -80,24 +71,13 @@ pub fn workspace_row_node(parent : view::View, label : () -> String, sub : () ->
       }, loc="src/sfbase/workspace_row_node.pion@stillfail")
       // (its mark, or an icon in the same square a mark stands in: the rows' words on one line, a workspace's or an
       // action's)
-      let lead_square = fn(make : (view::View) -> Unit) {
-        sf::first_line_node(r, .Ui, fn(f) {
-          f.box(fn(l) {
-            sf::style_node(l, fn() { ws_row_lead() }, loc="src/sfbase/workspace_row_node.pion@stillfail")
-            l.shrink(.Is(0.0), loc="src/sfbase/workspace_row_node.pion@stillfail") |> ignore
-            make(l)
-          }, loc="src/sfbase/workspace_row_node.pion@stillfail")
-          |> ignore
-        }, loc="src/sfbase/workspace_row_node.pion@stillfail")
-        |> ignore
-      }
       match lead {
-        Some(make) => lead_square(make)
+        Some(make) => ws_row_lead_node(r, make)
         Option::None => ()
       }
       if icon != "" {
         let action_icon = if pill_row { ws_action_icon_mouse } else { ws_row_icon }
-        lead_square(fn(l) {
+        ws_row_lead_node(r, fn(l) {
           sf::icon_node(l, icon, action_icon, .By(fn() {
             if pill_row && !(sf::lit_node(r) || lit()) {
               sf::theme().p.muted
@@ -149,6 +129,34 @@ pub fn workspace_row_node(parent : view::View, label : () -> String, sub : () ->
 }
 
 ///|
+/// A row `r`'s room where it stands (workspace_row_node): with a mouse in a small panel (`pill_row`), else in one
+/// (`small`), else on a panel's words' line.
+fn ws_row_look(r : view::View, small : Bool, pill_row : Bool) -> ui::Style {
+  if pill_row {
+    let mouse = if sf::comma_look_now() { ws_row_mouse_comma } else { ws_row_mouse }
+    ws_row().then(mouse).then(ui::style(px=sf::room_of(sf::corner_inset)))
+  } else if small {
+    ws_row().then(ui::style(min_h=.Fixed(sf::dmax(ws_row_small, ui::room_least())), px=sf::room_of(sf::panel_title_at_node(r))))
+  } else {
+    ws_row().then(ui::style(min_h=.Fixed(sf::theme().items.least)))
+  }
+}
+
+///|
+/// What stands before a row `r`'s words (`make`), by their first line in the square a workspace's mark stands in.
+fn ws_row_lead_node(r : view::View, make : (view::View) -> Unit) -> Unit {
+  sf::first_line_node(r, .Ui, fn(f) {
+    f.box(fn(l) {
+      sf::style_node(l, fn() { ws_row_lead() }, loc="src/sfbase/workspace_row_node.pion@stillfail")
+      l.shrink(.Is(0.0), loc="src/sfbase/workspace_row_node.pion@stillfail") |> ignore
+      make(l)
+    }, loc="src/sfbase/workspace_row_node.pion@stillfail")
+    |> ignore
+  }, loc="src/sfbase/workspace_row_node.pion@stillfail")
+  |> ignore
+}
+
+///|
 /// A workspace's mark in `parent`, as `emoji`, `icon` and `name` say it now, on a tile of its own as large as the square
 /// it stands in (24, its corner the ladder's small one, no ground of its own: the row's hover and active ground shows through): its mark (station_mark_node's) 16 across in
 /// the words' ink, else its name's first letter (15 semibold, muted; part of the mark: at its size whatever the
@@ -180,7 +188,7 @@ pub fn workspace_mark_node(parent : view::View, emoji : () -> String, icon : () 
 
 ///|
 /// An invitation waiting in `parent` (the workspaces' list's, under 邀请): who invited the viewer where (`words`), the
-/// account it is for under it (`account`), then 加入 (`join`, the primary; waiting while `joining`) and 忽略 (`decline`;
+/// account it is for under it (`account`), then 加入 (`join`, the primary; waiting while `joining`) and 拒绝 (`decline`;
 /// waiting while `ignoring`), each as it is now. 20 in, 8 over and under, 8 apart; its buttons by its words' first line,
 /// or under its words where the two have not the room side by side (its words 160 at the least).
 
@@ -223,6 +231,43 @@ pub fn invitation_line_node(parent : view::View, words : () -> String, account :
       |> ignore
       sf::button_node(b, fn() { sf::t("android-misc.invite.join") }, join, tone=.Primary, busy=joining, loc="src/sfbase/workspace_row_node.pion@stillfail") |> ignore
       sf::button_node(b, fn() { sf::t("android-misc.invite.ignore") }, decline, busy=ignoring, loc="src/sfbase/workspace_row_node.pion@stillfail") |> ignore
+    }, loc="src/sfbase/workspace_row_node.pion@stillfail")
+    |> ignore
+  }, loc="src/sfbase/workspace_row_node.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// An invitation waiting in `parent`, a row of the workspaces' list as theirs (Comma's look; the other's is
+/// invitation_line_node's): the workspace's letter and `name`, who invites (`said`), the account it is for (`account`,
+/// "" where the list names none), then 加入 (`join`, the primary; waiting while `joining`) at its words' start and 拒绝
+/// (`decline`, quiet; waiting while `ignoring`) at the row's end.
+pub fn invitation_row_node(parent : view::View, name : () -> String, said : () -> String, account : () -> String, join : () -> Unit, decline : () -> Unit, joining~ : () -> Bool, ignoring~ : () -> Bool, loc~ : String = "") -> Unit {
+  parent.box(made_for=loc, fn(o) {
+    sf::style_node(o, fn() { ws_row_in().then(sf::panel_card_out_node(o)) }, loc="src/sfbase/workspace_row_node.pion@stillfail")
+    o.box(fn(r) {
+      let small = sf::in_small_panel_node(r)
+      let pill_row = small && !sf::theme().touch
+      sf::style_node(r, fn() { ws_row_look(r, small, pill_row) }, loc="src/sfbase/workspace_row_node.pion@stillfail")
+      r.lines_up(.Is(Some(.Start)), loc="src/sfbase/workspace_row_node.pion@stillfail") |> ignore
+      ws_row_lead_node(r, fn(l) { workspace_mark_node(l, fn() { "" }, fn() { "" }, name, loc="src/sfbase/workspace_row_node.pion@stillfail") })
+      r.box(fn(words) {
+        sf::style_node(words, fn() { sf::full_width }, in_row=true, loc="src/sfbase/workspace_row_node.pion@stillfail")
+        sf::words_node(words, name, fn() { ws_row_label }, loc="src/sfbase/workspace_row_node.pion@stillfail") |> ignore
+        sf::words_node(words, said, fn() { invite_row_said }, loc="src/sfbase/workspace_row_node.pion@stillfail") |> ignore
+        words.show(fn() { account() != "" }, fn(a) { sf::words_node(a, account, fn() { invite_row_said }, loc="src/sfbase/workspace_row_node.pion@stillfail") |> ignore }, loc="src/sfbase/workspace_row_node.pion@stillfail")
+        words.box(fn(foot) {
+          sf::style_node(foot, fn() { invite_row_foot() }, loc="src/sfbase/workspace_row_node.pion@stillfail")
+          sf::button_node(foot, fn() { sf::t("android-misc.invite.join") }, join, tone=.Primary, busy=joining, compact=true, loc="src/sfbase/workspace_row_node.pion@stillfail") |> ignore
+          foot.box(fn(end) {
+            end.row(.Is(true), loc="src/sfbase/workspace_row_node.pion@stillfail").grow(.Is(1.0), loc="src/sfbase/workspace_row_node.pion@stillfail").lies_along(.Is(.End), loc="src/sfbase/workspace_row_node.pion@stillfail") |> ignore
+            sf::link_opens_node(end, fn() { sf::t("android-misc.invite.ignore") }, fn(_) { decline() }, style=fn() { away_words }, busy=ignoring, loc="src/sfbase/workspace_row_node.pion@stillfail") |> ignore
+          }, loc="src/sfbase/workspace_row_node.pion@stillfail")
+          |> ignore
+        }, loc="src/sfbase/workspace_row_node.pion@stillfail")
+        |> ignore
+      }, loc="src/sfbase/workspace_row_node.pion@stillfail")
+      |> ignore
     }, loc="src/sfbase/workspace_row_node.pion@stillfail")
     |> ignore
   }, loc="src/sfbase/workspace_row_node.pion@stillfail")

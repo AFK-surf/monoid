@@ -56,19 +56,23 @@ fn MarksChanging::readers(self : MarksChanging) -> Array[MarksChangeKeys] {
   [self.overlay, self.outbox, self.unsent]
 }
 
-// The last archive by operation id wins. Card membership is independent of order.
+// The last archive by operation id wins, and so does the last word on a card let go of or asked again. A closed card's
+// membership is independent of order.
 fn marks_merge_ops(ops : Map[Int, ChatChangeOverlay]) -> ChatChangeOverlay {
   let mut archive : Option[Bool] = None
   let mut last = 0
   let merged = empty_change_overlay()
-  for id in ops.keys() {
+  let ids = ops.keys()
+  ids.sort()
+  for id in ids {
     match ops.get(id) {
       Some(ov) => {
         if ov.archive_override.is_some() && (archive.is_none() || id > last) {
           last = id
           archive = ov.archive_override
         }
-        for n in ov.dismissed { merged.dismissed.push(n) }
+        for n in ov.dismissed { overlay_let_go(merged.dismissed, merged.asked_again, n, again=false) }
+        for n in ov.asked_again { overlay_let_go(merged.dismissed, merged.asked_again, n, again=true) }
         for n in ov.closed_cards { merged.closed_cards.push(n) }
       }
       None => ()
@@ -103,7 +107,7 @@ fn marks_change_op[K](
 }
 
 fn marks_relevant(ov : ChatChangeOverlay) -> Bool {
-  ov.archive_override.is_some() || ov.dismissed.length() > 0 || ov.closed_cards.length() > 0
+  ov.archive_override.is_some() || ov.dismissed.length() > 0 || ov.asked_again.length() > 0 || ov.closed_cards.length() > 0
 }
 
 fn MarksChanging::index_row(self : MarksChanging, row : store::ChangingRow, add : Bool, notify : Bool) -> Bool {

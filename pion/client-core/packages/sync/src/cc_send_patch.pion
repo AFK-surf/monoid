@@ -704,6 +704,7 @@ pub fn ClientCore::try_patch_chat_send(
     decision: if allow_decision_answer { None } else { prev_val.decision },
     asks: if allow_decision_answer { core_bus::Rows::of([]) } else { prev_val.asks },
     ask_clear: if allow_decision_answer { None } else { prev_val.ask_clear },
+    ask_back: if allow_decision_answer { None } else { prev_val.ask_back },
     state_lead: if clear_state_footer { None } else { prev_val.state_lead },
     state_text: if clear_state_footer { None } else { prev_val.state_text },
     state_rest: if clear_state_footer { None } else { prev_val.state_rest },

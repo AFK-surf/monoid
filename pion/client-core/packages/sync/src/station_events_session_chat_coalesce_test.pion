@@ -162,7 +162,7 @@ test "burst shared rows retain barriers, inherited fields and keyed side effects
   burst_disk_pair([one, two], [1], sidecars=1)
   burst_disk_pair([one, two], [1], sliced=true, sidecars=1)
   burst_disk_pair([one, two], [1], hold=true, sidecars=0)
-  for name in ["missed", "chat-shared-removed", "pin", "dismiss", "read", "mentioned", "hidden", "muted", "kept", "thread-removed", "chat-moved"] {
+  for name in ["missed", "chat-shared-removed", "pin", "dismiss", "undismiss", "read", "mentioned", "hidden", "muted", "kept", "thread-removed", "chat-moved"] {
     burst_disk_pair([one, csh_ev(name, "{\"id\":\"c1\",\"thread\":101,\"n\":1}"), two], [0, 1, 2])
   }
   for extra in [",\"clientKey\":\"old\"", ",\"named\":{}", ",\"desk\":true", ",\"readSeq\":2", ",\"mentionedSeq\":3", ",\"last\":{\"quotedOnly\":true}", ",\"last\":{\"authorName\":null,\"authorKind\":\"person\",\"author\":\"local\"}"] {

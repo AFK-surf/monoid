@@ -778,7 +778,7 @@ fn preset_panel(src : sfbase::Source, w : sfbase::Workspace, address : String, v
           }, icon="trash", danger=true))], from=.Node(slot), side=.Right)
         }), on_btn=fn(b) { row_btns.set(my_key, b) })
       }
-    }, est=52.0, most=fn() { if small { 360.0 } else { sf::dmin(440.0, sf::dmax(220.0, sf::over_room(body).1 * 0.55)) } }, place=own_place, bleed=false, at_once=true, goes_by=fn(k) { !searching() || deleting_key.v == k }, loc="src/sfpages/presets.pion@stillfail")
+    }, est=52.0, most=fn() { if small { 360.0 } else { sf::dmin(440.0, sf::dmax(220.0, sf::over_room(body).1 * 0.55)) } }, place=own_place, bleed=sf::in_even_panel_node(body), at_once=true, goes_by=fn(k) { !searching() || deleting_key.v == k }, loc="src/sfpages/presets.pion@stillfail")
     own_list.reacts(fn() { search_at.get() }, at_start=false, fn(idx) {
       if signals::untracked(searching) {
         let ks = row_keys_c.untracked()
@@ -802,6 +802,11 @@ fn preset_panel(src : sfbase::Source, w : sfbase::Workspace, address : String, v
     f.box(fn(row) {
       sf::style_node(row, fn() { preset_panel_foot_row() }, in_row=true, loc="src/sfpages/presets.pion@stillfail")
       row.wraps(.Is(Some(6.0)), loc="src/sfpages/presets.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/presets.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/presets.pion@stillfail") |> ignore
+      // (at a sheet's foot in Comma's look: its two keys' words on the line of the sheet's words, as its rows' are)
+      if sf::comma_look_now() && sf::look_node(row) is .Narrow {
+        let out = ui::Space::S2_5.px()
+        row.margin(.Is((-out, 0.0, -out, 0.0)), loc="src/sfpages/presets.pion@stillfail") |> ignore
+      }
       let new_btn = sf::action_box_node(row, fn() { sf::t("web-main.preset.newRow") }, fn(_) {
         close()
         preset_dialog(src, w, address, "", signals::untracked(stations))
@@ -848,6 +853,10 @@ fn preset_panel(src : sfbase::Source, w : sfbase::Workspace, address : String, v
     |> ignore
   }, heads_itself=true, steps=true, focus=false, head_end=fn(h) {
     h.show(fn() { picked() != "" }, at_once=true, fn(slot) {
+      // (last on a sheet's title's line in Comma's look: its words end on the line of the sheet's words)
+      if sf::comma_look_now() && sf::look_node(slot) is .Narrow {
+        slot.margin(.Is((0.0, 0.0, -sf::button_padx, 0.0)), loc="src/sfpages/presets.pion@stillfail") |> ignore
+      }
       sf::button_node(slot, fn() { sf::t("web-main.preset.none") }, fn() {
         preset_pick(src, w, "", "")()
         (closes.v)()
@@ -1017,7 +1026,7 @@ fn preset_others_content(b : view::View, src : sfbase::Source, w : sfbase::Works
         }
         preset_copy_run(src, w, address, cur_id, stations, close)
       }))
-    }, est=52.0, most=fn() { if small { 360.0 } else { sf::dmin(440.0, sf::dmax(220.0, sf::over_room(host).1 * 0.55)) } }, place=others_place, bleed=false, at_once=true, loc="src/sfpages/presets.pion@stillfail")
+    }, est=52.0, most=fn() { if small { 360.0 } else { sf::dmin(440.0, sf::dmax(220.0, sf::over_room(host).1 * 0.55)) } }, place=others_place, bleed=sf::in_even_panel_node(host), at_once=true, loc="src/sfpages/presets.pion@stillfail")
     others_list.reacts(fn() { search_at.get() }, at_start=false, fn(idx) {
       if signals::untracked(searching) {
         let ks = matched_keys_c.untracked()
@@ -1914,9 +1923,12 @@ fn preset_action_tile(v : view::View, icon : String) -> Unit {
 }
 
 ///|
-/// A row's ×, in node `v`: named 移除.
+/// A row's ×, in node `v`: named 移除; in a sheet or a dialog in Comma's look its icon on the line of the panel's words.
 fn preset_drop_node(v : view::View, press : () -> Unit) -> Unit {
-  sf::icon_button_node(v, "close", fn() { sf::t("web-main.preset.remove") }, press, size=preset_dir_x, loc="src/sfpages/presets.pion@stillfail") |> ignore
+  let key = sf::icon_button_node(v, "close", fn() { sf::t("web-main.preset.remove") }, press, size=preset_dir_x, loc="src/sfpages/presets.pion@stillfail")
+  if sf::in_even_panel_node(v) {
+    key.margin(.Is((0.0, 0.0, (sf::panel_icon_size - preset_dir_x) / 2.0, 0.0)), loc="src/sfpages/presets.pion@stillfail") |> ignore
+  }
 }
 
 ///|
@@ -1947,7 +1959,7 @@ fn preset_foot(v : view::View, src : sfbase::Source, w : sfbase::Workspace, addr
     sf::button_node(v, fn() { sf::t("common.delete") }, fn() {
       preset_delete_ask(src, address, id, e.name.text(), then=close)
     }, tone=.GhostDanger, loc="src/sfpages/presets.pion@stillfail")
-    |> ignore
+    |> sf::foot_start_key_node
   }
   sf::foot_spacer_node(v, loc="src/sfpages/presets.pion@stillfail")
   sf::button_node(v, fn() { sf::t("common.cancel") }, close, tone=.Ghost, loc="src/sfpages/presets.pion@stillfail") |> ignore
@@ -2310,7 +2322,6 @@ fn preset_clone_open(src : sfbase::Source, address : String, stations : PresetSt
   }, foot=fn(v, _) {
     // (the station it is cloned onto at its start: another where there are others; round as the buttons beside it)
     sfbase::station_choice_node(v, fn() { preset_station_choices(stations.up()) }, fn() { e.clone_station.get() }, fn(at) { e.clone_station.set(at) }, title=sf::t("android-misc.files.lendOn"), label=fn(name) { sf::t("android-misc.files.lendOn") + ": " + name }, round=true, loc="src/sfpages/presets.pion@stillfail")
-    |> ignore
     sf::foot_spacer_node(v, loc="src/sfpages/presets.pion@stillfail")
     sf::button_node(v, fn() { sf::t("web-main.preset.cloneGo") }, go, tone=.Primary, busy=fn() { e.clone_busy.get() }, disabled=fn() {
       utf16::trim(e.url.text(), chars=" \t\n") == ""
@@ -2923,13 +2934,8 @@ fn preset_station_open(src : sfbase::Source, address : String, stations : Preset
   }
   let ws_id = settings::workspace_of(address)
   let stations_fn = fn() { collections::arr_map(stations.shown(), sp_typed_station_to_json) }
-  let footer : (view::View, () -> Unit) -> Unit = fn(f, close) {
-    sf::fold_part_node(f, show_done, fn(bar) {
-      let px = sf::panel_sides_at_node(bar)
-      bar.row(.Is(true)).justify(.End).padding(.Is((px, 8.0, px, 12.0))) |> ignore
-      sf::button_node(bar, fn() { sf::t("web-main.newChat.confirmSelection") }, close, tone=.Primary, loc="src/sfpages/presets.pion@stillfail") |> ignore
-    }, loc="src/sfpages/presets.pion@stillfail")
-  }
+  let few = signals::untracked(stations_fn).length() < station_table_from
+  let footer : (view::View, () -> Unit) -> Unit = fn(f, close) { sp_done_foot_node(f, show_done, few~, close) }
   let on_toggle_multi = fn() {
     let next_on = !multi_on.untracked()
     multi_on.set(next_on)
@@ -2944,10 +2950,10 @@ fn preset_station_open(src : sfbase::Source, address : String, stations : Preset
   }
   let sheet_multi_end = fn(h : view::View) {
     if !sf::in_dialog_node(h) {
-      sp_multi_text_btn_node(h, fn() { multi_on.get() }, on_toggle_multi)
+      sp_multi_text_btn_node(h, fn() { multi_on.get() }, on_toggle_multi, at_end=true)
     }
   }
-  if signals::untracked(stations_fn).length() >= station_table_from {
+  if !few {
     sf::panel_nodes(sf::t("android-chat.new.station.pick"), fn(n, close) {
       station_many_picker_node(n, src, ws_id, stations_fn, mode_sig, labels_sig, ids_sig, multi_on, on_all(close), on_toggle_tag, on_single(close), on_toggle_id, on_toggle_multi=on_toggle_multi)
     }, from=.Unanchored, w=740.0, wide=true, hugs_centred=true, head_end=sheet_multi_end, foot=footer, foot_visible=show_done)

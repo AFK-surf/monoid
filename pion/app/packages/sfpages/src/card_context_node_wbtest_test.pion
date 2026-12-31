@@ -247,7 +247,7 @@ test "settled contextual text card opens decision_history panel and clicking quo
   }
 }
 
-test "comma contextual text card aligns title/context/quote-bar/placeholder to 20pt rail with zero nested boxes and supports typing/send/disabled/sendKey" {
+test "comma contextual text card aligns title/context/quote-bar/placeholder to 16pt rail with zero nested boxes and supports typing/send/disabled/sendKey" {
   let saved = sf::comma_look_now()
   for item in [(390.0, 2, 20.0, "phone"), (1280.0, 0, 21.0, "desktop")] {
     let (vw, plat, seq, label) = item
@@ -276,21 +276,21 @@ test "comma contextual text card aligns title/context/quote-bar/placeholder to 2
     let (title_x, _, _, _) = collections::opt_unwrap(t.rect_of("Release note opening"))
     let (ctx_x, _, _, _) = collections::opt_unwrap(t.rect_of("Shown at top of update dialog."))
     let (hint_x, _, _, _) = collections::opt_unwrap(t.rect_of("For example: smoother scrolling."))
-    ccn_must((title_x - ctx_x).abs() < 0.5, label + ": title and context share 20pt left rail")
-    ccn_must((title_x - hint_x).abs() < 0.5, label + ": title and placeholder share 20pt left rail")
-    // Verify the left unboxed accent bar sits flush on the exact 20pt rail (origin/main style).
+    ccn_must((title_x - ctx_x).abs() < 0.5, label + ": title and context share the left rail")
+    ccn_must((title_x - hint_x).abs() < 0.5, label + ": title and placeholder share the left rail")
+    // Verify the left unboxed accent bar sits flush on that rail.
     let accent_bars = collections::arr_filter(t.drawn_rects(), fn(r) {
       (r.2 - 2.0).abs() < 0.1 && (r.0 - title_x).abs() < 0.5 && r.3 >= 14.0
     })
-    ccn_must(accent_bars.length() == 1, label + ": expected 1 accent 2pt quote bar flush on 20pt rail")
-    // Require the Comma outer card (radius == 16.0) and verify exact 20pt inset + zero nested field box.
+    ccn_must(accent_bars.length() == 1, label + ": expected 1 accent 2pt quote bar flush on the rail")
+    // Require the Comma outer card (radius == 16.0) and verify exact 16pt inset + zero nested field box.
     let (rx, ry, rw, rh) = t.get(.Button, label="回复").rect
     let shells = collections::arr_filter(t.boxes_held(), fn(b) {
-      b.radius == 16.0 && (b.x + b.w - rx - rw - 8.0).abs() < 0.5 && (b.y + b.h - ry - rh - 8.0).abs() < 0.5
+      b.radius == 16.0 && (b.x + b.w - rx - rw - 16.0).abs() < 0.5 && (b.y + b.h - ry - rh - 16.0).abs() < 0.5
     })
     ccn_must(shells.length() == 1, label + ": expected 1 Comma 16pt outer card shell")
     let card_x = shells[0].x
-    ccn_must(((title_x - card_x) - 20.0).abs() < 1.0, label + ": title inset 20pt from outer card edge")
+    ccn_must(((title_x - card_x) - 16.0).abs() < 1.0, label + ": title inset 16pt from outer card edge")
     let inner_boxes = collections::arr_filter(t.drawn_rects(), fn(r) {
       (r.0 - (title_x - 12.0)).abs() < 1.5 && r.2 >= 200.0 && r.3 >= 40.0
     })
@@ -363,7 +363,7 @@ test "comma contextual text card aligns title/context/quote-bar/placeholder to 2
   sf::set_comma_look(saved)
 }
 
-test "comma rich questions card: 20pt rail, optional deselect, inline note draft & partial submit, per-question quote jump & history" {
+test "comma rich questions card: one left rail, optional deselect, inline note draft & partial submit, per-question quote jump & history" {
   let saved = sf::comma_look_now()
   let make_rich_msg = fn(seq : Double, settled : Bool) -> sfbase::Message {
     let card = codec::Json::Object(collections::ordered_map_from_array([
@@ -448,14 +448,14 @@ test "comma rich questions card: 20pt rail, optional deselect, inline note draft
     }, platform=plat, begun=fn() { sf::set_comma_look(true) }, h=900.0)
     t.run_for(ui::move_most_ms)
 
-    // Restored origin/main 20pt left rail alignment across header, q0 context, and unboxed accent quote bar.
+    // One left rail across header, q0 context, and unboxed accent quote bar.
     let (title_x, _, _, _) = collections::opt_unwrap(t.rect_of("Release checklist"))
     let (qctx_x, _, _, _) = collections::opt_unwrap(t.rect_of("rollout doc"))
-    ccn_must((title_x - qctx_x).abs() < 0.5, label + ": q0 context shares 20pt rail with header")
+    ccn_must((title_x - qctx_x).abs() < 0.5, label + ": q0 context shares its rail with header")
     let q_bars = collections::arr_filter(t.drawn_rects(), fn(r) {
       (r.2 - 2.0).abs() < 0.1 && (r.0 - title_x).abs() < 0.5 && r.3 >= 14.0
     })
-    ccn_must(q_bars.length() == 1, label + ": expected 1 accent 2pt quote bar flush on 20pt rail")
+    ccn_must(q_bars.length() == 1, label + ": expected 1 accent 2pt quote bar flush on the rail")
 
     // Vertical native layout: both Q1 and Q2 visible simultaneously, only allowText Q1 renders a TextField (0 extra inputs on Q2).
     ccn_must(t.find("Backfill now") is Some(_), label + ": Q2 visible in vertical grouped list")
@@ -939,7 +939,7 @@ test "R8 card context regression checks (items 1-8)" {
       t_pic.run_for(ui::move_most_ms)
       let drawn_pic = head_drawn(t_pic)
       ccn_must(!drawn_pic.contains("private-draft-secret"), "Item #2: share snapshot must never leak private draft (has_thread=" + has_thread.to_string() + ", taking=" + taking.to_string() + ")")
-      ccn_must(drawn_pic.contains("1. ") && drawn_pic.contains("2. "), "Item #1/#2: share snapshot shows all questions (has_thread=" + has_thread.to_string() + "): " + drawn_pic)
+      ccn_must(drawn_pic.contains("Enable canary?") && drawn_pic.contains("Run backfill?"), "Item #1/#2: share snapshot shows all questions (has_thread=" + has_thread.to_string() + "): " + drawn_pic)
       ccn_must(t_pic.all(.TextField).length() == 0, "Item #2: share snapshot renders zero note inputs")
       ccn_must(q_notes_get(collections::opt_unwrap(collections::ordered_map_get_mapkey(question_notes, k2)).get(), r8_2_ks[0]) == "private-draft-secret", "Item #2: live note draft preserved")
       ccn_must(q_picks_get(collections::opt_unwrap(collections::ordered_map_get_mapkey(question_picks, k2)).get(), r8_2_ks[0]) == ["Ship 10%"], "Item #2: live pick draft preserved")
@@ -1830,7 +1830,7 @@ test "R17 view-local dup drafts, single-tester dual-live views, recommended sig,
 }
 
 ///|
-test "R21 image by_room sizing (1/2/3 images + share wrapper) and static 20pt rail" {
+test "R21 image by_room sizing (1/2/3 images + share wrapper) and static 16pt rail" {
   let saved_look = sf::comma_look_now()
   sf::set_comma_look(true)
   sf::set_language(Some("zh"))
@@ -1887,7 +1887,7 @@ test "R21 image by_room sizing (1/2/3 images + share wrapper) and static 20pt ra
   // 1. Share wrapper (adding 6pt horizontal inset inside `pic.file`) with 1, 2, and 3 images:
   // - frame width matches the real allocated inner width (zero right-edge clipping)
   // - 3-image odd last row occupies the left 50% column (same width as row 1 columns, no 528pt half-empty frame)
-  // - static share card title, context prose, and option label align to the 20pt rail relative to the card edge
+  // - static share card title, context prose, and option label align to the 16pt rail relative to the card edge
   for case in [(1, ["p1.png"], 121.0), (2, ["p1.png", "p2.png"], 122.0), (3, ["p1.png", "p2.png", "p3.png"], 123.0)] {
     let (cnt, names, seq) = case
     let m_pic = make_pic_msg(seq, names, false, false)
@@ -1915,25 +1915,25 @@ test "R21 image by_room sizing (1/2/3 images + share wrapper) and static 20pt ra
     }, h=900.0)
     sf::set_language(Some("zh"))
     t.run_for(ui::move_most_ms)
-    // Verify exact 20pt left rail relative to the Comma outer card edge across title, context prose, and option row disc/label.
-    let (tx, _, _, _) = collections::opt_unwrap(t.rect_of("1. 检查图片与左轴对齐"))
+    // Verify exact 16pt left rail relative to the Comma outer card edge across title, context prose, and option row disc/label.
+    let (tx, _, _, _) = collections::opt_unwrap(t.rect_of("检查图片与左轴对齐"))
     let (cx, _, _, _) = collections::opt_unwrap(t.rect_of("说明文字"))
     let (ox, _, _, _) = collections::opt_unwrap(t.rect_of("通过"))
     let card_shells = collections::arr_filter(t.boxes_held(), fn(b) { b.radius == 16.0 && b.w > 400.0 && b.h > 100.0 })
     ccn_must(card_shells.length() == 1, "R21 cnt=\{cnt}: expected 1 Comma outer card shell")
-    ccn_must(dabs((tx - card_shells[0].x) - 20.0, 0.0) < 1.0, "R21 cnt=\{cnt}: title must sit 20pt from card edge: tx=\{tx} card_x=\{card_shells[0].x}")
+    ccn_must(dabs((tx - card_shells[0].x) - 16.0, 0.0) < 1.0, "R21 cnt=\{cnt}: title must sit 16pt from card edge: tx=\{tx} card_x=\{card_shells[0].x}")
     ccn_must(dabs(tx, cx) < 0.5, "R21 cnt=\{cnt}: static share title and context must align: tx=\{tx} cx=\{cx}")
-    ccn_must(ox > tx && dabs((ox - tx) - (sf::theme().items.mark + 12.0), 0.0) < 1.5, "R21 cnt=\{cnt}: option label must sit one disc+gap past 20pt rail: tx=\{tx} ox=\{ox}")
+    ccn_must(ox > tx && dabs((ox - tx) - (sf::theme().items.mark + 12.0), 0.0) < 1.5, "R21 cnt=\{cnt}: option label must sit one disc+gap past the rail: tx=\{tx} ox=\{ox}")
     // Verify image frames match allocated inner width inside the 6pt `pic.file` inset.
     let frames = collections::arr_filter(t.boxes_held(), fn(b) { b.radius == 8.0 && b.w > 100.0 && b.h >= 60.0 })
     ccn_must(frames.length() == cnt, "R21 cnt=\{cnt}: expected \{cnt} rounded image frames, got \{frames.length()}")
     if cnt == 1 {
-      // card_w=560 -> inner=520 (origin/main 20pt rail) -> minus 6pt pic.file inset = 514pt
-      ccn_must(dabs(frames[0].w, 514.0) < 2.0, "R21 1-img: expected frame ~514pt inside 6pt share wrap, got \{frames[0].w}")
+      // card_w=560 -> inner=528 (16pt rail) -> minus 6pt pic.file inset = 522pt
+      ccn_must(dabs(frames[0].w, 522.0) < 2.0, "R21 1-img: expected frame ~522pt inside 6pt share wrap, got \{frames[0].w}")
     } else {
-      // card_w=560 -> inner=520 -> col=256 -> minus 6pt pic.file inset = 250pt (all 2 or 3 frames equal!)
+      // card_w=560 -> inner=528 -> col=260 -> minus 6pt pic.file inset = 254pt (all 2 or 3 frames equal!)
       for let mut fi = 0; fi < frames.length(); fi = fi + 1 {
-        ccn_must(dabs(frames[fi].w, 250.0) < 2.0, "R21 cnt=\{cnt} img[\{fi}]: expected frame ~250pt (50% column inside 6pt share wrap), got \{frames[fi].w}")
+        ccn_must(dabs(frames[fi].w, 254.0) < 2.0, "R21 cnt=\{cnt} img[\{fi}]: expected frame ~254pt (50% column inside 6pt share wrap), got \{frames[fi].w}")
       }
       if cnt == 3 {
         ccn_must(dabs(frames[2].x, frames[0].x) < 0.5, "R21 3-img: odd last image must align to left column")
@@ -2468,7 +2468,7 @@ test "R24 focus-scoped Cmd/Ctrl+Enter across dual threads, IME partial commit & 
     t_pub.draw()
     let fk = file_k(601.0, m_pub.attachments[0])
     ccn_must(fk != "", "R24 publish_here: file_k must be non-empty")
-    let expected_w = 520.0 - sf::corner_remove_reach(sf::message_file_corner)
+    let expected_w = 528.0 - sf::corner_remove_reach(sf::message_file_corner)
     let frames = collections::arr_filter(t_pub.boxes_held(), fn(b) { b.radius == 8.0 && b.w > 100.0 && b.h >= 60.0 })
     ccn_must(frames.length() == 1, "R24 publish_here taking=\{taking}: expected 1 image frame, got \{frames.length()}")
     ccn_must((frames[0].w - expected_w).abs() < 2.0, "R24 publish_here taking=\{taking}: expected frame ~\{expected_w}, got \{frames[0].w}")

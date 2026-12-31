@@ -710,49 +710,35 @@ fn pair_column() -> ui::Style {
 // origin: lock_prompts.mbt:243:1:33:33
 let pair_body : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, dark=ui::text_patch(color=.Over(.Muted, .A(.Fg, .O95))), w=.Full)
 
-// origin: lock_prompts.mbt:249:1:33:33
-fn pair_meta_box() -> ui::Style {
-  style_kept("pair_meta_box", fn() { ui::css("w=Full p=S4 gap=S1_5 clip").then(sf::quiet_card_ground()) })
+// lock_prompts.pion: a device's sheet, its parts 20 apart, what each holds 6
+fn ask_parts() -> ui::Style {
+  css_kept("w=Full gap=S5")
 }
 
-// origin: lock_prompts.mbt:254:1:40:40
-let pair_device_hero : ui::TextStyle = ui::text_style(size=.Title, weight=.Semibold, color=.Fg, w=.Full)
-
-// origin: lock_prompts.mbt:259:1:32:32
-fn pair_meta_kv() -> ui::Style {
-  css_kept("row w=Full gap=S2 align=AFirstLine")
+fn ask_part() -> ui::Style {
+  css_kept("w=Full gap=S1_5")
 }
 
-// origin: lock_prompts.mbt:263:1:37:37
-let pair_meta_key : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, dark=ui::text_patch(color=.Over(.Muted, .A(.Fg, .O95))))
+/// The labels' column of its facts, at least.
+let ask_labels_w : Double = 78.0
 
-// origin: lock_prompts.mbt:267:1:37:37
-let pair_meta_val : ui::TextStyle = ui::text_style(size=.Meta, weight=.Semibold, color=.Fg)
+let ask_device : ui::TextStyle = ui::text_style(size=.Body, weight=.Semibold, color=.Fg, w=.Full)
 
-// origin: lock_prompts.mbt:272:1:37:37
-let pair_code_val : ui::TextStyle = ui::text_style(size=.Body, weight=.Semibold, color=.Fg, tracking=.Wider)
+let ask_fact : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, leading=.L5, w=.Full)
 
-// origin: lock_prompts.mbt:277:1:39:39
-let pair_grant_item : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Fg, w=.Full)
+let ask_can : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.Fg, leading=.L5, w=.Full)
 
-// origin: lock_prompts.mbt:282:1:31:31
-fn pair_places() -> ui::Style {
-  css_kept("w=Full gap=S1")
+/// A fact of several, 4 apart.
+fn ask_several() -> ui::Style {
+  style_kept("ask_several", fn() { ui::style(w=sf::grow, min_w=.S0, gap=.S1) })
 }
 
-// origin: lock_prompts.mbt:286:1:40:40
-let pair_places_head : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted)
-
-// origin: lock_prompts.mbt:290:1:34:34
-let pair_place : ui::TextStyle = ui::text_style(size=.Title, weight=.Semibold, color=.Fg)
-
-// origin: lock_prompts.mbt:295:1:35:35
-fn pair_place_line() -> ui::Style {
-  css_kept("row gap=S2 align=ACenter")
+/// A workspace among them: its mark 6 before its name.
+fn ask_place() -> ui::Style {
+  css_kept("row w=Full gap=S1_5 align=ACenter")
 }
 
-// origin: lock_prompts.mbt:298:1:32:32
-let pair_place_mark : Double = 20.0
+let ask_place_mark : Double = 16.0
 
 // origin: lock_prompts.mbt:303:1:34:34
 let pair_until : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, center=true, w=.Full)
@@ -1245,7 +1231,7 @@ fn mark_body_wide() -> ui::Style {
 }
 
 fn mark_body_narrow() -> ui::Style {
-  style_kept("mark_body_narrow", fn() { ui::style(w=.Full, h=sf::grow, px=sf::room_of(sf::panel_words)) })
+  style_kept("mark_body_narrow", fn() { ui::style(w=.Full, h=sf::grow, px=sf::room_of(if sf::comma_look_now() { sf::card_pad_now() } else { sf::panel_words })) })
 }
 
 // origin: station_mark.mbt:618:1:26:26
@@ -1286,17 +1272,22 @@ fn mark_colour_dot() -> ui::Style {
 let mark_ring : Double = 2.0
 
 // origin: station_mark.mbt:654:1:34:34
-// (bleed the grid out so the first/last icon centers sit at 40pt from the panel edge, aligned with the first/last colour dots)
+// (bleed the grid out so the first/last icon centers sit at 40pt from the panel edge, aligned with the first/last colour
+// dots; at 32pt in Comma's look, whose panels keep 16pt at their sides)
 let mark_grid_bleed_narrow : Double = 5.0
 
 let mark_grid_bleed_wide : Double = 7.5
 
+let mark_grid_bleed_narrow_comma : Double = 6.3
+
+let mark_grid_bleed_wide_comma : Double = 8.3
+
 fn mark_grid_room_narrow() -> ui::Style {
-  style_kept("mark_grid_room_narrow", fn() { ui::style(h=sf::grow, mx=sf::room_of(-mark_grid_bleed_narrow)) })
+  style_kept("mark_grid_room_narrow", fn() { ui::style(h=sf::grow, mx=sf::room_of(if sf::comma_look_now() { -mark_grid_bleed_narrow_comma } else { -mark_grid_bleed_narrow })) })
 }
 
 fn mark_grid_room_wide() -> ui::Style {
-  style_kept("mark_grid_room_wide", fn() { ui::style(h=sf::grow, mx=sf::room_of(-mark_grid_bleed_wide)) })
+  style_kept("mark_grid_room_wide", fn() { ui::style(h=sf::grow, mx=sf::room_of(if sf::comma_look_now() { -mark_grid_bleed_wide_comma } else { -mark_grid_bleed_wide })) })
 }
 
 // origin: station_mark.mbt:657:1:29:29

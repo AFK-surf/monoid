@@ -1204,13 +1204,13 @@ test "drag_fx repro: folded foot restart popup auto-closes when interrupted clea
   }
   t.tap(hdr.0, hdr.1)
   t.run_for(ui::move_most_ms)
-  if t.query(.Button, label="全部拉起") is None {
+  if t.query(.Button, label="全部继续") is None {
     panic("expected restart popup open before folding sidebar")
   }
   sfdesk::wide.folded.set(true)
   t.draw()
   t.run_for(ui::move_most_ms * 2.0)
-  if t.query(.Button, label="全部拉起") is None {
+  if t.query(.Button, label="全部继续") is None {
     panic("expected restart popup still open after folding sidebar before clearing interrupted")
   }
   signals::start_batch()
@@ -1218,7 +1218,7 @@ test "drag_fx repro: folded foot restart popup auto-closes when interrupted clea
   dfx_push(p)
   signals::end_batch()
   t.run_for(ui::move_most_ms)
-  let closed = t.query(.Button, label="全部拉起") is None
+  let closed = t.query(.Button, label="全部继续") is None
   t.dispose()
   if !closed {
     panic("expected open restart popup to auto-close when interrupted cleared while folded")

@@ -208,7 +208,7 @@ fn confirm_panel(parent : view::View, layer : view::View, look : () -> ui::Look,
     // and buttons staying, as ask_node's)
     .max_height(.By(fn() { Some(dmax(0.0, over_room(layer).1 - panel_centred_room(layer, dmin(confirm_w, over_room(layer).0 - dialog_margin)))) }), loc="src/controls/confirm_node.pion@ui")
     // (confirm_box: 24 in at its sides, 28 over its title, 8 between its title, its words and its foot)
-    .padding(.Is((dialog_pad, confirm_top, dialog_pad, 0.0)), loc="src/controls/confirm_node.pion@ui")
+    .padding(.Is((dialog_pad(), dialog_pad(), dialog_pad(), 0.0)), loc="src/controls/confirm_node.pion@ui")
     .gap(.Is(ui::Space::px(.S2)), loc="src/controls/confirm_node.pion@ui")
     .radius(.Is(r), loc="src/controls/confirm_node.pion@ui")
     |> ignore
@@ -218,7 +218,7 @@ fn confirm_panel(parent : view::View, layer : view::View, look : () -> ui::Look,
     .offset(.By(fn() { (look().dx, look().dy) }), loc="src/controls/confirm_node.pion@ui")
     .says(.By(fn() { Some(view::said(.Dialog, label=title(), description=confirm_description(facts, words(), warning))) }), loc="src/controls/confirm_node.pion@ui")
     |> ignore
-    corner_card_node(d, fn() { r }, inset=fn() { dialog_pad })
+    corner_card_node(d, fn() { r }, inset=fn() { dialog_pad() })
     // (all it holds as far in as its look says, past its own ground, edge and shadow: each part of it, its title, its
     // words, its foot and its buttons, the same, Look's `words` as a surface's are)
     let words_in = fn() { look().words }
@@ -231,7 +231,7 @@ fn confirm_panel(parent : view::View, layer : view::View, look : () -> ui::Look,
       h.box(fn(t) {
         style_node(t, fn() {
           let inset = dialog_corner_key_inset()
-          dialog_title_line().then(ui::style(mt=room(inset - confirm_top + head_line_drop(t, .Xl2, leading=.L7, row=dialog_corner_key_side))))
+          dialog_title_line().then(ui::style(mt=room(inset - dialog_pad() + head_line_drop(t, .Xl2, leading=.L7, row=dialog_corner_key_side))))
         }, in_row=true, loc="src/controls/confirm_node.pion@ui")
         t.shrink(.Is(1.0), loc="src/controls/confirm_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/confirm_node.pion@ui") |> ignore
         t.box(fn(w) {
@@ -256,19 +256,19 @@ fn confirm_panel(parent : view::View, layer : view::View, look : () -> ui::Look,
     // long list of devices in its body), out to its sides so cards bleeding past its words' line are not cut: dialog's
     // capped body)
     d.box(fn(mid) {
-      mid.shrink(.Is(1.0), loc="src/controls/confirm_node.pion@ui").min_height(.Is(Some(0.0)), loc="src/controls/confirm_node.pion@ui").margin(.Is((-dialog_pad, 0.0, -dialog_pad, 0.0)), loc="src/controls/confirm_node.pion@ui").gone_empty(.Is(true), loc="src/controls/confirm_node.pion@ui") |> ignore
+      mid.shrink(.Is(1.0), loc="src/controls/confirm_node.pion@ui").min_height(.Is(Some(0.0)), loc="src/controls/confirm_node.pion@ui").margin(.Is((-dialog_pad(), 0.0, -dialog_pad(), 0.0)), loc="src/controls/confirm_node.pion@ui").gone_empty(.Is(true), loc="src/controls/confirm_node.pion@ui") |> ignore
       mid.scrolls(view::Scroll::new(), slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(s) {
-        s.padding(.Is((dialog_pad, 0.0, dialog_pad, 0.0)), loc="src/controls/confirm_node.pion@ui").gap(.Is(ui::Space::px(.S2)), loc="src/controls/confirm_node.pion@ui").gone_empty(.Is(true), loc="src/controls/confirm_node.pion@ui") |> ignore
+        s.padding(.Is((dialog_pad(), 0.0, dialog_pad(), 0.0)), loc="src/controls/confirm_node.pion@ui").gap(.Is(ui::Space::px(.S2)), loc="src/controls/confirm_node.pion@ui").gone_empty(.Is(true), loc="src/controls/confirm_node.pion@ui") |> ignore
         match body {
           Some(draw) =>
           s.box(fn(wrap) {
-            let mx = panel_card_in - dialog_pad
+            let mx = panel_card_in - dialog_pad()
             wrap.margin(view::Live::Is((mx, ui::Space::px(ui::Space::S1), mx, 0.0)), loc="src/controls/confirm_node.pion@ui").alpha(view::Live::By(words_in), loc="src/controls/confirm_node.pion@ui") |> ignore
             draw(wrap)
           }, loc="src/controls/confirm_node.pion@ui")
           |> ignore
           Option::None =>
-          confirm_facts_card_node(s, facts, panel_card_in - dialog_pad, dialog_card_corner, words_in, top_gap=true, loc="src/controls/confirm_node.pion@ui")
+          confirm_facts_card_node(s, facts, panel_card_in - dialog_pad(), dialog_card_corner, words_in, top_gap=true, loc="src/controls/confirm_node.pion@ui")
         }
         s.show(fn() { words() != "" }, at_once=true, fn(t) {
           t
@@ -301,7 +301,7 @@ fn confirm_panel(parent : view::View, layer : view::View, look : () -> ui::Look,
       .lines_up(.Is(Some(.Middle)), loc="src/controls/confirm_node.pion@ui")
       .gap(.Is(ui::Space::px(.S2)), loc="src/controls/confirm_node.pion@ui")
       .wraps(.By(fn() { Some(ask_foot_lines()) }), loc="src/controls/confirm_node.pion@ui")
-      .padding(.Is((at - dialog_pad, ui::Space::px(.S2), at - dialog_pad, at)), loc="src/controls/confirm_node.pion@ui")
+      .padding(.Is((at - dialog_pad(), ui::Space::px(.S2), at - dialog_pad(), at)), loc="src/controls/confirm_node.pion@ui")
       // (its buttons, their grounds and words, as far in as the rest of what it holds)
       .alpha(.By(words_in), loc="src/controls/confirm_node.pion@ui")
       |> ignore
@@ -328,10 +328,6 @@ fn confirm_panel(parent : view::View, layer : view::View, look : () -> ui::Look,
 ///|
 /// How long a confirm's ground takes to come (@motion.ground_in's).
 // moved to 00_init_order.pion: confirm_ground_ms
-
-///|
-/// Over its title: symmetric with `dialog_pad` (24pt), matching real iOS 27 Liquid Glass alerts (~22pt top inset).
-// moved to 00_init_order.pion: confirm_top
 
 ///|
 /// Accessible description combining verification facts, body copy, and optional warning.
@@ -445,27 +441,27 @@ pub fn dialog_facts_card_node(parent : view::View, facts : Array[(String, String
 /// A quiet concentric row group card (`panel_card_group` + `panel_card_rows` + `dialog_card_corner` + `on_card_lent`)
 /// for interactive rows inside a confirm dialog or sheet `body` (e.g. `choice_row_node`), matching
 /// `dialog_facts_card_node` horizontally (`inset_out=false` inside `confirm`'s `body` wrapper) and preserving
-/// concentric row hover corners on both phone sheets and desktop dialogs.
+/// concentric row hover corners on both phone sheets and desktop dialogs. In Comma's look its rows across all of it, the
+/// card's corners cutting them (list_row_flush), as group_node's card in a panel: what they say a card's room in.
 
 pub fn dialog_group_node(parent : view::View, rows : (view::View) -> Unit, inset_out? : Bool, loc~ : String = "") -> Unit {
   let inset_out = match inset_out { Some(v) => v, None => true }
 
   let at = part_of(parent)
   parent.box(made_for=loc, fn(k) {
+    let flush = comma_look_now()
     style_node(k, fn() {
-      if inset_out {
-        panel_card_group().then(panel_card_rows()).then(panel_card_out_node(k))
-      } else {
-        panel_card_group().then(panel_card_rows())
-      }
+      let card = if flush { panel_card_group() } else { panel_card_group().then(panel_card_rows()) }
+      if inset_out { card.then(panel_card_out_node(k)) } else { card }
     }, loc="src/controls/confirm_node.pion@ui")
+    if flush { k.clips(.Is(true), loc="src/controls/confirm_node.pion@ui").lends(flush_list_lent, true) |> ignore }
     k
     .lends(on_card_lent, true)
     .lends(part_at, PartAt::{ ..at, list: at.look is Look::Wide, card: false })
     .lends(panel_in_lent, PanelIn::{ ..panel_in_of(k), small: false, sides: panel_card_in, words: 0.0 })
     |> ignore
     corner_card_node(k, fn() { look_corner(dialog_card_corner) }, inset=fn() { corner_inset })
-    settings_rows_rule_node(k, corner_inset)
+    settings_rows_rule_node(k, if flush { 0.0 } else { corner_inset })
     rows(k)
   }, loc="src/controls/confirm_node.pion@ui")
   |> ignore

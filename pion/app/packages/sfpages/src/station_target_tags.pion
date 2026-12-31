@@ -394,13 +394,15 @@ fn sp_neutral_on_bg() -> Int64 {
   if t.dark { t.p.chip } else { sf::mix_seen(t.p.selected, 0.72, t.p.bg) }
 }
 
-/// Borderless quiet text toggle button for `多选` (subtle neutral backing when active).
-fn sp_multi_text_btn_node(parent : view::View, multi_on : () -> Bool, toggle : () -> Unit) -> Unit {
+/// Borderless quiet text toggle button for `多选` (subtle neutral backing when active). `at_end`: last on a line of a
+/// sheet or a dialog, in Comma's look its words ending on the line of the panel's words, its backing out past it.
+fn sp_multi_text_btn_node(parent : view::View, multi_on : () -> Bool, toggle : () -> Unit, at_end? : Bool) -> Unit {
   let on_w = motion::NodeWay::new(if signals::untracked(multi_on) { 1.0 } else { 0.0 })
   let label = fn() { sf::t("web-main.newChat.multiSelect") }
   sf::action_box_node(parent, label, fn(_) { toggle() }, check=fn() { if multi_on() { view::Check::On } else { .Off } }, fn(hit) {
     hit.shrink(.Is(0.0)).lies_along(.Is(.Middle))
     .min_height(.By(fn() { Some(if remote_key_finger() { 36.0 } else { 26.0 }) })) |> ignore
+    if at_end.unwrap_or(false) && sf::comma_look_now() { hit.margin(.Is((0.0, 0.0, -8.0, 0.0))) |> ignore }
     hit.reacts(multi_on, at_start=false, fn(v) { on_w.go_ms(hit, if v { 1.0 } else { 0.0 }, sf::dur_ms) })
     hit.box(fn(pill) {
       let lit = fn() { !multi_on() && (sf::hovered_in_node(hit) || hit.focus_shown()) }
@@ -540,7 +542,8 @@ fn sp_neutral_check_mark_node(parent : view::View, on : () -> Bool, single_line?
     slot
     .row(.Is(true), loc="src/sfpages/station_picker_node.pion@stillfail")
     .height(.By(fn() { Some(if single_line { sp_mark_slot_w } else { sf::theme().t.ui_line }) }), loc="src/sfpages/station_picker_node.pion@stillfail")
-    .padding(.By(fn() { (sf::dmax(0.0, sf::row_corner - 8.0 + 0.001), 0.0, 0.0, 0.0) }), loc="src/sfpages/station_picker_node.pion@stillfail")
+    // (clear of its row's corner, as the look rounds it: in Comma's look on the line of what the panel says)
+    .padding(.By(fn() { (sf::dmax(0.0, sf::look_corner(sf::row_corner) - 8.0 + 0.001), 0.0, 0.0, 0.0) }), loc="src/sfpages/station_picker_node.pion@stillfail")
     .shrink(.Is(0.0), loc="src/sfpages/station_picker_node.pion@stillfail")
     .lines_up(.Is(Some(.Middle)), loc="src/sfpages/station_picker_node.pion@stillfail")
     .lies_along(.Is(.Middle), loc="src/sfpages/station_picker_node.pion@stillfail")

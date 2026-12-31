@@ -20,16 +20,16 @@ fn station_mark_change(name : String, payload : base_codec::Json) -> Option[Shar
       None => None
     }
   }
-  if name != "read" && name != "mentioned" && name != "hidden" && name != "muted" && name != "kept" && name != "dismiss" {
+  if name != "read" && name != "mentioned" && name != "hidden" && name != "muted" && name != "kept" && name != "dismiss" && name != "undismiss" {
     return None
   }
   let thread = match j_opt_u64(payload, "thread") { Some(t) => t.to_string(); None => return None }
-  if name == "read" || name == "mentioned" || name == "dismiss" {
+  if name == "read" || name == "mentioned" || name == "dismiss" || name == "undismiss" {
     return match j_opt_u64(payload, "n") {
       Some(n) => if name == "read" || name == "mentioned" {
         Some(SharedMarkChange::{ kind: name, key: thread, value: Some(n.to_string()) })
       } else {
-        Some(SharedMarkChange::{ kind: "dismissed", key: thread + ":" + n.to_string(), value: Some("1") })
+        Some(SharedMarkChange::{ kind: "dismissed", key: thread + ":" + n.to_string(), value: if name == "dismiss" { Some("1") } else { None } })
       }
       None => None
     }

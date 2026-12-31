@@ -535,18 +535,32 @@ pub fn invitations_waiting(src : sfbase::Source) -> Array[(core_bus::TypedWorksp
   out
 }
 
-///|
-/// Who invited the viewer where (an invitation's line).
-pub fn invited_you(inv : core_bus::TypedWorkspaceInvitation) -> String {
-  sf::t("android-misc.invite.invitedYou", args=[("inviter", match inv.inviter {
+// Whether several accounts are signed in.
+fn accounts_several(src : sfbase::Source) -> Bool {
+  match sfbase::workspaces_view_of(src.topic("workspaces", collections::ordered_map_new()).get().value) {
+    Some(wv) => wv.accounts.items.length() > 1
+    None => false
+  }
+}
+
+// Who sent an invitation, as its words name them.
+fn inviter_said(inv : core_bus::TypedWorkspaceInvitation) -> String {
+  match inv.inviter {
     "" => sf::t("android-misc.invite.someone")
     w => w
-  }), ("name", inv.name)])
+  }
 }
 
 ///|
-/// The invitations in the list in node `b`, under 邀请: who invited the viewer where, the account it is for, 加入 and
-/// 忽略; each made as the core lists it, let go as it lists it no more. 加入 done, `close` first.
+/// Who invited the viewer where (an invitation's line).
+pub fn invited_you(inv : core_bus::TypedWorkspaceInvitation) -> String {
+  sf::t("android-misc.invite.invitedYou", args=[("inviter", inviter_said(inv)), ("name", inv.name)])
+}
+
+///|
+/// The invitations in the list in node `b`: who invited the viewer where, the account it is for, 加入 and 拒绝, in
+/// Comma's look each a row as the workspaces' own (the account said among several alone), in the other a line under 邀请;
+/// each made as the core lists it, let go as it lists it no more. 加入 done, `close` first.
 fn ws_invitations_node(b : view::View, src : sfbase::Source, close : () -> Unit) -> Unit {
   let pending_src = fn() { invitations_waiting(src) }
   // (invitations arriving or answered while the workspaces panel is open open/close smoothly inside this block so
@@ -560,7 +574,10 @@ fn ws_invitations_node(b : view::View, src : sfbase::Source, close : () -> Unit)
     }
   }, at_start=false)
   let pending = fn() { shown_pending.get() }
-  b.show(fn() { pending().length() > 0 }, fn(l) { sfbase::workspace_label_node(l, fn() { sf::t("android-misc.invite.label") }, loc="src/sfpages/workspace.pion@stillfail") }, loc="src/sfpages/workspace.pion@stillfail")
+  let as_rows = sf::comma_look_now()
+  if !as_rows {
+    b.show(fn() { pending().length() > 0 }, fn(l) { sfbase::workspace_label_node(l, fn() { sf::t("android-misc.invite.label") }, loc="src/sfpages/workspace.pion@stillfail") }, loc="src/sfpages/workspace.pion@stillfail")
+  }
   // (each in a box of no padding of its own: what comes and goes down a column closes its way to none of what it
   // holds, its padding not)
   b.each(pending, fn(p) { p.0.sub + ":" + p.1.id }, fn(row, p) {
@@ -573,12 +590,22 @@ fn ws_invitations_node(b : view::View, src : sfbase::Source, close : () -> Unit)
         answer_invitation(src, Some(account), id, join, inv.name, if join { close } else { fn() { } })
       }
     }
-    sfbase::invitation_line_node(row, fn() { invited_you(p.get().1) }, fn() { p.get().0.email }, fn() { answer(true) }, fn() { answer(false) }, joining=fn() { new_ws.responding.get() == "+" + row_key }, ignoring=fn() { new_ws.responding.get() == "-" + row_key }, loc="src/sfpages/workspace.pion@stillfail")
+    let joining = fn() { new_ws.responding.get() == "+" + row_key }
+    let ignoring = fn() { new_ws.responding.get() == "-" + row_key }
+    if as_rows {
+      sfbase::invitation_row_node(
+        row, fn() { p.get().1.name }, fn() { sf::t("android-misc.invite.invitedBy", args=[("inviter", inviter_said(p.get().1))]) },
+        fn() { if accounts_several(src) { p.get().0.email } else { "" } }, fn() { answer(true) }, fn() { answer(false) },
+        joining=joining, ignoring=ignoring, loc="src/sfpages/workspace.pion@stillfail",
+      )
+    } else {
+      sfbase::invitation_line_node(row, fn() { invited_you(p.get().1) }, fn() { p.get().0.email }, fn() { answer(true) }, fn() { answer(false) }, joining=joining, ignoring=ignoring, loc="src/sfpages/workspace.pion@stillfail")
+    }
   }, loc="src/sfpages/workspace.pion@stillfail")
 }
 
 ///|
-/// An invitation joined (its workspace the one in view, what showed it closed as that is done: `joined`) or ignored, said and
+/// An invitation joined (its workspace the one in view, what showed it closed as that is done: `joined`) or refused, said and
 /// felt so once done; why not, said so and felt as refused.
 pub fn answer_invitation(src : sfbase::Source, account : Option[core_bus::TypedWorkspaceAccountInfo], id : String, join : Bool, name : String, joined : () -> Unit, failed : () -> Unit = fn() { }) -> Unit {
   if src.read_only {

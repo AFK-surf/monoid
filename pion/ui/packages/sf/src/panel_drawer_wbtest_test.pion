@@ -32,15 +32,15 @@ fn drawer_at(words : Double, sides : Double, rows_out : Double, small? : Bool) -
 ///|
 test "how far a panel's rows reach out past its words' line: a corner's inset in a drawer laid out on that line, none where its rows stand in from it" {
   // (a sheet floating, held by nothing or a press: its column on the words' line, the sheet's sides round it)
-  { let o = panel_drawer_out(drawer_at(0.0, sheet_panel_sides, 0.0)); if !(o == corner_inset) { panic("a drawer's: \{o}") } }
+  { let o = panel_drawer_out(drawer_at(0.0, sheet_panel_sides(), 0.0)); if !(o == corner_inset) { panic("a drawer's: \{o}") } }
   // (a sheet that lays out its own sides: its words in from its column, its rows at it)
-  { let o = panel_drawer_out(drawer_at(sheet_panel_sides, 0.0, 0.0)); if !(o == 0.0) { panic("a sheet laying out its own sides: \{o}") } }
+  { let o = panel_drawer_out(drawer_at(sheet_panel_sides(), 0.0, 0.0)); if !(o == 0.0) { panic("a sheet laying out its own sides: \{o}") } }
   // (a sheet opened by a press, not floating: its rows' sides a card's, its words in from them)
-  { let o = panel_drawer_out(drawer_at(sheet_panel_sides - sheet_row_sides, sheet_row_sides, 0.0)); if !(o == 0.0) { panic("a sheet opened by a press: \{o}") } }
+  { let o = panel_drawer_out(drawer_at(sheet_panel_sides() - sheet_row_sides, sheet_row_sides, 0.0)); if !(o == 0.0) { panic("a sheet opened by a press: \{o}") } }
   // (a small panel beside what opened it)
   { let o = panel_drawer_out(drawer_at(text_in, panel_pad, 0.0, small=true)); if !(o == 0.0) { panic("a small panel: \{o}") } }
   // (rows that reach out by the rows' rule already: a dialog's, a sheet's column's)
-  { let o = panel_drawer_out(drawer_at(0.0, sheet_panel_sides, sheet_panel_sides - panel_card_in)); if !(o == 0.0) { panic("rows reaching out by their rule: \{o}") } }
+  { let o = panel_drawer_out(drawer_at(0.0, sheet_panel_sides(), sheet_panel_sides() - panel_card_in)); if !(o == 0.0) { panic("rows reaching out by their rule: \{o}") } }
   // (no further than a card's line: sides narrower than a card's room in leave less)
   { let o = panel_drawer_out(drawer_at(0.0, panel_card_in + 4.0, 0.0)); if !(o == 4.0) { panic("sides a little past a card's line: \{o}") } }
   { let o = panel_drawer_out(drawer_at(0.0, panel_card_in, 0.0)); if !(o == 0.0) { panic("sides on a card's line: \{o}") } }
@@ -48,7 +48,7 @@ test "how far a panel's rows reach out past its words' line: a corner's inset in
 
 ///|
 test "what lays out its own words in a panel stands on the panel's words' line, outside one its own padding in" {
-  for words in [0.0, text_in, sheet_panel_sides] {
+  for words in [0.0, text_in, sheet_panel_sides()] {
     let t = parts_tester(390.0, 300.0, fn(root) {
       panel_in_lend(root, Look::Narrow, words, sides=0.0)
       root.box(fn(b) {

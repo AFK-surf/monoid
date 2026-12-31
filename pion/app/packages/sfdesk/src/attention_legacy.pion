@@ -68,7 +68,6 @@ fn attention_present(src : sfbase::Source, w : sfbase::Workspace, from : sf::Anc
   let tall = match tall { Some(x) => x, None => 0.98 }
   let hugs = match hugs { Some(x) => x, None => true }
   let grows = match grows { Some(x) => x, None => false }
-  let foot_style = match foot_style { Some(x) => x, None => att_foot() }
   let gone = match gone { Some(x) => x, None => fn() { } }
 
   attention.trouble_seen = Some(trouble_kept(src, w, "seen"))
@@ -83,10 +82,12 @@ fn attention_present(src : sfbase::Source, w : sfbase::Workspace, from : sf::Anc
     if railed { sfbase::long_jobs_shown(v, src, w, fn() { true }) }
     attention_rows_node(v, src, w, railed, closes(close), reviews=reviews)
   }, from=from, w=width, side=side, along=along, offset=offset, tall=tall, hugs=hugs, hugs_wide=true, grows=grows, foot=fn(v, close) {
-    // (across the foot's row, its words at its start as the old foot's were)
+    // (across the foot's row, its words at its start as the old foot's were; a sheet's in Comma's look on the line of
+    // the rows' words)
+    let on_line = foot_style is None && sf::comma_look_now()
     v.box(fn(b) {
-      sf::style_node(b, fn() { att_sheet() }, in_row=true, loc="src/sfdesk/attention_legacy.pion@stillfail")
-      attention_foot_node(b, src, w, closes(close), style=foot_style)
+      sf::style_node(b, fn() { if on_line { att_sheet().then(sf::foot_words_out_node(v)) } else { att_sheet() } }, in_row=true, loc="src/sfdesk/attention_legacy.pion@stillfail")
+      attention_foot_node(b, src, w, closes(close), style=if on_line { att_foot().then(ui::style(px=.S0)) } else { foot_style.unwrap_or(att_foot()) })
     }, loc="src/sfdesk/attention_legacy.pion@stillfail")
     |> ignore
   }, gone=gone)
@@ -161,9 +162,6 @@ fn attention_rows_node(v : view::View, src : sfbase::Source, w : sfbase::Workspa
     let names : collections::OrderedMap[String, String] = collections::ordered_map_new()
     let by_key : collections::OrderedMap[(String, String), core_bus::TypedMarkItem] = collections::ordered_map_new_pair()
     let top_gap : collections::OrderedMap[AttentionBlock, ui::Space] = collections::ordered_map_new()
-    if tr != "" {
-      keys.push(.AttTrouble)
-    }
     for gi, g in gs {
       let (ws_id, ws_name, items) = g
       names.set(ws_id, ws_name)
@@ -176,11 +174,11 @@ fn attention_rows_node(v : view::View, src : sfbase::Source, w : sfbase::Workspa
         let bk = AttChatItem(ws_id, ik)
         keys.push(bk)
         by_key.set((ws_id, ik), it)
-        // (6px under trouble only when chats have no group heading of their own; items within a group sit flush)
-        if !sev && gi == 0 && ii == 0 && tr != "" {
-          top_gap.set(bk, .S1_5)
-        }
       }
+    }
+    // (after the chats: over them its heading read as theirs)
+    if tr != "" {
+      keys.push(.AttTrouble)
     }
     if has_jobs {
       keys.push(.AttOpenJobs)

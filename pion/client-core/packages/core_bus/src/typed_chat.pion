@@ -919,6 +919,7 @@ pub struct TypedChatView {
   pub state_rest : Option[String]
   pub ask_clear : Option[Bool]
   pub state_ask : Option[Int64]
+  pub ask_back : Option[Int64]
   pub moving : Option[TypedChatMoving]
   pub move_failed : Option[TypedMoveFailed]
   pub switch_station : Option[TypedChatSwitchStation]
@@ -994,6 +995,7 @@ pub fn validate_chat_view(v : TypedChatView) -> Result[TypedChatView, String] {
   if v.unread_line is Some(n) { hj_i54(n, "unreadLine")? }
   if v.joins_until is Some(n) { hj_i54(n, "joinsUntil")? }
   if v.state_ask is Some(n) { hj_i54(n, "stateAsk")? }
+  if v.ask_back is Some(n) { hj_i54(n, "askBack")? }
   if v.pin_folder_at is Some(n) { hj_i54(n, "pinFolderAt")? }
   if v.thread is Some(th) {
     hj_i54(th.id, "thread.id")?

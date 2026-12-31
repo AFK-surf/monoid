@@ -100,7 +100,7 @@ let att_dismiss_bleed : Double = 1.0
 
 // origin: attention.mbt:748:1:31:31
 fn att_dismiss() -> ui::Style {
-  style_kept("att_dismiss", fn() { ui::css("px=S1_5").then(ui::style(radius=sf::word_key_radius())).then(sf::bleed_y(att_dismiss_bleed)) })
+  style_kept("att_dismiss", fn() { ui::css("px=S1_5").then(ui::style(radius=sf::word_key_radius(), mr=sf::room_of(row_word_out()))).then(sf::bleed_y(att_dismiss_bleed)) })
 }
 
 // origin: attention.mbt:755:1:34:34
@@ -1466,7 +1466,13 @@ let open_job_where : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wr
 
 // origin: open_jobs.mbt:292:1:33:33
 fn open_job_stop() -> ui::Style {
-  css_kept("row px=S1_5 align=ACenter justify=JCenter")
+  style_kept("open_job_stop", fn() { ui::css("row px=S1_5 align=ACenter justify=JCenter").then(ui::style(mr=sf::room_of(row_word_out()))) })
+}
+
+/// How far the ground of a word to press at a row's end stands past the row's end, the word on it: its own padding, in
+/// Comma's look.
+fn row_word_out() -> Double {
+  if sf::comma_look_now() { -6.0 } else { 0.0 }
 }
 
 // origin: open_jobs.mbt:296:1:43:43

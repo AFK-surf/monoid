@@ -24,8 +24,9 @@ pub struct StationChoice {
 /// medium, as high as a row is at least (a press's room); where there is more than one, a chevron down after them, and
 /// pressed (as a crumb of a way is: lit under the hand, its corner the theme's Md), the presenters' pick of them titled
 /// `title` beside it, the one chosen checked: one chosen, `choose` given its address. Read out a button named `label` given the station's name; with one alone, words.
-/// `round`: round as its height, as a foot's buttons are beside it (in a panel's foot, its corner concentric with the
-/// panel's as theirs is). `chooser`: a chooser in a row of them beside a model's control (a new chat's composer's,
+/// `round`: at the start of a panel's foot, round as its height, as the foot's buttons are beside it (its corner
+/// concentric with the panel's as theirs is), its mark on the line of the panel's words where they keep one
+/// (foot_start_key_node). `chooser`: a chooser in a row of them beside a model's control (a new chat's composer's,
 /// model_triple_node's `small`): as high, as far in, its parts as far apart and as round as that one; its mark in its
 /// words' ink, its words that row's; as wide as its mark, its name (cut short past glass_chooser_station_most) and its
 /// chevron need, never giving way to what is beside it.
@@ -63,6 +64,7 @@ pub fn station_choice_node(parent : view::View, stations : () -> Array[StationCh
         station_choice_box()
       }
     }, in_row=true, loc="src/sfbase/station_choice_node.pion@stillfail")
+    if round { sf::foot_start_key_node(b, by=ui::Space::S2.px()) }
     if chooser {
       // (as wide as what it holds: the model's control beside it leaves out its parts first; a finger reaches it from
       // round it, as that one, press_reach)

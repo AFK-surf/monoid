@@ -1197,6 +1197,26 @@ pub let login_title : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, c
 // origin: login_step_card_node.mbt:514:1:43:43
 let lc_in_sheet_lent : view::Lent[Bool] = view::Lent::new()
 
+/// Lent by a login's card that waits under an agent's message (Comma's look): what calls the login off at its foot's
+/// end, whether it is on its way and its press; none where it may not be called off here.
+let lc_way_out_lent : view::Lent[Option[(() -> Bool, () -> Unit)]] = view::Lent::new()
+
+/// 忽略, or the refusal in its place, at the end of what it puts away.
+pub let away_words : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, wrap=false)
+
+/// How wide a card that waits for a person is at most in a chat.
+pub let ask_card_most : Double = 480.0
+
+/// A login's card that waits under an agent's message, in Comma's look: its words 16 from each edge, as every card
+/// that waits there.
+let lc_waits : ui::Style = ui::css("w=Full px=S1_5 pt=S1 pb=S1_5 gap=S0_5 align=AStart")
+
+let lc_waits_marked : ui::Style = lc_waits.then(ui::css("bg=A(Accent,O10)"))
+
+let lc_waits_foot : ui::Style = ui::css("row w=Full p=S2_5 gap=S1_5 align=ACenter")
+
+let lc_waits_paste : ui::Style = ui::css("row w=Full h=S8 mt=S1_5 mx=S2_5 pl=S3 pr=S1 gap=S1 align=ACenter")
+
 // origin: login_step_card_node.mbt:528:1:36:36
 let lc_step_reach_sheet : Double = sf::corner_inset - paint::capsule_in(sf::quiet_card_corner, 32.0)
 
@@ -1245,6 +1265,10 @@ pub let login_said : ui::Style = ui::css("row px=S2_5 gap=S1_5 align=ACenter")
 
 // origin: login_step_card_node.mbt:552:5:39:39
 pub let login_said_last : ui::Style = login_said.then(ui::css("pb=S2_5"))
+
+/// The last line of a login's card that waits, where no foot follows: its words, less tall than their line, as far from
+/// the card's edge as the rest.
+let lc_waits_last : ui::Style = login_said.then(ui::style(pb=sf::room_of(7.0)))
 
 // origin: login_step_card_node.mbt:556:5:44:44
 pub let login_said_words : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted)
@@ -5626,6 +5650,12 @@ let invite_line_words : ui::TextStyle = ui::text_style(size=.Body, color=.Fg, w=
 
 // origin: workspace_row_node.mbt:288:1:41:41
 let invite_line_email : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, w=.Full)
+
+let invite_row_said : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, w=.Full, leading=sf::pick_sub_line)
+
+fn invite_row_foot() -> ui::Style {
+  css_kept("row w=Full pt=S2 pb=S0_5 gap=S3 align=ACenter")
+}
 
 // origin: workspace_row_node.mbt:293:1:34:34
 fn provider_badge() -> ui::Style {

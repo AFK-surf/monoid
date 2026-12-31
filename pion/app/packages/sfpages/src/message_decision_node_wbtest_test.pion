@@ -50,8 +50,8 @@ fn dec_msg(state : String) -> sfbase::Message {
 
 ///|
 /// The fixture's chat's view: thread 7, its agent; where it stands (`state`: words, lead, rest) and the post it asks
-/// the viewer at its end (`ask`).
-fn dec_view(state? : Option[(String, String, String)], ask? : Option[Double]) -> sfbase::ChatView {
+/// the viewer at its end (`ask`); what it can ask again once let go of (`back`).
+fn dec_view(state? : Option[(String, String, String)], ask? : Option[Double], back? : Double) -> sfbase::ChatView {
   let state = match state { Some(x) => x, None => Option::None }
   let ask = match ask { Some(x) => x, None => Option::None }
 
@@ -68,6 +68,10 @@ fn dec_view(state? : Option[(String, String, String)], ask? : Option[Double]) ->
     Some(seq) => v.set("stateAsk", codec::Json::Number(seq, Option::None))
     Option::None => ()
   }
+  match back {
+    Some(seq) => v.set("askBack", codec::Json::Number(seq, Option::None))
+    Option::None => ()
+  }
   sfbase::chat_view_made(codec::Json::Object(v))
 }
 
@@ -79,8 +83,8 @@ fn dec_doing(option : String) -> codec::Json {
 
 ///|
 /// The fixture's source, its `doing` as `doing` says as it changes, its calls kept in `calls` and answered (failed
-/// where `fails`).
-fn dec_src(doing : signals::Signal[Option[codec::Json]], calls : Array[(String, codec::Json)], fails? : signals::Signal[Bool]) -> sfbase::Source {
+/// where `fails`); what lets an ask go is answered by the test where `held` takes its answers.
+fn dec_src(doing : signals::Signal[Option[codec::Json]], calls : Array[(String, codec::Json)], fails? : signals::Signal[Bool], held? : Array[(Result[codec::Json, codec::Json]) -> Unit]) -> sfbase::Source {
   let fails = match fails { Some(x) => x, None => signals::signal(false) }
 
   let base = sffixture::fixture("history")
@@ -95,7 +99,9 @@ fn dec_src(doing : signals::Signal[Option[codec::Json]], calls : Array[(String, 
     }
   }, call: fn(name, params, done) {
     calls.push((name, params))
-    if fails.untracked() {
+    if name == "decision.dismiss" && held is Some(_) {
+      collections::opt_unwrap(held).push(done)
+    } else if fails.untracked() {
       done(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("unavailable")), ("message", codec::Json::String("Willow 没有回应"))]))))
     } else {
       done(Ok(codec::Json::Object(collections::ordered_map_new())))
@@ -138,11 +144,12 @@ fn dec_new(w : Double, view : () -> sfbase::ChatView, draw : (view::View, Messag
 }
 
 ///|
-/// An agent's post as the nodes draw it in its row (message_others_node, message_decision_node under them), `m` as it changes.
-fn dec_new_row(w : Double, src : sfbase::Source, m : () -> sfbase::Message, platform? : Int, comma? : Bool, h? : Double) -> ui::Tester {
+/// An agent's post as the nodes draw it in its row (message_others_node, message_decision_node under them), `m` as it
+/// changes; its chat's view as `view` says.
+fn dec_new_row(w : Double, src : sfbase::Source, m : () -> sfbase::Message, platform? : Int, comma? : Bool, h? : Double, view? : () -> sfbase::ChatView) -> ui::Tester {
   let platform = match platform { Some(v) => v, None => 0 }
 
-  dec_new(w, fn() { dec_view() }, platform=platform, h?=h, fn(f, here) {
+  dec_new(w, match view { Some(f) => f; None => fn() { dec_view() } }, platform=platform, h?=h, fn(f, here) {
     sf::set_comma_look(comma.unwrap_or(false))
     message_row_frame_node(f, fn() { "m:ts8" }, fn() { row_side(w) }, fn() { 0.0 }, fn(r) {
       message_others_node(r, here, fn() { m().time }, fn(av) { agent_avatar_node(av, fn() { maker_id_of(m().by.maker) }, fn() { m().by.runtime.unwrap_or("") }) |> ignore }, fn(h) {
@@ -173,11 +180,12 @@ fn dec_states() -> Array[(String, (String, String, String), Option[Double])] {
 
 ///|
 /// Where the chat stands as the nodes draw it in its row (chat_state_node), the view as `view` says as it changes.
-fn dec_new_state(w : Double, src : sfbase::Source, view : () -> sfbase::ChatView, platform? : Int, begun? : () -> Unit) -> ui::Tester {
+fn dec_new_state(w : Double, src : sfbase::Source, view : () -> sfbase::ChatView, platform? : Int, begun? : () -> Unit, comma? : Bool) -> ui::Tester {
   let platform = match platform { Some(v) => v, None => 0 }
   let begun = match begun { Some(v) => v, None => fn() { } }
 
   dec_new(w, view, platform=platform, begun=begun, fn(f, here) {
+    if comma is Some(look) { sf::set_comma_look(look) }
     let st = fn() { (here.view)().state.unwrap_or(("", "", "")) }
     message_row_frame_node(f, fn() { "state" }, fn() { row_side(w) }, fn() { 0.0 }, fn(r) {
       chat_state_node(r, src, here, fn() { st().0 }, fn() { st().1 }, fn() { st().2 })
@@ -333,13 +341,14 @@ test "its station not reached: the options stay where they are, none pressed, wh
 }
 
 ///|
-test "忽略 under the options lets the ask go (decision.dismiss), felt: gone with its room from that moment; back where letting it go failed" {
+test "忽略 under the options lets the ask go (decision.dismiss), felt: let go from that moment, a line saying so in the card's place; back where letting it go failed" {
   for fail_it in [false, true] {
     let at = "failing \{fail_it}"
     rows_reset()
     let calls : Array[(String, codec::Json)] = []
-    let fails = signals::signal(fail_it)
-    let t = dec_new_row(390.0, dec_src(signals::signal(Option::None), calls, fails=fails), fn() { dec_msg("asked") })
+    let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+    let m = signals::signal(dec_msg("asked"))
+    let t = dec_new_row(390.0, dec_src(signals::signal(Option::None), calls, held=held), fn() { m.get() })
     t.run_for(ui::move_most_ms)
     let felt = t.haptics().length()
     t.click(.Button, label="忽略")
@@ -348,14 +357,23 @@ test "忽略 under the options lets the ask go (decision.dismiss), felt: gone wi
     if !(made.length() == 1) { panic("assert_eq failed at message_decision_node_wbtest.mbt:380: " + at) }
     if !(settings::number(Some(made[0].1), "seq") == 8.0) { panic("assert_eq failed at message_decision_node_wbtest.mbt:381: " + at) }
     if !(collections::arr_get(t.haptics(), felt) == Some(ui::Confirm)) { panic("assert_eq failed at message_decision_node_wbtest.mbt:382: " + at) }
+    // before the core said anything
+    if !(let_go_said.length() == 1) { panic("assert_eq failed at message_decision_node_wbtest.mbt:388: " + at) }
+    if !(t.query(.Button, label="忽略") is Option::None) { panic("assertion failed at message_decision_node_wbtest.mbt:387: " + at) }
+    if !(t.find("先不换") is Option::None) { panic(at + ": its options still there once let go of") }
+    if !(t.find("已忽略") is Some(_)) { panic(at + ": not said that it was let go of") }
+    held[0](if fail_it { Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("unavailable")), ("message", codec::Json::String("Willow 没有回应"))]))) } else { Ok(codec::Json::Object(collections::ordered_map_new())) })
+    t.run_for(ui::move_most_ms)
+    if !fail_it {
+      // (its view comes after its answer)
+      if t.find("已忽略") is Option::None || t.find("先不换") is Some(_) { panic(at + ": asked again at the core's answer") }
+      m.set(dec_msg("dismissed"))
+      t.run_for(ui::move_most_ms)
+    }
+    if !(let_go_said.length() == 0) { panic("assert_eq failed at message_decision_node_wbtest.mbt:385: " + at) }
     if fail_it {
-      if !(t.find("忽略") is Some(_)) { panic("assertion failed at message_decision_node_wbtest.mbt:384: " + at) }
-      if !(dismissed.count() == 0) { panic("assert_eq failed at message_decision_node_wbtest.mbt:385: " + at) }
-    } else {
-      if !(t.find("忽略") is Option::None) { panic("assertion failed at message_decision_node_wbtest.mbt:387: " + at) }
-      if !(dismissed.count() == 1) { panic("assert_eq failed at message_decision_node_wbtest.mbt:388: " + at) }
-      // (the options stay: only the core's answer settles them)
-      if !(t.find("先不换") is Some(_)) { panic("assertion failed at message_decision_node_wbtest.mbt:390: " + at) }
+      if !(t.query(.Button, label="忽略") is Some(_)) { panic("assertion failed at message_decision_node_wbtest.mbt:384: " + at) }
+      if !(t.find("先不换") is Some(_)) { panic(at + ": its options not back") }
     }
     (match dec_audit(t, at) { Ok(v) => v, Err(e) => panic((e).to_string()) })
   }
@@ -366,9 +384,10 @@ test "忽略 under the options lets the ask go (decision.dismiss), felt: gone wi
 test "the chat's need let go from its card: decision.dismiss for the post it asks, 忽略 faded and taking no press till the core says so; let go, the line saying so in the card's place" {
   rows_reset()
   let calls : Array[(String, codec::Json)] = []
+  let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
   let s = dec_states()
   let view = signals::signal(dec_view(state=Some(s[0].1), ask=s[0].2))
-  let t = dec_new_state(760.0, dec_src(signals::signal(Option::None), calls), fn() { view.get() })
+  let t = dec_new_state(760.0, dec_src(signals::signal(Option::None), calls, held=held), fn() { view.get() })
   t.run_for(ui::move_most_ms)
   if !(t.find(sffixture::need_state.2) is Some(_)) { panic("assertion failed at message_decision_node_wbtest.mbt:405: expected true") }
   if t.get(.Button, label="忽略").disabled { panic("assertion failed at message_decision_node_wbtest.mbt:406: expected false") }
@@ -606,6 +625,7 @@ fn dec_multi_msg(state : String, asked? : Bool, assignee? : String, multiple? : 
       ("chosenOptions", codec::Json::Array([codec::Json::String("跑全量单测"), codec::Json::String("同步更新文档")])),
       ("text", codec::Json::String("你 选择了「跑全量单测」及其他 1 项")),
     ]))
+    "dismissed" => codec::Json::Object(collections::ordered_map_from_array([("resolved", codec::Json::False), ("dismissed", codec::Json::True), ("text", codec::Json::String("已忽略"))]))
     _ => codec::Json::Object(collections::ordered_map_from_array([("resolved", codec::Json::False)]))
   }
   sfbase::message_of(codec::Json::Object(collections::ordered_map_from_array([
@@ -790,7 +810,7 @@ test "multi-select options card at 320w and 390w with 1.3x font scale: zero trun
 }
 
 ///|
-test "Comma reply buttons sit eight points from the end and foot of text and multiple-choice cards" {
+test "Comma reply buttons sit sixteen points from the end and foot of text and multiple-choice cards" {
   for post in [dec_msg("text"), dec_multi_msg("asked")] {
     rows_reset()
     decision_reply_reset()
@@ -798,7 +818,7 @@ test "Comma reply buttons sit eight points from the end and foot of text and mul
     t.run_for(ui::move_most_ms)
     let (x, y, w, h) = t.get(.Button, label="回复").rect
     let shells = collections::arr_filter(t.boxes_held(), fn(b) {
-      b.radius == 16.0 && (b.x + b.w - x - w - 8.0).abs() < 0.5 && (b.y + b.h - y - h - 8.0).abs() < 0.5
+      b.radius == 16.0 && (b.x + b.w - x - w - 16.0).abs() < 0.5 && (b.y + b.h - y - h - 16.0).abs() < 0.5
     })
     let faults = t.corner_faults()
     sf::set_comma_look(false)
@@ -880,7 +900,7 @@ test "plugin ask with plugins_feature off: pending shows guidance card plus 忽�
 }
 
 ///|
-test "Comma reply card's choices at 320w and 390w at 1.3 and at 760: whole, no corner fault, each row's checkbox space-lg (12) in from its start, its words as far from its top and foot, the checkbox on their first line's middle" {
+test "Comma reply card's choices at 320w and 390w at 1.3 and at 760: whole, no corner fault, each row's checkbox space-md (8) in from its start, its words as far from its top and foot, the checkbox on their first line's middle" {
   let faults : Array[String] = []
   for at in [(320.0, 1.3, 2), (390.0, 1.3, 2), (760.0, 1.0, 0)] {
     sf::presenters_reset()
@@ -918,7 +938,7 @@ test "Comma reply card's choices at 320w and 390w at 1.3 and at 760: whole, no c
       let top = ly - row.1
       let foot = row.1 + row.3 - (dy + dh)
       let off_line = disc.1 + disc.3 / 2.0 - (ly + lh / 2.0)
-      if row.2 == 0.0 || disc.2 == 0.0 || (start - 12.0).abs() > 0.5 || (top - 12.0).abs() > 0.5 || (foot - 12.0).abs() > 0.5 || off_line.abs() > 0.5 {
+      if row.2 == 0.0 || disc.2 == 0.0 || (start - 8.0).abs() > 0.5 || (top - 8.0).abs() > 0.5 || (foot - 8.0).abs() > 0.5 || off_line.abs() > 0.5 {
         faults.push("\{name} \{o.0}: row \{row.2}x\{row.3}, checkbox \{disc.2} at start \{start} \{off_line} off its line, words top \{top} foot \{foot}")
       }
     }

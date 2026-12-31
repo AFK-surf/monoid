@@ -355,6 +355,35 @@ fn restart_interrupted_card_node(parent : view::View, src : sfbase::Source, stat
     let left = left_count()
     if left > shown { left - shown } else { 0 }
   }
+  // (all of them, `call` as act_one's: a person's act, the card leaving by its way, the rows under it closing up after it)
+  let act_all = fn(words : String, call : String) {
+    view::transition(fn() { sfbase::restart_interrupted_gone.put(station, true) })
+    sfbase::act(src, words, "", call, codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station))])), failed=fn() { sfbase::restart_interrupted_gone.remove(station, loc="src/sfpages/news_node.pion@stillfail") })
+  }
+  if sf::comma_look_now() {
+    let at = fn() -> Option[Double] {
+      collections::arr_fold(named(), Option::None, fn(last : Option[Double], c) {
+        match (last, c.at) {
+          (Some(a), Some(b)) => Some(if a > b { a } else { b })
+          (Option::None, b) => b
+          (a, Option::None) => a
+        }
+      })
+    }
+    restart_waits_node(parent, src, RestartCut::{
+      station,
+      name: station_name,
+      left: left_count,
+      shown: shown_chats,
+      more: more_count,
+      at,
+      open: expanded,
+      resume_one: fn(c, words) { act_one(c, words, "station.resumeInterrupted") },
+      resume: fn(words) { act_all(words, "station.resumeInterrupted") },
+      leave: fn(words) { act_all(words, "station.dismissInterrupted") },
+    }, panel)
+    return
+  }
   // (taken away by its part's key leaving the list (restart_interrupted_parts), drawn as it goes: emptied here at
   // once, its key would go with nothing left to draw and the rows under it jump up)
   parent.box(fn(room) {
@@ -418,24 +447,13 @@ fn restart_interrupted_card_node(parent : view::View, src : sfbase::Source, stat
       // Footer: compact acts, the one to do in the words' ink, the other quiet (a sidebar's card, not a dialog's)
       k.box(fn(foot) {
         sf::style_node(foot, fn() {
-          if sf::comma_look_now() {
-            restart_card_foot().then(restart_card_foot_in())
-          } else {
-            let inset = sf::room_of(sf::card_foot_in(sf::compact_button_height()))
-            restart_card_foot().then(ui::style(px=inset, pb=inset))
-          }
+          let inset = sf::room_of(sf::card_foot_in(sf::compact_button_height()))
+          restart_card_foot().then(ui::style(px=inset, pb=inset))
         }, loc="src/sfpages/news_node.pion@stillfail")
         foot.wraps(.By(fn() { Some(sf::ask_foot_lines()) }), reverse=true, loc="src/sfpages/news_node.pion@stillfail") |> ignore
-        sf::button_node(foot, fn() { sf::t("web-main.restartInterrupted.resumeAll") }, fn() {
-          // (a person's act: the card leaves by its way, the rows under it closing up after it)
-          view::transition(fn() { sfbase::restart_interrupted_gone.put(station, true) })
-          sfbase::act(src, sf::t("web-main.restartInterrupted.resumeAll"), "", "station.resumeInterrupted", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station))])), failed=fn() { sfbase::restart_interrupted_gone.remove(station, loc="src/sfpages/news_node.pion@stillfail") })
-        }, tone=.Ink, compact=true, loc="src/sfpages/news_node.pion@stillfail")
+        sf::button_node(foot, fn() { sf::t("web-main.restartInterrupted.resumeAll") }, fn() { act_all(sf::t("web-main.restartInterrupted.resumeAll"), "station.resumeInterrupted") }, tone=.Ink, compact=true, loc="src/sfpages/news_node.pion@stillfail")
         |> ignore
-        sf::button_node(foot, fn() { sf::t("web-main.restartInterrupted.dismissAll") }, fn() {
-          view::transition(fn() { sfbase::restart_interrupted_gone.put(station, true) })
-          sfbase::act(src, sf::t("web-main.restartInterrupted.dismissAll"), "", "station.dismissInterrupted", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station))])), failed=fn() { sfbase::restart_interrupted_gone.remove(station, loc="src/sfpages/news_node.pion@stillfail") })
-        }, tone=.Ghost, compact=true, loc="src/sfpages/news_node.pion@stillfail")
+        sf::button_node(foot, fn() { sf::t("web-main.restartInterrupted.dismissAll") }, fn() { act_all(sf::t("web-main.restartInterrupted.dismissAll"), "station.dismissInterrupted") }, tone=.Ghost, compact=true, loc="src/sfpages/news_node.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/news_node.pion@stillfail")
       |> ignore
@@ -611,6 +629,132 @@ fn restart_interrupted_card_node(parent : view::View, src : sfbase::Source, stat
 ///|
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: restart_card_foot
+
+///|
+/// What a station's card of chats cut off by a restart shows and does (restart_interrupted_card_node), each as it is now.
+struct RestartCut {
+  station : String
+  name : () -> String
+  left : () -> Int
+  shown : () -> Array[sfbase::InterruptedChat]
+  /// How many of those left are not among the ones shown.
+  more : () -> Int
+  /// When the last of them was cut off, where the station says it.
+  at : () -> Option[Double]
+  open : signals::Signal[Bool]
+  /// One of them taken up, all of them, all of them let be, each in the words pressed: what it is done to leaves as it
+  /// is pressed, and comes back with why where the station would not.
+  resume_one : (sfbase::InterruptedChat, String) -> Unit
+  resume : (String) -> Unit
+  leave : (String) -> Unit
+}
+
+///|
+/// The card in Comma's look, laid out as every card that waits for a person: what happened; how many stopped and how
+/// long ago, those chats unfolding right under that, each taken up by its own word; last what may be done of them all.
+/// Of one alone, no word of its own.
+fn restart_waits_node(parent : view::View, src : sfbase::Source, cut : RestartCut, panel : Bool) -> Unit {
+  let loc = "src/sfpages/news_node.pion@stillfail"
+  let alone = fn() { (cut.left)() <= 1 }
+  let stands = fn() {
+    let n = (cut.left)().to_string()
+    match (cut.at)() {
+      Some(at) => sf::t("web-main.restartInterrupted.standsSince", args=[("n", n), ("ago", restart_ago((src.now)() - at))])
+      Option::None => sf::t("web-main.restartInterrupted.stands", args=[("n", n)])
+    }
+  }
+  parent.box(fn(room) {
+    sf::style_node(room, fn() {
+      if panel { restart_card_full() } else { restart_card_room().then(ui::style(px=sf::room_of(sf::theme().chat_list.band_in))) }
+    }, loc=loc)
+    room.box(fn(k) {
+      sf::style_node(k, fn() { if panel { restart_waits_panel() } else { restart_waits() } }, loc=loc)
+      if !panel { sf::raised_card_decorate(k) |> ignore }
+      sf::words_node(k, fn() { sf::t("web-main.restartInterrupted.happened", args=[("station", (cut.name)())]) }, fn() { restart_happened }, loc=loc) |> ignore
+      k.switch_by(fn() { !panel && (cut.shown)().length() > 0 }, fn(slot, unfolds) {
+        if !unfolds {
+          sf::words_node(slot, stands, fn() { restart_card_summary_static }, loc=loc) |> ignore
+          return
+        }
+        sf::action_box_node(slot, stands, fn(_) { cut.open.set(!cut.open.untracked()) }, expanded=fn() { cut.open.get() }, fn(line) {
+          sf::style_node(line, fn() { restart_waits_stands() }, loc=loc)
+          sf::words_node(line, stands, fn() { if sf::lit_node(line) { restart_stands_lit } else { restart_stands } }, loc=loc).shrink(.Is(1.0), loc=loc).min_width(.Is(Some(0.0)), loc=loc) |> ignore
+          sf::icon_node(line, "chevron-right", 12.0, .By(fn() { sf::theme().p.muted }), name_now=fn() { if cut.open.get() { "chevron-down" } else { "chevron-right" } }, loc=loc) |> ignore
+        }, loc=loc)
+        |> ignore
+      }, loc=loc)
+      sf::fold_part_node(k, fn() { cut.open.get() && (cut.shown)().length() > 0 }, fn(outer) {
+        // (as many as the station names, at most so high, the rest under it by scrolling: the card's own acts stay)
+        outer.box(fn(pane) {
+          sf::style_node(pane, fn() { restart_card_full() }, loc=loc)
+          pane.max_height(.Is(Some(restart_card_list_most)), loc=loc) |> ignore
+          pane.scrolls(view::Scroll::new(), slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(col) {
+            sf::style_node(col, fn() { restart_waits_chats() }, loc=loc)
+            col.each(cut.shown, fn(c) { c.key }, at_once=true, fn(line, sig) {
+              sf::style_node(line, fn() { restart_waits_chat() }, loc=loc)
+              let title = fn() { restart_item_title(sig.get()) }
+              sf::action_box_node(line, title, fn(_) {
+                let c = sig.untracked()
+                sfbase::open_chat(sfbase::ChatRef::{ station: cut.station, session: c.key, title: restart_item_title(c), station_name: (cut.name)() })
+              }, fn(words) {
+                sf::style_node(words, fn() { restart_waits_chat_words() }, loc=loc)
+                sf::runs_node(words, fn() { [text::span(title(), underline=sf::lit_node(words))] }, fn() { restart_card_item_lit }, loc=loc).allow_ellipsis(.Is(true), loc=loc) |> ignore
+                // (what it was doing as it was cut off, cut short)
+                words.show(at_once=true, fn() { sig.get().last != "" }, fn(w) {
+                  sf::words_node(w, fn() { sig.get().last }, fn() { restart_card_item_meta }, loc=loc).allow_ellipsis(.Is(true), loc=loc) |> ignore
+                }, loc=loc)
+              }, loc=loc)
+              |> ignore
+              line.show(at_once=true, fn() { !alone() }, fn(end) {
+                end.shrink(.Is(0.0), loc=loc) |> ignore
+                let said = fn() { sf::t("web-main.restartInterrupted.resumeTip", args=[("title", title())]) }
+                sf::link_opens_node(end, fn() { sf::t("web-main.restartInterrupted.resume") }, fn(_) { (cut.resume_one)(sig.untracked(), said()) }, style=fn() { standing_act }, said=said, loc=loc) |> ignore
+              }, loc=loc)
+            }, loc=loc)
+            col.show(at_once=true, fn() { (cut.more)() > 0 }, fn(rest) {
+              sf::words_node(rest, fn() { sf::t("web-main.restartInterrupted.more", args=[("count", (cut.more)().to_string())]) }, fn() { restart_card_more }, loc=loc) |> ignore
+            }, loc=loc)
+          })
+          |> ignore
+        }, loc=loc)
+        |> ignore
+      }, loc=loc)
+      k.box(fn(foot) {
+        sf::style_node(foot, fn() { restart_waits_foot() }, loc=loc)
+        foot.wraps(.Is(Some(6.0)), loc=loc) |> ignore
+        let resume = fn() { sf::t(if alone() { "web-main.restartInterrupted.resume" } else { "web-main.restartInterrupted.resumeAll" }) }
+        let leave = fn() { sf::t(if alone() { "web-main.restartInterrupted.dismiss" } else { "web-main.restartInterrupted.dismissAll" }) }
+        sf::button_node(foot, resume, fn() { (cut.resume)(resume()) }, tone=.Primary, compact=true, loc=loc) |> ignore
+        foot.box(fn(end) {
+          end.row(.Is(true), loc=loc).grow(.Is(1.0), loc=loc).lies_along(.Is(.End), loc=loc) |> ignore
+          sf::link_opens_node(end, leave, fn(_) { (cut.leave)(leave()) }, style=fn() { sfbase::away_words }, loc=loc) |> ignore
+        }, loc=loc)
+        |> ignore
+      }, loc=loc)
+      |> ignore
+    }, loc=loc)
+    |> ignore
+  }, loc=loc)
+  |> ignore
+}
+
+///|
+fn restart_item_title(c : sfbase::InterruptedChat) -> String {
+  if c.title != "" { c.title } else { sf::t("web-main.attention.untitled") }
+}
+
+///|
+/// How long ago what is `ms` old was, as a line of words says it.
+fn restart_ago(ms : Double) -> String {
+  let mins = (ms / 60000.0).to_int()
+  if mins < 1 {
+    sf::t("core-logic.format.ago.now")
+  } else if mins < 60 {
+    sf::t("core-logic.format.ago.minutes", args=[("n", mins.to_string())])
+  } else {
+    sf::t("core-logic.format.ago.hours", args=[("n", (mins / 60).to_string())])
+  }
+}
 
 ///|
 /// A chat cut off by a restart's second line (its line in the card): its agent's last words, and how long ago it was

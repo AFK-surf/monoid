@@ -46,7 +46,7 @@ fn stories_u16(tips : sf::TipLayer) -> Array[Story] {
       let sent = kept(false)
       sfbase::login_step_card_node(card, fn() { "Claude Code" }, cancel=(fn() { false }, fn() { }), fn(c) {
         sfbase::login_active_node(c, fn() { true }, fn(x, _) {
-          sfbase::login_paste_node(x, fn() { sfbase::LoginSaid::{ words: "在 claude.ai 上登录，把页面给出的码粘贴回来", red: false, busy: false, last: false } }, fn() {
+          sfbase::login_paste_node(x, fn() { [sfbase::LoginSaid::{ words: "在 claude.ai 上登录，把页面给出的码粘贴回来", red: false, busy: false, last: false }] }, fn() {
             sfbase::LoginStep::{
               key: "story-login-paste",
               label: "打开登录页",

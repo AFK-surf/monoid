@@ -1,3 +1,4 @@
+import "ui"
 import "view"
 
 // A place in a panel's foot that comes and goes (a button there only in some of what the panel shows), as nodes: at a
@@ -30,6 +31,26 @@ pub fn foot_place_node(foot : view::View, when : () -> Bool, make : (view::View)
     }
     make(place)
   })
+}
+
+///|
+/// Where what a panel's foot holds in node `foot` of it stands across while that is words alone, no key in its corners:
+/// at a sheet's foot out from where its keys would stand to the line of the sheet's words.
+pub fn foot_words_out_node(foot : view::View) -> ui::Style {
+  match foot.lent(foot_side_lent) {
+    Some(side) => ui::style(mx=room(sheet_panel_sides() - side()))
+    None => ui::style()
+  }
+}
+
+///|
+/// A key `key` with no ground of its own at the start of a dialog's or a sheet's foot (删除, 新建文件夹) in Comma's look:
+/// its words, `by` in from its side, on the line of the panel's words, as wide as they are; its share of a sheet's foot,
+/// as the keys after it have, would stand them in the middle of it.
+pub fn foot_start_key_node(key : view::View, by~ : Double = button_padx) -> Unit {
+  if comma_look_now() {
+    key.margin(.Is((-by, 0.0, 0.0, 0.0)), loc="src/controls/foot_place_node.pion@ui").grow(.Is(0.0), loc="src/controls/foot_place_node.pion@ui").basis(.Is(Option::None), loc="src/controls/foot_place_node.pion@ui") |> ignore
+  }
 }
 
 ///|

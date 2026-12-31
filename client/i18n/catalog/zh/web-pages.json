@@ -3296,34 +3296,37 @@
   "web-pages.security.pairAccept": "接受",
   "web-pages.security.pairAgain": "重新获取安全码",
   "web-pages.security.pairBody": "核对申请人和设备后，点「接受」查看安全码。拿不准时请选择「拒绝」。",
-  "web-pages.security.pairBuild": "客户端版本 {build}",
+  "web-pages.security.pairBuild": "版本",
+  "web-pages.security.pairCanApprove": "批准",
+  "web-pages.security.pairCanApproveWhat": "其他设备和敏感操作",
+  "web-pages.security.pairCanEnter": "进入",
+  "web-pages.security.pairCanVault": "打开密钥库",
   "web-pages.security.pairChecking": "正在验证",
   "web-pages.security.pairCodeShown": "在新设备上输入下方安全码。",
   "web-pages.security.pairDeny": "拒绝",
-  "web-pages.security.pairDeviceCode": "设备核对码",
+  "web-pages.security.pairDeviceCode": "核对码",
   "web-pages.security.pairEnter": "输入你的受信任设备上显示的安全码",
   "web-pages.security.pairFinding": "正在联系你的受信任设备",
-  "web-pages.security.pairGrantHead": "批准后将授予",
-  "web-pages.security.pairGrantSign": "申请的设备将成为受信任设备（可批准其他设备与审批操作）",
-  "web-pages.security.pairGrantSignOwn": "你的新设备将成为受信任设备（可批准其他设备与审批操作）",
+  "web-pages.security.pairGrantHead": "批准后，这台设备可以",
   "web-pages.security.pairGrantVaultPersonal": {
-    "one": "个人密钥库「{name}」· {n} 条密钥",
-    "other": "个人密钥库「{name}」· {n} 条密钥"
+    "one": "个人密钥库，{n} 条密钥",
+    "other": "个人密钥库，{n} 条密钥"
   },
   "web-pages.security.pairGrantVaultPersonalIn": {
-    "one": "个人密钥库「{name}」（{workspace}）· {n} 条密钥",
-    "other": "个人密钥库「{name}」（{workspace}）· {n} 条密钥"
+    "one": "个人密钥库，在{workspace}，{n} 条密钥",
+    "other": "个人密钥库，在{workspace}，{n} 条密钥"
   },
   "web-pages.security.pairGrantVaultWorkspace": {
-    "one": "团队共享密钥库「{name}」· {n} 条密钥",
-    "other": "团队共享密钥库「{name}」· {n} 条密钥"
+    "one": "团队共享，{n} 条密钥",
+    "other": "团队共享，{n} 条密钥"
   },
   "web-pages.security.pairGrantVaultWorkspaceIn": {
-    "one": "团队共享密钥库「{name}」（{workspace}）· {n} 条密钥",
-    "other": "团队共享密钥库「{name}」（{workspace}）· {n} 条密钥"
+    "one": "团队共享，在{workspace}，{n} 条密钥",
+    "other": "团队共享，在{workspace}，{n} 条密钥"
   },
   "web-pages.security.pairNone": "未找到在线的受信任设备：在你已获批的设备上打开 still.fail 后重试",
   "web-pages.security.pairNote": "安全码只显示在此设备上，不会发送给任何人",
+  "web-pages.security.pairPerson": "{name}，{email}",
   "web-pages.security.pairPersonal": "获批后，这台设备可以批准电脑任务和手机调试、使用密钥库和批准新设备。",
   "web-pages.security.pairRequester": "申请人",
   "web-pages.security.pairRetry": "没收到？重新申请",
@@ -3335,16 +3338,17 @@
   "web-pages.security.pendingApprove": "批准",
   "web-pages.security.pendingBody": "这台设备已在此核对过安全码，但批准没有完成。确认是你的设备后点「批准」，无需再输入安全码。",
   "web-pages.security.pendingBodyOther": "这台设备已在此核对过安全码，但批准没有完成。确认申请人与权限无误后点「批准」，无需再输入安全码。",
-  "web-pages.security.pendingDismiss": "忽略",
+  "web-pages.security.pendingDismiss": "拒绝",
+  "web-pages.security.pendingExpires": "有效期",
   "web-pages.security.pendingNotKept": "已批准，但这台设备没能记下批准结果：{error}",
   "web-pages.security.pendingPartialFailed": "部分工作区尚未完成批准，可稍后在「设置 › 安全」中继续批准：{error}",
   "web-pages.security.pendingTitle": "待完成设备批准",
+  "web-pages.security.pendingUntil": "{time}有效",
   "web-pages.security.people": "成员和设备",
   "web-pages.security.peopleCount": {
     "one": "{n} 人",
     "other": "{n} 人"
   },
-  "web-pages.security.promptFor": "申请访问",
   "web-pages.security.protected": "受保护",
   "web-pages.security.recent": "新增",
   "web-pages.security.remove": "移除",
@@ -4540,9 +4544,9 @@
     "other": "{n} 位成员"
   },
   "web-pages.vault.members.dialogTitle": "Workspace 密钥库成员",
-  "web-pages.vault.members.dismiss": "忽略",
-  "web-pages.vault.members.dismissWhat": "忽略加入申请",
-  "web-pages.vault.members.dismissed": "已忽略该申请",
+  "web-pages.vault.members.dismiss": "拒绝",
+  "web-pages.vault.members.dismissWhat": "拒绝加入申请",
+  "web-pages.vault.members.dismissed": "已拒绝该申请",
   "web-pages.vault.members.invite": "拉入",
   "web-pages.vault.members.inviteWhat": "拉入团队密钥库",
   "web-pages.vault.members.invitedKeyed": "已拉入并授予钥匙",
@@ -4557,6 +4561,7 @@
   "web-pages.vault.members.requestsTitle": "申请加入中",
   "web-pages.vault.members.saveWhat": "保存共享成员",
   "web-pages.vault.members.saved": "已更新共享成员",
+  "web-pages.vault.members.sep": "，",
   "web-pages.vault.members.statusKeyed": "已获钥",
   "web-pages.vault.members.statusNoDevice": "等待对方打开密钥库",
   "web-pages.vault.members.statusPendingDevice": "等待设备授权",
@@ -4786,8 +4791,8 @@
   "web-pages.workspace.gitIdentityUnset": "未设置 · 使用这个 workspace 各 station 的默认 git 配置",
   "web-pages.workspace.gitIdentityValueRequired": "请至少填写 Git 姓名或 Git 邮箱",
   "web-pages.workspace.ignore": "忽略",
-  "web-pages.workspace.ignoreFailed": "无法忽略：{error}",
-  "web-pages.workspace.ignored": "已忽略邀请",
+  "web-pages.workspace.ignoreFailed": "无法拒绝：{error}",
+  "web-pages.workspace.ignored": "已拒绝邀请",
   "web-pages.workspace.invitations": "邀请",
   "web-pages.workspace.invitedYou": "{inviter}邀请你加入「{name}」",
   "web-pages.workspace.joined": "已加入「{name}」",

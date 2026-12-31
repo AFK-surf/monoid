@@ -23,7 +23,7 @@ import "view"
 /// (as far as it does, at most panel_list_fade: as capped_node's, so a panel shows there is more past what it cuts;
 /// a page's own list is not, Scroll::list). `est_of` can provide a height estimate for individual keys whose rows are
 /// known to be taller before they are mounted. It reaches out across the room the panel
-/// leaves its rows (rows_out: what scrolls cuts what it holds to itself), its rows' words that much further in, so a
+/// leaves its rows (panel_rows_reach: what scrolls cuts what it holds to itself), its rows' words that much further in, so a
 /// row's ground reaches the panel's sides as it does outside a list. As tall as its rows laid end to end where there is
 /// the room, giving way where there is not; `fills`: the room the panel gives it, whatever it holds (one gone about in,
 /// a folder after another, each holding more or less: not a list growing and shrinking at each step); `most`: no taller
@@ -42,7 +42,7 @@ pub fn panel_list_node[K : collections::Hash + Eq + collections::MapKey](parent 
 
   let at = panel_in_of(parent)
   let look = look_node(parent)
-  let out = if do_bleed { at.rows_out } else { 0.0 }
+  let out = if do_bleed { panel_rows_reach(at) } else { 0.0 }
   let bleed_w = if do_bleed { at.sides } else { 0.0 }
   let inner = dmax(0.0, bleed_w - out)
   parent.box(made_for=loc, fn(room) {

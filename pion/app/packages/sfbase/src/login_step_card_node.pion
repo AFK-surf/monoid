@@ -57,7 +57,8 @@ pub struct LoginStep {
 /// concentric with its sides and foot; else under what is above it, as wide as what it holds, 360 at least where there
 /// is the room, 560 at most), `marked` (the one a link pointed to: its ground the accent, faint), its title and, where
 /// it may be cancelled here (`cancel`: whether it is being cancelled, and what cancels it), 取消 as the × in its corner
-/// beside it; then `body` (what it shows now) in the card.
+/// beside it; then `body` (what it shows now) in the card. Under an agent's message in Comma's look it is a card that
+/// waits, as wide as the others there, what cancels it said in words at its foot's end (login_foot_node).
 
 pub fn login_step_card_node(parent : view::View, title : () -> String, body : (view::View) -> Unit, in_sheet? : Bool, glass? : Bool, marked? : Bool, cancel? : (() -> Bool, () -> Unit), loc~ : String = "") -> Unit {
   let in_sheet = match in_sheet { Some(v) => v, None => false }
@@ -65,6 +66,7 @@ pub fn login_step_card_node(parent : view::View, title : () -> String, body : (v
   let marked = match marked { Some(v) => v, None => false }
 
   let use_glass = glass && !in_sheet
+  let waits = use_glass && sf::comma_look_now()
   parent.box(made_for=loc, fn(room) {
     // (in a panel's body (its login sheet): all of its width, concentric with its sides and its foot)
     sf::style_node(room, fn() {
@@ -79,8 +81,8 @@ pub fn login_step_card_node(parent : view::View, title : () -> String, body : (v
         match (in_sheet, use_glass, marked) {
           (true, _, true) => sf::look_style(login_card_body_marked, sf::card_corner).then(lc_card_across())
           (true, _, false) => login_card_body_now().then(lc_card_across())
-          (false, true, true) => login_card_body_glass_marked()
-          (false, true, false) => login_card_body_glass()
+          (false, true, true) => if waits { lc_waits_marked } else { login_card_body_glass_marked() }
+          (false, true, false) => if waits { lc_waits } else { login_card_body_glass() }
           (false, false, true) => sf::look_style(login_card_body_marked, sf::card_corner)
           (false, false, false) => login_card_body_now()
         }
@@ -93,7 +95,7 @@ pub fn login_step_card_node(parent : view::View, title : () -> String, body : (v
       // (what is on it as wide as it, a step's button the card's width: its own lines up at the start)
       card.lines_up(.Is(Option::None), loc="src/sfbase/login_step_card_node.pion@stillfail") |> ignore
       // (as wide as what it holds, 360 at least where there is the room: within the width its place gives it)
-      card.min_width(.Is(Some(lc_card_least)), within=true, loc="src/sfbase/login_step_card_node.pion@stillfail").max_width(.Is(Some(lc_card_most)), within=true, loc="src/sfbase/login_step_card_node.pion@stillfail") |> ignore
+      card.min_width(.Is(Some(lc_card_least)), within=true, loc="src/sfbase/login_step_card_node.pion@stillfail").max_width(.Is(Some(if waits { ask_card_most } else { lc_card_most })), within=true, loc="src/sfbase/login_step_card_node.pion@stillfail") |> ignore
       let head = fn(t : view::View, in_row : Bool) {
         t.box(fn(r) {
           sf::style_node(r, fn() { login_title_room }, in_row=in_row, loc="src/sfbase/login_step_card_node.pion@stillfail")
@@ -102,20 +104,19 @@ pub fn login_step_card_node(parent : view::View, title : () -> String, body : (v
         |> ignore
       }
       match cancel {
-        Some((busy, press)) => {
-          card.box(fn(h) {
-            sf::style_node(h, fn() { login_head }, loc="src/sfbase/login_step_card_node.pion@stillfail")
-            head(h, true)
-            login_cancel_node(h, busy, press)
-          }, loc="src/sfbase/login_step_card_node.pion@stillfail")
-          |> ignore
-          body(card)
-        }
-        Option::None => {
-          head(card, false)
-          body(card)
-        }
+        Some((busy, press)) if !waits =>
+        card.box(fn(h) {
+          sf::style_node(h, fn() { login_head }, loc="src/sfbase/login_step_card_node.pion@stillfail")
+          head(h, true)
+          login_cancel_node(h, busy, press)
+        }, loc="src/sfbase/login_step_card_node.pion@stillfail")
+        |> ignore
+        _ => head(card, false)
       }
+      if waits {
+        card.lends(lc_way_out_lent, cancel) |> ignore
+      }
+      body(card)
     }, loc="src/sfbase/login_step_card_node.pion@stillfail")
     |> ignore
   }, loc="src/sfbase/login_step_card_node.pion@stillfail")
@@ -151,12 +152,17 @@ fn login_cancel_node(h : view::View, busy : () -> Bool, press : () -> Unit) -> U
 
 ///|
 /// A line of how it stands or what to do (cardStatus: 12 on 18, grey; red what kept this device from the callback), a
-/// spinner 6 before it while it waits; `last`, as far from the card's foot as the title from its top; as `s` says it
-/// now.
+/// spinner 6 before it while it waits; `last`, as far from the card's foot as the title from its top (none of that where
+/// what cancels the login follows it, login_foot_node); as `s` says it now.
 
 pub fn login_said_node(p : view::View, s : () -> LoginSaid, loc~ : String = "") -> Unit {
   p.box(made_for=loc, fn(b) {
-    sf::style_node(b, fn() { if s().last { login_said_last } else { login_said } }, loc="src/sfbase/login_step_card_node.pion@stillfail")
+    let last = match p.lent(lc_way_out_lent) {
+      Some(Some(_)) => login_said
+      Some(Option::None) => lc_waits_last
+      Option::None => login_said_last
+    }
+    sf::style_node(b, fn() { if s().last { last } else { login_said } }, loc="src/sfbase/login_step_card_node.pion@stillfail")
     b.show(fn() { s().busy }, fn(x) { sf::spinner_node(x, size=login_spin, loc="src/sfbase/login_step_card_node.pion@stillfail") |> ignore }, loc="src/sfbase/login_step_card_node.pion@stillfail")
     sf::words_node(b, fn() { s().words }, fn() { if s().red { login_said_red } else { login_said_words } }, loc="src/sfbase/login_step_card_node.pion@stillfail") |> ignore
   }, loc="src/sfbase/login_step_card_node.pion@stillfail")
@@ -176,14 +182,22 @@ pub fn login_active_node(card : view::View, paste : () -> Bool, body : (view::Vi
 
 ///|
 /// What a login under way shows (ActiveCard's) in `x`, as each says it now: its lines (`said`), its device code where
-/// it has one (`code`: pressed, given to `copy`), its step's button where it has one.
+/// it has one (`code`: pressed, given to `copy`), its step's button where it has one (a card that waits: its foot).
 pub fn login_lines_node(x : view::View, said : () -> Array[LoginSaid], code : () -> String, step : () -> Option[LoginStep], copy : (String) -> Unit) -> Unit {
+  login_said_lines_node(x, said)
+  x.show(fn() { code() != "" }, fn(r) { login_code_node(r, code, copy) }, loc="src/sfbase/login_step_card_node.pion@stillfail")
+  match x.lent(lc_way_out_lent) {
+    Some(way) => x.show(fn() { way is Some(_) || step() is Some(_) }, fn(r) { login_foot_node(r, step, way) }, loc="src/sfbase/login_step_card_node.pion@stillfail")
+    Option::None => x.show(fn() { step() is Some(_) }, fn(r) { login_step_node(r, fn() { step().unwrap_or(login_step_none) }) }, loc="src/sfbase/login_step_card_node.pion@stillfail")
+  }
+}
+
+///|
+fn login_said_lines_node(x : view::View, said : () -> Array[LoginSaid]) -> Unit {
   x.each(fn() { collections::arr_mapi(said(), fn(i, _) { i }) }, fn(i) { i }, fn(r, i) {
     let i = i.untracked()
     login_said_node(r, fn() { collections::arr_get(said(), i).unwrap_or(LoginSaid::{ words: "", red: false, busy: false, last: false }) }, loc="src/sfbase/login_step_card_node.pion@stillfail")
   }, loc="src/sfbase/login_step_card_node.pion@stillfail")
-  x.show(fn() { code() != "" }, fn(r) { login_code_node(r, code, copy) }, loc="src/sfbase/login_step_card_node.pion@stillfail")
-  x.show(fn() { step() is Some(_) }, fn(r) { login_step_node(r, fn() { step().unwrap_or(login_step_none) }) }, loc="src/sfbase/login_step_card_node.pion@stillfail")
 }
 
 ///|
@@ -315,14 +329,62 @@ pub fn login_step_node(p : view::View, s : () -> LoginStep) -> Unit {
 }
 
 ///|
-/// A login whose page gives a code to paste back (PasteSteps) in `x`, as each says it now: its line (`lead`) and its
-/// step, then `field`, 完成 at its end once a code is in (Enter too), given to `send`; sent, the keyboard goes, the code
-/// stays and 完成 turns while it is sent or checked (`busy`: nothing more sent).
+/// The foot of a login's card that waits under an agent's message, in Comma's look: its step's button where the words
+/// start, the other ways of doing it in a ⋯ beside it, and `way` (what calls the login off) in words at its end, there
+/// for as long as the login may be called off, a step to do or none.
+fn login_foot_node(p : view::View, step : () -> Option[LoginStep], way : Option[(() -> Bool, () -> Unit)]) -> Unit {
+  let s = fn() { step().unwrap_or(login_step_none) }
+  p.box(fn(r) {
+    sf::style_node(r, fn() { lc_waits_foot }, loc="src/sfbase/login_step_card_node.pion@stillfail")
+    // (`way` on a line of its own, at its end, where the step's words leave it no room)
+    r.wraps(.Is(Some(6.0)), loc="src/sfbase/login_step_card_node.pion@stillfail") |> ignore
+    r.show(fn() { step() is Some(_) }, along_row=true, fn(b) {
+      // (solid while it is the next thing to do, a plain one once it has been: another button, the keyboard's focus
+      // handed on to it from the one it was pressed on)
+      let next = signals::signal(signals::untracked(fn() { s().solid }))
+      let focused = signals::ref_new(false)
+      b.reacts(fn() { s().solid }, fn(solid) {
+        focused.v = sf::key_focus_in_node(b)
+        next.set(solid)
+      })
+      b.pick(fn() { next.get() }, fn(x, solid) {
+        let made = sf::button_node(x, fn() { s().label }, fn() { (s().press)() }, tone=if solid { .Primary } else { .Plain }, busy=fn() { s().busy }, wrap=true, compact=true, loc="src/sfbase/login_step_card_node.pion@stillfail")
+        if focused.v {
+          focused.v = false
+          made.ask_focus(visible=true) |> ignore
+        }
+      }, loc="src/sfbase/login_step_card_node.pion@stillfail")
+    }, loc="src/sfbase/login_step_card_node.pion@stillfail")
+    r.show(fn() { !s().more.is_empty() }, along_row=true, fn(x) {
+      sf::icon_button_opens_node(x, "more", fn() { sf::t("common.login.otherWays") }, fn(m) {
+        sf::menu(collections::arr_map(s().more, fn(i) { Some(i) }), from=.Node(m), along=view::Along::Start)
+      }, size=signals::untracked(sf::compact_button_height), loc="src/sfbase/login_step_card_node.pion@stillfail")
+      |> ignore
+    }, loc="src/sfbase/login_step_card_node.pion@stillfail")
+    if way is Some((busy, cancel)) {
+      r.box(fn(end) {
+        end.row(.Is(true), loc="src/sfbase/login_step_card_node.pion@stillfail").grow(.Is(1.0), loc="src/sfbase/login_step_card_node.pion@stillfail").lies_along(.Is(.End), loc="src/sfbase/login_step_card_node.pion@stillfail") |> ignore
+        sf::link_node(end, fn() { sf::t("android-misc.signin.cancel") }, cancel, style=fn() { away_words }, busy=busy, loc="src/sfbase/login_step_card_node.pion@stillfail") |> ignore
+      }, loc="src/sfbase/login_step_card_node.pion@stillfail")
+      |> ignore
+    }
+  }, loc="src/sfbase/login_step_card_node.pion@stillfail")
+  |> ignore
+}
 
-pub fn login_paste_node(x : view::View, lead : () -> LoginSaid, step : () -> LoginStep, field : ui::Field, busy : () -> Bool, send : (String) -> Unit, loc~ : String = "") -> Unit {
+///|
+/// A login whose page gives a code to paste back (PasteSteps) in `x`, as each says it now: its lines (`said`) and its
+/// step, then `field`, 完成 at its end once a code is in (Enter too), given to `send`; sent, the keyboard goes, the code
+/// stays and 完成 turns while it is sent or checked (`busy`: nothing more sent). In a card that waits its step is in the
+/// foot, under the field.
+
+pub fn login_paste_node(x : view::View, said : () -> Array[LoginSaid], step : () -> LoginStep, field : ui::Field, busy : () -> Bool, send : (String) -> Unit, loc~ : String = "") -> Unit {
   let words = fn() { utf16::trim(field.composed_said(), chars=" \n") }
-  login_said_node(x, lead, loc="src/sfbase/login_step_card_node.pion@stillfail")
-  login_step_node(x, step)
+  let way = x.lent(lc_way_out_lent)
+  login_said_lines_node(x, said)
+  if way is Option::None {
+    login_step_node(x, step)
+  }
   let comma_made = sf::comma_look_now()
   // sent, nothing is left to type: the keyboard goes (the code stays in the field as it is checked)
   let sent = fn(code : String) {
@@ -333,7 +395,7 @@ pub fn login_paste_node(x : view::View, lead : () -> LoginSaid, step : () -> Log
   x.box(made_for=loc, fn(b) {
     let in_sheet = b.lent(lc_in_sheet_lent).unwrap_or(false)
     sf::style_node(b, fn() {
-      if in_sheet { login_paste.then(lc_paste_sheet()) } else if comma_made { login_paste.then(ui::style(mx=sf::room_of(0.0), mb=sf::room_of(0.0))) } else { login_paste }
+      if way is Some(_) { lc_waits_paste } else if in_sheet { login_paste.then(lc_paste_sheet()) } else if comma_made { login_paste.then(ui::style(mx=sf::room_of(0.0), mb=sf::room_of(0.0))) } else { login_paste }
     }, loc="src/sfbase/login_step_card_node.pion@stillfail")
     let corner = fn() {
       if comma_made {
@@ -381,6 +443,9 @@ pub fn login_paste_node(x : view::View, lead : () -> LoginSaid, step : () -> Log
     }, loc="src/sfbase/login_step_card_node.pion@stillfail")
   }, loc="src/sfbase/login_step_card_node.pion@stillfail")
   |> ignore
+  if way is Some(way) {
+    login_foot_node(x, fn() { Some(step()) }, way)
+  }
 }
 
 ///|

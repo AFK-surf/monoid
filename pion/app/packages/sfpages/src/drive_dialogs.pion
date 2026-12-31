@@ -530,7 +530,7 @@ fn picker_foot(v : view::View, src : sfbase::Source, p : sfbase::FolderPick, clo
   }, disabled=fn() {
     picker_here() == ""
   }, loc="src/sfpages/drive_dialogs.pion@stillfail")
-  |> ignore
+  |> sf::foot_start_key_node
   sf::foot_spacer_node(v, loc="src/sfpages/drive_dialogs.pion@stillfail")
   let taken = fn() {
     let here = picker_here()

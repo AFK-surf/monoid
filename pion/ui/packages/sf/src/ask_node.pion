@@ -48,7 +48,7 @@ pub fn ask_node(parent : view::View, open : () -> Bool, title : String, line : u
       // buttons staying)
       .max_height(.By(fn() { Some(dmax(0.0, over_room(layer).1 - panel_centred_room(layer, dmin(dialog_w, over_room(layer).0 - dialog_margin)))) }), loc="src/controls/ask_node.pion@ui")
       // (dialog_box: 24 over its title; 24 in at its sides, each part's own, what it holds scrolling out to them)
-      .padding(.Is((0.0, dialog_pad, 0.0, 0.0)), loc="src/controls/ask_node.pion@ui")
+      .padding(.Is((0.0, dialog_pad(), 0.0, 0.0)), loc="src/controls/ask_node.pion@ui")
       .radius(.Is(r), loc="src/controls/ask_node.pion@ui")
       |> ignore
       dialog_surface_decorate(d)
@@ -59,18 +59,18 @@ pub fn ask_node(parent : view::View, open : () -> Bool, title : String, line : u
       // (a press on it its own: not outside it)
       |> ground_node
       |> ignore
-      corner_card_node(d, fn() { r }, inset=fn() { dialog_pad })
+      corner_card_node(d, fn() { r }, inset=fn() { dialog_pad() })
       let words_in = fn() { look().words }
       // (its title's row: unified 17/22pt modal title aligned on its first line with the 36pt concentric close key)
       d.box(fn(h) {
-        style_node(h, fn() { dialog_head().then(ui::style(pl=room(panel_words), pr=room(dialog_pad))) }, loc="src/controls/ask_node.pion@ui")
+        style_node(h, fn() { dialog_head().then(ui::style(pl=room(dialog_pad()), pr=room(dialog_pad()))) }, loc="src/controls/ask_node.pion@ui")
         // (all it holds as far in as its look says, past its own ground, edge and shadow: its title's row, what it
         // holds, its foot, each the same, Look's `words` as a surface's are)
         h.alpha(.By(words_in), loc="src/controls/ask_node.pion@ui") |> ignore
         h.box(fn(t) {
           style_node(t, fn() {
             let inset = dialog_corner_key_inset()
-            dialog_title_line().then(ui::style(mt=room(inset - dialog_pad + head_line_drop(t, .Xl2, leading=.L7, row=dialog_corner_key_side))))
+            dialog_title_line().then(ui::style(mt=room(inset - dialog_pad() + head_line_drop(t, .Xl2, leading=.L7, row=dialog_corner_key_side))))
           }, in_row=true, loc="src/controls/ask_node.pion@ui")
           t.shrink(.Is(1.0), loc="src/controls/ask_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/ask_node.pion@ui") |> ignore
           t.box(fn(w) {
@@ -96,7 +96,7 @@ pub fn ask_node(parent : view::View, open : () -> Bool, title : String, line : u
       d.box(fn(body) {
         body.alpha(.By(words_in), loc="src/controls/ask_node.pion@ui") |> ignore
         body.scrolls(view::Scroll::new(), slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(b) {
-          b.padding(.Is((panel_words, ui::Space::px(.S4_5), panel_words, 0.0)), loc="src/controls/ask_node.pion@ui").gap(.Is(ui::Space::px(.S4)), loc="src/controls/ask_node.pion@ui") |> ignore
+          b.padding(.Is((dialog_pad(), ui::Space::px(.S4_5), dialog_pad(), 0.0)), loc="src/controls/ask_node.pion@ui").gap(.Is(ui::Space::px(.S4)), loc="src/controls/ask_node.pion@ui") |> ignore
           // (its field the library's line, as wide as what it holds: Enter says it, at that key's moment; read out by the
           // question's title where it shows no placeholder)
           field.v = Some(input_node(b, line, placeholder=placeholder, label=if placeholder == "" { title } else { "" }, secret=secret, submitted=fn(_) {

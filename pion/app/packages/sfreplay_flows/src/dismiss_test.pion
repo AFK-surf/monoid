@@ -1,16 +1,18 @@
-import "dmath"
 import "sfbase"
 import "sfreplay"
 import "ui"
 
 // 23-dismiss (e2e/traces/dismiss.trace): 忽略 under a question no one has decided is let go at once (decision.dismiss:
-// off alice's list, still waiting for others), fading where it is; the options stay unpressed as they close
-// (cards_wbtest.mbt).
+// off alice's list, still waiting for others): the card fades whole where it is, its options with its 忽略, and 已忽略
+// is said in its place at the press, not as the core says it later (cards_wbtest.mbt), with 撤销 beside it. 撤销 asks
+// it again as it was, at the press too. The core answers either before its view says it: neither comes undone between.
 
 ///|
 test "23-dismiss" {
   sfreplay::orders(fn(seed) {
     let f = sfreplay::Flow::start(sfreplay::trace("dismiss"), seed=seed, loc="src/sfreplay/flows/dismiss_test.mbt:8:13-8:69@stillfail")
+    // (the first page stands before it is pressed: a display of 7 frames a second has drawn it by then too)
+    f.run_for(ui::move_most_ms)
     f.tap("端到端测试", loc="src/sfreplay/flows/dismiss_test.mbt:9:5-9:19@stillfail")
     f.run_for(ui::move_most_ms)
     f.see("=willow", loc="src/sfreplay/flows/dismiss_test.mbt:11:5-11:21@stillfail")
@@ -25,19 +27,22 @@ test "23-dismiss" {
     f.tap("=忽略", loc="src/sfreplay/flows/dismiss_test.mbt:20:5-20:17@stillfail")
     f.answered("decision.dismiss", 1, loc="src/sfreplay/flows/dismiss_test.mbt:21:5-21:38@stillfail")
     f.gone("=忽略", loc="src/sfreplay/flows/dismiss_test.mbt:22:5-22:18@stillfail")
-    f.see("=先合 B 083209", loc="src/sfreplay/flows/dismiss_test.mbt:23:5-23:26@stillfail")
-    // (its options closing as it was let go: to their end, Invar's view/list_motion.pion)
-    // Dismissal closes first; the options and outcome can then move as the view update arrives.
-    for _ in 0..<4 {
-      let closing = sfbase::under_rest()
-      if closing > f.t.time() && closing < dmath::inf() {
-        f.run_to(fn() { closing }, loc="src/sfreplay/flows/dismiss_test.mbt:29:9-29:35@stillfail")
-      } else {
-        break
-      }
-    }
-    f.check(sfbase::under_rest() <= f.t.time(), "something under the post moves: \{dmath::format_double_shortest(sfbase::under_rest())}")
-    f.gone("=先合 B 083209", loc="src/sfreplay/flows/dismiss_test.mbt:35:5-35:27@stillfail")
+    f.see("=已忽略", loc="src/sfreplay/flows/dismiss_test.mbt:23:5-23:22@stillfail")
+    f.see("=撤销", loc="src/sfreplay/flows/dismiss_test.mbt:24:5-24:20@stillfail")
+    // (its room closing as it was let go, to its end: the core's view says it meanwhile)
+    f.run_for(ui::move_most_ms)
+    f.gone("=先合 B 083209", loc="src/sfreplay/flows/dismiss_test.mbt:27:5-27:27@stillfail")
+    f.see("=已忽略", loc="src/sfreplay/flows/dismiss_test.mbt:28:5-28:22@stillfail")
+    // taken back (decision.dismiss again, `undo`)
+    f.tap("=撤销", loc="src/sfreplay/flows/dismiss_test.mbt:30:5-30:20@stillfail")
+    f.answered("decision.dismiss", 2, loc="src/sfreplay/flows/dismiss_test.mbt:31:5-31:38@stillfail")
+    f.see("=先合 B 083209", loc="src/sfreplay/flows/dismiss_test.mbt:32:5-32:26@stillfail")
+    f.gone("=已忽略", loc="src/sfreplay/flows/dismiss_test.mbt:33:5-33:23@stillfail")
+    // (its room open again, to its end: the core's view says it meanwhile)
+    f.run_for(ui::move_most_ms)
+    f.see("=先合 B 083209", loc="src/sfreplay/flows/dismiss_test.mbt:36:5-36:26@stillfail")
+    f.see("=忽略", loc="src/sfreplay/flows/dismiss_test.mbt:37:5-37:20@stillfail")
+    f.gone("=已忽略", loc="src/sfreplay/flows/dismiss_test.mbt:38:5-38:23@stillfail")
     f.end()
   })
 }

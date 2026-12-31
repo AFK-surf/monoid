@@ -440,12 +440,8 @@ test "dismiss a stopped turn from the row just as from the bell, in the thread's
     let expected_buttons = if offline { "off on on" } else { "on on on" }
     if st_buttons(t, ["重试", "忽略", "详情"]) != expected_buttons { panic("stopped: " + nt_drawn(t)) }
     nt_click(t, "忽略")
-    let expected = if inbox {
-      ("inbox.dismiss", settings::obj([("workspace", settings::str("ws2")), ("key", settings::str("fail:" + failure))]))
-    } else {
-      ("prefs.set", settings::obj([("failsGone", settings::obj([("ws2", codec::Json::Array([settings::str(failure)]))]))]))
-    }
-    if calls != [expected] { panic("dismiss did not write this failure alone") }
+    // (whichever way the inbox stands: let go on all of the person's devices)
+    if calls != [("inbox.dismiss", settings::obj([("workspace", settings::str("ws2")), ("key", settings::str("fail:" + failure))]))] { panic("dismiss did not write this failure alone") }
   }
 }
 
@@ -464,7 +460,7 @@ test "dismiss a stopped turn only if the same failure is still offered when rele
   t.run_for(ui::move_most_ms)
   if !calls.is_empty() { panic("the old press dismissed a failure") }
   nt_click(t, "忽略")
-  if calls.length() != 1 || calls[0].0 != "prefs.set" || settings::strings(settings::field(Some(calls[0].1), "failsGone"), "ws1") != [failure.get()] { panic("the new failure was not dismissed") }
+  if calls.length() != 1 || calls[0].0 != "inbox.dismiss" || settings::text(Some(calls[0].1), "key") != "fail:" + failure.get() { panic("the new failure was not dismissed") }
 }
 
 ///|
@@ -672,7 +668,7 @@ test "dismiss a stopped turn with a station offer once, keeping its details and 
     let labels = ["去 Maple 接着做", label, "忽略", "详情"]
     if st_buttons(t, labels) != "on on on on" || t.all(.Button, label="忽略").length() != 1 { panic("before dismissal: " + nt_drawn(t)) }
     nt_click(t, "忽略")
-    if calls.length() != 1 || calls[0].0 != "prefs.set" || settings::strings(settings::field(Some(calls[0].1), "failsGone"), "ws1") != [failure] {
+    if calls.length() != 1 || calls[0].0 != "inbox.dismiss" || settings::text(Some(calls[0].1), "key") != "fail:" + failure {
       panic("expected only the failure dismissal, asked " + collections::arr_map(calls, fn(c) { c.0 }).join(", "))
     }
     // The core confirms the failure without changing the station offer.

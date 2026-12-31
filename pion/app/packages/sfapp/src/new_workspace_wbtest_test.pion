@@ -88,12 +88,12 @@ test "on a phone, whose workspaces' sheet has no row for it, 新建 workspace's 
 }
 
 ///|
-test "the workspaces' sheet: an invitation waiting, 加入 joins it, 忽略 ignores it" {
+test "the workspaces' sheet: an invitation waiting, 加入 joins it, 拒绝 turns it down" {
   let calls : Array[(String, codec::Json)] = []
   let t = ws_sheet_core(calls, invited=true)
   presented_rested(t)
   if !(t.find("安娜邀请你加入「开源」") is Some(_)) { panic("assertion failed at new_workspace_wbtest.mbt:70: expected true") }
-  let (x, y) = collections::opt_unwrap(words_node(t, "忽略"))
+  let (x, y) = collections::opt_unwrap(words_node(t, "拒绝"))
   let felt = t.haptics().length()
   t.tap(x, y)
   if !(calls.length() == 1) { panic("assert_eq failed at new_workspace_wbtest.mbt:74") }

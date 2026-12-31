@@ -235,11 +235,12 @@ fn transfers_body(v : view::View, src : sfbase::Source, ws : String, go : (sfbas
 
 ///|
 /// Node `row` as a row of the list (ftransfer_row): its mark, its words and its keys, each made by what is given in a
-/// box of its own.
+/// box of its own; in a sheet in Comma's look its mark and its last key's icon on the line of the sheet's words.
 fn transfer_row_of(row : view::View, mark : (view::View) -> Unit, words : (view::View) -> Unit, keys : (view::View) -> Unit) -> Unit {
-  sf::style_node(row, fn() { ftransfer_row() }, loc="src/sfdesk/transfers.pion@stillfail")
+  let even = sf::in_even_panel_node(row)
+  sf::style_node(row, fn() { if even { ftransfer_row().then(ui::css("px=S0")) } else { ftransfer_row() } }, loc="src/sfdesk/transfers.pion@stillfail")
   row.box(fn(m) {
-    sf::style_node(m, fn() { ftransfer_mark() }, in_row=true, loc="src/sfdesk/transfers.pion@stillfail")
+    sf::style_node(m, fn() { if even { ftransfer_mark().then(ui::css("justify=JStart")) } else { ftransfer_mark() } }, in_row=true, loc="src/sfdesk/transfers.pion@stillfail")
     mark(m)
   }, loc="src/sfdesk/transfers.pion@stillfail")
   |> ignore
@@ -249,7 +250,9 @@ fn transfer_row_of(row : view::View, mark : (view::View) -> Unit, words : (view:
   }, loc="src/sfdesk/transfers.pion@stillfail")
   |> ignore
   row.box(fn(k) {
-    sf::style_node(k, fn() { ftransfer_actions() }, in_row=true, loc="src/sfdesk/transfers.pion@stillfail")
+    sf::style_node(k, fn() {
+      if even { ftransfer_actions().then(ui::style(mr=sf::room_of((sf::panel_icon_size - transfer_tool_side) / 2.0))) } else { ftransfer_actions() }
+    }, in_row=true, loc="src/sfdesk/transfers.pion@stillfail")
     keys(k)
   }, loc="src/sfdesk/transfers.pion@stillfail")
   |> ignore

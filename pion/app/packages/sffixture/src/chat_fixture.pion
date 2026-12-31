@@ -112,7 +112,7 @@ pub fn rich_chat(older : Int) -> codec::Json {
   let all = collections::arr_concat(early, messages)
   codec::Json::Object(collections::ordered_map_from_array([("archived", codec::Json::False), ("me", codec::Json::Object(collections::ordered_map_from_array([("email", codec::Json::String("lin@example.com"))]))), ("thread", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)), ("unread", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))]))), ("title", codec::Json::String("整理发布清单")), ("people", codec::Json::Array([me, ana_faced])), ("agents", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("session", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("s-c1")), ("runtime", codec::Json::String("claude")), ("maker", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("anthropic")), ("name", codec::Json::String("Anthropic"))]))), ("agentText", codec::Json::String("Claude")), (// (where it stands in words and its tone, as the core says an idle one: present.ts session, format.ts)
     "statusText", codec::Json::String("未开始")), ("tone", codec::Json::String("neutral"))]))), ("status", codec::Json::String("idle"))]))])), ("messages", codec::Json::Array(all)), ("more", (if (older < rich_chat_pages) { codec::Json::True } else { codec::Json::False })), ("newer", codec::Json::False), ("outbox", codec::Json::Array([])), ("offline", codec::Json::False), ("archivable", codec::Json::True), (// what waits to be decided: the two cards not answered (with_cards takes those answered here off)
-    "asks", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x4020000000000000UL.reinterpret_as_int64()), Option::None))])), codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x4024000000000000UL.reinterpret_as_int64()), Option::None))]))])), (// (posts after them: the end keeps clear of the bell to them)
+    "asks", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x4020000000000000UL.reinterpret_as_int64()), Option::None))])), codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x4024000000000000UL.reinterpret_as_int64()), Option::None))]))])), ("askBack", codec::Json::Number(10.0, Option::None)), (// (posts after them: the end keeps clear of the bell to them)
     "askClear", codec::Json::True)]))
 }
 
@@ -2208,6 +2208,7 @@ pub fn with_cards(f : Fixture, v : codec::Json, session : String) -> codec::Json
           _ => ()
         }
       }
+      let need = o.get("stateAsk")
       // what the chat's end says it needs, let go here: said let go at once, as the core says it (views.ts withLetGo)
       match o.get("stateAsk") {
         Some(codec::Json::Number(n, _)) if fix_decided.get(n.to_int()) is Some(codec::Json::Object(d)) && d.get("dismissed") == Some(codec::Json::True) => {
@@ -2339,7 +2340,14 @@ pub fn with_cards(f : Fixture, v : codec::Json, session : String) -> codec::Json
       }
       o.set("messages", codec::Json::Array(all))
       // what waits to be decided: the cards still not answered
-      o.set("asks", codec::Json::Array(collections::arr_map(collections::arr_filter(all, fn(x) { settings::field(settings::field(Some(x), "decision"), "resolved") is Some(codec::Json::False) }), fn(x) { codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(settings::number(Some(x), "seq"), Option::None))])) })))
+      let open = collections::arr_filter(all, fn(x) { settings::field(settings::field(Some(x), "decision"), "resolved") is Some(codec::Json::False) })
+      o.set("asks", codec::Json::Array(collections::arr_map(open, fn(x) { codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(settings::number(Some(x), "seq"), Option::None))])) })))
+      // (and what can be asked again once let go of: what the chat's end says it needs, else the last of them)
+      match (need, collections::arr_last(open)) {
+        (Some(n), _) => o.set("askBack", n)
+        (Option::None, Some(x)) => o.set("askBack", codec::Json::Number(settings::number(Some(x), "seq"), Option::None))
+        (Option::None, Option::None) => o.remove("askBack") |> ignore
+      }
       codec::Json::Object(o)
     }
     _ => v
@@ -2438,10 +2446,15 @@ pub fn fixture_card_call(f : Fixture, name : String, params : codec::Json) -> Op
       f.changed()
       Some(Ok(codec::Json::Object(collections::ordered_map_new())))
     }
+    // (its station takes it back too: `undo`, what `askBack` offers)
     "decision.dismiss" => {
-      fix_decided.set(seq, codec::Json::Object(collections::ordered_map_from_array([("resolved", codec::Json::False), ("dismissed", codec::Json::True)])))
+      if settings::flag(p, "undo") {
+        fix_decided.remove(seq) |> ignore
+      } else {
+        fix_decided.set(seq, codec::Json::Object(collections::ordered_map_from_array([("resolved", codec::Json::False), ("dismissed", codec::Json::True), ("text", codec::Json::String("已忽略"))])))
+      }
       f.changed()
-      Some(Ok(codec::Json::Object(collections::ordered_map_new())))
+      Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("undo", codec::Json::True)]))))
     }
     // chat-vault's request decided: how it went on its card at once, as the core puts it
     // chat-vault's request decided: how it went on its card at once, as the core puts it
@@ -3183,6 +3196,7 @@ pub fn with_need(v : codec::Json) -> codec::Json {
       o.set("stateLead", codec::Json::String(need_state.1))
       o.set("stateRest", codec::Json::String(need_state.2))
       o.set("stateAsk", codec::Json::Number(12.0, Option::None))
+      o.set("askBack", codec::Json::Number(12.0, Option::None))
       codec::Json::Object(o)
     }
     _ => v

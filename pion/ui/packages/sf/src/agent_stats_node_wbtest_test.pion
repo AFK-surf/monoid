@@ -210,7 +210,7 @@ test "quiet_card_node: flat with no card fill inside small floating panel, card 
   // 2. Inside a bottom sheet (`small=false`): keeps card fill and `quiet_card_corner`
   let t_sheet = u13_case(fn(root) {
     root.box(fn(col) {
-      panel_in_lend(col, .Narrow, sheet_panel_sides, sides=0.0)
+      panel_in_lend(col, .Narrow, sheet_panel_sides(), sides=0.0)
       quiet_card_node(col, fn(k) {
         quiet_row_node(k, fn() { "后台任务" }, press=fn() { }, fn(row) {
           words_node(row, fn() { "后台任务" }, fn() { u13_value }, loc="src/controls/agent_stats_node_wbtest.mbt:184:11-184:63@ui") |> ignore

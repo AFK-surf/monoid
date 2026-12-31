@@ -306,7 +306,7 @@ fn chat_info_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, clo
       }
       info_section_node(p, fn(k) {
         let at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
-        at.v = Some(sf::quiet_row_node(k, fn() { words }, look=info_flat_row(), fn(row) {
+        at.v = Some(sf::quiet_row_node(k, fn() { words }, look=info_flat_row_in(k), fn(row) {
           sf::icon_node(row, "spawned", info_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfapp/sheets.pion@stillfail") |> ignore
           row.box(fn(w) {
             sf::style_node(w, fn() { info_fill() }, in_row=true, loc="src/sfapp/sheets.pion@stillfail")
@@ -566,6 +566,17 @@ fn info_rule_node(p : view::View, over : () -> Bool) -> Unit {
 // moved to 00_init_order.pion: info_flat_agent_row
 
 ///|
+/// A flat row's look in section `k`: in a sheet or a dialog in Comma's look its icon and what it ends with on the line of
+/// the panel's words, its ground out past it by a corner's inset, as every row's there.
+fn info_flat_row_in(k : view::View) -> ui::Style {
+  if sf::in_even_panel_node(k) {
+    info_flat_row().then(ui::style(mx=sf::room_of(-sf::corner_inset), px=sf::room_of(sf::corner_inset)))
+  } else {
+    info_flat_row()
+  }
+}
+
+///|
 /// The room between two of the info's cards in `p`, over the card after it, while one is over it (`over`): a hairline
 /// divider aligned to the content text axis inside a floating glass panel, or a 16pt card gap in a bottom sheet.
 fn info_gap_node(p : view::View, over : () -> Bool) -> Unit {
@@ -584,7 +595,7 @@ fn info_gap_node(p : view::View, over : () -> Bool) -> Unit {
 /// something: under its words where the line has not the room, their words whole), its chevron, the icon and the
 /// chevron on its words' first line; pressed, `press`. Its node.
 fn info_more_row_node(k : view::View, icon : String, words : () -> String, end : () -> String, press : () -> Unit) -> view::View {
-  sf::quiet_row_node(k, words, look=info_flat_row(), press=press, fn(row) {
+  sf::quiet_row_node(k, words, look=info_flat_row_in(k), press=press, fn(row) {
     // (one line on the row's middle; more, the icon and the chevron on the first of them)
     row.box(fn(line) {
       sf::style_node(line, fn() { info_more_line() }, in_row=true, loc="src/sfapp/sheets.pion@stillfail")
@@ -629,7 +640,7 @@ fn info_pull_row_node(k : view::View, src : sfbase::Source, r : sfbase::ChatRef,
   let title = fn() { sfpages::pull_title(pull()) }
   let url = fn() { pull().unwrap_or(sfbase::chat_thing_empty()).url }
   k.box(fn(b) {
-    sf::style_node(b, fn() { info_flat_row().then(ui::style(min_h=.Fixed(sf::theme().items.least))) }, loc="src/sfapp/sheets.pion@stillfail")
+    sf::style_node(b, fn() { info_flat_row_in(k).then(ui::style(min_h=.Fixed(sf::theme().items.least))) }, loc="src/sfapp/sheets.pion@stillfail")
     b
     .radius(.Is(sf::quiet_row_corner_of(b)), loc="src/sfapp/sheets.pion@stillfail")
     .says(.By(fn() { Some(view::said(.Link, label=title())) }), loc="src/sfapp/sheets.pion@stillfail")
@@ -866,7 +877,7 @@ fn agent_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : S
       }
     }
     col.show(fn() { offline_note() != "" }, at_once=true, fn(n) {
-      n.padding(.Is((agent_words_in, 0.0, agent_words_in, agent_notes_under)), loc="src/sfapp/sheets.pion@stillfail") |> ignore
+      n.padding(.Is((agent_words_in(), 0.0, agent_words_in(), agent_notes_under)), loc="src/sfapp/sheets.pion@stillfail") |> ignore
       sf::words_node(n, offline_note, fn() { sf::meta.then(sf::full_words) }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
     }, loc="src/sfapp/sheets.pion@stillfail")
     let has_remote = fn() {

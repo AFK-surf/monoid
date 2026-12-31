@@ -16,13 +16,17 @@ fn mfu_check(view : base_codec::Json, key : String, summary : Bool) -> Unit {
 }
 
 test "workspaceMarks: undo restores a mirrored failure live and after reopening the account" {
+  for inbox in [true, false] { mfu_undo(inbox) }
+}
+
+fn mfu_undo(inbox : Bool) -> Unit {
   let rt = effect::Runtime::new()
   let (core, shell) = pcs_open(rt, 1)
   core.set_viewer("lin@example.com", sub="u-alice")
   mis_put(core, DL_ST, [mis_fail("c8", 8, 5000L), mis_fail("c9", 9, 5000L)])
   let key = DL_ST + "/c8@5000"
   let other = DL_ST + "/c9@5000"
-  imt_ok(core, 1, "prefs.set", "{\"experimental\":{\"inbox\":true},\"failsGone\":{\"" + OPS_WS + "\":[\"" + other + "\"]}}")
+  imt_ok(core, 1, "prefs.set", "{\"experimental\":{\"inbox\":" + inbox.to_string() + "},\"failsGone\":{\"" + OPS_WS + "\":[\"" + other + "\"]}}")
   let full = ch_topic(core, 2, "{\"topic\":\"workspaceMarks\"}")
   let summary = ch_topic(core, 3, "{\"topic\":\"workspaceMarks\",\"summary\":true}")
   mfu_check(full, key, false)

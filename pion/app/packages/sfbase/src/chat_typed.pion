@@ -523,7 +523,7 @@ pub fn chat_view_from_head(snap : core_bus::TypedChatView, messages : Array[Mess
     handoff_stage: match snap.handoff_stage { Some(h) if h.stage != "" => Some(h); _ => Option::None },
     cache_cold: match snap.cache_cold { Some(c) => Some((c.session, c.status, c.detail, c.afresh)); Option::None => Option::None },
     state: match snap.state_text { Some(words) => Some((words, snap.state_lead.unwrap_or(""), snap.state_rest.unwrap_or(""))); Option::None => Option::None },
-    state_ask: ct_opt_d(snap.state_ask), ask_clear: snap.ask_clear.unwrap_or(false),
+    state_ask: ct_opt_d(snap.state_ask), ask_back: ct_opt_d(snap.ask_back), ask_clear: snap.ask_clear.unwrap_or(false),
     archived: snap.archived, archivable: snap.archivable.unwrap_or(false), muted: snap.muted.unwrap_or(false),
     station_update: snap.station_update, me: snap.me.email.unwrap_or(""), pending: snap.pending, key: snap.key.unwrap_or(""),
     opened_summary: snap.opened_summary,

@@ -15,6 +15,9 @@ pub struct ChatChangeOverlay {
   deleted_override : Bool
   hidden_override : Option[Bool]
   dismissed : Array[Int]
+  /// What was let go of, asked of the viewer again from here (`decision.dismiss` with `undo`): the later of the two
+  /// over the earlier, so a post is in one of these at most.
+  asked_again : Array[Int]
   closed_cards : Array[Int]
   /// A classification asked from here (`chat.classify`): what its row says over the station's (`project`, `tags`,
   /// `projectLocked`), as `local.ts` `asChanging` puts a change's `row` over it.
@@ -31,9 +34,21 @@ pub fn empty_change_overlay() -> ChatChangeOverlay {
     deleted_override: false,
     hidden_override: None,
     dismissed: [],
+    asked_again: [],
     closed_cards: [],
     classify: [],
   }
+}
+
+/// Puts what the viewer did last with a post over what they did with it before: let go of, or asked again.
+fn overlay_let_go(dismissed : Array[Int], asked_again : Array[Int], n : Int, again~ : Bool) -> Unit {
+  let (now, was) = if again { (asked_again, dismissed) } else { (dismissed, asked_again) }
+  if was.contains(n) {
+    let left = was.copy()
+    was.clear()
+    for x in left { if x != n { was.push(x) } }
+  }
+  if !now.contains(n) { now.push(n) }
 }
 
 fn overlay_fingerprint(ov : ChatChangeOverlay) -> String {
@@ -59,6 +74,7 @@ fn overlay_fingerprint(ov : ChatChangeOverlay) -> String {
   let hidden = match ov.hidden_override { Some(v) => "H:" + v.to_string(); None => "" }
   let dismissed : Array[String] = []
   for n in ov.dismissed { dismissed.push(n.to_string()) }
+  for n in ov.asked_again { dismissed.push("+" + n.to_string()) }
   let dismiss = dismissed.join(",")
   let closed : Array[String] = []
   for n in ov.closed_cards { closed.push(n.to_string()) }
@@ -102,6 +118,7 @@ pub fn apply_changing_row(prev : ChatChangeOverlay, j : base_codec::Json) -> (Ch
   let mut del = prev.deleted_override
   let mut hidden = prev.hidden_override
   let dismissed = prev.dismissed.copy()
+  let asked_again = prev.asked_again.copy()
   let closed_cards = prev.closed_cards.copy()
   if kind == "rename" {
     match j_opt_str_any(j, "title") {
@@ -149,7 +166,7 @@ pub fn apply_changing_row(prev : ChatChangeOverlay, j : base_codec::Json) -> (Ch
       }
     }
   } else if kind == "decision.dismiss" {
-    match j_opt_int(body, "n") { Some(n) => dismissed.push(n); None => () }
+    match j_opt_int(body, "n") { Some(n) => overlay_let_go(dismissed, asked_again, n, again=j_str(j, "method") == "DELETE"); None => () }
   } else if kind == "decision.close" {
     match j_opt_int(body, "n") {
       Some(n) => closed_cards.push(n)
@@ -168,6 +185,7 @@ pub fn apply_changing_row(prev : ChatChangeOverlay, j : base_codec::Json) -> (Ch
     deleted_override: del,
     hidden_override: hidden,
     dismissed,
+    asked_again,
     closed_cards,
     classify: if kind == "classify" { classify_over(prev.classify, base_codec::json_get(j, "row")) } else { prev.classify },
   }, true)
@@ -330,7 +348,9 @@ fn changing_apart_parsed(
 
 pub fn merge_overlays(a : ChatChangeOverlay, b : ChatChangeOverlay) -> ChatChangeOverlay {
   let dismissed = a.dismissed.copy()
-  for n in b.dismissed { dismissed.push(n) }
+  let asked_again = a.asked_again.copy()
+  for n in b.dismissed { overlay_let_go(dismissed, asked_again, n, again=false) }
+  for n in b.asked_again { overlay_let_go(dismissed, asked_again, n, again=true) }
   let closed_cards = a.closed_cards.copy()
   for n in b.closed_cards { closed_cards.push(n) }
   ChatChangeOverlay::{
@@ -354,6 +374,7 @@ pub fn merge_overlays(a : ChatChangeOverlay, b : ChatChangeOverlay) -> ChatChang
     deleted_override: a.deleted_override || b.deleted_override,
     hidden_override: match b.hidden_override { Some(v) => Some(v); None => a.hidden_override },
     dismissed,
+    asked_again,
     closed_cards,
     classify: classify_over(a.classify, Some(base_codec::json_obj(b.classify))),
   }
@@ -386,9 +407,10 @@ fn row_has_changing_overlay(
   thread is Some(th) && changing_th_map.get(station) is Some(m) && m.contains(th)
 }
 
-/// Apply optimistic `dismissed` and `closed_cards` overlay changes onto `raw`'s `card`, `decision`, and `need` fields.
+/// Apply optimistic `dismissed`, `asked_again` and `closed_cards` overlay changes onto `raw`'s `card`, `decision`, and
+/// `need` fields.
 pub fn apply_card_overlay(raw : base_codec::Json, overlay : ChatChangeOverlay) -> base_codec::Json {
-  if overlay.dismissed.length() == 0 && overlay.closed_cards.length() == 0 {
+  if overlay.dismissed.length() == 0 && overlay.asked_again.length() == 0 && overlay.closed_cards.length() == 0 {
     return raw
   }
   let mut patched = raw
@@ -397,6 +419,7 @@ pub fn apply_card_overlay(raw : base_codec::Json, overlay : ChatChangeOverlay) -
       Some(card) => match j_opt_int(card, "seq") {
         Some(n) if key != "need" && overlay.closed_cards.contains(n) => patched = nv_set(patched, key, base_codec::json_null())
         Some(n) if overlay.dismissed.contains(n) => patched = nv_set(patched, key, nv_set(card, "dismissed", base_codec::json_bool(true)))
+        Some(n) if overlay.asked_again.contains(n) => patched = nv_set(patched, key, nv_del(card, "dismissed"))
         _ => ()
       }
       None => ()

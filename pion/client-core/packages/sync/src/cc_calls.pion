@@ -555,7 +555,7 @@ fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String
                 }
               }
             }
-            if call_name == "decision.close" || call_name == "decision.dismiss" {
+            if call_name == "decision.close" || (call_name == "decision.dismiss" && !j_bool(params, "undo")) {
               match proto_int64(params, "thread") {
                 Some(th) if th >= -2147483648L && th <= 2147483647L => self.inbox_auto_keep_chat(st_target, th.to_int(), seq=match proto_int(params, "seq") { Some(s) => Some(s.to_int64()); None => None }, only_if_relevant=true)
                 _ => ()

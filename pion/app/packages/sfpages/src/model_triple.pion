@@ -1092,6 +1092,15 @@ fn choice_side(from : sf::Beside) -> view::Side {
 }
 
 ///|
+/// Where the control of a pick (model_triple_node) stands alone in field `p` of a sheet or a dialog: in Comma's look its
+/// words on the line of the field's name, its ground out past it by its own room (triple_style's).
+fn triple_field_node(p : view::View) -> Unit {
+  if sf::in_even_panel_node(p) {
+    p.margin(.Is((-ui::Space::S2_5.px(), 0.0, 0.0, 0.0)), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+  }
+}
+
+///|
 /// The control of the pick `of` on `station` (model_triple's, as nodes, made once) in `parent`, its words as the core's
 /// pick says them now: the model's mark and name, then (each left out where the line has not the room, what matters
 /// least first) its runtime, how hard it thinks, how fast, who runs it (its mark, its name, its allowance's chips); a
