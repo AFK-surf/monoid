@@ -502,8 +502,9 @@ fn ClientCore::record_skipped_hole_range(
   }
 }
 
-/// Finalize `page.skipped_holes` once `pending_range` finishes or stops retrying, keeping the window capped to
-/// `CHAT_WINDOW` and preserving the latest entries even if an oversized hole remains below the auto-fill cap.
+/// Finalize `page.skipped_holes` once `pending_range` finishes or stops retrying.
+/// If the reader is anchored inside the current window, re-center around the anchor (aligned with `chat.around`)
+/// so reading position is kept and `chat_gap_mend` does not keep paging oversized holes; otherwise keep the latest end.
 fn ClientCore::finish_skipped_holes_on_page(self : ClientCore, st : String, th : Int) -> Unit {
   let page = match self.chat_pages.get(chat_page_key(st, th)) {
     Some(p) => p
@@ -512,56 +513,57 @@ fn ClientCore::finish_skipped_holes_on_page(self : ClientCore, st : String, th :
   if page.skipped_holes.is_none() { return }
   page.skipped_holes = None
   let anchor = self.chat_place_for(st, Some(th)).0
-  if page.last.is_none() {
-    match page.first {
-      Some(f) => match store::chat_entry_range(self.md_store_for(st), th, f, 2147483647) {
-        sql::SqlResult::Ok((raw, gap)) => {
-          if !gap {
-            let mut keep_older = false
-            match anchor {
-              Some(seq) => {
-                let mut shown_from_anchor = 0
-                for pair in raw {
-                  if pair.0 >= seq && store::entry_json_shown(pair.1) {
-                    shown_from_anchor += 1
-                    if shown_from_anchor > CHAT_WINDOW {
-                      keep_older = true
-                      break
-                    }
-                  }
-                }
-              }
-              None => ()
-            }
-            cap_chat_window(page, raw, keep_older)
-            page.has_gap = false
-            page.tail_changed = false
-          } else {
-            let before_gap_end = if raw.length() > 0 { raw[raw.length() - 1].0 } else { 0 }
-            let keep_anchor = match anchor {
-              Some(seq) => seq <= before_gap_end
-              None => false
-            }
-            if !keep_anchor {
-              page.first = None
-            }
-            page.entries = None
-            page.has_gap = false
-          }
-        }
-        sql::SqlResult::Err(_) => {
-          page.entries = None
-          page.has_gap = false
+  let cur_first = page.first.unwrap_or(1)
+  let cur_last = page.shown_last()
+  match anchor {
+    Some(seq) if seq >= cur_first && seq <= cur_last => {
+      let latest = self.chat_latest(st, th)
+      let lo = if seq > CHAT_PAGE { seq - CHAT_PAGE } else { 1 }
+      let hi = if latest - seq < CHAT_PAGE { latest } else { seq + CHAT_PAGE - 1 }
+      let held = self.entry_window_numbers(st, th, lo, hi, false)
+      let mut pos = -1
+      for idx in 0..<held.length() {
+        if held[idx] == seq {
+          pos = idx
+          break
         }
       }
-      None => {
+      if pos >= 0 {
+        let mut i = pos
+        while i > 0 && held[i - 1] == held[i] - 1 { i -= 1 }
+        let mut j = pos
+        while j + 1 < held.length() && held[j + 1] == held[j] + 1 { j += 1 }
+        let win_first = held[i]
+        let win_last = held[j]
+        let new_last = if win_last < latest { Some(win_last) } else { None }
+        self.chat_page_moved(st, th, win_first, new_last)
+        self.refresh_open_chat_subs(st, th)
+        return
+      }
+    }
+    _ => ()
+  }
+  match page.first {
+    Some(f) => match store::chat_entry_range(self.md_store_for(st), th, f, 2147483647) {
+      sql::SqlResult::Ok((raw, false)) => {
+        cap_chat_window(page, raw, false)
+        page.last = None
+        page.has_gap = false
+        page.tail_changed = false
+      }
+      _ => {
+        page.first = None
+        page.last = None
         page.entries = None
         page.has_gap = false
       }
     }
-  } else {
-    page.entries = None
-    page.has_gap = false
+    None => {
+      page.first = None
+      page.last = None
+      page.entries = None
+      page.has_gap = false
+    }
   }
   self.outbox.tell(CoreEvent::OverlayApplied(st, "thread:" + th.to_string(), "chat_window"))
   self.refresh_open_chat_subs(st, th)
